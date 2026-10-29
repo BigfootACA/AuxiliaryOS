@@ -182,6 +182,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-cpucp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-handle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pwrseq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serial-onlcr-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-firmware-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o

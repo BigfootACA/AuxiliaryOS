@@ -29,7 +29,6 @@
 
 #define FTDI_RX_RING_SIZE     4096U
 #define FTDI_RX_TRANSFER_SIZE 4096U
-#define FTDI_TX_TRANSFER_SIZE 4096U
 #define FTDI_TTY_MAJOR        188U
 #define FTDI_TTY_COUNT        256U
 #define FTDI_DEFAULT_BAUD     115200U
@@ -45,7 +44,6 @@ typedef struct ftdi_port{
 	wait_queue rx_wait;
 	uint8_t rx_ring[FTDI_RX_RING_SIZE];
 	uint8_t rx_transfer[FTDI_RX_TRANSFER_SIZE];
-	uint8_t tx_transfer[FTDI_TX_TRANSFER_SIZE];
 	size_t rx_head;
 	size_t rx_tail;
 	unsigned tty_index;
@@ -214,26 +212,11 @@ static ssize_t ftdi_bulk_write(ftdi_port*port,uint8_t*data,size_t length){
 
 static ssize_t ftdi_write(device*dev,bool nonblock,uint8_t*data,size_t length,uint32_t flags){
 	ftdi_port*port;
-	size_t done=0;
 	(void)nonblock;
+	(void)flags;
 	if(unlikely(!dev||!(port=dev->data)||(!data&&length)))ERET(EINVAL);
 	if(unlikely(!__atomic_load_n(&port->connected,__ATOMIC_ACQUIRE)||!port->interface||!port->interface->udev))ERET(ENODEV);
-	if(!has_bit(flags,SERIAL_WRITE_ONLCR))return ftdi_bulk_write(port,data,length);
-	while(done<length){
-		size_t start=done;
-		size_t used=0;
-		ssize_t sent;
-		while(done<length&&used<sizeof(port->tx_transfer)){
-			if(data[done]=='\n'&&(done==0||data[done-1]!='\r')){
-				if(sizeof(port->tx_transfer)-used<2U)break;
-				port->tx_transfer[used++]='\r';
-			}
-			port->tx_transfer[used++]=data[done++];
-		}
-		sent=ftdi_bulk_write(port,port->tx_transfer,used);
-		if(sent<0)return start?(ssize_t)start:sent;
-	}
-	return (ssize_t)done;
+	return ftdi_bulk_write(port,data,length);
 }
 
 static int ftdi_serial_probe(device*dev){

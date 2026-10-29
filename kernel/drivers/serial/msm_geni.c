@@ -219,36 +219,15 @@ static int geni_runtime_setup_finish(geni_port*port,int r,const char*stage){
 	__atomic_store_n(&port->runtime_setup,false,__ATOMIC_RELEASE);
 	return r;
 }
-static bool geni_output_next(
-	const uint8_t*str,size_t len,size_t*offset,uint32_t flags,bool*pending_lf,uint8_t*character
-){
-	if(*pending_lf){
-		*pending_lf=false;
-		*character='\n';
-		(*offset)++;
-		return true;
-	}
-	if(*offset>=len)return false;
-	*character=str[*offset];
-	if(
-		has_bit(flags,SERIAL_WRITE_ONLCR)&&*character=='\n'&&
-		(*offset==0||str[*offset-1]!='\r')
-	){
-		*character='\r';
-		*pending_lf=true;
-	}else (*offset)++;
-	return true;
-}
 #define GENI_HELD_BYTES (64U*1024U)
 
 static void geni_hold(geni_port*port,const uint8_t*str,size_t len,uint32_t flags){
-	size_t offset=0;
-	bool pending_lf=false;
-	uint8_t character;
-	while(geni_output_next(str,len,&offset,flags,&pending_lf,&character)){
-		if(port->held&&port->held_length<GENI_HELD_BYTES)port->held[port->held_length++]=character;
-		else port->held_dropped++;
-	}
+	size_t available=port->held?GENI_HELD_BYTES-port->held_length:0;
+	size_t copied=MIN(len,available);
+	(void)flags;
+	if(copied)memcpy(port->held+port->held_length,str,copied);
+	if(port->held)port->held_length+=copied;
+	port->held_dropped+=len-copied;
 }
 
 static const unsigned geni_clock_registers[]={GENI_SER_M_CLK_CFG,GENI_SER_S_CLK_CFG,SE_GENI_CLK_SEL};
@@ -327,7 +306,7 @@ static ssize_t geni_write_error(int error){
 	errno=error;
 	return -error;
 }
-static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flags);
+static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len);
 
 static ssize_t geni_write(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags){
 	geni_port*port;
@@ -342,7 +321,8 @@ static ssize_t geni_write(device*dev,bool nonblock,uint8_t*str,size_t len,uint32
 	/* Like firmware's own console on a lent port: wait for the borrower's
 	 * last command rather than cancel it, and leave its configuration. */
 	if(port->lent&&!geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false))return geni_write_error(EBUSY);
-	return geni_transmit(port,str,len,flags);
+	(void)flags;
+	return geni_transmit(port,str,len);
 }
 
 static int geni_lent_active(device*dev,bool active){
@@ -353,7 +333,7 @@ static int geni_lent_active(device*dev,bool active){
 	if(!port->lent)r=EINVAL;
 	else if(!active&&port->held_length){
 		if(geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false)&&
-			geni_transmit(port,port->held,port->held_length,0)>=0)port->held_length=0;
+			geni_transmit(port,port->held,port->held_length)>=0)port->held_length=0;
 		else r=EBUSY;
 	}
 	if(port->lent)port->borrower_active=active;
@@ -361,12 +341,10 @@ static int geni_lent_active(device*dev,bool active){
 	return r;
 }
 
-static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flags){
+static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len){
 	uint32_t word=0;
-	size_t offset=0,wire_length=len;
+	size_t offset=0;
 	unsigned bytes,capacity,used,word_bytes=0;
-	bool pending_lf=false;
-	uint8_t character;
 	if(
 		__atomic_load_n(&port->runtime_setup,__ATOMIC_ACQUIRE)&&
 		!port->early_configured
@@ -377,20 +355,15 @@ static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flag
 	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)&&!port->early_configured)return geni_write_error(EIO);
 	if(len>UINT32_MAX)return geni_write_error(ERANGE);
 	if(!geni_cancel_tx(port))return geni_write_error(ETIMEDOUT);
-	if(has_bit(flags,SERIAL_WRITE_ONLCR))for(size_t i=0;i<len;i++)if(str[i]=='\n'&&(i==0||str[i-1]!='\r')){
-		if(wire_length==UINT32_MAX)return geni_write_error(ERANGE);
-		wire_length++;
-	}
 	mmio_write32(port->se.base+SE_GENI_TX_WATERMARK_REG,UART_TX_WATERMARK);
 	mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,M_CMD_DONE_EN|M_TX_FIFO_WATERMARK_EN);
-	geni_setup_tx(port,(uint32_t)wire_length);
-	while(offset<len||pending_lf){
+	geni_setup_tx(port,(uint32_t)len);
+	while(offset<len){
 		if(!geni_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_TX_FIFO_WATERMARK_EN,true))goto timeout;
 		used=(unsigned)(mmio_read32(port->se.base+SE_GENI_TX_FIFO_STATUS)&TX_FIFO_WC);
 		capacity=used<port->tx_fifo_depth?(port->tx_fifo_depth-used)*MSM_GENI_UART_FIFO_BYTES:0;
-		for(bytes=0;bytes<capacity&&(offset<len||pending_lf);bytes++){
-			if(!geni_output_next(str,len,&offset,flags,&pending_lf,&character))break;
-			word|=(uint32_t)character<<(word_bytes*8U);
+		for(bytes=0;bytes<capacity&&offset<len;bytes++){
+			word|=(uint32_t)str[offset++]<<(word_bytes*8U);
 			if(++word_bytes<MSM_GENI_UART_FIFO_BYTES)continue;
 			mmio_write32(port->se.base+SE_GENI_TX_FIFOn,word);
 			word=0,word_bytes=0;
@@ -400,7 +373,7 @@ static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flag
 	}
 	if(word_bytes)mmio_write32(port->se.base+SE_GENI_TX_FIFOn,word);
 	mem_barrier();
-	if(!geni_finish_tx(port,(uint32_t)wire_length))goto failed;
+	if(!geni_finish_tx(port,(uint32_t)len))goto failed;
 	errno=0;
 	return len;
 timeout:

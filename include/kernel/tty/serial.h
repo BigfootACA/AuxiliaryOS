@@ -31,6 +31,7 @@ typedef int(*serial_lend)(device*dev,bool lent);
  * cancelling; while it can, output is held. */
 typedef int(*serial_lent_active)(device*dev,bool active);
 
+/* Expanded by the serial core before a driver write() is called. */
 #define SERIAL_WRITE_ONLCR BIT(0)
 
 #if defined(HAVE_driver)

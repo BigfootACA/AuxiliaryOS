@@ -39,6 +39,8 @@ typedef struct tty_test_metrics{
 	uint32_t last_write_flags;
 	uint8_t last_write[64];
 	size_t last_write_size;
+	uint8_t output[512];
+	size_t output_size;
 }tty_test_metrics;
 
 struct tty_test_backing{
@@ -76,6 +78,8 @@ extern bool tty_test_wait_rx(tty_rx_subscription*subscription,size_t available,u
 extern bool tty_test_expect_raw(tty_rx_subscription*subscription,const void*data,size_t length);
 extern bool tty_test_expect_line(file*fo,const void*data,size_t length);
 extern int tty_test_get_termios(tty_test_fixture*fixture,struct termios*termios);
+extern int tty_test_set_termios(tty_test_fixture*fixture,const struct termios*termios);
+extern void tty_test_reset_output(tty_test_fixture*fixture);
 extern void tty_test_wake_callback(void*context);
 extern int tty_test_remove(tty_test_fixture*fixture);
 extern void tty_test_wait_queue(tty_test_fixture*fixture);

@@ -49,6 +49,10 @@ static ssize_t fixture_write(device*dev,bool nonblock,uint8_t*data,size_t length
 	metrics->last_write_flags=flags;
 	metrics->last_write_size=MIN(length,sizeof(metrics->last_write));
 	memcpy(metrics->last_write,data,metrics->last_write_size);
+	size_t room=sizeof(metrics->output)-metrics->output_size;
+	size_t copied=MIN(length,room);
+	memcpy(metrics->output+metrics->output_size,data,copied);
+	metrics->output_size+=copied;
 	spinlock_unlock(&backing->lock);
 	return (ssize_t)length;
 }
@@ -230,6 +234,21 @@ int tty_test_get_termios(tty_test_fixture*fixture,struct termios*termios){
 	int r=file_ioctl(fixture->files[0],TCGETS,VIRT_USER_START,fixture->mm,&result);
 	if(r)return r;
 	return mm_copy_from_user(fixture->mm,termios,VIRT_USER_START,sizeof(*termios));
+}
+
+int tty_test_set_termios(tty_test_fixture*fixture,const struct termios*termios){
+	intn_t result;
+	int r=mm_copy_to_user(fixture->mm,VIRT_USER_START,termios,sizeof(*termios));
+	if(r)return r;
+	return file_ioctl(fixture->files[0],TCSETS,VIRT_USER_START,fixture->mm,&result);
+}
+
+void tty_test_reset_output(tty_test_fixture*fixture){
+	spinlock_lock(&fixture->backing->lock);
+	fixture->metrics.last_write_flags=0;
+	fixture->metrics.last_write_size=0;
+	fixture->metrics.output_size=0;
+	spinlock_unlock(&fixture->backing->lock);
 }
 
 int tty_test_remove(tty_test_fixture*fixture){

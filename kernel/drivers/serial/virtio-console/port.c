@@ -177,21 +177,16 @@ static int virtio_console_send(virtio_console_port*port,const uint8_t*data,size_
 static ssize_t virtio_console_write(device*dev,bool nonblock,uint8_t*data,size_t length,uint32_t flags){
 	virtio_console_port*port;
 	size_t done=0;
+	(void)flags;
 	if(unlikely(!dev||!(port=dev->data)||(!data&&length)))ERET(EINVAL);
 	while(done<length){
 		size_t start=done;
-		size_t used=0;
+		size_t used=MIN(length-done,sizeof(port->tx_transfer));
 		int r;
-		while(done<length&&used<sizeof(port->tx_transfer)){
-			if(has_bit(flags,SERIAL_WRITE_ONLCR)&&data[done]=='\n'&&(done==0||data[done-1]!='\r')){
-				if(sizeof(port->tx_transfer)-used<2U)break;
-				port->tx_transfer[used++]='\r';
-			}
-			port->tx_transfer[used++]=data[done++];
-		}
-		if(!used)break;
+		memcpy(port->tx_transfer,data+done,used);
 		r=virtio_console_send(port,port->tx_transfer,used,nonblock);
 		if(r)return start?(ssize_t)start:-r;
+		done+=used;
 	}
 	return (ssize_t)done;
 }

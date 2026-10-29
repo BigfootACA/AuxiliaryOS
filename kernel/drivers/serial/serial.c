@@ -26,6 +26,9 @@
 #include<kernel/tty/serial.h>
 
 static int serial_call_putc_raw(device*dev,bool nonblock,uint8_t c);
+static ssize_t serial_write_raw_driver(
+	device*dev,bool nonblock,const uint8_t*str,size_t len,uint32_t flags
+);
 static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 );
@@ -231,21 +234,44 @@ spinlock_lock_func(
 static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 ){
-	size_t cnt;
+	size_t done=0,end;
+	ssize_t ret;
 	if(unlikely(!dev||!dev->driver||!str||len<=0))ERET(EINVAL);
 	if(unlikely(dev->status!=DEVICE_STARTED))ERET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))ERET(EBADF);
-	serial_driver*drv=(serial_driver*)dev->driver;
-	if(likely(drv->write))return drv->write(dev,nonblock,str,len,flags);
-	if(unlikely(!drv->putc))ERET(ENOTSUP);
-	for(cnt=0;cnt<len;cnt++){
-		if(has_bit(flags,SERIAL_WRITE_ONLCR)&&str[cnt]=='\n'&&(cnt==0||str[cnt-1]!='\r'))
-			serial_call_putc_raw(dev,nonblock,'\r');
-		if(serial_call_putc_raw(dev,nonblock,str[cnt])<=0)break;
+	if(!has_bit(flags,SERIAL_WRITE_ONLCR))
+		return serial_write_raw_driver(dev,nonblock,str,len,flags);
+	flags&=~SERIAL_WRITE_ONLCR;
+	while(done<len){
+		end=done;
+		while(end<len&&!(
+			str[end]=='\n'&&(end==0||str[end-1]!='\r')
+		))end++;
+		if(end>done){
+			ret=serial_write_raw_driver(
+				dev,nonblock,str+done,end-done,flags
+			);
+			if(ret<0)return done?(ssize_t)done:ret;
+			done+=(size_t)ret;
+			if(done<end)return (ssize_t)done;
+		}
+		if(end==len)break;
+		ret=serial_write_raw_driver(
+			dev,nonblock,(const uint8_t*)"\r\n",2,flags
+		);
+		if(ret<0)return done?(ssize_t)done:ret;
+		if(ret==0)return (ssize_t)done;
+		done++;
+		if(ret==1){
+			ret=serial_write_raw_driver(
+				dev,nonblock,(const uint8_t*)"\n",1,flags
+			);
+			if(ret!=1)break;
+		}
 	}
-	if(unlikely(cnt<=0&&errno!=0))return -errno;
+	if(done<len&&errno)return done?(ssize_t)done:-errno;
 	errno=0;
-	return cnt;
+	return (ssize_t)done;
 }
 spinlock_lock_func(
 	serial_call_write,ssize_t,
@@ -253,6 +279,22 @@ spinlock_lock_func(
 	(dev,nonblock,str,len),
 	&dev->lock,dev&&dev->driver,ENUM(EINVAL)
 )
+
+static ssize_t serial_write_raw_driver(
+	device*dev,bool nonblock,const uint8_t*str,size_t len,uint32_t flags
+){
+	size_t cnt;
+	serial_driver*drv=(serial_driver*)dev->driver;
+	if(likely(drv->write))return drv->write(
+		dev,nonblock,(uint8_t*)str,len,flags
+	);
+	if(unlikely(!drv->putc))ERET(ENOTSUP);
+	for(cnt=0;cnt<len;cnt++)
+		if(serial_call_putc_raw(dev,nonblock,str[cnt])<=0)break;
+	if(unlikely(cnt<=0&&errno!=0))return -errno;
+	errno=0;
+	return (ssize_t)cnt;
+}
 
 ssize_t serial_print_locked(device*dev,const char*str){
 	if(unlikely(!dev||!dev->driver||!str))ERET(EINVAL);

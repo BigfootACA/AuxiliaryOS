@@ -113,6 +113,7 @@ static void overflow_and_output(tty_test_fixture*fixture){
 	}buffer={.before=0xa5,.after=0x5a};
 	size_t count=0;
 	unsigned wakes;
+	struct termios original,raw;
 	fixture->wakes[2].active=true;
 	tty_test_check(
 		tty_rx_subscribe(fixture->endpoints[0],3,tty_test_wake_callback,&fixture->wakes[2],&fixture->subscriptions[2])==0,
@@ -164,15 +165,59 @@ static void overflow_and_output(tty_test_fixture*fixture){
 		"remaining raw and Linux consumers remain live after unsubscribe"
 	);
 	tty_test_check(fixture->wakes[2].calls==wakes&&!fixture->wakes[2].after_close,"unsubscribe drains callbacks before their context can be retired");
+	tty_test_reset_output(fixture);
 	tty_test_check(
 		tty_endpoint_write(fixture->endpoints[0],true,"raw\n",4,&count)==0&&count==4&&fixture->metrics.last_write_flags==0&&
-		fixture->metrics.last_write_size==4&&!memcmp(fixture->metrics.last_write,"raw\n",4),
+		fixture->metrics.output_size==4&&!memcmp(fixture->metrics.output,"raw\n",4),
 		"raw output reaches the actual backend without Linux newline conversion flags"
 	);
 	tty_test_check(tty_endpoint_drain(fixture->endpoints[1])==0&&fixture->metrics.drains==1,"raw drain delegates to the backing driver's real operation");
+	tty_test_reset_output(fixture);
 	tty_test_check(
-		file_write(fixture->files[0],"linux\n",6,&count)==0&&count==6&&fixture->metrics.last_write_flags==SERIAL_WRITE_ONLCR,
+		file_write(fixture->files[0],"linux\n",6,&count)==0&&
+		count==6&&fixture->metrics.last_write_flags==0&&
+		fixture->metrics.output_size==7&&!memcmp(fixture->metrics.output,"linux\r\n",7),
 		"Linux output retains its original termios newline conversion policy"
+	);
+	tty_test_check(
+		tty_test_get_termios(fixture,&original)==0,
+		"snapshot terminal settings before selecting shell raw mode"
+	);
+	raw=original;
+	raw.c_iflag&=~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF|IXANY);
+	raw.c_oflag&=~OPOST;
+	raw.c_cflag&=~(CSIZE|PARENB);
+	raw.c_cflag|=CS8;
+	raw.c_lflag&=~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
+	raw.c_cc[VMIN]=1;
+	raw.c_cc[VTIME]=0;
+	if(!tty_test_check(
+		tty_test_set_termios(fixture,&raw)==0,
+		"select shell raw mode on the serial terminal"
+	))return;
+	tty_test_reset_output(fixture);
+	tty_test_check(
+		file_write(fixture->files[0],"shell\n",6,&count)==0&&count==6&&
+		fixture->metrics.output_size==6&&!memcmp(fixture->metrics.output,"shell\n",6),
+		"raw shell output keeps its explicit line endings"
+	);
+	tty_test_reset_output(fixture);
+	tty_test_check(
+		serial_print(fixture->backend,"kernel log line\r\n")==17&&
+		fixture->metrics.output_size==17&&
+		!memcmp(fixture->metrics.output,"kernel log line\r\n",17),
+		"kernel log output stays CRLF while the shell has the terminal in raw mode"
+	);
+	tty_test_reset_output(fixture);
+	tty_test_check(
+		serial_print(fixture->backend,"kernel log line\n")==16&&
+		fixture->metrics.output_size==17&&
+		!memcmp(fixture->metrics.output,"kernel log line\r\n",17),
+		"the serial core expands kernel log LF independently of terminal settings"
+	);
+	tty_test_check(
+		tty_test_set_termios(fixture,&original)==0,
+		"restore terminal settings after raw-mode coverage"
 	);
 }
 
