@@ -24,6 +24,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/reboot.h>
 #include<kernel/time/rtc.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/storage/eeprom.h>
@@ -78,6 +79,8 @@ typedef struct pm8xxx_rtc{
 	bool use_uefi;
 	bool has_alarm;
 	bool irq_registered;
+	bool notifier_registered;
+	bool offset_dirty;
 }pm8xxx_rtc;
 
 static const pm8xxx_rtc_regs pm8921_regs={
@@ -290,6 +293,28 @@ static int pm8xxx_store_offset(pm8xxx_rtc*rtc,uint32_t offset){
 	return ENODEV;
 }
 
+static uint32_t pm8xxx_abs_diff(uint32_t first,uint32_t second){
+	return first>second?first-second:second-first;
+}
+
+static int pm8xxx_flush_offset(pm8xxx_rtc*rtc){
+	int r;
+	if(!rtc->offset_dirty)return 0;
+	if((r=pm8xxx_store_offset(rtc,rtc->offset))!=0)return r;
+	rtc->offset_dirty=false;
+	return 0;
+}
+
+void pm8xxx_rtc_reboot_notify(kern_reboot_notify_data*data){
+	pm8xxx_rtc*rtc=data?data->data:NULL;
+	int r;
+	if(unlikely(!rtc))return;
+	if((r=mutex_lock(&rtc->op_lock))!=0)return;
+	r=pm8xxx_flush_offset(rtc);
+	mutex_unlock(&rtc->op_lock);
+	if(r)dev_warn(rtc->dev,"failed to store the RTC offset: %s",strerror(r));
+}
+
 static int pm8xxx_rtc_read_time(device*dev,timespec*time){
 	pm8xxx_rtc*rtc;
 	uint32_t raw;
@@ -310,10 +335,18 @@ static int pm8xxx_rtc_set_time(device*dev,const timespec*time){
 	seconds=(uint32_t)time->tv_sec;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
 	if(rtc->allow_set_time)r=pm8xxx_set_hw_time(rtc,seconds);
+	else if(!rtc->offset_cell&&!rtc->use_uefi)r=ENODEV;
 	else if((r=pm8xxx_read_raw(rtc,&raw))==0){
 		offset=seconds-raw;
-		if(offset!=rtc->offset&&(r=pm8xxx_store_offset(rtc,offset))==0)
-			rtc->offset=offset;
+		if(offset!=rtc->offset){
+			if(pm8xxx_abs_diff(offset,rtc->offset)<30U){
+				rtc->offset=offset;
+				rtc->offset_dirty=true;
+			}else if((r=pm8xxx_store_offset(rtc,offset))==0){
+				rtc->offset=offset;
+				rtc->offset_dirty=false;
+			}
+		}
 	}
 	mutex_unlock(&rtc->op_lock);
 	return r;
@@ -385,7 +418,7 @@ static int pm8xxx_rtc_alarm_enable(device*dev,bool enable){
 	return r;
 }
 
-static const rtc_ops pm8xxx_ops={
+const rtc_ops pm8xxx_ops={
 	.read_time=pm8xxx_rtc_read_time,
 	.set_time=pm8xxx_rtc_set_time,
 	.read_alarm=pm8xxx_rtc_read_alarm,
@@ -412,6 +445,13 @@ static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 
 static void pm8xxx_cleanup(pm8xxx_rtc*rtc){
 	if(!rtc)return;
+	if(rtc->dev)(void)rtc_unregister(rtc->dev);
+	if(rtc->notifier_registered){
+		(void)kern_reboot_notify_unregister(
+			REBOOT_PRIO_PRE,pm8xxx_rtc_reboot_notify,rtc
+		);
+		rtc->notifier_registered=false;
+	}
 	if(rtc->irq_registered)
 		irq_unregister_handler(rtc->alarm_irq,pm8xxx_alarm_irq,rtc);
 	rtc->irq_registered=false;
@@ -481,6 +521,12 @@ static int pm8xxx_probe(device*dev){
 		rtc->has_alarm=!(tree&&fdt_getprop(tree,dev->of.node,"qcom,no-alarm",&len)!=NULL);
 	}
 	if(!rtc->allow_set_time&&(r=pm8xxx_probe_offset(rtc))!=0)goto fail;
+	if(!rtc->allow_set_time&&(rtc->offset_cell||rtc->use_uefi)){
+		if((r=kern_reboot_notify_register(
+			REBOOT_PRIO_PRE,pm8xxx_rtc_reboot_notify,rtc
+		))!=0)goto fail;
+		rtc->notifier_registered=true;
+	}
 	if(qpnp_binding){
 		if((r=pm8xxx_read(rtc,rtc->regs->ctrl,&control,1))!=0)goto fail;
 		if(!(control&PM8XXX_RTC_ENABLE)){
@@ -497,6 +543,7 @@ static int pm8xxx_probe(device*dev){
 		if((r=of_irq_get(qpnp_binding?&alarm_node:&dev->of,0,&rtc->alarm_irq,&type))!=0)goto fail;
 		if((r=irq_register(rtc->alarm_irq,pm8xxx_alarm_irq,rtc,"pm8xxx-rtc-alarm"))!=0)goto fail;
 		rtc->irq_registered=true;
+		irq_enable(rtc->alarm_irq);
 	}
 	register_r=rtc_register_ops(dev,&pm8xxx_ops);
 	if(register_r&&register_r!=EEXIST){
@@ -506,6 +553,19 @@ static int pm8xxx_probe(device*dev){
 	dev_info(dev,"Qualcomm PM8xxx RTC%s%s",rtc->has_alarm?" with alarm":" without alarm",register_r==EEXIST?" (secondary)":"");
 	return 0;
 fail:
+	pm8xxx_cleanup(rtc);
+	return r;
+}
+
+static int pm8xxx_remove(device*dev){
+	pm8xxx_rtc*rtc;
+	int r=0,flush;
+	if(unlikely(!dev||!(rtc=dev->data)))return EINVAL;
+	if((r=mutex_lock(&rtc->op_lock))==0){
+		flush=pm8xxx_flush_offset(rtc);
+		mutex_unlock(&rtc->op_lock);
+		if(flush)r=flush;
+	}
 	pm8xxx_cleanup(rtc);
 	return r;
 }
@@ -526,6 +586,7 @@ static driver pm8xxx_driver={
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(pm8xxx_rtc),
 	.probe=pm8xxx_probe,
+	.remove=pm8xxx_remove,
 	.of=pm8xxx_matches,
 	.features={.irq=true},
 };
