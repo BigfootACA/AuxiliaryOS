@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -17,15 +18,18 @@ import time
 
 TRACE = "/tmp/busmgr-ui.trace"
 KERNEL_CMDLINE = "loglevel=6 usb_gadget_functions=adb"
+SUN_PATH_MAX = 108
 
 
 class Desktop:
     def __init__(self, build, output, width=1024, height=768,
                  initrd="initramfs.cpio"):
+        build = build.resolve()
+        output = output.resolve()
         self.output = output
         self.width = width
         self.height = height
-        self.sockets = output
+        self.sockets = None
         self.serial = None
         self.qmp = None
         self.process = None
@@ -36,8 +40,8 @@ class Desktop:
         self.history = ""
         self.transcript = None
         try:
-            for name in ("qmp", "con"):
-                (self.sockets / name).unlink(missing_ok=True)
+            self.output.mkdir(parents=True, exist_ok=True)
+            self.sockets = Path(tempfile.mkdtemp(prefix="sockets-", dir=self.output))
             self.transcript = (output / "commands.log").open("w")
             qemu = os.environ.get("QEMU", "qemu-system-aarch64")
             accel = os.environ.get("QEMU_ACCEL", "kvm")
@@ -54,13 +58,15 @@ class Desktop:
             subprocess.run(
                 ["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
                 check=True, stderr=subprocess.PIPE)
+            qmp = self.socket_name("qmp")
+            con = self.socket_name("con")
             self.process = subprocess.Popen(common + [
                 "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
                 "-initrd", str(build / initrd), "-append", KERNEL_CMDLINE,
-                "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
-                "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
+                "-qmp", f"unix:{qmp},server=on,wait=off",
+                "-chardev", f"socket,id=con,path={con},server=on,wait=off,"
                 f"logfile={output}/serial.log", "-serial", "chardev:con"],
-                stdout=subprocess.DEVNULL, stderr=self.transcript)
+                cwd=self.sockets, stdout=subprocess.DEVNULL, stderr=self.transcript)
             self.serial = self.connect("con")
             self.serial.settimeout(0.2)
             self.reader = threading.Thread(target=self.read_console, daemon=True)
@@ -79,17 +85,35 @@ class Desktop:
             self.close()
             raise
 
+    @staticmethod
+    def socket_name(name):
+        # QEMU and connect() use this basename from the socket directory, so
+        # the length of the build path cannot reach sockaddr_un.sun_path.
+        size = len(os.fsencode(name)) + 1
+        if size > SUN_PATH_MAX:
+            raise ValueError(
+                f"UNIX socket path {name!r} needs {size} bytes, but sun_path "
+                f"allows at most {SUN_PATH_MAX} including the terminator")
+        return name
+
     def connect(self, name):
+        name = self.socket_name(name)
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            sock = socket.socket(socket.AF_UNIX)
-            try:
-                sock.connect(str(self.sockets / name))
-                sock.settimeout(30)
-                return sock
-            except (FileNotFoundError, ConnectionRefusedError):
-                sock.close()
-                time.sleep(0.05)
+        previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.chdir(self.sockets)
+            while time.monotonic() < deadline:
+                sock = socket.socket(socket.AF_UNIX)
+                try:
+                    sock.connect(name)
+                    sock.settimeout(30)
+                    return sock
+                except (FileNotFoundError, ConnectionRefusedError):
+                    sock.close()
+                    time.sleep(0.05)
+        finally:
+            os.fchdir(previous)
+            os.close(previous)
         raise TimeoutError(f"QEMU did not open {name}")
 
     def wait_log(self, text, start=0, timeout=30):
@@ -270,8 +294,8 @@ class Desktop:
             self.qmp.close()
         if self.transcript:
             self.transcript.close()
-        for name in ("qmp", "con"):
-            (self.sockets / name).unlink(missing_ok=True)
+        if self.sockets:
+            shutil.rmtree(self.sockets, ignore_errors=True)
 
 
 def check_dialog(text, kind, screen_width, screen_height):
@@ -351,6 +375,12 @@ def harness_selftest(output):
     finally:
         (subprocess.Popen, subprocess.run, Desktop.connect,
          Desktop.wait_log, Desktop.read_console) = saved
+    try:
+        Desktop.socket_name("q" * SUN_PATH_MAX)
+    except ValueError as error:
+        assert "sun_path" in str(error), error
+    else:
+        raise AssertionError("an overlong UNIX socket name was accepted")
     print("PASS: a failed startup stops QEMU and removes its scratch files", flush=True)
 
 
