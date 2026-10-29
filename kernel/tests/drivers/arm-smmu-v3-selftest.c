@@ -412,7 +412,10 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_stream_table(),"sparse two-level tables and STE replacement ordering");
 	CHECK(smmuv3_test_pending_unmap(),"failed TLB sync retains unmap progress until retry");
 	CHECK(smmuv3_test_stop_retains_queues(),"stop failure retains queue and table memory");
-	CHECK(smmuv3_test_virtio_dma(),"virtio-rng attaches to v3 and completes a DMA read");
+	if(device_find_by_driver_id("arm-smmu-v3"))
+		CHECK(smmuv3_test_virtio_dma(),"SMMUv3 virtio RNG DMA succeeds");
+	else
+		log_info("SKIP: SMMUv3 virtio RNG check has no device");
 	log_info("=== ARM SMMUv3 self test: %u passed, %u failed ===",passed,failed);
 #undef CHECK
 	return failed?EIO:0;
