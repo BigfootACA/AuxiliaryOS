@@ -12,6 +12,7 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/binding.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/platform.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gfx2d.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/cache.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/import.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/render.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-gmu.c.o

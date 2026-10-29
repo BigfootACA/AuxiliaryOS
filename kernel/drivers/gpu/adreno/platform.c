@@ -59,7 +59,7 @@ static int lifecycle_stop(adreno_platform*gpu){return adreno_exec_stop(&gpu->exe
 static int lifecycle_abort(adreno_platform*gpu){return adreno_exec_abort(&gpu->exec);}
 static int lifecycle_start(adreno_platform*gpu){return adreno_exec_start(&gpu->exec);}
 static bool lifecycle_registered(adreno_platform*gpu){return adreno_gfx2d_registered(&gpu->exec);}
-static void lifecycle_unregister(adreno_platform*gpu){adreno_gfx2d_unregister(&gpu->exec);}
+static int lifecycle_unregister(adreno_platform*gpu){return adreno_gfx2d_unregister(&gpu->exec);}
 static int lifecycle_publish(adreno_platform*gpu){return adreno_gfx2d_register(&gpu->exec,gpu->dev);}
 static const adreno_lifecycle_ops lifecycle_ops={
 	.stop=lifecycle_stop,.abort=lifecycle_abort,.start=lifecycle_start,
@@ -77,8 +77,8 @@ static int handoff_drain(device_handoff_participant*participant,void*prepared){
 	const adreno_lifecycle_ops*ops=gpu->lifecycle;
 	gpu->was_running=gpu->exec.state==ADRENO_EXEC_RUNNING;
 	gpu->was_registered=ops->registered(gpu);
-	if(gpu->was_registered)ops->unregister(gpu);
 	gpu->drain_stage=ADRENO_DRAIN_STOPPING;
+	if((error=ops->unregister(gpu)))return error;
 	if((error=ops->stop(gpu)))return error;
 	gpu->drain_stage=ADRENO_DRAIN_RETIRING;
 	if((error=ops->retire(gpu)))return error;
@@ -184,8 +184,8 @@ static int gpu_remove(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
 	int error;
 	if(!gpu)return EINVAL;
+	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	if(gpu->handoff.registered&&(error=device_handoff_unregister(&gpu->handoff)))return error;
-	adreno_gfx2d_unregister(&gpu->exec);
 	if(gpu->initialized){
 		error=adreno_exec_stop(&gpu->exec);
 		if(error&&gpu->exec.power_on)error=adreno_exec_abort(&gpu->exec);
@@ -291,7 +291,7 @@ static int hardware_selftest(void){
 	uint32_t fence;
 	int error;
 	if(!gpu)return ENODEV;
-	adreno_gfx2d_unregister(&gpu->exec);
+	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	error=adreno_exec_nop(&gpu->exec,&fence);
 	if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
 	if(!error)dev_info(gpu->dev,"Adreno NOP fence %u passed",fence);

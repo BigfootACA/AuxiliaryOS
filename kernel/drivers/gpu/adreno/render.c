@@ -2,12 +2,14 @@
 
 #include"platform.h"
 #include<errno.h>
+#include<assert.h>
 #include<limits.h>
 #include<stdlib.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
 #include<kernel/mm/cache.h>
+#include<kernel/task/workqueue.h>
 
 #if __has_include(<kernel/interaction/display/gfx2d.h>)
 #include"gfx2d.h"
@@ -15,12 +17,6 @@
 struct adreno_gfx_timing{
 	uint64_t plan_us,map_us,device_us,cpu_us,free_us;
 };
-typedef struct adreno_gfx_mapping{
-	dma_addr_t iova,base;
-	size_t span,mapped,sg_count;
-	gfx_bo*bo;
-	bool profiled,safe;
-}adreno_gfx_mapping;
 typedef struct adreno_gfx_batch{
 	adreno_gfx_mapping**maps;
 	adreno_gfx_cache_plan cache;
@@ -39,6 +35,10 @@ static struct{
 	uint64_t last_profile;
 	size_t hint_size;
 	adreno_mem scratch[2];
+	adreno_mem retired[6];
+	bool retired_active;
+	adreno_gfx_imports imports;
+	delayed_work retire_work;
 }backend;
 
 static uint64_t microseconds(void){
@@ -59,70 +59,71 @@ static int format(color_format format,enum adreno_2d_format*out){
 	else return ENOTSUP;
 	return 0;
 }
-static bool release_mapping(adreno_gfx_mapping*mapping){
-	if(!mapping->safe&&backend.exec->power_on)return false;
-	while(mapping->mapped){
-		uint64_t iova=mapping->base+mapping->span-mapping->mapped;
-		size_t done=iommu_unmap_device(backend.dev,iova,mapping->mapped);
-		if(!done||done>mapping->mapped){
-			dev_err(backend.dev,"import unmap IOVA %#"FMT_H64" returned %zu for %zu bytes",
-				iova,done,mapping->mapped);
-			return false;
-		}
-		mapping->mapped-=done;
-	}
-	return true;
+static bool pending_retirements(void){
+	if(backend.imports.retired)return true;
+	for(unsigned i=0;i<ARRAY_SIZE(backend.retired);i++)if(backend.retired[i].cpu)return true;
+	return false;
 }
 
-static void retain_pages(adreno_gfx_mapping*mapping){
-	for(size_t i=0;i<mapping->bo->npages;i++)page_ref_inc(mapping->bo->pages[i]);
-	dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
+static void defer_memory(adreno_mem*memory,bool active){
+	for(unsigned i=0;i<ARRAY_SIZE(backend.retired);i++)if(!backend.retired[i].cpu){
+		backend.retired[i]=*memory;
+		*memory=(adreno_mem){0};
+		backend.retired_active|=active;
+		schedule_delayed_work(&backend.retire_work,100);
+		return;
+	}
+	/* One failed batch owns four allocations and two old cached buffers. */
+	assert(false);
+}
+
+static int reap_retirements(void){
+	if((backend.retired_active||adreno_gfx_import_busy(&backend.imports))&&backend.exec->power_on)
+		(void)adreno_exec_abort(backend.exec);
+	int error=adreno_gfx_import_reap(&backend.imports,!backend.exec->power_on);
+	if(backend.retired_active&&backend.exec->power_on)return EBUSY;
+	backend.retired_active=false;
+	for(unsigned i=0;i<ARRAY_SIZE(backend.retired);i++){
+		adreno_mem*memory=&backend.retired[i];
+		if(!memory->cpu)continue;
+		int result=dma_free_coherent_checked(backend.dev,memory->size,memory->cpu,memory->iova);
+		if(result)error=result;
+		else *memory=(adreno_mem){0};
+	}
+	return error;
+}
+
+static void retry_retirements(work_struct*work){
+	(void)work;
+	mutex_lock_uninterruptible(&backend.lock);
+	(void)reap_retirements();
+	if(pending_retirements())
+		schedule_delayed_work(&backend.retire_work,100);
+	mutex_unlock(&backend.lock);
 }
 
 static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	adreno_gfx_mapping*mapping;
-	dma_sg*sg;
-	size_t count=0;
 	int error;
 	uint64_t begin=microseconds();
-	const char*stage="find-iova";
 	(void)engine;
 	if(!bo||!out)return EINVAL;
-	if(!bo->pages||!bo->npages||bo->npages!=round_up(bo->offset%PAGE_SIZE+bo->size,PAGE_SIZE)/PAGE_SIZE)
-		return ENOTSUP;
-	if(!(mapping=zalloc(sizeof(*mapping))))return ENOMEM;
-	if(!(sg=calloc(bo->npages,sizeof(*sg)))){free(mapping);return ENOMEM;}
-	*mapping=(adreno_gfx_mapping){.bo=bo,.span=bo->npages*PAGE_SIZE,.safe=true};
-	for(size_t i=0;i<bo->npages;i++){
-		uint64_t physical=page_to_phys(bo->pages[i]);
-		if(count&&sg[count-1].addr+sg[count-1].len==physical)sg[count-1].len+=PAGE_SIZE;
-		else sg[count++]=(dma_sg){.addr=physical,.len=PAGE_SIZE};
-	}
-	mapping->sg_count=count;
 	mutex_lock_uninterruptible(&backend.lock);
-	const adreno_info*info=backend.exec->config->info;
-	error=iommu_find_iova_device(backend.dev,info->iova_min,info->iova_max,mapping->span,&mapping->base);
-	if(!error){
-		stage="map";
-		error=iommu_map_sg_device(backend.dev,mapping->base,sg,count,
-			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),
-			&mapping->mapped,NULL);
+	if(pending_retirements()){
+		mutex_unlock(&backend.lock);
+		return EIO;
 	}
+	const adreno_info*info=backend.exec->config->info;
+	error=adreno_gfx_import_map(&backend.imports,bo,write,info->iova_min,info->iova_max,&mapping);
 	if(error){
-		dev_err(backend.dev,"import %s: %s pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu",
-			stage,strerror(error),bo->npages,count,mapping->base,mapping->span,mapping->mapped);
-		/* A failed map owns only its successfully installed prefix. */
-		mapping->span=mapping->mapped;
-		if(!release_mapping(mapping))retain_pages(mapping);
+		dev_err(backend.dev,"import map: %s pages %zu",strerror(error),bo->npages);
 	}else{
-		mapping->iova=mapping->base+bo->offset%PAGE_SIZE;
 		*out=mapping;
 		if(cmdline_lookup("adreno_profile")>=0)dev_info(backend.dev,
-			"gfx2d BO pages=%zu sg=%zu map_us=%"FMT_U64,bo->npages,count,microseconds()-begin);
+			"gfx2d BO pages=%zu sg=%zu map_us=%"FMT_U64,bo->npages,mapping->sg_count,microseconds()-begin);
 	}
+	if(backend.imports.retired)schedule_delayed_work(&backend.retire_work,100);
 	mutex_unlock(&backend.lock);
-	free(sg);
-	if(error)free(mapping);
 	return error;
 }
 
@@ -131,9 +132,11 @@ static void unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
 	(void)engine;(void)bo;(void)write;
 	if(!mapping)return;
 	mutex_lock_uninterruptible(&backend.lock);
-	if(!release_mapping(mapping))retain_pages(mapping);
+	if(!adreno_gfx_import_close(&backend.imports,mapping,!backend.exec->power_on)){
+		dev_warn(backend.dev,"import retirement deferred until DMA and IOMMU drain");
+		schedule_delayed_work(&backend.retire_work,100);
+	}
 	mutex_unlock(&backend.lock);
-	free(mapping);
 }
 
 static bool retire(adreno_gfx_batch*batch){
@@ -141,9 +144,8 @@ static bool retire(adreno_gfx_batch*batch){
 		adreno_gfx_mapping*mapping=batch->maps[i];
 		mapping->profiled=false;
 		if(batch->safe)mapping->safe=true;
-		else gfx_bo_get(mapping->bo);
 	}
-	if(!batch->safe)dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
+	if(!batch->safe)dev_err(backend.dev,"imported mappings remain pinned until DMA retirement");
 	free(batch->maps);
 	adreno_gfx_cache_plan_free(&batch->cache);
 	return batch->safe;
@@ -160,7 +162,7 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
 		adreno_gfx_mapping*mapping=side?ops[i].dst:ops[i].src;
 		if(!mapping||mapping->profiled)continue;
-		if(mapping->bo->npages>(SIZE_MAX-batch->span)/PAGE_SIZE)return EOVERFLOW;
+		if(mapping->npages>(SIZE_MAX-batch->span)/PAGE_SIZE)return EOVERFLOW;
 		mapping->profiled=true;
 		batch->span+=mapping->span;
 		batch->mapped+=mapping->mapped;
@@ -244,6 +246,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	(void)engine;
 	if(!count||count>GFX2D_MAX_OPS)return EINVAL;
 	mutex_lock_uninterruptible(&backend.lock);
+	if(pending_retirements()){error=EIO;goto unlock;}
 	acquired=microseconds();
 	profile=enabled&&acquired-backend.last_profile>=1000000U;
 	if(profile)backend.last_profile=acquired;
@@ -393,18 +396,22 @@ out:
 		if(!error)error=EIO,stage="import-unmap";
 	}
 	if(profile)retired=microseconds();
-	if(backend.exec->power_on&&!imported.safe)goto unlock;
+	if(backend.exec->power_on&&!imported.safe){
+		for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu)defer_memory(&memory[i],true);
+		goto unlock;
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		/* Only completed jobs may return private command storage to the cache. */
 		if(!error&&i<ARRAY_SIZE(backend.scratch)&&memory[i].size<=4U*1024U*1024U){
 			adreno_mem*old=&backend.scratch[i];
 			int cleanup=old->cpu?dma_free_coherent_checked(backend.dev,old->size,old->cpu,old->iova):0;
-			*old=(adreno_mem){0};
 			if(!cleanup){*old=memory[i];continue;}
+			defer_memory(old,false);
 			dev_err(backend.dev,"retaining private command storage after failed DMA retirement");
 			if(!error)error=EIO,stage="command-retire";
 		}
 		int cleanup=dma_free_coherent_checked(backend.dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(cleanup)defer_memory(&memory[i],false);
 		if(!error&&cleanup)error=cleanup,stage="command-free";
 	}
 	if(profile&&!error){
@@ -470,6 +477,10 @@ static int register_engine(adreno_exec*exec,device*dev){
 		!exec->pixel_validated||cmdline_lookup("adreno_gfx2d")<0)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
+	backend.imports=(adreno_gfx_imports){.dev=dev};
+	memzero(backend.retired,sizeof(backend.retired));
+	backend.retired_active=false;
+	INIT_DELAYED_WORK(&backend.retire_work,retry_retirements);
 	backend.hint_size=0,backend.last_profile=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
 	backend.gpu=container_of(exec,adreno_platform,exec);
@@ -485,18 +496,29 @@ static int register_engine(adreno_exec*exec,device*dev){
 	if(error)backend.exec=NULL,backend.dev=NULL;
 	return error;
 }
-static void unregister_engine(adreno_exec*exec){
-	if(backend.exec!=exec)return;
+static int unregister_engine(adreno_exec*exec){
+	int error=0;
+	if(backend.exec!=exec)return 0;
 	gfx2d_engine_unregister(&backend.engine);
+	cancel_delayed_work_sync(&backend.retire_work);
 	mutex_lock_uninterruptible(&backend.lock);
+	error=reap_retirements();
+	if(error){
+		schedule_delayed_work(&backend.retire_work,100);
+		goto out;
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(backend.scratch);i++){
 		adreno_mem*memory=&backend.scratch[i];
-		if(memory->cpu&&dma_free_coherent_checked(backend.dev,memory->size,memory->cpu,memory->iova))
-			dev_err(backend.dev,"retaining private command storage after failed DMA retirement");
+		if(memory->cpu&&(error=dma_free_coherent_checked(backend.dev,memory->size,memory->cpu,memory->iova))){
+			defer_memory(memory,false);
+			goto out;
+		}
 		*memory=(adreno_mem){0};
 	}
-	mutex_unlock(&backend.lock);
 	backend.exec=NULL,backend.dev=NULL;
+out:
+	mutex_unlock(&backend.lock);
+	return error;
 }
 #else
 #include<kernel/interaction/display/display.h>
@@ -589,14 +611,15 @@ static int register_engine(adreno_exec*exec,device*dev){
 	if(error)backend.exec=NULL,backend.dev=NULL;
 	return error;
 }
-static void unregister_engine(adreno_exec*exec){
-	if(backend.exec!=exec)return;
+static int unregister_engine(adreno_exec*exec){
+	if(backend.exec!=exec)return 0;
 	blit2d_engine_unregister(&backend.engine);
 	backend.exec=NULL,backend.dev=NULL;
+	return 0;
 }
 #endif
 
-static bool registered(adreno_exec*exec){return exec&&backend.exec==exec;}
+static bool registered(adreno_exec*exec){return exec&&backend.exec==exec&&backend.engine.registered;}
 const adreno_gfx2d_ops adreno_shared_gfx2d_ops={
 	.register_engine=register_engine,.unregister_engine=unregister_engine,.registered=registered,
 	#if __has_include(<kernel/interaction/display/gfx2d.h>)

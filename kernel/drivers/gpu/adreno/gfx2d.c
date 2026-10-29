@@ -9,9 +9,9 @@ int adreno_gfx2d_register(adreno_exec*exec,device*dev){
 	const adreno_gfx2d_ops*render=ops(exec);
 	return render&&render->register_engine?render->register_engine(exec,dev):ENOTSUP;
 }
-void adreno_gfx2d_unregister(adreno_exec*exec){
+int adreno_gfx2d_unregister(adreno_exec*exec){
 	const adreno_gfx2d_ops*render=ops(exec);
-	if(render&&render->unregister_engine)render->unregister_engine(exec);
+	return render&&render->unregister_engine?render->unregister_engine(exec):0;
 }
 bool adreno_gfx2d_registered(adreno_exec*exec){
 	const adreno_gfx2d_ops*render=ops(exec);

@@ -6,6 +6,25 @@
 #include<kernel/mm/cache.h>
 #include<kernel/soc/dma.h>
 
+typedef struct adreno_gfx_mapping{
+	struct adreno_gfx_mapping*next;
+	dma_addr_t iova,base;
+	size_t span,mapped,sg_count,npages;
+	page**pages;
+	bool profiled,safe;
+}adreno_gfx_mapping;
+
+typedef struct adreno_gfx_imports{
+	device*dev;
+	adreno_gfx_mapping*retired;
+}adreno_gfx_imports;
+
+extern int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
+	uint64_t first,uint64_t last,adreno_gfx_mapping**out);
+extern bool adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,bool idle);
+extern int adreno_gfx_import_reap(adreno_gfx_imports*imports,bool idle);
+extern bool adreno_gfx_import_busy(const adreno_gfx_imports*imports);
+
 typedef struct adreno_gfx_cache_plan{
 	cache_range*read,*write,*clean;
 	size_t reads,writes,cleans;

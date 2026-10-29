@@ -16,7 +16,7 @@ typedef struct device device;
 typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
 typedef struct adreno_gfx2d_ops{
 	int(*register_engine)(adreno_exec*exec,device*dev);
-	void(*unregister_engine)(adreno_exec*exec);
+	int(*unregister_engine)(adreno_exec*exec);
 	bool(*registered)(adreno_exec*exec);
 	int(*test_aperture)(adreno_exec*exec,uint64_t*iova,size_t*size);
 }adreno_gfx2d_ops;

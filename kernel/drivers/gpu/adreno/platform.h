@@ -38,7 +38,7 @@ typedef struct adreno_lifecycle_ops{
 	int(*retire)(struct adreno_platform*gpu);
 	int(*restore)(struct adreno_platform*gpu);
 	bool(*registered)(struct adreno_platform*gpu);
-	void(*unregister)(struct adreno_platform*gpu);
+	int(*unregister)(struct adreno_platform*gpu);
 	int(*publish)(struct adreno_platform*gpu);
 }adreno_lifecycle_ops;
 enum adreno_drain_stage{ADRENO_DRAIN_NONE,ADRENO_DRAIN_STOPPING,ADRENO_DRAIN_RETIRING,ADRENO_DRAIN_DONE};
@@ -89,7 +89,7 @@ extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);
 extern int adreno_gfx2d_register(adreno_exec*exec,device*dev);
-extern void adreno_gfx2d_unregister(adreno_exec*exec);
+extern int adreno_gfx2d_unregister(adreno_exec*exec);
 extern bool adreno_gfx2d_registered(adreno_exec*exec);
 extern int adreno_gfx2d_test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size);
 extern void adreno_handoff_setup(adreno_platform*gpu);

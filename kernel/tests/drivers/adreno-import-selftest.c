@@ -12,7 +12,7 @@ typedef struct import_model{
 	device consumer,owner,*provider_dev;
 	fdt tree;
 	uint32_t storage[256];
-	unsigned maps,flushes,fail_at,seed;
+	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps;
 }import_model;
 
 static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer){
@@ -35,7 +35,10 @@ static int map(iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,u
 	return arm_lpae_map(&m->table,iova,physical,size,prot);
 }
 static size_t unmap(iommu_domain*domain,uint64_t iova,size_t size){
-	return arm_lpae_unmap(&((import_model*)domain->private)->table,iova,size);
+	import_model*m=domain->private;
+	m->unmaps++;
+	if(m->fail_unmaps){m->fail_unmaps--;return 0;}
+	return arm_lpae_unmap(&m->table,iova,size);
 }
 static uint64_t translate(iommu_domain*domain,uint64_t iova){
 	return arm_lpae_iova_to_phys(&((import_model*)domain->private)->table,iova);
@@ -220,6 +223,66 @@ out:
 	return error;
 }
 
+static int retirement_stress(import_model*m){
+	adreno_gfx_imports unsupported={.dev=&m->consumer};
+	gfx_bo unbacked={0};
+	adreno_gfx_mapping*unused=NULL;
+	if(adreno_gfx_import_map(&unsupported,&unbacked,true,0x40000000U,0x40ffffffU,&unused)!=ENOTSUP||
+		unused||unsupported.retired)return EIO;
+	for(unsigned mode=0;mode<3;mode++){
+		adreno_gfx_imports imports={.dev=&m->consumer};
+		adreno_gfx_mapping*mapping=NULL;
+		gfx_bo*bo=NULL;
+		page*pages[2]={0};
+		unsigned held=0;
+		int error=gfx_bo_create(64,256,256,FORMAT_RGBA8888,&bo);
+		if(error)return error;
+		pages[0]=pages[1]=bo->pages[0];
+		for(size_t i=1;i<bo->npages;i++){
+			if(page_to_pfn(bo->pages[i])<page_to_pfn(pages[0]))pages[0]=bo->pages[i];
+			if(page_to_pfn(bo->pages[i])>page_to_pfn(pages[1]))pages[1]=bo->pages[i];
+		}
+		for(unsigned i=0;i<2;i++){
+			if(page_ref_inc(pages[i])<=0){error=EFAULT;goto out;}
+			held++;
+		}
+		gfx_bo view={.pages=pages,.npages=2,.size=2*PAGE_SIZE,.backing_valid=true};
+		m->fail_at=mode==2?m->maps+2:0;
+		m->fail_unmaps=mode==2?1:0;
+		error=adreno_gfx_import_map(&imports,&view,true,0x40000000U,0x40ffffffU,&mapping);
+		if(mode==2){
+			if(error!=EIO||mapping||!imports.retired||imports.retired->mapped!=PAGE_SIZE){error=EIO;goto out;}
+		}else{
+			if(error)goto out;
+			mapping->safe=mode!=0;
+			unsigned before=m->unmaps;
+			if(mode==1)m->fail_unmaps=1;
+			if(adreno_gfx_import_close(&imports,mapping,false)||
+				(mode==0&&m->unmaps!=before)){error=EIO;goto out;}
+		}
+		gfx_bo_put(bo);bo=NULL;
+		for(unsigned i=0;i<2;i++)if(page_ref_read(pages[i])!=2){error=EIO;goto out;}
+		if(mode==0){
+			unsigned before=m->unmaps;
+			if(adreno_gfx_import_reap(&imports,false)!=EBUSY||m->unmaps!=before){error=EIO;goto out;}
+			m->fail_unmaps=1;
+			if(adreno_gfx_import_reap(&imports,true)!=EBUSY){error=EIO;goto out;}
+		}
+		error=adreno_gfx_import_reap(&imports,true);
+		if(error||imports.retired){error=EIO;goto out;}
+		for(unsigned i=0;i<2;i++)if(page_ref_read(pages[i])!=1){error=EIO;goto out;}
+		if(iommu_iova_to_phys_device(&m->consumer,0x40000000U)!=UINT64_MAX)error=EIO;
+out:
+		m->fail_at=m->fail_unmaps=0;
+		(void)adreno_gfx_import_reap(&imports,true);
+		gfx_bo_put(bo);
+		for(unsigned i=0;i<held;i++)if(page_ref_dec(pages[i])==0)free_page(pages[i]);
+		if(error){log_error("import retirement mode %u failed",mode);return error;}
+	}
+	log_info("Adreno imported DMA pins, failed-map rollback and failed-unmap retries passed");
+	return 0;
+}
+
 static int adreno_import_selftest(void){
 	/* Driver tombstones retain the tree and callback context. */
 	import_model*m=zalloc(sizeof(*m));
@@ -229,6 +292,7 @@ static int adreno_import_selftest(void){
 	if(!error){
 		error=mapping_stress(m);
 		if(error)log_error("fragmented import seed %u maps %u flushes %u failed",m->seed,m->maps,m->flushes);
+		if(!error)error=retirement_stress(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}
