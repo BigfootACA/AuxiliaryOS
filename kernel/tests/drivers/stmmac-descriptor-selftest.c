@@ -341,6 +341,28 @@ static bool descriptor_tx(struct stmmac_test *test)
 		return false;
 	flags = spinlock_lock_irqsave(&priv->state_lock);
 	stats = spinlock_lock_irqsave(&priv->netdev->lock);
+	bool batched = priv->tx_used == 2 &&
+		priv->netdev->tx_wake_generation == generation;
+
+	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	if (!batched)
+		return false;
+	for (unsigned int i = 2; i < 16; i++)
+		if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
+			return false;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	for (unsigned int i = 0; i < 16; i++) {
+		desc = &priv->tx_desc[(priv->tx_tail + i) % STMMAC_TX_RING_SIZE];
+		owner = legacy ? &desc->des0 : &desc->des3;
+		__atomic_store_n(owner, htole32(le32toh(*owner) & ~BIT(31)),
+				 __ATOMIC_RELEASE);
+	}
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
+		return false;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	stats = spinlock_lock_irqsave(&priv->netdev->lock);
 	bool reclaimed = priv->tx_used == 1 &&
 		priv->netdev->tx_wake_generation == generation;
 

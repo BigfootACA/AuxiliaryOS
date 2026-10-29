@@ -465,7 +465,7 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	stmmac_desc*desc;
 	stmmac_buffer*buffer;
 	uintn_t flags;
-	unsigned index;
+	unsigned int index,frames;
 	if (unlikely(!priv || !priv->descs || !packet || length < ETH_HLEN ||
 		     length > (size_t)dev->mtu + ETH_HLEN ||
 		     length > STMMAC_BUFFER_SIZE ||
@@ -476,7 +476,9 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 		RET(ENETDOWN);
 	}
-	stmmac_tx_reclaim_locked(priv);
+	frames=priv->plat->dma_config?priv->plat->dma_config->tx_coal_frames:0;
+	if(frames<2||priv->tx_used>=frames)
+		stmmac_tx_reclaim_locked(priv);
 	if(priv->tx_used==STMMAC_TX_RING_SIZE){
 		(void)netdev_tx_stop(dev);
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
@@ -489,8 +491,7 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	mem_barrier();
 	priv->descs->prepare_tx(desc, buffer->hw, length,
 				index == STMMAC_TX_RING_SIZE - 1,
-		stmmac_coalesce_interrupt(index,priv->plat->dma_config?
-			priv->plat->dma_config->tx_coal_frames:0));
+		stmmac_coalesce_interrupt(index,frames));
 	mem_barrier();
 	priv->tx_head=(index+1)%STMMAC_TX_RING_SIZE;
 	priv->tx_used++;
