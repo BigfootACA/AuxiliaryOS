@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Compression"
+
+comment "Codecs used by the initramfs unpacker"
+
+config COMPRESS_DEFLATE
+	bool "Raw deflate"
+	default y if FULL
+
+config COMPRESS_ZLIB
+	bool "zlib"
+	default y if FULL
+
+config COMPRESS_GZIP
+	bool "gzip"
+	default y if FULL
+
+config COMPRESS_XZ
+	bool "xz"
+	default y if FULL
+
+config COMPRESS_LZMA
+	bool "lzma alone"
+	default y if FULL
+
+config COMPRESS_BZIP2
+	bool "bzip2"
+	default y if FULL
+
+config COMPRESS_LZ4
+	bool "lz4 frame"
+	default y if FULL
+
+config COMPRESS_LZ4_LEGACY
+	bool "legacy lz4 block stream"
+	default y if FULL
+
+config COMPRESS_ZSTD
+	bool "zstd"
+	default y if FULL
+
+endmenu

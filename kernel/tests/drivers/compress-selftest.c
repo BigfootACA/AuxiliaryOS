@@ -12,7 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../fixtures/compress-vectors.h"
-#include"../../../libs/compress/internal.h"
+#include"../../../kernel/lib/compress/internal.h"
 
 static unsigned passed,failed;
 
@@ -126,6 +126,40 @@ static void vector_tests(void){
 		&used,NULL)&&!used,"empty deflate");
 	check(!decode_raw(gzip,compress_gzip_two,sizeof(compress_gzip_two),out,sizeof(out),
 		&used,NULL)&&used==8&&!memcmp(out,"one\ntwo\n",8),"concatenated gzip members");
+}
+
+static void lz4_zstd_tests(void){
+	compressor*lz4=compressor_get_by_name("lz4");
+	compressor*legacy=compressor_get_by_name("lz4-legacy");
+	compressor*zstd=compressor_get_by_name("zstd");
+	uint8_t out[256];
+	size_t used;
+	check(lz4&&legacy&&zstd,"register lz4, lz4 legacy and zstd");
+	if(!lz4||!legacy||!zstd)return;
+	check(compressor_get_by_format(compress_lz4_frame_hello,4)==lz4,
+		"lz4 frame magic probe");
+	check(compressor_get_by_format(compress_lz4_legacy_hello,4)==legacy,
+		"lz4 legacy magic probe");
+	check(compressor_get_by_format(compress_zstd_hello,4)==zstd,
+		"zstd magic probe");
+	check(!decode_raw(lz4,compress_lz4_frame_hello,
+		sizeof(compress_lz4_frame_hello),out,sizeof(out),&used,NULL)&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"lz4 frame known answer");
+	check(!decode_raw(legacy,compress_lz4_legacy_hello,
+		sizeof(compress_lz4_legacy_hello),out,sizeof(out),&used,NULL)&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"lz4 legacy known answer");
+	check(!decode_raw(zstd,compress_zstd_hello,
+		sizeof(compress_zstd_hello),out,sizeof(out),&used,NULL)&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"zstd known answer");
+	check(decode_raw(legacy,compress_lz4_legacy_hello,
+		sizeof(compress_lz4_legacy_hello)-1,out,sizeof(out),&used,NULL)==
+		EBADMSG,"truncated lz4 legacy block");
+	check(decode_raw(zstd,compress_zstd_hello,
+		sizeof(compress_zstd_hello)-1,out,sizeof(out),&used,NULL)==
+		EBADMSG,"truncated zstd frame");
 }
 
 static void next_options(compressor*c,compressor_options*opts){
@@ -524,14 +558,14 @@ static void allocator_tests(void){
 
 static size_t member_offset(compressor*c,const void*in,size_t len){
 	const uint8_t*bytes=in;
-	size_t need=c->format==COMPRESSOR_FORMAT_XZ?6:
-		c->format==COMPRESSOR_FORMAT_BZIP2?4:3;
+	size_t need=!strcmp(c->name,"xz")?6:
+		!strcmp(c->name,"bzip2")?4:3;
 	for(size_t i=1;i+need<=len;i++){
-		if(c->format==COMPRESSOR_FORMAT_GZIP)
+		if(!strcmp(c->name,"gzip"))
 			if(!memcmp(bytes+i,compress_gzip_hello,3))return i;
-		if(c->format==COMPRESSOR_FORMAT_XZ)
+		if(!strcmp(c->name,"xz"))
 			if(!memcmp(bytes+i,compress_xz_hello,6))return i;
-		if(c->format==COMPRESSOR_FORMAT_BZIP2&&bytes[i]=='B'&&bytes[i+1]=='Z'&&
+		if(!strcmp(c->name,"bzip2")&&bytes[i]=='B'&&bytes[i+1]=='Z'&&
 			bytes[i+2]=='h'&&bytes[i+3]>='1'&&bytes[i+3]<='9')return i;
 	}
 	return 0;
@@ -669,6 +703,7 @@ static void stream_test(void){
 static int compress_selftest(void){
 	passed=failed=0;
 	vector_tests();
+	lz4_zstd_tests();
 	allocator_tests();
 	next_codec_tests();
 	boundary_tests();

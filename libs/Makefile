@@ -26,7 +26,6 @@ include $(TOPDIR)/libs/micropython/Makefile
 include $(TOPDIR)/libs/script-math/Makefile
 include $(TOPDIR)/libs/hivex/Makefile
 include $(TOPDIR)/libs/libbcdedit/Makefile
-include $(TOPDIR)/libs/compress/Makefile
 include $(TOPDIR)/libs/tinycc/Makefile
 include $(TOPDIR)/libs/wamr/Makefile
 include $(TOPDIR)/libs/libzip/Makefile

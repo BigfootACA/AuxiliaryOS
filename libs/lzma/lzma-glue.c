@@ -5,7 +5,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<stdint.h>
-#include"../compress/internal.h"
+#include"../../kernel/lib/compress/internal.h"
 #include"upstream/C/LzmaDec.h"
 
 #define LZMA_HEADER_SIZE 13
@@ -218,7 +218,7 @@ static const compressor_codec_ops lzma_ops={
 	.close=lzma_close,
 };
 
-static const compressor_codec lzma_codec={
+const compressor_codec compressor_lzma_codec={
 	.abi=COMPRESSOR_CODEC_ABI,
 	.name="lzma",
 	.priority=10,
@@ -226,8 +226,3 @@ static const compressor_codec lzma_codec={
 	.memory=lzma_memory,
 	.ops=&lzma_ops,
 };
-
-int compressor_lzma_register(void){
-	int r=compressor_codec_register(&lzma_codec);
-	return r==EEXIST?0:r;
-}

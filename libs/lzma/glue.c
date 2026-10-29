@@ -5,7 +5,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<stdint.h>
-#include"../compress/internal.h"
+#include"../../kernel/lib/compress/internal.h"
 #include"upstream/C/7zCrc.h"
 #include"upstream/C/Xz.h"
 #include"upstream/C/XzCrc64.h"
@@ -187,7 +187,7 @@ static const compressor_codec_ops xz_ops={
 	.close=xz_close,
 };
 
-static const compressor_codec xz_codec={
+const compressor_codec compressor_xz_codec={
 	.abi=COMPRESSOR_CODEC_ABI,
 	.name="xz",
 	.priority=10,
@@ -196,10 +196,13 @@ static const compressor_codec xz_codec={
 	.ops=&xz_ops,
 };
 
-int compressor_xz_register(void){
-	int r;
+static void lzma_crc_init(void);
+#ifdef KERNEL
+KERNEL_CONSTRUCTOR(lzma_crc_init);
+#else
+cdecl_attr_constructor static void lzma_crc_init(void);
+#endif
+static void lzma_crc_init(void){
 	CrcGenerateTable();
 	Crc64GenerateTable();
-	r=compressor_codec_register(&xz_codec);
-	return r==EEXIST?0:r;
 }

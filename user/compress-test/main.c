@@ -7,7 +7,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include"../../libs/compress/internal.h"
+#include"../../kernel/lib/compress/internal.h"
 #include"../../kernel/tests/fixtures/compress-vectors.h"
 
 static unsigned checks,failures;
@@ -154,6 +154,12 @@ static void lookups(void){
 	check(compressor_get_by_format(compress_zlib_hello,2)==zlib,"zlib header magic");
 	check(compressor_get_by_format(compress_deflate_hello,sizeof(compress_deflate_hello))==NULL,
 		"raw deflate has no reliable magic");
+	check(compressor_get_by_format(compress_lz4_frame_hello,4)==
+		compressor_get_by_name("lz4"),"lz4 frame magic");
+	check(compressor_get_by_format(compress_lz4_legacy_hello,4)==
+		compressor_get_by_name("lz4-legacy"),"lz4 legacy magic");
+	check(compressor_get_by_format(compress_zstd_hello,4)==
+		compressor_get_by_name("zstd"),"zstd magic");
 	check(compressor_is_compressed(compress_gzip_empty,sizeof(compress_gzip_empty)),"compressed probe");
 	check(!compressor_is_compressed(compress_deflate_hello,sizeof(compress_deflate_hello)),
 		"raw data is not reported as compressed");
@@ -166,17 +172,14 @@ static void lookups(void){
 }
 
 static void api_tests(void){
-	compressor missing={
-		.name="missing",.codec="missing",.format=COMPRESSOR_FORMAT_ZLIB,
-		.capabilities=COMPRESSOR_CAP_DECOMPRESS,.level_min=0,.level_max=9,
-	};
+	compressor*xz=compressor_get_by_name("xz");
 	compressor_options opts;
 	compressor_stream*s=NULL;
-	compressor_options_init(&missing,&opts);
+	compressor_options_init(xz,&opts);
 	opts.output_limit=16;
 	errno=EACCES;
-	check(compressor_stream_open(&missing,COMPRESSOR_OP_DECOMPRESS,&opts,&s)==ENOTSUP&&
-		errno==ENOTSUP&&!s,"provider failure is not masked by stale errno");
+	check(compressor_stream_open(xz,COMPRESSOR_OP_COMPRESS,&opts,&s)==ENOTSUP&&
+		errno==ENOTSUP&&!s,"decoder-only codec is not masked by stale errno");
 	errno=EACCES;
 	check(!compressor_get_by_name("no-such-codec")&&errno==ENOENT,
 		"lookup failure does not depend on stale errno");
@@ -201,6 +204,15 @@ static void decode_vectors(void){
 	decode_expect(raw,compress_deflate_empty,sizeof(compress_deflate_empty),"",0,NULL,"empty deflate");
 	decode_expect(gzip,compress_gzip_two,sizeof(compress_gzip_two),"one\ntwo\n",8,NULL,
 		"concatenated gzip members");
+	decode_expect(compressor_get_by_name("lz4"),compress_lz4_frame_hello,
+		sizeof(compress_lz4_frame_hello),compress_text,strlen(compress_text),
+		NULL,"lz4 frame vector");
+	decode_expect(compressor_get_by_name("lz4-legacy"),compress_lz4_legacy_hello,
+		sizeof(compress_lz4_legacy_hello),compress_text,strlen(compress_text),
+		NULL,"lz4 legacy vector");
+	decode_expect(compressor_get_by_name("zstd"),compress_zstd_hello,
+		sizeof(compress_zstd_hello),compress_text,strlen(compress_text),
+		NULL,"zstd vector");
 	decode_expect(zlib,compress_zlib_dictionary,sizeof(compress_zlib_dictionary),
 		compress_text,strlen(compress_text),&opts,"zlib preset dictionary");
 }
@@ -714,14 +726,14 @@ static void allocator_tests(void){
 
 static size_t member_offset(compressor*c,const void*in,size_t len){
 	const uint8_t*bytes=in;
-	size_t need=c->format==COMPRESSOR_FORMAT_XZ?6:
-		c->format==COMPRESSOR_FORMAT_BZIP2?4:3;
+	size_t need=!strcmp(c->name,"xz")?6:
+		!strcmp(c->name,"bzip2")?4:3;
 	for(size_t i=1;i+need<=len;i++){
-		if(c->format==COMPRESSOR_FORMAT_GZIP)
+		if(!strcmp(c->name,"gzip"))
 			if(!memcmp(bytes+i,compress_gzip_hello,3))return i;
-		if(c->format==COMPRESSOR_FORMAT_XZ)
+		if(!strcmp(c->name,"xz"))
 			if(!memcmp(bytes+i,compress_xz_hello,6))return i;
-		if(c->format==COMPRESSOR_FORMAT_BZIP2&&bytes[i]=='B'&&bytes[i+1]=='Z'&&
+		if(!strcmp(c->name,"bzip2")&&bytes[i]=='B'&&bytes[i+1]=='Z'&&
 			bytes[i+2]=='h'&&bytes[i+3]>='1'&&bytes[i+3]<='9')return i;
 	}
 	return 0;

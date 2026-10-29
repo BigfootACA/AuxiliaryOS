@@ -67,3 +67,9 @@
 [submodule "libs/wamr/upstream"]
 	path = libs/wamr/upstream
 	url = https://github.com/bytecodealliance/wasm-micro-runtime.git
+[submodule "libs/lz4/upstream"]
+	path = libs/lz4/upstream
+	url = https://github.com/lz4/lz4.git
+[submodule "libs/zstd/upstream"]
+	path = libs/zstd/upstream
+	url = https://github.com/facebook/zstd.git

@@ -7,7 +7,7 @@
 #include<stdlib.h>
 #include<stdint.h>
 #include<string.h>
-#include"internal.h"
+#include"../../kernel/lib/compress/internal.h"
 #ifdef KERNEL
 #include<linux/zlib.h>
 #else
@@ -226,7 +226,7 @@ static const compressor_codec_ops zlib_ops={
 	.close=zlib_close,
 };
 
-static const compressor_codec zlib_codec={
+const compressor_codec compressor_zlib_codec={
 	.abi=COMPRESSOR_CODEC_ABI,
 	.name="zlib",
 	.priority=10,
@@ -238,8 +238,3 @@ static const compressor_codec zlib_codec={
 	.memory=zlib_memory,
 	.ops=&zlib_ops,
 };
-
-int compressor_zlib_register(void){
-	int r=compressor_codec_register(&zlib_codec);
-	return r==EEXIST?0:r;
-}

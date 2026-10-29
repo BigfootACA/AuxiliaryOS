@@ -1,20 +1,51 @@
-target-user-libcompress += $(addprefix $(O)/user/libcompress/,$(patsubst %.c,%.c.o,$(compress-core-src)))
+include $(TOPDIR)/kernel/lib/compress/sources.mk
+
+target-user-libcompress += $(addprefix $(O)/user/libcompress/,$(patsubst %.c,%.c.o,$(compress-format-src)))
+
+ifdef compress-need-zlib
+target-user-libcompress += $(O)/user/libcompress/zlib/glue.c.o
 target-user-libcompress += $(addprefix $(O)/user/libcompress/zlib/,$(patsubst %.c,%.c.o,$(notdir $(compress-zlib-user-src))))
+endif
+
+ifdef compress-need-lzma
 target-user-libcompress += $(addprefix $(O)/user/libcompress/lzma-adapter/,$(patsubst %.c,%.c.o,$(compress-lzma-adapter-src)))
 target-user-libcompress += $(addprefix $(O)/user/libcompress/lzma/,$(patsubst %.c,%.c.o,$(compress-lzma-src)))
-target-user-libcompress += $(addprefix $(O)/user/libcompress/bzip2-adapter/,$(patsubst %.c,%.c.o,$(compress-bzip2-adapter-src)))
-target-user-libcompress += $(addprefix $(O)/user/libcompress/bzip2/,$(patsubst %.c,%.c.o,$(compress-bzip2-user-src)))
+endif
 
-$(O)/user/libcompress/%.c.o: $(TOPDIR)/libs/compress/%.c $(O)/include/config.h $(build-options-stamp)
+ifdef compress-need-bzip2
+target-user-libcompress += $(O)/user/libcompress/bzip2-adapter/glue.c.o
+target-user-libcompress += $(addprefix $(O)/user/libcompress/bzip2/,$(patsubst %.c,%.c.o,$(compress-bzip2-user-src)))
+endif
+
+ifdef compress-need-lz4
+target-user-libcompress += $(O)/user/libcompress/lz4/compress.c.o
+target-user-libcompress += $(addprefix $(O)/user/libcompress/lz4/lib/,$(patsubst %.c,%.c.o,$(compress-lz4-src)))
+endif
+
+ifdef compress-need-zstd
+target-user-libcompress += $(O)/user/libcompress/zstd/compress.c.o
+target-user-libcompress += $(addprefix $(O)/user/libcompress/zstd/common/,$(patsubst %.c,%.c.o,$(compress-zstd-common-src)))
+target-user-libcompress += $(addprefix $(O)/user/libcompress/zstd/decompress/,$(patsubst %.c,%.c.o,$(compress-zstd-decompress-src)))
+endif
+
+$(O)/user/libcompress/%.c.o: $(TOPDIR)/kernel/lib/compress/%.c $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
+$(O)/user/libcompress/zlib/glue.c.o: $(TOPDIR)/libs/zlib/glue.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-DZ_PREFIX -DZ_SOLO -I$(TOPDIR)/libs/zlib/upstream -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
 $(O)/user/libcompress/zlib/%.c.o: $(TOPDIR)/libs/zlib/upstream/%.c $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
-	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -DZ_PREFIX -DZ_SOLO -fPIC -c $< -o $@";\
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -DZ_PREFIX -DZ_SOLO -fPIC \
+		-I$(TOPDIR)/libs/zlib/upstream -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/user/libcompress/lzma-adapter/%.c.o: $(TOPDIR)/libs/lzma/%.c $(O)/include/config.h $(build-options-stamp)
@@ -35,7 +66,7 @@ $(O)/user/libcompress/lzma/%.c.o: $(TOPDIR)/libs/lzma/upstream/C/%.c $(O)/includ
 		-c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/user/libcompress/bzip2-adapter/%.c.o: $(TOPDIR)/libs/bzip2/%.c $(O)/include/config.h $(build-options-stamp)
+$(O)/user/libcompress/bzip2-adapter/glue.c.o: $(TOPDIR)/libs/bzip2/glue.c $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
@@ -48,8 +79,47 @@ $(O)/user/libcompress/bzip2/%.c.o: $(TOPDIR)/libs/bzip2/upstream/%.c $(O)/includ
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
 		-DBZ_NO_STDIO -Wno-unused-parameter -Wno-unused-but-set-variable \
 		-Wno-implicit-fallthrough $(stack-warning-only) -fno-lto \
-		-I$(TOPDIR)/libs/bzip2/upstream \
+		-I$(TOPDIR)/libs/bzip2/upstream -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/libcompress/lz4/compress.c.o: $(TOPDIR)/libs/lz4/compress.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-I$(TOPDIR)/libs/lz4/upstream/lib -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/libcompress/lz4/lib/%.c.o: $(TOPDIR)/libs/lz4/upstream/lib/%.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-std=gnu11 -include stdint.h -DLZ4_HEAPMODE=1 -DLZ4F_HEAPMODE=1 -w -fno-lto -I$(TOPDIR)/libs/lz4/upstream/lib \
 		-c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/libcompress/zstd/compress.c.o: $(TOPDIR)/libs/zstd/compress.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-I$(TOPDIR)/libs/zstd/upstream/lib -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/libcompress/zstd/common/%.c.o: $(TOPDIR)/libs/zstd/upstream/lib/common/%.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-DZSTD_NO_INTRINSICS -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
+		-I$(TOPDIR)/libs/zstd/upstream/lib/common \
+		-c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/libcompress/zstd/decompress/%.c.o: $(TOPDIR)/libs/zstd/upstream/lib/decompress/%.c $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
+		-DZSTD_NO_INTRINSICS -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
+		-I$(TOPDIR)/libs/zstd/upstream/lib/common \
+		-I$(TOPDIR)/libs/zstd/upstream/lib/decompress -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/user/libcompress.so: $(target-user-libcompress) $(O)/user/libc.so

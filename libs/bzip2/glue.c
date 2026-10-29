@@ -6,7 +6,7 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<stdint.h>
-#include"../compress/internal.h"
+#include"../../kernel/lib/compress/internal.h"
 #define BZ_NO_STDIO 1
 #include"upstream/bzlib.h"
 
@@ -345,7 +345,7 @@ static const compressor_codec_ops bzip2_ops={
 	.close=bzip2_close,
 };
 
-static const compressor_codec bzip2_codec={
+const compressor_codec compressor_bzip2_codec={
 	.abi=COMPRESSOR_CODEC_ABI,
 	.name="bzip2",
 	.priority=10,
@@ -357,8 +357,3 @@ static const compressor_codec bzip2_codec={
 	.memory=bzip2_memory,
 	.ops=&bzip2_ops,
 };
-
-int compressor_bzip2_register(void){
-	int r=compressor_codec_register(&bzip2_codec);
-	return r==EEXIST?0:r;
-}

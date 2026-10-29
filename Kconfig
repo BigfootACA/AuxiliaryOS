@@ -19,6 +19,7 @@ config ARM64
 	def_bool "$(ARCH)" = "arm64"
 
 source "kernel/module/Kconfig"
+source "kernel/lib/Kconfig"
 source "kernel/fs/Kconfig"
 source "kernel/drivers/Kconfig"
 source "kernel/tests/Kconfig"

@@ -39,6 +39,8 @@ typedef enum compressor_checksum{
 #define COMPRESSOR_F_ALLOW_TRAILING (1U<<0)
 #define COMPRESSOR_F_NO_CONCAT (1U<<1)
 #define COMPRESSOR_F_ACCELERATE (1U<<2)
+/* Stop after the current member; the caller owns the following bytes. */
+#define COMPRESSOR_F_SINGLE_MEMBER (1U<<3)
 
 typedef enum compressor_capability{
 	COMPRESSOR_CAP_COMPRESS   = 1U<<0,
