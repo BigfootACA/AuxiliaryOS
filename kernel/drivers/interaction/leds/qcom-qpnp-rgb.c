@@ -21,6 +21,8 @@ typedef struct qpnp_rgb_led{
 	uint64_t period;
 	uint8_t mask;
 	led_pattern*pattern;
+	uint8_t*raw_duty;
+	unsigned duty_count,flags;
 }qpnp_rgb_led;
 
 struct qpnp_rgb{
@@ -52,10 +54,15 @@ static int qpnp_rgb_pattern(led_device*led,const led_pattern*pattern,unsigned co
 		if(pattern[i].brightness!=pattern[i+1].brightness||pattern[i+1].delta_t)goto out;
 		steps[i/2]=(pwm_pattern_entry){
 			.duty_cycle_ns=l->period*pattern[i].brightness/led->max_brightness,
+			.raw_value=(l->flags&PWM_PATTERN_RAW)&&pattern==l->led.default_pattern&&
+				l->raw_duty&&l->duty_count==count/2?
+				l->raw_duty[i/2]:pattern[i].brightness*511/led->max_brightness,
 			.duration_ms=pattern[i].delta_t,
 		};
 	}
-	r=pwm_apply_pattern(l->pwm,&state,steps,count/2,repeat);
+	unsigned flags=l->flags&~PWM_PATTERN_LOOP;
+	if(repeat==-1)flags|=PWM_PATTERN_LOOP;
+	r=pwm_apply_pattern(l->pwm,&state,steps,count/2,flags);
 	if(!r)r=spmi_update_bits(&l->rgb->spmi,l->rgb->base+0x46,l->mask,l->mask);
 	if(r){state.enabled=false;(void)pwm_apply_state(l->pwm,&state);}
 out:
@@ -74,26 +81,34 @@ static const led_ops qpnp_rgb_ops={
 static int qpnp_rgb_pattern_parse(qpnp_rgb_led*l,of_node*node){
 	int length;
 	const uint8_t*duty=fdt_getprop(of_node_get_fdt(node),node->node,"qcom,duty-pcts",&length);
-	uint32_t step,flags=3,pause_lo=0,pause_hi=0,value;
+	uint32_t step,flags=PWM_PATTERN_LOOP|PWM_PATTERN_RAMP_UP,pause_lo=0,pause_hi=0,value;
 	if(!duty)return length==-FDT_ERR_NOTFOUND?0:EINVAL;
 	if(length<2||length>64||of_read_u32(node,"qcom,ramp-step-ms",&step)||!step||step>=512)return EINVAL;
 	if(!of_read_u32(node,"qcom,idx-len",&value)&&value!=(unsigned)length)return EINVAL;
 	if(!of_read_u32(node,"qcom,lut-flags",&value))flags=value;
 	if(!of_read_u32(node,"qcom,pause-lo",&value))pause_lo=value;
 	if(!of_read_u32(node,"qcom,pause-hi",&value))pause_hi=value;
-	if(flags&~3U||pause_lo>254*step||pause_hi>254*step)return ENOTSUP;
+	if(flags&~PWM_PATTERN_FLAGS_MASK||pause_lo>254*step||pause_hi>254*step)return ENOTSUP;
+	for(int i=0;i<length;i++)if(duty[i]>(flags&PWM_PATTERN_RAW?255U:100U))return ERANGE;
 	if(!(l->pattern=zalloc(length*2*sizeof(*l->pattern))))return ENOMEM;
+	if((flags&PWM_PATTERN_RAW)&&!(l->raw_duty=malloc(length))){
+		free(l->pattern);l->pattern=NULL;
+		return ENOMEM;
+	}
+	l->flags=flags;l->duty_count=length;
 	for(int i=0;i<length;i++){
-		unsigned index=flags&2?i:length-1-i;
-		if(duty[index]>100)return ERANGE;
-		l->pattern[2*i]=(led_pattern){.brightness=duty[index]*255/100,.delta_t=step};
+		unsigned brightness=flags&PWM_PATTERN_RAW?duty[i]:duty[i]*255/100;
+		if(flags&PWM_PATTERN_RAW)l->raw_duty[i]=duty[i];
+		l->pattern[2*i]=(led_pattern){.brightness=brightness,.delta_t=step};
 		l->pattern[2*i+1].brightness=l->pattern[2*i].brightness;
 	}
-	l->pattern[0].delta_t+=pause_lo;
-	l->pattern[2*(length-1)].delta_t+=pause_hi;
+	if((flags&PWM_PATTERN_PAUSE_LO)&&pause_lo)
+		l->pattern[0].delta_t=step*(pause_lo/step+1);
+	if((flags&PWM_PATTERN_PAUSE_HI)&&pause_hi)
+		l->pattern[2*(length-1)].delta_t=step*(pause_hi/step+1);
 	l->led.default_pattern=l->pattern;
 	l->led.default_pattern_length=length*2;
-	l->led.default_pattern_repeat=flags&1?-1:1;
+	l->led.default_pattern_repeat=flags&PWM_PATTERN_LOOP?-1:1;
 	return 0;
 }
 
@@ -108,6 +123,7 @@ static int qpnp_rgb_remove(device*dev){
 		if(l->pwm){pwm_put(l->pwm);l->pwm=NULL;}
 		free(l->name);l->name=NULL;
 		free(l->pattern);l->pattern=NULL;
+		free(l->raw_duty);l->raw_duty=NULL;
 	}
 	return 0;
 }

@@ -16,6 +16,7 @@ typedef struct pwm_state pwm_state;
 typedef struct pwm_ops pwm_ops;
 typedef struct pwm_pattern_entry{
 	uint64_t duty_cycle_ns;
+	unsigned raw_value;
 	unsigned duration_ms;
 }pwm_pattern_entry;
 typedef pwm_device*(*pwm_of_xlate_fn)(
@@ -23,6 +24,14 @@ typedef pwm_device*(*pwm_of_xlate_fn)(
 );
 
 #define PWM_POLARITY_INVERTED BIT(0)
+#define PWM_PATTERN_LOOP BIT(0)
+#define PWM_PATTERN_RAMP_UP BIT(1)
+#define PWM_PATTERN_REVERSE BIT(2)
+#define PWM_PATTERN_PAUSE_HI BIT(3)
+#define PWM_PATTERN_PAUSE_LO BIT(4)
+#define PWM_PATTERN_NO_TABLE BIT(5)
+#define PWM_PATTERN_RAW BIT(6)
+#define PWM_PATTERN_FLAGS_MASK 0x7fU
 
 struct pwm_state{
 	uint64_t period_ns;
@@ -36,7 +45,7 @@ struct pwm_ops{
 	int(*apply)(pwm_chip*chip,pwm_device*pwm,const pwm_state*state);
 	int(*get_state)(pwm_chip*chip,pwm_device*pwm,pwm_state*state);
 	int(*apply_pattern)(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,
-		const pwm_pattern_entry*pattern,unsigned count,int repeat);
+		const pwm_pattern_entry*pattern,unsigned count,unsigned flags);
 };
 struct pwm_device{
 	pwm_chip*chip;
@@ -70,7 +79,7 @@ extern int pwm_request(pwm_device*pwm,const char*label);
 extern void pwm_free(pwm_device*pwm);
 extern int pwm_apply_state(pwm_device*pwm,const pwm_state*state);
 extern int pwm_apply_pattern(pwm_device*pwm,const pwm_state*state,
-	const pwm_pattern_entry*pattern,unsigned count,int repeat);
+	const pwm_pattern_entry*pattern,unsigned count,unsigned flags);
 extern int pwm_get_state(pwm_device*pwm,pwm_state*state);
 extern int pwm_init_state(pwm_device*pwm,pwm_state*state);
 extern int pwm_enable(pwm_device*pwm);

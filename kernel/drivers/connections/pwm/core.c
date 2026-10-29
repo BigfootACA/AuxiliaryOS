@@ -185,15 +185,20 @@ int pwm_apply_state(pwm_device*pwm,const pwm_state*state){
 	return r;
 }
 
-int pwm_apply_pattern(pwm_device*pwm,const pwm_state*state,const pwm_pattern_entry*pattern,unsigned count,int repeat){
+int pwm_apply_pattern(pwm_device*pwm,const pwm_state*state,
+	const pwm_pattern_entry*pattern,unsigned count,unsigned flags
+){
 	int r;
 	if(!pwm||!pwm->chip||!pwm->requested||!state||!pattern||count<2)return EINVAL;
 	if(!state->period_ns||!state->enabled||state->polarity_inversed)return EINVAL;
-	if(repeat!=1&&repeat!=-1)return EINVAL;
-	for(unsigned i=0;i<count;i++)
-		if(pattern[i].duty_cycle_ns>state->period_ns||!pattern[i].duration_ms)return ERANGE;
+	if(flags&~PWM_PATTERN_FLAGS_MASK)return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		if(!pattern[i].duration_ms)return ERANGE;
+		if(!(flags&PWM_PATTERN_RAW)&&
+			pattern[i].duty_cycle_ns>state->period_ns)return ERANGE;
+	}
 	if(!pwm->chip->ops->apply_pattern)return ENOTSUP;
-	r=pwm->chip->ops->apply_pattern(pwm->chip,pwm,state,pattern,count,repeat);
+	r=pwm->chip->ops->apply_pattern(pwm->chip,pwm,state,pattern,count,flags);
 	if(!r)pwm->state=*state;
 	return r;
 }

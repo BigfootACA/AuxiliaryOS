@@ -56,7 +56,9 @@ static int lpg_led_pattern(led_device*led,const led_pattern*pattern,unsigned cou
 		steps[i/2]=(pwm_pattern_entry){.duty_cycle_ns=state.period_ns*pattern[i].brightness/led->max_brightness,
 			.duration_ms=pattern[i].delta_t};
 	}
-	r=lpg_pwm_pattern(&lpg->chip,&pwm,&state,steps,count/2,repeat);
+	unsigned flags=PWM_PATTERN_RAMP_UP|PWM_PATTERN_PAUSE_HI|PWM_PATTERN_PAUSE_LO;
+	if(repeat==-1)flags|=PWM_PATTERN_LOOP;
+	r=lpg_pwm_pattern(&lpg->chip,&pwm,&state,steps,count/2,flags);
 	if(!r&&lpg->desc->triled_base){
 		mutex_lock_uninterruptible(&lpg->lock);
 		r=lpg_write_byte(lpg,lpg->desc->triled_base+TRILED_ENABLE_CTL,lpg->triled_enabled|channel->triled_mask);

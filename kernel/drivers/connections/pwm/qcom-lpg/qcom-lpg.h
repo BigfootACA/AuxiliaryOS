@@ -139,6 +139,6 @@ extern int lpg_apply_channel(lpg_channel*channel);
 extern const pwm_ops lpg_pwm_ops;
 extern int lpg_pattern_clear(lpg_channel*channel);
 extern int lpg_pwm_pattern(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,
-	const pwm_pattern_entry*pattern,unsigned count,int repeat);
+	const pwm_pattern_entry*pattern,unsigned count,unsigned flags);
 
 #endif

@@ -63,18 +63,23 @@ static int led_fixture_dt(led_fixture*f){
 	if(fdt_setprop_u32(f->tree,node,"phandle",1)||fdt_setprop_u32(f->tree,node,"#pwm-cells",2))return EINVAL;
 	node=fdt_path_offset(f->tree,"/pmic/rgb");
 	if(fdt_setprop_u32(f->tree,node,"reg",0xd000)||fdt_setprop_string(f->tree,node,"label","rgb"))return EINVAL;
-	for(unsigned i=0;i<2;i++){
+	for(unsigned i=0;i<3;i++){
 		node=fdt_path_offset(f->tree,"/pmic/rgb");
-		node=fdt_add_subnode(f->tree,node,i?"led1":"led0");
+		node=fdt_add_subnode(f->tree,node,i==2?"led2":i?"led1":"led0");
 		if(node<0)return EINVAL;
 		fdt32_t pwm[]={cpu_to_fdt32(1),cpu_to_fdt32(i),cpu_to_fdt32(1000000)};
-		const uint8_t duty[]={0,100,0};
+		const uint8_t plain[]={0,100,0},raw[]={0,128,255};
 		if(fdt_setprop(f->tree,node,"pwms",pwm,sizeof(pwm))||
 			fdt_setprop_u32(f->tree,node,"qcom,id",3+i)||
 			fdt_setprop_u32(f->tree,node,"qcom,pwm-us",1000)||
 			fdt_setprop_u32(f->tree,node,"qcom,ramp-step-ms",10)||
-			fdt_setprop(f->tree,node,"qcom,duty-pcts",duty,sizeof(duty))||
-			fdt_setprop_string(f->tree,node,"linux,name",i?"pattern-test1":"pattern-test0"))return EINVAL;
+			fdt_setprop(f->tree,node,"qcom,duty-pcts",i==2?raw:plain,i==2?sizeof(raw):sizeof(plain))||
+			fdt_setprop_string(f->tree,node,"linux,name",i==2?"pattern-test2":i?"pattern-test1":"pattern-test0"))return EINVAL;
+		if(i==0&&(fdt_setprop_u32(f->tree,node,"qcom,lut-flags",0x1f)||
+			fdt_setprop_u32(f->tree,node,"qcom,pause-lo",2000)||
+			fdt_setprop_u32(f->tree,node,"qcom,pause-hi",1000)))return EINVAL;
+		if(i==1&&fdt_setprop_u32(f->tree,node,"qcom,lut-flags",0x03))return EINVAL;
+		if(i==2&&fdt_setprop_u32(f->tree,node,"qcom,lut-flags",0x43))return EINVAL;
 	}
 	node=fdt_add_subnode(f->tree,0,"lpg-children");
 	if(node<0)return EINVAL;
@@ -96,7 +101,7 @@ static int led_fixture_dt(led_fixture*f){
 static int pmic_led_test(void){
 	static const spmi_controller_ops spmi_ops={.read=led_spmi_read,.write=led_spmi_write};
 	static const i2c_algorithm i2c_ops={.master_xfer=led_i2c_xfer,.functionality=led_i2c_functions};
-	static const lpg_desc desc={.lut_base=0xb000,.lut_size=6,.num_channels=2};
+	static const lpg_desc desc={.lut_base=0xb000,.lut_size=9,.num_channels=3};
 	static const driver provider_driver={.id="led-test-pwm",.name="LED test PWM",.type=DRIVER_GENERIC};
 	const driver*drv=driver_find_by_id("qcom-qpnp-rgb");
 	led_fixture*f=zalloc(sizeof(*f));
@@ -122,8 +127,8 @@ static int pmic_led_test(void){
 	f->lpg.dev=&f->pwmdev;f->lpg.desc=&desc;
 	mutex_init(&f->lpg.lock,"led-test");
 	if((r=spmi_device_init(&f->pwmdev,&f->lpg.spmi))!=0)goto out;
-	for(unsigned i=0;i<2;i++)f->lpg.channels[i]=(lpg_channel){.lpg=&f->lpg,.base=0xb300+i*0x100,.subtype=LPG_SUBTYPE_LPG_LITE};
-	f->lpg.chip=(pwm_chip){.name="led-test",.dev=&f->pwmdev,.npwm=2,.pwms=f->lpg.pwms,.ops=&lpg_pwm_ops,.of_cells=2};
+	for(unsigned i=0;i<3;i++)f->lpg.channels[i]=(lpg_channel){.lpg=&f->lpg,.base=0xb300+i*0x100,.subtype=LPG_SUBTYPE_LPG_LITE};
+	f->lpg.chip=(pwm_chip){.name="led-test",.dev=&f->pwmdev,.npwm=3,.pwms=f->lpg.pwms,.ops=&lpg_pwm_ops,.of_cells=2};
 	if((r=pwmchip_add(&f->lpg.chip))!=0)goto out;
 	f->rgbdev.data=zalloc(drv->data_size);
 	if(!f->rgbdev.data){r=ENOMEM;goto out;}
@@ -131,11 +136,12 @@ static int pmic_led_test(void){
 	check(!r);
 	if(r)goto out;
 	probed=true;
-	led_device*led=led_find_device("pattern-test0"),*other=led_find_device("pattern-test1");
-	check(led&&other);
-	if(!led||!other)goto out;
+	led_device*led=led_find_device("pattern-test0"),*other=led_find_device("pattern-test1"),*raw_led=led_find_device("pattern-test2");
+	check(led&&other&&raw_led);
+	if(!led||!other||!raw_led)goto out;
 	check(!led_set_trigger(led,LED_TRIGGER_PATTERN)&&led_get_trigger(led)==LED_TRIGGER_PATTERN);
-	check(f->regs[0xb340]==0x1b&&f->regs[0xb350]==10&&f->regs[0xb346]==0xa2);
+	check(f->regs[0xb340]==0x1f&&f->regs[0xb350]==10&&f->regs[0xb352]==101&&f->regs[0xb354]==201);
+	check(f->regs[0xb346]==0xa2);
 	check(f->regs[0xb042]==255&&f->regs[0xb043]==1&&(f->regs[0xd046]&128));
 	check(!led_set_trigger(other,LED_TRIGGER_PATTERN)&&f->lpg.channels[0].lut_lo!=f->lpg.channels[1].lut_lo);
 	const led_pattern large[]={{0,10},{0,0},{64,10},{64,0},{128,10},{128,0},{255,10},{255,0}};
@@ -147,6 +153,18 @@ static int pmic_led_test(void){
 	f->fault=0xb040;
 	check(led_set_pattern(led,large,ARRAY_SIZE(large),1)==EIO&&!(f->regs[0xb346]&128));
 	f->fault=0;
+	check(!led_set_trigger(raw_led,LED_TRIGGER_PATTERN)&&f->regs[0xb540]==0x18);
+	check(f->regs[0xb040]==0&&f->regs[0xb041]==0);
+	check(f->regs[0xb042]==0x80&&f->regs[0xb043]==0);
+	check(f->regs[0xb044]==0xff&&f->regs[0xb045]==0);
+	unsigned raw_start=f->lpg.channels[2].lut_lo;
+	check(!lpg_pattern_clear(&f->lpg.channels[2]));
+	memset(f->regs+0xb040+2*raw_start,0xaa,6);
+	const pwm_pattern_entry no_table[]={{0,0,10},{1000000,0,10},{0,0,10}};
+	pwm_state state={.period_ns=1000000,.enabled=true};
+	check(!lpg_pwm_pattern(&f->lpg.chip,&f->lpg.pwms[2],&state,no_table,3,
+		PWM_PATTERN_RAMP_UP|PWM_PATTERN_LOOP|PWM_PATTERN_NO_TABLE));
+	check(f->regs[0xb040+2*raw_start]==0xaa&&f->regs[0xb041+2*raw_start]==0xaa);
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&i2c_ops,.algo_data=f};
 	strcpy(f->adapter.name,"flash-test");
 	if((r=i2c_add_adapter(&f->adapter))!=0)goto out;

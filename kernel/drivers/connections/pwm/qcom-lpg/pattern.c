@@ -20,7 +20,10 @@ out:
 	return r;
 }
 
-int lpg_pwm_pattern(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,const pwm_pattern_entry*pattern,unsigned count,int repeat){
+int lpg_pwm_pattern(
+	pwm_chip*chip,pwm_device*pwm,const pwm_state*state,
+	const pwm_pattern_entry*pattern,unsigned count,unsigned flags
+){
 	qcom_lpg*lpg=chip->dev->data;
 	lpg_channel*channel=&lpg->channels[pwm->hwpwm];
 	unsigned tick=pattern[1].duration_ms,lo_pause,hi_pause,start;
@@ -50,14 +53,24 @@ int lpg_pwm_pattern(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,const pwm
 	channel->lut_next=lpg_lut_users;lpg_lut_users=channel;
 	channel->enabled=false;
 	if((r=lpg_apply_channel(channel))!=0)goto out;
-	for(unsigned i=0;i<count;i++){
-		unsigned value=pattern[i].duty_cycle_ns*511/state->period_ns;
-		uint8_t raw[]={value&255,value>>8};
-		r=spmi_write(&lpg->spmi,lpg->desc->lut_base+0x40+2*(start+i),raw,sizeof(raw));
-		if(r)goto out;
-	}
+	if(!(flags&PWM_PATTERN_NO_TABLE))
+		for(unsigned i=0;i<count;i++){
+			unsigned value;
+			uint8_t raw[2];
+			if(flags&PWM_PATTERN_RAW){
+				value=pattern[i].raw_value;
+				if(value>511){r=ERANGE;goto out;}
+			}else value=pattern[i].duty_cycle_ns*511/state->period_ns;
+			raw[0]=value&255;raw[1]=value>>8;
+			r=spmi_write(&lpg->spmi,lpg->desc->lut_base+0x40+2*(start+i),raw,sizeof(raw));
+			if(r)goto out;
+		}
 	const struct{unsigned offset,value;}regs[]={
-		{0x40,BIT(4)|(repeat==-1?BIT(3):0)|BIT(1)|BIT(0)},
+		{0x40,((flags&PWM_PATTERN_RAMP_UP)?BIT(4):0)|
+			((flags&PWM_PATTERN_LOOP)?BIT(3):0)|
+			((flags&PWM_PATTERN_REVERSE)?BIT(2):0)|
+			((flags&PWM_PATTERN_PAUSE_HI)?BIT(1):0)|
+			((flags&PWM_PATTERN_PAUSE_LO)?BIT(0):0)},
 		{0x56,start+count-1},{0x57,start},{0x50,tick&255},{0x51,tick>>8},
 		{0x52,hi_pause},{0x54,lo_pause},
 	};
