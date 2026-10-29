@@ -180,8 +180,11 @@ static int mmc_sd_selftest(void){
 	check(mmc_sd_attach(&test.host)==EINVAL&&!test.host.card,"reject a zero block-count limit");
 	test.host.max_blk_count=64;
 	test.fail_opcode=55;
+	check(mmc_sd_attach(&test.host)==ENOMEDIUM&&test.host.registered&&!test.host.card,
+		"an empty slot that never answers identification is not an error");
+	test.fail_opcode=2;
 	check(mmc_sd_attach(&test.host)==ETIMEDOUT&&test.host.registered&&!test.host.card,
-		"an unresponsive card leaves the registered host available for another scan");
+		"a card failing after identification leaves the host available and reports the error");
 	test.fail_opcode=0;
 	check(!(r=mmc_sd_attach(&test.host)),"discover SDHC storage through the MMC host API");
 	if(!r){

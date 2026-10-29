@@ -125,17 +125,20 @@ int mmc_sd_identify(mmc_card*card){
 	int r;
 	if((r=mmc_set_ios(host,MAX(host->f_min,400000U),1,true))!=0)return r;
 	task_msleep(10);
-	if((r=sd_command(host,0,0,0,NULL))!=0)return r;
+	/* No answer before the card has identified itself means the slot is empty,
+	 * not that a card is failing.  Linux reports that case as no medium too. */
+	if((r=sd_command(host,0,0,0,NULL))!=0)return r==ETIMEDOUT?ENOMEDIUM:r;
 	r=sd_command(host,8,0x1aa,SD_R1,response);
 	if(r&&r!=ETIMEDOUT)return r;
 	version2=!r;
 	if(version2&&(response[0]&0xfffU)!=0x1aaU)return EPROTO;
 	for(unsigned i=0;;i++){
-		if((r=sd_command(host,55,0,SD_R1,NULL))!=0)return r;
-		if((r=sd_command(host,41,0x00ff8000U|(version2?BIT(30):0),MMC_RSP_PRESENT,response))!=0)return r;
+		if((r=sd_command(host,55,0,SD_R1,NULL))!=0)return r==ETIMEDOUT?ENOMEDIUM:r;
+		if((r=sd_command(host,41,0x00ff8000U|(version2?BIT(30):0),MMC_RSP_PRESENT,response))!=0)
+			return r==ETIMEDOUT?ENOMEDIUM:r;
 		ocr=response[0];
 		if(ocr&BIT(31))break;
-		if(i==1000)return ETIMEDOUT;
+		if(i==1000)return ENOMEDIUM;
 		task_msleep(1);
 	}
 	if((r=sd_command(host,2,0,SD_R2,NULL))!=0)return r;
