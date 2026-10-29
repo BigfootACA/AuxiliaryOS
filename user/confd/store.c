@@ -93,7 +93,7 @@ bool confd_access(const confd_store*s,const confd_node*n,int access){
 	return !s->uid||(((n->mode>>shift)&access)==(unsigned)access);
 }
 
-static confd_node*lookup(confd_store*s,const char*path,int access,bool create){
+static confd_node*lookup(confd_store*s,const char*path,int access,bool create,bool with_deleted){
 	char key[CONF_PATH_MAX];
 	confd_node*n=s->root;
 	if(!confd_path_valid(path)){errno=EINVAL;return NULL;}
@@ -107,7 +107,7 @@ static confd_node*lookup(confd_store*s,const char*path,int access,bool create){
 		size_t len=end?(size_t)(end-p):strlen(p);
 		confd_node*child;
 		if(!n->directory){errno=ENOTDIR;return NULL;}
-		if(n->deleted&&!create){errno=ENOENT;return NULL;}
+		if(n->deleted&&!create&&!with_deleted){errno=ENOENT;return NULL;}
 		if(!confd_access(s,n,1)){errno=EACCES;return NULL;}
 		memcpy(key,p,len);key[len]=0;
 		child=confd_child(n,key);
@@ -116,19 +116,24 @@ static confd_node*lookup(confd_store*s,const char*path,int access,bool create){
 			if(!create){errno=ENOENT;return NULL;}
 			if(!confd_access(s,n,3)){errno=EACCES;return NULL;}
 			if(!(child=confd_node_new(key,true)))return NULL;
-			child->uid=s->uid;child->gid=s->gid;
+			child->uid=s->inherit_owner?n->uid:s->uid;
+			child->gid=s->inherit_owner?n->gid:s->gid;
 			if(confd_insert(n,child)<0){confd_node_free(child);return NULL;}
 		}
 		if(create)n->deleted=false;
 		n=child;p+=len+!!end;
 	}
-	if(!create&&n->deleted){errno=ENOENT;return NULL;}
+	if(!create&&n->deleted&&!with_deleted){errno=ENOENT;return NULL;}
 	if(!confd_access(s,n,access)){errno=EACCES;return NULL;}
 	return n;
 }
 
 confd_node*confd_lookup(confd_store*s,const char*path,int access){
-	return lookup(s,path,access,false);
+	return lookup(s,path,access,false,false);
+}
+
+confd_node*confd_lookup_all(confd_store*s,const char*path,int access){
+	return lookup(s,path,access,false,true);
 }
 
 static confd_node*clone_node(const confd_node*old){
@@ -149,7 +154,8 @@ fail:
 }
 
 int confd_clone(const confd_store*s,confd_store*next){
-	*next=(confd_store){.uid=s->uid,.gid=s->gid,.secrets=s->secrets};
+	*next=(confd_store){.uid=s->uid,.gid=s->gid,.quota=s->quota,.secrets=s->secrets,
+		.inherit_owner=s->inherit_owner};
 	if(s->root)return (next->root=clone_node(s->root))?0:-1;
 	if(!(next->root=confd_node_new("",true)))return -1;
 	next->root->mode=0755;
@@ -166,7 +172,7 @@ static int check_value(ipcbus_view v,unsigned depth){
 	return 0;
 }
 
-static int check_node(confd_node*n,size_t*bytes,unsigned depth,size_t pathlen){
+static int check_node(confd_node*n,size_t*bytes,size_t quota,unsigned depth,size_t pathlen){
 	ipcbus_writer w;
 	int r=0;
 	*bytes+=sizeof(*n)+strlen(n->name)+1+n->count*sizeof(*n->children);
@@ -181,14 +187,15 @@ static int check_node(confd_node*n,size_t*bytes,unsigned depth,size_t pathlen){
 		*bytes+=w.len;ipcbus_writer_fini(&w);
 		if(r<0)return -1;
 	}
-	if(*bytes>CONFD_MAX_STORE){errno=E2BIG;return -1;}
-	for(size_t i=0;i<n->count;i++)if(check_node(n->children[i],bytes,depth+1,pathlen)<0)return -1;
+	if(*bytes>quota){errno=E2BIG;return -1;}
+	for(size_t i=0;i<n->count;i++)if(check_node(n->children[i],bytes,quota,depth+1,pathlen)<0)return -1;
 	return 0;
 }
 
 int confd_commit(confd_store*s,confd_store*next){
 	size_t bytes=0;
-	if(check_node(next->root,&bytes,0,0)<0)return -1;
+	size_t quota=s->quota?s->quota:CONFD_MAX_STORE;
+	if(check_node(next->root,&bytes,quota,0,0)<0)return -1;
 	if(confd_secret_migrate(s,next)<0)return -1;
 	confd_clear(s);s->root=next->root;next->root=NULL;
 	return 0;
@@ -235,7 +242,8 @@ static int assign(confd_store*s,confd_node*n,ipcbus_view value,bool tree){
 		if(!confd_path_valid(path)||strchr(key,'/')){errno=EINVAL;return -1;}
 		if(!c){
 			if(!(c=confd_node_new(key,true)))return -1;
-			c->uid=s->uid;c->gid=s->gid;
+			c->uid=s->inherit_owner?n->uid:s->uid;
+			c->gid=s->inherit_owner?n->gid:s->gid;
 			if(confd_insert(n,c)<0){confd_node_free(c);return -1;}
 		}
 		if(assign(s,c,ipcbus_view_at(value,i),true)<0)return -1;
@@ -253,7 +261,7 @@ static int update(confd_store*s,const char*path,ipcbus_view value,bool tree,bool
 	confd_node*n;
 	int r=-1,saved;
 	if(check_value(value,0)<0||confd_clone(s,&next)<0)return -1;
-	if(!(n=lookup(&next,path,2,true))||writable(&next,n)<0)goto done;
+	if(!(n=lookup(&next,path,2,true,false))||writable(&next,n)<0)goto done;
 	if(!n->parent&&(!tree||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)){errno=EINVAL;goto done;}
 	if(assign(&next,n,value,tree)<0)goto done;
 	n->runtime=!def;
@@ -280,6 +288,20 @@ int confd_delete(confd_store*s,const char*path){
 	int r=-1,saved;
 	if(confd_clone(s,&next)<0)return -1;
 	if(!(n=confd_lookup(&next,path,2))||writable(&next,n)<0)goto done;
+	if(!n->parent){errno=EBUSY;goto done;}
+	if(!confd_access(s,n->parent,3)){errno=EACCES;goto done;}
+	mark_deleted(n);n->runtime=true;n->include=false;
+	r=confd_commit(s,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+int confd_hide(confd_store*s,const char*path){
+	confd_store next;
+	confd_node*n;
+	int r=-1,saved;
+	if(confd_clone(s,&next)<0)return -1;
+	if(!(n=lookup(&next,path,2,true,true)))goto done;
 	if(!n->parent){errno=EBUSY;goto done;}
 	if(!confd_access(s,n->parent,3)){errno=EACCES;goto done;}
 	mark_deleted(n);n->runtime=true;n->include=false;
@@ -468,7 +490,7 @@ int confd_rename(confd_store*s,const char*path,const char*to){
 	if(!old->parent||!confd_access(s,old->parent,3)){errno=EACCES;goto done;}
 	dest=confd_lookup(&next,to,0);
 	if(dest){errno=EEXIST;goto done;}
-	if(errno!=ENOENT||!(dest=lookup(&next,to,2,true)))goto done;
+	if(errno!=ENOENT||!(dest=lookup(&next,to,2,true,false)))goto done;
 	if(dest->schema){errno=EINVAL;goto done;}
 	if(!(copy=clone_node(old)))goto done;
 	free(copy->name);copy->name=strdup(dest->name);

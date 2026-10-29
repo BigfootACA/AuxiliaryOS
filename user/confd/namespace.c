@@ -1,0 +1,619 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"confd.h"
+#include<cJSON.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
+
+#define CONFD_NAMESPACE_DIR_DEFAULT "/data/auxiliaryos/confd"
+#define CONFD_NAMESPACE_MAX 64U
+#define CONFD_NAMESPACE_LAYERS 8U
+
+static bool namespace_prefix(const char*prefix,const char*name){
+	size_t n=strlen(prefix);
+	return !strncmp(prefix,name,n)&&(!name[n]||name[n]=='/');
+}
+
+bool confd_namespace_name_valid(const char*name){
+	const char*part;
+	size_t length;
+	if(!name||!name[0]||(length=strlen(name))>CONF_NAMESPACE_NAME_MAX||name[0]=='/'||name[length-1]=='/')
+		return false;
+	part=name;
+	for(const char*p=name;;p++){
+		if(*p=='/'||!*p){
+			size_t n=(size_t)(p-part);
+			if(!n||(n==1&&part[0]=='.')||(n==2&&part[0]=='.'&&part[1]=='.'))return false;
+			for(size_t i=0;i<n;i++)if(!((part[i]>='a'&&part[i]<='z')||
+				(part[i]>='A'&&part[i]<='Z')||(part[i]>='0'&&part[i]<='9')||
+				part[i]=='_'||part[i]=='-'||part[i]=='.'))return false;
+			if(!*p)return true;
+			part=p+1;
+		}
+	}
+}
+
+static bool namespace_access(const confd_namespace*ns,uid_t uid,gid_t gid,int access){
+	if(!uid)return true;
+	unsigned shift=uid==ns->owner?6:gid==ns->gid?3:0;
+	return ((ns->mode>>shift)&(unsigned)access)==(unsigned)access;
+}
+
+bool confd_namespace_accessible(const confd_namespace*ns,uid_t uid,gid_t gid,int access){
+	return namespace_access(ns,uid,gid,access);
+}
+
+static confd_namespace*namespace_alloc(const char*name,confd_store*store,uid_t owner,gid_t gid,
+	mode_t mode,size_t quota,bool builtin){
+	confd_namespace*ns=calloc(1,sizeof(*ns));
+	if(!ns)return NULL;
+	ns->channel=-1;
+	if(!(ns->name=strdup(name)))goto fail;
+	if(store)ns->store=store;
+	else{
+		if(!(ns->store=calloc(1,sizeof(*ns->store))))goto fail;
+		ns->store->quota=quota;
+		ns->store->inherit_owner=true;
+		if(!(ns->store->root=confd_node_new("",true)))goto fail;
+		ns->store->root->uid=owner;
+		ns->store->root->gid=gid;
+		ns->store->root->mode=0700;
+	}
+	ns->owner=owner;ns->gid=gid;ns->mode=mode&0777;ns->quota=quota?quota:CONFD_MAX_STORE;
+	ns->builtin=builtin;
+	return ns;
+fail:
+	if(ns->store&&!store)confd_clear(ns->store),free(ns->store);
+	free(ns->name);free(ns);return NULL;
+}
+
+static int namespace_path(const confd_namespace_registry*registry,const char*name,char*path,size_t size){
+	static const char hex[]="0123456789abcdef";
+	size_t base,length=strlen(name);
+	if(!registry||!registry->directory){errno=ENOENT;return -1;}
+	base=strlen(registry->directory);
+	if(base+length*2+7>size){errno=ENAMETOOLONG;return -1;}
+	memcpy(path,registry->directory,base);path[base++]='/';
+	for(size_t i=0;i<length;i++){
+		unsigned char c=(unsigned char)name[i];
+		path[base+i*2]=hex[c>>4];path[base+i*2+1]=hex[c&15U];
+	}
+	memcpy(path+base+length*2,".json",6);
+	return 0;
+}
+
+int confd_namespace_channel_path(const char*name,char*path,size_t size){
+	static const char hex[]="0123456789abcdef";
+	size_t base=strlen(CONF_NAMESPACE_PATH_PREFIX),length;
+	if(!confd_namespace_name_valid(name)){errno=EINVAL;return -1;}
+	length=strlen(name);
+	if(base+length*2+1>size){errno=ENAMETOOLONG;return -1;}
+	memcpy(path,CONF_NAMESPACE_PATH_PREFIX,base);
+	for(size_t i=0;i<length;i++){
+		unsigned char c=(unsigned char)name[i];
+		path[base+i*2]=hex[c>>4];path[base+i*2+1]=hex[c&15U];
+	}
+	path[base+length*2]=0;
+	return 0;
+}
+
+void confd_namespace_registry_init(confd_namespace_registry*registry,confd_store*system){
+	confd_namespace*ns;
+	memset(registry,0,sizeof(*registry));
+	ns=namespace_alloc(CONF_NAMESPACE_SYSTEM,system,0,0,0755,CONFD_MAX_STORE,true);
+	if(!ns)return;
+	registry->system=ns;registry->namespaces=ns;registry->count=1;
+}
+
+confd_namespace*confd_namespace_find(confd_namespace_registry*registry,const char*name){
+	if(!registry||!name)return NULL;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next)
+		if(!strcmp(ns->name,name))return ns;
+	return NULL;
+}
+
+static void client_free(confd_client*client){
+	free(client->namespace_name);free(client);
+}
+
+static void clients_remove(confd_namespace_registry*registry,const char*name){
+	confd_client**at=&registry->clients;
+	while(*at){
+		confd_client*c=*at;
+		if(name&&strcmp(c->namespace_name,name)){at=&c->next;continue;}
+		*at=c->next;client_free(c);
+	}
+}
+
+void confd_namespace_registry_fini(confd_namespace_registry*registry){
+	confd_namespace*ns=registry->namespaces;
+	while(ns){
+		confd_namespace*next=ns->next;
+		confd_namespace_close_channel(ns);
+		if(ns!=registry->system&&ns->store){confd_clear(ns->store);free(ns->store);}
+		free(ns->path);free(ns->name);free(ns);
+		ns=next;
+	}
+	clients_remove(registry,NULL);
+	free(registry->directory);
+	memset(registry,0,sizeof(*registry));
+}
+
+confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid){
+	if(!registry||!pid)return NULL;
+	for(confd_client*c=registry->clients;c;c=c->next)
+		if(c->pid==pid&&c->uid==uid)return c;
+	return NULL;
+}
+
+int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name){
+	confd_client*c;
+	if(!registry||pid<=0||!confd_namespace_find(registry,name)){errno=ENOENT;return -1;}
+	for(c=registry->clients;c;c=c->next)if(c->pid==pid&&c->uid==uid)break;
+	if(c){
+		char*copy=strdup(name);
+		if(!copy)return -1;
+		free(c->namespace_name);c->namespace_name=copy;return 0;
+	}
+	if(!(c=calloc(1,sizeof(*c)))||!(c->namespace_name=strdup(name))){
+		free(c);return -1;
+	}
+	c->pid=pid;c->uid=uid;c->next=registry->clients;registry->clients=c;
+	return 0;
+}
+
+void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t pid,uid_t uid){
+	confd_client**at;
+	if(!registry)return;
+	for(at=&registry->clients;*at;){
+		confd_client*c=*at;
+		if(c->pid==pid&&c->uid==uid){*at=c->next;client_free(c);continue;}
+		at=&c->next;
+	}
+}
+
+static confd_namespace*namespace_user(confd_namespace_registry*registry,uid_t uid,gid_t gid){
+	char name[64];
+	confd_namespace*ns;
+	const char*parents[]={CONF_NAMESPACE_SYSTEM};
+	int length=snprintf(name,sizeof(name),"user/%u",(unsigned)uid);
+	if(length<0||(size_t)length>=sizeof(name)){errno=EINVAL;return NULL;}
+	if((ns=confd_namespace_find(registry,name)))return ns;
+	return confd_namespace_create(registry,name,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,parents,1,false,true);
+}
+
+confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid){
+	confd_namespace*ns;
+	confd_client*client;
+	if(name&&*name){
+		if(!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return NULL;}
+		if(!namespace_access(ns,uid,gid,4)){errno=EACCES;return NULL;}
+		if(uid&&namespace_prefix("app",ns->name)){
+			client=confd_namespace_client(registry,pid,uid);
+			if(!client||strcmp(client->namespace_name,ns->name)){errno=EACCES;return NULL;}
+		}
+		return ns;
+	}
+	if(!uid)return registry->system;
+	if((client=confd_namespace_client(registry,pid,uid))&&
+		(ns=confd_namespace_find(registry,client->namespace_name))&&
+		namespace_access(ns,uid,gid,4))return ns;
+	return namespace_user(registry,uid,gid);
+}
+
+void confd_namespace_mark_dirty(confd_namespace*ns){
+	if(ns&&strcmp(ns->name,CONF_NAMESPACE_SYSTEM))ns->dirty=true;
+}
+
+typedef struct namespace_names{
+	char**items;
+	size_t count;
+}namespace_names;
+
+static void names_free(namespace_names*names){
+	for(size_t i=0;i<names->count;i++)free(names->items[i]);
+	free(names->items);names->items=NULL;names->count=0;
+}
+
+static bool names_has(const namespace_names*names,const char*name){
+	for(size_t i=0;i<names->count;i++)if(!strcmp(names->items[i],name))return true;
+	return false;
+}
+
+static int names_add(namespace_names*names,const char*name){
+	char**items;
+	char*copy;
+	if(names_has(names,name))return 0;
+	if(!(copy=strdup(name)))return -1;
+	if(!(items=realloc(names->items,(names->count+1)*sizeof(*items)))){free(copy);return -1;}
+	names->items=items;names->items[names->count++]=copy;
+	return 0;
+}
+
+static int names_compare(const void*a,const void*b){
+	return strcmp(*(char*const*)a,*(char*const*)b);
+}
+
+static ipcbus_value*namespace_get(confd_namespace*ns,const char*path,bool list,unsigned depth,
+	uid_t uid,gid_t gid){
+	confd_node*node;
+	namespace_names names={0};
+	ipcbus_value*result=NULL;
+	if(depth>CONFD_NAMESPACE_LAYERS){errno=ELOOP;return NULL;}
+	if(!namespace_access(ns,uid,gid,4)){errno=EACCES;return NULL;}
+	ns->store->uid=uid;ns->store->gid=gid;
+	node=confd_lookup_all(ns->store,path,4);
+	if(!node){
+		if(errno!=ENOENT)return NULL;
+		for(size_t i=0;i<ns->parent_count;i++){
+			result=namespace_get(ns->parents[i],path,list,depth+1,uid,gid);
+			if(result)return result;
+			if(errno!=ENOENT)return NULL;
+		}
+		errno=ENOENT;return NULL;
+	}
+	if(node->deleted){errno=ENOENT;return NULL;}
+	if(!node->directory){
+		if(list){errno=ENOTDIR;return NULL;}
+		return confd_get(ns->store,path,false);
+	}
+	if(!confd_access(ns->store,node,1)){errno=EACCES;return NULL;}
+	/* For parents first, the highest-priority parent last, then local overrides. */
+	for(size_t i=ns->parent_count;i>0;i--){
+		ipcbus_value*parent=namespace_get(ns->parents[i-1],path,true,depth+1,uid,gid);
+		if(!parent){
+			if(errno==ENOTDIR||errno==ENOENT)continue;
+			names_free(&names);return NULL;
+		}
+		for(size_t j=0;j<ipcbus_value_count(parent);j++){
+			const char*name=ipcbus_value_key_at(parent,j);
+			if(name&&names_add(&names,name)<0){ipcbus_value_free(parent);names_free(&names);return NULL;}
+		}
+		ipcbus_value_free(parent);
+	}
+	for(size_t i=0;i<node->count;i++){
+		if(names_add(&names,node->children[i]->name)<0){names_free(&names);return NULL;}
+	}
+	if(names.count)qsort(names.items,names.count,sizeof(*names.items),names_compare);
+	if(!(result=ipcbus_value_map())){names_free(&names);return NULL;}
+	for(size_t i=0;i<names.count;i++){
+		char child[CONF_PATH_MAX];
+		ipcbus_value*value;
+		int length=snprintf(child,sizeof(child),"%s%s%s",path,!strcmp(path,"/")?"":"/",names.items[i]);
+		if(length<0||(size_t)length>=sizeof(child)){errno=ENAMETOOLONG;goto fail;}
+		if(list){
+			confd_node*local=confd_lookup_all(ns->store,child,4);
+			bool directory=false,found=false;
+			if(local){
+				if(local->deleted)continue;
+				if(!confd_access(ns->store,local,4))continue;
+				directory=local->directory;found=true;
+			}else{
+				for(size_t p=0;p<ns->parent_count&&!found;p++){
+					ipcbus_value*parent=namespace_get(ns->parents[p],child,true,depth+1,uid,gid);
+					if(parent){directory=true;found=true;ipcbus_value_free(parent);}
+					else if(errno==ENOTDIR){
+						parent=namespace_get(ns->parents[p],child,false,depth+1,uid,gid);
+						if(parent){directory=false;found=true;ipcbus_value_free(parent);}
+					}
+				}
+			}
+			if(!found)continue;
+			value=ipcbus_value_bool(directory);
+		}else value=namespace_get(ns,child,false,depth+1,uid,gid);
+		if(!value)continue;
+		if(ipcbus_value_set(result,names.items[i],value)<0){ipcbus_value_free(value);goto fail;}
+	}
+	names_free(&names);
+	return result;
+fail:
+	names_free(&names);ipcbus_value_free(result);return NULL;
+}
+
+ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list){
+	if(!ns){errno=EINVAL;return NULL;}
+	return namespace_get(ns,path,list,0,ns->store->uid,ns->store->gid);
+}
+
+ipcbus_value*confd_namespace_info(confd_namespace*ns){
+	ipcbus_writer w;
+	ipcbus_value*value=NULL;
+	if(!ns){errno=EINVAL;return NULL;}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"name");ipcbus_write_string(&w,ns->name);
+	ipcbus_write_key(&w,"owner");ipcbus_write_int(&w,ns->owner);
+	ipcbus_write_key(&w,"group");ipcbus_write_int(&w,ns->gid);
+	ipcbus_write_key(&w,"mode");ipcbus_write_int(&w,ns->mode);
+	ipcbus_write_key(&w,"quota");ipcbus_write_int(&w,(int64_t)ns->quota);
+	ipcbus_write_key(&w,"readonly");ipcbus_write_bool(&w,ns->read_only);
+	ipcbus_write_key(&w,"system");ipcbus_write_bool(&w,!strcmp(ns->name,CONF_NAMESPACE_SYSTEM));
+	ipcbus_write_key(&w,"parents");ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<ns->parent_count;i++)ipcbus_write_string(&w,ns->parents[i]->name);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!w.error)value=ipcbus_value_from_view(ipcbus_view_root(w.buf,w.len,NULL));
+	else errno=w.error;
+	ipcbus_writer_fini(&w);
+	return value;
+}
+
+ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid){
+	ipcbus_value*list=ipcbus_value_array();
+	if(!list)return NULL;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		ipcbus_value*info;
+		confd_client*client;
+		if(!namespace_access(ns,uid,gid,4))continue;
+		if(uid&&namespace_prefix("app",ns->name)){
+			client=confd_namespace_client(registry,pid,uid);
+			if(!client||strcmp(client->namespace_name,ns->name))continue;
+		}
+		if(!(info=confd_namespace_info(ns))){ipcbus_value_free(list);return NULL;}
+		if(ipcbus_value_append(list,info)<0){ipcbus_value_free(info);ipcbus_value_free(list);return NULL;}
+	}
+	return list;
+}
+
+confd_namespace*confd_namespace_create(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid,
+	mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool read_only,bool builtin){
+	confd_namespace*ns,*at;
+	if(!registry||!confd_namespace_name_valid(name)){errno=EINVAL;return NULL;}
+	if(confd_namespace_find(registry,name)){errno=EEXIST;return NULL;}
+	if(registry->count>=CONFD_NAMESPACE_MAX){errno=ENOSPC;return NULL;}
+	if(parent_count>CONF_NAMESPACE_PARENTS_MAX||(parent_count&&!parents)){errno=EINVAL;return NULL;}
+	if(quota<CONF_NAMESPACE_MIN_QUOTA||quota>CONF_NAMESPACE_MAX_QUOTA){errno=EINVAL;return NULL;}
+	for(size_t i=0;i<parent_count;i++){
+		if(!confd_namespace_find(registry,parents[i])){errno=ENOENT;return NULL;}
+		for(size_t j=0;j<i;j++)if(!strcmp(parents[i],parents[j])){errno=EINVAL;return NULL;}
+		if(!strcmp(parents[i],name)){errno=EINVAL;return NULL;}
+	}
+	if(!(ns=namespace_alloc(name,NULL,owner,gid,mode,quota,builtin)))return NULL;
+	ns->read_only=read_only;ns->persistent=true;ns->dirty=true;
+	for(size_t i=0;i<parent_count;i++)ns->parents[i]=confd_namespace_find(registry,parents[i]);
+	ns->parent_count=parent_count;
+	at=registry->namespaces;
+	while(at&&at->next)at=at->next;
+	if(at)at->next=ns;else registry->namespaces=ns;
+	registry->count++;registry->metadata_dirty=true;
+	return ns;
+}
+
+int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid_t uid){
+	confd_namespace**at;
+	confd_namespace*ns=confd_namespace_find(registry,name);
+	if(!ns){errno=ENOENT;return -1;}
+	if(!strcmp(name,CONF_NAMESPACE_SYSTEM)){errno=EPERM;return -1;}
+	if(uid&&uid!=ns->owner){errno=EACCES;return -1;}
+	for(confd_namespace*other=registry->namespaces;other;other=other->next)
+		for(size_t i=0;i<other->parent_count;i++)
+			if(other->parents[i]==ns){errno=EBUSY;return -1;}
+	confd_namespace_close_channel(ns);
+	if(ns->path)unlink(ns->path);
+	clients_remove(registry,ns->name);
+	for(at=&registry->namespaces;*at&&*at!=ns;at=&(*at)->next);
+	if(*at)*at=ns->next;
+	registry->count--;registry->metadata_dirty=true;
+	confd_clear(ns->store);free(ns->store);free(ns->path);free(ns->name);free(ns);
+	return 0;
+}
+
+static int mkdir_private(const char*path){
+	struct stat st;
+	if(mkdir(path,0700)<0&&errno!=EEXIST)return -1;
+	if(lstat(path,&st)<0)return -1;
+	if(!S_ISDIR(st.st_mode)||st.st_uid||(st.st_mode&0077)){errno=EACCES;return -1;}
+	return 0;
+}
+
+static int mkdir_parents(const char*path){
+	char directory[CONF_PATH_MAX];
+	size_t length=strlen(path);
+	if(!length||length>=sizeof(directory)){errno=ENAMETOOLONG;return -1;}
+	memcpy(directory,path,length+1);
+	for(char*at=directory+(*directory=='/');*at;at++){
+		struct stat st;
+		if(*at!='/')continue;
+		*at=0;
+		if(mkdir(directory,0755)<0&&errno!=EEXIST)return -1;
+		if(lstat(directory,&st)<0||!S_ISDIR(st.st_mode)){errno=EACCES;return -1;}
+		*at='/';
+	}
+	return mkdir_private(path);
+}
+
+static int write_atomic(const char*path,const char*data,size_t size){
+	char*temporary=NULL,*parent=NULL,*slash;
+	int fd=-1,dir=-1,r=-1,saved;
+	FILE*file=NULL;
+	if(asprintf(&temporary,"%s.tmp.XXXXXX",path)<0||!(parent=strdup(path)))goto done;
+	slash=strrchr(parent,'/');if(slash==parent)slash[1]=0;else if(slash)*slash=0;
+	if((dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0||(fd=mkstemp(temporary))<0)goto done;
+	if(!(file=fdopen(fd,"w")))goto done;
+	fd=-1;
+	if(fwrite(data,1,size,file)!=size||fflush(file)<0||fsync(fileno(file))<0)goto done;
+	if(fclose(file)<0){file=NULL;goto done;}file=NULL;
+	if(rename(temporary,path)<0||fsync(dir)<0)goto done;
+	r=0;
+done:
+	saved=errno?:EIO;
+	if(file)fclose(file);
+	if(fd>=0)close(fd);
+	if(dir>=0)close(dir);
+	if(temporary&&r<0)unlink(temporary);
+	free(temporary);free(parent);errno=saved;return r;
+}
+
+static int metadata_save(confd_namespace_registry*registry){
+	cJSON*root=NULL,*array=NULL;
+	char*text=NULL,path[CONF_PATH_MAX];
+	int length,r=-1,saved;
+	if(!(root=cJSON_CreateObject())||!(array=cJSON_AddArrayToObject(root,"namespaces")))goto done;
+	if(!cJSON_AddNumberToObject(root,"version",1))goto done;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		cJSON*item,*parents;
+		if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM))continue;
+		if(!(item=cJSON_CreateObject())||!cJSON_AddStringToObject(item,"name",ns->name)||
+			!cJSON_AddNumberToObject(item,"owner",ns->owner)||
+			!cJSON_AddNumberToObject(item,"group",ns->gid)||
+			!cJSON_AddNumberToObject(item,"mode",ns->mode)||
+			!cJSON_AddNumberToObject(item,"quota",ns->quota)||
+			!cJSON_AddBoolToObject(item,"readonly",ns->read_only)||
+			!(parents=cJSON_AddArrayToObject(item,"parents"))){
+			cJSON_Delete(item);goto done;
+		}
+		for(size_t i=0;i<ns->parent_count;i++)
+			if(!cJSON_AddItemToArray(parents,cJSON_CreateString(ns->parents[i]->name)))goto done;
+		if(!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);goto done;}
+	}
+	if(!(text=cJSON_PrintUnformatted(root)))goto done;
+	length=snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory);
+	if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;goto done;}
+	r=write_atomic(path,text,strlen(text));
+done:
+	saved=errno;cJSON_free(text);cJSON_Delete(root);errno=saved;return r;
+}
+
+static int namespace_directory(confd_namespace_registry*registry,const char*requested){
+	const char*path=requested?requested:getenv("CONFD_NAMESPACE_DIR");
+	char*copy;
+	if(!path||!*path)path=CONFD_NAMESPACE_DIR_DEFAULT;
+	if(registry->directory&&!strcmp(registry->directory,path))return 0;
+	if(!(copy=strdup(path)))return -1;
+	free(registry->directory);registry->directory=copy;
+	return mkdir_parents(path);
+}
+
+int confd_namespace_flush(confd_namespace_registry*registry){
+	if(!registry||namespace_directory(registry,NULL)<0)return -1;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		if(!ns->dirty)continue;
+		if(!ns->path){
+			if(!(ns->path=malloc(CONF_PATH_MAX)))return -1;
+			if(namespace_path(registry,ns->name,ns->path,CONF_PATH_MAX)<0){free(ns->path);ns->path=NULL;return -1;}
+		}
+		if(confd_save(ns->store,ns->path,NULL)<0)return -1;
+		ns->dirty=false;
+	}
+	if(registry->metadata_dirty){
+		if(metadata_save(registry)<0)return -1;
+		registry->metadata_dirty=false;
+	}
+	return 0;
+}
+
+static char* read_metadata(const char*path,size_t*length){
+	struct stat st;
+	char*text;
+	int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	if(fd<0)return NULL;
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>1024*1024){close(fd);errno=EINVAL;return NULL;}
+	if(!(text=malloc((size_t)st.st_size+1))){close(fd);return NULL;}
+	ssize_t n=read(fd,text,(size_t)st.st_size);
+	int saved=errno;
+	close(fd);
+	if(n!=(ssize_t)st.st_size){free(text);errno=n<0?saved:EIO;return NULL;}
+	text[n]=0;*length=(size_t)n;return text;
+}
+
+static int namespace_load_data(confd_namespace_registry*registry,confd_namespace*ns){
+	char temporary[CONF_PATH_MAX];
+	int r;
+	if(!ns->path){
+		if(!(ns->path=malloc(CONF_PATH_MAX)))return -1;
+		if(namespace_path(registry,ns->name,ns->path,CONF_PATH_MAX)<0){free(ns->path);ns->path=NULL;return -1;}
+	}
+	r=confd_load(ns->store,ns->path,NULL,false,false);
+	if(!r)return 0;
+	if(errno==ENOENT)return 0;
+	fprintf(stderr,"confd: load namespace %s: %s\n",ns->name,strerror(errno));
+	if(snprintf(temporary,sizeof(temporary),"%s.corrupt",ns->path)<(int)sizeof(temporary))
+		(void)rename(ns->path,temporary);
+	return 0;
+}
+
+int confd_namespace_load(confd_namespace_registry*registry,const char*directory){
+	char path[CONF_PATH_MAX];
+	size_t length;
+	char*text;
+	cJSON*root,*array;
+	int saved,r=-1;
+	if(!registry||namespace_directory(registry,directory)<0)return -1;
+	if(snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory)>=(int)sizeof(path)){
+		errno=ENAMETOOLONG;return -1;
+	}
+	if(!(text=read_metadata(path,&length))){
+		if(errno==ENOENT)return 0;
+		return -1;
+	}
+	if(!(root=cJSON_ParseWithLength(text,length))){
+		errno=EINVAL;goto done;
+	}
+	if(!(array=cJSON_GetObjectItemCaseSensitive(root,"namespaces"))||!cJSON_IsArray(array)){
+		errno=EINVAL;goto done;
+	}
+	cJSON*item;
+	cJSON_ArrayForEach(item,array){
+		cJSON*name=cJSON_GetObjectItemCaseSensitive(item,"name");
+		cJSON*owner=cJSON_GetObjectItemCaseSensitive(item,"owner");
+		cJSON*group=cJSON_GetObjectItemCaseSensitive(item,"group");
+		cJSON*mode=cJSON_GetObjectItemCaseSensitive(item,"mode");
+		cJSON*quota=cJSON_GetObjectItemCaseSensitive(item,"quota");
+		cJSON*readonly=cJSON_GetObjectItemCaseSensitive(item,"readonly");
+		cJSON*parents=cJSON_GetObjectItemCaseSensitive(item,"parents");
+		const char*parent_names[CONF_NAMESPACE_PARENTS_MAX];
+		size_t parent_count=0;
+		confd_namespace*ns;
+		if(!cJSON_IsString(name)||!cJSON_IsNumber(owner)||!cJSON_IsNumber(group)||
+			!cJSON_IsNumber(mode)||!cJSON_IsNumber(quota)||!cJSON_IsBool(readonly)||
+			!cJSON_IsArray(parents)||owner->valuedouble<0||owner->valuedouble>UINT32_MAX||
+			group->valuedouble<0||group->valuedouble>UINT32_MAX||
+			mode->valuedouble<0||mode->valuedouble>0777||
+			quota->valuedouble<CONF_NAMESPACE_MIN_QUOTA||quota->valuedouble>CONF_NAMESPACE_MAX_QUOTA){
+			errno=EINVAL;goto done;
+		}
+		cJSON*parent;
+		cJSON_ArrayForEach(parent,parents){
+			if(!cJSON_IsString(parent)||parent_count==CONF_NAMESPACE_PARENTS_MAX){errno=EINVAL;goto done;}
+			parent_names[parent_count++]=parent->valuestring;
+		}
+		ns=confd_namespace_create(registry,name->valuestring,(uid_t)owner->valuedouble,
+			(gid_t)group->valuedouble,(mode_t)mode->valuedouble,(size_t)quota->valuedouble,
+			parent_names,parent_count,cJSON_IsTrue(readonly),false);
+		if(!ns)goto done;
+	}
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		if(ns==registry->system)continue;
+		if(namespace_load_data(registry,ns)<0)goto done;
+		ns->dirty=false;
+	}
+	registry->metadata_dirty=false;
+	r=0;
+done:
+	saved=errno;cJSON_Delete(root);free(text);errno=saved;return r;
+}
+
+int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus){
+	char path[CONF_PATH_MAX];
+	mode_t mode;
+	int channel;
+	(void)registry;
+	if(ns->channel>=0)return 0;
+	if(confd_namespace_channel_path(ns->name,path,sizeof(path))<0)return -1;
+	if(ipcbus_set_policy(bus,path,0,-1)<0)return -1;
+	if((channel=ipcbus_create_channel(bus,path,"Changed"))<0)return -1;
+	mode=((ns->mode&0400)?0400:0)|((ns->mode&0040)?0040:0)|((ns->mode&0004)?0004:0);
+	if(ipcbus_chown(channel,ns->owner,ns->gid)<0||ipcbus_chmod(channel,mode)<0){
+		int saved=errno;close(channel);errno=saved;return -1;
+	}
+	ns->channel=channel;
+	return 0;
+}
+
+void confd_namespace_close_channel(confd_namespace*ns){
+	if(ns&&ns->channel>=0){close(ns->channel);ns->channel=-1;}
+}

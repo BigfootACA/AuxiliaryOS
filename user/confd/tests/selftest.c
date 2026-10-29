@@ -12,12 +12,15 @@
 
 #define TEST_STORE "/tmp/confd-selftest.json"
 #define TEST_ROOT "/apps/1001"
+#define NAMESPACE_DIR "/tmp/confd-namespaces"
 
 static unsigned passed,failed,events;
 static bool up;
 extern void confd_test_values(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
+extern void confd_test_namespaces(int bus,void(*check)(bool,const char*));
+extern void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*));
 
 static void check(bool ok,const char*name){
 	printf("confd selftest: %s: %s\n",ok?"ok":"FAIL",name);
@@ -91,6 +94,25 @@ static bool write_file(const char*path,const char*text){
 	if(!f)return false;
 	bool ok=fputs(text,f)>=0;
 	return fclose(f)==0&&ok;
+}
+
+static void clear_namespace_dir(void){
+	struct entry{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];};
+	union{uint64_t align;char bytes[1024];}buf;
+	int fd=open(NAMESPACE_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	ssize_t n;
+	if(fd<0)return;
+	while((n=getdents64(fd,buf.bytes,sizeof(buf.bytes)))>0)
+		for(ssize_t off=0;off<n;){
+			struct entry*entry=(void*)(buf.bytes+off);
+			size_t base=offsetof(struct entry,name);
+			char path[CONF_PATH_MAX];
+			if(entry->reclen<base+1||entry->reclen>(size_t)(n-off))break;
+			off+=entry->reclen;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+			if(snprintf(path,sizeof(path),"%s/%s",NAMESPACE_DIR,entry->name)<(int)sizeof(path))unlink(path);
+		}
+	close(fd);rmdir(NAMESPACE_DIR);
 }
 
 static void permissions(int bus){
@@ -275,6 +297,8 @@ int main(void){
 	ipcbus_value*v=NULL;
 	shell_prefs prefs;
 	pid_t child;
+	clear_namespace_dir();
+	if(setenv("CONFD_NAMESPACE_DIR",NAMESPACE_DIR,1)<0||mkdir(NAMESPACE_DIR,0700)<0)return 1;
 	int bus=ipcbus_create();
 	check(bus>=0,"create client bus");
 	if(bus<0)return 1;
@@ -288,9 +312,13 @@ int main(void){
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
 	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
+	confd_test_namespaces(bus,check);
 	confd_test_secrets(bus,check);
 	check(conf_save(bus,TEST_STORE,NULL)==0,"flush explicit persistent store");
+	check(write_file(NAMESPACE_DIR "/namespaces.json.tmp.dead","truncated registry"),
+		"leave an interrupted namespace registry temporary behind");
 	stop_server(child);child=start_server(bus);
+	confd_test_namespaces_restart(bus,check);
 	confd_test_secrets_restart(bus,check);
 	check(conf_get(bus,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
 	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,TEST_STORE,NULL,false)==0&&
@@ -306,7 +334,7 @@ int main(void){
 		get_string(bus,"/desktop/shell/theme","light"),"corrupt file fails atomically without destroying live data");
 	check(request(bus,"Flush",TEST_STORE,NULL,NULL,NULL)==0,"Flush aliases explicit Save");
 done:
-	stop_server(child);ipcbus_destroy(bus);unlink(TEST_STORE);
+	stop_server(child);ipcbus_destroy(bus);unlink(TEST_STORE);clear_namespace_dir();unsetenv("CONFD_NAMESPACE_DIR");
 	printf("confd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

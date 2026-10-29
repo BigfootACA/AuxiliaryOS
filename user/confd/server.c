@@ -10,6 +10,8 @@
 
 typedef struct confd_server{
 	confd_store*store;
+	confd_namespace_registry namespaces;
+	int bus;
 	int channel;
 }confd_server;
 
@@ -24,14 +26,19 @@ static const char*string_arg(ipcbus_view value,const char*key){
 	return s&&!memchr(s,0,n)?s:NULL;
 }
 
-static void changed(confd_server*s,const char*path,bool deleted){
+static void changed(confd_server*s,confd_namespace*ns,const char*path,bool deleted){
 	ipcbus_writer w;
+	if(!ns)return;
+	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"namespace");ipcbus_write_string(&w,ns->name);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_key(&w,"deleted");ipcbus_write_bool(&w,deleted);
 	ipcbus_write_map_end(&w);
-	if(ipcbus_send_channel_writer(s->channel,&w)<0)perror("confd: Changed");
+	if(ns->channel>=0&&ipcbus_send_channel_writer(ns->channel,&w)<0)perror("confd: Changed");
+	if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&ipcbus_send_channel_writer(s->channel,&w)<0)
+		perror("confd: Changed");
 	ipcbus_writer_fini(&w);
 }
 
@@ -42,16 +49,161 @@ static int32_t answer(ipcbus_call*call,ipcbus_value*v){
 	return r<0?-errno:0;
 }
 
+static bool namespace_admin(const char*name){
+	return !strcmp(name,"ListNamespaces")||!strcmp(name,"GetNamespace")||
+		!strcmp(name,"CurrentNamespace")||!strcmp(name,"CreateNamespace")||
+		!strcmp(name,"DeleteNamespace")||!strcmp(name,"RegisterClient")||
+		!strcmp(name,"UnregisterClient")||!strcmp(name,"FlushNamespaces");
+}
+
+static bool namespace_mutating(const char*name){
+	return !strcmp(name,"Set")||!strcmp(name,"SetDefault")||!strcmp(name,"Delete")||
+		!strcmp(name,"Rename")||!strcmp(name,"Import")||!strcmp(name,"Load")||
+		!strcmp(name,"Include")||!strcmp(name,"SetOwner")||!strcmp(name,"SetGroup")||
+		!strcmp(name,"SetMode")||!strcmp(name,"SetSave")||!strcmp(name,"SetMimeDefault")||
+		!strcmp(name,"DeleteMimeDefault");
+}
+
+static int integer_arg(ipcbus_view value,const char*key,int64_t minimum,int64_t maximum,
+	int64_t*out,bool required){
+	ipcbus_view field=ipcbus_view_get(value,key);
+	int64_t number;
+	if(!field.at){
+		if(required){errno=EINVAL;return -1;}
+		return 0;
+	}
+	if(!ipcbus_view_int(field,&number)||number<minimum||number>maximum){errno=EINVAL;return -1;}
+	*out=number;return 1;
+}
+
+static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_message*m,const char*name){
+	confd_namespace_registry*registry=&s->namespaces;
+	const char*target=string_arg(m->value,"name");
+	confd_namespace*ns;
+	int64_t owner=m->uid,group=m->gid,mode=0700,quota=CONF_NAMESPACE_DEFAULT_QUOTA,pid=0;
+	bool read_only=false;
+	ipcbus_view field;
+	if(!strcmp(name,"ListNamespaces")){
+		ipcbus_value*list;
+		if(target)return -EINVAL;
+		list=confd_namespace_list(registry,m->uid,m->gid,m->pid);
+		return list?answer(call,list):-errno;
+	}
+	if(!strcmp(name,"CurrentNamespace")){
+		ns=confd_namespace_select(registry,NULL,m->uid,m->gid,m->pid);
+		if(!ns)return -errno;
+		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
+		return answer(call,confd_namespace_info(ns));
+	}
+	if(!strcmp(name,"GetNamespace")){
+		if(!target)return -EINVAL;
+		ns=confd_namespace_select(registry,target,m->uid,m->gid,m->pid);
+		if(!ns)return -errno;
+		return answer(call,confd_namespace_info(ns));
+	}
+	if(!strcmp(name,"FlushNamespaces")){
+		if(m->uid)return -EACCES;
+		return confd_namespace_flush(registry)<0?-errno:0;
+	}
+	if(!strcmp(name,"RegisterClient")||!strcmp(name,"UnregisterClient")){
+		int64_t uid;
+		if(m->uid)return -EACCES;
+		if(integer_arg(m->value,"pid",1,INT32_MAX,&pid,true)<0||
+			integer_arg(m->value,"uid",0,UINT32_MAX,&uid,true)<0)return -EINVAL;
+		if(!strcmp(name,"UnregisterClient")){
+			confd_namespace_unregister_client(registry,(pid_t)pid,(uid_t)uid);
+			return answer(call,ipcbus_value_null());
+		}
+		if(!target||!*target||!confd_namespace_name_valid(target))return -EINVAL;
+		ns=confd_namespace_find(registry,target);
+		if(!ns)return -ENOENT;
+		if(ns->owner!=(uid_t)uid)return -EPERM;
+		if(confd_namespace_register_client(registry,(pid_t)pid,(uid_t)uid,target)<0)return -errno;
+		return answer(call,ipcbus_value_null());
+	}
+	if(!strcmp(name,"DeleteNamespace")){
+		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
+		ns=confd_namespace_find(registry,target);
+		if(!ns)return -ENOENT;
+		if(m->uid&&(m->uid!=ns->owner||!strcmp(target,CONF_NAMESPACE_SYSTEM)||
+			!strncmp(target,"user/",5)||!strncmp(target,"app/",4)||
+			!strncmp(target,"defaults/",9)||!strncmp(target,"vm/",3)))return -EACCES;
+		if(confd_namespace_delete(registry,target,m->uid)<0)return -errno;
+		if(confd_namespace_flush(registry)<0)return -errno;
+		return answer(call,ipcbus_value_null());
+	}
+	if(!strcmp(name,"CreateNamespace")){
+		const char*parents[CONF_NAMESPACE_PARENTS_MAX];
+		ipcbus_view list=ipcbus_view_get(m->value,"parents");
+		size_t parent_count=0;
+		if(!target||!*target||!confd_namespace_name_valid(target))return -EINVAL;
+		if(integer_arg(m->value,"owner",0,UINT32_MAX,&owner,false)<0||
+			integer_arg(m->value,"group",0,UINT32_MAX,&group,false)<0||
+			integer_arg(m->value,"mode",0,0777,&mode,false)<0||
+			integer_arg(m->value,"quota",CONF_NAMESPACE_MIN_QUOTA,CONF_NAMESPACE_MAX_QUOTA,&quota,false)<0)
+			return -EINVAL;
+		field=ipcbus_view_get(m->value,"readonly");
+		if(field.at&&!ipcbus_view_bool(field,&read_only))return -EINVAL;
+		if(list.at){
+			if(ipcbus_view_type(list)!=IPCBUS_TYPE_ARRAY)return -EINVAL;
+			for(size_t i=0;i<ipcbus_view_count(list);i++){
+				size_t length;
+				const char*parent=ipcbus_view_string(ipcbus_view_at(list,i),&length);
+				if(!parent||memchr(parent,0,length)||parent_count==CONF_NAMESPACE_PARENTS_MAX)return -EINVAL;
+				parents[parent_count++]=parent;
+			}
+		}
+		if(m->uid){
+			char own[64];
+			if(read_only||owner!=(int64_t)m->uid||group!=(int64_t)m->gid)return -EACCES;
+			snprintf(own,sizeof(own),"user/%u",(unsigned)m->uid);
+			if(!strcmp(target,CONF_NAMESPACE_SYSTEM)||!strncmp(target,"app/",4)||
+				!strncmp(target,"defaults/",9)||!strncmp(target,"vm/",3)||
+				(!strncmp(target,"user/",5)&&strcmp(target,own)))return -EACCES;
+		}
+		for(size_t i=0;i<parent_count;i++){
+			confd_namespace*parent=confd_namespace_find(registry,parents[i]);
+			if(!parent)return -ENOENT;
+			if(!confd_namespace_accessible(parent,m->uid,m->gid,4))return -EACCES;
+			if(m->uid&&!strncmp(parents[i],"app/",4)){
+				confd_client*client=confd_namespace_client(registry,m->pid,m->uid);
+				if(!client||strcmp(client->namespace_name,parents[i]))return -EACCES;
+			}
+		}
+		ns=confd_namespace_create(registry,target,(uid_t)owner,(gid_t)group,(mode_t)mode,(size_t)quota,
+			parents,parent_count,read_only,!strncmp(target,"user/",5)||!strncmp(target,"app/",4)||
+			!strncmp(target,"defaults/",9));
+		if(!ns)return -errno;
+		if(confd_namespace_open_channel(registry,ns,s->bus)<0||confd_namespace_flush(registry)<0){
+			int saved=errno;(void)confd_namespace_delete(registry,target,0);(void)confd_namespace_flush(registry);
+			return -saved;
+		}
+		return answer(call,ipcbus_value_null());
+	}
+	return -ENOSYS;
+}
+
 static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	confd_method*method=userdata;
 	confd_server*s=method->server;
-	confd_store*store=s->store;
+	confd_namespace*ns;
+	confd_store*store;
 	const char*name=method->name,*path=string_arg(m->value,"path"),*format=string_arg(m->value,"format");
+	const char*ns_name=string_arg(m->value,"ns");
 	ipcbus_view field=ipcbus_view_get(m->value,"tree");
 	bool tree=false;
 	int r=-1;
 	(void)bus;
+	if(namespace_admin(name))return namespace_method(s,call,m,name);
+	field=ipcbus_view_get(m->value,"ns");
+	if(field.at&&(!ns_name||!*ns_name))return -EINVAL;
+	ns=confd_namespace_select(&s->namespaces,field.at?ns_name:NULL,m->uid,m->gid,m->pid);
+	if(!ns)return -errno;
+	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
+	store=ns->store;
 	store->uid=m->uid;store->gid=m->gid;
+	if(ns->read_only&&m->uid&&namespace_mutating(name))return -EROFS;
+	field=ipcbus_view_get(m->value,"tree");
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;
 	if(!strcmp(name,"GetMimeDefault")||!strcmp(name,"SetMimeDefault")||
 		!strcmp(name,"DeleteMimeDefault")){
@@ -67,8 +219,9 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 			r=confd_mime_default_set(store,media_type,app_id);
 		}else r=confd_mime_default_delete(store,media_type);
 		if(r<0)return -errno;
+		confd_namespace_mark_dirty(ns);
 		if(confd_mime_default_path(m->uid,media_type,default_path,sizeof(default_path))==0)
-			changed(s,default_path,!strcmp(name,"DeleteMimeDefault"));
+			changed(s,ns,default_path,!strcmp(name,"DeleteMimeDefault"));
 		value=ipcbus_value_null();
 		return answer(call,value);
 	}
@@ -80,17 +233,22 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		if(field.at&&!format)return -EINVAL;
 		field=ipcbus_view_get(m->value,"defaults");
 		if(field.at&&!ipcbus_view_bool(field,&defaults))return -EINVAL;
-		if(!strcmp(name,"Save")||!strcmp(name,"Flush"))return confd_save(store,path,format)<0?-errno:0;
+		if(!strcmp(name,"Save")||!strcmp(name,"Flush")){
+			r=confd_save(store,path,format);
+			if(!r)ns->dirty=false;
+			return r<0?-errno:0;
+		}
 		if(confd_load(store,path,format,defaults,!strcmp(name,"Include"))<0){
 			int saved=errno;
-			if(store->secrets&&store->secrets->migration_pending)changed(s,"/",false);
+			if(store->secrets&&store->secrets->migration_pending)changed(s,ns,"/",false);
 			return -saved;
 		}
-		changed(s,"/",false);return 0;
+		confd_namespace_mark_dirty(ns);
+		changed(s,ns,"/",false);return 0;
 	}
 	if(!confd_path_valid(path))return -EINVAL;
 	if(!strcmp(name,"Get")||!strcmp(name,"List")||!strcmp(name,"Count")){
-		ipcbus_value*v=confd_get(store,path,strcmp(name,"Get")!=0);
+		ipcbus_value*v=confd_namespace_get(ns,path,strcmp(name,"Get")!=0);
 		if(v&&!strcmp(name,"Count")){
 			size_t count=ipcbus_value_count(v);
 			ipcbus_value_free(v);v=ipcbus_value_int(count);
@@ -101,7 +259,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		ipcbus_value*v,*result;
 		char*text;
 		if(!format)return -EINVAL;
-		if(!(v=confd_get(store,path,false)))return -errno;
+		if(!(v=confd_namespace_get(ns,path,false)))return -errno;
 		text=confd_format(v,format);ipcbus_value_free(v);
 		if(!text)return -errno;
 		result=ipcbus_value_string(text);free(text);
@@ -121,12 +279,18 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	}else if(!strcmp(name,"Set")||!strcmp(name,"SetDefault")){
 		ipcbus_view value=ipcbus_view_get(m->value,"value");
 		r=!strcmp(name,"Set")?confd_set(store,path,value,tree):confd_default(store,path,value,tree);
-	}else if(!strcmp(name,"Delete"))r=confd_delete(store,path);
-	else if(!strcmp(name,"Rename")){
+	}else if(!strcmp(name,"Delete")){
+		r=confd_delete(store,path);
+		if(r<0&&errno==ENOENT&&ns->parent_count){
+			int saved=errno;
+			r=confd_hide(store,path);
+			if(r<0&&errno==ENOENT)errno=saved;
+		}
+	}else if(!strcmp(name,"Rename")){
 		const char*to=string_arg(m->value,"to");
 		if(!to)return -EINVAL;
 		r=confd_rename(store,path,to);
-		if(!r)changed(s,to,false);
+		if(!r)changed(s,ns,to,false);
 	}else if(!strcmp(name,"Import")){
 		const char*text=string_arg(m->value,"data");
 		ipcbus_value*v;
@@ -141,10 +305,11 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	}
 	if(r<0){
 		int saved=errno;
-		if(store->secrets&&store->secrets->migration_pending)changed(s,"/",false);
+		if(store->secrets&&store->secrets->migration_pending)changed(s,ns,"/",false);
 		return -saved;
 	}
-	changed(s,path,!strcmp(name,"Delete")||!strcmp(name,"Rename"));
+	confd_namespace_mark_dirty(ns);
+	changed(s,ns,path,!strcmp(name,"Delete")||!strcmp(name,"Rename"));
 	return 0;
 }
 
@@ -154,22 +319,34 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"GetMimeDefault","SetMimeDefault","DeleteMimeDefault",
 		"GetOwner","SetOwner","GetGroup","SetGroup","GetMode","SetMode","GetSave","SetSave",
 		"Load","Include","Save","Flush","Export","Import",
+		"ListNamespaces","GetNamespace","CurrentNamespace","CreateNamespace",
+		"DeleteNamespace","RegisterClient","UnregisterClient","FlushNamespaces",
 	};
 	confd_server s={.store=store,.channel=-1};
 	confd_secrets secrets={0};
 	confd_method methods[sizeof(names)/sizeof(*names)];
 	const char*ready=getenv("ESYSMGR_STARTUP_FD");
 	int bus,r=-1,saved;
+	store->quota=CONFD_MAX_STORE;
+	confd_namespace_registry_init(&s.namespaces,store);
+	if(!s.namespaces.system){errno=ENOMEM;return -1;}
 	if((bus=ipcbus_create())<0)return -1;
+	s.bus=bus;
 	if(ipcbus_set_policy(bus,CONF_BUS_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0||
 		(s.channel=ipcbus_create_channel(bus,CONF_BUS_PATH,"Changed"))<0)goto done;
+	if(confd_namespace_load(&s.namespaces,NULL)<0)
+		fprintf(stderr,"confd: namespace registry unavailable: %s\n",strerror(errno));
+	for(confd_namespace*ns=s.namespaces.namespaces;ns;ns=ns->next)
+		if(confd_namespace_open_channel(&s.namespaces,ns,bus)<0)goto done;
 	if(confd_secret_register(bus,&secrets,store)<0)goto done;
 	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++){
 		int h;
 		methods[i]=(confd_method){.server=&s,.name=names[i]};
 		if((h=ipcbus_create_method(bus,CONF_BUS_PATH,names[i],dispatch,&methods[i]))<0)goto done;
 		if((!strcmp(names[i],"Save")||!strcmp(names[i],"Flush")||!strcmp(names[i],"Load")||
-			!strcmp(names[i],"Include"))&&ipcbus_chmod(h,0500)<0)goto done;
+			!strcmp(names[i],"Include")||!strcmp(names[i],"RegisterClient")||
+			!strcmp(names[i],"UnregisterClient")||!strcmp(names[i],"FlushNamespaces"))&&
+			ipcbus_chmod(h,0500)<0)goto done;
 	}
 	if(ready){
 		char*end;
@@ -182,9 +359,14 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	r=0;
 	while(!*stop){
 		struct pollfd pfd={.fd=bus,.events=POLLIN};
-		if(poll(&pfd,1,-1)<0&&errno!=EINTR){r=-1;break;}
+		if(poll(&pfd,1,500)<0&&errno!=EINTR){r=-1;break;}
 		if(ipcbus_poll(bus,0)<0&&errno!=EINTR){r=-1;break;}
+		bool dirty=s.namespaces.metadata_dirty;
+		for(confd_namespace*ns=s.namespaces.namespaces;ns&&!dirty;ns=ns->next)dirty=ns->dirty;
+		if(dirty&&confd_namespace_flush(&s.namespaces)<0)perror("confd: namespace flush");
 	}
+	if(confd_namespace_flush(&s.namespaces)<0)perror("confd: namespace flush");
 done:
-	saved=errno;ipcbus_destroy(bus);confd_secret_fini(&secrets);store->secrets=NULL;errno=saved;return r;
+	saved=errno;confd_namespace_registry_fini(&s.namespaces);ipcbus_destroy(bus);
+	confd_secret_fini(&secrets);store->secrets=NULL;errno=saved;return r;
 }

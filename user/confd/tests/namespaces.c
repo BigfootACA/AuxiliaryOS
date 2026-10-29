@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../confd.h"
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define NS_DIR "/tmp/confd-namespaces"
+#define USER_UID 2001U
+#define USER_GID 2001U
+
+static unsigned watched,unwatched;
+
+static bool ns_int(int bus,const char*ns,const char*path,int64_t wanted){
+	ipcbus_value*v=NULL;
+	int64_t number;
+	bool ok=conf_get_ns(bus,ns,path,&v)==0&&ipcbus_value_as_int(v,&number)&&number==wanted;
+	ipcbus_value_free(v);
+	return ok;
+}
+
+static bool info_int(const ipcbus_value*info,const char*key,int64_t wanted){
+	int64_t number;
+	return ipcbus_value_as_int(ipcbus_value_get(info,key),&number)&&number==wanted;
+}
+
+static int ns_mode(int bus,const char*ns,const char*path,mode_t mode){
+	ipcbus_value*args=ipcbus_value_map();
+	int r=-1,saved;
+	if(!args)return -1;
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r)r=ipcbus_value_set(args,"value",ipcbus_value_int(mode));
+	if(!r)r=conf_request_ns(bus,"SetMode",args,ns,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;
+	return r? -1:0;
+}
+
+static void on_watched(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	(void)bus;(void)subscription;(void)userdata;
+	if(message->type==IPCBUS_MSG_EVENT&&conf_changed_ns(message,"test/watch","/"))watched++;
+}
+
+static void on_unwatched(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	(void)bus;(void)subscription;(void)userdata;
+	if(message->type==IPCBUS_MSG_EVENT&&conf_changed_ns(message,"test/other","/"))unwatched++;
+}
+
+static int child_status(pid_t child){
+	int status=0;
+	if(child<=0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static int isolation_child(void){
+	int bus;
+	ipcbus_value*v=NULL;
+	int64_t number;
+	if(setgid(USER_GID)<0||setuid(USER_UID)<0)return 5;
+	bus=ipcbus_create();
+	if(bus<0)return 1;
+	if(conf_get_ns(bus,"test/owner2","/secret",&v)>=0||errno!=EACCES)return 2;
+	ipcbus_value_free(v);v=NULL;
+	if(conf_set_ns(bus,"test/owner2","/secret",ipcbus_value_int(9))>=0||errno!=EACCES)return 3;
+	if(conf_get_ns(bus,"test/owner1","/secret",&v)<0||!ipcbus_value_as_int(v,&number)||number!=7)return 4;
+	ipcbus_value_free(v);
+	return 0;
+}
+
+static int app_child(int sync_fd){
+	char byte;
+	int bus;
+	ipcbus_value*info=NULL,*v=NULL;
+	const char*current=NULL;
+	if(setgid(USER_GID)<0||setuid(USER_UID)<0)return 1;
+	bus=ipcbus_create();
+	if(bus<0||read(sync_fd,&byte,1)!=1)return 1;
+	if(conf_namespace_current(bus,&info)<0||
+		!(current=ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL))||
+		strcmp(current,"app/editor"))return 2;
+	ipcbus_value_free(info);info=NULL;
+	if(!ns_int(bus,NULL,"/user-only",41)||!ns_int(bus,NULL,"/system-only",42)||
+		!ns_int(bus,NULL,"/app-only",43))return 3;
+	if(conf_set_ns(bus,NULL,"/written",ipcbus_value_int(44))<0||
+		!ns_int(bus,NULL,"/written",44))return 4;
+	if(conf_get_ns(bus,"app/other","/app-only",&v)>=0||errno!=EACCES)return 5;
+	ipcbus_value_free(v);v=NULL;
+	if(conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(1))>=0||errno!=EROFS)return 6;
+	return 0;
+}
+
+void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
+	const char*system_parent[]={"system"};
+	const char*app_parent[]={"user/2001","system"};
+	const char*base_parent[]={"test/base"};
+	const char*ro_parent[]={"defaults/demo"};
+	ipcbus_value*info=NULL;
+	ipcbus_value*tombstone=NULL;
+	char*growth=malloc(6001);
+	int pipefd[2]={-1,-1};
+	pid_t child;
+	if(growth){
+		memset(growth,'x',6000);growth[6000]=0;
+	}
+	check(conf_namespace_create(bus,"test/base",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_set_ns(bus,"test/base","/inherited",ipcbus_value_int(11))==0&&
+		conf_set_ns(bus,"test/base","/only-base",ipcbus_value_int(5))==0,
+		"create a runtime namespace with its own tree");
+	check(conf_namespace_create(bus,"test/child",0,0,0700,32768,base_parent,1,false)==0&&
+		ns_int(bus,"test/child","/inherited",11)&&
+		conf_set_ns(bus,"test/child","/inherited",ipcbus_value_int(22))==0&&
+		ns_int(bus,"test/child","/inherited",22)&&ns_int(bus,"test/base","/inherited",11),
+		"layered reads fall back while writes stay in the selected namespace");
+	check(conf_delete_ns(bus,"test/child","/only-base")==0&&
+		conf_get_ns(bus,"test/child","/only-base",&tombstone)<0&&errno==ENOENT&&
+		ns_int(bus,"test/base","/only-base",5),
+		"a tombstone hides an inherited value without changing its parent");
+	ipcbus_value_free(tombstone);tombstone=NULL;
+	check(conf_namespace_create(bus,"test/owner1",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_namespace_create(bus,"test/owner2",2002,2002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_set_ns(bus,"test/owner1","/secret",ipcbus_value_int(7))==0,
+		"namespace owners and modes are recorded independently");
+	fflush(stdout);child=fork();
+	if(!child)_exit(isolation_child());
+	check(child_status(child)==0,"a user cannot read or write another owner's namespace");
+	check(conf_set_ns(bus,"system","/system-only",ipcbus_value_int(42))==0&&
+		ns_mode(bus,"system","/system-only",0644)==0&&
+		conf_namespace_create(bus,"user/2001",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_set_ns(bus,"user/2001","/user-only",ipcbus_value_int(41))==0,
+		"system defaults and per-user data are separate layers");
+	check(conf_namespace_create(bus,"app/editor",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
+		conf_namespace_create(bus,"app/other",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
+		conf_set_ns(bus,"app/editor","/app-only",ipcbus_value_int(43))==0,
+		"package namespaces can layer over user and system data");
+	check(conf_namespace_create(bus,"defaults/demo",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,true)==0&&
+		conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(9))==0,
+		"root populates a read-only defaults layer");
+	check(conf_namespace_create(bus,"test/rouser",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,ro_parent,1,false)==0&&
+		ns_int(bus,"test/rouser","/theme",9),
+		"a runtime namespace reads through its defaults parent");
+	if(pipe(pipefd)<0)child=-1;
+	else{
+		fflush(stdout);child=fork();
+		if(!child){close(pipefd[1]);_exit(app_child(pipefd[0]));}
+		close(pipefd[0]);
+	}
+	check(child>0&&conf_namespace_register_client(bus,child,USER_UID,"app/editor")==0,
+		"pkgd can bind a launched process to its app namespace");
+	if(child>0)write(pipefd[1],"x",1);
+	if(pipefd[1]>=0)close(pipefd[1]);
+	check(child_status(child)==0&&ns_int(bus,"app/editor","/written",44),
+		"a registered app uses its app tree by default and cannot select another app");
+	if(child>0)check(conf_namespace_unregister_client(bus,child,USER_UID)==0,
+		"app namespace mappings can be removed with the process");
+	check(conf_namespace_create(bus,"test/quota",0,0,0700,CONF_NAMESPACE_MIN_QUOTA,system_parent,1,false)==0&&
+		growth&&conf_set_ns(bus,"test/quota","/large",ipcbus_value_string(growth))<0&&errno==E2BIG&&
+		conf_namespace_info(bus,"test/quota",&info)==0&&info_int(info,"quota",CONF_NAMESPACE_MIN_QUOTA),
+		"namespace quotas reject oversized trees");
+	ipcbus_value_free(info);info=NULL;free(growth);
+	check(conf_namespace_create(bus,"test/watch",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_namespace_create(bus,"test/other",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0,
+		"create namespaces with separate watch streams");
+	watched=unwatched=0;
+	int a=conf_watch_ns(bus,"test/watch",on_watched,NULL);
+	int b=conf_watch_ns(bus,"test/other",on_unwatched,NULL);
+	check(a>=0&&b>=0&&conf_set_ns(bus,"test/other","/key",ipcbus_value_int(1))==0,
+		"subscribe to each namespace's event channel");
+	ipcbus_poll(bus,100);
+	check(watched==0&&unwatched==1,"a change in one namespace does not reach another watch");
+	check(conf_set_ns(bus,"test/watch","/key",ipcbus_value_int(2))==0,"write to the watched namespace");
+	ipcbus_poll(bus,100);
+	check(watched==1&&unwatched==1,"the watched namespace delivers its own event");
+	if(a>=0)ipcbus_close(a);
+	if(b>=0)ipcbus_close(b);
+	check(conf_namespace_flush(bus)==0,"flush namespace metadata and data atomically");
+}
+
+void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*)){
+	ipcbus_value*info=NULL;
+	ipcbus_value*tombstone=NULL;
+	check(access(NS_DIR "/namespaces.json.tmp.dead",F_OK)==0&&
+		ns_int(bus,"test/base","/inherited",11)&&ns_int(bus,"test/child","/inherited",22)&&
+		ns_int(bus,"test/base","/only-base",5)&&
+		conf_get_ns(bus,"test/child","/only-base",&tombstone)<0&&errno==ENOENT,
+		"namespace values, parents and tombstones survive a restart despite an interrupted write");
+	ipcbus_value_free(tombstone);tombstone=NULL;
+	check(ns_int(bus,"user/2001","/user-only",41)&&ns_int(bus,"defaults/demo","/theme",9)&&
+		ns_int(bus,"test/rouser","/theme",9),
+		"user, defaults and layered data survive a daemon restart");
+	check(conf_namespace_info(bus,"test/owner2",&info)==0&&info_int(info,"owner",2002)&&
+		info_int(info,"mode",0700),"namespace ownership and ACL survive a restart");
+	ipcbus_value_free(info);info=NULL;
+	bool read_only=false;
+	if(conf_namespace_info(bus,"defaults/demo",&info)==0&&info&&
+		ipcbus_value_get(info,"readonly"))
+		read_only=ipcbus_value_as_bool(ipcbus_value_get(info,"readonly"),&read_only);
+	check(read_only,
+		"read-only defaults remain read-only after restart");
+	ipcbus_value_free(info);
+}

@@ -29,8 +29,43 @@ typedef struct confd_store{
 	confd_node*root;
 	uid_t uid;
 	gid_t gid;
+	size_t quota;
 	struct confd_secrets*secrets;
+	bool inherit_owner;
 }confd_store;
+
+typedef struct confd_namespace confd_namespace;
+
+struct confd_namespace{
+	char*name;
+	confd_store*store;
+	uid_t owner;
+	gid_t gid;
+	mode_t mode;
+	size_t quota;
+	bool builtin,read_only,persistent,dirty;
+	char*path;
+	confd_namespace*parents[CONF_NAMESPACE_PARENTS_MAX];
+	size_t parent_count;
+	int channel;
+	confd_namespace*next;
+};
+
+typedef struct confd_client{
+	pid_t pid;
+	uid_t uid;
+	char*namespace_name;
+	struct confd_client*next;
+}confd_client;
+
+typedef struct confd_namespace_registry{
+	confd_namespace*namespaces;
+	confd_namespace*system;
+	char*directory;
+	bool metadata_dirty;
+	size_t count;
+	confd_client*clients;
+}confd_namespace_registry;
 
 static inline int confd_result(int r){
 	if(r)errno=r;
@@ -45,12 +80,14 @@ extern confd_node*confd_node_new(const char*name,bool directory);
 extern int confd_insert(confd_node*parent,confd_node*node);
 extern confd_node*confd_child(confd_node*parent,const char*name);
 extern confd_node*confd_lookup(confd_store*store,const char*path,int access);
+extern confd_node*confd_lookup_all(confd_store*store,const char*path,int access);
 extern bool confd_access(const confd_store*store,const confd_node*node,int access);
 extern int confd_clone(const confd_store*store,confd_store*next);
 extern int confd_commit(confd_store*store,confd_store*next);
 extern int confd_set(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_default(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_delete(confd_store*store,const char*path);
+extern int confd_hide(confd_store*store,const char*path);
 extern int confd_rename(confd_store*store,const char*path,const char*to);
 extern int confd_meta(confd_store*store,const char*path,const char*field,ipcbus_view value);
 extern ipcbus_value*confd_get(confd_store*store,const char*path,bool list);
@@ -65,5 +102,25 @@ extern int confd_load(confd_store*store,const char*path,const char*format,bool d
 extern int confd_save(confd_store*store,const char*path,const char*format);
 extern ipcbus_value*confd_parse(const char*text,size_t size,const char*format);
 extern char*confd_format(const ipcbus_value*value,const char*format);
+extern bool confd_namespace_name_valid(const char*name);
+extern void confd_namespace_registry_init(confd_namespace_registry*registry,confd_store*system);
+extern void confd_namespace_registry_fini(confd_namespace_registry*registry);
+extern int confd_namespace_load(confd_namespace_registry*registry,const char*directory);
+extern int confd_namespace_flush(confd_namespace_registry*registry);
+extern confd_namespace*confd_namespace_find(confd_namespace_registry*registry,const char*name);
+extern bool confd_namespace_accessible(const confd_namespace*ns,uid_t uid,gid_t gid,int access);
+extern confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid);
+extern confd_namespace*confd_namespace_create(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid,mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool read_only,bool builtin);
+extern int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid_t uid);
+extern void confd_namespace_mark_dirty(confd_namespace*ns);
+extern confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
+extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name);
+extern void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
+extern ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list);
+extern ipcbus_value*confd_namespace_info(confd_namespace*ns);
+extern ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid);
+extern int confd_namespace_channel_path(const char*name,char*path,size_t size);
+extern int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus);
+extern void confd_namespace_close_channel(confd_namespace*ns);
 extern int confd_run(confd_store*store,volatile sig_atomic_t*stop);
 #endif
