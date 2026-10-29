@@ -196,6 +196,11 @@ static int qcom_pinctrl_selftest(void){
 	const struct msm_gpio_wakeirq_map*map;
 	const struct pinfunction*derived;
 	msm_pinctrl*pinctrl=zalloc(sizeof(*pinctrl));
+	uint32_t config_dt[128];
+	fdt config_tree=(fdt)config_dt;
+	msm_dt_config parsed;
+	fdt32_t strength=cpu_to_fdt32(2);
+	int state;
 	const driver*pmic;
 	of_match*pmic_match=NULL;
 	unsigned passed=0,failed=0,qup2_se7;
@@ -210,6 +215,19 @@ static int qcom_pinctrl_selftest(void){
 		} \
 	}while(0)
 	check(!fixture_external(),"apply supplied Linux DT states to simulated TLMM registers");
+	check(!fdt_create_empty_tree(config_tree,sizeof(config_dt)),
+		"create a device tree for a downstream pin state");
+	state=fdt_add_subnode(config_tree,0,"state");
+	check(state>=0&&!fdt_setprop_string(config_tree,state,"pins","gpio62"),
+		"describe the pins of a downstream pin state");
+	(void)fdt_setprop(config_tree,state,"bias-disable",NULL,0);
+	(void)fdt_setprop(config_tree,state,"bias-pull-down",NULL,0);
+	(void)fdt_setprop(config_tree,state,"output-low",NULL,0);
+	(void)fdt_setprop(config_tree,state,"drive-strength",&strength,sizeof(strength));
+	check(state>=0&&!msm_parse_dt_config(
+		&(of_node){.fdt=&config_tree,.node=state},&parsed
+	)&&parsed.pull==MSM_PULL_DOWN&&parsed.direction==3&&parsed.drive==2,
+		"a state that names two biases takes the last, as Linux does");
 	check(qcom_msm8916_pinctrl.npins==134&&qcom_msm8916_pinctrl.ngpios==122,"describe MSM8916 GPIO and fixed pins");
 	check(qcom_msm8916_pinctrl.groups[0].intr_target_kpss_val==4,"route MSM8916 GPIO interrupts to KPSS");
 	check(qcom_msm8998_pinctrl.npins==154&&qcom_msm8998_pinctrl.ngpios==150,"describe MSM8998 GPIO and fixed pins");

@@ -317,37 +317,35 @@ int msm_pinctrl_group_config(pinctrl_dev*pctldev,unsigned group,enum pin_config_
 	return msm_config_group(pinctrl_get_drvdata(pctldev),group,param,argument);
 }
 
-static int msm_parse_dt_config(of_node*node,msm_dt_config*config){
+int msm_parse_dt_config(of_node*node,msm_dt_config*config){
 	uint32_t value;
-	int biases=0,directions=0,count;
+	int count;
 	if(unlikely(!node||!config))return EINVAL;
 	*config=(msm_dt_config){.pull=-1,.drive=-1,.direction=-1};
 	if(of_count_u8(node,"bias-disable")>=0)
-		config->pull=MSM_NO_PULL,biases++;
+		config->pull=MSM_NO_PULL;
 	if(of_count_u8(node,"bias-pull-down")>=0)
-		config->pull=MSM_PULL_DOWN,biases++;
+		config->pull=MSM_PULL_DOWN;
 	if(of_count_u8(node,"bias-bus-hold")>=0)
-		config->pull=MSM_KEEPER,biases++;
+		config->pull=MSM_KEEPER;
 	if(of_count_u8(node,"bias-pull-up")>=0)
-		config->pull=MSM_PULL_UP,biases++;
-	if(biases>1)return EINVAL;
+		config->pull=MSM_PULL_UP;
 	count=of_count_u32(node,"drive-strength");
 	if(count>=0){
 		if(count!=1||of_read_u32(node,"drive-strength",&value))return EINVAL;
 		if(value>INT_MAX)return ERANGE;
 		config->drive=(int)value;
 	}else if(count!= -FDT_ERR_NOTFOUND)return EINVAL;
-	if(of_count_u8(node,"input-enable")>=0)
-		config->direction=0,directions++;
-	if(of_count_u8(node,"output-disable")>=0)
-		config->direction=1,directions++;
-	if(of_count_u8(node,"output-enable")>=0)
-		config->direction=2,directions++;
-	if(of_count_u8(node,"output-low")>=0)
-		config->direction=3,directions++;
-	if(of_count_u8(node,"output-high")>=0)
-		config->direction=4,directions++;
-	return directions>1?EINVAL:0;
+	/*
+	 * Downstream states sometimes name two biases or two directions; Linux
+	 * applies each in turn and the last wins. Do the same.
+	 */
+	if(of_count_u8(node,"input-enable")>=0)config->direction=0;
+	if(of_count_u8(node,"output-disable")>=0)config->direction=1;
+	if(of_count_u8(node,"output-enable")>=0)config->direction=2;
+	if(of_count_u8(node,"output-low")>=0)config->direction=3;
+	if(of_count_u8(node,"output-high")>=0)config->direction=4;
+	return 0;
 }
 
 static int msm_validate_dt_group(msm_pinctrl*p,unsigned group,int function,const msm_dt_config*config){

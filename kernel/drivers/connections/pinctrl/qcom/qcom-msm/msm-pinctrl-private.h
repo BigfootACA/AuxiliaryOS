@@ -69,6 +69,8 @@ typedef struct msm_dt_config{
 	int direction;
 }msm_dt_config;
 
+extern int msm_parse_dt_config(of_node*node,msm_dt_config*config);
+
 extern bool msm_reg_fits(const msm_pinctrl*p,const struct msm_pingroup*g,uint32_t reg);
 extern uint32_t msm_read(msm_pinctrl*p,const struct msm_pingroup*g,uint32_t reg);
 extern void msm_write(msm_pinctrl*p,const struct msm_pingroup*g,uint32_t reg,uint32_t value);
