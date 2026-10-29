@@ -14,17 +14,17 @@
 
 struct adreno_gfx_timing{
 	uint64_t plan_us,map_us,device_us,cpu_us,free_us;
-	size_t remaining;
 };
 typedef struct adreno_gfx_mapping{
-	dma_addr_t iova;
+	dma_addr_t iova,base;
+	size_t span,mapped,sg_count;
 	gfx_bo*bo;
-	struct adreno_gfx_timing*timing;
-	bool profiled;
+	bool profiled,safe;
 }adreno_gfx_mapping;
 typedef struct adreno_gfx_batch{
 	adreno_gfx_mapping**maps;
 	adreno_gfx_cache_plan cache;
+	struct adreno_gfx_timing timing;
 	size_t count,span,mapped,sg_count;
 	uint64_t read_bytes,write_bytes;
 	uint64_t iova;
@@ -36,7 +36,6 @@ static struct{
 	adreno_platform*gpu;
 	gfx2d_engine engine;
 	mutex lock;
-	uint64_t hint;
 	uint64_t last_profile;
 	size_t hint_size;
 	adreno_mem scratch[2];
@@ -60,69 +59,100 @@ static int format(color_format format,enum adreno_2d_format*out){
 	else return ENOTSUP;
 	return 0;
 }
+static bool release_mapping(adreno_gfx_mapping*mapping){
+	if(!mapping->safe&&backend.exec->power_on)return false;
+	while(mapping->mapped){
+		uint64_t iova=mapping->base+mapping->span-mapping->mapped;
+		size_t done=iommu_unmap_device(backend.dev,iova,mapping->mapped);
+		if(!done||done>mapping->mapped){
+			dev_err(backend.dev,"import unmap IOVA %#"FMT_H64" returned %zu for %zu bytes",
+				iova,done,mapping->mapped);
+			return false;
+		}
+		mapping->mapped-=done;
+	}
+	return true;
+}
+
+static void retain_pages(adreno_gfx_mapping*mapping){
+	for(size_t i=0;i<mapping->bo->npages;i++)page_ref_inc(mapping->bo->pages[i]);
+	dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
+}
+
 static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	adreno_gfx_mapping*mapping;
-	(void)engine;(void)write;
+	dma_sg*sg;
+	size_t count=0;
+	int error;
+	uint64_t begin=microseconds();
+	const char*stage="find-iova";
+	(void)engine;
 	if(!bo||!out)return EINVAL;
 	if(!bo->pages||!bo->npages||bo->npages!=round_up(bo->offset%PAGE_SIZE+bo->size,PAGE_SIZE)/PAGE_SIZE)
 		return ENOTSUP;
-	mapping=zalloc(sizeof(*mapping));
-	if(!mapping)return ENOMEM;
-	mapping->bo=bo;
-	*out=mapping;
-	return 0;
+	if(!(mapping=zalloc(sizeof(*mapping))))return ENOMEM;
+	if(!(sg=calloc(bo->npages,sizeof(*sg)))){free(mapping);return ENOMEM;}
+	*mapping=(adreno_gfx_mapping){.bo=bo,.span=bo->npages*PAGE_SIZE,.safe=true};
+	for(size_t i=0;i<bo->npages;i++){
+		uint64_t physical=page_to_phys(bo->pages[i]);
+		if(count&&sg[count-1].addr+sg[count-1].len==physical)sg[count-1].len+=PAGE_SIZE;
+		else sg[count++]=(dma_sg){.addr=physical,.len=PAGE_SIZE};
+	}
+	mapping->sg_count=count;
+	mutex_lock_uninterruptible(&backend.lock);
+	const adreno_info*info=backend.exec->config->info;
+	error=iommu_find_iova_device(backend.dev,info->iova_min,info->iova_max,mapping->span,&mapping->base);
+	if(!error){
+		stage="map";
+		error=iommu_map_sg_device(backend.dev,mapping->base,sg,count,
+			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),
+			&mapping->mapped,NULL);
+	}
+	if(error){
+		dev_err(backend.dev,"import %s: %s pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu",
+			stage,strerror(error),bo->npages,count,mapping->base,mapping->span,mapping->mapped);
+		/* A failed map owns only its successfully installed prefix. */
+		mapping->span=mapping->mapped;
+		if(!release_mapping(mapping))retain_pages(mapping);
+	}else{
+		mapping->iova=mapping->base+bo->offset%PAGE_SIZE;
+		*out=mapping;
+		if(cmdline_lookup("adreno_profile")>=0)dev_info(backend.dev,
+			"gfx2d BO pages=%zu sg=%zu map_us=%"FMT_U64,bo->npages,count,microseconds()-begin);
+	}
+	mutex_unlock(&backend.lock);
+	free(sg);
+	if(error)free(mapping);
+	return error;
 }
+
 static void unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
 	adreno_gfx_mapping*mapping=private;
 	(void)engine;(void)bo;(void)write;
 	if(!mapping)return;
-	struct adreno_gfx_timing*timing=mapping->timing;
-	uint64_t start=timing?microseconds():0;
+	mutex_lock_uninterruptible(&backend.lock);
+	if(!release_mapping(mapping))retain_pages(mapping);
+	mutex_unlock(&backend.lock);
 	free(mapping);
-	if(timing){
-		timing->free_us+=microseconds()-start;
-		if(!--timing->remaining){
-			dev_info(backend.dev,"gfx2d cache plan_us=%"FMT_U64" map_us=%"FMT_U64
-				" clean_us=%"FMT_U64" invalidate_us=%"FMT_U64" free_us=%"FMT_U64,
-				timing->plan_us,timing->map_us,timing->device_us,timing->cpu_us,timing->free_us);
-			free(timing);
-		}
-	}
-}
-
-static bool unbind(adreno_gfx_batch*batch){
-	if(!batch->safe)return false;
-	while(batch->mapped){
-		size_t done=iommu_unmap_device(backend.dev,batch->iova,batch->mapped);
-		if(!done||done>batch->mapped){
-			dev_err(backend.dev,"import unmap IOVA %#"FMT_H64" returned %zu for %zu bytes",
-				batch->iova,done,batch->mapped);
-			break;
-		}
-		batch->iova+=done,batch->mapped-=done;
-	}
-	return !batch->mapped;
 }
 
 static bool retire(adreno_gfx_batch*batch){
-	bool retired=unbind(batch);
-	if(!retired){
-		/* Failed retirement must not expose these pages for reuse. */
-		for(size_t i=0;i<batch->count;i++)gfx_bo_get(batch->maps[i]->bo);
-		dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
+	for(size_t i=0;i<batch->count;i++){
+		adreno_gfx_mapping*mapping=batch->maps[i];
+		mapping->profiled=false;
+		if(batch->safe)mapping->safe=true;
+		else gfx_bo_get(mapping->bo);
 	}
+	if(!batch->safe)dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
 	free(batch->maps);
 	adreno_gfx_cache_plan_free(&batch->cache);
-	return retired;
+	return batch->safe;
 }
 
 static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t count,bool profile){
-	dma_sg*sg=NULL;
-	struct adreno_gfx_timing*timing=NULL;
-	size_t pages=0,n=0;
+	struct adreno_gfx_timing*timing=profile?&batch->timing:NULL;
 	uint64_t begin=profile?microseconds():0;
-	const char*stage="cache-plan";
-	int error=ENOMEM;
+	int error;
 	batch->safe=true;
 	if((error=adreno_gfx_cache_plan_build(ops,count,&batch->cache)))return error;
 	batch->maps=calloc(count*2U,sizeof(*batch->maps));
@@ -132,66 +162,22 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 		if(!mapping||mapping->profiled)continue;
 		mapping->profiled=true;
 		if(mapping->bo->npages>(SIZE_MAX-batch->span)/PAGE_SIZE)return EOVERFLOW;
-		mapping->iova=batch->span+mapping->bo->offset%PAGE_SIZE;
-		batch->span+=mapping->bo->npages*PAGE_SIZE;
-		pages+=mapping->bo->npages;
+		batch->span+=mapping->span;
+		batch->mapped+=mapping->mapped;
+		batch->sg_count+=mapping->sg_count;
+		if(!batch->count)batch->iova=mapping->base;
 		batch->maps[batch->count++]=mapping;
-	}
-	if(pages>UINT_MAX||pages>SIZE_MAX/sizeof(*sg))return E2BIG;
-	if(profile){
-		if(!(timing=zalloc(sizeof(*timing))))return ENOMEM;
-		timing->remaining=batch->count;
-		for(size_t i=0;i<batch->count;i++)batch->maps[i]->timing=timing;
-	}
-	if(!(sg=calloc(pages,sizeof(*sg))))return ENOMEM;
-	for(size_t i=0;i<batch->count;i++){
-		gfx_bo*bo=batch->maps[i]->bo;
-		for(size_t j=0;j<bo->npages;j++){
-			if(!bo->pages[j]){error=EFAULT;goto out;}
-			uint64_t physical=page_to_phys(bo->pages[j]);
-			if(n&&sg[n-1].addr+sg[n-1].len==physical)sg[n-1].len+=PAGE_SIZE;
-			else sg[n++]=(dma_sg){.addr=physical,.len=PAGE_SIZE};
-		}
 	}
 	for(size_t i=0;i<batch->cache.reads;i++)batch->read_bytes+=batch->cache.read[i].len;
 	for(size_t i=0;i<batch->cache.writes;i++)batch->write_bytes+=batch->cache.write[i].len;
 	uint64_t start=timing?microseconds():0;
 	if(timing)timing->plan_us=start-begin;
-	batch->sg_count=n;
 	if(!dma_is_coherent(backend.dev)){
 		cache_wb_ranges(batch->cache.clean,batch->cache.cleans);
 	}
-	if(timing)timing->device_us=microseconds()-start,start=microseconds();
-	/* A retired, checked aperture may be reused; a collision owns only its mapped prefix. */
-	if(backend.hint_size&&batch->span<=backend.hint_size){
-		stage="hint-map";
-		batch->iova=backend.hint;
-		error=iommu_map_sg_device(backend.dev,batch->iova,sg,n,
-			IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),
-			&batch->mapped,NULL);
-		if(!error)goto mapped;
-		if(error!=EEXIST)goto out;
-		stage="hint-rollback";
-		if(!unbind(batch)){error=EIO;goto out;}
-	}
-	/* Keep shared buffers outside the low firmware and GMEM apertures. */
-	const adreno_info*info=backend.exec->config->info;
-	stage="find-iova";
-	error=iommu_find_iova_device(backend.dev,info->iova_min,info->iova_max,batch->span,&batch->iova);
-	if(error)goto out;
-	stage="fresh-map";
-	error=iommu_map_sg_device(backend.dev,batch->iova,sg,n,
-		IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),&batch->mapped,NULL);
-mapped:
-	if(timing)timing->map_us=microseconds()-start;
-	if(!error)for(size_t i=0;i<batch->count;i++)batch->maps[i]->iova+=batch->iova;
-out:
-	if(error)dev_err(backend.dev,
-		"import %s: %s BOs %zu pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu coherent %u",
-		stage,strerror(error),batch->count,pages,n,batch->iova,batch->span,batch->mapped,
-		dma_is_coherent(backend.dev));
-	free(sg);
-	return error;
+	if(timing)timing->device_us=microseconds()-start;
+	backend.hint_size=MAX(backend.hint_size,batch->span);
+	return 0;
 }
 static int build(const gfx2d_op*op,void*src,void*dst,adreno_2d_op*out){
 	adreno_gfx_mapping*source=src,*destination=dst;
@@ -355,6 +341,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	ends[buffers++]=used;
 	prepared=microseconds();
 	imported.safe=false;
+	for(size_t i=0;i<imported.count;i++)imported.maps[i]->safe=false;
 	stage="fence";
 	error=adreno_exec_indirects_timed(backend.exec,&memory[0],ends,buffers,5000U,profile?&execution:NULL);
 	if(!error)imported.safe=true;
@@ -393,8 +380,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		uint64_t start=microseconds();
 		if(!dma_is_coherent(backend.dev))cache_inv_ranges(imported.cache.write,imported.cache.writes);
 		adreno_barrier();
-		if(imported.count&&imported.maps[0]->timing)
-			imported.maps[0]->timing->cpu_us=microseconds()-start;
+		if(profile)imported.timing.cpu_us=microseconds()-start;
 	}
 out:
 	if(profile)finished=microseconds();
@@ -402,13 +388,9 @@ out:
 		if(backend.exec->power_on)(void)adreno_exec_abort(backend.exec);
 		if(!backend.exec->power_on)imported.safe=true;
 	}
-	uint64_t hint=imported.iova;
 	if(!retire(&imported)){
-		backend.hint_size=0;
 		if(!error)error=EIO,stage="import-unmap";
 	}
-	else if(!error&&(hint!=backend.hint||imported.span>backend.hint_size))
-		backend.hint=hint,backend.hint_size=imported.span;
 	if(profile)retired=microseconds();
 	if(backend.exec->power_on&&!imported.safe)goto unlock;
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
@@ -433,6 +415,10 @@ out:
 			" submit_us=%"FMT_U64" fence_us=%"FMT_U64" idle_us=%"FMT_U64" gx=%u khz=%u bw=%u",
 			execution.lock_us,execution.wake_us,execution.submit_us,execution.wait_us,execution.idle_us,
 			execution.gx,execution.khz,execution.bw);
+		dev_info(backend.dev,"gfx2d cache plan_us=%"FMT_U64" map_us=%"FMT_U64
+			" clean_us=%"FMT_U64" invalidate_us=%"FMT_U64" free_us=%"FMT_U64,
+			imported.timing.plan_us,imported.timing.map_us,imported.timing.device_us,
+			imported.timing.cpu_us,imported.timing.free_us);
 	}
 unlock:
 	if(error&&error!=ENOTSUP){
@@ -460,14 +446,19 @@ static int check(gfx2d_engine*engine,const gfx2d_op*op){
 		error=adreno_paint_check(op);
 	return error;
 }
-static const gfx2d_ops ops={.map=map,.unmap=unmap,.exec=execute,.batch=batch,.check_op=check};
+static const gfx2d_ops ops={.persistent_maps=true,.map=map,.unmap=unmap,
+	.exec=execute,.batch=batch,.check_op=check};
 
 static int test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size){
 	int error=0;
 	if(!exec||!iova||!size||backend.exec!=exec)return EINVAL;
 	mutex_lock_uninterruptible(&backend.lock);
 	if(!backend.hint_size)error=ENOENT;
-	else *iova=backend.hint,*size=backend.hint_size;
+	else{
+		const adreno_info*info=backend.exec->config->info;
+		*size=backend.hint_size;
+		error=iommu_find_iova_device(backend.dev,info->iova_min,info->iova_max,*size,iova);
+	}
 	mutex_unlock(&backend.lock);
 	return error;
 }

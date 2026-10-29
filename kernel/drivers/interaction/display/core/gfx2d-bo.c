@@ -93,6 +93,7 @@ void gfx_bo_get(gfx_bo*bo){
 
 void gfx_bo_put(gfx_bo*bo){
 	if(!bo||__atomic_sub_fetch(&bo->refs,1U,__ATOMIC_ACQ_REL))return;
+	gfx_bo_release_mappings(bo);
 	if(bo->mapping)shmem_kunmap(bo->mapping);
 	if(bo->memfd)file_unref(bo->memfd);
 	free(bo->pages);

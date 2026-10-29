@@ -410,6 +410,42 @@ static void gfx2d_test_compositor(void){
 	check(r==EIO&&actual[0]==0xa5,"gfx2d compositor does not replay a failed GPU batch");
 }
 
+static void gfx2d_test_persistent_maps(void){
+	gfx2d_test_engine state={0};
+	gfx2d_ops ops=gfx2d_test_batch_ops;
+	gfx2d_engine engine={.name="persistent-cpu",.ops=&ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&state,.validated=true};
+	gfx_bo*src=NULL,*dst=NULL;
+	uint64_t hw,sw;
+	int r;
+	ops.persistent_maps=true;
+	r=gfx_bo_create(8,6,0,FORMAT_ARGB8888,&src);
+	if(!r)r=gfx_bo_create(8,6,0,FORMAT_ARGB8888,&dst);
+	if(!r)r=gfx2d_engine_register(&engine);
+	check(!r,"gfx2d creates a persistent mapping engine and BOs");
+	if(r)goto out;
+	gfx2d_op commands[]={
+		{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff123456}},
+		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}},
+	};
+	r=gfx2d_execute_batch(commands,2,&hw,&sw);
+	if(!r)r=gfx2d_execute_batch(commands,2,&hw,&sw);
+	check(!r&&hw==2&&!sw&&state.maps==2&&!state.unmaps&&state.batches==2&&
+		((uint8_t*)dst->cpu)[1]==0x12,"gfx2d reuses BO mappings across completed frames");
+	gfx_bo_put(dst);dst=NULL;
+	check(state.unmaps==1,"gfx2d final BO put releases its mapping before its pages");
+	gfx2d_engine_unregister(&engine);
+	check(state.unmaps==2&&!src->mappings&&!engine.mappings,
+		"gfx2d unregister releases surviving BO mappings after callbacks drain");
+	r=gfx2d_engine_register(&engine);
+	if(!r)r=gfx2d_execute_batch(commands,1,&hw,&sw);
+	check(!r&&state.maps==3&&state.unmaps==2,
+		"gfx2d engine registration creates a fresh mapping for a surviving BO");
+out:
+	gfx2d_engine_unregister(&engine);
+	gfx_bo_put(src),gfx_bo_put(dst);
+}
+
 void test_gfx2d(void){
 	gfx_bo*src=NULL,*dst=NULL;
 	gfx2d_queue*q=NULL;
@@ -443,6 +479,7 @@ void test_gfx2d(void){
 	}
 	gfx2d_test_batch(src,dst);
 	gfx2d_test_compositor();
+	gfx2d_test_persistent_maps();
 out:
 	gfx2d_queue_destroy(q);
 	gfx_bo_put(src);

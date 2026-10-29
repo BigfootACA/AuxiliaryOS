@@ -126,6 +126,7 @@ void blit2d_engine_unregister(blit2d_engine*engine){
 		if(!callbacks)break;
 		while(wait_for_completion(&engine->callbacks_idle)==EINTR);
 	}
+	gfx2d_engine_release_mappings(engine);
 	flags=spinlock_lock_irqsave(&blit2d_lock);
 	engine->next=NULL,engine->previous=NULL;
 	engine->unregistering=false;
@@ -285,7 +286,7 @@ static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){
 		else bindings[i].src=mapping;
 	}
 	for(size_t i=0;i<used;i++)if(e->ops->map){
-		r=e->ops->map(e,maps[i].bo,maps[i].write,&maps[i].private);
+		r=gfx2d_map_bo(e,maps[i].bo,maps[i].write,&maps[i].private);
 		if(r)goto unmap;
 		maps[i].mapped=true;
 		read_bytes+=maps[i].bo->size;
@@ -301,7 +302,7 @@ static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){
 	if(profile)executed=timer_read_tick();
 unmap:
 	for(size_t i=used;i>0;i--)if(maps[i-1].mapped)
-		e->ops->unmap(e,maps[i-1].bo,maps[i-1].write,maps[i-1].private);
+		gfx2d_unmap_bo(e,maps[i-1].bo,maps[i-1].write,maps[i-1].private);
 out:
 	if(profile&&mapped!=begin)log_info("gfx2d batch %s ops=%zu bos=%zu read=%"FMT_U64
 		" write=%"FMT_U64" map_us=%"FMT_U64" exec_us=%"FMT_U64" unmap_us=%"FMT_U64,

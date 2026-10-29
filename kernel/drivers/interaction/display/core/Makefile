@@ -12,6 +12,7 @@ target-kernel-drivers-interaction-display-core += $(target-kernel-drivers-intera
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/compositor.c.o
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/blit2d.c.o
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/gfx2d-bo.c.o
+target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/gfx2d-mapping.c.o
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/gfx2d-cpu.c.o
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/gfx2d-paint.c.o
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/gfx2d-queue.c.o

@@ -18,6 +18,7 @@ typedef struct gfx2d_queue gfx2d_queue;
 typedef struct gfx2d_engine gfx2d_engine;
 typedef struct gfx2d_ops gfx2d_ops;
 typedef struct gfx2d_binding gfx2d_binding;
+typedef struct gfx_bo_mapping gfx_bo_mapping;
 
 struct gfx_bo{
 	uint32_t width,height;
@@ -29,6 +30,7 @@ struct gfx_bo{
 	file*memfd;
 	uint64_t offset;
 	shmem_kmapping*mapping;
+	gfx_bo_mapping*mappings;
 	unsigned refs;
 	bool writable;
 };
@@ -45,6 +47,8 @@ struct gfx2d_binding{
 };
 
 struct gfx2d_ops{
+	/* Release mappings at final BO put or after engine callbacks drain. */
+	bool persistent_maps;
 	/* No allocation, mapping, submission or destination writes. */
 	int(*check_op)(gfx2d_engine*engine,const gfx2d_op*op);
 	/* Task context; return only once writes are visible to the next op. */
@@ -72,6 +76,7 @@ struct gfx2d_engine{
 	void*private_data;
 	gfx2d_engine*next;
 	gfx2d_engine*previous;
+	gfx_bo_mapping*mappings;
 	completion callbacks_idle;
 	unsigned callbacks;
 	bool registered;
@@ -83,6 +88,10 @@ extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_form
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);
+extern int gfx2d_map_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void**mapping);
+extern void gfx2d_unmap_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void*mapping);
+extern void gfx_bo_release_mappings(gfx_bo*bo);
+extern void gfx2d_engine_release_mappings(gfx2d_engine*engine);
 extern bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*rect);
 extern bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b);
 extern int gfx2d_validate(const gfx2d_op*op);
