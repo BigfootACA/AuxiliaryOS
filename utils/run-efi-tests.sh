@@ -91,6 +91,7 @@ summary_pattern+='|EFI HII font package self test done:'
 summary_pattern+='|EFI Font rendering self test done:'
 summary_pattern+='|EFI FontEx basis self test done:'
 summary_pattern+='|EFI FontEx self test done:'
+summary_pattern+='|EFI UnicodeCollation self test done:'
 summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
@@ -658,6 +659,7 @@ run_case(){
 	grep -aq 'EFI ImageEx and decoder probe passed' "$log"
 	grep -aEq 'EFI HII font package self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI font package native probe passed' "$log"
+	grep -aEq 'EFI UnicodeCollation self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI Font rendering self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI Font rendering probe passed' "$log"
 	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -762,6 +764,7 @@ selectors+=',efi-hii-image-packages'
 selectors+=',efi-hii-image'
 selectors+=',efi-image-ex'
 selectors+=',efi-hii-font-packages'
+selectors+=',efi-unicode-collation'
 selectors+=',efi-font-render'
 selectors+=',efi-font-ex-basis'
 selectors+=',efi-font-ex'
@@ -887,7 +890,7 @@ if [ "${EFI_XHCI_ONLY:-0}" = 1 ];then
 	run_case usb-lifecycle-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-lifecycle-handoff kernel_only_test" usb_lifecycle
 	exit
 fi
-if [ "${SKIP_DIRECT:-0}" != 1 ];then
+if [ "${SKIP_DIRECT:-0}" != 1 ]&&[ "${EFI_NO_DIRECT:-0}" != 1 ];then
 	run_case xhci-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
 	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
 	run_case hub-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
@@ -1015,6 +1018,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI ImageEx and decoder probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI HII font package self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI font package native probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI UnicodeCollation self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI Font rendering self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI Font rendering probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
