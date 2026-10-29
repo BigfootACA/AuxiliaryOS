@@ -41,6 +41,8 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
+#include<mmu.h>
+#include<reference/mair.h>
 
 #define FMT_ADR "0x%016"FMT_H64
 
@@ -244,6 +246,32 @@ static bool fsc_is_permission(esr_iss_fsc fsc){
  * nothing catches that, the default action ends the process while the kernel
  * carries on with everything else.
  */
+static void user_fault_mapping(mm_struct*mm,uintn_t address,const char*kind){
+	uint8_t level=0;
+	mair_data mair=arm_read_mair_el1();
+	uintn_t start=0,end=0;
+	uint32_t prot=0,flags=0;
+	uint64_t offset=0,descriptor;
+	unsigned index,attr;
+	char name[64];
+	spinlock_lock(&mm->lock);
+	vm_area*area=mm_find_area_locked(mm,address);
+	table_desc*entry=mmu_lookup_map_in(mm->root,address,&level);
+	descriptor=entry?entry->value:0;
+	index=entry&&entry->valid?entry->block.mair_index:0;
+	attr=entry&&entry->valid?mair.entry[index].value:0;
+	if(area){
+		start=area->start,end=area->end,prot=area->prot,flags=area->flags;
+		offset=(uint64_t)area->offset+address-area->start;
+		strlcpy(name,area->backing?area->backing->name:"(anonymous)",sizeof(name));
+	}
+	spinlock_unlock(&mm->lock);
+	log_info("user fault %s va=0x%"FMT_HN" pte=0x%"FMT_H64" level=%u index=%u attr=0x%x",
+		kind,address,descriptor,level,index,attr);
+	if(start)log_info("user fault %s VMA=0x%"FMT_HN"-0x%"FMT_HN" prot=0x%x flags=0x%x file=%s offset=0x%"FMT_H64,
+		kind,start,end,prot,flags,name,offset);
+}
+
 static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	char buff[256];
 	const char*str;
@@ -285,6 +313,12 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 		"task %"FMT_32" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
 		t->pid,t->name?:"(unnamed)",cpu->elr,cpu->far
 	);
+	uint32_t instruction=0;
+	int read=mm_copy_from_user(t->mm,&instruction,cpu->elr,sizeof(instruction));
+	log_info("user fault ESR=0x%"FMT_H64" SP=0x%"FMT_H64" LR=0x%"FMT_H64" instruction=0x%x read=%d",
+		cpu->esr,cpu->sp,cpu->lr,instruction,read);
+	user_fault_mapping(t->mm,cpu->elr,"PC");
+	user_fault_mapping(t->mm,cpu->far,"FAR");
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
 		log_error("  %s",str);
 	print_iss(cpu);
