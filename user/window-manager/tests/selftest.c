@@ -60,6 +60,9 @@ struct wm_action_mock{
 	int transient_error;
 	unsigned snapshot_count;
 	int snapshot_error;
+	wm_state *claim_state;
+	unsigned claim_busy;
+	unsigned claim_calls;
 };
 
 static unsigned failures;
@@ -68,6 +71,56 @@ static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static unsigned wait_calls;
+static unsigned wait_busy_count;
+static unsigned wait_event_count;
+static int wait_error;
+
+static int wait_operation(wm_state*state){
+	wait_calls++;
+	if(wait_busy_count){
+		wait_busy_count--;
+		if(wait_event_count){
+			wait_event_count--;
+			struct window_event event={.type=WINDOW_EVENT_COMMIT_DONE};
+			wm_state_note_output_event(state,&event);
+		}
+		errno=EBUSY;
+		return -1;
+	}
+	if(wait_error){errno=wait_error;return -1;}
+	return 0;
+}
+
+static void test_output_event_waits(void){
+	wm_state state={.bus=-1};
+	wait_calls=0;
+	wait_busy_count=1;
+	wait_event_count=1;
+	wait_error=0;
+	check(wm_state_wait_busy(&state,wait_operation)==0&&wait_calls==2,
+		"an EBUSY commit waits for the output commit event before running once more");
+	wait_calls=0;
+	wait_busy_count=2;
+	wait_event_count=2;
+	errno=0;
+	check(wm_state_wait_busy(&state,wait_operation)<0&&errno==EBUSY&&
+		wait_calls==2,
+		"a second EBUSY after the event is reported instead of polled");
+	wait_calls=0;
+	wait_busy_count=0;
+	wait_error=EPERM;
+	errno=0;
+	check(wm_state_wait_busy(&state,wait_operation)<0&&errno==EPERM&&
+		wait_calls==1,
+		"a manager that does not own the output is not retried");
+	errno=0;
+	check(wm_state_wait_output_event(
+		&state,1,state.output_event_serial,0
+	)<0&&errno==ETIMEDOUT,
+		"an output event that never arrives expires with an error");
 }
 
 static uint32_t wm_mock_action_number(const char*name){
@@ -129,6 +182,36 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	wm_action_record*record;
 	const char*value_key;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
+	if(!strcmp(method,"ManagerClaim")){
+		ipcbus_writer*writer;
+		mock->claim_calls++;
+		if(mock->claim_busy){
+			struct window_event event={.type=WINDOW_EVENT_MANAGER_CLAIM_RELEASED};
+			mock->claim_busy--;
+			if(mock->claim_state)wm_state_note_output_event(mock->claim_state,&event);
+			errno=EBUSY;
+			return -1;
+		}
+		writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"claimed");
+		ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"generation");
+		ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"windows");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focused");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerX");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerY");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerPlaced");
+		ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"pointerVisible");
+		ipcbus_write_bool(writer,false);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"ManagerRelease"))return 0;
 	if(strcmp(method,"ManagerAction"))return WINDOW_FAKE_UNHANDLED;
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
 	record=&mock->actions[mock->count++];
@@ -295,6 +378,22 @@ static void test_cursor_restack_contention(void){
 	check(wm_restack_frame(&state,&frame)==0&&
 		!state.cursor_restack_pending&&mock.count==46,
 		"a later frame synchronization completes the deferred cursor raise");
+}
+
+static void test_claim_restart_race(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	mock.claim_state=&state;
+	mock.claim_busy=1;
+	check(wm_claim_output(&state)==0&&mock.claim_calls==2&&
+		state.manager_generation==7,
+		"a restarted manager waits for the claim release event");
+	mock.claim_calls=0;
+	mock.claim_busy=2;
+	errno=0;
+	check(wm_claim_output(&state)<0&&errno==EBUSY&&mock.claim_calls==2,
+		"a claim still busy after the release event is reported");
 }
 
 static void test_launcher_restack(void){
@@ -1123,6 +1222,8 @@ int main(void){
 	test_activity_tracking();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
+	test_claim_restart_race();
+	test_output_event_waits();
 	test_launcher_restack();
 	test_snapshot_capture();
 	test_frame_state();

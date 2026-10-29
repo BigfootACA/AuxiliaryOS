@@ -138,6 +138,32 @@ void window_device_manager_emit(window_device*windowdev,struct window_event*even
 	}
 }
 
+void window_device_publish_event(window_device*windowdev,uint32_t type){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=WINDOW_UAPI_ID_AUTO,
+	};
+	ipcbus_writer writer;
+	const void*data;
+	uintn_t flags;
+	size_t length;
+	if(unlikely(!windowdev||!windowdev->events))return;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	event.manager.generation=windowdev->manager_generation;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!ipcbus_kchannel_listening(windowdev->events))return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"event");
+	ipcbus_write_blob(&writer,&event,sizeof(event));
+	ipcbus_write_map_end(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		(void)ipcbus_kchannel_send(windowdev->events,data,length);
+	ipcbus_writer_fini(&writer);
+}
+
 void window_device_manager_notify(window_client*client,uint32_t type){
 	struct window_event event;
 	if(window_device_manager_snapshot_event(client,type,&event)==0)
@@ -204,6 +230,7 @@ int window_method_manager_release(window_request*request){
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
+	if(!r)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	return r;
 }
 

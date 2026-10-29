@@ -17,6 +17,8 @@
 #define WM_INITIAL_FRAME_CAPACITY 8U
 #define WM_BUS_ERROR "org.auxiliaryos.wm.Error."
 #define WM_BUS_PATH_MAX 256U
+/* How long an operation waits for the output event that retires its EBUSY. */
+#define WM_OUTPUT_EVENT_TIMEOUT_MS 2000U
 
 #define WM_RESTORE_RESULT_RESTORED  1U
 #define WM_RESTORE_RESULT_MINIMIZED 2U
@@ -244,6 +246,10 @@ struct wm_state{
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
+	/* Output events seen while waiting for a commit or claim handoff. */
+	int output_event_subscription;
+	uint32_t output_events;
+	uint64_t output_event_serial;
 	/* Where windows may go, as others read it: the Workarea property, and what it says. */
 	int workarea_property;
 	uint32_t workarea_shown_top;
@@ -279,6 +285,16 @@ struct wm_state{
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
+extern void wm_state_note_output_event(
+	wm_state*state,const struct window_event*event
+);
+extern int wm_state_wait_output_event(
+	wm_state*state,uint32_t mask,uint64_t serial,uint64_t deadline
+);
+/* Run once, wait for the output commit or handoff that raised EBUSY, then run once more. */
+extern int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*));
+/* Claim the output, waiting for a previous manager's release if it is still closing. */
+extern int wm_claim_output(wm_state*state);
 extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_note_activity(

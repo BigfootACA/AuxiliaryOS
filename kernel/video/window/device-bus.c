@@ -10,7 +10,8 @@
  *   Close {client}
  *   every other method takes {client, ...}; see the method table below,
  *   and each method's handler for its arguments and answer.
- *   Events                     {client, events: blob of struct window_event}
+ *   Events                     {client, events: blob of struct window_event},
+ *                              or {event: a global struct window_event}
  *
  * /kernel/window Outputs lists the outputs: [{index, path}, ...].
  *

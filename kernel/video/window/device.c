@@ -356,6 +356,7 @@ void window_client_close(window_client*client){
 	window_device*windowdev;
 	window_client**entry;
 	uintn_t flags;
+	bool released=false;
 	int r=0;
 	if(unlikely(!client))return;
 	windowdev=client->device;
@@ -366,7 +367,7 @@ void window_client_close(window_client*client){
 		return;
 	}
 	client->closing=true;
-	if(windowdev->manager==client)windowdev->manager=NULL;
+	if(windowdev->manager==client)windowdev->manager=NULL,released=true;
 	client->manager=false;
 	for(entry=&windowdev->clients;*entry&&*entry!=client;entry=&(*entry)->next);
 	if(*entry)*entry=client->next;
@@ -374,6 +375,7 @@ void window_client_close(window_client*client){
 	client->listed=false;
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	/* From the bus going this does not wait, and either way frees the watch. */
 	ipcbus_kwatch_cancel(client->watch);
 	client->watch=NULL;
@@ -529,9 +531,20 @@ static int window_device_detach(device*display){
 	return 0;
 }
 
+static void window_device_display_notify(device*display,uint32_t event){
+	window_device*windowdev=window_device_acquire_display(display);
+	if(!windowdev)return;
+	if(event&DISPLAY_NOTIFY_COMMIT_DONE)
+		window_device_publish_event(windowdev,WINDOW_EVENT_COMMIT_DONE);
+	if(event&DISPLAY_NOTIFY_FIRMWARE_RETIRED)
+		window_device_publish_event(windowdev,WINDOW_EVENT_FIRMWARE_RETIRED);
+	window_device_release_output(windowdev);
+}
+
 static display_client window_display_client={
 	.added=window_device_attach,
 	.removed=window_device_detach,
+	.notify=window_device_display_notify,
 };
 
 static void window_device_init(void){

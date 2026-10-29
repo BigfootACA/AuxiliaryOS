@@ -23,6 +23,8 @@ static spinlock window_device_registry_lock=spinlock_initiator;
 static window_device**window_devices;
 static size_t window_device_capacity;
 
+static window_device*window_device_get_locked(unsigned index);
+
 window_device*window_device_find(device*display){
 	window_device*result=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
@@ -35,6 +37,21 @@ window_device*window_device_find(device*display){
 	}
 	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
 	return result;
+}
+
+window_device*window_device_acquire_display(device*display){
+	window_device*windowdev=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
+	for(size_t index=0;index<window_device_capacity;index++){
+		window_device*entry=window_devices[index];
+
+		if(entry&&entry!=WINDOW_DEVICE_RESERVED&&entry->display==display){
+			windowdev=window_device_get_locked((unsigned)index);
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	return windowdev;
 }
 
 int window_device_registry_reserve(unsigned*result){

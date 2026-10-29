@@ -23,6 +23,11 @@
 #define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_STEP ((int32_t)shell_prefs_px(30U))
 #define WM_CHROME_TITLE_RESERVE shell_prefs_px(104U)
+#define WM_OUTPUT_CLAIM_RELEASED 0x1U
+#define WM_OUTPUT_COMMIT_DONE 0x2U
+#define WM_OUTPUT_FIRMWARE_RETIRED 0x4U
+#define WM_OUTPUT_ALL_EVENTS \
+	(WM_OUTPUT_CLAIM_RELEASED|WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED)
 
 static uint64_t wm_now_ms(void);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
@@ -2563,6 +2568,48 @@ static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*u
 	(void)wm_sync_all(state);
 }
 
+void wm_state_note_output_event(
+	wm_state*state,const struct window_event*event
+){
+	uint32_t bit=0;
+	if(!state||!event)return;
+	switch(event->type){
+		case WINDOW_EVENT_MANAGER_CLAIM_RELEASED:
+			bit=WM_OUTPUT_CLAIM_RELEASED;
+		break;
+		case WINDOW_EVENT_COMMIT_DONE:
+			bit=WM_OUTPUT_COMMIT_DONE;
+		break;
+		case WINDOW_EVENT_FIRMWARE_RETIRED:
+			bit=WM_OUTPUT_FIRMWARE_RETIRED;
+		break;
+		default:return;
+	}
+	state->output_events|=bit;
+	state->output_event_serial++;
+}
+
+static void wm_output_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	struct window_event event;
+	const void*blob;
+	size_t length;
+	(void)bus,(void)subscription;
+	if(!state||!message)return;
+	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP){
+		state->output_events|=WM_OUTPUT_ALL_EVENTS;
+		state->output_event_serial++;
+		return;
+	}
+	if(message->type!=IPCBUS_MSG_EVENT)return;
+	blob=ipcbus_view_blob(ipcbus_view_get(message->value,"event"),&length);
+	if(!blob||length!=sizeof(event))return;
+	memcpy(&event,blob,sizeof(event));
+	wm_state_note_output_event(state,&event);
+}
+
 static int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
@@ -2597,6 +2644,9 @@ static int wm_bus_open(wm_state*state){
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
+	if((state->output_event_subscription=ipcbus_subscribe(
+		state->bus,state->manager.path,"Events",wm_output_event,state
+	))<0)return -1;
 	{
 		ipcbus_writer writer;
 		wm_state_workarea(state,&state->workarea_shown_top,&state->workarea_shown_bottom);
@@ -2807,10 +2857,67 @@ static void wm_cursor_sync(wm_state*state){
 		state->cursor_shown=shown;
 }
 
+int wm_state_wait_output_event(
+	wm_state*state,uint32_t mask,uint64_t serial,uint64_t deadline
+){
+	if(!state||!mask){errno=EINVAL;return -1;}
+	for(;;){
+		if(state->output_event_serial!=serial&&(state->output_events&mask)){
+			state->output_events&=~mask;
+			return 0;
+		}
+		if(state->output_event_serial!=serial)
+			serial=state->output_event_serial;
+		uint64_t now=wm_now_ms();
+		if(now>=deadline){errno=ETIMEDOUT;return -1;}
+		if(state->bus<0){errno=ENOTCONN;return -1;}
+		if(ipcbus_poll(state->bus,(int)(deadline-now))<0&&errno!=EINTR)return -1;
+	}
+}
+
+int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*)){
+	uint32_t mask=WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED;
+	uint64_t serial,deadline;
+	int r;
+	if(!state||!operation){errno=EINVAL;return -1;}
+	state->output_events&=~mask;
+	serial=state->output_event_serial;
+	r=operation(state);
+	if(!r||errno!=EBUSY)return r;
+	deadline=wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS;
+	if(wm_state_wait_output_event(state,mask,serial,deadline)<0)return -1;
+	return operation(state);
+}
+
+int wm_claim_output(wm_state*state){
+	gui_window_manager_status manager;
+	uint64_t serial,deadline;
+	int r;
+	if(!state){errno=EINVAL;return -1;}
+	state->output_events&=~WM_OUTPUT_CLAIM_RELEASED;
+	serial=state->output_event_serial;
+	r=gui_window_client_manager_claim(&state->manager,&manager);
+	if(!r){
+		state->manager_generation=manager.generation;
+		state->keyboards=manager.keyboards;
+		return 0;
+	}
+	if(errno!=EBUSY)return -1;
+	deadline=wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS;
+	if(wm_state_wait_output_event(
+		state,WM_OUTPUT_CLAIM_RELEASED,serial,deadline
+	)<0)return -1;
+	r=gui_window_client_manager_claim(&state->manager,&manager);
+	if(!r){
+		state->manager_generation=manager.generation;
+		state->keyboards=manager.keyboards;
+	}
+	return r;
+}
+
 int wm_state_open(
 	wm_state*state,unsigned output,const char*bus_path,bool once
 ){
-	gui_window_manager_status manager;
 	gui_window_caps caps;
 	int saved,length;
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
@@ -2818,6 +2925,7 @@ int wm_state_open(
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->workarea_property=-1;
+	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
@@ -2837,13 +2945,11 @@ int wm_state_open(
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_recompute_layout(state);
-	if(gui_window_client_manager_claim(&state->manager,&manager)<0)goto fail;
-	state->manager_generation=manager.generation;
-	state->keyboards=manager.keyboards;
 	if(wm_bus_open(state)<0)goto fail;
-	if(wm_sync_all(state)<0&&errno!=EAGAIN)goto fail;
-	if(wm_resize_preview_open(state)<0)goto fail;
-	if(wm_cursor_open(state)<0)goto fail;
+	if(wm_claim_output(state)<0)goto fail;
+	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
+	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
+	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
 	state->running=true;
 	return 0;
 fail:
@@ -2868,6 +2974,7 @@ void wm_state_close(wm_state*state){
 	state->frame_count=0;
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	state->bus=state->changed_channel=state->workarea_property=-1;
+	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
 	(void)gui_window_client_close(&state->manager);
 	state->running=false;

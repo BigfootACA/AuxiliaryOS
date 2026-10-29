@@ -90,6 +90,9 @@ enum window_pixel_format{
 #define WINDOW_EVENT_ACCESSIBILITY_ACTION  0x45U
 /* The number of plugged-in typing keyboards changed (window_event_keyboards). */
 #define WINDOW_EVENT_KEYBOARDS_CHANGED     0x46U
+#define WINDOW_EVENT_MANAGER_CLAIM_RELEASED 0x47U
+#define WINDOW_EVENT_COMMIT_DONE            0x48U
+#define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)

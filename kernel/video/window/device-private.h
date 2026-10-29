@@ -294,6 +294,7 @@ extern int window_device_manager_snapshot_event(
 	window_client*client,uint32_t type,struct window_event*event
 );
 extern void window_device_manager_emit(window_device*windowdev,struct window_event*event);
+extern void window_device_publish_event(window_device*windowdev,uint32_t type);
 extern void window_device_manager_notify(window_client*client,uint32_t type);
 extern void window_device_manager_scene_changed(window_device*windowdev);
 extern void window_device_manager_keyboards_changed(void);
@@ -338,6 +339,7 @@ extern int window_device_registry_publish(window_device*windowdev);
 extern void window_device_registry_disable(window_device*windowdev);
 extern void window_device_registry_remove(window_device*windowdev);
 extern window_device*window_device_find(device*display);
+extern window_device*window_device_acquire_display(device*display);
 extern window_device*window_device_acquire_output(unsigned index);
 extern window_device*window_device_acquire_first_output(void);
 extern window_device*window_device_acquire_next_output(size_t*cursor);
