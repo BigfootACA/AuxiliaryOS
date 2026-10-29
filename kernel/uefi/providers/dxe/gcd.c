@@ -162,3 +162,22 @@ efi_status efi_dxe_gcd(efi_dxe_state*state,efi_dxe_method method,const uint64_t*
 	}
 	return efi_gcd_map_change(map,base,length,change,&value,apply_attributes,state);
 }
+
+static efi_status gcd_invoke(const efi_dxe_service*service,efi_dxe_state*state,const uint64_t*args){
+	return efi_dxe_gcd(state,(efi_dxe_method)service->method,args);
+}
+
+REGISTER_EFI_DXE_SERVICE(add_memory,ADD_MEMORY,4,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(allocate_memory,ALLOCATE_MEMORY,7,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(free_memory,FREE_MEMORY,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(remove_memory,REMOVE_MEMORY,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(get_memory_descriptor,GET_MEMORY_DESCRIPTOR,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(set_memory_attributes,SET_MEMORY_ATTRIBUTES,3,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(get_memory_map,GET_MEMORY_MAP,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(set_memory_capabilities,SET_MEMORY_CAPABILITIES,3,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(add_io,ADD_IO,3,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(allocate_io,ALLOCATE_IO,7,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(free_io,FREE_IO,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(remove_io,REMOVE_IO,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(get_io_descriptor,GET_IO_DESCRIPTOR,2,true,gcd_invoke,NULL);
+REGISTER_EFI_DXE_SERVICE(get_io_map,GET_IO_MAP,2,true,gcd_invoke,NULL);

@@ -89,7 +89,7 @@ static efi_status resume(efi_provider_call*call,void*data,void*context,efi_statu
 static const efi_provider_continuation_ops core_ops={.resume=resume,.release=release};
 
 efi_status efi_dxe_core_begin(efi_provider_call*call,efi_dxe_state*state,unsigned method,const uint64_t*args){
-	if(state->initializing)return EFI_NOT_READY;
+	if(state->initializing)return EFI_ALREADY_STARTED;
 	dxe_core_operation*operation=zalloc(sizeof(*operation));
 	if(!operation)return EFI_OUT_OF_RESOURCES;
 	operation->method=method;

@@ -52,6 +52,9 @@ typedef struct dxe_dispatch_operation{
 	size_t guest_path_pages;
 	void*bytes;
 	size_t bytes_size;
+	uintn_t*children;
+	size_t child_count;
+	size_t child_capacity;
 	unsigned instance;
 	bool ran;
 	bool round_ran;

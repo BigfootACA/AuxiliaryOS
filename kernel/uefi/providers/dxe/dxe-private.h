@@ -47,13 +47,38 @@ typedef enum efi_dxe_driver_state{
 	EFI_DXE_QUEUED,
 	EFI_DXE_UNTRUSTED,
 	EFI_DXE_STARTED,
+	EFI_DXE_UNLOADED,
 	EFI_DXE_FAILED,
 }efi_dxe_driver_state;
+
+typedef struct efi_dxe_state efi_dxe_state;
+typedef struct efi_dxe_service efi_dxe_service;
+
+struct efi_dxe_service{
+	unsigned method;
+	unsigned arguments;
+	bool needs_core;
+	efi_status(*invoke)(const efi_dxe_service*service,efi_dxe_state*state,const uint64_t*args);
+	efi_status(*begin)(
+		efi_provider_call*call,const efi_dxe_service*service,efi_dxe_state*state,const uint64_t*args
+	);
+};
+
+#define REGISTER_EFI_DXE_SERVICE(_name,_method,_arguments,_needs_core,_invoke,_begin)\
+	static const efi_dxe_service _efi_dxe_service_##_name={\
+		.method=EFI_DXE_##_method,\
+		.arguments=_arguments,\
+		.needs_core=_needs_core,\
+		.invoke=_invoke,\
+		.begin=_begin,\
+	};\
+	INITDATA(efi_dxe_service_##_name,INITDATA_EFI_DXE_SERVICE,&_efi_dxe_service_##_name)
 
 typedef struct efi_dxe_driver{
 	list node;
 	struct efi_dxe_driver*queued;
 	uintn_t volume;
+	uintn_t image_handle;
 	efi_protocol_view source;
 	efi_guid name;
 	uint8_t file_type;
@@ -63,6 +88,7 @@ typedef struct efi_dxe_driver{
 	bool trusted;
 	bool visiting;
 	bool ordered;
+	bool ready;
 	unsigned priority;
 	uint32_t authentication;
 	efi_dxe_driver_state state;
@@ -70,7 +96,7 @@ typedef struct efi_dxe_driver{
 	efi_status result;
 }efi_dxe_driver;
 
-typedef struct efi_dxe_state{
+struct efi_dxe_state{
 	efi_domain*domain;
 	uintn_t backing;
 	uintn_t stubs;
@@ -78,12 +104,14 @@ typedef struct efi_dxe_state{
 	bool initializing;
 	bool dispatching;
 	bool maps_ready;
+	bool scan_complete;
+	uint64_t scan_sequence;
 	efi_gcd_map memory;
 	efi_gcd_map io;
 	list*drivers;
 	size_t driver_count;
 	efi_dxe_driver*queue;
-}efi_dxe_state;
+};
 
 extern efi_status efi_dxe_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args);
 extern efi_status efi_dxe_begin(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args);
@@ -91,9 +119,12 @@ extern efi_status efi_dxe_core_begin(efi_provider_call*call,efi_dxe_state*state,
 extern efi_status efi_dxe_dispatch_begin(efi_provider_call*call,efi_dxe_state*state);
 extern efi_status efi_dxe_gcd(efi_dxe_state*state,efi_dxe_method method,const uint64_t*args);
 extern void efi_dxe_dispatch_clear(efi_dxe_state*state);
+extern void efi_dxe_image_remove(efi_dxe_state*state,efi_image_record*image);
 extern efi_status efi_dxe_request(efi_dxe_state*state,efi_dxe_method method,const uint64_t*args);
 extern unsigned efi_dxe_argument_count(unsigned method);
 extern efi_status efi_dxe_queue_ready(efi_dxe_state*state);
 extern bool efi_dxe_volume_unchanged(efi_dxe_state*state,const efi_protocol_view*view);
+extern const efi_dxe_service*efi_dxe_service_get(unsigned method);
+extern size_t efi_dxe_service_count(void);
 
 #endif

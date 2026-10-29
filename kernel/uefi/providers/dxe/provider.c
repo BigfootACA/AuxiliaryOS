@@ -13,6 +13,11 @@ static void destroy(efi_domain*domain,void*data){
 	free(state);
 }
 
+static void image_remove(efi_domain*domain,void*data,efi_image_record*image){
+	(void)domain;
+	efi_dxe_image_remove(data,image);
+}
+
 static int create(efi_domain*domain,void**data){
 	efi_dxe_state*state=zalloc(sizeof(*state));
 	if(!state)return ENOMEM;
@@ -40,20 +45,8 @@ fail:
 	return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 }
 
-unsigned efi_dxe_argument_count(unsigned method){
-	switch((efi_dxe_method)method){
-		case EFI_DXE_ADD_MEMORY:return 4;
-		case EFI_DXE_ALLOCATE_MEMORY:case EFI_DXE_ALLOCATE_IO:return 7;
-		case EFI_DXE_SET_MEMORY_ATTRIBUTES:case EFI_DXE_SET_MEMORY_CAPABILITIES:case EFI_DXE_PROCESS_FV:case EFI_DXE_ADD_IO:return 3;
-		case EFI_DXE_FREE_MEMORY:case EFI_DXE_REMOVE_MEMORY:case EFI_DXE_GET_MEMORY_DESCRIPTOR:case EFI_DXE_GET_MEMORY_MAP:
-		case EFI_DXE_FREE_IO:case EFI_DXE_REMOVE_IO:case EFI_DXE_GET_IO_DESCRIPTOR:case EFI_DXE_GET_IO_MAP:
-		case EFI_DXE_SCHEDULE:case EFI_DXE_TRUST:return 2;
-		case EFI_DXE_DISPATCH:return EFI_PROVIDER_NO_ARGUMENTS;
-		default:return 0;
-	}
-}
-
-static efi_status process(efi_dxe_state*state,const uint64_t*args){
+static efi_status process(const efi_dxe_service*service,efi_dxe_state*state,const uint64_t*args){
+	(void)service;
 	efi_domain*domain=state->domain;
 	if(args[0]>UINTN_MAX||!args[1]||args[1]>EFI_FV_BYTES_LIMIT||args[2]>UINTN_MAX||
 		!efi_provider_user_range(domain->mm,args[2],sizeof(uintn_t),VM_WRITE))return EFI_INVALID_PARAMETER;
@@ -72,32 +65,14 @@ static efi_status process(efi_dxe_state*state,const uint64_t*args){
 	return status;
 }
 
-efi_status efi_dxe_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
-	(void)domain;
-	efi_dxe_state*state=data;
-	if(method>=EFI_DXE_METHOD_COUNT)return EFI_UNSUPPORTED;
-	if(!state->core)return EFI_NOT_READY;
-	switch((efi_dxe_method)method){
-		case EFI_DXE_PROCESS_FV:return process(state,args);
-		case EFI_DXE_SCHEDULE:case EFI_DXE_TRUST:return efi_dxe_request(state,(efi_dxe_method)method,args);
-		case EFI_DXE_DISPATCH:return EFI_NOT_READY;
-		default:return efi_dxe_gcd(state,(efi_dxe_method)method,args);
-	}
-}
-
-efi_status efi_dxe_begin(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
-	efi_dxe_state*state=data;
-	if(method>=EFI_DXE_METHOD_COUNT)return EFI_UNSUPPORTED;
-	if(!state->core)return efi_dxe_core_begin(call,state,method,args);
-	if(method==EFI_DXE_DISPATCH)return efi_dxe_dispatch_begin(call,state);
-	return efi_dxe_invoke(domain,data,method,args);
-}
+REGISTER_EFI_DXE_SERVICE(process_fv,PROCESS_FV,3,false,process,NULL);
 
 static const efi_provider_ops dxe_provider={
 	.type=EFI_PROVIDER_DXE,
 	.dependencies=EFI_PROVIDER_DEPEND_FIRMWARE_VOLUME|EFI_PROVIDER_DEPEND_SECURITY,
 	.create=create,
 	.destroy=destroy,
+	.image_remove=image_remove,
 	.argument_count=efi_dxe_argument_count,
 	.invoke=efi_dxe_invoke,
 	.begin=efi_dxe_begin,

@@ -105,6 +105,7 @@ static efi_status next_volume(efi_provider_call*call,dxe_dispatch_operation*oper
 
 efi_status efi_dxe_dispatch_scan(efi_provider_call*call,dxe_dispatch_operation*operation){
 	if(++operation->rounds>EFI_DXE_DRIVER_LIMIT)return EFI_OUT_OF_RESOURCES;
+	operation->state->scan_complete=false;
 	free(operation->volumes);
 	operation->volumes=NULL;
 	operation->count=operation->cursor=0;
