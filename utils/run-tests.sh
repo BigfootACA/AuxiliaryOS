@@ -63,6 +63,7 @@ esac
 [ "$JOBS" -ge 1 ]||{ echo "invalid job count: $JOBS" >&2;exit 2; }
 
 QEMU="${QEMU:-qemu-system-aarch64}"
+READELF="${READELF:-readelf}"
 QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
 if [ -z "${QEMU_ACCEL+x}" ];then
 	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
@@ -134,6 +135,7 @@ else
 fi
 need dtc
 need cpio
+need "$READELF"
 say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
@@ -513,13 +515,20 @@ run_uefi_case(){
 say "building..."
 BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
-if ! make -j"$BUILD_JOBS" all test-initramfs-concat.cpio \
+if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" all test-initramfs-concat.cpio \
 		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
 	tail -30 "$LOGDIR/build.log"
 	exit 1
 fi
-say "  ok   build"
+if [ "${PREBUILT:-0}" = 1 ];then
+	for artifact in kernel.kern test-initramfs.cpio test-initramfs-concat.cpio user/esysmgr.elf user/ldso.elf;do
+		[ -s "$BUILD_DIR/$artifact" ]||{ echo "missing prebuilt artifact: $artifact";exit 1; }
+	done
+	say "  ok   prebuilt artifacts"
+else
+	say "  ok   build"
+fi
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
 run_backtrace_case
@@ -572,10 +581,10 @@ fi
 
 # Apps are dynamically linked; the interpreter itself must stay static.
 TESTS=$((TESTS+1))
-if ! aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/esysmgr.elf" 2>/dev/null|grep -q INTERP;then
+if ! "$READELF" -l "$BUILD_DIR/user/esysmgr.elf" 2>/dev/null|grep -q INTERP;then
 	echo "FAIL: esysmgr.elf is missing PT_INTERP (expected /lib/ld.so)"
 	FAILURES=$((FAILURES+1))
-elif aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
+elif "$READELF" -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
 	echo "FAIL: ldso.elf must not request an interpreter"
 	FAILURES=$((FAILURES+1))
 else

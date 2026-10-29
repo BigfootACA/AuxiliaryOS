@@ -42,7 +42,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 fi
 cp "$BUILD_DIR/kernel.kern" "$BUILD_DIR/kernel.elf" "$LOGDIR/"
 cp "$BUILD_DIR/test-initramfs.cpio" "$LOGDIR/initramfs.cpio"
-case_id="EFI-TEST-CASE-$(git rev-parse --short HEAD)-$(basename "$LOGDIR")"
+case_id="EFI-TEST-CASE-${KERNEL_REVISION:-$(git rev-parse --short HEAD)}-$(basename "$LOGDIR")"
 printf '%s\n' "$case_id" >"$LOGDIR/EFITEST.ID"
 python3 utils/efi-windows/result_disk.py "$LOGDIR/result.img" \
 	--batch utils/efi-windows/accept.cmd --case-id "$LOGDIR/EFITEST.ID" \

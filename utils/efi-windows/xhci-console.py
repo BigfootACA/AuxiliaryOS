@@ -45,11 +45,11 @@ def run():
             accumulated.extend(log.read(65536))
             if b"PANIC:" in accumulated or b"FAIL:" in accumulated:
                 raise RuntimeError("actual xHCI/init regression failed")
-            if connection is not None and phase == "login" and b"kernel login:" in accumulated:
+            if connection is not None and phase == "login" and b" login:" in accumulated:
                 connection.sendall(b"root\n")
                 phase = "shell"
             ready = b"USB HID boot keyboard ready" in accumulated and b"QEMU USB tablet ready" in accumulated
-            if phase == "shell" and ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", accumulated):
+            if phase == "shell" and ready and re.search(rb"(?:^|\n)[^\r\n]*[$#] ", accumulated):
                 connection.sendall(b"efi_xhci_suffix=PASS; echo EFI-XHCI-INIT-$efi_xhci_suffix; poweroff -f\n")
                 phase = "shutdown"
             # Expansion keeps the marker out of echoed input. echo writes

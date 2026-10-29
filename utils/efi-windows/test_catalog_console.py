@@ -36,12 +36,12 @@ class CatalogConsoleTest(unittest.TestCase):
                     state["connection"] = connection
                     with connection, connection.makefile("rb") as stream:
                         if not resume:
-                            connection.sendall(b"kernel login: ")
+                            connection.sendall(b"efi-test login: ")
                         for line in stream:
                             command = line.decode().strip().lstrip("\x15")
                             state["commands"].append(command)
                             if not command or command == "root" or command.startswith("killall -STOP"):
-                                connection.sendall(b"\r\n$ ")
+                                connection.sendall(b"\r\n# ")
                             elif command.startswith("efi create"):
                                 connection.sendall(b"$ " + line + b"$ ")
                                 time.sleep(0.05)

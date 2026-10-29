@@ -44,10 +44,10 @@ def run():
                     pending.extend(data)
                 if b"PANIC:" in pending or b"Unhandled CPU Exception" in pending:
                     raise RuntimeError(f"guest failed during {phase}; VM and evidence retained")
-                if phase == "login" and b"kernel login:" in pending:
+                if phase == "login" and b" login:" in pending:
                     send("root\n")
                     phase = "shell"
-                prompt = re.search(rb"(?:^|\n)[^\r\n]*\$ $", pending)
+                prompt = re.search(rb"(?:^|\n)[^\r\n]*[$#] $", pending)
                 if phase == "shell" and prompt:
                     send("efi create --pages 4096 --execution el0\n")
                     phase = "runtime"
@@ -68,7 +68,7 @@ def run():
                     send(command + "\n")
                     phase = "launch"
                 elif phase == "launch" and (
-                    re.search(rb"(?:^|\n)[^\r\n]*\$ " + re.escape(command.encode()) + rb"\r?\n", pending)
+                    re.search(rb"(?:^|\n)[^\r\n]*[$#] " + re.escape(command.encode()) + rb"\r?\n", pending)
                     or f"EFI Runtime {identifier}: MMU configuration before ExitBootServices".encode() in pending
                 ):
                     print(f"DELIVERED: original Windows EFI boot command to Runtime {identifier}")

@@ -84,10 +84,10 @@ def run():
                     pending.extend(data)
                 if b"PANIC:" in pending or b"Unhandled CPU Exception" in pending:
                     raise RuntimeError("guest fault; same VM retained")
-                if phase == "login" and b"kernel login:" in pending:
+                if phase == "login" and b" login:" in pending:
                     send("root")
                     phase = "shell"
-                prompt = re.search(rb"(?:^|\n)[^\r\n]*\$ (?=\[|\r|\n|$)", pending)
+                prompt = re.search(rb"(?:^|\n)[^\r\n]*[$#] (?=\[|\r|\n|$)", pending)
                 if phase == "shell" and prompt:
                     if args.stop_desktop:
                         send("killall -STOP desktop-session; killall -TERM window-manager notificationd assistive desktop-shell; sleep 1")

@@ -81,14 +81,14 @@ def run():
                         selector.unregister(key.fileobj)
                 if b"PANIC:" in output or b"Kernel panic" in output:
                     raise RuntimeError("the boot path panicked")
-                if state == "login" and b"kernel login:" in output:
+                if state == "login" and b" login:" in output:
                     send("root\n")
                     state = "shell"
                 usb_ready = not args.usb or (
                     b"USB HID boot keyboard ready" in output and b"QEMU USB tablet ready" in output
                     and output.count(b"USB Mass Storage with 1 LUN(s)") >= 2
                 )
-                if state == "shell" and usb_ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
+                if state == "shell" and usb_ready and re.search(rb"(?:^|\n)[^\r\n]*[$#] ", output):
                     send(f"efi create --pages 4096 --execution {args.execution}\n")
                     state = "runtime"
                 if state == "runtime":

@@ -51,10 +51,10 @@ class ConsoleTests(unittest.TestCase):
                                     command.extend(data)
                                 return bytes(command)
 
-                            emit(b"USB HID boot keyboard ready\nQEMU USB tablet ready\nkernel login:")
+                            emit(b"USB HID boot keyboard ready\nQEMU USB tablet ready\nefi-test login:")
                             if receive() != b"root\n":
                                 raise RuntimeError("missing real login")
-                            emit(b"\nWelcome\n$ ")
+                            emit(b"\nWelcome\n# ")
                             command = receive()
                             if command != b"efi_xhci_suffix=PASS; echo EFI-XHCI-INIT-$efi_xhci_suffix; poweroff -f\n":
                                 raise RuntimeError("missing real shell acceptance command")

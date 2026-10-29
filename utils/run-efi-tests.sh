@@ -208,6 +208,7 @@ if [ "${PREBUILT:-0}" != 1 ]&&[ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
 		exit 1
 	fi
 fi
+if [ "${BUILD_ONLY:-0}" = 1 ];then exit;fi
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"

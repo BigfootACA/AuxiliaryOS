@@ -20,6 +20,11 @@ case "$EFI_EL1_SUITE" in
 	nv)selector=arm64-stage1-nv,efi-nv,efi-translation-lease;summary='EFI native EL2 self test done:';memory=256M;default_timeout=180;;
 	*)echo 'EFI_EL1_SUITE must be core, large or nv' >&2;exit 2;;
 esac
+EFI_EL1_CASE="${EFI_EL1_CASE:-}"
+case "$EFI_EL1_SUITE:$EFI_EL1_CASE" in
+	core:|core:armv8-smp1|core:armv8-smp4|core:armv9-smp4|large:|large:armv9-large|nv:|nv:native-nv-smp1|nv:native-nv-smp4);;
+	*)echo 'EFI_EL1_CASE must name a profile in EFI_EL1_SUITE' >&2;exit 2;;
+esac
 EFI_EL1_TIMEOUT="${EFI_EL1_TIMEOUT:-$default_timeout}"
 case "$EFI_EL1_TIMEOUT" in
 	''|*[!0-9]*)echo 'EFI_EL1_TIMEOUT must be a positive integer' >&2;exit 2;;
@@ -50,6 +55,7 @@ chmod 755 "$LOGDIR/root/efi/HelloWorld.efi"
 
 run_case(){
 	local name="$1" cpu="$2" cpus="$3"
+	if [ -n "$EFI_EL1_CASE" ]&&[ "$EFI_EL1_CASE" != "$name" ];then return;fi
 	local serial="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
 	local machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$cpu" -smp "$cpus" -m "$memory"
 		-display none -monitor none -nic none -no-reboot -no-shutdown)
