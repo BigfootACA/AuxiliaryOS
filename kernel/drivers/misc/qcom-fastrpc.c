@@ -451,12 +451,14 @@ int fastrpc_direct_config_parse(const of_node *node,
 	fdt tree;
 	int r;
 
-	if (unlikely(!node || !config))
+	if (unlikely(!config))
 		RET(EINVAL);
+	memzero(config, sizeof(*config));
+	if (!node)
+		return ENOENT;
 	tree = of_node_get_fdt((of_node *)node);
 	if (!tree)
 		return ENOENT;
-	memzero(config, sizeof(*config));
 	count = of_count_u32((of_node *)node, "qcom,vmids");
 	if (count > 0) {
 		if (count > (int)FASTRPC_MAX_VMIDS)

@@ -198,6 +198,9 @@ static int qcom_fastrpc_selftest(void)
 	      "build the SCM destination mask from the DT VMIDs");
 	check(fastrpc_direct_config_parse(&fixture->glink, &direct) == ENOENT,
 	      "leave a vendor GLINK edge without a direct-mapping pool");
+	check(fastrpc_direct_config_parse(NULL, &direct) == ENOENT &&
+	      !direct.vmcount && !direct.has_region,
+	      "treat an OF-less RPMsg channel as having no direct pool");
 	int config_node = fixture->fastrpc.node;
 	fdt32_t bad_range[4] = {
 	    cpu_to_fdt32(0), cpu_to_fdt32(0x1000), cpu_to_fdt32(0),
