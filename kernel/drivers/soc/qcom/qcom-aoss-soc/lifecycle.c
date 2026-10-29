@@ -9,6 +9,7 @@ static int qmp_remove(device*dev){
 	uintn_t flags;
 	int rollback,r;
 	if(unlikely(!dev||!(handle=dev->data)))return EINVAL;
+	if(handle->mailbox)return qmp_mailbox_remove(handle);
 	flags=spinlock_lock_irqsave(&handle->state_lock);
 	if(handle->removing||handle->users||handle->active_calls){
 		spinlock_unlock_irqrestore(&handle->state_lock,flags);
@@ -36,6 +37,7 @@ restore:
 
 static const of_match qcom_aoss_matches[]={
 	{"qcom,qmp-mbox",NULL},
+	{"qcom,kalama-aoss-qmp",NULL},
 	{"qcom,glymur-aoss-qmp",NULL},
 	{"qcom,kaanapali-aoss-qmp",NULL},
 	{"qcom,milos-aoss-qmp",NULL},

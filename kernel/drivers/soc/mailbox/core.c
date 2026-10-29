@@ -280,18 +280,18 @@ int mbox_send_message(mbox_chan*chan,const void*message,size_t length){
 	r=controller->ops->send_data(chan,message,length,cookie);
 	if(r){
 		int status=mailbox_error(r);
-		mbox_chan_txdone(chan,status);
+		mbox_chan_txdone_cookie(chan,cookie,status);
 		return status;
 	}
 	return cookie>INT_MAX?INT_MAX:(int)cookie;
 }
 
-int mbox_chan_txdone(mbox_chan*chan,int status){
+static int mailbox_complete(mbox_chan*chan,uint64_t cookie,int status){
 	mbox_client*client;
 	void*message;
 	if(unlikely(!chan))return -EINVAL;
 	spinlock_lock(&chan->lock);
-	if(!chan->pending){
+	if(!chan->pending||(cookie&&chan->pending_cookie!=cookie)){
 		spinlock_unlock(&chan->lock);return -ENOENT;
 	}
 	client=chan->client;
@@ -303,6 +303,15 @@ int mbox_chan_txdone(mbox_chan*chan,int status){
 	spinlock_unlock(&chan->lock);
 	if(client&&client->tx_done)client->tx_done(client,message,status);
 	return 0;
+}
+
+int mbox_chan_txdone(mbox_chan*chan,int status){
+	return mailbox_complete(chan,0,status);
+}
+
+int mbox_chan_txdone_cookie(mbox_chan*chan,uint64_t cookie,int status){
+	if(!cookie)return -EINVAL;
+	return mailbox_complete(chan,cookie,status);
 }
 
 int mbox_send_message_wait(

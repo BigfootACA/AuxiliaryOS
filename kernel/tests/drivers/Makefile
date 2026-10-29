@@ -88,6 +88,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/evdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-hbtp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/watchdog-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-mailbox-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-i2c-selftest.c.o

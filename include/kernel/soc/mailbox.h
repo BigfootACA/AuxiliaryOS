@@ -109,6 +109,7 @@ extern int mbox_send_message_wait(
 	mbox_chan*chan,const void*message,size_t length,unsigned timeout_ms
 );
 extern int mbox_chan_txdone(mbox_chan*chan,int status);
+extern int mbox_chan_txdone_cookie(mbox_chan*chan,uint64_t cookie,int status);
 extern int mbox_chan_received_data(mbox_chan*chan,const void*message,size_t length);
 extern int mbox_chan_peek_data(
 	mbox_chan*chan,void*message,size_t length,size_t*received

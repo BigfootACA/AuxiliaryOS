@@ -61,6 +61,7 @@
 
 typedef bool(*qmp_condition)(qmp*handle);
 typedef struct qmp_cooling_resource qmp_cooling_resource;
+struct qmp_mailbox;
 
 struct qmp_cooling_resource{
 	qmp*handle;
@@ -72,6 +73,8 @@ struct qmp_cooling_resource{
 
 struct qmp{
 	device*dev;
+	qmp*forward;
+	struct qmp_mailbox*mailbox;
 	uint8_t*msgram;
 	uint8_t*irq_reg;
 	size_t msgram_size;
@@ -110,5 +113,8 @@ extern int qmp_cooling_register(qmp*handle);
 extern int qmp_cooling_unregister(qmp*handle);
 extern void qmp_probe_cleanup(qmp*handle);
 extern int qmp_probe(device*dev);
+extern int qmp_mailbox_probe(qmp*handle);
+extern int qmp_mailbox_remove(qmp*handle);
+extern int qmp_mailbox_register(qmp*handle,qmp*target,unsigned channels,int(*send)(qmp*,const char*));
 
 #endif

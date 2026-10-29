@@ -221,6 +221,7 @@ qmp*qmp_get(device*consumer){
 	provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
 	if(!provider||provider->driver!=&qcom_aoss_driver||provider->status!=DEVICE_STARTED)EPRET(EPROBE_DEFER);
 	if(unlikely(!(handle=provider->data)))EPRET(EPROBE_DEFER);
+	if(handle->forward)handle=handle->forward;
 	flags=spinlock_lock_irqsave(&handle->state_lock);
 	if(!handle->ready||handle->removing){
 		spinlock_unlock_irqrestore(&handle->state_lock,flags);
@@ -421,6 +422,8 @@ int qmp_probe(device*dev){
 	tree=of_node_get_fdt(&dev->of);
 	if(unlikely(!tree))return ENODEV;
 	legacy=fdt_node_check_compatible(tree,dev->of.node,"qcom,qmp-mbox")==0;
+	if(legacy&&fdt_getprop(tree,dev->of.node,"qcom,qmp",NULL))
+		return qmp_mailbox_probe(handle);
 	if(!dev->res){
 		/* As downstream msm_qmp: the remote's SMEM item is the message RAM, kicked through the mailbox. */
 		if((r=qmp_init_smem(handle))!=0)return r;
