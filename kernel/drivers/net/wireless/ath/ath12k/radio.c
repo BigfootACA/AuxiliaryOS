@@ -164,8 +164,13 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
 		if((error=ath12k_transport_command(r->ar,&command,NULL)))goto fail;
 	}
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer mapped: id %u AST %u hash %u, RX queues 0..16 ready",
-		r->peer.id,r->peer.ast,r->peer.hash);
+	uint32_t cookie=0x720000|r->peer.id;
+	struct ath12k_wmi_expect barrier={.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
+		.id=cookie,.status_offset=UINT_MAX,.minimum=4};
+	if((error=fixed(r,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&cookie,1,&barrier)))goto fail;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer RX queues submitted: vdev %u id %u address %02x:%02x:%02x:%02x:%02x:%02x AST %u hash %u echo %#x",
+		r->peer.vdev,r->peer.id,r->peer.address[0],r->peer.address[1],r->peer.address[2],
+		r->peer.address[3],r->peer.address[4],r->peer.address[5],r->peer.ast,r->peer.hash,cookie);
 	return 0;
 fail:
 	if(!ath12k_transport_peer(r->ar,0,r->peer.address,false,&r->peer))r->peer_created=false;
@@ -338,9 +343,20 @@ static const struct ieee80211_ops operations={
 static void receive(void*context,const struct ath12k_rx_info*info){
 	struct ath12k_radio*r=context;
 	struct sk_buff*skb;
-	if(r->data_rx++<8)dev_info(r->ar->mhi.cntrl_dev,
-		"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u",
-		info->length,info->format,info->cipher,info->encrypted,info->decrypted,info->first,info->last);
+	if(r->data_rx++<8){
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k RX lookup: peer %u expected %u vdev %u metadata %#x tid %u queue %#llx number %u multicast %u TA %02x:%02x:%02x:%02x:%02x:%02x",
+			info->peer,r->peer.id,info->vdev,info->peer_meta,info->tid,
+			(unsigned long long)info->queue,info->queue_number,info->multicast,
+			info->transmitter[0],info->transmitter[1],info->transmitter[2],
+			info->transmitter[3],info->transmitter[4],info->transmitter[5]);
+		unsigned fc=info->length>=2?info->data[0]|info->data[1]<<8:0;
+		unsigned header=(fc&0xfc)==0x88?26:24;
+		bool snap=info->length>=header+8&&!memcmp(info->data+header,"\xaa\xaa\3\0\0\0",6);
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u pad %u freq %u fc %#x original %#x key %u octet %#x PN %llu SNAP %u",
+			info->length,info->format,info->cipher,info->encrypted,info->decrypted,info->first,info->last,
+			info->pad,info->frequency,fc,info->frame_control,info->key,info->key_octet,
+			(unsigned long long)info->pn,snap);
+	}
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->length<24||info->length>1800)return;
 	if(!(skb=alloc_skb(info->length,0)))return;
 	size_t length;

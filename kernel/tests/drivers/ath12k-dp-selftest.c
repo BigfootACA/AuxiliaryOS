@@ -158,9 +158,19 @@ static int dp_selftest(void){
 		put32(frame,l->msdu+72,64);
 		put32(frame,l->msdu+76,1U<<8);
 		put32(frame,l->msdu+100,(5180U<<16)|36);
+		put32(frame,l->mpdu+l->queue,0x34567000);
+		put32(frame,l->mpdu+l->queue_hi,0x00000712);
+		put32(frame,l->mpdu+l->peer_meta,0x76543210);
+		put32(frame,l->mpdu+40,0x002a1234);
+		put32(frame,l->mpdu+56,0x004288);
+		put32(frame,l->mpdu+92,3);
+		memcpy(frame+l->mpdu+66,"\2\3\4\5\6\7",6);
 		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.length==64);
 		check(info.data==frame+l->size+1&&info.first&&info.last&&info.format==1);
 		check(info.frequency==5180&&!info.encrypted&&!info.decrypted&&info.cipher==7);
+		check(info.queue==0x1234567000ULL&&info.queue_number==7&&info.peer==42&&info.vdev==3);
+		check(info.peer_meta==0x76543210&&info.pad==1&&info.frame_control==0x4288);
+		check(!memcmp(info.transmitter,"\2\3\4\5\6\7",6)&&!info.multicast);
 		uint8_t mpdu[64];size_t copied;
 		for(unsigned i=0;i<64;i++)frame[l->size+1+i]=i;
 		check(!ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)&&copied==64&&!memcmp(mpdu,info.data,64));
@@ -178,6 +188,7 @@ static int dp_selftest(void){
 		put32(frame,l->msdu+124,BIT(31));
 		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info));
 		check(info.encrypted&&info.decrypted&&info.cipher==6&&info.tid==7&&info.key==2);
+		check(info.key_octet==0xa0);
 		check(info.pn==0x060504030201ULL);
 		check(!ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)&&copied==64);
 		info.key=4;

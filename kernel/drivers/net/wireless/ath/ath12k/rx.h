@@ -6,13 +6,17 @@
 #include<stdbool.h>
 
 struct ath12k_rx_layout{
-	unsigned size,tag_bytes,msdu,mpdu,header,pn,info2,info4,info5;
+	unsigned size,tag_bytes,msdu,mpdu,header,pn,info2,info4,info5,queue,queue_hi,peer_meta;
 };
 
 struct ath12k_rx_info{
 	const uint8_t*data;
 	unsigned length,format,cipher,tid,key,frequency,rssi;
 	uint64_t pn;
+	uint64_t queue;
+	unsigned peer,vdev,queue_number,peer_meta,pad,key_octet,frame_control;
+	uint8_t transmitter[6];
+	bool multicast;
 	bool encrypted,decrypted,first,last;
 };
 

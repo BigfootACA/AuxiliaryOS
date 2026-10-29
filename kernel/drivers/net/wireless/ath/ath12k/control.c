@@ -164,6 +164,15 @@ int ath12k_transport_reorder(struct ath12k_pci*ar,unsigned tid,uint64_t*address)
 	if(!t)return ENOTCONN;
 	if((r=mutex_lock(&t->lock)))return r;
 	r=ready(t)?ath12k_dp_reorder(t->dp,tid,address):ENOTCONN;
+	if(!r){
+		const struct ath12k_dma_buf*b=&t->dp->reorder[t->dp->num_reorder-1];
+		const uint32_t*words=b->cpu;
+		dev_info(ar->mhi.cntrl_dev,"ath12k RX queue: tid %u DMA %#llx bytes %zu owned %u snoop %u header %#x number %u flags %#x",
+			tid,(unsigned long long)b->dma,b->size,
+			dma_is_coherent_allocation(pci_dma_device(ar->pdev),b->dma,b->size),
+			dma_is_coherent(pci_dma_device(ar->pdev)),le32toh(words[0]),
+			le32toh(words[1]),le32toh(words[2]));
+	}
 	mutex_unlock(&t->lock);
 	return r;
 }

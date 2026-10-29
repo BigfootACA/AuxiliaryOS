@@ -55,7 +55,8 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 		return EINVAL;
 	if(l->size>capacity||l->msdu>l->size||l->size-l->msdu<128||
 		l->mpdu>l->size||l->size-l->mpdu<120||l->pn>112||
-		l->info2>116||l->info4>116||l->info5>116)return EMSGSIZE;
+		l->info2>116||l->info4>116||l->info5>116||l->queue>116||
+		l->queue_hi>116||l->peer_meta>116)return EMSGSIZE;
 	msdu=data+l->msdu,mpdu=data+l->mpdu;
 	end=get32(msdu+124);
 	if(!(end&BIT(31)))return EAGAIN;
@@ -81,8 +82,16 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 		decoded.cipher!=7&&decoded.cipher<=11&&!decrypt;
 	if(decoded.encrypted&&!decoded.decrypted&&
 		(decoded.format||decoded.cipher!=7||decrypt!=1))return EBADMSG;
-	decoded.key=(get32(mpdu+l->info5)>>6)&3;
+	decoded.key_octet=get32(mpdu+l->info5)&255;
+	decoded.key=(decoded.key_octet>>6)&3;
 	decoded.pn=(uint64_t)get16(mpdu+l->pn+4)<<32|get32(mpdu+l->pn);
+	uint32_t queue_hi=get32(mpdu+l->queue_hi);
+	decoded.queue=(uint64_t)(queue_hi&255)<<32|get32(mpdu+l->queue);
+	decoded.queue_number=(queue_hi>>8)&65535;
+	decoded.peer=get16(mpdu+42),decoded.vdev=get32(mpdu+92)&255;
+	decoded.peer_meta=get32(mpdu+l->peer_meta),decoded.pad=pad;
+	decoded.frame_control=get16(mpdu+56),decoded.multicast=flags&BIT(2);
+	memcpy(decoded.transmitter,mpdu+66,6);
 	decoded.rssi=get32(msdu+88)&255;
 	phy=get32(msdu+100),channel=phy&255;
 	unsigned center=phy>>16;

@@ -12,6 +12,15 @@ struct ieee80211_key{
 	bool valid,offloaded;
 };
 
+enum ieee80211_rx_result{
+	IEEE80211_RX_DELIVER,IEEE80211_RX_CONTROL,IEEE80211_RX_STATE,IEEE80211_RX_FREQ,
+	IEEE80211_RX_DS,IEEE80211_RX_BSSID,IEEE80211_RX_DEST,IEEE80211_RX_FRAGMENT,
+	IEEE80211_RX_QOS,IEEE80211_RX_TYPE,IEEE80211_RX_KEY,IEEE80211_RX_DECRYPT,
+	IEEE80211_RX_DUPLICATE,IEEE80211_RX_SNAP,IEEE80211_RX_LENGTH,IEEE80211_RX_REPLAY,
+	IEEE80211_RX_UNAUTHORIZED,IEEE80211_RX_PLAINTEXT,IEEE80211_RX_STOPPED,
+	IEEE80211_RX_VERSION,IEEE80211_RX_QUEUE_FULL,IEEE80211_RX_ETHERNET,IEEE80211_RX_RESULT_COUNT,
+};
+
 struct ieee80211_local{
 	struct ieee80211_hw hw;
 	const struct ieee80211_ops*ops;
@@ -30,6 +39,8 @@ struct ieee80211_local{
 	spinlock scan_lock;
 	bool hw_scanning,scan_complete,scan_aborted;
 	struct ieee80211_key keys[9];
+	uint64_t rx_results[IEEE80211_RX_RESULT_COUNT];
+	unsigned rx_logged;
 };
 
 static inline struct ieee80211_local*hw_to_local(struct ieee80211_hw*hw){

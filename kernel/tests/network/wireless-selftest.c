@@ -117,6 +117,54 @@ static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test
 		ieee80211_flush_queues(hw);
 		CHECK(rx->count==count+1);
 	}
+	static const enum ieee80211_rx_result reasons[]={
+		IEEE80211_RX_FREQ,IEEE80211_RX_DS,IEEE80211_RX_BSSID,IEEE80211_RX_DEST,
+		IEEE80211_RX_FRAGMENT,IEEE80211_RX_QOS,IEEE80211_RX_TYPE,IEEE80211_RX_KEY,
+		IEEE80211_RX_DUPLICATE,IEEE80211_RX_SNAP,IEEE80211_RX_LENGTH,IEEE80211_RX_REPLAY,
+		IEEE80211_RX_UNAUTHORIZED,IEEE80211_RX_PLAINTEXT,IEEE80211_RX_STOPPED,
+		IEEE80211_RX_VERSION,IEEE80211_RX_DECRYPT,IEEE80211_RX_ETHERNET,
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(reasons);i++){
+		unsigned count=rx->count;
+		uint64_t before=l->rx_results[reasons[i]];
+		CHECK((skb=alloc_skb(38,0)));
+		uint8_t*frame=skb_put_zero(skb,38);
+		frame[0]=8,frame[1]=0x42;
+		memcpy(frame+4,l->vif.addr,6),memcpy(frame+10,l->vif.bssid,6);
+		memcpy(frame+16,l->vif.bssid,6),memcpy(frame+24,"\xaa\xaa\3\0\0\0\x88\xb5wifi",12);
+		ieee80211_put_le16(frame+22,(10+i)<<4);
+		struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
+		*status=(struct ieee80211_rx_status){.freq=2412,
+			.flag=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID,.pn=100+i,.tid=16};
+		if(i==0)status->freq=5180;
+		if(i==1)frame[1]=0x41;
+		if(i==2)frame[10]^=2;
+		if(i==3)frame[4]^=2;
+		if(i==4)frame[22]|=1;
+		if(i==5)frame[0]=0x88,frame[24]=0x80;
+		if(i==6)frame[0]=0x48;
+		if(i==7)status->keyidx=4;
+		if(i==8)frame[1]|=8,ieee80211_put_le16(frame+22,l->rx_sequence);
+		if(i==9)frame[24]=0;
+		if(i==10)status->flag|=IEEE80211_RX_8023,skb_trim(skb,13);
+		if(i==11)status->pn=0;
+		if(i==13)status->flag=0,frame[1]=2;
+		if(i==15)frame[0]|=1;
+		if(i==16)status->flag=0;
+		if(i==17)frame[16]|=1;
+		mutex_lock_uninterruptible(&hw->wiphy->lock);
+		if(i==12)l->wdev.authorized=false;
+		if(i==14)l->started=false;
+		mutex_unlock(&hw->wiphy->lock);
+		ieee80211_rx_irqsafe(hw,skb);skb=NULL;
+		ieee80211_flush_queues(hw);
+		mutex_lock_uninterruptible(&hw->wiphy->lock);
+		if(i==12)l->wdev.authorized=true;
+		if(i==14)l->started=true;
+		mutex_unlock(&hw->wiphy->lock);
+		CHECK(l->rx_results[reasons[i]]==before+1&&rx->count==count);
+	}
+	CHECK(l->rx_logged==8);
 	result=0;
 out:
 	kfree_skb(skb);kfree_skb(replay);

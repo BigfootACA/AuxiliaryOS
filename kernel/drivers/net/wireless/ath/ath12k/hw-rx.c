@@ -26,11 +26,11 @@ static_assert(sizeof(struct rx32)==392);
 const struct ath12k_rx_layout ath12k_rx_wcn7850={
 	.size=sizeof(struct rx64),.tag_bytes=8,.msdu=offsetof(struct rx64,end),
 	.mpdu=offsetof(struct rx64,mpdu),.header=offsetof(struct rx64,packet),
-	.pn=12,.info2=28,.info4=44,.info5=48,
+	.pn=12,.info2=28,.info4=44,.info5=48,.queue=4,.queue_hi=8,.peer_meta=32,
 };
 
 const struct ath12k_rx_layout ath12k_rx_wcn7860={
 	.size=sizeof(struct rx32),.tag_bytes=4,.msdu=offsetof(struct rx32,end),
 	.mpdu=offsetof(struct rx32,mpdu),.header=offsetof(struct rx32,packet),
-	.pn=16,.info2=4,.info4=32,.info5=48,
+	.pn=16,.info2=4,.info4=32,.info5=48,.queue=8,.queue_hi=12,.peer_meta=36,
 };
