@@ -51,6 +51,13 @@ static bool gunyah_uid(const arm_smccc_res*uid){
 		(uint32_t)uid->a2==0x36ce6592U&&(uint32_t)uid->a3==0x145f3d67U;
 }
 
+int gh_hyp_decode(gh_hyp*hyp,uint64_t api,const uint64_t features[3],bool legacy){
+	if(!hyp||!features)return EINVAL;
+	*hyp=(gh_hyp){.api=api,.features={features[0],features[1],features[2]},.legacy=legacy};
+	if((api&0x3fff)!=1||!(api&BIT(15))||(api&BIT(14)))return ENOTSUP;
+	return features[0]&BIT(2)?0:ENOTSUP;
+}
+
 int gh_hyp_identify(gh_hyp*hyp,bool legacy){
 	if(!hyp)return EINVAL;
 	arm_smccc_res uid={0};
@@ -68,10 +75,8 @@ int gh_hyp_identify(gh_hyp*hyp,bool legacy){
 	arm_smccc_1_2_regs args={.a0=legacy?0:GH_CALL(0x8000)},res={0};
 	if(legacy)legacy_identify(&args,&res);
 	else arm_smccc_1_2_hvc(&args,&res);
-	if((res.a0&0x3fff)!=1||!(res.a0&BIT(15))||(res.a0&BIT(14)))return ENOTSUP;
-	if(!(res.a1&BIT(2)))return ENOTSUP;
-	*hyp=(gh_hyp){.api=res.a0,.features={res.a1,res.a2,res.a3},.legacy=legacy};
-	return 0;
+	const uint64_t features[]={res.a1,res.a2,res.a3};
+	return gh_hyp_decode(hyp,res.a0,features,legacy);
 }
 
 int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push){

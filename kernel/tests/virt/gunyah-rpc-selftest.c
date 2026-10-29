@@ -11,7 +11,7 @@
 #include<string.h>
 
 static unsigned passed,failed;
-static bool hardware_test;
+static bool hardware_test,identify_test,inventory_test;
 static int hardware_result=ENODEV;
 
 REGISTER_CMDLINE(gunyah_rm_test){
@@ -19,6 +19,20 @@ REGISTER_CMDLINE(gunyah_rm_test){
 	.type=cmd_cb_bool,
 	.target.boolean=&hardware_test,
 	.val_len=sizeof(hardware_test),
+};
+
+REGISTER_CMDLINE(gunyah_identify_test){
+	.key="gunyah_identify_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&identify_test,
+	.val_len=sizeof(identify_test),
+};
+
+REGISTER_CMDLINE(gunyah_rm_info_test){
+	.key="gunyah_rm_info_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&inventory_test,
+	.val_len=sizeof(inventory_test),
 };
 
 static bool check(bool ok,const char*message){
@@ -130,6 +144,23 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 	if(gh_get_le32(p+4)==GH_RM_GET_VMID){
 		gh_put_le32(f->reply+12,3);
 		f->size=16;
+	}
+	if(gh_get_le32(p+4)==GH_RM_VM_RESOURCES){
+		if(length!=12||gh_get_le32(p+8)!=3)return EPERM;
+		if(f->mode==17){gh_put_le32(f->reply+8,3);return 0;}
+		memset(f->reply+12,0,92);
+		gh_put_le32(f->reply+12,f->mode==14?UINT32_MAX:2);
+		uint8_t*cpu=f->reply+16,*memory=cpu+44;
+		cpu[0]=4;
+		gh_put_le16(cpu+2,1);
+		gh_put_le64(cpu+12,UINT64_C(0x123456789abcdef0));
+		gh_put_le32(cpu+24,42);
+		memory[0]=9;
+		if(f->mode==15)memory[1]=1;
+		gh_put_le16(memory+2,3);
+		gh_put_le64(memory+28,UINT64_C(0x100000000));
+		gh_put_le64(memory+36,UINT64_C(0x200000000));
+		f->size=f->mode==16?103:104;
 	}
 	if(f->mode==1)f->reply[2]^=1;
 	if(f->mode==4)f->reply[4]^=1;
@@ -314,6 +345,57 @@ static void device_tree(void){
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
 }
 
+static void identification(void){
+	gh_hyp hyp={0};
+	uint64_t features[]={BIT(2)|BIT(5),UINT64_C(0x123456789abcdef0),BIT(63)};
+	uint64_t api=BIT(15)|1;
+	check(!gh_hyp_decode(&hyp,api,features,false)&&hyp.api==api&&
+		!memcmp(hyp.features,features,sizeof(features))&&!hyp.legacy,
+		"identify retains the raw API and all feature words");
+	check(!gh_hyp_decode(&hyp,api,features,true)&&hyp.legacy,"identify preserves the downstream transport");
+	check(gh_hyp_decode(&hyp,api|BIT(14),features,false)==ENOTSUP,"reject big endian hypercall ABI");
+	check(gh_hyp_decode(&hyp,1,features,false)==ENOTSUP,"reject 32 bit hypercall ABI");
+	check(gh_hyp_decode(&hyp,BIT(15)|2,features,false)==ENOTSUP,"reject unsupported hypercall API versions");
+	features[0]=BIT(5);
+	check(gh_hyp_decode(&hyp,api,features,false)==ENOTSUP&&hyp.features[0]==BIT(5)&&hyp.api==api,
+		"retain identify results when message queues are unavailable");
+}
+
+static void resource_inventory(void){
+	gh_rm*rm=zalloc(sizeof(*rm));
+	if(!check(!!rm,"allocate read-only resource query fixture"))return;
+	fake_rm f={0};
+	gh_rm_resource*items=NULL;
+	unsigned count=0;
+	gh_rm_init(rm,&fake_io,&f);
+	check(gh_rm_query_resources(rm,&items,&count)==ENODEV&&!f.sends,
+		"resource query refuses to guess the caller VMID");
+	uint16_t self;
+	check(!gh_rm_query_vmid(rm,&self)&&self==3,"identify self before querying resources");
+	check(!gh_rm_query_resources(rm,&items,&count)&&count==2&&f.sends==2&&!rm->vms,
+		"query only self resources without a VM allocation");
+	if(items&&count==2){
+		check(items[0].type==4&&items[0].partner==1&&items[0].cap==UINT64_C(0x123456789abcdef0)&&
+			items[0].irq==42,"decode vCPU metadata and the reported peer VMID");
+		check(items[1].base==UINT64_C(0x100000000)&&items[1].size==UINT64_C(0x200000000),
+			"retain 64 bit address range metadata without mapping it");
+	}
+	free(items);
+	for(unsigned mode=14;mode<=16;mode++){
+		f=(fake_rm){.mode=mode};
+		init_fake(rm,&f);
+		items=NULL;
+		count=0;
+		check(gh_rm_query_resources(rm,&items,&count)==EPROTO&&rm->poisoned&&!items&&!count,
+			"reject oversized counts, reserved fields and truncated resource tables");
+	}
+	f=(fake_rm){.mode=17};
+	init_fake(rm,&f);
+	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&!rm->poisoned&&!items&&!count,
+		"an RM refusal of self resource metadata leaves the channel usable");
+	free(rm);
+}
+
 static void duplicate_nodes(void){
 	static uint64_t storage[512];
 	fdt tree=storage;
@@ -362,13 +444,15 @@ static int rpc_selftest(void){
 	codec();
 	transactions();
 	device_tree();
+	identification();
+	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
 
 static void early_hardware_test(void){
-	if(!hardware_test)return;
+	if(identify_test||inventory_test||!hardware_test)return;
 	log_info("early RM diagnostic begin before general device probing");
 	hardware_result=gh_rm_diagnostic();
 	if(!hardware_result)log_info("early RM diagnostic passed");
@@ -376,8 +460,16 @@ static void early_hardware_test(void){
 	else log_error("early RM diagnostic failed: %s",strerror(hardware_result));
 }
 
+static void identify_hardware_test(void){
+	if(!identify_test&&!inventory_test)return;
+	log_info("read-only hypervisor identification begin after device probing");
+	int result=gh_identify_diagnostic(inventory_test);
+	if(result)log_info("read-only identification result: %s",strerror(result));
+}
+
 static int hardware_selftest(void){return hardware_test?hardware_result:ENODEV;}
 
 REGISTER_TASK_INIT(early_hardware_test);
+REGISTER_PROBE_INIT(identify_hardware_test);
 REGISTER_DRIVER_SELFTEST(gunyah_rpc,"gunyah-rpc","Gunyah RM wire format and transaction ownership",rpc_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(gunyah_rm,"gunyah-rm","Gunyah RM identification and empty VM teardown",hardware_selftest,SELFTEST_ALLOW_ENODEV);

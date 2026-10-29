@@ -2,6 +2,7 @@
 
 #include"gunyah-private.h"
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 
 #define GH_RM_TIMEOUT_MS 1000U
@@ -194,6 +195,45 @@ int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid){
 			result=EPROTO;
 		}else *vmid=rm->self_vmid=self;
 	}
+	mutex_unlock(&rm->lock);
+	return result;
+}
+
+int gh_rm_query_resources(gh_rm*rm,gh_rm_resource**resources,unsigned*count){
+	if(!rm||!resources||!count)return EINVAL;
+	*resources=NULL;
+	*count=0;
+	int result=mutex_lock(&rm->lock);
+	if(result)return result;
+	uint8_t*reply=NULL;
+	gh_rm_resource*items=NULL;
+	if(rm->self_vmid==UINT16_MAX){result=ENODEV;goto done;}
+	reply=malloc(GH_RM_MAX_PAYLOAD);
+	if(!reply){result=ENOMEM;goto done;}
+	uint8_t request[4]={0};
+	gh_put_le16(request,rm->self_vmid);
+	size_t length;
+	result=gh_rm_call(rm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,GH_RM_MAX_PAYLOAD,&length);
+	if(result)goto done;
+	unsigned n=length>=4?gh_get_le32(reply):0;
+	if(length<4||n>(GH_RM_MAX_PAYLOAD-4)/44||length!=4+(size_t)n*44){
+		rm->poisoned=true;
+		result=EPROTO;
+		goto done;
+	}
+	if(n&&!(items=calloc(n,sizeof(*items)))){result=ENOMEM;goto done;}
+	for(unsigned i=0;i<n;i++){
+		uint8_t*p=reply+4+i*44;
+		if(p[1]){rm->poisoned=true;result=EPROTO;goto done;}
+		items[i]=(gh_rm_resource){.type=p[0],.partner=gh_get_le16(p+2),.label=gh_get_le32(p+8),
+			.cap=gh_get_le64(p+12),.irq=gh_get_le32(p+24),.base=gh_get_le64(p+28),.size=gh_get_le64(p+36)};
+	}
+	*resources=items;
+	*count=n;
+	items=NULL;
+done:
+	free(items);
+	free(reply);
 	mutex_unlock(&rm->lock);
 	return result;
 }

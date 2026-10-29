@@ -60,6 +60,15 @@ typedef struct gh_run_reply{
 	uint64_t data[3];
 }gh_run_reply;
 
+typedef struct gh_rm_resource{
+	unsigned type;
+	uint16_t partner;
+	uint32_t label;
+	uint64_t cap;
+	uint32_t irq;
+	uint64_t base,size;
+}gh_rm_resource;
+
 typedef struct gh_host_ops{
 	int(*assign)(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim);
 	int(*run)(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply);
@@ -89,6 +98,7 @@ extern int gh_hyp_bell(const gh_hyp*hyp,uint64_t cap,uint64_t flags);
 extern int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size);
 extern int gh_hyp_donate(const gh_hyp*hyp,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size);
 extern int gh_hyp_error(uint64_t error);
+extern int gh_hyp_decode(gh_hyp*hyp,uint64_t api,const uint64_t features[3],bool legacy);
 extern gh_host*gh_host_get(virt_engine_kind kind);
 extern void gh_host_put(gh_host*host);
 extern int gh_host_test_install(gh_host*host);
@@ -99,11 +109,13 @@ extern int gh_guest_diagnostic(void);
 extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
 extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_diagnostic(void);
+extern int gh_identify_diagnostic(bool inventory);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);
 /* Caller holds rm->lock. Ambiguous transactions permanently close the channel. */
 extern int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received);
 extern int gh_rm_poll(gh_rm*rm);
 extern int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid);
+extern int gh_rm_query_resources(gh_rm*rm,gh_rm_resource**resources,unsigned*count);
 extern int gh_rm_vm_alloc(gh_rm*rm,gh_rm_vm*vm);
 extern int gh_rm_vm_dealloc(gh_rm_vm*vm);
 

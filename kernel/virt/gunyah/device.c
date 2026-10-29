@@ -10,6 +10,7 @@
 #include<kernel/soc/qcom/scm.h>
 #include<libfdt.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 #include<platform.h>
 
@@ -231,11 +232,15 @@ static int probe(device*dev){
 	unsigned irq;
 	irq_type type;
 	result=of_irq_get(&dev->of,1,&irq,&type);
-	if(result)return result;
+	if(result){dev_err(dev,"RM RX IRQ lookup failed: %s",strerror(result));return result;}
 	result=irq_set_type(irq,type);
-	if(result)return result;
+	if(result){dev_err(dev,"RM RX IRQ %u type setup failed: %s",irq,strerror(result));return result;}
 	data->rx_thread=irq_request_threaded(irq,NULL,receive_irq,data,"gunyah-rm",0);
-	if(!data->rx_thread)return errno?:ENOMEM;
+	if(!data->rx_thread){
+		result=errno?:ENOMEM;
+		dev_err(dev,"RM RX IRQ %u request failed: %s",irq,strerror(result));
+		return result;
+	}
 	result=mutex_lock(&primary_lock);
 	if(result){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;return result;}
 	if(primary)result=EBUSY;
@@ -276,7 +281,7 @@ static int probe_diagnostic(void){
 	return ENODEV;
 }
 
-int gh_rm_diagnostic(void){
+static int rm_diagnostic(bool allocate,bool inventory){
 	if(!timer_is_initialized()||!sched_can_block()||!irq_is_ready())return EWOULDBLOCK;
 	int result=probe_diagnostic();
 	if(result)return result;
@@ -291,6 +296,28 @@ int gh_rm_diagnostic(void){
 	result=gh_rm_query_vmid(&dev->rm,&vmid);
 	if(result)goto done;
 	log_info("RM RPC v1 reply validated, primary VMID %u",vmid);
+	if(inventory){
+		gh_rm_resource*items=NULL;
+		unsigned count=0,cpus=0,ranges=0;
+		result=gh_rm_query_resources(&dev->rm,&items,&count);
+		if(result){log_info("own RM resource query: %s",strerror(result));goto done;}
+		log_info("RM reports self VMID %u; peer coverage is limited to own resources",vmid);
+		for(unsigned i=0;i<count;i++){
+			gh_rm_resource*r=&items[i];
+			bool seen=false;
+			for(unsigned j=0;j<i;j++)if(items[j].partner==r->partner)seen=true;
+			if(!seen&&r->partner&&r->partner!=UINT16_MAX&&r->partner!=vmid)
+				log_info("RM reports peer VMID %u",r->partner);
+			log_info("own resource type=%u label=%u partner=%u cap=0x%llx irq=%u base=0x%llx size=0x%llx",
+				r->type,r->label,r->partner,(unsigned long long)r->cap,r->irq,
+				(unsigned long long)r->base,(unsigned long long)r->size);
+			if(r->type==4)cpus++;
+			if(r->size)ranges++;
+		}
+		log_info("own RM resources: %u entries, %u vCPUs, %u address ranges",count,cpus,ranges);
+		free(items);
+	}
+	if(!allocate)goto done;
 	result=gh_rm_vm_alloc(&dev->rm,&dev->diagnostic_vm);
 	if(result)goto done;
 	log_info("empty VM %u allocated",dev->diagnostic_vm.vmid);
@@ -298,6 +325,26 @@ int gh_rm_diagnostic(void){
 	if(!result)log_info("empty VM deallocated; no host memory shared or lent");
 done:
 	mutex_unlock(&primary_lock);
+	return result;
+}
+
+int gh_rm_diagnostic(void){return rm_diagnostic(true,false);}
+
+int gh_identify_diagnostic(bool inventory){
+	gh_hyp hyp={0};
+	int result=gh_hyp_identify(&hyp,false);
+	if(result==ENODEV)result=gh_hyp_identify(&hyp,true);
+	if(result==ENODEV){log_info("Gunyah identify unavailable");return result;}
+	log_info("identify %s API=0x%llx version=%u features=0x%llx/0x%llx/0x%llx",
+		hyp.legacy?"downstream":"SMCCC",(unsigned long long)hyp.api,(unsigned)(hyp.api&0x3fff),
+		(unsigned long long)hyp.features[0],(unsigned long long)hyp.features[1],
+		(unsigned long long)hyp.features[2]);
+	if(result)return result;
+	result=rm_diagnostic(false,inventory);
+	if(result==ENODEV){
+		log_info("RM transport unavailable in device tree; identification only");
+		return 0;
+	}
 	return result;
 }
 
