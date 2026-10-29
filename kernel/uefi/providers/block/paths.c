@@ -60,8 +60,10 @@ int efi_block_device_path(efi_block_device*device,const efi_block_device*parent)
 			memcpy(node.signature,partition->unique_guid,sizeof(node.signature));
 		}else{
 			node.mbr_type=EFI_PARTITION_PATH_MBR;
+			node.part_number=partition->mbr_relative_number?:partition->number;
 			node.signature_type=partition->mbr_disk_signature?EFI_PARTITION_SIGNATURE_MBR:EFI_PARTITION_SIGNATURE_NONE;
-			memcpy(node.signature,&partition->mbr_disk_signature,sizeof(partition->mbr_disk_signature));
+			if(partition->mbr_disk_signature)
+				memcpy(node.signature,&partition->mbr_disk_signature,sizeof(partition->mbr_disk_signature));
 		}
 		if(sizeof(node)+used+sizeof(efi_device_path_protocol)>sizeof(backing->path))return E2BIG;
 		memcpy(backing->path+used,&node,sizeof(node));

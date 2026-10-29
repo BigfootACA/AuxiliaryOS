@@ -96,6 +96,86 @@ static void block_test_identity_lifetime(void){
 	check(parent.identity==NULL,"release an unpublished whole-disk identity");
 }
 
+static __attribute__((noinline)) void block_test_partition_formats(void){
+	gendisk*disk=NULL;
+	uint8_t sector[BLOCK_SECTOR_SIZE]={0};
+	uint8_t extended[BLOCK_SECTOR_SIZE]={0};
+	uint8_t malformed[BLOCK_SECTOR_SIZE]={0};
+	int r;
+	if(ramdisk_create("partition-format",makedev(241,32),32U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create partition-format fixture");
+		return;
+	}
+	block_test_store_le32(sector+446U+8U,4U);
+	block_test_store_le32(sector+446U+12U,4U);
+	sector[446U+4U]=0x05U;
+	sector[510U]=0x55U,sector[511U]=0xaaU;
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an extended MBR container");
+	block_test_store_le32(extended+446U+8U,1U);
+	block_test_store_le32(extended+446U+12U,2U);
+	extended[446U+4U]=0x83U;
+	block_test_store_le32(extended+446U+16U+8U,3U);
+	block_test_store_le32(extended+446U+16U+12U,2U);
+	extended[446U+16U+4U]=0x83U;
+	check(blk_write(disk,4U,extended,sizeof(extended))==0,"write extended MBR logical entries");
+	r=blk_parse_partitions(disk);
+	check(r==0&&disk->partitions[0]&&disk->partitions[1],"discover extended MBR logical partitions");
+	if(disk->partitions[0]&&disk->partitions[1])
+		check(disk->partitions[0]->partition.start_lba==5U&&
+			disk->partitions[1]->partition.start_lba==7U&&
+			disk->partitions[0]->partition.number==1U&&
+			disk->partitions[1]->partition.number==2U,
+			"publish logical MBR geometry and duplicate-safe identity");
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(disk->partitions[i])del_disk(disk->partitions[i]);
+	del_disk(disk);
+
+	if(ramdisk_create("partition-chain",makedev(241,33),32U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create partition-chain fixture");
+		return;
+	}
+	block_test_store_le32(sector+446U+8U,4U);
+	block_test_store_le32(sector+446U+12U,1U);
+	sector[446U+4U]=0x05U;
+	sector[510U]=0x55U,sector[511U]=0xaaU;
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write a recursive MBR container");
+	check(blk_write(disk,4U,malformed,sizeof(malformed))==0,"write the first recursive MBR link");
+	for(unsigned depth=0;depth<31U;depth++){
+		unsigned sector_number=4U+depth;
+		block_test_store_le32(malformed+446U+8U,1U);
+		block_test_store_le32(malformed+446U+12U,1U);
+		malformed[446U+4U]=0x05U;
+		if(depth==0U)block_test_store_le32(malformed+446U+8U,31U);
+		malformed[510U]=0x55U,malformed[511U]=0xaaU;
+		if(depth)
+			check(blk_write(disk,sector_number,malformed,sizeof(malformed))==0,"write a recursive MBR chain link");
+	}
+	r=blk_parse_partitions(disk);
+	log_debug("recursive MBR parse result: %d",r);
+	check(r==ELOOP&&!disk->partitions[0],"bound a cyclic or over-deep MBR chain");
+	del_disk(disk);
+
+	if(ramdisk_create("partition-malformed",makedev(241,34),32U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create partition-malformed fixture");
+		return;
+	}
+	block_test_store_le32(sector+446U+8U,31U);
+	block_test_store_le32(sector+446U+12U,8U);
+	sector[446U+4U]=0x83U;
+	sector[510U]=0x55U,sector[511U]=0xaaU;
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an out-of-range MBR entry");
+	check(blk_parse_partitions(disk)==ERANGE&&!disk->partitions[0],"reject a logical partition beyond the disk");
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(disk->partitions[i])del_disk(disk->partitions[i]);
+	block_test_store_le32(sector+446U+8U,0xffffffffU);
+	block_test_store_le32(sector+446U+12U,1U);
+	sector[446U+4U]=0x05U;
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an overflowing MBR link");
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(disk->partitions[i])del_disk(disk->partitions[i]);
+	r=blk_parse_partitions(disk);
+	log_debug("overflowing MBR parse result: %d",r);
+	check(r==EOVERFLOW&&!disk->partitions[0],"bound overflow in an extended MBR link");
+	del_disk(disk);
+}
+
 typedef struct block_nvme_test{
 	gendisk*disk;
 	completion*start;
@@ -1180,6 +1260,23 @@ static void block_selftest(void){
 	}
 	block_test_gpt_4096();
 	block_test_identity_lifetime();
+	block_test_partition_formats();
+	{
+		gendisk*range_disk=NULL;
+		unsigned char token=0;
+		unsigned char data[BLOCK_SECTOR_SIZE]={0};
+		if(!ramdisk_create("range-protect",makedev(241,48),16U*BLOCK_SECTOR_SIZE,&range_disk)){
+			check(!blk_claim_range(range_disk,&range_disk,4U,4U),"claim one mount range");
+			check(blk_write_protected_range(range_disk,3U,2U),"protect a request overlapping the mount range");
+			check(!blk_write_protected_range(range_disk,8U,2U),"allow a disjoint physical range");
+			check(blk_write(range_disk,4U,data,sizeof(data))==EBUSY,"reject an overlapping raw write");
+			check(blk_write(range_disk,8U,data,sizeof(data))==0,"allow a disjoint raw write");
+			blk_release_range(range_disk,&range_disk,4U,4U);
+			check(!blk_raw_write_begin(range_disk,&token),"release range for raw writes");
+			blk_raw_write_end(range_disk,&token);
+			del_disk(range_disk);
+		}
+	}
 	block_test_nvme_identity();
 	block_test_nvme_concurrent();
 	block_test_probe_lifetime();

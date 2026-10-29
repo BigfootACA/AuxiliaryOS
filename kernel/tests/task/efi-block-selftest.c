@@ -127,6 +127,92 @@ done:
 	}
 }
 
+static void partition_identity_test(efi_block_fixture*fixture,efi_domain*domain){
+	gendisk*partition=fixture->disks[BLOCK_PARTITION_512];
+	void*path=NULL;
+	size_t length=0;
+	uintn_t handle=0;
+	uintn_t info_interface=0;
+	efi_partition_info_protocol*info;
+	harddrive_device_path*harddrive=NULL;
+	if(!efi_block_test_check(
+		efi_provider_device(domain,EFI_PROVIDER_DEVICE_BLOCK,partition->registry_id,&handle,&path,&length)==EFI_SUCCESS,
+		"publish the MBR partition for firmware identity checks"
+	))return;
+	for(size_t offset=0;offset+sizeof(efi_device_path_protocol)<=length;){
+		efi_device_path_protocol*node=(void*)((uint8_t*)path+offset);
+		if(node->length<sizeof(*node)||node->length>length-offset)break;
+		if(node->type==MEDIA_DEVICE_PATH&&node->sub_type==MEDIA_HARDDRIVE_DP)harddrive=(void*)node;
+		offset+=node->length;
+	}
+	efi_block_test_check(
+		harddrive&&harddrive->header.length==sizeof(*harddrive)&&
+		harddrive->part_number==partition->partition.number&&
+		harddrive->part_start==partition->partition.start_lba&&
+		harddrive->part_size==partition->partition.size_lba&&
+		harddrive->mbr_type==MBR_TYPE_PCAT&&
+		harddrive->signature_type==SIGNATURE_TYPE_MBR&&
+		!memcmp(harddrive->signature,&partition->partition.mbr_disk_signature,sizeof(uint32_t)),
+		"retain MBR partition number, geometry and disk signature in DevicePath"
+	);
+	free(path);
+	info=NULL;
+	efi_block_test_check(
+		!efi_protocol_lookup(domain,handle,&gEfiPartitionInfoProtocolGuid,&info_interface)&&info_interface,
+		"publish EFI PartitionInfo for the MBR partition"
+	);
+	info=(void*)info_interface;
+	efi_block_test_check(
+		info&&info->revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
+		info->type==EFI_PARTITION_MBR&&info->system&&
+		!memcmp(&info->info.mbr,partition->partition.mbr_entry,sizeof(info->info.mbr)),
+		"preserve the real MBR entry and ESP marker in EFI PartitionInfo"
+	);
+}
+
+static __attribute__((noinline)) void gpt_partition_identity_test(
+	efi_block_fixture*fixture,efi_domain*domain
+){
+	gendisk*partition=fixture->disks[BLOCK_PARTITION_4096];
+	void*path=NULL;
+	size_t length=0;
+	uintn_t handle=0,info_interface=0;
+	harddrive_device_path*harddrive=NULL;
+	efi_partition_info_protocol*info;
+	if(!efi_block_test_check(
+		efi_provider_device(domain,EFI_PROVIDER_DEVICE_BLOCK,partition->registry_id,&handle,&path,&length)==EFI_SUCCESS,
+		"publish the GPT partition for firmware identity checks"
+	))return;
+	for(size_t offset=0;offset+sizeof(efi_device_path_protocol)<=length;){
+		efi_device_path_protocol*node=(void*)((uint8_t*)path+offset);
+		if(node->length<sizeof(*node)||node->length>length-offset)break;
+		if(node->type==MEDIA_DEVICE_PATH&&node->sub_type==MEDIA_HARDDRIVE_DP)harddrive=(void*)node;
+		offset+=node->length;
+	}
+	efi_block_test_check(
+		harddrive&&harddrive->part_number==partition->partition.number&&
+		harddrive->part_start==partition->partition.start_lba&&
+		harddrive->part_size==partition->partition.size_lba&&
+		harddrive->mbr_type==MBR_TYPE_EFI_PARTITION_TABLE_HEADER&&
+		harddrive->signature_type==SIGNATURE_TYPE_GUID&&
+		!memcmp(harddrive->signature,partition->partition.unique_guid,16),
+		"preserve GPT partition geometry and unique GUID in DevicePath"
+	);
+	free(path);
+	info=NULL;
+	efi_block_test_check(
+		!efi_protocol_lookup(domain,handle,&gEfiPartitionInfoProtocolGuid,&info_interface)&&info_interface,
+		"publish EFI PartitionInfo for the GPT partition"
+	);
+	info=(void*)info_interface;
+	efi_block_test_check(
+		info&&info->revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
+		info->type==EFI_PARTITION_GPT&&info->system&&
+		!memcmp(&info->info.gpt,partition->partition.gpt_entry,sizeof(info->info.gpt)),
+		"preserve the real GPT entry and ESP marker in EFI PartitionInfo"
+	);
+}
+
 static int efi_block_selftest(void){
 	passed=failed=0;
 	efi_block_fixture*fixture=zalloc(sizeof(*fixture));
@@ -136,6 +222,8 @@ static int efi_block_selftest(void){
 	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"initialize all media providers before filesystem providers"))goto done;
 	native_test(fixture,domain);
 	ownership_test(fixture,domain);
+	partition_identity_test(fixture,domain);
+	gpt_partition_identity_test(fixture,domain);
 	efi_block_batch_tests(fixture,domain);
 	efi_block_async_tests(fixture,domain);
 done:
