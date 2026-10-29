@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"pkgd.h"
+#include<conf.h>
 #include<cJSON.h>
 #include<ipcbus.h>
 #include<mxml.h>
@@ -64,6 +65,75 @@ typedef enum pkgd_method{
 	PKGD_METHOD_STOP,
 	PKGD_METHOD_CLEAR,
 }pkgd_method;
+
+typedef struct pkgd_app_child{
+	pid_t pid;
+	uid_t uid;
+	struct pkgd_app_child*next;
+}pkgd_app_child;
+
+static pkgd_app_child*app_children;
+static volatile sig_atomic_t app_child_event;
+
+static int format(char*out,size_t size,const char*fmt,...);
+static void report_error(const char*step,int error);
+
+static void app_child_signal(int number){
+	(void)number;app_child_event=1;
+}
+
+static int app_namespace_name(const char*id,char*name,size_t size){
+	return format(name,size,"app/%s",id);
+}
+
+static int app_namespace_create(int bus,const char*id,uid_t uid,gid_t gid){
+	const char*system_parents[]={"system"};
+	const char*parents[2];
+	const char*user_parent=NULL;
+	char app[CONF_PATH_MAX],user[64];
+	size_t parent_count=0;
+	if(bus<0)return 0;
+	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
+	if(uid){
+		if(format(user,sizeof(user),"user/%u",(unsigned)uid)<0){errno=ENAMETOOLONG;return -1;}
+		if(conf_namespace_create(bus,user,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+			system_parents,1,false)<0&&errno!=EEXIST)return -1;
+		user_parent=user;parents[parent_count++]=user_parent;
+	}
+	parents[parent_count++]="system";
+	if(conf_namespace_create(bus,app,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+		parents,parent_count,false)<0&&errno!=EEXIST)return -1;
+	return 0;
+}
+
+static void app_namespace_remove(int bus,const char*id){
+	char app[CONF_PATH_MAX];
+	if(bus<0||app_namespace_name(id,app,sizeof(app))<0)return;
+	if(conf_namespace_delete(bus,app)<0&&errno!=ENOENT)
+		report_error("remove application namespace",errno);
+}
+
+static void app_child_track(pid_t pid,uid_t uid){
+	pkgd_app_child*child=calloc(1,sizeof(*child));
+	if(!child)return;
+	child->pid=pid;child->uid=uid;child->next=app_children;app_children=child;
+}
+
+static void app_children_reap(int bus){
+	pkgd_app_child**at;
+	pid_t pid;
+	while((pid=waitpid(-1,NULL,WNOHANG))>0){
+		for(at=&app_children;*at;){
+			pkgd_app_child*child=*at;
+			if(child->pid!=pid){at=&child->next;continue;}
+			if(conf_namespace_unregister_client(bus,child->pid,child->uid)<0&&
+			   errno!=ENOENT&&errno!=ECONNREFUSED)
+				report_error("unregister application process",errno);
+			*at=child->next;free(child);break;
+		}
+	}
+	app_child_event=0;
+}
 
 static unsigned stage_number;
 
@@ -772,7 +842,7 @@ static int confirm(int bus,const char*action,const char*subject){
 	return 0;
 }
 
-static int install_fd(int bus,uid_t uid,int fd){
+static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	pkgd_record*records=NULL,*record=calloc(1,sizeof(*record)),*existing=NULL;
 	size_t count=0,next_count,replace=0;
 	void*data=NULL;size_t length=0;int dirfd=-1,snapshot=-1,result=-1,failure=0;
@@ -851,6 +921,8 @@ static int install_fd(int bus,uid_t uid,int fd){
 	STAGE("old-cleanup");
 	if(old_root[0]&&(FAULT(PKGD_FAULT_OLD_REMOVE)||remove_tree_path(trash)<0))goto done;
 	result=transaction_finish();
+	if(!result&&record_app(record)&&app_namespace_create(bus,record->manifest.id,uid,gid)<0)
+		report_error("create application namespace",errno);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -892,6 +964,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(transaction_mark_committed(&transaction)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
+	if(!result)app_namespace_remove(bus,id);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -988,11 +1061,12 @@ static int package_clear(const char*id){
 	return result;
 }
 
-static int package_launch(const char*id,const char*requested,uid_t uid,gid_t gid){
+static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
-	char fd_text[24],uid_text[24],gid_text[24];char*args[7];int rootfd=-1,zipfd=-1,result=-1;pid_t child;
+	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
+	char*args[7];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
@@ -1015,13 +1089,30 @@ static int package_launch(const char*id,const char*requested,uid_t uid,gid_t gid
 	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
 	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
 	args[4]=uid_text;args[5]=gid_text;args[6]=NULL;
+	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
+	if(pipe(ready)<0)goto done;
 	child=fork();
 	if(child<0)goto done;
-	if(!child){execv(args[0],args);_exit(127);}
-	strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
-	children[child_count++].pid=child;
+	if(!child){
+		char byte;
+		close(ready[1]);
+		if(read(ready[0],&byte,1)!=1)_exit(127);
+		execv(args[0],args);_exit(127);
+	}
+	close(ready[0]);ready[0]=-1;
+	if(conf_namespace_register_client(bus,child,uid,appns)==0){
+		app_child_track(child,uid);
+		strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
+		children[child_count++].pid=child;
+		app_child_event=0;
+	}else if(errno!=ENOENT&&errno!=ECONNREFUSED)
+		report_error("register application process",errno);
+	if(write(ready[1],"x",1)!=1){kill(child,SIGKILL);goto done;}
+	close(ready[1]);ready[1]=-1;
 	result=0;
 done:
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
 	if(zipfd>=0)close(zipfd);
 	if(rootfd>=0)close(rootfd);
 	free(records);return result;
@@ -1074,7 +1165,7 @@ static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opa
 	if(operation==PKGD_METHOD_INSTALL){
 		int fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"fd"));
 		if(fd<0)return -EINVAL;
-		result=install_fd(bus,msg->uid,fd)<0?-errno:0;close(fd);
+		result=install_fd(bus,msg->uid,msg->gid,fd)<0?-errno:0;close(fd);
 		return result;
 	}
 	if(operation==PKGD_METHOD_REMOVE){
@@ -1085,7 +1176,7 @@ static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opa
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
-		return package_launch(id,activity,msg->uid,msg->gid)<0?-errno:0;
+		return package_launch(bus,id,activity,msg->uid,msg->gid)<0?-errno:0;
 	}
 	if(operation==PKGD_METHOD_STOP){
 		bool force=false;
@@ -1118,6 +1209,7 @@ static int32_t apps_register(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		record->registered=true;
 		if(index_store(records,count)<0)result=-errno;
 	}
+	if(!result&&app_namespace_create(bus,record->manifest.id,0,0)<0)result=-errno;
 done:
 	free(records);return result;
 }
@@ -1140,12 +1232,13 @@ static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg
 		record->registered=false;
 		if(index_store(records,count)<0)result=-errno;
 	}
+	if(!result)app_namespace_remove(bus,record->manifest.id);
 done:
 	free(records);return result;
 }
 
 #ifdef PKGD_TEST
-int pkgd_test_install(int fd){return install_fd(-1,0,fd);}
+int pkgd_test_install(int fd){return install_fd(-1,0,0,fd);}
 int pkgd_test_remove(const char*id){return remove_id(-1,0,id);}
 int pkgd_test_recover(void){return transaction_recover();}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
@@ -1161,8 +1254,11 @@ int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){
 #endif
 
 int pkgd_service(volatile int*stop){
+	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
 	if(transaction_recover()<0)return -1;
+	sigemptyset(&action.sa_mask);
+	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
@@ -1176,6 +1272,9 @@ int pkgd_service(volatile int*stop){
 		ipcbus_destroy(bus);return -1;
 	}
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
-	while(!*stop)if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
+	while(!*stop){
+		if(app_child_event||app_children)app_children_reap(bus);
+		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
+	}
 	ipcbus_destroy(bus);return 0;
 }

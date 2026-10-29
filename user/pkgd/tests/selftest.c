@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<pkgd/manifest.h>
 #include"../pkgd.h"
+#include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
@@ -31,6 +32,18 @@ typedef struct selftest_dirent{
 
 static unsigned checks,failures;
 static void check(int ok,const char*message){checks++;if(!ok){failures++;printf("FAIL: %s\n",message);}}
+
+static bool confd_available(void){
+	int bus=ipcbus_create();ipcbus_value*info=NULL;
+	bool available=bus>=0&&conf_namespace_current(bus,&info)==0;
+	ipcbus_value_free(info);if(bus>=0)ipcbus_destroy(bus);return available;
+}
+
+static bool namespace_exists(const char*name){
+	int bus=ipcbus_create();ipcbus_value*info=NULL;
+	bool exists=bus>=0&&conf_namespace_info(bus,name,&info)==0;
+	ipcbus_value_free(info);if(bus>=0)ipcbus_destroy(bus);return exists;
+}
 
 static int load(const char*path,pkgd_manifest*out){
 	char hash[65];return pkgd_read_archive(path,out,hash);
@@ -612,6 +625,7 @@ static void service_tests(void){
 		install_path,NULL};
 	char*const remove_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkgd","pkg","remove","hello-world",NULL};
 	if(pkgd_read_archive(install_path,&manifest,hash)<0){check(0,"load test package");return;}
+	bool lifecycle=confd_available();
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");
 	fault_transaction_tests(install_path,replacement_path);
@@ -638,14 +652,20 @@ static void service_tests(void){
 	check(child_exit(child)==0,"approved non-root install succeeds");
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
+	if(lifecycle)check(namespace_exists("app/hello-world"),
+		"installing an application creates its configuration namespace");
 	check(!store_state(1),"installed package has the fixed ownership and modes");
 	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.xml",hash)>=
 	   (int)sizeof(descriptor)){check(0,"format application descriptor");return;}
 	check(apps_status("Unregister","hello-world",NULL)==0,"root can unregister an application");
+	if(lifecycle)check(!namespace_exists("app/hello-world"),
+		"unregistering an application removes its configuration namespace");
 	check(!enumerate_status("hello-world"),"unregistered application leaves the registry");
 	check(launch_status("hello-world","hello-world.main")==-ENOENT,
 		"unregistered application cannot be launched");
 	check(apps_status("Register","hello-world",descriptor)==0,"root can register the package descriptor");
+	if(lifecycle)check(namespace_exists("app/hello-world"),
+		"registering an application recreates its configuration namespace");
 	check(enumerate_status("hello-world"),"registered application enters the registry");
 	check(child_apps_call("Register","hello-world",descriptor)==0,
 		"non-root application registration is rejected");
@@ -671,6 +691,8 @@ static void service_tests(void){
 	check(child_exit(child)==0,"approved non-root removal succeeds");
 	check(!list_status(PKGD_PATH,"hello-world")&&!store_state(0),
 		"removed package has no registry or filesystem residue");
+	if(lifecycle)check(!namespace_exists("app/hello-world"),
+		"removing a package removes its configuration namespace");
 }
 
 int main(int argc,char**argv){

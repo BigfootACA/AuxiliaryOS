@@ -1,6 +1,6 @@
 target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
-target-user-pkgd-core += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a
+target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
 target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \
 	-I$(TOPDIR)/libs/cjson/upstream -I$(TOPDIR)/user \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/upstream/lib $(mbedtls-user-flags)
@@ -16,7 +16,7 @@ target-user-pkgd += $(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libs
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
 target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o \
 	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \
-	$(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
+	$(O)/user/libcjson.so $(O)/user/libconf.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
 target-user-pkgd-core += $(pkgd-mxml-objects)
 $(O)/user/pkgd.elf: $(target-user-pkgd)
 target-user += $(O)/user/pkgd.stripped.elf
