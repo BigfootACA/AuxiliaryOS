@@ -51,7 +51,13 @@ extern void*uefi_loader_read_file(efi_system_table*st,const char*path,size_t*siz
 extern efi_status uefi_loader_open_file(efi_system_table *st, char16 *path,
 					efi_file_protocol **root, efi_file_protocol **file);
 // load the initramfs and point the device tree at it
-extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
+typedef struct uefi_initrd{
+	void*data;
+	size_t size;
+	uintn_t pages;
+}uefi_initrd;
+extern efi_status uefi_loader_read_initrd(efi_system_table*st,uefi_initrd*initrd);
+extern efi_status uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);
 #if defined(__x86_64__)
 extern int x86_smp_prepare(efi_system_table*st);

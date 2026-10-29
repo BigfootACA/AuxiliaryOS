@@ -66,8 +66,8 @@ linux_head:
 	.long 0x200                           // file alignment
 	.short 0                              // os version major
 	.short 0                              // os version minor
-	.short 0                              // image version major
-	.short 1                              // image version minor
+	.short 1                              // image version major
+	.short 0                              // image version minor
 	.short 0                              // subsystem version major
 	.short 0                              // subsystem version minor
 	.long 0                               // win32 version value

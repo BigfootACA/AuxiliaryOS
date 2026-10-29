@@ -233,39 +233,50 @@ bool uefi_loader_proc_fdt(efi_system_table*st){
  * linux,initrd-end properties it would get from any other bootloader, so
  * nothing on the kernel side has to know a UEFI boot is different.
  */
-bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt){
+efi_status uefi_loader_load_initrd(efi_system_table*st,fdt fdt){
 	int chosen,root,r;
-	void*data;
-	size_t size=0;
+	uefi_initrd initrd={0};
+	efi_status status;
 	uint64_t start,end;
 	char want[1024];
-	if(unlikely(!st||!fdt))return false;
-	if(!cmdline_get_value(want,sizeof(want),"initrd"))
-		strlcpy(want,INITRD_DEFAULT_PATH,sizeof(want));
-	if(!(data=uefi_loader_read_file(st,want,&size))||size==0)return false;
-	if(unlikely((r=fdt_path_offset(fdt,"/"))<0))return false;
+	if(unlikely(!st||!fdt))return efi_invalid_parameter;
+	status=uefi_loader_read_initrd(st,&initrd);
+	if(status==efi_not_found){
+		if(!cmdline_get_value(want,sizeof(want),"initrd"))
+			strlcpy(want,INITRD_DEFAULT_PATH,sizeof(want));
+		initrd.data=uefi_loader_read_file(st,want,&initrd.size);
+		if(!initrd.data||!initrd.size)return efi_not_found;
+		initrd.pages=round_up(initrd.size,PAGE_SIZE)/PAGE_SIZE;
+	}else if(status!=EFI_SUCCESS){
+		log_warn("load EFI initrd failed: %s",efi_status_to_string(status));
+		return status;
+	}
+	if(unlikely((r=fdt_path_offset(fdt,"/"))<0))goto fail;
 	root=r;
 	if(
 		(r=fdt_subnode_offset(fdt,root,"chosen"))<0&&
 		(r=fdt_add_subnode(fdt,root,"chosen"))<0
 	){
 		log_warn("cannot get chosen node: %s",fdt_strerror(r));
-		return false;
+		goto fail;
 	}
 	chosen=r;
-	start=(uint64_t)(uintptr_t)data;
-	end=start+size;
+	start=(uint64_t)(uintptr_t)initrd.data;
+	end=start+initrd.size;
 	if(unlikely((r=fdt_setprop_u64(fdt,chosen,"linux,initrd-start",start))!=0)){
 		log_warn("cannot set initrd start: %s",fdt_strerror(r));
-		return false;
+		goto fail;
 	}
 	if(unlikely((r=fdt_setprop_u64(fdt,chosen,"linux,initrd-end",end))!=0)){
 		log_warn("cannot set initrd end: %s",fdt_strerror(r));
-		return false;
+		goto fail;
 	}
 	log_info(
 		"initrd at 0x%"FMT_H64" - 0x%"FMT_H64,
 		start,end
 	);
-	return true;
+	return EFI_SUCCESS;
+fail:
+	st->boot_services->free_pages((efi_address){.ptr=initrd.data},initrd.pages);
+	return efi_load_error;
 }

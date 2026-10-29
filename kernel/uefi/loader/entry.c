@@ -162,8 +162,10 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	if(unlikely(!uefi_loader_proc_fdt(st)))return efi_load_error;
 	boot_trace_init(fdt_phy_address);
 	// optional: a boot with no initramfs falls back to the built in root
-	if(!uefi_loader_load_initrd(st,fdt_phy_address))
+	status=uefi_loader_load_initrd(st,fdt_phy_address);
+	if(status==efi_not_found)
 		log_info("no initramfs loaded");
+	else if(status!=EFI_SUCCESS)return status;
 	uefi_loader_find_efifb(st);
 	uefi_loader_draw_logo(st);
 	if(unlikely(invoke_kernel(ih,st)!=0))return efi_load_error;

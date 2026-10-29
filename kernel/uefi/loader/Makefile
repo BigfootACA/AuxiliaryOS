@@ -1,6 +1,7 @@
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/entry.c.o
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/mem.c.o
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/fdt.c.o
+target-kernel-uefi-loader += $(O)/kernel/uefi/loader/load-initrd.c.o
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/pci.c.o
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/log.c.o
 target-kernel-uefi-loader += $(O)/kernel/uefi/loader/efifb.c.o
