@@ -541,6 +541,8 @@ static int pm8xxx_probe(device*dev){
 	}
 	if(rtc->has_alarm){
 		if((r=of_irq_get(qpnp_binding?&alarm_node:&dev->of,0,&rtc->alarm_irq,&type))!=0)goto fail;
+		if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_RISING;
+		if((r=irq_set_type(rtc->alarm_irq,type))!=0)goto fail;
 		if((r=irq_register(rtc->alarm_irq,pm8xxx_alarm_irq,rtc,"pm8xxx-rtc-alarm"))!=0)goto fail;
 		rtc->irq_registered=true;
 		irq_enable(rtc->alarm_irq);

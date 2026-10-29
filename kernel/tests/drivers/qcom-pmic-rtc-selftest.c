@@ -49,7 +49,32 @@ typedef struct rtc_carry{
 static fdt tree;
 static qcom_pmic_fixture*fixture;
 static irq_domain*root;
-static irq_chip rtc_test_chip={.name="rtc-test-intc"};
+static irq_type rtc_test_irq_type;
+
+static int rtc_test_set_type(irq_data*data,irq_type type){
+	(void)data;
+	rtc_test_irq_type=type;
+	return 0;
+}
+
+static irq_chip rtc_test_chip={
+	.name="rtc-test-intc",
+	.set_type=rtc_test_set_type,
+};
+
+static int rtc_test_irq_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+){
+	(void)domain;
+	if(!spec||!hwirq||!type||spec->param_count!=2)return EINVAL;
+	*hwirq=spec->param[0];
+	*type=(irq_type)spec->param[1];
+	return *hwirq<128?0:ERANGE;
+}
+
+static const irq_domain_ops rtc_test_irq_ops={
+	.translate=rtc_test_irq_translate,
+};
 static rtc_nvmem nvmem;
 static rtc_carry*carry;
 static eeprom_device eeprom;
@@ -145,9 +170,10 @@ static int add_node(const char*parent_path,const char*name,const char*compatible
 	return node;
 }
 
-static int add_irq(int node,uint32_t irq){
+static int add_irq(int node,uint32_t irq,irq_type type){
+	fdt32_t cells[2]={cpu_to_fdt32(irq),cpu_to_fdt32(type)};
 	if(fdt_setprop_u32(tree,node,"interrupt-parent",1)||
-		fdt_setprop_u32(tree,node,"interrupts",irq))return -1;
+		fdt_setprop(tree,node,"interrupts",cells,sizeof(cells)))return -1;
 	return 0;
 }
 
@@ -184,7 +210,7 @@ static int build_tree(void){
 	if((intc=fdt_add_subnode(tree,0,"intc"))<0||
 		fdt_setprop_string(tree,intc,"compatible","test,intc")||
 		fdt_setprop(tree,intc,"interrupt-controller",NULL,0)||
-		fdt_setprop_u32(tree,intc,"#interrupt-cells",1)||
+		fdt_setprop_u32(tree,intc,"#interrupt-cells",2)||
 		fdt_setprop_u32(tree,intc,"phandle",1))return EIO;
 	if((controller=fdt_add_subnode(tree,0,"spmi@0"))<0||
 		fdt_setprop_u32(tree,controller,"#address-cells",1)||
@@ -205,14 +231,16 @@ static int build_tree(void){
 		add_reg(node,RTC_BASE,0,false)||
 		fdt_setprop(tree,node,"qcom,no-alarm",NULL,0))return EIO;
 	if((node=add_node("/spmi@0/pmic@0","rtc-main","qcom,pm8941-rtc"))<0||
-		add_reg(node,RTC_BASE,0,false)||add_irq(node,0x51)||
+		add_reg(node,RTC_BASE,0,false)||
+		add_irq(node,0x51,IRQ_TYPE_NONE)||
 		fdt_setprop(tree,node,"allow-set-time",NULL,0))return EIO;
 	if((node=add_node("/spmi@0/pmic@0","rtc-no-alarm","qcom,pmk8350-rtc"))<0||
 		add_reg(node,RTC_BASE,0,false)||
 		fdt_setprop(tree,node,"allow-set-time",NULL,0)||
 		fdt_setprop(tree,node,"qcom,no-alarm",NULL,0))return EIO;
 	if((node=add_node("/spmi@0/pmic@0","rtc-offset","qcom,pm8941-rtc"))<0||
-		add_reg(node,RTC_BASE,0,false)||add_irq(node,0x52)||
+		add_reg(node,RTC_BASE,0,false)||
+		add_irq(node,0x52,IRQ_TYPE_LEVEL_HIGH)||
 		add_offset_cell(node,CELL_PHANDLE))return EIO;
 	if((node=add_node("/spmi@0/pmic@0","rtc-offset-bad","qcom,pm8941-rtc"))<0||
 		add_reg(node,RTC_BASE,0,false)||
@@ -244,7 +272,8 @@ static int add_qpnp(const char*name,uint16_t base,uint16_t alarm_base,
 		add_reg(node,base,0,false))return -1;
 	snprintf(child,sizeof(child),"alarm@%x",alarm_base);
 	if((node=fdt_add_subnode(tree,parent,child))<0||
-		add_reg(node,alarm_base,0,false)||add_irq(node,irq))return -1;
+		add_reg(node,alarm_base,0,false)||
+		add_irq(node,irq,IRQ_TYPE_NONE))return -1;
 	return parent;
 }
 
@@ -435,8 +464,11 @@ static int test_pm8941(void){
 		fill32(RTC_READ,1000)||fill32(ALARM_RW,2000))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
 	if(!(dev=new_dev(node,drv,"rtc-main")))goto out;
+	rtc_test_irq_type=IRQ_TYPE_NONE;
 	check(drv->probe(dev)==0,"probe a PM8941 RTC with an alarm");
 	started=true;
+	check(rtc_test_irq_type==IRQ_TYPE_EDGE_RISING,
+		"program an unspecified alarm IRQ as rising edge");
 	check(writes_at(ALARM_CTRL)==0,
 		"leave the mainline alarm control untouched during probe");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
@@ -595,8 +627,11 @@ static int test_nvmem(void){
 		fill32(RTC_READ,1000)||fill32(ALARM_RW,2000))goto out;
 	nvmem_offset(500),nvmem.reads=nvmem.writes=0;
 	if(!(dev=new_dev(node,drv,"rtc-offset")))goto out;
+	rtc_test_irq_type=IRQ_TYPE_NONE;
 	check(drv->probe(dev)==0,"probe an RTC with an nvmem offset");
 	started=true;
+	check(rtc_test_irq_type==IRQ_TYPE_LEVEL_HIGH,
+		"preserve the alarm IRQ trigger from the device tree");
 	check(nvmem.reads&&nvmem_offset_value()==500,
 		"load the offset from the four-byte nvmem cell");
 	check(pm8xxx_ops.read_time(dev,&time)==0&&
@@ -668,9 +703,12 @@ static int test_qpnp(void){
 		fill32(ALARM_RW,2000))goto out;
 	if(!(dev=new_dev(node,drv,"qpnp-rtc")))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
+	rtc_test_irq_type=IRQ_TYPE_NONE;
 	check(drv->probe(dev)==0,
 		"probe qpnp child resources by their RTC and alarm subtypes");
 	started=true;
+	check(rtc_test_irq_type==IRQ_TYPE_EDGE_RISING,
+		"program an unspecified qpnp alarm IRQ as rising edge");
 	check(writes_at(ALARM_CTRL)==1,
 		"issue the single downstream probe alarm-abort write");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
@@ -754,7 +792,7 @@ static int qcom_pmic_rtc_test(void){
 	if(qcom_pmic_fixture_register(fixture))goto out;
 	if(!(root=irq_domain_create(
 		"rtc-test-intc",tree,fdt_path_offset(tree,"/intc"),
-		128,&rtc_test_chip,NULL,NULL,NULL,0
+		128,&rtc_test_chip,&rtc_test_irq_ops,NULL,NULL,0
 	)))goto out;
 	host_rtc=device_find_by_driver_id("arm-pl031");
 	if(host_rtc&&driver_call_remove(host_rtc)==0)host_rtc_detached=true;
