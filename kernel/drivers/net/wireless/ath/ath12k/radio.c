@@ -179,6 +179,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 				(unsigned long long)counts[5],(unsigned long long)counts[8],
 				(unsigned long long)counts[11],(unsigned long long)(
 				__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED)-r->association_invalid));
+			ath12k_transport_rx_report(r->ar);
 		}
 		r->authorized=false;
 		if(r->up){
@@ -359,7 +360,10 @@ static const struct ieee80211_ops operations={
 static void receive(void*context,const struct ath12k_rx_info*info){
 	struct ath12k_radio*r=context;
 	struct sk_buff*skb;
-	if(r->data_rx++<8){
+	unsigned stream=info->decrypted?(info->multicast?1:2):0;
+	r->data_rx++;
+	if(r->data_logged[stream]<8){
+		r->data_logged[stream]++;
 		dev_info(r->ar->mhi.cntrl_dev,"ath12k RX lookup: peer %u expected %u vdev %u metadata %#x tid %u queue %#llx number %u multicast %u TA %02x:%02x:%02x:%02x:%02x:%02x",
 			info->peer,r->peer.id,info->vdev,info->peer_meta,info->tid,
 			(unsigned long long)info->queue,info->queue_number,info->multicast,
@@ -385,6 +389,15 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	skb_put(skb,length);
 	memset(skb->cb,0,sizeof(skb->cb));
 	ath12k_rx_status(info,IEEE80211_SKB_RXCB(skb));
+	struct ath12k_frame_trace trace;
+	if(r->network_rx_logged<16&&ath12k_trace_frame(skb->data,skb->len,&trace)){
+		r->network_rx_logged++;
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu",
+			trace.protocol,trace.operation,trace.source[0],trace.source[1],trace.source[2],trace.source[3],
+			trace.destination[0],trace.destination[1],trace.destination[2],trace.destination[3],
+			trace.id,trace.sequence,info->multicast,info->key,IEEE80211_SKB_RXCB(skb)->flag,
+			(unsigned long long)info->pn);
+	}
 	ieee80211_rx_irqsafe(r->hw,skb);
 }
 

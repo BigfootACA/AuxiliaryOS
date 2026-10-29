@@ -69,6 +69,38 @@ static int rx_selftest(void){
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
+	for(unsigned qos=0;qos<2;qos++)for(unsigned kind=0;kind<4;kind++){
+		uint8_t frame[96]={0};
+		unsigned header=qos?26:24;
+		frame[0]=qos?0x88:8,frame[1]=0x42;
+		memcpy(frame+header,"\xaa\xaa\3\0\0\0",6);
+		uint8_t*body=frame+header+8;
+		unsigned bytes=kind<2?28:32;
+		frame[header+6]=8,frame[header+7]=kind<2?6:0;
+		if(kind<2){
+			memcpy(body,"\0\1\x08\0\6\4",6),body[7]=kind+1;
+			memcpy(body+14,"\xc0\xa8\x01\x02",4),memcpy(body+24,"\xc0\xa8\x01\x01",4);
+		}else{
+			body[0]=0x46,body[3]=32,body[9]=1;
+			memcpy(body+12,"\xc0\xa8\x01\x02",4),memcpy(body+16,"\xc0\xa8\x01\x01",4);
+			body[24]=kind==2?8:0,body[28]=0x12,body[29]=0x34,body[30]=0x56,body[31]=0x78;
+		}
+		struct ath12k_frame_trace trace;
+		unsigned length=header+8+bytes;
+		for(unsigned n=0;n<length;n++)check(!ath12k_trace_frame(frame,n,&trace)&&!trace.protocol);
+		check(ath12k_trace_frame(frame,length,&trace));
+		check(trace.protocol==(kind<2?0x806:0x800)&&trace.operation==(kind<2?kind+1:kind==2?8:0));
+		check(!memcmp(trace.source,"\xc0\xa8\x01\x02",4)&&!memcmp(trace.destination,"\xc0\xa8\x01\x01",4));
+		check(trace.id==(kind<2?0:0x1234)&&trace.sequence==(kind<2?0:0x5678));
+		if(kind>=2){
+			body[6]=0x20;check(!ath12k_trace_frame(frame,length,&trace));body[6]=0;
+			body[3]=23;check(!ath12k_trace_frame(frame,length,&trace));body[3]=32;
+			body[9]=17;check(!ath12k_trace_frame(frame,length,&trace));body[9]=1;
+			body[25]=1;check(!ath12k_trace_frame(frame,length,&trace));body[25]=0;
+		}
+		frame[header+6]=0x88,frame[header+7]=0x8e;
+		check(!ath12k_trace_frame(frame,length,&trace)&&!trace.protocol);
+	}
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
 	for(unsigned chip=0;chip<2;chip++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);

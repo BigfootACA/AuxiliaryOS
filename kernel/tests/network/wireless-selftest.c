@@ -191,7 +191,7 @@ static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test
 		mutex_unlock(&hw->wiphy->lock);
 		CHECK(l->rx_results[reasons[i]]==before+1&&rx->count==count);
 	}
-	CHECK(l->rx_logged==8);
+	CHECK(l->rx_logged[0]==16);
 	result=0;
 out:
 	kfree_skb(skb);kfree_skb(replay);
@@ -219,6 +219,9 @@ static __attribute__((noinline)) int stripped_receive_test(struct ieee80211_hw*h
 		{stripped,2,1,true,false,IEEE80211_RX_REPLAY},
 		{stripped|IEEE80211_RX_PN_VALID,2,1,true,false,IEEE80211_RX_DELIVER},
 		{stripped|IEEE80211_RX_PN_VALIDATED,0,255,false,false,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALID|IEEE80211_RX_PN_VALIDATED,0,0,false,false,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALID|IEEE80211_RX_PN_VALIDATED,0,0,false,true,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALID,0,0,false,false,IEEE80211_RX_REPLAY},
 		{IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_PN_VALIDATED,
 			0,1,true,false,IEEE80211_RX_REPLAY},
 		{IEEE80211_RX_IV_STRIPPED|IEEE80211_RX_PN_VALIDATED,0,255,true,false,IEEE80211_RX_DECRYPT},

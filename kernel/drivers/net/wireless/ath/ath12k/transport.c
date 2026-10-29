@@ -81,6 +81,18 @@ static int read_msi(struct ath12k_transport*t){
 	return ath12k_pci_msi_user(t->ar->vectors,"CE",&t->msi_base,&t->msi_count);
 }
 
+void ath12k_transport_rx_report(struct ath12k_pci*ar){
+	struct ath12k_transport*t=ar->transport;
+	if(!t||!t->dp)return;
+	struct ath12k_dp*dp=t->dp;
+	dev_info(ar->mhi.cntrl_dev,"ath12k data RX census: packets %llu dropped %llu null recovered %llu other release %llu",
+		(unsigned long long)dp->rx_packets,(unsigned long long)dp->rx_dropped,
+		(unsigned long long)dp->rx_null_recovered,(unsigned long long)dp->rx_release_other);
+	for(unsigned i=0;i<32;i++)if(dp->rx_reo_errors[i]||dp->rx_rxdma_errors[i])
+		dev_info(ar->mhi.cntrl_dev,"ath12k RX error census: code %u REO %llu RXDMA %llu",
+			i,(unsigned long long)dp->rx_reo_errors[i],(unsigned long long)dp->rx_rxdma_errors[i]);
+}
+
 static int create(struct ath12k_pci*ar){
 	struct ath12k_transport*t;
 	unsigned pipe;

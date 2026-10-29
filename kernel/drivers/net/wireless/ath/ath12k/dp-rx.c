@@ -175,8 +175,8 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 		else dp->rx_dropped++;
 	}else{
 		dp->rx_dropped++;
-		if(dp->rx_errors_logged<8){
-			dp->rx_errors_logged++;
+		if(dp->rx_decode_logged<8){
+			dp->rx_decode_logged++;
 			const uint32_t*end=p->cpu+dp->config->rx_layout->msdu;
 			dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX decode drop: ring %u status %d end30/31 %#x/%#x",
 				type,r,le32toh(end[30]),le32toh(end[31]));

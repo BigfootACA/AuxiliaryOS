@@ -3,8 +3,13 @@
 #include<kernel/core/log.h>
 #include"ieee80211_i.h"
 
+static bool rx_multicast(struct sk_buff*skb){
+	unsigned offset=IEEE80211_SKB_RXCB(skb)->flag&IEEE80211_RX_8023?0:4;
+	return skb->len>offset&&(skb->data[offset]&1);
+}
+
 static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
-	enum ieee80211_rx_result result,unsigned length,unsigned fc,int error){
+	enum ieee80211_rx_result result,unsigned length,unsigned fc,bool multicast,int error){
 	static const char*const names[]={
 		"MAC accepted","control","state","frequency","DS","BSSID","destination","fragment",
 		"QoS","type","key index","decrypt","duplicate","LLC/SNAP","length","replay",
@@ -14,10 +19,11 @@ static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
 	__atomic_add_fetch(&l->rx_results[result],1,__ATOMIC_RELAXED);
 	const struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
 	if(!(status->flag&IEEE80211_RX_DECRYPTED))return;
-	unsigned logged=__atomic_load_n(&l->rx_logged,__ATOMIC_RELAXED);
+	unsigned*counter=&l->rx_logged[multicast];
+	unsigned logged=__atomic_load_n(counter,__ATOMIC_RELAXED);
 	do{
-		if(logged>=8)return;
-	}while(!__atomic_compare_exchange_n(&l->rx_logged,&logged,logged+1,false,
+		if(logged>=16)return;
+	}while(!__atomic_compare_exchange_n(counter,&logged,logged+1,false,
 		__ATOMIC_RELAXED,__ATOMIC_RELAXED));
 	const struct ieee80211_key*key=NULL;
 	if(result==IEEE80211_RX_REPLAY&&status->keyidx<=3&&status->tid<=16&&skb->len>=14)
@@ -61,7 +67,7 @@ void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb){
 	if(!l->accepting||l->rx_queue.qlen>=256){
 		enum ieee80211_rx_result result=l->accepting?IEEE80211_RX_QUEUE_FULL:IEEE80211_RX_STOPPED;
 		spinlock_unlock_irqrestore(&l->rx_queue.lock,flags);
-		rx_note(l,skb,result,skb->len,skb->len>=2?ieee80211_get_le16(skb->data):0,0);
+		rx_note(l,skb,result,skb->len,skb->len>=2?ieee80211_get_le16(skb->data):0,rx_multicast(skb),0);
 		kfree_skb(skb);
 		return;
 	}
@@ -136,6 +142,7 @@ void ieee80211_rx_work(work_struct*work){
 	while((skb=skb_dequeue(&l->rx_queue))){
 		enum ieee80211_rx_result result=IEEE80211_RX_RESULT_COUNT;
 		unsigned length=skb->len,fc=skb->len>=2?ieee80211_get_le16(skb->data):0;
+		bool multicast=rx_multicast(skb);
 		mutex_lock_uninterruptible(&l->hw.wiphy->lock);
 		if(!l->started||l->hw.wiphy->closing){result=IEEE80211_RX_STOPPED;goto next;}
 		if(IEEE80211_SKB_RXCB(skb)->flag&IEEE80211_RX_8023)result=ieee80211_rx_data(l,skb);
@@ -148,11 +155,11 @@ void ieee80211_rx_work(work_struct*work){
 			}else if((fc&0x000c)==IEEE80211_FTYPE_DATA)result=ieee80211_rx_data(l,skb);
 		}else result=IEEE80211_RX_LENGTH;
 next:
-		rx_note(l,skb,result,length,fc,0);
+		rx_note(l,skb,result,length,fc,multicast,0);
 		mutex_unlock(&l->hw.wiphy->lock);
 		if(result==IEEE80211_RX_DELIVER){
 			int error=ethernet_receive(l->wdev.netdev,skb->data,skb->len);
-			if(error)rx_note(l,skb,IEEE80211_RX_ETHERNET,length,fc,error);
+			if(error)rx_note(l,skb,IEEE80211_RX_ETHERNET,length,fc,multicast,error);
 		}
 		kfree_skb(skb);
 	}

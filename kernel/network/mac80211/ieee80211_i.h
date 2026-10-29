@@ -40,7 +40,7 @@ struct ieee80211_local{
 	bool hw_scanning,scan_complete,scan_aborted;
 	struct ieee80211_key keys[9];
 	uint64_t rx_results[IEEE80211_RX_RESULT_COUNT];
-	unsigned rx_logged;
+	unsigned rx_logged[2];
 };
 
 static inline struct ieee80211_local*hw_to_local(struct ieee80211_hw*hw){

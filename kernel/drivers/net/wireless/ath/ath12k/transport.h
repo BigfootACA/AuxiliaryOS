@@ -42,6 +42,7 @@ struct ath12k_ce_config{
 extern const struct ath12k_ce_config ath12k_ce_wcn7850;
 /* Callers retain the PCI device until all transport users have drained. */
 extern int ath12k_transport_step(struct ath12k_pci*ar,uint64_t now);
+extern void ath12k_transport_rx_report(struct ath12k_pci*ar);
 extern int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped);
 extern int ath12k_transport_destroy(struct ath12k_pci*ar);
 extern bool ath12k_transport_ready(struct ath12k_pci*ar);
