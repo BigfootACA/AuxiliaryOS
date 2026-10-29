@@ -14,25 +14,7 @@
 #include"wmi-control.h"
 #include"radio.h"
 #include"dp.h"
-
-struct ath12k_radio{
-	struct ath12k_pci*ar;
-	struct ieee80211_hw*hw;
-	const char*stage;
-	workqueue*queue;
-	delayed_work work;
-	struct ieee80211_channel channels[64];
-	struct ath12k_wmi_radio_caps radio;
-	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
-	unsigned trace_commands;
-	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx,data_drops;
-	uint64_t reg_generation,reg_deadline;
-	struct ath12k_peer_map peer;
-	uint64_t reorder[ATH12K_DP_PEER_TIDS];
-	bool peer_created,up,assoc_confirm,indoor;
-	bool authorized;
-	bool created,started,registered,stopping,failed,described,checked;
-};
+#include"radio-internal.h"
 
 static bool scan_trace;
 REGISTER_CMDLINE(ath12k_scan_trace){
@@ -162,7 +144,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	for(unsigned tid=0;tid<ATH12K_DP_PEER_TIDS;tid++){
 		if((error=ath12k_transport_reorder(r->ar,tid,&r->reorder[tid])))goto fail;
 		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
-		if((error=ath12k_transport_command(r->ar,&command,NULL)))goto fail;
+		if((error=ath12k_transport_command_sync(r->ar,&command)))goto fail;
 	}
 	uint32_t cookie=0x720000|r->peer.id;
 	struct ath12k_wmi_expect barrier={.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
@@ -534,7 +516,8 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		memset(rx->cb,0,sizeof(rx->cb));
 		*IEEE80211_SKB_RXCB(rx)=(struct ieee80211_rx_status){.freq=frame.frequency,
 			.signal=frame.signal*100,.flag=(get32(frame.data)&IEEE80211_FCTL_PROTECTED)?IEEE80211_RX_DECRYPTED:0};
-		ieee80211_rx_irqsafe(r->hw,rx),r->management_rx++;
+		ieee80211_rx_irqsafe(r->hw,rx);
+		__atomic_add_fetch(&r->management_rx,1,__ATOMIC_RELAXED);
 	}else if(id==0x3001){
 		const void*data;
 		size_t bytes;
@@ -555,24 +538,61 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 	return 0;
 }
 
+void ath12k_radio_events(work_struct*work){
+	struct ath12k_radio*r=container_of(to_delayed_work(work),struct ath12k_radio,events_work);
+	struct sk_buff*skb;
+	unsigned service;
+	int error;
+	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))return;
+	for(unsigned i=0;i<64;i++){
+		error=ath12k_transport_receive(r->ar,&service,&skb);
+		if(error==EAGAIN)break;
+		if(error==EOVERFLOW){
+			if(r->event_losses++<4)
+				dev_info(r->ar->mhi.cntrl_dev,"ath12k asynchronous events lost; retaining cached regulatory state");
+			continue;
+		}
+		if(error){
+			dev_error(r->ar->mhi.cntrl_dev,"ath12k native radio failed at events: %s",strerror(error));
+			__atomic_store_n(&r->failed,true,__ATOMIC_RELEASE);
+			return;
+		}
+		if(service==0x100&&skb->len>=4&&(get32(skb->data)&0xffffff)==0x3001){
+			/* State callbacks may wait for cfg80211; management RX must not. */
+			struct sk_buff*old=NULL;
+			uintn_t flags=spinlock_lock_irqsave(&r->state_events.lock);
+			if(r->state_events.qlen>=256)old=__skb_dequeue(&r->state_events);
+			__skb_queue_tail(&r->state_events,skb);
+			spinlock_unlock_irqrestore(&r->state_events.lock,flags);
+			kfree_skb(old);
+			continue;
+		}
+		error=service==0x100?event(r,skb):0;
+		kfree_skb(skb);
+		if(error&&r->event_losses++<4)
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k asynchronous event discarded: %s",strerror(error));
+	}
+	if(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))
+		queue_delayed_work(r->events_queue,&r->events_work,1);
+}
+
 static void radio_work(work_struct*work){
 	struct ath12k_radio*r=container_of(to_delayed_work(work),struct ath12k_radio,work);
 	struct sk_buff*skb;
-	unsigned service;
 	uint64_t cookie=0;
 	int error;
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))return;
 	if(!r->registered){
 		error=register_radio(r);
 		if(error==EAGAIN&&!strcmp(r->stage,"regulatory rules")&&
-			timer_read_milliseconds()<r->deadline)goto again;
+			 timer_read_milliseconds()<r->deadline)goto again;
 		if(error)goto fail;
+		queue_delayed_work(r->events_queue,&r->events_work,0);
 	}
+	r->stage="state events";
 	for(unsigned i=0;i<64;i++){
-		error=ath12k_transport_receive(r->ar,&service,&skb);
-		if(error==EAGAIN)break;
-		if(error)goto fail;
-		error=service==0x100?event(r,skb):0;
+		if(!(skb=skb_dequeue(&r->state_events)))break;
+		error=event(r,skb);
 		kfree_skb(skb);
 		if(error&&error!=EBADMSG)goto fail;
 	}
@@ -599,8 +619,14 @@ int ath12k_radio_schedule(struct ath12k_pci*ar){
 	if(!(r=zalloc(sizeof(*r))))return ENOMEM;
 	if(!(r->hw=ieee80211_alloc_hw(0,&operations))){free(r);return ENOMEM;}
 	if(!(r->queue=alloc_ordered_workqueue("ath12k-radio",0))){ieee80211_free_hw(r->hw);free(r);return ENOMEM;}
+	if(!(r->events_queue=alloc_ordered_workqueue("ath12k-events",0))){
+		destroy_workqueue(r->queue),ieee80211_free_hw(r->hw),free(r);
+		return ENOMEM;
+	}
 	r->ar=ar,r->hw->priv=r,r->deadline=timer_read_milliseconds()+30000;
+	skb_queue_head_init(&r->state_events);
 	INIT_DELAYED_WORK(&r->work,radio_work);
+	INIT_DELAYED_WORK(&r->events_work,ath12k_radio_events);
 	ar->radio=r;
 	queue_delayed_work(r->queue,&r->work,0);
 	return 0;
@@ -611,9 +637,13 @@ void ath12k_radio_stop(struct ath12k_pci*ar){
 	if(!r)return;
 	__atomic_store_n(&r->stopping,true,__ATOMIC_RELEASE);
 	cancel_delayed_work_sync(&r->work);
+	cancel_delayed_work_sync(&r->events_work);
 	ath12k_transport_rx(ar,NULL,NULL);
 	if(r->registered)ieee80211_unregister_hw(r->hw);
 	ieee80211_free_hw(r->hw);
+	struct sk_buff*skb;
+	while((skb=skb_dequeue(&r->state_events)))kfree_skb(skb);
+	destroy_workqueue(r->events_queue);
 	destroy_workqueue(r->queue);
 	free(r),ar->radio=NULL;
 }

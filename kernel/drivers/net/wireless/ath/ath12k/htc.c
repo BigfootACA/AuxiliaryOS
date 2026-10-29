@@ -240,7 +240,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 		if((r=ath12k_control_event(t,payload,bytes,&handled)))return r;
 		if(handled)return 0;
 	}
-	if(t->queued>=32){
+	if(t->queued>=ATH12K_EVENT_LIMIT){
 		if(!t->dropped)
 			dev_info(pci_dma_device(t->ar->pdev),"ath12k event queue overrun: service 0x%x event 0x%x",
 				t->endpoint[endpoint].service,bytes>=4?get32(payload):0);

@@ -29,9 +29,11 @@ int ath12k_transport_caps(struct ath12k_pci*ar,struct ath12k_wmi_caps*caps){
 	return r;
 }
 
-int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*c,
-	const struct ath12k_wmi_expect*reply){
+static int command(struct ath12k_pci*ar,const struct ath12k_wmi_command*c,
+	const struct ath12k_wmi_expect*reply,bool consumed){
 	struct ath12k_transport*t=ar?ar->transport:NULL;
+	struct ath12k_ce_pipe*pipe=NULL;
+	uint64_t submitted=0;
 	uint64_t deadline=timer_read_milliseconds()+1000;
 	int r;
 	if(!c||c->length<8||c->length>sizeof(c->data))return EINVAL;
@@ -51,6 +53,13 @@ int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_comman
 			t->reply=*reply,t->command_result=EINPROGRESS,t->command_pending=true;
 		}
 		r=ath12k_htc_send(t,ATH12K_HTC_WMI,c->data,c->length);
+		if(!r&&consumed)for(unsigned i=0;i<ATH12K_HTC_MAX_EP;i++){
+			const struct ath12k_htc_endpoint*ep=&t->endpoint[i];
+			if(ep->connected&&ep->service==ATH12K_HTC_WMI){
+				pipe=&t->pipes[ep->pipe],submitted=pipe->submitted;
+				break;
+			}
+		}
 		if(!r&&(get32(c->data)&0xffffff)==ATH12K_WMI_SET_COUNTRY)t->reg_blocked=true;
 		if(r)t->command_pending=false;
 		if(r==EAGAIN&&timer_read_milliseconds()>=deadline){
@@ -84,8 +93,28 @@ int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_comman
 		t->command_pending=false;
 		mutex_unlock(&t->lock);
 	}
+	if(!r&&consumed){
+		deadline=timer_read_milliseconds()+1000;
+		for(;;){
+			mutex_lock_uninterruptible(&t->lock);
+			r=!ready(t)?ENOTCONN:!pipe?EPROTO:pipe->completed>=submitted?0:EAGAIN;
+			mutex_unlock(&t->lock);
+			if(r!=EAGAIN)break;
+			if(timer_read_milliseconds()>=deadline){r=ETIMEDOUT;break;}
+			task_msleep(1);
+		}
+	}
 	mutex_unlock(&t->command_lock);
 	return r;
+}
+
+int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*c,
+	const struct ath12k_wmi_expect*reply){
+	return command(ar,c,reply,false);
+}
+
+int ath12k_transport_command_sync(struct ath12k_pci*ar,const struct ath12k_wmi_command*c){
+	return command(ar,c,NULL,true);
 }
 
 int ath12k_transport_regulatory(struct ath12k_pci*ar,unsigned phy,struct ath12k_wmi_reg_domain*domain){

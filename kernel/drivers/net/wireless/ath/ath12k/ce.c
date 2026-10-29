@@ -126,6 +126,7 @@ int ath12k_ce_send(struct ath12k_transport*t,unsigned pipe,unsigned endpoint,
 	desc[2]=htole32(endpoint),desc[3]=0;
 	r=ath12k_ring_advance(&p->tx);
 	if(r)t->failed=true;
+	else p->submitted++;
 	return r;
 }
 
@@ -140,6 +141,7 @@ int ath12k_ce_poll(struct ath12k_transport*t){
 			if(r)return r;
 			if(!p->txbuf[index].cpu)return EPROTO;
 			if((r=ath12k_dma_free(pci_dma_device(t->ar->pdev),&p->txbuf[index])))return r;
+			p->completed++;
 		}
 		if(!p->status.ready)continue;
 		for(unsigned n=0;n<64;n++){

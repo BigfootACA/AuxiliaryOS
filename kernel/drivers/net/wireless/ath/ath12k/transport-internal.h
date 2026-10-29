@@ -22,6 +22,7 @@
 #define ATH12K_HTC_CONTROL 1U
 #define ATH12K_HTC_WMI 0x100U
 #define ATH12K_HTC_HTT 0x300U
+#define ATH12K_EVENT_LIMIT 256U
 
 enum ath12k_transport_state{
 	ATH12K_TRANSPORT_NEW,ATH12K_TRANSPORT_INI,ATH12K_TRANSPORT_CFG,
@@ -36,6 +37,7 @@ enum ath12k_transport_state{
 struct ath12k_ce_pipe{
 	struct ath12k_ring tx,rx,status;
 	struct ath12k_dma_buf*txbuf,*rxbuf;
+	uint64_t submitted,completed;
 };
 
 struct ath12k_htc_endpoint{

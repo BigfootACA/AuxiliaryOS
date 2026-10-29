@@ -56,6 +56,8 @@ extern int ath12k_transport_tx(struct ath12k_pci*ar,const struct ath12k_tx_reque
 /* Command waits must run outside the CE worker. UINT_MAX means no status field. */
 extern int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*command,
 	const struct ath12k_wmi_expect*reply);
+/* Waits for CE consumption, not a firmware command acknowledgement. */
+extern int ath12k_transport_command_sync(struct ath12k_pci*ar,const struct ath12k_wmi_command*command);
 extern int ath12k_transport_caps(struct ath12k_pci*ar,struct ath12k_wmi_caps*caps);
 extern int ath12k_transport_regulatory(struct ath12k_pci*ar,unsigned phy,
 	struct ath12k_wmi_reg_domain*domain);
