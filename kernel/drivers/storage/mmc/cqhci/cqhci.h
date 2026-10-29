@@ -20,6 +20,14 @@
 #define CQHCI_SSC2			0x44U
 
 #define CQHCI_CAP_CS			BIT(28)
+#define CQHCI_CCAP			0x100U
+#define CQHCI_CRYPTOCAP			0x104U
+#define CQHCI_CRYPTO_ALG_AES_XTS	0U
+#define CQHCI_CRYPTO_KEY_SIZE_256	3U
+/* Crypto fields in the upper task descriptor word. */
+#define CQHCI_CRYPTO_ENABLE		(UINT64_C(1)<<47)
+#define CQHCI_CRYPTO_KEYSLOT(x)		((uint64_t)((x)&0xffU)<<32)
+#define CQHCI_CRYPTO_DUN(x)		((uint64_t)(x)&UINT64_C(0xffffffff))
 #define CQHCI_CAP_TASK_DESC_SZ_128	BIT(0)
 #define CQHCI_CFG_DCMD			BIT(12)
 #define CQHCI_CFG_TASK_DESC_SZ		BIT(8)
@@ -58,6 +66,7 @@
  * selects the legacy 12-byte entry. */
 #define CQHCI_MIN_TRANS_DESC_LEN	8U
 
+typedef struct mmc_crypto_ctx mmc_crypto_ctx;
 typedef struct cqhci_host cqhci_host;
 typedef struct cqhci_ops cqhci_ops;
 typedef struct cqhci_slot cqhci_slot;
@@ -137,6 +146,8 @@ extern int cqhci_prepare_transfer(cqhci_host*,unsigned,
 				  uint32_t blocks,uint32_t block_addr,
 				  bool write,bool interrupt);
 extern int cqhci_submit(cqhci_host*,unsigned);
+extern int cqhci_set_crypto_desc(cqhci_host*,unsigned,
+				 const mmc_crypto_ctx*);
 extern int cqhci_complete(cqhci_host*,unsigned);
 extern void cqhci_set_busy(cqhci_host*,bool);
 extern int cqhci_irq(cqhci_host*,bool cmd_error,bool data_error);

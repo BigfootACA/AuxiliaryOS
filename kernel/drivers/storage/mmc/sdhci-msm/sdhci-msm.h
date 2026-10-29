@@ -27,6 +27,7 @@
 #include <kernel/core/initdata.h>
 #include <kernel/core/driver.h>
 #include <kernel/storage/mmc.h>
+#include <kernel/storage/block.h>
 #include "../cqhci/cqhci.h"
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-handoff.h>
@@ -35,6 +36,7 @@
 #include <kernel/power/regulator.h>
 #include <kernel/power/opp.h>
 #include <kernel/soc/interconnect.h>
+#include <kernel/soc/qcom/ice.h>
 #include <kernel/soc/reset.h>
 #include <kernel/soc/clock.h>
 #include <platform.h>
@@ -300,6 +302,8 @@ struct qcom_sdhci{
 	size_t cqe_length;
 	cqhci_host cqe;
 	cqhci_ops cqe_ops;
+	qcom_ice *ice;
+	blk_crypto_profile crypto;
 	dma_addr_t adma_dma;
 	dma_addr_t data_dma;
 	mmc_request *request;
@@ -330,6 +334,8 @@ struct qcom_sdhci{
 	bool adma64;
 	bool cqe_initialized;
 	bool cqe_halted;
+	bool crypto_initialized;
+	bool crypto_enabled_once;
 	bool using_dma;
 	bool mapped;
 	bool preparing;
@@ -447,6 +453,15 @@ extern int qcom_sdhci_cqe_irq(qcom_sdhci *sdhci,uint32_t status);
 extern void qcom_sdhci_cqe_halt(qcom_sdhci *sdhci);
 extern int qcom_sdhci_cqe_recover(qcom_sdhci *sdhci);
 extern int qcom_sdhci_cqe_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_crypto_init(device *dev,qcom_sdhci *sdhci);
+extern int qcom_sdhci_crypto_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_crypto_check_dun(const mmc_crypto_ctx *crypto);
+extern void qcom_sdhci_crypto_write_config(qcom_sdhci *sdhci,const mmc_crypto_ctx *crypto);
+extern int qcom_sdhci_crypto_prepare(mmc_host *host,mmc_request *mrq);
+extern void qcom_sdhci_crypto_finish(mmc_host *host,mmc_request *mrq,bool success);
+extern blk_crypto_profile *qcom_sdhci_crypto_profile(mmc_host *host);
+extern void qcom_cqe_write32(qcom_sdhci *sdhci,unsigned offset,uint32_t value);
+extern uint32_t qcom_cqe_read32(qcom_sdhci *sdhci,unsigned offset);
 extern void qcom_sdhci_cqe_free(qcom_sdhci *sdhci);
 extern const mmc_host_ops qcom_sdhci_mmc_ops;
 

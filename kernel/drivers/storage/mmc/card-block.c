@@ -53,6 +53,7 @@ static int mmc_block_crypto_setup(mmc_card_block*block,bio*request,
 	memzero(crypto,sizeof(*crypto));
 	crypto->key=key;
 	crypto->slot=request->crypt_keyslot;
+	crypto->slot_index=blk_crypto_keyslot_index(request->crypt_keyslot);
 	crypto->data_unit_size=key->crypto_cfg.data_unit_size;
 	crypto->dun_bytes=key->crypto_cfg.dun_bytes;
 	memcpy(crypto->dun,ctx->bc_dun,sizeof(crypto->dun));

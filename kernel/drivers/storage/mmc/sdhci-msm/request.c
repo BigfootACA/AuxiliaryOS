@@ -354,6 +354,9 @@ const mmc_host_ops qcom_sdhci_mmc_ops={
 	.set_signal_voltage=qcom_sdhci_set_signal_voltage,
 	.set_timing=qcom_sdhci_set_timing,
 	.execute_tuning=qcom_sdhci_execute_tuning,
+	.crypto_prepare=qcom_sdhci_crypto_prepare,
+	.crypto_finish=qcom_sdhci_crypto_finish,
+	.crypto_profile=qcom_sdhci_crypto_profile,
 };
 
 int qcom_sdhci_setup_adma(qcom_sdhci *sdhci)

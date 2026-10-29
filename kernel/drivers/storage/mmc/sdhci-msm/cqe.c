@@ -6,6 +6,18 @@
 #define QCOM_SDCC_CQE_HALT_TIMEOUT_MS 500U
 #define QCOM_SDCC_CQE_CLEAR_TIMEOUT_MS 20U
 
+void qcom_cqe_write32(qcom_sdhci*sdhci,unsigned offset,uint32_t value){
+	if(!sdhci||!sdhci->cqe_base||offset>sdhci->cqe_length||
+	   sdhci->cqe_length-offset<sizeof(uint32_t))return;
+	mmio_write32(sdhci->cqe_base+offset,value);
+}
+
+uint32_t qcom_cqe_read32(qcom_sdhci*sdhci,unsigned offset){
+	if(!sdhci||!sdhci->cqe_base||offset>sdhci->cqe_length||
+	   sdhci->cqe_length-offset<sizeof(uint32_t))return 0;
+	return mmio_read32(sdhci->cqe_base+offset);
+}
+
 static void qcom_sdhci_cqe_set_desc(qcom_sdhci *sdhci,bool halted)
 {
 	if(!sdhci->adma64)return;

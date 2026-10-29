@@ -28,6 +28,7 @@ typedef struct mmc_crypto_ctx mmc_crypto_ctx;
 struct mmc_crypto_ctx{
 	const blk_crypto_key*key;
 	blk_crypto_keyslot*slot;
+	unsigned slot_index;
 	uint64_t dun[MMC_CRYPTO_DUN_WORDS];
 	unsigned data_unit_size;
 	unsigned dun_bytes;
@@ -82,6 +83,7 @@ typedef enum mmc_timing{
 #define MMC_CAP_UHS_DDR50 BIT(11)
 #define MMC_CAP_MMC_HS400ES BIT(12)
 #define MMC_CAP_MMC_CMDQ BIT(13)
+#define MMC_CAP_MMC_CRYPTO BIT(14)
 #define MMC_CAP_UHS (MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25| \
 	MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR104|MMC_CAP_UHS_DDR50)
 

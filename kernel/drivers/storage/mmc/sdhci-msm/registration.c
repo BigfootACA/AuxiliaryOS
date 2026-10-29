@@ -264,6 +264,9 @@ static int qcom_probe(device *dev)
 	r=qcom_sdhci_cqe_probe(dev,sdhci);
 	if(r&&r!=ENOTSUP)
 		dev_warn(dev,"CQE init failed: %s; using legacy mode",strerror(r));
+	r=qcom_sdhci_crypto_init(dev,sdhci);
+	if(r&&r!=ENOTSUP)
+		dev_warn(dev,"inline encryption init failed: %s",strerror(r));
 	pending=qcom_sdhci_handle_power_irq(sdhci);
 	if(!pending){
 		sdhci->curr_pwr_state=qcom_read8(sdhci,SDHCI_POWER_CONTROL)&SDHCI_POWER_ON?REQ_BUS_ON:REQ_BUS_OFF;
@@ -314,6 +317,7 @@ static int qcom_remove(device *dev)
 	int r;
 	if(!dev||!(sdhci=dev->data))return EINVAL;
 	if((r=mmc_detach(&sdhci->host)))return r;
+	if((r=qcom_sdhci_crypto_release(sdhci)))return r;
 	if((r=qcom_sdhci_cqe_release(sdhci)))return r;
 	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
 	if((r=mmc_remove_host(&sdhci->host)))return r;

@@ -6,6 +6,7 @@
 #include"cqhci.h"
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/storage/mmc.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/time/timer.h>
 
@@ -254,6 +255,31 @@ int cqhci_prepare_transfer(cqhci_host*h,unsigned tag,
 		uint8_t*desc=cqhci_trans_desc(h,tag)+(size_t)i*h->trans_desc_len;
 		cqhci_set_trans_desc(desc,segs[i].addr,segs[i].length,i+1U==count,h->dma64);
 	}
+	mem_barrier();
+	return 0;
+}
+
+/*
+ * The crypto fields live in bits 64-127, so the task descriptor must be the
+ * 128-bit form. SDHCI only carries a 32-bit DUN; a wider one must not be
+ * silently truncated.
+ */
+int cqhci_set_crypto_desc(cqhci_host*h,unsigned tag,
+			  const mmc_crypto_ctx*ctx){
+	uint8_t*task;
+	uint64_t upper;
+	uint64_t dun;
+	if(unlikely(!h||tag>=h->num_slots||!ctx))return EINVAL;
+	if(!ctx->valid)return 0;
+	if(h->task_desc_len!=16U)return ENOTSUP;
+	if(ctx->dun_bytes>sizeof(uint32_t))return EOVERFLOW;
+	dun=ctx->dun[0];
+	if(dun>UINT32_MAX)return EOVERFLOW;
+	task=cqhci_task_desc(h,tag);
+	upper=cqhci_le64(CQHCI_CRYPTO_ENABLE|
+			 CQHCI_CRYPTO_KEYSLOT(ctx->slot_index)|
+			 CQHCI_CRYPTO_DUN(dun));
+	memcpy(task+8,&upper,sizeof(upper));
 	mem_barrier();
 	return 0;
 }
