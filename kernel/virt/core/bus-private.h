@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * What the VM frontend shares with the CPU objects it publishes: the VM
+ * record itself, its methods' request helpers and the state they keep.
+ */
+#ifndef VIRT_CORE_BUS_PRIVATE_H
+#define VIRT_CORE_BUS_PRIVATE_H
+
+#include<kernel/virt/bus.h>
+#include<kernel/virt/vm.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/shmem.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/eventfd.h>
+#include<kernel/task/workqueue.h>
+#include<aux/ipcbus-virt.h>
+
+#define VM_NAME_MAX 64
+#define VM_PLATFORM_GENERATION 1
+
+enum{
+	VM_PROP_NAME,
+	VM_PROP_STATE,
+	VM_PROP_PLATFORM,
+	VM_PROP_GENERATION,
+	VM_PROP_MEMORY,
+	VM_PROP_CPUS,
+	VM_PROP_DEVICES,
+	VM_PROP_LAST_ERROR,
+	VM_PROP_COUNTERS,
+	VM_PROP_COUNT,
+};
+
+enum{
+	VM_METHOD_CONFIGURE,
+	VM_METHOD_MEMORY_ALLOCATE,
+	VM_METHOD_MEMORY_WRITE,
+	VM_METHOD_MEMORY_READ,
+	VM_METHOD_CREATE_CPU,
+	VM_METHOD_BOOT,
+	VM_METHOD_STOP,
+	VM_METHOD_RESET,
+	VM_METHOD_RECLAIM,
+	VM_METHOD_DESTROY,
+	VM_METHOD_COUNT,
+};
+
+enum{
+	VIRT_BUS_CPU_PROP_ID,
+	VIRT_BUS_CPU_PROP_STATE,
+	VIRT_BUS_CPU_PROP_CAPABILITIES,
+	VIRT_BUS_CPU_PROP_COUNTERS,
+	VIRT_BUS_CPU_PROP_COUNT,
+};
+
+typedef struct virt_bus_vm virt_bus_vm;
+typedef struct virt_bus_cap virt_bus_cap;
+typedef struct virt_bus_cpu virt_bus_cpu;
+
+/* What a capability file names: the VM, and whether its close is a client
+ * releasing ownership (only then does it start cleanup). */
+struct virt_bus_cap{
+	virt_bus_vm*vm;
+	bool client;
+};
+
+struct virt_bus_vm{
+	unsigned refs;
+	virt_bus_vm*next;
+	uint64_t id;
+	char path[48];
+	char name[VM_NAME_MAX];
+	const virt_platform*platform;
+	virt_engine_info engine;
+	virt_vm*vm;
+	uid_t uid;
+	gid_t gid;
+	struct mm_struct*mm;
+	void*platform_value;
+	size_t platform_len;
+	virt_bus_state state;
+	uint64_t generation;
+	mutex control;
+	bool configured,allocated,booted;
+	uint64_t ram_base,ram_size,shared_base,shared_size;
+	unsigned ipa_bits,cpu_count,cpu_objects;
+	/* Ownership epoch of the running generation, and the next to hand out. */
+	uint64_t epoch,next_epoch;
+	uint64_t runs,mmio_exits,active_accesses;
+	virt_bus_cpu*cpus;
+	char memory_model[16];
+	int last_errno;
+	char last_stage[32];
+	char last_message[96];
+	spinlock lock;
+	/* Published only once Create has installed everything and replied. */
+	bool published;
+	/* Create is still installing the VM; cleanup waits for its end. */
+	bool creating;
+	/* A close or bus loss seen before publication. */
+	bool retire;
+	bool announced;
+	bool cap_open;
+	bool method_live;
+	bool publish_ref;
+	bool destroying;
+	bool destroyed;
+	ipcbus_kchannel*events;
+	ipcbus_kproperty*props[VM_PROP_COUNT];
+	ipcbus_kmethod*methods[VM_METHOD_COUNT];
+	ipcbus_kwatch*watch;
+	file*cap;
+	work_struct cleanup;
+};
+
+struct virt_bus_cpu{
+	virt_bus_cpu*next;
+	virt_bus_vm*vm;
+	unsigned id;
+	char path[80];
+	virt_vcpu*vcpu;
+	ipcbus_kproperty*props[VIRT_BUS_CPU_PROP_COUNT];
+	file*run;
+	shmem_kmapping*run_map;
+	aux_virt_run_page*page;
+	file*submit;
+	file*complete;
+	task*worker;
+	eventfd_listener kick;
+	wait_queue wait;
+	completion done;
+	spinlock lock;
+	bool stop,cancelled,failed,exited;
+	/* The last request this worker took, and the cancellation it served. */
+	uint64_t last_seq,cancel_ack;
+	uint64_t epoch;
+	bool pending;
+	uint64_t pending_epoch;
+	uint64_t pending_address;
+	uint64_t pending_data;
+	unsigned pending_size;
+	bool pending_write;
+	uint64_t runs,execution_ns;
+};
+
+extern virt_bus_vm*virt_bus_vm_get(virt_bus_vm*vm);
+extern void virt_bus_vm_put(virt_bus_vm*vm);
+extern void virt_bus_vm_event(virt_bus_vm*vm,const char*kind,int err,const char*device);
+extern void virt_bus_vm_publish_state(virt_bus_vm*vm,virt_bus_state state,int err);
+extern int virt_bus_request_keys(ipcbus_view req,const char*const*keys,size_t count);
+extern int virt_bus_request_int(ipcbus_view req,const char*key,int64_t*out);
+extern int virt_bus_request_string(ipcbus_view req,const char*key,const char**out,size_t*len);
+extern virt_bus_vm*virt_bus_vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
+	const virt_bus_vm*expected,file**owner,int*status);
+extern int virt_bus_reply_map(ipcbus_kcall*call,ipcbus_writer*w);
+extern int virt_bus_reply_empty(ipcbus_kcall*call);
+extern int virt_bus_set_property_string(ipcbus_kproperty*prop,const char*value);
+extern int virt_bus_set_property_int(ipcbus_kproperty*prop,int64_t value);
+extern int virt_bus_create_string_property(const char*path,const char*name,mode_t mode,
+	uid_t uid,gid_t gid,const char*value,ipcbus_kproperty**out);
+extern int virt_bus_create_int_property(const char*path,const char*name,mode_t mode,
+	uid_t uid,gid_t gid,int64_t value,ipcbus_kproperty**out);
+extern int virt_bus_create_null_property(const char*path,const char*name,mode_t mode,
+	uid_t uid,gid_t gid,ipcbus_kproperty**out);
+extern int virt_bus_create_map_property(const char*path,const char*name,mode_t mode,
+	uid_t uid,gid_t gid,int(*writer)(ipcbus_writer*),ipcbus_kproperty**out);
+extern int virt_bus_write_empty_array(ipcbus_writer*w);
+extern void virt_bus_counters(ipcbus_writer*w,virt_bus_vm*vm);
+/* The VM methods whose work is mostly CPU lifecycle. */
+extern int virt_bus_cpu_create_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_boot_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_stop_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_reset_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_reclaim_method(ipcbus_kcall*call,void*priv);
+extern void virt_bus_cpus_set_epoch(virt_bus_vm*vm,uint64_t epoch);
+extern void virt_bus_cpus_stop(virt_bus_vm*vm);
+extern void virt_bus_cpus_destroy(virt_bus_vm*vm);
+
+#endif

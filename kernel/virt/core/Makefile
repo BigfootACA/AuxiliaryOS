@@ -7,4 +7,5 @@ target-kernel-virt-core += $(O)/kernel/virt/core/vcpu.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/user-memory.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/identity-memory.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/bus.c.o
+target-kernel-virt-core += $(O)/kernel/virt/core/vcpu-bus.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/platform.c.o
