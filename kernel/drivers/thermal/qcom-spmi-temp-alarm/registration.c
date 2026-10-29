@@ -53,6 +53,7 @@ static int qpnp_tm_probe(device*dev){
 	if((r=of_irq_get(&dev->of,0,&chip->irq,&type))!=0)goto fail;
 	if((r=irq_register(chip->irq,qpnp_tm_irq,chip,"qcom-spmi-temp-alarm"))!=0)goto fail;
 	chip->irq_registered=true;
+	irq_enable(chip->irq);
 	dev_info(
 		dev,
 		"Qualcomm PMIC temperature alarm subtype %#x revision %u.%u%s",
