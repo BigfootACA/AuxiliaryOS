@@ -66,6 +66,7 @@ static void stmmac_init_tx_desc(stmmac_priv *priv, unsigned int index)
 
 static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 	bool freed=false;
+	bool stopped=priv->tx_used==STMMAC_TX_RING_SIZE;
 	uintn_t flags;
 	stmmac_desc_sync_cpu(priv,false);
 	while(priv->tx_used){
@@ -83,7 +84,8 @@ static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 		freed=true;
 	}
 	stmmac_desc_sync_device(priv,false);
-	if(freed)(void)netdev_tx_wake(priv->netdev);
+	if(freed&&stopped)
+		(void)netdev_tx_wake(priv->netdev);
 }
 
 static bool stmmac_rx_ready(stmmac_priv*priv){

@@ -251,7 +251,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 	bool legacy = test->mode == 14;
 	uintn_t flags;
 	unsigned int head;
-	uint64_t errors;
+	uint64_t errors, generation;
 
 	for (unsigned int pass = 0; pass < 2; pass++) {
 		int r = 0;
@@ -304,6 +304,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 		uintn_t stats = spinlock_lock_irqsave(&priv->netdev->lock);
 
 		errors = priv->netdev->stats.tx_errors;
+		generation = priv->netdev->tx_wake_generation;
 		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
 		spinlock_unlock_irqrestore(&priv->state_lock, flags);
 		if (!valid)
@@ -315,6 +316,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 		stats = spinlock_lock_irqsave(&priv->netdev->lock);
 		valid = priv->tx_tail == head &&
 			!priv->netdev->tx_stopped &&
+			priv->netdev->tx_wake_generation == generation + 1 &&
 			priv->netdev->stats.tx_errors ==
 				errors + (test->mode != 16);
 		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
@@ -327,6 +329,10 @@ static bool descriptor_tx(struct stmmac_test *test)
 	flags = spinlock_lock_irqsave(&priv->state_lock);
 	stmmac_desc *desc = &priv->tx_desc[priv->tx_tail];
 	uint32_t *owner = legacy ? &desc->des0 : &desc->des3;
+	uintn_t stats = spinlock_lock_irqsave(&priv->netdev->lock);
+
+	generation = priv->netdev->tx_wake_generation;
+	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
 
 	__atomic_store_n(owner, htole32(le32toh(*owner) & ~BIT(31)),
 			 __ATOMIC_RELEASE);
@@ -334,8 +340,11 @@ static bool descriptor_tx(struct stmmac_test *test)
 	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
 		return false;
 	flags = spinlock_lock_irqsave(&priv->state_lock);
-	bool reclaimed = priv->tx_used == 1;
+	stats = spinlock_lock_irqsave(&priv->netdev->lock);
+	bool reclaimed = priv->tx_used == 1 &&
+		priv->netdev->tx_wake_generation == generation;
 
+	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
 	return reclaimed;
 }
