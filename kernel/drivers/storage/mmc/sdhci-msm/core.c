@@ -35,16 +35,14 @@ bool qcom_sdhci_dt_bool(device *dev,const char *name)
 	return tree&&fdt_getprop(tree,dev->of.node,name,NULL)!=NULL;
 }
 
+/* A matching name wins; a missing name falls back to the reg index. */
 device_mem *qcom_sdhci_resource_by_name(device *dev,const char *name,unsigned fallback)
 {
 	fdt tree=of_node_get_fdt(&dev->of);
 	device_mem *resource;
 	int index=-1;
 	if(tree&&name)index=fdt_stringlist_search(tree,dev->of.node,"reg-names",name);
-	if(index==-FDT_ERR_NOTFOUND){
-		if(tree&&fdt_getprop(tree,dev->of.node,"reg-names",NULL))return NULL;
-		index=(int)fallback;
-	}else if(index<0)return NULL;
+	if(index<0)index=(int)fallback;
 	for(resource=dev->res;resource&&index>0;resource=resource->next,index--);
 	return index==0?resource:NULL;
 }

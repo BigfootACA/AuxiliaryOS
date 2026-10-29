@@ -112,6 +112,8 @@ static void test_resources(sdhci_binding_test *test)
 	static const char *const cqhci[] = { "hc", "cqhci", "ice" };
 	static const char *const swapped[] = { "core", "hc" };
 	static const char *const bogus[] = { "hc", "bogus" };
+	static const char *const downstream[] = { "hc_mem", "core_mem" };
+	static const char *const downstream_v5[] = { "hc_mem", "cqhci" };
 	fdt32_t v4_reg[] = {
 		cpu_to_fdt32(0), cpu_to_fdt32(0x1000), cpu_to_fdt32(0), cpu_to_fdt32(0x314),
 		cpu_to_fdt32(0), cpu_to_fdt32(0x2000), cpu_to_fdt32(0), cpu_to_fdt32(0x800),
@@ -176,9 +178,9 @@ static void test_resources(sdhci_binding_test *test)
 		fdt_setprop(test->tree, node, "reg", v4_swapped, sizeof(v4_swapped));
 		variant = variant_of(test, node, &match);
 		r = map(test, node, &sdhci, variant);
-		check(test, !r && sdhci.base == (uint8_t *)(uintptr_t)0x1000 &&
-		      sdhci.core_base == (uint8_t *)(uintptr_t)0x2000,
-		      "v4 resources follow names rather than reg order");
+		check(test, !r && sdhci.base == (uint8_t *)(uintptr_t)0x2000 &&
+		      sdhci.core_base == (uint8_t *)(uintptr_t)0x1000,
+		      "v4 host and core follow reg order like Linux");
 	}
 
 	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
@@ -186,10 +188,10 @@ static void test_resources(sdhci_binding_test *test)
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
 		set_strings(test, node, "reg-names", v4_names, 1);
-		fdt_setprop(test->tree, node, "reg", v4_reg, sizeof(v4_reg));
+		fdt_setprop(test->tree, node, "reg", v5_reg, sizeof(v5_reg));
 		variant = variant_of(test, node, &match);
 		check(test, map(test, node, &sdhci, variant) == ENOENT,
-		      "v4 without a named core window is rejected");
+		      "v4 without a second reg window is rejected");
 	}
 
 	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
@@ -234,8 +236,37 @@ static void test_resources(sdhci_binding_test *test)
 		set_strings(test, node, "reg-names", bogus, 2);
 		fdt_setprop(test->tree, node, "reg", v4_reg, sizeof(v4_reg));
 		variant = variant_of(test, node, &match);
-		check(test, map(test, node, &sdhci, variant) == ENOENT,
-		      "an unknown reg-name does not select the next window");
+		r = map(test, node, &sdhci, variant);
+		check(test, !r && sdhci.base == (uint8_t *)(uintptr_t)0x1000 &&
+		      sdhci.core_base == (uint8_t *)(uintptr_t)0x2000,
+		      "an unknown reg-name still resolves by reg order");
+	}
+
+	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+			       "mmc@d000");
+	if (node >= 0) {
+		set_strings(test, node, "compatible", v4, 2);
+		set_strings(test, node, "reg-names", downstream, 2);
+		fdt_setprop(test->tree, node, "reg", v4_reg, sizeof(v4_reg));
+		variant = variant_of(test, node, &match);
+		r = map(test, node, &sdhci, variant);
+		check(test, !r && sdhci.base == (uint8_t *)(uintptr_t)0x1000 &&
+		      sdhci.core_base == (uint8_t *)(uintptr_t)0x2000,
+		      "downstream hc_mem/core_mem windows map like Linux");
+	}
+
+	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+			       "mmc@e000");
+	if (node >= 0) {
+		set_strings(test, node, "compatible", v5, 2);
+		set_strings(test, node, "reg-names", downstream_v5, 2);
+		fdt_setprop(test->tree, node, "reg", v5_extra, sizeof(v5_extra));
+		variant = variant_of(test, node, &match);
+		r = map(test, node, &sdhci, variant);
+		check(test, !r && sdhci.base == sdhci.core_base &&
+		      sdhci.base == (uint8_t *)(uintptr_t)0x7000 &&
+		      sdhci.cqe_base == (uint8_t *)(uintptr_t)0x8000,
+		      "downstream hc_mem host and named cqhci window resolve");
 	}
 
 	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),

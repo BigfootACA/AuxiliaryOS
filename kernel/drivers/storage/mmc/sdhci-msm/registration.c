@@ -112,7 +112,7 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 	device_mem *cqe_resource;
 	if(!dev||!sdhci||!sdhci->variant||!sdhci->variant->offsets)return EINVAL;
 	sdhci->offsets=sdhci->variant->offsets;
-	host_resource=qcom_sdhci_resource_by_name(dev,"hc",0);
+	host_resource=qcom_sdhci_resource_by_name(dev,NULL,0);
 	if(!host_resource)return ENOENT;
 	if(host_resource->length<SDHCI_HOST_VERSION+2U)return ERANGE;
 	sdhci->base=(uint8_t *)(uintptr_t)host_resource->base;
@@ -120,7 +120,7 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 		if(host_resource->length<sdhci->offsets->dll_usr_ctl+4U)return ERANGE;
 		sdhci->core_base=sdhci->base;
 	}else{
-		core_resource=qcom_sdhci_resource_by_name(dev,"core",1);
+		core_resource=qcom_sdhci_resource_by_name(dev,NULL,1);
 		if(!core_resource)return ENOENT;
 		if(core_resource->length<sdhci->offsets->ddr_config+4U)return ERANGE;
 		sdhci->core_base=(uint8_t *)(uintptr_t)core_resource->base;
@@ -182,7 +182,7 @@ static int qcom_probe(device *dev)
 	sdhci->host.dev=dev;
 	sdhci->variant=dev->of.match->data;
 	if(!sdhci->variant||!sdhci->variant->offsets)return ENODEV;
-	host_resource=qcom_sdhci_resource_by_name(dev,"hc",0);
+	host_resource=qcom_sdhci_resource_by_name(dev,NULL,0);
 	if((r=qcom_sdhci_map_resources(dev,sdhci)))goto fail;
 	spinlock_init(&sdhci->lock);
 	spinlock_init(&sdhci->pwr_lock);

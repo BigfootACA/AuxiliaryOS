@@ -414,8 +414,8 @@ static void qsd_synthetic(qsd_context*ctx){
 	qsd_check(ctx,resource&&resource->real==0x2000&&resource->length==0x2000,
 		"named SDHCI window wins over the numeric fallback");
 	resource=qcom_sdhci_resource_by_name(dev,"missing",1);
-	qsd_check(ctx,!resource,
-		"missing SDHCI name does not fall back when reg-names exists");
+	qsd_check(ctx,resource&&resource->real==0x2000,
+		"missing SDHCI name falls back to the Linux reg index");
 	qsd_check(ctx,!qcom_sdhci_resource_by_name(dev,"missing",3),
 		"out-of-range SDHCI fallback is rejected");
 	fdt_delprop(tree,QSD_NODE("/storage/mmc@1000"),"reg-names");
