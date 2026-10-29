@@ -90,7 +90,13 @@ static const qcom_gcc_binding sm8550_cam_bindings[]={
 };
 static const qcom_gcc_profile*const sm8550_cam_profiles[]={&sm8550_cam_profile};
 
+/* ARC regulator voltages encode the LOW_SVS level plus one. */
+static const qcom_gcc_supply sm8550_cam_supplies[]={
+	{"vdd_mm",65U},{"vdd_mxa",65U},{"vdd_mxc",65U},
+};
+
 const qcom_gcc_profile_group qcom_gcc_sm8550_camera_profiles={
 	.profiles=sm8550_cam_profiles,.count=ARRAY_SIZE(sm8550_cam_profiles),
 	.bindings=sm8550_cam_bindings,.num_bindings=ARRAY_SIZE(sm8550_cam_bindings),
+	.supplies=sm8550_cam_supplies,.num_supplies=ARRAY_SIZE(sm8550_cam_supplies),
 };

@@ -280,6 +280,47 @@ out:
 	return r;
 }
 
+static void boot_camera_power(unsigned*passed,unsigned*failed){
+	uint8_t storage[512];
+	fdt tree=storage;
+	device dev={.status=DEVICE_PROBING};
+	device_mem resource={.length=0x20000};
+	const driver*driver=NULL;
+	uint8_t*before=NULL;
+	int node,r;
+#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(fdt_create_empty_tree(tree,sizeof(storage))||
+	   (node=fdt_add_subnode(tree,0,"supply"))<0||
+	   fdt_setprop_u32(tree,node,"phandle",1)||
+	   (node=fdt_add_subnode(tree,0,"clock-controller"))<0||
+	   fdt_setprop_string(tree,node,"compatible","qcom,kalama-camcc-v2")||
+	   fdt_setprop_u32(tree,node,"vdd_mm-supply",1)){
+		check(false,"create a camera power dependency fixture");
+		return;
+	}
+	dev.of=(of_node){.fdt=&tree,.node=node};
+	driver=driver_find_by_node(tree,node,&dev.of.match);
+	resource.base=(uintptr_t)zalloc(resource.length);
+	before=zalloc(resource.length);
+	dev.driver=driver;
+	dev.res=&resource;
+	dev.data=driver?zalloc(driver->data_size):NULL;
+	if(!dev.data||!resource.base||!before){
+		check(false,"allocate a camera power dependency fixture");
+		goto done;
+	}
+	r=driver->probe(&dev);
+	check(r==EPROBE_DEFER,"wait for the camera power supplier before probing");
+	check(!memcmp(before,(void*)(uintptr_t)resource.base,resource.length),
+		"leave camera registers untouched until power is available");
+	if(!r)check(!driver->remove(&dev),"remove the camera power fixture");
+done:
+	free(dev.data);
+	free((void*)(uintptr_t)resource.base);
+	free(before);
+#undef check
+}
+
 static int gcc_boot_selftest(void){
 	const qcom_gcc_clock_desc rcg={.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,.reg=0x100};
 	const qcom_gcc_clock_desc pll={.type=QCOM_CLK_PLL,.shift=QCOM_PLL_TYPE_ZONDA,.width=16};
@@ -298,6 +339,7 @@ static int gcc_boot_selftest(void){
 	qcom_gcc_domain gdsc={.owner=&data,.desc=&domain};
 	unsigned passed=0,failed=0;
 	int r=0;
+	boot_camera_power(&passed,&failed);
 	if(!regs||!before){r=ENOMEM;goto out;}
 #define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
 	regs[0x100/4]=QCOM_RCG_CMD_ROOT_EN;
