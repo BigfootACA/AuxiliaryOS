@@ -91,6 +91,8 @@ static int qcom_flash_probe(device*dev){
 	flash->base=(uint16_t)base;
 	if((r=qcom_flash_detect(flash))!=0)return r;
 	downstream=of_is_compatible(&dev->of,"qcom,qti-pm8350c-flash-led")||of_is_compatible(&dev->of,"qcom,qpnp-flash-led-v2");
+	fdt_for_each_subnode(child,tree,dev->of.node)
+		if(qcom_flash_downstream_led(flash,child)){downstream=true;break;}
 	fdt_for_each_subnode(child,tree,dev->of.node){
 		of_node node={
 			.fdt=dev->of.fdt,

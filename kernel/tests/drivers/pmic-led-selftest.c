@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"../../drivers/connections/pwm/qcom-lpg/qcom-lpg.h"
 #include"../../drivers/interaction/leds/lm3644.h"
+#include"../../drivers/interaction/leds/qcom-spmi-flash/qcom-flash.h"
 #include<kernel/tests/selftest.h>
 #include<stdlib.h>
 
 typedef struct led_fixture{
 	fdt tree;
 	uint64_t dt[1024];
-	device bus,pwmdev,rgbdev,flashdev;
+	device bus,pwmdev,rgbdev,flashdev,spmiflashdev;
 	spmi_controller spmi;
 	qcom_lpg lpg;
-	uint8_t regs[0xe000],flash_regs[16];
+	uint8_t regs[0xf000],flash_regs[16];
 	i2c_adapter adapter;
 	i2c_client client;
 	lm3644 flash;
@@ -93,8 +94,25 @@ static int led_fixture_dt(led_fixture*f){
 	child=fdt_path_offset(f->tree,"/lpg-children/qcom,pwm-bad");
 	if(child<0||fdt_setprop_u32(f->tree,child,"qcom,duty",2500))return EINVAL;
 	if(fdt_add_subnode(f->tree,node,"qcom,pwm-no-duty")<0)return EINVAL;
+	node=fdt_add_subnode(f->tree,fdt_path_offset(f->tree,"/pmic"),"flash");
+	if(node<0||fdt_setprop_string(f->tree,node,"compatible","qcom,pm8350c-flash-led")||
+	   fdt_setprop_u32(f->tree,node,"reg",0xee00))return EINVAL;
+	for(unsigned i=0;i<8;i++){
+		char name[32];
+		snprintf(name,sizeof(name),"qcom,%s_%u",i<4?"flash":"torch",i%4);
+		node=fdt_path_offset(f->tree,"/pmic/flash");
+		child=fdt_add_subnode(f->tree,node,name);
+		if(child<0||fdt_setprop_u32(f->tree,child,"qcom,id",i%4)||
+		   fdt_setprop_u32(f->tree,child,"qcom,max-current-ma",i<4?1000:500))return EINVAL;
+		if(i<4){
+			snprintf(name,sizeof(name),"spmi-flash-test%u",i);
+			if(fdt_setprop_string(f->tree,child,"qcom,led-name",name)||
+			   fdt_setprop_u32(f->tree,child,"qcom,duration-ms",500))return EINVAL;
+		}
+	}
 	f->pwmdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/pwm")};
 	f->rgbdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/rgb")};
+	f->spmiflashdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/flash")};
 	return 0;
 }
 
@@ -118,6 +136,20 @@ static int pmic_led_test(void){
 	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=0},.ops=&spmi_ops,.private=f};
 	strcpy(f->spmi.name,"led-pattern-test");
 	if((r=spmi_controller_register(&f->spmi))!=0)goto out;
+	const driver*flash_driver=driver_find_by_id("qcom-spmi-flash-led");
+	if(!flash_driver){r=ENODEV;goto out;}
+	f->spmiflashdev.data=zalloc(flash_driver->data_size);
+	if(!f->spmiflashdev.data){r=ENOMEM;goto out;}
+	f->regs[0xee04]=QCOM_FLASH_TYPE_VALUE;
+	f->regs[0xee05]=QCOM_FLASH_SUBTYPE_4CH;
+	r=flash_driver->probe(&f->spmiflashdev);
+	check(!r);
+	if(r)goto out;
+	qcom_flash_controller*spmi_flash=f->spmiflashdev.data;
+	check(spmi_flash->count==4&&spmi_flash->used_channels==15);
+	check(spmi_flash->leds[0].torch_max_ua==500000&&spmi_flash->leds[0].flash_max_ua==1000000);
+	check(!flash_driver->remove(&f->spmiflashdev));
+	free(f->spmiflashdev.data);f->spmiflashdev.data=NULL;
 	f->pwmdev.data=&f->lpg;
 	f->pwmdev.driver=&provider_driver;
 	f->pwmdev.status=DEVICE_STARTED;
@@ -205,7 +237,7 @@ out:
 	if(f->lpg.chip.registered)check(!pwmchip_remove(&f->lpg.chip));
 	if(provider)check(!device_unregister(&f->pwmdev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
-	free(f->rgbdev.data);free(f);
+	free(f->spmiflashdev.data);free(f->rgbdev.data);free(f);
 	log_info("PMIC LED self test done: %u passed, %u failed",passed,failed);
 	return r?:failed?EIO:0;
 }
