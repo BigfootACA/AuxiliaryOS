@@ -178,10 +178,37 @@ static int qcom_adc_tm_gen3_test(void){
 	check(qcom_pmic_adc_tm_irq(tm,1)==1&&
 		sim->regs[1][TM_TM_LOW_STS_CLR]==BIT(0),
 		"dispatch a second-SDAM threshold event");
-	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,INT_MAX)==0&&
-		sim->regs[0][TM_TIMER_SEL]==0U&&sim->request[0]==0U&&
+	sim->regs[0][TM_TIMER_SEL]=0;
+	sim->regs[0][TM_SID+7]=0xffU;
+	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MAX,INT_MAX)==0&&
+		sim->regs[0][TM_TIMER_SEL]!=0U&&sim->request[0]==0U&&
+		(sim->regs[0][TM_SID+7]&3U)==2U&&
 		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
-		"disable a TM channel and stop its timer");
+		"configure a channel when only the low bound is unset");
+	code=qcom_adc_tm5_gen2_temp_res_scale(INT_MAX);
+	check(sim->regs[0][TM_SID+10]==(uint8_t)code&&
+		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8),
+		"encode the unset low bound as the high threshold");
+	code=qcom_adc_tm5_gen2_temp_res_scale(INT_MIN);
+	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,90000)==0&&
+		(sim->regs[0][TM_SID+7]&3U)==3U&&
+		sim->regs[0][TM_SID+10]==(uint8_t)code&&
+		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8)&&
+		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
+		"arm both thresholds below the unset low sentinel");
+	check(qcom_pmic_adc_tm_set_trips(tm,0x100,-INT_MAX,INT_MAX)==0&&
+		sim->regs[0][TM_TIMER_SEL]==4U&&
+		(sim->regs[0][TM_SID+7]&3U)==0U&&
+		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
+		"configure a channel with both bounds unset");
+	code=qcom_adc_tm5_gen2_temp_res_scale(INT_MIN);
+	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,INT_MAX)==0&&
+		sim->regs[0][TM_TIMER_SEL]==4U&&
+		(sim->regs[0][TM_SID+7]&3U)==2U&&
+		sim->regs[0][TM_SID+10]==(uint8_t)code&&
+		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8)&&
+		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
+		"arm the low bound below the unset low sentinel");
 	sim->regs[0][TM_TM_HIGH_STS]=BIT(1);
 	check(qcom_pmic_adc_tm_irq(tm,0)==0,
 		"suppress notifications from a disabled TM slot");
