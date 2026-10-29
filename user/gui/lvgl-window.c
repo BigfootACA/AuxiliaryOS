@@ -5,6 +5,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
+#include<gui/gfx2d-client.h>
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
 #include<errno.h>
@@ -595,6 +596,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	gui_window_create_options create;
 	uint32_t format,id=0;
 	gui_window_caps caps;
+	bool uncached=false;
 	size_t buffer_bytes,client_stride;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
@@ -622,10 +624,13 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	else if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888))
 		format=WINDOW_FORMAT_ARGB8888;
 	else{errno=ENOTSUP;goto fail;}
+	const char*gpu=getenv("AUX_LV_GFX2D");
+	if(!gpu||strcmp(gpu,"0"))(void)gui_gfx2d_available(&window->client,&uncached);
 	create=(gui_window_create_options){
 		.flags=(options->start_hidden?0:WINDOW_CREATE_VISIBLE)|
 			(options->no_input?WINDOW_CREATE_NO_INPUT:0)|
-			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0),
+			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0)|
+			(uncached?WINDOW_CREATE_UNCACHED:0),
 		.id=WINDOW_UAPI_ID_AUTO,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
 		.x=options->x,

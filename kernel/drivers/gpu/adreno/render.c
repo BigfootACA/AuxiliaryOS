@@ -160,8 +160,8 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
 		adreno_gfx_mapping*mapping=side?ops[i].dst:ops[i].src;
 		if(!mapping||mapping->profiled)continue;
-		mapping->profiled=true;
 		if(mapping->bo->npages>(SIZE_MAX-batch->span)/PAGE_SIZE)return EOVERFLOW;
+		mapping->profiled=true;
 		batch->span+=mapping->span;
 		batch->mapped+=mapping->mapped;
 		batch->sg_count+=mapping->sg_count;
@@ -172,7 +172,7 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	for(size_t i=0;i<batch->cache.writes;i++)batch->write_bytes+=batch->cache.write[i].len;
 	uint64_t start=timing?microseconds():0;
 	if(timing)timing->plan_us=start-begin;
-	if(!dma_is_coherent(backend.dev)){
+	if(batch->cache.cleans&&!dma_is_coherent(backend.dev)){
 		cache_wb_ranges(batch->cache.clean,batch->cache.cleans);
 	}
 	if(timing)timing->device_us=microseconds()-start;
@@ -378,7 +378,8 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	}
 	if(!error){
 		uint64_t start=microseconds();
-		if(!dma_is_coherent(backend.dev))cache_inv_ranges(imported.cache.write,imported.cache.writes);
+		if(imported.cache.writes&&!dma_is_coherent(backend.dev))
+			cache_inv_ranges(imported.cache.write,imported.cache.writes);
 		adreno_barrier();
 		if(profile)imported.timing.cpu_us=microseconds()-start;
 	}

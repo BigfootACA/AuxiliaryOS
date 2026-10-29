@@ -232,7 +232,7 @@ extern int window_client_create_retry(
 );
 /* A buffer for a window: a sealed memfd of at least minimum_map bytes, mapped here. */
 extern int window_staging_alloc(
-	size_t width,size_t height,color_format format,size_t minimum_map,window_staging*result
+	size_t width,size_t height,color_format format,size_t minimum_map,bool uncached,window_staging*result
 );
 extern void window_staging_free(window_staging*staging);
 /* The client draws into its current buffer: one a resize replaced can go. */

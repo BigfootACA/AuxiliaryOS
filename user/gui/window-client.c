@@ -774,6 +774,7 @@ int gui_window_client_create(
 	gui_window_arg_int(&args,"borderArgb",options->border_argb);
 	gui_window_arg_int(&args,"opacity",options->opacity);
 	gui_window_arg_bool(&args,"visible",(options->flags&WINDOW_CREATE_VISIBLE)!=0);
+	gui_window_arg_bool(&args,"uncached",(options->flags&WINDOW_CREATE_UNCACHED)!=0);
 	gui_window_arg_bool(&args,"noInput",(options->flags&WINDOW_CREATE_NO_INPUT)!=0);
 	gui_window_arg_bool(&args,"noKeyboardFocus",(options->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
 	gui_window_arg_int(&args,"cookie",(int64_t)options->cookie);

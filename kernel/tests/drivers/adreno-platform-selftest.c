@@ -339,8 +339,17 @@ static bool cache_has(const cache_range*ranges,size_t count,const void*addr,size
 
 static void cache_alias_tests(gfx_bo*dst){
 	gfx_bo*root=NULL,*alias=NULL;
+	file*memory=NULL;
 	adreno_gfx_cache_plan plan;
-	int error=gfx_bo_create(16,4,64,FORMAT_ARGB8888,&root);
+	int error=shmem_file_create("cache-alias",256,FILE_READ|FILE_WRITE,&memory);
+	if(!error){
+		shmem_allow_sealing(memory);
+		error=shmem_add_seals(memory,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW);
+	}
+	if(!error){
+		ipcbus_kshm shm={.file=memory,.size=256,.writable=true};
+		error=gfx_bo_import(&shm,16,4,64,FORMAT_ARGB8888,&root);
+	}
 	if(!error){
 		ipcbus_kshm shm={.file=root->memfd,.offset=64,.size=192};
 		error=gfx_bo_import(&shm,16,3,64,root->format,&alias);
@@ -371,6 +380,7 @@ static void cache_alias_tests(gfx_bo*dst){
 	adreno_gfx_cache_plan_free(&plan);
 out:
 	gfx_bo_put(alias);gfx_bo_put(root);
+	if(memory)file_unref(memory);
 }
 
 static void cache_tests(void){

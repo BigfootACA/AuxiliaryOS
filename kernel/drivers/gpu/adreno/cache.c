@@ -144,21 +144,29 @@ int adreno_gfx_cache_plan_build(const gfx2d_binding*ops,size_t count,adreno_gfx_
 	*plan=(adreno_gfx_cache_plan){0};
 	if((!ops&&count)||count>GFX2D_MAX_OPS)return EINVAL;
 	if(!count)return 0;
+	bool cached=false;
+	for(size_t i=0;i<count;i++){
+		const gfx2d_op*op=ops[i].op;
+		if((error=gfx2d_validate(op)))return error;
+		cached|=(op->src&&!op->src->uncached)||!op->dst->uncached;
+	}
+	if(!cached)return 0;
 	views=calloc(count*2U,sizeof(*views));
 	regions=calloc(count*2U,sizeof(*regions));
 	read=calloc(count*2U,sizeof(*read)),write=calloc(count*2U,sizeof(*write));
 	if(!views||!regions||!read||!write)goto out;
 	for(size_t i=0;i<count;i++){
 		const gfx2d_op*op=ops[i].op;
-		if((error=gfx2d_validate(op)))goto out;
-		if(op->src){
+		if(op->src&&!op->src->uncached){
 			if((error=region(op->src,&op->cmd.from,CACHE_READ,&views[used],&regions[used])))goto out;
 			used++;
 		}
-		unsigned roles=CACHE_WRITE;
-		if(op->cmd.op==GFX2D_BLEND||op->cmd.op>=GFX2D_ROUND_RECT)roles|=CACHE_READ;
-		if((error=region(op->dst,&op->cmd.to,roles,&views[used],&regions[used])))goto out;
-		used++;
+		if(!op->dst->uncached){
+			unsigned roles=CACHE_WRITE;
+			if(op->cmd.op==GFX2D_BLEND||op->cmd.op>=GFX2D_ROUND_RECT)roles|=CACHE_READ;
+			if((error=region(op->dst,&op->cmd.to,roles,&views[used],&regions[used])))goto out;
+			used++;
+		}
 	}
 	sort(views,used,sizeof(*views),view_compare);
 	for(size_t i=0;i<used;i++)if(!unique||views[i].bo!=views[unique-1].bo)views[unique++]=views[i];

@@ -218,7 +218,7 @@ int window_method_create(window_request*request){
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
 	int64_t x=0,y=0;
-	bool visible=false,no_input=false,no_keyboard_focus=false;
+	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false;
 	window_config config;
 	window_info info;
 	window_desktop*desktop=NULL;
@@ -237,6 +237,7 @@ int window_method_create(window_request*request){
 	if((r=window_arg_u32(request,"borderArgb",&border_argb))&&r!=ENOENT)return r;
 	if((r=window_arg_u32(request,"opacity",&opacity))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"visible",&visible))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"uncached",&uncached))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noInput",&no_input))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
@@ -254,7 +255,7 @@ int window_method_create(window_request*request){
 		.input_ignore=no_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
 	};
-	if((r=window_staging_alloc(config.width,config.height,format,0,&staging))!=0){
+	if((r=window_staging_alloc(config.width,config.height,format,0,uncached,&staging))!=0){
 		window_desktop_put(desktop);
 		return r;
 	}
@@ -352,7 +353,8 @@ int window_client_resize(window_client*client,uint32_t width,uint32_t height,uin
 	if(unlikely(!width||!height))RET(EINVAL);
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 	bytes=color_format_bytes(info.config.format);
-	if((r=window_staging_alloc(width,height,info.config.format,0,&staging))!=0)return r;
+	if((r=window_staging_alloc(width,height,info.config.format,0,
+		file_mapping_uncached(client->staging.memfd),&staging))!=0)return r;
 	copy_width=MIN(client->staging.width,staging.width),copy_height=MIN(client->staging.height,staging.height);
 	for(size_t row=0;row<copy_height;row++)memcpy(
 		(uint8_t*)staging.buffer+row*staging.stride,

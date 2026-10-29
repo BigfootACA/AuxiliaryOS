@@ -198,6 +198,22 @@ static int cache_stress(void){
 			error=EIO;goto out;
 		}
 	}
+	gfx2d_op mixed={.src=&source,.dst=&dst,.cmd={.op=GFX2D_MASK,
+		.from={0,0,8,8},.to={1,1,8,8},.alpha=255,.argb=0xff804020}};
+	gfx2d_binding binding={.op=&mixed};
+	adreno_gfx_cache_plan plan;
+	dst.uncached=true;
+	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
+	bool valid=!plan.writes&&covers(plan.clean,plan.cleans,mask)&&!covers(plan.clean,plan.cleans,cpu);
+	adreno_gfx_cache_plan_free(&plan);
+	if(!valid){error=EIO;goto out;}
+	source.uncached=true;
+	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
+	valid=!plan.reads&&!plan.writes&&!plan.cleans;
+	adreno_gfx_cache_plan_free(&plan);
+	if(!valid){error=EIO;goto out;}
+	mixed.cmd.to.x=dst.width;
+	if(adreno_gfx_cache_plan_build(&binding,1,&plan)!=EINVAL){error=EIO;goto out;}
 	error=0;
 out:
 	free(cpu),free(ram),free(expected),free(mask);

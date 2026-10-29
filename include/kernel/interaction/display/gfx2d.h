@@ -32,7 +32,7 @@ struct gfx_bo{
 	shmem_kmapping*mapping;
 	gfx_bo_mapping*mappings;
 	unsigned refs;
-	bool writable;
+	bool writable,uncached;
 };
 
 struct gfx2d_op{

@@ -212,7 +212,7 @@ void window_client_unbind_surface(window_client*client){
 }
 
 int window_staging_alloc(
-	size_t width,size_t height,color_format format,size_t minimum_map,window_staging*result
+	size_t width,size_t height,color_format format,size_t minimum_map,bool uncached,window_staging*result
 ){
 	size_t bytes,stride,size,map_size;
 	int r;
@@ -229,7 +229,10 @@ int window_staging_alloc(
 	 * Sealed against changing size, as the bus shares only memory that
 	 * cannot shrink under its readers, and kept mapped here for drawing.
 	 */
-	if((r=shmem_file_create("window",map_size,FILE_READ|FILE_WRITE,&result->memfd))!=0)return r;
+	r=uncached?shmem_file_create_uncached("window",map_size,FILE_READ|FILE_WRITE,&result->memfd):
+		shmem_file_create("window",map_size,FILE_READ|FILE_WRITE,&result->memfd);
+	if(r==ENOTSUP&&uncached)r=shmem_file_create("window",map_size,FILE_READ|FILE_WRITE,&result->memfd);
+	if(r)return r;
 	shmem_allow_sealing(result->memfd);
 	if((r=shmem_add_seals(result->memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=0||
 		(r=shmem_kmap(result->memfd,0,map_size,true,&result->mapping,&result->buffer))!=0){

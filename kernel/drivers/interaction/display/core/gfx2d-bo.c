@@ -31,7 +31,7 @@ int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,colo
 	if(shm->writable&&!(shm->file->flags&FILE_WRITE))return EACCES;
 	if(!(bo=zalloc(sizeof(*bo))))return ENOMEM;
 	*bo=(gfx_bo){.width=w,.height=h,.stride=stride,.size=size,.format=fmt,
-		.offset=shm->offset,.refs=1,.writable=shm->writable};
+		.offset=shm->offset,.refs=1,.writable=shm->writable,.uncached=file_mapping_uncached(shm->file)};
 	r=shmem_kmap(shm->file,shm->offset,size,shm->writable,&bo->mapping,&bo->cpu);
 	if(r)goto fail;
 	bo->npages=round_up(shm->offset%PAGE_SIZE+size,PAGE_SIZE)/PAGE_SIZE;
@@ -59,7 +59,9 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 	if(!stride)stride=(size_t)w*(fmt==FORMAT_A8?1:color_format_bytes(fmt));
 	CHKRET(gfx_bo_size(w,h,stride,fmt,&size));
 	shm.size=size;
-	CHKRET(shmem_file_create("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file));
+	r=shmem_file_create_uncached("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file);
+	if(r==ENOTSUP)r=shmem_file_create("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file);
+	if(r)return r;
 	shmem_allow_sealing(shm.file);
 	r=shmem_add_seals(shm.file,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW);
 	if(!r)r=gfx_bo_import(&shm,w,h,stride,fmt,out);
