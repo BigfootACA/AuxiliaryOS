@@ -189,6 +189,21 @@ static __attribute__((noinline)) void test_store(void){
 	store.file_path="/tmp/logd-age",store.max_age=1000000,store.maintenance=logd_now()-1000000;
 	logd_summaries(&store);
 	check(access("/tmp/logd-age",F_OK)<0&&access("/tmp/logd-age.1",F_OK)<0,"age retention removes active and rotated segments by their oldest record");
+	int console[2];
+	if(!pipe(console)){
+		char line[256];
+		ssize_t n;
+		store.console=console[1],store.console_level=AUX_LOG_INFO;
+		b->tokens=1;
+		strcpy(busy.message,"console line");
+		logd_push(&store,&busy);
+		n=read(console[0],line,sizeof(line)-1);
+		line[n>0?n:0]=0;
+		check(n>1&&line[n-2]=='\r'&&line[n-1]=='\n'&&strstr(line,"console line"),
+			"console echo ends every record in CRLF");
+		close(console[0]),close(console[1]);
+		store.console=-1;
+	}else check(false,"create console echo pipe");
 	logd_free(&store);
 }
 

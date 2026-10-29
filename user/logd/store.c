@@ -206,13 +206,19 @@ static void store(logd*d,logd_source*s,const aux_log_record*r){
 	snprintf(slot->record.boot,sizeof(slot->record.boot),"%s",d->boot);
 	s->records++;
 	d->dirty=true;
-	if(!(line=malloc(8192)))return;
+	/* Two extra bytes let the console copy end in CRLF in one write. */
+	if(!(line=malloc(8194)))return;
 	n=aux_log_json(&slot->record,line,8192);
 	if(n>0&&n<8192)file_write(d,line,(size_t)n);
 	/* Kernel records already have a console backend. Never echo them. */
 	if(strcmp(r->source,"kernel")&&r->level<=d->console_level&&d->console>=0){
 		n=aux_log_format(&slot->record,line,8192);
-		if(n>0&&n<8192)(void)write(d->console,line,(size_t)n);
+		if(n>0&&n<8192){
+			if(line[n-1]=='\n')n--;
+			if(n&&line[n-1]=='\r')n--;
+			line[n++]='\r',line[n++]='\n',line[n]=0;
+			(void)write(d->console,line,(size_t)n);
+		}
 	}
 	free(line);
 }
