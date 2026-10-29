@@ -10,7 +10,7 @@
 #endif
 
 #define IMAGE_PLUGIN_ABI_MAJOR 1U
-#define IMAGE_PLUGIN_ABI_MINOR 0U
+#define IMAGE_PLUGIN_ABI_MINOR 1U
 #define IMAGE_PLUGIN_ENTRY "aux_image_plugin_entry_v1"
 
 typedef struct image_input{
@@ -39,6 +39,7 @@ typedef struct image_backend{
 	const char*name;
 	const char*mime;
 	const char*extensions;
+	image_encoding encoding;
 	int(*probe)(const image_input*,const char*mime,const char*extension);
 	int(*info)(const image_input*,const image_limits*,inspected_image*);
 	int(*decode)(const image_input*,const image_limits*,bool animate,image_output*);

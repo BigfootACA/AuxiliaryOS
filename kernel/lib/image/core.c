@@ -185,15 +185,6 @@ static unsigned hint_score(const image_backend*backend,const char*mime,const cha
 	return 0;
 }
 
-static image_encoding backend_encoding(const char*name){
-	if(!strcmp(name,"png"))return IMAGE_ENCODING_PNG;
-	if(!strcmp(name,"jpeg"))return IMAGE_ENCODING_JPEG;
-	if(!strcmp(name,"webp"))return IMAGE_ENCODING_WEBP;
-	if(!strcmp(name,"gif"))return IMAGE_ENCODING_GIF;
-	if(!strcmp(name,"qoi"))return IMAGE_ENCODING_QOI;
-	return IMAGE_ENCODING_UNKNOWN;
-}
-
 static const image_backend*backend_probe(
 	const image_input*input,const char*mime,const char*extension,
 	bool hints,image_encoding*encoding,unsigned*result_score
@@ -216,7 +207,7 @@ static const image_backend*backend_probe(
 			best_score=score;
 		}
 	}
-	if(encoding&&best)*encoding=backend_encoding(best->name);
+	if(encoding&&best)*encoding=best->encoding;
 	if(result_score)*result_score=best_score;
 	return best;
 }
@@ -224,7 +215,7 @@ static const image_backend*backend_probe(
 static const image_backend*backend_find(image_encoding encoding){
 	if(backend_ensure())return NULL;
 	for(size_t index=0;index<backend_count;index++)
-		if(backend_encoding(backends[index]->name)==encoding)return backends[index];
+		if(backends[index]->encoding==encoding)return backends[index];
 	return NULL;
 }
 

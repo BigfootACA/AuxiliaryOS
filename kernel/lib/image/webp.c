@@ -259,6 +259,7 @@ static const image_backend image_backend_webp={
 	.struct_size=sizeof(image_backend),
 	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
 	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
+	.encoding=IMAGE_ENCODING_WEBP,
 	.name="webp",
 	.mime="image/webp",
 	.extensions="webp",

@@ -88,6 +88,7 @@ const image_backend image_backend_qoi={
 	.struct_size=sizeof(image_backend),
 	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
 	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
+	.encoding=IMAGE_ENCODING_QOI,
 	.name="qoi",
 	.mime="image/qoi",
 	.extensions="qoi",
