@@ -55,7 +55,8 @@ class Desktop:
                        check=True, stderr=subprocess.PIPE)
         self.process = subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
-            "-initrd", str(build / "test-initramfs.cpio"), "-append", "loglevel=6",
+            "-initrd", str(build / "test-initramfs.cpio"), "-append",
+            "loglevel=6 usb_gadget_functions=adb",
             "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
             "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
             f"logfile={output}/serial.log", "-serial", "chardev:con",

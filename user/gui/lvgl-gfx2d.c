@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"lvgl-gfx2d.h"
+#include<defines.h>
 #include<draw/lv_draw_private.h>
 #include<draw/lv_draw_label_private.h>
 #include<draw/lv_draw_mask_private.h>
@@ -58,6 +59,8 @@ typedef struct aux_gfx_target{
 	uint64_t dispatch_us,record_us,submit_us,wait_us,scan_steps;
 	uint64_t layer_us,upload_us,copyback_us,upload_bytes,copyback_bytes;
 	bool profile;
+	bool inventory;
+	uint64_t commands[GFX2D_OP_COUNT],tasks[32],fallbacks[32];
 	aux_lv_gfx2d_stats stats;
 	gui_gfx2d_list pending;
 	lv_draw_task_t*pending_task[GFX2D_MAX_OPS];
@@ -108,6 +111,10 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 	uint64_t seq,hw=0,sw=0;
 	uint64_t start=t->profile?now_us():0;
 	int r;
+	if(t->inventory)for(size_t i=0;i<list->count;i++){
+		unsigned op=list->ops[i].op;
+		if(op<GFX2D_OP_COUNT)t->commands[op]++;
+	}
 	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
 	if(t->profile)t->submit_us+=now_us()-start,start=now_us();
 	t->frame_submits++;
@@ -695,6 +702,7 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 		int32_t r=unit->software[i].dispatch(base,layer);
 		if(t&&pending&&r>0){
 			t->stats.software_tasks++;
+			if(t->inventory&&type<ARRAY_SIZE(t->tasks))t->tasks[type]++;
 			aux_gfx_layer*entry=layer_find(t,layer);
 			if(entry)entry->upload=true;
 			if(type<32&&!(t->reported_software&(1U<<type))&&diagnostics()){
@@ -760,6 +768,7 @@ static int32_t dispatch_tasks(lv_draw_unit_t*base,lv_layer_t*layer){
 	errno=0;
 	if(!supported(u,layer,task)||render(u,layer,task)<0){
 		int saved=errno;
+		if(t&&t->inventory&&task->type<ARRAY_SIZE(t->fallbacks))t->fallbacks[task->type]++;
 		if(t&&task->type<32&&!(t->reported_fallback&(1U<<task->type))&&diagnostics()){
 			t->reported_fallback|=1U<<task->type;
 			fprintf(stderr,"gfx2d fallback: task=%u format=%u error=%s\n",
@@ -768,7 +777,10 @@ static int32_t dispatch_tasks(lv_draw_unit_t*base,lv_layer_t*layer){
 		errno=saved;
 		if(t&&(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN||errno==EBADF))t->failed=true;
 		task->preferred_draw_unit_id=1,task->preference_score=100;
-	}else task->state=t&&queued(t,task)?LV_DRAW_TASK_STATE_IN_PROGRESS:LV_DRAW_TASK_STATE_READY;
+	}else{
+		if(t&&t->inventory&&task->type<ARRAY_SIZE(t->tasks))t->tasks[task->type]++;
+		task->state=t&&queued(t,task)?LV_DRAW_TASK_STATE_IN_PROGRESS:LV_DRAW_TASK_STATE_READY;
+	}
 	lv_draw_dispatch_request();
 	return 1;
 }
@@ -838,6 +850,14 @@ static void target_release(aux_gfx_target*t){
 	(void)lv_obj_remove_event_cb_with_user_data(lv_display_get_layer_sys(t->display),generation_done,t);
 	if(t->display->layer_deinit==layer_deinit)t->display->layer_deinit=t->layer_deinit;
 	(void)flush_target(t);
+	if(t->inventory){
+		for(unsigned i=0;i<ARRAY_SIZE(t->commands);i++)if(t->commands[i])
+			fprintf(stderr,"gfx2d inventory: command=%u count=%llu\n",i,
+				(unsigned long long)t->commands[i]);
+		for(unsigned i=0;i<ARRAY_SIZE(t->tasks);i++)if(t->tasks[i]||t->fallbacks[i])
+			fprintf(stderr,"gfx2d inventory: task=%u count=%llu fallback=%llu\n",i,
+				(unsigned long long)t->tasks[i],(unsigned long long)t->fallbacks[i]);
+	}
 	gui_gfx2d_fini(&t->pending);
 	if(t->dest.id)(void)gui_gfx2d_bo_release(t->client,&t->dest);
 	while(t->layers){
@@ -925,6 +945,8 @@ void aux_lv_gfx2d_display_attach(void*display,void*client){
 	t->display=display,t->client=client,t->next=unit->targets,unit->targets=t;
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	t->profile=profile&&strcmp(profile,"0");
+	const char*inventory=getenv("AUX_LV_GFX2D_INVENTORY");
+	t->inventory=inventory&&strcmp(inventory,"0");
 	t->layer_deinit=t->display->layer_deinit,t->display->layer_deinit=layer_deinit;
 	lv_display_add_event_cb(display,render_begin,LV_EVENT_RENDER_START,t);
 	lv_obj_add_event_cb(lv_display_get_layer_sys(display),generation_done,LV_EVENT_DRAW_POST_END,t);
