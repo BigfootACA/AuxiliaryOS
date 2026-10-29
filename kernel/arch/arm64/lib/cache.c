@@ -41,6 +41,11 @@ static uintn_t cache_type;
 void arm_cache_type_note(void){
 	uintn_t own=arm_read_cache_info(),old=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
 	while(!__atomic_compare_exchange_n(&cache_type,&old,arm64_cache_type_fold(old,own),true,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
+	uintn_t noted=arm64_cache_type_fold(old,own);
+	if(noted!=old){
+		log_info("exec-cache: system CTR=%#llx alias=%u",
+			(unsigned long long)(noted&~ICACHE_ALIASING),(unsigned)!!(noted&ICACHE_ALIASING));
+	}
 	uint64_t saved,clidr,mmfr2,ccsidr=0;
 	uintn_t flags=irq_save();
 	asm volatile("mrs %0, csselr_el1":"=r"(saved));
@@ -55,14 +60,9 @@ void arm_cache_type_note(void){
 	asm volatile("msr csselr_el1, %0; isb"::"r"(saved):"memory");
 	irq_restore(flags);
 	bool wide=((mmfr2>>20)&15)!=0;
-	log_info("exec-cache: mpidr=%#llx CTR_EL0=%#llx IDC=%u DIC=%u L1Ip=%u alias=%u system_alias=%u",
+	log_debug("exec-cache: mpidr=%#llx CTR=%#llx CCSIDR=%#llx way_bytes=%llu",
 		(unsigned long long)arm_read_mpidr(),(unsigned long long)own,
-		(unsigned)!!(own&CTR_IDC),(unsigned)!!(own&CTR_DIC),
-		(unsigned)((own>>14)&3),(unsigned)arm64_icache_aliasing(own),
-		(unsigned)!!(__atomic_load_n(&cache_type,__ATOMIC_ACQUIRE)&ICACHE_ALIASING));
-	log_info("exec-cache: mpidr=%#llx CCSIDR_EL1=%#llx L1kind=%u CCIDX=%u way_bytes=%llu",
-		(unsigned long long)arm_read_mpidr(),(unsigned long long)ccsidr,
-		kind,(unsigned)((mmfr2>>20)&15),
+		(unsigned long long)ccsidr,
 		(unsigned long long)(kind==1||kind==3||kind==4?arm64_icache_way_size(ccsidr,wide):0));
 }
 
