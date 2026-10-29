@@ -24,7 +24,7 @@ typedef struct sd_test{
 	uint32_t bus_modes;
 	mmc_timing timing;
 	mmc_signal_voltage voltage;
-	unsigned width,block_length,reads,largest,clock;
+	unsigned int width, block_length, reads, largest, clock, ios_voltage;
 	unsigned switch_mode,voltage_switches,tuning_calls;
 	unsigned fail_opcode;
 	bool spec3,tuning_fail,fail_voltage;
@@ -92,7 +92,9 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 static int sd_test_ios(mmc_host*host,unsigned clock,unsigned width,bool power){
 	sd_test*test=container_of(host,sd_test,host);
 	(void)clock,(void)power;
-	test->width=width,test->clock=clock;
+	test->width = width;
+	test->clock = clock;
+	test->ios_voltage = host->signal_voltage;
 	return 0;
 }
 
@@ -231,9 +233,11 @@ static int mmc_sd_selftest(void){
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
 	check(!(r=mmc_sd_attach(&test.host)),"attach when tuning will fail");
 	if(!r){
-		check(test.timing==MMC_TIMING_LEGACY&&test.clock==25000000&&
-			test.voltage==MMC_SIGNAL_VOLTAGE_330,
-			"tuning failure returns the card to 25 MHz default speed");
+		check(test.timing == MMC_TIMING_LEGACY &&
+		      test.clock == 25000000 && test.width == 4 &&
+		      test.voltage == MMC_SIGNAL_VOLTAGE_330 &&
+		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330,
+			"tuning failure returns the card to 25 MHz, 4-bit, 3.3 V");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer),
 			"the fallback card remains readable");
 		check(!mmc_sd_detach(&test.host),"remove the fallback card");
@@ -242,9 +246,12 @@ static int mmc_sd_selftest(void){
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
 	check(!(r=mmc_sd_attach(&test.host)),"attach when the 1.8 V switch fails");
 	if(!r){
-		check(test.timing==MMC_TIMING_LEGACY&&test.clock==25000000&&
+		check(test.timing == MMC_TIMING_LEGACY &&
+		      test.clock == 25000000 && test.width == 4 &&
+		      test.voltage == MMC_SIGNAL_VOLTAGE_330 &&
+		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330 &&
 			test.tuning_calls==0,
-			"a failed voltage switch keeps the card at 25 MHz");
+			"a failed voltage switch keeps 25 MHz, 4-bit, 3.3 V");
 		check(!mmc_sd_detach(&test.host),"remove the voltage-fallback card");
 	}
 	test.fail_voltage=false;

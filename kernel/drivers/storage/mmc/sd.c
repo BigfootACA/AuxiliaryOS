@@ -57,9 +57,9 @@ static int sd_set_bus_mode(mmc_card*card,uint8_t mode,mmc_timing timing,unsigned
 
 static void sd_default_speed(mmc_card*card){
 	mmc_host*host=card->host;
+	(void)mmc_set_signal_voltage(host, MMC_SIGNAL_VOLTAGE_330);
 	(void)mmc_set_timing(host,MMC_TIMING_LEGACY);
 	(void)mmc_set_ios(host,MIN(host->f_max,25000000U),4,true);
-	(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
 }
 
 static bool sd_select_uhs_mode(mmc_card*card,uint32_t bus_mode,uint8_t*mode,
