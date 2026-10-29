@@ -121,6 +121,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-console-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm64-cache-plan-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm64-icache-policy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ramoops-selftest.c.o
 endif
 include $(TOPDIR)/kernel/tests/drivers/usb-selftest/Makefile

@@ -506,6 +506,9 @@ void mmu_item_set_block(
 		TABLE_DESC_BLOCK_L3:
 		TABLE_DESC_BLOCK;
 	tmp.page=ADDR_TO_PAGE(phys);
+	/* Sync every executable user leaf, including pinned and PFNMAP pages. */
+	if(tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
+		cache_inv_ins((void*)mm_phys_to_virt(phys),MMU_BLOCK_SIZE(level));
 	bool replaced=item->valid;
 	item->value=tmp.value;
 	mem_barrier();

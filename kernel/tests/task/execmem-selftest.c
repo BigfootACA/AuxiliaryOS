@@ -3,6 +3,7 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<string.h>
 #include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/vma.h>
@@ -21,7 +22,7 @@
 #define TEST_STACK  0x2230000
 
 extern const char execmem_reader_start[],execmem_reader_end[];
-typedef struct execmem_probe{ int reader; }execmem_probe;
+typedef struct execmem_probe{ int reader;unsigned mode; }execmem_probe;
 
 static int wait_signal(mm_struct*mm,unsigned offset,uint32_t expected){
 	uint64_t end=timer_read_milliseconds()+5000;
@@ -39,14 +40,17 @@ static int publish_test(void*data){
 	execmem_probe*probe=data;
 	mm_struct*mm=mm_new();
 	task*reader=NULL;
+	mm_pinned_region*pinned=NULL;
 	bool started=false;
 	int error=ENOMEM,code=0;
 	exec_image image={0};
 	if(!mm)return error;
 	if(mm_map_area(mm,READER_CODE,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)||
-		mm_map_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)||
 		mm_map_area(mm,TEST_DATA,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)||
 		mm_map_area(mm,TEST_STACK,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0))goto done;
+	if(probe->mode==1){
+		if(!(pinned=mm_pinned_alloc(0))||mm_map_pinned(mm,TEST_CODE,pinned,0,PAGE_SIZE,VM_READ|VM_WRITE))goto done;
+	}else if(mm_map_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|(probe->mode==2?VM_EXEC:VM_WRITE),VM_PRIVATE|VM_ANON,NULL,0))goto done;
 	size_t len=execmem_reader_end-execmem_reader_start;
 	if(len>PAGE_SIZE||mm_copy_to_user(mm,READER_CODE,execmem_reader_start,len)||
 		mm_protect_area(mm,READER_CODE,PAGE_SIZE,VM_READ|VM_EXEC))goto done;
@@ -61,7 +65,14 @@ static int publish_test(void*data){
 	if((error=wait_signal(mm,12,1)))goto done;
 	for(unsigned i=1;i<=32;i++){
 		uint32_t words[]={0x52800000|(i<<5),0xd65f03c0};
-		if((error=mm_protect_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE))||
+		if(probe->mode==2){
+			if((error=mm_zero_user(mm,TEST_CODE,sizeof(words)))||
+				(error=mm_write_user(mm,TEST_CODE,words,sizeof(words))))break;
+		}else if(pinned){
+			if((error=mm_protect_pinned(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE)))break;
+			memcpy(mm_pinned_data(pinned),words,sizeof(words));
+			if((error=mm_protect_pinned(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_EXEC)))break;
+		}else if((error=mm_protect_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE))||
 			(error=mm_copy_to_user(mm,TEST_CODE,words,sizeof(words)))||
 			(error=mm_protect_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_EXEC)))break;
 		mem_barrier();
@@ -82,6 +93,7 @@ done:
 	}else if(reader)user_task_discard(reader);
 	exec_image_discard(&image);
 	mm_unref(mm);
+	mm_pinned_unref(pinned);
 	return error;
 }
 
@@ -92,16 +104,20 @@ static int execmem_selftest(void){
 			if(first<0)first=(int)i;else{ second=(int)i;break; }
 		}
 	if(second<0)return ENODEV;
-	execmem_probe probe={.reader=second};
-	task*writer=task_create_kernel_ex("execmem-publisher",publish_test,&probe,TASK_PRIORITY_DEFAULT,false);
-	if(!writer)return ENOMEM;
-	int error=task_bind_cpu(writer,first),code=0;
-	if(!error)error=task_start(writer);
-	if(error){ task_free(writer);return error; }
-	error=task_join(writer,&code);
-	if(!error)error=code;
-	log_info("execmem SMP self test done: %u passed, %u failed",error?0:32,error?1:0);
-	return error;
+	for(unsigned mode=0;mode<3;mode++){
+		execmem_probe probe={.reader=second,.mode=mode};
+		task*writer=task_create_kernel_ex("execmem-publisher",publish_test,&probe,TASK_PRIORITY_DEFAULT,false);
+		if(!writer)return ENOMEM;
+		int error=task_bind_cpu(writer,first),code=0;
+		if(!error)error=task_start(writer);
+		if(error){ task_free(writer);return error; }
+		error=task_join(writer,&code);
+		if(!error)error=code;
+		const char*name=mode==2?"kernel-write":mode==1?"pinned":"SMP";
+		log_info("execmem %s self test done: %u passed, %u failed",name,error?0:32,error?1:0);
+		if(error)return error;
+	}
+	return 0;
 }
 
 REGISTER_DRIVER_SELFTEST(execmem,"execmem","cross-CPU user code publication",execmem_selftest,SELFTEST_ALLOW_ENODEV);
