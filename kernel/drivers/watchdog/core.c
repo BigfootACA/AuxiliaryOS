@@ -181,6 +181,15 @@ static unsigned watchdog_stalled_cpu(uint64_t*ticks){
 			ticks[i]=UINT64_MAX;
 			continue;
 		}
+		/*
+		 * An idle CPU sleeps until the next timer deadline with a oneshot
+		 * clockevent, so its tick counter legitimately stops advancing.
+		 * Only a task that holds the CPU without ticking has stalled.
+		 */
+		if(c->task&&c->task->is_idle){
+			ticks[i]=UINT64_MAX;
+			continue;
+		}
 		if(!sched_cpu_ticks(i,&now)||!now){
 			ticks[i]=UINT64_MAX;
 			continue;
