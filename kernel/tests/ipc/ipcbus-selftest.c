@@ -10,10 +10,14 @@
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/mm/fault.h>
+#include<kernel/mm/oom.h>
 #include<kernel/mm/shmem.h>
 #include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
+#define FRAGMENT_PATH "/kernel/test/ipcbus-fragmented"
+#define FRAGMENT_ENTRIES 65537U
 
 static unsigned passed,failed;
 // values sent by this test are written here, on the heap
@@ -282,6 +286,49 @@ static void test_events(void){
 	ipcbus_kchannel_destroy(ch);
 	ipcbus_kconn_destroy(c1);
 	ipcbus_kconn_destroy(c2);
+}
+
+static void test_fragmented_growth(void){
+	page**pages=NULL;
+	page*block;
+	ipcbus_entry**entries=NULL;
+	ipcbus_pool pool;
+	size_t cap,held=0,i,created=0;
+	uint64_t oom_before;
+	char name[24];
+	bool pool_ready=false,good;
+	cap=mm_page_free_count()+1024;
+	pages=vzalloc(cap*sizeof(*pages));
+	entries=vzalloc(FRAGMENT_ENTRIES*sizeof(*entries));
+	if(!check(pages&&entries,"allocate fragmentation and namespace bookkeeping"))goto out;
+	while(held<cap&&(pages[held]=alloc_pages_flags(0,0)))held++;
+	check(held&&held<=cap,"consume every free page above the low watermark");
+	if(!held)goto out;
+	/* Held and free pages now alternate, so no two free pages are buddies. */
+	for(i=1;i<held;i+=2){
+		free_page(pages[i]);
+		pages[i]=NULL;
+	}
+	oom_before=oom_event_count();
+	block=alloc_pages_flags(10,MM_ALLOC_DEFAULT);
+	check(!block,"fragmented memory refuses one large contiguous allocation");
+	if(block)free_pages(block,10);
+	check(oom_event_count()==oom_before,"a fragmented high-order failure does not start an OOM event");
+	good=!ipcbus_pool_init(&pool,IPCBUS_POOL_MAX);
+	pool_ready=good;
+	check(good,"a maximum receive pool is built from scattered pages");
+	for(created=0;created<FRAGMENT_ENTRIES;created++){
+		snprintf(name,sizeof(name),"frag-%u",(unsigned)created);
+		if(ipcbus_entry_get(IPCBUS_KIND_PROPERTY,FRAGMENT_PATH,name,true,&entries[created]))break;
+	}
+	check(created==FRAGMENT_ENTRIES,
+		"the namespace grows beyond 65536 entries without contiguous backing");
+	out:
+	if(pool_ready)ipcbus_pool_fini(&pool);
+	for(i=0;i<created;i++)ipcbus_entry_put(entries[i]);
+	for(i=0;i<held;i++)if(pages[i])free_page(pages[i]);
+	vfree(entries);
+	vfree(pages);
 }
 
 static void test_overflow(void){
@@ -1321,6 +1368,7 @@ static int ipcbus_selftest(void){
 	test_values();
 	test_names();
 	test_events();
+	test_fragmented_growth();
 	test_overflow();
 	test_pool();
 	test_kmethod();

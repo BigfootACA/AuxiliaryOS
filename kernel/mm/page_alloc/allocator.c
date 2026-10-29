@@ -302,8 +302,11 @@ static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pf
 		p=mm_compact_alloc(order,flags);
 		if(p)return p;
 	}
-	/* One OOM victim, one bounded release wait, and one final retry. */
-	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)){
+	/* Only memory pressure warrants a victim; fragmentation does not. */
+	free=mm_page_free_count();
+	mm_page_watermarks_get(&wm);
+	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)&&
+		(free<need||(!has_bit(flags,MM_ALLOC_RESERVE)&&free-need<wm.low))){
 		if(!oom_handle_allocation(order,flags))goto no_oom_retry;
 		irq_flags=spinlock_lock_irqsave(&page_lock);
 		p=alloc_pages_locked(order,MM_WMARK_MIN,flags,max_pfn);
