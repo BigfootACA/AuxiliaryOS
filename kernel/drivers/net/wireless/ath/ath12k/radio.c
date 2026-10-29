@@ -182,8 +182,11 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	r->stage="peer association";
 	const struct cfg80211_bss*bss=&vif->wdev->bss;
 	if((error=parameter(r,0x8002,0)))goto fail;
-	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,1|(vif->wdev->privacy?0x10:0),
+	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,vif->assoc_capability,
 		bss->freq,bss->ies,bss->ie_len,vif->wdev->mfp)))goto fail;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k association policy: caps %#x flags %#x rate caps %#x NSS %u PHY %u legacy rates %u HT rates %u",
+		get32(command.data+32),get32(command.data+28),get32(command.data+52),get32(command.data+56),
+		get32(command.data+64),get32(command.data+76),get32(command.data+80));
 	if((error=ath12k_transport_command(r->ar,&command,r->assoc_confirm?&reply:NULL)))goto fail;
 	words[1]=vif->aid;
 	memcpy(words+2,vif->bssid,6);
@@ -216,6 +219,11 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 	error=ath12k_wmi_install_key(&command,0,vif->bssid,key->keyidx,key->pairwise,
 		operation==SET_KEY?cipher:0,operation==SET_KEY?key->key:NULL,
 		operation==SET_KEY?key->keylen:0,pn);
+	if(!error)dev_info(r->ar->mhi.cntrl_dev,
+		"ath12k key request: vdev 0 peer %02x:%02x:%02x:%02x:%02x:%02x index %u flags %#x cipher %u length %u RSC %llu",
+		vif->bssid[0],vif->bssid[1],vif->bssid[2],vif->bssid[3],vif->bssid[4],vif->bssid[5],
+		key->keyidx,!key->pairwise,operation==SET_KEY?cipher:0,operation==SET_KEY?key->keylen:0,
+		(unsigned long long)pn);
 	if(!error)error=ath12k_transport_command(r->ar,&command,&reply);
 	crypto_memzero(&command,sizeof(command));
 	if(!error&&key->pairwise&&key->cipher==WLAN_CIPHER_SUITE_CCMP)

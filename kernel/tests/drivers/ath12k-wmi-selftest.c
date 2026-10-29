@@ -455,6 +455,8 @@ static int wmi_selftest(void){
 	uint8_t secure_ies[]={1,1,0x8c,48,2,1,0};
 	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),false));
 	check(word(control.data,28)==4&&word(control.data,32)==0x11);
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x1431,5180,secure_ies,sizeof(secure_ies),false));
+	check(word(control.data,32)==0x1431&&word(control.data,28)==4);
 	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),true));
 	check(word(control.data,28)==(4|BIT(27))&&!word(control.data,80));
 	uint8_t wpa_ies[]={1,1,0x8c,221,4,0,0x50,0xf2,1};

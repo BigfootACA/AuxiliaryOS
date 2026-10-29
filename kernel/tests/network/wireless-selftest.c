@@ -9,6 +9,7 @@
 
 static unsigned checks,failures;
 static unsigned prepared,detached;
+static uint16_t assoc_capability;
 static bool fail_prepare,fail_assoc;
 static unsigned country_requests,indoor_requests;
 
@@ -34,6 +35,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	(void)hw;
 	if(!vif->assoc)detached++;
+	else assoc_capability=vif->assoc_capability;
 	return vif->assoc&&fail_assoc?EIO:0;
 }
 #define CHECK(_expr) do{checks++;if(!(_expr)){log_error("wireless check line %u: %s",__LINE__,#_expr);failures++;goto out;}}while(0)
@@ -347,9 +349,12 @@ static int wireless_selftest(void){
 	CHECK(wireless_call(bus,d->path,"Connect",&w)==EIO);
 	CHECK(prepared==1&&!peer->auths&&d->state==CFG80211_IDLE);
 	fail_prepare=false;
+	peer->assoc_capability=0x0421;
 	CHECK(!wireless_call(bus,d->path,"Connect",&w));
 	CHECK(!wireless_event(bus,"Authenticate",0));
 	CHECK(!wireless_event(bus,"Associate",0));
+	CHECK(assoc_capability==0x0421&&local->vif.assoc_capability==0x0421);
+	CHECK(d->bss.capability!=assoc_capability);
 	CHECK(__atomic_load_n(&peer->auths,__ATOMIC_RELAXED)==1&&__atomic_load_n(&peer->assocs,__ATOMIC_RELAXED)==1);
 	CHECK(!net_packet_handler_register(&handler));
 	memcpy(packet,peer->addr,6);memcpy(packet+6,addr,6);

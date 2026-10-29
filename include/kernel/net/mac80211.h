@@ -42,7 +42,7 @@ struct ieee80211_hw;
 struct ieee80211_vif{
 	struct wireless_dev*wdev;
 	uint8_t addr[6],bssid[6];
-	uint16_t aid;
+	uint16_t aid,assoc_capability;
 	bool assoc;
 	void*drv_priv;
 };

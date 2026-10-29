@@ -319,6 +319,11 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 			dev_info(t->ar->mhi.cntrl_dev,"ath12k progress reply: event %x tag %u id %x expected %x",
 				event,e->tag,id,e->id);
 		if(id!=e->id)return t->diagnostic&&t->probe_wait?EPROTO:0;
+		if(event==0x5003&&e->tag==ATH12K_WMI_TAG_KEY_COMPLETE&&bytes>=24){
+			const uint8_t*mac=value+4;
+			dev_info(t->ar->mhi.cntrl_dev,"ath12k key completion: vdev %u peer %02x:%02x:%02x:%02x:%02x:%02x index %u flags %#x status %u",
+				get32(value),mac[0],mac[1],mac[2],mac[3],mac[4],mac[5],id,get32(value+16),get32(value+20));
+		}
 		t->command_result=e->status_offset!=UINT_MAX&&get32(value+e->status_offset)?EREMOTEIO:0;
 		t->command_pending=false;
 		complete(&t->command_done);

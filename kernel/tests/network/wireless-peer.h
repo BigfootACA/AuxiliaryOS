@@ -9,7 +9,7 @@ struct wireless_peer{
 	uint8_t addr[6],station[6];
 	unsigned probes,auths,assocs,data;
 	bool authenticated,associated,ignore_auth,reject_auth,ignore_assoc;
-	uint16_t seq;
+	uint16_t seq,assoc_capability;
 	bool privacy;
 	struct ieee80211_key key;
 	bool secure,handshake,msg4_protected;

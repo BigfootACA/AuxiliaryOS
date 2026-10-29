@@ -301,6 +301,10 @@ static int transport_selftest(void){
 	check(ath12k_control_event(t,key_reply,28,&handled)==EBADMSG&&t->command_pending);
 	key_reply[1]=htole32((42U<<16)|24),key_reply[7]=0;
 	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&handled&&!t->command_result);
+	t->reply.id=0,t->command_pending=true;
+	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&!handled&&t->command_pending);
+	key_reply[5]=0,key_reply[6]=0;
+	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&handled&&!t->command_result);
 	uint32_t mode_reply[]={htole32(0x4010),htole32(0x02060010),0,0,htole32(1),0};
 	t->reply=(struct ath12k_wmi_expect){.event=0x4010,.tag=518,
 		.status_offset=UINT_MAX,.minimum=16};

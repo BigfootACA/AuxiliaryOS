@@ -129,6 +129,7 @@ void ieee80211_rx_mgmt_frame(struct ieee80211_local*l,struct sk_buff*skb){
 		cancel_delayed_work(&l->mlme_work);
 		l->vif.aid=aid;
 		l->vif.assoc=!code;
+		l->vif.assoc_capability=code?0:ieee80211_get_le16(skb->data+24);
 		l->rx_sequence_valid=false;
 		if(l->ops->bss_info_changed){
 			int r=l->ops->bss_info_changed(&l->hw,&l->vif);

@@ -441,7 +441,8 @@ static void peer_receive(void*priv,struct sk_buff*skb){
 		if(__atomic_load_n(&p->ignore_assoc,__ATOMIC_RELAXED))goto out;
 		p->associated=true;
 		if(!(reply=peer_frame(p,IEEE80211_STYPE_ASSOC_RESP,h->addr2,12)))goto out;
-		reply->data[24]=1;reply->data[28]=1;reply->data[29]=0xc0;
+		ieee80211_put_le16(reply->data+24,p->assoc_capability?:1);
+		reply->data[28]=1;reply->data[29]=0xc0;
 		memcpy(reply->data+30,peer_ies+11,6);
 	}else if((fc&~IEEE80211_FCTL_PROTECTED)==(IEEE80211_FTYPE_DATA|IEEE80211_FCTL_TODS))peer_ethernet(p,skb);
 	else if(fc==IEEE80211_STYPE_DEAUTH){p->associated=false;p->authenticated=false;}
