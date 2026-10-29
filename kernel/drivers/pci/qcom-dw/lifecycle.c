@@ -377,21 +377,12 @@ static int qcom_dw_pcie_probe(device*dev){
 	if((r=qcom_pcie_interconnect_init(pcie))!=0)goto fail;
 	stage="controller resources";
 	if((r=qcom_pcie_get_resources(pcie))!=0)goto fail;
-	if(pci_pwrctrl_has_requirements(pcie->power_group)){
-		stage="deferred link work";
-		pcie->deferred.wait_boot=retain;
-		if((r=qcom_pcie_defer_link(pcie,&qcom_pcie_async_ops)))goto fail;
-		dev_info(dev,"PCIe endpoint power and link training queued");
-		return 0;
-	}
-	stage="link preparation";
-	if((r=qcom_pcie_prepare_link(pcie)))goto fail;
-	if((r=qcom_pcie_start_link(pcie))!=0){
-		dev_warn(dev,"PCIe link did not come up: %s; registering an empty host",strerror(r));
-	}
-	retain=false;
-	stage="PCI host registration";
-	if((r=qcom_pcie_publish_link(pcie)))goto fail;
+	/* Link training can wait for an empty slot or an endpoint's power
+	 * sequencer, so keep it off the probe path like Linux does. */
+	stage="deferred link work";
+	pcie->deferred.wait_boot=retain;
+	if((r=qcom_pcie_defer_link(pcie,&qcom_pcie_async_ops)))goto fail;
+	dev_info(dev,"PCIe link training queued");
 	return 0;
 fail:
 	return qcom_pcie_probe_failed(pcie,stage,r,retain);

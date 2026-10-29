@@ -103,6 +103,15 @@ static void link_work(work_struct*work){
 		if(timer_read_milliseconds()-deferred->started>=deferred->timeout_ms){
 			if(!deferred->timed_out){
 				ops->diagnose(pcie);
+				/* An idle root still owns a valid host bridge.  Register it
+				 * once instead of retrying a link that has no endpoint. */
+				if(!pcie->cfg->downstream_binding){
+					r=ops->publish(pcie);
+					if(r)goto failed;
+					dev_info(pcie->dev,"PCIe link did not come up; registering an empty host");
+					__atomic_store_n(&deferred->completed,true,__ATOMIC_RELEASE);
+					goto done;
+				}
 				dev_info(pcie->dev,"PCIe training pending; enumeration will follow link-up");
 				deferred->timed_out=true;
 			}

@@ -604,6 +604,7 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	host->registering = false;
 	spinlock_unlock(&pci_lock);
 	pci_bind_all(NULL);
+	device_probe_subtree(host->dev);
 	log_info("PCI domain %u: buses %u-%u, %u functions",host->domain.number,host->bus_start,host->bus_end,host->device_count);
 	return 0;
 }

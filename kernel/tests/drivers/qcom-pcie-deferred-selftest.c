@@ -10,7 +10,7 @@ typedef struct qcom_deferred_test{
 	device dev;
 	unsigned prepares,readies,publishes,releases,diagnoses;
 	unsigned entered,teardowns;
-	bool hold;
+	bool hold,idle_timeout;
 }qcom_deferred_test;
 
 static qcom_deferred_test*deferred_test(qcom_pcie*pcie){
@@ -18,7 +18,9 @@ static qcom_deferred_test*deferred_test(qcom_pcie*pcie){
 }
 
 static int deferred_prepare(qcom_pcie*pcie){
-	deferred_test(pcie)->prepares++;
+	qcom_deferred_test*test=deferred_test(pcie);
+	test->prepares++;
+	if(test->idle_timeout)pcie->deferred.timeout_ms=0;
 	return 0;
 }
 
@@ -78,9 +80,11 @@ static bool deferred_wait(unsigned*value){
 static int qcom_pcie_deferred_selftest(void){
 	qcom_deferred_test*held=deferred_setup(true);
 	qcom_deferred_test*teardown=deferred_setup(false);
+	qcom_deferred_test*idle=deferred_setup(false);
+	qcom_deferred_test*pending=deferred_setup(false);
 	unsigned passed=0,failed=0;
 	int r=EIO;
-	if(!held||!teardown)goto out;
+	if(!held||!teardown||!idle||!pending)goto out;
 #define check(expr,what) do{ \
 	if(!(expr)){ \
 		failed++; \
@@ -111,12 +115,36 @@ static int qcom_pcie_deferred_selftest(void){
 	check(teardown->prepares==1&&teardown->readies==1&&!teardown->publishes&&
 	      !teardown->releases&&!teardown->diagnoses,
 	      "teardown does not publish or release the incomplete link");
+	idle->idle_timeout=true;
+	check(!qcom_pcie_defer_link(&idle->pcie,&deferred_ops),
+	      "queue a link worker for an idle root");
+	check(deferred_wait(&idle->diagnoses),"an idle root reports its link state once");
+	check(deferred_wait(&idle->publishes),"an idle root publishes its empty host");
+	task_msleep(150);
+	check(idle->publishes==1&&idle->diagnoses==1&&!idle->releases&&
+	      __atomic_load_n(&idle->pcie.deferred.completed,__ATOMIC_ACQUIRE),
+	      "an idle root publishes exactly once and stops polling");
+	check(!qcom_pcie_cancel_link(&idle->pcie),"cancellation completes after an idle publish");
+	pending->idle_timeout=true;
+	pending->cfg.downstream_binding=true;
+	check(!qcom_pcie_defer_link(&pending->pcie,&deferred_ops),
+	      "queue a downstream-bound root without an endpoint");
+	check(deferred_wait(&pending->diagnoses),"a downstream root reports its link state");
+	task_msleep(150);
+	check(!pending->publishes&&!__atomic_load_n(&pending->pcie.deferred.completed,__ATOMIC_ACQUIRE)&&
+	      pending->pcie.deferred.timed_out,
+	      "a downstream-bound root stays pending for its endpoint driver");
+	check(!qcom_pcie_cancel_link(&pending->pcie),"cancellation completes for a pending downstream root");
 	r=0;
 out:
 	if(held&&held->pcie.deferred.enabled)qcom_pcie_cancel_link(&held->pcie);
 	if(teardown&&teardown->pcie.deferred.enabled)qcom_pcie_cancel_link(&teardown->pcie);
+	if(idle&&idle->pcie.deferred.enabled)qcom_pcie_cancel_link(&idle->pcie);
+	if(pending&&pending->pcie.deferred.enabled)qcom_pcie_cancel_link(&pending->pcie);
 	free(held);
 	free(teardown);
+	free(idle);
+	free(pending);
 	if(failed)log_error("%u passed, %u failed",passed,failed);
 	else if(r)log_error("deferred lifecycle self-test could not run");
 	else log_info("deferred lifecycle self-test passed: %u checks",passed);
@@ -125,4 +153,4 @@ out:
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_pcie_deferred,"qcom-pcie-deferred",
-	"Qualcomm PCIe deferred link teardown",qcom_pcie_deferred_selftest,SELFTEST_DEFAULT);
+	"Qualcomm PCIe deferred link lifecycle",qcom_pcie_deferred_selftest,SELFTEST_DEFAULT);
