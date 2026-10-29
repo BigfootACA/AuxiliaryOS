@@ -349,7 +349,7 @@ int qcom_icc_bcm_acquire(qcom_icc_provider*qp,size_t index){
 	voter=qp->voters[bcm->voter_idx];
 	name=qp->desc->num_voters?qp->desc->voters[bcm->voter_idx]:NULL;
 	if(!voter){
-		voter=qcom_icc_bcm_voter_get(qp->dev,name);
+		voter=qcom_icc_bcm_voter_get_active(qp->dev,name);
 		if(!voter)return errno?:EPROBE_DEFER;
 		qp->voters[bcm->voter_idx]=voter;
 		if(!bcm->voter_idx)qp->voter=voter;

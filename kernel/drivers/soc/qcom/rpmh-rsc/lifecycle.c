@@ -25,13 +25,12 @@ static int rpmh_rsc_find_drv(rpmh_rsc*rsc,int after){
 	return after<0?EINVAL:ENOENT;
 }
 
-static int rpmh_rsc_init_drv(rpmh_rsc*rsc){
+static int rpmh_rsc_register_drv(rpmh_rsc*rsc){
 	device*dev=rsc->dev;
 	device_mem*resource,*tcs_resource;
-	uint32_t value,id,tcs_offset,distance=0;
+	uint32_t value,tcs_offset,distance=0;
 	char resource_name[16];
 	bool legacy;
-	int r;
 	if(of_read_u32(&rsc->drv,"qcom,drv-id",&value)!=0||value>5U)
 		RET(EINVAL);
 	rsc->driver_id=(uint8_t)value;
@@ -57,21 +56,30 @@ static int rpmh_rsc_init_drv(rpmh_rsc*rsc){
 	rsc->base=(uint8_t*)(uintptr_t)resource->base;
 	rsc->size=resource->length;
 	if(rsc->size<0x10U||rsc->tcs_size<sizeof(uint32_t))RET(ERANGE);
-	id=rpmh_read(rsc,RPMH_DRV_ID);
+	rsc->tcs_stride=(uint16_t)distance;
+	spinlock_init(&rsc->lock);
+	return rpmh_register_controller(rsc);
+}
+
+static int rpmh_rsc_start_drv(rpmh_rsc*rsc){
+	uint32_t id=rpmh_read(rsc,RPMH_DRV_ID);
+	int r;
+	memzero(rsc->groups,sizeof(rsc->groups));
+	rsc->total_tcs=0;
 	rsc->major=(id>>16)&0xffU;
 	rsc->minor=(id>>8)&0xffU;
 	rsc->registers=rsc->major>=3?&rpmh_layout_v3:&rpmh_layout_v2;
-	rsc->tcs_stride=distance?(uint16_t)distance:rsc->registers->tcs_stride;
-	spinlock_init(&rsc->lock);
+	if(!rsc->tcs_stride)rsc->tcs_stride=rsc->registers->tcs_stride;
 	if((r=rpmh_parse_tcs_config(rsc))!=0){
-		dev_err(dev,"invalid TCS configuration for drv %u: %s",rsc->driver_id,strerror(r));
+		dev_err(rsc->dev,"invalid TCS configuration for drv %u: %s",
+			rsc->driver_id,strerror(r));
 		return r;
 	}
 	/* Completion is polled, so keep hardware IRQ delivery masked. Status and
 	* command completion bits remain observable without a CPU interrupt. */
 	if((r=rpmh_tcs_checked_write(rsc,rsc->registers->irq_enable,0))!=0)return r;
-	if((r=rpmh_register_controller(rsc))!=0)return r;
-	dev_info(dev,"Qualcomm RPMh RSC v%u.%u, drv %u, %u TCSes",rsc->major,rsc->minor,rsc->driver_id,rsc->total_tcs);
+	dev_info(rsc->dev,"Qualcomm RPMh RSC v%u.%u, drv %u, %u TCSes",
+		rsc->major,rsc->minor,rsc->driver_id,rsc->total_tcs);
 	return 0;
 }
 
@@ -97,7 +105,8 @@ static void rpmh_rsc_release_clocks(rpmh_rsc*rsc){
 /* A display or camera RSC sits behind its clock controller's AHB clock: on before any register is read. */
 static int rpmh_rsc_enable_clocks(rpmh_rsc*rsc){
 	int count=of_count_phandle_with_args(&rsc->dev->of,"clocks","#clock-cells"),r;
-	if(count<=0)return 0;
+	if(count<0)return of_read_bool(&rsc->dev->of,"clocks")?-count:0;
+	if(!count)return 0;
 	if((unsigned)count>RPMH_MAX_CLOCKS)return E2BIG;
 	for(unsigned i=0;i<(unsigned)count;i++){
 		clk*clock=clk_get_index(rsc->dev,i);
@@ -117,20 +126,35 @@ fail:
 	return r;
 }
 
+int rpmh_rsc_start(rpmh_rsc*rsc){
+	rpmh_rsc*owner;
+	int r;
+	if(!rsc)return EINVAL;
+	owner=rsc->owner;
+	if(!owner)return 0;
+	if(__atomic_load_n(&owner->started,__ATOMIC_ACQUIRE))return 0;
+	if((r=mutex_lock(&owner->startup_lock))!=0)return r;
+	if(owner->started){r=0;goto done;}
+	if((r=rpmh_rsc_enable_clocks(owner))!=0)goto done;
+	for(rpmh_rsc*drv=owner;drv;drv=drv->sibling)
+		if((r=rpmh_rsc_start_drv(drv))!=0)goto fail;
+	__atomic_store_n(&owner->started,true,__ATOMIC_RELEASE);
+	goto done;
+fail:
+	rpmh_rsc_release_clocks(owner);
+done:
+	mutex_unlock(&owner->startup_lock);
+	return r;
+}
+
 static int rpmh_rsc_probe(device*dev){
 	rpmh_rsc*rsc,*last;
 	int r,cleanup;
 	if(unlikely(!dev||(rsc=dev->data)==NULL))RET(EINVAL);
-	*rsc=(rpmh_rsc){.dev=dev};
+	*rsc=(rpmh_rsc){.dev=dev,.owner=rsc};
+	mutex_init(&rsc->startup_lock,"rpmh-rsc-startup");
 	if((r=rpmh_rsc_find_drv(rsc,-1))!=0)RET(r);
-	if((r=rpmh_rsc_enable_clocks(rsc))!=0){
-		if(r!=EPROBE_DEFER)dev_err(dev,"interface clock: %s",strerror(r));
-		return r;
-	}
-	if((r=rpmh_rsc_init_drv(rsc))!=0){
-		rpmh_rsc_release_clocks(rsc);
-		return r;
-	}
+	if((r=rpmh_rsc_register_drv(rsc))!=0)return r;
 	/* Every further drv@N is a controller of its own for the clients below it. */
 	for(last=rsc;;last=last->sibling){
 		rpmh_rsc*next=zalloc(sizeof(*next));
@@ -139,13 +163,22 @@ static int rpmh_rsc_probe(device*dev){
 			break;
 		}
 		next->dev=dev;
-		if((r=rpmh_rsc_find_drv(next,last->drv.node))!=0||(r=rpmh_rsc_init_drv(next))!=0){
+		next->owner=rsc;
+		r=rpmh_rsc_find_drv(next,last->drv.node);
+		if(!r)r=rpmh_rsc_register_drv(next);
+		if(r){
 			free(next);
 			break;
 		}
 		last->sibling=next;
 	}
-	if(r==ENOENT)return 0;
+	if(r==ENOENT){
+		int count=of_count_phandle_with_args(&dev->of,"clocks","#clock-cells");
+		if(count>0)return 0;
+		if(count<0&&of_read_bool(&dev->of,"clocks"))r=-count;
+		else r=rpmh_rsc_start(rsc);
+		if(!r)return 0;
+	}
 	if((cleanup=rpmh_rsc_release_siblings(rsc))!=0)return cleanup;
 	if((cleanup=rpmh_unregister_controller(rsc))!=0)return cleanup;
 	rpmh_rsc_release_clocks(rsc);
@@ -156,10 +189,13 @@ static int rpmh_rsc_remove(device*dev){
 	rpmh_rsc*rsc=dev?dev->data:NULL;
 	int r;
 	if(!rsc)return EINVAL;
-	if((r=rpmh_rsc_release_siblings(rsc))!=0)return r;
-	if((r=rpmh_unregister_controller(rsc))!=0)return r;
+	if((r=mutex_lock(&rsc->startup_lock))!=0)return r;
+	if((r=rpmh_rsc_release_siblings(rsc))!=0)goto done;
+	if((r=rpmh_unregister_controller(rsc))!=0)goto done;
 	rpmh_rsc_release_clocks(rsc);
-	return 0;
+done:
+	mutex_unlock(&rsc->startup_lock);
+	return r;
 }
 
 static const of_match rpmh_rsc_of_match[]={

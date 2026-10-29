@@ -316,7 +316,7 @@ int qcom_icc_bcm_voter_commit(bcm_voter*voter,qcom_icc_bcm*const*input,size_t co
 	return r;
 }
 
-bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
+static bcm_voter*bcm_voter_get(device*dev,const char*name,bool active){
 	of_phandle_args args;
 	bcm_voter*voter=NULL;
 	bool overflow=false;
@@ -354,6 +354,10 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 		if(!overflow)device_defer_supplier(dev,&args.node,"qcom,bcm-voters");
 		EPRET(overflow?EOVERFLOW:EPROBE_DEFER);
 	}
+	if(!active&&qcom_rpmh_client_dormant(voter->dev)){
+		qcom_icc_bcm_voter_put(voter);
+		EPRET(EPROBE_DEFER);
+	}
 	if(voter->crm_name){
 		r=mutex_lock(&voter->lock);
 		if(!r){
@@ -368,6 +372,14 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 	}
 	errno=0;
 	return voter;
+}
+
+bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
+	return bcm_voter_get(dev,name,false);
+}
+
+bcm_voter*qcom_icc_bcm_voter_get_active(device*dev,const char*name){
+	return bcm_voter_get(dev,name,true);
 }
 
 void qcom_icc_bcm_voter_put(bcm_voter*voter){

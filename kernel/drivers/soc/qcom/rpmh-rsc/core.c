@@ -106,7 +106,7 @@ static bool rpmh_node_within(of_node*node,of_node*ancestor){
 	return false;
 }
 
-static rpmh_rsc*rpmh_get_for_client(device*client){
+static rpmh_rsc*rpmh_find_for_client(device*client){
 	of_phandle_args mailbox;
 	rpmh_rsc*rsc;
 	device*ancestor;
@@ -152,13 +152,38 @@ static void rpmh_put_controller(rpmh_rsc*rsc){
 	spinlock_unlock(&rpmh_registry_lock);
 }
 
+bool qcom_rpmh_client_dormant(device*client){
+	rpmh_rsc*rsc;
+	bool dormant;
+	int saved=errno;
+	if(!client)return false;
+	rsc=rpmh_find_for_client(client);
+	dormant=rsc&&rsc->owner&&!__atomic_load_n(&rsc->owner->started,__ATOMIC_ACQUIRE);
+	rpmh_put_controller(rsc);
+	errno=saved;
+	return dormant;
+}
+
+static rpmh_rsc*rpmh_get_for_client(device*client){
+	rpmh_rsc*rsc=rpmh_find_for_client(client);
+	int r=EPROBE_DEFER;
+	if(!rsc){errno=r;return NULL;}
+	if(rsc->owner&&rsc->dev->status!=DEVICE_STARTED)goto fail;
+	if((r=rpmh_rsc_start(rsc))!=0)goto fail;
+	return rsc;
+fail:
+	rpmh_put_controller(rsc);
+	errno=r;
+	return NULL;
+}
+
 int qcom_rpmh_trace_bcm(device*client,const char*name,uint32_t address){
 	typedef struct sample{unsigned tcs,slot;uint32_t enable,data;}sample;
 	sample samples[RPMH_MAX_TCS];
 	rpmh_rsc*rsc=rpmh_get_for_client(client);
 	size_t count=0;
 	int r=0;
-	if(!rsc)return EPROBE_DEFER;
+	if(!rsc)return errno?:EPROBE_DEFER;
 	uintn_t flags=spinlock_lock_irqsave(&rsc->lock);
 	for(unsigned tcs=0;tcs<rsc->total_tcs;tcs++){
 		uint32_t enable;
@@ -482,7 +507,7 @@ int qcom_rpmh_write(
 	rpmh_rsc*rsc;
 	int r;
 	if(unlikely(!client||!commands||!count||count>QCOM_RPMH_MAX_PAYLOAD||state>QCOM_RPMH_ACTIVE_ONLY_STATE))RET(EINVAL);
-	if(!(rsc=rpmh_get_for_client(client)))RET(EPROBE_DEFER);
+	if(!(rsc=rpmh_get_for_client(client)))RET(errno?:EPROBE_DEFER);
 	r=state==QCOM_RPMH_ACTIVE_ONLY_STATE?
 		rpmh_send_active(rsc,commands,count):
 		rpmh_program_static(rsc, state, commands, count, false);
@@ -521,7 +546,7 @@ int qcom_rpmh_write_batch(device *client, qcom_rpmh_state state,
 			RET(EINVAL);
 	rsc = rpmh_get_for_client(client);
 	if (!rsc)
-		RET(EPROBE_DEFER);
+		RET(errno?:EPROBE_DEFER);
 	if (state == QCOM_RPMH_ACTIVE_ONLY_STATE) {
 		for (size_t i = 0; i < batches && !r; i++) {
 			r = rpmh_send_active(rsc, commands + offset, counts[i]);
@@ -570,7 +595,7 @@ int qcom_rpmh_flush(device *client)
 		RET(EINVAL);
 	rsc = rpmh_get_for_client(client);
 	if (!rsc)
-		RET(EPROBE_DEFER);
+		RET(errno?:EPROBE_DEFER);
 	spinlock_lock(&rsc->lock);
 	if (!rsc->dirty)
 		goto done;
@@ -613,7 +638,7 @@ int qcom_rpmh_invalidate(device*client){
 	rpmh_rsc*rsc;
 	int r=0;
 	if(unlikely(!client))RET(EINVAL);
-	if(!(rsc=rpmh_get_for_client(client)))RET(EPROBE_DEFER);
+	if(!(rsc=rpmh_get_for_client(client)))RET(errno?:EPROBE_DEFER);
 	spinlock_lock(&rsc->lock);
 	memzero(rsc->batches, sizeof(rsc->batches));
 	rsc->dirty = true;

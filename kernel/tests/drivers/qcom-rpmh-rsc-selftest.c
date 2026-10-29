@@ -3,6 +3,7 @@
 
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/qcom/icc-rpmh.h>
 
 #define RSC_TEST_REGS 16384U
 #define RSC_TEST_STRIDE 336U
@@ -147,6 +148,187 @@ static bool rsc_test_vote(rsc_test_fixture *fixture, unsigned int state,
 	return false;
 }
 
+struct rsc_lazy_fixture {
+	uint8_t storage[1536];
+	fdt tree;
+	device owner, clockdev, voterdev, consumer;
+	device_mem resource, tcs;
+	clk_hw hw, *slot;
+	clk_provider provider;
+	const driver *driver, *voter_driver;
+	uint8_t *regs, *before;
+	unsigned int enabled, disabled;
+	bool fail_enable;
+};
+
+static int rsc_lazy_clock_enable(clk_hw *hw)
+{
+	struct rsc_lazy_fixture *fixture = hw->private;
+
+	if (fixture->fail_enable)
+		return EIO;
+	fixture->enabled++;
+	return 0;
+}
+
+static void rsc_lazy_clock_disable(clk_hw *hw)
+{
+	struct rsc_lazy_fixture *fixture = hw->private;
+
+	fixture->disabled++;
+}
+
+static void rsc_test_lazy(unsigned int *passed, unsigned int *failed)
+{
+	static const clk_ops ops = {
+		.enable = rsc_lazy_clock_enable, .disable = rsc_lazy_clock_disable,
+	};
+	struct rsc_lazy_fixture *fixture = zalloc(sizeof(*fixture));
+	fdt32_t config[] = {
+		cpu_to_fdt32(RPMH_ACTIVE_TCS), cpu_to_fdt32(1),
+		cpu_to_fdt32(RPMH_SLEEP_TCS), cpu_to_fdt32(1),
+		cpu_to_fdt32(RPMH_WAKE_TCS), cpu_to_fdt32(1),
+		cpu_to_fdt32(RPMH_CONTROL_TCS), cpu_to_fdt32(0),
+	};
+	rpmh_rsc *rsc;
+	bcm_voter *voter;
+	int node, r;
+
+#define check(c, w) do { \
+	if (c) (*passed)++; \
+	else { (*failed)++; log_error("FAIL: %s", w); } \
+} while (0)
+	if (!fixture) {
+		check(false, "allocate an on-demand RSC fixture");
+		return;
+	}
+	fixture->tree = fixture->storage;
+	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "clock")) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "phandle", 1) ||
+	    fdt_setprop_u32(fixture->tree, node, "#clock-cells", 0) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "rsc")) < 0 ||
+	    fdt_setprop_string(fixture->tree, node, "compatible", "qcom,tcs-drv") ||
+	    fdt_setprop_u32(fixture->tree, node, "qcom,drv-id", 0) ||
+	    fdt_setprop_u32(fixture->tree, node, "clocks", 1) ||
+	    fdt_setprop(fixture->tree, node, "qcom,tcs-config", config, sizeof(config)) ||
+	    (node = fdt_add_subnode(fixture->tree, node, "voter")) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "phandle", 2) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "consumer")) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "qcom,bcm-voters", 2)) {
+		check(false, "construct an on-demand RSC binding");
+		goto done;
+	}
+	fixture->regs = zalloc(RSC_TEST_REGS);
+	fixture->before = malloc(RSC_TEST_REGS);
+	fixture->driver = driver_find_by_id("qcom-rpmh-rsc");
+	fixture->voter_driver = driver_find_by_id("qcom-bcm-voter");
+	if (!fixture->regs || !fixture->before || !fixture->driver || !fixture->voter_driver) {
+		check(false, "allocate on-demand RSC resources");
+		goto done;
+	}
+	fixture->owner = (device){.status = DEVICE_STARTED, .driver = fixture->driver};
+	fixture->owner.of = (of_node){.fdt = &fixture->tree,
+		.node = fdt_path_offset(fixture->tree, "/rsc")};
+	fixture->owner.data = zalloc(fixture->driver->data_size);
+	fixture->voterdev = (device){.parent = &fixture->owner, .status = DEVICE_STARTED,
+		.driver = fixture->voter_driver};
+	fixture->voterdev.of = (of_node){.fdt = &fixture->tree,
+		.node = fdt_path_offset(fixture->tree, "/rsc/voter")};
+	fixture->voterdev.data = zalloc(fixture->voter_driver->data_size);
+	fixture->consumer.of = (of_node){.fdt = &fixture->tree,
+		.node = fdt_path_offset(fixture->tree, "/consumer")};
+	if (!fixture->owner.data || !fixture->voterdev.data) {
+		check(false, "allocate on-demand RSC driver state");
+		goto done;
+	}
+	fixture->tcs = (device_mem){.base = (uintptr_t)(fixture->regs + 4096),
+		.length = RSC_TEST_REGS - 4096};
+	fixture->resource = (device_mem){.base = (uintptr_t)fixture->regs,
+		.length = 4096, .next = &fixture->tcs};
+	fixture->owner.res = &fixture->resource;
+	mmio_write32(fixture->regs, 3U << 16);
+	mmio_write32(fixture->regs + 12, 3U | (8U << RPMH_DRV_NCPT_SHIFT));
+	mmio_write32(fixture->regs + 4096, 0xa5);
+	memcpy(fixture->before, fixture->regs, RSC_TEST_REGS);
+	fixture->hw = (clk_hw){.name = "rsc-lazy-test-clock", .ops = &ops, .private = fixture};
+	fixture->clockdev.status = DEVICE_STARTED;
+	fixture->slot = &fixture->hw;
+	r = clk_hw_register(&fixture->hw);
+	check(!r, "register the on-demand RSC interface clock");
+	if (r)
+		goto done;
+	fixture->provider = (clk_provider){.dev = &fixture->clockdev,
+		.of_fdt = fixture->tree, .of_node = fdt_path_offset(fixture->tree, "/clock"),
+		.of_node_valid = true, .clocks = &fixture->slot, .num_clocks = 1};
+	r = clk_provider_register(&fixture->provider);
+	check(!r, "publish the on-demand RSC interface clock");
+	if (r)
+		goto unregister_clock;
+	check(!fdt_setprop_u32(fixture->tree, fixture->owner.of.node, "clocks", 0xdead),
+	      "construct an invalid RSC clock reference");
+	r = fixture->driver->probe(&fixture->owner);
+	check(r && !fixture->enabled && !memcmp(fixture->before, fixture->regs, RSC_TEST_REGS),
+	      "reject an invalid clock reference before hardware access");
+	check(!fdt_setprop(fixture->tree, fixture->owner.of.node, "clocks", "x", 1),
+	      "construct a truncated RSC clock property");
+	r = fixture->driver->probe(&fixture->owner);
+	check(r && !fixture->enabled && !memcmp(fixture->before, fixture->regs, RSC_TEST_REGS),
+	      "reject a truncated clock property before hardware access");
+	check(!fdt_setprop_u32(fixture->tree, fixture->owner.of.node, "clocks", 1),
+	      "restore the RSC clock reference for a clean retry");
+	r = fixture->driver->probe(&fixture->owner);
+	check(!r, "register a clocked RSC without starting hardware");
+	if (r)
+		goto unregister_provider;
+	rsc = fixture->owner.data;
+	check(!rsc->started && !rsc->registers && !fixture->enabled &&
+	      !memcmp(fixture->before, fixture->regs, RSC_TEST_REGS),
+	      "keep an unused RSC and its clocks untouched");
+	r = fixture->voter_driver->probe(&fixture->voterdev);
+	check(!r, "register voter metadata below a dormant RSC");
+	if (r)
+		goto remove_controller;
+	voter = qcom_icc_bcm_voter_get(&fixture->consumer, NULL);
+	check(!voter && errno == EPROBE_DEFER && !fixture->enabled,
+	      "leave dormant voters out of initial interconnect votes");
+	qcom_icc_bcm_voter_put(voter);
+	voter = qcom_icc_bcm_voter_get_active(&fixture->consumer, NULL);
+	check(voter && !fixture->enabled, "resolve a demanded voter without an eager transfer");
+	qcom_icc_bcm_voter_put(voter);
+	fixture->fail_enable = true;
+	check(qcom_rpmh_invalidate(&fixture->voterdev) == EIO && !rsc->started && !rsc->clock_count,
+	      "roll back a failed first activation and preserve its error");
+	fixture->fail_enable = false;
+	mmio_write32(fixture->regs + 12, 2U | (8U << RPMH_DRV_NCPT_SHIFT));
+	check(qcom_rpmh_invalidate(&fixture->voterdev) == ERANGE && !rsc->started &&
+	      !rsc->clock_count && fixture->enabled == fixture->disabled,
+	      "unwind clocks after a partially parsed hardware configuration");
+	mmio_write32(fixture->regs + 12, 3U | (8U << RPMH_DRV_NCPT_SHIFT));
+	check(!qcom_rpmh_invalidate(&fixture->voterdev) && rsc->started && fixture->enabled == 2 &&
+	      !qcom_rpmh_client_dormant(&fixture->voterdev),
+	      "start hardware on a demanded transfer");
+	check(!qcom_rpmh_invalidate(&fixture->voterdev) && fixture->enabled == 2,
+	      "reuse the initialized controller on later transfers");
+	check(rsc->major == 3 && rsc->total_tcs == 3 && !mmio_read32(fixture->regs + 4096),
+	      "initialize hardware TCS state only after enabling its clock");
+	check(!fixture->voter_driver->remove(&fixture->voterdev), "remove the demanded voter");
+remove_controller:
+	check(!fixture->driver->remove(&fixture->owner), "remove the on-demand RSC");
+	check(fixture->disabled == fixture->enabled, "release the interface clock on removal");
+unregister_provider:
+	check(!clk_provider_unregister(&fixture->provider), "unpublish the test interface clock");
+unregister_clock:
+	check(!clk_hw_unregister(&fixture->hw), "unregister the test interface clock");
+done:
+	free(fixture->voterdev.data);
+	free(fixture->owner.data);
+	free(fixture->before);
+	free(fixture->regs);
+	free(fixture);
+#undef check
+}
+
 static int qcom_rpmh_rsc_selftest(void)
 {
 	static rsc_test_fixture a, b;
@@ -171,6 +353,7 @@ static int qcom_rpmh_rsc_selftest(void)
 
 	memzero(&a, sizeof(a));
 	memzero(&b, sizeof(b));
+	rsc_test_lazy(&passed, &failed);
 	check(rpmh_layout_v2.command_stride == 20 &&
 	      rpmh_layout_v2.command_status == 0x3c &&
 	      rpmh_layout_v3.command_stride == 24 &&

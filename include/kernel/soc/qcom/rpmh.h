@@ -51,6 +51,7 @@ extern int qcom_rpmh_write_batch(device *client, qcom_rpmh_state state,
 extern int qcom_rpmh_flush(device *client);
 extern int qcom_rpmh_invalidate(device*client);
 extern int qcom_rpmh_trace_bcm(device*client,const char*name,uint32_t address);
+extern bool qcom_rpmh_client_dormant(device*client);
 
 #ifdef __cplusplus
 }

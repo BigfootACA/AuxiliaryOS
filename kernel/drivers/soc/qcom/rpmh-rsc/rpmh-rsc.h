@@ -24,6 +24,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/soc/clock.h>
+#include<kernel/task/sync.h>
 #include<platform.h>
 
 #define RPMH_TCS_TYPE_COUNT       5U
@@ -97,6 +98,9 @@ typedef struct rpmh_batch_entry {
 
 typedef struct rpmh_rsc{
 	device*dev;
+	struct rpmh_rsc*owner;
+	mutex startup_lock;
+	bool started;
 	unsigned timeouts;
 	of_node drv;
 	of_node channel;
@@ -134,6 +138,7 @@ extern int rpmh_tcs_checked_write(rpmh_rsc*rsc,size_t offset,uint32_t value);
 extern device_mem*rpmh_resource_by_name(device*dev,const char*name);
 extern int rpmh_register_controller(rpmh_rsc*rsc);
 extern int rpmh_unregister_controller(rpmh_rsc*rsc);
+extern int rpmh_rsc_start(rpmh_rsc*rsc);
 extern int rpmh_parse_tcs_config(rpmh_rsc*rsc);
 extern rpmh_cache_entry *rpmh_cache_find(rpmh_rsc *rsc,
 					 qcom_rpmh_state state,
