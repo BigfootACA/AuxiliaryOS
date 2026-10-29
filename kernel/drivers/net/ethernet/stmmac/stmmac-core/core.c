@@ -163,7 +163,6 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 		work++;
 	}
-	net_gro_flush(&gro);
 	flags=spinlock_lock_irqsave(&priv->state_lock);
 	if(priv->opened){
 		if(work){
@@ -184,6 +183,10 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 			}
 		}
 	}
+	spinlock_unlock_irqrestore(&priv->state_lock,flags);
+	/* Protocol delivery must not turn new arrivals into tiny busy polls. */
+	net_gro_flush(&gro);
+	flags=spinlock_lock_irqsave(&priv->state_lock);
 	priv->rx_active=false;
 	wait_queue_wake_all(&priv->rx_wait);
 	spinlock_unlock_irqrestore(&priv->state_lock,flags);
@@ -194,7 +197,7 @@ int stmmac_rx_worker(void*arg){
 	stmmac_priv*priv=arg;
 	for(;;){
 		uintn_t flags=spinlock_lock_irqsave(&priv->state_lock);
-		while(!priv->stopping&&(!priv->opened||(!priv->rx_pending&&!stmmac_rx_ready(priv)))){
+		while(!priv->stopping&&(!priv->opened||!priv->rx_pending)){
 			int r=wait_queue_wait_guarded_irqsave(
 				&priv->rx_wait,&priv->state_lock,&flags
 			);
