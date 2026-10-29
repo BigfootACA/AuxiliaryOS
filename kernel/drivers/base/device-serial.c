@@ -152,6 +152,49 @@ static void boot_serial_attach_parent(device*dev){
 	if((r=device_register(drv_system,dev))!=0)errno=r;
 }
 
+bool boot_serial_ramoops_path(const char*path){
+	const char*name;
+	if(!path||!*path)return false;
+	name=strrchr(path,'/');
+	name=name?name+1:path;
+	return strstr(name,"ramoops")!=NULL;
+}
+
+static bool boot_serial_ramoops_console(fdt tree,int node){
+	const void*prop;
+	int length;
+	if(!(prop=fdt_getprop(tree,node,"console-size",&length)))
+		return false;
+	return length==(int)sizeof(fdt32_t)&&fdt32_to_cpu(*(const fdt32_t*)prop);
+}
+
+static void scan_ramoops_children(fdt tree,int parent,int*console,int*other){
+	int node;
+	fdt_for_each_subnode(node,tree,parent){
+		if(!fdt_is_enabled(tree,node))continue;
+		if(!fdt_node_check_compatible(tree,node,"ramoops")||
+		   !fdt_node_check_compatible(tree,node,"qcom,ramoops")){
+			if(boot_serial_ramoops_console(tree,node)){
+				if(*console<0)*console=node;
+			}else if(*other<0)*other=node;
+		}
+		scan_ramoops_children(tree,node,console,other);
+	}
+}
+
+int boot_serial_find_ramoops(fdt tree,int root,int*offset){
+	int console=-1,other=-1,memory;
+	if(!tree||root<0||!offset)return EINVAL;
+	*offset=-1;
+	if((memory=fdt_subnode_offset(tree,root,"reserved-memory"))<0)
+		return ENOENT;
+	scan_ramoops_children(tree,memory,&console,&other);
+	if(console>=0)*offset=console;
+	else if(other>=0)*offset=other;
+	else return ENOENT;
+	return 0;
+}
+
 static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char*path,size_t len){
 	struct serial_match match={.node.off=-1};
 	char spec[256],name[512];
@@ -173,10 +216,23 @@ static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char
 	}else strlcpy(name,spec,sizeof(name));
 	len=strlen(resolved);
 	if(unlikely(len==0))return false;
-	log_info("use stdout-path %s",name);
+	log_info("use %s %s",tag,name);
 	match.path.path=resolved,match.path.len=len;
-	if(!scan_serial_driver(lst,&fdt_address,root,-1,&match))
-		r_log_warn(false,"%s %s not found",tag,name);
+	if(scan_serial_driver(lst,&fdt_address,root,-1,&match))return true;
+	if(boot_serial_ramoops_path(resolved)){
+		int node;
+		if(!boot_serial_find_ramoops(&fdt_address,root,&node)){
+			char found[256];
+			match.path.path=NULL,match.path.len=0;
+			match.node.off=node;
+			if(!fdt_get_path(fdt_address,node,found,sizeof(found))&&
+			   scan_serial_driver(lst,&fdt_address,root,-1,&match)){
+				log_info("use ramoops %s for %s",found,name);
+				return true;
+			}
+		}
+	}
+	r_log_warn(false,"%s %s not found",tag,name);
 	return true;
 }
 
