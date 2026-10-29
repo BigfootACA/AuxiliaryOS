@@ -78,6 +78,30 @@ static int set_value(int bus,const char*path,ipcbus_value*v){
 	ipcbus_value_free(v);errno=saved;return r;
 }
 
+static int run_capture(char*const argv[],char*out,size_t size){
+	int pipefd[2],status=0;
+	pid_t child;
+	size_t used=0;
+	if(!size||pipe(pipefd)<0)return -1;
+	fflush(stdout);child=fork();
+	if(child<0){close(pipefd[0]);close(pipefd[1]);return -1;}
+	if(!child){
+		close(pipefd[0]);
+		if(dup2(pipefd[1],STDOUT_FILENO)<0)_exit(127);
+		close(pipefd[1]);execv(argv[0],argv);_exit(127);
+	}
+	close(pipefd[1]);
+	while(used+1<size){
+		ssize_t got=read(pipefd[0],out+used,size-used-1);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0)break;
+		used+=(size_t)got;
+	}
+	out[used]=0;close(pipefd[0]);
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 static int request(int bus,const char*method,const char*path,ipcbus_value*v,const char*to,ipcbus_value**out){
 	ipcbus_value*args=ipcbus_value_map();
 	int r,saved;
@@ -313,6 +337,23 @@ int main(void){
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
 	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
 	confd_test_namespaces(bus,check);
+	{
+		static char output[4096];
+		char*const create[]={"/bin/confctl","ns","create","test/cli","--parent","system",NULL};
+		char*const set[]={"/bin/confctl","--ns","test/cli","set","/key","42",NULL};
+		char*const get[]={"/bin/confctl","--json","--ns","test/cli","get","/key",NULL};
+		char*const list[]={"/bin/confctl","--json","ns","list",NULL};
+		char*const remove[]={"/bin/confctl","ns","delete","test/cli",NULL};
+		check(run_capture(create,output,sizeof(output))==0,
+			"confctl creates a namespace with a parent");
+		check(run_capture(set,output,sizeof(output))==0&&
+			run_capture(get,output,sizeof(output))==0&&!strcmp(output,"42\n"),
+			"confctl selects a namespace and round trips a value");
+		check(run_capture(list,output,sizeof(output))==0&&strstr(output,"test/base"),
+			"confctl lists namespace metadata as JSON");
+		check(run_capture(remove,output,sizeof(output))==0,
+			"confctl deletes a namespace");
+	}
 	confd_test_secrets(bus,check);
 	check(conf_save(bus,TEST_STORE,NULL)==0,"flush explicit persistent store");
 	check(write_file(NAMESPACE_DIR "/namespaces.json.tmp.dead","truncated registry"),

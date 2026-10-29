@@ -11,6 +11,8 @@ target-flags-user-confd += -I$(TOPDIR)/libs/cjson/upstream -I$(TOPDIR)/libs/liby
 target-user-confd += $(O)/user/confd/main.c.o $(O)/user/confd/dispatch.c.o
 target-user-confd += $(O)/user/confd/confctl.c.o $(O)/user/multicall.c.o
 target-user-confd += $(target-user-confd-core) $(O)/user/libconf.so
+target-user-confctl += $(O)/user/confd/confctl.c.o $(O)/user/libconf.so
+target-flags-user-confctl += -DCONFCTL_STANDALONE
 target-user-confd-selftest += $(O)/user/confd/tests/selftest.c.o
 target-user-confd-selftest += $(O)/user/confd/tests/values.c.o $(target-user-confd-core)
 target-user-confd-selftest += $(O)/user/confd/tests/namespaces.c.o
@@ -18,3 +20,4 @@ target-user-confd-selftest += $(O)/user/confd/tests/secrets.c.o
 target-user-confd-selftest += $(O)/user/gui/shell-prefs.c.o $(O)/user/libconf.so
 $(O)/user/confd.elf: $(target-user-confd)
 target-user += $(O)/user/confd.stripped.elf
+target-user += $(O)/user/confctl.stripped.elf
