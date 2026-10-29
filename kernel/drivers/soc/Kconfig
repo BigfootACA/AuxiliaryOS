@@ -109,6 +109,10 @@ config PHY_QCOM
 	bool "Qualcomm PHY drivers"
 	select QCOM_SOC
 	default y if FULL
+config PHY_QCOM_USB_HS
+	bool "Qualcomm ULPI USB HS PHY"
+	depends on PHY_QCOM && USB_ULPI
+	default y if FULL
 config PHY_ROCKCHIP
 	bool "Rockchip PHY drivers"
 	default y if FULL

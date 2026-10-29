@@ -126,6 +126,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-usb-dt-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ulpi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-usb-hs-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
