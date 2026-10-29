@@ -68,6 +68,9 @@ def run(guest, failure):
     )
     status = re.search(r"SCENE_STATUS:(\d+)", result)
     assert status, result
+    log = guest.command("cat /scene-test/driver.log").replace("\r", "")
+    (guest.output / f"{failure}-driver.log").write_text(log)
+    assert not re.search(r"(?:^|\n)sh: ", log), log
     text = guest.command("cat /scene-test/events").replace("\r", "")
     events = [line.removeprefix("SCENE_EVENT ").split("\t")
               for line in text.splitlines() if line.startswith("SCENE_EVENT ")]
@@ -77,6 +80,9 @@ def run(guest, failure):
 def check(guest, output):
     status, events = run(guest, "none")
     assert status == 0, guest.command("cat /scene-test/driver.log")
+    ready = [entry for entry in events if entry[0] == "busctl" and
+             entry[2] == "--json get /desktop/session DesktopShown"]
+    assert len(ready) == 2, ready
     programs = [entry for entry in events if entry[0] == "lvgl-benchmark"]
     for mode in ("", "0"):
         scenes = [entry[2].split()[1] for entry in programs

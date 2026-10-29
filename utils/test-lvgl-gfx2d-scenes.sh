@@ -20,23 +20,35 @@ cleanup(){
 fail(){ cleanup;exit 1; }
 run(){ "$@" || fail; }
 present(){
+	frame_ready=0
 	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
-		if grep -q 'lvgl-app: first present' "$1";then break;fi
-		run kill -0 "$app_pid"
-		run sleep 1
+		if [ "$frame_ready" = 0 ];then
+			if grep -q 'lvgl-app: first present' "$1";then
+				frame_ready=1
+			else
+				run kill -0 "$app_pid"
+				run sleep 1
+			fi
+		fi
 	done
-	if ! grep -q 'lvgl-app: first present' "$1";then fail;fi
+	if [ "$frame_ready" != 1 ];then fail;fi
 }
 desktop(){
 	run busctl --timeout 15000 wait /desktop/session Continue
 	run busctl call /desktop/session Continue
+	desktop_ready=0
 	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
-		run busctl --json get /desktop/session DesktopShown > "$out/$mode-desktop.json"
-		if grep -q '"value":1' "$out/$mode-desktop.json";then break;fi
-		run kill -0 "$session_pid"
-		run sleep 1
+		if [ "$desktop_ready" = 0 ];then
+			run busctl --json get /desktop/session DesktopShown > "$out/$mode-desktop.json"
+			if grep -q '"value":1' "$out/$mode-desktop.json";then
+				desktop_ready=1
+			else
+				run kill -0 "$session_pid"
+				run sleep 1
+			fi
+		fi
 	done
-	if ! grep -q '"value":1' "$out/$mode-desktop.json";then fail;fi
+	if [ "$desktop_ready" != 1 ];then fail;fi
 }
 key(){
 	run busctl call /desktop/wm/0 InjectKey "{\"code\":$1,\"pressed\":true}"
@@ -80,9 +92,15 @@ run hostname
 run cat /proc/cmdline > "$out/cmdline.txt"
 run busctl call /kernel/window/0 Gfx2dInfo > "$out/engines.txt"
 run esysctl stop desktop-session
+session_stopped=0
 for tries in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
-	if ! pidof desktop-session >/dev/null;then break;fi
-	run sleep 1
+	if [ "$session_stopped" = 0 ];then
+		if pidof desktop-session >/dev/null;then
+			run sleep 1
+		else
+			session_stopped=1
+		fi
+	fi
 done
 if pidof desktop-session >/dev/null;then fail;fi
 export AUX_LV_GFX2D_STATS=1 AUX_LV_GFX2D_INVENTORY=1
