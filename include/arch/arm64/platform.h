@@ -167,16 +167,16 @@ header_func uintn_t arm_ins_cache_line_length(void){return 4<<(arm_read_cache_in
 	FUNC_WR_ELS_SYSREG(_reg,_type)
 
 #if defined(header_func)&&defined(force_inline)
-header_func force_inline void cpu_wait(void){asm volatile("wfe");}
+header_func force_inline void cpu_wait(void){asm volatile("wfe":::"memory");}
 header_func force_inline void cpu_wait_interrupt(void){
 	asm volatile("wfi":::"memory");
 }
-header_func force_inline void cpu_send(void){asm volatile("sev");}
-header_func force_inline void cpu_relax(void){asm volatile("yield");}
+header_func force_inline void cpu_send(void){asm volatile("sev":::"memory");}
+header_func force_inline void cpu_relax(void){asm volatile("yield":::"memory");}
 header_func force_inline void mem_barrier(void){
-	asm volatile("dmb sy");
-	asm volatile("dsb sy");
-	asm volatile("isb");
+	asm volatile("dmb sy":::"memory");
+	asm volatile("dsb sy":::"memory");
+	asm volatile("isb":::"memory");
 }
 #endif
 #endif
