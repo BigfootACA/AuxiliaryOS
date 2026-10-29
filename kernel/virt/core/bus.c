@@ -98,6 +98,9 @@ struct virt_bus_vm{
 	ipcbus_kmethod*methods[VM_METHOD_COUNT];
 	ipcbus_kwatch*watch;
 	file*cap;
+	file*test_snapshot;
+	uint64_t test_snapshot_address;
+	size_t test_snapshot_size;
 	work_struct cleanup;
 };
 
@@ -113,6 +116,7 @@ static ipcbus_kchannel*virt_bus_events;
 static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
+static bool virt_bus_test_capture;
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -458,6 +462,7 @@ static void vm_publish_state(virt_bus_vm*vm,virt_bus_state state,int err){
 static void virt_bus_vm_put(virt_bus_vm*vm){
 	if(!vm||__atomic_sub_fetch(&vm->refs,1,__ATOMIC_ACQ_REL))return;
 	if(vm->watch)ipcbus_kwatch_cancel(vm->watch);
+	if(vm->test_snapshot)file_unref(vm->test_snapshot);
 	if(vm->vm)virt_vm_unref(vm->vm);
 	if(vm->mm)mm_unref(vm->mm);
 	free(vm->platform_value);
@@ -574,33 +579,37 @@ static int vm_memory_write_method(ipcbus_kcall*call,void*priv);
 static int vm_memory_read_method(ipcbus_kcall*call,void*priv);
 static int vm_destroy_method(ipcbus_kcall*call,void*priv);
 
+/*
+ * Create installs the VM's objects without letting anyone reach them: no
+ * permission is granted until the reply has gone out and creation is
+ * committed, so a half-created VM is never usable even by its creator.
+ */
+#define PUBLISHING_MODE 0000
+
 static int pub_string(virt_bus_vm*vm,const char*name,const char*value,unsigned slot){
-	return create_string_property(vm->path,name,0500,vm->uid,vm->gid,value,&vm->props[slot]);
+	return create_string_property(vm->path,name,PUBLISHING_MODE,0,0,value,&vm->props[slot]);
 }
 
 static int pub_int(virt_bus_vm*vm,const char*name,int64_t value,unsigned slot){
-	return create_int_property(vm->path,name,0500,vm->uid,vm->gid,value,&vm->props[slot]);
+	return create_int_property(vm->path,name,PUBLISHING_MODE,0,0,value,&vm->props[slot]);
 }
 
 static int pub_null(virt_bus_vm*vm,const char*name,unsigned slot){
-	return create_null_property(vm->path,name,0500,vm->uid,vm->gid,&vm->props[slot]);
+	return create_null_property(vm->path,name,PUBLISHING_MODE,0,0,&vm->props[slot]);
 }
 
 static int pub_map(virt_bus_vm*vm,const char*name,int(*writer)(ipcbus_writer*),unsigned slot){
-	return create_map_property(vm->path,name,0500,vm->uid,vm->gid,writer,&vm->props[slot]);
+	return create_map_property(vm->path,name,PUBLISHING_MODE,0,0,writer,&vm->props[slot]);
 }
 
 static int pub_platform(virt_bus_vm*vm){
-	int r=ipcbus_kproperty_create_mode(vm->path,"Platform",IPCBUS_PROP_READONLY,0500,
-		vm->platform_value,vm->platform_len,NULL,NULL,&vm->props[VM_PROP_PLATFORM]);
-	if(!r)r=ipcbus_kproperty_set_perm(vm->props[VM_PROP_PLATFORM],vm->uid,vm->gid,0500,NULL,0);
-	return r;
+	return ipcbus_kproperty_create_mode(vm->path,"Platform",IPCBUS_PROP_READONLY,
+		PUBLISHING_MODE,vm->platform_value,vm->platform_len,NULL,NULL,
+		&vm->props[VM_PROP_PLATFORM]);
 }
 
 static int pub_channel(virt_bus_vm*vm){
-	int r=ipcbus_kchannel_create(vm->path,"Events",&vm->events);
-	if(!r)r=ipcbus_kchannel_set_perm(vm->events,vm->uid,vm->gid,0500,NULL,0);
-	return r;
+	return ipcbus_kchannel_create(vm->path,"Events",&vm->events);
 }
 
 static int pub_method(virt_bus_vm*vm){
@@ -618,9 +627,19 @@ static int pub_method(virt_bus_vm*vm){
 	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
 		int r=ipcbus_kmethod_create(vm->path,methods[i].name,methods[i].fn,vm,
 			&vm->methods[methods[i].slot]);
-		if(!r)r=ipcbus_kmethod_set_perm(vm->methods[methods[i].slot],vm->uid,vm->gid,0700,NULL,0);
 		if(r)return r;
 	}
+	return 0;
+}
+
+/* Hand the finished VM to its creator, after Create's reply has gone out. */
+static int vm_publish_permissions(virt_bus_vm*vm){
+	int r;
+	for(unsigned i=0;i<VM_PROP_COUNT;i++)
+		if((r=ipcbus_kproperty_set_perm(vm->props[i],vm->uid,vm->gid,0500,NULL,0)))return r;
+	if((r=ipcbus_kchannel_set_perm(vm->events,vm->uid,vm->gid,0500,NULL,0)))return r;
+	for(unsigned i=0;i<VM_METHOD_COUNT;i++)
+		if((r=ipcbus_kmethod_set_perm(vm->methods[i],vm->uid,vm->gid,0700,NULL,0)))return r;
 	return 0;
 }
 
@@ -663,6 +682,9 @@ static int request_keys(ipcbus_view req,const char*const*keys,size_t count){
 		bool known=false;
 		for(size_t j=0;key&&j<count;j++)if(!strcmp(key,keys[j]))known=true;
 		if(!known)return EINVAL;
+		/* A repeated key has no single meaning, so refuse it. */
+		for(size_t j=0;j<i;j++)
+			if(!strcmp(key,ipcbus_view_key_at(req,j,NULL)))return EINVAL;
 	}
 	return 0;
 }
@@ -764,6 +786,12 @@ static int vm_publish_memory(virt_bus_vm*vm,bool allocated){
 	return r;
 }
 
+/* Windows take no room when empty; both ends are exclusive. */
+static bool ranges_overlap(uint64_t first,uint64_t first_size,uint64_t second,uint64_t second_size){
+	if(!first_size||!second_size)return false;
+	return first<second+second_size&&second<first+first_size;
+}
+
 static bool memory_model_listed(const virt_platform*p,const char*model,size_t len){
 	for(size_t i=0;i<p->memory_models_count;i++){
 		const char*name=p->memory_models[i];
@@ -804,9 +832,25 @@ static int vm_configure_method(ipcbus_kcall*call,void*priv){
 	if((uint64_t)ram_base+(uint64_t)ram_size<(uint64_t)ram_base)return -EINVAL;
 	if(ipa_bits<64&&(uint64_t)ram_base+(uint64_t)ram_size>(UINT64_C(1)<<ipa_bits))return -EINVAL;
 	if(!memory_model_listed(vm->platform,model,model_len))return -EINVAL;
+	if(ranges_overlap((uint64_t)ram_base,(uint64_t)ram_size,
+		vm->platform->mmio_base,vm->platform->mmio_size)||
+		ranges_overlap((uint64_t)ram_base,(uint64_t)ram_size,
+		vm->platform->gic.dist_base,vm->platform->gic.dist_size)||
+		ranges_overlap((uint64_t)ram_base,(uint64_t)ram_size,
+		vm->platform->gic.redist_base,vm->platform->gic.redist_size))return -EINVAL;
 	/* Shared and lent ownership lands with the provider memory work; until
-	 * then only fully private HOST memory is truthful. */
-	if(model_len!=4||strncmp(model,"host",4)||shared_base||shared_size)return -ENOTSUP;
+	 * then only fully private HOST memory is truthful. A malformed shared
+	 * interval is still refused as such, before any state is applied. */
+	if(shared_base||shared_size){
+		uint64_t base=(uint64_t)shared_base,bytes=(uint64_t)shared_size;
+		if(!bytes||(base&(vm->platform->shared_alignment-1))||
+			(bytes&(vm->platform->shared_alignment-1))||
+			bytes<vm->platform->shared_min_size||bytes>vm->platform->shared_max_size||
+			base+bytes<base||(ipa_bits<64&&base+bytes>(UINT64_C(1)<<ipa_bits))||
+			ranges_overlap(base,bytes,(uint64_t)ram_base,(uint64_t)ram_size))return -EINVAL;
+		return -ENOTSUP;
+	}
+	if(model_len!=4||strncmp(model,"host",4))return -ENOTSUP;
 	if((r=mutex_lock(&vm->control)))return -r;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	bool busy=vm->destroying||vm->destroyed||vm->configured||vm->allocated;
@@ -831,6 +875,18 @@ static int vm_configure_method(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+/* Undo an allocation whose answer could not be delivered. Quarantine the
+ * VM instead when the provider cannot confirm that it released the pages. */
+static void vm_release_allocation(virt_bus_vm*vm,int error){
+	if(!virt_vm_reclaim_memory(vm->vm)){
+		vm->allocated=false;
+		(void)vm_publish_memory(vm,false);
+		return;
+	}
+	log_warning("%s: memory release failed (%d), quarantining",vm->path,error);
+	vm_publish_state(vm,VIRT_BUS_QUARANTINED,error);
+}
+
 static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
 	static const char*const keys[]={"vm"};
 	virt_bus_vm*vm=priv;
@@ -849,7 +905,7 @@ static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
 	else if((r=virt_vm_alloc_memory(vm->vm,vm->ram_size))){ }
 	else{
 		vm->allocated=true;
-		if((r=vm_publish_memory(vm,true)))vm->allocated=false;
+		if((r=vm_publish_memory(vm,true)))vm_release_allocation(vm,r);
 	}
 	mutex_unlock(&vm->control);
 	if(r)return -r;
@@ -863,10 +919,7 @@ static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
 	ipcbus_writer_fini(&w);
 	if(r){
 		mutex_lock(&vm->control);
-		if(!virt_vm_reclaim_memory(vm->vm)){
-			vm->allocated=false;
-			(void)vm_publish_memory(vm,false);
-		}
+		vm_release_allocation(vm,r);
 		mutex_unlock(&vm->control);
 		return r;
 	}
@@ -927,17 +980,55 @@ static int vm_memory_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,void*bu
 	return r;
 }
 
+/*
+ * A sealed, write-protected memfd holding a copy of guest RAM. The
+ * recipient gets a snapshot it can only read, never an alias of RAM.
+ */
+static int vm_memory_read_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,file**out){
+	shmem_kmapping*mapping=NULL;
+	file*previous=NULL;
+	file*memfd=NULL;
+	void*data;
+	void*snapshot;
+	int r;
+	*out=NULL;
+	if(!(snapshot=malloc(size)))return ENOMEM;
+	if((r=vm_memory_snapshot(vm,offset,size,snapshot)))goto out;
+	if((r=shmem_file_create("virt-memory",size,FILE_READ|FILE_WRITE,&memfd)))goto out;
+	shmem_allow_sealing(memfd);
+	if((r=shmem_add_seals(memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW)))
+		goto out;
+	if((r=shmem_kmap(memfd,0,size,true,&mapping,&data)))goto out;
+	memcpy(data,snapshot,size);
+	/* The recipient gets a write-protected descriptor, not just a reply flag. */
+	memfd->flags&=~FILE_WRITE;
+	if(virt_bus_test_capture){
+		mutex_lock(&vm->control);
+		previous=vm->test_snapshot;
+		vm->test_snapshot=file_ref(memfd);
+		vm->test_snapshot_address=offset;
+		vm->test_snapshot_size=size;
+		mutex_unlock(&vm->control);
+	}
+	*out=memfd;
+	memfd=NULL;
+out:
+	if(previous)file_unref(previous);
+	if(mapping)shmem_kunmap(mapping);
+	if(memfd)file_unref(memfd);
+	free(snapshot);
+	return r;
+}
+
 static int vm_memory_read_method(ipcbus_kcall*call,void*priv){
 	static const char*const keys[]={"vm","address","size"};
 	virt_bus_vm*vm=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_writer w;
-	shmem_kmapping*mapping=NULL;
 	const void*reply_data;
 	int64_t address,size;
 	file*owner=NULL;
 	file*memfd=NULL;
-	void*data,*snapshot;
 	size_t len;
 	int status,r;
 	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
@@ -945,15 +1036,9 @@ static int vm_memory_read_method(ipcbus_kcall*call,void*priv){
 	file_unref(owner);
 	if((status=request_int(request,"address",&address))||
 		(status=request_int(request,"size",&size)))return -status;
-	if(address<0||size<=0||size>(1<<20)||size>SIZE_MAX)return -EINVAL;
+	if(address<0||size<=0||size>(1<<20)||(uint64_t)size>SIZE_MAX)return -EINVAL;
 	uint64_t offset=(uint64_t)address<vm->ram_base?UINT64_MAX:(uint64_t)address-vm->ram_base;
-	if(!(snapshot=malloc((size_t)size)))return -ENOMEM;
-	if((r=vm_memory_snapshot(vm,offset,(size_t)size,snapshot)))goto out;
-	if((r=shmem_file_create("virt-memory",(size_t)size,FILE_READ|FILE_WRITE,&memfd)))goto out;
-	shmem_allow_sealing(memfd);
-	if((r=shmem_add_seals(memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))||
-		(r=shmem_kmap(memfd,0,(size_t)size,true,&mapping,&data)))goto out;
-	memcpy(data,snapshot,(size_t)size);
+	if((r=vm_memory_read_snapshot(vm,offset,(size_t)size,&memfd)))return -r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"data");
@@ -965,10 +1050,7 @@ static int vm_memory_read_method(ipcbus_kcall*call,void*priv){
 		r=ipcbus_kcall_reply_files(call,reply_data,len,files,1);
 	}
 	ipcbus_writer_fini(&w);
-out:
-	if(mapping)shmem_kunmap(mapping);
-	if(memfd)file_unref(memfd);
-	free(snapshot);
+	file_unref(memfd);
 	return r?-r:0;
 }
 
@@ -1122,6 +1204,8 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	}
 	if(!(cap=virt_bus_cap_create(vm,ipcbus_kcall_mm(call)!=NULL))){r=errno?:ENOMEM;goto rollback;}
 	vm->cap_open=ipcbus_kcall_mm(call)!=NULL;
+	/* Only now is the VM reachable: the reply is built but not yet sent. */
+	if((r=vm_publish_permissions(vm)))goto rollback;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,vm->path);
@@ -1261,6 +1345,31 @@ int virt_bus_test_read(const char*path,uint64_t address,size_t size,void*buf){
 		r=vm_memory_snapshot(found,address-found->ram_base,size,buf);
 	mutex_unlock(&virt_bus_lock);
 	return r;
+}
+
+int virt_bus_test_read_snapshot(const char*path,uint64_t address,size_t size,struct file**out){
+	virt_bus_vm*found=NULL;
+	int r=ENOENT;
+	if(!path||!out||!size)return EINVAL;
+	*out=NULL;
+	mutex_lock(&virt_bus_lock);
+	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
+		if(!strcmp(vm->path,path)){found=vm;break;}
+	if(found&&address>=found->ram_base){
+		mutex_lock(&found->control);
+		if(found->test_snapshot&&found->test_snapshot_address==address-found->ram_base&&
+			found->test_snapshot_size==size){
+			*out=file_ref(found->test_snapshot);
+			r=0;
+		}
+		mutex_unlock(&found->control);
+	}
+	mutex_unlock(&virt_bus_lock);
+	return r;
+}
+
+void virt_bus_test_capture_snapshots(bool on){
+	virt_bus_test_capture=on;
 }
 
 void virt_bus_test_flush(void){

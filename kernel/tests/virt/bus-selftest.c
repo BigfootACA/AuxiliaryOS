@@ -177,6 +177,32 @@ static void platform_validate_test(void){
  * Configure, allocate and copy guest memory through the bus, and check that
  * reads answer a snapshot rather than a live alias.
  */
+static int configure(ipcbus_kconn*conn,const char*path,file*cap,uint64_t ram_base,
+	uint64_t ram_size,uint64_t shared_base,uint64_t shared_size,unsigned ipa_bits,
+	int*status){
+	ipcbus_writer w;
+	file*own[1]={cap};
+	const void*data;
+	size_t len,reply_len;
+	int r;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"cpus");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"memory-model");ipcbus_write_string(&w,"host");
+	ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,(int64_t)ram_base);
+	ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,(int64_t)ram_size);
+	ipcbus_write_key(&w,"shared-base");ipcbus_write_int(&w,(int64_t)shared_base);
+	ipcbus_write_key(&w,"shared-size");ipcbus_write_int(&w,(int64_t)shared_size);
+	ipcbus_write_key(&w,"ipa-bits");ipcbus_write_int(&w,(int64_t)ipa_bits);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kconn_call_files(conn,path,"Configure",data,len,own,1,reply_words,
+		sizeof(reply_words),&reply_len,status,1000);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
 static int build_and_create(ipcbus_kconn*conn,const char*name,char*path,size_t path_size);
 static int write_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
 	const void*bytes,size_t size,int*status);
@@ -194,24 +220,17 @@ static void memory_test(ipcbus_kconn*conn){
 	if(!check(!build_and_create(conn,"memoryvm",vm_path,sizeof(vm_path)),"create a VM for memory"))
 		return;
 	if(!check((cap=virt_bus_test_capability(vm_path))!=NULL,"open its capability"))return;
-	ipcbus_writer_init(&w,request_words,sizeof(request_words));
-	ipcbus_write_map_begin(&w);
-	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
-	ipcbus_write_key(&w,"cpus");ipcbus_write_int(&w,1);
-	ipcbus_write_key(&w,"memory-model");ipcbus_write_string(&w,"host");
-	ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,0x40000000);
-	ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,2<<20);
-	ipcbus_write_key(&w,"shared-base");ipcbus_write_int(&w,0);
-	ipcbus_write_key(&w,"shared-size");ipcbus_write_int(&w,0);
-	ipcbus_write_key(&w,"ipa-bits");ipcbus_write_int(&w,40);
-	ipcbus_write_map_end(&w);
-	if(check(!ipcbus_writer_finish(&w,&data,&len),"build Configure")){
-		file*own[1]={cap};
-		check(!ipcbus_kconn_call_files(conn,vm_path,"Configure",data,len,own,1,reply_words,
-			sizeof(reply_words),&reply_len,&status,1000)&&!status,
-			"Configure accepts a private layout");
-	}
-	ipcbus_writer_fini(&w);
+	virt_bus_test_capture_snapshots(true);
+	check(!configure(conn,vm_path,cap,0x40000000,2<<20,0,0,40,&status)&&!status,
+		"Configure accepts a private layout");
+	check(configure(conn,vm_path,cap,0x09000000,1<<20,0,0,40,&status)==0&&status==-EINVAL,
+		"a RAM base over the device aperture is refused");
+	check(configure(conn,vm_path,cap,0x40000000,1<<20,0x80000000,2<<20,40,&status)==0&&
+		status==-ENOTSUP,"a well-formed shared interval is not yet supported");
+	check(configure(conn,vm_path,cap,0x40000000,1<<20,0x80000000,0x800,40,&status)==0&&
+		status==-EINVAL,"an unaligned shared interval is refused");
+	check(configure(conn,vm_path,cap,0x40000000,2<<20,0,0,40,&status)==0&&status==-EBUSY,
+		"a second Configure is refused");
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
@@ -243,6 +262,7 @@ static void memory_test(ipcbus_kconn*conn){
 			"an empty MemoryWrite is refused");
 	}
 	ipcbus_writer_fini(&w);
+	virt_bus_test_capture_snapshots(false);
 	file_unref(cap);
 	virt_bus_test_flush();
 	check(vm_absent(vm_path),"the memory VM is torn down with its capability");
@@ -307,9 +327,17 @@ out:
 static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
 	void*bytes,size_t size,int*status){
 	ipcbus_writer w;
+	shmem_kmapping*mapping=NULL;
 	file*cap_files[1]={cap};
+	file*snapshot=NULL;
+	ipcbus_shm_ref ref;
+	ipcbus_view v;
+	int32_t reply_fds[1]={-1};
+	ipcbus_fdset reply_set={.fds=reply_fds,.count=1};
 	const void*data;
 	size_t len,reply_len;
+	unsigned seals;
+	void*target;
 	int r;
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	ipcbus_write_map_begin(&w);
@@ -322,11 +350,33 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 		sizeof(reply_words),&reply_len,status,1000);
 	ipcbus_writer_fini(&w);
 	if(r||*status)return r?:*status;
-	ipcbus_view v=ipcbus_view_root(reply_words,reply_len,NULL);
-	if(ipcbus_view_type(ipcbus_view_get(v,"data"))!=IPCBUS_TYPE_SHM)return EINVAL;
-	/* A kernel caller cannot receive the descriptor, so the snapshot's
-	 * contents come from the same read path through test support. */
-	return virt_bus_test_read(path,address,size,bytes);
+	v=ipcbus_view_root(reply_words,reply_len,&reply_set);
+	if(!ipcbus_view_shm(ipcbus_view_get(v,"data"),&ref)){
+		log_error("read reply is not a shared window");
+		return EINVAL;
+	}
+	if(ref.size!=size||ref.writable){
+		log_error("read window size %llu/%zu writable %d",
+			(unsigned long long)ref.size,size,ref.writable);
+		return EINVAL;
+	}
+	/* A kernel caller has no descriptor table, so the test asks for the very
+	 * snapshot file the method built, then reads it and probes its seals. */
+	if((r=virt_bus_test_read_snapshot(path,address,size,&snapshot))){
+		log_error("no captured snapshot: %d",r);
+		return r;
+	}
+	if((r=shmem_kmap(snapshot,0,size,false,&mapping,&target)))goto out;
+	memcpy(bytes,target,size);
+	shmem_kunmap(mapping);
+	mapping=NULL;
+	/* Not merely marked read-only in the reply: the file itself is. */
+	if((r=shmem_get_seals(snapshot,&seals))||!(seals&SHMEM_SEAL_GROW)||
+		(snapshot->flags&FILE_WRITE))r=EACCES;
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(snapshot)file_unref(snapshot);
+	return r;
 }
 
 static int bus_selftest(void){
