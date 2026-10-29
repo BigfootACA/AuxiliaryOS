@@ -24,7 +24,7 @@ typedef struct qcom_scm_test_fixture{
 	unsigned ext_acquires,ext_releases,dma_allocs,dma_frees;
 	unsigned tz_allocs,tz_frees,tz_bridge_creates,tz_bridge_deletes;
 	unsigned observed_dma_arg,observed_size_arg,write_dma_arg,write_size_arg;
-	unsigned sync_device,sync_cpu,tz_syncs;
+	unsigned sync_device,sync_cpu,tz_syncs,tz_sync_cpu;
 	uint32_t waited_context;
 	unsigned slept_ms;
 	uint32_t legacy_return_offset;
@@ -153,7 +153,11 @@ static void qcom_scm_test_dma_sync(
 	qcom_scm_test_fixture*test=context;
 	(void)dev;
 	(void)size;
-	if(!for_cpu&&direction==DMA_TO_DEVICE&&dma==test->tz_dma)test->tz_syncs++;
+	if(dma>=test->tz_dma&&dma-test->tz_dma<test->tz_size){
+		if(for_cpu&&direction==DMA_FROM_DEVICE)test->tz_sync_cpu++;
+		else if(!for_cpu&&(direction==DMA_BIDIRECTIONAL||
+			direction==DMA_TO_DEVICE))test->tz_syncs++;
+	}
 	if(for_cpu&&direction==DMA_FROM_DEVICE)test->sync_cpu++;
 	else if(!for_cpu&&direction==DMA_BIDIRECTIONAL)test->sync_device++;
 	else if(!for_cpu&&direction==DMA_TO_DEVICE)test->sync_device++;
@@ -603,7 +607,7 @@ static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
 	if(call_r)goto out;
 	failure="assign_mem descriptor and pool reuse";
 	if(owners!=BIT(QCOM_SCM_VMID_WLAN)||test->smc_count!=1U||
-		test->tz_syncs!=1U||
+		test->tz_syncs!=1U||test->tz_sync_cpu||
 		test->calls[0][2]!=test->calls[0][4]+64U||test->calls[0][3]!=sizeof(uint64_t)*2U||
 		test->calls[0][5]!=test->ext_dma||
 		qcom_scm_test_get_le64(test->ext)!=sizeof(uint32_t)||
@@ -628,7 +632,8 @@ static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
 	failure="ICE key call";
 	if(call_r)goto out;
 	failure="ICE key clear and pool reuse";
-	if(test->smc_count!=1U||test->observed_size!=sizeof(key)||
+	if(test->smc_count!=1U||test->tz_syncs!=3U||test->tz_sync_cpu||
+		test->observed_size!=sizeof(key)||
 		memcmp(test->observed,key,sizeof(key))||test->tz_bridge_creates!=1U||
 		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][3]))goto out;
 	for(unsigned index=0;index<sizeof(input);index++){
@@ -645,7 +650,8 @@ static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
 	failure="ICE transform call";
 	if(call_r)goto out;
 	failure="ICE transform output and clear";
-	if(test->smc_count!=1U||memcmp(output,test->write_data,sizeof(output))||
+	if(test->smc_count!=1U||test->tz_syncs!=5U||test->tz_sync_cpu!=1U||
+		memcmp(output,test->write_data,sizeof(output))||
 		test->tz_bridge_creates!=1U||
 		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][2]))goto out;
 	r=0;

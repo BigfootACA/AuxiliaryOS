@@ -19,6 +19,16 @@ static void qcom_scm_secure_clear(void*buffer,size_t size){
 	mem_barrier();
 }
 
+static void qcom_scm_ice_dma_sync(
+	const qcom_scm_test_transport*transport,device*dev,dma_addr_t dma,
+	size_t size,dma_direction direction,bool for_cpu
+){
+	if(transport&&transport->dma_sync)
+		transport->dma_sync(transport->context,dev,dma,size,direction,for_cpu);
+	else if(for_cpu)dma_sync_single_for_cpu(dev,dma,size,direction);
+	else dma_sync_single_for_device(dev,dma,size,direction);
+}
+
 static bool qcom_scm_dma_range_supported(const qcom_scm_state*scm,dma_addr_t address,size_t size){
 	if(unlikely(!scm||!size||address>UINT64_MAX-(size-1U)))return false;
 	if(scm->convention!=QCOM_SCM_CONVENTION_ARM_32&&scm->convention!=QCOM_SCM_CONVENTION_LEGACY)return true;
@@ -80,7 +90,9 @@ int qcom_scm_ice_set_key_state_with_transport(
 		goto free_copy;
 	}
 	memcpy(copy,key,key_size);
-	dma_sync_single_for_device(scm->dev,key_dma,key_size,DMA_TO_DEVICE);
+	qcom_scm_ice_dma_sync(
+		transport,scm->dev,key_dma,key_size,DMA_TO_DEVICE,false
+	);
 	desc.args[0]=index;
 	desc.args[1]=key_dma;
 	desc.args[2]=key_size;
@@ -90,7 +102,9 @@ int qcom_scm_ice_set_key_state_with_transport(
 free_copy:
 	qcom_scm_secure_clear(copy,key_size);
 	if(key_dma!=UINT64_MAX)
-		dma_sync_single_for_device(scm->dev,key_dma,key_size,DMA_TO_DEVICE);
+		qcom_scm_ice_dma_sync(
+			transport,scm->dev,key_dma,key_size,DMA_TO_DEVICE,false
+		);
 	{
 		int cleanup=qcom_tzmem_scm_free(scm,copy);
 		if(cleanup){
@@ -176,16 +190,22 @@ int qcom_scm_ice_transform_state_with_transport(
 		desc.args[0]=output_dma;
 		desc.args[1]=output_size;
 	}
-	dma_sync_single_for_device(scm->dev,buffer_dma,total,DMA_BIDIRECTIONAL);
+	qcom_scm_ice_dma_sync(
+		transport,scm->dev,buffer_dma,total,DMA_BIDIRECTIONAL,false
+	);
 	r=qcom_scm_call_state_with_transport(scm,&desc,NULL,false,true,transport);
 	if(!r){
-		dma_sync_single_for_cpu(scm->dev,output_dma,output_size,DMA_FROM_DEVICE);
+		qcom_scm_ice_dma_sync(
+			transport,scm->dev,output_dma,output_size,DMA_FROM_DEVICE,true
+		);
 		memcpy(output,buffer+input_span,output_size);
 	}
 free_buffer:
 	qcom_scm_secure_clear(buffer,total);
 	if(buffer_dma!=UINT64_MAX)
-		dma_sync_single_for_device(scm->dev,buffer_dma,total,DMA_TO_DEVICE);
+		qcom_scm_ice_dma_sync(
+			transport,scm->dev,buffer_dma,total,DMA_TO_DEVICE,false
+		);
 	{
 		int cleanup=qcom_tzmem_scm_free(scm,buffer);
 		if(cleanup){
