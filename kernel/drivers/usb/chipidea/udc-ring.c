@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/* ChipIdea device queue-head and transfer-descriptor rings. */
+
+#define TAG "chipidea-udc"
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/soc/dma.h>
+#include<kernel/usb/usb-gadget.h>
+#include"udc.h"
+
+static_assert(sizeof(ci_hw_td)==28,"ChipIdea dTD size mismatch");
+static_assert(sizeof(ci_hw_qh)==64,"ChipIdea dQH size mismatch");
+
+static uint32_t ci_udc_rd(ci_gadget*g,size_t offset){
+	return g->ci->read32(g->ci->io_context,g->ci->op+offset);
+}
+
+static int ci_udc_wr(ci_gadget*g,size_t offset,uint32_t value){
+	if(offset+sizeof(value)>g->ci->op_length)RET(ERANGE);
+	g->ci->write32(g->ci->io_context,g->ci->op+offset,value);
+	return 0;
+}
+
+static unsigned ci_udc_index(const ci_gadget_ep*ep){
+	return ep->number+(ep->direction_in?16U:0U);
+}
+
+ci_request*ci_request_from_usb(usb_request*request){
+	return request?container_of(request,ci_request,request):NULL;
+}
+
+ci_gadget_ep*ci_gadget_ep_from_usb(usb_ep*ep){
+	return ep?container_of(ep,ci_gadget_ep,ep):NULL;
+}
+
+static bool ci_dma_fits(dma_addr_t dma,size_t length){
+	if(!length)return true;
+	return dma<=CI_UDC_DMA_LIMIT&&length-1U<=CI_UDC_DMA_LIMIT-dma;
+}
+
+static int ci_request_bounce(ci_request*request){
+	ci_gadget_ep*ep=request->ep;
+	ci_gadget*g=ep->controller;
+	size_t length=request->request.length;
+	dma_addr_t dma;
+	void*buffer;
+	if(!length)return 0;
+	buffer=dma_alloc_coherent(g->dma_dev,length,&dma);
+	if(!buffer)return errno?:ENOMEM;
+	if(!ci_dma_fits(dma,length)){
+		dma_free_coherent(g->dma_dev,length,buffer,dma);
+		RET(EOVERFLOW);
+	}
+	if(request->direction_in)
+		memcpy(buffer,request->request.buf,length);
+	request->bounce=buffer;
+	request->bounce_dma=dma;
+	request->bounce_length=length;
+	request->dma=dma;
+	return 0;
+}
+
+int ci_udc_map_request(ci_request*request){
+	ci_gadget_ep*ep=request?request->ep:NULL;
+	ci_gadget*g=ep?ep->controller:NULL;
+	usb_request*req=request?&request->request:NULL;
+	dma_direction direction;
+	dma_addr_t dma;
+	int r;
+	if(unlikely(!g||!req||!req->length))return 0;
+	direction=request->direction_in?DMA_TO_DEVICE:DMA_FROM_DEVICE;
+	request->mapped_owned=false;
+	if(req->dma_mapped){
+		if(ci_dma_fits(req->dma,req->length)){
+			dma_sync_single_for_device(g->dma_dev,req->dma,req->length,direction);
+			request->dma=req->dma;
+			request->mapped=true;
+			return 0;
+		}
+		if((r=ci_request_bounce(request)))return r;
+		request->mapped=true;
+		return 0;
+	}
+	dma=dma_map_single(g->dma_dev,req->buf,req->length,direction);
+	if(dma==UINT64_MAX)return errno?:EIO;
+	if(!ci_dma_fits(dma,req->length)){
+		dma_unmap_single(g->dma_dev,dma,req->length,direction);
+		if((r=ci_request_bounce(request)))return r;
+		request->mapped=true;
+		return 0;
+	}
+	req->dma=dma;
+	req->dma_mapped=true;
+	request->dma=dma;
+	request->mapped_owned=true;
+	request->mapped=true;
+	return 0;
+}
+
+void ci_udc_unmap_request(ci_request*request,bool copy_back){
+	ci_gadget_ep*ep=request?request->ep:NULL;
+	ci_gadget*g=ep?ep->controller:NULL;
+	usb_request*req=request?&request->request:NULL;
+	dma_direction direction;
+	if(!g||!req)return;
+	if(!request->mapped)return;
+	direction=request->direction_in?DMA_TO_DEVICE:DMA_FROM_DEVICE;
+	if(request->bounce){
+		if(copy_back&&!request->direction_in&&request->bounce_length&&req->buf)
+			memcpy(req->buf,request->bounce,MIN(request->bounce_length,req->length));
+		dma_free_coherent(g->dma_dev,request->bounce_length,
+			request->bounce,request->bounce_dma);
+		request->bounce=NULL;
+		request->bounce_length=0;
+		request->bounce_dma=0;
+		request->dma=0;
+		request->mapped_owned=false;
+		request->mapped=false;
+		return;
+	}
+	if(req->dma_mapped&&req->length){
+		if(request->mapped_owned){
+			dma_unmap_single(g->dma_dev,req->dma,req->length,direction);
+			req->dma=UINT64_MAX;
+			req->dma_mapped=false;
+		}else dma_sync_single_for_cpu(g->dma_dev,req->dma,req->length,direction);
+	}
+	request->mapped_owned=false;
+	request->mapped=false;
+	request->dma=0;
+}
+
+static int ci_td_alloc(ci_request*request,ci_td_node*node){
+	ci_gadget*g=request->ep->controller;
+	uint64_t available=~g->td_bitmap;
+	unsigned index;
+	if(!available)RET(ENOMEM);
+	index=(unsigned)__builtin_ctzll(available);
+	g->td_bitmap|=UINT64_C(1)<<index;
+	node->index=index;
+	node->ptr=&g->tds[index];
+	node->dma=g->tds_dma+(dma_addr_t)index*sizeof(*node->ptr);
+	memzero(node->ptr,sizeof(*node->ptr));
+	return 0;
+}
+
+void ci_udc_free_tds(ci_request*request){
+	ci_gadget_ep*ep=request?request->ep:NULL;
+	ci_gadget*g=ep?ep->controller:NULL;
+	if(!g)return;
+	for(size_t i=0;i<request->td_count;i++){
+		ci_td_node*node=&request->tds[i];
+		if(!node->ptr)continue;
+		g->td_bitmap&=~(UINT64_C(1)<<node->index);
+		memzero(node->ptr,sizeof(*node->ptr));
+		node->ptr=NULL;
+	}
+	free(request->tds);
+	request->tds=NULL;
+	request->td_count=0;
+}
+
+static void ci_td_fill(
+	ci_request*request,ci_td_node*node,size_t length,
+	size_t offset,bool last,unsigned mult
+){
+	dma_addr_t base=request->dma+offset;
+	uint32_t token=CI_TD_STATUS_ACTIVE|CI_TD_TOTAL_BYTES(length);
+	node->length=length;
+	if(last&&!request->request.no_interrupt)token|=CI_TD_IOC;
+	if(mult)token|=CI_TD_MULTO(mult);
+	node->ptr->token=token;
+	if(length){
+		node->ptr->page[0]=(uint32_t)base;
+		for(size_t i=1;i<CI_UDC_TD_PAGES;i++)
+			node->ptr->page[i]=(uint32_t)((base+(dma_addr_t)i*CI_UDC_PAGE_SIZE)&~0xfffULL);
+	}
+}
+
+int ci_udc_prepare_tds(ci_request*request,size_t max_tds){
+	ci_gadget_ep*ep=request?request->ep:NULL;
+	size_t length=request?request->request.length:0;
+	size_t pages,offset=0,count=0;
+	bool extra;
+	if(unlikely(!ep||!request->tds||!max_tds))RET(EINVAL);
+	extra=request->direction_in&&request->request.zero&&length&&
+		!(length%ep->ep.maxpacket);
+	pages=CI_UDC_TD_PAGES-(request->dma%CI_UDC_PAGE_SIZE?1U:0U);
+	do{
+		size_t amount;
+		ci_td_node*node;
+		unsigned mult=0;
+		if(count>=max_tds)return EOVERFLOW;
+		node=&request->tds[count];
+		if(ci_td_alloc(request,node))return ENOMEM;
+		amount=MIN(length-offset,pages*CI_UDC_PAGE_SIZE);
+		if(ep->type==USB_ENDPOINT_XFER_ISOC&&request->direction_in){
+			size_t packets=amount/MAX(ep->ep.maxpacket,1U);
+			if(!amount||amount%MAX(ep->ep.maxpacket,1U))packets++;
+			mult=(unsigned)MIN(packets,3U);
+		}
+		offset+=amount;
+		count++;
+		ci_td_fill(request,node,amount,offset-amount,!length||offset>=length,mult);
+		request->td_count=count;
+	}while(offset<length);
+	if(extra){
+		ci_td_node*node;
+		if(count>=max_tds)return EOVERFLOW;
+		node=&request->tds[count];
+		if(ci_td_alloc(request,node))return ENOMEM;
+		count++;
+		ci_td_fill(request,node,0,length,true,0);
+		request->td_count=count;
+	}
+	for(size_t i=0;i<count;i++)
+		request->tds[i].ptr->next=i+1U<count?
+			(uint32_t)request->tds[i+1].dma&CI_TD_ADDR_MASK:CI_TD_TERMINATE;
+	request->request.actual=0;
+	return 0;
+}
+
+static int ci_udc_wait(ci_gadget*g,size_t offset,uint32_t mask){
+	for(unsigned i=0;i<CI_UDC_POLL_COUNT;i++){
+		if(!(ci_udc_rd(g,offset)&mask))return 0;
+		cpu_relax();
+	}
+	RET(ETIMEDOUT);
+}
+
+int ci_udc_prime(ci_gadget_ep*ep){
+	ci_gadget*g=ep?ep->controller:NULL;
+	uint32_t bit;
+	int r;
+	if(unlikely(!g||!g->active))RET(ESHUTDOWN);
+	bit=BIT(ci_udc_index(ep));
+	mem_barrier();
+	if((r=ci_udc_wr(g,CI_OP_ENDPTPRIME,bit)))return r;
+	if((r=ci_udc_wait(g,CI_OP_ENDPTPRIME,bit)))return r;
+	if(ep->number==0U&&!ep->direction_in&&(ci_udc_rd(g,CI_OP_ENDPTSETUPSTAT)&BIT(0)))
+		RET(EAGAIN);
+	return 0;
+}
+
+int ci_udc_start(ci_gadget_ep*ep){
+	ci_gadget*g=ep?ep->controller:NULL;
+	ci_request*request;
+	list*first;
+	int r;
+	if(unlikely(!g||!ep))RET(EINVAL);
+	if(ep->active)return 0;
+	if(list_queue_empty(&ep->requests))return 0;
+	first=list_queue_pop(&ep->requests);
+	request=container_of(first,ci_request,request.queue);
+	request->hardware_owned=false;
+	ep->qh->td.next=(uint32_t)(request->tds[0].dma&CI_TD_ADDR_MASK);
+	ep->qh->td.token&=~(CI_TD_STATUS_HALTED|CI_TD_STATUS_ACTIVE);
+	mem_barrier();
+	ep->active=request;
+	r=ci_udc_prime(ep);
+	if(r)ep->active=NULL;
+	list_queue_push_head(&ep->requests,first);
+	return r;
+}
+
+int ci_udc_flush(ci_gadget_ep*ep){
+	ci_gadget*g=ep?ep->controller:NULL;
+	uint32_t bit;
+	int r;
+	if(unlikely(!g||!ep->qh))RET(EINVAL);
+	bit=BIT(ci_udc_index(ep));
+	for(unsigned attempt=0;attempt<100U;attempt++){
+		if((r=ci_udc_wr(g,CI_OP_ENDPTFLUSH,bit)))return r;
+		if((r=ci_udc_wait(g,CI_OP_ENDPTFLUSH,bit)))return r;
+		if(!(ci_udc_rd(g,CI_OP_ENDPTSTAT)&bit))return 0;
+		cpu_relax();
+	}
+	RET(ETIMEDOUT);
+}
+
+int ci_udc_set_halt(ci_gadget_ep*ep,bool value){
+	ci_gadget*g=ep?ep->controller:NULL;
+	uint32_t offset,mask,data;
+	if(unlikely(!g||!ep))RET(EINVAL);
+	offset=CI_OP_ENDPTCTRL+ep->number*sizeof(uint32_t);
+	mask=ep->direction_in?CI_ENDPTCTRL_TXS:CI_ENDPTCTRL_RXS;
+	data=value?mask:0;
+	if(offset+sizeof(uint32_t)>g->ci->op_length)RET(ERANGE);
+	data|=ci_udc_rd(g,offset)&~mask;
+	return ci_udc_wr(g,offset,data);
+}
+
+int ci_udc_activate(ci_gadget*g,bool active){
+	uint32_t address;
+	int r;
+	if(unlikely(!g||!g->initialized||!g->ci||!g->ci->op))RET(EINVAL);
+	if(active){
+		if(g->qh_dma>UINT32_MAX)RET(EOVERFLOW);
+		address=(uint32_t)g->qh_dma;
+	}else address=0;
+	if((r=ci_udc_wr(g,CI_OP_ENDPTLISTADDR,address)))return r;
+	g->active=active;
+	return 0;
+}
+
+ci_gadget_ep*ci_udc_ep_init(
+	ci_gadget*g,unsigned number,bool direction_in,uint8_t type,uint16_t maxpacket
+){
+	unsigned index;
+	ci_gadget_ep*ep;
+	uint32_t cap=CI_QH_ZLT;
+	if(unlikely(!g||!g->initialized||number>15U||maxpacket>1024U))return PSETERR(EINVAL);
+	index=number+(direction_in?16U:0U);
+	if(index>=g->ep_count)return PSETERR(ERANGE);
+	ep=&g->eps[index];
+	memzero(ep,sizeof(*ep));
+	ep->controller=g;
+	ep->number=number;
+	ep->direction_in=direction_in;
+	ep->type=type;
+	ep->qh=&g->qh[index];
+	ep->qh_dma=g->qh_dma+(dma_addr_t)index*sizeof(*ep->qh);
+	ep->requests=list_queue_initiator;
+	ep->ep.name=ep->name;
+	ep->ep.ops=&ci_udc_ep_ops;
+	ep->ep.address=(uint8_t)(number|(direction_in?USB_DIR_IN:0));
+	ep->ep.maxpacket=maxpacket;
+	ep->ep.maxpacket_limit=1024U;
+	if(type==USB_ENDPOINT_XFER_CONTROL)cap|=CI_QH_IOS;
+	if(type==USB_ENDPOINT_XFER_ISOC&&direction_in)cap|=CI_QH_MULT(3U);
+	cap|=CI_QH_MAX_PKT(maxpacket);
+	ep->qh->cap=cap;
+	ep->qh->td.next=CI_TD_TERMINATE;
+	if(type==USB_ENDPOINT_XFER_CONTROL){
+		ep->ep.caps.type_control=true;
+	}else{
+		ep->ep.caps.type_iso=type==USB_ENDPOINT_XFER_ISOC;
+		ep->ep.caps.type_bulk=type==USB_ENDPOINT_XFER_BULK;
+		ep->ep.caps.type_int=type==USB_ENDPOINT_XFER_INT;
+	}
+	if(direction_in)ep->ep.caps.dir_in=true;
+	else ep->ep.caps.dir_out=true;
+	snprintf(ep->name,sizeof(ep->name),"ep%u%s",number,direction_in?"in":"out");
+	return ep;
+}
+
+int ci_udc_init(ci_gadget*g,ci_hdrc*ci,device*dma_dev,unsigned ep_count){
+	size_t qh_size,td_size;
+	int r;
+	if(unlikely(!g||!ci||!ep_count||ep_count>CI_UDC_MAX_ENDPOINTS))RET(EINVAL);
+	memzero(g,sizeof(*g));
+	g->ci=ci;
+	g->dma_dev=dma_dev?:ci->dev;
+	g->ep_count=ep_count;
+	spinlock_init(&g->lock);
+	qh_size=(size_t)ep_count*sizeof(*g->qh);
+	td_size=CI_UDC_TD_POOL_COUNT*sizeof(*g->tds);
+	if(!(g->qh=dma_alloc_coherent(g->dma_dev,qh_size,&g->qh_dma)))return errno?:ENOMEM;
+	if(!(g->tds=dma_alloc_coherent(g->dma_dev,td_size,&g->tds_dma))){
+		r=errno?:ENOMEM;
+		if(!dma_free_coherent_checked(g->dma_dev,qh_size,g->qh,g->qh_dma)){
+			g->qh=NULL;
+			g->qh_dma=0;
+		}
+		return r;
+	}
+	for(unsigned i=0;i<ep_count;i++)g->qh[i].td.next=CI_TD_TERMINATE;
+	g->initialized=true;
+	ci->gadget=g;
+	return 0;
+}
+
+int ci_udc_destroy(ci_gadget*g){
+	size_t qh_size,td_size;
+	int r;
+	if(unlikely(!g||!g->initialized))RET(EINVAL);
+	for(unsigned i=0;i<g->ep_count;i++)
+		if(!list_queue_empty(&g->eps[i].requests))RET(EBUSY);
+	g->active=false;
+	qh_size=(size_t)g->ep_count*sizeof(*g->qh);
+	td_size=CI_UDC_TD_POOL_COUNT*sizeof(*g->tds);
+	if(g->tds){
+		if((r=dma_free_coherent_checked(g->dma_dev,td_size,g->tds,g->tds_dma)))return r;
+		g->tds=NULL;
+		g->tds_dma=0;
+	}
+	if(g->qh){
+		if((r=dma_free_coherent_checked(g->dma_dev,qh_size,g->qh,g->qh_dma)))return r;
+		g->qh=NULL;
+		g->qh_dma=0;
+	}
+	if(g->ci&&g->ci->gadget==g)g->ci->gadget=NULL;
+	g->initialized=false;
+	g->ep_count=0;
+	return 0;
+}
+
+bool ci_request_done(ci_request*request,int*status,size_t*actual){
+	size_t completed=0;
+	int result=0;
+	if(unlikely(!request||!request->td_count))return false;
+	mem_barrier();
+	for(size_t i=0;i<request->td_count;i++){
+		uint32_t token=request->tds[i].ptr->token;
+		size_t remaining=(token&CI_TD_TOTAL_BYTES_MASK)>>16;
+		if(token&CI_TD_STATUS_ACTIVE)return false;
+		remaining=MIN(remaining,request->tds[i].length);
+		completed+=request->tds[i].length-remaining;
+		if(token&CI_TD_STATUS_HALTED)result=EPIPE;
+		else if((token&CI_TD_STATUS_DT_ERR)&&!result)result=EPROTO;
+		else if((token&CI_TD_STATUS_TR_ERR)&&!result)result=EILSEQ;
+		else if(remaining&&request->direction_in&&!result)result=EPROTO;
+	}
+	if(!result&&completed<request->request.length&&request->request.short_not_ok)
+		result=EREMOTEIO;
+	if(status)*status=result;
+	if(actual)*actual=MIN(completed,request->request.length);
+	return true;
+}

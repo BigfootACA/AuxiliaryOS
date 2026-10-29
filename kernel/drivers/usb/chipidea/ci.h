@@ -16,6 +16,23 @@
 #define CI_OP_PORTSC 0x44U
 #define CI_OP_DEVLC 0x84U
 #define CI_OP_MIN_LENGTH (CI_OP_ULPI_VIEWPORT+4U)
+#define CI_OP_USBCMD 0x140U
+#define CI_OP_ENDPTLISTADDR 0x158U
+#define CI_OP_ENDPTSETUPSTAT 0x1acU
+#define CI_OP_ENDPTPRIME 0x1b0U
+#define CI_OP_ENDPTFLUSH 0x1b4U
+#define CI_OP_ENDPTSTAT 0x1b8U
+#define CI_OP_ENDPTCOMPLETE 0x1bcU
+#define CI_OP_ENDPTCTRL 0x1c0U
+#define CI_USBCMD_ATDTW BIT(14)
+#define CI_ENDPTCTRL_RXS BIT(0)
+#define CI_ENDPTCTRL_RXT (0x03U<<2)
+#define CI_ENDPTCTRL_RXR BIT(6)
+#define CI_ENDPTCTRL_RXE BIT(7)
+#define CI_ENDPTCTRL_TXS BIT(16)
+#define CI_ENDPTCTRL_TXT (0x03U<<18)
+#define CI_ENDPTCTRL_TXR BIT(22)
+#define CI_ENDPTCTRL_TXE BIT(23)
 #define CI_HCCPARAMS_LEN (1U<<17)
 #define CI_PORTSC_PTS_ULPI 0x80000000U
 #define CI_PORTSC_PTS_MASK 0xc0000000U
@@ -42,6 +59,7 @@
 
 typedef uint32_t(*ci_read32_fn)(void*context,volatile void*address);
 typedef void(*ci_write32_fn)(void*context,volatile void*address,uint32_t value);
+typedef struct ci_gadget ci_gadget;
 
 typedef struct ci_hdrc{
 	device*dev;
@@ -60,6 +78,7 @@ typedef struct ci_hdrc{
 	reset_control*core_reset;
 	reset_controller por_reset;
 	ulpi*ulpi;
+	ci_gadget*gadget;
 	bool lpm;
 	bool core_enabled;
 	bool iface_enabled;

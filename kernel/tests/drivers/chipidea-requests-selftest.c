@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/* ChipIdea request queues, descriptor layout and exact-once retirement. */
+#define TAG "chipidea-requests-test"
+#include "../../drivers/usb/chipidea/udc.h"
+#include <kernel/tests/selftest.h>
+
+#define TEST_REG_COUNT 0x80
+#define TEST_ENDPOINT 2
+
+struct request_fixture {
+	ci_gadget gadget;
+	ci_hdrc hdrc;
+	struct device dev;
+	uint32_t registers[TEST_REG_COUNT];
+	uint8_t buffer[512];
+	unsigned int completions;
+	int last_status;
+	size_t last_actual;
+	bool prime_busy;
+	bool flush_stuck;
+};
+
+static struct request_fixture *active_fixture;
+static struct request_fixture *retained;
+static unsigned int passed, failed, case_number;
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: case %u: %s", case_number, message);
+	}
+}
+
+static size_t register_index(const void *address)
+{
+	uintptr_t base = (uintptr_t)active_fixture->registers;
+
+	return ((uintptr_t)address - base) / sizeof(uint32_t);
+}
+
+static uint32_t fake_read(void *context, volatile void *address)
+{
+	struct request_fixture *fixture = context;
+	size_t index = register_index((const void *)address);
+
+	if (index == CI_OP_ENDPTPRIME / 4) {
+		if (fixture->prime_busy)
+			return fixture->registers[index];
+		return 0;
+	}
+	if (index == CI_OP_ENDPTFLUSH / 4)
+		return 0;
+	return fixture->registers[index];
+}
+
+static void fake_write(void *context, volatile void *address, uint32_t value)
+{
+	struct request_fixture *fixture = context;
+
+	fixture->registers[register_index((const void *)address)] = value;
+}
+
+static void request_complete(usb_ep *ep, usb_request *request)
+{
+	struct request_fixture *fixture = request->context;
+
+	(void)ep;
+	fixture->completions++;
+	fixture->last_status = request->status;
+	fixture->last_actual = request->actual;
+}
+
+static ci_request *new_request(struct request_fixture *fixture, ci_gadget_ep *ep,
+			       void *buffer, size_t length, bool zero,
+			       bool short_not_ok)
+{
+	usb_request *request = usb_ep_alloc_request(&ep->ep);
+
+	if (!request)
+		return NULL;
+	request->buf = buffer;
+	request->length = length;
+	request->zero = zero;
+	request->short_not_ok = short_not_ok;
+	request->complete = request_complete;
+	request->context = fixture;
+	return ci_request_from_usb(request);
+}
+
+static void mark_done(ci_request *request, size_t actual)
+{
+	size_t remaining = request->request.length - MIN(actual, request->request.length);
+
+	for (size_t i = 0; i < request->td_count; i++) {
+		size_t used = MIN(remaining, request->tds[i].length);
+		uint32_t token = request->tds[i].ptr->token;
+
+		token &= ~CI_TD_STATUS_ACTIVE;
+		token &= ~CI_TD_TOTAL_BYTES_MASK;
+		token |= CI_TD_TOTAL_BYTES(used);
+		request->tds[i].ptr->token = token;
+		remaining -= used;
+	}
+}
+
+static ci_gadget_ep *prepare_endpoint(struct request_fixture *fixture, bool in)
+{
+	usb_endpoint_descriptor descriptor = {
+		.bLength = sizeof(descriptor),
+		.bDescriptorType = USB_DT_ENDPOINT,
+		.bEndpointAddress = in ? USB_DIR_IN | TEST_ENDPOINT : TEST_ENDPOINT,
+		.bmAttributes = USB_ENDPOINT_XFER_BULK,
+		.wMaxPacketSize = 512,
+	};
+	ci_gadget_ep *ep = ci_udc_ep_init(&fixture->gadget, TEST_ENDPOINT, in,
+					  USB_ENDPOINT_XFER_BULK, 512);
+
+	if (!ep)
+		return NULL;
+	if (usb_ep_enable(&ep->ep, &descriptor, NULL))
+		return NULL;
+	return ep;
+}
+
+static void descriptor_layout(void)
+{
+	case_number++;
+	check(sizeof(ci_hw_td) == 28, "dTD is seven 32-bit words");
+	check(sizeof(ci_hw_qh) == 64, "dQH is one 64-byte endpoint slot");
+	check(offsetof(ci_hw_td, next) == 0 && offsetof(ci_hw_td, token) == 4 &&
+	      offsetof(ci_hw_td, page) == 8, "dTD link, token and page order");
+	check(offsetof(ci_hw_qh, cap) == 0 && offsetof(ci_hw_qh, curr) == 4 &&
+	      offsetof(ci_hw_qh, td) == 8 && offsetof(ci_hw_qh, setup) == 40,
+	      "dQH overlay order");
+	check((uint32_t)CI_TD_ADDR_MASK == 0xffffffc0U,
+	      "dTD links keep the aligned address");
+	check(CI_TD_TOTAL_BYTES(0x7fff) == 0x7fff0000U &&
+	      CI_QH_MAX_PKT(1024) == 0x04000000U, "token and capability fields");
+}
+
+static bool multi_td_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	size_t length = 25000;
+	uint8_t *buffer = zalloc(length);
+	ci_request *request;
+	size_t total = 0;
+	int r = 0;
+
+	case_number++;
+	if (!buffer)
+		return false;
+	request = new_request(fixture, ep, buffer, length, false, false);
+	if (!request) {
+		check(false, "allocate a request larger than one descriptor");
+		free(buffer);
+		return false;
+	}
+	r = usb_ep_queue(&ep->ep, &request->request);
+	if (r) {
+		check(false, "queue a request larger than one transfer descriptor");
+		free(buffer);
+		return false;
+	}
+	check(request->td_count >= 2, "split a request whose buffer spans dTD pages");
+	for (size_t i = 0; i < request->td_count; i++) {
+		uint32_t next = request->tds[i].ptr->next;
+
+		total += request->tds[i].length;
+		if (i + 1 < request->td_count)
+			check(next == ((uint32_t)request->tds[i + 1].dma & CI_TD_ADDR_MASK),
+			      "chain each dTD to the next aligned descriptor");
+		else
+			check(next == CI_TD_TERMINATE, "terminate the final dTD");
+		check(!(request->tds[i].ptr->page[0] & 0xfffU) ||
+		      request->tds[i].length < CI_UDC_PAGE_SIZE,
+		      "page zero contains the low payload address");
+	}
+	check(total == length, "cover the complete buffer exactly once");
+	check(ep->qh->td.next == ((uint32_t)request->tds[0].dma & CI_TD_ADDR_MASK),
+	      "prime the queue head with the first dTD");
+	mark_done(request, length);
+	check(ci_udc_complete_next(ep, 0) == 0, "retire a fully completed request");
+	check(fixture->completions == 1 && fixture->last_status == 0 &&
+	      fixture->last_actual == length, "report the full transfer once");
+	check(ci_udc_complete_next(ep, 0) == ENOENT, "do not retire the request twice");
+	usb_ep_free_request(&ep->ep, &request->request);
+	free(buffer);
+	return true;
+}
+
+static bool boundary_case(struct request_fixture *fixture, ci_gadget_ep *ep_in)
+{
+	ci_gadget_ep *ep_out = ci_udc_ep_init(&fixture->gadget, 3, false,
+					      USB_ENDPOINT_XFER_BULK, 512);
+	usb_endpoint_descriptor descriptor = {
+		.bLength = sizeof(descriptor),
+		.bDescriptorType = USB_DT_ENDPOINT,
+		.bEndpointAddress = 3,
+		.bmAttributes = USB_ENDPOINT_XFER_BULK,
+		.wMaxPacketSize = 512,
+	};
+	ci_request *request;
+	uint8_t buffer[512] = {0};
+	unsigned int before;
+
+	case_number++;
+	if (!ep_out || usb_ep_enable(&ep_out->ep, &descriptor, NULL)) {
+		check(false, "prepare an OUT endpoint");
+		return false;
+	}
+	request = new_request(fixture, ep_in, fixture->buffer, 0, true, false);
+	if (!request || usb_ep_queue(&ep_in->ep, &request->request)) {
+		check(false, "queue a zero-length IN request");
+		return false;
+	}
+	check(request->td_count == 1 && !request->tds[0].length,
+	      "zero-length IN uses one zero-byte dTD");
+	mark_done(request, 0);
+	check(!ci_udc_complete_next(ep_in, 0) && fixture->last_actual == 0,
+	      "zero-length completion reports no payload");
+	usb_ep_free_request(&ep_in->ep, &request->request);
+
+	request = new_request(fixture, ep_in, buffer, 512, true, false);
+	if (!request || usb_ep_queue(&ep_in->ep, &request->request)) {
+		check(false, "queue an exact-maxpacket IN request");
+		return false;
+	}
+	check(request->td_count == 2 && !request->tds[1].length,
+	      "exact-maxpacket IN appends the terminating zero packet");
+	mark_done(request, 512);
+	check(!ci_udc_complete_next(ep_in, 0) && fixture->last_actual == 512,
+	      "exact-maxpacket completion counts payload without the zero packet");
+	usb_ep_free_request(&ep_in->ep, &request->request);
+
+	before = fixture->completions;
+	request = new_request(fixture, ep_out, buffer, 100, false, true);
+	if (!request || usb_ep_queue(&ep_out->ep, &request->request)) {
+		check(false, "queue a short-not-ok OUT request");
+		return false;
+	}
+	mark_done(request, 80);
+	check(!ci_udc_complete_next(ep_out, 0) &&
+	      fixture->completions == before + 1 &&
+	      fixture->last_status == EREMOTEIO && fixture->last_actual == 80,
+	      "reject a short OUT transfer and report completed bytes");
+	usb_ep_free_request(&ep_out->ep, &request->request);
+	return true;
+}
+
+static bool prime_retry_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *request = new_request(fixture, ep, fixture->buffer, 0, false, false);
+	unsigned int before = fixture->completions + 1;
+	int r;
+
+	case_number++;
+	if (!request) {
+		check(false, "allocate a request for prime retry");
+		return false;
+	}
+	fixture->prime_busy = true;
+	r = usb_ep_queue(&ep->ep, &request->request);
+	check(r == ETIMEDOUT, "report a prime timeout instead of losing the queue");
+	fixture->prime_busy = false;
+	check(!ep->active && !request->request.queued && !ep->requests.count,
+	      "roll back a request that never reached hardware");
+	check(!fixture->gadget.td_bitmap, "return dTDs after a failed prime");
+	r = usb_ep_queue(&ep->ep, &request->request);
+	check(!r && ep->active == request, "retry the same request after the endpoint frees");
+	if (!r)
+		check(!ci_udc_nuke(ep, ESHUTDOWN) && fixture->completions == before,
+		      "retire the retried request exactly once");
+	usb_ep_free_request(&ep->ep, &request->request);
+	return true;
+}
+
+static bool cancellation_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *request = new_request(fixture, ep, fixture->buffer, 64, false, false);
+	unsigned int before = fixture->completions + 1;
+
+	case_number++;
+	if (!request || usb_ep_queue(&ep->ep, &request->request)) {
+		check(false, "queue a request for cancellation");
+		return false;
+	}
+	mark_done(request, 64);
+	check(!usb_ep_dequeue(&ep->ep, &request->request),
+	      "cancel a completed-but-unretired request");
+	check(fixture->completions == before && fixture->last_status == ECONNRESET &&
+	      fixture->last_actual == 64, "cancellation wins the completion race once");
+	check(ci_udc_complete_next(ep, 0) == ENOENT && fixture->completions == before,
+	      "a later interrupt cannot complete the cancelled request");
+	usb_ep_free_request(&ep->ep, &request->request);
+
+	request = new_request(fixture, ep, fixture->buffer, 64, false, false);
+	before = fixture->completions + 1;
+	if (!request || usb_ep_queue(&ep->ep, &request->request)) {
+		check(false, "queue a request for interrupt completion");
+		return false;
+	}
+	mark_done(request, 64);
+	check(!ci_udc_complete_next(ep, 0), "complete the request from its interrupt");
+	check(fixture->completions == before && usb_ep_dequeue(&ep->ep,
+	      &request->request) == EINVAL, "completion wins the race only once");
+	usb_ep_free_request(&ep->ep, &request->request);
+	return true;
+}
+
+static bool nuke_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *requests[3];
+	unsigned int before = fixture->completions;
+
+	case_number++;
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++) {
+		requests[i] = new_request(fixture, ep, fixture->buffer, 512, false, false);
+		if (!requests[i] || usb_ep_queue(&ep->ep, &requests[i]->request)) {
+			check(false, "queue three requests for nuke");
+			return false;
+		}
+	}
+	check(requests[0]->tds[requests[0]->td_count - 1].ptr->next ==
+	      ((uint32_t)requests[1]->tds[0].dma & CI_TD_ADDR_MASK) &&
+	      requests[1]->tds[requests[1]->td_count - 1].ptr->next ==
+	      ((uint32_t)requests[2]->tds[0].dma & CI_TD_ADDR_MASK),
+	      "chain queued requests without an interrupt");
+	check(requests[1]->hardware_owned && requests[2]->hardware_owned,
+	      "mark chained requests as already hardware-owned");
+	check(!ci_udc_nuke(ep, ESHUTDOWN), "nuke active and pending requests");
+	check(fixture->completions == before + 3 && fixture->last_status == ESHUTDOWN,
+	      "give every unwound request back exactly once");
+	check(!ep->active && list_queue_empty(&ep->requests) && !fixture->gadget.td_bitmap,
+	      "leave no queue, active pointer or dTD allocated");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	return true;
+}
+
+static bool flush_retained_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *request = new_request(fixture, ep, fixture->buffer, 32, false, false);
+	unsigned int before = fixture->completions;
+	int r;
+
+	case_number++;
+	if (!request || usb_ep_queue(&ep->ep, &request->request)) {
+		check(false, "queue a request for flush timeout");
+		return false;
+	}
+	fixture->registers[CI_OP_ENDPTSTAT / 4] = BIT(TEST_ENDPOINT + 16);
+	r = usb_ep_dequeue(&ep->ep, &request->request);
+	check(r == ETIMEDOUT, "report a bounded flush timeout");
+	check(ep->active == request && request->request.queued &&
+	      fixture->completions == before, "retain the request when hardware will not stop");
+	fixture->registers[CI_OP_ENDPTSTAT / 4] = 0;
+	check(!ci_udc_nuke(ep, ECONNRESET) && fixture->completions == before + 1,
+	      "retry cleanup after the flush timeout clears");
+	usb_ep_free_request(&ep->ep, &request->request);
+	return true;
+}
+
+static bool bounce_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	uint8_t buffer[64];
+	ci_request *request = new_request(fixture, ep, buffer, sizeof(buffer), false, false);
+	int r;
+
+	case_number++;
+	if (!request)
+		return false;
+	for (size_t i = 0; i < sizeof(buffer); i++)
+		buffer[i] = (uint8_t)i;
+	request->ep = ep;
+	request->direction_in = true;
+	request->request.dma = UINT64_C(0x1234567890);
+	request->request.dma_mapped = true;
+	r = ci_udc_map_request(request);
+	check(!r && request->bounce && request->dma <= CI_UDC_DMA_LIMIT,
+	      "bounce a mapped request outside the 32-bit dTD address space");
+	check(request->bounce && !memcmp(request->bounce, buffer, sizeof(buffer)),
+	      "copy IN payload into the low DMA bounce buffer");
+	ci_udc_unmap_request(request, false);
+	check(!request->bounce && request->request.dma_mapped,
+	      "release the bounce without unmapping the caller's request");
+	usb_ep_free_request(&ep->ep, &request->request);
+	return true;
+}
+
+static int chipidea_requests_selftest(void)
+{
+	struct request_fixture *fixture;
+	ci_gadget_ep *ep_in;
+	int r = 0, cleanup;
+
+	if (retained)
+		return EBUSY;
+	fixture = zalloc(sizeof(*fixture));
+	if (!fixture)
+		return ENOMEM;
+	active_fixture = fixture;
+	fixture->hdrc.dev = &fixture->dev;
+	fixture->hdrc.op = (volatile uint8_t *)fixture->registers;
+	fixture->hdrc.op_length = sizeof(fixture->registers);
+	fixture->hdrc.read32 = fake_read;
+	fixture->hdrc.write32 = fake_write;
+	fixture->hdrc.io_context = fixture;
+	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
+	if (r)
+		goto out;
+	r = ci_udc_init(&fixture->gadget, &fixture->hdrc, &fixture->dev, 32);
+	if (r)
+		goto out;
+	r = ci_udc_activate(&fixture->gadget, true);
+	if (r)
+		goto destroy;
+	ep_in = prepare_endpoint(fixture, true);
+	if (!ep_in) {
+		r = EINVAL;
+		goto destroy;
+	}
+	passed = failed = 0;
+	descriptor_layout();
+	if (!multi_td_case(fixture, ep_in) || !boundary_case(fixture, ep_in) ||
+	    !prime_retry_case(fixture, ep_in) || !cancellation_case(fixture, ep_in) ||
+	    !nuke_case(fixture, ep_in) || !flush_retained_case(fixture, ep_in) ||
+	    !bounce_case(fixture, ep_in))
+		r = EIO;
+destroy:
+	cleanup = ci_udc_destroy(&fixture->gadget);
+	if (cleanup) {
+		retained = fixture;
+		active_fixture = retained;
+		return cleanup;
+	}
+out:
+	active_fixture = NULL;
+	free(fixture);
+	log_info("ChipIdea request self test done: %u passed, %u failed", passed, failed);
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(chipidea_requests, "chipidea-requests",
+			 "ChipIdea gadget dTD queues and request retirement",
+			 chipidea_requests_selftest, SELFTEST_DEFAULT);
