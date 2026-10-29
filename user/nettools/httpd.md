@@ -27,6 +27,9 @@ network:
     max_body_bytes: 1048576
     header_bytes: 16384
     header_count: 64
+    metadata_bytes: 16384
+    chunk_count: 1024
+    trailer_count: 64
     max_response_bytes: 8388608
     request_timeout_ms: 10000
     keepalive_timeout_ms: 5000
@@ -56,6 +59,10 @@ route has this form:
   headers: {Cache-Control: no-store}
   cors: "*"
   auth: {type: basic, user: guest, password: guest}
+- path: /public
+  handler: static
+  root: /usr/share/httpd/www
+  auth: none
 - path: /run
   handler: script
   engine: js            # js, lua, py, or c when tinycc is built
@@ -71,9 +78,23 @@ route has this form:
 
 `path` is exact unless `prefix` is true.  The longest matching path wins and
 an exact route wins over a prefix route of the same length.  `methods` is
-required.  `auth` overrides the top-level policy for that route.  Basic and
-bearer-token credentials can be literals or a confd secret path.  Route
-`headers` and `cors` are applied to successful and error responses.
+required.  A route inherits the top-level `auth` policy unless it says
+`auth: none`; boolean opt-outs and enabled policies without usable credentials
+are rejected.  Basic and bearer-token credentials can be literals or a confd
+secret path.  Route `headers` and `cors` are applied to successful and error
+responses.
+
+Decoded request paths may not contain `.` or `..` components or encoded path
+separators.  Static routes open their root first and resolve every component
+relative to that descriptor without following symlinks.  `metadata_bytes`,
+`chunk_count`, and `trailer_count` independently bound chunked-request framing
+and trailers before a body is dispatched.
+
+Header parsing, body delivery, keep-alive waits, and response writes use
+separate absolute deadlines.  More input does not extend the deadline for the
+current phase.  The service loop waits on listeners, clients, the ipcbus
+descriptor, and a deadline timer in one poll set; it enters the bus poll only
+after bus readiness or a bus timeout.
 
 Top-level `root` is shorthand for a prefix static mount at `/`; `mounts` is an
 alias for `routes`.
