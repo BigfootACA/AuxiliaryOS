@@ -50,6 +50,15 @@ static void usb_role_test_expect(
 	check(r==0&&role==want_role&&dynamic==want_dynamic&&legacy==want_legacy,what);
 }
 
+static void usb_role_test_expect_error(
+	device*dev,uint32_t hwparams0,int want,const char*what
+){
+	usb_role role=USB_ROLE_NONE;
+	bool dynamic=false,legacy=false;
+	int r=dwc3_get_initial_role(dev,hwparams0,true,&role,&dynamic,&legacy);
+	check(r==want,what);
+}
+
 static int usb_role_test_build_fdt(fdt tree,size_t size,int*provider_node,int*wrapper_node,int*dwc3_node){
 	const fdt32_t extcon[]={cpu_to_fdt32(0x100U),cpu_to_fdt32(0x100U)};
 	int root;
@@ -164,6 +173,10 @@ void test_usb_role_binding(void){
 		&child,0,false,USB_ROLE_HOST,true,false,
 		"honor role-switch-default-mode host for a dual-role DWC3 child"
 	);
+	usb_role_test_expect(
+		&child,DWC3_GHWPARAMS0_MODE_GADGET,true,USB_ROLE_DEVICE,true,false,
+		"keep the role switch while forcing peripheral on a gadget-only core"
+	);
 	if(fdt_setprop_string(tree,dwc3_node,"role-switch-default-mode","invalid-mode")<0)goto malformed;
 	usb_role_test_expect(
 		&child,0,false,USB_ROLE_DEVICE,true,false,
@@ -179,6 +192,10 @@ void test_usb_role_binding(void){
 	usb_role_test_expect(
 		&child,0,false,USB_ROLE_DEVICE,false,false,
 		"keep an explicit peripheral dr_mode static even with usb-role-switch"
+	);
+	usb_role_test_expect_error(
+		&child,DWC3_GHWPARAMS0_MODE_HOST,EINVAL,
+		"reject an explicit peripheral dr_mode on a host-only GHWPARAMS0 core"
 	);
 	if(!usb_role_test_mode(tree,dwc3_node,NULL)||
 	   !usb_role_test_bool(tree,dwc3_node,"usb-role-switch",false)||
@@ -210,12 +227,12 @@ void test_usb_role_binding(void){
 	);
 	if(!usb_role_test_bool(tree,dwc3_node,"usb-role-switch",true))goto malformed;
 	usb_role_test_expect(
-		&child,DWC3_GHWPARAMS0_MODE_HOST,true,USB_ROLE_HOST,false,false,
-		"clear dynamic switching when GHWPARAMS0 only supports host"
+		&child,DWC3_GHWPARAMS0_MODE_HOST,true,USB_ROLE_HOST,true,false,
+		"keep role-switch mediation when GHWPARAMS0 only supports host"
 	);
 	usb_role_test_expect(
-		&child,DWC3_GHWPARAMS0_MODE_GADGET,true,USB_ROLE_DEVICE,false,false,
-		"clear dynamic switching when GHWPARAMS0 only supports gadget"
+		&child,DWC3_GHWPARAMS0_MODE_GADGET,true,USB_ROLE_DEVICE,true,false,
+		"keep role-switch mediation when GHWPARAMS0 only supports gadget"
 	);
 	usb_role_test_expect(
 		&child,DWC3_GHWPARAMS0_MODE_DRD,true,USB_ROLE_DEVICE,true,false,
@@ -226,6 +243,10 @@ void test_usb_role_binding(void){
 		&child,DWC3_GHWPARAMS0_MODE_HOST,true,USB_ROLE_HOST,false,false,
 		"keep a host dr_mode static on a host-only core"
 	);
+	usb_role_test_expect_error(
+		&child,DWC3_GHWPARAMS0_MODE_GADGET,EINVAL,
+		"reject an explicit host dr_mode on a gadget-only GHWPARAMS0 core"
+	);
 	if(!usb_role_test_mode(tree,dwc3_node,NULL)||
 	   !usb_role_test_bool(tree,dwc3_node,"usb-role-switch",false)||
 	   !usb_role_test_bool(tree,wrapper_node,"extcon",true))goto malformed;
@@ -233,8 +254,8 @@ void test_usb_role_binding(void){
 	if(dwc3_node<0)goto malformed;
 	child.of.node=dwc3_node;
 	usb_role_test_expect(
-		&child,DWC3_GHWPARAMS0_MODE_HOST,true,USB_ROLE_HOST,false,false,
-		"drop the legacy extcon monitor when GHWPARAMS0 only supports host"
+		&child,DWC3_GHWPARAMS0_MODE_HOST,true,USB_ROLE_HOST,true,true,
+		"keep the legacy extcon monitor when GHWPARAMS0 only supports host"
 	);
 	check(
 		qcom_dwc3_legacy_child_device_mode(&provider,&device_mode)==ENODEV,
@@ -252,6 +273,38 @@ void test_usb_role_binding(void){
 		dwc3_role_phy_mode(USB_ROLE_DEVICE)==PHY_MODE_USB_DEVICE,
 		"translate every DWC3 data role to the matching PHY mode"
 	);
+	{
+		dwc3_host*reset=zalloc(sizeof(*reset));
+		uint8_t*regs=zalloc(DWC3_VER_NUMBER+sizeof(uint32_t));
+		if(!reset||!regs)check(false,"allocate the DWC3 reset policy test");
+		else{
+			reset->base=regs;
+			reset->length=DWC3_VER_NUMBER+sizeof(uint32_t);
+			reset->role_initialized=true;
+			mmio_write32(regs+DWC3_GSNPSID,0x5533330aU);
+			check(dwc3_role_soft_reset_required(reset,USB_ROLE_HOST),
+				"soft-reset every DWC_usb3 controller before a role change");
+			mmio_write32(regs+DWC3_GSNPSID,0x33310000U);
+			mmio_write32(regs+DWC3_VER_NUMBER,DWC31_REVISION_190A);
+			check(!dwc3_role_soft_reset_required(reset,USB_ROLE_HOST),
+				"skip the soft reset from DWC_usb31 revision 190a onwards");
+			mmio_write32(regs+DWC3_VER_NUMBER,DWC31_REVISION_190A-0x100U);
+			check(dwc3_role_soft_reset_required(reset,USB_ROLE_DEVICE),
+				"soft-reset DWC_usb31 revisions older than 190a");
+			mmio_write32(regs+DWC3_GSNPSID,0x33320000U);
+			mmio_write32(regs+DWC3_VER_NUMBER,DWC31_REVISION_190A);
+			check(!dwc3_role_soft_reset_required(reset,USB_ROLE_DEVICE),
+				"leave DWC_usb32 role transitions to the controller");
+			check(!dwc3_role_soft_reset_required(reset,USB_ROLE_NONE)&&
+				!dwc3_role_soft_reset_required(NULL,USB_ROLE_HOST),
+				"skip the soft reset without a concrete role or host");
+			reset->role_initialized=false;
+			check(!dwc3_role_soft_reset_required(reset,USB_ROLE_HOST),
+				"skip the soft reset before the first role is applied");
+		}
+		free(reset);
+		free(regs);
+	}
 	goto out;
 malformed:
 	check(false,"update the DWC3 role property in the synthetic FDT");

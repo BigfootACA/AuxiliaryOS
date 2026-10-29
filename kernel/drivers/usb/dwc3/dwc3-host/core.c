@@ -253,19 +253,22 @@ static int dwc3_set_prtcap(dwc3_host*host,usb_role role){
 	return 0;
 }
 
-static bool dwc3_role_reset_required(const dwc3_host*host,usb_role role){
-	uint32_t id;
+bool dwc3_role_soft_reset_required(const dwc3_host*host,usb_role role){
+	uint32_t id,revision;
 	unsigned ip;
-	if(!host||!host->role_initialized||role==USB_ROLE_NONE)return false;
+	if(!host||!host->base||!host->role_initialized||role==USB_ROLE_NONE)
+		return false;
 	id=mmio_read32(host->base+DWC3_GSNPSID);
 	ip=id>>16;
-	if(ip==0x5533U)return true;
-	return ip==0x3331U&&mmio_read32(host->base+DWC3_VER_NUMBER)<DWC31_REVISION_190A;
+	/* Linux decodes the IP and revision once: DWC_usb3 compares the
+	 * full GSNPSID, the later cores read DWC3_VER_NUMBER. */
+	revision=ip==0x5533U?id:mmio_read32(host->base+DWC3_VER_NUMBER);
+	return ip==0x5533U||(ip==0x3331U&&revision<DWC31_REVISION_190A);
 }
 
 static int dwc3_reset_for_role(dwc3_host*host,usb_role role){
 	uint32_t value;
-	if(!dwc3_role_reset_required(host,role))return 0;
+	if(!dwc3_role_soft_reset_required(host,role))return 0;
 	value=mmio_read32(host->base+DWC3_GCTL)|DWC3_GCTL_CORESOFTRESET;
 	mmio_write32(host->base+DWC3_GCTL,value);
 	usb_hcd_delay_ms(100);

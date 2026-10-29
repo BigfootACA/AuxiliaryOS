@@ -151,18 +151,26 @@ int dwc3_get_initial_role(
 	usb_role*role,bool*dynamic,bool*legacy_extcon
 ){
 	char*mode,*default_mode;
-	bool role_switch,extcon;
+	bool role_switch,extcon,explicit_mode;
 	uint32_t hw_mode;
 	if(unlikely(!dev||!role||!dynamic||!legacy_extcon))RET(EINVAL);
 	*role=USB_ROLE_DEVICE;
 	*dynamic=false;
 	*legacy_extcon=false;
+	explicit_mode=false;
+	extcon=false;
 	role_switch=dwc3_of_bool(dev,"usb-role-switch");
 	mode=of_read_string(&dev->of,"dr_mode",NULL);
-	if(mode&&!strcmp(mode,"host"))*role=USB_ROLE_HOST;
-	else if(mode&&!strcmp(mode,"peripheral"))*role=USB_ROLE_DEVICE;
-	else{
-		/* Linux turns a missing or unrecognized dr_mode into OTG. */
+	if(mode&&!strcmp(mode,"host")){
+		*role=USB_ROLE_HOST;
+		explicit_mode=true;
+	}else if(mode&&!strcmp(mode,"peripheral")){
+		*role=USB_ROLE_DEVICE;
+		explicit_mode=true;
+	}
+	/* Linux turns a missing or unrecognized dr_mode into OTG and only a
+	 * role switch or extcon keeps that dual-role state dynamic. */
+	if(!explicit_mode){
 		extcon=!role_switch&&dwc3_legacy_extcon_source(dev)!=NULL;
 		*dynamic=role_switch||extcon;
 		*legacy_extcon=extcon;
@@ -176,14 +184,16 @@ int dwc3_get_initial_role(
 	free(mode);
 	if(have_hwparams){
 		hw_mode=hwparams0&DWC3_GHWPARAMS0_MODE_MASK;
+		/* GHWPARAMS0 reports the core capability. Linux forces the
+		 * matching dr_mode, but a usb-role-switch remains the role
+		 * source so the gadget side stays bindable for the initial
+		 * peripheral role of an ADB-only boot. */
 		if(hw_mode==DWC3_GHWPARAMS0_MODE_GADGET){
+			if(explicit_mode&&*role==USB_ROLE_HOST)RET(EINVAL);
 			*role=USB_ROLE_DEVICE;
-			*dynamic=false;
-			*legacy_extcon=false;
 		}else if(hw_mode==DWC3_GHWPARAMS0_MODE_HOST){
+			if(explicit_mode&&*role==USB_ROLE_DEVICE)RET(EINVAL);
 			*role=USB_ROLE_HOST;
-			*dynamic=false;
-			*legacy_extcon=false;
 		}
 	}
 	return 0;

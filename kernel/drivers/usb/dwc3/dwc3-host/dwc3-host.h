@@ -111,6 +111,7 @@ extern int dwc3_qcom_port_l2_status(
 );
 extern void dwc3_qcom_update_ports(dwc3_host*host);
 extern int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role);
+extern bool dwc3_role_soft_reset_required(const dwc3_host*host,usb_role role);
 extern int dwc3_get_initial_role(
 	device*dev,uint32_t hwparams0,bool have_hwparams,
 	usb_role*role,bool*dynamic,bool*legacy_extcon
