@@ -92,6 +92,12 @@ static int rk_hdmi_phy_write(
 	return ENOTSUP;
 }
 
+static const rockchip_hdmi_phy_data*rk_hdmi_phy_data_get(void){
+	FOREACH_INITDATA(INITDATA_HDMI_PHY_DATA,i)
+		if(i.data->value)return i.data->value;
+	return NULL;
+}
+
 static int rk_hdmi_phy_program(
 	rockchip_internal_hdmi_phy*priv,const rockchip_mpll_entry*mpll,const rockchip_phy_entry*cfg
 ){
@@ -118,17 +124,18 @@ static int rk_hdmi_phy_configure(phy*lane,const void*options){
 	const phy_configure_opts_hdmi*opts=options;
 	const rockchip_mpll_entry*mpll=NULL;
 	const rockchip_phy_entry*cfg=NULL;
+	const rockchip_hdmi_phy_data*data=rk_hdmi_phy_data_get();
 	bool invalid=!priv||!opts||!opts->pixel_clock||!opts->controller||!opts->controller_ops;
 	if(!invalid)invalid=!opts->controller_ops->i2c_set_addr||!opts->controller_ops->i2c_write;
-	if(unlikely(invalid))RET(EINVAL);
-	for(size_t i=0;i<RK_HDMI_MPLL_COUNT;i++)
-		if(opts->pixel_clock<=rockchip_mpll[i].max_clock){
-			mpll=&rockchip_mpll[i];
+	if(unlikely(invalid||!data))RET(invalid?EINVAL:ENODEV);
+	for(size_t i=0;i<data->mpll_count;i++)
+		if(opts->pixel_clock<=data->mpll[i].max_clock){
+			mpll=&data->mpll[i];
 			break;
 		}
-	for(size_t i=0;i<RK_HDMI_PHY_COUNT;i++)
-		if(opts->pixel_clock<=rockchip_phy_table[i].max_clock){
-			cfg=&rockchip_phy_table[i];
+	for(size_t i=0;i<data->table_count;i++)
+		if(opts->pixel_clock<=data->table[i].max_clock){
+			cfg=&data->table[i];
 			break;
 		}
 	if(!mpll||!cfg)RET(ERANGE);

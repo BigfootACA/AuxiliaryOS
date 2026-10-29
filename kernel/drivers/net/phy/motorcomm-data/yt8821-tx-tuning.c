@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"motorcomm-data.h"
 
-const yt_tune yt8821_utp_tuning[YT8821_UTP_TUNING_COUNT]={
+static const yt_tune yt8821_utp_tuning[]={
 	{0x034e,0x80ff,0x8080},{0x04d2,0x00ff,0x0000},
 	{0x04d3,0x00ff,0x0000},{0x0372,0x7f7f,0x5a3c},
 	{0x0374,0x007f,0x006c},{0x0336,0x7f00,0x2a00},
@@ -12,3 +12,11 @@ const yt_tune yt8821_utp_tuning[YT8821_UTP_TUNING_COUNT]={
 	{0x0467,0x7f7f,0x6464},{0x0468,0x7f7f,0x6464},
 	{0x0469,0x7f7f,0x6464},
 };
+
+static const yt_tuning yt8821_utp_tuning_data={
+	.name="yt8821-utp",
+	.entries=yt8821_utp_tuning,
+	.count=ARRAY_SIZE(yt8821_utp_tuning),
+};
+
+REGISTER_YT_TUNING(yt8821_utp_tuning_data);

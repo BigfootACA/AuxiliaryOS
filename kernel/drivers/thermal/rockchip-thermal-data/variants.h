@@ -11,4 +11,7 @@
 #define TSADC_VARIANT_TRIM(_off,_num,_grf,_mode,_init,_ctl,_irq,_new,_slope,_table) \
 	{(_off),(_num),(_grf),(_new),(_mode),0,95000,(_init),(_ctl),(_irq),(_slope),_table}
 
+#define REGISTER_TSADC_VARIANT(_variant) \
+	INITDATA(tsadc_variant_##_variant,INITDATA_TSADC_VARIANT,&(_variant))
+
 #endif

@@ -16,3 +16,5 @@ const tsadc_variant px30_data=TSADC_VARIANT(
 	0,2,true,0,TSADC_INIT_V4,TSADC_CONTROL_V3,TSADC_IRQ_V3,false,
 	TSADC_TABLE(rk3328_table,0xfff,TSADC_INCREMENT)
 );
+
+REGISTER_TSADC_VARIANT(px30_data);

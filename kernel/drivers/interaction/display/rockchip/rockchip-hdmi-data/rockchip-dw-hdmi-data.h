@@ -3,8 +3,10 @@
 #define KERNEL_DRIVERS_INTERACTION_DISPLAY_ROCKCHIP_ROCKCHIP_DW_HDMI_DATA_H
 
 #include<defines.h>
+#include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<kernel/core/initdata.h>
 
 #define RK3288_GRF_SOC_CON6 0x025cU
 #define RK3288_HDMI_LCDC_SEL BIT(4)
@@ -13,9 +15,6 @@
 #define RK3568_GRF_VO_CON1 0x0364U
 #define RK3568_HDMI_SDAIN BIT(15)
 #define RK3568_HDMI_SCLIN BIT(14)
-
-#define RK_HDMI_MPLL_COUNT 13
-#define RK_HDMI_PHY_COUNT 4
 
 typedef struct rockchip_hdmi_variant{
 	const char*name;
@@ -39,8 +38,18 @@ typedef struct rockchip_phy_entry{
 	uint16_t vlev;
 }rockchip_phy_entry;
 
-extern const rockchip_mpll_entry rockchip_mpll[RK_HDMI_MPLL_COUNT];
-extern const rockchip_phy_entry rockchip_phy_table[RK_HDMI_PHY_COUNT];
+typedef struct rockchip_hdmi_phy_data{
+	const rockchip_mpll_entry*mpll;
+	size_t mpll_count;
+	const rockchip_phy_entry*table;
+	size_t table_count;
+}rockchip_hdmi_phy_data;
+
+#define REGISTER_ROCKCHIP_HDMI_VARIANT(_variant) \
+	INITDATA(hdmi_variant_##_variant,INITDATA_HDMI_VARIANT,&(_variant))
+#define REGISTER_ROCKCHIP_HDMI_PHY_DATA(_data) \
+	INITDATA(hdmi_phy_data,INITDATA_HDMI_PHY_DATA,&(_data))
+
 extern const rockchip_hdmi_variant rk3228_hdmi;
 extern const rockchip_hdmi_variant rk3288_hdmi;
 extern const rockchip_hdmi_variant rk3328_hdmi;

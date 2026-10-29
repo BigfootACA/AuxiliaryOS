@@ -11,6 +11,7 @@
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<string.h>
 #include<libfdt.h>
 #include<linux/mii.h>
 #include<kernel/core/log.h>
@@ -306,10 +307,25 @@ static int yt8521_soft_reset(phy_device*phydev){
 	return r;
 }
 
+static const yt_tune*yt_tuning_find(const char*name,size_t*count){
+	FOREACH_INITDATA(INITDATA_PHY_TUNING,i){
+		const yt_tuning*tuning=i.data->value;
+		if(tuning&&tuning->name&&tuning->entries&&
+			tuning->count&&!strcmp(tuning->name,name)){
+			*count=tuning->count;
+			return tuning->entries;
+		}
+	}
+	return NULL;
+}
+
 static int yt8821_config_init(phy_device*phydev){
 	uint16_t mode=phydev->interface==PHY_INTERFACE_MODE_2500BASEX?
 		YT8821_MODE_2500BX:YT8821_MODE_AUTO;
+	size_t tuning_count;
+	const yt_tune*tuning=yt_tuning_find("yt8821-utp",&tuning_count);
 	int r,saved;
+	if(!tuning)return -ENOENT;
 	if((r=yt_ext_modify(
 		phydev,YT8521_CHIP_CONFIG,YT8521_MODE_MASK,mode
 	))<0)return r;
@@ -319,10 +335,9 @@ static int yt8821_config_init(phy_device*phydev){
 		phydev,YT8821_SERDES_CSR,YT8821_SERDES_MASK,YT8821_SERDES_SET
 	))<0)return r;
 	if((r=yt_set_space(phydev,YT8521_SPACE_UTP))<0)return r;
-	for(unsigned i=0;i<YT8821_UTP_TUNING_COUNT;i++)
+	for(size_t i=0;i<tuning_count;i++)
 		if((r=yt_ext_modify(
-			phydev,yt8821_utp_tuning[i].reg,
-			yt8821_utp_tuning[i].clear,yt8821_utp_tuning[i].set
+			phydev,tuning[i].reg,tuning[i].clear,tuning[i].set
 		))<0)return r;
 	if((saved=yt_ext_read(phydev,0x0056))<0)return saved;
 	if((r=yt_ext_modify(phydev,0x0056,0x001f,0))<0)return r;

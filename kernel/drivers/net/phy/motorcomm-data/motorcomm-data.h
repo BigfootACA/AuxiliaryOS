@@ -3,9 +3,9 @@
 #define KERNEL_DRIVERS_NET_PHY_MOTORCOMM_DATA_MOTORCOMM_DATA_H
 
 #include<defines.h>
+#include<stddef.h>
 #include<stdint.h>
-
-#define YT8821_UTP_TUNING_COUNT 17
+#include<kernel/core/initdata.h>
 
 typedef struct yt_tune{
 	uint16_t reg;
@@ -13,6 +13,13 @@ typedef struct yt_tune{
 	uint16_t set;
 }yt_tune;
 
-extern const yt_tune yt8821_utp_tuning[YT8821_UTP_TUNING_COUNT];
+typedef struct yt_tuning{
+	const char*name;
+	const yt_tune*entries;
+	size_t count;
+}yt_tuning;
+
+#define REGISTER_YT_TUNING(_tuning) \
+	INITDATA(yt_tuning_##_tuning,INITDATA_PHY_TUNING,&(_tuning))
 
 #endif
