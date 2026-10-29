@@ -70,8 +70,10 @@ static bool serial_log_flush_cb(
 	bool status=false;
 	if(unlikely(!buff||!*buff||len<=0))return false;
 	if(unlikely(!dev||!dev->driver))return false;
-	if(likely(dev->driver->type==DRIVER_SERIAL&&dev->features.logger))
-		ret=serial_print_locked(dev,buff);
+	if(likely(dev->driver->type==DRIVER_SERIAL&&dev->features.logger)){
+		serial_driver*drv=(serial_driver*)dev->driver;
+		ret=drv->log_write?drv->log_write(dev,buff,len):serial_print_locked(dev,buff);
+	}
 	if(ret>0)status=len==(size_t)ret;
 	return status;
 }

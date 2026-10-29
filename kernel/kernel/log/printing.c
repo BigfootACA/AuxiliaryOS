@@ -23,7 +23,7 @@ static void log_print_split(int skip,bool flush,log_level level,const char*str,s
 		str+=chunk;
 		len-=chunk;
 	}
-	if(flush)log_flush_sync();
+	if(flush)log_flush_try();
 }
 
 static void log_print_int(int skip,bool flush,log_level level,const char*str){

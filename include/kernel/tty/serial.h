@@ -15,6 +15,9 @@ typedef int(*serial_getc)(device*dev,bool nonblock,uint8_t*c);
 typedef int(*serial_putc)(device*dev,bool nonblock,uint8_t c);
 typedef size_t(*serial_read)(device*dev,bool nonblock,uint8_t*str,size_t len);
 typedef ssize_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags);
+/* Log callbacks must not wait for locks, rendering or hardware progress. */
+typedef ssize_t(*serial_log_write)(device*dev,const char*str,size_t len);
+typedef uint64_t(*serial_log_dropped)(device*dev);
 typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef void(*serial_data_rx_cancel)(device*dev);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
@@ -50,6 +53,8 @@ struct serial_driver{
 	serial_putc putc;
 	serial_read read;
 	serial_write write;
+	serial_log_write log_write;
+	serial_log_dropped log_dropped;
 	serial_data_rx_wait rx_wait;
 	serial_data_rx_wait rx_event_wait;
 	serial_data_rx_cancel rx_event_cancel;

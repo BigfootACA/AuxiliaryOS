@@ -14,6 +14,8 @@
 #include<errno.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
+#include<limits.h>
 #include<libfdt.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/fdt.h>
@@ -27,6 +29,9 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/video/color.h>
 #include<kernel/video/area.h>
 #include<kernel/video/font.h>
@@ -68,6 +73,15 @@ struct screen_vconsole{
 	bool redraw_pending;
 	bool first_requested;
 	bool console_hidden;
+	spinlock lock;
+	task*worker;
+	bool stopping;
+	unsigned head,count;
+	uint8_t pending[32768];
+	unsigned lock_cpu,render_cpu;
+	void*lock_site,*render_site;
+	uint64_t log_dropped;
+	bool skip_noted;
 };
 
 static void screen_vconsole_scroll_work(work_struct*work);
@@ -144,6 +158,141 @@ static void screen_vconsole_scroll_event(
 	spinlock_unlock_irqrestore(&con->scroll_lock,flags);
 	if(queue)(void)mod_delayed_work(system_wq,&con->scroll_work,0);
 }
+
+static serial_driver screen_vconsole;
+static bool screen_workers_ready;
+static int screen_vconsole_worker(void*arg);
+static int screen_vconsole_render(struct screen_vconsole*con,uint8_t c);
+
+static uintn_t screen_console_lock(struct screen_vconsole*con){
+	uintn_t flags=spinlock_lock_irqsave(&con->lock);
+	__atomic_store_n(&con->lock_site,__builtin_return_address(0),__ATOMIC_RELAXED);
+	__atomic_store_n(&con->lock_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
+	return flags;
+}
+
+static void screen_console_unlock(struct screen_vconsole*con,uintn_t flags){
+	__atomic_store_n(&con->lock_cpu,UINT_MAX,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&con->lock,flags);
+}
+
+static ssize_t screen_console_skip(device*dev,struct screen_vconsole*con,int error){
+	uint64_t dropped=__atomic_add_fetch(&con->log_dropped,1,__ATOMIC_RELAXED);
+	char line[256];
+	if(!__atomic_load_n(&con->skip_noted,__ATOMIC_ACQUIRE)){
+		int length=snprintf(line,sizeof(line),
+			"screen-log skip %s cpu=%u site=%p owner=%u acquire=%p render=%u at=%p lost=%llu\n",
+			dev->id,(unsigned)cpu_get_number(),__builtin_return_address(0),
+			__atomic_load_n(&con->lock_cpu,__ATOMIC_ACQUIRE),
+			__atomic_load_n(&con->lock_site,__ATOMIC_RELAXED),
+			__atomic_load_n(&con->render_cpu,__ATOMIC_ACQUIRE),
+			__atomic_load_n(&con->render_site,__ATOMIC_RELAXED),
+			(unsigned long long)dropped);
+		if(length>0&&ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U)))
+			__atomic_store_n(&con->skip_noted,true,__ATOMIC_RELEASE);
+	}
+	return -error;
+}
+
+static ssize_t screen_vconsole_log_write(device*dev,const char*str,size_t len){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	task*current=task_current();
+	size_t needed=len;
+	uintn_t flags;
+	if(!con||!str)return -EINVAL;
+	if(current&&current->scope==TASK_KERN&&current->entrypoint==screen_vconsole_worker)
+		return (ssize_t)len;
+	if(len>sizeof(con->pending))return screen_console_skip(dev,con,EAGAIN);
+	for(size_t i=0;i<len;i++)if(str[i]=='\n'&&(!i||str[i-1]!='\r'))needed++;
+	flags=irq_save();
+	if(spinlock_trylock(&con->lock)!=0){
+		irq_restore(flags);
+		return screen_console_skip(dev,con,EAGAIN);
+	}
+	__atomic_store_n(&con->lock_site,__builtin_return_address(0),__ATOMIC_RELAXED);
+	__atomic_store_n(&con->lock_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
+	if(con->stopping||needed>sizeof(con->pending)-con->count){
+		int error=con->stopping?ENODEV:EAGAIN;
+		screen_console_unlock(con,flags);
+		return screen_console_skip(dev,con,error);
+	}
+	for(size_t i=0;i<len;i++){
+		if(str[i]=='\n'&&(!i||str[i-1]!='\r')){
+			con->pending[(con->head+con->count)%sizeof(con->pending)]='\r';
+			con->count++;
+		}
+		con->pending[(con->head+con->count)%sizeof(con->pending)]=(uint8_t)str[i];
+		con->count++;
+	}
+	screen_console_unlock(con,flags);
+	if(__atomic_exchange_n(&con->skip_noted,false,__ATOMIC_ACQ_REL)){
+		char line[160];
+		int length=snprintf(line,sizeof(line),"screen-log resume %s cpu=%u lost=%llu\n",
+			dev->id,(unsigned)cpu_get_number(),
+			(unsigned long long)__atomic_load_n(&con->log_dropped,__ATOMIC_RELAXED));
+		if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+	}
+	return (ssize_t)len;
+}
+
+static uint64_t screen_vconsole_log_dropped(device*dev){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	return con?__atomic_load_n(&con->log_dropped,__ATOMIC_RELAXED):0;
+}
+
+static int screen_vconsole_worker(void*arg){
+	struct screen_vconsole*con=arg;
+	uint8_t bytes[64];
+	unsigned count;
+	for(;;){
+		sched_handoff_checkpoint();
+		uintn_t flags=screen_console_lock(con);
+		if(con->stopping){screen_console_unlock(con,flags);return 0;}
+		count=MIN(con->count,sizeof(bytes));
+		for(unsigned i=0;i<count;i++)bytes[i]=con->pending[(con->head+i)%sizeof(con->pending)];
+		con->head=(con->head+count)%sizeof(con->pending);
+		con->count-=count;
+		screen_console_unlock(con,flags);
+		/* Log producers may hold the scheduler lock, so only the worker sleeps. */
+		if(!count){task_msleep(10);continue;}
+		__atomic_store_n(&con->render_site,(void*)screen_vconsole_render,__ATOMIC_RELAXED);
+		__atomic_store_n(&con->render_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
+		for(unsigned i=0;i<count;i++){
+			int r=screen_vconsole_render(con,bytes[i]);
+			con->putc_fail=r<0?-r:0;
+		}
+		__atomic_store_n(&con->render_site,(void*)screen_flush,__ATOMIC_RELAXED);
+		(void)screen_flush(con->con.screen);
+		__atomic_store_n(&con->render_cpu,UINT_MAX,__ATOMIC_RELEASE);
+		task_yield();
+	}
+}
+
+static int screen_vconsole_start(device*dev){
+	struct screen_vconsole*con=dev->data;
+	int r;
+	con->worker=task_create_kernel_ex(
+		"screen-console",screen_vconsole_worker,con,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!con->worker)return errno?:ENOMEM;
+	if((r=task_start(con->worker))!=0){
+		task_free(con->worker);
+		con->worker=NULL;
+	}
+	return r;
+}
+
+static void screen_vconsole_workers_init(void){
+	list_ext*l;
+	screen_workers_ready=true;
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(!dev||dev->driver!=&screen_vconsole.driver||dev->status!=DEVICE_STARTED)continue;
+		int r=screen_vconsole_start(dev);
+		if(r)dev_err(dev,"console worker: %s",strerror(r));
+	}while((l=list_next_ext(l)));
+}
+KERNEL_CONSTRUCTOR(screen_vconsole_workers_init);
 
 static bool screen_vconsole_scroll_match(input_dev*dev,void*data){
 	(void)data;
@@ -241,13 +390,11 @@ schedule:
 	if(delay!=UINT64_MAX)(void)mod_delayed_work(system_wq,&con->scroll_work,delay);
 }
 
-static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
+static int screen_vconsole_render(struct screen_vconsole*con,uint8_t c){
 	int r;
-	struct screen_vconsole*con;
 	bool live=true,queue=false,hidden;
 	uintn_t flags;
-	(void)nonblock;
-	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
+	if(unlikely(!con))RET(EINVAL);
 	hidden=con->display&&!display_console_available(con->display);
 	flags=spinlock_lock_irqsave(&con->scroll_lock);
 	if(con->scroll_ready){
@@ -287,6 +434,35 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 		return -err;
 	}
 	con->putc_fail=0;
+	errno=0;
+	return 1;
+}
+
+static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
+	struct screen_vconsole*con;
+	task*current=task_current();
+	uintn_t flags;
+	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
+	if(current&&current->scope==TASK_KERN&&current->entrypoint==screen_vconsole_worker)return 1;
+	if(nonblock){
+		flags=irq_save();
+		if(spinlock_trylock(&con->lock)!=0){
+			irq_restore(flags);
+			errno=EAGAIN;
+			return -EAGAIN;
+		}
+		__atomic_store_n(&con->lock_site,__builtin_return_address(0),__ATOMIC_RELAXED);
+		__atomic_store_n(&con->lock_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
+	}else flags=screen_console_lock(con);
+	if(con->stopping||con->count==sizeof(con->pending)){
+		int r=con->stopping?ENODEV:EAGAIN;
+		screen_console_unlock(con,flags);
+		errno=r;
+		return -r;
+	}
+	con->pending[(con->head+con->count)%sizeof(con->pending)]=c;
+	con->count++;
+	screen_console_unlock(con,flags);
 	errno=0;
 	return 1;
 }
@@ -338,6 +514,8 @@ static int screen_vconsole_probe(device*dev){
 		return r;
 	}
 	spinlock_init(&con->scroll_lock);
+	spinlock_init(&con->lock);
+	con->lock_cpu=con->render_cpu=UINT_MAX;
 	INIT_DELAYED_WORK(&con->scroll_work,screen_vconsole_scroll_work);
 	con->display=p;
 	if((r=vconsole_scrollback_init(
@@ -366,6 +544,17 @@ static int screen_vconsole_probe(device*dev){
 	};
 	if((r=input_register_handler(&con->scroll_handler))!=0&&r!=ENODEV)
 		dev_warn(dev,"register console scroll keys failed: %s",strerror(r));
+	if(screen_workers_ready&&(r=screen_vconsole_start(dev))!=0){
+		(void)input_unregister_handler(&con->scroll_handler);
+		(void)cancel_delayed_work_sync(&con->scroll_work);
+		con->scroll_ready=false;
+		vconsole_scrollback_free(&con->scroll);
+		display_put_screen(con->con.screen);
+		con->con.screen=NULL;
+		free(con->con.glyph);
+		con->con.glyph=NULL,con->con.glyph_size=0;
+		return r;
+	}
 	RET(0);
 }
 
@@ -375,6 +564,14 @@ static int screen_vconsole_remove(device*dev){
 	if(!con)return EINVAL;
 	/* The log flush callback draws on the screen released below. */
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
+	uintn_t flags=screen_console_lock(con);
+	con->stopping=true;
+	screen_console_unlock(con,flags);
+	if(con->worker){
+		do{r=task_join(con->worker,NULL);}while(r==EINTR);
+		if(r)return r;
+		con->worker=NULL;
+	}
 	if((r=input_unregister_handler(&con->scroll_handler))!=0&&r!=ENOENT)return r;
 	(void)cancel_delayed_work_sync(&con->scroll_work);
 	con->scroll_ready=false;
@@ -410,6 +607,8 @@ static serial_driver screen_vconsole={
 		.count = 7,
 	},
 	.putc = screen_vconsole_putc,
+	.log_write = screen_vconsole_log_write,
+	.log_dropped = screen_vconsole_log_dropped,
 };
 
 REGISTER_DRIVER(screen_vconsole);

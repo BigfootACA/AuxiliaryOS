@@ -35,6 +35,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
 #include<kernel/core/system-state.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 #include "log-private.h"
 
@@ -102,6 +103,10 @@ static spinlock log_lock=spinlock_initiator;
 static spinlock flush_lock=spinlock_initiator;
 static spinlock emit_lock=spinlock_initiator;
 static uintn_t emit_owner=UINTN_MAX;
+static void*flush_site;
+static log_flush_cb active_callback;
+static void*active_data;
+static bool flush_noted;
 static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_INFO;
 static void(*state_observer)(void*);
@@ -141,19 +146,41 @@ void log_test_fill_records(size_t count,size_t bytes){
 static void log_test_irq_window(unsigned stage){(void)stage;}
 #endif
 
-static void log_flush_acquire(void){
+static bool log_flush_claim(bool wait){
 	uintn_t flags;
+	bool noted=false;
 	for(;;){
 		flags=irq_save();
 		if(!spinlock_trylock(&flush_lock))break;
 		irq_restore(flags);
+		if(!noted&&!__atomic_exchange_n(&flush_noted,true,__ATOMIC_ACQ_REL)){
+			char line[224];
+			noted=true;
+			int length=snprintf(line,sizeof(line),
+				"log-flush busy cpu=%u site=%p owner=%u acquire=%p callback=%p data=%p\n",
+				(unsigned)cpu_get_number(),__builtin_return_address(0),
+				(unsigned)__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE),
+				__atomic_load_n(&flush_site,__ATOMIC_RELAXED),
+				(void*)__atomic_load_n(&active_callback,__ATOMIC_ACQUIRE),
+				__atomic_load_n(&active_data,__ATOMIC_RELAXED));
+			if(length>0&&!ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U)))
+				__atomic_store_n(&flush_noted,false,__ATOMIC_RELEASE);
+		}
+		if(!wait)return false;
 		cpu_relax();
 	}
 	log_test_irq_window(LOG_TEST_FLUSH);
 	/* Publish before allowing a local IRQ to append another record. */
+	__atomic_store_n(&flush_site,__builtin_return_address(0),__ATOMIC_RELAXED);
 	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
+	__atomic_store_n(&flush_noted,false,__ATOMIC_RELEASE);
 	irq_restore(flags);
 	log_test_irq_window(LOG_TEST_OWNER);
+	return true;
+}
+
+static void log_flush_acquire(void){
+	(void)log_flush_claim(true);
 }
 
 static void log_flush_release(void){
@@ -284,6 +311,13 @@ static bool log_flush_cb_name_cmp(list*l,void*d){
  * rather than living on the stack, because a line can be a kilobyte and the
  * log path is reached from everywhere.
  */
+static void log_emit_backend(log_backend*backend,log_level level,const char*line,size_t len){
+	__atomic_store_n(&active_data,backend->data,__ATOMIC_RELAXED);
+	__atomic_store_n(&active_callback,backend->cb,__ATOMIC_RELEASE);
+	backend->cb(level,line,len,backend->data);
+	__atomic_store_n(&active_callback,NULL,__ATOMIC_RELEASE);
+}
+
 static void log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
 	size_t len;
@@ -295,14 +329,14 @@ static void log_emit(log_rec*item,log_backend*only){
 	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL))))goto out;
 	if(only){
 		if(only->level==LOG_ALL||item->level<=only->level)
-			only->cb(item->level,line,len,only->data);
+			log_emit_backend(only,item->level,line,len);
 		goto out;
 	}
 	if(likely((l=list_first_ext(flush_cb))))do{
 		LIST_DATA_DECLARE(info,l,log_backend*);
 		if(unlikely(!info||!info->name[0]||!info->cb))continue;
 		if(info->level!=LOG_ALL&&item->level>info->level)continue;
-		info->cb(item->level,line,len,info->data);
+		log_emit_backend(info,item->level,line,len);
 	}while((l=list_next_ext(l)));
 out:
 	log_test_irq_window(LOG_TEST_RECORD_END);
@@ -481,11 +515,11 @@ int log_unregister_flush_cb_by_name(const char*name){
  * appended in order, so a single watermark says where the unflushed ones
  * begin, and the usual case walks exactly one.
  */
-static void log_flush(void){
+static void log_flush(bool wait){
 	uint64_t from,to;
 	uintn_t flags;
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
-	log_flush_acquire();
+	if(!log_flush_claim(wait))return;
 	for(;;){
 		flags=spinlock_lock_irqsave(&log_lock);
 		from=log_flushed,to=log_head;
@@ -510,11 +544,15 @@ static void log_flush(void){
 }
 
 void log_flush_all(void){
-	log_flush();
+	log_flush(true);
 }
 
 void log_flush_sync(void){
-	log_flush();
+	log_flush(true);
+}
+
+void log_flush_try(void){
+	log_flush(false);
 }
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
