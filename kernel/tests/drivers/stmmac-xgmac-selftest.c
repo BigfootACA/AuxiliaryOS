@@ -196,7 +196,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_MODE) = 0;
 		require(!ops->quiesce(priv), "simulated reset completion permits idle stop");
 	} else if (mode == 4) {
-		for (unsigned int i = 0; i < 21; i++) {
+		for (unsigned int i = 0; i < 22; i++) {
 			xgmac_seed(test);
 			if (i == 0)
 				test->config.pbl = 0;
@@ -240,6 +240,8 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 				test->config.axi_burst_mask = 1;
 			if (i == 20)
 				test->config.axi_burst_mask = 0x100;
+			if (i == 21)
+				test->config.tx_coal_frames = STMMAC_TX_RING_SIZE + 1;
 			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0x11223344;
 			require(ops->init(priv) != 0 &&
 				*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == 0x11223344 &&
@@ -456,7 +458,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 			"watchdog bounds latency for frames without IOC");
 		for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++) {
 			stmmac_desc desc;
-			bool interrupt = stmmac_rx_coalesce_interrupt(i, 32);
+			bool interrupt = stmmac_coalesce_interrupt(i, 32);
 
 			priv->descs->init_rx(&desc, priv->rx_buf[i].hw, false, interrupt);
 			require(priv->descs->owned(&desc) &&

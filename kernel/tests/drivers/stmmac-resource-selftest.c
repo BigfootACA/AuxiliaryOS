@@ -367,8 +367,13 @@ static const stmmac_hw_ops stmmac_test_hw = {
 	.set_filter = stmmac_test_filter,
 };
 
+static const struct stmmac_dma_config stmmac_test_dma = {
+	.tx_coal_frames = 16,
+};
+
 static const stmmac_platform_data stmmac_test_platform = {
 	.ops = &stmmac_test_hw,
+	.dma_config = &stmmac_test_dma,
 	.post_reset = stmmac_test_post_reset,
 	.fix_mac_speed = stmmac_test_link_speed,
 	.teardown = stmmac_test_teardown,

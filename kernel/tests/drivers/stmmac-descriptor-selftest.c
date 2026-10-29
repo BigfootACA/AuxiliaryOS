@@ -288,11 +288,11 @@ static bool descriptor_tx(struct stmmac_test *test)
 					!!(control & BIT(25)) ==
 						(i == STMMAC_TX_RING_SIZE - 1);
 			valid = valid &&
-				(legacy ? !!(control & BIT(31)) :
-					  !!(le32toh(desc->des2) & BIT(31)) &&
-						  (le32toh(desc->des2) &
-						   0x3fffU) ==
-							  (control & 0x7fffU));
+				!!((legacy ? control : le32toh(desc->des2)) & BIT(31)) ==
+					stmmac_coalesce_interrupt(i, 16);
+			if (!legacy)
+				valid = valid && (le32toh(desc->des2) & 0x3fffU) ==
+					(control & 0x7fffU);
 			uint32_t *owner = legacy ? &desc->des0 : &desc->des3;
 			uint32_t value = le32toh(*owner) & ~BIT(31);
 
@@ -314,6 +314,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 		flags = spinlock_lock_irqsave(&priv->state_lock);
 		stats = spinlock_lock_irqsave(&priv->netdev->lock);
 		valid = priv->tx_tail == head &&
+			!priv->netdev->tx_stopped &&
 			priv->netdev->stats.tx_errors ==
 				errors + (test->mode != 16);
 		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
@@ -321,7 +322,22 @@ static bool descriptor_tx(struct stmmac_test *test)
 		if (!valid)
 			return false;
 	}
-	return true;
+	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
+		return false;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	stmmac_desc *desc = &priv->tx_desc[priv->tx_tail];
+	uint32_t *owner = legacy ? &desc->des0 : &desc->des3;
+
+	__atomic_store_n(owner, htole32(le32toh(*owner) & ~BIT(31)),
+			 __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
+		return false;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	bool reclaimed = priv->tx_used == 1;
+
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	return reclaimed;
 }
 
 static int descriptor_packets(struct stmmac_test *test)

@@ -50,7 +50,7 @@ typedef struct stmmac_desc{
 
 static_assert(sizeof(stmmac_desc) == 16, "invalid stmmac descriptor size");
 
-static inline bool stmmac_rx_coalesce_interrupt(unsigned int index,
+static inline bool stmmac_coalesce_interrupt(unsigned int index,
 						unsigned int frames)
 {
 	return !frames || (index + 1U) % frames == 0;
@@ -73,7 +73,7 @@ struct stmmac_desc_ops {
 			bool interrupt);
 	void (*init_tx)(stmmac_desc *desc, dma_addr_t address, bool last);
 	void (*prepare_tx)(stmmac_desc *desc, dma_addr_t address, size_t length,
-			   bool last);
+			   bool last, bool interrupt);
 	bool (*owned)(const stmmac_desc *desc);
 	void (*rx_status)(const stmmac_desc *desc,
 			  struct stmmac_rx_status *status);
@@ -121,6 +121,7 @@ struct stmmac_dma_config {
 	uint32_t tx_fifo_size, rx_fifo_size;
 	unsigned int pbl, rx_write_requests;
 	unsigned int rx_watchdog, rx_coal_frames;
+	unsigned int tx_coal_frames;
 	unsigned int axi_read_requests, axi_write_requests;
 	uint32_t axi_burst_mask;
 	bool pblx8;

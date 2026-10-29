@@ -74,6 +74,7 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3 ||
 	    (config && (config->rx_watchdog > XGMAC_DMA_RX_WATCHDOG_MASK ||
 			config->rx_coal_frames > STMMAC_RX_RING_SIZE ||
+			config->tx_coal_frames > STMMAC_TX_RING_SIZE ||
 			(config->rx_coal_frames && !config->rx_watchdog) ||
 			config->axi_read_requests > 64 || config->axi_write_requests > 64 ||
 			(config->axi_burst_mask & ~XGMAC_DMA_BLEN_MASK))))

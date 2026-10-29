@@ -54,6 +54,10 @@ int stmmac_alloc_dma(stmmac_priv *priv)
 	if (!priv || !priv->dma_dev || priv->rx_desc || priv->tx_desc ||
 	    priv->hw_active)
 		return EBUSY;
+	/* A stopped full ring must always contain a completion interrupt. */
+	if (priv->plat->dma_config &&
+	    priv->plat->dma_config->tx_coal_frames > STMMAC_TX_RING_SIZE)
+		return EINVAL;
 	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++)
 		if (priv->rx_buf[i].cpu)
 			return EBUSY;

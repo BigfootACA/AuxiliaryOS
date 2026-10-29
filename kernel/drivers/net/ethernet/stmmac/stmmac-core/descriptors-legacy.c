@@ -23,10 +23,11 @@ static void legacy_init_tx(stmmac_desc *desc, dma_addr_t address, bool last)
 }
 
 static void legacy_prepare_tx(stmmac_desc *desc, dma_addr_t address,
-			      size_t length, bool last)
+			      size_t length, bool last, bool interrupt)
 {
 	legacy_init_tx(desc, address, last);
-	desc->des1 = htole32((uint32_t)length | BIT(29) | BIT(30) | BIT(31) |
+	desc->des1 = htole32((uint32_t)length | BIT(29) | BIT(30) |
+			     (interrupt ? BIT(31) : 0) |
 			     (last ? LEGACY_END : 0));
 	stmmac_desc_publish(&desc->des0, BIT(31));
 }

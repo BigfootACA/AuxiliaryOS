@@ -116,6 +116,7 @@ int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*sup
 static const struct stmmac_dma_config tc956x_dma={
 	.tx_fifo_size=8192,.rx_fifo_size=32768,.pbl=32,.pblx8=true,
 	.rx_watchdog=0xa0,.rx_coal_frames=32,
+	.tx_coal_frames=16,
 	.axi_read_requests=32,.axi_write_requests=32,.axi_burst_mask=0xfe,
 };
 

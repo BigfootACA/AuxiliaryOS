@@ -22,10 +22,10 @@ static void v4_init_tx(stmmac_desc *desc, dma_addr_t address, bool last)
 }
 
 static void v4_prepare_tx(stmmac_desc *desc, dma_addr_t address, size_t length,
-			  bool last)
+			  bool last, bool interrupt)
 {
 	v4_init_tx(desc, address, last);
-	desc->des2 = htole32((uint32_t)length | BIT(31));
+	desc->des2 = htole32((uint32_t)length | (interrupt ? BIT(31) : 0));
 	stmmac_desc_publish(&desc->des3,
 			    (uint32_t)length | BIT(29) | BIT(28) | BIT(31));
 }

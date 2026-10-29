@@ -55,7 +55,7 @@ static void stmmac_init_rx_desc(stmmac_priv *priv, unsigned int index)
 
 	priv->descs->init_rx(&priv->rx_desc[index], priv->rx_buf[index].hw,
 			     index == STMMAC_RX_RING_SIZE - 1,
-			     stmmac_rx_coalesce_interrupt(index, frames));
+			     stmmac_coalesce_interrupt(index, frames));
 }
 
 static void stmmac_init_tx_desc(stmmac_priv *priv, unsigned int index)
@@ -509,7 +509,9 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	else dma_sync_single_for_device(priv->dma_dev,
 		buffer->dma,length,DMA_TO_DEVICE);
 	priv->descs->prepare_tx(desc, buffer->hw, length,
-				index == STMMAC_TX_RING_SIZE - 1);
+				index == STMMAC_TX_RING_SIZE - 1,
+		stmmac_coalesce_interrupt(index,priv->plat->dma_config?
+			priv->plat->dma_config->tx_coal_frames:0));
 	stmmac_desc_sync_device(priv,false);
 	priv->tx_head=(index+1)%STMMAC_TX_RING_SIZE;
 	priv->tx_used++;
