@@ -132,7 +132,10 @@ static bool pmic_is_debug_node(device*dev){
 	int node;
 	if(unlikely(!dev||(tree=of_node_get_fdt(&dev->of))==NULL))return false;
 	for(node=dev->of.node;node>=0;node=fdt_parent_offset(tree,node))
-		if(fdt_node_check_compatible(tree,node,"qcom,spmi-pmic-arb-debug")==0)
+		/* Both the arbiter debug overlay and the glink log debug tree carry
+		 * PMIC nodes that describe metadata, not a reachable SPMI slave. */
+		if(fdt_node_check_compatible(tree,node,"qcom,spmi-pmic-arb-debug")==0||
+		   fdt_node_check_compatible(tree,node,"qcom,pmic-glink-debug")==0)
 			return true;
 	return false;
 }
