@@ -561,6 +561,7 @@ int qcom_dwc3_set_vbus_override(qcom_dwc3_binding*binding,bool enabled){
 	hs_old=qcom_dwc3_read(binding,QSCRATCH_HS_PHY_CTRL);
 	ss_old=qcom_dwc3_read(binding,QSCRATCH_SS_PHY_CTRL);
 	if((r=qcom_dwc3_update_bits(binding,QSCRATCH_SS_PHY_CTRL,ss_set,ss_clear))!=0){
+		binding->vbus_override_valid=false;
 		rollback_ss=qcom_dwc3_update_bits(binding,QSCRATCH_SS_PHY_CTRL,
 			ss_old&ss_mask,(~ss_old)&ss_mask);
 		return rollback_ss?:r;
@@ -571,6 +572,9 @@ int qcom_dwc3_set_vbus_override(qcom_dwc3_binding*binding,bool enabled){
 		return 0;
 	}
 	original=r;
+	/* The registers no longer match the cache after a failed write or a
+	 * rejected readback, so the next role transition must read them again. */
+	binding->vbus_override_valid=false;
 	rollback_hs=qcom_dwc3_update_bits(binding,QSCRATCH_HS_PHY_CTRL,
 		hs_old&hs_mask,(~hs_old)&hs_mask);
 	rollback_ss=qcom_dwc3_update_bits(binding,QSCRATCH_SS_PHY_CTRL,

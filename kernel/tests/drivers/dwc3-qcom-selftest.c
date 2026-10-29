@@ -37,7 +37,7 @@ typedef struct dwc3_qcom_test{
 typedef struct dwc3_qcom_vbus_test{
 	uint32_t words[TEST_QSCRATCH_WORDS];
 	unsigned hs_writes,ss_writes;
-	bool fail_hs, fail_ss;
+	bool fail_hs, fail_ss, drop_vbus;
 }dwc3_qcom_vbus_test;
 
 static void check(dwc3_qcom_test*test,bool ok,const char*message){
@@ -62,6 +62,10 @@ static void vbus_write(void*context,uint32_t offset,uint32_t value){
 		if(vbus->fail_hs){
 			vbus->fail_hs=false;
 			return;
+		}
+		if(vbus->drop_vbus){
+			vbus->drop_vbus=false;
+			value&=~TEST_VBUS_VALID;
 		}
 	}else if(offset==TEST_SS_PHY_CTRL){
 		vbus->ss_writes++;
@@ -299,12 +303,39 @@ static void test_qscratch_cases(dwc3_qcom_test*test){
 		vbus.words[TEST_SS_PHY_CTRL/4]==ss&&vbus.hs_writes==0&&vbus.ss_writes==2,
 		"restore the first VBUS register when its own write fails");
 	memzero(&vbus,sizeof(vbus));
+	binding.vbus_override=false;
+	binding.vbus_override_valid=true;
+	vbus.words[TEST_HS_PHY_CTRL/4]=hs;
+	vbus.words[TEST_SS_PHY_CTRL/4]=ss;
+	vbus.drop_vbus=true;
+	check(test,qcom_dwc3_set_vbus_override(&binding,true)==EIO&&
+		vbus.words[TEST_HS_PHY_CTRL/4]==hs&&
+		vbus.words[TEST_SS_PHY_CTRL/4]==ss&&
+		!binding.vbus_override_valid&&vbus.hs_writes==2&&vbus.ss_writes==2,
+		"invalidate the VBUS cache after a rejected readback and restore both registers");
+	memzero(&vbus,sizeof(vbus));
 	vbus.words[TEST_GENERAL_CFG/4]=TEST_UTMI_CLK_DIS;
 	check(test,!qcom_dwc3_select_utmi_clk(&binding)&&
 		(vbus.words[TEST_GENERAL_CFG/4]&(TEST_UTMI_CLK_SEL|TEST_PHYSTATUS_SW))==
 			(TEST_UTMI_CLK_SEL|TEST_PHYSTATUS_SW)&&
 		!(vbus.words[TEST_GENERAL_CFG/4]&TEST_UTMI_CLK_DIS),
 		"select the UTMI pipe clock through the shared QSCRATCH accessors");
+}
+
+static void test_wrapper_parent(dwc3_qcom_test*test){
+	check(test,qcom_dwc3_child_of_wrapper(&test->legacy_child)&&
+		qcom_dwc3_child_of_wrapper(&test->vendor_child)&&
+		!qcom_dwc3_child_of_wrapper(NULL)&&
+		!qcom_dwc3_child_of_wrapper(&test->legacy),
+		"accept only a child whose device-tree parent is its wrapper");
+	check(test,qcom_dwc3_legacy_set_vbus_override(&test->legacy_child,true)==
+		EPROBE_DEFER,
+		"defer the legacy VBUS override until the wrapper has data");
+	test->legacy_child.parent=&test->vendor;
+	check(test,!qcom_dwc3_child_of_wrapper(&test->legacy_child)&&
+		qcom_dwc3_legacy_set_vbus_override(&test->legacy_child,true)==ENODEV,
+		"reject a stale child-parent pair instead of programming another wrapper");
+	test->legacy_child.parent=&test->legacy;
 }
 
 static int dwc3_qcom_selftest(void){
@@ -336,6 +367,7 @@ static int dwc3_qcom_selftest(void){
 	test->mem[8].next=&test->mem[9];
 	test_parse_cases(test);
 	test_qscratch_cases(test);
+	test_wrapper_parent(test);
 	log_info("=== Qualcomm DWC3 resource self test: %u passed, %u failed ===",
 		test->passed,test->failed);
 	result=test->failed?EIO:0;

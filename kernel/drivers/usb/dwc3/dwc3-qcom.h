@@ -98,6 +98,7 @@ extern int qcom_dwc3_set_vbus_override(qcom_dwc3_binding*binding,bool enabled);
 extern int qcom_dwc3_interconnect_prepare(device*dev,qcom_dwc3_interconnect*interconnect);
 extern void qcom_dwc3_interconnect_release(qcom_dwc3_interconnect*interconnect);
 extern int qcom_dwc3_legacy_set_vbus_override(device*child,bool enabled);
+extern bool qcom_dwc3_child_of_wrapper(device*child);
 extern int qcom_dwc3_legacy_child_device_mode(device*dev,bool*device_mode);
 
 #endif

@@ -115,10 +115,24 @@ int qcom_dwc3_legacy_set_vbus_override(device*child,bool enabled){
 	device*parent;
 	qcom_dwc3_wrapper*wrapper;
 	if(unlikely(!child||(parent=child->parent)==NULL))return ENODEV;
+	if(!qcom_dwc3_child_of_wrapper(child))return ENODEV;
 	if(unlikely(!(wrapper=parent->data)||!wrapper->binding.qscratch.base))return EPROBE_DEFER;
 	if(wrapper->binding.layout!=QCOM_DWC3_LAYOUT_LEGACY&&
 	   wrapper->binding.layout!=QCOM_DWC3_LAYOUT_VENDOR)return ENODEV;
 	return qcom_dwc3_set_vbus_override(&wrapper->binding,enabled);
+}
+
+bool qcom_dwc3_child_of_wrapper(device*child){
+	qcom_dwc3_node_kind kind;
+	device*parent;
+	fdt tree;
+	int parent_node;
+	if(unlikely(!child||!(parent=child->parent)))return false;
+	if(!(tree=of_node_get_fdt(&child->of)))return false;
+	parent_node=fdt_parent_offset(tree,child->of.node);
+	if(parent_node<0||parent->of.node!=parent_node)return false;
+	return qcom_dwc3_node_classify(tree,parent_node,&kind)==0&&
+		kind==QCOM_DWC3_NODE_WRAPPER;
 }
 
 int qcom_dwc3_legacy_child_device_mode(device*dev,bool*device_mode){
