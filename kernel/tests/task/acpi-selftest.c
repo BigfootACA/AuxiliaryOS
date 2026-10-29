@@ -122,6 +122,15 @@ static int read_regions(void*context,uint64_t address,void*buffer,size_t size){
 	return EFAULT;
 }
 
+static void external_record_tests(acpi_fixture*fixture){
+	fixture_reset(fixture);
+	header_at(fixture,FIXTURE_SSDT,"FPDT",sizeof(acpi_header));
+	acpi_graph graph;
+	check(!acpi_graph_discover(&graph,FIXTURE_PHYSICAL,read_fixture,fixture),"discover a graph with external performance records");
+	check(graph.root_count==2&&graph.nodes[graph.xsdt].length==sizeof(acpi_header)+2*sizeof(uint64_t),
+		"remove the dropped table from the relocated XSDT");
+}
+
 static void source_tests(acpi_fixture*fixture){
 	fixture_reset(fixture);
 	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"walk a complete pointer graph without dynamic allocation");
@@ -162,10 +171,37 @@ static void source_tests(acpi_fixture*fixture){
 	check(!acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture),"validate the checksum-free FACS signature");
 	fixture_reset(fixture);
 	fixture->bytes[FIXTURE_BITMAP]='x';
-	check(!acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture),"validate BGRT bitmap storage before capturing it");
+	fixture->visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables with an invalid BGRT bitmap");
+	check(fixture->visits==7,"copy the BGRT table but not an invalid bitmap");
+	fixture_reset(fixture);
+	acpi_bgrt*bgrt=(void*)(fixture->bytes+FIXTURE_BGRT);
+	bgrt->image=FIXTURE_PHYSICAL+FIXTURE_SIZE;
+	finish_header(&bgrt->header);
+	fixture->visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables with an unreadable BGRT image");
+	check(fixture->visits==7,"copy the BGRT table but not an unreadable image");
+	fixture_reset(fixture);
+	bgrt=(void*)(fixture->bytes+FIXTURE_BGRT);
+	bgrt->image_type=1;
+	finish_header(&bgrt->header);
+	fixture->visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables with a vendor-specific BGRT image type");
+	check(fixture->visits==7,"copy the BGRT table but not an unsupported image asset");
 	fixture_reset(fixture);
 	header_at(fixture,FIXTURE_SSDT,"FPDT",sizeof(acpi_header));
-	check(acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture)==ENOTSUP,"reject external pointer schemas that cannot yet be safely retained");
+	fixture->visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables while dropping external performance records");
+	check(fixture->visits==7,"copy every table except the FPDT performance records");
+	external_record_tests(fixture);
+	fixture_reset(fixture);
+	header_at(fixture,FIXTURE_BGRT,"BGRT",sizeof(acpi_header));
+	fixture->visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve a truncated BGRT table");
+	check(fixture->visits==7,"copy a truncated BGRT table without an image");
+	fixture_reset(fixture);
+	header_at(fixture,FIXTURE_SSDT,"BERT",sizeof(acpi_header));
+	check(acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture)==ENOTSUP,"reject error records that cannot be retained with their external data");
 	fixture_reset(fixture);
 	fixture->change_root=true;
 	check(!acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture),"revalidate captured bytes when firmware changes between reads");

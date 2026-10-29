@@ -55,7 +55,9 @@ int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region reg
 			links->firmware_ctrl=facs<=UINT32_MAX?facs:0;
 			if(node->length>=offsetof(acpi_fadt_links,x_dsdt))links->x_firmware_ctrl=facs;
 			if(node->length>=sizeof(*links))links->x_dsdt=dsdt;
-		}else if(!memcmp(node->signature,"BGRT",4)){
+		}else if(!memcmp(node->signature,"XSDT",4)){
+			((acpi_header*)target)->length=sizeof(acpi_header)+graph->root_count*sizeof(uint64_t);
+		}else if(!memcmp(node->signature,"BGRT",4)&&node->length>=sizeof(acpi_bgrt)){
 			acpi_bgrt*bgrt=target;
 			bgrt->image=node_address(snapshot,node->asset,regions);
 		}

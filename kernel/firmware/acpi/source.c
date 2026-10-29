@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-private.h"
+#include<kernel/core/log.h>
 
 _Static_assert(sizeof(acpi_header)==36,"ACPI description header");
 _Static_assert(sizeof(acpi_rsdp)==36,"ACPI 2.0 RSDP");
@@ -94,18 +95,36 @@ static int add_fadt_links(acpi_graph*graph,unsigned index,acpi_source_read read,
 static int add_bgrt_image(acpi_graph*graph,unsigned index,acpi_source_read read,void*context){
 	acpi_node*node=graph->nodes+index;
 	acpi_bgrt bgrt;
+	uint8_t header[14];
+	uint32_t size;
 	int error;
-	if(node->length<sizeof(bgrt))return EINVAL;
+	if(node->length<sizeof(bgrt)){
+		log_info("acpi-tables: BGRT is too short; keeping the table without its image");
+		return 0;
+	}
 	if((error=read_bytes(read,context,node->source,&bgrt,sizeof(bgrt))))return error;
 	if(!bgrt.image)return 0;
-	if(bgrt.image_type)return ENOTSUP;
-	uint8_t header[14];
-	if((error=read_bytes(read,context,bgrt.image,header,sizeof(header))))return error;
-	uint32_t size;
+	/* Only the boot logo bitmap format is relocatable.  Firmware may use a
+	 * private image type; preserve the table but leave its asset in place. */
+	if(bgrt.image_type)return 0;
+	if((error=read_bytes(read,context,bgrt.image,header,sizeof(header)))){
+		log_info("acpi-tables: BGRT image cannot be read (%s); keeping the table without its image",strerror(error));
+		return 0;
+	}
 	memcpy(&size,header+2,sizeof(size));
-	if(memcmp(header,"BM",2)||size<54||size>ACPI_SOURCE_LIMIT)return EINVAL;
-	if((error=validate_source(read,context,bgrt.image,size,false)))return error;
-	return add_node(graph,bgrt.image,size,ACPI_NODE_BUFFER,NULL,&node->asset);
+	if(memcmp(header,"BM",2)||size<54||size>ACPI_SOURCE_LIMIT){
+		log_info("acpi-tables: BGRT image is not a usable bitmap; keeping the table without its image");
+		return 0;
+	}
+	if((error=validate_source(read,context,bgrt.image,size,false))){
+		log_info("acpi-tables: BGRT image cannot be preserved (%s); keeping the table without its image",strerror(error));
+		return 0;
+	}
+	if((error=add_node(graph,bgrt.image,size,ACPI_NODE_BUFFER,NULL,&node->asset))){
+		log_info("acpi-tables: BGRT image cannot be relocated (%s); keeping the table without its image",strerror(error));
+		return 0;
+	}
+	return 0;
 }
 
 int acpi_graph_discover(acpi_graph*graph,uint64_t root,acpi_source_read read,void*context){
@@ -122,6 +141,7 @@ int acpi_graph_discover(acpi_graph*graph,uint64_t root,acpi_source_read read,voi
 	if((error=add_table(graph,rsdp.xsdt,"XSDT",read,context,&graph->xsdt)))return error;
 	acpi_node*xsdt=graph->nodes+graph->xsdt;
 	size_t entries=xsdt->length-sizeof(acpi_header);
+	bool performance=false;
 	if(entries%sizeof(uint64_t)||!entries)return EINVAL;
 	entries/=sizeof(uint64_t);
 	if(entries>ACPI_NODE_LIMIT-2)return E2BIG;
@@ -131,10 +151,22 @@ int acpi_graph_discover(acpi_graph*graph,uint64_t root,acpi_source_read read,voi
 		if((error=add_table(graph,address,NULL,read,context,&index)))return error;
 		const char*signature=graph->nodes[index].signature;
 		if(!memcmp(signature,"XSDT",4)||!memcmp(signature,"RSDT",4)||!memcmp(signature,"DSDT",4)||!memcmp(signature,"FACS",4))return EINVAL;
-		/* These tables reference external records not yet modeled by this core. */
-		if(!memcmp(signature,"FPDT",4)||!memcmp(signature,"BERT",4)||!memcmp(signature,"UEFI",4))return ENOTSUP;
+		/* Performance records live outside the table and cannot be relocated;
+		 * dropping them must not reject the rest of the firmware source. */
+		if(!memcmp(signature,"FPDT",4)){
+			log_info("acpi-tables: skipping FPDT: its performance records cannot be relocated");
+			graph->sizes[graph->nodes[index].region]=graph->nodes[index].offset;
+			graph->count--;
+			performance=true;
+			continue;
+		}
+		/* Error and runtime records must be retained with their external data. */
+		if(!memcmp(signature,"BERT",4)||!memcmp(signature,"UEFI",4))return ENOTSUP;
 		graph->roots[graph->root_count++]=index;
 	}
+	/* Keep the relocated XSDT from retaining a pointer to the dropped table. */
+	if(performance)
+		graph->nodes[graph->xsdt].length=sizeof(acpi_header)+graph->root_count*sizeof(uint64_t);
 	bool fadt=false;
 	unsigned tables=graph->count;
 	for(unsigned i=0;i<tables;i++)if(!memcmp(graph->nodes[i].signature,"FACP",4)){
