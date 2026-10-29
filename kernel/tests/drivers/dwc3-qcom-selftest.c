@@ -30,6 +30,7 @@ typedef struct dwc3_qcom_test{
 	device truncated,overflow,twice,twice_child_a,twice_child_b;
 	device no_irq,duplicate,deferred,generic,generic_child;
 	device vendor_min,vendor_min_child;
+	device opt_irq,legacy_nores,legacy_nores_child;
 	unsigned passed,failed;
 }dwc3_qcom_test;
 
@@ -123,6 +124,17 @@ static int test_fixture(dwc3_qcom_test*test){
 		fdt32_t cells[]={cpu_to_fdt32(2),cpu_to_fdt32(7)};
 	if(fdt_setprop(test->tree,node,"interrupts-extended",cells,sizeof(cells)))return EIO;
 	}
+	if((node=test_node(test,"opt-irq","qcom,test-flat-dwc3\0qcom,snps-dwc3",
+		UINT32_MAX))<0)return node;
+	{
+		static const char names[]="dwc_usb3\0dp_hs_phy_irq";
+		fdt32_t cells[]={cpu_to_fdt32(1),cpu_to_fdt32(20),
+			cpu_to_fdt32(99),cpu_to_fdt32(21)};
+		if(fdt_setprop(test->tree,node,"interrupts-extended",cells,
+			sizeof(cells))||
+		   fdt_setprop(test->tree,node,"interrupt-names",names,
+			sizeof(names)))return EIO;
+	}
 	generic=fdt_add_subnode(test->tree,0,"generic");
 	if(generic<0||test_child(test,generic,"usb@600000",13)<0)return EIO;
 	legacy=test_node(test,"legacy","qcom,sdm845-dwc3\0qcom,dwc3",UINT32_MAX);
@@ -138,6 +150,8 @@ static int test_fixture(dwc3_qcom_test*test){
 	if(vendor_min<0||fdt_setprop_string(test->tree,vendor_min,"reg-names",
 		"core_base"))return EIO;
 	if(test_child(test,vendor_min,"usb@51000000",12)<0)return EIO;
+	legacy=test_node(test,"legacy-nores","qcom,dwc3",UINT32_MAX);
+	if(legacy<0||test_child(test,legacy,"usb@61000000",14)<0)return EIO;
 	intc=fdt_path_offset(test->tree,"/intc");
 	if(intc<0)return intc;
 	test->chip=(irq_chip){.name="dwc3-qcom-test"};
@@ -168,6 +182,13 @@ static int test_fixture(dwc3_qcom_test*test){
 	test_bind(&test->vendor_min_child,test,
 		fdt_path_offset(test->tree,"/vendor-min/usb@51000000"),NULL);
 	test->vendor_min_child.parent=&test->vendor_min;
+	test_bind(&test->opt_irq,test,fdt_path_offset(test->tree,"/opt-irq"),
+		&test->mem[13]);
+	test_bind(&test->legacy_nores,test,fdt_path_offset(test->tree,
+		"/legacy-nores"),NULL);
+	test_bind(&test->legacy_nores_child,test,fdt_path_offset(test->tree,
+		"/legacy-nores/usb@61000000"),NULL);
+	test->legacy_nores_child.parent=&test->legacy_nores;
 	return 0;
 }
 
@@ -204,13 +225,20 @@ static void test_parse_cases(dwc3_qcom_test*test){
 		binding.qscratch.base==(uint8_t*)(uintn_t)test->legacy.res->base&&
 		binding.qscratch.length==QCOM_DWC3_QSCRATCH_SIZE,
 		"bind a legacy wrapper to its standalone QSCRATCH range");
-		check(test,!qcom_dwc3_binding_parse(&test->legacy_child,&binding)&&
+	check(test,!qcom_dwc3_binding_parse(&test->legacy_child,&binding)&&
 			binding.layout==QCOM_DWC3_LAYOUT_LEGACY&&
 			binding.core.base==(uint8_t*)(uintn_t)test->legacy_child.res->base&&
 			binding.core.length==test->legacy_child.res->length&&
 		binding.qscratch.base==(uint8_t*)(uintn_t)test->legacy.res->base&&
 		binding.controller_irq==irq_find_mapping(test->domain,8),
 		"combine a legacy child core with the parent QSCRATCH and child IRQ");
+	check(test,qcom_dwc3_binding_parse(&test->legacy_nores_child,&binding)==
+		EPROBE_DEFER,
+		"defer instead of rejecting a legacy child whose parent window is not published yet");
+	check(test,!qcom_dwc3_binding_parse(&test->opt_irq,&binding)&&
+		binding.controller_irq==irq_find_mapping(test->domain,20)&&
+		binding.ports[0].dp_hs_irq<0&&!binding.ports[0].have_wake_irqs,
+		"ignore an optional wake IRQ whose provider did not resolve");
 	check(test,!qcom_dwc3_binding_parse(&test->vendor,&binding)&&
 		binding.layout==QCOM_DWC3_LAYOUT_VENDOR&&
 		binding.qscratch.base==(uint8_t*)(uintn_t)test->vendor.res->base+
@@ -304,6 +332,7 @@ static int dwc3_qcom_selftest(void){
 	test->mem[10]=(device_mem){.base=0x31000000,.length=0xd93c};
 	test->mem[11]=(device_mem){.base=0x40000000,.length=0x400};
 	test->mem[12]=(device_mem){.base=0x50000000,.length=0x100000};
+	test->mem[13]=(device_mem){.base=0x60000000,.length=0xfc100};
 	test->mem[8].next=&test->mem[9];
 	test_parse_cases(test);
 	test_qscratch_cases(test);

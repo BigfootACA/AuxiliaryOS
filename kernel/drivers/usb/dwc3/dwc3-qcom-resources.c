@@ -165,6 +165,13 @@ static int qcom_dwc3_irq_index(fdt tree,int node,unsigned index,int*irq){
 	return 0;
 }
 
+/* Linux reads the wakeup IRQs with platform_get_irq_byname_optional()
+ * and only requests the ones that resolved; a missing provider must
+ * not keep the controller from binding. */
+static void qcom_dwc3_optional_irq_index(fdt tree,int node,unsigned index,int*irq){
+	if(qcom_dwc3_irq_index(tree,node,index,irq)!=0)*irq=-1;
+}
+
 static void qcom_dwc3_ports_clear(qcom_dwc3_binding*binding){
 	if(!binding)return;
 	for(unsigned i=0;i<QCOM_DWC3_MAX_PORTS;i++)
@@ -310,26 +317,28 @@ int qcom_dwc3_ports_parse(
 		binding->multiport=true;
 		for(unsigned i=0;i<dp_count;i++){
 			qcom_dwc3_port*port=&binding->ports[i];
-			if((r=qcom_dwc3_irq_index(tree,node,(unsigned)dp_index[i],
-				&port->dp_hs_irq))!=0)return r;
-			if((r=qcom_dwc3_irq_index(tree,node,(unsigned)dm_index[i],
-				&port->dm_hs_irq))!=0)return r;
-			if(i<ss_count&&(r=qcom_dwc3_irq_index(tree,node,
-				(unsigned)ss_index[i],&port->ss_irq))!=0)return r;
-			port->have_wake_irqs=true;
+			qcom_dwc3_optional_irq_index(tree,node,(unsigned)dp_index[i],
+				&port->dp_hs_irq);
+			qcom_dwc3_optional_irq_index(tree,node,(unsigned)dm_index[i],
+				&port->dm_hs_irq);
+			if(i<ss_count)qcom_dwc3_optional_irq_index(tree,node,
+				(unsigned)ss_index[i],&port->ss_irq);
+			port->have_wake_irqs=port->dp_hs_irq>=0||port->dm_hs_irq>=0||
+				port->ss_irq>=0;
 		}
 		if(ss_count>dp_count)return EINVAL;
 	}else if(single){
 		qcom_dwc3_port*port=&binding->ports[0];
-		if(single_dp>=0&&(r=qcom_dwc3_irq_index(tree,node,
-			(unsigned)single_dp,&port->dp_hs_irq))!=0)return r;
-		if(single_dm>=0&&(r=qcom_dwc3_irq_index(tree,node,
-			(unsigned)single_dm,&port->dm_hs_irq))!=0)return r;
-		if(single_ss>=0&&(r=qcom_dwc3_irq_index(tree,node,
-			(unsigned)single_ss,&port->ss_irq))!=0)return r;
-		if(single_qusb2>=0&&(r=qcom_dwc3_irq_index(tree,node,
-			(unsigned)single_qusb2,&port->qusb2_irq))!=0)return r;
-		port->have_wake_irqs=single_dp>=0||single_dm>=0||single_ss>=0||single_qusb2>=0;
+		if(single_dp>=0)qcom_dwc3_optional_irq_index(tree,node,
+			(unsigned)single_dp,&port->dp_hs_irq);
+		if(single_dm>=0)qcom_dwc3_optional_irq_index(tree,node,
+			(unsigned)single_dm,&port->dm_hs_irq);
+		if(single_ss>=0)qcom_dwc3_optional_irq_index(tree,node,
+			(unsigned)single_ss,&port->ss_irq);
+		if(single_qusb2>=0)qcom_dwc3_optional_irq_index(tree,node,
+			(unsigned)single_qusb2,&port->qusb2_irq);
+		port->have_wake_irqs=port->dp_hs_irq>=0||port->dm_hs_irq>=0||
+			port->ss_irq>=0||port->qusb2_irq>=0;
 		binding->port_count=1;
 	}
 	if((r=qcom_dwc3_parse_phys(tree,phy_node<0?node:phy_node,binding))!=0)return r;
@@ -383,14 +392,20 @@ static int qcom_dwc3_wrapper_setup(
 	binding->layout=layout;
 	binding->tree=tree;
 	binding->node=parent->of.node;
-	if(layout==QCOM_DWC3_LAYOUT_VENDOR)primary=qcom_dwc3_named_resource(parent,"core_base");
-	else if(parent->res&&parent->res->length==QCOM_DWC3_QSCRATCH_SIZE)primary=parent->res;
-	else return ERANGE;
-	if(!primary)return ENODEV;
+	if(layout==QCOM_DWC3_LAYOUT_VENDOR){
+		primary=qcom_dwc3_named_resource(parent,"core_base");
+		if(!primary)return ENODEV;
+	}else{
+		/* Linux maps resource zero as the QSCRATCH window without
+		 * requiring an exact size; only its first page is used. */
+		if(!parent->res)return EPROBE_DEFER;
+		if(parent->res->length<QCOM_DWC3_QSCRATCH_SIZE)return ERANGE;
+		primary=parent->res;
+	}
 	if((r=qcom_dwc3_window_init(primary,&binding->core))!=0)return r;
 	if(layout==QCOM_DWC3_LAYOUT_LEGACY){
-		if(primary->length!=QCOM_DWC3_QSCRATCH_SIZE)return ERANGE;
-		binding->qscratch=binding->core;
+		if((r=qcom_dwc3_subwindow(binding->core,0,QCOM_DWC3_QSCRATCH_SIZE,
+			&binding->qscratch))!=0)return r;
 	}else if((r=qcom_dwc3_subwindow(
 		binding->core,QCOM_DWC3_QSCRATCH_OFFSET,QCOM_DWC3_QSCRATCH_SIZE,
 		&binding->qscratch
