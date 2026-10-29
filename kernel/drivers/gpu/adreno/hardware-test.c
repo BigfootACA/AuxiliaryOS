@@ -48,7 +48,8 @@ int adreno_hardware_paint(adreno_platform*gpu){
 		if(adreno_paint_temporary_size(&op)>memory[4].size){error=E2BIG;goto out;}
 		memcpy(memory[2].cpu,&op.cmd,sizeof(op.cmd));
 		adreno_paint_addresses addresses={.source=memory[3].iova,.destination=memory[0].iova,
-			.command=memory[2].iova,.temporary=memory[4].iova};
+			.command=memory[2].iova,.temporary=memory[4].iova,
+			.isa=gpu->config.info->backend->paint_isa,.scratch=gpu->config.memstore.iova+16U};
 		unsigned count=0;
 		error=adreno_paint_emit(&op,gpu->shaders.iova+gpu->shader_offsets[op.cmd.op],&addresses,
 			memory[1].cpu,memory[1].size/4,&count);
@@ -103,7 +104,8 @@ int adreno_hardware_large_paint(adreno_platform*gpu){
 	if((error=gfx2d_cpu_exec(&op)))goto out;
 	op.dst=&surface;
 	memcpy(memory[2].cpu,&op.cmd,sizeof(op.cmd));
-	adreno_paint_addresses addresses={.destination=memory[0].iova,.command=memory[2].iova};
+	adreno_paint_addresses addresses={.destination=memory[0].iova,.command=memory[2].iova,
+		.isa=gpu->config.info->backend->paint_isa,.scratch=gpu->config.memstore.iova+16U};
 	error=adreno_paint_emit(&op,gpu->shaders.iova+gpu->shader_offsets[op.cmd.op],&addresses,
 		memory[1].cpu,memory[1].size/4,&count);
 	start=adreno_now(&gpu->exec);

@@ -8,7 +8,7 @@
 typedef struct gfx2d_test_engine{
 	completion entered,release;
 	unsigned calls,maps,unmaps,batches,reads,writes;
-	bool gate;
+	bool gate,reject_copy;
 	int error,batch_error;
 }gfx2d_test_engine;
 
@@ -52,10 +52,15 @@ static int gfx2d_test_batch_exec(gfx2d_engine*e,const gfx2d_binding*ops,size_t c
 	}
 	return 0;
 }
+static int gfx2d_test_check(gfx2d_engine*e,const gfx2d_op*op){
+	gfx2d_test_engine*t=e->private_data;
+	return t->reject_copy&&op->cmd.op==GFX2D_COPY?ENOTSUP:0;
+}
 
 static const gfx2d_ops gfx2d_test_batch_ops={
 	.exec=gfx2d_test_exec,.batch=gfx2d_test_batch_exec,
 	.map=gfx2d_test_map,.unmap=gfx2d_test_unmap,
+	.check_op=gfx2d_test_check,
 };
 
 static size_t gfx2d_test_workers(void){
@@ -301,6 +306,15 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	int r=q?gfx2d_engine_register(&engine):ENOMEM;
 	check(!r,"gfx2d registers a batch engine");
 	if(r)goto out;
+	check(gfx2d_check_batch(ops,2)==ENOTSUP&&!state.calls&&!state.maps,
+		"preflight excludes an engine without hardware validation");
+	engine.validated=true;
+	check(!gfx2d_check_batch(ops,2)&&!state.calls&&!state.maps&&!state.batches,
+		"preflight accepts a complete frame without mapping or executing");
+	state.reject_copy=true;
+	check(gfx2d_check_batch(ops,2)==ENOTSUP&&!state.calls&&!state.maps,
+		"preflight requires exact support for every command on one engine");
+	state.reject_copy=false;
 	r=gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq);
 	if(!r)r=gfx2d_wait(q,seq,2000);
 	gfx2d_queue_stats(q,&hw,&sw);

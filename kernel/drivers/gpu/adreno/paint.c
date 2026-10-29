@@ -99,6 +99,18 @@ static int format(color_format value,bool mask,uint32_t*out){
 	return 0;
 }
 
+int adreno_paint_check(const gfx2d_op*op){
+	uint32_t value;
+	int error=gfx2d_validate(op);
+	if(error)return error;
+	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
+		(op->dst->stride&3U)||(op->src&&(op->src->stride&3U)&&op->cmd.op!=GFX2D_MASK))return ENOTSUP;
+	if((error=format(op->dst->format,false,&value)))return error;
+	if(op->src&&op->src->format!=FORMAT_BGR565&&op->src->format!=FORMAT_RGB565)
+		return format(op->src->format,op->cmd.op==GFX2D_MASK,&value);
+	return 0;
+}
+
 static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
 	unsigned width,unsigned height,unsigned masks,
 	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state){
@@ -112,9 +124,7 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 	const adreno_shader*const*programs=library(addresses->isa);
 	if(!programs)return EINVAL;
 	if(!masks||masks>64U||(masks>1U&&op->cmd.op!=GFX2D_MASK))return EINVAL;
-	if((error=gfx2d_validate(op)))return error;
-	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
-		(op->dst->stride&3U)||(op->src&&(op->src->stride&3U)&&op->cmd.op!=GFX2D_MASK))return ENOTSUP;
+	if((error=adreno_paint_check(op)))return error;
 	if((addresses->destination&3U)||(addresses->command&3U)||!addresses->destination||!addresses->command||
 		(op->src&&(!addresses->source||(addresses->source&3U)))||
 		(op->cmd.op==GFX2D_SHADOW&&(!addresses->temporary||(addresses->temporary&3U))))return EINVAL;

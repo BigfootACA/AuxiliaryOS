@@ -153,6 +153,8 @@ extern int window_method_bo_create(window_request*request);
 extern int window_method_bo_import(window_request*request);
 extern int window_method_bo_release(window_request*request);
 extern int window_method_gfx2d_submit(window_request*request);
+extern int window_method_gfx2d_check(window_request*request);
+extern int window_method_gfx2d_info(window_request*request);
 extern int window_method_gfx2d_wait(window_request*request);
 extern void window_gfx2d_close(window_client*client);
 extern int window_gfx2d_register(window_device*windowdev);

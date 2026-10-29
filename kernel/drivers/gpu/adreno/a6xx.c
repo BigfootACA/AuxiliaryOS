@@ -68,7 +68,7 @@ static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS};
 const adreno_backend adreno_gen6_backend={
 	.platform=&adreno_gen6_platform_ops,
 	.gfx2d=&adreno_shared_gfx2d_ops,
-	.secure_after_oob=true,
+	.secure_after_oob=true,.paint=true,.paint_isa=6U,
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),

@@ -99,7 +99,7 @@ int window_method_bo_release(window_request*request){
 	return ENOENT;
 }
 
-int window_method_gfx2d_submit(window_request*request){
+static int window_gfx2d_commands(window_request*request,bool check_only){
 	window_client*client=request->client,*owner=NULL;
 	gfx2d_queue*acquire=NULL,*queue;
 	gfx2d_op*ops;
@@ -157,6 +157,7 @@ int window_method_gfx2d_submit(window_request*request){
 		}
 	}
 	if(start)resolved=timer_read_tick();
+	if(check_only){r=gfx2d_check_batch(ops,count);goto free_ops;}
 	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
 	if(!queue){
 		if(!(queue=gfx2d_queue_create())){r=ENOMEM;goto free_ops;}
@@ -174,6 +175,15 @@ out:
 	window_arg_shm_release(mapping);
 	if(owner)window_client_put(owner);
 	return r;
+}
+
+int window_method_gfx2d_submit(window_request*request){return window_gfx2d_commands(request,false);}
+int window_method_gfx2d_check(window_request*request){return window_gfx2d_commands(request,true);}
+int window_method_gfx2d_info(window_request*request){
+	window_reply_uint(request,"version",GFX2D_ABI_VERSION);
+	ipcbus_write_key(&request->reply,"engines");
+	gfx2d_engines_write(&request->reply);
+	return 0;
 }
 
 int window_method_gfx2d_wait(window_request*request){

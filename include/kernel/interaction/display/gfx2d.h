@@ -45,6 +45,8 @@ struct gfx2d_binding{
 };
 
 struct gfx2d_ops{
+	/* No allocation, mapping, submission or destination writes. */
+	int(*check_op)(gfx2d_engine*engine,const gfx2d_op*op);
 	/* Task context; return only once writes are visible to the next op. */
 	int(*exec)(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst);
 	/* ENOTSUP/EBUSY must leave every destination unchanged. */
@@ -74,6 +76,7 @@ struct gfx2d_engine{
 	unsigned callbacks;
 	bool registered;
 	bool unregistering;
+	bool validated;
 };
 
 extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
@@ -90,6 +93,7 @@ extern void gfx2d_arc_cap(const struct gfx2d_paint*p,unsigned end,int32_t point[
 extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
 extern int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software);
 extern int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count);
+extern int gfx2d_check_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);

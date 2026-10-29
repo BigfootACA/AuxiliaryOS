@@ -217,6 +217,8 @@ static const window_method window_methods[]={
 	{"BoImport",window_method_bo_import,0},
 	{"BoRelease",window_method_bo_release,0},
 	{"Submit",window_method_gfx2d_submit,0},
+	{"Check",window_method_gfx2d_check,0},
+	{"Gfx2dInfo",window_method_gfx2d_info,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"Wait",window_method_gfx2d_wait,0},
 	{"BootLogo",window_method_boot_logo,
 		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},

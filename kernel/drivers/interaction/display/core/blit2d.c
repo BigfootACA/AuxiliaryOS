@@ -160,6 +160,8 @@ void gfx2d_engines_write(ipcbus_writer*writer){
 		ipcbus_write_int(writer,e?e->formats:GFX2D_FORMATS);
 		ipcbus_write_key(writer,"version");
 		ipcbus_write_int(writer,GFX2D_ABI_VERSION);
+		ipcbus_write_key(writer,"validated");
+		ipcbus_write_bool(writer,e&&e->validated&&e->ops->check_op);
 		ipcbus_write_map_end(writer);
 		if(e)blit2d_engine_callback_put(e);
 	}
@@ -234,7 +236,28 @@ static void gfx2d_ops_put(const gfx2d_op*ops,size_t count){
 static bool gfx2d_engine_supports(gfx2d_engine*e,const gfx2d_op*op){
 	return (e->caps&GFX2D_CAP(op->cmd.op))&&
 		(e->formats&GFX2D_FORMAT(op->dst->format))&&
-		(!op->src||(e->formats&GFX2D_FORMAT(op->src->format)));
+		(!op->src||(e->formats&GFX2D_FORMAT(op->src->format)))&&
+		(!e->ops->check_op||!e->ops->check_op(e,op));
+}
+
+int gfx2d_check_batch(const gfx2d_op*ops,size_t count){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	int r=ENOTSUP;
+	if(!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
+	for(size_t i=0;i<count;i++){
+		int error=gfx2d_validate(&ops[i]);
+		if(error)return error;
+	}
+	size_t n=gfx2d_engines_get(engines);
+	for(size_t i=0;i<n;i++){
+		gfx2d_engine*e=engines[i];
+		bool supported=e->validated&&e->ops->check_op&&e->ops->batch;
+		for(size_t j=0;supported&&j<count;j++)
+			supported=!gfx_bo_alias(ops[j].src,ops[j].dst)&&gfx2d_engine_supports(e,&ops[j]);
+		if(supported)r=0;
+		blit2d_engine_callback_put(e);
+	}
+	return r;
 }
 
 static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){

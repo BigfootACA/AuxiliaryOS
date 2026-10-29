@@ -220,11 +220,22 @@ static int gpu_probe(device*dev){
 	gpu->initialized=true;
 	if((error=irqs(gpu)))goto fail_irqs;
 	if((error=adreno_exec_start(&gpu->exec)))goto fail_start;
+	if(cmdline_lookup("adreno_gfx2d")>=0){
+		uint32_t fence;
+		error=adreno_exec_nop(&gpu->exec,&fence);
+		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
+		if(!error)error=adreno_hardware_pixels(gpu);
+		if(!error&&gpu->shaders.cpu)error=adreno_hardware_paint(gpu);
+		if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu);
+		if(error)goto fail_start;
+		gpu->exec.pixel_validated=true;
+	}
 	adreno_handoff_setup(gpu);
 	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
 	active_gpu=gpu;
 	(void)adreno_gfx2d_register(&gpu->exec,dev);
-	dev_info(dev,"Adreno %#x GMU and CP started; hardware pixel validation pending",binding.info->chipid);
+	dev_info(dev,"Adreno %#x GMU and CP started; pixels validated=%u paint validated=%u",
+		binding.info->chipid,gpu->exec.pixel_validated,gpu->paint_validated);
 	return 0;
 	fail_resources: dev_err(dev,"resources: %s",strerror(error));goto fail;
 	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;

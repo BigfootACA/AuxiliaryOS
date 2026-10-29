@@ -50,6 +50,7 @@ static int adreno_backend_selftest(void){
 	adreno_exec_config cfg={.info=&info,.ops=&ops,.context=m,.mmio_count=1U,
 		.firmware=&info,.firmware_size=sizeof(info)};
 	const adreno_info*gen8=adreno_info_lookup(0x44050001U);
+	const adreno_info*gen6=adreno_info_lookup(0x06030001U);
 	uint32_t sequence=0;
 	int error=0;
 	passed=failed=0;
@@ -59,6 +60,9 @@ static int adreno_backend_selftest(void){
 		"resolve Gen8 hardware and firmware data through the chip catalog");
 	check(!adreno_info_lookup(0U)&&!adreno_info_lookup(UINT32_MAX),
 		"reject unknown chip IDs before selecting hardware operations");
+	check(gen6&&gen6->backend->paint&&gen6->backend->paint_isa==6U&&
+		gen8&&gen8->backend->paint&&!gen8->backend->paint_isa,
+		"paint binaries follow catalog backends without changing the Gen8 ISA");
 	cfg.mmio[0]=(adreno_mmio){.base=(void*)m->regs,.size=sizeof(m->regs)};
 	cfg.ring=(adreno_mem){.cpu=zalloc(32768U),.size=32768U,.iova=0x100000U};
 	cfg.memstore=(adreno_mem){.cpu=zalloc(4096U),.size=4096U,.iova=0x110000U};

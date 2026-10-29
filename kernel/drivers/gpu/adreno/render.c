@@ -287,6 +287,8 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		if(error&&backend.exec->config->info->backend->paint&&backend.gpu->paint_validated){
 			adreno_gfx_mapping*source=ops[i].src,*destination=ops[i].dst;
 			adreno_paint_addresses addresses={.source=source?source->iova:0,
+				.isa=backend.exec->config->info->backend->paint_isa,
+				.scratch=backend.exec->config->memstore.iova+16U,
 				.destination=destination->iova,.command=memory[1].iova+packed,
 				.temporary=memory[2].iova};
 			for(unsigned j=0;j<n;j++)memcpy((uint8_t*)memory[1].cpu+packed+j*size,
@@ -402,7 +404,17 @@ static int execute(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
 	gfx2d_binding binding={.op=op,.src=src,.dst=dst};
 	return batch(engine,&binding,1);
 }
-static const gfx2d_ops ops={.map=map,.unmap=unmap,.exec=execute,.batch=batch};
+static int check(gfx2d_engine*engine,const gfx2d_op*op){
+	adreno_gfx_mapping source={.iova=0x4000000U},destination={.iova=0x8000000U};
+	adreno_2d_op native;
+	(void)engine;
+	int error=build(op,op->src?&source:NULL,&destination,&native);
+	if(!error)error=adreno_2d_validate(&native);
+	if(error&&backend.exec->config->info->backend->paint&&backend.gpu->paint_validated)
+		error=adreno_paint_check(op);
+	return error;
+}
+static const gfx2d_ops ops={.map=map,.unmap=unmap,.exec=execute,.batch=batch,.check_op=check};
 
 static int test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size){
 	int error=0;
@@ -423,7 +435,7 @@ static int register_engine(adreno_exec*exec,device*dev){
 	backend.hint_size=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
 	backend.gpu=container_of(exec,adreno_platform,exec);
-	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,
+	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,.validated=true,
 		.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY)|GFX2D_CAP(GFX2D_SCALE)|GFX2D_CAP(GFX2D_CONVERT),
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};
 	if(exec->config->info->backend->paint&&backend.gpu->paint_validated){
