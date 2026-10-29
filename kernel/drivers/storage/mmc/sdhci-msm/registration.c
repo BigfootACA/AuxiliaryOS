@@ -281,6 +281,9 @@ static int qcom_probe(device *dev)
 		qcom_sdhci_update_pad_voltage(sdhci,sdhci->curr_io_level);
 	}
 	qcom_core_write(sdhci,sdhci->offsets->pwrctl_mask,CORE_PWRCTL_INT_MASK);
+	/* The acked power status must reach the controller before the line is
+	 * enabled, or GIC delivers the stale level as an unclaimed interrupt. */
+	mem_barrier();
 	if((r=irq_register(sdhci->pwr_irq,qcom_sdhci_pwr_irq,sdhci,"sdhci-msm-power")))goto fail;
 	sdhci->pwr_irq_registered=true;
 	if(pwr_type!=IRQ_TYPE_NONE&&(r=irq_set_type(sdhci->pwr_irq,pwr_type)))goto fail;

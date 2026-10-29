@@ -67,8 +67,10 @@ bool qcom_sdhci_handle_power_irq(qcom_sdhci *sdhci)
 
 bool qcom_sdhci_pwr_irq(unsigned irq,void *arg)
 {
+	/* The line is this controller's alone; as Linux, always claim it. */
 	(void)irq;
-	return qcom_sdhci_handle_power_irq(arg);
+	(void)qcom_sdhci_handle_power_irq(arg);
+	return true;
 }
 
 static int qcom_wait_power(qcom_sdhci *sdhci,uint32_t request)
