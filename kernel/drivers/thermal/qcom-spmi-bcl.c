@@ -85,6 +85,7 @@ static int bcl_set_trips(thermal_device*thermal,unsigned channel,int low,int hig
 static int bcl_soc(bcl_chip*chip,int*value){
 	fdt tree=device_get_fdt(chip->dev);
 	int node=-1;
+	*value=100;
 	while((node=fdt_next_node(tree,node,NULL))>=0){
 		of_node of={.fdt=chip->dev->of.fdt,.node=node};
 		if(!of_is_compatible(&of,"qcom,fg-gen3")&&!of_is_compatible(&of,"qcom,pmi8998-fg"))continue;
@@ -96,7 +97,7 @@ static int bcl_soc(bcl_chip*chip,int*value){
 		if(!r)*value=val.intval;
 		return r;
 	}
-	return ENODATA;
+	return 0;
 }
 
 static int bcl_read(bcl_chip*chip,uint8_t offset,unsigned length,unsigned*value){

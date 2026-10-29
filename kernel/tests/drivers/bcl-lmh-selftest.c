@@ -4,6 +4,7 @@
 #include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
 #include"../../drivers/soc/cpu/qcom-cpufreq-hw/qcom-cpufreq-hw.h"
 #include<kernel/soc/spmi.h>
+#include<kernel/power/power_supply.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct limits_fixture{
@@ -11,6 +12,8 @@ typedef struct limits_fixture{
 	uint64_t dt[512];
 	device bus,dev,consumer,freqdev;
 	spmi_controller spmi;
+	power_supply battery;
+	of_node fg_of;
 	uint8_t regs[0x4400];
 	uint32_t mmio[0x1000/4];
 	cpu processor;
@@ -20,6 +23,16 @@ typedef struct limits_fixture{
 }limits_fixture;
 
 static limits_fixture limits;
+
+static int limits_battery_get(
+	power_supply*psy,enum power_supply_property property,
+	union power_supply_propval*value
+){
+	(void)psy;
+	if(property!=POWER_SUPPLY_PROP_CAPACITY)return EINVAL;
+	value->intval=63;
+	return 0;
+}
 
 static int limits_read(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,uint8_t*buf,size_t len){
 	limits_fixture*f=c->private;
@@ -66,12 +79,16 @@ static int limits_test(void){
 	unsigned passed=0,failed=0;
 	int r=EINVAL,value,node;
 	bool probed=false,recovered=false;
+	power_supply*battery=NULL;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
 	memzero(f,sizeof(*f));
 	f->tree=f->dt;
 	if(!drv||fdt_create_empty_tree(f->tree,sizeof(f->dt)))goto out;
 	if(fdt_add_subnode(f->tree,0,"cpu")<0||fdt_add_subnode(f->tree,0,"consumer")<0||
-		fdt_add_subnode(f->tree,0,"spmi")<0)goto out;
+		fdt_add_subnode(f->tree,0,"spmi")<0||fdt_add_subnode(f->tree,0,"fg")<0)goto out;
+	node=fdt_path_offset(f->tree,"/fg");
+	if(fdt_setprop_string(f->tree,node,"compatible","qcom,fg-gen3"))goto out;
+	f->fg_of=(of_node){.fdt=&f->tree,.node=node};
 	node=fdt_path_offset(f->tree,"/spmi");
 	if(fdt_add_subnode(f->tree,node,"pmic")<0)goto out;
 	node=fdt_path_offset(f->tree,"/spmi/pmic");
@@ -107,6 +124,20 @@ static int limits_test(void){
 	sensor=thermal_sensor_get_index(&f->consumer,0);
 	check(sensor!=NULL);
 	if(!sensor)goto out;
+	check(!sensor->thermal->ops->get_temp(sensor->thermal,5,&value)&&value==100);
+	static const enum power_supply_property battery_properties[]={
+		POWER_SUPPLY_PROP_CAPACITY,
+	};
+	static const power_supply_desc battery_desc={
+		.name="battery-test",.type=POWER_SUPPLY_TYPE_BATTERY,
+		.properties=battery_properties,.num_properties=1,
+		.get_property=limits_battery_get,
+	};
+	power_supply_config battery_config={.of_node=&f->fg_of};
+	battery=power_supply_register(NULL,&battery_desc,&battery_config);
+	check(battery!=NULL);
+	if(!battery)goto out;
+	check(!sensor->thermal->ops->get_temp(sensor->thermal,5,&value)&&value==63);
 	check(!thermal_sensor_get_temp(sensor,&value)&&value==3510&&f->regs[0x4248]==4);
 	check(!sensor->thermal->ops->set_trips(sensor->thermal,0,INT_MIN,4000)&&f->regs[0x4278]==50);
 	check(!sensor->thermal->ops->set_trips(sensor->thermal,2,3200,INT_MAX)&&f->regs[0x4272]==82);
@@ -150,6 +181,7 @@ static int limits_test(void){
 	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&recovered&&f->index==1);
 	r=0;
 out:
+	if(battery)check(!power_supply_unregister(battery));
 	if(domain)check(!cpufreq_domain_unregister(domain));
 	if(sensor)thermal_sensor_put(sensor);
 	if(probed)check(!drv->remove(&f->dev));
