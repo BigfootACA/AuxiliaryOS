@@ -33,8 +33,10 @@
 #include"../headers/phy-qcom-qmp-pcs-ufs-v4.h"
 #include"../headers/phy-qcom-qmp-pcs-ufs-v5.h"
 #include"../headers/phy-qcom-qmp-pcs-ufs-v6.h"
+#include"../headers/phy-qcom-qmp-pcs-ufs-v7.h"
 #include"../headers/phy-qcom-qmp-qserdes-txrx-ufs-v6.h"
 #include"../headers/phy-qcom-qmp-qserdes-txrx-ufs-v7.h"
+#include"../headers/phy-qcom-qmp-qserdes-txrx-ufs-v8.h"
 
 #define PCS_READY                       BIT(0)
 #define QMP_UFS_INIT_TIMEOUT_US         10000U
