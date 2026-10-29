@@ -85,10 +85,10 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\n"
     "ChrootDirectory /srv/sshd-root\n")
 (fixture / "sshd-chroot.conf").chmod(0o600)
-shutil.copyfile(OUT / "user/sshd-session-test.stripped.elf", fixture / "sshd-session-test")
-(fixture / "sshd-session-test").chmod(0o755)
-shutil.copyfile(OUT / "user/ktest.stripped.elf", fixture / "ktest")
-(fixture / "ktest").chmod(0o755)
+shutil.copyfile(OUT / "user/ktests.stripped.elf", fixture / "ktests")
+(fixture / "ktests").chmod(0o755)
+(fixture / "sshd-session-test").symlink_to("ktests")
+(fixture / "ktest").symlink_to("ktests")
 shutil.copyfile(ROOT / "user/sshd/tests/askpass.sh", WORK / "askpass")
 (WORK / "askpass").chmod(0o700)
 with (WORK / "root.cpio").open("wb") as archive:

@@ -35,7 +35,7 @@ def missing(guest):
 def overlay(guest, output):
     modal = guest.question("Visible authorization")
     guest.until(lambda: guest.capture_modal(output, "before"), "initial dialog did not render")
-    guest.command("/portal-overlay-test >/var/portal-overlay 2>&1 &")
+    guest.command("/ktests portal-overlay-test >/var/portal-overlay 2>&1 &")
     guest.until(lambda: "ready" in guest.command("cat /var/portal-overlay"), "ordinary overlay did not start")
     guest.until(lambda: guest.capture_modal(output, "after"), "ordinary overlay hid the dialog")
     with Image.open(output / "after.png") as pixels:
@@ -103,10 +103,10 @@ def main():
     assets.mkdir()
     (assets / "kernel.kern").symlink_to(build / "kernel.kern")
     shutil.copyfile(build / "initramfs.cpio", assets / "initramfs.cpio")
-    shutil.copyfile(build / "user/portal-overlay-test.stripped.elf", assets / "portal-overlay-test")
-    (assets / "portal-overlay-test").chmod(0o755)
+    shutil.copyfile(build / "user/ktests.stripped.elf", assets / "ktests")
+    (assets / "ktests").chmod(0o755)
     subprocess.run(["cpio", "-o", "-A", "-H", "newc", "-F", str(assets / "initramfs.cpio")],
-                   input=b"portal-overlay-test\n", cwd=assets, check=True, stdout=subprocess.DEVNULL)
+                   input=b"ktests\n", cwd=assets, check=True, stdout=subprocess.DEVNULL)
     for stop in (False, True):
         case = output / ("stop" if stop else "recover")
         case.mkdir()

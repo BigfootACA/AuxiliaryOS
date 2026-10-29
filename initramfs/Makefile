@@ -51,7 +51,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	touch-test-selftest wifi-test window-manager-selftest xml-demo \
 	xml-demo-selftest
 ifeq ($(ARCH),arm64)
-test-programs += kexec-test kvm-test kvm-linux-test sve-selftest virt-vmm
+test-programs += virt-vmm
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
