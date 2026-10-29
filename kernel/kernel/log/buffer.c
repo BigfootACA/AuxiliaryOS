@@ -31,6 +31,7 @@
 #include<kernel/core/debugging.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/irq.h>
 #include<kernel/task/poll.h>
 #include<platform.h>
 #include "log-private.h"
@@ -93,6 +94,48 @@ static spinlock emit_lock=spinlock_initiator;
 static uintn_t emit_owner=UINTN_MAX;
 static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_INFO;
+#if CONFIG_FULL_SELFTEST
+static void(*test_irq_hook)(void*);
+static void*test_irq_data;
+static uintn_t test_irq_cpu;
+static unsigned test_irq_stage;
+
+void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data){
+	test_irq_stage=stage,test_irq_data=data,test_irq_cpu=cpu_get_number();
+	test_irq_hook=hook;
+}
+
+static void log_test_irq_window(unsigned stage){
+	void(*hook)(void*)=test_irq_hook;
+	if(!hook||stage!=test_irq_stage||test_irq_cpu!=cpu_get_number())return;
+	test_irq_hook=NULL;
+	hook(test_irq_data);
+}
+#else
+static void log_test_irq_window(unsigned stage){(void)stage;}
+#endif
+
+static void log_flush_acquire(void){
+	uintn_t flags;
+	for(;;){
+		flags=irq_save();
+		if(!spinlock_trylock(&flush_lock))break;
+		irq_restore(flags);
+		cpu_relax();
+	}
+	log_test_irq_window(LOG_TEST_FLUSH);
+	/* Publish before allowing a local IRQ to append another record. */
+	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
+	irq_restore(flags);
+	log_test_irq_window(LOG_TEST_OWNER);
+}
+
+static void log_flush_release(void){
+	uintn_t flags=irq_save();
+	__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
+	spinlock_unlock(&flush_lock);
+	irq_restore(flags);
+}
 static uint64_t features=\
 	LOG_FEATURE_SHOW_TIME|\
 	LOG_FEATURE_SHOW_LEVEL|\
@@ -212,18 +255,12 @@ static void log_emit(log_rec*item,log_backend*only){
 	static char line[LOG_RECORD_MAX];
 	if(unlikely(!log_check_item(item)))return;
 	irq_flags=spinlock_lock_irqsave(&emit_lock);
-	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
-	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL)))){
-		__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
-		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
-		return;
-	}
+	log_test_irq_window(LOG_TEST_RECORD_BEGIN);
+	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL))))goto out;
 	if(only){
 		if(only->level==LOG_ALL||item->level<=only->level)
 			only->cb(item->level,line,len,only->data);
-		__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
-		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
-		return;
+		goto out;
 	}
 	if(likely((l=list_first_ext(flush_cb))))do{
 		LIST_DATA_DECLARE(info,l,log_backend*);
@@ -231,8 +268,10 @@ static void log_emit(log_rec*item,log_backend*only){
 		if(info->level!=LOG_ALL&&item->level>info->level)continue;
 		info->cb(item->level,line,len,info->data);
 	}while((l=list_next_ext(l)));
-	__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
+out:
+	log_test_irq_window(LOG_TEST_RECORD_END);
 	spinlock_unlock_irqrestore(&emit_lock,irq_flags);
+	log_test_irq_window(LOG_TEST_RECORD_GAP);
 }
 
 /*
@@ -249,29 +288,30 @@ static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 	uint64_t pos=from;
 	uint32_t size;
 	bool text;
+	uintn_t flags;
 	while(pos<to){
-		spinlock_lock(&log_lock);
+		flags=spinlock_lock_irqsave(&log_lock);
 		// anything the ring has already dropped is simply gone
 		if(pos<log_tail)pos=log_tail;
 		if(pos>=to||pos>=log_head){
-			spinlock_unlock(&log_lock);
+			spinlock_unlock_irqrestore(&log_lock,flags);
 			return;
 		}
 		r=LOG_RING_AT(pos);
 		size=r->size;
 		if(unlikely(!log_record_size_valid(pos,r))){
-			spinlock_unlock(&log_lock);
+			spinlock_unlock_irqrestore(&log_lock,flags);
 			return;
 		}
 		text=r->magic==LOG_ITEM_MAGIC;
 		if(text){
 			if(unlikely(size>sizeof(snapshot_words))){
-				spinlock_unlock(&log_lock);
+				spinlock_unlock_irqrestore(&log_lock,flags);
 				return;
 			}
 			memcpy(snapshot,r,size);
 		}
-		spinlock_unlock(&log_lock);
+		spinlock_unlock_irqrestore(&log_lock,flags);
 		// a padding record has no text, it only fills a gap
 		if(text)log_emit(snapshot,only);
 		pos+=size;
@@ -280,18 +320,18 @@ static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 
 static void log_backend_reflush_locked(log_backend*backend){
 	uint64_t from,to;
-	spinlock_lock(&log_lock);
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
 	from=log_tail,to=log_flushed;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 	// replay only records already sent globally; pending records use normal flush
 	log_emit_range(from,to,backend);
 }
 
 void log_backend_reflush(log_backend*backend){
 	if(unlikely(!backend))return;
-	spinlock_lock(&flush_lock);
+	log_flush_acquire();
 	log_backend_reflush_locked(backend);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
 	log_flush_all();
 }
 
@@ -303,7 +343,7 @@ log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb c
 	strncpy(info.name,name,sizeof(info.name)-1);
 	info.level=level,info.cb=cb,info.data=data;
 	if(!(backend=memdup(&info,sizeof(info))))EPRET(ENOMEM);
-	spinlock_lock(&flush_lock);
+	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	if(unlikely((list_ext*)list_search_one(
 		(list*)flush_cb,
@@ -320,14 +360,15 @@ log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb c
 	spinlock_unlock(&emit_lock);
 	if(has_flag(features,LOG_FEATURE_REFLUSH))
 		log_backend_reflush_locked(backend);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
 	log_flush_all();
 	log_printf(LOG_DEBUG,"logger: register backend %s",name);
 	return backend;
 	fail:
 	spinlock_unlock(&emit_lock);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
 	free(backend);
+	log_flush_all();
 	errno=r;
 	return NULL;
 }
@@ -337,7 +378,7 @@ int log_unregister_flush_cb(log_backend*info){
 	int r=0;
 	if(unlikely(!info))RET(EINVAL);
 	log_flush_sync();
-	spinlock_lock(&flush_lock);
+	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	if(!list_search_one((list*)flush_cb,list_pointer_comparator,info))r=ENOENT;
 	else{
@@ -346,7 +387,8 @@ int log_unregister_flush_cb(log_backend*info){
 		if(list_obj_del_data(&flush_cb,info,list_default_free)!=0)r=EBUSY;
 	}
 	spinlock_unlock(&emit_lock);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
+	log_flush_all();
 	if(r)return r;
 	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
 	RET(0);
@@ -357,7 +399,7 @@ int log_unregister_flush_cb_by_name(const char*name){
 	log_backend*backend;
 	if(unlikely(!name))RET(EINVAL);
 	log_flush_sync();
-	spinlock_lock(&flush_lock);
+	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	l=(list_ext*)list_search_one(
 		(list*)flush_cb,
@@ -366,17 +408,20 @@ int log_unregister_flush_cb_by_name(const char*name){
 	);
 	if(unlikely(!l)){
 		spinlock_unlock(&emit_lock);
-		spinlock_unlock(&flush_lock);
+		log_flush_release();
+		log_flush_all();
 		RET(ENOENT);
 	}
 	backend=LIST_DATA(l,log_backend*);
 	if(list_obj_del_data(&flush_cb,backend,list_default_free)!=0){
 		spinlock_unlock(&emit_lock);
-		spinlock_unlock(&flush_lock);
+		log_flush_release();
+		log_flush_all();
 		RET(EBUSY);
 	}
 	spinlock_unlock(&emit_lock);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
+	log_flush_all();
 	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
 	RET(0);
 }
@@ -392,15 +437,11 @@ int log_unregister_flush_cb_by_name(const char*name){
  */
 static void log_flush(void){
 	uint64_t from,to;
+	uintn_t flags;
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
-	/*
-	 * Only one CPU may drive a backend at a time.  A backend is allowed to
-	 * wait for hardware (the serial console does this), so other log callers
-	 * must not spin behind it and deadlock the system.
-	 */
-	spinlock_lock(&flush_lock);
+	log_flush_acquire();
 	for(;;){
-		spinlock_lock(&log_lock);
+		flags=spinlock_lock_irqsave(&log_lock);
 		from=log_flushed,to=log_head;
 		if(from>=to){
 			/*
@@ -409,13 +450,14 @@ static void log_flush(void){
 			 * for log_lock, rather than observing both locks free and losing
 			 * the wake-up opportunity.
 			 */
+			__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
 			spinlock_unlock(&flush_lock);
-			spinlock_unlock(&log_lock);
+			spinlock_unlock_irqrestore(&log_lock,flags);
 			return;
 		}
 		/* Reserve this range before calling an arbitrary backend. */
 		log_flushed=to;
-		spinlock_unlock(&log_lock);
+		spinlock_unlock_irqrestore(&log_lock,flags);
 		log_emit_range(from,to,NULL);
 		/* Backends may have allowed more records to arrive while emitting. */
 	}
@@ -432,24 +474,25 @@ void log_flush_sync(void){
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
 void log_reset(void){
 	list_ext*backends;
-	spinlock_lock(&flush_lock);
+	uintn_t flags;
+	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	backends=flush_cb;
 	flush_cb=NULL;
-	spinlock_lock(&log_lock);
+	flags=spinlock_lock_irqsave(&log_lock);
 	log_head=log_tail=log_flushed=0;
 	log_dropped=0;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 	spinlock_unlock(&emit_lock);
-	spinlock_unlock(&flush_lock);
+	log_flush_release();
 	if(backends)list_free_all((list*)backends,list_default_free);
 }
 
 void log_clear(void){
-	spinlock_lock(&log_lock);
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
 	log_tail=log_flushed=log_head;
 	log_dropped=0;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 }
 
 uint64_t log_dropped_count(void){
@@ -466,16 +509,17 @@ static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool re
 	uint32_t size;
 	uint64_t pos;
 	bool whole;
+	uintn_t flags;
 	if(unlikely(!cursor||!buff||len==0||!reads))RET(EINVAL);
  *reads=0;
-	spinlock_lock(&log_lock);
+	flags=spinlock_lock_irqsave(&log_lock);
 	pos=*cursor;
 	if(pos<log_tail)pos=log_tail;
 	while(pos<log_head){
 		r=LOG_RING_AT(pos);
 		size=r->size;
 		if(unlikely(!log_record_size_valid(pos,r))){
-			spinlock_unlock(&log_lock);
+			spinlock_unlock_irqrestore(&log_lock,flags);
 			RET(EIO);
 		}
 		pos+=size;
@@ -484,16 +528,16 @@ static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool re
 		got=log_gen_string(r,buff,len,&whole);
 		if(record&&!whole){
 			*cursor=pos-size;
-			spinlock_unlock(&log_lock);
+			spinlock_unlock_irqrestore(&log_lock,flags);
 			RET(EINVAL);
 		}
 	 *cursor=pos;
 	 *reads=got;
-		spinlock_unlock(&log_lock);
+		spinlock_unlock_irqrestore(&log_lock,flags);
 		return 0;
 	}
  *cursor=pos;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 	RET(EAGAIN);
 }
 
@@ -507,10 +551,11 @@ int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 
 uint32_t log_poll(struct file*fo,uint64_t cursor,poll_table*table){
 	uint32_t ready;
+	uintn_t flags;
 	poll_wait(fo,&log_wait,table);
-	spinlock_lock(&log_lock);
+	flags=spinlock_lock_irqsave(&log_lock);
 	ready=cursor<log_head?POLLIN:0;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 	return ready;
 }
 
@@ -567,16 +612,17 @@ static log_rec*log_reserve_locked(size_t text){
 
 bool log_buffer_write(log_level level,const char*str,size_t len){
 	log_rec*r;
-	spinlock_lock(&log_lock);
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
+	log_test_irq_window(LOG_TEST_BUFFER);
 	if(unlikely(!(r=log_reserve_locked(len)))){
-		spinlock_unlock(&log_lock);
+		spinlock_unlock_irqrestore(&log_lock,flags);
 		return false;
 	}
 	r->level=level;
 	timer_read_timespec(&r->time);
 	memcpy(r->string,str,len);
 	r->string[len]=0;
-	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&log_lock,flags);
 	if(sched_is_enabled())wait_queue_wake_all_context(&log_wait);
 	return true;
 }

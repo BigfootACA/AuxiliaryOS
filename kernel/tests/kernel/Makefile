@@ -1,4 +1,5 @@
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/irq-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/log-irq-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/shared-facilities-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/irq-cascade-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/kexec-native-selftest.c.o
