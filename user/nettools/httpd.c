@@ -3,6 +3,7 @@
 #include<conf.h>
 #include<netdb.h>
 #include<sys/ioctl.h>
+#include<sys/timerfd.h>
 
 enum{
 	CONN_HEADER,
@@ -58,6 +59,8 @@ struct httpd_server{
 	int bus,subscription,listeners[HTTPD_MAX_LISTENERS];
 	size_t listener_count;
 	httpd_config*config;
+	uint64_t reconnect_at;
+	unsigned reconnect_delay;
 	bool dirty,running;
 };
 
@@ -1741,18 +1744,52 @@ static uint64_t connection_deadline(const httpd_connection*connection){
 }
 
 static bool connection_expired(const httpd_connection*connection,uint64_t now){
-	return now>=connection_deadline(connection);
+	uint64_t deadline=connection_deadline(connection);
+	return deadline&&now>=deadline;
+}
+
+static void deadline_min(uint64_t candidate,uint64_t*deadline){
+	if(candidate&&(!*deadline||candidate<*deadline))*deadline=candidate;
+}
+
+static bool timer_arm(int timer,uint64_t deadline){
+	struct itimerspec value={0};
+	if(deadline){
+		value.it_value.tv_sec=(time_t)(deadline/1000U);
+		value.it_value.tv_nsec=(long)(deadline%1000U)*1000000L;
+	}
+	return timerfd_settime(timer,TFD_TIMER_ABSTIME,&value,NULL)==0;
+}
+
+static void timer_drain(int timer){
+	uint64_t expirations;
+	while(read(timer,&expirations,sizeof(expirations))==sizeof(expirations));
+}
+
+static void server_retry(httpd_server*server){
+	unsigned delay;
+	server_disconnect(server);
+	if(server_connect(server)){
+		server->reconnect_at=0;server->reconnect_delay=0;return;
+	}
+	delay=server->reconnect_delay?server->reconnect_delay*2U:1000U;
+	if(delay>30000U)delay=30000U;
+	server->reconnect_delay=delay;
+	server->reconnect_at=monotonic_ms()+delay;
+	aux_log(AUX_LOG_WARN,"httpd","configuration service unavailable: %s",strerror(errno));
 }
 
 static int httpd_loop(httpd_server*server){
 	httpd_connection*connections[HTTPD_MAX_CONNECTIONS]={0};
 	size_t connection_count=0;
-	struct pollfd pollfd[HTTPD_MAX_LISTENERS+HTTPD_MAX_CONNECTIONS];
+	struct pollfd pollfd[HTTPD_MAX_LISTENERS+HTTPD_MAX_CONNECTIONS+2];
+	int timer=timerfd_create(CLOCK_MONOTONIC,TFD_NONBLOCK|TFD_CLOEXEC);
+	if(timer<0){aux_log(AUX_LOG_ERR,"httpd","timerfd_create: %s",strerror(errno));return -1;}
 	while(!httpd_stop){
-		(void)ipcbus_poll(server->bus,0);
 		if(server->subscription<0){
-			server_disconnect(server);
-			if(!server_connect(server))aux_log(AUX_LOG_WARN,"httpd","configuration service unavailable: %s",strerror(errno));
+			uint64_t now=monotonic_ms();
+			if(server->bus>=0)server_disconnect(server);
+			if(!server->reconnect_at||now>=server->reconnect_at)server_retry(server);
 		}
 		if(server->dirty&&server->bus>=0)server_reload(server);
 		size_t polled=0;
@@ -1769,9 +1806,32 @@ static int httpd_loop(httpd_server*server){
 			pollfd[polled]=(struct pollfd){.fd=connections[i]->fd,.events=events};
 			polled++;
 		}
-		int ready=poll(pollfd,polled,server->listener_count||connection_count?300:1000);
+		int bus_polled=-1,timer_polled,bus_timeout=-1;
+		if(server->bus>=0){
+			bus_polled=(int)polled;
+			pollfd[polled++]=(struct pollfd){.fd=server->bus,.events=POLLIN};
+			bus_timeout=ipcbus_timeout(server->bus);
+		}
+		timer_polled=(int)polled;
+		pollfd[polled++]=(struct pollfd){.fd=timer,.events=POLLIN};
+		uint64_t deadline=0,now=monotonic_ms();
+		if(server->bus>=0&&bus_timeout>=0)deadline_min(now+(uint64_t)bus_timeout,&deadline);
+		deadline_min(server->reconnect_at,&deadline);
+		for(size_t i=0;i<connection_count;i++)deadline_min(connection_deadline(connections[i]),&deadline);
+		if(!timer_arm(timer,deadline)){
+			aux_log(AUX_LOG_ERR,"httpd","timerfd_settime: %s",strerror(errno));break;
+		}
+		int ready=poll(pollfd,polled,-1);
 		if(ready<0&&errno!=EINTR){
 			aux_log(AUX_LOG_ERR,"httpd","poll: %s",strerror(errno));break;
+		}
+		if(ready<0)continue;
+		if(pollfd[timer_polled].revents&POLLIN)timer_drain(timer);
+		if(bus_polled>=0&&pollfd[bus_polled].revents&(POLLERR|POLLHUP|POLLNVAL)){
+			server->subscription=-1;
+		}else if(server->bus>=0&&(pollfd[bus_polled].revents&POLLIN||
+			(bus_timeout==0&&pollfd[timer_polled].revents))){
+			if(ipcbus_poll(server->bus,0)<0&&errno!=EINTR&&errno!=EAGAIN)server->subscription=-1;
 		}
 		for(size_t i=0;i<listener_polled;i++){
 			if(!(pollfd[i].revents&POLLIN))continue;
@@ -1808,6 +1868,7 @@ static int httpd_loop(httpd_server*server){
 	}
 	for(size_t i=0;i<connection_count;i++)connection_close(connections[i]);
 	server_listeners_close(server);
+	close(timer);
 	return 0;
 }
 
@@ -1837,9 +1898,11 @@ int httpd_main(int argc,char**argv){
 	sigaction(SIGINT,&action,NULL);sigaction(SIGTERM,&action,NULL);
 	signal(SIGPIPE,SIG_IGN);
 	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)server.listeners[i]=-1;
-	server_connect(&server);
-	if(server.bus>=0)server_reload(&server);
-	else httpd_config_log(NULL,"httpd started without configuration service");
+	if(!server_connect(&server)){
+		server.reconnect_delay=1000U;
+		server.reconnect_at=monotonic_ms()+server.reconnect_delay;
+		httpd_config_log(NULL,"httpd started without configuration service");
+	}else server_reload(&server);
 	startup_ready();
 	int result=httpd_loop(&server);
 	if(server.config)httpd_config_unref(server.config);
