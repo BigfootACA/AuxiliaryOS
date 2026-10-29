@@ -120,60 +120,70 @@ static ipcbus_value*script_route(const char*path,const char*engine,const char*fi
 	return route;
 }
 
-static bool config_with_extra(int bus,bool extra){
+static ipcbus_value*config_value(bool extra){
 	ipcbus_value*routes=ipcbus_value_map(),*root=ipcbus_value_map();
 	ipcbus_value*listen=ipcbus_value_array(),*value,*auth,*permissions,*headers;
-	if(!routes||!root||!listen)return false;
+	if(!routes||!root||!listen)return NULL;
 	if(ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0||
 		ipcbus_value_append(listen,ipcbus_value_string("[" HTTPD_TEST_IPV6 "]:" HTTPD_TEST_PORT6))<0)
-		return false;
-	if(!map_set(routes,"static",static_route()))return false;
+		return NULL;
+	if(!map_set(routes,"static",static_route())||
+		!map_set(routes,"public",static_route_at("/public")))return NULL;
 	if(!(value=script_route("/custom-js","js",HTTPD_TEST_ROOT "/js.js"))||
 		!map_bool(value,"chunked",true)||!map_string(value,"cors","*")||
-		!map_set(routes,"custom-js",value))return false;
+		!map_set(routes,"custom-js",value))return NULL;
 	headers=ipcbus_value_map();
 	if(!headers||!map_string(headers,"Cache-Control","no-store")||
-		!map_set(value,"headers",headers))return false;
+		!map_set(value,"headers",headers))return NULL;
 	if(!(value=script_route("/basic","lua",HTTPD_TEST_ROOT "/basic.lua"))||
-		!map_set(value,"methods",methods("POST",NULL)))return false;
+		!map_set(value,"methods",methods("POST",NULL)))return NULL;
 	auth=ipcbus_value_map();
 	if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
 		!map_string(auth,"password","guest")||!map_set(value,"auth",auth)||
-		!map_set(routes,"basic",value))return false;
-	if(!(value=script_route("/token","py",HTTPD_TEST_ROOT "/token.py")))return false;
+		!map_set(routes,"basic",value))return NULL;
+	if(!(value=script_route("/token","py",HTTPD_TEST_ROOT "/token.py")))return NULL;
 	auth=ipcbus_value_map();
 	if(!auth||!map_string(auth,"type","token")||!map_string(auth,"token","sekret")||
-		!map_set(value,"auth",auth)||!map_set(routes,"token",value))return false;
+		!map_set(value,"auth",auth)||!map_set(routes,"token",value))return NULL;
 	if(!(value=script_route("/slow","js",HTTPD_TEST_ROOT "/slow.js"))||
-		!map_integer(value,"timeout_ms",100)||!map_set(routes,"slow",value))return false;
+		!map_integer(value,"timeout_ms",100)||!map_set(routes,"slow",value))return NULL;
 	if(!(value=script_route("/memory","js",HTTPD_TEST_ROOT "/memory.js"))||
 		!map_integer(value,"memory_bytes",16U*1024U*1024U)||
-		!map_set(routes,"memory",value))return false;
+		!map_set(routes,"memory",value))return NULL;
 	if(!(value=script_route("/deny","js",HTTPD_TEST_ROOT "/deny.js"))||
-		!map_set(routes,"deny",value))return false;
-	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js")))return false;
+		!map_set(routes,"deny",value))return NULL;
+	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js")))return NULL;
 	permissions=ipcbus_value_array();
 	if(!permissions||ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
-		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return false;
+		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return NULL;
 	if(!(value=script_route("/large","js",HTTPD_TEST_ROOT "/large.js"))||
-		!map_integer(value,"max_response",1024)||!map_set(routes,"large",value))return false;
+		!map_integer(value,"max_response",1024)||!map_set(routes,"large",value))return NULL;
 	if(!(value=script_route("/c","c",HTTPD_TEST_ROOT "/handler.c"))||
 		!map_bool(value,"trusted",true)||!map_integer(value,"memory_bytes",134217728)||
-		!map_set(routes,"c",value))return false;
+		!map_set(routes,"c",value))return NULL;
 	if(!(value=script_route("/c-denied","c",HTTPD_TEST_ROOT "/handler.c"))||
-		!map_set(routes,"c-denied",value))return false;
+		!map_set(routes,"c-denied",value))return NULL;
 	if(extra){
 		if(!(value=script_route("/live","js",HTTPD_TEST_ROOT "/js.js"))||
-			!map_set(routes,"live",value))return false;
+			!map_set(routes,"live",value))return NULL;
 	}
 	if(!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
 		!map_integer(root,"max_connections",8)||
 		!map_integer(root,"max_body_bytes",1024)||
 		!map_integer(root,"header_bytes",1024)||
 		!map_integer(root,"header_count",16)||
-		!map_integer(root,"request_timeout_ms",5000)||
-		!map_integer(root,"keepalive_timeout_ms",2000)||
-		!map_set(root,"routes",routes))return false;
+		!map_integer(root,"metadata_bytes",256)||
+		!map_integer(root,"chunk_count",8)||
+		!map_integer(root,"trailer_count",4)||
+		!map_integer(root,"request_timeout_ms",1000)||
+		!map_integer(root,"keepalive_timeout_ms",1000)||
+		!map_integer(root,"write_timeout_ms",1000)||
+		!map_set(root,"routes",routes))return NULL;
+	return root;
+}
+
+static bool config_publish(int bus,ipcbus_value*root){
+	if(!root)return false;
 	int result=conf_set_tree(bus,HTTPD_CONFIG_PATH,root);
 	int error=errno;
 	if(result<0)ipcbus_value_free(root);
@@ -612,6 +622,29 @@ static void test_pipelining(void){
 	close(fd);
 }
 
+static void test_slowloris(void){
+	static const char partial[]="GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nX-Slow: ";
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	check(fd>=0,"open slow request connection");
+	if(fd<0)return;
+	uint64_t start=now_ms();
+	bool closed=false;
+	size_t sent=0;
+	while(!closed&&sent<sizeof(partial)-1&&now_ms()-start<3000){
+		ssize_t result=send(fd,partial+sent,1,MSG_NOSIGNAL);
+		if(result<=0){closed=true;break;}
+		sent++;
+		usleep(200000);
+		char byte;
+		result=recv(fd,&byte,1,MSG_DONTWAIT);
+		if(!result||(result<0&&(errno==ECONNRESET||errno==ENOTCONN)))closed=true;
+	}
+	uint64_t elapsed=now_ms()-start;
+	check(closed&&elapsed>=500&&elapsed<3000,
+		"slow header bytes do not refresh the absolute request deadline");
+	close(fd);
+}
+
 static void test_bad_requests(void){
 	char request[2048],*at=request;
 	snprintf(request,sizeof(request),
@@ -865,6 +898,7 @@ int main(void){
 			test_static_and_range();
 			test_keepalive_and_scripts();
 			test_pipelining();
+			test_slowloris();
 			test_bad_requests();
 			test_limits_and_permissions();
 			test_concurrency();

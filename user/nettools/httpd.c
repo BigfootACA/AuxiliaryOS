@@ -46,7 +46,8 @@ struct httpd_connection{
 	httpd_response response;
 	int state;
 	size_t body_expected,body_used,chunk_left,chunk_total;
-	uint64_t deadline;
+	size_t chunk_count,metadata_used;
+	uint64_t header_deadline,body_deadline,keepalive_deadline,write_deadline;
 	unsigned char*output;
 	size_t output_offset,output_length,output_capacity;
 	size_t body_sent;
@@ -863,6 +864,7 @@ static void connection_prepare_response(httpd_connection*connection,const httpd_
 	}
 	connection->body_sent=0;
 	connection->state=CONN_WRITE;
+	connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
 	aux_log(AUX_LOG_INFO,"httpd","%s \"%s %s HTTP/%s\" %d %zu",connection->remote,
 		connection->request.method,connection->request.target,connection->request.version,
 		response->status,response->body_length);
@@ -1291,12 +1293,15 @@ static int connection_parse_header(httpd_connection*connection){
 		free(block);return -1;
 	}
 	free(block);
+	connection->header_deadline=connection->keepalive_deadline=0;
 	if(connection->request.body_length==SIZE_MAX){
 		connection->chunked_input=true;connection->request.body_length=0;
+		connection->body_deadline=monotonic_ms()+connection->config->timeout_ms;
 		connection->state=CONN_BODY_CHUNK_SIZE;
 	}else if(connection->request.body_length){
 		if(connection->request.body_length>connection->config->max_body){errno=EFBIG;return -1;}
 		connection->body_expected=connection->request.body_length;
+		connection->body_deadline=monotonic_ms()+connection->config->timeout_ms;
 		connection->state=CONN_BODY_FIXED;
 	}else connection->state=CONN_DISPATCH;
 	return 1;
@@ -1418,13 +1423,18 @@ static __attribute__((noinline)) bool connection_read(
 		ssize_t got=connection->transport_read(connection,connection->read_buffer,
 			sizeof(connection->read_buffer));
 		if(got>0){
+			if(connection->state==CONN_HEADER&&connection->keepalive_deadline){
+				connection->keepalive_deadline=0;
+				connection->header_deadline=monotonic_ms()+connection->config->timeout_ms;
+			}
 			size_t limit=connection->config->max_request+connection->config->max_header;
-			if(connection->input_length+ (size_t)got>limit){errno=EFBIG;return false;}
+			if(connection->input_length>limit||(size_t)got>limit-connection->input_length){
+				errno=EFBIG;return false;
+			}
 			if(!input_reserve(connection,connection->input_length+(size_t)got))return false;
 			memcpy(connection->input+connection->input_length,
 				connection->read_buffer,(size_t)got);
 			connection->input_length+=(size_t)got;
-			connection->deadline=monotonic_ms()+connection->config->timeout_ms;
 			continue;
 		}
 		if(got==0){connection->eof=true;break;}
@@ -1485,7 +1495,8 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 	connection->chunked_input=false;connection->eof=false;
 	connection->active_route=NULL;
 	connection->state=CONN_HEADER;
-	connection->deadline=monotonic_ms()+connection->config->keepalive_ms;
+	connection->header_deadline=connection->body_deadline=connection->write_deadline=0;
+	connection->keepalive_deadline=monotonic_ms()+connection->config->keepalive_ms;
 }
 
 static bool connection_write(httpd_connection*connection,httpd_server*server){
@@ -1497,7 +1508,6 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 				connection->output_length-connection->output_offset);
 			if(sent>0){
 				connection->output_offset+=(size_t)sent;
-				connection->deadline=monotonic_ms()+connection->config->write_timeout_ms;
 				if(connection->output_offset<connection->output_length)return true;
 				continue;
 			}
@@ -1651,13 +1661,25 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 	connection->fd=fd;connection->config=server->config;httpd_config_ref(server->config);
 	connection->transport_read=plain_read;connection->transport_write=plain_write;
 	connection->state=CONN_HEADER;connection->response.body_fd=-1;
-	connection->deadline=monotonic_ms()+server->config->timeout_ms;
+	connection->header_deadline=monotonic_ms()+server->config->timeout_ms;
 	connection_remote(fd,connection->remote,sizeof(connection->remote));
 	return connection;
 }
 
+static uint64_t connection_deadline(const httpd_connection*connection){
+	uint64_t deadline=0;
+	switch(connection->state){
+	case CONN_HEADER:deadline=connection->keepalive_deadline?:connection->header_deadline;break;
+	case CONN_BODY_FIXED:case CONN_BODY_CHUNK_SIZE:case CONN_BODY_CHUNK_DATA:
+	case CONN_BODY_CHUNK_END:case CONN_BODY_TRAILERS:deadline=connection->body_deadline;break;
+	case CONN_WRITE:deadline=connection->write_deadline;break;
+	default:break;
+	}
+	return deadline;
+}
+
 static bool connection_expired(const httpd_connection*connection,uint64_t now){
-	return connection->deadline&&now>=connection->deadline;
+	return now>=connection_deadline(connection);
 }
 
 static int httpd_loop(httpd_server*server){
