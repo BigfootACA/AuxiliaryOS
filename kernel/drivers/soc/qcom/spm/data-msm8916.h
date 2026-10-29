@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_SOC_QCOM_SPM_DATA_MSM8916_H
+#define KERNEL_DRIVERS_SOC_QCOM_SPM_DATA_MSM8916_H
+
+#include"spm.h"
+
+const qcom_spm_data qcom_spm_msm8916_cpu={
+	.reg_offset={
+		[SPM_REG_CFG]=0x08,
+		[SPM_REG_SPM_CTL]=0x30,
+		[SPM_REG_DLY]=0x34,
+		[SPM_REG_SEQ_ENTRY]=0x400,
+	},
+	.spm_cfg=0x1,
+	.spm_dly=0x3c102800,
+	.seq={
+		0x60,0x03,0x60,0x0b,0x0f,0x20,0x10,0x80,0x30,0x90,
+		0x5b,0x60,0x03,0x60,0x3b,0x76,0x76,0x0b,0x94,0x5b,
+		0x80,0x10,0x26,0x30,0x0f,
+	},
+	.seq_len=25,
+	.start_index={
+		[PM_SLEEP_MODE_STBY]=0,
+		[PM_SLEEP_MODE_SPC]=5,
+	},
+};
+
+#endif

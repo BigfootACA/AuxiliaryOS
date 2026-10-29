@@ -21,6 +21,8 @@ target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-qcom-aoss-soc
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/qcom-pil-info.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/qcom-stats/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-qcom-stats)
+include $(TOPDIR)/kernel/drivers/soc/qcom/spm/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-spm)
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-mem.c.o
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-ipcbus.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/smem/Makefile
