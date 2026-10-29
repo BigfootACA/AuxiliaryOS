@@ -476,7 +476,10 @@ screen*window_get_screen(window*win){
 	uintn_t flags=spinlock_lock_irqsave(&scr->lock);
 	int r=scr->changing||scr->flushing?EBUSY:gfx_bo_cpu_acquire(win->bo);
 	/* A raw pointer can outlive this call; use conservative transitions. */
-	if(!r&&win->bo)win->bo->cpu_managed=false;
+	if(!r){
+		win->cpu_exposed=true;
+		if(win->bo)win->bo->cpu_managed=false;
+	}
 	spinlock_unlock_irqrestore(&scr->lock,flags);
 	return r?NULL:scr;
 }
@@ -505,7 +508,7 @@ static int window_surface_replace_locked(
 	if(r)return r;
 	if((r=gfx_bo_cpu_acquire(win->bo)))goto restore;
 	if((r=window_surface_storage(&layout,win->content.format,&bo,&buffer)))goto restore;
-	if(bo&&win->bo&&!win->bo->cpu_managed)bo->cpu_managed=false;
+	if(bo&&win->cpu_exposed)bo->cpu_managed=false;
 	memzero(buffer,layout.allocation_size);
 	if((r=window_surface_draw_border(buffer,&layout,border,win->content.format,border_color))!=0)goto restore;
 	copy_width=MIN(width,win->content.width)*layout.bytes;

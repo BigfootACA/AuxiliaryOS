@@ -542,6 +542,8 @@ cached:
 	}
 	check(!r&&((uint8_t*)window_get_screen(win)->buffer)[0]==0x71,
 		"cached producer BOs retain software upload when hardware is absent");
+	check(!window_resize(win,3,2)&&!win->bo->cpu_managed,
+		"raw CPU exposure survives surface replacement");
 out:
 	if(worker){complete_all(&state.release);(void)task_join(worker,NULL);}
 	if(registered)gfx2d_engine_unregister(&engine);

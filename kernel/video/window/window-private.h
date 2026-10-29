@@ -35,6 +35,7 @@ struct window{
 	bool input_ignore;
 	bool keyboard_focus_ignore;
 	bool system_cursor;
+	bool cpu_exposed;
 };
 
 struct window_desktop{
