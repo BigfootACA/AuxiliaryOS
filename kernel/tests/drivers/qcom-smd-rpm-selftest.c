@@ -523,6 +523,51 @@ static void rpm_test_isolation(void){
 	qcom_smd_rpm_destroy(first.rpm);
 }
 
+static void rpm_test_destroy_held(void){
+	rpm_test_fixture fixture;
+	struct qcom_smd_rpm*first,*second;
+	rpm_test_call call={
+		.state=QCOM_SMD_RPM_ACTIVE_STATE,.type=0x636c6b00U,
+		.buf="x",.count=1,
+	};
+	unsigned baseline=qcom_smd_rpm_test_live_count();
+	unsigned sends;
+	task*worker;
+	int result=INT_MIN;
+
+	check(rpm_test_create(&fixture,"rpm-test-unbind")==0,
+		"create the held-handle unbind fixture");
+	if(!fixture.rpm)return;
+	first=qcom_smd_rpm_get(&fixture.child);
+	second=qcom_smd_rpm_get(&fixture.child);
+	check(first&&second,"hold two client references across unbind");
+	fixture.ack=RPM_TEST_ACK_NONE;
+	call.rpm=fixture.rpm;
+	worker=rpm_test_launch(&fixture,&call);
+	check(worker&&fixture.sends==1&&
+	      !__atomic_load_n(&call.done,__ATOMIC_ACQUIRE),
+		"leave a request waiting for ACK during unbind");
+	qcom_smd_rpm_destroy(fixture.rpm);
+	fixture.rpm=NULL;
+	check(rpm_test_join(worker,&call,&result)==0&&result==ENODEV,
+		"unbind wakes the pending request with ENODEV");
+	check(!qcom_smd_rpm_get(&fixture.child)&&errno==ENODEV&&
+	      qcom_smd_rpm_test_live_count()==baseline+1,
+		"unbind removes discovery while references keep the handle alive");
+	sends=fixture.sends;
+	check(first&&qcom_rpm_smd_write(first,QCOM_SMD_RPM_ACTIVE_STATE,
+	      0x636c6b00U,0,NULL,0)==ENODEV&&fixture.sends==sends,
+		"a detached client fails without touching the old transport");
+	check(first&&qcom_smd_rpm_claim_key(first,0x636c6b00U,0,0,&fixture)==ENODEV,
+		"a detached client cannot leave new claims behind");
+	qcom_smd_rpm_put(first);
+	check(qcom_smd_rpm_test_live_count()==baseline+1,
+		"the remaining client still owns the detached handle");
+	qcom_smd_rpm_put(second);
+	check(qcom_smd_rpm_test_live_count()==baseline,
+		"the final late put frees the detached handle");
+}
+
 static void rpm_test_fake(void){
 	static qcom_smd_rpm_fake fake;
 	struct qcom_smd_rpm *rpm;
@@ -571,6 +616,7 @@ static int qcom_smd_rpm_selftest(void){
 	rpm_test_timeouts();
 	rpm_test_errors();
 	rpm_test_isolation();
+	rpm_test_destroy_held();
 	rpm_test_fake();
 	log_info("Qualcomm RPM-SMD self test: %u passed, %u failed",
 		rpm_test_passed,rpm_test_failed);

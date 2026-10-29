@@ -62,6 +62,7 @@ struct qcom_smd_rpm{
 
 static spinlock rpm_lock=spinlock_initiator;
 static struct qcom_smd_rpm*rpms;
+static unsigned rpm_live_count;
 static uint32_t rpm_next_msg_id=1;
 
 #define RPM_MAX_CLAIMS 64U
@@ -102,46 +103,53 @@ struct qcom_smd_rpm *qcom_smd_rpm_create(
 	rpm->ops=ops;
 	rpm->private=private;
 	rpm->timeout_ms=RPM_REQUEST_TIMEOUT_MS;
+	rpm->refs=1;
 	rpm->online=true;
 	mutex_init(&rpm->lock,"qcom-smd-rpm");
 	completion_init(&rpm->ack,"qcom-smd-rpm-ack");
 	spinlock_lock(&rpm_lock);
 	rpm->next=rpms;
 	rpms=rpm;
+	rpm_live_count++;
 	spinlock_unlock(&rpm_lock);
 	return rpm;
 }
 
 void qcom_smd_rpm_destroy(struct qcom_smd_rpm*rpm){
 	struct qcom_smd_rpm**at;
-	unsigned int refs;
 
 	if(unlikely(!rpm))return;
 	spinlock_lock(&rpm_lock);
 	for(at=&rpms;*at&&*at!=rpm;at=&(*at)->next);
-	if(*at)*at=rpm->next;
+	if(!*at){
+		spinlock_unlock(&rpm_lock);
+		return;
+	}
+	*at=rpm->next;
+	spinlock_lock(&rpm->ack.lock);
+	rpm->online=false;
+	rpm->ack_status=ENODEV;
+	spinlock_unlock(&rpm->ack.lock);
 	spinlock_unlock(&rpm_lock);
 	/* A destroyed transport must not leave claims behind for a reused handle. */
 	spinlock_lock(&rpm_claim_lock);
 	for(size_t i=0;i<RPM_MAX_CLAIMS;i++)
 		if(rpm_claims[i].rpm==rpm)memzero(&rpm_claims[i],sizeof(rpm_claims[i]));
 	spinlock_unlock(&rpm_claim_lock);
-	spinlock_lock(&rpm->ack.lock);
-	rpm->online=false;
-	rpm->ack_status=ENODEV;
-	spinlock_unlock(&rpm->ack.lock);
 	complete_all(&rpm->ack);
-	for(unsigned int i=0;i<1000;i++){
-		spinlock_lock(&rpm_lock);
-		refs=rpm->refs;
-		spinlock_unlock(&rpm_lock);
-		if(!refs)break;
-		task_msleep(1);
-	}
-	/* A leaked consumer keeps the handle alive rather than touching freed
-	 * completion state from its pending wait. */
-	if(refs)return;
-	free(rpm);
+	(void)mutex_lock_uninterruptible(&rpm->lock);
+	rpm->private=NULL;
+	rpm->ops=NULL;
+	mutex_unlock(&rpm->lock);
+	qcom_smd_rpm_put(rpm);
+}
+
+unsigned qcom_smd_rpm_test_live_count(void){
+	unsigned count;
+	spinlock_lock(&rpm_lock);
+	count=rpm_live_count;
+	spinlock_unlock(&rpm_lock);
+	return count;
 }
 
 void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm){
@@ -238,17 +246,21 @@ int qcom_rpm_smd_write(
 		return EINVAL;
 	/* SMD packets to the RPM may not exceed 256 bytes. */
 	if(size>=RPM_MAX_PACKET)return EMSGSIZE;
-	if((r=mutex_lock(&rpm->lock))!=0)return r;
 	spinlock_lock(&rpm_lock);
 	rpm->refs++;
 	spinlock_unlock(&rpm_lock);
-	if(!rpm->online){
-		r=ENODEV;
-		goto out;
+	if((r=mutex_lock(&rpm->lock))!=0){
+		qcom_smd_rpm_put(rpm);
+		return r;
 	}
 	msg_id=__atomic_fetch_add(&rpm_next_msg_id,1,__ATOMIC_RELAXED);
 	if(!msg_id)msg_id=__atomic_fetch_add(&rpm_next_msg_id,1,__ATOMIC_RELAXED);
 	spinlock_lock(&rpm->ack.lock);
+	if(!rpm->online){
+		spinlock_unlock(&rpm->ack.lock);
+		r=ENODEV;
+		goto out;
+	}
 	rpm->pending_msg_id=msg_id;
 	rpm->ack_status=0;
 	rpm->ack.done=0;
@@ -277,9 +289,7 @@ int qcom_rpm_smd_write(
 	spinlock_unlock(&rpm->ack.lock);
 out:
 	mutex_unlock(&rpm->lock);
-	spinlock_lock(&rpm_lock);
-	if(rpm->refs)rpm->refs--;
-	spinlock_unlock(&rpm_lock);
+	qcom_smd_rpm_put(rpm);
 	return r;
 }
 
@@ -300,10 +310,15 @@ struct qcom_smd_rpm *qcom_smd_rpm_get(device*child){
 }
 
 void qcom_smd_rpm_put(struct qcom_smd_rpm*rpm){
+	bool release=false;
 	if(unlikely(!rpm))return;
 	spinlock_lock(&rpm_lock);
-	if(rpm->refs)rpm->refs--;
+	if(rpm->refs&&!--rpm->refs){
+		rpm_live_count--;
+		release=true;
+	}
 	spinlock_unlock(&rpm_lock);
+	if(release)free(rpm);
 }
 
 int qcom_smd_rpm_claim_key(
@@ -312,6 +327,11 @@ int qcom_smd_rpm_claim_key(
 	int r=0;
 
 	if(unlikely(!rpm||!owner))RET(EINVAL);
+	spinlock_lock(&rpm_lock);
+	if(!rpm->online){
+		spinlock_unlock(&rpm_lock);
+		return ENODEV;
+	}
 	spinlock_lock(&rpm_claim_lock);
 	for(size_t i=0;i<RPM_MAX_CLAIMS;i++){
 		rpm_claim*claim=&rpm_claims[i];
@@ -333,6 +353,7 @@ int qcom_smd_rpm_claim_key(
 	r=ENOSPC;
 out:
 	spinlock_unlock(&rpm_claim_lock);
+	spinlock_unlock(&rpm_lock);
 	if(r==EEXIST)log_error(
 		"RPM resource %08x/%u key %08x is already owned",
 		type,id,key

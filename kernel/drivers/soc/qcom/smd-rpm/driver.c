@@ -95,8 +95,8 @@ static void qcom_smd_rpm_remove(rpmsg_device*rpdev){
 	/* The core keeps its own list; find and tear down the matching handle. */
 	rpm=qcom_smd_rpm_get(owner);
 	if(!rpm)return;
-	qcom_smd_rpm_put(rpm);
 	qcom_smd_rpm_destroy(rpm);
+	qcom_smd_rpm_put(rpm);
 }
 
 static int qcom_smd_rpm_callback(
