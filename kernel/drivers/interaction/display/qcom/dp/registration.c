@@ -2,6 +2,7 @@
 
 #define TAG "qcom-dp"
 #include"qcom-dp.h"
+#include<kernel/soc/dma.h>
 
 static int dp_release(qcom_dp*dp){
 	bool restore_irq=false;
@@ -129,6 +130,8 @@ static int qcom_dp_probe(device*dev){
 	dp->dpu=qcom_dpu_from_mdss(dp->mdss);
 	if(!dp->dpu)return EPROBE_DEFER;
 	dp->dev=dev;
+	/* Scanout framebuffers are addressed by the 32-bit DPU pipeline. */
+	if((r=dma_set_mask_and_coherent(dev,UINT32_MAX))!=0)return r;
 	if((r=qcom_dp_map_resources(dp))!=0)goto fail;
 	if((r=qcom_dp_parse_lanes(dp))!=0)goto fail;
 	stage = "link event subscription";
