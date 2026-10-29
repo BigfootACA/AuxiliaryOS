@@ -61,7 +61,12 @@ struct bcd_element{
 
 extern const bcd_guid_entry bcd_guids[];
 extern const bcd_object_type_entry bcd_object_types[];
-extern const bcd_element_type_entry bcd_element_types[];
+
+typedef struct bcd_element_class_desc{
+	const bcd_element_type_entry*entries;
+	uint32_t objects[4];
+}bcd_element_class_desc;
+extern int bcd_element_class_register(const bcd_element_class_desc*element_class);
 
 extern const bcd_guid_entry*bcd_guid_find_name(const char*name);
 extern const bcd_guid_entry*bcd_guid_find_value(const bcd_guid*guid);

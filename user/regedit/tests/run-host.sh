@@ -8,11 +8,11 @@ if [ -d "$winreg_root/build-codex/ref/yarp/hives_for_tests" ];then
 	export WINREG_LOG_SAMPLES="$winreg_root/build-codex/ref/yarp/hives_for_tests"
 fi
 cd "$winreg_root"
-flags=(-D_GNU_SOURCE -Ilibs/hivex/include -Ilibs/libbcdedit
+flags=(-D_GNU_SOURCE -Ilibs/hivex/include -Iuser/libbcdedit
 	-include user/gui/tests/winreg-host.h
 	"-DTEST_DIRECTORY=\"$winreg_host_dir\"" "-DTEST_BINDIR=\"$winreg_host_dir\"")
 support=(user/gui/tests/winreg-host.c)
-bcd=(libs/libbcdedit/data.c libs/libbcdedit/element.c libs/libbcdedit/store.c libs/libbcdedit/util.c)
+bcd=(user/libbcdedit/*.c)
 hivex_sources=(libs/hivex/lib/*.c libs/hivex/gnulib/lib/*.c libs/hivex/compat/iconv.c)
 hivex_flags=(-Ilibs/hivex -Ilibs/hivex/lib -Ilibs/hivex/gnulib/lib -Ilibs/hivex/compat
 	-include libs/hivex/config.h)

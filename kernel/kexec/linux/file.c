@@ -3,7 +3,7 @@
 #include"linux-private.h"
 #include<kernel/core/sections.h>
 #include<libfdt.h>
-#include<boot-fdt/boot-fdt.h>
+#include<boot-fdt.h>
 #include<kernel/core/kexec-arm64.h>
 
 int kexec_linux_build_file(

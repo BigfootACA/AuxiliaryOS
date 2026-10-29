@@ -9,7 +9,7 @@ endif
 ifneq ($(tcc-target),)
 target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
 	-std=gnu11 -Wno-error -Wno-unused-parameter $(stack-warning-only) \
-	$(tcc-target-flag) -I$(TOPDIR)/libs/script-math/include \
+	$(tcc-target-flag) -I$(TOPDIR)/kernel/lib/math/include \
 	-iquote $(TOPDIR)/libs/tinycc -include $(TOPDIR)/libs/tinycc/compat.h
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
 $(O)/libs/tinycc/adapter.c.o: $(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"boot-fdt.h"
+#include<boot-fdt.h>
 #include<libfdt.h>
 #include<stdlib.h>
 #include<string.h>

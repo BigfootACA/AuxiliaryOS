@@ -2,7 +2,7 @@
 
 #include"../regedit.h"
 #include"../../gui/tests/hive-fixture.h"
-#include"../../../libs/libbcdedit/bcd-internal.h"
+#include"../../../user/libbcdedit/bcd-internal.h"
 #include<errno.h>
 #include<dirent.h>
 #include<stdlib.h>

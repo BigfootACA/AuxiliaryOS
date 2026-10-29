@@ -6,7 +6,7 @@ target-flags-user-boot-config += \
 	-I$(TOPDIR)/libs/hivex/include \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src \
-	-I$(TOPDIR)/libs/libbcdedit
+	-I$(TOPDIR)/user/libbcdedit
 
 target-user-boot-config += $(O)/user/boot-config/main.c.o
 target-user-boot-config += $(target-user-boot-config-core)
@@ -28,7 +28,7 @@ target-user-boot-config-selftest += $(O)/user/libbcdedit.so
 target-user-boot-config-selftest += $(O)/user/libhivex.so
 target-flags-user-boot-config-tests-selftest.c.o += \
 	-I$(TOPDIR)/libs/hivex/include \
-	-I$(TOPDIR)/libs/libbcdedit
+	-I$(TOPDIR)/user/libbcdedit
 target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
 
 $(O)/user/boot-config-selftest.elf: $(target-user-boot-config-selftest)

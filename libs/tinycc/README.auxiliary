@@ -15,7 +15,7 @@ The PE target and Windows protection code stay disabled. On this system
 realpath is adapted to a stat device/inode key solely for pragma-once
 identity comparisons. tcc_new supplies four LP64 limit macros through the
 public define API; upstream tccdefs.h is unchanged. compat.h maps ldexpl to
-the existing script-math library's musl v1.2.5 scalbnl implementation.
+the existing math library's musl v1.2.5 scalbnl implementation.
 The kernel publishes its instruction cache when mprotect gains EXEC;
 host tests use the host compiler's cache-maintenance implementation.
 

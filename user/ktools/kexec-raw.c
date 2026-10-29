@@ -4,7 +4,7 @@
 
 #if defined(__aarch64__)
 #include<libfdt.h>
-#include<boot-fdt/boot-fdt.h>
+#include<boot-fdt.h>
 #include<reference/arm64-image.h>
 
 extern const uint8_t kexec_purgatory_start[],kexec_purgatory_end[],kexec_purgatory_fdt[],kexec_purgatory_kernel[];

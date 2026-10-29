@@ -1,4 +1,4 @@
-target-flags-user-bcdedit += -I$(TOPDIR)/libs/libbcdedit
+target-flags-user-bcdedit += -I$(TOPDIR)/user/libbcdedit
 target-user-bcdedit += $(O)/user/bcdedit/main.c.o
 target-user-bcdedit += $(O)/user/libbcdedit.so
 target-user-bcdedit += $(O)/user/libhivex.so

@@ -5,7 +5,7 @@
 #undef likely
 #undef force_inline
 #undef noreturn
-#include"../script-math/include/math-extra.h"
+#include"../../kernel/lib/math/include/math-extra.h"
 #include<sys/auxv.h>
 #define PAGESIZE getauxval(AT_PAGESZ)
 #ifndef SCRIPT_HOST_TEST

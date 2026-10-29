@@ -3,7 +3,7 @@
 #define TAG "boot-fdt-test"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
-#include<boot-fdt/boot-fdt.h>
+#include<boot-fdt.h>
 #include<libfdt.h>
 #include<stdlib.h>
 #include<string.h>
