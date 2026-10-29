@@ -38,6 +38,74 @@ static int scan_single(const char*script,size_t*offset){
 }
 
 static int scan_backquote(const char*script,size_t*offset);
+static int scan_substitution(const char*script,size_t*offset);
+static int scan_arithmetic(const char*script,size_t*offset);
+
+static int scan_arithmetic(const char*script,size_t*offset){
+	size_t at=*offset;
+	int depth=0;
+	if(script[at]!='$'||script[at+1]!='('||script[at+2]!='(')return -1;
+	at+=3;
+	while(script[at]){
+		char c=script[at];
+		if(c=='\\'&&script[at+1]){
+			at+=2;
+			continue;
+		}
+		if(c=='\''){
+			if(scan_single(script,&at)<0)return -1;
+			continue;
+		}
+		if(c=='"'){
+			bool closed=false;
+			at++;
+			while(script[at]){
+				if(script[at]=='\\'&&script[at+1]){
+					at+=2;
+					continue;
+				}
+				if(script[at]=='"'){
+					at++;
+					closed=true;
+					break;
+				}
+				if(script[at]=='`'){
+					if(scan_backquote(script,&at)<0)return -1;
+					continue;
+				}
+				if(script[at]=='$'&&script[at+1]=='('){
+					if(script[at+2]=='('){
+						if(scan_arithmetic(script,&at)<0)return -1;
+					}else if(scan_substitution(script,&at)<0)return -1;
+					continue;
+				}
+				at++;
+			}
+			if(!closed)return -1;
+			continue;
+		}
+		if(c=='`'){
+			if(scan_backquote(script,&at)<0)return -1;
+			continue;
+		}
+		if(c=='$'&&script[at+1]=='('){
+			if(script[at+2]=='('){
+				if(scan_arithmetic(script,&at)<0)return -1;
+			}else if(scan_substitution(script,&at)<0)return -1;
+			continue;
+		}
+		if(c=='(')depth++;
+		else if(c==')'){
+			if(depth)depth--;
+			else if(script[at+1]==')'){
+				*offset=at+2;
+				return 0;
+			}else return -1;
+		}
+		at++;
+	}
+	return -1;
+}
 
 static int scan_substitution(const char*script,size_t*offset){
 	int depth=1;
@@ -71,7 +139,9 @@ static int scan_substitution(const char*script,size_t*offset){
 					continue;
 				}
 				if(script[*offset]=='$'&&script[*offset+1]=='('){
-					if(scan_substitution(script,offset)<0)return -1;
+					if(script[*offset+2]=='('){
+						if(scan_arithmetic(script,offset)<0)return -1;
+					}else if(scan_substitution(script,offset)<0)return -1;
 					continue;
 				}
 				(*offset)++;
@@ -84,7 +154,9 @@ static int scan_substitution(const char*script,size_t*offset){
 			continue;
 		}
 		if(c=='$'&&script[*offset+1]=='('){
-			if(scan_substitution(script,offset)<0)return -1;
+			if(script[*offset+2]=='('){
+				if(scan_arithmetic(script,offset)<0)return -1;
+			}else if(scan_substitution(script,offset)<0)return -1;
 			continue;
 		}
 		if(c=='(')depth++;
@@ -143,7 +215,9 @@ static int scan_word(const char*script,size_t*offset){
 					continue;
 				}
 				if(script[*offset]=='$'&&script[*offset+1]=='('){
-					if(scan_substitution(script,offset)<0)return -1;
+					if(script[*offset+2]=='('){
+						if(scan_arithmetic(script,offset)<0)return -1;
+					}else if(scan_substitution(script,offset)<0)return -1;
 					continue;
 				}
 				(*offset)++;
@@ -156,7 +230,9 @@ static int scan_word(const char*script,size_t*offset){
 			continue;
 		}
 		if(c=='$'&&script[*offset+1]=='('){
-			if(scan_substitution(script,offset)<0)return -1;
+			if(script[*offset+2]=='('){
+				if(scan_arithmetic(script,offset)<0)return -1;
+			}else if(scan_substitution(script,offset)<0)return -1;
 			continue;
 		}
 		if(c==' '||c=='\t'||c=='\r'||operator_char(c))break;
@@ -167,6 +243,11 @@ static int scan_word(const char*script,size_t*offset){
 
 size_t sh_find_substitution_end(const char*script,size_t offset){
 	if(scan_substitution(script,&offset)<0)return (size_t)-1;
+	return offset-1;
+}
+
+size_t sh_find_arithmetic_end(const char*script,size_t offset){
+	if(scan_arithmetic(script,&offset)<0)return (size_t)-1;
 	return offset-1;
 }
 

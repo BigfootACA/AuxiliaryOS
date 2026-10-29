@@ -123,6 +123,12 @@ typedef struct shell_function{
 	node*body;
 }shell_function;
 
+typedef enum sh_flow_kind{
+	SH_FLOW_NONE,
+	SH_FLOW_BREAK,
+	SH_FLOW_CONTINUE,
+}sh_flow_kind;
+
 extern variable sh_vars[SH_MAX_VARS];
 extern size_t sh_var_count;
 extern int sh_last_status;
@@ -138,6 +144,9 @@ extern bool sh_should_exit;
 extern int sh_exit_status;
 extern bool sh_subst_ran;
 extern int sh_subst_status;
+extern sh_flow_kind sh_flow;
+extern unsigned int sh_flow_level;
+extern unsigned int sh_loop_depth;
 extern char**environ;
 
 int sh_fdprintf(int fd,const char*fmt,...);
@@ -158,6 +167,7 @@ void sh_free_env(char**env);
 
 int sh_lex(lexer*lex,const char*script);
 size_t sh_find_substitution_end(const char*script,size_t offset);
+size_t sh_find_arithmetic_end(const char*script,size_t offset);
 size_t sh_find_backquote_end(const char*script,size_t offset);
 void sh_free_lexer(lexer*lex);
 node*sh_parse(lexer*lex);
@@ -169,6 +179,7 @@ void sh_free_node(node*command);
 char*sh_expand_word(const char*raw);
 char**sh_expand_fields(const char*raw,size_t*count);
 char*sh_expand_heredoc(const char*raw);
+int sh_arith_eval(const char*expression,long long*value,char*error,size_t size);
 // the $ expansion at raw[*offset], allocated; *offset left on the last character it took
 char*sh_expand_parameter(const char*raw,size_t*offset);
 // the jobs the shell has, running or stopped

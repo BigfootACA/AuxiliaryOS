@@ -91,6 +91,7 @@ static char*command_substitute(const char*script){
 		sh_in_subshell=true;
 		sh_child_signals();
 		status=sh_eval(script);
+		fflush(NULL);
 		_exit(sh_should_exit?sh_exit_status:status);
 	}
 	close(pipefd[1]);
@@ -216,6 +217,48 @@ static void expand_backquote(
 	*offset=end;
 }
 
+static void expand_arithmetic(
+	output*out,const char*raw,size_t*offset
+){
+	size_t end=sh_find_arithmetic_end(raw,*offset-1);
+	size_t start=*offset+2;
+	char*expression,*expanded;
+	char error[128];
+	long long value;
+	if(end==(size_t)-1||end<start+1){
+		sh_fdprintf(2,"sh: arithmetic expression: missing '))'\n");
+		if(!sh_interactive){
+			sh_should_exit=true;
+			sh_exit_status=2;
+		}
+		out->failed=true;
+		return;
+	}
+	if(!(expression=strndup(raw+start,end-1-start))){
+		out->failed=true;
+		return;
+	}
+	expanded=sh_expand_word(expression);
+	free(expression);
+	if(!expanded){
+		out->failed=true;
+		return;
+	}
+	if(sh_arith_eval(expanded,&value,error,sizeof(error))<0){
+		sh_fdprintf(
+			2,"sh: arithmetic expression: %s\n",
+			error[0]?error:"syntax error"
+		);
+		if(!sh_interactive){
+			sh_should_exit=true;
+			sh_exit_status=2;
+		}
+		out->failed=true;
+	}else append_number(out,value,false);
+	free(expanded);
+	*offset=end;
+}
+
 static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
 	bool split=!quoted;
 	char c=raw[++*offset];
@@ -232,7 +275,9 @@ static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
 		const char*value=positional(c-'0');
 		append(out,value,strlen(value),split);
 	}else if(c=='@'||c=='*')append_all_args(out,split);
-	else if(c=='('){
+	else if(c=='('&&raw[*offset+1]=='('){
+		expand_arithmetic(out,raw,offset);
+	}else if(c=='('){
 		size_t start=*offset+1;
 		size_t end=sh_find_substitution_end(raw,*offset-1);
 		char*script,*value;
