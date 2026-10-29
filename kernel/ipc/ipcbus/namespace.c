@@ -19,6 +19,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/mm/fault.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
 
@@ -450,7 +451,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 				// allocate with the lock dropped, then look again
 				spinlock_unlock(&ipcbus_ns_lock);
 				free(buckets);
-				if(!(buckets=zalloc(need*sizeof(list*)))){
+				if(!(buckets=vzalloc(need*sizeof(list*)))){
 					r=ENOMEM;
 					break;
 				}
@@ -499,7 +500,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 	}
 	// a table that lost the race, or the one a grow replaced, and nodes not needed after all
 	free(fresh);
-	free(buckets);
+	vfree(buckets);
 	for(size_t i=0;i<ncut;i++)free(pool[i]);
 	if(r)return r;
 	*out=e;

@@ -119,7 +119,7 @@ typedef struct ipcbus_charge{
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
 // of those waiting in queues, what one user other than root may have sent
 #define IPCBUS_FILES_UID_MAX 4096U
-// bytes of receive pool, pinned and contiguous, one user other than root may hold across its buses
+// bytes of receive pool, pinned, one user other than root may hold across its buses
 #define IPCBUS_POOL_UID_MAX 0x4000000U
 // records one ipcbus_recv hands back at most
 #define IPCBUS_RECV_BATCH 32U

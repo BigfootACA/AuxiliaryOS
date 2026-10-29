@@ -2,24 +2,19 @@
 /*
  * IPCBUS receive pools
  *
- * Physically contiguous pinned memory: the kernel writes it through its
- * own linear mapping, from the sender's context, and the receiver maps the
- * same pages read only. A message is copied once, from the sender's buffer
- * to where the receiver reads it.
+ * Pinned memory: the kernel writes it through its own mapping, from the
+ * sender's context, and the receiver maps the same pages read only. A
+ * message is copied once, from the sender's buffer to where the receiver
+ * reads it. Large pools use order-0 pages, so fragmentation cannot refuse
+ * a pool that has enough free memory.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/mm/fault.h>
 
 #define UNIT IPCBUS_ALIGN
 
-static unsigned pool_order(uint32_t size){
-	unsigned order=0;
-	while(((size_t)PAGE_SIZE<<order)<size)order++;
-	return order;
-}
-
 int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
-	uintn_t base;
 	uint32_t slots;
 	memzero(pool,sizeof(*pool));
 	if(!size)size=IPCBUS_POOL_DEFAULT;
@@ -29,23 +24,15 @@ int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
 	if(slots<IPCBUS_SLOTS_MIN)slots=IPCBUS_SLOTS_MIN;
 	if(slots>IPCBUS_SLOTS_MAX)slots=IPCBUS_SLOTS_MAX;
 	pool->units=size/UNIT;
-	pool->desc=zalloc(sizeof(*pool->desc)*slots);
-	pool->free_desc=malloc(sizeof(*pool->free_desc)*slots);
-	pool->map=zalloc(round_up(pool->units,64)/8);
-	if(!pool->desc||!pool->free_desc||!pool->map||!(pool->region=mm_pinned_alloc(pool_order(size)))){
+	pool->desc=vzalloc(sizeof(*pool->desc)*slots);
+	pool->free_desc=vzalloc(sizeof(*pool->free_desc)*slots);
+	pool->map=vzalloc(round_up(pool->units,64)/8);
+	if(!pool->desc||!pool->free_desc||!pool->map||
+		!(pool->region=mm_pinned_alloc_scattered(size/PAGE_SIZE))){
 		ipcbus_pool_fini(pool);
 		return ENOMEM;
 	}
-	/*
-	 * Writing it needs a kernel address. Where the linear map does not
-	 * cover all of RAM, as on 32 bit arm, the pages may have none.
-	 */
-	base=(uintn_t)mm_pinned_data(pool->region);
-	if(!base||base==UINTN_MAX){
-		ipcbus_pool_fini(pool);
-		return ENOMEM;
-	}
-	pool->base=(uint8_t*)base;
+	pool->base=mm_pinned_data(pool->region);
 	pool->size=size;
 	pool->ndesc=slots;
 	// the lowest index on top, so a quiet pool keeps reusing the same few
@@ -66,10 +53,10 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 			if(pool->desc[i].secret)explicit_bzero(pool->base+pool->desc[i].off,pool->desc[i].size);
 			free(pool->desc[i].files);
 		}
-		free(pool->desc);
+		vfree(pool->desc);
 	}
-	free(pool->free_desc);
-	free(pool->map);
+	vfree(pool->free_desc);
+	vfree(pool->map);
 	// a mapping that is still alive holds its own reference
 	if(pool->region)mm_pinned_unref(pool->region);
 	memzero(pool,sizeof(*pool));
