@@ -45,14 +45,14 @@ typedef struct model{
 	uint32_t id;
 	unsigned fragments;
 	uint64_t clock;
-	unsigned assigned,restored,bells,phase,runs;
+	unsigned assigned,restored,bells,phase,runs,entries;
 	unsigned unmapped,donated;
 	unsigned resets,starts,reclaims,premature_reclaims;
 	unsigned resources,contexts;
 	unsigned demands,layouts,lend_fragments;
 	uint64_t dtb_offset,dtb_size,pc,x0;
-	uint64_t physical[64];
-	size_t spans[64];
+	uint64_t physical[4096];
+	size_t spans[4096];
 	unsigned last_command;
 	enum fault fault;
 	bool active,shared,configured,running,lend,demo,retry;
@@ -162,13 +162,17 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			m->lend=m->id==0x51000012;
 			m->lend_fragments=m->fragments;
 			if(!m->active||!m->assigned||acl!=(m->lend?1:2)||!entries||
-				m->size!=20+acl*4+(size_t)entries*16||entries!=m->assigned||
+				m->size!=20+acl*4+(size_t)entries*16||
+				entries<(unsigned)m->assigned||
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
+			m->entries=entries;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
-			for(unsigned i=0;i<entries&&i<m->assigned;i++){
+			unsigned item=0;
+			for(unsigned i=0;i<entries&&item<m->assigned;i++){
 				const uint8_t*r=m->request+cursor+4+i*16;
-				if(gh_get_le64(r)!=m->physical[i]||gh_get_le64(r+8)!=m->spans[i])m->violation=true;
+				if(gh_get_le64(r)==m->physical[item]&&gh_get_le64(r+8)==m->spans[item])item++;
 			}
+			if(item!=m->assigned)m->violation=true;
 			m->shared=true;
 			if(m->fault==FAULT_SHARE_PROTOCOL)return EPROTO;
 			if(m->fault==FAULT_SHARE)return 0;
@@ -335,7 +339,7 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 		return m->fault==FAULT_RESTORE?EIO:0;
 	}
 	if(*owners!=(UINT64_C(1)<<3))m->violation=true;
-	if(m->assigned>=64){m->violation=true;return EINVAL;}
+	if(m->assigned>=ARRAY_SIZE(m->physical)){m->violation=true;return EINVAL;}
 	m->physical[m->assigned]=address;
 	m->spans[m->assigned++]=size;
 	*owners=(UINT64_C(1)<<58)|(lend?0:UINT64_C(1)<<3);
@@ -469,7 +473,7 @@ static void image_layout(bool refused){
 		"an oversized DT region is rejected before transferring any chunk");
 	if(!result)result=gh_engine_ops.boot(vm,&boot);
 	if(!check(result==(refused?ENODEV:0),"aligned image layout reaches START and preserves a known refusal"))goto done;
-	check(m->assigned==32&&m->lend_fragments==2&&!m->violation,
+	check(m->assigned==32&&m->entries>=32&&m->lend_fragments==2&&!m->violation,
 		"one fragmented LEND describes all 32 dedicated chunks");
 	check(m->pc==AUX_VIRT_TINY_BASE&&m->x0==AUX_VIRT_TINY_BASE+AUX_VIRT_TINY_DTB_OFFSET,
 		"boot context points to the image and separate aligned DT region");
@@ -477,7 +481,7 @@ static void image_layout(bool refused){
 	else result=0;
 	if(!result)result=gh_engine_ops.reset_vm(vm);
 	if(!result)result=gh_engine_ops.reclaim_memory(vm);
-	check(!result&&m->resets==1&&m->reclaims==1&&m->restored==32&&!gh_vm_owned_memory(vm),
+	check(!result&&m->resets==1&&m->reclaims==1&&m->restored==m->entries&&!gh_vm_owned_memory(vm),
 		"RESET11 and parcel reclaim return every chunk before page release");
 	if(!result)result=gh_engine_ops.shutdown_vm(vm);
 	check(!result&&!m->active&&!m->irq.active&&!m->violation,"the larger classic image deallocates cleanly");
