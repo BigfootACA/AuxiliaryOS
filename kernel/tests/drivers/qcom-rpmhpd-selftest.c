@@ -39,13 +39,19 @@ typedef struct pd_test_entry {
 	uint32_t type;
 } pd_test_entry;
 
+typedef struct pd_test_consumer {
+	power_domain_handle *domain;
+	uint32_t level;
+} pd_test_consumer;
+
 typedef struct pd_test_fixture {
 	uint8_t db[PD_TEST_STORAGE];
-	uint8_t tree_storage[512];
+	uint8_t tree_storage[2048];
 	uint8_t regs[PD_TEST_REGS];
 	rpmh_rsc rsc;
 	device dev;
 	device client[3];
+	pd_test_consumer consumer[3];
 	fdt tree;
 	int node;
 	const void *owned;
@@ -246,7 +252,7 @@ static int pd_fixture_init(pd_test_fixture *fixture)
 	if (!qcom_cmd_db_test_restore(NULL, fixture->db, sizeof(fixture->db)))
 		return EINVAL;
 	fixture->tree = fixture->tree_storage;
-	if (fdt_create_empty_tree(fixture->tree, 512) < 0)
+	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->tree_storage)) < 0)
 		return ENOMEM;
 	fixture->node = fdt_add_subnode(fixture->tree, 0, "rpmhpd");
 	if (fixture->node < 0 ||
@@ -272,6 +278,91 @@ static const of_match *pd_find_match(const char *compatible)
 		if (!strcmp(match->compatible, compatible))
 			return match;
 	return NULL;
+}
+
+static int pd_client_probe(device *dev)
+{
+	pd_test_consumer *consumer = dev->data;
+	int r;
+
+	consumer->domain = power_domain_get_index(dev, 0);
+	if (!consumer->domain)
+		return errno;
+	r = power_domain_set_performance_state(consumer->domain, consumer->level);
+	if (!r)
+		r = power_domain_power_on(consumer->domain);
+	if (r) {
+		power_domain_put(consumer->domain);
+		consumer->domain = NULL;
+	}
+	return r;
+}
+
+static int pd_client_remove(device *dev)
+{
+	pd_test_consumer *consumer = dev->data;
+	int r = power_domain_power_off(consumer->domain);
+
+	if (r)
+		return r;
+	power_domain_put(consumer->domain);
+	consumer->domain = NULL;
+	return 0;
+}
+
+static driver pd_client_driver = {
+	.id = "rpmhpd-consumer-test", .name = "RPMh power domain consumer test",
+	.type = DRIVER_GENERIC, .probe = pd_client_probe, .remove = pd_client_remove,
+	.features = {.manual_power = true},
+};
+
+static driver pd_leaf_driver = {
+	.id = "rpmhpd-leaf-test", .name = "RPMh power domain leaf test",
+	.type = DRIVER_GENERIC, .features = {.manual_power = true},
+};
+
+static int pd_consumer_nodes(pd_test_fixture *fixture)
+{
+	fdt tree = fixture->tree;
+	fdt32_t domain[] = {cpu_to_fdt32(1), cpu_to_fdt32(RPMHPD_CX)};
+	const char *names[] = {"client", "bridge", "gpu", "disabled"};
+	int node = fixture->node;
+
+	if (fdt_setprop_u32(tree, node, "phandle", 1) ||
+	    fdt_setprop_u32(tree, node, "#power-domain-cells", 1))
+		return EINVAL;
+	for (unsigned int i = 0; i < ARRAY_SIZE(names); i++) {
+		node = fdt_add_subnode(tree, 0, names[i]);
+		if (node < 0)
+			return EINVAL;
+		if (i == 2) {
+			if (fdt_setprop_u32(tree, node, "qcom,gmu", 2))
+				return EINVAL;
+		} else if (fdt_setprop(tree, node, "power-domains", domain, sizeof(domain))) {
+			return EINVAL;
+		}
+		if (i == 1 && fdt_setprop_u32(tree, node, "phandle", 2))
+			return EINVAL;
+		if (i == 3 && fdt_setprop_string(tree, node, "status", "disabled"))
+			return EINVAL;
+	}
+	fixture->node = fdt_path_offset(tree, "/rpmhpd");
+	return fixture->node < 0 ? EINVAL : 0;
+}
+
+static int pd_register_client(pd_test_fixture *fixture, unsigned int index,
+			      const char *path)
+{
+	device *dev = &fixture->client[index];
+
+	memzero(dev, sizeof(*dev));
+	dev->status = DEVICE_STOPPED;
+	dev->driver = index == 2 ? &pd_leaf_driver : &pd_client_driver;
+	dev->data = &fixture->consumer[index];
+	dev->of = (of_node){.fdt = &fixture->tree,
+		.node = fdt_path_offset(fixture->tree, path)};
+	strlcpy(dev->id, path + 1, sizeof(dev->id));
+	return device_register(drv_system, dev);
 }
 
 static int qcom_rpmhpd_selftest(void)
@@ -397,6 +488,43 @@ static int qcom_rpmhpd_selftest(void)
 	      "drop to the requested corner after sync_state");
 	check(pd_remove(&fixture) == 0, "remove the deferred provider");
 	qcom_rpmhpd_test_boot_sync(true);
+
+	fixture.consumer[0].level = 48;
+	fixture.consumer[1].level = 64;
+	check(!pd_consumer_nodes(&fixture) && !pd_probe(&fixture, &pd_test_match) &&
+	      !pd_register_client(&fixture, 0, "/client") &&
+	      !driver_call_probe(&fixture.client[0]),
+	      "bind one consumer while another DT consumer has no device");
+	qcom_rpmhpd_test_sync_state();
+	check(!pd_cx.state_synced && pd_cx.active_corner == 3 &&
+	      pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS], pd_cx.addr, 3),
+	      "unregistered DT consumer keeps the boot corner through peer synchronization");
+	check(!pd_cx_ao.pd.ops->power_on(&pd_cx_ao.pd) && pd_cx.active_corner == 3 &&
+	      !pd_cx_ao.pd.ops->power_off(&pd_cx_ao.pd) && pd_cx.active_corner == 3,
+	      "a synchronized peer cannot lower an unbound consumer's rail floor");
+	check(!pd_register_client(&fixture, 1, "/bridge") &&
+	      !pd_register_client(&fixture, 2, "/gpu"),
+	      "register consumers that have not bound yet");
+	qcom_rpmhpd_test_sync_state();
+	check(!pd_cx.state_synced && pd_cx.active_corner == 3,
+	      "present unbound consumers keep the boot corner");
+	check(!driver_call_probe(&fixture.client[1]) && !pd_cx.state_synced &&
+	      pd_cx.corner == 2 && pd_cx.active_corner == 3,
+	      "late consumer votes without releasing the unbound transitive consumer floor");
+	check(!driver_call_probe(&fixture.client[2]) && pd_cx.state_synced &&
+	      pd_cx.active_corner == 2 &&
+	      pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS], pd_cx.addr, 2),
+	      "all enabled consumers bound releases the boot floor to their votes");
+	check(!power_domain_set_performance_state(fixture.consumer[1].domain, 128) &&
+	      pd_cx.active_corner == 3 &&
+	      !power_domain_set_performance_state(fixture.consumer[1].domain, 48) &&
+	      pd_cx.active_corner == 1,
+	      "votes from the later bound consumer remain effective after synchronization");
+	for (unsigned int i = 3; i > 0; i--)
+		check(!driver_call_remove(&fixture.client[i - 1]) &&
+		      !device_unregister(&fixture.client[i - 1]),
+		      "remove the bound consumer and release its votes");
+	check(!pd_remove(&fixture), "remove the consumer-gated provider");
 
 	check(pd_probe(&fixture, &bad_odd_match) == EINVAL &&
 	      pd_probe(&fixture, &bad_type_match) != 0 &&

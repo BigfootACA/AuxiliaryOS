@@ -54,7 +54,7 @@ void device_for_each_supplier(device*dev,device_supplier_resolve resolve,void*re
 		bool supply=n>7&&!strcmp(name+n-7,"-supply");
 		bool gpio=!strcmp(name,"gpios")||(n>6&&!strcmp(name+n-6,"-gpios"));
 		bool pin=!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9';
-		bool single=supply||!strcmp(name,"msi-parent");
+		bool single=supply||!strcmp(name,"msi-parent")||!strcmp(name,"qcom,gmu");
 		if(gpio){
 			for(int index=0;;index++){
 				of_phandle_args args;
@@ -105,7 +105,7 @@ static void found_supplier(device*consumer,device*supplier,of_node*node,const ch
 
 static bool single_supplier_ref(const char*name){
 	size_t n=strlen(name);
-	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")?
+	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")||!strcmp(name,"qcom,gmu")?
 		1:!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9'?2:0;
 }
 
@@ -134,6 +134,51 @@ bool device_bus_has_supplier(device*consumer,device*supplier){
 	bool found=false;
 	if(consumer&&supplier)device_for_each_supplier(consumer,match_supplier,supplier,found_supplier,&found);
 	return found;
+}
+
+bool device_dt_consumers_bound(of_node*node){
+	fdt tree=of_node_get_fdt(node);
+	device**snapshot,*dev;
+	device consumer={0},supplier={0};
+	size_t count,capacity=0,used=1;
+	int off=-1,*pending;
+	bool ready=false;
+	if(!tree)return false;
+	while((off=fdt_next_node(tree,off,NULL))>=0)capacity++;
+	if(!capacity||capacity>SIZE_MAX/sizeof(*pending))return false;
+	pending=malloc(capacity*sizeof(*pending));
+	if(!pending)return false;
+	snapshot=device_bus_snapshot(&count);
+	if(!snapshot)goto out;
+	pending[0]=node->node;
+	for(size_t at=0;at<used;at++){
+		dev=NULL;
+		for(size_t i=0;i<count;i++)
+			if(of_node_get_fdt(&snapshot[i]->of)==tree&&snapshot[i]->of.node==pending[at]){
+				dev=snapshot[i];
+				break;
+			}
+		if(!dev||dev->status!=DEVICE_STARTED||dev->probe_running||dev->remove_running||dev->bus_unbound)
+			goto release;
+		supplier.of=(of_node){.fdt=&tree,.node=pending[at]};
+		off=-1;
+		while((off=fdt_next_node(tree,off,NULL))>=0){
+			bool seen=false,enabled=true;
+			for(size_t i=0;i<used;i++)if(pending[i]==off){seen=true;break;}
+			if(seen)continue;
+			for(int parent=off;parent>=0;parent=fdt_parent_offset(tree,parent))
+				if(!fdt_is_enabled(tree,parent)){enabled=false;break;}
+			if(!enabled)continue;
+			consumer.of=(of_node){.fdt=&tree,.node=off};
+			if(device_bus_has_supplier(&consumer,&supplier))pending[used++]=off;
+		}
+	}
+	ready=true;
+release:
+	device_bus_snapshot_put(snapshot,count);
+out:
+	free(pending);
+	return ready;
 }
 
 static void write_irq(ipcbus_writer*w,of_node*parent,const fdt32_t*cells,unsigned count){

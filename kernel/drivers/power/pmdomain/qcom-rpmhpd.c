@@ -37,12 +37,9 @@ typedef struct rpmhpd_provider_data{
 	power_domain_provider provider;
 	power_domain*domains[RPMHPD_MAX_DOMAINS];
 	const struct rpmhpd_desc*desc;
-	struct rpmhpd_provider_data*next;
 }rpmhpd_provider_data;
 
 static spinlock rpmhpd_lock=spinlock_initiator;
-static rpmhpd_provider_data*rpmhpd_providers;
-static bool rpmhpd_boot_synced;
 
 static unsigned rpmhpd_max(unsigned first,unsigned second){
 	return first>second?first:second;
@@ -72,7 +69,9 @@ static int rpmhpd_aggregate_corner(struct rpmhpd*pd,unsigned corner){
 	if(pd->state_synced)rpmhpd_active_sleep(pd,corner,&this_active,&this_sleep);
 	else if(pd->level_count)
 		this_active=this_sleep=(unsigned)pd->level_count-1U;
-	if(peer&&peer->enabled){
+	if(peer&&!peer->state_synced&&peer->level_count)
+		peer_active=peer_sleep=(unsigned)peer->level_count-1U;
+	else if(peer&&peer->enabled){
 		peer_corner=rpmhpd_max(peer->corner,peer->enable_corner);
 		rpmhpd_active_sleep(peer,peer_corner,&peer_active,&peer_sleep);
 	}
@@ -130,10 +129,24 @@ static int rpmhpd_set_performance_state(power_domain*domain,uint32_t level){
 	return r;
 }
 
+static int rpmhpd_sync_state(power_domain*domain){
+	struct rpmhpd*pd=domain?domain->private:NULL;
+	int r=0;
+	if(!pd)return EINVAL;
+	spinlock_lock(&rpmhpd_lock);
+	pd->state_synced=true;
+	if(pd->enabled)r=rpmhpd_aggregate_corner(pd,rpmhpd_max(pd->corner,pd->enable_corner));
+	else if(pd->active_corner)r=rpmhpd_aggregate_corner(pd,0);
+	if(r)pd->state_synced=false;
+	spinlock_unlock(&rpmhpd_lock);
+	return r;
+}
+
 static const power_domain_ops rpmhpd_ops={
 	.power_on=rpmhpd_power_on,
 	.power_off=rpmhpd_power_off,
 	.set_performance_state=rpmhpd_set_performance_state,
+	.sync_state=rpmhpd_sync_state,
 };
 
 static uint16_t rpmhpd_read_le16(const uint8_t*data){
@@ -198,14 +211,6 @@ static int rpmhpd_release(rpmhpd_provider_data*data){
 	int r;
 	if(unlikely(!data))return EINVAL;
 	if(data->provider.registered&&(r=power_domain_provider_unregister(&data->provider))!=0)return r;
-	spinlock_lock(&rpmhpd_lock);
-	for(rpmhpd_provider_data**at=&rpmhpd_providers;*at;at=&(*at)->next)
-		if(*at==data){
-			*at=data->next;
-			break;
-		}
-	spinlock_unlock(&rpmhpd_lock);
-	data->next=NULL;
 	rpmhpd_reset_domains(data);
 	memzero(&data->provider,sizeof(data->provider));
 	data->desc=NULL;
@@ -237,10 +242,10 @@ static int rpmhpd_probe(device*dev){
 		pd->enabled=false;
 		/*
 		 * As Linux until sync_state: a rail holds its highest level until boot
-		 * probing settles, as the first vote replaces the bootloader's and the
+		 * consumers bind, as the first vote replaces the bootloader's and the
 		 * firmware's display and clocks still run at its rates.
 		 */
-		pd->state_synced=rpmhpd_boot_synced;
+		pd->state_synced=false;
 		pd->pd.id=id;
 		pd->pd.ops=&rpmhpd_ops;
 		pd->pd.private=pd;
@@ -269,10 +274,6 @@ static int rpmhpd_probe(device*dev){
 		.xlate=power_domain_simple_xlate,
 	};
 	if((r=power_domain_provider_register(&data->provider))!=0)goto fail;
-	spinlock_lock(&rpmhpd_lock);
-	data->next=rpmhpd_providers;
-	rpmhpd_providers=data;
-	spinlock_unlock(&rpmhpd_lock);
 	dev_info(dev,"registered %zu Qualcomm RPMh power domains",desc->num_pds);
 	return 0;
 fail:
@@ -280,38 +281,15 @@ fail:
 	return r;
 }
 
-/*
- * As Linux rpmhpd_sync_state(), once boot probing has settled: every rail
- * drops from its highest level to what its consumers asked for, and one only
- * this kernel voted for and nobody holds now is released.
- */
-static void rpmhpd_sync_state(void){
-	spinlock_lock(&rpmhpd_lock);
-	rpmhpd_boot_synced=true;
-	for(rpmhpd_provider_data*data=rpmhpd_providers;data;data=data->next)
-		for(unsigned id=0;id<data->desc->num_pds;id++){
-			struct rpmhpd*pd=data->desc->rpmhpds[id];
-			int r;
-			if(!pd||pd->state_synced)continue;
-			pd->state_synced=true;
-			if(pd->enabled)r=rpmhpd_aggregate_corner(pd,rpmhpd_max(pd->corner,pd->enable_corner));
-			else if(pd->active_corner)r=rpmhpd_aggregate_corner(pd,0);
-			else continue;
-			if(r)log_warn("%s: sync to corner %u failed: %s",pd->res_name,pd->corner,strerror(r));
-		}
-	spinlock_unlock(&rpmhpd_lock);
-}
-REGISTER_PROBE_INIT(rpmhpd_sync_state);
-
 /* Test-only lifecycle controls; production devices use the driver hooks. */
+extern void power_domain_test_boot_sync(bool synced);
 void qcom_rpmhpd_test_boot_sync(bool synced){
-	spinlock_lock(&rpmhpd_lock);
-	rpmhpd_boot_synced=synced;
-	spinlock_unlock(&rpmhpd_lock);
+	power_domain_test_boot_sync(synced);
 }
 
 void qcom_rpmhpd_test_sync_state(void){
-	rpmhpd_sync_state();
+	power_domain_test_boot_sync(true);
+	power_domain_sync_state();
 }
 
 static int rpmhpd_remove(device*dev){

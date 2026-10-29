@@ -433,6 +433,7 @@ int driver_call_probe(device*dev){
 	}
 	device_links_probe_end(dev);
 	device_bus_event(dev,!error?"bind":"change");
+	if(!error)power_domain_sync_state();
 	device_handoff_mutation_end();
 	return error;
 }

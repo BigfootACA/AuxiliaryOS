@@ -20,6 +20,8 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
 #include<kernel/power/power_domain.h>
 
 #define POWER_DOMAIN_MAX_DEPTH 16U
@@ -27,6 +29,7 @@
 static mutex power_domain_lock=mutex_initiator("power-domains");
 static power_domain_provider*power_domain_providers;
 static power_domain_handle*power_domain_handles;
+static bool boot_synced;
 
 static int domain_release_parents_locked(power_domain *domain);
 static int domain_restore_parents_locked(power_domain *domain);
@@ -87,7 +90,10 @@ int power_domain_provider_register(power_domain_provider*provider){
 		}
 	}
 	for(i=0;i<provider->num_domains;i++)
-		if(provider->domains[i])provider->domains[i]->provider=provider;
+		if(provider->domains[i]){
+			provider->domains[i]->provider=provider;
+			provider->domains[i]->state_synced=false;
+		}
 	for (i = 0; i < provider->num_domains; i++) {
 		power_domain *domain = provider->domains[i];
 		int r;
@@ -707,4 +713,61 @@ int power_domain_detach_all(device *consumer)
 		if (r)
 			return r;
 	}
+}
+
+static bool domain_consumers_bound(power_domain*domain){
+	power_domain_provider*provider=domain->provider;
+	fdt tree=provider->of_node_valid?provider->of_fdt:of_node_get_fdt(&provider->dev->of);
+	int source=provider->of_node_valid?provider->of_node:provider->dev->of.node;
+	int off=-1;
+	if(!tree)return false;
+	while((off=fdt_next_node(tree,off,NULL))>=0){
+		bool enabled=true;
+		for(int parent=off;parent>=0;parent=fdt_parent_offset(tree,parent))
+			if(!fdt_is_enabled(tree,parent)){enabled=false;break;}
+		if(!enabled)continue;
+		of_node node={.fdt=&tree,.node=off};
+		for(unsigned index=0;;index++){
+			of_phandle_args args;
+			int r=of_parse_phandle_with_args(&node,"power-domains","#power-domain-cells",index,&args);
+			if(r==ENOENT)break;
+			if(r)return false;
+			if(of_node_get_fdt(&args.node)!=tree||args.node.node!=source)continue;
+			power_domain*target=provider->xlate?
+				provider->xlate(provider,args.args,args.args_count):
+				power_domain_simple_xlate(provider,args.args,args.args_count);
+			if(target==domain&&!device_dt_consumers_bound(&node))return false;
+		}
+	}
+	return true;
+}
+
+void power_domain_sync_state(void){
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	if(!boot_synced)goto out;
+	for(power_domain_provider*provider=power_domain_providers;provider;provider=provider->next){
+		if(provider->dev->status!=DEVICE_STARTED||provider->dev->probe_running)continue;
+		for(unsigned i=0;i<provider->num_domains;i++){
+			power_domain*domain=provider->domains[i];
+			if(!domain||domain->state_synced||!domain->ops||!domain->ops->sync_state)continue;
+			if(!domain_consumers_bound(domain))continue;
+			int r=domain->ops->sync_state(domain);
+			if(!r)domain->state_synced=true;
+			else log_warn("%s: power domain sync failed: %s",domain->name,strerror(r));
+		}
+	}
+out:
+	mutex_unlock(&power_domain_lock);
+}
+
+static void power_domain_boot_sync(void){
+	boot_synced=true;
+	power_domain_sync_state();
+}
+REGISTER_PROBE_INIT(power_domain_boot_sync);
+
+void power_domain_test_boot_sync(bool synced){
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	boot_synced=synced;
+	mutex_unlock(&power_domain_lock);
 }

@@ -31,6 +31,7 @@ struct power_domain_ops{
 	int (*validate_performance_state)(power_domain *domain, uint32_t state);
 	/* Take a provider vote without cycling a firmware-enabled domain. */
 	int(*adopt)(power_domain*domain);
+	int(*sync_state)(power_domain*domain);
 };
 
 struct power_domain{
@@ -49,6 +50,7 @@ struct power_domain{
 	unsigned int parents_held;
 	bool parents_pinned;
 	bool boot_hold;
+	bool state_synced;
 };
 
 typedef power_domain*(*power_domain_xlate_fn)(
@@ -96,6 +98,7 @@ extern int power_domain_set_performance_state(
 extern int power_domain_attach_all(device*consumer);
 extern int power_domain_detach_all(device *consumer);
 extern void power_domain_boot_handoff_complete(device *consumer);
+extern void power_domain_sync_state(void);
 
 #ifdef __cplusplus
 }
