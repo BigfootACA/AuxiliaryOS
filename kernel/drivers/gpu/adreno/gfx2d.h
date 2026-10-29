@@ -11,6 +11,7 @@ typedef struct adreno_gfx_mapping{
 	dma_addr_t iova,base;
 	size_t span,mapped,sg_count,npages;
 	page**pages;
+	dma_buffer_view*storage;
 	uint32_t fence;
 	bool profiled,failed;
 }adreno_gfx_mapping;

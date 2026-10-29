@@ -16,8 +16,8 @@ static mutex mapping_lock=mutex_initiator("gfx2d-mapping");
 int gfx2d_map_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	gfx_bo_mapping*mapping;
 	int error=0;
-	if(bo->memfd&&write&&!bo->writable)return EACCES;
-	if(!engine->ops->persistent_maps||!bo->memfd)return engine->ops->map(engine,bo,write,out);
+	if((bo->memfd||bo->dma)&&write&&!bo->writable)return EACCES;
+	if(!engine->ops->persistent_maps||(!bo->memfd&&!bo->dma))return engine->ops->map(engine,bo,write,out);
 	mutex_lock_uninterruptible(&mapping_lock);
 	for(mapping=bo->mappings;mapping;mapping=mapping->bo_next)
 		if(mapping->engine==engine&&mapping->write==write)goto found;
@@ -35,7 +35,7 @@ out:
 }
 
 void gfx2d_unmap_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
-	if(!engine->ops->persistent_maps||!bo->memfd)engine->ops->unmap(engine,bo,write,private);
+	if(!engine->ops->persistent_maps||(!bo->memfd&&!bo->dma))engine->ops->unmap(engine,bo,write,private);
 }
 
 static void release(gfx_bo_mapping*mapping){

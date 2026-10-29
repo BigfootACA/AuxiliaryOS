@@ -9,6 +9,7 @@
 #include <kernel/time/timer.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/task/task.h>
+#include <kernel/soc/dma-buffer.h>
 
 static uint32_t dma_alloc_timing;
 REGISTER_CMDLINE(dma_alloc_timing){
@@ -269,6 +270,52 @@ static void dma_coherent_map_end(dma_coherent_mapping *pin)
 	assert(pin->map_inflight);
 	pin->map_inflight--;
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+}
+
+int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer_view**out){
+	dma_coherent_mapping*mapping;
+	dma_buffer_view*view;
+	uintn_t flags;
+	int r=ENOENT;
+	if(!dev||!cpu||!size||!out)return EINVAL;
+	*out=NULL;
+	if(size>SIZE_MAX-(PAGE_SIZE-1))return EOVERFLOW;
+	if(!(view=zalloc(sizeof(*view))))return ENOMEM;
+	flags=spinlock_lock_irqsave(&dma_coherent_lock);
+	for(mapping=dma_coherent_mappings;mapping;mapping=mapping->next)
+		if(mapping->dev==dev&&mapping->cpu==cpu&&mapping->dma==dma&&size<=mapping->size){
+			r=EBUSY;
+			if(mapping->closing||mapping->busy)break;
+			if(mapping->map_inflight==UINT_MAX){r=EOVERFLOW;break;}
+			mapping->map_inflight++;
+			view->owner=mapping;
+			view->cpu=cpu,view->size=size,view->refs=1;
+			view->uncached=mapping->uncached;
+			r=0;
+			break;
+		}
+	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
+	if(r){free(view);return r;}
+	view->npages=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+	if(!(view->pages=calloc(view->npages,sizeof(*view->pages)))){dma_buffer_put(view);return ENOMEM;}
+	for(size_t i=0;i<view->npages;i++){
+		view->pages[i]=mapping->pages?mapping->pages[i]:
+			phys_to_page(mm_virt_to_phys((uintn_t)mapping->backing+i*PAGE_SIZE));
+		if(!view->pages[i]){dma_buffer_put(view);return EFAULT;}
+	}
+	*out=view;
+	return 0;
+}
+
+void dma_buffer_get(dma_buffer_view*view){
+	if(view)__atomic_add_fetch(&view->refs,1U,__ATOMIC_RELAXED);
+}
+
+void dma_buffer_put(dma_buffer_view*view){
+	if(!view||__atomic_sub_fetch(&view->refs,1U,__ATOMIC_ACQ_REL))return;
+	dma_coherent_map_end(view->owner);
+	free(view->pages);
+	free(view);
 }
 
 static uint64_t dma_streaming_mask(device*dev){

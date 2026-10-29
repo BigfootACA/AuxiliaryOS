@@ -7,6 +7,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/soc/dma-buffer.h>
 
 #define GFX2D_FORMAT(fmt) (1ULL<<(fmt))
 #define GFX2D_FORMATS ((1ULL<<(FORMAT_A8+1))-4)
@@ -30,6 +31,7 @@ struct gfx_bo{
 	file*memfd;
 	uint64_t offset;
 	shmem_kmapping*mapping;
+	dma_buffer_view*dma;
 	gfx_bo_mapping*mappings;
 	unsigned refs;
 	bool writable,uncached,backing_valid;
@@ -85,6 +87,9 @@ struct gfx2d_engine{
 };
 
 extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_create_cached(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t size,
+	uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);

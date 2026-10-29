@@ -18,9 +18,10 @@ static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32
 		}
 		mapping->mapped-=done;
 	}
-	for(size_t i=0;i<mapping->npages;i++)
+	if(!mapping->storage)for(size_t i=0;i<mapping->npages;i++)
 		if(page_ref_dec(mapping->pages[i])==0)free_page(mapping->pages[i]);
 	free(mapping->pages);
+	dma_buffer_put(mapping->storage);
 	free(mapping);
 	return true;
 }
@@ -66,9 +67,12 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		free(mapping->pages);free(mapping);return ENOMEM;
 	}
 	mapping->span=bo->npages*PAGE_SIZE;
+	mapping->storage=bo->dma;
+	dma_buffer_get(mapping->storage);
+	/* DMA storage pins the allocation, including compound-page tails. */
 	for(size_t i=0;i<bo->npages;i++){
 		page*p=bo->pages[i];
-		if(!p||page_ref_inc(p)<=0){error=EFAULT;break;}
+		if(!p||(!mapping->storage&&page_ref_inc(p)<=0)){error=EFAULT;break;}
 		mapping->pages[mapping->npages++]=p;
 		uint64_t physical=page_to_phys(p);
 		if(count&&sg[count-1].addr+sg[count-1].len==physical)sg[count-1].len+=PAGE_SIZE;

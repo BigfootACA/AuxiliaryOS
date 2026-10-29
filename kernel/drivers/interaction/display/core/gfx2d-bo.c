@@ -53,7 +53,7 @@ fail:
 	return r;
 }
 
-int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
+static int gfx_bo_allocate(uint32_t w,uint32_t h,size_t stride,color_format fmt,bool cached,gfx_bo**out){
 	ipcbus_kshm shm={.writable=true};
 	size_t size;
 	int r;
@@ -62,7 +62,8 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 	if(!stride)stride=(size_t)w*(fmt==FORMAT_A8?1:color_format_bytes(fmt));
 	CHKRET(gfx_bo_size(w,h,stride,fmt,&size));
 	shm.size=size;
-	r=shmem_file_create_uncached("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file);
+	r=cached?shmem_file_create("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file):
+		shmem_file_create_uncached("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file);
 	if(r==ENOTSUP)r=shmem_file_create("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file);
 	if(r)return r;
 	shmem_allow_sealing(shm.file);
@@ -70,6 +71,33 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 	if(!r)r=gfx_bo_import(&shm,w,h,stride,fmt,out);
 	file_unref(shm.file);
 	return r;
+}
+
+int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
+	return gfx_bo_allocate(w,h,stride,fmt,false,out);
+}
+
+int gfx_bo_create_cached(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
+	return gfx_bo_allocate(w,h,stride,fmt,true,out);
+}
+
+int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,
+	uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
+	gfx_bo*bo;
+	size_t size;
+	int r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	CHKRET(gfx_bo_size(w,h,stride,fmt,&size));
+	if(size>allocation)return EINVAL;
+	if(!(bo=zalloc(sizeof(*bo))))return ENOMEM;
+	*bo=(gfx_bo){.width=w,.height=h,.stride=stride,.size=size,.format=fmt,.refs=1,.writable=true};
+	r=dma_buffer_acquire(dev,cpu,dma,size,&bo->dma);
+	if(r){gfx_bo_put(bo);return r;}
+	bo->cpu=bo->dma->cpu,bo->pages=bo->dma->pages,bo->npages=bo->dma->npages;
+	bo->uncached=bo->dma->uncached,bo->backing_valid=true;
+	*out=bo;
+	return 0;
 }
 
 bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
@@ -80,8 +108,12 @@ bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
 	if(!bo->width||!bo->height||bo->width>GFX2D_MAX_SIZE/bytes||
 		bo->stride<bo->width*bytes||bo->stride>GFX2D_MAX_SIZE/bo->height||
 		bo->size<bo->stride*bo->height)return false;
-	if(bo->memfd||bo->mapping||bo->pages||bo->npages){
-		if(!bo->memfd||!bo->mapping||!bo->pages||!bo->npages||!bo->backing_valid)return false;
+	if(bo->memfd||bo->mapping||bo->dma||bo->pages||bo->npages){
+		if(!bo->pages||!bo->npages||!bo->backing_valid)return false;
+		if(bo->dma){
+			if(bo->memfd||bo->mapping||bo->offset||bo->cpu!=bo->dma->cpu||
+				bo->pages!=bo->dma->pages||bo->size!=bo->dma->size)return false;
+		}else if(!bo->memfd||!bo->mapping)return false;
 		offset=(size_t)(bo->offset%PAGE_SIZE);
 		if(bo->size>SIZE_MAX-offset)return false;
 		span=offset+bo->size;
@@ -101,13 +133,15 @@ void gfx_bo_put(gfx_bo*bo){
 	gfx_bo_release_mappings(bo);
 	if(bo->mapping)shmem_kunmap(bo->mapping);
 	if(bo->memfd)file_unref(bo->memfd);
-	free((void*)bo->pages);
+	if(bo->dma)dma_buffer_put(bo->dma);
+	else free((void*)bo->pages);
 	free(bo);
 }
 
 bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b){
 	if(!a||!b)return false;
 	if(a==b)return true;
+	if(a->dma&&b->dma&&a->dma->owner==b->dma->owner)return true;
 	return a->memfd&&b->memfd&&a->memfd->private==b->memfd->private&&
 		a->offset<b->offset+b->size&&b->offset<a->offset+a->size;
 }

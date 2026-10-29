@@ -349,6 +349,50 @@ out:
 	return error;
 }
 
+static int dma_storage_retirement(import_model*m){
+	for(unsigned scattered=0;scattered<2;scattered++){
+		device*owner=scattered?&m->consumer:&m->owner;
+		adreno_gfx_imports imports={.dev=&m->consumer};
+		adreno_gfx_mapping*mapping=NULL;
+		gfx_bo*bo=NULL,*invalid=NULL;
+		dma_addr_t address;
+		size_t size=3*PAGE_SIZE;
+		int error=dma_set_mask_and_coherent(owner,UINT32_MAX);
+		void*cpu=error?NULL:scattered?dma_alloc_noncontiguous(owner,size,&address):
+			dma_alloc_coherent(owner,size,&address);
+		if(!cpu)return error?:ENOMEM;
+		error=gfx_bo_import_dma(owner,cpu,address,size,16,48,256,FORMAT_RGBA8888,&bo);
+		if(error)goto out;
+		if(gfx_bo_import_dma(owner,(uint8_t*)cpu+1,address,size,16,48,256,FORMAT_RGBA8888,&invalid)!=ENOENT||
+			gfx_bo_import_dma(owner,cpu,address+PAGE_SIZE,size,16,48,256,FORMAT_RGBA8888,&invalid)!=ENOENT||
+			!gfx_bo_rect_valid(bo,&(struct gfx2d_rect){0,0,16,48})){error=EIO;goto out;}
+		error=adreno_gfx_import_map(&imports,bo,true,0x40000000U,0x40ffffffU,&mapping);
+		if(error)goto out;
+		adreno_gfx_import_use(mapping,11);
+		adreno_gfx_import_close(&imports,mapping);mapping=NULL;
+		gfx_bo_put(bo);bo=NULL;
+		if(dma_free_coherent_checked(owner,size,cpu,address)!=EBUSY||
+			gfx_bo_import_dma(owner,cpu,address,size,16,48,256,FORMAT_RGBA8888,&invalid)!=EBUSY||
+			adreno_gfx_import_reap(&imports,10)!=EBUSY){error=EIO;goto out;}
+		memset(cpu,0x6d,size);
+		m->fail_unmaps=1;
+		if(adreno_gfx_import_reap(&imports,11)!=EBUSY||
+			dma_free_coherent_checked(owner,size,cpu,address)!=EBUSY){error=EIO;goto out;}
+		if(adreno_gfx_import_reap(&imports,11)){error=EIO;goto out;}
+		if(*(uint8_t*)cpu!=0x6d)error=EIO;
+out:
+		m->fail_unmaps=0;
+		if(mapping)adreno_gfx_import_close(&imports,mapping);
+		(void)adreno_gfx_import_reap(&imports,UINT32_MAX);
+		gfx_bo_put(invalid);
+		gfx_bo_put(bo);
+		int cleanup=dma_free_coherent_checked(owner,size,cpu,address);
+		if(error||cleanup)return error?:cleanup;
+	}
+	log_info("Adreno DMA storage retains allocation and alias through fences and failed unmaps");
+	return 0;
+}
+
 static int adreno_import_selftest(void){
 	/* Driver tombstones retain the tree and callback context. */
 	import_model*m=zalloc(sizeof(*m));
@@ -360,6 +404,7 @@ static int adreno_import_selftest(void){
 		if(error)log_error("fragmented import seed %u maps %u flushes %u failed",m->seed,m->maps,m->flushes);
 		if(!error)error=retirement_stress(m);
 		if(!error)error=asynchronous_retirement(m);
+		if(!error)error=dma_storage_retirement(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}
