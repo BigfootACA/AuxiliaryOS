@@ -220,7 +220,6 @@ static void memory_test(ipcbus_kconn*conn){
 	if(!check(!build_and_create(conn,"memoryvm",vm_path,sizeof(vm_path)),"create a VM for memory"))
 		return;
 	if(!check((cap=virt_bus_test_capability(vm_path))!=NULL,"open its capability"))return;
-	virt_bus_test_capture_snapshots(true);
 	check(!configure(conn,vm_path,cap,0x40000000,2<<20,0,0,40,&status)&&!status,
 		"Configure accepts a private layout");
 	check(configure(conn,vm_path,cap,0x09000000,1<<20,0,0,40,&status)==0&&status==-EINVAL,
@@ -262,7 +261,6 @@ static void memory_test(ipcbus_kconn*conn){
 			"an empty MemoryWrite is refused");
 	}
 	ipcbus_writer_fini(&w);
-	virt_bus_test_capture_snapshots(false);
 	file_unref(cap);
 	virt_bus_test_flush();
 	check(vm_absent(vm_path),"the memory VM is torn down with its capability");
@@ -329,13 +327,15 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 	ipcbus_writer w;
 	shmem_kmapping*mapping=NULL;
 	file*cap_files[1]={cap};
-	file*snapshot=NULL;
+	ipcbus_kshm shm={0};
 	ipcbus_shm_ref ref;
 	ipcbus_view v;
+	/* A kernel caller has no descriptor numbers; the window itself comes
+	 * out of the call, as ipcbus_kconn_shm gives a received one. */
 	int32_t reply_fds[1]={-1};
 	ipcbus_fdset reply_set={.fds=reply_fds,.count=1};
 	const void*data;
-	size_t len,reply_len;
+	size_t len,reply_len,count=0;
 	unsigned seals;
 	void*target;
 	int r;
@@ -346,36 +346,41 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 	ipcbus_write_key(&w,"size");ipcbus_write_int(&w,(int64_t)size);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call_files(conn,path,"MemoryRead",data,len,cap_files,1,reply_words,
-		sizeof(reply_words),&reply_len,status,1000);
+	if(!r)r=ipcbus_kconn_call_files_shm(conn,path,"MemoryRead",data,len,cap_files,1,
+		reply_words,sizeof(reply_words),&reply_len,status,1000,&shm,1,&count);
 	ipcbus_writer_fini(&w);
 	if(r||*status)return r?:*status;
 	v=ipcbus_view_root(reply_words,reply_len,&reply_set);
 	if(!ipcbus_view_shm(ipcbus_view_get(v,"data"),&ref)){
 		log_error("read reply is not a shared window");
-		return EINVAL;
+		r=EINVAL;
+		goto out;
 	}
 	if(ref.size!=size||ref.writable){
 		log_error("read window size %llu/%zu writable %d",
 			(unsigned long long)ref.size,size,ref.writable);
-		return EINVAL;
+		r=EINVAL;
+		goto out;
 	}
-	/* A kernel caller has no descriptor table, so the test asks for the very
-	 * snapshot file the method built, then reads it and probes its seals. */
-	if((r=virt_bus_test_read_snapshot(path,address,size,&snapshot))){
-		log_error("no captured snapshot: %d",r);
-		return r;
+	/* The window the reply installed, not one fetched behind its back. */
+	if(count!=1||shm.size!=size||shm.writable){
+		log_error("delivered window %zu of %zu bytes writable %d",count,
+			(size_t)(count?shm.size:0),shm.writable);
+		r=EINVAL;
+		goto out;
 	}
-	if((r=shmem_kmap(snapshot,0,size,false,&mapping,&target)))goto out;
+	if((r=shmem_get_seals(shm.file,&seals))||
+		(seals&(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW)||
+		(shm.file->flags&FILE_WRITE)){r=EACCES;goto out;}
+	/* The snapshot refuses writes itself, not only in its reply flag. */
+	if(file_write(shm.file,&seals,1,NULL)!=EACCES){r=EACCES;goto out;}
+	if((r=shmem_kmap(shm.file,shm.offset,size,false,&mapping,&target)))goto out;
 	memcpy(bytes,target,size);
 	shmem_kunmap(mapping);
 	mapping=NULL;
-	/* Not merely marked read-only in the reply: the file itself is. */
-	if((r=shmem_get_seals(snapshot,&seals))||!(seals&SHMEM_SEAL_GROW)||
-		(snapshot->flags&FILE_WRITE))r=EACCES;
 out:
 	if(mapping)shmem_kunmap(mapping);
-	if(snapshot)file_unref(snapshot);
+	if(shm.file)file_unref(shm.file);
 	return r;
 }
 

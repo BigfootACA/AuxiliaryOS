@@ -242,5 +242,13 @@ extern int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,c
  * kernel code has no table to take them into.
  */
 extern int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
+/*
+ * As ipcbus_kconn_call_files, and up to out_cap of the answer's SHM
+ * windows come out as ipcbus_kconn_shm gives a received one, so kernel
+ * code can check what a client would receive. *out_count says how many;
+ * the caller drops each file with file_unref. More windows than fit is
+ * EMSGSIZE with none returned.
+ */
+extern int ipcbus_kconn_call_files_shm(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*out,size_t out_cap,size_t*out_count);
 
 #endif

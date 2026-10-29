@@ -1438,6 +1438,9 @@ done:
 }
 
 static int ipcbus_selftest(void){
+	/* Namespaces publish their names lazily, so one prepared later in the
+	 * run would look like a name this test forgot to release. */
+	(void)ipcbus_namespace_prepare("/");
 	size_t names=ipcbus_entry_count();
 	passed=failed=0;
 	ipcbus_writer_init(&tw,NULL,0);

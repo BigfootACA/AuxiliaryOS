@@ -278,6 +278,27 @@ int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*messag
 }
 
 /*
+ * A short answer to a kernel caller, as a client's: from a copy whose SHM
+ * values are made windows, kept for whoever asked to look at them.
+ */
+static int kcall_answer_kernel(ipcbus_kcall*call,const void*buf,size_t len,file*const*files,uint16_t nfiles){
+	uint8_t*copy;
+	int r=0;
+	if(!nfiles){
+		memcpy(call->kreply,buf,len);
+		return 0;
+	}
+	if(!(copy=malloc(len)))return ENOMEM;
+	memcpy(copy,buf,len);
+	if(!(r=ipcbus_prepare(copy,len,files,nfiles,call->reply_files))){
+		call->reply_nfiles=nfiles;
+		memcpy(call->kreply,copy,len);
+	}
+	free(copy);
+	return r;
+}
+
+/*
  * A short answer to a user caller, straight into its buffer: with
  * descriptors, from a copy whose SHM values are made the caller's windows.
  */
@@ -358,8 +379,9 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	}
 	if(len<=call->cap&&!call->to_pool){
 		// a kernel caller has no table to take descriptors into
-		if(call->kreply)memcpy(call->kreply,buf,len);
-		else if((r=kcall_answer_inline(call,buf,len,files,(uint16_t)nfiles)))return r;
+		if(call->kreply){
+			if((r=kcall_answer_kernel(call,buf,len,files,(uint16_t)nfiles)))return r;
+		}else if((r=kcall_answer_inline(call,buf,len,files,(uint16_t)nfiles)))return r;
 	}else if(call->caller&&!call->caller->kernel){
 		if((r=kcall_answer_spill(call,buf,len,flags,files,(uint16_t)nfiles)))return r;
 	}else return EMSGSIZE;
@@ -614,13 +636,47 @@ int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 	return ipcbus_kconn_call_files(conn,path,name,data,len,NULL,0,reply,cap,reply_len,status,timeout_ms);
 }
 
-int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
+/* The answer's SHM windows, as ipcbus_kconn_shm gives a received one. */
+static int kcall_reply_shm(const ipcbus_kcall*kc,ipcbus_kshm*out,size_t cap,size_t*count){
+	ipcbus_value_check_info info={.nfds=kc->reply_nfiles};
+	size_t got=0;
+	int r;
+	*count=0;
+	if((r=ipcbus_value_check(kc->kreply,kc->reply_len,&info)))return r;
+	for(uint16_t i=0;i<kc->reply_nfiles;i++){
+		const uint8_t*at;
+		uint64_t offset,size,start;
+		file*backing;
+		uint32_t tag;
+		bool writable;
+		if(!(info.shm&(UINT32_C(1)<<i)))continue;
+		if(got>=cap){r=EMSGSIZE;goto out;}
+		at=kc->kreply+info.shm_at[i];
+		memcpy(&tag,at,sizeof(tag));
+		memcpy(&offset,at+8,sizeof(offset));
+		memcpy(&size,at+16,sizeof(size));
+		writable=(tag>>8)&IPCBUS_VALUE_WRITE;
+		if((r=ipcbus_shm_resolve(kc->reply_files[i],offset,size,writable,&backing,&start)))
+			goto out;
+		out[got++]=(ipcbus_kshm){.file=file_ref(backing),.offset=start,.size=size,
+			.writable=writable};
+	}
+	*count=got;
+	return 0;
+out:
+	while(got)file_unref(out[--got].file);
+	return r;
+}
+
+static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*shm,size_t shm_cap,size_t*shm_count){
 	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	ipcbus_msg msg={.data={.kptr=data,.len=len},.files=files,.nfiles=(uint16_t)nfiles};
 	ipcbus_pending*p;
 	ipcbus_method*m;
 	int r;
 	if((len&&!data)||(cap&&!reply)||!reply_len||!status||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
+	if(shm&&(!shm_cap||!shm_count))return EINVAL;
+	if(shm_count)*shm_count=0;
 	// the answer is checked where it lands
 	if((uintptr_t)reply&7)return EINVAL;
 	if(len>IPCBUS_PAYLOAD_MAX||cap>UINT32_MAX)return EMSGSIZE;
@@ -646,6 +702,11 @@ int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,co
 		ipcbus_method_put(m);
 		*reply_len=kc.reply_len;
 		*status=result;
+		if(!r&&shm&&kc.reply_nfiles)r=kcall_reply_shm(&kc,shm,shm_cap,shm_count);
+		if(kc.reply_nfiles){
+			ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
+			kc.reply_nfiles=0;
+		}
 		if(!r&&kc.reply_len>cap)r=EMSGSIZE;
 		return r;
 	}
@@ -662,4 +723,14 @@ int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,co
 	}
 	ipcbus_pending_put(p);
 	return r;
+}
+
+int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
+	return kconn_call(conn,path,name,data,len,files,nfiles,reply,cap,reply_len,status,
+		timeout_ms,NULL,0,NULL);
+}
+
+int ipcbus_kconn_call_files_shm(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*out,size_t out_cap,size_t*out_count){
+	return kconn_call(conn,path,name,data,len,files,nfiles,reply,cap,reply_len,status,
+		timeout_ms,out,out_cap,out_count);
 }

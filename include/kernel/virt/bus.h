@@ -30,15 +30,6 @@ extern const char*virt_bus_state_name(virt_bus_state state);
  */
 struct file;
 extern struct file*virt_bus_test_capability(const char*path);
-/* Read one published VM's guest RAM as a snapshot into buf, for a kernel
- * caller, which cannot receive the SHM descriptor a MemoryRead answers. */
-extern int virt_bus_test_read(const char*path,uint64_t address,size_t size,void*buf);
-/* The very sealed snapshot file MemoryRead answers, for a kernel test that
- * cannot receive the reply's descriptor. The caller drops the reference. */
-extern int virt_bus_test_read_snapshot(const char*path,uint64_t address,size_t size,
-	struct file**out);
-/* Keep the exact file MemoryRead answers, for the check above. */
-extern void virt_bus_test_capture_snapshots(bool on);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
 

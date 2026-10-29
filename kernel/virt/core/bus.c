@@ -98,9 +98,6 @@ struct virt_bus_vm{
 	ipcbus_kmethod*methods[VM_METHOD_COUNT];
 	ipcbus_kwatch*watch;
 	file*cap;
-	file*test_snapshot;
-	uint64_t test_snapshot_address;
-	size_t test_snapshot_size;
 	work_struct cleanup;
 };
 
@@ -116,7 +113,6 @@ static ipcbus_kchannel*virt_bus_events;
 static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
-static bool virt_bus_test_capture;
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -462,7 +458,6 @@ static void vm_publish_state(virt_bus_vm*vm,virt_bus_state state,int err){
 static void virt_bus_vm_put(virt_bus_vm*vm){
 	if(!vm||__atomic_sub_fetch(&vm->refs,1,__ATOMIC_ACQ_REL))return;
 	if(vm->watch)ipcbus_kwatch_cancel(vm->watch);
-	if(vm->test_snapshot)file_unref(vm->test_snapshot);
 	if(vm->vm)virt_vm_unref(vm->vm);
 	if(vm->mm)mm_unref(vm->mm);
 	free(vm->platform_value);
@@ -986,7 +981,6 @@ static int vm_memory_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,void*bu
  */
 static int vm_memory_read_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,file**out){
 	shmem_kmapping*mapping=NULL;
-	file*previous=NULL;
 	file*memfd=NULL;
 	void*data;
 	void*snapshot;
@@ -1002,18 +996,9 @@ static int vm_memory_read_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,fi
 	memcpy(data,snapshot,size);
 	/* The recipient gets a write-protected descriptor, not just a reply flag. */
 	memfd->flags&=~FILE_WRITE;
-	if(virt_bus_test_capture){
-		mutex_lock(&vm->control);
-		previous=vm->test_snapshot;
-		vm->test_snapshot=file_ref(memfd);
-		vm->test_snapshot_address=offset;
-		vm->test_snapshot_size=size;
-		mutex_unlock(&vm->control);
-	}
 	*out=memfd;
 	memfd=NULL;
 out:
-	if(previous)file_unref(previous);
 	if(mapping)shmem_kunmap(mapping);
 	if(memfd)file_unref(memfd);
 	free(snapshot);
@@ -1204,8 +1189,6 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	}
 	if(!(cap=virt_bus_cap_create(vm,ipcbus_kcall_mm(call)!=NULL))){r=errno?:ENOMEM;goto rollback;}
 	vm->cap_open=ipcbus_kcall_mm(call)!=NULL;
-	/* Only now is the VM reachable: the reply is built but not yet sent. */
-	if((r=vm_publish_permissions(vm)))goto rollback;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,vm->path);
@@ -1332,44 +1315,6 @@ file*virt_bus_test_capability(const char*path){
 	mutex_unlock(&virt_bus_lock);
 	if(!found)EPRET(ENOENT);
 	return cap;
-}
-
-int virt_bus_test_read(const char*path,uint64_t address,size_t size,void*buf){
-	virt_bus_vm*found=NULL;
-	int r=ENOENT;
-	if(!path||!buf||!size)return EINVAL;
-	mutex_lock(&virt_bus_lock);
-	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
-		if(!strcmp(vm->path,path)){found=vm;break;}
-	if(found&&address>=found->ram_base)
-		r=vm_memory_snapshot(found,address-found->ram_base,size,buf);
-	mutex_unlock(&virt_bus_lock);
-	return r;
-}
-
-int virt_bus_test_read_snapshot(const char*path,uint64_t address,size_t size,struct file**out){
-	virt_bus_vm*found=NULL;
-	int r=ENOENT;
-	if(!path||!out||!size)return EINVAL;
-	*out=NULL;
-	mutex_lock(&virt_bus_lock);
-	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
-		if(!strcmp(vm->path,path)){found=vm;break;}
-	if(found&&address>=found->ram_base){
-		mutex_lock(&found->control);
-		if(found->test_snapshot&&found->test_snapshot_address==address-found->ram_base&&
-			found->test_snapshot_size==size){
-			*out=file_ref(found->test_snapshot);
-			r=0;
-		}
-		mutex_unlock(&found->control);
-	}
-	mutex_unlock(&virt_bus_lock);
-	return r;
-}
-
-void virt_bus_test_capture_snapshots(bool on){
-	virt_bus_test_capture=on;
 }
 
 void virt_bus_test_flush(void){
