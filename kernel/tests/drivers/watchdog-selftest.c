@@ -9,6 +9,24 @@
 #include<kernel/soc/watchdog.h>
 #include<kernel/task/task-api.h>
 #include<kernel/core/irq.h>
+#ifdef CONFIG_WATCHDOG_QCOM
+#include"../../drivers/watchdog/gunyah-wdt-internal.h"
+
+static struct{
+	unsigned count;
+	int error[3];
+	uint32_t call[3],arg1[3],arg2[3];
+}gunyah_mock;
+
+static int gunyah_mock_call(uint32_t func,uint32_t arg1,uint32_t arg2){
+	unsigned index=gunyah_mock.count++;
+	if(index>=3)return EOVERFLOW;
+	gunyah_mock.call[index]=func;
+	gunyah_mock.arg1[index]=arg1;
+	gunyah_mock.arg2[index]=arg2;
+	return gunyah_mock.error[index];
+}
+#endif
 
 typedef struct pretimeout_test{
 	unsigned calls;
@@ -92,6 +110,22 @@ static int watchdog_selftest(void){
 			failed++; \
 		} \
 	}while(0)
+	#ifdef CONFIG_WATCHDOG_QCOM
+	watchdog_device service={.timeout=15};
+	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,0}};
+	check(!gunyah_watchdog_start_service(&service,gunyah_mock_call)&&gunyah_mock.count==3);
+	check(gunyah_mock.call[0]==0x86000005&&gunyah_mock.arg1[0]==2&&
+		gunyah_mock.call[1]==0x86000008&&gunyah_mock.arg1[1]==15000&&gunyah_mock.arg2[1]==15000&&
+		gunyah_mock.call[2]==0x86000005&&gunyah_mock.arg1[2]==3);
+	service.running=true;
+	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,0}};
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EINVAL&&gunyah_mock.count==1);
+	service.running=false;
+	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,EIO,0}};
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EIO&&gunyah_mock.count==2);
+	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,EPERM}};
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EPERM&&gunyah_mock.count==3);
+	#endif
 	static const struct{
 		kern_reboot_mode mode;
 		bool expired,panic,keep;

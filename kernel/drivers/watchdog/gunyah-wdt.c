@@ -14,6 +14,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/soc/watchdog.h>
 #include<smccc.h>
+#include"gunyah-wdt-internal.h"
 
 #define GUNYAH_WDT_CALL(func) ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,(func))
 #define GUNYAH_WDT_CONTROL  GUNYAH_WDT_CALL(0x0005U)
@@ -37,12 +38,23 @@ static int gunyah_wdt_call(uint32_t func,uint32_t arg1,uint32_t arg2,arm_smccc_r
 	return (int32_t)res->a0==SMCCC_RET_NOT_SUPPORTED?ENOTSUP:EINVAL;
 }
 
-static int gunyah_wdt_start(watchdog_device*wd){
-	uint32_t ms=wd->timeout*1000U;
+int gunyah_watchdog_start_service(watchdog_device*wd,gunyah_watchdog_invoke invoke){
+	uint32_t ms;
 	int r;
-	if((r=gunyah_wdt_call(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_DISABLE,0,NULL))!=0)return r;
-	if((r=gunyah_wdt_call(GUNYAH_WDT_SET_TIME,ms,ms,NULL))!=0)return r;
-	return gunyah_wdt_call(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_ENABLE,0,NULL);
+	if(!wd||!invoke||!wd->timeout||wd->timeout>GUNYAH_WDT_MAX_TIMEOUT)return EINVAL;
+	ms=wd->timeout*1000U;
+	r=invoke(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_DISABLE,0);
+	if(r&&wd->running)return r;
+	if((r=invoke(GUNYAH_WDT_SET_TIME,ms,ms))!=0)return r;
+	return invoke(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_ENABLE,0);
+}
+
+static int gunyah_wdt_invoke(uint32_t func,uint32_t arg1,uint32_t arg2){
+	return gunyah_wdt_call(func,arg1,arg2,NULL);
+}
+
+static int gunyah_wdt_start(watchdog_device*wd){
+	return gunyah_watchdog_start_service(wd,gunyah_wdt_invoke);
 }
 
 static int gunyah_wdt_stop(watchdog_device*wd){
