@@ -37,8 +37,13 @@
 			<0x100 &apps_smmu 0x1081 0 1>;
 	};
 
-	pcie0-bad-map {
+	pcie0-legacy-map {
 		iommu-map = <0 &apps_smmu 0x1000 1>,
 			<0x100 &apps_smmu 0x1001 1>;
+	};
+
+	pcie0-bad-map {
+		iommu-map = <0 &apps_smmu 0x1000 1>,
+			<0x100 &apps_smmu 0x1001>;
 	};
 };

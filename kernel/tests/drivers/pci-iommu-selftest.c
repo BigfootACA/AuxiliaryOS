@@ -136,9 +136,10 @@ static int pci_iommu_attach(iommu_domain *domain, device *consumer,
 {
 	struct pci_iommu_domain *ram = domain->private;
 	struct pci_iommu_test *test = ram->test;
+	unsigned int cells = test->input->legacy ? 1U : test->input->cells;
 
 	test->attaches++;
-	if (!pci_iommu_check(test, count == 1 && specs[0].args_count == test->input->cells &&
+	if (!pci_iommu_check(test, count == 1 && specs[0].args_count == cells &&
 			    consumer == ram->consumer &&
 			    test->provider.iommu_cells == test->input->cells &&
 			    specs[0].args[0] == test->input->sid &&
@@ -411,14 +412,15 @@ static int pci_iommu_tree(struct pci_iommu_test *test)
 {
 	fdt32_t map[OF_MAX_PHANDLE_ARGS + 3] = {0};
 	unsigned map_cells;
+	unsigned cells = test->input->legacy ? 1U : test->input->cells;
 	int node;
 	if(!test->input->cells||test->input->cells>OF_MAX_PHANDLE_ARGS)return EINVAL;
 	map[0]=cpu_to_fdt32(test->input->rid);
 	map[1]=cpu_to_fdt32(0x7f000010);
 	map[2]=cpu_to_fdt32(test->input->sid);
-	if(test->input->cells>1U)map[3]=cpu_to_fdt32(test->input->output_mask);
-	map_cells=3U+test->input->cells;
-	map[2+test->input->cells]=cpu_to_fdt32(test->input->count);
+	if(cells>1U)map[3]=cpu_to_fdt32(test->input->output_mask);
+	map_cells=3U+cells;
+	map[2+cells]=cpu_to_fdt32(test->input->count);
 
 	test->tree = test->storage;
 	if (fdt_create_empty_tree(test->tree, sizeof(test->storage)))

@@ -37,13 +37,21 @@ static iommu_provider*find_provider_locked(device*dev){
 	return NULL;
 }
 
+static bool pci_map_legacy(const fdt32_t*map,int count){
+	fdt32_t phandle=map[1];
+	if(count%4)return false;
+	for(int offset=0;offset<count;offset+=4)
+		if(map[offset+1]!=phandle||fdt32_to_cpu(map[offset+3])!=1)return false;
+	return true;
+}
+
 int iommu_parse_pci_map(
 	fdt tree,int node,uint32_t requester_id,int*provider_node,iommu_fwspec*spec
 ){
 	const fdt32_t*map,*mask_prop;
 	uint32_t mask=UINT32_MAX,id;
 	iommu_fwspec matched_spec={0};
-	bool matched=false;
+	bool matched=false,legacy=false;
 	int matched_node=-1;
 	int length,mask_len,cell_count;
 	if(unlikely(!tree||node<0||!provider_node||!spec))return EINVAL;
@@ -74,6 +82,8 @@ int iommu_parse_pci_map(
 			if(target_len!=(int)sizeof(*cells_prop))return EINVAL;
 			cells=fdt32_to_cpu(*cells_prop);
 		}
+		if(!offset&&cells==2)legacy=pci_map_legacy(map,cell_count);
+		if(legacy)cells=1;
 		if(cells>OF_MAX_PHANDLE_ARGS)return E2BIG;
 		if((unsigned)(cell_count-offset)<3U+cells)return EINVAL;
 		count=fdt32_to_cpu(map[offset+2+cells]);
@@ -125,7 +135,8 @@ static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count)
 	provider=find_provider_locked(provider_dev);
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 	if(!provider)return EPROBE_DEFER;
-	if(provider->iommu_cells!=spec.args_count)return EINVAL;
+	if(provider->iommu_cells!=spec.args_count&&
+		!(provider->iommu_cells==2&&spec.args_count==1))return EINVAL;
 	*out=zalloc(sizeof(**out));
 	if(unlikely(!*out))return ENOMEM;
 	(*out)->provider=provider;

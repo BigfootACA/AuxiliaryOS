@@ -127,7 +127,11 @@ static int fixture_pci_map(
 	if((node=fdt_path_offset(tree,path))<0||
 		(expected_node=fdt_path_offset(tree,provider_path))<0)return ENOENT;
 	r=iommu_parse_pci_map(tree,node,requester_id,&provider_node,&spec);
-	if(r||provider_node!=expected_node||spec.args_count!=count)return EINVAL;
+	if(r||provider_node!=expected_node||spec.args_count!=count){
+		log_error("IOMMU PCI map %s RID %#x: error=%d cells=%u expected=%u",
+			path,requester_id,r,spec.args_count,count);
+		return EINVAL;
+	}
 	for(unsigned index=0;index<count;index++)
 		if(spec.args[index]!=expected[index])return EINVAL;
 	return 0;
@@ -313,9 +317,18 @@ static int qcom_iommu_dt_selftest(void){
 	CHECK(!fixture_stream(&glymur,"/pcie-consumer",1,1,0),
 		"active Glymur v3 fixture accepts its one-cell stream");
 	{
+		const uint32_t downstream_root[]={0x1400};
+		const uint32_t downstream_endpoint[]={0x1401};
 		const uint32_t kaanapali_map[]={0x1400,0};
 		const uint32_t maili_map[]={0x1000,0};
 		const uint32_t hawi_map[]={0x1081,0};
+		const uint32_t hawi_legacy[]={0x1001};
+		CHECK(!fixture_pci_map(&downstream,"/pcie0",0,
+			"/apps-smmu",downstream_root,1),
+			"downstream PCI root accepts legacy one-cell SID output");
+		CHECK(!fixture_pci_map(&downstream,"/pcie0",0x100,
+			"/apps-smmu",downstream_endpoint,1),
+			"downstream PCI endpoint accepts legacy one-cell SID output");
 		CHECK(!fixture_pci_map(
 			&kaanapali,"/pcie0",0,"/apps-smmu",kaanapali_map,2
 		)&&!fixture_pci_map(
@@ -323,7 +336,10 @@ static int qcom_iommu_dt_selftest(void){
 		)&&!fixture_pci_map(
 			&hawi,"/pcie1",0x100,"/apps-smmu",hawi_map,2
 		)&&!fixture_bad_pci_map(&hawi,"/pcie0-bad-map",0),
-			"five-cell PCI maps decode both args and reject the posted form");
+			"five-cell PCI maps decode both args and reject truncated maps");
+		CHECK(!fixture_pci_map(&hawi,"/pcie0-legacy-map",0x100,
+			"/apps-smmu",hawi_legacy,1),
+			"legacy PCI maps retain a single SID for a two-cell provider");
 	}
 	CHECK(!fixture_stream(&milos,"/geniqup@8c0000",2,0x23,0),
 		"Milos QUP stream retains both sourced IOMMU cells");

@@ -17,7 +17,14 @@
 		compatible = "qcom,qsmmu-v500";
 		reg = <0x15000000 0x100000>;
 		#iommu-cells = <2>;
+		phandle = <0x7c>;
 		qcom,handoff-smrs = <0x800 2>;
+	};
+
+	pcie0 {
+		device_type = "pci";
+		iommu-map = <0 &{/apps-smmu@15000000} 0x1400 1>,
+			<0x100 &{/apps-smmu@15000000} 0x1401 1>;
 	};
 
 	apps-consumer {
