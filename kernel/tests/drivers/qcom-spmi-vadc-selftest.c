@@ -242,7 +242,7 @@ out:
 static int vadc_reset_test(void){
 	vadc_test_env*env=NULL;
 	qcom_spmi_vadc*adc=NULL;
-	device dev;
+	device dev={0};
 	uint8_t access=0,reset=0;
 	int r=EIO;
 	reset_checks();
@@ -284,7 +284,7 @@ out:
 static int vadc_conversion_poll_test(void){
 	vadc_test_env*env=NULL;
 	qcom_spmi_vadc*adc=NULL;
-	device dev;
+	device dev={0};
 	qcom_vadc_channel channel={
 		.channel=VADC_USBIN,.name="USBIN",.decimation=1,.prescale=7,
 		.hw_settle_time=2,.avg_samples=3,.scale=VADC_SCALE_DEFAULT,
@@ -358,7 +358,7 @@ static int vadc_conversion_irq_test(void){
 	vadc_test_env*env=NULL;
 	qcom_spmi_vadc*adc=NULL;
 	vadc_test_sim sim;
-	device dev;
+	device dev={0};
 	qcom_vadc_channel channel={
 		.channel=VADC_USBIN,.name="USBIN",.prescale=0,
 		.scale=VADC_SCALE_DEFAULT,.calibration=QCOM_VADC_ABSOLUTE,
@@ -460,7 +460,7 @@ static int vadc_channel_node(vadc_test_env*env,const char*name){
 static int vadc_parse_test(void){
 	vadc_test_env*env=NULL;
 	qcom_spmi_vadc*adc=NULL;
-	device dev;
+	device dev={0};
 	qcom_vadc_channel*channel;
 	int node0,node9,node_therm,r=EIO;
 	reset_checks();
@@ -580,7 +580,7 @@ static int vadc_probe_test(void){
 	vadc_test_env*env=NULL;
 	vadc_test_sim sim;
 	qcom_spmi_vadc*adc=NULL;
-	device dev;
+	device dev={0};
 	uint8_t type_bad=7;
 	int node,r=EIO;
 	reset_checks();
