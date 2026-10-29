@@ -189,6 +189,17 @@ static int root_alias(file*root,const kifs_node*node){
 	if((r=file_open(root,&parent,*path?path:"/",FILE_READ)))return r;
 	if(node->type==FILE_FOLDER)r=file_mkdir(parent,NULL,base,0755);
 	else if(node->type==FILE_SYMLINK)r=file_symlink(parent,NULL,base,node->data);
+	else if(node->mode&0222){
+		file*fo=NULL;
+		size_t wrote=0,size=node_size(node);
+		/* Writable defaults must also support O_NOFOLLOW consumers. */
+		r=file_create(parent,&fo,base,FILE_WRITE,node->mode);
+		if(!r)
+			r=file_write(fo,node->data,size,&wrote);
+		if(!r&&wrote!=size)
+			r=EIO;
+		file_unref(fo);
+	}
 	else{
 		snprintf(target,sizeof(target),"/kifs%s",node->path);
 		r=file_symlink(parent,NULL,base,target);

@@ -9,6 +9,10 @@ KIFS_DIR("/")
 KIFS_DIR("/bin")
 KIFS_DIR("/lib")
 KIFS_DIR("/etc")
+#ifdef KIFS_ADB_KEYS
+KIFS_DIR("/etc/adb")
+KIFS_FILE(adb_keys,"/etc/adb/adb_keys",OUTDIR,/kifs-adb-keys,0600)
+#endif
 KIFS_DIR("/etc/esysmgr")
 KIFS_DIR("/etc/esysmgr/units")
 KIFS_DIR("/etc/confd")
