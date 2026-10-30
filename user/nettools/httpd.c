@@ -1563,6 +1563,9 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 static bool connection_write(httpd_connection*connection,httpd_server*server){
 	httpd_response*response=&connection->response;
 	for(;;){
+		if(connection->write_deadline&&monotonic_ms()>=connection->write_deadline){
+			errno=ETIMEDOUT;return false;
+		}
 		if(connection->output_offset<connection->output_length){
 			ssize_t sent=connection->transport_write(connection,
 				connection->output+connection->output_offset,
@@ -1580,6 +1583,7 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 		if(response->head||!response->body_length||connection->body_sent>=response->body_length){
 			if(response->chunked&&!response->head){
 				if(!output_text(connection,"0\r\n\r\n"))return false;
+				response->chunked=false;
 			}
 			if(connection->output_length)continue;
 			connection->body_sent=response->body_length;

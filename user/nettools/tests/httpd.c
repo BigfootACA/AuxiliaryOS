@@ -628,6 +628,14 @@ static void test_keepalive_and_scripts(void){
 		header_equals(&response_a,"Cache-Control","no-store");
 	if(!script_ok)dump_response("javascript", &response_a);
 	check(script_ok,"JavaScript route returns a chunked response");
+	int chunked_fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	bool chunked_keepalive=chunked_fd>=0&&
+		exchange(chunked_fd,"GET /custom-js HTTP/1.1\r\nHost: test\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200&&response_a.chunked&&
+		exchange(chunked_fd,"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+			"Connection: close\r\n\r\n",false,&response_b)==0&&response_b.status==200;
+	check(chunked_keepalive,"chunked keep-alive response completes and serves the next request");
+	if(chunked_fd>=0)close(chunked_fd);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==401&&
