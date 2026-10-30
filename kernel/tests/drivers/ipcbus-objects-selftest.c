@@ -13,14 +13,17 @@
 #include<kernel/core/sysrq.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/crypt/hash.h>
+#include<kernel/firmware/acpi-set.h>
 #include<kernel/firmware/table.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
 #include<kernel/storage/block.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
+#include"../../firmware/acpi/object-private.h"
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
@@ -301,9 +304,9 @@ static void object_device_free(device*dev){
 	if(!dev->bus_registered||!device_unregister(dev))free(dev);
 }
 
-static int identity_method(const char*path,const char*name,const void*request,size_t request_len,
-	size_t*reply_len){
-	perm_cred cred={.uid=0,.gid=0};
+static int identity_method_as(uid_t uid,const char*path,const char*name,const void*request,
+	size_t request_len,size_t*reply_len){
+	perm_cred cred={.uid=uid,.gid=0};
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
@@ -316,6 +319,11 @@ static int identity_method(const char*path,const char*name,const void*request,si
 	if(r)return r;
 	*reply_len=call.reply_len;
 	return status<0?-status:0;
+}
+
+static int identity_method(const char*path,const char*name,const void*request,size_t request_len,
+	size_t*reply_len){
+	return identity_method_as(0,path,name,request,request_len,reply_len);
 }
 
 static bool view_has_string(ipcbus_view array,const char*want){
@@ -1879,6 +1887,283 @@ static int sysfs_bytes(const char*path,void*buffer,size_t capacity,size_t*length
 	return r;
 }
 
+static ipcbus_view acpi_row(ipcbus_view rows,const char*signature,int64_t instance){
+	for(size_t i=0;i<ipcbus_view_count(rows);i++){
+		ipcbus_view row=ipcbus_view_at(rows,i);
+		const char*value=ipcbus_view_string(ipcbus_view_get(row,"signature"),NULL);
+		int64_t current;
+		if(value&&!strcmp(value,signature)&&
+		   ipcbus_view_int(ipcbus_view_get(row,"instance"),&current)&&current==instance)return row;
+	}
+	return (ipcbus_view){0};
+}
+
+static int recv_changed_name(ipcbus_kconn*conn,const char*want,int timeout_ms){
+	struct ipcbus_recv_ent ent;
+	size_t got;
+	int r=0;
+	for(unsigned i=0;i<16;i++){
+		if((r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got))||!got)break;
+		if(ent.type==IPCBUS_MSG_CHANGED){
+			const char*name=ipcbus_view_string(ipcbus_kconn_value(conn,&ent),NULL);
+			r=name&&!strcmp(name,want)?0:EAGAIN;
+		}else r=EAGAIN;
+		if(ent.off!=IPCBUS_OFF_NONE)
+			(void)ipcbus_kconn_recv(conn,&ent.handle,1,NULL,0,0,&got);
+		if(!r)break;
+	}
+	return r;
+}
+
+static acpi_snapshot*acpi_object_fixture(void){
+	uint8_t fadt[sizeof(acpi_fadt_links)-sizeof(acpi_header)]={0};
+	uint8_t dsdt[8]={0x10,0x20,0x30,0x40};
+	uint8_t facs[64]={0};
+	uint8_t ssdt_first[8]={1,2,3,4,5,6,7,8};
+	uint8_t ssdt_second[16]={9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
+	acpi_table_identity identity;
+	acpi_set_default_identity(&identity);
+	memcpy(identity.oem_id,"AUXTST",sizeof(identity.oem_id));
+	memcpy(identity.oem_table_id,"AUXTBL01",sizeof(identity.oem_table_id));
+	acpi_set_builder*builder=acpi_set_create(&identity);
+	if(!builder)return NULL;
+	acpi_table_token facp=0,dsdt_table=0,facs_table=0,first=0,second=0;
+	memcpy(facs,"FACS",4);
+	uint32_t facs_length=sizeof(facs);
+	memcpy(facs+4,&facs_length,sizeof(facs_length));
+	int r=acpi_set_add_table(builder,"FACP",6,fadt,sizeof(fadt),&facp);
+	if(!r)r=acpi_set_add_table(builder,"DSDT",2,dsdt,sizeof(dsdt),&dsdt_table);
+	if(!r)r=acpi_set_add_facs(builder,facs,sizeof(facs),&facs_table);
+	if(!r)r=acpi_set_add_table(builder,"SSDT",2,ssdt_first,sizeof(ssdt_first),&first);
+	if(!r)r=acpi_set_add_table(builder,"SSDT",2,ssdt_second,sizeof(ssdt_second),&second);
+	if(!r)r=acpi_set_link(builder,facp,ACPI_TABLE_LINK_DSDT,dsdt_table);
+	if(!r)r=acpi_set_link(builder,facp,ACPI_TABLE_LINK_FACS,facs_table);
+	acpi_snapshot*snapshot=r?NULL:acpi_set_finish(builder);
+	acpi_set_destroy(builder);
+	return snapshot;
+}
+
+static void acpi_object_tests(void){
+	static const char path[]="/kernel/firmware/acpi";
+	acpi_snapshot*original=NULL,*fixture=NULL;
+	ipcbus_view summary,rows,row;
+	file*fo=NULL,*snapshot_file=NULL;
+	shmem_kmapping*map=NULL;
+	void*address=NULL;
+	unsigned seals=0;
+	size_t length=0,rlen=0;
+	int64_t generation=0,count=0,bytes=0,wanted=0;
+	uint64_t original_generation=0,fixture_generation=0;
+	uint8_t digest[CRYPTO_SHA256_DIGEST_SIZE]={0};
+	const uint8_t*row_hash;
+	bool digest_valid=false;
+	ipcbus_writer w;
+	const void*data;
+	int r=firmware_tables_init();
+	check(!r,"initialize ACPI providers before testing their object");
+	original=acpi_snapshot_get(&original_generation);
+	check(original!=NULL,"retain the boot ACPI set for object replacement tests");
+	if(!original)return;
+	acpi_table_provenance source=acpi_snapshot_provenance(original);
+	check(source==ACPI_TABLE_GENERATED||source==ACPI_TABLE_INCOMING,
+		"the boot ACPI set identifies its shared registry origin");
+	check(file_open(NULL,&fo,"/firmware/acpi/generated",FILE_READ)==ENOENT,
+		"remove the private generated-table sysfs file");
+	if(fo)file_unref(fo),fo=NULL;
+	fixture=acpi_object_fixture();
+	check(fixture!=NULL,"build a generated ACPI set with duplicate signatures");
+	if(!fixture)goto restore;
+	check(acpi_snapshot_provenance(fixture)==ACPI_TABLE_GENERATED&&
+		acpi_snapshot_table_count(fixture)==6,
+		"the fixture inventories XSDT, FADT, duplicate SSDTs, DSDT and FACS");
+	check(!acpi_snapshot_publish(fixture),
+		"publish the fixture through the same table registry");
+	acpi_snapshot*current=acpi_snapshot_get(&fixture_generation);
+	acpi_snapshot_unref(current);
+	check(!object_property(path,"Tables",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"bytes"),&bytes)&&
+		generation==(int64_t)fixture_generation&&fixture_generation>original_generation&&
+		count==6&&bytes>0,
+		"ACPI Tables summarizes the current generation and bounded row bytes");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Tables");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	rows=ipcbus_view_root(reply,rlen,NULL);
+	check(!r&&ipcbus_view_type(rows)==IPCBUS_TYPE_ARRAY&&ipcbus_view_count(rows)==6,
+		"ACPI Snapshot returns one row for every table instance");
+	row=acpi_row(rows,"SSDT",1);
+	if(check(row.at!=NULL,"find the first duplicate SSDT instance")){
+		check(ipcbus_view_int(ipcbus_view_get(row,"length_bytes"),&wanted)&&
+			wanted==(int64_t)(sizeof(acpi_header)+sizeof(uint8_t[8]))&&
+			view_is_string(ipcbus_view_get(row,"oem_id"),"AUXTST")&&
+			view_is_string(ipcbus_view_get(row,"oem_table_id"),"AUXTBL01")&&
+			view_is_string(ipcbus_view_get(row,"source"),"generated"),
+			"the first SSDT row preserves identity, length and table origin");
+		row_hash=ipcbus_view_blob(ipcbus_view_get(row,"sha256"),&length);
+		check(row_hash&&length==sizeof(digest),"the SSDT row carries a SHA-256 digest");
+		if(row_hash&&length==sizeof(digest)){
+			memcpy(digest,row_hash,sizeof(digest));
+			digest_valid=true;
+		}
+	}
+	row=acpi_row(rows,"SSDT",2);
+	if(check(row.at!=NULL,"find the second duplicate SSDT instance")){
+		check(ipcbus_view_int(ipcbus_view_get(row,"length_bytes"),&wanted)&&
+			wanted==(int64_t)(sizeof(acpi_header)+sizeof(uint8_t[16])),
+			"the second SSDT instance is identified independently by length");
+	}
+	row=acpi_row(rows,"FACS",1);
+	check(row.at!=NULL&&view_is_string(ipcbus_view_get(row,"oem_id"),"")&&
+		view_is_string(ipcbus_view_get(row,"oem_table_id"),""),
+		"FACS is selectable without inventing ACPI header identifiers");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Tables");
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation-1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EAGAIN,"ACPI Snapshot rejects a stale table-set generation");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Missing");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==ENOENT,"ACPI Snapshot rejects an absent bulk property");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"SSDT");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	if(!r){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		ipcbus_view reply_view=ipcbus_view_root(reply,rlen,&fdset);
+		ipcbus_shm_ref shm={0};
+		int64_t schema=0,table_generation=0,reply_instance=0;
+		const void*reply_hash;
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),&table_generation)&&
+			table_generation==generation&&
+			view_is_string(ipcbus_view_get(reply_view,"signature"),"SSDT")&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),&reply_instance)&&reply_instance==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"length_bytes"),&wanted)&&
+			wanted==(int64_t)(sizeof(acpi_header)+8)&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&!shm.writable&&
+			!shm.offset&&shm.size==(uint64_t)wanted,
+			"ReadTable returns the selected sealed raw table bytes");
+		reply_hash=ipcbus_view_blob(ipcbus_view_get(reply_view,"sha256"),&length);
+		check(digest_valid&&reply_hash&&length==sizeof(digest)&&
+			!memcmp(reply_hash,digest,sizeof(digest)),
+			"ReadTable and the inventory hash the same table bytes");
+	}
+	{
+		unsigned mode=0;
+		check(!list_mode(path,"ReadTable",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+			"raw ACPI table reads remain restricted to firmware readers");
+		check(!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0555,
+			"ACPI table inventory snapshots are readable metadata");
+		check(!list_mode(path,"Tables",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0444,
+			"ACPI table inventory metadata is public");
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"SSDT");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method_as(1234,path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EACCES,"a non-root caller cannot read raw ACPI tables");
+	check(!object_property(path,"Capabilities",&summary)&&
+		view_has_string(ipcbus_view_get(summary,"properties"),"Tables")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"ReadTable")&&
+		view_has_string(ipcbus_view_get(summary,"channels"),"Changed"),
+		"ACPI capabilities expose the implemented properties, methods and channel");
+	const acpi_node*second=acpi_snapshot_table_find(fixture,"SSDT",2);
+	check(second!=NULL,"select a duplicate table directly from the registry");
+	if(second&&!acpi_snapshot_table_file(fixture,second,&length,&snapshot_file)){
+		check(length==second->length&&!shmem_get_seals(snapshot_file,&seals)&&
+			(seals&(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL))==
+			(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL),
+			"the raw table snapshot is sealed against resize");
+		if(!shmem_kmap(snapshot_file,0,length,false,&map,&address)){
+			check(!memcmp(address,acpi_node_bytes(fixture,second),length),
+				"the sealed snapshot contains the selected duplicate table");
+		}
+	}
+	if(map)shmem_kunmap(map),map=NULL;
+	if(snapshot_file)file_unref(snapshot_file),snapshot_file=NULL;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"NOPE");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==ENOENT,"ReadTable reports an absent signature");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"SSDT");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,3);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==ENOENT,"ReadTable reports an absent duplicate instance");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"SSDT");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,0);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"ReadTable requires a positive table instance");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"signature");ipcbus_write_string(&w,"SSDT");
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"extra");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"ReadTable",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"ReadTable rejects unknown request members");
+restore:
+	if(fixture){
+		ipcbus_kconn*conn=NULL;
+		ipcbus_ksub*sub=NULL;
+		bool observing=!ipcbus_kconn_create(0,&conn)&&
+			!ipcbus_kconn_subscribe(conn,path,"Changed",0,&sub);
+		uint64_t current_generation=0;
+		int restored=acpi_snapshot_publish(original);
+		acpi_snapshot*current=acpi_snapshot_get(&current_generation);
+		check(!restored&&current==original&&current_generation>fixture_generation,
+			"restore the boot ACPI table set with a newer generation");
+		acpi_snapshot_unref(current);
+		if(observing)check(!recv_changed_name(conn,"Tables",1000),
+			"ACPI replacement notifies Changed subscribers");
+		if(sub)ipcbus_ksub_destroy(sub);
+		if(conn)ipcbus_kconn_destroy(conn);
+		acpi_snapshot_unref(fixture);
+	}
+	acpi_snapshot_unref(original);
+}
+
 static void firmware_fdt_object_tests(void){
 	static const char path[]="/kernel/firmware/fdt";
 	ipcbus_view info,summary;
@@ -2005,3 +2290,12 @@ static int ipcbus_device_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(ipcbus_device,"ipcbus-device","IPCBUS generic device identity",ipcbus_device_selftest,SELFTEST_DEFAULT);
+
+static int ipcbus_acpi_selftest(void){
+	passed=failed=0;
+	acpi_object_tests();
+	log_info("IPCBUS ACPI table object self test done: %u passed, %u failed",passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_acpi,"ipcbus-acpi","IPCBUS ACPI table object",ipcbus_acpi_selftest,SELFTEST_DEFAULT);

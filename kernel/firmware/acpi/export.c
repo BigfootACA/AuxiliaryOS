@@ -120,7 +120,7 @@ static int table_digest(const acpi_snapshot*snapshot,unsigned index,uint8_t dige
 }
 
 static int table_state_get(ipcbus_writer*w,const ipcbus_kread*read,void*context){
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	(void)read;
 	(void)context;
 	ipcbus_write_map_begin(w);
@@ -142,7 +142,7 @@ static int table_state_get(ipcbus_writer*w,const ipcbus_kread*read,void*context)
 }
 
 static int tables_get(ipcbus_writer*w,const ipcbus_kread*read,void*context){
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	(void)read;
 	(void)context;
 	ipcbus_write_map_begin(w);
@@ -285,7 +285,7 @@ static int read_table(ipcbus_kcall*call,void*context){
 	if(!signature||signature_length!=4||!safe_signature(signature)||
 		!ipcbus_view_int(ipcbus_view_get(request,"instance"),&instance)||
 		instance<1||instance>UINT16_MAX)return -EINVAL;
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot)return -ENOENT;
 	unsigned index=table_find(snapshot,signature,(unsigned)instance);
 	if(index==ACPI_NODE_ABSENT){
@@ -308,7 +308,7 @@ static int snapshot_tables(ipcbus_kcall*call,void*context){
 	ipcbus_view wanted=ipcbus_view_get(request,"generation");
 	if(wanted.at&&(!ipcbus_view_int(wanted,&generation)||generation<0))return -EINVAL;
 	if(generation&&generation!=ACPI_EXPORT_GENERATION)return -EAGAIN;
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot)return -ENOENT;
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
@@ -446,7 +446,7 @@ static unsigned compat_instance(const acpi_snapshot*snapshot,unsigned index){
 
 static int register_compat_tables(void){
 	if(boot_info.source!=BOOT_SOURCE_ACPI)return 0;
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot||acpi_snapshot_provenance(snapshot)!=ACPI_TABLE_INCOMING){
 		acpi_snapshot_unref(snapshot);
 		return 0;

@@ -24,7 +24,7 @@ static const efi_guid configuration_guids[]={
 static const efi_guid acpi_guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
 
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
-	acpi_snapshot*source=acpi_snapshot_get();
+	acpi_snapshot*source=acpi_snapshot_get(NULL);
 	if(!source)return 0;
 	acpi_region regions[ACPI_REGION_COUNT]={0};
 	int error=0;

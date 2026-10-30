@@ -65,7 +65,7 @@ bool acpi_interpreter_ready(void){
 }
 
 int acpi_interpreter_initialize(void){
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot)return ENOENT;
 	int error=acpi_interpreter_initialize_snapshot(snapshot);
 	acpi_snapshot_unref(snapshot);

@@ -20,7 +20,7 @@ acpi_snapshot*acpi_generate_physical(size_t*objects){
 }
 
 int acpi_generate_boot_source(void){
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(snapshot){
 		acpi_snapshot_unref(snapshot);
 		return 0;

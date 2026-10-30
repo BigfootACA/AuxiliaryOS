@@ -22,7 +22,7 @@ int acpi_input_initialize(uint64_t root){
 		return EEXIST;
 	}
 	spinlock_unlock(&input_lock);
-	acpi_snapshot*snapshot=acpi_snapshot_get();
+	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(snapshot&&acpi_snapshot_provenance(snapshot)==ACPI_TABLE_INCOMING){
 		spinlock_lock(&input_lock);
 		if(!input_snapshot)input_snapshot=acpi_snapshot_ref(snapshot);
@@ -33,7 +33,7 @@ int acpi_input_initialize(uint64_t root){
 	if(snapshot)acpi_snapshot_unref(snapshot);
 	int error=acpi_capture_boot_root(root);
 	if(error)return error;
-	snapshot=acpi_snapshot_get();
+	snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot||acpi_snapshot_provenance(snapshot)!=ACPI_TABLE_INCOMING){
 		if(snapshot)acpi_snapshot_unref(snapshot);
 		return EINVAL;

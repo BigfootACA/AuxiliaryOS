@@ -98,7 +98,7 @@ static int read_acpi(void*context,uint64_t address,void*buffer,size_t size){
 
 static void acpi_tests(efi_domain*a,efi_domain*b){
 	const efi_guid guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
-	acpi_snapshot*source=acpi_snapshot_get();
+	acpi_snapshot*source=acpi_snapshot_get(NULL);
 	uintn_t first=config_address(a,&guid),second=config_address(b,&guid);
 	if(!source){
 		check(!first&&!second,"do not advertise absent ACPI firmware");

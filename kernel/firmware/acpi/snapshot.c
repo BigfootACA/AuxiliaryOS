@@ -6,6 +6,10 @@
 
 static spinlock snapshot_lock=spinlock_initiator;
 static acpi_snapshot*published;
+static uint64_t published_generation;
+static spinlock observer_lock=spinlock_initiator;
+static acpi_snapshot_observer observer;
+static void*observer_context;
 
 const void*acpi_node_bytes(const acpi_snapshot*snapshot,const acpi_node*node){
 	size_t offset=node->offset;
@@ -87,20 +91,38 @@ size_t acpi_snapshot_size(const acpi_snapshot*snapshot,acpi_region_kind kind){
 	return snapshot&&(unsigned)kind<ACPI_REGION_COUNT?snapshot->graph.sizes[kind]:0;
 }
 
-acpi_snapshot*acpi_snapshot_get(void){
+acpi_snapshot*acpi_snapshot_get(uint64_t*generation){
 	spinlock_lock(&snapshot_lock);
 	acpi_snapshot*snapshot=acpi_snapshot_ref(published);
+	if(generation)*generation=published_generation;
 	spinlock_unlock(&snapshot_lock);
 	return snapshot;
 }
 
 int acpi_snapshot_publish(acpi_snapshot*snapshot){
+	acpi_snapshot_observer notify;
+	void*context;
+	acpi_snapshot*old;
 	if(!snapshot)return EINVAL;
 	spinlock_lock(&snapshot_lock);
-	int error=published?EEXIST:0;
-	if(!error)published=acpi_snapshot_ref(snapshot);
+	old=published;
+	if(++published_generation==0)published_generation=1;
+	published=acpi_snapshot_ref(snapshot);
 	spinlock_unlock(&snapshot_lock);
-	return error;
+	acpi_snapshot_unref(old);
+	spinlock_lock(&observer_lock);
+	notify=observer;
+	context=observer_context;
+	spinlock_unlock(&observer_lock);
+	if(notify)notify(context);
+	return 0;
+}
+
+void acpi_snapshot_set_observer(acpi_snapshot_observer callback,void*context){
+	spinlock_lock(&observer_lock);
+	observer=callback;
+	observer_context=context;
+	spinlock_unlock(&observer_lock);
 }
 
 acpi_table_provenance acpi_snapshot_provenance(const acpi_snapshot*snapshot){

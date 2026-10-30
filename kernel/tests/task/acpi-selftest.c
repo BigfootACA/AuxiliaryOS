@@ -335,6 +335,8 @@ static void copy_tests(acpi_fixture*fixture){
 	acpi_snapshot*snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
 	check(snapshot!=NULL,"capture an immutable ACPI source snapshot");
 	if(!snapshot)return;
+	check(acpi_snapshot_provenance(snapshot)==ACPI_TABLE_INCOMING,
+		"captured firmware tables carry their source before publication");
 	acpi_region regions[ACPI_REGION_COUNT]={0};
 	for(unsigned i=0;i<ACPI_REGION_COUNT;i++){
 		regions[i].size=acpi_snapshot_size(snapshot,i);
@@ -444,9 +446,14 @@ static int acpi_selftest(void){
 		free(fixture);
 	}
 	check(acpi_snapshot_publish(NULL)==EINVAL,"reject empty snapshot publication");
-	acpi_snapshot*source=acpi_snapshot_get();
+	uint64_t generation=0;
+	acpi_snapshot*source=acpi_snapshot_get(&generation);
 	if(source){
-		check(acpi_snapshot_publish(source)==EEXIST,"preserve an already published complete immutable ACPI generation");
+		uint64_t published=0;
+		acpi_snapshot*current=NULL;
+		check(!acpi_snapshot_publish(source)&&(current=acpi_snapshot_get(&published))&&
+			published>generation,"a complete replacement advances the published table generation");
+		acpi_snapshot_unref(current);
 		acpi_snapshot_unref(source);
 	}
 	export_tests();

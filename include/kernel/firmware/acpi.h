@@ -61,7 +61,9 @@ extern void acpi_snapshot_unref(acpi_snapshot*snapshot);
 extern size_t acpi_snapshot_size(const acpi_snapshot*snapshot,acpi_region_kind kind);
 /* Validation precedes every write; output regions must be disjoint. RSDP is at reclaim offset zero. */
 extern int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region regions[ACPI_REGION_COUNT]);
-extern acpi_snapshot*acpi_snapshot_get(void);
+/* A referenced snapshot and its generation are read atomically; @generation may be NULL. */
+extern acpi_snapshot*acpi_snapshot_get(uint64_t*generation);
+/* Replaces the published set and advances its boot-local generation. */
 extern int acpi_snapshot_publish(acpi_snapshot*snapshot);
 extern acpi_table_provenance acpi_snapshot_provenance(const acpi_snapshot*snapshot);
 

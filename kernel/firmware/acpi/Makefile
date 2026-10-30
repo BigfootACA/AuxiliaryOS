@@ -15,6 +15,6 @@ target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/resources.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/description.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/description-check.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/description-drivers.c.o
-target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/export.c.o
+target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/object.c.o
 $(O)/kernel/firmware/acpi/builtin.a: $(target-kernel-firmware-acpi)
 target-kernel += $(O)/kernel/firmware/acpi/builtin.a

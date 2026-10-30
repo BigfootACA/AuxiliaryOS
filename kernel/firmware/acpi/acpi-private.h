@@ -71,8 +71,11 @@ struct acpi_snapshot{
 	uint8_t bytes[];
 };
 
+typedef void(*acpi_snapshot_observer)(void*context);
+
 extern uint8_t acpi_checksum(const void*buffer,size_t size);
 extern int acpi_graph_discover(acpi_graph*graph,uint64_t root,acpi_source_read read,void*context);
 extern const void*acpi_node_bytes(const acpi_snapshot*snapshot,const acpi_node*node);
+extern void acpi_snapshot_set_observer(acpi_snapshot_observer observer,void*context);
 
 #endif
