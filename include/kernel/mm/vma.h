@@ -91,6 +91,8 @@ struct mm_notifier;
  * writes and trusts nobody else to, such as an IPC receive pool.
  */
 #define VM_NOWRITE   BIT(17)
+/* mlock: the region's present pages stay resident and are not migrated. */
+#define VM_LOCKED    BIT(18)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
@@ -158,6 +160,8 @@ struct mm_struct{
 	// one OOM event already selected this shared address space
 	bool oom_victim;
 	bool nondumpable;
+	/* MCL_FUTURE: regions mapped later are born locked. */
+	bool lock_future;
 };
 #define HAVE_mm_struct
 #endif
@@ -249,6 +253,17 @@ extern int mm_break_cow(mm_struct*mm,vm_area*area,uintn_t addr);
 
 // kernel/mm/vma.c: change the protection of an existing range
 extern int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot);
+
+/* Release present pages while keeping the regions themselves. */
+extern int mm_discard_area(mm_struct*mm,uintn_t start,size_t len);
+/* Set or clear VM_LOCKED, faulting pages in when locking. */
+extern int mm_lock_area(mm_struct*mm,uintn_t start,size_t len,bool lock);
+extern int mm_lock_future(mm_struct*mm,bool enable);
+extern void mm_lock_all(mm_struct*mm,bool current,bool future,bool lock);
+/* Residency of each page in vec, as mincore(2) reports it. */
+extern int mm_mincore_pages(
+	mm_struct*mm,uintn_t start,size_t len,unsigned char*vec
+);
 
 // kernel/mm/vma.c: move a mapping, growing or shrinking it
 extern uintn_t mm_remap_area(

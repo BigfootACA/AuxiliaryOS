@@ -237,7 +237,7 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 		if(!has_bit(modes,mode))continue;
 		if((l=list_first(mm->areas)))do{
 			container_val(a,l,vm_area,node);
-			if(has_bit(a->flags,VM_PINNED))continue;
+			if(has_bit(a->flags,VM_PINNED|VM_LOCKED))continue;
 			if(mode==MM_RECLAIM_FILE){
 				if(!a->backing||has_bit(a->prot,VM_WRITE)||has_bit(a->flags,VM_PFNMAP))continue;
 			}else if(!has_bit(a->flags,VM_ANON)||has_bit(a->flags,VM_SHARED))continue;
@@ -334,7 +334,7 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,va);
 	if(
-		!a||has_bit(a->flags,VM_PINNED)||!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3||
+		!a||has_bit(a->flags,VM_PINNED|VM_LOCKED)||!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3||
 		!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))||!page_owner_read(old,&owner,&owner_va)||owner!=mm||owner_va!=va
 	){
 		spinlock_unlock(&mm->lock);
