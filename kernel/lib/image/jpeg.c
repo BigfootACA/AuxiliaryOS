@@ -277,7 +277,7 @@ static int jpeg_info(
 	const image_input*input,const image_limits*limits,inspected_image*out
 ){
 	inspected_image image={0};
-	int result=0;
+	volatile int result=0;
 	if(input->size>ULONG_MAX)return EFBIG;
 	jpeg_context*context=calloc(1,sizeof(*context));
 	if(!context)return ENOMEM;
