@@ -202,17 +202,13 @@ static intn_t sys_shmat(uintn_t id,uintn_t address,uintn_t flags,uintn_t a3,uint
 	segment->atime=shm_now();
 	segment->lpid=shm_pid();
 	spinlock_unlock(&shm_lock);
-	if(!address){
-		if(!(address=mm_find_free_area(current->mm,0,length))){
-			file_unref(fo);
-			return -ENOMEM;
-		}
-	}else if(!(flags&SHM_REMAP)&&mm_find_free_area(current->mm,address,length)!=address){
-		/* Without SHM_REMAP an attach never replaces an existing mapping. */
-		file_unref(fo);
-		return -EINVAL;
+	if(address&&(flags&SHM_REMAP))
+		r=mm_map_area(current->mm,address,length,prot,VM_SHARED|VM_FIXED,fo,0);
+	else{
+		r=mm_map_area_unmapped(current->mm,address,length,prot,
+			VM_SHARED|(address?VM_FIXED:0),fo,0,&address);
+		if(r==EEXIST)r=EINVAL;
 	}
-	r=mm_map_area(current->mm,address,length,prot,VM_SHARED|VM_FIXED,fo,0);
 	file_unref(fo);
 	if(r!=0)return -r;
 	return (intn_t)address;

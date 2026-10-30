@@ -345,26 +345,21 @@ uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t len){
 	return cur;
 }
 
-uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len){
-	if(!mm||!len||len>UINTN_MAX-(PAGE_SIZE-1))return 0;
-	spinlock_lock(&mm->lock);
-	uintn_t address=find_free_area_locked(mm,hint,len);
-	spinlock_unlock(&mm->lock);
-	return address;
-}
-
 int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
 	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address
 ){
 	vm_area*a;
 	uintn_t start;
-	if(!mm||!address||!len||len>UINTN_MAX-(PAGE_SIZE-1)||flags&VM_FIXED)return EINVAL;
+	bool exact=flags&VM_FIXED;
+	if(!mm||!address||!len||len>UINTN_MAX-(PAGE_SIZE-1))return EINVAL;
+	if(exact&&(!hint||hint%PAGE_SIZE))return EINVAL;
 	if(!(a=zalloc(sizeof(*a))))return ENOMEM;
 	len=round_up(len,PAGE_SIZE);
 	a->prot=prot,a->flags=flags,a->offset=offset;
 	a->backing=backing?file_ref(backing):NULL;
 	spinlock_lock(&mm->lock);
 	start=find_free_area_locked(mm,hint,len);
+	if(exact&&start!=hint)start=0;
 	if(start){
 		a->start=start,a->end=start+len;
 		insert_area_locked(mm,a);
@@ -373,7 +368,7 @@ int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
 	if(!start){
 		if(a->backing)file_unref(a->backing);
 		free(a);
-		return ENOMEM;
+		return exact?EEXIST:ENOMEM;
 	}
 	*address=start;
 	return 0;

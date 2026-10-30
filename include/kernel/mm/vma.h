@@ -197,15 +197,12 @@ extern int mm_map_area(
 	off_t offset
 );
 
-/* Choose and insert a non-replacing region while holding mm->lock. */
+/* Choose/insert under mm->lock; VM_FIXED requires the exact hint, no replace. */
 extern int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
 	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address);
 
 // kernel/mm/vma.c: remove a range, splitting regions that only partly overlap
 extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
-
-// kernel/mm/vma.c: find a free run of len bytes, 0 when there is none
-extern uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len);
 
 // kernel/mm/vma.c: map one page of a region, used by the fault handler
 extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);

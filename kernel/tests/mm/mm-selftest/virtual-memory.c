@@ -209,10 +209,13 @@ void test_vma(void){
 	check(mm_find_area(mm,base)!=NULL,"the head survives the hole");
 	check(mm_find_area(mm,base+PAGE_SIZE)==NULL,"the hole itself is gone");
 	check(mm_find_area(mm,base+2*PAGE_SIZE)!=NULL,"the tail survives the hole");
-	// a free address has to come back page aligned and outside every region
-	addr=mm_find_free_area(mm,0,PAGE_SIZE);
-	check(addr!=0&&(addr%PAGE_SIZE)==0,"find a free area");
-	check(mm_find_area(mm,addr)==NULL,"the free area really is free");
+	check(!mm_map_area_unmapped(mm,0,PAGE_SIZE,VM_READ,
+		VM_PRIVATE|VM_ANON,NULL,0,&addr),"allocate a free area atomically");
+	check(addr!=0&&(addr%PAGE_SIZE)==0,"the new area is page aligned");
+	check(mm_find_area(mm,addr)!=NULL,"the new area is already reserved");
+	check(mm_map_area_unmapped(mm,addr,PAGE_SIZE,VM_READ,
+		VM_PRIVATE|VM_ANON|VM_FIXED,NULL,0,&addr)==EEXIST,
+		"exact allocation never replaces an occupied range");
 	/*
 	 * Tearing the address space down has to give its data pages back. The
 	 * page tables that described them come back too, but they were not

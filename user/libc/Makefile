@@ -108,3 +108,8 @@ target-user-mmap-thread-selftest += $(O)/user/libc/tests/mmap-thread-selftest.c.
 $(O)/user/mmap-thread-selftest.elf: $(target-user-mmap-thread-selftest)
 mmap-thread-selftest: $(O)/user/mmap-thread-selftest.elf
 .PHONY: mmap-thread-selftest
+
+target-user-shmat-thread-selftest += $(O)/user/libc/tests/shmat-thread-selftest.c.o
+$(O)/user/shmat-thread-selftest.elf: $(target-user-shmat-thread-selftest)
+shmat-thread-selftest: $(O)/user/shmat-thread-selftest.elf
+.PHONY: shmat-thread-selftest
