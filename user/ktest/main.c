@@ -4713,8 +4713,9 @@ static void test_mount_statfs(void){
 		"mount rejects unknown flag bits"
 	);
 	check(
-		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",MS_BIND,0,0)==-EOPNOTSUPP,
-		"mount reports a known unsupported mount operation"
+		syscall(SYS_MOUNT, 0, (uintn_t)target, (uintn_t)"tmpfs", MS_BIND,
+			0, 0) == -EINVAL,
+		"mount bind requires a source"
 	);
 	check(
 		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",0,1,0)==-EFAULT,
@@ -4975,8 +4976,9 @@ static void test_mount_statfs(void){
 	}
 	free(mount_info);
 	check(
-		syscall(SYS_UMOUNT2,(uintn_t)target,MNT_DETACH,0,0,0,0)==-EOPNOTSUPP,
-		"umount2 reports a known unsupported detach"
+		syscall(SYS_UMOUNT2, (uintn_t)target, MNT_FORCE, 0, 0, 0, 0) ==
+			-EOPNOTSUPP,
+		"umount2 reports an unsupported forced detach"
 	);
 	check(
 		syscall(SYS_UMOUNT2,(uintn_t)target,16,0,0,0,0)==-EINVAL,

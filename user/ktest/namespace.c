@@ -163,7 +163,7 @@ static void test_pidfd(void){
 static void test_waitid(void){
 	int ready[2],pidfd,status;
 	siginfo_t si;
-	pid_t pid,parent;
+	pid_t pid, parent, reaped;
 	if(pipe(ready))return;
 	pid=fork();
 	if(pid==0){
@@ -215,6 +215,8 @@ static void test_waitid(void){
 		close(ready[1]);
 		check(read_pipe(ready[0],'r'),"waitid: live child is ready");
 		close(ready[0]);
+		while ((reaped = waitpid(-1, NULL, WNOHANG)) > 0)
+			(void)reaped;
 		memzero(&si,sizeof(si));
 		si.si_signo=0x7f;
 		check(waitid(P_ALL,0,&si,WEXITED|WNOHANG)==0&&
