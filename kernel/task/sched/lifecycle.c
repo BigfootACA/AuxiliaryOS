@@ -543,7 +543,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(!fo)return -EBADF;
 		if(!pidfd_is_file(fo)){
 			file_unref(fo);
-			return -EINVAL;
+			return -EBADF;
 		}
 		pinned=pidfd_get_task(fo);
 		file_unref(fo);

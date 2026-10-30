@@ -520,12 +520,15 @@ static intn_t sys_waitid(
 	mm_struct*mm=current_mm();
 	intn_t r;
 	(void)rusage;(void)a5;
-	if(options&~((uintn_t)(WNOHANG|WEXITED|WSTOPPED|WCONTINUED|WNOWAIT)))
+	options=(uint32_t)options;
+	if(options&~((uintn_t)(WNOHANG|WEXITED|WSTOPPED|WCONTINUED|WNOWAIT|
+		__WNOTHREAD|__WALL|__WCLONE)))
 		return -EINVAL;
 	if(!(options&(WEXITED|WSTOPPED|WCONTINUED)))return -EINVAL;
 	if(idtype>P_PIDFD)return -EINVAL;
 	if(idtype==P_PID&&(intn_t)id<=0)return -EINVAL;
 	if(idtype==P_PGID&&(intn_t)id<0)return -EINVAL;
+	if(idtype==P_PIDFD&&(intn_t)id<0)return -EINVAL;
 	memzero(&info,sizeof(info));
 	r=task_waitid((int)idtype,(pid_t)(intn_t)id,&info,(int)options);
 	if(r==0&&infop&&(!mm||mm_copy_to_user(mm,infop,&info,sizeof(info))!=0))

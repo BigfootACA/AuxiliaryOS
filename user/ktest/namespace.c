@@ -166,9 +166,36 @@ static void test_pidfd(void){
 }
 
 static void test_waitid(void){
-	int ready[2],pidfd,status;
+	int fds[2],ready[2],pidfd,parent_fd,status;
 	siginfo_t si;
 	pid_t pid, parent, reaped;
+	parent=getppid();
+	if(pipe(fds))return;
+	parent_fd=(int)syscall(SYS_pidfd_open,(uintn_t)parent,0);
+	check(waitid(99,0,&si,0x04000000|WEXITED)==-1&&errno==EINVAL,
+		"waitid: bad options win over an unknown selector");
+	check(waitid(P_PIDFD,fds[0],&si,0x04000000|WEXITED)==-1&&errno==EINVAL,
+		"waitid: bad options win over a descriptor lookup");
+	check(waitid(P_PIDFD,fds[0],&si,0)==-1&&errno==EINVAL,
+		"waitid: missing event bits win over a descriptor lookup");
+	check(waitid(99,0,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: unknown selector is EINVAL");
+	check(waitid(P_PID,0,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: non-positive P_PID is EINVAL");
+	check(waitid(P_PGID,-1,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: negative P_PGID is EINVAL");
+	check(waitid(P_PIDFD,-1,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: negative P_PIDFD is EINVAL");
+	check(waitid(P_PIDFD,0x7fffffff,&si,WEXITED)==-1&&errno==EBADF,
+		"waitid: a bad pidfd is EBADF");
+	check(waitid(P_PIDFD,fds[0],&si,WEXITED)==-1&&errno==EBADF,
+		"waitid: a non-pidfd descriptor is EBADF");
+	if(parent_fd>=0)check(waitid(P_PIDFD,parent_fd,&si,WEXITED)==-1&&
+		errno==ECHILD,"waitid: a non-child pidfd is ECHILD");
+	else check(false,"waitid: open the parent pidfd");
+	if(parent_fd>=0)close(parent_fd);
+	close(fds[0]);
+	close(fds[1]);
 	if(pipe(ready))return;
 	pid=fork();
 	if(pid==0){
@@ -233,13 +260,14 @@ static void test_waitid(void){
 		(void)waitpid(pid,&status,0);
 	}else close(ready[0]),close(ready[1]);
 
-	parent=getppid();
 	check(waitid(P_ALL,0,&si,WEXITED|WNOHANG)==-1&&errno==ECHILD,
 		"waitid: P_ALL with no children is ECHILD");
-	check(waitid(99,0,&si,WEXITED)==-1&&errno==EINVAL,
-		"waitid: invalid selector is EINVAL");
-	check(waitid(P_PID,0,&si,WEXITED)==-1&&errno==EINVAL,
-		"waitid: non-positive P_PID is EINVAL");
+	check(waitid(P_ALL,0,&si,WEXITED|__WNOTHREAD)==-1&&errno==ECHILD,
+		"waitid: __WNOTHREAD is accepted");
+	check(waitid(P_ALL,0,&si,WEXITED|__WALL)==-1&&errno==ECHILD,
+		"waitid: __WALL is accepted");
+	check(waitid(P_ALL,0,&si,WEXITED|__WCLONE)==-1&&errno==ECHILD,
+		"waitid: __WCLONE is accepted");
 	check(waitid(P_PID,parent,&si,WEXITED)==-1&&errno==ECHILD,
 		"waitid: a non-child is ECHILD");
 }
