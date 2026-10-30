@@ -35,11 +35,6 @@ static uint64_t wall_ms(void){
 	return (uint64_t)wall.tv_sec*1000U+(uint64_t)wall.tv_nsec/1000000U;
 }
 
-static bool unicast(uint32_t address){
-	return address&&address!=UINT32_MAX&&(address>>24)&&
-		(address>>28)!=0xeU;
-}
-
 static void format_v4(uint32_t address,char*out,size_t size){
 	snprintf(out,size,"%u.%u.%u.%u",address>>24,(address>>16)&255,
 		(address>>8)&255,address&255);
@@ -49,7 +44,7 @@ static int read_v4(const cJSON*json,const char*name,uint32_t*address){
 	const cJSON*item=cJSON_GetObjectItemCaseSensitive(json,name);
 	uint32_t value;
 	if(!cJSON_IsString(item)||inet_pton(AF_INET,item->valuestring,
-		&value)!=1||!unicast(ntohl(value)))return EINVAL;
+		&value)!=1||!dhcp_address_unicast(ntohl(value)))return EINVAL;
 	*address=ntohl(value);
 	return 0;
 }
@@ -60,8 +55,8 @@ int dhcp_lease_save(const dhcp_client*c){
 	uint64_t now=net_now_ms(),wall=wall_ms(),elapsed,duration=0;
 	size_t length;
 	int r;
-	if(!c->lease_valid||!unicast(c->lease.address_raw)||!c->lease.prefix||
-	   c->lease.prefix>32||!unicast(c->lease.server_raw))return EINVAL;
+	if(!c->lease_valid||!dhcp_address_usable(c->lease.address_raw,
+	   c->lease.prefix)||!dhcp_address_unicast(c->lease.server_raw))return EINVAL;
 	if(!wall||now<c->lease.acquired_ms)return EINVAL;
 	elapsed=now-c->lease.acquired_ms;
 	if(wall<elapsed)return EINVAL;
@@ -121,7 +116,9 @@ int dhcp_lease_restore(dhcp_client*c,const char*buffer,size_t length,
 		r=EINVAL;goto out;
 	}
 	prefix=net_json_int(json,"prefix",0,0,32);
-	if(!prefix){r=EINVAL;goto out;}
+	if(!prefix||!dhcp_address_usable(address,(unsigned)prefix)){
+		r=EINVAL;goto out;
+	}
 	infinite=cJSON_GetObjectItemCaseSensitive(json,"infinite");
 	if(!cJSON_IsBool(infinite)){r=EINVAL;goto out;}
 	acquired=net_json_i64(json,"acquired_wall_ms",-1,1,INT64_MAX);

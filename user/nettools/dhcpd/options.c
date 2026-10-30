@@ -48,9 +48,18 @@ static bool has_option(const dhcp_packet*packet,uint8_t code){
 	return false;
 }
 
-static bool unicast(uint32_t address){
+bool dhcp_address_unicast(uint32_t address){
 	return address!=0&&address!=UINT32_MAX&&(address>>24)!=0&&
-		(address>>28)!=0xeU;
+		(address>>24)!=127&&(address>>28)<0xeU;
+}
+
+bool dhcp_address_usable(uint32_t address,unsigned prefix){
+	uint32_t mask,network,broadcast;
+	if(prefix<1||prefix>32||!dhcp_address_unicast(address))return false;
+	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
+	network=address&mask;
+	broadcast=network|~mask;
+	return address!=network&&(prefix==32||address!=broadcast);
 }
 
 static void format_v4(uint32_t address,char*out,size_t size){
@@ -97,7 +106,7 @@ static int addresses(const dhcp_packet*packet,uint8_t code,
 	if(used/4>capacity)return ENOSPC;
 	for(size_t at=0;at<used;at+=4){
 		uint32_t address=read_be32(data+at);
-		if(!unicast(address))return EBADMSG;
+		if(!dhcp_address_unicast(address))return EBADMSG;
 		format_v4(address,out[count++],INET_ADDRSTRLEN);
 	}
 	*length=count;
@@ -190,7 +199,7 @@ static int parse_routes(const uint8_t*data,size_t used,dhcp_lease*lease){
 		for(uint8_t i=0;i<octets;i++)address=address<<8|data[at++];
 		address<<=(4U-octets)*8U;
 		gateway=read_be32(data+at);at+=4;
-		if(!unicast(gateway))return EBADMSG;
+		if(!dhcp_address_unicast(gateway))return EBADMSG;
 		if(!width){
 			if(have_default)return EBADMSG;
 			have_default=true;default_gateway=gateway;
@@ -265,14 +274,32 @@ int dhcp_packet_server_id(const dhcp_packet*packet,uint32_t*server){
 	int r=scalar(packet,54,4,&value);
 	if(r)return r;
 	*server=read_be32(value);
-	return unicast(*server)?0:EBADMSG;
+	return dhcp_address_unicast(*server)?0:EBADMSG;
+}
+
+int dhcp_packet_lease_prefix(const dhcp_packet*packet,
+	const dhcp_client*client,unsigned*prefix){
+	const uint8_t*value=NULL;
+	unsigned value_prefix;
+	int r=scalar(packet,1,4,&value);
+	if(!r){
+		value_prefix=mask_prefix(read_be32(value));
+		if(value_prefix>32)return EBADMSG;
+	}else if(r!=ENOENT)return r;
+	else if(client&&client->lease.prefix&&
+		client->lease.address_raw==packet->yiaddr)
+		value_prefix=client->lease.prefix;
+	else return EBADMSG;
+	if(!value_prefix)return EBADMSG;
+	*prefix=value_prefix;
+	return 0;
 }
 
 int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	dhcp_lease*lease,uint64_t now){
 	const dhcp_option*domain;
 	const uint8_t*value=NULL;
-	uint32_t mask=0,lease_seconds,broadcast;
+	uint32_t lease_seconds,broadcast;
 	uint64_t lease_ms,t1_ms,t2_ms;
 	uint64_t t1=0,t2=0;
 	int r;
@@ -284,17 +311,11 @@ int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	lease->address_raw=packet->yiaddr;
 	lease->acquired_ms=now;
 	if((r=scalar(packet,54,4,&value)))return EBADMSG;
-	if(!unicast(read_be32(value)))return EBADMSG;
+	if(!dhcp_address_unicast(read_be32(value)))return EBADMSG;
 	lease->server_raw=read_be32(value);
 	format_v4(read_be32(value),lease->server,INET_ADDRSTRLEN);
-	r=scalar(packet,1,4,&value);
-	if(!r){
-		mask=read_be32(value);
-		if((lease->prefix=mask_prefix(mask))>32)return EBADMSG;
-	}else if(r!=ENOENT)return r;
-	else if(c&&c->lease_valid&&c->lease.address_raw==packet->yiaddr)
-		lease->prefix=c->lease.prefix;
-	else return EBADMSG;
+	if((r=dhcp_packet_lease_prefix(packet,c,&lease->prefix)))return r;
+	if(!dhcp_address_usable(packet->yiaddr,lease->prefix))return EBADMSG;
 	if((r=scalar(packet,51,4,&value)))return EBADMSG;
 	lease_seconds=read_be32(value);
 	if(!lease_seconds)return EBADMSG;

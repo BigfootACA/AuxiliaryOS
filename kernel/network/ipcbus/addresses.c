@@ -35,7 +35,8 @@ static int net_bus_parse_address_spec(ipcbus_view spec,
 	if(!(text=net_bus_arg_string(spec,"address",NULL))||!text[0])
 		return EINVAL;
 	if(family==4){
-		if(prefix>32||net_bus_parse_ipv4(text,&out->v4))return EINVAL;
+		if(net_bus_parse_ipv4(text,&out->v4)||
+		   !ipv4_address_usable(out->v4,(unsigned)prefix))return EINVAL;
 	}else if(net_bus_parse_ipv6(text,&out->v6))return EINVAL;
 	out->family=(uint8_t)family;
 	out->prefix=(unsigned)prefix;

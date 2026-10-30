@@ -89,6 +89,7 @@ extern void ipv4_device_cleanup(net_device*dev);
 extern int ipv4_address_snapshot(
 	ipv4_address_info*out,size_t capacity,size_t*written,size_t*total
 );
+extern bool ipv4_address_usable(uint32_t address,unsigned prefix);
 
 extern int ipv4_route_add(const ipv4_route_info*route);
 extern int ipv4_route_add_owned(

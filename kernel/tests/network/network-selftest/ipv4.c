@@ -151,6 +151,15 @@ int network_selftest_ipv4(void){
 	bool registered=false,address_added=false;
 	int failed=0,socket_error=0;
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	check(ipv4_address_usable(htonl(0xc000020aU),24),
+		"accept a usable IPv4 host address");
+	check(!ipv4_address_usable(htonl(0x7f000001U),8)&&
+		!ipv4_address_usable(htonl(0xe0000001U),24)&&
+		!ipv4_address_usable(htonl(0xf0000001U),24)&&
+		!ipv4_address_usable(htonl(0xc0000200U),24)&&
+		!ipv4_address_usable(htonl(0xc00002ffU),24)&&
+		!ipv4_address_usable(htonl(0xc000020aU),0),
+		"reject unusable IPv4 host addresses");
 
 	dev=netdev_alloc(sizeof(*state),"ipv4t0",&ipv4_test_ops);
 	check(dev!=NULL,"allocate an IPv4 fragmentation test interface");

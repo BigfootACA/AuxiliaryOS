@@ -157,12 +157,15 @@ static int probe(dhcpd*d,dhcp_client*c,uint64_t now){
 static bool response_acceptable(dhcp_client*c,const dhcp_packet*packet,
 	bool rebinding){
 	uint32_t server;
+	unsigned prefix;
 	bool fixed=!strcmp(c->state,"requesting")||
 		!strcmp(c->state,"init-reboot");
 	if(dhcp_packet_server_id(packet,&server))return false;
 	if(c->selected_server&&server!=c->selected_server&&!rebinding)
 		return false;
 	if(!packet->yiaddr)return false;
+	if(dhcp_packet_lease_prefix(packet,c,&prefix)||
+	   !dhcp_address_usable(packet->yiaddr,prefix))return false;
 	if(fixed&&c->requested&&packet->yiaddr!=c->requested)return false;
 	return true;
 }

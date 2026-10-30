@@ -291,6 +291,63 @@ static int test_required_options(void){
 	return (int)r.failed;
 }
 
+static int offer_address(uint32_t yiaddr,uint32_t mask,bool have_mask,
+	dhcp_lease*lease){
+	static uint8_t options[512],packet[4096];
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask_bytes[4];
+	size_t length=0,packet_length;
+	base_client(&c);
+	write_be32(lease_time,60);write_be32(mask_bytes,mask);
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	if(have_mask)add_option(options,sizeof(options),&length,1,mask_bytes,4);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,yiaddr,options,length);
+	if(!packet_length||dhcp_packet_parse(packet,packet_length,&c,&parsed))
+		return EINVAL;
+	return dhcp_options_apply_at(NULL,&c,&parsed,lease,TEST_NOW);
+}
+
+static int test_address_validation(void){
+	static dhcpd d;
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	static uint8_t options[512],packet[4096];
+	size_t length,packet_length;
+	struct test_result r={0};
+	test_check(&r,!offer_address(0xc000020aU,0xffffff00U,true,&lease),
+		"accept a usable host address");
+	test_check(&r,offer_address(0x7f000001U,0xffffff00U,true,&lease)==
+		EBADMSG,"reject a loopback lease address");
+	test_check(&r,offer_address(0xe0000001U,0xffffff00U,true,&lease)==
+		EBADMSG,"reject a multicast lease address");
+	test_check(&r,offer_address(0xf0000001U,0xffffff00U,true,&lease)==
+		EBADMSG,"reject a class E lease address");
+	test_check(&r,offer_address(0xc0000200U,0xffffff00U,true,&lease)==
+		EBADMSG,"reject the network address of the leased prefix");
+	test_check(&r,offer_address(0xc00002ffU,0xffffff00U,true,&lease)==
+		EBADMSG,"reject the broadcast address of the leased prefix");
+	test_check(&r,offer_address(0xc000020aU,0,true,&lease)==EBADMSG,
+		"reject a zero prefix length");
+	base_client(&c);
+	c.selected_server=0xc0000201U;
+	c.offered=c.requested=0xc000020aU;
+	strlcpy(c.state,"requesting",sizeof(c.state));
+	base_options(options,sizeof(options),&length,60);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc0000200U,options,length);
+	test_check(&r,packet_length&&!dhcp_packet_parse(packet,packet_length,&c,
+		&parsed),"parse an ACK offering the network address");
+	dhcp_client_handle(&d,&c,&parsed,DHCP_ACK);
+	test_check(&r,!c.lease_valid&&!strcmp(c.state,"requesting"),
+		"ignore an ACK offering the network address");
+	return (int)r.failed;
+}
+
 static int test_routes(void){
 	static uint8_t options[512],packet[4096];
 	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
@@ -538,6 +595,12 @@ static int test_lease_store(void){
 		"\"acquired_wall_ms\":%llu}",(unsigned long long)wall_now);
 	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
 		1000)==EINVAL,"reject a non-unicast persisted address");
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"test0\","
+		"\"address\":\"192.0.2.0\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":true,"
+		"\"acquired_wall_ms\":%llu}",(unsigned long long)wall_now);
+	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		1000)==EINVAL,"reject a persisted network address");
 	return (int)r.failed;
 }
 
@@ -779,6 +842,7 @@ int test_dhcp_client(void){
 	failed+=test_transaction_checks();
 	failed+=test_response_authority();
 	failed+=test_required_options();
+	failed+=test_address_validation();
 	failed+=test_routes();
 	failed+=test_malformed();
 	failed+=test_option_overflow();

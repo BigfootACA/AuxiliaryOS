@@ -142,6 +142,10 @@ extern const dhcp_option*dhcp_option_find(const dhcp_packet*packet,
 	uint8_t code);
 extern int dhcp_packet_message_type(const dhcp_packet*packet,uint8_t*type);
 extern int dhcp_packet_server_id(const dhcp_packet*packet,uint32_t*server);
+extern int dhcp_packet_lease_prefix(const dhcp_packet*packet,
+	const dhcp_client*client,unsigned*prefix);
+extern bool dhcp_address_unicast(uint32_t address);
+extern bool dhcp_address_usable(uint32_t address,unsigned prefix);
 extern int dhcp_options_apply(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	dhcp_lease*lease);
 extern int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,
