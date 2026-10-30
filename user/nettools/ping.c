@@ -299,9 +299,9 @@ int ping_main(int argc,char **argv){
 				}else{
 					probe->active=true;
 					probe->sequence=(uint16_t)sequence;
-					probe->sent_at=current;
+					probe->sent_at=now_ns();
 					pending++,sent++,sequence++;
-					next_send=current+interval;
+					next_send=probe->sent_at+interval;
 				}
 			}
 			for(;;){
