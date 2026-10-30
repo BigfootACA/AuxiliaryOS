@@ -13,10 +13,35 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/nodemask.h>
 
 #define MM_ALLOC_RECLAIM_RETRIES 1
 #define MM_ALLOC_OOM_RETRIES 1
 #define MM_HOTPLUG_CHUNK_PAGES 1024U
+#define MM_PAGE_NID_NONE UINT16_MAX
+#define MM_PAGE_ZONE_NONE UINT8_MAX
+
+typedef struct mm_zone{
+	int nid;
+	uintn_t start_pfn;
+	uintn_t end_pfn;
+	spinlock lock;
+	list_queue free_area[MAX_ORDER];
+	struct mm_page_watermarks watermarks;
+	size_t managed_pages;
+	size_t free_pages;
+	size_t reserved_pages;
+}mm_zone;
+
+typedef struct mm_alloc_request{
+	unsigned order;
+	enum mm_watermark_level level;
+	uint32_t flags;
+	int preferred_nid;
+	nodemask_t allowed;
+	uintn_t max_pfn;
+	bool strict;
+}mm_alloc_request_t;
 
 struct page_fault_report{
 	const char*what;
@@ -26,7 +51,8 @@ struct page_fault_report{
 	unsigned value;
 };
 
-extern list_queue free_area[MAX_ORDER];
+extern mm_zone*mm_zones;
+extern unsigned mm_zone_count;
 extern size_t free_pages_count;
 extern size_t total_pages_count;
 extern spinlock page_lock;
@@ -48,6 +74,13 @@ extern size_t mm_page_hotplug_metadata_span(const struct mm_page_hotplug*range,s
  * the allocator/classification locks while consuming metadata. */
 extern size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first);
 extern page*find_buddy(page*p,unsigned order);
+static inline mm_zone*mm_zone_for_nid(int nid){
+	if(nid<0||(unsigned)nid>=mm_zone_count)return NULL;
+	return &mm_zones[nid];
+}
+static inline mm_zone*mm_zone_for_page(page*p){
+	return p?mm_zone_for_nid(p->nid):NULL;
+}
 extern bool page_is_free_locked(page*p);
 extern void mark_free_block_locked(page*p,unsigned order);
 extern void page_poison_fill(page*p,unsigned order);

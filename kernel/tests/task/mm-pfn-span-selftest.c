@@ -44,10 +44,12 @@ static void inventory_batch(void){
 	bool owned=true;
 	for(unsigned i=0;i<ARRAY_SIZE(output.uses);i++)owned&=output.uses[i]==MM_PHYSICAL_KERNEL;
 	page*free_block=NULL;
-	for(unsigned order=3;order<MAX_ORDER;order++)if(free_area[order].head){
-		free_block=container_of(free_area[order].head,page,node);
-		break;
-	}
+	for(unsigned order=3;order<MAX_ORDER&&!free_block;order++)
+		for(unsigned nid=0;nid<mm_zone_count&&!free_block;nid++)
+			if(mm_zones[nid].free_area[order].head)
+				free_block=container_of(
+					mm_zones[nid].free_area[order].head,page,node
+				);
 	bool free=false;
 	if(free_block){
 		mm_inventory_page_uses_locked(page_to_phys(free_block),output.uses,ARRAY_SIZE(output.uses));

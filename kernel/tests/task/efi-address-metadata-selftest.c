@@ -53,11 +53,13 @@ static bool exhaust_small_caches(void**held,size_t*count){
 static uintn_t next_buddy_frame(void){
 	uintn_t physical=0,flags=spinlock_lock_irqsave(&page_lock);
 	for(unsigned order=0;order<MAX_ORDER&&!physical;order++){
-		for(list*l=free_area[order].head;l;l=list_next(l)){
-			page*p=container_of(l,page,node);
-			if(block_overlaps_compaction(p,order))continue;
-			physical=page_to_phys(p);
-			break;
+		for(unsigned nid=0;nid<mm_zone_count&&!physical;nid++){
+			for(list*l=mm_zones[nid].free_area[order].head;l;l=list_next(l)){
+				page*p=container_of(l,page,node);
+				if(block_overlaps_compaction(p,order))continue;
+				physical=page_to_phys(p);
+				break;
+			}
 		}
 	}
 	spinlock_unlock_irqrestore(&page_lock,flags);

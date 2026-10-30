@@ -45,6 +45,7 @@ static int mm_self_test(void){
 	test_vma();
 	test_mm_clone();
 	test_numa();
+	test_numa_zones();
 	test_mm_protect_remap();
 	test_page_refcount();
 	test_kmem_cache();

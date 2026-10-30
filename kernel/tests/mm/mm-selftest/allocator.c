@@ -11,6 +11,7 @@
  */
 
 #include "mm-selftest-private.h"
+#include<kernel/mm/numa.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
 size_t passed=0,failed=0;
@@ -142,8 +143,9 @@ static bool test_free_count_consistent(void)
 	size_t count = 0;
 
 	for (unsigned int order = 0; order < MAX_ORDER; order++)
-		for (struct list *node = free_area[order].head; node; node = list_next(node))
-			count += UL(1) << order;
+		for (unsigned int nid = 0; nid < mm_zone_count; nid++)
+			for (struct list *node = mm_zones[nid].free_area[order].head; node; node = list_next(node))
+				count += UL(1) << order;
 	return count == free_pages_count;
 }
 
@@ -174,13 +176,15 @@ static bool test_block_returned(page *block, unsigned int order)
 			compact_end_pfn == end;
 
 	for (unsigned int current = 0; current < MAX_ORDER; current++) {
-		for (struct list *node = free_area[current].head; node; node = list_next(node)) {
-			page *head = container_of(node, page, node);
+		for (unsigned int nid = 0; nid < mm_zone_count; nid++) {
+			for (struct list *node = mm_zones[nid].free_area[current].head; node; node = list_next(node)) {
+				page *head = container_of(node, page, node);
 			uintn_t start = page_to_pfn(head);
 			uintn_t last = start + (UL(1) << current);
 
-			if (start < end && last > first)
-				count += MIN(last, end) - MAX(start, first);
+				if (start < end && last > first)
+					count += MIN(last, end) - MAX(start, first);
+			}
 		}
 	}
 	for (size_t index = 0; index < (UL(1) << order); index++)
@@ -254,6 +258,80 @@ void test_pages(void){
 		}
 	}
 	check(conserved, "splitting and merging conserves pages");
+}
+
+void test_numa_zones(void){
+	size_t free=0,managed=0;
+	bool listed=true,identity=true,placed=true,bounds=true,allowed=true;
+	int preferred=NUMA_NO_NODE;
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		mm_zone*zone=&mm_zones[nid];
+		size_t zone_free=0;
+		managed+=zone->managed_pages;
+		if(zone->managed_pages&&(
+			zone->start_pfn>=zone->end_pfn||
+			zone->start_pfn<mem_map_start_pfn||
+			zone->end_pfn>mem_map_end_pfn
+		))bounds=false;
+		for(unsigned order=0;order<MAX_ORDER;order++)
+			for(list*l=zone->free_area[order].head;l;l=list_next(l)){
+				page*head=container_of(l,page,node);
+				zone_free+=UL(1)<<order;
+				for(size_t index=0;index<(UL(1)<<order);index++){
+					page*p=mm_pfn_to_page_any(page_to_pfn(head)+index);
+					if(!p||p->nid!=nid||p->zone!=0)identity=false;
+				}
+			}
+		if(zone_free!=zone->free_pages)listed=false;
+		free+=zone_free;
+	}
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	check(managed==total_pages_count,"per-node managed pages sum to the global total");
+	check(free==free_pages_count&&listed,"per-node free lists and counters agree globally");
+	check(identity,"every free page retains its immutable node and zone identity");
+	check(bounds,"every populated zone has bounded physical PFNs");
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		if(!mm_zones[nid].managed_pages)continue;
+		page*p=alloc_pages_node(nid,MIN(2U,MAX_ORDER-1U),MM_ALLOC_RESERVE);
+		if(!p||p->nid!=nid)placed=false;
+		for(size_t index=0;p&&index<(UL(1)<<MIN(2U,MAX_ORDER-1U));index++)
+			if(p[index].nid!=nid)placed=false;
+		if(p)free_pages(p,MIN(2U,MAX_ORDER-1U));
+	}
+	check(placed,"node-local high-order allocation obeys every populated node");
+	for(unsigned nid=0;nid<mm_zone_count;nid++)if(mm_zones[nid].managed_pages){
+		if(preferred==NUMA_NO_NODE)preferred=(int)nid;
+		if((int)nid!=numa_cpu_node((unsigned)cpu_get_number())){
+			preferred=(int)nid;
+			break;
+		}
+	}
+	if(preferred!=NUMA_NO_NODE){
+		nodemask_t allowed_mask;
+		int local=numa_cpu_node((unsigned)cpu_get_number());
+		nodemask_zero(&allowed_mask);
+		nodemask_set(&allowed_mask,(unsigned)preferred);
+		page*p=alloc_pages_policy(0,MM_ALLOC_RESERVE,&allowed_mask,true);
+		if(!p||p->nid!=(uint16_t)preferred)allowed=false;
+		if(p)free_pages(p,0);
+		int nearest=numa_nearest_memory_node(local,&allowed_mask);
+		if(nearest!=preferred)allowed=false;
+	}
+	check(allowed,"policy and distance masks cannot escape their allowed node");
+	page*block=alloc_pages(2);
+	if(block){
+		uintn_t maximum=page_to_phys(block)+(PAGE_SIZE<<2)-1;
+		free_pages(block,2);
+		page*bounded=alloc_pages_below(2,maximum);
+		check(bounded&&page_to_phys(bounded)+(PAGE_SIZE<<2)-1<=maximum,
+			"the physical ceiling checks the complete high-order block");
+		if(bounded)free_pages(bounded,2);
+	}else check(false,"allocate a block for the physical ceiling test");
+	nodemask_t empty;
+	nodemask_zero(&empty);
+	check(!alloc_pages_policy(0,MM_ALLOC_RESERVE,&empty,true)&&errno==ENOMEM,
+		"an empty policy mask cannot fall back to another node");
 }
 
 struct reclaim_test_state{

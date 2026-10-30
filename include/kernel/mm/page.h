@@ -30,6 +30,7 @@
 #include<errno.h>
 #include<list.h>
 #include<kernel/core/kernel.h>
+#include<kernel/mm/nodemask.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -98,7 +99,9 @@ struct page{
 	int32_t refcount;
 	// buddy order while free, allocation order while PAGE_FLAG_HEAD
 	uint8_t order;
-	uint8_t reserved8;
+	// immutable NUMA node and address-class identity, assigned on admission
+	uint8_t zone;
+	uint16_t nid;
 	// slab: objects handed out
 	uint16_t inuse;
 	// slab: objects this page can hold
@@ -161,6 +164,14 @@ extern page*alloc_pages_flags(unsigned order,uint32_t flags);
 
 // allocate a block whose final byte does not exceed max_phys
 extern page*alloc_pages_below(unsigned order,uintn_t max_phys);
+
+// allocate near nid, with distance fallback inside nodes carrying RAM
+extern page*alloc_pages_node(int nid,unsigned order,uint32_t flags);
+
+// allocate only from the intersection of allowed and memory-bearing nodes
+extern page*alloc_pages_policy(
+	unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
+);
 
 // kernel/mm/page_alloc.c: release a block obtained from alloc_pages
 extern void free_pages(page*p,unsigned order);

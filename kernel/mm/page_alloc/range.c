@@ -50,8 +50,9 @@ static bool choose_range(
 		return true;
 	}
 	bool found=false;
-	for(unsigned order=MAX_ORDER;order--;){
-		for(list*l=free_area[order].head;l;l=list_next(l)){
+	for(unsigned order=MAX_ORDER;order--;)for(unsigned nid=0;nid<mm_zone_count;nid++){
+		mm_zone*zone=&mm_zones[nid];
+		for(list*l=zone->free_area[order].head;l;l=list_next(l)){
 			page*head=container_of(l,page,node);
 			uintn_t block_end=head->pfn+(UL(1)<<order),candidate;
 			if(block_end<=first||head->pfn>=end||block_overlaps_compaction(head,order))continue;
@@ -81,7 +82,7 @@ static unsigned chunk_order(uintn_t first,size_t pages){
 		size_t count=UL(1)<<(order+1);
 		if(count>pages||(first&(count-1)))break;
 		page*last=mm_pfn_to_page_any(first+count-1);
-		if(!last||last->section_id!=head->section_id)break;
+		if(!last||last->section_id!=head->section_id||last->nid!=head->nid)break;
 		order++;
 	}
 	return order;
@@ -91,10 +92,13 @@ static void return_unused(uintn_t first,size_t pages){
 	while(pages){
 		unsigned order=chunk_order(first,pages);
 		page*head=mm_pfn_to_page_any(first);
+		mm_zone*zone=mm_zone_for_page(head);
 		/* Splitting must preserve the original block's boundaries here. */
 		mark_free_block_locked(head,order);
 		page_poison_fill(head,order);
-		list_queue_push(&free_area[order],&head->node);
+		spinlock_lock(&zone->lock);
+		list_queue_push(&zone->free_area[order],&head->node);
+		spinlock_unlock(&zone->lock);
 		first+=UL(1)<<order;
 		pages-=UL(1)<<order;
 	}
@@ -106,7 +110,11 @@ static void acquire_range(uintn_t first,size_t pages){
 	while(cursor<end){
 		page*head=free_head(cursor);
 		uintn_t block_end=head->pfn+(UL(1)<<head->order),next=MIN(end,block_end);
-		list_queue_remove(&free_area[head->order],&head->node);
+		mm_zone*zone=mm_zone_for_page(head);
+		spinlock_lock(&zone->lock);
+		list_queue_remove(&zone->free_area[head->order],&head->node);
+		spinlock_unlock(&zone->lock);
+		zone->free_pages-=next-cursor;
 		if(head->pfn<cursor)return_unused(head->pfn,cursor-head->pfn);
 		if(block_end>next)return_unused(next,block_end-next);
 		cursor=next;
@@ -141,7 +149,9 @@ static void release_range(uintn_t first,size_t pages){
 		size_t remaining=pages;
 		while(remaining){
 			unsigned order=chunk_order(cursor,remaining);
-			mm_page_free_block_locked(mm_pfn_to_page_any(cursor),order);
+			page*head=mm_pfn_to_page_any(cursor);
+			mm_page_free_block_locked(head,order);
+			mm_zone_for_page(head)->free_pages+=UL(1)<<order;
 			cursor+=UL(1)<<order;
 			remaining-=UL(1)<<order;
 		}

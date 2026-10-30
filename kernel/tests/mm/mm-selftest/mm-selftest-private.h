@@ -57,6 +57,7 @@ extern void test_memory_compaction(void);
 extern void test_mm_clone(void);
 extern void test_mm_protect_remap(void);
 extern void test_numa(void);
+extern void test_numa_zones(void);
 extern void test_oom_selection(void);
 extern void test_page_align(void);
 extern void test_page_refcount(void);

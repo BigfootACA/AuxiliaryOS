@@ -37,6 +37,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
 #include"page-allocator-private.h"
 
@@ -45,7 +46,7 @@ uintn_t mem_map_start_pfn=0;
 uintn_t mem_map_end_pfn=0;
 
 /*
- * Free blocks per order. A list_queue rather than a bare list head: the
+ * Free blocks per zone and order. A list_queue rather than a bare list head: the
  * queue keeps a tail pointer, so putting a block back is O(1) instead of the
  * walk-to-the-end list_obj_add() does. Splitting a high order block returns
  * one block per order, so that walk was paid up to ten times per allocation.
@@ -55,7 +56,8 @@ uintn_t mem_map_end_pfn=0;
  * to turn a latent use-after-free elsewhere into a crash, so that is a change
  * to make on its own once the tree is known clean.
  */
-list_queue free_area[MAX_ORDER];
+mm_zone*mm_zones;
+unsigned mm_zone_count;
 size_t free_pages_count=0;
 size_t total_pages_count=0;
 spinlock page_lock=spinlock_initiator;
@@ -189,6 +191,19 @@ void update_watermarks_locked(void){
 	page_watermarks.min=min;
 	page_watermarks.low=MIN(total_pages_count,min+MAX((size_t)1,min/2));
 	page_watermarks.high=MIN(total_pages_count,min+MAX((size_t)2,min));
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		mm_zone*zone=&mm_zones[nid];
+		if(!zone->managed_pages){
+			memzero(&zone->watermarks,sizeof(zone->watermarks));
+			continue;
+		}
+		if(min_free_pages)min=(size_t)MIN(min_free_pages,(uint64_t)SIZE_MAX);
+		else min=MAX((size_t)16,zone->managed_pages/256);
+		min=MIN(min,MAX((size_t)1,zone->managed_pages/4));
+		zone->watermarks.min=min;
+		zone->watermarks.low=MIN(zone->managed_pages,min+MAX((size_t)1,min/2));
+		zone->watermarks.high=MIN(zone->managed_pages,min+MAX((size_t)2,min));
+	}
 }
 
 void mm_page_watermarks_get(struct mm_page_watermarks*out){
@@ -314,11 +329,25 @@ void mm_page_init(void){
 	PANIC_IF(virt==0,"Cannot map mem_map: %s",strerr);
 	mem_map=(page*)virt;
 	memzero(mem_map,bytes);
-	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++)
-		mem_map[pfn-mem_map_start_pfn].pfn=pfn;
+	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++){
+		page*p=&mem_map[pfn-mem_map_start_pfn];
+		p->pfn=pfn;
+		p->nid=MM_PAGE_NID_NONE;
+		p->zone=MM_PAGE_ZONE_NONE;
+	}
+	mm_zone_count=(unsigned)numa_max_node()+1U;
+	if(!mm_zone_count)mm_zone_count=1;
+	mm_zones=zalloc(mm_zone_count*sizeof(*mm_zones));
+	PANIC_IF(!mm_zones,"Cannot allocate %u NUMA zones",mm_zone_count);
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		mm_zones[nid].nid=(int)nid;
+		mm_zones[nid].start_pfn=UINTN_MAX;
+		mm_zones[nid].end_pfn=0;
+		spinlock_init(&mm_zones[nid].lock);
+	}
 	log_info(
-		"mem_map covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes)",
-		mem_map_start_pfn,mem_map_end_pfn,bytes
+		"mem_map covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, %u zones)",
+		mem_map_start_pfn,mem_map_end_pfn,bytes,mm_zone_count
 	);
 }
 
@@ -329,6 +358,7 @@ page*find_buddy(page*p,unsigned order){
 	if(unlikely(!(b=mm_pfn_to_page_any(bpfn))))return NULL;
 	/* Buddy blocks may only merge inside one contiguous descriptor extent. */
 	if(unlikely(p->section_id!=b->section_id))return NULL;
+	if(unlikely(p->nid!=b->nid||p->zone!=b->zone))return NULL;
 	// a page that was never handed to us has no PAGE_FLAG_FREE, so it stays put
 	if(!has_bit(b->flags,PAGE_FLAG_FREE))return NULL;
 	if(b->order!=order)return NULL;

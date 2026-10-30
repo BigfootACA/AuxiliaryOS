@@ -266,13 +266,15 @@ static int hotplug_validate_free_blocks_locked(mm_page_hotplug*range){
 		list*l;
 		bool listed=false;
 		if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE)||p->refcount!=0||p->order>=MAX_ORDER))return EUCLEAN;
+		mm_zone*zone=mm_zone_for_page(p);
+		if(unlikely(!zone))return EUCLEAN;
 		count=UL(1)<<p->order;
 		if(unlikely(count>range->page_count-at))return EUCLEAN;
 		for(size_t i=1;i<count;i++){
 			page*tail=hotplug_page(range,at+i);
 			if(unlikely(!has_bit(tail->flags,PAGE_FLAG_FREE_TAIL)||tail->refcount!=0))return EUCLEAN;
 		}
-		for(l=free_area[p->order].head;l;l=list_next(l))if(l==&p->node){
+		for(l=zone->free_area[p->order].head;l;l=list_next(l))if(l==&p->node){
 			listed=true;
 			break;
 		}
@@ -287,8 +289,14 @@ static void hotplug_remove_free_blocks_locked(mm_page_hotplug*range){
 	for(size_t at=0;at<range->page_count;){
 		page*p=hotplug_page(range,at);
 		size_t count;
+		mm_zone*zone;
 		count=UL(1)<<p->order;
-		list_queue_remove(&free_area[p->order],&p->node);
+		zone=mm_zone_for_page(p);
+		spinlock_lock(&zone->lock);
+		list_queue_remove(&zone->free_area[p->order],&p->node);
+		spinlock_unlock(&zone->lock);
+		zone->free_pages-=count;
+		zone->managed_pages-=count;
 		at+=count;
 	}
 	for(size_t i=0;i<range->page_count;i++){
