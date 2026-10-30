@@ -688,6 +688,15 @@ static void test_image_cache(void){
 	check(!memcmp(fake->pixels,data[0],4),"format changes refresh identical bytes at the same pointer");
 	images[0].header.cf=LV_COLOR_FORMAT_RGB565;
 	memcpy(data[0],(uint16_t[]){0xf800,0x07e0,0,0,0x001f,0xffff},12);
+	lv_draw_image_dsc_t*invalid=lv_malloc(sizeof(*invalid));
+	lv_draw_image_dsc_init(invalid);
+	invalid->src=&images[0],invalid->pivot.x=1048576,invalid->scale_x=1;
+	lv_draw_task_t*task=lv_draw_add_task(root,&area);
+	task->draw_dsc=invalid,task->type=LV_DRAW_TASK_TYPE_IMAGE;
+	lv_draw_finalize_task_creation(root,task);finish(root);
+	aux_lv_gfx2d_stats stats={0};
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks==1&&!gfx.converts,
+		"rejected image recording discards its conversion before software replay");
 	for(unsigned i=0;i<2;i++){lv_draw_image(root,&draw,&area);finish(root);}
 	check(gfx.converts==1&&!memcmp(fake->pixels,(uint32_t[]){0xffff0000},4),
 		"unchanged RGB565 source bytes reuse the converted cache");

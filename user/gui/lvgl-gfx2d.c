@@ -752,6 +752,7 @@ static int render(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
 	aux_gfx_target*t=target_find(u,layer);
 	uint64_t start=t&&t->profile?now_us():0;
 	int r=render_task(u,layer,task);
+	if(r<0&&t)for(unsigned i=0;i<CACHE_SIZE;i++)t->images[i].valid=false;
 	if(t&&t->profile)t->record_us+=now_us()-start;
 	return r;
 }
@@ -779,7 +780,7 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 		}
 		uint64_t start=t&&t->profile?now_us():0;
 		int32_t r=unit->software[i].dispatch(base,layer);
-		if(t&&t->profile)t->replay_us+=now_us()-start;
+		if(t&&t->profile&&pending)t->replay_us+=now_us()-start;
 		if(t&&pending&&r>0){
 			t->stats.software_tasks++;
 			if(type<ARRAY_SIZE(t->stats.software_by_type))t->stats.software_by_type[type]++;
