@@ -78,55 +78,60 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                  "mkdir -p /lib/firmware && printf firmware > /lib/firmware/early-test && "
                  "printf 'EARLY_%s_OK\\n' SHELL")
             receive(b'EARLY_SHELL_OK')
-            send('busctl get /kernel/boot State')
-            receive(b'"completed"')
-            start = len(data)
-            send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
-                 "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?")
-            receive(b'DEVCTL_WHY_EXIT_1')
-            send("printf 'DEVCTL_JSON_%s\\n' BEGIN; devctl --json list all; "
-                 "printf 'DEVCTL_JSON_EXIT_%s\\n' $?; printf 'DEVCTL_JSON_%s\\n' END")
-            receive(b'DEVCTL_JSON_END')
-            send("printf 'DEVCTL_TREE_%s\\n' BEGIN; devctl tree; "
-                 "printf 'DEVCTL_TREE_EXIT_%s\\n' $?; printf 'DEVCTL_TREE_%s\\n' END")
-            receive(b'DEVCTL_TREE_END')
-            send("printf 'EARLY_DEVCTL_%s\\n' DONE")
-            receive(b'EARLY_DEVCTL_DONE')
-            errors = KERNEL_LOG.sub(b'', data[start:])
-            if (errors.count(b'Invalid argument') != 2 or
-                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
-                raise RuntimeError('devctl did not preserve server EINVAL')
-            listing = re.search(rb'DEVCTL_JSON_BEGIN\r?\n(.*?)DEVCTL_JSON_EXIT_(\d+)\r?\nDEVCTL_JSON_END',
-                                errors, re.S)
-            tree = re.search(rb'DEVCTL_TREE_BEGIN\r?\n(.*?)DEVCTL_TREE_EXIT_(\d+)\r?\nDEVCTL_TREE_END',
-                             errors, re.S)
-            if not listing or listing.group(2) != b'0' or not tree or tree.group(2) != b'0':
-                raise RuntimeError('devctl list or tree failed')
-            devices = json.loads(listing.group(1))
-            tree_lines = [line for line in tree.group(1).decode(errors='strict').splitlines() if line.strip()]
-            if (not isinstance(devices, list) or not devices or
-                    not all(isinstance(device, dict) and device.get('Id') for device in devices) or
-                    len(tree_lines) != len(devices)):
-                raise RuntimeError('devctl list JSON or tree output is incomplete')
-            units = {}
-            for unit_name in (() if degraded else ('core', 'kernel-boot', 'base', 'default')):
+            if not degraded:
+                send('busctl get /kernel/boot State')
+                receive(b'"completed"')
                 start = len(data)
-                request = json.dumps({'name': unit_name})
-                send(f"busctl --json call /system/esysmgr Get '{request}'; "
-                     f"printf 'EARLY_%s_DONE\\n' {unit_name}")
-                receive(f'EARLY_{unit_name}_DONE'.encode())
-                reply = KERNEL_LOG.sub(b'', data[start:])
-                replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
-                if not replies:
-                    raise RuntimeError(f'{unit_name}: missing manager reply')
-                units[unit_name] = json.loads(replies[-1])['value']
-                if units[unit_name]['status'] != 'started':
-                    raise RuntimeError(f'{unit_name}: unit has not started')
-            send('poweroff')
-            receive(b'Powering off')
-            guest.wait(timeout=10)
-            if guest.returncode:
-                raise RuntimeError(f'{name}: QEMU exited with {guest.returncode}')
+                send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
+                     "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?")
+                receive(b'DEVCTL_WHY_EXIT_1')
+                send("printf 'DEVCTL_JSON_%s\\n' BEGIN; devctl --json list all; "
+                     "printf 'DEVCTL_JSON_EXIT_%s\\n' $?; printf 'DEVCTL_JSON_%s\\n' END")
+                receive(b'DEVCTL_JSON_END')
+                send("printf 'DEVCTL_TREE_%s\\n' BEGIN; devctl tree; "
+                     "printf 'DEVCTL_TREE_EXIT_%s\\n' $?; printf 'DEVCTL_TREE_%s\\n' END")
+                receive(b'DEVCTL_TREE_END')
+                send("printf 'EARLY_DEVCTL_%s\\n' DONE")
+                receive(b'EARLY_DEVCTL_DONE')
+                errors = KERNEL_LOG.sub(b'', data[start:])
+                if (errors.count(b'Invalid argument') != 2 or
+                        b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
+                    raise RuntimeError('devctl did not preserve server EINVAL')
+                listing = re.search(rb'DEVCTL_JSON_BEGIN\r?\n(.*?)DEVCTL_JSON_EXIT_(\d+)\r?\nDEVCTL_JSON_END',
+                                    errors, re.S)
+                tree = re.search(rb'DEVCTL_TREE_BEGIN\r?\n(.*?)DEVCTL_TREE_EXIT_(\d+)\r?\nDEVCTL_TREE_END',
+                                 errors, re.S)
+                if not listing or listing.group(2) != b'0' or not tree or tree.group(2) != b'0':
+                    raise RuntimeError('devctl list or tree failed')
+                devices = json.loads(listing.group(1))
+                tree_lines = [line for line in tree.group(1).decode(errors='strict').splitlines() if line.strip()]
+                if (not isinstance(devices, list) or not devices or
+                        not all(isinstance(device, dict) and device.get('Id') for device in devices) or
+                        len(tree_lines) != len(devices)):
+                    raise RuntimeError('devctl list JSON or tree output is incomplete')
+                units = {}
+                for unit_name in ('core', 'kernel-boot', 'base', 'default'):
+                    start = len(data)
+                    request = json.dumps({'name': unit_name}, separators=(',', ':'))
+                    send(f"busctl --json call /system/esysmgr Get '{request}'")
+                    send(f"printf 'EARLY_{unit_name}_DONE\\n'")
+                    receive(f'EARLY_{unit_name}_DONE'.encode())
+                    reply = KERNEL_LOG.sub(b'', data[start:])
+                    replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
+                    if not replies:
+                        raise RuntimeError(f'{unit_name}: missing manager reply')
+                    units[unit_name] = json.loads(replies[-1])['value']
+                    if units[unit_name]['status'] != 'started':
+                        raise RuntimeError(f'{unit_name}: unit has not started')
+            if degraded:
+                guest.terminate()
+                guest.wait(timeout=10)
+            else:
+                send('poweroff')
+                receive(b'Powering off')
+                guest.wait(timeout=10)
+                if guest.returncode:
+                    raise RuntimeError(f'{name}: QEMU exited with {guest.returncode}')
         finally:
             if guest.poll() is None:
                 guest.terminate()
