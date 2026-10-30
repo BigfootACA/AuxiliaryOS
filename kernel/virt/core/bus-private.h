@@ -153,7 +153,8 @@ struct virt_bus_cpu{
 	wait_queue wait;
 	completion done;
 	spinlock lock;
-	bool stop,cancelled,failed,overflow,exited;
+	/* stop fences a retiring CPU, destroying retires its worker. */
+	bool stop,destroying,cancelled,failed,overflow,exited;
 	/* The last request this worker took, and the cancellation it served. */
 	uint64_t last_seq,cancel_ack;
 	uint64_t epoch;

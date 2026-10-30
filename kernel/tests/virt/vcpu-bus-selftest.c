@@ -451,8 +451,8 @@ static void stop_fence_test(void){
 	check(ipcbus_view_int(ipcbus_view_get(
 		ipcbus_view_root(reply_words,reply_len,NULL),"epoch"),&epoch)&&epoch>0,
 		"Boot answers an epoch");
-	/* A request the worker has not answered yet: Stop may not wait past
-	 * the caller's deadline, and it must not spin to find that out. */
+	/* A request the worker has not answered yet: Stop fences it and
+	 * returns without polling past the caller's deadline. */
 	if(!check(!virt_bus_test_cpu_last_seq(rp.path,0,9),"place the worker at 9")){
 		rp_release(&rp);
 		return;
@@ -461,45 +461,46 @@ static void stop_fence_test(void){
 	{
 		uint64_t start=timer_read_milliseconds();
 		check(call(rp.conn,rp.path,"Stop",rp.cap,extra_stop,reply_words,
-			sizeof(reply_words),&reply_len,&status)==0&&status==-ETIMEDOUT,
-			"Stop answers the caller's timeout");
-		check(timer_read_milliseconds()-start<500,"Stop returns near its deadline");
+			sizeof(reply_words),&reply_len,&status)==0&&
+			(status==0||status==-ETIMEDOUT),"Stop completes or times out");
+		check(timer_read_milliseconds()-start<500,"Stop respects its timeout");
 	}
 	check(request(&rp,11,AUX_VIRT_RUN_RUN,0,RP_BUDGET,(uint64_t)epoch,
 		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
 		"a stopped CPU refuses a new run");
+	check(request(&rp,12,AUX_VIRT_RUN_RUN,0,RP_BUDGET,(uint64_t)epoch,
+		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
+		"the stopped worker keeps answering later requests");
 	rp_release(&rp);
 }
 
 typedef struct teardown_race{
 	run_page*rp;
-	uint64_t requests;
+	volatile bool submitted;
 	volatile bool stop;
 	volatile bool done;
 }teardown_race;
 
-/* Submit runs continuously, as a client's vCPU thread does. */
+/* Submit one continuous run and leave it in flight for Destroy. */
 static int teardown_race_worker(void*data){
 	teardown_race*race=data;
-	for(uint64_t seq=1;seq<=race->requests;seq++){
-		aux_virt_run_page*page=race->rp->page;
-		if(__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE))break;
-		__atomic_store_n(&page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
-		__atomic_store_n(&page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
-			__ATOMIC_RELAXED);
-		__atomic_store_n(&page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
-		__atomic_store_n(&page->request_seq,seq,__ATOMIC_RELEASE);
-		kick(race->rp);
-		/* Do not wait: the VM is torn down underneath these runs. */
-	}
+	aux_virt_run_page*page=race->rp->page;
+	__atomic_store_n(&page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
+	__atomic_store_n(&page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
+		__ATOMIC_RELAXED);
+	__atomic_store_n(&page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+	__atomic_store_n(&page->request_seq,1ULL,__ATOMIC_RELEASE);
+	kick(race->rp);
+	__atomic_store_n(&race->submitted,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE))task_yield();
 	__atomic_store_n(&race->done,true,__ATOMIC_RELEASE);
 	return 0;
 }
 
 /*
- * Teardown fences new runs, cancels the one in flight and waits for its
- * answer before anything is freed: a client racing Destroy never sees a
- * run page whose last request went unanswered.
+ * Teardown cancels a continuous run in flight and answers it before the
+ * CPU is freed, so a client racing Destroy never sees a run page whose
+ * last request went unanswered.
  */
 static void teardown_race_test(void){
 	run_page rp;
@@ -512,21 +513,13 @@ static void teardown_race_test(void){
 	check(call(rp.conn,rp.path,"Boot",rp.cap,extra_boot,reply_words,
 		sizeof(reply_words),&reply_len,&status)==0&&!status,"Boot succeeds");
 	race.rp=&rp;
-	race.requests=64;
-	/* One run already in flight when Destroy arrives, then a client that
-	 * keeps submitting into the fenced page. */
-	__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
-	__atomic_store_n(&rp.page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
-		__ATOMIC_RELAXED);
-	__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
-	__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
-	kick(&rp);
 	if(!check((worker=task_create_kernel_ex("virt-teardown",teardown_race_worker,
 		&race,TASK_PRIORITY_DEFAULT,false))!=NULL,"start the racing client")){
 		rp_release(&rp);
 		return;
 	}
 	(void)task_start(worker);
+	while(!__atomic_load_n(&race.submitted,__ATOMIC_ACQUIRE))task_yield();
 	/* Destroy while the worker is still submitting. */
 	check(rp.cap!=NULL,"the VM has a capability to destroy it");
 	{

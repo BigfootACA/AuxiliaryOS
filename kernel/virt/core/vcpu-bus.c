@@ -287,6 +287,12 @@ static bool perform(virt_bus_cpu*cpu,uint64_t seq){
 	virt_exit exit;
 	uint32_t reason;
 	int r;
+	/* A retiring worker still answers, so a client that publishes after
+	 * the fence never waits for a reply that cannot come. */
+	if(__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
+		answer_error(cpu,seq,ECANCELED);
+		return true;
+	}
 	if(!read_request(cpu,&req)){
 		cpu->failed=true;
 		set_cpu_state(cpu,AUX_VIRT_RUN_STATE_STOPPED);
@@ -328,7 +334,7 @@ static bool perform(virt_bus_cpu*cpu,uint64_t seq){
 	}
 	if(cpu->cancelled||__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
 		answer_error(cpu,seq,ECANCELED);
-		return false;
+		return true;
 	}
 	if(!cpu->vm->booted){
 		answer_error(cpu,seq,EBUSY);
@@ -378,9 +384,11 @@ static void serve_cancel(virt_bus_cpu*cpu,uint64_t seq){
 	if(seq)answer(cpu,seq,AUX_VIRT_RUN_REASON_CANCELLED,0);
 }
 
+static void cpu_answer_outstanding(virt_bus_cpu*cpu);
+
 static int cpu_worker(void*data){
 	virt_bus_cpu*cpu=data;
-	while(!__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
+	while(!__atomic_load_n(&cpu->destroying,__ATOMIC_ACQUIRE)){
 		aux_virt_run_page*page=cpu->page;
 		uint64_t cancel=__atomic_load_n(&page->cancel_seq,__ATOMIC_ACQUIRE);
 		uint64_t seq=__atomic_load_n(&page->request_seq,__ATOMIC_ACQUIRE);
@@ -404,6 +412,22 @@ static int cpu_worker(void*data){
 			break;
 		}
 		if(seq!=cpu->last_seq+1){
+			/* A stopped worker answers every sequence the client
+			 * published, even ones it skipped past, so Stop cannot
+			 * strand the requests behind the gap. While running, a
+			 * skipped sequence stays an error answered by nothing. */
+			if(__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
+				/* A stale sequence names nothing to answer. */
+				if(seq<cpu->last_seq){
+					(void)wait_queue_wait_timeout(&cpu->wait,CPU_WAIT_MS);
+					continue;
+				}
+				while(cpu->last_seq<seq){
+					cpu->last_seq++;
+					answer_error(cpu,cpu->last_seq,ECANCELED);
+				}
+				continue;
+			}
 			cpu->failed=true;
 			set_cpu_state(cpu,AUX_VIRT_RUN_STATE_STOPPED);
 			/* Answering a sequence nobody asked for would be a reply
@@ -426,14 +450,13 @@ static void cpu_kick(void*data){
 	wait_queue_wake_all(&cpu->wait);
 }
 
-static void cpu_answer_outstanding(virt_bus_cpu*cpu);
-
 static void cpu_free(virt_bus_cpu*cpu){
 	if(!cpu)return;
 	if(cpu->worker){
 		/* Fence first: no new run may start, then cancel and wait for
 		 * whatever the worker already runs before anything is freed. */
 		__atomic_store_n(&cpu->stop,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&cpu->destroying,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&cpu->cancelled,true,__ATOMIC_RELEASE);
 		if(cpu->submit&&cpu->kick.attached){
 			eventfd_unsubscribe(cpu->submit,&cpu->kick);
@@ -767,6 +790,7 @@ void virt_bus_cpus_set_epoch(virt_bus_vm*vm,uint64_t epoch){
 	for(virt_bus_cpu*cpu=vm->cpus;cpu;cpu=cpu->next){
 		uintn_t flags=spinlock_lock_irqsave(&cpu->lock);
 		cpu->epoch=epoch;
+		cpu->stop=false;
 		cpu->cancelled=false;
 		cpu->pending=false;
 		cpu->cancel_ack=__atomic_load_n(&cpu->page->cancel_seq,__ATOMIC_ACQUIRE);
@@ -794,6 +818,7 @@ static bool cpu_outstanding(virt_bus_cpu*cpu){
 int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms){
 	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	for(virt_bus_cpu*cpu=vm->cpus;cpu;cpu=cpu->next){
+		__atomic_store_n(&cpu->stop,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&cpu->cancelled,true,__ATOMIC_RELEASE);
 		virt_vcpu_stop(cpu->vcpu);
 		clear_pending(cpu);
@@ -813,12 +838,21 @@ int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms){
 	return 0;
 }
 
-/* A request was taken but the worker is leaving before it answers: the
- * page still gets a terminal answer, so no client waits forever. */
+/* The worker is leaving, possibly with a request the client published after
+ * its final look: every sequence up to the last one gets a terminal answer,
+ * so no client waits forever. */
 static void cpu_answer_outstanding(virt_bus_cpu*cpu){
-	uint64_t seq=__atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE);
-	if(seq!=cpu->last_seq||!cpu_outstanding(cpu))return;
-	answer_error(cpu,seq,ECANCELED);
+	uint64_t complete,seq;
+	if(!cpu->page)return;
+	seq=__atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE);
+	complete=__atomic_load_n(&cpu->page->complete_seq,__ATOMIC_ACQUIRE);
+	/* Answer every request published up to the final sequence, so a
+	 * client racing teardown is never left waiting. */
+	while(complete<seq){
+		complete++;
+		cpu->last_seq=complete;
+		answer(cpu,complete,AUX_VIRT_RUN_REASON_CANCELLED,0);
+	}
 }
 
 void virt_bus_cpus_destroy(virt_bus_vm*vm){
