@@ -378,7 +378,10 @@ int dhcpd_main(int argc,char**argv){
 	}
 	if(ipcbus_watch_property(d->bus,DHCPD_PARENT_CHILD,"State",parent_event,d)<0)
 		goto done;
-	(void)dhcpd_store_prepare();
+	{
+		int r=dhcpd_store_prepare();
+		if(r)fprintf(stderr,"dhcpd: cannot prepare lease store: %s\n",strerror(r));
+	}
 	if(dhcpd_drop_privileges())goto done;
 	{
 		ipcbus_value*args=ipcbus_value_map();ipcbus_result hello={0};
