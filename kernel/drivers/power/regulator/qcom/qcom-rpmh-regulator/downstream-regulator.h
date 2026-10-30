@@ -59,11 +59,15 @@ typedef struct rpmh_downstream_data{
 	unsigned level_count;
 	bool always_wait_for_ack;
 	bool sleep_request_sent;
+	bool state_synced;
+	bool boot_vote_sent;
+	struct rpmh_downstream_data*next;
 }rpmh_downstream_data;
 
 extern const regulator_ops rpmh_downstream_vrm_ops;
 extern const regulator_ops rpmh_downstream_arc_ops;
 extern const regulator_ops rpmh_downstream_xob_ops;
 extern int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait);
+extern int rpmh_downstream_sync(rpmh_downstream_data*data);
 
 #endif

@@ -30,8 +30,11 @@ static void rpmh_downstream_aggregate(
 		rpmh_downstream_rail*rail=&data->rails[index];
 		if(!(rail->set&set))continue;
 		if(data->type==RPMH_DOWNSTREAM_ARC){
-			if(rail->selector>=data->level_count)continue;
-			values[0]=MAX(values[0],rail->enabled?rail->selector:0U);
+			if(rail->selector>=data->level_count||!(rail->valid&BIT(0)))continue;
+			/* An unspecified enable is not an OFF request. */
+			if(data->levels[0]==1U&&!(rail->valid&BIT(1)))continue;
+			unsigned corner=rail->enabled||data->levels[0]!=1U?rail->selector:0U;
+			values[0]=MAX(values[0],corner);
 			*valid|=BIT(0);
 			continue;
 		}
@@ -40,16 +43,19 @@ static void rpmh_downstream_aggregate(
 			*valid|=BIT(reg);
 		}
 	}
+	if(data->type==RPMH_DOWNSTREAM_ARC&&data->level_count){
+		if(!data->state_synced){
+			values[0]=data->level_count-1U;
+			*valid|=BIT(0);
+		}else if(data->boot_vote_sent)*valid|=BIT(0);
+	}
 }
 
-int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait){
-	rpmh_downstream_data*data;
+static int rpmh_downstream_update_locked(rpmh_downstream_data*data,bool wait){
 	uint32_t active[RPMH_DOWNSTREAM_REG_COUNT],sleep[RPMH_DOWNSTREAM_REG_COUNT];
 	uint32_t active_valid,sleep_valid;
 	bool sleep_differs;
 	int r=0;
-	if(unlikely(!rail||!(data=rail->data)))return EINVAL;
-	mutex_lock(&data->lock);
 	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_SLEEP,sleep,&sleep_valid);
 	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_ACTIVE,active,&active_valid);
 	/* As downstream Linux: a sleep set equal to the active set needs no sleep/wake TCS slots. */
@@ -62,6 +68,35 @@ int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait){
 		if(!r)data->sleep_request_sent=true;
 	}
 	if(!r)r=rpmh_downstream_send(data,QCOM_RPMH_ACTIVE_ONLY_STATE,active,active_valid,wait);
+	if(!r&&data->type==RPMH_DOWNSTREAM_ARC&&!data->state_synced)data->boot_vote_sent=true;
+	return r;
+}
+
+int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait){
+	rpmh_downstream_data*data;
+	int r;
+	if(!rail||!rail->data)return EINVAL;
+	data=rail->data;
+	mutex_lock_uninterruptible(&data->lock);
+	r=rpmh_downstream_update_locked(data,wait);
+	mutex_unlock(&data->lock);
+	return r;
+}
+
+int rpmh_downstream_sync(rpmh_downstream_data*data){
+	bool enable_known=false;
+	int r;
+	if(!data||data->type!=RPMH_DOWNSTREAM_ARC)return EINVAL;
+	mutex_lock_uninterruptible(&data->lock);
+	for(unsigned i=0;i<data->count;i++)
+		if(data->rails[i].valid&BIT(1))enable_known=true;
+	if(data->levels[0]==1U&&!enable_known){
+		mutex_unlock(&data->lock);
+		return EAGAIN;
+	}
+	data->state_synced=true;
+	r=rpmh_downstream_update_locked(data,true);
+	if(r)data->state_synced=false;
 	mutex_unlock(&data->lock);
 	return r;
 }
@@ -83,20 +118,22 @@ static int rpmh_downstream_set_selector(regulator_dev*rdev,unsigned selector){
 	unsigned previous;
 	int r;
 	if(unlikely(!rail||selector>=rail->desc.n_voltages))return EINVAL;
+	mutex_lock_uninterruptible(&rail->data->lock);
 	previous=rail->selector;
 	previous_request=rail->request[0];
 	previous_valid=rail->valid;
 	rail->selector=selector;
-	if(rail->data->type==RPMH_DOWNSTREAM_VRM){
+	if(rail->data->type==RPMH_DOWNSTREAM_VRM||rail->data->type==RPMH_DOWNSTREAM_ARC){
 		rail->request[0]=selector;
 		rail->valid|=BIT(0);
 	}
-	r=rpmh_downstream_update(rail,selector>previous);
+	r=rpmh_downstream_update_locked(rail->data,selector>previous);
 	if(r){
 		rail->selector=previous;
 		rail->request[0]=previous_request;
 		rail->valid=previous_valid;
 	}
+	mutex_unlock(&rail->data->lock);
 	return r;
 }
 
@@ -108,20 +145,24 @@ static int rpmh_downstream_set_enabled(regulator_dev*rdev,bool enabled){
 	int r;
 	if(unlikely(!rail||!rail->data))return EINVAL;
 	if(rail->data->type==RPMH_DOWNSTREAM_ARC&&rail->data->levels[0]!=1U)return enabled?0:ENOTSUP;
+	mutex_lock_uninterruptible(&rail->data->lock);
 	previous=rail->enabled;
 	reg=RPMH_DOWNSTREAM_ENABLE_REG(rail->data->type);
 	previous_request=rail->request[reg];
 	previous_valid=rail->valid;
 	rail->enabled=enabled;
+	rail->valid|=BIT(reg);
 	if(rail->data->type!=RPMH_DOWNSTREAM_ARC){
 		rail->request[reg]=enabled?1U:0U;
 		rail->valid|=BIT(reg);
 	}
-	if((r=rpmh_downstream_update(rail,enabled))!=0){
+	r=rpmh_downstream_update_locked(rail->data,enabled);
+	if(r){
 		rail->enabled=previous;
 		rail->request[reg]=previous_request;
 		rail->valid=previous_valid;
 	}
+	mutex_unlock(&rail->data->lock);
 	return r;
 }
 
@@ -145,17 +186,20 @@ static int rpmh_downstream_set_mode(regulator_dev*rdev,unsigned mode){
 	int r;
 	if(unlikely(!rail||!rail->data))return EINVAL;
 	for(unsigned index=0;index<rail->data->mode_count;index++)if(rail->data->modes[index].framework==mode){
+		mutex_lock_uninterruptible(&rail->data->lock);
 		previous=rail->mode;
 		previous_request=rail->request[2];
 		previous_valid=rail->valid;
 		rail->mode=mode;
 		rail->request[2]=rail->data->modes[index].hardware;
 		rail->valid|=BIT(2);
-		if((r=rpmh_downstream_update(rail,true))!=0){
+		r=rpmh_downstream_update_locked(rail->data,true);
+		if(r){
 			rail->mode=previous;
 			rail->request[2]=previous_request;
 			rail->valid=previous_valid;
 		}
+		mutex_unlock(&rail->data->lock);
 		return r;
 	}
 	return EINVAL;

@@ -19,6 +19,7 @@
 #include"../../drivers/power/pmdomain/qcom-rpmhpd-types.h"
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include"qcom-cmd-db-fake.h"
+#include"../../drivers/power/regulator/qcom/qcom-rpmh-regulator/downstream-regulator.h"
 
 #define PD_TEST_STORAGE 2048U
 #define PD_TEST_REGS 16384U
@@ -760,3 +761,115 @@ static int qcom_rpmhpd_selftest(void)
 REGISTER_DRIVER_SELFTEST(qcom_rpmhpd, "qcom-rpmhpd",
 	"Qualcomm RPMh power domain mapping and power votes",
 	qcom_rpmhpd_selftest, SELFTEST_DEFAULT);
+
+static int qcom_arc_selftest(void)
+{
+	static pd_test_fixture fixture;
+	static rpmh_downstream_data data;
+	of_node empty = {0};
+	regulator *camera = NULL, *display = NULL;
+	regulator_dev *rdev = NULL;
+	rpmh_downstream_rail *rail = &data.rails[0];
+	regulator_config config = {
+		.dev = &fixture.dev, .driver_data = rail, .of_node = &empty,
+		.supply_of_node = &empty,
+	};
+	unsigned int passed = 0, failed = 0;
+	bool camera_on = false, display_on = false;
+	int r;
+
+#define arc_check(ok, what) do { \
+	if (ok) passed++; \
+	else { failed++; log_error("FAIL: %s", what); } \
+} while (0)
+	memzero(&data, sizeof(data));
+	r = pd_fixture_init(&fixture);
+	if (r)
+		return r;
+	r = pd_init_rsc(&fixture);
+	if (r)
+		goto out;
+	data.dev = &fixture.dev;
+	data.type = RPMH_DOWNSTREAM_ARC;
+	data.address = 0x300ab;
+	data.level_count = 5;
+	data.count = 1;
+	data.levels[0] = 1;
+	data.levels[1] = 49;
+	data.levels[2] = 65;
+	data.levels[3] = 129;
+	data.levels[4] = 385;
+	data.state_synced = true;
+	mutex_init(&data.lock, "arc-test");
+	rail->data = &data;
+	rail->set = 3;
+	rail->selector = 4;
+	rail->valid = BIT(0);
+	rail->desc = (regulator_desc){
+		.name = "arc-vote-test", .ops = &rpmh_downstream_arc_ops,
+		.n_voltages = data.level_count,
+	};
+	rdev = regulator_register(&rail->desc, &config);
+	if (!rdev) { r = errno ? errno : ENOMEM; goto out; }
+	camera = regulator_get(NULL, rail->desc.name);
+	display = regulator_get(NULL, rail->desc.name);
+	if (!camera || !display) { r = ENOMEM; goto out; }
+	r = regulator_set_voltage(camera, 385, INT_MAX);
+	arc_check(!r && !pd_test_vote(&fixture,
+		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 0),
+		"setting ARC voltage before enable must not send OFF");
+	log_info("ARC trace: pre-enable corner zero %s",
+		pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS],
+			data.address, 0) ? "sent" : "absent");
+	data.state_synced = false;
+	r = regulator_set_voltage(camera, 65, INT_MAX);
+	arc_check(!r && pd_test_vote(&fixture,
+		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 4),
+		"retain max boot corner while an enable vote is still absent");
+	arc_check(rpmh_downstream_sync(&data) == EAGAIN && !data.state_synced &&
+		pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 4),
+		"sync cannot release a boot hold with an unknown enable state");
+	r = regulator_enable(camera);
+	camera_on = !r;
+	arc_check(!r && pd_test_vote(&fixture,
+		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 4),
+		"camera LOW_SVS request cannot lower the pre-sync boot hold");
+	r = regulator_set_voltage(display, 129, INT_MAX);
+	if (!r) r = regulator_enable(display);
+	display_on = !r;
+	arc_check(!r && !rpmh_downstream_sync(&data) &&
+		pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS],
+			data.address, 3),
+		"sync drops to the maximum of camera and display consumer votes");
+	r = regulator_set_voltage(camera, 49, INT_MAX);
+	arc_check(!r && pd_test_vote(&fixture,
+		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 3),
+		"a later lower camera floor preserves the display vote");
+	if (camera_on && !regulator_disable(camera)) camera_on = false;
+	r = camera_on ? EBUSY : regulator_put_checked(camera);
+	arc_check(!r,
+		"release the camera vote while display remains enabled");
+	if (!r) camera = NULL;
+	arc_check(pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS],
+		data.address, 3), "camera release leaves display at its own corner");
+	if (display_on && !regulator_disable(display)) display_on = false;
+	arc_check(!display_on && pd_test_vote(&fixture,
+		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 0),
+		"only the final explicit disable sends an OFF corner");
+	log_info("ARC trace: boot 4, synced display 3, final disable 0");
+out:
+	if (camera_on) (void)regulator_disable(camera);
+	if (display_on) (void)regulator_disable(display);
+	regulator_put(camera);
+	regulator_put(display);
+	if (rdev && regulator_unregister(rdev)) failed++;
+	if (pd_fixture_cleanup(&fixture)) failed++;
+	log_info("Qualcomm ARC boot vote self test: %u passed, %u failed",
+		passed, failed);
+#undef arc_check
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_arc, "qcom-rpmh-arc",
+	"Qualcomm ARC boot retention and independent regulator votes",
+	qcom_arc_selftest, SELFTEST_DEFAULT);

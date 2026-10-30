@@ -593,8 +593,19 @@ static int down_build_tree(down_test_fixture *fixture)
 	arc = down_parent(fixture->tree, "arc", "qcom,rpmh-arc-regulator",
 			  "arc1", "pmic5-ldo");
 	if (arc < 0 || down_child(fixture->tree, arc, "cx", "vddcx", 3, -1) < 0 ||
+	    down_child(fixture->tree, arc, "cx2", "vddcx2", 3, -1) < 0 ||
 	    fdt_setprop_u32(fixture->tree, fdt_path_offset(fixture->tree, "/arc/cx"),
-			    "qcom,init-voltage-level", 2) < 0)
+			    "qcom,init-voltage-level", 2) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/arc/cx2"),
+			    "qcom,init-voltage-level", 3) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "arc-noenable", "qcom,rpmh-arc-regulator",
+			   "arc2", "pmic5-ldo");
+	if (node < 0 || down_child(fixture->tree, node, "mm", "vddmm", 3, -1) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/arc-noenable/mm"),
+			    "qcom,init-voltage-level", 1) < 0)
 		return EINVAL;
 	node = down_parent(fixture->tree, "bad-arc", "qcom,rpmh-arc-regulator",
 			   "arc1", "pmic5-ldo");
@@ -645,6 +656,8 @@ static int down_fixture_init(down_test_fixture *fixture)
 		{.name = "pbs1", .address = 0x42000},
 		{.name = "arc1", .address = 0x31000, .data = arc_aux,
 		 .length = sizeof(arc_aux)},
+		{.name = "arc2", .address = 0x32000, .data = arc_aux,
+		 .length = sizeof(arc_aux)},
 		{.name = "xob1", .address = 0x03000},
 	};
 	int r;
@@ -666,7 +679,7 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 {
 	static down_test_fixture fixture;
 	rpmh_downstream_data *data;
-	rpmh_downstream_rail *rail_all, *rail_active;
+	rpmh_downstream_rail *rail_all, *rail_active, *arc_first, *arc_second;
 	int r;
 
 #define check(condition, what) do { \
@@ -732,13 +745,45 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc")) == 0,
 	      "probe an ARC level regulator");
 	data = fixture.dev.data;
-	check(data && data->count == 1 && data->level_count == 3 &&
-	      data->levels[2] == 3 && data->rails[0].selector == 1,
-	      "parse ARC levels and select the requested level");
-	check(data && !data->rails[0].rdev->desc->ops->enable(data->rails[0].rdev) &&
+	arc_first = arc_second = NULL;
+	for (unsigned int i = 0; data && i < data->count; i++) {
+		if (!strcmp(data->rails[i].name, "vddcx"))
+			arc_first = &data->rails[i];
+		if (!strcmp(data->rails[i].name, "vddcx2"))
+			arc_second = &data->rails[i];
+	}
+	check(data && arc_first && arc_second && data->count == 2 && data->level_count == 3 &&
+	      data->levels[2] == 3 && arc_first->selector == 1 &&
+	      arc_second->selector == 2 &&
+	      !(arc_second->valid & BIT(1)),
+	      "parse ARC levels and leave the second enable unspecified");
+	check(data && !down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 0),
+	      "do not vote an ARC rail before a consumer requests it");
+	check(arc_first && !arc_first->rdev->desc->ops->enable(arc_first->rdev) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 2),
+	      "hold the boot corner when a consumer enables the rail");
+	check(arc_first && !arc_first->rdev->desc->ops->set_voltage_sel(
+		      arc_first->rdev, 0) &&
+	      arc_first->selector == 0 &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 2),
+	      "keep a low consumer vote from dropping the boot corner");
+	check(arc_first && !arc_first->rdev->desc->ops->set_voltage_sel(
+		      arc_first->rdev, 1) &&
+	      !rpmh_downstream_sync(data) && data->state_synced &&
 	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 1),
-	      "enable an ARC level with the selector vote");
+	      "release the boot corner to the enabled consumer at sync_state");
+	check(data && !rpmh_downstream_sync(data) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 1),
+	      "keep the released vote across another sync_state");
 	check(down_remove(&fixture) == 0, "remove the ARC provider");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc-noenable")) == 0,
+	      "probe an ARC rail without an enable request");
+	data = fixture.dev.data;
+	check(data && rpmh_downstream_sync(data) == EAGAIN &&
+	      !data->state_synced &&
+	      !down_vote(&fixture, RPMH_ACTIVE_TCS, 0x32000, 0),
+	      "never send off for a rail that was not enabled");
+	check(down_remove(&fixture) == 0, "remove the unenabled ARC provider");
 	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-arc")) == EINVAL,
 	      "reject an ARC level outside the parsed table");
 

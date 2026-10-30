@@ -22,9 +22,15 @@ static const qcom_gcc_profile*const sm8550_profiles[]={
 	&sm8550_disp_profile,
 };
 
+static const qcom_gcc_supply sm8550_disp_supplies[]={
+	{"vdd_mm",65U},{"vdd_mxa",65U},
+};
+
 const qcom_gcc_profile_group qcom_gcc_display_sm8550_profiles={
 	.profiles=sm8550_profiles,
 	.count=ARRAY_SIZE(sm8550_profiles),
 	.bindings=sm8550_disp_bindings,
 	.num_bindings=ARRAY_SIZE(sm8550_disp_bindings),
+	.supplies=sm8550_disp_supplies,
+	.num_supplies=ARRAY_SIZE(sm8550_disp_supplies),
 };

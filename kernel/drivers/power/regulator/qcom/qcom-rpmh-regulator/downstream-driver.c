@@ -7,6 +7,9 @@
 #define RPMH_DOWNSTREAM_SET_ALL 3U
 #define RPMH_DOWNSTREAM_MAX_UV  8191000U
 
+static mutex rpmh_downstream_providers_lock=mutex_initiator("rpmh-arc-sync");
+static rpmh_downstream_data*rpmh_downstream_providers;
+
 typedef enum rpmh_downstream_hw_type{
 	RPMH_DOWNSTREAM_HW_UNKNOWN,
 	RPMH_DOWNSTREAM_HW_PMIC4_LDO,
@@ -117,10 +120,8 @@ static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
 	uint32_t value;
 	if(!of_read_u32(&rail->node,"qcom,init-enable",&value)){
 		rail->enabled=!!value;
-		if(data->type!=RPMH_DOWNSTREAM_ARC){
-			unsigned reg=RPMH_DOWNSTREAM_ENABLE_REG(data->type);
-			rail->request[reg]=!!value,rail->valid|=BIT(reg);
-		}
+		unsigned reg=RPMH_DOWNSTREAM_ENABLE_REG(data->type);
+		rail->request[reg]=!!value,rail->valid|=BIT(reg);
 	}
 	if(data->type==RPMH_DOWNSTREAM_VRM&&!of_read_u32(&rail->node,"qcom,init-voltage",&value)){
 		if(value>RPMH_DOWNSTREAM_MAX_UV)return EINVAL;
@@ -130,6 +131,7 @@ static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
 	}else if(data->type==RPMH_DOWNSTREAM_ARC&&!of_read_u32(&rail->node,"qcom,init-voltage-level",&value)){
 		for(rail->selector=0;rail->selector<data->level_count;rail->selector++)if(value<=data->levels[rail->selector])break;
 		if(rail->selector>=data->level_count)return EINVAL;
+		rail->valid|=BIT(0);
 	}
 	if(data->type==RPMH_DOWNSTREAM_VRM&&!of_read_u32(&rail->node,"qcom,init-mode",&value)){
 		if(rpmh_downstream_map_mode(type,value,&mode)!=0)return EINVAL;
@@ -194,7 +196,15 @@ fail:
 
 static int rpmh_downstream_release(rpmh_downstream_data*data){
 	int r;
-	if(data->count&&(r=regulator_bulk_unregister(data->rdevs,data->count))!=0)return r;
+	mutex_lock_uninterruptible(&rpmh_downstream_providers_lock);
+	r=data->count?regulator_bulk_unregister(data->rdevs,data->count):0;
+	if(r){
+		mutex_unlock(&rpmh_downstream_providers_lock);
+		return r;
+	}
+	for(rpmh_downstream_data**at=&rpmh_downstream_providers;*at;at=&(*at)->next)
+		if(*at==data){*at=data->next;break;}
+	mutex_unlock(&rpmh_downstream_providers_lock);
 	for(unsigned index=0;index<data->count;index++){
 		free(data->rails[index].supply_name);
 		free(data->rails[index].name);
@@ -250,6 +260,14 @@ static int rpmh_downstream_probe(device*dev){
 		of_count_u8(&dev->of,"qcom,send-defaults")>=0&&
 		(r=rpmh_downstream_update(&data->rails[0],true))!=0
 	)goto fail;
+	if(data->type==RPMH_DOWNSTREAM_ARC){
+		mutex_lock_uninterruptible(&rpmh_downstream_providers_lock);
+		data->next=rpmh_downstream_providers;
+		rpmh_downstream_providers=data;
+		mutex_unlock(&rpmh_downstream_providers_lock);
+		dev_info(dev,"ARC %s: retain max corner %u during boot requests",
+			data->resource_name,data->level_count-1U);
+	}
 	dev_verb(
 		dev,"registered %u downstream RPMh regulator%s for %s",
 		data->count,data->count==1?"":"s",data->resource_name
@@ -262,6 +280,19 @@ fail:
 	}else free(data->resource_name),data->resource_name=NULL;
 	return r;
 }
+
+static void rpmh_downstream_sync_state(void){
+	mutex_lock_uninterruptible(&rpmh_downstream_providers_lock);
+	for(rpmh_downstream_data*data=rpmh_downstream_providers;data;data=data->next){
+		int r;
+		if(data->state_synced)continue;
+		r=rpmh_downstream_sync(data);
+		if(r&&r!=EAGAIN)dev_warn(data->dev,
+			"ARC %s: boot handoff failed: %s",data->resource_name,strerror(r));
+	}
+	mutex_unlock(&rpmh_downstream_providers_lock);
+}
+REGISTER_PROBE_INIT(rpmh_downstream_sync_state);
 
 static int rpmh_downstream_remove(device*dev){
 	rpmh_downstream_data*data=dev?dev->data:NULL;
