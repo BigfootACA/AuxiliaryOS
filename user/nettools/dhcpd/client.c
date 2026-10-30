@@ -123,12 +123,19 @@ static int discover(dhcpd*d,dhcp_client*c){
 }
 
 static int renew(dhcpd*d,dhcp_client*c,bool rebind,uint64_t now){
-	uint64_t delay=RETRY_MS;
+	uint64_t delay,limit;
 	int r;
-	if(!rebind&&!strcmp(c->state,"renewing")){
+	if(!strcmp(c->state,"renewing")||!strcmp(c->state,"rebinding")){
 		if(c->renew_attempts<4)c->renew_attempts++;
-		delay=(uint64_t)RETRY_MS<<c->renew_attempts;
 	}else c->renew_attempts=0;
+	delay=(uint64_t)RETRY_MS<<c->renew_attempts;
+	if(!c->lease.infinite){
+		limit=c->lease.expire_ms;
+		if(!rebind&&c->lease.rebind_ms&&c->lease.rebind_ms<limit)
+			limit=c->lease.rebind_ms;
+		if(limit&&now+delay>limit)
+			delay=limit>now?limit-now:1;
+	}
 	c->xid=number();
 	c->deadline=now+delay;
 	state(d,c,rebind?"rebinding":"renewing",NULL);

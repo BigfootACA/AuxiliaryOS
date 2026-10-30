@@ -1036,6 +1036,32 @@ static int test_decline_backoff(void){
 	return (int)r.failed;
 }
 
+static int test_renew_caps(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	c.lease.server_raw=0xc0000201U;
+	c.lease.renew_ms=1000;c.lease.rebind_ms=3000;
+	c.lease.expire_ms=40000;
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,1000);
+	test_check(&r,!strcmp(c.state,"renewing")&&c.deadline==3000,
+		"cap the renewal retry at the rebind deadline");
+	dhcp_client_poll(&d,&c,3000);
+	test_check(&r,!strcmp(c.state,"rebinding")&&c.deadline==11000,
+		"continue the renewal backoff into rebinding");
+	dhcp_client_poll(&d,&c,11000);
+	test_check(&r,c.deadline==27000,
+		"back off rebinding retries as well");
+	dhcp_client_poll(&d,&c,27000);
+	test_check(&r,c.deadline==40000,
+		"cap the rebinding retry at the lease expiry");
+	return (int)r.failed;
+}
+
 static int test_reply_filter(void){
 	static uint8_t packet[IPV4_HEADER+UDP_HEADER+8];
 	struct test_result r={0};
@@ -1099,6 +1125,7 @@ int test_dhcp_client(void){
 	failed+=test_privileges();
 	failed+=test_renew_backoff();
 	failed+=test_decline_backoff();
+	failed+=test_renew_caps();
 	failed+=test_reply_filter();
 	failed+=test_request_wire();
 	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
