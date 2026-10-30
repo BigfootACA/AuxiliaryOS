@@ -805,7 +805,7 @@ static void process_calls(void){
 		"pselect6_time64 reports the ready read fd");
 	close(pipefd[0]),close(pipefd[1]);
 
-	check(syscall(NR_prlimit64,0,7,(uintn_t)&saved,0,0,0)==0,
+	check(syscall(NR_prlimit64,0,7,0,(uintn_t)&saved,0,0)==0,
 		"prlimit64 reads a limit");
 	limits=(struct user_rlimit64){1048576,1048576};
 	check(syscall(NR_prlimit64,0,7,(uintn_t)&limits,0,0,0)==0,

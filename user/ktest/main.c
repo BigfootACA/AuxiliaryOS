@@ -6441,7 +6441,7 @@ static void test_mmap_file(void){
 	}
 	fd=do_open("/maptest.bin",O_RDWR|O_CREAT|O_TRUNC);
 	if(fd<0){
-		printf("  skip: no writable root on this boot\n");
+		printf("  skip: no writable root on this boot: %s\n",strerror(errno));
 		free(pattern);
 		return;
 	}
