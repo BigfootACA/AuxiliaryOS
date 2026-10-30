@@ -16,10 +16,10 @@ typedef struct model{
 	adreno_mem indirect;
 	uint32_t*regs;
 	uint64_t time;
-	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears;
+	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears,writes;
 	unsigned zap_resumes;
 	bool allow_zap_stop;
-	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted;
+	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	unsigned ack_mode;
 	bool dirty_2d;
 	uint8_t source[2048],destination[2048],expected[2048];
@@ -64,7 +64,15 @@ static void report_faults(void*context){
 	m->fault_reports++;
 }
 static uint64_t now(void*context){return ((model*)context)->time;}
-static void progress(void*context){((model*)context)->time++;}
+static void progress(void*context){
+	model*m=context;
+	m->time++;
+	if(m->fault_on_progress){
+		m->fault_on_progress=false;
+		m->regs[m->cfg.info->backend->int_status]=BIT(9);
+		(void)adreno_exec_irq(&m->exec);
+	}
+}
 
 static void hfi(model*m){
 	volatile adreno_hfi_queue_header*cmd=m->exec.hfi.queues[0].header;
@@ -191,6 +199,7 @@ static void command_processor(model*m,uint32_t target){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	m->writes++;
 	if(reg==AD_GMU_RESET&&!value){
 		if(!m->regs[AD_GMU_ITCM]||!m->regs[AD_GMU_QTBL_ADDR])m->bad++;
 		for(unsigned i=0;i<4U;i++)if(m->regs[0x3c03U+i]!=0x71e20U)m->bad++;
@@ -222,7 +231,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	}
 	if(reg==AD_RBBM_GBIF_HALT)m->regs[AD_RBBM_GBIF_ACK]=value;
 	if(reg==AD_RBBM_CGC_TRIG)m->regs[AD_RBBM_CGC_STATUS]=value;
-	if(reg==AD_RBBM_INT_CLEAR)m->regs[AD_RBBM_INT_STATUS]&=~value;
+	if(reg==m->cfg.info->backend->int_clear)m->regs[m->cfg.info->backend->int_status]&=~value;
 	if(reg==AD_CP_WPTR&&!m->hold_ring)command_processor(m,value);
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
@@ -622,19 +631,45 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec),
 		"boot again after each failed-start cleanup");
 	REQUIRE(!adreno_exec_start(&m->exec),"start a fault containment fixture");
-	m->regs[AD_RBBM_INT_STATUS]=BIT(9);
-	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK]&&
+	m->regs[m->cfg.info->backend->int_status]=BIT(9);
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&
+		!m->regs[m->cfg.info->backend->int_mask]&&
 		m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&m->regs[AD_GMU_AO_MASK]==UINT32_MAX,
 		"mask the GPU interrupt source immediately on a hardware fault");
-	m->regs[AD_RBBM_INT_STATUS]=BIT(23);
-	REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
+	m->regs[m->cfg.info->backend->int_status]=BIT(23);
+	REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&
+		!m->regs[m->cfg.info->backend->int_mask],
 		"retain the first fault when the hanging command asserts another IRQ");
 	unsigned recovered=m->exec.recoveries;
 	REQUIRE(!adreno_exec_recover(&m->exec)&&m->exec.recoveries==recovered+1U&&
 		!m->exec.irq_error&&m->regs[AD_RBBM_INT_MASK],
-		"task recovery reinitializes GPU interrupts without replaying the failed work");
+		"perform recovery only through the explicit reset API");
+	uint32_t fault_words[]={adreno_pkt7(AD_CP_NOP,1U),0U};
+	unsigned fault_ends[]={ARRAY_SIZE(fault_words)},fault_submitted=m->exec.submitted;
+	unsigned recoveries=m->exec.recoveries;
+	uint32_t fault_fence=0;
+	unsigned writes=m->writes;
+	m->drop_fence=true;
+	m->fault_on_progress=true;
+	REQUIRE(adreno_exec_indirects_fenced(&m->exec,
+		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,.size=sizeof(fault_words)},
+		fault_ends,1U,10U,NULL,&fault_fence)==EIO&&fault_fence==fault_submitted+1U&&
+		m->exec.state==ADRENO_EXEC_STOPPED&&!m->exec.power_on&&
+		m->exec.irq_error==BIT(9)&&m->exec.recoveries==recoveries&&m->writes>writes,
+		"retire a faulted batch to stopped state without an implicit restart");
+	m->drop_fence=false;
+	writes=m->writes,submitted=m->exec.submitted;
+	uint32_t rejected_fence=UINT32_MAX;
+	REQUIRE(adreno_exec_indirects_fenced(&m->exec,
+		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,.size=sizeof(fault_words)},
+		fault_ends,1U,10U,NULL,&rejected_fence)==EIO&&!rejected_fence&&m->writes==writes&&
+		m->exec.submitted==submitted&&m->exec.state==ADRENO_EXEC_STOPPED,
+		"fail later GPU submissions before MMIO until an explicit restart");
+	REQUIRE(!adreno_exec_recover(&m->exec)&&!m->exec.irq_error&&
+		adreno_exec_wait(&m->exec,fault_fence,1U)==EIO,
+		"allow explicit recovery while retaining the failed fence result");
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&
-		!adreno_exec_stop(&m->exec),"accept a fresh fence after fault recovery and stop cleanly");
+		!adreno_exec_stop(&m->exec),"accept work after an explicit restart and stop cleanly");
 	m->allow_zap_stop=true;
 	REQUIRE(!adreno_exec_zap_release(&m->exec),
 		"release PAS before constructing a device without zap firmware");
@@ -651,6 +686,6 @@ out:
 	log_info("=== Adreno execution self test: %u passed, %u failed ===",passed,failed);
 	free_model(m);
 	#undef REQUIRE
-	return error;
+	return failed?EIO:error;
 }
 REGISTER_DRIVER_SELFTEST(adreno_exec,"adreno-exec","Adreno GMU CP and ring execution",adreno_exec_selftest,SELFTEST_DEFAULT);

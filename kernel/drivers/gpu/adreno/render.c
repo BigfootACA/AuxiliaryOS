@@ -260,7 +260,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	profile=enabled&&acquired-backend.last_profile>=1000000U;
 	if(profile)backend.last_profile=acquired;
 	counters=profile&&backend.exec->config->info->backend->profile;
-	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)&&backend.exec->power_on){
+	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)){
 		error=EIO;goto unlock;
 	}
 	memory[0].size=32U*4U;
@@ -453,15 +453,6 @@ unlock:
 			backend.exec->state,backend.exec->power_on,backend.exec->irq_error,
 			backend.exec->completed,backend.exec->submitted,backend.exec->failed_through,
 			backend.exec->recoveries);
-		if(backend.exec->state==ADRENO_EXEC_STOPPED&&!backend.exec->power_on){
-			int recovery=adreno_exec_start(backend.exec);
-			if(!recovery){
-				backend.exec->recoveries++;
-				backend.last_execution=(adreno_exec_timing){0};
-			}
-			dev_info(backend.dev,"Adreno task recovery: %s; failed fence %u",
-				recovery?strerror(recovery):"restarted",backend.exec->failed_through);
-		}
 	}
 	mutex_unlock(&backend.lock);
 	return error;

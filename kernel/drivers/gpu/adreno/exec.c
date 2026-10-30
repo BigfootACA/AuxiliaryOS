@@ -269,8 +269,11 @@ static int shutdown(adreno_exec*exec,bool force){
 }
 static int recover(adreno_exec*exec){
 	int error;
-	if(!exec||!exec->power_on)return EINVAL;
-	if((error=shutdown(exec,true))!=0)return error;
+	if(!exec||!exec->config)return EINVAL;
+	if(exec->power_on){
+		if((error=shutdown(exec,true))!=0)return error;
+	}else if(exec->state!=ADRENO_EXEC_STOPPED||
+		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EINVAL;
 	exec->recoveries++;
 	return start(exec);
 }
@@ -429,6 +432,11 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 	if(timing)(void)elapsed(&stamp);
 	if((error=lock_exec(exec)))return error;
 	if(timing)timing->lock_us=elapsed(&stamp);
+	if(exec->state!=ADRENO_EXEC_RUNNING||
+		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&exec->lock);
+		return EIO;
+	}
 	error=adreno_gmu_active(exec,true);
 	if(timing){
 		timing->wake_us=elapsed(&stamp);

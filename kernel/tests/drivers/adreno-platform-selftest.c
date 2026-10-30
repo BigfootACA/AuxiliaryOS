@@ -104,6 +104,7 @@ static int stop_gpu(adreno_platform*gpu){
 	lifecycle_model*m=(void*)gpu;
 	if(m->fail==1U)return ETIMEDOUT;
 	if(m->fail==2U){gpu->exec.state=ADRENO_EXEC_FAULT;return EIO;}
+	if(m->fail==8U){gpu->exec.state=ADRENO_EXEC_FAULT;gpu->exec.irq_error=EIO;return EIO;}
 	gpu->exec.state=ADRENO_EXEC_STOPPED;gpu->exec.power_on=false;
 	return 0;
 }
@@ -150,12 +151,12 @@ static void lifecycle_tests(void){
 	device dev={0};
 	check(m!=NULL,"allocate platform handoff fixture");
 	if(!m)return;
-	for(unsigned stage=1U;stage<=7U;stage++){
+	for(unsigned stage=1U;stage<=8U;stage++){
 		memzero(m,sizeof(*m));
 		m->gpu.dev=&dev;m->gpu.lifecycle=&lifecycle;
 		m->gpu.exec.state=ADRENO_EXEC_RUNNING;m->gpu.exec.power_on=true;
 		m->registered=stage!=4U&&stage!=7U;m->restore_fail=stage==5U;
-		m->fail=stage==4U?1U:stage==5U?3U:stage>=6U?4U:stage;
+		m->fail=stage==4U?1U:stage==5U?3U:stage==6U||stage==7U?4U:stage;
 		adreno_handoff_setup(&m->gpu);
 		device_handoff_participant*p=&m->gpu.handoff;
 		void*prepared=NULL;
@@ -177,6 +178,9 @@ static void lifecycle_tests(void){
 			"failed imported-map retirement blocks resource handoff before stop and alias release");
 		if(stage==7U)check(!m->registered&&!m->starts&&!m->retired&&!m->bad,
 			"an already unpublished engine still blocks handoff on pending import retirement");
+		if(stage==8U)check(!m->registered&&!m->starts&&!m->publishes&&m->aborts==1U&&
+			m->gpu.exec.state==ADRENO_EXEC_STOPPED&&m->gpu.exec.irq_error==EIO&&!m->bad,
+			"handoff rollback leaves a hardware fault stopped until explicit recovery");
 	}
 	free(m);
 }

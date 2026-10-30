@@ -93,6 +93,7 @@ static void handoff_rollback(device_handoff_participant*participant,void*prepare
 	if(gpu->drain_stage==ADRENO_DRAIN_NONE)return;
 	if(gpu->exec.state!=ADRENO_EXEC_RUNNING&&gpu->exec.power_on)error=ops->abort(gpu);
 	if(!error&&gpu->drain_stage>=ADRENO_DRAIN_RETIRING)error=ops->restore(gpu);
+	if(!error&&__atomic_load_n(&gpu->exec.irq_error,__ATOMIC_ACQUIRE))error=EIO;
 	if(!error&&gpu->was_running&&gpu->exec.state!=ADRENO_EXEC_RUNNING)error=ops->start(gpu);
 	if(!error&&gpu->was_registered)error=ops->publish(gpu);
 	if(error)dev_err(gpu->dev,"Adreno handoff rollback failed: %s",strerror(error));
