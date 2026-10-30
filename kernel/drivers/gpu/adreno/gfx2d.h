@@ -20,10 +20,10 @@ typedef struct adreno_gfx_imports{
 	device*dev;
 	adreno_gfx_mapping*retired;
 	uint64_t next_iova;
-	bool profile;
+	bool profile,coherent,coherent_valid;
 	struct{
 		uint64_t calls,failures,pages,sgs,wraps;
-		uint64_t alloc_us,pin_us,find_us,validate_us,snapshot_us,map_us,flush_us;
+		uint64_t alloc_us,pin_us,find_us,coherence_us,validate_us,snapshot_us,map_us,flush_us;
 		uint64_t release_us,free_us,total_us,max_us;
 	}timing;
 }adreno_gfx_imports;

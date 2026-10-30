@@ -75,7 +75,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	dma_sg*sg;
 	size_t count=0;
 	iommu_map_stats stats={0};
-	uint64_t begin,allocated,pinned,found,freed;
+	uint64_t begin,allocated,pinned,found,prepared,freed;
 	int error=0;
 	const char*stage="pin";
 	if(!imports||!imports->dev||!bo||!out)return EINVAL;
@@ -108,10 +108,15 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		error=find_iova(imports,first,last,mapping->span,&mapping->base);
 	}
 	found=imports->profile?microseconds():0;
+	if(!imports->coherent_valid){
+		imports->coherent=dma_is_coherent(imports->dev);
+		imports->coherent_valid=true;
+	}
+	prepared=imports->profile?microseconds():0;
 	if(!error){
 		stage="map";
 		error=iommu_map_sg_device(imports->dev,mapping->base,sg,count,
-			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(dma_is_coherent(imports->dev)?IOMMU_CACHE:0),
+			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(imports->coherent?IOMMU_CACHE:0),
 			&mapping->mapped,imports->profile?&stats:NULL);
 	}
 	freed=imports->profile?microseconds():0;
@@ -122,6 +127,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		imports->timing.pages+=mapping->npages,imports->timing.sgs+=count;
 		imports->timing.alloc_us+=allocated-begin,imports->timing.pin_us+=pinned-allocated;
 		imports->timing.find_us+=found-pinned;
+		imports->timing.coherence_us+=prepared-found;
 		imports->timing.validate_us+=stats.validate_us,imports->timing.snapshot_us+=stats.snapshot_us;
 		imports->timing.map_us+=stats.map_us,imports->timing.flush_us+=stats.flush_us;
 		imports->timing.release_us+=stats.release_us,imports->timing.free_us+=end-freed;

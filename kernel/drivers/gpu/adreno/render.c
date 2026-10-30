@@ -177,7 +177,7 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	for(size_t i=0;i<batch->cache.writes;i++)batch->write_bytes+=batch->cache.write[i].len;
 	uint64_t start=timing?microseconds():0;
 	if(timing)timing->plan_us=start-begin;
-	if(batch->cache.cleans&&!dma_is_coherent(backend.dev)){
+	if(batch->cache.cleans&&!backend.imports.coherent){
 		cache_wb_ranges(batch->cache.clean,batch->cache.cleans);
 	}
 	if(timing)timing->device_us=microseconds()-start;
@@ -392,7 +392,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	}
 	if(!error){
 		uint64_t start=microseconds();
-		if(imported.cache.writes&&!dma_is_coherent(backend.dev))
+		if(imported.cache.writes&&!backend.imports.coherent)
 			cache_inv_ranges(imported.cache.write,imported.cache.writes);
 		adreno_barrier();
 		if(profile)imported.timing.cpu_us=microseconds()-start;
@@ -477,6 +477,9 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	(void)engine;
 	mutex_lock_uninterruptible(&backend.lock);
 	error=icc_get_bw(backend.gpu->bus,&average,&peak);
+	uint64_t coherence_start=microseconds();
+	bool coherent=dma_is_coherent(backend.dev);
+	uint64_t coherence_us=microseconds()-coherence_start;
 	#define VALUE(k,v) do{ipcbus_write_key(writer,k);ipcbus_write_int(writer,v);}while(0)
 	VALUE("stamp_us",microseconds());
 	VALUE("last_gx_index",backend.last_execution.gx);
@@ -493,9 +496,13 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	VALUE("map_pages",backend.imports.timing.pages);
 	VALUE("map_sgs",backend.imports.timing.sgs);
 	VALUE("iova_wraps",backend.imports.timing.wraps);
+	VALUE("dma_coherent",backend.imports.coherent);
+	VALUE("coherence_probe_us",coherence_us);
+	VALUE("coherence_consistent",coherent==backend.imports.coherent);
 	VALUE("alloc_us",backend.imports.timing.alloc_us);
 	VALUE("pin_us",backend.imports.timing.pin_us);
 	VALUE("find_us",backend.imports.timing.find_us);
+	VALUE("coherence_us",backend.imports.timing.coherence_us);
 	VALUE("validate_us",backend.imports.timing.validate_us);
 	VALUE("snapshot_us",backend.imports.timing.snapshot_us);
 	VALUE("pte_us",backend.imports.timing.map_us);
@@ -531,7 +538,8 @@ static int register_engine(adreno_exec*exec,device*dev){
 		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
-	backend.imports=(adreno_gfx_imports){.dev=dev,.profile=cmdline_lookup("adreno_profile")>=0};
+	backend.imports=(adreno_gfx_imports){.dev=dev,.profile=cmdline_lookup("adreno_profile")>=0,
+		.coherent=dma_is_coherent(dev),.coherent_valid=true};
 	backend.last_execution=(adreno_exec_timing){0};
 	memzero(backend.retired,sizeof(backend.retired));
 	backend.retired_active=false;
