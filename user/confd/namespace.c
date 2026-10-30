@@ -405,22 +405,27 @@ ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list){
 	return namespace_get(ns,path,list,0,ns->store->uid,ns->store->gid);
 }
 
-ipcbus_value*confd_namespace_info(confd_namespace*ns){
+ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid){
 	ipcbus_writer w;
 	ipcbus_value*value=NULL;
+	bool full;
 	if(!ns){errno=EINVAL;return NULL;}
+	(void)gid;
+	full=!uid||uid==ns->owner;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"name");ipcbus_write_string(&w,ns->name);
-	ipcbus_write_key(&w,"owner");ipcbus_write_int(&w,ns->owner);
-	ipcbus_write_key(&w,"group");ipcbus_write_int(&w,ns->gid);
-	ipcbus_write_key(&w,"mode");ipcbus_write_int(&w,ns->mode);
-	ipcbus_write_key(&w,"quota");ipcbus_write_int(&w,(int64_t)ns->quota);
-	ipcbus_write_key(&w,"readonly");ipcbus_write_bool(&w,ns->read_only);
 	ipcbus_write_key(&w,"system");ipcbus_write_bool(&w,!strcmp(ns->name,CONF_NAMESPACE_SYSTEM));
-	ipcbus_write_key(&w,"parents");ipcbus_write_array_begin(&w);
-	for(size_t i=0;i<ns->parent_count;i++)ipcbus_write_string(&w,ns->parents[i]->name);
-	ipcbus_write_array_end(&w);
+	if(full){
+		ipcbus_write_key(&w,"owner");ipcbus_write_int(&w,ns->owner);
+		ipcbus_write_key(&w,"group");ipcbus_write_int(&w,ns->gid);
+		ipcbus_write_key(&w,"mode");ipcbus_write_int(&w,ns->mode);
+		ipcbus_write_key(&w,"quota");ipcbus_write_int(&w,(int64_t)ns->quota);
+		ipcbus_write_key(&w,"readonly");ipcbus_write_bool(&w,ns->read_only);
+		ipcbus_write_key(&w,"parents");ipcbus_write_array_begin(&w);
+		for(size_t i=0;i<ns->parent_count;i++)ipcbus_write_string(&w,ns->parents[i]->name);
+		ipcbus_write_array_end(&w);
+	}
 	ipcbus_write_map_end(&w);
 	if(!w.error)value=ipcbus_value_from_view(ipcbus_view_root(w.buf,w.len,NULL));
 	else errno=w.error;
@@ -439,7 +444,7 @@ ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gi
 			client=confd_namespace_client(registry,pid,uid);
 			if(!client||strcmp(client->namespace_name,ns->name))continue;
 		}
-		if(!(info=confd_namespace_info(ns))){ipcbus_value_free(list);return NULL;}
+		if(!(info=confd_namespace_info(ns,uid,gid))){ipcbus_value_free(list);return NULL;}
 		if(ipcbus_value_append(list,info)<0){ipcbus_value_free(info);ipcbus_value_free(list);return NULL;}
 	}
 	return list;

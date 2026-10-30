@@ -284,7 +284,7 @@ done:
 
 static int isolation_child(void){
 	int bus;
-	ipcbus_value*v=NULL;
+	ipcbus_value*v=NULL,*info=NULL,*list=NULL;
 	int64_t number;
 	if(setgid(USER_GID)<0||setuid(USER_UID)<0)return 5;
 	bus=ipcbus_create();
@@ -296,6 +296,30 @@ static int isolation_child(void){
 	ipcbus_value_free(v);
 	if(!ns_int(bus,"test/public","/shared",21))return 5;
 	if(conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(22))>=0||errno!=EACCES)return 6;
+	if(conf_namespace_info(bus,"test/public",&info)<0||
+		!ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL)||
+		ipcbus_value_get(info,"owner")||ipcbus_value_get(info,"group")||
+		ipcbus_value_get(info,"mode")||ipcbus_value_get(info,"quota")||
+		ipcbus_value_get(info,"readonly")||ipcbus_value_get(info,"parents"))return 7;
+	ipcbus_value_free(info);info=NULL;
+	if(conf_namespace_list(bus,&list)<0||!ipcbus_value_count(list))return 8;
+	bool public_seen=false,leaked=false;
+	for(size_t i=0;i<ipcbus_value_count(list);i++){
+		ipcbus_value*entry=ipcbus_value_at(list,i);
+		const char*name=ipcbus_value_as_string(ipcbus_value_get(entry,"name"),NULL);
+		if(!name||strcmp(name,"test/public"))continue;
+		public_seen=true;
+		if(ipcbus_value_get(entry,"owner")||ipcbus_value_get(entry,"group")||
+			ipcbus_value_get(entry,"mode")||ipcbus_value_get(entry,"quota")||
+			ipcbus_value_get(entry,"parents"))leaked=true;
+	}
+	if(!public_seen||leaked)return 8;
+	ipcbus_value_free(list);list=NULL;
+	if(conf_namespace_info(bus,"test/owner1",&info)<0||
+		!info_int(info,"owner",USER_UID)||!info_int(info,"group",USER_GID)||
+		!info_int(info,"mode",0700)||!info_int(info,"quota",CONF_NAMESPACE_DEFAULT_QUOTA)||
+		!ipcbus_value_get(info,"readonly")||!ipcbus_value_get(info,"parents"))return 9;
+	ipcbus_value_free(info);
 	return 0;
 }
 

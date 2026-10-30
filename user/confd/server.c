@@ -101,13 +101,13 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		ns=confd_namespace_select(registry,NULL,m->uid,m->gid,m->pid);
 		if(!ns)return -errno;
 		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
-		return answer(call,confd_namespace_info(ns));
+		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
 	}
 	if(!strcmp(name,"GetNamespace")){
 		if(!target)return -EINVAL;
 		ns=confd_namespace_select(registry,target,m->uid,m->gid,m->pid);
 		if(!ns)return -errno;
-		return answer(call,confd_namespace_info(ns));
+		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
 	}
 	if(!strcmp(name,"WatchNamespace")){
 		if(!target||!confd_namespace_name_valid(target))return -EINVAL;

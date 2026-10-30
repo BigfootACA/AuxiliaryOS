@@ -123,7 +123,7 @@ extern int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,
 extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name);
 extern void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
 extern ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list);
-extern ipcbus_value*confd_namespace_info(confd_namespace*ns);
+extern ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid);
 extern ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid);
 extern int confd_namespace_channel_path(const char*name,char*path,size_t size);
 extern int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus);
