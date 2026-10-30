@@ -222,6 +222,8 @@ static int test_route_defaults(void){
 static int test_mtu_restore(void){
 	struct test_result r={0};
 	cJSON*network=cJSON_CreateObject();
+	test_check(&r,netd_mtu_restore(network,0)==1500,
+		"fall back to the link default after a restart");
 	test_check(&r,netd_mtu_restore(network,9000)==9000,
 		"restore the MTU from before the lease");
 	cJSON_AddNumberToObject(network,"mtu",1500);
@@ -234,6 +236,44 @@ static int test_mtu_restore(void){
 	return (int)r.failed;
 }
 
+static int test_lease_mtu(void){
+	struct test_result r={0};
+	cJSON*network=cJSON_CreateObject();
+	cJSON*lease=cJSON_CreateObject();
+	unsigned saved=0;
+	int active=0;
+	cJSON_AddNumberToObject(lease,"mtu",9000);
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,1500)==
+		9000&&active==9000&&saved==1500,
+		"apply a lease MTU and remember the link MTU");
+	cJSON_DeleteItemFromObject(lease,"mtu");
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
+		1500&&!active&&!saved,
+		"restore the saved MTU when a renewal drops the option");
+	active=0;saved=0;
+	cJSON_AddNumberToObject(lease,"mtu",9000);
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
+		9000&&active==9000&&!saved,
+		"keep an already applied lease MTU after a restart");
+	cJSON_DeleteItemFromObject(lease,"mtu");
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
+		1500&&!active&&!saved,
+		"restore the link default after a restart");
+	active=0;saved=0;
+	cJSON_AddNumberToObject(network,"mtu",1400);
+	cJSON_AddNumberToObject(lease,"mtu",9000);
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,1500)==
+		9000&&saved==1500,
+		"prefer a lease MTU over the configured MTU");
+	cJSON_DeleteItemFromObject(lease,"mtu");
+	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
+		1400&&!active&&!saved,
+		"restore the configured MTU when the lease drops its own");
+	cJSON_Delete(lease);
+	cJSON_Delete(network);
+	return (int)r.failed;
+}
+
 int test_supervisor(void){
 	int failed=0;
 	failed+=test_child_exit();
@@ -242,6 +282,7 @@ int test_supervisor(void){
 	failed+=test_lease_validation();
 	failed+=test_route_defaults();
 	failed+=test_mtu_restore();
+	failed+=test_lease_mtu();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;
 }

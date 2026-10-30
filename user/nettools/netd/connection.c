@@ -322,7 +322,30 @@ static int set_lease_mtu(netd*n,netd_link*link,int mtu){
 }
 
 unsigned netd_mtu_restore(const cJSON*network,unsigned saved){
+	if(!saved)saved=NETD_LINK_DEFAULT_MTU;
 	return (unsigned)net_json_int(network,"mtu",(int)saved,68,65535);
+}
+
+/*
+ * The MTU a lease asks for, and what to put back when a later lease
+ * drops the option. saved is unavailable after a restart, so fall back
+ * to the link default rather than keep the lease value.
+ */
+unsigned netd_lease_mtu_target(const cJSON*network,const cJSON*lease,
+	int*lease_mtu,unsigned*saved_mtu,unsigned link_mtu){
+	int mtu;
+	unsigned restore;
+	if(!lease)return 0;
+	mtu=net_json_int(lease,"mtu",0,68,65535);
+	if(mtu){
+		if(!*lease_mtu&&link_mtu!=(unsigned)mtu)*saved_mtu=link_mtu;
+		*lease_mtu=mtu;
+		return (unsigned)mtu;
+	}
+	restore=netd_mtu_restore(network,*saved_mtu);
+	*lease_mtu=0;
+	*saved_mtu=0;
+	return restore;
 }
 
 static int apply_once(netd*n,netd_connection*connection,netd_link*link,
@@ -341,12 +364,10 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	bool use_mtu=netd_dhcp_use_mtu(network);
 	uint64_t valid=lease_valid(connection);
 	if(lease&&use_mtu){
-		int mtu=net_json_int(lease,"mtu",0,68,65535);
-		if(mtu&&(r=set_lease_mtu(n,link,mtu)))return r;
-		if(mtu){
-			if(!connection->lease_mtu)connection->saved_mtu=link->mtu;
-			connection->lease_mtu=mtu;
-		}
+		unsigned mtu=netd_lease_mtu_target(network,lease,
+			&connection->lease_mtu,&connection->saved_mtu,link->mtu);
+		if(mtu&&mtu!=link->mtu&&(r=set_lease_mtu(n,link,(int)mtu)))
+			return r;
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -885,7 +906,7 @@ int netd_withdraw_connection(netd*n,netd_connection*connection){
 	ipcbus_write_map_end(&w);
 	r=call_link(n,link,"Release",&w,NULL);
 	ipcbus_writer_fini(&w);
-	if(connection->lease_mtu){
+	if(connection->lease_mtu||connection->saved_mtu){
 		unsigned mtu=netd_mtu_restore(network,connection->saved_mtu);
 		if(mtu)(void)set_lease_mtu(n,link,(int)mtu);
 		connection->lease_mtu=0;
