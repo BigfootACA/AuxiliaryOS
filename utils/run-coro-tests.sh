@@ -10,7 +10,7 @@ if [ "$mode" = pack ];then
 	cp "$build/kernel.kern" "$out/kernel.kern"
 	cp "$build/user/ldso.elf" "$out/root/lib/ld.so"
 	cp "$build/user/libc.so" "$build/user/libcoro.so" "$out/root/lib/"
-	cp "$build/user/coro-selftest.elf" "$out/root/bin/coro-selftest"
+	cp "$build/user/${3:-coro-selftest}.elf" "$out/root/bin/coro-selftest"
 	(cd "$out/root"&&find . -print0|sort -z|cpio --null -o -H newc --quiet) >"$out/initramfs.cpio"
 	rm -r "$out/root"
 	exit

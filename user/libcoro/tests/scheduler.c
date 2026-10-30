@@ -122,7 +122,10 @@ static int root(void*arg){
 	int pair[2];
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,pair)<0)return -errno;
 	if(coro_fd_adopt(pair[0],&input)<0||coro_fd_adopt(pair[1],&output)<0)return -errno;
-	if(cleanup_waiter(NULL)<0||rejected!=4)return -EIO;
+	int cleanup_result=cleanup_waiter(NULL);
+	check(cleanup_result==0,"cleanup wait rejection completes");
+	check(rejected==4,"cleanup waits leave no registration");
+	if(cleanup_result<0||rejected!=4)return -EIO;
 	size_t baseline=__coro_loop()->stack_bytes;
 	for(unsigned i=0;i<100;i++){
 		s=coro_scope_open(CORO_NEVER);
@@ -130,7 +133,11 @@ static int root(void*arg){
 		coro_scope_cancel(s);
 		if(coro_scope_join(s)<0||coro_scope_close(s)<0)return -errno;
 	}
-	if(expired_join(NULL)<0||__coro_loop()->stack_bytes!=baseline||input->reader)return -EIO;
+	int expired_result=expired_join(NULL);
+	check(expired_result==0,"expired join reports its deadline");
+	check(__coro_loop()->stack_bytes==baseline,"expired join releases stacks");
+	check(!input->reader,"cancelled reads release their waiter");
+	if(expired_result<0||__coro_loop()->stack_bytes!=baseline||input->reader)return -EIO;
 	s=coro_scope_open(CORO_NEVER);
 	if(!s)return -errno;
 	check(coro_spawn(s,NULL,writer,NULL,NULL)==0,"spawn socket writer");
