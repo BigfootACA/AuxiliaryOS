@@ -18,5 +18,6 @@ target-user-confd-selftest += $(O)/user/confd/tests/namespaces.c.o
 target-user-confd-selftest += $(O)/user/confd/tests/secrets.c.o
 target-user-confd-selftest += $(O)/user/gui/shell-prefs.c.o $(O)/user/libconf.so
 $(O)/user/confd.elf: $(target-user-confd)
+$(O)/user/confctl.elf: $(target-user-confctl)
 target-user += $(O)/user/confd.stripped.elf
 target-user += $(O)/user/confctl.stripped.elf
