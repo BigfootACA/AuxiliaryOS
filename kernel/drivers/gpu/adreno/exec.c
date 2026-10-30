@@ -167,7 +167,6 @@ static int start(adreno_exec*exec){
 	return 0;
 fail:
 	log_err("adreno: start failed in %s: %s",stage,strerror(error));
-	if(cfg->ops->report_faults)cfg->ops->report_faults(cfg->context);
 	exec->state=ADRENO_EXEC_FAULT;
 	(void)shutdown(exec,true);
 	return error;
@@ -474,7 +473,6 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 				log_err("Adreno fault PM4 %#"FMT_H64" = %#x",commands->iova+i*4U,pm4[i]);
 				if(!(i&15U))task_yield_if_safe();
 			}
-			if(exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
 		}
 		log_err("adreno: fault shutdown begin");
 		int stop_error=shutdown(exec,true);

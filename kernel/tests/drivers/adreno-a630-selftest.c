@@ -326,6 +326,13 @@ static bool snapshot_test(model*m){
 	bool valid=!adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))&&m->snapshots==1U&&
 		*(uint32_t*)m->cfg.memstore.cpu==0xabcdefU&&!m->regs[0x902U];
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)valid=valid&&values[i]==0x12340000U+i;
+	m->exec.irq_error=BIT(9);
+	m->cfg.mmio[0].base=NULL,m->cfg.mmio[1].base=NULL;
+	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EIO&&m->snapshots==1U;
+	adreno_gen6_fault_state(&m->exec);
+	m->cfg.mmio[0].base=(void*)m->regs;
+	m->cfg.mmio[1].base=(void*)(m->regs+0x1f000U);
+	m->exec.irq_error=0U;
 	m->regs[A6_GMU_POWER]|=BIT(2);
 	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EHOSTDOWN&&m->snapshots==1U;
 	m->regs[A6_GMU_POWER]&=~BIT(2);

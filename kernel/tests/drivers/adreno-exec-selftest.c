@@ -60,7 +60,7 @@ static int reset(void*context){model*m=context;m->regs[AD_GMU_PWR_STATUS]=3U;m->
 static int release(void*context){((model*)context)->releases++;return 0;}
 static void report_faults(void*context){
 	model*m=context;
-	if(!m->power_votes)m->bad++;
+	if(!m->power_votes||m->exec.irq_error)m->bad++;
 	m->fault_reports++;
 }
 static uint64_t now(void*context){return ((model*)context)->time;}
@@ -611,12 +611,12 @@ static int adreno_exec_selftest(void){
 	REQUIRE(timeout==ETIMEDOUT&&!m->exec.power_on&&!m->power_votes&&
 		m->exec.state==ADRENO_EXEC_STOPPED,
 		"force a missing batch fence and prove the command processor is powered off");
-	REQUIRE(m->fault_reports==1U,"report the failed batch before retiring its buffers");
+	REQUIRE(!m->fault_reports,"skip live reporter MMIO on a failed batch");
 	m->fault_reports=0;
 	m->reject_secure=true;
 	REQUIRE(adreno_exec_start(&m->exec)==EACCES&&!m->power_votes&&!m->exec.power_on,
 		"unwind a secure initialization failure without restarting the GPU");
-	REQUIRE(m->fault_reports==1U&&!m->bad,"report startup faults while hardware power is still held");
+	REQUIRE(!m->fault_reports&&!m->bad,"skip live reporter MMIO during failed startup");
 	m->reject_secure=false,m->reject_ack=true;
 	REQUIRE(adreno_exec_start(&m->exec)==EIO&&!m->power_votes&&!m->exec.power_on,
 		"unwind a negative HFI acknowledgment");
@@ -657,6 +657,7 @@ static int adreno_exec_selftest(void){
 		m->exec.state==ADRENO_EXEC_STOPPED&&!m->exec.power_on&&
 		m->exec.irq_error==BIT(9)&&m->exec.recoveries==recoveries&&m->writes>writes,
 		"retire a faulted batch to stopped state without an implicit restart");
+	REQUIRE(!m->fault_reports&&!m->bad,"latched GPU faults never invoke a live MMIO reporter");
 	m->drop_fence=false;
 	writes=m->writes,submitted=m->exec.submitted;
 	uint32_t rejected_fence=UINT32_MAX;

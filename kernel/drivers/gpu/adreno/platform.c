@@ -30,6 +30,8 @@ static int probe_check(device*dev){
 }
 static void report_faults(void*context){
 	adreno_platform*gpu=context;
+	if(gpu->exec.state!=ADRENO_EXEC_RUNNING||
+		__atomic_load_n(&gpu->exec.irq_error,__ATOMIC_ACQUIRE))return;
 	(void)iommu_report_faults(gpu->dev);
 	(void)iommu_report_faults(gpu->gmu->dev);
 	if(gpu->config.info->backend->fault_state)gpu->config.info->backend->fault_state(&gpu->exec);

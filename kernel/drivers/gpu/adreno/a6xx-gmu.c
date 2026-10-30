@@ -188,7 +188,8 @@ bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi){
 }
 void adreno_gen6_fault_state(adreno_exec*exec){
 	uint32_t status,opcode,rptr,power;
-	if(!exec||!exec->power_on||!exec->firmware_started)return;
+	if(!exec||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
+		exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||!exec->firmware_started)return;
 	if(adreno_read(exec,A6_GMU_POWER,&power)||power&BIT(6))return;
 	if(!adreno_read(exec,0x823U,&status)&&(status&BIT(0))&&
 		!adreno_write(exec,0x908U,1U)&&!adreno_read(exec,0x909U,&opcode))

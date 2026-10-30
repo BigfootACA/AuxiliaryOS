@@ -173,7 +173,8 @@ static int tcm_state(adreno_exec*exec,bool data){
 void adreno_a830_fault_state(adreno_exec*exec){
 	uint32_t power,result,config,before,after,words[4];
 	uint64_t start;
-	if(!exec->power_on||!exec->firmware_started)return;
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
+		exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||!exec->firmware_started)return;
 	cpu_buffer_state(exec);
 	if(adreno_read(exec,AD_GMU_PWR_STATUS,&power)||!(power&3U)||
 		adreno_read(exec,AD_GMU_INIT_RESULT,&result)||(result&0xe00U)||

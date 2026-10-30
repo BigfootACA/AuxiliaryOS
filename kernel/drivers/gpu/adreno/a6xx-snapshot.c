@@ -9,6 +9,7 @@ int adreno_gen6_snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,un
 	unsigned used=0;
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
 	const adreno_mem*mem=&exec->config->memstore;
 	if(!regs||!values||!count||count>96U||
 		!adreno_memory_valid(mem,4096U,4096U,false))return EINVAL;
