@@ -163,6 +163,14 @@ static int test_transaction_checks(void){
 	test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
 		&parsed)==0,"accept a reply for the active transaction");
 	{
+		uint8_t*giaddr=packet+IPV4_HEADER+UDP_HEADER+24;
+		write_be32(giaddr,0xc0000201U);
+		test_check(&r,!dhcp_packet_parse(packet,packet_length,&c,&parsed)&&
+			parsed.giaddr==0xc0000201U,
+			"accept a reply relayed through a DHCP relay");
+		write_be32(giaddr,0);
+	}
+	{
 		uint8_t type=DHCP_ACK,other=DHCP_NAK;
 		length=0;
 		add_option(options,sizeof(options),&length,53,&type,1);

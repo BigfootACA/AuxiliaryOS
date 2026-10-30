@@ -178,7 +178,6 @@ int dhcp_packet_parse(const uint8_t*data,size_t length,dhcp_client*c,
 	packet->xid=read_be32(bootp+4);packet->flags=read_be16(bootp+10);
 	packet->ciaddr=read_be32(bootp+12);packet->yiaddr=read_be32(bootp+16);
 	packet->siaddr=read_be32(bootp+20);packet->giaddr=read_be32(bootp+24);
-	if(packet->giaddr)return EBADMSG;
 	memcpy(packet->chaddr,bootp+28,sizeof(packet->chaddr));
 	memcpy(packet->sname,bootp+44,sizeof(packet->sname));
 	memcpy(packet->file,bootp+108,sizeof(packet->file));
