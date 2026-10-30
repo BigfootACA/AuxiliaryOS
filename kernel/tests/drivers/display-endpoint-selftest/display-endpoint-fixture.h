@@ -34,5 +34,6 @@ extern display_endpoint_fixture*display_endpoint_test_create(const char*id);
 extern void display_endpoint_test_destroy(display_endpoint_fixture*fixture);
 extern void display_endpoint_test_lifetime(void);
 extern void display_endpoint_test_edid(void);
+extern void display_endpoint_test_bridge_edid(void);
 
 #endif
