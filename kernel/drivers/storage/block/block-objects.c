@@ -132,6 +132,36 @@ static void block_write_state(ipcbus_writer*w,const blk_disk_record*record){
 	ipcbus_write_map_end(w);
 }
 
+int block_object_info(ipcbus_writer*w,const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	blk_disk_record *records=NULL,record;
+	size_t total=0,written=0;
+	int r;
+	if(!disk)return ENODEV;
+	r=blk_disk_record_get(disk,&record);
+	blk_disk_put(disk);
+	if(r)return r;
+	r=blk_registry_snapshot(NULL,0,&written,&total);
+	if(!r&&total)r=blk_registry_snapshot(records=malloc(total*sizeof(*records)),
+		total,&written,&total);
+	if(r){free(records);return r;}
+	block_write_info(w,&record,records,written);
+	free(records);
+	return w->error;
+}
+
+int block_object_state(ipcbus_writer*w,const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	blk_disk_record record;
+	int r;
+	if(!disk)return ENODEV;
+	r=blk_disk_record_get(disk,&record);
+	blk_disk_put(disk);
+	if(r)return r;
+	block_write_state(w,&record);
+	return w->error;
+}
+
 static void block_write_statistics(ipcbus_writer*w,const blk_disk_record*record){
 	uint64_t tick=timer_read_tick(),freq=timer_read_freq();
 	uint64_t sample=freq?tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq:0;

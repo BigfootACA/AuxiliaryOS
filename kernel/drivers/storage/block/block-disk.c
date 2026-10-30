@@ -127,12 +127,17 @@ static int disk_ioctl(
 
 static int disk_close(file*fo){
 	gendisk*d=fo?fo->private:NULL;
+	bool last=false;
 	if(d){
 		spinlock_lock(&d->lifetime_lock);
 		WARN_ON(!d->openers);
-		if(d->openers)d->openers--;
+		if(d->openers){
+			d->openers--;
+			last=!d->openers;
+		}
 		spinlock_unlock(&d->lifetime_lock);
 	}
+	if(last&&d->ops&&d->ops->release)d->ops->release(d);
 	if(fo)fo->private=NULL;
 	return 0;
 }

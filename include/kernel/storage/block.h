@@ -194,6 +194,8 @@ struct block_device_operations{
 	int(*flush)(gendisk*disk);
 	/* Executed in request-queue order, never synthesized from flush. */
 	int(*reset)(gendisk*disk,bool extended_verify);
+	/* Last /dev reference dropped; runs in task context, may sleep. */
+	void(*release)(gendisk*disk);
 };
 
 /* Driver-supplied stable identity; the block core neither reads the device nor

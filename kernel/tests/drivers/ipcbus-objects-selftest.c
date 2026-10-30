@@ -4760,3 +4760,435 @@ static int ipcbus_i2c_objects_selftest(void){
 REGISTER_DRIVER_SELFTEST(ipcbus_i2c_objects,"ipcbus-i2c",
 	"IPCBUS I2C adapter and transfer objects",
 	ipcbus_i2c_objects_selftest,SELFTEST_DEFAULT);
+
+#define LOOP_REQ_BACKING (1U<<0)
+#define LOOP_REQ_OFFSET  (1U<<1)
+#define LOOP_REQ_LIMIT   (1U<<2)
+#define LOOP_REQ_BLOCK   (1U<<3)
+#define LOOP_REQ_RO      (1U<<4)
+#define LOOP_REQ_AC      (1U<<5)
+#define LOOP_REQ_DIO     (1U<<6)
+
+static const char*const loop_object_root="/kernel/block/loop";
+
+static int loop_object_call(const char*path,const char*name,
+	const void*request,size_t request_len,file*const*files,size_t nfiles,
+	size_t*out_len){
+	int32_t status=0;
+	int r=ipcbus_kconn_call_files(NULL,path,name,request,request_len,files,
+		nfiles,reply,sizeof(reply),out_len,&status,2000);
+	return r?:status<0?-status:0;
+}
+
+static int loop_object_get(const char*path,const char*name,ipcbus_view*out){
+	size_t len;
+	int r=ipcbus_kproperty_get(path,name,system_value,sizeof(system_value),
+		&len,NULL);
+	if(r)return r;
+	*out=ipcbus_view_root(system_value,len,NULL);
+	return 0;
+}
+
+static int loop_object_request(ipcbus_writer*w,int64_t instance,
+	unsigned mask,int64_t offset,int64_t limit,int64_t block,
+	bool read_only,bool autoclear,bool direct_io){
+	ipcbus_writer_init(w,NULL,0);
+	ipcbus_write_map_begin(w);
+	if(instance>0){
+		ipcbus_write_key(w,"instance");ipcbus_write_int(w,instance);
+	}
+	if(mask&LOOP_REQ_BACKING){
+		ipcbus_write_key(w,"backing");ipcbus_write_fd(w,0);
+	}
+	if(mask&LOOP_REQ_OFFSET){
+		ipcbus_write_key(w,"offset_bytes");ipcbus_write_int(w,offset);
+	}
+	if(mask&LOOP_REQ_LIMIT){
+		ipcbus_write_key(w,"size_limit_bytes");ipcbus_write_int(w,limit);
+	}
+	if(mask&LOOP_REQ_BLOCK){
+		ipcbus_write_key(w,"logical_block_bytes");ipcbus_write_int(w,block);
+	}
+	if(mask&LOOP_REQ_RO){
+		ipcbus_write_key(w,"read_only");ipcbus_write_bool(w,read_only);
+	}
+	if(mask&LOOP_REQ_AC){
+		ipcbus_write_key(w,"autoclear");ipcbus_write_bool(w,autoclear);
+	}
+	if(mask&LOOP_REQ_DIO){
+		ipcbus_write_key(w,"direct_io");ipcbus_write_bool(w,direct_io);
+	}
+	ipcbus_write_map_end(w);
+	return w->error;
+}
+
+static uint64_t loop_object_request_buf[2048];
+
+static int loop_object_finish(ipcbus_writer*w,const void**data,size_t*len){
+	const void*source;
+	size_t size;
+	int r=w->error;
+	if(!r)r=ipcbus_writer_finish(w,&source,&size);
+	if(!r&&size>sizeof(loop_object_request_buf))r=EMSGSIZE;
+	else if(!r)memcpy(loop_object_request_buf,source,size);
+	ipcbus_writer_fini(w);
+	if(!r){
+		*data=loop_object_request_buf;
+		*len=size;
+	}
+	return r;
+}
+
+static int loop_object_leaf(unsigned index,char*out,size_t size){
+	return snprintf(out,size,"%s/loop%u",loop_object_root,index)>=
+		(int)size?ENAMETOOLONG:0;
+}
+
+static bool loop_object_configured(const char*path){
+	ipcbus_view backing;
+	bool configured=false;
+	if(loop_object_get(path,"Backing",&backing))return false;
+	if(!ipcbus_view_bool(ipcbus_view_get(backing,"configured"),&configured))
+		return false;
+	return configured;
+}
+
+static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
+	char path[64];
+	ipcbus_view backing,value;
+	int64_t number;
+	for(unsigned i=0;i<16;i++){
+		if(loop_object_leaf(i,path,sizeof(path)))continue;
+		if(loop_object_get(path,"Backing",&backing))continue;
+		if(loop_object_configured(path))continue;
+		if(loop_object_get(path,"Instance",&value))continue;
+		if(!ipcbus_view_int(value,&number))continue;
+		if(strlcpy(out,path,size)>=size)return ENAMETOOLONG;
+		*instance=number;
+		return 0;
+	}
+	return ENOSPC;
+}
+
+static int loop_object_detach(const char*name,int64_t instance){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	r=loop_object_request(&w,instance,0,0,0,0,false,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(name,"Detach",data,len,NULL,0,&len);
+	return r;
+}
+
+static void ipcbus_loop_object_tests(void){
+	static uint8_t pattern[8192];
+	uint8_t readback[512];
+	file*backing=NULL,*readonly=NULL,*opened=NULL;
+	file*files[1];
+	ipcbus_writer w;
+	ipcbus_view root,value,info;
+	const void*data;
+	const char*created;
+	char path[64],other[64],third[64],fourth[64],dev[32];
+	int64_t count0,count,number,instance,instance_other,instance_third;
+	bool flag;
+	size_t len;
+	int r;
+
+	for(size_t i=0;i<sizeof(pattern);i++)pattern[i]=(uint8_t)(i*7u+3u);
+	r=shmem_file_create("loop-object-backing",sizeof(pattern),
+		FILE_READ|FILE_WRITE,&backing);
+	check(!r,"create a RAM-backed loop backing file");
+	if(r)return;
+	r=shmem_file_create("loop-object-readonly",512,FILE_READ,&readonly);
+	check(!r,"create a read-only loop backing file");
+	if(r)goto out;
+	check(!file_pwrite(backing,0,pattern,sizeof(pattern)),
+		"fill the loop backing file");
+	check(!loop_object_get(loop_object_root,"Count",&value)&&
+		ipcbus_view_int(value,&count0),
+		"loop root reports its configured count");
+
+	check(!loop_object_get(loop_object_root,"Capabilities",&value)&&
+		ipcbus_view_type(value)==IPCBUS_TYPE_MAP,
+		"loop root publishes capabilities");
+	check(!loop_object_get("/kernel/block/loop/loop0","Backing",&value)&&
+		ipcbus_view_bool(ipcbus_view_get(value,"configured"),&flag)&&!flag,
+		"an unused loop leaf has an unconfigured Backing");
+	check(ipcbus_kproperty_get("/kernel/block/loop/loop0","Info",system_value,
+		sizeof(system_value),&len,NULL)==ENODEV,
+		"an unused loop leaf has no block Info");
+
+	files[0]=backing;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET|
+		LOOP_REQ_LIMIT|LOOP_REQ_BLOCK|LOOP_REQ_RO|LOOP_REQ_AC,
+		512,2048,512,false,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(!r,"create a configured loop object from an FD");
+	if(r)goto out;
+	root=ipcbus_view_root(reply,len,NULL);
+	created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+	check(created&&!strncmp(created,loop_object_root,
+		strlen(loop_object_root))&&created[strlen(loop_object_root)]=='/',
+		"loop Create returns the leaf path");
+	if(!created||strlcpy(path,created,sizeof(path))>=sizeof(path))
+		goto out;
+	check(ipcbus_view_int(ipcbus_view_get(root,"instance"),&instance)&&
+		instance>0,"loop Create returns the instance");
+	check(!loop_object_get(path,"Instance",&value)&&
+		ipcbus_view_int(value,&number)&&number==instance,
+		"the leaf Instance matches the Create answer");
+	check(!loop_object_get(path,"Backing",&value)&&
+		ipcbus_view_bool(ipcbus_view_get(value,"configured"),&flag)&&flag&&
+		ipcbus_view_int(ipcbus_view_get(value,"offset_bytes"),&number)&&
+		number==512&&
+		ipcbus_view_int(ipcbus_view_get(value,"size_limit_bytes"),
+		&number)&&number==2048&&
+		ipcbus_view_bool(ipcbus_view_get(value,"read_only"),&flag)&&!flag&&
+		ipcbus_view_bool(ipcbus_view_get(value,"autoclear"),&flag)&&!flag&&
+		ipcbus_view_int(ipcbus_view_get(value,"logical_block_bytes"),
+		&number)&&number==512,
+		"loop Backing reports the configured geometry");
+	check(!loop_object_get(path,"Info",&info)&&
+		ipcbus_view_int(ipcbus_view_get(info,"size_bytes"),&number)&&
+		number==2048,"loop Info inherits the block leaf");
+	check(!loop_object_get(path,"State",&info)&&
+		ipcbus_view_bool(ipcbus_view_get(info,"online"),&flag)&&flag,
+		"loop State inherits the block leaf");
+	check(!loop_object_get(path,"Device",&value)&&
+		!strncmp(ipcbus_view_string(value,NULL),"/kernel/block/loop",
+		strlen("/kernel/block/loop")),
+		"loop Device names the block object");
+	check(!loop_object_get(loop_object_root,"Count",&value)&&
+		ipcbus_view_int(value,&count)&&count==count0+1,
+		"a configured loop joins the collection");
+	check(snprintf(dev,sizeof(dev),"/dev/%s",path+strlen(loop_object_root)+1)<
+		(int)sizeof(dev),"name the loop block node");
+	check(!file_open(NULL,&opened,dev,FILE_READ),"open the loop block node");
+	if(opened){
+		check(!file_pread(opened,0,readback,sizeof(readback))&&
+			!memcmp(readback,pattern+512,sizeof(readback)),
+			"loop I/O starts at the configured offset");
+		check(!file_close(opened),"close the loop block node");
+	}
+	instance_other=instance;
+	(void)instance_other;
+
+	files[0]=backing;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING,0,0,0,true,true,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(!r,"create a loop object with default configuration");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		if(!created||strlcpy(other,created,sizeof(other))>=sizeof(other))
+			other[0]=0;
+		check(ipcbus_view_int(ipcbus_view_get(root,"instance"),
+			&instance_other)&&instance_other>0,
+			"the default loop object has an instance");
+		check(!loop_object_get(other,"Backing",&value)&&
+			ipcbus_view_int(ipcbus_view_get(value,"offset_bytes"),
+			&number)&&!number&&
+			ipcbus_view_int(ipcbus_view_get(value,
+			"size_limit_bytes"),&number)&&!number&&
+			ipcbus_view_bool(ipcbus_view_get(value,"read_only"),&flag)&&
+			flag&&
+			ipcbus_view_bool(ipcbus_view_get(value,"autoclear"),&flag)&&
+			flag&&
+			ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&
+			!flag,
+			"loop defaults are read-only and autoclear");
+	}
+	if(other[0]){
+		snprintf(dev,sizeof(dev),"/dev/%s",other+strlen(loop_object_root)+1);
+		check(file_open(NULL,&opened,dev,FILE_RW)==EROFS,
+			"a read-only loop refuses a writable open");
+	}
+
+	r=loop_object_free_leaf(third,sizeof(third),&instance_third);
+	check(!r,"find an unused loop leaf");
+	if(!r){
+		files[0]=backing;
+		r=loop_object_request(&w,instance_third,LOOP_REQ_BACKING|
+			LOOP_REQ_LIMIT|LOOP_REQ_RO|LOOP_REQ_AC,0,1024,0,
+			false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"Configure",data,len,files,1,&len);
+		check(!r,"configure an unused loop leaf");
+		files[0]=backing;
+		r=loop_object_request(&w,instance_third,LOOP_REQ_BACKING,
+			0,0,0,true,true,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"Configure",data,len,files,1,&len);
+		check(r==EBUSY,"Configure refuses a configured loop leaf");
+
+		r=loop_object_request(&w,instance_third+1,LOOP_REQ_LIMIT,0,
+			1024,0,false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		check(r==ESTALE,"loop methods reject a stale instance");
+
+		r=loop_object_request(&w,instance_third,LOOP_REQ_LIMIT,0,2048,0,
+			false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		check(!r,"Resize updates the loop size limit");
+		check(!loop_object_get(third,"Backing",&value)&&
+			ipcbus_view_int(ipcbus_view_get(value,"size_limit_bytes"),
+			&number)&&number==2048,
+			"loop Backing follows Resize");
+		r=loop_object_request(&w,instance_third,LOOP_REQ_LIMIT,0,513,0,
+			false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		check(r==EINVAL,"Resize rejects an unaligned limit");
+
+		r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
+			0,0,0,false,true,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		check(!r,"SetFlags updates loop flags");
+		check(!loop_object_get(third,"Backing",&value)&&
+			ipcbus_view_bool(ipcbus_view_get(value,"autoclear"),&flag)&&
+			flag,"loop Backing follows SetFlags");
+		r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
+			0,0,0,false,true,true);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		check(r==EOPNOTSUPP,"SetFlags rejects unsupported direct I/O");
+	}
+
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET,
+		1,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	files[0]=backing;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==EINVAL,"loop Create rejects an unaligned offset");
+
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET,
+		16384,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	files[0]=backing;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==ERANGE,"loop Create rejects an offset beyond the file");
+
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_DIO,
+		0,0,0,true,false,true);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	files[0]=backing;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==EOPNOTSUPP,"loop Create rejects unsupported direct I/O");
+
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
+		0,0,0,false,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	files[0]=readonly;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==EACCES,"loop Create checks the backing file rights");
+
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"backing");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"bogus");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=loop_object_finish(&w,&data,&len);
+	files[0]=backing;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==EINVAL,"loop Create rejects unknown request keys");
+
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"backing");ipcbus_write_int(&w,3);
+	ipcbus_write_map_end(&w);
+	r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,NULL,0,
+		&len);
+	check(r==EINVAL,"loop Create requires an FD backing value");
+
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
+		0,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=file_open(NULL,&opened,dev,FILE_READ);
+	files[0]=opened;
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(r==ELOOP,"loop Create refuses loop-on-loop recursion");
+	if(opened){
+		file_close(opened);
+		opened=NULL;
+	}
+
+	if(third[0]){
+		check(!loop_object_detach(third,instance_third),
+			"Detach removes a configured loop");
+		check(!loop_object_configured(third),
+			"a detached loop leaf becomes unconfigured");
+		check(ipcbus_kproperty_get(third,"Info",system_value,
+			sizeof(system_value),&len,NULL)==ENODEV,
+			"a detached loop has no block Info");
+		check(!loop_object_get(third,"Device",&value)&&
+			ipcbus_view_type(value)==IPCBUS_TYPE_NULL,
+			"a detached loop has no device path");
+		check(loop_object_detach(third,instance_third)==ENODEV,
+			"Detach refuses an unconfigured loop");
+	}
+
+	files[0]=backing;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_LIMIT|
+		LOOP_REQ_RO|LOOP_REQ_AC,0,512,0,true,true,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+		&len);
+	check(!r,"create an autoclear loop");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		if(!created||strlcpy(fourth,created,sizeof(fourth))>=
+			sizeof(fourth))fourth[0]=0;
+		check(ipcbus_view_int(ipcbus_view_get(root,"instance"),
+			&number),"the autoclear loop has an instance");
+	}
+	if(fourth[0]){
+		snprintf(dev,sizeof(dev),"/dev/%s",
+			fourth+strlen(loop_object_root)+1);
+		check(!file_open(NULL,&opened,dev,FILE_READ)&&
+			!file_close(opened),"use the autoclear loop once");
+		for(unsigned i=0;i<200&&loop_object_configured(fourth);i++)
+			task_msleep(10);
+		check(!loop_object_configured(fourth),
+			"the last close detaches an autoclear loop");
+	}
+
+	if(path[0]&&instance>0&&loop_object_configured(path))
+		(void)loop_object_detach(path,instance);
+	if(other[0]&&instance_other>0&&loop_object_configured(other))
+		(void)loop_object_detach(other,instance_other);
+	check(!loop_object_get(loop_object_root,"Count",&value)&&
+		ipcbus_view_int(value,&count)&&count==count0,
+		"detaching every test loop restores the collection count");
+out:
+	if(readonly)file_unref(readonly);
+	if(backing)file_unref(backing);
+}
+
+static int ipcbus_loop_objects_selftest(void){
+	passed=failed=0;
+	ipcbus_loop_object_tests();
+	log_info("IPCBUS loop object self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_loop_objects,"ipcbus-loop",
+	"IPCBUS loop device configuration objects",
+	ipcbus_loop_objects_selftest,SELFTEST_DEFAULT);

@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_STORAGE_BLOCK_LOOP_PRIVATE_H
+#define KERNEL_DRIVERS_STORAGE_BLOCK_LOOP_PRIVATE_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/fs/filesystem.h>
+
+#define LOOP_MAJOR 7U
+#define LOOP_LIMIT 16U
+#define LOOP_OBJECT_PATH "/kernel/block/loop"
+
+struct loop_config{
+	file*backing;
+	uint64_t offset_bytes;
+	uint64_t size_limit_bytes;
+	bool read_only;
+	bool autoclear;
+	bool direct_io;
+	unsigned logical_block_bytes;
+};
+
+struct loop_backing_info{
+	bool configured;
+	uint64_t offset_bytes;
+	uint64_t size_limit_bytes;
+	bool read_only;
+	bool autoclear;
+	bool direct_io;
+	unsigned logical_block_bytes;
+};
+
+/* All calls take references the caller owns; loop_configure takes its own
+ * reference of backing. */
+extern int loop_configure(const struct loop_config*config,char*name,
+	size_t name_size);
+extern int loop_configure_slot(unsigned index,const struct loop_config*config,
+	char*name,size_t name_size);
+extern int loop_detach(const char*name);
+extern int loop_resize(const char*name,uint64_t size_limit_bytes);
+extern int loop_set_flags(const char*name,bool autoclear,bool direct_io);
+extern int loop_backing_info(const char*name,struct loop_backing_info*out);
+
+/* loop-objects.c: keep the object state in step with the core. */
+extern void loop_object_configured(const char*name);
+extern void loop_object_unconfigured(const char*name);
+extern void loop_object_changed(const char*name,const char*property);
+#endif
