@@ -9,6 +9,8 @@ include $(if $(CONFIG_THERMAL_SUN8I),$(TOPDIR)/kernel/drivers/thermal/sun8i-ther
 ifeq ($(CONFIG_THERMAL_QCOM),y)
 target-kernel-drivers-thermal += $(O)/kernel/drivers/thermal/qcom-lmh.c.o
 target-kernel-drivers-thermal += $(O)/kernel/drivers/thermal/qcom-spmi-bcl.c.o
+target-kernel-drivers-thermal += $(O)/kernel/drivers/thermal/qcom-qmi-sensors.c.o
+target-kernel-drivers-thermal += $(O)/kernel/drivers/thermal/qcom-bcl-soc.c.o
 endif
 $(O)/kernel/drivers/thermal/builtin.a: $(target-kernel-drivers-thermal)
 target-kernel-drivers += $(O)/kernel/drivers/thermal/builtin.a

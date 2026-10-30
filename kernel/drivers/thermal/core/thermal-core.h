@@ -22,6 +22,8 @@
 #define THERMAL_POLL_DEFAULT_MS 1000U
 #define THERMAL_RETRY_MAX_MS 60000U
 
+struct ipcbus_writer;
+
 typedef enum thermal_trip_type{
 	THERMAL_TRIP_ACTIVE,
 	THERMAL_TRIP_PASSIVE,
@@ -57,6 +59,7 @@ typedef struct thermal_zone{
 	int node;
 	int sensor_node;
 	unsigned id;
+	struct ipcbus_property*bus_status;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	unsigned sysfs_callbacks;
@@ -105,6 +108,9 @@ extern int thermal_resolve_limits(
 extern void thermal_rebind_locked(void);
 extern unsigned thermal_update_zone(thermal_zone*zone);
 extern int thermal_zone_sysfs_add(thermal_zone*zone);
+extern int thermal_zone_bus_add(thermal_zone*zone);
+extern void thermal_zone_bus_remove(thermal_zone*zone);
+extern int thermal_zone_bus_status(struct ipcbus_writer*w,void*data);
 extern int thermal_zone_sysfs_remove(thermal_zone*zone);
 extern int thermal_cooling_sysfs_add(thermal_cooling_device*cooling);
 extern int thermal_cooling_sysfs_remove(thermal_cooling_device*cooling);

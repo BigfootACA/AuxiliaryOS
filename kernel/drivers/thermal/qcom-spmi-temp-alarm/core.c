@@ -153,11 +153,18 @@ int qpnp_tm_identify(qpnp_tm_chip*chip){
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_SUBTYPE,&chip->subtype))!=0||
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MAJOR,&chip->dig_major))!=0||
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MINOR,&chip->dig_minor))!=0
-	)return r;
+	){
+		dev_info(chip->dev,"temperature alarm probe read failed: %s",strerror(r));
+		return r;
+	}
 	if(
 		type!=QPNP_TM_TYPE||
 		(chip->subtype!=QPNP_TM_SUBTYPE_GEN1&&chip->subtype!=QPNP_TM_SUBTYPE_GEN2&&chip->subtype!=QPNP_TM_SUBTYPE_LITE)
-	)return ENODEV;
+	){
+		dev_info(chip->dev,"temperature alarm absent: type %#x subtype %#x revision %u.%u",
+			type,chip->subtype,chip->dig_major,chip->dig_minor);
+		return ENODEV;
+	}
 	if(chip->subtype==QPNP_TM_SUBTYPE_GEN1)chip->kind=QPNP_TM_GEN1;
 	else if(chip->subtype==QPNP_TM_SUBTYPE_LITE)chip->kind=QPNP_TM_LITE;
 	else if(chip->dig_major==0)chip->kind=QPNP_TM_GEN2_V0;

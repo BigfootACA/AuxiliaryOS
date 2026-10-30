@@ -23,6 +23,11 @@ typedef struct thermal_ops thermal_ops;
 typedef struct thermal_cooling_device thermal_cooling_device;
 typedef struct thermal_cooling_device_ops thermal_cooling_device_ops;
 
+typedef struct thermal_unavailable_provider{
+	const char*compatible;
+	const char*reason;
+}thermal_unavailable_provider;
+
 struct thermal_ops{
 	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
 	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);

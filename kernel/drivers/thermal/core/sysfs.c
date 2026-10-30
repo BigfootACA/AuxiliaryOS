@@ -165,14 +165,18 @@ int thermal_zone_sysfs_add(thermal_zone*zone){
 	static const enum thermal_sysfs_kind kinds[]={
 		THERMAL_SYSFS_ZONE_TYPE,THERMAL_SYSFS_ZONE_TEMP,
 	};
+	int r;
 	if(!zone)return EINVAL;
 	zone->id=__atomic_fetch_add(&next_zone_id,1,__ATOMIC_RELAXED);
 	zone->sysfs_wait=wait_queue_initiator("thermal-zone-sysfs");
 	__atomic_store_n(&zone->sysfs_callbacks,0,__ATOMIC_RELAXED);
-	return thermal_sysfs_add(
+	if((r=thermal_zone_bus_add(zone))!=0)return r;
+	r=thermal_sysfs_add(
 		&zone->sysfs_files,&zone->sysfs_count,zone,NULL,
 		names,kinds,ARRAY_SIZE(names)
 	);
+	if(r)thermal_zone_bus_remove(zone);
+	return r;
 }
 
 int thermal_cooling_sysfs_add(thermal_cooling_device*cooling){
@@ -194,7 +198,7 @@ int thermal_cooling_sysfs_add(thermal_cooling_device*cooling){
 int thermal_zone_sysfs_remove(thermal_zone*zone){
 	int r;
 	if(!zone)return EINVAL;
-	if(!zone->sysfs_files)return 0;
+	if(!zone->sysfs_files){thermal_zone_bus_remove(zone);return 0;}
 	if((r=sysfs_unregister_attributes(
 		(const sysfs_attribute*const*)zone->sysfs_files,zone->sysfs_count
 	))!=0)return r;
@@ -204,6 +208,7 @@ int thermal_zone_sysfs_remove(thermal_zone*zone){
 	);
 	thermal_sysfs_free(zone->sysfs_files,zone->sysfs_count);
 	zone->sysfs_files=NULL,zone->sysfs_count=0;
+	thermal_zone_bus_remove(zone);
 	return 0;
 }
 
