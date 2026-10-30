@@ -786,6 +786,64 @@ static bool run_quiet(char*const argv[]){
 	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+static bool copy_file(const char*source,const char*target){
+	char buffer[2048];
+	int input=open(source,O_RDONLY|O_CLOEXEC),output=-1;
+	bool ok=false;
+	if(input<0)return false;
+	unlink(target);
+	if((output=open(target,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0700))<0)goto done;
+	for(;;){
+		ssize_t got=read(input,buffer,sizeof(buffer));
+		if(!got){ok=true;break;}
+		if(got<0){
+			if(errno==EINTR)continue;
+			break;
+		}
+		const char*at=buffer;
+		ssize_t left=got;
+		while(left>0){
+			ssize_t written=write(output,at,(size_t)left);
+			if(written>0){at+=written;left-=written;continue;}
+			if(written<0&&errno==EINTR)continue;
+			goto done;
+		}
+	}
+done:
+	if(input>=0)close(input);
+	if(output>=0&&close(output)<0)ok=false;
+	if(!ok)unlink(target);
+	return ok;
+}
+
+static void test_secure_worker(void){
+	static const char path[]="/tmp/httpd-suid-nettools";
+	if(geteuid()){
+		skip("a setuid HTTP script worker refuses its private mode");
+		return;
+	}
+	if(!copy_file("/bin/nettools",path)||chmod(path,04755)<0){
+		printf("httpd selftest: prepare setuid worker: %s\n",strerror(errno));
+		check(false,"a setuid HTTP script worker refuses its private mode");
+		unlink(path);return;
+	}
+	pid_t child=fork();
+	if(!child){
+		int fd=open("/dev/null",O_RDONLY|O_CLOEXEC);
+		if(fd<0||dup2(fd,3)<0)_exit(127);
+		if(fd!=3)close(fd);
+		if(setgid(65534)<0||setuid(65534)<0)_exit(127);
+		char*const arguments[]={"nettools","--httpd-script-worker","3",NULL};
+		execv(path,arguments);
+		_exit(127);
+	}
+	int status=0;
+	bool refused=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==126;
+	check(refused,"a setuid HTTP script worker refuses its private mode");
+	unlink(path);
+}
+
 static pid_t start_confd(int bus){
 	int watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_confd_ready,NULL);
 	char*const argv[]={"/bin/confd",NULL};
@@ -2128,6 +2186,7 @@ int main(void){
 		setenv("HTTPD_TEST_INHERITED_MARKER",HTTPD_TEST_INHERITED_MARKER,1);
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
+		test_secure_worker();
 		char*const argv[]={"/bin/httpd",NULL};
 		httpd=spawn_program_limit(argv,HTTPD_TEST_NOFILE,HTTPD_TEST_INHERITED_FD);
 		usleep(500000);

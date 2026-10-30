@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
+#include<sys/auxv.h>
 
 static int applet_compare(const void*a,const void*b){
 	const net_applet*const*first=a,*const*second=b;
@@ -56,6 +57,7 @@ int main(int argc,char **argv){
 		if(argc==3&&!strcmp(argv[1],"--httpd-script-worker")){
 			char*end=NULL;
 			long fd=strtol(argv[2],&end,10);
+			if(getauxval(AT_SECURE))return 126;
 			if(!*argv[2]||*end||fd<3||fd>INT_MAX)return 2;
 			return httpd_script_worker_main((int)fd);
 		}
