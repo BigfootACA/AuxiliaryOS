@@ -34,7 +34,7 @@ static void assign_identity(ns_common*ns,namespace_type*type,ns_common*parent){
 	ns->refs=1;
 	ns->state=NS_LIVE;
 	ns->owner=NULL;
-	ns->parent=parent;
+	ns->parent=parent?ns_get(parent):NULL;
 	ns->generation=1;
 	spinlock_init(&ns->lock);
 	spinlock_lock(&registry_lock);
@@ -102,6 +102,7 @@ ns_common*ns_get(ns_common*ns){
 }
 
 void ns_put(ns_common*ns){
+	ns_common*parent;
 	if(!ns||ns->refs==INT_MAX)return;
 	if(__atomic_sub_fetch(&ns->refs,1,__ATOMIC_ACQ_REL))return;
 	spinlock_lock(&registry_lock);
@@ -110,9 +111,11 @@ void ns_put(ns_common*ns){
 		list_obj_strip(&registry,&ns->registry);
 	}
 	spinlock_unlock(&registry_lock);
+	parent=ns->parent;
 	if(ns->type&&ns->type->ops&&ns->type->ops->release)
 		ns->type->ops->release(ns);
 	else free(ns);
+	ns_put(parent);
 }
 
 ns_common*ns_lookup_inum(uint32_t inum){
