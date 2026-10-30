@@ -33,8 +33,10 @@ static void trace_ba(struct ath12k_radio*r,unsigned stage,const void*data,size_t
 	struct ath12k_ba_trace trace;
 	if(!ath12k_trace_ba(data,length,&trace))return;
 	if(__atomic_fetch_add(&r->ba_logged[stage],1,__ATOMIC_RELAXED)>=8)return;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k BA %s: type %#x action %u tid %u window %u sequence %u status %u timeout %u",
-		names[stage],trace.type,trace.action,trace.tid,trace.window,trace.sequence,trace.status,trace.timeout);
+	dev_dbg(r->ar->mhi.cntrl_dev,
+		"ath12k BA %s: type %#x action %u tid %u window %u sequence %u status %u timeout %u",
+		names[stage], trace.type, trace.action, trace.tid,
+		trace.window, trace.sequence, trace.status, trace.timeout);
 }
 
 static void trace_scan(struct ath12k_radio*r,const struct ath12k_wmi_command*c,
@@ -427,18 +429,24 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	r->data_rx++;
 	if(r->data_logged[stream]<8){
 		r->data_logged[stream]++;
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k RX lookup: peer %u expected %u vdev %u metadata %#x tid %u queue %#llx number %u multicast %u TA %02x:%02x:%02x:%02x:%02x:%02x",
-			info->peer,r->peer.id,info->vdev,info->peer_meta,info->tid,
-			(unsigned long long)info->queue,info->queue_number,info->multicast,
-			info->transmitter[0],info->transmitter[1],info->transmitter[2],
-			info->transmitter[3],info->transmitter[4],info->transmitter[5]);
+		dev_dbg(r->ar->mhi.cntrl_dev,
+			"ath12k RX lookup: peer %u expected %u vdev %u metadata %#x tid %u queue %#llx number %u multicast %u TA %02x:%02x:%02x:%02x:%02x:%02x",
+			info->peer, r->peer.id, info->vdev, info->peer_meta,
+			info->tid, (unsigned long long)info->queue,
+			info->queue_number, info->multicast,
+			info->transmitter[0], info->transmitter[1],
+			info->transmitter[2], info->transmitter[3],
+			info->transmitter[4], info->transmitter[5]);
 		unsigned fc=info->length>=2?info->data[0]|info->data[1]<<8:0;
 		unsigned header=(fc&0xfc)==0x88?26:24;
 		bool snap=info->length>=header+8&&!memcmp(info->data+header,"\xaa\xaa\3\0\0\0",6);
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u pad %u freq %u fc %#x original %#x key %u octet %#x PN %llu SNAP %u",
-			info->length,info->format,info->cipher,info->encrypted,info->decrypted,info->first,info->last,
-			info->pad,info->frequency,fc,info->frame_control,info->key,info->key_octet,
-			(unsigned long long)info->pn,snap);
+		dev_dbg(r->ar->mhi.cntrl_dev,
+			"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u pad %u freq %u fc %#x original %#x key %u octet %#x PN %llu SNAP %u",
+			info->length, info->format, info->cipher,
+			info->encrypted, info->decrypted, info->first,
+			info->last, info->pad, info->frequency, fc,
+			info->frame_control, info->key, info->key_octet,
+			(unsigned long long)info->pn, snap);
 	}
 	if(info->format<=1)trace_ba(r,2,info->data,info->length);
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->length<24||info->length>1800)return;
@@ -455,11 +463,17 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	ath12k_rx_status(info,IEEE80211_SKB_RXCB(skb));
 	struct ath12k_frame_trace trace;
 	if(ath12k_trace_frame(skb->data,skb->len,&trace)&&ath12k_trace_sample(&r->network_rx,&trace)){
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu IP-id %u IP-protocol %u",
-			trace.protocol,trace.operation,trace.source[0],trace.source[1],trace.source[2],trace.source[3],
-			trace.destination[0],trace.destination[1],trace.destination[2],trace.destination[3],
-			trace.id,trace.sequence,info->multicast,info->key,IEEE80211_SKB_RXCB(skb)->flag,
-			(unsigned long long)info->pn,trace.ip_id,trace.ip_protocol);
+		dev_dbg(r->ar->mhi.cntrl_dev,
+			"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu IP-id %u IP-protocol %u",
+			trace.protocol, trace.operation,
+			trace.source[0], trace.source[1], trace.source[2],
+			trace.source[3], trace.destination[0],
+			trace.destination[1], trace.destination[2],
+			trace.destination[3], trace.id, trace.sequence,
+			info->multicast, info->key,
+			IEEE80211_SKB_RXCB(skb)->flag,
+			(unsigned long long)info->pn, trace.ip_id,
+			trace.ip_protocol);
 	}
 	ieee80211_rx_irqsafe(r->hw,skb);
 }

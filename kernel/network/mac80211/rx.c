@@ -41,10 +41,13 @@ static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
 	const struct ieee80211_key*key=NULL;
 	if(result==IEEE80211_RX_REPLAY&&status->keyidx<=3&&status->tid<=16&&skb->len>=14)
 		key=&l->keys[skb->data[0]&1?1+status->keyidx:0];
-	log_info("mac80211 RX %s: status %d protocol %#x in/out %u/%u fc %#x freq %u/%u state %u auth %u flags %#x key %u tid %u PN %llu minimum %llu valid/offload %u/%u",
-		names[result],error,protocol,length,skb->len,fc,status->freq,l->wdev.bss.freq,l->wdev.state,
-		l->wdev.authorized,status->flag,status->keyidx,status->tid,(unsigned long long)status->pn,
-		(unsigned long long)(key?key->hw_rx_pn[status->tid]:0),key&&key->valid,key&&key->offloaded);
+	log_debug("mac80211 RX %s: status %d protocol %#x in/out %u/%u fc %#x freq %u/%u state %u auth %u flags %#x key %u tid %u PN %llu minimum %llu valid/offload %u/%u",
+		  names[result], error, protocol, length, skb->len, fc,
+		  status->freq, l->wdev.bss.freq, l->wdev.state,
+		  l->wdev.authorized, status->flag, status->keyidx,
+		  status->tid, (unsigned long long)status->pn,
+		  (unsigned long long)(key ? key->hw_rx_pn[status->tid] : 0),
+		  key && key->valid, key && key->offloaded);
 }
 
 static bool ieee80211_rx_pmf(struct ieee80211_local*l,struct sk_buff*skb){

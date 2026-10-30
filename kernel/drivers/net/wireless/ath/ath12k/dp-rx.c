@@ -75,10 +75,13 @@ static void observe(struct ath12k_dp*dp,unsigned ring,struct ath12k_packet*p,uns
 		status==EMSGSIZE?"length":status==EAGAIN?"MSDU_DONE":status==ENOTSUP?"MSDU-chain":
 		info.flags&ATH12K_RX_MSDU_ERRORS?"MSDU-errors":((info.end>>10)&7)>1?"decrypt-status":
 		inspected==EBADMSG?"TLV-tags":"encryption-state";
-	dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX observation: path %s check %s ring %u status %d snapshot %d protocol %#x IP %u HW-IPv4 %u multicast %u checksum IP/L4 %u/%u format %u length %u first/last %u/%u tid %u fc %#x flags/end %#x/%#x",
-		paths[path],check,ring,status,inspected,info.protocol,info.ip_proto,info.hw_ipv4,info.multicast,
-		info.ip_csum_fail,info.l4_csum_fail,info.format,info.length,info.first,info.last,
-		info.tid,info.fc,info.flags,info.end);
+	dev_dbg(dp->ar->mhi.cntrl_dev,
+		"ath12k RX observation: path %s check %s ring %u status %d snapshot %d protocol %#x IP %u HW-IPv4 %u multicast %u checksum IP/L4 %u/%u format %u length %u first/last %u/%u tid %u fc %#x flags/end %#x/%#x",
+		paths[path], check, ring, status, inspected, info.protocol,
+		info.ip_proto, info.hw_ipv4, info.multicast,
+		info.ip_csum_fail, info.l4_csum_fail, info.format,
+		info.length, info.first, info.last, info.tid, info.fc,
+		info.flags, info.end);
 }
 
 static int links(struct ath12k_dp*dp,const uint32_t*head,unsigned type){
