@@ -304,8 +304,15 @@ static int arb_irq_test(void){
 		arb_read(f.wr,PMIC_ARB_WDATA0)==BIT(0));
 	r=failed?EIO:0;
 out:
-	if(irq<IRQ_COUNT)(void)irq_unregister(irq);
-	if(domain)(void)irq_domain_remove(domain);
+	if(irq<IRQ_COUNT){
+		int cleanup=irq_unregister(irq);
+		if(!r)r=cleanup;
+	}
+	if(domain){
+		int cleanup=irq_domain_dispose_mappings(domain);
+		if(!cleanup)cleanup=irq_domain_remove(domain);
+		if(!r)r=cleanup;
+	}
 	arb_case_free(&f);
 	#undef check
 	log_info("Qualcomm SPMI arbiter IRQ: %u passed, %u failed",passed,failed);
