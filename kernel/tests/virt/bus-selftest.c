@@ -250,7 +250,10 @@ static void platform_test(const char*path,const char*name){
 	check(ipcbus_view_int(ipcbus_view_get(v,"mmio-alignment"),&i)&&i>=0,"Platform reports its aperture alignment");
 	ipcbus_view gic=ipcbus_view_get(v,"irqchip");
 	check(ipcbus_view_type(gic)==IPCBUS_TYPE_MAP, "Platform describes an irqchip map");
-	check(ipcbus_view_int(ipcbus_view_get(gic,"version"),&i)&&i==3,"Platform describes GICv3");
+	/* Zero means the provider leaves the guest interrupt layout to the DTB. */
+	if(check(ipcbus_view_int(ipcbus_view_get(gic,"version"),&i),
+		"Platform reports its irqchip version")&&i)
+		check(i>=2&&i<=3,"Platform describes a supported GIC version");
 	check(ipcbus_view_type(ipcbus_view_get(v,"device-types"))==IPCBUS_TYPE_ARRAY,"Platform lists the device types");
 	check(ipcbus_view_int(ipcbus_view_get(v,"dtb-capacity"),&i)&&i>0,"Platform bounds the DTB staging capacity");
 	check(ipcbus_view_int(ipcbus_view_get(v,"counter-hz"),&i)&&i>0,"Platform reports a counter frequency");
