@@ -1096,6 +1096,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(!child){
 		char byte;
 		close(ready[1]);
+		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)_exit(127);
 		if(read(ready[0],&byte,1)!=1)_exit(127);
 		execv(args[0],args);_exit(127);
 	}

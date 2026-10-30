@@ -117,6 +117,7 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(!target||!*target||!confd_namespace_name_valid(target))return -EINVAL;
 		ns=confd_namespace_find(registry,target);
 		if(!ns)return -ENOENT;
+		if(strncmp(target,"app/",4))return -EACCES;
 		if(ns->owner!=(uid_t)uid)return -EPERM;
 		if(confd_namespace_register_client(registry,(pid_t)pid,(uid_t)uid,target)<0)return -errno;
 		return answer(call,ipcbus_value_null());

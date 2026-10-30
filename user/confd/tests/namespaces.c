@@ -53,6 +53,50 @@ static int child_status(pid_t child){
 	return WEXITSTATUS(status);
 }
 
+void client_identity_tests(void(*check)(bool,const char*)){
+	const char*system_parent[]={"system"};
+	confd_store system={0};
+	confd_namespace_registry registry;
+	confd_client*client=NULL;
+	int ready[2]={-1,-1},start[2]={-1,-1};
+	pid_t child=-1;
+	confd_namespace_registry_init(&registry,&system);
+	if(!registry.system||confd_namespace_create(&registry,"app/identity",USER_UID,USER_GID,0700,
+		CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false,false)!=0)goto done;
+	if(pipe(ready)<0||pipe(start)<0)goto done;
+	fflush(stdout);child=fork();
+	if(!child){
+		char byte='x';
+		close(ready[0]);close(start[1]);
+		if(setgid(USER_GID)<0||setuid(USER_UID)<0||write(ready[1],&byte,1)!=1)_exit(1);
+		if(read(start[0],&byte,1)!=1)_exit(1);
+		_exit(0);
+	}
+	close(ready[1]);ready[1]=-1;close(start[0]);start[0]=-1;
+	check(child>0&&read(ready[0],&(char){0},1)==1&&
+		confd_namespace_register_client(&registry,child,USER_UID,"app/identity")==0,
+		"client bindings use the target process identity");
+	client=confd_namespace_client(&registry,child,USER_UID);
+	check(client!=NULL,"a live process identity satisfies its binding");
+	if(client){
+		client->starttime++;
+		check(confd_namespace_client(&registry,child,USER_UID)==NULL,
+			"PID reuse cannot inherit a stale application binding");
+		if(confd_namespace_register_client(&registry,child,USER_UID,"app/identity")<0)child=-1;
+	}
+	if(start[1]>=0)close(start[1]);
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	check(confd_namespace_client(&registry,child,USER_UID)==NULL,
+		"a dead process binding is discarded");
+done:
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	for(size_t i=0;i<2;i++){
+		if(ready[i]>=0)close(ready[i]);
+		if(start[i]>=0)close(start[i]);
+	}
+	confd_namespace_registry_fini(&registry);
+}
+
 static int isolation_child(void){
 	int bus;
 	ipcbus_value*v=NULL;
@@ -70,14 +114,14 @@ static int isolation_child(void){
 	return 0;
 }
 
-static int app_child(int sync_fd){
+static int app_child(int sync_fd,int ready_fd){
 	char byte;
 	int bus;
 	ipcbus_value*info=NULL,*v=NULL;
 	const char*current=NULL;
 	if(setgid(USER_GID)<0||setuid(USER_UID)<0)return 1;
 	bus=ipcbus_create();
-	if(bus<0||read(sync_fd,&byte,1)!=1)return 1;
+	if(bus<0||write(ready_fd,"x",1)!=1||read(sync_fd,&byte,1)!=1)return 1;
 	if(conf_namespace_current(bus,&info)<0||
 		!(current=ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL))||
 		strcmp(current,"app/editor"))return 2;
@@ -100,7 +144,7 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	ipcbus_value*info=NULL;
 	ipcbus_value*tombstone=NULL;
 	char*growth=malloc(6001);
-	int pipefd[2]={-1,-1};
+	int pipefd[2]={-1,-1},readypipe[2]={-1,-1};
 	pid_t child;
 	if(growth){
 		memset(growth,'x',6000);growth[6000]=0;
@@ -143,12 +187,20 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	check(conf_namespace_create(bus,"test/rouser",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,ro_parent,1,false)==0&&
 		ns_int(bus,"test/rouser","/theme",9),
 		"a runtime namespace reads through its defaults parent");
-	if(pipe(pipefd)<0)child=-1;
+	if(pipe(pipefd)<0||pipe(readypipe)<0)child=-1;
 	else{
 		fflush(stdout);child=fork();
-		if(!child){close(pipefd[1]);_exit(app_child(pipefd[0]));}
-		close(pipefd[0]);
+		if(!child){
+			close(pipefd[1]);close(readypipe[0]);
+			_exit(app_child(pipefd[0],readypipe[1]));
+		}
+		close(pipefd[0]);close(readypipe[1]);
+		char ready;
+		if(read(readypipe[0],&ready,1)!=1)child=-1;
+		close(readypipe[0]);
 	}
+	check(child>0&&conf_namespace_register_client(bus,child,2002,"app/editor")<0&&errno==EACCES,
+		"client registration rejects forged user identity");
 	check(child>0&&conf_namespace_register_client(bus,child,USER_UID,"app/editor")==0,
 		"pkgd can bind a launched process to its app namespace");
 	if(child>0)write(pipefd[1],"x",1);

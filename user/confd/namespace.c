@@ -120,6 +120,45 @@ static void client_free(confd_client*client){
 	free(client->namespace_name);free(client);
 }
 
+static int process_identity(pid_t pid,uid_t*uid,uint64_t*starttime){
+	char path[64],text[2048];
+	char*end,*at;
+	int fd;
+	ssize_t length;
+	bool found=false;
+	if(pid<=0){errno=ESRCH;return -1;}
+	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
+	length=read(fd,text,sizeof(text)-1);close(fd);
+	if(length<=0||length==(ssize_t)sizeof(text)-1){errno=ESRCH;return -1;}
+	text[length]=0;
+	for(char*line=text;line&&*line;line=strchr(line,'\n')){
+		unsigned long value;
+		if(*line=='\n')line++;
+		if(strncmp(line,"Uid:",4))continue;
+		value=strtoul(line+4,&end,10);
+		if(end==line+4||(*end&&*end!='\n'&&*end!='\t'&&*end!=' ')){errno=EINVAL;return -1;}
+		*uid=(uid_t)value;found=true;break;
+	}
+	if(!found){errno=EINVAL;return -1;}
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
+	length=read(fd,text,sizeof(text)-1);close(fd);
+	if(length<=0||length==(ssize_t)sizeof(text)-1){errno=ESRCH;return -1;}
+	text[length]=0;
+	if(!(at=strrchr(text,')'))){errno=EINVAL;return -1;}
+	at++;
+	for(unsigned field=3;field<22;field++){
+		while(*at==' ')at++;
+		if(!*at||!strchr(at,' ')){errno=EINVAL;return -1;}
+		at=strchr(at,' ')+1;
+	}
+	while(*at==' ')at++;
+	*starttime=strtoull(at,&end,10);
+	if(end==at||(*end&&*end!=' '&&*end!='\n')){errno=EINVAL;return -1;}
+	return 0;
+}
+
 static void clients_remove(confd_namespace_registry*registry,const char*name){
 	confd_client**at=&registry->clients;
 	while(*at){
@@ -144,25 +183,43 @@ void confd_namespace_registry_fini(confd_namespace_registry*registry){
 }
 
 confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid){
+	confd_client**at;
+	uid_t actual;
+	uint64_t starttime;
 	if(!registry||!pid)return NULL;
-	for(confd_client*c=registry->clients;c;c=c->next)
-		if(c->pid==pid&&c->uid==uid)return c;
+	for(at=&registry->clients;*at;){
+		confd_client*c=*at;
+		if(c->pid!=pid||c->uid!=uid){at=&c->next;continue;}
+		if(process_identity(pid,&actual,&starttime)<0||actual!=c->uid||starttime!=c->starttime){
+			*at=c->next;client_free(c);registry->metadata_dirty=true;
+			continue;
+		}
+		return c;
+	}
 	return NULL;
 }
 
 int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name){
 	confd_client*c;
-	if(!registry||pid<=0||!confd_namespace_find(registry,name)){errno=ENOENT;return -1;}
+	confd_namespace*ns;
+	uid_t actual;
+	uint64_t starttime;
+	if(!registry||pid<=0||!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return -1;}
+	if(!namespace_prefix("app",name)||ns->owner!=uid){errno=EACCES;return -1;}
+	if(process_identity(pid,&actual,&starttime)<0)return -1;
+	if(actual!=uid){errno=EACCES;return -1;}
 	for(c=registry->clients;c;c=c->next)if(c->pid==pid&&c->uid==uid)break;
 	if(c){
 		char*copy=strdup(name);
 		if(!copy)return -1;
-		free(c->namespace_name);c->namespace_name=copy;return 0;
+		free(c->namespace_name);c->namespace_name=copy;c->starttime=starttime;
+		registry->metadata_dirty=true;return 0;
 	}
 	if(!(c=calloc(1,sizeof(*c)))||!(c->namespace_name=strdup(name))){
 		free(c);return -1;
 	}
-	c->pid=pid;c->uid=uid;c->next=registry->clients;registry->clients=c;
+	c->pid=pid;c->uid=uid;c->starttime=starttime;c->next=registry->clients;registry->clients=c;
+	registry->metadata_dirty=true;
 	return 0;
 }
 
@@ -171,7 +228,9 @@ void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t p
 	if(!registry)return;
 	for(at=&registry->clients;*at;){
 		confd_client*c=*at;
-		if(c->pid==pid&&c->uid==uid){*at=c->next;client_free(c);continue;}
+		if(c->pid==pid&&c->uid==uid){
+			*at=c->next;client_free(c);registry->metadata_dirty=true;continue;
+		}
 		at=&c->next;
 	}
 }
@@ -460,11 +519,12 @@ done:
 }
 
 static int metadata_save(confd_namespace_registry*registry){
-	cJSON*root=NULL,*array=NULL;
+	cJSON*root=NULL,*array=NULL,*clients=NULL;
 	char*text=NULL,path[CONF_PATH_MAX];
 	int length,r=-1,saved;
-	if(!(root=cJSON_CreateObject())||!(array=cJSON_AddArrayToObject(root,"namespaces")))goto done;
-	if(!cJSON_AddNumberToObject(root,"version",1))goto done;
+	if(!(root=cJSON_CreateObject())||!(array=cJSON_AddArrayToObject(root,"namespaces"))||
+		!(clients=cJSON_AddArrayToObject(root,"clients")))goto done;
+	if(!cJSON_AddNumberToObject(root,"version",2))goto done;
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		cJSON*item,*parents;
 		if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM))continue;
@@ -480,6 +540,18 @@ static int metadata_save(confd_namespace_registry*registry){
 		for(size_t i=0;i<ns->parent_count;i++)
 			if(!cJSON_AddItemToArray(parents,cJSON_CreateString(ns->parents[i]->name)))goto done;
 		if(!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);goto done;}
+	}
+	for(confd_client*client=registry->clients;client;client=client->next){
+		cJSON*item=cJSON_CreateObject();
+		char starttime[32];
+		snprintf(starttime,sizeof(starttime),"%llu",(unsigned long long)client->starttime);
+		if(!item||!cJSON_AddNumberToObject(item,"pid",client->pid)||
+			!cJSON_AddNumberToObject(item,"uid",client->uid)||
+			!cJSON_AddStringToObject(item,"starttime",starttime)||
+			!cJSON_AddStringToObject(item,"namespace",client->namespace_name)){
+			cJSON_Delete(item);goto done;
+		}
+		if(!cJSON_AddItemToArray(clients,item)){cJSON_Delete(item);goto done;}
 	}
 	if(!(text=cJSON_PrintUnformatted(root)))goto done;
 	length=snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory);
@@ -551,7 +623,7 @@ int confd_namespace_load(confd_namespace_registry*registry,const char*directory)
 	char path[CONF_PATH_MAX];
 	size_t length;
 	char*text;
-	cJSON*root,*array;
+	cJSON*root,*array,*clients;
 	int saved,r=-1;
 	if(!registry||namespace_directory(registry,directory)<0)return -1;
 	if(snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory)>=(int)sizeof(path)){
@@ -567,6 +639,8 @@ int confd_namespace_load(confd_namespace_registry*registry,const char*directory)
 	if(!(array=cJSON_GetObjectItemCaseSensitive(root,"namespaces"))||!cJSON_IsArray(array)){
 		errno=EINVAL;goto done;
 	}
+	clients=cJSON_GetObjectItemCaseSensitive(root,"clients");
+	if(clients&&!cJSON_IsArray(clients)){errno=EINVAL;goto done;}
 	cJSON*item;
 	cJSON_ArrayForEach(item,array){
 		cJSON*name=cJSON_GetObjectItemCaseSensitive(item,"name");
@@ -596,6 +670,27 @@ int confd_namespace_load(confd_namespace_registry*registry,const char*directory)
 			(gid_t)group->valuedouble,(mode_t)mode->valuedouble,(size_t)quota->valuedouble,
 			parent_names,parent_count,cJSON_IsTrue(readonly),false);
 		if(!ns)goto done;
+	}
+	cJSON_ArrayForEach(item,clients){
+		cJSON*pid=cJSON_GetObjectItemCaseSensitive(item,"pid");
+		cJSON*uid=cJSON_GetObjectItemCaseSensitive(item,"uid");
+		cJSON*starttime=cJSON_GetObjectItemCaseSensitive(item,"starttime");
+		cJSON*name=cJSON_GetObjectItemCaseSensitive(item,"namespace");
+		confd_namespace*ns;
+		uid_t actual;
+		uint64_t actual_starttime,saved_starttime;
+		char*end;
+		if(!cJSON_IsNumber(pid)||!cJSON_IsNumber(uid)||!cJSON_IsString(starttime)||
+			!cJSON_IsString(name)||pid->valuedouble<1||pid->valuedouble>INT32_MAX||
+			uid->valuedouble<0||uid->valuedouble>UINT32_MAX){errno=EINVAL;goto done;}
+		saved_starttime=strtoull(starttime->valuestring,&end,10);
+		if(end==starttime->valuestring||*end){errno=EINVAL;goto done;}
+		ns=confd_namespace_find(registry,name->valuestring);
+		if(!ns||!namespace_prefix("app",name->valuestring)||ns->owner!=(uid_t)uid->valuedouble)continue;
+		if(process_identity((pid_t)pid->valuedouble,&actual,&actual_starttime)<0||
+			actual!=(uid_t)uid->valuedouble||actual_starttime!=saved_starttime)continue;
+		if(confd_namespace_register_client(registry,(pid_t)pid->valuedouble,
+			(uid_t)uid->valuedouble,name->valuestring)<0)goto done;
 	}
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		if(ns==registry->system)continue;

@@ -21,6 +21,7 @@ extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*));
+extern void client_identity_tests(void(*check)(bool,const char*));
 
 static void check(bool ok,const char*name){
 	printf("confd selftest: %s: %s\n",ok?"ok":"FAIL",name);
@@ -321,6 +322,7 @@ int main(void){
 	ipcbus_value*v=NULL;
 	shell_prefs prefs;
 	pid_t child;
+	client_identity_tests(check);
 	clear_namespace_dir();
 	if(setenv("CONFD_NAMESPACE_DIR",NAMESPACE_DIR,1)<0||mkdir(NAMESPACE_DIR,0700)<0)return 1;
 	int bus=ipcbus_create();

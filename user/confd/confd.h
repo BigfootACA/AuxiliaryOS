@@ -54,6 +54,7 @@ struct confd_namespace{
 typedef struct confd_client{
 	pid_t pid;
 	uid_t uid;
+	uint64_t starttime;
 	char*namespace_name;
 	struct confd_client*next;
 }confd_client;
