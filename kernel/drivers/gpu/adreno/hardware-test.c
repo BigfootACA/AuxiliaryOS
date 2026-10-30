@@ -8,25 +8,9 @@
 
 static void paint_failure(adreno_platform*gpu,const adreno_mem*memory,size_t byte){
 	if(gpu->config.info->backend->paint_isa!=6U)return;
-	const uint32_t regs[]={
-		0xe00U,0xe01U,0xe05U,0xe06U,0xe07U,0xe08U,0xe09U,0xe0aU,
-		0xe0bU,0xe0cU,0xe0dU,0xe0eU,0xe17U,0xe18U,0xe19U,
-		0xae01U,0xae02U,0xb600U,0xb601U,0xb604U,0xb180U,0xb181U,
-		0xa9b0U,0xa9b1U,0xa9b4U,0xa9b5U,0xa9bbU,0xa9bcU,
-		0xa9e2U,0xa9e3U,0xa9e6U,0xa9e7U,0xa9e8U,0xa9e9U,
-		0xa9eaU,0xa9ebU,0xa9ecU,0xa9edU,0xa9eeU,0xa9efU,
-		0xa9f0U,0xa9f1U,0xa9f2U,0xa9f3U,0xaa00U,0xb980U,
-		0xb987U,0xb997U,0xb998U,0x8e04U,0x8e08U,0x201U,0x210U,
-	};
 	dev_err(gpu->dev,"Adreno paint readback gx=%u bw=%u coherent=%u fence=%u/%u",
 		gpu->exec.active_gx,gpu->exec.active_bw,dma_is_coherent(gpu->dev),
 		gpu->exec.completed,gpu->exec.submitted);
-	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
-		uint32_t value;
-		int error=adreno_read(&gpu->exec,regs[i],&value);
-		if(error)dev_err(gpu->dev,"Adreno paint register %#x error %d",regs[i],error);
-		else dev_err(gpu->dev,"Adreno paint register %#x = %#x",regs[i],value);
-	}
 	for(unsigned i=0;i<5U;i++)dev_err(gpu->dev,
 		"Adreno paint memory %u iova=%#"FMT_H64" phys=%#"FMT_H64" size=%zu",
 		i,memory[i].iova,iommu_iova_to_phys_device(gpu->dev,memory[i].iova),memory[i].size);
@@ -100,6 +84,7 @@ int adreno_hardware_paint(adreno_platform*gpu){
 	dev_info(gpu->dev,"Adreno %zu shader cases match CPU",ARRAY_SIZE(paint_cases));
 out:
 	if(error&&gpu->exec.power_on){
+		if(gpu->config.ops->report_faults)gpu->config.ops->report_faults(gpu->config.context);
 		(void)adreno_exec_abort(&gpu->exec);
 		safe=!gpu->exec.power_on;
 	}
@@ -152,7 +137,10 @@ int adreno_hardware_large_paint(adreno_platform*gpu){
 out:
 	if(error){
 		dev_err(gpu->dev,"Adreno large paint: %s",strerror(error));
-		if(gpu->exec.power_on){(void)adreno_exec_abort(&gpu->exec);safe=!gpu->exec.power_on;}
+		if(gpu->exec.power_on){
+			if(gpu->config.ops->report_faults)gpu->config.ops->report_faults(gpu->config.context);
+			(void)adreno_exec_abort(&gpu->exec);safe=!gpu->exec.power_on;
+		}
 	}
 	if(safe)for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		int cleanup=dma_free_coherent_checked(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
@@ -552,6 +540,8 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 		adreno_barrier();
 		if(memcmp(dest.cpu,expected,dest.size)){
 			dev_err(gpu->dev,"Adreno pixel comparison failed at case %u",mode);
+			dev_err(gpu->dev,"Adreno pixel IOVA src=%#"FMT_H64" dst=%#"FMT_H64" fence=%u/%u",
+				source.iova,dest.iova,gpu->exec.completed,gpu->exec.submitted);
 			for(size_t i=0;i<dest.size;i++)if(((uint8_t*)dest.cpu)[i]!=expected[i]){
 				dev_err(gpu->dev,"pixel byte %zu read %#x expected %#x",i,
 					((uint8_t*)dest.cpu)[i],expected[i]);
@@ -564,6 +554,7 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 	error=0;
 out:
 	if(error&&gpu->exec.power_on){
+		if(gpu->config.ops->report_faults)gpu->config.ops->report_faults(gpu->config.context);
 		(void)adreno_exec_abort(&gpu->exec);
 		safe=!gpu->exec.power_on;
 	}
