@@ -17,6 +17,8 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/stat.h>
+#include<sys/mman.h>
+#include<syscall.h>
 #include<sys/wait.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -24,6 +26,19 @@ extern void ktest_check(bool ok,const char*what);
 
 #define CG "/sys/fs/cgroup"
 #define GROUP CG "/ktest"
+
+#define MPOL_BIND 2
+#define MPOL_F_NODE (1U<<0)
+#define MPOL_F_ADDR (1U<<1)
+#define MPOL_F_MEMS_ALLOWED (1U<<2)
+#define SYS_GET_MEMPOLICY 236
+#define SYS_SET_MEMPOLICY 237
+#if defined(__x86_64__)
+#undef SYS_GET_MEMPOLICY
+#undef SYS_SET_MEMPOLICY
+#define SYS_GET_MEMPOLICY 239
+#define SYS_SET_MEMPOLICY 238
+#endif
 
 static ssize_t read_file(const char*path,char*buf,size_t len){
 	int fd=open(path,O_RDONLY);
@@ -75,6 +90,73 @@ static int stranger(void){
 	return 0;
 }
 
+static int cpuset_member(unsigned node){
+	uint64_t mask[4]={0};
+	int mode=-1,resident=-1;
+	void*page;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	if(syscall(SYS_GET_MEMPOLICY,(uintn_t)&mode,(uintn_t)mask,256,0,
+		MPOL_F_MEMS_ALLOWED,0))return 2;
+	if(mode!=0||mask[0]!=(UL(1)<<node)||mask[1]||mask[2]||mask[3]){
+		printf("  cpuset member mask %llx mode %d expected %llx\n",
+			(unsigned long long)mask[0],mode,(unsigned long long)(UL(1)<<node));
+		return 3;
+	}
+	mask[0]=UL(1)<<node;
+	if(syscall(SYS_SET_MEMPOLICY,MPOL_BIND,(uintn_t)mask,256,0,0,0))return 4;
+	page=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(page==MAP_FAILED)return 5;
+	*(volatile unsigned char*)page=0x5a;
+	if(syscall(SYS_GET_MEMPOLICY,(uintn_t)&resident,0,0,(uintn_t)page,
+		MPOL_F_ADDR|MPOL_F_NODE,0))return 6;
+	if(resident!=(int)node)return 7;
+	munmap(page,4096);
+	return 0;
+}
+
+static void test_cpuset(void){
+	char buf[512],cpus[512],mems[512];
+	unsigned node=0;
+	int status=0;
+	pid_t pid;
+	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))>0&&
+		strstr(buf,"cpuset"),"cpuset is available");
+	check(write_file(CG "/cgroup.subtree_control","+cpuset")==0,
+		"cpuset is enabled for children");
+	check(read_file(CG "/cgroup.subtree_control",buf,sizeof(buf))>0&&
+		strstr(buf,"cpuset"),"and is reported as enabled");
+	check(read_file(GROUP "/cpuset.cpus.effective",cpus,sizeof(cpus))>0&&
+		read_file(GROUP "/cpuset.mems.effective",mems,sizeof(mems))>0,
+		"a child inherits effective CPU and memory sets");
+	check(read_file(GROUP "/cpuset.cpus",buf,sizeof(buf))==1&&buf[0]=='\n'&&
+		read_file(GROUP "/cpuset.mems",buf,sizeof(buf))==1&&buf[0]=='\n',
+		"configured sets start empty");
+	while(mems[node]&&mems[node]!=','&&(mems[node]<'0'||mems[node]>'9'))node++;
+	unsigned nid=(unsigned)(mems[node]-'0');
+	snprintf(buf,sizeof(buf),"%u",nid);
+	check(write_file(GROUP "/cpuset.mems",buf)==0,
+		"one memory node can be configured");
+	check(read_file(GROUP "/cpuset.mems.effective",mems,sizeof(mems))>0&&
+		mems[0]==(char)('0'+nid),"and is effective");
+	check(write_file(GROUP "/cpuset.mems","255")<0&&errno==EINVAL,
+		"a node without memory is rejected");
+	check(read_file(GROUP "/cpuset.cpus.effective",cpus,sizeof(cpus))>0,
+		"the effective CPU set is readable");
+	char*comma=strchr(cpus,',');
+	if(comma)*comma=0;
+	check(write_file(GROUP "/cpuset.cpus",cpus)==0,
+		"one online CPU can be configured");
+	pid=fork();
+	if(!pid)_exit(cpuset_member(nid));
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"a member allocates only in its cpuset");
+	if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status))
+		printf("  cpuset member failed at %d\n",WEXITSTATUS(status));
+	check(write_file(GROUP "/cpuset.mems","")==0&&
+		write_file(GROUP "/cpuset.cpus","")==0,
+		"empty writes restore inheritance");
+}
+
 void test_cgroup(void){
 	char buf[512];
 	struct pollfd p;
@@ -85,9 +167,12 @@ void test_cgroup(void){
 	// the root group under a bare init, its unit's group under esysmgr
 	check(read_file("/proc/self/cgroup",buf,sizeof(buf))>4&&!strncmp(buf,"0::/",4)&&buf[strlen(buf)-1]=='\n',
 		"a process starts in one cgroup2 group");
-	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))==0&&read_file(CG "/cgroup.type",buf,sizeof(buf))>0,"cgroup2 is mounted");
+	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))>0&&
+		read_file(CG "/cgroup.type",buf,sizeof(buf))>0,
+		"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
+	test_cpuset();
 	check(read_file(GROUP "/cgroup.events",buf,sizeof(buf))>0&&strstr(buf,"populated 0"),"and not populated");
 	events=open(GROUP "/cgroup.events",O_RDONLY);
 	if(pipe(fds))return;

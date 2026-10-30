@@ -25,6 +25,8 @@
 #include"../../task/task.h"
 #include<kernel/task/task-api.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/cpumask.h>
+#include<kernel/mm/nodemask.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
@@ -53,6 +55,13 @@ struct cgroup{
 	unsigned killing;
 	uint64_t id;
 	bool removed;
+	/* cpuset configured sets; empty means inherit from the parent. */
+	cpumask_t cpuset_cpus;
+	nodemask_t cpuset_mems;
+	cpumask_t cpuset_cpus_effective;
+	nodemask_t cpuset_mems_effective;
+	uint64_t cpuset_generation;
+	bool cpuset_subtree;
 	char name[FILE_NAME_MAX];
 };
 
@@ -78,5 +87,6 @@ extern int cgroup_signal(cgroup*cg,int sig);
  */
 extern size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count);
 extern int cgroup_path(cgroup*cg,char*buf,size_t len);
+extern int cgroup_cpuset_task_started(task*t);
 
 #endif

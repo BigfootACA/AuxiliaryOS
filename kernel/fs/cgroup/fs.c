@@ -28,6 +28,10 @@ enum cg_kind{
 	CG_CONTROLLERS,
 	CG_SUBTREE,
 	CG_TYPE,
+	CG_CPUSET_CPUS,
+	CG_CPUSET_CPUS_EFFECTIVE,
+	CG_CPUSET_MEMS,
+	CG_CPUSET_MEMS_EFFECTIVE,
 	CG_KINDS,
 };
 
@@ -43,6 +47,10 @@ static const struct{
 	[CG_CONTROLLERS]={"cgroup.controllers",0444},
 	[CG_SUBTREE]={"cgroup.subtree_control",0644},
 	[CG_TYPE]={"cgroup.type",0444},
+	[CG_CPUSET_CPUS]={"cpuset.cpus",0644},
+	[CG_CPUSET_CPUS_EFFECTIVE]={"cpuset.cpus.effective",0444},
+	[CG_CPUSET_MEMS]={"cpuset.mems",0644},
+	[CG_CPUSET_MEMS_EFFECTIVE]={"cpuset.mems.effective",0444},
 };
 
 /*
@@ -110,6 +118,17 @@ static int cg_umount(filesystem*fs){
 static int kind_of(const char*name){
 	for(int k=CG_PROCS;k<CG_KINDS;k++)if(!strcmp(name,cg_files[k].name))return k;
 	return -1;
+}
+
+static int cpuset_kind(uint8_t kind,enum cgroup_cpuset_file*out){
+	switch(kind){
+		case CG_CPUSET_CPUS:*out=CGROUP_CPUSET_CPUS;return 0;
+		case CG_CPUSET_CPUS_EFFECTIVE:*out=CGROUP_CPUSET_CPUS_EFFECTIVE;return 0;
+		case CG_CPUSET_MEMS:*out=CGROUP_CPUSET_MEMS;return 0;
+		case CG_CPUSET_MEMS_EFFECTIVE:*out=CGROUP_CPUSET_MEMS_EFFECTIVE;return 0;
+		case CG_SUBTREE:*out=CGROUP_CPUSET_SUBTREE;return 0;
+		default:return EINVAL;
+	}
 }
 
 static int cg_open(file*parent,file**out,const char*name,file_flag flag){
@@ -223,6 +242,7 @@ static char*list_text(cgroup*cg,bool threads,size_t*len){
 // what a file says now, from the start; fresh when it is read from there
 static char*content(cg_handle*h,size_t*len,bool fresh){
 	char*text=NULL;
+	enum cgroup_cpuset_file which;
 	switch(h->kind){
 		case CG_PROCS:return list_text(h->cg,false,len);
 		case CG_THREADS:return list_text(h->cg,true,len);
@@ -240,8 +260,20 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 			}
 			return text;
 		case CG_TYPE:return (text=strdup("domain\n"))?(*len=7,text):NULL;
-		case CG_CONTROLLERS:
-		case CG_SUBTREE:return (text=strdup(""))?(*len=0,text):NULL;
+		case CG_CONTROLLERS:return (text=strdup("cpuset\n"))?(*len=7,text):NULL;
+		case CG_CPUSET_CPUS:
+		case CG_CPUSET_CPUS_EFFECTIVE:
+		case CG_CPUSET_MEMS:
+		case CG_CPUSET_MEMS_EFFECTIVE:
+		case CG_SUBTREE:
+			if(!(text=malloc(1024)))return NULL;
+			if(cpuset_kind(h->kind,&which)||
+				cgroup_cpuset_text(h->cg,which,text,1024)){
+				free(text);
+				return NULL;
+			}
+			*len=strlen(text);
+			return text;
 		default:return NULL;
 	}
 }
@@ -292,6 +324,7 @@ static int cg_write(
 	long value;
 	int r;
 	(void)pos;
+	enum cgroup_cpuset_file which;
 	*writes=0;
 	if(!h)return EBADF;
 	switch(h->kind){
@@ -314,12 +347,14 @@ static int cg_write(
 			r=h->cg!=&cgroup_root&&value>0&&value<NSIG?cgroup_signal(h->cg,value):EINVAL;
 			break;
 		case CG_SUBTREE:
-			// there are no controllers to enable, so only nothing may be asked for
-			for(size_t i=0;i<to_write;i++){
-				char c=((const char*)buff)[i];
-				if(c!=' '&&c!='\n'&&c!='\t')return EINVAL;
-			}
-			r=0;
+			r=cgroup_cpuset_set(h->cg,CGROUP_CPUSET_SUBTREE,buff,to_write);
+			break;
+		case CG_CPUSET_CPUS:
+		case CG_CPUSET_CPUS_EFFECTIVE:
+		case CG_CPUSET_MEMS:
+		case CG_CPUSET_MEMS_EFFECTIVE:
+			if((r=cpuset_kind(h->kind,&which))==0)
+				r=cgroup_cpuset_set(h->cg,which,buff,to_write);
 			break;
 		default:return EINVAL;
 	}
@@ -373,6 +408,7 @@ REGISTER_FILESYSTEM_DRIVER(cgroup2_driver);
 int cgroup_init(void){
 	file*at=NULL;
 	int r;
+	if((r=cgroup_cpuset_refresh(&cgroup_root)))return r;
 	if((r=file_open(NULL,&at,"/sys/fs/cgroup",FILE_PATH|FILE_DIR)))return r;
 	r=filesystem_mount_ex(at,"cgroup2","cgroup2",NULL,MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL,NULL);
 	file_unref(at);

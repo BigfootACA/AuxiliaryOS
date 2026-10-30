@@ -15,6 +15,8 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<sys/types.h>
+#include<kernel/task/cpumask.h>
+#include<kernel/mm/nodemask.h>
 
 struct task;
 typedef struct cgroup cgroup;
@@ -60,5 +62,22 @@ extern void cgroup_put(cgroup*cg);
 extern int cgroup_path(cgroup*cg,char*buf,size_t len);
 // kernel/fs/cgroup/fs.c: mount the cgroup2 filesystem at /sys/fs/cgroup
 extern int cgroup_init(void);
+enum cgroup_cpuset_file{
+	CGROUP_CPUSET_CPUS,
+	CGROUP_CPUSET_CPUS_EFFECTIVE,
+	CGROUP_CPUSET_MEMS,
+	CGROUP_CPUSET_MEMS_EFFECTIVE,
+	CGROUP_CPUSET_SUBTREE,
+};
+/* Effective cpuset state for allocation and scheduler admission. */
+extern int cgroup_task_mems_allowed(struct task*t,nodemask_t*mask);
+extern int cgroup_task_cpus_allowed(struct task*t,cpumask_t*mask);
+extern int cgroup_cpuset_refresh(struct cgroup*cg);
+extern int cgroup_cpuset_set(
+	struct cgroup*cg,enum cgroup_cpuset_file kind,const char*buffer,size_t size
+);
+extern int cgroup_cpuset_text(
+	struct cgroup*cg,enum cgroup_cpuset_file kind,char*buffer,size_t size
+);
 
 #endif

@@ -75,6 +75,8 @@ void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
 	cg=parent?of_locked(parent):&cgroup_root;
 	child->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	child->cgroup_live=true;
+	cpumask_copy(&child->cpuset_cpus,&cg->cpuset_cpus_effective);
+	nodemask_copy(&child->mems_allowed,&cg->cpuset_mems_effective);
 	changed=account_locked(cg,1);
 	seen->cg=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	seen->kills=kills_locked(cg);
@@ -129,6 +131,7 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	cgroup_put(seen->cg);
 	seen->cg=NULL;
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	(void)cgroup_cpuset_task_started(child);
 	if(kill&&child->tgid!=1)(void)signal_send(child,SIGKILL,SI_KERNEL,0);
 }
 
@@ -189,6 +192,9 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 	// one for the tree, one for the caller's handle
 	cg->refs=2;
 	cg->parent=cgroup_get_locked(parent);
+	cpumask_copy(&cg->cpuset_cpus_effective,&parent->cpuset_cpus_effective);
+	nodemask_copy(&cg->cpuset_mems_effective,&parent->cpuset_mems_effective);
+	cg->cpuset_generation=parent->cpuset_generation;
 	list_queue_push(&parent->children,&cg->sibling);
 	spinlock_unlock(&cgroup_lock);
 	*out=cg;
@@ -318,6 +324,7 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	free(old);
 	free(tasks);
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(!r)(void)cgroup_cpuset_refresh(cg);
 	if(strays&&++tries<ATTACH_TRIES)goto again;
 	return r;
 }
