@@ -30,6 +30,7 @@ static int cp_start(adreno_exec*exec){
 	uint32_t boot[]={adreno_pkt7(AD_CP_ME_INIT,8U),0x2fU,3U,0x20000000U,0U,0U,0U,0U,0U};
 	uint32_t secure[]={adreno_pkt7(AD_CP_SECURE_MODE,1U),0U};
 	int error;
+	if((error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U)))return error;
 	for(unsigned i=0;i<cfg->info->init_count;i++)
 		if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
 	if((error=adreno_write64(exec,0xf800U,0U))||

@@ -9,6 +9,7 @@ static int oob(adreno_exec*exec,unsigned request,unsigned ack,unsigned clear,boo
 }
 int adreno_gen6_oob(adreno_exec*exec,bool on){
 	int error=oob(exec,16U,24U,24U,on);
+	if(!error&&on)error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U);
 	if(!error&&!on)error=oob(exec,22U,30U,30U,false);
 	if(!error)exec->oob=on;
 	return error;

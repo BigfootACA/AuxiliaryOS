@@ -10,10 +10,10 @@ typedef struct model{
 	adreno_exec exec;
 	adreno_exec_config cfg;
 	uint32_t*regs,pdc[0x1600],seq[1024];
-	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts;
+	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts,gmu_starts,gpu_oobs;
 	unsigned zap_loads,zap_resumes,zap_stops;
 	unsigned snapshots;
-	bool drop_snapshot;
+	bool drop_snapshot,gx_off,secure_pending;
 	bool reject_secure,reject_resume,allow_zap_stop,collapse_gx;
 	adreno_mem copy_ib;
 	gfx2d_op*copy;
@@ -114,11 +114,14 @@ static int power(void*context,bool on){
 static int noop(void*context){(void)context;return 0;}
 static int secure(void*context){
 	model*m=context;
-	if(!m->power||!m->exec.firmware_started||!m->exec.oob||m->regs[A6_GMU_POWER]!=0x28U){
+	if(!m->power||!m->exec.firmware_started||!m->exec.oob||
+		m->gmu_starts!=m->gpu_oobs||m->regs[A6_GMU_POWER]&BIT(6)){
 		m->bad++;return EHOSTDOWN;
 	}
 	m->secure_calls++;
-	return m->reject_secure?EACCES:0;
+	if(m->reject_secure)return EACCES;
+	m->secure_pending=true;
+	return 0;
 }
 static int zap(void*context,bool on){
 	model*m=context;
@@ -272,16 +275,24 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	}
 	if(reg==A6_CP_SQE_CNTL&&value==1U)m->cp_starts++;
 	if(reg==AD_GMU_RESET&&!value){
+		m->secure_pending=false,m->gmu_starts++;
 		if(m->regs[AD_GMU_ITCM]!=0x11223344U||m->regs[AD_GMU_ITCM+1U]!=0x55667788U)m->bad++;
 		m->regs[AD_GMU_INIT_RESULT]=m->regs[AD_GMU_DTCM+0xff8U]?0x100U:0xbabefaceU;
 	}
 	if(reg==AD_GMU_HFI_INIT)m->regs[AD_GMU_HFI_STATUS]=value;
 	if(reg==AD_GMU_INTR_SET){
 		if(value==1U)hfi(m);
-		if(value==BIT(16))m->regs[AD_GMU_INTR_INFO]|=BIT(24);
+		if(value==BIT(16)){
+			m->gpu_oobs++;
+			m->regs[AD_GMU_INTR_INFO]|=BIT(24);
+			if(m->gx_off)m->regs[A6_GMU_POWER]|=BIT(6);
+			else m->regs[A6_GMU_POWER]&=~BIT(6);
+		}
 		if(value==BIT(22))m->regs[AD_GMU_INTR_INFO]|=BIT(30);
 		if(value==BIT(23))m->regs[AD_GMU_INTR_INFO]|=BIT(31);
 	}
+	if(reg==0xf803U&&(!m->secure_pending||!m->exec.firmware_started||!m->exec.oob||
+		!m->gmu_starts||m->gmu_starts!=m->gpu_oobs||m->regs[A6_GMU_POWER]&BIT(6)))m->bad++;
 	if(reg==AD_GMU_INTR_CLR)m->regs[AD_GMU_INTR_INFO]&=~value;
 	if(reg==A6_GMU_SPTP)m->regs[A6_GMU_POWER]=value==0x778000U?0x28U:0x2cU;
 	if(reg==A6_GMU_BOOT&&value)m->regs[0x1f8ecU]=0xfU;
@@ -602,8 +613,9 @@ static int adreno_a630_selftest(void){
 		"retain authenticated PAS across normal GPU collapse");
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==15U&&
-		m->secure_calls==2U&&m->cp_starts==2U&&m->zap_loads==1U&&m->zap_resumes==1U,
-		"wake RSC and GX before secure aperture programming on restart");
+		m->secure_calls==2U&&m->cp_starts==2U&&m->zap_loads==1U&&m->zap_resumes==1U&&
+		m->gmu_starts==m->gpu_oobs,
+		"restore GX through GMU OOB before reloading CP firmware on restart");
 	check(!adreno_exec_stop(&m->exec)&&!m->power,"stop a restarted legacy backend");
 	m->reject_secure=true;
 	check(adreno_exec_start(&m->exec)==EACCES&&!m->bad&&!m->power&&
@@ -625,6 +637,14 @@ static int adreno_a630_selftest(void){
 	check(!adreno_exec_zap_release(&m->exec)&&!m->exec.zap_on&&m->zap_stops==1U&&
 		!adreno_exec_zap_release(&m->exec)&&m->zap_stops==1U,
 		"release PAS only at explicit final teardown and make release idempotent");
+	m->gx_off=true;
+	unsigned cp_starts=m->cp_starts,secure_calls=m->secure_calls;
+	uint64_t before=m->time;
+	check(adreno_exec_start(&m->exec)==ETIMEDOUT&&!m->power&&!m->exec.power_on&&
+		m->cp_starts==cp_starts&&m->secure_calls==secure_calls&&!m->bad&&
+		m->time-before>=10U&&m->time-before<=30U,
+		"bound an acknowledged OOB with GX off before aperture or CP MMIO");
+	m->gx_off=false;
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(snapshot_test(m),"snapshot shader blocks without CPU MMIO and bound stalled crashdump before restart");
