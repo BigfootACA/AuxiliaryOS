@@ -195,6 +195,49 @@ out:
 	return r;
 }
 
+static int optional_domain_supply_test(void){
+	const qcom_gcc_gdsc_desc gdsc={.name="gpucc-optional-gx",
+		.supply="gpucc-optional",.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON,
+		.parent=-1};
+	const qcom_gcc_profile profile={.compatible="qcom,optional-domain-test",.num_banks=1,
+		.gdscs=&gdsc,.num_gdscs=1};
+	const qcom_gcc_profile*profiles[]={&profile};
+	const qcom_gcc_profile_group group={.profiles=profiles,.count=1};
+	of_match match={profile.compatible,&group},*found=NULL;
+	qcom_gcc_data data={0};
+	uint32_t regs[1]={0};
+	device_mem resource={.base=(uintptr_t)regs,.length=sizeof(regs)};
+	device dev={.data=&data,.res=&resource,.of={.match=&match}};
+	device provider={0};
+	regulator_desc rail={.name="gpucc-optional"};
+	regulator_dev*rdev=NULL;
+	char blob[1024];
+	fdt tree=blob;
+	const driver*drv=NULL;
+	int node,r=EIO;
+	if(fdt_create_empty_tree(tree,sizeof(blob))||
+		fdt_setprop_string(tree,0,"compatible","qcom,sc8280xp-gpucc"))goto out;
+	dev.of.fdt=&tree,dev.of.node=0;
+	drv=driver_find_by_node(tree,0,&found);
+	if(!drv)goto out;
+	node=fdt_add_subnode(tree,0,"regulator");
+	if(node<0||
+		fdt_setprop_u32(tree,node,"phandle",1U)||
+		fdt_setprop_u32(tree,0,"gpucc-optional-supply",1U))goto out;
+	if(drv->probe(&dev)!=EPROBE_DEFER||data.banks||data.domain_provider.registered)goto out;
+	provider.of.fdt=&tree,provider.of.node=fdt_path_offset(tree,"/regulator");
+	regulator_config config={.dev=&provider};
+	rdev=regulator_register(&rail,&config);
+	if(!rdev)goto out;
+	if(drv->probe(&dev)||!data.domains[0].supply||
+		drv->remove(&dev)||data.banks)goto out;
+	r=0;
+out:
+	if(data.banks&&drv&&drv->remove(&dev))r=EIO;
+	if(rdev&&regulator_unregister(rdev))r=EIO;
+	return r;
+}
+
 static int qcom_gpucc_selftest(void){
 	static const unsigned ids[]={0U,2U,4U,6U,7U,8U,10U,11U,12U,15U,17U,18U,19U,20U,21U,22U,23U,24U};
 	const qcom_gcc_profile*mainline=qcom_gcc_find_profile(&qcom_gcc_sm8750_gpu_profiles,"qcom,sm8750-gpucc");
@@ -207,6 +250,8 @@ static int qcom_gpucc_selftest(void){
 	check(mainline&&downstream,"resolve both SM8750 GPUCC bindings");
 	check(!rcg_running_parent_test(),"hold the new RCG parent through updates and transfer live references");
 	check(!supply_rollback_test(),"controller probe failures release rail votes or retain cleanup for retry");
+	check(!optional_domain_supply_test(),
+		"GDSC rails release failed probes and retry when their provider registers");
 	if(!mainline||!downstream)return EIO;
 	check(mainline->num_gdscs==1U&&downstream->num_gdscs==3U,
 		"mainline exposes CX; downstream retains SMMU and GMU child domains");
