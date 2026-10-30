@@ -85,6 +85,11 @@ CHECK_X86_CONTEXT(rflags,CTX_OFF_RFLAGS);
 CHECK_X86_CONTEXT(fx,CTX_OFF_FX);
 #undef CHECK_X86_CONTEXT
 #endif
+#if defined(HAVE_cpu_context_riscv)
+_Static_assert(offsetof(cpu_context,riscv.fregs)==CTX_OFF_RISCV_FP,"RISC-V FP offset");
+_Static_assert(offsetof(cpu_context,riscv.fcsr)==CTX_OFF_RISCV_FCSR,"RISC-V FCSR offset");
+_Static_assert(CPU_CONTEXT_FRAME_SIZE<=RISCV_CONTEXT_FRAME_SIZE,"RISC-V trap size");
+#endif
 #define HAVE_cpu_context
 #endif
 #ifdef __cplusplus

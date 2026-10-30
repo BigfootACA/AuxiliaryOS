@@ -38,4 +38,39 @@ coro_stack_fault:
 	sd zero,-8(sp)
 	unimp
 .size coro_stack_fault,.-coro_stack_fault
+.globl coro_signal_fp_test
+.type coro_signal_fp_test,@function
+coro_signal_fp_test:
+	addi sp,sp,-32
+	fsd f0,0(sp)
+	fsd f31,8(sp)
+	frcsr t0
+	sd t0,16(sp)
+	li t0,0x135
+	fmv.d.x f0,t0
+	li t0,0x246
+	fmv.d.x f31,t0
+	li t0,96
+	fscsr t0
+	li a7,129
+	ecall
+	li a0,1
+	li t0,0x135
+	fmv.x.d t1,f0
+	bne t0,t1,1f
+	li t0,0x246
+	fmv.x.d t1,f31
+	bne t0,t1,1f
+	frcsr t1
+	li t0,96
+	bne t0,t1,1f
+	li a0,0
+1:
+	fld f0,0(sp)
+	fld f31,8(sp)
+	ld t0,16(sp)
+	fscsr t0
+	addi sp,sp,32
+	ret
+.size coro_signal_fp_test,.-coro_signal_fp_test
 .section .note.GNU-stack,"",@progbits

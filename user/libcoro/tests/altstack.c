@@ -39,6 +39,9 @@ static void handler(int sig,siginfo_t*info,void*context){
 	if(sigaltstack(&off,NULL)!=-1||errno!=EPERM)failed=1;
 	handled++;
 	if(!nested){nested=1;raise(SIGUSR1);}
+#if defined(__riscv)
+	__asm__ volatile("fmv.d.x f0,zero;fmv.d.x f31,zero":::"f0","f31");
+#endif
 }
 
 static void fault_handler(int sig,siginfo_t*info,void*context){
@@ -122,7 +125,13 @@ int coro_altstack_test(void){
 	unsigned original;
 	__asm__ volatile("frcsr %0":"=r"(original));
 #endif
-	if(sigaction(SIGUSR1,&action,&previous)<0||raise(SIGUSR1)<0)failed=1;
+	if(sigaction(SIGUSR1,&action,&previous)<0)failed=1;
+#if defined(__riscv)
+	extern int coro_signal_fp_test(pid_t pid,int sig);
+	if(coro_signal_fp_test(getpid(),SIGUSR1))failed=1;
+#else
+	if(raise(SIGUSR1)<0)failed=1;
+#endif
 #if defined(__riscv)
 	unsigned restored_fp;
 	__asm__ volatile("frcsr %0":"=r"(restored_fp));

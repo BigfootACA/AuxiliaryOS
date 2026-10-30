@@ -3,7 +3,7 @@
 #include<context.h>
 
 /* A 16 byte cpu_context header followed by cpu_context_riscv. */
-#define FRAME_SIZE ((16+39*RISCV_XLEN_BYTES+15)&~15)
+#define FRAME_SIZE RISCV_CONTEXT_FRAME_SIZE
 
 .section .text,"ax",@progbits
 DECL_ASM_FUNC(arch_trap_vector)
@@ -31,7 +31,7 @@ DECL_ASM_FUNC(arch_trap_vector)
 	li t0,5
 	#endif
 	RISCV_STORE t0,0(sp)
-	li t0,(32+6)*RISCV_XLEN_BYTES
+	li t0,FRAME_SIZE-16
 	RISCV_STORE t0,8(sp)
 	RISCV_STORE zero,16(sp)
 	RISCV_STORE ra,24(sp)
@@ -84,9 +84,15 @@ DECL_ASM_FUNC(arch_trap_vector)
 	RISCV_STORE t0,288(sp)
 	csrr t0,stval
 	RISCV_STORE t0,296(sp)
+	li t0,(3<<13)
+	csrs sstatus,t0
+	addi a0,sp,CTX_OFF_RISCV_FP
+	call riscv_fp_save
 	mv a0,sp
 	csrr a1,scause
 	call arch_trap_handler
+	addi a0,sp,CTX_OFF_RISCV_FP
+	call riscv_fp_restore
 	RISCV_LOAD t0,CTX_OFF_RISCV_PC(sp)
 	csrw sepc,t0
 	RISCV_LOAD t0,272(sp)

@@ -40,8 +40,6 @@ extern const unsigned char signal_sigtramp[24];
 extern void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask);
 extern void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx);
 extern bool signal_frame_valid(const struct rt_sigframe*f,uintn_t address);
-extern void signal_fp_save(void*state);
-extern void signal_fp_restore(const void*state);
 extern bool signal_context_supported(cpu_context*ctx);
 extern uintn_t signal_context_sp(cpu_context*ctx);
 extern void signal_context_enter(cpu_context*ctx,uintn_t frame_addr,int sig,uint64_t handler,uintn_t ret);

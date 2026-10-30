@@ -33,6 +33,10 @@ DECL_ASM_FUNC(arch_user_return)
 	li t1,(RISCV_SSTATUS_FS|RISCV_SSTATUS_SPIE)
 	or t0,t0,t1
 	csrw sstatus,t0
+	RISCV_STORE a0,8(sp)
+	addi a0,a0,CTX_OFF_RISCV_FP
+	call riscv_fp_restore
+	RISCV_LOAD a0,8(sp)
 	RISCV_LOAD ra,CTX_OFF_RISCV_X(1)(a0)
 	RISCV_LOAD gp,CTX_OFF_RISCV_X(3)(a0)
 	RISCV_LOAD tp,CTX_OFF_RISCV_X(4)(a0)

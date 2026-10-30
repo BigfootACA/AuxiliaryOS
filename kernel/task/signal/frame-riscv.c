@@ -17,7 +17,8 @@ void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
 	memcpy(f->uc.uc_mcontext.regs,ctx->riscv.gregs,sizeof(ctx->riscv.gregs));
 	f->uc.uc_mcontext.regs[0]=ctx->riscv.pc;
 	f->uc.uc_mcontext.regs[2]=ctx->riscv.sp;
-	signal_fp_save(&f->uc.uc_mcontext.fp);
+	memcpy(f->uc.uc_mcontext.fp.d.f,ctx->riscv.fregs,sizeof(ctx->riscv.fregs));
+	f->uc.uc_mcontext.fp.d.fcsr=ctx->riscv.fcsr;
 	f->uc.uc_sigmask=mask;
 }
 
@@ -27,8 +28,8 @@ void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 	ctx->riscv.sp=f->uc.uc_mcontext.regs[2];
 	ctx->riscv.gregs[0]=0;
 	ctx->riscv.sstatus&=~((uintn_t)(1U<<8)|(1U<<18)|(1U<<19)|2U);
-	f->uc.uc_mcontext.fp.d.fcsr&=0xff;
-	signal_fp_restore(&f->uc.uc_mcontext.fp);
+	memcpy(ctx->riscv.fregs,f->uc.uc_mcontext.fp.d.f,sizeof(ctx->riscv.fregs));
+	ctx->riscv.fcsr=f->uc.uc_mcontext.fp.d.fcsr&0xff;
 }
 
 bool signal_frame_valid(const struct rt_sigframe*f,uintn_t address){

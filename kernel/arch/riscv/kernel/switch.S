@@ -18,6 +18,8 @@ DECL_ASM_FUNC(arch_task_switch)
 	RISCV_STORE s11,CTX_OFF_RISCV_X(27)(a0)
 	RISCV_STORE sp,CTX_OFF_RISCV_SP(a0)
 	RISCV_STORE ra,CTX_OFF_RISCV_X(1)(a0)
+	addi a0,a0,CTX_OFF_RISCV_FP
+	call riscv_fp_save
 	mv t1,a1
 	RISCV_LOAD sp,CTX_OFF_RISCV_SP(t1)
 	RISCV_LOAD t0,CTX_OFF_RISCV_X(1)(t1)
@@ -26,6 +28,9 @@ DECL_ASM_FUNC(arch_task_switch)
 	RISCV_STORE t1,8(sp)
 	mv a0,a3
 	call sched_post_switch
+	RISCV_LOAD t1,8(sp)
+	addi a0,t1,CTX_OFF_RISCV_FP
+	call riscv_fp_restore
 	RISCV_LOAD t1,8(sp)
 	RISCV_LOAD s0,CTX_OFF_RISCV_X(8)(t1)
 	RISCV_LOAD s1,CTX_OFF_RISCV_X(9)(t1)
