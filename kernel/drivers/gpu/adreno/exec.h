@@ -65,7 +65,7 @@ struct adreno_exec{
 	unsigned recoveries;
 	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
-	bool pixel_validated;
+	bool pixel_validated,render_validated;
 };
 typedef struct adreno_exec_timing{
 	uint64_t lock_us,wake_us,submit_us,wait_us,idle_us;

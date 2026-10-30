@@ -233,6 +233,9 @@ static int gpu_probe(device*dev){
 		if(error)goto fail_start;
 		gpu->exec.pixel_validated=true;
 	}
+	if((error=adreno_gfx2d_prepare(&gpu->exec,dev)))goto fail_publish;
+	if((error=adreno_hardware_gfx2d_batch(gpu)))goto fail_publish;
+	gpu->exec.render_validated=true;
 	adreno_handoff_setup(gpu);
 	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
 	if((error=adreno_gfx2d_register(&gpu->exec,dev)))goto fail_publish;
@@ -248,6 +251,8 @@ static int gpu_probe(device*dev){
 	fail_publish: dev_err(dev,"gfx2d registration: %s",strerror(error));goto fail;
 fail:
 	{
+		dev_err(dev,"validation/probe failed: %s; using software rendering",strerror(error));
+		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
 		int cleanup=gpu_remove(dev);
 		if(cleanup){dev->remove_pending=true;return cleanup;}
 	}
@@ -298,6 +303,7 @@ static int hardware_selftest(void){
 	uint32_t fence;
 	int error;
 	if(!gpu)return ENODEV;
+	gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
 	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	error=adreno_exec_nop(&gpu->exec,&fence);
 	if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
@@ -316,17 +322,25 @@ static int hardware_selftest(void){
 	if(!error){
 		gpu->exec.pixel_validated=true;
 		{
-			error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
-			if(error)dev_err(gpu->dev,"Adreno gfx2d registration: %s (state %u, pixels %u, model %u)",
-				strerror(error),gpu->exec.state,gpu->exec.pixel_validated,gpu->config.emulated);
+			error=adreno_gfx2d_prepare(&gpu->exec,gpu->dev);
 			#if __has_include(<kernel/interaction/display/gfx2d.h>)
 			if(!error)error=adreno_hardware_gfx2d_batch(gpu);
 			#else
 			if(!error)error=adreno_hardware_blit2d(gpu);
 			#endif
-			if(error){adreno_gfx2d_unregister(&gpu->exec);return error;}
+			if(!error){
+				gpu->exec.render_validated=true;
+				error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
+			}
 		}
-		dev_info(gpu->dev,"Adreno NOP, pixels and three stop/start cycles passed");
+		if(!error)dev_info(gpu->dev,"Adreno NOP, pixels and three stop/start cycles passed");
+	}
+	if(error){
+		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
+		int cleanup=adreno_gfx2d_unregister(&gpu->exec);
+		if(!cleanup)cleanup=adreno_exec_abort(&gpu->exec);
+		dev_err(gpu->dev,"selftest failed: %s; using software rendering (cleanup %s)",
+			strerror(error),strerror(cleanup));
 	}
 	return error;
 }

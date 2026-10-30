@@ -145,7 +145,9 @@ static int adreno_backend_selftest(void){
 	check(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9),
 		"propagate backend fault bits to the shared submission state");
 	check(adreno_exec_blit_wait(&m->exec,NULL,10U)==ENOTSUP&&
-		adreno_gfx2d_register(&m->exec,NULL)==ENOTSUP,
+		adreno_gfx2d_register(&m->exec,NULL)==ENOTSUP&&
+		adreno_gfx2d_prepare(&m->exec,NULL)==ENOTSUP&&
+		adreno_gfx2d_test_batch(&m->exec,NULL,1U)==ENOTSUP,
 		"reject rendering when the backend has no command or shader implementation");
 	check(!adreno_exec_stop(&m->exec)&&!m->power&&m->idles==1U,
 		"drain the selected backend and release its power vote");

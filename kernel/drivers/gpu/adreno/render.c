@@ -532,8 +532,7 @@ static int test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size){
 	return error;
 }
 
-static int register_engine(adreno_exec*exec,device*dev){
-	int error;
+static int prepare_engine(adreno_exec*exec,device*dev){
 	if(!exec||!dev||exec->state!=ADRENO_EXEC_RUNNING||exec->config->emulated||
 		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
@@ -555,13 +554,24 @@ static int register_engine(adreno_exec*exec,device*dev){
 		backend.engine.formats|=GFX2D_FORMAT(FORMAT_BGRA8888)|GFX2D_FORMAT(FORMAT_A8)|
 			GFX2D_FORMAT(FORMAT_BGR565);
 	}
-	error=gfx2d_engine_register(&backend.engine);
-	if(error)backend.exec=NULL,backend.dev=NULL;
-	return error;
+	return 0;
+}
+static int test_batch(adreno_exec*exec,const gfx2d_op*commands,size_t count){
+	if(backend.exec!=exec)return ENODEV;
+	return gfx2d_engine_test_batch(&backend.engine,commands,count);
+}
+static int register_engine(adreno_exec*exec,device*dev){
+	int error;
+	if(!exec||!exec->render_validated||exec->state!=ADRENO_EXEC_RUNNING||
+		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return ENOTSUP;
+	if(!backend.exec&&(error=prepare_engine(exec,dev)))return error;
+	if(backend.exec!=exec||backend.dev!=dev)return EBUSY;
+	return gfx2d_engine_register(&backend.engine);
 }
 static int unregister_engine(adreno_exec*exec){
 	int error=0;
 	if(backend.exec!=exec)return 0;
+	if(!backend.engine.registered)gfx2d_engine_release_mappings(&backend.engine);
 	gfx2d_engine_unregister(&backend.engine);
 	cancel_delayed_work_sync(&backend.retire_work);
 	mutex_lock_uninterruptible(&backend.lock);
@@ -686,6 +696,7 @@ static bool registered(adreno_exec*exec){return exec&&backend.exec==exec&&backen
 const adreno_gfx2d_ops adreno_shared_gfx2d_ops={
 	.register_engine=register_engine,.unregister_engine=unregister_engine,.registered=registered,
 	#if __has_include(<kernel/interaction/display/gfx2d.h>)
+	.prepare_engine=prepare_engine,.test_batch=test_batch,
 	.test_aperture=test_aperture,
 	#endif
 };

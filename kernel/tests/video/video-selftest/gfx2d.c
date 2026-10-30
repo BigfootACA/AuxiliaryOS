@@ -330,6 +330,23 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	ops[0]=(gfx2d_op){.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff123456}};
 	ops[1]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}};
 	uint64_t seq=0,hw=0,sw=0;
+	if(q){
+		check(!engine.registered&&gfx2d_check_batch(ops,2)==ENOTSUP,
+			"unpublished validation engine cannot be selected by normal rendering");
+		state.batch_error=EIO;
+		check(gfx2d_engine_test_batch(&engine,ops,2)==EIO&&!engine.registered&&
+			!state.calls&&state.maps==state.unmaps,
+			"failed private batch validation keeps software fallback and releases mappings");
+		state=(gfx2d_test_engine){0};
+		check(!gfx2d_engine_test_batch(&engine,ops,2)&&!engine.registered&&state.batches==1&&
+			state.calls==2&&state.maps==state.unmaps,
+			"pixel and batch validation runs before publishing the engine");
+		state=(gfx2d_test_engine){0};
+		state.reject_copy=true;
+		check(gfx2d_engine_test_batch(&engine,ops,2)==ENOTSUP&&!state.maps&&!state.calls,
+			"unsupported private operations fail before any mapping or pixel writes");
+		state=(gfx2d_test_engine){0};
+	}
 	int r=q?gfx2d_engine_register(&engine):ENOMEM;
 	check(!r,"gfx2d registers a batch engine");
 	if(r)goto out;

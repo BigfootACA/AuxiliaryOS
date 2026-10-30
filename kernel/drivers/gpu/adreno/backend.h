@@ -13,8 +13,11 @@ typedef struct adreno_platform adreno_platform;
 typedef struct adreno_mem adreno_mem;
 typedef struct adreno_2d_op adreno_2d_op;
 typedef struct device device;
+typedef struct gfx2d_op gfx2d_op;
 typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
 typedef struct adreno_gfx2d_ops{
+	int(*prepare_engine)(adreno_exec*exec,device*dev);
+	int(*test_batch)(adreno_exec*exec,const gfx2d_op*ops,size_t count);
 	int(*register_engine)(adreno_exec*exec,device*dev);
 	int(*unregister_engine)(adreno_exec*exec);
 	bool(*registered)(adreno_exec*exec);

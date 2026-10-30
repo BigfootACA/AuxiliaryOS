@@ -6,6 +6,13 @@
 #include<kernel/interaction/display/gfx2d.h>
 #include"paint-cases.h"
 
+static int test_batch(adreno_platform*gpu,const gfx2d_op*ops,size_t count,uint64_t*hw,uint64_t*sw){
+	*hw=*sw=0;
+	int error=adreno_gfx2d_test_batch(&gpu->exec,ops,count);
+	if(!error)*hw=count;
+	return error;
+}
+
 static void paint_failure(adreno_platform*gpu,const adreno_mem*memory,size_t byte){
 	if(gpu->config.info->backend->paint_isa!=6U)return;
 	dev_err(gpu->dev,"Adreno paint readback gx=%u bw=%u coherent=%u fence=%u/%u",
@@ -194,7 +201,7 @@ static int imported_paint(adreno_platform*gpu){
 	op.dst=bo;
 	uint64_t start=adreno_now(&gpu->exec);
 	stage=error?stage:"fill-submit";
-	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
+	if(!error)error=test_batch(gpu,&op,1,&hw,&sw);
 	stage=error?stage:"fill-verify";
 	if(!error)error=imported_check(gpu,"fill",bo,&reference,hw,sw,before,1);
 	if(error)goto out;
@@ -209,7 +216,7 @@ static int imported_paint(adreno_platform*gpu){
 	error=gfx2d_cpu_exec(&op);
 	op.dst=bo;
 	stage=error?stage:"round-submit";
-	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
+	if(!error)error=test_batch(gpu,&op,1,&hw,&sw);
 	stage=error?stage:"round-verify";
 	if(!error)error=imported_check(gpu,"round",bo,&reference,hw,sw,before,1);
 	stage=error?stage:"mask-create";
@@ -230,7 +237,7 @@ static int imported_paint(adreno_platform*gpu){
 		}
 		before=gpu->exec.submitted,hw=0,sw=0;
 		stage=error?stage:"mask-submit";
-		if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
+		if(!error)error=test_batch(gpu,ops,ARRAY_SIZE(to),&hw,&sw);
 		stage=error?stage:"mask-verify";
 		if(!error)error=imported_check(gpu,"masks",bo,&reference,hw,sw,before,ARRAY_SIZE(to));
 		if(!error){
@@ -257,7 +264,7 @@ static int imported_paint(adreno_platform*gpu){
 			}
 			before=gpu->exec.submitted,hw=0,sw=0;
 			stage=error?stage:"occupied-submit";
-			if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
+			if(!error)error=test_batch(gpu,ops,ARRAY_SIZE(to),&hw,&sw);
 			stage=error?stage:"occupied-verify";
 			if(!error)error=imported_check(gpu,"occupied-masks",bo,&reference,hw,sw,before,ARRAY_SIZE(to));
 			if(!error){
@@ -322,7 +329,7 @@ static int native_batch(adreno_platform*gpu){
 		}
 		if((error=gfx2d_cpu_exec(&reference)))goto out;
 	}
-	if((error=gfx2d_execute_batch(ops,ARRAY_SIZE(ops),&hw,&sw)))goto out;
+	if((error=test_batch(gpu,ops,ARRAY_SIZE(ops),&hw,&sw)))goto out;
 	if(hw!=ARRAY_SIZE(ops)||sw||gpu->exec.submitted!=before+1U){error=EIO;goto out;}
 	for(unsigned i=0;i<3U;i++)if(memcmp(bo[i]->cpu,bo[i+3U]->cpu,bo[i]->size)){
 		dev_err(gpu->dev,"native batch BO %u differs from CPU",i);error=EIO;break;
@@ -359,7 +366,7 @@ static __attribute__((noinline)) int private_batch(adreno_platform*gpu){
 				if((error=gfx2d_cpu_exec(&op)))goto out;
 			}
 			uint32_t before=gpu->exec.submitted;
-			if((error=gfx2d_accelerate_batch(ops,ARRAY_SIZE(ops))))goto out;
+			if((error=adreno_gfx2d_test_batch(&gpu->exec,ops,ARRAY_SIZE(ops))))goto out;
 			if(gpu->exec.submitted!=before+1U||!bo[0]->gpu_dirty||!bo[1]->gpu_dirty){
 				error=EIO;goto out;
 			}
@@ -376,7 +383,7 @@ static __attribute__((noinline)) int private_batch(adreno_platform*gpu){
 		memset(reference[0].cpu,0x71,reference[0].size);
 		gfx2d_op op=ops[2],expected=op;
 		expected.src=&reference[0],expected.dst=&reference[1];
-		if((error=gfx2d_cpu_exec(&expected))||(error=gfx2d_accelerate_batch(&op,1))||
+		if((error=gfx2d_cpu_exec(&expected))||(error=adreno_gfx2d_test_batch(&gpu->exec,&op,1))||
 			(error=gfx_bo_cpu_acquire(bo[1])))goto out;
 		if(memcmp(bo[1]->cpu,reference[1].cpu,bo[1]->size))error=EIO;
 out:
@@ -428,7 +435,7 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 			dev_err(gpu->dev,"gfx2d batch reference %u: %s",i,strerror(error));goto out;
 		}
 	}
-	if((error=gfx2d_execute_batch(ops,ARRAY_SIZE(ops),&hw,&sw))){
+	if((error=test_batch(gpu,ops,ARRAY_SIZE(ops),&hw,&sw))){
 		dev_err(gpu->dev,"gfx2d batch execution: %s",strerror(error));goto out;
 	}
 	if(hw!=ARRAY_SIZE(ops)||sw||gpu->exec.submitted!=before+1){

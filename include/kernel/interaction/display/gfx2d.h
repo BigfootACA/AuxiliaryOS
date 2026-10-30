@@ -114,6 +114,8 @@ extern int gfx2d_paint_exec(const gfx2d_op*op);
 extern void gfx2d_arc_cap(const struct gfx2d_paint*p,unsigned end,int32_t point[2]);
 extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
 extern int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software);
+/* Caller owns the unpublished engine and its mappings until testing ends. */
+extern int gfx2d_engine_test_batch(gfx2d_engine*engine,const gfx2d_op*ops,size_t count);
 extern int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_check_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);

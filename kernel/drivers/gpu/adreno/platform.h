@@ -89,6 +89,8 @@ extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);
 extern int adreno_gfx2d_register(adreno_exec*exec,device*dev);
+extern int adreno_gfx2d_prepare(adreno_exec*exec,device*dev);
+extern int adreno_gfx2d_test_batch(adreno_exec*exec,const gfx2d_op*ops,size_t count);
 extern int adreno_gfx2d_unregister(adreno_exec*exec);
 extern bool adreno_gfx2d_registered(adreno_exec*exec);
 extern int adreno_gfx2d_test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size);

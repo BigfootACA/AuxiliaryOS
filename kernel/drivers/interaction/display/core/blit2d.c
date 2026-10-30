@@ -343,6 +343,24 @@ out:
 	return r;
 }
 
+int gfx2d_engine_test_batch(gfx2d_engine*engine,const gfx2d_op*ops,size_t count){
+	int error=0;
+	if(!engine||engine->registered||engine->unregistering||!engine->ops||
+		!engine->ops->batch||!engine->ops->check_op||!!engine->ops->map!=!!engine->ops->unmap||
+		!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
+	gfx2d_ops_get(ops,count);
+	for(size_t i=0;i<count;i++){
+		if((error=gfx2d_validate(&ops[i])))goto out;
+		if(gfx_bo_alias(ops[i].src,ops[i].dst)||!gfx2d_engine_supports(engine,&ops[i])){
+			error=ENOTSUP;goto out;
+		}
+	}
+	error=gfx2d_try_batch(engine,ops,count);
+out:
+	gfx2d_ops_put(ops,count);
+	return error;
+}
+
 int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count){
 	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
 	size_t n;
