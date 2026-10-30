@@ -308,11 +308,11 @@ static int net_bus_apply(ipcbus_kcall*call,void*priv){
 	int64_t expected;
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
+	if(!net_bus_admin(call))return -EACCES;
 	if((r=net_bus_owner_check(call,owner)))return r;
 	if(!net_bus_arg_int(request,"expected_generation",1,INT64_MAX,&expected))
-		return EINVAL;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+		return -EINVAL;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	if((r=net_bus_addresses_prepare(link,request,owner,&addresses)))goto out;
 	if((r=net_bus_routes_prepare(link,request,owner,&routes)))goto out;
 	mutex_lock_uninterruptible(&net_bus_config_lock);
@@ -353,7 +353,7 @@ out:
 	net_bus_routes_destroy(routes);
 	net_bus_link_put(link);
 	netdev_put(dev);
-	return r;
+	return net_bus_status(r);
 }
 
 static const struct net_bus_route*net_bus_route_find_v4(
@@ -467,9 +467,9 @@ int net_bus_route_get(ipcbus_kcall*call,void*priv){
 	bool ipv6=false;
 	int r;
 	(void)priv;
-	if(!text)return EINVAL;
+	if(!text)return -EINVAL;
 	if(net_bus_parse_ipv4(text,&v4))ipv6=true;
-	if(ipv6&&net_bus_parse_ipv6(text,&v6))return EINVAL;
+	if(ipv6&&net_bus_parse_ipv6(text,&v6))return -EINVAL;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"route");
@@ -534,7 +534,7 @@ int net_bus_route_get(ipcbus_kcall*call,void*priv){
 	if(!(r=ipcbus_writer_finish(&w,&data,&length)))
 		r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&w);
-	return r;
+	return net_bus_status(r);
 }
 
 int net_bus_routes_add(struct net_bus_link*link){

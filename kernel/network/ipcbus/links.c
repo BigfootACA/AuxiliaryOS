@@ -46,7 +46,7 @@ static int net_bus_reply_empty(ipcbus_kcall*call){
 	if(!(r=ipcbus_writer_finish(&w,&data,&length)))
 		r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&w);
-	return r;
+	return net_bus_status(r);
 }
 
 static int net_bus_set_link(ipcbus_kcall*call,void*priv){
@@ -61,12 +61,12 @@ static int net_bus_set_link(ipcbus_kcall*call,void*priv){
 	bool changed=false;
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+	if(!net_bus_admin(call))return -EACCES;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	value=ipcbus_view_get(request,"up");
 	if(value.at)changed=true;
 	if(value.at&&!ipcbus_view_bool(value,&up)){
-		r=EINVAL;
+		r=-EINVAL;
 		goto out;
 	}
 	value=ipcbus_view_get(request,"mtu");
@@ -78,7 +78,7 @@ static int net_bus_set_link(ipcbus_kcall*call,void*priv){
 	if(value.at){
 		mac=ipcbus_view_blob(value,&length);
 		if(!mac||length!=dev->addr_len){
-			r=EINVAL;
+			r=-EINVAL;
 			goto out;
 		}
 		if((r=netdev_set_address(dev,mac,length)))goto out;
@@ -86,7 +86,7 @@ static int net_bus_set_link(ipcbus_kcall*call,void*priv){
 	value=ipcbus_view_get(request,"up");
 	if(value.at&&(r=netdev_set_up(dev,up)))goto out;
 	if(!changed){
-		r=EINVAL;
+		r=-EINVAL;
 		goto out;
 	}
 	net_bus_link_changed(dev,"link");
@@ -94,7 +94,7 @@ static int net_bus_set_link(ipcbus_kcall*call,void*priv){
 out:
 	net_bus_link_put(link);
 	netdev_put(dev);
-	return r;
+	return net_bus_status(r);
 }
 
 static int net_bus_set_ipv6(ipcbus_kcall*call,void*priv){
@@ -105,20 +105,20 @@ static int net_bus_set_ipv6(ipcbus_kcall*call,void*priv){
 	bool accept_ra,autoconf,accept_ra_default;
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
+	if(!net_bus_admin(call))return -EACCES;
 	if(!net_bus_arg_bool(request,"accept_ra",&accept_ra)||
 	   !net_bus_arg_bool(request,"autoconf",&autoconf)||
 	   !net_bus_arg_bool(request,"accept_ra_default",&accept_ra_default)||
 	   !net_bus_arg_int(request,"default_metric",0,32766,&metric))
-		return EINVAL;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+		return -EINVAL;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	if((r=ipv6_interface_policy_set(dev,accept_ra,autoconf,
 		accept_ra_default,(uint32_t)metric)))goto out;
 	net_bus_link_changed(dev,"link");
 out:
 	net_bus_link_put(link);
 	netdev_put(dev);
-	if(r)return r;
+	if(r)return net_bus_status(r);
 	return net_bus_reply_empty(call);
 }
 
@@ -129,9 +129,9 @@ static int net_bus_release(ipcbus_kcall*call,void*priv){
 	const char*owner=net_bus_arg_string(request,"owner",NULL);
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
+	if(!net_bus_admin(call))return -EACCES;
 	if((r=net_bus_owner_check(call,owner)))return r;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	net_bus_resources_remove(link,owner);
 	net_bus_link_changed(dev,"link");
 	net_bus_link_put(link);

@@ -19,21 +19,21 @@ static int net_bus_set_neighbour(ipcbus_kcall*call,void*priv){
 	uint8_t address[16];
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
+	if(!net_bus_admin(call))return -EACCES;
 	if(!net_bus_arg_int(value,"family",4,6,&family)||
 	   !(text=net_bus_arg_string(value,"address",NULL)))
-		return EINVAL;
+		return -EINVAL;
 	if(ipcbus_view_get(value,"permanent").at&&
-	   !net_bus_arg_bool(value,"permanent",&permanent))return EINVAL;
+	   !net_bus_arg_bool(value,"permanent",&permanent))return -EINVAL;
 	hardware=ipcbus_view_blob(hardware_view,&length);
-	if(!hardware||length!=6)return EINVAL;
+	if(!hardware||length!=6)return -EINVAL;
 	if(family==4){
 		uint32_t v4;
-		if(net_bus_parse_ipv4(text,&v4))return EINVAL;
+		if(net_bus_parse_ipv4(text,&v4))return -EINVAL;
 		memcpy(address,&v4,sizeof(v4));
 	}else if(net_bus_parse_ipv6(text,(struct in6_addr*)address))
-		return EINVAL;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+		return -EINVAL;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	if(family==4){
 		uint32_t v4;
 		memcpy(&v4,address,sizeof(v4));
@@ -45,7 +45,7 @@ static int net_bus_set_neighbour(ipcbus_kcall*call,void*priv){
 	if(!r)net_bus_link_changed(dev,"neighbour");
 	net_bus_link_put(link);
 	netdev_put(dev);
-	if(r)return r;
+	if(r)return net_bus_status(r);
 	return 0;
 }
 
@@ -57,9 +57,9 @@ static int net_bus_delete_neighbour(ipcbus_kcall*call,void*priv){
 	int64_t family;
 	int r;
 	(void)priv;
-	if(!net_bus_admin(call))return EACCES;
-	if(!text||!net_bus_arg_int(request,"family",4,6,&family))return EINVAL;
-	if((r=net_bus_link_find(request,&dev,&link)))return r;
+	if(!net_bus_admin(call))return -EACCES;
+	if(!text||!net_bus_arg_int(request,"family",4,6,&family))return -EINVAL;
+	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	if(family==4){
 		uint32_t v4;
 		if(net_bus_parse_ipv4(text,&v4))r=EINVAL;
@@ -72,7 +72,7 @@ static int net_bus_delete_neighbour(ipcbus_kcall*call,void*priv){
 	if(!r)net_bus_link_changed(dev,"neighbour");
 	net_bus_link_put(link);
 	netdev_put(dev);
-	return r;
+	return net_bus_status(r);
 }
 
 void net_bus_write_neighbours(

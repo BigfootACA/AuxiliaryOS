@@ -49,6 +49,27 @@ static int link_call(int bus,const char*method,...){
 	return r;
 }
 
+// a new owner of resources on bus, its token in owner: 0 or -errno
+static int link_acquire_owner(int bus,const char*label,char*owner,size_t size){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	const char*id;
+	int r;
+
+	ipcbus_value_set(args,"label",ipcbus_value_string(label));
+	r=ipcbus_call_method(bus,NETWORK,"AcquireOwner",args,&res);
+	ipcbus_value_free(args);
+	if(r<0)return -errno;
+	r=res.status;
+	if(!r){
+		id=ipcbus_view_string(ipcbus_view_get(res.value,"owner"),NULL);
+		if(!id||strlen(id)>=size)r=-EINVAL;
+		else snprintf(owner,size,"%s",id);
+	}
+	ipcbus_result_release(bus,&res);
+	return r;
+}
+
 // a vlan of id on parent: 0 or -errno
 static int link_vlan(int bus,const char*name,const char*parent,int64_t id){
 	ipcbus_value*args=ipcbus_value_map();
@@ -274,9 +295,15 @@ static int run(char*const*argv){
 
 static int as_stranger(void){
 	int bus;
+	int r;
 	if(setuid(1003))return 1;
 	if((bus=ipcbus_create())<0)return 2;
-	return link_call(bus,"LinkCreate","kind","dummy","name","dummy9",NULL)==-EACCES?0:3;
+	r=link_call(bus,"LinkCreate","kind","dummy","name","dummy9",NULL);
+	if(r!=-EACCES)return 3;
+	r=link_call(bus,"AcquireOwner","label","stranger",NULL);
+	if(r!=-EACCES)return 4;
+	r=link_call(bus,"ReleaseOwner","owner","forged",NULL);
+	return r==-EACCES?0:5;
 }
 
 static bool veth(int bus,const char*name,const char*peer){
@@ -357,7 +384,9 @@ static void test_bond(int bus){
 void test_links(void){
 	static char*arping[]={"/bin/arping","-c","2","-w","3","-I","ktv0","10.99.0.2",NULL};
 	static char*arping_vlan[]={"/bin/arping","-c","2","-w","3","-I","ktv0.10","10.99.10.2",NULL};
+	char owner[32]={0};
 	int bus=ipcbus_create(),status=0;
+	int other=ipcbus_create();
 	pid_t pid;
 	printf("ktest: links\n");
 	if(bus<0){
@@ -399,8 +428,18 @@ void test_links(void){
 	check(link_call(bus,"LinkDelete","name","lo",NULL)==-ENOENT,"what was not made so is not taken apart");
 	test_bridge(bus);
 	test_bond(bus);
+	check(!link_acquire_owner(bus,"ktest",owner,sizeof(owner))&&owner[0],
+		"root acquires an owner token");
+	check(link_call(bus,"ReleaseOwner","owner","forged",NULL)==-EACCES,
+		"a token that was not issued is refused");
+	check(other>=0&&link_call(other,"ReleaseOwner","owner",owner,NULL)==-EACCES,
+		"an owner token belongs to the bus that obtained it");
+	check(!link_call(bus,"ReleaseOwner","owner",owner,NULL),"its owner releases it");
+	if(other>=0)ipcbus_destroy(other);
 	pid=fork();
 	if(!pid)_exit(as_stranger());
-	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"nobody but root makes links");
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),
+		"nobody but root changes links or owns their resources");
 	ipcbus_destroy(bus);
 }

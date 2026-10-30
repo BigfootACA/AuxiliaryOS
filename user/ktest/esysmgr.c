@@ -623,14 +623,40 @@ static bool has_route(const char*destination){
 	return found;
 }
 
+static bool netd_denied(int b,const char*method){
+	ipcbus_result res={0};
+	int r=ipcbus_call_method(b,"/system/network",method,NULL,&res);
+
+	if(!r)ipcbus_result_release(b,&res);
+	return r<0&&errno==EACCES;
+}
+
+static int netd_unprivileged(void){
+	int b;
+	bool ok;
+
+	if(setuid(1003))return 1;
+	if((b=ipcbus_create())<0)return 2;
+	ok=netd_denied(b,"Snapshot")&&netd_denied(b,"GetProfile")&&
+		netd_denied(b,"GetPolicy");
+	ipcbus_destroy(b);
+	return ok?0:3;
+}
+
 // the network units: a lease on boot, and one's own address, route and name server
 static void test_networks(void){
 	static const char mine[]="# not esysmgr's\nnameserver 203.0.113.9\n";
 	char*resolv,*before=read_file("/etc/resolv.conf");
+	int status=0;
+	pid_t pid;
 	// someone else's, there before any network unit said anything of DNS
 	write_file("/etc/resolv.conf",mine);
 	check(reaches("netd","running",2000)&&has_address("eth0","10.0.2.15"),
 		"netd's default wired profile holds the boot DHCP lease");
+	pid=fork();
+	if(!pid)_exit(netd_unprivileged());
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"netd keeps snapshots and configuration root-only");
 	check(!call("Start","test-net")&&reaches("test-net","running",2000),"a network unit of an address and a route starts");
 	check(has_address("eth0","192.0.2.2"),"its address is on the interface");
 	// 198.51.100.0, little endian in hex

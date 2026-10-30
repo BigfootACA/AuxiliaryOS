@@ -450,7 +450,7 @@ out:
 	if(map)shmem_kunmap(map);
 	if(fo)file_unref(fo);
 	ipcbus_writer_fini(&data);
-	return r;
+	return net_bus_status(r);
 }
 
 bool net_bus_arg_int(ipcbus_view view,const char*name,
@@ -784,7 +784,7 @@ int net_bus_owner_check(ipcbus_kcall*call,const char*owner){
 	uint64_t bus=ipcbus_kcall_bus(call);
 	struct net_bus_owner*it;
 	bool matches=false;
-	if(!owner)return EINVAL;
+	if(!owner)return -EINVAL;
 	mutex_lock_uninterruptible(&net_bus_lock);
 	for(it=net_bus_owners;it;it=it->next)
 		if(!strcmp(it->id,owner)){
@@ -792,7 +792,7 @@ int net_bus_owner_check(ipcbus_kcall*call,const char*owner){
 			break;
 		}
 	mutex_unlock(&net_bus_lock);
-	return matches?0:EACCES;
+	return matches?0:-EACCES;
 }
 
 bool net_bus_admin(ipcbus_kcall*call){
@@ -823,16 +823,17 @@ static int net_bus_acquire_call(ipcbus_kcall*call,void*priv){
 	unsigned count=0;
 	int r;
 	(void)priv;
-	if(!label||!label[0]||strlen(label)>64)return EINVAL;
+	if(!net_bus_admin(call))return -EACCES;
+	if(!label||!label[0]||strlen(label)>64)return -EINVAL;
 	mutex_lock_uninterruptible(&net_bus_lock);
 	for(owner=net_bus_owners;owner;owner=owner->next)count++;
 	if(count>=NET_BUS_OWNERS_MAX){
 		mutex_unlock(&net_bus_lock);
-		return ENOSPC;
+		return -ENOSPC;
 	}
 	if(!(owner=zalloc(sizeof(*owner)))){
 		mutex_unlock(&net_bus_lock);
-		return ENOMEM;
+		return -ENOMEM;
 	}
 	snprintf(owner->id,sizeof(owner->id),"o%016llx",
 		(unsigned long long)net_bus_next_owner++);
@@ -850,7 +851,7 @@ static int net_bus_acquire_call(ipcbus_kcall*call,void*priv){
 	if(!(r=ipcbus_writer_finish(&w,&data,&length)))
 		r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&w);
-	return r;
+	return net_bus_status(r);
 fail:
 	mutex_lock_uninterruptible(&net_bus_lock);
 	for(struct net_bus_owner**at=&net_bus_owners;*at;at=&(*at)->next)
@@ -860,7 +861,7 @@ fail:
 		}
 	mutex_unlock(&net_bus_lock);
 	free(owner);
-	return r;
+	return net_bus_status(r);
 }
 
 static int net_bus_release_call(ipcbus_kcall*call,void*priv){
@@ -869,6 +870,7 @@ static int net_bus_release_call(ipcbus_kcall*call,void*priv){
 	struct net_bus_owner*owner=NULL;
 	int r;
 	(void)priv;
+	if(!net_bus_admin(call))return -EACCES;
 	if((r=net_bus_owner_check(call,id)))return r;
 	mutex_lock_uninterruptible(&net_bus_lock);
 	for(struct net_bus_owner**at=&net_bus_owners;*at;at=&(*at)->next)
@@ -878,7 +880,7 @@ static int net_bus_release_call(ipcbus_kcall*call,void*priv){
 			break;
 		}
 	mutex_unlock(&net_bus_lock);
-	if(!owner)return ENOENT;
+	if(!owner)return -ENOENT;
 	net_bus_owner_remove(owner);
 	ipcbus_kwatch_cancel(owner->watch);
 	free(owner);

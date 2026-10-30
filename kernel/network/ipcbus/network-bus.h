@@ -84,6 +84,10 @@ extern void net_bus_resources_expire(void);
 extern int net_bus_owner_check(ipcbus_kcall*call,const char*owner);
 extern bool net_bus_admin(ipcbus_kcall*call);
 extern uint64_t net_bus_owner_token(const char*owner);
+
+static inline int net_bus_status(int status){
+	return status>0?-status:status;
+}
 struct net_bus_address;
 struct net_bus_route;
 extern int net_bus_addresses_prepare(struct net_bus_link*link,

@@ -76,16 +76,16 @@ int net_bus_sockets(ipcbus_kcall*call,void*priv){
 	ipcbus_kcall_creds(call,&caller,&caller_gid);
 	(void)caller_gid;
 	if(ipcbus_view_get(request,"processes").at&&
-	   !net_bus_arg_bool(request,"processes",&processes))return EINVAL;
-	if(processes&&caller)return EACCES;
+	   !net_bus_arg_bool(request,"processes",&processes))return -EINVAL;
+	if(processes&&caller)return -EACCES;
 	(void)priv;
 	if(ipcbus_view_get(request,"family").at&&
 	   !net_bus_arg_int(request,"family",0,AF_INET6,&family))
-		return EINVAL;
+		return -EINVAL;
 	if(protocol&&strcmp(protocol,"all")){
 		if(!strcmp(protocol,"tcp"))all=false,udp=false;
 		else if(!strcmp(protocol,"udp"))all=false,tcp=false;
-		else return EINVAL;
+		else return -EINVAL;
 	}
 	ipcbus_writer_init(&data,NULL,0);
 	ipcbus_write_array_begin(&data);
@@ -165,5 +165,5 @@ out:
 	if(fo)file_unref(fo);
 	ipcbus_writer_fini(&data);
 	(void)all;
-	return r;
+	return net_bus_status(r);
 }

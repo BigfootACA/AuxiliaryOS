@@ -163,14 +163,16 @@ fail:
 int netd_method_snapshot(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	void*data){
 	netd*n=data;
-	cJSON*value=root_snapshot(n);
+	cJSON*value;
 	ipcbus_writer snapshot;
 	ipcbus_writer payload;
 	const void*encoded;
 	size_t size=0;
 	int fd=-1,r;
 	void*map=NULL;
-	(void)bus;(void)msg;
+	(void)bus;
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	value=root_snapshot(n);
 	if(!value)return netd_call_error(call,ENOMEM,"snapshot");
 	ipcbus_writer_init(&snapshot,NULL,0);
 	if(net_json_write(&snapshot,value)||
@@ -720,7 +722,7 @@ int netd_bus_init(netd*n){
 			!strcmp(root_methods[i].name,"RouteGet")||
 			!strcmp(root_methods[i].name,"SocketSnapshot")||
 			!strcmp(root_methods[i].name,"RfkillList")?0555:0500)))return r;
-	if((r=create_method(n,NETD_BUS_PATH,"Snapshot",netd_method_snapshot,0555)))
+	if((r=create_method(n,NETD_BUS_PATH,"Snapshot",netd_method_snapshot,0500)))
 		return r;
 	return netd_publish_state(n);
 }
