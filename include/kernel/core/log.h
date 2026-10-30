@@ -64,6 +64,38 @@ extern int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads);
 // as log_read, but EINVAL with the cursor kept when the whole record does not fit, as Linux /dev/kmsg
 extern int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads);
 struct file;
+typedef struct log_state{
+	uint64_t oldest_sequence;
+	uint64_t next_sequence;
+	uint64_t dropped_records;
+	uint64_t capacity_bytes;
+}log_state;
+typedef struct log_record_info{
+	uint64_t sequence;
+	uint64_t monotonic_ns;
+	uint32_t facility;
+	uint32_t level;
+	uint32_t flags;
+	uint32_t uid;
+	int32_t pid;
+	const char*message;
+	size_t length;
+}log_record_info;
+typedef int(*log_record_cb)(const log_record_info*record,void*priv);
+enum{
+	LOG_RECORD_FLAG_AUTHENTICATED=1U<<0,
+};
+extern log_level log_level_get(void);
+extern int log_level_set(log_level level);
+extern void log_state_get(log_state*state);
+extern int log_records_after(uint64_t after,bool have_after,size_t limit,
+	log_record_cb callback,void*priv,size_t*count,size_t*lost,log_state*state);
+extern int log_cursor_after_sequence(uint64_t after,bool have_after,uint64_t*cursor);
+extern int log_write_record(uint32_t facility,log_level level,
+	const char*message,size_t length,uint32_t uid,int32_t pid,uint64_t*sequence);
+extern bool log_access_root(void);
+extern void log_state_observer(void(*observer)(void*),void*priv);
+extern struct file*log_follow_file_new(uint64_t after,bool have_after,uint32_t uid);
 struct poll_table;
 extern uint32_t log_poll(struct file*fo,uint64_t cursor,struct poll_table*table);
 #endif

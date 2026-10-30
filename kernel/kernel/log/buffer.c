@@ -33,6 +33,8 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/task.h>
+#include<kernel/core/system-state.h>
 #include<platform.h>
 #include "log-private.h"
 
@@ -63,6 +65,11 @@ typedef struct log_rec{
 	// whole record including this header, padded to keep the next aligned
 	uint32_t size;
 	uint32_t level;
+	uint32_t facility;
+	uint64_t sequence;
+	uint32_t uid;
+	uint32_t pid;
+	uint32_t flags;
 	uint32_t pad;
 	timespec time;
 	char string[];
@@ -78,6 +85,8 @@ typedef struct log_backend{
 	void*data;
 }log_backend;
 
+static log_rec*log_reserve_locked(size_t text);
+
 static char log_ring[LOG_MAX_USAGE] cdecl_attr(aligned(LOG_REC_ALIGN));
 static wait_queue log_wait=wait_queue_initiator("kernel-log");
 /*
@@ -88,12 +97,15 @@ static wait_queue log_wait=wait_queue_initiator("kernel-log");
 static uint64_t log_head=0,log_tail=0,log_flushed=0;
 // lines thrown away to make room before anything could flush them
 static uint64_t log_dropped=0;
+static uint64_t log_next_sequence=1;
 static spinlock log_lock=spinlock_initiator;
 static spinlock flush_lock=spinlock_initiator;
 static spinlock emit_lock=spinlock_initiator;
 static uintn_t emit_owner=UINTN_MAX;
 static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_INFO;
+static void(*state_observer)(void*);
+static void*state_observer_priv;
 #if CONFIG_FULL_SELFTEST
 static void(*test_irq_hook)(void*);
 static void*test_irq_data;
@@ -110,6 +122,20 @@ static void log_test_irq_window(unsigned stage){
 	if(!hook||stage!=test_irq_stage||test_irq_cpu!=cpu_get_number())return;
 	test_irq_hook=NULL;
 	hook(test_irq_data);
+}
+
+void log_test_fill_records(size_t count,size_t bytes){
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
+	for(size_t i=0;i<count&&bytes<LOG_MAX_USAGE-256;i++){
+		log_rec*r=log_reserve_locked(bytes);
+		if(!r)break;
+		r->level=LOG_VERBOSE;
+		memset(r->string,'L',bytes);
+		r->string[bytes]=0;
+	}
+	// Synthetic records are for cursor and eviction tests, not the console.
+	log_flushed=log_head;
+	spinlock_unlock_irqrestore(&log_lock,flags);
 }
 #else
 static void log_test_irq_window(unsigned stage){(void)stage;}
@@ -197,6 +223,16 @@ static bool log_check_item(log_rec*item){
 	if(unlikely(!log_level_to_string(item->level,NULL)))return false;
 	if(unlikely(item->size<sizeof(log_rec)))return false;
 	return true;
+}
+
+static void log_notify_state(void){
+	void(*observer)(void*)=__atomic_load_n(&state_observer,__ATOMIC_ACQUIRE);
+	if(observer&&sched_is_enabled())observer(state_observer_priv);
+}
+
+void log_state_observer(void(*observer)(void*),void*priv){
+	state_observer_priv=priv;
+	__atomic_store_n(&state_observer,observer,__ATOMIC_RELEASE);
 }
 
 static bool log_record_size_valid(uint64_t pos,const log_rec*record){
@@ -616,11 +652,15 @@ static log_rec*log_reserve_locked(size_t text){
 	memzero(r,sizeof(log_rec));
 	r->magic=LOG_ITEM_MAGIC;
 	r->size=(uint32_t)need;
+	r->sequence=log_next_sequence++;
 	log_head+=need;
 	return r;
 }
 
-bool log_buffer_write(log_level level,const char*str,size_t len){
+static bool log_buffer_write_record(log_level level,uint32_t facility,
+	const char*str,size_t len,uid_t uid,pid_t pid,uint32_t extra_flags,
+	uint64_t*sequence
+){
 	log_rec*r;
 	uintn_t flags=spinlock_lock_irqsave(&log_lock);
 	log_test_irq_window(LOG_TEST_BUFFER);
@@ -629,12 +669,22 @@ bool log_buffer_write(log_level level,const char*str,size_t len){
 		return false;
 	}
 	r->level=level;
+	r->facility=facility;
+	r->uid=uid;
+	r->pid=pid;
+	r->flags=extra_flags;
+	if(sequence)*sequence=r->sequence;
 	timer_read_timespec(&r->time);
 	memcpy(r->string,str,len);
 	r->string[len]=0;
 	spinlock_unlock_irqrestore(&log_lock,flags);
 	if(sched_is_enabled())wait_queue_wake_all_context(&log_wait);
+	log_notify_state();
 	return true;
+}
+
+bool log_buffer_write(log_level level,const char*str,size_t len){
+	return log_buffer_write_record(level,0,str,len,0,0,0,NULL);
 }
 
 bool log_level_enabled(log_level level){
@@ -643,4 +693,207 @@ bool log_level_enabled(log_level level){
 
 bool log_feature_enabled(uint64_t feature){
 	return has_flag(features,feature);
+}
+
+log_level log_level_get(void){
+	return min_level;
+}
+
+int log_level_set(log_level level){
+	if(level>LOG_VERBOSE)RET(EINVAL);
+	min_level=level;
+	return 0;
+}
+
+static uint64_t log_oldest_sequence_locked(void){
+	uint64_t pos=log_tail;
+	while(pos<log_head){
+		log_rec*r=LOG_RING_AT(pos);
+		if(unlikely(!log_record_size_valid(pos,r)))return log_next_sequence;
+		if(r->magic==LOG_ITEM_MAGIC)return r->sequence;
+		pos+=r->size;
+	}
+	return log_next_sequence;
+}
+
+static size_t log_retained_locked(void){
+	size_t count=0;
+	uint64_t pos=log_tail;
+	while(pos<log_head){
+		log_rec*r=LOG_RING_AT(pos);
+		if(unlikely(!log_record_size_valid(pos,r)))break;
+		if(r->magic==LOG_ITEM_MAGIC)count++;
+		pos+=r->size;
+	}
+	return count;
+}
+
+void log_state_get(log_state*state){
+	uintn_t flags;
+	size_t retained;
+	if(!state)return;
+	flags=spinlock_lock_irqsave(&log_lock);
+	state->oldest_sequence=log_oldest_sequence_locked();
+	state->next_sequence=log_next_sequence;
+	retained=log_retained_locked();
+	state->dropped_records=log_next_sequence>retained+1?
+		log_next_sequence-retained-1:0;
+	state->capacity_bytes=LOG_MAX_USAGE;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+}
+
+int log_cursor_after_sequence(uint64_t after,bool have_after,uint64_t*cursor){
+	uint64_t pos,oldest;
+	uintn_t flags;
+	if(!cursor)RET(EINVAL);
+	flags=spinlock_lock_irqsave(&log_lock);
+	oldest=log_oldest_sequence_locked();
+	if(!have_after||after>=log_next_sequence){
+		*cursor=log_head;
+		spinlock_unlock_irqrestore(&log_lock,flags);
+		return 0;
+	}
+	if(after+1<oldest){
+		spinlock_unlock_irqrestore(&log_lock,flags);
+		RET(EOVERFLOW);
+	}
+	for(pos=log_tail;pos<log_head;){
+		log_rec*r=LOG_RING_AT(pos);
+		if(unlikely(!log_record_size_valid(pos,r))){
+			spinlock_unlock_irqrestore(&log_lock,flags);
+			RET(EIO);
+		}
+		if(r->magic==LOG_ITEM_MAGIC&&r->sequence>after){
+			*cursor=pos;
+			spinlock_unlock_irqrestore(&log_lock,flags);
+			return 0;
+		}
+		pos+=r->size;
+	}
+	*cursor=log_head;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+	return 0;
+}
+
+int log_records_after(uint64_t after,bool have_after,size_t limit,
+	log_record_cb callback,void*priv,size_t*count,size_t*lost,log_state*state
+){
+	log_state snapshot;
+	log_rec*copy;
+	uint64_t target;
+	size_t written=0,skipped=0;
+	int err=0;
+	if(!count||!limit||!callback)RET(EINVAL);
+	*count=0;
+	if(lost)*lost=0;
+	log_state_get(&snapshot);
+	if(state)*state=snapshot;
+	if(!have_after)target=snapshot.oldest_sequence;
+	else{
+		if(after>=snapshot.next_sequence)return 0;
+		if(after+1<snapshot.oldest_sequence){
+			skipped=snapshot.oldest_sequence-after-1;
+			if(lost)*lost=skipped;
+			RET(EOVERFLOW);
+		}
+		target=after+1;
+	}
+	if(!(copy=malloc(LOG_RECORD_MAX)))RET(ENOMEM);
+	while(written<limit&&target<snapshot.next_sequence){
+		log_record_info info;
+		uint64_t pos,oldest;
+		bool found=false;
+		uintn_t flags=spinlock_lock_irqsave(&log_lock);
+		oldest=log_oldest_sequence_locked();
+		if(target<oldest){
+			skipped+=oldest-target;
+			err=EOVERFLOW;
+			spinlock_unlock_irqrestore(&log_lock,flags);
+			break;
+		}
+		for(pos=log_tail;pos<log_head;){
+			log_rec*record=LOG_RING_AT(pos);
+			if(unlikely(!log_record_size_valid(pos,record))){err=EIO;break;}
+			if(record->magic==LOG_ITEM_MAGIC&&record->sequence>=target){
+				memcpy(copy,record,record->size);
+				found=true;
+				break;
+			}
+			pos+=record->size;
+		}
+		spinlock_unlock_irqrestore(&log_lock,flags);
+		if(err||!found)break;
+		info=(log_record_info){
+			.sequence=copy->sequence,
+			.monotonic_ns=(uint64_t)copy->time.tv_sec*1000000000ULL+
+				(uint64_t)copy->time.tv_nsec,
+			.facility=copy->facility,
+			.level=copy->level,
+			.flags=copy->flags,
+			.uid=copy->uid,
+			.pid=copy->pid,
+			.message=copy->string,
+			.length=strnlen(copy->string,LOG_RECORD_MAX-sizeof(log_rec)),
+		};
+		written++;
+		target=info.sequence+1;
+		if((err=callback(&info,priv))){
+			if(err==1){err=0;written--;}
+			break;
+		}
+	}
+	free(copy);
+	*count=written;
+	if(lost)*lost=skipped;
+	return err;
+}
+
+#define LOG_WRITE_BURST 128
+#define LOG_WRITE_RATE 256
+#define LOG_WRITE_BUCKETS 8
+
+typedef struct log_write_bucket{
+	uid_t uid;
+	uint64_t tokens;
+	uint64_t last_ms;
+}log_write_bucket;
+
+static log_write_bucket log_write_buckets[LOG_WRITE_BUCKETS];
+static spinlock log_write_lock=spinlock_initiator;
+
+static bool log_write_allowed(uid_t uid){
+	log_write_bucket*bucket=&log_write_buckets[uid%ARRAY_SIZE(log_write_buckets)];
+	uint64_t now=timer_read_milliseconds(),elapsed,add;
+	bool allowed;
+	uintn_t flags=spinlock_lock_irqsave(&log_write_lock);
+	if(bucket->uid!=uid||!bucket->last_ms)
+		*bucket=(log_write_bucket){.uid=uid,.tokens=LOG_WRITE_BURST,.last_ms=now};
+	else{
+		elapsed=now-bucket->last_ms;
+		add=elapsed*LOG_WRITE_RATE/1000;
+		if(add){
+			bucket->tokens=MIN(bucket->tokens+add,(uint64_t)LOG_WRITE_BURST);
+			bucket->last_ms=now;
+		}
+	}
+	allowed=bucket->tokens>0;
+	if(allowed)bucket->tokens--;
+	spinlock_unlock_irqrestore(&log_write_lock,flags);
+	return allowed;
+}
+
+int log_write_record(uint32_t facility,log_level level,
+	const char*message,size_t length,uint32_t uid,int32_t pid,uint64_t*sequence
+){
+	if(!message||length>LOG_RECORD_MAX-129U||level>LOG_VERBOSE||facility>23)RET(EINVAL);
+	if(memchr(message,0,length))RET(EINVAL);
+	if(!log_write_allowed(uid))RET(EAGAIN);
+	if(!log_buffer_write_record(level,facility,message,length,uid,pid,
+		LOG_RECORD_FLAG_AUTHENTICATED,sequence))RET(EMSGSIZE);
+	return 0;
+}
+
+bool log_access_root(void){
+	task*t=task_current();
+	return !t||t->euid==0;
 }

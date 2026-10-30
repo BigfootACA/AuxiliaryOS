@@ -22,6 +22,7 @@
 #include<kernel/tests/selftest.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/base/bus-private.h"
+#include"../../kernel/log/log-private.h"
 #include"../../fs/procfs/procfs/procfs-private.h"
 
 static unsigned passed,failed;
@@ -1626,6 +1627,188 @@ static void task_object_tests(void){
 	ipcbus_writer_fini(&w);
 }
 
+static ipcbus_view log_read_page(int64_t after,int64_t limit,size_t*len){
+	ipcbus_writer w;
+	const void*data;
+	size_t request_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	if(after>=0){
+		ipcbus_write_key(&w,"after");ipcbus_write_int(&w,after);
+	}
+	if(limit){
+		ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,limit);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&request_len);
+	if(!r)r=identity_method("/kernel/log","Read",data,request_len,len);
+	ipcbus_writer_fini(&w);
+	return r?(ipcbus_view){0}:ipcbus_view_root(reply,*len,NULL);
+}
+
+static ipcbus_view log_find_record(ipcbus_view page,int64_t sequence){
+	ipcbus_view records=ipcbus_view_get(page,"records");
+	for(size_t i=0;i<ipcbus_view_count(records);i++){
+		ipcbus_view record=ipcbus_view_at(records,i);
+		int64_t value;
+		if(ipcbus_view_int(ipcbus_view_get(record,"sequence"),&value)&&value==sequence)
+			return record;
+	}
+	return (ipcbus_view){0};
+}
+
+static void log_object_tests(void){
+	ipcbus_view view;
+	int64_t value;
+	unsigned mode=0;
+	check(!object_property("/kernel/log","State",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"oldest_sequence"),&value)&&value>0&&
+		ipcbus_view_int(ipcbus_view_get(view,"next_sequence"),&value)&&value>0&&
+		ipcbus_view_int(ipcbus_view_get(view,"dropped_records"),&value)&&value>=0&&
+		ipcbus_view_int(ipcbus_view_get(view,"capacity_bytes"),&value)&&value==LOG_MAX_USAGE,
+		"log State is a typed retained-ring summary");
+	check(!list_mode("/kernel/log","State",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0400&&
+		!list_mode("/kernel/log","Read",IPCBUS_OBJ_METHOD,&mode)&&mode==0500&&
+		!list_mode("/kernel/log","Follow",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+		"log state and streams are root or explicitly granted only");
+	check(!property_int("/kernel/log","Level",&value)&&value==LOG_INFO,
+		"log Level publishes the live threshold");
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int32_t status=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,LOG_DEBUG);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write("/kernel/log","Level",data,len,1000,&status);
+	ipcbus_writer_fini(&w);
+	check(!r&&status>=0&&!property_int("/kernel/log","Level",&value)&&value==LOG_DEBUG,
+		"a reviewed Level write commits through the logging core");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,LOG_INFO);
+	(void)ipcbus_writer_finish(&w,&data,&len);
+	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,1000,&status);
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"facility");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"level");ipcbus_write_int(&w,LOG_INFO);
+	ipcbus_write_key(&w,"message");ipcbus_write_string(&w,"ipcbus-log-row");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","Write",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	ipcbus_view written=ipcbus_view_root(reply,reply_len,NULL);
+	int64_t sequence=0;
+	check(!r&&ipcbus_view_int(ipcbus_view_get(written,"sequence"),&sequence)&&sequence>0,
+		"log Write records the authenticated caller and returns a sequence");
+	ipcbus_view page=log_read_page(sequence-1,16,&reply_len);
+	ipcbus_view record=log_find_record(page,sequence);
+	const void*message;
+	size_t message_len=0;
+	ipcbus_view fields=ipcbus_view_get(record,"fields");
+	const char*pid=fields.at?ipcbus_view_string(ipcbus_view_get(fields,"pid"),NULL):NULL;
+	check(record.at&&ipcbus_view_int(ipcbus_view_get(record,"facility"),&value)&&value==1&&
+		ipcbus_view_int(ipcbus_view_get(record,"level"),&value)&&value==LOG_INFO&&
+		(message=ipcbus_view_blob(ipcbus_view_get(record,"message"),&message_len))&&
+		message_len==14&&!memcmp(message,"ipcbus-log-row",14)&&pid,
+		"log Read returns the committed structured record with caller fields");
+	ipcbus_view first=log_read_page(sequence-1,1,&reply_len);
+	ipcbus_view again=log_read_page(sequence-1,1,&reply_len);
+	check(log_find_record(first,sequence).at&&log_find_record(again,sequence).at,
+		"Read is non-consuming and independent cursors see the same record");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,sequence-1);
+	ipcbus_write_key(&w,"typo");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","Read",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"log Read rejects unknown mutation keys");
+	file*kmsg=NULL;
+	if(!file_open(NULL,&kmsg,"/dev/kmsg",FILE_WRITE)){
+		static const char line[]="<6>ipcbus-kmsg-row\n";
+		size_t wrote=0;
+		check(!file_write(kmsg,line,sizeof(line)-1,&wrote)&&wrote==sizeof(line)-1,
+			"/dev/kmsg and log Write share the same ring and priority prefix");
+		file_close(kmsg);
+	}else check(false,"open /dev/kmsg for the shared-ring test");
+	page=log_read_page(sequence,32,&reply_len);
+	bool found_kmsg=false;
+	ipcbus_view records=ipcbus_view_get(page,"records");
+	for(size_t i=0;i<ipcbus_view_count(records);i++){
+		ipcbus_view candidate=ipcbus_view_at(records,i);
+		const void*text=ipcbus_view_blob(ipcbus_view_get(candidate,"message"),&message_len);
+		if(text&&message_len==15&&!memcmp(text,"ipcbus-kmsg-row",15))found_kmsg=true;
+	}
+	check(found_kmsg,"/dev/kmsg records appear unchanged through the object read path");
+	log_state follow_start;
+	log_state_get(&follow_start);
+	uint64_t follow_after=follow_start.next_sequence-1;
+	file*one=log_follow_file_new(follow_after,true,0);
+	file*two=log_follow_file_new(follow_after,true,0);
+	uint64_t follow_sequence;
+	r=log_write_record(0,LOG_INFO,"ipcbus-follow-row",17,0,0,&follow_sequence);
+	char stream_one[512],stream_two[512];
+	size_t got_one=0,got_two=0;
+	if(!r&&one)r=file_read(one,stream_one,sizeof(stream_one)-1,&got_one);
+	if(!r&&two)r=file_read(two,stream_two,sizeof(stream_two)-1,&got_two);
+	stream_one[got_one]=0;
+	stream_two[got_two]=0;
+	check(!r&&strstr(stream_one,"ipcbus-follow-row")&&
+		strstr(stream_two,"ipcbus-follow-row")&&got_one==got_two,
+		"two private Follow sessions replay the same record independently");
+	if(one){
+		task*self=task_current();
+		uid_t saved=self->euid;
+		self->euid=4321;
+		size_t denied=0;
+		check(file_read(one,stream_one,sizeof(stream_one),&denied)==EACCES,
+			"a Follow session rechecks its caller after credentials change");
+		self->euid=saved;
+	}
+	if(one)file_unref(one);
+	if(two)file_unref(two);
+	bool throttled=false;
+	for(unsigned i=0;i<400;i++){
+		uint64_t ignored;
+		int wr=log_write_record(0,LOG_VERBOSE,"ipcbus-rate-row",15,9999,9999,&ignored);
+		if(wr==EAGAIN)throttled=true;
+	}
+	check(throttled,"log Write has a bounded burst rate per authenticated caller");
+	log_state before_wrap,after_wrap;
+	log_state_get(&before_wrap);
+	log_test_fill_records(400,640);
+	log_state_get(&after_wrap);
+	uint64_t cursor=0;
+	int stale_cursor=log_cursor_after_sequence(after_wrap.oldest_sequence-2,true,&cursor);
+	check(after_wrap.oldest_sequence>before_wrap.oldest_sequence&&
+		after_wrap.dropped_records>0&&
+		stale_cursor==EOVERFLOW,
+		"ring eviction advances the oldest sequence and reports cursor loss");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,after_wrap.oldest_sequence-2);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","Read",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	page=ipcbus_view_root(reply,reply_len,NULL);
+	check(r==EOVERFLOW&&ipcbus_view_int(ipcbus_view_get(page,"oldest"),&value)&&
+		(uint64_t)value>=after_wrap.oldest_sequence&&
+		ipcbus_view_get(page,"next").at,
+		"an expired Read cursor fails with retained-range metadata");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"through");ipcbus_write_int(&w,after_wrap.oldest_sequence);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","Clear",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==EOPNOTSUPP,"Clear does not invent destructive semantics absent from the log ABI");
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -1636,6 +1819,7 @@ static int ipcbus_device_selftest(void){
 	boot_object_tests();
 	mount_object_tests();
 	task_object_tests();
+	log_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

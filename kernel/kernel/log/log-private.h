@@ -8,6 +8,8 @@
 
 #define LOG_RECORD_MAX LOG_LINE_MAX
 
+struct file;
+
 extern const char*log_level_to_string(log_level level,const char*def);
 extern bool log_buffer_write(log_level level,const char*str,size_t len);
 extern bool log_feature_enabled(uint64_t feature);
@@ -16,5 +18,8 @@ enum log_test_irq_stage{
 	LOG_TEST_RECORD_BEGIN,LOG_TEST_RECORD_END,LOG_TEST_RECORD_GAP,
 };
 extern void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data);
+#if CONFIG_FULL_SELFTEST
+extern void log_test_fill_records(size_t count,size_t bytes);
+#endif
 
 #endif

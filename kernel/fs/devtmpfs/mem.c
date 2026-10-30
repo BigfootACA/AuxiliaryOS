@@ -52,6 +52,7 @@ static int simple_read(
 	*reads=0;
 	if(kind==MEMDEV_NULL)return 0;
 	if(kind==MEMDEV_KMSG){
+		if(!log_access_root())RET(EACCES);
 		for(;;){
 			off_t start=file_io_offset(fo,pos);
 			uint64_t cursor=(uint64_t)start;
@@ -81,6 +82,7 @@ static int kmsg_read_user(file*fo,struct mm_struct*mm,uintn_t buff,size_t len,si
 	int r;
 	if(unlikely(!reads))RET(EINVAL);
 	*reads=0;
+	if(!log_access_root())RET(EACCES);
 	if(unlikely(!(line=malloc(size))))RET(ENOMEM);
 	for(;;){
 		uint64_t cursor=(uint64_t)fo->pos;
@@ -98,27 +100,39 @@ static int kmsg_read_user(file*fo,struct mm_struct*mm,uintn_t buff,size_t len,si
 static int simple_write(
 	file*fo,const void*buff,size_t len,size_t*writes,off_t*pos
 ){
-	char line[513];
+	char*line=NULL;
 	const char*message=line;
 	log_level level=LOG_NOTICE;
+	uint32_t facility=0;
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
 	(void)pos;
 	if(unlikely(!buff||!writes))RET(EINVAL);
 	*writes=0;
 	if(kind==MEMDEV_FULL)RET(ENOSPC);
 	if(kind==MEMDEV_KMSG){
-		size_t n=MIN(len,sizeof(line)-1);
+		task*t=task_current();
+		uint64_t sequence;
+		size_t n=len;
+		int r;
+		if(!log_access_root())RET(EACCES);
+		if(!n||n>LOG_LINE_MAX-129U||memchr(buff,0,n))RET(EINVAL);
+		if(unlikely(!(line=malloc(n+1))))RET(ENOMEM);
 		memcpy(line,buff,n),line[n]=0;
-		if(n&&line[n-1]=='\n')line[n-1]=0;
+		if(line[n-1]=='\n')line[--n]=0;
 		/* Linux /dev/kmsg accepts an optional syslog <facility|level> prefix. */
 		if(line[0]=='<'){
 			char*end;
 			unsigned long priority=strtoul(line+1,&end,10);
 			if(end>line+1&&*end=='>'){
-				level=(log_level)(priority&7),message=end+1;
+				level=(log_level)(priority&7);
+				facility=(uint32_t)(priority>>3);
+				message=end+1;
 			}
 		}
-		log_printf(level,"%s",message);
+		r=log_write_record(facility,level,message,strlen(message),
+			t?t->euid:0,t?t->pid:0,&sequence);
+		free(line);
+		if(r)RET(r);
 	}
 	*writes=len;
 	return 0;
@@ -211,7 +225,7 @@ static const file_operations mem_ops={
 int memdev_init(void){
 	int r;
 	mode_t rw=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH;
-	mode_t rootrw=S_IRUSR|S_IWUSR|S_IRGRP;
+	mode_t rootrw=S_IRUSR|S_IWUSR;
 	if(unlikely((r=devfs_register("mem",FILE_CHAR,makedev(1,1),rootrw,&mem_ops,NULL))!=0))RET(r);
 	if(unlikely((r=devfs_register("null",FILE_CHAR,makedev(1,3),rw,&simple_ops,&kind_null))!=0))RET(r);
 	if(unlikely((r=devfs_register("zero",FILE_CHAR,makedev(1,5),rw,&simple_ops,&kind_zero))!=0))RET(r);
