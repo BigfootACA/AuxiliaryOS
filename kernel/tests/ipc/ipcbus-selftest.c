@@ -666,7 +666,7 @@ static void test_optional_namespace(void){
 }
 
 static void test_reply_stage(void){
-	file*fo=NULL;
+	file*fo=NULL,*fo2=NULL;
 	file*files[1];
 	fd_table*orig=task_current()->files;
 	mm_struct*mm=NULL;
@@ -741,19 +741,39 @@ static void test_reply_stage(void){
 		if(check(!ipcbus_kcall_reply_stage(&kc,data,len,files,1),
 			"stage a second user answer")){
 			int32_t installed=kc.slots[0];
+			file*got;
 			ipcbus_kcall_reply_commit(&kc);
-			check(fd_get(installed)==fo,
+			check(kc.stage==IPCBUS_REPLY_COMMITTED&&!kc.reply_nfiles&&
+				!kc.staged_nfiles&&!kc.nslots&&kc.installed_nfds==1,
+				"a committed answer leaves the stage nothing to release");
+			check(fo->refcnt==refs+1&&fo->fd_refs==fds+1,
+				"a committed answer holds exactly one table reference");
+			got=fd_get(installed);
+			check(got==fo,
 				"a committed answer installs the file at the taken number");
+			if(got)file_unref(got);
 			check(free_slots()+1==before,
 				"a committed answer keeps its number taken");
 			ipcbus_kcall_reply_discard(&kc);
-			check(fd_get(installed)==fo,
+			got=fd_get(installed);
+			check(got==fo,
 				"a committed answer is never given back");
+			if(got)file_unref(got);
 			fd_close(installed);
 			check(free_slots()==before,
 				"closing the installed descriptor returns the slot");
+			check(fo->refcnt==refs&&fo->fd_refs==fds,
+				"the closed descriptor released the one table reference");
 		}
 	}
+	/* The reply reaches the caller but its number array does not: the
+	 * stage gives the reservation and the file back, installing nothing. */
+	kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+4*PAGE_SIZE,
+		.cap=sizeof(reply),.fds_cap=1};
+	check(ipcbus_kcall_reply_stage(&kc,data,len,files,1)==EFAULT&&
+		kc.stage==IPCBUS_REPLY_NONE&&!kc.reply_nfiles&&
+		free_slots()==before&&fo->refcnt==refs&&fo->fd_refs==fds,
+		"a failed slot copy returns the number and the file");
 	/* A caller with no room for the descriptor is refused before anything
 	 * is taken or installed. */
 	kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+PAGE_SIZE,
@@ -761,6 +781,42 @@ static void test_reply_stage(void){
 	check(ipcbus_kcall_reply_stage(&kc,data,len,files,1)==EMSGSIZE&&
 		free_slots()==before,
 		"a stage that cannot deliver every descriptor takes none");
+	/* The table has room for one of two descriptors: the partial
+	 * reservation is released with both prepared files. */
+	if(check((fo2=eventfd_file_new(0))!=NULL,"make a second file to stage")){
+		file*two[2]={fo,fo2};
+		const void*two_data;
+		size_t two_len;
+		int32_t held[FD_MAX];
+		size_t nheld=0;
+		int refs2=fo2->refcnt,fd_refs2=fo2->fd_refs;
+		while(nheld<FD_MAX){
+			int fd=fd_reserve(0);
+			if(fd<0)break;
+			held[nheld++]=fd;
+		}
+		if(nheld){
+			ipcbus_files_unreserve(held+nheld-1,1);
+			nheld--;
+		}
+		ipcbus_writer_reset(&tw);
+		ipcbus_write_map_begin(&tw);
+		ipcbus_write_key(&tw,"a");ipcbus_write_fd(&tw,0);
+		ipcbus_write_key(&tw,"b");ipcbus_write_fd(&tw,1);
+		ipcbus_write_map_end(&tw);
+		two_data=finish(&two_len);
+		kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+PAGE_SIZE,
+			.cap=sizeof(reply),.fds_cap=2};
+		check(ipcbus_kcall_reply_stage(&kc,two_data,two_len,two,2)==EMFILE&&
+			kc.stage==IPCBUS_REPLY_NONE&&!kc.reply_nfiles&&
+			free_slots()==1&&fo->refcnt==refs&&fo->fd_refs==fds&&
+			fo2->refcnt==refs2&&fo2->fd_refs==fd_refs2,
+			"a partial reservation releases both files and its number");
+		ipcbus_files_unreserve(held,nheld);
+		check(free_slots()==before,
+			"the descriptor table is whole after a partial reservation");
+		file_unref(fo2);
+	}
 restore:
 	if(task_current()->files){
 		fdtable_unref(task_current()->files);

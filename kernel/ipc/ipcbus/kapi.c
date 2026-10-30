@@ -353,9 +353,15 @@ void ipcbus_kcall_reply_discard(ipcbus_kcall*call){
 void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
 	if(!call||call->stage!=IPCBUS_REPLY_STAGED||call->replied)return;
 	if(!call->kreply){
+		/* The stage reserved one number per prepared file, all or
+		 * none: a partial set would describe files it never installs. */
+		if(WARN_ON(call->nslots!=call->staged_nfiles))return;
 		ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,
 			call->nslots,0);
+		call->installed_nfds=(uint32_t)call->nslots;
 		call->reply_nfiles=0;
+		call->staged_nfiles=0;
+		call->nslots=0;
 	}
 	call->reply_len=call->staged_len;
 	call->reply_flags=0;
@@ -827,7 +833,10 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 		ipcbus_method_put(m);
 		*reply_len=kc.reply_len;
 		*status=result;
-		/* A staged answer nobody committed gives its files back. */
+		/* A staged answer nobody committed gives its files back. A
+		 * committed kernel answer is this caller's: it takes its own
+		 * references for the handles it wants, then drops the ones the
+		 * answer carried. */
 		if(kc.stage==IPCBUS_REPLY_STAGED)ipcbus_kcall_reply_discard(&kc);
 		if(!r&&handles&&kc.reply_nfiles)
 			r=kcall_reply_handles(&kc,handles,handle_cap,handle_count);

@@ -704,6 +704,8 @@ struct ipcbus_kcall{
 	uint16_t staged_nfiles;
 	int32_t slots[IPCBUS_MAX_FDS];
 	size_t nslots;
+	/* How many committed numbers the caller's table now holds. */
+	uint32_t installed_nfds;
 	uint32_t fds_cap;
 	// a one way call: an answer goes nowhere
 	bool noreply;

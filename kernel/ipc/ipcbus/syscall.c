@@ -584,15 +584,21 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		a->reply_off=kc.spill->off;
 		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
 	}else if(kc.stage==IPCBUS_REPLY_COMMITTED){
-		a->reply_nfds=(uint32_t)kc.nslots;
+		a->reply_nfds=kc.installed_nfds;
 	}else if(!r&&kc.reply_error)r=kc.reply_error;
 	else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
-	/* An answer that never reached its commit point leaves nothing: the
-	 * same call gives back the numbers it took. */
-	if(kc.stage==IPCBUS_REPLY_STAGED)ipcbus_kcall_reply_discard(&kc);
-	if(!r&&kc.stage!=IPCBUS_REPLY_COMMITTED)
+	/* Only a stage that never reached its commit point still owns the
+	 * numbers, files and bytes; the commit handed them to the table. */
+	if(kc.stage==IPCBUS_REPLY_STAGED){
+		ipcbus_kcall_reply_discard(&kc);
+	}else if(kc.stage==IPCBUS_REPLY_COMMITTED){
+		WARN_ON(kc.reply_nfiles||kc.staged_nfiles||kc.staged||kc.nslots);
+	}else if(!r){
 		r=reply_files(mm,a,kc.reply_files,&kc.reply_nfiles);
-	else ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
+	}else{
+		ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
+		kc.reply_nfiles=0;
+	}
 	return r;
 }
 
