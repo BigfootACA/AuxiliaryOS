@@ -46,6 +46,9 @@ int glink_request_remote_intent(glink_channel *channel, size_t length)
 	completion_reinit(&channel->intent_request_ack);
 	completion_reinit(&channel->intent_available);
 	__atomic_store_n(&channel->intent_request_result,-1,__ATOMIC_RELEASE);
+	spinlock_lock(&channel->intent_lock);
+	channel->intent_request_pending = true;
+	spinlock_unlock(&channel->intent_lock);
 	if((r=glink_send_simple(glink,GLINK_CMD_RX_INTENT_REQ,channel->lcid,(uint32_t)length,true))!=0)goto out;
 	if((r=glink_wait(&channel->intent_request_ack,GLINK_TX_WAIT_MS))!=0)goto out;
 	if(glink->abort_tx){
@@ -63,6 +66,9 @@ int glink_request_remote_intent(glink_channel *channel, size_t length)
 	}else glink_release_remote_intent(channel,available);
 	r=glink->abort_tx?ECANCELED:0;
 	out:
+	spinlock_lock(&channel->intent_lock);
+	channel->intent_request_pending = false;
+	spinlock_unlock(&channel->intent_lock);
 	mutex_unlock(&channel->intent_request_lock);
 	return r;
 }

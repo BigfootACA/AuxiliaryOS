@@ -110,6 +110,7 @@ struct glink_channel{
 	completion intent_request_ack;
 	completion intent_available;
 	int intent_request_result;
+	bool intent_request_pending;
 	rpmsg_endpoint endpoint;
 	rpmsg_device*rpdev;
 	of_node channel_node;

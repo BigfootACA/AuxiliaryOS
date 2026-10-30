@@ -285,8 +285,18 @@ static int glink_receive_remote_done(qcom_glink*glink,unsigned rcid,uint32_t id,
 
 static int glink_receive_intent_ack(qcom_glink*glink,unsigned rcid,bool granted){
 	glink_channel*channel=glink_find_channel_rcid(glink,rcid);
+	bool pending;
 	glink_rx_advance(glink,sizeof(glink_message));
 	if(!channel)return ENOENT;
+	spinlock_lock(&channel->intent_lock);
+	pending = channel->intent_request_pending;
+	spinlock_unlock(&channel->intent_lock);
+	if (!pending) {
+		dev_warn(glink->dev,
+			 "ignoring stale GLINK intent request ACK on %s",
+			 channel->name);
+		return 0;
+	}
 	dev_info(glink->dev,
 		 "GLINK %s channel %s received RX_INTENT_REQ_ACK granted %u",
 		 glink->label, channel->name, granted);

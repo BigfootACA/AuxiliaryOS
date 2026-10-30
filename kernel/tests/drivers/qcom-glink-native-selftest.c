@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <kernel/core/log.h>
+#include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 #include "../../drivers/remoteproc/rpmsg/qcom-glink-native/protocol.h"
 
@@ -158,6 +159,60 @@ static void glink_test_pipe_init(struct glink_test_pipe *test)
 	test->pipe.kick = glink_test_kick;
 }
 
+static unsigned int glink_test_count_intents(list *head)
+{
+	unsigned int count = 0;
+
+	for (list *entry = head; entry; entry = entry->next)
+		count++;
+	return count;
+}
+
+struct glink_intent_entry {
+	uint32_t size;
+	uint32_t id;
+};
+
+static void glink_test_append_intents(struct glink_test_pipe *test,
+				      glink_channel *channel,
+				      const struct glink_intent_entry *entries,
+				      uint32_t count)
+{
+	struct {
+		glink_message message;
+		struct {
+			uint32_t size;
+			uint32_t id;
+		} pair[2];
+	} cdecl_attr_packed frame = {
+		.message.command = glink_cpu_to_le16(GLINK_CMD_INTENT),
+		.message.param1 = glink_cpu_to_le16(channel->rcid),
+		.message.param2 = glink_cpu_to_le32(count),
+	};
+
+	for (uint32_t i = 0; i < count; i++) {
+		frame.pair[i].size = glink_cpu_to_le32(entries[i].size);
+		frame.pair[i].id = glink_cpu_to_le32(entries[i].id);
+	}
+	glink_test_append(test, &frame,
+			  sizeof(frame.message) + count * sizeof(frame.pair[0]));
+}
+
+struct glink_request_test {
+	glink_channel *channel;
+	completion entered;
+	int result;
+};
+
+static int glink_request_worker(void *data)
+{
+	struct glink_request_test *test = data;
+
+	complete_all(&test->entered);
+	test->result = glink_request_remote_intent(test->channel, 4096);
+	return 0;
+}
+
 static int qcom_glink_native_selftest(void)
 {
 	static const char channel_name[] = "fastrpcglink-apps-dsp";
@@ -247,6 +302,74 @@ static int qcom_glink_native_selftest(void)
 					  GLINK_MAX_MESSAGE_SIZE + 1) ==
 		      EMSGSIZE,
 	      "reject a missing channel and an oversized request");
+
+	static const struct glink_intent_entry duplicate[] = {
+	    {64, 7}, {128, 7}};
+	static const struct glink_intent_entry zero_length[] = {{0, 8}};
+
+	glink_clear_intents(channel);
+	glink_test_append_intents(&rx, channel, duplicate, 2);
+	qcom_glink_native_rx(&glink);
+	check(glink_test_count_intents(channel->remote_intents) == 1 &&
+		      glink_find_intent(channel->remote_intents, 7),
+	      "keep one intent when a frame repeats its ID");
+	glink_clear_intents(channel);
+	glink_test_append_intents(&rx, channel, zero_length, 1);
+	qcom_glink_native_rx(&glink);
+	check(!glink_test_count_intents(channel->remote_intents),
+	      "drop a zero-length remote intent");
+	glink_message oversized = {
+	    .command = glink_cpu_to_le16(GLINK_CMD_INTENT),
+	    .param1 = glink_cpu_to_le16(channel->rcid),
+	    .param2 = glink_cpu_to_le32(UINT32_MAX),
+	};
+
+	glink_test_append(&rx, &oversized, sizeof(oversized));
+	qcom_glink_native_rx(&glink);
+	check(!glink_test_count_intents(channel->remote_intents),
+	      "reject an oversized intent count without adding state");
+	rx.head = rx.tail = 0;
+	channel->intent_request_result = -1;
+	glink_message stale = {
+	    .command = glink_cpu_to_le16(GLINK_CMD_RX_INTENT_REQ_ACK),
+	    .param1 = glink_cpu_to_le16(channel->rcid),
+	    .param2 = glink_cpu_to_le32(1),
+	};
+
+	glink_test_append(&rx, &stale, sizeof(stale));
+	qcom_glink_native_rx(&glink);
+	check(channel->intent_request_result == -1,
+	      "ignore an intent ACK that has no active request");
+
+	struct glink_request_test request = {
+	    .channel = channel,
+	    .result = EINVAL,
+	};
+	task *worker = NULL;
+	size_t frames = tx.frames;
+	int code = -1;
+
+	completion_init(&request.entered, "glink-request-test");
+	glink_clear_intents(channel);
+	tx.answered = false;
+	check(mutex_lock_uninterruptible(&channel->intent_request_lock) == 0,
+	      "hold the intent request serialization lock");
+	worker = task_create_kernel_ex("glink-intent-request",
+				       glink_request_worker, &request,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (worker && task_start(worker) == 0 &&
+	    wait_for_completion_timeout(&request.entered, 1000) == 0) {
+		task_msleep(10);
+		check(tx.frames == frames,
+		      "block a simultaneous requester before it transmits");
+		mutex_unlock(&channel->intent_request_lock);
+		check(task_join(worker, &code) == 0 && !code &&
+			      request.result == 0 && tx.frames == frames + 1,
+		      "serialize simultaneous intent requesters");
+	} else {
+		mutex_unlock(&channel->intent_request_lock);
+		check(false, "start a simultaneous intent requester");
+	}
 
 	log_info("QCOM GLINK native self test: %u passed, %u failed", passed,
 		 failed);
