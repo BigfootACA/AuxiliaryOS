@@ -17,10 +17,10 @@ $(O)/compiler: $(TOPDIR)/user/script/tests/compiler.c $(TOPDIR)/libs/tinycc/adap
 		$(TOPDIR)/libs/tinycc/adapter.c $(TOPDIR)/user/script/execmem.c -lm -o $@
 $(O)/execmem: $(TOPDIR)/user/script/tests/execmem.c $(TOPDIR)/user/script/execmem.c | $(O)
 	$(NATIVE_CC) -O2 -g -D_GNU_SOURCE -DSCRIPT_HOST_TEST $^ -o $@
-$(O)/ldexp: $(TOPDIR)/user/script/tests/ldexp.c $(TOPDIR)/libs/script-math/scalbnl.c \
+$(O)/ldexp: $(TOPDIR)/user/script/tests/ldexp.c $(TOPDIR)/kernel/lib/math/scalbnl.c \
 	$(TOPDIR)/user/script/tests/math-host.h | $(O)
 	$(NATIVE_CC) -O2 -g -frounding-math -fno-builtin -Dscalbnl=tcc_ldexpl \
-		-Dhidden= -iquote $(TOPDIR)/libs/script-math/include \
+		-Dhidden= -iquote $(TOPDIR)/kernel/lib/math/include \
 		-include $(TOPDIR)/user/script/tests/math-host.h $(filter %.c,$^) -lm -o $@
 $(O)/runtime.o: $(TOPDIR)/libs/tinycc/upstream/lib/$(native-runtime).c $(TOPDIR)/user/script/tests/native.mk | $(O)
 	$(NATIVE_CC) -O2 -fPIC -fno-stack-protector -c $< -o $@

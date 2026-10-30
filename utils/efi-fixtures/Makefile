@@ -423,8 +423,8 @@ $(O)/utils/efi-fixtures/decompress-host-test.c.o: $(TOPDIR)/utils/efi-fixtures/d
 	@mkdir -p $(@D)
 	$(HOSTCC) $(uefi-decompress-host-flags) -I$(TOPDIR)/include -c $< -o $@
 
-$(uefi-decompress-host-objects): $(O)/utils/efi-fixtures/host-%.c.o: $(TOPDIR)/libs/uefi-decompress/%.c \
-	$(TOPDIR)/libs/uefi-decompress/decompress-private.h $(TOPDIR)/include/uefi-decompress.h
+$(uefi-decompress-host-objects): $(O)/utils/efi-fixtures/host-%.c.o: $(TOPDIR)/kernel/lib/uefi-decompress/%.c \
+	$(TOPDIR)/kernel/lib/uefi-decompress/decompress-private.h $(TOPDIR)/include/uefi-decompress.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(uefi-decompress-host-flags) -I$(TOPDIR)/include -c $< -o $@
 

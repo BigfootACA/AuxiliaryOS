@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Raster formats claimed by libs/image use its bounded decoders. stb_image
+ * Raster formats claimed by libimage use its bounded decoders. stb_image
  * v2.30 (MIT or public domain, vendored as libs/stb/stb_image.h at
  * nothings/stb 013ac3be) remains the fallback for BMP, GIF, TGA, PSD and PNM.
  * The decoded bitmap is fitted to the requested size.
