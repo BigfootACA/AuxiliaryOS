@@ -23,6 +23,11 @@ if [ "$QEMU_ACCEL" = kvm ];then
 else
 	QEMU_CPU="${QEMU_CPU:-cortex-a710}"
 fi
+DISPLAY_DEVICE="${EFI_DISPLAY_DEVICE:-virtio-gpu-pci,xres=320,yres=240}"
+case "$DISPLAY_DEVICE" in
+	ramfb|virtio-gpu-pci,xres=*,yres=*) ;;
+	*)echo 'EFI_DISPLAY_DEVICE must be ramfb or virtio-gpu-pci,xres=W,yres=H' >&2;exit 2;;
+esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 EFI_TEST_LOGLEVEL="${EFI_TEST_LOGLEVEL:-6}"
 EFI_DEBUG_AFTER="${EFI_DEBUG_AFTER:-0}"
@@ -387,7 +392,7 @@ run_case(){
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
 	if [ "$checks" != rng ]||[ "${EFI_RNG_NO_SOURCE:-0}" != 1 ];then machine+=(-device virtio-rng-pci);fi
 	machine+=(-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
-		-device virtio-gpu-pci,xres=320,yres=240)
+		-device "$DISPLAY_DEVICE")
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
@@ -398,8 +403,10 @@ run_case(){
 		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$LOGDIR/$name-gdb.sock,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1
 	vm_pid="$(<"$pidfile")"
-	if [ "$checks" = foundation ];then
-		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
+	if [ "$checks" = foundation ]||[ "$checks" = display ];then
+		display_input=''
+		if [ "$checks" = display ];then display_input=--display-only;fi
+		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" $display_input >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
 		qemu_test_register_child "$input_pid"
 	fi
@@ -426,6 +433,17 @@ run_case(){
 		grep -aEq 'scheduler handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'scheduler handoff self test done:' "$log"
+		return
+	fi
+	if [ "$checks" = display ];then
+		grep -aEq 'display endpoint self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'display handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI display self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		if [ "$DISPLAY_DEVICE" != ramfb ];then
+			grep -aEq 'EFI EDID consumer self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE '(display endpoint|display handoff|EFI display|EFI EDID consumer) self test done:' "$log"
 		return
 	fi
 	if [ "$checks" = execution ];then
@@ -753,6 +771,7 @@ selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-handoff'
 selectors+=',display-endpoint'
+selectors+=',display-handoff'
 selectors+=',efi-display'
 selectors+=',efi-edid-consumer'
 selectors+=',efi-load-source'
@@ -799,6 +818,12 @@ if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
 fi
+if [ "${EFI_UEFI_DISPLAY_ONLY:-0}" = 1 ];then
+	selectors='display-endpoint,display-handoff,efi-display'
+	if [ "$DISPLAY_DEVICE" != ramfb ];then selectors+=',efi-edid-consumer';fi
+	SKIP_DIRECT=1
+	SKIP_USERSPACE=1
+fi
 if [ "${EFI_MEMORY_ATTRIBUTE_ONLY:-0}" = 1 ];then
 	permission_tests='pinned-protection,pinned-views,efi-memory-attribute'
 	run_case memory-attribute-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$permission_tests kernel_only_test" memory_attribute
@@ -843,6 +868,13 @@ fi
 if [ "${EFI_HANDOFF_ONLY:-0}" = 1 ];then
 	run_case handoff-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=sched-handoff handoff_scheduler_test kernel_only_test" handoff
 	run_case handoff-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=sched-handoff handoff_scheduler_test kernel_only_test" handoff
+	exit
+fi
+if [ "${EFI_DISPLAY_ONLY:-0}" = 1 ];then
+	display_selectors='display-endpoint,display-handoff,efi-display'
+	if [ "$DISPLAY_DEVICE" != ramfb ];then display_selectors+=',efi-edid-consumer';fi
+	run_case display-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$display_selectors kernel_only_test" display
+	run_case display-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$display_selectors kernel_only_test" display
 	exit
 fi
 if [ "${EFI_FV2_ONLY:-0}" = 1 ];then
@@ -926,7 +958,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
-		-device virtio-gpu-pci,xres=320,yres=240
+		-device "$DISPLAY_DEVICE"
 		-drive "if=pflash,format=raw,unit=0,file=$UEFI_CODE,readonly=on"
 		-drive "if=pflash,format=raw,unit=1,file=$LOGDIR/vars.fd")
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$esp/dtb.dtb" >"$LOGDIR/uefi-dtb.log" 2>&1
@@ -939,7 +971,9 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$LOGDIR/uefi-gdb.sock,server=on,wait=off" >"$LOGDIR/uefi-qemu.log" 2>&1
 	vm_pid="$(<"$LOGDIR/uefi.pid")"
-	python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$LOGDIR/uefi.log" --pid "$vm_pid" >"$LOGDIR/uefi-console-input.log" 2>&1 &
+	display_input=''
+	if [ "${EFI_UEFI_DISPLAY_ONLY:-0}" = 1 ];then display_input=--display-only;fi
+	python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$LOGDIR/uefi.log" --pid "$vm_pid" $display_input >"$LOGDIR/uefi-console-input.log" 2>&1 &
 	input_pid=$!
 	qemu_test_register_child "$input_pid"
 	observe_guest uefi "$vm_pid" "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log" "$input_pid" "$LOGDIR/uefi-console-input.log"
@@ -947,6 +981,21 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		grep -aE "$fatal_pattern" "$LOGDIR/uefi.log"
 		exit 1
 	fi
+	if [ "${EFI_UEFI_DISPLAY_ONLY:-0}" = 1 ];then
+		grep -aEq 'display endpoint self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+		grep -aEq 'display handoff self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+		grep -aEq 'EFI display self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+		if [ "$DISPLAY_DEVICE" != ramfb ];then
+			grep -aEq 'EFI EDID consumer self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+		fi
+		grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
+		grep -aq 'Powering off' "$LOGDIR/uefi.log"
+		if [ "$DISPLAY_DEVICE" = ramfb ];then
+			echo 'PASS: AAVMF display providers, GOP and native framebuffer'
+		else
+			echo 'PASS: AAVMF display providers, GOP, EDID and native framebuffer'
+		fi
+	else
 	grep -aEq 'inherited SMBIOS[23] source' "$LOGDIR/uefi.log"
 	grep -aq 'inherited ACPI source' "$LOGDIR/uefi.log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
@@ -1001,6 +1050,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI input self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI provider ABI self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'display endpoint self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'display handoff self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI display self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI EDID consumer self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI load source self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
@@ -1082,6 +1132,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'
+	fi
 elif [ "${SKIP_UEFI:-0}" = 1 ];then
 	echo 'SKIP: AAVMF case disabled by SKIP_UEFI'
 else

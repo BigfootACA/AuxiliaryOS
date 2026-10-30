@@ -42,21 +42,35 @@ static display_client test_client={.added=added,.removed=removed};
 
 display_endpoint_fixture*display_endpoint_test_create(const char*id){
 	display_endpoint_fixture*fixture=zalloc(sizeof(*fixture));
+	int r=0;
 	if(!fixture)return NULL;
 	strlcpy(fixture->dev.id,id,sizeof(fixture->dev.id));
 	fixture->dev.driver=&test_driver.driver;
 	fixture->dev.data=&fixture->display;
 	spinlock_init(&fixture->dev.lock);
 	spinlock_init(&fixture->dev.tx_lock);
+	fixture->tree=fixture->tree_storage;
+	if(fdt_create_empty_tree(fixture->tree,sizeof(fixture->tree_storage)))goto fail;
+	int bus=fdt_add_subnode(fixture->tree,0,"display-bus@2000");
+	int node=fdt_add_subnode(fixture->tree,bus,"panel@1000");
+	if(bus<0||node<0)goto fail;
+	strlcpy(fixture->parent.id,"display-bus",sizeof(fixture->parent.id));
+	fixture->parent.of=(of_node){.fdt=&fixture->tree,.node=bus};
+	fixture->dev.parent=&fixture->parent;
+	fixture->dev.of=(of_node){.fdt=&fixture->tree,.node=node};
+	fixture->resource=(device_mem){.base=0x300000,.real=0x300000,.length=0x1000};
+	fixture->dev.res=&fixture->resource;
 	fixture->modes[0]=(display_mode){.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,.format=FORMAT_BGRA8888};
 	fixture->modes[1]=(display_mode){.id=1,.width=2,.height=2,.stride=8,.buffer_length=16,.format=FORMAT_RGBA8888};
-	int r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),fixture->modes,2,0);
+	r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),fixture->modes,2,0);
 	if(r){
-		free(fixture);
-		errno=r;
-		return NULL;
+		goto fail;
 	}
 	return fixture;
+fail:
+	free(fixture);
+	errno=r?:ENOMEM;
+	return NULL;
 }
 
 void display_endpoint_test_destroy(display_endpoint_fixture*fixture){

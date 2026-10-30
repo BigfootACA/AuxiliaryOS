@@ -37,7 +37,10 @@ static void inventory_test(void){
 	id=record.id;
 	display_endpoint_test_check(
 		id&&record.connected&&record.mode_count==2&&record.current_mode==0&&record.mode_generation&&
-		!strcmp(record.device_id,"display-endpoint-identity")&&!strcmp(record.driver_id,"display-endpoint-test"),
+		!strcmp(record.device_id,"display-endpoint-identity")&&!strcmp(record.driver_id,"display-endpoint-test")&&
+		!strcmp(record.physical_path,"/display-bus@2000/panel@1000")&&
+		!strcmp(record.bus_path,"/display-bus@2000")&&
+		record.bus_address==0x300000&&record.bus_length==0x1000,
 		"stable endpoint identity and mode geometry describe the actual registered device"
 	);
 	display_endpoint_test_check(
@@ -77,9 +80,11 @@ static void inventory_test(void){
 		"metadata API rejects invalid objects and outputs"
 	);
 	strlcpy(fixture->dev.id,"mutated-device",sizeof(fixture->dev.id));
+	fixture->resource.real=0x400000;
 	display_endpoint_test_check(
-		!display_endpoint_record_get(endpoint,&record)&&!strcmp(record.device_id,"display-endpoint-identity"),
-		"published identity does not alias mutable device storage"
+		!display_endpoint_record_get(endpoint,&record)&&!strcmp(record.device_id,"display-endpoint-identity")&&
+		record.bus_address==0x300000&&!strcmp(record.physical_path,"/display-bus@2000/panel@1000"),
+		"published bus path and resource identity do not alias mutable device storage"
 	);
 	display_endpoint_test_check(
 		!atomic_read(&fixture->display.screen_references),"long-lived endpoint metadata never owns a screen or hardware reference"
@@ -159,6 +164,23 @@ static void operations_test(void){
 	display_endpoint_test_check(!display_endpoint_refresh(endpoint,&dirty)&&fixture->flush_calls==1,"endpoint refresh invokes actual scanout flush semantics");
 	display_endpoint_test_check(!memcmp(&fixture->flushed,&dirty,sizeof(dirty)),"flush receives the actual clipped dirty rectangle");
 	display_endpoint_test_check(display_endpoint_refresh(endpoint,NULL)==EINVAL,"missing dirty rectangle cannot begin a flush");
+	display_layer*layer=NULL;
+	if(display_endpoint_test_check(
+		!display_layer_create(&fixture->dev,&layer,DISPLAY_LAYER_ID_AUTO,fixture->pixels,
+			sizeof(fixture->pixels),4,4,16,FORMAT_BGRA8888),
+		"create a layer whose screen can be borrowed independently"
+	)){
+		screen*borrowed=display_layer_get_screen(layer);
+		display_endpoint_test_check(
+			borrowed&&display_layer_destroy(layer)==EBUSY&&display_layer_count(&fixture->dev)==1,
+			"a borrowed layer screen keeps destruction retryable"
+		);
+		display_put_screen(borrowed);
+		display_endpoint_test_check(
+			!display_layer_destroy(layer)&&display_layer_count(&fixture->dev)==0,
+			"layer destruction succeeds after its last screen reference returns"
+		);
+	}
 	display_endpoint_test_check(
 		display_endpoint_access_begin(NULL,&access)==EINVAL&&display_endpoint_access_begin(endpoint,NULL)==EINVAL,
 		"short-access contract rejects invalid endpoints and output leases"

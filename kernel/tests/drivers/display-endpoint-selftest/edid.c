@@ -12,7 +12,78 @@ static void checksum(uint8_t*block){
 	block[DISPLAY_EDID_BLOCK_SIZE-1]=(uint8_t)-sum;
 }
 
+static void dtd(
+	uint8_t*d,uint16_t clock_10khz,uint16_t hactive,uint16_t hblank,
+	uint16_t vactive,uint16_t vblank,uint8_t hoff,uint8_t hwidth,
+	uint8_t voff,uint8_t vwidth,uint8_t flags
+){
+	d[0]=(uint8_t)clock_10khz;
+	d[1]=(uint8_t)(clock_10khz>>8);
+	d[2]=(uint8_t)hactive;
+	d[3]=(uint8_t)hblank;
+	d[4]=(uint8_t)((hactive>>8)<<4|(hblank>>8));
+	d[5]=(uint8_t)vactive;
+	d[6]=(uint8_t)vblank;
+	d[7]=(uint8_t)((vactive>>8)<<4|(vblank>>8));
+	d[8]=hoff;
+	d[9]=hwidth;
+	d[10]=(uint8_t)(voff<<4|(vwidth&0xfU));
+	d[11]=(uint8_t)(((hoff>>2)&0xc0U)|((hwidth>>4)&0x30U)|
+		((voff>>2)&0x0cU)|((vwidth>>4)&0x03U));
+	d[17]=flags;
+}
+
+static void timing_test(void){
+	uint8_t bytes[2*DISPLAY_EDID_BLOCK_SIZE]={0,255,255,255,255,255,255,0};
+	bytes[18]=1,bytes[19]=4,bytes[126]=1;
+	dtd(bytes+54,2517,640,160,480,45,16,96,10,2,0x18);
+	dtd(bytes+72,14850,1920,280,1080,45,88,44,4,5,0x18);
+	uint8_t*cta=bytes+DISPLAY_EDID_BLOCK_SIZE;
+	cta[0]=0x02,cta[2]=6,cta[4]=(2U<<5)|1U,cta[5]=4;
+	checksum(bytes);
+	checksum(cta);
+	display_timing timings[4]={0};
+	size_t written=0,total=0,count;
+	display_endpoint_test_check(
+		!display_edid_timings(bytes,sizeof(bytes),timings,ARRAY_SIZE(timings),&written,&total)&&
+		written==3&&total==3,"EDID parser reads base detailed timings and CTA VIC modes");
+	display_endpoint_test_check(
+		timings[0].hdisplay==640&&timings[0].vdisplay==480&&(timings[0].flags&DISPLAY_TIMING_PREFERRED)&&
+		timings[1].hdisplay==1920&&timings[1].clock_khz==148500&&timings[2].hdisplay==1280,
+		"EDID timing order, clocks and preferred descriptor are preserved");
+	display_endpoint_test_check(
+		display_edid_timings(bytes,sizeof(bytes),timings,1,&written,&total)==ENOSPC&&
+		written==1&&total==3,"EDID parser reports complete required count when its output is too small");
+	display_mode modes[4]={0};
+	display_endpoint_test_check(
+		!display_edid_build_modes(timings,3,1280U*720U*4U,modes,ARRAY_SIZE(modes),&written,&total)&&
+		written==2&&total==2&&modes[0].height==480&&modes[1].width==1280&&
+		modes[0].stride==640U*4U&&modes[1].buffer_length==1280U*720U*4U,
+		"mode conversion filters timings which exceed accessible scanout storage");
+	display_endpoint_test_check(
+		display_edid_build_modes(timings,3,SIZE_MAX,modes,1,&written,&total)==ENOSPC&&
+		written==1&&total==3,"mode conversion reports modes dropped by a full output array");
+	uint8_t invalid[DISPLAY_EDID_BLOCK_SIZE]={0,255,255,255,255,255,255,0};
+	dtd(invalid+54,2517,640,160,480,45,16,0,10,2,0x18);
+	checksum(invalid);
+	display_endpoint_test_check(
+		!display_edid_timings(invalid,sizeof(invalid),timings,ARRAY_SIZE(timings),&written,&total)&&
+		!written&&!total,"zero-width sync timing is rejected instead of becoming a mode");
+	invalid[DISPLAY_EDID_BLOCK_SIZE-1]^=1;
+	display_endpoint_test_check(
+		display_edid_timings(invalid,sizeof(invalid),timings,ARRAY_SIZE(timings),&written,&total)==EPROTO,
+		"timing parser refuses a block whose checksum no longer covers its contents");
+	uint8_t header[DISPLAY_EDID_BLOCK_SIZE]={0};
+	header[0]=1;
+	checksum(header);
+	count=0;
+	display_endpoint_test_check(
+		display_edid_append_timings(header,true,timings,ARRAY_SIZE(timings),&count)==EPROTO,
+		"base EDID timing parsing requires the standard header");
+}
+
 void display_endpoint_test_edid(void){
+	timing_test();
 	display_endpoint_fixture*fixture=display_endpoint_test_create("display-edid");
 	if(!display_endpoint_test_check(fixture!=NULL,"create real EDID metadata endpoint"))return;
 	display_endpoint*endpoint=display_endpoint_ref(fixture->display.endpoint);

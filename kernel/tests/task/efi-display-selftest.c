@@ -292,8 +292,14 @@ static void isolated_test(void){
 	vb=view(b,record.id);
 	if(!check(va&&vb,"same display endpoint publishes private GOP views"))goto done;
 	efi_display_backing*initial=(void*)mm_phys_to_virt(va->backing);
+	efi_display_device_path*path=(void*)initial->path;
 	check(initial->mode.mode==0&&initial->info.width==4&&!initial->mode.fb_size&&!initial->mode.fb_base.uintn&&va->region&&
 		initial->info.format==PIXEL_BLT_ONLY,"a backend without native framebuffer handoff advertises a complete BLT-only GOP mode");
+	check(path->header.type==HARDWARE_DEVICE_PATH&&path->header.sub_type==HW_VENDOR_DP&&
+		path->header.length==sizeof(*path)&&path->endpoint==va->record.id&&
+		path->bus_address==va->record.bus_address&&path->bus_length==va->record.bus_length&&
+		!strcmp(path->physical_path,va->record.physical_path)&&!strcmp(path->bus_path,va->record.bus_path),
+		"GOP DevicePath carries the immutable endpoint, physical path and backing bus identity");
 	check(!fixture->mode_calls&&!display_surface_active(va->surface)&&!display_surface_active(vb->surface),
 		"background Runtime publication never switches hardware mode or foreground surfaces");
 	foreground_contention_test(fixture,a,va);

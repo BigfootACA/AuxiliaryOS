@@ -16,6 +16,10 @@
 typedef struct display_endpoint_fixture{
 	display_device display;
 	device dev;
+	device parent;
+	device_mem resource;
+	fdt tree;
+	uint8_t tree_storage[1024] __attribute__((aligned(8)));
 	display_mode modes[2];
 	uint8_t pixels[64];
 	unsigned mode_calls;

@@ -17,6 +17,7 @@ def run():
     parser.add_argument("--log", required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--qmp", required=True)
+    parser.add_argument("--display-only", action="store_true")
     args = parser.parse_args()
     checkpoints = (
         (b"EFI console input ready", b"a"),
@@ -38,6 +39,8 @@ def run():
         (b"EFI GOP scanout ready", None),
         (b"EFI GOP framebuffer service probe passed", b""),
     )
+    if args.display_only:
+        checkpoints = checkpoints[-2:]
     deadline = time.monotonic() + 170
     connection = None
     log = None
@@ -94,7 +97,7 @@ def run():
                 print(f"PASS: {gate.decode()} ({source})", flush=True)
                 checkpoint += 1
             if checkpoint == len(checkpoints):
-                if accumulated.count(b"EFI serial raw output\r\n") != 1:
+                if not args.display_only and accumulated.count(b"EFI serial raw output\r\n") != 1:
                     raise RuntimeError("physical SerialIo output did not preserve a single raw CR/LF pair")
                 return 0
             try:
