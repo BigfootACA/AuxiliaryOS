@@ -21,18 +21,31 @@ static int path(char*out,size_t size,const dhcp_client*c){
 	return 0;
 }
 
-static int mkdirs(void){
-	if(mkdir("/var/lib",0700)<0&&errno!=EEXIST)return errno;
-	if(mkdir("/var/lib/netd",0700)<0&&errno!=EEXIST)return errno;
-	if(mkdir("/var/lib/netd/dhcp",0700)<0&&errno!=EEXIST)return errno;
-	if(mkdir(CLIENT_STORE,0700)<0&&errno!=EEXIST)return errno;
+static int mkdir_one(const char*path,mode_t mode){
+	if(mkdir(path,mode)<0&&errno!=EEXIST)return errno;
 	return 0;
 }
 
-// root prepares the store, then hands it to the unprivileged daemon
+static int mkdirs(void){
+	int r;
+	if((r=mkdir_one("/var/lib",0700))||
+	   (r=mkdir_one("/var/lib/netd",0700))||
+	   (r=mkdir_one("/var/lib/netd/dhcp",0700))||
+	   (r=mkdir_one(CLIENT_STORE,0700)))return r;
+	return 0;
+}
+
+/*
+ * Root prepares the store, then hands it to the unprivileged daemon. The
+ * lease tree belongs to the daemon; the parent stays root's, only
+ * searchable so the daemon can reach its own tree.
+ */
 int dhcpd_store_prepare(void){
 	int r;
 	if((r=mkdirs()))return r;
+	if(chmod("/var/lib/netd",0711)<0)return errno;
+	if(chown("/var/lib/netd/dhcp",NETD_DHCP_UID,NETD_DHCP_GID)<0)return errno;
+	if(chmod("/var/lib/netd/dhcp",0700)<0)return errno;
 	if(chown(CLIENT_STORE,NETD_DHCP_UID,NETD_DHCP_GID)<0)return errno;
 	return 0;
 }

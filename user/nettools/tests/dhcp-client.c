@@ -938,6 +938,8 @@ static int test_privileges(void){
 	pid_t pid;
 	int status=0;
 	if(geteuid())return 0;
+	test_check(&r,!dhcpd_store_prepare(),
+		"hand the lease store to the DHCP user");
 	pid=fork();
 	if(pid==0){
 		if(setgid(1000)<0||setuid(1000)<0)_exit(10);
@@ -950,12 +952,28 @@ static int test_privileges(void){
 	status=0;
 	pid=fork();
 	if(pid==0){
+		static dhcp_client c,loaded;
 		if(dhcpd_drop_privileges())_exit(12);
 		if(geteuid()!=NETD_DHCP_UID||getegid()!=NETD_DHCP_GID)_exit(13);
 		if(setuid(0)==0)_exit(14);
 		int fd=socket(AF_PACKET,SOCK_DGRAM|SOCK_CLOEXEC,htons(ETH_P_IP));
 		if(fd<0)_exit(15);
 		close(fd);
+		base_client(&c);
+		strlcpy(c.link,"store-test",sizeof(c.link));
+		c.lease_valid=true;c.lease.address_raw=0xc000020aU;
+		c.lease.prefix=24;c.lease.server_raw=0xc0000201U;
+		strlcpy(c.lease.address,"192.0.2.10",sizeof(c.lease.address));
+		strlcpy(c.lease.server,"192.0.2.1",sizeof(c.lease.server));
+		c.lease.acquired_ms=net_now_ms();
+		c.lease.renew_ms=c.lease.acquired_ms+5000;
+		c.lease.rebind_ms=c.lease.acquired_ms+7000;
+		c.lease.expire_ms=c.lease.acquired_ms+9000;
+		if(dhcp_lease_save(&c))_exit(16);
+		base_client(&loaded);
+		strlcpy(loaded.link,c.link,sizeof(loaded.link));
+		if(dhcp_lease_load(&loaded))_exit(17);
+		if(dhcp_lease_clear(&c))_exit(18);
 		_exit(0);
 	}
 	if(pid>0&&waitpid(pid,&status,0)==pid)
