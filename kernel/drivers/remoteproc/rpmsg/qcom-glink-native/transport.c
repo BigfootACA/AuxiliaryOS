@@ -271,6 +271,9 @@ int glink_send_version_ack(qcom_glink*glink){
 }
 
 int glink_send_open_ack(qcom_glink*glink,glink_channel*channel){
+	dev_info(glink->dev,
+		 "GLINK %s channel %s sending OPEN_ACK remote CID %u",
+		 glink->label, channel->name, channel->rcid);
 	return glink_send_simple(glink,GLINK_CMD_OPEN_ACK,channel->rcid,0,true);
 }
 
@@ -296,6 +299,9 @@ int glink_send_open(qcom_glink*glink,glink_channel*channel){
 	message->param1=glink_cpu_to_le16(lcid);
 	message->param2=glink_cpu_to_le32((uint32_t)name_length);
 	memcpy(request+sizeof(*message),channel->name,name_length);
+	dev_info(glink->dev,
+		 "GLINK %s channel %s sending OPEN local CID %u",
+		 glink->label, channel->name, lcid);
 	if((r=glink_tx(glink,request,length,NULL,0,true))!=0){
 		spinlock_lock(&glink->channel_lock);
 		if(channel->lcid==lcid)channel->lcid=0;

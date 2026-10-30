@@ -197,6 +197,11 @@ extern int glink_send_open_ack(qcom_glink*glink,glink_channel*channel);
 extern int glink_send_close(qcom_glink*glink,glink_channel*channel);
 extern int glink_send_close_ack(qcom_glink*glink,glink_channel*channel);
 extern int glink_send_open(qcom_glink*glink,glink_channel*channel);
+extern int glink_request_remote_intent(glink_channel *channel, size_t length);
+extern int glink_send_data(glink_channel *channel, const void *data,
+			    size_t length, bool wait);
+extern int glink_handle_intent_request(qcom_glink *glink, unsigned int rcid,
+					size_t size);
 extern int glink_queue(
 	qcom_glink*glink,unsigned command,unsigned param1,uint32_t param2,
 	const void*data,size_t length,glink_channel*channel,glink_intent*intent

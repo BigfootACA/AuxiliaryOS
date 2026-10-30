@@ -32,12 +32,17 @@ static void glink_release_remote_intent(glink_channel*channel,glink_intent*inten
 	complete_all(&channel->intent_available);
 }
 
-static int glink_request_remote_intent(glink_channel*channel,size_t length){
+int glink_request_remote_intent(glink_channel *channel, size_t length)
+{
 	qcom_glink*glink=channel->glink;
 	glink_intent*available;
 	int result,r;
-	if(length>UINT32_MAX)return EMSGSIZE;
+	if (length > GLINK_MAX_MESSAGE_SIZE)
+		return EMSGSIZE;
 	if((r=mutex_lock(&channel->intent_request_lock))!=0)return r;
+	dev_info(glink->dev,
+		 "GLINK %s channel %s requesting remote intent size %zu",
+		 glink->label, channel->name, length);
 	completion_reinit(&channel->intent_request_ack);
 	completion_reinit(&channel->intent_available);
 	__atomic_store_n(&channel->intent_request_result,-1,__ATOMIC_RELEASE);
@@ -62,7 +67,9 @@ static int glink_request_remote_intent(glink_channel*channel,size_t length){
 	return r;
 }
 
-static int glink_send_data(glink_channel*channel,const void*data,size_t length,bool wait){
+int glink_send_data(glink_channel *channel, const void *data, size_t length,
+		    bool wait)
+{
 	qcom_glink*glink=channel->glink;
 	glink_intent*intent=NULL;
 	size_t offset=0;

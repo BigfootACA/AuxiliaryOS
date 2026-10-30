@@ -87,11 +87,16 @@ static int glink_receive_close_ack(qcom_glink*glink,unsigned lcid){
 	return r;
 }
 
-static int glink_receive_intent_request(qcom_glink*glink,unsigned rcid,size_t size){
+int glink_handle_intent_request(qcom_glink *glink, unsigned int rcid,
+				size_t size)
+{
 	glink_channel*channel=glink_find_channel_rcid(glink,rcid);
 	glink_intent*intent=NULL;
 	int r=0;
 	if(!channel||!channel->lcid)return ENOENT;
+	dev_info(glink->dev,
+		 "GLINK %s channel %s received RX_INTENT_REQ size %zu",
+		 glink->label, channel->name, size);
 	if(size&&size<=GLINK_MAX_MESSAGE_SIZE)
 		intent=glink_alloc_local_intent(channel,size,false);
 	if(intent&&(r=glink_advertise_intent(glink,channel,intent))!=0){
@@ -101,6 +106,10 @@ static int glink_receive_intent_request(qcom_glink*glink,unsigned rcid,size_t si
 		glink_free_intent(intent),intent=NULL;
 	}
 	if(glink_send_simple(glink,GLINK_CMD_RX_INTENT_REQ_ACK,channel->lcid,intent?1U:0U,true)!=0&&!r)r=EIO;
+	dev_info(glink->dev,
+		 "GLINK %s channel %s answered RX_INTENT_REQ with intent %u grant %u",
+		 glink->label, channel->name, intent ? intent->id : 0U,
+		 intent ? 1U : 0U);
 	return r;
 }
 
@@ -137,7 +146,8 @@ static void glink_process_deferred(qcom_glink*glink,glink_deferred*deferred){
 			r=glink_receive_close_ack(glink,deferred->param1);
 			break;
 		case GLINK_CMD_RX_INTENT_REQ:
-			r=glink_receive_intent_request(glink,deferred->param1,deferred->param2);
+			r = glink_handle_intent_request(glink, deferred->param1,
+							deferred->param2);
 			break;
 		case GLINK_CMD_INTERNAL_RX_DONE:
 			r=glink_send_rx_done(glink,deferred->channel,deferred->intent);
@@ -195,6 +205,9 @@ static int glink_receive_open_ack(qcom_glink*glink,unsigned lcid){
 	glink_channel*channel=glink_find_channel_lcid(glink,lcid);
 	glink_rx_advance(glink,sizeof(glink_message));
 	if(!channel)return ENOENT;
+	dev_info(glink->dev,
+		 "GLINK %s channel %s received OPEN_ACK local CID %u",
+		 glink->label, channel->name, lcid);
 	complete_all(&channel->open_ack);
 	return 0;
 }
@@ -203,6 +216,7 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 	glink_channel*channel;
 	size_t length,aligned;
 	unsigned added=0;
+	uint32_t first_size = 0, first_id = 0;
 	if(count>(SIZE_MAX-sizeof(glink_message))/8U)return EOVERFLOW;
 	length=sizeof(glink_message)+(size_t)count*8U;
 	aligned=glink_aligned(length);
@@ -220,7 +234,12 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 			glink_rx_peek(glink,&pair,sizeof(glink_message)+index*8U,sizeof(pair));
 			size=glink_le32_to_cpu(pair.size);
 			id=glink_le32_to_cpu(pair.id);
-			if(!size||size>GLINK_MAX_MESSAGE_SIZE||!id)continue;
+			if (!index) {
+				first_size = size;
+				first_id = id;
+			}
+			if (!size || size > GLINK_MAX_MESSAGE_SIZE)
+				continue;
 			intent=zalloc(sizeof(*intent));
 			if(!intent)break;
 			intent->id=id;
@@ -237,8 +256,9 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 		}
 		if(added)complete_all(&channel->intent_available);
 		dev_info(glink->dev,
-			 "GLINK %s channel %s remote intents: %u received, %u added",
-			 glink->label, channel->name, count, added);
+			 "GLINK %s channel %s remote intents: %u received, %u added, first id %u size %u",
+			 glink->label, channel->name, count, added, first_id,
+			 first_size);
 	}
 	glink_rx_advance(glink,aligned);
 	return channel?0:ENOENT;
@@ -267,6 +287,9 @@ static int glink_receive_intent_ack(qcom_glink*glink,unsigned rcid,bool granted)
 	glink_channel*channel=glink_find_channel_rcid(glink,rcid);
 	glink_rx_advance(glink,sizeof(glink_message));
 	if(!channel)return ENOENT;
+	dev_info(glink->dev,
+		 "GLINK %s channel %s received RX_INTENT_REQ_ACK granted %u",
+		 glink->label, channel->name, granted);
 	__atomic_store_n(&channel->intent_request_result,granted?1:0,__ATOMIC_RELEASE);
 	complete_all(&channel->intent_request_ack);
 	return 0;
