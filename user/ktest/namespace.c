@@ -540,47 +540,50 @@ static void test_procfs_pid_namespace(void){
 }
 
 static void test_pid_namespace_init_death(void){
-	int ready[2],gone[2],started[2],status;
+	struct pollfd pfd;
+	int ready[2],release[2],gone[2],status;
 	pid_t outer;
 	char c;
-	if(pipe(ready)||pipe(gone)||pipe(started))return;
+	if(pipe(ready)||pipe(release)||pipe(gone))return;
 	outer=fork();
 	if(outer==0){
 		pid_t init;
-		close(ready[0]);close(gone[0]);
+		close(release[1]);close(gone[0]);
 		if(unshare(CLONE_NEWPID))_exit(1);
 		init=fork();
 		if(init<0)_exit(2);
 		if(init==0){
 			int workers[2];
-			close(started[0]);
 			for(unsigned i=0;i<ARRAYLEN(workers);i++){
 				workers[i]=fork();
 				if(workers[i]==0){
-					close(started[1]);
-					(void)write_pipe(ready[1],'R');
-					(void)write_pipe(started[0],'S');
-					for(;;)pause();
+					close(ready[0]);close(release[1]);close(gone[0]);
+					if(!write_pipe(ready[1],'R'))_exit(3);
+					close(ready[1]);
+					(void)read_pipe(release[0],c);
+					_exit(0);
 				}
-				if(workers[i]<0)_exit(3);
+				if(workers[i]<0)_exit(4);
 			}
-			if(!read_pipe(started[0],c)||!read_pipe(started[0],c))_exit(4);
+			close(ready[1]);close(release[0]);close(gone[1]);
+			if(!read_pipe(ready[0],c)||!read_pipe(ready[0],c))_exit(5);
 			_exit(0);
 		}
-		close(ready[1]);close(gone[1]);close(started[0]);close(started[1]);
-		(void)waitpid(init,&status,0);
-		_exit(0);
+		close(ready[0]);close(ready[1]);close(release[0]);close(release[1]);
+		close(gone[0]);close(gone[1]);
+		if(waitpid(init,&status,0)!=init||!WIFEXITED(status))_exit(6);
+		_exit(WEXITSTATUS(status));
 	}
-	close(ready[1]);close(gone[1]);close(started[0]);close(started[1]);
-	check(outer>0&&read_pipe(ready[0],c)&&read_pipe(ready[0],c),
-		"pid: init namespace has live descendants");
-	close(ready[0]);
-	check(read(gone[0],&c,1)==0,
-		"pid: namespace init death kills descendants");
-	close(gone[0]);
-	check(waitpid(outer,&status,0)==outer&&WIFEXITED(status)&&
+	close(ready[0]);close(ready[1]);close(gone[1]);
+	check(outer>0&&waitpid(outer,&status,0)==outer&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
-		"pid: namespace teardown completes");
+		"pid: init namespace has live descendants");
+	pfd=(struct pollfd){.fd=gone[0],.events=POLLIN};
+	check(poll(&pfd,1,5000)==1&&read(gone[0],&c,1)==0,
+		"pid: namespace init death kills descendants");
+	if(!(pfd.revents&(POLLIN|POLLHUP))) (void)write(release[1],"RR",2);
+	close(gone[0]);
+	close(release[0]);close(release[1]);
 }
 
 static int read_file(const char*path,char*buf,size_t len){
