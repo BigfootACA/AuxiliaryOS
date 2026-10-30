@@ -120,7 +120,6 @@ static void answer_error(virt_bus_cpu*cpu,uint64_t seq,int error){
 
 static bool read_request(virt_bus_cpu*cpu,cpu_request*out){
 	aux_virt_run_page*page=cpu->page;
-	uint64_t reserved[12];
 	out->operation=__atomic_load_n(&page->operation,__ATOMIC_RELAXED);
 	out->flags=__atomic_load_n(&page->request_flags,__ATOMIC_RELAXED);
 	out->budget=__atomic_load_n(&page->budget_us,__ATOMIC_RELAXED);
@@ -130,13 +129,13 @@ static bool read_request(virt_bus_cpu*cpu,cpu_request*out){
 	out->address=__atomic_load_n(&page->address,__ATOMIC_RELAXED);
 	out->data=__atomic_load_n(&page->data,__ATOMIC_RELAXED);
 	out->write=__atomic_load_n(&page->write,__ATOMIC_RELAXED);
-	reserved[0]=__atomic_load_n(&page->reserved0,__ATOMIC_RELAXED);
-	reserved[1]=(uint64_t)__atomic_load_n(&page->reserved1,__ATOMIC_RELAXED);
+	/* A caller that writes a reserved field is not speaking this ABI. */
+	if(__atomic_load_n(&page->reserved0,__ATOMIC_RELAXED)||
+		__atomic_load_n(&page->reserved1,__ATOMIC_RELAXED))return false;
 	for(unsigned i=0;i<4;i++)
-		reserved[2+i]=__atomic_load_n(&page->reserved2[i],__ATOMIC_RELAXED);
+		if(__atomic_load_n(&page->reserved2[i],__ATOMIC_RELAXED))return false;
 	for(unsigned i=0;i<5;i++)
-		reserved[7+i]=__atomic_load_n(&page->reserved3[i],__ATOMIC_RELAXED);
-	for(unsigned i=0;i<12;i++)if(reserved[i])return false;
+		if(__atomic_load_n(&page->reserved3[i],__ATOMIC_RELAXED))return false;
 	if(out->flags&~AUX_VIRT_RUN_CONTINUOUS)return false;
 	if(out->write>1)return false;
 	return true;

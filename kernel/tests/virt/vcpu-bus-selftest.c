@@ -139,6 +139,9 @@ static void rp_release(run_page*rp){
 	if(rp->complete)file_unref(rp->complete);
 	if(rp->cap)file_unref(rp->cap);
 	if(rp->conn)ipcbus_kconn_destroy(rp->conn);
+	/* Finish the teardown before the next VM is created: the provider
+	 * behind these tests drives one guest at a time. */
+	virt_bus_test_flush();
 	memset(rp,0,sizeof(*rp));
 }
 
