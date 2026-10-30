@@ -34,6 +34,7 @@ network:
     request_timeout_ms: 10000
     keepalive_timeout_ms: 5000
     write_timeout_ms: 10000
+    write_total_timeout_ms: 60000
     auth:
       type: token
       token: inherited-default
@@ -90,11 +91,13 @@ relative to that descriptor without following symlinks.  `metadata_bytes`,
 `chunk_count`, and `trailer_count` independently bound chunked-request framing
 and trailers before a body is dispatched.
 
-Header parsing, body delivery, keep-alive waits, and response writes use
-separate absolute deadlines.  More input does not extend the deadline for the
-current phase.  The service loop waits on listeners, clients, the ipcbus
-descriptor, and a deadline timer in one poll set; it enters the bus poll only
-after bus readiness or a bus timeout.
+Header parsing, body delivery, keep-alive waits, response writes, and the
+whole response use separate deadlines.  `write_timeout_ms` bounds an interval
+without write progress, while `write_total_timeout_ms` bounds the complete
+response even when a client keeps reading slowly.  More input does not extend
+the deadline for the current phase.  The service loop waits on listeners,
+clients, the ipcbus descriptor, and a deadline timer in one poll set; it enters
+the bus poll only after bus readiness or a bus timeout.
 
 Top-level `root` is shorthand for a prefix static mount at `/`; `mounts` is an
 alias for `routes`.

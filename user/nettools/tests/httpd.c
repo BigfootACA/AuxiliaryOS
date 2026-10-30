@@ -356,10 +356,11 @@ static bool config_connection_limits(int bus){
 	return config_publish(bus,root);
 }
 
-static bool config_write_timeout(int bus){
+static bool config_write_timeout(int bus,uint64_t per_write,uint64_t total){
 	ipcbus_value*root=config_value(false);
 	if(!root)return false;
-	if(!map_integer(root,"write_timeout_ms",2000)){
+	if(!map_integer(root,"write_timeout_ms",(int64_t)per_write)||
+		!map_integer(root,"write_total_timeout_ms",(int64_t)total)){
 		ipcbus_value_free(root);return false;
 	}
 	return config_publish(bus,root);
@@ -1399,34 +1400,51 @@ static void test_security_defaults(int bus){
 	usleep(500000);
 }
 
-static void test_write_progress(int bus){
-	check(config_write_timeout(bus),"publish a short httpd write timeout");
-	usleep(500000);
+static size_t paced_large_transfer(bool*head){
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	if(fd>=0){
 		int flags=fcntl(fd,F_GETFL);
-		if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){
-			close(fd);fd=-1;
-		}
+		if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){close(fd);fd=-1;}
 	}
 	static const char request[]=
 		"GET /static/large.bin HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	bool sent=fd>=0&&send_all(fd,request,sizeof(request)-1);
 	exchange_reader=(test_reader){.fd=fd};
-	bool head=sent&&read_response(&exchange_reader,true,&response_a)==0&&response_a.status==200;
-	const char*length=head?response_header(&response_a,"Content-Length"):NULL;
+	*head=sent&&read_response(&exchange_reader,true,&response_a)==0&&response_a.status==200;
+	const char*length=*head?response_header(&response_a,"Content-Length"):NULL;
 	size_t remaining=length?strtoull(length,NULL,10):0,received=0;
 	unsigned char*buffer=malloc(32768);
+	uint64_t started=now_ms();
 	while(remaining&&buffer){
 		size_t take=remaining<32768U?remaining:32768U;
-		if(reader_exact(&exchange_reader,buffer,take)<0){head=false;break;}
+		if(reader_exact(&exchange_reader,buffer,take)<0){
+			int error=errno;
+			printf("httpd selftest: transfer stopped after %zu bytes in %llu ms: %s\n",
+				received,(unsigned long long)(now_ms()-started),strerror(error));
+			break;
+		}
 		remaining-=take;received+=take;usleep(20000);
 	}
 	free(buffer);
-	check(head&&received==4*1024*1024,
-		"write progress refreshes the response deadline");
 	if(fd>=0)close(fd);
-	check(config_with_extra(bus,false),"restore write timeout");
+	return received;
+}
+
+static void test_write_progress(int bus){
+	bool head=false;
+	check(config_write_timeout(bus,2000,15000),"publish response write deadlines");
+	usleep(500000);
+	size_t received=paced_large_transfer(&head);
+	if(!(head&&received==4*1024*1024))
+		printf("httpd selftest: write progress: head %d received %zu\n",head,received);
+	check(head&&received==4*1024*1024,
+		"write progress refreshes the per-write deadline");
+	check(config_write_timeout(bus,2000,1000),"publish a short total response deadline");
+	usleep(500000);
+	received=paced_large_transfer(&head);
+	check(head&&received&&received<4*1024*1024,
+		"the absolute response deadline stops a progressing transfer");
+	check(config_with_extra(bus,false),"restore response write deadlines");
 	usleep(500000);
 }
 

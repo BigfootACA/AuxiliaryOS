@@ -58,7 +58,7 @@ struct httpd_connection{
 	int state,next_state;
 	size_t body_expected,body_used,chunk_left,chunk_total;
 	size_t chunk_count,metadata_used;
-	uint64_t header_deadline,body_deadline,keepalive_deadline,write_deadline;
+	uint64_t header_deadline,body_deadline,keepalive_deadline,write_deadline,write_total_deadline;
 	unsigned char*output;
 	size_t output_offset,output_length,output_capacity;
 	size_t body_sent,request_count;
@@ -433,6 +433,7 @@ httpd_config*httpd_config_load(int bus){
 	config->timeout_ms=HTTPD_DEFAULT_TIMEOUT;
 	config->keepalive_ms=HTTPD_DEFAULT_KEEPALIVE;
 	config->write_timeout_ms=HTTPD_DEFAULT_TIMEOUT;
+	config->write_total_timeout_ms=HTTPD_DEFAULT_WRITE_TOTAL;
 	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,&value)<0){
 		if(errno!=ENOENT){free(config);return NULL;}
 		return config;
@@ -453,13 +454,16 @@ httpd_config*httpd_config_load(int bus){
 	config->timeout_ms=map_uint(value,"request_timeout_ms",config->timeout_ms);
 	config->keepalive_ms=map_uint(value,"keepalive_timeout_ms",config->keepalive_ms);
 	config->write_timeout_ms=map_uint(value,"write_timeout_ms",config->write_timeout_ms);
+	config->write_total_timeout_ms=map_uint(value,"write_total_timeout_ms",
+		config->write_total_timeout_ms);
 	if(!config->max_connections||config->max_connections>HTTPD_MAX_CONNECTIONS||
 		!config->max_address_connections||!config->max_requests||
 		!config->max_request||!config->max_body||!config->max_header||
 		!config->max_metadata||!config->max_chunks||!config->max_trailers||
 		config->max_request>SIZE_MAX-config->max_header||
 		!config->max_response||!config->header_count||config->header_count>HTTPD_MAX_HEADERS||
-		!config->timeout_ms||!config->keepalive_ms||!config->write_timeout_ms){
+		!config->timeout_ms||!config->keepalive_ms||!config->write_timeout_ms||
+		!config->write_total_timeout_ms){
 		errno=EINVAL;goto fail;
 	}
 	if(parse_auth(map_value(value,"auth"),NULL,&config->auth)<0)goto fail;
@@ -1006,7 +1010,9 @@ static void connection_prepare_response(httpd_connection*connection,const httpd_
 	}
 	connection->body_sent=0;
 	connection->state=CONN_WRITE;
-	connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
+	uint64_t now=monotonic_ms();
+	connection->write_deadline=now+connection->config->write_timeout_ms;
+	connection->write_total_deadline=now+connection->config->write_total_timeout_ms;
 	aux_log(AUX_LOG_INFO,"httpd","%s \"%s %s HTTP/%s\" %d %zu",connection->remote,
 		connection->request.method,connection->request.target,connection->request.version,
 		response->status,response->body_length);
@@ -1519,6 +1525,7 @@ static int connection_parse_header(httpd_connection*connection,httpd_server*serv
 		if(!output_text(connection,"HTTP/1.1 100 Continue\r\n\r\n"))return -1;
 		connection->state=CONN_CONTINUE;
 		connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
+		connection->write_total_deadline=0;
 	}else connection->state=connection->next_state;
 	return 1;
 }
@@ -1807,14 +1814,18 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 	connection->chunked_input=false;connection->eof=false;
 	connection->active_route=NULL;
 	connection->state=CONN_HEADER;
-	connection->header_deadline=connection->body_deadline=connection->write_deadline=0;
+	connection->header_deadline=connection->body_deadline=connection->write_deadline=
+		connection->write_total_deadline=0;
 	connection->keepalive_deadline=monotonic_ms()+connection->config->keepalive_ms;
 }
 
 static bool connection_write(httpd_connection*connection,httpd_server*server){
 	httpd_response*response=&connection->response;
 	for(;;){
-		if(connection->write_deadline&&monotonic_ms()>=connection->write_deadline){
+		uint64_t now=monotonic_ms();
+		if((connection->write_deadline&&now>=connection->write_deadline)||
+			(connection->state==CONN_WRITE&&connection->write_total_deadline&&
+			now>=connection->write_total_deadline)){
 			errno=ETIMEDOUT;return false;
 		}
 		if(connection->output_offset<connection->output_length){
@@ -2044,7 +2055,12 @@ static uint64_t connection_deadline(const httpd_connection*connection){
 	case CONN_CONTINUE:deadline=connection->write_deadline;break;
 	case CONN_BODY_FIXED:case CONN_BODY_CHUNK_SIZE:case CONN_BODY_CHUNK_DATA:
 	case CONN_BODY_CHUNK_END:case CONN_BODY_TRAILERS:deadline=connection->body_deadline;break;
-	case CONN_WRITE:deadline=connection->write_deadline;break;
+	case CONN_WRITE:
+		deadline=connection->write_deadline;
+		if(connection->write_total_deadline&&
+			(!deadline||connection->write_total_deadline<deadline))
+			deadline=connection->write_total_deadline;
+		break;
 	default:break;
 	}
 	return deadline;

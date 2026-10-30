@@ -42,6 +42,7 @@
 #define HTTPD_DEFAULT_RESPONSE 8388608U
 #define HTTPD_DEFAULT_TIMEOUT 10000U
 #define HTTPD_DEFAULT_KEEPALIVE 5000U
+#define HTTPD_DEFAULT_WRITE_TOTAL 60000U
 #define HTTPD_DEFAULT_SCRIPT_TIMEOUT 1000U
 #define HTTPD_DEFAULT_SCRIPT_MEMORY (64U*1024U*1024U)
 #define HTTPD_MAX_SCRIPT_TIMEOUT 2000U
@@ -114,7 +115,7 @@ typedef struct httpd_config{
 	size_t max_connections,max_address_connections,max_requests;
 	size_t max_request,max_body,max_header,max_metadata;
 	size_t max_chunks,max_trailers,max_response,header_count;
-	uint64_t timeout_ms,keepalive_ms,write_timeout_ms;
+	uint64_t timeout_ms,keepalive_ms,write_timeout_ms,write_total_timeout_ms;
 }httpd_config;
 
 typedef struct httpd_server httpd_server;
