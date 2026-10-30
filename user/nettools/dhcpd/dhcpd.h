@@ -42,6 +42,8 @@ typedef struct dhcp_option{
 	size_t length;
 }dhcp_option;
 
+typedef ssize_t(*dhcp_receive_func)(void*private,void*buffer,size_t length);
+
 typedef struct dhcp_packet{
 	uint8_t op,htype,hlen;
 	uint32_t xid;
@@ -167,6 +169,8 @@ extern void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,
 	const char*error);
 extern uint64_t dhcp_client_next_deadline(const dhcp_client*c);
 extern int dhcp_client_receive(dhcpd*d,dhcp_client*c);
+extern int dhcp_client_receive_burst(dhcpd*d,dhcp_client*c,
+	dhcp_receive_func receive,void*private);
 extern void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	uint8_t type);
 extern void dhcp_client_publish(dhcpd*d,dhcp_client*c,const char*kind);

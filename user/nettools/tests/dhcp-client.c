@@ -1092,6 +1092,54 @@ static int test_reply_filter(void){
 	return (int)r.failed;
 }
 
+typedef struct rx_context{
+	uint8_t packet[4096];
+	size_t length;
+	unsigned remaining;
+	unsigned calls;
+}rx_context;
+
+static ssize_t rx_packet(void*private,void*buffer,size_t capacity){
+	rx_context*context=private;
+	context->calls++;
+	if(!context->remaining){
+		errno=EAGAIN;
+		return -1;
+	}
+	context->remaining--;
+	if(context->length>capacity){
+		errno=EMSGSIZE;
+		return -1;
+	}
+	memcpy(buffer,context->packet,context->length);
+	return (ssize_t)context->length;
+}
+
+static int test_receive_burst(void){
+	static dhcpd d;
+	static dhcp_client c;
+	static uint8_t options[512];
+	static rx_context context;
+	size_t options_length=0;
+	struct test_result r={0};
+	memset(&context,0,sizeof(context));
+	base_client(&c);
+	c.started=true;c.socket=-1;
+	if(base_options(options,sizeof(options),&options_length,60))return 1;
+	context.length=reply_packet(context.packet,sizeof(context.packet),
+		c.xid,c.hardware,0xc0000201U,0xffffffffU,0xc000020aU,
+		options,options_length);
+	if(!context.length)return 1;
+	context.remaining=40;
+	test_check(&r,!dhcp_client_receive_burst(&d,&c,rx_packet,&context)&&
+		context.calls==32&&context.remaining==8,
+		"stop receiving after the 32-packet burst limit");
+	test_check(&r,!dhcp_client_receive_burst(&d,&c,rx_packet,&context)&&
+		context.remaining==0,
+		"drain the remaining queued packets on the next poll");
+	return (int)r.failed;
+}
+
 static const uint8_t*bootp_option(const uint8_t*packet,size_t length,
 	uint8_t code,size_t*size){
 	const uint8_t*bootp=packet+IPV4_HEADER+UDP_HEADER;
@@ -1181,6 +1229,7 @@ int test_dhcp_client(void){
 	failed+=test_decline_backoff();
 	failed+=test_renew_caps();
 	failed+=test_reply_filter();
+	failed+=test_receive_burst();
 	failed+=test_request_wire();
 	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
 	return failed;

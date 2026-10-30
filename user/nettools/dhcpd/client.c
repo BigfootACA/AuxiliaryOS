@@ -286,12 +286,17 @@ void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	}
 }
 
-int dhcp_client_receive(dhcpd*d,dhcp_client*c){
+static ssize_t socket_receive(void*private,void*buffer,size_t length){
+	return recv(*(int*)private,buffer,length,0);
+}
+
+int dhcp_client_receive_burst(dhcpd*d,dhcp_client*c,
+	dhcp_receive_func receive,void*private){
 	uint8_t*data;dhcp_packet*packet;
 	if(!(data=malloc(DHCPD_PACKET_MAX)))return ENOMEM;
 	if(!(packet=malloc(sizeof(*packet)))){free(data);return ENOMEM;}
 	for(unsigned burst=0;burst<RX_BURST;burst++){
-		ssize_t got=recv(c->socket,data,DHCPD_PACKET_MAX,0);
+		ssize_t got=receive(private,data,DHCPD_PACKET_MAX);
 		uint8_t type;
 		int r;
 		if(got<0){
@@ -306,6 +311,10 @@ int dhcp_client_receive(dhcpd*d,dhcp_client*c){
 	}
 	free(packet);free(data);
 	return 0;
+}
+
+int dhcp_client_receive(dhcpd*d,dhcp_client*c){
+	return dhcp_client_receive_burst(d,c,socket_receive,&c->socket);
 }
 
 void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,const char*error){
