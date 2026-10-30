@@ -295,8 +295,9 @@ static int test_routes(void){
 	static uint8_t options[512],packet[4096];
 	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
 	uint8_t router[4]={192,0,2,254};
-	uint8_t routes[]={3,192,0,2,192,0,2,1};
-	uint8_t defaults[]={0,192,0,2,1,3,198,51,100,192,0,2,1};
+	uint8_t routes[]={24,192,0,2,192,0,2,1};
+	uint8_t defaults[]={0,192,0,2,1,24,198,51,100,192,0,2,1};
+	uint8_t prefix25[]={25,192,0,2,128,192,0,2,1};
 	static dhcp_client c;
 	static dhcp_packet parsed;
 	static dhcp_lease lease;
@@ -328,6 +329,16 @@ static int test_routes(void){
 		lease.nroutes==2&&!strcmp(lease.routes[0],"198.51.100.0/24")&&
 		!strcmp(lease.routes[1],"0.0.0.0/0"),
 		"accept a classless default after a specific route");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,prefix25,sizeof(prefix25));
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.nroutes==1&&!strcmp(lease.routes[0],"192.0.2.128/25"),
+		"parse a classless route whose mask is not a byte boundary");
 	return (int)r.failed;
 }
 
@@ -440,7 +451,7 @@ static int test_option_overflow(void){
 		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
 		TEST_NOW)==ENOSPC,"bound concatenated option 119 domains");
 	for(size_t i=0;i<33;i++){
-		routes[i*6]=1;routes[i*6+1]=10;routes[i*6+2]=192;
+		routes[i*6]=8;routes[i*6+1]=10;routes[i*6+2]=192;
 		routes[i*6+3]=0;routes[i*6+4]=2;routes[i*6+5]=1;
 	}
 	length=0;

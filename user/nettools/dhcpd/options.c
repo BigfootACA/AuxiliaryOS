@@ -180,13 +180,15 @@ static int parse_routes(const uint8_t*data,size_t used,dhcp_lease*lease){
 	bool have_default=false;
 	if(!used)return EBADMSG;
 	while(at<used){
-		uint8_t width;
+		uint8_t width,octets;
 		uint32_t address=0,gateway;
 		char destination[64];
 		width=data[at++];
-		if(width>4||used-at<width+4U)return EBADMSG;
-		for(uint8_t i=0;i<width;i++)address=address<<8|data[at++];
-		address<<=(4U-width)*8U;
+		if(width>32)return EBADMSG;
+		octets=(uint8_t)((width+7U)/8U);
+		if(used-at<octets+4U)return EBADMSG;
+		for(uint8_t i=0;i<octets;i++)address=address<<8|data[at++];
+		address<<=(4U-octets)*8U;
 		gateway=read_be32(data+at);at+=4;
 		if(!unicast(gateway))return EBADMSG;
 		if(!width){
@@ -195,7 +197,7 @@ static int parse_routes(const uint8_t*data,size_t used,dhcp_lease*lease){
 			continue;
 		}
 		if(lease->nroutes==ARRAY_SIZE(lease->routes))return ENOSPC;
-		unsigned prefix=width*8U;
+		unsigned prefix=width;
 		uint32_t mask=prefix==32?UINT32_MAX:
 			UINT32_MAX<<(32-prefix);
 		char address_text[INET_ADDRSTRLEN];
