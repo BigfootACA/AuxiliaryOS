@@ -775,6 +775,7 @@ static int parse_header_block(char*block,httpd_request*request,size_t limit){
 			char*number_end;
 			long long parsed;
 			if(content_length>=0){errno=EINVAL;return -1;}
+			if(!*colon||strspn(colon,"0123456789")!=strlen(colon)){errno=EINVAL;return -1;}
 			errno=0;parsed=strtoll(colon,&number_end,10);
 			if(errno||!*colon||*number_end||parsed<0){errno=EINVAL;return -1;}
 			content_length=parsed;
@@ -1376,6 +1377,7 @@ static int connection_parse_header(httpd_connection*connection,httpd_server*serv
 	if(length>connection->config->max_header){
 		free(block);errno=EMSGSIZE;return -1;
 	}
+	if(memchr(block,0,length)){free(block);errno=EINVAL;return -1;}
 	if(parse_header_block(block,&connection->request,connection->config->header_count)<0){
 		free(block);return -1;
 	}
@@ -1404,6 +1406,65 @@ static int connection_parse_header(httpd_connection*connection,httpd_server*serv
 	return 1;
 }
 
+static bool token_bytes(const unsigned char*text,size_t length){
+	if(!length)return false;
+	for(size_t i=0;i<length;i++)
+		if(!isalnum(text[i])&&!strchr("!#$%&'*+-.^_`|~",text[i]))return false;
+	return true;
+}
+
+static bool chunk_extensions_valid(const unsigned char*text,size_t length){
+	size_t at=0;
+	while(at<length){
+		while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
+		if(at>=length||text[at++]!=';')return false;
+		while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
+		size_t start=at;
+		while(at<length&&(isalnum(text[at])||strchr("!#$%&'*+-.^_`|~",text[at])))at++;
+		if(!token_bytes(text+start,at-start))return false;
+		while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
+		if(at<length&&text[at]=='='){
+			at++;
+			while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
+			if(at<length&&text[at]=='"'){
+				bool closed=false;
+				for(at++;at<length;at++){
+					if(text[at]=='\\'){
+						if(++at>=length||text[at]<0x20||text[at]==0x7f)return false;
+					}else if(text[at]=='"'){at++;closed=true;break;}
+					else if(text[at]<0x20&&text[at]!='\t')return false;
+					else if(text[at]==0x7f)return false;
+				}
+				if(!closed)return false;
+			}else{
+				start=at;
+				while(at<length&&(isalnum(text[at])||strchr("!#$%&'*+-.^_`|~",text[at])))at++;
+				if(!token_bytes(text+start,at-start))return false;
+			}
+			while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
+		}
+		if(at<length&&text[at]!=';')return false;
+	}
+	return true;
+}
+
+static bool trailer_line_valid(const unsigned char*line,size_t length){
+	const unsigned char*colon=memchr(line,':',length);
+	if(!colon||colon==line||line[0]==' '||line[0]=='\t')return false;
+	size_t name_length=(size_t)(colon-line);
+	if(!token_bytes(line,name_length))return false;
+	for(size_t i=name_length+1;i<length;i++)
+		if(line[i]==0x7f||(line[i]<0x20&&line[i]!='\t'))return false;
+	static const char*const forbidden[]={
+		"connection","content-length","expect","host","te","trailer","transfer-encoding","upgrade"
+	};
+	for(size_t i=0;i<sizeof(forbidden)/sizeof(*forbidden);i++){
+		size_t size=strlen(forbidden[i]);
+		if(name_length==size&&!strncasecmp((const char*)line,forbidden[i],size))return false;
+	}
+	return true;
+}
+
 static int connection_chunk_size(httpd_connection*connection){
 	size_t available=connection->input_length-connection->input_offset;
 	unsigned char*line=memmem(connection->input+connection->input_offset,available,"\r\n",2);
@@ -1422,6 +1483,9 @@ static int connection_chunk_size(httpd_connection*connection){
 		size=size*16U+(unsigned)digit;digits++;
 	}
 	if(!digits){errno=EINVAL;return -1;}
+	if(digits<length&&!chunk_extensions_valid(text+digits,length-digits)){
+		errno=EINVAL;return -1;
+	}
 	if(connection->chunk_count++>=connection->config->max_chunks){errno=E2BIG;return -1;}
 	if(size>connection->config->max_body-connection->body_used){errno=EFBIG;return -1;}
 	size_t wire=(size_t)(line-(connection->input+connection->input_offset))+2U;
@@ -1444,6 +1508,7 @@ static int trailers_validate(httpd_connection*connection,const unsigned char*dat
 			if(at+2U!=size){errno=EINVAL;return -1;}
 			at=size;break;
 		}
+		if(!trailer_line_valid(data+at,line)){errno=EINVAL;return -1;}
 		if(++count>connection->config->max_trailers){errno=EMSGSIZE;return -1;}
 		at+=(size_t)(end-(data+at))+2U;
 	}

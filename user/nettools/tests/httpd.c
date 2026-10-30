@@ -468,6 +468,17 @@ static int request_endpoint(const char*host,const char*port,
 	return result;
 }
 
+static int raw_request_endpoint(const void*request,size_t length,bool head,
+	test_response*response){
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	if(fd<0)return -1;
+	int result=send_all(fd,request,length)?0:-1;
+	exchange_reader=(test_reader){.fd=fd};
+	if(!result)result=read_response(&exchange_reader,head,response);
+	close(fd);
+	return result;
+}
+
 static bool wait_status(const char*request,int status,unsigned timeout_ms){
 	uint64_t end=now_ms()+timeout_ms;
 	do{
@@ -769,6 +780,15 @@ static void test_bad_requests(void){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /static/sample.txt HTTP/1.1\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==400,"missing Host is rejected");
+	static const char nul_header[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nX-Bad: a\0b\r\n"
+		"Connection: close\r\n\r\n";
+	check(raw_request_endpoint(nul_header,sizeof(nul_header)-1,false,&response_a)==0&&
+		response_a.status==400,"NUL bytes in header blocks are rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Content-Length: +4\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"Content-Length requires decimal digits");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /static/../secret HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==400,"path traversal is rejected");
@@ -821,6 +841,27 @@ static void test_bad_requests(void){
 		"Transfer-Encoding: chunked\r\n"
 		"Connection: close\r\n\r\nzz\r\n",false,&response_a)==0&&response_a.status==400,
 		"malformed chunk size returns 400");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1;name=value\r\nx\r\n0\r\n\r\n",false,&response_a)==0&&
+		response_a.status==200&&response_a.body&&!memcmp(response_a.body,"x",1),
+		"valid chunk extensions are accepted");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1;=value\r\nx\r\n0\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"malformed chunk extensions are rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"0\r\nContent-Length: 5\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"forbidden trailer fields are rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"0\r\n Bad: value\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"malformed trailer lines are rejected");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
 		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
