@@ -4,6 +4,7 @@
 #include<linux/if_ether.h>
 #include<netinet/in.h>
 #include<sys/socket.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
@@ -942,11 +943,32 @@ static uint32_t filter_run(const uint8_t*ip,size_t length){
 
 static int test_privileges(void){
 	struct test_result r={0};
+	struct stat st;
+	const char*target="/tmp/netd-store-target";
+	const char*clients="/var/lib/netd/dhcp/clients";
 	pid_t pid;
 	int status=0;
 	if(geteuid())return 0;
 	test_check(&r,!dhcpd_store_prepare(),
 		"hand the lease store to the DHCP user");
+	(void)rmdir(clients);
+	(void)unlink(clients);
+	(void)rmdir(target);
+	(void)mkdir(target,0755);
+	test_check(&r,!symlink(target,clients),
+		"plant a symlink where the lease directory belongs");
+	test_check(&r,!dhcpd_store_prepare()&&!lstat(clients,&st)&&
+		S_ISLNK(st.st_mode)&&!stat(target,&st)&&
+		st.st_uid==0&&st.st_gid==0,
+		"never chown through a symlink in the lease store");
+	(void)unlink(clients);
+	(void)rmdir(target);
+	test_check(&r,!stat("/var/lib/netd",&st)&&st.st_uid==0&&
+		(st.st_mode&0777)==0711&&
+		!stat("/var/lib/netd/dhcp",&st)&&
+		st.st_uid==NETD_DHCP_UID&&st.st_gid==NETD_DHCP_GID&&
+		(st.st_mode&0777)==0700,
+		"keep the parent root-owned and hand only the tree to the daemon");
 	pid=fork();
 	if(pid==0){
 		if(setgid(1000)<0||setuid(1000)<0)_exit(10);
@@ -960,6 +982,7 @@ static int test_privileges(void){
 	pid=fork();
 	if(pid==0){
 		static dhcp_client c,loaded;
+		struct stat st;
 		if(dhcpd_drop_privileges())_exit(12);
 		if(geteuid()!=NETD_DHCP_UID||getegid()!=NETD_DHCP_GID)_exit(13);
 		if(setuid(0)==0)_exit(14);
@@ -977,6 +1000,9 @@ static int test_privileges(void){
 		c.lease.rebind_ms=c.lease.acquired_ms+7000;
 		c.lease.expire_ms=c.lease.acquired_ms+9000;
 		if(dhcp_lease_save(&c))_exit(16);
+		if(stat("/var/lib/netd/dhcp/clients",&st)<0||
+		   st.st_uid!=NETD_DHCP_UID||st.st_gid!=NETD_DHCP_GID||
+		   (st.st_mode&0777)!=0700)_exit(19);
 		base_client(&loaded);
 		strlcpy(loaded.link,c.link,sizeof(loaded.link));
 		if(dhcp_lease_load(&loaded))_exit(17);
@@ -1218,13 +1244,13 @@ int test_dhcp_client(void){
 	failed+=test_routes();
 	failed+=test_malformed();
 	failed+=test_option_overflow();
+	failed+=test_privileges();
 	failed+=test_lease_store();
 	failed+=test_lease_times();
 	failed+=test_state_timers();
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_probe_errors();
-	failed+=test_privileges();
 	failed+=test_renew_backoff();
 	failed+=test_decline_backoff();
 	failed+=test_renew_caps();

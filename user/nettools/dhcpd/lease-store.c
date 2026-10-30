@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -9,7 +10,9 @@
 #include<unistd.h>
 #include"dhcpd.h"
 
-#define CLIENT_STORE "/var/lib/netd/dhcp/clients"
+#define STORE_ROOT "/var/lib/netd"
+#define DHCP_STORE STORE_ROOT "/dhcp"
+#define CLIENT_STORE DHCP_STORE "/clients"
 #define LEASE_VERSION 2
 
 static int path(char*out,size_t size,const dhcp_client*c){
@@ -26,27 +29,53 @@ static int mkdir_one(const char*path,mode_t mode){
 	return 0;
 }
 
+/*
+ * Only the daemon-owned tree is created or touched from here on; root
+ * prepares it once and never resolves anything below it, so a daemon
+ * cannot redirect a privileged operation through a planted symlink.
+ */
 static int mkdirs(void){
 	int r;
-	if((r=mkdir_one("/var/lib",0700))||
-	   (r=mkdir_one("/var/lib/netd",0700))||
-	   (r=mkdir_one("/var/lib/netd/dhcp",0700))||
+	if((r=mkdir_one("/var/lib",0755))||
+	   (r=mkdir_one(STORE_ROOT,0711))||
+	   (r=mkdir_one(DHCP_STORE,0700))||
 	   (r=mkdir_one(CLIENT_STORE,0700)))return r;
 	return 0;
 }
 
+static int root_open_dir(const char*path){
+	return open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+}
+
+static int root_search_only(const char*path){
+	int fd,r;
+	if((fd=root_open_dir(path))<0)return errno;
+	r=fchmod(fd,0711);
+	{int saved=errno;close(fd);errno=saved;}
+	return r<0?errno:0;
+}
+
+static int root_own_tree(const char*path){
+	int fd,r;
+	if((fd=root_open_dir(path))<0)return errno;
+	r=fchown(fd,NETD_DHCP_UID,NETD_DHCP_GID);
+	if(!r)r=fchmod(fd,0700);
+	{int saved=errno;close(fd);errno=saved;}
+	return r<0?errno:0;
+}
+
 /*
- * Root prepares the store, then hands it to the unprivileged daemon. The
- * lease tree belongs to the daemon; the parent stays root's, only
- * searchable so the daemon can reach its own tree.
+ * Root prepares only the daemon's own directory and never opens or
+ * chowns anything inside it; clients/ is created by the daemon after it
+ * drops privileges.
  */
 int dhcpd_store_prepare(void){
 	int r;
-	if((r=mkdirs()))return r;
-	if(chmod("/var/lib/netd",0711)<0)return errno;
-	if(chown("/var/lib/netd/dhcp",NETD_DHCP_UID,NETD_DHCP_GID)<0)return errno;
-	if(chmod("/var/lib/netd/dhcp",0700)<0)return errno;
-	if(chown(CLIENT_STORE,NETD_DHCP_UID,NETD_DHCP_GID)<0)return errno;
+	if((r=mkdir_one("/var/lib",0755))||
+	   (r=mkdir_one(STORE_ROOT,0711))||
+	   (r=mkdir_one(DHCP_STORE,0700)))return r;
+	if((r=root_search_only(STORE_ROOT)))return r;
+	if((r=root_own_tree(DHCP_STORE)))return r;
 	return 0;
 }
 
