@@ -23,7 +23,7 @@ static void parent_done(int bus,int async,const ipcbus_message*msg,void*data){
 }
 
 static void parent_call(dhcpd*d,const char*name,ipcbus_value*args){
-	if(ipcbus_call_method_async(d->bus,DHCPD_PARENT_CHILD,name,args,
+	if(ipcbus_call_method_async(d->bus,DHCPD_PARENT_CHILD,name,args,0,
 		parent_done,d)<0)d->stop=1;
 	ipcbus_value_free(args);
 }
