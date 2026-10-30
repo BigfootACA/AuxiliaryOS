@@ -88,7 +88,7 @@ static bool domain_valid(const uint8_t*data,size_t length,char*out,
 		   (c>='0'&&c<='9')||c=='-'||c=='.'||c=='_'))return false;
 	}
 	if(data[0]=='.'||data[length-1]=='.')return false;
-	memcpy(out,data,length);out[length]=0;
+	memmove(out,data,length);out[length]=0;
 	return true;
 }
 

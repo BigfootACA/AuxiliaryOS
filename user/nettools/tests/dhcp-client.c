@@ -529,6 +529,24 @@ static int test_option_overflow(void){
 		routes[i*6]=8;routes[i*6+1]=10;routes[i*6+2]=192;
 		routes[i*6+3]=0;routes[i*6+4]=2;routes[i*6+5]=1;
 	}
+	{
+		static const uint8_t compressed[]={
+			3,'d','n','s',4,'t','e','s','t',0,0xc0,0,
+		};
+		length=0;
+		add_option(options,sizeof(options),&length,53,&type,1);
+		add_option(options,sizeof(options),&length,54,server,4);
+		add_option(options,sizeof(options),&length,51,lease_time,4);
+		add_option(options,sizeof(options),&length,1,mask,4);
+		add_option(options,sizeof(options),&length,119,compressed,
+			sizeof(compressed));
+		test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+			&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+			TEST_NOW)&&lease.nsearch==2&&
+			!strcmp(lease.search[0],"dns.test")&&
+			!strcmp(lease.search[1],"dns.test"),
+			"decode a compressed domain name in place");
+	}
 	length=0;
 	add_option(options,sizeof(options),&length,53,&type,1);
 	add_option(options,sizeof(options),&length,54,server,4);
