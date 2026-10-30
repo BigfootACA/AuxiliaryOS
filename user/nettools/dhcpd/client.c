@@ -189,13 +189,12 @@ retry:
 }
 
 static bool response_acceptable(dhcp_client*c,const dhcp_packet*packet,
-	bool rebinding){
-	uint32_t server;
+	bool rebinding,uint32_t*server){
 	unsigned prefix;
 	bool fixed=!strcmp(c->state,"requesting")||
 		!strcmp(c->state,"init-reboot");
-	if(dhcp_packet_server_id(packet,&server))return false;
-	if(c->selected_server&&server!=c->selected_server&&!rebinding)
+	if(dhcp_packet_server_id(packet,server))return false;
+	if(c->selected_server&&*server!=c->selected_server&&!rebinding)
 		return false;
 	if(!packet->yiaddr)return false;
 	if(dhcp_packet_lease_prefix(packet,c,&prefix)||
@@ -210,8 +209,10 @@ void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	if(type==DHCP_OFFER){
 		uint32_t server;
 		if(strcmp(c->state,"selecting"))return;
-		if(!response_acceptable(c,packet,false)){c->selected_server=0;return;}
-		if(dhcp_packet_server_id(packet,&server))return;
+		if(!response_acceptable(c,packet,false,&server)){
+			c->selected_server=0;
+			return;
+		}
 		c->selected_server=server;
 		c->offered=packet->yiaddr;
 		c->requested=packet->yiaddr;
@@ -228,13 +229,12 @@ void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 		uint32_t server;
 		if(strcmp(c->state,"requesting")&&strcmp(c->state,"renewing")&&
 		   !rebinding&&strcmp(c->state,"init-reboot"))return;
-		if(!response_acceptable(c,packet,rebinding))return;
+		if(!response_acceptable(c,packet,rebinding,&server))return;
 		if(!(lease=malloc(sizeof(*lease))))return;
 		if((r=dhcp_options_apply(d,c,packet,lease))){
 			free(lease);
 			return;
 		}
-		if(dhcp_packet_server_id(packet,&server))return;
 		c->selected_server=server;
 		same_lease=c->lease_valid&&c->lease.address_raw==packet->yiaddr;
 		if((lease->id=++d->next_lease_id)==0)

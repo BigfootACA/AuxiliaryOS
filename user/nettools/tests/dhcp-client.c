@@ -244,6 +244,14 @@ static int test_response_authority(void){
 	test_check(&r,c.selected_server==0xc0000202U&&
 		!strcmp(c.state,"probing"),
 		"accept a changed server only while rebinding");
+	base_client(&c);
+	c.offered=c.requested=0xc000020aU;
+	strlcpy(c.state,"requesting",sizeof(c.state));
+	if(!response_from(DHCP_ACK,0xe0000001U,0xc000020aU,&c,&parsed))
+		dhcp_client_handle(&d,&c,&parsed,DHCP_ACK);
+	test_check(&r,!c.lease_valid&&!strcmp(c.state,"requesting")&&
+		!c.selected_server,
+		"ignore an ACK without a unicast server identifier");
 	return (int)r.failed;
 }
 
