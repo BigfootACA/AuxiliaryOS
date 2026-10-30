@@ -223,6 +223,12 @@ void task_free(task*t){
 		"releasing task %"FMT_64" (%s) while it is still on a queue",
 		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
+	/*
+	 * The scheduler is done with it. Anything still holding a reference
+	 * (a pidfd, a wait snapshot) must see that it is gone rather than
+	 * mistake the retained struct for a live task.
+	 */
+	t->state=TASK_DEAD;
 	task_put(t);
 }
 

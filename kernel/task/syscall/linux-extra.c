@@ -462,24 +462,31 @@ static intn_t sys_setitimer(
 }
 
 typedef struct pidfd{
-	pid_t pid;
+	/*
+	 * The pinned task, not its number: a retained pidfd must keep naming
+	 * the same process after its pid is reaped and handed to a new task.
+	 * The reference also keeps the task struct (and its final state) alive
+	 * so exit readiness stays observable after the scheduler reaps it.
+	 */
+	task*task;
 }pidfd;
 
 static int pidfd_close(file*fo){
-	free(fo->private);
+	pidfd*p=fo->private;
+	if(p){
+		task_put(p->task);
+		free(p);
+	}
 	fo->private=NULL;
 	return 0;
 }
 
 static uint32_t pidfd_poll(file*fo,poll_table*table){
 	pidfd*p=fo->private;
-	task*t;
 	uint32_t mask=0;
 	poll_wait(fo,&task_child_wait,table);
-	if(p&&(t=task_find_get(p->pid))){
-		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)mask=POLLIN|POLLHUP;
-		task_put(t);
-	}else mask=POLLIN|POLLHUP;
+	if(p&&p->task&&(p->task->state==TASK_ZOMBIE||
+		p->task->state==TASK_DEAD))mask=POLLIN|POLLHUP;
 	return mask;
 }
 
@@ -488,13 +495,15 @@ static const file_operations pidfd_ops={
 	.poll=pidfd_poll,
 };
 
-static int pidfd_create(pid_t pid,int*out){
+/* Takes the caller's task reference, also on failure. */
+static int pidfd_create(task*t,int*out){
 	pidfd*p;
 	file*fo;
 	int fd;
-	if(!out||!(p=zalloc(sizeof(*p))))return ENOMEM;
-	if(!(fo=file_new())){free(p);return ENOMEM;}
-	p->pid=pid;
+	if(!out||!t){task_put(t);return EINVAL;}
+	if(!(p=zalloc(sizeof(*p)))){task_put(t);return ENOMEM;}
+	if(!(fo=file_new())){task_put(t);free(p);return ENOMEM;}
+	p->task=t;
 	fo->private=p;
 	fo->ops=&pidfd_ops;
 	fo->type=FILE_NORMAL;
@@ -514,8 +523,7 @@ static intn_t sys_pidfd_open(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)pid<=0||flags)return -EINVAL;
 	if(!(t=task_find_get((pid_t)pid)))return -ESRCH;
-	task_put(t);
-	if((r=pidfd_create((pid_t)pid,&fd))!=0)return -r;
+	if((r=pidfd_create(t,&fd))!=0)return -r;
 	return fd;
 }
 
@@ -532,11 +540,11 @@ static intn_t sys_pidfd_send_signal(
 	if(!(fo=fd_get((int)fd)))return -EBADF;
 	if(fo->ops!=&pidfd_ops){file_unref(fo);return -EINVAL;}
 	p=fo->private;
-	if(!(t=task_find_get(p->pid))){file_unref(fo);return -ESRCH;}
+	if(!p||!(t=p->task)){file_unref(fo);return -ESRCH;}
+	if(t->state==TASK_DEAD){file_unref(fo);return -ESRCH;}
 	if(!signal_may_send(task_current(),t,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(t,(int)sig,SI_USER,0);
-	task_put(t);
 	file_unref(fo);
 	return r?-r:0;
 }
@@ -684,7 +692,8 @@ static intn_t sys_clone3(
 	);
 	if(r<0)return r;
 	if(args.flags&CLONE_PIDFD){
-		if(pidfd_create((pid_t)r,&fd)!=0)return r;
+		task*child=task_find_get((pid_t)r);
+		if(!child||pidfd_create(child,&fd)!=0)return r;
 		if(mm_copy_to_user(mm,(uintn_t)args.pidfd,&fd,sizeof(fd)))
 			return -EFAULT;
 	}
