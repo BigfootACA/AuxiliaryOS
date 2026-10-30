@@ -24,14 +24,45 @@ static bool privileged(void){
 	return t&&t->euid==0;
 }
 
-static int target_mm(pid_t pid,mm_struct**out){
+static void task_memory_mask(task*t,nodemask_t*mask){
+	nodemask_fill(mask);
+	if(t)cgroup_task_mems_allowed(t,mask);
+	numa_memory_mask(mask);
+}
+
+/*
+ * PTRACE_MODE_READ_REALCREDS: same thread group, matching real credentials
+ * on every id, or CAP_SYS_PTRACE. A nondumpable target needs that capability
+ * even when the credentials match. There is no LSM, so the default
+ * security_task_movememory() hook permits the move.
+ */
+static bool may_read_task(const task*t){
+	const task*current=task_current();
+	if(!current||!t)return false;
+	if(t->tgid==current->tgid)return true;
+	bool creds=current->uid==t->euid&&current->uid==t->suid&&
+		current->uid==t->uid&&current->gid==t->egid&&
+		current->gid==t->sgid&&current->gid==t->gid;
+	if(!creds&&current->euid)return false;
+	if(t->mm&&__atomic_load_n(&t->mm->nondumpable,__ATOMIC_ACQUIRE)&&
+		current->euid)return false;
+	return true;
+}
+
+static int target_mm(pid_t pid,mm_struct**out,nodemask_t*memory){
 	task*t,*current=task_current();
-	if(!out)RET(EINVAL);
+	if(!out||!memory)RET(EINVAL);
 	*out=NULL;
-	if(!pid)t=task_get(current);
-	else if(!(t=task_find_get(pid)))RET(ESRCH);
-	if(!t)RET(ESRCH);
-	if(!privileged()&&current&&t->euid!=current->euid){
+	nodemask_zero(memory);
+	if(!pid){
+		t=current;
+		if(!t||!t->mm)RET(EINVAL);
+		task_memory_mask(t,memory);
+		*out=mm_ref(t->mm);
+		return *out?0:EINVAL;
+	}
+	if(!(t=task_find_get(pid)))RET(ESRCH);
+	if(!may_read_task(t)){
 		task_put(t);
 		RET(EPERM);
 	}
@@ -39,10 +70,7 @@ static int target_mm(pid_t pid,mm_struct**out){
 		task_put(t);
 		RET(EINVAL);
 	}
-	if(t->mm->nondumpable&&!privileged()&&t!=current){
-		task_put(t);
-		RET(EPERM);
-	}
+	task_memory_mask(t,memory);
 	*out=mm_ref(t->mm);
 	task_put(t);
 	return *out?0:EINVAL;
@@ -69,7 +97,7 @@ static int translate_nodes(
 static intn_t sys_migrate_pages(
 	uintn_t pid,uintn_t maxnode,uintn_t oldp,uintn_t newp,uintn_t a4,uintn_t a5
 ){
-	nodemask_t old,new,memory;
+	nodemask_t old,new,caller_memory,target_memory;
 	int source[NUMA_MAX_NODES],destination[NUMA_MAX_NODES];
 	mm_struct*caller=task_current()?task_current()->mm:NULL;
 	mm_struct*mm=NULL;
@@ -79,11 +107,10 @@ static intn_t sys_migrate_pages(
 	if(!caller)return -EINVAL;
 	if((error=mempolicy_get_nodes(caller,oldp,maxnode,&old)))return -error;
 	if((error=mempolicy_get_nodes(caller,newp,maxnode,&new)))return -error;
-	if(cgroup_task_mems_allowed(task_current(),&memory))
-		numa_memory_mask(&memory);
-	nodemask_and(&new,&new,&memory);
-	if(nodemask_empty(&new))return -EINVAL;
-	if((error=target_mm((pid_t)pid,&mm)))return -error;
+	if((error=target_mm((pid_t)pid,&mm,&target_memory)))return -error;
+	(void)target_memory;
+	task_memory_mask(task_current(),&caller_memory);
+	nodemask_and(&new,&new,&caller_memory);
 	mappings=translate_nodes(
 		&old,&new,source,destination,ARRAY_SIZE(source)
 	);
@@ -119,8 +146,13 @@ static intn_t sys_move_pages(
 	if((flags&MPOL_MF_MOVE_ALL)&&!privileged())return -EPERM;
 	if(!caller)return -EINVAL;
 	if(count>SIZE_MAX/sizeof(uintn_t)||count>SIZE_MAX/sizeof(int))return -EINVAL;
-	if(!count)return 0;
-	if(!pagesp||!statusp)return -EFAULT;
+	if((error=target_mm((pid_t)pid,&mm,&memory)))goto done;
+	task_memory_mask(task_current(),&memory);
+	if(!count)goto done;
+	if(!pagesp||!statusp){
+		error=EFAULT;
+		goto done;
+	}
 	if(!(addresses=malloc((size_t)count*sizeof(*addresses)))||
 		!(status=malloc((size_t)count*sizeof(*status)))){
 		error=ENOMEM;
@@ -138,9 +170,6 @@ static intn_t sys_move_pages(
 		error=EFAULT;
 		goto done;
 	}
-	if((error=target_mm((pid_t)pid,&mm)))goto done;
-	if(cgroup_task_mems_allowed(task_current(),&memory))
-		numa_memory_mask(&memory);
 	for(size_t i=0;i<count;i++){
 		addresses[i]=round_down(addresses[i],PAGE_SIZE);
 		if(!nodes){
@@ -150,10 +179,18 @@ static intn_t sys_move_pages(
 			if(error)error=0;
 			continue;
 		}
-		if(nodes[i]<0||!nodemask_test(&memory,(unsigned)nodes[i])){
-			status[i]=-ENODEV;
-			failures++;
-			continue;
+		if(nodes[i]<0||nodes[i]>=NUMA_MAX_NODES){
+			error=ENODEV;
+			goto done;
+		}
+		numa_node_t info;
+		if(numa_node_get(nodes[i],&info)||!info.has_memory){
+			error=ENODEV;
+			goto done;
+		}
+		if(!nodemask_test(&memory,(unsigned)nodes[i])){
+			error=EACCES;
+			goto done;
 		}
 		unsigned resident;
 		int lookup=mm_page_nid(mm,addresses[i],&resident,false);

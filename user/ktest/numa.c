@@ -9,6 +9,7 @@
 #include<string.h>
 #include<sys/mman.h>
 #include<sys/auxv.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include<syscall.h>
 #include<unistd.h>
@@ -89,6 +90,119 @@ static intn_t move_pages(
 		SYS_MOVE_PAGES,0,(uintn_t)count,(uintn_t)pages,(uintn_t)nodes,
 		(uintn_t)status,(uintn_t)flags
 	);
+}
+
+static intn_t move_pages_pid(
+	pid_t pid,void**pages,size_t count,const int*nodes,int*status,unsigned flags
+){
+	return syscall(
+		SYS_MOVE_PAGES,(uintn_t)pid,(uintn_t)count,(uintn_t)pages,
+		(uintn_t)nodes,(uintn_t)status,(uintn_t)flags
+	);
+}
+
+static intn_t move_as_ids(uid_t ruid,uid_t euid,uid_t suid,pid_t target,unsigned flags){
+	int pipefd[2];
+	pid_t child;
+	int status=0;
+	long result=0;
+	if(pipe(pipefd))return -1;
+	child=fork();
+	if(child==0){
+		close(pipefd[0]);
+		if(setresuid(ruid,euid,suid))_exit(100);
+		result=move_pages_pid(target,NULL,0,NULL,NULL,flags);
+		if(write(pipefd[1],&result,sizeof(result))!=sizeof(result))_exit(101);
+		_exit(0);
+	}
+	close(pipefd[1]);
+	if(child<0||read(pipefd[0],&result,sizeof(result))!=sizeof(result)||
+		waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))
+		result=-1;
+	close(pipefd[0]);
+	return (intn_t)result;
+}
+
+static intn_t move_as(uid_t uid,pid_t target,unsigned flags){
+	return move_as_ids(uid,uid,uid,target,flags);
+}
+
+static pid_t nobody_child_ids(
+	uid_t ruid,uid_t euid,uid_t suid,bool nondumpable,int*ready,int*go
+){
+	pid_t child=fork();
+	if(child==0){
+		close(ready[0]);
+		close(go[1]);
+		if(setresuid(ruid,euid,suid))_exit(1);
+		if(nondumpable&&prctl(PR_SET_DUMPABLE,0,0,0,0))_exit(2);
+		char byte=0;
+		if(write(ready[1],&byte,1)!=1)_exit(3);
+		if(read(go[0],&byte,1)!=1)_exit(4);
+		_exit(0);
+	}
+	close(ready[1]);
+	close(go[0]);
+	return child;
+}
+
+static pid_t nobody_child(uid_t uid,bool nondumpable,int*ready,int*go){
+	return nobody_child_ids(uid,uid,uid,nondumpable,ready,go);
+}
+
+static void stop_child(pid_t child,int*go){
+	char byte=1;
+	if(child>0){
+		write(go[1],&byte,1);
+		waitpid(child,NULL,0);
+	}
+	close(go[1]);
+}
+
+static void test_move_pages_permissions(void){
+	int ready[2],go[2],status=0;
+	pid_t child,target;
+	char byte;
+	check(pipe(ready)==0&&pipe(go)==0,"synchronize a move_pages permission target");
+	target=nobody_child(2000,false,ready,go);
+	if(target<=0||read(ready[0],&byte,1)!=1){
+		check(false,"start an unprivileged move_pages target");
+		return;
+	}
+	check(move_as(0,target,0)==0,"root may move another process's pages");
+	check(move_as(2000,target,0)==0,"matching real credentials may move a process's pages");
+	check(move_as(2001,target,0)==-EPERM,"different credentials are denied with EPERM");
+	check(move_as(2000,target,MPOL_MF_MOVE_ALL)==-EPERM,
+		"MPOL_MF_MOVE_ALL requires CAP_SYS_NICE");
+	check(move_as(0,target,MPOL_MF_MOVE_ALL)==0,
+		"root holds the MOVE_ALL capability");
+	stop_child(target,go);
+
+
+	check(pipe(ready)==0&&pipe(go)==0,"synchronize a split-credential target");
+	target=nobody_child_ids(2002,2001,2001,false,ready,go);
+	if(target<=0||read(ready[0],&byte,1)!=1){
+		check(false,"start a split-credential move_pages target");
+		return;
+	}
+	check(move_as_ids(2000,2001,2001,target,0)==-EPERM,
+		"REALCREDS compares the caller's real id, not its effective id");
+	stop_child(target,go);
+
+	check(pipe(ready)==0&&pipe(go)==0,"synchronize a nondumpable target");
+	target=nobody_child(2000,true,ready,go);
+	if(target<=0||read(ready[0],&byte,1)!=1){
+		check(false,"start a nondumpable move_pages target");
+		return;
+	}
+	check(move_as(2000,target,0)==-EPERM,"matching credentials cannot read a nondumpable target");
+	check(move_as(0,target,0)==0,"the ptrace capability overrides nondumpable");
+	stop_child(target,go);
+
+	child=fork();
+	if(child==0)_exit(move_pages_pid(-1,NULL,0,NULL,NULL,0)==0?1:0);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"move_pages rejects a missing target with ESRCH");
 }
 
 static intn_t migrate_pages(const uint64_t*old,const uint64_t*new){
@@ -552,6 +666,7 @@ void test_numa(void){
 		return;
 	}
 	test_masks();
+	test_move_pages_permissions();
 	test_modes();
 	test_views(nodes);
 	test_affinity(nodes);
