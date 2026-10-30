@@ -61,7 +61,7 @@ static confd_namespace*namespace_alloc(const char*name,confd_store*store,uid_t o
 		if(!(ns->store->root=confd_node_new("",true)))goto fail;
 		ns->store->root->uid=owner;
 		ns->store->root->gid=gid;
-		ns->store->root->mode=0700;
+		ns->store->root->mode=mode&0777;
 	}
 	ns->owner=owner;ns->gid=gid;ns->mode=mode&0777;ns->quota=quota?quota:CONFD_MAX_STORE;
 	ns->builtin=builtin;
@@ -267,8 +267,12 @@ static confd_namespace*namespace_select(confd_namespace_registry*registry,const 
 	confd_client*client;
 	if(name&&*name){
 		if(!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return NULL;}
-		if(!namespace_access(ns,uid,gid,access)){errno=EACCES;return NULL;}
-		if((access&2)&&uid&&uid!=ns->owner){errno=EACCES;return NULL;}
+		if((access&2)&&uid&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)){
+			if(!namespace_access(ns,uid,gid,1)){errno=EACCES;return NULL;}
+		}else{
+			if(!namespace_access(ns,uid,gid,access)){errno=EACCES;return NULL;}
+			if((access&2)&&uid&&uid!=ns->owner){errno=EACCES;return NULL;}
+		}
 		if(uid&&namespace_prefix("app",ns->name)){
 			client=confd_namespace_client(registry,pid,uid);
 			if(!client||strcmp(client->namespace_name,ns->name)){errno=EACCES;return NULL;}

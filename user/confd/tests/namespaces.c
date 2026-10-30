@@ -40,6 +40,23 @@ static int ns_mode(int bus,const char*ns,const char*path,mode_t mode){
 	return r? -1:0;
 }
 
+static int ns_attribute(int bus,const char*ns,const char*path,const char*name,int64_t value,bool set){
+	char method[32];
+	ipcbus_value*args=ipcbus_value_map(),*result=NULL;
+	int64_t number=value;
+	int r=-1,saved;
+	if(!args)return -1;
+	if(snprintf(method,sizeof(method),"%s%s",set?"Set":"Get",name)>=(int)sizeof(method))goto done;
+	if(!set&&value){r=-EINVAL;goto done;}
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r&&set)r=ipcbus_value_set(args,"value",ipcbus_value_int(value));
+	if(!r)r=conf_request_ns(bus,method,args,ns,set?NULL:&result);
+	if(!r&&!set&&!ipcbus_value_as_int(result,&number))r=-EINVAL;
+done:
+	saved=errno;ipcbus_value_free(args);ipcbus_value_free(result);errno=saved;
+	return r?-1:set?0:(int)number;
+}
+
 static int ns_rename(int bus,const char*ns,const char*path,const char*to){
 	ipcbus_value*args=ipcbus_value_map();
 	int r=-1,saved;
@@ -296,6 +313,7 @@ static int isolation_child(void){
 	ipcbus_value_free(v);
 	if(!ns_int(bus,"test/public","/shared",21))return 5;
 	if(conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(22))>=0||errno!=EACCES)return 6;
+	if(conf_set_ns(bus,"system","/system-only",ipcbus_value_int(99))>=0||errno!=EACCES)return 10;
 	if(conf_namespace_info(bus,"test/public",&info)<0||
 		!ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL)||
 		ipcbus_value_get(info,"owner")||ipcbus_value_get(info,"group")||
@@ -470,8 +488,14 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	check(conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(10))<0&&errno==EROFS&&
 		conf_delete_ns(bus,"defaults/demo","/theme")<0&&errno==EROFS&&
 		ns_mime(bus,"defaults/demo","text/plain","editor")<0&&errno==EROFS&&
-		ns_mode(bus,"defaults/demo","/theme",0600)<0&&errno==EROFS,
-		"read-only defaults reject root and MIME mutations");
+		ns_mode(bus,"defaults/demo","/theme",0600)<0&&errno==EROFS&&
+		ns_attribute(bus,"defaults/demo","/theme","Owner",2002,true)<0&&errno==EROFS&&
+		ns_attribute(bus,"defaults/demo","/theme","Group",2002,true)<0&&errno==EROFS&&
+		ns_default(bus,"defaults/demo","/theme",ipcbus_value_int(11))<0&&errno==EROFS&&
+		ns_rename(bus,"defaults/demo","/theme","/renamed")<0&&errno==EROFS&&
+		conf_import_ns(bus,"defaults/demo","/theme","json","12")<0&&errno==EROFS&&
+		conf_load_ns(bus,"defaults/demo","/tmp/confd-ns-readonly","json",false)<0&&errno==EROFS,
+		"read-only defaults reject every mutation category for root");
 	check(conf_namespace_create(bus,"test/rouser",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,ro_parent,1,false)==0&&
 		ns_int(bus,"test/rouser","/theme",9),
 		"a runtime namespace reads through its defaults parent");
