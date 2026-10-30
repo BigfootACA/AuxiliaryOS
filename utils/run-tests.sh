@@ -164,6 +164,34 @@ make_dtb(){
 #
 # Boots once and checks the result. Every suite that ran has to report zero
 # failures, and nothing anywhere may panic or take an unhandled exception.
+
+# Run one boot to completion. A guest that announces its power-off has
+# finished even if the runner was started with -no-shutdown and QEMU would
+# otherwise sit there until the deadline; stop it as soon as the line lands.
+boot_qemu(){
+	local log="$1" limit="$2" pid rc i
+	shift 2
+	timeout "$limit" "$@" >/dev/null 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null;do
+		if [ -s "$log" ]&&grep -aqE \
+			'(kernel-only )?tests finished, powering off' "$log";then
+			for i in 1 2 3 4 5 6 7 8 9 10;do
+				kill -0 "$pid" 2>/dev/null||break
+				sleep 0.1
+			done
+			kill -0 "$pid" 2>/dev/null&&kill -TERM "$pid" 2>/dev/null
+			break
+		fi
+		sleep 0.2
+	done
+	wait "$pid"
+	rc=$?
+	if [ "$rc" != 0 ]&&grep -aqE \
+		'(kernel-only )?tests finished, powering off' "$log";then rc=0;fi
+	return "$rc"
+}
+
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	case ",${RUN_TEST_GROUPS:-all}," in
@@ -217,9 +245,9 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	if ! timeout "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+	if ! boot_qemu "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1;then
+		-append "$boot_args" -serial "file:$log";then
 		echo "FAIL $name: qemu did not complete the boot"
 		FAILURES=$((FAILURES+1))
 		return 1
