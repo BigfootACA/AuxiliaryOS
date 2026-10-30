@@ -38,6 +38,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/numa.h>
 
 static size_t heap_size=0;
 
@@ -86,6 +87,11 @@ void mm_mem_init(void){
 	char buff[64];
 	size_t size=0,add,i,ret;
 	memory_map item;
+	/*
+	 * Firmware topology is immutable after this point. It is built before
+	 * descriptors and free lists so admission never relabels RAM.
+	 */
+	numa_early_init();
 	// mem_map has to exist before any page can be handed to the allocator
 	mm_page_init();
 	do{

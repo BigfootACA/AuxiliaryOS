@@ -6,6 +6,8 @@ target-kernel-mm += $(O)/kernel/mm/print.c.o
 target-kernel-mm += $(O)/kernel/mm/init.c.o
 target-kernel-mm += $(O)/kernel/mm/uefi.c.o
 target-kernel-mm += $(O)/kernel/mm/early.c.o
+include $(TOPDIR)/kernel/mm/numa/Makefile
+target-kernel-mm += $(target-kernel-mm-numa)
 include $(TOPDIR)/kernel/mm/page_alloc/Makefile
 target-kernel-mm += $(target-kernel-mm-page_alloc)
 target-kernel-mm += $(O)/kernel/mm/oom.c.o
