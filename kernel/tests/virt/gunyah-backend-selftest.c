@@ -42,6 +42,8 @@ typedef struct model{
 	uint8_t request[GH_RM_MAX_PAYLOAD];
 	size_t size;
 	uint16_t sequence;
+	uint16_t next_vmid;
+	uint16_t vmid;
 	uint32_t id;
 	unsigned fragments;
 	uint64_t clock;
@@ -96,13 +98,14 @@ static void enqueue(model*m,const void*data,size_t size){
 
 static void notification(model*m,unsigned status){
 	uint8_t packet[]={0x21,3,0,0,8,0,0x10,0x56,0x23,1,0,0,0,0,0,0};
+	gh_put_le16(packet+8,m->vmid);
 	packet[12]=status;
 	enqueue(m,packet,sizeof(packet));
 }
 
 static void parcel_note(model*m,uint32_t id,bool malformed){
 	uint8_t packet[20]={0x21,3};
-	gh_put_le32(packet+4,id);gh_put_le32(packet+8,0x45678);gh_put_le16(packet+12,0x123);
+	gh_put_le32(packet+4,id);gh_put_le32(packet+8,0x45678);gh_put_le16(packet+12,m->vmid);
 	if(malformed)packet[14]=1;
 	enqueue(m,packet,sizeof(packet));
 }
@@ -115,7 +118,7 @@ static void unknown_note(model*m){
 
 static void exit_note(model*m){
 	uint8_t packet[20]={0x21,3};
-	gh_put_le32(packet+4,GH_RM_VM_EXITED);gh_put_le16(packet+8,0x123);gh_put_le32(packet+12,4);
+	gh_put_le32(packet+4,GH_RM_VM_EXITED);gh_put_le16(packet+8,m->vmid);gh_put_le32(packet+12,4);
 	enqueue(m,packet,sizeof(packet));
 }
 
@@ -156,7 +159,10 @@ static int send(void*data,const void*packet,size_t length,bool push){
 		case GH_RM_GET_VMID:gh_put_le32(reply,3);bytes=4;break;
 		case GH_RM_VM_ALLOC:
 			if(m->active)m->violation=true;
-			m->active=true;gh_put_le32(reply,0x123);bytes=4;break;
+			/* The bus self tests keep several VMs alive, so never hand
+			 * out a VMID that another live VM already owns. */
+			m->active=true;m->vmid=m->next_vmid++;
+			gh_put_le32(reply,m->vmid);bytes=4;break;
 		case GH_RM_MEM_SHARE:case 0x51000012:{
 			unsigned acl=gh_get_le16(m->request+8);
 			unsigned cursor=12+acl*4;
@@ -166,7 +172,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			if(!m->active||!m->assigned||acl!=(m->lend?1:2)||!entries||
 				m->size!=20+acl*4+(size_t)entries*16||
 				entries!=m->assigned||
-				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
+				gh_get_le16(m->request+12)!=(m->lend?m->vmid:3))m->violation=true;
 			m->entries=entries;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
 			unsigned matched=0;
@@ -222,7 +228,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			if(m->host.legacy||m->no_context){error=UINT32_MAX;break;}
 			if(m->fault==FAULT_CONTEXT){error=5;break;}
 			if(m->fault==FAULT_CONTEXT_STATE){m->init_failed=true;notification(m,8);break;}
-			if(m->size!=16||m->request[2]>1||gh_get_le16(m->request)!=0x123)m->violation=true;
+			if(m->size!=16||m->request[2]>1||gh_get_le16(m->request)!=m->vmid)m->violation=true;
 			if(m->request[2]==1)m->pc=gh_get_le64(m->request+8);
 			else m->x0=gh_get_le64(m->request+8);
 			break;
@@ -300,7 +306,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			if(m->fault==FAULT_RECLAIM)return 0;
 			break;
 		case GH_RM_VM_DEALLOC:
-			if(m->shared||m->extent_owned||m->running||m->configured||m->init_failed||gh_get_le16(m->request)!=0x123)m->violation=true;
+			if(m->shared||m->extent_owned||m->running||m->configured||m->init_failed||gh_get_le16(m->request)!=m->vmid)m->violation=true;
 			m->active=false;
 			if(m->fault==FAULT_DEALLOC)return 0;
 			break;
@@ -336,7 +342,7 @@ static const gh_rm_io io={.send=send,.recv=receive,.now=clock_ms,.yield=yield};
 
 static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
 	model*m=data;
-	if(!address||!size||(address|size)&4095||guest!=0x123)m->violation=true;
+	if(!address||!size||(address|size)&4095||guest!=m->vmid)m->violation=true;
 	if(reclaim){
 		if(m->extent_owned||m->initialized||m->running||m->shared||*owners==(UINT64_C(1)<<3))m->violation=true;
 		unsigned i;
@@ -445,6 +451,8 @@ static model*new_model(enum fault fault){
 	m->host=(gh_host){.rm=&m->rm,.ops=&host_ops,.data=m,.initial_owners=UINT64_C(1)<<3,.doorbells=true};
 	m->fault=fault;
 	m->dtb_offset=0x10000;m->dtb_size=16384;
+	m->next_vmid=0x123;
+	m->vmid=0x123;
 	return m;
 }
 
@@ -1081,6 +1089,11 @@ static void teardown_quarantine(void){
 	m->host.extents=model_requested;
 	if(model_requested){
 		m->demo=true;
+		/* The external VMM opens a new RM session on this model; traffic
+		 * the fault tests deliberately left unanswered belongs to them. */
+		uintn_t flags=spinlock_lock_irqsave(&m->queue_lock);
+		m->head=m->tail=0;
+		spinlock_unlock_irqrestore(&m->queue_lock,flags);
 		m->dtb_offset=AUX_VIRT_TINY_DTB_OFFSET;m->dtb_size=AUX_VIRT_TINY_DTB_SIZE;
 		log_info("QEMU Gunyah logic model enabled; no hypervisor guest executes");
 	}
