@@ -1659,6 +1659,50 @@ static void test_auth_budget(int bus){
 		"remove the cache-test secret");
 }
 
+static void test_auth_table_takeover(int bus){
+	static const char no_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char good_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	char address[HTTPD_MAX_ADDRESS];
+	if(!secret_up){
+		skip("a new throttle slot does not inherit another address's failures");
+		return;
+	}
+	check(config_basic_secret(bus),"publish authentication before the slot test");
+	check(wait_status("POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n",401,10000),"the slot-test route is ready");
+	bool aliases=true;
+	for(unsigned i=2;i<2+HTTPD_AUTH_CLIENTS;i++){
+		snprintf(address,sizeof(address),"127.0.0.%u",i);
+		aliases=aliases&&local_alias(address,true);
+	}
+	aliases=aliases&&local_alias("127.0.0.34",true);
+	check(aliases,"add loopback aliases for the throttle-slot test");
+	bool attempts=true;
+	for(unsigned attempt=0;attempt<HTTPD_AUTH_FAILURES;attempt++)
+		attempts=attempts&&request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"127.0.0.2",no_creds,false,&response_a)==0&&response_a.status==401;
+	for(unsigned i=3;i<2+HTTPD_AUTH_CLIENTS;i++){
+		snprintf(address,sizeof(address),"127.0.0.%u",i);
+		attempts=attempts&&request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			address,no_creds,false,&response_a)==0&&response_a.status==401;
+	}
+	bool good=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.34",
+		good_creds,false,&response_a)==0&&response_a.status==200;
+	check(attempts&&good,
+		"a new throttle slot does not inherit another address's failures");
+	for(unsigned i=2;i<2+HTTPD_AUTH_CLIENTS;i++){
+		snprintf(address,sizeof(address),"127.0.0.%u",i);
+		local_alias(address,false);
+	}
+	local_alias("127.0.0.34",false);
+	check(config_with_extra(bus,false),"restore auth policy after the slot test");
+	usleep(500000);
+}
+
 static void test_empty_secret(int bus){
 	static const char request[]=
 		"GET /empty-secret HTTP/1.1\r\nHost: test\r\nX-Auth-Token:\r\n"
@@ -1960,6 +2004,7 @@ int main(void){
 			test_auth_budget(bus);
 			test_empty_secret(bus);
 			test_auth_inheritance(bus);
+			test_auth_table_takeover(bus);
 			test_concurrency();
 			test_log_and_reload(bus);
 			test_client_tools();

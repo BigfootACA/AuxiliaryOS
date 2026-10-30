@@ -664,7 +664,10 @@ static httpd_auth_client*auth_client_find(httpd_server*server,const char*address
 		if(!client->address[0]&&!empty)empty=client;
 		if(client->window<oldest->window)oldest=client;
 	}
-	return create?(empty?:oldest):NULL;
+	if(!create)return NULL;
+	if(empty)return empty;
+	*oldest=(httpd_auth_client){0};
+	return oldest;
 }
 
 static bool auth_client_allowed(httpd_server*server,const char*address){
