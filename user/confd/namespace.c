@@ -207,6 +207,14 @@ confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,
 	return NULL;
 }
 
+int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,uid_t uid,uint64_t bus){
+	confd_client*client;
+	if(!bus||!(client=confd_namespace_client(registry,pid,uid))){errno=EACCES;return -1;}
+	if(client->bus==bus)return 0;
+	client->bus=bus;registry->metadata_dirty=true;
+	return 0;
+}
+
 int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name){
 	confd_client*c;
 	confd_namespace*ns;
@@ -560,11 +568,13 @@ static __attribute__((noinline)) int metadata_save(confd_namespace_registry*regi
 	}
 	for(confd_client*client=registry->clients;client;client=client->next){
 		cJSON*item=cJSON_CreateObject();
-		char starttime[32];
+		char starttime[32],bus[32];
 		snprintf(starttime,sizeof(starttime),"%llu",(unsigned long long)client->starttime);
+		snprintf(bus,sizeof(bus),"%llu",(unsigned long long)client->bus);
 		if(!item||!cJSON_AddNumberToObject(item,"pid",client->pid)||
 			!cJSON_AddNumberToObject(item,"uid",client->uid)||
 			!cJSON_AddStringToObject(item,"starttime",starttime)||
+			!cJSON_AddStringToObject(item,"bus",bus)||
 			!cJSON_AddStringToObject(item,"namespace",client->namespace_name)){
 			cJSON_Delete(item);goto done;
 		}
@@ -877,22 +887,30 @@ static int namespace_manifest_load(confd_namespace_registry*registry,const char*
 		cJSON*pid=cJSON_GetObjectItemCaseSensitive(item,"pid");
 		cJSON*uid=cJSON_GetObjectItemCaseSensitive(item,"uid");
 		cJSON*starttime=cJSON_GetObjectItemCaseSensitive(item,"starttime");
+		cJSON*bus=cJSON_GetObjectItemCaseSensitive(item,"bus");
 		cJSON*name=cJSON_GetObjectItemCaseSensitive(item,"namespace");
 		confd_namespace*ns;
 		uid_t actual;
-		uint64_t actual_starttime,saved_starttime;
+		uint64_t actual_starttime,saved_starttime,saved_bus=0;
 		char*end;
 		if(!cJSON_IsNumber(pid)||!cJSON_IsNumber(uid)||!cJSON_IsString(starttime)||
 			!cJSON_IsString(name)||pid->valuedouble<1||pid->valuedouble>INT32_MAX||
 			uid->valuedouble<0||uid->valuedouble>UINT32_MAX){errno=EINVAL;goto done;}
 		saved_starttime=strtoull(starttime->valuestring,&end,10);
 		if(end==starttime->valuestring||*end){errno=EINVAL;goto done;}
+		if(bus){
+			if(!cJSON_IsString(bus)){errno=EINVAL;goto done;}
+			saved_bus=strtoull(bus->valuestring,&end,10);
+			if(end==bus->valuestring||*end){errno=EINVAL;goto done;}
+		}
 		ns=confd_namespace_find(registry,name->valuestring);
 		if(!ns||!namespace_prefix("app",name->valuestring)||ns->owner!=(uid_t)uid->valuedouble)continue;
 		if(process_identity((pid_t)pid->valuedouble,&actual,&actual_starttime)<0||
 			actual!=(uid_t)uid->valuedouble||actual_starttime!=saved_starttime)continue;
 		if(confd_namespace_register_client(registry,(pid_t)pid->valuedouble,
 			(uid_t)uid->valuedouble,name->valuestring)<0)goto done;
+		if(saved_bus&&confd_namespace_bind_bus(registry,(pid_t)pid->valuedouble,
+			(uid_t)uid->valuedouble,saved_bus)<0)goto done;
 	}
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		if(ns==registry->system)continue;

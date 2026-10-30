@@ -28,6 +28,7 @@ static const char*string_arg(ipcbus_view value,const char*key){
 
 static void changed(confd_server*s,confd_namespace*ns,const char*path,bool deleted){
 	ipcbus_writer w;
+	bool app;
 	if(!ns)return;
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return;
 	ipcbus_writer_init(&w,NULL,0);
@@ -36,7 +37,13 @@ static void changed(confd_server*s,confd_namespace*ns,const char*path,bool delet
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_key(&w,"deleted");ipcbus_write_bool(&w,deleted);
 	ipcbus_write_map_end(&w);
-	if(ns->channel>=0&&ipcbus_send_channel_writer(ns->channel,&w)<0)perror("confd: Changed");
+	app=!strncmp(ns->name,"app/",4);
+	if(ns->channel>=0&&app){
+		for(confd_client*client=s->namespaces.clients;client;client=client->next)
+			if(client->bus&&!strcmp(client->namespace_name,ns->name))
+				(void)ipcbus_send_channel_to_writer(ns->channel,client->bus,&w);
+	}else if(ns->channel>=0&&ipcbus_send_channel_writer(ns->channel,&w)<0)
+		perror("confd: Changed");
 	if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&ipcbus_send_channel_writer(s->channel,&w)<0)
 		perror("confd: Changed");
 	ipcbus_writer_fini(&w);
@@ -54,7 +61,7 @@ static bool namespace_admin(const char*name){
 		!strcmp(name,"CurrentNamespace")||!strcmp(name,"CreateNamespace")||
 		!strcmp(name,"DeleteNamespace")||!strcmp(name,"RegisterClient")||
 		!strcmp(name,"UnregisterClient")||!strcmp(name,"FlushNamespaces")||
-		!strcmp(name,"SetReadonly");
+		!strcmp(name,"SetReadonly")||!strcmp(name,"WatchNamespace");
 }
 
 static bool namespace_mutating(const char*name){
@@ -102,6 +109,15 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(!ns)return -errno;
 		return answer(call,confd_namespace_info(ns));
 	}
+	if(!strcmp(name,"WatchNamespace")){
+		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
+		ns=confd_namespace_select(registry,target,m->uid,m->gid,m->pid);
+		if(!ns)return -errno;
+		if(!strncmp(target,"app/",4)&&confd_namespace_bind_bus(registry,m->pid,m->uid,m->bus)<0)
+			return -errno;
+		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
+		return answer(call,ipcbus_value_null());
+	}
 	if(!strcmp(name,"FlushNamespaces")){
 		if(m->uid)return -EACCES;
 		return confd_namespace_flush(registry)<0?-errno:0;
@@ -119,7 +135,7 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		ns=confd_namespace_find(registry,target);
 		if(!ns)return -ENOENT;
 		if(strncmp(target,"app/",4))return -EACCES;
-		if(ns->owner!=(uid_t)uid)return -EPERM;
+		if(ns->owner!=(uid_t)uid)return -EACCES;
 		if(confd_namespace_register_client(registry,(pid_t)pid,(uid_t)uid,target)<0)return -errno;
 		return answer(call,ipcbus_value_null());
 	}
@@ -211,6 +227,9 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	ns=confd_namespace_authorize(&s->namespaces,field.at?ns_name:NULL,m->uid,m->gid,m->pid,
 		namespace_mutating(name)?6:4);
 	if(!ns)return -errno;
+	if(m->uid&&!strncmp(ns->name,"app/",4)&&
+		confd_namespace_bind_bus(&s->namespaces,m->pid,m->uid,m->bus)<0)
+		return -errno;
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
 	store=ns->store;
 	store->uid=m->uid;store->gid=m->gid;
@@ -333,7 +352,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"Load","Include","Save","Flush","Export","Import",
 		"ListNamespaces","GetNamespace","CurrentNamespace","CreateNamespace",
 		"DeleteNamespace","RegisterClient","UnregisterClient","FlushNamespaces",
-		"SetReadonly",
+		"SetReadonly","WatchNamespace",
 	};
 	confd_server s={.store=store,.channel=-1};
 	confd_secrets secrets={0};

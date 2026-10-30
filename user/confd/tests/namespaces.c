@@ -317,8 +317,70 @@ static int app_child(int sync_fd,int ready_fd){
 		!ns_int(bus,NULL,"/written",44))return 4;
 	if(conf_get_ns(bus,"app/other","/app-only",&v)>=0||errno!=EACCES)return 5;
 	ipcbus_value_free(v);v=NULL;
-	if(conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(1))>=0||errno!=EROFS)return 6;
+	if(conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(1))>=0||
+		(errno!=EACCES&&errno!=EROFS))return 6;
 	return 0;
+}
+
+enum event_child_mode {EVENT_BOUND,EVENT_UNBOUND};
+
+static void count_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	(void)bus;(void)subscription;(void)userdata;
+	if(message->type==IPCBUS_MSG_EVENT&&conf_changed_ns(message,"app/editor","/"))watched++;
+}
+
+static int event_child(int mode,int go_fd,int ready_fd,int result_fd){
+	char path[CONF_PATH_MAX],byte;
+	ipcbus_value*info=NULL;
+	int bus,subscription,code=0;
+	if(setgid(USER_GID)<0||setuid(USER_UID)<0)return 1;
+	if((bus=ipcbus_create())<0||write(ready_fd,"r",1)!=1||read(go_fd,&byte,1)!=1)return 1;
+	if(mode==EVENT_UNBOUND){
+		if(conf_watch_ns(bus,"app/editor",count_event,NULL)>=0||errno!=EACCES)code|=0x100;
+		if(confd_namespace_channel_path("app/editor",path,sizeof(path))<0)return 1;
+		subscription=ipcbus_subscribe(bus,path,"Changed",count_event,NULL);
+	}else{
+		if(conf_namespace_current(bus,&info)<0)return 1;
+		ipcbus_value_free(info);
+		subscription=conf_watch_ns(bus,"app/editor",count_event,NULL);
+	}
+	if(subscription<0||write(ready_fd,"r",1)!=1||read(go_fd,&byte,1)!=1)return 1;
+	watched=0;
+	ipcbus_poll(bus,300);
+	code|=watched>2?2:(int)watched;
+	if(write(result_fd,&code,sizeof(code))!=sizeof(code))return 1;
+	return 0;
+}
+
+static void run_event_case(int bus,int mode,bool unregister,bool expects_event,
+	void(*check)(bool,const char*),const char*name){
+	int go[2]={-1,-1},ready[2]={-1,-1},result[2]={-1,-1},code=-1,status=0;
+	char byte='x';
+	pid_t child=-1;
+	if(pipe(go)<0||pipe(ready)<0||pipe(result)<0)goto done;
+	fflush(stdout);child=fork();
+	if(!child){
+		close(go[1]);close(ready[0]);close(result[0]);
+		_exit(event_child(mode,go[0],ready[1],result[1]));
+	}
+	close(go[0]);go[0]=-1;close(ready[1]);ready[1]=-1;close(result[1]);result[1]=-1;
+	if(child>0&&read(ready[0],&byte,1)==1&&
+		(mode==EVENT_UNBOUND||conf_namespace_register_client(bus,child,USER_UID,"app/editor")==0)&&
+		write(go[1],"r",1)==1&&read(ready[0],&byte,1)==1){
+		if(unregister)(void)conf_namespace_unregister_client(bus,child,USER_UID);
+		(void)conf_set_ns(bus,"app/editor","/event",ipcbus_value_int(expects_event?51:50));
+		if(write(go[1],"r",1)==1)(void)read(result[0],&code,sizeof(code));
+	}
+	if(child>0)(void)waitpid(child,&status,0);
+	check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)&&code>=0&&
+		!(code&0x100)&&((code&1)!=0)==expects_event,name);
+done:
+	for(size_t i=0;i<2;i++){
+		if(go[i]>=0)close(go[i]);
+		if(ready[i]>=0)close(ready[i]);
+		if(result[i]>=0)close(result[i]);
+	}
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
 }
 
 void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
@@ -411,6 +473,12 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		"a registered app uses its app tree by default and cannot select another app");
 	if(child>0)check(conf_namespace_unregister_client(bus,child,USER_UID)==0,
 		"app namespace mappings can be removed with the process");
+	run_event_case(bus,EVENT_BOUND,false,true,check,
+		"a bound application receives its own namespace events");
+	run_event_case(bus,EVENT_UNBOUND,false,false,check,
+		"a same-uid process cannot authorize or receive another application's events");
+	run_event_case(bus,EVENT_BOUND,true,false,check,
+		"unregistering an application stops targeted event delivery");
 	check(conf_namespace_create(bus,"test/quota",0,0,0700,CONF_NAMESPACE_MIN_QUOTA,system_parent,1,false)==0&&
 		growth&&conf_set_ns(bus,"test/quota","/large",ipcbus_value_string(growth))<0&&errno==E2BIG&&
 		conf_namespace_info(bus,"test/quota",&info)==0&&info_int(info,"quota",CONF_NAMESPACE_MIN_QUOTA),

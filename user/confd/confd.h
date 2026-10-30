@@ -54,6 +54,7 @@ struct confd_namespace{
 typedef struct confd_client{
 	pid_t pid;
 	uid_t uid;
+	uint64_t bus;
 	uint64_t starttime;
 	char*namespace_name;
 	struct confd_client*next;
@@ -118,6 +119,7 @@ extern int confd_namespace_delete(confd_namespace_registry*registry,const char*n
 extern int confd_namespace_set_readonly(confd_namespace_registry*registry,const char*name,uid_t uid,bool read_only);
 extern void confd_namespace_mark_dirty(confd_namespace*ns);
 extern confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
+extern int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,uid_t uid,uint64_t bus);
 extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name);
 extern void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
 extern ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list);

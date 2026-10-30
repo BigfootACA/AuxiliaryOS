@@ -290,7 +290,15 @@ int conf_watch(int bus,ipcbus_event_cb callback,void*userdata){
 
 int conf_watch_ns(int bus,const char*ns,ipcbus_event_cb callback,void*userdata){
 	char path[CONF_PATH_MAX];
+	ipcbus_value*args;
+	int r,saved;
 	if(!ns||!*ns){errno=EINVAL;return -1;}
+	if(!(args=ipcbus_value_map()))return -1;
+	r=ipcbus_value_set(args,"name",ipcbus_value_string(ns));
+	if(r)errno=r,r=-1;
+	else r=conf_request_ns(bus,"WatchNamespace",args,NULL,NULL);
+	saved=errno;ipcbus_value_free(args);
+	if(r<0){errno=saved;return -1;}
 	if(namespace_channel_path(ns,path,sizeof(path))<0)return -1;
 	return ipcbus_subscribe(bus,path,"Changed",callback,userdata);
 }
