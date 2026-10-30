@@ -474,6 +474,9 @@ static int coherent_cache_aliases(struct coherent_test *test)
 			"prior cached lines cannot overwrite current noncacheable DMA bytes");
 		r = dma_free_coherent_checked(test->consumer_dev, test->size,
 					      test->cpu, test->dma);
+		if (r)
+			log_error("DMA cache alias retirement iteration %u size %zu mapped %zu: %s",
+				i,test->size,mapped_size,strerror(r));
 		require(test, !r,
 			"checked unmap completes before cache ownership returns");
 		test->cpu = NULL;
