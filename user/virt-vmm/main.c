@@ -51,9 +51,9 @@ int main(int argc,char**argv){
 	const char*image=NULL,*dtb=NULL;
 	size_t memory=2*1024*1024;
 	unsigned engine=0;
-	bool lend=false,memory_set=false;
+	bool lend=false,memory_set=false,test_mode=false;
 	for(int i=1;i<argc;i++){
-		if(!strcmp(argv[i],"--tiny")||!strcmp(argv[i],"--test"))continue;
+		if(!strcmp(argv[i],"--tiny")||!strcmp(argv[i],"--test")){test_mode=true;continue;}
 		if(!strcmp(argv[i],"--lend")){lend=true;continue;}
 		if(!strcmp(argv[i],"--image")&&i+1<argc){image=argv[++i];continue;}
 		if(!strcmp(argv[i],"--dtb")&&i+1<argc){dtb=argv[++i];continue;}
@@ -63,7 +63,7 @@ int main(int argc,char**argv){
 			"                [--image RAW-EL1-IMAGE --dtb VM-CONFIG-DTB]\n");
 		return 2;
 	}
-	if(!!image!=!!dtb||memory<2*1024*1024||(memory&4095))return 2;
+	if(!!image!=!!dtb||!memory||(memory&4095))return 2;
 	int device=-1,vm=-1,cpu=-1,kick=-1,notify=-1,result=1;
 	const char*operation="setup";
 	void*tree=NULL;
@@ -78,8 +78,7 @@ int main(int argc,char**argv){
 		goto done;
 	}
 	managed=!!(info.capabilities&AUX_VIRT_CAP_IMAGE_BOOT);
-	if(managed&&!image&&!memory_set)memory=AUX_VIRT_TINY_MEMORY;
-	if(managed&&!image&&memory<AUX_VIRT_TINY_DTB_OFFSET+AUX_VIRT_TINY_DTB_SIZE){errno=EINVAL;goto done;}
+	if(managed&&!image&&!memory_set)memory=test_mode?2*1024*1024:AUX_VIRT_TINY_MEMORY;
 	unsigned required=AUX_VIRT_CAP_MEMORY|(managed?(AUX_VIRT_CAP_MMIO|(image?0:AUX_VIRT_CAP_DOORBELL)):AUX_VIRT_CAP_STATE);
 	if(info.architecture!=1||(info.capabilities&required)!=required||memory>info.max_memory_size||(!managed&&(image||lend))){errno=ENOTSUP;goto done;}
 	if(managed&&!(info.capabilities&(lend?AUX_VIRT_CAP_LEND:AUX_VIRT_CAP_SHARE))){errno=ENOTSUP;goto done;}
@@ -101,8 +100,9 @@ int main(int argc,char**argv){
 	if(ioctl(vm,AUX_VIRT_READ,&bounds)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 	if(ioctl(vm,AUX_VIRT_CPU,info.max_vcpus)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 	uint64_t address=managed&&!image?AUX_VIRT_TINY_BASE:AUX_VIRT_RAM_BASE;
-	uint64_t dtb_offset=image?memory-1024*1024:managed?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
-	size_t dtb_size=image?memory-dtb_offset:managed?AUX_VIRT_TINY_DTB_SIZE:16384;
+	uint64_t dtb_offset=image?memory-1024*1024:managed&&!test_mode?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
+	size_t dtb_size=image?memory-dtb_offset:managed&&!test_mode?AUX_VIRT_TINY_DTB_SIZE:16384;
+	if(memory<dtb_offset+dtb_size){errno=EINVAL;goto done;}
 	if(image){
 		if(load_file(vm,image,0,dtb_offset)||load_file(vm,dtb,dtb_offset,memory-dtb_offset))goto done;
 	}else{
