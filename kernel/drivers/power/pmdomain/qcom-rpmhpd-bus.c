@@ -11,7 +11,8 @@ static void write_vote(ipcbus_writer*w,unsigned requested,unsigned active,
 	ipcbus_write_key(w,"StateSynced");ipcbus_write_bool(w,synced);
 }
 
-static int read_votes(ipcbus_writer*w,void*private){
+static int read_votes(ipcbus_writer*w,const ipcbus_kread*read,void*private){
+	(void)read;
 	rpmhpd_status status;
 	qcom_rpmhpd_read_status(private,&status);
 	ipcbus_write_map_begin(w);

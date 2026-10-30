@@ -136,14 +136,16 @@ bool net_bus_boot_time_ms(uint64_t*value){
 	return true;
 }
 
-static int net_bus_version_read(ipcbus_writer*w,void*priv){
-	(void)priv;
+static int net_bus_version_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;(void)priv;
 	ipcbus_write_int(w,NET_BUS_VERSION);
 	return 0;
 }
 
-static int net_bus_generation_read(ipcbus_writer*w,void*priv){
-	(void)priv;
+static int net_bus_generation_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;(void)priv;
 	ipcbus_write_int(w,__atomic_load_n(&net_bus_generation,__ATOMIC_ACQUIRE));
 	return 0;
 }
@@ -324,8 +326,9 @@ static void net_bus_write_links(ipcbus_writer*w){
 	net_bus_links_release(links,count);
 }
 
-static int net_bus_links_read(ipcbus_writer*w,void*priv){
-	(void)priv;
+static int net_bus_links_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;(void)priv;
 	net_bus_write_links(w);
 	return 0;
 }
@@ -335,12 +338,13 @@ static bool net_bus_ipv6_loopback(const struct in6_addr*address){
 	return address->s6_addr[15]==1;
 }
 
-static int net_bus_state_read(ipcbus_writer*w,void*priv){
+static int net_bus_state_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
 	bool configured4=false,configured6=false;
 	size_t total=0,count=0;
 	ipv4_address_info*v4=NULL;
 	ipv6_address_info*v6=NULL;
-	(void)priv;
+	(void)read;(void)priv;
 	if(!ipv4_address_snapshot(NULL,0,NULL,&total)&&total){
 		if((v4=calloc(total,sizeof(*v4)))&&
 		   !ipv4_address_snapshot(v4,total,&count,NULL))

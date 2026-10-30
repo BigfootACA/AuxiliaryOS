@@ -63,6 +63,8 @@ static bool allowed(const char*path,bool strict){
 	bool ok;
 	// kernel tasks have no user to be
 	if(!t||!t->mm||!t->euid)return true;
+	// the kernel owns /kernel: only its own and host root may name there
+	if(ipcbus_kernel_name(path))return false;
 	spinlock_lock(&policy_lock);
 	r=rule_over_locked(path);
 	ok=r?let_in(r,t):!strict;
@@ -104,6 +106,7 @@ bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
 	if(!cred->uid)return true;
+	if(ipcbus_kernel_name(e->key))return false;
 	spinlock_lock(&policy_lock);
 	// anyone where no rule is, else whom the rule lets in
 	r=rule_over_locked(e->key);

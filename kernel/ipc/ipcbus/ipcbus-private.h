@@ -417,6 +417,8 @@ struct ipcbus_sub{
 	uint8_t kind;
 	// the ids of its maker, root's for the kernel, which what it gets is checked against
 	perm_cred cred;
+	// the caller a per-reader property value is made for
+	ipcbus_kread read_ctx;
 	// under ipcbus_prefix_lock, for one to a prefix
 	list pnode;
 	bool plinked;
@@ -565,6 +567,10 @@ struct ipcbus_property{
 	void(*test_read_wait)(int error,void*data);
 	void*test_read_data;
 	ipcbus_kproperty_read_fn read;
+	ipcbus_kread read_ctx;
+	bool read_ctx_set;
+	// which worker result read_waiters are waiting on
+	uint64_t read_gen;
 	void*read_priv;
 	ipcbus_entry*entry;
 	// the owner's bus, NULL for a kernel property
@@ -715,6 +721,8 @@ struct ipcbus_kcall{
 	const ipcbus_entry*about;
 	// the caller's ids, NULL for the kernel, which may see everything
 	const perm_cred*cred;
+	// the caller a caller-sensitive property value is made for
+	const ipcbus_kread*read;
 };
 
 /*
@@ -914,7 +922,7 @@ extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 // taking over an orphan takes being its owning user, or root, else EACCES
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
 extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out);
-extern int ipcbus_property_refresh(ipcbus_property*prop,ipcbus_pvalue**value);
+extern int ipcbus_property_refresh(ipcbus_property*prop,ipcbus_pvalue**value,const ipcbus_kread*read);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 // the owner's handle closed: a persistent property is orphaned, any other destroyed
 extern void ipcbus_property_release(ipcbus_property*prop);
@@ -943,7 +951,7 @@ extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool o
  * may not read.
  */
 extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n);
-extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer*w,int*count);
+extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_kread*read,ipcbus_writer*w,int*count);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED
  * message it releases like a received one.
@@ -984,6 +992,10 @@ extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const
 
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);
+// kernel-owned names cannot be taken, replaced or given away by user policy
+extern bool ipcbus_kernel_name(const char*path);
+// the current caller's authority for a property value read on its behalf
+extern void ipcbus_read_current(ipcbus_kread*read);
 extern bool ipcbus_policy_may_monitor(const char*prefix);
 // whether the current task may keep what outlives it under path: root, or whom the rule over it lets in
 extern bool ipcbus_policy_owns(const char*path);

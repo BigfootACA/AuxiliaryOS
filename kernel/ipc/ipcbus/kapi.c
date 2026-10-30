@@ -10,11 +10,15 @@
 #include<kernel/task/handoff.h>
 
 int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out){
+	return ipcbus_kchannel_create_mode(path,name,0444,out);
+}
+
+int ipcbus_kchannel_create_mode(const char*path,const char*name,uint32_t mode,ipcbus_kchannel**out){
 	int r;
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_channel_create(NULL,path,name,IPCBUS_MODE_DEFAULT,out);
+	return ipcbus_channel_create(NULL,path,name,mode,out);
 }
 
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
@@ -58,11 +62,15 @@ int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,v
 }
 
 int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	return ipcbus_kmethod_create_mode(path,name,flags,0555,fn,priv,out);
+}
+
+int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
 	int r;
 	if(!out||!fn)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_method_create(NULL,NULL,path,name,0,flags,IPCBUS_MODE_DEFAULT,fn,priv,out);
+	return ipcbus_method_create(NULL,NULL,path,name,0,flags,mode,fn,priv,out);
 }
 
 void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
@@ -101,7 +109,8 @@ int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_t len){
 }
 
 int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
-	return ipcbus_kproperty_create_mode(path,name,flags,IPCBUS_MODE_DEFAULT,data,len,review,priv,out);
+	return ipcbus_kproperty_create_mode(path,name,flags,
+		flags&IPCBUS_PROP_READONLY?0444:0644,data,len,review,priv,out);
 }
 
 int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
@@ -136,7 +145,7 @@ int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w){
 	ipcbus_pvalue*value=ipcbus_pvalue_get(prop->value);
 	spinlock_unlock(&prop->entry->lock);
 	if(!value)return ENOENT;
-	int r=ipcbus_property_refresh(prop,&value);
+	int r=ipcbus_property_refresh(prop,&value,NULL);
 	if(!r)r=ipcbus_write_view(w,ipcbus_view_root(value->data,value->len,NULL));
 	ipcbus_pvalue_put(value);
 	return r;

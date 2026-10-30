@@ -15,8 +15,10 @@ static const char*thermal_unavailable_reason(thermal_zone*zone){
 	return "unavailable: provider not registered";
 }
 
-int thermal_zone_bus_status(ipcbus_writer*w,void*data){
+int thermal_zone_bus_status(ipcbus_writer*w,const struct ipcbus_kread*read,
+	void*data){
 	thermal_zone*zone=data;
+	(void)read;
 	const char*state="unavailable",*reason="",*compatible="",*name="";
 	char path[512]="";
 	int temperature=0,r;

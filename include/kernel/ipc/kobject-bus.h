@@ -13,6 +13,8 @@ typedef struct kobject_bus_property{
 	/* Publish metadata first; fetch values through the bounded reader. */
 	bool lazy;
 	int(*get)(ipcbus_writer*w,void*data,unsigned id);
+	/* A value for this caller, never cached across different callers. */
+	int(*get_cred)(ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id);
 	/* State setters return 0, or a positive errno; actions use methods. */
 	int(*set)(void*data,unsigned id,ipcbus_view value);
 }kobject_bus_property;
@@ -28,6 +30,8 @@ typedef struct kobject_bus_desc{
 	size_t nproperties;
 	const kobject_bus_method*methods;
 	size_t nmethods;
+	/* Changed is metadata; a restricted object keeps it root-only. */
+	uint32_t changed_mode;
 }kobject_bus_desc;
 
 /* The owner serializes register/update/unregister, outside its state lock.
@@ -37,6 +41,7 @@ extern void kobject_bus_unregister(kobject_bus*bus);
 extern int kobject_bus_update(kobject_bus*bus,unsigned id);
 /* A successful state commit queues failed Changed notifications for retry. */
 extern int kobject_bus_set(kobject_bus*bus,unsigned id,ipcbus_writer*w);
+extern int kobject_bus_read(kobject_bus*bus,unsigned id,const ipcbus_kread*read,ipcbus_writer*w);
 extern bool kobject_bus_listening(kobject_bus*bus,unsigned id);
 extern int kobject_bus_reply(ipcbus_kcall*call,ipcbus_writer*w);
 extern int kobject_bus_path(char*out,size_t size,const char*prefix,const char*id);

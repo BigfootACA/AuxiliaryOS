@@ -292,19 +292,23 @@ int qcom_stats_read_field(qcom_stats*stats,qcom_stats_field field,ipcbus_writer*
 	}
 }
 
-static int stats_info_read(ipcbus_writer*w,void*data){
+static int stats_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
+	(void)read;
 	return qcom_stats_read_field(data,QCOM_STATS_FIELD_INFO,w);
 }
 
-static int stats_soc_read(ipcbus_writer*w,void*data){
+static int stats_soc_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
+	(void)read;
 	return qcom_stats_read_field(data,QCOM_STATS_FIELD_SOC,w);
 }
 
-static int stats_subsystems_read(ipcbus_writer*w,void*data){
+static int stats_subsystems_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
+	(void)read;
 	return qcom_stats_read_field(data,QCOM_STATS_FIELD_SUBSYSTEMS,w);
 }
 
-static int stats_ddr_read(ipcbus_writer*w,void*data){
+static int stats_ddr_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
+	(void)read;
 	return qcom_stats_read_field(data,QCOM_STATS_FIELD_DDR,w);
 }
 

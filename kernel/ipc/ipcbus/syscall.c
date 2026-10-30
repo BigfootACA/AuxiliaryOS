@@ -555,7 +555,7 @@ static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16
 }
 
 // a kernel method answers right here, in the caller's context
-static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,struct ipcbus_call_args*a){
+static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const ipcbus_kread*read,struct ipcbus_call_args*a){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -566,6 +566,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.fds_cap=a->reply_fds_cap,
 		.caller=conn,
 		.cred=cred,
+		.read=read,
 		.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
 	};
 	file*files[IPCBUS_MAX_FDS];
@@ -606,7 +607,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
  * An asynchronous call to a kernel method is answered before this returns:
  * the REPLY is queued already and the descriptor is ready at once.
  */
-static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a,fd_slot*slot){
+static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const ipcbus_kread*read,const struct ipcbus_call_args*a,fd_slot*slot){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -615,6 +616,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		.to_pool=true,
 		.cookie=a->cookie,
 		.cred=cred,
+		.read=read,
 		.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
 	};
 	file*files[IPCBUS_MAX_FDS];
@@ -652,13 +654,14 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 }
 
 // a call nobody waits for: a kernel method's answer goes nowhere, a bus method gets no pending call
-static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a){
+static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const ipcbus_kread*read,const struct ipcbus_call_args*a){
 	file*files[IPCBUS_MAX_FDS];
 	int r;
 	if(m->fn){
 		uint64_t stack[KERNEL_REQUEST_STACK/8];
 		ipcbus_kcall kc={
 			.req_len=a->len,.mm=mm,.caller=conn,.noreply=true,.cred=cred,
+			.read=read,
 			.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
 		};
 		int32_t status;
@@ -729,11 +732,13 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	ipcbus_method*m;
 	ipcbus_conn*conn;
 	perm_cred cred;
+	ipcbus_kread read;
 	file*bus;
 	int r,w;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	perm_cred_current(&cred);
+	ipcbus_read_current(&read);
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
@@ -754,8 +759,8 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 			uint64_t spent=timer_read_milliseconds()-started;
 			a.timeout_ms=spent>=(uint64_t)a.timeout_ms?1:a.timeout_ms-(int32_t)spent;
 		}
-		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&cred,&a);
-		else r=m->fn?call_kernel(conn,m,mm,&cred,&a):call_user(conn,m,mm,&a);
+		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&cred,&read,&a);
+		else r=m->fn?call_kernel(conn,m,mm,&cred,&read,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);
 	}
 	// even a failed call says how long the answer it could not take was
@@ -773,6 +778,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	ipcbus_method*m;
 	ipcbus_conn*conn;
 	perm_cred cred;
+	ipcbus_kread read;
 	file*bus;
 	intn_t fd;
 	int r;
@@ -782,6 +788,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
 	perm_cred_current(&cred);
+	ipcbus_read_current(&read);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NO_ACTIVATE,path,name))||
 		(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
 		file_unref(bus);
@@ -795,7 +802,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 		return -r;
 	}
 	if(m->fn){
-		fd=call_kernel_async(conn,bus,m,mm,&cred,&a,&slot);
+		fd=call_kernel_async(conn,bus,m,mm,&cred,&read,&a,&slot);
 		ipcbus_method_put(m);
 		file_unref(bus);
 		return fd;

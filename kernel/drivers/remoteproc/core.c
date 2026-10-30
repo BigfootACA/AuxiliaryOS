@@ -93,14 +93,18 @@ static const char*remoteproc_state_name(remoteproc_state state){
 	}
 }
 
-static int remoteproc_bus_read_name(ipcbus_writer*w,void*private){
+static int remoteproc_bus_read_name(ipcbus_writer*w,
+	const ipcbus_kread*read,void*private){
 	remoteproc*rproc=private;
+	(void)read;
 	if(!rproc||!rproc->name)return EINVAL;
 	return ipcbus_write_string(w,rproc->name);
 }
 
-static int remoteproc_bus_read_state(ipcbus_writer*w,void*private){
+static int remoteproc_bus_read_state(ipcbus_writer*w,
+	const ipcbus_kread*read,void*private){
 	remoteproc*rproc=private;
+	(void)read;
 	if(!rproc)return EINVAL;
 	return ipcbus_write_string(w,remoteproc_state_name(remoteproc_get_state(rproc)));
 }

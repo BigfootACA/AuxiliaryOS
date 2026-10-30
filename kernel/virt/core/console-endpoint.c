@@ -455,7 +455,9 @@ int virt_console_status(virt_console*c,ipcbus_writer*w){
  * ------------------------------------------------------------- ipcbus side
  */
 
-static int read_state(ipcbus_writer*w,void*priv){
+static int read_state(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	virt_console*c=priv;
 	bool stopped;
 	spinlock_lock(&c->lock);
@@ -464,7 +466,9 @@ static int read_state(ipcbus_writer*w,void*priv){
 	return ipcbus_write_string(w,stopped?"stopped":"open");
 }
 
-static int read_epoch(ipcbus_writer*w,void*priv){
+static int read_epoch(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	virt_console*c=priv;
 	uint64_t epoch;
 	spinlock_lock(&c->lock);
@@ -473,7 +477,9 @@ static int read_epoch(ipcbus_writer*w,void*priv){
 	return ipcbus_write_int(w,(int64_t)epoch);
 }
 
-static int read_counters(ipcbus_writer*w,void*priv){
+static int read_counters(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	virt_console*c=priv;
 	unsigned attachments;
 	uint64_t epoch,rx,tx,dropped;

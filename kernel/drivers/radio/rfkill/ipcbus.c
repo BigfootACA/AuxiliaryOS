@@ -22,10 +22,10 @@ static bool ready;
 static bool prepared;
 static mutex prepare_lock=mutex_initiator("rfkill-ipcbus-prepare");
 
-static int rfkill_items_read(ipcbus_writer*w,void*priv){
+static int rfkill_items_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	rfkill_info items[RFKILL_BUS_MAX];
 	size_t count=rfkill_snapshot(items,ARRAY_SIZE(items));
-	(void)priv;
+	(void)read;(void)priv;
 	if(count>ARRAY_SIZE(items))return ENOSPC;
 	ipcbus_write_array_begin(w);
 	for(size_t i=0;i<count;i++){
@@ -46,8 +46,9 @@ static int rfkill_items_read(ipcbus_writer*w,void*priv){
 	return 0;
 }
 
-static int rfkill_generation_read(ipcbus_writer*w,void*priv){
-	(void)priv;
+static int rfkill_generation_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;(void)priv;
 	spinlock_lock(&rfkill_bus_lock);
 	ipcbus_write_int(w,generation);
 	spinlock_unlock(&rfkill_bus_lock);

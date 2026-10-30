@@ -78,13 +78,24 @@ typedef int(*ipcbus_kmethod_fn)(ipcbus_kcall*call,void*priv);
  * whatever the property should hold instead, less than 0 refuses.
  */
 typedef int(*ipcbus_kproperty_review_fn)(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv);
-typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,void*priv);
+/* The caller whose read or watch this value is for, never the worker's. */
+typedef struct ipcbus_kread{
+	uid_t uid;
+	gid_t gid;
+	pid_t pid,tgid;
+	uint32_t ngroups;
+	gid_t groups[32];
+	bool kernel;
+}ipcbus_kread;
+typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,const ipcbus_kread*read,void*priv);
 
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
+extern int ipcbus_kchannel_create_mode(const char*path,const char*name,uint32_t mode,ipcbus_kchannel**out);
 extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
 extern bool ipcbus_kproperty_listening(ipcbus_kproperty*prop);
 extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+extern int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
 // to the subscriptions of the bus of that id only

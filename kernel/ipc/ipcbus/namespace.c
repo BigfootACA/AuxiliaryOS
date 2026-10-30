@@ -242,6 +242,25 @@ int ipcbus_check_path(const char*path){
 	return ipcbus_check_names(path,"_");
 }
 
+bool ipcbus_kernel_name(const char*path){
+	return path&&!strncmp(path,"/kernel",7)&&(!path[7]||path[7]=='/');
+}
+
+void ipcbus_read_current(ipcbus_kread*read){
+	task*t=task_current();
+	*read=(ipcbus_kread){0};
+	if(!t||!t->mm){
+		read->kernel=true;
+		return;
+	}
+	read->uid=t->euid;
+	read->gid=t->egid;
+	read->pid=t->pid;
+	read->tgid=t->tgid;
+	read->ngroups=t->ngroups;
+	for(uint32_t i=0;i<t->ngroups&&i<ARRAY_SIZE(read->groups);i++)read->groups[i]=t->groups[i];
+}
+
 int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path){
 	int r;
 	if(!upath)return EFAULT;

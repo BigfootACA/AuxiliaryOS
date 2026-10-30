@@ -119,8 +119,9 @@ static int table_digest(const acpi_snapshot*snapshot,unsigned index,uint8_t dige
 	return error;
 }
 
-static int table_state_get(ipcbus_writer*w,void*context){
+static int table_state_get(ipcbus_writer*w,const ipcbus_kread*read,void*context){
 	acpi_snapshot*snapshot=acpi_snapshot_get();
+	(void)read;
 	(void)context;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"selected");
@@ -140,8 +141,9 @@ static int table_state_get(ipcbus_writer*w,void*context){
 	return 0;
 }
 
-static int tables_get(ipcbus_writer*w,void*context){
+static int tables_get(ipcbus_writer*w,const ipcbus_kread*read,void*context){
 	acpi_snapshot*snapshot=acpi_snapshot_get();
+	(void)read;
 	(void)context;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"generation");
@@ -155,7 +157,8 @@ static int tables_get(ipcbus_writer*w,void*context){
 	return 0;
 }
 
-static int capabilities_get(ipcbus_writer*w,void*context){
+static int capabilities_get(ipcbus_writer*w,const ipcbus_kread*read,void*context){
+	(void)read;
 	(void)context;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");

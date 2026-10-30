@@ -252,7 +252,7 @@ static int properties(ipcbus_kcall*call,void*priv){
 	if((r=ipcbus_namespace_prepare(path)))return -r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	if(!(r=ipcbus_property_read_path(path,call->cred,&w,&count))){
+	if(!(r=ipcbus_property_read_path(path,call->cred,call->read,&w,&count))){
 		ipcbus_write_map_end(&w);
 		if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
 	}

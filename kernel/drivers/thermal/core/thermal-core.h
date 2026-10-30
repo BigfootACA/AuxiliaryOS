@@ -19,6 +19,8 @@
 #include<kernel/sensors/thermal.h>
 #include<kernel/time/timer.h>
 
+struct ipcbus_kread;
+
 #define THERMAL_POLL_DEFAULT_MS 1000U
 #define THERMAL_RETRY_MAX_MS 60000U
 
@@ -110,7 +112,8 @@ extern unsigned thermal_update_zone(thermal_zone*zone);
 extern int thermal_zone_sysfs_add(thermal_zone*zone);
 extern int thermal_zone_bus_add(thermal_zone*zone);
 extern void thermal_zone_bus_remove(thermal_zone*zone);
-extern int thermal_zone_bus_status(struct ipcbus_writer*w,void*data);
+extern int thermal_zone_bus_status(struct ipcbus_writer*w,
+	const struct ipcbus_kread*read,void*data);
 extern int thermal_zone_sysfs_remove(thermal_zone*zone);
 extern int thermal_cooling_sysfs_add(thermal_cooling_device*cooling);
 extern int thermal_cooling_sysfs_remove(thermal_cooling_device*cooling);

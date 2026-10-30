@@ -50,10 +50,11 @@ static void write_domain(ipcbus_writer*w,efi_domain*domain){
 	ipcbus_write_map_end(w);
 }
 
-static int read_runtimes(ipcbus_writer*w,void*priv){
+static int read_runtimes(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	efi_domain*domains[64];
 	efi_domain*domain=efi_domain_default_get();
 	uint64_t cursor=0,next;
+	(void)read;
 	(void)priv;
 	if(!domain)return errno?:ENOMEM;
 	efi_domain_unref(domain);

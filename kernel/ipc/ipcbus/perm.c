@@ -73,7 +73,8 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 		}
 	}
 	spinlock_lock(&e->lock);
-	if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
+	if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
+	else if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
 	// only root gives an object away, an owner only to a group it is in
 	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&cred->uid&&uid!=perm->uid)r=EPERM;
 	else if(cred&&(flags&IPCBUS_PERM_GROUP)&&gid!=perm->gid&&!perm_may_chgrp(cred,gid))r=EPERM;

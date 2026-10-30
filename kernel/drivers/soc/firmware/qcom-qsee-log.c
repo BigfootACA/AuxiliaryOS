@@ -63,10 +63,11 @@ static size_t qsee_log_used(qsee_log_data*log){
 	return end?(size_t)(end-(uint8_t*)log->buffer):log->size;
 }
 
-static int qsee_log_state_read(ipcbus_writer*w,void*data){
+static int qsee_log_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	qsee_log_data*log=data;
 	size_t used;
 	int r;
+	(void)read;
 	mutex_lock(&log->lock);
 	used=qsee_log_used(log);
 	if((r=ipcbus_write_map_begin(w))!=0)goto out;

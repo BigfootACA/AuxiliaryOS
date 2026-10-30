@@ -101,8 +101,10 @@ typedef struct uts_property{
 	const char*value;
 }uts_property;
 
-static int uts_property_read(ipcbus_writer*w,void*priv){
+static int uts_property_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
 	uts_property*p=priv;
+	(void)read;
 	uts_namespace*ns;
 	char value[65];
 	int r;

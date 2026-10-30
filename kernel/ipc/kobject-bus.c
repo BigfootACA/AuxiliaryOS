@@ -72,10 +72,11 @@ int kobject_bus_path(char*out,size_t size,const char*prefix,const char*id){
 	return *id?0:EINVAL;
 }
 
-static int read_property(ipcbus_writer*w,void*data){
+static int read_property(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	bus_property*p=data;
 	if(!enter(p->bus))return ENODEV;
-	int r=p->desc->get(w,p->bus->data,p->desc->id);
+	int r=p->desc->get_cred?p->desc->get_cred(w,read,p->bus->data,p->desc->id):
+		p->desc->get(w,p->bus->data,p->desc->id);
 	const void*value;
 	size_t len;
 	if(!r)r=ipcbus_writer_finish(w,&value,&len);
@@ -182,8 +183,7 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 		free(bus->props);free(bus->methods);free(bus);
 		return ENOMEM;
 	}
-	r=ipcbus_kchannel_create(path,"Changed",&bus->changed);
-	if(!r)r=ipcbus_kchannel_set_perm(bus->changed,0,0,0444,NULL,0);
+	r=ipcbus_kchannel_create_mode(path,"Changed",desc->changed_mode?:0444,&bus->changed);
 	for(size_t i=0;i<desc->nproperties&&!r;i++){
 		bus_property*p=&bus->props[i];
 		const void*value;
@@ -197,7 +197,7 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 			p->desc->set?IPCBUS_PROP_REVIEW:IPCBUS_PROP_READONLY,
 			mode,p->desc->set?review_property:NULL,read_property,p,&p->prop);
 		else{
-			r=read_property(&w,p);
+			r=read_property(&w,NULL,p);
 			if(!r)r=ipcbus_writer_finish(&w,&value,&len);
 			if(!r)r=ipcbus_kproperty_create_mode(path,p->desc->name,
 				p->desc->set?IPCBUS_PROP_REVIEW:IPCBUS_PROP_READONLY,
@@ -211,7 +211,7 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 	for(size_t i=0;i<desc->nmethods&&!r;i++){
 		bus_method*m=&bus->methods[i];
 		*m=(bus_method){.bus=bus,.desc=&desc->methods[i]};
-		r=ipcbus_kmethod_create(path,m->desc->name,call_method,m,&m->method);
+		r=ipcbus_kmethod_create_mode(path,m->desc->name,0,m->desc->mode?:0600,call_method,m,&m->method);
 		if(!r)r=ipcbus_kmethod_set_perm(m->method,0,0,m->desc->mode?:0600,NULL,0);
 	}
 	if(r)kobject_bus_unregister(bus);
@@ -246,6 +246,18 @@ int kobject_bus_update(kobject_bus*bus,unsigned id){
 		int r=ipcbus_kproperty_read(bus->props[i].prop,&w);
 		if(!r)r=kobject_bus_set(bus,id,&w);
 		ipcbus_writer_fini(&w);
+		return r;
+	}
+	return ENOENT;
+}
+
+int kobject_bus_read(kobject_bus*bus,unsigned id,const ipcbus_kread*read,ipcbus_writer*w){
+	if(!bus||!w)return EINVAL;
+	for(size_t i=0;i<bus->desc->nproperties;i++)if(bus->props[i].desc->id==id){
+		bus_property*p=&bus->props[i];
+		if(!enter(bus))return ENODEV;
+		int r=p->desc->get_cred?p->desc->get_cred(w,read,bus->data,id):p->desc->get(w,bus->data,id);
+		leave(bus);
 		return r;
 	}
 	return ENOENT;

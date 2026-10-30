@@ -1635,8 +1635,9 @@ typedef struct read_race{
 
 typedef struct read_client{completion done;int result;int64_t value;}read_client;
 
-static int race_getter(ipcbus_writer*w,void*data){
+static int race_getter(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	read_race*r=data;
+	(void)read;
 	complete(&r->getter);
 	wait_for_completion(&r->finish);
 	return ipcbus_write_int(w,42);

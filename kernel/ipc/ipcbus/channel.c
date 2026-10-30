@@ -305,7 +305,10 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->cookie=cookie;
 	sub->mode=IPCBUS_SUB_NAME;
 	// a kernel connection's are root's, as zeroed
-	if(!conn->kernel)perm_cred_current(&sub->cred);
+	if(!conn->kernel){
+		perm_cred_current(&sub->cred);
+		ipcbus_read_current(&sub->read_ctx);
+	}
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
 		sub->ctl[i].sub=sub;
@@ -359,7 +362,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	spinlock_unlock(&e->lock);
 	if(first){
 		ipcbus_msg msg;
-		if(!ipcbus_property_refresh(property,&first)){
+		if(!ipcbus_property_refresh(property,&first,&sub->read_ctx)){
 			ipcbus_pvalue_msg(first,&msg);
 			(void)ipcbus_entry_send(e,&msg,0,sub);
 		}
@@ -585,6 +588,10 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_msg msg=*in;
 	const void*copy=msg.data.kptr;
+	ipcbus_property*prop=NULL;
+	spinlock_lock(&e->lock);
+	if(e->prop&&e->prop->read)prop=ipcbus_property_get(e->prop);
+	spinlock_unlock(&e->lock);
 	// a kernel sender's message was checked before it got here, but its descriptors are made here all the same
 	bool prepared=copy!=NULL&&!msg.nfiles;
 	int r=0;
@@ -615,9 +622,27 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		ipcbus_conn*conn=to[i].sub->conn;
 		ipcbus_desc*d=to[i].desc;
 		ipcbus_msg one;
+		ipcbus_pvalue*value=NULL;
 		if(!d)continue;
 		target_msg(&msg,&to[i],e,&one);
-		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy)))r=to[i].error;
+		if(prop&&msg.type==IPCBUS_MSG_CHANGED){
+			spinlock_lock(&prop->entry->lock);
+			value=ipcbus_pvalue_get(prop->value);
+			spinlock_unlock(&prop->entry->lock);
+			if((r=ipcbus_property_refresh(prop,&value,&to[i].sub->read_ctx))){
+				ipcbus_pvalue_put(value);
+				to[i].error=r;
+				continue;
+			}
+			spinlock_lock(&prop->entry->lock);
+			bool allowed=prop->entry->prop==prop&&
+				ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(prop->entry),&to[i].sub->cred,PERM_READ);
+			spinlock_unlock(&prop->entry->lock);
+			if(!allowed){ipcbus_pvalue_put(value);to[i].error=EACCES;continue;}
+			one.data.kptr=value->data;
+			one.data.len=value->len;
+		}
+		if((to[i].error=ipcbus_conn_fill(conn,d,&one,value?value->data:copy)))r=to[i].error;
 		else if(!prepared){
 			uint8_t*payload=ipcbus_conn_payload(conn,d);
 			if((r=ipcbus_prepare(payload,msg.data.len,msg.files,msg.nfiles,files)))break;
@@ -625,6 +650,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 			copy=payload;
 		}
 		if(!r&&(to[i].error=ipcbus_conn_attach(conn,d,files,one.nfiles)))to[i].error=ENOMEM;
+		ipcbus_pvalue_put(value);
 	}
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
@@ -640,6 +666,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		ipcbus_sub_put(sub);
 	}
 	if(prepared)ipcbus_files_put(files,msg.nfiles);
+	ipcbus_property_put(prop);
 	if(to!=stack)free(to);
 	return r;
 }

@@ -103,8 +103,10 @@ static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
 	frame_bus_number(w,"error",state->error);
 }
 
-static int frame_bus_state_write(ipcbus_writer*w,void*private){
+static int frame_bus_state_write(ipcbus_writer*w,
+	const ipcbus_kread*read,void*private){
 	frame_bus*output=private;
+	(void)read;
 	display_frame_state state;
 	display_mode current;
 	display_refresh_modes*modes;
@@ -172,13 +174,15 @@ static int frame_bus_state_write(ipcbus_writer*w,void*private){
 	return 0;
 }
 
-static int frame_bus_property_read(ipcbus_writer*w,void*private){
+static int frame_bus_property_read(ipcbus_writer*w,
+	const ipcbus_kread*read,void*private){
 	frame_bus_property*property=private;
+	(void)read;
 	ipcbus_writer snapshot;
 	const void*data;
 	size_t length;
 	ipcbus_writer_init(&snapshot,NULL,0);
-	int r=frame_bus_state_write(&snapshot,property->output);
+	int r=frame_bus_state_write(&snapshot,NULL,property->output);
 	if(!r)r=ipcbus_writer_finish(&snapshot,&data,&length);
 	if(!r)r=ipcbus_write_view(w,ipcbus_view_get(ipcbus_view_root(data,length,NULL),property->key));
 	ipcbus_writer_fini(&snapshot);
@@ -326,7 +330,7 @@ static int frame_bus_state(ipcbus_kcall*call,void*private){
 	ipcbus_writer w;
 	if(!client)return -ENOENT;
 	ipcbus_writer_init(&w,NULL,0);
-	int r=frame_bus_state_write(&w,private);
+	int r=frame_bus_state_write(&w,NULL,private);
 	frame_client_put(client);
 	if(r){ipcbus_writer_fini(&w);return -r;}
 	return frame_bus_reply(call,&w);

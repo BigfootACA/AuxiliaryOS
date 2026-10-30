@@ -5,32 +5,44 @@
 #include<stdio.h>
 #include"network-bus.h"
 
-static int net_bus_link_info_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_info_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_link_info(w,priv);
 	return 0;
 }
 
-static int net_bus_link_state_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_state_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_link_state(w,priv);
 	return 0;
 }
 
-static int net_bus_link_addresses_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_addresses_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_addresses(w,priv);
 	return 0;
 }
 
-static int net_bus_link_routes_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_routes_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_routes(w,priv);
 	return 0;
 }
 
-static int net_bus_link_neighbours_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_neighbours_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_neighbours(w,priv);
 	return 0;
 }
 
-static int net_bus_link_ra_dns_read(ipcbus_writer*w,void*priv){
+static int net_bus_link_ra_dns_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	(void)read;
 	net_bus_write_ra_dns(w,priv);
 	return 0;
 }

@@ -28,7 +28,7 @@ static bool text(ipcbus_view map,const char*key,const char*expected){
 static int snapshot(thermal_zone*zone,ipcbus_writer*w,ipcbus_view*out){
 	const void*data;
 	size_t size;
-	int r=thermal_zone_bus_status(w,zone);
+	int r=thermal_zone_bus_status(w,NULL,zone);
 	if(!r)r=ipcbus_writer_finish(w,&data,&size);
 	if(!r)*out=ipcbus_view_root(data,size,NULL);
 	return r;

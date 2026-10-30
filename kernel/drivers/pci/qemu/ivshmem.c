@@ -96,8 +96,9 @@ static int ivshmem_backing_create(ivshmem_device*device){
 	return 0;
 }
 
-static int ivshmem_info_read(ipcbus_writer*w,void*data){
+static int ivshmem_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	ivshmem_device*device=data;
+	(void)read;
 	uintn_t flags;
 	bool ready;
 	int r;

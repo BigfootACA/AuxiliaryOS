@@ -83,8 +83,9 @@ int tpm_tis_execute(tpm_tis*tpm,const uint8_t*command,size_t command_len,
 	return r;
 }
 
-static int tpm_tis_state_read(ipcbus_writer*w,void*data){
+static int tpm_tis_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	tpm_tis*tpm=data;
+	(void)read;
 	const char*transport;
 	uint32_t did_vid;
 	unsigned index;
