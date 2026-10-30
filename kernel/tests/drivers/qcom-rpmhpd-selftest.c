@@ -29,6 +29,10 @@ extern driver rpmhpd_driver;
 extern void qcom_rpmhpd_test_boot_sync(bool synced);
 extern void qcom_rpmhpd_test_sync_state(void);
 extern void device_sync_test_counts(size_t*builds,size_t*edges,size_t*calls);
+extern void device_sync_test_fail(fdt tree,unsigned stage);
+extern void device_sync_test_hold(bool hold);
+extern void device_sync_test_probe_complete(bool complete);
+extern void device_sync_state_changed(device *dev);
 extern const void *qcom_cmd_db_test_snapshot(size_t *size);
 extern bool qcom_cmd_db_test_restore(
 	const void *owned, const void *database, size_t size
@@ -324,6 +328,143 @@ static driver pd_leaf_driver = {
 	.type = DRIVER_GENERIC, .features = {.manual_power = true},
 };
 
+static unsigned int sync_notifications;
+static bool sync_probe_fail;
+
+static size_t pd_sync_index(const of_phandle_args *args, void *data)
+{
+	(void)data;
+	return args->args_count == 1 ? args->args[0] : SIZE_MAX;
+}
+
+static void pd_sync_notify(size_t index, void *data)
+{
+	(void)index;
+	(void)data;
+	sync_notifications++;
+}
+
+static int pd_sync_probe(device *dev)
+{
+	(void)dev;
+	return sync_probe_fail ? EPROBE_DEFER : 0;
+}
+
+static driver pd_sync_driver = {
+	.id = "sync-consumer-test", .name = "Supplier synchronization test",
+	.type = DRIVER_GENERIC, .probe = pd_sync_probe,
+	.features = {.manual_power = true},
+};
+
+static unsigned int pd_sync_lifecycle(void)
+{
+	static uint8_t storage[4096];
+	static device owner, first, second;
+	static fdt tree = storage;
+	device_sync_provider *provider = NULL;
+	unsigned int errors = 0;
+	fdt32_t reference[] = {cpu_to_fdt32(1), 0};
+	int node;
+
+#define verify(condition) do { \
+	if (!(condition)) { \
+		log_error("FAIL: sync lifecycle line %u", __LINE__); \
+		errors++; \
+	} \
+} while (0)
+	device_sync_enable(false);
+	verify(!fdt_create_empty_tree(tree, sizeof(storage)));
+	node = fdt_add_subnode(tree, 0, "supplier");
+	verify(node >= 0 && !fdt_setprop_u32(tree, node, "phandle", 1) &&
+	       !fdt_setprop_u32(tree, node, "#power-domain-cells", 1));
+	node = fdt_add_subnode(tree, 0, "first");
+	verify(node >= 0 && !fdt_setprop_u32(tree, node, "phandle", 2) &&
+	       !fdt_setprop_u32(tree, node, "qcom,gmu", 3) &&
+	       !fdt_setprop(tree, node, "power-domains", reference, sizeof(reference)));
+	node = fdt_add_subnode(tree, 0, "second");
+	verify(node >= 0 && !fdt_setprop_u32(tree, node, "phandle", 3) &&
+	       !fdt_setprop_u32(tree, node, "qcom,gmu", 2));
+	memzero(&owner, sizeof(owner));
+	memzero(&first, sizeof(first));
+	memzero(&second, sizeof(second));
+	owner.driver = second.driver = &pd_leaf_driver;
+	first.driver = &pd_sync_driver;
+	owner.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/supplier")};
+	first.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/first")};
+	second.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/second")};
+	strlcpy(owner.id, "sync-supplier", sizeof(owner.id));
+	strlcpy(first.id, "sync-first", sizeof(first.id));
+	strlcpy(second.id, "sync-second", sizeof(second.id));
+	verify(!device_register(drv_system, &owner) && !driver_call_probe(&owner));
+	verify(!device_register(drv_system, &first) && !device_register(drv_system, &second));
+	provider = device_sync_register(&owner, &owner.of, "power-domains", 1,
+					pd_sync_index, pd_sync_notify, NULL);
+	verify(provider != NULL);
+	sync_notifications = 0;
+	device_sync_enable(true);
+	device_sync_flush();
+	sync_probe_fail = true;
+	verify(driver_call_probe(&first) == EPROBE_DEFER && !driver_call_probe(&second));
+	device_sync_flush();
+	verify(sync_notifications == 0);
+	verify(!driver_call_remove(&second));
+	sync_probe_fail = false;
+	verify(!driver_call_probe(&first));
+	device_sync_flush();
+	verify(sync_notifications == 0);
+	device_sync_test_hold(true);
+	verify(!driver_call_probe(&second));
+	device_sync_flush();
+	verify(sync_notifications == 0);
+	/* Cancel an already queued ready slot and remove its cycle member. */
+	device_sync_enable(false);
+	verify(driver_call_remove(&first) == EBUSY);
+	of_node saved = second.of;
+	second.of = (of_node){0};
+	verify(!driver_call_remove(&second) && !device_unregister(&second));
+	second.of = saved;
+	device_sync_test_hold(false);
+	device_sync_enable(true);
+	device_sync_flush();
+	verify(sync_notifications == 0);
+	verify(!device_register(drv_system, &second) && !driver_call_probe(&second));
+	device_sync_flush();
+	verify(sync_notifications == 1);
+	/* Completed slots must also be invalidated across a disabled interval. */
+	device_sync_enable(false);
+	second.of = (of_node){0};
+	verify(!driver_call_remove(&second));
+	second.of = saved;
+	device_sync_enable(true);
+	device_sync_flush();
+	verify(sync_notifications == 1);
+	verify(!driver_call_probe(&second));
+	device_sync_flush();
+	verify(sync_notifications == 2);
+	device_sync_test_fail(tree, 4);
+	device_sync_state_changed(&second);
+	device_sync_flush();
+	verify(sync_notifications == 3);
+	/* Teardown must unlink queued callbacks before freeing the provider. */
+	device_sync_enable(false);
+	device_sync_test_hold(true);
+	device_sync_enable(true);
+	device_sync_flush();
+	device_sync_unregister(provider);
+	device_sync_test_hold(false);
+	device_sync_flush();
+	verify(sync_notifications == 3);
+	verify(!device_sync_register(&owner, &owner.of, "power-domains", 4097,
+				    pd_sync_index, pd_sync_notify, NULL) && errno == E2BIG);
+	second.of = (of_node){0};
+	verify(!driver_call_remove(&second) && !device_unregister(&second));
+	verify(!driver_call_remove(&first) && !device_unregister(&first));
+	verify(!driver_call_remove(&owner) && !device_unregister(&owner));
+	device_sync_flush();
+#undef verify
+	return errors;
+}
+
 static int pd_consumer_nodes(pd_test_fixture *fixture)
 {
 	fdt tree = fixture->tree;
@@ -557,6 +698,50 @@ static int qcom_rpmhpd_selftest(void)
 		      !device_unregister(&fixture.client[i - 1]),
 		      "remove the bound consumer and release its votes");
 	check(!pd_remove(&fixture), "remove the consumer-gated provider");
+	check(!pd_sync_lifecycle(),
+	      "cancel queued and completed epochs, retry and tear down cycle members");
+	device_sync_test_fail(fixture.tree, 5);
+	check(pd_probe(&fixture, &pd_test_match) == ENOMEM && !fixture.probed,
+	      "reject provider registration when sync state cannot be allocated");
+	for (unsigned int stage = 1; stage <= 3; stage++) {
+		device_sync_enable(false);
+		device_sync_test_probe_complete(false);
+		check(!pd_probe(&fixture, &pd_test_match),
+		      "register a provider before faulted link initialization");
+		device_sync_test_fail(fixture.tree, stage);
+		device_sync_enable(true);
+		device_sync_flush();
+		check(!pd_cx.state_synced && !pd_mx.state_synced,
+		      "allocation fallback retains boot floors until initial probing finishes");
+		device_sync_test_probe_complete(true);
+		device_sync_flush();
+		check(pd_cx.state_synced && pd_mx.state_synced,
+		      "allocation failure releases boot floors after initial probing");
+		check(!pd_remove(&fixture), "remove a fallback provider and partial links");
+	}
+	device_sync_test_fail(NULL, 0);
+	int malformed = fdt_path_offset(fixture.tree, "/client");
+	check(!fdt_setprop_u32(fixture.tree, malformed, "power-domains", 1),
+	      "create malformed consumer arguments");
+	fixture.node = fdt_path_offset(fixture.tree, "/rpmhpd");
+	check(!pd_probe(&fixture, &pd_test_match), "probe with malformed consumer arguments");
+	device_sync_flush();
+	check(pd_cx.state_synced && !pd_remove(&fixture),
+	      "malformed firmware reports an error and completes bounded fallback");
+	fdt32_t oversized[258];
+	for (unsigned int i = 0; i < ARRAY_SIZE(oversized); i += 2) {
+		oversized[i] = cpu_to_fdt32(1);
+		oversized[i + 1] = cpu_to_fdt32(RPMHPD_CX);
+	}
+	check(!fdt_setprop(fixture.tree, malformed, "power-domains", oversized,
+			   sizeof(oversized)), "create an oversized reference property");
+	fixture.node = fdt_path_offset(fixture.tree, "/rpmhpd");
+	device_sync_test_counts(&builds_before, &edges_before, &calls_before);
+	check(!pd_probe(&fixture, &pd_test_match) && pd_cx.state_synced,
+	      "limit reference parsing and release boot floors through bounded fallback");
+	device_sync_test_counts(&builds_after, &edges_after, &calls_after);
+	check(builds_before == builds_after && !pd_remove(&fixture),
+	      "oversized firmware cannot allocate an unbounded graph");
 
 	check(pd_probe(&fixture, &bad_odd_match) == EINVAL &&
 	      pd_probe(&fixture, &bad_type_match) != 0 &&

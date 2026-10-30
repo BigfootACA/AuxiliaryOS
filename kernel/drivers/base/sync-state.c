@@ -11,6 +11,14 @@
 #include"bus-private.h"
 
 #define NONE SIZE_MAX
+#define SYNC_MAX_NODES 8192U
+#define SYNC_MAX_REFERENCES 8192U
+#define SYNC_MAX_EDGES 32768U
+#define SYNC_MAX_STRUCT (1024U*1024U)
+#define SYNC_MAX_GRAPHS 8U
+#define SYNC_MAX_PROVIDERS 256U
+#define SYNC_MAX_SLOTS 4096U
+#define SYNC_MAX_EVENTS 4096U
 
 typedef struct sync_slot sync_slot;
 typedef struct sync_dependency sync_dependency;
@@ -44,13 +52,14 @@ typedef struct sync_graph{
 	size_t count,edge_count,edge_capacity,reference_count,reference_capacity;
 	size_t component_count,users;
 	uint64_t generation;
-	bool failed;
+	int error;
 }sync_graph;
 struct sync_slot{
 	device_sync_provider*provider;
 	sync_slot*next;
 	size_t index,pending;
 	bool queued,done;
+	uint64_t epoch;
 };
 struct sync_dependency{
 	sync_dependency*next,*provider_next;
@@ -64,7 +73,7 @@ struct device_sync_provider{
 	int node;
 	const char*property;
 	size_t count;
-	bool bound;
+	bool bound,fallback;
 	device_sync_xlate xlate;
 	device_sync_callback sync;
 	void*data;
@@ -77,7 +86,7 @@ typedef struct sync_event{
 	fdt tree;
 	int node;
 	bool bound;
-	uint64_t generation;
+	uint64_t generation,epoch;
 }sync_event;
 
 static mutex sync_lock=mutex_initiator("device-sync");
@@ -86,11 +95,24 @@ static device_sync_provider*providers,*initializing;
 static sync_graph*graphs;
 static sync_event*events,**event_tail=&events;
 static sync_slot*ready_slots;
-static uint64_t generation;
+static uint64_t generation,epoch;
 static size_t graph_builds,edge_visits,sync_calls;
-static bool enabled,event_failed;
+static size_t event_count,provider_count,slot_count,dependency_count,graph_count;
+static bool enabled,event_failed,probe_complete,test_hold;
+static fdt fault_tree;
+static unsigned fault_stage,fault_skip;
 static void sync_work_fn(work_struct*work);
 static DECLARE_WORK(sync_work,sync_work_fn);
+
+static bool fault(fdt tree,unsigned stage){
+	if(tree!=__atomic_load_n(&fault_tree,__ATOMIC_ACQUIRE))return false;
+	if(stage!=__atomic_load_n(&fault_stage,__ATOMIC_ACQUIRE))return false;
+	if(__atomic_load_n(&fault_skip,__ATOMIC_ACQUIRE)){
+		__atomic_sub_fetch(&fault_skip,1,__ATOMIC_RELEASE);
+		return false;
+	}
+	return __atomic_compare_exchange_n(&fault_stage,&stage,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
 
 static bool device_bound(device*dev){
 	return dev->status==DEVICE_STARTED&&!dev->probe_running&&
@@ -99,16 +121,29 @@ static bool device_bound(device*dev){
 
 void device_sync_state_changed(device*dev){
 	fdt tree=of_node_get_fdt(&dev->of);
-	if(!tree||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
-	sync_event*event=malloc(sizeof(*event));
+	if(!tree)return;
 	spinlock_lock(&event_lock);
-	if(event){
+	uint64_t current=epoch;
+	bool active=enabled;
+	spinlock_unlock(&event_lock);
+	if(!active)return;
+	sync_event*event=fault(tree,4)?NULL:malloc(sizeof(*event));
+	spinlock_lock(&event_lock);
+	if(!enabled||current!=epoch){
+		spinlock_unlock(&event_lock);
+		free(event);
+		return;
+	}
+	if(event&&event_count<SYNC_MAX_EVENTS){
 		*event=(sync_event){.tree=tree,.node=dev->of.node,.bound=device_bound(dev),
-			.generation=++generation};
+			.generation=++generation,.epoch=current};
 		*event_tail=event;
 		event_tail=&event->next;
+		event_count++;
+		event=NULL;
 	}else event_failed=true;
 	spinlock_unlock(&event_lock);
+	free(event);
 	schedule_work(&sync_work);
 }
 
@@ -119,14 +154,16 @@ static size_t node_index(sync_graph*graph,int offset){
 	return entry?entry-1:NONE;
 }
 
-static bool grow(void**array,size_t*capacity,size_t count,size_t size){
-	if(count<*capacity)return true;
+static int grow(sync_graph*graph,void**array,size_t*capacity,size_t count,size_t size,size_t limit){
+	if(count>=limit)return E2BIG;
+	if(count<*capacity)return 0;
 	size_t next=*capacity?*capacity*2:64;
-	if(next<*capacity||next>SIZE_MAX/size)return false;
+	if(next>limit)next=limit;
+	if(fault(graph->tree,2))return ENOMEM;
 	void*memory=realloc(*array,next*size);
-	if(!memory)return false;
+	if(!memory)return ENOMEM;
 	*array=memory,*capacity=next;
-	return true;
+	return 0;
 }
 
 typedef struct reference_walk{sync_graph*graph;size_t consumer;}reference_walk;
@@ -134,11 +171,12 @@ typedef struct reference_walk{sync_graph*graph;size_t consumer;}reference_walk;
 static void add_reference(const of_phandle_args*args,const char*property,void*data){
 	reference_walk*walk=data;
 	sync_graph*graph=walk->graph;
-	if(graph->failed)return;
+	if(graph->error)return;
 	size_t source=node_index(graph,args->node.node);
-	if(source==NONE){graph->failed=true;return;}
-	if(!grow((void**)&graph->references,&graph->reference_capacity,
-		graph->reference_count,sizeof(*graph->references)))goto fail;
+	if(source==NONE){graph->error=EINVAL;return;}
+	graph->error=grow(graph,(void**)&graph->references,&graph->reference_capacity,
+		graph->reference_count,sizeof(*graph->references),SYNC_MAX_REFERENCES);
+	if(graph->error)return;
 	sync_reference*ref=&graph->references[graph->reference_count];
 	*ref=(sync_reference){.args=*args,.property=property,.consumer=walk->consumer,
 		.next=graph->nodes[source].references};
@@ -146,16 +184,14 @@ static void add_reference(const of_phandle_args*args,const char*property,void*da
 	graph->nodes[source].references=graph->reference_count++;
 	/* References to child resources also constrain their supplier device. */
 	for(size_t supplier=source;supplier!=NONE;supplier=graph->nodes[supplier].parent){
-		if(!grow((void**)&graph->edges,&graph->edge_capacity,
-			graph->edge_count,sizeof(*graph->edges)))goto fail;
+		graph->error=grow(graph,(void**)&graph->edges,&graph->edge_capacity,
+			graph->edge_count,sizeof(*graph->edges),SYNC_MAX_EDGES);
+		if(graph->error)return;
 		sync_node*from=&graph->nodes[supplier],*to=&graph->nodes[walk->consumer];
 		graph->edges[graph->edge_count]=(sync_edge){supplier,walk->consumer,
 			to->suppliers,from->consumers};
 		to->suppliers=from->consumers=graph->edge_count++;
 	}
-	return;
-fail:
-	graph->failed=true;
 }
 
 /* Collapse cycles once, then each binding visits only newly ready edges. */
@@ -213,7 +249,9 @@ static void graph_free(sync_graph*graph){
 	free(graph->components);free(graph->queue);free(graph);
 }
 
-static sync_graph*graph_create(fdt tree){
+static sync_graph*graph_create(fdt tree,int*error){
+	*error=ENOMEM;
+	if(fault(tree,1))return NULL;
 	sync_graph*graph=zalloc(sizeof(*graph));
 	if(!graph)return NULL;
 	graph->tree=tree;
@@ -221,7 +259,14 @@ static sync_graph*graph_create(fdt tree){
 	graph->generation=generation;
 	spinlock_unlock(&event_lock);
 	int off=-1;
-	while((off=fdt_next_node(tree,off,NULL))>=0)graph->count++;
+	if(fdt_check_header(tree)){*error=EINVAL;goto fail;}
+	if(fdt_totalsize(tree)>4*SYNC_MAX_STRUCT||fdt_size_dt_struct(tree)>SYNC_MAX_STRUCT||
+	   graph_count>=SYNC_MAX_GRAPHS){
+		*error=E2BIG;goto fail;
+	}
+	while((off=fdt_next_node(tree,off,NULL))>=0)
+		if(++graph->count>SYNC_MAX_NODES){*error=E2BIG;goto fail;}
+	if(off!=-FDT_ERR_NOTFOUND||!graph->count){*error=EINVAL;goto fail;}
 	graph->index_count=(size_t)fdt_size_dt_struct(tree)/4+1;
 	graph->indices=zalloc(graph->index_count*sizeof(*graph->indices));
 	graph->nodes=zalloc(graph->count*sizeof(*graph->nodes));
@@ -254,16 +299,22 @@ static sync_graph*graph_create(fdt tree){
 		if(at!=NONE&&graph->nodes[at].enabled)graph->nodes[at].bound=device_bound(dev);
 	}
 	device_bus_snapshot_put(snapshot,count);
-	for(size_t i=0;i<graph->count&&!graph->failed;i++){
+	size_t budget=SYNC_MAX_EDGES;
+	for(size_t i=0;i<graph->count&&!graph->error;i++){
 		if(!graph->nodes[i].enabled)continue;
 		of_node node={.fdt=&graph->tree,.node=graph->nodes[i].offset};
+		int length=0;
+		(void)fdt_getprop(tree,node.node,"power-domains",&length);
+		if(length>1024){graph->error=E2BIG;break;}
 		int refs=of_count_phandle_with_args(&node,"power-domains","#power-domain-cells");
-		if(refs<0&&refs!=-ENOENT){graph->failed=true;break;}
+		if(refs<0&&refs!=-ENOENT){graph->error=-refs;break;}
 		reference_walk walk={graph,i};
-		device_for_each_reference(&node,add_reference,&walk);
+		int r=device_for_each_reference_bounded(&node,add_reference,&walk,&budget);
+		if(r)graph->error=r;
 	}
-	if(graph->failed||!build_components(graph))goto fail;
-	graph_builds++;
+	if(graph->error){*error=graph->error;goto fail;}
+	if(!build_components(graph))goto fail;
+	graph_builds++,graph_count++;
 	return graph;
 fail:
 	graph_free(graph);
@@ -273,6 +324,7 @@ fail:
 static void slot_queue(sync_slot*slot){
 	if(slot->pending||slot->queued||slot->done)return;
 	slot->queued=true,slot->next=ready_slots,ready_slots=slot;
+	slot->epoch=__atomic_load_n(&epoch,__ATOMIC_ACQUIRE);
 }
 
 static void propagate(sync_graph*graph,size_t first,bool initial){
@@ -305,13 +357,43 @@ static void propagate(sync_graph*graph,size_t first,bool initial){
 	}
 }
 
+static void dependencies_free(device_sync_provider*provider){
+	while(provider->dependencies){
+		sync_dependency*dep=provider->dependencies;
+		provider->dependencies=dep->provider_next;
+		for(sync_dependency**at=&dep->component->listeners;*at;at=&(*at)->next)
+			if(*at==dep){*at=dep->next;break;}
+		free(dep);
+		dependency_count--;
+	}
+}
+
+static void provider_fallback(device_sync_provider*provider,int error){
+	dependencies_free(provider);
+	provider->fallback=true;
+	for(size_t i=0;i<provider->count;i++)provider->slots[i].pending=0;
+	dev_warn(provider->dev,"sync links: %s; using initial probe completion",strerror(error));
+}
+
+static void state_reset(void){
+	ready_slots=NULL,initializing=NULL;
+	for(device_sync_provider*p=providers;p;p=p->next){
+		dependencies_free(p);
+		p->graph=NULL,p->node_next=NULL,p->fallback=false;
+		p->init_next=initializing,initializing=p;
+		for(size_t i=0;i<p->count;i++)p->slots[i]=(sync_slot){.provider=p,.index=i};
+	}
+	while(graphs){sync_graph*g=graphs;graphs=g->next;graph_free(g);}
+	graph_count=0;
+}
+
 static void provider_init(device_sync_provider*provider){
 	sync_graph*graph=provider->graph;
 	size_t source=node_index(graph,provider->node);
-	if(source==NONE)return;
+	if(source==NONE){provider_fallback(provider,EINVAL);return;}
 	provider->bound=device_bound(provider->dev);
 	size_t owner=node_index(graph,provider->dev->of.node);
-	if(owner==NONE)return;
+	if(owner==NONE){provider_fallback(provider,EINVAL);return;}
 	provider->node_next=graph->nodes[owner].providers;
 	graph->nodes[owner].providers=provider;
 	for(size_t i=0;i<provider->count;i++)provider->slots[i].pending=1+!provider->bound;
@@ -320,8 +402,10 @@ static void provider_init(device_sync_provider*provider){
 		if(strcmp(ref->property,provider->property))continue;
 		size_t index=provider->xlate(&ref->args,provider->data);
 		if(index>=provider->count)continue;
-		sync_dependency*dep=malloc(sizeof(*dep));
-		if(!dep){log_warn("device sync: cannot track consumer");return;}
+		if(dependency_count>=SYNC_MAX_EDGES){provider_fallback(provider,E2BIG);return;}
+		sync_dependency*dep=fault(provider->tree,3)?NULL:malloc(sizeof(*dep));
+		if(!dep){provider_fallback(provider,ENOMEM);return;}
+		dependency_count++;
 		sync_component*component=&graph->components[graph->nodes[ref->consumer].component];
 		*dep=(sync_dependency){.slot=&provider->slots[index],.component=component,
 			.next=component->listeners,.provider_next=provider->dependencies};
@@ -338,33 +422,41 @@ static void sync_work_fn(work_struct*work){
 	(void)work;
 	(void)mutex_lock_uninterruptible(&sync_lock);
 	if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))goto out;
+	spinlock_lock(&event_lock);
+	sync_event*batch=events;
+	events=NULL,event_tail=&events,event_count=0;
+	bool failed=event_failed;
+	event_failed=false;
+	uint64_t current=epoch;
+	spinlock_unlock(&event_lock);
+	if(failed){
+		log_warn("device sync: event queue lost state; rebuilding firmware links");
+		state_reset();
+	}
 	while(initializing){
 		device_sync_provider*p=initializing;
 		initializing=p->init_next,p->init_next=NULL;
 		sync_graph*g;
 		for(g=graphs;g&&g->tree!=p->tree;g=g->next);
 		if(!g){
-			g=graph_create(p->tree);
-			if(!g){log_warn("device sync: cannot build firmware links");continue;}
+			int error;
+			g=graph_create(p->tree,&error);
+			if(!g){provider_fallback(p,error);continue;}
 			g->next=graphs,graphs=g;
 			propagate(g,0,true);
 		}
 		p->graph=g,g->users++;
 		provider_init(p);
 	}
-	spinlock_lock(&event_lock);
-	sync_event*batch=events;
-	events=NULL,event_tail=&events;
-	bool failed=event_failed;
-	spinlock_unlock(&event_lock);
 	while(batch){
 		sync_event*event=batch;
 		batch=event->next;
 		for(sync_graph*g=graphs;g;g=g->next){
-			if(g->tree!=event->tree||event->generation<=g->generation)continue;
+			if(event->epoch!=current||g->tree!=event->tree||event->generation<=g->generation)continue;
 			size_t at=node_index(g,event->node);
 			if(at==NONE||!g->nodes[at].enabled)break;
 			for(device_sync_provider*p=g->nodes[at].providers;p;p=p->node_next){
+				if(p->fallback)continue;
 				if(p->bound==event->bound)continue;
 				p->bound=event->bound;
 				for(size_t i=0;i<p->count;i++){
@@ -383,10 +475,15 @@ static void sync_work_fn(work_struct*work){
 		}
 		free(event);
 	}
+	for(device_sync_provider*p=providers;p;p=p->next)
+		if(p->fallback&&probe_complete&&device_bound(p->dev))
+			for(size_t i=0;i<p->count;i++)slot_queue(&p->slots[i]);
+	if(test_hold)goto out;
 	while(ready_slots){
 		sync_slot*slot=ready_slots;
 		ready_slots=slot->next,slot->next=NULL,slot->queued=false;
-		if(slot->pending||slot->done||failed||!device_bound(slot->provider->dev))continue;
+		if(slot->pending||slot->done||slot->epoch!=__atomic_load_n(&epoch,__ATOMIC_ACQUIRE)||
+		   !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!device_bound(slot->provider->dev))continue;
 		slot->done=true;
 		sync_calls++;
 		slot->provider->sync(slot->index,slot->provider->data);
@@ -398,14 +495,19 @@ out:
 device_sync_provider*device_sync_register(device*dev,of_node*node,
 	const char*property,size_t count,device_sync_xlate xlate,
 	device_sync_callback sync,void*data){
-	if(!dev||!node||!of_node_get_fdt(node)||!count||!xlate||!sync||!property)return NULL;
-	if(count>(SIZE_MAX-sizeof(device_sync_provider))/sizeof(sync_slot))return NULL;
-	device_sync_provider*p=zalloc(sizeof(*p)+count*sizeof(sync_slot));
-	if(!p)return NULL;
+	if(!dev||!node||!of_node_get_fdt(node)||!count||!xlate||!sync||!property){errno=EINVAL;return NULL;}
+	if(count>SYNC_MAX_SLOTS){errno=E2BIG;return NULL;}
+	device_sync_provider*p=fault(of_node_get_fdt(node),5)?NULL:zalloc(sizeof(*p)+count*sizeof(sync_slot));
+	if(!p){errno=ENOMEM;return NULL;}
 	p->dev=dev,p->tree=of_node_get_fdt(node),p->node=node->node;
 	p->property=property,p->count=count,p->xlate=xlate,p->sync=sync,p->data=data;
 	for(size_t i=0;i<count;i++)p->slots[i]=(sync_slot){.provider=p,.index=i};
 	(void)mutex_lock_uninterruptible(&sync_lock);
+	if(provider_count>=SYNC_MAX_PROVIDERS||slot_count+count>SYNC_MAX_SLOTS){
+		mutex_unlock(&sync_lock);
+		free(p);errno=E2BIG;return NULL;
+	}
+	provider_count++,slot_count+=count;
 	p->next=providers,providers=p;
 	p->init_next=initializing,initializing=p;
 	mutex_unlock(&sync_lock);
@@ -422,13 +524,7 @@ void device_sync_unregister(device_sync_provider*provider){
 	}
 	for(device_sync_provider**at=&providers;*at;at=&(*at)->next)
 		if(*at==provider){*at=provider->next;break;}
-	while(provider->dependencies){
-		sync_dependency*dep=provider->dependencies;
-		provider->dependencies=dep->provider_next;
-		for(sync_dependency**at=&dep->component->listeners;*at;at=&(*at)->next)
-			if(*at==dep){*at=dep->next;break;}
-		free(dep);
-	}
+	dependencies_free(provider);
 	for(device_sync_provider**at=&initializing;*at;at=&(*at)->init_next)
 		if(*at==provider){*at=provider->init_next;break;}
 	sync_graph*g=provider->graph;
@@ -441,20 +537,33 @@ void device_sync_unregister(device_sync_provider*provider){
 		for(sync_graph**at=&graphs;*at;at=&(*at)->next)
 			if(*at==g){*at=g->next;break;}
 		graph_free(g);
+		graph_count--;
 	}
+	provider_count--,slot_count-=provider->count;
 	free(provider);
 	mutex_unlock(&sync_lock);
 }
 
 void device_sync_enable(bool state){
+	spinlock_lock(&event_lock);
 	__atomic_store_n(&enabled,state,__ATOMIC_RELEASE);
-	if(state)schedule_work(&sync_work);
-	else flush_work(&sync_work);
+	if(!state)__atomic_add_fetch(&epoch,1,__ATOMIC_RELEASE);
+	spinlock_unlock(&event_lock);
+	if(state){schedule_work(&sync_work);return;}
+	flush_work(&sync_work);
+	(void)mutex_lock_uninterruptible(&sync_lock);
+	spinlock_lock(&event_lock);
+	sync_event*batch=events;
+	events=NULL,event_tail=&events,event_count=0,event_failed=false;
+	spinlock_unlock(&event_lock);
+	while(batch){sync_event*event=batch;batch=event->next;free(event);}
+	state_reset();
+	mutex_unlock(&sync_lock);
 }
 
 void device_sync_flush(void){flush_work(&sync_work);}
 
-static void sync_boot(void){device_sync_enable(true);}
+static void sync_boot(void){probe_complete=true;device_sync_enable(true);}
 REGISTER_PROBE_INIT(sync_boot);
 
 
@@ -462,4 +571,26 @@ void device_sync_test_counts(size_t*builds,size_t*edges,size_t*calls){
 	(void)mutex_lock_uninterruptible(&sync_lock);
 	*builds=graph_builds,*edges=edge_visits,*calls=sync_calls;
 	mutex_unlock(&sync_lock);
+}
+
+void device_sync_test_fail(fdt tree,unsigned stage){
+	(void)mutex_lock_uninterruptible(&sync_lock);
+	__atomic_store_n(&fault_tree,tree,__ATOMIC_RELEASE);
+	__atomic_store_n(&fault_skip,stage==3?1:0,__ATOMIC_RELEASE);
+	__atomic_store_n(&fault_stage,stage,__ATOMIC_RELEASE);
+	mutex_unlock(&sync_lock);
+}
+
+void device_sync_test_hold(bool hold){
+	(void)mutex_lock_uninterruptible(&sync_lock);
+	test_hold=hold;
+	mutex_unlock(&sync_lock);
+	if(!hold&&__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))schedule_work(&sync_work);
+}
+
+void device_sync_test_probe_complete(bool complete){
+	(void)mutex_lock_uninterruptible(&sync_lock);
+	probe_complete=complete;
+	mutex_unlock(&sync_lock);
+	if(complete&&__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))schedule_work(&sync_work);
 }

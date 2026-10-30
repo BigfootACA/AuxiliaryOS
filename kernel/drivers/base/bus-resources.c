@@ -18,7 +18,15 @@ static device*find_supplier(of_node*node,void*data){
 	return NULL;
 }
 
-static void for_each_reference(of_node*node,device_reference_fn fn,void*data,bool unique){
+static int reference_budget(size_t*budget,size_t index,int length){
+	if(!budget)return 0;
+	if(length<0||length%4)return EINVAL;
+	if(length>1024||index>=*budget)return E2BIG;
+	*budget-=index+1;
+	return 0;
+}
+
+static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool unique,size_t*budget){
 	static const struct{const char*list,*cells;} refs[]={
 		{"clocks","#clock-cells"},{"assigned-clocks","#clock-cells"},
 		{"resets","#reset-cells"},{"power-domains","#power-domain-cells"},
@@ -27,22 +35,29 @@ static void for_each_reference(of_node*node,device_reference_fn fn,void*data,boo
 		{"pwms","#pwm-cells"},{"io-channels","#io-channel-cells"},
 		{"interrupts-extended","#interrupt-cells"},
 	};
-	if(!of_node_get_fdt(node))return;
-	for(unsigned i=0;i<ARRAY_SIZE(refs);i++)for(int n=0;;n++){
-		of_phandle_args args;
-		if(of_parse_phandle_with_args(node,refs[i].list,refs[i].cells,n,&args))break;
-		bool duplicate=false;
-		if(unique)for(int old=0;old<n;old++){
-			of_phandle_args previous;
-			if(of_parse_phandle_with_args(node,refs[i].list,refs[i].cells,old,&previous))break;
-			if(previous.node.node==args.node.node&&of_node_get_fdt(&previous.node)==of_node_get_fdt(&args.node)){
-				duplicate=true;
-				break;
-			}
-		}
-		if(!duplicate)fn(&args,refs[i].list,data);
-	}
 	fdt tree=of_node_get_fdt(node);
+	if(!tree)return ENODEV;
+	for(unsigned i=0;i<ARRAY_SIZE(refs);i++){
+		int length=0;
+		if(budget&&!fdt_getprop(tree,node->node,refs[i].list,&length))continue;
+		for(int n=0;;n++){
+			of_phandle_args args;
+			int r=reference_budget(budget,n,length);
+			if(r)return r;
+			r=of_parse_phandle_with_args(node,refs[i].list,refs[i].cells,n,&args);
+			if(r){if(budget&&r!=ENOENT)return r;break;}
+			bool duplicate=false;
+			if(unique)for(int old=0;old<n;old++){
+				of_phandle_args previous;
+				if(of_parse_phandle_with_args(node,refs[i].list,refs[i].cells,old,&previous))break;
+				if(previous.node.node==args.node.node&&of_node_get_fdt(&previous.node)==of_node_get_fdt(&args.node)){
+					duplicate=true;
+					break;
+				}
+			}
+			if(!duplicate)fn(&args,refs[i].list,data);
+		}
+	}
 	int off;
 	fdt_for_each_property_offset(off,tree,node->node){
 		int len;
@@ -57,13 +72,19 @@ static void for_each_reference(of_node*node,device_reference_fn fn,void*data,boo
 		if(gpio){
 			for(int index=0;;index++){
 				of_phandle_args args;
-				if(of_parse_phandle_with_args(node,name,"#gpio-cells",index,&args))break;
+				int r=reference_budget(budget,index,len);
+				if(r)return r;
+				r=of_parse_phandle_with_args(node,name,"#gpio-cells",index,&args);
+				if(r){if(budget&&r!=ENOENT)return r;break;}
 				fn(&args,name,data);
 			}
 		}else if(single||pin){
 			for(int index=0;index<(single?1:len/4);index++){
 				of_phandle_args args;
-				if(of_parse_phandle_with_fixed_args(node,name,0,index,&args))break;
+				int r=reference_budget(budget,index,len);
+				if(r)return r;
+				r=of_parse_phandle_with_fixed_args(node,name,0,index,&args);
+				if(r){if(budget&&r!=ENOENT)return r;break;}
 				fn(&args,name,data);
 			}
 		}
@@ -78,11 +99,16 @@ static void for_each_reference(of_node*node,device_reference_fn fn,void*data,boo
 		of_phandle_args args={.node=parent};
 		fn(&args,"interrupt-parent",data);
 	}
+	return 0;
 }
 
 
 void device_for_each_reference(of_node*node,device_reference_fn fn,void*data){
-	for_each_reference(node,fn,data,false);
+	(void)for_each_reference(node,fn,data,false,NULL);
+}
+
+int device_for_each_reference_bounded(of_node*node,device_reference_fn fn,void*data,size_t*budget){
+	return for_each_reference(node,fn,data,false,budget);
 }
 
 typedef struct supplier_walk{
@@ -102,7 +128,7 @@ static void supplier_reference(const of_phandle_args*args,const char*property,vo
 
 void device_for_each_supplier(device*dev,device_supplier_resolve resolve,void*resolve_data,device_supplier_fn fn,void*data){
 	supplier_walk walk={dev,resolve,resolve_data,fn,data};
-	for_each_reference(&dev->of,supplier_reference,&walk,true);
+	(void)for_each_reference(&dev->of,supplier_reference,&walk,true,NULL);
 }
 
 void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplier_fn fn,void*data){

@@ -139,8 +139,12 @@ int power_domain_provider_register(power_domain_provider*provider){
 		of_node node={.fdt=&tree,.node=provider->of_node_valid?provider->of_node:provider->dev->of.node};
 		provider->sync=device_sync_register(provider->dev,&node,"power-domains",
 			provider->num_domains,domain_sync_xlate,domain_sync_state,provider);
-		if(!provider->sync)
-			log_warn("%s: keeping boot state without consumer links",provider->dev->id);
+		if(!provider->sync){
+			int r=errno?:ENOMEM;
+			dev_err(provider->dev,"cannot register sync links: %s",strerror(r));
+			int cleanup=power_domain_provider_unregister(provider);
+			return cleanup?:r;
+		}
 		break;
 	}
 	return 0;

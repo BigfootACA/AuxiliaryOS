@@ -27,6 +27,7 @@ typedef void(*device_supplier_fn)(device*consumer,device*supplier,of_node*node,c
 typedef device*(*device_supplier_resolve)(of_node*node,void*data);
 typedef void(*device_reference_fn)(const of_phandle_args*args,const char*property,void*data);
 extern void device_for_each_reference(of_node*node,device_reference_fn fn,void*data);
+extern int device_for_each_reference_bounded(of_node*node,device_reference_fn fn,void*data,size_t*budget);
 extern void device_sync_state_changed(device*dev);
 extern void device_for_each_supplier(device*dev,device_supplier_resolve resolve,void*resolve_data,device_supplier_fn fn,void*data);
 extern void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplier_fn fn,void*data);
