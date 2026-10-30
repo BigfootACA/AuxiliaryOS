@@ -6867,7 +6867,14 @@ static void test_linux_devices(void){
 		S_ISCHR(st.st_mode)&&minor(st.st_rdev)==5,
 		"newfstatat follows a symbolic link"
 	);
-	check(do_open("/dev/ktest-zero",O_RDONLY|O_NOFOLLOW)<0,"O_NOFOLLOW refuses a final symbolic link");
+	check(
+		do_open("/dev/ktest-zero",O_RDONLY|O_NOFOLLOW)==-ELOOP,
+		"O_NOFOLLOW refuses a final symbolic link with ELOOP"
+	);
+	check(
+		do_open("/dev/ktest-zero",O_RDONLY|O_DIRECTORY|O_NOFOLLOW)==-ELOOP,
+		"O_DIRECTORY with O_NOFOLLOW still reports ELOOP"
+	);
 	fd=do_open("/dev/ktest-zero",O_PATH|O_NOFOLLOW);
 	check(fd>=0,"O_PATH with O_NOFOLLOW opens the link metadata");
 	if(fd>=0){

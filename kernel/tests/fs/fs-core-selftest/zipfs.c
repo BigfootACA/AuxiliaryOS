@@ -363,7 +363,7 @@ void test_zipfs(void){
 	check(file_get_mode(made)==(S_IFDIR|0555)&&file_get_times(made,&times)==0&&
 		!times.modify&&!times.access&&!times.change&&test_listing(made,made_names,1),
 		"zipfs: a synthetic directory has no invented timestamp");
-	if(file_open(NULL,&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_READ|FILE_NOFOLLOW)!=0){
+	if(file_open(NULL,&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_PATH|FILE_NOFOLLOW)!=0){
 		check(false,"zipfs: open a symlink without following it");
 		goto out;
 	}

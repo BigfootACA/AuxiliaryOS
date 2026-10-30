@@ -284,6 +284,16 @@ void test_special_nodes(void){
 		"a relative symbolic link follows to its device"
 	);
 	if(fo)file_unref(fo),fo=NULL;
+	check(
+		file_open(dev,&fo,"selftest-zero",FILE_READ|FILE_NOFOLLOW)==ELOOP,
+		"O_NOFOLLOW refuses a final symbolic link"
+	);
+	if(fo)file_unref(fo),fo=NULL;
+	check(
+		file_open(dev,&fo,"selftest-zero",FILE_READ|FILE_DIR|FILE_NOFOLLOW)==ELOOP,
+		"O_NOFOLLOW with O_DIRECTORY still reports ELOOP"
+	);
+	if(fo)file_unref(fo),fo=NULL;
 	if(file_open(dev,&node,"selftest-zero",FILE_PATH|FILE_NOFOLLOW)==0){
 		memzero(buff,sizeof(buff));
 		check(node->type==FILE_SYMLINK,"O_NOFOLLOW exposes the symbolic link itself");

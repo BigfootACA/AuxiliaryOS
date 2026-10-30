@@ -225,6 +225,12 @@ static int resolve(
 			r=SETERR(ELOOP);
 			goto fail;
 		}
+		/* O_NOFOLLOW refuses a final link unless O_PATH asks for the link. */
+		if(next->type==FILE_SYMLINK&&!*p&&
+		   has_bit(flag,FILE_NOFOLLOW)&&!has_bit(flag,FILE_PATH)){
+			r=SETERR(ELOOP);
+			goto fail;
+		}
 		if(next->type==FILE_SYMLINK&&!*p&&!has_bit(flag,FILE_NOFOLLOW)){
 			fs_driver*link_drv=file_driver(next);
 			if(link_drv&&link_drv->fs_open_link){
