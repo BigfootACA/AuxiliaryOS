@@ -71,6 +71,29 @@ bool netd_network_covers(const cJSON*existing,const cJSON*requested){
 	return true;
 }
 
+bool netd_route_is_default(const char*destination){
+	const char*slash,*at;
+	if(!destination)return false;
+	if(!strcmp(destination,"default"))return true;
+	slash=strchr(destination,'/');
+	if(!slash||!slash[1])return false;
+	for(at=slash+1;*at;at++)if(*at<'0'||*at>'9')return false;
+	for(at=slash+1;*at=='0';at++);
+	return !*at;
+}
+
+static cJSON*dhcp_client_config(const cJSON*network){
+	return cJSON_GetObjectItemCaseSensitive(network,"dhcp_client");
+}
+
+bool netd_dhcp_use_routes(const cJSON*network){
+	return net_json_bool(dhcp_client_config(network),"use_routes",true);
+}
+
+bool netd_dhcp_use_mtu(const cJSON*network){
+	return net_json_bool(dhcp_client_config(network),"use_mtu",true);
+}
+
 static unsigned type_metric(netd*n,const char*type){
 	cJSON*policy=cJSON_GetObjectItemCaseSensitive(n->config,"policy");
 	if(!strcmp(type,"wifi"))return (unsigned)net_json_int(policy,"wifi_metric",600,0,32766);
@@ -225,6 +248,20 @@ static uint64_t json_hash(const cJSON*value){
 	return hash;
 }
 
+static int set_lease_mtu(netd*n,netd_link*link,int mtu){
+	ipcbus_writer w;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"mtu");
+	ipcbus_write_int(&w,mtu);
+	ipcbus_write_map_end(&w);
+	r=call_link(n,link,"SetLink",&w,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
 static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	cJSON*profile_value,uint64_t generation){
 	cJSON*network=cJSON_GetObjectItemCaseSensitive(profile_value,"network");
@@ -237,7 +274,13 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	int metric=net_json_int(network,"metric",
 		(int)type_metric(n,profile?profile->type:"wired"),0,32766);
 	int r=0;
+	bool use_routes=netd_dhcp_use_routes(network);
+	bool use_mtu=netd_dhcp_use_mtu(network);
 	uint64_t valid=lease_valid(connection);
+	if(lease&&use_mtu){
+		int mtu=net_json_int(lease,"mtu",0,68,65535);
+		if(mtu&&(r=set_lease_mtu(n,link,mtu)))return r;
+	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	kernel_object(&w,link);
@@ -262,18 +305,18 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 			net_json_string(item,"destination","default"),
 			net_json_string(item,"gateway",NULL),
 			net_json_int(item,"metric",metric,0,32766),0);
-	if(lease&&!net_json_bool(network,"never_default",false)){
+	if(use_routes&&lease&&!net_json_bool(network,"never_default",false)){
 		cJSON*routers=cJSON_GetObjectItemCaseSensitive(lease,"routers");
 		if(cJSON_IsArray(routers)&&routers->child)
 			r=write_route(&w,"default",routers->child->valuestring,metric,
 				valid);
 	}
-	for(cJSON*item=lease_routes?lease_routes->child:NULL;item&&!r;
+	for(cJSON*item=use_routes&&lease_routes?lease_routes->child:NULL;item&&!r;
 	    item=item->next)
 		if(cJSON_IsObject(item)){
 			const char*destination=net_json_string(item,"destination",
 				"default");
-			if(!strcmp(destination,"default")&&
+			if(netd_route_is_default(destination)&&
 			   net_json_bool(network,"never_default",false))continue;
 			r=write_route(&w,destination,
 				net_json_string(item,"gateway",NULL),

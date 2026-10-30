@@ -160,6 +160,28 @@ int test_profile(void){
 		"require DHCP when dhcp-wait is enabled");
 	test_check(&r,!accepts_mutation(config,bad_ipv6_mtu),
 		"require an IPv6-safe MTU when IPv6 is required");
+	{
+		cJSON*net=cJSON_CreateObject();
+		cJSON*client=cJSON_CreateObject();
+		test_check(&r,net&&client,"allocate DHCP option test objects");
+		if(net&&client){
+			cJSON_AddItemToObject(net,"dhcp_client",client);
+			test_check(&r,netd_dhcp_use_routes(net)&&netd_dhcp_use_mtu(net),
+				"use DHCP routes and MTU by default");
+			cJSON_AddBoolToObject(client,"use_routes",false);
+			cJSON_AddBoolToObject(client,"use_mtu",false);
+			test_check(&r,!netd_dhcp_use_routes(net)&&!netd_dhcp_use_mtu(net),
+				"honor DHCP route and MTU opt-outs");
+		}else cJSON_Delete(client);
+		cJSON_Delete(net);
+	}
+	test_check(&r,netd_route_is_default("default")&&
+		netd_route_is_default("0.0.0.0/0")&&
+		netd_route_is_default("::/0")&&
+		!netd_route_is_default("0.0.0.0/1")&&
+		!netd_route_is_default("192.0.2.0/24")&&
+		!netd_route_is_default("defaults")&&!netd_route_is_default(NULL),
+		"recognize every zero-prefix default route");
 	cJSON_Delete(config);
 	printf("nettools profile test: %s\n",r.failed?"failed":"passed");
 	return (int)r.failed;

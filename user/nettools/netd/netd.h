@@ -201,6 +201,9 @@ extern int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 extern int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 	char*operation,size_t size);
 extern bool netd_network_covers(const cJSON*existing,const cJSON*requested);
+extern bool netd_route_is_default(const char*destination);
+extern bool netd_dhcp_use_routes(const cJSON*network);
+extern bool netd_dhcp_use_mtu(const cJSON*network);
 extern int netd_operation(netd*n,const char*connection,const char*state,
 	char*path,size_t size);
 extern int netd_operation_finish(netd*n,netd_connection*connection,
