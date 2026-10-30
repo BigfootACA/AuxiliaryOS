@@ -32,6 +32,12 @@ typedef struct httpd_response{
 typedef ssize_t(*httpd_read_fn)(httpd_connection*,void*,size_t);
 typedef ssize_t(*httpd_write_fn)(httpd_connection*,const void*,size_t);
 
+typedef struct httpd_auth_client{
+	char address[HTTPD_MAX_ADDRESS];
+	uint64_t window;
+	unsigned failures;
+}httpd_auth_client;
+
 struct httpd_connection{
 	int fd;
 	httpd_read_fn transport_read;
@@ -61,6 +67,8 @@ struct httpd_server{
 	httpd_config*config;
 	uint64_t reconnect_at;
 	unsigned reconnect_delay;
+	unsigned script_workers;
+	httpd_auth_client*auth_clients;
 	bool dirty,running;
 };
 
@@ -513,8 +521,8 @@ static const char*request_header(const httpd_request*request,const char*name){
 }
 
 static bool equal_secret(const unsigned char*a,size_t an,const unsigned char*b,size_t bn){
-	unsigned char difference=(unsigned char)(an^bn);
-	for(size_t i=0;i<an;i++)difference|=(unsigned char)(a[i]^(i<bn?b[i]:0));
+	size_t difference=an^bn;
+	for(size_t i=0;i<an;i++)difference|=(size_t)(a[i]^(i<bn?b[i]:0));
 	return difference==0;
 }
 
@@ -581,13 +589,15 @@ bool httpd_route_authorized(
 		return value&&secret_matches(bus,auth,value,strlen(value));
 	}
 	if(!strcmp(auth->type,"basic")){
-		unsigned char decoded[HTTPD_MAX_AUTH*2];
+		unsigned char decoded[HTTPD_MAX_AUTH*2+1];
 		size_t length=0;
 		const unsigned char*colon;
 		if(challenge)*challenge="Basic realm=\"httpd\"";
 		value=request_header(request,"authorization");
 		if(!value||strncasecmp(value,"Basic ",6)||
-			!base64_decode(value+6,decoded,sizeof(decoded),&length))return false;
+			!base64_decode(value+6,decoded,sizeof(decoded)-1,&length))return false;
+		if(memchr(decoded,0,length))return false;
+		decoded[length]=0;
 		colon=memchr(decoded,':',length);
 		if(!colon)return false;
 		if(strlen(auth->user)!=colon-decoded||
@@ -595,6 +605,35 @@ bool httpd_route_authorized(
 		return secret_matches(bus,auth,(const char*)colon+1,length-(size_t)(colon-decoded)-1);
 	}
 	return false;
+}
+
+static httpd_auth_client*auth_client_find(httpd_server*server,const char*address,
+	uint64_t now,bool create){
+	if(!server->auth_clients)return NULL;
+	httpd_auth_client*oldest=&server->auth_clients[0];
+	for(size_t i=0;i<HTTPD_AUTH_CLIENTS;i++){
+		httpd_auth_client*client=&server->auth_clients[i];
+		if(client->window&&now-client->window>=HTTPD_AUTH_WINDOW)
+			*client=(httpd_auth_client){0};
+		if(!client->address[0]&&create)return client;
+		if(client->address[0]&&!strcmp(client->address,address))return client;
+		if(client->window<oldest->window)oldest=client;
+	}
+	return create?oldest:NULL;
+}
+
+static bool auth_client_allowed(httpd_server*server,const char*address){
+	httpd_auth_client*client=auth_client_find(server,address,monotonic_ms(),true);
+	return client&&client->failures<HTTPD_AUTH_FAILURES;
+}
+
+static void auth_client_result(httpd_server*server,const char*address,bool success){
+	httpd_auth_client*client=auth_client_find(server,address,monotonic_ms(),true);
+	if(!client)return;
+	if(success){*client=(httpd_auth_client){0};return;}
+	copy_string(client->address,sizeof(client->address),address);
+	client->window=monotonic_ms();
+	client->failures++;
 }
 
 static int hex_value(unsigned char c){
@@ -1243,7 +1282,10 @@ static void dispatch_response(httpd_connection*connection,httpd_server*server){
 		connection_prepare_response(connection,route);return;
 	}
 	const char*challenge=NULL;
-	if(!httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge)){
+	bool authorized=auth_client_allowed(server,connection->client)&&
+		httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge);
+	auth_client_result(server,connection->client,authorized);
+	if(!authorized){
 		response_reset(&connection->response);connection->response.status=401;
 		if(challenge)response_add(&connection->response,"WWW-Authenticate",challenge);
 		connection->response.body=(const unsigned char*)"unauthorized\n";
@@ -1704,6 +1746,8 @@ static bool server_reload(httpd_server*server){
 	bool reopen=!old||server->listener_count!=config->listener_count||
 		!listeners_equal(old,config);
 	server->config=config;server->dirty=false;
+	memset(server->auth_clients,0,
+		sizeof(*server->auth_clients)*HTTPD_AUTH_CLIENTS);
 	if(old)httpd_config_unref(old);
 	if(reopen&&!server_listeners_open(server)){
 		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
@@ -1712,20 +1756,24 @@ static bool server_reload(httpd_server*server){
 	return true;
 }
 
-static void connection_remote(int fd,char*text,size_t size){
+static void connection_remote(int fd,char*client,size_t client_size,char*text,size_t size){
 	struct sockaddr_storage address;
 	socklen_t length=sizeof(address);
 	if(getpeername(fd,(struct sockaddr*)&address,&length)<0){copy_string(text,size,"unknown");return;}
 	if(address.ss_family==AF_INET){
 		char host[INET_ADDRSTRLEN];
 		struct sockaddr_in*in=(struct sockaddr_in*)&address;
-		if(inet_ntop(AF_INET,&in->sin_addr,host,sizeof(host)))
-			snprintf(text,size,"%s:%u",host,ntohs(in->sin_port));else copy_string(text,size,"unknown");
+		if(inet_ntop(AF_INET,&in->sin_addr,host,sizeof(host))){
+			copy_string(client,client_size,host);
+			snprintf(text,size,"%s:%u",host,ntohs(in->sin_port));
+		}else copy_string(text,size,"unknown");
 	}else if(address.ss_family==AF_INET6){
 		char host[INET6_ADDRSTRLEN];
 		struct sockaddr_in6*in6=(struct sockaddr_in6*)&address;
-		if(inet_ntop(AF_INET6,&in6->sin6_addr,host,sizeof(host)))
-			snprintf(text,size,"[%s]:%u",host,ntohs(in6->sin6_port));else copy_string(text,size,"unknown");
+		if(inet_ntop(AF_INET6,&in6->sin6_addr,host,sizeof(host))){
+			copy_string(client,client_size,host);
+			snprintf(text,size,"[%s]:%u",host,ntohs(in6->sin6_port));
+		}else copy_string(text,size,"unknown");
 	}else copy_string(text,size,"unknown");
 }
 
@@ -1743,7 +1791,8 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 	connection->transport_read=plain_read;connection->transport_write=plain_write;
 	connection->state=CONN_HEADER;connection->response.body_fd=-1;
 	connection->header_deadline=monotonic_ms()+server->config->timeout_ms;
-	connection_remote(fd,connection->remote,sizeof(connection->remote));
+	connection_remote(fd,connection->client,sizeof(connection->client),
+		connection->remote,sizeof(connection->remote));
 	return connection;
 }
 
@@ -1913,6 +1962,7 @@ int httpd_main(int argc,char**argv){
 	sigemptyset(&action.sa_mask);
 	sigaction(SIGINT,&action,NULL);sigaction(SIGTERM,&action,NULL);
 	signal(SIGPIPE,SIG_IGN);
+	if(!(server.auth_clients=calloc(HTTPD_AUTH_CLIENTS,sizeof(*server.auth_clients))))return -1;
 	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)server.listeners[i]=-1;
 	if(!server_connect(&server)){
 		server.reconnect_delay=1000U;
@@ -1923,5 +1973,6 @@ int httpd_main(int argc,char**argv){
 	int result=httpd_loop(&server);
 	if(server.config)httpd_config_unref(server.config);
 	server_disconnect(&server);
+	free(server.auth_clients);
 	return result;
 }

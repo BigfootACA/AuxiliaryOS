@@ -22,6 +22,8 @@
 #define HTTPD_TEST_IPV6 "::1"
 #define HTTPD_TEST_PORT "18080"
 #define HTTPD_TEST_PORT6 "18081"
+#define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
+#define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 
 typedef struct test_response{
 	char head[8192];
@@ -239,6 +241,40 @@ static bool config_root_string(int bus){
 fail:
 	ipcbus_value_free(root);
 	return false;
+}
+
+static bool config_basic_secret(int bus){
+	ipcbus_value*root=config_value(false),*routes,*route,*auth;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=ipcbus_value_get(routes,"basic");
+	auth=ipcbus_value_map();
+	if(!routes||!route||!auth||!map_string(auth,"type","basic")||
+		!map_string(auth,"user","u")||!map_string(auth,"secret",HTTPD_TEST_SECRET)||
+		!map_set(route,"auth",auth))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
+}
+
+static bool make_test_secret(int bus){
+	if(!make_directory(HTTPD_TEST_SECRET_DIR)||chmod(HTTPD_TEST_SECRET_DIR,0700)<0){
+		printf("httpd selftest: private secret directory: %s\n",strerror(errno));
+		return false;
+	}
+	if(conf_secret_open(bus,HTTPD_TEST_SECRET ".db",HTTPD_TEST_SECRET ".key",true)<0){
+		int error=errno,status=0;
+		conf_secret_status(bus,&status);
+		printf("httpd selftest: open secret store: %s (status %d, uid %u)\n",
+			strerror(error),status,(unsigned)getuid());
+		return false;
+	}
+	if(conf_secret_set(bus,HTTPD_TEST_SECRET,CONF_SECRET_PASSWORD,"pass",4)<0){
+		printf("httpd selftest: set secret: %s\n",strerror(errno));
+		return false;
+	}
+	return true;
 }
 
 static int reader_fill(test_reader*reader){
@@ -667,6 +703,16 @@ static void test_keepalive_and_scripts(void){
 		response_a.body&&!strcmp((char*)response_a.body,"py-engine");
 	if(!python_ok)dump_response("python", &response_a);
 	check(python_ok,"Python route accepts a bearer token");
+	char padded_token[512]="Bearer sekret";
+	memset(padded_token+13,'x',sizeof(padded_token)-14);
+	padded_token[sizeof(padded_token)-1]=0;
+	char padded_request[1024];
+	snprintf(padded_request,sizeof(padded_request),
+		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: %s\r\n"
+		"Connection: close\r\n\r\n",padded_token);
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,padded_request,false,
+		&response_a)==0&&response_a.status==401,
+		"token with matching prefix and extra bytes is rejected");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /custom-js HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405&&
@@ -888,6 +934,41 @@ static void test_auth_inheritance(int bus){
 		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==200,
 		"string root route accepts inherited credentials");
+	if(secret_up){
+		check(config_basic_secret(bus),"publish basic authentication with a confd secret");
+		static const char *secret_ok=
+			"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+			"Content-Length: 0\r\nConnection: close\r\n\r\n";
+		check(wait_status(secret_ok,200,10000),
+			"basic authentication passes a terminated confd password");
+		static const char *secret_bad=
+			"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpiYWQ=\r\n"
+			"Content-Length: 0\r\nConnection: close\r\n\r\n";
+		static const char *secret_nul=
+			"POST /basic HTTP/1.1\r\nHost: test\r\n"
+			"Authorization: Basic dTpwYXNzAGp1bms=\r\n"
+			"Content-Length: 0\r\nConnection: close\r\n\r\n";
+		bool limited=true;
+		for(unsigned i=0;i<HTTPD_AUTH_FAILURES;i++)
+			limited=limited&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,secret_bad,false,
+				&response_a)==0&&response_a.status==401;
+		check(request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,secret_nul,false,
+			&response_a)==0&&response_a.status==401,
+			"basic authentication rejects embedded NUL bytes");
+		check(limited,"repeated basic failures are rejected");
+		check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,secret_ok,false,
+			&response_a)==0&&response_a.status==401,
+			"failed client is rate limited before confd account lockout");
+		check(request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,secret_ok,false,
+			&response_a)==0&&response_a.status==200,
+			"another client can still authenticate while one client is limited");
+	}else{
+		skip("basic authentication with a confd secret");
+		skip("basic authentication rejects embedded NUL bytes");
+		skip("repeated basic failures are rejected");
+		skip("failed client is rate limited before confd account lockout");
+		skip("another client can still authenticate while one client is limited");
+	}
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
 	check(wait_status(static_auth,200,10000),"restored policy removes inherited auth");
 }
