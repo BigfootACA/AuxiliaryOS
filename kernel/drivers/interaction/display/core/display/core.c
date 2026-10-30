@@ -284,6 +284,7 @@ static int display_clients_remove(device*dev){
 	while(client){
 		flags=spinlock_lock_irqsave(&display_client_lock);
 		previous=client->previous;
+		/* Keep the next client alive until its own callback takes over. */
 		if(previous)previous->active++;
 		spinlock_unlock_irqrestore(&display_client_lock,flags);
 		r=0;
@@ -293,7 +294,7 @@ static int display_clients_remove(device*dev){
 		}
 		flags=spinlock_lock_irqsave(&display_client_lock);
 		client->active--;
-		if(previous)previous->active--;
+		if(r&&r!=EBUSY&&r!=EAGAIN&&previous)previous->active--;
 		spinlock_unlock_irqrestore(&display_client_lock,flags);
 		if(r&&r!=EBUSY&&r!=EAGAIN)return r;
 		if(r&&!result)result=r;

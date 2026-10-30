@@ -260,6 +260,7 @@ display_driver display_hardware_test_driver={
 typedef struct display_client_test_state{
 	device*dev;
 	display_layer*layer;
+	display_client*self;
 	void*buffer;
 	size_t buffer_size;
 	unsigned added;
@@ -267,9 +268,11 @@ typedef struct display_client_test_state{
 	unsigned block_at;
 	unsigned depth;
 	unsigned reentered;
+	int remove_unregister_result;
 	bool recursive;
 	bool reenter;
 	bool fail_remove;
+	bool remove_unregister_self;
 	completion entered;
 	completion release;
 }display_client_test_state;
@@ -340,6 +343,10 @@ static int display_test_blocker_added(device*dev){
 static int display_test_client_removed_common(display_client_test_state*client,device*dev){
 	if(!client||client->dev!=dev)RET(ENODEV);
 	client->removed++;
+	if(client->remove_unregister_self&&client->self){
+		client->remove_unregister_result=display_client_unregister(client->self);
+		client->remove_unregister_self=false;
+	}
 	if(client->fail_remove){
 		client->fail_remove=false;
 		RET(EAGAIN);
@@ -701,6 +708,62 @@ static void test_display_client_reentrant(void){
 	display_client_blocker_test=NULL;
 }
 
+static void test_display_client_unregister_callback(void){
+	uint8_t output[16],layer[16],blocker_layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.self=&display_test_client,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+		.remove_unregister_self=true,
+	};
+	display_client_test_state blocker={
+		.dev=&dev,
+		.buffer=blocker_layer,
+		.buffer_size=sizeof(blocker_layer),
+	};
+	(void)display_client_unregister(&display_test_client);
+	(void)display_client_unregister(&display_test_blocker_client);
+	display_client_test=&client;
+	display_client_blocker_test=&blocker;
+	check(
+		!display_client_register(&display_test_client)&&
+			!display_client_register(&display_test_blocker_client)&&
+			display_device_init(
+				&state.display,&dev,output,sizeof(output),state.modes,1,0
+			)==0&&client.added==1&&blocker.added==1&&client.layer&&blocker.layer,
+		"register two clients before re-entrant callback removal"
+	);
+	check(
+		display_device_unregister(&state.display)==0&&
+			client.removed==1&&blocker.removed==1&&
+			client.remove_unregister_result==EBUSY&&
+			display_test_client.active==0&&display_test_blocker_client.active==0&&
+			display_test_client.registered&&display_test_blocker_client.registered,
+		"a removed callback cannot unregister a client held by the display core"
+	);
+	check(
+		display_client_unregister(&display_test_client)==0&&
+			display_client_unregister(&display_test_blocker_client)==0&&
+			!display_test_client.registered&&!display_test_blocker_client.registered&&
+			display_test_client.active==0&&display_test_blocker_client.active==0,
+		"a rejected re-entrant unregister leaves the client removable"
+	);
+	display_client_test=NULL;
+	display_client_blocker_test=NULL;
+}
+
 void test_display_framework(void){
 	uint8_t buffer[64];
 	size_t index=SIZE_MAX,required=0;
@@ -807,6 +870,7 @@ void test_display_framework(void){
 	test_display_client_display_unregister_pending();
 	test_display_client_unregister_worker();
 	test_display_client_reentrant();
+	test_display_client_unregister_callback();
 }
 
 void test_display_software_layers(void){
