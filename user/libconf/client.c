@@ -13,12 +13,10 @@ int conf_request_ns(int bus,const char*method,const ipcbus_value*args,const char
 	if(out)*out=NULL;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	if(explicit_ns){ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,explicit_ns);}
-	else if(!ns&&argument_ns){
-		size_t length;
-		const char*name=ipcbus_value_as_string(argument_ns,&length);
-		if(!name||length){ipcbus_write_key(&writer,"ns");ipcbus_value_write(argument_ns,&writer);}
-	}
+	ipcbus_write_key(&writer,"ns");
+	if(explicit_ns)ipcbus_write_string(&writer,explicit_ns);
+	else if(ns||!argument_ns)ipcbus_write_string(&writer,"");
+	else ipcbus_value_write(argument_ns,&writer);
 	if(args)for(size_t i=0;i<ipcbus_value_count(args);i++){
 		const char*key=ipcbus_value_key_at(args,i);
 		const ipcbus_value*value;
@@ -50,7 +48,8 @@ static int conf_call_ns(int bus,const char*ns,const char*method,const char*path,
 	if(out)*out=NULL;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	if(ns&&*ns){ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,ns);}
+	ipcbus_write_key(&writer,"ns");
+	ipcbus_write_string(&writer,ns?ns:"");
 	if(path){
 		ipcbus_write_key(&writer,"path");
 		ipcbus_write_string(&writer,path);

@@ -429,6 +429,8 @@ static int app_child(int sync_fd,int ready_fd){
 	ipcbus_value_free(info);info=NULL;
 	if(!ns_int(bus,NULL,"/user-only",41))return 31;
 	if(!ns_int(bus,"","/user-only",41))return 34;
+	if(conf_set_ns(bus,"","/written-empty",ipcbus_value_int(45))<0||
+		!ns_int(bus,NULL,"/written-empty",45))return 35;
 	if(!ns_int(bus,NULL,"/system-only",42))return 32;
 	if(!ns_int(bus,NULL,"/app-only",43))return 33;
 	if(conf_set_ns(bus,NULL,"/written",ipcbus_value_int(44))<0||
