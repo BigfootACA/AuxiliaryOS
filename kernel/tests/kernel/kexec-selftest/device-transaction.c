@@ -242,9 +242,10 @@ static void test_drain_wait(void){
 	device_handoff_participant second={
 		.name="drain-wait-fast",.ops=&drain_wait_ops,.context=&fast
 	};
-	bool first_registered=!device_handoff_register(&first);
-	bool second_registered=first_registered&&!device_handoff_register(&second);
-	if(kexec_check(second_registered,"register devices for a bounded drain")){
+	/* Equal-phase participants drain in reverse registration order. */
+	bool second_registered=!device_handoff_register(&second);
+	bool first_registered=second_registered&&!device_handoff_register(&first);
+	if(kexec_check(first_registered,"register devices for a bounded drain")){
 		device_handoff_plan*plan=device_handoff_prepare();
 		if(kexec_check(plan!=NULL,"prepare the bounded drain participants")){
 			kexec_check(device_handoff_drain_timeout(plan,5)==ETIMEDOUT,
@@ -258,8 +259,8 @@ static void test_drain_wait(void){
 				"destroy the timed-out drain plan");
 		}
 	}
-	if(second_registered)(void)device_handoff_unregister(&second);
 	if(first_registered)(void)device_handoff_unregister(&first);
+	if(second_registered)(void)device_handoff_unregister(&second);
 }
 
 void kexec_test_device_transactions(void){
