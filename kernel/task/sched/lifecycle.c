@@ -163,9 +163,13 @@ static noreturn void task_exit_common(int code,int sig){
 			if(c->ppid!=t->tgid||c->tgid==t->tgid)continue;
 			if(!c->signals){
 				c->ppid=1;
+				c->ns_ppid = 1;
 				continue;
 			}
 			c->ppid=heir;
+			c->ns_ppid = heir ? task_pid_nr(
+				live_leader_locked(heir), pid_ns_active(c)
+			) : 0;
 			if(!heir){
 				c->detached=true;
 				continue;
