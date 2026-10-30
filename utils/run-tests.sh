@@ -781,14 +781,19 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	"service manager and boot gate regressions pass"
 
 TESTS=$((TESTS+1))
-if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
-	python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
-	say "  ok   bare and resource boots reach core and a working shell"
-else
-	echo "FAIL early-userspace"
-	cat "$LOGDIR/early-userspace.log"
-	FAILURES=$((FAILURES+1))
-fi
+case ",${RUN_TEST_GROUPS:-all}," in
+*,all,*|*,early-userspace,*)
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
+		say "  ok   bare and resource boots reach core and a working shell"
+	else
+		echo "FAIL early-userspace"
+		cat "$LOGDIR/early-userspace.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	;;
+*) TESTS=$((TESTS-1));;
+esac
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
@@ -896,6 +901,7 @@ fi
 
 # The full run supplies userspace behaviour while the short SMP run supplies
 # debug and verbose kernel diagnostics without tracing every userspace syscall.
+[ -f "$LOGDIR/all-smp1.log" ]||{ echo "FAIL: missing full-suite behavior log";exit 1; }
 cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
 cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
 cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
