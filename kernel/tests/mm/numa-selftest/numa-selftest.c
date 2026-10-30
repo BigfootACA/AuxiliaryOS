@@ -339,6 +339,108 @@ out:
 	free(slit);
 }
 
+static void test_node_id_bounds(void){
+	size_t storage_size=8192,srat_size=48+2*40;
+	fdt tree=zalloc(storage_size);
+	uint8_t*srat=acpi_fixture("SRAT",srat_size);
+	uint8_t*slit=NULL;
+	numa_builder_t*builder=NULL;
+	numa_topology_t*topology=NULL;
+	size_t slit_size=44+(size_t)NUMA_MAX_NODES*NUMA_MAX_NODES;
+	check(tree&&srat,"allocate node-id bound fixtures");
+	if(!tree||!srat)goto out;
+	check(fixture_start(tree,storage_size),"create a highest-node DT fixture");
+	check(fixture_memory(tree,"memory@10000000",NUMA_MAX_NODES-1U,
+		0x10000000,0x08000000)>=0&&
+		fixture_cpu(tree,"cpu@0",0,0)>=0,
+		"add the highest valid device-tree node id");
+	check(!numa_of_discover_tree(tree,&builder),"discover the highest valid DT id");
+	topology=numa_builder_finish(builder);
+	builder=NULL;
+	check(topology&&topology->nr_nodes==NUMA_MAX_NODES&&
+		topology->max_nid==(int)NUMA_MAX_NODES-1&&
+		nodemask_test(&topology->possible,NUMA_MAX_NODES-1U),
+		"the highest valid DT node id survives topology construction");
+	numa_topology_put(topology);
+	topology=NULL;
+
+	check(fixture_start(tree,storage_size),"create an out-of-range DT fixture");
+	check(fixture_memory(tree,"memory@10000000",NUMA_MAX_NODES,
+		0x10000000,0x08000000)>=0,
+		"add a device-tree node id one past the limit");
+	check(numa_of_discover_tree(tree,&builder)==EINVAL&&!builder,
+		"a device-tree node id past the limit is rejected");
+
+	srat_memory_entry(srat,48,NUMA_MAX_NODES-1U,0x10000000,0x08000000,1);
+	srat_memory_entry(srat,88,NUMA_MAX_NODES,0x20000000,0x08000000,1);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(builder&&!numa_srat_parse(srat,srat_size,NULL,0,builder)&&
+		builder->nr_memory==2,
+		"SRAT accepts sparse firmware node ids at the node-id limit");
+	topology=numa_builder_finish(builder);
+	builder=NULL;
+	check(topology&&topology->nr_nodes==2&&topology->max_nid==1&&
+		topology->nodes[0].pxm==NUMA_MAX_NODES-1U&&
+		topology->nodes[1].pxm==NUMA_MAX_NODES,
+		"sparse SRAT firmware ids compact into kernel node ids");
+	numa_topology_put(topology);
+	topology=NULL;
+
+	slit=zalloc(slit_size);
+	check(slit!=NULL,"allocate a full-size SLIT fixture");
+	if(slit){
+		memcpy(slit,"SLIT",4);
+		put_u32(slit+4,(uint32_t)slit_size);
+		put_u64(slit+36,NUMA_MAX_NODES);
+		for(unsigned from=0;from<NUMA_MAX_NODES;from++)
+			for(unsigned to=0;to<NUMA_MAX_NODES;to++)
+				slit[44+(size_t)from*NUMA_MAX_NODES+to]=
+					from==to?NUMA_DIST_LOCAL:20;
+		free(srat);
+		srat=acpi_fixture("SRAT",srat_size);
+		check(srat!=NULL,"reallocate the SLIT SRAT fixture");
+		if(!srat)goto out;
+		srat_memory_entry(srat,48,0,0x10000000,0x08000000,1);
+		srat_memory_entry(srat,88,NUMA_MAX_NODES-1U,0x20000000,0x08000000,1);
+		builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+		check(builder&&!numa_srat_parse(srat,srat_size,NULL,0,builder)&&
+			!numa_slit_parse(slit,slit_size,builder)&&
+			builder->nr_distance==2,
+			"a SLIT with the maximum node count is accepted");
+		numa_builder_abort(builder);
+		builder=NULL;
+		free(slit);
+		slit=NULL;
+	}
+
+	slit_size=44+(size_t)(NUMA_MAX_NODES+1U)*(NUMA_MAX_NODES+1U);
+	slit=zalloc(slit_size);
+	check(slit!=NULL,"allocate an oversized SLIT fixture");
+	if(slit){
+		memcpy(slit,"SLIT",4);
+		put_u32(slit+4,(uint32_t)slit_size);
+		put_u64(slit+36,NUMA_MAX_NODES+1U);
+		for(unsigned from=0;from<=NUMA_MAX_NODES;from++)
+			for(unsigned to=0;to<=NUMA_MAX_NODES;to++)
+				slit[44+(size_t)from*(NUMA_MAX_NODES+1U)+to]=
+					from==to?NUMA_DIST_LOCAL:20;
+		builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+		check(builder&&!numa_slit_parse(slit,slit_size,builder)&&
+			builder->nr_distance==0,
+			"a SLIT with one node too many falls back to defaults");
+		numa_builder_abort(builder);
+		builder=NULL;
+		free(slit);
+		slit=NULL;
+	}
+out:
+	numa_builder_abort(builder);
+	numa_topology_put(topology);
+	free(srat);
+	free(slit);
+	free(tree);
+}
+
 static void test_of_discovery(void){
 	size_t storage_size=8192;
 	fdt tree=zalloc(storage_size);
@@ -496,6 +598,7 @@ void test_numa(void){
 	test_rejection();
 	test_of_discovery();
 	test_acpi_discovery();
+	test_node_id_bounds();
 	test_locality();
 	test_snapshot();
 }
