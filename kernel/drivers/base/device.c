@@ -796,6 +796,33 @@ size_t device_probe_all(void){
 	return device_probe_all_locked();
 }
 
+static bool device_descends_from(device*dev,device*root){
+	for(dev=dev?dev->parent:NULL;dev;dev=dev->parent)
+		if(dev==root)return true;
+	return false;
+}
+
+/* Probe devices created below a running parent after the boot pass ended. */
+size_t device_probe_subtree(device*root){
+	device**devices=NULL;
+	size_t total=0,cnt=0;
+	bool cont;
+	if(!root)return 0;
+	do{
+		cont=false;
+		free(devices);
+		devices=device_snapshot(&total);
+		for(size_t i=0;i<total;i++){
+			device*dev=devices[i];
+			if(!dev||!dev->driver||dev==root||!device_descends_from(dev,root))continue;
+			if(dev->status!=DEVICE_STOPPED&&dev->status!=DEVICE_DEFERRED)continue;
+			if(probe_one(dev))cont=true,cnt++;
+		}
+	}while(cont);
+	free(devices);
+	return cnt;
+}
+
 fdt device_get_fdt_locked(device*dev){
 	return of_node_get_fdt(&dev->of);
 }

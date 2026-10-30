@@ -16,11 +16,13 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-dt.h>
+#include"../../drivers/base/bus-private.h"
 
 typedef struct driver_lifecycle_state{
 	unsigned probes;
 	unsigned removes;
 	unsigned remove_failures;
+	int probe_error;
 	bool remove_locked;
 	bool remove_published;
 }driver_lifecycle_state;
@@ -29,7 +31,7 @@ static int driver_lifecycle_probe(device*dev){
 	driver_lifecycle_state*state=dev?dev->data:NULL;
 	if(!state)return EINVAL;
 	state->probes++;
-	return 0;
+	return state->probe_error;
 }
 
 static int driver_lifecycle_remove(device*dev){
@@ -194,6 +196,8 @@ out:
 
 static int driver_lifecycle_selftest(void){
 	device*ordinary=NULL,*retry=NULL,*parent=NULL,*child=NULL;
+	device*root=NULL,*subtree=NULL,*outside=NULL;
+	device*late_parent=NULL,*late_child=NULL,*absent_parent=NULL,*absent_child=NULL;
 	driver_lifecycle_state*state;
 	int failed=0,r;
 	#define check(condition,message) do{ \
@@ -249,6 +253,66 @@ static int driver_lifecycle_selftest(void){
 
 	driver_lifecycle_dispose(child);
 	driver_lifecycle_dispose(parent);
+
+	late_parent=driver_lifecycle_device("driver-selftest-late-parent");
+	late_child=driver_lifecycle_device("driver-selftest-late-child");
+	absent_parent=driver_lifecycle_device("driver-selftest-absent-parent");
+	absent_child=driver_lifecycle_device("driver-selftest-absent-child");
+	check(late_parent&&late_child&&absent_parent&&absent_child,"allocate parent state devices");
+	if(late_parent&&late_child){
+		check(device_register(drv_system,late_parent)==0&&device_register(late_parent,late_child)==0,
+			"register a child below an unstarted parent");
+		check(driver_call_probe(late_child)==EPROBE_DEFER&&
+			((driver_lifecycle_state*)late_child->data)->probes==0,
+			"defer a child while its present parent is still coming up");
+		check(driver_call_probe(late_parent)==0&&driver_call_probe(late_child)==0&&
+			((driver_lifecycle_state*)late_parent->data)->probes==1&&
+			((driver_lifecycle_state*)late_child->data)->probes==1,
+			"start the child after its late parent");
+		check(device_unregister(late_child)==0&&device_unregister(late_parent)==0,
+			"unregister late parent devices");
+	}
+	if(absent_parent&&absent_child){
+		((driver_lifecycle_state*)absent_parent->data)->probe_error=ENODEV;
+		check(device_register(drv_system,absent_parent)==0&&
+			device_register(absent_parent,absent_child)==0,"register an absent parent hierarchy");
+		check(driver_call_probe(absent_parent)==ENODEV&&absent_parent->absent,
+			"record a parent whose hardware is absent");
+		check(driver_call_probe(absent_child)==ENODEV&&absent_child->absent&&
+			((driver_lifecycle_state*)absent_child->data)->probes==0&&
+			!strcmp(device_bus_status(absent_child),"absent"),
+			"propagate an absent parent without deferring its child");
+		check(device_unregister(absent_child)==0&&device_unregister(absent_parent)==0,
+			"unregister absent parent devices");
+	}
+	driver_lifecycle_dispose(absent_child);
+	driver_lifecycle_dispose(absent_parent);
+	driver_lifecycle_dispose(late_child);
+	driver_lifecycle_dispose(late_parent);
+
+	root=driver_lifecycle_device("driver-selftest-root");
+	subtree=driver_lifecycle_device("driver-selftest-subtree");
+	outside=driver_lifecycle_device("driver-selftest-outside");
+	check(root&&subtree&&outside,"allocate subtree probe devices");
+	if(root&&subtree&&outside){
+		check(device_register(drv_system,root)==0&&device_register(drv_system,outside)==0,
+			"register a subtree probe parent");
+		check(driver_call_probe(root)==0,"start the subtree probe parent");
+		check(device_register(root,subtree)==0,"register a child below the started parent");
+		unsigned root_probes=((driver_lifecycle_state*)root->data)->probes;
+		check(device_probe_subtree(root)==1,"probe only a descendant created after the boot pass");
+		check(
+			((driver_lifecycle_state*)subtree->data)->probes==1&&
+			((driver_lifecycle_state*)root->data)->probes==root_probes&&
+			((driver_lifecycle_state*)outside->data)->probes==0,
+			"subtree probe starts the child without its parent or unrelated devices"
+		);
+		check(device_unregister(subtree)==0&&device_unregister(root)==0&&
+			device_unregister(outside)==0,"unregister subtree probe devices");
+	}
+	driver_lifecycle_dispose(outside);
+	driver_lifecycle_dispose(subtree);
+	driver_lifecycle_dispose(root);
 	driver_lifecycle_dispose(retry);
 	driver_lifecycle_dispose(ordinary);
 	#undef check

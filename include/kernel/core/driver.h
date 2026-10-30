@@ -242,6 +242,7 @@ extern device*device_find_owner_by_node(fdt fdt,int node);
 #if defined(HAVE_size_t)
 extern size_t device_probe_all(void);
 extern size_t device_probe_all_locked(void);
+extern size_t device_probe_subtree(device*root);
 extern size_t device_probe_type(driver_type type);
 extern size_t device_probe_type_locked(driver_type type);
 #endif
