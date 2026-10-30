@@ -741,7 +741,7 @@ static int parse_request_line(char*line,httpd_request*request){
 	*second++=0;
 	while(*second==' ')second++;
 	end=second+strlen(second);
-	while(end>second&&(*end-1==' '||*end-1=='\t'))*--end=0;
+	while(end>second&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
 	if(strlen(line)>=sizeof(request->method)||strlen(first)>=sizeof(request->target)||
 		(strcmp(second,"HTTP/1.1")&&strcmp(second,"HTTP/1.0"))){errno=EINVAL;return -1;}
 	for(const unsigned char*p=(const unsigned char*)line;*p;p++)
