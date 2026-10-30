@@ -48,6 +48,8 @@
 #define HTTPD_MAX_SCRIPT_TIMEOUT 2000U
 #define HTTPD_AUTH_CLIENTS 32U
 #define HTTPD_AUTH_FAILURES 2U
+#define HTTPD_AUTH_BUDGETS 16U
+#define HTTPD_AUTH_VERIFY_BUDGET 48U
 #define HTTPD_AUTH_WINDOW 60000U
 
 typedef struct httpd_header{
@@ -131,7 +133,7 @@ const httpd_route*httpd_route_find(
 bool httpd_route_allows(const httpd_route*route,const char*method);
 int httpd_route_authorized(
 	int bus,const httpd_route*route,const httpd_auth*policy,
-	const httpd_request*request,const char**challenge,bool*authorized
+	const httpd_request*request,const char*tag,const char**challenge,bool*authorized
 );
 void httpd_config_log(const httpd_config*config,const char*what);
 int httpd_request_value(const httpd_request*request,const char*route,const char*remote,

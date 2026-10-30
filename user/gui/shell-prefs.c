@@ -229,7 +229,7 @@ bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin){
 	if(!prefs||!prefs->lock_pin_hash[0])return true;
 	if(!pin)return false;
 	if((bus=ipcbus_create())<0)return false;
-	(void)conf_secret_verify(bus,"/desktop/lock-pin",pin,&match);
+	(void)conf_secret_verify(bus,"/desktop/lock-pin","pin",pin,&match);
 	ipcbus_destroy(bus);return match;
 }
 

@@ -99,7 +99,7 @@ static bool peer(uid_t uid,gid_t gid,unsigned test){
 		}else if(test==2){
 			if(!get(bus,SECRET_PATH,canary))_exit(5);
 			if(conf_secret_get(bus,"/users/test/password",&buffer)>=0||errno!=EACCES)_exit(6);
-			if(conf_secret_verify(bus,"/users/test/password",password,&match)<0||!match)_exit(7);
+			if(conf_secret_verify(bus,"/users/test/password","test",password,&match)<0||!match)_exit(7);
 		}else{
 			if(conf_secret_get(bus,SECRET_PATH,&buffer)>=0||errno!=EACCES)_exit(8);
 		}
@@ -181,10 +181,10 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	check(!notices&&!monitored,"secret operations emit no ordinary notifications or monitor copies");
 	if(sub>=0)ipcbus_close(sub);
 	if(mon>=0)ipcbus_close(mon);
-	check(conf_secret_verify(bus,"/users/test/password",password,&match)==0&&match&&
-		conf_secret_verify(bus,"/users/test/password","wrong",&match)==0&&!match,"right and wrong passwords return only booleans");
-	for(unsigned i=1;i<5;i++)(void)conf_secret_verify(bus,"/users/test/password","wrong",&match);
-	check(conf_secret_verify(bus,"/users/test/password",password,&match)<0&&errno==EAGAIN&&!match,
+	check(conf_secret_verify(bus,"/users/test/password","test",password,&match)==0&&match&&
+		conf_secret_verify(bus,"/users/test/password","test","wrong",&match)==0&&!match,"right and wrong passwords return only booleans");
+	for(unsigned i=1;i<5;i++)(void)conf_secret_verify(bus,"/users/test/password","test","wrong",&match);
+	check(conf_secret_verify(bus,"/users/test/password","test",password,&match)<0&&errno==EAGAIN&&!match,
 		"verification rate limit survives new peer connections");
 	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
 		"secret store and separate key have private modes");

@@ -1623,7 +1623,7 @@ static void test_auth_budget(int bus){
 	bool locked=false;
 	for(unsigned i=0;i<8;i++){
 		bool match=true;
-		if(conf_secret_verify(bus,HTTPD_TEST_SECRET_CACHE,"wrong",&match)<0&&errno==EAGAIN){
+		if(conf_secret_verify(bus,HTTPD_TEST_SECRET_CACHE,"test","wrong",&match)<0&&errno==EAGAIN){
 			locked=true;break;
 		}
 	}
@@ -1657,6 +1657,67 @@ static void test_auth_budget(int bus){
 	local_alias("127.0.0.2",false);
 	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
 		"remove the cache-test secret");
+}
+
+static void test_auth_flood(int bus){
+	static const char bad_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpiYWQ=\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char good_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char*const sources[]={"127.0.0.2","127.0.0.3","127.0.0.4"};
+	enum{FLOOD=64};
+	char address[HTTPD_MAX_ADDRESS];
+	if(!secret_up){
+		skip("many addresses do not lock the account or shared verify budget");
+		return;
+	}
+	check(conf_secret_set(bus,"/users/test/password",CONF_SECRET_PASSWORD,"pass",4)==0&&
+		conf_secret_set(bus,"/desktop/lock-pin",CONF_SECRET_PASSWORD,"1234",4)==0,
+		"create account and PIN secrets for the flood test");
+	check(config_basic_secret(bus),"publish authentication with the account secret");
+	check(wait_status("POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n",401,10000),"the account-secret route is ready");
+	bool aliases=local_alias("127.0.0.5",true);
+	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++)
+		aliases=aliases&&local_alias(sources[i],true);
+	check(aliases,"add loopback aliases for the auth flood");
+	bool attempts=true;
+	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++)
+		for(unsigned attempt=0;attempt<HTTPD_AUTH_FAILURES;attempt++){
+			bool rejected=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+				sources[i],bad_creds,false,&response_a)==0&&response_a.status==401;
+			attempts=attempts&&rejected;
+		}
+	bool good=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.5",
+		good_creds,false,&response_a)==0&&response_a.status==200;
+	check(attempts&&good,
+		"many addresses do not lock the account or another client");
+	for(unsigned i=0;i<FLOOD;i++){
+		snprintf(address,sizeof(address),"127.0.0.%u",i+6);
+		aliases=aliases&&local_alias(address,true);
+		for(unsigned attempt=0;attempt<HTTPD_AUTH_FAILURES;attempt++){
+			bool rejected=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+				address,bad_creds,false,&response_a)==0&&response_a.status==401;
+			attempts=attempts&&rejected;
+		}
+		local_alias(address,false);
+	}
+	bool pin_match=false,sshd_match=false;
+	int pin=conf_secret_verify(bus,"/desktop/lock-pin","pin","1234",&pin_match);
+	int sshd=conf_secret_verify(bus,"/users/test/password","sshd","pass",&sshd_match);
+	if(pin<0||sshd<0)printf("httpd selftest: post-flood verify: pin %s, sshd %s\n",
+		pin<0?strerror(errno):"ok",sshd<0?strerror(errno):"ok");
+	check(attempts&&aliases&&pin==0&&pin_match&&sshd==0&&sshd_match,
+		"an HTTP flood leaves sshd and PIN verification available");
+	(void)conf_secret_delete(bus,"/desktop/lock-pin");
+	(void)conf_secret_delete(bus,"/users/test/password");
+	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++)
+		local_alias(sources[i],false);
+	local_alias("127.0.0.5",false);
+	check(config_with_extra(bus,false),"restore auth policy after the flood");
+	usleep(500000);
 }
 
 static void test_auth_table_takeover(int bus){
@@ -2005,6 +2066,7 @@ int main(void){
 			test_empty_secret(bus);
 			test_auth_inheritance(bus);
 			test_auth_table_takeover(bus);
+			test_auth_flood(bus);
 			test_concurrency();
 			test_log_and_reload(bus);
 			test_client_tools();

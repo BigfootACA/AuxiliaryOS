@@ -40,6 +40,11 @@ typedef struct httpd_auth_client{
 	uint64_t window;
 	unsigned failures;
 }httpd_auth_client;
+typedef struct httpd_auth_budget{
+	char secret[HTTPD_MAX_PATH];
+	uint64_t window;
+	unsigned failures;
+}httpd_auth_budget;
 
 struct httpd_connection{
 	int fd;
@@ -74,6 +79,7 @@ struct httpd_server{
 	uint64_t reconnect_at,accept_pause_until;
 	unsigned reconnect_delay;
 	httpd_auth_client*auth_clients;
+	httpd_auth_budget*auth_budgets;
 	bool dirty,running;
 };
 
@@ -592,13 +598,13 @@ static bool base64_decode(const char*text,unsigned char*out,size_t capacity,size
 	return true;
 }
 
-static int secret_matches(int bus,const httpd_auth*auth,const char*value,size_t length,
-	bool*match){
+static int secret_matches(int bus,const httpd_auth*auth,const char*tag,
+	const char*value,size_t length,bool*match){
 	conf_secret_buffer secret={0};
 	*match=false;
 	if(auth->secret[0]){
 		if(!strcmp(auth->type,"basic")){
-			if(conf_secret_verify(bus,auth->secret,value,match)<0)return -1;
+			if(conf_secret_verify(bus,auth->secret,tag,value,match)<0)return -1;
 			return 0;
 		}
 		if(conf_secret_get(bus,auth->secret,&secret)<0)return -1;
@@ -615,7 +621,7 @@ static int secret_matches(int bus,const httpd_auth*auth,const char*value,size_t 
 
 int httpd_route_authorized(
 	int bus,const httpd_route*route,const httpd_auth*policy,
-	const httpd_request*request,const char**challenge,bool*authorized
+	const httpd_request*request,const char*tag,const char**challenge,bool*authorized
 ){
 	const httpd_auth*auth=policy?:&route->auth;
 	const char*value;
@@ -628,7 +634,7 @@ int httpd_route_authorized(
 		if(value&&!strncasecmp(value,"Bearer ",7))value+=7;
 		else value=request_header(request,"x-auth-token");
 		if(!value)return 0;
-		if(secret_matches(bus,auth,value,strlen(value),&match)<0)return -1;
+		if(secret_matches(bus,auth,tag,value,strlen(value),&match)<0)return -1;
 		*authorized=match;return 0;
 	}
 	if(!strcmp(auth->type,"basic")){
@@ -645,7 +651,7 @@ int httpd_route_authorized(
 		if(!colon)return 0;
 		if(!equal_secret((const unsigned char*)auth->user,strlen(auth->user),decoded,
 			(size_t)(colon-decoded)))return 0;
-		if(secret_matches(bus,auth,(const char*)colon+1,
+		if(secret_matches(bus,auth,tag,(const char*)colon+1,
 			length-(size_t)(colon-decoded)-1,&match)<0)return -1;
 		*authorized=match;return 0;
 	}
@@ -682,6 +688,42 @@ static void auth_client_result(httpd_server*server,const char*address,bool succe
 	copy_string(client->address,sizeof(client->address),address);
 	client->window=monotonic_ms();
 	client->failures++;
+}
+
+static httpd_auth_budget*auth_budget_find(httpd_server*server,const char*secret,
+	uint64_t now,bool create){
+	httpd_auth_budget*oldest=&server->auth_budgets[0],*empty=NULL;
+	if(!server->auth_budgets||!secret||!secret[0])return NULL;
+	for(size_t i=0;i<HTTPD_AUTH_BUDGETS;i++){
+		httpd_auth_budget*budget=&server->auth_budgets[i];
+		if(budget->window&&now-budget->window>=HTTPD_AUTH_WINDOW)
+			*budget=(httpd_auth_budget){0};
+		if(budget->secret[0]&&!strcmp(budget->secret,secret))return budget;
+		if(!budget->secret[0]&&!empty)empty=budget;
+		if(budget->window<oldest->window)oldest=budget;
+	}
+	if(!create)return NULL;
+	if(empty)return empty;
+	*oldest=(httpd_auth_budget){0};
+	return oldest;
+}
+
+static bool auth_budget_allowed(httpd_server*server,const httpd_auth*auth){
+	httpd_auth_budget*budget;
+	if(strcmp(auth->type,"basic")||!auth->secret[0])return true;
+	budget=auth_budget_find(server,auth->secret,monotonic_ms(),false);
+	return !budget||budget->failures<HTTPD_AUTH_VERIFY_BUDGET;
+}
+
+static void auth_budget_result(httpd_server*server,const httpd_auth*auth,bool success){
+	httpd_auth_budget*budget;
+	if(strcmp(auth->type,"basic")||!auth->secret[0])return;
+	budget=auth_budget_find(server,auth->secret,monotonic_ms(),!success);
+	if(!budget)return;
+	if(success){*budget=(httpd_auth_budget){0};return;}
+	if(!budget->secret[0])copy_string(budget->secret,sizeof(budget->secret),auth->secret);
+	budget->window=monotonic_ms();
+	budget->failures++;
 }
 
 static int digest_field(mbedtls_sha256_context*context,const void*data,size_t size){
@@ -1428,8 +1470,14 @@ static bool connection_preflight(httpd_connection*connection,httpd_server*server
 			authorized=true;
 		else{
 			authorized=auth_client_allowed(server,connection->client);
-			if(authorized&&httpd_route_authorized(server->bus,route,NULL,
-				&connection->request,&challenge,&authorized)<0)authorized=false;
+			if(authorized&&!auth_budget_allowed(server,&route->auth))
+				authorized=false;
+			else if(authorized){
+				if(httpd_route_authorized(server->bus,route,NULL,&connection->request,
+					connection->client,&challenge,&authorized)<0)
+					authorized=false;
+				auth_budget_result(server,&route->auth,authorized);
+			}
 			auth_client_result(server,connection->client,authorized);
 			if(authorized&&route->auth.secret[0])
 				auth_cache_store(connection,&route->auth,&connection->request);
@@ -1999,6 +2047,8 @@ static bool server_reload(httpd_server*server){
 	server->config=config;server->dirty=false;
 	memset(server->auth_clients,0,
 		sizeof(*server->auth_clients)*HTTPD_AUTH_CLIENTS);
+	memset(server->auth_budgets,0,
+		sizeof(*server->auth_budgets)*HTTPD_AUTH_BUDGETS);
 	if(old)httpd_config_unref(old);
 	if(reopen&&!server_listeners_open(server)){
 		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
@@ -2245,6 +2295,9 @@ int httpd_main(int argc,char**argv){
 	sigaction(SIGINT,&action,NULL);sigaction(SIGTERM,&action,NULL);
 	signal(SIGPIPE,SIG_IGN);
 	if(!(server.auth_clients=calloc(HTTPD_AUTH_CLIENTS,sizeof(*server.auth_clients))))return -1;
+	if(!(server.auth_budgets=calloc(HTTPD_AUTH_BUDGETS,sizeof(*server.auth_budgets)))){
+		free(server.auth_clients);return -1;
+	}
 	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)server.listeners[i]=-1;
 	if(!server_connect(&server)){
 		server.reconnect_delay=1000U;
@@ -2256,5 +2309,6 @@ int httpd_main(int argc,char**argv){
 	if(server.config)httpd_config_unref(server.config);
 	server_disconnect(&server);
 	free(server.auth_clients);
+	free(server.auth_budgets);
 	return result;
 }

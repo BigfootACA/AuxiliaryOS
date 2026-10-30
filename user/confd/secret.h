@@ -17,6 +17,7 @@ typedef struct confd_secret_rate{
 	uint32_t uid;
 	unsigned attempts;
 	char name[CONF_PATH_MAX];
+	char tag[CONF_SECRET_TAG_MAX];
 }confd_secret_rate;
 
 typedef struct confd_secrets{

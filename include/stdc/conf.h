@@ -15,6 +15,7 @@
 #define CONF_NAMESPACE_MAX_QUOTA (256U*1024U)
 #define CONF_SECRET_BUS_PATH "/system/secrets"
 #define CONF_SECRET_MAX 4096U
+#define CONF_SECRET_TAG_MAX 128U
 #define CONF_SECRET_READERS 16U
 #define CONF_SECRET_OPAQUE 1
 #define CONF_SECRET_HASH 2
@@ -52,7 +53,8 @@ extern void conf_secret_free(conf_secret_buffer*buffer);
 extern int conf_secret_delete(int bus,const char*path);
 extern int conf_secret_access(int bus,const char*path,uid_t uid,gid_t gid,mode_t mode,
 	const uid_t*readers,size_t count);
-extern int conf_secret_verify(int bus,const char*path,const char*password,bool*match);
+extern int conf_secret_verify(int bus,const char*path,const char*tag,
+	const char*password,bool*match);
 extern int conf_secret_import_pin(int bus,const char*hash);
 
 /* Access and SetGroup use the caller's uid and primary gid from ipcbus.

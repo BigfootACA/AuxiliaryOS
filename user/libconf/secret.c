@@ -133,12 +133,15 @@ int conf_secret_access(int bus,const char*path,uid_t uid,gid_t gid,mode_t mode,c
 	return send_request(bus,"SetAccess",q,NULL,NULL,NULL,NULL);
 }
 
-int conf_secret_verify(int bus,const char*path,const char*password,bool*match){
+int conf_secret_verify(int bus,const char*path,const char*tag,
+	const char*password,bool*match){
 	secret_request*q;
 	size_t size;
-	if(!path||!password||!match||(size=strnlen(password,257))>256){errno=EINVAL;return -1;}
+	if(!path||!tag||!*tag||strnlen(tag,CONF_SECRET_TAG_MAX)>=CONF_SECRET_TAG_MAX||
+		!password||!match||(size=strnlen(password,257))>256){errno=EINVAL;return -1;}
 	*match=false;
 	if(!(q=begin(path)))return -1;
+	ipcbus_write_key(&q->writer,"tag");ipcbus_write_string(&q->writer,tag);
 	ipcbus_write_key(&q->writer,"value");ipcbus_write_blob(&q->writer,password,size);
 	return send_request(bus,"Verify",q,NULL,match,NULL,NULL);
 }

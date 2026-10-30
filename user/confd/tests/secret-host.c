@@ -34,14 +34,15 @@ int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 	memcpy(result,w->buf,w->len);result_size=w->len;return 0;
 }
 
-static int request(const char*name,const char*path,const char*key,int kind,const void*value,size_t size,
-	uid_t owner,gid_t group,mode_t mode,uid_t reader){
+static int request(const char*name,const char*path,const char*tag,const char*key,int kind,
+	const void*value,size_t size,uid_t owner,gid_t group,mode_t mode,uid_t reader){
 	ipcbus_writer w;
 	ipcbus_message m={.uid=peer_uid,.gid=peer_gid};
 	int r=-ENOSYS;
 	explicit_bzero(result,sizeof(result));result_size=0;
 	ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
 	if(path){ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);}
+	if(tag){ipcbus_write_key(&w,"tag");ipcbus_write_string(&w,tag);}
 	if(key){ipcbus_write_key(&w,"key");ipcbus_write_string(&w,key);}
 	if(kind){ipcbus_write_key(&w,"kind");ipcbus_write_int(&w,kind);}
 	if(value){ipcbus_write_key(&w,"value");ipcbus_write_blob(&w,value,size);}
@@ -57,7 +58,11 @@ static int request(const char*name,const char*path,const char*key,int kind,const
 }
 
 static int call(const char*name,const char*path,const char*key,int kind,const char*value){
-	return request(name,path,key,kind,value,value?strlen(value):0,0,0,0600,0);
+	return request(name,path,NULL,key,kind,value,value?strlen(value):0,0,0,0600,0);
+}
+
+static int verify(const char*path,const char*tag,const char*value){
+	return request("Verify",path,tag,NULL,0,value,strlen(value),0,0,0600,0);
 }
 
 static void check(bool ok,const char*name){
@@ -98,9 +103,9 @@ int main(void){
 		call("Set","/wifi/test/psk",NULL,CONF_SECRET_OPAQUE,"bad")==-EACCES&&
 		call("Open",file,key,0,NULL)==-EACCES,"denied peer cannot read, write or claim root in arguments");
 	peer_uid=0;peer_gid=0;
-	check(request("SetAccess","/wifi/test/psk",NULL,0,NULL,0,1001,1002,0640,1003)==0,"set owner, group and reader");
+	check(request("SetAccess","/wifi/test/psk",NULL,NULL,0,NULL,0,1001,1002,0640,1003)==0,"set owner, group and reader");
 	check(call("Set","/wifi/test/irk",NULL,CONF_SECRET_OPAQUE,canary)==0&&
-		request("SetAccess","/wifi/test/irk",NULL,0,NULL,0,1001,1002,0600,0)==0,
+		request("SetAccess","/wifi/test/irk",NULL,NULL,0,NULL,0,1001,1002,0600,0)==0,
 		"provision a second binary entry for owner enumeration");
 	peer_uid=1001;
 	check(call("Get","/wifi/test/psk",NULL,0,NULL)==0,"owner read allowed");
@@ -112,27 +117,29 @@ int main(void){
 		call("Set","/wifi/test/psk",NULL,CONF_SECRET_OPAQUE,"bad")==-EACCES,"group read does not grant write");
 	peer_uid=1003;peer_gid=1003;
 	check(call("Get","/wifi/test/psk",NULL,0,NULL)==0&&
-		request("SetAccess","/wifi/test/psk",NULL,0,NULL,0,1003,1003,0666,0)==-EACCES,"reader cannot take ownership");
+		request("SetAccess","/wifi/test/psk",NULL,NULL,0,NULL,0,1003,1003,0666,0)==-EACCES,"reader cannot take ownership");
 	check(call("List","/wifi",NULL,0,NULL)==0&&
 		!ipcbus_view_count(ipcbus_view_root(result,result_size,NULL)),
 		"reader cannot enumerate an owner's binary subtree");
 	peer_uid=0;peer_gid=0;
 	check(call("Set","/users/test/password",NULL,CONF_SECRET_PASSWORD,password)==0&&
-		request("SetAccess","/users/test/password",NULL,0,NULL,0,0,0,0644,0)==0,"hash plaintext password");
+		request("SetAccess","/users/test/password",NULL,NULL,0,NULL,0,0,0,0644,0)==0,"hash plaintext password");
 	peer_uid=1005;
 	check(call("Get","/users/test/password",NULL,0,NULL)==-EACCES,"hash remains root-only despite mode");
-	for(unsigned i=0;i<5;i++)if(call("Verify","/users/test/password",NULL,0,"wrong")||match())failed++;
-	check(call("Verify","/users/test/password",NULL,0,password)==-EAGAIN,
+	for(unsigned i=0;i<5;i++)if(verify("/users/test/password","peer","wrong")||match())failed++;
+	check(verify("/users/test/password","peer",password)==-EAGAIN,
 		"five failures limit one uid and one password entry");
+	check(verify("/users/test/password","other",password)==0&&match(),
+		"a different caller tag has a separate verification budget");
 	peer_uid=1006;
-	check(call("Verify","/users/test/password",NULL,0,password)==0&&match(),
+	check(verify("/users/test/password","peer",password)==0&&match(),
 		"another uid is not locked out by that entry's failures");
 	peer_uid=0;
 	check(call("Set","/users/second",NULL,CONF_SECRET_PASSWORD,password)==0&&
-		request("SetAccess","/users/second",NULL,0,NULL,0,0,0,0644,0)==0,
+		request("SetAccess","/users/second",NULL,NULL,0,NULL,0,0,0,0644,0)==0,
 		"provision a second password entry");
 	peer_uid=1005;
-	check(call("Verify","/users/second",NULL,0,password)==0&&match(),
+	check(verify("/users/second","peer",password)==0&&match(),
 		"one entry's failures do not lock another entry");
 	peer_uid=0;
 	confd_secret_clear(&secrets);
@@ -147,7 +154,7 @@ int main(void){
 	check(call("MigrationPending",NULL,NULL,0,NULL)==0&&!match(),"successful migration clears the pending lock state");
 	ipcbus_writer_fini(&w);confd_clear(&next);
 	explicit_bzero(secrets.rates,sizeof(*secrets.rates)*CONFD_SECRET_RATES);
-	check(call("Verify","/desktop/lock-pin",NULL,0,"1234")==0&&match(),"legacy PIN verifies and upgrades to SHA512-crypt");
+	check(verify("/desktop/lock-pin","pin","1234")==0&&match(),"legacy PIN verifies and upgrades to SHA512-crypt");
 	check(call("Get","/desktop/lock-pin",NULL,0,NULL)==0&&
 		!memcmp(ipcbus_view_blob(ipcbus_view_root(result,result_size,NULL),NULL),"$6$",3),
 		"successful legacy verification persists the upgraded hash");

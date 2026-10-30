@@ -123,7 +123,7 @@ static bool password(const sshuser*u,sshbuf pass){
 	if(!ssh_copy(pass,text,sizeof(text))||!text[0])goto done;
 	snprintf(path,sizeof(path),"/users/%s/password",u->name);
 	if((bus=ipcbus_create())<0)goto done;
-	if(conf_secret_verify(bus,path,text,&match)<0)match=false;
+	if(conf_secret_verify(bus,path,"sshd",text,&match)<0)match=false;
 done:
 	if(bus>=0)ipcbus_destroy(bus);
 	explicit_bzero(text,sizeof(text));return match;

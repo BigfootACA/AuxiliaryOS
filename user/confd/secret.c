@@ -258,14 +258,15 @@ static int password_hash(const char*password,struct crypt_data*hash){
 }
 
 static confd_secret_rate*rate_find(confd_secrets*s,const ipcbus_message*m,const char*path,
-	uint64_t stamp,unsigned*free_slot,unsigned*oldest
+	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*oldest
 ){
 	confd_secret_rate*rate=NULL;
 	*free_slot=CONFD_SECRET_RATES;*oldest=0;
 	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
 		if(s->rates[i].window&&stamp-s->rates[i].window>=60)
 			s->rates[i]=(confd_secret_rate){0};
-		if(s->rates[i].window&&s->rates[i].uid==m->uid&&!strcmp(s->rates[i].name,path))
+		if(s->rates[i].window&&s->rates[i].uid==m->uid&&!strcmp(s->rates[i].name,path)&&
+			!strcmp(s->rates[i].tag,tag))
 			rate=&s->rates[i];
 		if(!s->rates[i].window)*free_slot=i;
 		if(s->rates[i].window<s->rates[*oldest].window)*oldest=i;
@@ -273,7 +274,8 @@ static confd_secret_rate*rate_find(confd_secrets*s,const ipcbus_message*m,const 
 	return rate;
 }
 
-static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,int outcome){
+static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const char*tag,
+	int outcome){
 	struct timespec now;
 	uint64_t seconds,stamp;
 	unsigned free_slot=CONFD_SECRET_RATES,oldest=0;
@@ -282,13 +284,14 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,int outco
 	seconds=now.tv_sec;stamp=seconds+1;
 	if(!s->flood_window||stamp-s->flood_window>=60){s->flood_window=stamp;s->flood_attempts=0;}
 	if(s->flood_attempts>=SECRET_FLOOD_MAX){errno=EAGAIN;return -1;}
-	rate=rate_find(s,m,path,stamp,&free_slot,&oldest);
+	rate=rate_find(s,m,path,tag,stamp,&free_slot,&oldest);
 	if(outcome<0)return rate&&rate->attempts>=SECRET_RATE_MAX?(errno=EAGAIN,-1):0;
 	if(!rate){
 		if(free_slot==CONFD_SECRET_RATES)free_slot=oldest;
 		rate=&s->rates[free_slot];
 		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
 		strlcpy(rate->name,path,sizeof(rate->name));
+		strlcpy(rate->tag,tag,sizeof(rate->tag));
 	}
 	if(rate->attempts>=SECRET_RATE_MAX){errno=EAGAIN;return -1;}
 	s->flood_attempts++;
@@ -304,7 +307,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	secret_data d={0};
 	secret_entry e={0};
 	struct crypt_data hash={0};
-	char password[257]={0},stored[128]={0};
+	char password[257]={0},stored[128]={0},tag[CONF_SECRET_TAG_MAX]={0};
 	ipcbus_writer w;
 	void*response;
 	bool found=false,match=false;
@@ -361,18 +364,23 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		if((e.kind!=CONF_SECRET_OPAQUE&&m->uid)||!allowed(&e,m,4)){errno=EACCES;goto done;}
 		ipcbus_write_blob(&w,e.value,e.size);r=ipcbus_reply_writer(call,0,&w);
 	}else if(!strcmp(method,"Verify")){
-		size_t size;
+		size_t size,tag_size;
+		const char*tag_value=ipcbus_view_string(ipcbus_view_get(m->value,"tag"),&tag_size);
 		const void*candidate=ipcbus_view_blob(ipcbus_view_get(m->value,"value"),&size);
+		if(!tag_value||!tag_size||tag_size>=sizeof(tag)||memchr(tag_value,0,tag_size)){
+			errno=EINVAL;goto done;
+		}
+		memcpy(tag,tag_value,tag_size);tag[tag_size]=0;
 		if(e.kind==CONF_SECRET_OPAQUE||!allowed(&e,m,4)){errno=EACCES;goto done;}
 		if(!candidate||size>256||memchr(candidate,0,size)||e.size>=sizeof(stored)){errno=EINVAL;goto done;}
-		if(rate(s,m,path,-1)<0)goto done;
+		if(rate(s,m,path,tag,-1)<0)goto done;
 		memcpy(password,candidate,size);memcpy(stored,e.value,e.size);
 		if(e.kind==SECRET_LEGACY_PIN)snprintf(hash.output,sizeof(hash.output),"%08x",crc32(password,size));
 		else if(!hash_valid(stored)||!crypt_r(password,stored,&hash))goto done;
 		unsigned difference=0;
 		for(size_t i=0;i<sizeof(stored);i++)difference|=(unsigned char)stored[i]^(unsigned char)hash.output[i];
 		match=!difference;
-		if(rate(s,m,path,match?1:0)<0)goto done;
+		if(rate(s,m,path,tag,match?1:0)<0)goto done;
 		if(match&&e.kind==SECRET_LEGACY_PIN){
 			if(password_hash(password,&hash)<0)goto done;
 			e.kind=CONF_SECRET_HASH;e.value=hash.output;e.size=strlen(hash.output);
