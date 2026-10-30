@@ -22,7 +22,7 @@ static int scalar(const dhcp_packet*packet,uint8_t code,size_t expected,
 		const dhcp_option*o=&packet->options[i];
 		if(o->code!=code)continue;
 		if(o->length!=expected)return EBADMSG;
-		if(found&&memcmp(found,o->data,expected))return EBADMSG;
+		if(found)return EBADMSG;
 		found=o->data;
 	}
 	if(value)*value=found;
@@ -35,8 +35,7 @@ static int text(const dhcp_packet*packet,uint8_t code,
 	for(size_t i=0;i<packet->count;i++){
 		const dhcp_option*o=&packet->options[i];
 		if(o->code!=code)continue;
-		if(found&&(found->length!=o->length||
-		   memcmp(found->data,o->data,o->length)))return EBADMSG;
+		if(found)return EBADMSG;
 		found=o;
 	}
 	if(option)*option=found;
@@ -144,25 +143,35 @@ static int decode_name(const uint8_t*data,size_t length,size_t*offset,
 
 static int search_domains(const dhcp_packet*packet,char out[][256],
 	size_t capacity,size_t*length){
-	uint8_t data[1024];
+	uint8_t*data;
 	size_t used=0,at=0,count=0;
+	int r=0;
 	*length=0;
 	for(size_t i=0;i<packet->count;i++){
 		const dhcp_option*o=&packet->options[i];
 		if(o->code!=119)continue;
-		if(used+o->length>sizeof(data))return ENOSPC;
+		if(!o->length||used+o->length>DHCPD_PACKET_MAX)return EBADMSG;
+		used+=o->length;
+	}
+	if(!used)return 0;
+	if(!(data=malloc(used)))return ENOMEM;
+	used=0;
+	for(size_t i=0;i<packet->count;i++){
+		const dhcp_option*o=&packet->options[i];
+		if(o->code!=119)continue;
 		memcpy(data+used,o->data,o->length);used+=o->length;
 	}
 	while(at<used){
 		char name[256];
-		int r;
 		if(data[at]==OPTION_PAD){at++;continue;}
-		if((r=decode_name(data,used,&at,name,sizeof(name))))return r;
-		if(count==capacity)return ENOSPC;
+		if((r=decode_name(data,used,&at,name,sizeof(name))))goto out;
+		if(count==capacity){r=ENOSPC;goto out;}
 		strlcpy(out[count++],name,256);
 	}
 	*length=count;
-	return 0;
+out:
+	free(data);
+	return r;
 }
 
 static int parse_routes(const uint8_t*data,size_t used,dhcp_lease*lease){
@@ -218,7 +227,7 @@ static int routes(const dhcp_packet*packet,dhcp_lease*lease){
 	for(size_t i=0;i<packet->count;i++){
 		const dhcp_option*o=&packet->options[i];
 		if(o->code!=121)continue;
-		if(used+o->length>DHCPD_PACKET_MAX)return ENOSPC;
+		if(!o->length||used+o->length>DHCPD_PACKET_MAX)return EBADMSG;
 		used+=o->length;
 	}
 	if(!used)return EBADMSG;
@@ -244,7 +253,8 @@ static bool deadline(uint64_t now,uint64_t after,uint64_t*out){
 int dhcp_packet_message_type(const dhcp_packet*packet,uint8_t*type){
 	const uint8_t*value=NULL;
 	int r=scalar(packet,53,1,&value);
-	if(!r)*type=value[0];
+	if(!r&&value[0]>=DHCP_DISCOVER&&value[0]<=DHCP_INFORM)*type=value[0];
+	else if(!r)return EBADMSG;
 	return r;
 }
 
@@ -260,8 +270,9 @@ int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	dhcp_lease*lease,uint64_t now){
 	const dhcp_option*domain;
 	const uint8_t*value=NULL;
-	uint32_t mask=0,lease_seconds,t1=0,t2=0,broadcast;
+	uint32_t mask=0,lease_seconds,broadcast;
 	uint64_t lease_ms,t1_ms,t2_ms;
+	uint64_t t1=0,t2=0;
 	int r;
 	(void)d;
 	if(!packet->yiaddr)return EBADMSG;

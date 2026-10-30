@@ -127,7 +127,7 @@ static int add_option(dhcp_packet*packet,uint8_t code,const uint8_t*data,
 }
 
 static int parse_options(dhcp_packet*packet,const uint8_t*data,size_t length,
-	bool require_end){
+	bool require_end,bool main){
 	size_t at=0;
 	while(at<length){
 		uint8_t code=data[at++],size;
@@ -136,6 +136,7 @@ static int parse_options(dhcp_packet*packet,const uint8_t*data,size_t length,
 		if(at>=length)return EBADMSG;
 		size=data[at++];
 		if(size>length-at)return EBADMSG;
+		if(code==52&&!main)return EBADMSG;
 		if(add_option(packet,code,data+at,size))return ENOSPC;
 		at+=size;
 	}
@@ -186,27 +187,27 @@ int dhcp_packet_parse(const uint8_t*data,size_t length,dhcp_client*c,
 	if(destination!=UINT32_MAX&&destination!=packet->yiaddr&&
 	   (!c->lease_valid||destination!=c->lease.address_raw))return EBADMSG;
 	if((r=parse_options(packet,bootp+BOOTP_HEADER,bootp_length-BOOTP_HEADER,
-		true)))
+		true,true)))
 		return r;
 	{
 		const dhcp_option*option=NULL;
+		size_t overloads=0;
 		for(size_t i=0;i<packet->count;i++){
 			const dhcp_option*candidate=&packet->options[i];
 			if(candidate->code!=52)continue;
 			if(candidate->length!=1)return EBADMSG;
-			if(option&&option->data[0]!=candidate->data[0])
-				return EBADMSG;
+			if(++overloads!=1)return EBADMSG;
 			option=candidate;
 		}
 		overload=option?option->data:NULL;
 	}
 	if(overload){
 		uint8_t flags=overload[0];
-		if(flags>3U)return EBADMSG;
+		if(!flags||flags>3U)return EBADMSG;
 		if(flags&1U)if((r=parse_options(packet,(const uint8_t*)packet->file,
-			sizeof(packet->file),false)))return r;
+			sizeof(packet->file),false,false)))return r;
 		if(flags&2U)if((r=parse_options(packet,(const uint8_t*)packet->sname,
-			sizeof(packet->sname),false)))return r;
+			sizeof(packet->sname),false,false)))return r;
 	}
 	return 0;
 }

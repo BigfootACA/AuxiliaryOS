@@ -171,6 +171,17 @@ static int test_transaction_checks(void){
 		test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
 			&parsed)==0&&dhcp_packet_message_type(&parsed,&type)==EBADMSG,
 			"reject conflicting duplicate message types");
+		length=0;
+		add_option(options,sizeof(options),&length,53,&type,1);
+		add_option(options,sizeof(options),&length,53,&type,1);
+		test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
+			&parsed)==0&&dhcp_packet_message_type(&parsed,&type)==EBADMSG,
+			"reject duplicate message types even when they agree");
+		length=0;
+		add_option(options,sizeof(options),&length,53,NULL,0);
+		test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
+			&parsed)==0&&dhcp_packet_message_type(&parsed,&type)==EBADMSG,
+			"reject a zero-length message type");
 	}
 	return (int)r.failed;
 }
@@ -377,6 +388,100 @@ static int test_malformed(void){
 	test_check(&r,!dhcp_packet_parse(packet,packet_length,&c,&parsed)&&
 		!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
 		lease.prefix==24,"read required options from the overloaded file field");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,52,&overload,1);
+	add_option(options,sizeof(options),&length,52,&overload,1);
+	test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)==EBADMSG,"reject duplicate overload declarations");
+
+	{
+		uint8_t truncated[]={54,4,192};
+		packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+			0xc0000201U,0xffffffffU,0xc000020aU,truncated,
+			sizeof(truncated));
+		test_check(&r,packet_length&&dhcp_packet_parse(packet,packet_length,
+			&c,&parsed)==EBADMSG,"reject a truncated TLV");
+	}
+
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,52,&overload,1);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	file_length=0;
+	add_option(options,sizeof(options),&file_length,52,&overload,1);
+	memcpy(packet+IPV4_HEADER+UDP_HEADER+108,options,file_length);
+	test_check(&r,packet_length&&dhcp_packet_parse(packet,packet_length,
+		&c,&parsed)==EBADMSG,"reject a nested overload declaration");
+	return (int)r.failed;
+}
+
+static int test_option_overflow(void){
+	static uint8_t options[1024],packet[4096];
+	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	uint8_t domains[21],routes[33*6];
+	size_t length;
+	struct test_result r={0};
+	base_client(&c);
+	write_be32(lease_time,60);write_be32(mask,0xffffff00U);
+	for(size_t i=0;i<7;i++){
+		domains[i*3]=1;domains[i*3+1]=(uint8_t)('a'+i);domains[i*3+2]=0;
+	}
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,119,domains,sizeof(domains));
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==ENOSPC,"bound concatenated option 119 domains");
+	for(size_t i=0;i<33;i++){
+		routes[i*6]=1;routes[i*6+1]=10;routes[i*6+2]=192;
+		routes[i*6+3]=0;routes[i*6+4]=2;routes[i*6+5]=1;
+	}
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,routes,20*6);
+	add_option(options,sizeof(options),&length,121,routes+20*6,13*6);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed),"parse concatenated option 121 routes");
+	{
+		int applied=dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW);
+		test_check(&r,applied==ENOSPC,
+			"bound concatenated option 121 routes");
+	}
+	return (int)r.failed;
+}
+
+static int test_state_timers(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	c.lease.renew_ms=1000;c.lease.rebind_ms=1750;
+	c.lease.expire_ms=2000;c.selected_server=0xc0000201U;
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,1000);
+	test_check(&r,!strcmp(c.state,"renewing"),
+		"enter renewal at the T1 deadline");
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,1750);
+	test_check(&r,!strcmp(c.state,"rebinding"),
+		"enter rebinding at the T2 deadline");
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,2000);
+	test_check(&r,!strcmp(c.state,"init")&&!c.lease_valid,
+		"withdraw an expired one-second lease");
 	return (int)r.failed;
 }
 
@@ -423,6 +528,11 @@ static int test_timers(void){
 	test_check(&r,!lease_with_times(10,9,10,true,true,&lease)&&
 		lease.renew_ms==TEST_NOW+5000&&lease.rebind_ms==TEST_NOW+8750,
 		"normalize out-of-order T1 and T2 timers");
+	test_check(&r,!lease_with_times(10000000,5000000,6000000,true,true,
+		&lease)&&lease.renew_ms==TEST_NOW+5000000000ULL&&
+		lease.rebind_ms==TEST_NOW+6000000000ULL&&
+		lease.expire_ms==TEST_NOW+10000000000ULL,
+		"preserve T1 and T2 values above 32-bit milliseconds");
 	test_check(&r,!lease_with_times(DHCPD_LEASE_INFINITE,0,0,false,false,
 		&lease)&&lease.infinite&&!lease.expire_ms&&!lease.renew_ms,
 		"represent an infinite lease without timers");
@@ -516,6 +626,8 @@ int test_dhcp_client(void){
 	failed+=test_required_options();
 	failed+=test_routes();
 	failed+=test_malformed();
+	failed+=test_option_overflow();
+	failed+=test_state_timers();
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_request_wire();
