@@ -968,8 +968,8 @@ static void test_keepalive_and_scripts(void){
 		"GET /custom-js?bad=% HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
 		false,&response_a)==0&&response_a.status==500,
 		"truncated query escapes are rejected");
-	char padded_token[512]="Bearer sekret";
-	memset(padded_token+13,'x',sizeof(padded_token)-14);
+	char padded_token[270]="Bearer sekret";
+	memset(padded_token+13,'x',256);
 	padded_token[sizeof(padded_token)-1]=0;
 	char padded_request[1024];
 	snprintf(padded_request,sizeof(padded_request),
@@ -977,7 +977,7 @@ static void test_keepalive_and_scripts(void){
 		"Connection: close\r\n\r\n",padded_token);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,padded_request,false,
 		&response_a)==0&&response_a.status==401,
-		"token with matching prefix and extra bytes is rejected");
+		"token with a 256-byte length difference is rejected");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /custom-js HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405&&
