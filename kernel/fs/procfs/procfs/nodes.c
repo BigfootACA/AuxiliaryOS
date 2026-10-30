@@ -2,6 +2,7 @@
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/time.h>
 #include<kernel/mm/vma.h>
+#include<kernel/core/sysrq.h>
 
 typedef struct proc_named_node{
 	const char*name;
@@ -546,8 +547,7 @@ static int proc_write(
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(unlikely(off<0))RET(EINVAL);
 	if(n->kind==PROC_SYSRQ_TRIGGER){
-		*done=count;
-		return count?proc_sysrq_trigger(*(const char*)buffer):0;
+		return kern_sysrq_proc_write(buffer,count,done);
 	}
 	if(n->kind==PROC_PID_TIMENS_OFFSETS){
 		if(fo->pos)RET(EINVAL);

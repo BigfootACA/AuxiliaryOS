@@ -162,8 +162,6 @@ extern file_type kind_type(proc_kind kind);
 extern int proc_readlink(file*fo,char*target,size_t len,size_t*used);
 extern int proc_check_pos(file*fo,off_t pos);
 extern int proc_get_size(file*fo,size_t*size);
-/* /proc/sysrq-trigger: 'c' panics and 'b' reboots at once, as on Linux. */
-extern int proc_sysrq_trigger(char key);
 extern int proc_statfs(filesystem*fs,struct statfs*st);
 extern fs_driver proc_driver;
 

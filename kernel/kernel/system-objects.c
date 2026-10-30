@@ -9,6 +9,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
+#include<kernel/core/sysrq.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
@@ -169,7 +170,7 @@ static int system_write_capabilities(ipcbus_writer*w){
 		"memory_bytes","uptime_ns","runnable_tasks","filesystem_types",
 		"interrupt_totals","scheduler_ticks",
 	};
-	static const char*const methods[]={"Snapshot"};
+	static const char*const methods[]={"Snapshot","Sysrq"};
 	static const char*const channels[]={"Changed"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
@@ -421,6 +422,18 @@ done:
 	return r?-r:(int)count;
 }
 
+static int system_sysrq(ipcbus_kcall*call,void*data){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*key=NULL;
+	size_t len=0;
+	(void)data;
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||
+	   !(key=ipcbus_view_string(ipcbus_view_get(request,"key"),&len))||len!=1)
+		return -EINVAL;
+	int r=kern_sysrq_invoke(key[0]);
+	return r?-r:0;
+}
+
 static const kobject_bus_property system_properties[]={
 #define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=system_property_read,.lazy=true}
 	PROP("Identity",MAP,SYS_PROP_IDENTITY),PROP("Memory",MAP,SYS_PROP_MEMORY),
@@ -431,6 +444,7 @@ static const kobject_bus_property system_properties[]={
 };
 static const kobject_bus_method system_methods[]={
 	{.name="Snapshot",.call=system_snapshot,.mode=0555},
+	{.name="Sysrq",.call=system_sysrq,.mode=0500},
 };
 static const kobject_bus_desc system_desc={
 	.properties=system_properties,.nproperties=ARRAY_SIZE(system_properties),

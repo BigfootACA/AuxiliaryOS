@@ -15,6 +15,7 @@ target-kernel-kernel += $(O)/kernel/kernel/mmio.c.o
 target-kernel-kernel += $(O)/kernel/kernel/panic.c.o
 target-kernel-kernel += $(O)/kernel/kernel/panic-smp.c.o
 target-kernel-kernel += $(O)/kernel/kernel/reboot.c.o
+target-kernel-kernel += $(O)/kernel/kernel/sysrq.c.o
 target-kernel-kernel += $(O)/kernel/kernel/board-serial.c.o
 target-kernel-kernel += $(O)/kernel/kernel/cmdline.c.o
 target-kernel-kernel += $(O)/kernel/kernel/initdata.c.o

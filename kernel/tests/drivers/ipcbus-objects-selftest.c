@@ -10,6 +10,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
+#include<kernel/core/sysrq.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
@@ -598,6 +599,55 @@ static int system_snapshot_call(
 	return r;
 }
 
+static int system_sysrq_call(const char*key){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"key");ipcbus_write_string(&w,key);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/system","Sysrq",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+typedef struct sysrq_mock{char keys[4];size_t count;}sysrq_mock;
+
+static int sysrq_mock_call(char key,void*priv){
+	sysrq_mock*mock=priv;
+	if(mock->count<ARRAYLEN(mock->keys))mock->keys[mock->count++]=key;
+	return 0;
+}
+
+static void system_sysrq_tests(void){
+	sysrq_mock mock={0};
+	size_t done=0,rlen=0;
+	ipcbus_method*method=NULL;
+	perm_cred denied={.uid=1000,.gid=1000};
+	kern_sysrq_test_override(sysrq_mock_call,&mock);
+	check(kern_sysrq_validate('b')==0&&kern_sysrq_validate('c')==0&&
+		kern_sysrq_validate('x')==EOPNOTSUPP,
+		"sysrq validation names exactly reset and crash");
+	check(!system_sysrq_call("b")&&mock.count==1&&mock.keys[0]=='b',
+		"system Sysrq dispatches its one validated key");
+	check(system_sysrq_call("x")==EOPNOTSUPP&&mock.count==1,
+		"system Sysrq rejects an unknown action without dispatch");
+	check(system_sysrq_call("bc")==EINVAL&&system_sysrq_call("")==EINVAL&&
+		identity_method("/kernel/system","Sysrq",NULL,0,&rlen)==EINVAL&&mock.count==1,
+		"system Sysrq rejects malformed requests before dispatch");
+	check(ipcbus_call_lookup("/kernel/system","Sysrq",&denied,&method)==EACCES&&!method,
+		"system Sysrq denies a non-root caller before dispatch");
+	check(!kern_sysrq_proc_write("x",1,&done)&&done==1&&mock.count==1,
+		"proc sysrq preserves Linux unknown-key success without dispatch");
+	check(!kern_sysrq_proc_write("_bc",3,&done)&&done==3&&mock.count==3&&
+		mock.keys[1]=='b'&&mock.keys[2]=='c',
+		"proc sysrq uses the shared dispatcher for bulk keys");
+	kern_sysrq_test_override(NULL,NULL);
+}
+
 static device*object_device_firmware(device*parent,bool downstream){
 	static uint64_t storage[4096];
 	static fdt tree;
@@ -1122,6 +1172,7 @@ static void system_object_tests(void){
 		"system Identity shares the uname snapshot");
 	check(!system_property("Capabilities",&view)&&
 		view_has_string(ipcbus_view_get(view,"methods"),"Snapshot")&&
+		view_has_string(ipcbus_view_get(view,"methods"),"Sysrq")&&
 		view_has_string(ipcbus_view_get(view,"channels"),"Changed")&&
 		!view_has_string(ipcbus_view_get(view,"features"),"cpu_accounting")&&
 		!view_has_string(ipcbus_view_get(view,"features"),"load_average"),
@@ -1191,6 +1242,7 @@ static void system_object_tests(void){
 			!system_snapshot_call("Interrupts",next_generation,4,cursor,&rlen),
 			"interrupt Snapshot resumes from its cursor");
 	}
+	system_sysrq_tests();
 }
 
 static void boot_object_tests(void){

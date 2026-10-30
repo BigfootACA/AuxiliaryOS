@@ -3,7 +3,6 @@
 #include"procfs-private.h"
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
-#include <kernel/core/reboot.h>
 #include <kernel/task/task-api.h>
 
 int build_interrupts(text_buffer *b)
@@ -111,18 +110,4 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	}
 	mutex_unlock(&n->text_lock);
 	return r;
-}
-
-int proc_sysrq_trigger(char key){
-	switch(key){
-		case 'c':
-			log_emerg("sysrq: trigger a crash");
-			panic("sysrq triggered crash");
-		case 'b':
-			log_emerg("sysrq: resetting");
-			return kern_reboot(REBOOT_REBOOT_WARM);
-		default:
-			log_info("sysrq: ignoring key '%c'",key);
-			return 0;
-	}
 }
