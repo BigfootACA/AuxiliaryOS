@@ -16,7 +16,7 @@
 #define GH_RESOURCES 64U
 #define GH_CHUNKS 64U
 #define GH_CHUNK_SIZE (PAGE_SIZE<<9)
-#define GH_PAGE_CHUNKS 16384U
+#define GH_EXTENTS ((GH_RM_MAX_PAYLOAD-28)/16)
 #define GH_MEM_LEND 0x51000012U
 
 typedef struct gh_vm gh_vm;
@@ -33,13 +33,13 @@ typedef struct gh_resource{
 typedef struct gh_chunk{
 	mm_pinned_region*pin;
 	size_t size;
-	uint64_t owners;
 }gh_chunk;
 
-typedef struct gh_page{
-	mm_pinned_region*pin;
+typedef struct gh_extent{
+	uint64_t address;
+	size_t size;
 	uint64_t owners;
-}gh_page;
+}gh_extent;
 
 typedef struct gh_cpu gh_cpu;
 
@@ -50,8 +50,8 @@ struct gh_vm{
 	unsigned ipa_bits;
 	gh_chunk chunks[GH_CHUNKS];
 	unsigned chunk_count;
-	gh_page pages[GH_PAGE_CHUNKS];
-	unsigned page_count;
+	gh_extent*extents;
+	unsigned extent_count;
 	size_t size;
 	uint32_t parcel;
 	bool parcel_tracked;
@@ -198,9 +198,9 @@ static void free_memory(gh_vm*vm){
 	for(unsigned i=0;i<vm->chunk_count;i++)mm_pinned_unref(vm->chunks[i].pin);
 	memzero(vm->chunks,sizeof(vm->chunks));
 	vm->chunk_count=0;
-	for(unsigned i=0;i<vm->page_count;i++)mm_pinned_unref(vm->pages[i].pin);
-	memzero(vm->pages,sizeof(vm->pages));
-	vm->page_count=0;
+	free(vm->extents);
+	vm->extents=NULL;
+	vm->extent_count=0;
 	vm->size=0;
 }
 
@@ -212,29 +212,28 @@ static int alloc_memory(void*backend,size_t size){
 	if(!vm->record.allocated)return ESHUTDOWN;
 	if(vm->size||vm->configured||vm->parcel_tracked)return EBUSY;
 	if(!size||(size&(PAGE_SIZE-1))||size>GH_CHUNK_SIZE*GH_CHUNKS)return EINVAL;
+	vm->extents=zalloc(GH_EXTENTS*sizeof(*vm->extents));
+	if(!vm->extents)return ENOMEM;
 	while(vm->size<size){
 		size_t bytes=MIN(size-vm->size,(size_t)GH_CHUNK_SIZE);
-		unsigned order=0;
-		while((PAGE_SIZE<<order)<bytes)order++;
-		mm_pinned_region*pin=mm_pinned_alloc(order);
-		if(pin)vm->chunks[vm->chunk_count++]=(gh_chunk){.pin=pin,.size=bytes,
-			.owners=vm->host->initial_owners};
-		else{
-			mm_pinned_region*region=mm_pinned_alloc_scattered(bytes/PAGE_SIZE);
-			if(region)vm->chunks[vm->chunk_count++]=(gh_chunk){.pin=region,.size=bytes,
-				.owners=vm->host->initial_owners};
+		mm_pinned_region*pin=mm_pinned_alloc_scattered(bytes/PAGE_SIZE);
+		if(!pin){free_memory(vm);return errno?:ENOMEM;}
+		vm->chunks[vm->chunk_count++]=(gh_chunk){.pin=pin,.size=bytes};
+		for(size_t offset=0;offset<bytes;offset+=PAGE_SIZE){
+			uint64_t address=mm_pinned_phys_at(pin,offset);
+			gh_extent*last=vm->extent_count?&vm->extents[vm->extent_count-1]:NULL;
+			if(last&&last->address+last->size==address)last->size+=PAGE_SIZE;
 			else{
-				for(size_t done=0;done<bytes;done+=PAGE_SIZE){
-					mm_pinned_region*page=mm_pinned_alloc(0);
-					if(!page){free_memory(vm);return errno?:ENOMEM;}
-					vm->pages[vm->page_count++]=(gh_page){.pin=page,
-						.owners=vm->host->initial_owners};
-				}
+				if(vm->extent_count==GH_EXTENTS){free_memory(vm);return ENOSPC;}
+				vm->extents[vm->extent_count++]=(gh_extent){.address=address,.size=PAGE_SIZE,
+					.owners=vm->host->initial_owners};
 			}
 		}
 		vm->size+=bytes;
 	}
 	vm->accessible=true;
+	log_info("VM %u allocated %zu scattered order-0 pages in %u physical extents",vm->record.vmid,
+		(size_t)(size/PAGE_SIZE),vm->extent_count);
 	return 0;
 }
 
@@ -258,41 +257,25 @@ static int copy_memory(void*backend,size_t offset,void*data,size_t size,bool wri
 }
 
 static int assign(gh_vm*vm,bool reclaim){
-	for(unsigned i=0;i<vm->chunk_count;i++){
-		gh_chunk*c=&vm->chunks[i];
+	for(unsigned i=0;i<vm->extent_count;i++){
+		gh_extent*c=&vm->extents[i];
 		if(reclaim&&c->owners==vm->host->initial_owners)continue;
-		if(mm_pinned_phys(c->pin)){
-			int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys(c->pin),c->size,&c->owners,
-				vm->record.vmid,vm->lend,reclaim);
-			if(result){
-				log_error("VM %u SCM %s chunk=%u pa=0x%llx size=0x%zx result=%d",vm->record.vmid,
-					reclaim?"restore":"assign",i,(unsigned long long)mm_pinned_phys(c->pin),c->size,result);
-				break_vm(vm);return result;
-			}
-		}else{
-			for(size_t offset=0;offset<c->size;offset+=PAGE_SIZE){
-				uint64_t owners=c->owners;
-				int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys_at(c->pin,offset),PAGE_SIZE,
-					&owners,vm->record.vmid,vm->lend,reclaim);
-				if(result){break_vm(vm);return result;}
-				c->owners=owners;
-			}
+		int result=vm->host->ops->assign(vm->host->data,c->address,c->size,&c->owners,
+			vm->record.vmid,vm->lend,reclaim);
+		if(result){
+			log_error("VM %u SCM %s extent=%u size=0x%zx result=%d",vm->record.vmid,
+				reclaim?"restore":"assign",i,c->size,result);
+			break_vm(vm);return result;
 		}
 	}
-	for(unsigned i=0;i<vm->page_count;i++){
-		gh_page*p=&vm->pages[i];
-		if(reclaim&&p->owners==vm->host->initial_owners)continue;
-		int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys(p->pin),PAGE_SIZE,
-			&p->owners,vm->record.vmid,vm->lend,reclaim);
-		if(result){break_vm(vm);return result;}
-	}
 	if(reclaim)vm->accessible=true;
-	if(reclaim)log_info("SCM memory ownership restored");
+	log_info("SCM memory ownership %s: %u extents, %zu bytes",reclaim?"restored":"assigned",
+		vm->extent_count,vm->size);
 	return 0;
 }
 
 static int share_memory(gh_vm*vm,bool lend){
-	unsigned entries=vm->chunk_count+vm->page_count;
+	unsigned entries=vm->extent_count;
 	size_t size=20+(lend?4:8)+(size_t)entries*16;
 	uint8_t*request=zalloc(size);
 	if(!request)return ENOMEM;
@@ -309,28 +292,19 @@ static int share_memory(gh_vm*vm,bool lend){
 	cursor+=4;
 	gh_put_le16(request+cursor,entries);
 	cursor+=4;
-	for(unsigned i=0;i<vm->chunk_count;i++){
-		gh_chunk*c=&vm->chunks[i];
-		if(mm_pinned_phys(c->pin)){
-			gh_put_le64(request+cursor,mm_pinned_phys(c->pin));
-			gh_put_le64(request+cursor+8,c->size);
-			cursor+=16;
-			cache_wb_inv_data(mm_pinned_data(c->pin),c->size);
-		}else{
-			for(size_t offset=0;offset<c->size;offset+=PAGE_SIZE){
-				gh_put_le64(request+cursor,mm_pinned_phys_at(c->pin,offset));
-				gh_put_le64(request+cursor+8,PAGE_SIZE);
-				cursor+=16;
-				cache_wb_inv_data((uint8_t*)mm_pinned_data(c->pin)+offset,PAGE_SIZE);
-			}
-		}
-	}
-	for(unsigned i=0;i<vm->page_count;i++){
-		gh_page*p=&vm->pages[i];
-		gh_put_le64(request+cursor,mm_pinned_phys(p->pin));
-		gh_put_le64(request+cursor+8,PAGE_SIZE);
+	for(unsigned i=0;i<entries;i++){
+		gh_put_le64(request+cursor,vm->extents[i].address);
+		gh_put_le64(request+cursor+8,vm->extents[i].size);
 		cursor+=16;
-		cache_wb_inv_data(mm_pinned_data(p->pin),PAGE_SIZE);
+	}
+	for(unsigned i=0;i<vm->chunk_count;i++)cache_wb_inv_data(mm_pinned_data(vm->chunks[i].pin),vm->chunks[i].size);
+	log_info("RM parcel: %u entries, %zu bytes",entries,vm->size);
+	for(unsigned i=0;i<entries;i++){
+		unsigned count=0;
+		for(unsigned j=0;j<i;j++)if(vm->extents[j].size==vm->extents[i].size)count++;
+		if(count)continue;
+		for(unsigned j=i;j<entries;j++)if(vm->extents[j].size==vm->extents[i].size)count++;
+		log_info("RM parcel entry size=0x%zx count=%u",vm->extents[i].size,count);
 	}
 	vm->accessible=!lend;
 	int result=assign(vm,false);

@@ -39,7 +39,7 @@ typedef struct model{
 	uint8_t packets[16][GH_RM_PACKET_SIZE];
 	size_t lengths[16];
 	unsigned head,tail;
-	uint8_t request[2048];
+	uint8_t request[GH_RM_MAX_PAYLOAD];
 	size_t size;
 	uint16_t sequence;
 	uint32_t id;
@@ -53,6 +53,8 @@ typedef struct model{
 	uint64_t dtb_offset,dtb_size,pc,x0;
 	uint64_t physical[4096];
 	size_t spans[4096];
+	bool returned[4096];
+	size_t assigned_bytes;
 	unsigned last_command;
 	enum fault fault;
 	bool active,shared,configured,running,lend,demo,retry;
@@ -163,7 +165,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			m->lend_fragments=m->fragments;
 			if(!m->active||!m->assigned||acl!=(m->lend?1:2)||!entries||
 				m->size!=20+acl*4+(size_t)entries*16||
-				entries<(unsigned)m->assigned||
+				entries!=m->assigned||
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
 			m->entries=entries;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
@@ -171,13 +173,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			for(unsigned i=0;i<entries;i++){
 				const uint8_t*r=m->request+cursor+4+i*16;
 				uint64_t address=gh_get_le64(r),span=gh_get_le64(r+8);
-				for(unsigned j=0;j<m->assigned;j++) {
-					if(address>=m->physical[j]&&
-					   address+span<=m->physical[j]+m->spans[j]){
-						matched++;
-						break;
-					}
-				}
+				if(i<m->assigned&&address==m->physical[i]&&span==m->spans[i])matched++;
 			}
 			if(matched!=entries) {
 				m->violation=true;
@@ -343,6 +339,10 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 	if(!address||!size||(address|size)&4095||guest!=0x123)m->violation=true;
 	if(reclaim){
 		if(m->extent_owned||m->initialized||m->running||m->shared||*owners==(UINT64_C(1)<<3))m->violation=true;
+		unsigned i;
+		for(i=0;i<m->assigned;i++)if(m->physical[i]==address&&m->spans[i]==size)break;
+		if(i==m->assigned||m->returned[i])m->violation=true;
+		else m->returned[i]=true;
 		m->restored++;
 		*owners=UINT64_C(1)<<3;
 		return m->fault==FAULT_RESTORE?EIO:0;
@@ -350,7 +350,9 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 	if(*owners!=(UINT64_C(1)<<3))m->violation=true;
 	if(m->assigned>=ARRAY_SIZE(m->physical)){m->violation=true;return EINVAL;}
 	m->physical[m->assigned]=address;
+	m->returned[m->assigned]=false;
 	m->spans[m->assigned++]=size;
+	m->assigned_bytes+=size;
 	*owners=(UINT64_C(1)<<58)|(lend?0:UINT64_C(1)<<3);
 	return m->fault==FAULT_ASSIGN?EIO:0;
 }
@@ -471,6 +473,10 @@ static void image_layout(bool refused){
 	void*tree=malloc(AUX_VIRT_TINY_DTB_SIZE);
 	int result=tree?gh_vm_create_host(&m->host,40,&vm):ENOMEM;
 	if(!result)result=gh_engine_ops.alloc_memory(vm,AUX_VIRT_TINY_MEMORY);
+	uint8_t sent[]={0x12,0x34,0x56,0x78},received[4]={0};
+	if(!result)result=gh_engine_ops.copy_memory(vm,2*1024*1024-2,sent,sizeof(sent),true);
+	if(!result)result=gh_engine_ops.copy_memory(vm,2*1024*1024-2,received,sizeof(received),false);
+	if(!result)check(!memcmp(sent,received,sizeof(sent)),"scattered guest copies cross pinned chunk boundaries");
 	if(!result)result=aux_virt_guest_fdt(tree,AUX_VIRT_TINY_DTB_SIZE,AUX_VIRT_TINY_BASE,AUX_VIRT_TINY_MEMORY,1);
 	if(!result)result=gh_engine_ops.copy_memory(vm,AUX_VIRT_TINY_DTB_OFFSET,tree,AUX_VIRT_TINY_DTB_SIZE,true);
 	if(!result)result=gh_engine_ops.create_vcpu(vm,0,&cpu);
@@ -482,8 +488,8 @@ static void image_layout(bool refused){
 		"an oversized DT region is rejected before transferring any chunk");
 	if(!result)result=gh_engine_ops.boot(vm,&boot);
 	if(!check(result==(refused?ENODEV:0),"aligned image layout reaches START and preserves a known refusal"))goto done;
-	check(m->assigned==AUX_VIRT_TINY_MEMORY/(2*1024*1024)&&
-		m->entries>=m->assigned&&m->lend_fragments>=1&&!m->violation,
+	check(m->assigned_bytes==AUX_VIRT_TINY_MEMORY&&
+		m->entries==m->assigned&&!m->violation,
 		"fragmented LEND describes every dedicated chunk");
 	check(m->pc==AUX_VIRT_TINY_BASE&&m->x0==AUX_VIRT_TINY_BASE+AUX_VIRT_TINY_DTB_OFFSET,
 		"boot context points to the image and separate aligned DT region");
@@ -530,7 +536,7 @@ static void system_off_reset(void){
 		"RESET reply, late EXITED, unknown note, MEM_RELEASED and RESET11 preserve the waiter");
 	if(!result)result=gh_engine_ops.reclaim_memory(vm);
 	if(!result)result=gh_engine_ops.shutdown_vm(vm);
-	check(!result&&m->reclaims==1&&m->restored==1&&!m->active&&!m->violation,
+	check(!result&&m->reclaims==1&&m->restored==m->assigned&&!m->active&&!m->violation,
 		"the successful guest returns its parcel, SCM ownership, pages and VM");
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);
@@ -579,7 +585,8 @@ static void success(bool lend,bool dynamic,bool fallback){
 	void*vm=NULL,*cpu=NULL;
 	int result=prepare(m,&vm,&cpu,lend,2*1024*1024+4096);
 	if(!check(!result,"configure/init/start with a dedicated multi-extent parcel"))goto done;
-	check(m->assigned==2&&(m->demand?m->extent_owned:m->shared)&&!m->violation,"SCM assignment precedes a correctly encoded lend/share parcel");
+	check(m->assigned_bytes==2*1024*1024+4096&&m->assigned==m->entries&&
+		(m->demand?m->extent_owned:m->shared)&&!m->violation,"SCM assignment precedes a correctly encoded lend/share parcel");
 	check(!m->demands&&!m->layouts&&!m->demand,"dedicated parcels never negotiate demand paging or address layout");
 	check(m->ready&&m->resources==1&&m->starts==1,"only an observed READY permits resource discovery and START");
 	uint8_t byte=0;
@@ -601,7 +608,7 @@ static void success(bool lend,bool dynamic,bool fallback){
 	gh_engine_ops.complete_mmio(cpu,0,false);
 	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_SHUTDOWN,"a system-off exit terminates proxy execution");
 	check(!gh_engine_ops.halt_vm(vm)&&!gh_engine_ops.reset_vm(vm)&&!m->irq.active,"reset confirmation precedes wake IRQ retirement");
-	check(!gh_engine_ops.reclaim_memory(vm)&&!gh_vm_owned_memory(vm)&&m->restored==2,"RM reclaim precedes SCM restore and release of dedicated memory");
+	check(!gh_engine_ops.reclaim_memory(vm)&&!gh_vm_owned_memory(vm)&&m->restored==m->assigned,"RM reclaim precedes SCM restore and release of dedicated memory");
 	check(!gh_engine_ops.shutdown_vm(vm)&&!m->active&&!m->rm.vms,"VM deallocation requires a validated final acknowledgement");
 	check(gh_engine_ops.alloc_memory(vm,4096)==ESHUTDOWN,"an acknowledged VM deallocation cannot be resurrected");
 done:
@@ -656,7 +663,7 @@ static void classic_failures(void){
 			check(m->resets==1&&m->reclaims==1&&!m->premature_reclaims&&!m->active&&!m->rm.vms&&!m->irq.active,
 				"confirmed RESET and parcel return permit clean VM/IRQ deallocation");
 			check(m->starts==(faults[i]==FAULT_START),"failed IRQ/context setup never sends START");
-			check(!m->unmapped&&!m->donated&&m->restored==1,
+			check(!m->unmapped&&!m->donated&&m->restored==m->assigned,
 				"classic parcels use RM ownership return without speculative extent operations");
 		}else{
 			if(!result)result=gh_engine_ops.shutdown_vm(vm);
@@ -692,7 +699,7 @@ static void reclaim_refusal(void){
 	check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"a refused reclaim cannot expose backing for reuse");
 	check(!gh_engine_ops.shutdown_vm(vm)&&m->resets==1&&m->reclaims==2&&!m->active&&!gh_vm_owned_memory(vm),
 		"owned cleanup retries only the same parcel without repeating confirmed RESET");
-	check(!m->unmapped&&!m->donated&&m->restored==1,
+	check(!m->unmapped&&!m->donated&&m->restored==m->assigned,
 		"resumed parcel reclaim restores SCM ownership exactly once");
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);
@@ -844,7 +851,7 @@ static void init_failures(void){
 		}else{
 			check(!result&&m->resets==1&&!m->init_failed,"failed initialization resets before VM deallocation");
 			check(m->reclaims==1&&!m->premature_reclaims,"INIT failure releases mappings before reclaiming its parcel");
-			check(!gh_vm_owned_memory(vm)&&!m->active&&m->restored==1,"confirmed initialization unwind reclaims dedicated backing");
+			check(!gh_vm_owned_memory(vm)&&!m->active&&m->restored==m->assigned,"confirmed initialization unwind reclaims dedicated backing");
 		}
 		check(!m->violation,"initialization unwind follows the negotiated memory contract");
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
@@ -876,7 +883,7 @@ static void async_failures(void){
 				"INIT_FAILED stops subsequent context and START requests");
 			check(!gh_engine_ops.shutdown_vm(vm)&&m->reclaims==1&&m->resets==1&&!m->active&&
 				!m->irq.active&&!gh_vm_owned_memory(vm),"INIT_FAILED confirms RESET before classic reclaim and deallocation");
-			check(!m->unmapped&&!m->donated&&m->restored==1,
+			check(!m->unmapped&&!m->donated&&m->restored==m->assigned,
 				"RM releases failed-START mappings at RESET before returning the classic parcel");
 		}
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
@@ -919,6 +926,7 @@ static void reboot_vm(bool dynamic){
 	if(!result)result=gh_engine_ops.reclaim_memory(vm);
 	if(!check(!result&&m->resets==1&&m->active&&!m->irq.active,"reset and reclaim retain the allocated VM for another boot"))goto done;
 	m->assigned=m->restored=m->unmapped=m->donated=0;
+	m->assigned_bytes=0;
 	result=gh_engine_ops.alloc_memory(vm,2*1024*1024);
 	if(!result)result=aux_virt_guest_fdt(tree,16384,0x40000000,2*1024*1024,1);
 	if(!result)result=gh_engine_ops.copy_memory(vm,0x10000,tree,16384,true);

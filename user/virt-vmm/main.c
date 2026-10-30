@@ -100,8 +100,9 @@ int main(int argc,char**argv){
 	if(ioctl(vm,AUX_VIRT_READ,&bounds)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 	if(ioctl(vm,AUX_VIRT_CPU,info.max_vcpus)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 	uint64_t address=managed&&!image?AUX_VIRT_TINY_BASE:AUX_VIRT_RAM_BASE;
-	uint64_t dtb_offset=image?memory-1024*1024:managed&&!test_mode?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
-	size_t dtb_size=image?memory-dtb_offset:managed&&!test_mode?AUX_VIRT_TINY_DTB_SIZE:16384;
+	bool full_layout=managed&&memory>=AUX_VIRT_TINY_MEMORY;
+	uint64_t dtb_offset=image?memory-1024*1024:full_layout?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
+	size_t dtb_size=image?memory-dtb_offset:full_layout?AUX_VIRT_TINY_DTB_SIZE:16384;
 	if(memory<dtb_offset+dtb_size){errno=EINVAL;goto done;}
 	if(image){
 		if(load_file(vm,image,0,dtb_offset)||load_file(vm,dtb,dtb_offset,memory-dtb_offset))goto done;
