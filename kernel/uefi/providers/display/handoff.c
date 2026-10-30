@@ -17,23 +17,19 @@ static int prepare(efi_domain*domain,void*data,void**out){
 	if(!handoff)return ENOMEM;
 	*out=handoff;
 	int error=0;
-	unsigned stopped=0;
-	display_record boot={0};
+	unsigned prepared=0,unsupported=0;
+	char first[sizeof(((display_record){0}).device_id)]={0};
 	mutex_lock_uninterruptible(&state->devices_lock);
-	/* A UEFI-booted OS inherits one boot display: the first GOP its loader
-	 * finds. Any other scanout would read memory that OS owns and maps for
-	 * no one, so the host's handoff stops it. */
+	/* Retain every native scanout. The loader may select any GOP, while a
+	 * scratch scanout is retired by its backend's device handoff. */
 	for(list*l=list_first(state->devices);l&&!error;l=list_next(l)){
 		container_val(device,l,efi_display_device,node);
 		if(!device->present||!device->surface||!device->native_framebuffer)continue;
-		if(handoff->displays){
-			stopped++;
-			continue;
-		}
 		mutex_lock_uninterruptible(&device->lock);
-		(void)display_endpoint_record_get(device->endpoint,&boot);
-		efi_display_handoff_record*record=zalloc(sizeof(*record));
-		if(!record)error=ENOMEM;
+		display_record boot_record={0};
+		(void)display_endpoint_record_get(device->endpoint,&boot_record);
+		efi_display_handoff_record*handoff_record=zalloc(sizeof(*handoff_record));
+		if(!handoff_record)error=ENOMEM;
 		else{
 			display_handoff_frame frame={.memory=device->region->memory};
 			error=display_endpoint_mode_get(device->endpoint,device->current,&frame.mode);
@@ -41,17 +37,25 @@ static int prepare(efi_domain*domain,void*data,void**out){
 				frame.mode.buffer_length=device->size;
 				frame.mode.stride=(size_t)device->info.scan*4U;
 				frame.mode.format=FORMAT_BGRA8888;
-				error=display_handoff_prepare(device->endpoint,&frame,&record->display);
+				error=display_handoff_prepare(device->endpoint,&frame,&handoff_record->display);
 			}
-			if(!error)list_obj_add(&handoff->displays,&record->node);
-			else free(record);
+			if(!error){
+				list_obj_add(&handoff->displays,&handoff_record->node);
+				if(!first[0])strlcpy(first,boot_record.device_id,sizeof(first));
+				prepared++;
+			}else free(handoff_record);
 		}
 		mutex_unlock(&device->lock);
 	}
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		if(device->present&&device->surface&&!device->native_framebuffer)unsupported++;
+	}
 	mutex_unlock(&state->devices_lock);
-	if(!error&&handoff->displays)log_info(
-		"EFI Runtime %"FMT_U64" handoff: boot display %s, %u other display%s disabled",
-		domain->id,boot.device_id[0]?boot.device_id:"(unnamed)",stopped,stopped==1?"":"s"
+	if(!error&&prepared)log_info(
+		"EFI Runtime %"FMT_U64" handoff: %u native scanout%s, boot display %s, %u scratch scanout%s retired by devices",
+		domain->id,prepared,prepared==1?"":"s",first[0]?first:"(unnamed)",
+		unsupported,unsupported==1?"":"s"
 	);
 	return error;
 }

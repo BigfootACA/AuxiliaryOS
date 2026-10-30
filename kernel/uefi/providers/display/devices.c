@@ -57,11 +57,18 @@ int efi_display_publish(efi_display_state*state,const display_record*record,efi_
 		.blt=(void*)(state->stubs+EFI_DISPLAY_BLT*EFI_PROVIDER_STUB_SIZE),
 		.mode=(void*)(device->backing+offsetof(efi_display_backing,mode)),
 	};
-	vendor_device_path vendor={{HARDWARE_DEVICE_PATH,HW_VENDOR_DP,sizeof(vendor_device_path)+sizeof(record->id)},display_path_guid};
+	efi_display_device_path path={
+		.header={HARDWARE_DEVICE_PATH,HW_VENDOR_DP,sizeof(path)},
+		.guid=display_path_guid,
+		.endpoint=record->id,
+		.bus_address=record->bus_address,
+		.bus_length=record->bus_length,
+	};
+	strlcpy(path.physical_path,record->physical_path,sizeof(path.physical_path));
+	strlcpy(path.bus_path,record->bus_path,sizeof(path.bus_path));
 	efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
-	memcpy(backing->path,&vendor,sizeof(vendor));
-	memcpy(backing->path+sizeof(vendor),&record->id,sizeof(record->id));
-	memcpy(backing->path+sizeof(vendor)+sizeof(record->id),&end,sizeof(end));
+	memcpy(backing->path,&path,sizeof(path));
+	memcpy(backing->path+sizeof(path),&end,sizeof(end));
 	status=efi_display_initialize(state,device);
 	if(status!=EFI_SUCCESS){
 		efi_memory_region*region=device->region;

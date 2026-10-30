@@ -22,13 +22,23 @@ typedef enum efi_display_method{
 	EFI_DISPLAY_METHOD_COUNT,
 }efi_display_method;
 
+typedef struct cdecl_attr(packed) efi_display_device_path{
+	efi_device_path_protocol header;
+	efi_guid guid;
+	uint64_t endpoint;
+	uint64_t bus_address;
+	uint64_t bus_length;
+	char physical_path[DISPLAY_RECORD_PATH_MAX];
+	char bus_path[DISPLAY_RECORD_PATH_MAX];
+}efi_display_device_path;
+
 typedef struct efi_display_backing{
 	efi_graphics_output_protocol protocol;
 	efi_graphics_output_protocol_mode mode;
 	efi_graphics_output_mode_information info;
 	efi_edid_discovered_protocol discovered;
 	efi_edid_active_protocol active;
-	uint8_t path[40];
+	uint8_t path[sizeof(efi_display_device_path)+sizeof(efi_device_path_protocol)];
 }efi_display_backing;
 
 typedef struct efi_display_edid_payload{
