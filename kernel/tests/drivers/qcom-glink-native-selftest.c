@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#define TAG "qcom-glink-test"
+#include <defines.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <kernel/core/log.h>
+#include <kernel/tests/selftest.h>
+#include "../../drivers/remoteproc/rpmsg/qcom-glink-native/protocol.h"
+
+static const uint8_t glink_test_zeroes[8];
+
+struct glink_test_pipe {
+	qcom_glink_pipe pipe;
+	qcom_glink *glink;
+	glink_channel *channel;
+	uint8_t data[1024];
+	size_t head;
+	size_t tail;
+	size_t frames;
+	size_t frame_offset[8];
+	uint16_t frame_command[8];
+	uint16_t frame_param1[8];
+	uint32_t frame_param2[8];
+	unsigned int requests;
+	uint32_t request_size;
+	bool answer_request;
+	bool answered;
+};
+
+static size_t glink_test_avail(qcom_glink_pipe *pipe)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+
+	return test->tail - test->head;
+}
+
+static size_t glink_test_tx_avail(qcom_glink_pipe *pipe)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+
+	return sizeof(test->data) - test->tail;
+}
+
+static void glink_test_peek(qcom_glink_pipe *pipe, void *data,
+			    unsigned int offset, size_t count)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+
+	if (offset > test->tail - test->head ||
+	    count > test->tail - test->head - offset) {
+		memzero(data, count);
+		return;
+	}
+	memcpy(data, test->data + test->head + offset, count);
+}
+
+static void glink_test_advance(qcom_glink_pipe *pipe, size_t count)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+
+	test->head += count;
+	if (test->head == test->tail) {
+		test->head = 0;
+		test->tail = 0;
+	}
+}
+
+static void glink_test_append(struct glink_test_pipe *test, const void *data,
+			      size_t length)
+{
+	if (length > sizeof(test->data) - test->tail)
+		return;
+	if (length)
+		memcpy(test->data + test->tail, data, length);
+	test->tail += length;
+}
+
+static void glink_test_write(qcom_glink_pipe *pipe, const void *header,
+			     size_t header_length, const void *data,
+			     size_t data_length)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+	const glink_message *message = header;
+	size_t total = glink_aligned(header_length + data_length);
+	size_t start = test->tail;
+
+	if (test->frames < ARRAY_SIZE(test->frame_offset)) {
+		test->frame_offset[test->frames] = start;
+		test->frame_command[test->frames] =
+			glink_le16_to_cpu(message->command);
+		test->frame_param1[test->frames] =
+			glink_le16_to_cpu(message->param1);
+		test->frame_param2[test->frames] =
+			glink_le32_to_cpu(message->param2);
+		test->frames++;
+	}
+	glink_test_append(test, header, header_length);
+	glink_test_append(test, data, data_length);
+	if (total > header_length + data_length)
+		glink_test_append(test, glink_test_zeroes,
+				  total - header_length - data_length);
+}
+
+static void glink_test_kick(qcom_glink_pipe *pipe)
+{
+	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
+						     pipe);
+	struct glink_test_pipe *rx;
+	size_t offset;
+	const glink_message *message;
+	struct {
+		glink_message message;
+		uint32_t size;
+		uint32_t id;
+	} cdecl_attr_packed intent;
+	glink_message ack;
+	uint32_t size;
+
+	if (!test->answer_request || test->answered || !test->frames)
+		return;
+	offset = test->frame_offset[test->frames - 1];
+	message = (const glink_message *)(test->data + offset);
+	if (glink_le16_to_cpu(message->command) != GLINK_CMD_RX_INTENT_REQ)
+		return;
+	size = glink_le32_to_cpu(message->param2);
+	test->answered = true;
+	test->requests++;
+	test->request_size = size;
+	rx = container_of(test->glink->rx_pipe, struct glink_test_pipe, pipe);
+	intent.message.command = glink_cpu_to_le16(GLINK_CMD_INTENT);
+	intent.message.param1 = glink_cpu_to_le16(test->channel->rcid);
+	intent.message.param2 = glink_cpu_to_le32(1);
+	intent.size = glink_cpu_to_le32(size);
+	intent.id = 0;
+	glink_test_append(rx, &intent, sizeof(intent));
+	ack.command = glink_cpu_to_le16(GLINK_CMD_RX_INTENT_REQ_ACK);
+	ack.param1 = glink_cpu_to_le16(test->channel->rcid);
+	ack.param2 = glink_cpu_to_le32(1);
+	glink_test_append(rx, &ack, sizeof(ack));
+	qcom_glink_native_rx(test->glink);
+}
+
+static void glink_test_pipe_init(struct glink_test_pipe *test)
+{
+	memzero(test, sizeof(*test));
+	test->pipe.length = sizeof(test->data);
+	test->pipe.avail = glink_test_avail;
+	test->pipe.peek = glink_test_peek;
+	test->pipe.advance = glink_test_advance;
+	test->pipe.write = glink_test_write;
+	test->pipe.kick = glink_test_kick;
+}
+
+static int qcom_glink_native_selftest(void)
+{
+	static const char channel_name[] = "fastrpcglink-apps-dsp";
+	static const uint8_t payload[] = {0x12, 0x34, 0x56};
+	device dev = {0};
+	qcom_glink glink = {0};
+	struct glink_test_pipe tx, rx;
+	glink_channel *channel;
+	glink_intent *intent;
+	const glink_message *ack;
+	const glink_data_header *data;
+	const uint8_t *intent_size;
+	unsigned int passed = 0, failed = 0;
+
+	strlcpy(dev.id, "qcom-glink-native-test", sizeof(dev.id));
+	glink.dev = &dev;
+	glink_test_pipe_init(&tx);
+	glink_test_pipe_init(&rx);
+	tx.pipe.avail = glink_test_tx_avail;
+	glink.rx_pipe = &rx.pipe;
+	glink.tx_pipe = &tx.pipe;
+	mutex_init(&glink.tx_lock, "glink-test-tx");
+	glink.tx_wait = (wait_queue)wait_queue_initiator("glink-test-wait");
+	spinlock_init(&glink.channel_lock);
+	spinlock_init(&glink.deferred_lock);
+	glink.deferred = (list_queue)list_queue_initiator;
+	completion_init(&glink.deferred_event, "glink-test-worker");
+	channel = glink_get_or_add_channel(&glink, channel_name);
+	if (!channel)
+		return errno ?: ENOMEM;
+	channel->lcid = 1;
+	channel->rcid = 1;
+	tx.glink = &glink;
+	tx.channel = channel;
+	tx.answer_request = true;
+
+#define check(condition, message) do { \
+	if (condition) \
+		passed++; \
+	else { \
+		failed++; \
+		log_error("FAIL: %s", message); \
+	} \
+} while (0)
+
+	check(!glink_request_remote_intent(channel, 4096),
+	      "request a remote RX intent");
+	check(tx.requests == 1 && tx.request_size == 4096 &&
+	      tx.frames == 1 &&
+	      tx.frame_command[0] == GLINK_CMD_RX_INTENT_REQ &&
+	      tx.frame_param1[0] == channel->lcid,
+	      "send RX_INTENT_REQ on the local channel ID");
+	intent = glink_find_intent(channel->remote_intents, 0);
+	check(intent && intent->size == 4096,
+	      "accept the remote intent with ID zero");
+
+	channel->endpoint_active = true;
+	check(!glink_send_data(channel, payload, sizeof(payload), true),
+	      "send data through the granted intent");
+	check(tx.frames == 2 && tx.frame_command[1] == GLINK_CMD_TX_DATA &&
+	      tx.frame_param1[1] == channel->lcid &&
+	      tx.frame_param2[1] == 0,
+	      "use the zero ID as TX_DATA intent and skip another request");
+	data = (const glink_data_header *)(tx.data + tx.frame_offset[1]);
+	check(glink_le32_to_cpu(data->chunk_size) == sizeof(payload) &&
+	      !memcmp(tx.data + tx.frame_offset[1] + sizeof(*data),
+		      payload, sizeof(payload)),
+	      "carry the payload after the data header");
+
+	check(glink_handle_intent_request(&glink, 1, 2048) == 0,
+	      "grant the remote side's RX intent request");
+	check(tx.frames == 4 && tx.frame_command[2] == GLINK_CMD_INTENT &&
+	      tx.frame_command[3] == GLINK_CMD_RX_INTENT_REQ_ACK,
+	      "advertise an intent before acknowledging the request");
+	intent_size = tx.data + tx.frame_offset[2] + sizeof(glink_message);
+	ack = (const glink_message *)(tx.data + tx.frame_offset[3]);
+	check(glink_le32_to_cpu(*(const uint32_t *)intent_size) == 2048 &&
+	      glink_le32_to_cpu(*(const uint32_t *)(intent_size + 4)) == 1 &&
+	      glink_le16_to_cpu(ack->param1) == channel->lcid &&
+	      glink_le32_to_cpu(ack->param2) == 1,
+	      "advertise the requested size and report the grant");
+	intent = glink_find_intent(channel->local_intents, 1);
+	check(intent && intent->size == 2048,
+	      "retain the local intent for the incoming message");
+	check(glink_handle_intent_request(&glink, 2, 2048) == ENOENT &&
+	      glink_request_remote_intent(channel,
+					  GLINK_MAX_MESSAGE_SIZE + 1) ==
+		      EMSGSIZE,
+	      "reject a missing channel and an oversized request");
+
+	log_info("QCOM GLINK native self test: %u passed, %u failed", passed,
+		 failed);
+	glink_clear_intents(channel);
+	free(channel);
+	return failed ? EIO : 0;
+#undef check
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_glink_native, "qcom-glink-native",
+			 "Qualcomm GLINK native intents",
+			 qcom_glink_native_selftest, SELFTEST_DEFAULT);
