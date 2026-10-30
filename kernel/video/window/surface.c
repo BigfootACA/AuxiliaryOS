@@ -350,7 +350,7 @@ int window_surface_upload(
 		gfx2d_op op={.src=bo,.dst=win->bo,.cmd={.op=GFX2D_COPY,
 			.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
 			.to={frame.s.x,frame.s.y,frame.d.x-frame.s.x,frame.d.y-frame.s.y}}};
-		r=bo->uncached?gfx2d_accelerate_batch(&op,1):gfx2d_cpu_exec(&op);
+		r=gfx2d_accelerate_batch(&op,1);
 		if((r==ENOTSUP||r==EBUSY)&&!bo->uncached)r=gfx2d_cpu_exec(&op);
 	}else if(bo&&bo->uncached)r=ENOTSUP;
 	else if(!(r=gfx_bo_cpu_acquire(win->bo)))for(size_t y=clipped.s.y;y<clipped.d.y;y++){

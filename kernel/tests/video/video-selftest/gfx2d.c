@@ -542,6 +542,37 @@ cached:
 	}
 	check(!r&&((uint8_t*)window_get_screen(win)->buffer)[0]==0x71,
 		"cached producer BOs retain software upload when hardware is absent");
+	completion_init(&state.entered,"cached-upload-entered");
+	completion_init(&state.release,"cached-upload-release");
+	if(!r)r=gfx2d_engine_register(&engine);
+	if(r)goto out;
+	registered=true;
+	state.batch_error=EIO;
+	memset(source->cpu,0x35,source->size);
+	job.source=source,job.dirty=(area){{1,1},{3,2}};
+	check(upload_worker(&job)==EIO&&((uint8_t*)content->buffer)[content->stride+4]==0x71,
+		"cached upload does not CPU-replay a failed GPU batch");
+	state.batch_error=0,state.gate=true;
+	worker=task_create_kernel_ex("cached-upload",upload_worker,&job,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)goto out;
+	if(task_start(worker)){task_free(worker);worker=NULL;goto out;}
+	r=wait_for_completion_timeout(&state.entered,2000);
+	check(!r&&content->changing&&window_resize(win,3,2)==EBUSY,
+		"cached upload pins its surface until the GPU fence completes");
+	complete_all(&state.release);
+	r=task_join(worker,&result);
+	worker=NULL;
+	check(!r&&!result&&state.batches>=2&&
+		((uint8_t*)content->buffer)[content->stride+4]==0x35&&
+		((uint8_t*)content->buffer)[content->stride]==0x71&&
+		((uint8_t*)content->buffer)[content->stride+12]==0x71,
+		"cached GPU upload preserves damage bounds and producer padding");
+	state.reject_copy=true;
+	unsigned batches=state.batches;
+	memset(source->cpu,0x53,source->size);
+	check(!upload_worker(&job)&&state.batches==batches&&
+		((uint8_t*)content->buffer)[content->stride+4]==0x53,
+		"cached upload retains CPU fallback when the engine rejects the copy");
 	check(!window_resize(win,3,2)&&!win->bo->cpu_managed,
 		"raw CPU exposure survives surface replacement");
 out:
