@@ -1738,7 +1738,8 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 		memmove(connection->input,connection->input+connection->input_offset,
 			connection->input_length);
 	connection->input_offset=0;
-		connection->body_used=connection->body_expected=connection->chunk_left=connection->chunk_total=0;
+	connection->body_used=connection->body_expected=connection->chunk_left=connection->chunk_total=0;
+	connection->chunk_count=connection->metadata_used=0;
 	connection->chunked_input=false;connection->eof=false;
 	connection->active_route=NULL;
 	connection->state=CONN_HEADER;
