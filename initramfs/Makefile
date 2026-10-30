@@ -71,6 +71,10 @@ script-test-sources += $(TOPDIR)/user/script/tests/common.c $(TOPDIR)/user/scrip
 test-initramfs-deps += $(O)/user/scriptd.stripped.elf
 endif
 test-initramfs-deps += $(script-test-sources)
+ifeq ($(ARCH),arm64)
+linux-static-tls := $(O)/tests/linux-static/tls-probe
+test-initramfs-deps += $(linux-static-tls)
+endif
 ifneq ($(tcc-target),)
 include $(TOPDIR)/libs/tinycc/sdk.mk
 initramfs-deps += $(script-sdk-headers) $(O)/libs/tinycc/libtcc1.a $(TOPDIR)/libs/tinycc/sdk.mk \
@@ -150,6 +154,9 @@ ifneq ($(strip $(ADB_KEYS)),)
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+ifneq ($(linux-static-tls),)
+	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
+endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@for app in pkg pkgd-launch apphost pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
@@ -168,6 +175,11 @@ endif
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(test-locales)) $(TEST_INITRAMFS_DIR)/usr/share/locale/)
 	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@
+
+$(O)/tests/linux-static/tls-probe: $(TOPDIR)/tests/linux-static/tls-probe.c
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -g -static -o $@ $<
 
 $(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
 		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h \

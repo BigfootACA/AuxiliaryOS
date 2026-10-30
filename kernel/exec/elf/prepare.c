@@ -20,6 +20,14 @@ int elf_loader_prepare(exec_loader*ld,const exec_request*request,exec_image*imag
 		aux.euid=image->set_uid?image->uid:t->euid;
 		aux.egid=image->set_gid?image->gid:t->egid;
 		aux.secure=aux.euid!=aux.uid||aux.egid!=aux.gid;
+		/* Our signal frame fits within the architecture's guaranteed minimum. */
+		#if defined(__aarch64__)
+		aux.at_minsigstksz=5120;
+		#elif defined(__riscv)
+		aux.at_minsigstksz=8192;
+		#else
+		aux.at_minsigstksz=8192;
+		#endif
 	}
 	CHKRET(elf_load(ld->file,image->mm,&image->entry,&aux));
 	r=elf_setup_stack_args(image->mm,&image->stack,request->argv,request->envp,&aux);

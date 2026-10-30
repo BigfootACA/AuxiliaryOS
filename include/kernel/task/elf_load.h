@@ -28,6 +28,7 @@ typedef struct elf_aux_info{
 	uintn_t at_phnum;
 	uintn_t at_entry;
 	uintn_t at_base;
+	uintn_t at_minsigstksz;
 	const char*execfn;
 	/*
 	 * The ids it runs with, as AT_UID, AT_EUID, AT_GID and AT_EGID tell

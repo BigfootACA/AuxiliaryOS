@@ -522,6 +522,7 @@ int elf_setup_stack_args(
 			vec[o++]=AT_RANDOM;vec[o++]=random_addr;
 			vec[o++]=AT_PLATFORM;vec[o++]=platform_addr;
 			vec[o++]=AT_CLKTCK;vec[o++]=100;
+			vec[o++]=AT_MINSIGSTKSZ;vec[o++]=aux->at_minsigstksz;
 			#if defined(__aarch64__)
 			vec[o++]=AT_HWCAP;vec[o++]=arm_hwcap();
 			vec[o++]=AT_HWCAP2;vec[o++]=arm_hwcap2();
