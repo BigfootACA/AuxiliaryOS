@@ -425,23 +425,24 @@ static void test_nested_layers(bool failure,bool software){
 	previous_layer_deinit=display->layer_deinit,display->layer_deinit=nested_layer_deinit;
 	empty_layer_tasks=true,released_layers=0;
 	if(failure)fake->fail_method="Submit",fake->fail_errno=EPIPE;
-	unsigned rounds=failure?1:2;
+	unsigned rounds=failure?1:4;
 	for(unsigned round=0;round<rounds;round++){
+		lv_area_t bounds={0,0,round%2?4:3,round%2?4:3};
 		if(software)lv_draw_dispatch_suspend(display);
 		lv_draw_rect_dsc_init(&solid);
 		solid.bg_color=lv_color_hex(0x123456);
-		lv_draw_rect(root,&solid,&small);
-		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&small);
+		lv_draw_rect(root,&solid,&bounds);
+		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&bounds);
 		solid.bg_color=lv_color_hex(0x654321);
-		lv_draw_rect(outer,&solid,&small);
-		lv_layer_t*inner=lv_draw_layer_create(outer,LV_COLOR_FORMAT_ARGB8888,&small);
+		lv_draw_rect(outer,&solid,&bounds);
+		lv_layer_t*inner=lv_draw_layer_create(outer,LV_COLOR_FORMAT_ARGB8888,&bounds);
 		solid.bg_color=lv_color_hex(0x26a451+round);
-		lv_draw_rect(inner,&solid,&small);
+		lv_draw_rect(inner,&solid,&bounds);
 		lv_draw_image_dsc_init(&image);
 		image.src=inner;
-		lv_draw_layer(outer,&image,&small);
+		lv_draw_layer(outer,&image,&bounds);
 		image.src=outer;
-		lv_draw_layer(root,&image,&small);
+		lv_draw_layer(root,&image,&bounds);
 		if(software){
 			lv_draw_task_t*composition=root->draw_task_head;
 			while(composition->next)composition=composition->next;
@@ -455,14 +456,14 @@ static void test_nested_layers(bool failure,bool software){
 			"nested GPU layers preserve painter order and release completed child tasks");
 	}
 	check(released_layers==rounds*2,"nested layer cleanup retains the existing deinit callback");
-	if(!software)check(open_descriptors()==descriptors+3,"mapped child BOs retain no client file descriptors");
+	if(!software)check(open_descriptors()==descriptors+(failure?3:5),"mapped child BOs retain no client file descriptors");
 	check(!aux_lv_gfx2d_get_stats(display,&stats)&&
 		(failure?(stats.software_tasks>=5&&stats.unknown_tasks==5):
-			(gfx.submits==rounds&&gfx.operations==rounds*(software?4:5)&&gfx.creates==2&&
+			(gfx.submits==rounds&&gfx.operations==rounds*(software?4:5)&&gfx.creates==4&&
 			(software?stats.software_tasks>0:!stats.software_tasks))),
 		failure?"nested transport failure preserves every task for software replay":
 		software?"software composition observes completed GPU child layers":
-		"each nested frame uses one submission and reuses child BOs");
+		"alternating nested layer sizes reuse resident BOs with one submission per frame");
 	if(!failure&&!software){
 		unsigned submits=gfx.submits,creates=gfx.creates;
 		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&small);

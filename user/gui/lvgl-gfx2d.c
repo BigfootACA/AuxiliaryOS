@@ -20,6 +20,8 @@
 #define ATLAS_SIZE 512U
 #define CACHE_SIZE 16U
 #define LAYER_BUCKETS 256U
+#define LAYER_CACHE_COUNT 128U
+#define LAYER_CACHE_BYTES (64U*1024U*1024U)
 
 typedef struct aux_gfx_image{
 	const void*key;
@@ -48,6 +50,7 @@ typedef struct aux_gfx_layer{
 	lv_draw_task_t*completed;
 	lv_draw_task_t*cursor;
 	gui_gfx_bo bo;
+	uint64_t used;
 	bool dirty,upload,stale;
 }aux_gfx_layer;
 
@@ -65,6 +68,7 @@ typedef struct aux_gfx_target{
 	unsigned image_next,atlas_x,atlas_y,atlas_row;
 	void*pixels;
 	uint64_t generation,hardware,software;
+	uint64_t layer_clock,layer_hits,layer_misses,layer_evictions;
 	uint64_t frame_submits;
 	uint64_t dispatch_us,record_us,available_us,check_us,submit_us,wait_us,scan_steps;
 	uint64_t layer_us,upload_us,copyback_us,upload_bytes,copyback_bytes;
@@ -354,6 +358,25 @@ static void layer_bind(aux_gfx_target*t,aux_gfx_layer*entry,lv_layer_t*layer){
 		unsigned bucket=layer_bucket(layer);
 		entry->hash_next=t->layer_buckets[bucket];
 		t->layer_buckets[bucket]=entry;
+	}else entry->used=++t->layer_clock;
+}
+
+static void layer_trim(aux_gfx_target*t){
+	for(;;){
+		size_t bytes=0,count=0;
+		aux_gfx_layer**victim=NULL;
+		for(aux_gfx_layer**link=&t->layers;*link;link=&(*link)->next){
+			aux_gfx_layer*entry=*link;
+			if(entry->layer||pending_reads(t,&entry->bo,0,0,entry->bo.width,entry->bo.height))continue;
+			bytes+=(size_t)entry->bo.stride*entry->bo.height,count++;
+			if(!victim||entry->used<(*victim)->used)victim=link;
+		}
+		if(!victim||(count<=LAYER_CACHE_COUNT&&bytes<=LAYER_CACHE_BYTES))return;
+		aux_gfx_layer*entry=*victim;
+		if(entry->bo.id&&gui_gfx2d_bo_release(t->client,&entry->bo)<0)return;
+		*victim=entry->next;
+		free(entry);
+		t->layer_evictions++;
 	}
 }
 
@@ -395,15 +418,14 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 	aux_gfx_layer*entry=layer_find(t,layer);
 	if(!entry){
 		for(entry=t->layers;entry;entry=entry->next)
-			if(!entry->layer&&entry->bo.width==w&&entry->bo.height==h)break;
-		if(!entry)for(entry=t->layers;entry;entry=entry->next)
-			if(!entry->layer&&!pending_reads(t,&entry->bo,0,0,entry->bo.width,entry->bo.height))break;
+			if(!entry->layer&&entry->bo.width==w&&entry->bo.height==h&&
+				!pending_reads(t,&entry->bo,0,0,w,h))break;
+		if(entry)t->layer_hits++;
 		if(!entry){
 			if(!(entry=calloc(1,sizeof(*entry))))return NULL;
 			entry->next=t->layers,t->layers=entry;
+			t->layer_misses++;
 		}
-		if(entry->bo.id&&(entry->bo.width!=w||entry->bo.height!=h)&&
-			gui_gfx2d_bo_release(t->client,&entry->bo)<0)return NULL;
 		if(!entry->bo.id&&gui_gfx2d_bo_create(t->client,w,h,0,FORMAT_BGRA8888,&entry->bo)<0)return NULL;
 		layer_bind(t,entry,layer);
 		entry->upload=true;
@@ -1015,6 +1037,9 @@ static void frame(lv_event_t*event){
 			(unsigned long long)t->layer_us,(unsigned long long)t->upload_us,
 			(unsigned long long)t->copyback_us,(unsigned long long)t->upload_bytes,
 			(unsigned long long)t->copyback_bytes);
+		fprintf(stderr,"gfx2d layer pool: hits=%llu misses=%llu evictions=%llu\n",
+			(unsigned long long)t->layer_hits,(unsigned long long)t->layer_misses,
+			(unsigned long long)t->layer_evictions);
 		fprintf(stderr,
 			"gfx2d sample: id=%u sample=%llu elapsed_us=%llu frames=%llu callbacks=%llu flushes=%llu first_seq=%llu last_seq=%llu batches=%llu ops=%llu replay_us=%llu cache_wait_us=%llu cpu=%llu software=%llu unknown=%llu\n",
 			t->client->id,(unsigned long long)++t->profile_id,(unsigned long long)(stamp-t->last_profile),
@@ -1025,6 +1050,7 @@ static void frame(lv_event_t*event){
 		cache_profile("image",&t->image_profile),cache_profile("glyph",&t->glyph_profile);
 		t->dispatch_us=t->record_us=t->available_us=t->check_us=t->submit_us=t->wait_us=t->scan_steps=0;
 		t->layer_us=t->upload_us=t->copyback_us=t->upload_bytes=t->copyback_bytes=0;
+		t->layer_hits=t->layer_misses=t->layer_evictions=0;
 		t->last_profile=stamp,t->profile_frames=t->callbacks=t->replay_us=t->cache_wait_us=0;
 		t->first_seq=t->last_seq=t->batches=t->profile_ops=t->flushes=0;
 		t->profile_cpu=t->profile_software=t->profile_unknown=0;
@@ -1054,6 +1080,7 @@ int aux_lv_gfx2d_flush(void*display){
 		int r=flush_target(t);
 		aux_gfx_layer*entry=layer_find(t,t->display->layer_head);
 		if(entry){layer_copyback(t,entry);entry->upload=true;}
+		layer_trim(t);
 		return r;
 	}
 	return 0;
