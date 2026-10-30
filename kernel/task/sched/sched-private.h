@@ -4,6 +4,7 @@
 #define KERNEL_TASK_SCHED_SCHED_PRIVATE_H
 
 #include"../task.h"
+#include<kernel/mm/nodemask.h>
 #include<kernel/core/irq.h>
 #include<kernel/perf/perf.h>
 #include<kernel/tty/tty.h>
@@ -29,6 +30,8 @@ typedef struct sched_cpu{
 	bool lock_held;
 	bool handoff_parked;
 	size_t bound_ready;
+	uint64_t picks;
+	uint8_t node_distance[NUMA_MAX_NODES];
 	/* Runs only tasks bound to it. */
 	bool exclusive;
 }sched_cpu;
@@ -42,6 +45,7 @@ extern uint64_t sched_idle_mask;
 extern uint64_t sched_exclusive_mask;
 extern bool sched_idle_dispatching;
 extern bool sched_ipi_ready;
+extern bool sched_notify_pending;
 extern list_queue sched_timed;
 extern size_t sched_timed_count;
 extern uint64_t sched_next_wake;
@@ -64,6 +68,7 @@ extern void sched_wake_expired(void);
 extern void sched_reap(void);
 extern bool sched_handoff_pending(void);
 extern bool sched_handoff_eligible_locked(task*t,cpu*c);
+extern bool sched_task_eligible_locked(task*t,cpu*c);
 extern bool sched_handoff_start_allowed_locked(void);
 extern void sched_handoff_idle_checkpoint(void);
 extern void sched_handoff_tick(void);

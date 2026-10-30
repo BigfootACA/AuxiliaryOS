@@ -7,6 +7,8 @@
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
+#include<kernel/task/task-api.h>
+#include<kernel/mm/mempolicy.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -64,6 +66,7 @@ intn_t task_clone(
 	pid_t pid,tgid,reported;
 	cgroup_forked forked;
 	nsproxy*nsproxy=NULL;
+	cpumask_t affinity;
 	task*held;
 	task*parent=task_current(),*child;
 	cpu_context*saved;
@@ -78,6 +81,7 @@ intn_t task_clone(
 	const uintn_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	if(unlikely(!parent||!parent->mm))return -EINVAL;
+	if(sched_task_get_affinity(parent,&affinity))return -ESRCH;
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
 	if(unlikely(flags&~supported))return -EINVAL;
@@ -149,6 +153,8 @@ intn_t task_clone(
 	child->arg=saved;
 	child->mm=mm;
 	mm=NULL;
+	child->mempolicy=mempolicy_ref(parent->mempolicy);
+	cpumask_copy(&child->affinity,&affinity);
 	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
 	cmdline=NULL;
 	child->scope=TASK_USER;

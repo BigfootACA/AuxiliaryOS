@@ -139,60 +139,6 @@ static bool policy_supported(int policy){
 	return policy==SCHED_OTHER||policy==SCHED_BATCH||policy==SCHED_IDLE;
 }
 
-static int affinity_cpu(uint64_t mask){
-	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)if(mask&(ULL(1)<<i)){
-		if(!cpus_virt_map[i]||cpus_virt_map[i]->status!=CPU_RUNNING)continue;
-		return (int)i;
-	}
-	return -1;
-}
-
-static intn_t sys_sched_setaffinity(
-	uintn_t pid,uintn_t len,uintn_t mask,uintn_t a3,uintn_t a4,uintn_t a5
-){
-	uint64_t value=0;
-	mm_struct*mm=current_mm();
-	task*t=target_task(pid);
-	bool held=!t||t!=task_current();
-	int r,cpu;
-	(void)a3;(void)a4;(void)a5;
-	if(!mm)return -EFAULT;
-	if(!t)return -ESRCH;
-	if(len<sizeof(value)){r=EINVAL;goto done;}
-	if(mm_copy_from_user(mm,&value,mask,MIN((size_t)len,sizeof(value)))){
-		r=EFAULT;goto done;
-	}
-	cpu=affinity_cpu(value);
-	if(cpu<0){r=EINVAL;goto done;}
-	r=task_bind_cpu(t,cpu);
-done:
-	if(held)task_put(t);
-	return r?-r:0;
-}
-
-static intn_t sys_sched_getaffinity(
-	uintn_t pid,uintn_t len,uintn_t mask,uintn_t a3,uintn_t a4,uintn_t a5
-){
-	uint64_t value=0;
-	mm_struct*mm=current_mm();
-	task*t=target_task(pid);
-	bool held=!t||t!=task_current();
-	int bound,r=0;
-	(void)a3;(void)a4;(void)a5;
-	if(!mm)return -EFAULT;
-	if(!t)return -ESRCH;
-	if(len<sizeof(value)){r=EINVAL;goto done;}
-	if(task_get_cpu_binding(t,&bound)!=0)r=EINVAL;
-	else if(bound>=0)value=ULL(1)<<bound;
-	else for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)
-		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)
-			value|=ULL(1)<<i;
-	if(!r&&mm_copy_to_user(mm,mask,&value,sizeof(value)))r=EFAULT;
-done:
-	if(held)task_put(t);
-	return r?-r:(intn_t)sizeof(value);
-}
-
 static intn_t sys_sched_getparam(
 	uintn_t pid,uintn_t param,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
@@ -291,22 +237,6 @@ static intn_t sys_sched_rr_get_interval(
 	if(!r&&mm_copy_to_user(mm,interval,&value,sizeof(value)))r=EFAULT;
 	if(held)task_put(t);
 	return r?-r:0;
-}
-
-static intn_t sys_getcpu(
-	uintn_t cpu_ptr,uintn_t node_ptr,uintn_t unused,
-	uintn_t a3,uintn_t a4,uintn_t a5
-){
-	mm_struct*mm=current_mm();
-	task*t=task_current();
-	uint32_t cpu=0,node=0;
-	(void)unused;(void)a3;(void)a4;(void)a5;
-	if(!mm||!t)return -EFAULT;
-	if(t->oncpu)cpu=(uint32_t)t->oncpu->index;
-	else if(t->bound_cpu)cpu=(uint32_t)t->bound_cpu->index;
-	if(cpu_ptr&&mm_copy_to_user(mm,cpu_ptr,&cpu,sizeof(cpu)))return -EFAULT;
-	if(node_ptr&&mm_copy_to_user(mm,node_ptr,&node,sizeof(node)))return -EFAULT;
-	return 0;
 }
 
 static intn_t sys_times(
@@ -697,8 +627,6 @@ static intn_t sys_process_madvise(
 	return -ENOSYS;
 }
 
-REGISTER_SYSCALL(sched_setaffinity,SYS_sched_setaffinity,"sched_setaffinity",sys_sched_setaffinity);
-REGISTER_SYSCALL(sched_getaffinity,SYS_sched_getaffinity,"sched_getaffinity",sys_sched_getaffinity);
 REGISTER_SYSCALL(sched_getparam,SYS_sched_getparam,"sched_getparam",sys_sched_getparam);
 REGISTER_SYSCALL(sched_setparam,SYS_sched_setparam,"sched_setparam",sys_sched_setparam);
 REGISTER_SYSCALL(sched_getscheduler,SYS_sched_getscheduler,"sched_getscheduler",sys_sched_getscheduler);
@@ -706,7 +634,6 @@ REGISTER_SYSCALL(sched_setscheduler,SYS_sched_setscheduler,"sched_setscheduler",
 REGISTER_SYSCALL(sched_get_priority_max,SYS_sched_get_priority_max,"sched_get_priority_max",sys_sched_get_priority_max);
 REGISTER_SYSCALL(sched_get_priority_min,SYS_sched_get_priority_min,"sched_get_priority_min",sys_sched_get_priority_min);
 REGISTER_SYSCALL(sched_rr_get_interval,SYS_sched_rr_get_interval,"sched_rr_get_interval",sys_sched_rr_get_interval);
-REGISTER_SYSCALL(getcpu,SYS_getcpu,"getcpu",sys_getcpu);
 REGISTER_SYSCALL(times,SYS_times,"times",sys_times);
 REGISTER_SYSCALL(sysinfo,SYS_sysinfo,"sysinfo",sys_sysinfo);
 REGISTER_SYSCALL(capget,SYS_capget,"capget",sys_capget);

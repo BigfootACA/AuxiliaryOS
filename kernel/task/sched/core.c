@@ -20,6 +20,7 @@
  */
 
 #include"sched-private.h"
+#include<kernel/mm/numa.h>
 
 spinlock sched_lock=spinlock_initiator;
 list*sched_tasks=NULL;
@@ -46,6 +47,7 @@ uint64_t sched_idle_mask=0;
 uint64_t sched_exclusive_mask=0;
 bool sched_idle_dispatching=false;
 bool sched_ipi_ready=false;
+bool sched_notify_pending=false;
 
 // a priority that cannot index the array would corrupt whatever is next to it
 static unsigned sched_priority_of(task*t){
@@ -78,6 +80,7 @@ bool sched_enabled=false;
  */
 sched_cpu sched_cpus[SCHED_MAX_CPUS];
 static uintn_t sched_boot_irq_flags;
+static bool sched_boot_lock_held;
 
 // wake every timed sleeper whose deadline has passed, cheap when there are none
 sched_cpu*sched_cpu_get(cpu*c){
@@ -111,19 +114,23 @@ void sched_lock_acquire(void){
 	else sched_boot_irq_flags=flags;
 	spinlock_lock(&sched_lock);
 	if(sc)sc->lock_held=true;
+	else sched_boot_lock_held=true;
 }
 
 bool sched_lock_held(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
-	return sc&&sc->lock_held;
+	return sc?sc->lock_held:sched_boot_lock_held;
 }
 
 void sched_lock_release(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
 	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
 	if(sc)sc->lock_held=false;
+	else sched_boot_lock_held=false;
 	spinlock_unlock(&sched_lock);
 	irq_restore(flags);
+	if(__atomic_exchange_n(&sched_notify_pending,false,__ATOMIC_ACQ_REL))
+		sched_notify();
 }
 
 task*task_current(void){
@@ -149,20 +156,34 @@ size_t sched_runnable_count(void){
 }
 
 void sched_notify(void){
-	uint64_t bit,mask;
+	uint64_t bit,mask=0;
+	if(sched_lock_held()){
+		__atomic_store_n(&sched_notify_pending,true,__ATOMIC_RELEASE);
+		return;
+	}
 	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE)==0)return;
 	if(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE))for(;;){
-		mask=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
+		mask=0;
+		uint64_t idle=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
 		uint64_t exclusive=__atomic_load_n(&sched_exclusive_mask,__ATOMIC_ACQUIRE);
-		if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)==0||(mask&exclusive)){
-			/* Bound work picks its CPU; unbound work any shared one. */
-			uint64_t eligible=__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)?mask&~exclusive:0;
-			for(uint64_t pending=mask;pending;pending&=pending-1){
-				unsigned index=__builtin_ctzll(pending);
-				if(__atomic_load_n(&sched_cpus[index].bound_ready,__ATOMIC_ACQUIRE)>0)eligible|=ULL(1)<<index;
+		sched_lock_acquire();
+		for(unsigned p=0;p<SCHED_PRIORITY_COUNT;p++)
+		for(list*l=sched_ready[p].head;l;l=list_next(l)){
+			container_val(t,l,task,node);
+			if(t->state!=TASK_READY||t->queue_kind!=TASK_QUEUE_READY||t->oncpu)continue;
+			if(t->bound_cpu){
+				unsigned index=(unsigned)t->bound_cpu->index;
+				if(index<64&&(idle&(ULL(1)<<index)))mask|=ULL(1)<<index;
+			}else{
+				uint64_t allowed=0;
+				for(unsigned index=0;index<64;index++)
+					if(cpumask_test(&t->affinity,index)&&
+						cpumask_test(&t->cpuset_cpus,index))
+						allowed|=ULL(1)<<index;
+				mask|=allowed&idle&~exclusive;
 			}
-			mask=eligible;
 		}
+		sched_lock_release();
 		/* Every addressable idle CPU already has a wakeup pending. */
 		if(!mask){
 			cpu_send();
@@ -244,6 +265,12 @@ void sched_enqueue_locked(task*t){
 	 */
 	t->state=TASK_READY;
 	if(unlikely(t->oncpu))return;
+	if(!t->bound_cpu){
+		cpu*current=cpu_get_current();
+		int nid=current?
+			__atomic_load_n(&current->numa_nid,__ATOMIC_RELAXED):-1;
+		if(nid>=0)t->node_nid=nid;
+	}
 	/*
 	 * Remember which queue it went into. Priority can be changed while a
 	 * task is queued, and the only way to take it out again is to know
@@ -311,11 +338,40 @@ void sched_timed_add_locked(task*t){
  * The bitmap says which priorities have anything in them, so the highest one
  * is a count-trailing-zeros away rather than a walk of the whole run queue.
  */
+bool sched_task_eligible_locked(task*t,cpu*c){
+	if(t->bound_cpu)return t->bound_cpu==c;
+	return cpumask_test(&t->affinity,(unsigned)c->index)&&
+		cpumask_test(&t->cpuset_cpus,(unsigned)c->index);
+}
+
+static task*sched_take_locked(task*t){
+	sched_unlink_ready_locked(t);
+	t->state=TASK_RUNNING;
+	return t;
+}
+
+static unsigned sched_node_distance(sched_cpu*sc,int node){
+	if(!sc||node<0||(unsigned)node>=NUMA_MAX_NODES)
+		return NUMA_DIST_UNREACHABLE;
+	return sc->node_distance[node];
+}
+
 task*sched_pick_locked(void){
 	uint64_t map=sched_ready_map;
+	cpu*current=cpu_get_current();
+	sched_cpu*sc=sched_cpu_get(current);
+	int current_nid=current?__atomic_load_n(&current->numa_nid,__ATOMIC_RELAXED):-1;
+	bool steal_remote=false;
+	if(sc){
+		sc->picks++;
+		/* Keep local wakes favored without letting remote work starve. */
+		steal_remote=!(sc->picks&7U);
+	}
 	while(map){
 		unsigned p=(unsigned)__builtin_ctzll(map);
 		list*l=sched_ready[p].head;
+		task*remote=NULL;
+		unsigned remote_distance=NUMA_DIST_UNREACHABLE;
 		while(l){
 			list*n=list_next(l);
 			container_val(t,l,task,node);
@@ -331,18 +387,51 @@ task*sched_pick_locked(void){
 				t->state==TASK_READY&&
 				t->queue_kind==TASK_QUEUE_READY&&
 				!t->oncpu
-				&&sched_handoff_eligible_locked(t,cpu_get_current())
+				&&sched_handoff_eligible_locked(t,current)
+				&&sched_task_eligible_locked(t,current)
 			)){
-				sched_unlink_ready_locked(t);
-				t->state=TASK_RUNNING;
-				return t;
+				int node=t->node_nid;
+				if(steal_remote&&current_nid>=0&&node!=current_nid){
+					unsigned distance=sched_node_distance(sc,node);
+					if(!remote||distance<remote_distance){
+						remote=t;
+						remote_distance=distance;
+					}
+					l=n;
+					continue;
+				}
+				if(current_nid<0||node==current_nid)
+					return sched_take_locked(t);
+				unsigned distance=sched_node_distance(sc,node);
+				if(!remote||distance<remote_distance){
+					remote=t;
+					remote_distance=distance;
+				}
 			}
 			l=n;
 		}
+		if(remote)return sched_take_locked(remote);
 		// nothing usable at this priority, try the next one down
 		map&=~BIT(p);
 	}
 	return NULL;
+}
+
+void sched_numa_topology_update(void){
+	numa_topology_t*t=numa_topology_get();
+	if(!t)return;
+	size_t stride=(size_t)t->max_nid+1U;
+	for(unsigned index=0;index<SCHED_MAX_CPUS;index++){
+		sched_cpu*sc=&sched_cpus[index];
+		int from=sc->owner?__atomic_load_n(
+			&sc->owner->numa_nid,__ATOMIC_RELAXED
+		):NUMA_NO_NODE;
+		for(unsigned nid=0;nid<NUMA_MAX_NODES;nid++)
+			sc->node_distance[nid]=from>=0&&nid<stride?
+				t->distance[(size_t)from*stride+nid]:
+				NUMA_DIST_REMOTE;
+	}
+	numa_topology_put(t);
 }
 
 void sched_check_stack(task*t){

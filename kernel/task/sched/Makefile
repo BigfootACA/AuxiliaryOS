@@ -4,6 +4,7 @@ target-kernel-task-sched += $(O)/kernel/task/sched/task-control.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/lifecycle.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/startup.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/affinity.c.o
+target-kernel-task-sched += $(O)/kernel/task/sched/affinity-syscalls.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff-state.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff-wait.c.o

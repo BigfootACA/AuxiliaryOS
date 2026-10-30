@@ -113,6 +113,10 @@ extern void sched_dump(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
 extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_task_name(size_t index,char*buffer,size_t length);
+extern int sched_task_set_affinity(task*t,const cpumask_t*mask);
+extern int sched_task_get_affinity(task*t,cpumask_t*mask);
+extern void sched_numa_topology_update(void);
+extern void sched_task_set_cpuset(task*t,const cpumask_t*mask);
 extern noreturn void sched_idle_loop(void);
 
 #if defined(HAVE_wait_queue)

@@ -30,5 +30,6 @@ extern int cpumask_first(const cpumask_t*mask);
 extern int cpumask_next(const cpumask_t*mask,unsigned cpu);
 extern size_t cpumask_format_list(const cpumask_t*mask,char*buffer,size_t size);
 extern size_t cpumask_format_hex(const cpumask_t*mask,char*buffer,size_t size);
+extern bool cpumask_parse_list(const char*text,cpumask_t*mask);
 
 #endif

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"handoff-private.h"
+#include<kernel/mm/numa.h>
 
 void sched_set_cpu_binding_locked(task*t,cpu*target){
 	bool queued=t->queue_kind==TASK_QUEUE_READY;
@@ -34,6 +35,56 @@ int task_get_cpu_binding(task*t,int*index){
 	*index=binding?(int)binding->index:-1;
 	sched_lock_release();
 	return 0;
+}
+
+int sched_task_set_affinity(task*t,const cpumask_t*mask){
+	cpumask_t online,allowed,cpuset;
+	if(!t||!mask)return EINVAL;
+	numa_cpu_mask(&online);
+	cpumask_and(&allowed,mask,&online);
+	sched_lock_acquire();
+	cpumask_copy(&cpuset,&t->cpuset_cpus);
+	sched_lock_release();
+	cpumask_and(&allowed,&allowed,&cpuset);
+	if(cpumask_empty(&allowed))return EINVAL;
+	sched_lock_acquire();
+	int error=0;
+	cpu*running=t->oncpu;
+	if(t->is_idle)error=EPERM;
+	else if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)error=ESRCH;
+	else if(t->bound_cpu&&!cpumask_test(&allowed,(unsigned)t->bound_cpu->index))
+		error=EBUSY;
+	else{
+		cpumask_copy(&t->affinity,&allowed);
+		if(running&&!cpumask_test(&allowed,(unsigned)running->index))
+			t->need_resched=true;
+	}
+	sched_lock_release();
+	if(!error)sched_notify();
+	return error;
+}
+
+int sched_task_get_affinity(task*t,cpumask_t*mask){
+	cpumask_t online;
+	if(!t||!mask)return EINVAL;
+	numa_cpu_mask(&online);
+	sched_lock_acquire();
+	int error=0;
+	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)error=ESRCH;
+	else{
+		cpumask_and(mask,&t->affinity,&online);
+		cpumask_and(mask,mask,&t->cpuset_cpus);
+	}
+	sched_lock_release();
+	return error;
+}
+
+void sched_task_set_cpuset(task*t,const cpumask_t*mask){
+	if(!t||!mask)return;
+	sched_lock_acquire();
+	cpumask_copy(&t->cpuset_cpus,mask);
+	if(t->oncpu&&!cpumask_test(mask,(unsigned)t->oncpu->index))t->need_resched=true;
+	sched_lock_release();
 }
 
 int sched_cpu_set_exclusive(int index,bool exclusive){

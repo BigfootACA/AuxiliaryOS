@@ -107,6 +107,26 @@ bool nodemask_parse_list(const char*text,nodemask_t*mask){
 	return true;
 }
 
+bool cpumask_parse_list(const char*text,cpumask_t*mask){
+	unsigned first,last;
+	if(!text||!mask)return false;
+	cpumask_zero(mask);
+	while(*text){
+		if(!parse_unsigned(&text,&first)||first>=CPUMASK_MAX_CPUS)return false;
+		last=first;
+		if(*text=='-'){
+			text++;
+			if(!parse_unsigned(&text,&last)||last>=CPUMASK_MAX_CPUS||
+				last<first)return false;
+		}
+		for(unsigned cpu=first;cpu<=last;cpu++)cpumask_set(mask,cpu);
+		if(!*text)break;
+		if(*text++!=',')return false;
+		if(!*text)return false;
+	}
+	return true;
+}
+
 static size_t append_text(char*buffer,size_t size,size_t used,const char*text){
 	size_t length=strlen(text);
 	if(buffer&&size&&used<size){

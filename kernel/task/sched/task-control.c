@@ -15,7 +15,15 @@ void schedule(void){
 	prev=task_current();
 	cpu*binding=prev?__atomic_load_n(&prev->bound_cpu,__ATOMIC_ACQUIRE):NULL;
 	bool same_cpu=!binding||binding==cpu_get_current();
-	if(!sched_cpu_has_ready_work(cpu_get_current())&&prev&&prev->state==TASK_RUNNING&&same_cpu&&!sched_handoff_pending()){
+	bool eligible=true;
+	if(prev&&prev->state==TASK_RUNNING){
+		sched_lock_acquire();
+		eligible=sched_task_eligible_locked(prev,cpu_get_current());
+		sched_lock_release();
+	}
+	if(!sched_cpu_has_ready_work(cpu_get_current())&&prev&&
+		prev->state==TASK_RUNNING&&same_cpu&&eligible&&
+		!sched_handoff_pending()){
 		prev->slice=TASK_SLICE_DEFAULT;
 		prev->need_resched=false;
 		if(!prev->is_idle&&timer_is_initialized()){
@@ -88,7 +96,8 @@ void schedule(void){
 	next=sched_pick_locked();
 	if(!next){
 		// nothing else wants the cpu
-		if(prev->state==TASK_RUNNING&&sched_handoff_eligible_locked(prev,c)){
+		if(prev->state==TASK_RUNNING&&sched_handoff_eligible_locked(prev,c)&&
+			sched_task_eligible_locked(prev,c)){
 			if(idle_dispatch)__atomic_store_n(
 				&sched_idle_dispatching,false,__ATOMIC_RELEASE
 			);
