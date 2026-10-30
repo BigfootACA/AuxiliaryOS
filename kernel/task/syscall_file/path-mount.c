@@ -334,6 +334,15 @@ static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uin
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
+	/*
+	 * Linux resolves trailing slashes away, so mkdir("/") and a trailing
+	 * slash on an existing folder both report EEXIST, not ENOENT.
+	 */
+	if(name[0]=='/'&&!file_path_is_url(name)){
+		size_t len=strlen(name);
+		while(len>1&&name[len-1]=='/')name[--len]=0;
+		if(len==1)return -EEXIST;
+	}
 	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	// the caller's mode, which its umask or the folder's default list narrows
 	if(!(r=file_create(parent,&dir,leaf,FILE_DIR|FILE_READ|FILE_UMASK,(mode_t)mode&07777)))file_unref(dir);
