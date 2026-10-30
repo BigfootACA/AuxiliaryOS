@@ -129,9 +129,9 @@ const httpd_route*httpd_route_find(
 	bool*path_matched
 );
 bool httpd_route_allows(const httpd_route*route,const char*method);
-bool httpd_route_authorized(
+int httpd_route_authorized(
 	int bus,const httpd_route*route,const httpd_auth*policy,
-	const httpd_request*request,const char**challenge
+	const httpd_request*request,const char**challenge,bool*authorized
 );
 void httpd_config_log(const httpd_config*config,const char*what);
 int httpd_request_value(const httpd_request*request,const char*route,const char*remote,

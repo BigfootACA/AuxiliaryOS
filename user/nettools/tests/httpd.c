@@ -1162,7 +1162,12 @@ static void test_limits_and_permissions(void){
 	}
 }
 
-static void test_body_preflight(void){
+static void test_body_preflight(int bus){
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"OPTIONS /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==204,
+		"authenticated CORS preflight is answered");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n"
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==401,
@@ -1179,11 +1184,8 @@ static void test_body_preflight(void){
 		"OPTIONS /basic HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==401,
 		"CORS preflight requires authentication");
-	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
-		"OPTIONS /basic HTTP/1.1\r\nHost: test\r\n"
-		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n",false,
-		&response_a)==0&&response_a.status==204,
-		"authenticated CORS preflight is answered");
+	check(config_with_extra(bus,false),"reset auth throttle state");
+	usleep(500000);
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	static const char header[]="POST /basic HTTP/1.1\r\nHost: test\r\n"
 		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nContent-Length: 5\r\n"
@@ -1197,6 +1199,9 @@ static void test_body_preflight(void){
 		send_all(fd,"hello",5);
 	bool complete=interim&&read_response(&exchange_reader,false,&response_a)==0&&
 		response_a.status==200&&response_a.body&&!memcmp(response_a.body,"hello",5);
+	if(!complete)printf("httpd selftest: 100 continue: interim %d line %s errno %s\n",
+		interim,line,strerror(errno));
+	if(!complete)dump_response("100 continue",&response_a);
 	check(complete,"100 Continue is sent before an accepted request body");
 	if(fd>=0)close(fd);
 }
@@ -1326,6 +1331,42 @@ static void test_write_progress(int bus){
 		"write progress refreshes the response deadline");
 	if(fd>=0)close(fd);
 	check(config_with_extra(bus,false),"restore write timeout");
+	usleep(500000);
+}
+
+static void test_auth_throttle(int bus){
+	static const char bad_token[]=
+		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer wrong\r\n"
+		"Connection: close\r\n\r\n";
+	static const char good_token[]=
+		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer sekret\r\n"
+		"Connection: close\r\n\r\n";
+	static const char public_route[]=
+		"GET /public/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	check(config_with_extra(bus,false),"publish policy for auth throttle tests");
+	usleep(500000);
+	bool interleaved=true;
+	for(unsigned i=0;i<HTTPD_AUTH_FAILURES;i++){
+		interleaved=interleaved&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			bad_token,false,&response_a)==0&&response_a.status==401;
+		interleaved=interleaved&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			public_route,false,&response_a)==0&&response_a.status==200;
+	}
+	check(interleaved&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,good_token,false,
+		&response_a)==0&&response_a.status==401,
+		"public requests do not reset authentication failures");
+	check(config_with_extra(bus,false),"reset auth throttle state");
+	usleep(500000);
+	bool ipv6_failed=true;
+	for(unsigned i=0;i<HTTPD_AUTH_FAILURES;i++)
+		ipv6_failed=ipv6_failed&&request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,
+			bad_token,false,&response_a)==0&&response_a.status==401;
+	bool ipv4_ok=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,good_token,false,
+		&response_a)==0&&response_a.status==200;
+	check(ipv6_failed&&ipv4_ok&&request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,
+		good_token,false,&response_a)==0&&response_a.status==401,
+		"another client's success does not clear a throttled address");
+	check(config_with_extra(bus,false),"restore auth throttle state");
 	usleep(500000);
 }
 
@@ -1583,11 +1624,12 @@ int main(void){
 			test_slowloris();
 			test_bad_requests();
 			test_early_error_connections();
-			test_body_preflight();
+			test_body_preflight(bus);
 			test_connection_limits(bus);
 			test_security_defaults(bus);
 			test_write_progress(bus);
 			test_limits_and_permissions();
+			test_auth_throttle(bus);
 			test_auth_inheritance(bus);
 			test_concurrency();
 			test_log_and_reload(bus);

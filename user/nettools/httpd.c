@@ -582,37 +582,43 @@ static bool base64_decode(const char*text,unsigned char*out,size_t capacity,size
 	return true;
 }
 
-static bool secret_matches(int bus,const httpd_auth*auth,const char*value,size_t length){
+static int secret_matches(int bus,const httpd_auth*auth,const char*value,size_t length,
+	bool*match){
 	conf_secret_buffer secret={0};
-	bool match=false;
+	*match=false;
 	if(auth->secret[0]){
 		if(!strcmp(auth->type,"basic")){
-			if(conf_secret_verify(bus,auth->secret,value,&match)<0)return false;
-			return match;
+			if(conf_secret_verify(bus,auth->secret,value,match)<0)return -1;
+			return 0;
 		}
-		if(conf_secret_get(bus,auth->secret,&secret)<0)return false;
-		match=equal_secret(secret.data,secret.size,(const unsigned char*)value,length);
+		if(conf_secret_get(bus,auth->secret,&secret)<0)return -1;
+		*match=equal_secret(secret.data,secret.size,(const unsigned char*)value,length);
 		conf_secret_free(&secret);
-		return match;
+		return 0;
 	}
 	const char*expected=!strcmp(auth->type,"basic")?auth->password:auth->token;
-	return *expected&&equal_secret((const unsigned char*)expected,strlen(expected),
+	*match=*expected&&equal_secret((const unsigned char*)expected,strlen(expected),
 		(const unsigned char*)value,length);
+	return 0;
 }
 
-bool httpd_route_authorized(
+int httpd_route_authorized(
 	int bus,const httpd_route*route,const httpd_auth*policy,
-	const httpd_request*request,const char**challenge
+	const httpd_request*request,const char**challenge,bool*authorized
 ){
 	const httpd_auth*auth=policy?:&route->auth;
 	const char*value;
-	if(!auth->enabled)return true;
+	bool match;
+	*authorized=false;
+	if(!auth->enabled){*authorized=true;return 0;}
 	if(!strcmp(auth->type,"token")){
 		if(challenge)*challenge="Bearer realm=\"httpd\"";
 		value=request_header(request,"authorization");
 		if(value&&!strncasecmp(value,"Bearer ",7))value+=7;
 		else value=request_header(request,"x-auth-token");
-		return value&&secret_matches(bus,auth,value,strlen(value));
+		if(!value)return 0;
+		if(secret_matches(bus,auth,value,strlen(value),&match)<0)return -1;
+		*authorized=match;return 0;
 	}
 	if(!strcmp(auth->type,"basic")){
 		unsigned char decoded[HTTPD_MAX_AUTH*2+1];
@@ -621,31 +627,33 @@ bool httpd_route_authorized(
 		if(challenge)*challenge="Basic realm=\"httpd\"";
 		value=request_header(request,"authorization");
 		if(!value||strncasecmp(value,"Basic ",6)||
-			!base64_decode(value+6,decoded,sizeof(decoded)-1,&length))return false;
-		if(memchr(decoded,0,length))return false;
+			!base64_decode(value+6,decoded,sizeof(decoded)-1,&length))return 0;
+		if(memchr(decoded,0,length))return 0;
 		decoded[length]=0;
 		colon=memchr(decoded,':',length);
-		if(!colon)return false;
+		if(!colon)return 0;
 		if(!equal_secret((const unsigned char*)auth->user,strlen(auth->user),decoded,
-			(size_t)(colon-decoded)))return false;
-		return secret_matches(bus,auth,(const char*)colon+1,length-(size_t)(colon-decoded)-1);
+			(size_t)(colon-decoded)))return 0;
+		if(secret_matches(bus,auth,(const char*)colon+1,
+			length-(size_t)(colon-decoded)-1,&match)<0)return -1;
+		*authorized=match;return 0;
 	}
-	return false;
+	return 0;
 }
 
 static httpd_auth_client*auth_client_find(httpd_server*server,const char*address,
 	uint64_t now,bool create){
 	if(!server->auth_clients)return NULL;
-	httpd_auth_client*oldest=&server->auth_clients[0];
+	httpd_auth_client*oldest=&server->auth_clients[0],*empty=NULL;
 	for(size_t i=0;i<HTTPD_AUTH_CLIENTS;i++){
 		httpd_auth_client*client=&server->auth_clients[i];
 		if(client->window&&now-client->window>=HTTPD_AUTH_WINDOW)
 			*client=(httpd_auth_client){0};
-		if(!client->address[0]&&create)return client;
 		if(client->address[0]&&!strcmp(client->address,address))return client;
+		if(!client->address[0]&&!empty)empty=client;
 		if(client->window<oldest->window)oldest=client;
 	}
-	return create?oldest:NULL;
+	return create?(empty?:oldest):NULL;
 }
 
 static bool auth_client_allowed(httpd_server*server,const char*address){
@@ -654,7 +662,7 @@ static bool auth_client_allowed(httpd_server*server,const char*address){
 }
 
 static void auth_client_result(httpd_server*server,const char*address,bool success){
-	httpd_auth_client*client=auth_client_find(server,address,monotonic_ms(),true);
+	httpd_auth_client*client=auth_client_find(server,address,monotonic_ms(),!success);
 	if(!client)return;
 	if(success){*client=(httpd_auth_client){0};return;}
 	copy_string(client->address,sizeof(client->address),address);
@@ -1357,9 +1365,13 @@ static bool connection_preflight(httpd_connection*connection,httpd_server*server
 		connection->request.version,&matched);
 	if(!route){connection_error(connection,404,"not found\n");return false;}
 	connection->active_route=route;
-	bool authorized=auth_client_allowed(server,connection->client)&&
-		httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge);
-	auth_client_result(server,connection->client,authorized);
+	bool authorized=true;
+	if(route->auth.enabled){
+		authorized=auth_client_allowed(server,connection->client);
+		if(authorized&&httpd_route_authorized(server->bus,route,NULL,
+			&connection->request,&challenge,&authorized)<0)authorized=false;
+		auth_client_result(server,connection->client,authorized);
+	}
 	if(!authorized){
 		connection->request.keepalive=false;
 		response_reset(&connection->response);connection->response.status=401;
