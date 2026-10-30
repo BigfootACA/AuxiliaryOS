@@ -65,7 +65,7 @@ target-flags-user-libc += -fPIC
 ifneq ($(filter arm arm64,$(ARCH)),)
 target-flags-user-libc += -fno-lto
 endif
-# CRT must be non-LTO so -fno-lto apps (e.g. iperf3) can resolve -e user_crt_start.
+# CRT must be non-LTO so -fno-lto apps (e.g. iperf3) can resolve -e user_start.
 target-flags-user-start.c.o += -fPIC -fno-lto
 
 target-flags-user-libc.so += \

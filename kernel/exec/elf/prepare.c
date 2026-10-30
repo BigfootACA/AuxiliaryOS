@@ -32,6 +32,7 @@ int elf_loader_prepare(exec_loader*ld,const exec_request*request,exec_image*imag
 	CHKRET(elf_load(ld->file,image->mm,&image->entry,&aux));
 	r=elf_setup_stack_args(image->mm,&image->stack,request->argv,request->envp,&aux);
 	if(r!=0)RET(r);
-	image->args[0]=image->stack;
+	/* Linux enters at _start with the rtld_fini argument cleared. */
+	image->args[0]=0;
 	return 0;
 }

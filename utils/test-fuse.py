@@ -32,7 +32,7 @@ def compile_example(directory):
                     '-o', str(obj)], check=True)
     subprocess.run(['aarch64-linux-gnu-g++', '-nostdlib', '-nostartfiles', '-pie',
                     '-Wl,--no-undefined', '-Wl,--hash-style=sysv', '-Wl,-dynamic-linker,/lib/ld.so',
-                    '-Wl,-e,user_crt_start', f'-Wl,-rpath-link,{OUTPUT}/user',
+                    '-Wl,-e,user_start', f'-Wl,-rpath-link,{OUTPUT}/user',
                     str(OUTPUT / 'user/start.c.o'), str(obj), f'-L{OUTPUT}/user',
                     '-lfuse3', '-lc', '-o', str(elf)], check=True)
     archive = directory / 'archive'

@@ -173,7 +173,7 @@ $(O)/user/%.elf: $(user-dynamic-deps)
 		$(user-dyn-ldflags) \
 		-Wl,-Bdynamic \
 		$${FLAGS} \
-		-Wl,-e,user_crt_start \
+		-Wl,-e,user_start \
 		$(sort $(filter-out %.a,$(filter-out $(O)/user/libc.so,$(filter-out %.so,$^)))) \
 		$(sort $(filter %.a,$^)) \
 		-L$(O)/user -Wl,--rpath-link,$(O)/user \

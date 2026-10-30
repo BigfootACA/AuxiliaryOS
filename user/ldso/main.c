@@ -2,6 +2,50 @@
 
 #include"ldso.h"
 
+/* The kernel clears the startup argument register; recover the initial SP. */
+#if defined(__aarch64__)
+__asm__(
+".text\n"
+".global ldso_entry\n"
+".type ldso_entry,@function\n"
+"ldso_entry:\n"
+"\tmov x0, sp\n"
+"\tb ldso_start\n"
+".size ldso_entry,.-ldso_entry\n"
+);
+#elif defined(__arm__)
+__asm__(
+".text\n"
+".global ldso_entry\n"
+".type ldso_entry,%function\n"
+"ldso_entry:\n"
+"\tmov r0, sp\n"
+"\tldr r12, =ldso_start\n"
+"\tbx r12\n"
+".size ldso_entry,.-ldso_entry\n"
+);
+#elif defined(__x86_64__)
+__asm__(
+".text\n"
+".global ldso_entry\n"
+".type ldso_entry,@function\n"
+"ldso_entry:\n"
+"\tmov %rsp, %rdi\n"
+"\tjmp ldso_start\n"
+".size ldso_entry,.-ldso_entry\n"
+);
+#elif defined(__riscv)
+__asm__(
+".text\n"
+".globl ldso_entry\n"
+".type ldso_entry,@function\n"
+"ldso_entry:\n"
+"\tmv a0, sp\n"
+"\ttail ldso_start\n"
+".size ldso_entry,.-ldso_entry\n"
+);
+#endif
+
 extern ldso_module ldso_mods[LDSO_MAX_MODULES];
 extern size_t ldso_mod_count;
 

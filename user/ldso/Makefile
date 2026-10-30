@@ -40,7 +40,7 @@ $(O)/user/ldso.elf: $(target-user-ldso)
 		-Wl,-z,max-page-size=4096 \
 		-Wl,-z,common-page-size=4096 \
 		$(ldso-address-flags) \
-		-Wl,-e,ldso_start \
+		-Wl,-e,ldso_entry \
 		$^ \
 		$(default-libs) \
 		-o $@
