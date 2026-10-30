@@ -522,6 +522,8 @@ static void test_refresh_frame(bool partial){
 		!memcmp(fake->pixels+64*fake->info.stride,(uint32_t[]){0xff000000},4),
 		"a padded refresh completes every strip or records the direct frame in one submission");
 	unsigned submits=gfx.submits;
+	/* Exercise a complete profiling interval before the next refresh. */
+	if(!partial&&getenv("AUX_LV_GFX2D_PROFILE"))usleep(1100000);
 	for(unsigned i=0;i<2;i++)lv_obj_set_style_bg_color(rects[i],lv_color_hex(0x26a451+i),0);
 	lv_refr_now(display);
 	check((partial?gfx.submits>submits:gfx.submits==submits+1)&&!memcmp(fake->pixels,(uint32_t[]){0xff26a451},4)&&
@@ -642,10 +644,10 @@ static void test_image_cache(void){
 	gfx_fake gfx={0};
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
-	uint32_t data[17][16]={{0}};
+	uint32_t(*data)[16]=calloc(17,sizeof(*data));
 	lv_image_dsc_t images[17];
 	lv_area_t full={0,0,15,15},area={0,0,1,1};
-	if(!fake){check(false,"allocates image cache test state");return;}
+	if(!fake||!data){check(false,"allocates image cache test state");free(fake);free(data);return;}
 	window_fake_init(fake,16,16);
 	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
 	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
@@ -712,7 +714,7 @@ static void test_image_cache(void){
 	lv_refr_set_disp_refreshing(NULL);
 	aux_lv_window_destroy(window);
 out:
-	window_fake_fini(fake);free(fake);
+	window_fake_fini(fake);free(fake);free(data);
 	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
@@ -853,7 +855,9 @@ int main(int argc,char**argv){
 	test_nested_layers(false,false);
 	test_nested_layers(true,false);
 	test_nested_layers(false,true);
+	setenv("AUX_LV_GFX2D_PROFILE","1",1);
 	test_refresh_frame(false);
+	unsetenv("AUX_LV_GFX2D_PROFILE");
 	test_refresh_frame(true);
 	test_suspended_displays();
 	test_tiled_rgb();
