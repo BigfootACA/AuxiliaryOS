@@ -15,6 +15,7 @@
 #define USER_GID 2001U
 
 static unsigned watched,unwatched;
+static int64_t restart_usage;
 
 static bool ns_int(int bus,const char*ns,const char*path,int64_t wanted){
 	ipcbus_value*v=NULL;
@@ -27,6 +28,14 @@ static bool ns_int(int bus,const char*ns,const char*path,int64_t wanted){
 static bool info_int(const ipcbus_value*info,const char*key,int64_t wanted){
 	int64_t number;
 	return ipcbus_value_as_int(ipcbus_value_get(info,key),&number)&&number==wanted;
+}
+
+static int64_t ns_usage(int bus,const char*ns){
+	ipcbus_value*info=NULL;
+	int64_t usage=-1;
+	if(conf_namespace_info(bus,ns,&info)==0)(void)ipcbus_value_as_int(ipcbus_value_get(info,"usage"),&usage);
+	ipcbus_value_free(info);
+	return usage;
 }
 
 static int ns_mode(int bus,const char*ns,const char*path,mode_t mode){
@@ -75,6 +84,15 @@ static int ns_default(int bus,const char*ns,const char*path,ipcbus_value*value){
 	if(!r)r=ipcbus_value_set(args,"value",value);
 	else ipcbus_value_free(value);
 	if(!r)r=conf_request_ns(bus,"SetDefault",args,ns,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static int ns_include(int bus,const char*ns,const char*path){
+	ipcbus_value*args=ipcbus_value_map();
+	int r=-1,saved;
+	if(!args)return -1;
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r)r=conf_request_ns(bus,"Include",args,ns,NULL);
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
@@ -331,7 +349,8 @@ static int isolation_child(void){
 		!ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL)||
 		ipcbus_value_get(info,"owner")||ipcbus_value_get(info,"group")||
 		ipcbus_value_get(info,"mode")||ipcbus_value_get(info,"quota")||
-		ipcbus_value_get(info,"readonly")||ipcbus_value_get(info,"parents"))return 7;
+		ipcbus_value_get(info,"usage")||ipcbus_value_get(info,"readonly")||
+		ipcbus_value_get(info,"parents"))return 7;
 	ipcbus_value_free(info);info=NULL;
 	if(conf_namespace_list(bus,&list)<0||!ipcbus_value_count(list))return 8;
 	bool public_seen=false,leaked=false;
@@ -342,14 +361,15 @@ static int isolation_child(void){
 		public_seen=true;
 		if(ipcbus_value_get(entry,"owner")||ipcbus_value_get(entry,"group")||
 			ipcbus_value_get(entry,"mode")||ipcbus_value_get(entry,"quota")||
-			ipcbus_value_get(entry,"parents"))leaked=true;
+			ipcbus_value_get(entry,"usage")||ipcbus_value_get(entry,"parents"))leaked=true;
 	}
 	if(!public_seen||leaked)return 8;
 	ipcbus_value_free(list);list=NULL;
 	if(conf_namespace_info(bus,"test/owner1",&info)<0||
 		!info_int(info,"owner",USER_UID)||!info_int(info,"group",USER_GID)||
 		!info_int(info,"mode",0700)||!info_int(info,"quota",CONF_NAMESPACE_DEFAULT_QUOTA)||
-		!ipcbus_value_get(info,"readonly")||!ipcbus_value_get(info,"parents"))return 9;
+		!ipcbus_value_get(info,"usage")||!ipcbus_value_get(info,"readonly")||
+		!ipcbus_value_get(info,"parents"))return 9;
 	ipcbus_value_free(info);
 	return 0;
 }
@@ -464,9 +484,10 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_set_ns(bus,"test/child","/inherited",ipcbus_value_int(22))==0&&
 		ns_int(bus,"test/child","/inherited",22)&&ns_int(bus,"test/base","/inherited",11),
 		"layered reads fall back while writes stay in the selected namespace");
+	int64_t child_usage=ns_usage(bus,"test/child");
 	check(conf_delete_ns(bus,"test/child","/delete-base")==0&&
 		conf_get_ns(bus,"test/child","/delete-base",&tombstone)<0&&errno==ENOENT&&
-		ns_int(bus,"test/base","/delete-base",1),
+		ns_int(bus,"test/base","/delete-base",1)&&ns_usage(bus,"test/child")>child_usage,
 		"a tombstone hides an inherited value without changing its parent");
 	ipcbus_value_free(tombstone);tombstone=NULL;
 	check(ns_default(bus,"test/child","/only-base",ipcbus_value_int(77))==0&&
@@ -570,6 +591,9 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_namespace_info(bus,"test/quota",&info)==0&&info_int(info,"quota",CONF_NAMESPACE_MIN_QUOTA),
 		"namespace quotas reject oversized trees");
 	ipcbus_value_free(info);info=NULL;free(growth);
+	int64_t quota_usage=ns_usage(bus,"test/quota");
+	check(quota_usage>0&&quota_usage<=(int64_t)CONF_NAMESPACE_MIN_QUOTA,
+		"namespace metadata reports bounded quota usage");
 	check(conf_namespace_create(bus,"test/limit",0,0,0700,CONF_NAMESPACE_MIN_QUOTA,system_parent,1,false)==0,
 		"create a namespace for write-path quota checks");
 	bool filled=false;
@@ -578,7 +602,9 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		snprintf(path,sizeof(path),"/fill%02u",i);
 		if(conf_set_ns(bus,"test/limit",path,ipcbus_value_int(i))<0){filled=errno==E2BIG;break;}
 	}
-	check(filled&&ns_int(bus,"test/limit","/fill00",0),
+	int64_t filled_usage=ns_usage(bus,"test/limit");
+	check(filled&&ns_int(bus,"test/limit","/fill00",0)&&filled_usage>0&&
+		filled_usage<=(int64_t)CONF_NAMESPACE_MIN_QUOTA,
 		"fill a namespace to its quota boundary");
 	check(ns_rename(bus,"test/limit","/fill00","/renamed")<0&&errno==E2BIG,
 		"rename obeys the namespace quota");
@@ -588,8 +614,26 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		"defaults obey the namespace quota");
 	check(ns_mime(bus,"test/limit","text/plain","editor")<0&&errno==E2BIG,
 		"MIME defaults obey the namespace quota");
+	check(ns_attribute(bus,"test/limit","/fill00","Mode",0640,true)==0&&
+		ns_attribute(bus,"test/limit","/fill00","Mode",0,false)==0640&&
+		ns_usage(bus,"test/limit")==filled_usage,
+		"metadata changes use quota accounting without growing the data tree");
+	check(ns_attribute(bus,"test/limit","/fill00","Mode",01000,true)<0&&errno==EINVAL&&
+		ns_attribute(bus,"test/limit","/fill00","Mode",0,false)==0640,
+		"invalid metadata changes leave the namespace unchanged");
+	check(storage_write("/tmp/confd-ns-load.json","{\"added\":true}")&&
+		conf_load_ns(bus,"test/limit","/tmp/confd-ns-load.json","json",false)<0&&errno==E2BIG&&
+		ns_include(bus,"test/limit","/tmp/confd-ns-load.json")<0&&errno==E2BIG&&
+		ns_int(bus,"test/limit","/fill00",0)&&
+		conf_get_ns(bus,"test/limit","/added",&tombstone)<0&&errno==ENOENT,
+		"Load and Include obey the namespace quota");
+	ipcbus_value_free(tombstone);tombstone=NULL;
+	unlink("/tmp/confd-ns-load.json");
 	check(ns_int(bus,"test/limit","/fill00",0),
 		"rejected mutations leave the quota-boundary tree unchanged");
+	int64_t before_mime=ns_usage(bus,"test/base");
+	check(ns_mime(bus,"test/base","image/png","editor")==0&&ns_usage(bus,"test/base")>before_mime,
+		"MIME defaults contribute to namespace usage");
 	check(conf_namespace_create(bus,"test/watch",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/other",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0,
 		"create namespaces with separate watch streams");
@@ -626,7 +670,8 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	check(watched==1&&unwatched==1,"the watched namespace delivers its own event");
 	if(a>=0)ipcbus_close(a);
 	if(b>=0)ipcbus_close(b);
-	check(conf_namespace_flush(bus)==0,"flush namespace metadata and data atomically");
+	check(conf_namespace_flush(bus)==0&&(restart_usage=ns_usage(bus,"test/limit"))>0,
+		"flush namespace metadata and data atomically");
 }
 
 void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*)){
@@ -645,6 +690,9 @@ void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*)){
 		"user, defaults and layered data survive a daemon restart");
 	check(conf_namespace_info(bus,"test/owner2",&info)==0&&info_int(info,"owner",2002)&&
 		info_int(info,"mode",0700),"namespace ownership and ACL survive a restart");
+	ipcbus_value_free(info);info=NULL;
+	check(conf_namespace_info(bus,"test/limit",&info)==0&&info_int(info,"usage",restart_usage),
+		"namespace usage survives a restart unchanged");
 	ipcbus_value_free(info);info=NULL;
 	bool read_only=false;
 	if(conf_namespace_info(bus,"defaults/demo",&info)==0&&info&&

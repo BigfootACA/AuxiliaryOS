@@ -87,6 +87,7 @@ extern confd_node*confd_lookup_all(confd_store*store,const char*path,int access)
 extern bool confd_access(const confd_store*store,const confd_node*node,int access);
 extern int confd_clone(const confd_store*store,confd_store*next);
 extern int confd_commit(confd_store*store,confd_store*next);
+extern int confd_store_usage(const confd_store*store,size_t*usage);
 extern int confd_set(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_default(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_delete(confd_store*store,const char*path);

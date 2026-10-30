@@ -412,9 +412,11 @@ ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list){
 ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid){
 	ipcbus_writer w;
 	ipcbus_value*value=NULL;
+	size_t usage;
 	bool full;
 	if(!ns){errno=EINVAL;return NULL;}
 	(void)gid;
+	if(confd_store_usage(ns->store,&usage)<0)return NULL;
 	full=!uid||uid==ns->owner;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -425,6 +427,7 @@ ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid){
 		ipcbus_write_key(&w,"group");ipcbus_write_int(&w,ns->gid);
 		ipcbus_write_key(&w,"mode");ipcbus_write_int(&w,ns->mode);
 		ipcbus_write_key(&w,"quota");ipcbus_write_int(&w,(int64_t)ns->quota);
+		ipcbus_write_key(&w,"usage");ipcbus_write_int(&w,(int64_t)usage);
 		ipcbus_write_key(&w,"readonly");ipcbus_write_bool(&w,ns->read_only);
 		ipcbus_write_key(&w,"parents");ipcbus_write_array_begin(&w);
 		for(size_t i=0;i<ns->parent_count;i++)ipcbus_write_string(&w,ns->parents[i]->name);

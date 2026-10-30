@@ -201,6 +201,12 @@ int confd_commit(confd_store*s,confd_store*next){
 	return 0;
 }
 
+int confd_store_usage(const confd_store*s,size_t*usage){
+	if(!s||!usage||!s->root){errno=EINVAL;return -1;}
+	*usage=0;
+	return check_node(s->root,usage,SIZE_MAX,0,0);
+}
+
 static int writable(confd_store*s,confd_node*n){
 	if(!confd_access(s,n,n->directory?3:2)){errno=EACCES;return -1;}
 	for(size_t i=0;i<n->count;i++)if(writable(s,n->children[i])<0)return -1;
