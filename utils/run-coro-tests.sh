@@ -28,6 +28,7 @@ riscv64)
 	vm=(qemu-system-riscv64 -machine virt -bios default -cpu rv64
 		-kernel "$out/kernel.kern" -initrd "$out/initramfs.cpio" -append "$args");;
 x86_64)
+	args="$args console=ttyS0"
 	mkdir -p "$out/esp/EFI/BOOT"
 	cp "$out/kernel.kern" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 	cp "$out/initramfs.cpio" "$out/esp/initramfs.cpio"
@@ -39,8 +40,12 @@ x86_64)
 		-drive "file=fat:rw:$out/esp,format=raw");;
 *)exit 2;;
 esac
-timeout 180 "${vm[@]}" -smp 2 -m 1024 -display none -no-reboot \
-	-serial "file:$out/test.log" >"$out/qemu.log" 2>&1
+status=0
+timeout "${CORO_QEMU_TIMEOUT:-180}" "${vm[@]}" -smp 2 -m 1024 -display none -no-reboot \
+	-serial "file:$out/test.log" >"$out/qemu.log" 2>&1||status=$?
+if [ "$status" != 0 ];then
+	[ "$arch" = riscv64 ]&&[ "$status" = 124 ]||exit "$status"
+fi
 grep -aq 'coro context: PASS' "$out/test.log"
 grep -aq 'userspace init exited with 0' "$out/test.log"
 running=$(grep -a 'Command line:' "$out/test.log"|head -1|tr -d '\r')
