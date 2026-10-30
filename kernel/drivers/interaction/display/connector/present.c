@@ -4,35 +4,51 @@
 #include"../core/bridge-chain.h"
 #include<kernel/interaction/display/display-present.h>
 
-int display_pipeline_present(device*dev,gfx_bo*bo,const area*damage,display_frame_state*state,bool*retained){
-	display_output*output=dev?dev->data:NULL;
-	display_frame_state before;
-	int r;
-	(void)damage;
-	if(!output||!bo||!state||!retained)return EINVAL;
-	*retained=false;
-	CHKRET(mutex_lock(&output->commit_lock));
+static int present_check_locked(display_output*output,const gfx_bo*bo,display_layer_view*view){
 	if(!output->registered||output->unregistering||!output->active||output->stop_error){
-		r=output->stop_error?:ENODEV;
-		goto out;
+		return output->stop_error?:ENODEV;
 	}
-	if(!output->crtc->ops||!output->crtc->ops->atomic_wait||
-		!output->crtc->ops->atomic_flush||!output->plane->ops->syncs_scanout){
-		r=ENOTSUP;
-		goto out;
-	}
+	if(!output->crtc||!output->crtc->ops||!output->crtc->ops->atomic_wait||
+		!output->crtc->ops->atomic_flush||!output->plane||!output->plane->ops||
+		!output->plane->ops->syncs_scanout||!output->plane->ops->check||
+		!output->plane->ops->commit)return ENOTSUP;
 	const display_timing*timing=&output->timings[output->current_mode];
-	if(bo->width!=timing->hdisplay||bo->height!=timing->vdisplay||!bo->cpu){
-		r=EINVAL;
-		goto out;
-	}
-	display_layer_view view={.bo=bo,.buffer=bo->cpu,.info={
+	struct gfx2d_rect full={.w=bo->width,.h=bo->height};
+	if(bo->width!=timing->hdisplay||bo->height!=timing->vdisplay||
+		!gfx_bo_rect_valid(bo,&full))return EINVAL;
+	*view=(display_layer_view){.bo=(gfx_bo*)bo,.buffer=bo->cpu,.info={
 		.width=bo->width,.height=bo->height,.stride=bo->stride,
 		.buffer_size=bo->size,.format=bo->format,
 		.state={.visible=true,.opaque=true,.opacity=255},
 	}};
-	r=output->plane->ops->check?output->plane->ops->check(output->plane,output->crtc,timing,&view,1):0;
+	return output->plane->ops->check(output->plane,output->crtc,timing,view,1);
+}
+
+int display_pipeline_present_check(device*dev,const gfx_bo*bo){
+	display_output*output=dev?dev->data:NULL;
+	if(!output||!bo)return EINVAL;
+	CHKRET(mutex_lock(&output->commit_lock));
+	display_layer_view view;
+	int r=present_check_locked(output,bo,&view);
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_pipeline_present_stop(device*dev){
+	return dev&&dev->data?display_output_quiesce_checked(dev->data):EINVAL;
+}
+
+int display_pipeline_present(device*dev,gfx_bo*bo,const area*damage,display_frame_state*state,bool*retained){
+	display_output*output=dev?dev->data:NULL;
+	display_frame_state before;
+	(void)damage;
+	if(!output||!bo||!state||!retained)return EINVAL;
+	*retained=false;
+	CHKRET(mutex_lock(&output->commit_lock));
+	display_layer_view view;
+	int r=present_check_locked(output,bo,&view);
 	if(r)goto out;
+	const display_timing*timing=&output->timings[output->current_mode];
 	/* Retire an older legacy commit before measuring this specific submission. */
 	r=output->crtc->ops->atomic_wait(output->crtc);
 	if(!r)r=display_frame_get(dev,&before);

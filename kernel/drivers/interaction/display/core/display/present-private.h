@@ -5,5 +5,6 @@
 #include<kernel/interaction/display/display-present.h>
 
 extern void display_present_destroy(display_device*display);
+extern int display_present_stop(display_device*display);
 
 #endif

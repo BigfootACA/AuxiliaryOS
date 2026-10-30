@@ -65,7 +65,7 @@ static void present_number(ipcbus_writer*w,const char*key,uint64_t value){
 
 static int present_arg(ipcbus_view args,const char*key,uint64_t*value){
 	int64_t number;
-	if(!ipcbus_view_int(ipcbus_view_get(args,key),&number))return EINVAL;
+	if(!ipcbus_view_int(ipcbus_view_get(args,key),&number)||number<0)return EINVAL;
 	*value=(uint64_t)number;
 	return 0;
 }
@@ -221,7 +221,7 @@ static int present_submit_bus(display_present_bus*client,ipcbus_view args,ipcbus
 	if(rect.at){
 		uint64_t x,y,width,height;
 		if(present_arg(rect,"x",&x)||present_arg(rect,"y",&y)||present_arg(rect,"width",&width)||
-			present_arg(rect,"height",&height)||x>source->bo->width||y>source->bo->height||
+			present_arg(rect,"height",&height)||!width||!height||x>source->bo->width||y>source->bo->height||
 			width>source->bo->width-x||height>source->bo->height-y)return EINVAL;
 		damage=(area){{x,y},{x+width,y+height}};
 	}

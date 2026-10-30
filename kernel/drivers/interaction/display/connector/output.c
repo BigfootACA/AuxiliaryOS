@@ -212,7 +212,7 @@ static int display_output_stop_locked(display_output *output, bool checked)
 	changed = output->active || output->hardware_composed ||
 		(output->crtc && output->crtc->enabled) ||
 		(output->encoder && output->encoder->enabled);
-	if (output->crtc && output->crtc->enabled && output->crtc->ops) {
+	if (output->crtc && output->crtc->ops && (checked || output->crtc->enabled)) {
 		if (output->crtc->ops->atomic_disable_checked) {
 			r = output->crtc->ops->atomic_disable_checked(output->crtc);
 			if (r) {
@@ -223,7 +223,7 @@ static int display_output_stop_locked(display_output *output, bool checked)
 			output->crtc->ops->atomic_disable(output->crtc);
 		}
 	}
-	if ((output->active || output->hardware_composed) &&
+	if ((checked || output->active || output->hardware_composed) &&
 	    output->plane && output->plane->ops) {
 		if (output->plane->ops->disable_checked) {
 			r = output->plane->ops->disable_checked(output->plane, output->crtc);
@@ -269,7 +269,7 @@ int display_output_quiesce_checked(display_output *output)
 	r = mutex_lock(&output->commit_lock);
 	if (r)
 		return r;
-	if (!output->registered || output->unregistering)
+	if (!output->registered)
 		r = ENODEV;
 	else if (output->link_updating)
 		r = EBUSY;
@@ -960,7 +960,9 @@ const display_ops display_pipeline_ops={
 	.compose=display_pipeline_compose,
 	.flush=display_pipeline_flush,
 	.get_refresh_modes=display_pipeline_refresh_modes,
+	.present_check=display_pipeline_present_check,
 	.present=display_pipeline_present,
+	.present_stop=display_pipeline_present_stop,
 	.handoff=&display_pipeline_handoff_ops,
 };
 

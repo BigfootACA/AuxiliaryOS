@@ -81,6 +81,37 @@ static bool present_produced(display_present*p,int*error){
 	return state.complete;
 }
 
+static int present_next_sequence(uint64_t sequence,uint64_t*next){
+	if(sequence==UINT64_MAX)return EOVERFLOW;
+	*next=sequence+1;
+	return 0;
+}
+
+static int present_validate(display_present_queue*q,uint64_t generation,const gfx_bo*bo,const area*damage){
+	if(bo->format<FORMAT_RGB565||bo->format>FORMAT_BGRA1010102)return ENOTSUP;
+	if(!bo->height)return EINVAL;
+	if(bo->stride>SIZE_MAX/bo->height)return EOVERFLOW;
+	struct gfx2d_rect full={.w=bo->width,.h=bo->height};
+	if(!gfx_bo_rect_valid(bo,&full)||damage->d.x<=damage->s.x||damage->d.y<=damage->s.y||
+		damage->d.x>bo->width||damage->d.y>bo->height)return EINVAL;
+	display_access access;
+	int r=display_endpoint_access_begin(q->endpoint,&access);
+	if(r)return r;
+	const display_driver*driver=(const display_driver*)access.device->driver;
+	display_mode mode;
+	display_frame_state clock;
+	r=display_frame_get(access.device,&clock);
+	if(!r&&generation!=clock.generation)r=ESTALE;
+	if(!r)r=display_mode_current(access.device,NULL,&mode);
+	if(!r&&(mode.width!=bo->width||mode.height!=bo->height))r=EINVAL;
+	if(!r){
+		if(!driver->ops||!driver->ops->present||!driver->ops->present_check)r=ENOTSUP;
+		else r=driver->ops->present_check(access.device,bo);
+	}
+	display_endpoint_access_end(&access);
+	return r;
+}
+
 static void present_cancelled(display_present*p,int error){
 	int producer_error;
 	display_present_queue*q=p->queue;
@@ -150,11 +181,12 @@ static void present_work(work_struct*work){
 	display_present_queue*q=container_of_work(work,display_present_queue,work);
 	for(;;){
 		display_present*p,*retired=NULL;
-		int error=0;
+		int error=0,retired_error=0;
 		uintn_t flags=spinlock_lock_irqsave(&q->lock);
 		if(q->observed_quiescence!=q->quiescence){
 			q->observed_quiescence=q->quiescence;
 			retired=q->active?:q->quarantine;
+			if(!q->active&&q->quarantine)retired_error=q->error?:EIO;
 			if(q->active)q->active=NULL;
 			else q->quarantine=NULL;
 			if(retired)q->count--;
@@ -163,7 +195,7 @@ static void present_work(work_struct*work){
 		p=q->head;
 		if(retired){
 			spinlock_unlock_irqrestore(&q->lock,flags);
-			present_signal(retired,true,0,NULL);
+			present_signal(retired,true,retired_error,NULL);
 			display_present_put(retired);
 			continue;
 		}
@@ -202,11 +234,13 @@ static void present_work(work_struct*work){
 		flags=spinlock_lock_irqsave(&q->lock);
 		q->inflight=NULL;
 		if(error==EAGAIN&&!entered){
-			p->submitted=false,p->next=q->head,q->head=p;
-			if(!q->tail)q->tail=p;
-			p->eligible=q->clock.sequence+1;
-			spinlock_unlock_irqrestore(&q->lock,flags);
-			continue;
+			error=present_next_sequence(q->clock.sequence,&p->eligible);
+			if(!error){
+				p->submitted=false,p->next=q->head,q->head=p;
+				if(!q->tail)q->tail=p;
+				spinlock_unlock_irqrestore(&q->lock,flags);
+				continue;
+			}
 		}
 		if(error){
 			if(entered)q->error=error,q->quarantine=p;
@@ -214,7 +248,10 @@ static void present_work(work_struct*work){
 			retired=q->active,q->active=p;
 			if(retired)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
-			if(q->head&&q->head->eligible<=state.sequence)q->head->eligible=state.sequence+1;
+			if(q->head&&q->head->eligible<=state.sequence){
+				int next_error=present_next_sequence(state.sequence,&q->head->eligible);
+				if(next_error)q->error=next_error;
+			}
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(error&&!entered){
@@ -275,6 +312,8 @@ out:
 int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo,const area*damage,
 	display_fence*acquire,uint64_t target_sequence,uint64_t cookie,display_present**out){
 	if(!q||!bo||!damage||!out)return EINVAL;
+	int r=present_validate(q,generation,bo,damage);
+	if(r)return r;
 	display_present*p=zalloc(sizeof(*p));
 	if(!p)return ENOMEM;
 	p->present=display_fence_create(),p->release=display_fence_create();
@@ -289,17 +328,16 @@ int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo
 	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
 	INIT_WORK(&p->producer_work,present_producer_work);
 	p->producer.signal=present_producer_signal;
-	int r=0;
+	r=0;
+	uint64_t eligible=0;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
 	else if(generation!=q->clock.generation)r=ESTALE;
 	else if(q->error)r=q->error;
 	else if(q->count+q->debt>=2)r=EAGAIN;
-	else if(!q->next_id||q->clock.sequence==UINT64_MAX)r=EOVERFLOW;
-	else if(damage->d.x<=damage->s.x||damage->d.y<=damage->s.y||
-		(uint64_t)damage->d.x>bo->width||(uint64_t)damage->d.y>bo->height)r=EINVAL;
+	else if(!q->next_id||present_next_sequence(q->clock.sequence,&eligible))r=EOVERFLOW;
 	else{
-		p->id=q->next_id++,p->target=target_sequence,p->eligible=target_sequence?:q->clock.sequence+1;
+		p->id=q->next_id++,p->target=target_sequence,p->eligible=target_sequence?:eligible;
 		for(display_present*at=q->head;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		for(display_present*at=q->producers;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		if(q->active&&gfx_bo_alias(q->active->bo,bo))r=EBUSY;
@@ -370,4 +408,21 @@ void display_present_destroy(display_device*display){
 	destroy_workqueue(q->wq);
 	display->present_queue=NULL;
 	display_present_queue_put(q);
+}
+
+int display_present_stop(display_device*display){
+	display_present_queue*q=display->present_queue;
+	if(!q)return 0;
+	flush_work(&q->work);
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	bool retained=q->active||q->quarantine;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(!retained)return 0;
+	const display_driver*driver=(const display_driver*)display->dev->driver;
+	if(!driver->ops||!driver->ops->present_stop)return ENOTSUP;
+	int r=driver->ops->present_stop(display->dev);
+	if(r)return r;
+	display_present_quiesced(display->dev);
+	flush_work(&q->work);
+	return 0;
 }

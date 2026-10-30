@@ -150,9 +150,13 @@ struct display_ops{
 	);
 	int(*flush)(device*dev,const area*dirty);
 	int(*get_refresh_modes)(device*dev,struct display_refresh_modes*modes);
+	/* Validate without retaining the source or changing hardware. */
+	int(*present_check)(device*dev,const struct gfx_bo*bo);
 	/* Set retained before the first read; success confirms transfer/latch. */
 	int(*present)(device*dev,struct gfx_bo*bo,const area*dirty,
 		struct display_frame_state*state,bool*retained);
+	/* Success guarantees all source reads stopped, including failed commits. */
+	int(*present_stop)(device*dev);
 	const struct display_handoff_ops*handoff;
 };
 #define HAVE_display_ops

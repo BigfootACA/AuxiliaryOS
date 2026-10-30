@@ -24,6 +24,7 @@ extern display_fence*display_fence_create(void);
 extern void display_fence_get(display_fence*fence);
 extern void display_fence_put(display_fence*fence);
 extern int display_fence_get_state(display_fence*fence,display_fence_state*state);
+/* Task context: -1 waits indefinitely; zero polls. Bus WaitFence is 0..1000ms. */
 extern int display_fence_wait(display_fence*fence,int timeout_ms);
 /* Signal exactly once; callbacks only enqueue work and may run in IRQ context. */
 extern int display_fence_signal(display_fence*fence,const display_fence_state*state);
@@ -48,7 +49,8 @@ extern bool display_present_missed(display_present*present);
 /* Cancel only unsent work; release still waits for an outstanding producer. */
 extern int display_present_cancel(display_present*present);
 extern void display_present_queue_flush(display_present_queue*queue);
-/* Driver has stopped all hardware reads; never call merely on a timeout. */
+/* Driver has stopped all hardware reads; never call merely on a timeout.
+ * Unregister refuses retained sources without this proof or present_stop. */
 extern void display_present_quiesced(device*dev);
 
 #endif
