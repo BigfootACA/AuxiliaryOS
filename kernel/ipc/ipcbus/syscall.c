@@ -364,6 +364,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
 	perm_cred_current(&cred);
+	cred.bus=conn->id;
 	if(!(r=ipcbus_property_lookup(path,name,&cred,PERM_READ,NULL,&value))){
 		a.version=value->version;
 		a.value_len=value->len;
@@ -421,6 +422,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 		file_unref(fo);
 		return -r;
 	}
+	if(conn)cred.bus=conn->id;
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
 	// written through the property, from its owner's bus
@@ -737,11 +739,12 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	int r,w;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
-	perm_cred_current(&cred);
-	ipcbus_read_current(&read);
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
+	perm_cred_current(&cred);
+	cred.bus=conn->id;
+	ipcbus_read_current(&read,conn);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NOREPLY|IPCBUS_CALL_NO_ACTIVATE,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
 		(a.reply_fds_cap>IPCBUS_MAX_FDS&&(r=EINVAL))){
 		file_unref(bus);
@@ -788,7 +791,8 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
 	perm_cred_current(&cred);
-	ipcbus_read_current(&read);
+	cred.bus=conn->id;
+	ipcbus_read_current(&read,conn);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NO_ACTIVATE,path,name))||
 		(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
 		file_unref(bus);

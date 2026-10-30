@@ -874,8 +874,8 @@ static void publish_devices(work_struct*work){
 			object=publish_fault(DEVICE_BUS_FAIL_DEVICE,dev->id)?NULL:zalloc(sizeof(*object));
 			if(!object){publish_failure(&error,&issue,ENOMEM);continue;}
 			object->dev=dev;
-			dev->bus_instance=object->instance;
 			object->instance=__atomic_add_fetch(&device_instances,1,__ATOMIC_RELAXED);
+			dev->bus_instance=object->instance;
 			object->generation=1;
 			object->pending=(1U<<ARRAY_SIZE(properties))-1;
 			mutex_init(&object->action_lock,"device-bus-action");

@@ -67,44 +67,18 @@ static bool gpio_words_zero(const uint32_t*values,size_t count){
 	return true;
 }
 
-static uint64_t gpio_internal_flags(unsigned flags){
-	uint64_t out=0;
-	if(flags&GPIO_ACTIVE_LOW)out|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;
-	if((flags&GPIO_OPEN_DRAIN)==GPIO_OPEN_DRAIN)out|=GPIO_V2_LINE_FLAG_OPEN_DRAIN;
-	else if(flags&GPIO_OPEN_SOURCE)out|=GPIO_V2_LINE_FLAG_OPEN_SOURCE;
-	if(flags&GPIO_PULL_UP)out|=GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
-	if(flags&GPIO_PULL_DOWN)out|=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
-	if(flags&GPIO_BIAS_DISABLED)out|=GPIO_V2_LINE_FLAG_BIAS_DISABLED;
-	return out;
-}
-
 static int gpio_fill_v2(
 	struct gpio_cdev*cdev,unsigned offset,struct gpio_v2_line_info*info
 ){
 	struct gpio_line_snapshot line;
-	const char*raw_name;
-	char*name;
-	int length;
 	if(offset>=cdev->chip->ngpio)return EINVAL;
 	if(gpio_line_snapshot(cdev->chip,offset,&line)!=0)return ENODEV;
 	memzero(info,sizeof(*info));
 	info->offset=offset;
-	if(cdev->chip->of_node_valid){
-		raw_name=fdt_stringlist_get(
-			cdev->chip->of_fdt,cdev->chip->of_node,
-			"gpio-line-names",(int)offset,&length
-		);
-		if(raw_name&&length>0)
-			strncpy(info->name,raw_name,MIN((size_t)length,sizeof(info->name)-1));
-	}else if(cdev->chip->dev){
-		name=of_read_string_index(&cdev->chip->dev->of,"gpio-line-names",(int)offset,NULL);
-		if(name){
-			strlcpy(info->name,name,sizeof(info->name));
-			free(name);
-		}
-	}
+	(void)gpio_line_name(cdev->chip,offset,info->name,sizeof(info->name));
 	strlcpy(info->consumer,line.consumer,sizeof(info->consumer));
-	info->flags=line.flags_are_v2?line.flags:gpio_internal_flags((unsigned)line.flags);
+	info->flags=line.flags_are_v2?line.flags:
+		gpio_flags_from_internal((unsigned)line.flags);
 	if(line.requested)info->flags|=GPIO_V2_LINE_FLAG_USED;
 	if(line.direction==GPIO_DIRECTION_OUTPUT)info->flags|=GPIO_V2_LINE_FLAG_OUTPUT;
 	else info->flags|=GPIO_V2_LINE_FLAG_INPUT;
@@ -440,6 +414,17 @@ int gpio_cdev_remove(gpio_chip*chip){
 	core->cdev=NULL;
 	free(cdev);
 	return 0;
+}
+
+int gpio_cdev_can_remove(gpio_chip*chip){
+	struct gpio_core_data*core=chip?chip->core_data:NULL;
+	struct gpio_cdev*cdev=core?core->cdev:NULL;
+	bool busy;
+	if(!cdev)return 0;
+	spinlock_lock(&cdev->lock);
+	busy=cdev->opens!=NULL;
+	spinlock_unlock(&cdev->lock);
+	return busy?EBUSY:0;
 }
 
 void gpio_cdev_notify(gpio_chip*chip,unsigned offset,unsigned type){

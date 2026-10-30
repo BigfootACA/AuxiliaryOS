@@ -26,6 +26,8 @@ void ipcbus_perm_fini(ipcbus_perm*perm){
 }
 
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
+	/* Kernel access has no bus credential; only another bus is denied. */
+	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus)return false;
 	return !cred||!perm||!perm_check(cred,perm->uid,perm->gid,perm->mode,perm->acl,want);
 }
 

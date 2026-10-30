@@ -59,15 +59,12 @@ static int gpio_request_build(
 	enum gpio_request_kind kind,uint32_t event_buffer_size,struct gpio_request**out
 ){
 	struct gpio_request*request;
-	struct gpio_line_snapshot snapshot;
 	uint64_t flags[GPIO_V2_LINES_MAX],values,debounced;
 	uint32_t debounce[GPIO_V2_LINES_MAX];
 	task*worker;
-	unsigned i;
 	int r;
 	if(!count||count>GPIO_V2_LINES_MAX)return EINVAL;
 	if((r=gpio_expand_config(config,count,flags,&values,debounce,&debounced))!=0)return r;
-	for(i=0;i<count;i++)if(offsets[i]>=chip->ngpio)return EINVAL;
 	if(unlikely(!(request=zalloc(sizeof(*request)))))return ENOMEM;
 	mutex_init(&request->io_lock,"gpio-request");
 	request->event_lock=(spinlock)spinlock_initiator;
@@ -85,31 +82,8 @@ static int gpio_request_build(
 			goto fail;
 		}
 	}
-	for(i=0;i<count;i++){
-		request->lines[i].desc=gpio_to_desc(chip,offsets[i],gpio_flags_to_internal(flags[i]));
-		if(!request->lines[i].desc){
-			r=errno?:ENOMEM;
-			goto fail;
-		}
-		request->count=i+1;
-		if((r=gpiod_request_nonotify(request->lines[i].desc,consumer))!=0)goto fail;
-		if((r=gpiod_set_config_nonotify(request->lines[i].desc,gpio_flags_to_internal(flags[i])))!=0)goto fail;
-		if(flags[i]&GPIO_V2_LINE_FLAG_INPUT)
-			r=gpiod_direction_input_nonotify(request->lines[i].desc);
-		else if(flags[i]&GPIO_V2_LINE_FLAG_OUTPUT)
-			r=gpiod_direction_output_nonotify(request->lines[i].desc,!!(values&(1ULL<<i)));
-		if(r)goto fail;
-		request->lines[i].flags=flags[i];
-		request->lines[i].debounce_us=debounce[i];
-		if((r=gpio_line_set_cdev_config(chip,offsets[i],flags[i],debounce[i]))!=0)
-			goto fail;
-		if((r=gpio_line_snapshot(chip,offsets[i],&snapshot))!=0)goto fail;
-		request->lines[i].output=snapshot.direction==GPIO_DIRECTION_OUTPUT;
-		r=gpiod_get_value(request->lines[i].desc);
-		if(r>1)goto fail;
-		request->lines[i].last=!!r;
-		gpio_cdev_notify(chip,offsets[i],GPIO_NOTIFY_REQUESTED);
-	}
+	if((r=gpio_lease_claim(&request->lease,chip,offsets,count,consumer,
+	   flags,values,debounce)))goto fail;
 	if(kind!=GPIO_REQUEST_V1_HANDLE){
 		worker=task_create_kernel_ex("gpio-event",gpio_event_worker,request,TASK_PRIORITY_DEFAULT,false);
 		if(unlikely(!worker)){

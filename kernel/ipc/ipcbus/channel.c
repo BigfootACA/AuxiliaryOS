@@ -304,10 +304,12 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->conn=ipcbus_conn_get(conn);
 	sub->cookie=cookie;
 	sub->mode=IPCBUS_SUB_NAME;
-	// a kernel connection's are root's, as zeroed
+	// a kernel connection's ids are root's, as zeroed, but it still has a bus
+	sub->cred.bus=conn->id;
+	ipcbus_read_current(&sub->read_ctx,conn);
 	if(!conn->kernel){
 		perm_cred_current(&sub->cred);
-		ipcbus_read_current(&sub->read_ctx);
+		sub->cred.bus=conn->id;
 	}
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;

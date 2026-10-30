@@ -5,49 +5,6 @@
 
 #include"gpio-line-private.h"
 
-static uint64_t gpio_timestamp(bool realtime){
-	timespec ts;
-	if(realtime){
-		if(rtc_read_time(&ts)!=0)memzero(&ts,sizeof(ts));
-	}else if(!timer_read_timespec(&ts))memzero(&ts,sizeof(ts));
-	return (uint64_t)ts.tv_sec*1000000000ULL+(uint64_t)ts.tv_nsec;
-}
-
-unsigned gpio_flags_to_internal(uint64_t flags){
-	unsigned out=0;
-	if(flags&GPIO_V2_LINE_FLAG_ACTIVE_LOW)out|=GPIO_ACTIVE_LOW;
-	if(flags&GPIO_V2_LINE_FLAG_OPEN_DRAIN)out|=GPIO_OPEN_DRAIN;
-	else if(flags&GPIO_V2_LINE_FLAG_OPEN_SOURCE)out|=GPIO_OPEN_SOURCE;
-	if(flags&GPIO_V2_LINE_FLAG_BIAS_PULL_UP)out|=GPIO_PULL_UP;
-	if(flags&GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN)out|=GPIO_PULL_DOWN;
-	if(flags&GPIO_V2_LINE_FLAG_BIAS_DISABLED)out|=GPIO_BIAS_DISABLED;
-	return out;
-}
-
-static int gpio_validate_flags(uint64_t flags){
-	uint64_t bias=flags&(GPIO_V2_LINE_FLAG_BIAS_PULL_UP|
-		GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN|GPIO_V2_LINE_FLAG_BIAS_DISABLED);
-	if(flags&~GPIO_V2_VALID_FLAGS||flags&GPIO_V2_LINE_FLAG_USED)return EINVAL;
-	if(flags&GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE)return ENOTSUP;
-	if((flags&GPIO_V2_LINE_FLAG_INPUT)&&(flags&GPIO_V2_LINE_FLAG_OUTPUT))return EINVAL;
-	if(
-		(flags&(GPIO_V2_LINE_FLAG_EDGE_RISING|GPIO_V2_LINE_FLAG_EDGE_FALLING))&&
-		!(flags&GPIO_V2_LINE_FLAG_INPUT)
-	)return EINVAL;
-	if(
-		(flags&(GPIO_V2_LINE_FLAG_OPEN_DRAIN|GPIO_V2_LINE_FLAG_OPEN_SOURCE))&&
-		!(flags&GPIO_V2_LINE_FLAG_OUTPUT)
-	)return EINVAL;
-	if((flags&GPIO_V2_LINE_FLAG_OPEN_DRAIN)&&(flags&GPIO_V2_LINE_FLAG_OPEN_SOURCE))return EINVAL;
-	if(bias&&(bias&(bias-1)))return EINVAL;
-	if(
-		(flags&GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME)&&
-		(flags&GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE)
-	)return EINVAL;
-	if(bias&&!(flags&(GPIO_V2_LINE_FLAG_INPUT|GPIO_V2_LINE_FLAG_OUTPUT)))return EINVAL;
-	return 0;
-}
-
 bool gpio_values_all_zero(const uint32_t*values,size_t count){
 	size_t i;
 	for(i=0;i<count;i++)if(values[i])return false;
@@ -113,14 +70,13 @@ int gpio_expand_config(
 		}
 	}
 	for(i=0;i<count;i++){
-		if((r=gpio_validate_flags(flags[i]))!=0)return r;
+		if((r=gpio_lease_validate_flags(flags[i]))!=0)return r;
 		if((*debounced&(1ULL<<i))&&!(flags[i]&GPIO_V2_LINE_FLAG_INPUT))return EINVAL;
 	}
 	return 0;
 }
 
 void gpio_request_release(struct gpio_request*request){
-	unsigned i;
 	int code;
 	if(!request)return;
 	if(request->worker){
@@ -130,7 +86,7 @@ void gpio_request_release(struct gpio_request*request){
 		task_join(request->worker,&code);
 		request->worker=NULL;
 	}
-	for(i=0;i<request->count;i++)gpiod_put(request->lines[i].desc);
+	gpio_lease_release(&request->lease);
 	free(request->events);
 	free(request);
 }
@@ -146,24 +102,17 @@ int gpio_line_close(file*fo){
 static int gpio_line_values(
 	struct gpio_request*request,struct gpio_v2_line_values*values,bool set
 ){
-	uint64_t valid=request->count==64?UINT64_MAX:(1ULL<<request->count)-1;
-	uint64_t bits=values->bits,selected=values->mask&valid;
-	unsigned i;
+	uint64_t valid,bits,selected;
 	int r;
+	if(!request->lease.count)return EINVAL;
+	valid=request->lease.count==64?UINT64_MAX:
+		(1ULL<<request->lease.count)-1;
+	bits=values->bits;
+	selected=values->mask&valid;
 	if(!selected)return EINVAL;
-	if(set)for(i=0;i<request->count;i++)
-		if((selected&(1ULL<<i))&&!request->lines[i].output)return EPERM;
-	if(!set)values->bits=0;
-	for(i=0;i<request->count;i++)if(selected&(1ULL<<i)){
-		if(set){
-			r=gpiod_set_value(request->lines[i].desc,!!(bits&(1ULL<<i)));
-		}else r=gpiod_get_value(request->lines[i].desc);
-		if(r>1)return r;
-		if(!set){
-			if(r)values->bits|=1ULL<<i;
-			else values->bits&=~(1ULL<<i);
-		}
-	}
+	if(set)return gpio_lease_set_values(&request->lease,selected,bits);
+	if((r=gpio_lease_get_values(&request->lease,&bits)))return r;
+	values->bits=bits&selected;
 	return 0;
 }
 
@@ -172,30 +121,11 @@ static int gpio_apply_config(
 ){
 	uint64_t flags[GPIO_V2_LINES_MAX],values,debounced;
 	uint32_t debounce[GPIO_V2_LINES_MAX];
-	unsigned i;
 	int r;
-	r=gpio_expand_config(config,request->count,flags,&values,debounce,&debounced);
+	r=gpio_expand_config(config,request->lease.count,flags,&values,
+		debounce,&debounced);
 	if(r)return r;
-	for(i=0;i<request->count;i++){
-		if(!(flags[i]&(GPIO_V2_LINE_FLAG_INPUT|GPIO_V2_LINE_FLAG_OUTPUT)))continue;
-		if((r=gpiod_set_config_nonotify(request->lines[i].desc,gpio_flags_to_internal(flags[i])))!=0)return r;
-		if(flags[i]&GPIO_V2_LINE_FLAG_INPUT)
-			r=gpiod_direction_input_nonotify(request->lines[i].desc);
-		else if(flags[i]&GPIO_V2_LINE_FLAG_OUTPUT)
-			r=gpiod_direction_output_nonotify(request->lines[i].desc,!!(values&(1ULL<<i)));
-		if(r)return r;
-		request->lines[i].flags=flags[i];
-		request->lines[i].debounce_us=debounce[i];
-		request->lines[i].last_event_ns=0;
-		request->lines[i].output=!!(flags[i]&GPIO_V2_LINE_FLAG_OUTPUT);
-		r=gpiod_get_value(request->lines[i].desc);
-		if(r>1)return r;
-		request->lines[i].last=!!r;
-		r=gpio_line_set_cdev_config(request->chip,gpiod_get_offset(request->lines[i].desc),flags[i],debounce[i]);
-		if(r)return r;
-		gpio_cdev_notify(request->chip,gpiod_get_offset(request->lines[i].desc),GPIO_NOTIFY_CONFIG);
-	}
-	return 0;
+	return gpio_lease_apply(&request->lease,flags,values,debounce);
 }
 
 int gpio_line_ioctl(
@@ -243,9 +173,11 @@ int gpio_line_ioctl(
 			}
 			memzero(&legacy,sizeof(legacy));
 			memzero(&values,sizeof(values));
-			values.mask=request->count==64?UINT64_MAX:(1ULL<<request->count)-1;
+			values.mask=request->lease.count==64?UINT64_MAX:
+				(1ULL<<request->lease.count)-1;
 			r=gpio_line_values(request,&values,false);
-			for(i=0;!r&&i<request->count;i++)legacy.values[i]=!!(values.bits&(1ULL<<i));
+			for(i=0;!r&&i<request->lease.count;i++)
+				legacy.values[i]=!!(values.bits&(1ULL<<i));
 			if(!r&&mm_copy_to_user(mm,value,&legacy,sizeof(legacy))!=0)r=EFAULT;
 			break;
 		case GPIOHANDLE_SET_LINE_VALUES_IOCTL:
@@ -258,8 +190,10 @@ int gpio_line_ioctl(
 				break;
 			}
 			memzero(&values,sizeof(values));
-			values.mask=request->count==64?UINT64_MAX:(1ULL<<request->count)-1;
-			for(i=0;i<request->count;i++)if(legacy.values[i])values.bits|=1ULL<<i;
+			values.mask=request->lease.count==64?UINT64_MAX:
+				(1ULL<<request->lease.count)-1;
+			for(i=0;i<request->lease.count;i++)
+				if(legacy.values[i])values.bits|=1ULL<<i;
 			r=gpio_line_values(request,&values,true);
 			break;
 		case GPIOHANDLE_SET_CONFIG_IOCTL:
@@ -289,8 +223,9 @@ int gpio_line_ioctl(
 				(oldcfg.flags&GPIOHANDLE_REQUEST_BIAS_DISABLE?GPIO_V2_LINE_FLAG_BIAS_DISABLED:0);
 			config.num_attrs=1;
 			config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
-			config.attrs[0].mask=request->count==64?UINT64_MAX:(1ULL<<request->count)-1;
-			for(i=0;i<request->count;i++)if(oldcfg.default_values[i])
+			config.attrs[0].mask=request->lease.count==64?UINT64_MAX:
+				(1ULL<<request->lease.count)-1;
+			for(i=0;i<request->lease.count;i++)if(oldcfg.default_values[i])
 				config.attrs[0].attr.values|=1ULL<<i;
 			r=gpio_apply_config(request,&config);
 			break;
@@ -301,12 +236,35 @@ int gpio_line_ioctl(
 	return r;
 }
 
+static void gpio_cdev_edge(void*priv,unsigned index,bool rising,uint64_t now){
+	struct gpio_request*request=priv;
+	struct gpio_v2_line_event event;
+	unsigned tail;
+	memzero(&event,sizeof(event));
+	event.timestamp_ns=now;
+	event.id=rising?GPIO_V2_LINE_EVENT_RISING_EDGE:
+		GPIO_V2_LINE_EVENT_FALLING_EDGE;
+	event.offset=gpiod_get_offset(request->lease.lines[index].desc);
+	event.seqno=++request->seqno;
+	event.line_seqno=request->lease.lines[index].sequence;
+	spinlock_lock(&request->event_lock);
+	if(request->event_used==request->event_capacity){
+		if(request->kind!=GPIO_REQUEST_V2){
+			spinlock_unlock(&request->event_lock);
+			return;
+		}
+		request->event_head=(request->event_head+1)%request->event_capacity;
+		request->event_used--;
+	}
+	tail=(request->event_head+request->event_used)%request->event_capacity;
+	request->events[tail]=event;
+	request->event_used++;
+	wait_queue_wake(&request->wait);
+	spinlock_unlock(&request->event_lock);
+}
+
 int gpio_event_worker(void*data){
 	struct gpio_request*request=data;
-	struct gpio_v2_line_event event;
-	uint64_t now;
-	unsigned i,tail;
-	int r;
 	for(;;){
 		task_msleep(1);
 		spinlock_lock(&request->event_lock);
@@ -316,45 +274,7 @@ int gpio_event_worker(void*data){
 		}
 		spinlock_unlock(&request->event_lock);
 		if(mutex_lock(&request->io_lock)!=0)continue;
-		for(i=0;i<request->count;i++){
-			bool rising=request->lines[i].flags&GPIO_V2_LINE_FLAG_EDGE_RISING;
-			bool falling=request->lines[i].flags&GPIO_V2_LINE_FLAG_EDGE_FALLING;
-			if(!rising&&!falling)continue;
-			r=gpiod_get_value(request->lines[i].desc);
-			if(r>1||!!r==request->lines[i].last)continue;
-			request->lines[i].last=!!r;
-			if((r&&!rising)||(!r&&!falling))continue;
-			now=gpio_timestamp(
-				request->lines[i].flags&GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME
-			);
-			if(
-				request->lines[i].debounce_us&&request->lines[i].last_event_ns&&
-				now-request->lines[i].last_event_ns<
-				(uint64_t)request->lines[i].debounce_us*1000
-			)continue;
-			request->lines[i].last_event_ns=now;
-			memzero(&event,sizeof(event));
-			event.timestamp_ns=now;
-			event.id=r?GPIO_V2_LINE_EVENT_RISING_EDGE:
-				GPIO_V2_LINE_EVENT_FALLING_EDGE;
-			event.offset=gpiod_get_offset(request->lines[i].desc);
-			event.seqno=++request->seqno;
-			event.line_seqno=++request->lines[i].seqno;
-			spinlock_lock(&request->event_lock);
-			if(request->event_used==request->event_capacity){
-				if(request->kind!=GPIO_REQUEST_V2){
-					spinlock_unlock(&request->event_lock);
-					continue;
-				}
-				request->event_head=(request->event_head+1)%request->event_capacity;
-				request->event_used--;
-			}
-			tail=(request->event_head+request->event_used)%request->event_capacity;
-			request->events[tail]=event;
-			request->event_used++;
-			wait_queue_wake(&request->wait);
-			spinlock_unlock(&request->event_lock);
-		}
+		(void)gpio_lease_poll_edges(&request->lease,gpio_cdev_edge,request);
 		mutex_unlock(&request->io_lock);
 	}
 	return 0;

@@ -27,6 +27,29 @@ int gpiod_get_value(gpio_desc*desc){
 	return (!!r)^!!(desc->flags&GPIO_ACTIVE_LOW);
 }
 
+unsigned gpio_flags_to_internal(uint64_t flags){
+	unsigned out=0;
+	if(flags&GPIO_V2_LINE_FLAG_ACTIVE_LOW)out|=GPIO_ACTIVE_LOW;
+	if(flags&GPIO_V2_LINE_FLAG_OPEN_DRAIN)out|=GPIO_OPEN_DRAIN;
+	else if(flags&GPIO_V2_LINE_FLAG_OPEN_SOURCE)out|=GPIO_OPEN_SOURCE;
+	if(flags&GPIO_V2_LINE_FLAG_BIAS_PULL_UP)out|=GPIO_PULL_UP;
+	if(flags&GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN)out|=GPIO_PULL_DOWN;
+	if(flags&GPIO_V2_LINE_FLAG_BIAS_DISABLED)out|=GPIO_BIAS_DISABLED;
+	return out;
+}
+
+uint64_t gpio_flags_from_internal(unsigned flags){
+	uint64_t out=0;
+	if(flags&GPIO_ACTIVE_LOW)out|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;
+	if((flags&GPIO_OPEN_DRAIN)==GPIO_OPEN_DRAIN)
+		out|=GPIO_V2_LINE_FLAG_OPEN_DRAIN;
+	else if(flags&GPIO_OPEN_SOURCE)out|=GPIO_V2_LINE_FLAG_OPEN_SOURCE;
+	if(flags&GPIO_PULL_UP)out|=GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+	if(flags&GPIO_PULL_DOWN)out|=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+	if(flags&GPIO_BIAS_DISABLED)out|=GPIO_V2_LINE_FLAG_BIAS_DISABLED;
+	return out;
+}
+
 int gpiod_set_value(gpio_desc*desc,bool value){
 	int r;
 	if((r=gpio_desc_validate(desc)))return r;
@@ -49,7 +72,8 @@ static int gpiod_set_config_common(gpio_desc*desc,unsigned flags,bool notify){
 		core->lines[desc->offset].flags=flags;
 		spinlock_unlock(&core->lock);
 	}
-	if(requested&&notify)gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_CONFIG);
+	if(requested&&notify)gpio_line_changed(desc->chip,desc->offset,
+		GPIO_NOTIFY_CONFIG);
 	return 0;
 }
 

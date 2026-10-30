@@ -32,7 +32,6 @@
 #include"../gpio-internal.h"
 #include"../gpio-cdev.h"
 
-#define GPIO_V2_VALID_FLAGS ((1ULL<<13)-1)
 #define GPIO_V1_VALID_FLAGS ((1U<<8)-1)
 #define GPIO_EVENT_BUFFER_MAX (GPIO_V2_LINES_MAX*16)
 
@@ -42,21 +41,12 @@ enum gpio_request_kind{
 	GPIO_REQUEST_V1_EVENT,
 };
 
-struct gpio_request_line{
-	gpio_desc*desc;
-	uint64_t flags;
-	uint32_t debounce_us;
-	uint32_t seqno;
-	uint64_t last_event_ns;
-	bool last;
-	bool output;
-};
-
 struct gpio_request{
 	mutex io_lock;
 	spinlock event_lock;
 	wait_queue wait;
 	gpio_chip*chip;
+	struct gpio_lease lease;
 	task*worker;
 	struct gpio_v2_line_event*events;
 	unsigned count;
@@ -64,12 +54,10 @@ struct gpio_request{
 	unsigned event_head;
 	unsigned event_used;
 	uint32_t seqno;
-	struct gpio_request_line lines[GPIO_V2_LINES_MAX];
 	enum gpio_request_kind kind;
 	bool stopping;
 };
 
-extern unsigned gpio_flags_to_internal(uint64_t flags);
 extern bool gpio_values_all_zero(const uint32_t*values,size_t count);
 extern int gpio_expand_config(const struct gpio_v2_line_config*cfg,unsigned count,uint64_t*flags,uint64_t*values,uint32_t*debounce,uint64_t*debounced);
 extern void gpio_request_release(struct gpio_request*request);

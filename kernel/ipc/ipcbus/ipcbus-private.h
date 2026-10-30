@@ -155,6 +155,8 @@ typedef struct ipcbus_sender{
 typedef struct ipcbus_perm{
 	uint32_t uid;
 	uint32_t gid;
+	// nonzero: only this bus may use the object, whatever its uid
+	uint64_t owner_bus;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;
@@ -995,7 +997,7 @@ extern bool ipcbus_policy_allows(const char*path);
 // kernel-owned names cannot be taken, replaced or given away by user policy
 extern bool ipcbus_kernel_name(const char*path);
 // the current caller's authority for a property value read on its behalf
-extern void ipcbus_read_current(ipcbus_kread*read);
+extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
 extern bool ipcbus_policy_may_monitor(const char*prefix);
 // whether the current task may keep what outlives it under path: root, or whom the rule over it lets in
 extern bool ipcbus_policy_owns(const char*path);

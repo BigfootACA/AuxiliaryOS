@@ -19,6 +19,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/connections/gpio.h>
 #include<kernel/storage/block.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
@@ -114,6 +115,21 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*want,int timeout_ms){
 	return r;
 }
 
+/*
+ * Invoke a kernel method the way a kernel caller does, and give back the
+ * descriptors its answer carried: this caller has no table to install them
+ * in, so none of them outlive the call.
+ */
+static int kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
+	int r=ipcbus_kmethod_invoke(m,kc,status);
+	if(kc->stage==IPCBUS_REPLY_STAGED)ipcbus_kcall_reply_discard(kc);
+	if(kc->reply_nfiles){
+		ipcbus_files_put(kc->reply_files,kc->reply_nfiles);
+		kc->reply_nfiles=0;
+	}
+	return r;
+}
+
 static int properties_uid(const char*path,const ipcbus_kread*read,int64_t*uid){
 	ipcbus_writer w;
 	const void*data;
@@ -131,7 +147,7 @@ static int properties_uid(const char*path,const ipcbus_kread*read,int64_t*uid){
 	if(!r)r=ipcbus_call_lookup("/kernel/ipcbus","Properties",&cred,&m);
 	if(!r){
 		kc=(ipcbus_kcall){.req=data,.req_len=len,.kreply=reply,.cap=sizeof(reply),.cred=&cred,.read=read};
-		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		r=kmethod_invoke(m,&kc,&status);
 		ipcbus_method_put(m);
 	}
 	ipcbus_writer_fini(&w);
@@ -317,7 +333,7 @@ static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,cons
 	if(r)return r;
 	call=(ipcbus_kcall){.req=request,.req_len=request_len,.files=files,.nfiles=nfiles,
 		.kreply=reply,.cap=sizeof(reply),.cred=&cred,.read=read};
-	r=ipcbus_kmethod_invoke(method,&call,&status);
+	r=kmethod_invoke(method,&call,&status);
 	ipcbus_method_put(method);
 	if(r)return r;
 	*reply_len=call.reply_len;
@@ -770,6 +786,8 @@ static void device_identity_tests(void){
 	check(!ipcbus_kproperty_get(path,"Instance",value,sizeof(value),&len,&version)&&
 		ipcbus_view_int(ipcbus_view_root(value,len,NULL),&parent_instance)&&parent_instance>=1,
 		"device instance is a positive boot-local identity");
+	check(parent->bus_instance==(uint64_t)parent_instance,
+		"device bus instance mirrors the published identity");
 	(void)kobject_bus_path(child_path,sizeof(child_path),"/kernel/device",child->id);
 	check(!ipcbus_kproperty_get(child_path,"Instance",value,sizeof(value),&len,&version)&&
 		ipcbus_view_int(ipcbus_view_root(value,len,NULL),&child_instance)&&
@@ -1326,7 +1344,7 @@ static int mount_method_status(
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup("/kernel/mounts",name,&cred,&m);
 	if(!r){
-		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		r=kmethod_invoke(m,&kc,&status);
 		ipcbus_method_put(m);
 	}
 	if(r)return r;
@@ -1485,7 +1503,7 @@ static int task_method_status(
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
 	if(!r){
-		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		r=kmethod_invoke(m,&kc,&status);
 		ipcbus_method_put(m);
 	}
 	if(r)return r;
@@ -2569,3 +2587,1885 @@ static int ipcbus_kexec_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(ipcbus_kexec,"ipcbus-kexec","IPCBUS kexec image state",ipcbus_kexec_selftest,SELFTEST_DEFAULT);
+typedef struct network_object_fixture{
+	bool fail_open;
+}network_object_fixture;
+
+static int network_object_open(net_device*dev){
+	network_object_fixture*fixture=netdev_priv(dev);
+	if(fixture&&fixture->fail_open)return EIO;
+	return netdev_set_carrier(dev,true);
+}
+
+static int network_object_stop(net_device*dev){
+	return netdev_set_carrier(dev,false);
+}
+
+static int network_object_xmit(net_device*dev,const void*packet,size_t length){
+	(void)dev;(void)packet;(void)length;
+	return 0;
+}
+
+static const net_device_ops network_object_ops={
+	.open=network_object_open,
+	.stop=network_object_stop,
+	.start_xmit=network_object_xmit,
+};
+
+static __attribute__((noinline)) int network_object_method(
+	uid_t uid,const char*path,const char*name,
+	ipcbus_writer*w,size_t*reply_len){
+	const void*data;
+	size_t len;
+	int r=ipcbus_writer_finish(w,&data,&len);
+	if(!r)r=identity_method_as(uid,path,name,data,len,reply_len);
+	ipcbus_writer_fini(w);
+	return r;
+}
+
+static __attribute__((noinline)) int network_object_configure(
+	const char*path,uid_t uid,
+	int64_t instance,bool set_up,bool admin_up,bool set_mtu,uint32_t mtu,
+	bool set_address,const void*address,size_t address_len
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	if(set_up){
+		ipcbus_write_key(&w,"admin_up");ipcbus_write_bool(&w,admin_up);
+	}
+	if(set_mtu){
+		ipcbus_write_key(&w,"mtu");ipcbus_write_int(&w,mtu);
+	}
+	if(set_address){
+		ipcbus_write_key(&w,"address");
+		ipcbus_write_blob(&w,address,address_len);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,path,"Configure",&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_object_address(
+	const char*path,uid_t uid,const char*name,
+	int64_t instance,uint8_t family,const void*address,size_t address_len,
+	uint32_t prefix,bool lifetime,int64_t valid_until
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	ipcbus_write_key(&w,"address");
+	ipcbus_write_blob(&w,address,address_len);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_int(&w,prefix);
+	if(lifetime){
+		ipcbus_write_key(&w,"valid_until_ns");
+		ipcbus_write_int(&w,valid_until);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,path,name,&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_object_snapshot(
+	const char*path,uid_t uid,
+	int64_t instance,bool with_instance,int64_t generation,
+	size_t*reply_len
+){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Addresses");
+	if(with_instance){
+		ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	}
+	if(generation>=0){
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,generation);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,path,"Snapshot",&w,reply_len);
+}
+
+static __attribute__((noinline)) int network_route_mutate(
+	uid_t uid,const char*name,const char*interface,uint8_t family,
+	const void*destination,size_t destination_len,uint8_t prefix,
+	const void*gateway,size_t gateway_len,uint32_t metric,int64_t table,
+	const char*protocol,bool set_flags,uint64_t flags
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"entry");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	ipcbus_write_key(&w,"destination");
+	ipcbus_write_blob(&w,destination,destination_len);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_int(&w,prefix);
+	ipcbus_write_key(&w,"gateway");
+	if(gateway)ipcbus_write_blob(&w,gateway,gateway_len);
+	else ipcbus_write_null(&w);
+	ipcbus_write_key(&w,"interface");ipcbus_write_string(&w,interface);
+	if(metric!=UINT32_MAX){
+		ipcbus_write_key(&w,"metric");ipcbus_write_int(&w,metric);
+	}
+	if(table>=0){
+		ipcbus_write_key(&w,"table");ipcbus_write_int(&w,table);
+	}
+	if(protocol){
+		ipcbus_write_key(&w,"protocol");ipcbus_write_string(&w,protocol);
+	}
+	if(set_flags){
+		uint8_t bytes[8];
+		for(size_t i=0;i<sizeof(bytes);i++)bytes[i]=flags>>(i*8);
+		ipcbus_write_key(&w,"flags");ipcbus_write_blob(&w,bytes,sizeof(bytes));
+	}
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/routes",name,&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_route_bad_flags(
+	uint8_t family,const void*destination,size_t destination_len,
+	uint8_t prefix,const char*interface
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"entry");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	ipcbus_write_key(&w,"destination");
+	ipcbus_write_blob(&w,destination,destination_len);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_int(&w,prefix);
+	ipcbus_write_key(&w,"interface");ipcbus_write_string(&w,interface);
+	ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,RTF_UP);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	return network_object_method(0,"/kernel/network/routes","Add",&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_route_snapshot(
+	uid_t uid,int64_t generation,size_t*reply_len
+){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	if(generation>=0){
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,generation);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/routes",
+		"Snapshot",&w,reply_len);
+}
+
+static size_t network_route_interface_count(const char*name){
+	ipv4_route_info*route4;
+	ipv6_route_info*route6;
+	size_t written=0,count=0;
+	route4=calloc(IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,sizeof(*route4));
+	route6=calloc(IPV6_ROUTE_MAX+IPV6_ADDRESS_MAX,sizeof(*route6));
+	if(!route4||!route6)goto out;
+	if(!ipv4_route_snapshot(route4,IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,
+	   &written,NULL))
+		for(size_t i=0;i<written;i++)
+			if(!strcmp(route4[i].name,name))count++;
+	written=0;
+	if(!ipv6_route_snapshot(route6,IPV6_ROUTE_MAX+IPV6_ADDRESS_MAX,
+	   &written,NULL))
+		for(size_t i=0;i<written;i++)
+			if(!strcmp(route6[i].name,name))count++;
+out:
+	free(route4);
+	free(route6);
+	return count;
+}
+
+static __attribute__((noinline)) int network_neighbor_mutate(
+	uid_t uid,const char*action,const char*interface,uint8_t family,
+	const void*address,size_t address_len,const uint8_t*link,
+	const char*state,bool set_flags,uint64_t flags
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"entry");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	ipcbus_write_key(&w,"address");
+	ipcbus_write_blob(&w,address,address_len);
+	if(link){
+		ipcbus_write_key(&w,"link_address");
+		ipcbus_write_blob(&w,link,ETH_ALEN);
+	}
+	ipcbus_write_key(&w,"interface");ipcbus_write_string(&w,interface);
+	if(state){
+		ipcbus_write_key(&w,"state");ipcbus_write_string(&w,state);
+	}
+	if(set_flags){
+		uint8_t bytes[8];
+		for(size_t i=0;i<sizeof(bytes);i++)bytes[i]=flags>>(i*8);
+		ipcbus_write_key(&w,"flags");ipcbus_write_blob(&w,bytes,sizeof(bytes));
+	}
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/neighbors",
+		action,&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_neighbor_bad_flags(
+	uint8_t family,const void*address,size_t address_len,
+	const char*interface,const uint8_t*link
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"entry");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	ipcbus_write_key(&w,"address");
+	ipcbus_write_blob(&w,address,address_len);
+	ipcbus_write_key(&w,"link_address");ipcbus_write_blob(&w,link,ETH_ALEN);
+	ipcbus_write_key(&w,"interface");ipcbus_write_string(&w,interface);
+	ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	return network_object_method(0,"/kernel/network/neighbors","Add",&w,
+		&reply_len);
+}
+
+static __attribute__((noinline)) int network_neighbor_flush(
+	uid_t uid,const char*interface,int64_t family
+){
+	ipcbus_writer w;
+	size_t reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	if(interface){
+		ipcbus_write_key(&w,"interface");
+		ipcbus_write_string(&w,interface);
+	}
+	if(family>0){
+		ipcbus_write_key(&w,"family");ipcbus_write_int(&w,family);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/neighbors","Flush",
+		&w,&reply_len);
+}
+
+static __attribute__((noinline)) int network_neighbor_snapshot(
+	uid_t uid,int64_t generation,size_t*reply_len
+){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	if(generation>=0){
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,generation);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/neighbors",
+		"Snapshot",&w,reply_len);
+}
+
+static size_t network_neighbor_count(const char*name){
+	ipv4_arp_info*arp;
+	ipv6_neighbor_info*nd;
+	size_t written=0,count=0;
+	arp=calloc(IPV4_ARP_MAX,sizeof(*arp));
+	nd=calloc(IPV6_NEIGHBOR_MAX,sizeof(*nd));
+	if(!arp||!nd)goto out;
+	if(!ipv4_arp_snapshot(arp,IPV4_ARP_MAX,&written,NULL))
+		for(size_t i=0;i<written;i++)
+			if(!strcmp(arp[i].name,name))count++;
+	written=0;
+	if(!ipv6_neighbor_snapshot(nd,IPV6_NEIGHBOR_MAX,&written,NULL))
+		for(size_t i=0;i<written;i++)
+			if(!strcmp(nd[i].name,name))count++;
+out:
+	free(arp);
+	free(nd);
+	return count;
+}
+
+static __attribute__((noinline)) int network_object_list_page(
+	size_t limit,const char*after,
+	int64_t generation,size_t*reply_len
+){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,limit);
+	if(after){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"after");ipcbus_write_string(&w,after);
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,generation);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(0,"/kernel/network/interfaces",
+		"ListPage",&w,reply_len);
+}
+
+static bool network_object_flags(const ipcbus_view info,uint64_t*out){
+	const uint8_t*bytes;
+	size_t length;
+	uint64_t value=0;
+	bytes=ipcbus_view_blob(ipcbus_view_get(info,"flags"),&length);
+	if(!bytes||length!=sizeof(value))return false;
+	for(size_t i=0;i<length;i++)value|=((uint64_t)bytes[i])<<(i*8);
+	*out=value;
+	return true;
+}
+
+static void network_interface_object_tests(void){
+	static const uint8_t initial_mac[ETH_ALEN]={0x02,0,0,0,0,0x61};
+	static const uint8_t changed_mac[ETH_ALEN]={0x02,0,0,0,0,0x62};
+	const struct in6_addr address6={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1},
+	};
+	uint32_t address4=htonl(0xc000020aU);
+	static uint8_t value[4096];
+	char path[96],renamed[NETDEV_NAME_LEN],first_path[96]={0},second_path[96]={0};
+	net_device*dev=NULL;
+	network_object_fixture*fixture;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*link_sub=NULL,*root_sub=NULL;
+	ipcbus_view info,state,summary,statistics,dhcp,reply_view;
+	ipcbus_shm_ref shm={0};
+	ipv4_address_info info4;
+	ipv6_address_info info6;
+	size_t len,reply_len=0;
+	int64_t instance=0,interface_count_before=0,interface_count_after=0;
+	int64_t address_count=0,generation=0,array_count=0;
+	uint64_t flags=0;
+	int r;
+
+	dev=netdev_alloc(sizeof(*fixture),"ipbnet%d",&network_object_ops);
+	check(dev!=NULL,"allocate a network interface object fixture");
+	if(!dev)return;
+	fixture=netdev_priv(dev);
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=ETH_ALEN;
+	dev->mtu=1500;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+	memcpy(dev->dev_addr,initial_mac,sizeof(initial_mac));
+	if(!check(netdev_register(dev)==0,
+		"register a network interface with the object tree"))goto out;
+	snprintf(path,sizeof(path),"/kernel/network/interfaces/link%u",dev->ifindex);
+	snprintf(renamed,sizeof(renamed),"ipbren%u",dev->ifindex);
+	check(!property_int(path,"Instance",&instance)&&instance==dev->incarnation,
+		"the interface object publishes its registration incarnation");
+	check(!property_int("/kernel/network/interfaces","Count",
+		&interface_count_before)&&interface_count_before>0,
+		"the interface root counts registered objects");
+	check(!object_property(path,"Device",&info)&&
+		ipcbus_view_type(info)==IPCBUS_TYPE_NULL,
+		"an interface without a parent device publishes a null link");
+	check(!object_property(path,"Info",&info)&&
+		ipcbus_view_type(info)==IPCBUS_TYPE_MAP&&
+		view_is_string(ipcbus_view_get(info,"name"),dev->name)&&
+		view_is_string(ipcbus_view_get(info,"kind"),"ethernet"),
+		"Info names the ethernet interface");
+	{
+		const void*address=ipcbus_view_blob(ipcbus_view_get(info,"address"),&len);
+		int64_t index=-1,mtu=0;
+		check(address&&len==ETH_ALEN&&!memcmp(address,initial_mac,len)&&
+			ipcbus_view_int(ipcbus_view_get(info,"index"),&index)&&index==dev->ifindex&&
+			ipcbus_view_int(ipcbus_view_get(info,"address_length"),&array_count)&&
+			array_count==ETH_ALEN&&
+			ipcbus_view_int(ipcbus_view_get(info,"mtu"),&mtu)&&mtu==1500&&
+			network_object_flags(info,&flags)&&(flags&NETDEV_F_BROADCAST)&&
+			ipcbus_view_is_null(ipcbus_view_get(info,"master"))&&
+			ipcbus_view_is_null(ipcbus_view_get(info,"parent")),
+			"Info carries index, network-order MAC, MTU, little-endian flags and topology");
+	}
+	check(!object_property(path,"Capabilities",&info)&&
+		view_has_string(ipcbus_view_get(info,"properties"),"Info")&&
+		view_has_string(ipcbus_view_get(info,"properties"),"Addresses")&&
+		view_has_string(ipcbus_view_get(info,"methods"),"Snapshot")&&
+		view_has_string(ipcbus_view_get(info,"methods"),"Configure")&&
+		view_has_string(ipcbus_view_get(info,"channels"),"Changed"),
+		"interface capabilities describe its members and Changed channel");
+
+	r=network_object_list_page(1,NULL,0,&reply_len);
+	if(check(!r,"read the first bounded interface page")){
+		reply_view=ipcbus_view_root(reply,reply_len,NULL);
+		ipcbus_view entries=ipcbus_view_get(reply_view,"entries");
+		ipcbus_view next=ipcbus_view_get(reply_view,"next");
+		const char*first;
+		int64_t next_generation=0;
+		const char*after=NULL;
+		check(ipcbus_view_type(entries)==IPCBUS_TYPE_ARRAY&&
+			ipcbus_view_count(entries)==1,
+			"interface ListPage honors its one-row limit");
+		first=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL);
+		check(first!=NULL,"the first interface page names its row");
+		if(first)strlcpy(first_path,first,sizeof(first_path));
+		check(ipcbus_view_type(next)==IPCBUS_TYPE_MAP&&
+			(after=ipcbus_view_string(ipcbus_view_get(next,"after"),NULL))!=NULL&&
+			ipcbus_view_int(ipcbus_view_get(next,"generation"),&next_generation),
+			"the first interface page returns a generation-bound cursor");
+		r=after?network_object_list_page(1,after,next_generation,&reply_len):-1;
+		if(!r){
+			reply_view=ipcbus_view_root(reply,reply_len,NULL);
+			entries=ipcbus_view_get(reply_view,"entries");
+			const char*second=ipcbus_view_count(entries)?
+				ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL):NULL;
+			if(second)strlcpy(second_path,second,sizeof(second_path));
+			check(second&&strcmp(first_path,second_path)<0,
+				"interface ListPage continuation is path ordered");
+		}else{
+			log_error("interface ListPage continuation: %d after=%s generation=%lld",
+				r,after?after:"(null)",(long long)next_generation);
+			check(false,"continue an interface ListPage cursor");
+		}
+	}
+	check(!network_object_list_page(64,NULL,0,&reply_len),
+		"read every interface page row");
+	reply_view=ipcbus_view_root(reply,reply_len,NULL);
+	ipcbus_view entries=ipcbus_view_get(reply_view,"entries");
+	bool found=false;
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view row=ipcbus_view_at(entries,i);
+		const char*row_path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		int64_t row_instance=0;
+		if(row_path&&!strcmp(row_path,path)&&
+		   ipcbus_view_int(ipcbus_view_get(row,"instance"),&row_instance)&&
+		   row_instance==instance)found=true;
+	}
+	check(found,"ListPage finds the fixture by ifindex path and incarnation");
+	check(ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),&generation),
+		"ListPage returns the registry generation");
+	r=network_object_list_page(1,path,generation+1000,&reply_len);
+	if(r!=EAGAIN)log_error("interface stale cursor: %d generation=%lld cursor=%lld",
+		r,(long long)generation,(long long)(generation+1000));
+	check(r==EAGAIN,
+		"ListPage rejects a cursor from another registry generation");
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,0);
+		ipcbus_write_map_end(&w);
+		check(network_object_method(0,"/kernel/network/interfaces",
+			"ListPage",&w,&reply_len)==EINVAL,
+			"ListPage rejects a zero row limit");
+	}
+
+	check(!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_subscribe(conn,path,"Changed",0,&link_sub)&&
+		!ipcbus_kconn_subscribe(conn,"/kernel/network/interfaces",
+			"Changed",0,&root_sub),
+		"subscribe to interface and collection Changed channels");
+	drain(conn);
+	check(!netdev_set_name(dev,renamed),
+		"rename the registered network interface");
+	check(!object_property(path,"Info",&info)&&
+		view_is_string(ipcbus_view_get(info,"name"),renamed)&&
+		!property_int(path,"Instance",&interface_count_after)&&
+		interface_count_after==instance,
+		"rename changes Info.name without changing the path or instance");
+	if(link_sub)check(!recv_changed_name(conn,"Info",1000),
+		"rename notifies the interface Changed channel");
+
+	check(network_object_configure(path,1000,instance,true,true,
+		false,0,false,NULL,0)==EACCES,
+		"Configure rejects a non-root caller before mutation");
+	check(network_object_configure(path,0,instance+1000,true,true,
+		false,0,false,NULL,0)==ESTALE,
+		"Configure rejects a stale interface incarnation");
+	r=network_object_configure(path,0,instance,false,false,
+		true,67,false,NULL,0);
+	if(r!=ERANGE)log_error("interface low MTU: %d",r);
+	check(r==ERANGE,
+		"Configure rejects an MTU below the Linux minimum");
+	check(network_object_configure(path,0,instance,false,false,
+		false,0,false,NULL,0)==EINVAL,
+		"Configure requires at least one mutation");
+	fixture->fail_open=true;
+	check(network_object_configure(path,0,instance,true,true,
+		true,1400,true,changed_mac,sizeof(changed_mac))==EIO,
+		"Configure reports a driver open failure");
+	fixture->fail_open=false;
+	check(!object_property(path,"Info",&info),
+		"read interface state after a rolled back Configure");
+	{
+		const void*address=ipcbus_view_blob(ipcbus_view_get(info,"address"),&len);
+		int64_t mtu=0;
+		bool up=true;
+		check(address&&len==ETH_ALEN&&!memcmp(address,initial_mac,len)&&
+			ipcbus_view_int(ipcbus_view_get(info,"mtu"),&mtu)&&mtu==1500,
+			"a failed Configure rolls the address and MTU back");
+		check(!object_property(path,"State",&state)&&
+			ipcbus_view_bool(ipcbus_view_get(state,"admin_up"),&up)&&!up,
+			"a failed Configure rolls address and MTU back and remains down");
+	}
+	check(!network_object_configure(path,0,instance,true,true,
+		true,1400,true,changed_mac,sizeof(changed_mac)),
+		"Configure atomically applies MAC, MTU and administrative state");
+	check(!object_property(path,"Info",&info),
+		"read the configured interface state");
+	{
+		const void*address=ipcbus_view_blob(ipcbus_view_get(info,"address"),&len);
+		int64_t mtu=0;
+		bool up=false,carrier=false;
+		check(address&&len==ETH_ALEN&&!memcmp(address,changed_mac,len)&&
+			ipcbus_view_int(ipcbus_view_get(info,"mtu"),&mtu)&&mtu==1400,
+			"Configure publishes the applied MAC and MTU");
+		check(!object_property(path,"State",&state)&&
+			ipcbus_view_bool(ipcbus_view_get(state,"admin_up"),&up)&&up&&
+			ipcbus_view_bool(ipcbus_view_get(state,"carrier"),&carrier)&&carrier&&
+			view_is_string(ipcbus_view_get(state,"operstate"),"up"),
+			"Configure publishes the applied MAC, MTU and link state");
+	}
+	if(link_sub){
+		check(!recv_changed_name(conn,"Info",1000),
+			"Configure notifies Info changes");
+		check(!recv_changed_name(conn,"State",1000),
+			"Configure notifies State changes");
+	}
+
+	check(!object_property(path,"Addresses",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&address_count),
+		"read the interface address summary");
+	array_count=address_count;
+	check(network_object_address(path,1000,"AddAddress",instance,4,
+		&address4,sizeof(address4),24,false,0)==EACCES,
+		"AddAddress rejects a non-root caller");
+	check(!network_object_address(path,0,"AddAddress",instance,4,
+		&address4,sizeof(address4),24,false,0),
+		"AddAddress inserts a network-order IPv4 address");
+	check(network_object_address(path,0,"AddAddress",instance,4,
+		&address4,sizeof(address4),24,false,0)==EADDRINUSE,
+		"AddAddress reports a duplicate IPv4 address");
+	check(ipv4_address_get_exact(dev,address4,&info4)==0&&
+		info4.prefix_length==24&&info4.address==address4,
+		"the address action uses the ioctl IPv4 address core");
+	check(!network_object_address(path,0,"AddAddress",instance,6,
+		&address6,sizeof(address6),64,true,
+		system_sample_ns()+10*UINT64_C(1000000000)),
+		"AddAddress accepts an absolute IPv6 valid lifetime");
+	check(ipv6_address_get_exact(dev,&address6,&info6)==0&&
+		info6.prefix_length==64&&info6.valid_lifetime>0&&
+		info6.preferred_lifetime>0&&
+		info6.preferred_lifetime<=info6.valid_lifetime,
+		"an IPv6 valid lifetime without a preferred one uses the same deadline");
+	check(network_object_address(path,0,"AddAddress",instance,6,
+		&address6,sizeof(address6),64,false,0)==EADDRINUSE,
+		"AddAddress reports a duplicate IPv6 address");
+	check(!object_property(path,"Addresses",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&address_count)&&
+		address_count==array_count+2,
+		"the address summary counts IPv4 and IPv6 rows");
+	if(link_sub)check(!recv_changed_name(conn,"Addresses",1000),
+		"address mutations notify the interface Changed channel");
+	check(!property_int(path,"Generation",&generation),
+		"read the link generation for a bulk snapshot");
+	r=network_object_snapshot(path,0,instance,false,generation,&reply_len);
+	check(!r,
+		"Snapshot accepts the common request without an instance");
+	if(!r){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		reply_view=ipcbus_view_root(reply,reply_len,&fdset);
+		int64_t schema=0,reply_instance=0,reply_generation=0,sample=0;
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),&reply_instance)&&
+			reply_instance==instance&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),&reply_generation)&&
+			reply_generation==generation&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"sample_ns"),&sample)&&sample>=0&&
+			view_is_string(ipcbus_view_get(reply_view,"encoding"),"ipcbus-value")&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&!shm.writable&&
+			shm.size>0,
+			"Addresses Snapshot returns a read-only SHM value with identity and generation");
+	}
+	check(network_object_snapshot(path,0,instance+1000,true,generation,
+		&reply_len)==ESTALE,
+		"Addresses Snapshot rejects a stale incarnation");
+	check(network_object_snapshot(path,0,instance,true,generation+1,
+		&reply_len)==EAGAIN,
+		"Addresses Snapshot rejects a stale generation");
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Info");
+		ipcbus_write_map_end(&w);
+		check(network_object_method(0,path,"Snapshot",&w,&reply_len)==EOPNOTSUPP,
+			"Snapshot refuses a non-bulk property");
+	}
+	check(identity_method(path,"Snapshot",NULL,0,&reply_len)==EINVAL,
+		"Snapshot requires its property request");
+
+	check(!object_property(path,"Statistics",&statistics)&&
+		ipcbus_view_type(statistics)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_get(statistics,"sample_ns").at&&
+		ipcbus_view_get(statistics,"rx_bytes").at&&
+		ipcbus_view_get(statistics,"rx_packets").at&&
+		ipcbus_view_get(statistics,"rx_errors").at&&
+		ipcbus_view_get(statistics,"rx_dropped").at&&
+		ipcbus_view_get(statistics,"tx_bytes").at&&
+		ipcbus_view_get(statistics,"tx_packets").at&&
+		ipcbus_view_get(statistics,"tx_errors").at&&
+		ipcbus_view_get(statistics,"tx_dropped").at,
+		"Statistics publishes the complete Linux counter shape");
+	check(!object_property(path,"Dhcp",&dhcp)&&
+		view_is_string(ipcbus_view_get(dhcp,"state"),"disabled")&&
+		ipcbus_view_is_null(ipcbus_view_get(dhcp,"lease_until_ns"))&&
+		ipcbus_view_is_null(ipcbus_view_get(dhcp,"address"))&&
+		ipcbus_view_is_null(ipcbus_view_get(dhcp,"router"))&&
+		ipcbus_view_type(ipcbus_view_get(dhcp,"dns"))==IPCBUS_TYPE_ARRAY&&
+		!ipcbus_view_count(ipcbus_view_get(dhcp,"dns")),
+		"Dhcp publishes disabled state without invented lease data");
+
+	check(network_object_address(path,0,"RemoveAddress",instance,4,
+		&address4,sizeof(address4),16,false,0)==ENOENT,
+		"RemoveAddress requires the installed prefix");
+	check(!network_object_address(path,0,"RemoveAddress",instance,4,
+		&address4,sizeof(address4),24,false,0),
+		"RemoveAddress deletes the IPv4 address from the shared core");
+	check(network_object_address(path,0,"RemoveAddress",instance,4,
+		&address4,sizeof(address4),24,false,0)==ENOENT,
+		"RemoveAddress reports an address that is already gone");
+	check(!network_object_address(path,0,"RemoveAddress",instance,6,
+		&address6,sizeof(address6),64,false,0),
+		"RemoveAddress deletes the IPv6 address from the shared core");
+	check(ipv4_address_get_exact(dev,address4,&info4)==EADDRNOTAVAIL&&
+		ipv6_address_get_exact(dev,&address6,&info6)==EADDRNOTAVAIL,
+		"RemoveAddress leaves no address behind in the ioctl core");
+
+	check(!netdev_unregister(dev),
+		"unregister the network interface object fixture");
+	if(root_sub)check(!recv_changed_name(conn,"Count",1000),
+		"interface removal notifies the collection Count");
+	check(!property_int("/kernel/network/interfaces","Count",
+		&interface_count_after)&&interface_count_after==interface_count_before-1,
+		"interface removal decrements the collection count");
+	check(ipcbus_kproperty_get(path,"Instance",value,sizeof(value),&len,NULL)==ENOENT,
+		"interface removal deletes the leaf objects");
+	check(identity_method(path,"Snapshot",NULL,0,&reply_len)==ENOENT,
+		"a removed interface no longer accepts Snapshot calls");
+out:
+	if(link_sub)ipcbus_ksub_destroy(link_sub);
+	if(root_sub)ipcbus_ksub_destroy(root_sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(dev){
+		if(dev->registered)(void)netdev_unregister(dev);
+		netdev_put(dev);
+	}
+}
+
+static int ipcbus_network_interfaces_selftest(void){
+	passed=failed=0;
+	network_interface_object_tests();
+	log_info("IPCBUS network interface self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_network_interfaces,"ipcbus-network-interfaces",
+	"IPCBUS network interface objects",ipcbus_network_interfaces_selftest,
+	SELFTEST_DEFAULT);
+
+static void network_route_object_tests(void){
+	static const uint8_t mac[ETH_ALEN]={0x02,0,0,0,0,0x71};
+	const struct in6_addr route6_destination={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,2,0,0,0,0,0,0,0,0,0,0},
+	};
+	const struct in6_addr route6_unreachable={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,9,0,0,0,0,0,0,0,0,0,0},
+	};
+	const struct in6_addr address6={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,1,0,0,0,0,0,0,0,0,0,1},
+	};
+	const struct in6_addr gateway6={
+		.s6_addr={0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,1},
+	};
+	const struct in6_addr bad_gateway6={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,2,0,0,0,0,0,0,0,0,0,1},
+	};
+	uint32_t source4=htonl(0xc000020aU);
+	uint32_t mask4=htonl(0xffffff00U);
+	uint32_t broadcast4=htonl(0xc00002ffU);
+	uint32_t route4=htonl(0xc6336400U);
+	uint32_t route4_other=htonl(0xc6120100U);
+	uint32_t bad_gateway4=htonl(0xcb007101U);
+	net_device*dev=NULL;
+	network_object_fixture*fixture;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_view summary,reply_view;
+	ipcbus_shm_ref shm={0};
+	char expected4[16]={0},expected6[33]={0};
+	text_buffer text={0};
+	size_t reply_len=0;
+	int64_t count_before=0,count_after=0,generation=0;
+	int r;
+
+	dev=netdev_alloc(sizeof(*fixture),"ipbroute%d",&network_object_ops);
+	check(dev!=NULL,"allocate a route object fixture");
+	if(!dev)return;
+	fixture=netdev_priv(dev);
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=ETH_ALEN;
+	dev->mtu=1500;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST|NETDEV_F_NOARP;
+	memcpy(dev->dev_addr,mac,sizeof(mac));
+	if(!check(!netdev_register(dev),
+		"register the route object fixture interface"))goto out;
+	check(!ipv4_address_add(dev,source4,mask4,broadcast4)&&
+		!ipv6_address_add(dev,&address6,64,IPV6_ADDRESS_F_PERMANENT,
+		IPV6_LIFETIME_FOREVER,IPV6_LIFETIME_FOREVER)&&
+		!ipv6_link_local_ensure(dev),
+		"seed the route fixture with IPv4 and IPv6 addresses");
+	check(!object_property("/kernel/network/routes","Entries",&summary)&&
+		ipcbus_view_type(summary)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_before)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"route Entries publishes count and generation");
+	check(!object_property("/kernel/network/routes","Capabilities",&summary)&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Snapshot")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Add")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Delete")&&
+		view_has_string(ipcbus_view_get(summary,"channels"),"Changed"),
+		"route capabilities describe snapshots, mutations and Changed");
+	check(!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_subscribe(conn,"/kernel/network/routes","Changed",
+		0,&sub),"subscribe to route Changed events");
+	drain(conn);
+
+	check(network_route_mutate(1000,"Add",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0)==EACCES,
+		"route Add rejects a non-root caller");
+	check(!network_route_mutate(0,"Add",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0),
+		"add an IPv4 route through the object tree");
+	check(network_route_mutate(0,"Add",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0)==EEXIST,
+		"route Add reports an existing IPv4 route");
+	check(!network_route_mutate(0,"Add",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,5,254,"static",false,0),
+		"a different IPv4 metric is a distinct route");
+	check(!network_route_mutate(0,"Delete",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,5,254,"static",false,0),
+		"route Delete matches the IPv4 metric");
+	check(!network_route_mutate(0,"Delete",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0),
+		"the zero-metric IPv4 route remains after the metric-safe delete");
+	check(network_route_mutate(0,"Delete",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0)==ENOENT,
+		"route Delete reports a missing IPv4 route as ENOENT");
+	r=network_route_mutate(0,"Add",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0);
+	if(r)log_error("restore route: %d",r);
+	check(!r,"restore the IPv4 route for snapshot and proc checks");
+	if(sub)check(!recv_changed_name(conn,"Generation",1000),
+		"route mutation notifies Changed with Generation");
+	check(!object_property("/kernel/network/routes","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before+1&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation)&&
+		generation>0,"route Entries counts the new IPv4 route");
+
+	snprintf(expected4,sizeof(expected4),"%08x",(unsigned)route4);
+	check(!build_net_route(&text)&&text.data&&
+		strstr(text.data,dev->name)&&strstr(text.data,expected4),
+		"proc/net/route renders the same IPv4 route");
+	free(text.data);text=(text_buffer){0};
+
+	check(!network_route_mutate(0,"Add",dev->name,6,
+		&route6_destination,sizeof(route6_destination),64,
+		&gateway6,sizeof(gateway6),0,254,"static",false,0),
+		"add an IPv6 route with a reachable gateway");
+	check(network_route_mutate(0,"Add",dev->name,6,
+		&route6_destination,sizeof(route6_destination),64,
+		&gateway6,sizeof(gateway6),0,254,"static",false,0)==EEXIST,
+		"route Add reports an existing IPv6 route");
+	for(size_t i=0;i<sizeof(route6_destination.s6_addr);i++)
+		snprintf(expected6+i*2,sizeof(expected6)-i*2,"%02x",
+			route6_destination.s6_addr[i]);
+	check(!build_net_ipv6_route(&text)&&text.data&&
+		strstr(text.data,dev->name)&&strstr(text.data,expected6),
+		"proc/net/ipv6_route renders the same IPv6 route");
+	free(text.data);text=(text_buffer){0};
+	check(!object_property("/kernel/network/routes","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before+2,
+		"route Entries counts both address families");
+
+	check(network_route_mutate(0,"Add",dev->name,4,&route4_other,
+		sizeof(route4_other),24,NULL,0,0,100,"static",false,0)==
+		EOPNOTSUPP,"route Add rejects an unimplemented table");
+	check(network_route_mutate(0,"Add",dev->name,4,&route4_other,
+		sizeof(route4_other),24,NULL,0,0,254,"bogus",false,0)==
+		EOPNOTSUPP,"route Add rejects an unknown protocol");
+	check(network_route_mutate(0,"Add",dev->name,4,&route4_other,
+		sizeof(route4_other),24,&bad_gateway4,sizeof(bad_gateway4),0,
+		254,"static",false,0)==ENETUNREACH,
+		"route Add reports an unreachable IPv4 gateway");
+	check(network_route_mutate(0,"Add",dev->name,6,
+		&route6_unreachable,sizeof(route6_unreachable),64,
+		&bad_gateway6,sizeof(bad_gateway6),0,254,"static",false,0)==
+		ENETUNREACH,"route Add reports an unreachable IPv6 gateway");
+	check(network_route_bad_flags(4,&route4_other,sizeof(route4_other),
+		24,dev->name)==EINVAL,
+		"route Add requires flags as eight little-endian bytes");
+
+	check(!object_property("/kernel/network/routes","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"read the route generation for a bulk snapshot");
+	r=network_route_snapshot(0,generation,&reply_len);
+	if(check(!r,"route Snapshot returns a sealed Entries value")){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		int64_t schema=0,reply_instance=0,reply_generation=0,sample=0;
+		reply_view=ipcbus_view_root(reply,reply_len,&fdset);
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),
+			&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),
+			&reply_instance)&&reply_instance==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),
+			&reply_generation)&&reply_generation==generation&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"sample_ns"),
+			&sample)&&sample>=0&&
+			view_is_string(ipcbus_view_get(reply_view,"encoding"),
+			"ipcbus-value")&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&
+			!shm.writable&&shm.size>0,
+			"route Snapshot carries identity, generation and read-only SHM");
+	}
+	check(network_route_snapshot(0,generation+1,&reply_len)==EAGAIN,
+		"route Snapshot rejects a stale generation");
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Info");
+		ipcbus_write_map_end(&w);
+		check(network_object_method(0,"/kernel/network/routes","Snapshot",
+			&w,&reply_len)==EOPNOTSUPP,
+			"route Snapshot refuses a non-bulk property");
+	}
+
+	check(!network_route_mutate(0,"Delete",dev->name,6,
+		&route6_destination,sizeof(route6_destination),64,
+		&gateway6,sizeof(gateway6),0,254,"static",false,0),
+		"delete the IPv6 route");
+	check(network_route_mutate(0,"Delete",dev->name,6,
+		&route6_destination,sizeof(route6_destination),64,
+		&gateway6,sizeof(gateway6),0,254,"static",false,0)==ENOENT,
+		"route Delete reports a missing IPv6 route as ENOENT");
+	check(!network_route_mutate(0,"Delete",dev->name,4,&route4,
+		sizeof(route4),24,NULL,0,0,254,"static",false,0),
+		"delete the IPv4 route");
+	check(!object_property("/kernel/network/routes","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before,
+		"route deletion restores the initial entry count");
+	check(!netdev_unregister(dev),
+		"unregister the route object fixture interface");
+	check(!network_route_interface_count(dev->name),
+		"interface removal leaves no route object rows behind");
+out:
+	free(text.data);
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(dev){
+		if(dev->registered)(void)netdev_unregister(dev);
+		netdev_put(dev);
+	}
+}
+
+static int ipcbus_network_routes_selftest(void){
+	passed=failed=0;
+	network_route_object_tests();
+	log_info("IPCBUS network route self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_network_routes,"ipcbus-network-routes",
+	"IPCBUS network route objects",ipcbus_network_routes_selftest,
+	SELFTEST_DEFAULT);
+
+static void network_neighbor_object_tests(void){
+	static const uint8_t mac4[ETH_ALEN]={0x02,0,0,0,0,0x81};
+	static const uint8_t mac6[ETH_ALEN]={0x02,0,0,0,0,0x82};
+	static const uint8_t mac_bad[ETH_ALEN]={0x02,0,0,0,0,0x83};
+	const struct in6_addr address6={
+		.s6_addr={0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,2},
+	};
+	uint32_t address4=htonl(0x0a141e28U);
+	uint32_t address4_other=htonl(0x0a141e29U);
+	net_device*dev=NULL;
+	network_object_fixture*fixture;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_view summary,reply_view;
+	ipcbus_shm_ref shm={0};
+	text_buffer text={0};
+	size_t reply_len=0;
+	int64_t count_before=0,count_after=0,generation=0;
+	int r;
+
+	dev=netdev_alloc(sizeof(*fixture),"ipbneigh%d",&network_object_ops);
+	check(dev!=NULL,"allocate a neighbor object fixture");
+	if(!dev)return;
+	fixture=netdev_priv(dev);
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=ETH_ALEN;
+	dev->mtu=1500;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST|NETDEV_F_NOARP;
+	memcpy(dev->dev_addr,mac4,sizeof(mac4));
+	if(!check(!netdev_register(dev),
+		"register the neighbor object fixture interface"))goto out;
+	check(!object_property("/kernel/network/neighbors","Entries",&summary)&&
+		ipcbus_view_type(summary)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_before)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"neighbor Entries publishes count and generation");
+	check(!object_property("/kernel/network/neighbors","Capabilities",
+		&summary)&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Snapshot")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Add")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Delete")&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Flush")&&
+		view_has_string(ipcbus_view_get(summary,"channels"),"Changed"),
+		"neighbor capabilities describe snapshots, actions and Changed");
+	check(!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_subscribe(conn,"/kernel/network/neighbors","Changed",
+		0,&sub),"subscribe to neighbor Changed events");
+	drain(conn);
+
+	check(network_neighbor_mutate(1000,"Add",dev->name,4,&address4,
+		sizeof(address4),mac4,"reachable",false,0)==EACCES,
+		"neighbor Add rejects a non-root caller");
+	check(!network_neighbor_mutate(0,"Add",dev->name,4,&address4,
+		sizeof(address4),mac4,"reachable",false,0),
+		"add an IPv4 neighbor through the object tree");
+	check(network_neighbor_mutate(0,"Add",dev->name,4,&address4,
+		sizeof(address4),mac4,"reachable",false,0)==EEXIST,
+		"neighbor Add reports an existing IPv4 neighbor");
+	check(!network_neighbor_mutate(0,"Add",dev->name,6,&address6,
+		sizeof(address6),mac6,"permanent",false,0),
+		"add an IPv6 neighbor through the object tree");
+	check(network_neighbor_mutate(0,"Add",dev->name,6,&address6,
+		sizeof(address6),mac6,"permanent",false,0)==EEXIST,
+		"neighbor Add reports an existing IPv6 neighbor");
+	if(sub)check(!recv_changed_name(conn,"Generation",1000),
+		"neighbor mutation notifies Changed with Generation");
+	check(!object_property("/kernel/network/neighbors","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before+2&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation)&&
+		generation>0,"neighbor Entries counts both address families");
+
+	check(!build_net_arp(&text)&&text.data&&
+		strstr(text.data,dev->name)&&strstr(text.data,"10.20.30.40")&&
+		strstr(text.data,"02:00:00:00:00:81"),
+		"proc/net/arp renders the same IPv4 neighbor");
+	free(text.data);text=(text_buffer){0};
+
+	check(network_neighbor_mutate(0,"Add",dev->name,4,&address4_other,
+		sizeof(address4_other),NULL,"reachable",false,0)==EINVAL,
+		"neighbor Add requires a link address");
+	check(network_neighbor_mutate(0,"Add",dev->name,4,&address4_other,
+		sizeof(address4_other),mac4,"bogus",false,0)==EOPNOTSUPP,
+		"neighbor Add rejects an unknown state");
+	check(network_neighbor_mutate(0,"Add",dev->name,4,&address4_other,
+		sizeof(address4_other),mac4,"reachable",true,0x1000)==EOPNOTSUPP,
+		"neighbor Add rejects unknown flag bits");
+	check(network_neighbor_bad_flags(4,&address4_other,
+		sizeof(address4_other),dev->name,mac4)==EINVAL,
+		"neighbor Add requires flags as eight little-endian bytes");
+
+	check(!object_property("/kernel/network/neighbors","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"read the neighbor generation for a bulk snapshot");
+	r=network_neighbor_snapshot(0,generation,&reply_len);
+	if(check(!r,"neighbor Snapshot returns a sealed Entries value")){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		int64_t schema=0,reply_instance=0,reply_generation=0,sample=0;
+		reply_view=ipcbus_view_root(reply,reply_len,&fdset);
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),
+			&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),
+			&reply_instance)&&reply_instance==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),
+			&reply_generation)&&reply_generation==generation&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"sample_ns"),
+			&sample)&&sample>=0&&
+			view_is_string(ipcbus_view_get(reply_view,"encoding"),
+			"ipcbus-value")&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&
+			!shm.writable&&shm.size>0,
+			"neighbor Snapshot carries identity, generation and SHM");
+	}
+	check(network_neighbor_snapshot(0,generation+1,&reply_len)==EAGAIN,
+		"neighbor Snapshot rejects a stale generation");
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Info");
+		ipcbus_write_map_end(&w);
+		check(network_object_method(0,"/kernel/network/neighbors",
+			"Snapshot",&w,&reply_len)==EOPNOTSUPP,
+			"neighbor Snapshot refuses a non-bulk property");
+	}
+
+	check(network_neighbor_mutate(0,"Delete",dev->name,4,&address4,
+		sizeof(address4),mac_bad,NULL,false,0)==ENOENT,
+		"neighbor Delete matches the link address");
+	check(!network_neighbor_mutate(0,"Delete",dev->name,4,&address4,
+		sizeof(address4),mac4,NULL,false,0),
+		"delete the IPv4 neighbor");
+	check(network_neighbor_mutate(0,"Delete",dev->name,4,&address4,
+		sizeof(address4),mac4,NULL,false,0)==ENOENT,
+		"neighbor Delete reports a missing IPv4 neighbor");
+	check(!network_neighbor_mutate(0,"Delete",dev->name,6,&address6,
+		sizeof(address6),NULL,"permanent",false,0),
+		"delete the IPv6 neighbor by state");
+	check(network_neighbor_mutate(0,"Delete",dev->name,6,&address6,
+		sizeof(address6),NULL,NULL,false,0)==ENOENT,
+		"neighbor Delete reports a missing IPv6 neighbor");
+	check(!object_property("/kernel/network/neighbors","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before,
+		"neighbor deletion restores the initial entry count");
+
+	check(!network_neighbor_mutate(0,"Add",dev->name,4,&address4,
+		sizeof(address4),mac4,"reachable",false,0)&&
+		!network_neighbor_mutate(0,"Add",dev->name,6,&address6,
+		sizeof(address6),mac6,"permanent",false,0),
+		"add IPv4 and IPv6 neighbors for flush checks");
+	check(network_neighbor_flush(1000,dev->name,0)==EACCES,
+		"neighbor Flush rejects a non-root caller");
+	check(!network_neighbor_flush(0,dev->name,4)&&
+		network_neighbor_count(dev->name)==1,
+		"neighbor Flush removes only the selected family");
+	check(!network_neighbor_flush(0,dev->name,6)&&
+		network_neighbor_count(dev->name)==0,
+		"neighbor Flush removes the remaining family");
+
+	check(!network_neighbor_mutate(0,"Add",dev->name,4,&address4,
+		sizeof(address4),mac4,"reachable",false,0)&&
+		!network_neighbor_mutate(0,"Add",dev->name,6,&address6,
+		sizeof(address6),mac6,"permanent",false,0)&&
+		network_neighbor_count(dev->name)==2,
+		"seed neighbors before removing the interface");
+	check(!netdev_unregister(dev),
+		"unregister the neighbor object fixture interface");
+	check(!network_neighbor_count(dev->name)&&
+		!object_property("/kernel/network/neighbors","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before,
+		"interface removal leaves no neighbor rows behind");
+out:
+	free(text.data);
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(dev){
+		if(dev->registered)(void)netdev_unregister(dev);
+		netdev_put(dev);
+	}
+}
+
+static int ipcbus_network_neighbors_selftest(void){
+	passed=failed=0;
+	network_neighbor_object_tests();
+	log_info("IPCBUS network neighbor self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_network_neighbors,"ipcbus-network-neighbors",
+	"IPCBUS network neighbor objects",ipcbus_network_neighbors_selftest,
+	SELFTEST_DEFAULT);
+
+static __attribute__((noinline)) int network_socket_snapshot(
+	uid_t uid,int64_t generation,size_t*reply_len
+){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	if(generation>=0){
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,generation);
+	}
+	ipcbus_write_map_end(&w);
+	return network_object_method(uid,"/kernel/network/sockets","Snapshot",
+		&w,reply_len);
+}
+
+static void network_socket_object_tests(void){
+	struct sockaddr_in in4;
+	struct sockaddr_in6 in6;
+	socket_address address,local;
+	file*tcp_file=NULL,*udp6_file=NULL,*udp4_file=NULL;
+	socket*tcp_sock=NULL,*udp6_sock=NULL,*udp4_sock=NULL;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_view summary,reply_view;
+	ipcbus_shm_ref shm={0};
+	text_buffer text={0};
+	tcp_socket_info*tcp=NULL;
+	udp_socket_info*udp=NULL;
+	size_t reply_len=0,written=0,total=0,udp_written=0,udp_total=0;
+	size_t tcp_capacity=0,udp_capacity=0;
+	int64_t count_before=0,count_after=0,generation=0;
+	uint16_t tcp_port=0,udp6_port=0,udp4_port=0;
+	char porthex[8];
+	bool found;
+	int r;
+
+	check(!object_property("/kernel/network/sockets","Entries",&summary)&&
+		ipcbus_view_type(summary)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_before)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"socket Entries publishes count and generation");
+	check(!object_property("/kernel/network/sockets","Capabilities",&summary)&&
+		view_has_string(ipcbus_view_get(summary,"methods"),"Snapshot")&&
+		!view_has_string(ipcbus_view_get(summary,"methods"),"Add")&&
+		view_has_string(ipcbus_view_get(summary,"channels"),"Changed"),
+		"socket capabilities are read-only with Changed");
+	check(!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_subscribe(conn,"/kernel/network/sockets","Changed",
+		0,&sub),"subscribe to socket Changed events");
+	drain(conn);
+
+	memzero(&in4,sizeof(in4));
+	in4.sin_family=AF_INET;
+	in4.sin_port=0;
+	in4.sin_addr.s_addr=0;
+	memzero(&address,sizeof(address));
+	address.length=sizeof(in4);
+	memcpy(address.data,&in4,sizeof(in4));
+	check(!socket_create_file(AF_INET,SOCK_STREAM,0,&tcp_file),
+		"create a TCP IPv4 listener socket");
+	if(tcp_file){
+		tcp_sock=socket_from_file(tcp_file);
+		check(tcp_sock&&!socket_bind(tcp_sock,&address)&&
+			!socket_listen(tcp_sock,4),
+			"bind and listen on the TCP IPv4 socket");
+		if(tcp_sock)tcp_sock->uid=1234;
+		if(tcp_sock&&!socket_getname(tcp_sock,&local,false)&&
+		   local.length>=sizeof(in4)){
+			memcpy(&in4,local.data,sizeof(in4));
+			tcp_port=ntohs(in4.sin_port);
+		}
+	}
+
+	memzero(&in6,sizeof(in6));
+	in6.sin6_family=AF_INET6;
+	in6.sin6_port=0;
+	memzero(&address,sizeof(address));
+	address.length=sizeof(in6);
+	memcpy(address.data,&in6,sizeof(in6));
+	check(!socket_create_file(AF_INET6,SOCK_DGRAM,0,&udp6_file),
+		"create a UDP IPv6 socket");
+	if(udp6_file){
+		udp6_sock=socket_from_file(udp6_file);
+		check(udp6_sock&&!socket_bind(udp6_sock,&address),
+			"bind the UDP IPv6 socket");
+		if(udp6_sock&&!socket_getname(udp6_sock,&local,false)&&
+		   local.length>=sizeof(in6)){
+			memcpy(&in6,local.data,sizeof(in6));
+			udp6_port=ntohs(in6.sin6_port);
+		}
+	}
+
+	memzero(&in4,sizeof(in4));
+	in4.sin_family=AF_INET;
+	in4.sin_port=0;
+	in4.sin_addr.s_addr=0;
+	memzero(&address,sizeof(address));
+	address.length=sizeof(in4);
+	memcpy(address.data,&in4,sizeof(in4));
+	check(!socket_create_file(AF_INET,SOCK_DGRAM,0,&udp4_file),
+		"create a UDP IPv4 socket");
+	if(udp4_file){
+		udp4_sock=socket_from_file(udp4_file);
+		check(udp4_sock&&!socket_bind(udp4_sock,&address),
+			"bind the UDP IPv4 socket");
+		if(udp4_sock&&!socket_getname(udp4_sock,&local,false)&&
+		   local.length>=sizeof(in4)){
+			memcpy(&in4,local.data,sizeof(in4));
+			udp4_port=ntohs(in4.sin_port);
+		}
+	}
+
+	if(sub)check(!recv_changed_name(conn,"Generation",1000),
+		"socket lifecycle notifies Changed with Generation");
+	check(!object_property("/kernel/network/sockets","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before+3&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"socket Entries counts the bound TCP and UDP sockets");
+
+	check(!tcp_socket_snapshot(AF_INET,NULL,0,&written,&total)&&
+		total>=1,
+		"TCP IPv4 snapshot reports the listener");
+	tcp_capacity=total;
+	tcp=calloc(tcp_capacity,sizeof(*tcp));
+	if(tcp&&!tcp_socket_snapshot(AF_INET,tcp,tcp_capacity,&written,&total)){
+		found=false;
+		for(size_t i=0;i<written;i++)
+			if(tcp[i].uid==1234&&
+			   ntohs(tcp[i].flow.local.port)==tcp_port)found=true;
+		check(found,"TCP snapshot keeps the owner uid and bound port");
+	}
+	free(tcp);tcp=NULL;
+	check(!udp_socket_snapshot(AF_INET,NULL,0,&udp_written,&udp_total)&&
+		udp_total>=1,
+		"UDP IPv4 snapshot reports the bound socket");
+	udp_capacity=udp_total;
+	udp=calloc(udp_capacity,sizeof(*udp));
+	if(udp&&!udp_socket_snapshot(AF_INET,udp,udp_capacity,&udp_written,
+	   &udp_total)){
+		found=false;
+		for(size_t i=0;i<udp_written;i++)
+			if(ntohs(udp[i].flow.local.port)==udp4_port)found=true;
+		check(found,"UDP snapshot keeps the bound port");
+	}
+	free(udp);udp=NULL;
+
+	snprintf(porthex,sizeof(porthex),"%04X",(unsigned)tcp_port);
+	check(!build_net_tcp_family(&text,AF_INET)&&text.data&&
+		strstr(text.data,porthex)&&strstr(text.data,"1234"),
+		"proc/net/tcp renders the same socket owner and port");
+	free(text.data);text=(text_buffer){0};
+	snprintf(porthex,sizeof(porthex),"%04X",(unsigned)udp6_port);
+	check(!build_net_udp_family(&text,AF_INET6)&&text.data&&
+		strstr(text.data,porthex),
+		"proc/net/udp6 renders the same IPv6 socket port");
+	free(text.data);text=(text_buffer){0};
+
+	check(!object_property("/kernel/network/sockets","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation),
+		"read the socket generation for a bulk snapshot");
+	r=network_socket_snapshot(0,generation,&reply_len);
+	if(check(!r,"socket Snapshot returns a sealed Entries value")){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		int64_t schema=0,reply_instance=0,reply_generation=0,sample=0;
+		reply_view=ipcbus_view_root(reply,reply_len,&fdset);
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),
+			&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),
+			&reply_instance)&&reply_instance==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),
+			&reply_generation)&&reply_generation==generation&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"sample_ns"),
+			&sample)&&sample>=0&&
+			view_is_string(ipcbus_view_get(reply_view,"encoding"),
+			"ipcbus-value")&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&
+			!shm.writable&&shm.size>0,
+			"socket Snapshot carries identity, generation and SHM");
+	}
+	check(!network_socket_snapshot(1234,generation,&reply_len),
+		"socket Snapshot serves an owner-scoped view");
+	check(network_socket_snapshot(0,generation+1,&reply_len)==EAGAIN,
+		"socket Snapshot rejects a stale generation");
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Info");
+		ipcbus_write_map_end(&w);
+		check(network_object_method(0,"/kernel/network/sockets",
+			"Snapshot",&w,&reply_len)==EOPNOTSUPP,
+			"socket Snapshot refuses a non-bulk property");
+	}
+
+	if(tcp_file)file_unref(tcp_file);
+	if(udp6_file)file_unref(udp6_file);
+	if(udp4_file)file_unref(udp4_file);
+	tcp_file=udp6_file=udp4_file=NULL;
+	check(!object_property("/kernel/network/sockets","Entries",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count_after)&&
+		count_after==count_before,
+		"socket close restores the initial entry count");
+	free(text.data);
+	if(tcp_file)file_unref(tcp_file);
+	if(udp6_file)file_unref(udp6_file);
+	if(udp4_file)file_unref(udp4_file);
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+}
+
+static int ipcbus_network_sockets_selftest(void){
+	passed=failed=0;
+	network_socket_object_tests();
+	log_info("IPCBUS network socket self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_network_sockets,"ipcbus-network-sockets",
+	"IPCBUS network socket objects",ipcbus_network_sockets_selftest,
+	SELFTEST_DEFAULT);
+
+struct gpio_object_fixture{
+	bool value[4];
+	bool output[4];
+	unsigned config;
+};
+
+static int gpio_object_direction(gpio_chip*chip,unsigned offset){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	return fixture->output[offset]?GPIO_DIRECTION_OUTPUT:GPIO_DIRECTION_INPUT;
+}
+
+static int gpio_object_input(gpio_chip*chip,unsigned offset){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	fixture->output[offset]=false;
+	return 0;
+}
+
+static int gpio_object_output(gpio_chip*chip,unsigned offset,bool value){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	fixture->output[offset]=true;
+	fixture->value[offset]=value;
+	return 0;
+}
+
+static int gpio_object_get(gpio_chip*chip,unsigned offset){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	return fixture->value[offset]?1:0;
+}
+
+static int gpio_object_set(gpio_chip*chip,unsigned offset,bool value){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	fixture->value[offset]=value;
+	return 0;
+}
+
+static int gpio_object_config(gpio_chip*chip,unsigned offset,unsigned flags){
+	struct gpio_object_fixture*fixture=gpiochip_get_data(chip);
+	(void)offset;
+	fixture->config=flags;
+	return 0;
+}
+
+static const gpio_ops gpio_object_ops={
+	.get_direction=gpio_object_direction,
+	.direction_input=gpio_object_input,
+	.direction_output=gpio_object_output,
+	.get=gpio_object_get,
+	.set=gpio_object_set,
+	.set_config=gpio_object_config,
+};
+
+static int gpio_object_request(ipcbus_kconn*conn,const char*path,
+	uint32_t instance,const uint32_t*offsets,unsigned count,
+	const char*direction,const bool*values,bool active_low,
+	const char*edge,uint32_t debounce,const char*consumer,
+	char*out,size_t out_cap,uint32_t*out_instance){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,path_len;
+	int status=0,r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"offsets");ipcbus_write_array_begin(&w);
+	for(unsigned i=0;i<count;i++)ipcbus_write_int(&w,offsets[i]);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"direction");ipcbus_write_string(&w,direction);
+	if(values&&!strcmp(direction,"out")){
+		ipcbus_write_key(&w,"values");ipcbus_write_array_begin(&w);
+		for(unsigned i=0;i<count;i++)ipcbus_write_bool(&w,values[i]);
+		ipcbus_write_array_end(&w);
+	}
+	ipcbus_write_key(&w,"active_low");ipcbus_write_bool(&w,active_low);
+	if(edge){
+		ipcbus_write_key(&w,"edge");ipcbus_write_string(&w,edge);
+	}
+	if(debounce){
+		ipcbus_write_key(&w,"debounce_us");
+		ipcbus_write_int(&w,debounce);
+	}
+	ipcbus_write_key(&w,"consumer");ipcbus_write_string(&w,consumer);
+	ipcbus_write_map_end(&w);
+	if((r=w.error||ipcbus_writer_finish(&w,&data,&len)))goto out;
+	r=ipcbus_kconn_call(conn,path,"Request",data,len,reply,sizeof(reply),
+		&reply_len,&status,1000);
+	if(r)goto out;
+	if(status<0){r=-status;goto out;}
+	{
+		ipcbus_view value=ipcbus_view_root(reply,reply_len,NULL);
+		const char*session_path=ipcbus_view_string(
+			ipcbus_view_get(value,"path"),&path_len);
+		int64_t session_instance;
+		if(!session_path||path_len>=out_cap||
+		   !ipcbus_view_int(ipcbus_view_get(value,"instance"),
+		   &session_instance)||session_instance<1||
+		   session_instance>INT32_MAX){
+			r=EBADMSG;
+			goto out;
+		}
+		memcpy(out,session_path,path_len);
+		out[path_len]=0;
+		*out_instance=(uint32_t)session_instance;
+	}
+out:
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int gpio_object_method(ipcbus_kconn*conn,const char*path,
+	const char*name,const void*request,size_t request_len){
+	int status=0,r=ipcbus_kconn_call(conn,path,name,request,request_len,
+		reply,sizeof(reply),&reply_len,&status,1000);
+	return r?:status<0?-status:0;
+}
+
+static bool gpio_object_bool_array(const char*path,const char*name,
+	const bool*wanted,unsigned count){
+	ipcbus_view value;
+	if(object_property(path,name,&value)||
+	   ipcbus_view_type(value)!=IPCBUS_TYPE_ARRAY||
+	   ipcbus_view_count(value)!=count)return false;
+	for(unsigned i=0;i<count;i++){
+		bool got;
+		if(!ipcbus_view_bool(ipcbus_view_at(value,i),&got)||got!=wanted[i])
+			return false;
+	}
+	return true;
+}
+
+static bool gpio_object_wait_gone(const char*path){
+	char buf[64];
+	size_t len;
+	for(unsigned i=0;i<100;i++){
+		if(ipcbus_kproperty_get(path,"OwnerBus",buf,sizeof(buf),&len,NULL)==ENOENT)
+			return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static int gpio_object_wait_release(gpio_chip*chip,unsigned offset){
+	gpio_desc*desc;
+	int r=EBUSY;
+	for(unsigned i=0;i<100;i++){
+		if(!(desc=gpio_to_desc(chip,offset,GPIO_ACTIVE_HIGH)))return errno?:ENODEV;
+		r=gpiod_request(desc,"gpio-release-test");
+		gpiod_put(desc);
+		if(!r)return 0;
+		task_msleep(10);
+	}
+	return r;
+}
+
+static int gpio_object_recv_event(ipcbus_kconn*conn,int64_t*offset,
+	char*edge,size_t edge_size,int64_t*sequence){
+	struct ipcbus_recv_ent ent;
+	size_t got;
+	for(unsigned i=0;i<100;i++){
+		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,10,&got);
+		if(r||!got)continue;
+		if(ent.type==IPCBUS_MSG_EVENT){
+			ipcbus_view value=ipcbus_kconn_value(conn,&ent);
+			const char*name=ipcbus_view_string(
+				ipcbus_view_get(value,"edge"),NULL);
+			int ok=ipcbus_view_int(ipcbus_view_get(value,"offset"),
+				offset)&&ipcbus_view_int(
+				ipcbus_view_get(value,"sequence"),sequence)&&name;
+			if(ok)strlcpy(edge,name,edge_size);
+			if(ent.off!=IPCBUS_OFF_NONE)
+				(void)ipcbus_kconn_recv(conn,&ent.handle,1,NULL,0,
+					0,&got);
+			if(ok)return 0;
+		}else if(ent.off!=IPCBUS_OFF_NONE)
+			(void)ipcbus_kconn_recv(conn,&ent.handle,1,NULL,0,0,&got);
+	}
+	return ETIMEDOUT;
+}
+
+static int gpio_object_set_values(ipcbus_kconn*conn,const char*path,
+	uint32_t instance,const bool*mask,const bool*values,unsigned count){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"mask");ipcbus_write_array_begin(&w);
+	for(unsigned i=0;i<count;i++)ipcbus_write_bool(&w,mask[i]);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"values");ipcbus_write_array_begin(&w);
+	for(unsigned i=0;i<count;i++)ipcbus_write_bool(&w,values[i]);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=gpio_object_method(conn,path,"SetValues",data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int gpio_object_reconfigure(ipcbus_kconn*conn,const char*path,
+	uint32_t instance,const char*direction,const char*edge,
+	uint32_t debounce){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"configuration");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"direction");ipcbus_write_string(&w,direction);
+	if(edge){
+		ipcbus_write_key(&w,"edge");ipcbus_write_string(&w,edge);
+	}
+	if(debounce){
+		ipcbus_write_key(&w,"debounce_us");
+		ipcbus_write_int(&w,debounce);
+	}
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=gpio_object_method(conn,path,"Reconfigure",data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int gpio_object_close(ipcbus_kconn*conn,const char*path,
+	uint32_t instance){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_map_end(&w);
+	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=gpio_object_method(conn,path,"Close",data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static void gpio_object_tests(void){
+	struct gpio_object_fixture fixture;
+	gpio_chip chip;
+	device*dev;
+	ipcbus_kconn*conn=NULL,*other=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_view value;
+	gpio_desc*desc;
+	char path[256],session[256],second[256],third[256];
+	char edge_name[16];
+	uint32_t session_instance=0,second_instance=0,third_instance=0;
+	int64_t count_before=0,count_after=0,number=0,sequence=0,offset=0;
+	uint32_t instance=0;
+	bool chip_added=false;
+	int r;
+	memzero(&fixture,sizeof(fixture));
+	memzero(&chip,sizeof(chip));
+	dev=object_device("gpio:objects",drv_system);
+	if(!check(dev!=NULL,"register a GPIO object device"))goto out;
+	if(!check(!driver_call_probe(dev),"start the GPIO object device"))goto out;
+	device_bus_flush();
+	instance=dev->bus_instance;
+	check(!kobject_bus_path(path,sizeof(path),"/kernel/gpio",dev->id),
+		"build the GPIO object path");
+	check(!property_int("/kernel/gpio","Count",&count_before),
+		"read the GPIO root count before publication");
+	chip=(gpio_chip){
+		.label=dev->id,
+		.dev=dev,
+		.ops=&gpio_object_ops,
+		.driver_data=&fixture,
+		.ngpio=4,
+		.base=-1,
+	};
+	if(!check(!gpiochip_add(&chip),"register a synthetic GPIO chip"))goto out;
+	chip_added=true;
+	device_bus_flush();
+	check(instance&&!property_int("/kernel/gpio","Count",&number)&&
+		number==count_before+1,
+		"publishing a GPIO chip updates the root inventory");
+	check(!object_property(path,"Info",&value)&&
+		ipcbus_view_int(ipcbus_view_get(value,"line_count"),&number)&&
+		number==4,
+		"GPIO Info reports the line count");
+	check(!object_property(path,"Lines",&value)&&
+		ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&
+		number==4,
+		"GPIO Lines summary reports the same count");
+	check(!object_property(path,"Capabilities",&value)&&
+		view_has_string(ipcbus_view_get(value,"methods"),"Request")&&
+		view_has_string(ipcbus_view_get(value,"methods"),"Snapshot"),
+		"GPIO Capabilities lists Request and Snapshot");
+	if(!check(!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_create(0,&other),
+		"create GPIO test buses"))goto out;
+	{
+		ipcbus_writer w;
+		const void*data;
+		size_t len,reply_size;
+		ipcbus_view root,shm_value;
+		ipcbus_shm_ref shm={0};
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+		ipcbus_write_key(&w,"property");
+		ipcbus_write_string(&w,"Lines");
+		ipcbus_write_map_end(&w);
+		r=w.error||ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=gpio_object_method(conn,path,"Snapshot",data,len);
+		ipcbus_writer_fini(&w);
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		root=ipcbus_view_root(reply,reply_len,&fdset);
+		shm_value=ipcbus_view_get(root,"value");
+		reply_size=reply_len;
+		check(!r&&ipcbus_view_int(ipcbus_view_get(root,"generation"),
+			&number)&&number>=1&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(root,
+			"encoding"),NULL),"ipcbus-value")&&
+			ipcbus_view_shm(shm_value,&shm)&&!shm.writable&&
+			shm.size>0&&reply_size>0,
+			"GPIO Snapshot returns a sealed Lines snapshot");
+	}
+	{
+		ipcbus_writer w;
+		const void*data;
+		size_t len;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"instance");
+		ipcbus_write_int(&w,instance+1);
+		ipcbus_write_key(&w,"property");
+		ipcbus_write_string(&w,"Lines");
+		ipcbus_write_map_end(&w);
+		r=w.error||ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=gpio_object_method(conn,path,"Snapshot",data,len);
+		ipcbus_writer_fini(&w);
+		check(r==ESTALE,"GPIO Snapshot rejects a stale chip instance");
+	}
+	{
+		uint32_t offsets[]={1,1};
+		check(gpio_object_request(conn,path,instance,offsets,2,"in",NULL,
+			false,"rising",0,"dup",session,sizeof(session),
+			&session_instance)==EINVAL,
+			"GPIO Request rejects an offset named twice in one list");
+	}
+	{
+		uint32_t offsets[]={4};
+		check(gpio_object_request(conn,path,instance,offsets,1,"in",NULL,
+			false,"rising",0,"range",session,sizeof(session),
+			&session_instance)==EINVAL,
+			"GPIO Request rejects an out-of-range offset");
+	}
+	{
+		uint32_t offsets[]={1};
+		check(gpio_object_request(conn,path,instance+1,offsets,1,"in",
+			NULL,false,"rising",0,"instance",session,
+			sizeof(session),&session_instance)==ESTALE,
+			"GPIO Request rejects a stale chip instance");
+	}
+	{
+		ipcbus_writer w;
+		const void*data;
+		size_t len;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"offsets");ipcbus_write_array_begin(&w);
+		ipcbus_write_int(&w,1);
+		ipcbus_write_array_end(&w);
+		ipcbus_write_key(&w,"direction");ipcbus_write_string(&w,"in");
+		ipcbus_write_key(&w,"consumer");ipcbus_write_string(&w,"missing");
+		ipcbus_write_map_end(&w);
+		r=w.error||ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=gpio_object_method(conn,path,"Request",data,len);
+		ipcbus_writer_fini(&w);
+		check(r==EINVAL,"GPIO Request requires its chip instance");
+	}
+	desc=gpio_to_desc(&chip,3,GPIO_ACTIVE_HIGH);
+	check(desc&&!gpiod_request(desc,"gpio-hog-object"),
+		"claim one line as a firmware-style hog");
+	{
+		uint32_t offsets[]={1,3};
+		check(gpio_object_request(conn,path,instance,offsets,2,"in",NULL,
+			false,"rising",0,"group",session,sizeof(session),
+			&session_instance)==EBUSY,
+			"GPIO Request rejects a group containing a claimed line");
+	}
+	if(desc)gpiod_put(desc);
+	desc=NULL;
+	{
+		uint32_t offsets[]={1};
+		check(!gpio_object_request(conn,path,instance,offsets,1,"in",NULL,
+			false,"rising",0,"bus-input",session,sizeof(session),
+			&session_instance),
+			"a failed group leaves the other lines free for a new group");
+	}
+	check(!ipcbus_kconn_subscribe(conn,session,"Events",1,&sub),
+		"subscribe to a GPIO session's private events");
+	drain(conn);
+	fixture.value[1]=true;
+	check(!gpio_object_recv_event(conn,&offset,edge_name,
+		sizeof(edge_name),&sequence)&&offset==1&&!strcmp(edge_name,
+		"rising")&&sequence>0,
+		"GPIO Events reports an edge with offset and sequence");
+	{
+		bool wanted[]={true};
+		check(gpio_object_bool_array(session,"Values",wanted,1),
+			"GPIO Values resamples the physical input");
+	}
+	{
+		bool mask[]={true},values[]={true};
+		check(gpio_object_set_values(conn,session,session_instance+1,
+			mask,values,1)==ESTALE,
+			"GPIO SetValues rejects a stale session instance");
+		check(gpio_object_set_values(conn,session,session_instance,
+			mask,values,1)==EPERM,
+			"GPIO SetValues refuses an input line");
+	}
+	if(sub)ipcbus_ksub_destroy(sub),sub=NULL;
+	check(!gpio_object_close(conn,session,session_instance),
+		"close a GPIO session");
+	check(gpio_object_wait_gone(session),
+		"a closed GPIO session removes its object path");
+	check(!gpio_object_wait_release(&chip,1),
+		"closing a GPIO session releases its line");
+	{
+		uint32_t offsets[]={0,1};
+		bool values[]={true,false};
+		check(!gpio_object_request(conn,path,instance,offsets,2,"out",
+			values,true,NULL,0,"bus-output",second,sizeof(second),
+			&second_instance),
+			"request a polarised output group");
+		check(fixture.output[0]&&fixture.output[1]&&
+			!fixture.value[0]&&fixture.value[1],
+			"active-low output writes the physical inverse");
+	}
+	{
+		bool wanted[]={true,false};
+		check(gpio_object_bool_array(second,"Values",wanted,2),
+			"GPIO Values reports logical output levels");
+	}
+	{
+		bool mask[]={true,true},values[]={false,true},wanted[]={false,true};
+		check(!gpio_object_set_values(conn,second,second_instance,
+			mask,values,2),
+			"set both lines of an output group atomically");
+		check(fixture.value[0]&&!fixture.value[1],
+			"active-low SetValues drives the physical levels");
+		check(gpio_object_bool_array(second,"Values",wanted,2),
+			"SetValues updates the logical Values view");
+	}
+	check(!gpio_object_reconfigure(conn,second,second_instance,"out",NULL,0),
+		"reconfigure an output group");
+	check(!object_property(second,"Configuration",&value)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(value,"direction"),
+		NULL),"out")&&
+		ipcbus_view_bool(ipcbus_view_get(value,"active_low"),&(bool){false}),
+		"Configuration reports the committed output map");
+	{
+		ipcbus_writer w;
+		const void*data;
+		size_t len;
+		int32_t status=0;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"direction");ipcbus_write_string(&w,"in");
+		ipcbus_write_key(&w,"edge");ipcbus_write_string(&w,"falling");
+		ipcbus_write_key(&w,"debounce_us");ipcbus_write_int(&w,50);
+		ipcbus_write_map_end(&w);
+		r=w.error||ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=ipcbus_kproperty_write(second,"Configuration",data,len,
+			1000,&status);
+		ipcbus_writer_fini(&w);
+		check(!r&&status>=0&&!object_property(second,"Configuration",
+			&value)&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(value,
+			"direction"),NULL),"in")&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(value,
+			"edge"),NULL),"falling")&&
+			ipcbus_view_int(ipcbus_view_get(value,"debounce_us"),
+			&number)&&number==50,
+			"a reviewed Configuration write reaches hardware and state");
+	}
+	{
+		bool mask[]={true,false},values[]={true,false};
+		check(gpio_object_set_values(conn,second,second_instance+1,
+			mask,values,2)==ESTALE,
+			"GPIO SetValues validates the instance before hardware");
+		check(gpio_object_reconfigure(conn,second,second_instance+1,
+			"out",NULL,0)==ESTALE,
+			"GPIO Reconfigure validates the instance before hardware");
+		check(gpio_object_close(conn,second,second_instance+1)==ESTALE,
+			"GPIO Close rejects a stale instance");
+	}
+	{
+		perm_cred mine={.uid=0,.bus=((ipcbus_conn*)conn)->id};
+		perm_cred theirs={.uid=0,.bus=((ipcbus_conn*)other)->id};
+		check(!ipcbus_property_lookup(second,"Values",&mine,PERM_READ,
+			NULL,NULL)&&
+			ipcbus_property_lookup(second,"Values",&theirs,PERM_READ,
+			NULL,NULL)==EACCES,
+			"another bus cannot read a session's Values");
+	}
+	ipcbus_kconn_destroy(conn);
+	conn=NULL;
+	check(gpio_object_wait_gone(second),
+		"bus death removes its GPIO session path");
+	check(!gpio_object_wait_release(&chip,0)&&
+		!gpio_object_wait_release(&chip,1),
+		"bus death releases every line of the session");
+	{
+		uint32_t offsets[]={2};
+		bool values[]={true};
+		check(!gpio_object_request(other,path,instance,offsets,1,"out",
+			values,false,NULL,0,"remove",third,sizeof(third),
+			&third_instance),
+			"request a line before removing its controller");
+	}
+	check(!gpiochip_remove(&chip),
+		"removing a controller destroys its active bus session");
+	chip_added=false;
+	check(gpio_object_wait_gone(third),
+		"controller removal removes the active session path");
+	check(!property_int("/kernel/gpio","Count",&count_after)&&
+		count_after==count_before,
+		"removing a controller restores the root count");
+	check(ipcbus_kproperty_get(path,"Info",reply,sizeof(reply),&reply_len,
+		NULL)==ENOENT,
+		"controller removal removes the GPIO leaf");
+out:
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(other)ipcbus_kconn_destroy(other);
+	if(chip_added)(void)gpiochip_remove(&chip);
+	object_device_free(dev);
+	device_bus_flush();
+}
+
+static int ipcbus_gpio_objects_selftest(void){
+	passed=failed=0;
+	gpio_object_tests();
+	log_info("IPCBUS GPIO object self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_gpio_objects,"ipcbus-gpio",
+	"IPCBUS GPIO controller and session objects",
+	ipcbus_gpio_objects_selftest,SELFTEST_DEFAULT);

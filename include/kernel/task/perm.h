@@ -47,6 +47,8 @@ typedef struct perm_cred{
 	uint32_t gid;
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
+	/* IPC bus the credential came from, 0 for kernel or file access. */
+	uint64_t bus;
 }perm_cred;
 
 // a checked list, sorted by tag and id, never changed once made

@@ -85,6 +85,7 @@ typedef struct ipcbus_kread{
 	pid_t pid,tgid;
 	uint32_t ngroups;
 	gid_t groups[32];
+	uint64_t bus;
 	bool kernel;
 }ipcbus_kread;
 typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,const ipcbus_kread*read,void*priv);
@@ -138,6 +139,10 @@ extern int ipcbus_kproperty_set_reader(ipcbus_kproperty*prop,ipcbus_kproperty_re
 extern int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data,const size_t*len,size_t n);
 // returns once no review is running any more
 extern void ipcbus_kproperty_destroy(ipcbus_kproperty*prop);
+/* Bind an object to the one bus that may use it; 0 releases the binding. */
+extern int ipcbus_kchannel_set_owner_bus(ipcbus_kchannel*ch,uint64_t bus);
+extern int ipcbus_kmethod_set_owner_bus(ipcbus_kmethod*m,uint64_t bus);
+extern int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus);
 /*
  * Anyone's property, from kernel code. get copies the value into buf,
  * 8 byte aligned; EMSGSIZE when it does not fit cap, *len is then its

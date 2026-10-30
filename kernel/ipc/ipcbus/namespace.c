@@ -246,9 +246,9 @@ bool ipcbus_kernel_name(const char*path){
 	return path&&!strncmp(path,"/kernel",7)&&(!path[7]||path[7]=='/');
 }
 
-void ipcbus_read_current(ipcbus_kread*read){
+void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus){
 	task*t=task_current();
-	*read=(ipcbus_kread){0};
+	*read=(ipcbus_kread){.bus=bus?bus->id:0};
 	if(!t||!t->mm){
 		read->kernel=true;
 		return;
