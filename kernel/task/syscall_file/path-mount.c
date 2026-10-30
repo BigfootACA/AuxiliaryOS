@@ -260,7 +260,8 @@ static intn_t sys_mount(
 	if(options[0]&&!is_fuse&&!driver->accepts_options)return -EOPNOTSUPP;
 	block_backed=driver->requires_device;
 	bool is_url_driver=driver->fs_url_mount&&file_path_is_url(source_name);
-	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p&&!is_fuse&&!is_virtio&&!is_url_driver)
+	if(strcmp(type_name,"tmpfs")&&strcmp(type_name,"cgroup2")&&
+		!block_backed&&!is_9p&&!is_fuse&&!is_virtio&&!is_url_driver)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
 	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
@@ -294,7 +295,7 @@ static intn_t sys_mount(
 		at,"9p",source_name[0]?source_name:"9p",NULL,
 		flags,options[0]?options:NULL,NULL
 	);else r=filesystem_mount_ex(
-		at,"tmpfs",source_name[0]?source_name:"tmpfs",NULL,
+		at,type_name,source_name[0]?source_name:type_name,NULL,
 		flags,options[0]?options:NULL,NULL
 	);
 done:
