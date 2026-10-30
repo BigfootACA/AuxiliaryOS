@@ -451,7 +451,8 @@ ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gi
 			client=confd_namespace_client(registry,pid,uid);
 			if(!client||strcmp(client->namespace_name,ns->name))continue;
 		}
-		if(!(info=confd_namespace_info(ns,uid,gid))){ipcbus_value_free(list);return NULL;}
+		info=confd_namespace_info(ns,uid,gid);
+		if(!info){ipcbus_value_free(list);return NULL;}
 		if(ipcbus_value_append(list,info)<0){ipcbus_value_free(info);ipcbus_value_free(list);return NULL;}
 	}
 	return list;

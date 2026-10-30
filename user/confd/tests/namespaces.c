@@ -33,8 +33,9 @@ static bool info_int(const ipcbus_value*info,const char*key,int64_t wanted){
 
 static int64_t ns_usage(int bus,const char*ns){
 	ipcbus_value*info=NULL;
-	int64_t usage=-1;
-	if(conf_namespace_info(bus,ns,&info)==0)(void)ipcbus_value_as_int(ipcbus_value_get(info,"usage"),&usage);
+	int64_t number,usage=-1;
+	if(conf_namespace_info(bus,ns,&info)==0&&
+		ipcbus_value_as_int(ipcbus_value_get(info,"usage"),&number))usage=number;
 	ipcbus_value_free(info);
 	return usage;
 }
@@ -50,13 +51,15 @@ static int ns_mode(int bus,const char*ns,const char*path,mode_t mode){
 	return r? -1:0;
 }
 
-static int ns_attribute(int bus,const char*ns,const char*path,const char*name,int64_t value,bool set){
+static int ns_attribute(int bus,const char*ns,const char*path,const char*name,
+	int64_t value,bool set){
 	char method[32];
 	ipcbus_value*args=ipcbus_value_map(),*result=NULL;
 	int64_t number=value;
 	int r=-1,saved;
 	if(!args)return -1;
-	if(snprintf(method,sizeof(method),"%s%s",set?"Set":"Get",name)>=(int)sizeof(method))goto done;
+	if(snprintf(method,sizeof(method),"%s%s",set?"Set":"Get",name)>=
+		(int)sizeof(method))goto done;
 	if(!set&&value){r=-EINVAL;goto done;}
 	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
 	if(!r&&set)r=ipcbus_value_set(args,"value",ipcbus_value_int(value));
@@ -115,7 +118,8 @@ static bool ns_mime_is(int bus,const char*ns,const char*media,const char*wanted)
 	if(!args)return false;
 	r=ipcbus_value_set(args,"mediaType",ipcbus_value_string(media));
 	if(!r)r=conf_request_ns(bus,"GetMimeDefault",args,ns,&value);
-	if(!r&&(actual=ipcbus_value_as_string(value,NULL)))ok=!strcmp(actual,wanted);
+	if(!r)actual=ipcbus_value_as_string(value,NULL);
+	if(!r&&actual)ok=!strcmp(actual,wanted);
 	ipcbus_value_free(args);ipcbus_value_free(value);
 	return ok;
 }
@@ -379,7 +383,8 @@ static int isolation_child(void){
 	ipcbus_value_free(v);
 	if(!ns_int(bus,"test/public","/shared",21))return 5;
 	if(conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(22))>=0||errno!=EACCES)return 6;
-	if(conf_set_ns(bus,"system","/system-only",ipcbus_value_int(99))>=0||errno!=EACCES)return 10;
+	if(conf_set_ns(bus,"system","/system-only",ipcbus_value_int(99))>=0||
+		errno!=EACCES)return 10;
 	if(conf_namespace_info(bus,"test/public",&info)<0||
 		!ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL)||
 		ipcbus_value_get(info,"owner")||ipcbus_value_get(info,"group")||
@@ -396,7 +401,8 @@ static int isolation_child(void){
 		public_seen=true;
 		if(ipcbus_value_get(entry,"owner")||ipcbus_value_get(entry,"group")||
 			ipcbus_value_get(entry,"mode")||ipcbus_value_get(entry,"quota")||
-			ipcbus_value_get(entry,"usage")||ipcbus_value_get(entry,"parents"))leaked=true;
+			ipcbus_value_get(entry,"usage")||
+			ipcbus_value_get(entry,"parents"))leaked=true;
 	}
 	if(!public_seen||leaked)return 8;
 	ipcbus_value_free(list);list=NULL;
@@ -596,7 +602,8 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		ns_default(bus,"defaults/demo","/theme",ipcbus_value_int(11))<0&&errno==EROFS&&
 		ns_rename(bus,"defaults/demo","/theme","/renamed")<0&&errno==EROFS&&
 		conf_import_ns(bus,"defaults/demo","/theme","json","12")<0&&errno==EROFS&&
-		conf_load_ns(bus,"defaults/demo","/tmp/confd-ns-readonly","json",false)<0&&errno==EROFS,
+		conf_load_ns(bus,"defaults/demo","/tmp/confd-ns-readonly","json",false)<0&&
+		errno==EROFS,
 		"read-only defaults reject every mutation category for root");
 	check(conf_namespace_create(bus,"test/rouser",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,ro_parent,1,false)==0&&
 		ns_int(bus,"test/rouser","/theme",9),
@@ -665,7 +672,8 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		ns_attribute(bus,"test/limit","/fill00","Mode",0,false)==0640,
 		"invalid metadata changes leave the namespace unchanged");
 	check(storage_write("/tmp/confd-ns-load.json","{\"added\":true}")&&
-		conf_load_ns(bus,"test/limit","/tmp/confd-ns-load.json","json",false)<0&&errno==E2BIG&&
+		conf_load_ns(bus,"test/limit","/tmp/confd-ns-load.json","json",false)<0&&
+		errno==E2BIG&&
 		ns_include(bus,"test/limit","/tmp/confd-ns-load.json")<0&&errno==E2BIG&&
 		ns_int(bus,"test/limit","/fill00",0)&&
 		conf_get_ns(bus,"test/limit","/added",&tombstone)<0&&errno==ENOENT,
@@ -675,7 +683,8 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	check(ns_int(bus,"test/limit","/fill00",0),
 		"rejected mutations leave the quota-boundary tree unchanged");
 	int64_t before_mime=ns_usage(bus,"test/base");
-	check(ns_mime(bus,"test/base","image/png","editor")==0&&ns_usage(bus,"test/base")>before_mime,
+	check(ns_mime(bus,"test/base","image/png","editor")==0&&
+		ns_usage(bus,"test/base")>before_mime,
 		"MIME defaults contribute to namespace usage");
 	check(conf_namespace_create(bus,"test/watch",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/other",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0,
