@@ -1,15 +1,18 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../httpd.h"
+#include<arpa/inet.h>
 #include<aux-log.h>
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<net/if.h>
 #include<netdb.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/ioctl.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/time.h>
@@ -25,6 +28,7 @@
 #define HTTPD_TEST_PORT6 "18081"
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
+#define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
 
 typedef struct test_response{
 	char head[8192];
@@ -291,19 +295,23 @@ fail:
 	return false;
 }
 
-static bool config_basic_secret(int bus){
+static bool config_basic_secret_path(int bus,const char*secret){
 	ipcbus_value*root=config_value(false),*routes,*route,*auth;
 	if(!root)return false;
 	routes=ipcbus_value_get(root,"routes");
 	route=ipcbus_value_get(routes,"basic");
 	auth=ipcbus_value_map();
 	if(!routes||!route||!auth||!map_string(auth,"type","basic")||
-		!map_string(auth,"user","u")||!map_string(auth,"secret",HTTPD_TEST_SECRET)||
+		!map_string(auth,"user","u")||!map_string(auth,"secret",secret)||
 		!map_set(route,"auth",auth))goto fail;
 	return config_publish(bus,root);
 fail:
 	ipcbus_value_free(root);
 	return false;
+}
+
+static bool config_basic_secret(int bus){
+	return config_basic_secret_path(bus,HTTPD_TEST_SECRET);
 }
 
 static bool config_basic_padding(int bus){
@@ -555,7 +563,7 @@ static int read_response(test_reader*reader,bool head,test_response*response){
 	return 0;
 }
 
-static int connect_endpoint(const char*host,const char*port){
+static int connect_endpoint_from(const char*host,const char*port,const char*source){
 	struct addrinfo hints={.ai_family=AF_UNSPEC,.ai_socktype=SOCK_STREAM,
 		.ai_flags=AI_NUMERICHOST|AI_NUMERICSERV};
 	struct addrinfo*result=NULL,*address;
@@ -565,6 +573,11 @@ static int connect_endpoint(const char*host,const char*port){
 	for(address=result;address;address=address->ai_next){
 		fd=socket(address->ai_family,address->ai_socktype|SOCK_CLOEXEC,address->ai_protocol);
 		if(fd<0)continue;
+		if(source){
+			struct sockaddr_in local={.sin_family=AF_INET};
+			if(address->ai_family!=AF_INET||inet_pton(AF_INET,source,&local.sin_addr)!=1||
+				bind(fd,(struct sockaddr*)&local,sizeof(local))<0){close(fd);fd=-1;continue;}
+		}
 		if(connect(fd,address->ai_addr,address->ai_addrlen)==0)break;
 		close(fd);fd=-1;
 	}
@@ -575,6 +588,32 @@ static int connect_endpoint(const char*host,const char*port){
 		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
 	}
 	return fd;
+}
+
+static bool local_alias(const char*address,bool add){
+	struct aux_ifaddrreq request={0};
+	struct sockaddr_in value={.sin_family=AF_INET};
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok=false;
+	if(fd<0||inet_pton(AF_INET,address,&value.sin_addr)!=1)goto done;
+	snprintf(request.ifar_name,sizeof(request.ifar_name),"lo");
+	memcpy(&request.ifar_addr,&value,sizeof(value));
+	if(add){
+		inet_pton(AF_INET,"255.0.0.0",&value.sin_addr);
+		memcpy(&request.ifar_netmask,&value,sizeof(value));
+		inet_pton(AF_INET,"127.255.255.255",&value.sin_addr);
+		memcpy(&request.ifar_broadaddr,&value,sizeof(value));
+		inet_pton(AF_INET,address,&value.sin_addr);
+		memcpy(&request.ifar_addr,&value,sizeof(value));
+	}
+	ok=ioctl(fd,add?AUX_SIOCAIFADDR:AUX_SIOCDIFADDR,&request)==0;
+done:
+	if(fd>=0)close(fd);
+	return ok;
+}
+
+static int connect_endpoint(const char*host,const char*port){
+	return connect_endpoint_from(host,port,NULL);
 }
 
 static bool send_all(int fd,const void*data,size_t size){
@@ -597,6 +636,15 @@ static int exchange(int fd,const char*request,bool head,test_response*response){
 static int request_endpoint(const char*host,const char*port,
 	const char*request,bool head,test_response*response){
 	int fd=connect_endpoint(host,port);
+	if(fd<0)return -1;
+	int result=exchange(fd,request,head,response);
+	close(fd);
+	return result;
+}
+
+static int request_endpoint_from(const char*host,const char*port,const char*source,
+	const char*request,bool head,test_response*response){
+	int fd=connect_endpoint_from(host,port,source);
 	if(fd<0)return -1;
 	int result=exchange(fd,request,head,response);
 	close(fd);
@@ -1370,6 +1418,71 @@ static void test_auth_throttle(int bus){
 	usleep(500000);
 }
 
+static void test_auth_budget(int bus){
+	static const char missing_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n";
+	static const char bad_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpiYWQ=\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char good_creds[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char good_keepalive[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\n\r\n";
+	if(!secret_up){
+		skip("verified credentials are cached for a connection");
+		skip("many failures from two addresses do not lock out the account");
+		return;
+	}
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_PASSWORD,"pass",4)==0,
+		"create a separate secret for auth budget coverage");
+	check(config_basic_secret_path(bus,HTTPD_TEST_SECRET_CACHE),
+		"publish authentication with the cache-test secret");
+	check(wait_status(good_creds,200,10000),
+		"the cache-test secret route is ready");
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	bool first=fd>=0&&exchange(fd,good_keepalive,false,&response_a)==0&&response_a.status==200;
+	bool locked=false;
+	for(unsigned i=0;i<8;i++){
+		bool match=true;
+		if(conf_secret_verify(bus,HTTPD_TEST_SECRET_CACHE,"wrong",&match)<0&&errno==EAGAIN){
+			locked=true;break;
+		}
+	}
+	bool cached=first&&locked&&exchange(fd,good_keepalive,false,&response_b)==0&&
+		response_b.status==200;
+	check(cached,"verified credentials skip confd for later keep-alive requests");
+	if(fd>=0)close(fd);
+	check(config_basic_secret(bus),"publish authentication with the account secret");
+	check(wait_status(missing_creds,401,10000),
+		"the account-secret route is ready");
+	bool aliases=local_alias("127.0.0.2",true)&&local_alias("127.0.0.3",true)&&
+		local_alias("127.0.0.4",true);
+	if(!aliases)printf("httpd selftest: add loopback aliases: %s\n",strerror(errno));
+	check(aliases,"add loopback aliases for separate clients");
+	static const char*const sources[]={"127.0.0.2","127.0.0.3"};
+	bool attempts=true;
+	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++)
+		for(unsigned attempt=0;attempt<HTTPD_AUTH_FAILURES+1U;attempt++){
+			bool rejected=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+				sources[i],bad_creds,false,&response_a)==0&&response_a.status==401;
+			if(!rejected)printf("httpd selftest: auth budget %s attempt %u status %d\n",
+				sources[i],attempt,response_a.status);
+			attempts=attempts&&rejected;
+		}
+	bool good=request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.4",
+		good_creds,false,&response_a)==0&&response_a.status==200;
+	if(!good)printf("httpd selftest: auth budget good status %d\n",response_a.status);
+	check(attempts&&good,
+		"failures from two addresses do not exhaust the shared confd budget");
+	local_alias("127.0.0.4",false);local_alias("127.0.0.3",false);
+	local_alias("127.0.0.2",false);
+	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
+		"remove the cache-test secret");
+}
+
 static void test_auth_inheritance(int bus){
 	static const char *static_auth=
 		"GET /inherit/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -1630,6 +1743,7 @@ int main(void){
 			test_write_progress(bus);
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
+			test_auth_budget(bus);
 			test_auth_inheritance(bus);
 			test_concurrency();
 			test_log_and_reload(bus);

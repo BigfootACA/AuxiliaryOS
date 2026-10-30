@@ -3,6 +3,7 @@
 #include<conf.h>
 #include<netdb.h>
 #include<netinet/tcp.h>
+#include<mbedtls/upstream/include/mbedtls/sha256.h>
 #include<sys/ioctl.h>
 #include<sys/timerfd.h>
 
@@ -62,6 +63,8 @@ struct httpd_connection{
 	size_t output_offset,output_length,output_capacity;
 	size_t body_sent,request_count;
 	bool eof,chunked_input;
+	unsigned char auth_digest[32];
+	bool auth_cached;
 };
 
 struct httpd_server{
@@ -668,6 +671,45 @@ static void auth_client_result(httpd_server*server,const char*address,bool succe
 	copy_string(client->address,sizeof(client->address),address);
 	client->window=monotonic_ms();
 	client->failures++;
+}
+
+static int digest_field(mbedtls_sha256_context*context,const void*data,size_t size){
+	uint32_t length=(uint32_t)size;
+	if(size>UINT32_MAX)return -1;
+	if(mbedtls_sha256_update(context,(const unsigned char*)&length,sizeof(length))<0)return -1;
+	return mbedtls_sha256_update(context,data,size);
+}
+
+static bool auth_digest(const httpd_auth*auth,const httpd_request*request,
+	unsigned char digest[32]){
+	const char*authorization=request_header(request,"authorization");
+	const char*xauth=request_header(request,"x-auth-token");
+	mbedtls_sha256_context context;
+	int result=-1;
+	if(mbedtls_sha256_starts(&context,0)<0)return false;
+	if(digest_field(&context,auth->type,strlen(auth->type))<0||
+		digest_field(&context,auth->user,strlen(auth->user))<0||
+		digest_field(&context,auth->password,strlen(auth->password))<0||
+		digest_field(&context,auth->token,strlen(auth->token))<0||
+		digest_field(&context,auth->secret,strlen(auth->secret))<0||
+		digest_field(&context,authorization?: "",authorization?strlen(authorization):0)<0||
+		digest_field(&context,xauth?: "",xauth?strlen(xauth):0)<0)goto done;
+	result=mbedtls_sha256_finish(&context,digest);
+done:
+	mbedtls_sha256_free(&context);
+	return result==0;
+}
+
+static bool auth_cache_matches(const httpd_connection*connection,const httpd_auth*auth,
+	const httpd_request*request){
+	unsigned char digest[32];
+	return connection->auth_cached&&auth_digest(auth,request,digest)&&
+		!memcmp(connection->auth_digest,digest,sizeof(digest));
+}
+
+static void auth_cache_store(httpd_connection*connection,const httpd_auth*auth,
+	const httpd_request*request){
+	connection->auth_cached=auth_digest(auth,request,connection->auth_digest);
 }
 
 static int hex_value(unsigned char c){
@@ -1367,10 +1409,17 @@ static bool connection_preflight(httpd_connection*connection,httpd_server*server
 	connection->active_route=route;
 	bool authorized=true;
 	if(route->auth.enabled){
-		authorized=auth_client_allowed(server,connection->client);
-		if(authorized&&httpd_route_authorized(server->bus,route,NULL,
-			&connection->request,&challenge,&authorized)<0)authorized=false;
-		auth_client_result(server,connection->client,authorized);
+		if(route->auth.secret[0]&&
+			auth_cache_matches(connection,&route->auth,&connection->request))
+			authorized=true;
+		else{
+			authorized=auth_client_allowed(server,connection->client);
+			if(authorized&&httpd_route_authorized(server->bus,route,NULL,
+				&connection->request,&challenge,&authorized)<0)authorized=false;
+			auth_client_result(server,connection->client,authorized);
+			if(authorized&&route->auth.secret[0])
+				auth_cache_store(connection,&route->auth,&connection->request);
+		}
 	}
 	if(!authorized){
 		connection->request.keepalive=false;
