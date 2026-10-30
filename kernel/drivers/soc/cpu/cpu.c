@@ -151,6 +151,7 @@ cpu*cpus_alloc_cpu(uintn_t cpu_id){
 	c->index=index;
 	c->cpu_id=cpu_id;
 	c->status=CPU_STOPPED;
+	c->numa_nid=-1;
 	uintn_t phys=mm_virt_to_phys((uintn_t)c);
 	if(unlikely(phys==UINTN_MAX))phys=(uintn_t)c;
 	cpus_virt_map[index]=c;

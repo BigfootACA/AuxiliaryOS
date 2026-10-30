@@ -31,6 +31,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/mfd.h>
+#include<kernel/mm/numa.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
@@ -123,11 +124,70 @@ static void device_fill_name(device*dev){
 	return;
 }
 
+static size_t device_numa_text(device*dev,char*value,size_t size){
+	int used=snprintf(
+		value,size,"%d\n",
+		__atomic_load_n(&dev->numa_nid,__ATOMIC_RELAXED)
+	);
+	return used>0&&(size_t)used<size?(size_t)used:0;
+}
+
+static int device_numa_read(
+	void*context,uint64_t offset,void*buffer,size_t size,size_t*done
+){
+	device*dev=context;
+	char value[16];
+	size_t total,count;
+	if(!dev||!buffer||!done)return EINVAL;
+	*done=0;
+	if(!(total=device_numa_text(dev,value,sizeof(value))))return EOVERFLOW;
+	if(offset<total){
+		count=MIN(size,total-(size_t)offset);
+		memcpy(buffer,value+(size_t)offset,count);
+		*done=count;
+	}
+	return 0;
+}
+
+static int device_numa_size(void*context,size_t*size){
+	device*dev=context;
+	char value[16];
+	if(!dev||!size)return EINVAL;
+	if(!(*size=device_numa_text(dev,value,sizeof(value))))return EOVERFLOW;
+	return 0;
+}
+
+static void device_numa_sysfs_register(device*dev){
+	int r;
+	if(!dev||dev->numa_sysfs||!dev->id[0]||strchr(dev->id,'/'))return;
+	r=snprintf(
+		dev->numa_path,sizeof(dev->numa_path),
+		"/devices/%s/numa_node",dev->id
+	);
+	if(r<=0||(size_t)r>=sizeof(dev->numa_path))return;
+	dev->numa_attribute.path=dev->numa_path;
+	dev->numa_attribute.mode=0444;
+	dev->numa_attribute.context=dev;
+	dev->numa_attribute.read=device_numa_read;
+	dev->numa_attribute.get_size=device_numa_size;
+	r=sysfs_register_attribute(&dev->numa_attribute);
+	if(r)log_warn("%s: cannot publish numa_node: %d",dev->id,r);
+	else dev->numa_sysfs=true;
+}
+
+static void device_numa_sysfs_unregister(device*dev){
+	if(!dev||!dev->numa_sysfs)return;
+	if(sysfs_unregister_attribute(&dev->numa_attribute)==0)
+		dev->numa_sysfs=false;
+	else log_warn("%s: cannot retire numa_node",dev->id);
+}
+
 int device_fill_of_node_locked(device*dev,of_node*node){
 	size_t i;
 	uint64_t base=0,len=0;
 	if(unlikely(!dev||!dev->driver||!of_node_get_fdt(node)))RET(EINVAL);
 	memcpy(&dev->of,node,sizeof(of_node));
+	dev->numa_nid=numa_of_node_nid(of_node_get_fdt(node),node->node);
 	if(!dev->id[0])device_fill_name(dev);
 	if(dev->driver->features.mmio)
 		for(i=0;of_get_reg(node,i,&base,&len);i++)
@@ -149,6 +209,7 @@ int device_fill_of_node_physical_locked(device *dev, of_node *node)
 	if (dev->res)
 		return SETERR(EBUSY);
 	memcpy(&dev->of, node, sizeof(*node));
+	dev->numa_nid=numa_of_node_nid(of_node_get_fdt(node),node->node);
 	if (!dev->id[0])
 		device_fill_name(dev);
 	dev->features.physical_resources = true;
@@ -189,6 +250,7 @@ int device_fill_of_node_with_parent_locked(device*dev,of_node*node,int parent_no
 		)
 	)RET(EINVAL);
 	memcpy(&dev->of,node,sizeof(of_node));
+	dev->numa_nid=numa_of_node_nid(tree,node->node);
 	if(!dev->id[0])device_fill_name(dev);
 	if(dev->driver->features.mmio)
 		for(i=0;fdt_get_reg_with_parent(tree,node->node,parent_node,(int)i,&base,&len);i++)
@@ -213,6 +275,7 @@ device*device_create_by_driver(const driver*drv){
 	if(unlikely(!dev))ERRDONE(ENOMEM);
 	dev->driver=drv;
 	dev->status=DEVICE_STOPPED;
+	dev->numa_nid=NUMA_NO_NODE;
 	spinlock_init(&dev->lock);
 	spinlock_init(&dev->tx_lock);
 	if(drv->data_size>0){
@@ -249,9 +312,11 @@ static int device_register_impl(device*parent,device*dev){
 		list_obj_add_new(&parent->children,dev)
 	)!=0)goto done;
 	dev->parent=parent;
+	if(dev->numa_nid<0&&parent)dev->numa_nid=parent->numa_nid;
 	device_links_add(dev);
 	__atomic_store_n(&dev->bus_registered,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&dev->lock);
+	device_numa_sysfs_register(dev);
 	device_bus_event(dev,"add");
 	if(parent)__atomic_store_n(&parent->bus_dirty,true,__ATOMIC_RELEASE);
 	RET(0);
@@ -331,6 +396,7 @@ static int device_unregister_impl(device*dev){
 	}
 	spinlock_unlock(&dev->lock);
 	spinlock_unlock(&devs_lock);
+	device_numa_sysfs_unregister(dev);
 	device_bus_remove(dev);
 	bool bound=dev->remove_pending;
 	r=driver_call_remove_reserved(dev);

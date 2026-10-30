@@ -19,6 +19,7 @@ extern "C"{
 #include<stdbool.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/fs/sysfs.h>
 #ifdef CONFIG_MODULES
 #include<kernel/core/module.h>
 #endif
@@ -195,6 +196,11 @@ struct pci_dev{
 	uint16_t subsystem_vendor;
 	uint16_t subsystem_device;
 	uint32_t class;
+	/* Canonical NUMA locality inherited from the function or root bridge. */
+	int numa_nid;
+	sysfs_attribute numa_attribute;
+	char numa_path[64];
+	bool numa_sysfs;
 	uint8_t revision;
 	uint8_t devfn;
 	uint8_t header_type;

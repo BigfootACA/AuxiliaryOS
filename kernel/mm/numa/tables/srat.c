@@ -18,8 +18,17 @@ enum srat_type{
 	SRAT_MEMORY=1,
 	SRAT_X2APIC=2,
 	SRAT_GICC=3,
+	SRAT_GIC_ITS=4,
+	SRAT_GENERIC=5,
+	SRAT_GENERIC_PORT=6,
 	SRAT_RINTC=7,
 };
+
+static uint16_t get_u16(const void*p){
+	uint16_t value;
+	memcpy(&value,p,sizeof(value));
+	return value;
+}
 
 static uint32_t get_u32(const void*p){
 	uint32_t value;
@@ -55,6 +64,18 @@ static int parse_memory(const uint8_t*entry,unsigned length,numa_builder_t*build
 	numa_range_kind_t kind=flags&4U?NUMA_RANGE_NONVOLATILE:
 		flags&2U?NUMA_RANGE_HOTPLUG:NUMA_RANGE_AFFINITY;
 	return numa_builder_memory(builder,pxm,base,base+size,kind);
+}
+
+static int parse_generic(
+	const uint8_t*entry,unsigned length,numa_builder_t*builder
+){
+	if(length<32)return EINVAL;
+	uint32_t flags=get_u32(entry+24);
+	if(!(flags&1U))return 0;
+	if(entry[3]!=1U)return 0;
+	return numa_builder_generic(
+		builder,get_u16(entry+8),get_u16(entry+10),get_u32(entry+4)
+	);
 }
 
 static int parse_cpu(
@@ -113,7 +134,12 @@ int numa_srat_parse(
 		unsigned entry_length=entry[1];
 		if(entry_length<2||entry_length>length-offset)return EINVAL;
 		int error=0;
-		if(entry[0]==SRAT_MEMORY)error=parse_memory(entry,entry_length,builder);
+		if(entry[0]==SRAT_MEMORY)
+			error=parse_memory(entry,entry_length,builder);
+		else if(entry[0]==SRAT_GIC_ITS)
+			error=entry_length<12?EINVAL:0;
+		else if(entry[0]==SRAT_GENERIC||entry[0]==SRAT_GENERIC_PORT)
+			error=parse_generic(entry,entry_length,builder);
 		else error=parse_cpu(entry,entry_length,ids,nr_ids,builder);
 		if(error)return error;
 		offset+=entry_length;

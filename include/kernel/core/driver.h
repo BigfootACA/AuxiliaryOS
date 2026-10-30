@@ -11,6 +11,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/sysfs.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -197,6 +198,11 @@ struct device{
 	uint64_t dma_mask;
 	uint64_t coherent_dma_mask;
 	uint32_t dma_requester_id;
+	/* Canonical firmware NUMA locality, -1 when unknown. */
+	int numa_nid;
+	sysfs_attribute numa_attribute;
+	char numa_path[96];
+	bool numa_sysfs;
 	bool dma_requester_valid;
 	bool unregistering;
 	bool mfd_closing;

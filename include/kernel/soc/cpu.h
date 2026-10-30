@@ -74,6 +74,8 @@ struct cpu{
 	struct cpu_context*irq_frame;
 	/* Spinlocks and irq_save() sections open on this CPU: nonzero means the code here must not block. */
 	unsigned atomic_depth;
+	/* Published NUMA node for lock-free scheduler placement. */
+	int numa_nid;
 };
 #define HAVE_cpu
 #endif

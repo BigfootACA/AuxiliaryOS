@@ -241,13 +241,30 @@ bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint
 }
 
 bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size){
-	int mem,root;
-	if(unlikely(!fdt))return false;
-	mem=fdt_path_offset(fdt,"/memory");
-	if(unlikely(mem<0))return false;
+	int root,node;
+	if(unlikely(!fdt||index<0))return false;
 	root=fdt_path_offset(fdt,"/");
 	if(unlikely(root<0))return false;
-	return fdt_get_reg_with_parent(fdt,mem,root,index,base,size);
+	for(node=fdt_first_subnode(fdt,root);node>=0;node=fdt_next_subnode(fdt,node)){
+		const char*type;
+		int len,tuples,item;
+		type=fdt_getprop(fdt,node,"device_type",&len);
+		if(!type||len!=(int)sizeof("memory")||
+			memcmp(type,"memory",sizeof("memory"))||
+			!fdt_is_enabled(fdt,node))continue;
+		item=(fdt_get_address_cells(fdt,root)+
+			fdt_get_size_cells(fdt,root))*sizeof(fdt32_t);
+		if(item<=0)return false;
+		const void*reg=fdt_getprop(fdt,node,"reg",&len);
+		if(!reg||len<0||len%item)return false;
+		tuples=len/item;
+		if(index>=tuples){
+			index-=tuples;
+			continue;
+		}
+		return fdt_get_reg_with_parent(fdt,node,root,index,base,size);
+	}
+	return false;
 }
 
 /*

@@ -18,6 +18,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/numa.h>
 #include<kernel/task/cpumask.h>
+#include<kernel/task/task-api.h>
 #include<kernel/soc/cpu.h>
 #include"numa-private.h"
 #include"discovery/numa-source-private.h"
@@ -165,6 +166,29 @@ int numa_builder_distance(
 	return 0;
 }
 
+int numa_builder_generic(
+	numa_builder_t*builder,uint16_t segment,uint16_t bdf,uint32_t fw_nid
+){
+	if(!builder)return EINVAL;
+	for(size_t i=0;i<builder->nr_generic;i++){
+		if(builder->generic[i].segment!=segment||
+			builder->generic[i].bdf!=bdf)continue;
+		if(builder->generic[i].fw_nid!=fw_nid)builder->malformed=true;
+		return builder->generic[i].fw_nid==fw_nid?0:EINVAL;
+	}
+	if(builder->nr_generic>=NUMA_MAX_GENERIC_INITIATORS)return ENOSPC;
+	if(!builder->generic){
+		builder->generic=calloc(
+			NUMA_MAX_GENERIC_INITIATORS,sizeof(*builder->generic)
+		);
+		if(!builder->generic)return ENOMEM;
+	}
+	builder->generic[builder->nr_generic++]=(typeof(*builder->generic)){
+		.segment=segment,.bdf=bdf,.fw_nid=fw_nid,
+	};
+	return 0;
+}
+
 int numa_builder_unaffiliated(numa_builder_t*builder,uint64_t bytes){
 	if(!builder)return EINVAL;
 	if(bytes>UINT64_MAX-builder->unaffiliated_bytes)return EOVERFLOW;
@@ -177,6 +201,7 @@ void numa_builder_abort(numa_builder_t*builder){
 	free(builder->memory);
 	free(builder->cpu);
 	free(builder->distance);
+	free(builder->generic);
 	free(builder);
 }
 
@@ -378,21 +403,30 @@ static int populate_memory(
 		while(cursor<end){
 			bool covered=false;
 			int nid=NUMA_NO_NODE;
-			if(builder->enabled)nid=affinity_node_locked(builder,cursor,end,&covered);
-			if(builder->malformed)return EINVAL;
 			uint64_t after=end;
-			if(!covered)nid=0;
 			for(size_t j=0;j<builder->nr_memory;j++){
 				typeof(*builder->memory)*range=&builder->memory[j];
 				if(range->end<=cursor)continue;
-				if(range->start>=after)break;
-				if(range->start>cursor){
-					after=range->start;
-					break;
-				}
+				if(range->start>=end)break;
+				if(range->start>cursor)after=MIN(after,range->start);
+				if(range->end>cursor)after=MIN(after,range->end);
 			}
+			if(after<=cursor)after=end;
+			if(builder->enabled)nid=affinity_node_locked(builder,cursor,after,&covered);
+			if(builder->malformed){
+				log_warn("conflicting NUMA affinity at 0x%"FMT_H64,cursor);
+				return EINVAL;
+			}
+			if(!covered)nid=0;
 			if(!covered)unaffiliated+=after-cursor;
-			if(nid<0||nid>topology->max_nid)return EINVAL;
+			if(nid<0||nid>topology->max_nid){
+				log_warn(
+					"NUMA range 0x%"FMT_H64"-0x%"FMT_H64
+					" has invalid node %d (max %d)",
+					cursor,after,nid,topology->max_nid
+				);
+				return EINVAL;
+			}
 			if(!add_output_range(
 				topology,range_capacity,cursor,after,nid,NUMA_RANGE_USABLE
 			))return ENOMEM;
@@ -415,9 +449,31 @@ static int populate_memory(
 	return 0;
 }
 
+static int populate_generic_initiators(
+	numa_builder_t*builder,numa_topology_t*topology,
+	const struct fw_node_map*map,size_t map_count
+){
+	if(!builder->nr_generic)return 0;
+	topology->generic_initiators=calloc(
+		builder->nr_generic,sizeof(*topology->generic_initiators)
+	);
+	if(!topology->generic_initiators)return ENOMEM;
+	for(size_t i=0;i<builder->nr_generic;i++){
+		int nid=map_node(map,map_count,builder->generic[i].fw_nid);
+		if(nid<0||nid>topology->max_nid)return EINVAL;
+		topology->generic_initiators[topology->nr_generic_initiators++]=
+			(numa_generic_initiator_t){
+				.segment=builder->generic[i].segment,
+				.bdf=builder->generic[i].bdf,.nid=nid,
+			};
+	}
+	return 0;
+}
+
 static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 	struct fw_node_map*map=NULL;
 	size_t map_count=0,range_capacity=0;
+	const char*stage="allocation";
 	numa_topology_t*topology=zalloc(sizeof(*topology));
 	int error=0;
 	if(!topology)return ENOMEM;
@@ -425,6 +481,7 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 	topology->enabled=builder->enabled;
 	topology->source=builder->source;
 	if(!merge_affinities(builder)){
+		stage="memory affinity";
 		log_warn("conflicting NUMA memory affinity, falling back to UMA");
 		builder->malformed=true;
 	}
@@ -437,6 +494,11 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 			}
 		for(size_t i=0;i<builder->nr_cpu;i++)
 			if(fw_id_add(&map,&map_count,builder->cpu[i].fw_nid)<0){
+				error=ENOSPC;
+				goto fail;
+			}
+		for(size_t i=0;i<builder->nr_generic;i++)
+			if(fw_id_add(&map,&map_count,builder->generic[i].fw_nid)<0){
 				error=ENOSPC;
 				goto fail;
 			}
@@ -468,31 +530,42 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 			(map_count?map[nid].fw:0):NUMA_NO_PXM;
 	}
 	error=populate_cpu_affinities(builder,topology,map,map_count);
+	if(error)stage="CPU affinity";
 	if(error)goto fail;
 	error=populate_memory(builder,topology,&range_capacity);
+	if(error)stage="memory ranges";
+	if(error)goto fail;
+	error=populate_generic_initiators(builder,topology,map,map_count);
+	if(error)stage="generic initiators";
 	if(error)goto fail;
 	mark_possible_nodes(builder,topology);
 	error=set_distance_matrix(builder,topology,map,map_count);
+	if(error)stage="distance matrix";
 	if(error)goto fail;
 	error=numa_topology_validate(topology);
+	if(error)stage="validation";
 	if(error)goto fail;
 	free(map);
 	free(builder->memory);
 	free(builder->cpu);
 	free(builder->distance);
+	free(builder->generic);
 	free(builder);
 	*out=topology;
 	return 0;
 fail:
+	if(error)log_warn("cannot build NUMA topology at %s: %s",stage,strerror(error));
 	free(map);
 	free(topology->nodes);
 	free(topology->ranges);
 	free(topology->cpu_affinities);
+	free(topology->generic_initiators);
 	free(topology->distance);
 	free(topology);
 	free(builder->memory);
 	free(builder->cpu);
 	free(builder->distance);
+	free(builder->generic);
 	free(builder);
 	return error;
 }
@@ -539,6 +612,11 @@ int numa_topology_validate(const numa_topology_t*topology){
 	}
 	for(size_t i=1;i<topology->nr_ranges;i++)
 		if(topology->ranges[i].start<topology->ranges[i-1].end)return EINVAL;
+	for(size_t i=0;i<topology->nr_generic_initiators;i++){
+		int nid=topology->generic_initiators[i].nid;
+		if(nid<0||nid>(int)topology->max_nid||
+			!nodemask_test(&topology->possible,(unsigned)nid))return EINVAL;
+	}
 	return 0;
 }
 
@@ -552,6 +630,7 @@ void numa_topology_put(numa_topology_t*topology){
 	free(topology->nodes);
 	free(topology->ranges);
 	free(topology->cpu_affinities);
+	free(topology->generic_initiators);
 	free(topology->distance);
 	free(topology);
 }
@@ -640,6 +719,19 @@ uint32_t numa_pxm_from_node(int nid){
 	return pxm;
 }
 
+int numa_pci_nid(uint16_t segment,uint16_t bdf){
+	numa_topology_t*topology=numa_topology_get();
+	int nid=NUMA_NO_NODE;
+	if(topology)for(size_t i=0;i<topology->nr_generic_initiators;i++)
+		if(topology->generic_initiators[i].segment==segment&&
+			topology->generic_initiators[i].bdf==bdf){
+			nid=topology->generic_initiators[i].nid;
+			break;
+		}
+	numa_topology_put(topology);
+	return nid;
+}
+
 unsigned numa_distance(int from,int to){
 	numa_topology_t*topology=numa_topology_get();
 	unsigned distance=NUMA_DIST_UNREACHABLE;
@@ -649,6 +741,17 @@ unsigned numa_distance(int from,int to){
 	}
 	numa_topology_put(topology);
 	return distance;
+}
+
+uint64_t numa_node_free_bytes(int nid){
+	mm_zone*zone=mm_zone_for_nid(nid);
+	uint64_t bytes=0;
+	if(zone){
+		uintn_t flags=spinlock_lock_irqsave(&zone->lock);
+		bytes=(uint64_t)zone->free_pages*PAGE_SIZE;
+		spinlock_unlock_irqrestore(&zone->lock,flags);
+	}
+	return bytes;
 }
 
 int numa_cpu_node(unsigned cpu){
@@ -755,12 +858,18 @@ static numa_topology_t*topology_clone(const numa_topology_t*source){
 	copy->nodes=malloc(source->nr_nodes*sizeof(*copy->nodes));
 	copy->ranges=malloc(source->nr_ranges*sizeof(*copy->ranges));
 	copy->cpu_affinities=malloc(source->nr_cpu_affinities*sizeof(*copy->cpu_affinities));
+	copy->generic_initiators=malloc(
+		source->nr_generic_initiators*sizeof(*copy->generic_initiators)
+	);
 	copy->distance=malloc(stride*stride*sizeof(*copy->distance));
 	if(!copy->nodes||(source->nr_ranges&&!copy->ranges)||
-		(source->nr_cpu_affinities&&!copy->cpu_affinities)||!copy->distance){
+		(source->nr_cpu_affinities&&!copy->cpu_affinities)||
+		(source->nr_generic_initiators&&!copy->generic_initiators)||
+		!copy->distance){
 		free(copy->nodes);
 		free(copy->ranges);
 		free(copy->cpu_affinities);
+		free(copy->generic_initiators);
 		free(copy->distance);
 		free(copy);
 		return NULL;
@@ -772,6 +881,10 @@ static numa_topology_t*topology_clone(const numa_topology_t*source){
 	if(source->nr_cpu_affinities)memcpy(
 		copy->cpu_affinities,source->cpu_affinities,
 		source->nr_cpu_affinities*sizeof(*copy->cpu_affinities)
+	);
+	if(source->nr_generic_initiators)memcpy(
+		copy->generic_initiators,source->generic_initiators,
+		source->nr_generic_initiators*sizeof(*copy->generic_initiators)
 	);
 	memcpy(copy->distance,source->distance,stride*stride*sizeof(*copy->distance));
 	return copy;
@@ -807,6 +920,7 @@ int numa_bind_cpus(void){
 		if(nid<0&&nodemask_weight(&copy->possible)==1)
 			nid=nodemask_first(&copy->possible);
 		if(nid<0||nid>copy->max_nid)continue;
+		__atomic_store_n(&processor->numa_nid,nid,__ATOMIC_RELAXED);
 		cpumask_set(&copy->nodes[nid].cpus,(unsigned)index);
 		copy->nodes[nid].has_cpu=true;
 		nodemask_set(&copy->has_cpu,(unsigned)nid);
@@ -816,6 +930,7 @@ int numa_bind_cpus(void){
 	}
 	int error=numa_replace_topology(copy);
 	numa_topology_put(copy);
+	if(!error)sched_numa_topology_update();
 	return error;
 }
 

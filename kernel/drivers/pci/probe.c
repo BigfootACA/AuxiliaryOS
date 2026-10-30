@@ -23,6 +23,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/mm/numa.h>
 #include<kernel/pci/pci.h>
 #include <kernel/pci/pwrctrl.h>
 #include"pci-internal.h"
@@ -617,6 +618,65 @@ static void add_to_bus(pci_bus*bus,pci_dev*dev){
 	*at=dev;
 }
 
+static size_t pci_numa_text(pci_dev*dev,char*value,size_t size){
+	int used=snprintf(
+		value,size,"%d\n",
+		__atomic_load_n(&dev->numa_nid,__ATOMIC_RELAXED)
+	);
+	return used>0&&(size_t)used<size?(size_t)used:0;
+}
+
+static int pci_numa_read(
+	void*context,uint64_t offset,void*buffer,size_t size,size_t*done
+){
+	pci_dev*dev=context;
+	char value[16];
+	size_t total,count;
+	if(!dev||!buffer||!done)return EINVAL;
+	*done=0;
+	if(!(total=pci_numa_text(dev,value,sizeof(value))))return EOVERFLOW;
+	if(offset<total){
+		count=MIN(size,total-(size_t)offset);
+		memcpy(buffer,value+(size_t)offset,count);
+		*done=count;
+	}
+	return 0;
+}
+
+static int pci_numa_size(void*context,size_t*size){
+	pci_dev*dev=context;
+	char value[16];
+	if(!dev||!size)return EINVAL;
+	if(!(*size=pci_numa_text(dev,value,sizeof(value))))return EOVERFLOW;
+	return 0;
+}
+
+static void pci_numa_sysfs_register(pci_dev*dev){
+	int r;
+	if(!dev||dev->numa_sysfs)return;
+	snprintf(
+		dev->numa_path,sizeof(dev->numa_path),
+		"/devices/pci%04x:%02x/%s/numa_node",
+		(unsigned)dev->bus->domain->number,(unsigned)dev->bus->number,
+		dev->name
+	);
+	dev->numa_attribute.path=dev->numa_path;
+	dev->numa_attribute.mode=0444;
+	dev->numa_attribute.context=dev;
+	dev->numa_attribute.read=pci_numa_read;
+	dev->numa_attribute.get_size=pci_numa_size;
+	r=sysfs_register_attribute(&dev->numa_attribute);
+	if(r)log_warn("%s: cannot publish numa_node: %d",dev->name,r);
+	else dev->numa_sysfs=true;
+}
+
+static void pci_numa_sysfs_unregister(pci_dev*dev){
+	if(!dev||!dev->numa_sysfs)return;
+	if(sysfs_unregister_attribute(&dev->numa_attribute)==0)
+		dev->numa_sysfs=false;
+	else log_warn("%s: cannot retire numa_node",dev->name);
+}
+
 static int endpoint_device_init(pci_dev*pdev){
 	device*endpoint;
 	device*parent;
@@ -629,6 +689,7 @@ static int endpoint_device_init(pci_dev*pdev){
 	endpoint->parent=parent;
 	endpoint->status=DEVICE_STARTED;
 	endpoint->data=pdev;
+	endpoint->numa_nid=parent?parent->numa_nid:NUMA_NO_NODE;
 	endpoint->dma_requester_id=((uint32_t)pdev->bus->number<<8)|pdev->devfn;
 	endpoint->dma_requester_valid=true;
 	if(parent)endpoint->of=parent->of;
@@ -667,6 +728,7 @@ static pci_dev *setup_function(pci_bus *bus, uint8_t devfn, uint16_t vendor,
 		return NULL;
 	}
 	dev->bus=bus,dev->devfn=devfn,dev->vendor=vendor;
+	dev->numa_nid=NUMA_NO_NODE;
 	dev->irq=-1,dev->legacy_irq=-1;
 	snprintf(dev->name,sizeof(dev->name),"%04x:%02x:%02x.%u",bus->domain->number,bus->number,PCI_SLOT(devfn),PCI_FUNC(devfn));
 	r = pci_read_config_dword(dev, PCI_VENDOR_ID, &value);
@@ -717,8 +779,30 @@ static pci_dev *setup_function(pci_bus *bus, uint8_t devfn, uint16_t vendor,
 	if (r)
 		goto fail;
 	pci_of_associate_function(dev);
+	of_node function;
+	bool available;
+	if(pci_of_function_node(dev,&function,&available)==0){
+		int nid=numa_of_node_nid(of_node_get_fdt(&function),function.node);
+		if(nid>=0){
+			dev->numa_nid=nid;
+			if(dev->dev)dev->dev->numa_nid=nid;
+		}
+	}
+	int acpi_nid=numa_pci_nid(
+		(uint16_t)bus->domain->number,
+		(uint16_t)(((uint16_t)bus->number<<8)|devfn)
+	);
+	if(acpi_nid>=0){
+		dev->numa_nid=acpi_nid;
+		if(dev->dev)dev->dev->numa_nid=acpi_nid;
+	}
+	if(dev->numa_nid<0&&bus->self){
+		dev->numa_nid=bus->self->numa_nid;
+		if(dev->dev)dev->dev->numa_nid=dev->numa_nid;
+	}
 	add_to_bus(bus,dev);
 	pci_publish_device(dev);
+	pci_numa_sysfs_register(dev);
 	bus->domain->host->device_count++;
 	log_info(
 		"%s: [%04x:%04x] class %06x%s%s",
@@ -1060,6 +1144,7 @@ static int pci_scan_cleanup_impl(pci_host_bridge*host){
 			dev->driver_data=NULL;
 			dev->irq=dev->legacy_irq=-1;
 			memzero(dev->resource,sizeof(dev->resource));
+			pci_numa_sysfs_unregister(dev);
 			pci_unpublish_device(dev);
 			if(dev->dev){
 				dev->dev->parent=NULL;

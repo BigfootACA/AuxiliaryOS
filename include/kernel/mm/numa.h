@@ -17,6 +17,7 @@
 #define NUMA_GENERATION_INITIAL 1U
 #define NUMA_MAX_AFFINITY_RANGES 4096U
 #define NUMA_MAX_CPU_AFFINITIES 256U
+#define NUMA_MAX_GENERIC_INITIATORS 256U
 
 typedef enum numa_source{
 	NUMA_SOURCE_UMA,
@@ -45,6 +46,12 @@ typedef struct numa_cpu_affinity{
 	int nid;
 	bool enabled;
 }numa_cpu_affinity_t;
+
+typedef struct numa_generic_initiator{
+	uint16_t segment;
+	uint16_t bdf;
+	int nid;
+}numa_generic_initiator_t;
 
 typedef struct numa_stats{
 	uint64_t alloc_hit;
@@ -89,6 +96,8 @@ typedef struct numa_topology{
 	numa_range_t*ranges;
 	size_t nr_cpu_affinities;
 	numa_cpu_affinity_t*cpu_affinities;
+	size_t nr_generic_initiators;
+	numa_generic_initiator_t*generic_initiators;
 	uint8_t*distance;
 }numa_topology_t;
 
@@ -104,7 +113,10 @@ extern int numa_node_get(int nid,numa_node_t*out);
 extern int numa_node_from_pxm(uint32_t pxm);
 extern uint32_t numa_pxm_from_node(int nid);
 extern unsigned numa_distance(int from,int to);
+extern uint64_t numa_node_free_bytes(int nid);
 extern int numa_cpu_node(unsigned cpu);
+extern int numa_of_node_nid(const void*tree,int node);
+extern int numa_pci_nid(uint16_t segment,uint16_t bdf);
 extern int numa_node_for_phys(uint64_t physical);
 extern int numa_node_for_range(uint64_t start,uint64_t end);
 extern int numa_nearest_memory_node(int from,const nodemask_t*allowed);

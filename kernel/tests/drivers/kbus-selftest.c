@@ -396,7 +396,7 @@ static void wide_page_tests(void){
 			}
 			if(full_wide){
 				if(count>largest_full)largest_full=count;
-				if(count==59)sized=true;
+				if(count==56)sized=true;
 			}
 			cursor=next;
 		}while(cursor.set);

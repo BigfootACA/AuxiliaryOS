@@ -219,6 +219,18 @@ static size_t srat_rintc_entry(
 	return offset+20;
 }
 
+static size_t srat_generic_entry(
+	uint8_t*table,size_t offset,uint32_t pxm,uint16_t segment,uint16_t bdf
+){
+	uint8_t*entry=table+offset;
+	entry[0]=5,entry[1]=32,entry[3]=1;
+	put_u32(entry+4,pxm);
+	memcpy(entry+8,&segment,sizeof(segment));
+	memcpy(entry+10,&bdf,sizeof(bdf));
+	put_u32(entry+24,1);
+	return offset+32;
+}
+
 static void test_acpi_discovery(void){
 	size_t srat_size=48+2*40+18+20;
 	uint8_t*srat=acpi_fixture("SRAT",srat_size);
@@ -426,6 +438,57 @@ static void test_of_discovery(void){
 	free(tree);
 }
 
+static void test_locality(void){
+	size_t tree_size=4096,srat_size=48+2*40+32;
+	fdt tree=zalloc(tree_size);
+	uint8_t*srat=acpi_fixture("SRAT",srat_size);
+	numa_builder_t*builder=NULL;
+	numa_topology_t*old=NULL,*topology=NULL;
+	check(tree&&srat,"allocate locality fixtures");
+	if(!tree||!srat)goto out;
+	check(fixture_start(tree,tree_size),"create a locality tree");
+	int bus=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"bus");
+	check(bus>=0&&fdt_setprop_u32(tree,bus,"numa-node-id",0)>=0,
+		"add an ancestor locality property");
+	int device=bus>=0?fdt_add_subnode(tree,bus,"device"):-1;
+	check(device>=0,"add a descendant device node");
+	srat_memory_entry(srat,48,9,0x20000000,0x08000000,1);
+	srat_memory_entry(srat,88,2,0x10000000,0x08000000,1);
+	srat_generic_entry(srat,128,9,0,0x1219);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(builder&&!numa_srat_parse(srat,srat_size,NULL,0,builder),
+		"parse a generic initiator and sparse PXMs");
+	topology=numa_builder_finish(builder);
+	check(topology&&topology->nr_nodes==2&&
+		topology->nodes[0].pxm==2&&topology->nodes[1].pxm==9,
+		"sparse PXMs map to compact node IDs");
+	check(topology&&topology->nr_generic_initiators==1&&
+		topology->generic_initiators[0].nid==1,
+		"a generic initiator resolves through the PXM map");
+	if(topology){
+		old=numa_topology_get();
+		check(!numa_replace_topology(topology),
+			"publish the locality topology for lookup tests");
+		check(numa_of_node_nid(tree,device)==0,
+			"a device inherits its nearest DT ancestor's node");
+		check(numa_of_node_nid(tree,fdt_path_offset(tree,"/"))==
+			NUMA_NO_NODE,"an unaffiliated DT node reports an unknown node");
+		check(numa_node_from_pxm(9)==1,"PXM lookup uses the published map");
+		check(numa_pci_nid(0,0x1219)==1,
+			"PCI initiator lookup uses segment and BDF");
+		check(numa_pci_nid(0,0x1218)==NUMA_NO_NODE,
+			"an unlisted PCI function remains unknown");
+		if(old)check(!numa_replace_topology(old),
+			"restore the previous topology after locality tests");
+	}
+out:
+	numa_topology_put(topology);
+	numa_topology_put(old);
+	numa_builder_abort(builder);
+	free(srat);
+	free(tree);
+}
+
 void test_numa(void){
 	test_masks();
 	test_uma();
@@ -433,5 +496,6 @@ void test_numa(void){
 	test_rejection();
 	test_of_discovery();
 	test_acpi_discovery();
+	test_locality();
 	test_snapshot();
 }

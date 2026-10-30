@@ -17,7 +17,7 @@
 enum{
 	PROP_NAME,PROP_DRIVER,PROP_STATUS,PROP_STATUS_NAME,PROP_FAIL,PROP_DEFER,
 	PROP_PARENT,PROP_CHILDREN,PROP_OF,PROP_COMPATIBLE,PROP_TIME,PROP_ATTEMPTS,
-	PROP_SUPPLIERS,PROP_CONSUMERS,PROP_RESOURCES,PROP_POWER,
+	PROP_SUPPLIERS,PROP_CONSUMERS,PROP_RESOURCES,PROP_POWER,PROP_NUMA_NODE,
 };
 
 typedef struct device_bus_object{
@@ -177,6 +177,7 @@ static const kobject_bus_property properties[]={
 	PROP("Suppliers",ARRAY,PROP_SUPPLIERS),
 	{.name="Consumers",.type=IPCBUS_TYPE_ARRAY,.id=PROP_CONSUMERS,.get=read_device,.lazy=true},
 	PROP("Resources",MAP,PROP_RESOURCES),PROP("PowerState",STRING,PROP_POWER),
+	PROP("NumaNode",INTEGER,PROP_NUMA_NODE),
 };
 
 static int read_device(ipcbus_writer*w,void*data,unsigned id){
@@ -285,6 +286,7 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 		case PROP_ATTEMPTS:ipcbus_write_int(w,attempts);break;
 		case PROP_RESOURCES:r=device_bus_resources(w,dev);break;
 		case PROP_POWER:ipcbus_write_string(w,dev->domains_deferred?"firmware":dev->status==DEVICE_STARTED?"active":dev->status==DEVICE_STOPPED?"stopped":"unknown");break;
+		case PROP_NUMA_NODE:ipcbus_write_int(w,dev->numa_nid);break;
 		default:r=EINVAL;
 	}
 	device_bus_put(dev);
@@ -348,6 +350,7 @@ static void summary(ipcbus_writer*w,device*dev){
 	ipcbus_write_key(w,"Parent");ipcbus_write_string(w,dev->parent?dev->parent->id:"");
 	ipcbus_write_key(w,"Driver");ipcbus_write_string(w,dev->bus_unbound?"":dev->driver->id);
 	ipcbus_write_key(w,"Status");ipcbus_write_string(w,device_bus_status(dev));
+	ipcbus_write_key(w,"NumaNode");ipcbus_write_int(w,dev->numa_nid);
 	ipcbus_write_map_end(w);
 }
 

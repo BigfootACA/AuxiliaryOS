@@ -27,6 +27,17 @@ static int inherited_nid(fdt tree,int node,uint32_t*nid){
 	return ENODEV;
 }
 
+int numa_of_node_nid(const void*tree,int node){
+	fdt fdt_tree=(fdt)tree;
+	uint32_t nid=0;
+	if(!fdt_tree||node<0||fdt_check_header(fdt_tree))return NUMA_NO_NODE;
+	if(inherited_nid(fdt_tree,node,&nid)||nid>=NUMA_MAX_NODES)
+		return NUMA_NO_NODE;
+	numa_node_t info;
+	if(numa_node_get((int)nid,&info)||!info.possible)return NUMA_NO_NODE;
+	return (int)nid;
+}
+
 static bool nid_known(numa_builder_t*builder,uint32_t nid){
 	for(size_t i=0;i<builder->nr_memory;i++)
 		if(builder->memory[i].fw_nid==nid)return true;
@@ -43,18 +54,20 @@ static bool node_type(fdt tree,int node,const char*type){
 
 static int parse_memory(numa_builder_t*builder,fdt tree){
 	int root=fdt_path_offset(tree,"/"),node;
+	int item;
 	if(root<0)return EINVAL;
+	item=(fdt_get_address_cells(tree,root)+
+		fdt_get_size_cells(tree,root))*sizeof(fdt32_t);
+	if(item<=0)return EINVAL;
 	for(node=fdt_first_subnode(tree,root);node>=0;node=fdt_next_subnode(tree,node)){
 		uint32_t nid;
-		int error,len,item;
+		int error,len;
 		const void*reg;
 		if(!fdt_is_enabled(tree,node)||!node_type(tree,node,"memory"))continue;
 		error=node_nid(tree,node,&nid);
 		if(error==ENODEV)continue;
 		if(error||nid>=NUMA_MAX_NODES)return EINVAL;
 		reg=fdt_getprop(tree,node,"reg",&len);
-		item=(fdt_get_address_cells(tree,node)+
-			fdt_get_size_cells(tree,node))*sizeof(fdt32_t);
 		if(!reg||len<=0||item<=0||len%item)return EINVAL;
 		for(unsigned index=0;index<(unsigned)(len/item);index++){
 			uint64_t base,size;
