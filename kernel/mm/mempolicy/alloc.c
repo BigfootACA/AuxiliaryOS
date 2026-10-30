@@ -14,9 +14,11 @@
 
 static void task_memory_mask(nodemask_t*mask){
 	task*t=task_current();
+	nodemask_t memory;
 	nodemask_fill(mask);
 	if(t)cgroup_task_mems_allowed(t,mask);
-	numa_memory_mask(mask);
+	numa_memory_mask(&memory);
+	nodemask_and(mask,mask,&memory);
 }
 
 static void mempolicy_account(page*p,int preferred){

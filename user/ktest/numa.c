@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
 #include<sys/stat.h>
@@ -163,6 +164,7 @@ static void stop_child(pid_t child,int*go){
 #define CG "/sys/fs/cgroup"
 #define GROUP_A CG "/ktest-numa-a"
 #define GROUP_B CG "/ktest-numa-b"
+#define GROUP_C CG "/ktest-numa-alloc"
 
 static int write_file(const char*path,const char*text){
 	int fd=open(path,O_WRONLY);
@@ -349,6 +351,124 @@ static void test_cpuset_targets(unsigned nodes){
 	write_file(GROUP_B "/cpuset.mems","");
 	rmdir(GROUP_A);
 	rmdir(GROUP_B);
+}
+
+static unsigned first_node_cpu(unsigned node){
+	char path[64],text[256];
+	char*end;
+	snprintf(path,sizeof(path),"/sys/devices/system/node/node%u/cpulist",node);
+	if(read_text(path,text,sizeof(text))<0)return UINT32_MAX;
+	unsigned long cpu=strtoul(text,&end,10);
+	if(end==text||cpu>UINT32_MAX)return UINT32_MAX;
+	return (unsigned)cpu;
+}
+
+static int cpuset_alloc_member(const char*group,unsigned node,unsigned cpu){
+	char path[64];
+	uint64_t affinity[4]={0};
+	void*pages[16];
+	int status[16];
+	unsigned char*base;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+	if(write_file(path,"0"))return 1;
+	affinity[cpu/64]=UL(1)<<(cpu%64);
+	if(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(affinity),(uintn_t)affinity,
+		0,0,0))return 2;
+	base=mmap(NULL,16*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(base==MAP_FAILED)return 3;
+	for(unsigned i=0;i<16;i++){
+		base[i*PAGE_SIZE]=(unsigned char)i;
+		pages[i]=base+i*PAGE_SIZE;
+	}
+	if(move_pages(pages,16,NULL,status,0))return 4;
+	for(unsigned i=0;i<16;i++)if(status[i]!=(int)node)return 5;
+	munmap(base,16*PAGE_SIZE);
+	return 0;
+}
+
+static void test_cpuset_allocation(unsigned nodes){
+	uint64_t mask[4]={0};
+	unsigned node0=0,node1=0,seen=0,cpu;
+	char buffer[32];
+	int status=0;
+	pid_t child;
+	if(nodes<2)return;
+	allowed_nodes(mask);
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+		if(!seen++)node0=nid;
+		else{node1=nid;break;}
+	}
+	cpu=first_node_cpu(node0);
+	if(cpu==UINT32_MAX){
+		check(false,"the first memory node has a CPU for allocation tests");
+		return;
+	}
+	rmdir(GROUP_C);
+	snprintf(buffer,sizeof(buffer),"%u",node1);
+	if(mkdir(GROUP_C,0755)||write_file(GROUP_C "/cpuset.mems",buffer)){
+		check(false,"a one-node memory cpuset can be configured");
+		return;
+	}
+	child=fork();
+	if(child==0)_exit(cpuset_alloc_member(GROUP_C,node1,cpu));
+	if(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status))
+		check(true,"default allocations stay inside the cpuset memory node");
+	else{
+		check(false,"default allocations stay inside the cpuset memory node");
+		if(child>0&&WIFEXITED(status))
+			printf("  cpuset allocation member failed at %d\n",
+				WEXITSTATUS(status));
+	}
+	write_file(GROUP_C "/cpuset.mems","");
+	rmdir(GROUP_C);
+}
+
+static int cpuset_mems_allowed_member(const char*group,unsigned node){
+	uint64_t mask[4]={0};
+	char path[64];
+	int mode=-1;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+	if(write_file(path,"0"))return 1;
+	if(get_policy(&mode,mask,256,1,MPOL_F_MEMS_ALLOWED))return 2;
+	if(mode!=MPOL_DEFAULT)return 3;
+	if(!(mask[node/64]&(UL(1)<<(node%64))))return 4;
+	for(unsigned nid=0;nid<256;nid++)if(nid!=node&&
+		(mask[nid/64]&(UL(1)<<(nid%64))))return 5;
+	return 0;
+}
+
+static void test_cpuset_mems_allowed(unsigned nodes){
+	uint64_t mask[4]={0};
+	unsigned node1=0,seen=0;
+	char buffer[32];
+	int status=0;
+	pid_t child;
+	if(nodes<2)return;
+	allowed_nodes(mask);
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+		if(seen++){node1=nid;break;}
+	}
+	rmdir(GROUP_C);
+	snprintf(buffer,sizeof(buffer),"%u",node1);
+	if(mkdir(GROUP_C,0755)||write_file(GROUP_C "/cpuset.mems",buffer)){
+		check(false,"a one-node cpuset reports its allowed memory");
+		return;
+	}
+	child=fork();
+	if(child==0)_exit(cpuset_mems_allowed_member(GROUP_C,node1));
+	if(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status))
+		check(true,"MEMS_ALLOWED ignores addr and reports the cpuset memory");
+	else{
+		check(false,"MEMS_ALLOWED ignores addr and reports the cpuset memory");
+		if(child>0&&WIFEXITED(status))
+			printf("  MEMS_ALLOWED member failed at %d\n",
+				WEXITSTATUS(status));
+	}
+	write_file(GROUP_C "/cpuset.mems","");
+	rmdir(GROUP_C);
 }
 
 static unsigned allowed_nodes(uint64_t*mask){
@@ -634,6 +754,7 @@ static void test_get_mempolicy_flags(unsigned nodes){
 	munmap(p,PAGE_SIZE);
 	set_policy(MPOL_DEFAULT,NULL,0);
 }
+
 static void test_modes(void){
 	static const struct{
 		unsigned mode,flags;
@@ -1058,6 +1179,8 @@ void test_numa(void){
 	test_get_mempolicy_flags(nodes);
 	test_move_pages_permissions();
 	test_cpuset_targets(nodes);
+	test_cpuset_allocation(nodes);
+	test_cpuset_mems_allowed(nodes);
 	test_modes();
 	test_views(nodes);
 	test_affinity(nodes);
