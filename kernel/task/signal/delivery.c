@@ -11,15 +11,20 @@
 #if defined(HAVE_cpu_context_riscv)
 extern const unsigned char signal_sigtramp[24];
 #endif
+static_assert(offsetof(struct k_stack_t,ss_sp)==0,"signal stack pointer offset");
+static_assert(offsetof(struct k_stack_t,ss_flags)==sizeof(uintn_t),"signal stack flags offset");
+static_assert(offsetof(struct k_stack_t,ss_size)==2*sizeof(uintn_t),"signal stack size offset");
+static_assert(sizeof(struct k_stack_t)==3*sizeof(uintn_t),"signal stack ABI size");
 
 static bool on_altstack(const signal_state*s,uintn_t sp){
-	return !(s->alt_flags&SS_DISABLE)&&sp>s->alt_sp&&sp-s->alt_sp<=s->alt_size;
+	return !(s->alt_flags&(SS_DISABLE|SS_AUTODISARM))&&sp>s->alt_sp&&sp-s->alt_sp<=s->alt_size;
 }
 
 static int stack_valid(const struct k_stack_t*stack){
 	uint32_t flags=(uint32_t)stack->ss_flags;
-	if(flags&~(SS_DISABLE|SS_AUTODISARM|SS_ONSTACK))return EINVAL;
-	if(flags&SS_DISABLE)return flags&SS_ONSTACK?EINVAL:0;
+	uint32_t mode=flags&~SS_AUTODISARM;
+	if(mode!=0&&mode!=SS_ONSTACK&&mode!=SS_DISABLE)return EINVAL;
+	if(mode==SS_DISABLE)return 0;
 	if(stack->ss_size<SIGNAL_STACK_MIN)return ENOMEM;
 	if(stack->ss_sp<VIRT_USER_START||stack->ss_sp>=VIRT_USER_END||
 		stack->ss_size>VIRT_USER_END-stack->ss_sp)return EINVAL;
@@ -29,7 +34,7 @@ static int stack_valid(const struct k_stack_t*stack){
 static void stack_apply(signal_state*s,const struct k_stack_t*stack){
 	if(stack->ss_flags&SS_DISABLE){
 		s->alt_sp=s->alt_size=0;
-		s->alt_flags=SS_DISABLE;
+		s->alt_flags=(uint32_t)stack->ss_flags;
 	}else{
 		s->alt_sp=stack->ss_sp,s->alt_size=stack->ss_size;
 		s->alt_flags=stack->ss_flags&SS_AUTODISARM;
@@ -48,7 +53,6 @@ intn_t signal_sys_sigaltstack(uintn_t input,uintn_t output){
 	if(input){
 		if(mm_copy_from_user(t->mm,&next,input,sizeof(next)))return -EFAULT;
 		if(active)return -EPERM;
-		if(next.ss_flags&SS_ONSTACK)return -EINVAL;
 		int r=stack_valid(&next);
 		if(r)return -r;
 	}
@@ -265,12 +269,14 @@ intn_t signal_sys_rt_sigreturn(void){
 		log_warn("cannot read the signal frame at 0x%"FMT_HN,sp);
 		signal_terminate(SIGSEGV);
 	}
-#if defined(HAVE_cpu_context_x86_64)
+#if defined(HAVE_cpu_context_x86_64)||defined(HAVE_cpu_context_riscv)
 	if(!signal_frame_valid(f,sp)){
 		free(f);
 		signal_terminate(SIGSEGV);
 	}
+#if defined(HAVE_cpu_context_x86_64)
 	f->uc.uc_mcontext.fpstate=sp+offsetof(struct rt_sigframe,fpstate);
+#endif
 #endif
 	if(stack_valid(&f->uc.uc_stack)){free(f);signal_terminate(SIGSEGV);}
 	signal_frame_restore(f,t->trap_ctx);

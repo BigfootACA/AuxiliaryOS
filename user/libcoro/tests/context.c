@@ -3,9 +3,11 @@
 #include<errno.h>
 #include<netdb.h>
 #include<stdio.h>
+#include<string.h>
 #include<stdlib.h>
 #include<unistd.h>
 #include<sys/wait.h>
+#include<signal.h>
 #include"../context.h"
 
 static coro_context caller,child;
@@ -69,7 +71,11 @@ static void error_entry(void*arg){
 	}
 }
 
-int main(void){
+int main(int argc,char**argv){
+	if(argc>1&&!strcmp(argv[1],"--altstack-default")){
+		stack_t s;
+		return sigaltstack(NULL,&s)<0||s.ss_sp||s.ss_size||s.ss_flags!=SS_DISABLE;
+	}
 	unsigned original=fp_get(),fp;
 	child_fp=original;
 #if defined(__aarch64__)
@@ -79,7 +85,9 @@ int main(void){
 #else
 	fp=(original&~(7U<<5))|(2U<<5);
 #endif
-	if(coro_supported()<0||__coro_stack_create(&stack,CORO_STACK_DEFAULT)<0)return 1;
+	if(coro_supported()<0||__coro_stack_create(&stack,CORO_STACK_DEFAULT)<0){
+		printf("FAIL: coro context setup (errno %d)\n",errno);return 1;
+	}
 	__coro_context_init(&child,&stack,entry,&stack);
 	int failed=0;
 	for(unsigned i=0;i<100000;i++){

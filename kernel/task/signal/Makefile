@@ -8,4 +8,5 @@ else ifeq ($(ARCH),x86_64)
 target-kernel-task-signal += $(O)/kernel/task/signal/frame-x86_64.c.o
 else ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-task-signal += $(O)/kernel/task/signal/frame-riscv.c.o
+target-kernel-task-signal += $(O)/kernel/task/signal/fp-riscv.S.o
 endif
