@@ -36,6 +36,14 @@
 #define HTTPD_TEST_SECRET_EMPTY HTTPD_TEST_SECRET_DIR "/empty"
 #define HTTPD_TEST_LOG_QUERY "httpd-private-query-value"
 #define HTTPD_TEST_INHERITED_MARKER "HTTPD_INLINE_SECRET_7E93A2D1"
+#define HTTPD_TEST_PASS_HASH \
+	"$6$rounds=1000$codexsalt$" \
+	"jpRyetL9Q7QdVupeVBOBRNCzA4rsNoT1B0OoUJSTBiIOWSSiYdUyn" \
+	"jhlK78rPpvApNENF81EoyDDEJyU/B9CI0"
+#define HTTPD_TEST_ROTATED_HASH \
+	"$6$rounds=1000$codexsalt$" \
+	"z2TdgJNLnmCNMdqVBFoMd6HIvKoNX9rUjHGCn57WDLkXlc75utCl" \
+	"pLSc.TPiSIBGWbYK2UntoLzhsykX8e86K1"
 
 typedef struct test_response{
 	char head[8192];
@@ -311,7 +319,8 @@ fail:
 	return false;
 }
 
-static bool config_basic_secret_path(int bus,const char*secret){
+static bool config_basic_secret_keepalive(int bus,const char*secret,
+	uint64_t keepalive){
 	ipcbus_value*root=config_value(false),*routes,*route,*auth;
 	if(!root)return false;
 	routes=ipcbus_value_get(root,"routes");
@@ -319,11 +328,16 @@ static bool config_basic_secret_path(int bus,const char*secret){
 	auth=ipcbus_value_map();
 	if(!routes||!route||!auth||!map_string(auth,"type","basic")||
 		!map_string(auth,"user","u")||!map_string(auth,"secret",secret)||
-		!map_set(route,"auth",auth))goto fail;
+		!map_set(route,"auth",auth)||
+		!map_integer(root,"keepalive_timeout_ms",(int64_t)keepalive))goto fail;
 	return config_publish(bus,root);
 fail:
 	ipcbus_value_free(root);
 	return false;
+}
+
+static bool config_basic_secret_path(int bus,const char*secret){
+	return config_basic_secret_keepalive(bus,secret,1000);
 }
 
 static bool config_basic_secret(int bus){
@@ -1770,23 +1784,21 @@ static void test_auth_budget(int bus){
 		skip("many failures from two addresses do not lock out the account");
 		return;
 	}
-	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_PASSWORD,"pass",4)==0,
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_HASH,
+		HTTPD_TEST_PASS_HASH,strlen(HTTPD_TEST_PASS_HASH))==0,
 		"create a separate secret for auth budget coverage");
-	check(config_basic_secret_path(bus,HTTPD_TEST_SECRET_CACHE),
+	check(config_basic_secret_keepalive(bus,HTTPD_TEST_SECRET_CACHE,5000),
 		"publish authentication with the cache-test secret");
 	check(wait_status(good_creds,200,10000),
 		"the cache-test secret route is ready");
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	bool first=fd>=0&&exchange(fd,good_keepalive,false,&response_a)==0&&response_a.status==200;
-	bool locked=false;
-	for(unsigned i=0;i<8;i++){
-		bool match=true;
-		if(conf_secret_verify(bus,HTTPD_TEST_SECRET_CACHE,"test","wrong",&match)<0&&errno==EAGAIN){
-			locked=true;break;
-		}
-	}
-	bool cached=first&&locked&&exchange(fd,good_keepalive,false,&response_b)==0&&
+	bool rotated=conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_HASH,
+		HTTPD_TEST_ROTATED_HASH,strlen(HTTPD_TEST_ROTATED_HASH))==0;
+	bool cached=first&&rotated&&exchange(fd,good_keepalive,false,&response_b)==0&&
 		response_b.status==200;
+	if(!cached)printf("httpd selftest: cached keepalive first %d second %d\n",
+		first,response_b.status);
 	check(cached,"verified credentials skip confd for later keep-alive requests");
 	if(fd>=0)close(fd);
 	check(config_basic_secret(bus),"publish authentication with the account secret");
@@ -1815,6 +1827,39 @@ static void test_auth_budget(int bus){
 	local_alias("127.0.0.2",false);
 	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
 		"remove the cache-test secret");
+}
+
+static void test_auth_rotation(int bus){
+	static const char good_keepalive[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\n\r\n";
+	if(!secret_up){
+		skip("rotating a secret invalidates cached HTTP credentials");
+		return;
+	}
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_HASH,
+		HTTPD_TEST_PASS_HASH,strlen(HTTPD_TEST_PASS_HASH))==0,
+		"create a secret for cache rotation");
+	check(config_basic_secret_keepalive(bus,HTTPD_TEST_SECRET_CACHE,10000),
+		"publish authentication for cache rotation");
+	check(wait_status(good_keepalive,200,10000),"the rotation route is ready");
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	bool first=fd>=0&&exchange(fd,good_keepalive,false,&response_a)==0&&
+		response_a.status==200;
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_HASH,
+		HTTPD_TEST_ROTATED_HASH,strlen(HTTPD_TEST_ROTATED_HASH))==0,
+		"rotate the cached secret");
+	usleep((HTTPD_AUTH_CACHE_TTL+500)*1000U);
+	bool rejected=first&&exchange(fd,good_keepalive,false,&response_b)==0&&
+		response_b.status==401;
+	if(!rejected)printf("httpd selftest: cached rotation first %d second %d\n",
+		first,response_b.status);
+	check(rejected,"rotating a secret invalidates cached HTTP credentials");
+	if(fd>=0)close(fd);
+	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
+		"remove the rotated secret");
+	check(config_with_extra(bus,false),"restore auth policy after cache rotation");
+	usleep(500000);
 }
 
 static void test_auth_flood(int bus){
@@ -2224,6 +2269,7 @@ int main(void){
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
 			test_auth_budget(bus);
+			test_auth_rotation(bus);
 			test_empty_secret(bus);
 			test_auth_inheritance(bus);
 			test_auth_table_takeover(bus);

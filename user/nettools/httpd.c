@@ -69,6 +69,7 @@ struct httpd_connection{
 	size_t body_sent,request_count;
 	bool eof,chunked_input;
 	unsigned char auth_digest[32];
+	uint64_t auth_cached_at;
 	bool auth_cached;
 };
 
@@ -756,13 +757,16 @@ done:
 static bool auth_cache_matches(const httpd_connection*connection,const httpd_auth*auth,
 	const httpd_request*request){
 	unsigned char digest[32];
-	return connection->auth_cached&&auth_digest(auth,request,digest)&&
+	uint64_t now=monotonic_ms();
+	return connection->auth_cached&&now-connection->auth_cached_at<HTTPD_AUTH_CACHE_TTL&&
+		auth_digest(auth,request,digest)&&
 		!memcmp(connection->auth_digest,digest,sizeof(digest));
 }
 
 static void auth_cache_store(httpd_connection*connection,const httpd_auth*auth,
 	const httpd_request*request){
 	connection->auth_cached=auth_digest(auth,request,connection->auth_digest);
+	connection->auth_cached_at=connection->auth_cached?monotonic_ms():0;
 }
 
 static int hex_value(unsigned char c){

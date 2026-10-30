@@ -51,6 +51,7 @@
 #define HTTPD_AUTH_FAILURES 2U
 #define HTTPD_AUTH_BUDGETS 16U
 #define HTTPD_AUTH_VERIFY_BUDGET 48U
+#define HTTPD_AUTH_CACHE_TTL 5000U
 #define HTTPD_AUTH_WINDOW 60000U
 
 typedef struct httpd_header{
