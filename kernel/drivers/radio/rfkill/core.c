@@ -17,6 +17,7 @@
 
 static spinlock rfkill_devices_lock=spinlock_initiator;
 static rfkill*rfkill_devices;
+static unsigned rfkill_next_id=1;
 
 static const char*const rfkill_type_names[]={
 	[RFKILL_TYPE_ALL]="all",
@@ -65,6 +66,8 @@ int rfkill_register(rfkill*rfk){
 		return EEXIST;
 	}
 	rfk->registering=true,rfk->unregistering=false,rfk->users=0;
+	rfk->id=rfkill_next_id++;
+	if(!rfk->id)rfk->id=rfkill_next_id++;
 	rfk->next=rfkill_devices,rfkill_devices=rfk;
 	spinlock_unlock(&rfkill_devices_lock);
 	r=mutex_lock(&rfk->lock);
@@ -90,6 +93,7 @@ int rfkill_register(rfkill*rfk){
 		__atomic_store_n(&rfk->registered,true,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&rfkill_devices_lock);
+	if(!r)rfkill_ipcbus_added(rfk);
 	return r;
 }
 
@@ -131,6 +135,7 @@ int rfkill_unregister(rfkill*rfk){
 	rfk->next=NULL,rfk->unregistering=false;
 	__atomic_store_n(&rfk->registered,false,__ATOMIC_RELEASE);
 	spinlock_unlock(&rfkill_devices_lock);
+	rfkill_ipcbus_removed(rfk);
 	return 0;
 retry:
 	(void)rfkill_sysfs_add(rfk);
@@ -148,8 +153,13 @@ int rfkill_set_block(rfkill*rfk,bool blocked){
 	if(!rfk->registered||rfk->unregistering)r=ENODEV;
 	else if(rfk->blocked==blocked)r=0;
 	else{
+		bool changed;
 		r=rfk->ops->set_block(rfk,blocked);
+		changed=!r&&rfk->blocked!=blocked;
 		if(!r)rfk->blocked=blocked;
+		mutex_unlock(&rfk->lock);
+		if(changed)rfkill_ipcbus_changed(rfk);
+		return r;
 	}
 	mutex_unlock(&rfk->lock);
 	return r;
@@ -180,6 +190,39 @@ rfkill*rfkill_find_by_name(const char*name){
 	}
 	spinlock_unlock(&rfkill_devices_lock);
 	return rfk;
+}
+
+rfkill*rfkill_find_by_id(unsigned id){
+	rfkill*rfk;
+	spinlock_lock(&rfkill_devices_lock);
+	for(rfk=rfkill_devices;rfk;rfk=rfk->next)
+		if(rfk->registered&&!rfk->unregistering&&rfk->id==id)break;
+	if(rfk){
+		if(rfk->users==UINT_MAX){
+			rfk=NULL;
+			errno=EOVERFLOW;
+		}else rfk->users++;
+	}
+	spinlock_unlock(&rfkill_devices_lock);
+	return rfk;
+}
+
+size_t rfkill_snapshot(rfkill_info*items,size_t capacity){
+	size_t count=0;
+	spinlock_lock(&rfkill_devices_lock);
+	for(rfkill*rfk=rfkill_devices;rfk;rfk=rfk->next){
+		if(!rfk->registered||rfk->unregistering)continue;
+		if(count==capacity){
+			count++;
+			break;
+		}
+		items[count++]=(rfkill_info){
+			.id=rfk->id,.name=rfk->name,.type=rfk->type,
+			.blocked=rfk->blocked
+		};
+	}
+	spinlock_unlock(&rfkill_devices_lock);
+	return count;
 }
 
 int rfkill_put(rfkill*rfk){
