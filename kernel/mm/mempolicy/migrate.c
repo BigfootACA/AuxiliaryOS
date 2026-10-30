@@ -17,6 +17,10 @@ typedef struct migration_alias{
 
 static mutex migration_lock=mutex_initiator("numa-migration");
 
+static bool alias_excluded(const vm_area*a){
+	return a->flags&(VM_PINNED|VM_PINNED_CACHE|VM_LOCKED|VM_PFNMAP);
+}
+
 static page*alloc_migration_page(int nid){
 	nodemask_t one;
 	if(nid==NUMA_NO_NODE)
@@ -61,6 +65,17 @@ static int collect_aliases(
 	size_t capacity,size_t*found,file**shmem,bool*has_target,
 	mm_struct*target,uintn_t target_va,bool*has_shared
 ){
+	/*
+	 * Every page-table update takes the owning mm->lock: faults and
+	 * population, unmap/remap/protect, and file-backed invalidation all
+	 * run through that lock. The caller holds every snapshot mm->lock,
+	 * so this walk and the later verification see a stable set of
+	 * aliases. Holes are not aliases; the page reference count is the
+	 * backstop for mappings outside mm->areas (cache, pinned or DMA
+	 * users), which makes the final expected count mismatch and fails
+	 * the move with EBUSY instead of leaving a stale mapping behind.
+	 * Pinned, mlocked, device and non-linear mappings are never moved.
+	 */
 	size_t total=0;
 	*shmem=NULL;
 	*has_target=false;
@@ -68,20 +83,29 @@ static int collect_aliases(
 	for(size_t mi=0;mi<count;mi++)for(list*l=list_first(mms[mi]->areas);l;l=list_next(l)){
 		uintn_t va;
 		container_val(a,l,vm_area,node);
-		if(a->flags&(VM_PINNED|VM_LOCKED|VM_PFNMAP))continue;
+		if(alias_excluded(a))continue;
 		for(va=a->start;va<a->end;){
 			uint8_t level=0;
 			table_desc*d=mmu_lookup_map_in(mms[mi]->root,va,&level);
 			if(d&&d->valid&&level==3&&phys_to_page(ADDR_FROM_PAGE(d->page))==old){
-				if(total==capacity)return E2BIG;
+				if(total==capacity){
+					*found=total;
+					return E2BIG;
+				}
 				aliases[total++]=(migration_alias_t){
 					.mm=mms[mi],.area=a,.va=va,
 				};
 				if(has_bit(a->flags,VM_SHARED))*has_shared=true;
 				if(mms[mi]==target&&va==target_va)*has_target=true;
 				if(a->backing)if(has_bit(a->flags,VM_SHARED)){
-					if(!shmem_file_is(a->backing))return ENOTSUP;
-					if(*shmem&&*shmem!=a->backing)return EXDEV;
+					if(!shmem_file_is(a->backing)){
+						*found=total;
+						return ENOTSUP;
+					}
+					if(*shmem&&*shmem!=a->backing){
+						*found=total;
+						return EXDEV;
+					}
 					*shmem=a->backing;
 				}
 			}
@@ -92,12 +116,30 @@ static int collect_aliases(
 	return 0;
 }
 
-static void rollback_aliases(migration_alias_t*aliases,size_t count,page*old){
+static void rollback_aliases(
+	migration_alias_t*aliases,size_t count,page*old,page*new
+){
+	/*
+	 * Only permissions and page-table entries change before the commit
+	 * point, so putting the old page back in every slot restores the
+	 * mappings. The alias list was gathered before the address spaces
+	 * were unlocked, so a concurrent unmap may have freed the VMA and
+	 * left a different page or a hole here. Revalidate both under the
+	 * lock and only undo a slot this migration still owns.
+	 */
 	for(size_t i=0;i<count;i++){
 		migration_alias_t*alias=&aliases[i];
+		vm_area*a=find_area_locked(alias->mm,alias->va);
+		uint8_t level=0;
+		table_desc*d=a?mmu_lookup_map_in(
+			alias->mm->root,alias->va,&level
+		):NULL;
+		if(!a||!d||!d->valid||level!=3)continue;
+		page*current=phys_to_page(ADDR_FROM_PAGE(d->page));
+		if(current!=old&&current!=new)continue;
 		mmu_map_virt_to_phy(
 			alias->mm->root,alias->va,page_to_phys(old),PAGE_SIZE,
-			prot_to_type(alias->area->prot),migration_flags(alias->area)
+			prot_to_type(a->prot),migration_flags(a)
 		);
 		arch_flush_tlb_after_map(alias->va);
 	}
@@ -158,6 +200,7 @@ int mm_migrate_user_page_to(
 	page*old=NULL,*new=NULL;
 	file*shmem=NULL;
 	size_t mm_count=0,alias_count=0,capacity=0,expected=0;
+	size_t expected_aliases=0;
 	uintn_t va=round_down(address,PAGE_SIZE),owner_va=0;
 	mm_struct*owner=NULL;
 	int refs=0,object_pages=0,error=0;
@@ -202,6 +245,7 @@ int mm_migrate_user_page_to(
 		if(object_pages>1){error=EIO;goto migrate_done;}
 	}
 	expected=alias_count+(size_t)object_pages;
+	expected_aliases=alias_count;
 	if(page_ref_read(old)!=refs||(size_t)refs!=expected+1U){
 		error=EBUSY;
 		goto migrate_done;
@@ -228,8 +272,12 @@ int mm_migrate_user_page_to(
 		mms,mm_count,old,aliases,capacity,&verify_count,&verify_shmem,
 		&verify_target,mm,va,&verify_shared
 	);
-	if(error)goto migrate_done;
-	if(verify_count!=alias_count||verify_shmem!=shmem||
+	if(error){
+		alias_count=MAX(alias_count,verify_count);
+		goto migrate_done;
+	}
+	alias_count=verify_count;
+	if(verify_count!=expected_aliases||verify_shmem!=shmem||
 		verify_target!=target||verify_shared!=shared||
 		page_ref_read(old)!=refs||(size_t)refs!=expected+1U){
 		error=EBUSY;
@@ -264,7 +312,7 @@ int mm_migrate_user_page_to(
 	migration_stats(1);
 	flush=true;
 	migrate_done:
-	if(error&&protected)rollback_aliases(aliases,alias_count,old);
+	if(error&&protected)rollback_aliases(aliases,alias_count,old,new);
 	end_notifications(aliases,notifications);
 	if(locked)unlock_address_spaces(mms,mm_count);
 	if(error&&protected)flush=true;

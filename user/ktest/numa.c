@@ -936,6 +936,80 @@ static void test_shared_migration(unsigned nodes){
 	munmap(p,PAGE_SIZE);
 }
 
+static void migration_race_fault(int fd,unsigned char*inherited){
+	munmap(inherited,4*PAGE_SIZE);
+	for(unsigned i=0;i<300;i++){
+		unsigned char*p=mmap(NULL,PAGE_SIZE,PROT_READ,MAP_SHARED,fd,0);
+		if(p==MAP_FAILED)_exit(1);
+		if(p[0]!=0x5a||munmap(p,PAGE_SIZE))_exit(2);
+	}
+	_exit(0);
+}
+
+static void migration_race_truncate(int fd,unsigned char*inherited){
+	munmap(inherited,4*PAGE_SIZE);
+	for(unsigned i=0;i<80;i++)
+		if(ftruncate(fd,3*PAGE_SIZE)||ftruncate(fd,4*PAGE_SIZE))_exit(1);
+	_exit(0);
+}
+
+static void test_migration_race(unsigned nodes){
+	unsigned char*p;
+	unsigned char*verify;
+	void*page;
+	int fd,node=-1,target,status=0,move_status=0;
+	pid_t fault,trim;
+	if(nodes<2)return;
+	fd=memfd_create("ktest-numa-race",0);
+	if(fd<0||ftruncate(fd,4*PAGE_SIZE)){
+		check(false,"create a shared object for migration race tests");
+		if(fd>=0)close(fd);
+		return;
+	}
+	p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(p==MAP_FAILED){
+		check(false,"map the migration race object");
+		close(fd);
+		return;
+	}
+	p[0]=0x5a;
+	p[PAGE_SIZE]=0x3c;
+	p[2*PAGE_SIZE]=0x1e;
+	fault=fork();
+	if(fault==0)migration_race_fault(fd,p);
+	trim=fork();
+	if(trim==0)migration_race_truncate(fd,p);
+	page=p;
+	for(unsigned i=0;i<200;i++){
+		if(!get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE))
+			target=node?0:1;
+		else target=0;
+		(void)move_pages(&page,1,&target,&move_status,MPOL_MF_MOVE_ALL);
+	}
+	check(fault>0&&waitpid(fault,&status,0)==fault&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),
+		"concurrent shared faults and unmaps survive page migration");
+	check(trim>0&&waitpid(trim,&status,0)==trim&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"concurrent shared truncation survives page migration");
+	check(ftruncate(fd,4*PAGE_SIZE)==0,"restore the shared object size");
+	verify=mmap(NULL,3*PAGE_SIZE,PROT_READ,MAP_SHARED,fd,0);
+	if(verify==MAP_FAILED)
+		check(false,"map the shared object after migration races");
+	else{
+		check(verify[0]==0x5a&&verify[PAGE_SIZE]==0x3c&&
+			verify[2*PAGE_SIZE]==0x1e,
+			"migration races preserve shared page contents");
+		if(verify[0]!=0x5a||verify[PAGE_SIZE]!=0x3c||
+			verify[2*PAGE_SIZE]!=0x1e)
+			printf("  race contents %02x %02x %02x\n",
+				verify[0],verify[PAGE_SIZE],verify[2*PAGE_SIZE]);
+		munmap(verify,3*PAGE_SIZE);
+	}
+	munmap(p,4*PAGE_SIZE);
+	close(fd);
+}
+
 static void test_migrate_pages_syscall(unsigned nodes){
 	uint64_t old[4]={0},new[4]={0};
 	unsigned char*p;
@@ -993,5 +1067,6 @@ void test_numa(void){
 	test_move_pages(nodes);
 	test_cow_migration(nodes);
 	test_shared_migration(nodes);
+	test_migration_race(nodes);
 	test_migrate_pages_syscall(nodes);
 }
