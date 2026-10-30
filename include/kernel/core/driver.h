@@ -18,6 +18,8 @@ extern "C"{
 typedef struct driver driver;
 typedef struct device device;
 typedef struct device_mem device_mem;
+typedef struct acpi_device acpi_device;
+typedef struct acpi_device_id acpi_device_id;
 struct driver_acpi_ops;
 typedef union device_feature device_feature;
 typedef union driver_feature driver_feature;
@@ -124,6 +126,11 @@ struct device_mem{
 #define HAVE_device_mem
 #endif
 
+struct acpi_device_id{
+	const char*hid;
+	of_match*match;
+};
+
 #if \
 	defined(HAVE_driver_type)&&\
 	defined(HAVE_size_t)&&\
@@ -144,6 +151,8 @@ struct driver{
 	driver_probe probe;
 	driver_remove remove;
 	const struct driver_acpi_ops*acpi;
+	/* Firmware IDs that bind this driver to an incoming ACPI namespace. */
+	const acpi_device_id*acpi_ids;
 	/* Optional state check before clock, power-domain and IOMMU preparation. */
 	driver_probe probe_check;
 	/* Optional parent-bus validation after an OF compatible matched. */
@@ -167,6 +176,8 @@ struct device{
 	char of[24];
 	#endif
 	device_mem*res;
+	/* Firmware identity for a device discovered outside a device tree. */
+	acpi_device*acpi;
 	const driver*driver;
 	device_feature features;
 	device_status status;
@@ -231,6 +242,7 @@ extern const driver*driver_find_by_compatible(const char*comp,int len,of_match**
 #endif
 #if defined(HAVE_fdt)&&defined(HAVE_of_match)
 extern const driver*driver_find_by_node(fdt fdt,int off,of_match**match);
+extern const driver*driver_find_by_acpi_id(const char*hid,of_match**match);
 #endif
 #if defined(HAVE_fdt)
 extern fdt device_get_fdt(device*dev);

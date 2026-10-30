@@ -67,6 +67,7 @@ struct virtio_pci{
 	uint32_t notify_multiplier;
 	int irq;
 	bool msix;
+	bool config_vector_set;
 	bool registered;
 };
 
@@ -96,6 +97,10 @@ static int region_from_cap(
 	bar_size=pci_resource_len(pdev,bar);
 	base=pci_iomap(pdev,bar);
 	if(!base||offset>bar_size||size>bar_size-offset)RET(EFAULT);
+	log_debug("%s: BAR%u %s start 0x%"FMT_H64" len 0x%"FMT_H64
+		" virt %p offset 0x%x size 0x%x",pdev->name,bar,
+		pci_resource_start(pdev,bar)?"MMIO":"unassigned",
+		pci_resource_start(pdev,bar),bar_size,base,offset,size);
 	region->base=(uint8_t*)base+offset,region->length=size;
 	return 0;
 }
@@ -109,6 +114,8 @@ static int parse_capabilities(struct virtio_pci*vp){
 		if(type<VIRTIO_PCI_CAP_COMMON_CFG||type>VIRTIO_PCI_CAP_DEVICE_CFG)continue;
 		if(length<16||cap>256-length)RET(EINVAL);
 		CHKRET(region_from_cap(vp->pdev,cap,length,&region));
+		log_debug("%s: virtio capability type %u at 0x%x",vp->pdev->name,
+			type,cap);
 		switch(type){
 			case VIRTIO_PCI_CAP_COMMON_CFG:
 				if(!vp->common.base)vp->common=region;
@@ -134,6 +141,8 @@ static int parse_capabilities(struct virtio_pci*vp){
 		log_debug("%s: missing regions common=%p notify=%p isr=%p",vp->pdev->name,vp->common.base,vp->notify.base,vp->isr.base);
 		RET(ENODEV);
 	}
+	log_debug("%s: common %p notify %p isr %p device %p",vp->pdev->name,
+		vp->common.base,vp->notify.base,vp->isr.base,vp->device.base);
 	return 0;
 }
 
@@ -142,9 +151,19 @@ static uint8_t vp_get_status(virtio_device*vdev){
 	return mmio_read8(vp->common.base+COMMON_STATUS);
 }
 
+static void vp_set_config_vector(struct virtio_pci*vp){
+	if(!vp->msix||vp->config_vector_set)return;
+	mmio_write16(vp->common.base+COMMON_MSIX_CONFIG,0);
+	if(mmio_read16(vp->common.base+COMMON_MSIX_CONFIG)!=0xffff)
+		vp->config_vector_set=true;
+}
+
 static void vp_set_status(virtio_device*vdev,uint8_t status){
 	struct virtio_pci*vp=vdev->priv;
 	mmio_write8(vp->common.base+COMMON_STATUS,status);
+	if((status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==
+		(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))
+		vp_set_config_vector(vp);
 }
 
 static uint64_t vp_get_features(virtio_device*vdev){
@@ -225,14 +244,20 @@ static int vp_read_config(
 ){
 	struct virtio_pci*vp=vdev->priv;
 	uint8_t before,after,*out=buffer;
+	uint64_t value=0;
+	size_t i;
 	if(unlikely(!buffer&&length))RET(EINVAL);
 	if(!vp->device.base)RET(ENODEV);
 	if(offset>vp->device.length||length>vp->device.length-offset)RET(EINVAL);
 	do{
 		before=mmio_read8(vp->common.base+COMMON_GENERATION);
-		for(size_t i=0;i<length;i++)out[i]=mmio_read8(vp->device.base+offset+i);
+		for(i=0;i<length;i++)out[i]=mmio_read8(vp->device.base+offset+i);
 		after=mmio_read8(vp->common.base+COMMON_GENERATION);
 	}while(before!=after);
+	for(i=0;i<length&&i<sizeof(value);i++)
+		value|=(uint64_t)out[i]<<(i*8);
+	log_debug("%s: config read offset 0x%zx length %zu generation %u value 0x%"FMT_H64,
+		vp->pdev->name,offset,length,after,value);
 	return 0;
 }
 
@@ -295,6 +320,13 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	vp->pdev=pdev,vp->irq=-1;
 	if((r=pci_enable_device(pdev))!=0)goto fail;
 	pci_set_master(pdev);
+	{
+		uint16_t command=0;
+		uint32_t bar=0;
+		(void)pci_read_config_word(pdev,PCI_COMMAND,&command);
+		(void)pci_read_config_dword(pdev,PCI_BASE_ADDRESS_0+16,&bar);
+		log_debug("%s: command 0x%x BAR4 0x%x",pdev->name,command,bar);
+	}
 	if((r=parse_capabilities(vp))!=0){
 		if(r!=ENODEV)
 			log_warn("virtio-pci: %s capability parse failed: %s",pdev->name,strerror(r));
@@ -305,17 +337,12 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	);
 	if(count!=1){
 		r=count?:ENOSPC;
+		log_debug("%s: interrupt vector allocation failed: %s",pdev->name,strerror(r));
 		goto disable;
 	}
 	vp->msix=pdev->irq_mode==PCI_IRQ_MSIX;
-	if(vp->msix){
-		/* Route device configuration changes to the same interrupt vector. */
-		mmio_write16(vp->common.base+COMMON_MSIX_CONFIG,0);
-		if(mmio_read16(vp->common.base+COMMON_MSIX_CONFIG)==0xffff){
-			r=EIO;
-			goto vectors;
-		}
-	}
+	log_debug("%s: irq %d mode %s",pdev->name,pci_irq_vector(pdev,0),
+		vp->msix?"MSI-X":pdev->irq_mode==PCI_IRQ_MSI?"MSI":"INTx");
 	vp->irq=pci_irq_vector(pdev,0);
 	if(vp->irq<0){
 		r=-vp->irq;
@@ -330,8 +357,15 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	vp->vdev.priv=vp;
 	pci_set_drvdata(pdev,vp);
 	if((r=virtio_register_device(&vp->vdev))!=0)goto irq;
+	if(vp->msix&&!vp->config_vector_set){
+		log_warn("%s: device rejects the MSI-X configuration vector",pdev->name);
+		r=EIO;
+		goto unregister;
+	}
 	vp->registered=true;
 	return 0;
+unregister:
+	(void)virtio_unregister_device(&vp->vdev);
 irq:
 	pci_set_drvdata(pdev,NULL);
 	irq_unregister_handler(vp->irq,vp_interrupt,vp);

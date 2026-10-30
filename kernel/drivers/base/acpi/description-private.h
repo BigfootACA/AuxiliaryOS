@@ -16,6 +16,9 @@
 #include<kernel/firmware/acpi-description.h>
 
 extern int acpi_driver_gsi(of_node*node,int index,uint32_t*gsi,irq_type*type);
+extern int acpi_description_adopt_pci_root(
+	acpi_description_builder*builder,const acpi_object_description*root,bool*adopted
+);
 
 #define REGISTER_DRIVER_ACPI(_key,_id,_ops) \
 	static const acpi_driver_description _key={.source=ACPI_DESCRIPTION_DRIVER,.driver_id=_id,.ops=_ops}; \

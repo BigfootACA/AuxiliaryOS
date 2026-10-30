@@ -396,6 +396,8 @@ static int vblk_probe(virtio_device*vdev){
 		block_size=vblk_le32(block_size);
 	}
 	if(unlikely(!capacity||block_size<BLOCK_SECTOR_SIZE||block_size%BLOCK_SECTOR_SIZE)){
+		log_warn("virtio-blk: invalid geometry: %"FMT_U64" sectors, logical block %u",
+			capacity,block_size);
 		r=EINVAL;
 		goto fail;
 	}

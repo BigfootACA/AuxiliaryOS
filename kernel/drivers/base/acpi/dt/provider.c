@@ -107,8 +107,13 @@ static int describe_pcie_roots(const acpi_dt_context*context,acpi_description_bu
 		object.pci_root.size=((uint64_t)bridge->last_bus-bridge->first_bus+1)<<20;
 		object.pci_root.coherent=bridge->coherent;
 		object.pci_root.described=true;
+		bool adopted;
+		int error=acpi_description_adopt_pci_root(builder,&object,&adopted);
+		if(error)return error;
+		/* The raw AML above already declares this bridge and its windows. */
+		if(adopted)continue;
 		acpi_object_token token;
-		int error=acpi_description_add(builder,&object,&token);
+		error=acpi_description_add(builder,&object,&token);
 		/* A host driver that describes its own bridge already feeds MCFG. */
 		if(error==EEXIST||error==EADDRINUSE)continue;
 		if(error)return error;

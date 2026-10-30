@@ -155,3 +155,26 @@ int acpi_description_seal(acpi_description_builder*builder){
 	mutex_unlock(&builder->lock);
 	return error;
 }
+
+int acpi_description_adopt_pci_root(
+	acpi_description_builder*builder,const acpi_object_description*root,bool*adopted
+){
+	if(!builder||!root||!adopted||root->kind!=ACPI_OBJECT_PCI_ROOT)return EINVAL;
+	*adopted=false;
+	mutex_lock_uninterruptible(&builder->lock);
+	int error=builder->sealed?EBUSY:0;
+	for(unsigned i=0;!error&&i<builder->count;i++){
+		acpi_object_entry*entry=builder->entries[i];
+		if(!entry->assigned||entry->object.kind!=ACPI_OBJECT_PCI_ROOT)continue;
+		acpi_object_description*candidate=&entry->object;
+		if(candidate->pci_root.segment!=root->pci_root.segment||
+			candidate->pci_root.first_bus!=root->pci_root.first_bus||
+			candidate->pci_root.last_bus!=root->pci_root.last_bus||
+			candidate->pci_root.ecam!=root->pci_root.ecam)continue;
+		candidate->pci_root.described=true;
+		*adopted=true;
+		break;
+	}
+	mutex_unlock(&builder->lock);
+	return error;
+}

@@ -357,6 +357,9 @@ extern struct device*pci_dma_device(const pci_dev*dev);
 extern int pci_msi_controller_register(
 	void*fdt,int node,const struct pci_msi_ops*ops,void*data
 );
+extern int pci_msi_controller_register_acpi(
+	const struct pci_msi_ops*ops,void*data
+);
 extern int pci_msi_controller_unregister(void*fdt,int node);
 extern int pci_msi_host_register(pci_host_bridge*host,const struct pci_msi_ops*ops,void*data);
 extern int pci_msi_controller_alloc(

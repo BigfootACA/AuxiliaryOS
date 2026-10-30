@@ -31,6 +31,7 @@ struct msi_controller{
 	unsigned refs;
 	unsigned active_vectors;
 	bool registered;
+	bool acpi;
 };
 
 static struct msi_controller*controllers;
@@ -62,6 +63,25 @@ int pci_msi_controller_register(
 	spinlock_lock(&msi_lock);
 	for(struct msi_controller*i=controllers;i;i=i->next)
 		if(i->tree==tree&&i->node==node){
+			spinlock_unlock(&msi_lock);
+			free(c);
+			RET(EEXIST);
+		}
+	c->next=controllers,controllers=c;
+	spinlock_unlock(&msi_lock);
+	return 0;
+}
+
+int pci_msi_controller_register_acpi(
+	const struct pci_msi_ops*ops,void*data
+){
+	struct msi_controller*c;
+	if(unlikely(!ops||!ops->alloc||!ops->free))RET(EINVAL);
+	if(unlikely(!(c=zalloc(sizeof(*c)))))RET(ENOMEM);
+	c->node=-1,c->ops=ops,c->data=data,c->registered=true,c->acpi=true;
+	spinlock_lock(&msi_lock);
+	for(struct msi_controller*i=controllers;i;i=i->next)
+		if(i->acpi){
 			spinlock_unlock(&msi_lock);
 			free(c);
 			RET(EEXIST);
@@ -159,6 +179,7 @@ void pci_msi_controller_free(void*tree,int node,unsigned irq){
 
 static struct msi_controller*resolve_msi(pci_dev*dev,uint32_t*devid){
 	pci_host_bridge*host=dev->bus->domain->host;
+	uint32_t rid=((uint32_t)dev->bus->number<<8)|dev->devfn;
 	spinlock_lock(&msi_lock);
 	for(struct msi_controller*c=controllers;c;c=c->next)if(c->host==host&&c->registered){
 		if(c->refs==UINT_MAX){spinlock_unlock(&msi_lock);return NULL;}
@@ -167,10 +188,18 @@ static struct msi_controller*resolve_msi(pci_dev*dev,uint32_t*devid){
 		spinlock_unlock(&msi_lock);
 		return c;
 	}
+	if(!host->of_fdt||host->of_node<0){
+		for(struct msi_controller*c=controllers;c;c=c->next)if(c->acpi&&c->registered){
+			if(c->refs==UINT_MAX)break;
+			c->refs++;
+			*devid=rid;
+			spinlock_unlock(&msi_lock);
+			return c;
+		}
+	}
 	spinlock_unlock(&msi_lock);
 	fdt tree=host->of_fdt;
 	const fdt32_t*map,*mask,*parent;
-	uint32_t rid=((uint32_t)dev->bus->number<<8)|dev->devfn;
 	uint32_t rid_mask=0xffff;
 	int len,node;
 	if(!tree||host->of_node<0)return NULL;

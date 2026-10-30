@@ -23,6 +23,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/firmware/acpi-input.h>
 #include<kernel/pci/pci.h>
 
 struct pci_config_mode{
@@ -37,6 +38,7 @@ struct pci_ecam{
 	uint8_t*base;
 	uint64_t size;
 	bool host_registered;
+	bool acpi;
 };
 
 static const struct pci_config_mode pci_cam_mode={
@@ -94,6 +96,18 @@ static int ecam_write(
 		default:RET(EINVAL);
 	}
 	return 0;
+}
+
+static int ecam_map_irq(pci_dev*dev){
+	uint8_t pin;
+	unsigned irq;
+	if(!dev||!dev->bus||!dev->bus->domain||!dev->bus->domain->host||
+		!dev->bus->domain->host->dev||!dev->bus->domain->host->dev->acpi)return -1;
+	if(pci_read_config_byte(dev,PCI_INTERRUPT_PIN,&pin)||pin<1||pin>4)return -1;
+	uint32_t address=((uint32_t)PCI_SLOT(dev->devfn)<<16)|PCI_FUNC(dev->devfn);
+	if(acpi_pci_route_irq(dev->bus->domain->host->dev->acpi,
+		address,pin-1,&irq))return -1;
+	return (int)irq;
 }
 
 static bool apply_cells(const fdt32_t*c,unsigned count,uint64_t*value){
@@ -167,6 +181,57 @@ static int pci_ecam_probe(device*dev){
 	if(unlikely(!dev||!dev->data))RET(EINVAL);
 	ecam=dev->data;
 	memzero(ecam,sizeof(*ecam));
+	if(dev->acpi){
+		uint16_t segment;
+		uint8_t bus_start,bus_end;
+		uint64_t base;
+		device_mem*ecam_mem;
+		unsigned index=0;
+		int error;
+		do{
+			error=acpi_pci_mcfg_get(index++,&base,&segment,&bus_start,&bus_end);
+		}while(!error&&segment!=(uint16_t)dev->acpi->uid);
+		if(error||segment!=(uint16_t)dev->acpi->uid)RET(ENODEV);
+		ecam->mode=&pci_ecam_mode;
+		ecam->size=((uint64_t)bus_end-bus_start+1)<<ecam->mode->bus_shift;
+		if(!ecam->size||base>UINTPTR_MAX||ecam->size>UINTN_MAX||
+			base>UINTPTR_MAX-ecam->size)RET(EOVERFLOW);
+		if(!(ecam_mem=device_mem_add(dev,(uintptr_t)base,(uintn_t)ecam->size)))
+			RET(errno?:ENOMEM);
+		ecam->base=(uint8_t*)(uintptr_t)ecam_mem->base;
+		ecam->acpi=true;
+		ecam->host.bus_start=bus_start;
+		ecam->host.bus_end=bus_end;
+		ecam->host.dev=dev,ecam->host.sysdata=ecam;
+		ecam->host.cfg_size=ecam->mode->config_size;
+		ecam->host.ecam=ecam_mem->real;
+		ecam->host.domain.number=segment;
+		ecam->host.ops.read=ecam_read,ecam->host.ops.write=ecam_write;
+		ecam->host.ops.map_irq=ecam_map_irq;
+		ecam->host.of_fdt=NULL,ecam->host.of_node=-1;
+		for(unsigned i=0;i<dev->acpi->resource_count;i++){
+			const struct acpi_input_resource*resource=&dev->acpi->resource[i];
+			struct pci_window*w;
+			uint64_t cpu;
+			if(resource->kind!=ACPI_INPUT_RESOURCE_IO&&
+				resource->kind!=ACPI_INPUT_RESOURCE_MEMORY)continue;
+			if(resource->base>UINT64_MAX-resource->translation)RET(EOVERFLOW);
+			cpu=resource->base+resource->translation;
+			if(ecam->host.window_count==PCI_MAX_WINDOWS)RET(E2BIG);
+			w=&ecam->host.windows[ecam->host.window_count++];
+			w->bus_start=resource->base;
+			w->cpu_start=cpu,w->size=resource->length;
+			w->flags=resource->kind==ACPI_INPUT_RESOURCE_IO?
+				PCI_RESOURCE_IO:PCI_RESOURCE_MEM;
+			dev_debug(dev,"PCI window %s bus 0x%"FMT_H64" cpu 0x%"FMT_H64"+0x%"FMT_H64,
+				resource->kind==ACPI_INPUT_RESOURCE_IO?"I/O":"memory",
+				resource->base,cpu,resource->length);
+		}
+		CHKRET(pci_register_host_bridge(&ecam->host));
+		ecam->host_registered=true;
+		dev_info(dev,"PCI ECAM domain %u, buses %u-%u",segment,bus_start,bus_end);
+		return 0;
+	}
 	tree=of_node_get_fdt(&dev->of);
 	if(unlikely(!tree))RET(ENODEV);
 	ecam->mode=dev->of.match?dev->of.match->data:NULL;
@@ -220,6 +285,12 @@ static of_match pci_ecam_of_match[]={
 	{NULL,NULL},
 };
 
+static const acpi_device_id pci_ecam_acpi_match[]={
+	{"PNP0A03",NULL},
+	{"PNP0A08",NULL},
+	{NULL,NULL},
+};
+
 #ifdef ACPI_DT_HOST
 ACPI_DRIVER_HOST(pci_ecam_acpi,pci_ecam_of_match,false);
 #else
@@ -234,6 +305,7 @@ static driver pci_ecam_driver={
 	.probe     = pci_ecam_probe,
 	.remove    = pci_ecam_remove,
 	.of        = pci_ecam_of_match,
+	.acpi_ids  = pci_ecam_acpi_match,
 	.features  = {.mmio=true},
 };
 

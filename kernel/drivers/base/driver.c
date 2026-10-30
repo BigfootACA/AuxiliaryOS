@@ -194,6 +194,20 @@ const driver*driver_find_by_compatible(const char*comp,int len,of_match**match){
 	return best->driver;
 }
 
+const driver*driver_find_by_acpi_id(const char*hid,of_match**match){
+	if(!hid||!hid[0])return NULL;
+	FOREACH_INITDATA(INITDATA_DRIVER,item){
+		const driver*driver=item.data->value;
+		if(!driver||driver->features.describe_only||!driver->acpi_ids)continue;
+		for(const acpi_device_id*id=driver->acpi_ids;id->hid;id++){
+			if(strcmp(id->hid,hid))continue;
+			if(match)*match=id->match;
+			return driver;
+		}
+	}
+	return NULL;
+}
+
 const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 	int i,r,cnt;
 	const char*comp;
@@ -269,6 +283,12 @@ static int driver_call_probe_unlocked(device*dev,bool*admitted){
 	*admitted=true;
 	probe_step(dev,"interrupt-parent");
 	if(dev->driver->features.irq){
+		/* ACPI GSIs are dispatched by the primary controller rather than a
+		 * device-tree interrupt-parent link. */
+		if(dev->acpi){
+			if(!irq_is_ready())RET(EPROBE_DEFER);
+			goto irq_ready;
+		}
 		/* IRQ consumers must not register against an uninitialised domain.
 		 * Resolve the DT parent to a device so probe order follows the actual
 		 * hardware topology rather than the FDT traversal order. */
@@ -282,6 +302,7 @@ static int driver_call_probe_unlocked(device*dev,bool*admitted){
 			RET(EPROBE_DEFER);
 		}
 	}
+irq_ready:
 	dev_verbose(dev,"probe irq prerequisites ready");
 	probe_step(dev,"clock-defaults");
 	if((r=clk_set_defaults(dev,false))!=0){

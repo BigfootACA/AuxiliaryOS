@@ -9,6 +9,7 @@ target-kernel-drivers-base += $(O)/kernel/drivers/base/mfd.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/observation.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/root.c.o
 include $(TOPDIR)/kernel/drivers/base/of/Makefile
+include $(TOPDIR)/kernel/drivers/base/fwnode/Makefile
 include $(TOPDIR)/kernel/drivers/base/dma/Makefile
 ifneq ($(filter-out riscv64 riscv32,$(ARCH)),)
 include $(TOPDIR)/kernel/drivers/base/acpi/Makefile
