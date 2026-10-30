@@ -327,8 +327,9 @@ bool ipv4_address_usable(uint32_t address,unsigned prefix){
 	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
 	network=host&mask;
 	broadcast=network|~mask;
-	if(prefix==31)return true;
-	return host!=network&&(prefix==32||host!=broadcast);
+	/* RFC 3021 pairs and a single-address /32 have no reserved hosts. */
+	if(prefix>=31)return true;
+	return host!=network&&host!=broadcast;
 }
 
 bool ipv4_address_on_device(net_device*dev,uint32_t address){

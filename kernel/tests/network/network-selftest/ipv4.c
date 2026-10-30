@@ -156,6 +156,9 @@ int network_selftest_ipv4(void){
 	check(ipv4_address_usable(htonl(0xc0000200U),31)&&
 		ipv4_address_usable(htonl(0xc0000201U),31),
 		"accept both addresses of an IPv4 point-to-point prefix");
+	check(ipv4_address_usable(htonl(0xc000020aU),32)&&
+		ipv4_address_usable(htonl(0xc0000200U),32),
+		"accept the only address of an IPv4 /32 prefix");
 	check(!ipv4_address_usable(htonl(0x7f000001U),8)&&
 		!ipv4_address_usable(htonl(0xe0000001U),24)&&
 		!ipv4_address_usable(htonl(0xf0000001U),24)&&
