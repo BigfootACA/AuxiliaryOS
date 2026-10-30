@@ -65,6 +65,8 @@ static int isolation_child(void){
 	if(conf_set_ns(bus,"test/owner2","/secret",ipcbus_value_int(9))>=0||errno!=EACCES)return 3;
 	if(conf_get_ns(bus,"test/owner1","/secret",&v)<0||!ipcbus_value_as_int(v,&number)||number!=7)return 4;
 	ipcbus_value_free(v);
+	if(!ns_int(bus,"test/public","/shared",21))return 5;
+	if(conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(22))>=0||errno!=EACCES)return 6;
 	return 0;
 }
 
@@ -119,7 +121,9 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	ipcbus_value_free(tombstone);tombstone=NULL;
 	check(conf_namespace_create(bus,"test/owner1",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/owner2",2002,2002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
-		conf_set_ns(bus,"test/owner1","/secret",ipcbus_value_int(7))==0,
+		conf_namespace_create(bus,"test/public",2002,2002,0777,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_set_ns(bus,"test/owner1","/secret",ipcbus_value_int(7))==0&&
+		conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(21))==0,
 		"namespace owners and modes are recorded independently");
 	fflush(stdout);child=fork();
 	if(!child)_exit(isolation_child());

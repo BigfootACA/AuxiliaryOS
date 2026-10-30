@@ -197,7 +197,8 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(namespace_admin(name))return namespace_method(s,call,m,name);
 	field=ipcbus_view_get(m->value,"ns");
 	if(field.at&&(!ns_name||!*ns_name))return -EINVAL;
-	ns=confd_namespace_select(&s->namespaces,field.at?ns_name:NULL,m->uid,m->gid,m->pid);
+	ns=confd_namespace_authorize(&s->namespaces,field.at?ns_name:NULL,m->uid,m->gid,m->pid,
+		namespace_mutating(name)?6:4);
 	if(!ns)return -errno;
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
 	store=ns->store;

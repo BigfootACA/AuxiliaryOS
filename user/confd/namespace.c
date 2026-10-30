@@ -186,12 +186,14 @@ static confd_namespace*namespace_user(confd_namespace_registry*registry,uid_t ui
 	return confd_namespace_create(registry,name,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,parents,1,false,true);
 }
 
-confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid){
+static confd_namespace*namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,
+	pid_t pid,int access){
 	confd_namespace*ns;
 	confd_client*client;
 	if(name&&*name){
 		if(!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return NULL;}
-		if(!namespace_access(ns,uid,gid,4)){errno=EACCES;return NULL;}
+		if(!namespace_access(ns,uid,gid,access)){errno=EACCES;return NULL;}
+		if((access&2)&&uid&&uid!=ns->owner){errno=EACCES;return NULL;}
 		if(uid&&namespace_prefix("app",ns->name)){
 			client=confd_namespace_client(registry,pid,uid);
 			if(!client||strcmp(client->namespace_name,ns->name)){errno=EACCES;return NULL;}
@@ -201,8 +203,17 @@ confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const c
 	if(!uid)return registry->system;
 	if((client=confd_namespace_client(registry,pid,uid))&&
 		(ns=confd_namespace_find(registry,client->namespace_name))&&
-		namespace_access(ns,uid,gid,4))return ns;
+		namespace_access(ns,uid,gid,access))return ns;
 	return namespace_user(registry,uid,gid);
+}
+
+confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid){
+	return namespace_select(registry,name,uid,gid,pid,4);
+}
+
+confd_namespace*confd_namespace_authorize(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,
+	pid_t pid,int access){
+	return namespace_select(registry,name,uid,gid,pid,access);
 }
 
 void confd_namespace_mark_dirty(confd_namespace*ns){
