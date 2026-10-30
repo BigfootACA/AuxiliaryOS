@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<syscall.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
@@ -14,8 +15,8 @@
 
 #define NETD_SYS_PIDFD_OPEN 434
 #define NETD_ROUTE_MIN_PREFIX 8U
-/* link_alloc() gives every managed link ETH_DATA_LEN. */
-#define NETD_LINK_DEFAULT_MTU 1500U
+#define NETD_MTU_STATE NETD_STATE_PATH "/mtu.json"
+#define NETD_MTU_STATE_MAX 32768U
 
 static bool json_has(const cJSON*array,const cJSON*value){
 	if(!array||!cJSON_IsArray(array)||!value)return false;
@@ -322,30 +323,138 @@ static int set_lease_mtu(netd*n,netd_link*link,int mtu){
 }
 
 unsigned netd_mtu_restore(const cJSON*network,unsigned saved){
-	if(!saved)saved=NETD_LINK_DEFAULT_MTU;
 	return (unsigned)net_json_int(network,"mtu",(int)saved,68,65535);
 }
 
 /*
  * The MTU a lease asks for, and what to put back when a later lease
- * drops the option. saved is unavailable after a restart, so fall back
- * to the link default rather than keep the lease value.
+ * drops the option.  A lease without the option only restores an MTU
+ * this connection changed; an admin value is never replaced.
  */
 unsigned netd_lease_mtu_target(const cJSON*network,const cJSON*lease,
-	int*lease_mtu,unsigned*saved_mtu,unsigned link_mtu){
+	int lease_mtu,unsigned saved_mtu,unsigned link_mtu,
+	int*next_lease_mtu,unsigned*next_saved_mtu){
 	int mtu;
 	unsigned restore;
+	if(next_lease_mtu)*next_lease_mtu=lease_mtu;
+	if(next_saved_mtu)*next_saved_mtu=saved_mtu;
 	if(!lease)return 0;
 	mtu=net_json_int(lease,"mtu",0,68,65535);
 	if(mtu){
-		if(!*lease_mtu&&link_mtu!=(unsigned)mtu)*saved_mtu=link_mtu;
-		*lease_mtu=mtu;
+		if(next_lease_mtu)*next_lease_mtu=mtu;
+		if(!lease_mtu&&next_saved_mtu)*next_saved_mtu=link_mtu;
 		return (unsigned)mtu;
 	}
-	restore=netd_mtu_restore(network,*saved_mtu);
-	*lease_mtu=0;
-	*saved_mtu=0;
+	if(!lease_mtu&&!saved_mtu)return 0;
+	restore=netd_mtu_restore(network,saved_mtu);
+	if(next_lease_mtu)*next_lease_mtu=0;
+	if(next_saved_mtu)*next_saved_mtu=0;
 	return restore;
+}
+
+static int mtu_state_directory(void){
+	if(mkdir("/var/lib",0755)<0&&errno!=EEXIST)return errno;
+	if(mkdir(NETD_STATE_PATH,0711)<0&&errno!=EEXIST)return errno;
+	return 0;
+}
+
+static cJSON*mtu_state_read(int*status){
+	char*buffer;
+	size_t length=0;
+	cJSON*root;
+	if(!(buffer=malloc(NETD_MTU_STATE_MAX))){
+		*status=ENOMEM;
+		return NULL;
+	}
+	if(net_read_regular(NETD_MTU_STATE,buffer,NETD_MTU_STATE_MAX,&length)<0){
+		*status=errno==ENOENT?0:errno;
+		free(buffer);
+		return NULL;
+	}
+	root=net_json_load(buffer,length);
+	free(buffer);
+	if(!cJSON_IsObject(root)){
+		cJSON_Delete(root);
+		*status=EINVAL;
+		return NULL;
+	}
+	*status=0;
+	return root;
+}
+
+static int mtu_state_write(cJSON*root){
+	char*text=net_json_print(root,NULL);
+	size_t length;
+	int r;
+	if(!text)return ENOMEM;
+	length=strlen(text);
+	if((r=mtu_state_directory())){free(text);return r;}
+	if(net_write_atomic(NETD_MTU_STATE,text,length,0600)<0)r=errno;
+	free(text);
+	return r;
+}
+
+int netd_mtu_state_load(const char*link,int*lease_mtu,unsigned*saved_mtu){
+	const cJSON*entry;
+	cJSON*root;
+	int lease,saved,status;
+	if(!link||!*link||!lease_mtu||!saved_mtu)return EINVAL;
+	*lease_mtu=0;*saved_mtu=0;
+	root=mtu_state_read(&status);
+	if(!root)return status;
+	entry=cJSON_GetObjectItemCaseSensitive(root,link);
+	if(!entry){cJSON_Delete(root);return 0;}
+	lease=net_json_int(entry,"lease_mtu",-1,0,65535);
+	saved=net_json_int(entry,"saved_mtu",-1,0,65535);
+	if(lease<0||saved<0){cJSON_Delete(root);return EINVAL;}
+	*lease_mtu=lease;*saved_mtu=(unsigned)saved;
+	cJSON_Delete(root);
+	return 0;
+}
+
+int netd_mtu_state_save(const char*link,int lease_mtu,unsigned saved_mtu){
+	cJSON*root,*entry;
+	int r,status;
+	if(!link||!*link||lease_mtu<0||lease_mtu>65535||saved_mtu>65535)
+		return EINVAL;
+	if(!lease_mtu&&!saved_mtu)return netd_mtu_state_clear(link);
+	root=mtu_state_read(&status);
+	if(!root&&!(root=cJSON_CreateObject()))return ENOMEM;
+	entry=cJSON_CreateObject();
+	if(!entry){cJSON_Delete(root);return ENOMEM;}
+	cJSON_AddNumberToObject(entry,"lease_mtu",lease_mtu);
+	cJSON_AddNumberToObject(entry,"saved_mtu",saved_mtu);
+	if(cJSON_GetObjectItemCaseSensitive(root,link)){
+		if(!cJSON_ReplaceItemInObjectCaseSensitive(root,link,entry)){
+			cJSON_Delete(entry);cJSON_Delete(root);return ENOMEM;
+		}
+	}else if(!cJSON_AddItemToObject(root,link,entry)){
+		cJSON_Delete(entry);cJSON_Delete(root);return ENOMEM;
+	}
+	r=mtu_state_write(root);
+	cJSON_Delete(root);
+	return r;
+}
+
+int netd_mtu_state_clear(const char*link){
+	cJSON*root;
+	int r,status;
+	if(!link||!*link)return EINVAL;
+	root=mtu_state_read(&status);
+	if(!root)return 0;
+	if(!cJSON_GetObjectItemCaseSensitive(root,link)){
+		cJSON_Delete(root);
+		return 0;
+	}
+	cJSON_DeleteItemFromObjectCaseSensitive(root,link);
+	if(!root->child){
+		cJSON_Delete(root);
+		if(unlink(NETD_MTU_STATE)<0&&errno!=ENOENT)return errno;
+		return 0;
+	}
+	r=mtu_state_write(root);
+	cJSON_Delete(root);
+	return r;
 }
 
 static int apply_once(netd*n,netd_connection*connection,netd_link*link,
@@ -364,10 +473,17 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	bool use_mtu=netd_dhcp_use_mtu(network);
 	uint64_t valid=lease_valid(connection);
 	if(lease&&use_mtu){
-		unsigned mtu=netd_lease_mtu_target(network,lease,
-			&connection->lease_mtu,&connection->saved_mtu,link->mtu);
-		if(mtu&&mtu!=link->mtu&&(r=set_lease_mtu(n,link,(int)mtu)))
-			return r;
+		int next_lease=connection->lease_mtu;
+		unsigned next_saved=connection->saved_mtu,mtu;
+		mtu=netd_lease_mtu_target(network,lease,connection->lease_mtu,
+			connection->saved_mtu,link->mtu,&next_lease,&next_saved);
+		if(mtu&&(r=set_lease_mtu(n,link,(int)mtu)))return r;
+		if(next_lease!=connection->lease_mtu||
+		   next_saved!=connection->saved_mtu){
+			connection->lease_mtu=next_lease;
+			connection->saved_mtu=next_saved;
+			(void)netd_mtu_state_save(link->id,next_lease,next_saved);
+		}
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -847,6 +963,8 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 	link->managed=true;
 	link->inhibited=false;
 	strlcpy(link->connection,c->id,sizeof(link->connection));
+	if(!c->lease_mtu&&!c->saved_mtu)
+		(void)netd_mtu_state_load(link->id,&c->lease_mtu,&c->saved_mtu);
 	if((r=netd_operation(n,c->id,"running",operation_id,sizeof(operation_id))))
 		return r;
 	strlcpy(c->operation,operation_id,sizeof(c->operation));
@@ -911,6 +1029,7 @@ int netd_withdraw_connection(netd*n,netd_connection*connection){
 		if(mtu)(void)set_lease_mtu(n,link,(int)mtu);
 		connection->lease_mtu=0;
 		connection->saved_mtu=0;
+		(void)netd_mtu_state_clear(link->id);
 	}
 	return r;
 }

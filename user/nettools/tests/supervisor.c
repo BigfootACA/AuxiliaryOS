@@ -222,8 +222,8 @@ static int test_route_defaults(void){
 static int test_mtu_restore(void){
 	struct test_result r={0};
 	cJSON*network=cJSON_CreateObject();
-	test_check(&r,netd_mtu_restore(network,0)==1500,
-		"fall back to the link default after a restart");
+	test_check(&r,!netd_mtu_restore(network,0),
+		"leave the MTU alone without a saved value");
 	test_check(&r,netd_mtu_restore(network,9000)==9000,
 		"restore the MTU from before the lease");
 	cJSON_AddNumberToObject(network,"mtu",1500);
@@ -240,37 +240,71 @@ static int test_lease_mtu(void){
 	struct test_result r={0};
 	cJSON*network=cJSON_CreateObject();
 	cJSON*lease=cJSON_CreateObject();
-	unsigned saved=0;
-	int active=0;
+	unsigned saved=0,next_saved=0;
+	int active=0,next_lease=0;
 	cJSON_AddNumberToObject(lease,"mtu",9000);
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,1500)==
-		9000&&active==9000&&saved==1500,
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,1500,
+		&next_lease,&next_saved)==9000&&next_lease==9000&&
+		next_saved==1500,
 		"apply a lease MTU and remember the link MTU");
+	active=next_lease;saved=next_saved;
 	cJSON_DeleteItemFromObject(lease,"mtu");
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
-		1500&&!active&&!saved,
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,9000,
+		&next_lease,&next_saved)==1500&&!next_lease&&!next_saved,
 		"restore the saved MTU when a renewal drops the option");
+	active=0;saved=0;next_lease=-1;next_saved=1;
+	test_check(&r,!netd_lease_mtu_target(network,lease,active,saved,9000,
+		&next_lease,&next_saved)&&!next_lease&&!next_saved,
+		"never ask a device to take an MTU no lease set");
 	active=0;saved=0;
 	cJSON_AddNumberToObject(lease,"mtu",9000);
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
-		9000&&active==9000&&!saved,
-		"keep an already applied lease MTU after a restart");
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,9000,
+		&next_lease,&next_saved)==9000&&next_lease==9000&&
+		next_saved==9000,
+		"record the current MTU when a lease repeats it after a restart");
+	active=9000;saved=1500;
 	cJSON_DeleteItemFromObject(lease,"mtu");
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
-		1500&&!active&&!saved,
-		"restore the link default after a restart");
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,9000,
+		&next_lease,&next_saved)==1500&&!next_lease&&!next_saved,
+		"restore the persisted MTU after a restart");
 	active=0;saved=0;
 	cJSON_AddNumberToObject(network,"mtu",1400);
 	cJSON_AddNumberToObject(lease,"mtu",9000);
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,1500)==
-		9000&&saved==1500,
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,1500,
+		&next_lease,&next_saved)==9000&&next_saved==1500,
 		"prefer a lease MTU over the configured MTU");
+	active=next_lease;saved=next_saved;
 	cJSON_DeleteItemFromObject(lease,"mtu");
-	test_check(&r,netd_lease_mtu_target(network,lease,&active,&saved,9000)==
-		1400&&!active&&!saved,
+	test_check(&r,netd_lease_mtu_target(network,lease,active,saved,9000,
+		&next_lease,&next_saved)==1400&&!next_lease&&!next_saved,
 		"restore the configured MTU when the lease drops its own");
 	cJSON_Delete(lease);
 	cJSON_Delete(network);
+	return (int)r.failed;
+}
+
+static int test_mtu_persistence(void){
+	struct test_result r={0};
+	int lease=0;
+	unsigned saved=0;
+	(void)netd_mtu_state_clear("mtu-test0");
+	(void)netd_mtu_state_clear("mtu-test1");
+	test_check(&r,!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
+		!lease&&!saved,
+		"ignore missing saved lease MTU state");
+	test_check(&r,!netd_mtu_state_save("mtu-test0",1400,9000)&&
+		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
+		lease==1400&&saved==9000,
+		"persist the lease MTU and its predecessor");
+	test_check(&r,!netd_mtu_state_save("mtu-test1",1300,9000)&&
+		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
+		lease==1400&&saved==9000,
+		"keep other links' saved MTU when persisting");
+	test_check(&r,!netd_mtu_state_clear("mtu-test0")&&
+		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
+		!lease&&!saved,
+		"forget the saved MTU after restoring it");
+	(void)netd_mtu_state_clear("mtu-test1");
 	return (int)r.failed;
 }
 
@@ -283,6 +317,7 @@ int test_supervisor(void){
 	failed+=test_route_defaults();
 	failed+=test_mtu_restore();
 	failed+=test_lease_mtu();
+	failed+=test_mtu_persistence();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;
 }
