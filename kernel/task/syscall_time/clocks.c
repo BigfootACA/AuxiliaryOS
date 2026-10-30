@@ -121,6 +121,64 @@ static intn_t sys_clock_getres(
 	return mm_copy_to_user(mm,result,&value,sizeof(value))==0?0:-EFAULT;
 }
 
+static int syscall_time_now(clockid_t clock,timespec*value){
+	switch(clock){
+		case CLOCK_REALTIME:return syscall_time_read(value);
+		case CLOCK_MONOTONIC:
+		case CLOCK_BOOTTIME:
+			return timer_read_timespec(value)?0:ENODEV;
+		default:return EINVAL;
+	}
+}
+
+/*
+ * clock_nanosleep: arm64 takes a 64-bit timespec here, so the time64 alias
+ * is the same handler. A relative request reports the remainder through
+ * rem when a signal interrupts it; an absolute request only fails EINTR.
+ */
+static intn_t sys_clock_nanosleep(
+	uintn_t clock,uintn_t flags,uintn_t req,uintn_t rem,
+	uintn_t a4,uintn_t a5
+){
+	int r;
+	mm_struct*mm;
+	timespec ts,now;
+	uint64_t ms;
+	task*current=task_current();
+	(void)a4;(void)a5;
+	if(flags&~(uintn_t)TIMER_ABSTIME)return -EINVAL;
+	if(!current||!(mm=current->mm))return -EFAULT;
+	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
+	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
+	if((r=syscall_time_now((clockid_t)(intn_t)clock,&now))!=0)return -r;
+	if(flags&TIMER_ABSTIME){
+		int64_t sec=ts.tv_sec-now.tv_sec;
+		int64_t nsec=ts.tv_nsec-now.tv_nsec;
+		if(nsec<0)sec--,nsec+=1000000000L;
+		if(sec<0||(sec==0&&nsec<=0))return 0;
+		if((uint64_t)sec>UINT64_MAX/1000000000ULL)ms=UINT64_MAX/1000000ULL;
+		else ms=(uint64_t)sec*1000+((uint64_t)nsec+999999)/1000000;
+		if(!ms)ms=1;
+		if(task_msleep_interruptible(ms)==0)return 0;
+		return -EINTR;
+	}
+	ms=(uint64_t)ts.tv_sec*1000+((uint64_t)ts.tv_nsec+999999)/1000000;
+	if(!ms)return 0;
+	if(task_msleep_interruptible(ms)==0)return 0;
+	if(rem){
+		timespec left,after;
+		int64_t sec,nsec;
+		if((r=syscall_time_now((clockid_t)(intn_t)clock,&after))!=0)return -r;
+		sec=ts.tv_sec-after.tv_sec;
+		nsec=ts.tv_nsec-after.tv_nsec;
+		if(nsec<0)sec--,nsec+=1000000000L;
+		if(sec<0)sec=0,nsec=0;
+		left.tv_sec=sec,left.tv_nsec=nsec;
+		if(mm_copy_to_user(mm,rem,&left,sizeof(left))!=0)return -EFAULT;
+	}
+	return -EINTR;
+}
+
 static intn_t sys_clock_gettime32(
 	uintn_t clock,uintn_t result,uintn_t a2,
 	uintn_t a3,uintn_t a4,uintn_t a5
@@ -182,9 +240,11 @@ static intn_t sys_clock_getres32(
 REGISTER_SYSCALL(clock_settime,SYS_clock_settime,"clock_settime",sys_clock_settime);
 REGISTER_SYSCALL(clock_gettime,SYS_clock_gettime,"clock_gettime",sys_clock_gettime);
 REGISTER_SYSCALL(clock_getres,SYS_clock_getres,"clock_getres",sys_clock_getres);
+REGISTER_SYSCALL(clock_nanosleep,SYS_clock_nanosleep,"clock_nanosleep",sys_clock_nanosleep);
 REGISTER_SYSCALL(clock_gettime64,SYS_clock_gettime64,"clock_gettime64",sys_clock_gettime);
 REGISTER_SYSCALL(clock_settime64,SYS_clock_settime64,"clock_settime64",sys_clock_settime);
 REGISTER_SYSCALL(clock_getres_time64,SYS_clock_getres_time64,"clock_getres_time64",sys_clock_getres);
+REGISTER_SYSCALL(clock_nanosleep_time64,SYS_clock_nanosleep_time64,"clock_nanosleep_time64",sys_clock_nanosleep);
 REGISTER_SYSCALL_INTERNAL(clock_settime32_compat,SYS_compat_clock_settime32,"clock_settime32",sys_clock_settime32);
 REGISTER_SYSCALL_INTERNAL(clock_gettime32_compat,SYS_compat_clock_gettime32,"clock_gettime32",sys_clock_gettime32);
 REGISTER_SYSCALL_INTERNAL(clock_getres32_compat,SYS_compat_clock_getres32,"clock_getres32",sys_clock_getres32);

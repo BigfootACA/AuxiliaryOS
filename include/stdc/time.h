@@ -29,6 +29,9 @@ typedef int clockid_t;
 #define CLOCK_REALTIME_ALARM 8
 #define CLOCK_BOOTTIME_ALARM 9
 
+/* clock_nanosleep: the request is a deadline, not a duration. */
+#define TIMER_ABSTIME 1
+
 /* POSIX specifies one million clock ticks per second. */
 #define CLOCKS_PER_SEC ((clock_t)1000000)
 

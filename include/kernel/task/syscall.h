@@ -113,6 +113,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_clock_settime 112
 #define SYS_clock_gettime 113
 #define SYS_clock_getres 114
+#define SYS_clock_nanosleep 115
 #define SYS_utimensat    88
 #define SYS_capget       90
 #define SYS_capset       91
@@ -216,6 +217,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_clock_settime64 404
 #define SYS_clock_adjtime64 405
 #define SYS_clock_getres_time64 406
+#define SYS_clock_nanosleep_time64 407
 #define SYS_ppoll_time64 414
 #define SYS_epoll_pwait2 441
 #define SYS_recvmmsg_time64 417
