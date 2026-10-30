@@ -310,6 +310,7 @@ void kernel_main(void){
 	// init boot serial devices and flush log buffer
 	if(boot_info.source!=BOOT_SOURCE_ACPI){
 		boot_serial_init();
+		bootlogo_show_early();
 		boot_trace_dump_log();
 	}
 
@@ -318,9 +319,6 @@ void kernel_main(void){
 
 	// no clocksource or reboot notifier exists yet
 	if(kernel_test_early_panic())panic("deliberate early panic test");
-
-	// draw the logo on the firmware's display before any console writes over it
-	bootlogo_show_early();
 
 	// initialize early consoles
 	console_populate();
@@ -359,6 +357,7 @@ void kernel_main(void){
 	if(acpi_available()){
 		PANIC_IF(acpi_platform_create()!=0,"create ACPI platform devices failed: %s",strerr);
 		boot_serial_init();
+		bootlogo_show_early();
 		boot_trace_dump_log();
 	}
 

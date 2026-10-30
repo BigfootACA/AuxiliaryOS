@@ -106,6 +106,8 @@ typedef struct bootlogo_splash{
 	bool planes_active;
 	bool planes_reported,planes_failed;
 	bool retry_frame;
+	bool frame_started;
+	bool frame_completed;
 }bootlogo_splash;
 
 static bootlogo_splash splash;
@@ -500,7 +502,7 @@ static int splash_planes_draw_locked(void){
 	if(!r)r=display_try_refresh(splash.display);
 	if(!r)splash.planes_active=true;
 	if(!r&&!splash.planes_reported){
-		dev_info(splash.display,"bootlogo: hardware planes active");
+		dev_info(splash.display,"hardware planes active");
 		splash.planes_reported=true;
 	}
 	if(start&&timer_read_freq())dev_info(splash.display,
@@ -535,7 +537,7 @@ static int splash_draw_locked(void){
 		return r;
 	}
 	if(display_has_hardware_layers(splash.display)&&!splash.planes_failed){
-		dev_warn(splash.display,"bootlogo: hardware planes unavailable: %s",strerror(r));
+		dev_warn(splash.display,"hardware planes unavailable: %s",strerror(r));
 		splash.planes_failed=true;
 	}
 	if(splash.planes_active)splash_planes_hide_locked();
@@ -581,11 +583,29 @@ static void splash_build_wordmark_locked(void){
 	))!=0)log_warn("cannot build the wordmark: %s",strerror(r));
 }
 
+static int splash_prepare_locked(void){
+	uint32_t side=bootlogo_geometry(splash.width,splash.height,NULL,NULL);
+	int r;
+	if(side==splash.rest_side&&splash.logo.count)return 0;
+	log_info("artwork begin");
+	bootlogo_masks_free(&splash.logo);
+	bootlogo_masks_free(&splash.wordmark);
+	r=bootlogo_masks_build(&splash.logo,bootlogo_data,bootlogo_data_len,side);
+	if(r){
+		log_warn("cannot build the logo: %s",strerror(r));
+		return r;
+	}
+	splash.rest_side=side;
+	if(mm_slab_is_ready())splash_build_wordmark_locked();
+	log_info("artwork ready");
+	return 0;
+}
+
 static int splash_attach_locked(device*dev){
 	screen*scr;
 	screen_info info;
-	uint32_t side;
 	int r;
+	log_info("attach %s",dev?dev->id:"none");
 	if(splash.display||splash.state>=BOOTLOGO_DONE)return EALREADY;
 	if(!display_from_device(dev)||!(scr=display_get_screen(dev)))return ENODEV;
 	r=screen_get_info(scr,&info);
@@ -593,37 +613,56 @@ static int splash_attach_locked(device*dev){
 	if(r)return r;
 	if(!info.width||!info.height||info.width>UINT32_MAX||info.height>UINT32_MAX)return EINVAL;
 	splash.width=(uint32_t)info.width,splash.height=(uint32_t)info.height;
-	side=bootlogo_geometry(splash.width,splash.height,NULL,NULL);
-	if(side!=splash.rest_side){
-		bootlogo_masks_free(&splash.logo);
-		bootlogo_masks_free(&splash.wordmark);
-		if((r=bootlogo_masks_build(&splash.logo,bootlogo_data,bootlogo_data_len,side))!=0){
-			log_warn("cannot build the logo: %s",strerror(r));
-			return r;
-		}
-		splash.rest_side=side;
-	}
-	/* Without its wordmark the logo still shows, alone, until there is memory for one. */
-	if(mm_slab_is_ready())splash_build_wordmark_locked();
+	log_info("display %"FMT_U32"x%"FMT_U32,splash.width,splash.height);
+	/* Pre-slab allocations use the boot heap, not the page allocator. */
+	r=splash_prepare_locked();
+	if(r)return r;
 	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
 	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
 	splash.display=dev,splash.drawn=false,splash.drawn_on=NULL;
 	splash.planes_reported=false,splash.planes_failed=false;
 	splash.retry_frame=false;
+	splash.frame_started=false;splash.frame_completed=false;
 	if(splash.state<BOOTLOGO_LEFT)splash_hold_overlays_locked(dev);
 	(void)splash_advance_locked(splash_now());
-	return sched_is_enabled()?0:splash_draw_locked();
+	if(!sched_is_enabled()){
+		splash.frame_started=true;
+		log_info("first frame begin");
+		r=splash_draw_locked();
+		if(r){
+			splash.display=NULL;
+			splash_release_overlays_locked();
+			return r;
+		}
+		splash.frame_completed=true;
+		log_info("first frame complete");
+	}
+	log_info("attach complete");
+	return 0;
 }
 
 void bootlogo_show_early(void){
 	list_ext*node,*next;
-	if(!bootlogo_enabled)return;
+	bool found=false;
+	int r;
+	if(!bootlogo_enabled){
+		log_info("disabled at early boot");
+		return;
+	}
+	log_info("early display scan begin");
 	if((node=list_first_ext(drv_devices)))do{
 		next=list_next_ext(node);
 		LIST_DATA_DECLARE(dev,node,device*);
 		if(!dev||!dev->driver||dev->driver->type!=DRIVER_DISPLAY)continue;
-		if(splash_attach_locked(dev)==0)break;
+		found=true;
+		r=splash_attach_locked(dev);
+		if(r==0){
+			log_info("early display %s ready",dev->id);
+			break;
+		}
+		log_info("cannot attach %s: %s",dev->id,strerror(r));
 	}while((node=next));
+	if(!found)log_info("no early display");
 }
 
 bool bootlogo_screen_size(uint32_t*width,uint32_t*height){
@@ -702,6 +741,7 @@ static int bootlogo_thread(void*unused){
 		now=timer_read_milliseconds();
 		if(!splash.start_ms){
 			// the first turn of the logo, with all of memory up
+			log_info("thread start");
 			splash_build_wordmark_locked();
 			splash.start_ms=now;
 			splash.deadline_ms=now+BOOTLOGO_TIMEOUT_MS;
@@ -715,8 +755,18 @@ static int bootlogo_thread(void*unused){
 		/* No screen to draw on: time still moves the logo along, so a caller waiting on it returns. */
 		changed=splash_advance_locked(now);
 		if(splash.display&&splash.display->status==DEVICE_STARTED&&
-			(changed||!splash.drawn||splash.retry_frame))
-			(void)splash_draw_locked();
+			(changed||!splash.drawn||splash.retry_frame)){
+			int r;
+			if(!splash.frame_started){
+				splash.frame_started=true;
+				log_info("first frame begin");
+			}
+			r=splash_draw_locked();
+			if(!r&&!splash.frame_completed){
+				splash.frame_completed=true;
+				log_info("first frame complete");
+			}
+		}
 		if(splash.state>=BOOTLOGO_LEFT)splash_release_overlays_locked();
 		splash_lock_drop();
 		task_msleep(BOOTLOGO_FRAME_MS);
@@ -728,6 +778,7 @@ int bootlogo_reveal(void){
 	if(!bootlogo_enabled)return 0;
 	splash_lock_take();
 	if(splash.state==BOOTLOGO_TURNING)log_info("logo reveals its wordmark");
+	else log_info("reveal requested");
 	splash_settle_locked(splash_now());
 	splash_lock_drop();
 	return 0;
