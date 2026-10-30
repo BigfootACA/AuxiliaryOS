@@ -44,6 +44,14 @@ static const syscall_entry*lookup_linear(uintn_t nr){
 	return NULL;
 }
 
+static const syscall_entry*lookup_internal(uintn_t nr){
+	FOREACH_INITDATA(INITDATA_SYSCALL_INTERNAL,item){
+		const syscall_entry*entry=item.data->value;
+		if(entry&&entry->number==nr)return entry;
+	}
+	return NULL;
+}
+
 static void syscall_fast_init(void){
 	FOREACH_INITDATA(INITDATA_SYSCALL,item){
 		const syscall_entry*entry=item.data->value,**slot;
@@ -100,6 +108,20 @@ intn_t syscall_dispatch(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,u
 		entry->name,(int64_t)(task_current()?task_current()->pid:0),
 		(task_current()&&task_current()->name)?task_current()->name:"(unnamed)"
 	);
+	if(result<0)log_verbose("%s returned %"FMT_N,entry->name,result);
+	return result;
+}
+
+intn_t syscall_dispatch_internal(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	const syscall_entry*entry=lookup_internal(nr);
+	intn_t result;
+	syscalls++;
+	if(unlikely(!entry)){
+		log_debug("unknown internal syscall %"FMT_UN,nr);
+		return -ENOSYS;
+	}
+	log_verbose("%s(0x%"FMT_HN",0x%"FMT_HN",0x%"FMT_HN")",entry->name,a0,a1,a2);
+	result=entry->fn(a0,a1,a2,a3,a4,a5);
 	if(result<0)log_verbose("%s returned %"FMT_N,entry->name,result);
 	return result;
 }

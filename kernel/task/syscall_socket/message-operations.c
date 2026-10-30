@@ -382,13 +382,13 @@ REGISTER_SYSCALL(recvmmsg,SYS_recvmmsg,"recvmmsg",sys_recvmmsg);
 REGISTER_SYSCALL(
 	recvmmsg_time64,SYS_recvmmsg_time64,"recvmmsg_time64",sys_recvmmsg
 );
-REGISTER_SYSCALL(
-	recvmmsg_time32_compat,SYS_recvmmsg_time32_compat,
+REGISTER_SYSCALL_INTERNAL(
+	recvmmsg_time32_compat,SYS_compat_recvmmsg_time32,
 	"recvmmsg_time32",sys_recvmmsg_time32
 );
-REGISTER_SYSCALL(
-	socket_send_compat,SYS_socket_send_compat,"send",sys_send_compat
+REGISTER_SYSCALL_INTERNAL(
+	socket_send_compat,SYS_compat_socket_send,"send",sys_send_compat
 );
-REGISTER_SYSCALL(
-	socket_recv_compat,SYS_socket_recv_compat,"recv",sys_recv_compat
+REGISTER_SYSCALL_INTERNAL(
+	socket_recv_compat,SYS_compat_socket_recv,"recv",sys_recv_compat
 );

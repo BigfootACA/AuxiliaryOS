@@ -10,7 +10,8 @@ extern "C"{
 #include<errno.h>
 extern intn_t syscall(intn_t no,...);
 header_func int is_linux(void){
-	return syscall(65536,0,0,0,0,0,0)==-ENOSYS;
+	/* ipcbus_ctl is native only; Linux has no such number and says ENOSYS. */
+	return syscall(65561,0,0,0,0,0,0)==-ENOSYS;
 }
 #endif
 #ifdef __cplusplus

@@ -246,7 +246,7 @@ REGISTER_SYSCALL(
 	epoll_create1,SYS_epoll_create1,"epoll_create1",sys_epoll_create1
 );
 REGISTER_SYSCALL(epoll_ctl,SYS_epoll_ctl,"epoll_ctl",sys_epoll_ctl);
-REGISTER_SYSCALL(
-	epoll_create_compat,SYS_epoll_create_compat,
+REGISTER_SYSCALL_INTERNAL(
+	epoll_create_compat,SYS_compat_epoll_create,
 	"epoll_create",sys_epoll_create_compat
 );

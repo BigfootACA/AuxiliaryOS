@@ -291,7 +291,7 @@ REGISTER_SYSCALL(
 REGISTER_SYSCALL(
 	epoll_pwait2,SYS_epoll_pwait2,"epoll_pwait2",sys_epoll_pwait2
 );
-REGISTER_SYSCALL(
-	epoll_wait_compat,SYS_epoll_wait_compat,
+REGISTER_SYSCALL_INTERNAL(
+	epoll_wait_compat,SYS_compat_epoll_wait,
 	"epoll_wait",sys_epoll_wait_compat
 );

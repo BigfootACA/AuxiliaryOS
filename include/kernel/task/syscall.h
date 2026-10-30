@@ -33,7 +33,16 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_removexattr  14
 #define SYS_lremovexattr 15
 #define SYS_fremovexattr 16
+#define SYS_inotify_init1 26
+#define SYS_inotify_add_watch 27
+#define SYS_inotify_rm_watch 28
+#define SYS_flock        32
+#define SYS_linkat       37
+#define SYS_truncate     45
+#define SYS_fallocate    47
 #define SYS_faccessat    48
+#define SYS_fchdir       50
+#define SYS_chroot       51
 #define SYS_fchmod       52
 #define SYS_fchmodat     53
 #define SYS_fchownat     54
@@ -52,6 +61,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_timerfd_gettime 87
 #define SYS_timerfd_gettime64 410
 #define SYS_timerfd_settime64 411
+#define SYS_utimensat_time64 412
+#define SYS_pselect6_time64 413
 #define SYS_dup          23
 #define SYS_dup3         24
 #define SYS_fcntl        25
@@ -76,17 +87,23 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_pipe2        59
 #define SYS_getdents64   61
 #define SYS_lseek        62
+#define SYS_sendfile     71
+#define SYS_pselect6     72
 #define SYS_read         63
 #define SYS_write        64
 #define SYS_readv        65
 #define SYS_writev       66
 #define SYS_ppoll        73
+#define SYS_vmsplice     75
+#define SYS_splice       76
+#define SYS_tee          77
 #define SYS_readlinkat   78
 #define SYS_newfstatat   79
 #define SYS_fstat        80
 #define SYS_sync         81
 #define SYS_fsync        82
 #define SYS_fdatasync    83
+#define SYS_sync_file_range 84
 #define SYS_exit         93
 #define SYS_exit_group   94
 #define SYS_set_tid_address 96
@@ -96,8 +113,24 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_clock_settime 112
 #define SYS_clock_gettime 113
 #define SYS_clock_getres 114
+#define SYS_utimensat    88
+#define SYS_capget       90
+#define SYS_capset       91
+#define SYS_personality  92
+#define SYS_waitid       95
+#define SYS_getitimer    102
+#define SYS_setitimer    103
 #define SYS_syslog       116
 #define SYS_sched_yield  124
+#define SYS_sched_setparam 118
+#define SYS_sched_setscheduler 119
+#define SYS_sched_getscheduler 120
+#define SYS_sched_getparam 121
+#define SYS_sched_setaffinity 122
+#define SYS_sched_getaffinity 123
+#define SYS_sched_get_priority_max 125
+#define SYS_sched_get_priority_min 126
+#define SYS_sched_rr_get_interval 127
 #define SYS_kill         129
 #define SYS_tkill        130
 #define SYS_tgkill       131
@@ -131,6 +164,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_sethostname  161
 #define SYS_setdomainname 162
 #define SYS_getrusage    165
+#define SYS_times        153
+#define SYS_getcpu       168
 #define SYS_gettimeofday 169
 #define SYS_settimeofday 170
 #define SYS_adjtimex     171
@@ -166,6 +201,11 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_wait4        260
 #define SYS_clock_adjtime 266
 #define SYS_getrandom     278
+#define SYS_membarrier    283
+#define SYS_mlock2        284
+#define SYS_copy_file_range 285
+#define SYS_statx         291
+#define SYS_rseq          293
 #define SYS_memfd_create  279
 #define SYS_shmget        194
 #define SYS_shmctl        195
@@ -181,28 +221,52 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_recvmmsg_time64 417
 #define SYS_statmount    457
 #define SYS_listmount    458
+#define SYS_msync        227
+#define SYS_mlock        228
+#define SYS_munlock      229
+#define SYS_mlockall     230
+#define SYS_munlockall   231
+#define SYS_mincore      232
+#define SYS_madvise      233
+#define SYS_name_to_handle_at 264
+#define SYS_open_by_handle_at 265
+#define SYS_syncfs       267
+#define SYS_process_vm_readv 270
+#define SYS_process_vm_writev 271
+#define SYS_renameat2    276
+#define SYS_sysinfo      179
+#define SYS_pidfd_send_signal 424
+#define SYS_io_uring_setup 425
+#define SYS_io_uring_enter 426
+#define SYS_io_uring_register 427
+#define SYS_pidfd_open   434
+#define SYS_clone3       435
+#define SYS_close_range  436
+#define SYS_openat2      437
+#define SYS_pidfd_getfd  438
+#define SYS_process_madvise 440
+#define SYS_memfd_secret 447
+#define SYS_futex_waitv  449
 
 /*
- * Not a Linux number. The userspace libc probes it and treats -ENOSYS as
- * proof it is running on Linux, so this kernel has to answer with something
- * else. It is the very first syscall any program makes.
+ * Internal dispatch ids for foreign 32 bit ABIs. They are not native syscall
+ * numbers: entry.c selects them from the old ABI's number and native
+ * callers never reach this table.
  */
-#define SYS_kernel_ident 65536
-#define SYS_kernel_tasks 65537
-#define SYS_socket_send_compat 65538
-#define SYS_socket_recv_compat 65539
-#define SYS_poll_compat 65540
-#define SYS_ppoll_time32_compat 65541
-#define SYS_epoll_create_compat 65542
-#define SYS_epoll_wait_compat 65543
-#define SYS_clock_settime32_compat 65544
-#define SYS_clock_gettime32_compat 65545
-#define SYS_clock_getres32_compat 65546
-#define SYS_adjtimex_time32_compat 65547
-#define SYS_clock_adjtime32_compat 65548
-#define SYS_gettimeofday32_compat 65549
-#define SYS_settimeofday32_compat 65550
-#define SYS_recvmmsg_time32_compat 65551
+#define SYS_compat_socket_send 65538
+#define SYS_compat_socket_recv 65539
+#define SYS_compat_poll 65540
+#define SYS_compat_ppoll_time32 65541
+#define SYS_compat_epoll_create 65542
+#define SYS_compat_epoll_wait 65543
+#define SYS_compat_clock_settime32 65544
+#define SYS_compat_clock_gettime32 65545
+#define SYS_compat_clock_getres32 65546
+#define SYS_compat_adjtimex_time32 65547
+#define SYS_compat_clock_adjtime32 65548
+#define SYS_compat_gettimeofday32 65549
+#define SYS_compat_settimeofday32 65550
+#define SYS_compat_recvmmsg_time32 65551
 // the message bus, see include/stdc/sys/ipcbus.h
 #define SYS_ipcbus_create 65552
 #define SYS_ipcbus_channel 65553
@@ -238,6 +302,12 @@ extern intn_t syscall_dispatch(
 	uintn_t a0,uintn_t a1,uintn_t a2,
 	uintn_t a3,uintn_t a4,uintn_t a5
 );
+/* Dispatch an entry selected by an ABI translator, never by native number. */
+extern intn_t syscall_dispatch_internal(
+	uintn_t nr,
+	uintn_t a0,uintn_t a1,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+);
 
 // kernel/task/syscall.c: how many syscalls have been serviced
 extern uint64_t syscall_count(void);
@@ -265,6 +335,14 @@ extern bool syscall_handle(cpu_context*ctx);
 		.fn=(_fn)\
 	};\
 	INITDATA(syscall_##_key,INITDATA_SYSCALL,&syscall_entry_##_key)
+#define REGISTER_SYSCALL_INTERNAL(_key,_nr,_name,_fn) \
+	static const syscall_entry syscall_internal_entry_##_key={\
+		.number=(_nr),\
+		.name=(_name),\
+		.fn=(_fn)\
+	};\
+	INITDATA(syscall_internal_##_key,INITDATA_SYSCALL_INTERNAL,\
+		&syscall_internal_entry_##_key)
 #endif
 
 #ifdef __cplusplus

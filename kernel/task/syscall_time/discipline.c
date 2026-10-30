@@ -156,5 +156,5 @@ REGISTER_SYSCALL(adjtimex,SYS_adjtimex,"adjtimex",sys_adjtimex64);
 #endif
 REGISTER_SYSCALL(clock_adjtime,SYS_clock_adjtime,"clock_adjtime",sys_clock_adjtime64);
 REGISTER_SYSCALL(clock_adjtime64,SYS_clock_adjtime64,"clock_adjtime64",sys_clock_adjtime64);
-REGISTER_SYSCALL(adjtimex_time32_compat,SYS_adjtimex_time32_compat,"adjtimex_time32",sys_adjtimex32);
-REGISTER_SYSCALL(clock_adjtime32_compat,SYS_clock_adjtime32_compat,"clock_adjtime32",sys_clock_adjtime32);
+REGISTER_SYSCALL_INTERNAL(adjtimex_time32_compat,SYS_compat_adjtimex_time32,"adjtimex_time32",sys_adjtimex32);
+REGISTER_SYSCALL_INTERNAL(clock_adjtime32_compat,SYS_compat_clock_adjtime32,"clock_adjtime32",sys_clock_adjtime32);

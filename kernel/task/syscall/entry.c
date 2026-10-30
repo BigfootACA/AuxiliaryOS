@@ -32,22 +32,22 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 52:return SYS_umount2;
 		// the generic number is umount2's on ARM
 		case 94:return SYS_fchmod;
-		case 78:return SYS_gettimeofday32_compat;
-		case 79:return SYS_settimeofday32_compat;
+		case 78:return SYS_compat_gettimeofday32;
+		case 79:return SYS_compat_settimeofday32;
 		case 88:return SYS_reboot;
 		case 103:return SYS_syslog;
 		case 118:return SYS_fsync;
-		case 124:return SYS_adjtimex_time32_compat;
+		case 124:return SYS_compat_adjtimex_time32;
 		case 145:return SYS_readv;
 		case 146:return SYS_writev;
 		case 148:return SYS_fdatasync;
-		case 168:return SYS_poll_compat;
-		case 250:return SYS_epoll_create_compat;
+		case 168:return SYS_compat_poll;
+		case 250:return SYS_compat_epoll_create;
 		case 251:return SYS_epoll_ctl;
-		case 252:return SYS_epoll_wait_compat;
-		case 262:return SYS_clock_settime32_compat;
-		case 263:return SYS_clock_gettime32_compat;
-		case 264:return SYS_clock_getres32_compat;
+		case 252:return SYS_compat_epoll_wait;
+		case 262:return SYS_compat_clock_settime32;
+		case 263:return SYS_compat_clock_gettime32;
+		case 264:return SYS_compat_clock_getres32;
 		case 266:return SYS_statfs;
 		case 267:return SYS_fstatfs;
 		case 281:return SYS_socket;
@@ -58,27 +58,27 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 286:return SYS_getsockname;
 		case 287:return SYS_getpeername;
 		case 288:return SYS_socketpair;
-		case 289:return SYS_socket_send_compat;
+		case 289:return SYS_compat_socket_send;
 		case 290:return SYS_sendto;
-		case 291:return SYS_socket_recv_compat;
+		case 291:return SYS_compat_socket_recv;
 		case 292:return SYS_recvfrom;
 		case 293:return SYS_shutdown;
 		case 294:return SYS_setsockopt;
 		case 295:return SYS_getsockopt;
 		case 296:return SYS_sendmsg;
 		case 297:return SYS_recvmsg;
-		case 365:return SYS_recvmmsg_time32_compat;
+		case 365:return SYS_compat_recvmmsg_time32;
 		case 331:return SYS_symlinkat;
 		case 324:return SYS_mknodat;
 		case 327:return SYS_newfstatat;
 		case 332:return SYS_readlinkat;
-		case 336:return SYS_ppoll_time32_compat;
+		case 336:return SYS_compat_ppoll_time32;
 		case 346:return SYS_epoll_pwait;
 		case 357:return SYS_epoll_create1;
 		case 364:return SYS_perf_event_open;
 		case 366:return SYS_accept4;
 		case 374:return SYS_sendmmsg;
-		case 372:return SYS_clock_adjtime32_compat;
+		case 372:return SYS_compat_clock_adjtime32;
 		case 384:return SYS_getrandom;
 		// the 32 bit id calls; the 16 bit ones before them are not taken
 		case 199:return SYS_getuid;
@@ -130,7 +130,12 @@ bool syscall_handle(cpu_context*ctx){
 #if defined(HAVE_cpu_context_aarch64)
 	cpu->x0=(uint64_t)syscall_dispatch(cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5);
 #elif defined(HAVE_cpu_context_arm)
-	cpu->r0=(uint32_t)syscall_dispatch(arm_eabi_syscall_number(cpu->r7),cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5);
+	{
+		uintn_t nr=arm_eabi_syscall_number(cpu->r7);
+		cpu->r0=(uint32_t)(nr>=SYS_compat_socket_send&&nr<=SYS_compat_recvmmsg_time32?
+			syscall_dispatch_internal(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5):
+			syscall_dispatch(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5));
+	}
 #elif defined(HAVE_cpu_context_x86_64)
 	cpu->rax=(uint64_t)syscall_dispatch(cpu->rax,cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
 #elif defined(HAVE_cpu_context_riscv)
