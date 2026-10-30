@@ -14,6 +14,7 @@ target-user-nettools-selftest += $(O)/user/nettools/shared/atomic-file.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/packet.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/options.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/client.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dhcpd/lease-store.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o

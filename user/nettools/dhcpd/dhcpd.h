@@ -158,6 +158,8 @@ extern void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	uint8_t type);
 extern void dhcp_client_publish(dhcpd*d,dhcp_client*c,const char*kind);
 extern int dhcp_lease_load(dhcp_client*c);
+extern int dhcp_lease_restore(dhcp_client*c,const char*buffer,size_t length,
+	uint64_t wall_ms,uint64_t now_ms);
 extern int dhcp_lease_save(const dhcp_client*c);
 extern int dhcp_lease_clear(const dhcp_client*c);
 extern int dhcp_arp_open(dhcp_client*c);

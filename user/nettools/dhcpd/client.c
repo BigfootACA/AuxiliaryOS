@@ -296,6 +296,10 @@ int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now){
 	   !strcmp(c->state,"selecting")){
 		if(now<c->deadline)return 0;
 		if(c->attempts>=MAX_ATTEMPTS){
+			if(!strcmp(c->state,"init-reboot")){
+				c->requested=0;c->selected_server=0;c->attempts=0;
+				return discover(d,c);
+			}
 			state(d,c,"failed","DHCP timeout");
 			dhcp_client_publish(d,c,"error");
 			return 0;

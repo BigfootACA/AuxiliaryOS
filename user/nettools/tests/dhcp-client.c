@@ -13,7 +13,6 @@
 
 static unsigned published;
 static char published_event[16];
-static unsigned saved;
 
 static uint16_t read_be16(const uint8_t*p){
 	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
@@ -461,6 +460,76 @@ static int test_option_overflow(void){
 	return (int)r.failed;
 }
 
+static int test_lease_store(void){
+	static dhcpd d;
+	static dhcp_client c,stored;
+	struct timespec wall;
+	char json[1024];
+	uint64_t wall_now;
+	struct test_result r={0};
+	base_client(&c);strlcpy(c.link,"test0",sizeof(c.link));
+	c.lease_valid=true;c.lease.address_raw=0xc000020aU;
+	strlcpy(c.lease.address,"192.0.2.10",sizeof(c.lease.address));
+	c.lease.prefix=24;c.lease.server_raw=0xc0000201U;
+	strlcpy(c.lease.server,"192.0.2.1",sizeof(c.lease.server));
+	c.lease.acquired_ms=net_now_ms();c.lease.renew_ms=
+		c.lease.acquired_ms+500000;
+	c.lease.rebind_ms=c.lease.acquired_ms+875000;
+	c.lease.expire_ms=c.lease.acquired_ms+1000000;
+	dhcp_lease_clear(&c);
+	test_check(&r,!dhcp_lease_save(&c),"save a complete lease record");
+	base_client(&stored);strlcpy(stored.link,c.link,sizeof(stored.link));
+	test_check(&r,!dhcp_lease_load(&stored)&&!stored.lease_valid&&
+		stored.requested==c.lease.address_raw&&stored.lease.prefix==24&&
+		stored.selected_server==c.lease.server_raw,
+		"restore a lease candidate without trusting it as bound");
+	stored.ifindex=1;
+	test_check(&r,!dhcp_client_start(&d,&stored)&&
+		!strcmp(stored.state,"init-reboot"),
+		"enter INIT-REBOOT after a restart");
+	stored.attempts=4;stored.deadline=0;
+	(void)dhcp_client_poll(&d,&stored,UINT64_MAX);
+	test_check(&r,!strcmp(stored.state,"selecting")&&!stored.requested,
+		"fall back to discovery after a bounded INIT-REBOOT");
+	dhcp_client_stop(&d,&stored,false);
+	dhcp_lease_clear(&c);
+
+	clock_gettime(CLOCK_REALTIME,&wall);
+	wall_now=(uint64_t)wall.tv_sec*1000U+wall.tv_nsec/1000000U;
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"test0\","
+		"\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":false,"
+		"\"acquired_wall_ms\":%llu,\"duration_ms\":1000,"
+		"\"renew_after_ms\":500,\"rebind_after_ms\":875}",
+		(unsigned long long)(wall_now-5000));
+	base_client(&stored);strlcpy(stored.link,c.link,sizeof(stored.link));
+	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		1000)==ESTALE,"reject an expired persisted lease");
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"other\","
+		"\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":true,"
+		"\"acquired_wall_ms\":%llu}",(unsigned long long)wall_now);
+	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		1000)==EINVAL,"reject a lease for another link");
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"test0\","
+		"\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":false,"
+		"\"acquired_wall_ms\":%llu,\"duration_ms\":1000000,"
+		"\"renew_after_ms\":500000,\"rebind_after_ms\":875000}",
+		(unsigned long long)(wall_now-500000));
+	test_check(&r,!dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		1000)&&stored.lease.renew_ms==1000&&
+		stored.lease.rebind_ms==376000&&stored.lease.expire_ms==501000,
+		"preserve the remaining lease lifetime across restart");
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"test0\","
+		"\"address\":\"224.0.0.1\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":true,"
+		"\"acquired_wall_ms\":%llu}",(unsigned long long)wall_now);
+	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		1000)==EINVAL,"reject a non-unicast persisted address");
+	return (int)r.failed;
+}
+
 static int test_state_timers(void){
 	static dhcpd d;
 	static dhcp_client c;
@@ -560,19 +629,29 @@ static int test_timers(void){
 static int test_wait_apply(void){
 	static dhcpd d;
 	static dhcp_client c;
+	static dhcp_client stored;
 	struct test_result r={0};
 	base_client(&c);
-	published=0;saved=0;published_event[0]=0;
+	strlcpy(c.link,"test0",sizeof(c.link));
+	published=0;published_event[0]=0;
 	c.started=true;c.state_prop=-1;c.events=-1;
 	strlcpy(c.state,"wait-apply",sizeof(c.state));
 	c.lease.id=9;c.apply_lease_id=9;
 	c.lease.address_raw=0xc000020aU;
 	strlcpy(c.lease.address,"192.0.2.10",sizeof(c.lease.address));
+	c.lease.prefix=24;c.lease.server_raw=0xc0000201U;
+	strlcpy(c.lease.server,"192.0.2.1",sizeof(c.lease.server));
+	c.lease.acquired_ms=net_now_ms();c.lease.infinite=true;
 	strlcpy(c.apply_event,"bound",sizeof(c.apply_event));
+	dhcp_lease_clear(&c);
 	dhcp_client_apply(&d,&c,true,NULL);
-	test_check(&r,c.lease_valid&&!strcmp(c.state,"bound")&&saved==1&&
-		published==2&&!strcmp(published_event,"bound"),
-		"install an accepted lease and persist it");
+	base_client(&stored);strlcpy(stored.link,c.link,sizeof(stored.link));
+	test_check(&r,c.lease_valid&&!strcmp(c.state,"bound")&&
+		!dhcp_lease_load(&stored)&&!stored.lease_valid&&
+		stored.requested==c.lease.address_raw&&published==2&&
+		!strcmp(published_event,"bound"),
+		"install and persist a validated restart candidate");
+	dhcp_lease_clear(&c);
 	c.apply_lease_id++;
 	strlcpy(c.state,"wait-apply",sizeof(c.state));
 	published=0;
@@ -627,6 +706,7 @@ int test_dhcp_client(void){
 	failed+=test_routes();
 	failed+=test_malformed();
 	failed+=test_option_overflow();
+	failed+=test_lease_store();
 	failed+=test_state_timers();
 	failed+=test_timers();
 	failed+=test_wait_apply();
@@ -649,6 +729,3 @@ int dhcp_arp_check(dhcp_client*c,uint32_t address,bool*conflict){
 	(void)c;(void)address;*conflict=false;return 0;
 }
 void dhcp_arp_close(dhcp_client*c){(void)c;c->arp_socket=-1;}
-int dhcp_lease_save(const dhcp_client*c){(void)c;saved++;return 0;}
-int dhcp_lease_load(dhcp_client*c){(void)c;return 0;}
-int dhcp_lease_clear(const dhcp_client*c){(void)c;return 0;}
