@@ -247,6 +247,7 @@ static int print_value(int bus,const char*path,bool list){
 
 static int parse_value(int bus,const char*path,const char*text){
 	if(conf_import_ns(bus,namespace_name,path,"json",text)==0)return 0;
+	if(errno!=EINVAL)return -1;
 	size_t length=strlen(text),capacity=length*6+3,used=1;
 	char*quoted=malloc(capacity);
 	if(!quoted)return -1;
