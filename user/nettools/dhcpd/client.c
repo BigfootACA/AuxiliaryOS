@@ -67,7 +67,7 @@ static int begin(dhcpd*d,dhcp_client*c,bool reboot){
 	uint64_t jitter=number()%1001;
 	c->xid=number();
 	c->attempts=0;
-	c->server=0;
+	c->selected_server=reboot?c->lease.server_raw:0;
 	c->offered=0;
 	c->requested=reboot?c->lease.address_raw:0;
 	c->apply_lease_id=0;c->apply_deadline=0;c->apply_event[0]=0;
@@ -93,7 +93,6 @@ static int renew(dhcpd*d,dhcp_client*c,bool rebind){
 	int r;
 	c->xid=number();
 	c->deadline=net_now_ms()+RETRY_MS;
-	if(rebind)c->server=0;
 	state(d,c,rebind?"rebinding":"renewing",NULL);
 	r=send_request(d,c,DHCP_REQUEST,0,0);
 	if(r)strlcpy(c->last_error,strerror(r),sizeof(c->last_error));
@@ -101,8 +100,8 @@ static int renew(dhcpd*d,dhcp_client*c,bool rebind){
 }
 
 static int decline(dhcpd*d,dhcp_client*c){
-	(void)send_request(d,c,DHCP_DECLINE,c->offered,c->server);
-	c->lease_valid=false;c->offered=0;c->server=0;c->requested=0;
+	(void)send_request(d,c,DHCP_DECLINE,c->offered,c->selected_server);
+	c->lease_valid=false;c->offered=0;c->selected_server=0;c->requested=0;
 	memset(&c->lease,0,sizeof(c->lease));
 	dhcp_arp_close(c);
 	return begin(d,c,false);
@@ -155,14 +154,82 @@ static int probe(dhcpd*d,dhcp_client*c,uint64_t now){
 	return 0;
 }
 
-static bool response_acceptable(dhcp_client*c,const dhcp_packet*packet){
+static bool response_acceptable(dhcp_client*c,const dhcp_packet*packet,
+	bool rebinding){
 	uint32_t server;
-	if(dhcp_packet_server_id(packet,&server)||
-	   (c->server&&server!=c->server))return false;
-	c->server=server;
+	bool fixed=!strcmp(c->state,"requesting")||
+		!strcmp(c->state,"init-reboot");
+	if(dhcp_packet_server_id(packet,&server))return false;
+	if(c->selected_server&&server!=c->selected_server&&!rebinding)
+		return false;
 	if(!packet->yiaddr)return false;
-	if(c->requested&&packet->yiaddr!=c->requested)return false;
+	if(fixed&&c->requested&&packet->yiaddr!=c->requested)return false;
 	return true;
+}
+
+void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
+	uint8_t type){
+	bool rebinding=!strcmp(c->state,"rebinding");
+	if(type==DHCP_OFFER){
+		uint32_t server;
+		if(strcmp(c->state,"selecting"))return;
+		if(!response_acceptable(c,packet,false)){c->selected_server=0;return;}
+		if(dhcp_packet_server_id(packet,&server))return;
+		c->selected_server=server;
+		c->offered=packet->yiaddr;
+		c->requested=packet->yiaddr;
+		c->xid=number();
+		c->attempts=1;
+		c->deadline=net_now_ms()+RETRY_MS;
+		state(d,c,"requesting",NULL);
+		send_request(d,c,DHCP_REQUEST,c->offered,c->selected_server);
+	}else if(type==DHCP_ACK){
+		dhcp_lease *lease;
+		bool same_lease;
+		const char*exchange=c->state;
+		int r;
+		uint32_t server;
+		if(strcmp(c->state,"requesting")&&strcmp(c->state,"renewing")&&
+		   !rebinding&&strcmp(c->state,"init-reboot"))return;
+		if(!response_acceptable(c,packet,rebinding))return;
+		if(!(lease=malloc(sizeof(*lease))))return;
+		if((r=dhcp_options_apply(d,c,packet,lease))){
+			free(lease);
+			return;
+		}
+		if(dhcp_packet_server_id(packet,&server))return;
+		c->selected_server=server;
+		same_lease=c->lease_valid&&c->lease.address_raw==packet->yiaddr;
+		if((lease->id=++d->next_lease_id)==0)
+			lease->id=++d->next_lease_id;
+		if(c->lease_valid)c->previous=c->lease;
+		c->had_lease=c->lease_valid;
+		c->lease=*lease;
+		free(lease);
+		c->lease_valid=false;
+		c->offered=packet->yiaddr;
+		c->requested=packet->yiaddr;
+		c->apply_lease_id=c->lease.id;
+		strlcpy(c->apply_event,!strcmp(exchange,"renewing")?"renewed":
+			rebinding?"rebound":"bound",sizeof(c->apply_event));
+		dhcp_arp_close(c);
+		if(same_lease)propose(d,c,net_now_ms());
+		else{
+			state(d,c,"probing",NULL);
+			probe(d,c,net_now_ms());
+		}
+	}else if(type==DHCP_NAK){
+		uint32_t server;
+		if(strcmp(c->state,"requesting")&&strcmp(c->state,"renewing")&&
+		   !rebinding&&strcmp(c->state,"init-reboot"))return;
+		if(dhcp_packet_server_id(packet,&server)||
+		   (c->selected_server&&server!=c->selected_server&&!rebinding))return;
+		c->lease_valid=false;c->offered=0;c->selected_server=0;c->requested=0;
+		memset(&c->lease,0,sizeof(c->lease));
+		dhcp_arp_close(c);
+		begin(d,c,false);
+		dhcp_client_publish(d,c,"nak");
+	}
 }
 
 int dhcp_client_receive(dhcpd*d,dhcp_client*c){
@@ -181,62 +248,7 @@ int dhcp_client_receive(dhcpd*d,dhcp_client*c){
 		}
 		if((r=dhcp_packet_parse(data,(size_t)got,c,packet)))continue;
 		if(dhcp_packet_message_type(packet,&type))continue;
-		if(type==DHCP_OFFER){
-			if(strcmp(c->state,"selecting"))continue;
-			if(!response_acceptable(c,packet)){c->server=0;continue;}
-			c->offered=packet->yiaddr;
-			c->requested=packet->yiaddr;
-			c->xid=number();
-			c->attempts=1;
-			c->deadline=net_now_ms()+RETRY_MS;
-			state(d,c,"requesting",NULL);
-			send_request(d,c,DHCP_REQUEST,c->offered,c->server);
-		}else if(type==DHCP_ACK){
-			dhcp_lease *lease;
-			bool same_lease;
-			const char*exchange=c->state;
-			if(strcmp(c->state,"requesting")&&strcmp(c->state,"renewing")&&
-			   strcmp(c->state,"rebinding")&&strcmp(c->state,"init-reboot"))
-				continue;
-			if(!response_acceptable(c,packet))continue;
-			if(!(lease=malloc(sizeof(*lease))))continue;
-			if((r=dhcp_options_apply(d,c,packet,lease))){
-				free(lease);
-				continue;
-			}
-			same_lease=c->lease_valid&&c->lease.address_raw==packet->yiaddr;
-			if((lease->id=++d->next_lease_id)==0)
-				lease->id=++d->next_lease_id;
-			if(c->lease_valid)c->previous=c->lease;
-			c->had_lease=c->lease_valid;
-			c->lease=*lease;
-			free(lease);
-			c->lease_valid=false;
-			c->offered=packet->yiaddr;
-			c->requested=packet->yiaddr;
-			c->apply_lease_id=c->lease.id;
-			strlcpy(c->apply_event,!strcmp(exchange,"renewing")?"renewed":
-				!strcmp(exchange,"rebinding")?"rebound":"bound",
-				sizeof(c->apply_event));
-			dhcp_arp_close(c);
-			if(same_lease)propose(d,c,net_now_ms());
-			else{
-				state(d,c,"probing",NULL);
-				probe(d,c,net_now_ms());
-			}
-		}else if(type==DHCP_NAK){
-			uint32_t server;
-			if(strcmp(c->state,"requesting")&&strcmp(c->state,"renewing")&&
-			   strcmp(c->state,"rebinding")&&strcmp(c->state,"init-reboot"))
-				continue;
-			if(dhcp_packet_server_id(packet,&server)||
-			   (c->server&&server!=c->server))continue;
-			c->lease_valid=false;c->offered=0;c->server=0;c->requested=0;
-			memset(&c->lease,0,sizeof(c->lease));
-			dhcp_arp_close(c);
-			begin(d,c,false);
-			dhcp_client_publish(d,c,"nak");
-		}
+		dhcp_client_handle(d,c,packet,type);
 	}
 }
 
@@ -259,10 +271,11 @@ void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,const char*error){
 	{
 		bool valid=c->lease_valid;
 		c->lease_valid=true;
-		(void)send_request(d,c,DHCP_RELEASE,c->lease.address_raw,c->server);
+		(void)send_request(d,c,DHCP_RELEASE,c->lease.address_raw,
+			c->selected_server);
 		c->lease_valid=valid;
 	}
-	c->lease_valid=false;c->offered=0;c->server=0;c->requested=0;
+	c->lease_valid=false;c->offered=0;c->selected_server=0;c->requested=0;
 	c->probing=false;c->probe_count=0;
 	memset(&c->lease,0,sizeof(c->lease));
 	dhcp_arp_close(c);
@@ -297,7 +310,7 @@ int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now){
 			return 0;
 		}
 		c->deadline=now+RETRY_MS;
-		return send_request(d,c,DHCP_REQUEST,c->offered,c->server);
+		return send_request(d,c,DHCP_REQUEST,c->offered,c->selected_server);
 	}
 	if(!strcmp(c->state,"probing"))return probe(d,c,now);
 	if(!strcmp(c->state,"wait-apply")){
@@ -308,7 +321,8 @@ int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now){
 	if(!strcmp(c->state,"bound")||!strcmp(c->state,"renewing")||
 	   !strcmp(c->state,"rebinding")){
 		if(!c->lease.infinite&&now>=c->lease.expire_ms){
-			c->lease_valid=false;c->probing=false;c->server=0;c->requested=0;
+			c->lease_valid=false;c->probing=false;c->selected_server=0;
+			c->requested=0;
 			c->apply_lease_id=0;c->apply_deadline=0;
 			memset(&c->lease,0,sizeof(c->lease));
 			dhcp_arp_close(c);

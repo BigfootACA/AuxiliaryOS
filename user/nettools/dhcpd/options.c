@@ -272,6 +272,7 @@ int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	lease->acquired_ms=now;
 	if((r=scalar(packet,54,4,&value)))return EBADMSG;
 	if(!unicast(read_be32(value)))return EBADMSG;
+	lease->server_raw=read_be32(value);
 	format_v4(read_be32(value),lease->server,INET_ADDRSTRLEN);
 	r=scalar(packet,1,4,&value);
 	if(!r){

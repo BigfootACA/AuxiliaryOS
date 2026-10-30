@@ -175,6 +175,58 @@ static int test_transaction_checks(void){
 	return (int)r.failed;
 }
 
+static int response_from(uint8_t type,uint32_t server,uint32_t address,
+	dhcp_client*c,dhcp_packet*parsed){
+	static uint8_t options[512],packet[4096];
+	uint8_t server_bytes[4],lease[4]={0,0,0,60};
+	size_t length=0;
+	write_be32(server_bytes,server);
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server_bytes,4);
+	if(type==DHCP_ACK){
+		add_option(options,sizeof(options),&length,51,lease,4);
+		add_option(options,sizeof(options),&length,1,
+			(const uint8_t[]){255,255,255,0},4);
+	}
+	return parse_options(packet,sizeof(packet),c,options,length,parsed)||
+		address!=0xc000020aU;
+}
+
+static int test_response_authority(void){
+	static dhcpd d;
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	struct test_result r={0};
+	base_client(&c);
+	c.selected_server=0xc0000201U;
+	c.offered=c.requested=0xc000020aU;
+	strlcpy(c.state,"requesting",sizeof(c.state));
+	if(!response_from(DHCP_ACK,0xc0000202U,0xc000020aU,&c,&parsed))
+		dhcp_client_handle(&d,&c,&parsed,DHCP_ACK);
+	test_check(&r,c.selected_server==0xc0000201U&&
+		!strcmp(c.state,"requesting")&&!c.lease_valid,
+		"ignore an ACK from a server other than the selected offer");
+	base_client(&c);
+	c.selected_server=0xc0000201U;
+	c.offered=c.requested=0xc000020aU;
+	strlcpy(c.state,"requesting",sizeof(c.state));
+	if(!response_from(DHCP_NAK,0xc0000202U,0xc000020aU,&c,&parsed))
+		dhcp_client_handle(&d,&c,&parsed,DHCP_NAK);
+	test_check(&r,c.selected_server==0xc0000201U&&
+		!strcmp(c.state,"requesting"),
+		"ignore a NAK from a server other than the selected offer");
+	base_client(&c);
+	c.selected_server=0xc0000201U;
+	c.requested=c.offered=0xc000020aU;
+	strlcpy(c.state,"rebinding",sizeof(c.state));
+	if(!response_from(DHCP_ACK,0xc0000202U,0xc000020aU,&c,&parsed))
+		dhcp_client_handle(&d,&c,&parsed,DHCP_ACK);
+	test_check(&r,c.selected_server==0xc0000202U&&
+		!strcmp(c.state,"probing"),
+		"accept a changed server only while rebinding");
+	return (int)r.failed;
+}
+
 static int optional_lease(uint8_t*options,size_t capacity,
 	size_t*length,bool server,bool lease,bool mask){
 	uint8_t bytes[4]={255,255,255,0};
@@ -460,6 +512,7 @@ int test_dhcp_client(void){
 	int failed=0;
 	failed+=test_basic_lease();
 	failed+=test_transaction_checks();
+	failed+=test_response_authority();
 	failed+=test_required_options();
 	failed+=test_routes();
 	failed+=test_malformed();

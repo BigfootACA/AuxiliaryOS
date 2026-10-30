@@ -49,6 +49,7 @@ typedef struct dhcp_lease{
 	uint32_t id;
 	char address[INET_ADDRSTRLEN];
 	uint32_t address_raw;
+	uint32_t server_raw;
 	unsigned prefix;
 	char broadcast[INET_ADDRSTRLEN];
 	char server[INET_ADDRSTRLEN];
@@ -84,7 +85,7 @@ typedef struct dhcp_client{
 	char state[24];
 	char last_error[128];
 	uint32_t xid;
-	uint32_t server;
+	uint32_t selected_server;
 	uint32_t offered;
 	uint32_t requested;
 	uint64_t deadline;
@@ -153,6 +154,8 @@ extern void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,
 	const char*error);
 extern uint64_t dhcp_client_next_deadline(const dhcp_client*c);
 extern int dhcp_client_receive(dhcpd*d,dhcp_client*c);
+extern void dhcp_client_handle(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
+	uint8_t type);
 extern void dhcp_client_publish(dhcpd*d,dhcp_client*c,const char*kind);
 extern int dhcp_lease_load(dhcp_client*c);
 extern int dhcp_lease_save(const dhcp_client*c);
