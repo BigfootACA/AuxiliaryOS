@@ -348,7 +348,7 @@ static int conf_metadata(netd*n,const char*path,mode_t mode){
 		ipcbus_value_set(args,"path",ipcbus_value_string(path));
 		ipcbus_value_set(args,"value",i==3?ipcbus_value_bool(false):
 			ipcbus_value_int(values[i]));
-		r=conf_request(n->bus,names[i],args,NULL);
+		r=conf_request(n->bus,names[i],args,CONF_NAMESPACE_SYSTEM,NULL);
 		ipcbus_value_free(args);
 		if(r<0)return errno;
 	}
@@ -364,7 +364,7 @@ static int config_conf_set(netd*n,cJSON*value){
 	ipcbus_value_set(args,"path",ipcbus_value_string(NETD_CONFIG_PATH));
 	ipcbus_value_set(args,"value",converted);
 	ipcbus_value_set(args,"tree",ipcbus_value_bool(true));
-	if(conf_request(n->bus,"Set",args,NULL)<0)r=errno;
+	if(conf_request(n->bus,"Set",args,CONF_NAMESPACE_SYSTEM,NULL)<0)r=errno;
 	if(!r)r=conf_metadata(n,"/network",0700);
 	if(!r)r=conf_metadata(n,NETD_CONFIG_PATH,0600);
 done:
@@ -406,7 +406,8 @@ static cJSON*config_from_confd(netd*n){
 	const void*data;
 	size_t length;
 	cJSON*value=NULL;
-	if(conf_get(n->bus,NETD_CONFIG_PATH,&stored)<0)return NULL;
+	if(conf_get(n->bus,CONF_NAMESPACE_SYSTEM,NETD_CONFIG_PATH,&stored)<0)
+		return NULL;
 	ipcbus_writer_init(&w,NULL,0);
 	if(ipcbus_value_write(stored,&w)>=0&&
 	   ipcbus_writer_finish(&w,&data,&length)>=0)
