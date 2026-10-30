@@ -1,3 +1,5 @@
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/snapshot.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/collection.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/pool.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/conn.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/namespace.c.o

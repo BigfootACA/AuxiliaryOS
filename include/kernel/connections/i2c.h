@@ -155,6 +155,15 @@ extern int i2c_mux_del_adapters(i2c_mux*mux);
 #endif
 #if defined(HAVE_i2c_msg)
 extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
+/* Unset members take the adapter's own policy. */
+struct i2c_transfer_policy{
+	unsigned timeout_ms;
+	unsigned retries;
+	bool timeout_set;
+	bool retries_set;
+};
+extern int i2c_transfer_ex(i2c_adapter*adap,i2c_msg*msgs,int num,int*done,
+	const struct i2c_transfer_policy*policy);
 #endif
 #if defined(HAVE_i2c_client)
 /* Initialize in the real OF device's generic probe callback. */

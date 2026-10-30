@@ -10,5 +10,8 @@
 
 extern int i2c_dev_add_adapter(i2c_adapter*adap);
 extern int i2c_dev_remove_adapter(i2c_adapter*adap);
+extern int i2c_bus_add_adapter(i2c_adapter*adap);
+extern void i2c_bus_remove_adapter(i2c_adapter*adap);
+extern void i2c_bus_clients_changed(i2c_adapter*adap);
 
 #endif

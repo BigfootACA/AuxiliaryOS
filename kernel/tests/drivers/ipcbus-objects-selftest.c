@@ -20,6 +20,8 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
 #include<kernel/connections/gpio.h>
+#include<kernel/connections/i2c.h>
+#include<linux/i2c-dev.h>
 #include<kernel/storage/block.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
@@ -4469,3 +4471,292 @@ static int ipcbus_gpio_objects_selftest(void){
 REGISTER_DRIVER_SELFTEST(ipcbus_gpio_objects,"ipcbus-gpio",
 	"IPCBUS GPIO controller and session objects",
 	ipcbus_gpio_objects_selftest,SELFTEST_DEFAULT);
+
+
+static i2c_adapter i2c_object_adapter={.name="i2c-object-test",.nr=-1};
+static uint8_t i2c_object_write[32];
+static size_t i2c_object_write_len;
+static unsigned i2c_object_calls;
+static unsigned i2c_object_eagain;
+static bool i2c_object_partial;
+
+static int i2c_object_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
+	(void)adapter;
+	i2c_object_calls++;
+	if(i2c_object_eagain){
+		i2c_object_eagain--;
+		return EAGAIN;
+	}
+	if(i2c_object_partial&&count>1){
+		*done=1;
+		return 0;
+	}
+	for(int i=0;i<count;i++){
+		if(msgs[i].flags&I2C_M_RD){
+			for(unsigned j=0;j<msgs[i].len;j++)
+				msgs[i].buf[j]=(uint8_t)(0x20+msgs[i].addr+j);
+		}else{
+			i2c_object_write_len=MIN((size_t)msgs[i].len,
+				sizeof(i2c_object_write));
+			memcpy(i2c_object_write,msgs[i].buf,i2c_object_write_len);
+		}
+	}
+	*done=count;
+	return 0;
+}
+
+static uint32_t i2c_object_functionality(i2c_adapter*adapter){
+	(void)adapter;
+	return I2C_FUNC_I2C|I2C_FUNC_10BIT_ADDR|I2C_FUNC_SMBUS_BYTE|
+		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA;
+}
+
+static const i2c_algorithm i2c_object_algo={
+	.master_xfer=i2c_object_xfer,
+	.functionality=i2c_object_functionality,
+};
+
+static int i2c_object_call(const char*path,const char*name,
+	const void*request,size_t request_len,size_t*out_len){
+	int32_t status=0;
+	int r=ipcbus_kconn_call(NULL,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,1000);
+	return r?:status<0?-status:0;
+}
+
+static void i2c_object_tests(void){
+	const char*path="/kernel/i2c/i2c-object-test";
+	ipcbus_view info,view,value;
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int64_t number;
+	int r;
+	ipcbus_kconn*conn=NULL;
+	i2c_client*client=NULL;
+	check(!i2c_add_adapter(&i2c_object_adapter),"register a synthetic I2C adapter");
+	if(!object_property(path,"Info",&info)){
+		check(!strcmp(ipcbus_view_string(ipcbus_view_get(info,"name"),
+			NULL),"i2c-object-test"),"I2C Info reports the adapter name");
+		check(ipcbus_view_int(ipcbus_view_get(info,"max_messages"),&number)&&
+			number==I2C_RDWR_IOCTL_MAX_MSGS,
+			"I2C Info reports the message limit");
+	}else check(false,"read synthetic I2C Info");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,"ab",2);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x51);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,3);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(!r,"I2C Transfer performs a combined write/read transaction");
+	view=ipcbus_view_root(reply,reply_len,NULL);
+	check(ipcbus_view_int(ipcbus_view_get(view,"completed_messages"),
+		&number)&&number==2,"I2C Transfer reports completed messages");
+	check(ipcbus_view_type(ipcbus_view_get(view,"reads"))==IPCBUS_TYPE_ARRAY&&
+		ipcbus_view_count(ipcbus_view_get(view,"reads"))==1,
+		"I2C Transfer returns one blob per read message");
+	value=ipcbus_view_at(ipcbus_view_get(view,"reads"),0);
+	check(ipcbus_view_type(value)==IPCBUS_TYPE_BLOB&&
+		ipcbus_view_blob(value,&len)&&len==3&&
+		((const uint8_t*)ipcbus_view_blob(value,NULL))[0]==0x71,
+		"I2C Transfer preserves read bytes and order");
+	check(i2c_object_write_len==2&&i2c_object_write[0]=='a'&&
+		i2c_object_write[1]=='b',
+		"I2C Transfer passes write bytes to the adapter");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"command");ipcbus_write_int(&w,0x10);
+	ipcbus_write_key(&w,"protocol");ipcbus_write_string(&w,"byte-data");
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Smbus",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(!r,"I2C Smbus performs a byte-data read");
+	view=ipcbus_view_root(reply,reply_len,NULL);
+	check(ipcbus_view_type(ipcbus_view_get(view,"data"))==IPCBUS_TYPE_BLOB,
+		"I2C Smbus returns a data blob");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x51);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	i2c_object_partial=true;
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	i2c_object_partial=false;
+	view=ipcbus_view_root(reply,reply_len,NULL);
+	check(!r&&ipcbus_view_int(ipcbus_view_get(view,
+		"completed_messages"),&number)&&number==1&&
+		ipcbus_view_int(ipcbus_view_get(view,"error"),&number)&&
+		number==EIO,
+		"I2C Transfer reports partial completion with a nonzero error");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"retries");ipcbus_write_int(&w,2);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	i2c_object_eagain=2;
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	i2c_object_eagain=0;
+	check(!r,"I2C Transfer retries an adapter EAGAIN");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"retries");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	i2c_object_eagain=2;
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	i2c_object_eagain=0;
+	check(r==EAGAIN,"I2C Transfer honors the retry bound");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,I2C_M_NO_RD_ACK);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==EOPNOTSUPP,"I2C Transfer refuses an unsupported protocol flag");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x2a0);
+	ipcbus_write_key(&w,"ten_bit");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(!r,"I2C Transfer accepts a 10-bit address when supported");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x80);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==ERANGE,"I2C Transfer rejects a 7-bit address above 0x7f");
+	client=i2c_new_client_device(&i2c_object_adapter,"object-client",0x52);
+	check(client!=NULL,"register an I2C client on the synthetic adapter");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x52);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==EBUSY,"I2C Transfer refuses a registered client address");
+	(void)r;
+	{
+		ipcbus_view clients;
+		check(!object_property(path,"Clients",&clients)&&
+			ipcbus_view_int(ipcbus_view_get(clients,"count"),&number)&&
+			number==1,
+			"I2C Clients reports the registered client count");
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Clients");
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Snapshot",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(!r,"I2C Snapshot returns the client rows");
+	view=ipcbus_view_root(reply,reply_len,NULL);
+	check(ipcbus_view_type(ipcbus_view_get(view,"value"))==IPCBUS_TYPE_SHM,
+		"I2C Snapshot carries a sealed shared value");
+	{
+		const char*property=ipcbus_view_string(
+			ipcbus_view_get(view,"encoding"),NULL);
+		check(property&&!strcmp(property,"ipcbus-value"),
+			"I2C Snapshot declares its encoding");
+	}
+	if(client)i2c_unregister_client(client);
+	{
+		ipcbus_view clients;
+		check(!object_property(path,"Clients",&clients)&&
+			ipcbus_view_int(ipcbus_view_get(clients,"count"),&number)&&
+			number==0,
+			"I2C Clients count follows unregistration");
+	}
+	check(!i2c_del_adapter(&i2c_object_adapter),
+		"remove the synthetic I2C adapter");
+	check(ipcbus_kproperty_get(path,"Info",reply,sizeof(reply),&reply_len,
+		NULL)==ENOENT,"removing an I2C adapter removes its object");
+	(void)conn;(void)number;
+}
+
+static int ipcbus_i2c_objects_selftest(void){
+	passed=failed=0;
+	i2c_object_adapter.algo=&i2c_object_algo;
+	i2c_object_tests();
+	log_info("IPCBUS I2C object self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_i2c_objects,"ipcbus-i2c",
+	"IPCBUS I2C adapter and transfer objects",
+	ipcbus_i2c_objects_selftest,SELFTEST_DEFAULT);
