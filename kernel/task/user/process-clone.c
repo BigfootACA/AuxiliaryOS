@@ -109,7 +109,7 @@ intn_t task_clone(
 		mm_unref(mm);
 		return -ENOMEM;
 	}
-	if((r=nsproxy_prepare(parent->nsproxy,nsflags,&nsproxy))!=0){
+	if((r=nsproxy_clone(parent->nsproxy,nsflags,&nsproxy))!=0){
 		task_free(child);
 		free(cmdline);
 		mm_unref(mm);

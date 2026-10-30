@@ -15,6 +15,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/time/timer.h>
+#include<kernel/ns/time.h>
 #include"syscall-time-private.h"
 
 static intn_t sys_gettimeofday32(
@@ -82,12 +83,15 @@ static intn_t sys_clock_gettime(
 	switch((clockid_t)(intn_t)clock){
 		case CLOCK_REALTIME:r=syscall_time_read(&value);break;
 		case CLOCK_MONOTONIC:
+		case CLOCK_MONOTONIC_COARSE:
 		case CLOCK_BOOTTIME:
 			if(!timer_read_timespec(&value))r=ENODEV;
 			break;
 		default:return -EINVAL;
 	}
 	if(unlikely(r!=0))return -r;
+	if(unlikely((r=time_namespace_apply((clockid_t)(intn_t)clock,&value))!=0))
+		return -r;
 	if(unlikely(!result||!current||!(mm=current->mm)))return -EFAULT;
 	return mm_copy_to_user(mm,result,&value,sizeof(value))==0?0:-EFAULT;
 }
@@ -192,12 +196,14 @@ static intn_t sys_clock_gettime32(
 	switch((clockid_t)(intn_t)clock){
 		case CLOCK_REALTIME:r=syscall_time_read(&value);break;
 		case CLOCK_MONOTONIC:
+		case CLOCK_MONOTONIC_COARSE:
 		case CLOCK_BOOTTIME:
 			if(!timer_read_timespec(&value))r=ENODEV;
 			break;
 		default:return -EINVAL;
 	}
 	if(r)return -r;
+	if((r=time_namespace_apply((clockid_t)(intn_t)clock,&value))!=0)return -r;
 	if(value.tv_sec>INT32_MAX||value.tv_sec<INT32_MIN)return -EOVERFLOW;
 	if(unlikely(!result||!current||!(mm=current->mm)))return -EFAULT;
 	wire.tv_sec=(int32_t)value.tv_sec,wire.tv_nsec=(int32_t)value.tv_nsec;

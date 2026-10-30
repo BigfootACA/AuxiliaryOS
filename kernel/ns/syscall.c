@@ -25,10 +25,11 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	task*tsk=task_current();
 	nsproxy*proxy=NULL;
 	uint64_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
-		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET);
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!tsk||!tsk->mm)return -ESRCH;
+	if((nsflags&CLONE_NEWTIME)&&nsflags!=CLONE_NEWTIME)return -EINVAL;
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
 	if((r=nsproxy_prepare(tsk->nsproxy,nsflags,&proxy))!=0)return -r;
 	if((r=task_nsproxy_install(tsk,proxy))!=0){

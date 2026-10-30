@@ -22,6 +22,8 @@ typedef struct task task;
 struct nsproxy{
 	int refs;
 	ns_common*ns[NS_INDEX_MAX];
+	/* CLONE_NEWTIME changes what children enter, not the caller's clock. */
+	ns_common*time_for_children;
 };
 
 extern nsproxy*nsproxy_initial(void);
@@ -34,6 +36,8 @@ extern void nsproxy_put(nsproxy*proxy);
  * Unsupported or disabled types fail with EINVAL.
  */
 extern int nsproxy_prepare(nsproxy*parent,uint64_t flags,nsproxy**out);
+/* Prepare a child: its active time namespace is the parent's future one. */
+extern int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out);
 /* Copy parent with one descriptor replaced by the referenced ns. */
 extern int nsproxy_replace(nsproxy*parent,uint8_t index,ns_common*ns,nsproxy**out);
 /* Referenced proxy owned by tsk, or NULL. */
@@ -42,6 +46,7 @@ extern int task_nsproxy_install(task*tsk,nsproxy*proxy);
 
 extern int ns_flags_supported(uint64_t flags);
 extern bool ns_flag_enabled(uint32_t flag);
+extern ns_common*nsproxy_for_children(nsproxy*proxy,uint8_t index);
 #ifdef __cplusplus
 }
 #endif

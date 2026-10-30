@@ -5,5 +5,6 @@ target-kernel-ns += $(O)/kernel/ns/ipc.c.o
 target-kernel-ns += $(O)/kernel/ns/nsfs.c.o
 target-kernel-ns += $(O)/kernel/ns/syscall.c.o
 target-kernel-ns += $(O)/kernel/ns/cgroup.c.o
+target-kernel-ns += $(O)/kernel/ns/time.c.o
 $(O)/kernel/ns/builtin.a: $(target-kernel-ns)
 target-kernel += $(O)/kernel/ns/builtin.a

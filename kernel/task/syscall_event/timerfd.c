@@ -9,6 +9,7 @@
 #include"event-private.h"
 #include<time.h>
 #include<kernel/time/timer.h>
+#include<kernel/ns/time.h>
 #include<kernel/task/ktimer.h>
 
 #define TFD_TIMER_ABSTIME       1
@@ -44,8 +45,12 @@ static int64_t mono_ns(void){
 
 static int64_t clock_ns(clockid_t clock){
 	timespec now;
-	if(clock!=CLOCK_REALTIME&&clock!=CLOCK_REALTIME_ALARM)return mono_ns();
-	if(kernel_clock_gettime(CLOCK_REALTIME,&now))return 0;
+	if(clock==CLOCK_REALTIME||clock==CLOCK_REALTIME_ALARM){
+		if(kernel_clock_gettime(CLOCK_REALTIME,&now))return 0;
+	}else{
+		if(!timer_read_timespec(&now)||
+			time_namespace_apply(clock,&now))return 0;
+	}
 	return (int64_t)now.tv_sec*NSEC+now.tv_nsec;
 }
 

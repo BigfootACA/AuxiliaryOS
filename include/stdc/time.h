@@ -24,6 +24,7 @@ typedef int clockid_t;
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_THREAD_CPUTIME_ID  3
+#define CLOCK_MONOTONIC_COARSE   6
 #define CLOCK_BOOTTIME  7
 // timerfd: the realtime and boot clocks, with no suspend to wake from here
 #define CLOCK_REALTIME_ALARM 8
