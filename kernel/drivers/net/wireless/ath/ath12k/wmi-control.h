@@ -16,6 +16,7 @@ enum ath12k_wmi_command_id{
 	ATH12K_WMI_PEER_FLUSH,ATH12K_WMI_PEER_PARAM,ATH12K_WMI_PEER_ASSOC,
 	ATH12K_WMI_PEER_REORDER=0x6013,
 	ATH12K_WMI_MGMT_TX=0x7008,
+	ATH12K_WMI_STA_PS_MODE=0x9001,ATH12K_WMI_STA_PS_PARAM,
 	ATH12K_WMI_ECHO=0x1d001,
 	ATH12K_WMI_SET_COUNTRY=0x3a001,
 };
@@ -33,12 +34,23 @@ enum ath12k_wmi_control_tag{
 	ATH12K_WMI_TAG_VDEV_DOWN=94,ATH12K_WMI_TAG_VDEV_PARAM=95,
 	ATH12K_WMI_TAG_PEER_CREATE=97,ATH12K_WMI_TAG_PEER_DELETE=98,
 	ATH12K_WMI_TAG_PEER_PARAM=100,ATH12K_WMI_TAG_PEER_ASSOC=101,
-	ATH12K_WMI_TAG_VHT_RATES=102,
+	ATH12K_WMI_TAG_VHT_RATES=102,ATH12K_WMI_TAG_STA_PS_MODE=108,
+	ATH12K_WMI_TAG_STA_PS_PARAM=109,
 	ATH12K_WMI_TAG_VDEV_WMM=199,
 	ATH12K_WMI_TAG_REORDER=549,
 	ATH12K_WMI_TAG_STREAMS=411,ATH12K_WMI_TAG_MGMT_TX=422,
 	ATH12K_WMI_TAG_MGMT_COMPLETE=423,ATH12K_WMI_TAG_MGMT_BUNDLE=552,
 	ATH12K_WMI_TAG_SET_COUNTRY=607,
+};
+
+enum ath12k_wmi_sta_ps_mode{ATH12K_WMI_STA_PS_DISABLED,ATH12K_WMI_STA_PS_ENABLED};
+enum ath12k_wmi_sta_ps_param{
+	ATH12K_WMI_STA_PS_RX_WAKE_POLICY,ATH12K_WMI_STA_PS_TX_WAKE_THRESHOLD,
+	ATH12K_WMI_STA_PS_PSPOLL_COUNT,
+};
+enum ath12k_wmi_sta_ps_value{
+	ATH12K_WMI_STA_PS_RX_WAKE=0,ATH12K_WMI_STA_PS_TX_WAKE_ALWAYS=1,
+	ATH12K_WMI_STA_PS_PSPOLL_NO_MAX=0,
 };
 
 struct ath12k_wmi_command{
@@ -90,6 +102,9 @@ extern int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*command,unsigned vdev
 	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf,bool qos);
 extern int ath12k_wmi_wmm(struct ath12k_wmi_command*command,unsigned vdev,
 	const struct ieee80211_tx_queue_params*params);
+extern int ath12k_wmi_sta_ps_mode(struct ath12k_wmi_command*command,unsigned vdev,bool enable);
+extern int ath12k_wmi_sta_ps_param(struct ath12k_wmi_command*command,unsigned vdev,
+	unsigned param,unsigned value);
 extern int ath12k_wmi_scan_channels(struct ath12k_wmi_command*command,unsigned pdev,
 	const struct ath12k_wmi_channel*channels,unsigned count);
 extern int ath12k_wmi_scan_start(struct ath12k_wmi_command*command,unsigned vdev,

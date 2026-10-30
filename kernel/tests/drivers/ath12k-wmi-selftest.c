@@ -488,6 +488,19 @@ static int wmi_selftest(void){
 	check(word(control.data,116)==1&&!word(control.data,120)&&!word(control.data,124));
 	edca[IEEE80211_AC_BE].cw_max=7;
 	check(ath12k_wmi_wmm(&control,3,edca)==EINVAL);
+	check(!ath12k_wmi_sta_ps_param(&control,3,ATH12K_WMI_STA_PS_RX_WAKE_POLICY,
+		ATH12K_WMI_STA_PS_RX_WAKE)&&control.length==20);
+	check(word(control.data,0)==0x9002&&word(control.data,4)==((109U<<16)|12));
+	check(word(control.data,8)==3&&!word(control.data,12)&&!word(control.data,16));
+	check(!ath12k_wmi_sta_ps_param(&control,3,ATH12K_WMI_STA_PS_TX_WAKE_THRESHOLD,
+		ATH12K_WMI_STA_PS_TX_WAKE_ALWAYS)&&word(control.data,8)==3&&
+		word(control.data,12)==1&&word(control.data,16)==1);
+	check(ath12k_wmi_sta_ps_param(&control,256,0,0)==EINVAL);
+	check(ath12k_wmi_sta_ps_param(&control,3,3,0)==EINVAL);
+	check(!ath12k_wmi_sta_ps_mode(&control,3,ATH12K_WMI_STA_PS_DISABLED)&&control.length==16);
+	check(word(control.data,0)==0x9001&&word(control.data,4)==((108U<<16)|8));
+	check(word(control.data,8)==3&&!word(control.data,12));
+	check(ath12k_wmi_sta_ps_mode(&control,256,ATH12K_WMI_STA_PS_DISABLED)==EINVAL);
 	uint8_t wmm_ies[]={221,24,0,0x50,0xf2,2,1,1,0,0,
 		3,0xa4,0,0,0x27,0xa4,0,0,0x42,0x43,94,0,0x62,0x32,47,0};
 	check(ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca));

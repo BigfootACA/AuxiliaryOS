@@ -186,6 +186,21 @@ int ath12k_wmi_wmm(struct ath12k_wmi_command*c,unsigned vdev,const struct ieee80
 	return ath12k_wmi_command(c,ATH12K_WMI_VDEV_WMM,ATH12K_WMI_TAG_VDEV_WMM,words,ARRAY_SIZE(words));
 }
 
+int ath12k_wmi_sta_ps_mode(struct ath12k_wmi_command*c,unsigned vdev,bool enable){
+	uint32_t words[]={vdev,enable};
+	if(!c||vdev>255)return EINVAL;
+	return ath12k_wmi_command(c,ATH12K_WMI_STA_PS_MODE,ATH12K_WMI_TAG_STA_PS_MODE,
+		words,ARRAY_SIZE(words));
+}
+
+int ath12k_wmi_sta_ps_param(struct ath12k_wmi_command*c,unsigned vdev,
+	unsigned param,unsigned value){
+	uint32_t words[]={vdev,param,value};
+	if(!c||vdev>255||param>ATH12K_WMI_STA_PS_PSPOLL_COUNT)return EINVAL;
+	return ath12k_wmi_command(c,ATH12K_WMI_STA_PS_PARAM,ATH12K_WMI_TAG_STA_PS_PARAM,
+		words,ARRAY_SIZE(words));
+}
+
 static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7],bool scan){
 	unsigned f,power;
 	if(!c||c->power>30)return EINVAL;

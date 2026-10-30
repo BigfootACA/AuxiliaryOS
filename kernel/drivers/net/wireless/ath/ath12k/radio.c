@@ -64,6 +64,29 @@ static int parameter(struct ath12k_radio*r,unsigned id,unsigned value){
 	return fixed(r,ATH12K_WMI_VDEV_PARAM,ATH12K_WMI_TAG_VDEV_PARAM,words,3,NULL);
 }
 
+static __attribute__((noinline)) int station_power_save(struct ath12k_radio*r){
+	static const struct{
+		unsigned param,value;
+	}params[]={
+		{ATH12K_WMI_STA_PS_RX_WAKE_POLICY,ATH12K_WMI_STA_PS_RX_WAKE},
+		{ATH12K_WMI_STA_PS_TX_WAKE_THRESHOLD,ATH12K_WMI_STA_PS_TX_WAKE_ALWAYS},
+		{ATH12K_WMI_STA_PS_PSPOLL_COUNT,ATH12K_WMI_STA_PS_PSPOLL_NO_MAX},
+	};
+	struct ath12k_wmi_command command;
+	int error;
+	for(unsigned i=0;i<ARRAY_SIZE(params);i++){
+		if((error=ath12k_wmi_sta_ps_param(&command,0,params[i].param,params[i].value)))
+			return error;
+		if((error=ath12k_transport_command_sync(r->ar,&command)))return error;
+	}
+	if((error=ath12k_wmi_sta_ps_mode(&command,0,ATH12K_WMI_STA_PS_DISABLED)))return error;
+	if((error=ath12k_transport_command_sync(r->ar,&command)))return error;
+	dev_info(r->ar->mhi.cntrl_dev,
+		"ath12k STA power save disabled: RX wake %u TX threshold %u PS-poll %u",
+		params[0].value,params[1].value,params[2].value);
+	return 0;
+}
+
 static int start(struct ieee80211_hw*hw){
 	struct ath12k_radio*r=hw->priv;
 	return ath12k_transport_ready(r->ar)?0:ENOTCONN;
@@ -85,7 +108,8 @@ static int add_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		(error=ath12k_transport_command(r->ar,&command,NULL))||
 		(error=ath12k_wmi_vdev_encap(&command,0,true,ATH12K_TX_NATIVE))||
 		(error=ath12k_transport_command(r->ar,&command,NULL))||
-		(error=parameter(r,34,r->chains))){
+		(error=parameter(r,34,r->chains))||
+		(error=station_power_save(r))){
 		uint32_t id=0;
 		fixed(r,ATH12K_WMI_VDEV_DELETE,ATH12K_WMI_TAG_VDEV_DELETE,&id,1,NULL);
 		r->created=false;
