@@ -13,6 +13,7 @@
 
 static unsigned published;
 static char published_event[16];
+static int arp_open_error,arp_probe_error,arp_check_error;
 
 static uint16_t read_be16(const uint8_t*p){
 	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
@@ -823,6 +824,33 @@ static int test_wait_apply(void){
 	return (int)r.failed;
 }
 
+static int test_probe_errors(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	c.lease.server_raw=0xc0000201U;
+	c.state_prop=c.events=-1;
+	strlcpy(c.state,"probing",sizeof(c.state));
+	arp_open_error=EIO;
+	test_check(&r,dhcp_client_poll(&d,&c,1000)==EIO&&
+		c.probe_deadline==2000,"back off after an ARP socket error");
+	arp_open_error=0;
+	test_check(&r,!dhcp_client_poll(&d,&c,1500)&&c.probe_deadline==2000,
+		"wait for the probe retry deadline");
+	arp_check_error=EIO;
+	test_check(&r,dhcp_client_poll(&d,&c,2000)==EIO&&
+		c.probe_deadline==3000,"back off after an ARP check error");
+	arp_check_error=0;
+	arp_probe_error=EIO;
+	test_check(&r,dhcp_client_poll(&d,&c,3000)==EIO&&
+		c.probe_deadline==4000,"back off after an ARP probe error");
+	arp_probe_error=0;
+	return (int)r.failed;
+}
+
 static int test_request_wire(void){
 	static dhcp_client c;
 	static uint8_t packet[DHCPD_PACKET_MAX];
@@ -859,6 +887,7 @@ int test_dhcp_client(void){
 	failed+=test_state_timers();
 	failed+=test_timers();
 	failed+=test_wait_apply();
+	failed+=test_probe_errors();
 	failed+=test_request_wire();
 	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
 	return failed;
@@ -870,11 +899,11 @@ void dhcp_client_publish(dhcpd*d,dhcp_client*c,const char*kind){
 	strlcpy(published_event,kind?: "",sizeof(published_event));
 }
 
-int dhcp_arp_open(dhcp_client*c){(void)c;return 0;}
+int dhcp_arp_open(dhcp_client*c){(void)c;return arp_open_error;}
 int dhcp_arp_probe(dhcp_client*c,uint32_t address){
-	(void)c;(void)address;return 0;
+	(void)c;(void)address;return arp_probe_error;
 }
 int dhcp_arp_check(dhcp_client*c,uint32_t address,bool*conflict){
-	(void)c;(void)address;*conflict=false;return 0;
+	(void)c;(void)address;*conflict=false;return arp_check_error;
 }
 void dhcp_arp_close(dhcp_client*c){(void)c;c->arp_socket=-1;}

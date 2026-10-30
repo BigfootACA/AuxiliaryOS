@@ -137,21 +137,24 @@ static void propose(dhcpd*d,dhcp_client*c,uint64_t now){
 static int probe(dhcpd*d,dhcp_client*c,uint64_t now){
 	bool conflict=false;
 	int r;
-	if((r=dhcp_arp_open(c)))return r;
 	if(!c->probing){
 		c->probing=true;c->probe_count=0;c->probe_deadline=now;
 	}
+	if((r=dhcp_arp_open(c)))goto retry;
 	if(now<c->probe_deadline)return 0;
-	if((r=dhcp_arp_check(c,c->lease.address_raw,&conflict)))return r;
+	if((r=dhcp_arp_check(c,c->lease.address_raw,&conflict)))goto retry;
 	if(conflict)return decline(d,c);
 	if(c->probe_count<3){
-		if((r=dhcp_arp_probe(c,c->lease.address_raw)))return r;
+		if((r=dhcp_arp_probe(c,c->lease.address_raw)))goto retry;
 		c->probe_count++;
 		c->probe_deadline=now+PROBE_MS;
 		return 0;
 	}
 	propose(d,c,now);
 	return 0;
+retry:
+	c->probe_deadline=now+PROBE_MS;
+	return r;
 }
 
 static bool response_acceptable(dhcp_client*c,const dhcp_packet*packet,
