@@ -97,20 +97,23 @@ typedef struct ipcbus_task_info{
 }ipcbus_task_info;
 
 typedef struct uts_property{
+	enum{UTS_PROP_LITERAL,UTS_PROP_NODENAME,UTS_PROP_DOMAINNAME}kind;
 	const char*value;
-	char*buffer;
 }uts_property;
 
 static int uts_property_read(ipcbus_writer*w,void*priv){
 	uts_property*p=priv;
+	uts_namespace*ns;
+	char value[65];
 	int r;
-	if(p->buffer){
-		char value[sizeof(uts_hostname)];
-		spinlock_lock(&uts_lock);
-		memcpy(value,p->buffer,sizeof(value));
-		spinlock_unlock(&uts_lock);
-		r=ipcbus_write_string(w,value);
-	}else r=ipcbus_write_string(w,p->value);
+	if(p->kind==UTS_PROP_LITERAL)return ipcbus_write_string(w,p->value);
+	if(!(ns=uts_current()))return -ESRCH;
+	spinlock_lock(&ns->lock);
+	memcpy(value,p->kind==UTS_PROP_NODENAME?ns->nodename:ns->domainname,
+		sizeof(value));
+	spinlock_unlock(&ns->lock);
+	ns_put(&ns->ns);
+	r=ipcbus_write_string(w,value);
 	return r;
 }
 
@@ -170,8 +173,8 @@ static int task_list(ipcbus_kcall*call,void*priv){
 }
 
 static int identity_ipcbus_init(void){
-	static uts_property hostname={.value=uts_hostname,.buffer=uts_hostname};
-	static uts_property domainname={.value=uts_domainname,.buffer=uts_domainname};
+	static uts_property hostname={.kind=UTS_PROP_NODENAME};
+	static uts_property domainname={.kind=UTS_PROP_DOMAINNAME};
 	static uts_property sysname={.value="AuxiliaryOS"};
 	static uts_property release={.value=CONFIG_VERSION};
 	static uts_property version={.value=CONFIG_BUILD_DATE};
