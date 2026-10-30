@@ -30,7 +30,7 @@ enum function_test_mode {
 	FUNCTION_ANONYMOUS,
 	FUNCTION_DISABLED,
 	FUNCTION_BAD_NODE,
-	FUNCTION_UNREGISTER_STOPPED,
+	FUNCTION_UNREGISTER_DEFERRED,
 	FUNCTION_REMOVE_READY,
 	FUNCTION_MAC_READY,
 	FUNCTION_MAC_DEFER,
@@ -122,7 +122,7 @@ static int function_test_host_probe(device *parent)
 	if (!test->endpoint || test->endpoint->next)
 		return EINVAL;
 	test->dma = pci_dma_device(test->endpoint);
-	if (test->mode == FUNCTION_UNREGISTER_STOPPED)
+	if (test->mode == FUNCTION_UNREGISTER_DEFERRED)
 		test->owner = device_find_by_node(test->tree, test->function_node);
 	if (test->mode == FUNCTION_EARLY) {
 		test->owner = device_find_by_node(test->tree, test->function_node);
@@ -575,16 +575,16 @@ static void function_test_failed(struct function_test_fixture *test)
 		       "retired generic pointers cannot reacquire typed ownership");
 }
 
-static void function_test_stopped(struct function_test_fixture *test)
+static void function_test_unregister_deferred(struct function_test_fixture *test)
 {
 	device *saved = test->owner;
 	unsigned int writes = test->writes;
 	int r;
 
-	function_check(test, saved && saved->status == DEVICE_STOPPED &&
+	function_check(test, saved && saved->status == DEVICE_DEFERRED &&
 		       saved->parent == test->parent && test->parent->status == DEVICE_STARTED &&
 		       !test->probes && !test->removes,
-		       "unactivated generic owner remains stopped after its host starts");
+		       "unactivated generic owner stays deferred after its host starts");
 	if (!saved)
 		return;
 	r = device_unregister(saved);
@@ -742,7 +742,7 @@ static int function_test_run(enum function_test_mode mode)
 		mode == FUNCTION_DEFER ? EPROBE_DEFER : 0;
 	test->remove_error = 0;
 	test->child_probe_error = mode == FUNCTION_MAC_DEFER ? EPROBE_DEFER : 0;
-	if (mode == FUNCTION_EARLY || mode == FUNCTION_UNREGISTER_STOPPED) {
+	if (mode == FUNCTION_EARLY || mode == FUNCTION_UNREGISTER_DEFERRED) {
 		r = pci_function_driver_register(&function_test_driver);
 		if (r)
 			return r;
@@ -751,8 +751,8 @@ static int function_test_run(enum function_test_mode mode)
 	r = function_test_start(test);
 	if (r)
 		goto out;
-	if (mode == FUNCTION_UNREGISTER_STOPPED) {
-		function_test_stopped(test);
+	if (mode == FUNCTION_UNREGISTER_DEFERRED) {
+		function_test_unregister_deferred(test);
 		goto out;
 	}
 	if (mode == FUNCTION_EARLY) {
