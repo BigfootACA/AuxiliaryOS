@@ -301,6 +301,7 @@ int filesystem_mount_snapshot_ns(
 			info->dev=fs->dev;
 			info->flags=e->flags;
 			info->magic=fs->drv->sign;
+			strlcpy(info->root,"/",sizeof(info->root));
 			strlcpy(
 				info->source,fs->source_name[0]?fs->source_name:fs->name,
 				sizeof(info->source)

@@ -27,6 +27,7 @@ target-kernel-kernel += $(O)/kernel/kernel/clocksource.c.o
 target-kernel-kernel += $(O)/kernel/kernel/system-state.c.o
 target-kernel-kernel += $(O)/kernel/kernel/system-objects.c.o
 target-kernel-kernel += $(O)/kernel/kernel/boot-objects.c.o
+target-kernel-kernel += $(O)/kernel/kernel/mount-objects.c.o
 target-kernel-kernel += $(O)/kernel/kernel/hello.cpp.o
 $(O)/kernel/kernel/builtin.a: $(target-kernel-kernel)
 target-kernel += $(O)/kernel/kernel/builtin.a

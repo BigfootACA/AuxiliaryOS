@@ -172,6 +172,8 @@ struct task{
 	int errno_value;
 	/* Linux thread-group id. Process leaders have tgid == pid. */
 	pid_t tgid;
+	/* Boot-relative start time, unique among tasks and never reused. */
+	uint64_t start_ns;
 	// scheduler ownership plus short-lived lookup/snapshot references
 	int refs;
 	// process relationship and job-control identity

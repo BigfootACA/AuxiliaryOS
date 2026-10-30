@@ -1234,6 +1234,165 @@ static void boot_object_tests(void){
 		"boot capabilities declare the public projection keys");
 }
 
+static int mount_method_status(
+	const char*name,const void*request,size_t request_len,uint32_t uid
+){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid};
+	int32_t status=0;
+	task*t=task_current();
+	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	kc.who.uid=uid;
+	if(t)kc.who.pid=kc.who.tgid=t->pid;
+	int r=ipcbus_call_lookup("/kernel/mounts",name,&cred,&m);
+	if(!r){
+		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		ipcbus_method_put(m);
+	}
+	if(r)return r;
+	reply_len=kc.reply_len;
+	return status<0?-status:0;
+}
+
+static void mount_object_tests(void){
+	char path[IPCBUS_PATH_MAX];
+	ipcbus_view view={0};
+	int64_t schema=0,instance=0,generation=0,count=0;
+	size_t used=0;
+	task*self=task_current();
+	check(!object_property("/kernel/mounts","SchemaVersion",&view)&&
+		ipcbus_view_int(view,&schema)&&schema==1,
+		"mount root publishes schema version 1");
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/mounts","Self",data,len),
+		"Self resolves the authenticated caller");
+	ipcbus_writer_fini(&w);
+	ipcbus_view self_reply=ipcbus_view_root(reply,reply_len,NULL);
+	check(ipcbus_view_int(ipcbus_view_get(self_reply,"instance"),&instance)&&
+		instance==FILESYSTEM_MOUNT_NS_INITIAL&&
+		view_is_string(ipcbus_view_get(self_reply,"path"),"/kernel/mounts/1"),
+		"the initial mount namespace has a real identity");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,self->pid);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/mounts","ForTask",data,len),
+		"ForTask resolves a task instance");
+	ipcbus_writer_fini(&w);
+	self_reply=ipcbus_view_root(reply,reply_len,NULL);
+	check(view_is_string(ipcbus_view_get(self_reply,"path"),"/kernel/mounts/1")&&
+		ipcbus_view_int(ipcbus_view_get(self_reply,"instance"),&instance)&&
+		instance==FILESYSTEM_MOUNT_NS_INITIAL,
+		"ForTask selects the caller's mount namespace");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,self->pid);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self)+1);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		mount_method_status("ForTask",data,len,0)==ESRCH,
+		"ForTask rejects a stale task start identity");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,self->pid);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		mount_method_status("ForTask",data,len,1234)==EACCES,
+		"ForTask requires TaskRead of the selected task");
+	ipcbus_writer_fini(&w);
+	check(!object_property("/kernel/mounts/1","Entries",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"generation"),&generation)&&
+		ipcbus_view_int(ipcbus_view_get(view,"count"),&count)&&count>0,
+		"mount Entries is a generation and count summary");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/mounts/1","Snapshot",data,len),
+		"Snapshot returns the pinned mount list");
+	ipcbus_writer_fini(&w);
+	ipcbus_view entries=ipcbus_view_root(reply,reply_len,NULL);
+	check((int64_t)ipcbus_view_count(entries)==count,
+		"Snapshot count matches the Entries summary");
+	filesystem_mount_record*records=NULL;
+	size_t written=0,total=0;
+	check(!filesystem_mount_namespace_snapshot(FILESYSTEM_MOUNT_NS_INITIAL,
+		NULL,0,&written,&total)&&total==(size_t)count,
+		"mount snapshot and the bus summary describe the same table");
+	if(total&&total<=SIZE_MAX/sizeof(*records)){
+		records=malloc(total*sizeof(*records));
+		if(records&&!filesystem_mount_namespace_snapshot(
+			FILESYSTEM_MOUNT_NS_INITIAL,records,total,&written,&total
+		)){
+			bool same=true;
+			for(size_t i=0;i<written&&i<ipcbus_view_count(entries);i++){
+				ipcbus_view e=ipcbus_view_at(entries,i);
+				int64_t value=0,major_value=0,minor_value=0;
+				const char*mountpoint=ipcbus_view_string(ipcbus_view_get(e,"mountpoint"),NULL);
+				const char*source=ipcbus_view_string(ipcbus_view_get(e,"source"),NULL);
+				const char*type=ipcbus_view_string(ipcbus_view_get(e,"fs_type"),NULL);
+				const char*root=ipcbus_view_string(ipcbus_view_get(e,"root"),NULL);
+				ipcbus_view options=ipcbus_view_get(e,"options");
+				if(!ipcbus_view_int(ipcbus_view_get(e,"mount_id"),&value)||
+					value!=(int64_t)records[i].mount_id||
+					!ipcbus_view_int(ipcbus_view_get(e,"parent_id"),&value)||
+					value!=(int64_t)records[i].parent_id||
+					!mountpoint||strcmp(mountpoint,records[i].target)||
+					!source||strcmp(source,records[i].source)||
+					!type||strcmp(type,records[i].type)||
+					!root||strcmp(root,records[i].root)||
+					!ipcbus_view_int(ipcbus_view_get(e,"major"),&major_value)||
+					major_value!=(int64_t)major(records[i].dev)||
+					!ipcbus_view_int(ipcbus_view_get(e,"minor"),&minor_value)||
+					minor_value!=(int64_t)minor(records[i].dev)||
+					!ipcbus_view_string(ipcbus_view_at(options,0),NULL))
+					same=false;
+			}
+			check(same,"bus mount rows match the shared mount record");
+		}
+		free(records);
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation+1);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		call("/kernel/mounts/1","Snapshot",data,len)==EAGAIN,
+		"Snapshot rejects a different generation");
+	ipcbus_writer_fini(&w);
+	text_buffer text={0};
+	check(!build_mounts(&text,true)&&text.len>0,
+		"proc mountinfo uses the shared mount snapshot");
+	size_t lines=0;
+	for(size_t i=0;i<text.len;i++)if(text.data[i]=='\n')lines++;
+	check(lines==(size_t)count,"proc mountinfo and bus entries have the same rows");
+	free(text.data);
+	char escaped[64];
+	check(!filesystem_mount_escape(escaped,sizeof(escaped),"a b\tc\\d\n",&used)&&
+		!strcmp(escaped,"a\\040b\\011c\\134d\\012"),
+		"mount escaping is shared by every view");
+	check(filesystem_mount_option_count(MS_RDONLY|MS_NOSUID,NULL)==2&&
+		!filesystem_mount_option(MS_RDONLY|MS_NOSUID,NULL,0,path,sizeof(path))&&
+		!strcmp(path,"ro")&&
+		!filesystem_mount_option(MS_RDONLY|MS_NOSUID,NULL,1,path,sizeof(path))&&
+		!strcmp(path,"nosuid"),
+		"mount options come from the shared serializer");
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -1242,6 +1401,7 @@ static int ipcbus_device_selftest(void){
 	system_proc_formatter_tests();
 	system_object_tests();
 	boot_object_tests();
+	mount_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

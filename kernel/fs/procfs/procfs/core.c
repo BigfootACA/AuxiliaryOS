@@ -54,31 +54,21 @@ int text_printf(text_buffer*b,const char*fmt,...){
 }
 
 static int append_escaped(text_buffer*b,const char*value){
-	const char*p=value?:"";
-	for(;*p;p++)switch(*p){
-		case ' ':CHKRET(text_puts(b,"\\040"));break;
-		case '\t':CHKRET(text_puts(b,"\\011"));break;
-		case '\n':CHKRET(text_puts(b,"\\012"));break;
-		case '\\':CHKRET(text_puts(b,"\\134"));break;
-		default:CHKRET(text_append(b,p,1));break;
-	}
+	size_t need=0,used=0;
+	CHKRET(filesystem_mount_escape(NULL,0,value,&need));
+	CHKRET(text_reserve(b,need));
+	CHKRET(filesystem_mount_escape(b->data+b->len,b->capacity-b->len,value,&used));
+	b->len+=used;
 	return 0;
 }
 
 static int append_mount_options(text_buffer*b,uint64_t flags,const char*extra){
-	CHKRET(text_puts(b,(flags&MS_RDONLY)?"ro":"rw"));
-	if(flags&MS_NOSUID)CHKRET(text_puts(b,",nosuid"));
-	if(flags&MS_NODEV)CHKRET(text_puts(b,",nodev"));
-	if(flags&MS_NOEXEC)CHKRET(text_puts(b,",noexec"));
-	if(flags&MS_SYNCHRONOUS)CHKRET(text_puts(b,",sync"));
-	if(flags&MS_DIRSYNC)CHKRET(text_puts(b,",dirsync"));
-	if(flags&MS_NOATIME)CHKRET(text_puts(b,",noatime"));
-	if(flags&MS_NODIRATIME)CHKRET(text_puts(b,",nodiratime"));
-	if(flags&MS_RELATIME)CHKRET(text_puts(b,",relatime"));
-	if(flags&MS_STRICTATIME)CHKRET(text_puts(b,",strictatime"));
-	if(extra&&extra[0]){
-		CHKRET(text_append(b,",",1));
-		CHKRET(append_escaped(b,extra));
+	char token[FILE_PATH_MAX];
+	size_t count=filesystem_mount_option_count(flags,extra);
+	for(size_t i=0;i<count;i++){
+		CHKRET(filesystem_mount_option(flags,extra,i,token,sizeof(token)));
+		if(i)CHKRET(text_append(b,",",1));
+		CHKRET(append_escaped(b,token));
 	}
 	return 0;
 }
@@ -93,13 +83,17 @@ static int mount_records_get(
 	*out=NULL,*count=0;
 	for(unsigned attempt=0;attempt<4;attempt++){
 		initial=written=total=0;
-		CHKRET(filesystem_mount_snapshot(NULL,0,&written,&initial));
+		CHKRET(filesystem_mount_namespace_snapshot(
+			filesystem_mount_namespace_current(),NULL,0,&written,&initial
+		));
 		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
 		if(initial){
 			records=zalloc(initial*sizeof(*records));
 			if(unlikely(!records))RET(ENOMEM);
 		}
-		r=filesystem_mount_snapshot(records,initial,&written,&total);
+		r=filesystem_mount_namespace_snapshot(
+			filesystem_mount_namespace_current(),records,initial,&written,&total
+		);
 		if(unlikely(r!=0)){
 			free(records);
 			RET(r);
@@ -122,11 +116,13 @@ int build_mounts(text_buffer*b,bool mountinfo){
 		filesystem_mount_record*m=&records[i];
 		if(mountinfo){
 			r=text_printf(
-				b,"%llu %llu %u:%u / ",
+				b,"%llu %llu %u:%u ",
 				(unsigned long long)m->mount_id,(unsigned long long)m->parent_id,
 				major(m->dev),minor(m->dev)
 			);
 			if(unlikely(r!=0))break;
+			if((r=append_escaped(b,m->root))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
 			if((r=append_escaped(b,m->target))!=0)break;
 			if((r=text_append(b," ",1))!=0)break;
 			if((r=append_mount_options(b,m->flags,NULL))!=0)break;

@@ -35,10 +35,13 @@
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
+#include<kernel/time/timer.h>
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
 static spinlock task_ref_lock=spinlock_initiator;
+static spinlock identity_lock=spinlock_initiator;
+static uint64_t last_start_ns;
 
 pid_t task_get_pid(task*t){
 	if(unlikely(!t))ERET(EINVAL);
@@ -109,6 +112,35 @@ pid_t task_assign_pid(void){
 	return use;
 }
 
+uint64_t task_start_ns(const task*t){
+	return t?t->start_ns:0;
+}
+
+task*task_find_start(pid_t pid,uint64_t start_ns){
+	task*t=task_find_get(pid);
+	if(!t||t->start_ns!=start_ns){
+		task_put(t);
+		return NULL;
+	}
+	return t;
+}
+
+bool task_may_read(const task*t,uid_t uid){
+	if(!t)return false;
+	if(!uid)return true;
+	return uid==t->uid||uid==t->euid||uid==t->suid;
+}
+
+static uint64_t task_next_start_ns(void){
+	uint64_t tick=timer_read_tick(),freq=timer_read_freq();
+	uint64_t now=freq?tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq:0;
+	spinlock_lock(&identity_lock);
+	if(now<=last_start_ns)now=last_start_ns+1;
+	last_start_ns=now;
+	spinlock_unlock(&identity_lock);
+	return now;
+}
+
 const char*task_state_to_str(task_state st,const char*def){
 	switch(st){
 		case TASK_RUNNING:     return "running";
@@ -128,6 +160,7 @@ static task*task_alloc(void){
 	// the context must be zeroed, arch_task_switch restores every field
 	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
 	t->state=TASK_NEW;
+	t->start_ns=task_next_start_ns();
 	t->refs=1;
 	// its first switch in drops the irq_save that switch was taken under
 	t->atomic_depth=1;

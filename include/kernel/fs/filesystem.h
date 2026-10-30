@@ -386,6 +386,7 @@ typedef struct filesystem_mount_record{
 	dev_t dev;
 	uint64_t flags;
 	uint64_t magic;
+	char root[FILE_PATH_MAX];
 	char source[FILE_PATH_MAX];
 	char target[FILE_PATH_MAX];
 	char type[FILE_NAME_MAX];
@@ -485,6 +486,36 @@ extern int filesystem_sync_all(void);
  */
 extern int filesystem_mount_snapshot(
 	filesystem_mount_record*out,size_t cap,size_t*written,size_t*total
+);
+
+/* The initial mount namespace every task sees until mount namespaces exist. */
+#define FILESYSTEM_MOUNT_NS_INITIAL 1
+
+/* kernel/fs/core/mount-view.c: the caller's mount namespace. */
+extern uint64_t filesystem_mount_namespace_current(void);
+/* The namespace of a task instance, 0 when it does not exist. */
+extern int filesystem_mount_namespace_of_task(
+	pid_t pid,uint64_t start_ns,uint64_t*id
+);
+/* A namespace's lifetime identity and current generation, 0 when unknown. */
+extern uint64_t filesystem_mount_namespace_instance(uint64_t id);
+extern uint64_t filesystem_mount_namespace_generation(uint64_t id);
+/* One namespace's coherent mount snapshot. */
+extern int filesystem_mount_namespace_snapshot(
+	uint64_t id,filesystem_mount_record*out,size_t cap,
+	size_t*written,size_t*total
+);
+
+/*
+ * Shared mount option and escaping serializer: the text views and the bus
+ * Entries snapshot take IDs, options and escaping from the same record.
+ */
+extern size_t filesystem_mount_option_count(uint64_t flags,const char*extra);
+extern int filesystem_mount_option(
+	uint64_t flags,const char*extra,size_t index,char*out,size_t size
+);
+extern int filesystem_mount_escape(
+	char*out,size_t size,const char*value,size_t*used
 );
 #endif
 

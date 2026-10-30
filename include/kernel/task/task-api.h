@@ -47,6 +47,11 @@ extern void task_creds_copy(task*child,const task*parent);
 extern bool task_in_group(const task*t,gid_t gid);
 extern task*task_find(pid_t pid);
 extern task*task_find_get(pid_t pid);
+/* The task with that pid and start identity, referenced, NULL if stale. */
+extern task*task_find_start(pid_t pid,uint64_t start_ns);
+extern uint64_t task_start_ns(const task*t);
+/* Whether a caller uid may read this task's private state, as Linux ptrace. */
+extern bool task_may_read(const task*t,uid_t uid);
 extern size_t task_snapshot_get(task**out,size_t cap);
 extern int task_pid_snapshot(
 	pid_t*out,size_t cap,size_t*written,size_t*total

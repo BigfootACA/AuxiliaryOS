@@ -14,5 +14,6 @@ target-kernel-fs-core += $(O)/kernel/fs/core/perm-lock.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/map.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/path.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/driver.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/mount-view.c.o
 $(O)/kernel/fs/core/builtin.a: $(target-kernel-fs-core)
 target-kernel-fs += $(O)/kernel/fs/core/builtin.a
