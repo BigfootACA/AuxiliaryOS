@@ -130,6 +130,7 @@ static int qcom_adc_tm_gen3_test(void){
 	sim->temperature=42500;
 	tm=qcom_pmic_adc_tm_register(&provider,&ops,channels,8);
 	check(tm!=NULL,"register gen3 TM channels spanning two SDAMs");
+	ops.sdam_count=0;
 	sensor=thermal_sensor_get(&consumer,NULL);
 	check(sensor&&sensor->channel==0x100U,
 		"expose TM channels through the thermal provider");
@@ -156,7 +157,7 @@ static int qcom_adc_tm_gen3_test(void){
 	sim->regs[0][TM_TM_HIGH_STS]=BIT(1);
 	check(qcom_pmic_adc_tm_irq(tm,0)==1&&
 		sim->regs[0][TM_TM_HIGH_STS_CLR]==BIT(1),
-		"clear a high-temperature status and notify the sensor");
+		"retain the caller's transport data and dispatch a temperature event");
 	sim->regs[0][TM_TM_HIGH_STS]=0;
 	check(qcom_pmic_adc_tm_irq(tm,0)==0,
 		"ignore an interrupt without pending TM status");
@@ -207,6 +208,7 @@ static int qcom_adc_tm_gen3_test(void){
 		"reject a missing TM provider");
 	check(qcom_pmic_adc_tm_remove(tm)==0,"remove the gen3 TM provider");
 	tm=NULL;
+	ops.sdam_count=2;
 	tm=qcom_pmic_adc_tm_register(&provider,&ops,too_many,16);
 	check(tm==NULL&&errno==EINVAL,
 		"reject more TM channels than the SDAM slots allow");

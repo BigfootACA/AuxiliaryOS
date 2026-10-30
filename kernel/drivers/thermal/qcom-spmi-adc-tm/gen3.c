@@ -45,6 +45,7 @@ typedef struct qcom_pmic_adc_tm_channel_state{
 
 typedef struct qcom_pmic_adc_tm{
 	device*dev;
+	qcom_pmic_adc_tm_ops transport;
 	const qcom_pmic_adc_tm_ops*ops;
 	qcom_pmic_adc_tm_channel_state*channel;
 	unsigned channel_count;
@@ -245,7 +246,8 @@ void*qcom_pmic_adc_tm_register(
 		return NULL;
 	}
 	tm->dev=dev;
-	tm->ops=ops;
+	tm->transport=*ops;
+	tm->ops=&tm->transport;
 	tm->channel_count=count;
 	slots=0;
 	for(unsigned i=0;i<count;i++){
