@@ -48,7 +48,10 @@ static const edid_cea_mode cea_modes[]={
 };
 
 static bool timing_equal(const display_timing*a,const display_timing*b){
-	return a->clock_khz==b->clock_khz&&a->hdisplay==b->hdisplay&&
+	uint32_t clock=a->clock_khz>b->clock_khz?
+		a->clock_khz-b->clock_khz:b->clock_khz-a->clock_khz;
+	/* DTD clocks are quantized to 10 kHz while CEA tables use exact clocks. */
+	return clock<=10U&&a->hdisplay==b->hdisplay&&
 		a->vdisplay==b->vdisplay&&a->htotal==b->htotal&&
 		a->vtotal==b->vtotal&&
 		(a->flags&DISPLAY_TIMING_INTERLACE)==(b->flags&DISPLAY_TIMING_INTERLACE);

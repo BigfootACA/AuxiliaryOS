@@ -39,14 +39,14 @@ static void timing_test(void){
 	dtd(bytes+54,2517,640,160,480,45,16,96,10,2,0x18);
 	dtd(bytes+72,14850,1920,280,1080,45,88,44,4,5,0x18);
 	uint8_t*cta=bytes+DISPLAY_EDID_BLOCK_SIZE;
-	cta[0]=0x02,cta[2]=6,cta[4]=(2U<<5)|1U,cta[5]=4;
+	cta[0]=0x02,cta[2]=7,cta[4]=(2U<<5)|2U,cta[5]=1,cta[6]=4;
 	checksum(bytes);
 	checksum(cta);
 	display_timing timings[4]={0};
 	size_t written=0,total=0,count;
 	display_endpoint_test_check(
 		!display_edid_timings(bytes,sizeof(bytes),timings,ARRAY_SIZE(timings),&written,&total)&&
-		written==3&&total==3,"EDID parser reads base detailed timings and CTA VIC modes");
+		written==3&&total==3,"EDID parser reads base detailed timings and merges CTA VIC duplicates");
 	display_endpoint_test_check(
 		timings[0].hdisplay==640&&timings[0].vdisplay==480&&(timings[0].flags&DISPLAY_TIMING_PREFERRED)&&
 		timings[0].hsync_start==656&&timings[0].hsync_end==752&&
