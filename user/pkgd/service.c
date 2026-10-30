@@ -318,7 +318,8 @@ fail:
 }
 
 static int record_from_json(const cJSON*object,pkgd_record*record){
-	const cJSON*configs,*registered,*owner,*group;int64_t code,owner_number=0,group_number=0;size_t count;
+	const cJSON*configs,*registered,*owner,*group;
+	int64_t code,owner_number=0,group_number=0;size_t count;
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
 	   copy_json_string(object,"id",record->manifest.id,sizeof(record->manifest.id),true)<0||
 	   copy_json_string(object,"name",record->manifest.name,sizeof(record->manifest.name),false)<0||
@@ -479,12 +480,14 @@ static int app_namespaces_reconcile(int bus){
 		pkgd_record*record=records+i;
 		if(!record_app(record))continue;
 		if(record->registered){
-			if(app_namespace_create(bus,record->manifest.id,record->owner,record->group)<0)goto done;
+			if(app_namespace_create(bus,record->manifest.id,record->owner,
+				record->group)<0)goto done;
 		}else if(app_namespace_remove_status(bus,record->manifest.id)<0)goto done;
 	}
 	if(conf_namespace_list(bus,&list)<0)goto done;
 	for(size_t i=0;i<ipcbus_value_count(list);i++){
-		const char*name=ipcbus_value_as_string(ipcbus_value_get(ipcbus_value_at(list,i),"name"),NULL);
+		ipcbus_value*entry=ipcbus_value_at(list,i);
+		const char*name=ipcbus_value_as_string(ipcbus_value_get(entry,"name"),NULL);
 		pkgd_record*record;
 		if(!name||strncmp(name,"app/",4))continue;
 		if(record_find(records,count,name+4,&record)==0&&record_app(record))continue;
@@ -502,7 +505,8 @@ static int app_namespaces_settle(int bus){
 	if(!namespace_reconcile_pending)return 0;
 	if(app_namespaces_reconcile(bus)<0){
 		int saved=errno;
-		if(!namespace_reconcile_reported)report_error("reconcile application namespaces",saved);
+		if(!namespace_reconcile_reported)
+			report_error("reconcile application namespaces",saved);
 		namespace_reconcile_reported=true;errno=saved;return -1;
 	}
 	namespace_reconcile_pending=namespace_reconcile_reported=false;
@@ -1300,7 +1304,10 @@ done:
 int pkgd_test_install(int fd){return install_fd(-1,0,0,fd);}
 int pkgd_test_remove(const char*id){return remove_id(-1,0,id);}
 int pkgd_test_recover(void){return transaction_recover();}
-int pkgd_test_namespaces_settle(int bus){namespace_reconcile_pending=true;return app_namespaces_settle(bus);}
+int pkgd_test_namespaces_settle(int bus){
+	namespace_reconcile_pending=true;
+	return app_namespaces_settle(bus);
+}
 int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
 int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){

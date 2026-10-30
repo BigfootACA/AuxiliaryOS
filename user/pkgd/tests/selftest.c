@@ -684,7 +684,8 @@ static void service_tests(void){
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"installing an application creates its configuration namespace");
 	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
-		namespace_exists("app/hello-world")&&namespace_owner("app/hello-world")==(int)TEST_UID,
+		namespace_exists("app/hello-world")&&
+		namespace_owner("app/hello-world")==(int)TEST_UID,
 		"namespace reconciliation restores a registered application invariant");
 	check(!store_state(1),"installed package has the fixed ownership and modes");
 	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.xml",hash)>=
@@ -705,7 +706,8 @@ static void service_tests(void){
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"registering an application recreates its configuration namespace");
 	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
-		namespace_exists("app/hello-world")&&namespace_owner("app/hello-world")==(int)TEST_UID,
+		namespace_exists("app/hello-world")&&
+		namespace_owner("app/hello-world")==(int)TEST_UID,
 		"registering persists enough ownership to restore its namespace");
 	check(enumerate_status("hello-world"),"registered application enters the registry");
 	check(child_apps_call("Register","hello-world",descriptor)==0,
