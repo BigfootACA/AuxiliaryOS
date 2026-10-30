@@ -15,6 +15,9 @@ typedef struct model{
 	bool reject_secure,reject_resume,allow_zap_stop,collapse_gx;
 	adreno_mem copy_ib;
 	gfx2d_op*copy;
+	adreno_2d_op*pixel;
+	adreno_paint_addresses copy_addresses;
+	uint64_t copy_shader;
 	uint32_t copy_params[16];
 	unsigned copy_dispatches,copy_invalidates;
 	uint64_t time;
@@ -175,10 +178,11 @@ static bool copy_paint(model*m,const uint32_t*words,unsigned count){
 				m->regs[0xe0dU]!=0x100000U+m->cfg.info->gmem-1U||
 				!(m->regs[0xa9b0U]&BIT(20))||m->regs[0xb998U]!=0x2fcU||
 				m->regs[0xb980U]||m->regs[0xa9bbU]!=0x100U||
-				m->copy_params[0]!=0x74000000U||m->copy_params[1]||
-				m->copy_params[2]!=0x71000000U||m->copy_params[3]||
-				m->copy_params[4]!=0x72000000U||m->copy_params[5]||
-				m->copy_params[8]!=128U||m->copy_params[9]!=128U||
+				m->regs[0xa9b4U]!=(uint32_t)m->copy_shader||m->regs[0xa9b5U]||
+				m->copy_params[0]!=m->copy_addresses.source||m->copy_params[1]||
+				m->copy_params[2]!=m->copy_addresses.destination||m->copy_params[3]||
+				m->copy_params[4]!=m->copy_addresses.command||m->copy_params[5]||
+				m->copy_params[8]!=m->copy->src->stride||m->copy_params[9]!=m->copy->dst->stride||
 				m->copy_params[10]||m->copy_params[11])return false;
 			if(gfx2d_cpu_exec(m->copy))return false;
 			m->copy_dispatches++,invalidated=false;
@@ -191,6 +195,7 @@ static bool copy_paint(model*m,const uint32_t*words,unsigned count){
 static void ring(model*m,uint32_t target){
 	uint32_t*words=m->cfg.ring.cpu;
 	unsigned ptr=m->regs[AD_CP_RPTR],size=m->cfg.ring.size/4U,budget=size;
+	bool invalidated=false;
 	while(ptr!=target&&budget--){
 		uint32_t header=words[ptr];
 		unsigned type=header>>28,count=type==4U?header&0x7fU:header&0x3fffU;
@@ -210,7 +215,17 @@ static void ring(model*m,uint32_t target){
 			if(m->regs[0x8e04U]!=0x05100000U||m->regs[0x8e07U]!=0x10000000U||
 				m->regs[0x8400U]!=m->regs[0x8c00U]||m->regs[0xacc0U]!=0xf180U)m->bad++;
 			m->blits++;
+			if(m->pixel){
+				const adreno_2d_op*pixel=m->pixel;
+				if(!invalidated||m->regs[0x8c18U]!=pixel->dst.iova||m->regs[0x8c19U]||
+					m->regs[0x8c1aU]!=pixel->dst.stride/64U||
+					(pixel->opcode!=ADRENO_2D_FILL&&
+					(m->regs[0xb4c2U]!=pixel->src.iova||m->regs[0xb4c3U]))||
+					gfx2d_cpu_exec(m->copy))m->bad++;
+				invalidated=false;
+			}
 		}
+		if(type==7U&&op==AD_CP_EVENT&&count==1U&&words[ptr]==0x31U)invalidated=true;
 		if(type==7U&&op==0x3fU&&m->copy){
 			uint64_t address=words[ptr]|((uint64_t)words[(ptr+1U)%size]<<32);
 			unsigned length=words[(ptr+2U)%size];
@@ -273,7 +288,8 @@ static bool copy_restart(model*m){
 	paint_case_init(&paint_cases[1],&op.cmd);
 	adreno_paint_addresses addresses={.source=0x74000000U,.destination=0x71000000U,
 		.command=0x72000000U,.scratch=m->cfg.memstore.iova+16U,.isa=6U};
-	m->collapse_gx=true,m->copy=&op,m->copy_ib=ib;
+	m->collapse_gx=true,m->copy=&op,m->copy_ib=ib,m->copy_addresses=addresses;
+	m->copy_shader=0x3000000U;
 	for(unsigned cycle=0;cycle<=8U&&valid;cycle++){
 		if(cycle){
 			valid=!adreno_exec_stop(&m->exec)&&!m->regs[0xe00U]&&!m->regs[0xa9b0U];
@@ -309,6 +325,94 @@ static bool copy_restart(model*m){
 	(void)adreno_exec_stop(&m->exec);
 	m->collapse_gx=false;
 out:
+	free(ib.cpu);free(data);
+	return valid;
+}
+static uint32_t stress_next(uint32_t*seed){
+	*seed^=*seed<<13;*seed^=*seed>>17;*seed^=*seed<<5;
+	return *seed;
+}
+static bool copy_stress(model*m){
+	adreno_mem ib={0};
+	uint8_t*data=malloc(3U*4096U);
+	bool valid=data&&memory(&ib,4096U,0x76000000U)==0;
+	unsigned restarts=0,collapses=0,cached=0,native=0,recycled=0;
+	if(!valid)goto out;
+	gfx_bo src={.cpu=data,.size=4096,.width=16,.height=16,.stride=128,
+		.format=FORMAT_BGRA8888},dst=src,reference=src;
+	dst.cpu=data+4096U,dst.writable=true;
+	reference=dst,reference.cpu=data+8192U;
+	for(unsigned seed=1;seed<=4U&&valid;seed++){
+		uint32_t random=0x63000000U|seed;
+		adreno_compute_state state={0};
+		for(unsigned step=0;step<128U&&valid;step++){
+			uint32_t choice=stress_next(&random);
+			if(!step||(choice&3U)==0U){
+				m->collapse_gx=(choice&4U)!=0;
+				valid=!adreno_exec_stop(&m->exec);
+				if(m->collapse_gx)valid=valid&&!m->regs[0xe00U]&&!m->regs[0xa9b0U],collapses++;
+				m->time+=(choice>>8)&31U;
+				valid=valid&&!adreno_exec_start(&m->exec);
+				state=(adreno_compute_state){0};restarts++;
+			}
+			if(!valid)break;
+			if(choice&8U){
+				uint32_t fence;
+				valid=!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U);
+			}
+			if((choice&31U)==16U){
+				void*old=ib.cpu;
+				valid=valid&&!memory(&ib,4096U,0x76000000U+((choice>>8)&15U)*4096U);
+				free(old);recycled++;
+			}
+			if(!valid)break;
+			for(unsigned i=0;i<src.size;i++)data[i]=stress_next(&random)&255U;
+			memset(dst.cpu,choice>>24,4096U);memcpy(reference.cpu,dst.cpu,4096U);
+			memset(ib.cpu,choice>>16,ib.size);
+			bool pixel=(choice&16U)!=0,fill=pixel&&(choice&32U)!=0;
+			src.format=dst.format=reference.format=pixel?FORMAT_RGBA8888:FORMAT_BGRA8888;
+			gfx2d_op op={.src=fill?NULL:&src,.dst=&dst,.cmd={.op=fill?GFX2D_FILL:GFX2D_COPY,
+				.from={(choice>>5)&7U,(choice>>8)&7U,1U+((choice>>11)&7U),1U+((choice>>14)&7U)},
+				.to={(choice>>17)&7U,(choice>>20)&7U,0,0},.argb=random}};
+			op.cmd.to.w=op.cmd.from.w,op.cmd.to.h=op.cmd.from.h;
+			gfx2d_op expected=op;expected.dst=&reference;
+			valid=!gfx2d_cpu_exec(&expected);
+			m->copy=&op,m->copy_ib=ib;
+			m->copy_addresses=(adreno_paint_addresses){
+				.source=0x74000000U+((choice>>3)&15U)*4096U,
+				.destination=0x71000000U+((choice>>7)&15U)*4096U,
+				.command=0x72000000U+((choice>>11)&15U)*4096U,
+				.scratch=m->cfg.memstore.iova+16U,.isa=6U};
+			if(pixel){
+				adreno_2d_op blit={.opcode=fill?ADRENO_2D_FILL:ADRENO_2D_COPY,
+					.src={.iova=m->copy_addresses.source,.size=src.size,.width=16,.height=16,
+						.stride=128,.format=ADRENO_2D_RGBA8888},
+					.dst={.iova=m->copy_addresses.destination,.size=dst.size,.width=16,.height=16,
+						.stride=128,.format=ADRENO_2D_RGBA8888},
+					.sx=op.cmd.from.x,.sy=op.cmd.from.y,.sw=op.cmd.from.w,.sh=op.cmd.from.h,
+					.dx=op.cmd.to.x,.dy=op.cmd.to.y,.dw=op.cmd.to.w,.dh=op.cmd.to.h,.argb=op.cmd.argb};
+				m->pixel=&blit;
+				valid=valid&&!adreno_exec_blit_wait(&m->exec,&blit,10U);
+				m->pixel=NULL;state=(adreno_compute_state){0};native++;
+			}else{
+				unsigned count=0;
+				if(choice&64U)state=(adreno_compute_state){0};
+				m->copy_shader=0x3000000U;
+				if(state.shader)cached++;
+				valid=valid&&!adreno_paint_emit_cached(&op,m->copy_shader,&m->copy_addresses,
+					ib.cpu,ib.size/4U,&count,&state)&&!adreno_exec_indirect_wait(&m->exec,&ib,count,10U);
+			}
+			valid=valid&&!m->bad&&!memcmp(dst.cpu,reference.cpu,dst.size);
+			if(!valid)log_error("A630 reuse seed %u step %u choice %#x bad %u",seed,step,choice,m->bad);
+			m->copy=NULL;
+		}
+	}
+	valid=valid&&restarts&&collapses&&cached&&native&&recycled;
+	log_info("A630 reuse: 512 steps, %u restarts, %u GX losses, %u cached, %u native, %u recycled",
+		restarts,collapses,cached,native,recycled);
+out:
+	m->copy=NULL,m->pixel=NULL,m->copy_ib=(adreno_mem){0};
+	(void)adreno_exec_stop(&m->exec);m->collapse_gx=false;
 	free(ib.cpu);free(data);
 	return valid;
 }
@@ -457,6 +561,7 @@ static int adreno_a630_selftest(void){
 		!adreno_exec_zap_release(&m->exec)&&m->zap_stops==1U,
 		"release PAS only at explicit final teardown and make release idempotent");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
+	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};
