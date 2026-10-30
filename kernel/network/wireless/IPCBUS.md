@@ -19,7 +19,8 @@ port. It retains the profile for three attempts, with one-second retry delays.
 Authorization resets that budget. `Disconnect` takes an optional reason
 (default 3), cancels retries and erases the profile and keys. Closing an
 unclaimed controller bus leaves authentication running. The existing network
-object's `DhcpStart`/`DhcpStop` methods control DHCP.
+DHCP leases and address policy are owned by userspace `netd`/`dhcpd`; this
+object only authenticates and authorizes the station data port.
 
 Read-only `State` and the `Status` method include `state`, `authorized`, `authentication`, `error`,
 `sequence`, `bssid`, `frequency`, interface/address, claimed/scanning flags
@@ -59,6 +60,6 @@ and bounded anti-clogging retries. EAP, WPA1, AP mode, MLO, roaming and QoS
 aggregation are outside this interface.
 
 QEMU: `python3 utils/run-wireless-tests.py --wpa2 --sae` checks Open, PSK and
-SAE through ipcbus and hwsim, including DHCP/ping, wrong credentials, group
+SAE through ipcbus and hwsim, including userspace DHCP/ping, wrong credentials, group
 rekey, PMF corruption/replay, H2E and anti-clogging. The radio fixture exists
 only with explicit test boot options. Hardware behavior is unverified.

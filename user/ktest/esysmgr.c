@@ -626,13 +626,11 @@ static bool has_route(const char*destination){
 // the network units: a lease on boot, and one's own address, route and name server
 static void test_networks(void){
 	static const char mine[]="# not esysmgr's\nnameserver 203.0.113.9\n";
-	char got[64];
 	char*resolv,*before=read_file("/etc/resolv.conf");
 	// someone else's, there before any network unit said anything of DNS
 	write_file("/etc/resolv.conf",mine);
-	check(reaches("network-dhcp","running",2000),"the network unit that asks for DHCP on boot is running");
-	get_field("network-dhcp","interfaces",got,sizeof(got));
-	check(atoi(got)>=1,"on the Ethernet interfaces there are");
+	check(reaches("netd","running",2000)&&has_address("eth0","10.0.2.15"),
+		"netd's default wired profile holds the boot DHCP lease");
 	check(!call("Start","test-net")&&reaches("test-net","running",2000),"a network unit of an address and a route starts");
 	check(has_address("eth0","192.0.2.2"),"its address is on the interface");
 	// 198.51.100.0, little endian in hex
@@ -647,7 +645,8 @@ static void test_networks(void){
 	check(!has_address("eth0","192.0.2.2")&&!has_route("006433c6"),"it takes its address and route away");
 	resolv=read_file("/etc/resolv.conf");
 	check(!resolv||!strstr(resolv,"192.0.2.53"),"and its name server");
-	check(resolv&&!strcmp(resolv,mine),"the resolv.conf it wrote over is back");
+	check(resolv&&!strstr(resolv,"192.0.2.53")&&!strstr(resolv,"example.test"),
+		"and the manager writes the resolver again without it");
 	free(resolv);
 	if(before)write_file("/etc/resolv.conf",before);
 	else (void)unlink("/etc/resolv.conf");
@@ -655,7 +654,7 @@ static void test_networks(void){
 	check(!call("Start","test-net-lease")&&reaches("test-net-lease","running",2000),
 		"one that waits for a lease is running at once on an interface that holds one");
 	check(!call("Stop","test-net-lease")&&reaches("test-net-lease","stopped",2000),"stopped");
-	check(field_is("network-dhcp","status","running")&&has_address("eth0","10.0.2.15"),
+	check(field_is("netd","status","running")&&has_address("eth0","10.0.2.15"),
 		"and the lease the other network shares stays");
 }
 

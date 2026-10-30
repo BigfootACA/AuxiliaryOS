@@ -350,7 +350,6 @@ void ipv4_device_cleanup(net_device*dev){
 	ipv4_address_entry**address_at,*address,*addresses=NULL;
 	ipv4_route_entry**route_at,*route,*routes=NULL;
 	if(!dev)return;
-	ipv4_dhcp_device_cleanup(dev);
 	ipv4_fragment_device_cleanup(dev);
 	spinlock_lock(&ipv4_config_lock);
 	for(address_at=&ipv4_addresses;*address_at;){

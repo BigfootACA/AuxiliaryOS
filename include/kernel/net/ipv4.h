@@ -51,11 +51,6 @@ typedef struct ipv4_arp_info{
 	uint16_t flags;
 }ipv4_arp_info;
 
-typedef struct ipv4_dns_info{
-	uint32_t ifindex;
-	uint32_t address;
-}ipv4_dns_info;
-
 extern uint16_t internet_checksum(const void*data,size_t length);
 extern int ipv4_address_set(
 	net_device*dev,uint32_t address,uint32_t netmask,uint32_t broadcast
@@ -91,10 +86,6 @@ extern bool ipv4_address_owned(
 	net_device*dev,uint32_t address,uint64_t owner
 );
 extern void ipv4_device_cleanup(net_device*dev);
-extern void ipv4_dhcp_device_cleanup(net_device*dev);
-extern int ipv4_dns_snapshot(
-	ipv4_dns_info*out,size_t capacity,size_t*written,size_t*total
-);
 extern int ipv4_address_snapshot(
 	ipv4_address_info*out,size_t capacity,size_t*written,size_t*total
 );

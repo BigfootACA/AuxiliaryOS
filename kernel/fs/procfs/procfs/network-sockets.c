@@ -157,36 +157,9 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 }
 
 int build_net_dns(text_buffer*b){
-	ipv4_dns_info*records=NULL;
 	ipv6_dns_info*records6=NULL;
 	size_t initial=0,written=0,total=0;
 	int r;
-	for(unsigned attempt=0;attempt<4;attempt++){
-		initial=written=total=0;
-		CHKRET(ipv4_dns_snapshot(NULL,0,&written,&initial));
-		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
-		if(initial){
-			records=malloc(initial*sizeof(*records));
-			if(unlikely(!records))RET(ENOMEM);
-		}
-		r=ipv4_dns_snapshot(records,initial,&written,&total);
-		if(unlikely(r!=0)){
-			free(records);
-			return r;
-		}
-		if(total<=initial)break;
-		free(records),records=NULL;
-		if(attempt==3)RET(EAGAIN);
-	}
-	for(size_t i=0;i<written;i++){
-		char address[INET_ADDRSTRLEN];
-		r=format_ipv4(address,sizeof(address),records[i].address);
-		if(unlikely(r!=0))break;
-		r=text_printf(b,"nameserver %s\n",address);
-		if(unlikely(r!=0))break;
-	}
-	free(records);
-	if(unlikely(r!=0))return r;
 	initial=written=total=0;
 	for(unsigned attempt=0;attempt<4;attempt++){
 		initial=written=total=0;

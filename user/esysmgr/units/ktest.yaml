@@ -4,4 +4,4 @@
 name: ktest
 type: group
 description: The test a test boot runs
-requires: [base]
+requires: [base, network]

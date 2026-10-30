@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Networks
+ * Compatibility for the network units that predate netd
  *
  *   network:
- *     interface: eth0 | "eth*"              which, * for any characters; a
- *                                           pattern is each that matches when
- *                                           it starts (required)
+ *     interface: eth0 | "eth*"              which, * for any characters
  *     up: bool                              the link up, true unless said
  *     mtu: bytes
  *     mac: "aa:bb:cc:dd:ee:ff"
@@ -14,21 +12,18 @@
  *       - destination: default | 198.51.100.0/24 | 2001:db8:1::/48
  *         gateway: 192.0.2.1
  *         metric: 100
- *     dhcp: bool                            the kernel's DHCPv4 client on it
+ *     dhcp: bool
  *     dhcp-wait: bool                       starting until a lease comes,
  *                                           within the unit's start timeout
  *     dns:
  *       servers: [192.0.2.53]
  *       search: [example.org]
  *
- * Started, it sets up what it says on each interface, and is running; one
- * waiting for DHCP is running once a lease comes. Stopped, it takes away
- * the addresses and routes it added and stops DHCP, and leaves the link as
- * it is. What every running network says of DNS is written together to
- * /etc/resolv.conf, which is left alone while none says anything of it.
+ * A network unit is an ephemeral netd profile. netd owns link setup,
+ * addresses, routes, DHCP and resolv.conf; esysmgr only connects it,
+ * waits for the bound lease and lets its reference go when stopped.
  */
 #include<errno.h>
-#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -36,23 +31,13 @@
 #include<arpa/inet.h>
 #include<net/if.h>
 #include<net/if_arp.h>
-#include<net/route.h>
 #include<netinet/in.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
-#include<sys/stat.h>
-#include<linux/ipv6.h>
-#include<linux/ipv6_route.h>
+#include<ipcbus.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
 
-#define RESOLV_CONF "/etc/resolv.conf"
-#define RESOLV_MARK "# written by esysmgr from its network units\n"
-// what was there before it was first written over, put back once none says any
-#define RESOLV_SAVED RESOLV_CONF ".esysmgr-saved"
-#define KERNEL_NETWORK "/kernel/network"
-
-// an address with its prefix length, or a route's destination
 typedef struct prefix{
 	int family;
 	uint8_t addr[16];
@@ -68,34 +53,17 @@ typedef struct route{
 
 typedef struct net{
 	char*interface;
+	char**addresses;
 	bool up;
-	uint32_t mtu;
-	bool has_mac;
-	uint8_t mac[6];
-	prefix*addresses;
-	size_t naddresses;
-	route*routes;
-	size_t nroutes;
 	bool dhcp;
 	bool dhcp_wait;
 	char**dns;
 	char**search;
-
-	// the interfaces it set up when it started, what it undoes on each
-	char**applied;
-	// of those, the addresses and routes it added itself: one there already is another's, left alone
-	struct added*added;
-	size_t nadded,added_cap;
-	// of those, the ones it started DHCP on, which was not on there before: another's it does not stop
-	char**dhcp_started;
+	cfg*config;
+	char connection[64];
+	bool profile_set;
 	bool waiting;
 }net;
-
-typedef struct added{
-	char interface[IFNAMSIZ];
-	bool route;
-	size_t index;
-}added;
 
 #define NET(u) ((net*)(u)->data)
 
@@ -103,13 +71,10 @@ static void net_free(unit*u){
 	net*n=NET(u);
 	if(!n)return;
 	free(n->interface);
-	free(n->addresses);
-	free(n->routes);
+	strv_free(n->addresses);
 	strv_free(n->dns);
 	strv_free(n->search);
-	strv_free(n->applied);
-	strv_free(n->dhcp_started);
-	free(n->added);
+	cfg_free(n->config);
 	free(n);
 	u->data=NULL;
 }
@@ -118,7 +83,6 @@ static void net_free(unit*u){
 
 #define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
 
-// "address/len", or with no length a host's; false when it is no address
 static bool parse_prefix(const char*text,prefix*p,bool need_len){
 	char buf[INET6_ADDRSTRLEN+8],*slash;
 	long l;
@@ -163,27 +127,23 @@ static int parse_route(unit*u,const cfg*c,route*r,char*error,size_t len){
 	gw=cfg_str(cfg_get(c,"gateway"));
 	if(!(dest=cfg_str(cfg_get(c,"destination")))||!strcmp(dest,"default")){
 		prefix g;
-		// the default of the gateway's family
 		if(!gw||!parse_prefix(gw,&g,false))FAIL("%s: a default route needs a gateway",u->name);
 		r->dest.family=g.family;
-	}else if(!parse_prefix(dest,&r->dest,true))FAIL("%s: route destination %s is not address/length",u->name,dest);
+	}else if(!parse_prefix(dest,&r->dest,true))FAIL("%s: %s is not address/length",u->name,dest);
 	if(gw){
 		prefix g;
-		if(!parse_prefix(gw,&g,false)||g.family!=r->dest.family)FAIL("%s: route gateway %s is not an address of its destination's family",u->name,gw);
+		if(!parse_prefix(gw,&g,false)||g.family!=r->dest.family)FAIL("%s: gateway %s is not of the route's family",u->name,gw);
 		memcpy(r->gateway,g.addr,sizeof(r->gateway));
 		r->has_gateway=true;
 	}
-	if(cfg_get(c,"metric")){
-		if(!cfg_long(cfg_get(c,"metric"),&metric)||metric<0||metric>32766)FAIL("%s: route metric is 0 to 32766",u->name);
-		r->metric=(uint32_t)metric;
-	}
+	if(cfg_get(c,"metric")&&(!cfg_long(cfg_get(c,"metric"),&metric)||metric<0||metric>32766))
+		FAIL("%s: metric is 0 to 32766",u->name);
 	return 0;
 }
 
 static int net_parse(unit*u,const cfg*c,char*error,size_t len){
 	net*n;
 	long v;
-	int r;
 	if(!c||c->kind!=CFG_MAP)FAIL("%s: a network needs a network: map",u->name);
 	if(!(n=calloc(1,sizeof(*n))))return ENOMEM;
 	u->data=n;
@@ -199,30 +159,21 @@ static int net_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!cfg_bool(val,&n->up))FAIL("%s: up is true or false",u->name);
 		}else if(!strcmp(key,"mtu")){
 			if(!cfg_long(val,&v)||v<68||v>65535)FAIL("%s: mtu is 68 to 65535",u->name);
-			n->mtu=(uint32_t)v;
 		}else if(!strcmp(key,"mac")){
-			if(!cfg_str(val)||!net_parse_mac(cfg_str(val),n->mac))FAIL("%s: mac is six bytes as aa:bb:cc:dd:ee:ff",u->name);
-			n->has_mac=true;
+			uint8_t mac[6];
+			if(!cfg_str(val)||!net_parse_mac(cfg_str(val),mac))FAIL("%s: mac is six bytes as aa:bb:cc:dd:ee:ff",u->name);
 		}else if(!strcmp(key,"addresses")){
-			char**list=cfg_strings(val);
-			size_t count=strv_len(list);
-			if(!list)FAIL("%s: addresses is a list of address/length",u->name);
-			if(!(n->addresses=calloc(count?count:1,sizeof(*n->addresses)))){
-				strv_free(list);
-				return ENOMEM;
+			if(!(n->addresses=cfg_strings(val)))FAIL("%s: addresses is a list of address/length",u->name);
+			for(size_t k=0;n->addresses[k];k++){
+				prefix p;
+				if(!parse_prefix(n->addresses[k],&p,true))FAIL("%s: %s is not address/length",u->name,n->addresses[k]);
 			}
-			for(size_t k=0;k<count;k++)if(!parse_prefix(list[k],&n->addresses[k],true)){
-				snprintf(error,len,"%s: %s is not address/length",u->name,list[k]);
-				strv_free(list);
-				return EINVAL;
-			}
-			n->naddresses=count;
-			strv_free(list);
 		}else if(!strcmp(key,"routes")){
 			if(val->kind!=CFG_LIST)FAIL("%s: routes is a list",u->name);
-			if(!(n->routes=calloc(val->count?val->count:1,sizeof(*n->routes))))return ENOMEM;
-			for(size_t k=0;k<val->count;k++)if((r=parse_route(u,val->items[k],&n->routes[k],error,len)))return r;
-			n->nroutes=val->count;
+			for(size_t k=0;k<val->count;k++){
+				route r;
+				if(parse_route(u,val->items[k],&r,error,len))return EINVAL;
+			}
 		}else if(!strcmp(key,"dhcp")){
 			if(!cfg_bool(val,&n->dhcp))FAIL("%s: dhcp is true or false",u->name);
 		}else if(!strcmp(key,"dhcp-wait")){
@@ -247,16 +198,18 @@ static int net_parse(unit*u,const cfg*c,char*error,size_t len){
 	}
 	if(!n->interface)FAIL("%s: a network needs an interface",u->name);
 	if(n->dhcp_wait&&!n->dhcp)FAIL("%s: dhcp-wait needs dhcp",u->name);
-	// the kernel's client leaves an interface with an IPv4 address alone, as having one already
-	if(n->dhcp)for(size_t i=0;i<n->naddresses;i++)if(n->addresses[i].family==AF_INET)
-		FAIL("%s: an IPv4 address of its own does not go with dhcp, which would then never start",u->name);
+	for(size_t i=0;n->dhcp&&n->addresses&&n->addresses[i];i++){
+		prefix p;
+		if(parse_prefix(n->addresses[i],&p,true)&&p.family==AF_INET)
+			FAIL("%s: an IPv4 address of its own does not go with dhcp",u->name);
+	}
+	if(!(n->config=cfg_dup(c)))return ENOMEM;
 	return 0;
 }
 
-/* ------------------------------------------------------------------- ioctl */
+/* ---------------------------------------------------------- link helpers */
 
 static int inet_fd(int family){
-	// IPv6's addresses and routes are set through a socket of that family
 	return family==AF_INET6?socket(AF_INET6,SOCK_RAW|SOCK_CLOEXEC,IPPROTO_ICMPV6):socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
 }
 
@@ -321,200 +274,6 @@ int net_link_down(const char*name){
 	return r;
 }
 
-static int link_set(const char*name,const net*n){
-	int r=net_link_set(name,n->mtu,n->has_mac?n->mac:NULL);
-	return r||!n->up?r:net_link_up(name);
-}
-
-static uint32_t mask_of(uint8_t len){
-	return htonl(len?0xffffffffu<<(32-len):0);
-}
-
-static int address_set(const char*name,const prefix*p,bool add){
-	int fd=inet_fd(p->family),r=0;
-	if(fd<0)return errno;
-	if(p->family==AF_INET){
-		struct aux_ifaddrreq req;
-		struct sockaddr_in in={.sin_family=AF_INET};
-		uint32_t a;
-		memset(&req,0,sizeof(req));
-		memcpy(&a,p->addr,4);
-		snprintf(req.ifar_name,sizeof(req.ifar_name),"%s",name);
-		in.sin_addr.s_addr=a;
-		memcpy(&req.ifar_addr,&in,sizeof(in));
-		in.sin_addr.s_addr=mask_of(p->len);
-		memcpy(&req.ifar_netmask,&in,sizeof(in));
-		in.sin_addr.s_addr=a|~mask_of(p->len);
-		memcpy(&req.ifar_broadaddr,&in,sizeof(in));
-		if(ioctl(fd,add?AUX_SIOCAIFADDR:AUX_SIOCDIFADDR,&req)<0)r=errno;
-	}else{
-		struct in6_ifreq req;
-		memset(&req,0,sizeof(req));
-		memcpy(&req.ifr6_addr,p->addr,16);
-		req.ifr6_prefixlen=p->len;
-		if((req.ifr6_ifindex=(int)if_nametoindex(name))<=0)r=ENODEV;
-		else if(ioctl(fd,add?SIOCSIFADDR:SIOCDIFADDR,&req)<0)r=errno;
-	}
-	close(fd);
-	// EEXIST: one there already, as good as one added, but not this one's to take away
-	return r;
-}
-
-static void route_addr(struct sockaddr*sa,const uint8_t*addr){
-	struct sockaddr_in in={.sin_family=AF_INET};
-	memcpy(&in.sin_addr.s_addr,addr,4);
-	memcpy(sa,&in,sizeof(in));
-}
-
-static int route_set(const char*name,const route*rt,bool add){
-	int fd=inet_fd(rt->dest.family),r=0;
-	if(fd<0)return errno;
-	if(rt->dest.family==AF_INET){
-		struct rtentry e;
-		uint8_t mask[4];
-		uint32_t m=mask_of(rt->dest.len);
-		memset(&e,0,sizeof(e));
-		memcpy(mask,&m,4);
-		route_addr(&e.rt_dst,rt->dest.addr);
-		route_addr(&e.rt_genmask,mask);
-		route_addr(&e.rt_gateway,rt->gateway);
-		e.rt_flags=RTF_UP|(rt->has_gateway?RTF_GATEWAY:0)|(rt->dest.len==32?RTF_HOST:0);
-		// the kernel takes the metric one more than it is shown
-		e.rt_metric=(short)(rt->metric+1);
-		e.rt_dev=(char*)name;
-		if(ioctl(fd,add?SIOCADDRT:SIOCDELRT,&e)<0)r=errno;
-	}else{
-		struct in6_rtmsg m;
-		memset(&m,0,sizeof(m));
-		memcpy(&m.rtmsg_dst,rt->dest.addr,16);
-		m.rtmsg_dst_len=rt->dest.len;
-		if(rt->has_gateway)memcpy(&m.rtmsg_gateway,rt->gateway,16);
-		m.rtmsg_metric=rt->metric?rt->metric:IP6_RT_PRIO_USER;
-		m.rtmsg_flags=RTF_UP|(rt->has_gateway?RTF_GATEWAY:0)|(rt->dest.len==128?RTF_HOST:0);
-		if((m.rtmsg_ifindex=(int)if_nametoindex(name))<=0)r=ENODEV;
-		else if(ioctl(fd,add?SIOCADDRT:SIOCDELRT,&m)<0)r=errno;
-	}
-	close(fd);
-	return r;
-}
-
-/* --------------------------------------------------------------------- dns */
-
-/*
- * Every running network's servers and search domains, written together,
- * and the file it wrote taken away once none says any, the one it wrote
- * over put back; one it did not write is left alone until one does.
- */
-// text appended to *text, *len long and *cap large, which grows; false when out of memory
-static bool append(char**text,size_t*len,size_t*cap,const char*a,const char*b){
-	size_t need=strlen(a)+strlen(b);
-	if(*len+need+1>*cap){
-		size_t grown=(*len+need+1)*2;
-		char*more=realloc(*text,grown);
-		if(!more)return false;
-		*text=more;
-		*cap=grown;
-	}
-	*len+=(size_t)snprintf(*text+*len,*cap-*len,"%s%s",a,b);
-	return true;
-}
-
-// path's text replaced whole with text, never seen half written; false with errno
-static bool replace_file(const char*path,const char*text,size_t len){
-	char*tmp;
-	int fd,e;
-	if(asprintf(&tmp,"%s.esysmgr",path)<0)return false;
-	if((fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0644))>=0&&
-		write(fd,text,len)==(ssize_t)len&&!close(fd)&&!rename(tmp,path)){
-		free(tmp);
-		return true;
-	}
-	e=errno;
-	if(fd>=0)(void)close(fd);
-	(void)unlink(tmp);
-	free(tmp);
-	errno=e;
-	return false;
-}
-
-/*
- * Someone else's resolv.conf, old, about to be written over, kept aside:
- * a link as the link it is, so where it led is where it leads again.
- */
-static bool resolv_save(const char*old){
-	struct stat st;
-	char*target;
-	ssize_t n;
-	bool ok;
-	(void)unlink(RESOLV_SAVED);
-	if(!lstat(RESOLV_CONF,&st)&&S_ISLNK(st.st_mode)){
-		if(!(target=malloc(4096)))return false;
-		if((ok=(n=readlink(RESOLV_CONF,target,4095))>=0)){
-			target[n]=0;
-			ok=!symlink(target,RESOLV_SAVED);
-		}
-		free(target);
-		return ok;
-	}
-	if(!old){
-		errno=EIO;
-		return false;
-	}
-	return replace_file(RESOLV_SAVED,old,strlen(old));
-}
-
-static void resolv_write(void){
-	char**servers=calloc(1,sizeof(char*)),**search=calloc(1,sizeof(char*));
-	char*text=NULL;
-	size_t len=0,cap=0;
-	bool any=false,ok;
-	for(list*l=units.head;l&&servers&&search;l=list_next(l)){
-		unit*u=container_of(l,unit,node);
-		net*n;
-		if(u->type!=UNIT_NETWORK||!(n=NET(u))||(u->status!=STAT_RUNNING&&u->status!=STAT_STARTING))continue;
-		for(size_t i=0;n->dns&&n->dns[i]&&servers;i++)if(!strv_has(servers,n->dns[i]))servers=strv_add(servers,n->dns[i]);
-		for(size_t i=0;n->search&&n->search[i]&&search;i++)if(!strv_has(search,n->search[i]))search=strv_add(search,n->search[i]);
-	}
-	if(!servers||!search)goto out;
-	any=servers[0]||search[0];
-	{
-		struct stat st;
-		char*old=read_text(RESOLV_CONF,NULL);
-		// a link leading nowhere yet is there too, to be kept
-		bool there=!lstat(RESOLV_CONF,&st),ours=old&&!strncmp(old,RESOLV_MARK,strlen(RESOLV_MARK));
-		// someone else's, and nothing to say: theirs it stays
-		if(!any&&!ours){
-			free(old);
-			goto out;
-		}
-		if(!any){
-			free(old);
-			// what it wrote over back in its place, or nothing where there was nothing
-			if(rename(RESOLV_SAVED,RESOLV_CONF)<0)(void)unlink(RESOLV_CONF);
-			goto out;
-		}
-		if(there&&!ours){
-			mgr_log(LOG_INFO,"%s is written over with what the network units say",RESOLV_CONF);
-			if(!resolv_save(old))mgr_log(LOG_WARN,"cannot keep %s aside as %s: %s",RESOLV_CONF,RESOLV_SAVED,strerror(errno));
-		}else if(!there)(void)unlink(RESOLV_SAVED);
-		free(old);
-	}
-	ok=append(&text,&len,&cap,RESOLV_MARK,"");
-	for(size_t i=0;ok&&servers[i];i++)ok=append(&text,&len,&cap,"nameserver ",servers[i])&&append(&text,&len,&cap,"\n","");
-	if(ok&&search[0]){
-		ok=append(&text,&len,&cap,"search","");
-		for(size_t i=0;ok&&search[i];i++)ok=append(&text,&len,&cap," ",search[i]);
-		ok=ok&&append(&text,&len,&cap,"\n","");
-	}
-	if(ok&&!replace_file(RESOLV_CONF,text,len))mgr_log(LOG_WARN,"cannot write %s: %s",RESOLV_CONF,strerror(errno));
-	out:
-	free(text);
-	strv_free(servers);
-	strv_free(search);
-}
-
-/* ---------------------------------------------------------------- the ops */
-
 bool net_matches(const char*pattern,const char*name){
 	if(*pattern=='*'){
 		for(const char*n=name;;n++){
@@ -526,221 +285,115 @@ bool net_matches(const char*pattern,const char*name){
 	return *pattern==*name&&net_matches(pattern+1,name+1);
 }
 
-// another network than u has DHCP on name: the lease is that one's too
-static bool dhcp_shared(unit*u,const char*name){
-	for(list*l=units.head;l;l=list_next(l)){
-		unit*o=container_of(l,unit,node);
-		net*n;
-		if(o!=u&&o->type==UNIT_NETWORK&&(n=NET(o))&&n->dhcp&&strv_has(n->applied,name))return true;
-	}
-	return false;
+/* --------------------------------------------------------- netd adapter */
+
+static bool bool_key(const char*key){
+	return key&&(!strcmp(key,"up")||!strcmp(key,"dhcp")||
+		!strcmp(key,"dhcp-wait"));
 }
 
-// whether DHCP on name was started by a network unit, not by someone else
-static bool dhcp_ours(const char*name){
-	for(list*l=units.head;l;l=list_next(l)){
-		unit*o=container_of(l,unit,node);
-		net*n;
-		if(o->type==UNIT_NETWORK&&(n=NET(o))&&strv_has(n->dhcp_started,name))return true;
-	}
-	return false;
+static bool int_key(const char*key){
+	return key&&(!strcmp(key,"mtu")||!strcmp(key,"metric"));
 }
 
-// one it added on name, kept to take away again; false when out of memory
-static bool note_added(net*n,const char*name,bool route,size_t index){
-	if(n->nadded==n->added_cap){
-		size_t cap=n->added_cap?n->added_cap*2:8;
-		added*more=realloc(n->added,cap*sizeof(*more));
-		if(!more)return false;
-		n->added=more;
-		n->added_cap=cap;
+static ipcbus_value*cfg_value(const cfg*c,const char*key){
+	ipcbus_value*v;
+	if(!c)return ipcbus_value_null();
+	if(c->kind==CFG_NULL)return ipcbus_value_null();
+	if(c->kind==CFG_SCALAR){
+		bool b;
+		long n;
+		if(bool_key(key)&&cfg_bool(c,&b))return ipcbus_value_bool(b);
+		if(int_key(key)&&cfg_long(c,&n))return ipcbus_value_int(n);
+		return ipcbus_value_string(c->value);
 	}
-	n->added[n->nadded]=(added){.route=route,.index=index};
-	snprintf(n->added[n->nadded].interface,IFNAMSIZ,"%s",name);
-	n->nadded++;
-	return true;
-}
-
-/*
- * name noted among those it started DHCP on; false when out of memory.
- * Grown in place, not by strv_add, which frees what it was given when it
- * fails: those noted before stay known, to be stopped.
- */
-static bool note_started(net*n,const char*name){
-	size_t k=strv_len(n->dhcp_started);
-	char**more=realloc(n->dhcp_started,(k+2)*sizeof(*more)),*copy=more?strdup(name):NULL;
-	if(more){
-		// still ended where it was until the new one is there
-		if(!n->dhcp_started)more[0]=NULL;
-		n->dhcp_started=more;
-	}
-	if(!copy)return false;
-	more[k]=copy;
-	more[k+1]=NULL;
-	return true;
-}
-
-// what it set up on name taken away, as far as it can be: what it added itself, last first
-static void undo(unit*u,const char*name){
-	net*n=NET(u);
-	int r;
-	for(size_t i=n->nadded;i--;){
-		added*a=&n->added[i];
-		if(strcmp(a->interface,name))continue;
-		if(a->route)(void)route_set(name,&n->routes[a->index],false);
-		else (void)address_set(name,&n->addresses[a->index],false);
-	}
-	if(!strv_has(n->dhcp_started,name))return;
-	/*
-	 * Another uses it still: it is theirs now, so the last of them to stop
-	 * stops it, though they found it on, started by this one.
-	 */
-	if(dhcp_shared(u,name)){
-		for(list*l=units.head;l;l=list_next(l)){
-			unit*o=container_of(l,unit,node);
-			net*on;
-			if(o!=u&&o->type==UNIT_NETWORK&&(on=NET(o))&&on->dhcp&&strv_has(on->applied,name)&&!strv_has(on->dhcp_started,name))
-				(void)note_started(on,name);
+	if(c->kind==CFG_LIST){
+		if(!(v=ipcbus_value_array()))return NULL;
+		for(size_t i=0;i<c->count;i++){
+			ipcbus_value*item=cfg_value(c->items[i],NULL);
+			if(!item||ipcbus_value_append(v,item)<0){ipcbus_value_free(v);return NULL;}
 		}
-		return;
+		return v;
 	}
-	if((r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
-		mgr_log(LOG_WARN,"%s: %s: cannot stop DHCP: %s",u->name,name,strerror(r));
+	if(!(v=ipcbus_value_map()))return NULL;
+	for(size_t i=0;i<c->count;i++){
+		ipcbus_value*item=cfg_value(c->items[i],c->keys[i]);
+		if(!item||ipcbus_value_set(v,c->keys[i],item)<0){ipcbus_value_free(v);return NULL;}
+	}
+	return v;
 }
 
-static int apply(unit*u,const char*name){
+static int netd_register(unit*u){
 	net*n=NET(u);
+	ipcbus_value*network;
+	char state[24]="";
 	int r;
-	if((r=link_set(name,n))){
-		unit_set_reason(u,"%s: cannot set up the link: %s",name,strerror(r));
+	if(!(network=cfg_value(n->config,NULL)))return ENOMEM;
+	if((r=bus_netd_profile_set(u->name,network,true)))return r;
+	n->profile_set=true;
+	n->connection[0]=0;
+	if((r=bus_netd_connect(u->name,n->connection,sizeof(n->connection))))
 		return r;
-	}
-	for(size_t i=0;i<n->naddresses;i++){
-		// one there already is as good as one added, but stays its owner's
-		if((r=address_set(name,&n->addresses[i],true))==EEXIST)continue;
-		if(r||!note_added(n,name,false,i)){
-			char text[INET6_ADDRSTRLEN];
-			if(!r){
-				(void)address_set(name,&n->addresses[i],false);
-				r=ENOMEM;
-			}
-			inet_ntop(n->addresses[i].family,n->addresses[i].addr,text,sizeof(text));
-			unit_set_reason(u,"%s: cannot add %s/%u: %s",name,text,n->addresses[i].len,strerror(r));
-			return r;
-		}
-	}
-	for(size_t i=0;i<n->nroutes;i++){
-		if((r=route_set(name,&n->routes[i],true))==EEXIST)continue;
-		if(r||!note_added(n,name,true,i)){
-			if(!r){
-				(void)route_set(name,&n->routes[i],false);
-				r=ENOMEM;
-			}
-			unit_set_reason(u,"%s: cannot add route %zu: %s",name,i+1,strerror(r));
-			return r;
-		}
-	}
-	if(n->dhcp){
-		/*
-		 * On there already, as one started by hand: another's, left on when
-		 * this stops. One another network unit started is theirs together,
-		 * stopped by whichever of them stops last.
-		 */
-		bool on=bus_dhcp_on(name)&&!dhcp_ours(name);
-		if((r=bus_kernel_call(KERNEL_NETWORK,"DhcpStart","interface",name))){
-			unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
-			return r;
-		}
-		if(!on&&!note_started(n,name)){
-			(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
-			unit_set_reason(u,"%s: out of memory",name);
-			return ENOMEM;
-		}
-	}
+	if(!bus_netd_connection_state(n->connection,state,sizeof(state)))
+		n->waiting=n->dhcp_wait&&strcmp(state,"connected");
+	else n->waiting=n->dhcp_wait;
 	return 0;
 }
 
-static void undo_all(unit*u){
+static void netd_release(unit*u){
 	net*n=NET(u);
-	for(size_t i=0;n->applied&&n->applied[i];i++)undo(u,n->applied[i]);
-	strv_free(n->applied);
-	n->applied=NULL;
-	strv_free(n->dhcp_started);
-	n->dhcp_started=NULL;
-	n->nadded=0;
+	if(n->connection[0])(void)bus_netd_disconnect(n->connection,true);
+	n->connection[0]=0;
+	if(n->profile_set)(void)bus_netd_profile_delete(u->name);
+	n->profile_set=false;
+	n->waiting=false;
 }
 
-// a lease came for a network that waits for one
-static void on_dhcp(const char*interface,const char*state){
+static void netd_changed(void){
 	bool again=true;
-	// a lease renewed is one held, as one that was reconfiguring when it started hears of it last
-	if(strcmp(state,"bound")&&strcmp(state,"renewed"))return;
-	// each that waits on it; the list may change with the dispatch that follows each, so looked at again
 	while(again){
 		again=false;
 		for(list*l=units.head;l;l=list_next(l)){
 			unit*u=container_of(l,unit,node);
 			net*n;
-			if(u->type!=UNIT_NETWORK||!(n=NET(u))||!n->waiting||u->status!=STAT_STARTING||!strv_has(n->applied,interface))continue;
-			n->waiting=false;
-			unit_set_active(u,STAT_RUNNING);
-			again=true;
-			break;
+			char state[24];
+			int r;
+			if(u->type!=UNIT_NETWORK||!(n=NET(u))||
+			   (u->status!=STAT_STARTING&&u->status!=STAT_RUNNING))continue;
+			if(n->connection[0]){
+				if(bus_netd_connection_state(n->connection,state,sizeof(state))){
+					n->connection[0]=0;
+					n->profile_set=false;
+				}else n->waiting=n->dhcp_wait&&strcmp(state,"connected");
+			}
+			if(!n->connection[0]&&(r=netd_register(u))){
+				mgr_log(LOG_WARN,"%s: cannot apply its network: %s",
+					u->name,strerror(r));
+				continue;
+			}
+			if(!n->waiting&&u->status==STAT_STARTING){
+				unit_set_active(u,STAT_RUNNING);
+				again=true;
+				break;
+			}
 		}
 	}
 }
 
 static int net_start(unit*u){
-	net*n=NET(u);
-	struct if_nameindex*names=if_nameindex();
-	int r=0;
-	bool pattern=strchr(n->interface,'*')!=NULL;
-	if(!names){
-		unit_set_reason(u,"cannot list interfaces: %s",strerror(errno));
-		return errno;
-	}
-	if(!(n->applied=calloc(1,sizeof(char*)))){
-		if_freenameindex(names);
-		return ENOMEM;
-	}
-	// heard before DHCP is asked for, so a lease that comes at once is not missed
-	if(n->dhcp_wait)bus_on_dhcp(on_dhcp);
-	for(struct if_nameindex*i=names;i->if_index&&!r;i++){
-		if(pattern?!net_matches(n->interface,i->if_name):strcmp(n->interface,i->if_name))continue;
-		// noted first, so a half set up interface is undone too
-		if(!(n->applied=strv_add(n->applied,i->if_name)))r=ENOMEM;
-		else r=apply(u,i->if_name);
-	}
-	if_freenameindex(names);
-	if(!r&&!n->applied[0]&&!pattern){
-		unit_set_reason(u,"there is no interface %s",n->interface);
-		r=ENODEV;
-	}
-	if(r){
-		undo_all(u);
+	int r;
+	bus_on_netd_events(netd_changed);
+	if((r=netd_register(u))){
+		unit_set_reason(u,"cannot apply its network: %s",strerror(r));
 		return r;
 	}
-	if(n->dhcp_wait&&n->applied[0]){
-		// one that holds a lease already is not told of it again
-		bool bound=false;
-		for(size_t i=0;n->applied[i]&&!bound;i++)bound=bus_dhcp_bound(n->applied[i]);
-		if(!bound){
-			n->waiting=true;
-			resolv_write();
-			return 0;
-		}
-	}
-	unit_set_active(u,STAT_RUNNING);
-	resolv_write();
+	if(!NET(u)->waiting)unit_set_active(u,STAT_RUNNING);
 	return 0;
 }
 
 static void net_stop(unit*u){
-	net*n=NET(u);
-	n->waiting=false;
-	undo_all(u);
+	netd_release(u);
 	unit_set_stopped(u,RES_SUCCESS,NULL);
-	resolv_write();
 }
 
 static void net_describe(unit*u,void*writer){
@@ -750,16 +403,11 @@ static void net_describe(unit*u,void*writer){
 	ipcbus_write_string(w,n->interface);
 	ipcbus_write_key(w,"interfaces");
 	ipcbus_write_array_begin(w);
-	for(size_t i=0;n->applied&&n->applied[i];i++)ipcbus_write_string(w,n->applied[i]);
+	if(!strchr(n->interface,'*'))ipcbus_write_string(w,n->interface);
 	ipcbus_write_array_end(w);
 	ipcbus_write_key(w,"addresses");
 	ipcbus_write_array_begin(w);
-	for(size_t i=0;i<n->naddresses;i++){
-		char text[INET6_ADDRSTRLEN+8];
-		inet_ntop(n->addresses[i].family,n->addresses[i].addr,text,sizeof(text));
-		snprintf(text+strlen(text),sizeof(text)-strlen(text),"/%u",n->addresses[i].len);
-		ipcbus_write_string(w,text);
-	}
+	for(size_t i=0;n->addresses&&n->addresses[i];i++)ipcbus_write_string(w,n->addresses[i]);
 	ipcbus_write_array_end(w);
 	ipcbus_write_key(w,"dhcp");
 	ipcbus_write_bool(w,n->dhcp);

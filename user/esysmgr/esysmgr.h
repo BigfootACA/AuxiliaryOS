@@ -413,13 +413,16 @@ extern bool bus_object_exists(const char*path);
 // a kernel method with args, which stay the caller's, NULL for none: 0, or an errno
 struct ipcbus_value;
 extern int bus_kernel_call_with(const char*path,const char*method,const struct ipcbus_value*args);
-// the kernel's DHCP leases coming and going, to fn from now on
-typedef void(*bus_dhcp_fn)(const char*interface,const char*state);
-extern void bus_on_dhcp(bus_dhcp_fn fn);
-// the kernel holds a DHCP lease on interface now
-extern bool bus_dhcp_bound(const char*interface);
-// whether DHCP runs on interface at all, bound or not yet
-extern bool bus_dhcp_on(const char*interface);
+// a network unit's ephemeral netd profile and the connection it borrows
+extern int bus_netd_profile_set(const char*unit,struct ipcbus_value*network,
+	bool ephemeral);
+extern int bus_netd_profile_delete(const char*unit);
+extern int bus_netd_connect(const char*unit,char*connection,size_t size);
+extern int bus_netd_disconnect(const char*connection,bool release);
+extern int bus_netd_connection_state(const char*connection,char*state,
+	size_t size);
+typedef void(*bus_netd_fn)(void);
+extern void bus_on_netd_events(bus_netd_fn fn);
 
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;

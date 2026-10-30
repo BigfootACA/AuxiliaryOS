@@ -50,48 +50,40 @@ static int run(const char*path,char*const argv[]){
 	return child_status(status);
 }
 
-// a lease came: what the tests wait for to begin
-static volatile bool leased;
-
-static void on_dhcp(int bus,int sub,const ipcbus_message*msg,void*ud){
-	const char*state=ipcbus_view_string(ipcbus_view_get(msg->value,"state"),NULL);
-	(void)bus;(void)sub;(void)ud;
-	if(msg->type==IPCBUS_MSG_EVENT&&state&&!strcmp(state,"bound"))leased=true;
+static void on_network(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)msg;(void)ud;
 }
 
-/*
- * DHCP on every interface, which the kernel runs only where asked, and a
- * few seconds for a lease, as the tests this runs need an address and
- * were written for one there from boot.
- */
-static void start_dhcp(void){
-	struct if_nameindex*names=if_nameindex();
+// wait for the manager's first online state, with events as its deadline
+static void wait_network(bool require4){
 	ipcbus_result res={0};
-	struct timespec start,now;
-	int bus=ipcbus_create(),asked=0;
-	if(bus<0||!names){
-		if(bus>=0)ipcbus_destroy(bus);
-		if(names)if_freenameindex(names);
-		return;
-	}
-	// heard before it is asked, so a lease that comes at once is not missed
-	(void)ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp,NULL);
-	for(struct if_nameindex*n=names;n->if_index;n++){
-		ipcbus_value*args;
-		if(!strcmp(n->if_name,"lo"))continue;
-		args=ipcbus_value_map();
-		ipcbus_value_set(args,"interface",ipcbus_value_string(n->if_name));
+	struct timespec now;
+	uint64_t deadline;
+	int bus=ipcbus_create(),sub=-1;
+	bool online=false;
+	if(bus<0)return;
+	sub=ipcbus_subscribe(bus,"/system/network","Events",on_network,NULL);
+	if(sub<0)goto out;
+	clock_gettime(CLOCK_BOOTTIME,&now);
+	deadline=(uint64_t)now.tv_sec*1000+(uint64_t)now.tv_nsec/1000000+5000;
+	for(;;){
 		res=(ipcbus_result){0};
-		if(!ipcbus_call_method(bus,"/kernel/network","DhcpStart",args,&res)){
-			asked++;
+		if(ipcbus_read_property(bus,"/system/network","State",&res)>=0){
+			ipcbus_view_bool(ipcbus_view_get(res.value,"online4"),&online);
+			if(!online&&!require4)ipcbus_view_bool(ipcbus_view_get(res.value,"online6"),&online);
 			ipcbus_result_release(bus,&res);
 		}
-		ipcbus_value_free(args);
+		if(online)break;
+		clock_gettime(CLOCK_BOOTTIME,&now);
+		{
+			uint64_t current=(uint64_t)now.tv_sec*1000+
+				(uint64_t)now.tv_nsec/1000000;
+			if(current>=deadline)break;
+			if(ipcbus_poll(bus,(int)(deadline-current))<0&&errno!=EINTR)break;
+		}
 	}
-	if_freenameindex(names);
-	clock_gettime(CLOCK_MONOTONIC,&start);
-	for(now=start;asked&&!leased&&(now.tv_sec-start.tv_sec)*1000+(now.tv_nsec-start.tv_nsec)/1000000<5000;
-		clock_gettime(CLOCK_MONOTONIC,&now))(void)ipcbus_poll(bus,100);
+out:
+	if(sub>=0)ipcbus_close(sub);
 	ipcbus_destroy(bus);
 }
 
@@ -118,9 +110,6 @@ static char*const network_argv[]={
 	"ip -6 address add fd00::15/64 dev eth0 2>/dev/null || "
 		"ip -6 address show dev eth0 | grep -F 'inet6 fd00::15/64' "
 		">/dev/null || exit 60; "
-	"for i in 1 2 3 4 5 6 7 8 9 10; do "
-		"ip -6 address show dev eth0 | grep -F 'inet6 fd00::15/64' | "
-		"grep -F tentative >/dev/null || break; sleep 1; done; "
 	"ip -6 address show dev eth0 | grep -F 'inet6 fd00::15/64' "
 		">/dev/null || exit 61; "
 		"arping -c 4 -w 10 -I eth0 10.0.2.2 || exit 19; "
@@ -380,7 +369,7 @@ int ktest_boot(void){
 		printf("ktest boot: KTEST_MODE does not say which test\n");
 		return 2;
 	}
-	start_dhcp();
+	wait_network(!strncmp(mode,"--network-",10));
 	if(!strcmp(mode,"--test")){
 		if(arg&&!strcmp(arg,"gui-uncached")){
 			char*const argv[]={"/bin/gui-gfx2d-selftest","--uncached",NULL};

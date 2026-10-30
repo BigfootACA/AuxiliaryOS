@@ -667,48 +667,179 @@ bool bus_object_exists(const char*path){
 	return exists;
 }
 
-static bus_dhcp_fn dhcp_hook;
-
-static void on_dhcp_changed(int b,int sub,const ipcbus_message*msg,void*ud){
-	const char*iface=ipcbus_view_string(ipcbus_view_get(msg->value,"interface"),NULL);
-	const char*state=ipcbus_view_string(ipcbus_view_get(msg->value,"state"),NULL);
-	(void)b;(void)sub;(void)ud;
-	if(msg->type==IPCBUS_MSG_EVENT&&iface&&state&&dhcp_hook)dhcp_hook(iface,state);
+static int netd_call(const char*name,ipcbus_value*args,ipcbus_result*res){
+	int r;
+	if(bus<0){ipcbus_value_free(args);return ENOTCONN;}
+	if(ipcbus_call_method(bus,"/system/network",name,args,res)<0)r=errno;
+	else if(res->status<0)r=(int)-res->status;
+	else r=0;
+	ipcbus_value_free(args);
+	return r;
 }
 
-void bus_on_dhcp(bus_dhcp_fn fn){
+static char*netd_profile_id(const char*unit){
+	char*id;
+	size_t length=strlen(unit);
+	if(length>48)length=48;
+	if(!(id=malloc(length+6)))return NULL;
+	memcpy(id,"unit-",5);
+	for(size_t i=0;i<length;i++){
+		char c=unit[i];
+		id[5+i]=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+			(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'?c:'-';
+	}
+	id[5+length]=0;
+	return id;
+}
+
+int bus_netd_profile_set(const char*unit,ipcbus_value*network,bool ephemeral){
+	ipcbus_value*args=NULL,*profile=NULL;
+	ipcbus_result res={0};
+	char*id=NULL;
+	int64_t revision=0;
+	int r;
+	if(!network)return ENOMEM;
+	if(!(id=netd_profile_id(unit))){
+		ipcbus_value_free(network);
+		return ENOMEM;
+	}
+	if(!(profile=ipcbus_value_map())){r=ENOMEM;goto done;}
+	if(ipcbus_value_set(profile,"id",ipcbus_value_string(id))<0||
+	   ipcbus_value_set(profile,"name",ipcbus_value_string(unit))<0||
+	   ipcbus_value_set(profile,"type",ipcbus_value_string("wired"))<0||
+	   ipcbus_value_set(profile,"autoconnect",ipcbus_value_bool(false))<0||
+	   ipcbus_value_set(profile,"priority",ipcbus_value_int(0))<0||
+	   ipcbus_value_set(profile,"network",network)<0){r=ENOMEM;goto done;}
+	network=NULL;
+	if(!(args=ipcbus_value_map())){r=ENOMEM;goto done;}
+	if(ipcbus_value_set(args,"profile",ipcbus_value_string(id))<0){r=ENOMEM;
+		goto done;}
+	if(bus<0||ipcbus_call_method(bus,"/system/network","GetProfile",args,
+		&res)<0)r=bus<0?ENOTCONN:errno;
+	else if(res.status==-ENOENT)r=ENOENT;
+	else if(res.status<0)r=(int)-res.status;
+	else{
+		ipcbus_view rev=ipcbus_view_get(res.value,"revision");
+		if(rev.at)(void)ipcbus_view_int(rev,&revision);
+		r=0;
+	}
+	if(bus>=0)ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	args=NULL;
+	if(!(args=ipcbus_value_map())){r=ENOMEM;goto done;}
+	if(r==ENOENT){
+		if(ipcbus_value_set(args,"profile",profile)<0||
+		   ipcbus_value_set(args,"ephemeral",
+			ipcbus_value_bool(ephemeral))<0){r=ENOMEM;goto done;}
+		profile=NULL;
+		r=netd_call("AddProfile",args,&res);
+	}else if(!r){
+		if(ipcbus_value_set(args,"profile",ipcbus_value_string(id))<0||
+		   ipcbus_value_set(args,"value",profile)<0||
+		   ipcbus_value_set(args,"expected_revision",
+			ipcbus_value_int(revision))<0||
+		   ipcbus_value_set(args,"apply",ipcbus_value_bool(false))<0){
+			r=ENOMEM;goto done;
+		}
+		profile=NULL;
+		r=netd_call("UpdateProfile",args,&res);
+		args=NULL;
+	}
+	if(bus>=0)ipcbus_result_release(bus,&res);
+done:
+	ipcbus_value_free(network);
+	ipcbus_value_free(profile);
+	ipcbus_value_free(args);
+	free(id);
+	return r;
+}
+
+int bus_netd_profile_delete(const char*unit){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	char*id;
+	int r;
+	if(!(id=netd_profile_id(unit)))return ENOMEM;
+	if(!(args=ipcbus_value_map())){free(id);return ENOMEM;}
+	if(ipcbus_value_set(args,"profile",ipcbus_value_string(id))<0||
+	   ipcbus_value_set(args,"disconnect",ipcbus_value_bool(false))<0){
+		ipcbus_value_free(args);free(id);return ENOMEM;
+	}
+	r=netd_call("DeleteProfile",args,&res);
+	if(bus>=0)ipcbus_result_release(bus,&res);
+	free(id);
+	return r;
+}
+
+int bus_netd_connect(const char*unit,char*connection,size_t size){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	char*id;
+	const char*text;
+	int r;
+	if(!(id=netd_profile_id(unit)))return ENOMEM;
+	if(!(args=ipcbus_value_map())){free(id);return ENOMEM;}
+	if(ipcbus_value_set(args,"profile",ipcbus_value_string(id))<0){
+		ipcbus_value_free(args);free(id);return ENOMEM;
+	}
+	r=netd_call("Connect",args,&res);
+	if(!r){
+		if(!(text=ipcbus_view_string(ipcbus_view_get(res.value,"connection"),
+			NULL)))r=EINVAL;
+		else snprintf(connection,size,"%s",text);
+	}
+	if(bus>=0)ipcbus_result_release(bus,&res);
+	free(id);
+	return r;
+}
+
+int bus_netd_disconnect(const char*connection,bool release){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	int r;
+	if(!(args=ipcbus_value_map()))return ENOMEM;
+	if(ipcbus_value_set(args,"connection",ipcbus_value_string(connection))<0||
+	   ipcbus_value_set(args,"release",ipcbus_value_bool(release))<0||
+	   ipcbus_value_set(args,"inhibit_autoconnect",
+		ipcbus_value_bool(false))<0){
+		ipcbus_value_free(args);return ENOMEM;
+	}
+	r=netd_call("Disconnect",args,&res);
+	if(bus>=0)ipcbus_result_release(bus,&res);
+	return r;
+}
+
+int bus_netd_connection_state(const char*connection,char*state,size_t size){
+	ipcbus_result res={0};
+	char path[160];
+	const char*text;
+	int r;
+	snprintf(path,sizeof(path),"/system/network/Connections/%s",connection);
+	if(bus<0)return ENOTCONN;
+	if(ipcbus_read_property(bus,path,"State",&res)<0)return errno;
+	if(res.status<0)r=(int)-res.status;
+	else{
+		text=ipcbus_view_string(ipcbus_view_get(res.value,"state"),NULL);
+		if(!text)r=EINVAL;
+		else{snprintf(state,size,"%s",text);r=0;}
+	}
+	ipcbus_result_release(bus,&res);
+	return r;
+}
+
+static bus_netd_fn netd_hook;
+
+static void on_netd_changed(int b,int sub,const ipcbus_message*msg,void*ud){
+	(void)b;(void)sub;(void)ud;(void)msg;
+	if(netd_hook)netd_hook();
+}
+
+void bus_on_netd_events(bus_netd_fn fn){
 	static int sub=-1;
-	dhcp_hook=fn;
-	if(bus>=0&&sub<0&&(sub=ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp_changed,NULL))<0)
-		mgr_log(LOG_WARN,"cannot hear of DHCP leases: %s",strerror(errno));
-}
-
-bool bus_dhcp_on(const char*interface){
-	ipcbus_result res={0};
-	bool on=false;
-	if(bus<0||ipcbus_call_method(bus,"/kernel/network","DhcpStatus",NULL,&res)<0)return false;
-	if(res.status>=0)for(size_t i=0,n=ipcbus_view_count(res.value);i<n&&!on;i++){
-		const char*name=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(res.value,i),"interface"),NULL);
-		on=name&&!strcmp(name,interface);
-	}
-	ipcbus_result_release(bus,&res);
-	return on;
-}
-
-bool bus_dhcp_bound(const char*interface){
-	ipcbus_result res={0};
-	bool bound=false;
-	if(bus<0||ipcbus_call_method(bus,"/kernel/network","DhcpStatus",NULL,&res)<0)return false;
-	if(res.status>=0)for(size_t i=0,n=ipcbus_view_count(res.value);i<n&&!bound;i++){
-		ipcbus_view c=ipcbus_view_at(res.value,i);
-		const char*name=ipcbus_view_string(ipcbus_view_get(c,"interface"),NULL);
-		const char*state=ipcbus_view_string(ipcbus_view_get(c,"state"),NULL);
-		// renewing and rebinding still hold the lease, and reconfiguring has one acknowledged to put in place
-		bound=name&&state&&!strcmp(name,interface)&&
-			(!strcmp(state,"bound")||!strcmp(state,"renewing")||!strcmp(state,"rebinding")||!strcmp(state,"reconfiguring"));
-	}
-	ipcbus_result_release(bus,&res);
-	return bound;
+	netd_hook=fn;
+	if(bus>=0&&sub<0&&(sub=ipcbus_subscribe(bus,"/system/network","Events",
+		on_netd_changed,NULL))<0)
+		mgr_log(LOG_WARN,"cannot hear of network changes: %s",strerror(errno));
 }
 
 int bus_init(void){

@@ -1,0 +1,21 @@
+name: netd
+type: service
+description: Wired network policy, connections and child managers
+requires: [confd]
+after: [confd]
+wanted-by: [network]
+timeout:
+  starting: 10
+  stopping: 10
+restart:
+  mode: failed
+  delay: 2
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/network
+  actions:
+    start:
+      command: /bin/nettools netd
