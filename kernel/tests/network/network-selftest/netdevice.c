@@ -17,6 +17,7 @@
 #include<netinet/in.h>
 #include<net/if_arp.h>
 #include<net/route.h>
+#include<linux/filter.h>
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
 #include<kernel/fs/filesystem.h>
@@ -101,7 +102,7 @@ int network_selftest_netdevice(void){
 	net_device_info info;
 	size_t count=0;
 	int failed=0;
-	file*cooked_file=NULL,*raw_file=NULL,*disabled_file=NULL;
+	file*cooked_file=NULL,*raw_file=NULL,*disabled_file=NULL,*filtered_file=NULL;
 	ipv4_route_info test_route={0};
 	uint32_t fixture_address = htonl(0xc6336401U);
 	uint32_t test_primary=htonl(0xc0000201U);
@@ -292,6 +293,62 @@ int network_selftest_netdevice(void){
 					file_read(disabled_file,output,sizeof(output),&read)==EAGAIN&&read==0,
 					"protocol-zero packet bind suppresses receive delivery"
 				);
+				check(
+					socket_create_file(AF_PACKET,SOCK_RAW,htons(test_protocol),&filtered_file)==0&&
+					socket_bind(socket_from_file(filtered_file),&address)==0,
+					"create and bind a filtered packet socket"
+				);
+				if(filtered_file){
+					struct sock_filter instructions[]={
+						{BPF_LD|BPF_B|BPF_ABS,0,0,ETH_HLEN},
+						{BPF_JMP|BPF_JEQ|BPF_K,0,1,0x70},
+						{BPF_RET|BPF_K,0,0,0xffff},
+						{BPF_RET|BPF_K,0,0,0},
+					};
+					struct sock_fprog program={
+						.len=sizeof(instructions)/sizeof(instructions[0]),
+						.filter=instructions,
+					};
+					socket_buffer filter_option={
+						.address=(uintn_t)&program,
+						.length=sizeof(program),
+					};
+					frame[ETH_HLEN]=0x70;
+					check(
+						socket_setsockopt(socket_from_file(filtered_file),
+							SOL_SOCKET,SO_ATTACH_FILTER,&filter_option)==0&&
+						ethernet_receive(dev,frame,sizeof(frame))==0,
+						"attach a packet socket filter and accept a match"
+					);
+					memzero(output,sizeof(output));read=0;
+					check(
+						file_read(filtered_file,output,sizeof(output),&read)==0&&
+						read==sizeof(frame),
+						"deliver a matching frame through an attached filter"
+					);
+					frame[ETH_HLEN]=0x71;
+					check(
+						ethernet_receive(dev,frame,sizeof(frame))==0,
+						"receive a frame through the filter protocol"
+					);
+					memzero(output,sizeof(output));read=0;
+					check(
+						file_read(filtered_file,output,sizeof(output),&read)==EAGAIN&&read==0,
+						"drop a frame rejected by the attached filter"
+					);
+					check(
+						socket_setsockopt(socket_from_file(filtered_file),
+							SOL_SOCKET,SO_DETACH_FILTER,&filter_option)==0&&
+						ethernet_receive(dev,frame,sizeof(frame))==0,
+						"detach a packet socket filter"
+					);
+					memzero(output,sizeof(output));read=0;
+					check(
+						file_read(filtered_file,output,sizeof(output),&read)==0&&
+						read==sizeof(frame),
+						"deliver frames after detaching the filter"
+					);
+				}
 				memzero(&message,sizeof(message));
 				iov=(socket_iovec){
 					.base=(uintn_t)payload,
@@ -345,6 +402,7 @@ int network_selftest_netdevice(void){
 			if(cooked_file)file_unref(cooked_file),cooked_file=NULL;
 			if(raw_file)file_unref(raw_file),raw_file=NULL;
 			if(disabled_file)file_unref(disabled_file),disabled_file=NULL;
+			if(filtered_file)file_unref(filtered_file),filtered_file=NULL;
 		}
 		check(
 			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==5,

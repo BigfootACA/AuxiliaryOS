@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
 #include<errno.h>
+#include<linux/filter.h>
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
+#include<netinet/in.h>
 #include<net/if.h>
 #include<stdlib.h>
 #include<string.h>
@@ -14,6 +16,31 @@
 #define RETRY_MS 4000U
 #define MAX_ATTEMPTS 4U
 #define PROBE_MS 1000U
+#define RX_BURST 32U
+
+const struct sock_filter dhcp_reply_filter[]={
+	{BPF_LD|BPF_B|BPF_ABS,0,0,9},
+	{BPF_JMP|BPF_JEQ|BPF_K,0,6,IPPROTO_UDP},
+	{BPF_LD|BPF_H|BPF_ABS,0,0,6},
+	{BPF_JMP|BPF_JSET|BPF_K,4,0,0x3fff},
+	{BPF_LDX|BPF_B|BPF_MSH,0,0,0},
+	{BPF_LD|BPF_H|BPF_IND,0,0,2},
+	{BPF_JMP|BPF_JEQ|BPF_K,0,1,68},
+	{BPF_RET|BPF_K,0,0,0xffff},
+	{BPF_RET|BPF_K,0,0,0},
+};
+const unsigned dhcp_reply_filter_len=
+	sizeof(dhcp_reply_filter)/sizeof(dhcp_reply_filter[0]);
+
+static int attach_filter(int fd){
+	struct sock_fprog program={
+		.len=(unsigned short)dhcp_reply_filter_len,
+		.filter=(struct sock_filter*)dhcp_reply_filter,
+	};
+	if(setsockopt(fd,SOL_SOCKET,SO_ATTACH_FILTER,&program,
+	   sizeof(program))<0)return errno;
+	return 0;
+}
 
 static void state(dhcpd*d,dhcp_client*c,const char*name,const char*reason){
 	if(strcmp(c->state,name)||reason)
@@ -25,10 +52,14 @@ static void state(dhcpd*d,dhcp_client*c,const char*name,const char*reason){
 static int open_packet(dhcp_client*c){
 	struct sockaddr_ll address={.sll_family=AF_PACKET,
 		.sll_protocol=htons(ETH_P_IP),.sll_ifindex=(int)c->ifindex};
+	int r;
 	if(c->socket>=0)return 0;
 	c->socket=socket(AF_PACKET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,
 		htons(ETH_P_IP));
 	if(c->socket<0)return errno;
+	if((r=attach_filter(c->socket))){
+		close(c->socket);c->socket=-1;return r;
+	}
 	if(bind(c->socket,(struct sockaddr*)&address,sizeof(address))<0){
 		int r=errno;
 		close(c->socket);c->socket=-1;return r;
@@ -242,7 +273,7 @@ int dhcp_client_receive(dhcpd*d,dhcp_client*c){
 	uint8_t*data;dhcp_packet*packet;
 	if(!(data=malloc(DHCPD_PACKET_MAX)))return ENOMEM;
 	if(!(packet=malloc(sizeof(*packet)))){free(data);return ENOMEM;}
-	for(;;){
+	for(unsigned burst=0;burst<RX_BURST;burst++){
 		ssize_t got=recv(c->socket,data,DHCPD_PACKET_MAX,0);
 		uint8_t type;
 		int r;
@@ -256,6 +287,8 @@ int dhcp_client_receive(dhcpd*d,dhcp_client*c){
 		if(dhcp_packet_message_type(packet,&type))continue;
 		dhcp_client_handle(d,c,packet,type);
 	}
+	free(packet);free(data);
+	return 0;
 }
 
 void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,const char*error){

@@ -187,6 +187,10 @@ int socket_setsockopt(socket*sock,int level,int option,const socket_buffer*value
 		return 0;
 	}
 	if(level==SOL_SOCKET&&option==SO_BINDTODEVICE)return socket_bind_to_device(sock,value);
+	if(level==SOL_SOCKET&&(option==SO_ATTACH_FILTER||option==SO_DETACH_FILTER)){
+		if(unlikely(!sock->ops||!sock->ops->setsockopt))RET(ENOPROTOOPT);
+		return sock->ops->setsockopt(sock,level,option,value);
+	}
 	if(level==SOL_SOCKET&&option==SO_BINDTOIFINDEX){
 		if((r=socket_option_read_int(value,&number))!=0)return r;
 		return socket_bind_to_index(sock,number);

@@ -161,6 +161,145 @@ int packet_endpoint_register_notifier(void){
 	return netdev_register_unregister_notifier(&packet_netdev_notifier);
 }
 
+#define PACKET_BPF_MEM 16U
+
+static bool packet_bpf_read(const packet_endpoint*endpoint,
+	const void*link_header,size_t link_length,const void*payload,
+	size_t payload_length,uint64_t offset,size_t size,uint32_t*out){
+	const uint8_t*first,*second=NULL;
+	size_t first_length,total;
+	uint32_t value=0;
+	if(endpoint->type==SOCK_DGRAM){
+		first=payload;
+		first_length=payload_length;
+		total=payload_length;
+	}else{
+		first=link_header;
+		first_length=link_length;
+		second=payload;
+		if(link_length>SIZE_MAX-payload_length)return false;
+		total=link_length+payload_length;
+	}
+	if(offset>total||size>total-(size_t)offset)return false;
+	for(size_t i=0;i<size;i++){
+		size_t at=(size_t)offset+i;
+		uint8_t byte;
+		if(at<first_length){
+			if(!first)return false;
+			byte=first[at];
+		}else{
+			if(!second)return false;
+			byte=second[at-first_length];
+		}
+		value=value<<8|byte;
+	}
+	*out=value;
+	return true;
+}
+
+static bool packet_bpf_match(const packet_endpoint*endpoint,
+	const void*link_header,size_t link_length,const void*payload,
+	size_t payload_length){
+	uint32_t a=0,x=0,mem[PACKET_BPF_MEM]={0};
+	size_t length=endpoint->filter_len,total=payload_length,pc=0;
+	const struct sock_filter*filter=endpoint->filter;
+	if(endpoint->type!=SOCK_DGRAM&&link_length<=SIZE_MAX-payload_length)
+		total=link_length+payload_length;
+	for(size_t steps=0;steps<PACKET_FILTER_MAX*4&&pc<length;steps++){
+		const struct sock_filter*ins=&filter[pc];
+		uint16_t code=ins->code,op=code&0x07,mode=code&0xe0;
+		uint32_t source=(code&BPF_X)?x:ins->k;
+		size_t size=0;
+		bool jump=false;
+		switch(op){
+			case BPF_LD:
+				if(mode==BPF_IMM)a=ins->k;
+				else if(mode==BPF_LEN)a=(uint32_t)MIN(total,UINT32_MAX);
+				else if(mode==BPF_MEM){
+					if(ins->k>=PACKET_BPF_MEM)return false;
+					a=mem[ins->k];
+				}else if(mode==BPF_ABS||mode==BPF_IND){
+					uint64_t offset=mode==BPF_ABS?ins->k:
+						(uint64_t)x+ins->k;
+					size=(code&0x18)==BPF_W?4:
+						(code&0x18)==BPF_H?2:1;
+					if(!packet_bpf_read(endpoint,link_header,link_length,
+					   payload,payload_length,offset,size,&a))return false;
+				}else return false;
+				break;
+			case BPF_LDX:
+				if(mode==BPF_IMM)x=ins->k;
+				else if(mode==BPF_LEN)x=(uint32_t)MIN(total,UINT32_MAX);
+				else if(mode==BPF_MEM){
+					if(ins->k>=PACKET_BPF_MEM)return false;
+					x=mem[ins->k];
+				}else if(mode==BPF_MSH){
+					if(!packet_bpf_read(endpoint,link_header,link_length,
+					   payload,payload_length,ins->k,1,&x))return false;
+					x=(x&15U)*4U;
+				}else return false;
+				break;
+			case BPF_ST:
+				if(ins->k>=PACKET_BPF_MEM)return false;
+				mem[ins->k]=a;
+				break;
+			case BPF_STX:
+				if(ins->k>=PACKET_BPF_MEM)return false;
+				mem[ins->k]=x;
+				break;
+			case BPF_ALU:
+				switch(code&0xf0){
+					case BPF_ADD:a+=source;break;
+					case BPF_SUB:a-=source;break;
+					case BPF_MUL:a*=source;break;
+					case BPF_DIV:if(!source)return false;a/=source;break;
+					case BPF_OR:a|=source;break;
+					case BPF_AND:a&=source;break;
+					case BPF_LSH:a=source>=32?0:a<<source;break;
+					case BPF_RSH:a=source>=32?0:a>>source;break;
+					case BPF_NEG:a=0U-a;break;
+					case BPF_MOD:if(!source)return false;a%=source;break;
+					case BPF_XOR:a^=source;break;
+					default:return false;
+				}
+				break;
+			case BPF_JMP:
+				switch(code&0xf0){
+					case BPF_JA:
+						pc+=(size_t)ins->k+1;
+						break;
+					case BPF_JEQ:
+						pc+=(size_t)(a==source?ins->jt:ins->jf)+1;
+						break;
+					case BPF_JGT:
+						pc+=(size_t)(a>source?ins->jt:ins->jf)+1;
+						break;
+					case BPF_JGE:
+						pc+=(size_t)(a>=source?ins->jt:ins->jf)+1;
+						break;
+					case BPF_JSET:
+						pc+=(size_t)((a&source)!=0?ins->jt:ins->jf)+1;
+						break;
+					default:return false;
+				}
+				jump=true;
+				break;
+			case BPF_RET:
+				if(code==(BPF_RET|BPF_A))return a!=0;
+				if(code==(BPF_RET|BPF_K))return ins->k!=0;
+				return false;
+			case BPF_MISC:
+				if(code==(BPF_MISC|BPF_TAX))x=a;
+				else if(code==(BPF_MISC|BPF_TXA))a=x;
+				else return false;
+				break;
+			default:return false;
+		}
+		if(!jump)pc++;
+	}
+	return false;
+}
+
 static int packet_enqueue(
 	packet_endpoint*endpoint,const struct sockaddr_ll*address,
 	const void*link_header,size_t link_length,
@@ -186,6 +325,11 @@ static int packet_enqueue(
 	if(endpoint->closed){
 		spinlock_unlock(&endpoint->lock);
 		RET(EBADF);
+	}
+	if(endpoint->filter_len&&!packet_bpf_match(endpoint,link_header,
+	   link_length,payload,payload_length)){
+		spinlock_unlock(&endpoint->lock);
+		return 0;
 	}
 	endpoint->packets++;
 	if(total>PACKET_SOCKET_BUFFER-endpoint->receive_used){

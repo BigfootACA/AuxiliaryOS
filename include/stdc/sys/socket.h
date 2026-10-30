@@ -177,6 +177,8 @@ static inline struct cmsghdr*__cmsg_nxthdr(
 #define SO_RCVTIMEO    20
 #define SO_SNDTIMEO    21
 #define SO_BINDTODEVICE 25
+#define SO_ATTACH_FILTER 26
+#define SO_DETACH_FILTER 27
 #define SO_ACCEPTCONN  30
 #define SO_PROTOCOL    38
 #define SO_DOMAIN      39

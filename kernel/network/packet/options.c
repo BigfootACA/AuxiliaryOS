@@ -19,6 +19,7 @@
 #include<linux/if_packet.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/mm/vma.h>
 #include "packet.h"
 
 static int packet_option_read_int(const socket_buffer*value,int*out){
@@ -137,11 +138,47 @@ static int packet_membership_change(packet_endpoint*endpoint,const socket_buffer
 	return 0;
 }
 
+static int packet_filter_change(packet_endpoint*endpoint,
+	const socket_buffer*value,bool detach){
+	struct sock_filter filter[PACKET_FILTER_MAX];
+	struct sock_fprog program={0};
+	size_t length=0;
+	int r=0;
+	if(!detach){
+		if(value->length<sizeof(program)||
+		   socket_buffer_read(value,0,&program,sizeof(program)))
+			RET(EFAULT);
+		if(program.len>PACKET_FILTER_MAX)RET(E2BIG);
+		if(program.len&&!program.filter)RET(EFAULT);
+		length=(size_t)program.len*sizeof(*filter);
+		if(length){
+			int copy=value->mm?mm_copy_from_user(value->mm,filter,
+				(uintn_t)(uintptr_t)program.filter,length):
+				(memcpy(filter,program.filter,length),0);
+			if(copy)RET(EFAULT);
+		}
+	}
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->closed)r=EBADF;
+	else if(detach||!program.len)endpoint->filter_len=0;
+	else{
+		memcpy(endpoint->filter,filter,length);
+		endpoint->filter_len=program.len;
+	}
+	spinlock_unlock(&endpoint->lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
 int packet_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	packet_endpoint*endpoint=sock?sock->private:NULL;
 	int number,r;
 	bool integer_option;
 	if(!endpoint||!value)RET(EINVAL);
+	if(level==SOL_SOCKET&&(option==SO_ATTACH_FILTER||
+	   option==SO_DETACH_FILTER))
+		return packet_filter_change(endpoint,value,
+			option==SO_DETACH_FILTER);
 	if(level!=SOL_PACKET)RET(ENOPROTOOPT);
 	if(option==PACKET_ADD_MEMBERSHIP||option==PACKET_DROP_MEMBERSHIP)
 		return packet_membership_change(endpoint,value,option==PACKET_ADD_MEMBERSHIP);

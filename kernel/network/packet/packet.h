@@ -11,6 +11,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<linux/if_packet.h>
+#include<linux/filter.h>
 #include<kernel/core/atomic.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
@@ -19,6 +20,7 @@
 #define PACKET_SOCKET_MAX 64U
 #define PACKET_SOCKET_BUFFER (64U*1024U)
 #define PACKET_RECORD_ALIGN (sizeof(uintn_t)-1U)
+#define PACKET_FILTER_MAX 256U
 
 typedef struct packet_endpoint packet_endpoint;
 typedef struct packet_membership packet_membership;
@@ -59,6 +61,8 @@ struct packet_endpoint{
 	uint32_t drops;
 	uint32_t copy_threshold;
 	uint32_t reserve;
+	struct sock_filter filter[PACKET_FILTER_MAX];
+	uint16_t filter_len;
 	bool auxdata;
 	bool origdev;
 	bool loss;

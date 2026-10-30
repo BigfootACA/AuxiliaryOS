@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
 #include<linux/if_ether.h>
+#include<netinet/in.h>
 #include<sys/socket.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
@@ -851,6 +852,61 @@ static int test_probe_errors(void){
 	return (int)r.failed;
 }
 
+static uint32_t filter_run(const uint8_t*ip,size_t length){
+	uint32_t a=0,x=0;
+	size_t pc=0;
+	for(size_t steps=0;steps<dhcp_reply_filter_len*4;steps++){
+		const struct sock_filter*ins=&dhcp_reply_filter[pc];
+		uint16_t code=ins->code;
+		if(code==(BPF_LD|BPF_B|BPF_ABS)){
+			if(ins->k>=length)return 0;
+			a=ip[ins->k];
+		}else if(code==(BPF_LD|BPF_H|BPF_ABS)){
+			if((size_t)ins->k+2>length)return 0;
+			a=read_be16(ip+ins->k);
+		}else if(code==(BPF_LD|BPF_H|BPF_IND)){
+			size_t at=(size_t)x+ins->k;
+			if(at+2>length)return 0;
+			a=read_be16(ip+at);
+		}else if(code==(BPF_LDX|BPF_B|BPF_MSH)){
+			if(ins->k>=length)return 0;
+			x=(uint32_t)(ip[ins->k]&15U)*4U;
+		}else if(code==(BPF_JMP|BPF_JEQ|BPF_K)){
+			pc+=(size_t)(a==ins->k?ins->jt:ins->jf)+1;
+			continue;
+		}else if(code==(BPF_JMP|BPF_JSET|BPF_K)){
+			pc+=(size_t)((a&ins->k)!=0?ins->jt:ins->jf)+1;
+			continue;
+		}else if(code==(BPF_RET|BPF_K))return ins->k;
+		else return 0;
+		pc++;
+	}
+	return 0;
+}
+
+static int test_reply_filter(void){
+	static uint8_t packet[IPV4_HEADER+UDP_HEADER+8];
+	struct test_result r={0};
+	memset(packet,0,sizeof(packet));
+	packet[0]=0x45;
+	packet[9]=IPPROTO_UDP;
+	write_be16(packet+IPV4_HEADER+2,68);
+	test_check(&r,filter_run(packet,sizeof(packet))!=0,
+		"accept IPv4 UDP replies to the DHCP client port");
+	write_be16(packet+IPV4_HEADER+2,67);
+	test_check(&r,filter_run(packet,sizeof(packet))==0,
+		"drop UDP traffic for other ports");
+	write_be16(packet+IPV4_HEADER+2,68);
+	packet[9]=IPPROTO_TCP;
+	test_check(&r,filter_run(packet,sizeof(packet))==0,
+		"drop non-UDP IPv4 traffic");
+	packet[9]=IPPROTO_UDP;
+	packet[6]=0x20;
+	test_check(&r,filter_run(packet,sizeof(packet))==0,
+		"drop fragmented IPv4 traffic");
+	return (int)r.failed;
+}
+
 static int test_request_wire(void){
 	static dhcp_client c;
 	static uint8_t packet[DHCPD_PACKET_MAX];
@@ -888,6 +944,7 @@ int test_dhcp_client(void){
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_probe_errors();
+	failed+=test_reply_filter();
 	failed+=test_request_wire();
 	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
 	return failed;

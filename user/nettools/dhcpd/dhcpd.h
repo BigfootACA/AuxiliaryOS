@@ -3,6 +3,7 @@
 #define DHCPD_H
 
 #include<arpa/inet.h>
+#include<linux/filter.h>
 #include<net/if.h>
 #include<signal.h>
 #include<sys/types.h>
@@ -17,6 +18,9 @@
 #define DHCPD_PACKET_MAX 4096U
 #define DHCPD_LEASE_INFINITE 0xffffffffU
 #define DHCPD_LEASE_MAX_MS ((uint64_t)UINT32_MAX*1000U)
+
+extern const struct sock_filter dhcp_reply_filter[];
+extern const unsigned dhcp_reply_filter_len;
 
 enum dhcp_message{
 	DHCP_DISCOVER=1,
