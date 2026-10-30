@@ -9,6 +9,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
@@ -539,12 +540,29 @@ static int property_int(const char*path,const char*name,int64_t*value){
 }
 
 static uint64_t system_value[16384];
+static char boot_cmdline_saved[8192];
+static char boot_cmdline_raw[8192];
+static char boot_cmdline_public[8192];
+static char boot_id_first[64],boot_id_second[64];
 
-static int system_property(const char*name,ipcbus_view*out){
+static int object_property(const char*path,const char*name,ipcbus_view*out){
 	size_t len;
-	if(ipcbus_kproperty_get("/kernel/system",name,system_value,sizeof(system_value),&len,NULL))
+	if(ipcbus_kproperty_get(path,name,system_value,sizeof(system_value),&len,NULL))
 		return errno?:EIO;
 	*out=ipcbus_view_root(system_value,len,NULL);
+	return 0;
+}
+
+static int system_property(const char*name,ipcbus_view*out){
+	return object_property("/kernel/system",name,out);
+}
+
+static int property_string(const char*path,const char*name,char*out,size_t cap){
+	ipcbus_view view;
+	if(object_property(path,name,&view))return errno?:EIO;
+	const char*value=ipcbus_view_string(view,NULL);
+	if(!value)return EBADMSG;
+	if(strlcpy(out,value,cap)>=cap)return ENOSPC;
 	return 0;
 }
 
@@ -1172,6 +1190,50 @@ static void system_object_tests(void){
 	}
 }
 
+static void boot_object_tests(void){
+	ipcbus_view view={0};
+	unsigned int mode=0;
+	int64_t monotonic=-1;
+	check(!property_string("/kernel/boot","BootId",boot_id_first,sizeof(boot_id_first))&&
+		!property_string("/kernel/boot","BootId",boot_id_second,sizeof(boot_id_second))&&
+		strlen(boot_id_first)==36&&boot_id_first[8]=='-'&&boot_id_first[13]=='-'&&
+		boot_id_first[18]=='-'&&boot_id_first[23]=='-'&&boot_id_first[14]=='4'&&
+		strchr("89ab",boot_id_first[19])&&!strcmp(boot_id_first,boot_id_second),
+		"boot BootId is a stable random UUID");
+	check(!list_mode("/kernel/boot","CommandLine",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0400,
+		"raw command line is root-only from creation");
+	check(!list_mode("/kernel/boot","Changed",IPCBUS_OBJ_CHANNEL,&mode)&&mode==0444,
+		"boot objects publish the common Changed channel");
+	cmdline_copy(boot_cmdline_saved,sizeof(boot_cmdline_saved));
+	check(!property_string("/kernel/boot","CommandLine",boot_cmdline_raw,sizeof(boot_cmdline_raw))&&
+		!strcmp(boot_cmdline_raw,cmdline_get()),
+		"raw boot CommandLine matches the kernel command-line buffer");
+	check(!property_string("/kernel/boot","CommandLinePublic",boot_cmdline_public,sizeof(boot_cmdline_public))&&
+		strstr(boot_cmdline_public,"loglevel=6")&&
+		strstr(boot_cmdline_public,"usb_gadget_functions=adb"),
+		"public command line projects allowlisted boot arguments");
+	cmdline_append(" ipcbus_public_secret=topsecret",31);
+	check(!property_string("/kernel/boot","CommandLine",boot_cmdline_raw,sizeof(boot_cmdline_raw))&&
+		!property_string("/kernel/boot","CommandLinePublic",boot_cmdline_public,sizeof(boot_cmdline_public))&&
+		strstr(boot_cmdline_raw,"ipcbus_public_secret=topsecret")&&
+		!strstr(boot_cmdline_public,"ipcbus_public_secret"),
+		"raw command line never leaks into the public projection");
+	cmdline_set(boot_cmdline_saved,strlen(boot_cmdline_saved));
+	check(!object_property("/kernel/boot","BootTime",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"monotonic_ns"),&monotonic)&&monotonic==0,
+		"boot time keeps the monotonic origin");
+	check(!object_property("/kernel/boot","Mode",&view)&&
+		ipcbus_view_string(view,NULL)&&*ipcbus_view_string(view,NULL),
+		"boot mode reports the firmware entry path");
+	check(!object_property("/kernel/boot","Firmware",&view)&&
+		ipcbus_view_string(ipcbus_view_get(view,"type"),NULL),
+		"firmware identity reports a typed source");
+	check(!object_property("/kernel/boot","Capabilities",&view)&&
+		view_has_string(ipcbus_view_get(view,"public_command_line_keys"),"loglevel")&&
+		view_has_string(ipcbus_view_get(view,"properties"),"BootId"),
+		"boot capabilities declare the public projection keys");
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -1179,6 +1241,7 @@ static int ipcbus_device_selftest(void){
 	block_object_tests();
 	system_proc_formatter_tests();
 	system_object_tests();
+	boot_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

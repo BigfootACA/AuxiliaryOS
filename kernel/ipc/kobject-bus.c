@@ -188,11 +188,10 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 		bus_property*p=&bus->props[i];
 		const void*value;
 		size_t len;
+		uint32_t mode=desc->properties[i].mode?:desc->properties[i].set?0644:0444;
 		ipcbus_writer w;
 		*p=(bus_property){.bus=bus,.desc=&desc->properties[i]};
 		ipcbus_writer_init(&w,NULL,0);
-		uint32_t mode=p->desc->mode?:
-			(p->desc->set?0644:0444);
 		if(p->desc->lazy)r=ipcbus_kproperty_create_lazy(path,p->desc->name,
 			p->desc->set?IPCBUS_PROP_REVIEW:IPCBUS_PROP_READONLY,
 			mode,p->desc->set?review_property:NULL,read_property,p,&p->prop);
