@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"../../drivers/gpu/adreno/a6xx.h"
+#include"../../drivers/gpu/adreno/paint.h"
+#include"../../drivers/gpu/adreno/paint-cases.h"
 #include<kernel/mm/fault.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
@@ -18,6 +20,80 @@ static bool check(bool good,const char*name){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",name);}
 	return good;
+}
+
+static bool gen6_paint_packets(const uint32_t*words,unsigned count){
+	unsigned dispatches=0;
+	for(unsigned i=0;i<count;){
+		uint32_t header=words[i++];
+		unsigned type=header>>28,n=type==4U?header&127U:header&0x3fffU;
+		if(n>count-i)return false;
+		if(type==4U){if(!n)return false;}else if(type==7U){
+			switch((header>>16)&127U){
+			case AD_CP_EVENT:
+				if(n==1U){
+					if(words[i]!=0x31U&&words[i]!=0x3fU)return false;
+				}else if(n!=4U||words[i]!=(4U|BIT(30)))return false;
+				break;
+			case AD_CP_WAIT_IDLE:if(n)return false;break;
+			case 0x34U:if(n<3U)return false;break;
+			case 0x65U:if(n!=1U||words[i]!=8U)return false;break;
+			case 0x33U:if(n!=4U||words[i])return false;dispatches++;break;
+			default:return false;
+			}
+		}else return false;
+		i+=n;
+	}
+	return dispatches!=0;
+}
+
+static bool catalog_paint(const adreno_info*info){
+	unsigned isa=info->backend->paint_isa;
+	size_t size=adreno_paint_library_size(isa);
+	uint32_t offsets[GFX2D_OP_COUNT],*words=malloc(ADRENO_PAINT_WORDS*4U);
+	uint8_t*code=malloc(size),*pixels=malloc(8192U);
+	bool valid=size&&code&&words&&pixels;
+	if(!valid)goto out;
+	adreno_paint_library_copy(isa,code,offsets);
+	gfx_bo bo={.cpu=pixels,.width=16,.height=16,.stride=128,.size=4096,.writable=true},source=bo;
+	source.cpu=pixels+4096U;
+	adreno_paint_addresses addresses={.source=0x74000000U,.destination=0x71000000U,
+		.command=0x72000000U,.temporary=0x73000000U,.scratch=0x75000010U,.isa=isa};
+	for(unsigned test=0;test<ARRAY_SIZE(paint_cases)&&valid;test++){
+		const paint_case*spec=&paint_cases[test];
+		gfx2d_op op={.dst=&bo};
+		bo.format=spec->destination,source.format=spec->source;
+		paint_case_init(spec,&op.cmd);
+		if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+		adreno_compute_state state={0};
+		for(unsigned cached=0;cached<2U;cached++){
+			unsigned count=0,offset=offsets[op.cmd.op];
+			int error=adreno_paint_emit_cached(&op,0x3000000U+offset,&addresses,
+				words,ADRENO_PAINT_WORDS,&count,&state);
+			valid=!error&&count&&state.shader&&state.shader->isa==6U&&
+				offset<=size&&state.shader->size<=size-offset&&
+				!memcmp(code+offset,state.shader->code,state.shader->size)&&gen6_paint_packets(words,count);
+			if(!valid){
+				log_error("A630 catalog %#x paint %s cached %u error %d violates Gen6 packets",
+					info->chipid,spec->name,cached,error);
+				break;
+			}
+		}
+	}
+out:
+	free(words);free(code);free(pixels);
+	return valid;
+}
+
+static void catalog_packets(void){
+	uint32_t rejected[]={0x70970001U,0x08000001U};
+	check(!gen6_paint_packets(rejected,ARRAY_SIZE(rejected)),"reject the captured newer-generation thread-control packet");
+	for(unsigned revision=1;revision<=2U;revision++){
+		const adreno_info*info=adreno_info_lookup(0x06030000U|revision);
+		if(check(info&&info->backend&&info->backend->paint&&info->backend->paint_isa==6U,
+			"A630 catalog revisions select Gen6 shader metadata"))
+			check(catalog_paint(info),"catalog-selected A630 paint libraries emit only Gen6 packets when cold or cached");
+	}
 }
 static int power(void*context,bool on){
 	model*m=context;
@@ -194,6 +270,7 @@ static int adreno_a630_selftest(void){
 	int error=0;
 	passed=failed=0;
 	if(!m)return ENOMEM;
+	catalog_packets();
 	bindings();
 	#define REQUIRE(c,s) do{if(!check(c,s))goto out;}while(0)
 	check(adreno_gmu_fw_load_legacy(firmware,32769U,raw_write,&writes)==EBADMSG&&
