@@ -125,11 +125,17 @@ static intn_t sys_get_mempolicy(
 	if(flags&~(MPOL_F_NODE|MPOL_F_ADDR|MPOL_F_MEMS_ALLOWED))return -EINVAL;
 	if((flags&MPOL_F_MEMS_ALLOWED)&&(flags&(MPOL_F_NODE|MPOL_F_ADDR)))
 		return -EINVAL;
-	if(addr&&!(flags&MPOL_F_ADDR))return -EINVAL;
+	/*
+	 * Linux checks maxnode against nr_node_ids, the highest possible node
+	 * plus one, before looking at the policy. numa_max_node() is that bound.
+	 */
 	if(maskp&&maxnode<(uintn_t)(numa_max_node()+1))return -EINVAL;
 	nodemask_zero(&nodes);
 	if(flags&MPOL_F_MEMS_ALLOWED){
-		if(cgroup_task_mems_allowed(task_current(),&nodes))numa_memory_mask(&nodes);
+		nodemask_t memory;
+		cgroup_task_mems_allowed(task_current(),&nodes);
+		numa_memory_mask(&memory);
+		nodemask_and(&nodes,&nodes,&memory);
 		value=MPOL_DEFAULT;
 	}else if(flags&MPOL_F_ADDR){
 		if((result=mempolicy_vma_get(mm,addr,&policy)))return -result;
@@ -140,8 +146,10 @@ static intn_t sys_get_mempolicy(
 			value=policy?
 				(int)(policy->mode|(policy->flags&MPOL_USER_NODEMASK_FLAGS)):
 				MPOL_DEFAULT;
-			if(policy)nodemask_copy(&nodes,&policy->user);
 		}
+	}else if(addr){
+		result=EINVAL;
+		goto done;
 	}else if(flags&MPOL_F_NODE){
 		policy=mempolicy_task_ref(task_current());
 		if(!policy||policy->mode!=MPOL_INTERLEAVE){
@@ -155,8 +163,8 @@ static intn_t sys_get_mempolicy(
 		value=policy?
 			(int)(policy->mode|(policy->flags&MPOL_USER_NODEMASK_FLAGS)):
 			MPOL_DEFAULT;
-		if(policy)nodemask_copy(&nodes,&policy->user);
 	}
+	if(policy)nodemask_copy(&nodes,&policy->user);
 	if(modep&&mm_copy_to_user(mm,modep,&value,sizeof(value)))result=EFAULT;
 	if(!result&&maskp)
 		result=mempolicy_put_nodes(mm,maskp,maxnode,&nodes);

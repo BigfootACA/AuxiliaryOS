@@ -540,6 +540,100 @@ static void test_node_mask_bounds(void){
 	set_policy(MPOL_DEFAULT,NULL,0);
 }
 
+static bool mask_equal(const uint64_t*left,const uint64_t*right){
+	for(unsigned i=0;i<4;i++)if(left[i]!=right[i])return false;
+	return true;
+}
+
+static bool mask_empty(const uint64_t*mask){
+	return !mask[0]&&!mask[1]&&!mask[2]&&!mask[3];
+}
+
+static void test_get_mempolicy_flags(unsigned nodes){
+	uint64_t allowed[4]={0},one[4]={0},got[4];
+	unsigned node0=0,node1=0,seen=0,limit=0;
+	unsigned char*p;
+	int value=-1,resident=-1;
+	if(!nodes)return;
+	allowed_nodes(allowed);
+	for(unsigned nid=0;nid<256;nid++)if(allowed[nid/64]&(UL(1)<<(nid%64))){
+		if(!seen)node0=nid;
+		else if(seen==1)node1=nid;
+		seen++;
+		limit=nid+1;
+	}
+	one[node0/64]=UL(1)<<(node0%64);
+	p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(p==MAP_FAILED){
+		check(false,"map a page for get_mempolicy flag tests");
+		return;
+	}
+	check(set_policy(MPOL_BIND,one,64)==0,
+		"set a task policy for get_mempolicy flag tests");
+	memset(got,0,sizeof(got));
+	check(get_policy(&value,got,256,0,0)==0&&value==MPOL_BIND&&
+		mask_equal(got,one),"the no-flag query returns the task policy mask");
+	check(get_policy(&value,got,256,1,0)==-EINVAL,
+		"a nonzero addr without MPOL_F_ADDR is rejected");
+	memset(got,0xff,sizeof(got));
+	check(get_policy(&value,got,256,(uintn_t)p,MPOL_F_ADDR)==0&&
+		value==MPOL_DEFAULT&&mask_empty(got),
+		"MPOL_F_ADDR reports a default policy with an empty mask");
+	check(bind_policy(p,PAGE_SIZE,MPOL_BIND,one,64,0)==0,
+		"bind a page for MPOL_F_ADDR queries");
+	memset(got,0,sizeof(got));
+	check(get_policy(&value,got,256,(uintn_t)p,MPOL_F_ADDR)==0&&
+		value==MPOL_BIND&&mask_equal(got,one),
+		"MPOL_F_ADDR returns the VMA policy mask");
+	*p=0x5a;
+	memset(got,0xff,sizeof(got));
+	check(get_policy(&value,got,256,(uintn_t)p,
+		MPOL_F_ADDR|MPOL_F_NODE)==0&&value>=0&&mask_equal(got,one),
+		"MPOL_F_ADDR|MPOL_F_NODE also returns the policy mask");
+	resident=value;
+	check(resident==(int)node0,
+		"MPOL_F_ADDR|MPOL_F_NODE reports the resident node");
+	check(set_policy(MPOL_INTERLEAVE,one,64)==0,
+		"set an interleave policy for MPOL_F_NODE");
+	memset(got,0xff,sizeof(got));
+	check(get_policy(&value,got,256,0,MPOL_F_NODE)==0&&
+		value==(int)node0&&mask_equal(got,one),
+		"MPOL_F_NODE returns the next node and the policy mask");
+	memset(got,0,sizeof(got));
+	check(get_policy(&value,got,256,1,MPOL_F_MEMS_ALLOWED)==0&&
+		value==MPOL_DEFAULT&&mask_equal(got,allowed),
+		"MPOL_F_MEMS_ALLOWED ignores addr and reports allowed memory");
+	check(get_policy(&value,got,256,0,
+		MPOL_F_MEMS_ALLOWED|MPOL_F_NODE)==-EINVAL&&
+		get_policy(&value,got,256,0,
+		MPOL_F_MEMS_ALLOWED|MPOL_F_ADDR)==-EINVAL&&
+		get_policy(&value,got,256,0,
+		MPOL_F_MEMS_ALLOWED|MPOL_F_ADDR|MPOL_F_NODE)==-EINVAL,
+		"MPOL_F_MEMS_ALLOWED cannot combine with NODE or ADDR");
+	check(get_policy(&value,got,256,0,8)==-EINVAL,
+		"an unknown get_mempolicy flag is rejected");
+	check(get_policy(&value,NULL,0,0,0)==0,
+		"get_mempolicy accepts a null output mask");
+	memset(got,0xff,sizeof(got));
+	check(get_policy(NULL,got,256,0,0)==0&&mask_equal(got,one),
+		"get_mempolicy accepts a null policy output");
+	check(get_policy(&value,got,limit-1,0,0)==-EINVAL,
+		"get_mempolicy rejects a mask below the node-id bound");
+	if(nodes>1){
+		uint64_t both[4]={0};
+		both[node0/64]|=UL(1)<<(node0%64);
+		both[node1/64]|=UL(1)<<(node1%64);
+		check(set_policy(MPOL_PREFERRED,both,64)==0,
+			"set a preferred policy with two allowed nodes");
+		memset(got,0,sizeof(got));
+		check(get_policy(&value,got,256,0,0)==0&&value==MPOL_PREFERRED&&
+			mask_equal(got,one),
+			"preferred output keeps only the first selected node");
+	}
+	munmap(p,PAGE_SIZE);
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
 static void test_modes(void){
 	static const struct{
 		unsigned mode,flags;
@@ -887,6 +981,7 @@ void test_numa(void){
 	}
 	test_masks();
 	test_node_mask_bounds();
+	test_get_mempolicy_flags(nodes);
 	test_move_pages_permissions();
 	test_cpuset_targets(nodes);
 	test_modes();

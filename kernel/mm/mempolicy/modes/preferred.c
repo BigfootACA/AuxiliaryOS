@@ -8,7 +8,13 @@
 static int prepare(mempolicy_t*policy,const nodemask_t*user){
 	int r=mempolicy_prepare_effective(policy,user);
 	if(r)return r;
-	return nodemask_empty(&policy->effective)&&policy->flags?EINVAL:0;
+	if(nodemask_empty(&policy->effective))return policy->flags?EINVAL:0;
+	int first=nodemask_first(&policy->effective);
+	nodemask_zero(&policy->effective);
+	nodemask_set(&policy->effective,(unsigned)first);
+	if(!has_bit(policy->flags,MPOL_USER_NODEMASK_FLAGS))
+		nodemask_copy(&policy->user,&policy->effective);
+	return 0;
 }
 
 static page*alloc(mempolicy_t*policy,uint64_t offset,bool by_offset,uint32_t flags){
