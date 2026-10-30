@@ -281,6 +281,10 @@ static int set_lease_mtu(netd*n,netd_link*link,int mtu){
 	return r;
 }
 
+unsigned netd_mtu_restore(const cJSON*network,unsigned saved){
+	return (unsigned)net_json_int(network,"mtu",(int)saved,68,65535);
+}
+
 static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	cJSON*profile_value,uint64_t generation){
 	cJSON*network=cJSON_GetObjectItemCaseSensitive(profile_value,"network");
@@ -299,6 +303,10 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	if(lease&&use_mtu){
 		int mtu=net_json_int(lease,"mtu",0,68,65535);
 		if(mtu&&(r=set_lease_mtu(n,link,mtu)))return r;
+		if(mtu){
+			if(!connection->lease_mtu)connection->saved_mtu=link->mtu;
+			connection->lease_mtu=mtu;
+		}
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -824,6 +832,9 @@ int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 
 int netd_withdraw_connection(netd*n,netd_connection*connection){
 	netd_link*link=netd_link_find(n,connection->link);
+	netd_profile*profile=netd_profile_find(n,connection->profile);
+	cJSON*network=profile?cJSON_GetObjectItemCaseSensitive(profile->value,
+		"network"):NULL;
 	ipcbus_writer w;
 	int r;
 	if(!link||n->owner_id[0]==0)return 0;
@@ -834,6 +845,12 @@ int netd_withdraw_connection(netd*n,netd_connection*connection){
 	ipcbus_write_map_end(&w);
 	r=call_link(n,link,"Release",&w,NULL);
 	ipcbus_writer_fini(&w);
+	if(connection->lease_mtu){
+		unsigned mtu=netd_mtu_restore(network,connection->saved_mtu);
+		if(mtu)(void)set_lease_mtu(n,link,(int)mtu);
+		connection->lease_mtu=0;
+		connection->saved_mtu=0;
+	}
 	return r;
 }
 

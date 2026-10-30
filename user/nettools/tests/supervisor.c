@@ -173,6 +173,21 @@ static int test_route_defaults(void){
 	return (int)r.failed;
 }
 
+static int test_mtu_restore(void){
+	struct test_result r={0};
+	cJSON*network=cJSON_CreateObject();
+	test_check(&r,netd_mtu_restore(network,9000)==9000,
+		"restore the MTU from before the lease");
+	cJSON_AddNumberToObject(network,"mtu",1500);
+	test_check(&r,netd_mtu_restore(network,9000)==1500,
+		"prefer the configured interface MTU");
+	cJSON_ReplaceItemInObject(network,"mtu",cJSON_CreateNumber(0));
+	test_check(&r,netd_mtu_restore(network,9000)==9000,
+		"ignore an invalid configured MTU when restoring");
+	cJSON_Delete(network);
+	return (int)r.failed;
+}
+
 int test_supervisor(void){
 	int failed=0;
 	failed+=test_child_exit();
@@ -180,6 +195,7 @@ int test_supervisor(void){
 	failed+=test_event_generation();
 	failed+=test_lease_validation();
 	failed+=test_route_defaults();
+	failed+=test_mtu_restore();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;
 }
