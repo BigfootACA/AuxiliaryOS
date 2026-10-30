@@ -407,7 +407,8 @@ static unsigned int pd_sync_lifecycle(void)
 	verify(driver_call_probe(&first) == EPROBE_DEFER && !driver_call_probe(&second));
 	device_sync_flush();
 	verify(sync_notifications == 0);
-	verify(!driver_call_remove(&second));
+	verify(!driver_call_remove(&second) && !device_unregister(&second));
+	verify(!device_register(drv_system, &second));
 	sync_probe_fail = false;
 	verify(!driver_call_probe(&first));
 	device_sync_flush();
