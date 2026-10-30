@@ -15,6 +15,8 @@ struct file;
 
 struct mnt_namespace{
 	ns_common ns;
+	/* Every live namespace, for cross-namespace mount propagation. */
+	list all;
 	/* Mount edges in this namespace; protected by the filesystem mount lock. */
 	list*mounts;
 	/* The task root at namespace creation, held by reference. */
@@ -24,6 +26,8 @@ struct mnt_namespace{
 /* Referenced current mount namespace; the caller drops it with ns_put(). */
 extern mnt_namespace*mnt_ns_current(void);
 extern struct file*mnt_ns_root(mnt_namespace*ns);
+/* Referenced snapshot of live mount namespaces; free() the array. */
+extern int mnt_ns_snapshot(mnt_namespace***out,size_t*count);
 
 /* Filesystem-side table copy and teardown for namespace lifetime. */
 extern int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to);

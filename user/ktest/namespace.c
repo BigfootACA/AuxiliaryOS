@@ -543,6 +543,48 @@ cleanup_root:
 	(void)rmdir(root);
 }
 
+static void test_mount_propagation(void){
+	static const char shared[]="/run/nsprop-shared";
+	static const char child[]="/run/nsprop-shared/child";
+	static const char marker[]="/run/nsprop-shared/child/marker";
+	int sync[2],back[2],fd,status;
+	pid_t pid;
+	if(mkdir(shared,0755))return;
+	if(mount("tmpfs",shared,"tmpfs",0,NULL))goto cleanup_shared;
+	if(mount(NULL,shared,NULL,MS_SHARED,NULL))goto unmount_shared;
+	if(mkdir(child,0755))goto unmount_shared;
+	if(pipe(sync)||pipe(back))goto cleanup_shared;
+	pid=fork();
+	if(pid==0){
+		close(sync[1]);close(back[0]);
+		if(unshare(CLONE_NEWNS))_exit(90);
+		if(!write_pipe(back[1],'r'))_exit(91);
+		if(!read_pipe(sync[0],'r'))_exit(92);
+		if(access(marker,F_OK))_exit(93);
+		if(!write_pipe(back[1],'r'))_exit(94);
+		if(!read_pipe(sync[0],'r'))_exit(95);
+		if(access(marker,F_OK)==0||errno!=ENOENT)_exit(96);
+		_exit(0);
+	}
+	close(sync[0]);close(back[1]);
+	check(pid>0&&read_pipe(back[0],'r'),"mnt: clone shared propagation namespace");
+	check(mount("tmpfs",child,"tmpfs",0,NULL)==0,
+		"mnt: mount below a shared parent");
+	if((fd=open(marker,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	(void)write_pipe(sync[1],'r');
+	check(read_pipe(back[0],'r'),"mnt: shared mount reaches a peer");
+	check(umount(child)==0,"mnt: unmount shared child");
+	(void)write_pipe(sync[1],'r');
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"mnt: unmount propagates to a peer");
+	close(sync[1]);close(back[0]);
+unmount_shared:
+	check(umount(shared)==0,"mnt: shared propagation source teardown");
+cleanup_shared:
+	(void)rmdir(child);
+	(void)rmdir(shared);
+}
+
 static void test_mount_flags(void){
 	static const char src[]="/run/nsflag-src";
 	static const char dst[]="/run/nsflag-dst";
@@ -657,6 +699,7 @@ void test_namespace(void){
 	test_mount_move();
 	test_mount_prune();
 	test_mount_pivot();
+	test_mount_propagation();
 	test_mount_flags();
 	test_time_isolation();
 	test_fs_context();

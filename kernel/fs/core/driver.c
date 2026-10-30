@@ -116,6 +116,8 @@ typedef struct mount_entry{
 	uint64_t flags;
 	/* MS_PRIVATE, MS_SHARED, MS_SLAVE or MS_UNBINDABLE. */
 	unsigned propagation;
+	/* Shared peer group; zero when the mount does not propagate. */
+	uint64_t peer;
 	/* The first MNT_EXPIRE probe leaves this set for the second call. */
 	bool expired;
 	bool mounting;
@@ -128,6 +130,7 @@ typedef struct mount_entry{
 
 static spinlock mount_lock=spinlock_initiator;
 static uint64_t next_mount_id=(UL(1)<<31)+1;
+static uint64_t next_peer_id=1;
 static uint64_t mount_generation=1;
 
 uint64_t filesystem_mount_generation(void){
@@ -232,6 +235,8 @@ static bool mount_has_external_refs_locked(
 	bool busy;
 	filesystem*fs=entry?entry->fs:NULL;
 	if(unlikely(!fs))return true;
+	/* Shared mounts have peer edges in other namespaces by design. */
+	if(entry->peer)return false;
 	if(fs->mount)expected++;
 	if(at&&at!=fs->mount&&at->fs==fs)expected++;
 	if(temporary)expected++;
@@ -443,6 +448,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			dst->alias=src->alias?file_ref(src->alias):NULL;
 			dst->flags=src->flags;
 			dst->propagation=src->propagation;
+			dst->peer=src->peer;
 			dst->mounting=src->mounting;
 			dst->unmounting=false;
 			dst->owner=false;
@@ -494,6 +500,204 @@ static bool mount_hidden_by_unbindable_locked(
 		if(mount_path_contains(candidate->path,item->path))return true;
 	}while((l=list_next(l)));
 	return false;
+}
+
+static mount_entry*mount_parent_locked(mnt_namespace*ns,const char*path){
+	mount_entry*best=NULL;
+	size_t best_len=0,len;
+	list*l;
+	if(ns&&(l=list_first(ns->mounts)))do{
+		mount_entry*item=container_of(l,mount_entry,list);
+		if(item->mounting||item->unmounting)continue;
+		if(!strcmp(item->path,path)||!mount_path_contains(item->path,path))continue;
+		len=strlen(item->path);
+		if(len<best_len)continue;
+		best=item,best_len=len;
+	}while((l=list_next(l)));
+	return best;
+}
+
+static file*mount_edge_root_locked(mount_entry*entry){
+	if(!entry)return NULL;
+	if(entry->alias)return file_ref(entry->alias);
+	if(entry->fs&&entry->fs->mount)return file_ref(entry->fs->mount);
+	return NULL;
+}
+
+static void mount_inherit_propagation_locked(mnt_namespace*ns,mount_entry*entry){
+	mount_entry*parent;
+	if(!entry->peer&&(parent=mount_parent_locked(ns,entry->path))&&parent->peer){
+		entry->propagation=MS_SHARED;
+		entry->peer=parent->peer;
+	}
+}
+
+static __attribute__((noinline)) int mount_insert_peer(
+	mnt_namespace*ns,const char*path,const char*base,file*parent_root,file*root,
+	uint64_t flags,unsigned propagation,uint64_t peer
+){
+	char parent_path[FILE_PATH_MAX],relative[FILE_PATH_MAX];
+	file*parent=NULL,*alias=NULL;
+	filesystem*fs=NULL;
+	mount_entry*e;
+	char*leaf;
+	int r;
+	strlcpy(parent_path,path,sizeof(parent_path));
+	leaf=strrchr(parent_path,'/');
+	if(!leaf||!leaf[1])RET(EINVAL);
+	*leaf++=0;
+	if(!strcmp(parent_path,base))parent=file_ref(parent_root);
+	else{
+		const char*from=parent_path+strlen(base);
+		while(*from=='/')from++;
+		strlcpy(relative,from,sizeof(relative));
+		r=file_open(parent_root,&parent,relative,
+			FILE_PATH|FILE_DIR|FILE_NOFOLLOW);
+		if(r)return r;
+	}
+	if(unlikely(!(alias=file_new_alias(root,parent,leaf)))){
+		r=ENOMEM;
+		goto done;
+	}
+	if(unlikely(!(e=zalloc(sizeof(*e))))){
+		r=ENOMEM;
+		goto done;
+	}
+	if(root->fs)fs=filesystem_ref(root->fs);
+	strlcpy(e->path,path,sizeof(e->path));
+	e->fs=fs,e->alias=alias;
+	e->flags=flags,e->propagation=propagation,e->peer=peer;
+	e->mounting=true;
+	spinlock_lock(&mount_lock);
+	if(mount_lookup_locked(ns,e->path)||mount_overlaps_unmount_locked(ns,e->path)){
+		spinlock_unlock(&mount_lock);
+		if(e->fs)filesystem_unref(e->fs);
+		file_unref(e->alias);
+		free(e);
+		r=EBUSY;
+		goto done;
+	}
+	e->id=next_mount_id++;
+	if(unlikely(!next_mount_id))next_mount_id=(UL(1)<<31)+1;
+	list_obj_add(&ns->mounts,&e->list);
+	e->mounting=false;
+	mount_generation++;
+	spinlock_unlock(&mount_lock);
+	r=0;
+	alias=NULL,fs=NULL;
+done:
+	if(parent)file_unref(parent);
+	if(alias)file_unref(alias);
+	if(fs)filesystem_unref(fs);
+	return r;
+}
+
+static __attribute__((noinline)) void mount_propagate_add(
+	mnt_namespace*source_ns,const char*path,file*root,
+	uint64_t flags,unsigned propagation,uint64_t peer
+){
+	mnt_namespace**namespaces=NULL;
+	size_t count=0,i;
+	char*storage=NULL,*source_parent_path,*suffix,*target_path,*peer_base;
+	mount_entry*source_parent,*peer_entry;
+	file*parent_root=NULL;
+	uint64_t group;
+	if(mnt_ns_snapshot(&namespaces,&count))return;
+	if(!(storage=malloc(4*FILE_PATH_MAX)))goto done;
+	source_parent_path=storage,suffix=source_parent_path+FILE_PATH_MAX;
+	target_path=suffix+FILE_PATH_MAX,peer_base=target_path+FILE_PATH_MAX;
+	spinlock_lock(&mount_lock);
+	source_parent=mount_parent_locked(source_ns,path);
+	group=source_parent?source_parent->peer:0;
+	if(group)strlcpy(source_parent_path,source_parent->path,
+		FILE_PATH_MAX);
+	spinlock_unlock(&mount_lock);
+	if(!group)goto done;
+	if(!strcmp(source_parent_path,"/"))
+		strlcpy(suffix,path,FILE_PATH_MAX);
+	else strlcpy(suffix,path+strlen(source_parent_path),FILE_PATH_MAX);
+	for(i=0;i<count;i++){
+		if(namespaces[i]==source_ns)continue;
+		parent_root=NULL,peer_entry=NULL,peer_base[0]=0;
+		spinlock_lock(&mount_lock);
+		for(list*l=list_first(namespaces[i]->mounts);l;l=list_next(l)){
+			mount_entry*item=container_of(l,mount_entry,list);
+			if(item->peer!=group||item->mounting||item->unmounting)continue;
+			peer_entry=item;
+			break;
+		}
+		if(peer_entry){
+			strlcpy(peer_base,peer_entry->path,FILE_PATH_MAX);
+			if(!strcmp(peer_entry->path,"/"))
+				strlcpy(target_path,suffix,FILE_PATH_MAX);
+			else if(snprintf(target_path,FILE_PATH_MAX,"%s%s",
+				peer_entry->path,suffix)>=FILE_PATH_MAX)target_path[0]=0;
+			if(target_path[0])parent_root=mount_edge_root_locked(peer_entry);
+		}
+		spinlock_unlock(&mount_lock);
+		if(parent_root&&target_path[0])
+			(void)mount_insert_peer(namespaces[i],target_path,peer_base,parent_root,
+				root,flags,propagation,peer);
+		if(parent_root)file_unref(parent_root);
+	}
+done:
+	for(i=0;i<count;i++)ns_put(&namespaces[i]->ns);
+	free(namespaces);
+	free(storage);
+}
+
+static void mount_propagate_remove(mnt_namespace*source_ns,uint64_t peer){
+	mnt_namespace**namespaces=NULL;
+	size_t count=0,i;
+	char base[FILE_PATH_MAX];
+	mount_entry*entry;
+	filesystem*fs;
+	file*alias,*detached;
+	list*l;
+	if(!peer||mnt_ns_snapshot(&namespaces,&count))return;
+	for(i=0;i<count;i++){
+		if(namespaces[i]==source_ns)continue;
+		base[0]=0;
+		spinlock_lock(&mount_lock);
+		for(l=list_first(namespaces[i]->mounts);l;l=list_next(l)){
+			entry=container_of(l,mount_entry,list);
+			if(entry->peer==peer&&!entry->mounting&&!entry->unmounting){
+				strlcpy(base,entry->path,sizeof(base));
+				break;
+			}
+		}
+		spinlock_unlock(&mount_lock);
+		if(!base[0])continue;
+		for(;;){
+			entry=NULL;
+			spinlock_lock(&mount_lock);
+			for(l=list_first(namespaces[i]->mounts);l;l=list_next(l)){
+				mount_entry*item=container_of(l,mount_entry,list);
+				if(!mount_path_contains(base,item->path))continue;
+				entry=item;
+				break;
+			}
+			if(!entry){
+				spinlock_unlock(&mount_lock);
+				break;
+			}
+			list_obj_strip(&namespaces[i]->mounts,&entry->list);
+			fs=entry->fs,alias=entry->alias,detached=NULL;
+			entry->alias=NULL;
+			if(entry->owner&&fs&&fs->mount){
+				detached=fs->mount;
+				fs->mount=NULL;
+			}
+			mount_generation++;
+			spinlock_unlock(&mount_lock);
+			if(detached)file_unref(detached);
+			if(alias)file_unref(alias);
+			if(fs)filesystem_unref(fs);
+			free(entry);
+		}
+	}
+	for(i=0;i<count;i++)ns_put(&namespaces[i]->ns);
+	free(namespaces);
 }
 
 static __attribute__((noinline)) int bind_descendant_mounts(
@@ -576,10 +780,13 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		}
 		e->id=next_mount_id++;
 		if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+		mount_inherit_propagation_locked(ns,e);
 		list_obj_add(&ns->mounts,&e->list);
 		e->mounting=false;
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
+		mount_propagate_add(ns,e->path,e->alias,e->flags,
+			e->propagation,e->peer);
 		file_unref(parent),parent=NULL;
 		file_unref(root),root=NULL;
 	}
@@ -643,6 +850,7 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	e->alias=alias;
 	e->flags=source->fs->mount_flags;
 	e->propagation=MS_PRIVATE;
+	if(source_entry)e->peer=source_entry->peer;
 	e->mounting=true;
 	spinlock_lock(&mount_lock);
 	if(unlikely(mount_lookup_locked(ns,e->path)||mount_overlaps_unmount_locked(ns,e->path))){
@@ -655,10 +863,13 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	}
 	e->id=next_mount_id++;
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+	mount_inherit_propagation_locked(ns,e);
 	list_obj_add(&ns->mounts,&e->list);
 	e->mounting=false;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
+	mount_propagate_add(ns,target_path,alias,e->flags,
+		e->propagation,e->peer);
 	notify_mount_change();
 	log_info("bound %s on %s",source_path,target_path);
 	if(recursive&&source->type==FILE_FOLDER)r=bind_descendant_mounts(ns,source_path,target_path);
@@ -849,7 +1060,13 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	if((l=list_first(ns->mounts)))do{
 		mount_entry*item=container_of(l,mount_entry,list);
 		if(!strcmp(item->path,path)||
-			(recursive&&mount_path_contains(path,item->path)))item->propagation=kind;
+			(recursive&&mount_path_contains(path,item->path))){
+			item->propagation=kind;
+			if(kind==MS_SHARED){
+				item->peer=next_peer_id++;
+				if(!next_peer_id)next_peer_id=1;
+			}else item->peer=0;
+		}
 	}while((l=list_next(l)));
 	mount_generation++;
 unlock:
@@ -909,6 +1126,7 @@ static int filesystem_mount_ex_ns(
 	}
 	e->id=next_mount_id++;
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+	mount_inherit_propagation_locked(ns,e);
 	fs->mount_id=e->id;
 	list_obj_add(&ns->mounts,&e->list);
 	spinlock_unlock(&mount_lock);
@@ -952,10 +1170,12 @@ static int filesystem_mount_ex_ns(
 	fs->mount=file_ref(at);
 	spinlock_lock(&mount_lock);
 	e->mounting=false;
+	mount_inherit_propagation_locked(ns,e);
 	mount_generation++;
 	strlcpy(mounted_at,e->path,sizeof(mounted_at));
 	spinlock_unlock(&mount_lock);
 	if(out)*out=fs;
+	mount_propagate_add(ns,mounted_at,at,e->flags,e->propagation,e->peer);
 	notify_mount_change();
 	log_info("mounted %s (%s) on %s",fs->name,drv->name,mounted_at);
 	return 0;
@@ -985,6 +1205,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	filesystem*fs;
 	file*alias=NULL;
 	int r;
+	uint64_t peer=0;
 	if(unlikely(!ns||!at))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path))))RET(EINVAL);
 	/* A URL mount has no mount point: unmounting its root ends it. */
@@ -1032,6 +1253,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		RET(EBUSY);
 	}
 	list_obj_strip(&ns->mounts,&e->list);
+	peer=e->peer;
 	alias=e->alias;
 	e->alias=NULL;
 	mount_generation++;
@@ -1051,6 +1273,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	if(fs)filesystem_unref(fs);
 	if(alias)file_unref(alias);
 	free(e);
+	if(peer)mount_propagate_remove(ns,peer);
 	notify_mount_change();
 	return 0;
 }
@@ -1073,6 +1296,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	mnt_namespace*ns;
 	list*l;
 	bool removed=false;
+	uint64_t peer=0;
 	int r;
 	if(unlikely(!at||flags&~((unsigned)MNT_FORCE|MNT_DETACH|MNT_EXPIRE|
 		UMOUNT_NOFOLLOW)))RET(EINVAL);
@@ -1111,6 +1335,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		list_obj_strip(&ns->mounts,&e->list);
 		fs=e->fs;
 		alias=e->alias;
+		peer=e->peer;
 		e->alias=NULL;
 		detached=NULL;
 		if(e->owner&&fs&&fs->mount){
@@ -1123,6 +1348,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		if(alias)file_unref(alias);
 		if(fs)filesystem_unref(fs);
 		free(e);
+		if(peer)mount_propagate_remove(ns,peer);
 		removed=true;
 	}
 	r=removed?0:EINVAL;

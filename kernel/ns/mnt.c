@@ -19,23 +19,46 @@
 static mnt_namespace mnt_initial={
 	.ns={.state=NS_LIVE,.refs=1},
 };
+static list*all_namespaces;
+static bool initial_tracked;
+static spinlock all_lock=spinlock_initiator;
+
+static void mnt_track_initial(void){
+	spinlock_lock(&all_lock);
+	if(!initial_tracked){
+		list_obj_add(&all_namespaces,&mnt_initial.all);
+		initial_tracked=true;
+	}
+	spinlock_unlock(&all_lock);
+}
+
+static void mnt_track(mnt_namespace*ns){
+	spinlock_lock(&all_lock);
+	list_obj_add(&all_namespaces,&ns->all);
+	spinlock_unlock(&all_lock);
+}
 
 static int mnt_create(ns_common*parent,ns_common**out){
 	mnt_namespace*src=parent?container_of(parent,mnt_namespace,ns):&mnt_initial;
 	mnt_namespace*ns=calloc(1,sizeof(*ns));
 	int r;
 	if(!ns)RET(ENOMEM);
+	mnt_track_initial();
 	if((r=filesystem_mount_namespace_clone(src,ns))!=0){
 		free(ns);
 		return r;
 	}
 	if(src->root)ns->root=file_ref(src->root);
+	mnt_track(ns);
 	*out=&ns->ns;
 	return 0;
 }
 
 static void mnt_release(ns_common*common){
 	mnt_namespace*ns=container_of(common,mnt_namespace,ns);
+	spinlock_lock(&all_lock);
+	list_obj_strip(&all_namespaces,&ns->all);
+	spinlock_unlock(&all_lock);
 	filesystem_mount_namespace_release(ns);
 	if(ns->root)file_unref(ns->root);
 	free(ns);
@@ -60,6 +83,7 @@ mnt_namespace*mnt_ns_current(void){
 	nsproxy*proxy;
 	ns_common*common;
 	task*tsk=task_current();
+	mnt_track_initial();
 	if(tsk){
 		proxy=task_nsproxy_get(tsk);
 		common=proxy?proxy->ns[NS_MNT]:NULL;
@@ -71,4 +95,27 @@ mnt_namespace*mnt_ns_current(void){
 
 struct file*mnt_ns_root(mnt_namespace*ns){
 	return ns?file_ref(ns->root):NULL;
+}
+
+int mnt_ns_snapshot(mnt_namespace***out,size_t*count){
+	mnt_namespace**list_alloc=NULL;
+	size_t n=0,i=0;
+	list*l;
+	if(unlikely(!out||!count))RET(EINVAL);
+	*out=NULL,*count=0;
+	spinlock_lock(&all_lock);
+	if((l=list_first(all_namespaces)))do{
+		n++;
+	}while((l=list_next(l)));
+	if(n&&unlikely(!(list_alloc=malloc(n*sizeof(*list_alloc))))){
+		spinlock_unlock(&all_lock);
+		RET(ENOMEM);
+	}
+	if((l=list_first(all_namespaces)))do{
+		mnt_namespace*ns=container_of(l,mnt_namespace,all);
+		list_alloc[i++]=container_of(ns_get(&ns->ns),mnt_namespace,ns);
+	}while((l=list_next(l)));
+	spinlock_unlock(&all_lock);
+	*out=list_alloc,*count=n;
+	return 0;
 }
