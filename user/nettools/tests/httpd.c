@@ -1067,6 +1067,15 @@ static void test_bad_requests(void){
 		response_a.status==400,"NUL bytes in chunk extensions are rejected");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n"
+		"Connection: close\r\n\r\n0\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"repeated Transfer-Encoding is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==400,"duplicate Host headers are rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
 		"Content-Length: +4\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
 		response_a.status==400,"Content-Length requires decimal digits");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,

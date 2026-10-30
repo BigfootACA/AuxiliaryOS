@@ -830,7 +830,8 @@ static int parse_connection_tokens(const char*value,bool*close,bool*keepalive){
 static int parse_header_block(char*block,httpd_request*request,size_t limit){
 	char*line=block,*next;
 	long long content_length=-1;
-	bool chunked=false,host=false,connection_close=false,connection_keepalive=false;
+	bool chunked=false,transfer_encoding=false,host=false;
+	bool connection_close=false,connection_keepalive=false;
 	size_t lines=0;
 	if(!(next=strstr(line,"\r\n"))){errno=EINVAL;return -1;}
 	*next=0;
@@ -862,10 +863,15 @@ static int parse_header_block(char*block,httpd_request*request,size_t limit){
 			content_length=parsed;
 		}else if(!strcmp(line,"transfer-encoding")){
 			char*space=colon+strlen(colon);
+			if(transfer_encoding){errno=EINVAL;return -1;}
+			transfer_encoding=true;
 			while(space>colon&&space[-1]==' ')space--;
 			if(strncasecmp(colon,"chunked",7)||(size_t)(space-colon)!=7){errno=ENOTSUP;return -1;}
 			chunked=true;
-		}else if(!strcmp(line,"host"))host=true;
+		}else if(!strcmp(line,"host")){
+			if(host){errno=EINVAL;return -1;}
+			host=true;
+		}
 		else if(!strcmp(line,"connection"))parse_connection_tokens(colon,&connection_close,&connection_keepalive);
 		else if(!strcmp(line,"expect")&&!strcasecmp(colon,"100-continue"))request->expect_continue=true;
 		line=next+2;
