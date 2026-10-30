@@ -90,7 +90,7 @@ const adreno_backend adreno_gen8_backend={
 	.gfx2d=&adreno_shared_gfx2d_ops,.emit_2d=emit_2d,.paint=true,.profile=true,
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
-	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,
+	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,
 	.hwcg=adreno_a830_hwcg,.fence=fence,.gmu_start=adreno_gen8_gmu_start,

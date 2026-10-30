@@ -621,6 +621,19 @@ static int adreno_exec_selftest(void){
 	m->regs[AD_GMU_BUSY]=0U;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec),
 		"boot again after each failed-start cleanup");
+	REQUIRE(!adreno_exec_start(&m->exec),"start a fault containment fixture");
+	m->regs[AD_RBBM_INT_STATUS]=BIT(9);
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
+		"mask the GPU interrupt source immediately on a hardware fault");
+	m->regs[AD_RBBM_INT_STATUS]=BIT(23);
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
+		"retain the first fault when the hanging command asserts another IRQ");
+	unsigned recovered=m->exec.recoveries;
+	REQUIRE(!adreno_exec_recover(&m->exec)&&m->exec.recoveries==recovered+1U&&
+		!m->exec.irq_error&&m->regs[AD_RBBM_INT_MASK],
+		"task recovery reinitializes GPU interrupts without replaying the failed work");
+	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&
+		!adreno_exec_stop(&m->exec),"accept a fresh fence after fault recovery and stop cleanly");
 	m->allow_zap_stop=true;
 	REQUIRE(!adreno_exec_zap_release(&m->exec),
 		"release PAS before constructing a device without zap firmware");

@@ -453,6 +453,15 @@ unlock:
 			backend.exec->state,backend.exec->power_on,backend.exec->irq_error,
 			backend.exec->completed,backend.exec->submitted,backend.exec->failed_through,
 			backend.exec->recoveries);
+		if(backend.exec->state==ADRENO_EXEC_STOPPED&&!backend.exec->power_on){
+			int recovery=adreno_exec_start(backend.exec);
+			if(!recovery){
+				backend.exec->recoveries++;
+				backend.last_execution=(adreno_exec_timing){0};
+			}
+			dev_info(backend.dev,"Adreno task recovery: %s; failed fence %u",
+				recovery?strerror(recovery):"restarted",backend.exec->failed_through);
+		}
 	}
 	mutex_unlock(&backend.lock);
 	return error;

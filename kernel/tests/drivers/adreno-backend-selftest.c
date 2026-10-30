@@ -39,7 +39,7 @@ static const adreno_exec_ops ops={
 static const uint32_t required[]={0x10U,0x11U,0x12U,0x13U};
 static const adreno_backend backend={
 	.required=required,.required_count=ARRAY_SIZE(required),
-	.rptr=0x10U,.wptr=0x11U,.int_status=0x12U,.int_clear=0x13U,
+	.rptr=0x10U,.wptr=0x11U,.int_status=0x12U,.int_clear=0x13U,.int_mask=0x14U,
 	.irq_fence=BIT(6),.irq_fault=BIT(9),.packet=packet,
 	.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,
 };

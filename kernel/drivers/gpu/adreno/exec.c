@@ -6,6 +6,7 @@
 #include<string.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/task.h>
 #include<platform.h>
 
 void adreno_barrier(void){
@@ -197,15 +198,19 @@ int adreno_exec_nop(adreno_exec*exec,uint32_t*fence){
 }
 bool adreno_exec_irq(adreno_exec*exec){
 	uint32_t status=0,done=0,submitted=0;
-	bool handled=false,bad_fence=false;
+	bool handled=false,bad_fence=false,first_fault=false;
 	uintn_t flags;
 	if(!exec||!exec->config)return false;
 	const adreno_backend*backend=exec->config->info->backend;
 	flags=spinlock_lock_irqsave(&exec->ring_lock);
 	if(exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||
 		adreno_read(exec,backend->int_status,&status)||!status)goto out;
+	if(status&backend->irq_fault){
+		(void)adreno_write(exec,backend->int_mask,0U);
+		first_fault=!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE);
+		if(first_fault)__atomic_store_n(&exec->irq_error,status,__ATOMIC_RELEASE);
+	}
 	(void)adreno_write(exec,backend->int_clear,status);
-	if(status&backend->irq_fault)__atomic_store_n(&exec->irq_error,status,__ATOMIC_RELEASE);
 	if(status&backend->irq_fence){
 		adreno_barrier();
 		done=*(volatile uint32_t*)exec->config->memstore.cpu;
@@ -218,7 +223,7 @@ bool adreno_exec_irq(adreno_exec*exec){
 	handled=true;
 out:
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
-	if(status&backend->irq_fault)log_err("adreno: fault IRQ %#x fence %u/%u",
+	if(first_fault)log_err("adreno: fault IRQ %#x fence %u/%u",
 		status,exec->completed,exec->submitted);
 	if(bad_fence)log_err("adreno: fence IRQ %#x returned %u beyond submitted %u",status,done,submitted);
 	return handled;
@@ -447,8 +452,10 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 			unsigned count=MIN(ends[buffers-1],1024U);
 			log_err("Adreno fault IB %#"FMT_H64" dwords %u dump %u buffers %u",
 				commands->iova,ends[buffers-1],count,buffers);
-			for(unsigned i=0;i<count;i++)
+			for(unsigned i=0;i<count;i++){
 				log_err("Adreno fault PM4 %#"FMT_H64" = %#x",commands->iova+i*4U,pm4[i]);
+				if(!(i&15U))task_yield_if_safe();
+			}
 		}
 		(void)shutdown(exec,true);
 	}

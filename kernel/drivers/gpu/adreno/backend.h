@@ -58,7 +58,7 @@ typedef struct adreno_backend{
 	unsigned paint_isa;
 	const uint32_t*required;
 	unsigned required_count;
-	uint32_t rptr,wptr,int_status,int_clear;
+	uint32_t rptr,wptr,int_status,int_clear,int_mask;
 	uint32_t irq_fence,irq_fault;
 	uint32_t(*packet)(unsigned opcode,unsigned words);
 	int(*validate)(const adreno_exec_config*cfg);
