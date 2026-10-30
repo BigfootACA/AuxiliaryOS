@@ -91,6 +91,11 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	}
 	t->suid=t->euid;
 	t->sgid=t->egid;
+	// an image without file capabilities starts unprivileged, as on Linux
+	if(t->euid){
+		t->cap_permitted=0;
+		t->cap_effective=0;
+	}
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	return t->euid!=euid||t->egid!=egid;

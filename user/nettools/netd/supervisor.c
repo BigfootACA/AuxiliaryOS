@@ -63,7 +63,7 @@ static int child_hello(netd*n,ipcbus_call*call,const ipcbus_message*msg){
 	   (uint64_t)generation!=n->dhcpd.generation||
 	   !ipcbus_view_int(ipcbus_view_get(value,"version"),&version)||version!=1)
 		return netd_call_error(call,ESTALE,"child hello mismatch");
-	if(msg->uid||msg->tgid!=n->dhcpd.pid)
+	if(msg->uid!=NETD_DHCP_UID||msg->tgid!=n->dhcpd.pid)
 		return netd_call_error(call,EACCES,"child identity mismatch");
 	if(n->dhcpd.bus&&n->dhcpd.bus!=msg->bus)
 		return netd_call_error(call,EACCES,"child bus mismatch");
@@ -86,7 +86,8 @@ static bool child_identity(netd*n,const ipcbus_message*msg){
 	const char*epoch=ipcbus_view_string(ipcbus_view_get(msg->value,"epoch"),
 		NULL);
 	int64_t generation;
-	return msg->uid==0&&msg->tgid==n->dhcpd.pid&&msg->bus==n->dhcpd.bus&&
+	return msg->uid==NETD_DHCP_UID&&msg->tgid==n->dhcpd.pid&&
+		msg->bus==n->dhcpd.bus&&
 		epoch&&!strcmp(epoch,n->dhcpd.epoch)&&
 		ipcbus_view_int(ipcbus_view_get(msg->value,"child_generation"),
 			&generation)&&(uint64_t)generation==n->dhcpd.generation;
@@ -177,7 +178,10 @@ int netd_supervisor_init(netd*n){
 		for(size_t i=0;i<ARRAY_SIZE(methods);i++){
 			*methods[i].handle=ipcbus_create_method(n->bus,CHILD_PATH,
 				methods[i].name,methods[i].callback,n);
-			if(*methods[i].handle<0||ipcbus_chmod(*methods[i].handle,0500)<0)
+			// the unprivileged child must be able to call them
+			if(*methods[i].handle<0||
+			   ipcbus_chown(*methods[i].handle,NETD_DHCP_UID,-1)<0||
+			   ipcbus_chmod(*methods[i].handle,0500)<0)
 				goto fail;
 		}
 	}

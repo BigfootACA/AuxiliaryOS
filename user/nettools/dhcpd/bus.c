@@ -363,7 +363,7 @@ int dhcpd_main(int argc,char**argv){
 	}
 	strlcpy(d->epoch,argv[2],sizeof(d->epoch));
 	if((d->bus=ipcbus_create())<0)goto done;
-	if(ipcbus_set_policy(d->bus,DHCPD_BUS_PATH,0,-1)<0||
+	if(ipcbus_set_policy(d->bus,DHCPD_BUS_PATH,NETD_DHCP_UID,-1)<0||
 		ipcbus_set_mode(d->bus,0500)<0)goto done;
 	d->events=ipcbus_create_channel(d->bus,DHCPD_BUS_PATH,"Events");
 	d->control_events=ipcbus_create_channel(d->bus,DHCPD_CONTROL,"Events");
@@ -378,6 +378,8 @@ int dhcpd_main(int argc,char**argv){
 	}
 	if(ipcbus_watch_property(d->bus,DHCPD_PARENT_CHILD,"State",parent_event,d)<0)
 		goto done;
+	(void)dhcpd_store_prepare();
+	if(dhcpd_drop_privileges())goto done;
 	{
 		ipcbus_value*args=ipcbus_value_map();ipcbus_result hello={0};
 		int64_t controller_pid,controller_bus,heartbeat;

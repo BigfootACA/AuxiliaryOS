@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
+#include<errno.h>
 #include<linux/if_ether.h>
 #include<netinet/in.h>
 #include<sys/socket.h>
+#include<sys/wait.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
 #include"tests.h"
@@ -917,6 +919,37 @@ static uint32_t filter_run(const uint8_t*ip,size_t length){
 	return 0;
 }
 
+static int test_privileges(void){
+	struct test_result r={0};
+	pid_t pid;
+	int status=0;
+	if(geteuid())return 0;
+	pid=fork();
+	if(pid==0){
+		if(setgid(1000)<0||setuid(1000)<0)_exit(10);
+		int fd=socket(AF_PACKET,SOCK_DGRAM|SOCK_CLOEXEC,htons(ETH_P_IP));
+		_exit(fd<0&&errno==EPERM?0:11);
+	}
+	if(pid>0&&waitpid(pid,&status,0)==pid)
+		test_check(&r,WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"deny packet sockets to an unprivileged user");
+	status=0;
+	pid=fork();
+	if(pid==0){
+		if(dhcpd_drop_privileges())_exit(12);
+		if(geteuid()!=NETD_DHCP_UID||getegid()!=NETD_DHCP_GID)_exit(13);
+		if(setuid(0)==0)_exit(14);
+		int fd=socket(AF_PACKET,SOCK_DGRAM|SOCK_CLOEXEC,htons(ETH_P_IP));
+		if(fd<0)_exit(15);
+		close(fd);
+		_exit(0);
+	}
+	if(pid>0&&waitpid(pid,&status,0)==pid)
+		test_check(&r,WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"drop to the DHCP uid with only raw packet access");
+	return (int)r.failed;
+}
+
 static int test_renew_backoff(void){
 	static dhcpd d;
 	static dhcp_client c;
@@ -1031,6 +1064,7 @@ int test_dhcp_client(void){
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_probe_errors();
+	failed+=test_privileges();
 	failed+=test_renew_backoff();
 	failed+=test_decline_backoff();
 	failed+=test_reply_filter();

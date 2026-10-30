@@ -20,6 +20,9 @@
 #define NETD_MAX_CONNECTIONS 128U
 #define NETD_MAX_ADDRESSES 32U
 #define NETD_MAX_ROUTES 32U
+/* The otherwise-unprivileged user the DHCP daemon runs as. */
+#define NETD_DHCP_UID 993U
+#define NETD_DHCP_GID 993U
 
 typedef struct netd_strings{
 	char**items;

@@ -29,6 +29,14 @@ static int mkdirs(void){
 	return 0;
 }
 
+// root prepares the store, then hands it to the unprivileged daemon
+int dhcpd_store_prepare(void){
+	int r;
+	if((r=mkdirs()))return r;
+	if(chown(CLIENT_STORE,NETD_DHCP_UID,NETD_DHCP_GID)<0)return errno;
+	return 0;
+}
+
 static uint64_t wall_ms(void){
 	struct timespec wall;
 	if(clock_gettime(CLOCK_REALTIME,&wall)<0||wall.tv_sec<0)return 0;

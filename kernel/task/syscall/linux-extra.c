@@ -287,6 +287,9 @@ static intn_t sys_capget(
 	if(hdr.version!=CAP_VERSION)return -EINVAL;
 	if(hdr.pid&&hdr.pid!=(int32_t)t->pid&&hdr.pid!=(int32_t)t->tgid)
 		return -ESRCH;
+	// root implicitly holds everything, as the model does
+	caps[0].effective=t->euid?t->cap_effective:UINT32_MAX;
+	caps[0].permitted=t->euid?t->cap_permitted:UINT32_MAX;
 	if(mm_copy_to_user(mm,data,caps,sizeof(caps)))return -EFAULT;
 	return 0;
 }
@@ -306,10 +309,15 @@ static intn_t sys_capset(
 	if(hdr.pid&&hdr.pid!=(int32_t)t->pid&&hdr.pid!=(int32_t)t->tgid)
 		return -EPERM;
 	if(mm_copy_from_user(mm,caps,data,sizeof(caps)))return -EFAULT;
-	/* No capability model exists, so only the empty set is accepted. */
-	for(unsigned i=0;i<ARRAY_SIZE(caps);i++)
-		if(caps[i].effective||caps[i].permitted||caps[i].inheritable)
-			return -EPERM;
+	if(caps[1].effective||caps[1].permitted||caps[1].inheritable)
+		return -EPERM;
+	if(caps[0].inheritable)return -EPERM;
+	uint64_t permitted=caps[0].permitted,effective=caps[0].effective;
+	if(effective&~permitted)return -EPERM;
+	// only narrowing is allowed, and root may choose the initial set
+	if(t->euid&&(permitted&~t->cap_permitted))return -EPERM;
+	t->cap_permitted=permitted;
+	t->cap_effective=effective;
 	return 0;
 }
 

@@ -5,10 +5,16 @@
 #include<kernel/ns/namespace.h>
 #include"../task/task.h"
 
+bool task_capable(const task*t,uint32_t cap){
+	if(!t||cap>NS_CAP_LAST)return false;
+	if(!t->euid)return true;
+	return (t->cap_effective&(1ULL<<cap))!=0;
+}
+
 bool ns_capable(const ns_common*ns,uint32_t cap){
 	task*tsk=task_current();
-	if(!tsk||!tsk->mm||cap!=NS_CAP_SYS_ADMIN)return false;
-	/* Root in the initial user namespace is the model's cap holder. */
+	if(!tsk||!tsk->mm)return false;
+	/* A namespace owned by another user namespace is not ours to judge. */
 	if(ns&&ns->owner)return false;
-	return !tsk->euid;
+	return task_capable(tsk,cap);
 }

@@ -38,6 +38,9 @@ void task_creds_copy(task*child,const task*parent){
 	child->sgid=parent->sgid;
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
+	child->cap_permitted=parent->cap_permitted;
+	child->cap_effective=parent->cap_effective;
+	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
 }
@@ -122,6 +125,13 @@ ID_GETTER(getegid,egid)
  */
 static intn_t ids_set(task*t,uint32_t euid,uint32_t egid,int r){
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
+	// giving up root drops capabilities, unless the caller kept them for this
+	if(!r&&!euid&&t->euid){
+		if(t->keep_caps){
+			t->cap_permitted=UINT64_MAX;
+			t->cap_effective=0;
+		}else t->cap_permitted=t->cap_effective=0;
+	}
 	return -r;
 }
 

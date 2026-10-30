@@ -17,6 +17,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/net/socket.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task.h>
 #include "packet.h"
 
 static const socket_operations packet_operations={
@@ -30,10 +32,18 @@ static const socket_operations packet_operations={
 	.poll=packet_poll,
 };
 
+static bool packet_allowed(void){
+	task*t=task_current();
+	// kernel code creates sockets without a user to judge
+	if(!t||!t->mm)return true;
+	return ns_capable(NULL,NS_CAP_NET_RAW);
+}
+
 static int packet_create(socket*sock,int protocol){
 	packet_endpoint*endpoint;
 	if(!sock)RET(EINVAL);
 	if(sock->type!=SOCK_DGRAM&&sock->type!=SOCK_RAW)RET(ESOCKTNOSUPPORT);
+	if(!packet_allowed())RET(EPERM);
 	endpoint=packet_endpoint_new(sock,(uint8_t)sock->type,ntohs((uint16_t)protocol));
 	if(!endpoint)return errno?:ENOMEM;
 	sock->private=endpoint;

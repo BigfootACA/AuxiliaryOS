@@ -10,9 +10,13 @@
 extern "C"{
 #endif
 struct ns_common;
+struct task;
 
-/* The one capability represented by the current credential model. */
+/* The capabilities this kernel models, numbered as Linux does. */
+#define NS_CAP_NET_ADMIN 12U
+#define NS_CAP_NET_RAW   13U
 #define NS_CAP_SYS_ADMIN 21U
+#define NS_CAP_LAST      31U
 
 /*
  * Whether the caller has cap in ns.  A NULL ns means the initial user
@@ -21,6 +25,8 @@ struct ns_common;
  * capabilities; a namespace owned by another user namespace fails closed.
  */
 extern bool ns_capable(const struct ns_common*ns,uint32_t cap);
+/* Whether t holds cap: root always does, others by effective mask. */
+extern bool task_capable(const struct task*t,uint32_t cap);
 #ifdef __cplusplus
 }
 #endif

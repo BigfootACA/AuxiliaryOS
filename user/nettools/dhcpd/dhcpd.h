@@ -21,6 +21,8 @@
 #define DHCPD_MIN_LEASE_MS 10000U
 
 extern const struct sock_filter dhcp_reply_filter[];
+extern int dhcpd_drop_privileges(void);
+extern int dhcpd_store_prepare(void);
 extern const unsigned dhcp_reply_filter_len;
 
 enum dhcp_message{

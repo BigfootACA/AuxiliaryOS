@@ -28,6 +28,8 @@
 #define PR_GET_PDEATHSIG        2
 #define PR_GET_DUMPABLE         3
 #define PR_SET_DUMPABLE         4
+#define PR_SET_KEEPCAPS         8
+#define PR_GET_KEEPCAPS         9
 #define PR_SET_NAME            15
 #define PR_GET_NAME            16
 #define PR_SET_CHILD_SUBREAPER 36
@@ -107,6 +109,15 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			if(option==PR_SET_DUMPABLE)__atomic_store_n(&t->mm->nondumpable,!a1,__ATOMIC_RELAXED);
 			else r=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);
 			return r;
+		case PR_SET_KEEPCAPS:
+			// only root, or a holder giving the flag up, may change it
+			if(a1>1||a2||a3||a4)return -EINVAL;
+			if(a1&&t->euid)return -EPERM;
+			t->keep_caps=a1!=0;
+			return 0;
+		case PR_GET_KEEPCAPS:
+			if(a1||a2||a3||a4)return -EINVAL;
+			return t->keep_caps;
 		case PR_SET_NAME:return set_name(t,a1);
 		case PR_GET_NAME:return get_name(t,a1);
 		case PR_SET_CHILD_SUBREAPER:

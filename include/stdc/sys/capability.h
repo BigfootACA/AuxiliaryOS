@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _SYS_CAPABILITY_H
+#define _SYS_CAPABILITY_H
+
+#include<stdint.h>
+
+#define _LINUX_CAPABILITY_VERSION_3 0x20080522U
+
+struct __user_cap_header_struct{
+	uint32_t version;
+	int32_t pid;
+};
+
+struct __user_cap_data_struct{
+	uint32_t effective;
+	uint32_t permitted;
+	uint32_t inheritable;
+};
+
+#define CAP_NET_ADMIN 12
+#define CAP_NET_RAW   13
+#define CAP_SYS_ADMIN 21
+
+extern int capget(struct __user_cap_header_struct*header,
+	struct __user_cap_data_struct*data);
+extern int capset(struct __user_cap_header_struct*header,
+	const struct __user_cap_data_struct*data);
+
+#endif

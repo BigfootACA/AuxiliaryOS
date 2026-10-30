@@ -13,6 +13,7 @@
 #include<syscall.h>
 #include<sys/stat.h>
 #include<sys/xattr.h>
+#include<sys/capability.h>
 
 #define SYS_setxattr     5
 #define SYS_lsetxattr    6
@@ -36,6 +37,16 @@
 #define SYS_fchownat     54
 #define SYS_fchown       55
 #define SYS_umask        166
+#if defined(__x86_64__)
+#define SYS_capget       125
+#define SYS_capset       126
+#elif WORD_SIZE==4
+#define SYS_capget       184
+#define SYS_capset       185
+#else
+#define SYS_capget       90
+#define SYS_capset       91
+#endif
 #define SYS_faccessat2   439
 #define SYS_fchmodat2    452
 
@@ -45,6 +56,16 @@ static intn_t result(intn_t r){
 		return -1;
 	}
 	return r;
+}
+
+int capget(struct __user_cap_header_struct*header,
+	struct __user_cap_data_struct*data){
+	return (int)result(syscall(SYS_capget,(uintn_t)header,(uintn_t)data));
+}
+
+int capset(struct __user_cap_header_struct*header,
+	const struct __user_cap_data_struct*data){
+	return (int)result(syscall(SYS_capset,(uintn_t)header,(uintn_t)data));
 }
 
 int fchmodat(int dirfd,const char*path,mode_t mode,int flags){
