@@ -1696,7 +1696,9 @@ static int ipcbus_selftest(void){
 	/* Namespaces publish their names lazily, so one prepared later in the
 	 * run would look like a name this test forgot to release. */
 	(void)ipcbus_namespace_prepare("/");
-	size_t names=ipcbus_entry_count();
+	static uint64_t leftover[1024];
+	size_t leftover_len;
+	bool leaked=false;
 	passed=failed=0;
 	ipcbus_writer_init(&tw,NULL,0);
 	test_values();
@@ -1722,7 +1724,15 @@ static int ipcbus_selftest(void){
 	test_kcall_wait();
 	test_read_completion();
 	ipcbus_writer_fini(&tw);
-	check(ipcbus_entry_count()==names,"every name taken is released");
+	for(unsigned i=0;i<30000;i++){
+		int path=list_under(PATH,leftover,sizeof(leftover),&leftover_len);
+		int fragment=list_under(FRAGMENT_PATH,leftover,sizeof(leftover),&leftover_len);
+
+		leaked=path<0||fragment<0||path>0||fragment>0;
+		if(!leaked)break;
+		task_msleep(1);
+	}
+	check(!leaked,"every name taken is released");
 	log_info("ipcbus self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
