@@ -11,7 +11,10 @@
 #include<kernel/firmware/smbios.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/tests/selftest.h>
+#include"../../firmware/tables/fdt-object-private.h"
+#include"../../firmware/tables/table-private.h"
 
 static unsigned passed,failed;
 
@@ -52,6 +55,49 @@ static void fdt_tests(void){
 	check(firmware_table_capture_fdt(buffer,4096)==NULL,"reject invalid FDT headers");
 	check(firmware_table_capture_fdt(buffer,1)==NULL,"reject truncated FDT snapshots");
 	free(buffer);
+}
+
+static void fdt_snapshot_tests(void){
+	const size_t size=256U*1024U;
+	uint8_t*tree=malloc(size),*payload=malloc(200U*1024U),*copy=malloc(size);
+	firmware_table*table=NULL,*invalid=NULL;
+	file*snapshot=NULL;
+	shmem_kmapping*map=NULL;
+	void*address=NULL;
+	unsigned seals=0;
+	size_t length=0;
+	check(tree&&payload&&copy,"allocate a large FDT snapshot fixture");
+	if(!tree||!payload||!copy)goto out;
+	for(size_t i=0;i<200U*1024U;i++)payload[i]=(uint8_t)(i*13U);
+	check(!fdt_create_empty_tree(tree,size)&&!fdt_setprop(tree,0,"large-blob",payload,200U*1024U),
+		"create an FDT larger than one property may carry");
+	table=firmware_table_capture_fdt(tree,size);
+	check(table&&firmware_table_size(table)>200U*1024U,"retain a large validated FDT");
+	if(!table)goto out;
+	check(!firmware_fdt_snapshot_file(table,&length,&snapshot)&&length==firmware_table_size(table),
+		"copy the large FDT into a snapshot file");
+	check(snapshot&&!shmem_get_seals(snapshot,&seals)&&
+		(seals&(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL))==
+		(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL),
+		"seal the snapshot against resize and further seals");
+	if(snapshot&&!shmem_kmap(snapshot,0,length,false,&map,&address)){
+		memcpy(copy,address,length);
+		check(!memcmp(copy,firmware_table_data(table),length),"the sealed snapshot holds the retained bytes");
+	}
+	if(map)shmem_kunmap(map),map=NULL;
+	if(snapshot)file_unref(snapshot),snapshot=NULL;
+	invalid=firmware_table_new(FIRMWARE_TABLE_FDT,64);
+	if(invalid){
+		memzero(invalid->bytes,64);
+		check(firmware_fdt_snapshot_file(invalid,&length,&snapshot)==EINVAL,
+			"reject a malformed retained FDT before sharing it");
+	}
+out:
+	if(map)shmem_kunmap(map);
+	if(snapshot)file_unref(snapshot);
+	firmware_table_unref(invalid);
+	firmware_table_unref(table);
+	free(tree);free(payload);free(copy);
 }
 
 static void smbios_tests(void){
@@ -183,6 +229,7 @@ static void smbios_empty_memory_tests(void){
 static int firmware_tables_selftest(void){
 	passed=failed=0;
 	fdt_tests();
+	fdt_snapshot_tests();
 	smbios_tests();
 	smbios_empty_memory_tests();
 	check(!firmware_tables_init(),"initialize boot table providers");

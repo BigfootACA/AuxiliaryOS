@@ -75,6 +75,10 @@ size_t firmware_table_size(const firmware_table*table){
 	return table?table->size:0;
 }
 
+const void*firmware_table_data(const firmware_table*table){
+	return table?table->bytes:NULL;
+}
+
 uint8_t firmware_checksum(const void*buffer,size_t size){
 	const uint8_t*bytes=buffer;
 	uint8_t sum=0;

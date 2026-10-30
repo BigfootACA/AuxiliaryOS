@@ -23,6 +23,8 @@ extern firmware_table*firmware_table_get(firmware_table_format format);
 extern int firmware_table_publish(firmware_table*table);
 extern firmware_table_format firmware_table_kind(const firmware_table*table);
 extern size_t firmware_table_size(const firmware_table*table);
+/* The retained immutable source bytes, valid while the reference is held. */
+extern const void*firmware_table_data(const firmware_table*table);
 extern int firmware_table_materialize(const firmware_table*table,void*buffer,size_t size,uint64_t physical);
 extern firmware_table*firmware_table_capture_fdt(const void*data,size_t size);
 extern firmware_table*firmware_table_capture_smbios(const void*entry,size_t entry_size,const void*data,size_t size);

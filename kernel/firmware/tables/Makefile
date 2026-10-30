@@ -1,4 +1,5 @@
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/registry.c.o
+target-kernel-firmware-tables += $(O)/kernel/firmware/tables/fdt-object.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-generate.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-dt.c.o

@@ -12,6 +12,9 @@
 #include<kernel/core/system-state.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/crypt/hash.h>
+#include<kernel/firmware/table.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
@@ -1861,6 +1864,130 @@ static void log_object_tests(void){
 	check(r==EOPNOTSUPP,"Clear does not invent destructive semantics absent from the log ABI");
 }
 
+static int sysfs_bytes(const char*path,void*buffer,size_t capacity,size_t*length){
+	file*fo=NULL;
+	size_t total=0;
+	int r=file_open(NULL,&fo,path,FILE_READ);
+	while(!r&&total<capacity){
+		size_t got=0;
+		if((r=file_read(fo,(uint8_t*)buffer+total,capacity-total,&got)))break;
+		if(!got)break;
+		total+=got;
+	}
+	if(fo)file_unref(fo);
+	*length=total;
+	return r;
+}
+
+static void firmware_fdt_object_tests(void){
+	static const char path[]="/kernel/firmware/fdt";
+	ipcbus_view info,summary;
+	firmware_table*table=NULL;
+	crypto_hash*hash=NULL;
+	int64_t size_bytes=0,version=0,generation=0,count=0,bytes=0;
+	uint8_t digest[CRYPTO_SHA256_DIGEST_SIZE]={0};
+	const void*value;
+	size_t length=0,rlen=0;
+	ipcbus_writer w;
+	const void*data;
+	int r;
+	if(!fdt_address){
+		check(!firmware_table_get(FIRMWARE_TABLE_FDT),"leave the FDT object absent without a device tree");
+		return;
+	}
+	r=firmware_tables_init();
+	table=firmware_table_get(FIRMWARE_TABLE_FDT);
+	check(!r&&table,"retain the boot device tree for the firmware object");
+	if(!table)return;
+	if(check(!object_property(path,"Info",&info),"read the FDT Info property")&&
+	   ipcbus_view_int(ipcbus_view_get(info,"size_bytes"),&size_bytes)&&
+	   ipcbus_view_int(ipcbus_view_get(info,"version"),&version)){
+		value=ipcbus_view_blob(ipcbus_view_get(info,"sha256"),&length);
+		check(size_bytes==(int64_t)firmware_table_size(table)&&
+			version==(int64_t)fdt_version(firmware_table_data(table))&&
+			view_is_string(ipcbus_view_get(info,"source"),"boot")&&
+			value&&length==sizeof(digest),
+			"FDT Info reports the retained size, format version and source");
+		if(value)memcpy(digest,value,sizeof(digest));
+		else memzero(digest,sizeof(digest));
+	}
+	hash=crypto_hash_create(CRYPTO_ALGORITHM_SHA256);
+	if(check(hash!=NULL,"create an FDT digest context")){
+		uint8_t expected[CRYPTO_SHA256_DIGEST_SIZE];
+		r=crypto_hash_update(hash,firmware_table_data(table),firmware_table_size(table));
+		if(!r)r=crypto_hash_final(hash,expected,sizeof(expected));
+		check(!r&&!memcmp(expected,digest,sizeof(digest)),"FDT Info hashes exactly the retained bytes");
+	}
+	check(!object_property(path,"Blob",&summary)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"generation"),&generation)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"count"),&count)&&
+		ipcbus_view_int(ipcbus_view_get(summary,"bytes"),&bytes)&&
+		view_is_string(ipcbus_view_get(summary,"encoding"),"bytes")&&
+		generation==1&&count==1&&bytes==(int64_t)firmware_table_size(table),
+		"FDT Blob is a bounded byte-summary with a stable generation");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Blob");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	if(!r){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		ipcbus_view reply_view=ipcbus_view_root(reply,rlen,&fdset);
+		ipcbus_shm_ref shm={0};
+		int64_t schema=0,instance=0,sample_ns=0;
+		check(ipcbus_view_int(ipcbus_view_get(reply_view,"schema_version"),&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"instance"),&instance)&&instance==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"generation"),&generation)&&generation==1&&
+			ipcbus_view_int(ipcbus_view_get(reply_view,"sample_ns"),&sample_ns)&&sample_ns>=0&&
+			view_is_string(ipcbus_view_get(reply_view,"encoding"),"bytes")&&
+			ipcbus_view_shm(ipcbus_view_get(reply_view,"value"),&shm)&&!shm.writable&&
+			!shm.offset&&shm.size==firmware_table_size(table),
+			"FDT Snapshot describes a read-only sealed Blob window");
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Blob");
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,2);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EAGAIN,"FDT Snapshot rejects a stale generation");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Info");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EOPNOTSUPP,"FDT Snapshot refuses a non-bulk property");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"FDT Snapshot requires its bulk property name");
+	check(identity_method(path,"Snapshot",NULL,0,&rlen)==EINVAL,
+		"FDT Snapshot requires a property request");
+	{
+		size_t capacity=firmware_table_size(table)+1;
+		uint8_t*bytes_out=malloc(capacity);
+		if(check(bytes_out!=NULL,"allocate the sysfs FDT comparison buffer")){
+			check(!sysfs_bytes("/sys/firmware/fdt",bytes_out,capacity,&length)&&
+				length==firmware_table_size(table)&&
+				!memcmp(bytes_out,firmware_table_data(table),length),
+				"sysfs firmware FDT reads the identical retained bytes");
+			free(bytes_out);
+		}
+	}
+	crypto_hash_free(hash);
+	firmware_table_unref(table);
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -1872,6 +1999,7 @@ static int ipcbus_device_selftest(void){
 	mount_object_tests();
 	task_object_tests();
 	log_object_tests();
+	firmware_fdt_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }
