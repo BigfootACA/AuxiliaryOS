@@ -7,6 +7,7 @@
 
 typedef struct coro_worker coro_worker;
 typedef struct coro_work coro_work;
+enum work_state{WORK_QUEUED,WORK_CLAIMED,WORK_RUNNING,WORK_DONE};
 
 struct coro_work{
 	coro_work*next;
@@ -16,6 +17,7 @@ struct coro_work{
 	coro_work_done done;
 	size_t bytes;
 	int status;
+	enum work_state state;
 };
 
 struct coro_worker{
@@ -31,12 +33,18 @@ struct coro_pool{
 	coro_work*head,*tail;
 	size_t jobs,bytes,max_jobs,max_bytes;
 	unsigned threads,next;
-	bool closing,cancelled;
+	bool closing,cancelled,joined;
+	pthread_t owner;
+	int error;
 };
 
 static void completed(void*arg){
 	coro_work*w=arg;
 	coro_pool*p=w->pool;
+	pthread_mutex_lock(&p->lock);
+	if(w->state==WORK_DONE)abort();
+	w->state=WORK_DONE;
+	pthread_mutex_unlock(&p->lock);
 	if(w->done)w->done(w->arg,w->status);
 	pthread_mutex_lock(&p->lock);
 	p->jobs--,p->bytes-=w->bytes;
@@ -46,6 +54,9 @@ static void completed(void*arg){
 
 static int execute(void*arg){
 	coro_work*w=arg;
+	pthread_mutex_lock(&w->pool->lock);
+	w->state=WORK_RUNNING;
+	pthread_mutex_unlock(&w->pool->lock);
 	w->status=w->fn(w->arg);
 	return 0;
 }
@@ -62,7 +73,7 @@ static int worker_loop(void*arg){
 	for(;;){
 		pthread_mutex_lock(&p->lock);
 		coro_work*w=p->head;
-		if(w){p->head=w->next;if(!p->head)p->tail=NULL;}
+		if(w){p->head=w->next;if(!p->head)p->tail=NULL;w->state=WORK_CLAIMED;}
 		bool closing=p->closing;
 		bool cancelled=p->cancelled;
 		pthread_mutex_unlock(&p->lock);
@@ -79,11 +90,10 @@ static int worker_loop(void*arg){
 		}
 		if(closing)break;
 		eventfd_t count;
-		if(coro_read(event,&count,sizeof(count),CORO_NEVER)<0)return -errno;
+		if(coro_read(event,&count,sizeof(count),coro_now()+100000000)<0&&errno!=ETIMEDOUT)return -errno;
 	}
 	int r=coro_scope_join(s),error=errno;
 	coro_scope_close(s);
-	/* Root cleanup releases jobs only after all child work has drained. */
 	return r<0?-error:0;
 }
 
@@ -106,6 +116,7 @@ coro_pool*coro_pool_create(const coro_config*config,unsigned threads,size_t max_
 	p->workers=calloc(threads,sizeof(*p->workers));
 	if(!p->workers){free(p);return NULL;}
 	pthread_mutex_init(&p->lock,NULL);
+	p->owner=pthread_self();
 	p->max_jobs=max_jobs,p->max_bytes=max_bytes;
 	int error=0;
 	for(unsigned i=0;i<threads;i++){
@@ -116,8 +127,14 @@ coro_pool*coro_pool_create(const coro_config*config,unsigned threads,size_t max_
 		if(r){error=r;close(w->event);break;}
 		p->threads++;
 	}
-	if(error){coro_pool_close(p);errno=error;return NULL;}
+	if(error){coro_pool_close(p);coro_pool_destroy(p);errno=error;return NULL;}
 	return p;
+}
+
+static int notify(int fd){
+	int r;
+	do r=eventfd_write(fd,1);while(r<0&&errno==EINTR);
+	return r<0&&errno!=EAGAIN?errno:0;
 }
 
 int coro_pool_submit(coro_pool*p,coro_fn fn,void*arg,size_t bytes,coro_work_done done){
@@ -126,14 +143,15 @@ int coro_pool_submit(coro_pool*p,coro_fn fn,void*arg,size_t bytes,coro_work_done
 	if(!w)return -1;
 	w->pool=p,w->fn=fn,w->arg=arg,w->bytes=bytes,w->done=done;
 	pthread_mutex_lock(&p->lock);
-	if(p->closing||p->jobs>=p->max_jobs||bytes>p->max_bytes-p->bytes){
-		pthread_mutex_unlock(&p->lock);free(w);return __coro_fail(EAGAIN);
+	int error=p->closing?ECANCELED:
+		p->jobs>=p->max_jobs||bytes>p->max_bytes-p->bytes?EAGAIN:0;
+	if(!error)error=notify(p->workers[p->next++%p->threads].event);
+	if(error){
+		pthread_mutex_unlock(&p->lock);free(w);return __coro_fail(error);
 	}
 	if(p->tail)p->tail->next=w;
 	else p->head=w;
 	p->tail=w,p->jobs++,p->bytes+=bytes;
-	unsigned index=p->next++%p->threads;
-	eventfd_write(p->workers[index].event,1);
 	pthread_mutex_unlock(&p->lock);
 	return 0;
 }
@@ -141,30 +159,53 @@ int coro_pool_submit(coro_pool*p,coro_fn fn,void*arg,size_t bytes,coro_work_done
 void coro_pool_cancel(coro_pool*p){
 	if(!p)return;
 	pthread_mutex_lock(&p->lock);
+	if(p->joined){pthread_mutex_unlock(&p->lock);return;}
 	p->cancelled=p->closing=true;
-	for(unsigned i=0;i<p->threads;i++)eventfd_write(p->workers[i].event,1);
+	for(unsigned i=0;i<p->threads;i++){
+		int error=notify(p->workers[i].event);
+		if(error&&!p->error)p->error=error;
+	}
 	pthread_mutex_unlock(&p->lock);
 }
 
 int coro_pool_close(coro_pool*p){
-	if(!p||__coro_loop())return __coro_fail(EINVAL);
+	if(!p||__coro_loop()||!pthread_equal(p->owner,pthread_self()))return __coro_fail(EINVAL);
 	pthread_mutex_lock(&p->lock);
+	if(p->joined){int error=p->error;pthread_mutex_unlock(&p->lock);return error?__coro_fail(error):0;}
 	p->closing=true;
-	for(unsigned i=0;i<p->threads;i++)eventfd_write(p->workers[i].event,1);
+	for(unsigned i=0;i<p->threads;i++){
+		int error=notify(p->workers[i].event);
+		if(error&&!p->error)p->error=error;
+	}
 	pthread_mutex_unlock(&p->lock);
-	int error=0;
+	int error=p->error;
 	for(unsigned i=0;i<p->threads;i++){
 		pthread_join(p->workers[i].thread,NULL);
-		close(p->workers[i].event);
 		if(p->workers[i].result)error=p->workers[i].result;
 	}
-	while(p->head){
-		coro_work*w=p->head;
-		p->head=w->next;
+	pthread_mutex_lock(&p->lock);
+	for(unsigned i=0;i<p->threads;i++)close(p->workers[i].event);
+	coro_work*remaining=p->head;
+	p->head=p->tail=NULL;
+	pthread_mutex_unlock(&p->lock);
+	while(remaining){
+		coro_work*w=remaining;
+		remaining=w->next;
 		w->status=-ECANCELED;
 		completed(w);
 	}
+	pthread_mutex_lock(&p->lock);
+	p->joined=true;
+	if(!p->error)p->error=error;
+	error=p->error;
+	pthread_mutex_unlock(&p->lock);
+	return error?__coro_fail(error):0;
+}
+
+int coro_pool_destroy(coro_pool*p){
+	if(!p||__coro_loop()||!pthread_equal(p->owner,pthread_self()))return __coro_fail(EINVAL);
+	if(!p->joined||p->jobs)return __coro_fail(EBUSY);
 	pthread_mutex_destroy(&p->lock);
 	free(p->workers);free(p);
-	return error?__coro_fail(error):0;
+	return 0;
 }
