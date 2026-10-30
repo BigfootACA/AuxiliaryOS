@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<kernel/ns/time.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
@@ -207,6 +208,24 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			r=cgroup_task_path(t,path,sizeof(path));
 			task_put(t);
 			if(!r)r=text_printf(b,"0::%s\n",path);
+		}break;
+		case PROC_PID_TIMENS_OFFSETS:{
+			time_namespace*ns;
+			time_offset monotonic,boottime;
+			task*t=task_find_get(n->pid);
+			if(!t)RET(ENOENT);
+			ns=time_ns_for_children(t);
+			task_put(t);
+			if(!ns)RET(ENOENT);
+			r=time_ns_offset(ns,CLOCK_MONOTONIC,&monotonic);
+			if(!r)r=time_ns_offset(ns,CLOCK_BOOTTIME,&boottime);
+			ns_put(&ns->ns);
+			if(!r)r=text_printf(b,"%-10s %10lld %9lld\n",
+				"monotonic",(long long)monotonic.sec,
+				(long long)monotonic.nsec);
+			if(!r)r=text_printf(b,"%-10s %10lld %9lld\n",
+				"boottime",(long long)boottime.sec,
+				(long long)boottime.nsec);
 		}break;
 		case PROC_PID_MOUNTS:r=build_mounts(b,false);break;
 		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;

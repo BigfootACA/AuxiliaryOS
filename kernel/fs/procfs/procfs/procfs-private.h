@@ -90,6 +90,7 @@ typedef enum proc_kind{
 	PROC_PID_MAPS,
 	PROC_PID_MEM,
 	PROC_PID_CGROUP,
+	PROC_PID_TIMENS_OFFSETS,
 	PROC_PID_NS,
 	PROC_PID_NS_LINK,
 }proc_kind;

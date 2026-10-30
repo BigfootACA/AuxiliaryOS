@@ -1,5 +1,6 @@
 #include"procfs-private.h"
 #include<kernel/ns/nsfs.h>
+#include<kernel/ns/time.h>
 
 typedef struct proc_named_node{
 	const char*name;
@@ -46,6 +47,7 @@ static const proc_named_node pid_entries[]={
 	{"regs",PROC_PID_REGS},
 	{"stat",PROC_PID_STAT},
 	{"status",PROC_PID_STATUS},
+	{"timens_offsets",PROC_PID_TIMENS_OFFSETS},
 };
 
 static bool parse_decimal_pid(const char*name,pid_t*out){
@@ -196,6 +198,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind_type(kind)==FILE_FOLDER)return 0555;
 	if(kind_type(kind)==FILE_SYMLINK)return 0777;
 	if(kind==PROC_PCI_CONFIG)return 0644;
+	if(kind==PROC_PID_TIMENS_OFFSETS)return 0644;
 	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
 	if(kind==PROC_PID_MEM||kind==PROC_PID_REGS)return 0400;
 	return 0444;
@@ -338,14 +341,15 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 		proxy=task_nsproxy_get(tsk);
 		task_put(tsk);
 		if(!proxy)RET(ENOENT);
-		ns=proxy->ns[n->ns_type];
+		ns=nsproxy_for_children(proxy,n->ns_type);
 		type=ns?ns->type:ns_type_by_index(n->ns_type);
 		if(!ns||!type){
 			nsproxy_put(proxy);
 			RET(ENOENT);
 		}
 		nbytes=snprintf(dynamic,sizeof(dynamic),"%s:[%u]",
-			n->ns_for_children?"pid":type->name,(unsigned)ns->inum);
+			type->name,(unsigned)ns->inum);
+		ns_put(ns);
 		nsproxy_put(proxy);
 		if(unlikely(nbytes<0||(size_t)nbytes>=sizeof(dynamic)))RET(EOVERFLOW);
 		value=dynamic;
@@ -386,6 +390,83 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 	return r;
 }
 
+static const char*skip_time_space(const char*p){
+	while(*p==' '||*p=='\t')p++;
+	return p;
+}
+
+static int parse_time_offset_line(
+	const char**pp,clockid_t*clock,time_offset*out
+){
+	const char*p=skip_time_space(*pp),*name;
+	char*end;
+	size_t len;
+	if(!*p||*p=='\n')RET(EINVAL);
+	for(name=p;*p&&*p!=' '&&*p!='\t'&&*p!='\n';p++);
+	len=(size_t)(p-name);
+	if(len==1&&*name=='1')*clock=CLOCK_MONOTONIC;
+	else if(len==1&&*name=='7')*clock=CLOCK_BOOTTIME;
+	else if(len==9&&!memcmp(name,"monotonic",9))*clock=CLOCK_MONOTONIC;
+	else if(len==8&&!memcmp(name,"boottime",8))*clock=CLOCK_BOOTTIME;
+	else RET(EINVAL);
+	if(*p!=' '&&*p!='\t')RET(EINVAL);
+	p=skip_time_space(p);
+	errno=0;
+	out->sec=strtoll(p,&end,10);
+	if(end==p||errno==ERANGE||(*end!=' '&&*end!='\t'))RET(EINVAL);
+	p=skip_time_space(end);
+	errno=0;
+	out->nsec=strtoll(p,&end,10);
+	if(end==p||errno==ERANGE)RET(EINVAL);
+	p=skip_time_space(end);
+	if(*p=='\n')p++;
+	else if(*p)RET(EINVAL);
+	*pp=p;
+	return 0;
+}
+
+static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_t*done){
+	time_offset monotonic,boottime,*m=NULL,*b=NULL;
+	time_offset value;
+	time_namespace*ns;
+	task*cur=task_current(),*target;
+	char*text;
+	const char*p;
+	clockid_t clock;
+	int parsed,offsets=0;
+	if(!n||!buffer||!done||count>=PAGE_SIZE)RET(EINVAL);
+	if(!cur||cur->euid)RET(EPERM);
+	if(!(text=malloc(count+1)))RET(ENOMEM);
+	memcpy(text,buffer,count),text[count]=0;
+	p=text;
+	while(*skip_time_space(p)&&offsets<2){
+		if((parsed=parse_time_offset_line(&p,&clock,&value)))goto out;
+		if(clock==CLOCK_MONOTONIC)monotonic=value,m=&monotonic;
+		else boottime=value,b=&boottime;
+		offsets++;
+	}
+	if(!offsets){
+		parsed=EINVAL;
+		goto out;
+	}
+	if(!(target=task_find_get(n->pid))){
+		parsed=ENOENT;
+		goto out;
+	}
+	ns=time_ns_for_children(target);
+	task_put(target);
+	if(!ns){
+		parsed=ENOENT;
+		goto out;
+	}
+	parsed=time_ns_set_offsets(ns,m,b);
+	ns_put(&ns->ns);
+	if(!parsed)*done=count;
+out:
+	free(text);
+	return parsed;
+}
+
 static int proc_write(
 	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
 ){
@@ -399,6 +480,10 @@ static int proc_write(
 	if(n->kind==PROC_SYSRQ_TRIGGER){
 		*done=count;
 		return count?proc_sysrq_trigger(*(const char*)buffer):0;
+	}
+	if(n->kind==PROC_PID_TIMENS_OFFSETS){
+		if(fo->pos)RET(EINVAL);
+		return write_timens_offsets(n,buffer,count,done);
 	}
 	if(unlikely(n->kind!=PROC_PCI_CONFIG))
 		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
@@ -417,7 +502,8 @@ static int proc_truncate(file*fo,size_t size){
 	proc_node*n;
 	(void)size;
 	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);
-	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG)return 0;
+	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG||
+		n->kind==PROC_PID_TIMENS_OFFSETS)return 0;
 	RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 }
 
@@ -541,12 +627,13 @@ static int proc_open_link(struct file*link,struct file**out){
 	proxy=task_nsproxy_get(tsk);
 	task_put(tsk);
 	if(!proxy)RET(ENOENT);
-	ns=proxy->ns[n->ns_type];
+	ns=nsproxy_for_children(proxy,n->ns_type);
 	if(!ns){
 		nsproxy_put(proxy);
 		RET(ENOENT);
 	}
 	r=nsfs_file_open(ns,out);
+	ns_put(ns);
 	nsproxy_put(proxy);
 	return r?r:1;
 }
