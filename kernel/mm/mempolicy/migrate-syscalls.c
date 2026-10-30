@@ -25,9 +25,11 @@ static bool privileged(void){
 }
 
 static void task_memory_mask(task*t,nodemask_t*mask){
+	nodemask_t memory;
 	nodemask_fill(mask);
 	if(t)cgroup_task_mems_allowed(t,mask);
-	numa_memory_mask(mask);
+	numa_memory_mask(&memory);
+	nodemask_and(mask,mask,&memory);
 }
 
 /*
@@ -97,7 +99,7 @@ static int translate_nodes(
 static intn_t sys_migrate_pages(
 	uintn_t pid,uintn_t maxnode,uintn_t oldp,uintn_t newp,uintn_t a4,uintn_t a5
 ){
-	nodemask_t old,new,caller_memory,target_memory;
+	nodemask_t old,new,caller_memory,target_memory,outside;
 	int source[NUMA_MAX_NODES],destination[NUMA_MAX_NODES];
 	mm_struct*caller=task_current()?task_current()->mm:NULL;
 	mm_struct*mm=NULL;
@@ -108,9 +110,17 @@ static intn_t sys_migrate_pages(
 	if((error=mempolicy_get_nodes(caller,oldp,maxnode,&old)))return -error;
 	if((error=mempolicy_get_nodes(caller,newp,maxnode,&new)))return -error;
 	if((error=target_mm((pid_t)pid,&mm,&target_memory)))return -error;
-	(void)target_memory;
+	nodemask_andnot(&outside,&new,&target_memory);
+	if(!nodemask_empty(&outside)&&!privileged()){
+		mm_unref(mm);
+		return -EPERM;
+	}
 	task_memory_mask(task_current(),&caller_memory);
 	nodemask_and(&new,&new,&caller_memory);
+	if(nodemask_empty(&new)){
+		mm_unref(mm);
+		return -EINVAL;
+	}
 	mappings=translate_nodes(
 		&old,&new,source,destination,ARRAY_SIZE(source)
 	);
@@ -147,7 +157,6 @@ static intn_t sys_move_pages(
 	if(!caller)return -EINVAL;
 	if(count>SIZE_MAX/sizeof(uintn_t)||count>SIZE_MAX/sizeof(int))return -EINVAL;
 	if((error=target_mm((pid_t)pid,&mm,&memory)))goto done;
-	task_memory_mask(task_current(),&memory);
 	if(!count)goto done;
 	if(!pagesp||!statusp){
 		error=EFAULT;

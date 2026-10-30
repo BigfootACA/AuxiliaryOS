@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/stat.h>
 #include<sys/auxv.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
@@ -159,6 +160,52 @@ static void stop_child(pid_t child,int*go){
 	close(go[1]);
 }
 
+#define CG "/sys/fs/cgroup"
+#define GROUP_A CG "/ktest-numa-a"
+#define GROUP_B CG "/ktest-numa-b"
+
+static int write_file(const char*path,const char*text){
+	int fd=open(path,O_WRONLY);
+	ssize_t n;
+	if(fd<0)return -1;
+	n=write(fd,text,strlen(text));
+	close(fd);
+	return n==(ssize_t)strlen(text)?0:-1;
+}
+
+static pid_t cpuset_target(const char*group,uid_t uid,int*ready,int*go){
+	pid_t child=fork();
+	if(child==0){
+		char path[64];
+		close(ready[0]);
+		close(go[1]);
+		snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+		if(write_file(path,"0"))_exit(1);
+		if(setresuid(uid,uid,uid))_exit(2);
+		void*p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(p==MAP_FAILED)_exit(3);
+		*(volatile unsigned char*)p=0x5a;
+		if(write(ready[1],&p,sizeof(p))!=sizeof(p))_exit(4);
+		char byte;
+		if(read(go[0],&byte,1)!=1)_exit(5);
+		_exit(0);
+	}
+	close(ready[1]);
+	close(go[0]);
+	return child;
+}
+
+static ssize_t read_text(const char*path,char*buffer,size_t size);
+
+static bool cpuset_only(pid_t pid,unsigned node){
+	char path[64],text[4096],want[32];
+	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
+	snprintf(want,sizeof(want),"Mems_allowed_list:\t%u\n",node);
+	if(read_text(path,text,sizeof(text))<0)return false;
+	return strstr(text,want)!=NULL;
+}
+
 static void test_move_pages_permissions(void){
 	int ready[2],go[2],status=0;
 	pid_t child,target;
@@ -209,6 +256,99 @@ static intn_t migrate_pages(const uint64_t*old,const uint64_t*new){
 	return syscall(
 		SYS_MIGRATE_PAGES,0,64,(uintn_t)old,(uintn_t)new,0,0
 	);
+}
+
+static intn_t migrate_pages_pid(
+	pid_t pid,const uint64_t*old,const uint64_t*new,uint64_t maxnode
+){
+	return syscall(
+		SYS_MIGRATE_PAGES,(uintn_t)pid,(uintn_t)maxnode,(uintn_t)old,
+		(uintn_t)new,0,0
+	);
+}
+
+static unsigned allowed_nodes(uint64_t*mask);
+
+static void test_cpuset_targets(unsigned nodes){
+	uint64_t mask[4]={0},old[4]={0},new[4]={0};
+	unsigned node0=0,node1=0,seen=0;
+	int ready[2],go[2],results[3],status=0;
+	int at_node0,at_node1,resident=0;
+	char buffer[32];
+	void*page=NULL;
+	pid_t target,caller;
+	intn_t moved;
+	if(nodes<2)return;
+	allowed_nodes(mask);
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+		if(!seen++)node0=nid;
+		else{node1=nid;break;}
+	}
+	check(write_file(CG "/cgroup.subtree_control","+cpuset")==0,
+		"the cpuset controller can be enabled");
+	rmdir(GROUP_A);
+	rmdir(GROUP_B);
+	snprintf(buffer,sizeof(buffer),"%u",node0);
+	if(mkdir(GROUP_A,0755)||write_file(GROUP_A "/cpuset.mems",buffer)){
+		check(false,"two memory-node cpusets can be configured");
+		goto out;
+	}
+	snprintf(buffer,sizeof(buffer),"%u",node1);
+	if(mkdir(GROUP_B,0755)||write_file(GROUP_B "/cpuset.mems",buffer)){
+		check(false,"a second memory-node cpuset can be configured");
+		goto out;
+	}
+	if(pipe(ready)||pipe(go))goto out;
+	target=cpuset_target(GROUP_A,2000,ready,go);
+	if(target<=0||read(ready[0],&page,sizeof(page))!=sizeof(page)){
+		check(false,"a process starts in a one-node cpuset");
+		goto out;
+	}
+	at_node0=(int)node0;
+	at_node1=(int)node1;
+	check(cpuset_only(target,node0),"the target reports its one-node cpuset");
+	moved=move_pages_pid(target,&page,1,&at_node0,&resident,0);
+	check(moved==0,"move_pages accepts a node in the target task's cpuset");
+	moved=move_pages_pid(target,&page,1,&at_node1,&resident,0);
+	if(moved!=-EACCES)printf("  outside-node move_pages returned %ld\n",(long)moved);
+	check(moved==-EACCES,
+		"move_pages rejects a node outside the target task's cpuset");
+	if(pipe(ready))goto stop;
+	caller=fork();
+	if(caller==0){
+		int r[3]={-1,-1,-1};
+		close(ready[0]);
+		if(write_file(GROUP_B "/cgroup.procs","0")||
+			setresuid(2000,2000,2000))_exit(1);
+		r[0]=(int)move_pages_pid(target,&page,1,&at_node0,&resident,0);
+		r[1]=(int)move_pages_pid(target,&page,1,&at_node1,&resident,0);
+		old[node0/64]=UL(1)<<(node0%64);
+		new[node1/64]=UL(1)<<(node1%64);
+		r[2]=(int)migrate_pages_pid(target,old,new,256);
+		if(write(ready[1],r,sizeof(r))!=sizeof(r))_exit(2);
+		_exit(0);
+	}
+	close(ready[1]);
+	if(caller>0&&read(ready[0],results,sizeof(results))==sizeof(results)){
+		if(results[0]||results[1]!=-EACCES||results[2]!=-EPERM)
+			printf("  cpuset probes %d %d %d\n",
+				results[0],results[1],results[2]);
+		check(results[0]==0,
+			"move_pages follows the target cpuset, not the caller's");
+		check(results[1]==-EACCES,
+			"a node outside the target cpuset is still rejected");
+		check(results[2]==-EPERM,
+			"migrate_pages requires privilege for nodes outside the target cpuset");
+	}else check(false,"move_pages runs from a differently confined caller");
+	close(ready[0]);
+	if(caller>0)waitpid(caller,&status,0);
+	stop:
+	stop_child(target,go);
+	out:
+	write_file(GROUP_A "/cpuset.mems","");
+	write_file(GROUP_B "/cpuset.mems","");
+	rmdir(GROUP_A);
+	rmdir(GROUP_B);
 }
 
 static unsigned allowed_nodes(uint64_t*mask){
@@ -667,6 +807,7 @@ void test_numa(void){
 	}
 	test_masks();
 	test_move_pages_permissions();
+	test_cpuset_targets(nodes);
 	test_modes();
 	test_views(nodes);
 	test_affinity(nodes);
