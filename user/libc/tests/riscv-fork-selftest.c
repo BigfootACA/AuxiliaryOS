@@ -18,6 +18,18 @@ static int faulted(pid_t child){
 }
 
 int main(void){
+#if defined(__riscv)
+	uintptr_t inherited[]={0x100000,0x10000000};
+	for(unsigned i=0;i<2;i++){
+		volatile char*p=mmap((void*)inherited[i],4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
+		if(p==MAP_FAILED)return 1;
+		p[0]=0x35,p[4095]=0x57;
+		if(p[0]!=0x35||p[4095]!=0x57)return 1;
+		if(munmap((void*)p,4096)<0)return 1;
+	}
+	puts("riscv fork: inherited supervisor leaves replaced privately");
+#endif
 	size_t size=16U*1024U*1024U;
 	char*map=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	if(map==MAP_FAILED)return 1;

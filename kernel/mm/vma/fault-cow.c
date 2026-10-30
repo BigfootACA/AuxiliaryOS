@@ -98,7 +98,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address){
 	 * and would break code already running from that page.
 	 */
 	d=mmu_lookup_map_in(mm->root,base,&level);
-	if(d&&d->valid&&level==3)return 0;
+	if(d&&d->valid&&level==3&&mmu_leaf_user(d))return 0;
 	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
 	if(!result)result=populate_page_storage_locked(mm,area,address);
 	mm_notify_end_locked(&range);
