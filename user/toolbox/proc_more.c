@@ -8,18 +8,14 @@
 #include<limits.h>
 #include<regex.h>
 
-typedef struct proc_task{
-	int64_t pid,ppid,pgid,sid;
-	int32_t state,reserved;
-	char name[32];
-}proc_task;
+typedef toolbox_task_info proc_task;
 
 static int proc_tasks(proc_task**out){
 	size_t capacity=1024;
 	proc_task*tasks=malloc(capacity*sizeof(*tasks));
 	intn_t count;
 	if(!tasks)return -1;
-	count=syscall(65537,(uintn_t)tasks,capacity);
+	count=toolbox_task_list(tasks,capacity);
 	if(count<0){free(tasks);errno=EIO;return -1;}
 	*out=tasks;return (int)count;
 }

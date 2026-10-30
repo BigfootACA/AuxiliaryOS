@@ -316,11 +316,7 @@ int test_main(int argc,char**argv){
 	return value?0:1;
 }
 
-struct task_info{
-	int64_t pid,ppid,pgid,sid;
-	int32_t state,flags;
-	char name[32];
-};
+typedef toolbox_task_info task_info;
 
 // a thread of the kernel's own, which ps shows in brackets as Linux's does
 #define TASK_INFO_KERNEL 0x1
@@ -382,7 +378,7 @@ static bool ps_id_match(int64_t value,const int64_t*list,size_t count){
 	return false;
 }
 
-static bool ps_selected(const struct task_info*task,const ps_options*options){
+static bool ps_selected(const task_info*task,const ps_options*options){
 	bool any=options->pid_count||options->ppid_count||options->pgid_count||
 		options->sid_count||options->name_count;
 	if(!any)return true;
@@ -434,7 +430,7 @@ static int ps_sort_key(const char*text,ps_options*options){
 }
 
 static int ps_task_compare(
-	const struct task_info*a,const struct task_info*b,const ps_options*options
+	const task_info*a,const task_info*b,const ps_options*options
 ){
 	int result=0;
 	ps_field field=options->sort_set?options->sort_field:PS_PID;
@@ -452,14 +448,14 @@ static int ps_task_compare(
 }
 
 static void ps_sort_tasks(
-	struct task_info*tasks,size_t count,const ps_options*options
+	task_info*tasks,size_t count,const ps_options*options
 ){
 	for(size_t at=0;at<count;at++){
 		size_t best=at;
 		for(size_t scan=at+1;scan<count;scan++)
 			if(ps_task_compare(&tasks[scan],&tasks[best],options)<0)best=scan;
 		if(best!=at){
-			struct task_info swap=tasks[at];tasks[at]=tasks[best];tasks[best]=swap;
+			task_info swap=tasks[at];tasks[at]=tasks[best];tasks[best]=swap;
 		}
 	}
 }
@@ -469,7 +465,7 @@ static const char*ps_header(ps_field field){
 	return names[field];
 }
 
-static int ps_print_field(const struct task_info*task,ps_field field,bool first){
+static int ps_print_field(const task_info*task,ps_field field,bool first){
 	if(!first&&putchar(' ')<0)return -1;
 	switch(field){
 		case PS_PID:return printf("%5lld",task->pid)<0?-1:0;
@@ -498,7 +494,7 @@ int ps_main(int argc,char**argv){
 		{"sort",required_argument,NULL,4},
 		{NULL,0,NULL,0},
 	};
-	struct task_info*tasks=NULL;
+	task_info*tasks=NULL;
 	static ps_options options;
 	intn_t count;
 	int option;
@@ -554,13 +550,17 @@ int ps_main(int argc,char**argv){
 	}
 	// as many as there are: a table filled to the last is read again twice as large
 	for(size_t capacity=128;;capacity*=2){
-		struct task_info*more=realloc(tasks,capacity*sizeof(*tasks));
+		task_info*more=realloc(tasks,capacity*sizeof(*tasks));
 		if(!more){free(tasks);perror_msg(NULL);return 1;}
 		tasks=more;
-		count=syscall(65537,(uintn_t)tasks,capacity);
+		count=toolbox_task_list(tasks,capacity);
 		if(count<0||(size_t)count<capacity)break;
 	}
-	if(count<0){free(tasks);error_msg("cannot read process table");return 1;}
+	if(count<0){
+		free(tasks);
+		error_msg("cannot read process table: %s",strerror(errno));
+		return 1;
+	}
 	ps_sort_tasks(tasks,(size_t)count,&options);
 	if(options.headers)for(size_t field=0;field<options.field_count;field++){
 		if(field&&putchar(' ')<0)goto output_error;

@@ -45,7 +45,7 @@ int aux_vlog(int level,const char*tag,const char*fmt,va_list ap){
 	if(vsnprintf(message,sizeof(message),fmt,ap)<0)return -1;
 	pthread_once(&log_once,log_init);
 	if(pthread_mutex_trylock(&log_lock)){errno=EAGAIN;return -1;}
-	if(log_bus<0&&(log_bus=ipcbus_create())<0){pthread_mutex_unlock(&log_lock);return -1;}
+	if(log_bus<0&&(log_bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MIN))<0){pthread_mutex_unlock(&log_lock);return -1;}
 	ipcbus_writer_init(&w,buffer,sizeof(buffer));
 	ipcbus_write_map_begin(&w);
 	put_int(&w,"level",level);

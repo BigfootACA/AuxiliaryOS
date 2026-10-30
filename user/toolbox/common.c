@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<limits.h>
 
 const char*base_name(const char*path){
 	const char*end;
@@ -61,6 +62,79 @@ int copy_fd(int in,int out){
 		}
 		if(full_write(out,buf,(size_t)n)<0)return -1;
 	}
+}
+
+/* One task-table bus per process: tail asks again every interval. */
+static int task_bus=-1;
+static size_t task_bus_capacity;
+static pid_t task_bus_owner;
+
+static void task_bus_drop(void){
+	if(task_bus>=0)close(task_bus);
+	task_bus=-1;
+	task_bus_capacity=0;
+}
+
+static int task_bus_get(size_t capacity){
+	pid_t self=getpid();
+	size_t want;
+	uint32_t pool;
+	if(task_bus>=0&&task_bus_owner!=self)task_bus_drop();
+	if(task_bus>=0&&capacity<=task_bus_capacity)return task_bus;
+	task_bus_drop();
+	if(capacity<128)capacity=128;
+	if(capacity>65536)capacity=65536;
+	want=capacity*192+4096;
+	for(pool=IPCBUS_POOL_MIN;pool<want&&pool<IPCBUS_POOL_MAX;pool<<=1);
+	if((task_bus=ipcbus_create_ex(IPCBUS_CLOEXEC,pool))<0)return -1;
+	task_bus_capacity=capacity;
+	task_bus_owner=self;
+	return task_bus;
+}
+
+int toolbox_task_list(toolbox_task_info*tasks,size_t capacity){
+	ipcbus_result result;
+	ipcbus_view rows,row;
+	size_t count,total=0;
+	int bus,r,value;
+	if((bus=task_bus_get(capacity))<0)return -1;
+	if(ipcbus_call_method(bus,"/kernel/task","List",NULL,&result)<0){
+		task_bus_drop();
+		return -1;
+	}
+	/* a count over IPCBUS_LIST_PAGE_MAX comes back as a positive status */
+	if(result.status<0||(result.flags&IPCBUS_MSGF_ERROR)){
+		errno=result.status<0?-result.status:EIO;
+		r=-1;
+		goto done;
+	}
+	rows=ipcbus_view_get(result.value,"tasks");
+	count=ipcbus_view_count(rows);
+	if(count>INT_MAX){errno=EOVERFLOW;r=-1;goto done;}
+	for(size_t i=0;i<count;i++){
+		row=ipcbus_view_at(rows,i);
+		if(tasks&&total<capacity){
+			toolbox_task_info*t=&tasks[total];
+			const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+			int64_t state=0,flags=0;
+			memzero(t,sizeof(*t));
+			(void)ipcbus_view_int(ipcbus_view_get(row,"pid"),&t->pid);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"ppid"),&t->ppid);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"pgid"),&t->pgid);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"sid"),&t->sid);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"state"),&state);
+			(void)ipcbus_view_int(ipcbus_view_get(row,"flags"),&flags);
+			t->state=(int32_t)state,t->flags=(int32_t)flags;
+			if(name)strlcpy(t->name,name,sizeof(t->name));
+		}
+		total++;
+	}
+	r=(int)total;
+done:
+	value=errno;
+	ipcbus_result_release(bus,&result);
+	errno=value;
+	return r;
 }
 
 char*read_all(const char*path,size_t*len){

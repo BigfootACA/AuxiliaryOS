@@ -8,11 +8,7 @@
 
 #define TASK_LIMIT 128
 
-typedef struct process_task{
-	int64_t pid,ppid,pgid,sid;
-	int32_t state,reserved;
-	char name[32];
-}process_task;
+typedef toolbox_task_info process_task;
 
 typedef struct timeout_signal{
 	const char*name;
@@ -32,7 +28,7 @@ static const timeout_signal timeout_signals[]={
 };
 
 static int process_tasks(process_task*tasks){
-	intn_t count=syscall(65537,(uintn_t)tasks,TASK_LIMIT);
+	intn_t count=toolbox_task_list(tasks,TASK_LIMIT);
 	if(count<0){error_msg("cannot read process table");return -1;}
 	return (int)count;
 }

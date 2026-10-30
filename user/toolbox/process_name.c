@@ -11,11 +11,7 @@
 #define TASK_LIMIT 128
 #define TASK_ZOMBIE_STATE 6
 
-typedef struct task_info{
-	int64_t pid,ppid,pgid,sid;
-	int32_t state,reserved;
-	char name[32];
-}task_info;
+typedef toolbox_task_info task_info;
 
 typedef struct named_signal{
 	const char*name;
@@ -38,7 +34,7 @@ static int read_tasks(task_info**result){
 	intn_t count;
 	task_info*tasks=malloc(TASK_LIMIT*sizeof(*tasks));
 	if(!tasks){perror_msg(NULL);return -1;}
-	count=syscall(65537,(uintn_t)tasks,TASK_LIMIT);
+	count=toolbox_task_list(tasks,TASK_LIMIT);
 	if(count<0){
 		free(tasks);
 		error_msg("cannot read process table");

@@ -27,12 +27,19 @@
 #include<sys/utsname.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<ipcbus.h>
 
 typedef int(*applet_fn)(int,char**);
 typedef struct applet{
 	const char*name;
 	applet_fn fn;
 }applet;
+
+typedef struct toolbox_task_info{
+	int64_t pid,ppid,pgid,sid;
+	int32_t state,flags;
+	char name[32];
+}toolbox_task_info;
 
 struct linux_dirent64{
 	uint64_t ino;
@@ -73,6 +80,7 @@ int expand_long_options(
 );
 int toolbox_print_help(const char*applet);
 int toolbox_print_version(const char*applet);
+int toolbox_task_list(toolbox_task_info*tasks,size_t capacity);
 
 int sh_main(int argc,char**argv);
 int arch_main(int argc,char**argv);

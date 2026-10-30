@@ -24,11 +24,7 @@ typedef struct tail_follower{
 	int fd;
 }tail_follower;
 
-typedef struct tail_task{
-	int64_t pid,ppid,pgid,sid;
-	int32_t state,reserved;
-	char name[32];
-}tail_task;
+typedef toolbox_task_info tail_task;
 
 static bool range_quantity(const char*text,unsigned long long*out){
 	static const char prefixes[]="KMGTPEZYRQ";
@@ -265,7 +261,7 @@ static bool tail_watched_processes_alive(const range_options*options){
 	static tail_task tasks[128];
 	intn_t count;
 	if(!options->pid_count)return true;
-	count=syscall(65537,(uintn_t)tasks,ARRAY_SIZE(tasks));
+	count=toolbox_task_list(tasks,ARRAY_SIZE(tasks));
 	if(count>=0){
 		for(size_t watched=0;watched<options->pid_count;watched++)
 			for(intn_t at=0;at<count;at++)

@@ -297,6 +297,7 @@ extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_procctl(void);
+extern void test_syscall_linux(void);
 extern void test_cgroup(void);
 extern void test_esysmgr(void);
 extern int esysmgr_ready(void);
@@ -3967,22 +3968,30 @@ static void test_write(void){
 }
 
 static void test_ident(void){
-	char buff[64];
+	ipcbus_result res={0};
+	const char*name;
 	bool env_ok=environ!=NULL&&environ[0]!=NULL,has_path=false;
 	size_t i;
-	intn_t r;
+	int bus;
 	/* Whoever started ktest, init or a unit, its environment came through exec whole. */
 	for(i=0;env_ok&&environ[i];i++){
 		env_ok=strchr(environ[i],'=')!=NULL&&environ[i][0]!='=';
 		if(!strncmp(environ[i],"PATH=",5))has_path=true;
 	}
 	check(env_ok&&has_path,"the identity probe preserves the initial environment");
-	memset(buff,0,sizeof(buff));
-	r=syscall(SYS_KERNEL_IDENT,(uintn_t)buff,sizeof(buff));
-	check(r>0,"the kernel answers the identify call");
-	check(memcmp(buff,"kernel ",7)==0,"the identity names the kernel");
-	// asking with no buffer still reports how much there is to read
-	check(syscall(SYS_KERNEL_IDENT,0,0)>0,"the identity length can be queried alone");
+	if((bus=ipcbus_create())<0){
+		check(false,"the identity bus is available");
+		return;
+	}
+	check(!ipcbus_read_property(bus,"/kernel/system","Sysname",&res)&&
+		(name=ipcbus_view_string(res.value,NULL))&&!strcmp(name,"AuxiliaryOS"),
+		"the identity names the system");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_read_property(bus,"/kernel/system","Nodename",&res)&&
+		(name=ipcbus_view_string(res.value,NULL))&&*name,
+		"the identity carries a host name");
+	ipcbus_result_release(bus,&res);
+	ipcbus_close(bus);
 }
 
 static void test_mprotect(void){
@@ -4095,7 +4104,7 @@ static void test_fd(void){
 	static const char text[]="descriptor round trip";
 	fd=do_open("/fdtest.txt",O_RDWR|O_CREAT|O_TRUNC);
 	if(fd<0){
-		printf("  skip: no writable root on this boot\n");
+		printf("  skip: no writable root on this boot: %s\n",strerror(errno));
 		return;
 	}
 	check(fd>2,"a new descriptor comes after the standard three");
@@ -6318,10 +6327,27 @@ static void test_dynamic_link(void){
 	intn_t pid,n,fd;
 	unsigned char*p;
 
+	/* The minimal test initramfs does not carry a dynamic runtime. */
 	for(lib=libs;*lib;lib++){
 		fd=do_open(*lib,O_RDONLY);
 		if(fd<0){
-			check(false,*lib);
+			printf("  skip: dynamic linking runtime is not installed\n");
+			return;
+		}
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+	if((fd=do_open(argv[0],O_RDONLY))<0){
+		printf("  skip: dynamic linking runtime is not installed\n");
+		return;
+	}
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+
+	for(lib=libs;*lib;lib++){
+		char why[128];
+		fd=do_open(*lib,O_RDONLY);
+		if(fd<0){
+			snprintf(why,sizeof(why),"%s: %s",*lib,strerror(errno));
+			check(false,why);
 			continue;
 		}
 		p=(unsigned char*)syscall(
@@ -11655,6 +11681,7 @@ int main(int argc,char**argv){
 			{"fuse",test_fuse},
 			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
+			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
@@ -11846,6 +11873,7 @@ int main(int argc,char**argv){
 	test_ipcbus();
 	test_links();
 	test_console();
+	test_syscall_linux();
 	test_mmap_file();
 	test_dynamic_link();
 	test_fork();
