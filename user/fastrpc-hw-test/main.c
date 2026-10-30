@@ -58,21 +58,7 @@ int main(void)
 	else
 		report("SDSP channel node %s opened", device);
 
-	if (fd < 0) {
-		report("SDSP attach skipped: channel unavailable");
-		failed = 1;
-	} else {
-		errno = 0;
-		if (ioctl(fd, FASTRPC_IOCTL_INIT_ATTACH_SNS) < 0) {
-			report("SDSP attach failed: %s", strerror(errno));
-			failed = 1;
-		} else {
-			report("SDSP attach passed");
-			attached = 1;
-		}
-	}
-
-	if (fd >= 0 && attached) {
+	if (fd >= 0) {
 		errno = 0;
 		if (ioctl(fd, FASTRPC_IOCTL_GET_DSP_INFO, &capability) < 0) {
 			if (errno == EOPNOTSUPP) {
@@ -89,6 +75,25 @@ int main(void)
 		}
 		if (!failed && !unsupported)
 			report("kernel DSP info request passed");
+	}
+
+	if (fd >= 0 && !failed) {
+		errno = 0;
+		if (ioctl(fd, FASTRPC_IOCTL_INIT_ATTACH_SNS) < 0) {
+			report("SDSP attach failed: %s", strerror(errno));
+			failed = 1;
+		} else {
+			report("SDSP attach passed");
+			attached = 1;
+		}
+	}
+
+	if (fd < 0) {
+		report("SDSP query and attach skipped: channel unavailable");
+		failed = 1;
+	} else if (!attached && !failed) {
+		report("SDSP attach skipped");
+		failed = 1;
 	}
 
 	if (fd >= 0)
