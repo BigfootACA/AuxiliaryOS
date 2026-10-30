@@ -96,7 +96,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(runtime->query_var_info(EFI_VARIABLE_BOOTSERVICE_ACCESS,&maximum,&remaining,&variable_max)!=EFI_SUCCESS||
 		!maximum||remaining>=maximum||variable_max<sizeof(expected))return EFI_COMPROMISED_DATA;
 	if(runtime->query_var_info(EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_NON_VOLATILE,&maximum,&remaining,&variable_max)
-		!=EFI_UNSUPPORTED)return EFI_COMPROMISED_DATA;
+		!=EFI_SUCCESS||!maximum||remaining>maximum||!variable_max)return EFI_COMPROMISED_DATA;
 	if(runtime->get_next_high_mono_count(&first_count)!=EFI_SUCCESS||
 		runtime->get_next_high_mono_count(&second_count)!=EFI_SUCCESS||second_count!=first_count+1)return EFI_COMPROMISED_DATA;
 	if(runtime->set_var(name,&vendor,0,0,NULL)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
