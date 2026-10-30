@@ -8,6 +8,7 @@
 typedef struct adreno_paint_addresses{
 	uint64_t source,destination,command,temporary,scratch;
 	unsigned isa;
+	bool lpac;
 }adreno_paint_addresses;
 
 extern size_t adreno_paint_library_size(unsigned isa);

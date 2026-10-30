@@ -150,17 +150,18 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 	unsigned w=(width+x-1U)/x,h=(height+y-1U)/y;
 	if(op->cmd.op==GFX2D_SHADOW){
 		unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
-		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,(op->cmd.to.w+radius*2U+x-1U)/x,
-			(op->cmd.to.h+radius*2U+y-1U)/y,output,ARRAY_SIZE(output),&first,cache);
+		error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,
+			(op->cmd.to.w+radius*2U+x-1U)/x,(op->cmd.to.h+radius*2U+y-1U)/y,1,
+			output,ARRAY_SIZE(output),&first,cache);
 		if(error)return error;
 		params[12]=1;
-		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,w,(op->cmd.to.h+radius*2U+y-1U)/y,
-			output+first,ARRAY_SIZE(output)-first,&second,cache);
+		error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,
+			w,(op->cmd.to.h+radius*2U+y-1U)/y,1,output+first,ARRAY_SIZE(output)-first,&second,cache);
 		if(error)return error;
 		params[12]=2;
-		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,w,h,
+		error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,w,h,1,
 			output+first+second,ARRAY_SIZE(output)-first-second,&third,cache);
-	}else error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,params,w,h,masks,
+	}else error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,w,h,masks,
 		output,ARRAY_SIZE(output),&first,cache);
 	if(error)return error;
 	if(first+second+third>capacity)return ENOSPC;

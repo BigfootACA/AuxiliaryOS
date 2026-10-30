@@ -51,6 +51,7 @@ static const adreno_info catalog[]={
 	{
 		.compatible="qcom,adreno-690.0",.chipid=0x06090000U,.gmu_chipid=0x06090000U,
 		.family=ADRENO_6XX_GEN4,.gmu=ADRENO_GMU_BLOCK,.hfi_version=2U,.apriv=true,
+		.has_lpac=true,
 		.gmem=0x400000U,.highest_bank_bit=16U,.ubwc_version=4U,
 		.init=a690_init,.init_count=ARRAY_SIZE(a690_init),
 		.protect=a690_protect,.protect_count=ARRAY_SIZE(a690_protect),.protect_slots=48U,

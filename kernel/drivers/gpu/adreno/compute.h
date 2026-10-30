@@ -11,7 +11,9 @@ typedef struct adreno_shader{
 	unsigned local_x,local_y,isa;
 	bool merged,early;
 }adreno_shader;
-typedef struct adreno_compute_state{const adreno_shader*shader;uint64_t address;}adreno_compute_state;
+typedef struct adreno_compute_state{
+	const adreno_shader*shader;uint64_t address;bool lpac;
+}adreno_compute_state;
 
 extern int adreno_compute_emit(const adreno_shader*shader,uint64_t address,uint64_t scratch,
 	const uint32_t params[16],unsigned groups_x,unsigned groups_y,
@@ -19,7 +21,7 @@ extern int adreno_compute_emit(const adreno_shader*shader,uint64_t address,uint6
 extern int adreno_compute_emit_cached(const adreno_shader*shader,uint64_t address,uint64_t scratch,
 	const uint32_t params[16],unsigned groups_x,unsigned groups_y,
 	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state);
-extern int adreno_compute_emit_grid_cached(const adreno_shader*shader,uint64_t address,uint64_t scratch,
+extern int adreno_compute_emit_grid_cached(const adreno_shader*shader,uint64_t address,uint64_t scratch,bool lpac,
 	const uint32_t params[16],unsigned groups_x,unsigned groups_y,unsigned groups_z,
 	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state);
 #endif

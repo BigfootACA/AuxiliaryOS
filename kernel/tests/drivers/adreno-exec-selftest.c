@@ -353,9 +353,11 @@ static void paint_generations(void){
 	if(!check(words!=NULL,"allocate generation command fixture"))return;
 	gfx_bo bo={.cpu=&pixel,.width=16,.height=16,.stride=128,.size=4096,.writable=true},source=bo;
 	source.cpu=&source_pixel;
-	for(unsigned isa=6;isa<=7;isa++){
+	for(unsigned variant=0;variant<3;variant++){
+		unsigned isa=variant==2?7U:6U;
 		adreno_paint_addresses addresses={.source=0x74000000U,.destination=0x71000000U,
-			.command=0x72000000U,.temporary=0x73000000U,.scratch=0x75000010U,.isa=isa};
+			.command=0x72000000U,.temporary=0x73000000U,.scratch=0x75000010U,.isa=isa,
+			.lpac=variant==1};
 		for(unsigned test=0;test<ARRAY_SIZE(paint_cases);test++){
 			const paint_case*spec=&paint_cases[test];
 			gfx2d_op op={.dst=&bo};
@@ -380,9 +382,15 @@ static void paint_generations(void){
 			if(isa==6U){
 				check(!stream_reg(words,count,0xa9cdU,&value)&&!stream_reg(words,count,0xa9d4U,&value)&&
 					!stream_packet(words,count,AD_CP_THREAD,BIT(27)|1U)&&
-					stream_reg(words,count,0xb998U,&value)&&value==0x2fcU&&
+					stream_reg(words,count,0xb998U,&value)&&value==(addresses.lpac?0xfcU:0x2fcU)&&
 					stream_reg(words,count,0xb980U,&value)&&!value,
-					"Gen6 avoids newer packets and selects real 64-thread waves via PS control");
+					"Gen6 avoids newer packets and selects 64-thread waves for its hardware");
+				check(stream_reg(words,count,0xa9b0U,&value)&&!!(value&BIT(20))==!addresses.lpac&&
+					stream_reg(words,count,0xa9c2U,&value)==addresses.lpac&&
+					stream_reg(words,count,0xa9c3U,&value)==addresses.lpac&&
+					(!addresses.lpac||value==0xfcU)&&
+					stream_reg(words,count,0xb9d0U,&value)==addresses.lpac&&
+					(!addresses.lpac||value==1U),"LPAC mirrors and shader thread size follow hardware capabilities");
 				check(stream_packet(words,count,AD_CP_EVENT,4U|BIT(30))>=2U&&
 					stream_packet(words,count,AD_CP_EVENT,0x31U)&&
 					!stream_packet(words,count,AD_CP_EVENT,0x32U)&&
@@ -412,8 +420,8 @@ static void paint_generations(void){
 				adreno_shader maximum=*state.shader;
 				maximum.constant_base=4,maximum.constlen=128,maximum.constant_count=128,maximum.constants=constants;
 				words[ADRENO_COMPUTE_WORDS]=0xa5a5a5a5U;
-				check(!adreno_compute_emit(&maximum,state.address,addresses.scratch,params,65535,65535,
-					words,ADRENO_COMPUTE_WORDS,&count)&&count<=ADRENO_COMPUTE_WORDS&&
+				check(!adreno_compute_emit_grid_cached(&maximum,state.address,addresses.scratch,addresses.lpac,
+					params,65535,65535,1,words,ADRENO_COMPUTE_WORDS,&count,NULL)&&count<=ADRENO_COMPUTE_WORDS&&
 					words[ADRENO_COMPUTE_WORDS]==0xa5a5a5a5U,"maximum constants and grid fit the bounded emitter");
 			}
 		}
@@ -469,7 +477,7 @@ static void paint_commands(void){
 		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
 		state.shader==saved.shader&&state.address==saved.address,
 		"reject missing local dimensions without changing cached pipeline state");
-	check(adreno_compute_emit_grid_cached(state.shader,state.address,0,params,1,1,0,words,
+	check(adreno_compute_emit_grid_cached(state.shader,state.address,0,false,params,1,1,0,words,
 		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
 		state.shader==saved.shader&&state.address==saved.address,
 		"an empty third grid dimension preserves the emitted pipeline state");

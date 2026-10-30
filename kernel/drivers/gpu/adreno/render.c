@@ -311,6 +311,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			adreno_gfx_mapping*source=ops[i].src,*destination=ops[i].dst;
 			adreno_paint_addresses addresses={.source=source?source->iova:0,
 				.isa=backend.exec->config->info->backend->paint_isa,
+				.lpac=backend.exec->config->info->has_lpac,
 				.scratch=backend.exec->config->memstore.iova+16U,
 				.destination=destination->iova,.command=memory[1].iova+packed,
 				.temporary=memory[2].iova};
