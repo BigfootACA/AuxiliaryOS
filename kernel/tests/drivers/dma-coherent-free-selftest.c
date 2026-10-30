@@ -420,7 +420,7 @@ static int coherent_cache_aliases(struct coherent_test *test)
 		seeds[i] = NULL;
 	}
 	for (unsigned int i = 0; i < 8; i++) {
-		test->size = (i & 2U) && !(i & 1U) ? PAGE_SIZE + 257U : PAGE_SIZE;
+		test->size = i & 2U ? (i & 1U ? 2U * PAGE_SIZE : PAGE_SIZE + 257U) : PAGE_SIZE;
 		size_t mapped_size = round_up(test->size, PAGE_SIZE);
 
 		test->cpu = i & 1U ?
