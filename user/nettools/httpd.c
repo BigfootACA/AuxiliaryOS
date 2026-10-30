@@ -1679,6 +1679,15 @@ static void server_disconnect(httpd_server*server){
 	server->bus=-1;server->subscription=-1;
 }
 
+static bool listeners_equal(const httpd_config*a,const httpd_config*b){
+	if(a->listener_count!=b->listener_count)return false;
+	for(size_t i=0;i<a->listener_count;i++){
+		if(a->listeners[i].port!=b->listeners[i].port||
+			strcmp(a->listeners[i].address,b->listeners[i].address))return false;
+	}
+	return true;
+}
+
 static bool server_reload(httpd_server*server){
 	httpd_config*config=httpd_config_load(server->bus);
 	if(!config){
@@ -1687,9 +1696,11 @@ static bool server_reload(httpd_server*server){
 		return false;
 	}
 	httpd_config*old=server->config;
+	bool reopen=!old||server->listener_count!=config->listener_count||
+		!listeners_equal(old,config);
 	server->config=config;server->dirty=false;
-	if(old){server_listeners_close(server);httpd_config_unref(old);}
-	if(!server_listeners_open(server)){
+	if(old)httpd_config_unref(old);
+	if(reopen&&!server_listeners_open(server)){
 		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
 	}
 	httpd_config_log(config,"configuration loaded");
