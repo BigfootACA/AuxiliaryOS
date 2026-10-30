@@ -5,6 +5,7 @@
 
 #include"display-core.h"
 #include"endpoint-private.h"
+#include"frame-private.h"
 #include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
@@ -267,8 +268,12 @@ static void display_clients_notify(display_device*display){
 
 static void display_screen_flushed(screen*scr,int result){
 	display_device*display;
-	if(unlikely(!scr)||result)return;
+	if(unlikely(!scr))return;
 	if(!(display=display_from_device(scr->owner)))return;
+	if(result){
+		display_frame_done(display->dev,display_frame_now_ns(),result<0?-result:result);
+		return;
+	}
 	display_notify(display->dev,DISPLAY_NOTIFY_COMMIT_DONE);
 	display_clients_schedule(display);
 }
@@ -1215,8 +1220,13 @@ static int display_device_init_common(
 	display->current_mode=current_mode,display->registered=true;
 	display->screen.owner=dev,display->screen.flush=display_screen_flush;
 	display->screen.flush_complete=display_screen_flushed;
+	if((r=display_frame_init(display))!=0){
+		display->registered=false;
+		return r;
+	}
 	display->endpoint=display_endpoint_prepare(dev,modes,mode_count,current_mode);
 	if(!display->endpoint){
+		display_frame_destroy(display);
 		display->registered=false;
 		return errno?:ENOMEM;
 	}
@@ -1278,6 +1288,9 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!r){
 		display_clients_pending_clear(display);
+		display_frame_disconnect(display);
+		display_frame_bus_remove(dev);
+		display_frame_destroy(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();
 		flags=spinlock_lock_irqsave(&display->screen.lock);

@@ -48,6 +48,7 @@ typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
 struct display_endpoint;
 struct display_refresh_modes;
+struct display_frame_clock;
 typedef struct display_ops display_ops;
 struct display_handoff_ops;
 typedef struct display_driver display_driver;
@@ -180,6 +181,7 @@ struct display_client{
 struct display_device{
 	screen screen;
 	struct display_endpoint*endpoint;
+	struct display_frame_clock*frame_clock;
 	spinlock layer_lock;
 	mutex overlay_lock;
 	atomic_t screen_references;

@@ -10,6 +10,9 @@ static int video_selftest(void){
 	test_console_scroll();
 	test_display_framework();
 	test_display_refresh_modes();
+	test_display_frame_events();
+	test_display_frame_bus();
+	test_display_frame_unplug();
 	test_display_software_layers();
 	test_display_hardware_layers();
 	test_display_primary_scanout();

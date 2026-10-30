@@ -345,6 +345,8 @@ extern display_plane*display_plane_find_crtc(
 	display_pipeline*pipeline,unsigned crtc_index
 );
 extern void display_crtc_handle_vblank(display_crtc*crtc);
+extern void display_crtc_handle_te(display_crtc*crtc);
+extern void display_crtc_handle_frame_done(display_crtc*crtc);
 extern uint64_t display_crtc_vblank_count(const display_crtc*crtc);
 /* Stop old scanout before changing link constraints under commit_lock. */
 extern int display_output_update_link(display_output *output,

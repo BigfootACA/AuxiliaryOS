@@ -1,0 +1,260 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"display-core.h"
+#include"frame-private.h"
+#include<kernel/time/timer.h>
+#include<kernel/soc/cpu.h>
+
+#define DISPLAY_FRAME_MAX_LISTENERS 32U
+
+uint64_t display_frame_now_ns(void){
+	timespec ts;
+	if(!timer_read_timespec(&ts)||ts.tv_sec<0)return 0;
+	if((uint64_t)ts.tv_sec>UINT64_MAX/1000000000ULL)return UINT64_MAX;
+	return (uint64_t)ts.tv_sec*1000000000ULL+(uint64_t)ts.tv_nsec;
+}
+
+static void frame_advance(struct display_frame_clock*clock){
+	if(!++clock->state.event_sequence){
+		clock->state.generation++;
+		clock->state.event_sequence=1;
+	}
+}
+
+static void frame_sequence(struct display_frame_clock*clock){
+	if(!++clock->state.sequence){
+		clock->state.sequence=1;
+		clock->state.generation++;
+		for(display_frame_listener*l=clock->listeners;l;l=l->next)l->pending=false;
+	}
+}
+
+static void frame_work(work_struct*work){
+	struct display_frame_clock*clock=container_of_work(work,struct display_frame_clock,work);
+	for(;;){
+		display_frame_listener*listener;
+		display_frame_state state;
+		display_frame_event event=DISPLAY_FRAME_DONE;
+		uint64_t cookie=0;
+		uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+		for(listener=clock->listeners;listener;listener=listener->next){
+			if(listener->delivered_event==clock->state.event_sequence)continue;
+			listener->delivered_event=clock->state.event_sequence;
+			if(!clock->state.connected)event=DISPLAY_FRAME_DISCONNECTED;
+			else if(listener->delivered_generation!=clock->state.generation)event=DISPLAY_FRAME_CHANGED;
+			else if(clock->state.error)event=DISPLAY_FRAME_TIMING_LOST;
+			else if(listener->pending&&listener->requested_sequence!=clock->state.sequence&&
+				clock->state.timestamp_ns>=listener->earliest_ns){
+				listener->pending=false;
+				cookie=listener->cookie,event=DISPLAY_FRAME_GRANT;
+			}else if(listener->delivered_done==clock->state.done_count)continue;
+			listener->delivered_generation=clock->state.generation;
+			listener->delivered_done=clock->state.done_count;
+			break;
+		}
+		state=clock->state;
+		spinlock_unlock_irqrestore(&clock->lock,flags);
+		if(!listener)break;
+		assert(!cpu_get_current()->irq_frame&&!cpu_get_current()->atomic_depth);
+		listener->notify(listener,event,&state,cookie);
+	}
+}
+
+static void frame_fallback(work_struct*work){
+	struct display_frame_clock*clock=container_of(to_delayed_work(work),struct display_frame_clock,fallback);
+	bool pending=false;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!clock->stopping){
+		for(display_frame_listener*l=clock->listeners;l;l=l->next)if(l->pending)pending=true;
+		uint64_t now=display_frame_now_ns();
+		uint64_t interval=clock->state.rate_millihz?1000000000000ULL/clock->state.rate_millihz:33000000U;
+		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
+		if(pending&&hardware&&now>=clock->state.timestamp_ns&&now-clock->state.timestamp_ns>=interval*2U){
+			clock->state.error=ETIMEDOUT;
+			frame_advance(clock);
+			queue_work(system_wq,&clock->work);
+		}else if(pending&&hardware){
+			queue_delayed_work(system_wq,&clock->fallback,MAX(1U,interval*3U/1000000U));
+		}else if(pending&&!hardware){
+			frame_sequence(clock);
+			clock->state.timestamp_ns=now;
+			clock->state.source=DISPLAY_FRAME_SOFTWARE;
+			frame_advance(clock);
+			queue_work(system_wq,&clock->work);
+			uint64_t next=UINT64_MAX;
+			for(display_frame_listener*l=clock->listeners;l;l=l->next)
+				if(l->pending&&l->earliest_ns>now&&l->earliest_ns<next)next=l->earliest_ns;
+			if(next!=UINT64_MAX){
+				uint64_t delta=next-now;
+				queue_delayed_work(system_wq,&clock->fallback,delta/1000000U+(delta%1000000U!=0));
+			}
+		}
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}
+
+int display_frame_init(display_device*display){
+	struct display_frame_clock*clock=zalloc(sizeof(*clock));
+	if(!clock)return ENOMEM;
+	spinlock_init(&clock->lock);
+	clock->state.generation=1,clock->state.connected=true;
+	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;
+	clock->state.mode_id=display->modes[display->current_mode].id;
+	INIT_WORK(&clock->work,frame_work);
+	INIT_DELAYED_WORK(&clock->fallback,frame_fallback);
+	display->frame_clock=clock;
+	return 0;
+}
+
+void display_frame_disconnect(display_device*display){
+	struct display_frame_clock*clock=display->frame_clock;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!clock->stopping){
+		clock->stopping=true,clock->state.connected=false;
+		clock->state.generation++;
+		frame_advance(clock);
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	cancel_delayed_work_sync(&clock->fallback);
+	queue_work(system_wq,&clock->work);
+	flush_work(&clock->work);
+}
+
+void display_frame_destroy(display_device*display){
+	struct display_frame_clock*clock=display->frame_clock;
+	if(!clock)return;
+	display_frame_disconnect(display);
+	/* Display clients detach their listeners before unregister completes. */
+	assert(!clock->listeners);
+	cancel_work_sync(&clock->work);
+	display->frame_clock=NULL;
+	free(clock);
+}
+
+void display_frame_mode_changed(display_device*display){
+	struct display_frame_clock*clock=display->frame_clock;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	clock->state.generation++;
+	clock->state.source=DISPLAY_FRAME_NONE,clock->state.error=0;
+	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;
+	clock->state.mode_id=display->modes[display->current_mode].id;
+	for(display_frame_listener*l=clock->listeners;l;l=l->next)l->pending=false;
+	frame_advance(clock);
+	queue_work(system_wq,&clock->work);
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}
+
+int display_frame_get(device*dev,display_frame_state*state){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	if(!clock||!state)return ENODEV;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	*state=clock->state;
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	return state->connected?0:ENODEV;
+}
+
+int display_frame_listen(device*dev,display_frame_listener*listener){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	int r=0;
+	if(!clock||!listener||!listener->notify)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(listener->clock)r=EALREADY;
+	else if(clock->stopping)r=ENODEV;
+	else if(clock->count==DISPLAY_FRAME_MAX_LISTENERS)r=ENOSPC;
+	else{
+		listener->clock=clock,listener->next=clock->listeners;
+		listener->pending=false,listener->delivered_event=clock->state.event_sequence;
+		listener->delivered_generation=clock->state.generation;
+		listener->delivered_done=clock->state.done_count;
+		clock->listeners=listener,clock->count++;
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	return r;
+}
+
+void display_frame_unlisten(display_frame_listener*listener){
+	struct display_frame_clock*clock=listener?listener->clock:NULL;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	for(display_frame_listener**at=&clock->listeners;*at;at=&(*at)->next)if(*at==listener){
+		*at=listener->next,clock->count--;
+		break;
+	}
+	listener->clock=NULL,listener->pending=false;
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	flush_work(&clock->work);
+	listener->next=NULL;
+}
+
+int display_frame_request(display_frame_listener*listener,uint64_t generation,uint64_t cookie,uint64_t earliest_ns){
+	struct display_frame_clock*clock=listener?listener->clock:NULL;
+	int r=0;
+	if(!clock)return ENODEV;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(clock->stopping||listener->clock!=clock)r=ENODEV;
+	else if(generation!=clock->state.generation)r=ESTALE;
+	else if(clock->state.error)r=clock->state.error;
+	else{
+		listener->cookie=cookie,listener->earliest_ns=earliest_ns,listener->pending=true;
+		listener->requested_sequence=clock->state.sequence;
+		uint32_t rate=clock->state.rate_millihz;
+		uint64_t delay=rate?MAX(1U,1000000U/rate):33U;
+		if(clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK)delay*=3U;
+		uint64_t now=display_frame_now_ns();
+		if(earliest_ns>now){
+			uint64_t delta=earliest_ns-now;
+			delay=MAX(delay,delta/1000000U+(delta%1000000U!=0));
+		}
+		mod_delayed_work(system_wq,&clock->fallback,delay);
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	return r;
+}
+
+void display_frame_cancel(display_frame_listener*listener,uint64_t cookie){
+	struct display_frame_clock*clock=listener?listener->clock:NULL;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(listener->pending&&listener->cookie==cookie)listener->pending=false;
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}
+
+void display_frame_tick(device*dev,display_frame_source source,uint64_t timestamp_ns){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	if(!clock||(source!=DISPLAY_FRAME_TE&&source!=DISPLAY_FRAME_VBLANK))return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!clock->stopping){
+		uint64_t generation=clock->state.generation;
+		if(timestamp_ns<clock->state.timestamp_ns)clock->state.error=ERANGE;
+		else{
+			frame_sequence(clock);
+			clock->state.source=source,clock->state.timestamp_ns=timestamp_ns,clock->state.error=0;
+		}
+		frame_advance(clock);
+		if(clock->listeners&&(clock->state.error||generation!=clock->state.generation))
+			queue_work(system_wq,&clock->work);
+		for(display_frame_listener*l=clock->listeners;l;l=l->next)if(l->pending){
+			queue_work(system_wq,&clock->work);
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}
+
+void display_frame_done(device*dev,uint64_t timestamp_ns,int error){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!clock->stopping){
+		clock->state.error=error;
+		if(!error)clock->state.done_count++,clock->state.done_ns=timestamp_ns;
+		frame_advance(clock);
+		if(clock->listeners)queue_work(system_wq,&clock->work);
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}

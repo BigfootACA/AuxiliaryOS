@@ -310,6 +310,8 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe)
 	pipe->source_retired = 0;
 	pipe->source_flush = dpu_sources_flush(pipe, pipe->source_mask);
 	pipe->frame_pending = false;
+	if (!pipe->stop_pending)
+		display_crtc_handle_frame_done(&pipe->crtc);
 	return true;
 }
 
@@ -1716,8 +1718,12 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 				complete(&owner->frame_done);
 		}
 		if (dpu_irq_valid(dpu, vblank) && (status[vblank.bank] & BIT(vblank.bit)) &&
-		    !pipe->split_owner)
-			display_crtc_handle_vblank(&pipe->crtc);
+		    !pipe->split_owner) {
+			if (pipe->video_mode)
+				display_crtc_handle_vblank(&pipe->crtc);
+			else
+				display_crtc_handle_te(&pipe->crtc);
+		}
 	}
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];

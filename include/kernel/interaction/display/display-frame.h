@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_INTERACTION_DISPLAY_FRAME_H
+#define KERNEL_INTERACTION_DISPLAY_FRAME_H
+
+#include<kernel/interaction/display/display-core.h>
+
+typedef enum display_frame_source{
+	DISPLAY_FRAME_NONE,
+	DISPLAY_FRAME_VBLANK,
+	DISPLAY_FRAME_TE,
+	DISPLAY_FRAME_SOFTWARE,
+}display_frame_source;
+
+typedef enum display_frame_event{
+	DISPLAY_FRAME_GRANT,
+	DISPLAY_FRAME_DONE,
+	DISPLAY_FRAME_CHANGED,
+	DISPLAY_FRAME_DISCONNECTED,
+	DISPLAY_FRAME_TIMING_LOST,
+}display_frame_event;
+
+typedef struct display_frame_state{
+	uint64_t generation,sequence,event_sequence,timestamp_ns,done_count,done_ns;
+	uint32_t rate_millihz,mode_id;
+	display_frame_source source;
+	int error;
+	bool connected;
+}display_frame_state;
+
+typedef struct display_frame_listener display_frame_listener;
+struct display_frame_listener{
+	display_frame_listener*next;
+	struct display_frame_clock*clock;
+	void(*notify)(display_frame_listener*listener,display_frame_event event,
+		const display_frame_state*state,uint64_t cookie);
+	void*private;
+	uint64_t cookie,earliest_ns,requested_sequence,delivered_event,delivered_done,delivered_generation;
+	bool pending;
+};
+
+/* Callers hold output lifetime; listeners outlive successful unlisten. */
+extern int display_frame_listen(device*dev,display_frame_listener*listener);
+extern void display_frame_unlisten(display_frame_listener*listener);
+extern int display_frame_request(display_frame_listener*listener,uint64_t generation,
+	uint64_t cookie,uint64_t earliest_ns);
+extern void display_frame_cancel(display_frame_listener*listener,uint64_t cookie);
+extern int display_frame_get(device*dev,display_frame_state*state);
+/* IRQ-safe; a timing pulse and completed consumption are separate inputs. */
+extern void display_frame_tick(device*dev,display_frame_source source,uint64_t timestamp_ns);
+extern void display_frame_done(device*dev,uint64_t timestamp_ns,int error);
+extern uint64_t display_frame_now_ns(void);
+
+#endif

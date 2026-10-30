@@ -6,5 +6,7 @@ target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/in
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/edid.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/modes.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/refresh-modes.c.o
+target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/frame.c.o
+target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/frame-bus.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/layers.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/console.c.o

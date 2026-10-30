@@ -547,9 +547,34 @@ out:
 	return result;
 }
 
+static void display_crtc_frame_event(display_crtc*crtc,display_frame_source source,bool done){
+	display_pipeline*pipeline=crtc?crtc->pipeline:NULL;
+	if(!pipeline||!pipeline->initialized)return;
+	uint64_t now=display_frame_now_ns();
+	uintn_t flags=spinlock_lock_irqsave(&pipeline->lock);
+	for(size_t i=0;i<pipeline->output_count;i++){
+		display_output*output=pipeline->outputs[i];
+		if(!output||!output->registered||output->unregistering||output->crtc!=crtc)continue;
+		if(done)display_frame_done(output->dev,now,0);
+		else display_frame_tick(output->dev,source,now);
+	}
+	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+}
+
 void display_crtc_handle_vblank(display_crtc*crtc){
 	if(unlikely(!crtc||!crtc->pipeline||!crtc->pipeline->initialized))return;
 	__atomic_add_fetch(&crtc->vblank_count,1,__ATOMIC_RELAXED);
+	display_crtc_frame_event(crtc,DISPLAY_FRAME_VBLANK,false);
+}
+
+void display_crtc_handle_te(display_crtc*crtc){
+	if(unlikely(!crtc||!crtc->pipeline||!crtc->pipeline->initialized))return;
+	__atomic_add_fetch(&crtc->vblank_count,1,__ATOMIC_RELAXED);
+	display_crtc_frame_event(crtc,DISPLAY_FRAME_TE,false);
+}
+
+void display_crtc_handle_frame_done(display_crtc*crtc){
+	display_crtc_frame_event(crtc,DISPLAY_FRAME_NONE,true);
 }
 
 uint64_t display_crtc_vblank_count(const display_crtc*crtc){

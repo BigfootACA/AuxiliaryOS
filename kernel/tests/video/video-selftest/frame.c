@@ -1,0 +1,403 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"video-selftest-private.h"
+#include"../../../drivers/interaction/display/core/display/frame-private.h"
+#include<kernel/interaction/display/display-endpoint.h>
+#include<kernel/ipc/ipcbus.h>
+#include<stdio.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
+
+typedef struct frame_fixture{
+	display_test_state display;
+	device dev;
+	display_frame_listener listener;
+	display_frame_state state;
+	uint64_t cookie;
+	unsigned grants,done,changed,lost;
+	uint32_t pixels[4];
+	spinlock pipeline_lock;
+	completion entered,release;
+	bool slow,unsafe,irq_seen;
+}frame_fixture;
+
+static void frame_test_event(display_frame_listener*listener,display_frame_event event,
+	const display_frame_state*state,uint64_t cookie){
+	frame_fixture*f=listener->private;
+	if(cpu_get_current()->irq_frame||cpu_get_current()->atomic_depth)f->unsafe=true;
+	if(__atomic_exchange_n(&f->slow,false,__ATOMIC_ACQ_REL)){
+		complete(&f->entered);
+		(void)wait_for_completion_timeout(&f->release,2000);
+	}
+	f->state=*state,f->cookie=cookie;
+	if(event==DISPLAY_FRAME_GRANT)f->grants++;
+	else if(event==DISPLAY_FRAME_DONE)f->done++;
+	else if(event==DISPLAY_FRAME_CHANGED)f->changed++;
+	else if(event==DISPLAY_FRAME_TIMING_LOST)f->lost++;
+}
+
+void test_display_frame_events(void){
+	frame_fixture*f=zalloc(sizeof(*f));
+	display_frame_state before,after;
+	int r;
+	check(f!=NULL,"frame event fixture allocation");
+	if(!f)return;
+	f->dev=(device){.driver=&display_test_driver.driver,.data=&f->display};
+	f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000};
+	f->display.modes[1]=f->display.modes[0];
+	f->display.modes[1].id=1,f->display.modes[1].refresh_millihz=120000;
+	r=display_device_init_private(&f->display.display,&f->dev,f->pixels,sizeof(f->pixels),f->display.modes,2,0);
+	check(!r,"frame clock initializes with a fixed display");
+	if(r){free(f);return;}
+	f->listener.notify=frame_test_event,f->listener.private=f;
+	check(!display_frame_listen(&f->dev,&f->listener)&&!display_frame_get(&f->dev,&before),
+		"frame listener observes a coherent initial snapshot");
+	check(!display_frame_request(&f->listener,before.generation,17,0),"one-shot frame demand accepted");
+	display_frame_done(&f->dev,display_frame_now_ns(),0);
+	flush_work(&f->display.display.frame_clock->work);
+	check(!f->grants&&f->done==1&&!display_frame_get(&f->dev,&after)&&
+		after.sequence==before.sequence&&after.done_count==1,"transfer done does not create a TE opportunity");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==1&&f->cookie==17&&f->state.source==DISPLAY_FRAME_TE&&f->state.done_count==1,
+		"TE grants one frame without inventing another consumption completion");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==1,"timing observers do not redraw without demand");
+	check(!display_frame_request(&f->listener,before.generation,18,0)&&
+		!display_frame_request(&f->listener,before.generation,19,0),"new demand replaces an unserved cookie");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_VBLANK,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==2&&f->cookie==19&&f->state.source==DISPLAY_FRAME_VBLANK,
+		"coalesced demand uses the latest cookie and actual source");
+	check(!display_frame_request(&f->listener,before.generation,20,0),"cancel fixture demand");
+	display_frame_cancel(&f->listener,20);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_VBLANK,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==2,"canceled demand does not render");
+	check(!display_mode_set(&f->dev,1),"fake mode switches through the legacy synchronous API");
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&after)&&after.generation!=before.generation&&
+		after.rate_millihz==120000&&f->changed==1,"mode change invalidates predictions and publishes the new budget");
+	check(display_frame_request(&f->listener,before.generation,21,0)==ESTALE,
+		"old generation demand is rejected");
+	display_frame_done(&f->dev,display_frame_now_ns(),EIO);
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->lost==1&&f->state.error==EIO,"consumption error remains observable without a fake frame");
+	uintn_t flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.sequence=UINT64_MAX;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,flags);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&before)&&before.sequence==1&&before.generation!=after.generation,
+		"counter wrap creates a new generation instead of signed sequence comparisons");
+	display_frame_unlisten(&f->listener);
+	check(!f->listener.clock,"unsubscribe drains callback lifetime");
+	check(!display_device_unregister(&f->display.display),"frame clock tears down with the fake output");
+	free(f);
+}
+
+static int frame_test_call(ipcbus_kconn*conn,const char*path,const char*method,
+	uint64_t client,uint64_t generation,void*reply,size_t capacity,size_t*length,int*status){
+	uint64_t storage[128];
+	ipcbus_writer w;
+	const void*data;
+	size_t size;
+	ipcbus_writer_init(&w,storage,sizeof(storage));
+	ipcbus_write_map_begin(&w);
+#define NUMBER(_key,_value) do{ipcbus_write_key(&w,_key);ipcbus_write_int(&w,(int64_t)(_value));}while(0)
+	NUMBER("version",1);
+	NUMBER("client",client);
+	NUMBER("generation",generation);
+	NUMBER("cookie",77);
+	NUMBER("earliest_ns",0);
+#undef NUMBER
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&size);
+	if(!r)r=ipcbus_kconn_call(conn,path,method,data,size,reply,capacity,length,status,1000);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool frame_test_irq(unsigned irq,void*private){
+	frame_fixture*f=private;
+	(void)irq;
+	uintn_t flags=spinlock_lock_irqsave(&f->pipeline_lock);
+	f->irq_seen=cpu_get_current()->irq_frame&&!irq_enabled();
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	display_frame_done(&f->dev,display_frame_now_ns(),0);
+	spinlock_unlock_irqrestore(&f->pipeline_lock,flags);
+	return true;
+}
+
+static bool frame_test_raise(irq_domain*domain){
+	cpu_context frame={0};
+	uintn_t flags=irq_save();
+	cpu*c=cpu_get_current();
+	cpu_context*outer=c->irq_frame;
+	c->irq_frame=&frame;
+	bool handled=irq_dispatch_domain(domain,0,0);
+	c->irq_frame=outer;
+	irq_restore(flags);
+	return handled;
+}
+
+static __attribute__((noinline)) void frame_test_irq_delivery(frame_fixture*f,ipcbus_kconn*conn){
+	enum{FRAME_QUEUE_SENDS=400,FRAME_BATCH=16};
+	irq_chip chip={.name="display-frame-test"};
+	irq_domain*domain=irq_domain_create("display-frame-test",f,0,1,&chip,NULL,f,NULL,0);
+	unsigned irq=IRQ_SPURIOUS;
+	bool registered=false;
+	check(domain!=NULL,"create frame IRQ test domain");
+	if(!domain)return;
+	int r=irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq);
+	if(!r){r=irq_register(irq,frame_test_irq,f,"display-frame-test");registered=!r;}
+	check(!r,"register frame pulse IRQ action");
+	if(r)goto out;
+	irq_enable(irq);
+	spinlock_init(&f->pipeline_lock);
+	completion_init(&f->entered,"frame-slow-entered");
+	completion_init(&f->release,"frame-slow-release");
+	f->listener.notify=frame_test_event,f->listener.private=f;
+	check(!display_frame_listen(&f->dev,&f->listener),"attach slow frame callback");
+	f->slow=true;
+	check(frame_test_raise(domain)&&f->irq_seen,"tick and done return from IRQ holding the pipeline lock");
+	check(!wait_for_completion_timeout(&f->entered,1000),"slow callback begins on a worker");
+	unsigned calls=f->done+f->grants;
+	check(frame_test_raise(domain)&&calls==f->done+f->grants,
+		"second IRQ completes while callback sleeps without inline delivery");
+	complete(&f->release);
+	flush_work(&f->display.display.frame_clock->work);
+	f->slow=false;
+	check(!f->unsafe,"callback executes outside IRQ and atomic context");
+	display_frame_unlisten(&f->listener);
+	for(unsigned i=0;i<FRAME_QUEUE_SENDS;i++){
+		(void)frame_test_raise(domain);
+		flush_work(&f->display.display.frame_clock->work);
+	}
+	size_t events=0,lost_count=0;
+	struct ipcbus_recv_ent entries[FRAME_BATCH];
+	uint32_t releases[FRAME_BATCH];
+	size_t count=0;
+	for(;;){
+		r=ipcbus_kconn_recv(conn,NULL,0,entries,FRAME_BATCH,0,&count);
+		if(r||!count)break;
+		size_t nrelease=0;
+		for(size_t i=0;i<count;i++){
+			if(entries[i].type==IPCBUS_MSG_EVENT)events++;
+			if(entries[i].type==IPCBUS_MSG_LOST)lost_count+=(size_t)entries[i].arg;
+			if(entries[i].handle)releases[nrelease++]=entries[i].handle;
+		}
+		if(nrelease)(void)ipcbus_kconn_recv(conn,releases,nrelease,NULL,0,0,&count);
+	}
+	check(r==EAGAIN&&events&&lost_count&&events+lost_count>=FRAME_QUEUE_SENDS,
+		"non-reading display subscriber reports loss while IRQ and worker keep progressing");
+	display_frame_state state;
+	check(!display_frame_get(&f->dev,&state),"snapshot remains available after channel loss");
+	f->listener.notify=frame_test_event,f->listener.private=f;
+	check(!display_frame_listen(&f->dev,&f->listener)&&
+		!display_frame_request(&f->listener,state.generation,99,0),"arm missing hardware timing timeout");
+	uintn_t flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=0;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,flags);
+	mod_delayed_work(system_wq,&f->display.display.frame_clock->fallback,1);
+	for(unsigned i=0;i<100;i++){
+		if(display_frame_get(&f->dev,&state)||state.error)break;
+		task_msleep(1);
+	}
+	flush_work(&f->display.display.frame_clock->work);
+	check(state.error==ETIMEDOUT&&f->lost&&
+		display_frame_request(&f->listener,state.generation,100,0)==ETIMEDOUT,
+		"missing hardware pulses report timeout without fabricating a grant");
+	display_frame_unlisten(&f->listener);
+out:
+	if(registered){irq_disable(irq);(void)irq_unregister_handler(irq,frame_test_irq,f);}
+	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
+	(void)irq_domain_remove(domain);
+}
+
+typedef struct frame_race{
+	ipcbus_kconn*conn;
+	char path[96];
+	uint64_t client,generation;
+	completion go,ready;
+	unsigned failures,opens,requests,closes;
+	bool loss;
+}frame_race;
+
+static bool frame_race_status(int r,int status){
+	return !r?(!status||status==-ENODEV||status==-ENOENT||status==-ECONNRESET):
+		r==ENODEV||r==ENOENT||r==ECONNRESET;
+}
+
+static int frame_race_worker(void*private){
+	frame_race*race=private;
+	uint64_t reply[256];
+	size_t length;
+	int status=0,r;
+	complete(&race->ready);
+	(void)wait_for_completion(&race->go);
+	if(race->loss){ipcbus_kconn_destroy(race->conn);return 0;}
+	r=frame_test_call(race->conn,race->path,"RequestFrame",race->client,race->generation,
+		reply,sizeof(reply),&length,&status);
+	if(!frame_race_status(r,status))race->failures++;
+	else race->requests++;
+	r=frame_test_call(race->conn,race->path,"Close",race->client,race->generation,
+		reply,sizeof(reply),&length,&status);
+	if(!frame_race_status(r,status))race->failures++;
+	else race->closes++;
+	for(unsigned i=0;i<8;i++){
+		ipcbus_kconn*conn=NULL;
+		if(ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn)){race->failures++;break;}
+		r=frame_test_call(conn,race->path,"Open",0,0,reply,sizeof(reply),&length,&status);
+		if(!frame_race_status(r,status))race->failures++;
+		else race->opens++;
+		ipcbus_kconn_destroy(conn);
+	}
+	return 0;
+}
+
+static task*frame_race_start(frame_race*race){
+	completion_init(&race->go,"frame-race-go");
+	completion_init(&race->ready,"frame-race-ready");
+	task*worker=task_create_kernel_ex("frame-client-race",frame_race_worker,race,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+void test_display_frame_unplug(void){
+	unsigned completed=0;
+	for(unsigned round=0;round<24;round++){
+		frame_fixture*f=zalloc(sizeof(*f));
+		ipcbus_kconn*conn=NULL;
+		ipcbus_ksub*sub=NULL;
+		task*workers[2]={0};
+		frame_race race[2]={0};
+		display_record record;
+		uint64_t reply[256];
+		size_t length=0;
+		int status=0,r;
+		bool registered=false;
+		if(!f){check(false,"allocate hot-unplug race output");break;}
+		f->dev=(device){.driver=&display_test_driver.driver,.data=&f->display};
+		f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
+			.format=FORMAT_BGRA8888,.refresh_millihz=60000};
+		r=display_device_init(&f->display.display,&f->dev,f->pixels,sizeof(f->pixels),f->display.modes,1,0);
+		if(r)goto cleanup;
+		registered=true;
+		r=display_endpoint_record_get(f->display.display.endpoint,&record);
+		snprintf(race[0].path,sizeof(race[0].path),"/kernel/display/output%llu",(unsigned long long)record.id);
+		if(!r)r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn);
+		/* The subscription pins the connection until both racing users join. */
+		if(!r)r=ipcbus_kconn_subscribe(conn,race[0].path,"events",1,&sub);
+		if(!r)r=frame_test_call(conn,race[0].path,"Open",0,0,reply,sizeof(reply),&length,&status);
+		int64_t client=0,generation=0;
+		ipcbus_view value=ipcbus_view_root(reply,length,NULL);
+		if(!r&&(status||!ipcbus_view_int(ipcbus_view_get(value,"client"),&client)||
+			!ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation)))r=EIO;
+		if(r)goto cleanup;
+		race[0].conn=conn,race[0].client=(uint64_t)client,race[0].generation=(uint64_t)generation;
+		r=frame_test_call(conn,race[0].path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
+			reply,sizeof(reply),&length,&status);
+		if(r||status){r=r?:EIO;goto cleanup;}
+		display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+		display_frame_done(&f->dev,display_frame_now_ns(),0);
+		race[1]=race[0],race[1].loss=true;
+		for(unsigned i=0;i<2;i++){
+			workers[i]=frame_race_start(&race[i]);
+			if(!workers[i]||wait_for_completion_timeout(&race[i].ready,1000)){r=EIO;break;}
+		}
+		for(unsigned i=0;i<2;i++)if(workers[i])complete(&race[i].go);
+		if(round&1U)task_yield();
+		r=display_device_unregister(&f->display.display)?:r;
+		registered=f->display.display.registered;
+cleanup:
+		for(unsigned i=0;i<2;i++)if(workers[i]){
+			complete(&race[i].go);
+			int joined;
+			do{joined=task_join(workers[i],NULL);}while(joined==EINTR);
+			if(joined)r=joined;
+		}
+		if(!workers[1])ipcbus_kconn_destroy(conn);
+		ipcbus_ksub_destroy(sub);
+		if(registered)(void)display_device_unregister(&f->display.display);
+		if(!r&&!race[0].failures&&race[0].opens==8&&race[0].requests&&race[0].closes&&
+			!f->display.display.frame_clock&&!f->display.display.endpoint)completed++;
+		else check(false,"hot-unplug drains request close bus-loss and open racers");
+		memset(f,0xa5,sizeof(*f));
+		free(f);
+	}
+	check(completed==24,"repeated hot-unplug drains every client and callback before freeing output");
+}
+
+void test_display_frame_bus(void){
+	frame_fixture*f=zalloc(sizeof(*f));
+	ipcbus_kconn*conn=NULL,*foreign=NULL;
+	ipcbus_ksub*subscription=NULL;
+	display_record record;
+	uint64_t reply[256];
+	char path[96];
+	size_t length=0,count=0;
+	int r,status=0;
+	int64_t client=0,generation=0;
+	check(f!=NULL,"frame bus fixture allocation");
+	if(!f)return;
+	f->dev=(device){.driver=&display_test_driver.driver,.data=&f->display};
+	f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000};
+	r=display_device_init(&f->display.display,&f->dev,f->pixels,sizeof(f->pixels),f->display.modes,1,0);
+	check(!r,"public fake output publishes its display bus object");
+	if(r){free(f);return;}
+	r=display_endpoint_record_get(f->display.display.endpoint,&record);
+	snprintf(path,sizeof(path),"/kernel/display/output%llu",(unsigned long long)record.id);
+	if(!r)r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn);
+	if(!r)r=ipcbus_kconn_create(65536,&foreign);
+	if(!r)r=ipcbus_kconn_subscribe(conn,path,"events",1,&subscription);
+	check(!r,"frame event channel uses the ipcbus transport");
+	if(r)goto out;
+	r=frame_test_call(conn,path,"Open",0,0,reply,sizeof(reply),&length,&status);
+	ipcbus_view value=ipcbus_view_root(reply,length,NULL);
+	check(!r&&!status&&ipcbus_view_int(ipcbus_view_get(value,"client"),&client)&&
+		ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation),"versioned Open returns scoped client and generation");
+	if(r||status)goto out;
+	r=frame_test_call(foreign,path,"GetState",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	check(!r&&status==-ENOENT,"another bus cannot use a frame client handle");
+	r=frame_test_call(conn,path,"GetState",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	value=ipcbus_view_root(reply,length,NULL);
+	int64_t rate=0;
+	check(!r&&!status&&ipcbus_view_int(ipcbus_view_get(value,"current_rate"),&rate)&&rate==60000,
+		"GetState exposes actual fixed rate through ipcbus");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	check(!r&&!status,"RequestFrame accepts demand on its own bus");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	struct ipcbus_recv_ent ent;
+	for(unsigned i=0;i<4;i++){
+		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&count);
+		if(r||!count||ent.type==IPCBUS_MSG_EVENT)break;
+		uint32_t release=ent.handle;
+		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	}
+	check(!r&&count==1&&ent.type==IPCBUS_MSG_EVENT,"TE scheduling grant reaches the events channel");
+	if(!r&&count){
+		value=ipcbus_kconn_value(conn,&ent);
+		int64_t cookie=0;
+		check(ipcbus_view_int(ipcbus_view_get(value,"cookie"),&cookie)&&cookie==77,
+			"event preserves its one-shot demand cookie");
+		uint32_t release=ent.handle;
+		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	}
+	frame_test_irq_delivery(f,conn);
+out:
+	ipcbus_ksub_destroy(subscription);
+	ipcbus_kconn_destroy(conn);
+	ipcbus_kconn_destroy(foreign);
+	check(!display_device_unregister(&f->display.display),"bus disconnect and hotplug drain their listener lifetime");
+	free(f);
+}

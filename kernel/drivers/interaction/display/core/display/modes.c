@@ -5,6 +5,7 @@
 
 #include"display-core.h"
 #include"endpoint-private.h"
+#include"frame-private.h"
 
 int display_mode_get(device*dev,size_t index,display_mode*mode){
 	int r=0;
@@ -109,7 +110,10 @@ int display_mode_set(device*dev,size_t index){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
-	if(mode_generation)display_endpoint_mode_changed(display,index,mode_generation);
+	if(mode_generation){
+		display_frame_mode_changed(display);
+		display_endpoint_mode_changed(display,index,mode_generation);
+	}
 	display_clients_schedule(display);
 	return r;
 }
