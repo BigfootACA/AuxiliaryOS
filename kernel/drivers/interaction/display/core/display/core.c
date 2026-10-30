@@ -6,6 +6,7 @@
 #include"display-core.h"
 #include"endpoint-private.h"
 #include"frame-private.h"
+#include"present-private.h"
 #include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
@@ -1290,6 +1291,7 @@ int display_device_unregister(display_device*display){
 		display_clients_pending_clear(display);
 		display_frame_disconnect(display);
 		display_frame_bus_remove(dev);
+		display_present_destroy(display);
 		display_frame_destroy(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();

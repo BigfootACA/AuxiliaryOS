@@ -1436,12 +1436,20 @@ static int dpu_crtc_flush(display_crtc *crtc)
 	return r;
 }
 
+static int dpu_crtc_wait(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+
+	return pipe ? dpu_wait_for_frame(pipe) : EINVAL;
+}
+
 const display_crtc_ops dpu_crtc_ops = {
 	.mode_valid = dpu_crtc_mode_valid,
 	.atomic_enable = dpu_crtc_enable,
 	.atomic_disable = dpu_crtc_disable,
 	.atomic_disable_checked = dpu_crtc_disable_checked,
 	.atomic_flush = dpu_crtc_flush,
+	.atomic_wait = dpu_crtc_wait,
 	.handoff = &dpu_crtc_handoff_ops,
 };
 

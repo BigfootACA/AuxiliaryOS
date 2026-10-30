@@ -13,6 +13,8 @@ static int video_selftest(void){
 	test_display_frame_events();
 	test_display_frame_bus();
 	test_display_frame_unplug();
+	test_display_present();
+	test_display_present_bus();
 	test_display_software_layers();
 	test_display_hardware_layers();
 	test_display_primary_scanout();

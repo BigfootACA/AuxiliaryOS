@@ -249,6 +249,9 @@ static int display_output_stop_locked(display_output *output, bool checked)
 		output->encoder->enabled = false;
 	if (changed)
 		output->generation++;
+	if(output->plane&&output->plane->ops&&output->plane->ops->disable_checked&&
+		output->crtc&&output->crtc->ops&&output->crtc->ops->atomic_disable_checked)
+		display_present_quiesced(output->dev);
 	return 0;
 }
 
@@ -957,6 +960,7 @@ const display_ops display_pipeline_ops={
 	.compose=display_pipeline_compose,
 	.flush=display_pipeline_flush,
 	.get_refresh_modes=display_pipeline_refresh_modes,
+	.present=display_pipeline_present,
 	.handoff=&display_pipeline_handoff_ops,
 };
 

@@ -269,6 +269,7 @@ static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	gfx2d_op fill={.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff13579b}};
 	gfx2d_op copy={.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}};
 	uint64_t first=0,second=0,last=0;
+	display_fence*producer=NULL,*failed_fence=NULL;
 	if(!a||!b){check(false,"gfx2d creates independent queues");goto out;}
 	completion_reinit(&t->entered),completion_reinit(&t->release);
 	__atomic_store_n(&t->gate,true,__ATOMIC_RELEASE);
@@ -280,19 +281,28 @@ static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	check(!r&&first==1&&second==1&&last==2&&
 		gfx2d_wait(a,first,0)==ETIMEDOUT&&gfx2d_wait(b,second,1)==ETIMEDOUT,
 		"gfx2d asynchronous submit and cross-queue waits do not signal early");
+	check(!r&&!gfx2d_queue_fence(a,first,&producer)&&
+		display_fence_wait(producer,0)==EAGAIN,
+		"exported producer fences wait for actual execution");
+	check(gfx2d_queue_fence(a,last+1,&failed_fence)==EINVAL&&!failed_fence,
+		"producer fence export rejects an unsubmitted timeline point");
 	complete_all(&t->release);
 	check(!r&&!gfx2d_wait(a,last,2000)&&!gfx2d_wait(b,second,0)&&
 		((uint8_t*)dst->cpu)[1]==0x13&&((uint8_t*)src->cpu)[1]==0x24,
 		"gfx2d preserves A1 to B1 to A2 ordering and copies submitted commands");
 	/* A dependent submission retains its BOs and its acquire queue. */
 	gfx2d_queue_destroy(a),a=NULL;
+	check(!display_fence_wait(producer,1000),"producer fence survives its queue destruction");
 	check(!gfx2d_wait(b,second,0),"gfx2d completed points survive acquire queue destruction");
 	t->error=EIO;
 	r=gfx2d_submit(b,&copy,1,NULL,0,&last);
 	check(!r&&gfx2d_wait(b,last,2000)==EIO&&gfx2d_wait(b,second,0)==0&&
 		gfx2d_submit(b,&copy,1,NULL,0,&first)==EIO,"gfx2d signals execution errors without changing earlier results");
+	check(!r&&!gfx2d_queue_fence(b,last,&failed_fence)&&display_fence_wait(failed_fence,0)==EIO,
+		"exporting an already failed producer preserves its error");
 	t->error=0;
 out:
+	display_fence_put(producer),display_fence_put(failed_fence);
 	gfx2d_queue_destroy(a);
 	gfx2d_queue_destroy(b);
 }

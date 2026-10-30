@@ -4,6 +4,8 @@
 
 #include<kernel/interaction/display/display.h>
 
+extern int display_pipeline_present(device*dev,gfx_bo*bo,const area*damage,display_frame_state*state,bool*retained);
+
 extern int display_output_timing_check(const display_timing*mode);
 extern int display_pipeline_reserve(display_pipeline*pipeline,size_t required);
 extern int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*mode);

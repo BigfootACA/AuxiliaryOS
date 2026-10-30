@@ -64,7 +64,6 @@ static int call(frame_test*test,const char*path,const char*method,ipcbus_result*
 	ipcbus_writer_init(&w,storage,sizeof(storage));
 	ipcbus_write_map_begin(&w);
 #define NUMBER(_name,_value) do{ipcbus_write_key(&w,_name);ipcbus_write_int(&w,(int64_t)(_value));}while(0)
-	NUMBER("version",1);
 	NUMBER("client",test->client);
 	NUMBER("generation",test->generation);
 	NUMBER("cookie",test->cookie);

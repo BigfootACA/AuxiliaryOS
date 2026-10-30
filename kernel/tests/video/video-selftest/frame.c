@@ -108,7 +108,6 @@ static int frame_test_call(ipcbus_kconn*conn,const char*path,const char*method,
 	ipcbus_writer_init(&w,storage,sizeof(storage));
 	ipcbus_write_map_begin(&w);
 #define NUMBER(_key,_value) do{ipcbus_write_key(&w,_key);ipcbus_write_int(&w,(int64_t)(_value));}while(0)
-	NUMBER("version",1);
 	NUMBER("client",client);
 	NUMBER("generation",generation);
 	NUMBER("cookie",77);
@@ -360,7 +359,7 @@ void test_display_frame_bus(void){
 	r=frame_test_call(conn,path,"Open",0,0,reply,sizeof(reply),&length,&status);
 	ipcbus_view value=ipcbus_view_root(reply,length,NULL);
 	check(!r&&!status&&ipcbus_view_int(ipcbus_view_get(value,"client"),&client)&&
-		ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation),"versioned Open returns scoped client and generation");
+		ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation),"Open returns scoped client and generation");
 	if(r||status)goto out;
 	r=frame_test_call(foreign,path,"GetState",(uint64_t)client,(uint64_t)generation,
 		reply,sizeof(reply),&length,&status);

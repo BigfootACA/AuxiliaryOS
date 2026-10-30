@@ -33,6 +33,15 @@ static gfx_bo*window_gfx_bo_find(window_client*client,uint32_t id){
 	return NULL;
 }
 
+int window_gfx2d_bo_ref(window_client*client,uint32_t id,gfx_bo**result){
+	if(client->closing||client->closed)return ENODEV;
+	gfx_bo*bo=window_gfx_bo_find(client,id);
+	if(!bo)return ENOENT;
+	gfx_bo_get(bo);
+	*result=bo;
+	return 0;
+}
+
 static int window_gfx_bo_add(window_request*request,bool import){
 	window_client*client=request->client;
 	struct window_gfx2d*g;

@@ -20,6 +20,7 @@ typedef struct gfx2d_engine gfx2d_engine;
 typedef struct gfx2d_ops gfx2d_ops;
 typedef struct gfx2d_binding gfx2d_binding;
 typedef struct gfx_bo_mapping gfx_bo_mapping;
+struct display_fence;
 
 struct gfx_bo{
 	uint32_t width,height;
@@ -123,6 +124,7 @@ extern int gfx2d_submit(gfx2d_queue*queue,const gfx2d_op*ops,size_t count,
 	gfx2d_queue*acquire,uint64_t point,uint64_t*release);
 /* Milliseconds: -1 forever, 0 poll. Failed queues keep their first error. */
 extern int gfx2d_wait(gfx2d_queue*queue,uint64_t seq,int timeout);
+extern int gfx2d_queue_fence(gfx2d_queue*queue,uint64_t seq,struct display_fence**fence);
 extern void gfx2d_queue_stats(gfx2d_queue*queue,uint64_t*hardware,uint64_t*software);
 
 #endif

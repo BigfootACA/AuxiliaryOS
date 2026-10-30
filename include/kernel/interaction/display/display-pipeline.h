@@ -104,6 +104,7 @@ struct display_crtc_ops{
 	/* Failure leaves ownership with the caller so stop can be retried. */
 	int (*atomic_disable_checked)(display_crtc *crtc);
 	int(*atomic_flush)(display_crtc*crtc);
+	int(*atomic_wait)(display_crtc*crtc);
 	/* Optional native scanout of a retained framebuffer at machine handoff. */
 	const display_crtc_handoff_ops*handoff;
 };

@@ -74,6 +74,8 @@ extern void test_display_refresh_modes(void);
 extern void test_display_frame_events(void);
 extern void test_display_frame_bus(void);
 extern void test_display_frame_unplug(void);
+extern void test_display_present(void);
+extern void test_display_present_bus(void);
 extern void test_display_hardware_layers(void);
 extern void test_display_owned_layer(void);
 void test_blit2d_engine(void);

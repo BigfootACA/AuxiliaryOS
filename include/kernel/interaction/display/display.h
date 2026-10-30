@@ -7,6 +7,7 @@
 #include<kernel/interaction/display/display-links.h>
 #include<kernel/interaction/display/display-refresh.h>
 #include<kernel/interaction/display/display-frame.h>
+#include<kernel/interaction/display/display-present.h>
 #include<kernel/interaction/display/blit2d.h>
 
 #endif

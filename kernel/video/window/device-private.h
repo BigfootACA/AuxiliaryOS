@@ -159,6 +159,7 @@ extern int window_method_gfx2d_check(window_request*request);
 extern int window_method_gfx2d_info(window_request*request);
 extern int window_method_gfx2d_wait(window_request*request);
 extern void window_gfx2d_close(window_client*client);
+extern int window_gfx2d_bo_ref(window_client*client,uint32_t id,gfx_bo**result);
 extern int window_gfx2d_register(window_device*windowdev);
 extern void window_gfx2d_unregister(window_device*windowdev);
 

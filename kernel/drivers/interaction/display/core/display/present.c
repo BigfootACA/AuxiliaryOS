@@ -1,0 +1,373 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"display-core.h"
+#include"endpoint-private.h"
+#include"present-private.h"
+
+struct display_present{
+	display_present*next;
+	display_present_queue*queue;
+	gfx_bo*bo;
+	display_fence*acquire,*present,*release;
+	display_fence_callback producer;
+	work_struct producer_work;
+	area damage;
+	uint64_t id,cookie,generation,target,eligible;
+	unsigned refs;
+	int cancel_error;
+	bool submitted,missed,debt;
+};
+
+struct display_present_queue{
+	spinlock lock;
+	display_endpoint*endpoint;
+	display_frame_listener listener;
+	display_frame_state clock;
+	workqueue*wq;
+	work_struct work;
+	display_present*head,*tail,*active,*quarantine,*inflight,*producers;
+	uint64_t next_id,quiescence,observed_quiescence;
+	unsigned count,refs,debt;
+	int error;
+	bool closing;
+};
+
+void display_present_get(display_present*p){
+	if(p)__atomic_add_fetch(&p->refs,1,__ATOMIC_RELAXED);
+}
+
+void display_present_queue_put(display_present_queue*q){
+	if(q&&!__atomic_sub_fetch(&q->refs,1,__ATOMIC_ACQ_REL)){
+		display_endpoint_put(q->endpoint);
+		free(q);
+	}
+}
+
+void display_present_put(display_present*p){
+	if(!p||__atomic_sub_fetch(&p->refs,1,__ATOMIC_ACQ_REL))return;
+	gfx_bo_put(p->bo);
+	display_fence_put(p->acquire);
+	display_fence_put(p->present);
+	display_fence_put(p->release);
+	display_present_queue_put(p->queue);
+	free(p);
+}
+
+display_fence*display_present_fence(display_present*p,bool release){
+	display_fence*fence=p?(release?p->release:p->present):NULL;
+	display_fence_get(fence);
+	return fence;
+}
+
+uint64_t display_present_id(display_present*p){return p?p->id:0;}
+uint64_t display_present_cookie(display_present*p){return p?p->cookie:0;}
+bool display_present_missed(display_present*p){return p&&__atomic_load_n(&p->missed,__ATOMIC_ACQUIRE);}
+
+static void present_signal(display_present*p,bool release,int error,const display_frame_state*clock){
+	display_fence_state state={.error=error,.generation=p->generation};
+	if(clock){
+		state.sequence=clock->sequence,state.source=clock->source;
+		state.timestamp_ns=release||error?display_frame_now_ns():clock->done_ns;
+	}
+	if(!display_fence_signal(release?p->release:p->present,&state)&&release){
+		gfx_bo*bo=__atomic_exchange_n(&p->bo,NULL,__ATOMIC_ACQ_REL);
+		gfx_bo_put(bo);
+	}
+}
+
+static bool present_produced(display_present*p,int*error){
+	display_fence_state state={.complete=true};
+	if(p->acquire)display_fence_get_state(p->acquire,&state);
+	*error=state.error;
+	return state.complete;
+}
+
+static void present_cancelled(display_present*p,int error){
+	int producer_error;
+	display_present_queue*q=p->queue;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	bool produced=present_produced(p,&producer_error);
+	q->count--;
+	if(!produced){
+		p->debt=true,q->debt++,p->next=q->producers,q->producers=p;
+	}
+	__atomic_store_n(&p->cancel_error,error,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	present_signal(p,false,error,NULL);
+	if(produced)present_signal(p,true,producer_error,NULL);
+}
+
+static void present_producer_work(work_struct*work){
+	display_present*p=container_of_work(work,display_present,producer_work);
+	display_present_queue*q=p->queue;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	int error=p->cancel_error,producer_error;
+	if(p->debt){
+		for(display_present**at=&q->producers;*at;at=&(*at)->next)if(*at==p){*at=p->next;break;}
+		p->debt=false,p->next=NULL,q->debt--;
+	}
+	if(!q->closing)queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(error){
+		(void)present_produced(p,&producer_error);
+		present_signal(p,true,producer_error,NULL);
+	}
+	display_present_put(p);
+}
+
+static void present_producer_signal(display_fence_callback*callback){
+	display_present*p=container_of(callback,display_present,producer);
+	queue_work(system_wq,&p->producer_work);
+}
+
+static int present_commit(display_present*p,display_frame_state*state,bool*entered){
+	display_access access;
+	*entered=false;
+	int r=display_endpoint_access_begin(p->queue->endpoint,&access);
+	if(r)return r;
+	display_device*display=access.device->data;
+	const display_driver*driver=(const display_driver*)access.device->driver;
+	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
+	if(display->unregistering)r=ENODEV;
+	else if(access.screen->changing||access.screen->flushing||display->composing)r=EAGAIN;
+	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;
+	else access.screen->flushing=true,access.screen->flush_nonblocking=false;
+	spinlock_unlock_irqrestore(&access.screen->lock,flags);
+	if(!r){
+		r=display_frame_get(access.device,state);
+		if(!r&&state->generation!=p->generation)r=ESTALE;
+		if(!r){
+			r=driver->ops->present(access.device,p->bo,&p->damage,state,entered);
+		}
+		flags=spinlock_lock_irqsave(&access.screen->lock);
+		access.screen->flushing=false;
+		spinlock_unlock_irqrestore(&access.screen->lock,flags);
+	}
+	display_endpoint_access_end(&access);
+	return r;
+}
+
+static void present_work(work_struct*work){
+	display_present_queue*q=container_of_work(work,display_present_queue,work);
+	for(;;){
+		display_present*p,*retired=NULL;
+		int error=0;
+		uintn_t flags=spinlock_lock_irqsave(&q->lock);
+		if(q->observed_quiescence!=q->quiescence){
+			q->observed_quiescence=q->quiescence;
+			retired=q->active?:q->quarantine;
+			if(q->active)q->active=NULL;
+			else q->quarantine=NULL;
+			if(retired)q->count--;
+			if(q->active||q->quarantine)q->observed_quiescence--;
+		}
+		p=q->head;
+		if(retired){
+			spinlock_unlock_irqrestore(&q->lock,flags);
+			present_signal(retired,true,0,NULL);
+			display_present_put(retired);
+			continue;
+		}
+		if(!p){spinlock_unlock_irqrestore(&q->lock,flags);return;}
+		if(q->closing)error=ENODEV;
+		else if(!q->clock.connected)error=ENODEV;
+		else if(p->generation!=q->clock.generation)error=ESTALE;
+		else error=q->error;
+		if(!error&&!present_produced(p,&error)){
+			spinlock_unlock_irqrestore(&q->lock,flags);
+			return;
+		}
+		if(!error&&q->clock.sequence<p->eligible){
+			int r=display_frame_request(&q->listener,p->generation,p->id,0);
+			if(r){
+				q->error=r;
+				spinlock_unlock_irqrestore(&q->lock,flags);
+				continue;
+			}
+			spinlock_unlock_irqrestore(&q->lock,flags);
+			return;
+		}
+		q->head=p->next;
+		if(!q->head)q->tail=NULL;
+		p->next=NULL,p->submitted=!error;
+		if(!error)q->inflight=p;
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		if(error){
+			present_cancelled(p,error);
+			display_present_put(p);
+			continue;
+		}
+		display_frame_state state={0};
+		bool entered=false;
+		error=present_commit(p,&state,&entered);
+		flags=spinlock_lock_irqsave(&q->lock);
+		q->inflight=NULL;
+		if(error==EAGAIN&&!entered){
+			p->submitted=false,p->next=q->head,q->head=p;
+			if(!q->tail)q->tail=p;
+			p->eligible=q->clock.sequence+1;
+			spinlock_unlock_irqrestore(&q->lock,flags);
+			continue;
+		}
+		if(error){
+			if(entered)q->error=error,q->quarantine=p;
+		}else{
+			retired=q->active,q->active=p;
+			if(retired)q->count--;
+			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
+			if(q->head&&q->head->eligible<=state.sequence)q->head->eligible=state.sequence+1;
+		}
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		if(error&&!entered){
+			present_cancelled(p,error);
+			display_present_put(p);
+			continue;
+		}
+		present_signal(p,false,error,&state);
+		if(retired){
+			present_signal(retired,true,0,&state);
+			display_present_put(retired);
+		}
+	}
+}
+
+static void present_frame(display_frame_listener*listener,display_frame_event event,
+	const display_frame_state*state,uint64_t cookie){
+	display_present_queue*q=listener->private;
+	(void)cookie;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	q->clock=*state;
+	if(event==DISPLAY_FRAME_CHANGED&&!q->quarantine)q->error=0;
+	if(event==DISPLAY_FRAME_TIMING_LOST)q->error=state->error?:EIO;
+	if(!q->closing)queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+}
+
+display_present_queue*display_present_queue_get(display_endpoint*endpoint){
+	display_access access;
+	int r=display_endpoint_access_begin(endpoint,&access);
+	if(r){errno=r;return NULL;}
+	display_device*display=display_from_device(access.device);
+	display_present_queue*q=display->present_queue;
+	if(!q){
+		q=zalloc(sizeof(*q));
+		if(!q)goto out;
+		q->endpoint=display_endpoint_ref(endpoint),q->refs=1,q->next_id=1;
+		spinlock_init(&q->lock);
+		INIT_WORK(&q->work,present_work);
+		q->listener.notify=present_frame,q->listener.private=q;
+		q->wq=alloc_ordered_workqueue("display-present",0);
+		r=q->wq?display_frame_listen(access.device,&q->listener):ENOMEM;
+		if(r){
+			if(q->wq)destroy_workqueue(q->wq);
+			display_present_queue_put(q);
+			q=NULL,errno=r;
+			goto out;
+		}
+		(void)display_frame_get(access.device,&q->clock);
+		display->present_queue=q;
+	}
+	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
+out:
+	display_endpoint_access_end(&access);
+	return q;
+}
+
+int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo,const area*damage,
+	display_fence*acquire,uint64_t target_sequence,uint64_t cookie,display_present**out){
+	if(!q||!bo||!damage||!out)return EINVAL;
+	display_present*p=zalloc(sizeof(*p));
+	if(!p)return ENOMEM;
+	p->present=display_fence_create(),p->release=display_fence_create();
+	if(!p->present||!p->release){
+		display_fence_put(p->present),display_fence_put(p->release);
+		free(p);
+		return ENOMEM;
+	}
+	p->refs=1,p->queue=q,p->generation=generation,p->cookie=cookie,p->damage=*damage;
+	p->bo=bo,p->acquire=acquire;
+	gfx_bo_get(bo),display_fence_get(acquire);
+	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
+	INIT_WORK(&p->producer_work,present_producer_work);
+	p->producer.signal=present_producer_signal;
+	int r=0;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(q->closing||!q->clock.connected)r=ENODEV;
+	else if(generation!=q->clock.generation)r=ESTALE;
+	else if(q->error)r=q->error;
+	else if(q->count+q->debt>=2)r=EAGAIN;
+	else if(!q->next_id||q->clock.sequence==UINT64_MAX)r=EOVERFLOW;
+	else if(damage->d.x<=damage->s.x||damage->d.y<=damage->s.y||
+		(uint64_t)damage->d.x>bo->width||(uint64_t)damage->d.y>bo->height)r=EINVAL;
+	else{
+		p->id=q->next_id++,p->target=target_sequence,p->eligible=target_sequence?:q->clock.sequence+1;
+		for(display_present*at=q->head;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
+		for(display_present*at=q->producers;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
+		if(q->active&&gfx_bo_alias(q->active->bo,bo))r=EBUSY;
+		if(q->inflight&&gfx_bo_alias(q->inflight->bo,bo))r=EBUSY;
+	}
+	if(!r){
+		display_present_get(p);
+		if(q->tail)q->tail->next=p;else q->head=p;
+		q->tail=p,q->count++;
+		if(acquire){
+			display_present_get(p);
+			if(display_fence_add_callback(acquire,&p->producer)==EALREADY)display_present_put(p);
+		}
+		*out=p;
+		queue_work(q->wq,&q->work);
+	}
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(r)display_present_put(p);
+	return r;
+}
+
+int display_present_cancel(display_present*p){
+	if(!p)return EINVAL;
+	display_present_queue*q=p->queue;
+	int r=ENOENT;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(p->submitted)r=EBUSY;
+	else for(display_present**at=&q->head;*at;at=&(*at)->next)if(*at==p){
+		*at=p->next;
+		if(q->tail==p){
+			q->tail=NULL;
+			for(display_present*tail=q->head;tail;tail=tail->next)q->tail=tail;
+		}
+		p->next=NULL,r=0;
+		if(!q->closing)queue_work(q->wq,&q->work);
+		break;
+	}
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(!r){present_cancelled(p,ECANCELED);display_present_put(p);}
+	return r;
+}
+
+void display_present_queue_flush(display_present_queue*q){
+	if(q&&!q->closing)flush_work(&q->work);
+}
+
+void display_present_quiesced(device*dev){
+	display_device*display=dev&&dev->driver&&dev->driver->type==DRIVER_DISPLAY?dev->data:NULL;
+	display_present_queue*q=display?display->present_queue:NULL;
+	if(!q)return;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	q->quiescence++;
+	if(!q->closing)queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+}
+
+void display_present_destroy(display_device*display){
+	display_present_queue*q=display->present_queue;
+	if(!q)return;
+	display_frame_unlisten(&q->listener);
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	q->closing=true;
+	queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	flush_work(&q->work);
+	/* Failed stops keep the output registered and do not enter destruction. */
+	assert(!q->active&&!q->quarantine);
+	destroy_workqueue(q->wq);
+	display->present_queue=NULL;
+	display_present_queue_put(q);
+}

@@ -49,6 +49,9 @@ typedef struct display_device display_device;
 struct display_endpoint;
 struct display_refresh_modes;
 struct display_frame_clock;
+struct display_present_queue;
+struct display_frame_state;
+struct gfx_bo;
 typedef struct display_ops display_ops;
 struct display_handoff_ops;
 typedef struct display_driver display_driver;
@@ -147,6 +150,9 @@ struct display_ops{
 	);
 	int(*flush)(device*dev,const area*dirty);
 	int(*get_refresh_modes)(device*dev,struct display_refresh_modes*modes);
+	/* Set retained before the first read; success confirms transfer/latch. */
+	int(*present)(device*dev,struct gfx_bo*bo,const area*dirty,
+		struct display_frame_state*state,bool*retained);
 	const struct display_handoff_ops*handoff;
 };
 #define HAVE_display_ops
@@ -182,6 +188,7 @@ struct display_device{
 	screen screen;
 	struct display_endpoint*endpoint;
 	struct display_frame_clock*frame_clock;
+	struct display_present_queue*present_queue;
 	spinlock layer_lock;
 	mutex overlay_lock;
 	atomic_t screen_references;

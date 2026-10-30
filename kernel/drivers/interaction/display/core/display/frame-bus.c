@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"display-core.h"
 #include<kernel/interaction/display/display-frame.h>
+#include"present-bus.h"
 #include<kernel/interaction/display/display-endpoint.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/soc/cpu.h>
@@ -8,6 +9,13 @@
 typedef struct frame_bus frame_bus;
 typedef struct frame_bus_client frame_bus_client;
 typedef struct frame_bus_property frame_bus_property;
+typedef struct frame_present_method frame_present_method;
+struct frame_present_method{
+	frame_present_method*next;
+	frame_bus*output;
+	const char*name;
+	ipcbus_kmethod*method;
+};
 struct frame_bus_property{
 	frame_bus_property*next;
 	frame_bus*output;
@@ -18,6 +26,7 @@ struct frame_bus_client{
 	frame_bus_client*next;
 	frame_bus*output;
 	display_frame_listener listener;
+	display_present_bus*presents;
 	ipcbus_kwatch*watch;
 	uint64_t bus,id;
 	unsigned refs;
@@ -37,6 +46,7 @@ struct frame_bus{
 	ipcbus_kmethod*open,*close,*state,*mode,*watch,*request,*cancel;
 	ipcbus_kproperty*state_property;
 	frame_bus_property*properties;
+	frame_present_method*present_methods;
 };
 
 static mutex frame_bus_lock=mutex_initiator("display-bus");
@@ -74,7 +84,6 @@ static const char*frame_source_name(display_frame_source source){
 }
 
 static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
-	frame_bus_number(w,"version",1);
 	frame_bus_number(w,"generation",state->generation);
 	frame_bus_number(w,"sequence",state->sequence);
 	frame_bus_number(w,"event_seq",state->event_sequence);
@@ -225,6 +234,7 @@ static void frame_bus_notify(display_frame_listener*listener,display_frame_event
 static void frame_client_put(frame_bus_client*client){
 	if(__atomic_sub_fetch(&client->refs,1,__ATOMIC_ACQ_REL))return;
 	frame_bus*output=client->output;
+	display_present_bus_close(client->presents);
 	free(client);
 	if(!__atomic_sub_fetch(&output->client_users,1,__ATOMIC_ACQ_REL))complete(&output->clients_idle);
 }
@@ -269,24 +279,31 @@ static int frame_bus_open(ipcbus_kcall*call,void*private){
 	frame_bus_client*client;
 	display_frame_state state;
 	ipcbus_writer w;
-	uint64_t version;
-	int r=frame_bus_uint(ipcbus_kcall_request(call),"version",&version);
-	if(r||version!=1)return -EINVAL;
+	int r;
 	if(!(client=zalloc(sizeof(*client))))return -ENOMEM;
 	client->output=output,client->bus=ipcbus_kcall_bus(call),client->refs=2;
 	client->listener.notify=frame_bus_notify,client->listener.private=client;
 	mutex_lock_uninterruptible(&output->lock);
 	r=display_frame_get(output->dev,&state);
 	if(!r&&!output->next_client)r=EOVERFLOW;
+	if(!r){
+		client->id=output->next_client++;
+		client->presents=display_present_bus_create(output->dev,client->bus,client->id,output->events);
+		if(!client->presents)r=ENOMEM;
+	}
 	if(!r)r=display_frame_listen(output->dev,&client->listener);
 	if(!r)r=ipcbus_kcall_watch_bus(call,frame_bus_gone,client,&client->watch);
 	if(!r){
-		client->id=output->next_client++;
 		client->next=output->clients,output->clients=client;
 		if(!__atomic_fetch_add(&output->client_users,1,__ATOMIC_ACQ_REL))completion_reinit(&output->clients_idle);
 	}
 	mutex_unlock(&output->lock);
-	if(r){display_frame_unlisten(&client->listener);free(client);return -r;}
+	if(r){
+		display_present_bus_close(client->presents);
+		display_frame_unlisten(&client->listener);
+		free(client);
+		return -r;
+	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	frame_bus_number(&w,"client",client->id);
@@ -406,7 +423,32 @@ static int frame_bus_outputs(ipcbus_kcall*call,void*private){
 	return frame_bus_reply(call,&w);
 }
 
+static int frame_present_call(ipcbus_kcall*call,void*private){
+	frame_present_method*method=private;
+	frame_bus_client*client=frame_client_get(method->output,call);
+	if(!client)return -ENOENT;
+	int r=display_present_bus_call(client->presents,method->name,call);
+	frame_client_put(client);
+	return r;
+}
+
+static int frame_present_add(frame_bus*output,const char*name){
+	frame_present_method*method=zalloc(sizeof(*method));
+	if(!method)return ENOMEM;
+	method->output=output,method->name=name;
+	int r=ipcbus_kmethod_create(output->path,name,frame_present_call,method,&method->method);
+	if(r){free(method);return r;}
+	method->next=output->present_methods,output->present_methods=method;
+	return 0;
+}
+
 static void frame_bus_release(frame_bus*output){
+	while(output->present_methods){
+		frame_present_method*method=output->present_methods;
+		output->present_methods=method->next;
+		ipcbus_kmethod_destroy(method->method);
+		free(method);
+	}
 	ipcbus_kmethod_destroy(output->open);
 	ipcbus_kmethod_destroy(output->close);
 	ipcbus_kmethod_destroy(output->state);
@@ -458,10 +500,20 @@ static int frame_bus_add(device*dev){
 	METHOD(request,"RequestFrame",frame_bus_request);
 	METHOD(cancel,"CancelFrame",frame_bus_cancel);
 #undef METHOD
+#define PRESENT(_name) do{if(!r)r=frame_present_add(output,_name);}while(0)
+	PRESENT("ImportBuffer");
+	PRESENT("FenceFromGfx2d");
+	PRESENT("PresentBuffer");
+	PRESENT("GetFence");
+	PRESENT("WaitFence");
+	PRESENT("GetPresent");
+	PRESENT("ReleaseFence");
+	PRESENT("ReleasePresent");
+	PRESENT("ReleaseBuffer");
+#undef PRESENT
 	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"State",IPCBUS_PROP_READONLY,0444,
 		NULL,frame_bus_state_write,output,&output->state_property);
 #define PROPERTY(_name,_key) do{if(!r)r=frame_bus_property_add(output,_name,_key);}while(0)
-	PROPERTY("Version","version");
 	PROPERTY("Generation","generation");
 	PROPERTY("CurrentMode","current_mode");
 	PROPERTY("CurrentRate","current_rate");

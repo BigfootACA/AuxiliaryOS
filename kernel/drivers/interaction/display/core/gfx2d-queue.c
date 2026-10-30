@@ -7,6 +7,13 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/interaction/display/display-present.h>
+
+typedef struct gfx2d_fence_wait{
+	struct gfx2d_fence_wait*next;
+	display_fence*fence;
+	uint64_t sequence;
+}gfx2d_fence_wait;
 
 typedef struct gfx2d_job gfx2d_job;
 struct gfx2d_job{
@@ -29,7 +36,38 @@ struct gfx2d_queue{
 	int error;
 	unsigned pending,refs;
 	bool closing;
+	gfx2d_fence_wait*fences;
+	unsigned fence_count;
 };
+
+int gfx2d_queue_fence(gfx2d_queue*q,uint64_t sequence,display_fence**out){
+	if(!q||!sequence||!out)return EINVAL;
+	gfx2d_fence_wait*wait=zalloc(sizeof(*wait));
+	display_fence*fence=display_fence_create();
+	if(!wait||!fence){free(wait);display_fence_put(fence);return ENOMEM;}
+	int r=0,error=0;
+	bool ready=false;
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(q->closing)r=ESHUTDOWN;
+	else if(sequence>q->submitted)r=EINVAL;
+	else if(sequence<=q->signalled){
+		ready=true,error=q->failed&&sequence>=q->failed?q->error:0;
+	}else if(q->fence_count>=64)r=ENOSPC;
+	else{
+		wait->fence=fence,wait->sequence=sequence,wait->next=q->fences;
+		q->fences=wait,q->fence_count++;
+		display_fence_get(fence);
+	}
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(r){free(wait);display_fence_put(fence);return r;}
+	if(ready){
+		display_fence_state state={.error=error};
+		(void)display_fence_signal(fence,&state);
+		free(wait);
+	}
+	*out=fence;
+	return 0;
+}
 
 static void gfx2d_queue_put(gfx2d_queue*q){
 	if(q&&!__atomic_sub_fetch(&q->refs,1U,__ATOMIC_ACQ_REL))free(q);
@@ -83,7 +121,21 @@ static void gfx2d_run(work_struct*work){
 		if(r&&!q->failed)q->failed=job->seq,q->error=r;
 		q->pending--;
 		__atomic_store_n(&q->signalled,job->seq,__ATOMIC_RELEASE);
+		gfx2d_fence_wait*finished=NULL;
+		for(gfx2d_fence_wait**at=&q->fences;*at;){
+			gfx2d_fence_wait*wait=*at;
+			if(wait->sequence>job->seq){at=&wait->next;continue;}
+			*at=wait->next,wait->next=finished,finished=wait,q->fence_count--;
+		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
+		while(finished){
+			gfx2d_fence_wait*wait=finished;
+			finished=wait->next;
+			display_fence_state state={.error=r};
+			(void)display_fence_signal(wait->fence,&state);
+			display_fence_put(wait->fence);
+			free(wait);
+		}
 		(void)wait_queue_wake_all(&q->wait);
 		free(job);
 	}
