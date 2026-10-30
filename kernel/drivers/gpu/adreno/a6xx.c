@@ -89,7 +89,8 @@ static int hwcg(adreno_exec*exec){
 }
 const adreno_backend adreno_gen6_block_backend={
 	.platform=&adreno_gen6_platform_ops,.gfx2d=&adreno_shared_gfx2d_ops,
-	.secure_after_oob=true,.required=required,.required_count=ARRAY_SIZE(required),
+	.secure_after_oob=true,.paint=true,.paint_isa=6U,
+	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,.hwcg=hwcg,

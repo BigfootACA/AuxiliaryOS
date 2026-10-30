@@ -45,6 +45,40 @@ static const adreno_backend backend={
 };
 static const adreno_info info={.family=ADRENO_3XX,.gmu=ADRENO_GMU_NONE,.backend=&backend};
 
+static bool gen6_paint_packets(uint32_t chipid){
+	const adreno_info*chip=adreno_info_lookup(chipid);
+	if(!chip||!chip->backend)return false;
+	gfx_bo surface={.size=4096U,.width=16U,.height=16U,.stride=128U,
+		.format=FORMAT_BGRA8888,.writable=true};
+	gfx2d_op op={.dst=&surface,.cmd={.op=GFX2D_FILL,.to={1,1,4,3},
+		.argb=0xff123456U,.alpha=255U}};
+	adreno_paint_addresses addresses={.destination=0x200000U,.command=0x210000U,
+		.scratch=0x220000U,.isa=chip->backend->paint_isa};
+	uint32_t*words=malloc(ADRENO_PAINT_WORDS*sizeof(*words));
+	unsigned count=0,at=0;
+	bool good=false,dispatch=false;
+	surface.cpu=zalloc(surface.size);
+	if(!surface.cpu||!words)goto out;
+	if(adreno_paint_emit(&op,0x230000U,&addresses,words,ADRENO_PAINT_WORDS,&count))goto out;
+	while(at<count){
+		uint32_t header=words[at++];
+		unsigned length;
+		if((header>>28)==7U){
+			if(((header>>16)&0x7fU)==AD_CP_THREAD)goto out;
+			length=header&0x3fffU;
+		}else if((header>>28)==4U){
+			length=header&0x7fU;
+			if(((header>>8)&0x7ffffU)==0xb990U&&length==7U)dispatch=true;
+		}else goto out;
+		if(length>count-at)goto out;
+		at+=length;
+	}
+	good=count&&dispatch&&chip->backend->paint;
+out:
+	free(surface.cpu),free(words);
+	return good;
+}
+
 static int adreno_backend_selftest(void){
 	backend_model*m=zalloc(sizeof(*m));
 	adreno_exec_config cfg={.info=&info,.ops=&ops,.context=m,.mmio_count=1U,
@@ -63,6 +97,10 @@ static int adreno_backend_selftest(void){
 	check(gen6&&gen6->backend->paint&&gen6->backend->paint_isa==6U&&
 		gen8&&gen8->backend->paint&&!gen8->backend->paint_isa,
 		"paint binaries follow catalog backends without changing the Gen8 ISA");
+	check(gen6_paint_packets(0x06030001U),
+		"legacy GMU catalog emits Gen6 paint registers without newer thread packets");
+	check(gen6_paint_packets(0x06090000U),
+		"block GMU catalog emits Gen6 paint registers without newer thread packets");
 	cfg.mmio[0]=(adreno_mmio){.base=(void*)m->regs,.size=sizeof(m->regs)};
 	cfg.ring=(adreno_mem){.cpu=zalloc(32768U),.size=32768U,.iova=0x100000U};
 	cfg.memstore=(adreno_mem){.cpu=zalloc(4096U),.size=4096U,.iova=0x110000U};
