@@ -320,7 +320,7 @@ bool ipv4_address_is_local(uint32_t address){
 bool ipv4_address_usable(uint32_t address,unsigned prefix){
 	uint32_t host=ntohl(address),mask,network,broadcast;
 	if(!prefix||prefix>32||!host||host==UINT32_MAX||(host>>24)==0||
-	   (host>>24)==127||(host>>28)==0xeU)return false;
+	   (host>>24)==127||(host>>28)>=0xeU)return false;
 	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
 	network=host&mask;
 	broadcast=network|~mask;
