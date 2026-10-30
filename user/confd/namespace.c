@@ -863,6 +863,8 @@ static int namespace_manifest_load(confd_namespace_registry*registry,const char*
 	if(!(root=cJSON_ParseWithLength(text,length))){
 		errno=EINVAL;goto done;
 	}
+	cJSON*version=cJSON_GetObjectItemCaseSensitive(root,"version");
+	if(!cJSON_IsNumber(version)||version->valuedouble!=2){errno=EINVAL;goto done;}
 	if(!(array=cJSON_GetObjectItemCaseSensitive(root,"namespaces"))||!cJSON_IsArray(array)){
 		errno=EINVAL;goto done;
 	}
@@ -943,7 +945,6 @@ done:
 int confd_namespace_load(confd_namespace_registry*registry,const char*directory){
 	char path[CONF_PATH_MAX],generation_path[CONF_PATH_MAX];
 	uint64_t generation;
-	int r;
 	if(!registry||namespace_directory(registry,directory)<0)return -1;
 	if(current_generation(registry,&generation)==0){
 		if(generation_directory(registry,generation,generation_path,sizeof(generation_path))<0)goto fail;
@@ -958,16 +959,7 @@ int confd_namespace_load(confd_namespace_registry*registry,const char*directory)
 	if(snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory)>=(int)sizeof(path)){
 		errno=ENAMETOOLONG;goto fail;
 	}
-	if(access(path,F_OK)<0){
-		if(errno==ENOENT)return 0;
-		goto fail;
-	}
-	if(namespace_manifest_load(registry,path,registry->directory)<0)goto fail;
-	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next)
-		if(ns!=registry->system)ns->dirty=true;
-	registry->metadata_dirty=true;
-	r=confd_namespace_flush(registry);
-	if(r<0)goto fail;
+	if(access(path,F_OK)==0){errno=EINVAL;goto fail;}
 	return 0;
 fail:
 	namespaces_discard_runtime(registry);

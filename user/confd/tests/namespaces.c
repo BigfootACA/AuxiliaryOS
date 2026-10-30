@@ -199,7 +199,10 @@ static bool manifest_rejected(const char*text){
 	bool rejected=false;
 	storage_remove(MALFORMED_DIR);
 	if(mkdir(MALFORMED_DIR,0700)==0&&
-		storage_write(MALFORMED_DIR "/namespaces.json",text)){
+		mkdir(MALFORMED_DIR "/generations",0700)==0&&
+		mkdir(MALFORMED_DIR "/generations/00000000000000000001",0700)==0&&
+		storage_write(MALFORMED_DIR "/generations/00000000000000000001/namespaces.json",text)&&
+		storage_write(MALFORMED_DIR "/namespaces.current","00000000000000000001")){
 		confd_namespace_registry_init(&registry,&system);
 		rejected=confd_namespace_load(&registry,MALFORMED_DIR)<0;
 		confd_namespace_registry_fini(&registry);
@@ -272,21 +275,15 @@ void namespace_storage_tests(void(*check)(bool,const char*)){
 	check(storage_write(LEGACY_DIR "/namespaces.json",
 		"{\"version\":1,\"namespaces\":[{\"name\":\"test/legacy\",\"owner\":0,"
 		"\"group\":0,\"mode\":448,\"quota\":65536,\"readonly\":false,"
-		"\"parents\":[\"system\"]}]}"),"write a version-one namespace registry");
-	confd_store legacy={0};
-	storage_hex("test/legacy",hex,sizeof(hex));
-	snprintf(data,sizeof(data),"%s/%s.json",LEGACY_DIR,hex);
-	check(store_set_int(&legacy,"/key",17)==0&&confd_save(&legacy,data,NULL)==0,
-		"write version-one namespace data");
-	confd_clear(&legacy);
+		"\"parents\":[\"system\"]}]}"),"write a root-level manifest without a generation pointer");
 	confd_namespace_registry_init(&registry,&system);
-	check(confd_namespace_load(&registry,LEGACY_DIR)==0&&
-		(ns=confd_namespace_find(&registry,"test/legacy"))&&store_int(ns->store,"/key",17),
-		"an existing namespace store migrates into a generation");
+	check(confd_namespace_load(&registry,LEGACY_DIR)<0&&errno==EINVAL,
+		"root-level manifests are rejected instead of migrated");
 	confd_namespace_registry_fini(&registry);
 	snprintf(current,sizeof(current),"%s/namespaces.current",LEGACY_DIR);
-	check(access(current,F_OK)==0&&access(LEGACY_DIR "/namespaces.json",F_OK)==0,
-		"migration publishes a generation and preserves the source store");
+	check(access(current,F_OK)<0,"loading does not publish a generation for a root-level manifest");
+	check(manifest_rejected("{\"version\":1,\"namespaces\":[]}"),
+		"obsolete namespace manifest versions are rejected");
 	check(manifest_rejected("{\"version\":2,\"namespaces\":[{\"name\":\"test/bad\""),
 		"malformed namespace metadata fails closed");
 	check(manifest_rejected("{\"version\":2,\"namespaces\":["
