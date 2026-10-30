@@ -161,13 +161,33 @@ static inline bool fastrpc_invoke_allowed(bool kernel, bool attached,
 	return kernel || (attached && handle != FASTRPC_INIT_HANDLE);
 }
 
-static inline int fastrpc_remote_status(int32_t result)
+/* Preserve the DSP result; only the unsupported-API sentinel is translated. */
+static inline int32_t fastrpc_remote_status(int32_t result)
 {
 	if (result == FASTRPC_DSP_UNSUPPORTED_API)
-		return EOPNOTSUPP;
-	if (result < 0)
-		return -result;
-	return result ? EIO : 0;
+		return -EOPNOTSUPP;
+	return result;
+}
+
+/* Convert a remote status to a local errno; positive values are not errno. */
+static inline int fastrpc_remote_errno(int32_t status)
+{
+	if (!status)
+		return 0;
+	if (status < 0 && status != INT32_MIN)
+		return -status;
+	return EIO;
+}
+
+/* A positive DSP result is an ioctl value; a negative one is an errno. */
+static inline int fastrpc_remote_result(int32_t status, intn_t *result)
+{
+	if (status > 0) {
+		if (result)
+			*result = status;
+		return 0;
+	}
+	return fastrpc_remote_errno(status);
 }
 
 /* A user range must lie in the user half and must not wrap around. */

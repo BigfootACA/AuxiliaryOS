@@ -1462,12 +1462,14 @@ static int fastrpc_invoke(fastrpc_user *user,
 			  bool kernel,
 			  uint32_t handle,
 			  uint32_t scalars,
-			  const struct fastrpc_invoke_args *args)
+			  const struct fastrpc_invoke_args *args,
+			  int32_t *remote_status)
 {
 	fastrpc_channel *channel = user->channel;
 	fastrpc_context *context = NULL;
 	mm_struct *mm = !kernel && task_current() ?
 			    task_current()->mm : NULL;
+	int32_t status = 0;
 	int r;
 
 	if (!fastrpc_invoke_allowed(kernel, user->attached, handle))
@@ -1487,11 +1489,13 @@ static int fastrpc_invoke(fastrpc_user *user,
 		if (!r && context->completed)
 			r = fastrpc_copy_outputs(context, kernel, mm);
 		if (!r)
-			r = fastrpc_remote_status(context->remote_result);
+			status = fastrpc_remote_status(context->remote_result);
 		if (!context->timed_out)
 			fastrpc_context_free(context);
 	}
 	mutex_unlock(&channel->tx_lock);
+	if (remote_status)
+		*remote_status = status;
 	return r;
 }
 
@@ -1502,6 +1506,7 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	struct fastrpc_invoke_args args[2];
 	uint32_t *attributes = NULL;
 	uint32_t input_value, input_length, output_length;
+	int32_t status;
 	int r;
 
 	r = fastrpc_user_read(mm, &capability, value, sizeof(capability));
@@ -1529,7 +1534,9 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	    .fd = -1,
 	};
 	r = fastrpc_invoke(user, true, FASTRPC_DSP_UTILITIES_HANDLE,
-			   FASTRPC_SCALARS(0, 1, 1), args);
+			   FASTRPC_SCALARS(0, 1, 1), args, &status);
+	if (!r)
+		r = fastrpc_remote_errno(status);
 	if (!r) {
 		capability.capability = attributes[capability.attribute_id];
 		r = fastrpc_user_write(mm, value, &capability,
@@ -1544,6 +1551,7 @@ static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 	struct fastrpc_invoke_args args[1];
 	uint32_t scalars = FASTRPC_SCALARS(FASTRPC_INIT_ATTACH_METHOD, 1, 0);
 	int32_t client_id = user->client_id;
+	int32_t status;
 	int r;
 
 	user->process_domain = process_domain;
@@ -1552,28 +1560,37 @@ static int fastrpc_init_attach(fastrpc_user *user, unsigned int process_domain)
 	    .length = sizeof(client_id),
 	    .fd = -1,
 	};
-	r = fastrpc_invoke(user, true, FASTRPC_INIT_HANDLE, scalars, args);
+	r = fastrpc_invoke(user, true, FASTRPC_INIT_HANDLE, scalars, args,
+			   &status);
+	if (!r)
+		r = fastrpc_remote_errno(status);
 	if (r)
 		return r;
 	user->attached = true;
 	return 0;
 }
 
-static void fastrpc_init_release(fastrpc_user *user)
+static int fastrpc_init_release(fastrpc_user *user)
 {
 	struct fastrpc_invoke_args args[1];
 	uint32_t scalars = FASTRPC_SCALARS(FASTRPC_INIT_RELEASE_METHOD, 1, 0);
 	int32_t client_id = user->client_id;
+	int32_t status;
+	int r;
 
 	if (!user->attached)
-		return;
+		return 0;
 	args[0] = (struct fastrpc_invoke_args){
 	    .ptr = (uintptr_t)&client_id,
 	    .length = sizeof(client_id),
 	    .fd = -1,
 	};
-	(void)fastrpc_invoke(user, true, FASTRPC_INIT_HANDLE, scalars, args);
+	r = fastrpc_invoke(user, true, FASTRPC_INIT_HANDLE, scalars, args,
+			   &status);
 	user->attached = false;
+	if (r)
+		return r;
+	return fastrpc_remote_errno(status);
 }
 
 static int fastrpc_device_open(file *fo, void *data)
@@ -1626,10 +1643,14 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 static int fastrpc_device_close(file *fo)
 {
 	fastrpc_user *user = fo ? fo->private : NULL;
+	int release_error;
 
 	if (!user)
 		return 0;
-	fastrpc_init_release(user);
+	release_error = fastrpc_init_release(user);
+	if (release_error)
+		dev_warn(user->channel->dev, "FastRPC release failed: %s",
+			 strerror(release_error));
 	(void)mutex_lock_uninterruptible(&user->dma_lock);
 	for (size_t i = 0; i < user->dma_count; i++)
 		file_unref(user->dma[i].file);
@@ -1637,7 +1658,7 @@ static int fastrpc_device_close(file *fo)
 	mutex_unlock(&user->dma_lock);
 	fo->private = NULL;
 	fastrpc_user_put(user);
-	return 0;
+	return release_error;
 }
 
 static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
@@ -1727,12 +1748,13 @@ static int fastrpc_free_dma(fastrpc_user *user, int fd)
 	return r;
 }
 
-static int
-fastrpc_user_invoke(fastrpc_user *user, mm_struct *mm, uint64_t value)
+static int fastrpc_user_invoke(fastrpc_user *user, mm_struct *mm,
+			       uint64_t value, intn_t *result)
 {
 	struct fastrpc_invoke request;
 	struct fastrpc_invoke_args *args = NULL;
 	size_t nscalars, args_size;
+	int32_t status;
 	int r;
 
 	r = fastrpc_user_read(mm, &request, value, sizeof(request));
@@ -1754,8 +1776,10 @@ fastrpc_user_invoke(fastrpc_user *user, mm_struct *mm, uint64_t value)
 		free(args);
 		return EFAULT;
 	}
-	r = fastrpc_invoke(user, false, request.handle, request.sc, args);
+	r = fastrpc_invoke(user, false, request.handle, request.sc, args, &status);
 	free(args);
+	if (!r)
+		r = fastrpc_remote_result(status, result);
 	return r;
 }
 
@@ -1775,7 +1799,7 @@ static int fastrpc_device_ioctl(
 	case FASTRPC_IOCTL_INIT_ATTACH_SNS:
 		return fastrpc_init_attach(user, FASTRPC_SENSORS_PD);
 	case FASTRPC_IOCTL_INVOKE:
-		return fastrpc_user_invoke(user, mm, value);
+		return fastrpc_user_invoke(user, mm, value, result);
 	case FASTRPC_IOCTL_GET_DSP_INFO:
 		return fastrpc_get_dsp_info(user, mm, value);
 	case FASTRPC_IOCTL_ALLOC_DMA_BUFF:

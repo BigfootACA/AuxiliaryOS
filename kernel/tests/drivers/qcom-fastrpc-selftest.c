@@ -480,11 +480,24 @@ static int qcom_fastrpc_selftest(void)
 		  fastrpc_invoke_allowed(true, false, FASTRPC_INIT_HANDLE),
 	      "leave static utility calls to the remote policy for userspace");
 	check(fastrpc_remote_status(0) == 0 &&
-			  fastrpc_remote_status(-EPERM) == EPERM &&
-			  fastrpc_remote_status(17) == EIO &&
+			  fastrpc_remote_status(-EPERM) == -EPERM &&
+			  fastrpc_remote_status(17) == 17 &&
+			  fastrpc_remote_status(INT32_MIN) == INT32_MIN &&
 			  fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API) ==
-			      EOPNOTSUPP,
-		      "map remote invoke results without losing unsupported-API status");
+			      -EOPNOTSUPP,
+		      "preserve remote status and unsupported-API translation");
+	intn_t ioctl_result = 0;
+
+	check(fastrpc_remote_result(17, &ioctl_result) == 0 &&
+			  ioctl_result == 17 &&
+			  fastrpc_remote_result(INT32_MAX, &ioctl_result) == 0 &&
+			  ioctl_result == INT32_MAX &&
+			  fastrpc_remote_result(-EPERM, &ioctl_result) == EPERM &&
+			  fastrpc_remote_result(
+			      fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API),
+			      &ioctl_result) == EOPNOTSUPP &&
+			  fastrpc_remote_result(INT32_MIN, &ioctl_result) == EIO,
+		      "deliver positive results and map negative status to errno");
 	size_t array_size = 0;
 
 	check(fastrpc_user_range_valid(VIRT_USER_START, 1) &&
