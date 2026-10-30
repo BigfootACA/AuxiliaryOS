@@ -15,8 +15,10 @@
 #include<sys/ioctl.h>
 #include<sys/shm.h>
 #include<sys/stat.h>
+#include<sys/timerfd.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<time.h>
 #include<unistd.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -211,6 +213,64 @@ static void test_cgroup_isolation(void){
 	check(rmdir(group)==0,"cgroup: test group removed");
 }
 
+static void test_time_isolation(void){
+	static const char offsets[]=
+		"monotonic 100 0\nboottime 200 0\n";
+	static const char expected[]=
+		"monotonic         100         0\n"
+		"boottime          200         0\n";
+	static const char invalid[]="monotonic 1 1000000000\n";
+	static const char numeric[]="1 100 0\n";
+	struct timespec before,after,child_time,realtime_child,coarse;
+	int fd,status;
+	pid_t pid;
+	check(clock_gettime(CLOCK_MONOTONIC,&before)==0,"time: initial monotonic clock");
+	check(unshare(CLONE_NEWTIME)==0,"time: prepare namespace for children");
+	check(clock_gettime(CLOCK_MONOTONIC,&after)==0&&
+		after.tv_sec<=before.tv_sec+1,"time: unshare leaves the caller clock alone");
+	if((fd=open("/proc/self/timens_offsets",O_WRONLY))<0){
+		check(false,"time: open future offsets");
+		return;
+	}
+	check(write(fd,invalid,sizeof(invalid)-1)<0&&errno==EINVAL,
+		"time: reject unnormalized offsets");
+	check(write(fd,numeric,sizeof(numeric)-1)==(ssize_t)(sizeof(numeric)-1),
+		"time: accept numeric clock names");
+	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
+		"time: configure future offsets");
+	close(fd);
+	check(clock_gettime(CLOCK_REALTIME,&realtime_child)==0,
+		"time: initial realtime clock");
+	pid=fork();
+	if(pid==0){
+		char text[96];
+		struct itimerspec timer={{0},{0}},expired;
+		uint64_t fired=0;
+		int timerfd;
+		if(clock_gettime(CLOCK_MONOTONIC,&child_time))_exit(50);
+		if(child_time.tv_sec<before.tv_sec+99)_exit(51);
+		if(read_file("/proc/self/timens_offsets",text,sizeof(text)))_exit(52);
+		if(strcmp(text,expected))_exit(53);
+		if(clock_gettime(CLOCK_MONOTONIC_COARSE,&coarse)||
+			coarse.tv_sec<before.tv_sec+99)_exit(55);
+		if(clock_gettime(CLOCK_REALTIME,&child_time)||
+			child_time.tv_sec>=realtime_child.tv_sec+99)_exit(56);
+		timer.it_value.tv_sec=100;
+		if((timerfd=timerfd_create(CLOCK_MONOTONIC,TFD_NONBLOCK))<0)_exit(57);
+		if(timerfd_settime(timerfd,TFD_TIMER_ABSTIME,&timer,&expired))_exit(58);
+		if(read(timerfd,&fired,sizeof(fired))!=sizeof(fired)||!fired)_exit(59);
+		close(timerfd);
+		if((fd=open("/proc/self/timens_offsets",O_WRONLY))>=0){
+			if(write(fd,numeric,sizeof(numeric)-1)>=0)_exit(54);
+			close(fd);
+		}
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"time: child clock uses configured offsets and freezes");
+}
+
 void test_namespace(void){
 	printf("ktest: namespace\n");
 	test_uts_isolation();
@@ -218,4 +278,5 @@ void test_namespace(void){
 	test_nsfs();
 	test_setns();
 	test_cgroup_isolation();
+	test_time_isolation();
 }
