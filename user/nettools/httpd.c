@@ -943,7 +943,7 @@ static bool response_build_head(
 static void connection_prepare_response(httpd_connection*connection,const httpd_route*route){
 	httpd_response*response=&connection->response;
 	response->head=connection->request.head;
-	response->close=!connection->request.keepalive;
+	response->close|=!connection->request.keepalive;
 	if(response->status==204||response->status==304||response->head)response->chunked=false;
 	if(strcmp(connection->request.version,"1.1"))response->chunked=false;
 	if(response->chunked&&route&&!route->chunked)response->chunked=false;
@@ -1307,7 +1307,7 @@ static bool script_response(
 	}
 	if(response->body_length>route->max_response){errno=EFBIG;return false;}
 	response->chunked=route->chunked;
-	response->close=!connection->request.keepalive;
+	response->close|=!connection->request.keepalive;
 	return true;
 }
 

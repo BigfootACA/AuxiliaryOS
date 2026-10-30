@@ -437,6 +437,24 @@ static int reader_exact(test_reader*reader,void*data,size_t size){
 	return 0;
 }
 
+static bool reader_closed(test_reader*reader){
+	uint64_t deadline=now_ms()+2000;
+	for(;;){
+		if(reader->offset<reader->length)return false;
+		uint64_t now=now_ms();
+		struct pollfd event={.fd=reader->fd,.events=POLLIN|POLLHUP};
+		int wait=now>=deadline?0:(int)(deadline-now);
+		int ready=wait?poll(&event,1,wait):0;
+		if(ready<0&&errno==EINTR)continue;
+		if(ready<=0)return false;
+		ssize_t got=recv(reader->fd,reader->data,sizeof(reader->data),MSG_DONTWAIT);
+		if(!got)return true;
+		if(got>0)return false;
+		if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;
+		return errno==ECONNRESET||errno==ENOTCONN;
+	}
+}
+
 static const char*response_header(const test_response*response,const char*name){
 	const char*line=strstr(response->head,"\r\n");
 	if(!line)return NULL;
@@ -1183,6 +1201,40 @@ static void test_body_preflight(void){
 	if(fd>=0)close(fd);
 }
 
+static void expect_error_closes(const char*request,size_t length,int status,
+	const char*name){
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	bool ok=fd>=0&&send_all(fd,request,length);
+	exchange_reader=(test_reader){.fd=fd};
+	ok=ok&&read_response(&exchange_reader,false,&response_a)==0&&
+		response_a.status==status&&reader_closed(&exchange_reader);
+	check(ok,name);
+	if(fd>=0)close(fd);
+}
+
+static void test_early_error_connections(void){
+	static const char smuggled[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n";
+	static const char not_found[]=
+		"POST /missing HTTP/1.1\r\nHost: test\r\nContent-Length: 64\r\n\r\n";
+	static const char too_large[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nContent-Length: 2048\r\n\r\n";
+	static const char bad_chunk[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n";
+	char request[1024];
+	size_t used=snprintf(request,sizeof(request),"%s%s",not_found,smuggled);
+	expect_error_closes(request,used,404,
+		"route errors close before an unread body can be reinterpreted");
+	used=snprintf(request,sizeof(request),"%s%s",too_large,smuggled);
+	expect_error_closes(request,used,413,
+		"body-limit errors close before an unread body can be reinterpreted");
+	used=snprintf(request,sizeof(request),"%s%s",bad_chunk,smuggled);
+	expect_error_closes(request,used,400,
+		"chunk errors close before a smuggled request can be answered");
+}
+
 static void test_connection_limits(int bus){
 	check(config_connection_limits(bus),"publish connection request limits");
 	usleep(500000);
@@ -1530,6 +1582,7 @@ int main(void){
 			test_pipelining();
 			test_slowloris();
 			test_bad_requests();
+			test_early_error_connections();
 			test_body_preflight();
 			test_connection_limits(bus);
 			test_security_defaults(bus);
