@@ -1,10 +1,20 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<coro-bus.h>
 #include<limits.h>
+#include<fcntl.h>
 #include"private.h"
 
 typedef struct bus_method bus_method;
 typedef struct bus_request bus_request;
+struct coro_bus_result{
+	ipcbus_view value;
+	ipcbus_fdset fds;
+	int32_t numbers[IPCBUS_MAX_FDS];
+	int32_t status;
+	uint32_t flags;
+	void*data;
+	size_t size;
+};
 struct bus_method{
 	bus_method*next;
 	coro_bus*bus;
@@ -25,12 +35,13 @@ struct coro_bus{
 	bus_method*methods;
 };
 
+enum bus_call_state{BUS_PENDING,BUS_DELIVERED,BUS_CANCELLED};
 typedef struct bus_wait{
 	coro_task*task;
 	coro_bus*bus;
 	coro_bus_result*result;
 	int handle,error;
-	bool done;
+	enum bus_call_state state;
 }bus_wait;
 
 struct bus_request{
@@ -50,6 +61,10 @@ void coro_bus_result_release(coro_bus_result*r){
 	free(r);
 }
 
+ipcbus_view coro_bus_result_value(const coro_bus_result*r){return r?r->value:(ipcbus_view){0};}
+int32_t coro_bus_result_status(const coro_bus_result*r){return r?r->status:-EINVAL;}
+uint32_t coro_bus_result_flags(const coro_bus_result*r){return r?r->flags:0;}
+
 static int copy_message(coro_bus_result*r,const ipcbus_message*msg){
 	int error=msg->error;
 	r->status=msg->status,r->flags=msg->flags;
@@ -61,11 +76,13 @@ static int copy_message(coro_bus_result*r,const ipcbus_message*msg){
 			if(r->size)memcpy(r->data,msg->value.at,r->size);
 			ipcbus_fdset*fds=msg->value.fds;
 			if(fds){
+				if(fds->count>IPCBUS_MAX_FDS||(!fds->fds&&fds->count))return EBADMSG;
 				for(unsigned i=0;i<fds->count;i++){
-					r->numbers[i]=fds->fds[i];
-					fds->taken|=1U<<i;
+					if(fds->taken&(1U<<i))return EBADF;
+					int fd=fcntl(fds->fds[i],F_DUPFD_CLOEXEC,3);
+					if(fd<0)return errno;
+					r->numbers[r->fds.count++]=fd;
 				}
-				r->fds.count=fds->count;
 			}
 			r->fds.fds=r->numbers;
 			r->value=ipcbus_view_root(r->data,r->size,&r->fds);
@@ -77,14 +94,21 @@ static int copy_message(coro_bus_result*r,const ipcbus_message*msg){
 static void reply(int bus,int handle,const ipcbus_message*msg,void*arg){
 	bus_wait*w=arg;
 	(void)bus;(void)handle;
-	w->done=true;
+	if(w->state!=BUS_PENDING)return;
+	w->state=BUS_DELIVERED;
+	w->handle=-1;
 	w->error=copy_message(w->result,msg);
 	__coro_wake(w->task,w->error);
 }
 
 static void cancel_wait(coro_task*t){
 	bus_wait*w=t->wait_object;
-	if(!w->done&&w->handle>=0){ipcbus_close(w->handle);w->handle=-1;}
+	if(w->state==BUS_PENDING){
+		w->state=BUS_CANCELLED;
+		/* ipcbus_close removes this generation before any further dispatch. */
+		if(w->handle>=0)ipcbus_close(w->handle);
+		w->handle=-1;
+	}
 }
 
 int coro_bus_create(coro_bus**out){
@@ -220,17 +244,21 @@ int coro_bus_call(coro_bus*b,const char*path,const char*method,const ipcbus_valu
 	if(coro_checkpoint()<0){b->waiting--;return -1;}
 	deadline=__coro_deadline(deadline);
 	if(deadline<=coro_now()){b->waiting--;return __coro_fail(ETIMEDOUT);}
-	bus_wait wait={.task=l->current,.bus=b,.handle=-1};
-	if(!(wait.result=calloc(1,sizeof(*wait.result)))){b->waiting--;return -1;}
+	bus_wait*wait=calloc(1,sizeof(*wait));
+	if(!wait){b->waiting--;return -1;}
+	wait->task=l->current,wait->bus=b,wait->handle=-1;
+	if(!(wait->result=calloc(1,sizeof(*wait->result)))){b->waiting--;free(wait);return -1;}
 	/* The scheduler owns the deadline; this call has no bus-global timer. */
-	wait.handle=ipcbus_call_method_async(b->fd,path,method,args,-1,reply,&wait);
-	if(wait.handle<0){b->waiting--;free(wait.result);return -1;}
-	l->current->wait_object=&wait,l->current->unlink=cancel_wait;
+	wait->handle=ipcbus_call_method_async(b->fd,path,method,args,-1,reply,wait);
+	if(wait->handle<0){b->waiting--;free(wait->result);free(wait);return -1;}
+	l->current->wait_object=wait,l->current->unlink=cancel_wait;
 	int r=__coro_suspend(CORO_WAIT_QUEUE,deadline),error=errno;
-	if(l->current->unlink){cancel_wait(l->current);l->current->unlink=NULL;l->current->wait_object=NULL;}
+	if(l->current->unlink)__coro_unlink(l->current,r<0?error:0);
 	b->waiting--;
-	if(r<0){coro_bus_result_release(wait.result);return __coro_fail(error);}
-	*out=wait.result;
+	if(r<0)coro_bus_result_release(wait->result);
+	else *out=wait->result;
+	free(wait);
+	if(r<0)return __coro_fail(error);
 	return 0;
 }
 
