@@ -246,7 +246,7 @@ extern int netd_dhcp_configure(netd*n);
 extern int netd_dhcp_start_client(netd*n,netd_connection*connection);
 extern int netd_dhcp_stop_client(netd*n,netd_connection*connection,bool release);
 extern int netd_dhcp_renew_client(netd*n,netd_connection*connection);
-extern int netd_dhcp_handle_event(netd*n,ipcbus_view event);
+extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
 extern int netd_supervisor_init(netd*n);
 extern int netd_supervisor_poll(netd*n,int timeout_ms);
 extern int netd_supervisor_signal(netd*n);

@@ -28,7 +28,8 @@ static void kernel_event(int bus,int sub,const ipcbus_message*msg,void*data){
 static void dhcp_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	netd*n=data;
 	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_EVENT)netd_dhcp_handle_event(n,msg->value);
+	if(msg->type==IPCBUS_MSG_EVENT)
+		netd_dhcp_handle_event(n,msg->bus,msg->value);
 }
 
 static int epoch(char*out,size_t size){

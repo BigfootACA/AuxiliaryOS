@@ -547,13 +547,14 @@ done:
 	return r;
 }
 
-int netd_dhcp_handle_event(netd*n,ipcbus_view event){
+int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 	const char*kind=ipcbus_view_string(ipcbus_view_get(event,"kind"),NULL);
 	const char*link=ipcbus_view_string(ipcbus_view_get(event,"link"),NULL);
 	const char*epoch=ipcbus_view_string(ipcbus_view_get(event,"epoch"),NULL);
 	netd_connection*c=link?netd_connection_by_link(n,link):NULL;
 	int64_t generation,lease_id;
-	if(!kind||!c||!epoch||strcmp(epoch,n->dhcpd.epoch)||
+	if(!kind||!c||!epoch||!bus||bus!=n->dhcpd.bus||
+	   strcmp(epoch,n->dhcpd.epoch)||
 	   !ipcbus_view_int(ipcbus_view_get(event,"generation"),&generation)||
 	   generation<0||(uint64_t)generation!=n->dhcpd.generation)return 0;
 	if(!ipcbus_view_int(ipcbus_view_get(event,"lease_id"),&lease_id)||

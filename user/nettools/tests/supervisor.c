@@ -65,7 +65,7 @@ static int test_stop_and_ready(void){
 	return (int)r.failed;
 }
 
-static int expired_event(netd*n,const char*epoch,uint64_t generation){
+static int expired_event(netd*n,int bus,const char*epoch,uint64_t generation){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
@@ -79,7 +79,8 @@ static int expired_event(netd*n,const char*epoch,uint64_t generation){
 	ipcbus_write_key(&w,"lease_id");ipcbus_write_int(&w,4);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=netd_dhcp_handle_event(n,ipcbus_view_root(data,length,NULL));
+	if(!r)r=netd_dhcp_handle_event(n,bus,
+		ipcbus_view_root(data,length,NULL));
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -88,17 +89,23 @@ static int test_event_generation(void){
 	static netd n;
 	struct test_result r={0};
 	init_netd(&n);
+	n.dhcpd.bus=7;
 	n.nconnections=1;
 	strlcpy(n.connections[0].link,"l1_1",sizeof(n.connections[0].link));
 	strlcpy(n.connections[0].state,"connected",
 		sizeof(n.connections[0].state));
 	n.connections[0].lease=cJSON_CreateObject();
 	n.connections[0].dhcp_started=true;
-	test_check(&r,expired_event(&n,"ffffffffffffffffffffffffffffffff",7)==0&&
+	test_check(&r,expired_event(&n,7,"ffffffffffffffffffffffffffffffff",7)==0&&
 		n.connections[0].lease,"ignore an event from an old manager epoch");
-	test_check(&r,expired_event(&n,n.epoch,8)==0&&
+	test_check(&r,expired_event(&n,7,n.epoch,8)==0&&
 		n.connections[0].lease,"ignore an event from an old child generation");
-	test_check(&r,expired_event(&n,n.epoch,7)==0&&
+	n.dhcpd.bus=8;
+	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
+		n.connections[0].lease,
+		"ignore an event from another child bus");
+	n.dhcpd.bus=7;
+	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
 		!n.connections[0].lease&&!n.connections[0].dhcp_started,
 		"accept expiry only from the current child generation");
 	return (int)r.failed;
