@@ -33,6 +33,8 @@ typedef struct pkgd_record{
 	pkgd_manifest manifest;
 	char hash[65];
 	char root[PKGD_ROOT_MAX];
+	uid_t owner;
+	gid_t group;
 	bool registered;
 }pkgd_record;
 
@@ -74,9 +76,11 @@ typedef struct pkgd_app_child{
 
 static pkgd_app_child*app_children;
 static volatile sig_atomic_t app_child_event;
+static bool namespace_reconcile_pending,namespace_reconcile_reported;
 
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
+static const pkgd_config*record_app(const pkgd_record*record);
 
 static void app_child_signal(int number){
 	(void)number;app_child_event=1;
@@ -106,11 +110,11 @@ static int app_namespace_create(int bus,const char*id,uid_t uid,gid_t gid){
 	return 0;
 }
 
-static void app_namespace_remove(int bus,const char*id){
+static int app_namespace_remove_status(int bus,const char*id){
 	char app[CONF_PATH_MAX];
-	if(bus<0||app_namespace_name(id,app,sizeof(app))<0)return;
-	if(conf_namespace_delete(bus,app)<0&&errno!=ENOENT)
-		report_error("remove application namespace",errno);
+	if(bus<0||app_namespace_name(id,app,sizeof(app))<0)return -1;
+	if(conf_namespace_delete(bus,app)<0&&errno!=ENOENT)return -1;
+	return 0;
 }
 
 static void app_child_track(pid_t pid,uid_t uid){
@@ -291,6 +295,8 @@ static cJSON*record_to_json(const pkgd_record*record){
 	   !cJSON_AddStringToObject(object,"icon",record->manifest.icon)||
 	   !cJSON_AddStringToObject(object,"sha256",record->hash)||
 	   !cJSON_AddStringToObject(object,"root",record->root)||
+	   !cJSON_AddNumberToObject(object,"owner",record->owner)||
+	   !cJSON_AddNumberToObject(object,"group",record->group)||
 	   !cJSON_AddNumberToObject(object,"code",record->manifest.code)||
 	   !cJSON_AddBoolToObject(object,"registered",record->registered))goto fail;
 	for(size_t i=0;i<record->manifest.config_count;i++){
@@ -312,7 +318,7 @@ fail:
 }
 
 static int record_from_json(const cJSON*object,pkgd_record*record){
-	const cJSON*configs,*registered;int64_t code;size_t count;
+	const cJSON*configs,*registered,*owner,*group;int64_t code,owner_number=0,group_number=0;size_t count;
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
 	   copy_json_string(object,"id",record->manifest.id,sizeof(record->manifest.id),true)<0||
 	   copy_json_string(object,"name",record->manifest.name,sizeof(record->manifest.name),false)<0||
@@ -326,6 +332,11 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	registered=cJSON_GetObjectItem(object,"registered");
 	if(!cJSON_IsBool(registered))return -1;
 	record->registered=cJSON_IsTrue(registered);
+	owner=cJSON_GetObjectItem(object,"owner");
+	group=cJSON_GetObjectItem(object,"group");
+	if(owner&&!json_int(object,"owner",0,UINT32_MAX,&owner_number))return -1;
+	if(group&&!json_int(object,"group",0,UINT32_MAX,&group_number))return -1;
+	record->owner=(uid_t)owner_number;record->group=(gid_t)group_number;
 	configs=cJSON_GetObjectItem(object,"configs");
 	if(!cJSON_IsArray(configs))return -1;
 	count=(size_t)cJSON_GetArraySize(configs);
@@ -457,6 +468,51 @@ static int record_find(pkgd_record*records,size_t count,const char*id,pkgd_recor
 
 static int record_path(const pkgd_record*record,const char*suffix,char*path,size_t size){
 	return format(path,size,"%s/%s/%s",PKGD_STORE,record->root,suffix);
+}
+
+static int app_namespaces_reconcile(int bus){
+	pkgd_record*records=NULL;ipcbus_value*list=NULL;
+	size_t count=0;int result=-1,failure;
+	if(bus<0){errno=EINVAL;return -1;}
+	if(index_load(&records,&count)<0)goto done;
+	for(size_t i=0;i<count;i++){
+		pkgd_record*record=records+i;
+		if(!record_app(record))continue;
+		if(record->registered){
+			if(app_namespace_create(bus,record->manifest.id,record->owner,record->group)<0)goto done;
+		}else if(app_namespace_remove_status(bus,record->manifest.id)<0)goto done;
+	}
+	if(conf_namespace_list(bus,&list)<0)goto done;
+	for(size_t i=0;i<ipcbus_value_count(list);i++){
+		const char*name=ipcbus_value_as_string(ipcbus_value_get(ipcbus_value_at(list,i),"name"),NULL);
+		pkgd_record*record;
+		if(!name||strncmp(name,"app/",4))continue;
+		if(record_find(records,count,name+4,&record)==0&&record_app(record))continue;
+		if(conf_namespace_delete(bus,name)<0&&errno!=ENOENT)goto done;
+	}
+	result=0;
+done:
+	failure=errno;
+	ipcbus_value_free(list);free(records);
+	if(result<0)errno=failure;
+	return result;
+}
+
+static int app_namespaces_settle(int bus){
+	if(!namespace_reconcile_pending)return 0;
+	if(app_namespaces_reconcile(bus)<0){
+		int saved=errno;
+		if(!namespace_reconcile_reported)report_error("reconcile application namespaces",saved);
+		namespace_reconcile_reported=true;errno=saved;return -1;
+	}
+	namespace_reconcile_pending=namespace_reconcile_reported=false;
+	return 0;
+}
+
+static void app_namespaces_kick(int bus){
+	if(bus<0)return;
+	namespace_reconcile_pending=true;
+	(void)app_namespaces_settle(bus);
 }
 
 static int write_stage_file(int dirfd,const char*name,const void*data,size_t length,mode_t mode){
@@ -856,6 +912,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	if(snapshot_fd(fd,&data,&length,&snapshot)<0)goto done;
 	STAGE("validate");
 	if(pkgd_archive_validate(data,length,&record->manifest,record->hash)<0)goto done;
+	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
 	if(record_find(records,count,record->manifest.id,&existing)==0){
@@ -921,8 +978,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	STAGE("old-cleanup");
 	if(old_root[0]&&(FAULT(PKGD_FAULT_OLD_REMOVE)||remove_tree_path(trash)<0))goto done;
 	result=transaction_finish();
-	if(!result&&record_app(record)&&app_namespace_create(bus,record->manifest.id,uid,gid)<0)
-		report_error("create application namespace",errno);
+	if(!result&&record_app(record))app_namespaces_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -964,7 +1020,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(transaction_mark_committed(&transaction)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
-	if(!result)app_namespace_remove(bus,id);
+	if(!result)app_namespaces_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -1210,7 +1266,8 @@ static int32_t apps_register(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		record->registered=true;
 		if(index_store(records,count)<0)result=-errno;
 	}
-	if(!result&&app_namespace_create(bus,record->manifest.id,0,0)<0)result=-errno;
+	if(!result)app_namespaces_kick(bus);
+	if(namespace_reconcile_pending)result=-errno;
 done:
 	free(records);return result;
 }
@@ -1233,7 +1290,8 @@ static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg
 		record->registered=false;
 		if(index_store(records,count)<0)result=-errno;
 	}
-	if(!result)app_namespace_remove(bus,record->manifest.id);
+	if(!result)app_namespaces_kick(bus);
+	if(namespace_reconcile_pending)result=-errno;
 done:
 	free(records);return result;
 }
@@ -1242,6 +1300,8 @@ done:
 int pkgd_test_install(int fd){return install_fd(-1,0,0,fd);}
 int pkgd_test_remove(const char*id){return remove_id(-1,0,id);}
 int pkgd_test_recover(void){return transaction_recover();}
+int pkgd_test_namespaces_settle(int bus){namespace_reconcile_pending=true;return app_namespaces_settle(bus);}
+int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
 int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
@@ -1261,6 +1321,8 @@ int pkgd_service(volatile int*stop){
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
+	namespace_reconcile_pending=true;
+	(void)app_namespaces_settle(bus);
 	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Remove",method,(void*)(uintptr_t)PKGD_METHOD_REMOVE)<0||
@@ -1275,6 +1337,7 @@ int pkgd_service(volatile int*stop){
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
 		if(app_child_event||app_children)app_children_reap(bus);
+		if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
 		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
 	}
 	ipcbus_destroy(bus);return 0;

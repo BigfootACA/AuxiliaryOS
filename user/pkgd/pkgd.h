@@ -52,6 +52,8 @@ extern int pkgd_test_install(int fd);
 extern int pkgd_test_remove(const char*id);
 extern int pkgd_test_entry(const char*id,int64_t*code,char hash[65]);
 extern int pkgd_test_recover(void);
+extern int pkgd_test_namespaces_settle(int bus);
+extern int pkgd_test_namespaces_pending(void);
 extern int pkgd_test_pending(void);
 #endif
 

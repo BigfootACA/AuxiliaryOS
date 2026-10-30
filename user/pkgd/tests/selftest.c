@@ -45,6 +45,35 @@ static bool namespace_exists(const char*name){
 	ipcbus_value_free(info);if(bus>=0)ipcbus_destroy(bus);return exists;
 }
 
+static int namespace_owner(const char*name){
+	int bus=ipcbus_create(),result=-1;ipcbus_value*info=NULL;int64_t owner;
+	if(bus<0||conf_namespace_info(bus,name,&info)<0||
+	   !ipcbus_value_as_int(ipcbus_value_get(info,"owner"),&owner))goto done;
+	result=(int)owner;
+done:
+	ipcbus_value_free(info);if(bus>=0)ipcbus_destroy(bus);return result;
+}
+
+static int namespace_delete(const char*name){
+	int bus=ipcbus_create(),result=bus<0?-1:conf_namespace_delete(bus,name);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
+static int namespace_create(const char*name,uid_t owner,gid_t gid){
+	const char*parents[]={"system"};
+	int bus=ipcbus_create(),result=bus<0?-1:conf_namespace_create(bus,name,owner,gid,0700,
+		CONF_NAMESPACE_DEFAULT_QUOTA,parents,1,false);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
+static int namespace_settle(void){
+	int bus=ipcbus_create(),result=bus<0?-1:pkgd_test_namespaces_settle(bus);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
 static int load(const char*path,pkgd_manifest*out){
 	char hash[65];return pkgd_read_archive(path,out,hash);
 }
@@ -654,18 +683,30 @@ static void service_tests(void){
 		"approved package is indexed and registered");
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"installing an application creates its configuration namespace");
+	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
+		namespace_exists("app/hello-world")&&namespace_owner("app/hello-world")==(int)TEST_UID,
+		"namespace reconciliation restores a registered application invariant");
 	check(!store_state(1),"installed package has the fixed ownership and modes");
 	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.xml",hash)>=
 	   (int)sizeof(descriptor)){check(0,"format application descriptor");return;}
 	check(apps_status("Unregister","hello-world",NULL)==0,"root can unregister an application");
 	if(lifecycle)check(!namespace_exists("app/hello-world"),
 		"unregistering an application removes its configuration namespace");
+	if(lifecycle)check(namespace_create("app/hello-world",0,0)==0&&namespace_settle()==0&&
+		!namespace_exists("app/hello-world"),
+		"namespace reconciliation removes an unregistered application namespace");
+	if(lifecycle)check(pkgd_test_namespaces_settle(-1)<0&&pkgd_test_namespaces_pending()&&
+		namespace_settle()==0&&!pkgd_test_namespaces_pending(),
+		"namespace reconciliation retries after a transient failure");
 	check(!enumerate_status("hello-world"),"unregistered application leaves the registry");
 	check(launch_status("hello-world","hello-world.main")==-ENOENT,
 		"unregistered application cannot be launched");
 	check(apps_status("Register","hello-world",descriptor)==0,"root can register the package descriptor");
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"registering an application recreates its configuration namespace");
+	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
+		namespace_exists("app/hello-world")&&namespace_owner("app/hello-world")==(int)TEST_UID,
+		"registering persists enough ownership to restore its namespace");
 	check(enumerate_status("hello-world"),"registered application enters the registry");
 	check(child_apps_call("Register","hello-world",descriptor)==0,
 		"non-root application registration is rejected");
@@ -693,6 +734,9 @@ static void service_tests(void){
 		"removed package has no registry or filesystem residue");
 	if(lifecycle)check(!namespace_exists("app/hello-world"),
 		"removing a package removes its configuration namespace");
+	if(lifecycle)check(namespace_create("app/orphan",0,0)==0&&namespace_settle()==0&&
+		!namespace_exists("app/orphan"),
+		"namespace reconciliation removes an orphaned application namespace");
 }
 
 int main(int argc,char**argv){
