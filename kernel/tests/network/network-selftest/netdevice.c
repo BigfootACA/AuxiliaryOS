@@ -25,6 +25,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include"../../../network/ipv4/ipv4-private.h"
 #include"network-selftest-private.h"
 
 typedef struct netdev_test_state{
@@ -475,6 +476,35 @@ int network_selftest_netdevice(void){
 				)==EPERM&&ipv4_address_delete_owned(dev,test_owned,0x1234)==0,
 				"update an owned IPv4 address without accepting a foreign owner"
 			);
+			{
+				const uint32_t point_to_point=htonl(0xc6336400U);
+				const uint32_t point_peer=htonl(0xc6336401U);
+				const uint32_t point_mask=htonl(0xfffffffeU);
+				ipv4_address_info point={0};
+				ipv4_route_info point_route={
+					.ifindex=dev->ifindex,
+					.destination=0,
+					.netmask=0,
+					.gateway=point_peer,
+					.flags=RTF_UP|RTF_GATEWAY,
+				};
+				check(
+					ipv4_address_add(dev,point_to_point,point_mask,0)==0&&
+					ipv4_address_get_exact(dev,point_to_point,&point)==0&&
+					!point.broadcast&&point.prefix_length==31,
+					"give a point-to-point prefix no broadcast address"
+				);
+				check(
+					ipv4_route_add(&point_route)==0&&
+					!ipv4_destination_broadcast(dev,point_peer),
+					"reach the peer of a point-to-point prefix as a gateway"
+				);
+				check(
+					ipv4_route_delete(&point_route)==0&&
+					ipv4_address_delete(dev,point_to_point)==0,
+					"remove the point-to-point address and route"
+				);
+			}
 			test_route=(ipv4_route_info){
 				.ifindex=dev->ifindex,
 				.destination=htonl(0xc0000200U),

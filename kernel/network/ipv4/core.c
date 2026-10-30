@@ -87,6 +87,9 @@ static uint32_t ipv4_default_mask(uint32_t address){
 }
 
 static uint32_t ipv4_broadcast_value(uint32_t address,uint32_t netmask){
+	uint8_t prefix;
+	/* RFC 3021 point-to-point prefixes have no broadcast address. */
+	if(ipv4_mask_valid(netmask,&prefix)&&prefix>=31)return 0;
 	return htonl(ntohl(address)|~ntohl(netmask));
 }
 
