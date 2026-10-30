@@ -57,6 +57,7 @@ struct ath12k_transport{
 	struct ath12k_packets*management;
 	int command_result;
 	bool command_pending,probe_wait,diagnostic,ring_dma;
+	bool census_enabled;
 	unsigned raw_ce,raw_htc,dma_snapshots,command_traces;
 	struct ath12k_t2h_count{
 		uint64_t received,handled,discarded,errors,first,last;

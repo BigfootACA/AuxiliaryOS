@@ -215,6 +215,9 @@ static int transport_selftest(void){
 		t->wmi.mac[0]=(struct ath12k_wmi_mac_phy){.mode=5,.phy=0,.pdev=1,.bands=1};
 		t->wmi.mac[1]=(struct ath12k_wmi_mac_phy){.mode=5,.phy=1,.pdev=2,.bands=2};
 		ath12k_transport_census_start(&ar,0,2412);
+		check(!t->census_started);
+		t->census_enabled=true;
+		ath12k_transport_census_start(&ar,0,2412);
 		check(t->census_started&&t->census_pdev==1);
 		unsigned tids=t->dp->num_reorder,credits=t->endpoint[2].credits;
 		bool peer_active=t->peer_active;

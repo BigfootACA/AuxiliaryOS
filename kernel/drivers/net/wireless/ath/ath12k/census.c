@@ -84,7 +84,7 @@ void ath12k_transport_discard(struct ath12k_pci*ar,unsigned service,const void*d
 
 void ath12k_transport_census_start(struct ath12k_pci*ar,unsigned phy,unsigned frequency){
 	struct ath12k_transport*t=ar?ar->transport:NULL;
-	if(!t)return;
+	if(!t||!t->census_enabled)return;
 	mutex_lock_uninterruptible(&t->lock);
 	if(!t->census_started){
 		unsigned mode,pdev=UINT_MAX;
