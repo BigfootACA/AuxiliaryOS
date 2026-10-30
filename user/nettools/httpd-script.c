@@ -173,54 +173,140 @@ static int wait_child(pid_t child,uint64_t deadline){
 	}
 }
 
+static bool script_job_init(httpd_script_job*job,const httpd_route*route,
+	const httpd_config*config,uint64_t deadline){
+	size_t limit=config->max_request;
+	memset(job,0,sizeof(*job));
+	if(strlen(route->path)>=sizeof(job->path)||strlen(route->engine)>=sizeof(job->engine)||
+		strlen(route->file)>=sizeof(job->file)||
+		route->permission_count>HTTPD_MAX_PERMISSIONS){errno=EINVAL;return false;}
+	snprintf(job->path,sizeof(job->path),"%s",route->path);
+	snprintf(job->engine,sizeof(job->engine),"%s",route->engine);
+	snprintf(job->file,sizeof(job->file),"%s",route->file);
+	for(size_t i=0;i<route->permission_count;i++){
+		if(strlen(route->permissions[i])>=sizeof(job->permissions[i])){errno=EINVAL;return false;}
+		snprintf(job->permissions[i],sizeof(job->permissions[i]),"%s",route->permissions[i]);
+	}
+	job->permission_count=route->permission_count;
+	job->timeout_ms=route->timeout_ms;
+	job->memory_bytes=route->memory_bytes;
+	job->max_response=route->max_response;
+	job->deadline=deadline;
+	job->uid=route->uid;job->gid=route->gid;
+	job->set_uid=route->set_uid;job->set_gid=route->set_gid;
+	job->trusted=route->trusted;
+	if(limit>SIZE_MAX-config->max_header)goto overflow;
+	limit+=config->max_header;
+	if(limit>SIZE_MAX-config->max_body)goto overflow;
+	limit+=config->max_body;
+	if(limit>SIZE_MAX-HTTPD_SCRIPT_FRAME_MAX)goto overflow;
+	job->request_limit=limit+HTTPD_SCRIPT_FRAME_MAX;
+	return true;
+overflow:
+	errno=EOVERFLOW;
+	return false;
+}
+
+static bool script_job_route(const httpd_script_job*job,httpd_route*route){
+	memset(route,0,sizeof(*route));
+	if(job->permission_count>HTTPD_MAX_PERMISSIONS)return false;
+	snprintf(route->path,sizeof(route->path),"%s",job->path);
+	snprintf(route->engine,sizeof(route->engine),"%s",job->engine);
+	snprintf(route->file,sizeof(route->file),"%s",job->file);
+	for(size_t i=0;i<job->permission_count;i++)
+		snprintf(route->permissions[i],sizeof(route->permissions[i]),"%s",job->permissions[i]);
+	route->permission_count=job->permission_count;
+	route->timeout_ms=job->timeout_ms;
+	route->memory_bytes=job->memory_bytes;
+	route->max_response=job->max_response;
+	route->uid=job->uid;route->gid=job->gid;
+	route->set_uid=job->set_uid;route->set_gid=job->set_gid;
+	route->trusted=job->trusted;
+	return true;
+}
+
+int httpd_script_worker_main(int fd){
+	httpd_script_job*job=NULL;
+	httpd_route*route=NULL;
+	script_api apis[HTTPD_SCRIPT_APIS];
+	ipcbus_value*request_value=NULL;
+	script state={.bus=-1};
+	httpd_script_context context={0};
+	const script_backend*backend=NULL;
+	const script_engine*engine=NULL;
+	char*source=NULL;
+	size_t source_length=0,api_count=0;
+	int result=2;
+	bool initialized=false;
+	extern void mp_stack_set_top(void*);
+	if(!close_descriptors(fd))return 2;
+	if(!(job=malloc(sizeof(*job)))||!(route=malloc(sizeof(*route))))return 2;
+	if(!read_exact(fd,job,sizeof(*job),UINT64_MAX))return 2;
+	job->path[sizeof(job->path)-1]=job->engine[sizeof(job->engine)-1]=0;
+	job->file[sizeof(job->file)-1]=0;
+	for(size_t i=0;i<HTTPD_MAX_PERMISSIONS;i++)
+		job->permissions[i][sizeof(job->permissions[i])-1]=0;
+	if(!script_job_route(job,route))goto done;
+	backend=script_backend_find(route->engine);
+	if(!backend||!(engine=backend->engine)){errno=EOPNOTSUPP;goto done;}
+	if(!(backend->capabilities&SCRIPT_BACKEND_SANDBOXED)&&!route->trusted){errno=EPERM;goto done;}
+	if(read_source(route->file,&source,&source_length)<0)goto done;
+	if(!child_limits(route))goto done;
+	if(!(request_value=read_frame(fd,job->deadline,job->request_limit)))goto done;
+	USER_INITDATA_FOREACH(USER_INITDATA_HTTPD_API,item)
+		if(api_count<HTTPD_SCRIPT_APIS)apis[api_count++]=*(const script_api*)item->value;
+	context.request=request_value;context.route=route;context.deadline=job->deadline;
+	mp_stack_set_top(&state);
+	script_set_restricted(&state,true);
+	script_set_app_apis(&state,apis,api_count,&context);
+	if(engine->init(&state)<0)goto done;
+	initialized=true;
+	if(engine->eval(&state,source,source_length,route->file,false)<0)goto done;
+	if(!context.response){errno=EIO;goto done;}
+	if(!write_frame(fd,context.response))goto done;
+	result=0;
+done:
+	{int error=errno;
+	ipcbus_value_free(context.response);
+	script_shutdown(&state);
+	if(initialized)engine->destroy(&state);
+	free(source);ipcbus_value_free(request_value);
+	free(route);free(job);
+	errno=error;}
+	return result;
+}
+
 int httpd_script(
 	const httpd_route*route,const httpd_config*config,const httpd_request*request,
 	const char*query,const char*remote,
 	ipcbus_value**response,uint64_t*deadline
 ){
 	const script_backend*backend=script_backend_find(route->engine);
-	script_api apis[HTTPD_SCRIPT_APIS];
 	ipcbus_value*request_value=NULL;
-	char*source=NULL;
-	size_t source_length=0,api_count=0;
+	httpd_script_job*job=NULL;
 	int sockets[2]={-1,-1},status=0,result=-1;
 	pid_t child=-1;
-	(void)config;(void)query;
+	(void)query;
 	*response=NULL;
 	if(!backend||!backend->engine){errno=EOPNOTSUPP;return -1;}
 	if(!(backend->capabilities&SCRIPT_BACKEND_SANDBOXED)&&!route->trusted){errno=EPERM;return -1;}
-	USER_INITDATA_FOREACH(USER_INITDATA_HTTPD_API,item)
-		if(api_count<HTTPD_SCRIPT_APIS)apis[api_count++]=*(const script_api*)item->value;
-	if(httpd_request_value(request,route->path,remote,&request_value)<0||
-		read_source(route->file,&source,&source_length)<0)goto done;
+	if(!(job=malloc(sizeof(*job)))||!script_job_init(job,route,config,*deadline)||
+		httpd_request_value(request,route->path,remote,&request_value)<0)goto done;
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,sockets)<0)goto done;
 	if((child=fork())<0)goto done;
 	if(!child){
-		const script_engine*engine=backend->engine;
-		script state={.bus=-1};
-		httpd_script_context context={.request=request_value,.route=route,.deadline=*deadline};
-		extern void mp_stack_set_top(void*);
-		mp_stack_set_top(&child);
-		status=1;
+		char descriptor[16];
+		char*const arguments[]={"nettools","--httpd-script-worker",descriptor,NULL};
+		char*const environment[]={"PATH=/bin","HOME=/","LANG=C",NULL};
+		int flags=fcntl(sockets[1],F_GETFD);
 		close(sockets[0]);
-		if(!close_descriptors(sockets[1]))goto child_fail;
-		if(!child_limits(route))goto child_fail;
-		script_set_restricted(&state,true);
-		script_set_app_apis(&state,apis,api_count,&context);
-		if(engine->init(&state)<0)goto child_fail;
-		if(engine->eval(&state,source,source_length,route->file,false)<0)goto child_destroy;
-		if(!context.response){errno=EIO;goto child_destroy;}
-		if(!write_frame(sockets[1],context.response))goto child_destroy;
-		status=0;
-child_destroy:
-		ipcbus_value_free(context.response);
-		script_shutdown(&state);engine->destroy(&state);
-		_exit(status?1:0);
-child_fail:
-		script_shutdown(&state);engine->destroy(&state);
-		_exit(1);
+		if(flags<0||fcntl(sockets[1],F_SETFD,flags&~FD_CLOEXEC)<0)_exit(126);
+		snprintf(descriptor,sizeof(descriptor),"%d",sockets[1]);
+		execve("/bin/nettools",arguments,environment);
+		_exit(126);
 	}
 	close(sockets[1]);sockets[1]=-1;
+	if(!write_all(sockets[0],job,sizeof(*job))||!write_frame(sockets[0],request_value))goto done;
 	*response=read_frame(sockets[0],*deadline,route->max_response+HTTPD_SCRIPT_FRAME_MAX);
 	if(!*response){
 		int error=errno?:EIO;
@@ -237,6 +323,6 @@ done:
 	if(child>0){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR);}
 	if(sockets[0]>=0)close(sockets[0]);
 	if(sockets[1]>=0)close(sockets[1]);
-	free(source);ipcbus_value_free(request_value);errno=error;}
+	free(job);ipcbus_value_free(request_value);errno=error;}
 	return result;
 }

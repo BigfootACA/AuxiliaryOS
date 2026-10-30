@@ -12,6 +12,19 @@ typedef struct httpd_script_context{
 	uint64_t deadline;
 }httpd_script_context;
 
+typedef struct httpd_script_job{
+	char path[HTTPD_MAX_PATH];
+	char engine[16];
+	char file[HTTPD_MAX_FILE];
+	size_t permission_count;
+	char permissions[HTTPD_MAX_PERMISSIONS][HTTPD_MAX_PATH];
+	uint64_t timeout_ms,memory_bytes,max_response,deadline;
+	size_t request_limit;
+	uid_t uid;
+	gid_t gid;
+	bool set_uid,set_gid,trusted;
+}httpd_script_job;
+
 bool httpd_script_text(const ipcbus_value*value,const char**text,size_t*length);
 
 static inline bool httpd_script_permission(const httpd_route*route,const char*path){

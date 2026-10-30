@@ -123,7 +123,10 @@ declared API surface.  It is refused unless the route explicitly sets
 `trusted: true`.  Treat a trusted C route as administrator-installed native
 code, not as an untrusted script.
 
-Each request runs in a forked worker.  The worker has a wall-clock deadline,
+Each request runs in a fresh exec'd worker with only a sanitized description
+of its route, the current request, and a minimal fixed environment, so it
+cannot retain another connection's credentials, bodies, inline secrets, or
+inherited process state.  The worker has a wall-clock deadline,
 CPU, address-space, file-size, descriptor, and core limits; the parent kills a
 worker that does not answer before the deadline.  Optional `uid` and `gid`
 drop the worker's credentials before the engine starts.

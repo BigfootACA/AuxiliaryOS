@@ -53,6 +53,12 @@ int main(int argc,char **argv){
 		if(argc<2){help();return 1;}
 		if(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){help();return 0;}
 		if(!strcmp(argv[1],"--list")){list();return 0;}
+		if(argc==3&&!strcmp(argv[1],"--httpd-script-worker")){
+			char*end=NULL;
+			long fd=strtol(argv[2],&end,10);
+			if(!*argv[2]||*end||fd<3||fd>INT_MAX)return 2;
+			return httpd_script_worker_main((int)fd);
+		}
 		name=argv[1],argv++,argc--;
 	}
 	applet=find(name);

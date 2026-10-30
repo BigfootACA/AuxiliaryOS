@@ -13,9 +13,9 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/ioctl.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
+#include<sys/ioctl.h>
 #include<sys/time.h>
 #include<sys/un.h>
 #include<sys/wait.h>
@@ -34,6 +34,7 @@
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
 #define HTTPD_TEST_SECRET_EMPTY HTTPD_TEST_SECRET_DIR "/empty"
 #define HTTPD_TEST_LOG_QUERY "httpd-private-query-value"
+#define HTTPD_TEST_INHERITED_MARKER "HTTPD_INLINE_SECRET_7E93A2D1"
 
 typedef struct test_response{
 	char head[8192];
@@ -223,6 +224,10 @@ static ipcbus_value*config_value(bool extra){
 		!map_bool(value,"trusted",true)||!map_set(routes,"uid",value))return NULL;
 	if(!(value=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
 		!map_bool(value,"trusted",true)||!map_set(routes,"fds",value))return NULL;
+	if(!(value=script_route("/isolate","c",HTTPD_TEST_ROOT "/isolate.c"))||
+		!map_bool(value,"trusted",true)||!map_integer(value,"uid",0)||
+		!map_integer(value,"memory_bytes",128U*1024U*1024U)||
+		!map_set(routes,"isolate",value))return NULL;
 	if(extra){
 		if(!(value=script_route("/live","js",HTTPD_TEST_ROOT "/js.js"))||
 			!map_set(routes,"live",value))return NULL;
@@ -396,6 +401,10 @@ static bool config_default_listener(int bus){
 		!map_bool(route,"trusted",true)||!map_set(routes,"uid",route))goto fail;
 	if(!(route=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
 		!map_bool(route,"trusted",true)||!map_set(routes,"fds",route))goto fail;
+	if(!(route=script_route("/isolate","c",HTTPD_TEST_ROOT "/isolate.c"))||
+		!map_bool(route,"trusted",true)||!map_integer(route,"uid",0)||
+		!map_integer(route,"memory_bytes",128U*1024U*1024U)||
+		!map_set(routes,"isolate",route))goto fail;
 	if(!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||!map_set(root,"routes",routes))
 		goto fail;
 	return config_publish(bus,root);
@@ -881,6 +890,24 @@ static bool fixture_files(void){
 		"\tif(out)sys.drop(c,out);\n"
 		"\treturn 0;\n"
 		"}\n";
+	static const char isolate[]=
+		"#include<script-sys.h>\n"
+		"#include<stdio.h>\n"
+		"#include<stdlib.h>\n"
+		"#include<string.h>\n"
+		"int script_main(sys_context*c){\n"
+		"\tconst char*marker=getenv(\"HTTPD_TEST_INHERITED_MARKER\");\n"
+		"\tconst char*path=getenv(\"PATH\");\n"
+		"\tconst char*text=marker?\"leaked\":path&&!strcmp(path,\"/bin\")?\"clean\":\"bad\";\n"
+		"\tsys_value*response=sys.map(c),*args[1],*out=0;\n"
+		"\tif(!response)return 1;\n"
+		"\tif(sys.set(c,response,\"status\",sys.integer(c,200))||\n"
+		"\t\tsys.set(c,response,\"body\",sys.string(c,text,strlen(text))))return 2;\n"
+		"\targs[0]=response;\n"
+		"\tif(sys.call(c,\"http.response\",1,args,&out))return 3;\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\treturn 0;\n"
+		"}\n";
 	bool ok=make_directory("/tmp")&&make_directory(HTTPD_TEST_ROOT)&&
 		make_directory(HTTPD_TEST_ROOT "/www")&&
 		write_fixture(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
@@ -899,6 +926,7 @@ static bool fixture_files(void){
 		write_fixture(HTTPD_TEST_ROOT "/handler.c",c)&&
 		write_fixture(HTTPD_TEST_ROOT "/uid.c",uid)&&
 		write_fixture(HTTPD_TEST_ROOT "/fds.c",fds)&&
+		write_fixture(HTTPD_TEST_ROOT "/isolate.c",isolate)&&
 		write_fixture(HTTPD_TEST_ROOT "/root-only","private\n")&&
 		chmod(HTTPD_TEST_ROOT "/root-only",0600)==0;
 	int large_fd=open(HTTPD_TEST_ROOT "/www/large.bin",
@@ -1471,6 +1499,12 @@ static void test_security_defaults(int bus){
 			!strcmp((char*)response_a.body,"closed");
 		if(!closed)dump_response("script worker fds",&response_a);
 		check(closed,"script workers close inherited descriptors above the soft limit");
+		bool isolated=request_endpoint(HTTPD_TEST_IPV4,"8080",
+			"GET /isolate HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200&&response_a.body&&
+			!strcmp((char*)response_a.body,"clean");
+		if(!isolated)dump_response("script worker isolation",&response_a);
+		check(isolated,"script workers do not inherit inline config secrets");
 	}else skip("script worker uid needs the TinyCC runtime");
 	check(config_with_extra(bus,false),"restore test listeners");
 	usleep(500000);
@@ -1886,6 +1920,7 @@ int main(void){
 		int config_error=errno;
 		check(configured,"publish initial httpd configuration");
 		if(!configured)printf("httpd selftest: configuration error: %s\n",strerror(config_error));
+		setenv("HTTPD_TEST_INHERITED_MARKER",HTTPD_TEST_INHERITED_MARKER,1);
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
 		char*const argv[]={"/bin/httpd",NULL};
