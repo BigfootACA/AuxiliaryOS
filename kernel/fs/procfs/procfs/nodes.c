@@ -132,19 +132,28 @@ static bool pci_bus_exists(uint16_t domain,uint8_t bus){
 	return false;
 }
 
-static bool task_exists(pid_t pid){
-	task_info_snapshot info;
-	return task_info_get(pid,&info)==0;
+static bool task_exists(pid_namespace*ns,pid_t pid){
+	task*t;
+	if(!(t=task_find_ns_get(ns,(uint32_t)pid,false)))return false;
+	task_put(t);
+	return true;
 }
 
 static proc_node*new_node(
-	proc_kind kind,pid_t pid,uint16_t domain,uint8_t bus,uint8_t devfn
+	proc_kind kind,pid_t pid,uint16_t domain,uint8_t bus,uint8_t devfn,
+	pid_namespace*pid_ns
 ){
 	proc_node*n=zalloc(sizeof(*n));
 	if(!n)return NULL;
 	n->kind=kind,n->pid=pid,n->domain=domain,n->bus=bus,n->devfn=devfn;
+	if(pid_ns)n->pid_ns=container_of(ns_get(&pid_ns->ns),pid_namespace,ns);
 	mutex_init(&n->text_lock,"proc-text");
 	return n;
+}
+
+task*proc_task_get(const proc_node*n){
+	if(!n||!n->pid_ns||n->pid<=0)return NULL;
+	return task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
 }
 
 static int ensure_pids(proc_node*n){
@@ -156,7 +165,7 @@ static int ensure_pids(proc_node*n){
 	if(n->pids_built)goto out;
 	for(unsigned attempt=0;attempt<4;attempt++){
 		initial=written=total=0;
-		r=task_pid_snapshot(NULL,0,&written,&initial);
+		r=task_pid_ns_snapshot(n->pid_ns,NULL,0,&written,&initial);
 		if(unlikely(r!=0))break;
 		if(unlikely(initial>SIZE_MAX/sizeof(*pids))){
 			r=EOVERFLOW;
@@ -169,7 +178,7 @@ static int ensure_pids(proc_node*n){
 				break;
 			}
 		}
-		r=task_pid_snapshot(pids,initial,&written,&total);
+		r=task_pid_ns_snapshot(n->pid_ns,pids,initial,&written,&total);
 		if(unlikely(r!=0))break;
 		if(total<=initial){
 			n->pids=pids,n->pid_count=written,n->pids_built=true;
@@ -219,13 +228,14 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 
 static int open_named(
 	file*parent,file**out,const char*name,const proc_named_node*entries,
-	size_t count,pid_t pid
+	size_t count,pid_t pid,pid_namespace*pid_ns
 ){
 	for(size_t i=0;i<count;i++)if(strcmp(name,entries[i].name)==0){
-		proc_node*n=new_node(entries[i].kind,pid,0,0,0);
+		proc_node*n=new_node(entries[i].kind,pid,0,0,0,pid_ns);
 		file*fo;
 		if(unlikely(!n))RET(ENOMEM);
 		if(unlikely(!(fo=make_child(parent,name,n)))){
+			if(n->pid_ns)ns_put(&n->pid_ns->ns);
 			free(n);
 			RET(ENOMEM);
 		}
@@ -236,14 +246,28 @@ static int open_named(
 }
 
 static int proc_mount(filesystem*fs,file*root){
+	pid_namespace*pid_ns=fs?fs->userdata:NULL;
 	proc_node*n;
-	(void)fs;
-	if(unlikely(!root))RET(EINVAL);
-	if(unlikely(!(n=new_node(PROC_ROOT,0,0,0,0))))RET(ENOMEM);
+	if(unlikely(!fs||!root))RET(EINVAL);
+	if(!pid_ns){
+		task*current=task_current();
+		pid_ns=current?pid_ns_active(current):NULL;
+		if(!pid_ns)pid_ns=pid_ns_initial();
+		ns_get(&pid_ns->ns);
+		fs->userdata=pid_ns;
+	}
+	if(unlikely(!(n=new_node(PROC_ROOT,0,0,0,0,pid_ns))))RET(ENOMEM);
 	root->userdata=n;
 	root->type=FILE_FOLDER;
 	root->mode=0555;
 	root->ino=1;
+	return 0;
+}
+
+static int proc_umount(filesystem*fs){
+	pid_namespace*pid_ns=fs?fs->userdata:NULL;
+	if(fs)fs->userdata=NULL;
+	if(pid_ns)ns_put(&pid_ns->ns);
 	return 0;
 }
 
@@ -259,20 +283,20 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 	*out=NULL;
 	switch(p->kind){
 		case PROC_ROOT:
-			r=open_named(parent,out,name,root_entries,ARRAYLEN(root_entries),0);
+			r=open_named(parent,out,name,root_entries,ARRAYLEN(root_entries),0,p->pid_ns);
 			if(r!=ENOENT)return r;
-			if(!parse_decimal_pid(name,&pid)||!task_exists(pid))RET(ENOENT);
-			n=new_node(PROC_PID_DIR,pid,0,0,0);
+			if(!parse_decimal_pid(name,&pid)||!task_exists(p->pid_ns,pid))RET(ENOENT);
+			n=new_node(PROC_PID_DIR,pid,0,0,0,p->pid_ns);
 			break;
 		case PROC_BUS:
 			if(strcmp(name,"pci")!=0)RET(ENOENT);
-			n=new_node(PROC_PCI_ROOT,0,0,0,0);
+			n=new_node(PROC_PCI_ROOT,0,0,0,0,p->pid_ns);
 			break;
 		case PROC_NET:
-			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0);
+			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0,p->pid_ns);
 		case PROC_PCI_ROOT:
 			if(strcmp(name,"devices")==0){
-				n=new_node(PROC_PCI_DEVICES,0,0,0,0);
+				n=new_node(PROC_PCI_DEVICES,0,0,0,0,p->pid_ns);
 				break;
 			}
 			if(!parse_bus(name,&domain,&bus)||!pci_bus_exists(domain,bus))RET(ENOENT);
@@ -280,24 +304,25 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 				char canonical[8];
 				if(format_bus_name(canonical,sizeof(canonical),domain,bus)!=0||strcmp(name,canonical)!=0)RET(ENOENT);
 			}
-			n=new_node(PROC_PCI_BUS,0,domain,bus,0);
+			n=new_node(PROC_PCI_BUS,0,domain,bus,0,p->pid_ns);
 			break;
 		case PROC_PCI_BUS:
 			if(!parse_function(name,&devfn)||!find_pci_device(p->domain,p->bus,devfn))RET(ENOENT);
-			n=new_node(PROC_PCI_CONFIG,0,p->domain,p->bus,devfn);
+			n=new_node(PROC_PCI_CONFIG,0,p->domain,p->bus,devfn,p->pid_ns);
 			break;
 		case PROC_PID_DIR:
-			if(!task_exists(p->pid))RET(ENOENT);
-			return open_named(parent,out,name,pid_entries,ARRAYLEN(pid_entries),p->pid);
+			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
+			return open_named(parent,out,name,pid_entries,ARRAYLEN(pid_entries),
+				p->pid,p->pid_ns);
 		case PROC_PID_NS:{
 			bool children=false;
 			const char*lookup=name;
 			namespace_type*type;
-			if(!task_exists(p->pid))RET(ENOENT);
+			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
 			if(!strcmp(name,"pid_for_children"))children=true,lookup="pid";
 			if(!strcmp(name,"time_for_children"))children=true,lookup="time";
 			if(!(type=ns_type_by_name(lookup))||!type->initial)RET(ENOENT);
-			n=new_node(PROC_PID_NS_LINK,p->pid,0,0,0);
+			n=new_node(PROC_PID_NS_LINK,p->pid,0,0,0,p->pid_ns);
 			if(n)n->ns_type=type->index,n->ns_for_children=children;
 			break;
 		}
@@ -305,6 +330,7 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 	}
 	if(unlikely(!n))RET(ENOMEM);
 	if(unlikely(!(fo=make_child(parent,name,n)))){
+		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		free(n);
 		RET(ENOMEM);
 	}
@@ -318,6 +344,7 @@ static int proc_close(file*fo){
 		proc_node*n=fo->userdata;
 		free(n->text);
 		free(n->pids);
+		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		free(n);
 	}
 	fo->userdata=NULL;
@@ -333,7 +360,7 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 	if(unlikely(!fo||!target||!used||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(n->kind==PROC_MOUNTS_LINK)value="self/mounts";
 	else if(n->kind==PROC_PID_NS_LINK){
-		task*tsk=task_find_get(n->pid);
+		task*tsk=proc_task_get(n);
 		nsproxy*proxy;
 		ns_common*ns;
 		const namespace_type*type;
@@ -358,7 +385,7 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 		task*t=task_current();
 		pid_t pid;
 		if(unlikely(!t))RET(ENOENT);
-		if(unlikely((pid=task_get_pid(t))<=0))RET(ENOENT);
+		if(unlikely((pid=(pid_t)task_tgid_nr(t,n->pid_ns))<=0))RET(ENOENT);
 		nbytes=snprintf(dynamic,sizeof(dynamic),"%d",(int)pid);
 		if(unlikely(nbytes<0||(size_t)nbytes>=sizeof(dynamic)))RET(EOVERFLOW);
 		value=dynamic;
@@ -449,7 +476,7 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 		parsed=EINVAL;
 		goto out;
 	}
-	if(!(target=task_find_get(n->pid))){
+	if(!(target=proc_task_get(n))){
 		parsed=ENOENT;
 		goto out;
 	}
@@ -609,7 +636,7 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 		case PROC_PCI_ROOT:return pci_root_readdir(index,name,len);
 		case PROC_PCI_BUS:return pci_bus_readdir(n,index,name,len);
 		case PROC_PID_DIR:
-			if(!task_exists(n->pid))RET(ENOENT);
+			if(!task_exists(n->pid_ns,n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
 		case PROC_PID_NS:return ns_readdir(index,name,len);
 		default:RET(ENOTDIR);
@@ -623,7 +650,7 @@ static int proc_open_link(struct file*link,struct file**out){
 	ns_common*ns;
 	int r;
 	if(!link||!out||(n=link->userdata)==NULL||n->kind!=PROC_PID_NS_LINK)return 0;
-	if(!(tsk=task_find_get(n->pid)))RET(ENOENT);
+	if(!(tsk=proc_task_get(n)))RET(ENOENT);
 	proxy=task_nsproxy_get(tsk);
 	task_put(tsk);
 	if(!proxy)RET(ENOENT);
@@ -642,6 +669,7 @@ fs_driver proc_driver={
 	.name="proc",
 	.sign=PROC_SUPER_MAGIC,
 	.fs_mount=proc_mount,
+	.fs_umount=proc_umount,
 	.fs_statfs=proc_statfs,
 	.fs_open=proc_open,
 	.fs_open_link=proc_open_link,

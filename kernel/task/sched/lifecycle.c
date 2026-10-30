@@ -939,6 +939,27 @@ int task_pid_snapshot(
 	return 0;
 }
 
+int task_pid_ns_snapshot(
+	pid_namespace*ns,pid_t*out,size_t cap,size_t*written,size_t*total
+){
+	list*l;
+	size_t count=0,copied=0;
+	if(unlikely(!ns||!written||!total||(!out&&cap)))RET(EINVAL);
+	*written=0,*total=0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		uint32_t nr;
+		container_val(t,l,task,all);
+		if(t->pid<=0||t->is_idle||t->pid!=t->tgid)continue;
+		if(!(nr=task_tgid_nr(t,ns)))continue;
+		if(copied<cap)out[copied++]=(pid_t)nr;
+		count++;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	*written=copied,*total=count;
+	return 0;
+}
+
 int task_info_get(pid_t pid,task_info_snapshot*out){
 	uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
 	list*l;

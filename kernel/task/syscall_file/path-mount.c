@@ -404,6 +404,7 @@ static intn_t sys_mount(
 	block_backed=driver->requires_device;
 	bool is_url_driver=driver->fs_url_mount&&file_path_is_url(source_name);
 	if(strcmp(type_name,"tmpfs")&&strcmp(type_name,"cgroup2")&&
+		strcmp(type_name,"proc")&&
 		!block_backed&&!is_9p&&!is_fuse&&!is_virtio&&!is_url_driver)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;

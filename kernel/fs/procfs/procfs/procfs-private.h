@@ -33,7 +33,9 @@
 #include<kernel/net/udp.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/ns/namespace.h>
+#include<kernel/ns/pid.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/task/task-api.h>
 #include<config.h>
 
 #define PROC_SUPER_MAGIC        0x9fa0
@@ -98,6 +100,8 @@ typedef enum proc_kind{
 typedef struct proc_node{
 	proc_kind kind;
 	pid_t pid;
+	/* PID view fixed when this procfs instance was mounted. */
+	pid_namespace*pid_ns;
 	uint16_t domain;
 	uint8_t bus;
 	uint8_t devfn;
@@ -128,6 +132,7 @@ extern int build_filesystems(text_buffer*b);
 extern int build_meminfo(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
+extern struct task*proc_task_get(const proc_node*n);
 extern int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern int proc_check_dumpable(const proc_node*n);
 extern int build_pci_devices(text_buffer*b);

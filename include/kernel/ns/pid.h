@@ -36,6 +36,10 @@ extern void pid_ns_set_dying(pid_namespace*ns);
 extern int task_pid_ns_assign(struct task*child,struct task*parent,uint64_t flags);
 /* Referenced task whose TID (thread) or TGID (process) is nr in ns. */
 extern struct task*task_find_ns_get(pid_namespace*ns,uint32_t nr,bool thread);
+/* Process IDs visible in ns, for namespace-bound procfs enumeration. */
+extern int task_pid_ns_snapshot(
+	pid_namespace*ns,pid_t*out,size_t cap,size_t*written,size_t*total
+);
 #ifdef __cplusplus
 }
 #endif

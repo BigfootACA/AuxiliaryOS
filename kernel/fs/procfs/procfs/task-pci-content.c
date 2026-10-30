@@ -9,16 +9,24 @@
 int proc_check_dumpable(const proc_node*n){
 	mm_struct*mm;
 	bool deny;
+	pid_t pid;
+	task*t;
 	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS)return 0;
-	if(!(mm=task_mm_get(n->pid)))return ESRCH;
+	if(!(t=proc_task_get(n)))return ESRCH;
+	pid=task_get_pid(t);
+	task_put(t);
+	if(!(mm=task_mm_get(pid)))return ESRCH;
 	deny=__atomic_load_n(&mm->nondumpable,__ATOMIC_RELAXED);
 	mm_unref(mm);
 	return deny?EACCES:0;
 }
 
-static int build_task_cmdline(text_buffer*b,pid_t pid){
+static int build_task_cmdline(text_buffer*b,task*t){
+	pid_t pid;
 	size_t needed=0,actual=0;
 	int r;
+	if(!t)RET(ENOENT);
+	pid=task_get_pid(t);
 	for(unsigned attempt=0;attempt<4;attempt++){
 		if(unlikely((r=task_cmdline_copy(pid,NULL,0,&needed))!=0))return r;
 		CHKRET(text_reserve(b,needed));
@@ -45,10 +53,13 @@ static char task_state_char(task_state state){
 }
 
 /* The registers saved when the task last entered the kernel from user mode. */
-static int build_task_registers(text_buffer*b,pid_t pid){
+static int build_task_registers(text_buffer*b,task*t){
 	cpu_context ctx;
+	pid_t pid;
 	// written only for the contexts this build knows
 	(void)b;
+	if(!t)RET(ENOENT);
+	pid=task_get_pid(t);
 	CHKRET(task_user_frame_copy(pid,&ctx));
 #if defined(HAVE_cpu_context_aarch64)
 	if(ctx.arch==ARCH_ARM64){
@@ -67,9 +78,14 @@ static int build_task_registers(text_buffer*b,pid_t pid){
 
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
+	pid_t pid;
+	task*t;
 	size_t done=0;
 	*copied=0;
-	if(!(mm=task_mm_get(n->pid)))RET(ESRCH);
+	if(!(t=proc_task_get(n)))RET(ESRCH);
+	pid=task_get_pid(t);
+	task_put(t);
+	if(!(mm=task_mm_get(pid)))RET(ESRCH);
 	/* Copy page by page so a readable prefix is returned before a hole. */
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
@@ -96,12 +112,15 @@ typedef struct proc_map_area{
  * a sampled address lies in. The regions are copied, holding their files,
  * under the address space's lock; the paths are looked up after it.
  */
-static int build_task_maps(text_buffer*b,pid_t pid){
+static int build_task_maps(text_buffer*b,task*t){
 	proc_map_area*areas=NULL;
 	size_t count=0,capacity=0;
 	mm_struct*mm;
 	list*l;
 	int r=0;
+	pid_t pid;
+	if(!t)RET(ENOENT);
+	pid=task_get_pid(t);
 	if(!(mm=task_mm_get(pid)))RET(ESRCH);
 	for(;;){
 		size_t wanted=0;
@@ -144,17 +163,66 @@ static int build_task_maps(text_buffer*b,pid_t pid){
 	return r;
 }
 
+static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
+	task*t;
+	pid_t value;
+	if(pid<=0||!(t=task_find_get(pid)))return 0;
+	value=(pid_t)task_tgid_nr(t,ns);
+	task_put(t);
+	return value;
+}
+
+/* Linux lists IDs from the proc mount namespace down to the active one. */
+static int append_ns_chain(
+	text_buffer*b,const char*field,task*t,pid_namespace*mount_ns,bool thread
+){
+	pid_namespace*chain[PID_NS_MAX];
+	pid_namespace*active,*ns;
+	uint32_t value;
+	size_t count=0;
+	if(!t||!mount_ns||!(active=pid_ns_active(t))||
+		!pid_ns_is_descendant(active,mount_ns))
+		return text_printf(b,"%s:\t0\n",field);
+	for(ns=active;ns;ns=ns->parent){
+		if(unlikely(count>=ARRAYLEN(chain)))return EOVERFLOW;
+		chain[count++]=ns;
+		if(ns==mount_ns)break;
+	}
+	if(unlikely(chain[count-1]!=mount_ns))return EOVERFLOW;
+	CHKRET(text_printf(b,"%s:\t",field));
+	while(count){
+		ns=chain[--count];
+		value=thread?task_pid_nr(t,ns):task_tgid_nr(t,ns);
+		CHKRET(text_printf(b,"%u",(unsigned)value));
+		if(count)CHKRET(text_puts(b,"\t"));
+	}
+	return text_puts(b,"\n");
+}
+
 int build_task_text(text_buffer*b,const proc_node*n){
 	task_info_snapshot info;
+	pid_namespace*mount_ns=n?n->pid_ns:NULL;
+	task*group=NULL,*session=NULL,*t;
 	const char*name;
 	char state;
+	pid_t pid,visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
 	int r=0;
-	if(unlikely(task_info_get(n->pid,&info)!=0))RET(ENOENT);
+	if(unlikely(!(t=proc_task_get(n))))RET(ENOENT);
+	pid=task_get_pid(t);
+	if(unlikely(task_info_get(pid,&info)!=0)){
+		task_put(t);
+		RET(ENOENT);
+	}
 	name=info.name;
 	state=task_state_char(info.state);
+	visible_pid=(pid_t)task_pid_nr(t,mount_ns);
+	visible_tgid=(pid_t)task_tgid_nr(t,mount_ns);
+	visible_ppid=task_id_in_ns(info.ppid,mount_ns);
+	visible_pgid=task_id_in_ns(info.pgid,mount_ns);
+	visible_sid=task_id_in_ns(info.sid,mount_ns);
 	switch(n->kind){
 		case PROC_PID_CMDLINE:
-			r=build_task_cmdline(b,n->pid);
+			r=build_task_cmdline(b,t);
 			break;
 		case PROC_PID_COMM:
 			r=text_printf(b,"%s\n",name);
@@ -172,7 +240,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"%"FMT_U64" 0 0 0 %d 0 1 0 0 0 "
 				"%"FMT_U64" 0 "
 				"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-				(int)info.pid,name,state,(int)info.ppid,(int)info.pgid,(int)info.sid,
+				(int)visible_pid,name,state,(int)visible_ppid,
+				(int)visible_pgid,(int)visible_sid,
 				(unsigned long long)(info.runtime_ms/10U),info.priority,
 				(unsigned long long)info.rss_pages
 			);
@@ -183,40 +252,46 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
 				"Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
 				"FDSize:\t64\nGroups:",name,state,
-				task_state_to_str(info.state,"unknown"),(int)info.pid,
-				(int)info.pid,(int)info.ppid,(unsigned)info.uid,
+				task_state_to_str(info.state,"unknown"),(int)visible_tgid,
+				(int)visible_pid,(int)visible_ppid,(unsigned)info.uid,
 				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.euid,
 				(unsigned)info.gid,(unsigned)info.egid,(unsigned)info.sgid,
 				(unsigned)info.egid
 			);
 			for(uint32_t i=0;!r&&i<info.ngroups;i++)
 				r=text_printf(b,"%s%u",i?"\t":"\t",(unsigned)info.groups[i]);
-			if(!r)r=text_printf(
-				b,"\nVmRSS:\t%"FMT_U64" kB\nNStgid:\t%d\nNSpid:\t%d\n"
-				"NSpgid:\t%d\nNSsid:\t%d\nThreads:\t1\n",
-				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)),
-				(int)info.pid,(int)info.pid,(int)info.pgid,(int)info.sid
-			);
+			if(!r)r=text_printf(b,"\nVmRSS:\t%"FMT_U64" kB\n",
+				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
+			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
+			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
+			if(!r){
+				if(info.pgid>0)group=task_find_get(info.pgid);
+				r=group?append_ns_chain(b,"NSpgid",group,mount_ns,false):
+					text_printf(b,"NSpgid:\t0\n");
+			}
+			if(!r){
+				if(info.sid>0)session=task_find_get(info.sid);
+				r=session?append_ns_chain(b,"NSsid",session,mount_ns,false):
+					text_printf(b,"NSsid:\t0\n");
+			}
+			if(!r)r=text_printf(b,"Threads:\t1\n");
 			break;
-		case PROC_PID_REGS:r=build_task_registers(b,n->pid);break;
-		case PROC_PID_MAPS:r=build_task_maps(b,n->pid);break;
+		case PROC_PID_REGS:r=build_task_registers(b,t);break;
+		case PROC_PID_MAPS:r=build_task_maps(b,t);break;
 		case PROC_PID_CGROUP:{
 			// cgroup2 alone, as hierarchy 0
 			char path[FILE_PATH_MAX];
-			task*t=task_find_get(n->pid);
-			if(!t)RET(ENOENT);
 			r=cgroup_task_path(t,path,sizeof(path));
-			task_put(t);
 			if(!r)r=text_printf(b,"0::%s\n",path);
 		}break;
 		case PROC_PID_TIMENS_OFFSETS:{
 			time_namespace*ns;
 			time_offset monotonic,boottime;
-			task*t=task_find_get(n->pid);
-			if(!t)RET(ENOENT);
 			ns=time_ns_for_children(t);
-			task_put(t);
-			if(!ns)RET(ENOENT);
+			if(!ns){
+				r=ENOENT;
+				break;
+			}
 			r=time_ns_offset(ns,CLOCK_MONOTONIC,&monotonic);
 			if(!r)r=time_ns_offset(ns,CLOCK_BOOTTIME,&boottime);
 			ns_put(&ns->ns);
@@ -231,6 +306,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;
 		default:r=EISDIR;break;
 	}
+	if(group)task_put(group);
+	if(session)task_put(session);
+	task_put(t);
 	return r;
 }
 

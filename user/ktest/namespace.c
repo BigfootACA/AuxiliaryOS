@@ -39,6 +39,11 @@ extern int __clone(
 #ifndef SYS_pidfd_send_signal
 #define SYS_pidfd_send_signal 424
 #endif
+#ifndef SYS_GETDENTS64
+#define SYS_GETDENTS64 61
+#endif
+
+static int read_file(const char*path,char*buf,size_t len);
 
 static int read_pipe(int fd,char c){
 	return read(fd,&c,1)==1;
@@ -402,6 +407,108 @@ static void test_pid_namespace(void){
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
 		"pid: nested PID 1 namespaces and parent translation");
+}
+
+struct test_dirent64{
+	uint64_t ino;
+	int64_t off;
+	unsigned short reclen;
+	unsigned char type;
+	char name[];
+};
+
+static bool dir_has_name(const char*path,const char*name){
+	struct test_dirent64*d;
+	char buffer[1024];
+	long used;
+	int fd=open(path,O_RDONLY|O_DIRECTORY);
+	if(fd<0)return false;
+	while((used=syscall(SYS_GETDENTS64,fd,(uintn_t)buffer,
+		sizeof(buffer),0,0,0))>0){
+		for(long at=0;at<used;at+=(long)d->reclen){
+			d=(struct test_dirent64*)(buffer+at);
+			if(!d->reclen)break;
+			if(!strcmp(d->name,name)){
+				close(fd);
+				return true;
+			}
+		}
+	}
+	close(fd);
+	return false;
+}
+
+static bool status_has(const char*path,const char*expected){
+	char text[2048];
+	return read_file(path,text,sizeof(text))==0&&strstr(text,expected);
+}
+
+static void test_procfs_pid_namespace(void){
+	static const char first[]="/run/nsproc-pid1";
+	static const char second[]="/run/nsproc-pid2";
+	static const char first_self[]="/run/nsproc-pid1/self";
+	static const char first_status[]="/run/nsproc-pid1/self/status";
+	static const char first_init[]="/run/nsproc-pid1/1/status";
+	static const char second_self[]="/run/nsproc-pid2/self";
+	static const char second_status[]="/run/nsproc-pid2/self/status";
+	char target[32];
+	int code,status;
+	pid_t outer;
+	outer=fork();
+	if(outer==0){
+		pid_t init,leaf;
+		if(unshare(CLONE_NEWPID))_exit(1);
+		init=fork();
+		if(init<0)_exit(2);
+		if(init!=0){
+			if(waitpid(init,&status,0)!=init||!WIFEXITED(status))_exit(21);
+			_exit(WEXITSTATUS(status));
+		}
+		if(mkdir(first,0755)||mkdir(second,0755))_exit(4);
+		if(mount("proc",first,"proc",0,NULL))_exit(5);
+		if(!status_has(first_status,"Pid:\t1\n")||
+			!status_has(first_status,"Tgid:\t1\n")||
+			!status_has(first_status,"PPid:\t0\n"))_exit(6);
+		if(unshare(CLONE_NEWPID))_exit(7);
+		leaf=fork();
+		if(leaf<0)_exit(8);
+		if(leaf==0){
+			ssize_t used;
+			if(mount("proc",second,"proc",0,NULL))_exit(9);
+			used=readlink(first_self,target,sizeof(target)-1);
+			if(used<0)_exit(10);
+			target[used]=0;
+			if(strcmp(target,"2"))_exit(11);
+			used=readlink(second_self,target,sizeof(target)-1);
+			if(used<0)_exit(12);
+			target[used]=0;
+			if(strcmp(target,"1"))_exit(13);
+			if(!status_has(first_status,"Pid:\t2\n")||
+				!status_has(first_status,"Tgid:\t2\n")||
+				!status_has(first_status,"PPid:\t1\n")||
+				!status_has(first_status,"NStgid:\t2\t1\n")||
+				!status_has(first_status,"NSpid:\t2\t1\n"))_exit(14);
+			if(!status_has(second_status,"Pid:\t1\n")||
+				!status_has(second_status,"PPid:\t0\n")||
+				!status_has(second_status,"NStgid:\t1\n")||
+				!status_has(second_status,"NSpid:\t1\n"))_exit(15);
+			if(!status_has(first_init,"Pid:\t1\n")||
+				!status_has(first_init,"NStgid:\t1\n"))_exit(16);
+			if(!dir_has_name(first,"1")||!dir_has_name(first,"2"))_exit(17);
+			if(umount(second))_exit(18);
+			_exit(0);
+		}
+		if(waitpid(leaf,&status,0)!=leaf||!WIFEXITED(status))_exit(19);
+		code=WEXITSTATUS(status);
+		if(code)_exit(code);
+		if(umount(first))_exit(20);
+		_exit(0);
+	}
+	code=outer>0&&waitpid(outer,&status,0)==outer&&WIFEXITED(status)?
+		WEXITSTATUS(status):-1;
+	if(code)printf("ktest: procfs namespace test stopped at step %d\n",code);
+	check(outer>0&&code==0,
+		"pid: procfs stays bound to its mount PID namespace");
 }
 
 static void test_pid_namespace_init_death(void){
@@ -945,6 +1052,7 @@ void test_namespace(void){
 	test_namespace_capabilities();
 	test_pid_setns_ancestry();
 	test_pid_namespace();
+	test_procfs_pid_namespace();
 	test_pid_namespace_init_death();
 	test_cgroup_isolation();
 	test_mount_isolation();
