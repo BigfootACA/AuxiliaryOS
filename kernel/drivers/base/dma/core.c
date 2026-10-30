@@ -1239,22 +1239,19 @@ retry_space:
 
 static int dma_noncontiguous_unmap(dma_coherent_mapping *mapping)
 {
-	size_t remaining = mapping->mapped - mapping->unmapped, done;
-	uintn_t flags;
-
-	if (remaining) {
+	while(mapping->unmapped<mapping->mapped){
+		size_t remaining=mapping->mapped-mapping->unmapped,done;
+		uintn_t flags;
 		if (!iommu_device_is_attached(mapping->dev) ||
 		    iommu_device_dma_direct(mapping->dev))
 			return EBUSY;
 		done = iommu_unmap_device(mapping->dev, mapping->dma + mapping->unmapped,
 					 remaining);
-		if (done > remaining || done % PAGE_SIZE)
+		if (!done || done > remaining || done % PAGE_SIZE)
 			return EIO;
 		flags = spinlock_lock_irqsave(&dma_coherent_lock);
 		mapping->unmapped += done;
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
-		if (done != remaining)
-			return EIO;
 	}
 	dma_noncontiguous_unreserve(mapping);
 	return 0;
