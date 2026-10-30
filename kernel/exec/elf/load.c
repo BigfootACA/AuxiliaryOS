@@ -38,6 +38,8 @@
 #include<kernel/task/task.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/elf_load.h>
+#include<kernel/crypt/hwrng.h>
+#include<kernel/time/timer.h>
 
 #if __SIZEOF_POINTER__==4
 typedef Elf32_Ehdr elf_ehdr;
@@ -422,7 +424,7 @@ int elf_setup_stack_args(
 ){
 	int r;
 	size_t argc=0,envc=0,i,words,aux_words=0;
-	uintn_t top,at,*vec=NULL,*av=NULL,*ev=NULL;
+	uintn_t top,at,*vec=NULL,*av=NULL,*ev=NULL,random_addr=0,platform_addr=0;
 	uintn_t execfn_addr=0;
 	const char*execfn;
 
@@ -452,6 +454,30 @@ int elf_setup_stack_args(
 		at-=len,execfn_addr=at;
 		if(unlikely((r=mm_write_user(mm,at,execfn,len))!=0))goto done;
 	}
+	if(aux){
+		/* AT_RANDOM backs the stack canary of static libc programs; without
+		 * it glibc dereferences a null pointer before main(). AT_PLATFORM
+		 * and AT_CLKTCK are part of the same Linux startup contract. */
+		static const char platform_name[]="aarch64";
+		uint8_t random[16];
+		size_t len=sizeof(platform_name);
+		if(hwrng_read_random(random,sizeof(random),true)!=0){
+			uint64_t seed=timer_read_milliseconds()^(uintptr_t)sp;
+			for(i=0;i<sizeof(random);i++){
+				seed=seed*6364136223846793005ULL+1;
+				random[i]=(uint8_t)(seed>>56);
+			}
+		}
+		at=(at-sizeof(random))&~(uintn_t)15;
+		if(unlikely(at<top-VIRT_USER_STACK_SIZE)){r=SETERR(E2BIG);goto done;}
+		random_addr=at;
+		if(unlikely((r=mm_write_user(mm,at,random,sizeof(random)))!=0))goto done;
+		if(unlikely(len>32768||at-len<top-VIRT_USER_STACK_SIZE)){
+			r=SETERR(E2BIG);goto done;
+		}
+		at-=len,platform_addr=at;
+		if(unlikely((r=mm_write_user(mm,at,platform_name,len))!=0))goto done;
+	}
 	for(i=envc;i>0;i--){
 		size_t len=strlen(envp[i-1])+1;
 		if(unlikely(len>32768||at-len<top-VIRT_USER_STACK_SIZE)){
@@ -470,7 +496,7 @@ int elf_setup_stack_args(
 	}
 
 	/* argc + argv + NULL + envp + NULL + auxv pairs ending with AT_NULL */
-	aux_words=aux?30:2; /* up to 14 key/value pairs + AT_NULL = 30 words */
+	aux_words=aux?40:2; /* up to 19 key/value pairs + AT_NULL = 40 words */
 	words=1+(argc+1)+(envc+1)+aux_words;
 	if(unlikely(!(vec=zalloc(words*sizeof(*vec))))){
 		r=SETERR(ENOMEM);goto done;
@@ -493,6 +519,9 @@ int elf_setup_stack_args(
 			vec[o++]=AT_GID;vec[o++]=aux->gid;
 			vec[o++]=AT_EGID;vec[o++]=aux->egid;
 			vec[o++]=AT_SECURE;vec[o++]=aux->secure;
+			vec[o++]=AT_RANDOM;vec[o++]=random_addr;
+			vec[o++]=AT_PLATFORM;vec[o++]=platform_addr;
+			vec[o++]=AT_CLKTCK;vec[o++]=100;
 			#if defined(__aarch64__)
 			vec[o++]=AT_HWCAP;vec[o++]=arm_hwcap();
 			vec[o++]=AT_HWCAP2;vec[o++]=arm_hwcap2();

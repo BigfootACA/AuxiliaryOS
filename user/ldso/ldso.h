@@ -160,7 +160,11 @@ extern int ldso_relocate(ldso_module*mod);
 extern void ldso_run_init(ldso_module*mod);
 extern void ldso_run_fini(ldso_module*mod);
 extern int ldso_main(void*sp);
+#if defined(__aarch64__)
+extern void ldso_start(void);
+#else
 extern void ldso_start(void*sp);
+#endif
 
 extern void ldso_lock(void);
 extern void ldso_unlock(void);

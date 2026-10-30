@@ -154,9 +154,23 @@ int ldso_main(void*sp_arg){
 	return 0;
 }
 
-#if defined(__x86_64__)
+#if defined(__aarch64__)
+/* The kernel zeroes EL0 registers; the initial stack pointer carries argc. */
+__asm__(
+	".global ldso_start\n"
+	".type ldso_start, %function\n"
+	"ldso_start:\n"
+	"mov x0, sp\n"
+	"b ldso_main\n"
+	".size ldso_start, .-ldso_start\n"
+);
+#elif defined(__x86_64__)
 __attribute__((force_align_arg_pointer))
-#endif
 void ldso_start(void*sp){
 	ldso_main(sp);
 }
+#else
+void ldso_start(void*sp){
+	ldso_main(sp);
+}
+#endif
