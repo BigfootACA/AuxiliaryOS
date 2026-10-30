@@ -171,5 +171,6 @@ extern int ax_power_on(analogix_dp*dp);
 extern void ax_power_off(analogix_dp*dp);
 extern int ax_aux_transfer(display_dp_aux*aux,uint8_t request,uint32_t address,void*buffer,size_t size);
 extern int ax_train(analogix_dp*dp);
+extern const display_connector_ops ax_connector_ops;
 
 #endif

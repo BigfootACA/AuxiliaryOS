@@ -16,6 +16,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
+#include<kernel/interaction/display/display-edid.h>
 #include"analogix-dp-internal.h"
 
 static int ax_configure_link(display_dp_aux*aux,uint32_t rate,unsigned lanes,bool enhanced){
@@ -103,49 +104,17 @@ static const display_dp_aux_ops ax_aux_ops={
 	.disable_stream=ax_disable_stream,
 };
 
-static bool ax_edid_valid(const uint8_t data[128]){
-	static const uint8_t header[8]={0,0xff,0xff,0xff,0xff,0xff,0xff,0};
-	unsigned sum=0;
-	if(memcmp(data,header,sizeof(header)))return false;
-	for(unsigned i=0;i<128;i++)sum+=data[i];
-	return !(sum&0xffU);
-}
-
-static bool ax_parse_dtd(const uint8_t*dtd,display_timing*mode){
-	uint32_t ha,hb,va,vb,ho,hw,vo,vw;
-	if(!dtd[0]&&!dtd[1])return false;
-	ha=dtd[2]|(uint32_t)(dtd[4]&0xf0U)<<4;
-	hb=dtd[3]|(uint32_t)(dtd[4]&0x0fU)<<8;
-	va=dtd[5]|(uint32_t)(dtd[7]&0xf0U)<<4;
-	vb=dtd[6]|(uint32_t)(dtd[7]&0x0fU)<<8;
-	ho=dtd[8]|(uint32_t)(dtd[11]&0xc0U)<<2;
-	hw=dtd[9]|(uint32_t)(dtd[11]&0x30U)<<4;
-	vo=(dtd[10]>>4)|(uint32_t)(dtd[11]&0x0cU)<<2;
-	vw=(dtd[10]&0xfU)|(uint32_t)(dtd[11]&3U)<<4;
-	if(!ha||!hb||!va||!vb||!hw||!vw)return false;
-	*mode=(display_timing){
-		.clock_khz=(uint32_t)(dtd[0]|(uint16_t)dtd[1]<<8)*10U,
-		.hdisplay=ha,
-		.hsync_start=ha+ho,
-		.hsync_end=ha+ho+hw,
-		.htotal=ha+hb,
-		.vdisplay=va,
-		.vsync_start=va+vo,
-		.vsync_end=va+vo+vw,
-		.vtotal=va+vb,
-		.flags=DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC,
-	};
-	if((dtd[17]&0x18U)==0x18U){
-		mode->flags=dtd[17]&BIT(1)?DISPLAY_TIMING_PHSYNC:DISPLAY_TIMING_NHSYNC;
-		mode->flags|=dtd[17]&BIT(2)?DISPLAY_TIMING_PVSYNC:DISPLAY_TIMING_NVSYNC;
+static int ax_edid_read_block(analogix_dp*dp,unsigned block,uint8_t data[128]){
+	uint8_t segment=(uint8_t)(block/2U),offset=(uint8_t)((block&1U)*128U);
+	int r;
+	if(block>=2U){
+		r=display_dp_aux_transfer(
+			&dp->aux,DISPLAY_DP_AUX_I2C_WRITE|DP_AUX_I2C_MOT,
+			0x30,&segment,1
+		);
+		if(r!=1)return r<0?-r:EIO;
 	}
-	if(dtd[17]&BIT(7))mode->flags|=DISPLAY_TIMING_INTERLACE;
-	return true;
-}
-
-static int ax_edid_read(analogix_dp*dp,uint8_t data[128]){
-	uint8_t offset=0;
-	int r=display_dp_aux_transfer(&dp->aux,DISPLAY_DP_AUX_I2C_WRITE|DP_AUX_I2C_MOT,0x50,&offset,1);
+	r=display_dp_aux_transfer(&dp->aux,DISPLAY_DP_AUX_I2C_WRITE|DP_AUX_I2C_MOT,0x50,&offset,1);
 	if(r!=1)return r<0?-r:EIO;
 	for(unsigned at=0;at<128U;at+=16U){
 		uint8_t request=DISPLAY_DP_AUX_I2C_READ;
@@ -168,24 +137,23 @@ static int ax_probe_sink(analogix_dp*dp){
 
 static int ax_get_modes(display_connector*connector,display_timing*modes,size_t capacity){
 	analogix_dp*dp=connector?connector->private:NULL;
-	uint8_t edid[128];
+	uint8_t data[128];
 	size_t count=0;
 	int r;
 	if(unlikely(!dp||!modes||!capacity))return EINVAL;
 	if((r=ax_power_on(dp))!=0)return r;
 	if(!dp->link_probed&&(r=ax_probe_sink(dp))!=0)goto out;
-	if((r=ax_edid_read(dp,edid))!=0||!ax_edid_valid(edid)){
-		r=0;
-		goto out;
-	}
+	if((r=ax_edid_read_block(dp,0,data))!=0)goto out;
+	r=display_edid_append_timings(data,true,modes,capacity,&count);
+	if(r&&r!=ENOSPC){r=0;goto out;}
 	for(
-		unsigned at=54U,index=0;at+18U<=126U&&count<capacity;
-		at+=18U,index++
-	)if(ax_parse_dtd(&edid[at],&modes[count])){
-		modes[count].id=(uint32_t)count;
-		if(index==0)modes[count].flags|=DISPLAY_TIMING_PREFERRED;
-		count++;
+		unsigned block=1,extensions=MIN((unsigned)data[126],8U);
+		block<=extensions;block++
+	){
+		if(ax_edid_read_block(dp,block,data)!=0)continue;
+		(void)display_edid_append_timings(data,false,modes,capacity,&count);
 	}
+	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
 	r=(int)count;
 out:
 	ax_power_off(dp);
@@ -289,7 +257,7 @@ static void ax_encoder_disable(display_encoder*encoder){
 		dp->data.output_ops->disable(dp->data.private);
 }
 
-static const display_connector_ops ax_connector_ops={
+const display_connector_ops ax_connector_ops={
 	.detect=ax_detect,
 	.get_modes=ax_get_modes,
 	.mode_valid=ax_connector_valid,
