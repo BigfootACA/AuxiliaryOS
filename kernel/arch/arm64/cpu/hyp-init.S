@@ -158,6 +158,8 @@ DECL_ASM_FUNC(hyp_init)
 	pop2(x2,x3)
 	ret
 .Lhyp_init_vhe_return:
+	/* VHE never leaves EL2, so it does not pass through ERET. */
+	arm64_enable_pan x9
 	pop4(x8,x10,x29,x30)
 	pop8(x0,x1,x2,x3,x4,x5,x6,x7)
 	mov sp, x10
