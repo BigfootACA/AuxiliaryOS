@@ -21,7 +21,7 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := ktests
+test-programs := ktests confctl
 test-applets := app-launcher-selftest assistive-selftest \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-secret-selftest \
 	bluetoothd-selftest boot-config-selftest bootmenu-selftest \
