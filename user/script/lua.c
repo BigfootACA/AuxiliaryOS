@@ -13,6 +13,7 @@ typedef struct lua_callback{
 	lua_State*state;
 	int reference;
 }lua_callback;
+
 static char null_value;
 
 static int lua_error_message(lua_State*l){
@@ -35,9 +36,9 @@ static void lua_error_print(lua_State*l){
 #ifdef SCRIPT_TEST
 static void*lua_test_alloc(void*data,void*ptr,size_t old,size_t size){
 	script*s=data;
-	(void)old;
 	if(!size){ free(ptr);return NULL; }
-	return s->fail_alloc?NULL:realloc(ptr,size);
+	(void)old;
+	return script_test_fail_alloc(s)?NULL:realloc(ptr,size);
 }
 #endif
 
@@ -218,7 +219,7 @@ static int lua_native_call_inner(lua_State*l){
 	if(script_call(s,name,n-1,args,out)<0){ error=errno;goto done; }
 	if(out->object){
 #ifdef SCRIPT_TEST
-		if(script_test_wrap(s))s->fail_alloc=true;
+		if(script_test_wrap(s))script_test_set_fail_alloc(s,true);
 #endif
 		script_object**o=lua_newuserdatauv(l,sizeof(*o),0);
 		*o=NULL;luaL_setmetatable(l,"script.resource");
@@ -242,7 +243,7 @@ static int lua_native_call(lua_State*l){
 	lua_insert(l,1);
 	int rc=lua_pcall(l,n,1,0);
 #ifdef SCRIPT_TEST
-	(*(script**)lua_getextraspace(l))->fail_alloc=false;
+	script_test_set_fail_alloc(*(script**)lua_getextraspace(l),false);
 #endif
 	for(int i=0;i<SCRIPT_ARGS;i++)script_value_free(frame.args+i);
 	script_result_discard(&frame.out);

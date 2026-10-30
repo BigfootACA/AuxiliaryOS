@@ -494,16 +494,63 @@ static int config_delete(script*s,script_value*a,size_t argc,script_value*r){
 }
 
 #ifdef SCRIPT_TEST
+typedef struct script_test_state{
+	script*owner;
+	bool fail_wrap,fail_alloc;
+	unsigned wrap_failures;
+	struct script_test_state*next;
+}script_test_state;
+
+static script_test_state*test_states;
+
+static script_test_state*test_state(script*s,bool create){
+	script_test_state*state;
+	for(state=test_states;state;state=state->next)
+		if(state->owner==s)return state;
+	if(!create||!(state=calloc(1,sizeof(*state))))return NULL;
+	state->owner=s;state->next=test_states;test_states=state;
+	return state;
+}
+
+bool script_test_fail_alloc(script*s){
+	script_test_state*state=test_state(s,false);
+	return state&&state->fail_alloc;
+}
+
+void script_test_set_fail_alloc(script*s,bool fail){
+	script_test_state*state=test_state(s,true);
+	if(state)state->fail_alloc=fail;
+}
+
+void script_test_set_fail_wrap(script*s,bool fail){
+	script_test_state*state=test_state(s,true);
+	if(state)state->fail_wrap=fail;
+}
+
+unsigned script_test_wrap_failures(script*s){
+	script_test_state*state=test_state(s,false);
+	return state?state->wrap_failures:0;
+}
+
+void script_test_discard(script*s){
+	script_test_state**link=&test_states,*state;
+	while((state=*link))
+		if(state->owner==s){
+			*link=state->next;free(state);return;
+		}else link=&state->next;
+}
+
 bool script_test_wrap(script*s){
-	if(!s->fail_wrap)return false;
-	s->fail_wrap=false;s->wrap_failures++;
+	script_test_state*state=test_state(s,false);
+	if(!state||!state->fail_wrap)return false;
+	state->fail_wrap=false;state->wrap_failures++;
 	return true;
 }
 static int test_wrap_fail(script*s,script_value*a,size_t argc,script_value*r){
-	(void)a;(void)argc;(void)r;s->fail_wrap=true;return 0;
+	(void)a;(void)argc;(void)r;script_test_set_fail_wrap(s,true);return 0;
 }
 static int test_wrap_count(script*s,script_value*a,size_t argc,script_value*r){
-	(void)a;(void)argc;r->value=ipcbus_value_int(s->wrap_failures);return 0;
+	(void)a;(void)argc;r->value=ipcbus_value_int(script_test_wrap_failures(s));return 0;
 }
 #endif
 
@@ -736,4 +783,7 @@ void script_shutdown(script*s){
 	s->tail=NULL;
 	if(s->bus>=0)ipcbus_destroy(s->bus);
 	s->bus=-1;
+#ifdef SCRIPT_TEST
+	script_test_discard(s);
+#endif
 }

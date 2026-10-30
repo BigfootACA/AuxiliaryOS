@@ -58,10 +58,6 @@ struct script{
 	size_t app_api_count;
 	void*app_data;
 	void*engine;
-#ifdef SCRIPT_TEST
-	bool fail_wrap,fail_alloc;
-	unsigned wrap_failures;
-#endif
 };
 typedef struct script_engine{
 	const char*name;
@@ -79,6 +75,15 @@ typedef struct script_backend{
 	const script_api*apis;
 	size_t api_count;
 }script_backend;
+
+#ifdef SCRIPT_TEST
+bool script_test_wrap(script*s);
+bool script_test_fail_alloc(script*s);
+void script_test_set_fail_alloc(script*s,bool fail);
+void script_test_set_fail_wrap(script*s,bool fail);
+unsigned script_test_wrap_failures(script*s);
+void script_test_discard(script*s);
+#endif
 #define SCRIPT_BACKEND_JOBS      (1U<<0)
 #define SCRIPT_BACKEND_NATIVE    (1U<<1)
 #define SCRIPT_BACKEND_SANDBOXED (1U<<2)
@@ -104,9 +109,6 @@ extern void script_set_app_apis(
 );
 extern void script_set_restricted(script*s,bool restricted);
 extern void*script_app_data(script*s);
-#ifdef SCRIPT_TEST
-extern bool script_test_wrap(script*s);
-#endif
 extern void script_callback_ref(script_callback*c);
 extern void script_callback_unref(script_callback*c);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);

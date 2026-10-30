@@ -170,7 +170,9 @@ static mp_obj_t python_call(size_t n,const mp_obj_t*argv){
 	if(!args||!out){ free(args);free(out);mp_raise_OSError(ENOMEM); }
 	if(nlr_push(&nlr)){
 #ifdef SCRIPT_TEST
-		if(current->owner->fail_alloc){ gc_unlock();current->owner->fail_alloc=false; }
+		if(script_test_fail_alloc(current->owner)){
+			gc_unlock();script_test_set_fail_alloc(current->owner,false);
+		}
 #endif
 		for(size_t i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
 		script_result_discard(out);free(args);free(out);nlr_jump(nlr.ret_val);
@@ -194,11 +196,15 @@ static mp_obj_t python_call(size_t n,const mp_obj_t*argv){
 	if(script_call(current->owner,name,n-1,args,out)<0){ error=errno;goto done; }
 	if(out->object){
 #ifdef SCRIPT_TEST
-		if(script_test_wrap(current->owner)){ gc_lock();current->owner->fail_alloc=true; }
+		if(script_test_wrap(current->owner)){
+			gc_lock();script_test_set_fail_alloc(current->owner,true);
+		}
 #endif
 		python_object*o=mp_obj_malloc_with_finaliser(python_object,&python_object_type);
 #ifdef SCRIPT_TEST
-		if(current->owner->fail_alloc){ gc_unlock();current->owner->fail_alloc=false; }
+		if(script_test_fail_alloc(current->owner)){
+			gc_unlock();script_test_set_fail_alloc(current->owner,false);
+		}
 #endif
 		o->object=out->object;out->object=NULL;result=MP_OBJ_FROM_PTR(o);
 	}else result=python_write(out->value);
