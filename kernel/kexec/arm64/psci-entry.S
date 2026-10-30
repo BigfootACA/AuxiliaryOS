@@ -104,6 +104,8 @@ DECL_ASM_FUNC(kexec_psci_sync)
 	str x30, [sp, #240]
 	mrs x9, esr_el2
 	lsr x9, x9, #26
+	cmp x9, #0x16
+	b.eq .Lunsupported
 	cmp x9, #0x17
 	b.ne .Lfault
 	mrs x9, elr_el2
@@ -177,9 +179,20 @@ DECL_ASM_FUNC(kexec_psci_sync)
 .Linvalid_cpu:
 	mov x0, #-2
 	b .Lreturn
+.Lunsupported:
+	/* HVC already advances ELR_EL2 past the instruction. */
+	mov x0, #-1
+	b .Lreturn
 .Lfault:
+	mrs x9, tpidr_el2
+	mrs x10, esr_el2
+	str x10, [x9, #KEXEC_PSCI_SLOT_FAULT_ESR]
+	mrs x10, elr_el2
+	str x10, [x9, #KEXEC_PSCI_SLOT_FAULT_ELR]
+	dsb sy
+.Lfault_wait:
 	wfe
-	b .Lfault
+	b .Lfault_wait
 .Lforward:
 	smc #0
 	stp x1, x2, [sp, #8]

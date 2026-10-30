@@ -358,9 +358,10 @@ def capture(label, image=None):
                 slots = []
                 layout = pending['psci']
                 for index in range(layout['count']):
-                    raw = physical(layout['slots'] + index * layout['stride'], 56)
-                    slots.append(dict(zip(('mpidr', 'entry', 'context', 'state', 'level', 'result', 'calls'),
-                                          (int.from_bytes(raw[offset:offset + 8], 'little') for offset in range(0, 56, 8)))))
+                    raw = physical(layout['slots'] + index * layout['stride'], 80)
+                    slots.append(dict(zip(('mpidr', 'entry', 'context', 'state', 'level', 'result', 'calls',
+                                           'header', 'fault_esr', 'fault_elr'),
+                                          (int.from_bytes(raw[offset:offset + 8], 'little') for offset in range(0, 80, 8)))))
                 data['psci'] = slots
             except (gdb.error, OSError, NativeMemoryError, TypeError, ValueError) as error:
                 data['psci_error'] = str(error)

@@ -5,7 +5,7 @@
 #define KEXEC_PSCI_VECTOR_OFFSET 0x1000
 #define KEXEC_PSCI_HEADER_OFFSET 0x2000
 #define KEXEC_PSCI_SLOTS_OFFSET 0x2040
-#define KEXEC_PSCI_SLOT_SIZE 576
+#define KEXEC_PSCI_SLOT_SIZE 592
 #define KEXEC_PSCI_SLOT_MPIDR 0
 #define KEXEC_PSCI_SLOT_ENTRY 8
 #define KEXEC_PSCI_SLOT_CONTEXT 16
@@ -14,6 +14,8 @@
 #define KEXEC_PSCI_SLOT_RESULT 40
 #define KEXEC_PSCI_SLOT_CALLS 48
 #define KEXEC_PSCI_SLOT_HEADER 56
+#define KEXEC_PSCI_SLOT_FAULT_ESR 64
+#define KEXEC_PSCI_SLOT_FAULT_ELR 72
 #define KEXEC_PSCI_HEADER_VECTORS 0
 #define KEXEC_PSCI_HEADER_SECONDARY 8
 #define KEXEC_PSCI_HEADER_COUNT 16
@@ -27,6 +29,8 @@ typedef struct kexec_psci_slot{
 	uint64_t mpidr,entry,context,state,level;
 	int64_t result;
 	uint64_t calls,header;
+	uint64_t fault_esr;
+	uint64_t fault_elr;
 	uint8_t stack[512];
 }kexec_psci_slot;
 

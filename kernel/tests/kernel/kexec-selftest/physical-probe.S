@@ -45,6 +45,28 @@
 	b.ne .Lprobe_fail
 .endm
 
+.macro probe_bridge_hvc failure
+#if defined(KEXEC_PROBE_SMC)&&!defined(KEXEC_PROBE_EL2)
+	movz x0, #0x8400, lsl #16
+	mov x1, #0x5a01
+	mov x9, #0x5a09
+	mov x18, #0x5a18
+	cmp xzr, x1
+	hvc #0
+	cmn x0, #1
+	b.ne \failure
+	mov x0, #0x5a01
+	cmp x1, x0
+	b.ne \failure
+	mov x0, #0x5a09
+	cmp x9, x0
+	b.ne \failure
+	mov x0, #0x5a18
+	cmp x18, x0
+	b.ne \failure
+#endif
+.endm
+
 .balign 16
 DECL_ASM_FUNC(kexec_physical_probe_start)
 	sub sp, sp, #KEXEC_PROBE_FRAME_SIZE
@@ -169,6 +191,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cmp x1, x2
 	b.ne .Lprobe_fail
 #endif
+	probe_bridge_hvc .Lprobe_fail
 	ldr x1, [x19, #KEXEC_PROBE_DATA_OFFSET]
 	mov x2, #0
 .Lprobe_payload:
@@ -430,9 +453,11 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b .Lprobe_park
 .Lprobe_secondary:
 	/* Firmware starts here with x0=context. No inherited stack or host access. */
+	mov x19, x0
 	mrs x1, CurrentEL
 	cmp x1, #PROBE_CURRENT_EL
 	b.ne .Lprobe_secondary_bad
+	probe_bridge_hvc .Lprobe_secondary_bad
 	mrs x1, PROBE_SCTLR
 	tbnz x1, #0, .Lprobe_secondary_bad
 	mov x1, #KEXEC_PROBE_AP_MARKER
@@ -440,7 +465,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_secondary_bad:
 	mov x1, #1
 .Lprobe_secondary_publish:
-	stlr x1, [x0]
+	stlr x1, [x19]
 	dsb sy
 	sev
 	movz x0, #(KEXEC_PROBE_PSCI_CPU_OFF&0xffff)
@@ -454,6 +479,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "independent EL1/EL2 bank snapshots verified, "
 #else
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
+#endif
+#if defined(KEXEC_PROBE_SMC)&&!defined(KEXEC_PROBE_EL2)
+	.ascii "BSP/AP HVC NOT_SUPPORTED and registers verified, "
 #endif
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
 	.ascii "notification/hook/cached stub verified, production RS activation verified, "
