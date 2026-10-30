@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/signal.h>
@@ -245,17 +246,37 @@ static int tty_ioctl(
 			return 0;
 		}
 		case TIOCSPGRP:
+		{
+			task*current=task_current();
+			task_info_snapshot info;
 			if(mm_copy_from_user(mm,&pgrp,value,sizeof(pgrp))!=0)RET(EFAULT);
 			if(pgrp<=0)RET(EINVAL);
+			if(!current)RET(ESRCH);
 			spinlock_lock(&port->lock);
-			port->foreground=pgrp;
+			integer=!port->session||port->session!=current->sid;
 			spinlock_unlock(&port->lock);
-			return 0;
+			/* A tty without this session as its controlling terminal has no job. */
+			if(integer)RET(ENOTTY);
+			if(task_info_get(pgrp,&info)!=0||info.pgid!=pgrp)RET(ESRCH);
+			if(info.sid!=current->sid)RET(EPERM);
+			spinlock_lock(&port->lock);
+			if(!port->session||port->session!=current->sid)integer=ENOTTY;
+			else port->foreground=pgrp;
+			spinlock_unlock(&port->lock);
+			return integer;
+		}
 		case TIOCGPGRP:
+		{
+			task*current=task_current();
+			integer=0;
 			spinlock_lock(&port->lock);
-			pgrp=port->foreground;
+			if(!port->session||!current||port->session!=current->sid)
+				integer=ENOTTY;
+			else pgrp=port->foreground;
 			spinlock_unlock(&port->lock);
+			if(integer)RET(integer);
 			return mm_copy_to_user(mm,value,&pgrp,sizeof(pgrp));
+		}
 		case FIONREAD:
 			spinlock_lock(&port->lock);
 			queued=port->input_len-port->input_pos;
