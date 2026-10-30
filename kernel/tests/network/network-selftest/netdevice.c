@@ -104,6 +104,7 @@ int network_selftest_netdevice(void){
 	size_t count=0;
 	int failed=0;
 	file*cooked_file=NULL,*raw_file=NULL,*disabled_file=NULL,*filtered_file=NULL;
+	file*zero_bind_file=NULL;
 	ipv4_route_info test_route={0};
 	uint32_t fixture_address = htonl(0xc6336401U);
 	uint32_t test_primary=htonl(0xc0000201U);
@@ -225,7 +226,12 @@ int network_selftest_netdevice(void){
 				socket_create_file(AF_PACKET,SOCK_RAW|SOCK_NONBLOCK,0,&disabled_file)==0,
 				"create a protocol-zero packet socket"
 			);
-			if(cooked_file&&raw_file&&disabled_file){
+			check(
+				socket_create_file(AF_PACKET,SOCK_RAW|SOCK_NONBLOCK,
+					htons(test_protocol),&zero_bind_file)==0,
+				"create a packet socket for a protocol-zero bind"
+			);
+			if(cooked_file&&raw_file&&disabled_file&&zero_bind_file){
 				bind_address.sll_ifindex=(int)dev->ifindex;
 				memcpy(address.data,&bind_address,sizeof(bind_address));
 				check(
@@ -236,8 +242,9 @@ int network_selftest_netdevice(void){
 				bind_address.sll_protocol=0;
 				memcpy(address.data,&bind_address,sizeof(bind_address));
 				check(
-					socket_bind(socket_from_file(disabled_file),&address)==0,
-					"bind protocol zero without enabling packet reception"
+					socket_bind(socket_from_file(disabled_file),&address)==0&&
+					socket_bind(socket_from_file(zero_bind_file),&address)==0,
+					"bind protocol zero without clearing the socket protocol"
 				);
 				bind_address.sll_protocol=htons(test_protocol);
 				memcpy(address.data,&bind_address,sizeof(bind_address));
@@ -260,6 +267,12 @@ int network_selftest_netdevice(void){
 					file_read(raw_file,output,sizeof(output),&read)==0&&
 					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
 					"preserve Ethernet headers for raw receive"
+				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(zero_bind_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"keep the socket protocol when binding with protocol zero"
 				);
 				memcpy(multicast_frame,multicast_mac,ETH_ALEN);
 				memcpy(multicast_frame+ETH_ALEN,peer_mac,ETH_ALEN);
@@ -424,6 +437,7 @@ int network_selftest_netdevice(void){
 			if(raw_file)file_unref(raw_file),raw_file=NULL;
 			if(disabled_file)file_unref(disabled_file),disabled_file=NULL;
 			if(filtered_file)file_unref(filtered_file),filtered_file=NULL;
+			if(zero_bind_file)file_unref(zero_bind_file),zero_bind_file=NULL;
 		}
 		check(
 			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==5,
@@ -619,6 +633,7 @@ int network_selftest_netdevice(void){
 	if(cooked_file)file_unref(cooked_file);
 	if(raw_file)file_unref(raw_file);
 	if(disabled_file)file_unref(disabled_file);
+	if(zero_bind_file)file_unref(zero_bind_file);
 	if(dev)netdev_put(dev);
 
 	#undef check

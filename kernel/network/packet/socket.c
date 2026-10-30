@@ -81,10 +81,12 @@ int packet_bind(socket*sock,const socket_address*address){
 	packet_endpoint*endpoint=sock?sock->private:NULL;
 	struct sockaddr_ll ll;
 	net_device*dev=NULL,*new_dev,*old=NULL;
+	uint16_t protocol;
 	uintn_t flags;
 	int r;
 	if(!endpoint)RET(EINVAL);
 	CHKRET(packet_address_read(address,&ll));
+	protocol=ntohs(ll.sll_protocol);
 	if(ll.sll_ifindex){
 		dev=netdev_get_by_index((uint32_t)ll.sll_ifindex);
 		if(!dev)return errno?:ENODEV;
@@ -100,7 +102,7 @@ int packet_bind(socket*sock,const socket_address*address){
 			endpoint->bound_dev=new_dev;
 			dev=NULL;
 			endpoint->ifindex=(uint32_t)ll.sll_ifindex;
-			endpoint->protocol=ntohs(ll.sll_protocol);
+			if(protocol)endpoint->protocol=protocol;
 			r=0;
 		}
 		spinlock_unlock_irqrestore(&new_dev->lock,flags);
@@ -108,7 +110,7 @@ int packet_bind(socket*sock,const socket_address*address){
 		old=endpoint->bound_dev;
 		endpoint->bound_dev=NULL;
 		endpoint->ifindex=0;
-		endpoint->protocol=ntohs(ll.sll_protocol);
+		if(protocol)endpoint->protocol=protocol;
 		r=0;
 	}
 	spinlock_unlock(&endpoint->lock);
