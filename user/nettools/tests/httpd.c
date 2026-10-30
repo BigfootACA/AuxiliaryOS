@@ -233,7 +233,7 @@ static ipcbus_value*config_value(bool extra){
 
 static bool config_publish(int bus,ipcbus_value*root){
 	if(!root)return false;
-	int result=conf_set_tree(bus,HTTPD_CONFIG_PATH,root);
+	int result=conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,root);
 	int error=errno;
 	if(result<0)ipcbus_value_free(root);
 	errno=error;
@@ -1420,7 +1420,7 @@ static void test_log_and_reload(int bus){
 		if(!live)usleep(100000);
 	}
 	check(live,"confd change enables the new route without restart");
-	check(conf_delete(bus,HTTPD_CONFIG_PATH)==0,"remove httpd configuration");
+	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0,"remove httpd configuration");
 	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,false,5000),
 		"empty configuration closes every listener");
 	check(config_with_extra(bus,true),"restore httpd configuration");
@@ -1484,20 +1484,20 @@ int main(void){
 		secret_up=make_test_secret(bus);
 		check(secret_up,"create a confd password secret");
 		ipcbus_value*example=NULL;
-		check(conf_load(bus,"/kifs/etc/confd/httpd.yaml","yaml",false)==0&&
-			conf_get(bus,HTTPD_CONFIG_PATH "/listen",&example)==0,"shipped confd example parses");
+		check(conf_load(bus,CONF_NAMESPACE_SYSTEM,"/kifs/etc/confd/httpd.yaml","yaml",false)==0&&
+			conf_get(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH "/listen",&example)==0,"shipped confd example parses");
 		size_t listen_count=example?ipcbus_value_count(example):0;
 		const char*listen=listen_count?ipcbus_value_as_string(ipcbus_value_at(example,0),NULL):NULL;
 		check(listen&&!strcmp(listen,"127.0.0.1:8080"),
 			"shipped listeners default to loopback");
 		ipcbus_value_free(example);example=NULL;
-		int exported=conf_export(bus,HTTPD_CONFIG_PATH,"json",&example);
+		int exported=conf_export(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,"json",&example);
 		const char*text=exported==0?ipcbus_value_as_string(example,NULL):NULL;
 		check(text&&!strstr(text,"\"password\":")&&!strstr(text,"\"token\":"),
 			"shipped example contains no literal credentials");
 		ipcbus_value_free(example);
-		check(conf_delete(bus,HTTPD_CONFIG_PATH)==0,"clear the shipped example");
-		check(conf_set(bus,"/network/secret",ipcbus_value_string("allowed-value"))==0,
+		check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0,"clear the shipped example");
+		check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/network/secret",ipcbus_value_string("allowed-value"))==0,
 			"publish a value behind a declared script permission");
 		bool configured=config_with_extra(bus,false);
 		int config_error=errno;

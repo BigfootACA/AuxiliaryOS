@@ -10,7 +10,7 @@ static int api_conf_get(script*state,script_value*args,size_t count,script_value
 		errno=EPERM;return -1;
 	}
 	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_get(state->bus,path,&result->value);
+	return conf_get(state->bus,CONF_NAMESPACE_SYSTEM,path,&result->value);
 }
 
 static int api_conf_set(script*state,script_value*args,size_t count,script_value*result){
@@ -21,7 +21,7 @@ static int api_conf_set(script*state,script_value*args,size_t count,script_value
 		errno=EPERM;return -1;
 	}
 	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_set(state->bus,path,args[1].value);
+	return conf_set(state->bus,CONF_NAMESPACE_SYSTEM,path,args[1].value);
 }
 
 static int api_conf_delete(script*state,script_value*args,size_t count,script_value*result){
@@ -32,7 +32,7 @@ static int api_conf_delete(script*state,script_value*args,size_t count,script_va
 		errno=EPERM;return -1;
 	}
 	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_delete(state->bus,path);
+	return conf_delete(state->bus,CONF_NAMESPACE_SYSTEM,path);
 }
 
 static const script_api get_api={"conf.get","s",'v',api_conf_get};

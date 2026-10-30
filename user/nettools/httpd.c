@@ -431,7 +431,7 @@ httpd_config*httpd_config_load(int bus){
 	config->timeout_ms=HTTPD_DEFAULT_TIMEOUT;
 	config->keepalive_ms=HTTPD_DEFAULT_KEEPALIVE;
 	config->write_timeout_ms=HTTPD_DEFAULT_TIMEOUT;
-	if(conf_get(bus,HTTPD_CONFIG_PATH,&value)<0){
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,&value)<0){
 		if(errno!=ENOENT){free(config);return NULL;}
 		return config;
 	}
@@ -1884,7 +1884,8 @@ static void config_event(int bus,int subscription,const ipcbus_message*message,v
 static bool server_connect(httpd_server*server){
 	if(server->bus>=0)return true;
 	if((server->bus=ipcbus_create())<0)return false;
-	if((server->subscription=conf_watch(server->bus,config_event,server))<0){
+	if((server->subscription=conf_watch(server->bus,CONF_NAMESPACE_SYSTEM,
+		config_event,server))<0){
 		ipcbus_destroy(server->bus);server->bus=-1;return false;
 	}
 	server->dirty=true;
