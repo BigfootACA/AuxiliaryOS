@@ -15,8 +15,15 @@
 
 #define NETD_SYS_PIDFD_OPEN 434
 #define NETD_ROUTE_MIN_PREFIX 8U
-#define NETD_MTU_STATE NETD_STATE_PATH "/mtu.json"
+#define NETD_MTU_STATE_DIR "/run/netd"
+#define NETD_MTU_STATE NETD_MTU_STATE_DIR "/mtu.json"
 #define NETD_MTU_STATE_MAX 32768U
+
+static const char*mtu_state_file=NETD_MTU_STATE;
+
+void netd_mtu_state_set_path(const char*path){
+	mtu_state_file=path&&*path?path:NETD_MTU_STATE;
+}
 
 static bool json_has(const cJSON*array,const cJSON*value){
 	if(!array||!cJSON_IsArray(array)||!value)return false;
@@ -374,8 +381,8 @@ int netd_apply_lease_mtu(netd*n,netd_connection*connection,
 }
 
 static int mtu_state_directory(void){
-	if(mkdir("/var/lib",0755)<0&&errno!=EEXIST)return errno;
-	if(mkdir(NETD_STATE_PATH,0711)<0&&errno!=EEXIST)return errno;
+	if(mkdir("/run",0755)<0&&errno!=EEXIST)return errno;
+	if(mkdir(NETD_MTU_STATE_DIR,0700)<0&&errno!=EEXIST)return errno;
 	return 0;
 }
 
@@ -387,7 +394,7 @@ static cJSON*mtu_state_read(int*status){
 		*status=ENOMEM;
 		return NULL;
 	}
-	if(net_read_regular(NETD_MTU_STATE,buffer,NETD_MTU_STATE_MAX,&length)<0){
+	if(net_read_regular(mtu_state_file,buffer,NETD_MTU_STATE_MAX,&length)<0){
 		*status=errno==ENOENT?0:errno;
 		free(buffer);
 		return NULL;
@@ -410,7 +417,7 @@ static int mtu_state_write(cJSON*root){
 	if(!text)return ENOMEM;
 	length=strlen(text);
 	if((r=mtu_state_directory())){free(text);return r;}
-	if(net_write_atomic(NETD_MTU_STATE,text,length,0600)<0)r=errno;
+	if(net_write_atomic(mtu_state_file,text,length,0600)<0)r=errno;
 	free(text);
 	return r;
 }
@@ -470,7 +477,7 @@ int netd_mtu_state_clear(const char*link){
 	cJSON_DeleteItemFromObjectCaseSensitive(root,link);
 	if(!root->child){
 		cJSON_Delete(root);
-		if(unlink(NETD_MTU_STATE)<0&&errno!=ENOENT)return errno;
+		if(unlink(mtu_state_file)<0&&errno!=ENOENT)return errno;
 		return 0;
 	}
 	r=mtu_state_write(root);

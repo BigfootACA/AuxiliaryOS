@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<sys/wait.h>
+#include<sys/stat.h>
 #include"../netd/netd.h"
 #include"tests.h"
 
@@ -323,18 +324,22 @@ static int test_lease_mtu_apply(void){
 }
 
 static int test_mtu_persistence(void){
+	static const char state[]="/run/netd/mtu-selftest.json";
 	struct test_result r={0};
+	struct stat info;
 	int lease=0;
 	unsigned saved=0;
+	netd_mtu_state_set_path(state);
 	(void)netd_mtu_state_clear("mtu-test0");
 	(void)netd_mtu_state_clear("mtu-test1");
 	test_check(&r,!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
 		!lease&&!saved,
 		"ignore missing saved lease MTU state");
 	test_check(&r,!netd_mtu_state_save("mtu-test0",1400,9000)&&
+		!lstat(state,&info)&&
 		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
 		lease==1400&&saved==9000,
-		"persist the lease MTU and its predecessor");
+		"persist the lease MTU and its predecessor to the test path");
 	test_check(&r,!netd_mtu_state_save("mtu-test1",1300,9000)&&
 		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
 		lease==1400&&saved==9000,
@@ -343,7 +348,10 @@ static int test_mtu_persistence(void){
 		!netd_mtu_state_load("mtu-test0",&lease,&saved)&&
 		!lease&&!saved,
 		"forget the saved MTU after restoring it");
-	(void)netd_mtu_state_clear("mtu-test1");
+	test_check(&r,!netd_mtu_state_clear("mtu-test1")&&
+		lstat(state,&info)<0&&errno==ENOENT,
+		"remove the test state file once no link is recorded");
+	netd_mtu_state_set_path(NULL);
 	return (int)r.failed;
 }
 

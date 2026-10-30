@@ -218,6 +218,7 @@ extern int netd_mtu_state_load(const char*link,int*lease_mtu,
 extern int netd_mtu_state_save(const char*link,int lease_mtu,
 	unsigned saved_mtu);
 extern int netd_mtu_state_clear(const char*link);
+extern void netd_mtu_state_set_path(const char*path);
 extern int netd_operation(netd*n,const char*connection,const char*state,
 	char*path,size_t size);
 extern int netd_operation_finish(netd*n,netd_connection*connection,
