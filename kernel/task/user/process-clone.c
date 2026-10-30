@@ -3,6 +3,8 @@
 #include"user-private.h"
 #include<kernel/task/cgroup.h>
 #include<kernel/task/wait-event.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsproxy.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -60,6 +62,7 @@ intn_t task_clone(
 	char*cmdline;
 	pid_t pid,tgid;
 	cgroup_forked forked;
+	nsproxy*nsproxy=NULL;
 	task*held;
 	task*parent=task_current(),*child;
 	cpu_context*saved;
@@ -67,11 +70,17 @@ intn_t task_clone(
 	const uintn_t supported=
 		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_VFORK|CLONE_FILES|CLONE_SIGHAND|
 		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
-		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID;
+		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|
+		CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|
+		CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET;
+	const uintn_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET);
 	if(unlikely(!parent||!parent->mm))return -EINVAL;
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
 	if(unlikely(flags&~supported))return -EINVAL;
+	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
+	if(unlikely(nsflags&&(flags&CLONE_THREAD)))return -EINVAL;
 	if(unlikely((flags&CLONE_SIGHAND)&&!(flags&CLONE_VM)))return -EINVAL;
 	if(
 		unlikely(
@@ -100,6 +109,13 @@ intn_t task_clone(
 		mm_unref(mm);
 		return -ENOMEM;
 	}
+	if((r=nsproxy_prepare(parent->nsproxy,nsflags,&nsproxy))!=0){
+		task_free(child);
+		free(cmdline);
+		mm_unref(mm);
+		return -r;
+	}
+	task_nsproxy_install(child,nsproxy);
 	/*
 	 * The initial user frame only has to survive until fork_child_entry()
 	 * copies it. Keep it in the child's already allocated kernel stack instead

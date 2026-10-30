@@ -29,6 +29,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/nsproxy.h>
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
@@ -92,6 +93,8 @@ static task*task_alloc(void){
 	t->wait_entries=list_queue_initiator;
 	t->wait_entry=wait_queue_entry_initiator;
 	spinlock_init(&t->perf_lock);
+	spinlock_init(&t->context_lock);
+	t->nsproxy=nsproxy_initial();
 	return t;
 }
 
@@ -140,6 +143,7 @@ static void task_destroy(task*t){
 		ktimer_cancel(&t->itimer);
 		ktimer_disarm(&t->itimer);
 	}
+	nsproxy_put(t->nsproxy);
 	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);

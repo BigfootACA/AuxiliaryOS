@@ -8,11 +8,11 @@
 #include<platform.h>
 #include<config.h>
 #include<string.h>
-#include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ns/uts.h>
 
 typedef struct user_utsname{
 	char sysname[65];
@@ -31,61 +31,37 @@ static mm_struct*current_mm(void){
 	return t?t->mm:NULL;
 }
 
-/*
- * The host's name and its NIS domain, as uname tells them and root sets
- * them with sethostname and setdomainname; "localhost" and "(none)" until
- * then, as on Linux before anyone sets them.
- */
-static spinlock uts_lock=spinlock_initiator;
-static char uts_hostname[65]="localhost";
-static char uts_domainname[65]="(none)";
-
 // name, len bytes at addr in the caller, NUL ended, for root to set to
-static intn_t set_uts_name(char*to,uintn_t addr,uintn_t len){
-	// zeroed whole, as uname hands every byte of it to anyone
-	char name[sizeof(uts_hostname)]={0};
+static intn_t set_uts_name(bool domain,uintn_t addr,uintn_t len){
+	char name[65]={0};
 	task*t=task_current();
 	mm_struct*mm=current_mm();
+	uts_namespace*ns;
+	int r;
 	if(!t||t->euid)return -EPERM;
 	if(len>=sizeof(name))return -EINVAL;
 	if(!mm||(len&&mm_copy_from_user(mm,name,addr,len)!=0))return -EFAULT;
 	name[len]=0;
-	spinlock_lock(&uts_lock);
-	memcpy(to,name,sizeof(name));
-	spinlock_unlock(&uts_lock);
-	return 0;
+	if(!(ns=uts_current()))return -ESRCH;
+	r=uts_set_name(ns,domain,name,len);
+	ns_put(&ns->ns);
+	return r==0?0:-r;
 }
-
-/* The default host name is the board's first compatible, "vendor,board" as "vendor-board". */
-static void uts_hostname_from_fdt(void){
-	char name[sizeof(uts_hostname)]={0};
-	const char*compatible;
-	int root,length;
-	if(!fdt_virt_address||(root=fdt_path_offset(fdt_virt_address,"/"))<0)return;
-	compatible=fdt_stringlist_get(fdt_virt_address,root,"compatible",0,&length);
-	if(!compatible||length<=0)return;
-	strlcpy(name,compatible,sizeof(name));
-	for(char*c=name;*c;c++)if(*c==',')*c='-';
-	spinlock_lock(&uts_lock);
-	memcpy(uts_hostname,name,sizeof(uts_hostname));
-	spinlock_unlock(&uts_lock);
-}
-
-REGISTER_TASK_INIT(uts_hostname_from_fdt);
 
 static intn_t sys_sethostname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a2;(void)a3;(void)a4;(void)a5;
-	return set_uts_name(uts_hostname,name,len);
+	return set_uts_name(false,name,len);
 }
 
 static intn_t sys_setdomainname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a2;(void)a3;(void)a4;(void)a5;
-	return set_uts_name(uts_domainname,name,len);
+	return set_uts_name(true,name,len);
 }
 
 static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	user_utsname info;
 	mm_struct*mm=current_mm();
+	uts_namespace*ns;
 #if defined(HAVE_cpu_context_aarch64)
 	static const char machine[]="aarch64";
 #elif defined(HAVE_cpu_context_arm)
@@ -102,10 +78,12 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	strlcpy(info.release,CONFIG_VERSION,sizeof(info.release));
 	strlcpy(info.version,CONFIG_BUILD_DATE,sizeof(info.version));
 	strlcpy(info.machine,machine,sizeof(info.machine));
-	spinlock_lock(&uts_lock);
-	memcpy(info.nodename,uts_hostname,sizeof(info.nodename));
-	memcpy(info.domainname,uts_domainname,sizeof(info.domainname));
-	spinlock_unlock(&uts_lock);
+	if(!(ns=uts_current()))return -ESRCH;
+	spinlock_lock(&ns->lock);
+	memcpy(info.nodename,ns->nodename,sizeof(info.nodename));
+	memcpy(info.domainname,ns->domainname,sizeof(info.domainname));
+	spinlock_unlock(&ns->lock);
+	ns_put(&ns->ns);
 	return mm_copy_to_user(mm,name,&info,sizeof(info))==0?0:-EFAULT;
 }
 

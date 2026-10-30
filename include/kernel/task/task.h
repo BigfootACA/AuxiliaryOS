@@ -31,6 +31,7 @@ typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
 struct file;
 struct exec_binding;
+struct nsproxy;
 
 enum task_scope{
 	TASK_KERN,
@@ -305,6 +306,11 @@ struct task{
 	bool kthread_stopping;
 	// its control group, referenced, NULL for the root; still counted in it until it ends
 	struct cgroup*cgroup;
+	/* Namespaces this task lives in; replaced as one immutable bundle. */
+	struct nsproxy*nsproxy;
+	/* Serializes replacing the task's execution context. */
+	spinlock context_lock;
+	uint64_t context_generation;
 	bool cgroup_live;
 	// ended: never counted in a group again
 	bool cgroup_exited;
