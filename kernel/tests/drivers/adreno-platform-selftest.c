@@ -287,7 +287,7 @@ static void binding_tests(void){
 	F(node=fdt_path_offset(tree,"/gpu@3d00000"));C("qcom,chipid",0x12345678U);
 	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
 	check(adreno_dt_parse(&gpu,&binding)==ENODEV,"reject a different GPU chip before preparing hardware resources");
-	const uint32_t unsupported[]={0x06090000U,0x07040001U,0x12345678U};
+	const uint32_t unsupported[]={0x06050000U,0x07040001U,0x12345678U};
 	for(unsigned j=0;j<ARRAY_SIZE(unsupported);j++){
 		F(node=fdt_path_offset(tree,paths[0]));C("qcom,chipid",unsupported[j]);
 		for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
