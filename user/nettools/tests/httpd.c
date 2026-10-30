@@ -26,6 +26,7 @@
 #define HTTPD_TEST_IPV6 "::1"
 #define HTTPD_TEST_PORT "18080"
 #define HTTPD_TEST_PORT6 "18081"
+#define HTTPD_TEST_NOFILE 24U
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
@@ -693,15 +694,23 @@ static void on_logd_ready(int bus,int subscription,const ipcbus_message*message,
 	if(message->type==IPCBUS_MSG_UP)logd_up=true;
 }
 
-static pid_t spawn_program(char*const argv[]){
+static pid_t spawn_program_limit(char*const argv[],rlim_t nofile){
 	fflush(stdout);
 	pid_t child=fork();
 	if(!child){
 		unsetenv("ESYSMGR_STARTUP_FD");
+		if(nofile){
+			struct rlimit limit={.rlim_cur=nofile,.rlim_max=nofile};
+			if(setrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
+		}
 		execv(argv[0],argv);
 		_exit(127);
 	}
 	return child;
+}
+
+static pid_t spawn_program(char*const argv[]){
+	return spawn_program_limit(argv,0);
 }
 
 static bool run_quiet(char*const argv[]){
@@ -1325,6 +1334,23 @@ static void test_connection_limits(int bus){
 	usleep(500000);
 }
 
+static void test_accept_exhaustion(void){
+	enum{CLIENTS=40};
+	int clients[CLIENTS],opened=0;
+	for(int i=0;i<CLIENTS;i++){
+		clients[i]=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		if(clients[i]<0)break;
+		opened++;
+	}
+	usleep(500000);
+	for(int i=0;i<opened;i++)close(clients[i]);
+	usleep(1500000);
+	bool recovered=wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",200,10000);
+	check(opened>=HTTPD_TEST_NOFILE/2&&recovered,
+		"httpd backs off EMFILE and resumes accepting");
+}
+
 static void test_security_defaults(int bus){
 	check(config_missing_auth(bus),"publish a route without authentication");
 	usleep(500000);
@@ -1712,7 +1738,7 @@ int main(void){
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
 		char*const argv[]={"/bin/httpd",NULL};
-		httpd=spawn_program(argv);
+		httpd=spawn_program_limit(argv,HTTPD_TEST_NOFILE);
 		usleep(500000);
 		if(httpd>0){
 			int status=0;
@@ -1739,6 +1765,7 @@ int main(void){
 			test_early_error_connections();
 			test_body_preflight(bus);
 			test_connection_limits(bus);
+			test_accept_exhaustion();
 			test_security_defaults(bus);
 			test_write_progress(bus);
 			test_limits_and_permissions();

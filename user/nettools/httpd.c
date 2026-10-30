@@ -2161,8 +2161,7 @@ static int httpd_loop(httpd_server*server){
 				if(address_connections(connections,connection_count,connection->client)>=
 					server->config->max_address_connections){
 					connection_close(connection);
-					server->accept_pause_until=monotonic_ms()+100U;
-					break;
+					continue;
 				}
 				connections[connection_count++]=connection;
 			}
