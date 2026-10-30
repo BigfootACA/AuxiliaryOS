@@ -7,6 +7,8 @@
  * moved, and counted from then on.
  */
 #include"cgroup-private.h"
+#include<kernel/ns/nsproxy.h>
+#include<kernel/ns/cgroup.h>
 #include<kernel/task/signal.h>
 
 spinlock cgroup_lock=spinlock_initiator;
@@ -413,13 +415,49 @@ int cgroup_path(cgroup*cg,char*buf,size_t len){
 	return 0;
 }
 
-int cgroup_task_path(task*t,char*buf,size_t len){
+cgroup*cgroup_task_get(task*t){
 	cgroup*cg;
-	int r;
+	if(!t)return NULL;
 	spinlock_lock(&cgroup_lock);
 	cg=cgroup_get_locked(of_locked(t));
 	spinlock_unlock(&cgroup_lock);
-	r=cgroup_path(cg,buf,len);
+	return cg;
+}
+
+cgroup*cgroup_current(void){
+	return task_current()?cgroup_task_get(task_current()):NULL;
+}
+
+cgroup*cgroup_root_get(void){
+	spinlock_lock(&cgroup_lock);
+	cgroup_get_locked(&cgroup_root);
+	spinlock_unlock(&cgroup_lock);
+	return &cgroup_root;
+}
+
+cgroup*cgroup_get(cgroup*cg){
+	if(!cg)return NULL;
+	spinlock_lock(&cgroup_lock);
+	cgroup_get_locked(cg);
+	spinlock_unlock(&cgroup_lock);
+	return cg;
+}
+
+int cgroup_task_path(task*t,char*buf,size_t len){
+	cgroup_namespace*ns;
+	nsproxy*proxy;
+	cgroup*root,*cg;
+	int r;
+	if(!t||!buf||!len)return EINVAL;
+	spinlock_lock(&t->context_lock);
+	proxy=nsproxy_get(t->nsproxy);
+	spinlock_unlock(&t->context_lock);
+	ns=proxy&&proxy->ns[NS_CGROUP]?
+		container_of(proxy->ns[NS_CGROUP],cgroup_namespace,ns):NULL;
+	root=ns&&ns->root?ns->root:&cgroup_root;
+	cg=cgroup_task_get(t);
+	r=cgroup_relative_path(root,cg,buf,len);
 	cgroup_put(cg);
+	nsproxy_put(proxy);
 	return r;
 }

@@ -164,10 +164,58 @@ static void test_setns(void){
 	close(restore);close(sync[0]);close(back[1]);
 }
 
+static int read_file(const char*path,char*buf,size_t len){
+	int fd=open(path,O_RDONLY);
+	ssize_t used;
+	if(fd<0)return -1;
+	used=read(fd,buf,len-1);
+	close(fd);
+	if(used<0)return -1;
+	buf[used]=0;
+	return 0;
+}
+
+static void test_cgroup_isolation(void){
+	static const char group[]="/sys/fs/cgroup/nscgtest";
+	static const char procs[]="/sys/fs/cgroup/nscgtest/cgroup.procs";
+	char before[128],after[128];
+	int fd,status;
+	pid_t pid;
+	if(mkdir(group,0755))return;
+	if((fd=open(procs,O_WRONLY))<0){
+		rmdir(group);
+		return;
+	}
+	if(write(fd,"0\n",2)!=2){
+		close(fd);
+		rmdir(group);
+		return;
+	}
+	close(fd);
+	check(read_file("/proc/self/cgroup",before,sizeof(before))==0&&
+		!strcmp(before,"0::/nscgtest\n"),"cgroup: global relative path");
+	pid=fork();
+	if(pid==0){
+		if(unshare(CLONE_NEWCGROUP))_exit(40);
+		if(read_file("/proc/self/cgroup",after,sizeof(after))) _exit(41);
+		_exit(!strcmp(after,"0::/\n")?0:42);
+	}
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"cgroup: namespace makes its group the relative root");
+	check(read_file("/proc/self/cgroup",after,sizeof(after))==0&&!strcmp(before,after),
+		"cgroup: sibling view is unchanged");
+	if((fd=open("/sys/fs/cgroup/cgroup.procs",O_WRONLY))>=0){
+		(void)write(fd,"0\n",2);
+		close(fd);
+	}
+	check(rmdir(group)==0,"cgroup: test group removed");
+}
+
 void test_namespace(void){
 	printf("ktest: namespace\n");
 	test_uts_isolation();
 	test_ipc_isolation();
 	test_nsfs();
 	test_setns();
+	test_cgroup_isolation();
 }

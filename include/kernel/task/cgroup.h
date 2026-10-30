@@ -18,6 +18,7 @@
 
 struct task;
 typedef struct cgroup cgroup;
+extern cgroup cgroup_root;
 
 /*
  * What a fork saw of the group its child started in: the group, held, how
@@ -49,6 +50,14 @@ extern void cgroup_task_release(struct task*t);
  * /proc/PID/cgroup says it after "0::".
  */
 extern int cgroup_task_path(struct task*t,char*buf,size_t len);
+/* Referenced group a task is in, or the root. */
+extern cgroup*cgroup_task_get(struct task*t);
+/* Referenced group the current task is in, or NULL without a task. */
+extern cgroup*cgroup_current(void);
+extern cgroup*cgroup_root_get(void);
+extern cgroup*cgroup_get(cgroup*cg);
+extern void cgroup_put(cgroup*cg);
+extern int cgroup_path(cgroup*cg,char*buf,size_t len);
 // kernel/fs/cgroup/fs.c: mount the cgroup2 filesystem at /sys/fs/cgroup
 extern int cgroup_init(void);
 
