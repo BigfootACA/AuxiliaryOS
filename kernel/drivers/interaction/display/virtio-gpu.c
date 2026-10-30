@@ -33,6 +33,7 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-edid.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/virtio/virtio.h>
 #include"virtio-gpu.h"
@@ -155,8 +156,11 @@ int vgpu_get_display_info(
 	);
 }
 
-static int vgpu_read_edid(virtio_gpu_output*output){
+static int vgpu_fetch_edid(
+	virtio_gpu_output*output,uint8_t*bytes,size_t capacity,size_t*size
+){
 	virtio_gpu_device*gpu=output->gpu;
+	if(!bytes||!size||capacity<VIRTIO_GPU_EDID_MAX_SIZE)return EINVAL;
 	if(!(gpu->vdev->features&BIT(VIRTIO_GPU_F_EDID)))return ENOTSUP;
 	virtio_gpu_cmd_get_edid command={
 		.hdr.type=virtio_cpu_to_le32(VIRTIO_GPU_CMD_GET_EDID),
@@ -165,7 +169,62 @@ static int vgpu_read_edid(virtio_gpu_output*output){
 	virtio_gpu_resp_edid response;
 	int r=vgpu_command(gpu,&command,sizeof(command),NULL,0,&response,sizeof(response),VIRTIO_GPU_RESP_OK_EDID);
 	if(r)return r;
-	return vgpu_update_edid(output->display.endpoint,response.edid,virtio_le32_to_cpu(response.size));
+	size_t length=virtio_le32_to_cpu(response.size);
+	if(!length){
+		*size=0;
+		return 0;
+	}
+	if(length>VIRTIO_GPU_EDID_MAX_SIZE||length<DISPLAY_EDID_BLOCK_SIZE)return EPROTO;
+	size_t declared=((size_t)response.edid[126]+1U)*DISPLAY_EDID_BLOCK_SIZE;
+	if(declared>length)return EPROTO;
+	memcpy(bytes,response.edid,declared);
+	*size=declared;
+	return 0;
+}
+
+int vgpu_read_edid(virtio_gpu_output*output){
+	uint8_t bytes[VIRTIO_GPU_EDID_MAX_SIZE];
+	size_t size=0;
+	int r;
+	if(!output)return EINVAL;
+	if((r=vgpu_fetch_edid(output,bytes,sizeof(bytes),&size))!=0)return r;
+	return vgpu_update_edid(output->display.endpoint,bytes,size);
+}
+
+static bool vgpu_edid_matches(
+	virtio_gpu_output*output,const uint8_t*bytes,size_t size
+){
+	display_edid_snapshot snapshot;
+	bool matches;
+	if(display_endpoint_edid_get(output->display.endpoint,&snapshot))return false;
+	matches=snapshot.discovered_size==size&&
+		(!size||!memcmp(snapshot.discovered,bytes,size));
+	display_edid_snapshot_put(&snapshot);
+	return matches;
+}
+
+int vgpu_output_refresh(
+	virtio_gpu_output*output,uint32_t width,uint32_t height
+){
+	uint8_t*bytes;
+	size_t size=0;
+	int r;
+	if(unlikely(!output||!output->gpu||!output->gpu->vdev))RET(ENODEV);
+	if(unlikely(output->mode.width!=width||output->mode.height!=height))RET(EINVAL);
+	if(!(bytes=malloc(VIRTIO_GPU_EDID_MAX_SIZE)))RET(ENOMEM);
+	r=vgpu_fetch_edid(output,bytes,VIRTIO_GPU_EDID_MAX_SIZE,&size);
+	if(r==ENOTSUP){
+		free(bytes);
+		return 0;
+	}
+	if(!r&&vgpu_edid_matches(output,bytes,size)){
+		free(bytes);
+		return 0;
+	}
+	free(bytes);
+	if(r)return r;
+	if((r=vgpu_output_stop(output)))return r;
+	return vgpu_output_start(output,width,height);
 }
 
 static virtio_gpu_rect vgpu_rect(
@@ -233,10 +292,12 @@ int vgpu_set_scanout(virtio_gpu_output*output,bool enable){
 		.scanout_id=vgpu_le32(output->scanout_id),
 		.resource_id=vgpu_le32(enable?output->resource_id:0),
 	};
-	return vgpu_command(
+	int r=vgpu_command(
 		output->gpu,&command,sizeof(command),NULL,0,&response,sizeof(response),
 		VIRTIO_GPU_RESP_OK_NODATA
 	);
+	if(!r)output->scanout_enabled=enable;
+	return r;
 }
 
 static int vgpu_transfer(virtio_gpu_output*output,const area*dirty){
@@ -302,7 +363,9 @@ static void vgpu_area_join(area*into,const area*extra){
 static int vgpu_host_present(virtio_gpu_output*output,const area*dirty){
 	int r;
 	if((r=vgpu_transfer(output,dirty))!=0)return r;
-	return vgpu_flush_resource(output,dirty);
+	if((r=vgpu_flush_resource(output,dirty))!=0)return r;
+	output->present_count++;
+	return 0;
 }
 
 static int vgpu_present_worker(void*arg){
@@ -386,25 +449,179 @@ static int vgpu_display_flush(device*dev,const area*dirty){
 	RET(0);
 }
 
-static int vgpu_display_set_mode(device*dev,const display_mode*mode){
-	virtio_gpu_output*output=dev?dev->data:NULL;
-	if(unlikely(!output||!output->gpu||!mode))RET(EINVAL);
-	if(mode->id!=output->mode.id||mode->width!=output->mode.width||
-	mode->height!=output->mode.height||mode->stride!=output->mode.stride||
-	mode->format!=output->mode.format)RET(ENOTSUP);
-	return vgpu_set_scanout(output,true);
+static bool vgpu_mode_equal(const display_mode*a,const display_mode*b){
+	return a->width==b->width&&a->height==b->height&&
+		a->stride==b->stride&&a->format==b->format;
 }
 
-static int vgpu_display_probe(device*dev){
+static int vgpu_build_modes(
+	virtio_gpu_output*output,uint32_t width,uint32_t height,
+	const uint8_t*edid,size_t edid_size
+){
+	display_timing*timings=NULL;
+	display_mode parsed[VGPU_MAX_MODES];
+	size_t stride=(size_t)width*VGPU_BYTES_PER_PIXEL;
+	size_t written=0,total=0,built=0,built_total=0;
+	int r=0;
+	output->mode=(display_mode){
+		.id=0,
+		.refresh_millihz=60000,
+		.width=width,
+		.height=height,
+		.stride=stride,
+		.format=FORMAT_BGRA8888,
+		.flags=DISPLAY_MODE_PREFERRED,
+	};
+	if((r=display_mode_required_size(&output->mode,&output->mode.buffer_length))!=0)return r;
+	output->modes[0]=output->mode;
+	output->mode_count=1;
+	if(!edid_size)return 0;
+	r=display_edid_timings(edid,edid_size,NULL,0,&written,&total);
+	if(r&&r!=ENOSPC)return 0;
+	if(!total)return 0;
+	if(total>SIZE_MAX/sizeof(*timings))return EOVERFLOW;
+	if(!(timings=malloc(total*sizeof(*timings))))return ENOMEM;
+	r=display_edid_timings(edid,edid_size,timings,total,&written,&total);
+	if(r&&r!=ENOSPC)goto done;
+	r=display_edid_build_modes(
+		timings,written,output->mode.buffer_length,parsed,VGPU_MAX_MODES,
+		&built,&built_total
+	);
+	if(r&&r!=ENOSPC)goto done;
+	for(size_t i=0;i<built&&output->mode_count<VGPU_MAX_MODES;i++){
+		display_mode mode=parsed[i];
+		if(mode.width>width||mode.height>height)continue;
+		mode.stride=stride;
+		mode.buffer_length=stride*mode.height;
+		if(mode.buffer_length>output->mode.buffer_length)continue;
+		bool duplicate=false;
+		for(size_t at=0;at<output->mode_count;at++)
+			if(vgpu_mode_equal(&output->modes[at],&mode)){
+				if(mode.flags&DISPLAY_MODE_PREFERRED)
+					output->modes[at].flags|=DISPLAY_MODE_PREFERRED;
+				duplicate=true;
+				break;
+			}
+		if(duplicate)continue;
+		mode.id=(uint32_t)output->mode_count;
+		output->modes[output->mode_count++]=mode;
+	}
+	r=0;
+done:
+	free(timings);
+	return r;
+}
+
+static int vgpu_display_set_mode(device*dev,const display_mode*mode){
 	virtio_gpu_output*output=dev?dev->data:NULL;
+	display_mode previous;
 	area full;
+	bool ready;
+	int r;
+	if(unlikely(!output||!output->gpu||!output->active||!mode))RET(EINVAL);
+	if(mode->id>=output->mode_count||
+		!vgpu_mode_equal(&output->modes[mode->id],mode))RET(ENOTSUP);
+	if(vgpu_mode_equal(&output->mode,mode))return vgpu_set_scanout(output,true);
+	previous=output->mode,ready=output->resource_ready;
+	output->resource_ready=false;
+	vgpu_present_stop(output);
+	if((r=vgpu_set_scanout(output,false))!=0){
+		output->resource_ready=ready;
+		(void)vgpu_present_start(output);
+		return r;
+	}
+	output->mode=*mode;
+	full=(area){{0,0},{output->mode.width,output->mode.height}};
+	r=vgpu_set_scanout(output,true);
+	if(!r)r=vgpu_transfer(output,&full);
+	if(!r)r=vgpu_flush_resource(output,&full);
+	if(r){
+		output->mode=previous;
+		if(vgpu_set_scanout(output,true)==0){
+			full=(area){{0,0},{output->mode.width,output->mode.height}};
+			(void)vgpu_transfer(output,&full);
+			(void)vgpu_flush_resource(output,&full);
+			output->resource_ready=ready;
+		}
+	}else output->resource_ready=true;
+	(void)vgpu_present_start(output);
+	return r;
+}
+
+void vgpu_present_stop(virtio_gpu_output*output){
+	if(!output->present_worker)return;
+	__atomic_store_n(&output->present_stop,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&output->present_wait);
+	int r;
+	do{
+		r=task_join(output->present_worker,NULL);
+	}while(r==EINTR);
+	output->present_worker=NULL;
+}
+
+void vgpu_present_quiesce(virtio_gpu_output*output){
+	if(!output||!output->present_worker)return;
+	__atomic_store_n(&output->present_stop,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&output->present_wait);
+}
+
+void vgpu_present_resume(virtio_gpu_output*output){
+	if(!output||!output->present_worker)return;
+	__atomic_store_n(&output->present_stop,false,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&output->present_wait);
+}
+
+int vgpu_present_start(virtio_gpu_output*output){
+	if(!output)return EINVAL;
+	if(output->present_worker)return 0;
+	output->present_stop=false;
+	output->present_pending=false;
+	output->present_worker=task_create_kernel_ex(
+		"virtio-gpu-present",vgpu_present_worker,output,TASK_PRIORITY_DEFAULT,false
+	);
+	if(output->present_worker&&task_start(output->present_worker)!=0){
+		task_free(output->present_worker);
+		output->present_worker=NULL;
+	}
+	if(!output->present_worker)
+		dev_warn(output->dev,"virtio-gpu: present worker missing, scanout flushes stay synchronous");
+	return 0;
+}
+
+int vgpu_output_start(virtio_gpu_output*output,uint32_t width,uint32_t height){
+	device*dev;
+	area full;
+	uint8_t*edid=NULL;
+	size_t edid_size=0;
 	int r;
 	if(unlikely(!output||!output->gpu||!output->gpu->vdev))RET(ENODEV);
+	if(unlikely(output->active||output->display.registered))RET(EBUSY);
+	if(unlikely(!width||!height||(size_t)width>SIZE_MAX/VGPU_BYTES_PER_PIXEL))
+		RET(EINVAL);
+	dev=output->dev;
+	output->buffer_size=0;
+	if((r=vgpu_build_modes(output,width,height,NULL,0))!=0)return r;
+	output->buffer_size=output->mode.buffer_length;
 	if(unlikely(output->buffer_size>UINT32_MAX))RET(EOVERFLOW);
+	if((edid=malloc(VIRTIO_GPU_EDID_MAX_SIZE))){
+		if((r=vgpu_fetch_edid(output,edid,VIRTIO_GPU_EDID_MAX_SIZE,&edid_size))!=0){
+			if(r!=ENOTSUP)dev_warn(dev,"VirtIO GPU scanout %u EDID unavailable: %s",
+				output->scanout_id,strerror(r));
+			edid_size=0;
+		}
+		if(edid_size&&(r=vgpu_build_modes(
+			output,width,height,edid,edid_size
+		))!=0)goto fail_edid;
+	}
+	r=0;
+	output->buffer_size=output->modes[0].buffer_length;
 	output->buffer=dma_alloc_coherent(
 		output->gpu->vdev->dev,output->buffer_size,&output->buffer_dma
 	);
-	if(unlikely(!output->buffer))RET(ENOMEM);
+	if(unlikely(!output->buffer)){
+		r=ENOMEM;
+		goto fail_edid;
+	}
 	memzero(output->buffer,output->buffer_size);
 	/* Composition target, kept apart from the pages the host transfers. */
 	if(!(output->compose=zalloc(output->buffer_size))){
@@ -417,30 +634,27 @@ static int vgpu_display_probe(device*dev){
 	full=(area){{0,0},{output->mode.width,output->mode.height}};
 	if((r=vgpu_transfer(output,&full))!=0||
 	(r=vgpu_flush_resource(output,&full))!=0)goto fail_scanout;
+	output->present_count++;
+	output->resource_ready=true;
 	if((r=display_device_init(
 	&output->display,dev,output->compose,output->buffer_size,
-	&output->mode,1,0
+	output->modes,output->mode_count,0
 	))!=0)goto fail_scanout;
-	r=vgpu_read_edid(output);
-	if(r&&r!=ENOTSUP)dev_warn(dev,"VirtIO GPU scanout %u EDID unavailable: %s",output->scanout_id,strerror(r));
-	output->resource_ready=true;
-	output->present_wait=(wait_queue)wait_queue_initiator("virtio-gpu-present");
-	output->present_lock=spinlock_initiator;
-	output->present_worker=task_create_kernel_ex(
-		"virtio-gpu-present",vgpu_present_worker,output,TASK_PRIORITY_DEFAULT,false
-	);
-	if(output->present_worker&&task_start(output->present_worker)!=0){
-		task_free(output->present_worker);
-		output->present_worker=NULL;
-	}
-	if(!output->present_worker)
-		dev_warn(dev,"virtio-gpu: present worker missing, scanout flushes stay synchronous");
+	if(edid_size&&(r=vgpu_update_edid(
+		output->display.endpoint,edid,edid_size
+	))!=0)dev_warn(dev,"VirtIO GPU scanout %u EDID update failed: %s",
+		output->scanout_id,strerror(r));
+	(void)vgpu_present_start(output);
 	dev_info(
-		dev,"VirtIO GPU scanout %u: %zux%zu BGRA8888",
-		output->scanout_id,output->mode.width,output->mode.height
+		dev,"VirtIO GPU scanout %u: %zux%zu BGRA8888, %zu modes",
+		output->scanout_id,output->mode.width,output->mode.height,
+		output->mode_count
 	);
+	output->active=true;
+	free(edid);
 	return 0;
 	fail_scanout:
+	output->resource_ready=false;
 	(void)vgpu_set_scanout(output,false);
 	fail_resource:
 	(void)vgpu_unref_resource(output);
@@ -453,7 +667,54 @@ static int vgpu_display_probe(device*dev){
 		output->buffer,output->buffer_dma
 	);
 	output->buffer=NULL,output->buffer_dma=UINT64_MAX;
+	output->buffer_size=0;
+fail_edid:
+	free(edid);
 	return r;
+}
+
+int vgpu_output_stop(virtio_gpu_output*output){
+	if(!output)return EINVAL;
+	int r=0;
+	output->resource_ready=false;
+	vgpu_present_stop(output);
+	if(output->scanout_enabled&&output->gpu&&output->gpu->vdev)
+		if((r=vgpu_set_scanout(output,false))!=0)return r;
+	output->active=false;
+	if(output->display.registered){
+		/* A pinned client keeps the backing allocation alive until reconnect
+		 * can retry the teardown. The host scanout is already disabled. */
+		if((r=display_device_unregister(&output->display))!=0)return r;
+	}
+	if(output->gpu&&output->gpu->vdev&&output->buffer){
+		(void)vgpu_unref_resource(output);
+		if(output->compose){
+			free(output->compose);
+			output->compose=NULL;
+		}
+		dma_free_coherent(
+			output->gpu->vdev->dev,output->buffer_size,
+			output->buffer,output->buffer_dma
+		);
+		output->buffer=NULL,output->buffer_dma=UINT64_MAX;
+		output->buffer_size=0;
+	}
+	output->active=false;
+	return 0;
+}
+
+void vgpu_output_destroy(virtio_gpu_output*output){
+	if(!output)return;
+	/* A client may still pin the screen; keep its storage valid and make the
+	 * removed transport reject future operations. */
+	(void)vgpu_output_stop(output);
+	output->gpu=NULL;
+}
+
+static int vgpu_display_probe(device*dev){
+	virtio_gpu_output*output=dev?dev->data:NULL;
+	if(!output)RET(EINVAL);
+	return vgpu_output_start(output,output->pending_width,output->pending_height);
 }
 
 static const display_ops vgpu_display_ops={
@@ -505,9 +766,12 @@ int vgpu_register_output(
 		return errno?:ENOMEM;
 	if((r=vgpu_output_name(dev))!=0)goto fail;
 	output=dev->data;
-	output->gpu=gpu,output->scanout_id=scanout;
+	output->dev=dev,output->gpu=gpu,output->scanout_id=scanout;
 	output->resource_id=scanout+1;
+	output->pending_width=width,output->pending_height=height;
 	output->buffer_dma=UINT64_MAX;
+	output->present_wait=(wait_queue)wait_queue_initiator("virtio-gpu-present");
+	output->present_lock=spinlock_initiator;
 	output->mode=(display_mode){
 		.id=0,
 		.refresh_millihz=60000,
@@ -526,7 +790,8 @@ int vgpu_register_output(
 	/* The transport probe holds its device lock. Registering beneath it here
 	* would recurse through parent->lock in device_register(). */
 	if((r=device_register(drv_system,dev))!=0)goto fail;
-	gpu->outputs[gpu->output_count++]=dev;
+	gpu->outputs[scanout]=dev;
+	gpu->output_count++;
 	return 0;
 	fail:
 	vgpu_free_unregistered_device(dev);
