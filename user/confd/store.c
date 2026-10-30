@@ -427,23 +427,29 @@ ipcbus_value*confd_mime_default_get(confd_store*store,const char*type){
 
 int confd_mime_default_set(confd_store*store,const char*type,const char*app_id){
 	char path[CONF_PATH_MAX];
+	confd_store next;
 	ipcbus_writer writer;
-	int result,saved;
+	int result=-1,saved;
 	if(!store||!confd_app_id_valid(app_id)){errno=EINVAL;return -1;}
-	if(user_mime_path(store,type,path,sizeof(path),true)<0)return -1;
+	if(confd_clone(store,&next)<0)return -1;
+	if(user_mime_path(&next,type,path,sizeof(path),true)<0)goto done;
 	ipcbus_writer_init(&writer,NULL,0);
 	result=ipcbus_write_string(&writer,app_id);
 	if(!result)result=confd_set(
-		store,path,ipcbus_view_root(writer.buf,writer.len,NULL),false
+		&next,path,ipcbus_view_root(writer.buf,writer.len,NULL),false
 	);
 	if(!result){
-		confd_node*leaf=confd_lookup(store,path,2);
+		confd_node*leaf=confd_lookup(&next,path,2);
 		if(!leaf)result=-1;
 		else if(leaf->directory){errno=EISDIR;result=-1;}
 		else leaf->uid=store->uid,leaf->gid=store->gid,leaf->mode=0600,leaf->attributes=true;
 	}
 	if(result&&writer.error)errno=writer.error;
-	saved=errno;ipcbus_writer_fini(&writer);errno=saved;
+	else if(!result)result=confd_commit(store,&next);
+done:
+	saved=errno;ipcbus_writer_fini(&writer);
+	confd_clear(&next);
+	errno=saved;
 	return result;
 }
 
@@ -453,8 +459,7 @@ int confd_mime_default_delete(confd_store*store,const char*type){
 	return confd_delete(store,path);
 }
 
-int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value){
-	confd_node*n=confd_lookup(s,path,0);
+static int meta_set(confd_store*s,confd_node*n,const char*field,ipcbus_view value){
 	int64_t v;
 	bool save;
 	if(!n)return -1;
@@ -477,6 +482,17 @@ int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value)
 	}
 	n->attributes=true;n->include=false;
 	return 0;
+}
+
+int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value){
+	confd_store next;
+	confd_node*n;
+	int r=-1,saved;
+	if(confd_clone(s,&next)<0)return -1;
+	if(!(n=confd_lookup(&next,path,0))||meta_set(&next,n,field,value)<0)goto done;
+	r=confd_commit(s,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;return r;
 }
 
 int confd_rename(confd_store*s,const char*path,const char*to){

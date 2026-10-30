@@ -37,6 +37,37 @@ static int ns_mode(int bus,const char*ns,const char*path,mode_t mode){
 	return r? -1:0;
 }
 
+static int ns_rename(int bus,const char*ns,const char*path,const char*to){
+	ipcbus_value*args=ipcbus_value_map();
+	int r=-1,saved;
+	if(!args)return -1;
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r)r=ipcbus_value_set(args,"to",ipcbus_value_string(to));
+	if(!r)r=conf_request_ns(bus,"Rename",args,ns,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static int ns_default(int bus,const char*ns,const char*path,ipcbus_value*value){
+	ipcbus_value*args=ipcbus_value_map();
+	int r=-1,saved;
+	if(!args)return -1;
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r)r=ipcbus_value_set(args,"value",value);
+	else ipcbus_value_free(value);
+	if(!r)r=conf_request_ns(bus,"SetDefault",args,ns,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static int ns_mime(int bus,const char*ns,const char*media,const char*app){
+	ipcbus_value*args=ipcbus_value_map();
+	int r=-1,saved;
+	if(!args)return -1;
+	r=ipcbus_value_set(args,"mediaType",ipcbus_value_string(media));
+	if(!r&&app)r=ipcbus_value_set(args,"appId",ipcbus_value_string(app));
+	if(!r)r=conf_request_ns(bus,app?"SetMimeDefault":"DeleteMimeDefault",args,ns,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
 static void on_watched(int bus,int subscription,const ipcbus_message*message,void*userdata){
 	(void)bus;(void)subscription;(void)userdata;
 	if(message->type==IPCBUS_MSG_EVENT&&conf_changed_ns(message,"test/watch","/"))watched++;
@@ -163,6 +194,17 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		ns_int(bus,"test/base","/only-base",5),
 		"a tombstone hides an inherited value without changing its parent");
 	ipcbus_value_free(tombstone);tombstone=NULL;
+	check(ns_default(bus,"test/child","/only-base",ipcbus_value_int(77))==0&&
+		ns_int(bus,"test/child","/only-base",77)&&ns_int(bus,"test/base","/only-base",5),
+		"default writes replace only the child value");
+	check(ns_rename(bus,"test/child","/only-base","/moved")<0&&errno==ENOENT&&
+		ns_int(bus,"test/base","/only-base",5),
+		"rename cannot mutate an inherited parent value");
+	check(conf_import_ns(bus,"test/child","/imported","json","41")==0&&
+		ns_int(bus,"test/child","/imported",41)&&
+		conf_get_ns(bus,"test/base","/imported",&tombstone)<0&&errno==ENOENT,
+		"imports stay in the selected child namespace");
+	ipcbus_value_free(tombstone);tombstone=NULL;
 	check(conf_namespace_create(bus,"test/owner1",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/owner2",2002,2002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/public",2002,2002,0777,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
@@ -214,6 +256,26 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_namespace_info(bus,"test/quota",&info)==0&&info_int(info,"quota",CONF_NAMESPACE_MIN_QUOTA),
 		"namespace quotas reject oversized trees");
 	ipcbus_value_free(info);info=NULL;free(growth);
+	check(conf_namespace_create(bus,"test/limit",0,0,0700,CONF_NAMESPACE_MIN_QUOTA,system_parent,1,false)==0,
+		"create a namespace for write-path quota checks");
+	bool filled=false;
+	for(unsigned i=0;i<64;i++){
+		char path[32];
+		snprintf(path,sizeof(path),"/fill%02u",i);
+		if(conf_set_ns(bus,"test/limit",path,ipcbus_value_int(i))<0){filled=errno==E2BIG;break;}
+	}
+	check(filled&&ns_int(bus,"test/limit","/fill00",0),
+		"fill a namespace to its quota boundary");
+	check(ns_rename(bus,"test/limit","/fill00","/renamed")<0&&errno==E2BIG,
+		"rename obeys the namespace quota");
+	check(conf_import_ns(bus,"test/limit","/imported","json","\"quota\"")<0&&errno==E2BIG,
+		"import obeys the namespace quota");
+	check(ns_default(bus,"test/limit","/defaulted",ipcbus_value_int(1))<0&&errno==E2BIG,
+		"defaults obey the namespace quota");
+	check(ns_mime(bus,"test/limit","text/plain","editor")<0&&errno==E2BIG,
+		"MIME defaults obey the namespace quota");
+	check(ns_int(bus,"test/limit","/fill00",0),
+		"rejected mutations leave the quota-boundary tree unchanged");
 	check(conf_namespace_create(bus,"test/watch",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/other",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0,
 		"create namespaces with separate watch streams");
