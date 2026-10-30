@@ -1173,6 +1173,12 @@ static void test_limits_and_permissions(void){
 		&response_a);
 	check(result==0&&response_a.status==504&&now_ms()-start<4000,
 		"script timeout is capped");
+	bool repeated=true;
+	for(unsigned i=0;i<5;i++)
+		repeated=repeated&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"GET /slow HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+			false,&response_a)==0&&response_a.status==504;
+	check(repeated,"sequential script timeouts do not consume worker capacity");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /memory HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status!=200,

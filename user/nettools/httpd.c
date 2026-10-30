@@ -73,7 +73,6 @@ struct httpd_server{
 	httpd_config*config;
 	uint64_t reconnect_at,accept_pause_until;
 	unsigned reconnect_delay;
-	unsigned script_workers;
 	httpd_auth_client*auth_clients;
 	bool dirty,running;
 };
@@ -1361,7 +1360,7 @@ static bool script_response(
 	return true;
 }
 
-static void dispatch_response(httpd_connection*connection,httpd_server*server){
+static void dispatch_response(httpd_connection*connection){
 	const httpd_route*route=connection->active_route;
 	char query[HTTPD_MAX_PATH];
 	ipcbus_value*value=NULL;
@@ -1374,13 +1373,8 @@ static void dispatch_response(httpd_connection*connection,httpd_server*server){
 		connection_error(connection,414,"URI too long\n");return;
 	}
 	uint64_t deadline=monotonic_ms()+route->timeout_ms;
-	if(server->script_workers>=HTTPD_MAX_SCRIPT_WORKERS){
-		connection_error(connection,503,"script capacity exhausted\n");return;
-	}
-	server->script_workers++;
 	int script_result=httpd_script(route,connection->config,&connection->request,query,
 		connection->remote,&value,&deadline);
-	server->script_workers--;
 	if(script_result<0){
 		error=errno;
 		connection->response.chunked=false;
@@ -1706,7 +1700,7 @@ static int connection_advance(httpd_connection*connection,httpd_server*server){
 			break;
 		case CONN_DISPATCH:
 			connection->request.body_length=connection->body_used;
-			dispatch_response(connection,server);
+			dispatch_response(connection);
 			return 0;
 		default:return -1;
 		}
@@ -2174,7 +2168,7 @@ static int httpd_loop(httpd_server*server){
 			if(revents&POLLIN&&connection->state!=CONN_WRITE&&connection->state!=CONN_CLOSE){
 				if(!connection_read(connection,server)){connection->state=CONN_CLOSE;}
 			}
-			if(connection->state==CONN_DISPATCH)dispatch_response(connection,server);
+			if(connection->state==CONN_DISPATCH)dispatch_response(connection);
 			if((connection->state==CONN_WRITE||connection->state==CONN_CONTINUE)&&
 				(revents&POLLOUT||connection->output_length)){
 				if(!connection_write(connection,server))connection->state=CONN_CLOSE;
