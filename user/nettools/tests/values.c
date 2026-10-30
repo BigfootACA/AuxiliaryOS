@@ -37,6 +37,9 @@ static int test_bus_json(void){
 		"reject a fractional integer field");
 	test_check(&r,net_json_int(json,"big",-1,0,INT_MAX)==-1,
 		"reject an integer above the requested range");
+	cJSON_AddNumberToObject(json,"small_fraction",3.5);
+	test_check(&r,net_json_int(json,"small_fraction",-1,0,INT_MAX)==-1,
+		"reject a fractional integer field");
 	test_check(&r,!strcmp(net_json_string(json,"blob",""),"01ab"),
 		"encode binary data as lowercase hex");
 	test_check(&r,net_json_bool(json,"missing",true),

@@ -199,10 +199,12 @@ const char*net_json_string(const cJSON*object,const char*key,
 int net_json_int(const cJSON*object,const char*key,int fallback,int min,
 	int max){
 	const cJSON*item=cJSON_GetObjectItemCaseSensitive(object,key);
-	if(!item)return fallback;
-	if(!cJSON_IsNumber(item)||item->valuedouble<min||item->valuedouble>max)
-		return fallback;
-	return (int)item->valuedouble;
+	double number;
+	if(!cJSON_IsNumber(item))return fallback;
+	number=item->valuedouble;
+	if(!isfinite(number)||number<(double)min||number>(double)max||
+	   number!=(double)(int)number)return fallback;
+	return (int)number;
 }
 
 int64_t net_json_i64(const cJSON*object,const char*key,int64_t fallback,
