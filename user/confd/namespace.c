@@ -601,8 +601,10 @@ done:
 }
 
 static int namespace_directory(confd_namespace_registry*registry,const char*requested){
-	const char*path=requested?requested:getenv("CONFD_NAMESPACE_DIR");
+	const char*path;
 	char*copy;
+	if(!requested&&registry->directory)return 0;
+	path=requested?requested:getenv("CONFD_NAMESPACE_DIR");
 	if(!path||!*path)path=CONFD_NAMESPACE_DIR_DEFAULT;
 	if(registry->directory&&!strcmp(registry->directory,path))return 0;
 	if(!(copy=strdup(path)))return -1;

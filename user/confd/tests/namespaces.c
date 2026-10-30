@@ -11,6 +11,7 @@
 #define NS_DIR "/tmp/confd-namespaces"
 #define STORAGE_DIR "/tmp/confd-storage"
 #define LEGACY_DIR "/tmp/confd-legacy"
+#define MALFORMED_DIR "/tmp/confd-malformed"
 #define USER_UID 2001U
 #define USER_GID 2001U
 
@@ -188,6 +189,21 @@ static bool store_int(confd_store*store,const char*path,int64_t wanted){
 	ipcbus_value_free(value);return ok;
 }
 
+static bool manifest_rejected(const char*text){
+	confd_store system={0};
+	confd_namespace_registry registry;
+	bool rejected=false;
+	storage_remove(MALFORMED_DIR);
+	if(mkdir(MALFORMED_DIR,0700)==0&&
+		storage_write(MALFORMED_DIR "/namespaces.json",text)){
+		confd_namespace_registry_init(&registry,&system);
+		rejected=confd_namespace_load(&registry,MALFORMED_DIR)<0;
+		confd_namespace_registry_fini(&registry);
+	}
+	storage_remove(MALFORMED_DIR);
+	return rejected;
+}
+
 void namespace_storage_tests(void(*check)(bool,const char*)){
 	const char*system_parent[]={"system"};
 	char current[CONF_PATH_MAX],generation_dir[CONF_PATH_MAX],data[CONF_PATH_MAX],id[64],hex[160];
@@ -195,10 +211,11 @@ void namespace_storage_tests(void(*check)(bool,const char*)){
 	confd_store system={0};
 	confd_namespace*ns;
 	char*saved=NULL;
-	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);
+	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);storage_remove(MALFORMED_DIR);
 	mkdir(STORAGE_DIR,0700);
 	confd_namespace_registry_init(&registry,&system);
-	check(confd_namespace_create(&registry,"test/data",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+	check(confd_namespace_load(&registry,STORAGE_DIR)==0&&
+		confd_namespace_create(&registry,"test/data",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
 		system_parent,1,false,false)&&
 		(ns=confd_namespace_find(&registry,"test/data"))&&store_set_int(ns->store,"/key",31)==0&&
 		confd_namespace_flush(&registry)==0,"namespace generation commits atomically");
@@ -266,7 +283,25 @@ void namespace_storage_tests(void(*check)(bool,const char*)){
 	snprintf(current,sizeof(current),"%s/namespaces.current",LEGACY_DIR);
 	check(access(current,F_OK)==0&&access(LEGACY_DIR "/namespaces.json",F_OK)==0,
 		"migration publishes a generation and preserves the source store");
-	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);
+	check(manifest_rejected("{\"version\":2,\"namespaces\":[{\"name\":\"test/bad\""),
+		"malformed namespace metadata fails closed");
+	check(manifest_rejected("{\"version\":2,\"namespaces\":["
+		"{\"name\":\"test/dup\",\"owner\":0,\"group\":0,\"mode\":448,\"quota\":65536,"
+		"\"readonly\":false,\"parents\":[\"system\"]},"
+		"{\"name\":\"test/dup\",\"owner\":0,\"group\":0,\"mode\":448,\"quota\":65536,"
+		"\"readonly\":false,\"parents\":[\"system\"]}]}"),
+		"duplicate namespace metadata fails closed");
+	check(manifest_rejected("{\"version\":2,\"namespaces\":["
+		"{\"name\":\"test/cycle-a\",\"owner\":0,\"group\":0,\"mode\":448,\"quota\":65536,"
+		"\"readonly\":false,\"parents\":[\"test/cycle-b\"]},"
+		"{\"name\":\"test/cycle-b\",\"owner\":0,\"group\":0,\"mode\":448,\"quota\":65536,"
+		"\"readonly\":false,\"parents\":[\"test/cycle-a\"]}]}"),
+		"cyclic namespace parents fail closed");
+	check(manifest_rejected("{\"version\":2,\"namespaces\":["
+		"{\"name\":\"test/duplicate-parent\",\"owner\":0,\"group\":0,\"mode\":448,"
+		"\"quota\":65536,\"readonly\":false,\"parents\":[\"system\",\"system\"]}]}"),
+		"duplicate namespace parents fail closed");
+	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);storage_remove(MALFORMED_DIR);
 }
 
 static void on_watched(int bus,int subscription,const ipcbus_message*message,void*userdata){
