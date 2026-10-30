@@ -72,8 +72,8 @@ void file_unref(file*f){
 	if(ref_changed)ref_changed();
 	if(left!=0)return;
 	// give the driver a chance to release fo->userdata before we go
-	if(f->ops&&f->ops->close)f->ops->close(f);
-	if((drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
+	if(!f->alias_of&&f->ops&&f->ops->close)f->ops->close(f);
+	if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
 	file_write_access_drop(f);
 	/*
 	 * Take the references we own out of the object before freeing it, then
@@ -81,9 +81,12 @@ void file_unref(file*f){
 	 * the path as far as it needs to, but never touches freed memory.
 	 */
 	parent=f->parent,fs=f->fs;
-	f->parent=NULL,f->fs=NULL,f->userdata=NULL,f->private=NULL,f->ops=NULL;
+	file*alias=f->alias_of;
+	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
+	f->userdata=NULL,f->private=NULL,f->ops=NULL;
 	mm_mem_free(f);
 	if(parent)file_unref(parent);
+	if(alias)file_unref(alias);
 	if(fs)filesystem_unref(fs);
 }
 
@@ -112,5 +115,22 @@ file*file_new_child(file*parent,const char*name,file_type type){
 	// a child keeps its parent and its filesystem alive
 	f->parent=file_ref(parent);
 	f->fs=filesystem_ref(parent->fs);
+	return f;
+}
+
+file*file_new_alias(file*source,file*parent,const char*name){
+	file*f;
+	if(unlikely(!source||!parent||!name||!name[0]))EPRET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX))EPRET(ENAMETOOLONG);
+	if(unlikely(!(f=file_new())))return NULL;
+	f->alias_of=file_ref(source);
+	f->parent=file_ref(parent);
+	f->fs=source->fs?filesystem_ref(source->fs):NULL;
+	f->userdata=source->userdata;
+	f->type=source->type;
+	f->mode=source->mode;
+	f->rdev=source->rdev;
+	f->ino=source->ino;
+	strlcpy(f->name,name,sizeof(f->name));
 	return f;
 }

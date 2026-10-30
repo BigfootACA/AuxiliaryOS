@@ -43,14 +43,22 @@ static int check_access(file*fo,file_flag flag){
  * fresh every time, so this has to be redone on every lookup rather than
  * recorded once.
  */
-static int cross_mount(file*fo){
+static int cross_mount(file*fo,file**out){
 	int r;
 	filesystem*fs;
 	fs_driver*old;
 	char path[FILE_PATH_MAX];
+	if(unlikely(!fo||!out))RET(EINVAL);
+	*out=file_ref(fo);
 	if(fo->type!=FILE_FOLDER)return 0;
 	if(fo->fs&&fo->fs->anonymous)return 0;
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
+	file*alias=filesystem_lookup_mount_alias(path);
+	if(alias){
+		file_unref(*out);
+		*out=alias;
+		return 0;
+	}
 	// this hands back a reference, which we either install or release
 	if(!(fs=filesystem_lookup_mount(path)))return 0;
 	// already inside that filesystem, nothing to cross
@@ -140,10 +148,13 @@ static int file_lookup_mode(
 		RET(EEXIST);
 	}
 	if(unlikely(!fo))RET(ENOENT);
-	if(unlikely((r=cross_mount(fo))!=0)){
+	file*crossed=NULL;
+	if(unlikely((r=cross_mount(fo,&crossed))!=0)){
 		file_unref(fo);
 		RET(r);
 	}
+	file_unref(fo);
+	fo=crossed;
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
 		file_unref(fo);

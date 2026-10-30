@@ -350,6 +350,8 @@ struct file{
 	file*parent;
 	// holds a reference, NULL for the bare rootfs placeholder
 	filesystem*fs;
+	/* A bind alias shares this inode but owns no driver state of its own. */
+	struct file*alias_of;
 	char name[FILE_NAME_MAX];
 	// driver private state
 	void*userdata;
@@ -410,6 +412,8 @@ extern int file_ref_count(file*f);
 extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
 extern file*file_new(void);
+/* A directory alias for a bind mount, rooted at parent/name. */
+extern file*file_new_alias(file*source,file*parent,const char*name);
 
 #if defined(HAVE_fs_driver)
 // kernel/fs/core/driver.c: make a filesystem driver available for mounting
@@ -449,12 +453,21 @@ extern int filesystem_mount_ex(
 
 // kernel/fs/core/driver.c: detach the filesystem mounted at a folder
 extern int filesystem_umount(file*at);
+extern int filesystem_umount2(file*at,unsigned flags);
+/* New mount edge sharing source's inode, rooted at target. */
+extern int filesystem_bind(file*source,file*target,bool recursive);
+/* Move the mount rooted at source to target, preserving its identity. */
+extern int filesystem_move(file*source,file*target);
+extern int filesystem_remount(file*at,uint64_t flags);
+extern int filesystem_set_propagation(file*at,uint64_t flags,bool recursive);
 
 /* Boot-only root replacement; ordinary unmount deliberately refuses "/". */
 extern int filesystem_replace_root(file*root);
 
 // kernel/fs/core/driver.c: the filesystem mounted at a path, or NULL
 extern filesystem*filesystem_lookup_mount(const char*path);
+/* Referenced bind alias root at path, or NULL for an ordinary mount. */
+extern file*filesystem_lookup_mount_alias(const char*path);
 
 // kernel/fs/core/driver.c: log every mount
 extern void filesystem_dump_mounts(void);

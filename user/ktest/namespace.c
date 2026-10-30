@@ -380,6 +380,124 @@ static void test_time_isolation(void){
 		printf("ktest: time exec probe status %d\n",WEXITSTATUS(status));
 }
 
+static void test_mount_bind(void){
+	static const char source[]="/run/nsbind-src";
+	static const char target[]="/run/nsbind-dst";
+	static const char marker[]="/run/nsbind-src/marker";
+	static const char alias[]="/run/nsbind-dst/marker";
+	char data[8]={0};
+	struct stat src_stat,dst_stat;
+	int fd;
+	if(mkdir(source,0755)||mkdir(target,0755))goto cleanup_dirs;
+	if(mount("tmpfs",source,"tmpfs",0,NULL))goto cleanup_dirs;
+	if((fd=open(marker,O_CREAT|O_WRONLY,0600))<0)goto unmount_source;
+	write(fd,"bind\n",5);
+	close(fd);
+	if(mount(source,target,NULL,MS_BIND,NULL))check(false,"mnt: bind mount");
+	if(access(alias,F_OK))check(false,"mnt: bind target is populated");
+	check(stat(source,&src_stat)==0&&stat(target,&dst_stat)==0&&
+		src_stat.st_ino==dst_stat.st_ino,"mnt: bind shares the source inode");
+	if((fd=open(alias,O_RDONLY))<0)check(false,"mnt: bind exposes source contents");
+	else{
+		check(read(fd,data,sizeof(data))==5&&!strcmp(data,"bind\n"),
+			"mnt: bind exposes source contents");
+		close(fd);
+	}
+	check(umount(target)==0,"mnt: unmount bind alias");
+	check(access(alias,F_OK)<0&&errno==ENOENT,
+		"mnt: bind alias disappears without the source");
+	check(access(marker,F_OK)==0,"mnt: unmounting a bind keeps the source");
+unlink_marker:
+	unlink(marker);
+unmount_source:
+	check(umount(source)==0,"mnt: unmount bind source");
+cleanup_dirs:
+	(void)rmdir(target);
+	(void)rmdir(source);
+}
+
+static void test_mount_tree(void){
+	static const char src[]="/run/nsrec-src";
+	static const char sub[]="/run/nsrec-src/sub";
+	static const char dst[]="/run/nsrec-dst";
+	static const char alias_sub[]="/run/nsrec-dst/sub";
+	static const char file[]="/run/nsrec-src/sub/file";
+	static const char alias[]="/run/nsrec-dst/sub/file";
+	int fd;
+	if(mkdir(src,0755)||mkdir(dst,0755))goto cleanup_dirs;
+	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
+	if(mkdir(sub,0755))goto unmount_src;
+	if(mount("tmpfs",sub,"tmpfs",0,NULL))goto remove_sub;
+	if((fd=open(file,O_CREAT|O_WRONLY,0600))>=0){write(fd,"tree\n",5);close(fd);}
+	check(mount(src,dst,NULL,MS_BIND|MS_REC,NULL)==0,
+		"mnt: recursive bind");
+	check(access(alias,F_OK)==0,"mnt: recursive bind copies child mounts");
+	check(umount(alias_sub)==0&&umount(dst)==0,
+		"mnt: recursive bind teardown");
+	check(umount(sub)==0,"mnt: child mount teardown");
+remove_sub:
+	rmdir(sub);
+unmount_src:
+	check(umount(src)==0,"mnt: recursive source teardown");
+cleanup_dirs:
+	(void)rmdir(dst);
+	(void)rmdir(src);
+}
+
+static void test_mount_move(void){
+	static const char src[]="/run/nsmv-src";
+	static const char dst[]="/run/nsmv-dst";
+	static const char file[]="/run/nsmv-src/file";
+	static const char moved[]="/run/nsmv-dst/file";
+	int fd;
+	if(mkdir(src,0755)||mkdir(dst,0755))goto cleanup_dirs;
+	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
+	if((fd=open(file,O_CREAT|O_WRONLY,0600))>=0){write(fd,"move\n",5);close(fd);}
+	check(mount(src,dst,NULL,MS_MOVE,NULL)==0,"mnt: move a mount tree");
+	check(access(file,F_OK)<0&&access(moved,F_OK)==0,
+		"mnt: moved mount leaves the old path");
+	check(umount(dst)==0,"mnt: moved mount teardown");
+cleanup_dirs:
+	(void)rmdir(dst);
+	(void)rmdir(src);
+}
+
+static void test_mount_flags(void){
+	static const char src[]="/run/nsflag-src";
+	static const char dst[]="/run/nsflag-dst";
+	static const char file[]="/run/nsflag-src/file";
+	static const char exp[]="/run/nsflag-exp";
+	int fd;
+	if(mkdir(src,0755)||mkdir(dst,0755)||mkdir(exp,0755))goto cleanup_dirs;
+	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
+	if((fd=open(file,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	check(mount(NULL,src,NULL,MS_REMOUNT|MS_RDONLY,NULL)==0,
+		"mnt: remount read-only");
+	check(open(file,O_WRONLY)<0&&errno==EROFS,"mnt: remount locks writes");
+	check(mount(NULL,src,NULL,MS_REMOUNT,NULL)==0,
+		"mnt: remount read-write");
+	if((fd=open(file,O_WRONLY))>=0)close(fd);
+	check(fd>=0,"mnt: remount restores writes");
+	check(mount(NULL,src,NULL,MS_UNBINDABLE,NULL)==0,
+		"mnt: mark a mount unbindable");
+	check(mount(src,dst,NULL,MS_BIND,NULL)<0&&errno==EINVAL,
+		"mnt: reject binding an unbindable mount");
+	check(mount(NULL,src,NULL,MS_REC|MS_PRIVATE,NULL)==0,
+		"mnt: recursive private propagation");
+	if(mount("tmpfs",exp,"tmpfs",0,NULL)==0){
+		check(umount2(exp,MNT_EXPIRE)<0&&errno==EAGAIN,
+			"mnt: first expire probe reports busy");
+		check(umount2(exp,MNT_EXPIRE)==0,"mnt: second expire unmounts");
+	}
+	check(mount("tmpfs",exp,"tmpfs",0,NULL)==0,"mnt: detach mount");
+	check(umount2(exp,MNT_DETACH)==0,"mnt: lazy unmount");
+	check(umount(src)==0,"mnt: flag source teardown");
+cleanup_dirs:
+	(void)rmdir(exp);
+	(void)rmdir(dst);
+	(void)rmdir(src);
+}
+
 static char fs_clone_stack[16384];
 
 static int fs_clone_child(void*arg){
@@ -453,6 +571,10 @@ void test_namespace(void){
 	test_setns();
 	test_cgroup_isolation();
 	test_mount_isolation();
+	test_mount_bind();
+	test_mount_tree();
+	test_mount_move();
+	test_mount_flags();
 	test_time_isolation();
 	test_fs_context();
 }

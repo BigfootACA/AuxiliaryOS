@@ -249,8 +249,7 @@ static intn_t sys_chroot(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 )
 
 #define MOUNT_UNSUPPORTED_FLAGS ( \
-	MS_REMOUNT|MS_BIND|MS_MOVE|MS_REC|MS_UNBINDABLE|MS_PRIVATE|MS_SLAVE| \
-	MS_SHARED|MS_KERNMOUNT|MS_SUBMOUNT|MS_NOREMOTELOCK|MS_NOSEC| \
+	MS_KERNMOUNT|MS_SUBMOUNT|MS_NOREMOTELOCK|MS_NOSEC| \
 	MS_BORN|MS_ACTIVE|MS_NOUSER|MS_MANDLOCK|MS_POSIXACL|MS_I_VERSION| \
 	MS_SYNCHRONOUS|MS_DIRSYNC|MS_RELATIME|MS_STRICTATIME|MS_LAZYTIME \
 )
@@ -291,10 +290,8 @@ static intn_t sys_mount(
 	// what is mounted decides what runs as whom, and covers what others rely on
 	if(!mount_allowed())return -EPERM;
 	if(unlikely((r=mount_flags_validate(&flags))!=0))return -r;
-	if(!target||!type)return -EFAULT;
+	if(!target)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,target_name,target,sizeof(target_name)))!=0)
-		return -r;
-	if((r=mm_copy_str_from_user(mm,type_name,type,sizeof(type_name)))!=0)
 		return -r;
 	memzero(source_name,sizeof(source_name));
 	if(source&&(r=mm_copy_str_from_user(
@@ -302,6 +299,62 @@ static intn_t sys_mount(
 	))!=0)return -r;
 	memzero(options,sizeof(options));
 	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
+		return -r;
+	if(flags&MS_BIND){
+		if(flags&MS_REMOUNT)return -EOPNOTSUPP;
+		if(!source_name[0])return -EINVAL;
+		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
+		r=file_open(base,&device,source_name,FILE_PATH);
+		file_unref(base);
+		if(r)return -r;
+		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){
+			file_unref(device);
+			return -r;
+		}
+		r=file_open(base,&at,target_name,FILE_PATH);
+		file_unref(base);
+		if(r==0)r=filesystem_bind(device,at,flags&MS_REC);
+		file_unref(device);
+		file_unref(at);
+		return r==0?0:-r;
+	}
+	if(flags&MS_MOVE){
+		if(!source_name[0])return -EINVAL;
+		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
+		r=file_open(base,&device,source_name,FILE_PATH);
+		file_unref(base);
+		if(r)return -r;
+		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){file_unref(device);return -r;}
+		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		file_unref(base);
+		if(r==0)r=filesystem_move(device,at);
+		file_unref(device);
+		file_unref(at);
+		return r==0?0:-r;
+	}
+	if(flags&(MS_SHARED|MS_SLAVE|MS_PRIVATE|MS_UNBINDABLE)){
+		unsigned selectors=!!(flags&MS_SHARED)+!!(flags&MS_SLAVE)+
+			!!(flags&MS_PRIVATE)+!!(flags&MS_UNBINDABLE);
+		if(selectors!=1)return -EINVAL;
+		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
+		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		file_unref(base);
+		if(r)return -r;
+		r=filesystem_set_propagation(at,flags,flags&MS_REC);
+		file_unref(at);
+		return r==0?0:-r;
+	}
+	if(flags&MS_REMOUNT){
+		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
+		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		file_unref(base);
+		if(r)return -r;
+		r=filesystem_remount(at,flags);
+		file_unref(at);
+		return r==0?0:-r;
+	}
+	if(!type)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,type_name,type,sizeof(type_name)))!=0)
 		return -r;
 	bool is_fuse=!strcmp(type_name,"fuse")||!strncmp(type_name,"fuse.",5);
 	if(is_fuse)strlcpy(type_name,"fuse",sizeof(type_name));
@@ -369,14 +422,15 @@ static intn_t sys_umount2(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mount_allowed())return -EPERM;
 	if(flags&~(MNT_FORCE|MNT_DETACH|MNT_EXPIRE|UMOUNT_NOFOLLOW))return -EINVAL;
-	if(flags)return -EOPNOTSUPP;
+	if((flags&MNT_EXPIRE)&&(flags&(MNT_FORCE|MNT_DETACH)))return -EINVAL;
 	if(!mm||!target)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=file_open(base,&at,name,FILE_PATH|FILE_DIR);
+	r=file_open(base,&at,name,FILE_PATH|FILE_DIR|
+		((flags&UMOUNT_NOFOLLOW)?FILE_NOFOLLOW:0));
 	file_unref(base);
 	if(r!=0)return -r;
-	r=filesystem_umount(at);
+	r=filesystem_umount2(at,(unsigned)flags);
 	file_unref(at);
 	return r==0?0:-r;
 }
