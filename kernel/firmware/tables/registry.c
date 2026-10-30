@@ -5,6 +5,7 @@
 
 static spinlock table_lock=spinlock_initiator;
 static firmware_table*sources[FIRMWARE_TABLE_FORMAT_COUNT];
+static uint64_t table_generation;
 
 firmware_table*firmware_table_new(firmware_table_format format,size_t size){
 	firmware_table*table;
@@ -42,6 +43,7 @@ int firmware_table_publish(firmware_table*table){
 		return EEXIST;
 	}
 	sources[table->format]=firmware_table_ref(table);
+	table_generation++;
 	spinlock_unlock(&table_lock);
 	return 0;
 }
@@ -52,6 +54,7 @@ int firmware_table_replace(firmware_table*table){
 	spinlock_lock(&table_lock);
 	old=sources[table->format];
 	sources[table->format]=firmware_table_ref(table);
+	table_generation++;
 	spinlock_unlock(&table_lock);
 	firmware_table_unref(old);
 	return 0;
@@ -62,9 +65,18 @@ int firmware_table_remove(firmware_table_format format){
 	if((unsigned)format>=ARRAY_SIZE(sources))return EINVAL;
 	spinlock_lock(&table_lock);
 	old=sources[format],sources[format]=NULL;
+	table_generation++;
 	spinlock_unlock(&table_lock);
 	firmware_table_unref(old);
 	return 0;
+}
+
+uint64_t firmware_table_generation(void){
+	uint64_t generation;
+	spinlock_lock(&table_lock);
+	generation=table_generation;
+	spinlock_unlock(&table_lock);
+	return generation;
 }
 
 firmware_table_format firmware_table_kind(const firmware_table*table){

@@ -34,6 +34,8 @@ extern firmware_table*firmware_table_generate_smbios_fdt(const void*fdt);
 extern int firmware_table_replace(firmware_table*table);
 extern int firmware_table_remove(firmware_table_format format);
 extern int firmware_tables_init(void);
+/* Advances after every successful firmware table set replacement. */
+extern uint64_t firmware_table_generation(void);
 /* Called before boot-services RAM is handed to the page allocator. */
 extern void firmware_tables_preserve_boot(void);
 

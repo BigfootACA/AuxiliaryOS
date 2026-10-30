@@ -304,21 +304,31 @@ static void object_device_free(device*dev){
 	if(!dev->bus_registered||!device_unregister(dev))free(dev);
 }
 
-static int identity_method_as(uid_t uid,const char*path,const char*name,const void*request,
-	size_t request_len,size_t*reply_len){
+static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,const void*request,
+	size_t request_len,file*const*files,size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
 	perm_cred cred={.uid=uid,.gid=0};
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
 	int r=ipcbus_call_lookup(path,name,&cred,&method);
 	if(r)return r;
-	call=(ipcbus_kcall){.req=request,.req_len=request_len,.kreply=reply,
-		.cap=sizeof(reply),.cred=&cred};
+	call=(ipcbus_kcall){.req=request,.req_len=request_len,.files=files,.nfiles=nfiles,
+		.kreply=reply,.cap=sizeof(reply),.cred=&cred,.read=read};
 	r=ipcbus_kmethod_invoke(method,&call,&status);
 	ipcbus_method_put(method);
 	if(r)return r;
 	*reply_len=call.reply_len;
 	return status<0?-status:0;
+}
+
+static int identity_method_files_as(uid_t uid,const char*path,const char*name,const void*request,
+	size_t request_len,file*const*files,size_t nfiles,size_t*reply_len){
+	return identity_method_ctx_as(uid,path,name,request,request_len,files,nfiles,NULL,reply_len);
+}
+
+static int identity_method_as(uid_t uid,const char*path,const char*name,const void*request,
+	size_t request_len,size_t*reply_len){
+	return identity_method_files_as(uid,path,name,request,request_len,NULL,0,reply_len);
 }
 
 static int identity_method(const char*path,const char*name,const void*request,size_t request_len,
@@ -2273,6 +2283,164 @@ static void firmware_fdt_object_tests(void){
 	firmware_table_unref(table);
 }
 
+static void smbios_object_tests(void){
+	static const char path[]="/kernel/firmware/smbios";
+	ipcbus_view info,table,show;
+	firmware_table*original;
+	firmware_table*fdt;
+	int64_t generation=0,count=0,bytes=0,size=0;
+	size_t length=0,reply_length=0;
+	ipcbus_writer w;
+	const void*data;
+	int r;
+	r=firmware_tables_init();
+	original=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
+	fdt=firmware_table_get(FIRMWARE_TABLE_FDT);
+	check(!r,"initialize the firmware table registry");
+	check(original!=NULL,"retain the boot SMBIOS table");
+	check(fdt!=NULL,"retain the boot FDT for an SMBIOS input");
+	if(!original||!fdt){
+		firmware_table_unref(original);
+		firmware_table_unref(fdt);
+		return;
+	}
+	if(check(!object_property(path,"Info",&info),"read the SMBIOS Info property")&&
+	   ipcbus_view_int(ipcbus_view_get(info,"size_bytes"),&size)&&
+	   ipcbus_view_int(ipcbus_view_get(info,"generation"),&generation)){
+		check(size==(int64_t)firmware_table_size(original)&&generation>0&&
+			ipcbus_view_string(ipcbus_view_get(info,"source"),NULL),
+			"SMBIOS Info reports retained size, source and generation");
+	}
+	check(!object_property(path,"Table",&table)&&
+		ipcbus_view_int(ipcbus_view_get(table,"generation"),&generation)&&
+		ipcbus_view_int(ipcbus_view_get(table,"count"),&count)&&
+		ipcbus_view_int(ipcbus_view_get(table,"bytes"),&bytes)&&
+		view_is_string(ipcbus_view_get(table,"encoding"),"bytes")&&
+		count>0&&bytes==(int64_t)firmware_table_size(original),
+		"SMBIOS Table summarizes the retained structure table");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Show",data,length,&reply_length);
+	ipcbus_writer_fini(&w);
+	if(!r){
+		show=ipcbus_view_root(reply,reply_length,NULL);
+		ipcbus_view blob=ipcbus_view_get(show,"table");
+		const void*value=ipcbus_view_blob(blob,&length);
+		int64_t shown_size=0;
+		check(ipcbus_view_int(ipcbus_view_get(show,"size"),&shown_size)&&
+			shown_size==(int64_t)firmware_table_size(original)&&
+			ipcbus_view_string(ipcbus_view_get(show,"source"),NULL)&&
+			value&&length>0,"SMBIOS Show retains its source, size and payload shape");
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Table");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&reply_length);
+	ipcbus_writer_fini(&w);
+	if(!r){
+		int32_t fds[1]={-1};
+		ipcbus_fdset fdset={.fds=fds,.count=1};
+		ipcbus_view value=ipcbus_view_root(reply,reply_length,&fdset);
+		ipcbus_shm_ref shm={0};
+		int64_t schema=0;
+		check(ipcbus_view_int(ipcbus_view_get(value,"schema_version"),&schema)&&schema==1&&
+			ipcbus_view_int(ipcbus_view_get(value,"length_bytes"),&size)&&
+			size==(int64_t)firmware_table_size(original)&&
+			ipcbus_view_shm(ipcbus_view_get(value,"value"),&shm)&&!shm.writable&&
+			shm.size==firmware_table_size(original),
+			"SMBIOS Snapshot returns a read-only sealed table window");
+	}
+	check(identity_method(path,"Snapshot",NULL,0,&reply_length)==EINVAL,
+		"SMBIOS Snapshot requires a request map");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Table");
+	ipcbus_write_key(&w,"generation");
+	ipcbus_write_int(&w,INT64_MAX);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Snapshot",data,length,&reply_length);
+	ipcbus_writer_fini(&w);
+	check(r==EAGAIN,"SMBIOS Snapshot rejects a stale generation");
+	unsigned mode=0;
+	check(!list_mode(path,"Load",IPCBUS_OBJ_METHOD,&mode)&&mode==0700&&
+		!list_mode(path,"LoadSnapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0700&&
+		!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+		"SMBIOS loading and bulk reads keep restricted modes");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,"/missing");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method_as(1234,path,"Load",data,length,&reply_length);
+	ipcbus_writer_fini(&w);
+	check(r==EACCES,"a non-root caller cannot load an SMBIOS description by path");
+	file*input=NULL;
+	shmem_kmapping*map=NULL;
+	void*address;
+	void*dt=malloc(16384);
+	size_t input_size=0;
+	if(dt){
+		fdt32_t version[]={cpu_to_fdt32(3),cpu_to_fdt32(8),0};
+		int parent,target;
+		if(!fdt_create_empty_tree(dt,16384)&&
+		   !fdt_setprop_string(dt,0,"compatible","auxiliaryos,smbios-machine")&&
+		   (parent=fdt_add_subnode(dt,0,"smbios"))>=0&&
+		   !fdt_setprop(dt,parent,"version",version,sizeof(version))&&
+		   (target=fdt_add_subnode(dt,parent,"table@1"))>=0&&
+		   !fdt_setprop_u32(dt,target,"type",1)&&
+		   !fdt_setprop_string(dt,target,"manufacturer","AuxiliaryOS test")&&
+		   !fdt_setprop_string(dt,target,"product-name","External SMBIOS fixture")&&
+		   !fdt_setprop_u32(dt,target,"wake-up-type",2))input_size=fdt_totalsize(dt);
+	}
+	uint64_t before=firmware_table_generation();
+	if(input_size&&!shmem_file_create("smbios-input",input_size,FILE_READ|FILE_WRITE,&input)&&
+	   !shmem_kmap(input,0,input_size,true,&map,&address)){
+		memcpy(address,dt,input_size);
+		shmem_kunmap(map),map=NULL;
+		ipcbus_kconn*conn=NULL;
+		ipcbus_ksub*sub=NULL;
+		bool observing=!ipcbus_kconn_create(0,&conn)&&
+			!ipcbus_kconn_subscribe(conn,path,"Changed",0,&sub);
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"file");ipcbus_write_fd(&w,0);
+		ipcbus_write_map_end(&w);
+		r=ipcbus_writer_finish(&w,&data,&length);
+		if(!r)r=identity_method_files_as(0,path,"LoadSnapshot",data,length,&input,1,
+			&reply_length);
+		if(!r)check(identity_method_files_as(1234,path,"LoadSnapshot",data,length,&input,1,
+			&reply_length)==EACCES,
+			"a non-root caller cannot load a passed SMBIOS description");
+		ipcbus_writer_fini(&w);
+		check(!r&&firmware_table_generation()>before,
+			"LoadSnapshot loads a device-tree description through a passed descriptor");
+		if(!r)check(!object_property(path,"Info",&info)&&
+			view_is_string(ipcbus_view_get(info,"source"),"file descriptor"),
+			"FD-backed loading publishes its replacement source");
+		if(observing)check(!recv_changed_name(conn,"Table",1000),
+			"SMBIOS replacement notifies Changed subscribers");
+		if(sub)ipcbus_ksub_destroy(sub);
+		if(conn)ipcbus_kconn_destroy(conn);
+	}else check(false,"create an FD-backed SMBIOS description input");
+	if(map)shmem_kunmap(map);
+	if(input)file_unref(input);
+	free(dt);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method(path,"Clear",data,length,&reply_length);
+	ipcbus_writer_fini(&w);
+	check(!r,"Clear restores the baseline or embedded SMBIOS description");
+	firmware_table_unref(fdt);
+	firmware_table_unref(original);
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -2299,3 +2467,12 @@ static int ipcbus_acpi_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(ipcbus_acpi,"ipcbus-acpi","IPCBUS ACPI table object",ipcbus_acpi_selftest,SELFTEST_DEFAULT);
+
+static int ipcbus_smbios_selftest(void){
+	passed=failed=0;
+	smbios_object_tests();
+	log_info("IPCBUS SMBIOS object self test done: %u passed, %u failed",passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_smbios,"ipcbus-smbios","IPCBUS SMBIOS object",ipcbus_smbios_selftest,SELFTEST_DEFAULT);
