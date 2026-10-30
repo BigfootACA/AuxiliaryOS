@@ -8,6 +8,8 @@
 
 typedef struct display_endpoint display_endpoint;
 
+#define DISPLAY_RECORD_PATH_MAX 512U
+
 typedef struct display_record{
 	uint64_t id;
 	uint64_t generation;
@@ -15,6 +17,11 @@ typedef struct display_record{
 	char device_id[64];
 	char driver_id[64];
 	char name[256];
+	/* Stable firmware/Open Firmware identity of the backing display path. */
+	char physical_path[DISPLAY_RECORD_PATH_MAX];
+	char bus_path[DISPLAY_RECORD_PATH_MAX];
+	uint64_t bus_address;
+	uint64_t bus_length;
 	size_t mode_count;
 	size_t current_mode;
 	bool connected;
