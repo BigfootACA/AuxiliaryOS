@@ -1024,7 +1024,7 @@ static void connection_prepare_response(httpd_connection*connection,const httpd_
 	connection->write_deadline=now+connection->config->write_timeout_ms;
 	connection->write_total_deadline=now+connection->config->write_total_timeout_ms;
 	aux_log(AUX_LOG_INFO,"httpd","%s \"%s %s HTTP/%s\" %d %zu",connection->remote,
-		connection->request.method,connection->request.target,connection->request.version,
+		connection->request.method,connection->request.path,connection->request.version,
 		response->status,response->body_length);
 }
 

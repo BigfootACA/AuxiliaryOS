@@ -32,6 +32,7 @@
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
 #define HTTPD_TEST_SECRET_EMPTY HTTPD_TEST_SECRET_DIR "/empty"
+#define HTTPD_TEST_LOG_QUERY "httpd-private-query-value"
 
 typedef struct test_response{
 	char head[8192];
@@ -49,6 +50,7 @@ typedef struct test_reader{
 
 static unsigned passed,failed,skipped,log_records;
 static bool confd_up,logd_up,secret_up;
+static bool log_probe_seen,log_query_leak;
 static test_response response_a,response_b;
 static test_reader exchange_reader;
 
@@ -773,7 +775,11 @@ static bool stop_program(pid_t child){
 
 static void count_httpd_log(const aux_log_record*record,void*opaque){
 	(void)opaque;
-	if(!strcmp(record->tag,"httpd"))log_records++;
+	if(!strcmp(record->tag,"httpd")){
+		log_records++;
+		if(strstr(record->message,"\"GET /static/sample.txt HTTP/1.1\""))log_probe_seen=true;
+		if(strstr(record->message,HTTPD_TEST_LOG_QUERY))log_query_leak=true;
+	}
 }
 
 static void print_httpd_log(const aux_log_record*record,void*opaque){
@@ -896,7 +902,10 @@ static void test_static_and_range(void){
 		"GET // HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==200&&response_a.body&&
 		!strcmp((char*)response_a.body,"js:/"),"a root of repeated slashes normalizes to one");
-	bool mime_ok=header_equals(&response_a,"Content-Type","text/html")&&
+	bool mime_ok=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+		false,&response_a)==0&&response_a.status==200&&
+		header_equals(&response_a,"Content-Type","text/plain")&&
 		header_equals(&response_a,"X-Httpd-Test","route")&&
 		header_equals(&response_a,"Access-Control-Allow-Origin","*");
 	if(!mime_ok)dump_response("mime", &response_a);
@@ -1725,6 +1734,22 @@ static void test_concurrency(void){
 	check(ok,"concurrent clients complete without interference");
 }
 
+static void test_log_query(int bus){
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt?" HTTPD_TEST_LOG_QUERY " HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==200,
+		"query-string probe succeeds");
+	log_probe_seen=log_query_leak=false;
+	for(unsigned i=0;i<20&&!log_probe_seen;i++){
+		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+		uint64_t lost=0;
+		(void)aux_log_read(bus,&query,count_httpd_log,NULL,&lost);
+		if(!log_probe_seen)usleep(100000);
+	}
+	check(log_probe_seen&&!log_query_leak,
+		"access logs contain the path without the query string");
+}
+
 static void test_log_and_reload(int bus){
 	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
 	uint64_t lost=0;
@@ -1847,6 +1872,7 @@ int main(void){
 			(void)aux_log_read(bus,&query,print_httpd_log,NULL,&lost);
 		}
 		if(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,1000)){
+			test_log_query(bus);
 			test_static_and_range();
 			test_keepalive_and_scripts();
 			test_pipelining();
