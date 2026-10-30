@@ -1,8 +1,7 @@
 network:
   httpd:
     listen:
-      - "0.0.0.0:8080"
-      - "[::]:8080"
+      - "127.0.0.1:8080"
     mime: /usr/share/mime/packages/auxiliaryos.xml
     max_connections: 16
     request_timeout_ms: 10000
@@ -14,6 +13,7 @@ network:
         root: /usr/share/httpd/www
         index: index.html
         methods: [GET, HEAD]
+        auth: none
       - path: /api/hello
         handler: script
         engine: js
@@ -24,6 +24,7 @@ network:
         max_response: 1048576
         chunked: true
         cors: "*"
+        auth: none
         headers:
           Cache-Control: no-store
       - path: /api/echo
@@ -36,7 +37,7 @@ network:
         auth:
           type: basic
           user: guest
-          password: guest
+          secret: /run/secrets/httpd-password
       - path: /api/status
         handler: script
         engine: py
@@ -48,4 +49,4 @@ network:
           - /system/config
         auth:
           type: token
-          token: replace-this-example-token
+          secret: /run/secrets/httpd-token

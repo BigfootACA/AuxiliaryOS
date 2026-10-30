@@ -259,6 +259,8 @@ static int parse_route(const ipcbus_value*value,const char*default_path,
 	route->timeout_ms=HTTPD_DEFAULT_SCRIPT_TIMEOUT;
 	route->memory_bytes=HTTPD_DEFAULT_SCRIPT_MEMORY;
 	route->max_response=HTTPD_DEFAULT_RESPONSE;
+	route->uid=HTTPD_DEFAULT_SCRIPT_UID;route->set_uid=true;
+	route->gid=HTTPD_DEFAULT_SCRIPT_GID;route->set_gid=true;
 	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
 	string=map_string(value,"path");
 	if(!string)string=default_path;
@@ -304,7 +306,9 @@ static int parse_route(const ipcbus_value*value,const char*default_path,
 	string=map_string(value,"cors");
 	if(string)copy_string(route->cors,sizeof(route->cors),string);
 	route->chunked=map_bool(value,"chunked",false);
-	if(parse_auth(map_value(value,"auth"),global_auth,&route->auth)<0)return -1;
+	const ipcbus_value*value_auth=map_value(value,"auth");
+	if(!value_auth&&!global_auth->enabled){errno=EACCES;return -1;}
+	if(parse_auth(value_auth,global_auth,&route->auth)<0)return -1;
 	uint64_t uid=map_uint(value,"uid",UINT64_MAX),gid=map_uint(value,"gid",UINT64_MAX);
 	if(uid!=UINT64_MAX){
 		if(uid>UINT32_MAX){errno=EINVAL;return -1;}
@@ -398,6 +402,7 @@ static int add_root_route(const ipcbus_value*root,httpd_config*config){
 	route->is_static=true;route->prefix=true;
 	copy_string(route->root,sizeof(route->root),path);
 	route->auth=config->auth;
+	if(!route->auth.enabled){errno=EACCES;return -1;}
 	copy_string(route->methods[0],16,"GET");copy_string(route->methods[1],16,"HEAD");
 	route->method_count=2;
 	config->route_count++;
@@ -456,6 +461,12 @@ httpd_config*httpd_config_load(int bus){
 	}
 	if(parse_auth(map_value(value,"auth"),NULL,&config->auth)<0)goto fail;
 	if(parse_listeners(map_value(value,"listen"),config)<0)goto fail;
+	if(!config->listener_count){
+		copy_string(config->listeners[0].address,
+			sizeof(config->listeners[0].address),"127.0.0.1");
+		config->listeners[0].port=HTTPD_DEFAULT_PORT;
+		config->listener_count=1;
+	}
 	if(add_routes(map_value(value,"routes"),config,NULL)<0)goto fail;
 	if(add_routes(map_value(value,"mounts"),config,NULL)<0)goto fail;
 	if(add_root_route(map_value(value,"root"),config)<0)goto fail;

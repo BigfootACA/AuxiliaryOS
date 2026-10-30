@@ -95,26 +95,36 @@ static ipcbus_value*methods(const char*first,const char*second){
 	return array;
 }
 
-static ipcbus_value*static_route_at(const char*path){
+static ipcbus_value*static_route_auth(const char*path,const char*auth){
 	ipcbus_value*route=ipcbus_value_map(),*headers=ipcbus_value_map();
 	if(!route||!headers||!map_string(route,"path",path)||
 		!map_bool(route,"prefix",true)||!map_string(route,"handler","static")||
 		!map_string(route,"root",HTTPD_TEST_ROOT "/www")||
 		!map_string(route,"index","index.html")||
+		(auth&&!map_string(route,"auth",auth))||
 		!map_set(route,"methods",methods("GET","HEAD"))||
 		!map_string(headers,"X-Httpd-Test","route")||
 		!map_set(route,"headers",headers)||!map_string(route,"cors","*"))return NULL;
 	return route;
 }
 
+static ipcbus_value*static_route_at(const char*path){
+	return static_route_auth(path,"none");
+}
+
 static ipcbus_value*static_route(void){
 	return static_route_at("/static");
+}
+
+static ipcbus_value*inherit_route(const char*path){
+	return static_route_auth(path,NULL);
 }
 
 static ipcbus_value*script_route(const char*path,const char*engine,const char*file){
 	ipcbus_value*route=ipcbus_value_map();
 	if(!route||!map_string(route,"path",path)||!map_string(route,"handler","script")||
 		!map_string(route,"engine",engine)||!map_string(route,"file",file)||
+		!map_string(route,"auth","none")||
 		!map_set(route,"methods",methods("GET",NULL))||
 		!map_integer(route,"timeout_ms",3000)||
 		!map_integer(route,"memory_bytes",64U*1024U*1024U)||
@@ -156,7 +166,8 @@ static ipcbus_value*config_value(bool extra){
 		!map_set(routes,"memory",value))return NULL;
 	if(!(value=script_route("/deny","js",HTTPD_TEST_ROOT "/deny.js"))||
 		!map_set(routes,"deny",value))return NULL;
-	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js")))return NULL;
+	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js"))||
+		!map_integer(value,"uid",0))return NULL;
 	permissions=ipcbus_value_array();
 	if(!permissions||ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
 		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return NULL;
@@ -167,6 +178,8 @@ static ipcbus_value*config_value(bool extra){
 		!map_set(routes,"c",value))return NULL;
 	if(!(value=script_route("/c-denied","c",HTTPD_TEST_ROOT "/handler.c"))||
 		!map_set(routes,"c-denied",value))return NULL;
+	if(!(value=script_route("/uid","c",HTTPD_TEST_ROOT "/uid.c"))||
+		!map_bool(value,"trusted",true)||!map_set(routes,"uid",value))return NULL;
 	if(extra){
 		if(!(value=script_route("/live","js",HTTPD_TEST_ROOT "/js.js"))||
 			!map_set(routes,"live",value))return NULL;
@@ -201,30 +214,31 @@ static bool config_with_extra(int bus,bool extra){
 }
 
 static bool config_auth(int bus,int mode){
-	ipcbus_value*root=config_value(false),*routes,*route,*auth;
-	if(!root)return false;
-	routes=ipcbus_value_get(root,"routes");
-	route=ipcbus_value_get(routes,"public");
-	if(mode==0){
-		auth=ipcbus_value_map();
-		if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
-			!map_string(auth,"password","guest")||!map_set(root,"auth",auth)||
-			!map_string(route,"auth","none"))goto fail;
-	}else{
-		if(!map_string(route,"path",mode==3?"/secretcfg":"/badcfg")||
-			!map_string(route,"auth","none"))goto fail;
-		if(mode==1){if(!map_bool(root,"auth",false))goto fail;}
-		else if(mode==2){
-			auth=ipcbus_value_map();
-			if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
-				!map_set(root,"auth",auth))goto fail;
-		}else{
-			auth=ipcbus_value_map();
-			if(!auth||!map_string(auth,"type","token")||
-				!map_string(auth,"secret","/run/secrets/http-token")||
-				!map_set(root,"auth",auth))goto fail;
-		}
+	ipcbus_value*root=ipcbus_value_map(),*routes=ipcbus_value_map();
+	ipcbus_value*listen=ipcbus_value_array(),*auth;
+	const char*path=mode==3?"/secretcfg":mode?"/badcfg":NULL;
+	if(!root||!routes||!listen||
+		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0||
+		!map_set(routes,"inherit",inherit_route("/inherit"))||
+		!map_set(routes,"target",static_route_at(path?path:"/public"))||
+		!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
+		!map_set(root,"routes",routes))goto fail;
+	if(mode==1){
+		if(!map_bool(root,"auth",false))goto fail;
+		return config_publish(bus,root);
 	}
+	auth=ipcbus_value_map();
+	if(!auth)goto fail;
+	if(mode==0){
+		if(!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
+			!map_string(auth,"password","guest"))goto fail;
+	}else if(mode==2){
+		if(!map_string(auth,"type","basic")||!map_string(auth,"user","guest"))goto fail;
+	}else{
+		if(!map_string(auth,"type","token")||
+			!map_string(auth,"secret","/run/secrets/http-token"))goto fail;
+	}
+	if(!map_set(root,"auth",auth))goto fail;
 	return config_publish(bus,root);
 fail:
 	ipcbus_value_free(root);
@@ -266,6 +280,34 @@ static bool config_connection_limits(int bus){
 	if(!root)return false;
 	if(!map_integer(root,"max_connections_per_address",1)||
 		!map_integer(root,"max_requests_per_connection",1)){
+		ipcbus_value_free(root);return false;
+	}
+	return config_publish(bus,root);
+}
+
+static bool config_missing_auth(int bus){
+	ipcbus_value*root=ipcbus_value_map(),*listen=ipcbus_value_array();
+	ipcbus_value*routes=ipcbus_value_map(),*route=ipcbus_value_map(),*headers=ipcbus_value_map();
+	if(!root||!listen||!routes||!route||!headers||
+		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0||
+		!map_string(route,"path","/badpublic")||!map_bool(route,"prefix",true)||
+		!map_string(route,"handler","static")||!map_string(route,"root",HTTPD_TEST_ROOT "/www")||
+		!map_string(route,"index","index.html")||!map_set(route,"methods",methods("GET","HEAD"))||
+		!map_set(route,"headers",headers)||!map_set(routes,"badpublic",route)||
+		!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
+		!map_set(root,"routes",routes))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
+}
+
+static bool config_default_listener(int bus){
+	ipcbus_value*root=ipcbus_value_map(),*routes=ipcbus_value_map(),*route=script_route(
+		"/uid","c",HTTPD_TEST_ROOT "/uid.c");
+	if(!root||!routes||!route||!map_bool(route,"trusted",true)||
+		!map_set(routes,"uid",route)||
+		!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||!map_set(root,"routes",routes)){
 		ipcbus_value_free(root);return false;
 	}
 	return config_publish(bus,root);
@@ -626,6 +668,23 @@ static bool fixture_files(void){
 		"\tif(out)sys.drop(c,out);\n"
 		"\treturn 0;\n"
 		"}\n";
+	static const char uid[]=
+		"#include<script-sys.h>\n"
+		"#include<stdio.h>\n"
+		"#include<string.h>\n"
+		"int script_main(sys_context*c){\n"
+		"\tFILE*file=fopen(\"" HTTPD_TEST_ROOT "/root-only\",\"r\");\n"
+		"\tconst char*text=file?\"privileged\":\"unprivileged\";\n"
+		"\tsys_value*response=sys.map(c),*args[1],*out=0;\n"
+		"\tif(file)fclose(file);\n"
+		"\tif(!response)return 1;\n"
+		"\tif(sys.set(c,response,\"status\",sys.integer(c,200))||\n"
+		"\t\tsys.set(c,response,\"body\",sys.string(c,text,strlen(text))))return 2;\n"
+		"\targs[0]=response;\n"
+		"\tif(sys.call(c,\"http.response\",1,args,&out))return 3;\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\treturn 0;\n"
+		"}\n";
 	bool ok=make_directory(HTTPD_TEST_ROOT)&&make_directory(HTTPD_TEST_ROOT "/www")&&
 		write_file(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
 		write_file(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
@@ -638,7 +697,14 @@ static bool fixture_files(void){
 		write_file(HTTPD_TEST_ROOT "/deny.js",deny)&&
 		write_file(HTTPD_TEST_ROOT "/allow.js",allow)&&
 		write_file(HTTPD_TEST_ROOT "/large.js",large)&&
-		write_file(HTTPD_TEST_ROOT "/handler.c",c);
+		write_file(HTTPD_TEST_ROOT "/handler.c",c)&&
+		write_file(HTTPD_TEST_ROOT "/uid.c",uid)&&
+		write_file(HTTPD_TEST_ROOT "/root-only","private\n")&&
+		chmod(HTTPD_TEST_ROOT "/root-only",0600)==0;
+	int large_fd=open(HTTPD_TEST_ROOT "/www/large.bin",
+		O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	ok=ok&&large_fd>=0&&ftruncate(large_fd,4*1024*1024)==0;
+	if(large_fd>=0)close(large_fd);
 	unlink(HTTPD_TEST_ROOT "/www/escape");
 	unlink(HTTPD_TEST_ROOT "/www/outside");
 	ok=ok&&symlink(HTTPD_TEST_ROOT "/secret.txt",HTTPD_TEST_ROOT "/www/escape")==0&&
@@ -1033,11 +1099,37 @@ static void test_connection_limits(int bus){
 	usleep(500000);
 }
 
+static void test_security_defaults(int bus){
+	check(config_missing_auth(bus),"publish a route without authentication");
+	usleep(500000);
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /badpublic/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+		false,&response_a)==0&&response_a.status==404,
+		"route without explicit authentication is rejected");
+	check(config_with_extra(bus,false),"restore explicit route authentication");
+	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000),
+		"restored routes reopen the test listener");
+	check(config_default_listener(bus),"publish configuration without listeners");
+	usleep(500000);
+	check(wait_listener("127.0.0.1","8080",true,5000),
+		"unconfigured listener defaults to loopback");
+	if(!access("/usr/lib/script/libtcc1.a",R_OK)){
+		bool ok=request_endpoint(HTTPD_TEST_IPV4,"8080",
+			"GET /uid HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200&&response_a.body&&
+			!strcmp((char*)response_a.body,"unprivileged");
+		if(!ok)dump_response("script worker identity",&response_a);
+		check(ok,"script workers default to an unprivileged identity");
+	}else skip("script worker uid needs the TinyCC runtime");
+	check(config_with_extra(bus,false),"restore test listeners");
+	usleep(500000);
+}
+
 static void test_auth_inheritance(int bus){
 	static const char *static_auth=
-		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+		"GET /inherit/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	static const char *static_creds=
-		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"GET /inherit/sample.txt HTTP/1.1\r\nHost: test\r\n"
 		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n";
 	static const char *public_route=
 		"GET /public/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -1109,7 +1201,9 @@ static void test_auth_inheritance(int bus){
 		skip("another client can still authenticate while one client is limited");
 	}
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
-	check(wait_status(static_auth,200,10000),"restored policy removes inherited auth");
+	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",200,10000),
+		"restored policy removes inherited auth");
 }
 
 static bool child_request(const char*request){
@@ -1227,6 +1321,15 @@ int main(void){
 		ipcbus_value*example=NULL;
 		check(conf_load(bus,"/kifs/etc/confd/httpd.yaml","yaml",false)==0&&
 			conf_get(bus,HTTPD_CONFIG_PATH "/listen",&example)==0,"shipped confd example parses");
+		size_t listen_count=example?ipcbus_value_count(example):0;
+		const char*listen=listen_count?ipcbus_value_as_string(ipcbus_value_at(example,0),NULL):NULL;
+		check(listen&&!strcmp(listen,"127.0.0.1:8080"),
+			"shipped listeners default to loopback");
+		ipcbus_value_free(example);example=NULL;
+		int exported=conf_export(bus,HTTPD_CONFIG_PATH,"json",&example);
+		const char*text=exported==0?ipcbus_value_as_string(example,NULL):NULL;
+		check(text&&!strstr(text,"\"password\":")&&!strstr(text,"\"token\":"),
+			"shipped example contains no literal credentials");
 		ipcbus_value_free(example);
 		check(conf_delete(bus,HTTPD_CONFIG_PATH)==0,"clear the shipped example");
 		check(conf_set(bus,"/network/secret",ipcbus_value_string("allowed-value"))==0,
@@ -1264,6 +1367,7 @@ int main(void){
 			test_bad_requests();
 			test_body_preflight();
 			test_connection_limits(bus);
+			test_security_defaults(bus);
 			test_limits_and_permissions();
 			test_auth_inheritance(bus);
 			test_concurrency();
