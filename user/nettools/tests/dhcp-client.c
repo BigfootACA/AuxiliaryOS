@@ -1215,6 +1215,23 @@ static int test_request_wire(void){
 	test_check(&r,!bootp_option(packet,length,54,NULL),
 		"omit the server identifier from a renewal request");
 	base_client(&c);
+	c.lease_valid=true;c.lease.address_raw=0xc000020aU;
+	c.lease.server_raw=0xc0000201U;
+	c.requested=0xc000020aU;c.selected_server=0xc0000201U;
+	strlcpy(c.state,"init-reboot",sizeof(c.state));
+	test_check(&r,!dhcp_packet_build_request(&c,DHCP_REQUEST,c.requested,
+		0,packet,sizeof(packet),&length)&&
+		!bootp_option(packet,length,54,NULL),
+		"omit the server identifier from an INIT-REBOOT request");
+	base_client(&c);
+	c.offered=0xc000020aU;c.requested=0xc000020aU;
+	c.selected_server=0xc0000201U;
+	strlcpy(c.state,"requesting",sizeof(c.state));
+	test_check(&r,!dhcp_packet_build_request(&c,DHCP_REQUEST,c.requested,
+		c.selected_server,packet,sizeof(packet),&length)&&
+		has_server_option(packet,length,0xc0000201U),
+		"carry the server identifier in a selecting request");
+	base_client(&c);
 	c.selected_server=0xc0000201U;
 	c.offered=0xc000020aU;
 	strlcpy(c.state,"probing",sizeof(c.state));

@@ -62,18 +62,27 @@ int dhcp_packet_build_request(dhcp_client*c,uint32_t type,uint32_t requested,
 	size_t at=0,total,bootp_length,bootp_capacity;
 	bool renew=!strcmp(c->state,"renewing");
 	bool rebind=!strcmp(c->state,"rebinding");
+	bool selecting;
 	int r;
 	if(capacity<IPV4_HEADER+UDP_HEADER+BOOTP_HEADER+64||
 	   c->hardware_len!=6)return ENOSPC;
 	memset(buffer,0,IPV4_HEADER+UDP_HEADER+BOOTP_HEADER);
-	if(!server&&c->lease_valid)server=c->lease.server_raw;
-	if(!server)server=c->selected_server;
 	if((renew||rebind||type==DHCP_RELEASE)&&c->lease_valid){
 		source=c->lease.address_raw;
 		if((renew||type==DHCP_RELEASE)&&c->lease.server[0]){
 			destination=ntohl(inet_addr(c->lease.server));
 			flags=0;
 		}
+	}
+	/*
+	 * A server identifier belongs in a request that answers an offer,
+	 * and in a decline or release. Renewals and INIT-REBOOT must not
+	 * name a server (RFC 2131).
+	 */
+	selecting=type==DHCP_REQUEST&&!strcmp(c->state,"requesting")&&!source;
+	if(!server&&(selecting||type==DHCP_DECLINE||type==DHCP_RELEASE)){
+		if(c->lease_valid)server=c->lease.server_raw;
+		if(!server)server=c->selected_server;
 	}
 	bootp[0]=1;bootp[1]=1;bootp[2]=6;
 	write_be32(bootp+4,c->xid);
@@ -95,8 +104,7 @@ int dhcp_packet_build_request(dhcp_client*c,uint32_t type,uint32_t requested,
 		if((r=append_option(bootp,bootp_capacity,&at,50,value,
 			sizeof(value))))return r;
 	}
-	if(server&&(type==DHCP_DECLINE||type==DHCP_RELEASE||
-	   (type==DHCP_REQUEST&&!source))){
+	if(server&&(selecting||type==DHCP_DECLINE||type==DHCP_RELEASE)){
 		uint8_t value[4];
 		write_be32(value,server);
 		if((r=append_option(bootp,bootp_capacity,&at,54,value,
