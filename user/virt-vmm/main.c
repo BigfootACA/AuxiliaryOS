@@ -51,9 +51,10 @@ int main(int argc,char**argv){
 	const char*image=NULL,*dtb=NULL;
 	size_t memory=2*1024*1024;
 	unsigned engine=0;
-	bool lend=false,memory_set=false,test_mode=false;
+	bool lend=false,memory_set=false,model_guest=false;
 	for(int i=1;i<argc;i++){
-		if(!strcmp(argv[i],"--tiny")||!strcmp(argv[i],"--test")){test_mode=true;continue;}
+		if(!strcmp(argv[i],"--tiny"))continue;
+		if(!strcmp(argv[i],"--test")){model_guest=true;continue;}
 		if(!strcmp(argv[i],"--lend")){lend=true;continue;}
 		if(!strcmp(argv[i],"--image")&&i+1<argc){image=argv[++i];continue;}
 		if(!strcmp(argv[i],"--dtb")&&i+1<argc){dtb=argv[++i];continue;}
@@ -78,7 +79,7 @@ int main(int argc,char**argv){
 		goto done;
 	}
 	managed=!!(info.capabilities&AUX_VIRT_CAP_IMAGE_BOOT);
-	if(managed&&!image&&!memory_set)memory=test_mode?2*1024*1024:AUX_VIRT_TINY_MEMORY;
+	if(managed&&!image&&!memory_set)memory=model_guest?2*1024*1024:AUX_VIRT_TINY_MEMORY;
 	unsigned required=AUX_VIRT_CAP_MEMORY|(managed?(AUX_VIRT_CAP_MMIO|(image?0:AUX_VIRT_CAP_DOORBELL)):AUX_VIRT_CAP_STATE);
 	if(info.architecture!=1||(info.capabilities&required)!=required||memory>info.max_memory_size||(!managed&&(image||lend))){errno=ENOTSUP;goto done;}
 	if(managed&&!(info.capabilities&(lend?AUX_VIRT_CAP_LEND:AUX_VIRT_CAP_SHARE))){errno=ENOTSUP;goto done;}
