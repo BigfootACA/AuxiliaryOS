@@ -40,6 +40,8 @@
 #include<kernel/storage/block.h>
 #include<kernel/fs/pipe.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
+#include<kernel/ns/mnt.h>
 #include"syscall-file-private.h"
 
 // the address space of the calling task, NULL when it has none
@@ -286,10 +288,12 @@ done:
 	MS_SYNCHRONOUS|MS_DIRSYNC|MS_RELATIME|MS_STRICTATIME|MS_LAZYTIME \
 )
 
-// mounting and unmounting are root's, as without user namespaces on Linux
+// mounting and unmounting require SYS_ADMIN in the mount namespace
 static bool mount_allowed(void){
-	task*t=task_current();
-	return !t||!t->euid;
+	mnt_namespace*ns=mnt_ns_current();
+	bool allowed=ns_capable(ns?&ns->ns:NULL,NS_CAP_SYS_ADMIN);
+	ns_put(ns?&ns->ns:NULL);
+	return allowed;
 }
 
 static int mount_flags_validate(unsigned long*value){

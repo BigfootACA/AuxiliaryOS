@@ -318,6 +318,60 @@ static void test_unsupported_namespaces(void){
 		"ns: an unimplemented network namespace is rejected");
 }
 
+static void test_namespace_capabilities(void){
+	int fds[5]={-1,-1,-1,-1,-1},status;
+	static const int types[5]={
+		CLONE_NEWNS,CLONE_NEWUTS,CLONE_NEWIPC,CLONE_NEWPID,CLONE_NEWCGROUP
+	};
+	static const char*paths[5]={
+		"/proc/self/ns/mnt","/proc/self/ns/uts","/proc/self/ns/ipc",
+		"/proc/self/ns/pid","/proc/self/ns/cgroup"
+	};
+	pid_t pid=fork();
+	if(pid==0){
+		for(unsigned i=0;i<ARRAYLEN(fds);i++)fds[i]=open(paths[i],O_RDONLY);
+		if(setuid(65534))_exit(1);
+		for(unsigned i=0;i<ARRAYLEN(types);i++){
+			if(unshare(types[i])!=-1||errno!=EPERM)_exit(2);
+			if(fds[i]>=0&&(setns(fds[i],types[i])!=-1||errno!=EPERM))_exit(3);
+		}
+		if(mount("tmpfs","/run","tmpfs",0,NULL)!=-1||errno!=EPERM)_exit(4);
+		if(unshare(CLONE_FS))_exit(5);
+		_exit(0);
+	}
+	for(unsigned i=0;i<ARRAYLEN(fds);i++)if(fds[i]>=0)close(fds[i]);
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"ns: capabilities gate namespace creation, entry and mounts");
+}
+
+static void test_pid_setns_ancestry(void){
+	int parent_ns,active_ns,child_ns,status;
+	pid_t outer,inner;
+	parent_ns=open("/proc/self/ns/pid",O_RDONLY);
+	if(parent_ns<0)return;
+	outer=fork();
+	if(outer==0){
+		if(unshare(CLONE_NEWPID))_exit(1);
+		inner=fork();
+		if(inner!=0)_exit(inner<0?2:0);
+		active_ns=open("/proc/self/ns/pid",O_RDONLY);
+		if(active_ns<0)_exit(3);
+		if(setns(active_ns,CLONE_NEWPID))_exit(4);
+		if(setns(parent_ns,CLONE_NEWPID)!=-1||errno!=EINVAL)_exit(5);
+		close(active_ns);
+		if(unshare(CLONE_NEWPID))_exit(6);
+		child_ns=open("/proc/self/ns/pid_for_children",O_RDONLY);
+		if(child_ns<0||setns(child_ns,CLONE_NEWPID))_exit(7);
+		close(child_ns);
+		_exit(0);
+	}
+	close(parent_ns);
+	check(outer>0&&waitpid(outer,&status,0)==outer&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"pid: setns allows the active namespace or a descendant only");
+}
+
 static void test_pid_namespace(void){
 	int status,inner_status;
 	pid_t pid,inner;
@@ -851,6 +905,8 @@ void test_namespace(void){
 	test_nsfs();
 	test_setns();
 	test_unsupported_namespaces();
+	test_namespace_capabilities();
+	test_pid_setns_ancestry();
 	test_pid_namespace();
 	test_cgroup_isolation();
 	test_mount_isolation();

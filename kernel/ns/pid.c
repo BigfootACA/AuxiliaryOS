@@ -89,6 +89,12 @@ uint32_t task_tgid_nr(task*t,pid_namespace*ns){
 	return s?s->nr:0;
 }
 
+bool pid_ns_is_descendant(pid_namespace*ns,pid_namespace*ancestor){
+	if(!ns||!ancestor||ns->level<ancestor->level)return false;
+	while(ns&&ns->level>ancestor->level)ns=ns->parent;
+	return ns==ancestor;
+}
+
 static int pid_chain(pid_namespace*ns,pid_namespace**chain){
 	int n=0;
 	while(ns&&n<PID_NS_MAX){chain[n++]=ns;ns=ns->parent;}

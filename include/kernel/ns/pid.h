@@ -26,6 +26,8 @@ extern pid_namespace*pid_ns_initial(void);
 extern pid_namespace*pid_ns_active(struct task*t);
 extern uint32_t task_pid_nr(struct task*t,pid_namespace*ns);
 extern uint32_t task_tgid_nr(struct task*t,pid_namespace*ns);
+/* Whether ns is ancestor itself or one of its descendants. */
+extern bool pid_ns_is_descendant(pid_namespace*ns,pid_namespace*ancestor);
 /* Fill the child's numbers from its prepared nsproxy before it can run. */
 extern int task_pid_ns_assign(struct task*child,struct task*parent,uint64_t flags);
 /* Referenced task whose TID (thread) or TGID (process) is nr in ns. */

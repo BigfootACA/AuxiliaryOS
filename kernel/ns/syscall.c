@@ -17,6 +17,8 @@
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/nsfs.h>
+#include<kernel/ns/capable.h>
+#include<kernel/ns/pid.h>
 #include<kernel/task/fs.h>
 #include"../task/task.h"
 #undef TAG
@@ -35,6 +37,7 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME))
 		return -EINVAL;
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
+	if(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return -EPERM;
 	if(flags&CLONE_FS){
 		fs_context*old=task_fs_get(tsk);
 		fsc=fs_context_clone(old);
@@ -82,6 +85,16 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 		return -EINVAL;
 	}
 	if(nstype&&nstype!=type->clone_flag){
+		ns_put(ns);
+		return -EINVAL;
+	}
+	if(!ns_capable(ns,NS_CAP_SYS_ADMIN)){
+		ns_put(ns);
+		return -EPERM;
+	}
+	if(type->index==NS_PID&&!pid_ns_is_descendant(
+		container_of(ns,pid_namespace,ns),pid_ns_active(tsk)
+	)){
 		ns_put(ns);
 		return -EINVAL;
 	}
