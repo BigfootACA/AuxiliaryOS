@@ -23,6 +23,7 @@
 #include<unistd.h>
 
 extern void ktest_check(bool ok,const char*what);
+extern char**environ;
 #define check ktest_check
 
 #define IPC_KEY 0x4e534354
@@ -292,6 +293,27 @@ static void test_time_isolation(void){
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
 		"time: child clock uses configured offsets and freezes");
+	pid=fork();
+	if(pid==0){
+		static const char exec_offsets[]="monotonic 200 0\nboottime 300 0\n";
+		char minimum[32];
+		char*const probe_argv[]={"ktest","--time-ns-probe",NULL};
+		char*probe_env[]={minimum,NULL};
+		struct timespec base;
+		if(clock_gettime(CLOCK_MONOTONIC,&base))_exit(65);
+		snprintf(minimum,sizeof(minimum),"KTEST_TIME_NS_MIN=%lld",(long long)base.tv_sec);
+		if(unshare(CLONE_NEWTIME))_exit(61);
+		if((fd=open("/proc/self/timens_offsets",O_WRONLY))<0)_exit(62);
+		if(write(fd,exec_offsets,sizeof(exec_offsets)-1)!=(ssize_t)(sizeof(exec_offsets)-1))_exit(63);
+		close(fd);
+		execve("/usr/bin/ktest",probe_argv,probe_env);
+		_exit(64);
+	}
+	pid=pid>0?waitpid(pid,&status,0):-1;
+	check(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"time: exec promotes the future clock namespace");
+	if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status)!=0)
+		printf("ktest: time exec probe status %d\n",WEXITSTATUS(status));
 }
 
 void test_namespace(void){

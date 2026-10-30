@@ -61,6 +61,9 @@
 #include"../ktools/ipcbus-common.h"
 
 extern char**environ;
+#ifndef CLOCK_MONOTONIC_RAW
+#define CLOCK_MONOTONIC_RAW 4
+#endif
 
 #define PROT_READ  0x1
 #define PROT_WRITE 0x2
@@ -11790,6 +11793,12 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();
 	if(argc==2&&!strcmp(argv[1],"--dumpable-probe"))return prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==1?0:1;
+	if(argc==2&&!strcmp(argv[1],"--time-ns-probe")){
+		struct timespec monotonic;
+		const char*minimum=getenv("KTEST_TIME_NS_MIN");
+		if(!minimum||clock_gettime(CLOCK_MONOTONIC,&monotonic))return 2;
+		return monotonic.tv_sec>=strtoll(minimum,NULL,10)+99?0:1;
+	}
 	// 0 when root, given up before the exec, cannot be taken back from the saved id
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();

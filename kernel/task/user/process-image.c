@@ -2,6 +2,7 @@
 
 #include"user-private.h"
 #include<kernel/task/exec.h>
+#include<kernel/ns/nsproxy.h>
 
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
 	(void)execve;
@@ -215,6 +216,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	const char*base;
 	exec_image image={0};
 	mm_struct*old,*mm=NULL;
+	nsproxy*exec_namespaces=NULL;
 	task*t=task_current();
 	exec_request request={.path=path,.argv=argv,.envp=envp};
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
@@ -243,12 +245,18 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		free(name);
 		goto fail;
 	}
+	if((r=nsproxy_exec(t->nsproxy,&exec_namespaces))!=0){
+		free(name);
+		goto fail;
+	}
 	/*
 	 * Past the last failure: the other threads of this process are in the
 	 * address space it is about to replace and have to be gone before it
 	 * changes, as Linux's de_thread() has it.
 	 */
 	task_exec_kill_threads(t);
+	task_nsproxy_install(t,exec_namespaces);
+	exec_namespaces=NULL;
 	// the new image runs with the ids it is given, now that the others are gone
 	mm->nondumpable=exec_set_ids(t,&image);
 	sched_lock_acquire();
@@ -285,6 +293,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	return (intn_t)image.args[0];
 #endif
 fail:
+	nsproxy_put(exec_namespaces);
 	free(cmdline);
 	exec_image_discard(&image);
 	return -r;

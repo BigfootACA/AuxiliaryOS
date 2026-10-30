@@ -38,6 +38,8 @@ extern void nsproxy_put(nsproxy*proxy);
 extern int nsproxy_prepare(nsproxy*parent,uint64_t flags,nsproxy**out);
 /* Prepare a child: its active time namespace is the parent's future one. */
 extern int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out);
+/* Promote the future time namespace when exec installs its new image. */
+extern int nsproxy_exec(nsproxy*parent,nsproxy**out);
 /* Copy parent with one descriptor replaced by the referenced ns. */
 extern int nsproxy_replace(nsproxy*parent,uint8_t index,ns_common*ns,nsproxy**out);
 /* Referenced proxy owned by tsk, or NULL. */

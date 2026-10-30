@@ -157,6 +157,25 @@ int nsproxy_replace(nsproxy*parent,uint8_t index,ns_common*ns,nsproxy**out){
 	return 0;
 }
 
+int nsproxy_exec(nsproxy*parent,nsproxy**out){
+	nsproxy*fresh;
+	ns_common*future;
+	if(!parent||!out)RET(EINVAL);
+	*out=NULL;
+	future=parent->time_for_children;
+	if(future==parent->ns[NS_TIME])return *out=nsproxy_get(parent),0;
+	if(!(fresh=calloc(1,sizeof(*fresh))))RET(ENOMEM);
+	for(uint8_t i=0;i<NS_INDEX_MAX;i++)
+		fresh->ns[i]=ns_get(parent->ns[i]);
+	ns_put(fresh->ns[NS_TIME]);
+	fresh->ns[NS_TIME]=ns_get(future);
+	fresh->time_for_children=ns_get(future);
+	if(future)time_ns_freeze(container_of(future,time_namespace,ns));
+	fresh->refs=1;
+	*out=fresh;
+	return 0;
+}
+
 ns_common*nsproxy_for_children(nsproxy*proxy,uint8_t index){
 	if(!proxy||index>=NS_INDEX_MAX)return NULL;
 	if(index==NS_TIME)return ns_get(proxy->time_for_children);
