@@ -211,6 +211,19 @@ int test_profile(void){
 		!netd_route_is_default("192.0.2.0/24")&&
 		!netd_route_is_default("defaults")&&!netd_route_is_default(NULL),
 		"recognize default routes and their half-space splits");
+	test_check(&r,
+		netd_route_covers_default("0.0.0.0/2")&&
+		netd_route_covers_default("64.0.0.0/2")&&
+		netd_route_covers_default("128.0.0.0/2")&&
+		netd_route_covers_default("192.0.0.0/2")&&
+		netd_route_covers_default("0.0.0.0/7")&&
+		netd_route_covers_default("::/2")&&
+		!netd_route_covers_default("0.0.0.0/8")&&
+		!netd_route_covers_default("10.0.0.0/8")&&
+		!netd_route_covers_default("192.0.2.0/24")&&
+		!netd_route_covers_default("2001:db8::/32")&&
+		!netd_route_covers_default("garbage/3"),
+		"drop every short prefix that can stand in for a default route");
 	cJSON_Delete(config);
 	printf("nettools profile test: %s\n",r.failed?"failed":"passed");
 	return (int)r.failed;

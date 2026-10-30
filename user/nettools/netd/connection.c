@@ -13,6 +13,9 @@
 #include"netd.h"
 
 #define NETD_SYS_PIDFD_OPEN 434
+#define NETD_ROUTE_MIN_PREFIX 8U
+/* link_alloc() gives every managed link ETH_DATA_LEN. */
+#define NETD_LINK_DEFAULT_MTU 1500U
 
 static bool json_has(const cJSON*array,const cJSON*value){
 	if(!array||!cJSON_IsArray(array)||!value)return false;
@@ -71,34 +74,71 @@ bool netd_network_covers(const cJSON*existing,const cJSON*requested){
 	return true;
 }
 
-bool netd_route_is_default(const char*destination){
-	static const uint8_t zero[sizeof(struct in6_addr)]={0};
+typedef struct netd_route_key{
 	struct in_addr v4;
 	struct in6_addr v6;
+	bool ipv6;
+	bool keyword;
+	unsigned prefix;
+}netd_route_key;
+
+static bool route_key(const char*destination,netd_route_key*key){
 	const char*slash;
 	char address[INET6_ADDRSTRLEN];
 	char*end;
 	size_t length;
 	unsigned long prefix;
+	memset(key,0,sizeof(*key));
 	if(!destination)return false;
-	if(!strcmp(destination,"default"))return true;
+	if(!strcmp(destination,"default")){
+		key->keyword=true;
+		return true;
+	}
 	slash=strchr(destination,'/');
 	if(!slash||!slash[1])return false;
 	prefix=strtoul(slash+1,&end,10);
-	if(*end||prefix>1)return false;
+	if(*end||prefix>128)return false;
 	length=(size_t)(slash-destination);
 	if(!length||length>=sizeof(address))return false;
 	memcpy(address,destination,length);
 	address[length]=0;
-	if(strchr(address,':')){
-		if(inet_pton(AF_INET6,address,&v6)!=1)return false;
-		if(!prefix)return !memcmp(&v6,zero,sizeof(v6));
-		return (v6.s6_addr[0]==0x00||v6.s6_addr[0]==0x80)&&
-			!memcmp(v6.s6_addr+1,zero,sizeof(v6)-1);
+	key->ipv6=strchr(address,':')!=NULL;
+	if(key->ipv6){
+		if(prefix>128||inet_pton(AF_INET6,address,&key->v6)!=1)
+			return false;
+	}else{
+		if(prefix>32||inet_pton(AF_INET,address,&key->v4)!=1)
+			return false;
 	}
-	if(inet_pton(AF_INET,address,&v4)!=1)return false;
-	if(!prefix)return v4.s_addr==0;
-	return v4.s_addr==0||v4.s_addr==htonl(0x80000000U);
+	key->prefix=(unsigned)prefix;
+	return true;
+}
+
+bool netd_route_is_default(const char*destination){
+	static const struct in6_addr zero6={0};
+	netd_route_key key;
+	if(!route_key(destination,&key))return false;
+	if(key.keyword)return true;
+	if(key.prefix==0)
+		return key.ipv6?!memcmp(&key.v6,&zero6,sizeof(zero6)):
+			!key.v4.s_addr;
+	if(key.prefix!=1)return false;
+	if(key.ipv6)
+		return (key.v6.s6_addr[0]==0x00||key.v6.s6_addr[0]==0x80)&&
+			!memcmp(key.v6.s6_addr+1,&zero6,sizeof(zero6)-1);
+	return key.v4.s_addr==0||key.v4.s_addr==htonl(0x80000000U);
+}
+
+/*
+ * A lease route with a prefix shorter than a /8 covers more than a
+ * class A network, so it can stand in for a default route just like the
+ * /1 halves of the address space can.
+ */
+bool netd_route_covers_default(const char*destination){
+	netd_route_key key;
+	if(netd_route_is_default(destination))return true;
+	if(!route_key(destination,&key))return false;
+	return key.prefix<NETD_ROUTE_MIN_PREFIX;
 }
 
 static cJSON*dhcp_client_config(const cJSON*network){
@@ -343,7 +383,7 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 		if(cJSON_IsObject(item)){
 			const char*destination=net_json_string(item,"destination",
 				"default");
-			if(netd_route_is_default(destination)&&
+			if(netd_route_covers_default(destination)&&
 			   net_json_bool(network,"never_default",false))continue;
 			r=write_route(&w,destination,
 				net_json_string(item,"gateway",NULL),
