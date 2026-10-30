@@ -29,6 +29,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/elf_load.h>
 #include<kernel/task/fd.h>
+#include<kernel/ns/pid.h>
 #include<config.h>
 
 // the address space of the calling task, NULL when it has none
@@ -58,31 +59,46 @@ static intn_t sys_exit_group(
 static intn_t sys_getpid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=task_current();
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	return t?(intn_t)t->tgid:-ESRCH;
+	return t?(intn_t)task_tgid_nr(t,pid_ns_active(t)):-ESRCH;
 }
 
 static intn_t sys_gettid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=task_current();
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	return t?(intn_t)t->pid:-ESRCH;
+	return t?(intn_t)task_pid_nr(t,pid_ns_active(t)):-ESRCH;
 }
 
 static intn_t sys_getppid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=task_current();
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	return t?(intn_t)t->ppid:-ESRCH;
+	return t?(intn_t)t->ns_ppid:-ESRCH;
 }
 
 static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
 	bool held=false;
+	pid_namespace*ns;
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
-	if(pid==0||pid==(uintn_t)cur->pid)target=cur;
+	ns=pid_ns_active(cur);
+	if(pid==0)target=cur;
+	else if(ns&&ns->level>0)target=task_find_ns_get(ns,(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
 	if(!target)return -ESRCH;
-	r=task_set_pgid(target,(pid_t)pgid);
+	if(pgid>0&&ns&&ns->level>0){
+		task*group=task_find_ns_get(ns,(uint32_t)pgid,false);
+		if(!group){
+			if(held)task_put(target);
+			return -ESRCH;
+		}
+		r=(int)group->pid;
+		task_put(group);
+	}else r=(int)pgid;
+	if((r=task_set_pgid(target,(pid_t)r))==0)
+		target->ns_pgid=pgid?(uint32_t)pgid:
+			task_tgid_nr(target,pid_ns_active(target));
+	else r=-r;
 	if(held)task_put(target);
 	return r==0?0:-r;
 }
@@ -94,10 +110,12 @@ static intn_t sys_getpgid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
 	if(pid==0)target=cur;
+	else if(pid_ns_active(cur)&&pid_ns_active(cur)->level>0)
+		target=task_find_ns_get(pid_ns_active(cur),(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
 	if(!target)return -ESRCH;
 	sched_lock_acquire();
-	value=target->state==TASK_DEAD?-1:target->pgid;
+	value=target->state==TASK_DEAD?-1:target->ns_pgid;
 	sched_lock_release();
 	if(held)task_put(target);
 	return value<0?-ESRCH:(intn_t)value;
@@ -110,10 +128,12 @@ static intn_t sys_getsid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
 	if(pid==0)target=cur;
+	else if(pid_ns_active(cur)&&pid_ns_active(cur)->level>0)
+		target=task_find_ns_get(pid_ns_active(cur),(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
 	if(!target)return -ESRCH;
 	sched_lock_acquire();
-	value=target->state==TASK_DEAD?-1:target->sid;
+	value=target->state==TASK_DEAD?-1:target->ns_sid;
 	sched_lock_release();
 	if(held)task_put(target);
 	return value<0?-ESRCH:(intn_t)value;
@@ -125,7 +145,7 @@ static intn_t sys_setsid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	r=task_set_sid(t);
-	return r==0?(intn_t)t->sid:-r;
+	return r==0?(intn_t)t->ns_sid:-r;
 }
 
 static void free_strv(char**v){

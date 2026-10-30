@@ -35,6 +35,7 @@ void nsproxy_put(nsproxy*proxy){
 	if(!proxy||__atomic_sub_fetch(&proxy->refs,1,__ATOMIC_ACQ_REL))return;
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++)ns_put(proxy->ns[i]);
 	ns_put(proxy->time_for_children);
+	ns_put(proxy->pid_for_children);
 	free(proxy);
 }
 
@@ -47,6 +48,7 @@ nsproxy*nsproxy_initial(void){
 		for(uint8_t i=0;i<NS_INDEX_MAX;i++)
 			initial_proxy.ns[i]=ns_initial(i);
 		initial_proxy.time_for_children=ns_initial(NS_TIME);
+		initial_proxy.pid_for_children=ns_initial(NS_PID);
 		initial_proxy.refs=1;
 		initial_ready=true;
 	}
@@ -97,18 +99,27 @@ int nsproxy_prepare(nsproxy*parent,uint64_t flags,nsproxy**out){
 				if((r=ns_create(i,parent->time_for_children,
 					&fresh->time_for_children))!=0)goto fail;
 			}else fresh->time_for_children=ns_get(parent->time_for_children);
+		}else if(type&&type->index==NS_PID){
+			fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
+			if(flags&CLONE_NEWPID){
+				if((r=ns_create(i,parent->ns[i],
+					&fresh->pid_for_children))!=0)goto fail;
+			}else fresh->pid_for_children=ns_get(parent->pid_for_children);
 		}else if(type&&(flags&type->clone_flag)){
 			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}
 	if(!fresh->time_for_children)
 		fresh->time_for_children=fresh->ns[NS_TIME]?ns_get(fresh->ns[NS_TIME]):NULL;
+	if(!fresh->pid_for_children)
+		fresh->pid_for_children=fresh->ns[NS_PID]?ns_get(fresh->ns[NS_PID]):NULL;
 	fresh->refs=1;
 	*out=fresh;
 	return 0;
 fail:
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++)if(fresh->ns[i])ns_put(fresh->ns[i]);
 	ns_put(fresh->time_for_children);
+	ns_put(fresh->pid_for_children);
 	free(fresh);
 	return r;
 }
@@ -137,6 +148,13 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 			fresh->time_for_children=future?ns_get(future):NULL;
 			if(!(flags&CLONE_VM)&&future&&future!=parent->ns[NS_TIME])
 				time_ns_freeze(container_of(future,time_namespace,ns));
+		}else if(type&&type->index==NS_PID){
+			ns_common*active;
+			if(nsflags&CLONE_NEWPID){
+				if((r=ns_create(i,parent->ns[i],&active))!=0)goto fail;
+			}else active=parent->pid_for_children;
+			fresh->ns[i]=active?ns_get(active):NULL;
+			fresh->pid_for_children=active?ns_get(active):NULL;
 		}else if(type&&(nsflags&type->clone_flag)){
 			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
@@ -145,12 +163,15 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 		fresh->ns[NS_TIME]=future?ns_get(future):NULL;
 	if(!fresh->time_for_children)
 		fresh->time_for_children=fresh->ns[NS_TIME]?ns_get(fresh->ns[NS_TIME]):NULL;
+	if(!fresh->pid_for_children)
+		fresh->pid_for_children=fresh->ns[NS_PID]?ns_get(fresh->ns[NS_PID]):NULL;
 	fresh->refs=1;
 	*out=fresh;
 	return 0;
 fail:
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++)ns_put(fresh->ns[i]);
 	ns_put(fresh->time_for_children);
+	ns_put(fresh->pid_for_children);
 	free(fresh);
 	return r;
 }
@@ -161,12 +182,17 @@ int nsproxy_replace(nsproxy*parent,uint8_t index,ns_common*ns,nsproxy**out){
 	*out=NULL;
 	if(!(fresh=calloc(1,sizeof(*fresh))))RET(ENOMEM);
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++){
-		if(i==index)fresh->ns[i]=ns_get(ns);
+		if(i==NS_PID&&index==NS_PID)
+			fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
+		else if(i==index)fresh->ns[i]=ns_get(ns);
 		else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}
 	if(index==NS_TIME)fresh->time_for_children=ns_get(ns);
 	else fresh->time_for_children=parent->time_for_children?
 		ns_get(parent->time_for_children):NULL;
+	if(index==NS_PID)fresh->pid_for_children=ns_get(ns);
+	else fresh->pid_for_children=parent->pid_for_children?
+		ns_get(parent->pid_for_children):NULL;
 	fresh->refs=1;
 	*out=fresh;
 	return 0;
@@ -185,6 +211,8 @@ int nsproxy_exec(nsproxy*parent,nsproxy**out){
 	ns_put(fresh->ns[NS_TIME]);
 	fresh->ns[NS_TIME]=ns_get(future);
 	fresh->time_for_children=ns_get(future);
+	fresh->pid_for_children=parent->pid_for_children?
+		ns_get(parent->pid_for_children):NULL;
 	if(future)time_ns_freeze(container_of(future,time_namespace,ns));
 	fresh->refs=1;
 	*out=fresh;
@@ -194,6 +222,7 @@ int nsproxy_exec(nsproxy*parent,nsproxy**out){
 ns_common*nsproxy_for_children(nsproxy*proxy,uint8_t index){
 	if(!proxy||index>=NS_INDEX_MAX)return NULL;
 	if(index==NS_TIME)return ns_get(proxy->time_for_children);
+	if(index==NS_PID)return ns_get(proxy->pid_for_children);
 	return ns_get(proxy->ns[index]);
 }
 

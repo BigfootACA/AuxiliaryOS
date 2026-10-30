@@ -3,6 +3,7 @@
 #include"user-private.h"
 #include<kernel/task/cgroup.h>
 #include<kernel/task/wait-event.h>
+#include<kernel/ns/pid.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
@@ -61,7 +62,7 @@ intn_t task_clone(
 ){
 	int r;
 	char*cmdline;
-	pid_t pid,tgid;
+	pid_t pid,tgid,reported;
 	cgroup_forked forked;
 	nsproxy*nsproxy=NULL;
 	task*held;
@@ -120,6 +121,19 @@ intn_t task_clone(
 		return -r;
 	}
 	task_nsproxy_install(child,nsproxy);
+	if((r=task_pid_ns_assign(child,parent,flags))!=0){
+		task_free(child);
+		free(cmdline);
+		mm_unref(mm);
+		return -r;
+	}
+	{
+		pid_namespace*active=pid_ns_active(parent);
+		reported=(flags&CLONE_THREAD)?
+			(int)task_pid_nr(child,active):
+			(int)task_tgid_nr(child,active);
+		if(reported<=0)reported=child->pid;
+	}
 	/*
 	 * The initial user frame only has to survive until fork_child_entry()
 	 * copies it. Keep it in the child's already allocated kernel stack instead
@@ -191,11 +205,11 @@ intn_t task_clone(
 	pid=child->pid;
 	tgid=child->tgid;
 	if(flags&CLONE_PARENT_SETTID){
-		r=clone_write_tid(parent->mm,parent_tid,pid);
+		r=clone_write_tid(parent->mm,parent_tid,reported);
 		if(unlikely(r!=0))goto fail;
 	}
 	if(flags&CLONE_CHILD_SETTID){
-		r=clone_write_tid(child->mm,child_tid,pid);
+		r=clone_write_tid(child->mm,child_tid,reported);
 		if(unlikely(r!=0))goto fail;
 	}
 	// in its parent's control group, before it can run and fork in turn
@@ -223,7 +237,7 @@ intn_t task_clone(
 		"task %"FMT_64" cloned into %"FMT_64" (tgid %"FMT_64")",
 		(int64_t)parent->pid,(int64_t)pid,(int64_t)tgid
 	);
-	return (intn_t)pid;
+	return (intn_t)reported;
 fail:
 	if(mm)mm_unref(mm);
 	free(cmdline);

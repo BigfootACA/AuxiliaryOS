@@ -310,12 +310,42 @@ static void test_setns(void){
 }
 
 static void test_unsupported_namespaces(void){
-	check(unshare(CLONE_NEWPID)<0&&errno==EINVAL,
-		"ns: an unimplemented PID namespace is rejected");
 	check(unshare(CLONE_NEWUSER)<0&&errno==EINVAL,
 		"ns: an unimplemented user namespace is rejected");
 	check(unshare(CLONE_NEWNET)<0&&errno==EINVAL,
 		"ns: an unimplemented network namespace is rejected");
+}
+
+static void test_pid_namespace(void){
+	int status,inner_status;
+	pid_t pid,inner;
+	pid=fork();
+	if(pid==0){
+		if(unshare(CLONE_NEWPID))_exit(1);
+		inner=fork();
+		if(inner==0){
+			pid_t nested;
+			if(getpid()!=1)_exit(2);
+			if(getppid()!=0)_exit(3);
+			if(kill(getpid(),0))_exit(4);
+			if(unshare(CLONE_NEWPID))_exit(5);
+			nested=fork();
+			if(nested==0){
+				if(getpid()!=1)_exit(6);
+				if(getppid()!=0)_exit(7);
+				_exit(0);
+			}
+			if(nested<=0)_exit(8);
+			if(waitpid(nested,&status,0)!=nested)_exit(9);
+			_exit(WIFEXITED(status)&&WEXITSTATUS(status)==0?0:10);
+		}
+		if(inner<=0)_exit(11);
+		if(waitpid(inner,&inner_status,0)!=inner)_exit(12);
+		_exit(WIFEXITED(inner_status)&&WEXITSTATUS(inner_status)==0?0:13);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"pid: nested PID 1 namespaces and parent translation");
 }
 
 static int read_file(const char*path,char*buf,size_t len){
@@ -819,6 +849,7 @@ void test_namespace(void){
 	test_nsfs();
 	test_setns();
 	test_unsupported_namespaces();
+	test_pid_namespace();
 	test_cgroup_isolation();
 	test_mount_isolation();
 	test_mount_bind();

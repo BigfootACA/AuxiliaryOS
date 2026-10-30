@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
+#include<kernel/ns/pid.h>
 
 extern intn_t signal_sys_rt_sigreturn(void);
 
@@ -80,6 +81,12 @@ static void sigaction_to_user(
 static mm_struct*syscall_mm(void){
 	task*t=task_current();
 	return t?t->mm:NULL;
+}
+
+static task*find_task_ns(pid_namespace*ns,uint32_t nr,bool thread){
+	if(!nr)return NULL;
+	if(ns&&ns->level>0)return task_find_ns_get(ns,nr,thread);
+	return task_find_get((pid_t)nr);
 }
 
 /*
@@ -221,7 +228,8 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 		if(who==INT32_MIN)return -ESRCH;
 		return -signal_kill_many(who==-1?0:-who,(int)sig,cur);
 	}
-	if(!(target=task_find_get(who)))return -ESRCH;
+	if(!(target=find_task_ns(pid_ns_active(cur),(uint32_t)who,false)))
+		return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
 	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
@@ -235,7 +243,8 @@ static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4
 	task*target;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
-	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	if(!(target=find_task_ns(pid_ns_active(task_current()),(uint32_t)pid,true)))
+		return -ESRCH;
 	if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
@@ -249,8 +258,9 @@ static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t
 	(void)a3;(void)a4;(void)a5;
 	if((intn_t)tgid<=0||(intn_t)pid<=0||(intn_t)sig<0||sig>NSIG)
 		return -EINVAL;
-	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
-	if(target->tgid!=(pid_t)tgid)r=ESRCH;
+	if(!(target=find_task_ns(pid_ns_active(task_current()),(uint32_t)pid,true)))
+		return -ESRCH;
+	if(task_tgid_nr(target,pid_ns_active(task_current()))!=(uint32_t)tgid)r=ESRCH;
 	else if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);

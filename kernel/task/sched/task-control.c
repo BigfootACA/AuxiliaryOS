@@ -1,5 +1,6 @@
 #include"sched-private.h"
 #include<kernel/soc/cpufreq.h>
+#include<kernel/ns/pid.h>
 #include"handoff-private.h"
 
 void schedule(void){
@@ -330,6 +331,8 @@ int task_set_sid(task*t){
 	}
 	t->sid=t->pid;
 	t->pgid=t->pid;
+	t->ns_sid=task_tgid_nr(t,pid_ns_active(t));
+	t->ns_pgid=t->ns_sid;
 	sched_lock_release();
 	return 0;
 }

@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * PID namespaces own a number space and a parent chain.  A task keeps its
+ * number in every ancestor namespace so that a parent can still name a
+ * child that is PID 1 in a new namespace.
+ */
+#ifndef _KERNEL_NS_PID_H
+#define _KERNEL_NS_PID_H
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/pid-number.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct pid_namespace pid_namespace;
+struct pid_namespace{
+	ns_common ns;
+	pid_namespace*parent;
+	uint8_t level;
+	uint32_t next_pid;
+};
+extern pid_namespace*pid_ns_initial(void);
+/* The namespace a task is in now; the caller holds a task/nsproxy ref. */
+extern pid_namespace*pid_ns_active(struct task*t);
+extern uint32_t task_pid_nr(struct task*t,pid_namespace*ns);
+extern uint32_t task_tgid_nr(struct task*t,pid_namespace*ns);
+/* Fill the child's numbers from its prepared nsproxy before it can run. */
+extern int task_pid_ns_assign(struct task*child,struct task*parent,uint64_t flags);
+/* Referenced task whose TID (thread) or TGID (process) is nr in ns. */
+extern struct task*task_find_ns_get(pid_namespace*ns,uint32_t nr,bool thread);
+#ifdef __cplusplus
+}
+#endif
+#endif

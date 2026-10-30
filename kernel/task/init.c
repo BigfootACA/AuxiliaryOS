@@ -28,6 +28,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/ns/pid.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
@@ -163,6 +164,13 @@ task*task_new(void){
 		t->pgid=cur->pgid?:cur->pid;
 		t->sid=cur->sid?:cur->pid;
 	}else t->ppid=0,t->pgid=pid,t->sid=pid;
+	t->pid_numbers[0].ns=&pid_ns_initial()->ns;
+	t->pid_numbers[0].nr=(uint32_t)pid;
+	t->tgid_numbers[0].ns=t->pid_numbers[0].ns;
+	t->tgid_numbers[0].nr=(uint32_t)pid;
+	t->ns_ppid=(uint32_t)t->ppid;
+	t->ns_pgid=(uint32_t)t->pgid;
+	t->ns_sid=(uint32_t)t->sid;
 	return t;
 }
 

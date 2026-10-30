@@ -3,6 +3,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/pidfd.h>
+#include<kernel/ns/pid.h>
 #include"handoff-private.h"
 
 // the process leader of tgid, a live one, sched_lock held
@@ -415,7 +416,9 @@ static enum wait_event_kind task_wait_event_locked(
 	struct k_siginfo*info,int*status,bool*child
 ){
 	int code=0;
-	(void)cur;(void)which;(void)id;
+	pid_namespace*ns=pid_ns_active(cur);
+	uint32_t child_pid=task_tgid_nr(t,ns);
+	(void)which;(void)id;
 	*child=true;
 	if(t->state==TASK_STOPPED&&(options&WAIT_STOPPED)&&!t->stop_reported){
 		if(!(options&WAIT_NOWAIT))t->stop_reported=true;
@@ -423,7 +426,7 @@ static enum wait_event_kind task_wait_event_locked(
 			memzero(info,sizeof(*info));
 			info->si_signo=SIGCHLD;
 			info->si_code=5; /* CLD_STOPPED */
-			info->child.si_pid=t->pid;
+			info->child.si_pid=(int32_t)child_pid;
 			info->child.si_uid=t->uid;
 			info->child.si_status=t->stop_signal&0x7f;
 		}
@@ -436,7 +439,7 @@ static enum wait_event_kind task_wait_event_locked(
 			memzero(info,sizeof(*info));
 			info->si_signo=SIGCHLD;
 			info->si_code=6; /* CLD_CONTINUED */
-			info->child.si_pid=t->pid;
+			info->child.si_pid=(int32_t)child_pid;
 			info->child.si_uid=t->uid;
 			info->child.si_status=SIGCONT;
 		}
@@ -450,7 +453,7 @@ static enum wait_event_kind task_wait_event_locked(
 		memzero(info,sizeof(*info));
 		info->si_signo=SIGCHLD;
 		info->si_code=code;
-		info->child.si_pid=t->pid;
+		info->child.si_pid=(int32_t)child_pid;
 		info->child.si_uid=t->uid;
 		info->child.si_status=(*status&0x7f)?(*status&0x7f):((*status>>8)&0xff);
 	}
@@ -458,13 +461,14 @@ static enum wait_event_kind task_wait_event_locked(
 }
 
 static bool task_wait_child_locked(task*cur,task*t,int which,pid_t id){
+	pid_namespace*ns=pid_ns_active(cur);
 	if(!t||t==cur||t->pid!=t->tgid||t->ppid!=cur->tgid)return false;
 	if(t->state==TASK_DEAD||t->reaped)return false;
 	if(!t->signals)return false;
 	switch(which){
 		case WAIT_P_ALL:return true;
-		case WAIT_P_PID:return t->pid==id;
-		case WAIT_P_PGID:return t->pgid==(id?id:cur->pgid);
+		case WAIT_P_PID:return task_tgid_nr(t,ns)==(uint32_t)id;
+		case WAIT_P_PGID:return t->ns_pgid==(id?(uint32_t)id:cur->ns_pgid);
 		case WAIT_P_PIDFD:return true;
 		default:return false;
 	}
@@ -576,6 +580,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 	task*cur=task_current(),*dead;
 	wait_queue_entry entry;
 	wait_queue*queue=&task_child_wait;
+	pid_namespace*ns=pid_ns_active(cur);
 	pid_t out;
 	int st;
 	if(unlikely(!cur))return -ECHILD;
@@ -593,19 +598,19 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			if(t->ppid!=cur->tgid)continue;
 			// a kernel thread is joined by its owner, never waited for: an orphaned one is init's in name only
 			if(!t->signals)continue;
-			if(pid>0&&t->pid!=pid)continue;
-			if(pid==0&&t->pgid!=cur->pgid)continue;
-			if(pid<-1&&t->pgid!=-pid)continue;
+			if(pid>0&&task_tgid_nr(t,ns)!=(uint32_t)pid)continue;
+			if(pid==0&&t->ns_pgid!=cur->ns_pgid)continue;
+			if(pid<-1&&t->ns_pgid!=(uint32_t)-pid)continue;
 			child=true;
 			if(t->state==TASK_STOPPED&&!t->stop_reported&&(options&2)){
 				t->stop_reported=true;
-				out=t->pid;
+				out=(pid_t)task_tgid_nr(t,ns);
 				st=((t->stop_signal&0xff)<<8)|0x7f;
 				break;
 			}
 			if(t->continued_unreported&&(options&8)){
 				t->continued_unreported=false;
-				out=t->pid;
+				out=(pid_t)task_tgid_nr(t,ns);
 				st=0xffff;
 				break;
 			}
@@ -625,7 +630,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 				switching=true;
 				continue;
 			}
-			out=t->pid;
+			out=(pid_t)task_tgid_nr(t,ns);
 			// a process ended as a whole has the status it ended by, not its leader's own
 			if(t->group_exited)st=t->group_exit_signal?(t->group_exit_signal&0x7f):((t->group_exit_code&0xff)<<8);
 			else st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);

@@ -24,6 +24,8 @@ struct nsproxy{
 	ns_common*ns[NS_INDEX_MAX];
 	/* CLONE_NEWTIME changes what children enter, not the caller's clock. */
 	ns_common*time_for_children;
+	/* unshare(CLONE_NEWPID) selects children's PID namespace only. */
+	ns_common*pid_for_children;
 };
 
 extern nsproxy*nsproxy_initial(void);

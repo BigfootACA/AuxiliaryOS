@@ -20,6 +20,7 @@
 #include<kernel/task/ktimer.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/ns/pid-number.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -311,6 +312,11 @@ struct task{
 	struct cgroup*cgroup;
 	/* Namespaces this task lives in; replaced as one immutable bundle. */
 	struct nsproxy*nsproxy;
+	/* Numbers in every PID namespace from the initial one to the active. */
+	struct task_pid_number pid_numbers[32];
+	struct task_pid_number tgid_numbers[32];
+	/* Relationship numbers in the active PID namespace. */
+	uint32_t ns_ppid,ns_pgid,ns_sid;
 	/* Serializes replacing the task's execution context. */
 	spinlock context_lock;
 	uint64_t context_generation;
