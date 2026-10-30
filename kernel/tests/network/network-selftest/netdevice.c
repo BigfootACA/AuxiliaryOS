@@ -214,11 +214,11 @@ int network_selftest_netdevice(void){
 			size_t read=0,sent=0;
 			memcpy(address.data,&bind_address,sizeof(bind_address));
 			check(
-				socket_create_file(AF_PACKET,SOCK_DGRAM,htons(test_protocol),&cooked_file)==0,
+				socket_create_file(AF_PACKET,SOCK_DGRAM|SOCK_NONBLOCK,htons(test_protocol),&cooked_file)==0,
 				"create a cooked packet socket"
 			);
 			check(
-				socket_create_file(AF_PACKET,SOCK_RAW,htons(ETH_P_ALL),&raw_file)==0,
+				socket_create_file(AF_PACKET,SOCK_RAW|SOCK_NONBLOCK,htons(ETH_P_ALL),&raw_file)==0,
 				"create a raw packet socket"
 			);
 			check(
@@ -240,6 +240,7 @@ int network_selftest_netdevice(void){
 					"bind protocol zero without enabling packet reception"
 				);
 				bind_address.sll_protocol=htons(test_protocol);
+				memcpy(address.data,&bind_address,sizeof(bind_address));
 				memcpy(frame,dev->dev_addr,ETH_ALEN);
 				memcpy(frame+ETH_ALEN,peer_mac,ETH_ALEN);
 				*(uint16_t*)(frame+12)=htons(test_protocol);
@@ -295,7 +296,7 @@ int network_selftest_netdevice(void){
 					"protocol-zero packet bind suppresses receive delivery"
 				);
 				check(
-					socket_create_file(AF_PACKET,SOCK_RAW,htons(test_protocol),&filtered_file)==0&&
+					socket_create_file(AF_PACKET,SOCK_RAW|SOCK_NONBLOCK,htons(test_protocol),&filtered_file)==0&&
 					socket_bind(socket_from_file(filtered_file),&address)==0,
 					"create and bind a filtered packet socket"
 				);
@@ -350,6 +351,24 @@ int network_selftest_netdevice(void){
 						"deliver frames after detaching the filter"
 					);
 				}
+				/*
+				 * The filter block also queued its frames on the
+				 * unfiltered sockets; drain them so the transmit
+				 * check below sees only its own frame.
+				 */
+				for(unsigned drained=0;drained<8;drained++){
+					memzero(output,sizeof(output));read=0;
+					if(file_read(raw_file,output,sizeof(output),&read)==EAGAIN)break;
+				}
+				for(unsigned drained=0;drained<8;drained++){
+					memzero(output,sizeof(output));read=0;
+					if(file_read(cooked_file,output,sizeof(output),&read)==EAGAIN)break;
+				}
+				check(
+					file_read(raw_file,output,sizeof(output),&read)==EAGAIN&&
+					file_read(cooked_file,output,sizeof(output),&read)==EAGAIN,
+					"drain the unfiltered receive queues"
+				);
 				memzero(&message,sizeof(message));
 				iov=(socket_iovec){
 					.base=(uintn_t)payload,
@@ -371,6 +390,7 @@ int network_selftest_netdevice(void){
 				);
 				memcpy(frame,peer_mac,ETH_ALEN);
 				memcpy(frame+ETH_ALEN,dev->dev_addr,ETH_ALEN);
+				memcpy(frame+ETH_HLEN,payload,sizeof(payload));
 				memzero(output,sizeof(output));read=0;
 				check(
 					file_read(raw_file,output,sizeof(output),&read)==0&&
@@ -566,7 +586,7 @@ int network_selftest_netdevice(void){
 		}
 		check(
 			netdev_snapshot(&info,1,&count,NULL)==0&&count==1&&
-			info.ifindex==dev->ifindex&&info.stats.rx_packets==3&&
+			info.ifindex==dev->ifindex&&info.stats.rx_packets==6&&
 			info.stats.tx_packets==5,
 			"snapshot interface state and counters"
 		);
