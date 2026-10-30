@@ -157,8 +157,8 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		if((error=ath12k_transport_reorder(r->ar,tid,&r->reorder[tid])))goto fail;
 		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
 		if((error=ath12k_transport_command_sync(r->ar,&command)))goto fail;
-		if(tid==0||tid==16)dev_info(r->ar->mhi.cntrl_dev,
-			"ath12k peer RX queue setup: tid %u address %llx queue %u BA-window valid 1 size 1 submitted 1",
+		dev_info(r->ar->mhi.cntrl_dev,
+			"ath12k peer RX queue setup: tid %u address %llx queue %u BA-window valid 1 size 1 CE-consumed 1",
 			tid,(unsigned long long)r->reorder[tid],tid);
 	}
 	uint32_t cookie=0x720000|r->peer.id;

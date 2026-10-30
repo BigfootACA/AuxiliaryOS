@@ -10,11 +10,14 @@
 #include<kernel/net/mac80211.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
+#include"../../drivers/net/wireless/ath/ath12k/wmi-control.h"
 
 struct capture{
 	unsigned calls,length,frequency,cipher,key,tid;
 	bool decrypted;
 	uint64_t pn;
+	uint64_t queue;
+	unsigned queue_number;
 	struct ieee80211_rx_status status;
 	uint8_t data[64];
 	struct ath12k_ring*rollback;
@@ -24,6 +27,7 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	struct capture*c=context;
 	c->calls++,c->length=info->length,c->frequency=info->frequency;
 	c->cipher=info->cipher,c->key=info->key,c->tid=info->tid,c->decrypted=info->decrypted,c->pn=info->pn;
+	c->queue=info->queue,c->queue_number=info->queue_number;
 	ath12k_rx_status(info,&c->status);
 	memcpy(c->data,info->data,MIN(info->length,sizeof(c->data)));
 	if(c->rollback)*(uint32_t*)c->rollback->remote.cpu=htole32(c->rollback->position);
@@ -176,6 +180,50 @@ static int rx_selftest(void){
 		check(budget.seen[0]==100&&budget.seen[1]==40&&budget.seen[2]==20);
 	}
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
+	for(unsigned chip=0;chip<2;chip++){
+		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
+		check(!prepare(&ar,&dp));
+		uint64_t programmed[ATH12K_DP_PEER_TIDS]={0};
+		for(unsigned tid=0;tid<ATH12K_DP_PEER_TIDS;tid++){
+			static struct ath12k_wmi_command command;
+			dma_addr_t queue;
+			uint32_t wire[11];
+			check(!ath12k_dp_reorder(dp,tid,&queue));
+			check(!ath12k_wmi_peer_reorder(&command,0,(uint8_t[]){2,1,2,3,4,5},tid,queue));
+			check(command.length==sizeof(wire));
+			memcpy(wire,command.data,sizeof(wire));
+			check(le32toh(wire[5])==tid&&le32toh(wire[8])==tid);
+			programmed[tid]=le32toh(wire[6])|((uint64_t)le32toh(wire[7])<<32);
+			check(programmed[tid]&&programmed[tid]==queue&&!(queue&127));
+		}
+		struct capture capture={0};
+		dp->receive=receive,dp->receive_context=&capture;
+		const struct ath12k_rx_layout*l=dp->config->rx_layout;
+		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_REO];
+		for(unsigned tid=0;tid<ATH12K_DP_PEER_TIDS;tid++){
+			struct ath12k_packet*p=&dp->rx->packet[0];
+			entry(ring,p->dma,p->cookie,6);
+			put32(p->cpu,l->msdu-l->tag_bytes,197U<<1);
+			put32(p->cpu,l->mpdu-l->tag_bytes,194U<<1);
+			put32(p->cpu,l->msdu+40,(BIT(12)|BIT(13))<<16);
+			put32(p->cpu,l->msdu+72,64),put32(p->cpu,l->msdu+76,1U<<8);
+			put32(p->cpu,l->msdu+120,tid==16?BIT(6):0);
+			put32(p->cpu,l->msdu+124,BIT(31));
+			put32(p->cpu,l->mpdu+l->info2,(6U<<2)|((tid&15)<<15));
+			put32(p->cpu,l->mpdu+l->info4,BIT(9)|BIT(18));
+			put32(p->cpu,l->mpdu+l->queue,programmed[tid]);
+			put32(p->cpu,l->mpdu+l->queue_hi,(programmed[tid]>>32)|(tid<<8));
+			uint8_t*data=p->cpu+l->size;
+			data[0]=tid==16?8:0x88,data[1]=0x42,data[4]=2,data[24]=tid&15;
+			check(!ath12k_dp_rx_poll(dp,100+tid));
+			check(capture.calls==tid+1&&capture.tid==tid&&capture.decrypted);
+			check(capture.queue&&capture.queue==dp->reorder[tid].dma&&capture.queue_number==tid);
+			check(dp->rx_tid[tid]==1&&!dp->rx_dropped&&!dp->rx_null_recovered);
+			*(uint32_t*)dp->ring[ATH12K_DP_REFILL].remote.cpu=htole32(dp->ring[ATH12K_DP_REFILL].position);
+		}
+		check(!ath12k_dp_free(&dp,true)&&!dp);
+	}
 	for(unsigned chip=0;chip<2;chip++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		check(!prepare(&ar,&dp));
