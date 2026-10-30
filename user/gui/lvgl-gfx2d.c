@@ -20,7 +20,7 @@
 #define ATLAS_SIZE 512U
 #define CACHE_SIZE 16U
 #define LAYER_BUCKETS 256U
-#define LAYER_CACHE_COUNT 128U
+#define LAYER_CACHE_COUNT 512U
 #define LAYER_CACHE_BYTES (64U*1024U*1024U)
 
 typedef struct aux_gfx_image{
