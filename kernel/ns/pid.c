@@ -21,9 +21,14 @@ static pid_namespace pid_initial={
 };
 
 static int pid_create(ns_common*parent,ns_common**out){
+	pid_namespace*ppns=parent?container_of(parent,pid_namespace,ns):NULL;
 	pid_namespace*pns=calloc(1,sizeof(*pns));
 	if(!pns)RET(ENOMEM);
-	pns->parent=parent?container_of(parent,pid_namespace,ns):NULL;
+	if(ppns&&pid_ns_is_dying(ppns)){
+		free(pns);
+		RET(EINVAL);
+	}
+	pns->parent=ppns;
 	pns->level=pns->parent?pns->parent->level+1:0;
 	pns->next_pid=1;
 	*out=&pns->ns;
@@ -103,10 +108,18 @@ static int pid_chain(pid_namespace*ns,pid_namespace**chain){
 
 static uint32_t pid_ns_alloc(pid_namespace*ns){
 	uint32_t nr;
-	if(!ns||ns->level==0)return 0;
+	if(!ns||ns->level==0||pid_ns_is_dying(ns))return 0;
 	nr=__atomic_fetch_add(&ns->next_pid,1,__ATOMIC_RELAXED);
 	if(!nr)__atomic_store_n(&ns->next_pid,2,__ATOMIC_RELAXED);
 	return nr;
+}
+
+bool pid_ns_is_dying(pid_namespace*ns){
+	return ns&&__atomic_load_n(&ns->dying,__ATOMIC_ACQUIRE);
+}
+
+void pid_ns_set_dying(pid_namespace*ns){
+	if(ns)__atomic_store_n(&ns->dying,true,__ATOMIC_RELEASE);
 }
 
 int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
@@ -116,6 +129,7 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 	if(!child||!active)return 0;
 	n=pid_chain(active,chain);
 	if(n<=0)RET(EINVAL);
+	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i]))RET(EAGAIN);
 	memzero(child->pid_numbers,sizeof(child->pid_numbers));
 	memzero(child->tgid_numbers,sizeof(child->tgid_numbers));
 	for(i=n-1;i>=0;i--){
@@ -140,6 +154,7 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 		child->pid_numbers[i].ns=&ns->ns;
 		child->pid_numbers[i].nr=nr;
 	}
+	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i]))return EAGAIN;
 	if(parent){
 		uint32_t ppid=task_pid_nr(parent,active);
 		child->ns_ppid=ppid;

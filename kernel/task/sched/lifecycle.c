@@ -36,6 +36,41 @@ static pid_t orphan_heir_locked(task*t){
 
 static bool task_group_alive_locked(task*leader);
 
+#define GROUP_KILL_BATCH 64
+
+/*
+ * PID 1 has gone. Stop allocation first, then kill every task that still
+ * has a number in the namespace, including tasks active in its children.
+ * They are detached so the kernel reaps them instead of handing zombies
+ * to a parent outside the dead namespace.
+ */
+static void task_zap_pid_namespace(task*init,pid_namespace*ns){
+	task*kills[GROUP_KILL_BATCH];
+	list*l;
+	size_t i,n,members;
+	pid_ns_set_dying(ns);
+	for(;;){
+		n=members=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c==init||c->state==TASK_DEAD||!task_pid_nr(c,ns))continue;
+			members++;
+			c->detached=true;
+			if((c->state==TASK_ZOMBIE&&!c->oncpu)||!task_get(c))continue;
+			kills[n++]=c;
+		}while(n<GROUP_KILL_BATCH&&(l=list_next(l)));
+		sched_lock_release();
+		for(i=0;i<n;i++){
+			(void)signal_send(kills[i],SIGKILL,SI_KERNEL,0);
+			task_put(kills[i]);
+		}
+		if(!members)break;
+		task_msleep(1);
+	}
+	sched_notify();
+}
+
 bool task_is_single_threaded(task*self){
 	list*l;
 	bool single=true;
@@ -133,6 +168,15 @@ static noreturn void task_exit_common(int code,int sig){
 		sched_lock_acquire();
 		t->mm_releasing=false;
 		sched_lock_release();
+	}
+	{
+		pid_namespace*ns=pid_ns_active(t);
+		bool zap=false;
+		sched_lock_acquire();
+		if(ns&&ns->level>0&&task_tgid_nr(t,ns)==1&&
+			!task_group_alive_locked(t))zap=true;
+		sched_lock_release();
+		if(zap)task_zap_pid_namespace(t,ns);
 	}
 	sched_lock_acquire();
 	/* An exiting task must never leave a stale run/wait queue link behind. */
@@ -235,8 +279,6 @@ static noreturn void task_exit_common(int code,int sig){
 noreturn void task_exit(int code){
 	task_exit_common(code,0);
 }
-
-#define GROUP_KILL_BATCH 64
 
 /*
  * Kill every other thread of the current process: exit_group and a fatal

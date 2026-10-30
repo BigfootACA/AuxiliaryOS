@@ -404,6 +404,50 @@ static void test_pid_namespace(void){
 		"pid: nested PID 1 namespaces and parent translation");
 }
 
+static void test_pid_namespace_init_death(void){
+	int ready[2],gone[2],started[2],status;
+	pid_t outer;
+	char c;
+	if(pipe(ready)||pipe(gone)||pipe(started))return;
+	outer=fork();
+	if(outer==0){
+		pid_t init;
+		close(ready[0]);close(gone[0]);
+		if(unshare(CLONE_NEWPID))_exit(1);
+		init=fork();
+		if(init<0)_exit(2);
+		if(init==0){
+			int workers[2];
+			close(started[0]);
+			for(unsigned i=0;i<ARRAYLEN(workers);i++){
+				workers[i]=fork();
+				if(workers[i]==0){
+					close(started[1]);
+					(void)write_pipe(ready[1],'R');
+					(void)write_pipe(started[0],'S');
+					for(;;)pause();
+				}
+				if(workers[i]<0)_exit(3);
+			}
+			if(!read_pipe(started[0],c)||!read_pipe(started[0],c))_exit(4);
+			_exit(0);
+		}
+		close(ready[1]);close(gone[1]);close(started[0]);close(started[1]);
+		(void)waitpid(init,&status,0);
+		_exit(0);
+	}
+	close(ready[1]);close(gone[1]);close(started[0]);close(started[1]);
+	check(outer>0&&read_pipe(ready[0],c)&&read_pipe(ready[0],c),
+		"pid: init namespace has live descendants");
+	close(ready[0]);
+	check(read(gone[0],&c,1)==0,
+		"pid: namespace init death kills descendants");
+	close(gone[0]);
+	check(waitpid(outer,&status,0)==outer&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"pid: namespace teardown completes");
+}
+
 static int read_file(const char*path,char*buf,size_t len){
 	int fd=open(path,O_RDONLY);
 	ssize_t used;
@@ -908,6 +952,7 @@ void test_namespace(void){
 	test_namespace_capabilities();
 	test_pid_setns_ancestry();
 	test_pid_namespace();
+	test_pid_namespace_init_death();
 	test_cgroup_isolation();
 	test_mount_isolation();
 	test_mount_bind();

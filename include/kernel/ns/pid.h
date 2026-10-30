@@ -20,6 +20,8 @@ struct pid_namespace{
 	pid_namespace*parent;
 	uint8_t level;
 	uint32_t next_pid;
+	/* PID 1 has ended; no new numbers may be handed out here. */
+	bool dying;
 };
 extern pid_namespace*pid_ns_initial(void);
 /* The namespace a task is in now; the caller holds a task/nsproxy ref. */
@@ -28,6 +30,8 @@ extern uint32_t task_pid_nr(struct task*t,pid_namespace*ns);
 extern uint32_t task_tgid_nr(struct task*t,pid_namespace*ns);
 /* Whether ns is ancestor itself or one of its descendants. */
 extern bool pid_ns_is_descendant(pid_namespace*ns,pid_namespace*ancestor);
+extern bool pid_ns_is_dying(pid_namespace*ns);
+extern void pid_ns_set_dying(pid_namespace*ns);
 /* Fill the child's numbers from its prepared nsproxy before it can run. */
 extern int task_pid_ns_assign(struct task*child,struct task*parent,uint64_t flags);
 /* Referenced task whose TID (thread) or TGID (process) is nr in ns. */
