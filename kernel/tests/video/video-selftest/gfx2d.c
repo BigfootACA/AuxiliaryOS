@@ -63,6 +63,10 @@ static const gfx2d_ops gfx2d_test_batch_ops={
 	.check_op=gfx2d_test_check,
 };
 
+typedef struct gfx2d_batch_buffers{
+	gfx2d_op ops[2],mixed[3],aliases[2];
+}gfx2d_batch_buffers;
+
 static size_t gfx2d_test_workers(void){
 	pid_t pids[128];
 	size_t n,total,count=0;
@@ -294,14 +298,19 @@ out:
 }
 
 static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
+	gfx2d_batch_buffers*buffers=zalloc(sizeof(*buffers));
+	gfx2d_queue*q=NULL;
+	if(!buffers){
+		check(false,"gfx2d allocates batch test buffers");
+		return;
+	}
+	gfx2d_op*ops=buffers->ops,*mixed=buffers->mixed,*aliases=buffers->aliases;
 	gfx2d_test_engine state={0};
 	gfx2d_engine engine={.name="batch-cpu",.ops=&gfx2d_test_batch_ops,.caps=GFX2D_CAP_ALL,
 		.formats=GFX2D_FORMATS,.private_data=&state};
-	gfx2d_queue*q=gfx2d_queue_create();
-	gfx2d_op ops[]={
-		{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff123456}},
-		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}},
-	};
+	q=gfx2d_queue_create();
+	ops[0]=(gfx2d_op){.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff123456}};
+	ops[1]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}};
 	uint64_t seq=0,hw=0,sw=0;
 	int r=q?gfx2d_engine_register(&engine):ENOMEM;
 	check(!r,"gfx2d registers a batch engine");
@@ -315,7 +324,7 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	check(gfx2d_check_batch(ops,2)==ENOTSUP&&!state.calls&&!state.maps,
 		"preflight requires exact support for every command on one engine");
 	state.reject_copy=false;
-	r=gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq);
+	r=gfx2d_submit(q,ops,ARRAY_SIZE(buffers->ops),NULL,0,&seq);
 	if(!r)r=gfx2d_wait(q,seq,2000);
 	gfx2d_queue_stats(q,&hw,&sw);
 	check(!r&&state.batches==1&&state.calls==2&&state.maps==2&&state.unmaps==2&&
@@ -338,13 +347,11 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	ops[1].dst=src;
 	check(!gfx2d_execute_batch(ops,2,&hw,&sw)&&hw==1&&sw==1&&state.batches==3,
 		"gfx2d keeps aliased operations on the overlap-safe reference path");
-	gfx2d_op mixed[]={
-		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,4,4},.to={0,0,4,4}}},
-		{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff123456}},
-		{.dst=dst,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff654321}},
-	};
+	mixed[0]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,4,4},.to={0,0,4,4}}};
+	mixed[1]=(gfx2d_op){.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff123456}};
+	mixed[2]=(gfx2d_op){.dst=dst,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff654321}};
 	unsigned maps=state.maps,writes=state.writes,reads=state.reads;
-	check(!gfx2d_accelerate_batch(mixed,ARRAY_SIZE(mixed))&&state.maps==maps+2&&
+	check(!gfx2d_accelerate_batch(mixed,ARRAY_SIZE(buffers->mixed))&&state.maps==maps+2&&
 		state.writes==writes+2&&state.reads==reads,
 		"a BO read before its write and repeated destinations map writable exactly once");
 	maps=state.maps,writes=state.writes,reads=state.reads;
@@ -356,7 +363,8 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	gfx_bo*alias=NULL;
 	ipcbus_kshm shm={.file=src->memfd,.offset=src->offset+4,.size=src->size-4};
 	int imported=gfx_bo_import(&shm,src->width,4,src->stride,src->format,&alias);
-	gfx2d_op aliases[]={mixed[0],mixed[0]};
+	aliases[0]=mixed[0];
+	aliases[1]=mixed[0];
 	aliases[1].src=alias;
 	maps=state.maps;
 	check(!imported&&gfx2d_accelerate_batch(aliases,2)==ENOTSUP&&state.maps==maps,
@@ -365,49 +373,61 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	gfx2d_engine_unregister(&engine);
 out:
 	gfx2d_queue_destroy(q);
+	free(buffers);
 }
 
-static void gfx2d_test_compositor(void){
+typedef struct gfx2d_compositor_buffers{
 	uint8_t source[3][216],actual[216],expected[216];
+	display_layer_view layers[3];
+}gfx2d_compositor_buffers;
+
+static void gfx2d_test_compositor(void){
+	gfx2d_compositor_buffers*buffers=zalloc(sizeof(*buffers));
+	if(!buffers){
+		check(false,"gfx2d allocates compositor test buffers");
+		return;
+	}
+	uint8_t (*source)[216]=buffers->source,*actual=buffers->actual,*expected=buffers->expected;
+	display_layer_view*layers=buffers->layers;
 	screen output,reference;
 	area dirty={{0,0},{8,6}};
-	display_layer_view layers[3]={
-		{.info={.state={.visible=true,.opaque=true,.opacity=255},
-			.width=7,.height=6,.stride=36,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[0]},
-		{.info={.state={.visible=true,.opaque=true,.opacity=255,.x=-1,.y=2,.corner_radius=2},
-			.width=5,.height=4,.stride=24,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[1]},
-		{.info={.state={.visible=true,.opacity=139,.x=3,.y=-1},
-			.width=4,.height=4,.stride=20,.buffer_size=216,.format=FORMAT_RGBA8888},.buffer=source[2]},
-	};
+	layers[0]=(display_layer_view){.info={.state={.visible=true,.opaque=true,.opacity=255},
+		.width=7,.height=6,.stride=36,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[0]};
+	layers[1]=(display_layer_view){.info={.state={.visible=true,.opaque=true,.opacity=255,.x=-1,.y=2,.corner_radius=2},
+		.width=5,.height=4,.stride=24,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[1]};
+	layers[2]=(display_layer_view){.info={.state={.visible=true,.opacity=139,.x=3,.y=-1},
+		.width=4,.height=4,.stride=20,.buffer_size=216,.format=FORMAT_RGBA8888},.buffer=source[2]};
 	gfx2d_test_engine state={0};
 	gfx2d_engine engine={.name="compositor-test",.ops=&gfx2d_test_batch_ops,
 		.caps=GFX2D_CAP_ALL,.formats=GFX2D_FORMATS,.private_data=&state};
-	for(unsigned i=0;i<sizeof(source);i++)((uint8_t*)source)[i]=(i*73+19)%256;
-	for(unsigned i=3;i<sizeof(source);i+=4)((uint8_t*)source)[i]=((i/4)%4)*85;
-	screen_init(&output,actual,sizeof(actual),8,6,36,FORMAT_BGRA8888);
-	screen_init(&reference,expected,sizeof(expected),8,6,36,FORMAT_BGRA8888);
+	for(unsigned i=0;i<sizeof(buffers->source);i++)((uint8_t*)source)[i]=(i*73+19)%256;
+	for(unsigned i=3;i<sizeof(buffers->source);i+=4)((uint8_t*)source)[i]=((i/4)%4)*85;
+	screen_init(&output,actual,sizeof(buffers->actual),8,6,36,FORMAT_BGRA8888);
+	screen_init(&reference,expected,sizeof(buffers->expected),8,6,36,FORMAT_BGRA8888);
 	bool same=true;
 	for(unsigned variant=0;variant<4;variant++){
 		layers[2].info.state.opaque=variant&1;
 		layers[2].info.format=variant&2?FORMAT_BGRA8888:FORMAT_RGBA8888;
-		memset(actual,0xa5,sizeof(actual)),memset(expected,0xa5,sizeof(expected));
-		int r=display_software_compose(&reference,layers,ARRAY_SIZE(layers),&dirty);
+		memset(actual,0xa5,sizeof(buffers->actual));
+		memset(expected,0xa5,sizeof(buffers->expected));
+		int r=display_software_compose(&reference,layers,ARRAY_SIZE(buffers->layers),&dirty);
 		if(!r)r=gfx2d_engine_register(&engine);
 		if(r){same=false;break;}
-		r=display_software_compose(&output,layers,ARRAY_SIZE(layers),&dirty);
+		r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
 		gfx2d_engine_unregister(&engine);
-		same&=!r&&!memcmp(actual,expected,sizeof(actual));
+		same&=!r&&!memcmp(actual,expected,sizeof(buffers->actual));
 	}
 	check(same&&state.batches==4&&state.maps==state.unmaps,
 		"gfx2d compositor preserves clips, padding, opacity, corners and format conversion in one batch");
-	memset(actual,0xa5,sizeof(actual));
+	memset(actual,0xa5,sizeof(buffers->actual));
 	state.batch_error=EIO;
 	int r=gfx2d_engine_register(&engine);
 	if(!r){
-		r=display_software_compose(&output,layers,ARRAY_SIZE(layers),&dirty);
+		r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
 		gfx2d_engine_unregister(&engine);
 	}
 	check(r==EIO&&actual[0]==0xa5,"gfx2d compositor does not replay a failed GPU batch");
+	free(buffers);
 }
 
 typedef struct upload_job{
