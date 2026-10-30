@@ -23,6 +23,9 @@ struct kexec_linux_machine;
 typedef struct kexec_linux_image{
 	kexec_plan*plan;
 	struct kexec_linux_machine*machine;
+	uint64_t generation;
+	uintn_t flags;
+	uint64_t entry;
 }kexec_linux_image;
 
 typedef struct kexec_linux_layout{
@@ -50,5 +53,11 @@ extern int kexec_linux_input_open(int descriptor,kexec_linux_input*out);
 extern void kexec_linux_input_close(kexec_linux_input*input);
 extern int kexec_linux_input_read(void*input,size_t offset,void*buffer,size_t length);
 extern int kexec_linux_find_layout(const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out);
+
+#if defined(__aarch64__)
+/* Install an image-shaped state without executing or reserving memory. */
+extern void kexec_linux_test_install(uint64_t generation,uintn_t flags,uint64_t entry);
+extern void kexec_linux_test_clear(void);
+#endif
 
 #endif

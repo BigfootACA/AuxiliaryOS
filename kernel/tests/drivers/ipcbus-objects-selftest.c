@@ -24,6 +24,9 @@
 #include<kernel/mm/vma.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../firmware/acpi/object-private.h"
+#if defined(__aarch64__)
+#include"../../kexec/linux/linux-private.h"
+#endif
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
@@ -2441,6 +2444,87 @@ static void smbios_object_tests(void){
 	firmware_table_unref(original);
 }
 
+static int sysfs_text(const char*path,char*out,size_t capacity){
+	size_t length=0;
+	int r=sysfs_bytes(path,out,capacity-1,&length);
+	if(!r)out[length]=0;
+	return r;
+}
+
+static void kexec_object_tests(void){
+	static const char path[]="/kernel/kexec";
+	ipcbus_view loaded,crash,image,capabilities;
+	bool value=false,segments=false,crash_capability=true;
+	int64_t generation=0;
+	char text[16];
+	check(!object_property(path,"Capabilities",&capabilities)&&
+		ipcbus_view_bool(ipcbus_view_get(capabilities,"segments"),&segments)&&segments&&
+		ipcbus_view_bool(ipcbus_view_get(capabilities,"file_load"),&segments)&&segments&&
+		ipcbus_view_bool(ipcbus_view_get(capabilities,"crash"),&crash_capability)&&!crash_capability,
+		"kexec capabilities describe loading without a crash-image path");
+#if defined(__aarch64__)
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	kexec_linux_test_clear();
+	bool observing=!ipcbus_kconn_create(0,&conn)&&
+		!ipcbus_kconn_subscribe(conn,path,"Changed",0,&sub);
+	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&!value&&
+		!object_property(path,"CrashLoaded",&crash)&&ipcbus_view_bool(crash,&value)&&!value,
+		"kexec publishes cleared normal and crash flags");
+	check(!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"0\n")&&
+		!sysfs_text("/sys/kernel/kexec_crash_loaded",text,sizeof(text))&&!strcmp(text,"0\n"),
+		"kexec sysfs flags share the cleared object state");
+	check(!object_property(path,"Image",&image)&&
+		ipcbus_view_int(ipcbus_view_get(image,"generation"),&generation)&&
+		ipcbus_view_is_null(ipcbus_view_get(image,"arch"))&&
+		ipcbus_view_is_null(ipcbus_view_get(image,"entry")),
+		"an unloaded kexec image has no architecture or entry");
+	kexec_linux_test_install(7,KEXEC_ARCH_AARCH64,UINT64_C(0x40080000));
+	if(observing)check(!recv_changed_name(conn,"Loaded",1000),
+		"kexec image installation notifies Changed subscribers");
+	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&value&&
+		!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"1\n"),
+		"Loaded and kexec_loaded agree after an image is installed");
+	if(check(!object_property(path,"Image",&image),"read the installed kexec image")){
+		size_t length=0;
+		const void*entry=ipcbus_view_blob(ipcbus_view_get(image,"entry"),&length);
+		uint64_t address=0;
+		if(entry&&length==sizeof(address))memcpy(&address,entry,length);
+		check(ipcbus_view_int(ipcbus_view_get(image,"generation"),&generation)&&generation==7&&
+			view_is_string(ipcbus_view_get(image,"arch"),"arm64")&&
+			address==UINT64_C(0x40080000),
+			"Image reports the installed generation, architecture and entry");
+	}
+	ipcbus_kread read={.uid=1234};
+	ipcbus_writer w;
+	const void*data;
+	size_t length=0,reply_length=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=identity_method_ctx_as(1234,"/kernel/ipcbus","Properties",data,length,
+		NULL,0,&read,&reply_length);
+	ipcbus_writer_fini(&w);
+	if(!r){
+		ipcbus_view properties=ipcbus_view_root(reply,reply_length,NULL);
+		ipcbus_view restricted=ipcbus_view_get(properties,"Image");
+		check(ipcbus_view_type(restricted)==IPCBUS_TYPE_MAP&&
+			ipcbus_view_is_null(ipcbus_view_get(restricted,"entry")),
+			"a non-root caller sees the kexec image identity without its entry");
+	}
+	kexec_linux_test_clear();
+	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&!value&&
+		!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"0\n"),
+		"clearing a kexec image updates the object and sysfs view");
+	if(observing)check(!recv_changed_name(conn,"Loaded",1000),
+		"kexec image removal notifies Changed subscribers");
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+#endif
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -2476,3 +2560,12 @@ static int ipcbus_smbios_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(ipcbus_smbios,"ipcbus-smbios","IPCBUS SMBIOS object",ipcbus_smbios_selftest,SELFTEST_DEFAULT);
+
+static int ipcbus_kexec_selftest(void){
+	passed=failed=0;
+	kexec_object_tests();
+	log_info("IPCBUS kexec object self test done: %u passed, %u failed",passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_kexec,"ipcbus-kexec","IPCBUS kexec image state",ipcbus_kexec_selftest,SELFTEST_DEFAULT);

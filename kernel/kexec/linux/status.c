@@ -17,7 +17,8 @@ static int status_size(void*context,size_t*length){
 
 static int status_read(void*context,uint64_t offset,void*buffer,size_t length,size_t*done){
 	bool normal=context&&*(const bool*)context;
-	char status[]={normal&&kexec_linux_loaded()?'1':'0','\n'};
+	bool loaded=normal?kexec_linux_loaded():kexec_linux_crash_loaded();
+	char status[]={loaded?'1':'0','\n'};
 	*done=offset<sizeof(status)?MIN(length,sizeof(status)-(size_t)offset):0;
 	if(*done)memcpy(buffer,status+(size_t)offset,*done);
 	return 0;
