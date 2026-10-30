@@ -90,18 +90,25 @@ static bool child_limits(const httpd_route*route){
 	return true;
 }
 
-static bool write_all(int fd,const void*data,size_t size){
+static bool write_all(int fd,const void*data,size_t size,uint64_t deadline){
 	const unsigned char*p=data;
 	while(size){
-		ssize_t sent=write(fd,p,size);
+		uint64_t now=script_now_ms();
+		if(now>=deadline){errno=ETIMEDOUT;return false;}
+		struct pollfd event={.fd=fd,.events=POLLOUT};
+		int ready=poll(&event,1,(int)(deadline-now));
+		if(ready<0&&errno==EINTR)continue;
+		if(ready<=0){errno=ready?errno:ETIMEDOUT;return false;}
+		ssize_t sent=send(fd,p,size,MSG_DONTWAIT|MSG_NOSIGNAL);
 		if(sent>0){p+=sent;size-=(size_t)sent;continue;}
+		if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK))continue;
 		if(sent<0&&errno==EINTR)continue;
 		return false;
 	}
 	return true;
 }
 
-static bool write_frame(int fd,const ipcbus_value*value){
+static bool write_frame(int fd,const ipcbus_value*value,uint64_t deadline){
 	ipcbus_writer writer;
 	const void*data;
 	size_t length;
@@ -111,7 +118,8 @@ static bool write_frame(int fd,const ipcbus_value*value){
 	if(ipcbus_value_write(value,&writer)<0||ipcbus_writer_finish(&writer,&data,&length)<0)goto done;
 	if(length>UINT32_MAX){errno=EFBIG;goto done;}
 	frame_size=(uint32_t)length;
-	if(!write_all(fd,&frame_size,sizeof(frame_size))||!write_all(fd,data,length))goto done;
+	if(!write_all(fd,&frame_size,sizeof(frame_size),deadline)||
+		!write_all(fd,data,length,deadline))goto done;
 	result=true;
 done:
 	ipcbus_writer_fini(&writer);return result;
@@ -263,7 +271,7 @@ int httpd_script_worker_main(int fd){
 	initialized=true;
 	if(engine->eval(&state,source,source_length,route->file,false)<0)goto done;
 	if(!context.response){errno=EIO;goto done;}
-	if(!write_frame(fd,context.response))goto done;
+	if(!write_frame(fd,context.response,context.deadline))goto done;
 	result=0;
 done:
 	{int error=errno;
@@ -306,7 +314,8 @@ int httpd_script(
 		_exit(126);
 	}
 	close(sockets[1]);sockets[1]=-1;
-	if(!write_all(sockets[0],job,sizeof(*job))||!write_frame(sockets[0],request_value))goto done;
+	if(!write_all(sockets[0],job,sizeof(*job),*deadline)||
+		!write_frame(sockets[0],request_value,*deadline))goto done;
 	*response=read_frame(sockets[0],*deadline,route->max_response+HTTPD_SCRIPT_FRAME_MAX);
 	if(!*response){
 		int error=errno?:EIO;

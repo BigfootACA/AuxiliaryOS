@@ -9,6 +9,7 @@
 #include<net/if.h>
 #include<netdb.h>
 #include<poll.h>
+#include<pty.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -377,6 +378,20 @@ static bool config_write_timeout(int bus,uint64_t per_write,uint64_t total){
 		ipcbus_value_free(root);return false;
 	}
 	return config_publish(bus,root);
+}
+
+static bool config_blocked_script(int bus,const char*file){
+	ipcbus_value*root=config_value(false),*routes,*route;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=script_route("/fifo","js",file);
+	if(!routes||!route||!map_integer(route,"timeout_ms",200)||
+		!map_integer(root,"max_request_bytes",512*1024)||
+		!map_integer(root,"max_body_bytes",512*1024)||
+		!map_set(routes,"fifo",route))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);return false;
 }
 
 static bool config_missing_auth(int bus){
@@ -1604,6 +1619,45 @@ static void test_write_progress(int bus){
 	usleep(500000);
 }
 
+static void test_script_write_deadline(int bus){
+	enum{BODY=256*1024};
+	char file[128],header[256];
+	int master=-1,slave=-1;
+	bool pty=openpty(&master,&slave,file,NULL,NULL)==0;
+	if(!pty)printf("httpd selftest: blocked script pty: %s\n",strerror(errno));
+	int header_length=snprintf(header,sizeof(header),
+		"GET /fifo HTTP/1.1\r\nHost: test\r\nContent-Length: %u\r\n"
+		"Connection: close\r\n\r\n",BODY);
+	char*request=header_length>0?malloc((size_t)header_length+BODY+1):NULL;
+	if(!pty||!request){
+		check(false,"a blocked script worker write obeys the request deadline");
+		if(master>=0)close(master);
+		if(slave>=0)close(slave);
+		free(request);
+		return;
+	}
+	memcpy(request,header,(size_t)header_length);
+	memset(request+header_length,'x',BODY);request[header_length+BODY]=0;
+	check(config_blocked_script(bus,file),"publish a script route whose worker blocks");
+	usleep(500000);
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	uint64_t started=now_ms();
+	bool sent=fd>=0&&send_all(fd,request,(size_t)header_length+BODY);
+	exchange_reader=(test_reader){.fd=fd};
+	bool timed_out=sent&&read_response(&exchange_reader,false,&response_a)==0&&
+		response_a.status==504;
+	uint64_t elapsed=now_ms()-started;
+	if(!timed_out)printf("httpd selftest: script write status %d after %llu ms\n",
+		response_a.status,(unsigned long long)elapsed);
+	check(timed_out&&elapsed<2000,
+		"a blocked script worker write obeys the request deadline");
+	if(fd>=0)close(fd);
+	free(request);
+	close(master);close(slave);
+	check(config_with_extra(bus,false),"restore script routes after the deadline test");
+	usleep(500000);
+}
+
 static void test_auth_throttle(int bus){
 	static const char bad_token[]=
 		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer wrong\r\n"
@@ -2107,6 +2161,7 @@ int main(void){
 			test_accept_burst(httpd);
 			test_security_defaults(bus);
 			test_write_progress(bus);
+			test_script_write_deadline(bus);
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
 			test_auth_budget(bus);
