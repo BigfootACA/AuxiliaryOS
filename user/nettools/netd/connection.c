@@ -375,7 +375,9 @@ int netd_apply_lease_mtu(netd*n,netd_connection*connection,
 	   next_saved!=connection->saved_mtu){
 		connection->lease_mtu=next_lease;
 		connection->saved_mtu=next_saved;
-		(void)netd_mtu_state_save(link->id,next_lease,next_saved);
+		if((r=netd_mtu_state_save(link->id,next_lease,next_saved)))
+			fprintf(stderr,"netd: %s: cannot save lease MTU state: %s\n",
+				link->id,strerror(r));
 	}
 	return 0;
 }
