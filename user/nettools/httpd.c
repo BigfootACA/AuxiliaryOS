@@ -1184,8 +1184,9 @@ static int query_decode(const char*text,char*out,size_t size){
 		if(c=='&')break;
 		if(c=='+')c=' ';
 		else if(c=='%'){
+			if(!text[0]||!text[1]){errno=EINVAL;return -1;}
 			int high=hex_value((unsigned char)text[0]),low=hex_value((unsigned char)text[1]);
-			if(high<0||low<0||!text[0]||!text[1]){errno=EINVAL;return -1;}
+			if(high<0||low<0){errno=EINVAL;return -1;}
 			c=(unsigned char)((high<<4)|low);text+=2;
 		}
 		if(!c||used+1>=size){errno=EINVAL;return -1;}
