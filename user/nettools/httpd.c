@@ -291,6 +291,7 @@ static int parse_route(const ipcbus_value*value,const char*default_path,
 			copy_string(route->engine,sizeof(route->engine),string+1);
 		}
 		route->timeout_ms=map_uint(value,"timeout_ms",route->timeout_ms);
+		if(route->timeout_ms>HTTPD_MAX_SCRIPT_TIMEOUT)route->timeout_ms=HTTPD_MAX_SCRIPT_TIMEOUT;
 		route->memory_bytes=map_uint(value,"memory_bytes",route->memory_bytes);
 		route->max_response=map_uint(value,"max_response",route->max_response);
 		route->trusted=map_bool(value,"trusted",false);
@@ -1298,8 +1299,14 @@ static void dispatch_response(httpd_connection*connection,httpd_server*server){
 		connection_error(connection,414,"URI too long\n");return;
 	}
 	uint64_t deadline=monotonic_ms()+route->timeout_ms;
-	if(httpd_script(route,connection->config,&connection->request,query,
-		connection->remote,&value,&deadline)<0){
+	if(server->script_workers>=HTTPD_MAX_SCRIPT_WORKERS){
+		connection_error(connection,503,"script capacity exhausted\n");return;
+	}
+	server->script_workers++;
+	int script_result=httpd_script(route,connection->config,&connection->request,query,
+		connection->remote,&value,&deadline);
+	server->script_workers--;
+	if(script_result<0){
 		error=errno;
 		connection->response.chunked=false;
 		int status=error==ETIMEDOUT?504:error==EPERM?403:error==EOPNOTSUPP?501:500;

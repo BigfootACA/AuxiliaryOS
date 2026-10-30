@@ -149,6 +149,8 @@ static ipcbus_value*config_value(bool extra){
 		!map_set(value,"auth",auth)||!map_set(routes,"token",value))return NULL;
 	if(!(value=script_route("/slow","js",HTTPD_TEST_ROOT "/slow.js"))||
 		!map_integer(value,"timeout_ms",100)||!map_set(routes,"slow",value))return NULL;
+	if(!(value=script_route("/slowcap","js",HTTPD_TEST_ROOT "/slow.js"))||
+		!map_integer(value,"timeout_ms",60000)||!map_set(routes,"slowcap",value))return NULL;
 	if(!(value=script_route("/memory","js",HTTPD_TEST_ROOT "/memory.js"))||
 		!map_integer(value,"memory_bytes",16U*1024U*1024U)||
 		!map_set(routes,"memory",value))return NULL;
@@ -858,6 +860,12 @@ static void test_limits_and_permissions(void){
 	bool slow_ok=result==0&&response_a.status==504&&now_ms()-start<2000;
 	if(!slow_ok)dump_response("slow", &response_a);
 	check(slow_ok,"script wall-clock timeout returns 504");
+	start=now_ms();
+	result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /slowcap HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a);
+	check(result==0&&response_a.status==504&&now_ms()-start<4000,
+		"script timeout is capped");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /memory HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status!=200,
