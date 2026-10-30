@@ -4,6 +4,9 @@
 #include<stddef.h>
 
 #define KCONF_PATH "/system/config"
+/* confd names each namespace's Changed channel after the hex encoding of
+ * the namespace; kernel clients only use the system namespace. */
+#define KCONF_CHANNEL_PATH "/system/config/ns/73797374656d"
 typedef struct kconf_watch kconf_watch_t;
 
 /* Task context only; positive errno, timeout_ms >= 0, buffers 8 byte aligned.

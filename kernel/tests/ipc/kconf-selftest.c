@@ -115,7 +115,7 @@ static int kconf_selftest(void){
 	check(kconf_get("/missing",buf,sizeof(buf),&len,100)==ENOENT&&!len&&!buf[0],
 		"missing key clears the buffer and permits a caller default");
 	check(kconf_get("/boot/delay",buf,0,&len,100)==ERANGE&&len>0,"small reply reports required size");
-	if(!check(!ipcbus_kchannel_create(KCONF_PATH,"Changed",&s.changed),"publish config changes"))goto out;
+	if(!check(!ipcbus_kchannel_create(KCONF_CHANNEL_PATH,"Changed",&s.changed),"publish config changes"))goto out;
 	if(!check(!kconf_watch("/boot/delay",100,&watch),"watch an existing config service"))goto out;
 	s.value=43;
 	check(!change(&s,"/unrelated")&&!change(&s,"/boot/delay"),"publish unrelated and matching changes");
@@ -142,7 +142,7 @@ static int kconf_selftest(void){
 	ipcbus_kchannel_destroy(s.changed);
 	s.changed=NULL;
 	check(kconf_wait(watch,buf,sizeof(buf),&len,100)==ECONNRESET,"watch reports service disappearance");
-	check(!ipcbus_kchannel_create(KCONF_PATH,"Changed",&s.changed)&&!change(&s,"/boot/delay")&&
+	check(!ipcbus_kchannel_create(KCONF_CHANNEL_PATH,"Changed",&s.changed)&&!change(&s,"/boot/delay")&&
 		!kconf_wait(watch,buf,sizeof(buf),&len,100),"watch survives service replacement");
 	for(unsigned i=0;i<IPCBUS_SUB_QUEUE_MAX+1;i++)(void)change(&s,"/boot/delay");
 	for(unsigned i=0;i<IPCBUS_SUB_QUEUE_MAX+1;i++){

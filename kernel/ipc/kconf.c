@@ -100,7 +100,7 @@ int kconf_watch(const char*path,int timeout_ms,kconf_watch_t**out){
 	if(!(watch=calloc(1,sizeof(*watch))))return ENOMEM;
 	if(!(watch->path=strdup(path))){r=ENOMEM;goto fail;}
 	if((r=ipcbus_kconn_create(0,&watch->conn)))goto fail;
-	if((r=ipcbus_kconn_subscribe(watch->conn,KCONF_PATH,"Changed",0,&watch->sub)))goto fail;
+	if((r=ipcbus_kconn_subscribe(watch->conn,KCONF_CHANNEL_PATH,"Changed",0,&watch->sub)))goto fail;
 	for(;;){
 		struct ipcbus_recv_ent ent;
 		if((r=receive(watch->conn,&ent,deadline)))goto fail;
