@@ -124,12 +124,11 @@ void pmic_arb_irq_disable(irq_data*data){
 	(void)pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_EN_CLR,&value,1);
 }
 
-void pmic_arb_irq_eoi(irq_data*data,uint64_t token){
+static void pmic_arb_irq_clear(irq_data*data){
 	pmic_arb_bus*bus=data?data->chip_data:NULL;
 	uint16_t apid;
 	uint8_t sid,per;
 	uint8_t value;
-	(void)token;
 	if(unlikely(!bus))return;
 	apid=pmic_arb_hwirq_apid(data->hwirq);
 	sid=pmic_arb_hwirq_sid(data->hwirq);
@@ -138,6 +137,15 @@ void pmic_arb_irq_eoi(irq_data*data,uint64_t token){
 	value=BIT(pmic_arb_hwirq_irq(data->hwirq));
 	arb_write(pmic_arb_irq_clear_addr(bus,apid),0,value);
 	(void)pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_LATCHED_CLR,&value,1);
+}
+
+void pmic_arb_irq_ack(irq_data*data){
+	if(data&&(data->type&IRQ_TYPE_EDGE_BOTH))pmic_arb_irq_clear(data);
+}
+
+void pmic_arb_irq_eoi(irq_data*data,uint64_t token){
+	(void)token;
+	if(data&&!(data->type&IRQ_TYPE_EDGE_BOTH))pmic_arb_irq_clear(data);
 }
 
 int pmic_arb_irq_set_type(irq_data*data,irq_type type){

@@ -132,6 +132,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 		.data=bus,
 		.enable=pmic_arb_irq_enable,
 		.disable=pmic_arb_irq_disable,
+		.ack_irq=pmic_arb_irq_ack,
 		.eoi=pmic_arb_irq_eoi,
 		.set_type=pmic_arb_irq_set_type,
 	};

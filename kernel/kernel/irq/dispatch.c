@@ -227,6 +227,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 		};
 		irqs_spurious++;
 		if(root->chip&&root->chip->disable)root->chip->disable(&raw);
+		if(root->chip&&root->chip->ack_irq)root->chip->ack_irq(&raw);
 		if(root->chip&&root->chip->eoi)root->chip->eoi(&raw,token);
 		__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_RELEASE);
 		return false;
@@ -236,6 +237,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 	d->count++;
 	__atomic_add_fetch(&d->readers,1,__ATOMIC_ACQUIRE);
 	__atomic_add_fetch(&irq_action_readers,1,__ATOMIC_ACQUIRE);
+	if(d->data.chip&&d->data.chip->ack_irq)d->data.chip->ack_irq(&d->data);
 	if(likely(d->enabled))for(
 		a=__atomic_load_n(&d->actions,__ATOMIC_ACQUIRE);a;
 		a=__atomic_load_n(&a->next,__ATOMIC_ACQUIRE)

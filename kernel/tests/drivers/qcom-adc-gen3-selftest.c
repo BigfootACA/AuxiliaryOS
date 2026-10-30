@@ -235,6 +235,14 @@ static int gen3_test_transport(void){
 	sim.data=ADC5_DATA_INVALID;
 	check(qcom_adc_gen3_convert(&adc,&channel,&result)==EINVAL,
 		"reject the gen3 invalid sample marker");
+	sim.complete_on_request=false;
+	sim.data=0x1234;
+	value=ADC5_GEN3_EOC_CHAN_0;
+	if(qcom_pmic_fixture_fill(fixture,1,
+		(uint16_t)(GEN3_TEST_BASE+ADC5_GEN3_EOC_STS),&value,1))goto out;
+	complete(&adc.complete);
+	check(qcom_adc_gen3_convert(&adc,&channel,&result)==ETIMEDOUT,
+		"discard a stale completion and require a new EOC interrupt");
 	r=failed?EIO:0;
 out:
 	gen3_active_sim=NULL;

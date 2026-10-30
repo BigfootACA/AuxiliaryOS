@@ -176,6 +176,30 @@ out:
 	return r;
 }
 
+typedef struct arb_irq_sink{
+	arb_case*fixture;
+	unsigned calls;
+	bool acknowledged;
+}arb_irq_sink;
+
+static bool arb_irq_reassert(unsigned irq,void*arg){
+	arb_irq_sink*sink=arg;
+	arb_case*f=sink->fixture;
+	(void)irq;
+	sink->calls++;
+	sink->acknowledged=arb_read(f->wr,0x108)==BIT(0)&&
+		*(uint8_t*)(f->wr+PMIC_ARB_WDATA0)==BIT(0);
+	/* A completed conversion may wake the next requester on another CPU. */
+	arb_write(f->wr,0x108,0);
+	arb_write(f->wr,PMIC_ARB_WDATA0,0);
+	return true;
+}
+
+static void arb_irq_late_ack(irq_data*data,uint64_t token){
+	(void)token;
+	pmic_arb_irq_ack(data);
+}
+
 static int arb_irq_test(void){
 	static const struct{
 		irq_type type;
@@ -191,6 +215,9 @@ static int arb_irq_test(void){
 	};
 	static const uint8_t bits[]={BIT(0),BIT(7)};
 	static arb_case f;
+	irq_domain*domain=NULL;
+	arb_irq_sink sink={.fixture=&f};
+	unsigned irq=IRQ_COUNT;
 	unsigned passed=0,failed=0;
 	int r;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
@@ -217,10 +244,13 @@ static int arb_irq_test(void){
 		}
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(bits);i++){
-		irq_data data={.chip_data=&f.bus,.hwirq=(uint64_t)(i?(7U<<13):0)};
+		irq_data data={
+			.chip_data=&f.bus,.hwirq=(uint64_t)(i?(7U<<13):0),
+			.type=IRQ_TYPE_EDGE_RISING,
+		};
 		memset(f.wr,0,f.wr_size);
 		arb_write(f.wr,PMIC_ARB_STATUS,PMIC_ARB_STATUS_DONE);
-		pmic_arb_irq_eoi(&data,0);
+		pmic_arb_irq_ack(&data);
 		check(arb_read(f.wr,0x108)==bits[i]);
 		check(*(uint8_t*)(f.wr+PMIC_ARB_WDATA0)==bits[i]);
 		memset(f.wr,0,f.wr_size);
@@ -242,8 +272,40 @@ static int arb_irq_test(void){
 		check(pmic_arb_irq_set_type(&data,IRQ_TYPE_NONE)==EINVAL);
 		check(arb_read(f.wr,PMIC_ARB_CMD)==0);
 	}
+	f.bus.chip=(irq_chip){
+		.name="spmi-ack-test",.eoi=arb_irq_late_ack,
+		.set_type=pmic_arb_irq_set_type,
+	};
+	arb_write(f.wr,PMIC_ARB_STATUS,PMIC_ARB_STATUS_DONE);
+	domain=irq_domain_create("spmi-ack-test",NULL,-1,1,&f.bus.chip,
+		&pmic_arb_domain_ops,&f.bus,NULL,0);
+	if(!domain){r=ENOMEM;goto out;}
+	if((r=irq_domain_create_mapping(domain,0,IRQ_TYPE_EDGE_RISING,&irq)))goto out;
+	if((r=irq_register(irq,arb_irq_reassert,&sink,"spmi-ack-test")))goto out;
+	irq_enable(irq);
+	arb_write(f.wr,0x108,0);
+	arb_write(f.wr,PMIC_ARB_WDATA0,0);
+	check(irq_dispatch_domain(domain,0,0)&&sink.calls==1);
+	check(!sink.acknowledged&&arb_read(f.wr,0x108)==BIT(0)&&
+		arb_read(f.wr,PMIC_ARB_WDATA0)==BIT(0));
+	f.bus.chip.ack_irq=pmic_arb_irq_ack;
+	f.bus.chip.eoi=pmic_arb_irq_eoi;
+	arb_write(f.wr,0x108,0);
+	arb_write(f.wr,PMIC_ARB_WDATA0,0);
+	check(irq_dispatch_domain(domain,0,0)&&sink.calls==2);
+	check(sink.acknowledged);
+	check(arb_read(f.wr,0x108)==0);
+	check(arb_read(f.wr,PMIC_ARB_WDATA0)==0);
+	check(irq_set_type(irq,IRQ_TYPE_LEVEL_HIGH)==0);
+	arb_write(f.wr,0x108,0);
+	arb_write(f.wr,PMIC_ARB_WDATA0,0);
+	check(irq_dispatch_domain(domain,0,0)&&sink.calls==3);
+	check(!sink.acknowledged&&arb_read(f.wr,0x108)==BIT(0)&&
+		arb_read(f.wr,PMIC_ARB_WDATA0)==BIT(0));
 	r=failed?EIO:0;
 out:
+	if(irq<IRQ_COUNT)(void)irq_unregister(irq);
+	if(domain)(void)irq_domain_remove(domain);
 	arb_case_free(&f);
 	#undef check
 	log_info("Qualcomm SPMI arbiter IRQ: %u passed, %u failed",passed,failed);

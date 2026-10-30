@@ -96,6 +96,8 @@ struct irq_chip{
 	/* Return an implementation token. irq_to_hwirq extracts the hardware id. */
 	uint64_t(*ack)(irq_chip*chip);
 	uint64_t(*irq_to_hwirq)(irq_chip*chip,uint64_t token);
+	/* Clear a latched interrupt before running its handlers. */
+	void(*ack_irq)(irq_data*data);
 	void(*eoi)(irq_data*data,uint64_t token);
 	void(*enable)(irq_data*data);
 	void(*disable)(irq_data*data);

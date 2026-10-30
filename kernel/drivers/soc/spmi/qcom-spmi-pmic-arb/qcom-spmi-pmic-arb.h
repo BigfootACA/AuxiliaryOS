@@ -205,6 +205,7 @@ extern int pmic_arb_controller_masked_write(spmi_controller*controller,uint8_t s
 extern const spmi_controller_ops pmic_arb_controller_ops;
 extern void pmic_arb_irq_enable(irq_data*data);
 extern void pmic_arb_irq_disable(irq_data*data);
+extern void pmic_arb_irq_ack(irq_data*data);
 extern void pmic_arb_irq_eoi(irq_data*data,uint64_t token);
 extern int pmic_arb_irq_set_type(irq_data*data,irq_type type);
 extern const irq_domain_ops pmic_arb_domain_ops;

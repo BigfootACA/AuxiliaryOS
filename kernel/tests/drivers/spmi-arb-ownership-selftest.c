@@ -132,10 +132,12 @@ static int arb_ownership_test(void){
 		f->data=(irq_data){
 			.chip_data=&f->bus,
 			.hwirq=(1U<<16)|1U,
+			.type=IRQ_TYPE_EDGE_RISING,
 		};
 		check(pmic_arb_domain_ops.map(&f->domain,&f->data)==EPERM);
 		pmic_arb_irq_enable(&f->data);
 		check(pmic_arb_irq_set_type(&f->data,IRQ_TYPE_EDGE_RISING)==EPERM);
+		pmic_arb_irq_ack(&f->data);
 		pmic_arb_irq_eoi(&f->data,0);
 		pmic_arb_irq_disable(&f->data);
 		check(arb_all_bytes(f->wr,sizeof(f->wr),0x5a));
