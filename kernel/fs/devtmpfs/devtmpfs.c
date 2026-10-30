@@ -130,7 +130,8 @@ static void devfs_event(devfs_entry*e,const char*action){
 	snprintf(name,sizeof(name),"DEVNAME=%s",e->name);
 	snprintf(major_value,sizeof(major_value),"MAJOR=%u",(unsigned)major(e->rdev));
 	snprintf(minor_value,sizeof(minor_value),"MINOR=%u",(unsigned)minor(e->rdev));
-	(void)kernel_uevent(action,path,e->type==FILE_BLOCK?"block":"char",e->name,"",env,ARRAY_SIZE(env));
+	(void)kernel_uevent(action,path,e->type==FILE_BLOCK?"block":"char",e->name,"",0,
+		env,ARRAY_SIZE(env));
 }
 
 size_t devfs_uevent_trigger(void){

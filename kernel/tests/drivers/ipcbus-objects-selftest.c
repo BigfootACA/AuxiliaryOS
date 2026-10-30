@@ -10,6 +10,7 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/ipc/uevent.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
@@ -840,9 +841,82 @@ out:
 	device_bus_flush();
 }
 
+static void event_object_tests(void){
+	int64_t before=0,after=0,oldest=0,dropped=0;
+	check(!property_int("/kernel/uevent","Sequence",&before)&&
+		!property_int("/kernel/uevent","OldestSequence",&oldest)&&
+		!property_int("/kernel/uevent","Dropped",&dropped),
+		"event sequence and journal properties are typed integers");
+	check(!kernel_uevent("change","/kernel/device/event-object","test",
+		"event-object","",7,NULL,0)&&
+		!property_int("/kernel/uevent","Sequence",&after)&&after>before,
+		"events advance the global sequence without a listener");
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,before);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,64);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	size_t rlen=0;
+	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(!r,"Replay accepts a bounded journal request");
+	ipcbus_view page=ipcbus_view_root(reply,rlen,NULL);
+	ipcbus_view events=ipcbus_view_get(page,"events");
+	ipcbus_view event={0};
+	for(size_t i=0;i<ipcbus_view_count(events);i++){
+		ipcbus_view candidate=ipcbus_view_at(events,i);
+		const char*id=ipcbus_view_string(ipcbus_view_get(candidate,"DEVICE"),NULL);
+		if(id&&!strcmp(id,"event-object"))event=candidate;
+	}
+	int64_t instance=0,monotonic=0,event_seq=0;
+	check(view_is_string(ipcbus_view_get(event,"ACTION"),"change")&&
+		ipcbus_view_int(ipcbus_view_get(event,"INSTANCE"),&instance)&&instance==7&&
+		ipcbus_view_int(ipcbus_view_get(event,"MONOTONIC_NS"),&monotonic)&&monotonic>0&&
+		ipcbus_view_int(ipcbus_view_get(event,"SEQNUM"),&event_seq)&&event_seq>before,
+		"journal records carry identity, instance, sequence, and monotonic time");
+	ipcbus_view next=ipcbus_view_get(page,"next");
+	int64_t next_seq=0;
+	check(ipcbus_view_is_null(next)||ipcbus_view_int(next,&next_seq),"Replay returns a bounded next cursor");
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,after);
+	ipcbus_write_key(&w,"bogus");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"Replay rejects unknown request keys");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,after+1000);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL,"Replay rejects a future cursor");
+	for(unsigned i=0;i<600;i++)(void)kernel_uevent("change","/kernel/device/event-overflow",
+		"test","event-overflow","",0,NULL,0);
+	int64_t dropped_after;
+	check(!property_int("/kernel/uevent","Dropped",&dropped_after)&&dropped_after>dropped,
+		"journal overwrite accounts for dropped events");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==EOVERFLOW,"Replay reports an expired cursor");
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
+	event_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

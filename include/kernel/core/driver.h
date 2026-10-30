@@ -226,6 +226,7 @@ struct device{
 	bool bus_dirty;
 	unsigned bus_users;
 	void*bus_object;
+	uint64_t bus_instance;
 	uint64_t probe_time_ms;
 	unsigned probe_attempts;
 	int probe_errno;

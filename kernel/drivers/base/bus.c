@@ -128,7 +128,8 @@ static void device_bus_emit(device*dev,const char*action,bool notify){
 		const char*s=of_property_string(&dev->of,"compatible",0,&len);
 		if(s){snprintf(compat,sizeof(compat),"MODALIAS=of:%s",s);env[nenv++]=compat;}
 		if(!kobject_bus_path(path,sizeof(path),"/kernel/device",dev->id))
-			(void)kernel_uevent(action,path,"device",dev->id,dev->bus_unbound?"":dev->driver->id,env,nenv);
+			(void)kernel_uevent(action,path,"device",dev->id,dev->bus_unbound?"":dev->driver->id,
+				__atomic_load_n(&dev->bus_instance,__ATOMIC_ACQUIRE),env,nenv);
 	}
 	if(!notify)return;
 	device_bus_registry_changed();
@@ -232,7 +233,7 @@ static void write_driver_capabilities(ipcbus_writer*w){
 
 static void write_device_links(ipcbus_writer*w,device*dev){
 	char path[IPCBUS_PATH_MAX];
-	size_t count,children=0;
+	size_t count;
 	device**devices=device_bus_snapshot(&count);
 	if(!devices&&errno){
 		ipcbus_write_map_begin(w);
@@ -246,7 +247,6 @@ static void write_device_links(ipcbus_writer*w,device*dev){
 	ipcbus_write_key(w,"children");ipcbus_write_array_begin(w);
 	for(size_t i=0;i<count;i++)if(devices[i]->parent==dev&&device_path(path,sizeof(path),devices[i])){
 		ipcbus_write_string(w,path);
-		children++;
 	}
 	ipcbus_write_array_end(w);
 	ipcbus_write_key(w,"suppliers");ipcbus_write_array_begin(w);
@@ -874,6 +874,7 @@ static void publish_devices(work_struct*work){
 			object=publish_fault(DEVICE_BUS_FAIL_DEVICE,dev->id)?NULL:zalloc(sizeof(*object));
 			if(!object){publish_failure(&error,&issue,ENOMEM);continue;}
 			object->dev=dev;
+			dev->bus_instance=object->instance;
 			object->instance=__atomic_add_fetch(&device_instances,1,__ATOMIC_RELAXED);
 			object->generation=1;
 			object->pending=(1U<<ARRAY_SIZE(properties))-1;

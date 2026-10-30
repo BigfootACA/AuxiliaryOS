@@ -7,7 +7,8 @@
 
 /* KEY=VALUE strings are copied before returning; no owner pointers escape. */
 extern int kernel_uevent(const char*action,const char*path,const char*subsystem,
-	const char*id,const char*driver,const char*const*env,size_t nenv);
+	const char*id,const char*driver,uint64_t instance,
+	const char*const*env,size_t nenv);
 extern uint64_t kernel_uevent_sequence(void);
 extern bool kernel_uevent_listening(void);
 extern void kernel_uevent_flush(void);

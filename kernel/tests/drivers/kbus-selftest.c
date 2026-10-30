@@ -1543,10 +1543,10 @@ static void event_tests(void){
 	device_bus_flush();
 	int r=ipcbus_kproperty_get("/kernel/device/system","Name",value,sizeof(value),&len,&after);
 	check(!r&&before==after,"coldplug replay preserves device property versions");
-	for(unsigned i=0;i<2048;i++)(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",NULL,0);
+	for(unsigned i=0;i<2048;i++)(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",0,NULL,0);
 	kernel_uevent_flush();
 	receive_events(conn,&state,NULL);
-	(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",NULL,0);
+	(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",0,NULL,0);
 	kernel_uevent_flush();
 	receive_events(conn,&state,NULL);
 	check(state.lost||state.gap,"overflow is visible through LOST or a global sequence gap");
