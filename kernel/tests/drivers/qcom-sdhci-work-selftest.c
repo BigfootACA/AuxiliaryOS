@@ -156,6 +156,7 @@ static void sdhci_cqe_test_write(cqhci_host*h,unsigned offset,uint32_t value){
 static int qcom_sdhci_work_selftest(void){
 	qcom_sdhci *sdhci=zalloc(sizeof(*sdhci));
 	uint8_t *regs=zalloc(0x1000);
+	qcom_sdhci_offsets offsets={.pwrctl_status=0x100,.pwrctl_mask=0x104,.pwrctl_clear=0x108,.pwrctl_ctl=0x10c,.vendor_spec=0x110};
 	/* Provider tombstones retain their firmware tree and callback context. */
 	sdhci_test_dma *dma=zalloc(sizeof(*dma));
 	void *buffer=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE);
@@ -172,6 +173,12 @@ static int qcom_sdhci_work_selftest(void){
 	sdhci->host.name="sdhci-work-test";
 	sdhci->host.ops=&qcom_sdhci_mmc_ops;
 	spinlock_init(&sdhci->lock);
+	sdhci->core_base=regs;
+	sdhci->offsets=&offsets;
+	spinlock_init(&sdhci->pwr_lock);
+	check(qcom_sdhci_pwr_irq(0,sdhci),"claim a power interrupt already consumed by polling");
+	sdhci->core_base=NULL;
+	sdhci->offsets=NULL;
 	if((r=qcom_sdhci_init_work(sdhci))!=0){free(sdhci),free(regs),free(dma);mm_mem_free(buffer);return r;}
 	flags=spinlock_lock_irqsave(&interrupt_lock);
 	r=qcom_sdhci_request(&sdhci->host,&request);
