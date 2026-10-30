@@ -7,11 +7,14 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <kernel/core/of.h>
+#include <kernel/mm/vma.h>
+#include <kernel/uapi/fastrpc.h>
 
 #define FASTRPC_MAX_ARGS 64U
 #define FASTRPC_MAX_PAGES 256U
 #define FASTRPC_MAX_FDLIST 16U
 #define FASTRPC_MAX_CRCLIST 64U
+#define FASTRPC_MAX_BUFFER_SIZE (16U * 1024U * 1024U)
 #define FASTRPC_INIT_HANDLE 1U
 #define FASTRPC_DSP_UTILITIES_HANDLE 2U
 #define FASTRPC_INIT_ATTACH_METHOD 0U
@@ -165,6 +168,54 @@ static inline int fastrpc_remote_status(int32_t result)
 	if (result < 0)
 		return -result;
 	return result ? EIO : 0;
+}
+
+/* A user range must lie in the user half and must not wrap around. */
+static inline bool fastrpc_user_range_valid(uint64_t address, uint64_t length)
+{
+	if (!length)
+		return false;
+	if (address < (uint64_t)VIRT_USER_START)
+		return false;
+	if (address > (uint64_t)VIRT_USER_END - 1U)
+		return false;
+	return length - 1U <= (uint64_t)VIRT_USER_END - 1U - address;
+}
+
+/* Overflow-safe element count to byte size, for arrays copied from user. */
+static inline bool fastrpc_user_array_size(uint32_t count, size_t element,
+					   size_t *size)
+{
+	if (!element || !size)
+		return false;
+	if (count > SIZE_MAX / element)
+		return false;
+	*size = (size_t)count * element;
+	return true;
+}
+
+/* Invoke buffers are inline user memory until the DSP fd ABI is supported. */
+static inline int fastrpc_user_buffer_check(uint64_t address, uint64_t length,
+					    int32_t fd)
+{
+	if (fd != -1)
+		return ENOTSUP;
+	if (!length)
+		return 0;
+	if (length > FASTRPC_MAX_BUFFER_SIZE)
+		return E2BIG;
+	return fastrpc_user_range_valid(address, length) ? 0 : EFAULT;
+}
+
+static inline bool fastrpc_capability_reserved_zero(
+	const struct fastrpc_ioctl_capability *capability)
+{
+	if (!capability || capability->unused)
+		return false;
+	for (size_t i = 0; i < ARRAY_SIZE(capability->reserved); i++)
+		if (capability->reserved[i])
+			return false;
+	return true;
 }
 
 static inline int fastrpc_dsp_info_lengths(uint32_t entries,

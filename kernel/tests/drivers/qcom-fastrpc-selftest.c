@@ -399,11 +399,58 @@ static int qcom_fastrpc_selftest(void)
 		  fastrpc_invoke_allowed(true, false, FASTRPC_INIT_HANDLE),
 	      "leave static utility calls to the remote policy for userspace");
 	check(fastrpc_remote_status(0) == 0 &&
-		  fastrpc_remote_status(-EPERM) == EPERM &&
-		  fastrpc_remote_status(17) == EIO &&
-		  fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API) ==
-		      EOPNOTSUPP,
-	      "map remote invoke results without losing unsupported-API status");
+			  fastrpc_remote_status(-EPERM) == EPERM &&
+			  fastrpc_remote_status(17) == EIO &&
+			  fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API) ==
+			      EOPNOTSUPP,
+		      "map remote invoke results without losing unsupported-API status");
+	size_t array_size = 0;
+
+	check(fastrpc_user_range_valid(VIRT_USER_START, 1) &&
+			  fastrpc_user_range_valid((uint64_t)VIRT_USER_END - 4U, 4) &&
+			  !fastrpc_user_range_valid((uint64_t)VIRT_USER_START - 1U,
+						    1) &&
+			  !fastrpc_user_range_valid((uint64_t)VIRT_USER_END, 1) &&
+			  !fastrpc_user_range_valid((uint64_t)VIRT_USER_END - 1U,
+						    2) &&
+			  !fastrpc_user_range_valid(UINT64_MAX, 2) &&
+			  !fastrpc_user_range_valid(VIRT_USER_START, 0),
+		      "accept only non-wrapping user ranges in the user half");
+	check(fastrpc_user_array_size(FASTRPC_MAX_ARGS,
+				      sizeof(struct fastrpc_invoke_args),
+				      &array_size) &&
+			  array_size ==
+			      FASTRPC_MAX_ARGS *
+				  sizeof(struct fastrpc_invoke_args) &&
+			  !fastrpc_user_array_size(UINT32_MAX,
+						   sizeof(struct fastrpc_invoke_args),
+						   &array_size),
+		      "reject overflowing invoke argument arrays");
+	check(!fastrpc_user_buffer_check(VIRT_USER_START, 16, -1) &&
+			  fastrpc_user_buffer_check(0, 0, -1) == 0 &&
+			  fastrpc_user_buffer_check(UINT64_MAX - 7U, 16, -1) ==
+			      EFAULT &&
+			  fastrpc_user_buffer_check(VIRT_USER_START, 16, 0) ==
+			      ENOTSUP &&
+			  fastrpc_user_buffer_check(
+			      VIRT_USER_START, FASTRPC_MAX_BUFFER_SIZE + 1U,
+			      -1) == E2BIG,
+		      "reject wrapped buffers and non-inline invoke fds");
+	struct fastrpc_ioctl_capability capability = {
+	    .attribute_id = 1,
+	    .reserved = {0, 0, 0, 0},
+	};
+
+	check(fastrpc_capability_reserved_zero(&capability) &&
+			  !fastrpc_capability_reserved_zero(NULL),
+		      "accept a capability query with zero reserved fields");
+	capability.unused = 1;
+	check(!fastrpc_capability_reserved_zero(&capability),
+		      "reject a nonzero capability compatibility field");
+	capability.unused = 0;
+	capability.reserved[3] = 1;
+	check(!fastrpc_capability_reserved_zero(&capability),
+		      "reject a nonzero capability reserved word");
 	uint32_t info_value, info_length, info_output;
 
 	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,

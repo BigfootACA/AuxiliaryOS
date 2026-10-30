@@ -42,8 +42,6 @@
 
 #define FASTRPC_CHAR_MAJOR 246U
 #define FASTRPC_TIMEOUT_MS 10000U
-#define FASTRPC_MAX_BUFFER_SIZE (16U * 1024U * 1024U)
-
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
@@ -1145,6 +1143,24 @@ static size_t fastrpc_metadata_size(size_t scalars)
 	       FASTRPC_MAX_CRCLIST * sizeof(uint32_t) + sizeof(uint32_t);
 }
 
+static int fastrpc_user_read(mm_struct *mm, void *destination,
+			     uint64_t address, size_t length)
+{
+	if (!mm || !fastrpc_user_range_valid(address, length) ||
+	    mm_copy_from_user(mm, destination, (uintn_t)address, length))
+		return EFAULT;
+	return 0;
+}
+
+static int fastrpc_user_write(mm_struct *mm, uint64_t address,
+			      const void *source, size_t length)
+{
+	if (!mm || !fastrpc_user_range_valid(address, length) ||
+	    mm_copy_to_user(mm, (uintn_t)address, source, length))
+		return EFAULT;
+	return 0;
+}
+
 static int fastrpc_prepare_context(fastrpc_user *user,
 				   bool kernel,
 				   uint32_t scalars,
@@ -1184,21 +1200,21 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	for (size_t i = 0; i < nbufs; i++) {
 		size_t count;
 
-		if (args[i].fd != -1 && args[i].fd != 0) {
+		if (args[i].fd != -1) {
 			r = ENOTSUP;
 			goto fail;
 		}
 		if (!args[i].length)
 			continue;
-		if (unlikely(args[i].ptr > UINT64_MAX - (args[i].length - 1))) {
-			r = EOVERFLOW;
+		if (!kernel &&
+		    (r = fastrpc_user_buffer_check(args[i].ptr, args[i].length,
+						   args[i].fd)))
 			goto fail;
-		}
 		count = (args[i].length + PAGE_SIZE - 1U) / PAGE_SIZE;
-		if (args[i].length > FASTRPC_MAX_BUFFER_SIZE ||
-		    count > FASTRPC_MAX_PAGES - pages ||
-		    round_up(args[i].length, PAGE_SIZE) >
-			FASTRPC_MAX_BUFFER_SIZE - data_size) {
+		if (unlikely(args[i].length > FASTRPC_MAX_BUFFER_SIZE ||
+			     count > FASTRPC_MAX_PAGES - pages ||
+			     round_up(args[i].length, PAGE_SIZE) >
+				 FASTRPC_MAX_BUFFER_SIZE - data_size)) {
 			r = E2BIG;
 			goto fail;
 		}
@@ -1396,9 +1412,11 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	uint32_t input_value, input_length, output_length;
 	int r;
 
-	if (!mm || mm_copy_from_user(mm, &capability, (uintn_t)value,
-				     sizeof(capability)))
-		return EFAULT;
+	r = fastrpc_user_read(mm, &capability, value, sizeof(capability));
+	if (r)
+		return r;
+	if (!fastrpc_capability_reserved_zero(&capability))
+		return EINVAL;
 	if (capability.attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES)
 		return EOVERFLOW;
 	r = fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES, &input_value,
@@ -1422,9 +1440,8 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 			   FASTRPC_SCALARS(0, 1, 1), args);
 	if (!r) {
 		capability.capability = attributes[capability.attribute_id];
-		if (mm_copy_to_user(mm, (uintn_t)value, &capability,
-				    sizeof(capability)))
-			r = EFAULT;
+		r = fastrpc_user_write(mm, value, &capability,
+				       sizeof(capability));
 	}
 	free(attributes);
 	return r;
@@ -1533,9 +1550,9 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 	file *dma_file = NULL;
 	int fd, r;
 	(void)user;
-	if (!mm ||
-	    mm_copy_from_user(mm, &request, (uintn_t)value, sizeof(request)))
-		return EFAULT;
+	r = fastrpc_user_read(mm, &request, value, sizeof(request));
+	if (r)
+		return r;
 	if (request.flags || !request.size ||
 	    request.size > FASTRPC_MAX_BUFFER_SIZE)
 		return EINVAL;
@@ -1549,7 +1566,7 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 		return -fd;
 	}
 	request.fd = fd;
-	if (mm_copy_to_user(mm, (uintn_t)value, &request, sizeof(request))) {
+	if (fastrpc_user_write(mm, value, &request, sizeof(request))) {
 		(void)fd_close(fd);
 		return EFAULT;
 	}
@@ -1561,24 +1578,25 @@ fastrpc_user_invoke(fastrpc_user *user, mm_struct *mm, uint64_t value)
 {
 	struct fastrpc_invoke request;
 	struct fastrpc_invoke_args *args = NULL;
-	size_t nscalars;
+	size_t nscalars, args_size;
 	int r;
 
-	if (!mm ||
-	    mm_copy_from_user(mm, &request, (uintn_t)value, sizeof(request)))
-		return EFAULT;
+	r = fastrpc_user_read(mm, &request, value, sizeof(request));
+	if (r)
+		return r;
 	nscalars = FASTRPC_SCALARS_LENGTH(request.sc);
 	if (!nscalars || nscalars > FASTRPC_MAX_ARGS ||
 	    FASTRPC_SCALARS_INHANDLES(request.sc) ||
 	    FASTRPC_SCALARS_OUTHANDLES(request.sc))
 		return EINVAL;
-	if (!request.args)
+	if (!fastrpc_user_array_size((uint32_t)nscalars, sizeof(*args),
+				      &args_size) ||
+	    !fastrpc_user_range_valid(request.args, args_size))
 		return EFAULT;
-	args = calloc(nscalars, sizeof(*args));
+	args = calloc(1, args_size);
 	if (!args)
 		return ENOMEM;
-	if (mm_copy_from_user(
-		mm, args, (uintn_t)request.args, nscalars * sizeof(*args))) {
+	if (mm_copy_from_user(mm, args, (uintn_t)request.args, args_size)) {
 		free(args);
 		return EFAULT;
 	}
@@ -1609,9 +1627,9 @@ static int fastrpc_device_ioctl(
 	case FASTRPC_IOCTL_ALLOC_DMA_BUFF:
 		return fastrpc_alloc_dma(user, mm, value);
 	case FASTRPC_IOCTL_FREE_DMA_BUFF:
-		if (!mm || mm_copy_from_user(
-			       mm, &dma_fd, (uintn_t)value, sizeof(dma_fd)))
-			return EFAULT;
+		r = fastrpc_user_read(mm, &dma_fd, value, sizeof(dma_fd));
+		if (r)
+			return r;
 		r = fd_close((int)dma_fd);
 		return r;
 	default:
