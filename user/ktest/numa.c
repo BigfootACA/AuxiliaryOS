@@ -460,6 +460,86 @@ static void test_masks(void){
 		"output maxnode follows the highest online node number");
 }
 
+static void test_node_mask_bounds(void){
+	uint64_t mask[64]={0};
+	unsigned char*pages=mmap(NULL,3*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	unsigned char*output=mmap(NULL,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	uint64_t*unaligned;
+	int value=-1;
+	if(pages==MAP_FAILED||output==MAP_FAILED){
+		check(false,"map buffers for nodemask bound tests");
+		if(pages!=MAP_FAILED)munmap(pages,3*PAGE_SIZE);
+		return;
+	}
+	check(mprotect(pages+2*PAGE_SIZE,PAGE_SIZE,PROT_NONE)==0,
+		"protect the page after the nodemask test buffer");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,0)==-EINVAL,
+		"maxnode zero is one past the exclusive bitmap bound");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,1)==0,
+		"maxnode one leaves an empty mask without touching user memory");
+	mask[0]=UL(1)<<61;
+	check(set_policy(MPOL_PREFERRED,mask,63)==0,
+		"maxnode 63 includes node 61");
+	mask[0]=UL(1)<<62;
+	check(set_policy(MPOL_PREFERRED,mask,63)==0,
+		"maxnode 63 truncates node 62 from the last word");
+	check(set_policy(MPOL_PREFERRED,mask,64)==0,
+		"maxnode 64 includes node 62");
+	check(set_policy(MPOL_PREFERRED,mask,65)==0,
+		"maxnode 65 includes node 62");
+	mask[0]=UL(1)<<63;
+	check(set_policy(MPOL_PREFERRED,mask,64)==0,
+		"maxnode 64 truncates node 63 from the last word");
+	check(set_policy(MPOL_PREFERRED,mask,65)==0,
+		"maxnode 65 includes node 63");
+	memset(mask,0,sizeof(mask));
+	mask[3]=UL(1)<<63;
+	check(set_policy(MPOL_PREFERRED,mask,256)==0,
+		"maxnode 256 truncates node 255 from the last word");
+	check(set_policy(MPOL_PREFERRED,mask,257)==0,
+		"maxnode 257 includes node 255");
+	memset(mask,0,sizeof(mask));
+	mask[46]=UL(1)<<56;
+	check(set_policy(MPOL_PREFERRED,mask,4096)==-EINVAL,
+		"a bit above the supported node range is rejected");
+	check(set_policy(MPOL_PREFERRED,mask,3001)==-EINVAL,
+		"an unsupported high bit is rejected before its word bound");
+	check(set_policy(MPOL_PREFERRED,mask,3002)==-EINVAL,
+		"an unsupported high bit is rejected regardless of maxnode");
+	memset(mask,0,sizeof(mask));
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)output,32768)==0,
+		"maxnode at one bitmap page is accepted");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)output,32769)==0,
+		"maxnode one past the bitmap page follows the low word bound");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)output,32770)==-EINVAL,
+		"maxnode beyond one bitmap page is rejected");
+
+	unaligned=(uint64_t*)(pages+PAGE_SIZE-4);
+	mask[0]=1;
+	memcpy(unaligned,mask,sizeof(*mask));
+	check(set_policy(MPOL_BIND,unaligned,65)==0,
+		"an unaligned input mask is copied bytewise");
+	check(get_policy(&value,unaligned,64,0,0)==0,
+		"an unaligned output mask is copied bytewise");
+	check(mprotect(pages+PAGE_SIZE,PAGE_SIZE,PROT_NONE)==0,
+		"protect the page after an unaligned mask");
+	check(set_policy(MPOL_BIND,unaligned,65)==-EFAULT,
+		"an input mask crossing into an unreadable page reports EFAULT");
+
+	memset(mask,0,sizeof(mask));
+	check(get_policy(&value,unaligned,65,0,0)==-EFAULT,
+		"an output mask crossing into an unreadable page reports EFAULT");
+	check(get_policy(&value,(uint64_t*)output,32769,0,0)==0,
+		"an output mask at the bitmap page bound is accepted");
+	check(get_policy(&value,(uint64_t*)output,32770,0,0)==-EINVAL,
+		"an output mask beyond one page is rejected");
+	munmap(pages,3*PAGE_SIZE);
+	munmap(output,2*PAGE_SIZE);
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
 static void test_modes(void){
 	static const struct{
 		unsigned mode,flags;
@@ -806,6 +886,7 @@ void test_numa(void){
 		return;
 	}
 	test_masks();
+	test_node_mask_bounds();
 	test_move_pages_permissions();
 	test_cpuset_targets(nodes);
 	test_modes();
