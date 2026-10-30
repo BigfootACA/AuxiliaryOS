@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * A pidfd pins a task identity after its pid number has been reaped.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/pidfd.h>
+#include<kernel/task/poll.h>
+#include"task.h"
+
+typedef struct pidfd{
+	task*tsk;
+}pidfd;
+
+static wait_queue pidfd_exit_waiters=wait_queue_initiator("pidfd-exit");
+
+static int pidfd_close(file*fo){
+	pidfd*p=fo->private;
+	fo->private=NULL;
+	if(!p)return 0;
+	task_put(p->tsk);
+	free(p);
+	return 0;
+}
+
+static uint32_t pidfd_poll(file*fo,poll_table*table){
+	pidfd*p=fo->private;
+	poll_wait(fo,&pidfd_exit_waiters,table);
+	if(!p||!p->tsk)return POLLIN|POLLHUP;
+	return p->tsk->state==TASK_ZOMBIE||p->tsk->state==TASK_DEAD?
+		POLLIN|POLLHUP:0;
+}
+
+static const file_operations pidfd_ops={
+	.close=pidfd_close,
+	.poll=pidfd_poll,
+};
+
+int pidfd_create(task*t,int*out){
+	pidfd*p;
+	file*fo;
+	int fd;
+	if(!out||!t){
+		task_put(t);
+		RET(EINVAL);
+	}
+	if(!(p=zalloc(sizeof(*p)))){
+		task_put(t);
+		RET(ENOMEM);
+	}
+	if(!(fo=file_new())){
+		task_put(t);
+		free(p);
+		RET(ENOMEM);
+	}
+	p->tsk=t;
+	fo->private=p;
+	fo->ops=&pidfd_ops;
+	fo->type=FILE_NORMAL;
+	fo->mode=S_IRUSR;
+	fo->flags=FILE_READ;
+	strlcpy(fo->name,"anon_inode:[pidfd]",sizeof(fo->name));
+	if((fd=fd_install(fo,0,FD_CLOEXEC))<0){
+		file_unref(fo);
+		return -fd;
+	}
+	*out=fd;
+	return 0;
+}
+
+bool pidfd_is_file(const file*fo){
+	return fo&&fo->ops==&pidfd_ops;
+}
+
+task*pidfd_get_task(file*fo){
+	pidfd*p;
+	if(!pidfd_is_file(fo)||!(p=fo->private)||!p->tsk)return NULL;
+	return task_get(p->tsk);
+}
+
+void pidfd_task_exit(task*tsk){
+	(void)tsk;
+	wait_queue_wake_all(&pidfd_exit_waiters);
+}

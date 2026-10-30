@@ -26,6 +26,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/pidfd.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/ktimer.h>
 #include<kernel/soc/cpu.h>
@@ -461,60 +462,6 @@ static intn_t sys_setitimer(
 	return 0;
 }
 
-typedef struct pidfd{
-	/*
-	 * The pinned task, not its number: a retained pidfd must keep naming
-	 * the same process after its pid is reaped and handed to a new task.
-	 * The reference also keeps the task struct (and its final state) alive
-	 * so exit readiness stays observable after the scheduler reaps it.
-	 */
-	task*task;
-}pidfd;
-
-static int pidfd_close(file*fo){
-	pidfd*p=fo->private;
-	if(p){
-		task_put(p->task);
-		free(p);
-	}
-	fo->private=NULL;
-	return 0;
-}
-
-static uint32_t pidfd_poll(file*fo,poll_table*table){
-	pidfd*p=fo->private;
-	uint32_t mask=0;
-	poll_wait(fo,&task_child_wait,table);
-	if(p&&p->task&&(p->task->state==TASK_ZOMBIE||
-		p->task->state==TASK_DEAD))mask=POLLIN|POLLHUP;
-	return mask;
-}
-
-static const file_operations pidfd_ops={
-	.close=pidfd_close,
-	.poll=pidfd_poll,
-};
-
-/* Takes the caller's task reference, also on failure. */
-static int pidfd_create(task*t,int*out){
-	pidfd*p;
-	file*fo;
-	int fd;
-	if(!out||!t){task_put(t);return EINVAL;}
-	if(!(p=zalloc(sizeof(*p)))){task_put(t);return ENOMEM;}
-	if(!(fo=file_new())){task_put(t);free(p);return ENOMEM;}
-	p->task=t;
-	fo->private=p;
-	fo->ops=&pidfd_ops;
-	fo->type=FILE_NORMAL;
-	fo->mode=S_IRUSR;
-	fo->flags=FILE_READ;
-	strlcpy(fo->name,"anon_inode:[pidfd]",sizeof(fo->name));
-	if((fd=fd_install(fo,0,FD_CLOEXEC))<0){file_unref(fo);return -fd;}
-	*out=fd;
-	return 0;
-}
-
 static intn_t sys_pidfd_open(
 	uintn_t pid,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
@@ -532,19 +479,22 @@ static intn_t sys_pidfd_send_signal(
 	uintn_t a4,uintn_t a5
 ){
 	file*fo;
-	pidfd*p;
 	task*t;
 	int r;
 	(void)info;(void)a4;(void)a5;
 	if(sig>=NSIG||flags)return -EINVAL;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	if(fo->ops!=&pidfd_ops){file_unref(fo);return -EINVAL;}
-	p=fo->private;
-	if(!p||!(t=p->task)){file_unref(fo);return -ESRCH;}
-	if(t->state==TASK_DEAD){file_unref(fo);return -ESRCH;}
+	if(!pidfd_is_file(fo)){file_unref(fo);return -EINVAL;}
+	if(!(t=pidfd_get_task(fo))){file_unref(fo);return -ESRCH;}
+	if(t->state==TASK_DEAD){
+		task_put(t);
+		file_unref(fo);
+		return -ESRCH;
+	}
 	if(!signal_may_send(task_current(),t,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(t,(int)sig,SI_USER,0);
+	task_put(t);
 	file_unref(fo);
 	return r?-r:0;
 }
@@ -556,7 +506,7 @@ static intn_t sys_pidfd_getfd(
 	(void)target;(void)a3;(void)a4;(void)a5;
 	if(flags)return -EINVAL;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	if(fo->ops!=&pidfd_ops){file_unref(fo);return -EINVAL;}
+	if(!pidfd_is_file(fo)){file_unref(fo);return -EINVAL;}
 	file_unref(fo);
 	/* No ptrace/credential relationship is available to authorize this. */
 	return -EPERM;

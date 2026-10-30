@@ -7,6 +7,7 @@ target-kernel-task += $(O)/kernel/task/sync.c.o
 include $(TOPDIR)/kernel/task/user/Makefile
 target-kernel-task += $(target-kernel-task-user)
 target-kernel-task += $(O)/kernel/task/fd.c.o
+target-kernel-task += $(O)/kernel/task/pidfd.c.o
 target-kernel-task += $(O)/kernel/task/perm.c.o
 target-kernel-task += $(O)/kernel/task/ktimer.c.o
 target-kernel-task += $(O)/kernel/task/kthread.c.o

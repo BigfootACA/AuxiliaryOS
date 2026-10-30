@@ -3,6 +3,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/pidfd.h>
+#include<kernel/task/fs.h>
 #include<kernel/ns/pid.h>
 #include"handoff-private.h"
 
@@ -181,6 +182,7 @@ static noreturn void task_exit_common(int code,int sig){
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
+	pidfd_task_exit(t);
 	// in batches, however many children there were
 	while(deaths_due){
 		size_t n=0;
