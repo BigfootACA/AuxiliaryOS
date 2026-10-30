@@ -17,6 +17,7 @@ coro_deadline __coro_deadline(coro_deadline requested){
 	coro_loop*l=__coro_loop();
 	if(l&&l->current){
 		coro_task*t=l->current;
+		if(t->shield)return requested;
 		coro_deadline limit=t->scopes?t->scopes->deadline:t->scope->deadline;
 		if(limit<requested)requested=limit;
 	}
@@ -68,6 +69,7 @@ static void heap_remove(coro_task*t){
 
 void __coro_wake(coro_task*t,int error){
 	if(t->state!=CORO_WAITING)return;
+	t->wake_error=error;
 	heap_remove(t);
 	if(t->unlink)t->unlink(t);
 	t->unlink=NULL;
@@ -118,7 +120,8 @@ int coro_checkpoint(void){
 	if(!t||l->cleaning)return __coro_fail(EINVAL);
 	if(t->cancelled&&!t->shield)return __coro_fail(ECANCELED);
 	if(!t->shield&&__coro_deadline(CORO_NEVER)<=coro_now())return __coro_fail(ETIMEDOUT);
-	if(++t->operations>=32||coro_now()-t->started>=1000000)return coro_yield();
+	t->last_checkpoint=coro_now();
+	if(++t->operations>=32||t->transferred>=65536||coro_now()-t->started>=1000000)return coro_yield();
 	return 0;
 }
 
@@ -148,7 +151,8 @@ coro_scope*coro_scope_open(coro_deadline deadline){
 	coro_loop*l=__coro_loop();
 	coro_task*t=l?l->current:NULL;
 	coro_scope*s;
-	if(!t||coro_checkpoint()<0)return NULL;
+	if(!t){errno=EINVAL;return NULL;}
+	if(coro_checkpoint()<0)return NULL;
 	if(t->scope_count>=64){errno=EAGAIN;return NULL;}
 	unsigned depth=0;
 	for(coro_scope*p=t->scope;p&&p->owner;p=p->owner->scope)if(++depth>=64){errno=ELOOP;return NULL;}
@@ -191,6 +195,7 @@ int coro_scope_close(coro_scope*s){
 	if(!l||!l->current||!s||s->owner!=l->current)return __coro_fail(EINVAL);
 	coro_scope_cancel(s);
 	int r=coro_scope_join(s),error=errno;
+	__coro_bus_scope_close(s);
 	coro_scope**p=&s->owner->scopes;
 	while(*p!=s)p=&(*p)->next;
 	*p=s->next;
@@ -216,9 +221,22 @@ int coro_cleanup_push(void(*fn)(void*),void*arg,coro_cleanup**out){
 	if(l->current->cleanup_count>=256)return __coro_fail(EAGAIN);
 	if(!(c=malloc(sizeof(*c))))return -1;
 	c->fn=fn,c->arg=arg,c->next=l->current->cleanup;
+	c->owner=l->current;
 	l->current->cleanup=c;
 	l->current->cleanup_count++;
 	*out=c;
+	return 0;
+}
+
+int __coro_cleanup_remove(coro_cleanup*c){
+	coro_loop*l=__coro_loop();
+	if(!c||!l||c->owner->loop!=l)return __coro_fail(EINVAL);
+	coro_cleanup**p=&c->owner->cleanup;
+	while(*p&&*p!=c)p=&(*p)->next;
+	if(!*p)return __coro_fail(EINVAL);
+	*p=c->next;
+	c->owner->cleanup_count--;
+	free(c);
 	return 0;
 }
 
@@ -235,10 +253,12 @@ int coro_cleanup_pop(coro_cleanup*c,int run){
 static void task_entry(void*arg){
 	coro_task*t=arg;
 	coro_loop*l=t->loop;
-	t->result=t->cancelled?-ECANCELED:t->fn(t->arg);
+	t->result=t->cancelled&&!t->run_cancelled?-ECANCELED:t->fn(t->arg);
 	t->shield++;
 	while(t->scopes)coro_scope_close(t->scopes);
+	__coro_mutex_release_all(t);
 	while(t->cleanup)coro_cleanup_pop(t->cleanup,1);
+	if(t->cleanup_arg){l->cleaning=true;t->cleanup_arg(t->arg);l->cleaning=false;}
 	for(coro_fd*f=l->fds;f;){
 		coro_fd*next=f->next;
 		if(f->owner==t)coro_fd_close(f);
@@ -254,19 +274,22 @@ static void task_entry(void*arg){
 	abort();
 }
 
-static int spawn(coro_scope*s,const coro_options*opts,coro_fn fn,void*arg,uint64_t*out){
+int __coro_spawn(coro_scope*s,const coro_options*opts,coro_fn fn,void*arg,uint64_t*out){
 	coro_loop*l=s->loop;
 	coro_task*t;
 	size_t size=opts&&opts->stack_size?opts->stack_size:l->config.stack_size;
 	if(s->closed||s->cancelled)return __coro_fail(ECANCELED);
-	if(l->tasks>=l->config.max_tasks||size>l->config.max_stack_bytes-l->stack_bytes)return __coro_fail(EAGAIN);
+	if(l->tasks>=l->config.max_tasks||size>l->config.max_stack_bytes-l->stack_bytes){l->rejected_tasks++;return __coro_fail(EAGAIN);}
 	if(!(t=calloc(1,sizeof(*t))))return -1;
 	if(__coro_stack_create(&t->stack,size)<0){free(t);return -1;}
 	if(t->stack.size>l->config.max_stack_bytes-l->stack_bytes){
 		__coro_stack_destroy(&t->stack);free(t);return __coro_fail(EAGAIN);
 	}
 	t->loop=l,t->scope=s,t->fn=fn,t->arg=arg,t->id=++l->next_id;
+	t->cleanup_arg=opts?opts->cleanup_arg:NULL;
+	t->run_cancelled=opts&&opts->run_cancelled;
 	t->heap_index=SIZE_MAX;
+	t->deadline=CORO_NEVER;
 	strlcpy(t->name,opts&&opts->name?opts->name:"coroutine",sizeof(t->name));
 	__coro_context_init(&t->frame.context,&t->stack,task_entry,t);
 	t->next=s->children;
@@ -282,7 +305,7 @@ int coro_spawn(coro_scope*s,const coro_options*opts,coro_fn fn,void*arg,uint64_t
 	coro_loop*l=__coro_loop();
 	if(!s||!l||s->loop!=l||s->owner!=l->current||!fn)return __coro_fail(EINVAL);
 	if(coro_checkpoint()<0)return -1;
-	return spawn(s,opts,fn,arg,out);
+	return __coro_spawn(s,opts,fn,arg,out);
 }
 
 int coro_run(const coro_config*config,coro_fn main,void*arg){
@@ -295,18 +318,21 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 	if(!l->config.max_tasks)l->config.max_tasks=1024;
 	if(!l->config.max_stack_bytes)l->config.max_stack_bytes=64U*1024U*1024U;
 	if(!l->config.stack_size)l->config.stack_size=CORO_STACK_DEFAULT;
-	if(l->config.max_tasks>SIZE_MAX/sizeof(coro_task*)||
+	if(l->config.max_tasks>1000000||
 		l->config.stack_size<CORO_STACK_MIN||l->config.stack_size>CORO_STACK_MAX){free(l);return __coro_fail(EINVAL);}
-	if((l->epoll_fd=epoll_create1(EPOLL_CLOEXEC))<0){free(l);return -1;}
-	if(__coro_fault_init(l)<0){error=errno;close(l->epoll_fd);free(l);return __coro_fail(error);}
+	if(__coro_poll_init(l)<0){free(l);return -1;}
+	if(__coro_fault_init(l)<0){error=errno;l->poller->destroy(l);free(l);return __coro_fail(error);}
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&old_cancel);
 	__pthread_coro_set(l);
 	l->root.loop=l,l->root.deadline=CORO_NEVER;
-	if(spawn(&l->root,NULL,main,arg,NULL)<0)error=errno;
+	if(__coro_spawn(&l->root,NULL,main,arg,NULL)<0)error=errno;
 	while(l->root.live){
+		int bus_ready=__coro_bus_poll(l);
+		__coro_diag_poll(l);
 		coro_deadline now=coro_now(),turn=now;
 		while(l->heap_count&&l->heap[0]->deadline<=now){
 			coro_task*t=l->heap[0];
+			if(t->wait!=CORO_WAIT_TIMER)l->timeouts++;
 			__coro_wake(t,t->wait==CORO_WAIT_TIMER?0:ETIMEDOUT);
 		}
 		for(unsigned n=0;l->ready&&n<64&&coro_now()-turn<1000000;n++){
@@ -314,7 +340,9 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 			l->ready=t->ready_next;
 			if(!l->ready)l->ready_tail=NULL;
 			l->current=t,t->state=CORO_RUNNING,t->operations=0,t->started=coro_now();
+			t->transferred=0;
 			__coro_switch(&l->scheduler,&t->frame);
+			if(coro_now()-t->started>1000000)l->slow_slices++;
 			l->current=NULL;
 			if(t->state==CORO_DONE){
 				l->stack_bytes-=t->stack.size;
@@ -338,14 +366,17 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 			timeout=ns/1000000>=INT_MAX?INT_MAX:(int)((ns+999999)/1000000);
 		}
 		struct epoll_event events[64];
-		int n=epoll_wait(l->epoll_fd,events,64,timeout);
+		timeout=__coro_bus_timeout(l,timeout);
+		if(bus_ready)timeout=0;
+		int n=l->poller->wait(l,events,64,timeout);
 		if(n<0&&errno!=EINTR){error=errno;coro_scope_cancel(&l->root);}
 		for(int i=0;i<n;i++)__coro_fd_event(l,events[i].data.u64,events[i].events);
 	}
 	if(!error)error=l->root.error;
+	__coro_bus_destroy(l);
 	while(l->fds)coro_fd_close(l->fds);
 	for(coro_task*t=l->root.children;t;){coro_task*next=t->next;free(t);t=next;}
-	close(l->epoll_fd);
+	l->poller->destroy(l);
 	free(l->heap);
 	__coro_fault_destroy(l);
 	__pthread_coro_set(NULL);

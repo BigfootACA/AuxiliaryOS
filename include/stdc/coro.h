@@ -20,6 +20,7 @@ typedef struct coro_cleanup coro_cleanup;
 #define CORO_STACK_MAX (1024U*1024U)
 
 typedef struct coro_config{
+	const char*poller;
 	size_t max_tasks;
 	size_t max_stack_bytes;
 	size_t stack_size;
@@ -28,6 +29,8 @@ typedef struct coro_config{
 typedef struct coro_options{
 	const char*name;
 	size_t stack_size;
+	void(*cleanup_arg)(void*);
+	int run_cancelled;
 }coro_options;
 
 /* Base C calling conventions only; no yielding from signals or SIMD variants. */

@@ -51,7 +51,7 @@ static int config_call(const char*method,const char*path,bool wait){
 	if(wait){
 		r=ipcbus_call_method_writer(config_bus,CONFIG_BUS,method,&w,&reply);
 		if(r>=0){r=reply.status;ipcbus_result_release(config_bus,&reply);if(r<0)errno=-r;}
-	}else r=ipcbus_call_method_async_writer(config_bus,CONFIG_BUS,method,&w,config_done,(void*)method);
+	}else r=ipcbus_call_method_async_writer(config_bus,CONFIG_BUS,method,&w,0,config_done,(void*)method);
 	saved=errno;ipcbus_writer_fini(&w);errno=saved;return r<0?-1:0;
 }
 

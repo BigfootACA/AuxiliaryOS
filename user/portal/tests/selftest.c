@@ -482,7 +482,7 @@ static void answered(int bus,int handle,const ipcbus_message*msg,void*opaque){
 static int submit(int bus,answer*a){
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);portal_request_write(&w,&question);
-	int r=ipcbus_call_method_async_writer(bus,service.path,"Request",&w,answered,a);
+	int r=ipcbus_call_method_async_writer(bus,service.path,"Request",&w,0,answered,a);
 	ipcbus_writer_fini(&w);return r;
 }
 
@@ -509,7 +509,7 @@ static void protocol(void){
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"id");ipcbus_write_int(&w,0);ipcbus_write_map_end(&w);
-	int cancel=ipcbus_call_method_async_writer(other,service.path,"Cancel",&w,answered,&b);
+	int cancel=ipcbus_call_method_async_writer(other,service.path,"Cancel",&w,0,answered,&b);
 	pump(other);check(cancel>=0&&service.count==1,"another requester cannot cancel a request");
 	ipcbus_writer_fini(&w);
 	int call=submit(other,&b);pump(other);
@@ -554,10 +554,10 @@ static void inspect_answer(int bus,int handle,const ipcbus_message*msg,void*opaq
 static void operator_access(void){
 	int bus=ipcbus_create();
 	answer info={0},a={0},reply={0};
-	int r=ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,inspect_answer,&info);
+	int r=ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,0,inspect_answer,&info);
 	if(r<0){
 		check(errno==ENOENT,"ordinary boot omits operator inspection");
-		check(ipcbus_call_method_async(bus,service.path,"TestAnswer",NULL,answered,&reply)<0&&
+		check(ipcbus_call_method_async(bus,service.path,"TestAnswer",NULL,0,answered,&reply)<0&&
 			errno==ENOENT,"ordinary boot omits operator answers");
 		ipcbus_destroy(bus);return;
 	}
@@ -587,7 +587,7 @@ static void operator_access(void){
 		"operator inspect and answer reject unprivileged callers");
 	submit(bus,&a);pump(bus);
 	info=(answer){0};
-	ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,inspect_answer,&info);pump(bus);
+	ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,0,inspect_answer,&info);pump(bus);
 	check(info.done&&!info.error,"root can inspect on a gated boot");
 	uint64_t id=service.items[0].id;
 	for(unsigned i=0;i<3;i++){
@@ -597,7 +597,7 @@ static void operator_access(void){
 		ipcbus_write_key(&w,"choice");ipcbus_write_int(&w,1);
 		ipcbus_write_map_end(&w);
 		reply=(answer){0};
-		ipcbus_call_method_async_writer(bus,service.path,"TestAnswer",&w,answered,&reply);
+		ipcbus_call_method_async_writer(bus,service.path,"TestAnswer",&w,0,answered,&reply);
 		ipcbus_writer_fini(&w);pump(bus);
 		check(reply.done&&reply.error==(i==1?0:ESTALE),"operator answer checks the active request ID and rejects replay");
 	}

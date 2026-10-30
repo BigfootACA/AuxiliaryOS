@@ -557,7 +557,7 @@ static void kernel_method_fds(int bus){
 	v=ipcbus_value_fd(p[0]);
 	done=false;
 	async_fd=-1;
-	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,on_done_fd,NULL)>=0&&poll_until(bus,&done,1000)&&
+	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,0,on_done_fd,NULL)>=0&&poll_until(bus,&done,1000)&&
 		reads_back(async_fd,p,'c'),"an asynchronous answer from a kernel method brings its descriptor");
 	if(async_fd>=0)close(async_fd);
 	ipcbus_value_free(v);
@@ -620,7 +620,7 @@ static void test_kernel_method(int bus){
 	ipcbus_value_free(v);
 	done=false;
 	v=ipcbus_value_string("async");
-	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,on_done,NULL)>=0&&
+	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,0,on_done,NULL)>=0&&
 		poll_until(bus,&done,1000)&&!last.error&&!strcmp(last_data,"async"),
 		"an asynchronous call to a kernel method is answered at once");
 	ipcbus_value_free(v);
@@ -724,17 +724,17 @@ static void test_calls(int bus){
 	check(ipcbus_call_method(bus,PATH,"Silent",NULL,&res)<0&&errno==ETIMEDOUT,"a call nobody answers times out");
 	done=false;
 	v=ipcbus_value_string("async");
-	check(ipcbus_call_method_async(bus,PATH,"Echo",v,on_done,NULL)>=0&&
+	check(ipcbus_call_method_async(bus,PATH,"Echo",v,0,on_done,NULL)>=0&&
 		poll_until(bus,&done,2000)&&!last.error&&last.status==16&&!strcmp(last_data,"async"),
 		"an asynchronous call is answered through the bus");
 	ipcbus_value_free(v);
 	done=false;
-	async=ipcbus_call_method_async(bus,PATH,"Silent",NULL,on_done,NULL);
+	async=ipcbus_call_method_async(bus,PATH,"Silent",NULL,0,on_done,NULL);
 	check(async>=0&&!ipcbus_close(async),"an asynchronous call can be withdrawn");
 	ipcbus_poll(bus,100);
 	check(!done,"a withdrawn call is never answered");
 	done=false;
-	ipcbus_call_method_async(bus,PATH,"Later",NULL,on_done,NULL);
+	ipcbus_call_method_async(bus,PATH,"Later",NULL,0,on_done,NULL);
 	res=(ipcbus_result){0};
 	check(!ipcbus_call_method(bus,PATH,"Kick",NULL,&res)&&res.status==1,"another call releases a deferred one");
 	check(poll_until(bus,&done,2000)&&last.status==77&&!strcmp(last_data,"later"),"a deferred call is answered later");
@@ -990,7 +990,7 @@ static void test_errors(int bus){
 	check(!ipcbus_call_method(bus,PATH,"Echo",NULL,&res)&&!ipcbus_error_name(res.value,res.flags,NULL),"another answer is no error");
 	ipcbus_result_release(bus,&res);
 	done=false;
-	check(ipcbus_call_method_async(bus,PATH,"Fail",NULL,on_fail_done,NULL)>=0&&poll_until(bus,&done,2000)&&async_error_right,
+	check(ipcbus_call_method_async(bus,PATH,"Fail",NULL,0,on_fail_done,NULL)>=0&&poll_until(bus,&done,2000)&&async_error_right,
 		"and so does one to an asynchronous call");
 	errno=0;
 	check(ipcbus_call_method(bus,PATH,"BadFail",NULL,NULL)<0&&errno==EBADMSG,"an error answer not shaped as one is refused");
@@ -1100,7 +1100,7 @@ static void on_shared(int bus,int async,const ipcbus_message*msg,void*ud){
 // a call to Shared from caller, while every bus that may serve it is polled
 static int32_t call_shared(int caller,const int*buses,unsigned n){
 	answered=false;
-	if(ipcbus_call_method_async(caller,PATH "/shared","Shared",NULL,on_shared,NULL)<0)return -errno;
+	if(ipcbus_call_method_async(caller,PATH "/shared","Shared",NULL,0,on_shared,NULL)<0)return -errno;
 	for(unsigned tries=0;tries<200&&!answered;tries++){
 		ipcbus_poll(caller,0);
 		for(unsigned i=0;i<n;i++)ipcbus_poll(buses[i],0);
@@ -2004,8 +2004,8 @@ static int perm_child(void){
 	if(setgroups(0,NULL)||setresgid(STRANGER,STRANGER,STRANGER)||setresuid(STRANGER,STRANGER,STRANGER))return 11;
 
 	if(ipcbus_call_method(cli,PERM,"Locked",NULL,&res)>=0||errno!=EACCES)return 12;
-	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
-	if(ipcbus_call_method_async(cli,PERM,"Shared",v,on_perm_done,NULL)<0)return 14;
+	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,0,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
+	if(ipcbus_call_method_async(cli,PERM,"Shared",v,0,on_perm_done,NULL)<0)return 14;
 	for(uint64_t end=ms()+2000;!perm_done&&ms()<end;){
 		ipcbus_poll(srv,5);
 		ipcbus_poll(cli,5);
@@ -2177,7 +2177,7 @@ static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
 	done=false;
-	ipcbus_call_method_async(bus,PATH,"Self",NULL,on_done,NULL);
+	ipcbus_call_method_async(bus,PATH,"Self",NULL,0,on_done,NULL);
 	check(poll_until(bus,&done,2000)&&last.status==5,"a bus can call its own method asynchronously");
 	check(self_result<0&&self_errno==EDEADLK,"but a synchronous call to itself from its dispatch is refused");
 	ipcbus_destroy(bus);
@@ -2294,7 +2294,7 @@ static int share_caller(uid_t uid){
 	v=ipcbus_value_string(big);
 	free(big);
 	if(!v||setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid)||(bus=ipcbus_create())<0)return 101;
-	for(errno=0;n<16&&ipcbus_call_method_async(bus,SHARE_PATH,"Hold",v,on_async_ignored,NULL)>=0;n++);
+	for(errno=0;n<16&&ipcbus_call_method_async(bus,SHARE_PATH,"Hold",v,0,on_async_ignored,NULL)>=0;n++);
 	if(n==16||errno!=ENOBUFS)return 102;
 	ipcbus_value_free(v);
 	return n;
@@ -2313,7 +2313,7 @@ static void test_async_ends(void){
 	ipcbus_set_timeout(client,5000);
 	left=ipcbus_timeout(client);
 	check(server>=0&&client>=0&&left==-1&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0&&
-		ipcbus_call_method_async(client,SHARE_PATH,"Hold",NULL,on_cancelled,NULL)>=0&&
+		ipcbus_call_method_async(client,SHARE_PATH,"Hold",NULL,0,on_cancelled,NULL)>=0&&
 		(left=ipcbus_timeout(client))>4000&&left<=5000,"the time left of a call waited on is told");
 	cancelled_error=0;
 	check(!ipcbus_destroy(client)&&cancelled_error==ECANCELED,"and a bus destroyed ends its calls with ECANCELED");

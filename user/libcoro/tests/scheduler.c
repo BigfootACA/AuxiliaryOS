@@ -67,6 +67,14 @@ static int root(void*arg){
 	}
 	check(coro_scope_join(s)==0&&reused==20000,"completed tasks release admission credits");
 	check(coro_scope_close(s)==0,"release long lived scope");
+	s=coro_scope_open(CORO_NEVER);
+	if(!s)return -errno;
+	unsigned arguments=0;
+	coro_options options={.name="cancel before entry",.cleanup_arg=cleanup};
+	check(coro_spawn(s,&options,quick,&arguments,NULL)==0,"spawn owned argument");
+	coro_scope_cancel(s);
+	check(coro_scope_join(s)==0&&arguments==1,"cancel before entry releases argument once");
+	coro_scope_close(s);
 	int pair[2];
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,pair)<0)return -errno;
 	if(coro_fd_adopt(pair[0],&input)<0||coro_fd_adopt(pair[1],&output)<0)return -errno;

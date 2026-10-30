@@ -634,7 +634,7 @@ int busmgr_call(
 		errno=result;
 		return -1;
 	}
-	result=ipcbus_call_method_async_writer(model->bus,path,name,&writer,on_call,model);
+	result=ipcbus_call_method_async_writer(model->bus,path,name,&writer,0,on_call,model);
 	value_fds_close(&writer);
 	ipcbus_writer_fini(&writer);
 	if(result<0){

@@ -991,7 +991,9 @@ void ipcbus_result_release(int bus,ipcbus_result*result){
 	if(result->flags&IPCBUS_MSGF_SECRET)explicit_bzero(result->space,sizeof(result->space));
 }
 
-static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,const payload*p,ipcbus_done_cb cb,void*userdata){
+static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,const payload*p,
+	int timeout_ms,ipcbus_done_cb cb,void*userdata
+){
 	struct ipcbus_call_args a={0};
 	ipcbus_rec*rec;
 	int fd;
@@ -1004,25 +1006,29 @@ static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,con
 		return -1;
 	}
 	rec->cb.done=cb;
-	if(lib->timeout_ms>0)rec->deadline=now_ms()+(uint64_t)lib->timeout_ms;
+	if(timeout_ms>0)rec->deadline=now_ms()+(uint64_t)timeout_ms;
 	fill_call(&a,path,name,p);
 	a.cookie=rec->cookie;
 	if((fd=rec_handle(rec,ipcbus_sys_call_async(lib->fd,&a)))>=0&&rec->deadline)time_rec(rec);
 	return fd;
 }
 
-int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_done_cb cb,void*userdata){
+int ipcbus_call_method_async(int bus,const char*path,const char*name,
+	const ipcbus_value*args,int timeout_ms,ipcbus_done_cb cb,void*userdata
+){
 	ipcbus_lib*lib=find_bus(bus);
 	payload p;
 	if(!lib||from_tree(lib,args,&p))return -1;
-	return call_async_payload(lib,path,name,&p,cb,userdata);
+	return call_async_payload(lib,path,name,&p,timeout_ms?timeout_ms:lib->timeout_ms,cb,userdata);
 }
 
-int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata){
+int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,
+	ipcbus_writer*w,int timeout_ms,ipcbus_done_cb cb,void*userdata
+){
 	ipcbus_lib*lib=find_bus(bus);
 	payload p;
 	if(!lib||from_writer(w,&p))return -1;
-	return call_async_payload(lib,path,name,&p,cb,userdata);
+	return call_async_payload(lib,path,name,&p,timeout_ms?timeout_ms:lib->timeout_ms,cb,userdata);
 }
 
 static int create_property(ipcbus_lib*lib,const char*path,const char*name,uint32_t flags,const payload*p,ipcbus_property_cb cb,void*userdata){
@@ -1315,11 +1321,11 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 }
 
 // asynchronous calls past their time fail here, the kernel keeps no timers
-static int expire(ipcbus_lib*lib){
+static int expire(ipcbus_lib*lib,unsigned budget){
 	uint64_t now=now_ms();
 	int count=0;
 	ipcbus_rec*rec;
-	while((rec=lib->timed)&&rec->deadline<=now){
+	while((unsigned)count<budget&&(rec=lib->timed)&&rec->deadline<=now){
 		ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=ETIMEDOUT};
 		kill_rec(rec);
 		close(rec->fd);
@@ -1334,10 +1340,10 @@ static int expire(ipcbus_lib*lib){
  * the answer dispatch left waiting. The answer goes before anything is
  * received; it is not tried again if the call fails.
  */
-static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms){
+static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms,unsigned capacity){
 	struct ipcbus_recv_args a={
 		.ents=(uintptr_t)ents,
-		.ents_cap=RECV_BATCH,
+		.ents_cap=capacity,
 		.timeout_ms=timeout_ms,
 		.flags=IPCBUS_CLOEXEC,
 	};
@@ -1380,6 +1386,8 @@ int ipcbus_poll(int bus,int timeout_ms){
 	uint64_t now;
 	int n,count=0;
 	if(!lib)return -1;
+	unsigned budget=RECV_BATCH;
+	unsigned capacity=budget<RECV_BATCH?budget:RECV_BATCH;
 	// wake for the next asynchronous call to run out of time
 	if(lib->timed){
 		int64_t left;
@@ -1387,14 +1395,17 @@ int ipcbus_poll(int bus,int timeout_ms){
 		left=lib->timed->deadline>now?(int64_t)(lib->timed->deadline-now):0;
 		if(timeout_ms<0||left<timeout_ms)timeout_ms=(int)left;
 	}
-	if((n=recv_batch(lib,ents,timeout_ms))<0&&errno!=EAGAIN)return -1;
+	if((n=recv_batch(lib,ents,timeout_ms,capacity))<0&&errno!=EAGAIN)return -1;
 	lib->dispatching++;
 	for(;;){
 		for(int i=0;i<n;i++,count++)dispatch(lib,&ents[i]);
+		if((unsigned)count==budget){flush_reply(lib);break;}
+		capacity=budget-(unsigned)count;
+		if(capacity>RECV_BATCH)capacity=RECV_BATCH;
 		// an answer made while dispatching goes now, with whatever came meanwhile
-		if(!lib->reply_pending||(n=recv_batch(lib,ents,0))<=0)break;
+		if(!lib->reply_pending||(n=recv_batch(lib,ents,0,capacity))<=0)break;
 	}
-	count+=expire(lib);
+	count+=expire(lib,budget-(unsigned)count);
 	lib->dispatching--;
 	sweep(lib);
 	return count;

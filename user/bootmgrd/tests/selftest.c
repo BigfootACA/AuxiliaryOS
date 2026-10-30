@@ -112,7 +112,7 @@ static call_reply call(const char*method,const char*id){
 		ipcbus_write_string(&writer,id);
 		ipcbus_write_map_end(&writer);
 	}
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,method,&writer,on_reply,&reply);
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,method,&writer,0,on_reply,&reply);
 	ipcbus_writer_fini(&writer);
 	if(r<0){
 		reply.done=true,reply.status=-errno;

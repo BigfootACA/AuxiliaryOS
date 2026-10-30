@@ -6,11 +6,10 @@
 
 int __coro_fd_update(coro_fd*f){
 	unsigned events=(f->reader?EPOLLIN|EPOLLRDHUP:0)|(f->writer?EPOLLOUT:0);
-	struct epoll_event event={.events=events,.data.u64=f->id};
 	if(f->fd<0)return __coro_fail(EBADF);
 	if(events==f->events)return 0;
 	int op=!events?EPOLL_CTL_DEL:f->events?EPOLL_CTL_MOD:EPOLL_CTL_ADD;
-	if(epoll_ctl(f->loop->epoll_fd,op,f->fd,&event)<0)return -1;
+	if(__coro_poll_control(f->loop,op,f->fd,events,f->id)<0)return -1;
 	f->events=events;
 	return 0;
 }
@@ -27,11 +26,13 @@ void __coro_fd_event(coro_loop*l,uint64_t id,unsigned events){
 	for(f=l->fds;f&&f->id!=id;f=f->next);
 	if(!f)return;
 	coro_task*reader=f->reader,*writer=f->writer;
+	if(reader)reader->ready_events=events;
+	if(writer)writer->ready_events=events;
 	if(reader&&(events&(EPOLLIN|EPOLLRDHUP|EPOLLERR|EPOLLHUP)))__coro_wake(reader,0);
 	if(writer&&writer!=reader&&(events&(EPOLLOUT|EPOLLERR|EPOLLHUP)))__coro_wake(writer,0);
 }
 
-int coro_fd_adopt(int fd,coro_fd**out){
+static int fd_adopt(int fd,coro_fd**out,bool event){
 	coro_loop*l=__coro_loop();
 	struct stat st;
 	int flags,fdflags;
@@ -42,7 +43,7 @@ int coro_fd_adopt(int fd,coro_fd**out){
 	if(count>=l->config.max_tasks*4)return __coro_fail(EAGAIN);
 	for(f=l->fds;f;f=f->next)if(f->fd==fd)return __coro_fail(EBUSY);
 	if(fstat(fd,&st)<0)return -1;
-	if(S_ISREG(st.st_mode)||S_ISDIR(st.st_mode)||S_ISBLK(st.st_mode))return __coro_fail(ENOTSUP);
+	if((S_ISREG(st.st_mode)&&!event)||S_ISDIR(st.st_mode)||S_ISBLK(st.st_mode))return __coro_fail(ENOTSUP);
 	if((flags=fcntl(fd,F_GETFL))<0||(fdflags=fcntl(fd,F_GETFD))<0)return -1;
 	if(!(f=calloc(1,sizeof(*f))))return -1;
 	if(fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0||fcntl(fd,F_SETFD,fdflags|FD_CLOEXEC)<0){
@@ -57,6 +58,9 @@ int coro_fd_adopt(int fd,coro_fd**out){
 	*out=f;
 	return 0;
 }
+
+int coro_fd_adopt(int fd,coro_fd**out){return fd_adopt(fd,out,false);}
+int __coro_fd_adopt_event(int fd,coro_fd**out){return fd_adopt(fd,out,true);}
 
 int coro_fd_number(const coro_fd*f){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
@@ -104,7 +108,7 @@ int coro_wait_fd(coro_fd*f,unsigned events,coro_deadline deadline,unsigned*ready
 	r=__coro_fd_update(f);
 	if(!r)r=__coro_suspend(CORO_WAIT_FD,__coro_deadline(deadline));
 	if(t->unlink){int error=errno;fd_unlink(t);t->unlink=NULL;t->wait_object=NULL;errno=error;}
-	if(!r&&ready)*ready=events;
+	if(!r&&ready)*ready=t->ready_events;
 done:;
 	int error=errno;
 	__coro_fd_put(f);
@@ -148,6 +152,7 @@ ssize_t coro_read(coro_fd*f,void*buf,size_t size,coro_deadline deadline){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
 	f->references++;
 	ssize_t n=read_wait(f,buf,size,deadline);
+	if(n>0)__coro_loop()->current->transferred+=(size_t)n;
 	int error=errno;
 	__coro_fd_put(f);
 	errno=error;
@@ -158,6 +163,7 @@ ssize_t coro_write(coro_fd*f,const void*buf,size_t size,coro_deadline deadline){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
 	f->references++;
 	ssize_t n=write_wait(f,buf,size,deadline);
+	if(n>0)__coro_loop()->current->transferred+=(size_t)n;
 	int error=errno;
 	__coro_fd_put(f);
 	errno=error;

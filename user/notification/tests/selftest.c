@@ -324,7 +324,7 @@ static void test_done(int bus,int async,const ipcbus_message*message,void*userda
 static bool test_call(int client,const char*name,ipcbus_writer*writer,notification_test_reply*reply){
 	int call;
 	memset(reply,0,sizeof(*reply));
-	call=writer->error?-1:ipcbus_call_method_async_writer(client,TEST_BUS_PATH,name,writer,test_done,reply);
+	call=writer->error?-1:ipcbus_call_method_async_writer(client,TEST_BUS_PATH,name,writer,0,test_done,reply);
 	ipcbus_writer_fini(writer);
 	for(unsigned round=0;call>=0&&round<TEST_BUS_ROUNDS&&!reply->done;round++){
 		(void)notification_daemon_step(&test_daemon,5);

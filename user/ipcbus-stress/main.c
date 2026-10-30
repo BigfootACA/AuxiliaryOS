@@ -625,7 +625,7 @@ static void client_async(void){
 		server_path(path,sizeof(path),below(&rng,slow?SERVERS:SERVERS+1));
 		c->size=client_size();
 		c->seed=encode_blob(c->size);
-		if((c->fd=ipcbus_call_method_async_writer(cl_bus,path,slow?"Slow":"Echo",&cw,on_async_done,c))<0){
+		if((c->fd=ipcbus_call_method_async_writer(cl_bus,path,slow?"Slow":"Echo",&cw,0,on_async_done,c))<0){
 			expect_error("call_async",errno);
 			continue;
 		}

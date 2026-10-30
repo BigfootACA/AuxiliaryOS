@@ -8,7 +8,7 @@
  *   ipcbus_send_channel(ch,event);
  *   int m=ipcbus_create_method(bus,"/desktop/session0/shell","Open",on_open,NULL);
  *   ipcbus_call_method(bus,"/desktop/session0/shell","Open",args,&result);
- *   int call=ipcbus_call_method_async(bus,"/desktop/session0/shell","Open",args,on_done,NULL);
+ *   int call=ipcbus_call_method_async(bus,"/desktop/session0/shell","Open",args,0,on_done,NULL);
  *   int prop=ipcbus_create_property(bus,"/desktop/session0","Theme",IPCBUS_PROP_READONLY,value,NULL,NULL);
  *   ipcbus_property_set(prop,value);
  *   ipcbus_read_property(bus,"/desktop/session0","Theme",&result);
@@ -134,6 +134,7 @@ extern int ipcbus_create_ex(uint32_t flags,uint32_t pool_size);
 extern int ipcbus_destroy(int bus);
 // dispatch what has arrived, and fail asynchronous calls out of time; the number of callbacks run, or -1
 extern int ipcbus_poll(int bus,int timeout_ms);
+/* At most 32 messages/callbacks per poll; a full batch needs another poll. */
 /*
  * Milliseconds until the next asynchronous call runs out of time, 0 for
  * one that has, -1 for none: waiting on the bus's descriptor with epoll
@@ -259,8 +260,11 @@ extern void ipcbus_result_release(int bus,ipcbus_result*result);
  */
 extern int ipcbus_call_method_oneway(int bus,const char*path,const char*name,const ipcbus_value*args);
 extern int ipcbus_call_method_oneway_writer(int bus,const char*path,const char*name,ipcbus_writer*w);
-extern int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_done_cb cb,void*userdata);
-extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata);
+/* Zero uses the bus default; negative has no timer; positive is milliseconds. */
+extern int ipcbus_call_method_async(int bus,const char*path,const char*name,
+	const ipcbus_value*args,int timeout_ms,ipcbus_done_cb cb,void*userdata);
+extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,
+	ipcbus_writer*w,int timeout_ms,ipcbus_done_cb cb,void*userdata);
 // for later asynchronous calls on this bus, as ipcbus_result.timeout_ms
 extern void ipcbus_set_timeout(int bus,int timeout_ms);
 

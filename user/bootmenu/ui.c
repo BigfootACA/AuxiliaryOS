@@ -426,7 +426,7 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 		ipcbus_write_map_end(&writer);
 		/* The image runs for as long as it likes before it returns, if it ever does. */
 		ipcbus_set_timeout(bus,-1);
-		r=ipcbus_call_method_async_writer(bus,BOOTMGR_BUS_PATH,"Boot",&writer,bootmenu_ui_booted,ui);
+		r=ipcbus_call_method_async_writer(bus,BOOTMGR_BUS_PATH,"Boot",&writer,0,bootmenu_ui_booted,ui);
 		saved=errno;
 		ipcbus_set_timeout(bus,0);
 		ipcbus_writer_fini(&writer);

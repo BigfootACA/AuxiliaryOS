@@ -15,6 +15,16 @@
 typedef struct coro_loop coro_loop;
 typedef struct coro_cleanup coro_cleanup;
 typedef struct coro_bus coro_bus;
+typedef struct coro_mutex coro_mutex;
+typedef struct coro_diag coro_diag;
+typedef struct coro_poller{
+	const char*name;
+	int priority;
+	int(*create)(coro_loop*);
+	void(*destroy)(coro_loop*);
+	int(*control)(coro_loop*,int,int,unsigned,uint64_t);
+	int(*wait)(coro_loop*,struct epoll_event*,int,int);
+}coro_poller;
 enum coro_state{CORO_NEW,CORO_READY,CORO_RUNNING,CORO_WAITING,CORO_DONE};
 enum coro_wait{CORO_WAIT_NONE,CORO_WAIT_TIMER,CORO_WAIT_SCOPE,CORO_WAIT_FD,CORO_WAIT_QUEUE};
 
@@ -22,6 +32,7 @@ struct coro_cleanup{
 	coro_cleanup*next;
 	void(*fn)(void*);
 	void*arg;
+	coro_task*owner;
 };
 
 struct coro_task{
@@ -31,18 +42,24 @@ struct coro_task{
 	coro_scope*scope,*scopes;
 	coro_task*next,*ready_next,*wait_next,*all_next;
 	coro_fn fn;
+	void(*cleanup_arg)(void*);
 	void*arg;
 	coro_cleanup*cleanup;
+	coro_mutex*held_mutexes;
 	uint64_t id;
 	char name[48];
 	enum coro_state state;
 	enum coro_wait wait;
 	coro_deadline deadline,started;
+	coro_deadline last_checkpoint;
 	size_t heap_index;
 	unsigned operations,shield;
+	size_t transferred;
 	size_t fd_count,scope_count,cleanup_count;
 	bool cancelled;
+	bool run_cancelled;
 	int result,wake_error;
+	unsigned ready_events;
 	void(*unlink)(coro_task*);
 	void*wait_object;
 };
@@ -77,8 +94,12 @@ struct coro_loop{
 	coro_config config;
 	coro_fd*fds;
 	coro_bus*buses;
+	coro_diag*diagnostics;
 	uint64_t next_id;
-	int epoll_fd;
+	uint64_t rejected_tasks,slow_slices,timeouts;
+	coro_deadline last_dump;
+	const coro_poller*poller;
+	void*poll_state;
 	bool cleaning;
 	coro_stack alternate;
 	stack_t old_alternate;
@@ -92,10 +113,19 @@ extern void __coro_cancel(coro_task*task);
 extern void __coro_fd_event(coro_loop*loop,uint64_t id,unsigned events);
 extern int __coro_fd_update(coro_fd*fd);
 extern void __coro_fd_put(coro_fd*fd);
+extern int __coro_fd_adopt_event(int fd,coro_fd**out);
 extern coro_deadline __coro_deadline(coro_deadline requested);
 extern int __coro_fault_init(coro_loop*loop);
 extern void __coro_fault_destroy(coro_loop*loop);
 extern int __coro_bus_poll(coro_loop*loop);
 extern int __coro_bus_timeout(coro_loop*loop,int timeout);
 extern void __coro_bus_destroy(coro_loop*loop);
+extern void __coro_bus_scope_close(coro_scope*scope);
+extern int __coro_cleanup_remove(coro_cleanup*cleanup);
+extern void __coro_mutex_release_all(coro_task*task);
+extern int __coro_spawn(coro_scope*scope,const coro_options*options,coro_fn fn,void*arg,uint64_t*out);
+extern int __coro_poll_init(coro_loop*loop);
+extern int __coro_poll_control(coro_loop*loop,int op,int fd,unsigned events,uint64_t id);
+extern void __coro_diag_poll(coro_loop*loop);
+extern void __coro_diag_bus_close(coro_loop*loop,int bus);
 #endif

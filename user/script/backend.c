@@ -459,7 +459,7 @@ static int bus_async(script*s,script_value*a,size_t argc,script_value*r,int kind
 	script_object*o=r->object;
 	o->callback=a[kind==2?3:2].callback;
 	script_callback_ref(o->callback);
-	if(kind==2)fd=ipcbus_call_method_async(s->bus,text(a),text(a+1),a[2].value,bus_event,o);
+	if(kind==2)fd=ipcbus_call_method_async(s->bus,text(a),text(a+1),a[2].value,0,bus_event,o);
 	else if(kind==1)fd=ipcbus_watch_property(s->bus,text(a),text(a+1),bus_event,o);
 	else fd=ipcbus_subscribe(s->bus,text(a),text(a+1),bus_event,o);
 	if(fd<0)return -1;

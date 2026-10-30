@@ -366,7 +366,7 @@ int notification_daemon_activate(notification_daemon*daemon,uint32_t id,uint32_t
 	ipcbus_write_string(&w,"Cancel");ipcbus_write_string(&w,item->message.actions[action_index].label);
 	ipcbus_write_array_end(&w);ipcbus_write_map_end(&w);
 	ipcbus_set_timeout(daemon->bus,65000);
-	action->handle=ipcbus_call_method_async_writer(daemon->bus,PORTAL_PATH,"Request",&w,notification_portal_done,action);
+	action->handle=ipcbus_call_method_async_writer(daemon->bus,PORTAL_PATH,"Request",&w,0,notification_portal_done,action);
 	ipcbus_set_timeout(daemon->bus,0);ipcbus_writer_fini(&w);
 	if(action->handle<0){free(action);return -1;}
 	daemon->portal_actions[slot]=action;

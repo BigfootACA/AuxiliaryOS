@@ -101,7 +101,7 @@ static void on_tick(mgr_timer*t){
 			else if(available){
 				ipcbus_writer w;
 				request(&w,out,true);
-				out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,on_done,out);
+				out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,0,on_done,out);
 				ipcbus_writer_fini(&w);
 			}else{
 				char discard[1024];
