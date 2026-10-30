@@ -6,6 +6,35 @@
 #include<kernel/interaction/display/gfx2d.h>
 #include"paint-cases.h"
 
+static void paint_failure(adreno_platform*gpu,const adreno_mem*memory,size_t byte){
+	if(gpu->config.info->backend->paint_isa!=6U)return;
+	const uint32_t regs[]={
+		0xe00U,0xe01U,0xe05U,0xe06U,0xe07U,0xe08U,0xe09U,0xe0aU,
+		0xe0bU,0xe0cU,0xe0dU,0xe0eU,0xe17U,0xe18U,0xe19U,
+		0xae01U,0xae02U,0xb600U,0xb601U,0xb604U,0xb180U,0xb181U,
+		0xa9b0U,0xa9b1U,0xa9b4U,0xa9b5U,0xa9bbU,0xa9bcU,
+		0xa9e2U,0xa9e3U,0xa9e6U,0xa9e7U,0xa9e8U,0xa9e9U,
+		0xa9eaU,0xa9ebU,0xa9ecU,0xa9edU,0xa9eeU,0xa9efU,
+		0xa9f0U,0xa9f1U,0xa9f2U,0xa9f3U,0xaa00U,0xb980U,
+		0xb987U,0xb997U,0xb998U,0x8e04U,0x8e08U,0x201U,0x210U,
+	};
+	dev_err(gpu->dev,"Adreno paint readback gx=%u bw=%u coherent=%u fence=%u/%u",
+		gpu->exec.active_gx,gpu->exec.active_bw,dma_is_coherent(gpu->dev),
+		gpu->exec.completed,gpu->exec.submitted);
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
+		uint32_t value;
+		int error=adreno_read(&gpu->exec,regs[i],&value);
+		if(error)dev_err(gpu->dev,"Adreno paint register %#x error %d",regs[i],error);
+		else dev_err(gpu->dev,"Adreno paint register %#x = %#x",regs[i],value);
+	}
+	for(unsigned i=0;i<5U;i++)dev_err(gpu->dev,
+		"Adreno paint memory %u iova=%#"FMT_H64" phys=%#"FMT_H64" size=%zu",
+		i,memory[i].iova,iommu_iova_to_phys_device(gpu->dev,memory[i].iova),memory[i].size);
+	const uint32_t*source=memory[3].cpu,*destination=memory[0].cpu;
+	dev_err(gpu->dev,"Adreno paint pixels byte=%zu dst=%#x src392=%#x src396=%#x",
+		byte,destination[byte/4U],source[392U/4U],source[396U/4U]);
+}
+
 int adreno_hardware_paint(adreno_platform*gpu){
 	adreno_mem memory[5]={{.size=4096},{.size=4096},{.size=4096},{.size=4096},{.size=4096}};
 	uint8_t*expected=NULL;
@@ -62,6 +91,7 @@ int adreno_hardware_paint(adreno_platform*gpu){
 			if(actual==expected[byte])continue;
 			dev_err(gpu->dev,"Adreno shader %s byte %zu read %#x expected %#x",
 				spec->name,byte,actual,expected[byte]);
+			paint_failure(gpu,memory,byte);
 			error=EIO;goto out;
 		}
 		dev_info(gpu->dev,"Adreno shader %s matches CPU",spec->name);
