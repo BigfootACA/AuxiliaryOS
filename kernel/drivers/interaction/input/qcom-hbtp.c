@@ -43,6 +43,12 @@ static void hbtp_reset_input(hbtp_device *hbtp)
 	hbtp->input_registered = false;
 }
 
+static bool hbtp_core_abs(unsigned int code)
+{
+	return code == ABS_MT_SLOT || code == ABS_MT_TOOL_TYPE ||
+	       code == ABS_MT_TRACKING_ID;
+}
+
 int hbtp_create_input(hbtp_device *hbtp,
 		      const struct hbtp_input_absinfo *params, size_t count)
 {
@@ -81,7 +87,7 @@ int hbtp_create_input(hbtp_device *hbtp,
 	if (r)
 		goto fail;
 	for (size_t i = 0; i < count; i++) {
-		if (!params[i].active)
+		if (!params[i].active || hbtp_core_abs(params[i].code))
 			continue;
 		r = input_set_abs_params(&hbtp->input, params[i].code,
 					 params[i].minimum, params[i].maximum,

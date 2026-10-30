@@ -108,8 +108,10 @@ static int qcom_hbtp_selftest(void)
 	      "release every tracked slot and BTN_TOUCH");
 	count = input_fetch_events(&hbtp->input, events, ARRAY_SIZE(events));
 	check(hbtp_has_event(events, count, EV_MSC, HBTP_MSC_ACTIVE_BLOB, 1) &&
+		      hbtp_has_event(events, count, EV_ABS, ABS_MT_TRACKING_ID,
+				     -1) &&
 		      events[count - 1].type == EV_SYN,
-	      "publish the extended active-blob state in the frame");
+	      "publish the active-blob state and release tracking ids");
 	frame.num_touches = 1;
 	frame.touches[2] = (struct hbtp_input_touch){
 	    .active = true,
