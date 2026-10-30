@@ -556,13 +556,18 @@ static int base64_value(unsigned char c){
 }
 
 static bool base64_decode(const char*text,unsigned char*out,size_t capacity,size_t*length){
-	size_t used=0;
+	size_t used=0,digits=0,padding=0;
 	unsigned value=0,bits=0;
 	if(!text)return false;
 	for(;*text;text++){
 		int digit;
-		if(*text=='=')break;
+		if(*text=='='){
+			for(;*text=='=';text++)padding++;
+			if(*text||!digits||padding>2||(digits+padding)%4U)return false;
+			break;
+		}
 		if((digit=base64_value((unsigned char)*text))<0)return false;
+		digits++;
 		value=(value<<6)|(unsigned)digit;bits+=6;
 		if(bits>=8){
 			bits-=8;
@@ -571,7 +576,7 @@ static bool base64_decode(const char*text,unsigned char*out,size_t capacity,size
 			value&=(1U<<bits)-1U;
 		}
 	}
-	if(*text&&text[1])return false;
+	if(digits%4U==1U)return false;
 	*length=used;
 	return true;
 }
