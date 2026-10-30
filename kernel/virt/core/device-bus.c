@@ -184,9 +184,11 @@ static int open_validate(virt_bus_vm*vm,const virt_device_open*open){
 		(open->mmio_base&(vm->platform->page_size-1))||
 		(open->mmio_size&(vm->platform->page_size-1)))return EINVAL;
 	if(open->mmio_base+open->mmio_size<open->mmio_base)return EINVAL;
-	if(open->mmio_base<vm->platform->mmio_base||
+	/* A provider may leave the MMIO layout to the guest device tree; then
+	 * there is no aperture to place the window in. */
+	if(vm->platform->mmio_size&&(open->mmio_base<vm->platform->mmio_base||
 		open->mmio_base+open->mmio_size>
-			vm->platform->mmio_base+vm->platform->mmio_size)return EINVAL;
+			vm->platform->mmio_base+vm->platform->mmio_size))return EINVAL;
 	if(device_overlaps(open->mmio_base,open->mmio_size,vm->ram_base,vm->ram_size)||
 		device_overlaps(open->mmio_base,open->mmio_size,
 			vm->platform->gic.dist_base,vm->platform->gic.dist_size)||

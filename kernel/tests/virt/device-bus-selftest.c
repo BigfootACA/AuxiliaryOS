@@ -34,6 +34,23 @@ static bool check(bool ok,const char*message){
 	return ok;
 }
 
+static bool platform_int(const char*key,int64_t*value){
+	size_t len=0;
+	if(ipcbus_kproperty_get(VIRT_BUS_ROOT,"Platform",value_words,
+		sizeof(value_words),&len,NULL))return false;
+	return !ipcbus_view_int(ipcbus_view_get(
+		ipcbus_view_root(value_words,len,NULL),key),value);
+}
+
+/* A provider may leave the MMIO and interrupt layout to the guest DT. */
+static bool platform_gic_dist_size(int64_t*value){
+	size_t len=0;
+	if(ipcbus_kproperty_get(VIRT_BUS_ROOT,"Platform",value_words,
+		sizeof(value_words),&len,NULL))return false;
+	ipcbus_view gic=ipcbus_view_get(ipcbus_view_root(value_words,len,NULL),"irqchip");
+	return !ipcbus_view_int(ipcbus_view_get(gic,"dist-size"),value);
+}
+
 static ipcbus_view reply_view(void){
 	return ipcbus_view_root(reply_words,last_reply_len,NULL);
 }
@@ -247,6 +264,7 @@ static void registry_test(void){
 	devargs a;
 	uint64_t handle=0;
 	char first[80]="";
+	int64_t aperture=0,dist=0;
 	int r;
 	if(!check(setup(&v,"devreg"),"set up the registry VM"))return;
 	check(device_count(&v,first,sizeof(first))==0,"a new VM lists no device");
@@ -254,18 +272,22 @@ static void registry_test(void){
 	a.type="no-such-model";
 	check(add_device(&v,&a,NULL,NULL,0)==(-ENOTSUP),
 		"an unknown model type is refused");
-	a=args_default("outside");
-	a.base=(int64_t)DEV_APERTURE+0x02000000;
-	check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
-		"an interval outside the aperture is refused");
+	if(platform_int("mmio-size",&aperture)&&aperture>0){
+		a=args_default("outside");
+		a.base=(int64_t)DEV_APERTURE+0x02000000;
+		check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
+			"an interval outside the aperture is refused");
+	}
 	a=args_default("ram");
 	a.base=(int64_t)DEV_RAM_BASE;
 	check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
 		"an interval over RAM is refused");
-	a=args_default("gic");
-	a.base=0x08000000;
-	check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
-		"an interval over the irqchip is refused");
+	if(platform_gic_dist_size(&dist)&&dist>0){
+		a=args_default("gic");
+		a.base=0x08000000;
+		check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
+			"an interval over the irqchip is refused");
+	}
 	a=args_default("align");
 	a.base=(int64_t)DEV_APERTURE+1;
 	check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
