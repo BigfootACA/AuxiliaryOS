@@ -404,18 +404,21 @@ static int qcom_fastrpc_selftest(void)
 		  fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API) ==
 		      EOPNOTSUPP,
 	      "map remote invoke results without losing unsupported-API status");
-	uint32_t info_input, info_output;
+	uint32_t info_value, info_length, info_output;
 
 	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,
-					 &info_input, &info_output) &&
-		  info_input == sizeof(uint32_t) &&
+					 &info_value, &info_length,
+					 &info_output) &&
+		  info_value == FASTRPC_MAX_DSP_ATTRIBUTES - 1U &&
+		  info_length == sizeof(uint32_t) &&
 		  info_output == (FASTRPC_MAX_DSP_ATTRIBUTES - 1U) *
 					 sizeof(uint32_t),
 	      "size the DSP capability query as 256 words");
-	check(fastrpc_dsp_info_lengths(1, &info_input, &info_output) ==
-		      EINVAL &&
+	check(fastrpc_dsp_info_lengths(1, &info_value, &info_length,
+				       &info_output) == EINVAL &&
 		  fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES + 1U,
-					    &info_input, &info_output) ==
+					    &info_value, &info_length,
+					    &info_output) ==
 		      EINVAL,
 	      "reject DSP capability queries without an output word");
 	r = fastrpc_protocol_layout_init(&layout, payload, 2048U, scalars,

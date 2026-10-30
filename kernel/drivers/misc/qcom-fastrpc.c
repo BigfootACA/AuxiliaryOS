@@ -1393,7 +1393,7 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	struct fastrpc_ioctl_capability capability;
 	struct fastrpc_invoke_args args[2];
 	uint32_t *attributes = NULL;
-	uint32_t input_length, output_length;
+	uint32_t input_value, input_length, output_length;
 	int r;
 
 	if (!mm || mm_copy_from_user(mm, &capability, (uintn_t)value,
@@ -1401,7 +1401,7 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 		return EFAULT;
 	if (capability.attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES)
 		return EOVERFLOW;
-	r = fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,
+	r = fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES, &input_value,
 				     &input_length, &output_length);
 	if (r)
 		return r;
@@ -1409,7 +1409,7 @@ static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
 	if (!attributes)
 		return ENOMEM;
 	args[0] = (struct fastrpc_invoke_args){
-	    .ptr = (uintptr_t)&input_length,
+	    .ptr = (uintptr_t)&input_value,
 	    .length = sizeof(input_length),
 	    .fd = -1,
 	};

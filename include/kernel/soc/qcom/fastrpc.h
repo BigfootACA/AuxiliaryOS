@@ -168,12 +168,14 @@ static inline int fastrpc_remote_status(int32_t result)
 }
 
 static inline int fastrpc_dsp_info_lengths(uint32_t entries,
+					    uint32_t *input_value,
 					    uint32_t *input_length,
 					    uint32_t *output_length)
 {
-	if (!input_length || !output_length || entries < 2U ||
+	if (!input_value || !input_length || !output_length || entries < 2U ||
 	    entries > FASTRPC_MAX_DSP_ATTRIBUTES)
 		return EINVAL;
+	*input_value = entries - 1U;
 	*input_length = sizeof(uint32_t);
 	*output_length = (entries - 1U) * sizeof(uint32_t);
 	return 0;
