@@ -8,6 +8,7 @@
 #include<kernel/core/fdt.h>
 #include"../../../mm/numa/numa-private.h"
 #include"../../../mm/numa/discovery/numa-source-private.h"
+#include"../../../mm/numa/tables/numa-table-private.h"
 
 static bool first_usable_pages(uint64_t*base,size_t pages){
 	memory_map item;
@@ -167,6 +168,165 @@ static bool fixture_start(fdt storage,size_t bytes){
 	return true;
 }
 
+static void put_u32(void*p,uint32_t value){
+	memcpy(p,&value,sizeof(value));
+}
+
+static void put_u64(void*p,uint64_t value){
+	memcpy(p,&value,sizeof(value));
+}
+
+static uint8_t*acpi_fixture(const char signature[4],size_t size){
+	uint8_t*table=zalloc(size);
+	if(!table)return NULL;
+	memcpy(table,signature,4);
+	put_u32(table+4,(uint32_t)size);
+	return table;
+}
+
+static size_t srat_memory_entry(
+	uint8_t*table,size_t offset,uint32_t pxm,uint64_t base,uint64_t size,
+	uint32_t flags
+){
+	uint8_t*entry=table+offset;
+	entry[0]=1,entry[1]=40;
+	put_u32(entry+2,pxm);
+	put_u64(entry+8,base);
+	put_u64(entry+16,size);
+	put_u32(entry+28,flags);
+	return offset+40;
+}
+
+static size_t srat_gicc_entry(
+	uint8_t*table,size_t offset,uint32_t pxm,uint32_t uid,uint32_t flags
+){
+	uint8_t*entry=table+offset;
+	entry[0]=3,entry[1]=18;
+	put_u32(entry+2,pxm);
+	put_u32(entry+6,uid);
+	put_u32(entry+10,flags);
+	return offset+18;
+}
+
+static size_t srat_rintc_entry(
+	uint8_t*table,size_t offset,uint32_t pxm,uint32_t uid,uint32_t flags
+){
+	uint8_t*entry=table+offset;
+	entry[0]=7,entry[1]=20;
+	put_u32(entry+4,pxm);
+	put_u32(entry+8,uid);
+	put_u32(entry+12,flags);
+	return offset+20;
+}
+
+static void test_acpi_discovery(void){
+	size_t srat_size=48+2*40+18+20;
+	uint8_t*srat=acpi_fixture("SRAT",srat_size);
+	uint8_t*slit=acpi_fixture("SLIT",48);
+	numa_acpi_cpu_id_t ids[]={{.uid=4,.firmware_id=0x100},{.uid=5,.firmware_id=0x200}};
+	numa_builder_t*builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(srat&&slit&&builder,"allocate ACPI topology fixtures");
+	if(!srat||!slit||!builder)goto out;
+	size_t offset=srat_memory_entry(srat,48,1,0x20000000,0x08000000,1);
+	offset=srat_memory_entry(srat,offset,0,0x10000000,0x08000000,1);
+	offset=srat_gicc_entry(srat,offset,0,4,1);
+	offset=srat_rintc_entry(srat,offset,1,5,1);
+	check(offset==srat_size,"build complete SRAT entries");
+	put_u64(slit+36,2);
+	slit[44]=10,slit[45]=40,slit[46]=20,slit[47]=10;
+	check(!numa_srat_parse(srat,srat_size,ids,ARRAYLEN(ids),builder),
+		"parse SRAT memory and processor affinities");
+	check(builder->nr_memory==2&&builder->nr_cpu==2,
+		"SRAT retains all memory and CPU entries");
+	check(builder->cpu[0].firmware_id==0x100&&builder->cpu[1].firmware_id==0x200,
+		"MADT UIDs map to firmware CPU identities");
+	check(!numa_slit_parse(slit,48,builder),"parse a valid SLIT");
+	check(builder->nr_distance==2,"SLIT retains directed off-diagonal entries");
+	check(builder->distance[0].from==0&&builder->distance[0].to==1&&
+		builder->distance[0].distance==40,"SLIT preserves asymmetry");
+	numa_builder_abort(builder);
+	builder=NULL;
+	free(srat);
+	free(slit);
+
+	srat_size=48+4*40;
+	srat=acpi_fixture("SRAT",srat_size);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(srat&&builder,"allocate a four-node SRAT fixture");
+	if(!srat||!builder)goto out;
+	offset=48;
+	for(uint32_t node=0;node<4;node++)offset=srat_memory_entry(
+		srat,offset,node,0x10000000+node*0x10000000U,0x08000000,1
+	);
+	check(!numa_srat_parse(srat,srat_size,NULL,0,builder)&&
+		builder->nr_memory==4,"parse four-node SRAT ownership");
+	numa_builder_abort(builder);
+	builder=NULL;
+	free(srat);
+
+	srat=acpi_fixture("SRAT",88);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(srat&&builder,"allocate a disabled-affinity fixture");
+	if(!srat||!builder)goto out;
+	srat[48]=1,srat[49]=40;
+	put_u32(srat+48+28,0);
+	put_u32(srat+48+16,0x1000);
+	check(!numa_srat_parse(srat,88,NULL,0,builder),
+		"a disabled SRAT memory entry is valid");
+	check(builder->nr_memory==0,"disabled memory affinities are ignored");
+	numa_builder_abort(builder);
+	builder=NULL;
+	free(srat);
+
+	for(uint32_t flags=2;flags<=4;flags<<=1){
+		srat=acpi_fixture("SRAT",88);
+		builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+		check(srat&&builder,"allocate a special-memory SRAT fixture");
+		if(!srat||!builder)goto out;
+		srat_memory_entry(srat,48,0,0x10000000,0x08000000,1|flags);
+		check(!numa_srat_parse(srat,88,NULL,0,builder)&&
+			builder->nr_memory==1&&builder->memory[0].kind==
+			(flags==2?NUMA_RANGE_HOTPLUG:NUMA_RANGE_NONVOLATILE),
+			"SRAT preserves hotplug and nonvolatile memory kinds");
+		numa_builder_abort(builder);
+		builder=NULL;
+		free(srat);
+		srat=NULL;
+	}
+
+	srat=acpi_fixture("SRAT",64);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(srat&&builder,"allocate a malformed SRAT fixture");
+	if(!srat||!builder)goto out;
+	srat[48]=1,srat[49]=40;
+	check(numa_srat_parse(srat,64,NULL,0,builder)==EINVAL,
+		"subtable lengths cannot escape the SRAT");
+	numa_builder_abort(builder);
+	builder=NULL;
+	free(srat);
+
+	slit=acpi_fixture("SLIT",48);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(slit&&builder,"allocate an invalid-SLIT fixture");
+	if(!slit||!builder)goto out;
+	put_u64(slit+36,2);
+	slit[44]=20,slit[45]=40,slit[46]=20,slit[47]=10;
+	check(!numa_slit_parse(slit,48,builder)&&builder->nr_distance==0,
+		"an invalid SLIT is discarded without topology loss");
+	numa_builder_abort(builder);
+	builder=NULL;
+	put_u64(slit+36,NUMA_MAX_NODES+1U);
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(builder&&!numa_slit_parse(slit,48,builder)&&
+		builder->nr_distance==0,"an oversized SLIT uses distance fallback");
+	numa_builder_abort(builder);
+	builder=NULL;
+out:
+	numa_builder_abort(builder);
+	free(srat);
+	free(slit);
+}
+
 static void test_of_discovery(void){
 	size_t storage_size=8192;
 	fdt tree=zalloc(storage_size);
@@ -272,5 +432,6 @@ void test_numa(void){
 	test_sparse_and_distance();
 	test_rejection();
 	test_of_discovery();
+	test_acpi_discovery();
 	test_snapshot();
 }

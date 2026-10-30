@@ -5,6 +5,7 @@
 
 #include<stdint.h>
 #include<kernel/core/fdt.h>
+#include<kernel/firmware/acpi.h>
 #include<kernel/mm/numa.h>
 #include"../numa-private.h"
 
@@ -16,7 +17,6 @@ typedef struct numa_source_ops{
 }numa_source_ops_t;
 
 extern int numa_of_discover_tree(fdt tree,numa_builder_t**out);
-
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 

@@ -245,6 +245,7 @@ static int affinity_node_locked(
 		typeof(*builder->memory)*range=&builder->memory[i];
 		if(range->end<=start)continue;
 		if(range->start>=end)break;
+		if(range->kind!=NUMA_RANGE_AFFINITY)continue;
 		*covered=true;
 		if(nid==NUMA_NO_NODE)nid=(int)range->fw_nid;
 		else if(nid!=(int)range->fw_nid){

@@ -29,6 +29,7 @@ typedef enum numa_range_kind{
 	NUMA_RANGE_RESERVED,
 	NUMA_RANGE_AFFINITY,
 	NUMA_RANGE_HOTPLUG,
+	NUMA_RANGE_NONVOLATILE,
 }numa_range_kind_t;
 
 typedef struct numa_range{
