@@ -7,9 +7,53 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/socket.h>
+#include"../private.h"
 
 static unsigned failed,finished,cleaned;
 static coro_fd*input,*output;
+static coro_scope*cleanup_scope;
+static unsigned rejected;
+
+static int deadline_child(void*arg){
+	(void)arg;
+	int r=coro_sleep_until(CORO_NEVER);
+	return r<0&&(errno==ECANCELED||errno==ETIMEDOUT)?0:-EIO;
+}
+
+static void forbidden_waits(void*arg){
+	(void)arg;
+	unsigned events;
+	if(coro_wait_fd(input,EPOLLIN,CORO_NEVER,&events)==-1&&errno==EINVAL)rejected++;
+	if(coro_sleep_until(CORO_NEVER)==-1&&errno==EINVAL)rejected++;
+	if(coro_scope_join(cleanup_scope)==-1&&errno==EINVAL)rejected++;
+	coro_task*t=__coro_loop()->current;
+	if(!t->unlink&&!t->wait_object&&t->heap_index==SIZE_MAX)rejected++;
+}
+
+static int cleanup_waiter(void*arg){
+	(void)arg;
+	cleanup_scope=coro_scope_open(CORO_NEVER);
+	coro_cleanup*c;
+	if(!cleanup_scope||coro_cleanup_push(forbidden_waits,NULL,&c)<0)return -errno;
+	if(coro_cleanup_pop(c,1)<0||coro_scope_close(cleanup_scope)<0)return -errno;
+	return 0;
+}
+
+static int cancelled_reader(void*arg){
+	(void)arg;
+	char byte;
+	return coro_read(input,&byte,1,coro_now()+1000000)<0&&
+		(errno==ECANCELED||errno==ETIMEDOUT)?0:-EIO;
+}
+
+static int expired_join(void*arg){
+	(void)arg;
+	coro_scope*s=coro_scope_open(coro_now()+1000000);
+	if(!s||coro_spawn(s,NULL,deadline_child,NULL,NULL)<0)return -errno;
+	if(coro_scope_join(s)>=0||errno!=ETIMEDOUT)return -EIO;
+	coro_scope_close(s);
+	return 0;
+}
 
 static void check(int value,const char*name){
 	if(value)return;
@@ -78,6 +122,15 @@ static int root(void*arg){
 	int pair[2];
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,pair)<0)return -errno;
 	if(coro_fd_adopt(pair[0],&input)<0||coro_fd_adopt(pair[1],&output)<0)return -errno;
+	if(cleanup_waiter(NULL)<0||rejected!=4)return -EIO;
+	size_t baseline=__coro_loop()->stack_bytes;
+	for(unsigned i=0;i<100;i++){
+		s=coro_scope_open(CORO_NEVER);
+		if(!s||coro_spawn(s,NULL,cancelled_reader,NULL,NULL)<0||coro_yield()<0)return -errno;
+		coro_scope_cancel(s);
+		if(coro_scope_join(s)<0||coro_scope_close(s)<0)return -errno;
+	}
+	if(expired_join(NULL)<0||__coro_loop()->stack_bytes!=baseline||input->reader)return -EIO;
 	s=coro_scope_open(CORO_NEVER);
 	if(!s)return -errno;
 	check(coro_spawn(s,NULL,writer,NULL,NULL)==0,"spawn socket writer");

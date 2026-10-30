@@ -107,7 +107,7 @@ int coro_wait_fd(coro_fd*f,unsigned events,coro_deadline deadline,unsigned*ready
 	t->wait_object=f,t->unlink=fd_unlink;
 	r=__coro_fd_update(f);
 	if(!r)r=__coro_suspend(CORO_WAIT_FD,__coro_deadline(deadline));
-	if(t->unlink){int error=errno;fd_unlink(t);t->unlink=NULL;t->wait_object=NULL;errno=error;}
+	if(t->unlink){int error=errno;__coro_unlink(t,r<0?error:0);errno=error;}
 	if(!r&&ready)*ready=t->ready_events;
 done:;
 	int error=errno;

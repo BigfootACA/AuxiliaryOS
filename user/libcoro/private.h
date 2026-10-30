@@ -25,7 +25,7 @@ typedef struct coro_poller{
 	int(*control)(coro_loop*,int,int,unsigned,uint64_t);
 	int(*wait)(coro_loop*,struct epoll_event*,int,int);
 }coro_poller;
-enum coro_state{CORO_NEW,CORO_READY,CORO_RUNNING,CORO_WAITING,CORO_DONE};
+enum coro_state{CORO_NEW,CORO_READY,CORO_RUNNING,CORO_WAITING,CORO_WAKING,CORO_DONE};
 enum coro_wait{CORO_WAIT_NONE,CORO_WAIT_TIMER,CORO_WAIT_SCOPE,CORO_WAIT_FD,CORO_WAIT_QUEUE};
 
 struct coro_cleanup{
@@ -109,6 +109,7 @@ extern coro_loop*__coro_loop(void);
 extern int __coro_fail(int error);
 extern int __coro_suspend(enum coro_wait wait,coro_deadline deadline);
 extern void __coro_wake(coro_task*task,int error);
+extern void __coro_unlink(coro_task*task,int error);
 extern void __coro_cancel(coro_task*task);
 extern void __coro_fd_event(coro_loop*loop,uint64_t id,unsigned events);
 extern int __coro_fd_update(coro_fd*fd);
