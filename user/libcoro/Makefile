@@ -7,6 +7,7 @@ target-flags-user-libcoro.so += -Wl,-soname,libcoro.so
 target-user += $(O)/user/libcoro.stripped.so
 
 target-user-coro-selftest += $(O)/user/libcoro/tests/context.c.o
+target-user-coro-selftest += $(O)/user/libcoro/tests/altstack.c.o
 target-user-coro-selftest += $(O)/user/libcoro/tests/$(ARCH).S.o
 $(O)/user/coro-selftest.elf: $(target-user-coro-selftest) $(O)/user/libcoro.so
 coro-selftest: $(O)/user/coro-selftest.elf

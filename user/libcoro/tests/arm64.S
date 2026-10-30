@@ -39,4 +39,11 @@ coro_register_test:
 	add sp,sp,#160
 	ret
 .size coro_register_test,.-coro_register_test
+.globl coro_stack_fault
+.type coro_stack_fault,%function
+coro_stack_fault:
+	mov sp,x0
+	str xzr,[sp,#-16]!
+	brk #0
+.size coro_stack_fault,.-coro_stack_fault
 .section .note.GNU-stack,"",%progbits

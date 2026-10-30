@@ -42,4 +42,12 @@ coro_register_test:
 	pop %rbx
 	ret
 .size coro_register_test,.-coro_register_test
+.globl coro_stack_fault
+.type coro_stack_fault,@function
+coro_stack_fault:
+	endbr64
+	mov %rdi,%rsp
+	push %rax
+	ud2
+.size coro_stack_fault,.-coro_stack_fault
 .section .note.GNU-stack,"",@progbits

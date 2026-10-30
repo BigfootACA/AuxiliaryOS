@@ -5,6 +5,7 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 #include<stdint.h>
+#include<sys/types.h>
 typedef int sig_atomic_t;
 #define SIGHUP 1
 #define SIGINT 2
@@ -40,7 +41,7 @@ typedef int sig_atomic_t;
 #define SIG_DFL ((void(*)(int))0)
 #define SIG_IGN ((void(*)(int))1)
 #define SIG_ERR ((void(*)(int))-1)
-// sigaction flags as Linux numbers them; only SA_RESETHAND and SA_NODEFER are honoured
+// sigaction flags use Linux numbers.
 #define SA_NOCLDSTOP 0x00000001
 #define SA_NOCLDWAIT 0x00000002
 #define SA_SIGINFO   0x00000004
@@ -58,8 +59,42 @@ typedef struct sigset_t{
 #else
 typedef uint64_t sigset_t;
 #endif
+
+typedef struct __siginfo{
+	int32_t si_signo,si_errno,si_code;
+#if __SIZEOF_POINTER__==8
+	int32_t _pad;
+#endif
+	union{
+		uintptr_t si_addr;
+		struct{pid_t si_pid;uid_t si_uid;int si_status;};
+#if __SIZEOF_POINTER__==8
+		char _padding[112];
+#else
+		char _padding[116];
+#endif
+	};
+}siginfo_t;
+_Static_assert(sizeof(siginfo_t)==128,"siginfo ABI size mismatch");
+
+typedef struct{
+	void*ss_sp;
+	int ss_flags;
+	size_t ss_size;
+}stack_t;
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define SS_AUTODISARM (1U<<31)
+#define MINSIGSTKSZ 8192
+#define SIGSTKSZ 65536
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+
 struct sigaction{
-	void(*sa_handler)(int);
+	union{
+		void(*sa_handler)(int);
+		void(*sa_sigaction)(int,struct __siginfo*,void*);
+	};
 	uintptr_t sa_flags;
 	void(*sa_restorer)(void);
 	sigset_t sa_mask;
@@ -73,6 +108,7 @@ _Static_assert(sizeof(struct sigaction)==32,"AArch64 sigaction ABI size mismatch
 extern int kill(pid_t pid,int sig);
 extern void(*signal(int sig,void(*handler)(int)))(int);
 extern int sigaction(int sig,const struct sigaction*act,struct sigaction*old);
+extern int sigaltstack(const stack_t*stack,stack_t*old);
 extern int sigprocmask(int how,const sigset_t*set,sigset_t*old);
 extern int sigemptyset(sigset_t*set);
 extern int sigfillset(sigset_t*set);

@@ -1,4 +1,12 @@
 #include<signal.h>
+#include<errno.h>
+#include<syscall.h>
+
+int sigaltstack(const stack_t*stack,stack_t*old){
+	long r=syscall(132,(uintptr_t)stack,(uintptr_t)old,0,0,0,0);
+	if(r<0){errno=(int)-r;return -1;}
+	return 0;
+}
 
 char*strsignal(int sig){
 	static char*const descriptions[]={
