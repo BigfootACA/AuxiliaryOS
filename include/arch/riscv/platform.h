@@ -39,7 +39,7 @@ extern void cpu_wait(void);
 #define RISCV_PTE_G 32
 #define RISCV_PTE_A 64
 #define RISCV_PTE_D 128
-header_func void cpu_relax(void){asm volatile("pause");}
+header_func void cpu_relax(void){asm volatile(".4byte 0x0100000f":::"memory");}
 header_func void mem_barrier(void){asm volatile("fence rw,rw":::"memory");}
 header_func void cpu_wait_interrupt(void){asm volatile("wfi");}
 #endif

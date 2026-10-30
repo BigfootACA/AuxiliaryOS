@@ -22,7 +22,7 @@ SECTIONS {
 	DECL_SECTION_NORMAL_ALIGN(.setup.stack,setupstack,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.setup.heap,setupheap,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.symbols,symbols,0x1000)
-	. = ALIGN(0x1000);
+	.imagepad : { BYTE(0); . = ALIGN(0x1000); }
 	_kernel_end = .;
 	/DISCARD/ : { *(.comment .note .note.* .eh_frame .eh_frame_hdr) }
 	DECL_EMPTY_SECTION(.plt,"plt must be empty",*(.plt .plt.* .iplt .igot .igot.plt))

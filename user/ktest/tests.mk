@@ -6,13 +6,13 @@ $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.c.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fno-lto -Wno-error=stack-usage=4096 -c $< -o $@
+	$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fno-lto $(stack-warning-only) -c $< -o $@
 
 $(O)/user/ktests/obj/%.S.o: $(TOPDIR)/%.S $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.S.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -fno-lto -Wno-error=stack-usage=4096 -D_ASM_FILE -c $< -o $@
+	$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -fno-lto $(stack-warning-only) -D_ASM_FILE -c $< -o $@
 
 $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/string-selftest.c.o
 	@mkdir -p $(@D)
@@ -56,7 +56,9 @@ $(O)/user/ktests/kvm-test.o:  $(O)/user/ktests/obj/user/kvm-test/main.c.o $(O)/u
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=kvm_test_main --keep-global-symbol=kvm_test_main $@
+ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/kvm-test.o
+endif
 
 $(O)/user/ktests/devctl-selftest.o:  $(O)/user/ktests/obj/user/devctl/tests/selftest.c.o $(O)/user/ktests/obj/user/busctl/value.c.o
 	@mkdir -p $(@D)
@@ -78,7 +80,9 @@ $(O)/user/ktests/sve-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/sve-selft
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=sve_selftest_main --keep-global-symbol=sve_selftest_main $@
+ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/sve-selftest.o
+endif
 
 $(O)/user/ktests/portal-selftest.o:  $(O)/user/ktests/obj/user/portal/tests/selftest.c.o $(O)/user/ktests/obj/user/portal/protocol.c.o $(O)/user/ktests/obj/user/portal/server.c.o $(O)/user/ktests/obj/user/portal/window.c.o $(O)/user/ktests/obj/user/portal/adb.c.o $(O)/user/ktests/obj/user/portal/credentials.c.o $(O)/user/ktests/obj/user/portal/chooser.c.o $(O)/user/ktests/obj/user/file-manager/path.c.o $(O)/user/ktests/obj/user/desktop-shell/icons.c.o $(O)/user/ktests/obj/user/portal/tests/auth.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/notification/protocol.c.o $(O)/user/ktests/obj/user/notification/model.c.o $(O)/user/ktests/obj/user/notification/client.c.o $(O)/user/ktests/obj/user/notification/daemon.c.o $(O)/user/ktests/obj/user/notification/daemon-storage.c.o $(O)/user/ktests/obj/user/notification/window.c.o $(O)/user/ktests/obj/user/desktop-shell/icons.c.o
 	@mkdir -p $(@D)
@@ -273,8 +277,11 @@ $(O)/user/ktests/kvm-linux-test.o:  $(O)/user/ktests/obj/user/kvm-linux-test/mai
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=kvm_linux_test_main --keep-global-symbol=kvm_linux_test_main $@
+ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/kvm-linux-test.o
 ktests-libs += $(O)/libs/libfdt/builtin.a
+
+endif
 
 $(O)/user/ktests/sh-selftest.o:  $(O)/user/ktests/obj/user/sh/arithmetic.c.o $(O)/user/ktests/obj/user/sh/arguments.c.o $(O)/user/ktests/obj/user/sh/builtin_test.c.o $(O)/user/ktests/obj/user/sh/builtins.c.o $(O)/user/ktests/obj/user/sh/complete.c.o $(O)/user/ktests/obj/user/sh/eval.c.o $(O)/user/ktests/obj/user/sh/execute.c.o $(O)/user/ktests/obj/user/sh/expand.c.o $(O)/user/ktests/obj/user/sh/interactive.c.o $(O)/user/ktests/obj/user/sh/io.c.o $(O)/user/ktests/obj/user/sh/jobs.c.o $(O)/user/ktests/obj/user/sh/lexer.c.o $(O)/user/ktests/obj/user/sh/parser.c.o $(O)/user/ktests/obj/user/sh/parser_list.c.o $(O)/user/ktests/obj/user/sh/redir.c.o $(O)/user/ktests/obj/user/sh/state.c.o $(O)/user/ktests/obj/user/sh/tests/selftest.c.o
 	@mkdir -p $(@D)
@@ -662,3 +669,12 @@ $(O)/user/ktests/kexec-test.o:  $(O)/user/ktests/obj/user/kexec-test/main.c.o
 	@$(OBJCOPY) --redefine-sym main=kexec_test_main --keep-global-symbol=kexec_test_main $@
 ktests-aggregates += $(O)/user/ktests/kexec-test.o
 ktests-libs += $(O)/libs/libfdt/builtin.a
+
+ifeq ($(ARCH),x86_64)
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/x86-context.c.o
+endif
+
+ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
+$(ktests-aggregates): OBJCOPY += --globalize-symbol=main
+endif
+$(ktests-aggregates): $(TOPDIR)/user/ktest/tests.mk

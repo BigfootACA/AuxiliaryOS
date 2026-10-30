@@ -4,6 +4,7 @@
 #include<kernel/task/exec.h>
 
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
+	(void)execve;
 	user_context_exec(ctx,image->entry,image->stack);
 #if defined(HAVE_cpu_context_aarch64)
 	/* Linux execve enters EL0 with every general register zeroed; argc/argv

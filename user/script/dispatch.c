@@ -8,7 +8,9 @@ int script_selftest_main(int argc,char**argv);
 static const multicall_applet applets[]={
 	{"script",scriptd_main},
 	{"script-check",scriptd_main},
+#ifdef SCRIPT_NATIVE
 	{"script-ownership",script_ownership_main},
+#endif
 	{"script-selftest",script_selftest_main},
 	{NULL,NULL},
 };

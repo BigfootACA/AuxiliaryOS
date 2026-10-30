@@ -43,7 +43,7 @@ void cpu_send(void){
 		arch_sbi_call(call);
 	}
 }
-void cpu_wait(void){asm volatile("pause":::"memory");}
+void cpu_wait(void){asm volatile(".4byte 0x0100000f":::"memory");}
 cpu*arch_get_cpu_pointer(void){cpu*current;asm volatile("mv %0,tp":"=r"(current));return current;}
 void arch_set_cpu_pointer(cpu*c){asm volatile("mv tp,%0"::"r"(c):"memory");}
 void arch_enable_exceptions(void){arm_enable_exceptions();}

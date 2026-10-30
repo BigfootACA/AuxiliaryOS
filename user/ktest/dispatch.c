@@ -142,8 +142,10 @@ static const multicall_applet applets[]={
 	{"ipcbus-stress",ipcbus_stress_main},
 	{"kexec-test",kexec_test_main},
 	{"ktest",ktest_main},
+#if defined(__aarch64__)
 	{"kvm-linux-test",kvm_linux_test_main},
 	{"kvm-test",kvm_test_main},
+#endif
 	{"libc-string-selftest",libc_string_selftest_main},
 	{"libc-tz-selftest",libc_tz_selftest_main},
 	{"log-viewer-selftest",log_viewer_selftest_main},
@@ -160,7 +162,9 @@ static const multicall_applet applets[]={
 	{"settings-selftest",settings_selftest_main},
 	{"sh-selftest",sh_selftest_main},
 	{"sshd-session-test",sshd_session_test_main},
+#if defined(__aarch64__)
 	{"sve-selftest",sve_selftest_main},
+#endif
 	{"system-monitor-selftest",system_monitor_selftest_main},
 	{"tcp-mass-stress",tcp_mass_stress_main},
 	{"terminal-selftest",terminal_selftest_main},

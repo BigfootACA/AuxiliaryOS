@@ -200,7 +200,7 @@ static bool test_model_has(uint32_t id){
 
 static void test_queue(void){
 	notification_message message=test_message("First");
-	uint32_t first,replacement,transient;
+	uint32_t first=0,replacement=0,transient=0;
 	int timeout;
 	check(notification_model_init(&test_model,49)==0&&
 		notification_model_submit(&test_model,&message,100,&first)==0&&
@@ -240,7 +240,7 @@ static void test_queue(void){
 static void test_snapshot(void){
 	notification_message message=test_message("Older");
 	static notification_summary summaries[NOTIFICATION_SNAPSHOT_MAX];
-	uint32_t older,transient,other,newer;
+	uint32_t older=0,transient=0,other=0,newer=0;
 	size_t count;
 	message.timeout_ms=0;
 	strlcpy(message.icon,"terminal",sizeof(message.icon));
