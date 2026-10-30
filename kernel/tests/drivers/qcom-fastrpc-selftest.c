@@ -11,6 +11,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/soc/qcom/fastrpc.h>
 #include <kernel/task/fd.h>
+#include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 
 extern int fastrpc_test_context_lifetime(void);
@@ -164,11 +165,20 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture, bool restricted)
 static void fastrpc_fd_ownership_test(unsigned int *passed,
 				      unsigned int *failed)
 {
+	fd_table *original = task_current() ? task_current()->files : NULL;
 	file *owner = file_new();
 	file *foreign = file_new();
 	file *alias = file_new();
 	file *current;
 	int owner_fd = -1, alias_fd = -1;
+
+	if (task_current() && !task_current()->files) {
+		task_current()->files = fdtable_new();
+		if (!task_current()->files) {
+			(*failed)++;
+			goto out;
+		}
+	}
 
 #define fdcheck(_condition, _message)                                          \
 	do {                                                                   \
@@ -231,6 +241,10 @@ out:
 		file_unref(foreign);
 	if (alias)
 		file_unref(alias);
+	if (task_current() && task_current()->files != original) {
+		fdtable_unref(task_current()->files);
+		task_current()->files = original;
+	}
 #undef fdcheck
 }
 
@@ -516,9 +530,7 @@ static int qcom_fastrpc_selftest(void)
 			  array_size ==
 			      FASTRPC_MAX_ARGS *
 				  sizeof(struct fastrpc_invoke_args) &&
-			  !fastrpc_user_array_size(UINT32_MAX,
-						   sizeof(struct fastrpc_invoke_args),
-						   &array_size),
+			  !fastrpc_user_array_size(2, SIZE_MAX, &array_size),
 		      "reject overflowing invoke argument arrays");
 	check(!fastrpc_user_buffer_check(VIRT_USER_START, 16, -1) &&
 			  fastrpc_user_buffer_check(0, 0, -1) == 0 &&
