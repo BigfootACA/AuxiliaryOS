@@ -223,9 +223,15 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_namespace_create(bus,"app/other",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
 		conf_set_ns(bus,"app/editor","/app-only",ipcbus_value_int(43))==0,
 		"package namespaces can layer over user and system data");
-	check(conf_namespace_create(bus,"defaults/demo",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,true)==0&&
-		conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(9))==0,
-		"root populates a read-only defaults layer");
+	check(conf_namespace_create(bus,"defaults/demo",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(9))==0&&
+		conf_namespace_set_readonly(bus,"defaults/demo",true)==0,
+		"root populates a defaults layer before making it read-only");
+	check(conf_set_ns(bus,"defaults/demo","/theme",ipcbus_value_int(10))<0&&errno==EROFS&&
+		conf_delete_ns(bus,"defaults/demo","/theme")<0&&errno==EROFS&&
+		ns_mime(bus,"defaults/demo","text/plain","editor")<0&&errno==EROFS&&
+		ns_mode(bus,"defaults/demo","/theme",0600)<0&&errno==EROFS,
+		"read-only defaults reject root and MIME mutations");
 	check(conf_namespace_create(bus,"test/rouser",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,ro_parent,1,false)==0&&
 		ns_int(bus,"test/rouser","/theme",9),
 		"a runtime namespace reads through its defaults parent");

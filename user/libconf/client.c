@@ -252,6 +252,17 @@ int conf_namespace_delete(int bus,const char*name){
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
+int conf_namespace_set_readonly(int bus,const char*name,bool readonly){
+	ipcbus_value*args=ipcbus_value_map();
+	int r,saved;
+	if(!name||!args){if(args)ipcbus_value_free(args);errno=EINVAL;return -1;}
+	r=ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(!r)r=ipcbus_value_set(args,"readonly",ipcbus_value_bool(readonly));
+	if(r)errno=r,r=-1;
+	else r=conf_request_ns(bus,"SetReadonly",args,NULL,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
 static int namespace_channel_path(const char*name,char*path,size_t size){
 	static const char hex[]="0123456789abcdef";
 	size_t base=strlen(CONF_NAMESPACE_PATH_PREFIX),length;

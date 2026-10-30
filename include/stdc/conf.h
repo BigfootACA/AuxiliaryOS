@@ -90,6 +90,7 @@ extern int conf_namespace_register_client(int bus,pid_t pid,uid_t uid,const char
 extern int conf_namespace_unregister_client(int bus,pid_t pid,uid_t uid);
 extern int conf_namespace_create(int bus,const char*name,uid_t owner,gid_t gid,mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool readonly);
 extern int conf_namespace_delete(int bus,const char*name);
+extern int conf_namespace_set_readonly(int bus,const char*name,bool readonly);
 /* UP, LOST and HANGUP require a fresh read too. */
 extern bool conf_changed(const ipcbus_message*message,const char*prefix);
 extern bool conf_changed_ns(const ipcbus_message*message,const char*ns,const char*prefix);

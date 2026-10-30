@@ -53,7 +53,8 @@ static bool namespace_admin(const char*name){
 	return !strcmp(name,"ListNamespaces")||!strcmp(name,"GetNamespace")||
 		!strcmp(name,"CurrentNamespace")||!strcmp(name,"CreateNamespace")||
 		!strcmp(name,"DeleteNamespace")||!strcmp(name,"RegisterClient")||
-		!strcmp(name,"UnregisterClient")||!strcmp(name,"FlushNamespaces");
+		!strcmp(name,"UnregisterClient")||!strcmp(name,"FlushNamespaces")||
+		!strcmp(name,"SetReadonly");
 }
 
 static bool namespace_mutating(const char*name){
@@ -133,6 +134,15 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(confd_namespace_flush(registry)<0)return -errno;
 		return answer(call,ipcbus_value_null());
 	}
+	if(!strcmp(name,"SetReadonly")){
+		bool readonly;
+		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
+		field=ipcbus_view_get(m->value,"readonly");
+		if(!ipcbus_view_bool(field,&readonly))return -EINVAL;
+		if(confd_namespace_set_readonly(registry,target,m->uid,readonly)<0)return -errno;
+		if(confd_namespace_flush(registry)<0)return -errno;
+		return answer(call,ipcbus_value_null());
+	}
 	if(!strcmp(name,"CreateNamespace")){
 		const char*parents[CONF_NAMESPACE_PARENTS_MAX];
 		ipcbus_view list=ipcbus_view_get(m->value,"parents");
@@ -204,7 +214,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
 	store=ns->store;
 	store->uid=m->uid;store->gid=m->gid;
-	if(ns->read_only&&m->uid&&namespace_mutating(name))return -EROFS;
+	if(ns->read_only&&namespace_mutating(name))return -EROFS;
 	field=ipcbus_view_get(m->value,"tree");
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;
 	if(!strcmp(name,"GetMimeDefault")||!strcmp(name,"SetMimeDefault")||
@@ -323,6 +333,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"Load","Include","Save","Flush","Export","Import",
 		"ListNamespaces","GetNamespace","CurrentNamespace","CreateNamespace",
 		"DeleteNamespace","RegisterClient","UnregisterClient","FlushNamespaces",
+		"SetReadonly",
 	};
 	confd_server s={.store=store,.channel=-1};
 	confd_secrets secrets={0};

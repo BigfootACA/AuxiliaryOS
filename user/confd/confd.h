@@ -114,6 +114,7 @@ extern confd_namespace*confd_namespace_select(confd_namespace_registry*registry,
 extern confd_namespace*confd_namespace_authorize(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid,int access);
 extern confd_namespace*confd_namespace_create(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid,mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool read_only,bool builtin);
 extern int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid_t uid);
+extern int confd_namespace_set_readonly(confd_namespace_registry*registry,const char*name,uid_t uid,bool read_only);
 extern void confd_namespace_mark_dirty(confd_namespace*ns);
 extern confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
 extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name);

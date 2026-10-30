@@ -472,6 +472,16 @@ int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid
 	return 0;
 }
 
+int confd_namespace_set_readonly(confd_namespace_registry*registry,const char*name,uid_t uid,bool read_only){
+	confd_namespace*ns=confd_namespace_find(registry,name);
+	if(!ns){errno=ENOENT;return -1;}
+	if(uid&&uid!=ns->owner){errno=EACCES;return -1;}
+	if(ns->read_only==read_only)return 0;
+	ns->read_only=read_only;
+	registry->metadata_dirty=true;
+	return 0;
+}
+
 static int mkdir_private(const char*path){
 	struct stat st;
 	if(mkdir(path,0700)<0&&errno!=EEXIST)return -1;
