@@ -33,6 +33,23 @@ static pid_t orphan_heir_locked(task*t){
 
 static bool task_group_alive_locked(task*leader);
 
+bool task_is_single_threaded(task*self){
+	list*l;
+	bool single=true;
+	if(!self)return false;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t==self||t->tgid!=self->tgid)continue;
+		if(t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD){
+			single=false;
+			break;
+		}
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return single;
+}
+
 // t's process's leader, ended or not, sched_lock held: t itself when there is none to find
 static task*group_leader_locked(task*t){
 	list*l;

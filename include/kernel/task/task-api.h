@@ -64,6 +64,7 @@ extern int task_set_nice(task*t,int nice_value);
 extern int task_get_nice(task*t,int*out);
 extern uint64_t task_runtime_milliseconds(task*t);
 extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
+extern bool task_is_single_threaded(task*t);
 extern int task_detach(task*t);
 extern noreturn void task_exit(int code);
 extern noreturn void task_exit_group(int code);

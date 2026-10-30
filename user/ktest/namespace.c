@@ -224,6 +224,14 @@ static void test_time_isolation(void){
 	struct timespec before,after,child_time,realtime_child,coarse;
 	int fd,status;
 	pid_t pid;
+	pid=fork();
+	if(pid==0){
+		if(unshare(CLONE_NEWTIME|CLONE_NEWUTS))_exit(60);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"time: combine namespace creation in one transaction");
 	check(clock_gettime(CLOCK_MONOTONIC,&before)==0,"time: initial monotonic clock");
 	check(unshare(CLONE_NEWTIME)==0,"time: prepare namespace for children");
 	check(clock_gettime(CLOCK_MONOTONIC,&after)==0&&
