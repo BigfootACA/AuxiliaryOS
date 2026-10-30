@@ -16,6 +16,7 @@
 #define RETRY_MS 4000U
 #define MAX_ATTEMPTS 4U
 #define PROBE_MS 1000U
+#define DECLINE_MS 10000U
 #define RX_BURST 32U
 
 const struct sock_filter dhcp_reply_filter[]={
@@ -130,12 +131,15 @@ static int renew(dhcpd*d,dhcp_client*c,bool rebind){
 	return r;
 }
 
-static int decline(dhcpd*d,dhcp_client*c){
+static int decline(dhcpd*d,dhcp_client*c,uint64_t now){
 	(void)send_request(d,c,DHCP_DECLINE,c->offered,c->selected_server);
 	c->lease_valid=false;c->offered=0;c->selected_server=0;c->requested=0;
 	memset(&c->lease,0,sizeof(c->lease));
 	dhcp_arp_close(c);
-	return begin(d,c,false);
+	begin(d,c,false);
+	// let the server release the declined address before asking again
+	c->deadline=now+DECLINE_MS;
+	return 0;
 }
 
 static int installed(dhcpd*d,dhcp_client*c){
@@ -174,7 +178,7 @@ static int probe(dhcpd*d,dhcp_client*c,uint64_t now){
 	if((r=dhcp_arp_open(c)))goto retry;
 	if(now<c->probe_deadline)return 0;
 	if((r=dhcp_arp_check(c,c->lease.address_raw,&conflict)))goto retry;
-	if(conflict)return decline(d,c);
+	if(conflict)return decline(d,c,now);
 	if(c->probe_count<3){
 		if((r=dhcp_arp_probe(c,c->lease.address_raw)))goto retry;
 		c->probe_count++;

@@ -15,6 +15,7 @@
 static unsigned published;
 static char published_event[16];
 static int arp_open_error,arp_probe_error,arp_check_error;
+static bool arp_conflict;
 
 static uint16_t read_be16(const uint8_t*p){
 	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
@@ -910,6 +911,28 @@ static uint32_t filter_run(const uint8_t*ip,size_t length){
 	return 0;
 }
 
+static int test_decline_backoff(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	c.lease.server_raw=0xc0000201U;
+	c.offered=0xc000020aU;c.selected_server=0xc0000201U;
+	c.probing=true;c.probe_deadline=1000;
+	strlcpy(c.state,"probing",sizeof(c.state));
+	arp_conflict=true;
+	test_check(&r,dhcp_client_poll(&d,&c,5000)==0&&
+		!strcmp(c.state,"init")&&!c.lease_valid,
+		"restart discovery after declining a conflicted address");
+	test_check(&r,c.deadline==15000&&
+		dhcp_client_next_deadline(&c)==15000,
+		"wait ten seconds after sending a DHCP decline");
+	arp_conflict=false;
+	return (int)r.failed;
+}
+
 static int test_reply_filter(void){
 	static uint8_t packet[IPV4_HEADER+UDP_HEADER+8];
 	struct test_result r={0};
@@ -970,6 +993,7 @@ int test_dhcp_client(void){
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_probe_errors();
+	failed+=test_decline_backoff();
 	failed+=test_reply_filter();
 	failed+=test_request_wire();
 	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
@@ -987,6 +1011,8 @@ int dhcp_arp_probe(dhcp_client*c,uint32_t address){
 	(void)c;(void)address;return arp_probe_error;
 }
 int dhcp_arp_check(dhcp_client*c,uint32_t address,bool*conflict){
-	(void)c;(void)address;*conflict=false;return arp_check_error;
+	(void)c;(void)address;
+	*conflict=arp_conflict;
+	return arp_check_error;
 }
 void dhcp_arp_close(dhcp_client*c){(void)c;c->arp_socket=-1;}
