@@ -24,19 +24,7 @@
 #define CLD_TRAPPED   4
 #define CLD_STOPPED   5
 #define CLD_CONTINUED 6
-#ifndef _SIGINFO_T
-#define _SIGINFO_T
-typedef struct siginfo_t{
-	int si_signo;
-	int si_errno;
-	int si_code;
-	int _siginfo_pad;
-	union{
-		struct{int si_pid;int si_uid;int si_status;}child;
-		char _siginfo_pad_bytes[112];
-	};
-}siginfo_t;
-#endif
+typedef struct __siginfo siginfo_t;
 #define WIFEXITED(s)   (((s)&0x7f)==0)
 #define WEXITSTATUS(s) (((s)>>8)&0xff)
 #define WIFSIGNALED(s) (((s)&0x7f)!=0&&((s)&0x7f)!=0x7f)

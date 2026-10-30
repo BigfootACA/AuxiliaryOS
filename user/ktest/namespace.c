@@ -213,10 +213,10 @@ static void test_waitid(void){
 		check(waitid(P_PIDFD,pidfd,&si,WEXITED|WNOWAIT)==0,
 			"waitid: P_PIDFD reports an exited child");
 		check(si.si_signo==SIGCHLD&&si.si_code==CLD_EXITED&&
-			si.child.si_pid==pid&&si.child.si_status==7,
+			si.si_pid==pid&&si.si_status==7,
 			"waitid: siginfo carries the exit status");
 		check(waitid(P_PIDFD,pidfd,&si,WEXITED)==0&&
-			si.child.si_status==7,
+			si.si_status==7,
 			"waitid: WNOWAIT leaves the child waitable");
 		check(waitid(P_PIDFD,pidfd,&si,WEXITED)==-1&&errno==ECHILD,
 			"waitid: a reaped pidfd target is gone");
@@ -228,7 +228,7 @@ static void test_waitid(void){
 		_exit(0);
 	}
 	check(pid>0&&waitid(P_PID,pid,&si,WSTOPPED)==0&&
-		si.si_code==CLD_STOPPED&&si.child.si_status==SIGSTOP,
+		si.si_code==CLD_STOPPED&&si.si_status==SIGSTOP,
 		"waitid: WSTOPPED reports a job-control stop");
 	check(kill(pid,SIGCONT)==0,"waitid: continue the stopped child");
 	check(waitid(P_PID,pid,&si,WCONTINUED)==0&&
