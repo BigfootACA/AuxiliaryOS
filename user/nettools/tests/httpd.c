@@ -1059,6 +1059,12 @@ static void test_bad_requests(void){
 		"Connection: close\r\n\r\n";
 	check(raw_request_endpoint(nul_header,sizeof(nul_header)-1,false,&response_a)==0&&
 		response_a.status==400,"NUL bytes in header blocks are rejected");
+	static const char nul_chunk[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1;x\0y\r\nA\r\n0\r\n\r\n";
+	check(raw_request_endpoint(nul_chunk,sizeof(nul_chunk)-1,false,&response_a)==0&&
+		response_a.status==400,"NUL bytes in chunk extensions are rejected");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
 		"Content-Length: +4\r\nConnection: close\r\n\r\n",false,&response_a)==0&&

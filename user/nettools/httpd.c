@@ -139,10 +139,14 @@ static bool path_valid(const char*path){
 	return true;
 }
 
+static bool token_character(unsigned char c){
+	return c&&(isalnum(c)||strchr("!#$%&'*+-.^_`|~",c));
+}
+
 static bool header_valid(const char*name,const char*value){
 	if(!name||!*name||strlen(name)>=HTTPD_MAX_TOKEN)return false;
 	for(const unsigned char*p=(const unsigned char*)name;*p;p++)
-		if(!isalnum(*p)&&!strchr("!#$%&'*+-.^_`|~",*p))return false;
+		if(!token_character(*p))return false;
 	if(!value||strlen(value)>=HTTPD_MAX_PATH)return false;
 	for(const unsigned char*p=(const unsigned char*)value;*p;p++)
 		if(*p=='\r'||*p=='\n'||*p==0)return false;
@@ -1533,7 +1537,7 @@ static int connection_parse_header(httpd_connection*connection,httpd_server*serv
 static bool token_bytes(const unsigned char*text,size_t length){
 	if(!length)return false;
 	for(size_t i=0;i<length;i++)
-		if(!isalnum(text[i])&&!strchr("!#$%&'*+-.^_`|~",text[i]))return false;
+		if(!token_character(text[i]))return false;
 	return true;
 }
 
@@ -1544,7 +1548,7 @@ static bool chunk_extensions_valid(const unsigned char*text,size_t length){
 		if(at>=length||text[at++]!=';')return false;
 		while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
 		size_t start=at;
-		while(at<length&&(isalnum(text[at])||strchr("!#$%&'*+-.^_`|~",text[at])))at++;
+		while(at<length&&token_character(text[at]))at++;
 		if(!token_bytes(text+start,at-start))return false;
 		while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
 		if(at<length&&text[at]=='='){
@@ -1562,7 +1566,7 @@ static bool chunk_extensions_valid(const unsigned char*text,size_t length){
 				if(!closed)return false;
 			}else{
 				start=at;
-				while(at<length&&(isalnum(text[at])||strchr("!#$%&'*+-.^_`|~",text[at])))at++;
+				while(at<length&&token_character(text[at]))at++;
 				if(!token_bytes(text+start,at-start))return false;
 			}
 			while(at<length&&(text[at]==' '||text[at]=='\t'))at++;
