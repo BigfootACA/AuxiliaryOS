@@ -39,7 +39,6 @@ static int fork_child_entry(void*arg){
 	return 0;
 }
 
-#define CLONE_VM             0x00000100UL
 #define CLONE_VFORK          0x00004000UL
 #define CLONE_FILES          0x00000400UL
 #define CLONE_SIGHAND        0x00000800UL

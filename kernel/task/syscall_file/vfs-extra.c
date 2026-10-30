@@ -104,58 +104,6 @@ static intn_t sys_truncate(
 	return r==0?0:-r;
 }
 
-static intn_t sys_fchdir(
-	uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
-){
-	task*t=task_current();
-	file*dir,*old;
-	int r;
-	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	if(!t)return -ESRCH;
-	if(!(dir=fd_get((int)fd)))return -EBADF;
-	if(dir->type!=FILE_FOLDER){
-		file_unref(dir);
-		return -ENOTDIR;
-	}
-	if((r=file_permission(dir,PERM_EXEC|PERM_CHDIR))!=0){
-		file_unref(dir);
-		return -r;
-	}
-	old=t->cwd,t->cwd=dir;
-	if(old)file_unref(old);
-	return 0;
-}
-
-static intn_t sys_chroot(
-	uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
-){
-	char name[FILE_PATH_MAX];
-	file*base=NULL,*dir=NULL,*old;
-	task*t=task_current();
-	mm_struct*mm=syscall_file_mm();
-	int r;
-	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	if(!t||!mm)return -EFAULT;
-	if(mm_copy_str_from_user(mm,name,path,sizeof(name)))return -EFAULT;
-	if((r=syscall_file_dirfd_base((uintn_t)(intn_t)AT_FDCWD,name,&base)))
-		return -r;
-	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
-	file_unref(base);
-	if(r)return -r;
-	if(dir->type!=FILE_FOLDER)r=ENOTDIR;
-	else if((r=file_permission(dir,PERM_EXEC))!=0){
-		file_unref(dir);
-		return -r;
-	}
-	if(r){
-		file_unref(dir);
-		return -r;
-	}
-	old=t->root,t->root=dir;
-	if(old)file_unref(old);
-	return 0;
-}
-
 static intn_t sys_utimensat(
 	uintn_t dirfd,uintn_t path,uintn_t times,uintn_t flags,
 	uintn_t a4,uintn_t a5
@@ -648,8 +596,6 @@ static intn_t sys_open_by_handle_at(
 }
 
 REGISTER_SYSCALL(truncate,SYS_truncate,"truncate",sys_truncate);
-REGISTER_SYSCALL(fchdir,SYS_fchdir,"fchdir",sys_fchdir);
-REGISTER_SYSCALL(chroot,SYS_chroot,"chroot",sys_chroot);
 REGISTER_SYSCALL(utimensat,SYS_utimensat,"utimensat",sys_utimensat);
 REGISTER_SYSCALL(utimensat_time64,SYS_utimensat_time64,"utimensat_time64",sys_utimensat);
 REGISTER_SYSCALL(renameat2,SYS_renameat2,"renameat2",sys_renameat2);
