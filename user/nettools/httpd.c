@@ -59,7 +59,7 @@ struct httpd_connection{
 	uint64_t header_deadline,body_deadline,keepalive_deadline,write_deadline;
 	unsigned char*output;
 	size_t output_offset,output_length,output_capacity;
-	size_t body_sent;
+	size_t body_sent,request_count;
 	bool eof,chunked_input;
 };
 
@@ -67,7 +67,7 @@ struct httpd_server{
 	int bus,subscription,listeners[HTTPD_MAX_LISTENERS];
 	size_t listener_count;
 	httpd_config*config;
-	uint64_t reconnect_at;
+	uint64_t reconnect_at,accept_pause_until;
 	unsigned reconnect_delay;
 	unsigned script_workers;
 	httpd_auth_client*auth_clients;
@@ -412,6 +412,8 @@ httpd_config*httpd_config_load(int bus){
 	if(!(config=calloc(1,sizeof(*config))))return NULL;
 	config->refs=1;
 	config->max_connections=HTTPD_DEFAULT_CONNECTIONS;
+	config->max_address_connections=HTTPD_DEFAULT_ADDRESS_CONNECTIONS;
+	config->max_requests=HTTPD_DEFAULT_REQUESTS;
 	config->max_request=HTTPD_DEFAULT_REQUEST;
 	config->max_body=HTTPD_DEFAULT_BODY;
 	config->max_header=HTTPD_DEFAULT_HEADER;
@@ -429,6 +431,9 @@ httpd_config*httpd_config_load(int bus){
 	}
 	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;goto fail;}
 	config->max_connections=(size_t)map_uint(value,"max_connections",config->max_connections);
+	config->max_address_connections=(size_t)map_uint(value,"max_connections_per_address",
+		config->max_address_connections);
+	config->max_requests=(size_t)map_uint(value,"max_requests_per_connection",config->max_requests);
 	config->max_request=(size_t)map_uint(value,"max_request_bytes",config->max_request);
 	config->max_body=(size_t)map_uint(value,"max_body_bytes",config->max_body);
 	config->max_header=(size_t)map_uint(value,"header_bytes",config->max_header);
@@ -441,6 +446,7 @@ httpd_config*httpd_config_load(int bus){
 	config->keepalive_ms=map_uint(value,"keepalive_timeout_ms",config->keepalive_ms);
 	config->write_timeout_ms=map_uint(value,"write_timeout_ms",config->write_timeout_ms);
 	if(!config->max_connections||config->max_connections>HTTPD_MAX_CONNECTIONS||
+		!config->max_address_connections||!config->max_requests||
 		!config->max_request||!config->max_body||!config->max_header||
 		!config->max_metadata||!config->max_chunks||!config->max_trailers||
 		config->max_request>SIZE_MAX-config->max_header||
@@ -1685,7 +1691,7 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 		memmove(connection->input,connection->input+connection->input_offset,
 			connection->input_length);
 	connection->input_offset=0;
-	connection->body_used=connection->body_expected=connection->chunk_left=connection->chunk_total=0;
+		connection->body_used=connection->body_expected=connection->chunk_left=connection->chunk_total=0;
 	connection->chunked_input=false;connection->eof=false;
 	connection->active_route=NULL;
 	connection->state=CONN_HEADER;
@@ -1734,6 +1740,10 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 			if(connection->output_length)continue;
 			connection->body_sent=response->body_length;
 			if(response->close||!connection->request.keepalive){connection->state=CONN_CLOSE;return true;}
+			connection->request_count++;
+			if(connection->request_count>=connection->config->max_requests){
+				connection->state=CONN_CLOSE;return true;
+			}
 			connection_finish(connection,server);
 			if(connection->input_offset<connection->input_length){
 				int advanced=connection_advance(connection,server);
@@ -1885,7 +1895,11 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 		return NULL;
 	}
 	int fd=accept(listener,NULL,NULL),flags;
-	if(fd<0)return NULL;
+	if(fd<0){
+		if(errno==EMFILE||errno==ENFILE)
+			server->accept_pause_until=monotonic_ms()+1000U;
+		return NULL;
+	}
 	if((flags=fcntl(fd,F_GETFL))<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0||
 		fcntl(fd,F_SETFD,FD_CLOEXEC)<0){close(fd);return NULL;}
 	httpd_connection*connection=calloc(1,sizeof(*connection));
@@ -1897,6 +1911,14 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 	connection_remote(fd,connection->client,sizeof(connection->client),
 		connection->remote,sizeof(connection->remote));
 	return connection;
+}
+
+static size_t address_connections(httpd_connection*const*connections,size_t count,
+	const char*address){
+	size_t used=0;
+	for(size_t i=0;i<count;i++)
+		if(!strcmp(connections[i]->client,address))used++;
+	return used;
 }
 
 static uint64_t connection_deadline(const httpd_connection*connection){
@@ -1962,8 +1984,12 @@ static int httpd_loop(httpd_server*server){
 		}
 		if(server->dirty&&server->bus>=0)server_reload(server);
 		size_t polled=0;
+		uint64_t loop_now=monotonic_ms();
+		if(server->accept_pause_until&&loop_now>=server->accept_pause_until)
+			server->accept_pause_until=0;
 		for(size_t i=0;i<server->listener_count&&
-			connection_count<server->config->max_connections;i++){
+			connection_count<server->config->max_connections&&
+			(!server->accept_pause_until||loop_now>=server->accept_pause_until);i++){
 			pollfd[polled]=(struct pollfd){.fd=server->listeners[i],.events=POLLIN};
 			polled++;
 		}
@@ -1986,6 +2012,7 @@ static int httpd_loop(httpd_server*server){
 		uint64_t deadline=0,now=monotonic_ms();
 		if(server->bus>=0&&bus_timeout>=0)deadline_min(now+(uint64_t)bus_timeout,&deadline);
 		deadline_min(server->reconnect_at,&deadline);
+		deadline_min(server->accept_pause_until,&deadline);
 		for(size_t i=0;i<connection_count;i++)deadline_min(connection_deadline(connections[i]),&deadline);
 		if(!timer_arm(timer,deadline)){
 			aux_log(AUX_LOG_ERR,"httpd","timerfd_settime: %s",strerror(errno));break;
@@ -2009,6 +2036,12 @@ static int httpd_loop(httpd_server*server){
 				if(!connection)break;
 				if(connection_count>=HTTPD_MAX_CONNECTIONS){
 					connection_close(connection);break;
+				}
+				if(address_connections(connections,connection_count,connection->client)>=
+					server->config->max_address_connections){
+					connection_close(connection);
+					server->accept_pause_until=monotonic_ms()+100U;
+					break;
 				}
 				connections[connection_count++]=connection;
 			}

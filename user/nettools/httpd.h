@@ -28,6 +28,8 @@
 #define HTTPD_MAX_METHODS 16U
 #define HTTPD_MAX_AUTH 64U
 #define HTTPD_DEFAULT_CONNECTIONS 16U
+#define HTTPD_DEFAULT_ADDRESS_CONNECTIONS 4U
+#define HTTPD_DEFAULT_REQUESTS 100U
 #define HTTPD_DEFAULT_REQUEST 1048576U
 #define HTTPD_DEFAULT_BODY 1048576U
 #define HTTPD_DEFAULT_HEADER 16384U
@@ -107,7 +109,8 @@ typedef struct httpd_config{
 	httpd_auth auth;
 	gui_mime_database mime;
 	bool have_mime;
-	size_t max_connections,max_request,max_body,max_header,max_metadata;
+	size_t max_connections,max_address_connections,max_requests;
+	size_t max_request,max_body,max_header,max_metadata;
 	size_t max_chunks,max_trailers,max_response,header_count;
 	uint64_t timeout_ms,keepalive_ms,write_timeout_ms;
 }httpd_config;

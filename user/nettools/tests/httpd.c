@@ -172,7 +172,8 @@ static ipcbus_value*config_value(bool extra){
 			!map_set(routes,"live",value))return NULL;
 	}
 	if(!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
-		!map_integer(root,"max_connections",8)||
+		!map_integer(root,"max_connections",16)||
+		!map_integer(root,"max_connections_per_address",8)||
 		!map_integer(root,"max_body_bytes",1024)||
 		!map_integer(root,"header_bytes",1024)||
 		!map_integer(root,"header_count",16)||
@@ -258,6 +259,16 @@ static bool config_basic_secret(int bus){
 fail:
 	ipcbus_value_free(root);
 	return false;
+}
+
+static bool config_connection_limits(int bus){
+	ipcbus_value*root=config_value(false);
+	if(!root)return false;
+	if(!map_integer(root,"max_connections_per_address",1)||
+		!map_integer(root,"max_requests_per_connection",1)){
+		ipcbus_value_free(root);return false;
+	}
+	return config_publish(bus,root);
 }
 
 static bool make_test_secret(int bus){
@@ -985,6 +996,43 @@ static void test_body_preflight(void){
 	if(fd>=0)close(fd);
 }
 
+static void test_connection_limits(int bus){
+	check(config_connection_limits(bus),"publish connection request limits");
+	usleep(500000);
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	bool first=fd>=0&&exchange(fd,"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n",
+		false,&response_a)==0&&response_a.status==200;
+	bool reused=first&&exchange(fd,"GET /static/index.html HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",false,&response_b)==0;
+	check(first&&!reused,"maximum requests per connection is enforced");
+	if(fd>=0)close(fd);
+	usleep(200000);
+	int occupied=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	usleep(200000);
+	int blocked=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	static const char request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	bool rejected=blocked>=0&&send_all(blocked,request,sizeof(request)-1);
+	uint64_t deadline=now_ms()+2000;
+	while(rejected){
+		uint64_t now=now_ms();
+		struct pollfd event={.fd=blocked,.events=POLLIN|POLLHUP};
+		int ready=poll(&event,1,now>=deadline?0:(int)(deadline-now));
+		if(ready<0&&errno==EINTR)continue;
+		if(ready<=0){rejected=false;break;}
+		char byte;
+		ssize_t got=recv(blocked,&byte,1,MSG_DONTWAIT);
+		if(!got||(got<0&&(errno==ECONNRESET||errno==ENOTCONN)))break;
+		if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))continue;
+		rejected=false;
+	}
+	check(occupied>=0&&rejected,"per-address connection limit is enforced");
+	if(blocked>=0)close(blocked);
+	if(occupied>=0)close(occupied);
+	check(config_with_extra(bus,false),"restore connection policy");
+	usleep(500000);
+}
+
 static void test_auth_inheritance(int bus){
 	static const char *static_auth=
 		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -1215,6 +1263,7 @@ int main(void){
 			test_slowloris();
 			test_bad_requests();
 			test_body_preflight();
+			test_connection_limits(bus);
 			test_limits_and_permissions();
 			test_auth_inheritance(bus);
 			test_concurrency();
