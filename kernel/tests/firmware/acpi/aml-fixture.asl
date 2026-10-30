@@ -1,6 +1,7 @@
 /*
  * Controlled AML fixture for the ACPICA input interpreter self test.
- * Keep this as one DSDT per file and compile it with the pinned iASL.
+ * Keep this as one DSDT per file and regenerate the C fixture with
+ * utils/regen-acpi-fixture.sh.
  */
 DefinitionBlock ("aml-fixture.aml", "DSDT", 2, "AUXOS ", "ACPITEST", 1)
 {

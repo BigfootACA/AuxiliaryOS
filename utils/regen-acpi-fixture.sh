@@ -4,7 +4,7 @@
 set -eu
 TOPDIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 IASL=${IASL:-$(command -v iasl || true)}
-if [ -z "$IASL" ]||[ ! -x "$IASL" ];then
+if [ -z "$IASL" ] || [ ! -x "$IASL" ]; then
 	echo "iasl not found; install acpica-tools or set IASL=/path/to/iasl" >&2
 	exit 1
 fi

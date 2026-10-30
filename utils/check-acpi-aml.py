@@ -5,6 +5,7 @@
 import argparse
 import pathlib
 import re
+import shutil
 import subprocess
 import zlib
 
@@ -12,17 +13,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACPICA_BIN = ROOT / "libs/acpica/upstream/generate/unix/bin"
 
 
+def default_tool(name):
+    host = shutil.which(name)
+    return pathlib.Path(host) if host else ACPICA_BIN / name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--iasl", type=pathlib.Path, default=ACPICA_BIN / "iasl")
-    parser.add_argument("--acpiexec", type=pathlib.Path, default=ACPICA_BIN / "acpiexec")
+    parser.add_argument("--iasl", type=pathlib.Path, default=default_tool("iasl"))
+    parser.add_argument("--acpiexec", type=pathlib.Path, default=default_tool("acpiexec"))
     args = parser.parse_args()
     for tool in (args.iasl, args.acpiexec):
         if not tool.is_file():
             parser.error(
-                f"{tool} is missing; run make -C libs/acpica/upstream iasl acpiexec"
+                f"{tool} is missing; install acpica-tools or pass --iasl/--acpiexec"
             )
     lines = args.log.read_bytes().replace(b"\r", b"").splitlines()
     payload = bytearray()
