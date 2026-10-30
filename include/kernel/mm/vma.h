@@ -33,6 +33,7 @@ extern "C"{
 #endif
 typedef struct vm_area vm_area;
 typedef struct mm_struct mm_struct;
+typedef struct mempolicy mempolicy_t;
 struct mm_notifier;
 
 // where a user process lives, the whole of the TTBR0 half
@@ -121,6 +122,8 @@ struct vm_area{
 	file*backing;
 	off_t offset;
 	mm_pinned_region*pinned;
+	// NULL inherits the task's default policy
+	mempolicy_t*mempolicy;
 };
 #define HAVE_vm_area
 
@@ -128,6 +131,8 @@ struct vm_area{
 struct mm_struct{
 	/* Linkage in the address-space registry used for mapping invalidation. */
 	list registry;
+	/* Stable order for operations that must lock several address spaces. */
+	uint64_t id;
 	/*
 	 * The TTBR0 root, a kernel pointer; the hardware gets its physical
 	 * form. Declared through an incomplete struct so that a caller does
@@ -219,6 +224,7 @@ extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
 
 // kernel/mm/vma.c: map one page of a region, used by the fault handler
 extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);
+extern int mm_populate_user(mm_struct*mm,uintn_t addr);
 
 /*
  * kernel/mm/vma.c: copy bytes into a user region, allocating pages as it
@@ -300,6 +306,12 @@ extern size_t mm_mapped_pages(mm_struct*mm);
 
 // move one exclusive user mapping to another physical page
 extern int mm_migrate_user_page(mm_struct*mm,uintn_t addr);
+extern int mm_migrate_user_page_to(
+	mm_struct*mm,uintn_t addr,int nid,bool allow_shared
+);
+extern int mm_snapshot_refs(mm_struct***out,size_t*count);
+extern int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate);
+extern int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid);
 
 #if defined(HAVE_file)
 typedef bool(*mm_file_mapping_match_fn)(const file*fo,const void*data);

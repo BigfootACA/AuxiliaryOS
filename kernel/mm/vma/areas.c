@@ -15,6 +15,7 @@
 static spinlock mm_ref_lock=spinlock_initiator;
 static spinlock mm_registry_lock=spinlock_initiator;
 static list*mm_registry;
+static uint64_t mm_id_next;
 
 static mm_struct*mm_registry_get_from_locked(list*l){
 	for(;l;l=list_next(l)){
@@ -22,6 +23,46 @@ static mm_struct*mm_registry_get_from_locked(list*l){
 		if(mm_ref(mm))return mm;
 	}
 	return NULL;
+}
+
+int mm_snapshot_refs(mm_struct***out,size_t*count){
+	mm_struct**items;
+	size_t capacity,n=0;
+	if(!out||!count)RET(EINVAL);
+	*out=NULL,*count=0;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		spinlock_lock(&mm_registry_lock);
+		capacity=0;
+		for(list*l=list_first(mm_registry);l;l=list_next(l))capacity++;
+		spinlock_unlock(&mm_registry_lock);
+		if(!capacity)return 0;
+		if(capacity>SIZE_MAX/sizeof(*items))RET(EOVERFLOW);
+		if(!(items=malloc(capacity*sizeof(*items))))RET(ENOMEM);
+		bool overflow=false;
+		spinlock_lock(&mm_registry_lock);
+		for(list*l=list_first(mm_registry);l;l=list_next(l)){
+			mm_struct*mm=container_of(l,mm_struct,registry);
+			if(n==capacity){overflow=true;break;}
+			if(mm_ref(mm))items[n++]=mm;
+		}
+		spinlock_unlock(&mm_registry_lock);
+		if(!overflow){
+			for(size_t i=1;i<n;i++){
+				mm_struct*item=items[i];
+				size_t j=i;
+				while(j&&items[j-1]->id>item->id){
+					items[j]=items[j-1];
+					j--;
+				}
+				items[j]=item;
+			}
+			*out=items,*count=n;
+			return 0;
+		}
+		while(n)mm_unref(items[--n]);
+		free(items);
+	}
+	RET(EAGAIN);
 }
 
 /* mm->lock is a spinlock, so growing a slab here must never reclaim or sleep. */
@@ -159,6 +200,7 @@ mm_struct*mm_new(void){
 	mm_struct*mm;
 	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
 	mm->lock=(spinlock)spinlock_initiator;
+	mm->id=__atomic_add_fetch(&mm_id_next,1,__ATOMIC_RELAXED);
 	mm->refcnt=1;
 	mm->object_refs=1;
 	if(unlikely(!(mm->root=mmu_alloc_tbl()))){
@@ -279,6 +321,7 @@ static void free_area(mm_struct*mm,vm_area*a){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);
 	if(a->backing)file_unref(a->backing);
+	mempolicy_put(a->mempolicy);
 	mm_pinned_unref(a->pinned);
 	free(a);
 }
@@ -585,6 +628,7 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared)
 			tail->prot=a->prot;
 			tail->flags=a->flags;
 			tail->backing=a->backing?file_ref(a->backing):NULL;
+			tail->mempolicy=mempolicy_ref(a->mempolicy);
 			tail->pinned=mm_pinned_ref(a->pinned);
 			tail->offset=a->offset+(off_t)(end-a->start);
 			// release only the pages the hole covers

@@ -23,6 +23,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/mm/cache.h>
 
 typedef struct shmem_object{
@@ -34,6 +35,7 @@ typedef struct shmem_object{
 	void*uncached;
 	// SHMEM_SEAL_*, under lock, only ever added to
 	unsigned seals;
+	mempolicy_t*mempolicy;
 }shmem_object;
 
 static const file_operations shmem_file_ops;
@@ -46,6 +48,58 @@ static shmem_object*shmem_file_object(const file*fo){
 
 bool shmem_file_is(const file*fo){
 	return shmem_file_object(fo)!=NULL;
+}
+
+int shmem_file_set_mempolicy(file*fo,mempolicy_t*policy){
+	shmem_object*object=shmem_file_object(fo);
+	mempolicy_t*old;
+	if(!object)RET(EINVAL);
+	policy=mempolicy_ref(policy);
+	spinlock_lock(&object->lock);
+	old=object->mempolicy;
+	object->mempolicy=policy;
+	spinlock_unlock(&object->lock);
+	mempolicy_put(old);
+	return 0;
+}
+
+mempolicy_t*shmem_file_get_mempolicy(file*fo){
+	shmem_object*object=shmem_file_object(fo);
+	mempolicy_t*policy;
+	if(!object)return NULL;
+	spinlock_lock(&object->lock);
+	policy=mempolicy_ref(object->mempolicy);
+	spinlock_unlock(&object->lock);
+	return policy;
+}
+
+int shmem_file_page_count(file*fo,page*p){
+	shmem_object*object=shmem_file_object(fo);
+	int count=0;
+	if(!object||!p)RET(EINVAL);
+	spinlock_lock(&object->lock);
+	for(size_t i=0;i<object->page_slots;i++)count+=object->pages[i]==p;
+	spinlock_unlock(&object->lock);
+	return count;
+}
+
+int shmem_file_exchange_page(file*fo,page*old,page*new){
+	shmem_object*object=shmem_file_object(fo);
+	int replaced=0;
+	if(!object||!old||!new)RET(EINVAL);
+	spinlock_lock(&object->lock);
+	for(size_t i=0;i<object->page_slots;i++)if(object->pages[i]==old){
+		object->pages[i]=new;
+		replaced=1;
+		break;
+	}
+	spinlock_unlock(&object->lock);
+	return replaced;
+}
+
+bool shmem_file_uncached(file*fo){
+	shmem_object*object=shmem_file_object(fo);
+	return object&&object->uncached;
 }
 
 /* Grow the page array so index is addressable. The object lock is held. */
@@ -76,7 +130,9 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 	if(index<object->page_slots&&object->pages[index])return object->pages[index];
 	if(!create)return NULL;
 	if(unlikely(shmem_ensure_slots(object,index)!=0))return NULL;
-	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
+	if(unlikely(!(p=mempolicy_alloc_page(
+		object->mempolicy,index,true,0
+	))))return NULL;
 	memzero(page_to_virt(p),PAGE_SIZE);
 	object->pages[index]=p;
 	return p;
@@ -114,6 +170,7 @@ static int shmem_close(file*fo){
 	spinlock_lock(&object->lock);
 	shmem_drop_tail(object,0);
 	spinlock_unlock(&object->lock);
+	mempolicy_put(object->mempolicy);
 	free(object->pages);
 	free(object);
 	return 0;

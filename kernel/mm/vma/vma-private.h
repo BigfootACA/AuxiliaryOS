@@ -29,6 +29,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/task.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/mm/notifier.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/swap.h>
@@ -56,6 +57,7 @@ extern memory_map_flags prot_to_ro_flags(uint32_t prot);
 extern mem_type prot_to_type(uint32_t prot);
 extern memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot);
 extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
+extern int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern void remove_area_locked(mm_struct*mm,vm_area*area);
 /* Translation cache regions are single pages in mm->cache_areas, not in the

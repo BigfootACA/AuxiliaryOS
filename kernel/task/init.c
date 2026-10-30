@@ -29,6 +29,8 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/ns/pid.h>
+#include<kernel/mm/mempolicy.h>
+#include<kernel/mm/numa.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
@@ -134,6 +136,11 @@ static task*task_alloc(void){
 		free(t);
 		EPRET(ENOMEM);
 	}
+	cpumask_fill(&t->affinity);
+	cpumask_fill(&t->cpuset_cpus);
+	numa_memory_mask(&t->mems_allowed);
+	if(nodemask_empty(&t->mems_allowed))nodemask_set(&t->mems_allowed,0);
+	t->node_nid=-1;
 	// unlimited, but for descriptors, which the table bounds
 	for(size_t i=0;i<TASK_RLIMITS;i++)t->rlimits[i]=(struct task_rlimit){UINT64_MAX,UINT64_MAX};
 	t->rlimits[TASK_RLIMIT_NOFILE]=(struct task_rlimit){FD_MAX,FD_MAX};
@@ -143,6 +150,8 @@ static task*task_alloc(void){
 	t->wait_entry=wait_queue_entry_initiator;
 	spinlock_init(&t->perf_lock);
 	spinlock_init(&t->context_lock);
+	spinlock_init(&t->mempolicy_lock);
+	spinlock_init(&t->mems_lock);
 	t->nsproxy=nsproxy_initial();
 	return t;
 }
@@ -201,6 +210,7 @@ static void task_destroy(task*t){
 	nsproxy_put(t->nsproxy);
 	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
+	mempolicy_task_release(t);
 	if(t->mm)mm_unref(t->mm);
 	t->files=NULL,t->fs=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)mm_mem_free(t->stack);

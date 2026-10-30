@@ -192,6 +192,7 @@ extern int page_ref_read(page*p);
 extern void page_owner_set(page*p,struct mm_struct*mm,uintn_t va);
 extern void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va);
 extern bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va);
+extern bool page_owner_peek(page*p,struct mm_struct**mm,uintn_t*va);
 
 // kernel/mm/page_alloc.c: how many pages are free right now
 extern size_t mm_page_free_count(void);

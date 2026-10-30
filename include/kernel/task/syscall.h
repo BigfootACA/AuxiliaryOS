@@ -205,6 +205,25 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_execve       221
 #define SYS_mmap         222
 #define SYS_mprotect     226
+#if defined(__x86_64__)
+#define SYS_mbind        237
+#define SYS_get_mempolicy 239
+#define SYS_set_mempolicy 238
+#define SYS_migrate_pages 256
+#define SYS_move_pages   279
+#define SYS_getcpu       309
+#define SYS_sched_setaffinity 203
+#define SYS_sched_getaffinity 204
+#else
+#define SYS_mbind        235
+#define SYS_get_mempolicy 236
+#define SYS_set_mempolicy 237
+#define SYS_migrate_pages 238
+#define SYS_move_pages   239
+#define SYS_getcpu       168
+#define SYS_sched_setaffinity 122
+#define SYS_sched_getaffinity 123
+#endif
 #define SYS_perf_event_open 241
 #define SYS_accept4      242
 #define SYS_wait4        260

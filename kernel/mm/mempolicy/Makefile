@@ -1,0 +1,13 @@
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/core.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/alloc.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/user-mask.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/vma.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/syscalls.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/migrate.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/migrate-syscalls.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/default.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/local.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/preferred.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/bind.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/interleave.c.o
+target-kernel-mm-mempolicy += $(O)/kernel/mm/mempolicy/modes/preferred-many.c.o

@@ -162,6 +162,18 @@ bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va){
 	return owned;
 }
 
+bool page_owner_peek(page*p,struct mm_struct**mm,uintn_t*va){
+	bool owned;
+	uintn_t flags;
+	if(unlikely(!p))return false;
+	flags=spinlock_lock_irqsave(&refcount_lock);
+	owned=p->owner_mm!=NULL;
+	if(mm)*mm=owned?p->owner_mm:NULL;
+	if(va)*va=owned?p->owner_va:0;
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	return owned;
+}
+
 size_t mm_page_free_count(void){
 	size_t n;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);

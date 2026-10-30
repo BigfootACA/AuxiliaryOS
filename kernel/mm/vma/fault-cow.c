@@ -36,7 +36,9 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		if(!r)return 0;
 		if(r!=ENOTSUP&&r!=ENOSYS)return r;
 	}
-	if(unlikely(!(p=alloc_pages_flags(0,MM_ALLOC_MOVABLE))))return ENOMEM;
+	if(unlikely(!(p=mempolicy_alloc_page(
+		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
+	))))return ENOMEM;
 	dst=page_to_virt(p);
 	if(swapped){
 		if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
@@ -113,6 +115,19 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||current!=a))r=EINVAL;
+	else r=populate_page_locked(mm,current,va);
+	spinlock_unlock(&mm->lock);
+	return r;
+}
+
+int mm_populate_user(mm_struct*mm,uintn_t addr){
+	int r;
+	vm_area*current;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current))r=EFAULT;
 	else r=populate_page_locked(mm,current,va);
 	spinlock_unlock(&mm->lock);
 	return r;
@@ -405,7 +420,9 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		page_owner_set(old,mm,va);
 		goto done;
 	}
-	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_MOVABLE)))){
+	if(unlikely(!(new=mempolicy_alloc_page(
+		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
+	)))){
 		r=ENOMEM;
 		goto done;
 	}
@@ -508,6 +525,7 @@ mm_struct*mm_clone(mm_struct*src){
 		n->flags=a->flags&~(VM_PFNMAP|VM_LOCKED);
 		n->offset=a->offset;
 		n->backing=a->backing?file_ref(a->backing):NULL;
+		n->mempolicy=mempolicy_ref(a->mempolicy);
 		/*
 		* A private region becomes copy-on-write in both address
 		* spaces. A shared one is left alone: both sides are supposed

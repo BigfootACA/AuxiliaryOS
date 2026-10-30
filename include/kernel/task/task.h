@@ -18,6 +18,8 @@
 #include<context.h>
 #include<kernel/task/context.h>
 #include<kernel/task/ktimer.h>
+#include<kernel/task/cpumask.h>
+#include<kernel/mm/nodemask.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/ns/pid-number.h>
@@ -27,6 +29,7 @@ extern "C"{
 typedef enum task_scope task_scope;
 typedef enum task_state task_state;
 typedef struct task task;
+typedef struct mempolicy mempolicy_t;
 typedef struct wait_queue wait_queue;
 typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
@@ -226,6 +229,15 @@ struct task{
 	struct cpu*oncpu;
 	/* Protected by sched_lock; the fast scheduler path reads this atomically. */
 	struct cpu*bound_cpu;
+	/* CPUs this task may run on, protected by sched_lock. */
+	cpumask_t affinity;
+	/* Effective cgroup CPU set, updated with the task's cgroup. */
+	cpumask_t cpuset_cpus;
+	/* Effective cgroup memory-node set used by every allocation. */
+	nodemask_t mems_allowed;
+	spinlock mems_lock;
+	/* Node selected for the next wake, protected by sched_lock. */
+	int node_nid;
 	/* A safe checkpoint acknowledged an active machine handoff. */
 	bool handoff_frozen;
 	/* An explicitly freezable wait can be woken to reach its safe checkpoint. */
@@ -237,6 +249,10 @@ struct task{
 	wait_queue_entry wait_entry;
 	// user address space, NULL for a kernel only task
 	struct mm_struct*mm;
+	/* Default NUMA memory policy for allocations made by this thread. */
+	mempolicy_t*mempolicy;
+	spinlock mempolicy_lock;
+	uint64_t mempolicy_cursor;
 	struct exec_binding*exec_binding;
 	uint64_t image_status;
 	bool image_status_valid;

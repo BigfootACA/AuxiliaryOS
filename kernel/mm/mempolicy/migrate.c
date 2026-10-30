@@ -1,0 +1,339 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "mempolicy"
+#include"../vma/vma-private.h"
+#include<kernel/task/sync.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/shmem.h>
+#include<kernel/mm/numa.h>
+#include<kernel/mm/mempolicy.h>
+
+typedef struct migration_alias{
+	mm_struct*mm;
+	vm_area*area;
+	uintn_t va;
+	mm_invalidation invalidation;
+}migration_alias_t;
+
+static mutex migration_lock=mutex_initiator("numa-migration");
+
+static page*alloc_migration_page(int nid){
+	nodemask_t one;
+	if(nid==NUMA_NO_NODE)
+		return alloc_pages_flags(0,MM_ALLOC_RESERVE|MM_ALLOC_MOVABLE);
+	nodemask_zero(&one);
+	nodemask_set(&one,(unsigned)nid);
+	return alloc_pages_policy(
+		0,MM_ALLOC_RESERVE|MM_ALLOC_MOVABLE,&one,true
+	);
+}
+
+static memory_map_flags migration_flags(vm_area*a){
+	if(has_bit(a->flags,VM_COW))return prot_to_ro_flags(a->prot);
+	if(a->backing&&has_bit(a->flags,VM_SHARED))
+		return direct_file_map_flags(a,a->prot);
+	return prot_to_flags(a->prot);
+}
+
+static void migration_stats(int result){
+	numa_topology_t*topology=numa_topology_get();
+	int nid=mempolicy_local_node();
+	if(!topology||nid<0||(unsigned)nid>=topology->nr_nodes)goto done;
+	numa_stats_t*stats=&topology->nodes[nid].stats;
+	if(result>0)__atomic_add_fetch(&stats->migrate_succeeded,1,__ATOMIC_RELAXED);
+	else if(result<0)__atomic_add_fetch(&stats->migrate_failed,1,__ATOMIC_RELAXED);
+	done:
+	numa_topology_put(topology);
+}
+
+static void migration_attempt(void){
+	numa_topology_t*topology=numa_topology_get();
+	int nid=mempolicy_local_node();
+	if(topology&&nid>=0&&(unsigned)nid<topology->nr_nodes)
+		__atomic_add_fetch(
+			&topology->nodes[nid].stats.migrate_attempted,1,__ATOMIC_RELAXED
+		);
+	numa_topology_put(topology);
+}
+
+static int collect_aliases(
+	mm_struct**mms,size_t count,page*old,migration_alias_t*aliases,
+	size_t capacity,size_t*found,file**shmem,bool*has_target,
+	mm_struct*target,uintn_t target_va,bool*has_shared
+){
+	size_t total=0;
+	*shmem=NULL;
+	*has_target=false;
+	*has_shared=false;
+	for(size_t mi=0;mi<count;mi++)for(list*l=list_first(mms[mi]->areas);l;l=list_next(l)){
+		uintn_t va;
+		container_val(a,l,vm_area,node);
+		if(a->flags&(VM_PINNED|VM_LOCKED|VM_PFNMAP))continue;
+		for(va=a->start;va<a->end;){
+			uint8_t level=0;
+			table_desc*d=mmu_lookup_map_in(mms[mi]->root,va,&level);
+			if(d&&d->valid&&level==3&&phys_to_page(ADDR_FROM_PAGE(d->page))==old){
+				if(total==capacity)return E2BIG;
+				aliases[total++]=(migration_alias_t){
+					.mm=mms[mi],.area=a,.va=va,
+				};
+				if(has_bit(a->flags,VM_SHARED))*has_shared=true;
+				if(mms[mi]==target&&va==target_va)*has_target=true;
+				if(a->backing)if(has_bit(a->flags,VM_SHARED)){
+					if(!shmem_file_is(a->backing))return ENOTSUP;
+					if(*shmem&&*shmem!=a->backing)return EXDEV;
+					*shmem=a->backing;
+				}
+			}
+			va=mm_walk_next(va,d,level,a->end);
+		}
+	}
+	*found=total;
+	return 0;
+}
+
+static void rollback_aliases(migration_alias_t*aliases,size_t count,page*old){
+	for(size_t i=0;i<count;i++){
+		migration_alias_t*alias=&aliases[i];
+		mmu_map_virt_to_phy(
+			alias->mm->root,alias->va,page_to_phys(old),PAGE_SIZE,
+			prot_to_type(alias->area->prot),migration_flags(alias->area)
+		);
+		arch_flush_tlb_after_map(alias->va);
+	}
+}
+
+static void end_notifications(migration_alias_t*aliases,size_t count){
+	for(size_t i=0;i<count;i++)
+		mm_notify_end_locked(&aliases[i].invalidation);
+}
+
+static int begin_notifications(
+	migration_alias_t*aliases,size_t count,size_t*started
+){
+	*started=0;
+	for(size_t i=0;i<count;i++){
+		migration_alias_t*alias=&aliases[i];
+		int error=mm_notify_begin_locked(
+			alias->mm,&alias->invalidation,alias->va,alias->va+PAGE_SIZE,
+			MM_INVALIDATE_MIGRATE
+		);
+		if(error)return error;
+		(*started)++;
+	}
+	return 0;
+}
+
+static int write_protect_aliases(
+	migration_alias_t*aliases,size_t count,page*old
+){
+	for(size_t i=0;i<count;i++){
+		uint8_t level=0;
+		uintn_t va=aliases[i].va;
+		table_desc*d=mmu_lookup_map_in(aliases[i].mm->root,va,&level);
+		if(!d||!d->valid||level!=3||
+			phys_to_page(ADDR_FROM_PAGE(d->page))!=old)return EAGAIN;
+		if(mmu_leaf_writable(d)){
+			table_desc readonly=*d;
+			mmu_leaf_wrprotect(&readonly);
+			d->value=readonly.value;
+		}
+	}
+	return 0;
+}
+
+static void lock_address_spaces(mm_struct**mms,size_t count){
+	for(size_t i=0;i<count;i++)spinlock_lock(&mms[i]->lock);
+}
+
+static void unlock_address_spaces(mm_struct**mms,size_t count){
+	for(size_t i=count;i;i--)spinlock_unlock(&mms[i-1]->lock);
+}
+
+int mm_migrate_user_page_to(
+	mm_struct*mm,uintn_t address,int nid,bool allow_shared
+){
+	mm_struct**mms=NULL;
+	migration_alias_t*aliases=NULL;
+	page*old=NULL,*new=NULL;
+	file*shmem=NULL;
+	size_t mm_count=0,alias_count=0,capacity=0,expected=0;
+	uintn_t va=round_down(address,PAGE_SIZE),owner_va=0;
+	mm_struct*owner=NULL;
+	int refs=0,object_pages=0,error=0;
+	size_t notifications=0;
+	bool target=false,shared=false,locked=false,protected=false,flush=false;
+	if(!mm||!mm->root)RET(EINVAL);
+	if(mutex_lock(&migration_lock))RET(EINTR);
+	spinlock_lock(&mm->lock);
+	vm_area*a=find_area_locked(mm,va);
+	uint8_t level=0;
+	table_desc*d=a?mmu_lookup_map_in(mm->root,va,&level):NULL;
+	if(!a||!d||!d->valid||level!=3||
+		!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))||page_ref_inc(old)<=0)
+		error=ENOENT;
+	spinlock_unlock(&mm->lock);
+	if(error)goto done;
+	migration_attempt();
+	if((error=mm_snapshot_refs(&mms,&mm_count)))goto done;
+	refs=page_ref_read(old);
+	if(refs<2){error=EBUSY;goto done;}
+	capacity=(size_t)refs;
+	if(capacity>SIZE_MAX/sizeof(*aliases)){error=EOVERFLOW;goto done;}
+	if(!(aliases=malloc(capacity*sizeof(*aliases)))){error=ENOMEM;goto done;}
+	if(!(new=alloc_migration_page(nid))){error=ENOMEM;goto done;}
+	lock_address_spaces(mms,mm_count);
+	locked=true;
+	error=collect_aliases(
+		mms,mm_count,old,aliases,capacity,&alias_count,&shmem,&target,mm,va,
+		&shared
+	);
+	if(error)goto migrate_done;
+	if(!target||!alias_count||(!allow_shared&&shared)){
+		error=EBUSY;
+		goto migrate_done;
+	}
+	if(shmem){
+		if(shmem_file_uncached(shmem)){error=ENOTSUP;goto migrate_done;}
+		if((object_pages=shmem_file_page_count(shmem,old))<0){
+			error=-object_pages;
+			goto migrate_done;
+		}
+		if(object_pages>1){error=EIO;goto migrate_done;}
+	}
+	expected=alias_count+(size_t)object_pages;
+	if(page_ref_read(old)!=refs||(size_t)refs!=expected+1U){
+		error=EBUSY;
+		goto migrate_done;
+	}
+	if((error=begin_notifications(aliases,alias_count,&notifications)))
+		goto migrate_done;
+	if((error=write_protect_aliases(aliases,alias_count,old)))
+		goto migrate_done;
+	protected=true;
+	end_notifications(aliases,notifications);
+	notifications=0;
+	unlock_address_spaces(mms,mm_count);
+	locked=false;
+	/* No address-space spinlock is held while waiting for remote TLBs. */
+	arch_flush_tlb_all();
+	flush=false;
+
+	lock_address_spaces(mms,mm_count);
+	locked=true;
+	size_t verify_count=0;
+	file*verify_shmem=NULL;
+	bool verify_target=false,verify_shared=false;
+	error=collect_aliases(
+		mms,mm_count,old,aliases,capacity,&verify_count,&verify_shmem,
+		&verify_target,mm,va,&verify_shared
+	);
+	if(error)goto migrate_done;
+	if(verify_count!=alias_count||verify_shmem!=shmem||
+		verify_target!=target||verify_shared!=shared||
+		page_ref_read(old)!=refs||(size_t)refs!=expected+1U){
+		error=EBUSY;
+		goto migrate_done;
+	}
+	if((error=begin_notifications(aliases,alias_count,&notifications)))
+		goto migrate_done;
+	if((error=write_protect_aliases(aliases,alias_count,old)))
+		goto migrate_done;
+	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	for(size_t i=0;i<alias_count;i++){
+		migration_alias_t*alias=&aliases[i];
+		if(has_bit(alias->area->prot,VM_EXEC))
+			cache_inv_ins(page_to_virt(new),PAGE_SIZE);
+		error=mmu_map_virt_to_phy(
+			alias->mm->root,alias->va,page_to_phys(new),PAGE_SIZE,
+			prot_to_type(alias->area->prot),migration_flags(alias->area)
+		);
+		if(error)break;
+	}
+	if(error)goto migrate_done;
+	if(shmem&&object_pages&&!shmem_file_exchange_page(shmem,old,new)){
+		error=EAGAIN;
+		goto migrate_done;
+	}
+	for(size_t i=1;i<expected;i++)page_ref_inc(new);
+	if(alias_count==1&&!object_pages&&page_owner_peek(old,&owner,&owner_va)&&
+		owner==mm&&owner_va==va)page_owner_set(new,owner,owner_va);
+	else page_owner_set(new,NULL,0);
+	page_owner_set(old,NULL,0);
+	for(size_t i=0;i<expected;i++)page_ref_dec(old);
+	migration_stats(1);
+	flush=true;
+	migrate_done:
+	if(error&&protected)rollback_aliases(aliases,alias_count,old);
+	end_notifications(aliases,notifications);
+	if(locked)unlock_address_spaces(mms,mm_count);
+	if(error&&protected)flush=true;
+	if(flush)arch_flush_tlb_all();
+	done:
+	if(error)migration_stats(-1);
+	if(new&&error)free_page(new);
+	/* Drop the guard taken before the mm locks. */
+	if(old&&page_ref_dec(old)==0)free_page(old);
+	free(aliases);
+	if(mms)for(size_t i=0;i<mm_count;i++)mm_unref(mms[i]);
+	free(mms);
+	mutex_unlock(&migration_lock);
+	return error;
+}
+
+int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
+	int error=mm_migrate_user_page_to(mm,addr,NUMA_NO_NODE,false);
+	return error==EBUSY||error==ENOENT?EAGAIN:error;
+}
+
+int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate){
+	uint8_t level=0;
+	table_desc*d;
+	page*p;
+	if(!mm||!nid)RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	if(!find_area_locked(mm,address)){
+		spinlock_unlock(&mm->lock);
+		RET(ENOENT);
+	}
+	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+	spinlock_unlock(&mm->lock);
+	if((!d||!d->valid||level!=3)&&populate){
+		int error=mm_populate_user(mm,address);
+		if(error)RET(error);
+		spinlock_lock(&mm->lock);
+		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+		spinlock_unlock(&mm->lock);
+	}
+	if(!d||!d->valid||level!=3)RET(ENOENT);
+	if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))RET(ENOENT);
+	*nid=p->nid;
+	return 0;
+}
+
+int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid){
+	if(!mm||!address||!nid)RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		uintn_t va;
+		container_val(a,l,vm_area,node);
+		if(a->end<=cursor)continue;
+		va=MAX(cursor,round_up(a->start,PAGE_SIZE));
+		while(va<a->end){
+			uint8_t level=0;
+			table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
+			if(d&&d->valid&&level==3){
+				page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
+				if(p){
+					*address=va;
+					*nid=p->nid;
+					spinlock_unlock(&mm->lock);
+					return 0;
+				}
+			}
+			va=mm_walk_next(va,d,level,a->end);
+		}
+	}
+	spinlock_unlock(&mm->lock);
+	RET(ENOENT);
+}

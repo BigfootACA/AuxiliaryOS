@@ -15,6 +15,9 @@
 #include<stdint.h>
 #include<kernel/fs/filesystem.h>
 
+struct mempolicy;
+struct page;
+
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -33,6 +36,11 @@ extern int shmem_file_create_uncached(const char*name,size_t size,file_flag flag
 
 /* True for a file returned by shmem_file_create(). */
 extern bool shmem_file_is(const file*fo);
+extern int shmem_file_set_mempolicy(file*fo,struct mempolicy*policy);
+extern struct mempolicy*shmem_file_get_mempolicy(file*fo);
+extern int shmem_file_page_count(file*fo,struct page*p);
+extern int shmem_file_exchange_page(file*fo,struct page*old,struct page*new);
+extern bool shmem_file_uncached(file*fo);
 
 /*
  * Seals, as Linux numbers them: once set they stay. SEAL keeps any more

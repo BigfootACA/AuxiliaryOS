@@ -7,7 +7,7 @@
  * head and a new region takes the tail; between them they describe exactly
  * what the one region described before, so no mapping changes.
  */
-static int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	vm_area*tail;
 	if(addr<=a->start||addr>=a->end)return 0;
 	if(unlikely(!(tail=alloc_area_locked())))return ENOMEM;
@@ -17,6 +17,7 @@ static int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	tail->flags=a->flags;
 	tail->backing=a->backing?file_ref(a->backing):NULL;
 	tail->pinned=mm_pinned_ref(a->pinned);
+	tail->mempolicy=mempolicy_ref(a->mempolicy);
 	tail->offset=a->offset+(off_t)(addr-a->start);
 	a->end=addr;
 	insert_area_locked(mm,tail);
@@ -195,6 +196,7 @@ uintn_t mm_remap_area(
 	destination->prot=a->prot;
 	destination->flags=a->flags&~VM_PFNMAP;
 	destination->backing=a->backing?file_ref(a->backing):NULL;
+	destination->mempolicy=mempolicy_ref(a->mempolicy);
 	destination->offset=a->offset+(off_t)(old_addr-a->start);
 	insert_area_locked(mm,destination);
 	destination=NULL;
@@ -317,56 +319,6 @@ static void vma_reclaim_init(void){
 	if(r!=0)log_warn("register VMA shrinker failed: %s",strerror(r));
 }
 KERNEL_CONSTRUCTOR(vma_reclaim_init);
-
-int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
-	uint8_t lvl;
-	table_desc*d;
-	vm_area*a;
-	page*old,*new;
-	mm_struct*owner=NULL;
-	uintn_t owner_va=0;
-	uintn_t va=round_down(addr,PAGE_SIZE);
-	int r;
-	mm_invalidation range={0};
-	if(unlikely(!mm))RET(EINVAL);
-	/* Active compaction makes the ordinary allocator avoid its target. */
-	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_RESERVE|MM_ALLOC_MOVABLE))))RET(ENOMEM);
-	spinlock_lock(&mm->lock);
-	a=find_area_locked(mm,va);
-	if(
-		!a||has_bit(a->flags,VM_PINNED|VM_LOCKED)||!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3||
-		!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))||!page_owner_read(old,&owner,&owner_va)||owner!=mm||owner_va!=va
-	){
-		spinlock_unlock(&mm->lock);
-		free_page(new);
-		RET(EAGAIN);
-	}
-	if((r=mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_MIGRATE))){
-		spinlock_unlock(&mm->lock);
-		free_page(new);
-		return r;
-	}
-	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
-	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
-	r=mmu_map_virt_to_phy(
-		mm->root,va,page_to_phys(new),PAGE_SIZE,
-		prot_to_type(a->prot),has_bit(a->flags,VM_COW)?
-			prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
-	);
-	if(unlikely(r!=0)){
-		mm_notify_end_locked(&range);
-		spinlock_unlock(&mm->lock);
-		free_page(new);
-		RET(r);
-	}
-	page_owner_set(new,mm,va);
-	page_owner_clear(old,mm,va);
-	mm_notify_end_locked(&range);
-	spinlock_unlock(&mm->lock);
-	arch_flush_tlb_after_map(va);
-	if(page_ref_dec(old)==0)free_page(old);
-	return 0;
-}
 
 page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
 	uintn_t start,end,count;
