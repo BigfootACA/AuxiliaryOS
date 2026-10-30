@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Cgroup namespace: the cgroup that relative views start from.
+ * Cgroup namespace: only the relative cgroup root view is isolated.
+ * Controllers and resource accounting remain global.
  */
 #ifndef _KERNEL_NS_CGROUP_H
 #define _KERNEL_NS_CGROUP_H
@@ -13,6 +14,7 @@ extern "C"{
 typedef struct cgroup_namespace cgroup_namespace;
 struct cgroup_namespace{
 	ns_common ns;
+	/* Paths are relative to this group; it is not a resource boundary. */
 	cgroup*root;
 };
 

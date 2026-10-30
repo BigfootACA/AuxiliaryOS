@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Cgroup namespace: pin the group whose subtree is visible as root.
+ * Cgroup namespace: pin the group whose subtree is the relative path root.
+ * Controller state and resource accounting are deliberately not namespaced.
  */
 #include<defines.h>
 #include<errno.h>
