@@ -3,10 +3,12 @@
 #include<script-sys.h>
 #include<tinycc/upstream/libtcc.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<limits.h>
 #include<math.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 struct sys_value{
 	sys_value*next;
@@ -277,6 +279,7 @@ static int c_eval(script*s,const char*source,size_t len,const char*name,bool rep
 	C_SYMBOL(fflush);C_SYMBOL(stderr);C_SYMBOL(stdout);C_SYMBOL(stdin);
 	C_SYMBOL(strtol);C_SYMBOL(strtoll);C_SYMBOL(strtoul);C_SYMBOL(strtoull);C_SYMBOL(strtod);
 	C_SYMBOL(strerror);C_SYMBOL(__errno_location);C_SYMBOL(__assert_fail);
+	C_SYMBOL(fcntl);
 	C_SYMBOL(sqrt);C_SYMBOL(sin);C_SYMBOL(cos);C_SYMBOL(floor);C_SYMBOL(ceil);C_SYMBOL(pow);
 #undef C_SYMBOL
 	if(tcc_add_symbol(t,"sys",&c_api)<0||tcc_add_file(t,"/usr/lib/script/libtcc1.a")<0||

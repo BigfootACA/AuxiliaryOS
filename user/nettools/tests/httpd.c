@@ -28,6 +28,7 @@
 #define HTTPD_TEST_PORT "18080"
 #define HTTPD_TEST_PORT6 "18081"
 #define HTTPD_TEST_NOFILE 24U
+#define HTTPD_TEST_INHERITED_FD 511
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
@@ -220,6 +221,8 @@ static ipcbus_value*config_value(bool extra){
 		!map_set(routes,"c-denied",value))return NULL;
 	if(!(value=script_route("/uid","c",HTTPD_TEST_ROOT "/uid.c"))||
 		!map_bool(value,"trusted",true)||!map_set(routes,"uid",value))return NULL;
+	if(!(value=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
+		!map_bool(value,"trusted",true)||!map_set(routes,"fds",value))return NULL;
 	if(extra){
 		if(!(value=script_route("/live","js",HTTPD_TEST_ROOT "/js.js"))||
 			!map_set(routes,"live",value))return NULL;
@@ -387,14 +390,17 @@ fail:
 }
 
 static bool config_default_listener(int bus){
-	ipcbus_value*root=ipcbus_value_map(),*routes=ipcbus_value_map(),*route=script_route(
-		"/uid","c",HTTPD_TEST_ROOT "/uid.c");
-	if(!root||!routes||!route||!map_bool(route,"trusted",true)||
-		!map_set(routes,"uid",route)||
-		!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||!map_set(root,"routes",routes)){
-		ipcbus_value_free(root);return false;
-	}
+	ipcbus_value*root=ipcbus_value_map(),*routes=ipcbus_value_map(),*route;
+	if(!root||!routes)goto fail;
+	if(!(route=script_route("/uid","c",HTTPD_TEST_ROOT "/uid.c"))||
+		!map_bool(route,"trusted",true)||!map_set(routes,"uid",route))goto fail;
+	if(!(route=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
+		!map_bool(route,"trusted",true)||!map_set(routes,"fds",route))goto fail;
+	if(!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||!map_set(root,"routes",routes))
+		goto fail;
 	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);return false;
 }
 
 static bool make_test_secret(int bus){
@@ -714,13 +720,20 @@ static void on_logd_ready(int bus,int subscription,const ipcbus_message*message,
 	if(message->type==IPCBUS_MSG_UP)logd_up=true;
 }
 
-static pid_t spawn_program_limit(char*const argv[],rlim_t nofile){
+static pid_t spawn_program_limit(char*const argv[],rlim_t nofile,int inherited_fd){
 	fflush(stdout);
 	pid_t child=fork();
 	if(!child){
+		struct rlimit limit;
 		unsetenv("ESYSMGR_STARTUP_FD");
+		if(inherited_fd){
+			int fd=open("/dev/null",O_RDONLY);
+			if(fd<0||dup2(fd,inherited_fd)<0)_exit(126);
+			if(fd!=inherited_fd)close(fd);
+		}
 		if(nofile){
-			struct rlimit limit={.rlim_cur=nofile,.rlim_max=nofile};
+			if(getrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
+			limit.rlim_cur=nofile;
 			if(setrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
 		}
 		execv(argv[0],argv);
@@ -730,7 +743,7 @@ static pid_t spawn_program_limit(char*const argv[],rlim_t nofile){
 }
 
 static pid_t spawn_program(char*const argv[]){
-	return spawn_program_limit(argv,0);
+	return spawn_program_limit(argv,0,0);
 }
 
 static bool run_quiet(char*const argv[]){
@@ -852,6 +865,22 @@ static bool fixture_files(void){
 		"\tif(out)sys.drop(c,out);\n"
 		"\treturn 0;\n"
 		"}\n";
+	static const char fds[]=
+		"#include<script-sys.h>\n"
+		"#include<string.h>\n"
+		"#define F_GETFD 1\n"
+		"int fcntl(int fd,int command,...);\n"
+		"int script_main(sys_context*c){\n"
+		"\tconst char*text=fcntl(511,F_GETFD)<0?\"closed\":\"inherited\";\n"
+		"\tsys_value*response=sys.map(c),*args[1],*out=0;\n"
+		"\tif(!response)return 1;\n"
+		"\tif(sys.set(c,response,\"status\",sys.integer(c,200))||\n"
+		"\t\tsys.set(c,response,\"body\",sys.string(c,text,strlen(text))))return 2;\n"
+		"\targs[0]=response;\n"
+		"\tif(sys.call(c,\"http.response\",1,args,&out))return 3;\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\treturn 0;\n"
+		"}\n";
 	bool ok=make_directory("/tmp")&&make_directory(HTTPD_TEST_ROOT)&&
 		make_directory(HTTPD_TEST_ROOT "/www")&&
 		write_fixture(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
@@ -869,6 +898,7 @@ static bool fixture_files(void){
 		write_fixture(HTTPD_TEST_ROOT "/not-modified.js",not_modified)&&
 		write_fixture(HTTPD_TEST_ROOT "/handler.c",c)&&
 		write_fixture(HTTPD_TEST_ROOT "/uid.c",uid)&&
+		write_fixture(HTTPD_TEST_ROOT "/fds.c",fds)&&
 		write_fixture(HTTPD_TEST_ROOT "/root-only","private\n")&&
 		chmod(HTTPD_TEST_ROOT "/root-only",0600)==0;
 	int large_fd=open(HTTPD_TEST_ROOT "/www/large.bin",
@@ -1435,6 +1465,12 @@ static void test_security_defaults(int bus){
 			!strcmp((char*)response_a.body,"unprivileged");
 		if(!ok)dump_response("script worker identity",&response_a);
 		check(ok,"script workers default to an unprivileged identity");
+		bool closed=request_endpoint(HTTPD_TEST_IPV4,"8080",
+			"GET /fds HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200&&response_a.body&&
+			!strcmp((char*)response_a.body,"closed");
+		if(!closed)dump_response("script worker fds",&response_a);
+		check(closed,"script workers close inherited descriptors above the soft limit");
 	}else skip("script worker uid needs the TinyCC runtime");
 	check(config_with_extra(bus,false),"restore test listeners");
 	usleep(500000);
@@ -1853,7 +1889,7 @@ int main(void){
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
 		char*const argv[]={"/bin/httpd",NULL};
-		httpd=spawn_program_limit(argv,HTTPD_TEST_NOFILE);
+		httpd=spawn_program_limit(argv,HTTPD_TEST_NOFILE,HTTPD_TEST_INHERITED_FD);
 		usleep(500000);
 		if(httpd>0){
 			int status=0;

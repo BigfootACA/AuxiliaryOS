@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"httpd-script-private.h"
 #include<sys/prctl.h>
+#include<syscall.h>
 
 #define HTTPD_SCRIPT_SOURCE_MAX (16U*1024U*1024U)
 #define HTTPD_SCRIPT_HEADERS 32U
 #define HTTPD_SCRIPT_FRAME_MAX (64U*1024U)
 #define HTTPD_SCRIPT_APIS 32U
+#define HTTPD_SYS_CLOSE_RANGE 436
 
 bool httpd_script_text(const ipcbus_value*value,const char**text,size_t*length){
 	size_t size;
@@ -51,12 +53,19 @@ fail:
 	{int error=errno;fclose(file);free(data);errno=error;return -1;}
 }
 
-static void close_descriptors(int keep){
-	struct rlimit limit;
-	int maximum=4096;
-	if(getrlimit(RLIMIT_NOFILE,&limit)==0&&limit.rlim_cur!=RLIM_INFINITY&&
-		limit.rlim_cur<INT_MAX)maximum=(int)limit.rlim_cur;
-	for(int fd=3;fd<maximum;fd++)if(fd!=keep)close(fd);
+static bool close_descriptor_range(unsigned first,unsigned last){
+	if(first>last)return true;
+	intn_t result=syscall(HTTPD_SYS_CLOSE_RANGE,(uintn_t)first,(uintn_t)last,0);
+	if(result==0)return true;
+	errno=(int)-result;
+	return false;
+}
+
+static bool close_descriptors(int keep){
+	unsigned descriptor=(unsigned)keep;
+	if(descriptor<3)return false;
+	return close_descriptor_range(3,descriptor-1)&&
+		close_descriptor_range(descriptor+1,UINT_MAX);
 }
 
 static bool child_limits(const httpd_route*route){
@@ -193,7 +202,8 @@ int httpd_script(
 		extern void mp_stack_set_top(void*);
 		mp_stack_set_top(&child);
 		status=1;
-		close(sockets[0]);close_descriptors(sockets[1]);
+		close(sockets[0]);
+		if(!close_descriptors(sockets[1]))goto child_fail;
 		if(!child_limits(route))goto child_fail;
 		script_set_restricted(&state,true);
 		script_set_app_apis(&state,apis,api_count,&context);
