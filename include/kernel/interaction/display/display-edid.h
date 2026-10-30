@@ -44,6 +44,7 @@ extern int display_edid_append_timings(
 	const uint8_t block[DISPLAY_EDID_BLOCK_SIZE],bool base,
 	display_timing*timings,size_t capacity,size_t*count
 );
+extern unsigned display_edid_mode_vic(const display_timing*mode);
 /* Parse a complete EDID payload and report both written and required modes. */
 extern int display_edid_timings(
 	const void*data,size_t size,display_timing*timings,size_t capacity,

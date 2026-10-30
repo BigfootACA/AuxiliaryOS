@@ -91,7 +91,6 @@ extern void qp_mod(dw_hdmi_qp*hdmi,unsigned reg,uint32_t mask,uint32_t value);
 extern int qp_ddc_read_byte(dw_hdmi_qp*hdmi,uint8_t address,uint8_t reg,uint8_t*value);
 extern int qp_ddc_write_byte(dw_hdmi_qp*hdmi,uint8_t address,uint8_t reg,uint8_t value);
 extern int qp_get_modes(display_connector*connector,display_timing*modes,size_t capacity);
-extern unsigned qp_mode_vic(const display_timing*mode);
 extern const i2c_algorithm qp_i2c_algorithm;
 
 #endif

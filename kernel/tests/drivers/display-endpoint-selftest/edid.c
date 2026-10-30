@@ -49,8 +49,18 @@ static void timing_test(void){
 		written==3&&total==3,"EDID parser reads base detailed timings and CTA VIC modes");
 	display_endpoint_test_check(
 		timings[0].hdisplay==640&&timings[0].vdisplay==480&&(timings[0].flags&DISPLAY_TIMING_PREFERRED)&&
+		timings[0].hsync_start==656&&timings[0].hsync_end==752&&
+		timings[0].vsync_start==490&&timings[0].vsync_end==492&&
 		timings[1].hdisplay==1920&&timings[1].clock_khz==148500&&timings[2].hdisplay==1280,
-		"EDID timing order, clocks and preferred descriptor are preserved");
+		"EDID timing order, clocks, sync geometry and preferred descriptor are preserved");
+	display_endpoint_test_check(
+		timings[2].clock_khz==74250&&timings[2].hsync_start==1390&&timings[2].hsync_end==1430&&
+		timings[2].htotal==1650&&timings[2].vsync_start==725&&timings[2].vsync_end==730&&timings[2].vtotal==750,
+		"CTA VIC modes keep their full sync widths instead of using a private bridge table");
+	display_endpoint_test_check(
+		display_edid_mode_vic(&timings[0])==1&&display_edid_mode_vic(&timings[1])==16&&
+		display_edid_mode_vic(&timings[2])==4&&!display_edid_mode_vic(NULL),
+		"shared VIC lookup preserves HDMI AVI infoframe selection");
 	display_endpoint_test_check(
 		display_edid_timings(bytes,sizeof(bytes),timings,1,&written,&total)==ENOSPC&&
 		written==1&&total==3,"EDID parser reports complete required count when its output is too small");

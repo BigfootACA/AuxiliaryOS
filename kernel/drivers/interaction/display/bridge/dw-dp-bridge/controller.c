@@ -15,6 +15,7 @@
 #include<limits.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/interaction/display/display-edid.h>
 #include"dw-dp-internal.h"
 
 static int dp_configure_link(display_dp_aux*aux,uint32_t rate_khz,unsigned lanes,bool enhanced){
@@ -107,115 +108,6 @@ const display_dp_aux_ops dw_dp_aux_ops={
 	.disable_stream=dp_disable_stream,
 };
 
-#define DP_CEA(_vic,_clock,_ha,_hs,_he,_ht,_va,_vs,_ve,_vt,_flags) \
-	{(_vic),{ \
-		.clock_khz=(_clock), \
-		.hdisplay=(_ha), \
-		.hsync_start=(_hs), \
-		.hsync_end=(_he), \
-		.htotal=(_ht), \
-		.vdisplay=(_va), \
-		.vsync_start=(_vs), \
-		.vsync_end=(_ve), \
-		.vtotal=(_vt), \
-		.flags=(_flags), \
-	}}
-static const dw_dp_cea_mode dp_cea_modes[]={
-	DP_CEA(1,25175,640,656,752,800,480,490,492,525,DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC),
-	DP_CEA(2,27000,720,736,798,858,480,489,495,525,DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC),
-	DP_CEA(4,74250,1280,1390,1430,1650,720,725,730,750,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(16,148500,1920,2008,2052,2200,1080,1084,1089,1125,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(17,27000,720,732,796,864,576,581,586,625,DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC),
-	DP_CEA(19,74250,1280,1720,1760,1980,720,725,730,750,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(31,148500,1920,2448,2492,2640,1080,1084,1089,1125,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(93,297000,3840,5116,5204,5500,2160,2168,2178,2250,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(95,297000,3840,4016,4104,4400,2160,2168,2178,2250,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-	DP_CEA(97,594000,3840,4016,4104,4400,2160,2168,2178,2250,DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC),
-};
-
-static bool dp_edid_valid(const uint8_t data[128],bool base){
-	static const uint8_t header[8]={0,0xff,0xff,0xff,0xff,0xff,0xff,0};
-	unsigned sum=0;
-	if(base&&memcmp(data,header,sizeof(header)))return false;
-	for(unsigned i=0;i<128U;i++)sum+=data[i];
-	return !(sum&0xffU);
-}
-
-static bool dp_timing_equal(const display_timing*a,const display_timing*b){
-	return a->clock_khz==b->clock_khz&&a->hdisplay==b->hdisplay&&
-		a->vdisplay==b->vdisplay&&a->htotal==b->htotal&&a->vtotal==b->vtotal;
-}
-
-static void dp_add_mode(display_timing*modes,size_t capacity,size_t*count,const display_timing*mode,bool preferred){
-	if(!mode->clock_khz||!mode->hdisplay||!mode->vdisplay)return;
-	for(size_t i=0;i<*count;i++)if(dp_timing_equal(&modes[i],mode)){
-		if(preferred)modes[i].flags|=DISPLAY_TIMING_PREFERRED;
-		return;
-	}
-	if(*count>=capacity)return;
-	modes[*count]=*mode;
-	if(preferred)modes[*count].flags|=DISPLAY_TIMING_PREFERRED;
-	(*count)++;
-}
-
-static bool dp_parse_dtd(const uint8_t*dtd,display_timing*mode){
-	uint32_t ha,hb,va,vb,ho,hw,vo,vw;
-	if(!dtd[0]&&!dtd[1])return false;
-	ha=dtd[2]|(uint32_t)(dtd[4]&0xf0U)<<4;
-	hb=dtd[3]|(uint32_t)(dtd[4]&0x0fU)<<8;
-	va=dtd[5]|(uint32_t)(dtd[7]&0xf0U)<<4;
-	vb=dtd[6]|(uint32_t)(dtd[7]&0x0fU)<<8;
-	ho=dtd[8]|(uint32_t)(dtd[11]&0xc0U)<<2;
-	hw=dtd[9]|(uint32_t)(dtd[11]&0x30U)<<4;
-	vo=(dtd[10]>>4)|(uint32_t)(dtd[11]&0x0cU)<<2;
-	vw=(dtd[10]&0x0fU)|(uint32_t)(dtd[11]&3U)<<4;
-	if(!ha||!hb||!va||!vb||!hw||!vw)return false;
-	*mode=(display_timing){
-		.clock_khz=(uint32_t)(dtd[0]|(uint16_t)dtd[1]<<8)*10U,
-		.hdisplay=ha,
-		.hsync_start=ha+ho,
-		.hsync_end=ha+ho+hw,
-		.htotal=ha+hb,
-		.vdisplay=va,
-		.vsync_start=va+vo,
-		.vsync_end=va+vo+vw,
-		.vtotal=va+vb,
-		.flags=DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC,
-	};
-	if((dtd[17]&0x18U)==0x18U){
-		mode->flags=dtd[17]&BIT(1)?DISPLAY_TIMING_PHSYNC:DISPLAY_TIMING_NHSYNC;
-		mode->flags|=dtd[17]&BIT(2)?DISPLAY_TIMING_PVSYNC:DISPLAY_TIMING_NVSYNC;
-	}
-	if(dtd[17]&BIT(7))mode->flags|=DISPLAY_TIMING_INTERLACE;
-	return true;
-}
-
-static const dw_dp_cea_mode*dp_find_cea(unsigned vic){
-	for(size_t i=0;i<ARRAY_SIZE(dp_cea_modes);i++)
-		if(dp_cea_modes[i].vic==vic)return &dp_cea_modes[i];
-	return NULL;
-}
-
-static void dp_parse_cta(const uint8_t data[128],display_timing*modes,size_t capacity,size_t*count){
-	unsigned dtd=data[2]?:127U;
-	if(data[0]!=2U||dtd<4U||dtd>127U)return;
-	for(unsigned at=4U;at<dtd;){
-		unsigned tag=data[at]>>5U,len=data[at]&0x1fU;
-		if(at+1U+len>dtd)break;
-		if(tag==2U)for(unsigned i=0;i<len;i++){
-			uint8_t svd=data[at+1U+i];
-			const dw_dp_cea_mode*cea=dp_find_cea(svd&0x7fU);
-			if(cea)dp_add_mode(modes,capacity,count,&cea->timing,svd&BIT(7));
-		}
-		at+=1U+len;
-	}
-	for(unsigned at=dtd;at+18U<=127U;at+=18U){
-		display_timing timing;
-		if(dp_parse_dtd(&data[at],&timing))
-			dp_add_mode(modes,capacity,count,&timing,false);
-	}
-}
-
 static int dp_edid_read_block(dw_dp*dp,unsigned block,uint8_t data[128]){
 	uint8_t segment=(uint8_t)(block/2U),offset=(uint8_t)((block&1U)*128U);
 	int r;
@@ -252,21 +144,15 @@ static int dp_get_modes(display_connector*connector,display_timing*modes,size_t 
 	if(unlikely(!dp||!modes||!capacity))return EINVAL;
 	if((r=dp_power_on(dp))!=0)return r;
 	if(!dp->link_probed&&(r=dp_probe_sink(dp))!=0)goto out;
-	if((r=dp_edid_read_block(dp,0,data))!=0||!dp_edid_valid(data,true)){
-		r=0;goto out;
-	}
-	for(unsigned at=54U,index=0;at+18U<=126U;at+=18U,index++){
-		display_timing timing;
-		if(dp_parse_dtd(&data[at],&timing))
-			dp_add_mode(modes,capacity,&count,&timing,index==0);
-	}
+	if((r=dp_edid_read_block(dp,0,data))!=0)goto out;
+	r=display_edid_append_timings(data,true,modes,capacity,&count);
+	if(r&&r!=ENOSPC){r=0;goto out;}
 	for(
 		unsigned block=1,extensions=MIN((unsigned)data[126],8U);
 		block<=extensions;block++
 	){
-		if(dp_edid_read_block(dp,block,data)!=0||!dp_edid_valid(data,false))
-			continue;
-		dp_parse_cta(data,modes,capacity,&count);
+		if(dp_edid_read_block(dp,block,data)!=0)continue;
+		(void)display_edid_append_timings(data,false,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
 	r=(int)count;

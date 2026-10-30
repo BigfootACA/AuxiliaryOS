@@ -54,6 +54,13 @@ static bool timing_equal(const display_timing*a,const display_timing*b){
 		(a->flags&DISPLAY_TIMING_INTERLACE)==(b->flags&DISPLAY_TIMING_INTERLACE);
 }
 
+unsigned display_edid_mode_vic(const display_timing*mode){
+	if(!mode)return 0;
+	for(size_t i=0;i<ARRAY_SIZE(cea_modes);i++)
+		if(timing_equal(mode,&cea_modes[i].timing))return cea_modes[i].vic;
+	return 0;
+}
+
 static bool timing_valid(const display_timing*timing){
 	return timing->clock_khz&&timing->hdisplay&&timing->vdisplay&&
 		timing->htotal>timing->hdisplay&&timing->vtotal>timing->vdisplay&&

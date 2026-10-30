@@ -108,11 +108,6 @@
 #define DP_MSA_8_BPC                       BIT(5)
 #define DP_AUX_RETRIES                     7U
 
-typedef struct dw_dp_cea_mode{
-	uint8_t vic;
-	display_timing timing;
-}dw_dp_cea_mode;
-
 struct dw_dp{
 	device*dev;
 	uint8_t*base;

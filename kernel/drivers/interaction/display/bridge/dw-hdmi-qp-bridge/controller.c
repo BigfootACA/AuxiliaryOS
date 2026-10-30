@@ -15,11 +15,12 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
+#include<kernel/interaction/display/display-edid.h>
 #include"dw-hdmi-qp-internal.h"
 
 static void qp_write_avi_infoframe(dw_hdmi_qp*hdmi,const display_timing*mode){
 	uint8_t frame[17]={0x82,0x02,0x0d};
-	unsigned vic=qp_mode_vic(mode),sum=0;
+	unsigned vic=display_edid_mode_vic(mode),sum=0;
 	frame[5]=(mode->hdisplay*9U==mode->vdisplay*16U)?0x20U:
 		(mode->hdisplay*3U==mode->vdisplay*4U)?0x10U:0;
 	frame[6]=0x08U;
