@@ -5,6 +5,7 @@ target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/crypto-
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-disk.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-links.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-registry.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-objects.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-raw-io.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-partition.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/gpt.c.o

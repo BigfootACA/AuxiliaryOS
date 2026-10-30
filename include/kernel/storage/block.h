@@ -276,6 +276,7 @@ struct gendisk{
 	/* Shared by a whole disk and its partitions, as Linux's diskseq is. */
 	uint64_t diskseq;
 	uint64_t media_generation;
+	uint64_t read_bytes,write_bytes,read_ops,write_ops,errors;
 	list registry_node;
 };
 

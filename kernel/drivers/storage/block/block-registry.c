@@ -203,6 +203,11 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->removable=disk->removable;
 	record->write_caching=disk->write_caching;
 	record->partition=disk->partition;
+	record->read_bytes=disk->read_bytes;
+	record->write_bytes=disk->write_bytes;
+	record->read_ops=disk->read_ops;
+	record->write_ops=disk->write_ops;
+	record->errors=disk->errors;
 	if(disk->identity)record->identity=*disk->identity;
 	if(disk->ops&&disk->ops->submit)record->capabilities|=BLK_DISK_CAP_READ|BLK_DISK_CAP_WRITE;
 	if(disk->ops&&disk->ops->flush)record->capabilities|=BLK_DISK_CAP_FLUSH;

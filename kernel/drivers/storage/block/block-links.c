@@ -24,6 +24,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include"block-inventory-private.h"
 
 #define BLOCK_LINK_RETRY_MS 1000U
 
@@ -40,6 +41,7 @@ typedef struct block_link_managed{
 	list node;
 	char path[FILE_PATH_MAX];
 	char target[FILE_PATH_MAX];
+	uint64_t id;
 	bool seen;
 }block_link_managed;
 
@@ -805,11 +807,12 @@ static int block_link_create(const char*path,const char*target){
 	return devfs_symlink(path,target);
 }
 
-static int block_link_managed_add(const char*path,const char*target){
+static int block_link_managed_add(const char*path,const char*target,uint64_t id){
 	block_link_managed*managed;
 	if(!(managed=zalloc(sizeof(*managed))))return ENOMEM;
 	strlcpy(managed->path,path,sizeof(managed->path));
 	strlcpy(managed->target,target,sizeof(managed->target));
+	managed->id=id;
 	managed->seen=true;
 	return list_obj_insert(&block_link_managed_list,&managed->node);
 }
@@ -828,6 +831,7 @@ static int block_link_apply(list*desired){
 			continue;
 		}
 		if(managed&&!strcmp(managed->target,want->target)){
+			managed->id=want->order;
 			managed->seen=true;
 			continue;
 		}
@@ -843,7 +847,7 @@ static int block_link_apply(list*desired){
 			if(!result)result=r;
 			continue;
 		}
-		if((r=block_link_managed_add(want->path,want->target))!=0&&!result)
+		if((r=block_link_managed_add(want->path,want->target,want->order))!=0&&!result)
 			result=r;
 	}
 	for(list*at=list_first(block_link_managed_list),*next;at;at=next){
@@ -858,6 +862,16 @@ static int block_link_apply(list*desired){
 		free(managed);
 	}
 	return result;
+}
+
+void block_links_foreach_alias(uint64_t id,block_alias_fn fn,void*priv){
+	if(!fn)return;
+	mutex_lock_uninterruptible(&block_links_lock);
+	for(list*at=list_first(block_link_managed_list);at;at=list_next(at)){
+		container_val(managed,at,block_link_managed,node);
+		if(managed->id==id)fn(priv,managed->path);
+	}
+	mutex_unlock(&block_links_lock);
 }
 
 static block_link_diskseq*block_link_find_diskseq(const char*path){

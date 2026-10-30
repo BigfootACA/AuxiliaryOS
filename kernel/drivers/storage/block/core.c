@@ -140,6 +140,16 @@ static void dispatch_one(request*r){
 	}
 	blk_wait_for_completion(&b->done);
 	status=b->status;
+	spinlock_lock(&b->disk->lifetime_lock);
+	if(b->op==BIO_READ){
+		b->disk->read_ops++;
+		b->disk->read_bytes+=b->bytes;
+	}else if(b->op==BIO_WRITE){
+		b->disk->write_ops++;
+		b->disk->write_bytes+=b->bytes;
+	}
+	if(status)b->disk->errors++;
+	spinlock_unlock(&b->disk->lifetime_lock);
 	if(r->crypt_keyslot)blk_crypto_put_keyslot(r->crypt_keyslot);
 	b->crypt_keyslot=NULL,r->crypt_keyslot=NULL;
 	b->sector=saved;

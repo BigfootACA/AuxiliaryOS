@@ -11,6 +11,8 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/storage/block.h>
+#include"../../drivers/storage/block/block-inventory-private.h"
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
@@ -913,10 +915,96 @@ static void event_object_tests(void){
 	check(r==EOVERFLOW,"Replay reports an expired cursor");
 }
 
+static void block_object_tests(void){
+	static uint64_t value[8192];
+	gendisk*disk=NULL;
+	check(!ramdisk_create("ipcbus-block",makedev(242,200),16U*BLOCK_SECTOR_SIZE,&disk)&&disk,
+		"register a synthetic block inventory fixture");
+	if(!disk)return;
+	block_objects_flush();
+	size_t rlen=0;
+	int r=identity_method("/kernel/block","BlockListPage",NULL,0,&rlen);
+	check(!r,"enumerate the block inventory through BlockListPage");
+	ipcbus_view page=ipcbus_view_root(reply,rlen,NULL);
+	ipcbus_view entries=ipcbus_view_get(page,"entries");
+	ipcbus_view row={0};
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view candidate=ipcbus_view_at(entries,i);
+		const char*name=ipcbus_view_string(ipcbus_view_get(candidate,"name"),NULL);
+		if(name&&!strcmp(name,"ipcbus-block"))row=candidate;
+	}
+	int64_t instance=0,diskseq=0,size_bytes=0;
+	check(view_is_string(ipcbus_view_get(row,"path"),"/kernel/block/ipcbus-block")&&
+		ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)&&instance>0&&
+		ipcbus_view_int(ipcbus_view_get(row,"diskseq"),&diskseq)&&diskseq>0&&
+		ipcbus_view_int(ipcbus_view_get(row,"size_bytes"),&size_bytes)&&
+		size_bytes==16*BLOCK_SECTOR_SIZE,
+		"block rows carry canonical identity, sequence, and capacity");
+	int64_t generation=0;
+	check(!property_int("/kernel/block","Generation",&generation)&&generation>0,
+		"block root publishes a registry generation");
+	int64_t blocks=0;
+	check(!property_int("/kernel/devices","Blocks",&blocks)&&blocks==generation,
+		"devices.Blocks follows the authoritative block generation");
+	size_t len=0;
+	char path[64]="/kernel/block/ipcbus-block";
+	check(!ipcbus_kproperty_get(path,"Info",value,sizeof(value),&len,NULL)&&
+		view_is_string(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"name"),"ipcbus-block"),
+		"block leaf Info is a typed inventory record");
+	ipcbus_writer w;
+	const void*data;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"value");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method(path,"SetReadOnly",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(!r,"SetReadOnly accepts the live block instance");
+	bool read_only=false;
+	check(!ipcbus_kproperty_get(path,"State",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_bool(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"read_only"),&read_only)&&
+		read_only,"block State publishes committed read-only state");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_key(&w,"value");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method(path,"SetReadOnly",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(!r,"SetReadOnly restores writable state");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance+1);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method(path,"Flush",data,len,&rlen);
+	ipcbus_writer_fini(&w);
+	check(r==ESTALE,"block mutations reject a stale instance");
+	uint8_t sector[BLOCK_SECTOR_SIZE]={1};
+	check(!blk_write(disk,0,sector,sizeof(sector)),"write through the block transport");
+	block_objects_flush();
+	int64_t writes=0;
+	check(!ipcbus_kproperty_get(path,"Statistics",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"write_ops"),&writes)&&
+		writes>=1,"block statistics come from completed I/O");
+	check(!identity_method(path,"Snapshot",NULL,0,&rlen)&&
+		ipcbus_view_count(ipcbus_view_get(ipcbus_view_root(reply,rlen,NULL),"statistics"))>=6,
+		"block Snapshot returns info, state, and statistics");
+	check(!del_disk(disk),"remove the synthetic block inventory fixture");
+	disk=NULL;
+	block_objects_flush();
+	check(ipcbus_kproperty_get(path,"Info",value,sizeof(value),&len,NULL)==ENOENT,
+		"block removal retires the inventory leaf");
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
 	event_object_tests();
+	block_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

@@ -19,6 +19,7 @@ typedef struct blk_disk_record{
 	uint64_t id;
 	uint64_t parent_id;
 	uint64_t diskseq;
+	uint64_t read_bytes,write_bytes,read_ops,write_ops,errors;
 	/* Media incarnation; policy-only changes do not invalidate cached MediaId. */
 	uint64_t generation;
 	dev_t dev;
