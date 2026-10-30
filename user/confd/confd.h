@@ -65,6 +65,7 @@ typedef struct confd_namespace_registry{
 	char*directory;
 	bool metadata_dirty;
 	size_t count;
+	uint64_t generation;
 	confd_client*clients;
 }confd_namespace_registry;
 

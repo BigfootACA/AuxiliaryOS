@@ -22,6 +22,7 @@ extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*));
 extern void client_identity_tests(void(*check)(bool,const char*));
+extern void namespace_storage_tests(void(*check)(bool,const char*));
 
 static void check(bool ok,const char*name){
 	printf("confd selftest: %s: %s\n",ok?"ok":"FAIL",name);
@@ -121,23 +122,31 @@ static bool write_file(const char*path,const char*text){
 	return fclose(f)==0&&ok;
 }
 
-static void clear_namespace_dir(void){
+static void remove_tree(const char*path){
 	struct entry{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];};
 	union{uint64_t align;char bytes[1024];}buf;
-	int fd=open(NAMESPACE_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	struct stat st;
+	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
 	ssize_t n;
 	if(fd<0)return;
 	while((n=getdents64(fd,buf.bytes,sizeof(buf.bytes)))>0)
 		for(ssize_t off=0;off<n;){
 			struct entry*entry=(void*)(buf.bytes+off);
 			size_t base=offsetof(struct entry,name);
-			char path[CONF_PATH_MAX];
+			char full[CONF_PATH_MAX];
 			if(entry->reclen<base+1||entry->reclen>(size_t)(n-off))break;
 			off+=entry->reclen;
 			if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
-			if(snprintf(path,sizeof(path),"%s/%s",NAMESPACE_DIR,entry->name)<(int)sizeof(path))unlink(path);
+			if(snprintf(full,sizeof(full),"%s/%s",path,entry->name)<(int)sizeof(full)){
+				if(!lstat(full,&st)&&S_ISDIR(st.st_mode))remove_tree(full);
+				else unlink(full);
+			}
 		}
-	close(fd);rmdir(NAMESPACE_DIR);
+	close(fd);rmdir(path);
+}
+
+static void clear_namespace_dir(void){
+	remove_tree(NAMESPACE_DIR);
 }
 
 static void permissions(int bus){
@@ -323,6 +332,7 @@ int main(void){
 	shell_prefs prefs;
 	pid_t child;
 	client_identity_tests(check);
+	namespace_storage_tests(check);
 	clear_namespace_dir();
 	if(setenv("CONFD_NAMESPACE_DIR",NAMESPACE_DIR,1)<0||mkdir(NAMESPACE_DIR,0700)<0)return 1;
 	int bus=ipcbus_create();

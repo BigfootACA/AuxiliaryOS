@@ -71,13 +71,13 @@ fail:
 	free(ns->name);free(ns);return NULL;
 }
 
-static int namespace_path(const confd_namespace_registry*registry,const char*name,char*path,size_t size){
+static int namespace_path_at(const char*directory,const char*name,char*path,size_t size){
 	static const char hex[]="0123456789abcdef";
 	size_t base,length=strlen(name);
-	if(!registry||!registry->directory){errno=ENOENT;return -1;}
-	base=strlen(registry->directory);
+	if(!directory){errno=ENOENT;return -1;}
+	base=strlen(directory);
 	if(base+length*2+7>size){errno=ENAMETOOLONG;return -1;}
-	memcpy(path,registry->directory,base);path[base++]='/';
+	memcpy(path,directory,base);path[base++]='/';
 	for(size_t i=0;i<length;i++){
 		unsigned char c=(unsigned char)name[i];
 		path[base+i*2]=hex[c>>4];path[base+i*2+1]=hex[c&15U];
@@ -471,7 +471,6 @@ int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid
 		for(size_t i=0;i<other->parent_count;i++)
 			if(other->parents[i]==ns){errno=EBUSY;return -1;}
 	confd_namespace_close_channel(ns);
-	if(ns->path)unlink(ns->path);
 	clients_remove(registry,ns->name);
 	for(at=&registry->namespaces;*at&&*at!=ns;at=&(*at)->next);
 	if(*at)*at=ns->next;
@@ -514,7 +513,7 @@ static int mkdir_parents(const char*path){
 	return mkdir_private(path);
 }
 
-static int write_atomic(const char*path,const char*data,size_t size){
+static __attribute__((noinline)) int write_atomic(const char*path,const char*data,size_t size){
 	char*temporary=NULL,*parent=NULL,*slash;
 	int fd=-1,dir=-1,r=-1,saved;
 	FILE*file=NULL;
@@ -536,7 +535,7 @@ done:
 	free(temporary);free(parent);errno=saved;return r;
 }
 
-static int metadata_save(confd_namespace_registry*registry){
+static __attribute__((noinline)) int metadata_save(confd_namespace_registry*registry,const char*directory){
 	cJSON*root=NULL,*array=NULL,*clients=NULL;
 	char*text=NULL,path[CONF_PATH_MAX];
 	int length,r=-1,saved;
@@ -572,7 +571,7 @@ static int metadata_save(confd_namespace_registry*registry){
 		if(!cJSON_AddItemToArray(clients,item)){cJSON_Delete(item);goto done;}
 	}
 	if(!(text=cJSON_PrintUnformatted(root)))goto done;
-	length=snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory);
+	length=snprintf(path,sizeof(path),"%s/namespaces.json",directory);
 	if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;goto done;}
 	r=write_atomic(path,text,strlen(text));
 done:
@@ -589,22 +588,186 @@ static int namespace_directory(confd_namespace_registry*registry,const char*requ
 	return mkdir_parents(path);
 }
 
+static __attribute__((noinline)) int sync_directory(const char*path){
+	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC),r;
+	if(fd<0)return -1;
+	r=fsync(fd);close(fd);
+	return r;
+}
+
+static __attribute__((noinline)) int remove_tree_path(const char*path){
+	struct entry{uint64_t inode,offset;uint16_t length;uint8_t type;char name[];};
+	union{uint64_t align;char bytes[2048];}buffer;
+	int fd,r=0;
+	ssize_t length;
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return errno==ENOENT?0:-1;
+	while((length=getdents64(fd,buffer.bytes,sizeof(buffer.bytes)))>0){
+		for(ssize_t at=0;at<length;){
+			struct entry*entry=(void*)(buffer.bytes+at);
+			size_t base=offsetof(struct entry,name);
+			char child[CONF_PATH_MAX];
+			struct stat st;
+			if(entry->length<base+1||entry->length>(size_t)(length-at)){errno=EIO;r=-1;break;}
+			at+=entry->length;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+			if(snprintf(child,sizeof(child),"%s/%s",path,entry->name)>=(int)sizeof(child)){
+				errno=ENAMETOOLONG;r=-1;break;
+			}
+			if(lstat(child,&st)<0){r=-1;break;}
+			if(S_ISDIR(st.st_mode)){if(remove_tree_path(child)<0){r=-1;break;}}
+			else if(unlink(child)<0){r=-1;break;}
+		}
+		if(r<0)break;
+	}
+	if(length<0)r=-1;
+	close(fd);
+	if(!r&&rmdir(path)<0&&errno!=ENOENT)r=-1;
+	return r;
+}
+
+static int generation_name(uint64_t generation,char*name,size_t size){
+	int length=snprintf(name,size,"%020llu",(unsigned long long)generation);
+	if(length<0||(size_t)length>=size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static int generation_directory(const confd_namespace_registry*registry,uint64_t generation,char*path,size_t size){
+	char name[32];
+	int length;
+	if(generation_name(generation,name,sizeof(name))<0)return -1;
+	length=snprintf(path,size,"%s/generations/%s",registry->directory,name);
+	if(length<0||(size_t)length>=size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static __attribute__((noinline)) int copy_file(const char*source,const char*destination){
+	char buffer[2048];
+	int in=-1,out=-1,r=-1,saved;
+	ssize_t length;
+	if((in=open(source,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)goto done;
+	if((out=open(destination,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600))<0)goto done;
+	while((length=read(in,buffer,sizeof(buffer)))>0){
+		size_t used=0;
+		while(used<(size_t)length){
+			ssize_t written=write(out,buffer+used,(size_t)length-used);
+			if(written<=0)goto done;
+			used+=(size_t)written;
+		}
+	}
+	if(length<0||fsync(out)<0)goto done;
+	r=0;
+done:
+	saved=errno?:EIO;
+	if(in>=0)close(in);
+	if(out>=0&&close(out)<0&&r==0){r=-1;saved=errno;}
+	if(r<0)unlink(destination);
+	errno=saved;return r;
+}
+
+static __attribute__((noinline)) int namespace_set_path(confd_namespace*ns,const char*path){
+	char*copy=strdup(path);
+	if(!copy)return -1;
+	free(ns->path);ns->path=copy;
+	return 0;
+}
+
+static __attribute__((noinline)) int cleanup_generations(const confd_namespace_registry*registry,uint64_t current){
+	struct entry{uint64_t inode,offset;uint16_t length;uint8_t type;char name[];};
+	union{uint64_t align;char bytes[2048];}buffer;
+	char directory[CONF_PATH_MAX],name[32];
+	int fd;
+	ssize_t got;
+	int length=snprintf(directory,sizeof(directory),"%s/generations",registry->directory);
+	if(length<0||(size_t)length>=sizeof(directory))return -1;
+	if((fd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return errno==ENOENT?0:-1;
+	if(generation_name(current,name,sizeof(name))<0){close(fd);return -1;}
+	while((got=getdents64(fd,buffer.bytes,sizeof(buffer.bytes)))>0){
+		for(ssize_t at=0;at<got;){
+			struct entry*entry=(void*)(buffer.bytes+at);
+			size_t base=offsetof(struct entry,name);
+			char path[CONF_PATH_MAX];
+			if(entry->length<base+1||entry->length>(size_t)(got-at)){close(fd);errno=EIO;return -1;}
+			at+=entry->length;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||!strcmp(entry->name,name))continue;
+			if(snprintf(path,sizeof(path),"%s/%s",directory,entry->name)<(int)sizeof(path))
+				(void)remove_tree_path(path);
+		}
+	}
+	close(fd);return got<0?-1:0;
+}
+
+static bool current_is(const char*path,const char*id){
+	char text[64];
+	ssize_t length;
+	int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	if(fd<0)return false;
+	length=read(fd,text,sizeof(text));close(fd);
+	return length==(ssize_t)strlen(id)&&!memcmp(text,id,(size_t)length);
+}
+
 int confd_namespace_flush(confd_namespace_registry*registry){
+	char generations[CONF_PATH_MAX],temporary[CONF_PATH_MAX],final[CONF_PATH_MAX],current[CONF_PATH_MAX];
+	char id[32];
+	char**paths=NULL;
+	bool dirty=false,published=false;
+	size_t index;
+	uint64_t next;
+	int length,r=-1,saved,publish;
 	if(!registry||namespace_directory(registry,NULL)<0)return -1;
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
-		if(!ns->dirty)continue;
-		if(!ns->path){
-			if(!(ns->path=malloc(CONF_PATH_MAX)))return -1;
-			if(namespace_path(registry,ns->name,ns->path,CONF_PATH_MAX)<0){free(ns->path);ns->path=NULL;return -1;}
-		}
-		if(confd_save(ns->store,ns->path,NULL)<0)return -1;
+		if(ns!=registry->system&&ns->dirty){dirty=true;break;}
+	}
+	if(!dirty&&!registry->metadata_dirty)return 0;
+	if(registry->generation==UINT64_MAX){errno=EOVERFLOW;return -1;}
+	next=registry->generation+1;
+	if(cleanup_generations(registry,registry->generation)<0)return -1;
+	length=snprintf(generations,sizeof(generations),"%s/generations",registry->directory);
+	if(length<0||(size_t)length>=sizeof(generations)){errno=ENAMETOOLONG;return -1;}
+	if(mkdir_private(generations)<0)return -1;
+	if(generation_directory(registry,next,final,sizeof(final))<0)return -1;
+	if((length=snprintf(temporary,sizeof(temporary),"%s/.tmp.%d.%llu",generations,(int)getpid(),
+		(unsigned long long)next))<0||(size_t)length>=sizeof(temporary)||mkdir_private(temporary)<0)
+		return -1;
+	if(!(paths=calloc(registry->count,sizeof(*paths))))goto done;
+	index=0;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		char destination[CONF_PATH_MAX];
+		if(ns==registry->system)continue;
+		index++;
+		if(namespace_path_at(temporary,ns->name,destination,sizeof(destination))<0)goto done;
+		if(ns->dirty||!ns->path){
+			if(confd_save(ns->store,destination,NULL)<0)goto done;
+		}else if(copy_file(ns->path,destination)<0)goto done;
+		if(namespace_path_at(final,ns->name,destination,sizeof(destination))<0||
+			!(paths[index]=strdup(destination)))goto done;
+	}
+	if(metadata_save(registry,temporary)<0||sync_directory(temporary)<0)goto done;
+	if(rename(temporary,final)<0)goto done;
+	published=true;
+	if(sync_directory(generations)<0)goto done;
+	if(generation_name(next,id,sizeof(id))<0)goto done;
+	length=snprintf(current,sizeof(current),"%s/namespaces.current",registry->directory);
+	if(length<0||(size_t)length>=sizeof(current)){errno=ENAMETOOLONG;goto done;}
+	publish=write_atomic(current,id,strlen(id));
+	if(publish<0&&!current_is(current,id))goto done;
+	registry->generation=next;
+	index=0;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
+		if(ns==registry->system)continue;
+		index++;
+		free(ns->path);ns->path=paths[index];paths[index]=NULL;
 		ns->dirty=false;
 	}
-	if(registry->metadata_dirty){
-		if(metadata_save(registry)<0)return -1;
-		registry->metadata_dirty=false;
-	}
-	return 0;
+	registry->metadata_dirty=false;
+	r=publish<0?-1:0;
+	(void)cleanup_generations(registry,next);
+done:
+	saved=errno;
+	if(paths)
+		for(size_t i=0;i<registry->count;i++)free(paths[i]);
+	free(paths);
+	if(r<0&&!published)(void)remove_tree_path(temporary);
+	errno=saved;return r;
 }
 
 static char* read_metadata(const char*path,size_t*length){
@@ -621,34 +784,55 @@ static char* read_metadata(const char*path,size_t*length){
 	text[n]=0;*length=(size_t)n;return text;
 }
 
-static int namespace_load_data(confd_namespace_registry*registry,confd_namespace*ns){
-	char temporary[CONF_PATH_MAX];
+static int namespace_load_data(confd_namespace*ns,const char*directory){
+	char path[CONF_PATH_MAX];
 	int r;
-	if(!ns->path){
-		if(!(ns->path=malloc(CONF_PATH_MAX)))return -1;
-		if(namespace_path(registry,ns->name,ns->path,CONF_PATH_MAX)<0){free(ns->path);ns->path=NULL;return -1;}
-	}
-	r=confd_load(ns->store,ns->path,NULL,false,false);
+	if(namespace_path_at(directory,ns->name,path,sizeof(path))<0)return -1;
+	r=confd_load(ns->store,path,NULL,false,false);
 	if(!r)return 0;
-	if(errno==ENOENT)return 0;
 	fprintf(stderr,"confd: load namespace %s: %s\n",ns->name,strerror(errno));
-	if(snprintf(temporary,sizeof(temporary),"%s.corrupt",ns->path)<(int)sizeof(temporary))
-		(void)rename(ns->path,temporary);
+	return -1;
+}
+
+static void namespaces_discard_runtime(confd_namespace_registry*registry){
+	confd_namespace*ns=registry->system?registry->system->next:NULL;
+	if(registry->system)registry->system->next=NULL;
+	while(ns){
+		confd_namespace*next=ns->next;
+		confd_namespace_close_channel(ns);
+		if(ns->store){confd_clear(ns->store);free(ns->store);}
+		free(ns->path);free(ns->name);free(ns);
+		ns=next;
+	}
+	clients_remove(registry,NULL);
+	registry->count=registry->system?1:0;
+	registry->metadata_dirty=false;
+}
+
+static int current_generation(const confd_namespace_registry*registry,uint64_t*generation){
+	char path[CONF_PATH_MAX],text[64];
+	int fd,length;
+	ssize_t length_read;
+	char*end;
+	length=snprintf(path,sizeof(path),"%s/namespaces.current",registry->directory);
+	if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;return -1;}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
+	length_read=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(length_read<=0||length_read==(ssize_t)sizeof(text)-1){errno=EINVAL;return -1;}
+	text[length_read]=0;
+	*generation=strtoull(text,&end,10);
+	if(end==text||(*end&&*end!='\n')||(*end=='\n'&&end[1])){errno=EINVAL;return -1;}
 	return 0;
 }
 
-int confd_namespace_load(confd_namespace_registry*registry,const char*directory){
-	char path[CONF_PATH_MAX];
+static int namespace_manifest_load(confd_namespace_registry*registry,const char*path,const char*data_directory){
+	char data_path[CONF_PATH_MAX];
 	size_t length;
 	char*text;
 	cJSON*root,*array,*clients;
 	int saved,r=-1;
-	if(!registry||namespace_directory(registry,directory)<0)return -1;
-	if(snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory)>=(int)sizeof(path)){
-		errno=ENAMETOOLONG;return -1;
-	}
 	if(!(text=read_metadata(path,&length))){
-		if(errno==ENOENT)return 0;
 		return -1;
 	}
 	if(!(root=cJSON_ParseWithLength(text,length))){
@@ -712,13 +896,49 @@ int confd_namespace_load(confd_namespace_registry*registry,const char*directory)
 	}
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		if(ns==registry->system)continue;
-		if(namespace_load_data(registry,ns)<0)goto done;
+		if(namespace_load_data(ns,data_directory)<0)goto done;
+		if(namespace_path_at(data_directory,ns->name,data_path,sizeof(data_path))<0)goto done;
+		if(namespace_set_path(ns,data_path)<0)goto done;
 		ns->dirty=false;
 	}
 	registry->metadata_dirty=false;
 	r=0;
 done:
 	saved=errno;cJSON_Delete(root);free(text);errno=saved;return r;
+}
+
+int confd_namespace_load(confd_namespace_registry*registry,const char*directory){
+	char path[CONF_PATH_MAX],generation_path[CONF_PATH_MAX];
+	uint64_t generation;
+	int r;
+	if(!registry||namespace_directory(registry,directory)<0)return -1;
+	if(current_generation(registry,&generation)==0){
+		if(generation_directory(registry,generation,generation_path,sizeof(generation_path))<0)goto fail;
+		if(snprintf(path,sizeof(path),"%s/namespaces.json",generation_path)>=(int)sizeof(path)){
+			errno=ENAMETOOLONG;goto fail;
+		}
+		if(namespace_manifest_load(registry,path,generation_path)<0)goto fail;
+		registry->generation=generation;
+		return 0;
+	}
+	if(errno!=ENOENT)goto fail;
+	if(snprintf(path,sizeof(path),"%s/namespaces.json",registry->directory)>=(int)sizeof(path)){
+		errno=ENAMETOOLONG;goto fail;
+	}
+	if(access(path,F_OK)<0){
+		if(errno==ENOENT)return 0;
+		goto fail;
+	}
+	if(namespace_manifest_load(registry,path,registry->directory)<0)goto fail;
+	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next)
+		if(ns!=registry->system)ns->dirty=true;
+	registry->metadata_dirty=true;
+	r=confd_namespace_flush(registry);
+	if(r<0)goto fail;
+	return 0;
+fail:
+	namespaces_discard_runtime(registry);
+	return -1;
 }
 
 int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus){

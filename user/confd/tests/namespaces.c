@@ -4,10 +4,13 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
 #define NS_DIR "/tmp/confd-namespaces"
+#define STORAGE_DIR "/tmp/confd-storage"
+#define LEGACY_DIR "/tmp/confd-legacy"
 #define USER_UID 2001U
 #define USER_GID 2001U
 
@@ -66,6 +69,156 @@ static int ns_mime(int bus,const char*ns,const char*media,const char*app){
 	if(!r&&app)r=ipcbus_value_set(args,"appId",ipcbus_value_string(app));
 	if(!r)r=conf_request_ns(bus,app?"SetMimeDefault":"DeleteMimeDefault",args,ns,NULL);
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static void storage_remove(const char*path){
+	struct entry{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];};
+	union{uint64_t align;char bytes[1024];}buf;
+	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	ssize_t n;
+	if(fd<0)return;
+	while((n=getdents64(fd,buf.bytes,sizeof(buf.bytes)))>0)
+		for(ssize_t off=0;off<n;){
+			struct entry*entry=(void*)(buf.bytes+off);
+			size_t base=offsetof(struct entry,name);
+			char full[CONF_PATH_MAX];
+			struct stat st;
+			if(entry->reclen<base+1||entry->reclen>(size_t)(n-off))break;
+			off+=entry->reclen;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+			if(snprintf(full,sizeof(full),"%s/%s",path,entry->name)<(int)sizeof(full)){
+				if(!lstat(full,&st)&&S_ISDIR(st.st_mode))storage_remove(full);
+				else unlink(full);
+			}
+		}
+	close(fd);rmdir(path);
+}
+
+static bool storage_write(const char*path,const char*text){
+	FILE*file=fopen(path,"w");
+	bool ok;
+	if(!file)return false;
+	ok=fputs(text,file)>=0;
+	return fclose(file)==0&&ok;
+}
+
+static char*storage_read(const char*path){
+	struct stat st;
+	char*text;
+	int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	ssize_t n;
+	if(fd<0)return NULL;
+	if(fstat(fd,&st)<0||st.st_size<0||st.st_size>4096){close(fd);return NULL;}
+	if(!(text=malloc((size_t)st.st_size+1))){close(fd);return NULL;}
+	n=read(fd,text,(size_t)st.st_size);close(fd);
+	if(n!=(ssize_t)st.st_size){free(text);return NULL;}
+	text[n]=0;return text;
+}
+
+static void storage_hex(const char*name,char*out,size_t size){
+	static const char hex[]="0123456789abcdef";
+	size_t used=0;
+	for(const unsigned char*p=(const unsigned char*)name;*p&&used+2<size;p++){
+		out[used++]=hex[*p>>4];out[used++]=hex[*p&15U];
+	}
+	out[used]=0;
+}
+
+static int store_set_int(confd_store*store,const char*path,int64_t value){
+	ipcbus_writer writer;
+	int r,saved;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(ipcbus_write_int(&writer,value)){ipcbus_writer_fini(&writer);errno=writer.error;return -1;}
+	r=confd_set(store,path,ipcbus_view_root(writer.buf,writer.len,NULL),false);
+	saved=errno;ipcbus_writer_fini(&writer);errno=saved;return r;
+}
+
+static bool store_int(confd_store*store,const char*path,int64_t wanted){
+	ipcbus_value*value=confd_get(store,path,false);
+	int64_t actual;
+	bool ok=value&&ipcbus_value_as_int(value,&actual)&&actual==wanted;
+	ipcbus_value_free(value);return ok;
+}
+
+void namespace_storage_tests(void(*check)(bool,const char*)){
+	const char*system_parent[]={"system"};
+	char current[CONF_PATH_MAX],generation_dir[CONF_PATH_MAX],data[CONF_PATH_MAX],id[64],hex[160];
+	confd_namespace_registry registry;
+	confd_store system={0};
+	confd_namespace*ns;
+	char*saved=NULL;
+	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);
+	mkdir(STORAGE_DIR,0700);
+	confd_namespace_registry_init(&registry,&system);
+	check(confd_namespace_create(&registry,"test/data",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+		system_parent,1,false,false)&&
+		(ns=confd_namespace_find(&registry,"test/data"))&&store_set_int(ns->store,"/key",31)==0&&
+		confd_namespace_flush(&registry)==0,"namespace generation commits atomically");
+	snprintf(current,sizeof(current),"%s/namespaces.current",STORAGE_DIR);
+	saved=storage_read(current);
+	check(saved!=NULL,"namespace generation pointer is durable");
+	confd_namespace_registry_fini(&registry);
+
+	confd_namespace_registry_init(&registry,&system);
+	check(confd_namespace_load(&registry,STORAGE_DIR)==0&&
+		(ns=confd_namespace_find(&registry,"test/data"))&&store_int(ns->store,"/key",31),
+		"a committed namespace generation loads its metadata and data together");
+	confd_namespace_registry_fini(&registry);
+
+	snprintf(generation_dir,sizeof(generation_dir),"%s/generations",STORAGE_DIR);
+	snprintf(data,sizeof(data),"%s/.tmp.crash",generation_dir);
+	check(mkdir(data,0700)==0&&storage_write("/tmp/confd-storage/generations/.tmp.crash/namespaces.json","broken"),
+		"leave an interrupted generation behind");
+	confd_namespace_registry_init(&registry,&system);
+	check(confd_namespace_load(&registry,STORAGE_DIR)==0,
+		"an unpublished generation is ignored after a crash");
+	confd_namespace_registry_fini(&registry);
+	storage_remove(data);
+
+	if(saved){
+		check(storage_write(current,"not-a-generation")&&
+			(confd_namespace_registry_init(&registry,&system),confd_namespace_load(&registry,STORAGE_DIR)<0),
+			"a corrupt generation pointer fails closed");
+		confd_namespace_registry_fini(&registry);
+		snprintf(id,sizeof(id),"%s",saved);
+		id[strcspn(id,"\n")]=0;
+		snprintf(generation_dir,sizeof(generation_dir),"%s/generations/%s",STORAGE_DIR,id);
+		storage_hex("test/data",hex,sizeof(hex));
+		snprintf(data,sizeof(data),"%s/%s.json",generation_dir,hex);
+		char*value_text=storage_read(data);
+		check(value_text&&storage_write(data,"{broken")&&
+			(confd_namespace_registry_init(&registry,&system),confd_namespace_load(&registry,STORAGE_DIR)<0),
+			"corrupt namespace data fails closed");
+		confd_namespace_registry_fini(&registry);
+		if(value_text)storage_write(data,value_text);
+		free(value_text);
+		check(unlink(data)==0&&(confd_namespace_registry_init(&registry,&system),
+			confd_namespace_load(&registry,STORAGE_DIR)<0),"missing namespace data fails closed");
+		confd_namespace_registry_fini(&registry);
+		check(storage_write(current,saved),"restore the committed generation pointer");
+	}
+	free(saved);
+
+	mkdir(LEGACY_DIR,0700);
+	check(storage_write(LEGACY_DIR "/namespaces.json",
+		"{\"version\":1,\"namespaces\":[{\"name\":\"test/legacy\",\"owner\":0,"
+		"\"group\":0,\"mode\":448,\"quota\":65536,\"readonly\":false,"
+		"\"parents\":[\"system\"]}]}"),"write a version-one namespace registry");
+	confd_store legacy={0};
+	storage_hex("test/legacy",hex,sizeof(hex));
+	snprintf(data,sizeof(data),"%s/%s.json",LEGACY_DIR,hex);
+	check(store_set_int(&legacy,"/key",17)==0&&confd_save(&legacy,data,NULL)==0,
+		"write version-one namespace data");
+	confd_clear(&legacy);
+	confd_namespace_registry_init(&registry,&system);
+	check(confd_namespace_load(&registry,LEGACY_DIR)==0&&
+		(ns=confd_namespace_find(&registry,"test/legacy"))&&store_int(ns->store,"/key",17),
+		"an existing namespace store migrates into a generation");
+	confd_namespace_registry_fini(&registry);
+	snprintf(current,sizeof(current),"%s/namespaces.current",LEGACY_DIR);
+	check(access(current,F_OK)==0&&access(LEGACY_DIR "/namespaces.json",F_OK)==0,
+		"migration publishes a generation and preserves the source store");
+	storage_remove(STORAGE_DIR);storage_remove(LEGACY_DIR);
 }
 
 static void on_watched(int bus,int subscription,const ipcbus_message*message,void*userdata){

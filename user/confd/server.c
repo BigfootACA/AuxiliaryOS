@@ -347,8 +347,10 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	s.bus=bus;
 	if(ipcbus_set_policy(bus,CONF_BUS_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0||
 		(s.channel=ipcbus_create_channel(bus,CONF_BUS_PATH,"Changed"))<0)goto done;
-	if(confd_namespace_load(&s.namespaces,NULL)<0)
+	if(confd_namespace_load(&s.namespaces,NULL)<0){
 		fprintf(stderr,"confd: namespace registry unavailable: %s\n",strerror(errno));
+		goto done;
+	}
 	for(confd_namespace*ns=s.namespaces.namespaces;ns;ns=ns->next)
 		if(confd_namespace_open_channel(&s.namespaces,ns,bus)<0)goto done;
 	if(confd_secret_register(bus,&secrets,store)<0)goto done;
