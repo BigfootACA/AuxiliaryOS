@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<coro.h>
+#include<errno.h>
+#include<netdb.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<unistd.h>
+#include<sys/wait.h>
+#include"../context.h"
+
+static coro_context caller,child;
+static coro_stack stack;
+static unsigned switches;
+static unsigned child_fp;
+static coro_frame error_caller,error_child;
+extern int coro_register_test(coro_context*from,coro_context*to);
+
+static unsigned fp_get(void){
+	unsigned value;
+#if defined(__aarch64__)
+	unsigned long wide;
+	__asm__ volatile("mrs %0,fpcr":"=r"(wide));
+	value=wide;
+#elif defined(__x86_64__)
+	__asm__ volatile("stmxcsr %0":"=m"(value));
+#else
+	__asm__ volatile("frcsr %0":"=r"(value));
+#endif
+	return value;
+}
+
+static void fp_set(unsigned value){
+#if defined(__aarch64__)
+	__asm__ volatile("msr fpcr,%0"::"r"((unsigned long)value));
+#elif defined(__x86_64__)
+	__asm__ volatile("ldmxcsr %0"::"m"(value));
+#else
+	__asm__ volatile("fscsr %0"::"r"(value));
+#endif
+}
+
+static void entry(void*arg){
+	if(arg!=&stack)abort();
+	for(;;){
+		fp_set(child_fp);
+		switches++;
+		__coro_context_switch(&child,&caller);
+		if(fp_get()!=child_fp)abort();
+	}
+}
+
+static int guard_test(void*address){
+	int status;
+	pid_t pid=fork();
+	if(pid<0)return -1;
+	if(!pid){*(volatile char*)address=1;_exit(0);}
+	if(waitpid(pid,&status,0)!=pid)return -1;
+	return WIFSIGNALED(status)&&WTERMSIG(status)==11?0:-1;
+}
+
+static void error_entry(void*arg){
+	(void)arg;
+	for(;;){
+		errno=EIO;
+		h_errno=HOST_NOT_FOUND;
+		__coro_switch(&error_child,&error_caller);
+		if(errno!=EIO||h_errno!=HOST_NOT_FOUND)abort();
+	}
+}
+
+int main(void){
+	unsigned original=fp_get(),fp;
+	child_fp=original;
+#if defined(__aarch64__)
+	fp=(original&~(3U<<22))|(1U<<22);
+#elif defined(__x86_64__)
+	fp=(original&~(3U<<13))|(1U<<13);
+#else
+	fp=(original&~(7U<<5))|(2U<<5);
+#endif
+	if(coro_supported()<0||__coro_stack_create(&stack,CORO_STACK_DEFAULT)<0)return 1;
+	__coro_context_init(&child,&stack,entry,&stack);
+	int failed=0;
+	for(unsigned i=0;i<100000;i++){
+		fp_set(fp);
+		if(coro_register_test(&caller,&child)||fp_get()!=fp)failed=1;
+	}
+	fp_set(original);
+	__coro_context_init(&error_child.context,&stack,error_entry,NULL);
+	for(unsigned i=0;i<100;i++){
+		errno=ERANGE;
+		h_errno=TRY_AGAIN;
+		__coro_switch(&error_caller,&error_child);
+		if(errno!=ERANGE||h_errno!=TRY_AGAIN)failed=1;
+	}
+	failed|=switches!=100000||guard_test(stack.mapping)||
+		guard_test((char*)stack.base+stack.size);
+	__coro_stack_destroy(&stack);
+	if(stack.mapping||stack.length)failed=1;
+	printf("coro context: %s (%u switches)\n",failed?"FAIL":"PASS",switches);
+	return failed;
+}

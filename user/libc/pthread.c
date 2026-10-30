@@ -58,6 +58,7 @@ struct __pthread{
 	unsigned cancel_unsafe;
 	int errno_value;
 	int h_errno_value;
+	void*coro_loop;
 	char dlerror_buf[512];
 	int dlerror_valid;
 	void*result;
@@ -171,6 +172,16 @@ void __pthread_fork_child(void){
 
 pthread_t pthread_self(void){
 	return (pthread_t)__get_thread_pointer();
+}
+
+void*__pthread_coro_get(void){
+	pthread_t self=pthread_self();
+	return self?self->coro_loop:NULL;
+}
+
+void __pthread_coro_set(void*loop){
+	pthread_t self=pthread_self();
+	if(self)self->coro_loop=loop;
 }
 
 int*__errno_location(void){
