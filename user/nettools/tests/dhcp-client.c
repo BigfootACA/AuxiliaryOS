@@ -729,6 +729,20 @@ static int test_state_timers(void){
 	test_check(&r,!strcmp(c.state,"bound")&&c.lease_valid&&
 		dhcp_client_next_deadline(&c)==UINT64_MAX,
 		"never renew or rebind an infinite lease");
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.infinite=true;c.lease.address_raw=0xc000020aU;
+	c.lease.prefix=24;c.lease.server_raw=0xc0000201U;
+	strlcpy(c.state,"bound",sizeof(c.state));
+	test_check(&r,!dhcp_client_renew(&c)&&!strcmp(c.state,"renewing"),
+		"start a renewal of an infinite lease");
+	{
+		uint64_t deadline=c.deadline;
+		(void)dhcp_client_poll(&d,&c,deadline);
+		test_check(&r,!strcmp(c.state,"renewing")&&
+			c.deadline>deadline&&dhcp_client_next_deadline(&c)>deadline,
+			"keep renewing an infinite lease without polling in a loop");
+	}
 	return (int)r.failed;
 }
 
