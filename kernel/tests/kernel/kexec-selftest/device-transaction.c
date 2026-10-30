@@ -220,11 +220,18 @@ static void release_wait_device(device_handoff_participant*participant,void*reso
 	fixture->released++;
 }
 
+static int stop_wait_device(device_handoff_participant*participant,void*resource){
+	(void)participant;
+	(void)resource;
+	return 0;
+}
+
 static const device_handoff_ops drain_wait_ops={
 	.prepare=prepare_wait_device,
 	.drain=drain_wait_device,
 	.rollback=rollback_wait_device,
 	.release=release_wait_device,
+	.stop=stop_wait_device,
 };
 
 static void test_drain_wait(void){
