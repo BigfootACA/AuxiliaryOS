@@ -4,6 +4,7 @@
 #include<kernel/interaction/display/display-handoff.h>
 #include<kernel/tests/selftest.h>
 #include"../../uefi/providers/provider-handoff.h"
+#include"../../uefi/providers/discovery.h"
 #include"../../uefi/providers/provider-private.h"
 #include"../../uefi/providers/call-private.h"
 #include"../../uefi/providers/display/display-private.h"
@@ -134,6 +135,7 @@ static void provider_reservations(handoff_fixture*fixture){
 	if(!check(domain!=NULL,"create a Runtime for actual provider handoff reservation"))return;
 	efi_provider_handoff*handoff=NULL;
 	if(!check(!efi_execution_tables_create(domain),"create real GOP and the other Runtime providers"))goto done;
+	efi_provider_discovery_stop(domain);
 	efi_provider_instance*timer=NULL;
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	for(list*l=list_first(domain->providers);l;l=list_next(l)){
