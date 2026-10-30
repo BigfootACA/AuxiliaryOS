@@ -920,7 +920,8 @@ static bool response_build_head(
 	connection->output_length=connection->output_offset=0;
 	if(!output_format(connection,"HTTP/1.1 %d %s\r\n",response->status,status_reason(response->status))||
 		!output_text(connection,"Server: nettools-httpd\r\n"))return false;
-	if(!response->chunked&&!response_has(response,"Content-Length"))
+	if(!response->chunked&&response->status!=204&&response->status!=304&&
+		!response_has(response,"Content-Length"))
 		if(!output_format(connection,"Content-Length: %zu\r\n",response->body_length))return false;
 	if(response->chunked&&!output_text(connection,"Transfer-Encoding: chunked\r\n"))return false;
 	if(route){
@@ -1300,6 +1301,10 @@ static bool script_response(
 	}
 	body=ipcbus_value_get(value,"body");
 	if(body&&!response_body_copy(body,response))return false;
+	if(response->status==204||response->status==304){
+		if(response->body_owned)free((void*)response->body);
+		response->body=NULL;response->body_length=0;response->body_owned=false;
+	}
 	if(response->body_length>route->max_response){errno=EFBIG;return false;}
 	response->chunked=route->chunked;
 	response->close=!connection->request.keepalive;
