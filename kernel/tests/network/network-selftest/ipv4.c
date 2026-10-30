@@ -153,11 +153,16 @@ int network_selftest_ipv4(void){
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	check(ipv4_address_usable(htonl(0xc000020aU),24),
 		"accept a usable IPv4 host address");
+	check(ipv4_address_usable(htonl(0xc0000200U),31)&&
+		ipv4_address_usable(htonl(0xc0000201U),31),
+		"accept both addresses of an IPv4 point-to-point prefix");
 	check(!ipv4_address_usable(htonl(0x7f000001U),8)&&
 		!ipv4_address_usable(htonl(0xe0000001U),24)&&
 		!ipv4_address_usable(htonl(0xf0000001U),24)&&
 		!ipv4_address_usable(htonl(0xc0000200U),24)&&
 		!ipv4_address_usable(htonl(0xc00002ffU),24)&&
+		!ipv4_address_usable(htonl(0xc0000200U),30)&&
+		!ipv4_address_usable(htonl(0xc0000203U),30)&&
 		!ipv4_address_usable(htonl(0xc000020aU),0),
 		"reject unusable IPv4 host addresses");
 

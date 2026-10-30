@@ -59,6 +59,7 @@ bool dhcp_address_usable(uint32_t address,unsigned prefix){
 	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
 	network=address&mask;
 	broadcast=network|~mask;
+	if(prefix==31)return true;
 	return address!=network&&(prefix==32||address!=broadcast);
 }
 

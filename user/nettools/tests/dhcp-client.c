@@ -354,6 +354,13 @@ static int test_address_validation(void){
 		EBADMSG,"reject the broadcast address of the leased prefix");
 	test_check(&r,offer_address(0xc000020aU,0,true,&lease)==EBADMSG,
 		"reject a zero prefix length");
+	test_check(&r,!offer_address(0xc0000200U,0xfffffffeU,true,&lease)&&
+		!offer_address(0xc0000201U,0xfffffffeU,true,&lease),
+		"accept both addresses of a point-to-point /31 prefix");
+	test_check(&r,offer_address(0xc0000200U,0xfffffffcU,true,&lease)==
+		EBADMSG&&offer_address(0xc0000203U,0xfffffffcU,true,&lease)==
+		EBADMSG,
+		"keep rejecting network and broadcast addresses of a /30 prefix");
 	base_client(&c);
 	c.selected_server=0xc0000201U;
 	c.offered=c.requested=0xc000020aU;

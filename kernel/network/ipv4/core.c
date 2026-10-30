@@ -324,6 +324,7 @@ bool ipv4_address_usable(uint32_t address,unsigned prefix){
 	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
 	network=host&mask;
 	broadcast=network|~mask;
+	if(prefix==31)return true;
 	return host!=network&&(prefix==32||host!=broadcast);
 }
 
