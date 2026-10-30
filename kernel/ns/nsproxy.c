@@ -109,20 +109,29 @@ fail:
 
 int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 	nsproxy*fresh;
-	ns_common*future=NULL;
+	ns_common*future=NULL,*active=NULL;
+	uint64_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	int r;
 	if(!parent||!out)RET(EINVAL);
-	if((r=ns_flags_supported(flags))!=0)return r;
+	if((r=ns_flags_supported(nsflags))!=0)return r;
+	/* A thread cannot change time membership, and CLONE_NEWTIME uses the
+	 * legacy signal byte that CLONE_VM callers reserve for clone(). */
+	if((flags&CLONE_NEWTIME)&&(flags&CLONE_VM))RET(EINVAL);
 	if(!(fresh=calloc(1,sizeof(*fresh))))RET(ENOMEM);
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++){
 		namespace_type*type=ns_type_by_index(i);
 		if(type&&type->index==NS_TIME){
 			future=parent->time_for_children?:parent->ns[NS_TIME];
-			fresh->ns[i]=future?ns_get(future):NULL;
+			/* CLONE_VM creates a thread in the caller's current time
+			 * namespace.  Only a separate process enters the pending
+			 * namespace prepared by unshare(CLONE_NEWTIME). */
+			active=(flags&CLONE_VM)?parent->ns[NS_TIME]:future;
+			fresh->ns[i]=active?ns_get(active):NULL;
 			fresh->time_for_children=future?ns_get(future):NULL;
-			if(future&&future!=parent->ns[NS_TIME])
+			if(!(flags&CLONE_VM)&&future&&future!=parent->ns[NS_TIME])
 				time_ns_freeze(container_of(future,time_namespace,ns));
-		}else if(type&&(flags&type->clone_flag)){
+		}else if(type&&(nsflags&type->clone_flag)){
 			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}

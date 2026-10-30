@@ -686,9 +686,9 @@ static intn_t sys_clone3(
 		stack+=(uintn_t)args.stack_size;
 	}
 	r=task_clone(
-		flags|(uintn_t)args.exit_signal,stack,
+		flags,stack,
 		(uintn_t)args.parent_tid,(uintn_t)args.tls,
-		(uintn_t)args.child_tid
+		(uintn_t)args.child_tid,(uintn_t)args.exit_signal
 	);
 	if(r<0)return r;
 	if(args.flags&CLONE_PIDFD){

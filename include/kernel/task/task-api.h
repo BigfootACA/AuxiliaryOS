@@ -186,7 +186,7 @@ extern int user_task_run(const char*name,const char*path);
 extern intn_t task_fork(void);
 extern intn_t task_clone(
 	uintn_t flags,uintn_t stack,uintn_t parent_tid,
-	uintn_t tls,uintn_t child_tid
+	uintn_t tls,uintn_t child_tid,uintn_t exit_signal
 );
 extern void futex_task_exit(task*t);
 extern intn_t task_execve(const char*path,char*const argv[],char*const envp[]);

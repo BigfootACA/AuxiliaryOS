@@ -225,7 +225,7 @@ static intn_t sys_sched_yield(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_
 
 static intn_t sys_clone(uintn_t flags,uintn_t stack,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a5;
-	return task_clone(flags,stack,a2,a3,a4);
+	return task_clone(flags&~0xffU,stack,a2,a3,a4,flags&0xffU);
 }
 
 REGISTER_SYSCALL(exit,SYS_exit,"exit",sys_exit);

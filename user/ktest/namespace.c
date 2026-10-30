@@ -21,6 +21,7 @@
 #include<syscall.h>
 #include<time.h>
 #include<unistd.h>
+#include<pthread.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern char**environ;
@@ -38,6 +39,17 @@ static int read_pipe(int fd,char c){
 
 static int write_pipe(int fd,char c){
 	return write(fd,&c,1)==1;
+}
+
+static volatile int time_thread_ok;
+static time_t time_thread_limit;
+
+static void*time_thread_main(void*arg){
+	struct timespec now;
+	(void)arg;
+	time_thread_ok=clock_gettime(CLOCK_MONOTONIC,&now)==0&&
+		now.tv_sec<time_thread_limit;
+	return NULL;
 }
 
 static void test_uts_isolation(void){
@@ -327,6 +339,14 @@ static void test_time_isolation(void){
 	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
 		"time: configure future offsets");
 	close(fd);
+	{
+		pthread_t thread;
+		time_thread_limit=before.tv_sec+99;
+		if(pthread_create(&thread,NULL,time_thread_main,NULL)==0){
+			(void)pthread_join(thread,NULL);
+			check(time_thread_ok,"time: thread keeps the caller clock");
+		}else check(false,"time: thread keeps the caller clock");
+	}
 	check(clock_gettime(CLOCK_REALTIME,&realtime_child)==0,
 		"time: initial realtime clock");
 	pid=fork();

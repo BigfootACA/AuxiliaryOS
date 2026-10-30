@@ -57,7 +57,7 @@ static int clone_write_tid(mm_struct*mm,uintn_t at,pid_t pid){
 
 intn_t task_clone(
 	uintn_t flags,uintn_t stack,uintn_t parent_tid,
-	uintn_t tls,uintn_t child_tid
+	uintn_t tls,uintn_t child_tid,uintn_t exit_signal
 ){
 	int r;
 	char*cmdline;
@@ -74,14 +74,16 @@ intn_t task_clone(
 		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
 		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|
 		CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|
-		CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET;
+		CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME;
 	const uintn_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
-		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET);
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	if(unlikely(!parent||!parent->mm))return -EINVAL;
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
 	if(unlikely(flags&~supported))return -EINVAL;
+	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
+	if(unlikely((flags&CLONE_NEWTIME)&&(flags&CLONE_VM)))return -EINVAL;
 	if(unlikely(nsflags&&(flags&CLONE_THREAD)))return -EINVAL;
 	if(unlikely((flags&CLONE_SIGHAND)&&!(flags&CLONE_VM)))return -EINVAL;
 	if(
@@ -111,7 +113,7 @@ intn_t task_clone(
 		mm_unref(mm);
 		return -ENOMEM;
 	}
-	if((r=nsproxy_clone(parent->nsproxy,nsflags,&nsproxy))!=0){
+	if((r=nsproxy_clone(parent->nsproxy,flags,&nsproxy))!=0){
 		task_free(child);
 		free(cmdline);
 		mm_unref(mm);
@@ -230,5 +232,5 @@ fail:
 }
 
 intn_t task_fork(void){
-	return task_clone(0,0,0,0,0);
+	return task_clone(0,0,0,0,0,SIGCHLD);
 }
