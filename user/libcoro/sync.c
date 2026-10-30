@@ -64,7 +64,7 @@ static int queue_wait(coro_wait_queue*q,coro_deadline deadline){
 	q->tail=t;
 	t->wait_object=q,t->unlink=queue_remove;
 	int r=__coro_suspend(CORO_WAIT_QUEUE,__coro_deadline(deadline)),error=errno;
-	if(t->unlink){queue_remove(t);t->unlink=NULL;t->wait_object=NULL;}
+	if(t->unlink)__coro_unlink(t,r<0?error:0);
 	errno=error;
 	return r;
 }
@@ -163,6 +163,11 @@ static int mutex_lock(coro_mutex*m,coro_deadline deadline){
 			if(m->owner==l->current)coro_mutex_unlock(m);
 			return __coro_fail(error);
 		}
+		if(coro_checkpoint()<0){
+			int error=errno;
+			coro_mutex_unlock(m);
+			return __coro_fail(error);
+		}
 	}else{
 		m->owner=l->current;
 		m->held_next=l->current->held_mutexes;
@@ -184,7 +189,8 @@ int coro_mutex_unlock(coro_mutex*m){
 	coro_loop*l=__coro_loop();
 	if(!m||!l||!l->current||m->wait.loop!=l||m->owner!=l->current)return __coro_fail(EPERM);
 	coro_mutex**p=&l->current->held_mutexes;
-	while(*p!=m)p=&(*p)->held_next;
+	while(*p&&*p!=m)p=&(*p)->held_next;
+	if(!*p)return __coro_fail(EINVAL);
 	*p=m->held_next;
 	m->owner=m->wait.head;
 	m->held_next=NULL;
@@ -218,6 +224,7 @@ coro_condition*coro_condition_create(void){
 
 int coro_condition_wait(coro_condition*c,coro_mutex*m,coro_deadline deadline){
 	if(!c||!m||c->wait.loop!=__coro_loop()||m->wait.loop!=__coro_loop())return __coro_fail(EINVAL);
+	if(coro_checkpoint()<0)return -1;
 	c->active++,m->active++;
 	if(coro_mutex_unlock(m)<0){c->active--;m->active--;return -1;}
 	int r=queue_wait(&c->wait,deadline),error=errno;
@@ -231,6 +238,7 @@ int coro_condition_wait(coro_condition*c,coro_mutex*m,coro_deadline deadline){
 
 int coro_condition_signal(coro_condition*c,int all){
 	if(!c||c->wait.loop!=__coro_loop())return __coro_fail(EINVAL);
+	if(coro_checkpoint()<0)return -1;
 	queue_wake(&c->wait,all,0);
 	return 0;
 }
