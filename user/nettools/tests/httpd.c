@@ -138,7 +138,7 @@ static ipcbus_value*config_value(bool extra){
 	if(!headers||!map_string(headers,"Cache-Control","no-store")||
 		!map_set(value,"headers",headers))return NULL;
 	if(!(value=script_route("/basic","lua",HTTPD_TEST_ROOT "/basic.lua"))||
-		!map_set(value,"methods",methods("POST",NULL)))return NULL;
+		!map_set(value,"methods",methods("POST",NULL))||!map_string(value,"cors","*"))return NULL;
 	auth=ipcbus_value_map();
 	if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
 		!map_string(auth,"password","guest")||!map_set(value,"auth",auth)||
@@ -811,11 +811,14 @@ static void test_bad_requests(void){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
 		&response_a)==0&&response_a.status==431,"header count limit is enforced");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
-		"POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 2048\r\n"
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nContent-Length: 2048\r\n"
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==413,
 		"oversized body returns 413");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
-		"POST /basic HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n"
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\n"
 		"Connection: close\r\n\r\nzz\r\n",false,&response_a)==0&&response_a.status==400,
 		"malformed chunk size returns 400");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
@@ -900,6 +903,45 @@ static void test_limits_and_permissions(void){
 		skip("trusted C route needs the TinyCC runtime");
 		skip("untrusted C route needs the TinyCC runtime");
 	}
+}
+
+static void test_body_preflight(void){
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==401,
+		"authentication failure is returned before the request body");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /static/sample.txt HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405,
+		"method failure is returned before the request body");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /missing HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==404,
+		"route failure is returned before the request body");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"OPTIONS /basic HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==401,
+		"CORS preflight requires authentication");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"OPTIONS /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==204,
+		"authenticated CORS preflight is answered");
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	static const char header[]="POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nContent-Length: 5\r\n"
+		"Expect: 100-continue\r\nConnection: close\r\n\r\n";
+	bool interim=fd>=0&&send_all(fd,header,sizeof(header)-1);
+	char line[512];
+	exchange_reader=(test_reader){.fd=fd};
+	interim=interim&&reader_line(&exchange_reader,line,sizeof(line))==0&&
+		!strcmp(line,"HTTP/1.1 100 Continue")&&
+		reader_line(&exchange_reader,line,sizeof(line))==0&&!line[0]&&
+		send_all(fd,"hello",5);
+	bool complete=interim&&read_response(&exchange_reader,false,&response_a)==0&&
+		response_a.status==200&&response_a.body&&!memcmp(response_a.body,"hello",5);
+	check(complete,"100 Continue is sent before an accepted request body");
+	if(fd>=0)close(fd);
 }
 
 static void test_auth_inheritance(int bus){
@@ -1131,6 +1173,7 @@ int main(void){
 			test_pipelining();
 			test_slowloris();
 			test_bad_requests();
+			test_body_preflight();
 			test_limits_and_permissions();
 			test_auth_inheritance(bus);
 			test_concurrency();

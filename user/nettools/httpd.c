@@ -7,6 +7,7 @@
 
 enum{
 	CONN_HEADER,
+	CONN_CONTINUE,
 	CONN_BODY_FIXED,
 	CONN_BODY_CHUNK_SIZE,
 	CONN_BODY_CHUNK_DATA,
@@ -52,7 +53,7 @@ struct httpd_connection{
 	unsigned char read_buffer[8192];
 	httpd_request request;
 	httpd_response response;
-	int state;
+	int state,next_state;
 	size_t body_expected,body_used,chunk_left,chunk_total;
 	size_t chunk_count,metadata_used;
 	uint64_t header_deadline,body_deadline,keepalive_deadline,write_deadline;
@@ -1249,50 +1250,12 @@ static bool script_response(
 }
 
 static void dispatch_response(httpd_connection*connection,httpd_server*server){
-	const httpd_route*route;
-	bool matched=false;
+	const httpd_route*route=connection->active_route;
 	char query[HTTPD_MAX_PATH];
 	ipcbus_value*value=NULL;
 	int error;
-	route=httpd_route_find(connection->config,connection->request.path,
-		connection->request.version,&matched);
 	if(!route){
-		connection_error(connection,matched?404:404,"not found\n");return;
-	}
-	connection->active_route=route;
-	if(route->cors[0]&&!strcmp(connection->request.method,"OPTIONS")){
-		char methods[HTTPD_MAX_METHODS*17];
-		size_t used=0;methods[0]=0;
-		for(size_t i=0;i<route->method_count;i++)
-			used+=(size_t)snprintf(methods+used,sizeof(methods)-used,"%s%s",
-				i?", ":"",route->methods[i]);
-		response_reset(&connection->response);connection->response.status=204;
-		connection->response.close=!connection->request.keepalive;
-		response_add(&connection->response,"Access-Control-Allow-Methods",methods);
-		connection_prepare_response(connection,route);return;
-	}
-	if(!httpd_route_allows(route,connection->request.method)){
-		char methods[HTTPD_MAX_METHODS*17];
-		size_t used=0;methods[0]=0;
-		for(size_t i=0;i<route->method_count;i++)
-			used+=(size_t)snprintf(methods+used,sizeof(methods)-used,"%s%s",
-				i?", ":"",route->methods[i]);
-		response_reset(&connection->response);connection->response.status=405;
-		response_add(&connection->response,"Allow",methods);
-		connection->response.body=(const unsigned char*)"method not allowed\n";
-		connection->response.body_length=19;connection->response.close=!connection->request.keepalive;
-		connection_prepare_response(connection,route);return;
-	}
-	const char*challenge=NULL;
-	bool authorized=auth_client_allowed(server,connection->client)&&
-		httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge);
-	auth_client_result(server,connection->client,authorized);
-	if(!authorized){
-		response_reset(&connection->response);connection->response.status=401;
-		if(challenge)response_add(&connection->response,"WWW-Authenticate",challenge);
-		connection->response.body=(const unsigned char*)"unauthorized\n";
-		connection->response.body_length=13;connection->response.close=!connection->request.keepalive;
-		connection_prepare_response(connection,route);return;
+		connection_error(connection,404,"not found\n");return;
 	}
 	if(route->is_static){static_response(connection,connection->config,route,&connection->request);return;}
 	if(!copy_query_string(&connection->request,query,sizeof(query))){
@@ -1322,6 +1285,48 @@ static void dispatch_response(httpd_connection*connection,httpd_server*server){
 	}
 	ipcbus_value_free(value);
 	connection_prepare_response(connection,route);
+}
+
+static bool connection_preflight(httpd_connection*connection,httpd_server*server){
+	const httpd_route*route;
+	bool matched=false;
+	const char*challenge=NULL;
+	route=httpd_route_find(connection->config,connection->request.path,
+		connection->request.version,&matched);
+	if(!route){connection_error(connection,404,"not found\n");return false;}
+	connection->active_route=route;
+	bool authorized=auth_client_allowed(server,connection->client)&&
+		httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge);
+	auth_client_result(server,connection->client,authorized);
+	if(!authorized){
+		connection->request.keepalive=false;
+		response_reset(&connection->response);connection->response.status=401;
+		if(challenge)response_add(&connection->response,"WWW-Authenticate",challenge);
+		connection->response.body=(const unsigned char*)"unauthorized\n";
+		connection->response.body_length=13;connection->response.close=true;
+		connection_prepare_response(connection,route);return false;
+	}
+	char methods[HTTPD_MAX_METHODS*17];
+	size_t used=0;methods[0]=0;
+	for(size_t i=0;i<route->method_count;i++)
+		used+=(size_t)snprintf(methods+used,sizeof(methods)-used,"%s%s",
+			i?", ":"",route->methods[i]);
+	if(route->cors[0]&&!strcmp(connection->request.method,"OPTIONS")){
+		connection->request.keepalive=false;
+		response_reset(&connection->response);connection->response.status=204;
+		connection->response.close=true;
+		response_add(&connection->response,"Access-Control-Allow-Methods",methods);
+		connection_prepare_response(connection,route);return false;
+	}
+	if(!httpd_route_allows(route,connection->request.method)){
+		connection->request.keepalive=false;
+		response_reset(&connection->response);connection->response.status=405;
+		response_add(&connection->response,"Allow",methods);
+		connection->response.body=(const unsigned char*)"method not allowed\n";
+		connection->response.body_length=19;connection->response.close=true;
+		connection_prepare_response(connection,route);return false;
+	}
+	return true;
 }
 
 static bool input_reserve(httpd_connection*connection,size_t size){
@@ -1356,7 +1361,7 @@ static bool metadata_add(httpd_connection*connection,size_t size){
 	return true;
 }
 
-static int connection_parse_header(httpd_connection*connection){
+static int connection_parse_header(httpd_connection*connection,httpd_server*server){
 	unsigned char*end;
 	size_t available=connection->input_length-connection->input_offset;
 	if(available>connection->config->max_header&&(end=memmem(connection->input+connection->input_offset,
@@ -1376,16 +1381,26 @@ static int connection_parse_header(httpd_connection*connection){
 	}
 	free(block);
 	connection->header_deadline=connection->keepalive_deadline=0;
+	if(!connection_preflight(connection,server))return 1;
 	if(connection->request.body_length==SIZE_MAX){
 		connection->chunked_input=true;connection->request.body_length=0;
 		connection->body_deadline=monotonic_ms()+connection->config->timeout_ms;
-		connection->state=CONN_BODY_CHUNK_SIZE;
+		connection->next_state=CONN_BODY_CHUNK_SIZE;
 	}else if(connection->request.body_length){
 		if(connection->request.body_length>connection->config->max_body){errno=EFBIG;return -1;}
 		connection->body_expected=connection->request.body_length;
 		connection->body_deadline=monotonic_ms()+connection->config->timeout_ms;
-		connection->state=CONN_BODY_FIXED;
-	}else connection->state=CONN_DISPATCH;
+		connection->next_state=CONN_BODY_FIXED;
+	}else{
+		connection->state=CONN_DISPATCH;
+		return 1;
+	}
+	if(connection->request.expect_continue&&!strcmp(connection->request.version,"1.1")){
+		connection->output_length=connection->output_offset=0;
+		if(!output_text(connection,"HTTP/1.1 100 Continue\r\n\r\n"))return -1;
+		connection->state=CONN_CONTINUE;
+		connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
+	}else connection->state=connection->next_state;
 	return 1;
 }
 
@@ -1442,11 +1457,13 @@ static int connection_advance(httpd_connection*connection,httpd_server*server){
 		size_t available=connection->input_length-connection->input_offset;
 		switch(connection->state){
 		case CONN_HEADER:{
-			int parsed=connection_parse_header(connection);
+			int parsed=connection_parse_header(connection,server);
 			if(parsed<0)return -1;
 			if(!parsed)return 0;
 			break;
 		}
+		case CONN_CONTINUE:return 0;
+		case CONN_WRITE:case CONN_CLOSE:return 0;
 		case CONN_BODY_FIXED:{
 			size_t take=connection->body_expected-connection->body_used;
 			if(take>available)take=available;
@@ -1631,6 +1648,19 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 			return false;
 		}
 		connection->output_offset=connection->output_length=0;
+		if(connection->state==CONN_CONTINUE){
+			connection->state=connection->next_state;
+			connection->next_state=0;connection->write_deadline=0;
+			if(connection->input_offset<connection->input_length){
+				int advanced=connection_advance(connection,server);
+				if(advanced<0){
+					int error=errno?:EINVAL;
+					connection_error(connection,request_error_status(error),"bad request\n");
+				}
+			}
+			if(connection->state==CONN_WRITE)continue;
+			return true;
+		}
 		if(response->head||!response->body_length||connection->body_sent>=response->body_length){
 			if(response->chunked&&!response->head){
 				if(!output_text(connection,"0\r\n\r\n"))return false;
@@ -1808,6 +1838,7 @@ static uint64_t connection_deadline(const httpd_connection*connection){
 	uint64_t deadline=0;
 	switch(connection->state){
 	case CONN_HEADER:deadline=connection->keepalive_deadline?:connection->header_deadline;break;
+	case CONN_CONTINUE:deadline=connection->write_deadline;break;
 	case CONN_BODY_FIXED:case CONN_BODY_CHUNK_SIZE:case CONN_BODY_CHUNK_DATA:
 	case CONN_BODY_CHUNK_END:case CONN_BODY_TRAILERS:deadline=connection->body_deadline;break;
 	case CONN_WRITE:deadline=connection->write_deadline;break;
@@ -1875,7 +1906,7 @@ static int httpd_loop(httpd_server*server){
 		size_t connection_polled=connection_count;
 		for(size_t i=0;i<connection_count;i++){
 			short events=POLLIN;
-			if(connections[i]->state==CONN_WRITE)events=POLLOUT;
+			if(connections[i]->state==CONN_WRITE||connections[i]->state==CONN_CONTINUE)events=POLLOUT;
 			pollfd[polled]=(struct pollfd){.fd=connections[i]->fd,.events=events};
 			polled++;
 		}
@@ -1926,7 +1957,8 @@ static int httpd_loop(httpd_server*server){
 				if(!connection_read(connection,server)){connection->state=CONN_CLOSE;}
 			}
 			if(connection->state==CONN_DISPATCH)dispatch_response(connection,server);
-			if(connection->state==CONN_WRITE&&(revents&POLLOUT||connection->output_length)){
+			if((connection->state==CONN_WRITE||connection->state==CONN_CONTINUE)&&
+				(revents&POLLOUT||connection->output_length)){
 				if(!connection_write(connection,server))connection->state=CONN_CLOSE;
 			}
 			if(revents&POLLHUP&&connection->state!=CONN_WRITE)connection->state=CONN_CLOSE;
