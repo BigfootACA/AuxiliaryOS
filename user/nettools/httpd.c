@@ -775,7 +775,7 @@ static int normalize_path(const char*decoded,char*out,size_t capacity){
 		part=end+1;while(*part=='/')part++;
 	}
 	if(used>1&&out[used-1]=='/')out[used-1]=0;
-	if(trailing&&used+1<capacity){out[used++]='/';out[used]=0;}
+	if(trailing&&used>1&&used+1<capacity){out[used++]='/';out[used]=0;}
 	return 0;
 }
 

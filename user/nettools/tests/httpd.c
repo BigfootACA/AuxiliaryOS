@@ -888,6 +888,14 @@ static void test_static_and_range(void){
 		&response_a)==0&&response_a.status==200&&
 		response_a.body&&strstr((char*)response_a.body,"index"),
 		"directory index is served");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET //static//sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+		false,&response_a)==0&&response_a.status==200&&response_a.length==12,
+		"repeated path slashes are normalized");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET // HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&response_a.body&&
+		!strcmp((char*)response_a.body,"js:/"),"a root of repeated slashes normalizes to one");
 	bool mime_ok=header_equals(&response_a,"Content-Type","text/html")&&
 		header_equals(&response_a,"X-Httpd-Test","route")&&
 		header_equals(&response_a,"Access-Control-Allow-Origin","*");
