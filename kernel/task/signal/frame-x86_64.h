@@ -8,9 +8,15 @@ struct sigcontext{
 	uint16_t cs,gs,fs,ss;
 	uint64_t error,vector,oldmask,cr2,fpstate,reserved[8];
 };
+struct k_stack_t{
+	uint64_t ss_sp;
+	int32_t ss_flags;
+	uint32_t pad;
+	uint64_t ss_size;
+};
 struct k_ucontext{
 	uint64_t uc_flags,uc_link;
-	struct{uint64_t sp;int32_t flags;uint32_t pad;uint64_t size;}uc_stack;
+	struct k_stack_t uc_stack;
 	struct sigcontext uc_mcontext;
 	uint64_t uc_sigmask;
 };

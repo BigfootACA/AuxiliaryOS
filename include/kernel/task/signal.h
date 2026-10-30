@@ -78,6 +78,11 @@ struct task;
 #define SA_NODEFER   0x40000000
 #define SA_RESETHAND 0x80000000
 
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define SS_AUTODISARM (1U<<31)
+#define SIGNAL_STACK_MIN 8192U
+
 // si_code values, the ones a fault can produce
 #define SI_USER      0
 #define SI_KERNEL    0x80
@@ -156,6 +161,8 @@ struct signal_state{
 	uint64_t blocked;
 	uint64_t saved_blocked;
 	bool restore_blocked;
+	uintn_t alt_sp,alt_size;
+	uint32_t alt_flags;
 	/*
 	 * Standard signals are not queued: a second SIGSEGV before the first
 	 * is taken replaces its siginfo rather than adding to a list. That is

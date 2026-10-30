@@ -40,9 +40,7 @@ bool signal_frame_valid(const struct rt_sigframe*f,uintn_t address){
 	if(!user_pointer(m->rip)||!user_pointer(m->rsp)||m->cs!=0x23||m->ss!=0x1b)return false;
 	if(f->uc.uc_link&&!user_pointer(f->uc.uc_link))return false;
 	if(f->pretcode&&!user_pointer(f->pretcode))return false;
-	if(f->uc.uc_stack.flags&~2||(!f->uc.uc_stack.sp&&f->uc.uc_stack.size))return false;
-	if(f->uc.uc_stack.sp&&(!user_pointer(f->uc.uc_stack.sp)||
-		f->uc.uc_stack.size>VIRT_USER_END-f->uc.uc_stack.sp))return false;
+	if(f->uc.uc_stack.ss_flags&~(SS_ONSTACK|SS_DISABLE|SS_AUTODISARM))return false;
 	return true;
 }
 

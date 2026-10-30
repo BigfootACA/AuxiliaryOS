@@ -30,6 +30,7 @@
 #include<kernel/ns/pid.h>
 
 extern intn_t signal_sys_rt_sigreturn(void);
+extern intn_t signal_sys_sigaltstack(uintn_t input,uintn_t output);
 
 #if __SIZEOF_POINTER__==4
 struct user_sigaction{
@@ -273,6 +274,11 @@ static intn_t sys_rt_sigreturn(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn
 	return signal_sys_rt_sigreturn();
 }
 
+static intn_t sys_sigaltstack(uintn_t input,uintn_t output,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return signal_sys_sigaltstack(input,output);
+}
+
 /*
  * nanosleep, which exists here mostly because it is the simplest thing a
  * signal can interrupt. A short sleep is rounded up to a millisecond rather
@@ -318,4 +324,5 @@ REGISTER_SYSCALL(rt_sigprocmask,SYS_rt_sigprocmask,"rt_sigprocmask",sys_rt_sigpr
 REGISTER_SYSCALL(rt_sigpending,SYS_rt_sigpending,"rt_sigpending",sys_rt_sigpending);
 REGISTER_SYSCALL(rt_sigsuspend,SYS_rt_sigsuspend,"rt_sigsuspend",sys_rt_sigsuspend);
 REGISTER_SYSCALL(rt_sigreturn,SYS_rt_sigreturn,"rt_sigreturn",sys_rt_sigreturn);
+REGISTER_SYSCALL(sigaltstack,SYS_sigaltstack,"sigaltstack",sys_sigaltstack);
 REGISTER_SYSCALL(nanosleep,SYS_nanosleep,"nanosleep",sys_nanosleep);

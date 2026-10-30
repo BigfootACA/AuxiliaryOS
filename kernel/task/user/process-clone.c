@@ -194,6 +194,10 @@ intn_t task_clone(
 		r=ENOMEM;
 		goto fail;
 	}
+	if(flags&CLONE_VM){
+		child->signals->alt_sp=child->signals->alt_size=0;
+		child->signals->alt_flags=SS_DISABLE;
+	}
 	if(flags&CLONE_THREAD)child->detached=true;
 	/*
 	 * Read the pid before starting it. The child is detached, so from the

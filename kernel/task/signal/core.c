@@ -53,6 +53,7 @@ signal_state*signal_state_new(void){
 	signal_state*s;
 	if(unlikely(!(s=zalloc(sizeof(signal_state)))))EPRET(ENOMEM);
 	s->lock=(spinlock)spinlock_initiator;
+	s->alt_flags=SS_DISABLE;
 	if(unlikely(!(s->handlers=signal_handlers_new()))){
 		free(s);
 		EPRET(ENOMEM);
@@ -76,6 +77,9 @@ signal_state*signal_state_clone(signal_state*src){
 	spinlock_unlock(&src->handlers->lock);
 	spinlock_lock(&src->lock);
 	s->blocked=src->blocked;
+	s->alt_sp=src->alt_sp;
+	s->alt_size=src->alt_size;
+	s->alt_flags=src->alt_flags;
 	spinlock_unlock(&src->lock);
 	return s;
 }
@@ -106,6 +110,8 @@ void signal_state_free(signal_state*s){
 void signal_state_exec(signal_state*s){
 	int i;
 	if(unlikely(!s))return;
+	s->alt_sp=s->alt_size=0;
+	s->alt_flags=SS_DISABLE;
 	spinlock_lock(&s->handlers->lock);
 	/*
 	* exec replaces caught dispositions with SIG_DFL, but it does not

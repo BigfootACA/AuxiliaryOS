@@ -1,10 +1,10 @@
 #include"frame-riscv.h"
 
 const unsigned char signal_sigtramp[]={
-	0x13,0x00,0x00,0x00,
-	0x13,0x00,0x00,0x00,
-	0x13,0x00,0x00,0x00,
-	0x73,0x00,0x00,0x00
+	0x93,0x08,0xb0,0x08,
+	0x73,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00
 };
 
 bool signal_context_supported(cpu_context*ctx){
@@ -37,6 +37,7 @@ void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 void signal_context_enter(cpu_context*ctx,uintn_t frame_addr,int sig,uint64_t handler,uintn_t ret){
 	ctx->riscv.gregs[10]=sig;
 	ctx->riscv.gregs[11]=frame_addr;
+	ctx->riscv.gregs[12]=frame_addr+offsetof(struct rt_sigframe,uc);
 	ctx->riscv.gregs[1]=ret;
 	ctx->riscv.pc=handler;
 	ctx->riscv.sp=frame_addr;

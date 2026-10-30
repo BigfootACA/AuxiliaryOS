@@ -12,6 +12,51 @@
 extern const unsigned char signal_sigtramp[24];
 #endif
 
+static bool on_altstack(const signal_state*s,uintn_t sp){
+	return !(s->alt_flags&SS_DISABLE)&&sp>s->alt_sp&&sp-s->alt_sp<=s->alt_size;
+}
+
+static int stack_valid(const struct k_stack_t*stack){
+	uint32_t flags=(uint32_t)stack->ss_flags;
+	if(flags&~(SS_DISABLE|SS_AUTODISARM|SS_ONSTACK))return EINVAL;
+	if(flags&SS_DISABLE)return flags&SS_ONSTACK?EINVAL:0;
+	if(stack->ss_size<SIGNAL_STACK_MIN)return ENOMEM;
+	if(stack->ss_sp<VIRT_USER_START||stack->ss_sp>=VIRT_USER_END||
+		stack->ss_size>VIRT_USER_END-stack->ss_sp)return EINVAL;
+	return 0;
+}
+
+static void stack_apply(signal_state*s,const struct k_stack_t*stack){
+	if(stack->ss_flags&SS_DISABLE){
+		s->alt_sp=s->alt_size=0;
+		s->alt_flags=SS_DISABLE;
+	}else{
+		s->alt_sp=stack->ss_sp,s->alt_size=stack->ss_size;
+		s->alt_flags=stack->ss_flags&SS_AUTODISARM;
+	}
+}
+
+intn_t signal_sys_sigaltstack(uintn_t input,uintn_t output){
+	task*t=task_current();
+	struct k_stack_t old={0},next;
+	if(!t||!t->mm||!t->signals||!t->trap_ctx)return -EFAULT;
+	signal_state*s=t->signals;
+	uintn_t sp=signal_context_sp(t->trap_ctx);
+	bool active=on_altstack(s,sp);
+	old.ss_sp=s->alt_sp,old.ss_size=s->alt_size;
+	old.ss_flags=s->alt_flags|(active?SS_ONSTACK:0);
+	if(input){
+		if(mm_copy_from_user(t->mm,&next,input,sizeof(next)))return -EFAULT;
+		if(active)return -EPERM;
+		if(next.ss_flags&SS_ONSTACK)return -EINVAL;
+		int r=stack_valid(&next);
+		if(r)return -r;
+	}
+	if(output&&mm_copy_to_user(t->mm,output,&old,sizeof(old)))return -EFAULT;
+	if(input)stack_apply(s,&next);
+	return 0;
+}
+
 /*
  * The signal trampoline page.
  *
@@ -137,11 +182,20 @@ bool signal_deliver(cpu_context*ctx){
 	}
 	f->info=info;
 	signal_frame_save(f,ctx,oldmask);
+	sp=signal_context_sp(ctx);
+	f->uc.uc_stack.ss_sp=s->alt_sp;
+	f->uc.uc_stack.ss_size=s->alt_size;
+	f->uc.uc_stack.ss_flags=s->alt_flags|(on_altstack(s,sp)?SS_ONSTACK:0);
+	bool alternate=on_altstack(s,sp);
+	if(has_bit(flags,SA_ONSTACK)&&!(s->alt_flags&SS_DISABLE)){
+		if(!alternate)sp=s->alt_sp+s->alt_size;
+		alternate=true;
+	}
 #if defined(HAVE_cpu_context_arm)
 	memcpy(f->retcode,signal_sigtramp,sizeof(signal_sigtramp));
 #endif
 	// the frame goes below the interrupted stack pointer, ABI aligned
-	sp=signal_context_sp(ctx);
+	if(sp<sizeof(struct rt_sigframe)+256){free(f);signal_terminate(SIGSEGV);}
 	frame_addr=round_down(sp-sizeof(struct rt_sigframe),SIGNAL_FRAME_ALIGNMENT);
 #if defined(HAVE_cpu_context_x86_64)
 	if(sp<VIRT_USER_START+128+sizeof(struct rt_sigframe)+16||sp>=VIRT_USER_END){
@@ -152,6 +206,10 @@ bool signal_deliver(cpu_context*ctx){
 	f->pretcode=has_bit(flags,SA_RESTORER)&&restorer?restorer:SIGPAGE_ADDR;
 	f->uc.uc_mcontext.fpstate=frame_addr+offsetof(struct rt_sigframe,fpstate);
 #endif
+	if(alternate&&(frame_addr<s->alt_sp||frame_addr>s->alt_sp+s->alt_size-sizeof(*f))){
+		free(f);
+		signal_terminate(SIGSEGV);
+	}
 	if(unlikely(mm_copy_to_user(t->mm,frame_addr,f,sizeof(struct rt_sigframe))!=0)){
 		free(f);
 		/*
@@ -162,6 +220,10 @@ bool signal_deliver(cpu_context*ctx){
 		signal_terminate(SIGSEGV);
 	}
 	free(f);
+	if(alternate&&(s->alt_flags&SS_AUTODISARM)){
+		s->alt_flags=SS_DISABLE;
+		s->alt_sp=s->alt_size=0;
+	}
 	/* Install the ABI argument registers and the handler return address. */
 	signal_context_enter(
 		ctx,frame_addr,sig,handler,
@@ -210,7 +272,9 @@ intn_t signal_sys_rt_sigreturn(void){
 	}
 	f->uc.uc_mcontext.fpstate=sp+offsetof(struct rt_sigframe,fpstate);
 #endif
+	if(stack_valid(&f->uc.uc_stack)){free(f);signal_terminate(SIGSEGV);}
 	signal_frame_restore(f,t->trap_ctx);
+	stack_apply(s,&f->uc.uc_stack);
 	spinlock_lock(&s->lock);
 	// SIGKILL and SIGSTOP cannot be blocked, whatever the frame says
 	s->blocked=f->uc.uc_sigmask&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
