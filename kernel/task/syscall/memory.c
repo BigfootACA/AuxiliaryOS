@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<defines.h>
+#include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<context.h>
 #include"../task.h"
 #include<platform.h>
@@ -10,6 +12,33 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
+#include<kernel/fs/filesystem.h>
+
+#define MS_ASYNC      1
+#define MS_INVALIDATE 2
+#define MS_SYNC       4
+#define MCL_CURRENT   1
+#define MCL_FUTURE    2
+#define MCL_ONFAULT   4
+#define MADV_NORMAL     0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_DONTNEED   4
+#define MADV_FREE       8
+#define MADV_REMOVE     9
+#define MADV_DONTFORK   10
+#define MADV_DOFORK     11
+#define MADV_HUGEPAGE   14
+#define MADV_NOHUGEPAGE 15
+#define MADV_DONTDUMP   16
+#define MADV_DODUMP     17
+#define MADV_WIPEONFORK 18
+#define MADV_KEEPONFORK 19
+#define MADV_COLD       20
+#define MADV_PAGEOUT    21
+#define MADV_POPULATE   22
+#define MADV_READAHEAD  23
 
 static mm_struct*current_mm(void){
 	task*t=task_current();
@@ -125,8 +154,157 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 	return r==0?0:-r;
 }
 
+static bool range_mapped(mm_struct*mm,uintn_t start,uintn_t end){
+	vm_area*area;
+	uintn_t cur;
+	if(!mm)return false;
+	for(cur=start;cur<end;cur=area->end){
+		if(!(area=mm_find_area(mm,cur))||area->start>cur||area->end<=cur)
+			return false;
+	}
+	return true;
+}
+
+static intn_t sys_msync(
+	uintn_t addr,uintn_t len,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	vm_area*area;
+	file*backing;
+	uintn_t end,cur;
+	int r=0;
+	(void)a3;(void)a4;(void)a5;
+	if(!mm||addr%PAGE_SIZE||len>UINTN_MAX-addr)return -EINVAL;
+	if(flags&~((uintn_t)(MS_ASYNC|MS_INVALIDATE|MS_SYNC)))return -EINVAL;
+	if((flags&MS_ASYNC)&&(flags&MS_SYNC))return -EINVAL;
+	if(!len)return 0;
+	end=round_up(addr+len,PAGE_SIZE);
+	if(!range_mapped(mm,addr,end))return -ENOMEM;
+	if(!(flags&MS_SYNC))return 0;
+	for(cur=addr;cur<end;cur=area->end){
+		area=mm_find_area(mm,cur);
+		if(!area)return -ENOMEM;
+		if(area->backing&&!(area->flags&VM_PFNMAP)){
+			if(!(backing=file_ref(area->backing)))return -EBADF;
+			r=file_sync(backing);
+			file_unref(backing);
+			if(r)return -r;
+		}
+	}
+	return 0;
+}
+
+static intn_t sys_mlock(
+	uintn_t addr,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm||addr%PAGE_SIZE)return -EINVAL;
+	if(!len)return 0;
+	return -mm_lock_area(mm,addr,(size_t)len,true);
+}
+
+static intn_t sys_munlock(
+	uintn_t addr,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm||addr%PAGE_SIZE)return -EINVAL;
+	if(!len)return 0;
+	return -mm_lock_area(mm,addr,(size_t)len,false);
+}
+
+static intn_t sys_mlock2(
+	uintn_t addr,uintn_t len,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	if(flags)return -EINVAL;
+	return sys_mlock(addr,len,a3,a4,a5,0);
+}
+
+static intn_t sys_mlockall(
+	uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm||!(flags&(MCL_CURRENT|MCL_FUTURE)))return -EINVAL;
+	if(flags&~((uintn_t)(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)))return -EINVAL;
+	mm_lock_all(mm,flags&MCL_CURRENT,flags&MCL_FUTURE,true);
+	return 0;
+}
+
+static intn_t sys_munlockall(
+	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -EINVAL;
+	mm_lock_all(mm,true,false,false);
+	return 0;
+}
+
+static intn_t sys_mincore(
+	uintn_t addr,uintn_t len,uintn_t vec,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	unsigned char*pages=NULL;
+	size_t count;
+	uintn_t end;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!mm||!vec||addr%PAGE_SIZE||len>UINTN_MAX-addr)return -EINVAL;
+	if(!len)return 0;
+	end=round_up(addr+len,PAGE_SIZE);
+	count=(size_t)((end-addr)/PAGE_SIZE);
+	if(count>1024*1024)return -ENOMEM;
+	if(!(pages=zalloc(count)))return -ENOMEM;
+	r=mm_mincore_pages(mm,addr,len,pages);
+	if(!r&&mm_copy_to_user(mm,vec,pages,count))r=EFAULT;
+	free(pages);
+	return r?-r:0;
+}
+
+static intn_t sys_madvise(
+	uintn_t addr,uintn_t len,uintn_t advice,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm=current_mm();
+	uintn_t end;
+	int r=0;
+	(void)a3;(void)a4;(void)a5;
+	if(!mm||addr%PAGE_SIZE||len>UINTN_MAX-addr)return -EINVAL;
+	if(!len)return 0;
+	end=round_up(addr+len,PAGE_SIZE);
+	if(!range_mapped(mm,addr,end))return -ENOMEM;
+	switch((int)advice){
+		case MADV_NORMAL:case MADV_RANDOM:case MADV_SEQUENTIAL:
+		case MADV_WILLNEED:case MADV_DONTFORK:case MADV_DOFORK:
+		case MADV_HUGEPAGE:case MADV_NOHUGEPAGE:case MADV_DONTDUMP:
+		case MADV_DODUMP:case MADV_WIPEONFORK:case MADV_KEEPONFORK:
+		case MADV_COLD:case MADV_PAGEOUT:case MADV_READAHEAD:
+			r=0;
+			break;
+		case MADV_DONTNEED:case MADV_FREE:
+			r=mm_discard_area(mm,addr,(size_t)len);
+			break;
+		case MADV_POPULATE:
+			r=mm_lock_area(mm,addr,(size_t)len,true);
+			if(!r)r=mm_lock_area(mm,addr,(size_t)len,false);
+			break;
+		case MADV_REMOVE:return -EOPNOTSUPP;
+		default:return -EINVAL;
+	}
+	return r?-r:0;
+}
+
 REGISTER_SYSCALL(brk,SYS_brk,"brk",sys_brk);
 REGISTER_SYSCALL(mmap,SYS_mmap,"mmap",sys_mmap);
 REGISTER_SYSCALL(munmap,SYS_munmap,"munmap",sys_munmap);
 REGISTER_SYSCALL(mremap,SYS_mremap,"mremap",sys_mremap);
 REGISTER_SYSCALL(mprotect,SYS_mprotect,"mprotect",sys_mprotect);
+REGISTER_SYSCALL(msync,SYS_msync,"msync",sys_msync);
+REGISTER_SYSCALL(mlock,SYS_mlock,"mlock",sys_mlock);
+REGISTER_SYSCALL(munlock,SYS_munlock,"munlock",sys_munlock);
+REGISTER_SYSCALL(mlock2,SYS_mlock2,"mlock2",sys_mlock2);
+REGISTER_SYSCALL(mlockall,SYS_mlockall,"mlockall",sys_mlockall);
+REGISTER_SYSCALL(munlockall,SYS_munlockall,"munlockall",sys_munlockall);
+REGISTER_SYSCALL(mincore,SYS_mincore,"mincore",sys_mincore);
+REGISTER_SYSCALL(madvise,SYS_madvise,"madvise",sys_madvise);
