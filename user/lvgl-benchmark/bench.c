@@ -19,6 +19,7 @@
 
 typedef struct bench_accum{
 	uint64_t cpu,fps,render_us,flush_us;
+	uint64_t runtime_us,frames;
 	uint32_t samples;
 }bench_accum;
 
@@ -164,6 +165,7 @@ static void sample(lv_timer_t*t){
 	if(skip_sample){skip_sample=false;return;}
 	if(renders){
 		accum[scene_act].cpu+=cpu_percent;
+		accum[scene_act].runtime_us+=cpu_delta,accum[scene_act].frames+=renders;
 		accum[scene_act].fps+=fps;
 		accum[scene_act].render_us+=render_us;
 		accum[scene_act].flush_us+=flush_us;
@@ -174,6 +176,7 @@ static void sample(lv_timer_t*t){
 static void finish(void){
 	unsigned valid=0;
 	uint64_t cpu=0,fps=0,render_us=0,flush_us=0;
+	uint64_t runtime_us=0,frames=0;
 	memset(results,0,sizeof(results));
 	for(unsigned n=0;n<scene_count;n++){
 		unsigned index=first_scene+n;
@@ -187,6 +190,8 @@ static void finish(void){
 		r->render_us=a->render_us/a->samples;
 		r->flush_us=a->flush_us/a->samples;
 		r->total_us=r->render_us+r->flush_us;
+		r->cpu_us_per_frame=a->frames?a->runtime_us/a->frames:0;
+		runtime_us+=a->runtime_us,frames+=a->frames;
 		cpu+=r->cpu_percent,fps+=r->fps;
 		render_us+=r->render_us,flush_us+=r->flush_us;
 		valid++;
@@ -202,6 +207,7 @@ static void finish(void){
 		.count=scene_count,
 		.valid=valid!=0,
 		.elapsed_ms=now_ms()-started_ms,
+		.cpu_us_per_frame=frames?runtime_us/frames:0,
 	};
 	if(valid){
 		result.cpu_percent=cpu/valid;

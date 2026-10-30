@@ -68,6 +68,7 @@ static cJSON*scene_json(const lvgl_bench_scene_result*scene){
 	cJSON_AddBoolToObject(node,"valid",scene->valid);
 	cJSON_AddNumberToObject(node,"samples",scene->samples);
 	cJSON_AddNumberToObject(node,"cpu_percent",scene->cpu_percent);
+	cJSON_AddNumberToObject(node,"cpu_us_per_frame",scene->cpu_us_per_frame);
 	cJSON_AddNumberToObject(node,"fps",scene->fps);
 	cJSON_AddNumberToObject(node,"render_us",scene->render_us);
 	cJSON_AddNumberToObject(node,"flush_us",scene->flush_us);
@@ -99,6 +100,7 @@ int lvgl_bench_report_json(const lvgl_bench_report*report,const char*path){
 		if(!scene||!cJSON_AddItemToArray(scenes,scene)){cJSON_Delete(scene);goto out;}
 	}
 	cJSON_AddNumberToObject(total,"cpu_percent",report->cpu_percent);
+	cJSON_AddNumberToObject(total,"cpu_us_per_frame",report->cpu_us_per_frame);
 	cJSON_AddNumberToObject(total,"fps",report->fps);
 	cJSON_AddNumberToObject(total,"render_us",report->render_us);
 	cJSON_AddNumberToObject(total,"flush_us",report->flush_us);

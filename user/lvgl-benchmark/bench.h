@@ -14,6 +14,7 @@ typedef struct lvgl_bench_scene_result{
 	uint64_t render_us;
 	uint64_t flush_us;
 	uint64_t total_us;
+	uint64_t cpu_us_per_frame;
 }lvgl_bench_scene_result;
 
 typedef struct lvgl_bench_report{
@@ -32,6 +33,7 @@ typedef struct lvgl_bench_report{
 	uint64_t flush_us;
 	uint64_t total_us;
 	uint64_t elapsed_ms;
+	uint64_t cpu_us_per_frame;
 }lvgl_bench_report;
 
 typedef void(*lvgl_bench_done_fn)(const lvgl_bench_report*report,void*opaque);
