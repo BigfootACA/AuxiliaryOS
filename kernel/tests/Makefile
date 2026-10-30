@@ -7,6 +7,7 @@ include $(TOPDIR)/kernel/tests/task/Makefile
 include $(TOPDIR)/kernel/tests/drivers/Makefile
 include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
+include $(TOPDIR)/kernel/tests/firmware/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
@@ -22,6 +23,7 @@ target-kernel-tests += $(target-kernel-tests-video)
 target-kernel-tests += $(target-kernel-tests-fs)
 target-kernel-tests += $(target-kernel-tests-kernel)
 target-kernel-tests += $(target-kernel-tests-task)
+target-kernel-tests += $(target-kernel-tests-firmware)
 target-kernel-tests += $(target-kernel-tests-drivers)
 target-kernel-tests += $(target-kernel-tests-virt)
 target-kernel-tests += $(target-kernel-tests-ipc)

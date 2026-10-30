@@ -150,9 +150,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-iommu-dt-selftest.
 target-kernel-tests-drivers += $(qcom_iommu_dt_fixture_objects)
 $(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb.o: \
 		$(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb $(qcom_iommu_dt_rules)
-	@cd $(@D) && $(LD) -r -b binary $(notdir $<) -o $(notdir $@).raw && \
-		$(OBJCOPY) --set-section-alignment .data=8 $(notdir $@).raw $(notdir $@) && \
-		rm -f $(notdir $@).raw
+	@cd $(@D) && $(OBJCOPY) $(BINARY_OBJCOPY_FLAGS) $(notdir $<) $(notdir $@)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o

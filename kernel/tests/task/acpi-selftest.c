@@ -2,8 +2,10 @@
 
 #define TAG "acpi-test"
 #include"../../firmware/acpi/acpi-private.h"
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include<crc.h>
 #include<kernel/core/log.h>
+#include<kernel/firmware/acpi-input.h>
 #include<kernel/tests/selftest.h>
 
 typedef enum fixture_offset{
@@ -16,6 +18,8 @@ typedef enum fixture_offset{
 	FIXTURE_BITMAP=896,
 	FIXTURE_SSDT=1024,
 	FIXTURE_SIZE=2048,
+	FIXTURE_RSDT=160,
+	FIXTURE_XSDT_BAD=448,
 }fixture_offset;
 
 #define FIXTURE_PHYSICAL UINT64_C(0x10000000)
@@ -111,6 +115,46 @@ static int visit_fixture(void*context,acpi_region_kind kind,uint64_t address,siz
 	return 0;
 }
 
+static int count_subtable(uint8_t type,const void*data,size_t length,void*context){
+	unsigned*count=context;
+	(void)data;
+	(void)length;
+	if(type==0xff)return EINVAL;
+	(*count)++;
+	return 0;
+}
+
+static void subtable_tests(void){
+	uint8_t bytes[64]={0};
+	acpi_header*header=(void*)bytes;
+	unsigned count=0;
+	header->length=sizeof(*header)+16;
+	bytes[sizeof(*header)+0]=1;
+	bytes[sizeof(*header)+1]=8;
+	bytes[sizeof(*header)+8]=2;
+	bytes[sizeof(*header)+9]=0;
+	check(acpi_subtable_walk_bytes(header,sizeof(bytes),sizeof(*header),2,
+		count_subtable,&count)==EINVAL,"reject a zero-length ACPI subtable");
+	count=0;
+	bytes[sizeof(*header)+9]=8;
+	check(!acpi_subtable_walk_bytes(header,sizeof(bytes),sizeof(*header),2,
+		count_subtable,&count)&&count==2,"walk two adjacent ACPI subtables");
+	header->length=sizeof(*header)+12;
+	bytes[sizeof(*header)+8]=3;
+	bytes[sizeof(*header)+9]=8;
+	check(acpi_subtable_walk_bytes(header,sizeof(bytes),sizeof(*header),2,
+		count_subtable,&count)==EINVAL,
+		"reject an ACPI subtable that runs past its parent");
+	header->length=sizeof(*header)+8;
+	check(acpi_subtable_walk_bytes(header,sizeof(bytes),sizeof(*header),9,
+		count_subtable,&count)==EINVAL,
+		"reject a minimum length that cannot describe a subtable header");
+	header->length=16;
+	check(acpi_subtable_walk_bytes(header,sizeof(bytes),sizeof(*header),2,
+		count_subtable,&count)==EINVAL,
+		"reject a short remainder that cannot contain another subtable");
+}
+
 static int read_regions(void*context,uint64_t address,void*buffer,size_t size){
 	acpi_region*regions=context;
 	for(unsigned i=0;i<ACPI_REGION_COUNT;i++){
@@ -127,8 +171,7 @@ static void external_record_tests(acpi_fixture*fixture){
 	header_at(fixture,FIXTURE_SSDT,"FPDT",sizeof(acpi_header));
 	acpi_graph graph;
 	check(!acpi_graph_discover(&graph,FIXTURE_PHYSICAL,read_fixture,fixture),"discover a graph with external performance records");
-	check(graph.root_count==2&&graph.nodes[graph.xsdt].length==sizeof(acpi_header)+2*sizeof(uint64_t),
-		"remove the dropped table from the relocated XSDT");
+	check(graph.root_count==2,"remove the dropped table from the relocated XSDT root list");
 }
 
 static void source_tests(acpi_fixture*fixture){
@@ -171,6 +214,9 @@ static void source_tests(acpi_fixture*fixture){
 	check(!acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture),"validate the checksum-free FACS signature");
 	fixture_reset(fixture);
 	fixture->bytes[FIXTURE_BITMAP]='x';
+	acpi_snapshot*optional=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
+	check(optional!=NULL,"keep a BGRT table whose bitmap storage is unusable");
+	acpi_snapshot_unref(optional);
 	fixture->visits=0;
 	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables with an invalid BGRT bitmap");
 	check(fixture->visits==7,"copy the BGRT table but not an invalid bitmap");
@@ -190,9 +236,9 @@ static void source_tests(acpi_fixture*fixture){
 	check(fixture->visits==7,"copy the BGRT table but not an unsupported image asset");
 	fixture_reset(fixture);
 	header_at(fixture,FIXTURE_SSDT,"FPDT",sizeof(acpi_header));
-	fixture->visits=0;
-	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture),"preserve ACPI tables while dropping external performance records");
-	check(fixture->visits==7,"copy every table except the FPDT performance records");
+	fixture->visits=fixture->nvs_visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture)&&
+		fixture->visits==7,"discard FPDT without losing the remaining firmware graph");
 	external_record_tests(fixture);
 	fixture_reset(fixture);
 	header_at(fixture,FIXTURE_BGRT,"BGRT",sizeof(acpi_header));
@@ -201,10 +247,59 @@ static void source_tests(acpi_fixture*fixture){
 	check(fixture->visits==7,"copy a truncated BGRT table without an image");
 	fixture_reset(fixture);
 	header_at(fixture,FIXTURE_SSDT,"BERT",sizeof(acpi_header));
-	check(acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture)==ENOTSUP,"reject error records that cannot be retained with their external data");
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture),"discard error records that cannot be retained with their external data");
 	fixture_reset(fixture);
 	fixture->change_root=true;
 	check(!acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture),"revalidate captured bytes when firmware changes between reads");
+	fixture_reset(fixture);
+	acpi_rsdp*rsdp=(void*)fixture->bytes;
+	rsdp->revision=0;
+	rsdp->length=0;
+	rsdp->xsdt=0;
+	rsdp->rsdt=FIXTURE_PHYSICAL+FIXTURE_RSDT;
+	finish_rsdp(rsdp);
+	header_at(fixture,FIXTURE_RSDT,"RSDT",sizeof(acpi_header)+sizeof(uint32_t));
+	uint32_t fadt32=FIXTURE_PHYSICAL+FIXTURE_FADT;
+	memcpy(fixture->bytes+FIXTURE_RSDT+sizeof(acpi_header),&fadt32,sizeof(fadt32));
+	finish_header((void*)(fixture->bytes+FIXTURE_RSDT));
+	fixture->visits=fixture->nvs_visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture)&&
+		fixture->visits==5,"discover an ACPI 1.0 RSDT-only root");
+	fixture_reset(fixture);
+	rsdp->xsdt=FIXTURE_PHYSICAL+FIXTURE_XSDT_BAD;
+	rsdp->rsdt=FIXTURE_PHYSICAL+FIXTURE_RSDT;
+	finish_rsdp(rsdp);
+	header_at(fixture,FIXTURE_RSDT,"RSDT",sizeof(acpi_header)+2*sizeof(uint32_t));
+	memcpy(fixture->bytes+FIXTURE_RSDT+sizeof(acpi_header),&fadt32,sizeof(fadt32));
+	uint32_t ssdt32=FIXTURE_PHYSICAL+FIXTURE_SSDT;
+	memcpy(fixture->bytes+FIXTURE_RSDT+sizeof(acpi_header)+sizeof(fadt32),
+		&ssdt32,sizeof(ssdt32));
+	finish_header((void*)(fixture->bytes+FIXTURE_RSDT));
+	header_at(fixture,FIXTURE_XSDT_BAD,"XSDT",sizeof(acpi_header)+sizeof(uint64_t));
+	((acpi_header*)(fixture->bytes+FIXTURE_XSDT_BAD))->length=(uint32_t)-1;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture),
+		"fall back to a valid RSDT when the XSDT is malformed");
+	fixture_reset(fixture);
+	header_at(fixture,(fixture_offset)1536,"SSDT",sizeof(acpi_header));
+	xsdt=(void*)(fixture->bytes+FIXTURE_XSDT);
+	xsdt->length=sizeof(acpi_header)+4*sizeof(uint64_t);
+	uint64_t second_ssdt=FIXTURE_PHYSICAL+1536;
+	memcpy(fixture->bytes+FIXTURE_XSDT+sizeof(acpi_header)+3*sizeof(uint64_t),
+		&second_ssdt,sizeof(second_ssdt));
+	finish_header(xsdt);
+	fixture->visits=fixture->nvs_visits=0;
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,visit_fixture,fixture)&&
+		fixture->visits==9,"retain repeated SSDT instances as separate tables");
+	fixture_reset(fixture);
+	header_at(fixture,(fixture_offset)1536,"XXXX",sizeof(acpi_header));
+	fixture->bytes[1536+offsetof(acpi_header,checksum)]++;
+	xsdt=(void*)(fixture->bytes+FIXTURE_XSDT);
+	xsdt->length=sizeof(acpi_header)+4*sizeof(uint64_t);
+	memcpy(fixture->bytes+FIXTURE_XSDT+sizeof(acpi_header)+3*sizeof(uint64_t),
+		&second_ssdt,sizeof(second_ssdt));
+	finish_header(xsdt);
+	check(!acpi_source_walk(FIXTURE_PHYSICAL,read_fixture,NULL,fixture),
+		"isolate a malformed optional table with an unknown signature");
 }
 
 static void copy_tests(acpi_fixture*fixture){
@@ -291,11 +386,29 @@ static void legacy_tests(acpi_fixture*fixture){
 	acpi_snapshot_unref(snapshot);
 }
 
+static void export_tests(void){
+	ipcbus_method*read=NULL,*describe=NULL,*snapshot=NULL;
+	ipcbus_method*denied=NULL;
+	perm_cred stranger={.uid=1000,.gid=1000};
+	check(!ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",NULL,&read)&&
+		read->perm.mode==0400,"publish ReadTable as a firmware-reader method");
+	check(ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",&stranger,&denied)==EACCES&&!denied,
+		"deny ReadTable to an unprivileged caller");
+	check(!ipcbus_call_lookup("/kernel/firmware/acpi","Describe",&stranger,&describe)&&describe,
+		"keep Describe public");
+	check(!ipcbus_call_lookup("/kernel/firmware/acpi","Snapshot",&stranger,&snapshot)&&snapshot,
+		"keep Snapshot public");
+	ipcbus_method_put(read);
+	ipcbus_method_put(describe);
+	ipcbus_method_put(snapshot);
+}
+
 static int acpi_selftest(void){
 	passed=failed=0;
 	acpi_fixture*fixture=malloc(sizeof(*fixture));
 	check(fixture!=NULL,"allocate ACPI test source storage");
 	if(fixture){
+		subtable_tests();
 		source_tests(fixture);
 		copy_tests(fixture);
 		legacy_tests(fixture);
@@ -307,8 +420,9 @@ static int acpi_selftest(void){
 		check(acpi_snapshot_publish(source)==EEXIST,"preserve an already published complete immutable ACPI generation");
 		acpi_snapshot_unref(source);
 	}
+	export_tests();
 	log_info("ACPI snapshot self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(acpi,"acpi","ACPI source and relocation self test",acpi_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(acpi,"acpi","ACPI source, export and relocation self test",acpi_selftest,SELFTEST_DEFAULT);

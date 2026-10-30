@@ -30,6 +30,17 @@ OBJDUMP        = $(CROSS_COMPILE)objdump
 RANLIB         = $(CROSS_COMPILE)ranlib
 STRIP          = $(CROSS_COMPILE)strip
 LD             = $(CROSS_COMPILE)ld
+ifeq ($(ARCH),arm64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-littleaarch64 -B aarch64 --set-section-alignment .data=8
+else ifeq ($(ARCH),arm)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf32-littlearm -B arm --set-section-alignment .data=8
+else ifeq ($(ARCH),x86_64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-x86-64 -B i386:x86-64 --set-section-alignment .data=8
+else ifeq ($(ARCH),riscv64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-littleriscv -B riscv --set-section-alignment .data=8
+else ifeq ($(ARCH),riscv32)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf32-littleriscv -B riscv --set-section-alignment .data=8
+endif
 ifeq ($(ARCH),x86_64)
 CC             = clang --target=x86_64-linux-gnu -Wno-unused-command-line-argument
 CXX            = clang++ --target=x86_64-linux-gnu -Wno-unused-command-line-argument

@@ -8,13 +8,22 @@ import re
 import subprocess
 import zlib
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ACPICA_BIN = ROOT / "libs/acpica/upstream/generate/unix/bin"
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--iasl", default="iasl")
+    parser.add_argument("--iasl", type=pathlib.Path, default=ACPICA_BIN / "iasl")
+    parser.add_argument("--acpiexec", type=pathlib.Path, default=ACPICA_BIN / "acpiexec")
     args = parser.parse_args()
+    for tool in (args.iasl, args.acpiexec):
+        if not tool.is_file():
+            parser.error(
+                f"{tool} is missing; run make -C libs/acpica/upstream iasl acpiexec"
+            )
     lines = args.log.read_bytes().replace(b"\r", b"").splitlines()
     payload = bytearray()
     tables = []
@@ -53,6 +62,10 @@ def main():
             subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True)
             subprocess.run(
                 [args.iasl, "-tc", "-p", str(directory / "roundtrip"), str(prefix.with_suffix(".dsl"))],
+                stdout=log, stderr=subprocess.STDOUT, check=True,
+            )
+            subprocess.run(
+                [args.acpiexec, "-b", "quit", str(directory / "roundtrip.aml")],
                 stdout=log, stderr=subprocess.STDOUT, check=True,
             )
     print(f"PASS: ACPICA disassembled and recompiled {len(tables)} kernel DSDTs")

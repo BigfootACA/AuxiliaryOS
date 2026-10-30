@@ -40,6 +40,13 @@ $(O)/kernel/tests/task/smbios-external.dtb: kernel/tests/task/smbios-external.dt
 	@mkdir -p $(@D)
 	@dtc -Wno-unit_address_vs_reg -I dts -O dtb -o $@ $<
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/acpi-interpreter-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/acpi-dt-roundtrip-selftest.c.o
+target-flags-kernel-tests-task-acpi-dt-roundtrip-selftest.c.o += \
+	$(acpica-common-flags) \
+	-Wno-unused-parameter \
+	-Wno-unused-function \
+	-Wno-unused-but-set-variable
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-arm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o

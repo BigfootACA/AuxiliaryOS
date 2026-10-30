@@ -4,7 +4,5 @@ target-kernel-drivers-connections-pinctrl-sunxi += $(O)/kernel/drivers/connectio
 target-kernel-drivers-connections-pinctrl-sunxi += $(O)/kernel/drivers/connections/pinctrl/sunxi/sunxi-pinctrl-data/suniv-f1c100s.c.o
 $(O)/data/pinctrl/%.dtb.o: $(O)/data/pinctrl/%.dtb $(lastword $(MAKEFILE_LIST))
 	@mkdir -p $(@D)
-	@cd $(@D) && $(LD) -r -b binary $(notdir $<) -o $(notdir $@).raw && \
-		$(OBJCOPY) --set-section-alignment .data=8 $(notdir $@).raw $(notdir $@) && \
-		rm -f $(notdir $@).raw
+	@cd $(@D) && $(OBJCOPY) $(BINARY_OBJCOPY_FLAGS) $(notdir $<) $(notdir $@)
 $(O)/kernel/drivers/connections/pinctrl/sunxi/builtin.a: $(target-kernel-drivers-connections-pinctrl-sunxi)
