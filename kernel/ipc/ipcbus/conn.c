@@ -636,13 +636,11 @@ static uint32_t bus_poll(file*fo,poll_table*table){
 static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags){
 	ipcbus_conn*conn=fo->private;
 	size_t size;
-	int r;
 	if(!conn)return EBADF;
 	size=round_up(length,PAGE_SIZE);
 	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))return EINVAL;
 	if(prot&(VM_WRITE|VM_EXEC))return EACCES;
-	if((flags&VM_FIXED)&&(r=mm_unmap_area(mm,address,size)))return r;
-	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,VM_NOWRITE);
+	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,VM_NOWRITE|(flags&VM_FIXED));
 }
 
 const file_operations ipcbus_bus_ops={

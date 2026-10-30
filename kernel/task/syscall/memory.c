@@ -46,6 +46,7 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	mm_struct*mm;
 	file*backing=NULL;
 	uint32_t vmflags=0;
+	bool reserved=false;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0)return -EINVAL;
 	if(has_bit(flags,MAP_ANONYMOUS))vmflags|=VM_ANON;
@@ -80,13 +81,16 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	// what could not be mapped writable cannot be made writable later either
 	if(backing&&has_bit(flags,MAP_SHARED)&&!has_bit(backing->flags,FILE_WRITE))vmflags|=VM_NOWRITE;
 	if(has_bit(flags,MAP_FIXED))vmflags|=VM_FIXED;
-	else if(!(addr=mm_find_free_area(mm,addr,len))){
-		if(backing)file_unref(backing);
-		return -ENOMEM;
-	}
-	if(backing&&backing->ops&&backing->ops->map_user)
-		r=backing->ops->map_user(backing,mm,addr,(off_t)off,len,prot_of(prot),vmflags);
-	else r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
+	if(backing&&backing->ops&&backing->ops->map_user){
+		if(!has_bit(flags,MAP_FIXED)){
+			r=mm_map_area_unmapped(mm,addr,len,0,VM_PRIVATE|VM_ANON,NULL,0,&addr);
+			if(r){file_unref(backing);return -r;}
+			reserved=true;
+		}
+		r=backing->ops->map_user(backing,mm,addr,(off_t)off,len,prot_of(prot),vmflags|(reserved?VM_FIXED:0));
+		if(r&&reserved)mm_unmap_area(mm,addr,len);
+	}else if(has_bit(flags,MAP_FIXED))r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
+	else r=mm_map_area_unmapped(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off,&addr);
 	if(backing)file_unref(backing);
 	if(r!=0)return -r;
 	return (intn_t)round_down(addr,PAGE_SIZE);

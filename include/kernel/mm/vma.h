@@ -197,6 +197,10 @@ extern int mm_map_area(
 	off_t offset
 );
 
+/* Choose and insert a non-replacing region while holding mm->lock. */
+extern int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
+	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address);
+
 // kernel/mm/vma.c: remove a range, splitting regions that only partly overlap
 extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
 

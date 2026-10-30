@@ -353,6 +353,32 @@ uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len){
 	return address;
 }
 
+int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
+	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address
+){
+	vm_area*a;
+	uintn_t start;
+	if(!mm||!address||!len||len>UINTN_MAX-(PAGE_SIZE-1)||flags&VM_FIXED)return EINVAL;
+	if(!(a=zalloc(sizeof(*a))))return ENOMEM;
+	len=round_up(len,PAGE_SIZE);
+	a->prot=prot,a->flags=flags,a->offset=offset;
+	a->backing=backing?file_ref(backing):NULL;
+	spinlock_lock(&mm->lock);
+	start=find_free_area_locked(mm,hint,len);
+	if(start){
+		a->start=start,a->end=start+len;
+		insert_area_locked(mm,a);
+	}
+	spinlock_unlock(&mm->lock);
+	if(!start){
+		if(a->backing)file_unref(a->backing);
+		free(a);
+		return ENOMEM;
+	}
+	*address=start;
+	return 0;
+}
+
 int mm_map_area(
 	mm_struct*mm,
 	uintn_t start,

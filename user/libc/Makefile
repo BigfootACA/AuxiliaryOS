@@ -103,3 +103,8 @@ $(O)/user/libc-string-selftest.elf: $(target-user-libc-string-selftest)
 
 libc-string-selftest: $(O)/user/libc-string-selftest.elf
 .PHONY: libc-string-selftest
+
+target-user-mmap-thread-selftest += $(O)/user/libc/tests/mmap-thread-selftest.c.o
+$(O)/user/mmap-thread-selftest.elf: $(target-user-mmap-thread-selftest)
+mmap-thread-selftest: $(O)/user/mmap-thread-selftest.elf
+.PHONY: mmap-thread-selftest

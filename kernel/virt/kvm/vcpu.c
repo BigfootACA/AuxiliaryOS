@@ -76,11 +76,7 @@ static int cpu_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*
 static int cpu_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags){
 	kvm_cpu*cpu=fo->private;
 	if(offset||!length||length>PAGE_SIZE||!(flags&VM_SHARED))return EINVAL;
-	if(flags&VM_FIXED){
-		int error=mm_unmap_area(mm,address,round_up(length,PAGE_SIZE));
-		if(error)return error;
-	}
-	return mm_map_pinned(mm,address,cpu->run_page,0,round_up(length,PAGE_SIZE),prot);
+	return mm_map_pinned_flags(mm,address,cpu->run_page,0,round_up(length,PAGE_SIZE),prot,flags&VM_FIXED);
 }
 
 const file_operations kvm_cpu_ops={.close=close_cpu,.ioctl=cpu_ioctl,.map_user=cpu_map};

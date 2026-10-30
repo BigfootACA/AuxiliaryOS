@@ -133,7 +133,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	if(offset>mm_pinned_size(region)||size>mm_pinned_size(region)-offset)return EINVAL;
 	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
 	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
-	if(flags&~VM_NOWRITE)return EINVAL;
+	if(flags&~(VM_NOWRITE|VM_FIXED))return EINVAL;
 	if((flags&VM_NOWRITE)&&(prot&VM_WRITE))return EACCES;
 	end=address+size;
 	/* Also callable under another mm's lock by mm_clone; never reclaim. */
@@ -141,11 +141,14 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	a->start=address;
 	a->end=end;
 	a->prot=prot;
-	a->flags=VM_SHARED|VM_PINNED|flags;
+	a->flags=VM_SHARED|VM_PINNED|(flags&VM_NOWRITE);
 	a->offset=offset;
 	a->pinned=mm_pinned_ref(region);
 	spinlock_lock(&mm->lock);
-	if((l=list_first(mm->areas)))do{
+	if(flags&VM_FIXED){
+		if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_UNMAP)))goto fail;
+		if((r=unmap_areas_locked(mm,address,end,NULL)))goto fail;
+	}else if((l=list_first(mm->areas)))do{
 		container_val(other,l,vm_area,node);
 		if(other->start<end&&other->end>address){
 			r=EEXIST;
@@ -156,7 +159,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 		r=EEXIST;
 		goto fail;
 	}
-	if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_POPULATE)))goto fail;
+	if(!(flags&VM_FIXED)&&(r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_POPULATE)))goto fail;
 	for(mapped=0;mapped<size;mapped+=PAGE_SIZE){
 		r=mmu_map_virt_to_phy(
 			mm->root,address+mapped,mm_pinned_phys_at(region,offset+mapped),PAGE_SIZE,
