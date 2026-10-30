@@ -762,11 +762,17 @@ static int test_timers(void){
 	static dhcp_lease lease;
 	struct test_result r={0};
 	test_check(&r,!lease_with_times(1,0,0,false,false,&lease)&&
-		lease.renew_ms==TEST_NOW+500&&lease.rebind_ms==TEST_NOW+875&&
-		lease.expire_ms==TEST_NOW+1000,"accept a one-second lease");
+		lease.renew_ms==TEST_NOW+5000&&lease.rebind_ms==TEST_NOW+8750&&
+		lease.expire_ms==TEST_NOW+10000,
+		"clamp a one-second lease to the minimum lifetime");
 	test_check(&r,!lease_with_times(2,0,0,false,false,&lease)&&
-		lease.renew_ms==TEST_NOW+1000&&lease.rebind_ms==TEST_NOW+1750&&
-		lease.expire_ms==TEST_NOW+2000,"accept a two-second lease");
+		lease.renew_ms==TEST_NOW+5000&&lease.rebind_ms==TEST_NOW+8750&&
+		lease.expire_ms==TEST_NOW+10000,
+		"clamp a two-second lease to the minimum lifetime");
+	test_check(&r,!lease_with_times(30,0,0,false,false,&lease)&&
+		lease.renew_ms==TEST_NOW+15000&&lease.rebind_ms==TEST_NOW+26250&&
+		lease.expire_ms==TEST_NOW+30000,
+		"keep a lease above the minimum lifetime unclamped");
 	test_check(&r,!lease_with_times(10,2,5,true,true,&lease)&&
 		lease.renew_ms==TEST_NOW+2000&&lease.rebind_ms==TEST_NOW+5000,
 		"honor valid explicit T1 and T2 timers");

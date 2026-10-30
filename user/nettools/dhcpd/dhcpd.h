@@ -18,6 +18,7 @@
 #define DHCPD_PACKET_MAX 4096U
 #define DHCPD_LEASE_INFINITE 0xffffffffU
 #define DHCPD_LEASE_MAX_MS ((uint64_t)UINT32_MAX*1000U)
+#define DHCPD_MIN_LEASE_MS 10000U
 
 extern const struct sock_filter dhcp_reply_filter[];
 extern const unsigned dhcp_reply_filter_len;

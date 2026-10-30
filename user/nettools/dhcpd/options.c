@@ -322,6 +322,8 @@ int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 	if(lease_seconds==DHCPD_LEASE_INFINITE)lease->infinite=true;
 	else{
 		lease_ms=(uint64_t)lease_seconds*1000ULL;
+		// a very short lease would renew faster than a link can settle
+		if(lease_ms<DHCPD_MIN_LEASE_MS)lease_ms=DHCPD_MIN_LEASE_MS;
 		r=scalar(packet,58,4,&value);
 		if(!r)t1=(uint64_t)read_be32(value)*1000ULL;
 		else if(r!=ENOENT)return r;
