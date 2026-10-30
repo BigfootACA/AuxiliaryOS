@@ -30,6 +30,7 @@
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
+#define HTTPD_TEST_SECRET_EMPTY HTTPD_TEST_SECRET_DIR "/empty"
 
 typedef struct test_response{
 	char head[8192];
@@ -313,6 +314,21 @@ fail:
 
 static bool config_basic_secret(int bus){
 	return config_basic_secret_path(bus,HTTPD_TEST_SECRET);
+}
+
+static bool config_token_secret_path(int bus,const char*secret){
+	ipcbus_value*root=config_value(false),*routes,*route,*auth;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=script_route("/empty-secret","py",HTTPD_TEST_ROOT "/token.py");
+	auth=ipcbus_value_map();
+	if(!routes||!route||!auth||!map_string(auth,"type","token")||
+		!map_string(auth,"secret",secret)||!map_set(route,"auth",auth)||
+		!map_set(routes,"empty-secret",route))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
 }
 
 static bool config_basic_padding(int bus){
@@ -1515,6 +1531,25 @@ static void test_auth_budget(int bus){
 		"remove the cache-test secret");
 }
 
+static void test_empty_secret(int bus){
+	static const char request[]=
+		"GET /empty-secret HTTP/1.1\r\nHost: test\r\nX-Auth-Token:\r\n"
+		"Connection: close\r\n\r\n";
+	if(!secret_up){
+		skip("empty token secrets are rejected");
+		return;
+	}
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_EMPTY,CONF_SECRET_OPAQUE,NULL,0)==0,
+		"create an empty token secret");
+	check(config_token_secret_path(bus,HTTPD_TEST_SECRET_EMPTY),
+		"publish a token route with an empty secret");
+	check(wait_status(request,401,10000),"empty token secrets are rejected");
+	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_EMPTY)==0,
+		"remove the empty token secret");
+	check(config_with_extra(bus,false),"restore unauthenticated policy");
+	usleep(500000);
+}
+
 static void test_auth_inheritance(int bus){
 	static const char *static_auth=
 		"GET /inherit/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -1777,6 +1812,7 @@ int main(void){
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
 			test_auth_budget(bus);
+			test_empty_secret(bus);
 			test_auth_inheritance(bus);
 			test_concurrency();
 			test_log_and_reload(bus);

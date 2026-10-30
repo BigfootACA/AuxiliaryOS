@@ -594,7 +594,8 @@ static int secret_matches(int bus,const httpd_auth*auth,const char*value,size_t 
 			return 0;
 		}
 		if(conf_secret_get(bus,auth->secret,&secret)<0)return -1;
-		*match=equal_secret(secret.data,secret.size,(const unsigned char*)value,length);
+		*match=secret.size&&length&&
+			equal_secret(secret.data,secret.size,(const unsigned char*)value,length);
 		conf_secret_free(&secret);
 		return 0;
 	}
