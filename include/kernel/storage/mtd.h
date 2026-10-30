@@ -96,6 +96,7 @@ extern mtd_info*mtd_get_by_index(int index);
 extern mtd_info*mtd_get_by_name(const char*name);
 extern mtd_info*get_mtd_device(mtd_info*mtd,int index);
 extern mtd_info*get_mtd_device_nm(const char*name);
+extern mtd_info*mtd_get_live_by_name(const char*name);
 extern int mtd_read(mtd_info*mtd,uint64_t from,size_t len,size_t*retlen,void*buf);
 extern int mtd_write(mtd_info*mtd,uint64_t to,size_t len,size_t*retlen,const void*buf);
 extern int mtd_erase(mtd_info*mtd,uint64_t addr,uint64_t len);

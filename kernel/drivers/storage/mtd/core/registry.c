@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "mtd-core.h"
+#include "mtd-objects.h"
 
 static spinlock mtd_lock=spinlock_initiator;
 static mtd_info*mtd_devices;
@@ -71,6 +72,17 @@ mtd_info*get_mtd_device_nm(const char*name){
 	return mtd_get_by_name(name);
 }
 
+mtd_info*mtd_get_live_by_name(const char*name){
+	mtd_info*mtd=NULL;
+	if(unlikely(!name))return NULL;
+	spinlock_lock(&mtd_lock);
+	for(mtd=mtd_devices;mtd&&strcmp(mtd->name,name);mtd=mtd->next);
+	if(mtd&&(!mtd->registered||mtd->unregistering))mtd=NULL;
+	else if(mtd)mtd->users++;
+	spinlock_unlock(&mtd_lock);
+	return mtd;
+}
+
 int mtd_register(mtd_info*mtd){
 	char devname[32],roname[32];
 	mtd_info*cur;
@@ -111,6 +123,7 @@ int mtd_register(mtd_info*mtd){
 		(void)devfs_unregister(devname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,index*2));
 		goto fail;
 	}
+	mtd_objects_added(mtd);
 	return 0;
 fail:
 	spinlock_lock(&mtd_lock);
@@ -162,6 +175,7 @@ int mtd_unregister(mtd_info*mtd){
 	mtd->registered=false;
 	mtd->unregistering=false;
 	spinlock_unlock(&mtd_lock);
+	mtd_objects_removed(mtd);
 	return 0;
 }
 

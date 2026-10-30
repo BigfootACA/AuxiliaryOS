@@ -23,6 +23,7 @@
 #include<kernel/connections/i2c.h>
 #include<linux/i2c-dev.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/mtd.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
@@ -5181,6 +5182,300 @@ out:
 	if(backing)file_unref(backing);
 }
 
+static const char*const mtd_object_root="/kernel/mtd";
+
+static void ipcbus_mtd_object_tests(void){
+	static unsigned serial;
+	static uint8_t memory[4096],read_only_memory[512];
+	uint8_t pattern[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+	ipcbus_writer w;
+	ipcbus_view root;
+	const void*data;
+	const char*session_path,*part_path,*text;
+	const void*flags;
+	mtd_info*mtd=NULL,*read_only=NULL;
+	char name[64],ro_name[64],path[128],ro_path[128],part[64],dev[128];
+	char session[256],ro_session[256];
+	int64_t count0,count,number,instance;
+	bool flag;
+	size_t len,flags_len;
+	int r;
+
+	snprintf(name,sizeof(name),"ipcbus-mtd-test-%u",serial);
+	snprintf(ro_name,sizeof(ro_name),"ipcbus-mtd-ro-%u",serial++);
+	memset(memory,0xff,sizeof(memory));
+	memset(read_only_memory,0xff,sizeof(read_only_memory));
+	mtd=zalloc(sizeof(*mtd));
+	read_only=zalloc(sizeof(*read_only));
+	check(mtd&&read_only,"allocate synthetic MTD devices");
+	if(!mtd||!read_only)goto out;
+	check(!mtd_ram_register(mtd,name,memory,sizeof(memory),64),
+		"register a writable RAM MTD");
+	check(!mtd_ram_register(read_only,ro_name,read_only_memory,
+		sizeof(read_only_memory),64),"register a second RAM MTD");
+	if(!mtd->registered||!read_only->registered)goto out;
+	read_only->flags&=~MTD_WRITEABLE;
+	mtd->oobsize=4;
+	if(kobject_bus_path(path,sizeof(path),mtd_object_root,name)||
+	   kobject_bus_path(ro_path,sizeof(ro_path),mtd_object_root,ro_name))
+		goto out;
+	check(!loop_object_get(mtd_object_root,"Count",&root)&&
+		ipcbus_view_int(root,&count0)&&count0>=2,
+		"MTD root reports its collection count");
+	check(!loop_object_get(mtd_object_root,"Capabilities",&root)&&
+		ipcbus_view_type(root)==IPCBUS_TYPE_MAP,
+		"MTD root publishes capabilities");
+	check(!loop_object_get(path,"Info",&root)&&
+		(text=ipcbus_view_string(ipcbus_view_get(root,"name"),NULL))&&
+		!strcmp(text,name)&&
+		(text=ipcbus_view_string(ipcbus_view_get(root,"type"),NULL))&&
+		!strcmp(text,"nor")&&
+		ipcbus_view_int(ipcbus_view_get(root,"size_bytes"),&number)&&
+		number==(int64_t)sizeof(memory)&&
+		ipcbus_view_int(ipcbus_view_get(root,"erase_bytes"),&number)&&
+		number==64&&
+		ipcbus_view_int(ipcbus_view_get(root,"oob_bytes"),&number)&&number==4&&
+		ipcbus_view_bool(ipcbus_view_get(root,"writable"),&flag)&&flag&&
+		(flags=ipcbus_view_blob(ipcbus_view_get(root,"flags"),&flags_len))&&
+		flags_len==8,"MTD Info describes the RAM device");
+	check(!loop_object_get(path,"Regions",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"count"),&number)&&number==1,
+		"MTD Regions summary reports one erase region");
+	check(!loop_object_get(path,"Ecc",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"corrected"),&number)&&number==0&&
+		ipcbus_view_int(ipcbus_view_get(root,"failed"),&number)&&number==0,
+		"MTD Ecc summary is available");
+	check(!loop_object_get(path,"Partitions",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"count"),&number)&&number==0,
+		"a fresh MTD has no partitions");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(path,"Open",data,len,NULL,0,&len),
+		"open a read-only MTD session");
+	root=ipcbus_view_root(reply,len,NULL);
+	session_path=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+	check(session_path,"MTD Open returns a session path");
+	{
+		ipcbus_view iv=ipcbus_view_get(root,"instance");
+		if(!ipcbus_view_int(iv,&instance))
+			log_error("mtd open instance type %d count %zu",
+				(int)ipcbus_view_type(iv),ipcbus_view_count(root));
+	}
+	check(instance>0,"MTD Open returns a session instance");
+	if(!session_path)goto out;
+	strlcpy(session,session_path,sizeof(session));
+	check(!loop_object_get(session,"Device",&root)&&
+		(text=ipcbus_view_string(root,NULL))&&!strcmp(text,path),
+		"MTD session names its device");
+	check(!loop_object_get(session,"Mode",&root)&&
+		(text=ipcbus_view_string(root,NULL))&&!strcmp(text,"normal"),
+		"MTD session reports normal mode");
+	check(!loop_object_get(session,"ReadOnly",&root)&&
+		ipcbus_view_bool(root,&flag)&&flag,
+		"MTD session reports its read-only right");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,sizeof(pattern));
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Read",data,len,NULL,0,&len)&&
+		(root=ipcbus_view_root(reply,len,NULL)).at&&
+		ipcbus_view_blob(ipcbus_view_get(root,"data"),&flags_len)&&
+		flags_len==sizeof(pattern)&&
+		ipcbus_view_int(ipcbus_view_get(root,"completed_bytes"),&number)&&
+		number==(int64_t)sizeof(pattern)&&
+		ipcbus_view_int(ipcbus_view_get(root,"ecc_status"),&number)&&number==0,
+		"MTD session Read returns data and completion metadata");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,pattern,sizeof(pattern));
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"Write",data,len,NULL,0,&len)==EROFS,
+		"a read-only MTD session refuses Write with EROFS");
+	loop_object_get(session,"Device",&root);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Close",data,len,NULL,0,&len),
+		"close an MTD session");
+	memset(session,0,sizeof(session));
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"mode");ipcbus_write_string(&w,"raw");
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(path,"Open",data,len,NULL,0,&len)==EOPNOTSUPP,
+		"MTD Open rejects an unsupported mode");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(ro_path,"Open",data,len,NULL,0,&len)==EACCES,
+		"a writable MTD session is denied on read-only media");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(path,"Open",data,len,NULL,0,&len),
+		"open a writable MTD session");
+	root=ipcbus_view_root(reply,len,NULL);
+	session_path=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+	if(!session_path)goto out;
+	strlcpy(session,session_path,sizeof(session));
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,64);
+	ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,pattern,sizeof(pattern));
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Write",data,len,NULL,0,&len)&&
+		!memcmp(memory+64,pattern,sizeof(pattern)),
+		"MTD Write programs the RAM device");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,64);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,sizeof(pattern));
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Read",data,len,NULL,0,&len)&&
+		(root=ipcbus_view_root(reply,len,NULL)).at&&
+		(data=ipcbus_view_blob(ipcbus_view_get(root,"data"),&len))&&
+		len==sizeof(pattern)&&!memcmp(data,pattern,sizeof(pattern)),
+		"MTD Read returns the programmed bytes");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,64);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,64);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Erase",data,len,NULL,0,&len)&&
+		memory[64]==0xff,"MTD Erase restores erased bytes");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,64);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"Erase",data,len,NULL,0,&len)==EINVAL,
+		"MTD Erase rejects unaligned ranges");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"bogus");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"Erase",data,len,NULL,0,&len)==EINVAL,
+		"MTD Erase rejects a malformed request");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,sizeof(memory));
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(session,"Read",data,len,NULL,0,&len);
+	if(r!=ERANGE)log_error("mtd out-of-range Read returned %d",r);
+	check(r==ERANGE,"MTD Read rejects out-of-range access");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"oob_length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(session,"Read",data,len,NULL,0,&len);
+	if(r!=EOPNOTSUPP)log_error("mtd OOB Read returned %d",r);
+	check(r==EOPNOTSUPP,"MTD Read reports missing OOB support");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"BadBlock",data,len,NULL,0,&len)&&
+		ipcbus_view_bool(ipcbus_view_root(reply,len,NULL),&flag)&&!flag,
+		"MTD BadBlock reports a good block when the backend has no table");
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"MarkBad",data,len,NULL,0,&len)==EOPNOTSUPP,
+		"MTD MarkBad reports missing backend support");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,64);
+	ipcbus_write_key(&w,"locked");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"Lock",data,len,NULL,0,&len)==EOPNOTSUPP,
+		"MTD Lock reports missing core support");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(session,"Sync",data,len,NULL,0,&len)==EOPNOTSUPP,
+		"MTD Sync reports missing core support");
+	snprintf(part,sizeof(part),"%s-part",name);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,128);
+	ipcbus_write_key(&w,"size_bytes");ipcbus_write_int(&w,128);
+	ipcbus_write_key(&w,"name");ipcbus_write_string(&w,part);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(path,"AddPartition",data,len,NULL,0,&len),
+		"MTD AddPartition creates a child device");
+	check(kobject_bus_path(dev,sizeof(dev),mtd_object_root,part)==0&&
+		!loop_object_get(path,"Partitions",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"count"),&number)&&number==1&&
+		!loop_object_get(dev,"Info",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"size_bytes"),&number)&&
+		number==128,"MTD Partitions summary and child leaf agree");
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call(path,"AddPartition",data,len,NULL,0,&len)==EEXIST,
+		"MTD AddPartition rejects overlapping partitions");
+	part_path=dev;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"device");ipcbus_write_string(&w,part_path);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(path,"RemovePartition",data,len,NULL,0,&len),
+		"MTD RemovePartition deletes the child device");
+	check(!loop_object_get(path,"Partitions",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"count"),&number)&&number==0&&
+		ipcbus_kproperty_get(part_path,"Info",system_value,
+		sizeof(system_value),&len,NULL)==ENOENT,
+		"removed MTD partition disappears from the collection");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call(session,"Close",data,len,NULL,0,&len),
+		"close the writable MTD session");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	r=loop_object_finish(&w,&data,&len)?0:
+		loop_object_call(session,"Read",data,len,NULL,0,&len);
+	check(r==ENOENT||r==ESTALE,"a closed MTD session no longer serves Read");
+	(void)ro_session;(void)instance;(void)count0;(void)count;(void)text;
+out:
+	for(unsigned i=0;i<100&&((mtd&&mtd->users)||(read_only&&read_only->users));i++)
+		task_msleep(10);
+	if(mtd&&mtd->registered)(void)mtd_unregister(mtd);
+	if(read_only&&read_only->registered)(void)mtd_unregister(read_only);
+	if(mtd){free(mtd->priv);free(mtd);}
+	if(read_only){free(read_only->priv);free(read_only);}
+}
+
 static int ipcbus_loop_objects_selftest(void){
 	passed=failed=0;
 	ipcbus_loop_object_tests();
@@ -5192,3 +5487,15 @@ static int ipcbus_loop_objects_selftest(void){
 REGISTER_DRIVER_SELFTEST(ipcbus_loop_objects,"ipcbus-loop",
 	"IPCBUS loop device configuration objects",
 	ipcbus_loop_objects_selftest,SELFTEST_DEFAULT);
+
+static int ipcbus_mtd_objects_selftest(void){
+	passed=failed=0;
+	ipcbus_mtd_object_tests();
+	log_info("IPCBUS MTD object self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_mtd_objects,"ipcbus-mtd",
+	"IPCBUS MTD device, partition and raw IO objects",
+	ipcbus_mtd_objects_selftest,SELFTEST_DEFAULT);
