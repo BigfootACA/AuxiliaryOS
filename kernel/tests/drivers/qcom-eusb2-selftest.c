@@ -59,7 +59,7 @@ static void lookup_check(unsigned*passed,unsigned*failed,bool ok,const char*what
 	}
 }
 
-static void qcom_eusb2_lookup_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void qcom_eusb2_lookup_test(unsigned*passed,unsigned*failed){
 	uint64_t*storage=zalloc(4096);
 	fdt tree=storage;
 	device rep_dev={.status=DEVICE_STARTED};
