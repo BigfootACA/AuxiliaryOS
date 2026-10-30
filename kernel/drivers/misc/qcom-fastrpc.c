@@ -42,6 +42,7 @@
 
 #define FASTRPC_CHAR_MAJOR 246U
 #define FASTRPC_TIMEOUT_MS 10000U
+#define FASTRPC_MAX_DMA_BUFFS 64U
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
@@ -111,6 +112,12 @@ struct fastrpc_channel {
 
 struct fastrpc_user {
 	fastrpc_channel *channel;
+	mutex dma_lock;
+	struct {
+		file *file;
+		int fd;
+	} dma[FASTRPC_MAX_DMA_BUFFS];
+	size_t dma_count;
 	int32_t client_id;
 	unsigned int process_domain;
 	bool attached;
@@ -1509,6 +1516,7 @@ static int fastrpc_device_open(file *fo, void *data)
 	user->channel = channel;
 	user->client_id = (int32_t)__atomic_add_fetch(
 	    &channel->next_client, 1, __ATOMIC_RELAXED);
+	mutex_init(&user->dma_lock, "qcom-fastrpc-dma");
 	fo->private = user;
 	return 0;
 }
@@ -1538,6 +1546,11 @@ static int fastrpc_device_close(file *fo)
 		return 0;
 	channel = user->channel;
 	fastrpc_init_release(user);
+	(void)mutex_lock_uninterruptible(&user->dma_lock);
+	for (size_t i = 0; i < user->dma_count; i++)
+		file_unref(user->dma[i].file);
+	user->dma_count = 0;
+	mutex_unlock(&user->dma_lock);
 	fo->private = NULL;
 	free(user);
 	fastrpc_channel_put(channel);
@@ -1549,28 +1562,86 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 	struct fastrpc_alloc_dma_buf request;
 	file *dma_file = NULL;
 	int fd, r;
-	(void)user;
+
 	r = fastrpc_user_read(mm, &request, value, sizeof(request));
 	if (r)
 		return r;
 	if (request.flags || !request.size ||
 	    request.size > FASTRPC_MAX_BUFFER_SIZE)
 		return EINVAL;
+	r = mutex_lock_uninterruptible(&user->dma_lock);
+	if (r)
+		return r;
+	for (size_t i = 0; i < user->dma_count;) {
+		file *current = fd_get(user->dma[i].fd);
+
+		if (current)
+			file_unref(current);
+		if (current == user->dma[i].file) {
+			i++;
+			continue;
+		}
+		file_unref(user->dma[i].file);
+		user->dma_count--;
+		memmove(&user->dma[i], &user->dma[i + 1],
+			(user->dma_count - i) * sizeof(user->dma[0]));
+	}
+	if (user->dma_count == ARRAY_SIZE(user->dma)) {
+		r = EMFILE;
+		goto unlock;
+	}
 	r = shmem_file_create("fastrpc-dma", (size_t)request.size,
 			      FILE_READ | FILE_WRITE, &dma_file);
 	if (r)
-		return r;
-	fd = fd_install(dma_file, 0, FD_CLOEXEC);
+		goto unlock;
+	fd = fd_reserve(0);
 	if (fd < 0) {
 		file_unref(dma_file);
-		return -fd;
+		r = -fd;
+		goto unlock;
 	}
+	user->dma[user->dma_count].file = file_ref(dma_file);
+	user->dma[user->dma_count++].fd = fd;
 	request.fd = fd;
 	if (fastrpc_user_write(mm, value, &request, sizeof(request))) {
-		(void)fd_close(fd);
-		return EFAULT;
+		r = EFAULT;
+		goto fail;
 	}
-	return 0;
+	r = fd_install_reserved(fd, dma_file, FD_CLOEXEC);
+	if (r < 0) {
+		r = -r;
+		goto fail;
+	}
+	r = 0;
+	goto unlock;
+fail:
+	fd_unreserve(fd);
+	file_unref(user->dma[user->dma_count - 1].file);
+	user->dma_count--;
+	file_unref(dma_file);
+unlock:
+	mutex_unlock(&user->dma_lock);
+	return r;
+}
+
+static int fastrpc_free_dma(fastrpc_user *user, int fd)
+{
+	int r = EBADF;
+
+	if (mutex_lock_uninterruptible(&user->dma_lock))
+		return EBUSY;
+	for (size_t i = 0; i < user->dma_count; i++) {
+		if (user->dma[i].fd != fd)
+			continue;
+		r = fd_close_exact(fd, user->dma[i].file);
+		file_unref(user->dma[i].file);
+		user->dma_count--;
+		memmove(&user->dma[i], &user->dma[i + 1],
+			(user->dma_count - i) * sizeof(user->dma[0]));
+		break;
+	}
+	mutex_unlock(&user->dma_lock);
+	return r;
 }
 
 static int
@@ -1630,8 +1701,7 @@ static int fastrpc_device_ioctl(
 		r = fastrpc_user_read(mm, &dma_fd, value, sizeof(dma_fd));
 		if (r)
 			return r;
-		r = fd_close((int)dma_fd);
-		return r;
+		return fastrpc_free_dma(user, (int)dma_fd);
 	default:
 		return ENOTTY;
 	}

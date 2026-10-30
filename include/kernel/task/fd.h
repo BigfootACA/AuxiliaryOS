@@ -122,6 +122,13 @@ extern int fd_limit(void);
 // kernel/task/fd.c: release a descriptor, 0 or a positive errno
 extern int fd_close(int fd);
 
+/*
+ * Release fd only if it still refers to expected. Returns ESTALE without
+ * changing the slot when the number was closed and reused meanwhile. The
+ * caller must hold a reference on expected for as long as the comparison.
+ */
+extern int fd_close_exact(int fd,file*expected);
+
 // kernel/task/fd.c: how many descriptors the calling task has open
 extern size_t fd_count(void);
 

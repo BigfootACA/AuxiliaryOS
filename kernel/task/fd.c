@@ -359,6 +359,33 @@ int fd_close(int fd){
 	return r;
 }
 
+int fd_close_exact(int fd,file*expected){
+	fd_table*t;
+	file*f;
+	int r;
+	if(unlikely(!expected))RET(EINVAL);
+	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
+	if(unlikely(!(t=current_files())))RET(EBADF);
+	spinlock_lock(&t->lock);
+	f=t->fds[fd].f;
+	if(unlikely(!f)){
+		spinlock_unlock(&t->lock);
+		RET(EBADF);
+	}
+	if(unlikely(f!=expected)){
+		spinlock_unlock(&t->lock);
+		RET(ESTALE);
+	}
+	t->fds[fd].f=NULL;
+	t->fds[fd].flags=0;
+	t->fds[fd].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	r=fd_flush(f);
+	file_fd_unref(f);
+	file_unref(f);
+	return r;
+}
+
 size_t fd_count(void){
 	int i;
 	size_t n=0;

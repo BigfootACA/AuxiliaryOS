@@ -2,12 +2,15 @@
 #define TAG "qcom-fastrpc-test"
 #include <defines.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
 #include <kernel/core/log.h>
+#include <kernel/fs/filesystem.h>
 #include <kernel/soc/qcom/fastrpc.h>
+#include <kernel/task/fd.h>
 #include <kernel/tests/selftest.h>
 
 struct fastrpc_fixture {
@@ -156,6 +159,79 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture, bool restricted)
 	return 0;
 }
 
+static void fastrpc_fd_ownership_test(unsigned int *passed,
+				      unsigned int *failed)
+{
+	file *owner = file_new();
+	file *foreign = file_new();
+	file *alias = file_new();
+	file *current;
+	int owner_fd = -1, alias_fd = -1;
+
+#define fdcheck(_condition, _message)                                          \
+	do {                                                                   \
+		if (_condition)                                                \
+			(*passed)++;                                           \
+		else {                                                         \
+			(*failed)++;                                           \
+			log_error("FAIL: %s", _message);                       \
+		}                                                              \
+	} while (0)
+	fdcheck(owner && foreign && alias,
+		"allocate file identities for descriptor ownership tests");
+	if (!owner || !foreign || !alias)
+		goto out;
+	owner_fd = fd_install(owner, 0, FD_CLOEXEC);
+	fdcheck(owner_fd >= 0, "install an owned descriptor");
+	if (owner_fd < 0)
+		goto out;
+	fdcheck(fd_close_exact(owner_fd, foreign) == ESTALE,
+		"refuse to close a descriptor naming another file");
+	current = fd_get(owner_fd);
+	fdcheck(current == owner, "leave the mismatched descriptor installed");
+	file_unref(current);
+	file_ref(owner);
+	fdcheck(fd_close_exact(owner_fd, owner) == 0,
+		"close the descriptor while its exact file still matches");
+	alias_fd = fd_install_at(owner_fd, foreign, FD_CLOEXEC);
+	fdcheck(alias_fd == owner_fd &&
+			fd_close_exact(owner_fd, owner) == ESTALE,
+		"refuse a stale close after the descriptor number is reused");
+	current = fd_get(owner_fd);
+	fdcheck(current == foreign, "leave the reused descriptor untouched");
+	file_unref(current);
+	file_unref(owner);
+	owner = NULL;
+	fdcheck(fd_close(owner_fd) == 0, "close the reused descriptor");
+	foreign = NULL;
+	alias_fd = fd_install(alias, 0, FD_CLOEXEC);
+	fdcheck(alias_fd >= 0, "install an alias descriptor");
+	if (alias_fd >= 0) {
+		int other_fd = fd_install(file_ref(alias), 0, FD_CLOEXEC);
+
+		fdcheck(other_fd >= 0 && fd_close_exact(alias_fd, alias) == 0,
+			"close one descriptor of an aliased file");
+		current = fd_get(other_fd);
+		fdcheck(current == alias,
+			"keep the other alias open after an exact close");
+		file_unref(current);
+		if (fd_close(other_fd) == 0) {
+			alias = NULL;
+			fdcheck(true, "close the remaining alias");
+		} else {
+			fdcheck(false, "close the remaining alias");
+		}
+	}
+out:
+	if (owner)
+		file_unref(owner);
+	if (foreign)
+		file_unref(foreign);
+	if (alias)
+		file_unref(alias);
+#undef fdcheck
+}
+
 static int qcom_fastrpc_selftest(void)
 {
 	struct fastrpc_fixture *fixture = zalloc(sizeof(*fixture));
@@ -193,6 +269,7 @@ static int qcom_fastrpc_selftest(void)
 	r = fastrpc_test_tree(fixture, false);
 	if (r)
 		goto out;
+	fastrpc_fd_ownership_test(&passed, &failed);
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
 	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&
