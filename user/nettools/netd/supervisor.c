@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<arpa/inet.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -14,6 +15,22 @@
 #include"netd.h"
 
 #define CHILD_PATH NETD_BUS_PATH "/Children/dhcpd"
+
+bool netd_connection_dhcp(netd*n,netd_connection*connection){
+	netd_profile*profile=netd_profile_find(n,connection->profile);
+	cJSON*network=profile?cJSON_GetObjectItemCaseSensitive(profile->value,
+		"network"):NULL;
+	return network&&net_json_bool(network,"dhcp",false);
+}
+
+bool netd_lease_valid(const cJSON*lease){
+	struct in_addr address;
+	const char*text;
+	if(!cJSON_IsObject(lease))return false;
+	text=net_json_string(lease,"address",NULL);
+	if(!text||inet_pton(AF_INET,text,&address)!=1)return false;
+	return net_json_i64(lease,"prefix",-1,0,32)>=0;
+}
 
 static int child_reply(ipcbus_call*call,const cJSON*value){
 	ipcbus_writer w;
@@ -126,15 +143,17 @@ static int child_method(netd*n,const char*name,ipcbus_call*call,
 		ipcbus_view report=msg->value;
 		const char*lm=ipcbus_view_string(ipcbus_view_get(report,"link"),NULL);
 		netd_connection*c=lm?netd_connection_by_link(n,lm):NULL;
-		if(c){
+		if(c&&netd_connection_dhcp(n,c)){
 			ipcbus_view lease=ipcbus_view_get(report,"lease");
 			if(lease.at){
 				cJSON*json=NULL;
 				if(!net_bus_to_json(lease,&json)){
-					cJSON_Delete(c->lease);c->lease=json;
-					c->lease_expire_ms=(uint64_t)MAX(net_json_i64(json,
-						"expire_ms",0,0,INT64_MAX),0);
-					netd_reconcile(n);
+					if(netd_lease_valid(json)){
+						cJSON_Delete(c->lease);c->lease=json;
+						c->lease_expire_ms=(uint64_t)MAX(net_json_i64(
+							json,"expire_ms",0,0,INT64_MAX),0);
+						netd_reconcile(n);
+					}else cJSON_Delete(json);
 				}
 			}
 		}
@@ -519,7 +538,7 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 	if(result.status<0){r=-result.status;goto done;}
 	if(net_bus_to_json(result.value,&state)){r=ENOMEM;goto done;}
 	lease=cJSON_GetObjectItemCaseSensitive(state,"lease");
-	if(!lease||cJSON_IsNull(lease)||
+	if(!netd_connection_dhcp(n,c)||!netd_lease_valid(lease)||
 	   net_json_i64(lease,"id",0,1,INT64_MAX)!=event_id){
 		r=EINVAL;goto done;
 	}

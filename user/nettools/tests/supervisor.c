@@ -111,11 +111,53 @@ static int test_event_generation(void){
 	return (int)r.failed;
 }
 
+static int test_lease_validation(void){
+	static netd n;
+	struct test_result r={0};
+	cJSON*lease,*network;
+	init_netd(&n);
+	n.nprofiles=1;
+	strlcpy(n.profiles[0].id,"p1",sizeof(n.profiles[0].id));
+	n.profiles[0].value=cJSON_CreateObject();
+	network=cJSON_CreateObject();
+	cJSON_AddBoolToObject(network,"dhcp",true);
+	cJSON_AddItemToObject(n.profiles[0].value,"network",network);
+	n.nconnections=1;
+	strlcpy(n.connections[0].profile,"p1",sizeof(n.connections[0].profile));
+	lease=cJSON_CreateObject();
+	cJSON_AddStringToObject(lease,"address","192.0.2.10");
+	cJSON_AddNumberToObject(lease,"prefix",24);
+	test_check(&r,netd_lease_valid(lease)&&
+		netd_connection_dhcp(&n,&n.connections[0]),
+		"accept a valid lease for a DHCP connection");
+	cJSON_ReplaceItemInObject(lease,"address",
+		cJSON_CreateString("192.0.2.10/24"));
+	test_check(&r,!netd_lease_valid(lease),
+		"reject a lease address that embeds a prefix");
+	cJSON_ReplaceItemInObject(lease,"address",cJSON_CreateString("::1"));
+	test_check(&r,!netd_lease_valid(lease),
+		"reject a non-IPv4 lease address");
+	cJSON_ReplaceItemInObject(lease,"address",cJSON_CreateString("192.0.2.10"));
+	cJSON_ReplaceItemInObject(lease,"prefix",cJSON_CreateNumber(33));
+	test_check(&r,!netd_lease_valid(lease),"reject a lease prefix above 32");
+	cJSON_DeleteItemFromObject(lease,"prefix");
+	test_check(&r,!netd_lease_valid(lease),"reject a lease without a prefix");
+	cJSON_AddNumberToObject(lease,"prefix",24);
+	cJSON_ReplaceItemInObject(n.profiles[0].value,"network",
+		cJSON_Parse("{\"dhcp\":false}"));
+	test_check(&r,!netd_connection_dhcp(&n,&n.connections[0]),
+		"reject a lease report for a static connection");
+	cJSON_Delete(lease);
+	cJSON_Delete(n.profiles[0].value);
+	return (int)r.failed;
+}
+
 int test_supervisor(void){
 	int failed=0;
 	failed+=test_child_exit();
 	failed+=test_stop_and_ready();
 	failed+=test_event_generation();
+	failed+=test_lease_validation();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;
 }

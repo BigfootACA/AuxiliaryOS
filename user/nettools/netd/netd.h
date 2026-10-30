@@ -248,6 +248,8 @@ extern int netd_dhcp_start_client(netd*n,netd_connection*connection);
 extern int netd_dhcp_stop_client(netd*n,netd_connection*connection,bool release);
 extern int netd_dhcp_renew_client(netd*n,netd_connection*connection);
 extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
+extern bool netd_connection_dhcp(netd*n,netd_connection*connection);
+extern bool netd_lease_valid(const cJSON*lease);
 extern int netd_supervisor_init(netd*n);
 extern int netd_supervisor_poll(netd*n,int timeout_ms);
 extern int netd_supervisor_signal(netd*n);
