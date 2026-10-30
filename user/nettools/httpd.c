@@ -497,7 +497,7 @@ void httpd_config_unref(httpd_config*config){
 
 static bool route_path_matches(const httpd_route*route,const char*path){
 	size_t length;
-	if(!strcmp(route->path,"/"))return route->prefix;
+	if(!strcmp(route->path,"/"))return route->prefix||!strcmp(path,"/");
 	length=strlen(route->path);
 	if(!strncmp(route->path,path,length)){
 		if(!route->prefix)return path[length]==0;
