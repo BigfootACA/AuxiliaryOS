@@ -40,7 +40,7 @@ typedef struct test_reader{
 }test_reader;
 
 static unsigned passed,failed,skipped,log_records;
-static bool confd_up,logd_up;
+static bool confd_up,logd_up,secret_up;
 static test_response response_a,response_b;
 static test_reader exchange_reader;
 
@@ -1081,6 +1081,10 @@ int main(void){
 	logd=start_logd(bus);
 	check(logd>0&&logd_up,"logd starts for access log tests");
 	if(confd_up&&logd_up){
+		unlink(HTTPD_TEST_SECRET ".db");
+		unlink(HTTPD_TEST_SECRET ".key");
+		secret_up=make_test_secret(bus);
+		check(secret_up,"create a confd password secret");
 		ipcbus_value*example=NULL;
 		check(conf_load(bus,"/kifs/etc/confd/httpd.yaml","yaml",false)==0&&
 			conf_get(bus,HTTPD_CONFIG_PATH "/listen",&example)==0,"shipped confd example parses");

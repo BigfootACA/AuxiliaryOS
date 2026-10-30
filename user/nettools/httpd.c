@@ -45,6 +45,7 @@ struct httpd_connection{
 	void*transport_state;
 	httpd_config*config;
 	const httpd_route*active_route;
+	char client[HTTPD_MAX_ADDRESS];
 	char remote[64];
 	unsigned char*input;
 	size_t input_offset,input_length,input_capacity;
