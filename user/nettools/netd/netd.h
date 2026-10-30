@@ -211,6 +211,8 @@ extern unsigned netd_mtu_restore(const cJSON*network,unsigned saved);
 extern unsigned netd_lease_mtu_target(const cJSON*network,const cJSON*lease,
 	int lease_mtu,unsigned saved_mtu,unsigned link_mtu,
 	int*next_lease_mtu,unsigned*next_saved_mtu);
+extern int netd_apply_lease_mtu(netd*n,netd_connection*connection,
+	netd_link*link,const cJSON*network);
 extern int netd_mtu_state_load(const char*link,int*lease_mtu,
 	unsigned*saved_mtu);
 extern int netd_mtu_state_save(const char*link,int lease_mtu,

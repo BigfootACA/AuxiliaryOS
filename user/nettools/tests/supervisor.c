@@ -296,6 +296,32 @@ static int test_lease_mtu(void){
 	return (int)r.failed;
 }
 
+static int test_lease_mtu_apply(void){
+	struct test_result r={0};
+	static netd n;
+	static netd_link link;
+	static netd_connection connection;
+	cJSON*network=cJSON_CreateObject();
+	cJSON*lease=cJSON_CreateObject();
+	init_netd(&n);
+	strlcpy(link.id,"mtu-apply",sizeof(link.id));
+	link.mtu=9000;
+	cJSON_AddNumberToObject(lease,"mtu",9000);
+	connection.lease=lease;
+	connection.lease_mtu=9000;
+	connection.saved_mtu=1500;
+	test_check(&r,!netd_apply_lease_mtu(&n,&connection,&link,network),
+		"renewing the same lease MTU makes no SetLink call");
+	link.mtu=1500;
+	connection.lease_mtu=0;
+	connection.saved_mtu=0;
+	test_check(&r,netd_apply_lease_mtu(&n,&connection,&link,network),
+		"a changed lease MTU still reaches SetLink");
+	cJSON_Delete(lease);
+	cJSON_Delete(network);
+	return (int)r.failed;
+}
+
 static int test_mtu_persistence(void){
 	struct test_result r={0};
 	int lease=0;
@@ -330,6 +356,7 @@ int test_supervisor(void){
 	failed+=test_route_defaults();
 	failed+=test_mtu_restore();
 	failed+=test_lease_mtu();
+	failed+=test_lease_mtu_apply();
 	failed+=test_mtu_persistence();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;

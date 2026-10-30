@@ -352,6 +352,27 @@ unsigned netd_lease_mtu_target(const cJSON*network,const cJSON*lease,
 	return restore;
 }
 
+int netd_apply_lease_mtu(netd*n,netd_connection*connection,
+	netd_link*link,const cJSON*network){
+	int next_lease;
+	unsigned next_saved,mtu;
+	int r;
+	if(!connection->lease||!netd_dhcp_use_mtu(network))return 0;
+	next_lease=connection->lease_mtu;
+	next_saved=connection->saved_mtu;
+	mtu=netd_lease_mtu_target(network,connection->lease,
+		connection->lease_mtu,connection->saved_mtu,link->mtu,
+		&next_lease,&next_saved);
+	if(mtu&&mtu!=link->mtu&&(r=set_lease_mtu(n,link,(int)mtu)))return r;
+	if(next_lease!=connection->lease_mtu||
+	   next_saved!=connection->saved_mtu){
+		connection->lease_mtu=next_lease;
+		connection->saved_mtu=next_saved;
+		(void)netd_mtu_state_save(link->id,next_lease,next_saved);
+	}
+	return 0;
+}
+
 static int mtu_state_directory(void){
 	if(mkdir("/var/lib",0755)<0&&errno!=EEXIST)return errno;
 	if(mkdir(NETD_STATE_PATH,0711)<0&&errno!=EEXIST)return errno;
@@ -470,21 +491,8 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 		(int)type_metric(n,profile?profile->type:"wired"),0,32766);
 	int r=0;
 	bool use_routes=netd_dhcp_use_routes(network);
-	bool use_mtu=netd_dhcp_use_mtu(network);
 	uint64_t valid=lease_valid(connection);
-	if(lease&&use_mtu){
-		int next_lease=connection->lease_mtu;
-		unsigned next_saved=connection->saved_mtu,mtu;
-		mtu=netd_lease_mtu_target(network,lease,connection->lease_mtu,
-			connection->saved_mtu,link->mtu,&next_lease,&next_saved);
-		if(mtu&&(r=set_lease_mtu(n,link,(int)mtu)))return r;
-		if(next_lease!=connection->lease_mtu||
-		   next_saved!=connection->saved_mtu){
-			connection->lease_mtu=next_lease;
-			connection->saved_mtu=next_saved;
-			(void)netd_mtu_state_save(link->id,next_lease,next_saved);
-		}
-	}
+	if((r=netd_apply_lease_mtu(n,connection,link,network)))return r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	kernel_object(&w,link);
@@ -1026,7 +1034,7 @@ int netd_withdraw_connection(netd*n,netd_connection*connection){
 	ipcbus_writer_fini(&w);
 	if(connection->lease_mtu||connection->saved_mtu){
 		unsigned mtu=netd_mtu_restore(network,connection->saved_mtu);
-		if(mtu)(void)set_lease_mtu(n,link,(int)mtu);
+		if(mtu&&mtu!=link->mtu)(void)set_lease_mtu(n,link,(int)mtu);
 		connection->lease_mtu=0;
 		connection->saved_mtu=0;
 		(void)netd_mtu_state_clear(link->id);
