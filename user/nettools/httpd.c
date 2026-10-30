@@ -626,8 +626,8 @@ bool httpd_route_authorized(
 		decoded[length]=0;
 		colon=memchr(decoded,':',length);
 		if(!colon)return false;
-		if(strlen(auth->user)!=colon-decoded||
-			!equal_secret((const unsigned char*)auth->user,strlen(auth->user),decoded,colon-decoded))return false;
+		if(!equal_secret((const unsigned char*)auth->user,strlen(auth->user),decoded,
+			(size_t)(colon-decoded)))return false;
 		return secret_matches(bus,auth,(const char*)colon+1,length-(size_t)(colon-decoded)-1);
 	}
 	return false;

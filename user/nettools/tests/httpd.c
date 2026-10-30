@@ -1357,6 +1357,14 @@ static void test_auth_inheritance(int bus){
 		"Authorization: Basic dXM6cA==\r\nContent-Length: 0\r\n"
 		"Connection: close\r\n\r\n",200,10000),
 		"base64 credentials accept standard double padding");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==401,"basic authentication rejects a shorter user name");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dXVzOnA=\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==401,"basic authentication rejects a longer user name");
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
 	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
 		"Connection: close\r\n\r\n",200,10000),
