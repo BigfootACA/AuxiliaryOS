@@ -444,20 +444,31 @@ int netd_config_load(netd*n){
 
 static void profiles_rebuild(netd*n){
 	cJSON*profiles=cJSON_GetObjectItemCaseSensitive(n->config,"profiles");
+	netd_profile*old=NULL;
+	size_t nold=n->nprofiles;
+	if(nold&&(old=malloc(sizeof(*old)*nold)))memcpy(old,n->profiles,
+		sizeof(*old)*nold);
+	else nold=0;
 	n->nprofiles=0;
 	for(cJSON*profile=profiles?profiles->child:NULL;
 	    profile&&n->nprofiles<ARRAY_SIZE(n->profiles);profile=profile->next){
 		const char*id=net_json_string(profile,"id","");
 		int summary_prop=-1,events=-1;
-		for(size_t old=0;old<n->nprofiles;old++)
-			if(!strcmp(n->profiles[old].id,id)){
-				summary_prop=n->profiles[old].summary_prop;
-				events=n->profiles[old].events;
-				break;
-			}
+		bool ephemeral=false;
+		unsigned owner=0;
+		size_t match;
+		for(match=0;match<nold;match++)
+			if(!strcmp(old[match].id,id))break;
+		if(match<nold){
+			summary_prop=old[match].summary_prop;
+			events=old[match].events;
+			ephemeral=old[match].ephemeral;
+			owner=old[match].owner;
+		}
 		netd_profile*p=&n->profiles[n->nprofiles++];
 		memset(p,0,sizeof(*p));
 		p->summary_prop=summary_prop;p->events=events;
+		p->ephemeral=ephemeral;p->owner=owner;
 		strlcpy(p->id,id,sizeof(p->id));
 		strlcpy(p->name,net_json_string(profile,"name",""),sizeof(p->name));
 		strlcpy(p->type,net_json_string(profile,"type","wired"),sizeof(p->type));
@@ -465,6 +476,7 @@ static void profiles_rebuild(netd*n){
 		p->priority=net_json_int(profile,"priority",0,0,32766);
 		p->value=profile;
 	}
+	free(old);
 }
 
 void netd_profiles_reload(netd*n){
@@ -492,7 +504,7 @@ int netd_config_commit(netd*n,cJSON*value,bool persist,char*error,
 		}
 	}
 	n->config=value;
-	if((r=config_conf_set(n,value))){
+	if(n->bus>=0&&(r=config_conf_set(n,value))){
 		n->config=old;
 		snprintf(error,size,"confd: %s",strerror(r));
 		free(text);
@@ -592,7 +604,7 @@ int netd_profile_update(netd*n,const char*id,const cJSON*value,int expected,
 }
 
 int netd_profile_delete(netd*n,const char*id,int expected,bool disconnect,
-	char*error,size_t size){
+	bool persist,char*error,size_t size){
 	cJSON*copy=cJSON_Duplicate(n->config,1),*profiles,*item;
 	netd_profile*profile;
 	int r;
@@ -612,8 +624,16 @@ int netd_profile_delete(netd*n,const char*id,int expected,bool disconnect,
 	cJSON_DetachItemViaPointer(profiles,item);
 	cJSON_Delete(item);
 	if(next_revision(n,copy)){cJSON_Delete(copy);return EINVAL;}
-	if((r=netd_config_commit(n,copy,true,error,size)))return r;
+	if((r=netd_config_commit(n,copy,persist,error,size)))return r;
 	netd_reconcile(n);
+	return 0;
+}
+
+int netd_profile_own(netd*n,const char*id,unsigned owner){
+	netd_profile*profile=netd_profile_find(n,id);
+	if(!profile||owner>=ARRAY_SIZE(n->owners)||!n->owners[owner].used)
+		return EINVAL;
+	profile->ephemeral=true;profile->owner=owner;
 	return 0;
 }
 

@@ -2,12 +2,17 @@
 #include<arpa/inet.h>
 #include<errno.h>
 #include<limits.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<syscall.h>
+#include<unistd.h>
 #include<ipcbus-value.h>
 #include"../nettools.h"
 #include"netd.h"
+
+#define NETD_SYS_PIDFD_OPEN 434
 
 static bool json_has(const cJSON*array,const cJSON*value){
 	if(!array||!cJSON_IsArray(array)||!value)return false;
@@ -449,6 +454,128 @@ int netd_connection_create_objects(netd*n,netd_connection*connection){
 	return 0;
 }
 
+bool netd_owner_find(netd*n,uint64_t bus,pid_t tgid,unsigned*owner){
+	for(unsigned i=0;i<ARRAY_SIZE(n->owners);i++){
+		netd_owner*o=&n->owners[i];
+		if(!o->used||o->bus!=bus||o->tgid!=tgid)continue;
+		if(owner)*owner=i;
+		return true;
+	}
+	return false;
+}
+
+int netd_owner_get(netd*n,uint64_t bus,pid_t tgid,unsigned*owner){
+	int fd;
+	if(!bus||tgid<=0)return EINVAL;
+	if(netd_owner_find(n,bus,tgid,owner))return 0;
+	for(unsigned i=0;i<ARRAY_SIZE(n->owners);i++){
+		netd_owner*o=&n->owners[i];
+		intn_t r;
+		if(o->used)continue;
+		r=syscall(NETD_SYS_PIDFD_OPEN,(uintn_t)tgid,0);
+		if(r<0)return (int)-r;
+		fd=(int)r;
+		*o=(netd_owner){.used=true,.bus=bus,.tgid=tgid,.pidfd=fd};
+		if(owner)*owner=i;
+		return 0;
+	}
+	return ENOSPC;
+}
+
+int netd_connection_ref_add(netd*n,netd_connection*c,unsigned owner){
+	netd_connection_ref*free_ref=NULL;
+	if(owner>=ARRAY_SIZE(n->owners)||!n->owners[owner].used)return EINVAL;
+	for(size_t i=0;i<ARRAY_SIZE(c->refs);i++){
+		netd_connection_ref*r=&c->refs[i];
+		if(!r->used){if(!free_ref)free_ref=r;continue;}
+		if(r->owner!=owner)continue;
+		if(r->count==UINT_MAX)return EOVERFLOW;
+		r->count++;c->references++;
+		return 0;
+	}
+	if(!free_ref)return ENOSPC;
+	*free_ref=(netd_connection_ref){.used=true,.owner=owner,.count=1};
+	c->references++;
+	return 0;
+}
+
+unsigned netd_connection_ref_release(netd*n,netd_connection*c,unsigned owner){
+	(void)n;
+	for(size_t i=0;i<ARRAY_SIZE(c->refs);i++){
+		netd_connection_ref*r=&c->refs[i];
+		if(!r->used||r->owner!=owner)continue;
+		if(!--r->count)memset(r,0,sizeof(*r));
+		if(c->references)c->references--;
+		break;
+	}
+	return c->references;
+}
+
+unsigned netd_connection_ref_release_owner(netd*n,netd_connection*c,
+	unsigned owner){
+	(void)n;
+	for(size_t i=0;i<ARRAY_SIZE(c->refs);i++){
+		netd_connection_ref*r=&c->refs[i];
+		if(!r->used||r->owner!=owner)continue;
+		c->references-=MIN(c->references,r->count);
+		memset(r,0,sizeof(*r));
+	}
+	return c->references;
+}
+
+void netd_connection_ref_clear(netd*n,netd_connection*c){
+	(void)n;
+	memset(c->refs,0,sizeof(c->refs));
+	c->references=0;
+}
+
+void netd_owner_gone(netd*n,unsigned owner){
+	char error[256]="";
+	if(owner>=ARRAY_SIZE(n->owners)||!n->owners[owner].used)return;
+	for(size_t i=0;i<n->nconnections;i++){
+		netd_connection*c=&n->connections[i];
+		if(netd_connection_ref_release_owner(n,c,owner)||c->autoconnect)
+			continue;
+		if(strcmp(c->state,"disconnected"))
+			(void)netd_stop_connection(n,c,true,NULL,0);
+	}
+	for(;;){
+		netd_profile*found=NULL;
+		for(size_t i=0;i<n->nprofiles;i++)
+			if(n->profiles[i].ephemeral&&n->profiles[i].owner==owner){
+				found=&n->profiles[i];break;
+			}
+		if(!found)break;
+		if(netd_profile_delete(n,found->id,n->config_revision,true,false,
+			error,sizeof(error)))break;
+	}
+	{
+		bool used=false;
+		for(size_t i=0;i<n->nconnections&&!used;i++)
+			for(size_t j=0;j<ARRAY_SIZE(n->connections[i].refs);j++)
+				if(n->connections[i].refs[j].used&&
+				   n->connections[i].refs[j].owner==owner){used=true;break;}
+		for(size_t i=0;i<n->nprofiles&&!used;i++)
+			if(n->profiles[i].ephemeral&&n->profiles[i].owner==owner)
+				used=true;
+		if(used)return;
+	}
+	if(n->owners[owner].pidfd>=0)close(n->owners[owner].pidfd);
+	memset(&n->owners[owner],0,sizeof(n->owners[owner]));
+	n->owners[owner].pidfd=-1;
+}
+
+void netd_owner_reap(netd*n){
+	for(unsigned i=0;i<ARRAY_SIZE(n->owners);i++){
+		netd_owner*o=&n->owners[i];
+		struct pollfd fd;
+		if(!o->used)continue;
+		fd=(struct pollfd){.fd=o->pidfd,.events=POLLIN};
+		if(poll(&fd,1,0)>0&&(fd.revents&(POLLIN|POLLHUP)))
+			netd_owner_gone(n,i);
+	}
+}
+
 
 int netd_operation(netd*n,const char*connection,const char*state,
 	char*path,size_t size){
@@ -613,7 +740,7 @@ int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 		netd_dhcp_stop_client(n,connection,true);
 		connection->dhcp_started=false;
 	}
-	connection->references=0;
+	netd_connection_ref_clear(n,connection);
 	strlcpy(connection->state,"disconnected",sizeof(connection->state));
 	strlcpy(connection->stage,"done",sizeof(connection->stage));
 	strlcpy(connection->reason,inhibit?"user":"link",sizeof(connection->reason));

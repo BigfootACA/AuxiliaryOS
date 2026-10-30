@@ -14,6 +14,22 @@ typedef struct netd_kernel{
 	unsigned incarnation;
 }netd_kernel;
 
+#define NETD_MAX_OWNERS 32U
+#define NETD_MAX_CONNECTION_REFS 8U
+
+typedef struct netd_owner{
+	bool used;
+	uint64_t bus;
+	pid_t tgid;
+	int pidfd;
+}netd_owner;
+
+typedef struct netd_connection_ref{
+	bool used;
+	unsigned owner;
+	unsigned count;
+}netd_connection_ref;
+
 typedef struct netd_link{
 	netd*netd;
 	char id[NETD_ID_MAX];
@@ -45,6 +61,8 @@ typedef struct netd_profile{
 	char type[16];
 	bool autoconnect;
 	int priority;
+	unsigned owner;
+	bool ephemeral;
 	cJSON*value;
 	int summary_prop,events;
 }netd_profile;
@@ -68,6 +86,7 @@ typedef struct netd_connection{
 	bool ipv6_configured;
 	bool dhcp_started;
 	unsigned references;
+	netd_connection_ref refs[NETD_MAX_CONNECTION_REFS];
 	uint64_t started_ms;
 	char last_error[128];
 	char operation[NETD_PATH_MAX];
@@ -137,6 +156,7 @@ struct netd{
 	size_t nprofiles;
 	netd_connection connections[NETD_MAX_CONNECTIONS];
 	size_t nconnections;
+	netd_owner owners[NETD_MAX_OWNERS];
 	unsigned next_connection;
 	unsigned next_operation;
 	netd_child dhcpd;
@@ -197,7 +217,18 @@ extern int netd_profile_add(netd*n,const cJSON*value,bool persist,int expected,
 extern int netd_profile_update(netd*n,const char*id,const cJSON*value,
 	int expected,bool apply,char*error,size_t size);
 extern int netd_profile_delete(netd*n,const char*id,int expected,
-	bool disconnect,char*error,size_t size);
+	bool disconnect,bool persist,char*error,size_t size);
+extern int netd_profile_own(netd*n,const char*id,unsigned owner);
+extern int netd_owner_get(netd*n,uint64_t bus,pid_t tgid,unsigned*owner);
+extern bool netd_owner_find(netd*n,uint64_t bus,pid_t tgid,unsigned*owner);
+extern int netd_connection_ref_add(netd*n,netd_connection*c,unsigned owner);
+extern unsigned netd_connection_ref_release(netd*n,netd_connection*c,
+	unsigned owner);
+extern unsigned netd_connection_ref_release_owner(netd*n,netd_connection*c,
+	unsigned owner);
+extern void netd_connection_ref_clear(netd*n,netd_connection*c);
+extern void netd_owner_gone(netd*n,unsigned owner);
+extern void netd_owner_reap(netd*n);
 extern int netd_policy_set(netd*n,const cJSON*value,int expected,char*error,
 	size_t size);
 extern int netd_dns_write(netd*n);

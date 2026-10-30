@@ -22,6 +22,7 @@ static inline void test_check(struct test_result*r,bool ok,const char*name){
 extern int test_values(void);
 extern int test_profile(void);
 extern int test_supervisor(void);
+extern int test_owner(void);
 extern int test_dhcp_client(void);
 extern int test_cli(void);
 extern int test_applet(void);

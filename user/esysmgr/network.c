@@ -63,6 +63,7 @@ typedef struct net{
 	char connection[64];
 	bool profile_set;
 	bool waiting;
+	bool registering;
 }net;
 
 #define NET(u) ((net*)(u)->data)
@@ -327,21 +328,26 @@ static int netd_register(unit*u){
 	net*n=NET(u);
 	ipcbus_value*network;
 	char state[24]="";
-	int r;
-	if(!(network=cfg_value(n->config,NULL)))return ENOMEM;
-	if((r=bus_netd_profile_set(u->name,network,true)))return r;
+	int r=0;
+	if(n->registering)return 0;
+	n->registering=true;
+	if(!(network=cfg_value(n->config,NULL))){r=ENOMEM;goto out;}
+	if((r=bus_netd_profile_set(u->name,network,true)))goto out;
 	n->profile_set=true;
 	n->connection[0]=0;
 	if((r=bus_netd_connect(u->name,n->connection,sizeof(n->connection))))
-		return r;
+		goto out;
 	if(!bus_netd_connection_state(n->connection,state,sizeof(state)))
 		n->waiting=n->dhcp_wait&&strcmp(state,"connected");
 	else n->waiting=n->dhcp_wait;
-	return 0;
+out:
+	n->registering=false;
+	return r;
 }
 
 static void netd_release(unit*u){
 	net*n=NET(u);
+	n->registering=false;
 	if(n->connection[0])(void)bus_netd_disconnect(n->connection,true);
 	n->connection[0]=0;
 	if(n->profile_set)(void)bus_netd_profile_delete(u->name);
@@ -360,10 +366,15 @@ static void netd_changed(void){
 			int r;
 			if(u->type!=UNIT_NETWORK||!(n=NET(u))||
 			   (u->status!=STAT_STARTING&&u->status!=STAT_RUNNING))continue;
+			if(n->registering)continue;
 			if(n->connection[0]){
-				if(bus_netd_connection_state(n->connection,state,sizeof(state))){
-					n->connection[0]=0;
-					n->profile_set=false;
+				if((r=bus_netd_connection_state(n->connection,state,
+					sizeof(state)))){
+					if(r!=ENOENT)n->waiting=n->dhcp_wait;
+					else{
+						n->connection[0]=0;
+						n->profile_set=false;
+					}
 				}else n->waiting=n->dhcp_wait&&strcmp(state,"connected");
 			}
 			if(!n->connection[0]&&(r=netd_register(u))){

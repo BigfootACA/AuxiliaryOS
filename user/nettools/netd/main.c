@@ -127,6 +127,7 @@ int netd_main(int argc,char**argv){
 	n->root_events=-1;
 	n->dhcpd.state_prop=n->dhcpd.events=-1;
 	n->dhcpd.hello=n->dhcpd.ready=n->dhcpd.heartbeat=n->dhcpd.report=-1;
+	for(size_t i=0;i<ARRAY_SIZE(n->owners);i++)n->owners[i].pidfd=-1;
 	{
 		const char*ready_fd=getenv("ESYSMGR_STARTUP_FD");
 		if(ready_fd&&*ready_fd){
@@ -199,6 +200,7 @@ int netd_main(int argc,char**argv){
 			if(ipcbus_poll(n->bus,0)<0&&errno!=EINTR){result=errno;goto done;}
 			dhcp_state_publish(n);
 		}
+		netd_owner_reap(n);
 		if(n->resnapshot_deadline&&net_now_ms()>=n->resnapshot_deadline){
 			n->resnapshot_deadline=0;
 			(void)netd_snapshot(n);

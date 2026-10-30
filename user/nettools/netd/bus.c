@@ -203,11 +203,13 @@ int netd_method_snapshot(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	return r<0?-errno:r;
 }
 
-static int root_connect(netd*n,ipcbus_call*call,ipcbus_view request){
+static int root_connect(netd*n,ipcbus_call*call,const ipcbus_message*msg){
+	ipcbus_view request=msg->value;
 	const char*profile_id=view_string(request,"profile");
 	const char*link_id=view_string(request,"link");
 	netd_profile*profile=netd_profile_find(n,profile_id);
 	netd_link*link=link_id?netd_link_find(n,link_id):NULL;
+	unsigned owner;
 	cJSON*value;
 	char operation[NETD_PATH_MAX];
 	int r;
@@ -226,6 +228,7 @@ static int root_connect(netd*n,ipcbus_call*call,ipcbus_view request){
 		}
 	}
 	if(!link)return ENODEV;
+	if((r=netd_owner_get(n,msg->bus,msg->tgid,&owner)))return r;
 	{
 		netd_connection*existing=netd_connection_by_link(n,link->id);
 		if(existing){
@@ -236,7 +239,7 @@ static int root_connect(netd*n,ipcbus_call*call,ipcbus_view request){
 				"network");
 			if(!strcmp(existing->profile,profile->id)||
 			   netd_network_covers(network,requested)){
-				existing->references++;
+				if((r=netd_connection_ref_add(n,existing,owner)))return r;
 				value=cJSON_CreateObject();
 				if(!value)return ENOMEM;
 				cJSON_AddStringToObject(value,"operation",
@@ -253,7 +256,11 @@ static int root_connect(netd*n,ipcbus_call*call,ipcbus_view request){
 	if(!value)return ENOMEM;
 	cJSON_AddStringToObject(value,"operation",operation);
 	netd_connection*c=netd_connection_by_link(n,link->id);
-	if(c)c->references=1;
+	if(c&&(r=netd_connection_ref_add(n,c,owner))){
+		(void)netd_stop_connection(n,c,true,NULL,0);
+		cJSON_Delete(value);
+		return r;
+	}
 	cJSON_AddStringToObject(value,"connection",c?c->id:"");
 	r=netd_call_reply(call,value);
 	cJSON_Delete(value);
@@ -261,7 +268,8 @@ static int root_connect(netd*n,ipcbus_call*call,ipcbus_view request){
 	return r;
 }
 
-static int root_disconnect(netd*n,ipcbus_call*call,ipcbus_view request){
+static int root_disconnect(netd*n,ipcbus_call*call,const ipcbus_message*msg){
+	ipcbus_view request=msg->value;
 	const char*id=view_string(request,"connection");
 	bool inhibit=view_bool(request,"inhibit_autoconnect",true);
 	bool release=view_bool(request,"release",false);
@@ -269,13 +277,16 @@ static int root_disconnect(netd*n,ipcbus_call*call,ipcbus_view request){
 	char operation[NETD_PATH_MAX]="";
 	cJSON*value;
 	int r;
+	unsigned owner;
 	if(!c)return ENOENT;
 	/* A caller that only borrowed the connection lets go of its reference;
 	 * the connection stops with the last one, or with an explicit stop. */
 	if(release){
-		if(c->references)c->references--;
+		if(!netd_owner_find(n,msg->bus,msg->tgid,&owner))
+			return EACCES;
+		netd_connection_ref_release(n,c,owner);
 		if(c->references||c->autoconnect)goto reply;
-	}else c->references=0;
+	}else netd_connection_ref_clear(n,c);
 	if((r=netd_stop_connection(n,c,inhibit,operation,sizeof(operation))))return r;
 reply:
 	value=cJSON_CreateObject();
@@ -287,25 +298,41 @@ reply:
 	return r;
 }
 
-static int root_profile_action(netd*n,ipcbus_call*call,ipcbus_view request,
-	const char*name){
+static int root_profile_action(netd*n,ipcbus_call*call,
+	const ipcbus_message*msg,const char*name){
+	ipcbus_view request=msg->value;
 	cJSON*input=NULL,*result=NULL;
 	char error[256]="";
 	const char*id=view_string(request,"profile");
 	int expected=(int)view_int(request,"expected_revision",n->config_revision);
 	int r;
+	unsigned owner=0;
 	if(!strcmp(name,"AddProfile")||!strcmp(name,"UpdateProfile")||
 	   !strcmp(name,"SetPolicy")){
 		if((r=net_bus_to_json(ipcbus_view_get(request,
-			!strcmp(name,"SetPolicy")?"value":"profile"),&input)))return r;
+			strcmp(name,"AddProfile")?"value":"profile"),&input)))return r;
 	}
-	if(!strcmp(name,"AddProfile"))r=netd_profile_add(n,input,
-		!view_bool(request,"ephemeral",false),expected,&result,error,
-		sizeof(error));
+	if(!strcmp(name,"AddProfile")){
+		bool ephemeral=view_bool(request,"ephemeral",false);
+		if(ephemeral&&(r=netd_owner_get(n,msg->bus,msg->tgid,&owner)))
+			goto done;
+		r=netd_profile_add(n,input,!ephemeral,expected,&result,error,
+			sizeof(error));
+		if(!r&&ephemeral){
+			const char*profile_id=result?net_json_string(result,"id",NULL):
+				NULL;
+			if(!profile_id||(r=netd_profile_own(n,profile_id,owner))){
+				if(profile_id)(void)netd_profile_delete(n,profile_id,
+					n->config_revision,true,false,error,
+					sizeof(error));
+				if(!r)r=EINVAL;
+			}
+		}
+	}
 	else if(!strcmp(name,"UpdateProfile"))r=netd_profile_update(n,id,input,
 		expected,view_bool(request,"apply",false),error,sizeof(error));
 	else if(!strcmp(name,"DeleteProfile"))r=netd_profile_delete(n,id,expected,
-		view_bool(request,"disconnect",false),error,sizeof(error));
+		view_bool(request,"disconnect",false),true,error,sizeof(error));
 	else if(!strcmp(name,"SetPolicy"))r=netd_policy_set(n,input,expected,error,
 		sizeof(error));
 	else if(!strcmp(name,"GetProfile")){
@@ -323,6 +350,7 @@ static int root_profile_action(netd*n,ipcbus_call*call,ipcbus_view request,
 			}
 		}
 	}else r=EOPNOTSUPP;
+done:
 	cJSON_Delete(input);
 	if(r){
 		cJSON_Delete(result);
@@ -376,11 +404,11 @@ static int root_method(netd*n,const char*name,ipcbus_call*call,
 		netd_event(n,"config-changed",NETD_BUS_PATH,"reload",NULL);
 		return r;
 	}
-	if(!strcmp(name,"Connect"))return root_connect(n,call,request);
-	if(!strcmp(name,"Disconnect"))return root_disconnect(n,call,request);
+	if(!strcmp(name,"Connect"))return root_connect(n,call,msg);
+	if(!strcmp(name,"Disconnect"))return root_disconnect(n,call,msg);
 	if(!strcmp(name,"AddProfile")||!strcmp(name,"UpdateProfile")||
 	   !strcmp(name,"DeleteProfile")||!strcmp(name,"GetProfile")||
-	   !strcmp(name,"SetPolicy"))return root_profile_action(n,call,request,name);
+	   !strcmp(name,"SetPolicy"))return root_profile_action(n,call,msg,name);
 	if(!strcmp(name,"RestartChild")){
 		const char*kind=view_string(request,"kind");
 		if(!kind||strcmp(kind,"dhcpd"))return netd_call_error(call,EOPNOTSUPP,
