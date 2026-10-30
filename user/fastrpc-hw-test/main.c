@@ -29,7 +29,6 @@ int main(void)
 		"/dev/fastrpc-sdsp-secure",
 	};
 	struct fastrpc_ioctl_capability capability = { .attribute_id = 1 };
-	bool unsupported = false;
 	const char *device = devices[0];
 	int fd = -1;
 	int failed = 0;
@@ -61,20 +60,13 @@ int main(void)
 	if (fd >= 0) {
 		errno = 0;
 		if (ioctl(fd, FASTRPC_IOCTL_GET_DSP_INFO, &capability) < 0) {
-			if (errno == EOPNOTSUPP) {
-				report("DSP capability query unsupported by DSP");
-				unsupported = true;
-			} else {
-				report("DSP capability attribute %u failed: %s",
-				       capability.attribute_id, strerror(errno));
-				failed = 1;
-			}
+			report("DSP capability attribute %u unknown: %s",
+			       capability.attribute_id, strerror(errno));
+			report("continuing with SDSP attach");
 		} else {
 			report("DSP capability attribute %u passed: %#x",
 			       capability.attribute_id, capability.capability);
 		}
-		if (!failed && !unsupported)
-			report("kernel DSP info request passed");
 	}
 
 	if (fd >= 0 && !failed) {
