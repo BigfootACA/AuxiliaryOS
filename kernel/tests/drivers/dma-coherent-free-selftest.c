@@ -203,6 +203,11 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	if (test->scattered) {
 		size_t limit = test->deny_unmap || test->unmaps == test->fail_unmap_at ?
 			       test->short_result : size;
+		if(test->partial_unmap&&test->unmaps!=test->fail_unmap_at&&
+			!test->retained_failure){
+			test->retained_failure=true;
+			return 0;
+		}
 
 		for (size_t offset = 0; offset < limit; offset += PAGE_SIZE) {
 			unsigned int i;
@@ -606,7 +611,7 @@ static int noncontiguous_case(struct coherent_test *test)
 	test->alias_live = false;
 	test->fail_unmap_at = test->unmaps + 1;
 	test->short_result = PAGE_SIZE;
-	test->reenter = true;
+	test->partial_unmap = true,test->reenter = true;
 	require(test, dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) == EIO &&
 		      iommu_iova_to_phys_device(dev, test->dma) == UINT64_MAX &&
 		      iommu_iova_to_phys_device(dev, test->dma + PAGE_SIZE) != UINT64_MAX &&
