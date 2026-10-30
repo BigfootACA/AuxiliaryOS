@@ -300,6 +300,7 @@ extern void test_fsperm(void);
 extern void test_procctl(void);
 extern void test_syscall_linux(void);
 extern void test_cgroup(void);
+extern void test_namespace(void);
 extern void test_esysmgr(void);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);
@@ -11879,6 +11880,7 @@ int main(int argc,char**argv){
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
+			{"namespace",test_namespace},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
 			{"ktools-sysfs-errors",test_ktools_sysfs_errors},
@@ -12052,6 +12054,7 @@ int main(int argc,char**argv){
 	test_fsperm();
 	test_procctl();
 	test_cgroup();
+	test_namespace();
 	test_signal_registers();
 	test_signal_mask();
 	test_signal_exec();

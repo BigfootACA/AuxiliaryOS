@@ -8,6 +8,7 @@ include $(TOPDIR)/kernel/tests/drivers/Makefile
 include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
 ifeq ($(ARCH),riscv64)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o

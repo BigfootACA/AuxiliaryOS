@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Namespace syscalls and the compatibility views of the same objects.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<linux/nsfs.h>
+#include<sched.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<string.h>
+#include<sys/ioctl.h>
+#include<sys/shm.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<syscall.h>
+#include<unistd.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+#define IPC_KEY 0x4e534354
+
+static int read_pipe(int fd,char c){
+	return read(fd,&c,1)==1;
+}
+
+static int write_pipe(int fd,char c){
+	return write(fd,&c,1)==1;
+}
+
+static void test_uts_isolation(void){
+	int sync[2],back[2];
+	pid_t pid;
+	char before[65],after[65],other[65];
+	int status;
+	check(gethostname(before,sizeof(before))==0,"uts: initial host name");
+	if(pipe(sync)||pipe(back))return;
+	pid=fork();
+	if(pid==0){
+		close(sync[0]);close(back[1]);
+		if(unshare(CLONE_NEWUTS))_exit(10);
+		if(sethostname("ns-uts",6))_exit(11);
+		if(!write_pipe(sync[1],'r'))_exit(12);
+		if(!read_pipe(back[0],'r'))_exit(13);
+		_exit(gethostname(other,sizeof(other))||strcmp(other,"ns-uts")?14:0);
+	}
+	close(sync[1]);close(back[0]);
+	check(read_pipe(sync[0],'r'),"uts: child unshared");
+	check(gethostname(after,sizeof(after))==0&&!strcmp(before,after),
+		"uts: parent name is unchanged");
+	(void)write_pipe(back[1],'r');
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"uts: child sees its own name");
+	close(back[1]);close(sync[0]);
+}
+
+static void test_ipc_isolation(void){
+	int fds[2],status,parent_id,child_id=-1;
+	char*parent_mem;
+	int idpipe[2],sent=-1;
+	pid_t pid;
+	if(pipe(fds)||pipe(idpipe))return;
+	parent_id=shmget(IPC_KEY,4096,IPC_CREAT|0600);
+	check(parent_id>=0,"ipc: parent segment");
+	if(parent_id<0)return;
+	parent_mem=shmat(parent_id,NULL,0);
+	check(parent_mem!=(void*)-1,"ipc: parent attaches its segment");
+	if(parent_mem==(void*)-1)return;
+	parent_mem[0]='P';
+	pid=fork();
+	if(pid==0){
+		char*child_mem;
+		close(fds[0]);close(idpipe[0]);
+		if(unshare(CLONE_NEWIPC))_exit(20);
+		child_id=shmget(IPC_KEY,4096,IPC_CREAT|0600);
+		if(child_id<0)_exit(21);
+		child_mem=shmat(child_id,NULL,0);
+		if(child_mem==(void*)-1)_exit(22);
+		child_mem[0]='C';
+		if(write(idpipe[1],&child_id,sizeof(child_id))!=sizeof(child_id))_exit(22);
+		if(!write_pipe(fds[1],'r'))_exit(22);
+		if(shmdt(child_mem))_exit(23);
+		_exit(shmctl(child_id,IPC_RMID,NULL)?24:0);
+	}
+	close(fds[1]);close(idpipe[1]);
+	if(read(idpipe[0],&sent,sizeof(sent))!=sizeof(sent))sent=-1;
+	close(idpipe[0]);
+	child_id=sent;
+	if(!read_pipe(fds[0],'r'))child_id=-1;
+	check(child_id>=0,"ipc: independent segment in the child namespace");
+	check(parent_mem[0]=='P',"ipc: child writes do not reach the parent segment");
+	check(shmget(IPC_KEY,4096,0600)==parent_id,"ipc: parent lookup is private");
+	(void)write_pipe(fds[0],'r');
+	close(fds[0]);
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"ipc: child namespace tear down");
+	check(shmdt(parent_mem)==0,"ipc: parent detaches its segment");
+	check(shmctl(parent_id,IPC_RMID,NULL)==0,"ipc: parent segment removed");
+}
+
+static void test_nsfs(void){
+	int fd,restore;
+	struct stat st;
+	struct mnt_ns_info info;
+	char target[64];
+	ssize_t len;
+	check((fd=open("/proc/self/ns/uts",O_RDONLY))>=0,"nsfs: open uts link");
+	if(fd<0)return;
+	check(fstat(fd,&st)==0&&S_ISREG(st.st_mode)&&(st.st_mode&0777)==0444&&st.st_size==0,
+		"nsfs: handle is a zero length regular inode");
+	check(st.st_ino!=0,"nsfs: namespace inode is distinct");
+	check(ioctl(fd,NS_GET_NSTYPE)==CLONE_NEWUTS,"nsfs: NS_GET_NSTYPE");
+	close(fd);
+	len=readlink("/proc/self/ns/uts",target,sizeof(target)-1);
+	if(len>0)target[len]=0;
+	check(len>5&&!strncmp(target,"uts:[",5)&&target[len-1]==']',
+		"proc: magic link names the namespace inode");
+	check((restore=open("/proc/self/ns/uts",O_RDONLY))>=0,"nsfs: pin current namespace");
+	if(restore>=0){
+		check(ioctl(restore,NS_MNT_GET_INFO,&info)<0,"nsfs: mnt ioctl rejects uts");
+		close(restore);
+	}
+}
+
+static void test_setns(void){
+	int sync[2],back[2],nsfd,restore,status;
+	char name[65];
+	pid_t pid;
+	if(pipe(sync)||pipe(back))return;
+	restore=open("/proc/self/ns/uts",O_RDONLY);
+	if(restore<0)return;
+	pid=fork();
+	if(pid==0){
+		close(sync[0]);close(back[1]);
+		if(unshare(CLONE_NEWUTS)|sethostname("ns-set",6))_exit(30);
+		if(!write_pipe(sync[1],'r'))_exit(31);
+		if(!read_pipe(back[0],'r'))_exit(32);
+		_exit(0);
+	}
+	close(sync[1]);close(back[0]);
+	if(!read_pipe(sync[0],'r')){
+		kill(pid,9);
+		goto out;
+	}
+	{
+		char path[64];
+		snprintf(path,sizeof(path),"/proc/%d/ns/uts",(int)pid);
+		nsfd=open(path,O_RDONLY);
+	}
+	check(nsfd>=0&&setns(nsfd,CLONE_NEWUTS)==0,"setns: enter child uts");
+	if(nsfd>=0)close(nsfd);
+	check(gethostname(name,sizeof(name))==0&&!strcmp(name,"ns-set"),
+		"setns: uname follows the installed namespace");
+	(void)write_pipe(back[1],'r');
+	close(back[1]);
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"setns: target exits after the handle pinned it");
+	check(setns(restore,CLONE_NEWUTS)==0,"setns: restore initial namespace");
+	out:
+	close(restore);close(sync[0]);close(back[1]);
+}
+
+void test_namespace(void){
+	printf("ktest: namespace\n");
+	test_uts_isolation();
+	test_ipc_isolation();
+	test_nsfs();
+	test_setns();
+}
