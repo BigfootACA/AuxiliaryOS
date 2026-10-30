@@ -927,6 +927,7 @@ static int parse_header_block(char*block,httpd_request*request,size_t limit){
 	}
 	if(chunked&&content_length>=0){errno=EINVAL;return -1;}
 	if(!strcmp(request->version,"1.1")&&!host){errno=EINVAL;return -1;}
+	if(chunked&&strcmp(request->version,"1.1")){errno=EINVAL;return -1;}
 	request->keepalive=!connection_close&&(!strcmp(request->version,"1.1")||connection_keepalive);
 	request->head=!strcmp(request->method,"HEAD");
 	if(chunked){request->body_length=SIZE_MAX;}else
