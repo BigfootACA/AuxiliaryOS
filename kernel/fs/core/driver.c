@@ -1300,6 +1300,8 @@ int filesystem_umount2(file*at,unsigned flags){
 	int r;
 	if(unlikely(!at||flags&~((unsigned)MNT_FORCE|MNT_DETACH|MNT_EXPIRE|
 		UMOUNT_NOFOLLOW)))RET(EINVAL);
+	if (unlikely(flags & MNT_FORCE))
+		RET(EOPNOTSUPP);
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	if(unlikely(!file_get_path(at,base,sizeof(base)))){
 		ns_put(&ns->ns);
@@ -1315,7 +1317,6 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	if(!(flags&MNT_DETACH)){
 		r=filesystem_umount_ns(ns,at,false);
-		if(r==EBUSY&&(flags&MNT_FORCE))r=EINVAL;
 		goto done;
 	}
 	for(;;){
