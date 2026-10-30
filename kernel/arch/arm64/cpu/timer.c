@@ -35,6 +35,8 @@
 #include<kernel/task/task.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/clockevent.h>
+#include<kernel/core/boot-info.h>
+#include<kernel/firmware/acpi-input.h>
 #include<arch/arm64/hyp-timer.h>
 
 #define TIMER_HZ 100
@@ -51,9 +53,21 @@ typedef enum arm_timer_irq_index{
 static clocksource arm_clocksource;
 static bool host_physical_timer;
 
+static int arm64_acpi_timer_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
+	const struct acpi_timer_info*info=NULL;
+	if(acpi_timer_firmware(&info)!=0||!info)return ENODEV;
+	if(index>ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL||!info->gsiv[index])return ENOENT;
+	*irq=info->gsiv[index];
+	*type=info->flags[index]&1?IRQ_TYPE_EDGE_RISING:IRQ_TYPE_LEVEL_HIGH;
+	if(info->flags[index]&2)
+		*type=info->flags[index]&1?IRQ_TYPE_EDGE_FALLING:IRQ_TYPE_LEVEL_LOW;
+	return 0;
+}
+
 static int arm64_timer_get_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
 	if(!irq||!type)return EINVAL;
 	if(!irq_is_ready())return EPROBE_DEFER;
+	if(boot_info.source==BOOT_SOURCE_ACPI)return arm64_acpi_timer_irq(index,irq,type);
 	if(!fdt_address)return ENODEV;
 	int node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
 	if(node<0)node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv7-timer");
@@ -96,6 +110,10 @@ void arm_timer_init(void){
 	if(clocksource_is_initialized())return;
 	frequency=arm_read_cntfrq();
 	if(!frequency)frequency=arm_timer_dt_frequency();
+	PANIC_IF(
+		boot_info.source==BOOT_SOURCE_ACPI&&!frequency,
+		"ACPI generic timer has no CNTFRQ frequency"
+	);
 	if(unlikely(!frequency)){
 		log_warn("CNTFRQ is zero, generic timer is unavailable");
 		return;
@@ -146,13 +164,17 @@ static int arm_timer_probe(device*dev){
 	int r;
 	if(unlikely(!dev||!(data=dev->data)))RET(EINVAL);
 	if(unlikely(!clocksource_is_initialized()))RET(EPROBE_DEFER);
-	/* The standard ARM timer binding orders the virtual PPI third. */
-	r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
-	if(arm64_host_is_vhe()){
-		r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,&irq,&type);
-		if(r){
-			r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,&irq,&type);
-			host_physical_timer=true;
+	/* The standard firmware order puts the virtual PPI in slot three. */
+	if(dev->acpi){
+		r=arm64_acpi_timer_irq(ARM_TIMER_IRQ_VIRTUAL,&irq,&type);
+	}else{
+		r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
+		if(arm64_host_is_vhe()){
+			r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,&irq,&type);
+			if(r){
+				r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,&irq,&type);
+				host_physical_timer=true;
+			}
 		}
 	}
 	if(unlikely(r!=0))RET(r);
@@ -161,7 +183,7 @@ static int arm_timer_probe(device*dev){
 		/* Some GICs leave PPI polarity fixed by firmware. */
 		if(r&&r!=ENOTSUP)RET(r);
 	}
-	if(of_read_u32(&dev->of,"clock-frequency",&dt_frequency)==0&&dt_frequency)
+	if(!dev->acpi&&of_read_u32(&dev->of,"clock-frequency",&dt_frequency)==0&&dt_frequency)
 		clocksource_set_frequency(&arm_clocksource,dt_frequency);
 	data->event=(clockevent_device){
 		.name="arch_sys_timer",

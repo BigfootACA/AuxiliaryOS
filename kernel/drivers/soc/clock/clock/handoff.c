@@ -61,6 +61,9 @@ int clk_boot_handoff_register(device *consumer)
 	    !consumer->features.early ||
 	    (!consumer->features.logger && !consumer->features.console))
 		return EINVAL;
+	/* ACPI-only devices have no OF node and therefore no OF clock list. */
+	if (!consumer->of.fdt || consumer->of.node < 0)
+		return 0;
 	count = of_count_phandle_with_args(&consumer->of, "clocks", "#clock-cells");
 	if (count == -ENOENT || !count)
 		return 0;

@@ -20,6 +20,7 @@
 #include<list.h>
 #include<kernel/core/log.h>
 #include<kernel/core/boot.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
@@ -31,6 +32,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/firmware/acpi-input.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
@@ -209,6 +211,10 @@ static int kernel_init_task(void*arg){
 	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
+	if(boot_info.source==BOOT_SOURCE_ACPI)
+		PANIC_IF(acpi_interpreter_initialize()!=0,"initialize ACPI interpreter failed: %s",strerr);
+	if(boot_info.source==BOOT_SOURCE_ACPI)
+		PANIC_IF(acpi_namespace_scan()!=0,"enumerate ACPI namespace failed: %s",strerr);
 	kernel_init_root();
 	kernel_boot_state("starting");
 	PANIC_IF((r=ipcbus_kmethod_create("/kernel/boot","CoreReady",kernel_core_ready,NULL,&ready)),
@@ -297,8 +303,10 @@ void kernel_main(void){
 	);
 
 	// init boot serial devices and flush log buffer
-	boot_serial_init();
-	boot_trace_dump_log();
+	if(boot_info.source!=BOOT_SOURCE_ACPI){
+		boot_serial_init();
+		boot_trace_dump_log();
+	}
 
 	// probe uefi runtime
 	efi_runtime_init();
@@ -321,14 +329,34 @@ void kernel_main(void){
 	// probe cpu features
 	cpu_feature_init();
 
+	/*
+	 * Validate and register firmware tables before architecture setup. The
+	 * early handlers only need the boot heap and the initial direct map, and
+	 * their diagnostics make a later platform failure attributable.
+	 */
+	if(boot_info.source==BOOT_SOURCE_ACPI){
+		PANIC_IF(acpi_input_initialize(boot_info.acpi_root)!=0,"initialize ACPI input failed");
+		int error=acpi_table_dispatch(ACPI_PHASE_EARLY);
+		PANIC_IF(error,"validate essential ACPI tables failed: %s (%d)",
+			strerror(error),error);
+	}
+
 	// early setup
 	arch_early_setup();
 
 	// init system memory and mmu
 	mm_init();
 
+	if(boot_info.source==BOOT_SOURCE_ACPI){
+		PANIC_IF(acpi_platform_create()!=0,"create ACPI platform devices failed: %s",strerr);
+		boot_serial_init();
+		boot_trace_dump_log();
+	}
+
 	// probe all secondary cpu
-	cpus_probe_fdt();
+	if(boot_info.source==BOOT_SOURCE_ACPI)
+		PANIC_IF(acpi_platform_probe_cpus()!=0,"probe ACPI cpus failed: %s",strerr);
+	else cpus_probe_fdt();
 
 	// create all devices
 	driver_scan_all();

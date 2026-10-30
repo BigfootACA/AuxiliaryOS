@@ -154,9 +154,10 @@ static irq_domain *irq_domain_create_internal(
 			error = EBUSY;
 		else
 			d->parent = data->domain;
-	} else {
+	} else if (!(flags & IRQ_DOMAIN_UNANCHORED)) {
 		for (irq_domain *i = domains; i; i = i->next)
-			if (!(i->flags & IRQ_DOMAIN_CASCADE) && i->fdt == fdt && i->node == node) {
+			if (!(i->flags & (IRQ_DOMAIN_CASCADE | IRQ_DOMAIN_UNANCHORED)) &&
+			    i->fdt == fdt && i->node == node) {
 				error = EEXIST;
 				break;
 			}
@@ -205,7 +206,8 @@ irq_domain*irq_domain_find(void*fdt,int node){
 	irq_domain*d;
 	uintn_t state=spinlock_lock_irqsave(&irq_domain_lock);
 	for (d = domains; d; d = d->next)
-		if (!(d->flags & IRQ_DOMAIN_CASCADE) && d->fdt == fdt && d->node == node)
+		if (!(d->flags & (IRQ_DOMAIN_CASCADE | IRQ_DOMAIN_UNANCHORED)) &&
+		    d->fdt == fdt && d->node == node)
 			break;
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	return d;

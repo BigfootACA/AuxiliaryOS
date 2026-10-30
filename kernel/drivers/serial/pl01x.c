@@ -31,6 +31,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
+#include<kernel/firmware/acpi-input.h>
 #include"pl01x-private.h"
 
 static const char*uart_pl010="ARM PrimeCell PL010 UART";
@@ -58,7 +59,21 @@ static bool pl01x_irq_start(struct pl01x_port*port){
 	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
 	if(!port->irq_claimed){
-		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")!=0){
+		if(port->dev->acpi){
+			const struct acpi_serial_info*info=NULL;
+			if(acpi_serial_console(&info)!=0||!info||!info->gsi){
+				spinlock_unlock_irqrestore(&port->control_lock,flags);
+				return false;
+			}
+			irq=info->gsi;
+			type=info->interrupt_type&1?IRQ_TYPE_EDGE_RISING:IRQ_TYPE_LEVEL_HIGH;
+			if(info->interrupt_type&2)
+				type=info->interrupt_type&1?IRQ_TYPE_EDGE_FALLING:IRQ_TYPE_LEVEL_LOW;
+		}else if(of_irq_get(&port->dev->of,0,&irq,&type)!=0){
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
+		if(irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")!=0){
 			spinlock_unlock_irqrestore(&port->control_lock,flags);
 			return false;
 		}
@@ -319,20 +334,30 @@ static int pl01x_getc(device*dev,bool nonblock,uint8_t*c){
 static int pl01x_probe(device*dev){
 	uint32_t val=0;
 	struct pl01x_port*port;
+	const char*name;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next))RET(ERANGE);
 	port->base=dev->res->base;
 	port->dev=dev;
 	port->length=dev->res->length;
-	of_read_u32(&dev->of,"fifo-size",&port->fifo_depth);
-	if(unlikely(
-		dev->of.match->data!=&uart_pl010&&
-		dev->of.match->data!=&uart_pl011
-	))RET(EINVAL);
-	port->pl011=dev->of.match->data==&uart_pl011;
+	if(dev->acpi){
+		const struct acpi_serial_info*info=dev->acpi->data;
+		if(unlikely(!info||!info->valid))RET(EINVAL);
+		port->pl011=true;
+		val=info->size;
+		name=uart_pl011;
+	}else{
+		of_read_u32(&dev->of,"fifo-size",&port->fifo_depth);
+		if(unlikely(
+			dev->of.match->data!=&uart_pl010&&
+			dev->of.match->data!=&uart_pl011
+		))RET(EINVAL);
+		port->pl011=dev->of.match->data==&uart_pl011;
+		name=*(const char**)dev->of.match->data;
+		if(of_read_u32(&dev->of,"reg-io-width",&val)<0)val=4;
+	}
 	if(unlikely(dev->res->length<(port->pl011?PL011_REG_END:PL010_REG_END)))RET(ERANGE);
-	if(of_read_u32(&dev->of,"reg-io-width",&val)<0)val=4;
 	switch(val){
 		case sizeof(uint8_t):port->mem32=false;break;
 		case sizeof(uint32_t):port->mem32=true;break;
@@ -347,7 +372,7 @@ static int pl01x_probe(device*dev){
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_H64" (0x%"FMT_HN") with %d-bit mode%s",
-		*(const char**)dev->of.match->data,
+		name,
 		dev->res->real,port->base,port->mem32?32:8,
 		port->irq_claimed?" and interrupt support":""
 	);

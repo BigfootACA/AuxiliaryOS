@@ -547,6 +547,8 @@ static int its_msi_alloc_aligned_checked(
 	*message = dev->event;
 	*retained = true;
 	r = its_map_device(its, dev);
+	if(r)dev_debug(its->dev,"MSI device 0x%x event %u mapping failed: %s",
+		devid,dev->event,strerror(r));
 	flags = spinlock_lock_irqsave(&its->device_lock);
 	group->busy = false;
 	spinlock_unlock_irqrestore(&its->device_lock, flags);

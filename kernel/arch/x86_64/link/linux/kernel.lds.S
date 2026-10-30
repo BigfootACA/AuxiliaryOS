@@ -42,3 +42,4 @@ DECL_SECTION_INFO(reladyn);
 DECL_SECTION_INFO(setupstack);
 DECL_SECTION_INFO(setupheap);
 DECL_SECTION_INFO(symbols);
+_pe_code_size = (_symbols_end - _kernel_start - 0x1000) & ~0x1ff;

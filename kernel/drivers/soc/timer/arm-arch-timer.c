@@ -28,6 +28,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/firmware/acpi-input.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
 #include<kernel/time/clocksource.h>
@@ -117,14 +118,22 @@ static int arm_timer_probe(device*dev){
 	if(unlikely(!dev||!(data=dev->data)))RET(EINVAL);
 	if(unlikely(!clocksource_is_initialized()))RET(EPROBE_DEFER);
 	/* The standard ARM timer binding orders the virtual PPI third. */
-	r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
+	if(dev->acpi){
+		const struct acpi_timer_info*info=NULL;
+		if((r=acpi_timer_firmware(&info))!=0)RET(r);
+		irq=info->gsiv[2];
+		if(!irq||irq>=IRQ_SPURIOUS)RET(EINVAL);
+		type=info->flags[2]&1?IRQ_TYPE_EDGE_RISING:IRQ_TYPE_LEVEL_HIGH;
+		if(info->flags[2]&2)
+			type=info->flags[2]&1?IRQ_TYPE_EDGE_FALLING:IRQ_TYPE_LEVEL_LOW;
+	}else r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
 	if(unlikely(r!=0))RET(r);
 	if(type!=IRQ_TYPE_NONE){
 		r=irq_set_type(irq,type);
 		/* Some GICs leave PPI polarity fixed by firmware. */
 		if(r&&r!=ENOTSUP)RET(r);
 	}
-	if(of_read_u32(&dev->of,"clock-frequency",&dt_frequency)==0&&dt_frequency)
+	if(!dev->acpi&&of_read_u32(&dev->of,"clock-frequency",&dt_frequency)==0&&dt_frequency)
 		clocksource_set_frequency(&arm_clocksource,dt_frequency);
 	data->event=(clockevent_device){
 		.name="arch_sys_timer",

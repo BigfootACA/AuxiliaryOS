@@ -31,6 +31,8 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/tty/serial.h>
 #include <kernel/soc/clock.h>
+#include<kernel/core/boot-info.h>
+#include<kernel/firmware/acpi-input.h>
 
 static char bootserial[256]={0};
 REGISTER_EARLY_CMDLINE(bootserial){
@@ -139,7 +141,12 @@ static void boot_serial_attach_parent(device*dev){
 	device*parent;
 	fdt tree;
 	int r,node;
-	if(!dev||dev->parent||(tree=of_node_get_fdt(&dev->of))==NULL)return;
+	if(!dev||dev->parent)return;
+	if(dev->acpi){
+		if(device_register(drv_system,dev)!=0)dev_warn(dev,"register device failed: %s",strerr);
+		return;
+	}
+	if((tree=of_node_get_fdt(&dev->of))==NULL)return;
 	node=fdt_parent_offset(tree,dev->of.node);
 	while(node>=0){
 		if((parent=device_find_by_node(tree,node))&&parent->status==DEVICE_STARTED){
@@ -314,6 +321,12 @@ static bool do_scan_firmware_displays(list_ext**lst){
 
 static bool do_scan_serial(list_ext**lst){
 	int root;
+	if(boot_info.source==BOOT_SOURCE_ACPI){
+		device*dev=acpi_serial_device();
+		if(!dev)return false;
+		list_obj_insert_new(lst,dev);
+		if((*lst=list_first_ext(*lst)))return true;
+	}
 	FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
 		boot_serial_source source=(boot_serial_source)item.data->value;
 		fdt*tree=source?source(bootserial):NULL;
@@ -353,6 +366,7 @@ void boot_serial_init(void){
 			if(!d->driver->features.logger)continue;
 			(void)serial_print(d,"\r\n");
 			if(likely(serial_logger_register(d,LOG_ALL)==0)){
+				arch_boot_serial_handoff();
 				r = clk_boot_handoff_register(d);
 				if (r) {
 					(void)serial_logger_unregister(d);
@@ -385,3 +399,5 @@ void boot_serial_init(void){
 	done:
 	list_free_all((list*)lst,NULL);
 }
+
+weak_func void arch_boot_serial_handoff(void){}

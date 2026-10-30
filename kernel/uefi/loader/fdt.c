@@ -14,11 +14,59 @@
 #include<libfdt.h>
 #include<value.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/boot-info.h>
+#include<kernel/firmware/acpi.h>
 #include<efi/guids/file_info.h>
 #include<crc.h>
 
 extern const efi_guid gFdtTableGuid;
 #define FDT_SIZE SIZE_2MB
+
+static const efi_guid acpi_20_guid=
+	{0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81}};
+static const efi_guid acpi_10_guid=
+	{0xeb9d2d30,0x2d88,0x11d3,{0x9a,0x16,0,0x90,0x27,0x3f,0xc1,0x4d}};
+
+static enum boot_dt_origin fdt_origin=BOOT_DT_ORIGIN_LOADER;
+
+static bool acpi_requested(void){
+	char value[32];
+	if(!cmdline_get_value(value,sizeof(value),"acpi"))return false;
+	return !strcmp(value,"on")||!strcmp(value,"force");
+}
+
+static uint64_t firmware_acpi_root(efi_system_table*st,uint8_t*revision,uint8_t*origin){
+	uint64_t root=0;
+	if(!st||!st->cfg_table||st->entries>256)return 0;
+	for(size_t pass=0;pass<2&&!root;pass++)for(size_t i=0;i<st->entries;i++){
+		efi_configuration_table*tables=st->cfg_table;
+		const efi_guid*want=pass?&acpi_10_guid:&acpi_20_guid;
+		if(!efi_guid_equals(&tables[i].guid,want))continue;
+		root=(uintptr_t)tables[i].table;
+		if(!root)continue;
+		const acpi_rsdp*rsdp=(const void*)(uintptr_t)root;
+		if(memcmp(rsdp->signature,"RSD PTR ",8))root=0;
+		else *revision=rsdp->revision;
+		*origin=pass?BOOT_ACPI_ORIGIN_EFI_10:BOOT_ACPI_ORIGIN_EFI_20;
+		break;
+	}
+	return root;
+}
+
+static int transport_only_fdt(fdt fdt,int root){
+	int node=fdt_first_subnode(fdt,root);
+	while(node>=0){
+		const char*name=fdt_get_name(fdt,node,NULL);
+		if(name&&!strcmp(name,"chosen")){
+			node=fdt_next_subnode(fdt,node);
+			continue;
+		}
+		int error=fdt_del_node(fdt,node);
+		if(error)return error;
+		node=fdt_first_subnode(fdt,root);
+	}
+	return fdt_setprop_empty(fdt,root,"auxiliaryos,transport-only");
+}
 
 // fill a buffer that is already the right size with an empty tree
 static bool create_fdt(fdt fdt){
@@ -120,16 +168,23 @@ static fdt find_fdt(efi_system_table*st){
 	// an explicit dtb= on the command line beats anything else
 	if(cmdline_get_value(want,sizeof(want),"dtb")){
 		fdt = fdt_from_file(st, want);
-		if (fdt)
+		if (fdt){
+			fdt_origin=BOOT_DT_ORIGIN_FILE;
 			return fdt;
+		}
 		// asked for by name and not usable, do not quietly use another
 		log_warn("the requested device tree could not be loaded");
 		return NULL;
 	}
-	if((fdt=fdt_from_cfg_table(st)))return fdt;
-	fdt = fdt_from_file(st, FDT_DEFAULT_PATH);
-	if (fdt)
+	if((fdt=fdt_from_cfg_table(st))){
+		fdt_origin=BOOT_DT_ORIGIN_FIRMWARE;
 		return fdt;
+	}
+	fdt = fdt_from_file(st, FDT_DEFAULT_PATH);
+	if (fdt){
+		fdt_origin=BOOT_DT_ORIGIN_FILE;
+		return fdt;
+	}
 	return NULL;
 }
 
@@ -139,6 +194,32 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 	if(unlikely((r=fdt_path_offset(fdt,"/"))<0))
 		EDONE(log_warn("cannot get root node"));
 	else root=r;
+	boot_info_set_efi(
+		(uintptr_t)st,(uintptr_t)map->map,map->map_size,map->map_key,
+		map->desc_size,map->desc_ver
+	);
+	uint8_t revision=0,origin=BOOT_ACPI_ORIGIN_NONE;
+	uint64_t acpi_root=firmware_acpi_root(st,&revision,&origin);
+	if(acpi_root){
+		boot_info_set_acpi(acpi_root,revision,origin);
+		if((r=fdt_setprop_u64(fdt,root,"auxiliaryos,acpi-root",acpi_root)))
+			EDONE(log_warn("cannot record ACPI root: %s",fdt_strerror(r)));
+		if((r=fdt_setprop(fdt,root,"auxiliaryos,acpi-revision",&revision,sizeof(revision))))
+			EDONE(log_warn("cannot record ACPI revision: %s",fdt_strerror(r)));
+		if((r=fdt_setprop(fdt,root,"auxiliaryos,acpi-origin",&origin,sizeof(origin))))
+			EDONE(log_warn("cannot record ACPI origin: %s",fdt_strerror(r)));
+		log_info("firmware ACPI root 0x%"FMT_H64" revision %u",acpi_root,revision);
+		if(acpi_requested()&&(r=transport_only_fdt(fdt,root))<0)
+			EDONE(log_warn("cannot reduce ACPI transport tree: %s",fdt_strerror(r)));
+	}else if(acpi_requested())log_warn("ACPI requested but firmware published no root");
+	uint8_t recorded_origin=fdt_origin;
+	if((r=fdt_setprop(fdt,root,"auxiliaryos,dt-origin",&recorded_origin,sizeof(recorded_origin))))
+		EDONE(log_warn("cannot record device tree origin: %s",fdt_strerror(r)));
+	if(fdt_getprop(fdt,root,"auxiliaryos,transport-only",NULL))
+		boot_info_set_dt((uintptr_t)fdt,fdt_totalsize(fdt),BOOT_DT_ORIGIN_LOADER);
+	else{
+		boot_info_set_dt((uintptr_t)fdt,fdt_totalsize(fdt),fdt_origin);
+	}
 	if((r=fdt_subnode_offset(fdt,root,"memory"))>0)
 		fdt_del_node(fdt,r);
 	for(int i=0;i<fdt_num_mem_rsv(fdt);i++)

@@ -42,12 +42,19 @@ static int gic_its_probe(device*dev){
 	uint32_t pidr2;
 	uintn_t flags;
 	if(unlikely(!dev||!(its=dev->data)||!dev->res||dev->res->length<=GITS_TRANSLATER))return EINVAL;
-	tree=of_node_get_fdt(&dev->of);
-	parent_node=fdt_parent_offset(tree,dev->of.node);
-	if(parent_node<0)return EPROBE_DEFER;
-	parent=irq_domain_find(tree,parent_node);
-	if(!parent)return EPROBE_DEFER;
-	its->dev=dev,its->gic=parent->host_data;
+	if(dev->acpi){
+		tree=NULL,parent_node=-1;
+		parent=irq_get_primary_domain();
+		if(!parent)return EPROBE_DEFER;
+		its->dev=dev,its->gic=parent->host_data;
+	}else{
+		tree=of_node_get_fdt(&dev->of);
+		parent_node=fdt_parent_offset(tree,dev->of.node);
+		if(parent_node<0)return EPROBE_DEFER;
+		parent=irq_domain_find(tree,parent_node);
+		if(!parent)return EPROBE_DEFER;
+		its->dev=dev,its->gic=parent->host_data;
+	}
 	if(!its->gic)return ENODEV;
 	its->base=(void*)(uintn_t)dev->res->base,its->phys=dev->res->real;
 	pidr2=mmio_read32((uint8_t*)its->base+GITS_PIDR2)&0xf0U;
@@ -78,8 +85,8 @@ static int gic_its_probe(device*dev){
 		.set_affinity=its_set_affinity,
 	};
 	its->domain=irq_domain_create(
-		"gic-its",tree,dev->of.node,IRQ_COUNT,&its->chip,&its_domain_ops,
-		its,parent,IRQ_DOMAIN_MSI
+		"gic-its",tree,dev->acpi?-1:dev->of.node,IRQ_COUNT,&its->chip,&its_domain_ops,
+		its,parent,IRQ_DOMAIN_MSI|(dev->acpi?IRQ_DOMAIN_UNANCHORED:0)
 	);
 	if(!its->domain){
 		r=errno?:ENOMEM;
@@ -88,7 +95,11 @@ static int gic_its_probe(device*dev){
 	if((r=its_setup_hardware(its))!=0)goto fail;
 	for(unsigned i=0;i<its->collection_count;i++)if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)
 		(void)its_map_collection(its,i);
-	if((r=pci_msi_controller_register(tree,dev->of.node,&its_msi_ops,its))!=0)goto fail;
+	if(dev->acpi){
+		if((r=pci_msi_controller_register_acpi(&its_msi_ops,its))!=0)
+			goto fail;
+	}else if((r=pci_msi_controller_register(tree,dev->of.node,&its_msi_ops,its))!=0)
+		goto fail;
 	flags=spinlock_lock_irqsave(&its_nodes_lock);
 	its->next=its_nodes;
 	__atomic_store_n(&its_nodes,its,__ATOMIC_RELEASE);

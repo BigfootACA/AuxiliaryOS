@@ -112,6 +112,12 @@ void arch_early_setup(void){
 }
 void arch_cpu_setup(void){extern void arch_timer_irq_init(void);arch_timer_irq_init();}
 
+void arch_boot_serial_handoff(void){
+	int error=log_unregister_flush_cb_by_name("x86-serial");
+	if(error&&error!=ENOENT)
+		log_warn("unregister x86 bootstrap serial failed: %s",strerror(error));
+}
+
 int stack_backtrace_context(cpu_context*ctx,int skip,uintn_t*buffer,size_t size){
 	size_t count=0,capacity=size/sizeof(uintn_t);
 	uintn_t fp=ctx->x86_64.rbp;

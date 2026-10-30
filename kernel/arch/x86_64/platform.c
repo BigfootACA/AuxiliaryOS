@@ -17,7 +17,6 @@
 #include<kernel/firmware/acpi-boot.h>
 #include<kernel/firmware/acpi.h>
 #include<kernel/mm/memory.h>
-#include<kernel/tty/ns16550.h>
 #include<kernel/pci/pci.h>
 #include<kernel/soc/cpu.h>
 #include<irqflags.h>
@@ -415,8 +414,6 @@ int x86_platform_init(void){
 	x86_power_init();
 	extern void x86_rtc_init(void);
 	x86_rtc_init();
-	unsigned irq;
-	PANIC_IF(x86_isa_irq(4,&irq)||ns16550_register_pio(0x3f8,irq),"serial initialization failed");
 	unsigned count=1;
 	for(unsigned id=0;id<256;id++)if(info.cpus[id]&&id!=destination){
 		if(count>=64)return ENOSPC;

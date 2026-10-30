@@ -27,7 +27,8 @@ int gic_v3_probe(device*dev){
 	gic->lpi_id_bits=MIN(((typer>>19)&0x1fU)+1U,14U);
 	if(gic->lpi_id_bits<14)gic->lpis=false;
 	gic->espis=(typer&GICD_TYPER_ESPI)?((((typer>>27)&0x1fU)+1U)*32U):0;
-	if(of_read_u64(&dev->of,"redistributor-stride",&stride)==0)gic->redist_stride=stride;
+	if(!dev->acpi&&of_read_u64(&dev->of,"redistributor-stride",&stride)==0)
+		gic->redist_stride=stride;
 	gic->eppis=gic_v3_eppi_count(gic);
 	if(!gic_v3_current_rdist(gic,NULL))return ENODEV;
 	domain_max=gic->lpis?IRQ_COUNT:MAX(gic->common.lines,GIC_ESPI_BASE+gic->espis);
@@ -47,8 +48,10 @@ int gic_v3_probe(device*dev){
 		.init_cpu=gic_v3_init_cpu,
 	};
 	gic->domain=irq_domain_create(
-		gic->chip.name,of_node_get_fdt(&dev->of),dev->of.node,
-		domain_max,&gic->chip,&gic_v3_domain_ops,gic,NULL,IRQ_DOMAIN_IDENTITY
+		gic->chip.name,dev->acpi?NULL:of_node_get_fdt(&dev->of),
+		dev->acpi?-1:dev->of.node,
+		domain_max,&gic->chip,&gic_v3_domain_ops,gic,NULL,
+		IRQ_DOMAIN_IDENTITY|(dev->acpi?IRQ_DOMAIN_UNANCHORED:0)
 	);
 	if(!gic->domain)return errno?:ENOMEM;
 	gic_dist_config(&gic->common,false);

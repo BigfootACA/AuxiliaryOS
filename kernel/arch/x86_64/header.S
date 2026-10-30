@@ -16,10 +16,10 @@ x86_efi_head:
 .Loptional:
 	.short 0x20b
 	.byte 0,0
-	.long kernel_size,0,0
+	.long _pe_code_size,0,0
 	.long efi_post_entry-x86_efi_head
 	.long 0x1000
-	.quad 0
+	.quad 0x0000000140000000
 	.long 0x1000,0x200
 	.short 0,0,0,1,0,0
 	.long 0
@@ -34,7 +34,7 @@ x86_efi_head:
 	.ascii ".kernel\0"
 	.long kernel_size-0x1000
 	.long 0x1000
-	.long kernel_size-0x1000
+	.long _pe_code_size
 	.long 0x1000
 	.long 0,0
 	.short 0,0

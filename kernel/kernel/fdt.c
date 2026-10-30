@@ -12,6 +12,7 @@
 #include<assert.h>
 #include<errno.h>
 #include<libfdt.h>
+#include<kernel/core/fdt.h>
 #include<stdint.h>
 #include<readable.h>
 #include<kernel/core/boot.h>
@@ -19,6 +20,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
 
 void kernel_fdt_import_cmdline(fdt tree){
@@ -59,7 +61,27 @@ void kernel_check_fdt(void){
 	);
 	ret=fdt_path_offset(fdt_virt_address,"/");
 	PANIC_IF(ret<0,"No root node found: %s",fdt_strerror(ret));
+	enum boot_dt_origin dt_origin=BOOT_DT_ORIGIN_FIRMWARE;
+	uint8_t recorded_origin;
+	if(!fdt_getprop_u8(fdt_virt_address,ret,"auxiliaryos,dt-origin",0,&recorded_origin)&&
+		recorded_origin<=BOOT_DT_ORIGIN_LOADER)
+		dt_origin=recorded_origin;
+	if(fdt_getprop(fdt_virt_address,ret,"auxiliaryos,transport-only",NULL))
+		dt_origin=BOOT_DT_ORIGIN_LOADER;
+	boot_info_set_dt((uintptr_t)fdt_phy_address,size,dt_origin);
+	uint64_t acpi_root;
+	if(!fdt_getprop_u64(fdt_virt_address,ret,"auxiliaryos,acpi-root",0,&acpi_root)){
+		uint8_t revision=2,origin=BOOT_ACPI_ORIGIN_EFI_20;
+		(void)fdt_getprop_u8(fdt_virt_address,ret,"auxiliaryos,acpi-revision",0,&revision);
+		(void)fdt_getprop_u8(fdt_virt_address,ret,"auxiliaryos,acpi-origin",0,&origin);
+		boot_info_set_acpi(acpi_root,revision,origin);
+		if(fdt_getprop(fdt_virt_address,ret,"auxiliaryos,transport-only",NULL))
+			boot_info.dt_kind=BOOT_DT_TRANSPORT;
+	}
 	if((str=fdt_stringlist_get(fdt_virt_address,ret,"model",0,&len)))
-		log_info("Machine model: %*s",len,str);
+		if(boot_info.dt_kind!=BOOT_DT_TRANSPORT)
+			log_info("Machine model: %*s",len,str);
 	kernel_fdt_import_cmdline(fdt_virt_address);
+	PANIC_IF(boot_info_select()!=0,"select firmware source failed");
+	boot_info_publish();
 }

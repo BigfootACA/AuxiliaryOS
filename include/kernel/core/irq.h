@@ -41,6 +41,8 @@ typedef struct irq_fwspec irq_fwspec;
 #define IRQ_DOMAIN_MSI      BIT(1)
 #define IRQ_DOMAIN_PRIMARY  BIT(2)
 #define IRQ_DOMAIN_CASCADE  BIT(3)
+/* ACPI domains have no firmware-node anchor and may share NULL/-1. */
+#define IRQ_DOMAIN_UNANCHORED BIT(4)
 #define IRQ_DATA_PER_CPU    BIT(0)
 #define IRQ_DATA_MSI        BIT(1)
 #define IRQ_DATA_HAS_CHILD  BIT(2)

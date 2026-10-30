@@ -13,6 +13,7 @@ target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/cpu.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/traps.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/entry.S.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/platform.c.o
+target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/acpi.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/power.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/pci.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/rtc.c.o

@@ -2,6 +2,7 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include"psci-firmware.h"
+#include<kernel/firmware/acpi-input.h>
 
 static void psci_reboot(kern_reboot_notify_data*d){
 	psci_ctx*ctx=d->data;
@@ -59,7 +60,15 @@ static int psci_probe(device*dev){
 	ctx->dev=dev;
 	if(likely(device_get_fdt_locked(dev)))
 		r=psci_probe_device_tree(ctx);
-	else r=ENODEV;
+	else if(dev->acpi){
+		bool compliant=false,use_hvc=false;
+		if((r=acpi_psci_config(&compliant,&use_hvc))!=0)return r;
+		if(!compliant)return ENOTSUP;
+		ctx->method=use_hvc?arm_call_method_hvc:arm_call_method_smc;
+		ctx->version=&psci_0_2;
+		dev_info(dev,"using %s convention from ACPI",use_hvc?"HVC":"SMC");
+		r=0;
+	}else r=ENODEV;
 	if(unlikely(r!=0))return r;
 	if(unlikely(!ctx->version))RET(ENOTSUP);
 	switch(ctx->method){
@@ -69,6 +78,7 @@ static int psci_probe(device*dev){
 	if(likely(ctx->version->ver_str))
 		dev_info(dev,"call with psci %s interface",ctx->version->ver_str);
 	ctx->real_version=psci_get_version(ctx);
+	if(dev->acpi&&ctx->real_version>=PSCI_VERSION(1,0))ctx->version=&psci_1_0;
 	dev_info(
 		dev,"found psci v%d.%d firmware",
 		PSCI_VERSION_MAJOR(ctx->real_version),

@@ -10,6 +10,7 @@ extern void kernel_fdt_import_cmdline(fdt tree);
 extern void kernel_main(void);
 extern bool kernel_boot_completed(void);
 extern void boot_serial_init(void);
+extern void arch_boot_serial_handoff(void);
 /* An absent boot serial path that names ramoops falls back to its DT record. */
 extern bool boot_serial_ramoops_path(const char*path);
 extern int boot_serial_find_ramoops(fdt tree,int root,int*offset);
