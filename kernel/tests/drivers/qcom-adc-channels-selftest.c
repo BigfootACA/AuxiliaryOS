@@ -39,6 +39,34 @@ static int qcom_adc_channels_selftest(void){
 	r=qcom_adc_parse_channels(&adc);
 	check(!r&&qcom_adc_find_channel(&adc,0x144),"accept the mainline gen3 thermistor channel");
 	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"qcom,adc-tm-type",1))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x144);
+	check(!r&&channel&&channel->tm&&!channel->tm_iio,
+	      "register a downstream thermal monitor without a mainline boolean");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"qcom,adc-tm-type",2))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x144);
+	check(!r&&channel&&channel->tm&&channel->tm_iio,
+	      "retain the downstream IIO-only thermal mode");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"qcom,adc-tm-type",0)||
+	   fdt_setprop(tree,child,"qcom,adc-tm",NULL,0))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x144);
+	check(!r&&channel&&!channel->tm,"honour an explicit disabled vendor monitor");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"qcom,adc-tm-type",3))goto out;
+	check(qcom_adc_parse_channels(&adc)==ENOTSUP,
+	      "reject an unsupported non-thermal client instead of misbinding it");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_delprop(tree,child,"qcom,adc-tm-type"))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x144);
+	check(!r&&channel&&channel->tm&&!channel->tm_iio,
+	      "retain the mainline boolean thermal binding");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
 	if(fdt_setprop_u32(tree,child,"reg",0x717)||
 	   fdt_setprop(tree,child,"qcom,adc5-gen4",NULL,0))goto out;
 	r=qcom_adc_parse_channels(&adc);

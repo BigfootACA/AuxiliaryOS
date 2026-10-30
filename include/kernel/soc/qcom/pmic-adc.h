@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 
 typedef struct device device;
 
@@ -12,6 +13,7 @@ extern uint16_t qcom_adc_tm5_temp_volt_scale(
 	unsigned prescale,uint32_t full_scale_code,int temperature
 );
 extern uint16_t qcom_adc_tm5_gen2_temp_res_scale(int temperature);
+extern uint16_t qcom_adc_tm_temp_res_scale(int temperature,uint32_t raw_max);
 
 #endif
 
@@ -35,6 +37,8 @@ typedef struct qcom_pmic_adc_tm_channel{
 	uint8_t decimation;
 	uint8_t average;
 	uint8_t settle;
+	uint32_t raw_max;
+	bool read_only;
 }qcom_pmic_adc_tm_channel;
 
 extern void*qcom_pmic_adc_tm_register(

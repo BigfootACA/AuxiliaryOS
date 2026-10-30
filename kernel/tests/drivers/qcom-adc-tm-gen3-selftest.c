@@ -107,6 +107,8 @@ static int qcom_adc_tm_gen3_test(void){
 	void*tm=NULL;
 	int r=EIO;
 	reset_checks();
+	check(qcom_adc_tm_temp_res_scale(25600,0xffffU)==32767U,
+		"scale gen4 TM thresholds with the gen4 raw range");
 	if(!tree||!sim)goto out;
 	if(fdt_create_empty_tree(tree,4096)||
 		(provider_node=fdt_add_subnode(tree,0,"adc"))<0||
@@ -189,26 +191,15 @@ static int qcom_adc_tm_gen3_test(void){
 	check(sim->regs[0][TM_SID+10]==(uint8_t)code&&
 		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8),
 		"encode the unset low bound as the high threshold");
-	code=qcom_adc_tm5_gen2_temp_res_scale(INT_MIN);
 	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,90000)==0&&
-		(sim->regs[0][TM_SID+7]&3U)==3U&&
-		sim->regs[0][TM_SID+10]==(uint8_t)code&&
-		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8)&&
+		(sim->regs[0][TM_SID+7]&3U)==1U&&
 		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
-		"arm both thresholds below the unset low sentinel");
-	check(qcom_pmic_adc_tm_set_trips(tm,0x100,-INT_MAX,INT_MAX)==0&&
+		"leave the low temperature threshold disabled at INT_MIN");
+	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,INT_MAX)==0&&
 		sim->regs[0][TM_TIMER_SEL]==4U&&
 		(sim->regs[0][TM_SID+7]&3U)==0U&&
 		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
 		"configure a channel with both bounds unset");
-	code=qcom_adc_tm5_gen2_temp_res_scale(INT_MIN);
-	check(qcom_pmic_adc_tm_set_trips(tm,0x100,INT_MIN,INT_MAX)==0&&
-		sim->regs[0][TM_TIMER_SEL]==4U&&
-		(sim->regs[0][TM_SID+7]&3U)==2U&&
-		sim->regs[0][TM_SID+10]==(uint8_t)code&&
-		sim->regs[0][TM_SID+11]==(uint8_t)(code>>8)&&
-		sim->regs[0][TM_SID+1]==(BIT(7)|1U),
-		"arm the low bound below the unset low sentinel");
 	sim->regs[0][TM_TM_HIGH_STS]=BIT(1);
 	check(qcom_pmic_adc_tm_irq(tm,0)==0,
 		"suppress notifications from a disabled TM slot");
@@ -219,6 +210,20 @@ static int qcom_adc_tm_gen3_test(void){
 	tm=qcom_pmic_adc_tm_register(&provider,&ops,too_many,16);
 	check(tm==NULL&&errno==EINVAL,
 		"reject more TM channels than the SDAM slots allow");
+	for(unsigned i=0;i<16;i++){
+		too_many[i].virtual_channel=0x200U+i;
+		too_many[i].read_only=true;
+	}
+	tm=qcom_pmic_adc_tm_register(&provider,&ops,too_many,16);
+	check(tm!=NULL,"IIO-only channels do not consume hardware TM slots");
+	if(tm){
+		unsigned locks=sim->locks;
+		check(!qcom_pmic_adc_tm_set_trips(tm,0x200,INT_MIN,85000)&&
+			sim->locks==locks,"IIO-only thermal trips do not program the SDAM");
+		check(!qcom_pmic_adc_tm_get_temp(tm,0x200,&temperature)&&
+			temperature==42500&&sim->scaled_channel==0x200,
+			"IIO-only thermal reads still use the ADC channel");
+	}
 	r=failed?EIO:0;
 out:
 	if(tm)qcom_pmic_adc_tm_remove(tm);

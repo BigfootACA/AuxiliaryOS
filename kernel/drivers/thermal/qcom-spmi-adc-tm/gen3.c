@@ -136,15 +136,15 @@ static int qcom_pmic_adc_tm_configure(
 	buffer[6]=channel->common.settle;
 	buffer[7]=0;
 	channel->low_thr_en=high!=INT_MAX;
-	channel->high_thr_en=low!=-INT_MAX;
+	channel->high_thr_en=low>INT_MIN;
 	if(channel->low_thr_en){
-		code=qcom_adc_tm5_gen2_temp_res_scale(high);
+		code=qcom_adc_tm_temp_res_scale(high,channel->common.raw_max?:BIT(14));
 		buffer[8]=(uint8_t)code;
 		buffer[9]=(uint8_t)(code>>8);
 		buffer[7]|=ADC_TM_GEN3_LOW_THR_INT_EN;
 	}
 	if(channel->high_thr_en){
-		code=qcom_adc_tm5_gen2_temp_res_scale(low);
+		code=qcom_adc_tm_temp_res_scale(low,channel->common.raw_max?:BIT(14));
 		buffer[10]=(uint8_t)code;
 		buffer[11]=(uint8_t)(code>>8);
 		buffer[7]|=ADC_TM_GEN3_HIGH_THR_INT_EN;
@@ -167,6 +167,7 @@ static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned in
 	qcom_pmic_adc_tm_channel_state*channel;
 	int r;
 	if(unlikely(!tm||!(channel=qcom_pmic_adc_tm_find(tm,index))))return ENODEV;
+	if(channel->common.read_only)return 0;
 	if((r=tm->ops->lock(tm->ops->ctx))!=0)return r;
 	r=qcom_pmic_adc_tm_configure(tm,channel,low,high);
 	tm->ops->unlock(tm->ops->ctx);
@@ -232,7 +233,9 @@ void*qcom_pmic_adc_tm_register(
 		errno=EINVAL;
 		return NULL;
 	}
-	if(count>ops->sdam_count*8U-1U){
+	unsigned slots=0;
+	for(unsigned i=0;i<count;i++)if(!channels[i].read_only)slots++;
+	if(slots>ops->sdam_count*8U-1U){
 		errno=EINVAL;
 		return NULL;
 	}
@@ -244,8 +247,9 @@ void*qcom_pmic_adc_tm_register(
 	tm->dev=dev;
 	tm->ops=ops;
 	tm->channel_count=count;
+	slots=0;
 	for(unsigned i=0;i<count;i++){
-		unsigned slot=i+1U;
+		unsigned slot=channels[i].read_only?0:++slots;
 		tm->channel[i].common=channels[i];
 		tm->channel[i].sdam=slot/8U;
 		tm->channel[i].slot=slot%8U;

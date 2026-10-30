@@ -253,6 +253,13 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 	channel->calibration=qcom_adc_property_present(tree,node,"qcom,ratiometric")?1:2;
 	channel->calibration_value=0;
 	channel->tm=qcom_adc_property_present(tree,node,"qcom,adc-tm");
+	if(adc->variant->generation==QCOM_ADC5_GEN3&&
+	   qcom_adc_property_present(tree,node,"qcom,adc-tm-type")){
+		if(fdt_getprop_u32(tree,node,"qcom,adc-tm-type",0,&value)<0)return EINVAL;
+		if(value>2U)return ENOTSUP;
+		channel->tm=value!=0;
+		channel->tm_iio=value==2U;
+	}
 	if(fdt_getprop_u32(tree,node,"qcom,decimation",0,&value)>=0){
 		if(adc->variant->downstream_enums){
 			if(value>=ARRAY_SIZE(adc->variant->decimation))return EINVAL;

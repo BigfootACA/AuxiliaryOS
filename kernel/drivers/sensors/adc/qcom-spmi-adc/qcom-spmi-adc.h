@@ -155,6 +155,7 @@ typedef struct qcom_adc_channel{
 	uint16_t raw_max;
 	qcom_adc_scale scale;
 	bool tm;
+	bool tm_iio;
 }qcom_adc_channel;
 
 typedef struct qcom_spmi_adc{

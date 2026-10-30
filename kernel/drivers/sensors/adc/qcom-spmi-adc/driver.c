@@ -234,8 +234,12 @@ uint16_t qcom_adc_tm5_temp_volt_scale(unsigned prescale,uint32_t full_scale_code
 }
 
 uint16_t qcom_adc_tm5_gen2_temp_res_scale(int temperature){
+	return qcom_adc_tm_temp_res_scale(temperature,ADC7_RATIO_MAX);
+}
+
+uint16_t qcom_adc_tm_temp_res_scale(int temperature,uint32_t raw_max){
 	int64_t resistance=qcom_adc_map_inverse(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),temperature);
-	return (uint16_t)(resistance*ADC7_RATIO_MAX/(resistance+ADC_PULLUP_OHMS));
+	return (uint16_t)(resistance*raw_max/(resistance+ADC_PULLUP_OHMS));
 }
 
 static int qcom_adc_tm_read(void*ctx,unsigned sdam,unsigned offset,void*data,size_t length){
@@ -271,7 +275,6 @@ static int qcom_adc_tm_init(qcom_spmi_adc*adc){
 	if(adc->variant->generation!=QCOM_ADC5_GEN3)return 0;
 	for(unsigned i=0;i<adc->channel_count;i++)if(adc->channel[i].tm)count++;
 	if(!count)return 0;
-	if(count>adc->base_count*8U-1U)return EINVAL;
 	if(!(channels=zalloc(sizeof(*channels)*count)))return ENOMEM;
 	for(unsigned i=0;i<adc->channel_count;i++){
 		qcom_adc_channel*channel=&adc->channel[i];
@@ -282,6 +285,7 @@ static int qcom_adc_tm_init(qcom_spmi_adc*adc){
 			.calibration=channel->calibration,
 			.decimation=channel->decimation,
 			.average=channel->average,.settle=channel->settle,
+			.raw_max=channel->raw_max,.read_only=channel->tm_iio,
 		};
 	}
 	local.ctx=adc;
