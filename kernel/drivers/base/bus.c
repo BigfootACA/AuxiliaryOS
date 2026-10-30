@@ -19,6 +19,7 @@ enum{
 	PROP_NAME,PROP_DRIVER,PROP_STATUS,PROP_STATUS_NAME,PROP_FAIL,PROP_DEFER,
 	PROP_PARENT,PROP_CHILDREN,PROP_OF,PROP_COMPATIBLE,PROP_TIME,PROP_ATTEMPTS,
 	PROP_SUPPLIERS,PROP_CONSUMERS,PROP_RESOURCES,PROP_POWER,PROP_NUMA_NODE,
+	PROP_INSTANCE,PROP_GENERATION,PROP_CAPABILITIES,PROP_LINKS,PROP_DEVNODES,
 };
 
 typedef struct device_bus_object{
@@ -27,6 +28,7 @@ typedef struct device_bus_object{
 	mutex action_lock;
 	unsigned stalled;
 	unsigned pending;
+	uint64_t instance,generation;
 }device_bus_object;
 
 typedef struct driver_bus_object{
@@ -34,6 +36,7 @@ typedef struct driver_bus_object{
 	ipcbus_value*compatible;
 	kobject_bus*bus;
 	unsigned pending;
+	uint64_t instance,generation;
 	struct driver_bus_object*next;
 }driver_bus_object;
 
@@ -64,6 +67,9 @@ static char test_failure_id[64],test_reader_id[64],test_reader_name[IPCBUS_NAME_
 static completion*test_reader_entered,*test_reader_release,*test_reader_expired;
 static spinlock test_reader_lock=spinlock_initiator;
 static uint64_t bus_generation;
+static uint64_t driver_generation;
+static uint64_t published_bus_generation,published_driver_generation;
+static uint64_t device_instances,driver_instances;
 static void publish_devices(work_struct*work);
 static DECLARE_DELAYED_WORK(publish_work,publish_devices);
 
@@ -175,6 +181,96 @@ static void write_supplier(device*consumer,device*supplier,of_node*node,const ch
 	ipcbus_write_map_end(w);
 }
 
+static bool device_path(char*path,size_t size,const device*dev){
+	return !kobject_bus_path(path,size,"/kernel/device",dev->id);
+}
+
+static bool driver_path(char*path,size_t size,const char*id){
+	return !kobject_bus_path(path,size,"/kernel/driver",id);
+}
+
+static void write_string_array(ipcbus_writer*w,const char*const*items,size_t count){
+	ipcbus_write_array_begin(w);
+	for(size_t i=0;i<count;i++)ipcbus_write_string(w,items[i]);
+	ipcbus_write_array_end(w);
+}
+
+static void write_device_capabilities(ipcbus_writer*w){
+	static const char*const names[]={
+		"Name","OfPath","Compatible","Driver","Status","StatusName","Parent",
+		"Children","Suppliers","Consumers","FailReason","DeferReason",
+		"ProbeTimeMs","ProbeAttempts","Resources","PowerState","Instance",
+		"Generation","Capabilities","Links","Devnodes",
+	};
+	static const char*const methods[]={"Bind","Unbind","Reprobe","Operate"};
+	static const char*const channels[]={"Changed"};
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
+	ipcbus_write_key(w,"properties");write_string_array(w,names,ARRAY_SIZE(names));
+	ipcbus_write_key(w,"writable");write_string_array(w,NULL,0);
+	ipcbus_write_key(w,"methods");write_string_array(w,methods,ARRAY_SIZE(methods));
+	ipcbus_write_key(w,"channels");write_string_array(w,channels,ARRAY_SIZE(channels));
+	ipcbus_write_key(w,"max_transfer_bytes");ipcbus_write_int(w,0);
+	ipcbus_write_map_end(w);
+}
+
+static void write_driver_capabilities(ipcbus_writer*w){
+	static const char*const names[]={
+		"Name","Compatible","Devices","DevicePaths","Generation","Instance",
+		"Capabilities",
+	};
+	static const char*const channels[]={"Changed"};
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
+	ipcbus_write_key(w,"properties");write_string_array(w,names,ARRAY_SIZE(names));
+	ipcbus_write_key(w,"writable");write_string_array(w,NULL,0);
+	ipcbus_write_key(w,"methods");write_string_array(w,NULL,0);
+	ipcbus_write_key(w,"channels");write_string_array(w,channels,ARRAY_SIZE(channels));
+	ipcbus_write_key(w,"max_transfer_bytes");ipcbus_write_int(w,0);
+	ipcbus_write_map_end(w);
+}
+
+static void write_device_links(ipcbus_writer*w,device*dev){
+	char path[IPCBUS_PATH_MAX];
+	size_t count,children=0;
+	device**devices=device_bus_snapshot(&count);
+	if(!devices&&errno){
+		ipcbus_write_map_begin(w);
+		ipcbus_write_map_end(w);
+		return;
+	}
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"parent");
+	if(dev->parent&&device_path(path,sizeof(path),dev->parent))ipcbus_write_string(w,path);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w,"children");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<count;i++)if(devices[i]->parent==dev&&device_path(path,sizeof(path),devices[i])){
+		ipcbus_write_string(w,path);
+		children++;
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"suppliers");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<count;i++)if(device_bus_has_supplier(dev,devices[i])&&device_path(path,sizeof(path),devices[i]))
+		ipcbus_write_string(w,path);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"consumers");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<count;i++)if(device_bus_has_supplier(devices[i],dev)&&device_path(path,sizeof(path),devices[i]))
+		ipcbus_write_string(w,path);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"driver");
+	if(dev->driver&&!dev->bus_unbound&&driver_path(path,sizeof(path),dev->driver->id))
+		ipcbus_write_string(w,path);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w,"subsystems");ipcbus_write_array_begin(w);ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+	device_bus_snapshot_put(devices,count);
+}
+
+static void write_devnodes(ipcbus_writer*w){
+	ipcbus_write_array_begin(w);
+	ipcbus_write_array_end(w);
+}
+
 static int read_device(ipcbus_writer*w,void*data,unsigned id);
 #define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=read_device,.lazy=true}
 static const kobject_bus_property properties[]={
@@ -188,10 +284,14 @@ static const kobject_bus_property properties[]={
 	{.name="Consumers",.type=IPCBUS_TYPE_ARRAY,.id=PROP_CONSUMERS,.get=read_device,.lazy=true},
 	PROP("Resources",MAP,PROP_RESOURCES),PROP("PowerState",STRING,PROP_POWER),
 	PROP("NumaNode",INTEGER,PROP_NUMA_NODE),
+	PROP("Instance",INTEGER,PROP_INSTANCE),PROP("Generation",INTEGER,PROP_GENERATION),
+	PROP("Capabilities",MAP,PROP_CAPABILITIES),PROP("Links",MAP,PROP_LINKS),
+	PROP("Devnodes",ARRAY,PROP_DEVNODES),
 };
 
 static int read_device(ipcbus_writer*w,void*data,unsigned id){
-	device*dev=((device_bus_object*)data)->dev;
+	device_bus_object*object=data;
+	device*dev=object->dev;
 	int r=0;
 	if(id<ARRAY_SIZE(properties)){
 		completion*entered=NULL,*release=NULL;
@@ -294,21 +394,25 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 		case PROP_RESOURCES:r=device_bus_resources(w,dev);break;
 		case PROP_POWER:ipcbus_write_string(w,dev->domains_deferred?"firmware":dev->status==DEVICE_STARTED?"active":dev->status==DEVICE_STOPPED?"stopped":"unknown");break;
 		case PROP_NUMA_NODE:ipcbus_write_int(w,dev->numa_nid);break;
+		case PROP_INSTANCE:ipcbus_write_int(w,object->instance);break;
+		case PROP_GENERATION:ipcbus_write_int(w,__atomic_load_n(&object->generation,__ATOMIC_ACQUIRE));break;
+		case PROP_CAPABILITIES:write_device_capabilities(w);break;
+		case PROP_LINKS:write_device_links(w,dev);break;
+		case PROP_DEVNODES:write_devnodes(w);break;
 		default:r=EINVAL;
 	}
 	device_bus_put(dev);
 	return r?:w->error;
 }
 
-static int operate(ipcbus_kcall*call,device_bus_object*object,unsigned action){
+static int operate_common(ipcbus_kcall*call,device_bus_object*object,unsigned action,uint64_t instance){
 	device*dev=object->dev;
 	int r=0;
 	uid_t uid;
 	ipcbus_kcall_creds(call,&uid,NULL);
 	if(uid)return -EACCES;
-	ipcbus_view req=ipcbus_kcall_request(call);
-	if(ipcbus_view_type(req)!=IPCBUS_TYPE_INVALID&&ipcbus_view_type(req)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	if((r=mutex_trylock(&object->action_lock)))return -r;
+	if(instance&&object->instance!=instance){r=ESTALE;goto done;}
 	if(!device_bus_get(dev)){r=ENODEV;goto done;}
 	if(action!=1){
 		if(dev->status==DEVICE_STARTED&&dev->driver->probe&&!dev->driver->remove)r=EOPNOTSUPP;
@@ -329,13 +433,36 @@ done:
 	return r?-r:0;
 }
 
+static int operate(ipcbus_kcall*call,device_bus_object*object,unsigned action){
+	ipcbus_view req=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(req)!=IPCBUS_TYPE_INVALID&&ipcbus_view_type(req)!=IPCBUS_TYPE_NULL)return -EINVAL;
+	return operate_common(call,object,action,0);
+}
+
 static int unbind(ipcbus_kcall*call,void*data){return operate(call,data,0);}
 static int bind(ipcbus_kcall*call,void*data){return operate(call,data,1);}
 static int reprobe(ipcbus_kcall*call,void*data){return operate(call,data,2);}
+static int operate_instance(ipcbus_kcall*call,void*data){
+	device_bus_object*object=data;
+	ipcbus_view req=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	int64_t instance;
+	const char*action=ipcbus_view_string(ipcbus_view_get(req,"action"),NULL);
+	if(!ipcbus_view_int(ipcbus_view_get(req,"instance"),&instance)||instance<1||!action)return -EINVAL;
+	for(size_t i=0;i<ipcbus_view_count(req);i++){
+		const char*key=ipcbus_view_key_at(req,i,NULL);
+		if(strcmp(key,"instance")&&strcmp(key,"action"))return -EINVAL;
+	}
+	if(!strcmp(action,"unbind"))return operate_common(call,object,0,(uint64_t)instance);
+	if(!strcmp(action,"bind"))return operate_common(call,object,1,(uint64_t)instance);
+	if(!strcmp(action,"reprobe"))return operate_common(call,object,2,(uint64_t)instance);
+	return -EINVAL;
+}
 static const kobject_bus_method methods[]={
 	{.name="Unbind",.call=unbind,.mode=0600},
 	{.name="Bind",.call=bind,.mode=0600},
 	{.name="Reprobe",.call=reprobe,.mode=0600},
+	{.name="Operate",.call=operate_instance,.mode=0600},
 };
 static const kobject_bus_desc device_desc={
 	.properties=properties,.nproperties=ARRAY_SIZE(properties),
@@ -350,10 +477,12 @@ static bool matches(device*dev,const char*filter){
 
 static void summary(ipcbus_writer*w,device*dev){
 	char path[256];
+	device_bus_object*object=dev->bus_object;
 	(void)kobject_bus_path(path,sizeof(path),"/kernel/device",dev->id);
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"Id");ipcbus_write_string(w,dev->id);
 	ipcbus_write_key(w,"Path");ipcbus_write_string(w,path);
+	ipcbus_write_key(w,"instance");ipcbus_write_int(w,object?object->instance:0);
 	ipcbus_write_key(w,"Parent");ipcbus_write_string(w,dev->parent?dev->parent->id:"");
 	ipcbus_write_key(w,"Driver");ipcbus_write_string(w,dev->bus_unbound?"":dev->driver->id);
 	ipcbus_write_key(w,"Status");ipcbus_write_string(w,device_bus_status(dev));
@@ -361,10 +490,42 @@ static void summary(ipcbus_writer*w,device*dev){
 	ipcbus_write_map_end(w);
 }
 
+static void sort_swap(uint8_t*a,uint8_t*b,size_t size){
+	for(size_t i=0;i<size;i++){uint8_t byte=a[i];a[i]=b[i];b[i]=byte;}
+}
+
+static void sort_sift(uint8_t*base,size_t root,size_t count,size_t size,
+	int(*compare)(const void*,const void*)){
+	while(root<count/2U){
+		size_t child=root*2U+1U;
+		if(child+1U<count&&compare(base+child*size,base+(child+1U)*size)<0)child++;
+		if(compare(base+root*size,base+child*size)>=0)break;
+		sort_swap(base+root*size,base+child*size,size);
+		root=child;
+	}
+}
+
+static void sort(void*base,size_t count,size_t size,int(*compare)(const void*,const void*)){
+	for(size_t i=count/2U;i;i--)sort_sift(base,i-1U,count,size,compare);
+	for(size_t i=count;i>1U;i--){
+		sort_swap(base,(uint8_t*)base+(i-1U)*size,size);
+		sort_sift(base,0,i-1U,size,compare);
+	}
+}
+
+static int device_path_order(const void*a,const void*b){
+	const device*left=*(device*const*)a,*right=*(device*const*)b;
+	char lpath[IPCBUS_PATH_MAX],rpath[IPCBUS_PATH_MAX];
+	(void)kobject_bus_path(lpath,sizeof(lpath),"/kernel/device",left->id);
+	(void)kobject_bus_path(rpath,sizeof(rpath),"/kernel/device",right->id);
+	return strcmp(lpath,rpath);
+}
+
 typedef struct list_cursor{
 	const char*filter,*after;
 	uint64_t generation;
 	bool set;
+	size_t limit;
 }list_cursor;
 
 typedef struct list_row{
@@ -375,12 +536,18 @@ typedef struct list_row{
 static int list_request(ipcbus_kcall*call,bool paged,list_cursor*cursor){
 	ipcbus_view req=ipcbus_kcall_request(call);
 	const char*request_filter="all";
-	*cursor=(list_cursor){.filter="all"};
+	*cursor=(list_cursor){.filter="all",.limit=IPCBUS_LIST_PAGE_MAX};
 	if(ipcbus_view_type(req)==IPCBUS_TYPE_STRING)cursor->filter=request_filter=ipcbus_view_string(req,NULL);
 	else if(ipcbus_view_type(req)==IPCBUS_TYPE_MAP){
 		ipcbus_view value=ipcbus_view_get(req,"filter");
 		if(!value.at||!(request_filter=ipcbus_view_string(value,NULL)))return -EINVAL;
 		cursor->filter=request_filter;
+		value=ipcbus_view_get(req,"limit");
+		if(value.at&&!ipcbus_view_is_null(value)){
+			int64_t limit;
+			if(!ipcbus_view_int(value,&limit)||limit<1||limit>IPCBUS_LIST_PAGE_MAX)return -EINVAL;
+			cursor->limit=(size_t)limit;
+		}
 		value=ipcbus_view_get(req,"cursor");
 		if(value.at&&!ipcbus_view_is_null(value)){
 			int64_t generation;
@@ -444,10 +611,10 @@ static size_t list_int_size(uint64_t value){return value<=INT32_MAX?8:16;}
 
 /* Everything the page needs after its rows, including both closing maps. */
 static size_t list_tail_size(const char*filter,uint64_t generation,const char*last,bool more,size_t rows){
-	size_t n=list_round8(rows*4U)+list_key_size("next");
+	size_t n=list_round8(rows*4U)+list_key_size("generation")+list_int_size(generation);
+	n+=list_key_size("next");
 	if(more){
 		n+=16+list_key_size("filter")+list_string_size(filter);
-		n+=list_key_size("generation")+list_int_size(generation);
 		n+=list_key_size("id")+list_string_size(last)+list_round8(3*8);
 	}else n+=8;
 	return n+list_round8(2*8);
@@ -470,14 +637,15 @@ static int list_devices_page(ipcbus_kcall*call,void*data){
 	if((r=list_snapshot(&devices,&count,&generation)))return -r;
 	if(cursor.set&&cursor.generation!=generation){
 		device_bus_snapshot_put(devices,count);
-		return -ESTALE;
+		return -EAGAIN;
 	}
+	if(count>1)sort(devices,count,sizeof(*devices),device_path_order);
 	size_t start=0;
 	if(cursor.set){
 		for(;start<count;start++)if(!strcmp(devices[start]->id,cursor.after))break;
 		if(start==count||!matches(devices[start],cursor.filter)){
 			device_bus_snapshot_put(devices,count);
-			return -ESTALE;
+			return -EAGAIN;
 		}
 		start++;
 	}
@@ -493,7 +661,7 @@ static int list_devices_page(ipcbus_kcall*call,void*data){
 	size_t i=start;
 	for(;i<count;i++){
 		if(!matches(devices[i],cursor.filter))continue;
-		if(found==ARRAY_SIZE(rows)){more=true;break;}
+		if(found==cursor.limit||found==ARRAY_SIZE(rows)){more=true;break;}
 		const void*value;
 		if((r=list_summary_size(devices[i],&row,&value,&rows[found].len)))goto done;
 		rows[found++].dev=devices[i];
@@ -514,6 +682,7 @@ static int list_devices_page(ipcbus_kcall*call,void*data){
 		if((r=ipcbus_write_view(&out,ipcbus_view_root(value,len,NULL))))goto done;
 	}
 	ipcbus_write_array_end(&out);
+	ipcbus_write_key(&out,"generation");ipcbus_write_int(&out,generation);
 	ipcbus_write_key(&out,"next");
 	bool has_more=more||page<found;
 	if(page&&has_more){
@@ -561,8 +730,26 @@ static int trigger(ipcbus_kcall*call,void*data){
 
 static int read_driver(ipcbus_writer*w,void*data,unsigned id){
 	driver_bus_object*object=data;
-	if(id==0)return ipcbus_write_string(w,object->name);
-	if(id==2)return ipcbus_value_write(object->compatible,w);
+	switch(id){
+		case 0:return ipcbus_write_string(w,object->name);
+		case 2:return ipcbus_value_write(object->compatible,w);
+		case 3:ipcbus_write_int(w,__atomic_load_n(&object->generation,__ATOMIC_ACQUIRE));return w->error;
+		case 4:ipcbus_write_int(w,object->instance);return w->error;
+		case 5:write_driver_capabilities(w);return w->error;
+		case 6:{
+			char path[IPCBUS_PATH_MAX];
+			size_t count;
+			device**devices=device_bus_snapshot(&count);
+			if(!devices&&errno)return errno;
+			ipcbus_write_array_begin(w);
+			for(size_t i=0;i<count;i++)if(!strcmp(devices[i]->driver->id,object->id)&&
+				!devices[i]->bus_unbound&&device_path(path,sizeof(path),devices[i]))
+				ipcbus_write_string(w,path);
+			ipcbus_write_array_end(w);
+			device_bus_snapshot_put(devices,count);
+			return w->error;
+		}
+	}
 	ipcbus_write_array_begin(w);
 	{
 		size_t count;
@@ -579,6 +766,10 @@ static const kobject_bus_property driver_properties[]={
 	{.name="Name",.type=IPCBUS_TYPE_STRING,.id=0,.get=read_driver,.lazy=true},
 	{.name="Devices",.type=IPCBUS_TYPE_ARRAY,.id=1,.get=read_driver,.lazy=true},
 	{.name="Compatible",.type=IPCBUS_TYPE_ARRAY,.id=2,.get=read_driver,.lazy=true},
+	{.name="Generation",.type=IPCBUS_TYPE_INTEGER,.id=3,.get=read_driver,.lazy=true},
+	{.name="Instance",.type=IPCBUS_TYPE_INTEGER,.id=4,.get=read_driver,.lazy=true},
+	{.name="Capabilities",.type=IPCBUS_TYPE_MAP,.id=5,.get=read_driver,.lazy=true},
+	{.name="DevicePaths",.type=IPCBUS_TYPE_ARRAY,.id=6,.get=read_driver,.lazy=true},
 };
 static const kobject_bus_desc driver_desc={.properties=driver_properties,.nproperties=ARRAY_SIZE(driver_properties)};
 
@@ -600,10 +791,13 @@ static int publish_driver(const driver*drv){
 		if(ipcbus_value_append(object->compatible,ipcbus_value_string(m->compatible))){
 			ipcbus_value_free(object->compatible);free(object);return ENOMEM;
 		}
+	object->instance=__atomic_add_fetch(&driver_instances,1,__ATOMIC_RELAXED);
+	object->generation=1;
 	r=kobject_bus_register(path,&driver_desc,object,&object->bus);
 	if(r){ipcbus_value_free(object->compatible);free(object);return r;}
 	object->pending=(1U<<ARRAY_SIZE(driver_properties))-1;
 	object->next=drivers;drivers=object;
+	__atomic_add_fetch(&driver_generation,1,__ATOMIC_ACQ_REL);
 	return 0;
 }
 
@@ -680,6 +874,8 @@ static void publish_devices(work_struct*work){
 			object=publish_fault(DEVICE_BUS_FAIL_DEVICE,dev->id)?NULL:zalloc(sizeof(*object));
 			if(!object){publish_failure(&error,&issue,ENOMEM);continue;}
 			object->dev=dev;
+			object->instance=__atomic_add_fetch(&device_instances,1,__ATOMIC_RELAXED);
+			object->generation=1;
 			object->pending=(1U<<ARRAY_SIZE(properties))-1;
 			mutex_init(&object->action_lock,"device-bus-action");
 			r=kobject_bus_register(path,&device_desc,object,&object->bus);
@@ -705,8 +901,10 @@ static void publish_devices(work_struct*work){
 		char path[IPCBUS_PATH_MAX];
 		(void)kobject_bus_path(path,sizeof(path),"/kernel/device",dev->id);
 		bool dirty=__atomic_exchange_n(&dev->bus_dirty,false,__ATOMIC_ACQ_REL);
-		if(dirty)object->pending|=(1U<<ARRAY_SIZE(properties))-1;
-		if(related)object->pending|=(1U<<PROP_SUPPLIERS)|(1U<<PROP_CONSUMERS);
+		if(dirty||related){
+			__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
+			object->pending|=(1U<<ARRAY_SIZE(properties))-1;
+		}
 		if(object->stalled){
 			unsigned p=object->stalled-1;
 			if(publish_wanted(object,p)){
@@ -726,14 +924,30 @@ static void publish_devices(work_struct*work){
 		if(object->pending)again=true;
 	}
 	device_bus_snapshot_put(devices,count);
+	if(related)__atomic_add_fetch(&driver_generation,1,__ATOMIC_ACQ_REL);
 	for(driver_bus_object*p=drivers;p;p=p->next){
-		if(related)p->pending|=1U<<1;
+		if(related){
+			__atomic_add_fetch(&p->generation,1,__ATOMIC_ACQ_REL);
+			p->pending|=(1U<<3)|(1U<<1)|(1U<<6);
+		}
 		for(unsigned id=0;id<ARRAY_SIZE(driver_properties);id++)if(p->pending&(1U<<id)){
 			int r=kobject_bus_update(p->bus,id);
 			if(!r)p->pending&=~(1U<<id);
 			if(r==ETIMEDOUT)break;
 		}
 		if(p->pending)again=true;
+	}
+	uint64_t device_gen=__atomic_load_n(&bus_generation,__ATOMIC_ACQUIRE);
+	uint64_t driver_gen=__atomic_load_n(&driver_generation,__ATOMIC_ACQUIRE);
+	if(device_root&&published_bus_generation!=device_gen){
+		int r=kobject_bus_update(device_root,0);
+		if(!r)published_bus_generation=device_gen;
+		else again=true;
+	}
+	if(driver_root&&published_driver_generation!=driver_gen){
+		int r=kobject_bus_update(driver_root,0);
+		if(!r)published_driver_generation=driver_gen;
+		else again=true;
 	}
 	mutex_unlock(&bus_lock);
 	if(again)publish_retry();
@@ -818,14 +1032,18 @@ void device_bus_test_hold_reader(const char*id,completion*entered,completion*rel
 	device_bus_test_hold_property(id,"Name",entered,release,expired);
 }
 
-static void driver_summary(ipcbus_writer*w,const driver*drv){
+static void driver_summary_values(ipcbus_writer*w,const char*id,const char*name){
 	char path[256];
-	kobject_bus_path(path,sizeof(path),"/kernel/driver",drv->id);
+	kobject_bus_path(path,sizeof(path),"/kernel/driver",id);
 	ipcbus_write_map_begin(w);
-	ipcbus_write_key(w,"Id");ipcbus_write_string(w,drv->id);
-	ipcbus_write_key(w,"Name");ipcbus_write_string(w,drv->name);
+	ipcbus_write_key(w,"Id");ipcbus_write_string(w,id);
+	ipcbus_write_key(w,"Name");ipcbus_write_string(w,name);
 	ipcbus_write_key(w,"Path");ipcbus_write_string(w,path);
 	ipcbus_write_map_end(w);
+}
+
+static void driver_summary(ipcbus_writer*w,const driver*drv){
+	driver_summary_values(w,drv->id,drv->name);
 }
 
 static int list_drivers(ipcbus_kcall*call,void*data){
@@ -851,15 +1069,180 @@ static int list_drivers(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+typedef struct driver_cursor{
+	uint64_t generation;
+	char id[64];
+	bool set;
+	size_t limit;
+}driver_cursor;
+
+static int driver_page_request(ipcbus_kcall*call,driver_cursor*cursor){
+	ipcbus_view req=ipcbus_kcall_request(call);
+	*cursor=(driver_cursor){.limit=IPCBUS_LIST_PAGE_MAX};
+	if(ipcbus_view_type(req)==IPCBUS_TYPE_INVALID||ipcbus_view_type(req)==IPCBUS_TYPE_NULL)return 0;
+	if(ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	ipcbus_view value=ipcbus_view_get(req,"limit");
+	if(value.at&&!ipcbus_view_is_null(value)){
+		int64_t limit;
+		if(!ipcbus_view_int(value,&limit)||limit<1||limit>IPCBUS_LIST_PAGE_MAX)return -EINVAL;
+		cursor->limit=(size_t)limit;
+	}
+	value=ipcbus_view_get(req,"cursor");
+	if(!value.at||ipcbus_view_is_null(value))return 0;
+	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	int64_t generation;
+	const char*id=ipcbus_view_string(ipcbus_view_get(value,"id"),NULL);
+	if(!ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation)||generation<0||!id||!*id||
+	   strlcpy(cursor->id,id,sizeof(cursor->id))>=sizeof(cursor->id))return -EINVAL;
+	cursor->generation=(uint64_t)generation;
+	cursor->set=true;
+	return 0;
+}
+
+static int driver_page_size(driver_bus_object*object,ipcbus_writer*row,const void**value,size_t*size){
+	char path[IPCBUS_PATH_MAX];
+	if(kobject_bus_path(path,sizeof(path),"/kernel/driver",object->id))return ENAMETOOLONG;
+	ipcbus_writer_reset(row);
+	ipcbus_write_map_begin(row);
+	ipcbus_write_key(row,"path");ipcbus_write_string(row,path);
+	ipcbus_write_key(row,"device");ipcbus_write_null(row);
+	ipcbus_write_key(row,"instance");ipcbus_write_int(row,object->instance);
+	ipcbus_write_key(row,"id");ipcbus_write_string(row,object->id);
+	ipcbus_write_key(row,"name");ipcbus_write_string(row,object->name);
+	ipcbus_write_map_end(row);
+	return ipcbus_writer_finish(row,value,size);
+}
+
+static int driver_path_order(const void*a,const void*b){
+	const driver_bus_object*left=*(driver_bus_object*const*)a,*right=*(driver_bus_object*const*)b;
+	char lpath[IPCBUS_PATH_MAX],rpath[IPCBUS_PATH_MAX];
+	(void)kobject_bus_path(lpath,sizeof(lpath),"/kernel/driver",left->id);
+	(void)kobject_bus_path(rpath,sizeof(rpath),"/kernel/driver",right->id);
+	return strcmp(lpath,rpath);
+}
+
+static size_t driver_page_tail_size(uint64_t generation,const char*last,bool more,size_t rows){
+	size_t n=list_round8(rows*4U)+list_key_size("generation")+list_int_size(generation);
+	n+=list_key_size("next");
+	if(more){
+		n+=16;
+		n+=list_key_size("id")+list_string_size(last)+list_round8(3*8);
+	}else n+=8;
+	return n+list_round8(2*8);
+}
+
+static int list_drivers_page(ipcbus_kcall*call,void*data){
+	(void)data;
+	driver_cursor cursor;
+	int r=driver_page_request(call,&cursor);
+	if(r)return r;
+	mutex_lock_uninterruptible(&bus_lock);
+	size_t count=0,start=0;
+	for(driver_bus_object*p=drivers;p;p=p->next)count++;
+	driver_bus_object**items=malloc(sizeof(*items)*(count?:1));
+	if(!items){mutex_unlock(&bus_lock);return -ENOMEM;}
+	size_t n=0;
+	for(driver_bus_object*p=drivers;p;p=p->next)items[n++]=p;
+	if(count>1)sort(items,count,sizeof(*items),driver_path_order);
+	uint64_t generation=__atomic_load_n(&driver_generation,__ATOMIC_ACQUIRE);
+	if(cursor.set){
+		if(cursor.generation!=generation){r=EAGAIN;goto done;}
+		for(;start<count;start++)if(!strcmp(items[start]->id,cursor.id))break;
+		if(start==count){r=EAGAIN;goto done;}
+		start++;
+	}
+	ipcbus_writer out,row;
+	ipcbus_writer_init(&out,NULL,0);
+	ipcbus_writer_init(&row,NULL,0);
+	size_t *sizes=malloc(sizeof(*sizes)*cursor.limit);
+	if(!sizes){r=ENOMEM;goto out_fini;}
+	ipcbus_write_map_begin(&out);
+	ipcbus_write_key(&out,"entries");ipcbus_write_array_begin(&out);
+	size_t found=0;
+	for(size_t i=start;i<count&&found<cursor.limit;i++){
+		const void*value;
+		if((r=driver_page_size(items[i],&row,&value,&sizes[found]))){free(sizes);goto out_done;}
+		found++;
+	}
+	bool truncated=start+found<count;
+	size_t page=0,used=0;
+	for(;page<found;page++){
+		bool more=truncated||page+1<found;
+		if(out.len+used+sizes[page]+driver_page_tail_size(generation,items[start+page]->id,more,page+1)>
+		   IPCBUS_LIST_PAGE_BYTES)break;
+		used+=sizes[page];
+	}
+	if(!page&&found)r=EMSGSIZE;
+	for(size_t i=0;i<page&&!r;i++){
+		const void*value;
+		size_t len;
+		if((r=driver_page_size(items[start+i],&row,&value,&len)))break;
+		if(len!=sizes[i]){r=ESTALE;break;}
+		r=ipcbus_write_view(&out,ipcbus_view_root(value,len,NULL));
+	}
+	ipcbus_write_array_end(&out);
+	ipcbus_write_key(&out,"generation");ipcbus_write_int(&out,generation);
+	ipcbus_write_key(&out,"next");
+	bool more=truncated||page<found;
+	if(page&&more){
+		ipcbus_write_map_begin(&out);
+		ipcbus_write_key(&out,"generation");ipcbus_write_int(&out,generation);
+		ipcbus_write_key(&out,"id");ipcbus_write_string(&out,items[start+page-1]->id);
+		ipcbus_write_map_end(&out);
+	}else ipcbus_write_null(&out);
+	ipcbus_write_map_end(&out);
+	if(!r&&out.len>IPCBUS_LIST_PAGE_BYTES)r=EMSGSIZE;
+	if(!r)r=kobject_bus_reply(call,&out);
+	free(sizes);
+out_done:
+out_fini:
+	ipcbus_writer_fini(&row);
+	ipcbus_writer_fini(&out);
+done:
+	free(items);
+	mutex_unlock(&bus_lock);
+	return r?-r:(int)page;
+}
+
+static int read_device_root(ipcbus_writer*w,void*data,unsigned id){
+	(void)data;
+	if(id)return EINVAL;
+	ipcbus_write_int(w,__atomic_load_n(&bus_generation,__ATOMIC_ACQUIRE));
+	return w->error;
+}
+
+static int read_driver_root(ipcbus_writer*w,void*data,unsigned id){
+	(void)data;
+	if(id)return EINVAL;
+	ipcbus_write_int(w,__atomic_load_n(&driver_generation,__ATOMIC_ACQUIRE));
+	return w->error;
+}
+
+static const kobject_bus_property device_root_properties[]={
+	{.name="Generation",.type=IPCBUS_TYPE_INTEGER,.id=0,.get=read_device_root,.lazy=true},
+};
+static const kobject_bus_property driver_root_properties[]={
+	{.name="Generation",.type=IPCBUS_TYPE_INTEGER,.id=0,.get=read_driver_root,.lazy=true},
+};
+
 static void device_bus_init(void){
 	static const kobject_bus_method list_methods[]={
 		{.name="List",.call=list_devices,.mode=0555},
 		{.name="ListPage",.call=list_devices_page,.mode=0555},
 	};
-	static const kobject_bus_method driver_methods[]={{.name="List",.call=list_drivers,.mode=0555}};
+	static const kobject_bus_method driver_methods[]={
+		{.name="List",.call=list_drivers,.mode=0555},
+		{.name="ListPage",.call=list_drivers_page,.mode=0555},
+	};
 	static const kobject_bus_method event_methods[]={{.name="Trigger",.call=trigger,.mode=0600}};
-	static const kobject_bus_desc list_desc={.methods=list_methods,.nmethods=ARRAY_SIZE(list_methods)};
-	static const kobject_bus_desc drivers_desc={.methods=driver_methods,.nmethods=1};
+	static const kobject_bus_desc list_desc={
+		.properties=device_root_properties,.nproperties=ARRAY_SIZE(device_root_properties),
+		.methods=list_methods,.nmethods=ARRAY_SIZE(list_methods),
+	};
+	static const kobject_bus_desc drivers_desc={
+		.properties=driver_root_properties,.nproperties=ARRAY_SIZE(driver_root_properties),
+		.methods=driver_methods,.nmethods=ARRAY_SIZE(driver_methods),
+	};
 	static const kobject_bus_desc event_desc={.methods=event_methods,.nmethods=1};
 	publish_wq=alloc_ordered_workqueue("device-bus",0);
 	int r=publish_wq?kobject_bus_register("/kernel/device",&list_desc,NULL,&device_root):ENOMEM;

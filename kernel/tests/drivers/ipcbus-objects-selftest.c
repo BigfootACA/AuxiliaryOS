@@ -2,13 +2,19 @@
 #define TAG "ipcbus-objects-test"
 #include<defines.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
+#include"../../drivers/base/bus-private.h"
 
 static unsigned passed,failed;
 static uint64_t reply[131072];
@@ -239,3 +245,606 @@ static int ipcbus_trust_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(ipcbus_trust,"ipcbus-trust","IPCBUS namespace and caller trust",ipcbus_trust_selftest,SELFTEST_DEFAULT);
+
+static unsigned object_probes,object_removes;
+
+static int object_probe(device*dev){
+	(void)dev;
+	object_probes++;
+	return 0;
+}
+
+static int object_remove(device*dev){
+	(void)dev;
+	object_removes++;
+	return 0;
+}
+
+static const driver object_driver={
+	.id="ipcbus-object",.name="IPCBUS object fixture",.type=DRIVER_GENERIC,
+	.probe=object_probe,.remove=object_remove,
+};
+
+static device*object_device_error(const char*id,device*parent,int*error){
+	device*dev=device_create_by_driver(&object_driver);
+	if(!dev){if(error)*error=errno;return NULL;}
+	strlcpy(dev->id,id,sizeof(dev->id));
+	int r=device_register(parent,dev);
+	if(r){
+		if(error)*error=r;
+		free(dev);
+		return NULL;
+	}
+	if(error)*error=0;
+	return dev;
+}
+
+static device*object_device(const char*id,device*parent){
+	return object_device_error(id,parent,NULL);
+}
+
+static void object_device_free(device*dev){
+	if(!dev)return;
+	if(!dev->bus_registered||!device_unregister(dev))free(dev);
+}
+
+static int identity_method(const char*path,const char*name,const void*request,size_t request_len,
+	size_t*reply_len){
+	perm_cred cred={.uid=0,.gid=0};
+	ipcbus_method*method=NULL;
+	ipcbus_kcall call;
+	int32_t status=0;
+	int r=ipcbus_call_lookup(path,name,&cred,&method);
+	if(r)return r;
+	call=(ipcbus_kcall){.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	r=ipcbus_kmethod_invoke(method,&call,&status);
+	ipcbus_method_put(method);
+	if(r)return r;
+	*reply_len=call.reply_len;
+	return status<0?-status:0;
+}
+
+static bool view_has_string(ipcbus_view array,const char*want){
+	for(size_t i=0;i<ipcbus_view_count(array);i++){
+		const char*value=ipcbus_view_string(ipcbus_view_at(array,i),NULL);
+		if(value&&!strcmp(value,want))return true;
+	}
+	return false;
+}
+
+static bool view_is_string(ipcbus_view view,const char*want){
+	const char*value=ipcbus_view_string(view,NULL);
+	return value&&!strcmp(value,want);
+}
+
+static bool identity_capabilities(const char*path,bool device_side){
+	static char value[4096];
+	size_t len;
+	if(ipcbus_kproperty_get(path,"Capabilities",value,sizeof(value),&len,NULL))return false;
+	ipcbus_view map=ipcbus_view_root(value,len,NULL);
+	ipcbus_view properties=ipcbus_view_get(map,"properties");
+	ipcbus_view writable=ipcbus_view_get(map,"writable");
+	ipcbus_view methods=ipcbus_view_get(map,"methods");
+	ipcbus_view channels=ipcbus_view_get(map,"channels");
+	int64_t version,max_transfer;
+	if(!ipcbus_view_int(ipcbus_view_get(map,"schema_version"),&version)||version!=1||
+	   !ipcbus_view_int(ipcbus_view_get(map,"max_transfer_bytes"),&max_transfer)||max_transfer||
+	   ipcbus_view_type(properties)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(writable)||
+	   ipcbus_view_type(methods)!=IPCBUS_TYPE_ARRAY||!view_has_string(channels,"Changed"))return false;
+	if(device_side)
+		return view_has_string(properties,"Instance")&&view_has_string(properties,"Generation")&&
+			view_has_string(properties,"Links")&&view_has_string(properties,"Devnodes")&&
+			view_has_string(methods,"Operate")&&view_has_string(methods,"Bind")&&
+			view_has_string(methods,"Unbind")&&view_has_string(methods,"Reprobe");
+	return view_has_string(properties,"DevicePaths")&&view_has_string(properties,"Instance")&&
+		view_has_string(properties,"Generation")&&!ipcbus_view_count(methods);
+}
+
+static int device_operate(const char*path,int64_t instance,const char*action,bool extra){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	if(instance){
+		ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	}
+	if(action){
+		ipcbus_write_key(&w,"action");ipcbus_write_string(&w,action);
+	}
+	if(extra){
+		ipcbus_write_key(&w,"unknown");ipcbus_write_int(&w,1);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method(path,"Operate",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+typedef struct identity_cursor{
+	int64_t generation;
+	char id[64];
+	bool set;
+}identity_cursor;
+
+typedef struct identity_page{
+	int64_t generation;
+	identity_cursor next;
+	size_t count;
+}identity_page;
+
+static int driver_page(size_t limit,const identity_cursor*cursor,char*previous,identity_page*page){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,limit);
+	if(cursor&&cursor->set){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,cursor->generation);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor->id);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/driver","ListPage",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	if(r)return r;
+	ipcbus_view root=ipcbus_view_root(reply,reply_len,NULL);
+	ipcbus_view entries=ipcbus_view_get(root,"entries");
+	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(entries)>limit){
+		log_error("driver page entries type=%d count=%zu limit=%zu",
+			ipcbus_view_type(entries),ipcbus_view_count(entries),limit);
+		return EBADMSG;
+	}
+	memset(page,0,sizeof(*page));
+	if(!ipcbus_view_int(ipcbus_view_get(root,"generation"),&page->generation)||page->generation<0){
+		log_error("driver page generation missing");
+		return EBADMSG;
+	}
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view row=ipcbus_view_at(entries,i);
+		const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		const char*id=ipcbus_view_string(ipcbus_view_get(row,"id"),NULL);
+		int64_t instance=-1;
+		char expected[IPCBUS_PATH_MAX];
+		if(!path||!id||ipcbus_view_type(ipcbus_view_get(row,"device"))!=IPCBUS_TYPE_NULL||
+		   !ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||instance<1||
+		   kobject_bus_path(expected,sizeof(expected),"/kernel/driver",id)||strcmp(path,expected)||
+		   (previous[0]&&strcmp(previous,path)>=0))return EBADMSG;
+		strlcpy(previous,path,IPCBUS_PATH_MAX);
+		page->count++;
+	}
+	ipcbus_view next=ipcbus_view_get(root,"next");
+	if(ipcbus_view_is_null(next))return 0;
+	if(ipcbus_view_type(next)!=IPCBUS_TYPE_MAP||
+	   !ipcbus_view_int(ipcbus_view_get(next,"generation"),&page->next.generation)||
+	   page->next.generation<0)return EBADMSG;
+	const char*id=ipcbus_view_string(ipcbus_view_get(next,"id"),NULL);
+	if(!id||!*id||strlcpy(page->next.id,id,sizeof(page->next.id))>=sizeof(page->next.id))return EBADMSG;
+	page->next.set=true;
+	return 0;
+}
+
+static int driver_page_walk(identity_cursor*stale,size_t*entries,size_t*pages){
+	identity_cursor cursor={0};
+	char previous[IPCBUS_PATH_MAX]={0};
+	int64_t generation=0;
+	*entries=*pages=0;
+	do{
+		identity_page page;
+		int r=driver_page(7,&cursor,previous,&page);
+		if(r)return r;
+		if(!*pages)generation=page.generation;
+		else if(generation!=page.generation)return EAGAIN;
+		(*pages)++;
+		*entries+=page.count;
+		if(stale&&!stale->set&&page.next.set)*stale=page.next;
+		cursor=page.next;
+	}while(cursor.set&&*pages<128);
+	return cursor.set?EOVERFLOW:0;
+}
+
+static int device_page(size_t limit,const identity_cursor*cursor,char*previous,identity_page*page){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,"all");
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,limit);
+	if(cursor&&cursor->set){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,"all");
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,cursor->generation);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor->id);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/device","ListPage",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	if(r)return r;
+	ipcbus_view root=ipcbus_view_root(reply,reply_len,NULL);
+	ipcbus_view entries=ipcbus_view_get(root,"entries");
+	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(entries)>limit){
+		log_error("device page entries type=%d count=%zu limit=%zu",
+			ipcbus_view_type(entries),ipcbus_view_count(entries),limit);
+		return EBADMSG;
+	}
+	memset(page,0,sizeof(*page));
+	if(!ipcbus_view_int(ipcbus_view_get(root,"generation"),&page->generation)||page->generation<0){
+		log_error("device page generation missing");
+		return EBADMSG;
+	}
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view row=ipcbus_view_at(entries,i);
+		const char*path=ipcbus_view_string(ipcbus_view_get(row,"Path"),NULL);
+		const char*id=ipcbus_view_string(ipcbus_view_get(row,"Id"),NULL);
+		int64_t instance=-1;
+		char expected[IPCBUS_PATH_MAX];
+		if(!path||!id||!ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||instance<1||
+		   kobject_bus_path(expected,sizeof(expected),"/kernel/device",id)||strcmp(path,expected)||
+		   (previous[0]&&strcmp(previous,path)>=0)){
+			log_error("device row %zu path=%s id=%s instance=%lld previous=%s",
+				i,path?:"(null)",id?:"(null)",(long long)instance,previous);
+			return EBADMSG;
+		}
+		strlcpy(previous,path,IPCBUS_PATH_MAX);
+		page->count++;
+	}
+	ipcbus_view next=ipcbus_view_get(root,"next");
+	if(ipcbus_view_is_null(next))return 0;
+	if(ipcbus_view_type(next)!=IPCBUS_TYPE_MAP||
+	   !ipcbus_view_int(ipcbus_view_get(next,"generation"),&page->next.generation)||
+	   page->next.generation<0)return EBADMSG;
+	const char*id=ipcbus_view_string(ipcbus_view_get(next,"id"),NULL);
+	if(!id||!*id||strlcpy(page->next.id,id,sizeof(page->next.id))>=sizeof(page->next.id))return EBADMSG;
+	page->next.set=true;
+	return 0;
+}
+
+static int device_page_walk(identity_cursor*stale,size_t*entries,size_t*pages){
+	identity_cursor cursor={0};
+	char previous[IPCBUS_PATH_MAX]={0};
+	int64_t generation=0;
+	*entries=*pages=0;
+	do{
+		identity_page page;
+		int r=device_page(7,&cursor,previous,&page);
+		if(r)return r;
+		if(!*pages)generation=page.generation;
+		else if(generation!=page.generation)return EAGAIN;
+		(*pages)++;
+		*entries+=page.count;
+		if(stale&&!stale->set&&page.next.set)*stale=page.next;
+		cursor=page.next;
+	}while(cursor.set&&*pages<128);
+	return cursor.set?EOVERFLOW:0;
+}
+
+static int property_int(const char*path,const char*name,int64_t*value){
+	char buf[256];
+	size_t len;
+	if(ipcbus_kproperty_get(path,name,buf,sizeof(buf),&len,NULL))return errno?:EIO;
+	return ipcbus_view_int(ipcbus_view_root(buf,len,NULL),value)?0:EBADMSG;
+}
+
+static device*object_device_firmware(device*parent,bool downstream){
+	static uint64_t storage[4096];
+	static fdt tree;
+	static of_node nodes[2];
+	if(!tree){
+		if(fdt_create_empty_tree(storage,sizeof(storage)))return NULL;
+		tree=storage;
+		int off=fdt_add_subnode(tree,0,"ipcbus-mainline");
+		if(off<0||fdt_setprop_string(tree,off,"compatible","test,ipcbus-identity"))return NULL;
+		off=fdt_add_subnode(tree,0,"ipcbus-downstream");
+		if(off<0||fdt_setprop_string(tree,off,"compatible","qcom,ipcbus-identity"))return NULL;
+		off=fdt_subnode_offset(tree,0,"ipcbus-mainline");
+		if(off<0)return NULL;
+		nodes[0]=(of_node){.fdt=&tree,.node=off};
+		off=fdt_subnode_offset(tree,0,"ipcbus-downstream");
+		if(off<0)return NULL;
+		nodes[1]=(of_node){.fdt=&tree,.node=off};
+	}
+	device*dev=device_create_by_driver(&object_driver);
+	if(!dev)return NULL;
+	if(device_fill_of_node(dev,&nodes[downstream])||device_register(parent,dev)){
+		free(dev);
+		return NULL;
+	}
+	return dev;
+}
+
+typedef struct identity_read_race{
+	const char*path;
+	completion done;
+	char value[64];
+	size_t len;
+	int result;
+}identity_read_race;
+
+static int identity_read_worker(void*data){
+	identity_read_race*race=data;
+	race->result=ipcbus_kproperty_get(race->path,"Name",race->value,sizeof(race->value),
+		&race->len,NULL);
+	complete(&race->done);
+	return 0;
+}
+
+typedef struct identity_remove_race{
+	device*dev;
+	completion started,done;
+	int result;
+}identity_remove_race;
+
+static int identity_remove_worker(void*data){
+	identity_remove_race*race=data;
+	complete(&race->started);
+	race->result=device_unregister(race->dev);
+	complete(&race->done);
+	return 0;
+}
+
+static void device_identity_tests(void){
+	static char path[256],child_path[256],collision_path[256],firmware_path[256];
+	static char downstream_path[256],driver[256];
+	static char value[4096],old_links[4096];
+	size_t len,old_links_len=0,page_entries=0,page_pages=0;
+	int64_t parent_instance=0,child_instance=0,old_instance=0,generation=0,old_generation=0;
+	int64_t driver_instance=0;
+	int64_t device_root_before=0,device_root_after=0,driver_root_before=0,driver_root_after=0;
+	unsigned probes_before=0,removes_before=0;
+	int error=0;
+	uint64_t version=0;
+	device*parent=NULL,*child=NULL,*collision=NULL,*firmware=NULL,*downstream=NULL,*duplicate=NULL;
+	identity_cursor stale={0},device_stale={0};
+	check(!kobject_bus_path(path,sizeof(path),"/kernel/device","unit:a_b")&&
+		!strcmp(path,"/kernel/device/unit_3aa_5fb")&&
+		kobject_bus_path(path,8,"/kernel/device","unit:a_b")==ENAMETOOLONG&&
+		kobject_bus_path(path,sizeof(path),"/kernel/device","")==EINVAL,
+		"canonical path encoding is unambiguous and bounded");
+	check(!property_int("/kernel/device","Generation",&device_root_before)&&
+		!property_int("/kernel/driver","Generation",&driver_root_before),
+		"device and driver roots publish generations");
+	parent=object_device("dev:parent",drv_system);
+	child=parent?object_device("dev_child",parent):NULL;
+	collision=parent?object_device("dev:child",drv_system):NULL;
+	firmware=parent?object_device_firmware(parent,false):NULL;
+	downstream=parent?object_device_firmware(parent,true):NULL;
+	duplicate=parent?object_device_error(child?child->id:"missing",parent,&error):NULL;
+	if(!check(parent&&child&&collision&&firmware&&downstream&&!duplicate&&error==EEXIST,
+		"register canonical identity fixtures and reject a duplicate ID"))goto out;
+	log_info("identity fixtures: parent=%s child=%s firmware=%s downstream=%s",
+		parent->id,child->id,firmware->id,downstream->id);
+	probes_before=object_probes;
+	check(!driver_call_probe(parent)&&!driver_call_probe(child)&&
+		!driver_call_probe(collision)&&!driver_call_probe(firmware)&&
+		!driver_call_probe(downstream)&&object_probes==probes_before+5,
+		"start identity fixtures");
+	device_bus_flush();
+	(void)kobject_bus_path(path,sizeof(path),"/kernel/device",parent->id);
+	check(!ipcbus_kproperty_get(path,"Instance",value,sizeof(value),&len,&version)&&
+		ipcbus_view_int(ipcbus_view_root(value,len,NULL),&parent_instance)&&parent_instance>=1,
+		"device instance is a positive boot-local identity");
+	(void)kobject_bus_path(child_path,sizeof(child_path),"/kernel/device",child->id);
+	check(!ipcbus_kproperty_get(child_path,"Instance",value,sizeof(value),&len,&version)&&
+		ipcbus_view_int(ipcbus_view_root(value,len,NULL),&child_instance)&&
+		child_instance>parent_instance,"device instances are distinct and monotonic");
+	check(identity_capabilities(child_path,true)&&identity_capabilities(path,true),
+		"software and firmware devices share the complete identity schema");
+	check(!ipcbus_kproperty_get(path,"Links",value,sizeof(value),&len,&version),
+		"read the parent's canonical device links");
+	if(len){
+		ipcbus_view links=ipcbus_view_root(value,len,NULL);
+		check(view_has_string(ipcbus_view_get(links,"children"),child_path),
+			"children links use canonical device paths");
+	}
+	check(!ipcbus_kproperty_get(child_path,"Links",value,sizeof(value),&len,&version)&&len,
+		"read the child's canonical device links");
+	if(len){
+		ipcbus_view links=ipcbus_view_root(value,len,NULL);
+		const char*parent_path=ipcbus_view_string(ipcbus_view_get(links,"parent"),NULL);
+		const char*child_driver=ipcbus_view_string(ipcbus_view_get(links,"driver"),NULL);
+		check(parent_path&&!strcmp(parent_path,path),
+			"parent link uses the canonical device path");
+		check(child_driver&&!strcmp(child_driver,"/kernel/driver/ipcbus-object"),
+			"driver link uses the canonical driver path");
+	}
+	(void)kobject_bus_path(collision_path,sizeof(collision_path),"/kernel/device",collision->id);
+	(void)kobject_bus_path(firmware_path,sizeof(firmware_path),"/kernel/device",firmware->id);
+	check(strcmp(child_path,collision_path)&&!ipcbus_kproperty_get(child_path,"OfPath",value,sizeof(value),&len,&version)&&
+		view_is_string(ipcbus_view_root(value,len,NULL),""),
+		"software devices keep an empty firmware path beside the canonical identity");
+	check(!ipcbus_kproperty_get(firmware_path,"OfPath",value,sizeof(value),&len,&version)&&
+		view_is_string(ipcbus_view_root(value,len,NULL),"/ipcbus-mainline"),
+		"mainline firmware path reaches the device schema");
+	if(!view_is_string(ipcbus_view_root(value,len,NULL),"/ipcbus-mainline"))
+		log_error("mainline firmware path: %s",ipcbus_view_string(ipcbus_view_root(value,len,NULL),NULL)?:"(null)");
+	check(!ipcbus_kproperty_get(firmware_path,"Compatible",value,sizeof(value),&len,&version)&&
+		ipcbus_view_count(ipcbus_view_root(value,len,NULL))==1,
+		"mainline firmware compatible data reaches the device schema");
+	(void)kobject_bus_path(downstream_path,sizeof(downstream_path),"/kernel/device",downstream->id);
+	check(!ipcbus_kproperty_get(downstream_path,"OfPath",value,sizeof(value),&len,&version)&&
+		view_is_string(ipcbus_view_root(value,len,NULL),"/ipcbus-downstream"),
+		"downstream firmware path reaches the device schema");
+	check(!ipcbus_kproperty_get(downstream_path,"Compatible",value,sizeof(value),&len,&version)&&
+		ipcbus_view_count(ipcbus_view_root(value,len,NULL))==1,
+		"downstream firmware compatible data reaches the device schema");
+	check(identity_capabilities(downstream_path,true),
+		"downstream firmware identity reaches the same device schema");
+	check(!ipcbus_kproperty_get(child_path,"Devnodes",value,sizeof(value),&len,&version)&&
+		!ipcbus_view_count(ipcbus_view_root(value,len,NULL)),
+		"a device without registered nodes publishes an empty devnode inventory");
+	check(!property_int(child_path,"Generation",&generation)&&generation>=1,
+		"device generation is published");
+	(void)kobject_bus_path(driver,sizeof(driver),"/kernel/driver",object_driver.id);
+	check(!ipcbus_kproperty_get(driver,"DevicePaths",value,sizeof(value),&len,&version),
+		"read driver device paths");
+	if(len){
+		char expected[5][IPCBUS_PATH_MAX];
+		bool seen[5]={0};
+		(void)kobject_bus_path(expected[0],sizeof(expected[0]),"/kernel/device",parent->id);
+		(void)kobject_bus_path(expected[1],sizeof(expected[1]),"/kernel/device",child->id);
+		(void)kobject_bus_path(expected[2],sizeof(expected[2]),"/kernel/device",collision->id);
+		(void)kobject_bus_path(expected[3],sizeof(expected[3]),"/kernel/device",firmware->id);
+		(void)kobject_bus_path(expected[4],sizeof(expected[4]),"/kernel/device",downstream->id);
+		ipcbus_view paths=ipcbus_view_root(value,len,NULL);
+		for(size_t i=0;i<ipcbus_view_count(paths);i++){
+			const char*at=ipcbus_view_string(ipcbus_view_at(paths,i),NULL);
+			for(size_t j=0;at&&j<ARRAY_SIZE(seen);j++)if(!strcmp(at,expected[j]))seen[j]=true;
+		}
+		check(seen[0]&&seen[1]&&seen[2]&&seen[3]&&seen[4],
+			"driver publication exposes every associated device path");
+	}
+	check(!ipcbus_kproperty_get(driver,"Instance",value,sizeof(value),&len,&version)&&
+		ipcbus_view_int(ipcbus_view_root(value,len,NULL),&driver_instance)&&driver_instance>=1,
+		"driver instance is published");
+	check(identity_capabilities(driver,false),"driver capabilities describe public discovery state");
+	int device_page_result=device_page_walk(&device_stale,&page_entries,&page_pages);
+	if(device_page_result)
+		log_error("device ListPage walk failed: %d, entries %zu, pages %zu",
+			device_page_result,page_entries,page_pages);
+	check(!device_page_result&&device_stale.set&&page_entries>4&&page_pages>1,
+		"device ListPage is bounded, path-ordered and includes instances");
+	check(!driver_page_walk(&stale,&page_entries,&page_pages)&&stale.set&&page_entries>4&&
+		page_pages>1,"driver ListPage is bounded, ordered and continues with a cursor");
+	removes_before=object_removes;
+	check(device_operate(child_path,child_instance+1000,"unbind",false)==ESTALE&&
+		object_removes==removes_before,"Operate rejects a stale device instance");
+	check(device_operate(child_path,child_instance,"unbind",true)==EINVAL&&
+		object_removes==removes_before,"Operate rejects unknown request keys");
+	check(device_operate(child_path,0,"unbind",false)==EINVAL&&device_operate(child_path,child_instance,"invalid",false)==EINVAL,
+		"Operate validates required arguments and actions");
+	int unbind_result=device_operate(child_path,child_instance,"unbind",false);
+	device_bus_flush();
+	check(!unbind_result&&object_removes==removes_before+1,
+		"Operate unbind uses the existing remove path");
+	check(!property_int(child_path,"Generation",&old_generation)&&old_generation>generation,
+		"Operate unbind uses the existing remove path and advances generation");
+	check(!ipcbus_kproperty_get(child_path,"Links",value,sizeof(value),&len,&version)&&
+		ipcbus_view_is_null(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"driver"))&&
+		!property_int(child_path,"Instance",&old_instance)&&old_instance==child_instance,
+		"unbind preserves identity and clears only the driver link");
+	static char page_path[IPCBUS_PATH_MAX];
+	page_path[0]=0;
+	check(device_page(7,&device_stale,page_path,&(identity_page){0})==EAGAIN,
+		"a device cursor is rejected after device relations change");
+	page_path[0]=0;
+	check(driver_page(7,&stale,page_path,&(identity_page){0})==EAGAIN,
+		"a driver cursor is rejected after device relations change");
+	probes_before=object_probes;
+	int bind_result=device_operate(child_path,child_instance,"bind",false);
+	device_bus_flush();
+	const char*linked_driver=NULL;
+	check(!bind_result&&object_probes==probes_before+1&&
+		!ipcbus_kproperty_get(child_path,"Links",value,sizeof(value),&len,&version)&&
+		(linked_driver=ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"driver"),NULL))&&
+		!strcmp(linked_driver,"/kernel/driver/ipcbus-object"),
+		"Operate bind restores the canonical driver link through the probe path");
+	check(!property_int(child_path,"Instance",&old_instance)&&old_instance==child_instance&&
+		!property_int(child_path,"Generation",&generation)&&generation>old_generation,
+		"rebind keeps instance and path while advancing generation");
+	completion reader_entered,reader_release,reader_expired;
+	completion_init(&reader_entered,"identity-read-entered");
+	completion_init(&reader_release,"identity-read-release");
+	completion_init(&reader_expired,"identity-read-expired");
+	identity_read_race read={.path=child_path};
+	completion_init(&read.done,"identity-read-done");
+	device_bus_test_hold_reader(child->id,&reader_entered,&reader_release,&reader_expired);
+	task*reader=task_create_kernel_ex("identity-read",identity_read_worker,&read,TASK_PRIORITY_DEFAULT,false);
+	bool reader_started=reader&&!task_start(reader);
+	check(reader_started&&!wait_for_completion_timeout(&reader_entered,1000),
+		"hold a device reader across rebind");
+	int race_unbind=reader_started?device_operate(child_path,child_instance,"unbind",false):-EIO;
+	int race_bind=reader_started?device_operate(child_path,child_instance,"bind",false):-EIO;
+	if(reader_started)complete_all(&reader_release);
+	if(reader_started)task_join(reader,NULL);
+	else if(reader)task_free(reader);
+	device_bus_test_hold_reader(NULL,NULL,NULL,NULL);
+	device_bus_flush();
+	check(reader_started&&!race_unbind&&!race_bind&&!read.result&&read.len,
+		"rebind drains a reader without changing its canonical identity");
+	check(!ipcbus_kproperty_get(child_path,"Links",old_links,sizeof(old_links),&old_links_len,&version),
+		"capture an immutable links snapshot");
+	completion remove_entered,remove_release,remove_expired;
+	completion_init(&remove_entered,"identity-remove-read-entered");
+	completion_init(&remove_release,"identity-remove-read-release");
+	completion_init(&remove_expired,"identity-remove-read-expired");
+	identity_read_race remove_read={.path=child_path};
+	completion_init(&remove_read.done,"identity-remove-read-done");
+	identity_remove_race removal={.dev=child};
+	completion_init(&removal.started,"identity-remove-started");
+	completion_init(&removal.done,"identity-remove-done");
+	device_bus_test_hold_reader(child->id,&remove_entered,&remove_release,&remove_expired);
+	reader=task_create_kernel_ex("identity-remove-read",identity_read_worker,&remove_read,
+		TASK_PRIORITY_DEFAULT,false);
+	reader_started=reader&&!task_start(reader);
+	check(reader_started&&!wait_for_completion_timeout(&remove_entered,1000),
+		"hold a device reader across removal");
+	task*remover=task_create_kernel_ex("identity-remove",identity_remove_worker,&removal,
+		TASK_PRIORITY_DEFAULT,false);
+	bool remover_started=remover&&!task_start(remover);
+	if(remover_started)wait_for_completion(&removal.started);
+	if(reader_started)complete_all(&remove_release);
+	if(reader_started)task_join(reader,NULL);
+	else if(reader)task_free(reader);
+	if(remover_started)task_join(remover,NULL);
+	else if(remover)task_free(remover);
+	device_bus_test_hold_reader(NULL,NULL,NULL,NULL);
+	if(remover_started&&!removal.result)free(child);
+	else object_device_free(child);
+	child=NULL;
+	device_bus_flush();
+	check(reader_started&&remover_started&&!removal.result&&
+		(!remove_read.result||remove_read.result==ENODEV),
+		"removal drains a reader before releasing the device identity");
+	(void)kobject_bus_path(path,sizeof(path),"/kernel/device",parent->id);
+	check(!ipcbus_kproperty_get(path,"Links",value,sizeof(value),&len,&version)&&
+		!view_has_string(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"children"),child_path),
+		"removal updates the parent's canonical child links");
+	check(!ipcbus_kproperty_get(driver,"DevicePaths",value,sizeof(value),&len,&version)&&
+		!view_has_string(ipcbus_view_root(value,len,NULL),child_path),
+		"removal updates driver path discovery");
+	check(ipcbus_kproperty_get(child_path,"Instance",value,sizeof(value),&len,&version),
+		"removal unregisters the device leaf");
+	check(old_links_len&&ipcbus_view_type(ipcbus_view_root(old_links,old_links_len,NULL))==IPCBUS_TYPE_MAP,
+		"a returned links snapshot survives device teardown");
+	child=object_device("dev_child",parent);
+	if(!check(child,"recreate a device with the reused ID")){
+		check(false,"a reused ID receives a new boot-local instance");
+		goto out;
+	}
+	device_bus_flush();
+	int instance_read=ipcbus_kproperty_get(child_path,"Instance",value,sizeof(value),&len,&version);
+	if(instance_read||!ipcbus_view_int(ipcbus_view_root(value,len,NULL),&generation))
+		log_error("reused instance read failed: %d, len %zu",instance_read,len);
+	check(!instance_read&&ipcbus_view_int(ipcbus_view_root(value,len,NULL),&generation)&&
+		generation>old_instance,
+		"a reused ID receives a new boot-local instance");
+	device_bus_flush();
+	check(!property_int("/kernel/device","Generation",&device_root_after)&&
+		device_root_after>device_root_before&&!property_int("/kernel/driver","Generation",&driver_root_after)&&
+		driver_root_after>driver_root_before,"root generations track registry changes");
+out:
+	object_device_free(duplicate);
+	object_device_free(downstream);
+	object_device_free(firmware);
+	object_device_free(collision);
+	object_device_free(child);
+	object_device_free(parent);
+	device_bus_flush();
+}
+
+static int ipcbus_device_selftest(void){
+	passed=failed=0;
+	device_identity_tests();
+	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_device,"ipcbus-device","IPCBUS generic device identity",ipcbus_device_selftest,SELFTEST_DEFAULT);
