@@ -36,12 +36,14 @@
 #include <kernel/task/fd.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/time/timer.h>
 #include <kernel/uapi/fastrpc.h>
 #include <platform.h>
 
 #define FASTRPC_CHAR_MAJOR 246U
 #define FASTRPC_TIMEOUT_MS 10000U
+#define FASTRPC_REAP_GRACE_MS (2U * FASTRPC_TIMEOUT_MS)
 #define FASTRPC_MAX_DMA_BUFFS 64U
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
@@ -69,9 +71,11 @@ struct fastrpc_context {
 	size_t nscalars;
 	uint64_t id;
 	completion done;
+	delayed_work reaper;
 	int32_t remote_result;
 	bool completed;
 	bool timed_out;
+	bool dying;
 	bool payload_pool;
 };
 
@@ -118,6 +122,7 @@ struct fastrpc_user {
 		int fd;
 	} dma[FASTRPC_MAX_DMA_BUFFS];
 	size_t dma_count;
+	unsigned int refs;
 	int32_t client_id;
 	unsigned int process_domain;
 	bool attached;
@@ -125,6 +130,35 @@ struct fastrpc_user {
 
 static spinlock fastrpc_lock = spinlock_initiator;
 static fastrpc_channel *fastrpc_channels;
+
+static void fastrpc_channel_get(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+
+	channel->refs++;
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+}
+
+static void fastrpc_user_get(fastrpc_user *user)
+{
+	uint64_t flags = spinlock_lock_irqsave(&user->channel->lock);
+
+	user->refs++;
+	spinlock_unlock_irqrestore(&user->channel->lock, flags);
+}
+
+static void fastrpc_user_put(fastrpc_user *user)
+{
+	fastrpc_channel *channel = user->channel;
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+	bool free_user = !--user->refs;
+
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (!free_user)
+		return;
+	free(user);
+	fastrpc_channel_put(channel);
+}
 
 static bool
 fastrpc_string_value(const char *value, int length, const char *expected)
@@ -1063,16 +1097,22 @@ static int fastrpc_context_add(fastrpc_context *context)
 	return 0;
 }
 
-static void fastrpc_context_remove(fastrpc_context *context)
+static bool fastrpc_context_claim(fastrpc_context *context)
 {
 	fastrpc_channel *channel = context->channel;
 	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
 	unsigned int slot = fastrpc_context_slot(context->id);
 
+	if (context->dying) {
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return false;
+	}
+	context->dying = true;
 	if (slot < ARRAY_SIZE(channel->contexts) &&
 	    channel->contexts[slot] == context)
 		channel->contexts[slot] = NULL;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return true;
 }
 
 static int fastrpc_attach_iommu(fastrpc_channel *channel)
@@ -1107,9 +1147,13 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 
 static void fastrpc_context_free(fastrpc_context *context)
 {
+	fastrpc_user *user;
+
 	if (!context)
 		return;
-	fastrpc_context_remove(context);
+	if (!fastrpc_context_claim(context))
+		return;
+	(void)cancel_delayed_work_sync(&context->reaper);
 	if (context->payload && context->payload_pool)
 		(void)gen_pool_free(context->channel->pool.gen,
 				    (uintptr_t)context->payload,
@@ -1121,24 +1165,61 @@ static void fastrpc_context_free(fastrpc_context *context)
 				  context->payload_dma);
 	free(context->pages);
 	free(context->buffers);
+	user = context->user;
 	free(context);
+	if (user)
+		fastrpc_user_put(user);
 }
 
-static void fastrpc_reap_completed(fastrpc_channel *channel)
+static void fastrpc_context_reap(work_struct *work)
 {
-	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
-	fastrpc_context *completed[FASTRPC_CTX_MAX];
-	size_t count = 0;
+	fastrpc_context *context = container_of(to_delayed_work(work),
+						fastrpc_context, reaper);
+	fastrpc_channel *channel = context->channel;
 
-	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++) {
-		fastrpc_context *context = channel->contexts[i];
+	fastrpc_channel_get(channel);
+	(void)mutex_lock_uninterruptible(&channel->tx_lock);
+	fastrpc_context_free(context);
+	mutex_unlock(&channel->tx_lock);
+	fastrpc_channel_put(channel);
+}
 
-		if (context && context->timed_out && context->completed)
-			completed[count++] = context;
+int fastrpc_test_context_lifetime(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	fastrpc_context *context = zalloc(sizeof(*context));
+	int r = 0;
+
+	if (!channel || !user || !context) {
+		free(context);
+		free(user);
+		free(channel);
+		return ENOMEM;
 	}
-	spinlock_unlock_irqrestore(&channel->lock, flags);
-	for (size_t i = 0; i < count; i++)
-		fastrpc_context_free(completed[i]);
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-lifecycle");
+	channel->refs = 2;
+	user->channel = channel;
+	user->refs = 1;
+	mutex_init(&user->dma_lock, "qcom-fastrpc-lifecycle-dma");
+	context->channel = channel;
+	context->user = user;
+	fastrpc_user_get(user);
+	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+	context->id = fastrpc_context_id(1, 1, 0);
+	context->timed_out = true;
+	channel->contexts[1] = context;
+	fastrpc_user_put(user);
+	if (user->refs != 1)
+		r = EBUSY;
+	context->remote_result = 17;
+	context->completed = true;
+	fastrpc_context_reap(&context->reaper.work);
+	if (channel->contexts[1] || channel->refs != 1)
+		r = EBUSY;
+	fastrpc_channel_put(channel);
+	return r;
 }
 
 static size_t fastrpc_metadata_size(size_t scalars)
@@ -1200,6 +1281,8 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		return ENOMEM;
 	context->channel = channel;
 	context->user = user;
+	fastrpc_user_get(user);
+	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
 	context->nscalars = nscalars;
 	context->buffers = calloc(nscalars, sizeof(*context->buffers));
 	if (!context->buffers)
@@ -1213,10 +1296,12 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		}
 		if (!args[i].length)
 			continue;
-		if (!kernel &&
-		    (r = fastrpc_user_buffer_check(args[i].ptr, args[i].length,
-						   args[i].fd)))
-			goto fail;
+		if (!kernel) {
+			r = fastrpc_user_buffer_check(args[i].ptr, args[i].length,
+						      args[i].fd);
+			if (r)
+				goto fail;
+		}
 		count = (args[i].length + PAGE_SIZE - 1U) / PAGE_SIZE;
 		if (unlikely(args[i].length > FASTRPC_MAX_BUFFER_SIZE ||
 			     count > FASTRPC_MAX_PAGES - pages ||
@@ -1368,6 +1453,7 @@ static int fastrpc_send_context(fastrpc_context *context,
 	if (r) {
 		/* The DSP may still access the payload after the wait fails. */
 		context->timed_out = true;
+		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
 	}
 	return r;
 }
@@ -1393,7 +1479,6 @@ static int fastrpc_invoke(fastrpc_user *user,
 		mutex_unlock(&channel->tx_lock);
 		return ENOTCONN;
 	}
-	fastrpc_reap_completed(channel);
 	r = fastrpc_prepare_context(user, kernel, scalars, args, &context);
 	if (!r) {
 		mem_barrier();
@@ -1403,7 +1488,7 @@ static int fastrpc_invoke(fastrpc_user *user,
 			r = fastrpc_copy_outputs(context, kernel, mm);
 		if (!r)
 			r = fastrpc_remote_status(context->remote_result);
-		if (context->completed || !context->timed_out)
+		if (!context->timed_out)
 			fastrpc_context_free(context);
 	}
 	mutex_unlock(&channel->tx_lock);
@@ -1514,6 +1599,7 @@ static int fastrpc_device_open(file *fo, void *data)
 		return ENOMEM;
 	}
 	user->channel = channel;
+	user->refs = 1;
 	user->client_id = (int32_t)__atomic_add_fetch(
 	    &channel->next_client, 1, __ATOMIC_RELAXED);
 	mutex_init(&user->dma_lock, "qcom-fastrpc-dma");
@@ -1540,11 +1626,9 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 static int fastrpc_device_close(file *fo)
 {
 	fastrpc_user *user = fo ? fo->private : NULL;
-	fastrpc_channel *channel;
 
 	if (!user)
 		return 0;
-	channel = user->channel;
 	fastrpc_init_release(user);
 	(void)mutex_lock_uninterruptible(&user->dma_lock);
 	for (size_t i = 0; i < user->dma_count; i++)
@@ -1552,8 +1636,7 @@ static int fastrpc_device_close(file *fo)
 	user->dma_count = 0;
 	mutex_unlock(&user->dma_lock);
 	fo->private = NULL;
-	free(user);
-	fastrpc_channel_put(channel);
+	fastrpc_user_put(user);
 	return 0;
 }
 
@@ -1843,6 +1926,7 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	channel->removing = true;
 	channel->rpdev = NULL;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
+	mutex_unlock(&channel->tx_lock);
 	fastrpc_context *pending[FASTRPC_CTX_MAX];
 	size_t count = 0;
 
@@ -1853,7 +1937,6 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	for (size_t i = 0; i < count; i++)
 		fastrpc_context_free(pending[i]);
-	mutex_unlock(&channel->tx_lock);
 	fastrpc_channel_put(channel);
 }
 
