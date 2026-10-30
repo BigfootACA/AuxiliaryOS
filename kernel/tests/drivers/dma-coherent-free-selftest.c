@@ -419,8 +419,10 @@ static int coherent_cache_aliases(struct coherent_test *test)
 		mm_mem_free(seeds[i]);
 		seeds[i] = NULL;
 	}
-	test->size = PAGE_SIZE;
 	for (unsigned int i = 0; i < 8; i++) {
+		test->size = i & 2U ? PAGE_SIZE + 257U : PAGE_SIZE;
+		size_t mapped_size = round_up(test->size, PAGE_SIZE);
+
 		test->cpu = i & 1U ?
 			dma_alloc_noncontiguous(test->consumer_dev, test->size, &test->dma) :
 			dma_alloc_coherent(test->consumer_dev, test->size, &test->dma);
@@ -441,17 +443,29 @@ static int coherent_cache_aliases(struct coherent_test *test)
 
 		dma_buffer_put(view);
 		require(test, uncached, "allocation registry confirms the returned NC view");
-		for (unsigned int j = 0; j < ARRAY_SIZE(physical); j++)
-			if (phys == physical[j]) {
-				reused++;
-				break;
-			}
-		for (unsigned int j = 0; j < test->size; j++)
+		bool zeroed = true;
+
+		for (size_t j = 0; j < mapped_size; j++)
+			if (((volatile uint8_t *)test->cpu)[j])
+				zeroed = false;
+		require(test, zeroed, "coherent allocation zeros every page including padding");
+		for (size_t j = 0; j < mapped_size; j++)
 			((uint8_t *)test->cpu)[j] = (uint8_t)(j * 37U + i * 19U);
-		cache_wb_inv_data(backing, test->size);
+		for (size_t offset = 0; offset < mapped_size; offset += PAGE_SIZE) {
+			phys = iommu_iova_to_phys_device(test->consumer_dev, test->dma + offset);
+			backing = (void *)mm_phys_to_virt(phys);
+			require(test, phys != UINT64_MAX && backing,
+				"every coherent backing page has a cached linear alias");
+			for (unsigned int j = 0; j < ARRAY_SIZE(physical); j++)
+				if (phys == physical[j]) {
+					reused++;
+					break;
+				}
+			cache_wb_inv_data(backing, PAGE_SIZE);
+		}
 		bool intact = true;
 
-		for (unsigned int j = 0; j < test->size; j++)
+		for (size_t j = 0; j < mapped_size; j++)
 			if (((volatile uint8_t *)test->cpu)[j] != (uint8_t)(j * 37U + i * 19U)) {
 				intact = false;
 				break;
