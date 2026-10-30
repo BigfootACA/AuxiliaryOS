@@ -11,6 +11,9 @@
 #include<sys/stat.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/signal.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/cgroup.h>
+#include<kernel/ns/nsproxy.h>
 
 #define CGROUP2_SUPER_MAGIC 0x63677270
 #define CGROUP_DIR_MODE 0755
@@ -83,11 +86,25 @@ static cg_handle*handle_of(file*fo){
 }
 
 static int cg_mount(filesystem*fs,file*root){
-	(void)fs;
-	spinlock_lock(&cgroup_lock);
-	cgroup_get_locked(&cgroup_root);
-	spinlock_unlock(&cgroup_lock);
-	return attach(root,&cgroup_root,CG_DIR);
+	cgroup_namespace*ns;
+	cgroup*cg;
+	if(!fs->userdata){
+		ns=cgroup_ns_current();
+		cg=cgroup_ns_root(ns);
+		ns_put(ns?&ns->ns:NULL);
+		if(!cg)cg=cgroup_root_get();
+		fs->userdata=cg;
+	}
+	cg=cgroup_get(fs->userdata);
+	if(!cg)return ENOMEM;
+	return attach(root,cg,CG_DIR);
+}
+
+static int cg_umount(filesystem*fs){
+	cgroup*root=fs->userdata;
+	fs->userdata=NULL;
+	cgroup_put(root);
+	return 0;
 }
 
 static int kind_of(const char*name){
@@ -339,6 +356,7 @@ static fs_driver cgroup2_driver={
 	.name="cgroup2",
 	.sign=CGROUP2_SUPER_MAGIC,
 	.fs_mount=cg_mount,
+	.fs_umount=cg_umount,
 	.fs_statfs=cg_statfs,
 	.fs_open=cg_open,
 	.fs_create=cg_create,

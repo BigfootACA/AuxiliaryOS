@@ -445,19 +445,23 @@ cgroup*cgroup_get(cgroup*cg){
 
 int cgroup_task_path(task*t,char*buf,size_t len){
 	cgroup_namespace*ns;
-	nsproxy*proxy;
+	nsproxy*proxy,*reader=NULL;
+	task*cur=task_current();
 	cgroup*root,*cg;
 	int r;
 	if(!t||!buf||!len)return EINVAL;
-	spinlock_lock(&t->context_lock);
-	proxy=nsproxy_get(t->nsproxy);
-	spinlock_unlock(&t->context_lock);
+	if(cur){
+		spinlock_lock(&cur->context_lock);
+		proxy=nsproxy_get(cur->nsproxy);
+		spinlock_unlock(&cur->context_lock);
+	}else proxy=NULL;
+	reader=proxy;
 	ns=proxy&&proxy->ns[NS_CGROUP]?
 		container_of(proxy->ns[NS_CGROUP],cgroup_namespace,ns):NULL;
 	root=ns&&ns->root?ns->root:&cgroup_root;
 	cg=cgroup_task_get(t);
 	r=cgroup_relative_path(root,cg,buf,len);
 	cgroup_put(cg);
-	nsproxy_put(proxy);
+	nsproxy_put(reader);
 	return r;
 }

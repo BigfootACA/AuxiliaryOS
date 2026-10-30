@@ -69,16 +69,35 @@ cgroup*cgroup_ns_root(cgroup_namespace*ns){
 
 int cgroup_relative_path(cgroup*root,cgroup*cg,char*buf,size_t len){
 	char here[FILE_PATH_MAX],base[FILE_PATH_MAX];
-	size_t base_len;
+	const char*b,*h;
+	size_t used=0;
 	int r;
 	if(!root||!cg||!buf||!len)RET(EINVAL);
 	if((r=cgroup_path(root,base,sizeof(base)))!=0)return r;
 	if((r=cgroup_path(cg,here,sizeof(here)))!=0)return r;
-	base_len=strlen(base);
-	if(base_len==1&&base[0]=='/')strlcpy(buf,here,len);
-	else if(!strcmp(base,here))strlcpy(buf,"/",len);
-	else if(!strncmp(here,base,base_len)&&here[base_len]=='/')
-		strlcpy(buf,here+base_len,len);
-	else RET(ENOENT);
+	if(!strcmp(base,"/"))return strlcpy(buf,here,len)>=len?ENAMETOOLONG:0;
+	if(!strcmp(base,here))return strlcpy(buf,"/",len)>=len?ENAMETOOLONG:0;
+	b=base+1,h=here+1;
+	while(*b&&*h){
+		const char*be=strchrnul(b,'/'),*he=strchrnul(h,'/');
+		size_t bl=(size_t)(be-b),hl=(size_t)(he-h);
+		if(bl!=hl||memcmp(b,h,bl))break;
+		b=*be?be+1:be,h=*he?he+1:he;
+	}
+	while(*b){
+		const char*next=strchrnul(b,'/');
+		if(used+3>=len)RET(ENAMETOOLONG);
+		memcpy(buf+used,"/..",3),used+=3;
+		b=*next?next+1:next;
+	}
+	while(*h){
+		const char*next=strchrnul(h,'/');
+		size_t hl=(size_t)(next-h);
+		if(used+hl+2>len)RET(ENAMETOOLONG);
+		buf[used++]='/',memcpy(buf+used,h,hl),used+=hl;
+		h=*next?next+1:next;
+	}
+	if(!used)buf[used++]='/';
+	buf[used]=0;
 	return 0;
 }

@@ -13,6 +13,7 @@
 #include<stdint.h>
 #include<string.h>
 #include<sys/ioctl.h>
+#include<sys/mount.h>
 #include<sys/shm.h>
 #include<sys/stat.h>
 #include<sys/timerfd.h>
@@ -180,6 +181,9 @@ static int read_file(const char*path,char*buf,size_t len){
 static void test_cgroup_isolation(void){
 	static const char group[]="/sys/fs/cgroup/nscgtest";
 	static const char procs[]="/sys/fs/cgroup/nscgtest/cgroup.procs";
+	static const char mountpoint[]="/run/nscgtest-mnt";
+	static const char hidden[]="/run/nscgtest-mnt/nscgtest";
+	static const char visible[]="/run/nscgtest-mnt/cgroup.controllers";
 	char before[128],after[128];
 	int fd,status;
 	pid_t pid;
@@ -199,11 +203,22 @@ static void test_cgroup_isolation(void){
 	pid=fork();
 	if(pid==0){
 		if(unshare(CLONE_NEWCGROUP))_exit(40);
-		if(read_file("/proc/self/cgroup",after,sizeof(after))) _exit(41);
-		_exit(!strcmp(after,"0::/\n")?0:42);
+		if(read_file("/proc/self/cgroup",after,sizeof(after)))_exit(41);
+		if(strcmp(after,"0::/\n"))_exit(42);
+		if(read_file("/proc/1/cgroup",after,sizeof(after)))_exit(43);
+		if(strcmp(after,"0::/..\n"))_exit(44);
+		if(mkdir(mountpoint,0755)&&errno!=EEXIST)_exit(45);
+		if(mount("cgroup2",mountpoint,"cgroup2",
+			MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL))_exit(46);
+		if(access(hidden,F_OK)==0||errno!=ENOENT)_exit(47);
+		if(access(visible,F_OK))_exit(48);
+		if(umount(mountpoint))_exit(49);
+		rmdir(mountpoint);
+		_exit(0);
 	}
-	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
-		"cgroup: namespace makes its group the relative root");
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"cgroup: namespace roots proc and a new mount");
 	check(read_file("/proc/self/cgroup",after,sizeof(after))==0&&!strcmp(before,after),
 		"cgroup: sibling view is unchanged");
 	if((fd=open("/sys/fs/cgroup/cgroup.procs",O_WRONLY))>=0){
