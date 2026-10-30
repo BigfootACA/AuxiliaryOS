@@ -12,17 +12,21 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/mman.h>
+#include<poll.h>
 #include<sys/stat.h>
+#include<sys/ioctl.h>
 #include<sys/time.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<termios.h>
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 
 #define NR_inotify_init1 26
 #define NR_flock 32
+#define NR_mkdirat 34
 #define NR_linkat 37
 #define NR_truncate 45
 #define NR_fallocate 47
@@ -43,6 +47,8 @@ extern void ktest_check(bool ok,const char*what);
 #define NR_personality 92
 #define NR_getitimer 102
 #define NR_setitimer 103
+#define NR_clock_gettime 113
+#define NR_clock_nanosleep 115
 #define NR_sched_setparam 118
 #define NR_sched_setscheduler 119
 #define NR_sched_getscheduler 120
@@ -61,6 +67,7 @@ extern void ktest_check(bool ok,const char*what);
 #define NR_munlockall 231
 #define NR_mincore 232
 #define NR_madvise 233
+#define NR_mlock2 284
 #define NR_name_to_handle_at 264
 #define NR_syncfs 267
 #define NR_process_vm_readv 270
@@ -77,6 +84,7 @@ extern void ktest_check(bool ok,const char*what);
 #define NR_close_range 436
 #define NR_pidfd_getfd 438
 #define NR_memfd_secret 447
+#define NR_clock_nanosleep_time64 407
 #define NR_prlimit64 261
 
 #define RENAME_NOREPLACE 1
@@ -84,7 +92,27 @@ extern void ktest_check(bool ok,const char*what);
 #define MS_SYNC 4
 #define MCL_CURRENT 1
 #define MCL_FUTURE 2
+#define MCL_ONFAULT 4
 #define MADV_DONTNEED 4
+#define MADV_NORMAL 0
+#define MADV_RANDOM 1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED 3
+#define MADV_FREE 8
+#define MADV_REMOVE 9
+#define MADV_DONTFORK 10
+#define MADV_DOFORK 11
+#define MADV_HUGEPAGE 14
+#define MADV_NOHUGEPAGE 15
+#define MADV_DONTDUMP 16
+#define MADV_DODUMP 17
+#define MADV_WIPEONFORK 18
+#define MADV_KEEPONFORK 19
+#define MADV_COLD 20
+#define MADV_PAGEOUT 21
+#define MADV_POPULATE_READ 22
+#define MADV_POPULATE_WRITE 23
+#define MLOCK_ONFAULT 1
 #define P_PID 1
 #define WEXITED 4
 
@@ -308,7 +336,10 @@ static void file_calls(void){
 
 static void mm_calls(void){
 	char*pages=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	char*lazy,*fresh,*future,*nocow;
 	unsigned char vec[2]={0};
+	pid_t child;
+	int status,ttyfd;
 	check(pages!=MAP_FAILED,"mmap two anonymous pages");
 	pages[0]='x';
 	check(syscall(NR_mincore,(uintn_t)pages,4096,(uintn_t)vec,0,0,0)==0&&
@@ -321,12 +352,153 @@ static void mm_calls(void){
 	check(syscall(NR_mlockall,MCL_CURRENT|MCL_FUTURE,0,0,0,0,0)==0,
 		"mlockall succeeds");
 	check(syscall(NR_munlockall,0,0,0,0,0,0)==0,"munlockall succeeds");
+	ttyfd=open("/dev/console",O_RDONLY);
+	check(ttyfd>=0,"open the console for a tty query");
+	child=fork();
+	if(child==0){
+		int foreground=0;
+		if(setsid()<0)_exit(2);
+		/* Dropping the controlling session must make the tty query fail. */
+		_exit(ioctl(ttyfd,TIOCGPGRP,&foreground)<0&&errno==ENOTTY?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"TIOCGPGRP reports ENOTTY without a controlling session");
+	close(ttyfd);
 	check(syscall(NR_msync,(uintn_t)pages,4096,MS_SYNC,0,0,0)==0,
 		"msync succeeds on a mapped range");
 	check(syscall(NR_madvise,(uintn_t)pages,4096,MADV_DONTNEED,0,0,0)==0,
 		"madvise DONTNEED succeeds");
 	check(pages[0]==0,"MADV_DONTNEED discarded the private page");
 	munmap(pages,2*4096);
+
+	lazy=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	memset(vec,0,sizeof(vec));
+	check(lazy!=MAP_FAILED&&syscall(NR_mincore,(uintn_t)lazy,4096,
+		(uintn_t)vec,0,0,0)==0&&!(vec[0]&1),"a fresh mapping starts unresident");
+	check(syscall(NR_mlock2,(uintn_t)lazy,4096,MLOCK_ONFAULT,0,0,0)==0,
+		"mlock2 accepts MLOCK_ONFAULT");
+	memset(vec,0,sizeof(vec));
+	check(syscall(NR_mincore,(uintn_t)lazy,4096,(uintn_t)vec,0,0,0)==0&&
+		!(vec[0]&1),"MLOCK_ONFAULT does not populate the page");
+	lazy[0]='z';
+	memset(vec,0,sizeof(vec));
+	check(syscall(NR_mincore,(uintn_t)lazy,4096,(uintn_t)vec,0,0,0)==0&&
+		(vec[0]&1),"the on-fault page is resident after it is touched");
+	check(syscall(NR_munlock,(uintn_t)lazy,4096,0,0,0,0)==0,
+		"munlock releases an on-fault lock");
+	munmap(lazy,4096);
+	check(syscall(NR_mlock2,(uintn_t)pages,4096,2,0,0,0)==-EINVAL,
+		"mlock2 rejects unknown flags");
+
+	fresh=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(fresh!=MAP_FAILED&&
+		syscall(NR_mlock2,(uintn_t)fresh,4096,0,0,0,0)==0,
+		"mlock2 without flags succeeds");
+	memset(vec,0,sizeof(vec));
+	check(syscall(NR_mincore,(uintn_t)fresh,4096,(uintn_t)vec,0,0,0)==0&&
+		(vec[0]&1),"plain mlock2 populates the page");
+	syscall(NR_munlock,(uintn_t)fresh,4096,0,0,0,0);
+	munmap(fresh,4096);
+
+	check(syscall(NR_mlockall,MCL_FUTURE,0,0,0,0,0)==0,
+		"mlockall MCL_FUTURE succeeds");
+	future=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	memset(vec,0,sizeof(vec));
+	check(future!=MAP_FAILED&&syscall(NR_mincore,(uintn_t)future,2*4096,
+		(uintn_t)vec,0,0,0)==0&&(vec[0]&1)&&(vec[1]&1),
+		"MCL_FUTURE populates a new mapping at map time");
+	munmap(future,2*4096);
+	check(syscall(NR_mlockall,MCL_FUTURE|MCL_ONFAULT,0,0,0,0,0)==0,
+		"mlockall MCL_FUTURE|MCL_ONFAULT succeeds");
+	future=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	memset(vec,0,sizeof(vec));
+	check(future!=MAP_FAILED&&syscall(NR_mincore,(uintn_t)future,4096,
+		(uintn_t)vec,0,0,0)==0&&!(vec[0]&1),
+		"MCL_ONFAULT leaves a future mapping unpopulated");
+	future[0]='q';
+	memset(vec,0,sizeof(vec));
+	check(syscall(NR_mincore,(uintn_t)future,4096,(uintn_t)vec,0,0,0)==0&&
+		(vec[0]&1),"the future on-fault page becomes resident");
+	munmap(future,4096);
+	check(syscall(NR_munlockall,0,0,0,0,0,0)==0,"munlockall clears MCL_FUTURE");
+
+	lazy=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	lazy[0]='A',lazy[4096]='B';
+	check(syscall(NR_madvise,(uintn_t)lazy,4096,MADV_DONTFORK,0,0,0)==0,
+		"madvise DONTFORK succeeds");
+	child=fork();
+	if(child==0){
+		memset(vec,0,sizeof(vec));
+		_exit(syscall(NR_mincore,(uintn_t)lazy,4096,(uintn_t)vec,0,0,0)==-ENOMEM?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"MADV_DONTFORK removes the region from a child");
+	check(syscall(NR_madvise,(uintn_t)lazy,4096,MADV_DOFORK,0,0,0)==0,
+		"madvise DOFORK succeeds");
+	child=fork();
+	if(child==0)_exit(lazy[0]=='A'?0:1);
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"MADV_DOFORK keeps the region in a child");
+
+	check(syscall(NR_madvise,(uintn_t)lazy,4096,MADV_WIPEONFORK,0,0,0)==0,
+		"madvise WIPEONFORK succeeds");
+	child=fork();
+	if(child==0)_exit(lazy[0]==0?0:1);
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"MADV_WIPEONFORK gives the child a zero-filled page");
+	check(lazy[0]=='A',"the parent keeps its page after WIPEONFORK");
+	check(syscall(NR_madvise,(uintn_t)lazy,4096,MADV_KEEPONFORK,0,0,0)==0,
+		"madvise KEEPONFORK succeeds");
+	child=fork();
+	if(child==0)_exit(lazy[0]=='A'?0:1);
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"MADV_KEEPONFORK keeps the page contents in a child");
+	munmap(lazy,2*4096);
+
+	nocow=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(nocow!=MAP_FAILED&&
+		syscall(NR_madvise,(uintn_t)nocow,4096,MADV_POPULATE_READ,0,0,0)==0,
+		"madvise POPULATE_READ succeeds");
+	memset(vec,0,sizeof(vec));
+	check(syscall(NR_mincore,(uintn_t)nocow,4096,(uintn_t)vec,0,0,0)==0&&
+		(vec[0]&1),"MADV_POPULATE_READ makes the page resident");
+	munmap(nocow,4096);
+	nocow=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(nocow!=MAP_FAILED&&
+		syscall(NR_madvise,(uintn_t)nocow,4096,MADV_HUGEPAGE,0,0,0)==-ENOSYS,
+		"madvise reports no transparent huge pages");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_DONTDUMP,0,0,0)==-ENOSYS,
+		"madvise reports no core-dump support");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_NOHUGEPAGE,0,0,0)==-ENOSYS,
+		"madvise reports no huge page opt-out");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_DODUMP,0,0,0)==-ENOSYS,
+		"madvise reports no core-dump opt-in");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_FREE,0,0,0)==-ENOSYS,
+		"madvise reports no lazy free");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_POPULATE_WRITE,0,0,0)==-ENOSYS,
+		"madvise reports no write population");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_REMOVE,0,0,0)==-EOPNOTSUPP,
+		"madvise reports no hole punch");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_NORMAL,0,0,0)==0,
+		"madvise accepts the normal hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_RANDOM,0,0,0)==0,
+		"madvise accepts the random hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_SEQUENTIAL,0,0,0)==0,
+		"madvise accepts the sequential hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_WILLNEED,0,0,0)==0,
+		"madvise accepts the willneed hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_COLD,0,0,0)==0,
+		"madvise accepts the cold hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,MADV_PAGEOUT,0,0,0)==0,
+		"madvise accepts the pageout hint");
+	check(syscall(NR_madvise,(uintn_t)nocow,4096,999,0,0,0)==-EINVAL,
+		"madvise rejects an unknown advice");
+	munmap(nocow,4096);
 }
 
 static void data_movement_calls(void){
@@ -419,6 +591,7 @@ static void process_calls(void){
 	uint64_t mask=0;
 	char src[8]="hello",dst[8]={0},src2[8]="world",dst2[8]={0};
 	int param=0,fd,pipefd[2],status=0;
+	pid_t child;
 	intn_t r;
 	struct user_rlimit64 limits={0},saved={0};
 
@@ -458,6 +631,46 @@ static void process_calls(void){
 	check(syscall(NR_pidfd_getfd,(uintn_t)fd,0,0,0,0,0)==-EPERM,
 		"pidfd_getfd is denied without a ptrace model");
 	close(fd);
+
+	{
+		int pfd;
+		pid_t pinned,reused;
+		struct pollfd pfdset;
+		child=fork();
+		if(child==0)_exit(5);
+		pinned=child;
+		pfd=(int)syscall(NR_pidfd_open,(uintn_t)pinned,0,0,0,0,0);
+		check(pfd>=0,"pidfd_open names a running child");
+		check(waitpid(pinned,&status,0)==pinned&&WIFEXITED(status)&&
+			WEXITSTATUS(status)==5,"the pidfd target is reaped normally");
+		/*
+		 * The pid may be handed to another process later. The pidfd must
+		 * keep naming the pinned task: it reports the exit and never
+		 * reaches a new owner of the number.
+		 */
+		pfdset=(struct pollfd){.fd=pfd,.events=POLLIN};
+		check(poll(&pfdset,1,0)==1&&(pfdset.revents&POLLIN),
+			"a pidfd stays readable after its target is reaped");
+		check(syscall(NR_pidfd_send_signal,(uintn_t)pfd,SIGTERM,0,0,0,0)==-ESRCH,
+			"a reaped pidfd target reports ESRCH instead of a new task");
+		child=fork();
+		if(child==0){
+			struct timespec ts={1,0};
+			nanosleep(&ts,NULL);
+			_exit(0);
+		}
+		reused=child;
+		check(reused>0&&reused!=pinned,
+			"a fresh process does not inherit the reaped pid");
+		check(syscall(NR_pidfd_send_signal,(uintn_t)pfd,0,0,0,0,0)==-ESRCH&&
+			kill(reused,0)==0,
+			"the stale pidfd cannot reach the new process");
+		kill(reused,SIGTERM);
+		waitpid(reused,&status,0);
+		check(syscall(NR_pidfd_send_signal,(uintn_t)pfd,0,0,0,0,0)==-ESRCH,
+			"the pidfd remains inert for its own lifetime");
+		close(pfd);
+	}
 
 	li=(struct iovec){dst,sizeof(dst)};
 	ri=(struct iovec){src,sizeof(src)};
@@ -505,7 +718,7 @@ static void process_calls(void){
 	check(syscall(NR_prlimit64,0x7fffffffU,0,1,0,0,0)==-ESRCH,
 		"prlimit64 resolves the target before the new limit");
 
-	pid_t child=fork();
+	child=fork();
 	if(child==0)_exit(7);
 	memset(&wi,0,sizeof(wi));
 	check(child>0&&syscall(NR_waitid,P_PID,(uintn_t)child,(uintn_t)&wi,
@@ -532,9 +745,61 @@ static void process_calls(void){
 		"name_to_handle_at reports no file-handle driver");
 }
 
+static void time_calls(void){
+	struct timespec req={0,20000000},abs;
+	intn_t r;
+	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+		(uintn_t)&req,0,0,0)==0,
+		"clock_nanosleep sleeps on the monotonic clock");
+	check(syscall(NR_clock_nanosleep_time64,CLOCK_MONOTONIC,0,
+		(uintn_t)&req,0,0,0)==0,
+		"clock_nanosleep_time64 sleeps on the monotonic clock");
+	r=syscall(NR_clock_gettime,CLOCK_MONOTONIC,(uintn_t)&abs,0,0,0);
+	abs.tv_nsec+=10000000;
+	if(abs.tv_nsec>=1000000000L)abs.tv_sec++,abs.tv_nsec-=1000000000L;
+	check(r==0&&syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,TIMER_ABSTIME,
+		(uintn_t)&abs,0,0,0)==0,
+		"clock_nanosleep accepts an absolute deadline");
+	req.tv_sec=0,req.tv_nsec=0;
+	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+		(uintn_t)&req,0,0,0)==0,
+		"clock_nanosleep returns immediately for a zero delay");
+	check(syscall(NR_clock_nanosleep,42,0,(uintn_t)&req,0,0,0)==-EINVAL,
+		"clock_nanosleep rejects an unknown clock");
+	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,2,
+		(uintn_t)&req,0,0,0)==-EINVAL,
+		"clock_nanosleep rejects unknown flags");
+}
+
+static void static_linux_binary(void){
+	pid_t child=fork();
+	int status=0;
+	if(child==0){
+		char *const argv[]={"/usr/bin/linux-static-tls",NULL};
+		extern char **environ;
+		execve(argv[0],argv,environ);
+		_exit(127);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"a static glibc program starts with PT_TLS and AT_RANDOM");
+}
+
 void test_syscall_linux(void){
 	mkdir(DIR_,0755);
+	static_linux_binary();
 	file_calls();
+	check(syscall(NR_mkdirat,(uintn_t)(intn_t)AT_FDCWD,
+		(uintn_t)(DIR_"/slash/"),0755)==0,
+		"mkdirat accepts a trailing slash");
+	check(syscall(NR_mkdirat,(uintn_t)(intn_t)AT_FDCWD,
+		(uintn_t)(DIR_"/slash/"),0755)==-EEXIST,
+		"mkdirat reports EEXIST for an existing trailing-slash path");
+	rmdir(DIR_"/slash");
+	check(syscall(NR_mkdirat,(uintn_t)(intn_t)AT_FDCWD,
+		(uintn_t)"/",0755)==-EEXIST,
+		"mkdirat reports EEXIST for the root");
+	time_calls();
 	check(access("/",F_OK)==0&&access("/lib/ld.so",F_OK)==0,
 		"the root survives the file calls");
 	mm_calls();
