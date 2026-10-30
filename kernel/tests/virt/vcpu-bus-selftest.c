@@ -14,6 +14,7 @@
 #include<kernel/task/eventfd.h>
 #include<kernel/task/task-api.h>
 #include<aux/ipcbus-virt.h>
+#include<aux/virt-guest.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -21,12 +22,18 @@
 
 #define RP_BUDGET 10000U
 #define RP_WAIT_MS 2000ULL
+#define RP_RAM_BASE 0x40000000ULL
+#define RP_RAM_SIZE (2U<<20)
+#define RP_DTB_ADDRESS (RP_RAM_BASE+0x100000)
+#define RP_DTB_SIZE 0x1000U
 
 static unsigned passed,failed;
 static uint64_t request_words[64];
 static uint64_t reply_words[128];
 static uint64_t value_words[1024];
 static size_t last_reply_len;
+/* A proxied provider does not take a run budget; a bounded one requires it. */
+static uint32_t run_budget=RP_BUDGET;
 
 static bool check(bool ok,const char*message){
 	if(ok)passed++;
@@ -135,9 +142,45 @@ static void rp_release(run_page*rp){
 	memset(rp,0,sizeof(*rp));
 }
 
+/* Stage bytes in guest RAM through the public method, as a VMM does. */
+static int write_guest(run_page*rp,uint64_t address,const void*bytes,size_t size){
+	ipcbus_writer w;
+	shmem_kmapping*mapping=NULL;
+	file*memfd=NULL;
+	const void*data;
+	void*target;
+	size_t len,reply_len;
+	int status=0,r;
+	if((r=shmem_file_create("virt-run-page",size,FILE_READ|FILE_WRITE,&memfd)))return r;
+	shmem_allow_sealing(memfd);
+	if((r=shmem_add_seals(memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW)))goto out;
+	if((r=shmem_kmap(memfd,0,size,true,&mapping,&target)))goto out;
+	memcpy(target,bytes,size);
+	shmem_kunmap(mapping);
+	mapping=NULL;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,(int64_t)address);
+	ipcbus_write_key(&w,"data");ipcbus_write_shm(&w,1,0,size,false);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r){
+		file*own[2]={rp->cap,memfd};
+		r=ipcbus_kconn_call_files(rp->conn,rp->path,"MemoryWrite",data,len,own,2,
+			reply_words,sizeof(reply_words),&reply_len,&status,1000);
+	}
+	ipcbus_writer_fini(&w);
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(memfd)file_unref(memfd);
+	return r?:status;
+}
+
 /* A fresh VM with cpus CPUs configured, memory allocated and CPU 0 made. */
 static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 	ipcbus_khandle handle[3]={{0}};
+	uint8_t*dtb;
 	size_t count=0;
 	int status=0;
 	memset(rp,0,sizeof(*rp));
@@ -153,8 +196,8 @@ static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 		ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
 		ipcbus_write_key(&w,"cpus");ipcbus_write_int(&w,cpus);
 		ipcbus_write_key(&w,"memory-model");ipcbus_write_string(&w,"host");
-		ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,0x40000000);
-		ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,2<<20);
+		ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,(int64_t)RP_RAM_BASE);
+		ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,RP_RAM_SIZE);
 		ipcbus_write_key(&w,"shared-base");ipcbus_write_int(&w,0);
 		ipcbus_write_key(&w,"shared-size");ipcbus_write_int(&w,0);
 		ipcbus_write_key(&w,"ipa-bits");ipcbus_write_int(&w,40);
@@ -173,6 +216,13 @@ static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 			sizeof(reply_words),&reply_len,&status);
 		if(r||status)return false;
 	}
+	/* Boot validates the device tree whenever the provider can start an
+	 * image, so leave a well-formed one in the guest's RAM. */
+	if(!(dtb=malloc(RP_DTB_SIZE)))return false;
+	status=aux_virt_guest_fdt(dtb,RP_DTB_SIZE,RP_RAM_BASE,RP_RAM_SIZE,cpus)||
+		write_guest(rp,RP_DTB_ADDRESS,dtb,RP_DTB_SIZE);
+	free(dtb);
+	if(status)return false;
 	if(call_cpu(rp,"CreateCPU",extra_cpu,handle,3,&count,&status)||status)return false;
 	{
 		const char*path=ipcbus_view_string(ipcbus_view_get(
@@ -258,7 +308,7 @@ static void abi_test(void){
 		ipcbus_writer_fini(&w);
 	}
 	/* The sequence, not the wake count, decides: a request runs once. */
-	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,RP_BUDGET,0,&reason,&error)&&
+	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,run_budget,0,&reason,&error)&&
 		reason==AUX_VIRT_RUN_REASON_ERROR&&error==EBUSY,
 		"a run before Boot answers a host error");
 	rp_release(&rp);
@@ -266,15 +316,16 @@ static void abi_test(void){
 
 /* Requests the kernel must refuse from its own copy of what it published. */
 static void validation_test(void){
-	static const struct{
+	const struct{
 		uint32_t operation,flags,budget;
 		int error;
 		const char*what;
 	}cases[]={
-		{9,0,RP_BUDGET,EINVAL,"an unknown operation"},
-		{AUX_VIRT_RUN_RUN,2,RP_BUDGET,EINVAL,"an unknown request flag"},
-		{AUX_VIRT_RUN_RUN,0,0,EINVAL,"no budget on a bounded run"},
-		{AUX_VIRT_RUN_COMPLETE_MMIO,0,RP_BUDGET,EINVAL,"a completion with nothing pending"},
+		{9,0,run_budget,EINVAL,"an unknown operation"},
+		{AUX_VIRT_RUN_RUN,2,run_budget,EINVAL,"an unknown request flag"},
+		{AUX_VIRT_RUN_RUN,0,run_budget?0:RP_BUDGET,EINVAL,
+			run_budget?"no budget on a bounded run":"a budget on a proxied run"},
+		{AUX_VIRT_RUN_COMPLETE_MMIO,0,run_budget,EINVAL,"a completion with nothing pending"},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
 		run_page rp;
@@ -292,7 +343,7 @@ static void validation_test(void){
 		uint32_t reason=0,error=0;
 		if(!check(rp_setup(&rp,"reserved",1),"set up the reserved-field VM"))return;
 		__atomic_store_n(&rp.page->reserved3[4],7ULL,__ATOMIC_RELAXED);
-		check(request(&rp,1,AUX_VIRT_RUN_RUN,0,RP_BUDGET,0,&reason,&error)&&
+		check(request(&rp,1,AUX_VIRT_RUN_RUN,0,run_budget,0,&reason,&error)&&
 			reason==AUX_VIRT_RUN_REASON_ERROR&&error==EINVAL,
 			"a nonzero reserved field answers EINVAL");
 		check(__atomic_load_n(&rp.page->state,__ATOMIC_ACQUIRE)==AUX_VIRT_RUN_STATE_STOPPED,
@@ -307,7 +358,7 @@ static void sequence_test(void){
 	uint32_t reason=0,error=0;
 	if(!check(rp_setup(&rp,"sequence",1),"set up the sequence VM"))return;
 	__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
-	__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+	__atomic_store_n(&rp.page->budget_us,run_budget,__ATOMIC_RELAXED);
 	__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
 	kick(&rp);
 	kick(&rp);
@@ -344,16 +395,16 @@ static void cancel_test(void){
 		"an idle CPU acknowledges a cancellation");
 	check(__atomic_load_n(&rp.page->state,__ATOMIC_ACQUIRE)==AUX_VIRT_RUN_STATE_STOPPED,
 		"a cancelled CPU reports stopped");
-	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,RP_BUDGET,0,&reason,&error)&&
+	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,run_budget,0,&reason,&error)&&
 		reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
 		"a run after cancellation is refused");
 	rp_release(&rp);
 }
 
 static int extra_boot(ipcbus_writer*w){
-	ipcbus_write_key(w,"entry");ipcbus_write_int(w,0x40000000);
-	ipcbus_write_key(w,"dtb-address");ipcbus_write_int(w,0x40100000);
-	ipcbus_write_key(w,"dtb-size");ipcbus_write_int(w,0x1000);
+	ipcbus_write_key(w,"entry");ipcbus_write_int(w,(int64_t)RP_RAM_BASE);
+	ipcbus_write_key(w,"dtb-address");ipcbus_write_int(w,(int64_t)RP_DTB_ADDRESS);
+	ipcbus_write_key(w,"dtb-size");ipcbus_write_int(w,RP_DTB_SIZE);
 	return 0;
 }
 
@@ -382,7 +433,7 @@ static void boot_test(void){
 	check(call(rp.conn,rp.path,"Boot",rp.cap,extra_boot,reply_words,
 		sizeof(reply_words),&reply_len,&status)==0&&status==-EBUSY,
 		"a second Boot is refused");
-	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,RP_BUDGET,epoch-1,&reason,&error)&&
+	check(request(&rp,1,AUX_VIRT_RUN_RUN,0,run_budget,epoch-1,&reason,&error)&&
 		reason==AUX_VIRT_RUN_REASON_ERROR&&error==ESTALE,
 		"a stale epoch cannot start the CPU");
 	check(call(rp.conn,rp.path,"Stop",rp.cap,extra_stop,reply_words,
@@ -401,7 +452,7 @@ static void wrap_test(void){
 	if(check(!virt_bus_test_cpu_last_seq(rp.path,0,UINT64_MAX),
 		"place the worker at the last sequence")){
 		__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
-		__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->budget_us,run_budget,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->request_seq,0ULL,__ATOMIC_RELEASE);
 		kick(&rp);
 		check(wait_complete(&rp,0,RP_WAIT_MS),"a wrapped request is answered");
@@ -424,7 +475,7 @@ static void completion_shape_test(void){
 		"mark a 4-byte access pending")){
 		__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_COMPLETE_MMIO,
 			__ATOMIC_RELAXED);
-		__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->budget_us,run_budget,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->expected_epoch,0ULL,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->width,1,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
@@ -465,10 +516,10 @@ static void stop_fence_test(void){
 			(status==0||status==-ETIMEDOUT),"Stop completes or times out");
 		check(timer_read_milliseconds()-start<500,"Stop respects its timeout");
 	}
-	check(request(&rp,11,AUX_VIRT_RUN_RUN,0,RP_BUDGET,(uint64_t)epoch,
+	check(request(&rp,11,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
 		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
 		"a stopped CPU refuses a new run");
-	check(request(&rp,12,AUX_VIRT_RUN_RUN,0,RP_BUDGET,(uint64_t)epoch,
+	check(request(&rp,12,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
 		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
 		"the stopped worker keeps answering later requests");
 	rp_release(&rp);
@@ -488,7 +539,7 @@ static int teardown_race_worker(void*data){
 	__atomic_store_n(&page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
 	__atomic_store_n(&page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
 		__ATOMIC_RELAXED);
-	__atomic_store_n(&page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+	__atomic_store_n(&page->budget_us,run_budget,__ATOMIC_RELAXED);
 	__atomic_store_n(&page->request_seq,1ULL,__ATOMIC_RELEASE);
 	kick(race->rp);
 	__atomic_store_n(&race->submitted,true,__ATOMIC_RELEASE);
@@ -564,12 +615,25 @@ join:
 	rp_release(&rp);
 }
 
+/* Only a bounded provider takes a per-run time slice. */
+static int prepare_budget(void){
+	size_t len=0;
+	int r=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Platform",value_words,
+		sizeof(value_words),&len,NULL);
+	if(r)return r;
+	ipcbus_view platform=ipcbus_view_root(value_words,len,NULL);
+	const char*model=ipcbus_view_string(ipcbus_view_get(platform,"run-model"),NULL);
+	if(model&&!strcmp(model,"proxy"))run_budget=0;
+	return 0;
+}
+
 static int run_page_selftest(void){
 	/* Run standalone: nothing else has prepared the platform root. */
 	size_t len=0;
 	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
 		sizeof(value_words),&len,NULL);
 	if(prepared)return prepared;
+	if((prepared=prepare_budget()))return prepared;
 	abi_test();
 	validation_test();
 	sequence_test();
