@@ -179,11 +179,25 @@ bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi){
 	return true;
 }
 void adreno_gen6_fault_state(adreno_exec*exec){
+	uint32_t status,opcode,rptr;
+	if(!adreno_read(exec,0x823U,&status)&&(status&BIT(0))&&
+		!adreno_write(exec,0x908U,1U)&&!adreno_read(exec,0x909U,&opcode))
+		log_error("Adreno CP_OPCODE_ERROR status %#x SQE_STAT[1] %#x",status,opcode);
 	const uint32_t regs[]={0x201U,0x210U,0x821U,0x823U,0x824U,
+		AD_CP_RPTR,AD_CP_WPTR,0x928U,0x929U,0x92aU,0x92bU,0x92cU,0x92dU,
 		AD_GMU_INIT_RESULT,AD_GMU_CONFIG,AD_GMU_AO_STATUS,
 		AD_GMU_INTR_INFO,A6_GMU_POWER,AD_GMU_BUSY,0x1cbffU};
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
 		uint32_t value;
 		if(!adreno_read(exec,regs[i],&value))log_error("Adreno fault register %#x = %#x",regs[i],value);
+	}
+	const adreno_mem*ring=&exec->config->ring;
+	unsigned size=ring->size/4U;
+	if(ring->cpu&&size>=16U&&!adreno_read(exec,AD_CP_RPTR,&rptr)&&rptr<size){
+		const volatile uint32_t*words=ring->cpu;
+		for(unsigned i=0;i<16U;i++){
+			unsigned index=(rptr+size-8U+i)%size;
+			log_error("Adreno fault ring %#"FMT_H64" = %#x",ring->iova+index*4U,words[index]);
+		}
 	}
 }

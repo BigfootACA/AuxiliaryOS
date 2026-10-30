@@ -441,7 +441,15 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
 	if(error&&(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
-		if(exec->power_on&&exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
+		if(exec->power_on){
+			if(exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
+			const volatile uint32_t*pm4=commands->cpu;
+			unsigned count=MIN(ends[buffers-1],1024U);
+			log_err("Adreno fault IB %#"FMT_H64" dwords %u dump %u buffers %u",
+				commands->iova,ends[buffers-1],count,buffers);
+			for(unsigned i=0;i<count;i++)
+				log_err("Adreno fault PM4 %#"FMT_H64" = %#x",commands->iova+i*4U,pm4[i]);
+		}
 		(void)shutdown(exec,true);
 	}
 	mutex_unlock(&exec->lock);
