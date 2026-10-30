@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<math.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -207,11 +208,17 @@ int net_json_int(const cJSON*object,const char*key,int fallback,int min,
 int64_t net_json_i64(const cJSON*object,const char*key,int64_t fallback,
 	int64_t min,int64_t max){
 	const cJSON*item=cJSON_GetObjectItemCaseSensitive(object,key);
+	double number;
 	int64_t value;
-	if(!cJSON_IsNumber(item)||item->valuedouble<(double)min||
-	   item->valuedouble>(double)max)return fallback;
-	value=(int64_t)item->valuedouble;
-	return value<min||value>max?fallback:value;
+	if(!cJSON_IsNumber(item))return fallback;
+	number=item->valuedouble;
+	if(!isfinite(number)||number<(double)min||number>(double)max)
+		return fallback;
+	/* INT64_MAX rounds to 2^63, which cannot be converted to int64_t. */
+	if(number < -0x1p63||number >= 0x1p63)return fallback;
+	value=(int64_t)number;
+	if((double)value!=number||value<min||value>max)return fallback;
+	return value;
 }
 
 bool net_json_bool(const cJSON*object,const char*key,bool fallback){

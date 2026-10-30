@@ -29,6 +29,12 @@ static int test_bus_json(void){
 	test_check(&r,!net_bus_to_json(root,&json),"decode a structured value");
 	test_check(&r,net_json_i64(json,"big",0,0,INT64_MAX)==3000000000LL,
 		"preserve integers above INT_MAX");
+	cJSON_AddNumberToObject(json,"above",9223372036854775808.0);
+	test_check(&r,net_json_i64(json,"above",-1,-1,INT64_MAX)==-1,
+		"reject a number rounded to the signed integer boundary");
+	cJSON_AddNumberToObject(json,"fraction",1.5);
+	test_check(&r,net_json_i64(json,"fraction",-1,-1,INT64_MAX)==-1,
+		"reject a fractional integer field");
 	test_check(&r,net_json_int(json,"big",-1,0,INT_MAX)==-1,
 		"reject an integer above the requested range");
 	test_check(&r,!strcmp(net_json_string(json,"blob",""),"01ab"),

@@ -16,6 +16,7 @@
 #define DHCPD_MAX_OPTIONS 64U
 #define DHCPD_PACKET_MAX 4096U
 #define DHCPD_LEASE_INFINITE 0xffffffffU
+#define DHCPD_LEASE_MAX_MS ((uint64_t)UINT32_MAX*1000U)
 
 enum dhcp_message{
 	DHCP_DISCOVER=1,

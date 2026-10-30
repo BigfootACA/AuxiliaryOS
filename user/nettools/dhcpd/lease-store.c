@@ -11,7 +11,6 @@
 
 #define CLIENT_STORE "/var/lib/netd/dhcp/clients"
 #define LEASE_VERSION 2
-#define MAX_LEASE_MS ((uint64_t)UINT32_MAX*1000U)
 
 static int path(char*out,size_t size,const dhcp_client*c){
 	for(const char*p=c->link;*p;p++)
@@ -71,7 +70,7 @@ int dhcp_lease_save(const dhcp_client*c){
 		   c->lease.rebind_ms<=c->lease.renew_ms||
 		   c->lease.expire_ms<=c->lease.rebind_ms)return EINVAL;
 		duration=c->lease.expire_ms-c->lease.acquired_ms;
-		if(duration>MAX_LEASE_MS)return EINVAL;
+		if(duration>DHCPD_LEASE_MAX_MS)return EINVAL;
 	}
 	if(!(json=cJSON_CreateObject()))return ENOMEM;
 	cJSON_AddNumberToObject(json,"version",LEASE_VERSION);
@@ -137,13 +136,16 @@ int dhcp_lease_restore(dhcp_client*c,const char*buffer,size_t length,
 			r=EINVAL;goto out;
 		}
 	}else{
-		duration=net_json_i64(json,"duration_ms",-1,1,MAX_LEASE_MS);
-		renew=net_json_i64(json,"renew_after_ms",-1,1,MAX_LEASE_MS);
-		rebind=net_json_i64(json,"rebind_after_ms",-1,1,MAX_LEASE_MS);
+		duration=net_json_i64(json,"duration_ms",-1,1,
+			DHCPD_LEASE_MAX_MS);
+		renew=net_json_i64(json,"renew_after_ms",-1,1,
+			DHCPD_LEASE_MAX_MS);
+		rebind=net_json_i64(json,"rebind_after_ms",-1,1,
+			DHCPD_LEASE_MAX_MS);
 		if(duration<0||renew<=0||rebind<=renew||duration<=rebind){
 			r=EINVAL;goto out;
 		}
-		elapsed=(uint64_t)wall-(uint64_t)acquired;
+		elapsed=wall-(uint64_t)acquired;
 		if(elapsed>=(uint64_t)duration){r=ESTALE;goto out;}
 		remaining=(uint64_t)duration-elapsed;
 		renew_left=(uint64_t)renew>elapsed?(uint64_t)renew-elapsed:0;

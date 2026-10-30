@@ -530,6 +530,62 @@ static int test_lease_store(void){
 	return (int)r.failed;
 }
 
+static dhcp_client restore_client;
+
+static int restore_times(uint64_t acquired,uint64_t wall,uint64_t now,
+	int64_t duration,int64_t renew,int64_t rebind){
+	char json[512];
+	base_client(&restore_client);
+	strlcpy(restore_client.link,"test0",sizeof(restore_client.link));
+	restore_client.selected_server=0xc0000201U;
+	restore_client.requested=0xc000020aU;
+	restore_client.lease.acquired_ms=1;
+	restore_client.lease.renew_ms=2;
+	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"test0\","
+		"\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"server\":\"192.0.2.1\",\"infinite\":false,"
+		"\"acquired_wall_ms\":%llu,\"duration_ms\":%lld,"
+		"\"renew_after_ms\":%lld,\"rebind_after_ms\":%lld}",
+		(unsigned long long)acquired,(long long)duration,
+		(long long)renew,(long long)rebind);
+	return dhcp_lease_restore(&restore_client,json,strlen(json),wall,now);
+}
+
+static bool restore_untouched(void){
+	return restore_client.selected_server==0xc0000201U&&
+		restore_client.requested==0xc000020aU&&
+		restore_client.lease.acquired_ms==1&&
+		restore_client.lease.renew_ms==2&&
+		!restore_client.lease_valid;
+}
+
+static int test_lease_times(void){
+	struct test_result r={0};
+	test_check(&r,restore_times(2000,1999,1000,1000,500,875)==EINVAL&&
+		restore_untouched(),
+		"discard an acquisition after the wall clock");
+	test_check(&r,restore_times((uint64_t)INT64_MAX-1023,500,500,1000,
+		500,875)==
+		EINVAL&&restore_untouched(),
+		"discard an acquisition across a wall-clock wrap");
+	test_check(&r,restore_times(1,UINT64_MAX,1000,1000,500,875)==ESTALE&&
+		restore_untouched(),
+		"expire a lease whose elapsed time wrapped the clock range");
+	test_check(&r,restore_times(1000,2000,1000,
+		(int64_t)DHCPD_LEASE_MAX_MS+1,500,875)==EINVAL&&
+		restore_untouched(),
+		"reject an overflowing lease duration");
+	test_check(&r,restore_times(1000,2000,1000,1000,
+		(int64_t)DHCPD_LEASE_MAX_MS+1,875)==EINVAL&&
+		restore_untouched(),
+		"reject an overflowing renewal interval");
+	test_check(&r,restore_times(1000,2000,1000,1000,500,
+		(int64_t)DHCPD_LEASE_MAX_MS+1)==EINVAL&&
+		restore_untouched(),
+		"reject an overflowing rebind interval");
+	return (int)r.failed;
+}
+
 static int test_state_timers(void){
 	static dhcpd d;
 	static dhcp_client c;
@@ -707,6 +763,7 @@ int test_dhcp_client(void){
 	failed+=test_malformed();
 	failed+=test_option_overflow();
 	failed+=test_lease_store();
+	failed+=test_lease_times();
 	failed+=test_state_timers();
 	failed+=test_timers();
 	failed+=test_wait_apply();
