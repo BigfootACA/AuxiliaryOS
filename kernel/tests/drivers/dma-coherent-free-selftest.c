@@ -13,6 +13,7 @@
 #include <kernel/mm/memory.h>
 #include <kernel/mm/cache.h>
 #include <kernel/soc/dma.h>
+#include <kernel/soc/dma-buffer.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/task/task-api.h>
@@ -412,7 +413,7 @@ static int coherent_cache_aliases(struct coherent_test *test)
 		seeds[i] = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
 		require(test, seeds[i], "reserve prior cached page owners");
 		physical[i] = mm_virt_to_phys((uintptr_t)seeds[i]);
-		memset(seeds[i], 0x11, 128);
+		memset(seeds[i], 0x11, PAGE_SIZE);
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++) {
 		mm_mem_free(seeds[i]);
@@ -420,8 +421,9 @@ static int coherent_cache_aliases(struct coherent_test *test)
 	}
 	test->size = PAGE_SIZE;
 	for (unsigned int i = 0; i < 8; i++) {
-		test->cpu = dma_alloc_coherent(test->consumer_dev, test->size,
-					       &test->dma);
+		test->cpu = i & 1U ?
+			dma_alloc_noncontiguous(test->consumer_dev, test->size, &test->dma) :
+			dma_alloc_coherent(test->consumer_dev, test->size, &test->dma);
 		require(test, test->cpu,
 			"allocate a native noncacheable coherent view");
 		uint64_t phys = iommu_iova_to_phys_device(test->consumer_dev,
@@ -431,17 +433,26 @@ static int coherent_cache_aliases(struct coherent_test *test)
 		require(test,
 			phys != UINT64_MAX && backing && backing != test->cpu,
 			"actual translated RAM has separate cached and noncacheable views");
+		dma_buffer_view *view = NULL;
+
+		r = dma_buffer_acquire(test->consumer_dev, test->cpu, test->dma,
+				       test->size, &view);
+		bool uncached = !r && view && view->uncached;
+
+		dma_buffer_put(view);
+		require(test, uncached, "allocation registry confirms the returned NC view");
 		for (unsigned int j = 0; j < ARRAY_SIZE(physical); j++)
 			if (phys == physical[j]) {
 				reused++;
 				break;
 			}
-		memset(test->cpu, 0x66, test->size);
+		for (unsigned int j = 0; j < test->size; j++)
+			((uint8_t *)test->cpu)[j] = (uint8_t)(j * 37U + i * 19U);
 		cache_wb_inv_data(backing, test->size);
 		bool intact = true;
 
 		for (unsigned int j = 0; j < test->size; j++)
-			if (((volatile uint8_t *)test->cpu)[j] != 0x66) {
+			if (((volatile uint8_t *)test->cpu)[j] != (uint8_t)(j * 37U + i * 19U)) {
 				intact = false;
 				break;
 			}
