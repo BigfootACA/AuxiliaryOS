@@ -618,6 +618,15 @@ static int test_state_timers(void){
 	dhcp_client_poll(&d,&c,2000);
 	test_check(&r,!strcmp(c.state,"init")&&!c.lease_valid,
 		"withdraw an expired one-second lease");
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.infinite=true;c.lease.address_raw=0xc000020aU;
+	c.lease.prefix=24;c.lease.server_raw=0xc0000201U;
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,UINT64_MAX);
+	test_check(&r,!strcmp(c.state,"bound")&&c.lease_valid&&
+		dhcp_client_next_deadline(&c)==UINT64_MAX,
+		"never renew or rebind an infinite lease");
 	return (int)r.failed;
 }
 

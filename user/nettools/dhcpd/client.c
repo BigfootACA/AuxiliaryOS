@@ -324,7 +324,8 @@ int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now){
 	}
 	if(!strcmp(c->state,"bound")||!strcmp(c->state,"renewing")||
 	   !strcmp(c->state,"rebinding")){
-		if(!c->lease.infinite&&now>=c->lease.expire_ms){
+		if(c->lease.infinite)return 0;
+		if(now>=c->lease.expire_ms){
 			c->lease_valid=false;c->probing=false;c->selected_server=0;
 			c->requested=0;
 			c->apply_lease_id=0;c->apply_deadline=0;
