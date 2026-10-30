@@ -1361,7 +1361,7 @@ static int fastrpc_invoke(fastrpc_user *user,
 			    task_current()->mm : NULL;
 	int r;
 
-	if (!kernel && (handle == FASTRPC_INIT_HANDLE || !user->attached))
+	if (!fastrpc_invoke_allowed(kernel, user->attached, handle))
 		return EPERM;
 	r = mutex_lock_uninterruptible(&channel->tx_lock);
 	if (r)
@@ -1378,17 +1378,55 @@ static int fastrpc_invoke(fastrpc_user *user,
 		mem_barrier();
 		if (!r && context->completed)
 			r = fastrpc_copy_outputs(context, kernel, mm);
-		if (!r) {
-			r = context->remote_result;
-			if (r < 0)
-				r = -r;
-			else if (r > 0)
-				r = EIO;
-		}
+		if (!r)
+			r = fastrpc_remote_status(context->remote_result);
 		if (context->completed || !context->timed_out)
 			fastrpc_context_free(context);
 	}
 	mutex_unlock(&channel->tx_lock);
+	return r;
+}
+
+static int fastrpc_get_dsp_info(fastrpc_user *user, mm_struct *mm,
+				uint64_t value)
+{
+	struct fastrpc_ioctl_capability capability;
+	struct fastrpc_invoke_args args[2];
+	uint32_t *attributes = NULL;
+	uint32_t input_length, output_length;
+	int r;
+
+	if (!mm || mm_copy_from_user(mm, &capability, (uintn_t)value,
+				     sizeof(capability)))
+		return EFAULT;
+	if (capability.attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES)
+		return EOVERFLOW;
+	r = fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,
+				     &input_length, &output_length);
+	if (r)
+		return r;
+	attributes = calloc(FASTRPC_MAX_DSP_ATTRIBUTES, sizeof(*attributes));
+	if (!attributes)
+		return ENOMEM;
+	args[0] = (struct fastrpc_invoke_args){
+	    .ptr = (uintptr_t)&input_length,
+	    .length = sizeof(input_length),
+	    .fd = -1,
+	};
+	args[1] = (struct fastrpc_invoke_args){
+	    .ptr = (uintptr_t)&attributes[1],
+	    .length = output_length,
+	    .fd = -1,
+	};
+	r = fastrpc_invoke(user, true, FASTRPC_DSP_UTILITIES_HANDLE,
+			   FASTRPC_SCALARS(0, 1, 1), args);
+	if (!r) {
+		capability.capability = attributes[capability.attribute_id];
+		if (mm_copy_to_user(mm, (uintn_t)value, &capability,
+				    sizeof(capability)))
+			r = EFAULT;
+	}
+	free(attributes);
 	return r;
 }
 
@@ -1561,11 +1599,13 @@ static int fastrpc_device_ioctl(
 	*result = 0;
 	switch (command) {
 	case FASTRPC_IOCTL_INIT_ATTACH:
-		return fastrpc_init_attach(user, 0);
+		return fastrpc_init_attach(user, FASTRPC_ROOT_PD);
 	case FASTRPC_IOCTL_INIT_ATTACH_SNS:
-		return fastrpc_init_attach(user, 2);
+		return fastrpc_init_attach(user, FASTRPC_SENSORS_PD);
 	case FASTRPC_IOCTL_INVOKE:
 		return fastrpc_user_invoke(user, mm, value);
+	case FASTRPC_IOCTL_GET_DSP_INFO:
+		return fastrpc_get_dsp_info(user, mm, value);
 	case FASTRPC_IOCTL_ALLOC_DMA_BUFF:
 		return fastrpc_alloc_dma(user, mm, value);
 	case FASTRPC_IOCTL_FREE_DMA_BUFF:

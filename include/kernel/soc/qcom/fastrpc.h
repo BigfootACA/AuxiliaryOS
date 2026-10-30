@@ -18,8 +18,13 @@
 #define FASTRPC_INIT_RELEASE_METHOD 1U
 #define FASTRPC_ALIGN 128U
 #define FASTRPC_CTX_MAX 256U
+#define FASTRPC_MAX_DSP_ATTRIBUTES 256U
 #define FASTRPC_MAX_VMIDS 16U
 #define FASTRPC_DSP_PD_NOTIFY_CTX UINT64_C(0xabcdabcd)
+#define FASTRPC_ROOT_PD 0U
+#define FASTRPC_USER_PD 1U
+#define FASTRPC_SENSORS_PD 2U
+#define FASTRPC_DSP_UNSUPPORTED_API ((int32_t)0x80000414U)
 
 #define FASTRPC_SCALARS(method, in, out)                                       \
 	((((method) & 0x1fU) << 24) | (((in) & 0xffU) << 16) |                 \
@@ -145,6 +150,33 @@ static inline uint64_t fastrpc_vmid_mask(const uint32_t *vmids,
 		if (vmids[i] < 64U)
 			mask |= UINT64_C(1) << vmids[i];
 	return mask;
+}
+
+static inline bool fastrpc_invoke_allowed(bool kernel, bool attached,
+					   uint32_t handle)
+{
+	return kernel || (attached && handle != FASTRPC_INIT_HANDLE);
+}
+
+static inline int fastrpc_remote_status(int32_t result)
+{
+	if (result == FASTRPC_DSP_UNSUPPORTED_API)
+		return EOPNOTSUPP;
+	if (result < 0)
+		return -result;
+	return result ? EIO : 0;
+}
+
+static inline int fastrpc_dsp_info_lengths(uint32_t entries,
+					    uint32_t *input_length,
+					    uint32_t *output_length)
+{
+	if (!input_length || !output_length || entries < 2U ||
+	    entries > FASTRPC_MAX_DSP_ATTRIBUTES)
+		return EINVAL;
+	*input_length = sizeof(uint32_t);
+	*output_length = (entries - 1U) * sizeof(uint32_t);
+	return 0;
 }
 
 extern int fastrpc_select_domain(const union of_node *node,

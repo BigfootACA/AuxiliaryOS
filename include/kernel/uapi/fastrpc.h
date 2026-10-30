@@ -24,11 +24,20 @@ struct fastrpc_alloc_dma_buf {
 	uint64_t size;
 };
 
+struct fastrpc_ioctl_capability {
+	uint32_t unused;
+	uint32_t attribute_id;
+	uint32_t capability;
+	uint32_t reserved[4];
+};
+
 #define FASTRPC_IOCTL_ALLOC_DMA_BUFF \
 	_IOWR('R', 1, struct fastrpc_alloc_dma_buf)
 #define FASTRPC_IOCTL_FREE_DMA_BUFF _IOWR('R', 2, uint32_t)
 #define FASTRPC_IOCTL_INVOKE _IOWR('R', 3, struct fastrpc_invoke)
 #define FASTRPC_IOCTL_INIT_ATTACH _IO('R', 4)
 #define FASTRPC_IOCTL_INIT_ATTACH_SNS _IO('R', 8)
+#define FASTRPC_IOCTL_GET_DSP_INFO \
+	_IOWR('R', 13, struct fastrpc_ioctl_capability)
 
 #endif
