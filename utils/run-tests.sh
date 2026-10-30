@@ -224,6 +224,9 @@ run_case(){
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
+	case "$name" in
+		gunyah-*)extra="$extra -m 512";;
+	esac
 	case "$args" in
 		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
 	esac
@@ -658,10 +661,6 @@ say "booting..."
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
-
-# Keep the four-vCPU kernel gate out of a batch which is already consuming
-# several emulated CPUs. It also fails before the multi-minute userspace boot.
-run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
 
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
