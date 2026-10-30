@@ -206,10 +206,11 @@ int test_profile(void){
 	test_check(&r,netd_route_is_default("default")&&
 		netd_route_is_default("0.0.0.0/0")&&
 		netd_route_is_default("::/0")&&
-		!netd_route_is_default("0.0.0.0/1")&&
+		netd_route_is_default("0.0.0.0/1")&&
+		netd_route_is_default("128.0.0.0/1")&&
 		!netd_route_is_default("192.0.2.0/24")&&
 		!netd_route_is_default("defaults")&&!netd_route_is_default(NULL),
-		"recognize every zero-prefix default route");
+		"recognize default routes and their half-space splits");
 	cJSON_Delete(config);
 	printf("nettools profile test: %s\n",r.failed?"failed":"passed");
 	return (int)r.failed;

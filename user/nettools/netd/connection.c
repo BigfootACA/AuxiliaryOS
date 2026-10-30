@@ -72,14 +72,33 @@ bool netd_network_covers(const cJSON*existing,const cJSON*requested){
 }
 
 bool netd_route_is_default(const char*destination){
-	const char*slash,*at;
+	static const uint8_t zero[sizeof(struct in6_addr)]={0};
+	struct in_addr v4;
+	struct in6_addr v6;
+	const char*slash;
+	char address[INET6_ADDRSTRLEN];
+	char*end;
+	size_t length;
+	unsigned long prefix;
 	if(!destination)return false;
 	if(!strcmp(destination,"default"))return true;
 	slash=strchr(destination,'/');
 	if(!slash||!slash[1])return false;
-	for(at=slash+1;*at;at++)if(*at<'0'||*at>'9')return false;
-	for(at=slash+1;*at=='0';at++);
-	return !*at;
+	prefix=strtoul(slash+1,&end,10);
+	if(*end||prefix>1)return false;
+	length=(size_t)(slash-destination);
+	if(!length||length>=sizeof(address))return false;
+	memcpy(address,destination,length);
+	address[length]=0;
+	if(strchr(address,':')){
+		if(inet_pton(AF_INET6,address,&v6)!=1)return false;
+		if(!prefix)return !memcmp(&v6,zero,sizeof(v6));
+		return (v6.s6_addr[0]==0x00||v6.s6_addr[0]==0x80)&&
+			!memcmp(v6.s6_addr+1,zero,sizeof(v6)-1);
+	}
+	if(inet_pton(AF_INET,address,&v4)!=1)return false;
+	if(!prefix)return v4.s_addr==0;
+	return v4.s_addr==0||v4.s_addr==htonl(0x80000000U);
 }
 
 static cJSON*dhcp_client_config(const cJSON*network){

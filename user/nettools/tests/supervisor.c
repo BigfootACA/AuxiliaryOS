@@ -152,12 +152,34 @@ static int test_lease_validation(void){
 	return (int)r.failed;
 }
 
+static int test_route_defaults(void){
+	struct test_result r={0};
+	test_check(&r,netd_route_is_default("default")&&
+		netd_route_is_default("0.0.0.0/0")&&
+		netd_route_is_default("0.0.0.0/1")&&
+		netd_route_is_default("128.0.0.0/1"),
+		"treat IPv4 default splits as default routes");
+	test_check(&r,netd_route_is_default("::/0")&&
+		netd_route_is_default("::/1")&&
+		netd_route_is_default("8000::/1"),
+		"treat IPv6 default splits as default routes");
+	test_check(&r,!netd_route_is_default("192.0.2.0/24")&&
+		!netd_route_is_default("128.0.0.0/2")&&
+		!netd_route_is_default("0.0.0.0/2")&&
+		!netd_route_is_default("1.0.0.0/1")&&
+		!netd_route_is_default("default/0")&&
+		!netd_route_is_default("0.0.0.0/0x"),
+		"keep ordinary and malformed routes out of the default set");
+	return (int)r.failed;
+}
+
 int test_supervisor(void){
 	int failed=0;
 	failed+=test_child_exit();
 	failed+=test_stop_and_ready();
 	failed+=test_event_generation();
 	failed+=test_lease_validation();
+	failed+=test_route_defaults();
 	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
 	return failed;
 }
