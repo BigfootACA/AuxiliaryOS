@@ -289,6 +289,8 @@ static const of_match pmic_arb_of_match[]={
 	{"qcom,spmi-pmic-arb",NULL},
 	{"qcom,x1e80100-spmi-pmic-arb",NULL},
 	{"qcom,glymur-spmi-pmic-arb",NULL},
+	{"qcom,kaanapali-spmi-pmic-arb",NULL},
+	{"qcom,canoe-spmi-pmic-arb",NULL},
 	{NULL,NULL},
 };
 

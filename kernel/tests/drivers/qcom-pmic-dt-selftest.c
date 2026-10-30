@@ -27,7 +27,10 @@ REGISTER_CMDLINE(pmic_dt_fixture_required){
 };
 
 static bool pmic_arb_compatible(fdt tree,int node){
-	static const char*suffixes[]={"spmi-pmic-arb","x1e80100-spmi-pmic-arb","glymur-spmi-pmic-arb"};
+	static const char*suffixes[]={
+		"spmi-pmic-arb","x1e80100-spmi-pmic-arb","glymur-spmi-pmic-arb",
+		"kaanapali-spmi-pmic-arb","canoe-spmi-pmic-arb",
+	};
 	for(int index=0;;index++){
 		const char*item=fdt_stringlist_get(tree,node,"compatible",index,NULL);
 		if(!item)break;
@@ -289,6 +292,13 @@ static int qcom_pmic_dt_tree_selftest(void){
 		fdt_setprop_u32(tree,peripheral,"reg",0x800)
 	){r=EINVAL;goto out;}
 	check(!validate_dtb(tree,"valid synthetic fixture"));
+	check(fdt_setprop_string(tree,arb,"compatible",
+				 "qcom,canoe-spmi-pmic-arb")==0&&
+		!validate_dtb(tree,"canoe arbiter"));
+	check(fdt_setprop_string(tree,arb,"compatible",
+				 "qcom,kaanapali-spmi-pmic-arb")==0&&
+		!validate_dtb(tree,"kaanapali arbiter"));
+	check(fdt_setprop_string(tree,arb,"compatible","qcom,spmi-pmic-arb")==0);
 
 	check(fdt_setprop_u32(tree,arb,"#address-cells",3)==0&&
 		validate_dtb(tree,"wrong address cells")==EINVAL);
