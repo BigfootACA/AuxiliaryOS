@@ -14,16 +14,28 @@
 #include<libfdt.h>
 #include<stdint.h>
 #include<readable.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 
+void kernel_fdt_import_cmdline(fdt tree){
+	int chosen,len;
+	if(!tree||cmdline_get_length())return;
+	chosen=fdt_path_offset(tree,"/chosen");
+	if(chosen<0)return;
+	for(int i=0;i<fdt_stringlist_count(tree,chosen,"bootargs");i++){
+		const char*str=fdt_stringlist_get(tree,chosen,"bootargs",i,&len);
+		if(str)cmdline_append(str,len);
+	}
+}
+
 void kernel_check_fdt(void){
 	char buff[32];
 	const char*str;
-	int ret,len,i;
+	int ret,len;
 	if(!fdt_virt_address&&fdt_phy_address){
 		uintn_t phys=(uintn_t)fdt_phy_address;
 		uintn_t base=round_down(phys,PAGE_SIZE);
@@ -49,8 +61,5 @@ void kernel_check_fdt(void){
 	PANIC_IF(ret<0,"No root node found: %s",fdt_strerror(ret));
 	if((str=fdt_stringlist_get(fdt_virt_address,ret,"model",0,&len)))
 		log_info("Machine model: %*s",len,str);
-	if((ret=fdt_path_offset(fdt_virt_address,"/chosen"))>0)
-		for(i=0;i<fdt_stringlist_count(fdt_virt_address,ret,"bootargs");i++)
-			if((str=fdt_stringlist_get(fdt_virt_address,ret,"bootargs",i,&len)))
-				cmdline_append(str,len);
+	kernel_fdt_import_cmdline(fdt_virt_address);
 }

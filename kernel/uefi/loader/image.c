@@ -106,7 +106,7 @@ bool uefi_loader_parse_image(
 	){
 		if(ret[0]){
 			log_info("Command line from load options: %s",ret);
-			cmdline_append(ret,0);
+			cmdline_set(ret,0);
 		}
 		free(ret);
 	}

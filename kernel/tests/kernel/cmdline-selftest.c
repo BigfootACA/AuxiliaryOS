@@ -7,6 +7,8 @@
 #include<stdbool.h>
 #include<string.h>
 #include<value.h>
+#include<libfdt.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/tests/selftest.h>
 
@@ -76,6 +78,32 @@ static int cmdline_value_selftest(void)
 	return 0;
 }
 
+static int cmdline_fdt_selftest(void){
+	char storage[512],original[sizeof(storage)];
+	fdt tree=storage;
+	const char*options="init=/usr/bin/esysmgr usb_gadget_functions=adb loglevel=6";
+	const char*stale="init=/init usb_gadget_functions=rndis loglevel=8";
+	int chosen;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EINVAL;
+	chosen=fdt_add_subnode(tree,0,"chosen");
+	if(chosen<0||fdt_setprop_string(tree,chosen,"bootargs",stale))return EINVAL;
+	memcpy(original,storage,sizeof(storage));
+	cmdline_set(options,0);
+	kernel_fdt_import_cmdline(tree);
+	if(strcmp(cmdline_get(),options)||memcmp(original,storage,sizeof(storage)))return EIO;
+	cmdline_set(NULL,0);
+	kernel_fdt_import_cmdline(tree);
+	if(strcmp(cmdline_get(),stale))return EIO;
+	cmdline_set("",0);
+	kernel_fdt_import_cmdline(tree);
+	if(strcmp(cmdline_get(),stale))return EIO;
+	if(fdt_delprop(tree,chosen,"bootargs"))return EINVAL;
+	cmdline_set(NULL,0);
+	kernel_fdt_import_cmdline(tree);
+	if(cmdline_get_length())return EIO;
+	return 0;
+}
+
 static int cmdline_selftest(void){
 	static char saved[CMDLINE_SELFTEST_BUFFER_SIZE];
 	static char oversized[CMDLINE_SELFTEST_BUFFER_SIZE+128U];
@@ -98,6 +126,7 @@ static int cmdline_selftest(void){
 
 	if (!r)
 		r = cmdline_value_selftest();
+	if(!r)r=cmdline_fdt_selftest();
 	cmdline_set(saved,strlen(saved));
 	return r;
 }

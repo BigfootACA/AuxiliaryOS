@@ -6,6 +6,7 @@
 extern "C"{
 #endif
 extern void kernel_check_fdt(void);
+extern void kernel_fdt_import_cmdline(fdt tree);
 extern void kernel_main(void);
 extern bool kernel_boot_completed(void);
 extern void boot_serial_init(void);
