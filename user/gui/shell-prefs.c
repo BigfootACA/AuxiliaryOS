@@ -350,7 +350,7 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 	unsigned seen=0;
 	int bus,r=-1,saved;
 	if((bus=ipcbus_create())<0)return -1;
-	if(conf_get(bus,SHELL_PREFS_CONFIG_PATH,&value)<0){
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CONFIG_PATH,&value)<0){
 		if(errno==ENOENT){shell_prefs_init(prefs);r=0;}
 		goto done;
 	}
@@ -495,7 +495,7 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0)
 		goto done;
 	if((bus=ipcbus_create())<0)goto done;
-	r=conf_set_tree(bus,SHELL_PREFS_CONFIG_PATH,value);
+	r=conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CONFIG_PATH,value);
 	saved=errno;
 	ipcbus_destroy(bus);
 	errno=saved;
@@ -507,7 +507,7 @@ done:
 }
 
 int shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata){
-	return conf_watch(bus,callback,userdata);
+	return conf_watch(bus,CONF_NAMESPACE_SYSTEM,callback,userdata);
 }
 
 bool shell_prefs_changed(const ipcbus_message*message){

@@ -157,7 +157,7 @@ static bool set_mode(int bus,const char*path,mode_t mode){
 	ipcbus_value*args=ipcbus_value_map();
 	bool ok=args&&ipcbus_value_set(args,"path",ipcbus_value_string(path))==0&&
 		ipcbus_value_set(args,"value",ipcbus_value_int(mode))==0&&
-		conf_request(bus,"SetMode",args,NULL)==0;
+		conf_request(bus,"SetMode",args,CONF_NAMESPACE_SYSTEM,NULL)==0;
 	ipcbus_value_free(args);
 	return ok;
 }
@@ -188,7 +188,7 @@ static void test_secret(int bus){
 		strlen(secret_canary))==0&&
 		conf_secret_access(bus,secret_user_path,1001,1001,0600,NULL,0)==0,
 		"seed a secret owned by the non-root test account");
-	check(conf_set(bus,"/confmgr-selftest/message",ipcbus_value_string("visible"))==0,
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest/message",ipcbus_value_string("visible"))==0,
 		"seed ordinary configuration beside secrets");
 	check(set_mode(bus,"/confmgr-selftest",0755)&&
 		set_mode(bus,"/confmgr-selftest/message",0644),
@@ -210,7 +210,7 @@ static void test_secret(int bus){
 		"a secret path cannot be an import destination");
 	check(confmgr_model_import(&model,bus,"/confmgr-selftest/token/child","json","{}")<0&&
 		errno==EACCES,"a path below a secret cannot be an import destination");
-	check(conf_export(bus,"/","json",&exported)==0,"export the whole configuration");
+	check(conf_export(bus,CONF_NAMESPACE_SYSTEM,"/","json",&exported)==0,"export the whole configuration");
 	json=ipcbus_value_as_string(exported,NULL);
 	check(json&&!strstr(json,secret_canary),"whole-tree export contains no secret value");
 	ipcbus_value_free(exported);
@@ -285,9 +285,9 @@ static void test_bus(int bus){
 	size_t length;
 	check(bus>=0,"connect to confd");
 	if(bus<0)return;
-	(void)conf_delete(bus,"/confmgr-selftest");
+	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest");
 	value=ipcbus_value_string("old");
-	check(conf_set(bus,"/confmgr-selftest/message",value)==0,"seed a string value");
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest/message",value)==0,"seed a string value");
 	ipcbus_value_free(value);
 	confmgr_model_init(&model);
 	check(confmgr_model_load(&model,bus)==0,"load the configuration tree");

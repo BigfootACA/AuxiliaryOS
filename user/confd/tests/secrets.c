@@ -128,7 +128,7 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 		conf_secret_status(bus,&error)==0&&error==ENOENT,"missing secret key leaves an explicit failure state");
 	check(conf_secret_get(bus,SECRET_PATH,&buffer)<0&&errno==ENOENT&&!buffer.data,
 		"closed secret store never falls back to ordinary configuration");
-	sub=conf_watch(bus,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
+	sub=conf_watch(bus,CONF_NAMESPACE_SYSTEM,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
 	(void)conf_secret_set(bus,SECRET_PATH,CONF_SECRET_OPAQUE,canary,strlen(canary));
 	ipcbus_poll(bus,0);
 	check(sub>=0&&mon>=0&&!notices&&!monitored,"failed secret requests leak no notifications or monitor copies");
@@ -144,14 +144,14 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 		ipcbus_value*legacy=ipcbus_value_string("9be3e0a3");
 		shell_prefs prefs;
 		bool pending=false;
-		check(conf_set(bus,"/desktop/shell/lock_pin_hash",legacy)<0&&
+		check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",legacy)<0&&
 			conf_secret_migration_pending(bus,&pending)==0&&pending&&
 			shell_prefs_load(&prefs,NULL)==0&&prefs.lock_enabled&&!strcmp(prefs.lock_pin_hash,"stored"),
 			"failed credential migration keeps the desktop locked and publishes no hash");
 		ipcbus_value_free(legacy);
 		return;
 	}
-	sub=conf_watch(bus,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
+	sub=conf_watch(bus,CONF_NAMESPACE_SYSTEM,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
 	check(sub>=0&&mon>=0,"observe ordinary changes and secret bus monitoring");
 	check(conf_secret_set(bus,SECRET_PATH,CONF_SECRET_OPAQUE,canary,strlen(canary))==0&&get(bus,SECRET_PATH,canary),
 		"opaque secrets round trip through the wiping client buffer");
@@ -167,10 +167,10 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	check(peer(1004,1002,1),"actual group peer reads its permitted entry");
 	check(peer(1003,1003,2),"named reader can read opaque and verify passwords without reading hashes");
 	check(peer(1005,1005,3),"unlisted peer cannot claim root credentials or change ACLs");
-	check(conf_get(bus,SECRET_PATH,&v)<0&&errno==ENOENT&&conf_list(bus,"/",&v)==0&&
+	check(conf_get(bus,CONF_NAMESPACE_SYSTEM,SECRET_PATH,&v)<0&&errno==ENOENT&&conf_list(bus,CONF_NAMESPACE_SYSTEM,"/",&v)==0&&
 		!ipcbus_value_get(v,"wifi"),"ordinary Get and List cannot reach secrets");
 	ipcbus_value_free(v);v=NULL;
-	check(conf_export(bus,"/","json",&v)==0&&!strstr(ipcbus_value_as_string(v,NULL),canary)&&
+	check(conf_export(bus,CONF_NAMESPACE_SYSTEM,"/","json",&v)==0&&!strstr(ipcbus_value_as_string(v,NULL),canary)&&
 		!strstr(ipcbus_value_as_string(v,NULL),password),"ordinary dump and export omit secret values");
 	ipcbus_value_free(v);v=NULL;
 	ipcbus_result listing={0};

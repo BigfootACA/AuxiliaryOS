@@ -56,33 +56,20 @@ extern int conf_secret_verify(int bus,const char*path,const char*password,bool*m
 extern int conf_secret_import_pin(int bus,const char*hash);
 
 /* Access and SetGroup use the caller's uid and primary gid from ipcbus.
- * Supplementary groups are not carried by the bus credentials. */
-extern int conf_get(int bus,const char*path,ipcbus_value**value);
-extern int conf_set(int bus,const char*path,const ipcbus_value*value);
+ * Supplementary groups are not carried by the bus credentials. A NULL or
+ * empty namespace asks for the one derived from those credentials. */
+extern int conf_get(int bus,const char*ns,const char*path,ipcbus_value**value);
+extern int conf_set(int bus,const char*ns,const char*path,const ipcbus_value*value);
 /* Maps become directories only in an explicit tree update. */
-extern int conf_set_tree(int bus,const char*path,const ipcbus_value*value);
-extern int conf_request(int bus,const char*method,const ipcbus_value*args,ipcbus_value**out);
-/* Legacy calls select the system namespace. A NULL or empty ns asks for the
- * namespace derived from the caller's credentials; a non-empty one selects
- * that namespace explicitly and overrides any ns entry in args. */
-extern int conf_request_ns(int bus,const char*method,const ipcbus_value*args,const char*ns,ipcbus_value**out);
-extern int conf_delete(int bus,const char*path);
-extern int conf_list(int bus,const char*path,ipcbus_value**value);
-extern int conf_save(int bus,const char*path,const char*format);
-extern int conf_load(int bus,const char*path,const char*format,bool defaults);
-extern int conf_export(int bus,const char*path,const char*format,ipcbus_value**text);
-extern int conf_import(int bus,const char*path,const char*format,const char*text);
-extern int conf_watch(int bus,ipcbus_event_cb callback,void*userdata);
-extern int conf_get_ns(int bus,const char*ns,const char*path,ipcbus_value**value);
-extern int conf_set_ns(int bus,const char*ns,const char*path,const ipcbus_value*value);
-extern int conf_set_tree_ns(int bus,const char*ns,const char*path,const ipcbus_value*value);
-extern int conf_delete_ns(int bus,const char*ns,const char*path);
-extern int conf_list_ns(int bus,const char*ns,const char*path,ipcbus_value**value);
-extern int conf_save_ns(int bus,const char*ns,const char*path,const char*format);
-extern int conf_load_ns(int bus,const char*ns,const char*path,const char*format,bool defaults);
-extern int conf_export_ns(int bus,const char*ns,const char*path,const char*format,ipcbus_value**text);
-extern int conf_import_ns(int bus,const char*ns,const char*path,const char*format,const char*text);
-extern int conf_watch_ns(int bus,const char*ns,ipcbus_event_cb callback,void*userdata);
+extern int conf_set_tree(int bus,const char*ns,const char*path,const ipcbus_value*value);
+extern int conf_request(int bus,const char*method,const ipcbus_value*args,const char*ns,ipcbus_value**out);
+extern int conf_delete(int bus,const char*ns,const char*path);
+extern int conf_list(int bus,const char*ns,const char*path,ipcbus_value**value);
+extern int conf_save(int bus,const char*ns,const char*path,const char*format);
+extern int conf_load(int bus,const char*ns,const char*path,const char*format,bool defaults);
+extern int conf_export(int bus,const char*ns,const char*path,const char*format,ipcbus_value**text);
+extern int conf_import(int bus,const char*ns,const char*path,const char*format,const char*text);
+extern int conf_watch(int bus,const char*ns,ipcbus_event_cb callback,void*userdata);
 extern int conf_namespace_list(int bus,ipcbus_value**namespaces);
 extern int conf_namespace_info(int bus,const char*name,ipcbus_value**info);
 extern int conf_namespace_current(int bus,ipcbus_value**info);
@@ -94,5 +81,4 @@ extern int conf_namespace_delete(int bus,const char*name);
 extern int conf_namespace_set_readonly(int bus,const char*name,bool readonly);
 /* UP, LOST and HANGUP require a fresh read too. */
 extern bool conf_changed(const ipcbus_message*message,const char*prefix);
-extern bool conf_changed_ns(const ipcbus_message*message,const char*ns,const char*prefix);
 #endif

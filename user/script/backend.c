@@ -480,17 +480,17 @@ static int bus_call_async(script*s,script_value*a,size_t argc,script_value*r){
 static int config_get(script*s,script_value*a,size_t argc,script_value*r){
 	(void)argc;
 	if(bus_open(s)<0)return -1;
-	return conf_get(s->bus,text(a),&r->value);
+	return conf_get(s->bus,CONF_NAMESPACE_SYSTEM,text(a),&r->value);
 }
 static int config_set(script*s,script_value*a,size_t argc,script_value*r){
 	(void)argc;(void)r;
 	if(bus_open(s)<0)return -1;
-	return conf_set(s->bus,text(a),a[1].value);
+	return conf_set(s->bus,CONF_NAMESPACE_SYSTEM,text(a),a[1].value);
 }
 static int config_delete(script*s,script_value*a,size_t argc,script_value*r){
 	(void)argc;(void)r;
 	if(bus_open(s)<0)return -1;
-	return conf_delete(s->bus,text(a));
+	return conf_delete(s->bus,CONF_NAMESPACE_SYSTEM,text(a));
 }
 
 #ifdef SCRIPT_TEST

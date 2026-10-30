@@ -147,7 +147,7 @@ static int load_directory(confmgr_model*model,int bus,confmgr_node*parent){
 	ipcbus_value*list=NULL;
 	int saved=0;
 	if(parent->depth>=CONFMGR_DEPTH_MAX){errno=E2BIG;return -1;}
-	if(conf_list(bus,parent->path,&list)<0)return -1;
+	if(conf_list(bus,CONF_NAMESPACE_SYSTEM,parent->path,&list)<0)return -1;
 	for(size_t i=0;i<ipcbus_value_count(list);i++){
 		const char*name=ipcbus_value_key_at(list,i);
 		const ipcbus_value*listed=name?ipcbus_value_get(list,name):NULL;
@@ -166,7 +166,7 @@ static int load_directory(confmgr_model*model,int bus,confmgr_node*parent){
 			errno=saved;
 		}else{
 			ipcbus_value*value=NULL;
-			if(conf_get(bus,path,&value)<0)node->unavailable=true;
+			if(conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&value)<0)node->unavailable=true;
 			else{
 				node->value=value;
 				node->kind=value_kind(node->value);
@@ -660,10 +660,10 @@ int confmgr_model_set_value(confmgr_model*model,int bus,const char*path,
 	if(kind!=node->kind){errno=EINVAL;return -1;}
 	if(kind==CONFMGR_LIST){
 		if(json_preflight(text,kind)<0)return -1;
-		r=conf_import(bus,path,"json",text);
+		r=conf_import(bus,CONF_NAMESPACE_SYSTEM,path,"json",text);
 	}else{
 		if(confmgr_value_from_text(kind,text,&value)<0)return -1;
-		r=conf_set(bus,path,value);ipcbus_value_free(value);
+		r=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,value);ipcbus_value_free(value);
 	}
 	return r<0?-1:reload(model,bus);
 }
@@ -673,10 +673,10 @@ static int set_new_value(int bus,const char*path,confmgr_kind kind,const char*te
 	int r;
 	if(kind==CONFMGR_LIST){
 		if(json_preflight(text,kind)<0)return -1;
-		return conf_import(bus,path,"json",text);
+		return conf_import(bus,CONF_NAMESPACE_SYSTEM,path,"json",text);
 	}
 	if(confmgr_value_from_text(kind,text,&value)<0)return -1;
-	r=conf_set(bus,path,value);ipcbus_value_free(value);
+	r=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,value);ipcbus_value_free(value);
 	return r;
 }
 
@@ -703,7 +703,7 @@ int confmgr_model_delete(confmgr_model*model,int bus,const char*path){
 	if(!node){errno=ENOENT;return -1;}
 	if(node->secret){errno=EACCES;return -1;}
 	if(!strcmp(path,"/")){errno=EBUSY;return -1;}
-	r=conf_delete(bus,path);
+	r=conf_delete(bus,CONF_NAMESPACE_SYSTEM,path);
 	return r<0?-1:reload(model,bus);
 }
 
@@ -719,7 +719,7 @@ int confmgr_model_export(confmgr_model*model,int bus,const char*path,
 	node=confmgr_model_node(model,path);
 	if(!node){errno=ENOENT;return -1;}
 	if(node->secret){errno=EACCES;return -1;}
-	if(conf_export(bus,path,format,&value)<0)return -1;
+	if(conf_export(bus,CONF_NAMESPACE_SYSTEM,path,format,&value)<0)return -1;
 	string=ipcbus_value_as_string(value,&length);
 	if(!string||!(*text=malloc(length+1U))){errno=errno?:EPROTO;ipcbus_value_free(value);return -1;}
 	memcpy(*text,string,length);(*text)[length]=0;
@@ -760,7 +760,7 @@ int confmgr_model_import(confmgr_model*model,int bus,const char*path,
 		ipcbus_value_set(args,"format",ipcbus_value_string(format))<0||
 		ipcbus_value_set(args,"data",ipcbus_value_string(text))<0||
 		ipcbus_value_set(args,"tree",ipcbus_value_bool(true))<0)goto done;
-	if(conf_request(bus,"Import",args,&reply)<0)goto done;
+	if(conf_request(bus,"Import",args,CONF_NAMESPACE_SYSTEM,&reply)<0)goto done;
 	r=reload(model,bus);
 done:
 	saved=errno;ipcbus_value_free(reply);ipcbus_value_free(args);errno=saved;

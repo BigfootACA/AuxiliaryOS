@@ -172,7 +172,7 @@ static int connect_bus(void){
 		return -1;
 	}
 	confmgr.bus=bus;
-	if(conf_watch(bus,changed,&confmgr)<0&&!confmgr.status[0])
+	if(conf_watch(bus,CONF_NAMESPACE_SYSTEM,changed,&confmgr)<0&&!confmgr.status[0])
 		set_status(_("Live updates unavailable"),errno);
 	return 0;
 }
@@ -724,8 +724,8 @@ static void file_commit(lv_event_t*event){
 	(void)event;
 	if(!path[0])error=EINVAL;
 	else if(connect_bus()<0)error=errno?:EIO;
-	else if(load?conf_load(confmgr.bus,path,NULL,false)<0:
-		conf_save(confmgr.bus,path,NULL)<0)error=errno?:EIO;
+	else if(load?conf_load(confmgr.bus,CONF_NAMESPACE_SYSTEM,path,NULL,false)<0:
+		conf_save(confmgr.bus,CONF_NAMESPACE_SYSTEM,path,NULL)<0)error=errno?:EIO;
 	if(error){
 		dialog_help_error(load?_("Load file failed"):_("Flush failed"),error);
 		return;

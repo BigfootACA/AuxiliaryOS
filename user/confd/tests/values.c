@@ -63,15 +63,15 @@ static void roundtrip(int bus,const char*name,ipcbus_value*value,void(*check)(bo
 		check(ok&&same(value,copy),label);
 		ipcbus_value_free(copy);copy=NULL;
 	}
-	ok=conf_set(bus,path,value)==0&&conf_get(bus,path,&copy)==0&&same(value,copy);
+	ok=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,value)==0&&conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&copy)==0&&same(value,copy);
 	snprintf(label,sizeof(label),"%s: Set/Get preserves type and bytes",name);
 	check(ok,label);
 	ipcbus_value_free(copy);copy=NULL;
 	const char*formats[]={"json","yaml"};
 	for(size_t i=0;i<2;i++){
-		ok=conf_export(bus,path,formats[i],&text)==0&&
-			conf_import(bus,VALUE_ROOT "/copy",formats[i],ipcbus_value_as_string(text,NULL))==0&&
-			conf_get(bus,VALUE_ROOT "/copy",&copy)==0&&same(value,copy);
+		ok=conf_export(bus,CONF_NAMESPACE_SYSTEM,path,formats[i],&text)==0&&
+			conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/copy",formats[i],ipcbus_value_as_string(text,NULL))==0&&
+			conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/copy",&copy)==0&&same(value,copy);
 		snprintf(label,sizeof(label),"%s: exact %s export/import round trip",name,formats[i]);
 		check(ok,label);
 		if(!ok)printf("confd selftest: format errno %d\n",errno);
@@ -84,8 +84,9 @@ static void roundtrip(int bus,const char*name,ipcbus_value*value,void(*check)(bo
 
 static void invalid(int bus,const char*format,const char*text,int error,void(*check)(bool,const char*),const char*name){
 	ipcbus_value*before=NULL,*after=NULL;
-	bool ok=conf_get(bus,VALUE_ROOT,&before)==0&&conf_import(bus,VALUE_ROOT,format,text)<0&&errno==error&&
-		conf_get(bus,VALUE_ROOT,&after)==0&&same(before,after);
+	bool ok=conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT,&before)==0&&
+		conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT,format,text)<0&&errno==error&&
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT,&after)==0&&same(before,after);
 	check(ok,name);
 	ipcbus_value_free(before);ipcbus_value_free(after);
 }
@@ -131,15 +132,15 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	ipcbus_value_set(value,"key/with spaces",ipcbus_value_array());
 	ipcbus_value_set(value,"",ipcbus_value_null());
 	roundtrip(bus,"map",value,check);
-	check(conf_import(bus,VALUE_ROOT "/native","json",
+	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native","json",
 		"{\"i\":9223372036854775807,\"d\":1.0,\"a\":[true,null,\"text\"]}")==0&&
-		conf_get(bus,VALUE_ROOT "/native",&copy)==0,"plain JSON imports int64 without a double conversion");
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native",&copy)==0,"plain JSON imports int64 without a double conversion");
 	int64_t integer=0;
 	check(ipcbus_value_as_int(ipcbus_value_get(copy,"i"),&integer)&&integer==INT64_MAX,"plain JSON int64 precision");
 	ipcbus_value_free(copy);copy=NULL;
-	check(conf_import(bus,VALUE_ROOT "/native","yaml",
+	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native","yaml",
 		"i: -9223372036854775808\nd: 1.0\na: [true, null, 'text']\n")==0&&
-		conf_get(bus,VALUE_ROOT "/native",&copy)==0,"plain YAML imports native maps and arrays");
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native",&copy)==0,"plain YAML imports native maps and arrays");
 	check(ipcbus_value_as_int(ipcbus_value_get(copy,"i"),&integer)&&integer==INT64_MIN,"plain YAML int64 precision");
 	ipcbus_value_free(copy);copy=NULL;
 	invalid(bus,"json","18446744073709551615",ERANGE,check,"uint64 overflow is rejected without rounding or mutation");
@@ -159,18 +160,18 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	invalid(bus,"json","{\"$ipcbus\":[\"string\",\"YQBi\"]}",EINVAL,check,"tagged strings cannot bypass NUL validation");
 	invalid(bus,"json","{\"$ipcbus\":[\"uint64\",\"18446744073709551615\"]}",EINVAL,check,"unknown tagged types are rejected");
 	value=ipcbus_value_int(1);
-	check(conf_set(bus,"/desktop/shell/theme",value)<0&&errno==EINVAL,"declared default types constrain Set");
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",value)<0&&errno==EINVAL,"declared default types constrain Set");
 	ipcbus_value_free(value);
-	check(conf_import(bus,"/desktop/shell","json","{\"theme\":false}")<0&&errno==EINVAL,
+	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell","json","{\"theme\":false}")<0&&errno==EINVAL,
 		"ancestor Import cannot bypass schema checks");
-	check(conf_delete(bus,"/desktop/shell/dpi")==0&&
-		conf_import(bus,"/desktop/shell/dpi","json","\"wrong\"")<0&&errno==EINVAL,
+	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/dpi")==0&&
+		conf_import(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/dpi","json","\"wrong\"")<0&&errno==EINVAL,
 		"schema survives deletion of its value");
-	check(conf_import(bus,"/desktop/shell/dpi","json","0")==0,"restore deleted default with its declared type");
+	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/dpi","json","0")==0,"restore deleted default with its declared type");
 	char*large=calloc(1,CONFD_MAX_VALUE+1);
 	if(large)memset(large,'x',CONFD_MAX_VALUE);
 	value=large?ipcbus_value_string(large):NULL;
-	check(value&&conf_set(bus,VALUE_ROOT "/large",value)<0&&errno==E2BIG,"value size limit remains enforced");
+	check(value&&conf_set(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/large",value)<0&&errno==E2BIG,"value size limit remains enforced");
 	free(large);ipcbus_value_free(value);
 	value=ipcbus_value_shm(0,0,4096,false);
 	check(test_put(&store,"/shm",value)<0&&errno==EOPNOTSUPP,"live SHM handles cannot enter the persistent tree");

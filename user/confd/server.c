@@ -12,7 +12,6 @@ typedef struct confd_server{
 	confd_store*store;
 	confd_namespace_registry namespaces;
 	int bus;
-	int channel;
 }confd_server;
 
 typedef struct confd_method{
@@ -43,8 +42,6 @@ static void changed(confd_server*s,confd_namespace*ns,const char*path,bool delet
 			if(client->bus&&!strcmp(client->namespace_name,ns->name))
 				(void)ipcbus_send_channel_to_writer(ns->channel,client->bus,&w);
 	}else if(ns->channel>=0&&ipcbus_send_channel_writer(ns->channel,&w)<0)
-		perror("confd: Changed");
-	if(!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&ipcbus_send_channel_writer(s->channel,&w)<0)
 		perror("confd: Changed");
 	ipcbus_writer_fini(&w);
 }
@@ -354,7 +351,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"DeleteNamespace","RegisterClient","UnregisterClient","FlushNamespaces",
 		"SetReadonly","WatchNamespace",
 	};
-	confd_server s={.store=store,.channel=-1};
+	confd_server s={.store=store};
 	confd_secrets secrets={0};
 	confd_method methods[sizeof(names)/sizeof(*names)];
 	const char*ready=getenv("ESYSMGR_STARTUP_FD");
@@ -364,8 +361,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	if(!s.namespaces.system){errno=ENOMEM;return -1;}
 	if((bus=ipcbus_create())<0)return -1;
 	s.bus=bus;
-	if(ipcbus_set_policy(bus,CONF_BUS_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0||
-		(s.channel=ipcbus_create_channel(bus,CONF_BUS_PATH,"Changed"))<0)goto done;
+	if(ipcbus_set_policy(bus,CONF_BUS_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0)goto done;
 	if(confd_namespace_load(&s.namespaces,NULL)<0){
 		fprintf(stderr,"confd: namespace registry unavailable: %s\n",strerror(errno));
 		goto done;

@@ -64,19 +64,19 @@ static void stop_server(pid_t child){
 static bool get_int(int bus,const char*path,int64_t wanted){
 	ipcbus_value*v=NULL;
 	int64_t number;
-	bool ok=conf_get(bus,path,&v)==0&&ipcbus_value_as_int(v,&number)&&number==wanted;
+	bool ok=conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&v)==0&&ipcbus_value_as_int(v,&number)&&number==wanted;
 	ipcbus_value_free(v);return ok;
 }
 
 static bool get_string(int bus,const char*path,const char*wanted){
 	ipcbus_value*v=NULL;
 	const char*text;
-	bool ok=conf_get(bus,path,&v)==0&&(text=ipcbus_value_as_string(v,NULL))&&!strcmp(text,wanted);
+	bool ok=conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&v)==0&&(text=ipcbus_value_as_string(v,NULL))&&!strcmp(text,wanted);
 	ipcbus_value_free(v);return ok;
 }
 
 static int set_value(int bus,const char*path,ipcbus_value*v){
-	int r=conf_set(bus,path,v),saved=errno;
+	int r=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,v),saved=errno;
 	ipcbus_value_free(v);errno=saved;return r;
 }
 
@@ -111,7 +111,7 @@ static int request(int bus,const char*method,const char*path,ipcbus_value*v,cons
 	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
 	if(!r&&v)r=ipcbus_value_set(args,"value",v);else ipcbus_value_free(v);
 	if(!r&&to)r=ipcbus_value_set(args,"to",ipcbus_value_string(to));
-	if(!r)r=conf_request(bus,method,args,out);else errno=r,r=-1;
+	if(!r)r=conf_request(bus,method,args,CONF_NAMESPACE_SYSTEM,out);else errno=r,r=-1;
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
@@ -153,9 +153,9 @@ static void permissions(int bus){
 	ipcbus_value*v=ipcbus_value_map();
 	int status=0;
 	pid_t child;
-	check(conf_set_tree(bus,"/apps",v)==0&&
+	check(conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,"/apps",v)==0&&
 		request(bus,"SetMode","/apps",ipcbus_value_int(0755),NULL,NULL)==0&&
-		conf_set_tree(bus,TEST_ROOT,v)==0&&
+		conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT,v)==0&&
 		request(bus,"SetOwner",TEST_ROOT,ipcbus_value_int(1001),NULL,NULL)==0&&
 		request(bus,"SetGroup",TEST_ROOT,ipcbus_value_int(1001),NULL,NULL)==0,
 		"root provisions an app directory with per-node ownership");
@@ -174,14 +174,14 @@ static void permissions(int bus){
 		if(set_value(b,TEST_ROOT "/owned",ipcbus_value_int(7))<0||!get_int(b,TEST_ROOT "/owned",7))_exit(2);
 		if(set_value(b,"/apps/1002/key",ipcbus_value_int(1))>=0||errno!=EACCES)_exit(3);
 		if(set_value(b,"/shared/key",ipcbus_value_int(8))<0||!get_int(b,"/shared/key",8))_exit(4);
-		if(conf_delete(b,"/desktop")>=0||errno!=EACCES)_exit(5);
-		if(conf_get(b,"/desktop/shell/lock_pin_hash",&out)>=0||errno!=EACCES)_exit(6);
-		if(conf_save(b,TEST_STORE,NULL)>=0||errno!=EACCES)_exit(7);
-		if(conf_load(b,TEST_STORE,NULL,false)>=0||errno!=EACCES)_exit(8);
+		if(conf_delete(b,CONF_NAMESPACE_SYSTEM,"/desktop")>=0||errno!=EACCES)_exit(5);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||errno!=EACCES)_exit(6);
+		if(conf_save(b,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)>=0||errno!=EACCES)_exit(7);
+		if(conf_load(b,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL,false)>=0||errno!=EACCES)_exit(8);
 		if(request(b,"SetOwner",TEST_ROOT,ipcbus_value_int(1002),NULL,NULL)>=0||errno!=EACCES)_exit(9);
 		if(request(b,"SetGroup",TEST_ROOT,ipcbus_value_int(1002),NULL,NULL)>=0||errno!=EACCES)_exit(10);
 		if(request(b,"SetMode",TEST_ROOT,ipcbus_value_int(0750),NULL,NULL)<0)_exit(11);
-		if(conf_export(b,"/","json",&out)<0)_exit(12);
+		if(conf_export(b,CONF_NAMESPACE_SYSTEM,"/","json",&out)<0)_exit(12);
 		if(strstr(ipcbus_value_as_string(out,NULL),"desktop"))_exit(13);
 		ipcbus_value_free(out);
 		if(ipcbus_create_channel(b,CONF_BUS_PATH "/spoof","Changed")>=0)_exit(14);
@@ -196,7 +196,7 @@ static void permissions(int bus){
 		int b;
 		ipcbus_value*out=NULL;
 		if(setgid(1001)<0||setuid(1001)<0||(b=ipcbus_create())<0)_exit(1);
-		if(conf_get(b,"/shared/key",&out)>=0||errno!=EACCES)_exit(2);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/shared/key",&out)>=0||errno!=EACCES)_exit(2);
 		ipcbus_destroy(b);_exit(0);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
@@ -206,15 +206,15 @@ static void permissions(int bus){
 static void api(int bus){
 	ipcbus_value*v=NULL,*map;
 	int64_t count=0;
-	int sub=conf_watch(bus,on_changed,NULL);
+	int sub=conf_watch(bus,CONF_NAMESPACE_SYSTEM,on_changed,NULL);
 	check(sub>=0,"subscribe before writes");
 	check(set_value(bus,TEST_ROOT "/integer",ipcbus_value_int(INT64_MAX))==0&&
 		get_int(bus,TEST_ROOT "/integer",INT64_MAX),"int64 round trip");
 	map=ipcbus_value_map();ipcbus_value_set(map,"leaf",ipcbus_value_int(1));
-	check(conf_set(bus,TEST_ROOT "/map",map)==0&&
-		conf_get(bus,TEST_ROOT "/map/leaf",&v)<0&&errno==ENOTDIR,
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/map",map)==0&&
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/map/leaf",&v)<0&&errno==ENOTDIR,
 		"a map leaf is distinct from a directory");
-	check(conf_set_tree(bus,TEST_ROOT "/directory",map)==0&&get_int(bus,TEST_ROOT "/directory/leaf",1),
+	check(conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/directory",map)==0&&get_int(bus,TEST_ROOT "/directory/leaf",1),
 		"explicit tree updates create directories");
 	ipcbus_value_free(map);
 	for(unsigned i=0;i<20&&events<3;i++)ipcbus_poll(bus,50);
@@ -222,13 +222,13 @@ static void api(int bus){
 	check(request(bus,"Count",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==4,
 		"Count returns visible immediate children");
 	ipcbus_value_free(v);v=NULL;
-	check(conf_list(bus,TEST_ROOT,&v)==0&&ipcbus_value_count(v)==4,"List returns immediate children");
+	check(conf_list(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT,&v)==0&&ipcbus_value_count(v)==4,"List returns immediate children");
 	bool dir=false;
 	check(ipcbus_value_as_bool(ipcbus_value_get(v,"map"),&dir)&&!dir&&
 		ipcbus_value_as_bool(ipcbus_value_get(v,"directory"),&dir)&&dir,"List reports actual node kinds");
 	ipcbus_value_free(v);v=NULL;
 	check(request(bus,"Rename",TEST_ROOT "/directory",NULL,TEST_ROOT "/renamed",NULL)==0&&
-		get_int(bus,TEST_ROOT "/renamed/leaf",1)&&conf_get(bus,TEST_ROOT "/directory",&v)<0&&errno==ENOENT,
+		get_int(bus,TEST_ROOT "/renamed/leaf",1)&&conf_get(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/directory",&v)<0&&errno==ENOENT,
 		"Rename moves descendants and removes the old name atomically");
 	check(request(bus,"Rename",TEST_ROOT "/renamed",NULL,TEST_ROOT "/renamed/loop",NULL)<0&&errno==EINVAL,
 		"Rename rejects cycles");
@@ -242,7 +242,7 @@ static void api(int bus){
 	check(request(bus,"SetDefault","/schema/deep/key",ipcbus_value_int(1),NULL,NULL)==0&&
 		set_value(bus,"/schema",ipcbus_value_bool(false))<0&&errno==EINVAL,
 		"ancestor replacement cannot discard a deeper schema");
-	check(conf_delete(bus,"/schema")==0,"delete a directory with declared descendants");
+	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/schema")==0,"delete a directory with declared descendants");
 	check(request(bus,"GetGroup",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==1001,
 		"GetGroup reads node metadata");
 	ipcbus_value_free(v);v=NULL;
@@ -253,11 +253,11 @@ static void api(int bus){
 	check(request(bus,"GetSave",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_bool(v,&save)&&save,
 		"GetSave reads the persistence flag");
 	ipcbus_value_free(v);v=NULL;
-	check(conf_delete(bus,TEST_ROOT "/renamed")==0&&conf_get(bus,TEST_ROOT "/renamed/leaf",&v)<0&&errno==ENOENT,
+	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/renamed")==0&&conf_get(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/renamed/leaf",&v)<0&&errno==ENOENT,
 		"Delete removes a directory and descendants");
 	check(set_value(bus,"/apps//bad",ipcbus_value_int(1))<0&&errno==EINVAL,"noncanonical paths fail");
 	map=ipcbus_value_map();ipcbus_value_set(map,"bad",ipcbus_value_fd(0));
-	check(conf_set_tree(bus,TEST_ROOT,map)<0&&errno==EOPNOTSUPP&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),
+	check(conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT,map)<0&&errno==EOPNOTSUPP&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),
 		"unsupported batch is rejected without changing the tree");
 	ipcbus_value_free(map);
 	if(sub>=0)ipcbus_close(sub);
@@ -266,39 +266,39 @@ static void api(int bus){
 static void files(int bus){
 	ipcbus_value*v=NULL;
 	check(write_file("/tmp/confd-first.conf","merge {\n value = 1\n untouched = 2\n removed = true\n}\n")&&
-		conf_load(bus,"/tmp/confd-first.conf",NULL,true)==0,"simple-init dotted keys and blocks load defaults");
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-first.conf",NULL,true)==0,"simple-init dotted keys and blocks load defaults");
 	check(write_file("/tmp/confd-late.yaml","merge:\n  value: 9\n  untouched: 8\n  removed: false\n  new: 10\n")&&
-		set_value(bus,"/merge/value",ipcbus_value_int(3))==0&&conf_delete(bus,"/merge/removed")==0&&
-		conf_load(bus,"/tmp/confd-late.yaml",NULL,false)==0&&get_int(bus,"/merge/value",3)&&
+		set_value(bus,"/merge/value",ipcbus_value_int(3))==0&&conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/merge/removed")==0&&
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-late.yaml",NULL,false)==0&&get_int(bus,"/merge/value",3)&&
 		get_int(bus,"/merge/untouched",8)&&get_int(bus,"/merge/new",10)&&
-		conf_get(bus,"/merge/removed",&v)<0&&errno==ENOENT,
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,"/merge/removed",&v)<0&&errno==ENOENT,
 		"late storage load preserves runtime values and deletions while overriding earlier loads");
 	check(write_file("/tmp/confd-second.json","{\"merge\":{\"untouched\":11}}")&&
-		conf_load(bus,"/tmp/confd-second.json",NULL,false)==0&&get_int(bus,"/merge/untouched",11),
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-second.json",NULL,false)==0&&get_int(bus,"/merge/untouched",11),
 		"later files override earlier file values");
 	check(write_file("/tmp/confd-second.json","{\"merge\":{\"untouched\":\"bad\"}}")&&
-		conf_load(bus,"/tmp/confd-second.json",NULL,false)<0&&errno==EINVAL&&get_int(bus,"/merge/untouched",11),
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-second.json",NULL,false)<0&&errno==EINVAL&&get_int(bus,"/merge/untouched",11),
 		"a conflicting load rolls back the complete transaction");
 	check(write_file("/tmp/confd-inc.conf","included.value = 0x20\n")&&
 		write_file("/tmp/confd-parent.conf","!include confd-inc.conf\nparent = 'ok\\ntext'\n")&&
-		conf_load(bus,"/tmp/confd-parent.conf",NULL,false)==0&&get_int(bus,"/included/value",32)&&
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-parent.conf",NULL,false)==0&&get_int(bus,"/included/value",32)&&
 		get_string(bus,"/parent","ok\ntext"),
 		"relative includes load simple-init integer and string syntax");
 	check(write_file("/tmp/confd-cycle.conf","!include confd-cycle.conf\n")&&
-		conf_load(bus,"/tmp/confd-cycle.conf",NULL,false)<0&&errno==ELOOP,"include cycles are bounded and rejected");
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-cycle.conf",NULL,false)<0&&errno==ELOOP,"include cycles are bounded and rejected");
 	check(request(bus,"Include","/tmp/confd-inc.conf",NULL,NULL,NULL)==0,
 		"Include is an explicit privileged file operation");
-	check(conf_save(bus,NULL,NULL)<0&&errno==EINVAL,"Save requires an explicit path");
+	check(conf_save(bus,CONF_NAMESPACE_SYSTEM,NULL,NULL)<0&&errno==EINVAL,"Save requires an explicit path");
 	check(set_value(bus,"/transient/key",ipcbus_value_int(22))==0&&
 		request(bus,"SetSave","/transient",ipcbus_value_bool(false),NULL,NULL)==0&&
-		conf_save(bus,TEST_STORE,NULL)==0,"explicit Save selects a text path and omits unsaved subtrees");
+		conf_save(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)==0,"explicit Save selects a text path and omits unsaved subtrees");
 	confd_store disk={0};
 	check(confd_load(&disk,TEST_STORE,NULL,false,false)==0&&
 		!(v=confd_get(&disk,"/transient/key",false))&&errno==ENOENT,"save flag applies to descendants");
 	ipcbus_value_free(v);v=NULL;
 	check(!(v=confd_get(&disk,"/included/value",false))&&errno==ENOENT,"unchanged include leaves are not flattened into the saved file");
 	ipcbus_value_free(v);confd_clear(&disk);
-	check(mkdir("/tmp/confd-no-rename.json",0700)==0&&conf_save(bus,"/tmp/confd-no-rename.json",NULL)<0&&
+	check(mkdir("/tmp/confd-no-rename.json",0700)==0&&conf_save(bus,CONF_NAMESPACE_SYSTEM,"/tmp/confd-no-rename.json",NULL)<0&&
 		get_int(bus,"/merge/value",3),"failed atomic rename preserves live values");
 	rmdir("/tmp/confd-no-rename.json");
 	const char*paths[]={"first.conf","late.yaml","second.json","inc.conf","parent.conf","cycle.conf"};
@@ -340,8 +340,8 @@ int main(void){
 	if(bus<0)return 1;
 	unlink(TEST_STORE);child=start_server(bus);
 	if(!up)goto done;
-	check(conf_get(bus,"/desktop/shell/theme",&v)<0&&errno==ENOENT,"daemon starts empty and loads nothing by itself");
-	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&get_string(bus,"/desktop/shell/theme","dark"),
+	check(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&v)<0&&errno==ENOENT,"daemon starts empty and loads nothing by itself");
+	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0&&get_string(bus,"/desktop/shell/theme","dark"),
 		"explicit core Load reads shipped defaults");
 	check(shell_prefs_load(&prefs,NULL)==0&&prefs.theme==SHELL_PREFS_THEME_DARK,"GUI reads default directory");
 	prefs.theme=SHELL_PREFS_THEME_LIGHT;
@@ -367,14 +367,14 @@ int main(void){
 			"confctl deletes a namespace");
 	}
 	confd_test_secrets(bus,check);
-	check(conf_save(bus,TEST_STORE,NULL)==0,"flush explicit persistent store");
+	check(conf_save(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)==0,"flush explicit persistent store");
 	check(write_file(NAMESPACE_DIR "/namespaces.json.tmp.dead","truncated registry"),
 		"leave an interrupted namespace registry temporary behind");
 	stop_server(child);child=start_server(bus);
 	confd_test_namespaces_restart(bus,check);
 	confd_test_secrets_restart(bus,check);
-	check(conf_get(bus,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
-	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,TEST_STORE,NULL,false)==0&&
+	check(conf_get(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
+	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL,false)==0&&
 		get_string(bus,"/desktop/shell/theme","light")&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),
 		"explicit reload restores text store over defaults after restart");
 	check(set_value(bus,"/schema/deep/key",ipcbus_value_bool(false))<0&&errno==EINVAL,
@@ -383,7 +383,7 @@ int main(void){
 	int64_t owner=0;
 	check(ipcbus_value_as_int(v,&owner)&&owner==1001,"node ownership survives save and load");
 	ipcbus_value_free(v);v=NULL;
-	check(write_file(TEST_STORE,"broken")&&conf_load(bus,TEST_STORE,NULL,false)<0&&
+	check(write_file(TEST_STORE,"broken")&&conf_load(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL,false)<0&&
 		get_string(bus,"/desktop/shell/theme","light"),"corrupt file fails atomically without destroying live data");
 	check(request(bus,"Flush",TEST_STORE,NULL,NULL,NULL)==0,"Flush aliases explicit Save");
 done:

@@ -221,8 +221,8 @@ static int read_input(const char*path,char**text){
 
 static int print_value(int bus,const char*path,bool list){
 	ipcbus_value*v=NULL;
-	if(list?conf_list_ns(bus,namespace_name,path,&v)<0:
-		conf_get_ns(bus,namespace_name,path,&v)<0)return -1;
+	if(list?conf_list(bus,namespace_name,path,&v)<0:
+		conf_get(bus,namespace_name,path,&v)<0)return -1;
 	if(json){
 		int r=json_value(v);
 		putchar('\n');ipcbus_value_free(v);return r;
@@ -236,7 +236,7 @@ static int print_value(int bus,const char*path,bool list){
 	}
 	{
 		ipcbus_value*text=NULL;
-		int r=conf_export_ns(bus,namespace_name,path,"yaml",&text);
+		int r=conf_export(bus,namespace_name,path,"yaml",&text);
 		if(!r){
 			const char*s=ipcbus_value_as_string(text,NULL);
 			if(s)fputs(s,stdout);
@@ -246,7 +246,7 @@ static int print_value(int bus,const char*path,bool list){
 }
 
 static int parse_value(int bus,const char*path,const char*text){
-	if(conf_import_ns(bus,namespace_name,path,"json",text)==0)return 0;
+	if(conf_import(bus,namespace_name,path,"json",text)==0)return 0;
 	if(errno!=EINVAL)return -1;
 	size_t length=strlen(text),capacity=length*6+3,used=1;
 	char*quoted=malloc(capacity);
@@ -262,7 +262,7 @@ static int parse_value(int bus,const char*path,const char*text){
 		else quoted[used++]=c;
 	}
 	quoted[used++]='"';quoted[used]=0;
-	int r=conf_import_ns(bus,namespace_name,path,"json",quoted);
+	int r=conf_import(bus,namespace_name,path,"json",quoted);
 	free(quoted);return r;
 }
 
@@ -272,9 +272,7 @@ static void changed(int bus,int subscription,const ipcbus_message*message,void*d
 	(void)bus;(void)subscription;
 	const char*prefix=data;
 	const char*path=ipcbus_view_string(ipcbus_view_get(message->value,"path"),NULL);
-	bool match=namespace_name?conf_changed_ns(message,namespace_name,prefix):
-		conf_changed(message,prefix);
-	if(match){
+	if(conf_changed(message,prefix)){
 		printf("%s\n",path?path:"/");
 		fflush(stdout);
 	}
@@ -314,21 +312,11 @@ int confctl_main(int argc,char**argv){
 		status=parse_value(bus,path,argv[first])<0?1:0;
 	}else if(!strcmp(command,"unset")){
 		if(first!=argc)goto invalid;
-		status=conf_delete_ns(bus,namespace_name,path)<0?1:0;
+		status=conf_delete(bus,namespace_name,path)<0?1:0;
 	}else if(!strcmp(command,"watch")){
 		int subscription;
 		if(first!=argc)goto invalid;
-		if(namespace_name)subscription=conf_watch_ns(bus,namespace_name,changed,(void*)path);
-		else{
-			ipcbus_value*info=NULL;
-			const char*current;
-			int saved;
-			if(conf_namespace_current(bus,&info)<0)goto done;
-			current=ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL);
-			subscription=current?conf_watch_ns(bus,current,changed,(void*)path):-1;
-			if(!current)errno=EINVAL;
-			saved=errno;ipcbus_value_free(info);errno=saved;
-		}
+		subscription=conf_watch(bus,namespace_name,changed,(void*)path);
 		if(subscription<0){
 			perror("confctl: watch");goto done;
 		}
@@ -345,7 +333,7 @@ int confctl_main(int argc,char**argv){
 			ipcbus_value*text=NULL;
 			const char*s;
 			FILE*out;
-			if(conf_export_ns(bus,namespace_name,path,json?"json":"yaml",&text)<0)goto done;
+			if(conf_export(bus,namespace_name,path,json?"json":"yaml",&text)<0)goto done;
 			s=ipcbus_value_as_string(text,NULL);
 			out=file&&strcmp(file,"-")?fopen(file,"w"):stdout;
 			if(!out||!s||fputs(s,out)<0){
@@ -357,7 +345,7 @@ int confctl_main(int argc,char**argv){
 		}else{
 			char*text=NULL;
 			if(read_input(file,&text)<0)goto done;
-			status=conf_import_ns(bus,namespace_name,path,json?"json":"yaml",text)<0?1:0;
+			status=conf_import(bus,namespace_name,path,json?"json":"yaml",text)<0?1:0;
 			free(text);
 		}
 	}else{
