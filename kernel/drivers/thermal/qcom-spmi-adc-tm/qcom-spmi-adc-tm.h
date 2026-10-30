@@ -80,5 +80,8 @@ extern int qcom_adc_tm_init(qcom_spmi_adc_tm*tm);
 extern bool qcom_adc_tm_irq(unsigned irq,void*arg);
 extern int qcom_adc_tm_cleanup(qcom_spmi_adc_tm*tm);
 extern const thermal_ops qcom_adc_tm_ops;
+extern void qcom_pmic_adc_tm_test_set_notify(
+	void*data,void(*notify)(void*,unsigned),void*context
+);
 
 #endif

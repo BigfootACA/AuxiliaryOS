@@ -22,6 +22,7 @@ extern uint16_t qcom_adc_tm_temp_res_scale(int temperature,uint32_t raw_max);
 typedef struct qcom_pmic_adc_tm_ops{
 	void*ctx;
 	unsigned sdam_count;
+	unsigned irq_sdam[QCOM_PMIC_ADC_GEN3_MAX_SDAMS];
 	int(*read)(void*ctx,unsigned sdam,unsigned offset,void*data,size_t length);
 	int(*write)(void*ctx,unsigned sdam,unsigned offset,const void*data,size_t length);
 	int(*lock)(void*ctx);

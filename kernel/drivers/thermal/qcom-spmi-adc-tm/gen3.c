@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/soc/qcom/pmic-adc.h>
 
 #define ADC_TM_GEN3_CONFIG_REGS      12U
@@ -50,7 +51,19 @@ typedef struct qcom_pmic_adc_tm{
 	qcom_pmic_adc_tm_channel_state*channel;
 	unsigned channel_count;
 	thermal_device thermal;
+	irq_thread*irq[QCOM_PMIC_ADC_GEN3_MAX_SDAMS];
+	void(*notify_hook)(void*,unsigned);
+	void*notify_context;
 }qcom_pmic_adc_tm;
+
+void qcom_pmic_adc_tm_test_set_notify(
+	void*data,void(*notify)(void*,unsigned),void*context
+){
+	qcom_pmic_adc_tm*tm=data;
+	if(!tm)return;
+	tm->notify_hook=notify;
+	tm->notify_context=context;
+}
 
 static qcom_pmic_adc_tm_channel_state*qcom_pmic_adc_tm_find(
 	qcom_pmic_adc_tm*tm,unsigned virtual_channel
@@ -72,6 +85,16 @@ static int qcom_pmic_adc_tm_write(
 	qcom_pmic_adc_tm*tm,unsigned sdam,unsigned offset,const void*data,size_t length
 ){
 	return tm->ops->write(tm->ops->ctx,sdam,offset,data,length);
+}
+
+static int qcom_pmic_adc_tm_status_clear(
+	qcom_pmic_adc_tm*tm,unsigned sdam,unsigned offset,const void*data,size_t length
+){
+	uint8_t channel=0,request=ADC_TM_GEN3_CONV_REQ_REQ;
+	int r;
+	if((r=qcom_pmic_adc_tm_write(tm,sdam,offset,data,length))!=0)return r;
+	if((r=qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_PERPH_CH,&channel,1))!=0)return r;
+	return qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_CONV_REQ,&request,1);
 }
 
 static int qcom_pmic_adc_tm_handshake(qcom_pmic_adc_tm*tm,unsigned sdam){
@@ -182,35 +205,63 @@ static const thermal_ops qcom_pmic_adc_tm_thermal_ops={
 
 int qcom_pmic_adc_tm_irq(void*data,unsigned sdam){
 	qcom_pmic_adc_tm*tm=data;
-	uint8_t high=0,low=0,status=0;
+	uint8_t pending[2]={0},status=0;
 	bool notify=false;
+	int r;
 	if(unlikely(!tm||!tm->ops||sdam>=tm->ops->sdam_count))return 0;
-	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_STATUS1,&status,1)!=0)
-		return 0;
+	if(tm->ops->lock(tm->ops->ctx))return 0;
+	if((r=qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_STATUS1,&status,1))!=0)goto unlock;
 	if(status&ADC_TM_GEN3_STATUS1_CONV_FAULT){
 		status=ADC_TM_GEN3_CONV_ERR_CLR_REQ;
-		(void)qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_CONV_ERR_CLR,
-			&status,1);
-		return 1;
+		r=qcom_pmic_adc_tm_status_clear(tm,sdam,ADC_TM_GEN3_CONV_ERR_CLR,&status,1);
+		tm->ops->unlock(tm->ops->ctx);
+		return r?0:1;
 	}
-	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS,&high,1)!=0)
-		return 0;
-	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_TM_LOW_STS,&low,1)!=0)
-		return 0;
-	if(!high&&!low)return 0;
-	if(high&&qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS_CLR,
-		&high,1)!=0)return 0;
-	if(low&&qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_TM_LOW_STS_CLR,
-		&low,1)!=0)return 0;
+	if((r=qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS,pending,2))!=0)goto unlock;
+	if(!pending[0]&&!pending[1])goto unlock;
+	r=qcom_pmic_adc_tm_status_clear(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS_CLR,pending,2);
+	tm->ops->unlock(tm->ops->ctx);
+	if(r)return 0;
 	for(unsigned i=0;i<tm->channel_count;i++){
 		qcom_pmic_adc_tm_channel_state*channel=&tm->channel[i];
 		if(channel->sdam!=sdam)continue;
-		if(!((high&(uint8_t)BIT(channel->slot)&&channel->low_thr_en)||
-			(low&(uint8_t)BIT(channel->slot)&&channel->high_thr_en)))continue;
+		if(!((pending[0]&(uint8_t)BIT(channel->slot)&&channel->high_thr_en)||
+			(pending[1]&(uint8_t)BIT(channel->slot)&&channel->low_thr_en)))continue;
 		thermal_device_update(&tm->thermal);
+		if(tm->notify_hook)tm->notify_hook(tm->notify_context,channel->common.virtual_channel);
 		notify=true;
 	}
 	return notify?1:0;
+unlock:
+	tm->ops->unlock(tm->ops->ctx);
+	return 0;
+}
+
+static int qcom_pmic_adc_tm_irq_sdam(qcom_pmic_adc_tm*tm,unsigned irq){
+	for(unsigned i=0;i<tm->ops->sdam_count;i++)if(tm->ops->irq_sdam[i]==irq)return (int)i;
+	return -1;
+}
+
+static irq_thread_ret qcom_pmic_adc_tm_irq_hard(unsigned irq,void*data){
+	qcom_pmic_adc_tm*tm=data;
+	uint8_t status,pending[2];
+	int sdam=qcom_pmic_adc_tm_irq_sdam(tm,irq);
+	if(sdam<0||qcom_pmic_adc_tm_read(tm,(unsigned)sdam,ADC_TM_GEN3_STATUS1,&status,1))
+		return IRQ_THREAD_NONE;
+	if(status&ADC_TM_GEN3_STATUS1_CONV_FAULT){
+		status=ADC_TM_GEN3_CONV_ERR_CLR_REQ;
+		(void)qcom_pmic_adc_tm_status_clear(tm,(unsigned)sdam,ADC_TM_GEN3_CONV_ERR_CLR,&status,1);
+		return IRQ_THREAD_HANDLED;
+	}
+	if(qcom_pmic_adc_tm_read(tm,(unsigned)sdam,ADC_TM_GEN3_TM_HIGH_STS,pending,2))
+		return IRQ_THREAD_NONE;
+	return pending[0]||pending[1]?IRQ_THREAD_WAKE:IRQ_THREAD_NONE;
+}
+
+static void qcom_pmic_adc_tm_irq_thread(unsigned irq,void*data){
+	qcom_pmic_adc_tm*tm=data;
+	int sdam=qcom_pmic_adc_tm_irq_sdam(tm,irq);
+	if(sdam>=0)(void)qcom_pmic_adc_tm_irq(tm,(unsigned)sdam);
 }
 
 int qcom_pmic_adc_tm_get_temp(void*data,unsigned channel_index,int*value){
@@ -230,7 +281,8 @@ void*qcom_pmic_adc_tm_register(
 	qcom_pmic_adc_tm*tm;
 	int r;
 	if(unlikely(!dev||!ops||!ops->read||!ops->write||!ops->lock||!ops->unlock||
-		!ops->read_processed||!ops->sdam_count||!channels||!count)){
+		!ops->read_processed||!ops->sdam_count||
+		ops->sdam_count>QCOM_PMIC_ADC_GEN3_MAX_SDAMS||!channels||!count)){
 		errno=EINVAL;
 		return NULL;
 	}
@@ -264,14 +316,22 @@ void*qcom_pmic_adc_tm_register(
 		.channel_base=0,
 		.channels=ADC_TM_GEN3_CHANNELS,
 	};
-	if((r=thermal_device_register(&tm->thermal))!=0){
-		free(tm->channel);
-		free(tm);
-		errno=r;
-		return NULL;
+	for(unsigned i=0;i<tm->ops->sdam_count;i++){
+		if(!tm->ops->irq_sdam[i])continue;
+		tm->irq[i]=irq_request_threaded(tm->ops->irq_sdam[i],
+			qcom_pmic_adc_tm_irq_hard,qcom_pmic_adc_tm_irq_thread,tm,
+			"qcom-adc-tm-gen3",TASK_PRIORITY_DEFAULT);
+		if(!tm->irq[i]){r=errno?:ENOMEM;goto fail;}
 	}
+	if((r=thermal_device_register(&tm->thermal))!=0)goto fail;
 	dev_info(dev,"Qualcomm ADC-TM5 gen3 (%u channel%s)",count,count==1?"":"s");
 	return tm;
+fail:
+	for(unsigned i=0;i<QCOM_PMIC_ADC_GEN3_MAX_SDAMS;i++)if(tm->irq[i])irq_free_threaded(tm->irq[i]);
+	free(tm->channel);
+	free(tm);
+	errno=r;
+	return NULL;
 }
 
 int qcom_pmic_adc_tm_remove(void*data){
@@ -280,6 +340,7 @@ int qcom_pmic_adc_tm_remove(void*data){
 	if(unlikely(!tm))return EINVAL;
 	if(tm->thermal.registered&&(r=thermal_device_unregister(&tm->thermal))!=0)
 		return r;
+	for(unsigned i=0;i<QCOM_PMIC_ADC_GEN3_MAX_SDAMS;i++)if(tm->irq[i])irq_free_threaded(tm->irq[i]);
 	if((r=tm->ops->lock(tm->ops->ctx))==0){
 		for(unsigned i=0;i<tm->channel_count;i++)
 			if(tm->channel[i].high_thr_en||tm->channel[i].low_thr_en)

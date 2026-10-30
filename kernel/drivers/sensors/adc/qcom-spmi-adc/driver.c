@@ -290,6 +290,7 @@ static int qcom_adc_tm_init(qcom_spmi_adc*adc){
 	}
 	local.ctx=adc;
 	local.sdam_count=adc->base_count;
+	for(unsigned i=0;i<adc->base_count;i++)local.irq_sdam[i]=adc->irq_sdam[i];
 	adc->tm=qcom_pmic_adc_tm_register(adc->dev,&local,channels,count);
 	free(channels);
 	return adc->tm?0:(errno?:ENOMEM);
@@ -302,7 +303,6 @@ static bool qcom_adc_irq(unsigned irq,void*arg){
 	if(!adc)return false;
 	if(adc->variant->generation==QCOM_ADC5_GEN3){
 		if(adc->irq_sdam[1]&&irq==adc->irq_sdam[1])sdam=1;
-		if(adc->tm)(void)qcom_pmic_adc_tm_irq(adc->tm,sdam);
 		if(sdam)return true;
 		__atomic_add_fetch(&adc->irq_count,1U,__ATOMIC_RELAXED);
 		if(qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1)!=0||qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1)!=0)return true;
