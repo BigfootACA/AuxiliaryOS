@@ -9,6 +9,9 @@ include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
+ifeq ($(ARCH),riscv64)
+target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o
+endif
 target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-network))
 ifeq ($(CONFIG_MM_SELFTEST),y)
 target-kernel-tests += $(target-kernel-tests-mm)

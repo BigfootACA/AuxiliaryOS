@@ -37,7 +37,6 @@ DECL_ASM_FUNC(kernel_entry)
 	j 1b
 2:
 	call arch_early_setup
-	call arch_cpu_setup
 	call primary_setup_mmu
 	call install_vectors
 	la t0,boot_status
