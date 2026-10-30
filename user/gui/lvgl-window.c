@@ -92,6 +92,7 @@ struct aux_lv_window{
 	bool alive;
 	bool needs_present;
 	bool profile;
+	uint64_t profile_at,profile_flushes,profile_gpu_us,profile_copy_us,profile_damage_us,profile_total_us;
 	unsigned present_timeouts;
 	uint64_t present_timeout_log_at;
 	bool skip_flush_damage;
@@ -289,10 +290,18 @@ flush_complete:
 		(void)gui_window_client_damage(&window->client,&damage,0);
 	if(window->profile){
 		uint64_t end=aux_lv_now_us();
-		fprintf(stderr,"gfx2d flush: stamp_us=%llu gpu_us=%llu copy_us=%llu damage_us=%llu total_us=%llu\n",
-			(unsigned long long)end,(unsigned long long)(rendered-begin),
-			(unsigned long long)(copied-rendered),(unsigned long long)(end-copied),
-			(unsigned long long)(end-begin));
+		window->profile_flushes++,window->profile_gpu_us+=rendered-begin;
+		window->profile_copy_us+=copied-rendered,window->profile_damage_us+=end-copied;
+		window->profile_total_us+=end-begin;
+		if(end-window->profile_at>=1000000U){
+			fprintf(stderr,"gfx2d flush: stamp_us=%llu id=%u elapsed_us=%llu flushes=%llu gpu_us=%llu copy_us=%llu damage_us=%llu total_us=%llu\n",
+				(unsigned long long)end,window->client.id,(unsigned long long)(end-window->profile_at),
+				(unsigned long long)window->profile_flushes,(unsigned long long)window->profile_gpu_us,
+				(unsigned long long)window->profile_copy_us,(unsigned long long)window->profile_damage_us,
+				(unsigned long long)window->profile_total_us);
+			window->profile_at=end,window->profile_flushes=window->profile_gpu_us=0;
+			window->profile_copy_us=window->profile_damage_us=window->profile_total_us=0;
+		}
 	}
 }
 
@@ -705,6 +714,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->alive=true;
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	window->profile=profile&&strcmp(profile,"0");
+	if(window->profile)window->profile_at=aux_lv_now_us();
 	aux_lv_pointer_park(window);
 	if(!options->start_hidden)
 		(void)gui_window_client_present(&window->client,true,0,NULL);

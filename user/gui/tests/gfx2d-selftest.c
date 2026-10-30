@@ -20,6 +20,9 @@ typedef struct gfx_fake{
 	unsigned imports,submits,waits,creates,masks,borders,operations,shared,converts;
 	unsigned interruptions;
 	unsigned checks;
+	unsigned images;
+	uint32_t image_values[64];
+	uint8_t mask_values[16];
 	bool validated,limited,reject_check;
 	struct{
 		int fd;
@@ -164,6 +167,9 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 					op->paint.matrix[3]){errno=EINVAL;return -1;}
 				int32_t sx=op->to.x+op->paint.matrix[2]/65536,sy=op->to.y+op->paint.matrix[5]/65536;
 				if(sx<0||sy<0||(uint32_t)sx+op->to.w>op->from.w||(uint32_t)sy+op->to.h>op->from.h)return -1;
+				if(state->images<64)memcpy(&state->image_values[state->images],
+					state->buffers[op->src].data+sy*state->buffers[op->src].stride+sx*4,4);
+				state->images++;
 				for(uint32_t y=0;y<op->to.h;y++)
 					memcpy(destination+(op->to.y+y)*stride+op->to.x*4,
 						state->buffers[op->src].data+(sy+y)*state->buffers[op->src].stride+sx*4,op->to.w*4);
@@ -179,7 +185,11 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 					memcpy(destination+y*stride+x*4,&pixel,4);
 				}
 			}
-			if(op->op==GFX2D_MASK)state->masks++;
+			if(op->op==GFX2D_MASK){
+				if(state->masks<16)state->mask_values[state->masks]=
+					state->buffers[op->src].data[op->from.y*state->buffers[op->src].stride+op->from.x];
+				state->masks++;
+			}
 			if(op->op==GFX2D_BORDER)state->borders++;
 		}
 		state->sequence++,state->submits++,state->operations+=length/sizeof(*ops);
@@ -627,6 +637,152 @@ out:
 	}
 }
 
+static void test_image_cache(void){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	uint32_t data[17][16]={{0}};
+	lv_image_dsc_t images[17];
+	lv_area_t full={0,0,15,15},area={0,0,1,1};
+	if(!fake){check(false,"allocates image cache test state");return;}
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates an image cache window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_refr_set_disp_refreshing(display);
+	lv_layer_t*root=display->layer_head;
+	root->draw_buf=display->buf_act,root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
+	lv_draw_image_dsc_t draw;
+	lv_draw_image_dsc_init(&draw);
+	for(unsigned i=0;i<17;i++){
+		for(unsigned p=0;p<16;p++)data[i][p]=0xff123400+i;
+		images[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+			.w=2,.h=2,.stride=16},.data_size=sizeof(data[i]),.data=(const uint8_t*)data[i]};
+		draw.src=&images[i];
+		lv_draw_image(root,&draw,&area);
+		if(!i)data[0][0]=0xffabcdef;
+	}
+	check(gfx.submits==1&&gfx.images==16&&gfx.image_values[0]==0xff123400,
+		"cache eviction completes queued readers before reusing their image BO");
+	finish(root);
+	check(gfx.creates==16&&gfx.images==17&&gfx.image_values[16]==0xff123410,
+		"image eviction bounds BO storage and uploads the replacement source");
+	draw.src=&images[0];
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels,data[0],4),"a reused source pointer uploads changed bytes after eviction");
+	data[0][2]^=0xffffffffU;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels,data[0],4)&&!memcmp(fake->pixels+fake->info.stride,data[0]+4,4),
+		"cached source comparison ignores row padding and preserves active rows");
+	images[0].header.stride=8,data[0][2]=0xff8899aa;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels+fake->info.stride,data[0]+2,4),
+		"a reused pointer with a new stride refreshes the source layout");
+	images[0].header.cf=LV_COLOR_FORMAT_XRGB8888,data[0][0]=0x123456;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels,(uint32_t[]){0xff123456},4),"XRGB cache upload forces opaque alpha");
+	images[0].header.cf=LV_COLOR_FORMAT_ARGB8888;
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels,data[0],4),"format changes refresh identical bytes at the same pointer");
+	images[0].header.cf=LV_COLOR_FORMAT_RGB565;
+	memcpy(data[0],(uint16_t[]){0xf800,0x07e0,0,0,0x001f,0xffff},12);
+	for(unsigned i=0;i<2;i++){lv_draw_image(root,&draw,&area);finish(root);}
+	check(gfx.converts==1&&!memcmp(fake->pixels,(uint32_t[]){0xffff0000},4),
+		"unchanged RGB565 source bytes reuse the converted cache");
+	memcpy(data[0],(uint16_t[]){0x001f},2);
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(gfx.converts==2&&!memcmp(fake->pixels,(uint32_t[]){0xff0000ff},4),
+		"mutated RGB565 bytes refresh the existing conversion");
+	images[0].header.cf=LV_COLOR_FORMAT_ARGB8888,images[0].header.w=3,images[0].header.h=1;
+	images[0].header.stride=12,data[0][0]=0xff102030,data[0][2]=0xff506070;
+	area=(lv_area_t){0,0,2,0};
+	lv_draw_image(root,&draw,&area);finish(root);
+	check(!memcmp(fake->pixels+8,data[0]+2,4),"geometry changes replace the cached BO and source shadow");
+	lv_refr_set_disp_refreshing(NULL);
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);free(fake);
+	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
+}
+
+static unsigned glyph_width=4,glyph_height=4,glyph_calls,glyph_advance;
+static uint8_t glyph_value=17;
+static bool glyph_changes;
+
+static bool cache_glyph_dsc(const lv_font_t*font,lv_font_glyph_dsc_t*dsc,uint32_t letter,uint32_t next){
+	(void)font;(void)next;
+	if(letter!='A'&&letter!='B')return false;
+	dsc->adv_w=glyph_advance?:glyph_width,dsc->box_w=glyph_width,dsc->box_h=glyph_height;
+	dsc->ofs_x=dsc->ofs_y=0,dsc->is_placeholder=false;
+	dsc->format=LV_FONT_GLYPH_FORMAT_A8,dsc->gid.index=letter;
+	return true;
+}
+
+static const void*cache_glyph_bitmap(lv_font_glyph_dsc_t*dsc,lv_draw_buf_t*buf){
+	(void)dsc;
+	for(unsigned y=0;y<glyph_height;y++)memset(buf->data+y*buf->header.stride,glyph_value,glyph_width);
+	glyph_calls++;
+	if(glyph_changes)glyph_value=119;
+	return buf;
+}
+
+static void test_glyph_cache(void){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	lv_area_t full={0,0,15,15};
+	lv_font_t font={.get_glyph_dsc=cache_glyph_dsc,.get_glyph_bitmap=cache_glyph_bitmap,.line_height=4};
+	if(!fake){check(false,"allocates glyph cache test state");return;}
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates a glyph cache window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_refr_set_disp_refreshing(display);
+	lv_layer_t*root=display->layer_head;
+	root->draw_buf=display->buf_act,root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
+	lv_draw_label_dsc_t label;
+	lv_draw_label_dsc_init(&label);
+	label.font=&font,label.text="AA";
+	glyph_width=glyph_height=4,glyph_value=17,glyph_calls=0,glyph_changes=true;
+	lv_draw_label(root,&label,&full);finish(root);
+	check(glyph_calls==2&&gfx.masks==2&&gfx.submits==1&&gfx.mask_values[0]==17&&gfx.mask_values[1]==119,
+		"changed glyph bytes retain distinct coverage for readers in the same label task");
+	glyph_changes=false,label.text="A";
+	lv_draw_label(root,&label,&full);finish(root);
+	check(gfx.creates==1&&gfx.mask_values[2]==119,
+		"unchanged glyphs reuse atlas storage and cached source bytes");
+	font.line_height=512,glyph_width=glyph_height=512,glyph_value=37;
+	lv_draw_label(root,&label,&full);
+	glyph_value=91,label.text="B";
+	lv_draw_label(root,&label,&full);finish(root);
+	check(gfx.creates==1&&gfx.masks==5&&gfx.mask_values[3]==37&&gfx.mask_values[4]==91,
+		"atlas recycling drains queued glyphs before overwriting their old coverage");
+	glyph_value=0;
+	lv_draw_label(root,&label,&full);finish(root);
+	check(gfx.mask_values[5]==0,"a reused glyph identity detects a change to zero coverage");
+	unsigned submitted=gfx.submits,masks=gfx.masks;
+	glyph_advance=1,glyph_value=63,label.text="AB",label.flag=LV_TEXT_FLAG_EXPAND;
+	lv_draw_label(root,&label,&full);finish(root);
+	aux_lv_gfx2d_stats stats={0};
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks>0&&
+		gfx.submits==submitted&&gfx.masks==masks,
+		"an atlas pinned by the current label falls back without partially submitting it");
+	glyph_advance=0;
+	lv_refr_set_disp_refreshing(NULL);
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);free(fake);
+	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
+}
+
 static void unsupported_line(lv_event_t*event){
 	lv_draw_line_dsc_t line;
 	lv_draw_line_dsc_init(&line);
@@ -692,6 +848,8 @@ int main(int argc,char**argv){
 	test_refresh_frame(true);
 	test_suspended_displays();
 	test_tiled_rgb();
+	test_image_cache();
+	test_glyph_cache();
 	test_automatic();
 	aux_lv_deinit();
 	printf("gui-gfx2d-selftest: %u passed, %u failed\n",passed,failed);
