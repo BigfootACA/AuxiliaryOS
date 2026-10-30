@@ -4,6 +4,7 @@
 #include<stdbool.h>
 #include<stdarg.h>
 #include<kernel/mm/fault.h>
+#include<kernel/mm/vma.h>
 #include<kernel/core/kernel.h>
 #include<kernel/task/syscall.h>
 #include<kernel/core/irq.h>
@@ -11,6 +12,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/signal.h>
 #include<exception.h>
 #include<platform.h>
 #include<tlb.h>
@@ -39,6 +41,8 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 			(uint64_t)ctx->riscv.sstatus);
 	}
 	bool user=!!(ctx->riscv.sstatus&RISCV_SSTATUS_SPP)==false;
+	task*t=task_current();
+	if(user&&t)t->user_frame=ctx;
 	if(!(cause&RISCV_SCAUSE_INTR)){
 		#if defined(CONFIG_MM_SELFTEST)&&__riscv_xlen==64
 		extern bool riscv_tlb_test_fault(cpu_context*context);
@@ -46,16 +50,22 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 		#endif
 		if(syscall_handle(ctx)){
 			if(ctx->riscv.pc==ctx->riscv.sepc)ctx->riscv.pc+=4;
-			return;
+		}else if(!mm_handle_fault(ctx)&&!(user&&t&&exec_task_fault(t,ctx))){
+			if(!user)fatal_trap(ctx,cause,ctx->riscv.stval);
+			int sig=cause==2?SIGILL:cause==3?SIGTRAP:SIGSEGV;
+			signal_raise(sig,1,ctx->riscv.stval);
 		}
-		if(mm_handle_fault(ctx))return;
-		if(user&&task_current()&&exec_task_fault(task_current(),ctx))return;
-		fatal_trap(ctx,cause,ctx->riscv.stval);
-	}
-	if((cause&RISCV_SCAUSE_MASK)==5)
+	}else if((cause&RISCV_SCAUSE_MASK)==5)
 		clockevent_handle_irq();
 	else if((cause&RISCV_SCAUSE_MASK)==1)
 		riscv_tlb_ipi();
 	else if((cause&RISCV_SCAUSE_INTR)!=0)
 		irq_handle(ctx);
+	if(!user)return;
+	while((t=task_current())&&t->need_resched){t->need_resched=false;schedule();}
+	exec_task_resume(task_current(),ctx);
+	signal_deliver(ctx);
+	signal_restore_deferred_mask(task_current());
+	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
+		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END)task_exit_signal(SIGSEGV);
 }

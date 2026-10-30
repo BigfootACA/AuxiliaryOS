@@ -59,9 +59,9 @@ void user_context_validate(task*t,cpu_context*ctx){
 	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_RISCV32&&ctx->arch!=ARCH_RISCV64,
 		"invalid riscv child context");
-	PANIC_IF(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
-		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END,
-		"invalid riscv child user range");
+	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
+		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END)
+		task_exit_signal(SIGSEGV);
 #elif defined(HAVE_cpu_context_x86_64)
 	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->x86_64.cs!=0x23||ctx->x86_64.ss!=0x1b,

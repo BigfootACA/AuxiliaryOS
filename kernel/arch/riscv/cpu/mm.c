@@ -143,10 +143,8 @@ table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level){
 	while(t&&l<=2){
 		table_desc*d=&t->entry[idx(virt,l)];
 		if(!table_desc_valid(d)){
-			/* Missing entries report their hardware level; mm_walk_next()
-			 * uses it to skip the whole absent span.
-			 */
-			if(level)*level=l;
+			/* Missing spans use the same one-based depth as leaves. */
+			if(level)*level=l+1;
 			return NULL;
 		}
 		if(table_desc_table(d)){t=table_child(d);l++;continue;}
@@ -222,7 +220,7 @@ static int unmap_range_locked(mmu_table*root,uint64_t virt,size_t len){
 		uint8_t level=0;
 		table_desc*d=mmu_lookup_map_in(root,virt,&level);
 		if(!d){
-			uintn_t span=PAGE_SIZE<<(VIRT_ADDR_LEVEL*(3-MIN(level,2)));
+			uintn_t span=MMU_BLOCK_SIZE(level);
 			uintn_t skip=MIN(span-(virt&(span-1)),len);
 			virt+=skip;
 			len-=skip;

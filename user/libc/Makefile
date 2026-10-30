@@ -113,3 +113,8 @@ target-user-shmat-thread-selftest += $(O)/user/libc/tests/shmat-thread-selftest.
 $(O)/user/shmat-thread-selftest.elf: $(target-user-shmat-thread-selftest)
 shmat-thread-selftest: $(O)/user/shmat-thread-selftest.elf
 .PHONY: shmat-thread-selftest
+
+target-user-riscv-fork-selftest += $(O)/user/libc/tests/riscv-fork-selftest.c.o
+$(O)/user/riscv-fork-selftest.elf: $(target-user-riscv-fork-selftest)
+riscv-fork-selftest: $(O)/user/riscv-fork-selftest.elf
+.PHONY: riscv-fork-selftest
