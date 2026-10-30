@@ -286,7 +286,7 @@ static void display_screen_flushed(screen*scr,int result){
 static int display_clients_remove(device*dev){
 	display_client*client,*previous;
 	uintn_t flags;
-	int r=0;
+	int result=0,r;
 	flags=spinlock_lock_irqsave(&display_client_lock);
 	client=display_clients_tail;
 	if(client)client->active++;
@@ -296,24 +296,20 @@ static int display_clients_remove(device*dev){
 		previous=client->previous;
 		if(previous)previous->active++;
 		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		r=0;
 		if(client->removed){
 			r=client->removed(dev);
 			if(r==ENODEV||r==ENOENT)r=0;
 		}
 		flags=spinlock_lock_irqsave(&display_client_lock);
 		client->active--;
+		if(previous)previous->active--;
 		spinlock_unlock_irqrestore(&display_client_lock,flags);
-		if(r){
-			if(previous){
-				flags=spinlock_lock_irqsave(&display_client_lock);
-				previous->active--;
-				spinlock_unlock_irqrestore(&display_client_lock,flags);
-			}
-			return r;
-		}
+		if(r&&r!=EBUSY&&r!=EAGAIN)return r;
+		if(r&&!result)result=r;
 		client=previous;
 	}
-	return 0;
+	return result;
 }
 
 display_device*display_from_device(device*dev){

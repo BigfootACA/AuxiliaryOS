@@ -201,6 +201,8 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
+	/* A client may still hold the screen it borrowed; retry after clients drain. */
+	else if(unlikely(atomic_read(&layer->references)>1))r=EBUSY;
 	else{
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
