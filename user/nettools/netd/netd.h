@@ -234,6 +234,7 @@ extern void netd_owner_gone(netd*n,unsigned owner);
 extern void netd_owner_reap(netd*n);
 extern int netd_policy_set(netd*n,const cJSON*value,int expected,char*error,
 	size_t size);
+extern int netd_dns_build(netd*n,char*text,size_t capacity,size_t*length);
 extern int netd_dns_write(netd*n);
 extern void netd_dns_restore(netd*n);
 extern int netd_route_policy(netd*n);

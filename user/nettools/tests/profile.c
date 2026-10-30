@@ -122,9 +122,37 @@ static void bad_ipv6_mtu(cJSON*c){
 	cJSON_AddNumberToObject(net,"mtu",1200);
 }
 
+static int test_dns_text(void){
+	static netd n;
+	struct test_result r={0};
+	char text[128];
+	size_t used=0;
+	memset(&n,0,sizeof(n));
+	n.nconnections=1;
+	strlcpy(n.connections[0].link,"l1_1",sizeof(n.connections[0].link));
+	n.connections[0].default4=true;
+	n.connections[0].lease=cJSON_CreateObject();
+	cJSON*servers=cJSON_AddArrayToObject(n.connections[0].lease,"dns");
+	for(unsigned i=1;i<=20;i++){
+		char address[32];
+		snprintf(address,sizeof(address),"192.0.2.%u",i);
+		cJSON_AddItemToArray(servers,cJSON_CreateString(address));
+	}
+	test_check(&r,!netd_dns_build(&n,text,sizeof(text),&used),
+		"build a bounded resolv.conf");
+	test_check(&r,used>0&&used<sizeof(text)&&!text[used]&&
+		text[used-1]=='\n',"truncate resolv.conf on a line boundary");
+	test_check(&r,strstr(text,"\nnameserver 192.0.2.1\n")!=NULL&&
+		!strstr(text,"192.0.2.20"),
+		"keep complete entries before the truncation");
+	cJSON_Delete(n.connections[0].lease);
+	return (int)r.failed;
+}
+
 int test_profile(void){
 	struct test_result r={0};
 	cJSON*config=NULL;
+	r.failed+=(unsigned)test_dns_text();
 	test_check(&r,!netd_config_default(&config),
 		"create the default configuration");
 	test_check(&r,config&&accepts(config),"accept the default configuration");
