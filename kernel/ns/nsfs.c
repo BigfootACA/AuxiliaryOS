@@ -21,6 +21,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsfs.h>
+#include<kernel/ns/mnt.h>
 
 #define NSFS_MAGIC 0x6e736673U
 
@@ -74,9 +75,12 @@ static int nsfs_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm
 		case NS_GET_TGID_IN_PIDNS:
 			RET(EINVAL);
 		case NS_MNT_GET_INFO:{
-			struct mnt_ns_info info={.size=sizeof(info),.nr_mounts=0,.mnt_ns_id=ns->instance};
+			uint32_t mounts;
+			struct mnt_ns_info info={.size=sizeof(info),.mnt_ns_id=ns->instance};
 			size_t size=_IOC_SIZE(action);
 			if(!ns->type||ns->type->index!=NS_MNT)RET(EINVAL);
+			mounts=filesystem_mount_namespace_count(container_of(ns,mnt_namespace,ns));
+			info.nr_mounts=mounts?mounts-1:0;
 			if(!mm||!value)RET(EFAULT);
 			if(size>sizeof(info))size=sizeof(info);
 			if(mm_copy_to_user(mm,value,&info,size)!=0)RET(EFAULT);

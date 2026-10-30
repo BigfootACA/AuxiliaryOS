@@ -108,6 +108,7 @@ static void test_ipc_isolation(void){
 
 static void test_nsfs(void){
 	int fd,restore;
+	uint64_t id;
 	struct stat st;
 	struct mnt_ns_info info;
 	char target[64];
@@ -127,6 +128,15 @@ static void test_nsfs(void){
 	if(restore>=0){
 		check(ioctl(restore,NS_MNT_GET_INFO,&info)<0,"nsfs: mnt ioctl rejects uts");
 		close(restore);
+	}
+	check((fd=open("/proc/self/ns/mnt",O_RDONLY))>=0,"nsfs: open mount namespace");
+	if(fd>=0){
+		check(ioctl(fd,NS_GET_NSTYPE)==CLONE_NEWNS,"nsfs: mount namespace type");
+		check(ioctl(fd,NS_MNT_GET_INFO,&info)==0&&info.size==sizeof(info)&&
+			info.nr_mounts>0,"nsfs: mount namespace inventory");
+		check(ioctl(fd,NS_GET_MNTNS_ID,&id)==0&&id!=0,
+			"nsfs: mount namespace identifier");
+		close(fd);
 	}
 }
 
@@ -229,6 +239,56 @@ static void test_cgroup_isolation(void){
 	check(rmdir(group)==0,"cgroup: test group removed");
 }
 
+static void test_mount_isolation(void){
+	static const char shared[]="/run/nsmnt-shared";
+	static const char private[]="/run/nsmnt-private";
+	static const char visible[]="/run/nsmnt-shared/marker";
+	static const char hidden[]="/run/nsmnt-private/child";
+	int sync[2],back[2],status,fd;
+	pid_t pid;
+	if(mkdir(shared,0755)||mkdir(private,0755))goto remove_dirs;
+	if(mount("tmpfs",shared,"tmpfs",0,NULL))goto remove_dirs;
+	if((fd=open(visible,O_CREAT|O_WRONLY,0600))<0)goto unmount_shared;
+	write(fd,"shared\n",7);
+	close(fd);
+	if(pipe(sync)||pipe(back))goto unlink_marker;
+	pid=fork();
+	if(pid==0){
+		close(sync[0]);close(back[1]);
+		if(unshare(CLONE_NEWNS))_exit(70);
+		if(access(visible,F_OK))_exit(71);
+		if(mount("tmpfs",private,"tmpfs",0,NULL))_exit(72);
+		if((fd=open(hidden,O_CREAT|O_WRONLY,0600))<0)_exit(73);
+		write(fd,"child\n",6);
+		close(fd);
+		if(!write_pipe(sync[1],'r'))_exit(74);
+		if(!read_pipe(back[0],'r'))_exit(75);
+		if(umount(private))_exit(76);
+		_exit(0);
+	}
+	close(sync[1]);close(back[0]);
+	check(pid>0&&read_pipe(sync[0],'r'),
+		"mnt: child clones the parent mount table");
+	check(access(hidden,F_OK)<0&&errno==ENOENT,
+		"mnt: a child mount stays out of the parent namespace");
+	if(pid>0)(void)write_pipe(back[1],'r');
+	close(back[1]);close(sync[0]);
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"mnt: child unmounts only its private tree");
+	unlink(visible);
+unmount_shared:
+	check(umount(shared)==0,"mnt: parent unmounts its shared tree");
+remove_dirs:
+	(void)rmdir(private);
+	(void)rmdir(shared);
+	return;
+unlink_marker:
+	unlink(visible);
+	(void)umount(shared);
+	goto remove_dirs;
+}
+
 static void test_time_isolation(void){
 	static const char offsets[]=
 		"monotonic 100 0\nboottime 200 0\n";
@@ -323,5 +383,6 @@ void test_namespace(void){
 	test_nsfs();
 	test_setns();
 	test_cgroup_isolation();
+	test_mount_isolation();
 	test_time_isolation();
 }

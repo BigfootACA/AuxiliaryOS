@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Mount namespace: one visible tree of mount edges.
+ */
+#ifndef _KERNEL_NS_MNT_H
+#define _KERNEL_NS_MNT_H
+#include<defines.h>
+#include<list.h>
+#include<kernel/ns/namespace.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct mnt_namespace mnt_namespace;
+struct file;
+
+struct mnt_namespace{
+	ns_common ns;
+	/* Mount edges in this namespace; protected by the filesystem mount lock. */
+	list*mounts;
+	/* The task root at namespace creation, held by reference. */
+	struct file*root;
+};
+
+/* Referenced current mount namespace; the caller drops it with ns_put(). */
+extern mnt_namespace*mnt_ns_current(void);
+extern struct file*mnt_ns_root(mnt_namespace*ns);
+
+/* Filesystem-side table copy and teardown for namespace lifetime. */
+extern int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to);
+extern void filesystem_mount_namespace_release(mnt_namespace*ns);
+extern uint32_t filesystem_mount_namespace_count(mnt_namespace*ns);
+#ifdef __cplusplus
+}
+#endif
+#endif
