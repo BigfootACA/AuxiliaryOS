@@ -7,17 +7,23 @@
 int conf_request_ns(int bus,const char*method,const ipcbus_value*args,const char*ns,ipcbus_value**out){
 	ipcbus_writer writer;
 	ipcbus_result reply={.timeout_ms=10000};
+	const ipcbus_value*argument_ns=args?ipcbus_value_get(args,"ns"):NULL;
+	const char*explicit_ns=ns&&*ns?ns:NULL;
 	int r,saved;
 	if(out)*out=NULL;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	if(ns&&!ipcbus_value_get(args,"ns")){
-		ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,ns);
+	if(explicit_ns){ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,explicit_ns);}
+	else if(!ns&&argument_ns){
+		size_t length;
+		const char*name=ipcbus_value_as_string(argument_ns,&length);
+		if(!name||length){ipcbus_write_key(&writer,"ns");ipcbus_value_write(argument_ns,&writer);}
 	}
 	if(args)for(size_t i=0;i<ipcbus_value_count(args);i++){
 		const char*key=ipcbus_value_key_at(args,i);
 		const ipcbus_value*value;
 		if(!key||!(value=ipcbus_value_get(args,key)))continue;
+		if(!strcmp(key,"ns"))continue;
 		ipcbus_write_key(&writer,key);ipcbus_value_write(value,&writer);
 	}
 	ipcbus_write_map_end(&writer);
@@ -44,7 +50,7 @@ static int conf_call_ns(int bus,const char*ns,const char*method,const char*path,
 	if(out)*out=NULL;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	if(ns){ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,ns);}
+	if(ns&&*ns){ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,ns);}
 	if(path){
 		ipcbus_write_key(&writer,"path");
 		ipcbus_write_string(&writer,path);

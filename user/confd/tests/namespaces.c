@@ -439,6 +439,27 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	check(conf_namespace_create(bus,"test/watch",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/other",0,0,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0,
 		"create namespaces with separate watch streams");
+	ipcbus_value*request_args=ipcbus_value_map(),*selected=NULL;
+	bool api_ok=request_args&&conf_set_ns(bus,"test/watch","/api-key",ipcbus_value_int(51))==0&&
+		conf_set_ns(bus,"test/other","/api-key",ipcbus_value_int(52))==0&&
+		conf_set_ns(bus,"system","/api-key",ipcbus_value_int(53))==0&&
+		ipcbus_value_set(request_args,"path",ipcbus_value_string("/api-key"))==0&&
+		ipcbus_value_set(request_args,"ns",ipcbus_value_string("test/other"))==0;
+	size_t request_count=request_args?ipcbus_value_count(request_args):0;
+	if(api_ok)api_ok=conf_request_ns(bus,"Get",request_args,"test/watch",&selected)==0&&
+		ipcbus_value_as_int(selected,&legacy_value)&&legacy_value==51;
+	ipcbus_value_free(selected);selected=NULL;
+	if(api_ok)api_ok=conf_request_ns(bus,"Get",request_args,"",&selected)==0&&
+		ipcbus_value_as_int(selected,&legacy_value)&&legacy_value==53;
+	ipcbus_value_free(selected);selected=NULL;
+	if(api_ok)api_ok=conf_request_ns(bus,"Get",request_args,NULL,&selected)==0&&
+		ipcbus_value_as_int(selected,&legacy_value)&&legacy_value==52;
+	ipcbus_value_free(selected);selected=NULL;
+	const char*request_ns=request_args?ipcbus_value_as_string(ipcbus_value_get(request_args,"ns"),NULL):NULL;
+	check(api_ok&&ipcbus_value_count(request_args)==request_count&&
+		request_ns&&!strcmp(request_ns,"test/other"),
+		"namespace request arguments are normalized without mutating the caller map");
+	ipcbus_value_free(request_args);
 	watched=unwatched=0;
 	int a=conf_watch_ns(bus,"test/watch",on_watched,NULL);
 	int b=conf_watch_ns(bus,"test/other",on_unwatched,NULL);

@@ -62,8 +62,9 @@ extern int conf_set(int bus,const char*path,const ipcbus_value*value);
 /* Maps become directories only in an explicit tree update. */
 extern int conf_set_tree(int bus,const char*path,const ipcbus_value*value);
 extern int conf_request(int bus,const char*method,const ipcbus_value*args,ipcbus_value**out);
-/* An empty namespace in args selects the caller's; no ns argument asks for
- * the namespace derived from the caller's credentials. */
+/* Legacy calls select the system namespace. A NULL or empty ns asks for the
+ * namespace derived from the caller's credentials; a non-empty one selects
+ * that namespace explicitly and overrides any ns entry in args. */
 extern int conf_request_ns(int bus,const char*method,const ipcbus_value*args,const char*ns,ipcbus_value**out);
 extern int conf_delete(int bus,const char*path);
 extern int conf_list(int bus,const char*path,ipcbus_value**value);
