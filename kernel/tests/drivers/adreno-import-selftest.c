@@ -14,7 +14,7 @@ typedef struct import_model{
 	device consumer,owner,*provider_dev;
 	fdt tree;
 	uint32_t storage[256];
-	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps;
+	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps,translations;
 }import_model;
 
 static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer){
@@ -43,7 +43,9 @@ static size_t unmap(iommu_domain*domain,uint64_t iova,size_t size){
 	return arm_lpae_unmap(&m->table,iova,size);
 }
 static uint64_t translate(iommu_domain*domain,uint64_t iova){
-	return arm_lpae_iova_to_phys(&((import_model*)domain->private)->table,iova);
+	import_model*m=domain->private;
+	m->translations++;
+	return arm_lpae_iova_to_phys(&m->table,iova);
 }
 static void flush(iommu_domain*domain){((import_model*)domain->private)->flushes++;}
 static const iommu_ops import_ops={
@@ -561,6 +563,49 @@ out:
 	return 0;
 }
 
+static int import_hint_stress(import_model*m){
+	const uint64_t base=0x40000000U,last=base+32U*PAGE_SIZE-1U;
+	adreno_gfx_imports imports={.dev=&m->consumer,.profile=true};
+	adreno_gfx_mapping*maps[32]={0},*extra=NULL;
+	gfx_bo*bo=NULL;
+	unsigned before=m->translations;
+	int error=gfx_bo_create_cached(8,8,32,FORMAT_RGBA8888,&bo);
+	if(error)return error;
+	for(unsigned i=0;i<ARRAY_SIZE(maps);i++){
+		error=adreno_gfx_import_map(&imports,bo,true,base,last,&maps[i]);
+		if(error||maps[i]->base!=base+i*PAGE_SIZE){error=EIO;goto out;}
+	}
+	if(m->translations-before!=32U||imports.timing.calls!=32U||
+		imports.timing.failures||imports.timing.pages!=32U){error=EIO;goto out;}
+	if(adreno_gfx_import_map(&imports,bo,true,base,last,&extra)!=ENOSPC||extra){error=EIO;goto out;}
+	adreno_gfx_import_use(maps[0],7U);
+	adreno_gfx_import_close(&imports,maps[0]);maps[0]=NULL;
+	if(adreno_gfx_import_reap(&imports,6U)!=EBUSY||
+		adreno_gfx_import_map(&imports,bo,true,base,last,&extra)!=ENOSPC){error=EIO;goto out;}
+	if(adreno_gfx_import_reap(&imports,7U)){error=EIO;goto out;}
+	/* A stale hint must wrap and validate every candidate before reuse. */
+	imports.next_iova=base+PAGE_SIZE;
+	error=adreno_gfx_import_map(&imports,bo,true,base,last,&maps[0]);
+	if(error||maps[0]->base!=base||!imports.timing.wraps){error=EIO;goto out;}
+	adreno_gfx_import_close(&imports,maps[0]);maps[0]=NULL;
+	if(adreno_gfx_import_reap(&imports,7U)){error=EIO;goto out;}
+	imports.next_iova=UINT64_MAX;
+	m->fail_at=m->maps+1U;
+	if(adreno_gfx_import_map(&imports,bo,true,base,last,&extra)!=EIO||extra){error=EIO;goto out;}
+	m->fail_at=0;
+	if(adreno_gfx_import_reap(&imports,UINT32_MAX)){error=EIO;goto out;}
+	error=adreno_gfx_import_map(&imports,bo,true,base,last,&maps[0]);
+	if(error||maps[0]->base!=base||imports.timing.failures!=3U)error=EIO;
+out:
+	m->fail_at=0;
+	if(extra)adreno_gfx_import_close(&imports,extra);
+	for(unsigned i=0;i<ARRAY_SIZE(maps);i++)if(maps[i])adreno_gfx_import_close(&imports,maps[i]);
+	if(adreno_gfx_import_reap(&imports,UINT32_MAX)&&!error)error=EIO;
+	gfx_bo_put(bo);
+	if(!error)log_info("Adreno next-fit imports: 32 probes, wrap, exhaustion and fence-retained holes passed");
+	return error;
+}
+
 static int adreno_import_selftest(void){
 	/* Driver tombstones retain the tree and callback context. */
 	import_model*m=zalloc(sizeof(*m));
@@ -574,6 +619,7 @@ static int adreno_import_selftest(void){
 		if(!error)error=asynchronous_retirement(m);
 		if(!error)error=dma_storage_retirement(m);
 		if(!error)error=batch_close_race(m);
+		if(!error)error=import_hint_stress(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}

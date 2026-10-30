@@ -19,6 +19,12 @@ typedef struct adreno_gfx_mapping{
 typedef struct adreno_gfx_imports{
 	device*dev;
 	adreno_gfx_mapping*retired;
+	uint64_t next_iova;
+	bool profile;
+	struct{
+		uint64_t calls,failures,pages,sgs,wraps;
+		uint64_t pin_us,find_us,map_us,flush_us,total_us;
+	}timing;
 }adreno_gfx_imports;
 
 extern int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,

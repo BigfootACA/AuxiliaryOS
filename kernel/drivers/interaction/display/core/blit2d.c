@@ -169,6 +169,24 @@ void gfx2d_engines_write(ipcbus_writer*writer){
 	ipcbus_write_array_end(writer);
 }
 
+void gfx2d_profiles_write(ipcbus_writer*writer){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	size_t count=gfx2d_engines_get(engines);
+	ipcbus_write_array_begin(writer);
+	for(size_t i=0;i<count;i++){
+		gfx2d_engine*e=engines[i];
+		if(e->ops->profile){
+			ipcbus_write_map_begin(writer);
+			ipcbus_write_key(writer,"name");
+			ipcbus_write_string(writer,e->name);
+			e->ops->profile(e,writer);
+			ipcbus_write_map_end(writer);
+		}
+		blit2d_engine_callback_put(e);
+	}
+	ipcbus_write_array_end(writer);
+}
+
 static void gfx2d_ops_get(const gfx2d_op*ops,size_t count);
 static void gfx2d_ops_put(const gfx2d_op*ops,size_t count);
 

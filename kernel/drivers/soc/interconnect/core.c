@@ -269,6 +269,17 @@ int icc_set_bw(icc_path*path,uint32_t average,uint32_t peak){
 	return r;
 }
 
+int icc_get_bw(icc_path*path,uint32_t*average,uint32_t*peak){
+	int r;
+	if(!path||!average||!peak)return EINVAL;
+	if((r=mutex_lock(&path->lock)))return r;
+	if(!path->active)r=ENODEV;
+	else if(path->unmanaged)r=ENOTSUP;
+	else *average=path->average,*peak=path->peak;
+	mutex_unlock(&path->lock);
+	return r;
+}
+
 int icc_set_tag(icc_path*path,uint32_t tag){
 	int r;
 	if(unlikely(!path||!path->active))RET(EINVAL);

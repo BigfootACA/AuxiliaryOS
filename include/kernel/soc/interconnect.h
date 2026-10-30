@@ -53,6 +53,7 @@ extern icc_path*icc_get_optional(device*consumer,const char*name);
 extern icc_path*icc_get_from_args(device*consumer,const of_phandle_args*source,const of_phandle_args*destination);
 extern void icc_put(icc_path*path);
 extern int icc_set_bw(icc_path*path,uint32_t average,uint32_t peak);
+extern int icc_get_bw(icc_path*path,uint32_t*average,uint32_t*peak);
 extern int icc_set_tag(icc_path*path,uint32_t tag);
 
 #endif

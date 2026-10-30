@@ -8,7 +8,7 @@ typedef struct gfx2d_bus_test{
 	window_device dev;
 	ipcbus_kconn*conn;
 	ipcbus_writer writer;
-	uint8_t reply[1024] __attribute__((aligned(8)));
+	uint8_t reply[2048] __attribute__((aligned(8)));
 	size_t length;
 	uint32_t client;
 }gfx2d_bus_test;
@@ -50,7 +50,17 @@ static void gfx2d_bus_layout(gfx2d_bus_test*t){
 	gfx2d_bus_int(t,"format",FORMAT_ARGB8888);
 }
 
+static void gfx2d_bus_profile(gfx2d_engine*engine,ipcbus_writer*writer){
+	unsigned*calls=engine->private_data;
+	(*calls)++;
+	ipcbus_write_key(writer,"probe");
+	ipcbus_write_int(writer,engine->registered&&engine->callbacks?777:0);
+}
+
 void test_gfx2d_bus(void){
+	static const gfx2d_ops profile_ops={.profile=gfx2d_bus_profile};
+	unsigned profile_calls=0;
+	gfx2d_engine engine={.name="profile-test",.ops=&profile_ops,.private_data=&profile_calls};
 	gfx2d_bus_test*t=zalloc(sizeof(*t));
 	ipcbus_kconn*other=NULL;
 	gfx_bo*bo=NULL;
@@ -60,6 +70,7 @@ void test_gfx2d_bus(void){
 	uint32_t id=0;
 	uint64_t seq=0;
 	bool registered=false;
+	bool profile_registered=false;
 	int r;
 	if(!t){check(false,"gfx2d allocates bus test state");return;}
 	mutex_init(&t->dev.lock,"gfx2d-bus-test");
@@ -79,6 +90,23 @@ void test_gfx2d_bus(void){
 	t->client=gfx2d_bus_number(t,"client");
 	check(!r&&t->client,"gfx2d uses an open window client without creating a surface");
 	if(r||!t->client)goto out;
+	r=gfx2d_engine_register(&engine);
+	if(!r)profile_registered=true;
+	if(r)goto out;
+	gfx2d_bus_begin(t);
+	r=gfx2d_bus_call(t,"Gfx2dInfo",NULL);
+	check(!r&&!profile_calls,"engine discovery does not invoke optional diagnostics");
+	gfx2d_bus_begin(t);
+	ipcbus_write_key(&t->writer,"profile");
+	ipcbus_write_bool(&t->writer,true);
+	r=gfx2d_bus_call(t,"Gfx2dInfo",NULL);
+	ipcbus_view profiles=ipcbus_view_get(ipcbus_view_root(t->reply,t->length,NULL),"profiles");
+	int64_t probe=0;
+	bool found=false;
+	for(size_t i=0;i<ipcbus_view_count(profiles);i++)
+		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(profiles,i),"probe"),&probe)&&probe==777)found=true;
+	check(!r&&found&&profile_calls==1&&!engine.callbacks,
+		"on-demand engine diagnostics run once under a live callback reference");
 	r=ipcbus_kproperty_get(t->dev.path,"Engines",t->reply,sizeof(t->reply),&t->length,NULL);
 	check(!r&&ipcbus_view_count(ipcbus_view_root(t->reply,t->length,NULL))>=3,
 		"gfx2d Engines property includes the adapted backends and CPU");
@@ -162,6 +190,7 @@ void test_gfx2d_bus(void){
 	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE);
 	check(gfx2d_bus_call(t,"Submit",NULL)==ENOENT,"gfx2d rejects a released BO handle");
 out:
+	if(profile_registered)gfx2d_engine_unregister(&engine);
 	if(mapping)shmem_kunmap(mapping);
 	if(commands)file_unref(commands);
 	if(t->conn)ipcbus_kconn_destroy(t->conn);

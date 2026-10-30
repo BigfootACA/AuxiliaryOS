@@ -33,6 +33,7 @@ static struct{
 	gfx2d_engine engine;
 	mutex lock;
 	uint64_t last_profile;
+	adreno_exec_timing last_execution;
 	size_t hint_size;
 	adreno_mem scratch[2];
 	adreno_mem retired[6];
@@ -109,7 +110,6 @@ static void retry_retirements(work_struct*work){
 static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	adreno_gfx_mapping*mapping;
 	int error;
-	uint64_t begin=microseconds();
 	(void)engine;
 	if(!bo||!out)return EINVAL;
 	*out=NULL;
@@ -127,8 +127,6 @@ static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 		dev_err(backend.dev,"import map: %s pages %zu",strerror(error),bo->npages);
 	}else{
 		*out=mapping;
-		if(cmdline_lookup("adreno_profile")>=0)dev_info(backend.dev,
-			"gfx2d BO pages=%zu sg=%zu map_us=%"FMT_U64,bo->npages,mapping->sg_count,microseconds()-begin);
 	}
 	if(backend.imports.retired)schedule_delayed_work(&backend.retire_work,100);
 	mutex_unlock(&backend.lock);
@@ -357,7 +355,8 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	prepared=microseconds();
 	imported.safe=false;
 	stage="fence";
-	error=adreno_exec_indirects_fenced(backend.exec,&memory[0],ends,buffers,5000U,profile?&execution:NULL,&fence);
+	error=adreno_exec_indirects_fenced(backend.exec,&memory[0],ends,buffers,5000U,enabled?&execution:NULL,&fence);
+	if(enabled&&!error)backend.last_execution=execution;
 	for(size_t i=0;i<imported.count;i++)adreno_gfx_import_use(imported.maps[i],fence);
 	imported.safe=!fence||__atomic_load_n(&backend.exec->retired,__ATOMIC_ACQUIRE)>=fence;
 	if(counters&&!error){
@@ -472,7 +471,38 @@ static int check(gfx2d_engine*engine,const gfx2d_op*op){
 		error=adreno_paint_check(op);
 	return error;
 }
-static const gfx2d_ops ops={.persistent_maps=true,.map=map,.unmap=unmap,
+static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
+	uint32_t average=0,peak=0;
+	int error;
+	(void)engine;
+	mutex_lock_uninterruptible(&backend.lock);
+	error=icc_get_bw(backend.gpu->bus,&average,&peak);
+	#define VALUE(k,v) do{ipcbus_write_key(writer,k);ipcbus_write_int(writer,v);}while(0)
+	VALUE("stamp_us",microseconds());
+	VALUE("last_gx_index",backend.last_execution.gx);
+	VALUE("last_requested_khz",backend.last_execution.khz);
+	VALUE("last_bw_request",backend.last_execution.bw);
+	VALUE("last_completed_fence",backend.exec->completed);
+	VALUE("last_vote_valid",backend.last_execution.khz!=0);
+	VALUE("gmu_clock_hz",clk_get_rate(backend.gpu->clocks[0]));
+	VALUE("icc_status",error);
+	VALUE("icc_average_kbps",average);
+	VALUE("icc_peak_kbps",peak);
+	VALUE("map_calls",backend.imports.timing.calls);
+	VALUE("map_failures",backend.imports.timing.failures);
+	VALUE("map_pages",backend.imports.timing.pages);
+	VALUE("map_sgs",backend.imports.timing.sgs);
+	VALUE("iova_wraps",backend.imports.timing.wraps);
+	VALUE("pin_us",backend.imports.timing.pin_us);
+	VALUE("find_us",backend.imports.timing.find_us);
+	VALUE("pte_us",backend.imports.timing.map_us);
+	VALUE("tlb_us",backend.imports.timing.flush_us);
+	VALUE("map_total_us",backend.imports.timing.total_us);
+	#undef VALUE
+	mutex_unlock(&backend.lock);
+}
+
+static const gfx2d_ops ops={.profile=profile,.persistent_maps=true,.map=map,.unmap=unmap,
 	.exec=execute,.batch=batch,.check_op=check};
 
 static int test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size){
@@ -495,7 +525,8 @@ static int register_engine(adreno_exec*exec,device*dev){
 		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
-	backend.imports=(adreno_gfx_imports){.dev=dev};
+	backend.imports=(adreno_gfx_imports){.dev=dev,.profile=cmdline_lookup("adreno_profile")>=0};
+	backend.last_execution=(adreno_exec_timing){0};
 	memzero(backend.retired,sizeof(backend.retired));
 	backend.retired_active=false;
 	INIT_DELAYED_WORK(&backend.retire_work,retry_retirements);

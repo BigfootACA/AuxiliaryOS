@@ -304,6 +304,9 @@ static int adreno_a630_selftest(void){
 		m->regs[A6_CP_SQE_CNTL]==1U&&m->zap_loads==1U&&!m->zap_resumes&&!m->zap_stops&&
 		!m->regs[AD_CP_SQE_CNTL]&&m->seq[0]==0xfebea1e1U&&m->regs[0xb604U]==4U,
 		"start GMU and CP with legacy ACKs omitting returned size/type");
+	check(m->exec.active_gx==m->cfg.gx_count-1U&&m->exec.active_bw==0xffU&&
+		m->regs[0x1cbfdU]==((3U<<28)|(m->cfg.gx_count-1U))&&m->regs[0x1cbfeU]==0xffU,
+		"legacy DCVS acknowledges the highest OPP and firmware-selected bandwidth");
 	REQUIRE(!adreno_exec_nop(&m->exec,&sequence)&&!adreno_exec_wait(&m->exec,sequence,10U)&&
 		sequence==1U&&!m->bad,"retire a legacy CACHE_FLUSH_TS fence through its interrupt map");
 	adreno_2d_op op={.opcode=ADRENO_2D_FILL,.dw=4U,.dh=3U,.argb=0xff123456U,

@@ -317,6 +317,13 @@ static int qcom_icc_legacy_selftest(void){
 	int gpu_result=icc_set_bw(gpu,400,800);
 	check(!gpu_result&&memory->sum_avg[0]==400U&&memory->max_peak[0]==800U,
 		"commit a GPU memory vote through the shared BCM voter");
+	uint32_t average=0,peak=0;
+	check(!icc_get_bw(gpu,&average,&peak)&&average==400U&&peak==800U,
+		"report the acknowledged GPU path vote");
+	mmio_write32(rsc->tcs_base+rpmh_layout_v2.irq_status,0);
+	check(icc_set_bw(gpu,401,801)==ETIMEDOUT&&!icc_get_bw(gpu,&average,&peak)&&
+		average==400U&&peak==800U,"failed votes preserve the last acknowledged bandwidth");
+	mmio_write32(rsc->tcs_base+rpmh_layout_v2.irq_status,BIT(2));
 	icc_put(gpu);
 	check(!memory->sum_avg[0]&&!memory->max_peak[0],"retire the final GPU memory vote");
 	r=failed?EIO:0;

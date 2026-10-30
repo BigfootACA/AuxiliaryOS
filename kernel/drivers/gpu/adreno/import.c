@@ -5,6 +5,25 @@
 #include<string.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/time/timer.h>
+
+static uint64_t microseconds(void){
+	uint64_t ticks=timer_read_tick(),frequency=timer_read_freq();
+	return ticks/frequency*1000000U+(ticks%frequency)*1000000U/frequency;
+}
+
+static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
+	size_t span,uint64_t*out){
+	uint64_t start=imports->next_iova;
+	int error;
+	if(start<first||start>last)start=first;
+	error=iommu_find_iova_device(imports->dev,start,last,span,out);
+	if(error==ENOSPC&&start!=first){
+		if(imports->profile)imports->timing.wraps++;
+		error=iommu_find_iova_device(imports->dev,first,last,span,out);
+	}
+	return error;
+}
 
 static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32_t retired){
 	if(mapping->fence>retired)return false;
@@ -55,12 +74,15 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	adreno_gfx_mapping*mapping;
 	dma_sg*sg;
 	size_t count=0;
+	iommu_map_stats stats={0};
+	uint64_t begin,pinned,found;
 	int error=0;
 	const char*stage="pin";
 	if(!imports||!imports->dev||!bo||!out)return EINVAL;
 	*out=NULL;
 	if(!bo->backing_valid||!bo->pages||!bo->npages||
 		bo->npages!=round_up(bo->offset%PAGE_SIZE+bo->size,PAGE_SIZE)/PAGE_SIZE)return ENOTSUP;
+	begin=imports->profile?microseconds():0;
 	if(!(mapping=zalloc(sizeof(*mapping))))return ENOMEM;
 	if(!(mapping->pages=calloc(bo->npages,sizeof(*mapping->pages)))||
 		!(sg=calloc(bo->npages,sizeof(*sg)))){
@@ -79,17 +101,26 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		else sg[count++]=(dma_sg){.addr=physical,.len=PAGE_SIZE};
 	}
 	mapping->sg_count=count;
+	pinned=imports->profile?microseconds():0;
 	if(!error){
 		stage="find-iova";
-		error=iommu_find_iova_device(imports->dev,first,last,mapping->span,&mapping->base);
+		error=find_iova(imports,first,last,mapping->span,&mapping->base);
 	}
+	found=imports->profile?microseconds():0;
 	if(!error){
 		stage="map";
 		error=iommu_map_sg_device(imports->dev,mapping->base,sg,count,
 			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(dma_is_coherent(imports->dev)?IOMMU_CACHE:0),
-			&mapping->mapped,NULL);
+			&mapping->mapped,imports->profile?&stats:NULL);
 	}
 	free(sg);
+	if(imports->profile){
+		imports->timing.calls++,imports->timing.failures+=error!=0;
+		imports->timing.pages+=mapping->npages,imports->timing.sgs+=count;
+		imports->timing.pin_us+=pinned-begin,imports->timing.find_us+=found-pinned;
+		imports->timing.map_us+=stats.map_us,imports->timing.flush_us+=stats.flush_us;
+		imports->timing.total_us+=microseconds()-begin;
+	}
 	if(error){
 		dev_err(imports->dev,"import %s: %s pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu",
 			stage,strerror(error),bo->npages,count,mapping->base,mapping->span,mapping->mapped);
@@ -98,6 +129,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		return error;
 	}
 	mapping->iova=mapping->base+bo->offset%PAGE_SIZE;
+	imports->next_iova=mapping->span>UINT64_MAX-mapping->base?first:mapping->base+mapping->span;
 	*out=mapping;
 	return 0;
 }

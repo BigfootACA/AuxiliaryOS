@@ -25,7 +25,7 @@ int adreno_gen6_active(adreno_exec*exec,bool active){
 		(error=oob(exec,23U,31U,31U,false))||
 		(error=adreno_read(exec,0x1cbffU,&result)))return error;
 	if(result)return EIO;
-	exec->active_gx=level;
+	exec->active_gx=level,exec->active_bw=0xffU;
 	return 0;
 }
 static int rpmh_init(adreno_exec*exec){

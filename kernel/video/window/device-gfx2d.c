@@ -189,9 +189,16 @@ out:
 int window_method_gfx2d_submit(window_request*request){return window_gfx2d_commands(request,false);}
 int window_method_gfx2d_check(window_request*request){return window_gfx2d_commands(request,true);}
 int window_method_gfx2d_info(window_request*request){
+	bool profile=false;
+	int r=window_arg_bool(request,"profile",&profile);
+	if(r&&r!=ENOENT)return r;
 	window_reply_uint(request,"version",GFX2D_ABI_VERSION);
 	ipcbus_write_key(&request->reply,"engines");
 	gfx2d_engines_write(&request->reply);
+	if(profile){
+		ipcbus_write_key(&request->reply,"profiles");
+		gfx2d_profiles_write(&request->reply);
+	}
 	return 0;
 }
 

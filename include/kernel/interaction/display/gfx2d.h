@@ -53,6 +53,8 @@ struct gfx2d_binding{
 };
 
 struct gfx2d_ops{
+	/* Optional on-demand diagnostics, with a live engine callback reference. */
+	void(*profile)(gfx2d_engine*engine,ipcbus_writer*writer);
 	/* Release mappings at final BO put or after engine callbacks drain. */
 	bool persistent_maps;
 	/* No allocation, mapping, submission or destination writes. */
@@ -121,6 +123,7 @@ extern int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op);
 extern int gfx2d_engine_register(gfx2d_engine*engine);
 extern void gfx2d_engine_unregister(gfx2d_engine*engine);
 extern void gfx2d_engines_write(ipcbus_writer*writer);
+extern void gfx2d_profiles_write(ipcbus_writer*writer);
 extern void gfx2d_engines_changed(void);
 extern gfx2d_queue*gfx2d_queue_create(void);
 /* No new callers after destroy starts; accepted work drains before return. */
