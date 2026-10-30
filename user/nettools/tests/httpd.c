@@ -226,6 +226,21 @@ fail:
 	return false;
 }
 
+static bool config_root_string(int bus){
+	ipcbus_value*root=ipcbus_value_map(),*listen=ipcbus_value_array(),*auth;
+	if(!root||!listen||ipcbus_value_append(listen,
+		ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0)goto fail;
+	auth=ipcbus_value_map();
+	if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
+		!map_string(auth,"password","guest")||!map_set(root,"auth",auth)||
+		!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
+		!map_string(root,"root",HTTPD_TEST_ROOT "/www"))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
+}
+
 static int reader_fill(test_reader*reader){
 	if(reader->offset<reader->length)return 1;
 	for(;;){
@@ -864,6 +879,15 @@ static void test_auth_inheritance(int bus){
 	check(config_auth(bus,3),"publish token authentication with confd secret");
 	check(wait_status(secretcfg,200,10000),
 		"token authentication accepts a confd secret path");
+	check(config_root_string(bus),"publish string root with inherited authentication");
+	check(wait_status("GET " HTTPD_TEST_ROOT "/www/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",401,10000),
+		"string root route inherits top-level authentication");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET " HTTPD_TEST_ROOT "/www/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200,
+		"string root route accepts inherited credentials");
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
 	check(wait_status(static_auth,200,10000),"restored policy removes inherited auth");
 }

@@ -386,6 +386,7 @@ static int add_root_route(const ipcbus_value*root,httpd_config*config){
 	copy_string(route->path,sizeof(route->path),path);
 	route->is_static=true;route->prefix=true;
 	copy_string(route->root,sizeof(route->root),path);
+	route->auth=config->auth;
 	copy_string(route->methods[0],16,"GET");copy_string(route->methods[1],16,"HEAD");
 	route->method_count=2;
 	config->route_count++;
