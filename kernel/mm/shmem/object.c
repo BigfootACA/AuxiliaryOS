@@ -119,13 +119,15 @@ static int shmem_close(file*fo){
 	return 0;
 }
 
-static int shmem_read(file*fo,void*buffer,size_t to_read,size_t*reads){
+static int shmem_read(
+	file*fo,void*buffer,size_t to_read,size_t*reads,off_t*pos
+){
 	shmem_object*object=shmem_file_object(fo);
 	size_t offset,left,done=0;
 	if(unlikely(!object||!buffer||!reads))RET(EINVAL);
-	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
 	spinlock_lock(&object->lock);
-	offset=(size_t)fo->pos;
+	offset=(size_t)file_io_offset(fo,pos);
 	left=offset<object->size?MIN(to_read,object->size-offset):0;
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
@@ -135,19 +137,22 @@ static int shmem_read(file*fo,void*buffer,size_t to_read,size_t*reads){
 		offset+=chunk,done+=chunk,left-=chunk;
 	}
 	spinlock_unlock(&object->lock);
-	fo->pos+=(off_t)done;
+	file_io_advance(fo,pos,done);
 	*reads=done;
 	return 0;
 }
 
-static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
+static int shmem_write(
+	file*fo,const void*buffer,size_t to_write,size_t*writes,off_t*pos
+){
 	shmem_object*object=shmem_file_object(fo);
 	size_t offset,left,done=0;
 	if(unlikely(!object||!buffer||!writes))RET(EINVAL);
-	if(unlikely(fo->pos<0))RET(EINVAL);
-	if(unlikely((size_t)fo->pos>SHMEM_SIZE_MAX||to_write>SHMEM_SIZE_MAX-(size_t)fo->pos))RET(EFBIG);
+	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
+	if(unlikely((size_t)file_io_offset(fo,pos)>SHMEM_SIZE_MAX||
+		to_write>SHMEM_SIZE_MAX-(size_t)file_io_offset(fo,pos)))RET(EFBIG);
 	spinlock_lock(&object->lock);
-	offset=(size_t)fo->pos;
+	offset=(size_t)file_io_offset(fo,pos);
 	left=to_write;
 	// sealed against growing: a write past the end does not happen at all
 	if((object->seals&SHMEM_SEAL_GROW)&&to_write&&offset+to_write>object->size){
@@ -167,7 +172,7 @@ static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
 	}
 	if(offset>object->size)object->size=offset;
 	spinlock_unlock(&object->lock);
-	fo->pos+=(off_t)done;
+	file_io_advance(fo,pos,done);
 	*writes=done;
 	return 0;
 }
@@ -263,6 +268,7 @@ static const file_operations shmem_file_ops={
 	.close=shmem_close,
 	.read=shmem_read,
 	.write=shmem_write,
+	.positional_io=true,
 	.map=shmem_map,
 	.truncate=shmem_truncate,
 	.set_pos=shmem_set_pos,
@@ -274,6 +280,7 @@ static const file_operations shmem_uncached_ops={
 	.close=shmem_close,
 	.read=shmem_read,
 	.write=shmem_write,
+	.positional_io=true,
 	.map=shmem_map,
 	.truncate=shmem_truncate,
 	.set_pos=shmem_set_pos,
@@ -395,6 +402,7 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	fo->ops=&shmem_file_ops;
 	fo->private=object;
 	fo->type=FILE_NORMAL;
+	fo->positional_io=true;
 	fo->mode=S_IRUSR|S_IWUSR;
 	fo->flags=flags;
 	strlcpy(fo->name,name?name:"shmem",sizeof(fo->name));

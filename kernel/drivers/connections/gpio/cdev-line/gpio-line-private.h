@@ -76,7 +76,9 @@ extern void gpio_request_release(struct gpio_request*request);
 extern int gpio_line_close(file*fo);
 extern int gpio_line_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern int gpio_event_worker(void*data);
-extern int gpio_line_read(file*fo,void*buf,size_t len,size_t*done);
+extern int gpio_line_read(
+	file*fo,void*buf,size_t len,size_t*done,off_t*pos
+);
 extern int gpio_line_read_user(file*fo,mm_struct*mm,uintn_t buf,size_t len,size_t*done);
 extern uint64_t gpio_v1_flags(uint32_t flags);
 

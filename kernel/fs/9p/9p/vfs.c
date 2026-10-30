@@ -721,21 +721,27 @@ static int p9_move_file(file*fo,file*folder){
 	return p9_rename_file(fo,folder,fo->name);
 }
 
-static int p9_read_file(file*fo,void*buffer,size_t count,size_t*done){
+static int p9_read_file(
+	file*fo,void*buffer,size_t count,size_t*done,off_t*pos
+){
 	p9_file*state=fo?fo->userdata:NULL;
+	off_t off=file_io_offset(fo,pos);
 	int r;
 	if(unlikely(!state))RET(EBADF);
-	r=p9_read(state,fo->pos,buffer,count,done);
-	if(!r&&done)fo->pos+=(off_t)*done;
+	r=p9_read(state,off,buffer,count,done);
+	if(!r&&*done)file_io_advance(fo,pos,*done);
 	return r;
 }
 
-static int p9_write_file(file*fo,const void*buffer,size_t count,size_t*done){
+static int p9_write_file(
+	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
+){
 	p9_file*state=fo?fo->userdata:NULL;
+	off_t off=file_io_offset(fo,pos);
 	int r;
 	if(unlikely(!state))RET(EBADF);
-	r=p9_write(state,fo->pos,buffer,count,done);
-	if(!r&&done)fo->pos+=(off_t)*done;
+	r=p9_write(state,off,buffer,count,done);
+	if(!r&&*done)file_io_advance(fo,pos,*done);
 	return r;
 }
 

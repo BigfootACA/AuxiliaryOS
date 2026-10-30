@@ -326,6 +326,8 @@ int file_open_mode(
 		file_unref(fo);
 		RET(r);
 	}
+	if(fo->ops)fo->positional_io=fo->ops->positional_io;
+	else fo->positional_io=fo->type==FILE_NORMAL;
 	*out=fo;
 	return 0;
 }

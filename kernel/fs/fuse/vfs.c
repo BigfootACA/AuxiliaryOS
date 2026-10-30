@@ -434,10 +434,15 @@ static int fuse_rename(file*fo,file*folder,const char*name){
 
 static int fuse_move(file*fo,file*folder){return fuse_rename(fo,folder,fo->name);}
 
-static int fuse_read_chunk(file*fo,void*buffer,size_t count,size_t*done){
+static int fuse_read_chunk(
+	file*fo,void*buffer,size_t count,size_t*done,off_t*pos
+){
 	fuse_file*state=fo->userdata;
 	size_t amount=MIN(count,(size_t)state->super->max_read),used;
-	fuse_read_in in={.fh=state->fh,.offset=fo->pos,.size=amount,.flags=fuse_flags(fo->flags)};
+	fuse_read_in in={
+		.fh=state->fh,.offset=file_io_offset(fo,pos),
+		.size=amount,.flags=fuse_flags(fo->flags)
+	};
 	uint8_t*out;
 	int r;
 	*done=0;
@@ -447,16 +452,21 @@ static int fuse_read_chunk(file*fo,void*buffer,size_t count,size_t*done){
 	if(!r){
 		*done=used-sizeof(fuse_out_header);
 		memcpy(buffer,out+sizeof(fuse_out_header),*done);
-		fo->pos+=*done;
+		file_io_advance(fo,pos,*done);
 	}
 	free(out);
 	return r;
 }
 
-static int fuse_write_chunk(file*fo,const void*buffer,size_t count,size_t*done){
+static int fuse_write_chunk(
+	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
+){
 	fuse_file*state=fo->userdata;
 	size_t amount=MIN(count,(size_t)state->super->max_write),used;
-	fuse_write_in in={.fh=state->fh,.offset=fo->pos,.size=amount,.flags=fuse_flags(fo->flags)};
+	fuse_write_in in={
+		.fh=state->fh,.offset=file_io_offset(fo,pos),
+		.size=amount,.flags=fuse_flags(fo->flags)
+	};
 	struct{fuse_out_header header;fuse_write_out body;}out;
 	int r;
 	*done=0;
@@ -466,25 +476,29 @@ static int fuse_write_chunk(file*fo,const void*buffer,size_t count,size_t*done){
 	if(!r){
 		if(used!=sizeof(out)||out.body.size>amount)return EPROTO;
 		*done=out.body.size;
-		fo->pos+=*done;
+		file_io_advance(fo,pos,*done);
 	}
 	return r;
 }
 
-static int fuse_read(file*fo,void*buffer,size_t count,size_t*done){
+static int fuse_read(
+	file*fo,void*buffer,size_t count,size_t*done,off_t*pos
+){
 	fuse_file*state=fo->userdata;
 	int r=0;
 	*done=0;
 	while(*done<count){
 		size_t used=0,amount=MIN(count-*done,(size_t)state->super->max_read);
-		r=fuse_read_chunk(fo,(char*)buffer+*done,amount,&used);
+		r=fuse_read_chunk(fo,(char*)buffer+*done,amount,&used,pos);
 		*done+=used;
 		if(r||used<amount)break;
 	}
 	return *done?0:r;
 }
 
-static int fuse_write(file*fo,const void*buffer,size_t count,size_t*done){
+static int fuse_write(
+	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
+){
 	fuse_file*state=fo->userdata;
 	file_perm_change*change;
 	task*t=task_current();
@@ -498,7 +512,7 @@ static int fuse_write(file*fo,const void*buffer,size_t count,size_t*done){
 	}
 	while(!r&&*done<count){
 		size_t used=0,amount=MIN(count-*done,(size_t)state->super->max_write);
-		r=fuse_write_chunk(fo,(const char*)buffer+*done,amount,&used);
+		r=fuse_write_chunk(fo,(const char*)buffer+*done,amount,&used,pos);
 		*done+=used;
 		if(r||used<amount)break;
 	}

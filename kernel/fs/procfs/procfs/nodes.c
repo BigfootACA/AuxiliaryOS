@@ -330,33 +330,37 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 	return 0;
 }
 
-static int proc_read(file*fo,void*buffer,size_t count,size_t*done){
+static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 	proc_node*n;
 	pci_dev*dev;
 	size_t copy=0;
+	off_t off=file_io_offset(fo,pos);
 	int r=0;
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
-	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
 	CHKRET(proc_check_dumpable(n));
 	if(n->kind==PROC_PCI_CONFIG){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
-		r=pci_user_config_read(dev,(size_t)fo->pos,buffer,count,&copy);
-	}else if(n->kind==PROC_PID_MEM)r=read_task_memory(n,fo->pos,buffer,count,&copy);
+		r=pci_user_config_read(dev,(size_t)off,buffer,count,&copy);
+	}else if(n->kind==PROC_PID_MEM)r=read_task_memory(n,off,buffer,count,&copy);
 	else if(kind_type(n->kind)==FILE_FOLDER)r=EISDIR;
 	else if(kind_type(n->kind)==FILE_SYMLINK)r=EINVAL;
-	else r=read_text(n,fo->pos,buffer,count,&copy);
-	if(r==0)fo->pos+=(off_t)copy;
+	else r=read_text(n,off,buffer,count,&copy);
+	if(r==0)file_io_advance(fo,pos,copy);
 	*done=copy;
 	return r;
 }
 
-static int proc_write(file*fo,const void*buffer,size_t count,size_t*done){
+static int proc_write(
+	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
+){
 	proc_node*n;
 	pci_dev*dev;
 	size_t wrote=0;
+	off_t off=file_io_offset(fo,pos);
 	int r;
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
-	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
 	if(n->kind==PROC_SYSRQ_TRIGGER){
 		*done=count;
 		return count?proc_sysrq_trigger(*(const char*)buffer):0;
@@ -364,8 +368,8 @@ static int proc_write(file*fo,const void*buffer,size_t count,size_t*done){
 	if(unlikely(n->kind!=PROC_PCI_CONFIG))
 		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 	if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
-	r=pci_user_config_write(dev,(size_t)fo->pos,buffer,count,&wrote);
-	if(r==0)fo->pos+=(off_t)wrote;
+	r=pci_user_config_write(dev,(size_t)off,buffer,count,&wrote);
+	if(r==0)file_io_advance(fo,pos,wrote);
 	*done=wrote;
 	return r;
 }

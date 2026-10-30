@@ -167,10 +167,13 @@ static int hidraw_dequeue(file*fo,hidraw_packet**packet){
 	return 0;
 }
 
-static int hidraw_read(file*fo,void*buffer,size_t length,size_t*read_count){
+static int hidraw_read(
+	file*fo,void*buffer,size_t length,size_t*read_count,off_t*pos
+){
 	hidraw_client*client=fo?fo->private:NULL;
 	hidraw_packet*packet=NULL;
 	int r;
+	(void)pos;
 	if(unlikely(!client||!read_count||(!buffer&&length)))return EINVAL;
 	*read_count=0;
 	if((r=mutex_lock(&client->read_lock))!=0)return r;
@@ -258,10 +261,13 @@ static int hidraw_send_report(hidraw_client*client,uint8_t*copy,size_t length,si
 	return r;
 }
 
-static int hidraw_write(file*fo,const void*buffer,size_t length,size_t*writes){
+static int hidraw_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+){
 	hidraw_client*client=fo?fo->private:NULL;
 	uint8_t*copy;
 	int r;
+	(void)pos;
 	if(unlikely(!writes||(!buffer&&length)))return EINVAL;
 	*writes=0;
 	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;

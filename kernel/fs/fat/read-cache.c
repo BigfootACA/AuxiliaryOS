@@ -54,18 +54,22 @@ static int read_cluster(fat_node*node,uint32_t index,uint32_t*cluster){
 	return fat_cluster_valid(node->sb,*cluster)?0:EIO;
 }
 
-int fat_file_read_cached(file*fo,void*buffer,size_t length,size_t*done){
+int fat_file_read_cached(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
-	if(!fo||!buffer||!done||!node||!sb||fo->pos<0)return EINVAL;
+	off_t start=file_io_offset(fo,pos);
+	if(!fo||!buffer||!done||!node||!sb||start<0)return EINVAL;
 	if(node->directory)return EISDIR;
-	size_t total=0,offset=(size_t)fo->pos,bytes=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
+	size_t total=0,offset=(size_t)start;
+	size_t bytes=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
 	uint32_t cluster,index=(uint32_t)(offset/bytes);
 	int r=0;
 	mutex_lock(&sb->lock);
 	if(!sb->read_only){
 		mutex_unlock(&sb->lock);
-		return fat_file_read(fo,buffer,length,done);
+		return fat_file_read(fo,buffer,length,done,pos);
 	}
 	if(offset>=node->size||!length)goto out;
 	if((r=fat_check_media(sb)))goto out;
@@ -107,7 +111,7 @@ int fat_file_read_cached(file*fo,void*buffer,size_t length,size_t*done){
 		cluster=next;
 	}
 out:
-	fo->pos+=(off_t)total;
+	file_io_advance(fo,pos,total);
 	*done=total;
 	mutex_unlock(&sb->lock);
 	return r;

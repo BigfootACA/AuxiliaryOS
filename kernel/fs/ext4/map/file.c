@@ -148,38 +148,40 @@ int ext_drop_blocks(ext_node*node,uint64_t first,bool all){
 	return r;
 }
 
-int ext_file_read(file*fo,void*buff,size_t len,size_t*done){
+int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	uint64_t pos,left,physical;
+	uint64_t offset,left,physical;
 	size_t total=0,inside,chunk;
 	bool unwritten;
+	off_t start=file_io_offset(fo,pos);
 	int r=0;
-	if(unlikely(!fo||!buff||!done||!sb||!node||fo->pos<0))RET(EINVAL);
+	if(unlikely(!fo||!buff||!done||!sb||!node||start<0))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
 	mutex_lock(&sb->lock);
-	pos=(uint64_t)fo->pos;
-	if(pos>=node->size)goto out;
-	left=MIN((uint64_t)len,node->size-pos);
+	offset=(uint64_t)start;
+	if(offset>=node->size)goto out;
+	left=MIN((uint64_t)len,node->size-offset);
 	while(total<left){
-		inside=(size_t)(pos%sb->block_size);
+		inside=(size_t)(offset%sb->block_size);
 		chunk=(size_t)MIN(left-total,(uint64_t)sb->block_size-inside);
-		if(unlikely(pos/sb->block_size>UINT32_MAX)){
+		if(unlikely(offset/sb->block_size>UINT32_MAX)){
 			r=EFBIG;
 			break;
 		}
-		r=ext_map_block(node,(uint32_t)(pos/sb->block_size),false,&physical,&unwritten);
+		r=ext_map_block(node,(uint32_t)(offset/sb->block_size),false,&physical,&unwritten);
 		if(r)break;
 		if(!physical||unwritten)memzero((uint8_t*)buff+total,chunk);
 		else{
 			r=ext_raw_read(sb,physical*sb->block_size+inside,(uint8_t*)buff+total,chunk);
 			if(r)break;
 		}
-		pos+=chunk,total+=chunk;
+		offset+=chunk;
+		total+=chunk;
 	}
-	fo->pos+=(off_t)total,*done=total;
+	file_io_advance(fo,pos,total),*done=total;
 out:
 	mutex_unlock(&sb->lock);
 	return r;
@@ -204,14 +206,17 @@ static int ext_zero_eof_gap(ext_node*node,uint64_t write_pos){
 	return r;
 }
 
-int ext_file_write(file*fo,const void*buff,size_t len,size_t*done){
+int ext_file_write(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	uint64_t pos,physical,end;
+	uint64_t offset,physical,end;
 	size_t total=0,inside,chunk;
 	bool unwritten;
+	off_t start=file_io_offset(fo,pos);
 	int r=0,sync_r;
-	if(unlikely(!fo||!buff||!done||!sb||!node||fo->pos<0))RET(EINVAL);
+	if(unlikely(!fo||!buff||!done||!sb||!node||start<0))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
@@ -220,21 +225,21 @@ int ext_file_write(file*fo,const void*buff,size_t len,size_t*done){
 		r=EROFS;
 		goto out;
 	}
-	pos=(uint64_t)fo->pos;
-	if(unlikely((uint64_t)len>UINT64_MAX-pos)){
+	offset=(uint64_t)start;
+	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
 		goto out;
 	}
-	if(unlikely((r=ext_zero_eof_gap(node,pos))!=0))goto out;
-	end=pos+len;
+	if(unlikely((r=ext_zero_eof_gap(node,offset))!=0))goto out;
+	end=offset+len;
 	while(total<len){
-		inside=(size_t)(pos%sb->block_size);
+		inside=(size_t)(offset%sb->block_size);
 		chunk=MIN(len-total,(size_t)sb->block_size-inside);
-		if(unlikely(pos/sb->block_size>UINT32_MAX)){
+		if(unlikely(offset/sb->block_size>UINT32_MAX)){
 			r=EFBIG;
 			break;
 		}
-		r=ext_map_block(node,(uint32_t)(pos/sb->block_size),true,&physical,&unwritten);
+		r=ext_map_block(node,(uint32_t)(offset/sb->block_size),true,&physical,&unwritten);
 		if(r)break;
 		if(unwritten){
 			r=ENOTSUP;
@@ -242,14 +247,14 @@ int ext_file_write(file*fo,const void*buff,size_t len,size_t*done){
 		}
 		r=ext_raw_write(sb,physical*sb->block_size+inside,(const uint8_t*)buff+total,chunk);
 		if(r)break;
-		pos+=chunk,total+=chunk;
+		offset+=chunk,total+=chunk;
 	}
-	if(pos>node->size)node->size=pos;
+	if(offset>node->size)node->size=offset;
 	if(total||(end==node->size)){
 		sync_r=ext_inode_sync(node);
 		if(!r&&sync_r)r=sync_r;
 	}
-	fo->pos+=(off_t)total,*done=total;
+	file_io_advance(fo,pos,total),*done=total;
 out:
 	mutex_unlock(&sb->lock);
 	return r;

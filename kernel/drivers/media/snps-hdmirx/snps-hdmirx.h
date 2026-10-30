@@ -203,7 +203,9 @@ extern int hdmirx_unregister_irqs(snps_hdmirx*rx);
 extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
 extern int hdmirx_open(file*fo,void*data);
 extern int hdmirx_close(file*fo);
-extern int hdmirx_read_event(file*fo,void*buffer,size_t length,size_t*done);
+extern int hdmirx_read_event(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+);
 extern int hdmirx_read_event_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*done);
 extern uint32_t hdmirx_poll(file*fo,poll_table*table);
 extern int hdmirx_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag);

@@ -40,6 +40,8 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 124:return SYS_compat_adjtimex_time32;
 		case 145:return SYS_readv;
 		case 146:return SYS_writev;
+		case 361:return SYS_preadv;
+		case 362:return SYS_pwritev;
 		case 148:return SYS_fdatasync;
 		case 168:return SYS_compat_poll;
 		case 250:return SYS_compat_epoll_create;

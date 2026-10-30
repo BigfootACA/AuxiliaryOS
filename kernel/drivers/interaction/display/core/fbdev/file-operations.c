@@ -92,26 +92,29 @@ int fbdev_lock(file*fo,fbdev**result){
 	return 0;
 }
 
-static int fbdev_read(file*fo,void*buffer,size_t length,size_t*done){
+static int fbdev_read(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
 	fbdev*fb;
 	size_t copy;
+	off_t start=file_io_offset(fo,pos);
 	uintn_t flags;
 	int r;
 	if(unlikely(!buffer||!done))RET(EINVAL);
 	*done=0;
 	CHKRET(fbdev_lock(fo,&fb));
-	if(unlikely(fo->pos<0)){
+	if(unlikely(start<0)){
 		r=EINVAL;
 		goto out;
 	}
-	if((size_t)fo->pos>=fb->size){
+	if((size_t)start>=fb->size){
 		r=0;
 		goto out;
 	}
-	copy=MIN(length,fb->size-(size_t)fo->pos);
+	copy=MIN(length,fb->size-(size_t)start);
 	if((r=fbdev_screen_lock(fb,false,&flags)))goto out;
-	memcpy(buffer,(const uint8_t*)fb->screen->buffer+(size_t)fo->pos,copy);
-	fo->pos+=(off_t)copy;
+	memcpy(buffer,(const uint8_t*)fb->screen->buffer+(size_t)start,copy);
+	file_io_advance(fo,pos,copy);
 	*done=copy;
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 out:
@@ -119,26 +122,29 @@ out:
 	return r;
 }
 
-static int fbdev_write(file*fo,const void*buffer,size_t length,size_t*done){
+static int fbdev_write(
+	file*fo,const void*buffer,size_t length,size_t*done,off_t*pos
+){
 	fbdev*fb;
 	area dirty;
 	size_t copy;
 	size_t start;
 	size_t end;
+	off_t at=file_io_offset(fo,pos);
 	uintn_t flags;
 	int r;
 	if(unlikely(!buffer||!done))RET(EINVAL);
 	*done=0;
 	CHKRET(fbdev_lock(fo,&fb));
-	if(unlikely(fo->pos<0)){
+	if(unlikely(at<0)){
 		r=EINVAL;
 		goto out;
 	}
-	if((size_t)fo->pos>=fb->size){
+	if((size_t)at>=fb->size){
 		r=length?ENOSPC:0;
 		goto out;
 	}
-	start=(size_t)fo->pos;
+	start=(size_t)at;
 	copy=MIN(length,fb->size-start);
 	end=start+copy;
 	dirty=(area){{0,start/fb->stride},{fb->width,MIN(fb->height,(end+fb->stride-1)/fb->stride)}};
@@ -147,7 +153,7 @@ static int fbdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	r=screen_mark_dirty_locked(fb->screen,&dirty);
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 	if(r)goto out;
-	fo->pos+=(off_t)copy;
+	file_io_advance(fo,pos,copy);
 	*done=copy;
 out:
 	// what was written is in; a composition under way is waited out, not reported as failure
@@ -235,6 +241,7 @@ const file_operations fbdev_fops={
 	.ioctl=fbdev_ioctl,
 	.map=fbdev_map,
 	.sync=fbdev_sync,
+	.positional_io=true,
 	.set_pos=fbdev_set_pos,
 	.get_pos=fbdev_get_pos,
 	.get_size=fbdev_get_size,

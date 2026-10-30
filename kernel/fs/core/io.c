@@ -10,6 +10,51 @@
 
 #include"fs.h"
 
+int file_read_at(
+	file*fo,off_t off,void*buff,size_t to_read,size_t*reads
+){
+	size_t vreads=0;
+	fs_driver*drv;
+	int r;
+	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
+	if(fo->ops){
+		if(unlikely(!fo->ops->read))RET(ENOTSUP);
+		r=fo->ops->read(fo,buff,to_read,&vreads,&off);
+	}else{
+		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+		if(unlikely(!drv->fs_read))RET(ENOTSUP);
+		r=drv->fs_read(fo,buff,to_read,&vreads,&off);
+	}
+	if(reads)*reads=vreads;
+	return r;
+}
+
+int file_write_at(
+	file*fo,off_t off,const void*buff,size_t to_write,size_t*writes
+){
+	size_t vwrites=0;
+	fs_driver*drv;
+	int r;
+	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	if(fo->ops){
+		if(unlikely(!fo->ops->write))RET(ENOTSUP);
+		r=fo->ops->write(fo,buff,to_write,&vwrites,&off);
+	}else{
+		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+		if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+		if(unlikely(!drv->fs_write))RET(ENOTSUP);
+		r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
+	}
+	if(writes)*writes=vwrites;
+	return r;
+}
+
 /*
  * Read and write at an explicit offset, leaving the handle's own position
  * exactly where it was. That is what POSIX pread and pwrite promise, and
@@ -17,66 +62,21 @@
  * dragged around by every page fault that read through it.
  */
 int file_pread(file*fo,off_t off,void*buff,size_t to_read){
-	int r;
-	off_t saved=0;
 	size_t reads=0;
-	fs_driver*drv;
+	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(unlikely(to_read==0))return 0;
-	if(file_has_generic_pos(fo)){
-		if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
-		drv=file_driver(fo);
-		if(unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
-		saved=fo->pos;
-		if(off<0)r=EINVAL;
-		else{
-			r=file_set_pos(fo,off);
-			if(r==0)r=drv->fs_read(fo,buff,to_read,&reads);
-			fo->pos=saved;
-		}
-		mutex_unlock(&fo->pos_lock);
-		if(unlikely(r!=0))RET(r);
-		if(unlikely(reads!=to_read))RET(EIO);
-		return 0;
-	}
-	// a driver with no position of its own keeps it in fo->pos for us
-	if(file_get_pos(fo,&saved)!=0)saved=fo->pos;
-	if(unlikely((r=file_set_pos(fo,off))!=0))RET(r);
-	r=file_read(fo,buff,to_read,&reads);
-	file_set_pos(fo,saved);
-	if(unlikely(r!=0))RET(r);
+	if(unlikely((r=file_read_at(fo,off,buff,to_read,&reads))!=0))RET(r);
 	if(unlikely(reads!=to_read))RET(EIO);
 	return 0;
 }
 
 int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
-	int r;
-	off_t saved=0;
 	size_t writes=0;
-	fs_driver*drv;
+	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(unlikely(to_write==0))return 0;
-	if(file_has_generic_pos(fo)){
-		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-		drv=file_driver(fo);
-		if(unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
-		saved=fo->pos;
-		if(off<0)r=EINVAL;
-		else{
-			r=file_set_pos(fo,off);
-			if(r==0)r=drv->fs_write(fo,buff,to_write,&writes);
-			fo->pos=saved;
-		}
-		mutex_unlock(&fo->pos_lock);
-		if(unlikely(r!=0))RET(r);
-		if(unlikely(writes!=to_write))RET(EIO);
-		return 0;
-	}
-	if(file_get_pos(fo,&saved)!=0)saved=fo->pos;
-	if(unlikely((r=file_set_pos(fo,off))!=0))RET(r);
-	r=file_write(fo,buff,to_write,&writes);
-	file_set_pos(fo,saved);
-	if(unlikely(r!=0))RET(r);
+	if(unlikely((r=file_write_at(fo,off,buff,to_write,&writes))!=0))RET(r);
 	if(unlikely(writes!=to_write))RET(EIO);
 	return 0;
 }
@@ -98,7 +98,7 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(fo->ops){
 		if(unlikely(!fo->ops->read))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
-		ret=fo->ops->read(fo,buff,to_read,&vreads);
+		ret=fo->ops->read(fo,buff,to_read,&vreads,NULL);
 		if(reads)*reads=vreads;
 		return ret;
 	}
@@ -107,7 +107,7 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
 	locked=file_has_generic_pos(fo);
 	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
-	ret=drv->fs_read(fo,buff,to_read,&vreads);
+	ret=drv->fs_read(fo,buff,to_read,&vreads,NULL);
 	if(locked)mutex_unlock(&fo->pos_lock);
 	if(reads)*reads=vreads;
 	return ret;
@@ -142,7 +142,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-		ret=fo->ops->write(fo,buff,to_write,&vwrites);
+		ret=fo->ops->write(fo,buff,to_write,&vwrites,NULL);
 		if(writes)*writes=vwrites;
 		return ret;
 	}
@@ -161,7 +161,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		size_t size=0;
 		if(file_get_size(fo,&size)==0)file_set_pos(fo,(off_t)size);
 	}
-	ret=drv->fs_write(fo,buff,to_write,&vwrites);
+	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
 	if(locked)mutex_unlock(&fo->pos_lock);
 	if(writes)*writes=vwrites;
 	return ret;

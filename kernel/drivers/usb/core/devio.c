@@ -136,7 +136,10 @@ static int usbdev_read_common(file*fo,mm_struct*mm,uintn_t user,void*kernel,size
 	return 0;
 }
 
-static int usbdev_read(file*fo,void*buf,size_t len,size_t*done){
+static int usbdev_read(
+	file*fo,void*buf,size_t len,size_t*done,off_t*pos
+){
+	(void)pos;
 	return usbdev_read_common(fo,NULL,0,buf,len,done);
 }
 

@@ -71,7 +71,10 @@ static int rc_fop_close(file*fo){
 	return 0;
 }
 
-static int rc_fop_write(file*fo,const void*buf,size_t len,size_t*done){
+static int rc_fop_write(
+	file*fo,const void*buf,size_t len,size_t*done,off_t*pos
+){
+	(void)pos;
 	rc_file*opened=fo?fo->private:NULL;
 	rc_dev*rc=opened?opened->rc:NULL;
 	const uint32_t*durations=buf;

@@ -302,8 +302,12 @@ extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
 extern int ext_classic_drop_all(ext_node*node);
 extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);
 extern int ext_drop_blocks(ext_node*node,uint64_t first,bool all);
-extern int ext_file_read(file*fo,void*buff,size_t len,size_t*done);
-extern int ext_file_write(file*fo,const void*buff,size_t len,size_t*done);
+extern int ext_file_read(
+	file*fo,void*buff,size_t len,size_t*done,off_t*pos
+);
+extern int ext_file_write(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+);
 extern int ext_file_truncate(file*fo,size_t size);
 extern int ext_file_get_size(file*fo,size_t*size);
 extern int ext_file_get_metadata(file*fo,file_metadata*metadata);

@@ -56,18 +56,19 @@ static int seek_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
 
 #define FAT_WRITABLE_BATCH_BYTES (128U*1024U)
 
-int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
+int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
 	size_t bytes,off,left,total=0;
 	uint32_t cluster,ordinal;
+	off_t start=file_io_offset(fo,pos);
 	int r=0;
-	if(unlikely(!fo||!buff||!done||!node||!sb||fo->pos<0))RET(EINVAL);
+	if(unlikely(!fo||!buff||!done||!node||!sb||start<0))RET(EINVAL);
 	*done=0;
 	if(unlikely(node->directory))RET(EISDIR);
-	if(sb->read_only)return fat_file_read_cached(fo,buff,len,done);
+	if(sb->read_only)return fat_file_read_cached(fo,buff,len,done,pos);
 	mutex_lock(&sb->lock);
-	off=(size_t)fo->pos;
+	off=(size_t)start;
 	if(off>=node->size||!len)goto out;
 	left=MIN(len,(size_t)node->size-off);
 	bytes=cluster_bytes(sb);
@@ -102,7 +103,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 		cluster=next,ordinal++;
 		node->read_cluster=cluster,node->read_index=ordinal;
 	}
-	fo->pos+=(off_t)total;
+	file_io_advance(fo,pos,total);
 	*done=total;
 out:
 	mutex_unlock(&sb->lock);
@@ -141,13 +142,16 @@ static int ensure_bytes(fat_node*node,uint32_t size){
 	return fat_chain_resize(node,want);
 }
 
-int fat_file_write(file*fo,const void*buff,size_t len,size_t*done){
+int fat_file_write(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
 	uint64_t end64;
 	uint32_t off,end,gap=0,zeroed=0,written=0,old_size;
+	off_t start=file_io_offset(fo,pos);
 	int r=0,meta;
-	if(unlikely(!fo||!buff||!done||!node||!sb||fo->pos<0))RET(EINVAL);
+	if(unlikely(!fo||!buff||!done||!node||!sb||start<0))RET(EINVAL);
 	*done=0;
 	if(unlikely(node->directory))RET(EISDIR);
 	if(!len)return 0;
@@ -157,13 +161,13 @@ int fat_file_write(file*fo,const void*buff,size_t len,size_t*done){
 		goto out;
 	}
 	/* Serialize EOF selection across independent O_APPEND handles. */
-	if(has_bit(fo->flags,FILE_APPEND))fo->pos=node->size;
-	end64=(uint64_t)fo->pos+len;
+	if(!pos&&has_bit(fo->flags,FILE_APPEND))start=node->size;
+	end64=(uint64_t)start+len;
 	if(unlikely(end64>UINT32_MAX)){
 		r=EFBIG;
 		goto out;
 	}
-	off=(uint32_t)fo->pos,end=(uint32_t)end64;
+	off=(uint32_t)start,end=(uint32_t)end64;
 	old_size=node->size;
 	if(unlikely((r=ensure_bytes(node,MAX(old_size,end)))!=0))goto out;
 	/* Publish a newly allocated first cluster before any size can expose it. */
@@ -186,7 +190,7 @@ int fat_file_write(file*fo,const void*buff,size_t len,size_t*done){
 			if(!r)r=meta;
 		}
 	}
-	fo->pos+=(off_t)written;
+	file_io_advance(fo,pos,written);
 	*done=written;
 out:
 	mutex_unlock(&sb->lock);

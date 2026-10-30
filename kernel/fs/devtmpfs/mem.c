@@ -44,16 +44,19 @@ static memdev_kind kind_zero=MEMDEV_ZERO;
 static memdev_kind kind_full=MEMDEV_FULL;
 static memdev_kind kind_random=MEMDEV_RANDOM;
 static memdev_kind kind_kmsg=MEMDEV_KMSG;
-static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
+static int simple_read(
+	file*fo,void*buff,size_t len,size_t*reads,off_t*pos
+){
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
 	if(unlikely(!buff||!reads))RET(EINVAL);
 	*reads=0;
 	if(kind==MEMDEV_NULL)return 0;
 	if(kind==MEMDEV_KMSG){
 		for(;;){
-			uint64_t cursor=(uint64_t)fo->pos;
+			off_t start=file_io_offset(fo,pos);
+			uint64_t cursor=(uint64_t)start;
 			int r=log_read(&cursor,buff,len,reads);
-			fo->pos=(off_t)cursor;
+			file_io_advance(fo,pos,(size_t)(cursor-(uint64_t)start));
 			if(r!=EAGAIN||has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled())return r;
 			if(unlikely((r=task_msleep_interruptible(10))!=0))return r;
 		}
@@ -92,11 +95,14 @@ static int kmsg_read_user(file*fo,struct mm_struct*mm,uintn_t buff,size_t len,si
 	return r;
 }
 
-static int simple_write(file*fo,const void*buff,size_t len,size_t*writes){
+static int simple_write(
+	file*fo,const void*buff,size_t len,size_t*writes,off_t*pos
+){
 	char line[513];
 	const char*message=line;
 	log_level level=LOG_NOTICE;
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
+	(void)pos;
 	if(unlikely(!buff||!writes))RET(EINVAL);
 	*writes=0;
 	if(kind==MEMDEV_FULL)RET(ENOSPC);
@@ -131,15 +137,18 @@ static int simple_get_pos(file*fo,off_t*pos){
 	return 0;
 }
 
-static int mem_access(file*fo,void*buff,size_t len,size_t*done,bool write){
+static int mem_access(
+	file*fo,void*buff,size_t len,size_t*done,bool write,off_t*pos
+){
 	memory_map item;
 	size_t chunk,total=0;
 	uintn_t phys,virt;
-	if(unlikely(!fo||!buff||!done||fo->pos<0))RET(EINVAL);
+	off_t off=file_io_offset(fo,pos);
+	if(unlikely(!fo||!buff||!done||off<0))RET(EINVAL);
 	*done=0;
 	while(total<len){
-		phys=(uintn_t)fo->pos+total;
-		if(unlikely(phys<(uintn_t)fo->pos||!mm_lookup_phy_map_item(&item,phys)))break;
+		phys=(uintn_t)off+total;
+		if(unlikely(phys<(uintn_t)off||!mm_lookup_phy_map_item(&item,phys)))break;
 		if(unlikely(write&&!item.flags.bits.writable))break;
 		if(unlikely(!write&&!item.flags.bits.readable))break;
 		chunk=MIN(len-total,(size_t)(item.base+item.size-phys));
@@ -148,17 +157,19 @@ static int mem_access(file*fo,void*buff,size_t len,size_t*done,bool write){
 		else memcpy((char*)buff+total,(const void*)virt,chunk);
 		total+=chunk;
 	}
-	fo->pos+=(off_t)total;
+	file_io_advance(fo,pos,total);
 	*done=total;
 	return total||len==0?0:EFAULT;
 }
 
-static int mem_read(file*fo,void*buff,size_t len,size_t*reads){
-	return mem_access(fo,buff,len,reads,false);
+static int mem_read(file*fo,void*buff,size_t len,size_t*reads,off_t*pos){
+	return mem_access(fo,buff,len,reads,false,pos);
 }
 
-static int mem_write(file*fo,const void*buff,size_t len,size_t*writes){
-	return mem_access(fo,(void*)buff,len,writes,true);
+static int mem_write(
+	file*fo,const void*buff,size_t len,size_t*writes,off_t*pos
+){
+	return mem_access(fo,(void*)buff,len,writes,true,pos);
 }
 
 static int mem_get_size(file*fo,size_t*size){
@@ -171,6 +182,7 @@ static int mem_get_size(file*fo,size_t*size){
 static const file_operations simple_ops={
 	.read=simple_read,
 	.write=simple_write,
+	.positional_io=true,
 	.set_pos=simple_set_pos,
 	.get_pos=simple_get_pos,
 };
@@ -184,6 +196,7 @@ static const file_operations kmsg_ops={
 	.read=simple_read,
 	.read_user=kmsg_read_user,
 	.write=simple_write,
+	.positional_io=true,
 	.set_pos=simple_set_pos,
 	.get_pos=simple_get_pos,
 };
@@ -191,6 +204,7 @@ static const file_operations kmsg_ops={
 static const file_operations mem_ops={
 	.read=mem_read,
 	.write=mem_write,
+	.positional_io=true,
 	.get_size=mem_get_size,
 };
 

@@ -248,9 +248,12 @@ static bool fuse_readable(fuse_connection*c){
 	return ready;
 }
 
-static int fuse_dev_read(file*fo,void*buffer,size_t size,size_t*done){
+static int fuse_dev_read(
+	file*fo,void*buffer,size_t size,size_t*done,off_t*pos
+){
 	fuse_connection*c=fo->private;
 	int r;
+	(void)pos;
 	*done=0;
 	for(;;){
 		spinlock_lock(&c->lock);
@@ -288,10 +291,13 @@ static int fuse_dev_read(file*fo,void*buffer,size_t size,size_t*done){
 	}
 }
 
-static int fuse_dev_write(file*fo,const void*buffer,size_t size,size_t*done){
+static int fuse_dev_write(
+	file*fo,const void*buffer,size_t size,size_t*done,off_t*pos
+){
 	fuse_connection*c=fo->private;
 	const fuse_out_header*out=buffer;
 	fuse_request*req;
+	(void)pos;
 	*done=0;
 	if(size<sizeof(*out)||size>FUSE_MAX_REQUEST||out->len!=size||
 		out->error>0||out->error<-4095||(out->error&&size!=sizeof(*out)))return EINVAL;
@@ -342,7 +348,7 @@ static int fuse_dev_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t 
 	int r;
 	*done=0;
 	if(!data)return ENOMEM;
-	r=fuse_dev_read(fo,data,MIN(size,(size_t)FUSE_MAX_REQUEST),done);
+	r=fuse_dev_read(fo,data,MIN(size,(size_t)FUSE_MAX_REQUEST),done,NULL);
 	if(!r&&mm_copy_to_user(mm,buffer,data,*done)){
 		*done=0;r=EFAULT;fuse_abort(fo->private);
 	}
@@ -356,7 +362,7 @@ static int fuse_dev_write_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t
 	*done=0;
 	if(size>FUSE_MAX_REQUEST)return EINVAL;
 	if(!(data=malloc(size)))return ENOMEM;
-	r=mm_copy_from_user(mm,data,buffer,size)?EFAULT:fuse_dev_write(fo,data,size,done);
+	r=mm_copy_from_user(mm,data,buffer,size)?EFAULT:fuse_dev_write(fo,data,size,done,NULL);
 	free(data);
 	return r;
 }
@@ -374,7 +380,7 @@ static int fuse_dev_writev_user(file*fo,struct mm_struct*mm,uintn_t vec,size_t c
 		if(iov.len&&mm_copy_from_user(mm,data+used,iov.base,iov.len)){r=EFAULT;break;}
 		used+=iov.len;
 	}
-	if(!r)r=fuse_dev_write(fo,data,used,done);
+		if(!r)r=fuse_dev_write(fo,data,used,done,NULL);
 	free(data);
 	return r;
 }

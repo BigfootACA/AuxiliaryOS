@@ -123,8 +123,13 @@ struct file_operations{
 	int(*close)(file*fo);
 	/* Last installed descriptor closed, while active operations may remain. */
 	void(*last_fd)(file*fo);
-	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads);
-	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes);
+	/*
+	 * Read or write through pos. A caller that passes NULL uses the
+	 * description's own cursor; a positioned call passes a private offset
+	 * that the callback advances without touching the description.
+	 */
+	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
+	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
 	int(*read_user)(
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_read,size_t*reads
@@ -159,6 +164,8 @@ struct file_operations{
 	 * as pages cut off, has to reach mappings made through this one too.
 	 */
 	file*(*mapped_from)(file*fo);
+	/* Whether read and write use the description's explicit offset. */
+	bool positional_io;
 	/* Pages of this file may back an ipcbus SHM value. */
 	bool shm_backing;
 	/* Keep direct shared PFN mappings non-cacheable when the backing store
@@ -256,8 +263,8 @@ struct fs_driver{
 	int(*fs_move)(file*fo,file*folder);
 	int(*fs_rename)(file*fo,file*folder,const char*name);
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
-	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads);
-	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes);
+	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
+	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
 	int(*fs_tee)(file*in,file*out,size_t len,size_t*copied);
 	int(*fs_ioctl)(
 		file*fo,uint64_t action,uint64_t value,
@@ -328,6 +335,8 @@ struct file{
 	unsigned fd_refs;
 	/* Counts the writable description until its final close, including VMAs. */
 	struct file_access_entry*write_access;
+	/* Whether pread/pwrite and their vector forms may use this description. */
+	bool positional_io;
 	/* Object-independent notification after refcnt is decremented. */
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
@@ -353,6 +362,16 @@ struct file{
 	off_t pos;
 };
 #define HAVE_file
+
+/* The offset an I/O callback operates on, and where a completed I/O lands. */
+header_func off_t file_io_offset(file*fo,off_t*pos){
+	return pos?*pos:fo->pos;
+}
+
+header_func void file_io_advance(file*fo,off_t*pos,size_t done){
+	if(pos)*pos+=(off_t)done;
+	else fo->pos+=(off_t)done;
+}
 
 /* Kernel-internal mount table record; this is not a userspace ABI. */
 typedef struct filesystem_mount_record{
@@ -562,6 +581,9 @@ extern int file_truncate(file*fo,size_t size);
 extern bool file_mapping_uncached(file*fo);
 
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
+extern int file_read_at(
+	file*fo,off_t off,void*buff,size_t to_read,size_t*reads
+);
 extern int file_read_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_read,size_t*reads
 );
@@ -571,6 +593,9 @@ extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_read_guard_acquire(file*fo,file_read_guard**out);
 extern void file_read_guard_release(file_read_guard*guard);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
+extern int file_write_at(
+	file*fo,off_t off,const void*buff,size_t to_write,size_t*writes
+);
 extern int file_tee(file*in,file*out,size_t len,size_t*copied);
 extern bool file_is_pipe(file*fo);
 extern int file_write_user(

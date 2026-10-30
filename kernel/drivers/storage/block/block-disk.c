@@ -40,24 +40,28 @@ static int disk_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write,void*holder){
+static int disk_io(
+	file*fo,void*buff,size_t len,size_t*done,bool write,void*holder,
+	off_t*pos
+){
 	gendisk*d=fo?fo->private:NULL;
 	size_t disk_size,total=0,chunk,off;
 	unsigned block;
 	char*bounce;
+	off_t start=file_io_offset(fo,pos);
 	int r=0;
-	if(unlikely(!d||!buff||!done||fo->pos<0))RET(EINVAL);
+	if(unlikely(!d||!buff||!done||start<0))RET(EINVAL);
 	*done=0;
 	if(unlikely((r=disk_get_size(fo,&disk_size))!=0))RET(r);
-	if((size_t)fo->pos>=disk_size||len==0)return 0;
-	len=MIN(len,disk_size-(size_t)fo->pos);
+	if((size_t)start>=disk_size||len==0)return 0;
+	len=MIN(len,disk_size-(size_t)start);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	if(unlikely(!(bounce=malloc(block))))RET(ENOMEM);
 	while(total<len){
-		uint64_t pos=(uint64_t)fo->pos+total;
+		uint64_t at=(uint64_t)start+total;
 		sector_t sector;
-		off=(size_t)(pos%block);
-		sector=(pos-off)/BLOCK_SECTOR_SIZE;
+		off=(size_t)(at%block);
+		sector=(at-off)/BLOCK_SECTOR_SIZE;
 		chunk=MIN(len-total,(size_t)block-off);
 		if(off||chunk<block){
 			if(unlikely((r=blk_read(d,sector,bounce,block))!=0))break;
@@ -71,21 +75,23 @@ static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write,void*hold
 		total+=chunk;
 	}
 	free(bounce);
-	fo->pos+=(off_t)total;
+	file_io_advance(fo,pos,total);
 	*done=total;
 	return r;
 }
 
-static int disk_read(file*fo,void*buff,size_t len,size_t*done){
-	return disk_io(fo,buff,len,done,false,NULL);
+static int disk_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
+	return disk_io(fo,buff,len,done,false,NULL,pos);
 }
 
-static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
+static int disk_write(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+){
 	gendisk*d=fo?fo->private:NULL;
 	unsigned char token;
 	int r;
 	if((r=blk_raw_write_begin(d,&token)))return r;
-	r=disk_io(fo,(void*)buff,len,done,true,&token);
+	r=disk_io(fo,(void*)buff,len,done,true,&token,pos);
 	blk_raw_write_end(d,&token);
 	return r;
 }
@@ -144,6 +150,7 @@ static const file_operations disk_fops={
 	.write=disk_write,
 	.ioctl=disk_ioctl,
 	.sync=disk_sync,
+	.positional_io=true,
 	.get_size=disk_get_size,
 };
 

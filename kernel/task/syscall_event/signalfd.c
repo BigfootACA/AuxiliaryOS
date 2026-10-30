@@ -111,7 +111,10 @@ static int signalfd_take(file*fo,void*buff,size_t len,size_t*reads,bool may_bloc
 	return 0;
 }
 
-static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
+static int signalfd_read(
+	file*fo,void*buff,size_t len,size_t*reads,off_t*pos
+){
+	(void)pos;
 	return signalfd_take(fo,buff,len,reads,true);
 }
 

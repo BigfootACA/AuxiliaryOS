@@ -160,7 +160,8 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 	return SETERR(r);
 }
 
-static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
+	(void)pos;
 	return pipe_copy(fo,buff,to_read,reads,true);
 }
 
@@ -168,11 +169,14 @@ static int pipe_peek(file*fo,void*buff,size_t to_read,size_t*reads){
 	return pipe_copy(fo,buff,to_read,reads,false);
 }
 
-static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+static int pipe_write(
+	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
+){
 	int r=0;
 	size_t put=0,chunk,space;
 	const char*src=buff;
 	struct pipe*p;
+	(void)pos;
 	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
@@ -222,7 +226,7 @@ static int pipe_tee(file*in,file*out,size_t len,size_t*copied){
 	if(!cap)return 0;
 	if(unlikely(!(buf=malloc(cap))))RET(ENOMEM);
 	if((r=pipe_peek(in,buf,cap,&got))==0&&got)
-		r=pipe_write(out,buf,got,&put);
+		r=pipe_write(out,buf,got,&put,NULL);
 	free(buf);
 	if(copied)*copied=put;
 	return r;

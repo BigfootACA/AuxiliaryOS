@@ -99,15 +99,16 @@ static int kifs_readlink(file*fo,char*target,size_t len,size_t*used){
 	return 0;
 }
 
-static int kifs_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int kifs_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	const kifs_node*node=fo?fo->userdata:NULL;
 	size_t size=node_size(node);
-	if(!node||!buff||!reads||fo->pos<0)RET(EINVAL);
+	off_t off=file_io_offset(fo,pos);
+	if(!node||!buff||!reads||off<0)RET(EINVAL);
 	if(node->type!=FILE_NORMAL)RET(EISDIR);
-	if((size_t)fo->pos>=size){*reads=0;return 0;}
-	if(to_read>size-(size_t)fo->pos)to_read=size-(size_t)fo->pos;
-	memcpy(buff,(const char*)node->data+fo->pos,to_read);
-	fo->pos+=to_read;
+	if((size_t)off>=size){*reads=0;return 0;}
+	if(to_read>size-(size_t)off)to_read=size-(size_t)off;
+	memcpy(buff,(const char*)node->data+off,to_read);
+	file_io_advance(fo,pos,to_read);
 	*reads=to_read;
 	return 0;
 }

@@ -271,11 +271,14 @@ int pty_stream_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-int pty_master_read(file*fo,void*buffer,size_t length,size_t*reads){
+int pty_master_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+){
 	pty_pair*p=fo?fo->private:NULL;
 	uint8_t*out=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
+	(void)pos;
 	if(unlikely(!p||!reads||(!buffer&&length)))RET(EINVAL);
 	*reads=0;
 	if(!length)return 0;
@@ -307,12 +310,13 @@ int pty_master_read(file*fo,void*buffer,size_t length,size_t*reads){
 }
 
 int pty_master_write(
-	file*fo,const void*buffer,size_t length,size_t*writes
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
 ){
 	pty_pair*p=fo?fo->private:NULL;
 	const uint8_t*input=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
+	(void)pos;
 	if(unlikely(!p||!writes||(!buffer&&length)))RET(EINVAL);
 	*writes=0;
 	if(!length)return 0;
@@ -361,12 +365,15 @@ done:
 	return 0;
 }
 
-int pty_slave_read(file*fo,void*buffer,size_t length,size_t*reads){
+int pty_slave_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+){
 	pty_pair*p=fo?fo->private:NULL;
 	uint8_t*out=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	task*current=task_current();
+	(void)pos;
 	if(unlikely(!p||!reads||(!buffer&&length)))RET(EINVAL);
 	*reads=0;
 	if(!length)return 0;
@@ -407,13 +414,14 @@ int pty_slave_read(file*fo,void*buffer,size_t length,size_t*reads){
 }
 
 int pty_slave_write(
-	file*fo,const void*buffer,size_t length,size_t*writes
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
 ){
 	pty_pair*p=fo?fo->private:NULL;
 	const uint8_t*input=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	task*current=task_current();
+	(void)pos;
 	if(unlikely(!p||!writes||(!buffer&&length)))RET(EINVAL);
 	*writes=0;
 	if(!length)return 0;

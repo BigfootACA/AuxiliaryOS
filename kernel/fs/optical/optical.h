@@ -123,7 +123,9 @@ extern int optical_umount(filesystem*fs);
 extern int optical_open(file*parent,file**output,const char*name,file_flag flags);
 extern int optical_close(file*node);
 extern int optical_readdir(file*directory,size_t index,char*name,size_t capacity);
-extern int optical_file_read(file*node,void*data,size_t length,size_t*done);
+extern int optical_file_read(
+	file*node,void*data,size_t length,size_t*done,off_t*pos
+);
 extern int optical_file_size(file*node,size_t*size);
 extern int optical_metadata(file*node,file_metadata*metadata);
 extern int optical_times(file*node,file_times*times);

@@ -348,7 +348,10 @@ static int gpio_chip_read_common(
 	}
 }
 
-static int gpio_chip_read(file*fo,void*buf,size_t len,size_t*done){
+static int gpio_chip_read(
+	file*fo,void*buf,size_t len,size_t*done,off_t*pos
+){
+	(void)pos;
 	return gpio_chip_read_common(fo,NULL,0,buf,len,done);
 }
 

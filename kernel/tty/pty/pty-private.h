@@ -65,10 +65,18 @@ extern size_t pty_input_readable(const pty_pair*p);
 extern int pty_stream_pos(file*fo,off_t pos);
 extern int pty_stream_get_pos(file*fo,off_t*pos);
 extern int pty_stream_get_size(file*fo,size_t*size);
-extern int pty_master_read(file*fo,void*buffer,size_t length,size_t*reads);
-extern int pty_master_write(file*fo,const void*buffer,size_t length,size_t*writes);
-extern int pty_slave_read(file*fo,void*buffer,size_t length,size_t*reads);
-extern int pty_slave_write(file*fo,const void*buffer,size_t length,size_t*writes);
+extern int pty_master_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+);
+extern int pty_master_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+);
+extern int pty_slave_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+);
+extern int pty_slave_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+);
 extern int pty_master_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern int pty_slave_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern uint32_t pty_master_poll(file*fo,poll_table*table);

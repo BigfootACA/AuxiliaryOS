@@ -97,7 +97,6 @@ struct user_iovec{
 static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset,bool write){
 	mm_struct*mm=syscall_file_mm();
 	file*fo;
-	fs_driver*drv;
 	char chunk[IO_CHUNK];
 	size_t done=0;
 	int r=0;
@@ -106,22 +105,24 @@ static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset
 	if(length>UINTN_MAX-buffer)return -EFAULT;
 	if(!mm)return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	drv=fo->fs?fo->fs->drv:NULL;
-	if(fo->type!=FILE_NORMAL||fo->ops||!drv||drv->fs_set_pos)r=ESPIPE;
+	if(!fo->positional_io)r=ESPIPE;
 	else if(!has_bit(fo->flags,write?FILE_WRITE:FILE_READ))r=EBADF;
-	else if(write&&!drv->fs_write)r=ENOTSUP;
-	else if(!write&&!drv->fs_read)r=ENOTSUP;
-	else if(write&&(fo->fs->mount_flags&MS_RDONLY))r=EROFS;
+	else if(fo->ops){
+		if(write&&!fo->ops->write)r=ENOTSUP;
+		else if(!write&&!fo->ops->read)r=ENOTSUP;
+	}else{
+		fs_driver*drv=fo->fs?fo->fs->drv:NULL;
+		if(fo->type!=FILE_NORMAL||!drv)r=EBADF;
+		else if(write&&!drv->fs_write)r=ENOTSUP;
+		else if(!write&&!drv->fs_read)r=ENOTSUP;
+		else if(write&&(fo->fs->mount_flags&MS_RDONLY))r=EROFS;
+	}
 	while(!r&&done<length){
 		size_t amount=MIN(length-done,sizeof(chunk)),used=0;
-		off_t saved;
 		if(done>(uint64_t)INT64_MAX-offset||amount>(uint64_t)INT64_MAX-offset-done){r=EOVERFLOW;break;}
 		if(write&&mm_copy_from_user(mm,chunk,buffer+done,amount)){r=EFAULT;break;}
-		if((r=mutex_lock(&fo->pos_lock)))break;
-		saved=fo->pos;fo->pos=offset+done;
-		if(write)r=drv->fs_write(fo,chunk,amount,&used);
-		else r=drv->fs_read(fo,chunk,amount,&used);
-		fo->pos=saved;mutex_unlock(&fo->pos_lock);
+		if(write)r=file_write_at(fo,offset+done,chunk,amount,&used);
+		else r=file_read_at(fo,offset+done,chunk,amount,&used);
 		if(r)break;
 		if(used>amount){r=EIO;break;}
 		if(!write&&used&&mm_copy_to_user(mm,buffer+done,chunk,used)){r=EFAULT;break;}
@@ -150,6 +151,68 @@ static intn_t sys_pwrite64(uintn_t fd,uintn_t buffer,uintn_t length,uintn_t offs
 	return positioned_io(fd,buffer,length,position,true);
 }
 
+static intn_t sys_preadv(
+	uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t offset,
+	uintn_t low,uintn_t high
+){
+	mm_struct*mm;
+	struct user_iovec iov;
+	size_t i;
+	intn_t r,done=0;
+#if WORD_SIZE==4
+	(void)offset;off_t position=(off_t)(((uint64_t)high<<32)|low);
+#else
+	(void)low;(void)high;off_t position=(off_t)offset;
+#endif
+	if(position<0)return -EINVAL;
+	if(cnt==0)return 0;
+	if(cnt>1024)return -EINVAL;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	for(i=0;i<cnt;i++){
+		if(mm_copy_from_user(mm,&iov,vec+i*sizeof(iov),sizeof(iov)))
+			return done>0?done:-EFAULT;
+		if(iov.len==0)continue;
+		if((uint64_t)done>(uint64_t)INT64_MAX-(uint64_t)position)
+			return done>0?done:-EOVERFLOW;
+		r=positioned_io(fd,iov.base,iov.len,position+done,false);
+		if(r<0)return done>0?done:r;
+		done+=r;
+		if((uintn_t)r<iov.len)break;
+	}
+	return done;
+}
+
+static intn_t sys_pwritev(
+	uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t offset,
+	uintn_t low,uintn_t high
+){
+	mm_struct*mm;
+	struct user_iovec iov;
+	size_t i;
+	intn_t r,done=0;
+#if WORD_SIZE==4
+	(void)offset;off_t position=(off_t)(((uint64_t)high<<32)|low);
+#else
+	(void)low;(void)high;off_t position=(off_t)offset;
+#endif
+	if(position<0)return -EINVAL;
+	if(cnt==0)return 0;
+	if(cnt>1024)return -EINVAL;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	for(i=0;i<cnt;i++){
+		if(mm_copy_from_user(mm,&iov,vec+i*sizeof(iov),sizeof(iov)))
+			return done>0?done:-EFAULT;
+		if(iov.len==0)continue;
+		if((uint64_t)done>(uint64_t)INT64_MAX-(uint64_t)position)
+			return done>0?done:-EOVERFLOW;
+		r=positioned_io(fd,iov.base,iov.len,position+done,true);
+		if(r<0)return done>0?done:r;
+		done+=r;
+		if((uintn_t)r<iov.len)break;
+	}
+	return done;
+}
+
 static intn_t sys_readv(uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	struct user_iovec iov;
@@ -171,6 +234,8 @@ static intn_t sys_readv(uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t a3,uintn_t a4
 REGISTER_SYSCALL(read,SYS_read,"read",sys_read);
 REGISTER_SYSCALL(write,SYS_write,"write",syscall_file_write);
 REGISTER_SYSCALL(readv,SYS_readv,"readv",sys_readv);
+REGISTER_SYSCALL(preadv,SYS_preadv,"preadv",sys_preadv);
+REGISTER_SYSCALL(pwritev,SYS_pwritev,"pwritev",sys_pwritev);
 #if WORD_SIZE==4
 REGISTER_SYSCALL(pread64,180,"pread64",sys_pread64);
 REGISTER_SYSCALL(pwrite64,181,"pwrite64",sys_pwrite64);

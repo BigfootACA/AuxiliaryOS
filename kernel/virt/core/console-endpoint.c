@@ -102,11 +102,14 @@ static size_t ring_take(uint8_t*ring,size_t capacity,size_t*head,
 
 static void console_destroy_objects(virt_console*c);
 
-static int console_stream_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int console_stream_read(
+	file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos
+){
 	virt_console_link*l=fo?fo->userdata:NULL;
 	virt_console*c=l?l->console:NULL;
 	size_t got=0;
 	int r=0;
+	(void)pos;
 	if(reads)*reads=0;
 	if(unlikely(!l||!c))RET(EBADF);
 	if(!to_read)return 0;
@@ -128,12 +131,14 @@ done:
 	return r?SETERR(r):0;
 }
 
-static int console_stream_write(file*fo,const void*buff,size_t to_write,
-	size_t*writes){
+static int console_stream_write(
+	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
+){
 	virt_console_link*l=fo?fo->userdata:NULL;
 	virt_console*c=l?l->console:NULL;
 	size_t put=0;
 	int r=0;
+	(void)pos;
 	if(writes)*writes=0;
 	if(unlikely(!l||!c))RET(EBADF);
 	if(!to_write)return 0;

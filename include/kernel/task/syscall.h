@@ -93,6 +93,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_write        64
 #define SYS_readv        65
 #define SYS_writev       66
+#define SYS_preadv       69
+#define SYS_pwritev      70
 #define SYS_ppoll        73
 #define SYS_vmsplice     75
 #define SYS_splice       76

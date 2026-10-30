@@ -265,13 +265,17 @@ static int socket_file_write_common(
 	return socket_sendmsg(socket_from_file(fo),&message,written);
 }
 
-static int socket_file_read(file*fo,void*buffer,size_t length,size_t*read){
+static int socket_file_read(
+	file*fo,void*buffer,size_t length,size_t*read,off_t*pos
+){
+	(void)pos;
 	return socket_file_read_common(fo,NULL,(uintn_t)buffer,length,read);
 }
 
 static int socket_file_write(
-	file*fo,const void*buffer,size_t length,size_t*written
+	file*fo,const void*buffer,size_t length,size_t*written,off_t*pos
 ){
+	(void)pos;
 	return socket_file_write_common(fo,NULL,(uintn_t)buffer,length,written);
 }
 

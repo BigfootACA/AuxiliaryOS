@@ -15,7 +15,7 @@ static int tmpfs_close(file*fo){
 	return 0;
 }
 
-static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	size_t off,left,chunk,done=0;
 	page*p;
 	tmpfs_node*n;
@@ -23,9 +23,9 @@ static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(unlikely(!fo||!buff||!reads))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
 	spinlock_lock(&sb->lock);
-	off=(size_t)fo->pos;
+	off=(size_t)file_io_offset(fo,pos);
 	// reading at or past the end is an end of file, not an error
 	if(off>=n->size){
 		spinlock_unlock(&sb->lock);
@@ -42,13 +42,15 @@ static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads){
 		off+=chunk,done+=chunk,left-=chunk;
 	}
 	spinlock_unlock(&sb->lock);
-	fo->pos+=done;
+	file_io_advance(fo,pos,done);
 	tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
 	*reads=done;
 	return 0;
 }
 
-static int tmpfs_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+static int tmpfs_write(
+	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
+){
 	size_t off,left,chunk,done=0;
 	page*p;
 	tmpfs_node*n;
@@ -56,9 +58,9 @@ static int tmpfs_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!fo||!buff||!writes))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
 	spinlock_lock(&sb->lock);
-	off=(size_t)fo->pos;
+	off=(size_t)file_io_offset(fo,pos);
 	left=to_write;
 	while(left>0){
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
@@ -88,7 +90,7 @@ static int tmpfs_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	}
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	fo->pos+=done;
+	file_io_advance(fo,pos,done);
 	*writes=done;
 	return 0;
 }

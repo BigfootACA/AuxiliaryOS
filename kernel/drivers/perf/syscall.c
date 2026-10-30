@@ -252,11 +252,14 @@ static int perf_file_close(file*fo){
 	return 0;
 }
 
-static int perf_file_read(file*fo,void*buf,size_t len,size_t*done){
+static int perf_file_read(
+	file*fo,void*buf,size_t len,size_t*done,off_t*pos
+){
 	perf_task_event*pte;
 	task*t;
 	uint64_t count;
 	int error;
+	(void)pos;
 	if(done)*done=0;
 	if(!fo||!(pte=fo->private))RET(EBADF);
 	if(pte->samples)return perf_file_read_samples(pte,buf,len,done);

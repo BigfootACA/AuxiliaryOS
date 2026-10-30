@@ -258,31 +258,37 @@ static int sysfs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int sysfs_read(file*fo,void*buffer,size_t length,size_t*done){
+static int sysfs_read(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
 	const sysfs_attribute*attribute;
 	size_t copied=0;
+	off_t off=file_io_offset(fo,pos);
 	int error;
 	if(!fo||(!buffer&&length)||!done)return EINVAL;
 	*done=0;
 	if(fo->type==FILE_FOLDER)return EISDIR;
 	if(!fo->private)return EBADF;
-	if(fo->pos<0)return EINVAL;
+	if(off<0)return EINVAL;
 	if(!length)return 0;
 	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
-	error=attribute->read(attribute->context,(uint64_t)fo->pos,buffer,length,&copied);
+	error=attribute->read(attribute->context,(uint64_t)off,buffer,length,&copied);
 	sysfs_attribute_drop(fo->private);
 	if(error)return copied?EIO:error;
-	if(copied>length||copied>(uint64_t)INT64_MAX-(uint64_t)fo->pos)return EOVERFLOW;
+	if(copied>length||copied>(uint64_t)INT64_MAX-(uint64_t)off)return EOVERFLOW;
 	if(!error){
-		fo->pos+=(off_t)copied;
+		file_io_advance(fo,pos,copied);
 		*done=copied;
 	}
 	return error;
 }
 
-static int sysfs_write(file*fo,const void*buffer,size_t length,size_t*done){
+static int sysfs_write(
+	file*fo,const void*buffer,size_t length,size_t*done,off_t*pos
+){
 	const sysfs_attribute*attribute;
 	int error;
+	(void)pos;
 	if(!fo||!buffer||!length||!done)return EINVAL;
 	*done=0;
 	if(fo->type==FILE_FOLDER)return EISDIR;

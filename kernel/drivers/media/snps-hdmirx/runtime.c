@@ -367,7 +367,10 @@ static int hdmirx_read_event_common(file*fo,mm_struct*mm,uintn_t user,void*buffe
 	return 0;
 }
 
-int hdmirx_read_event(file*fo,void*buffer,size_t length,size_t*done){
+int hdmirx_read_event(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
+	(void)pos;
 	return hdmirx_read_event_common(fo,NULL,0,buffer,length,done);
 }
 

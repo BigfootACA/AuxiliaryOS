@@ -60,21 +60,24 @@ static int iio_close(file*fo){
 	return 0;
 }
 
-static int iio_read(file*fo,void*buffer,size_t length,size_t*done){
+static int iio_read(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
 	iio_device*device=iio_from_file(fo);
 	unsigned channel;
 	int value,value2,r;
+	off_t at=file_io_offset(fo,pos);
 	if(unlikely(!device||!buffer||!done))RET(EINVAL);
 	*done=0;
 	if(!length)return 0;
 	if(length<sizeof(int32_t))RET(EINVAL);
-	if(fo->pos<0||(uint64_t)fo->pos>=UINT_MAX)RET(EINVAL);
-	channel=(unsigned)fo->pos%device->num_channels;
+	if(at<0||(uint64_t)at>=UINT_MAX)RET(EINVAL);
+	channel=(unsigned int)at%device->num_channels;
 	if((r=iio_read_raw(device,channel,&value,&value2,IIO_CHAN_INFO_RAW))!=0)return r;
 	(void)value2;
 	memcpy(buffer,&value,sizeof(value));
 	*done=sizeof(value);
-	fo->pos++;
+	file_io_advance(fo,pos,1);
 	return 0;
 }
 
@@ -85,7 +88,7 @@ static int iio_read_user(
 	size_t read=0;
 	int r;
 	if(unlikely(!fo||!mm||!buffer||!done))RET(EINVAL);
-	r=iio_read(fo,&value,MIN(length,sizeof(value)),&read);
+	r=iio_read(fo,&value,MIN(length,sizeof(value)),&read,NULL);
 	if(!r&&read&&mm_copy_to_user(mm,buffer,&value,read)!=0)r=EFAULT;
 	if(!r)*done=read;
 	return r;
@@ -122,6 +125,7 @@ static const file_operations iio_file_operations={
 	.read=iio_read,
 	.read_user=iio_read_user,
 	.poll=iio_poll,
+	.positional_io=true,
 	.set_pos=iio_set_pos,
 	.get_pos=iio_get_pos,
 	.get_size=iio_get_size,

@@ -186,7 +186,10 @@ static int tpm_tis_write_common(tpm_tis_file*opened,const uint8_t*command,
 	return r;
 }
 
-static int tpm_tis_write(file*fo,const void*buffer,size_t length,size_t*writes){
+static int tpm_tis_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+){
+	(void)pos;
 	return tpm_tis_write_common(fo?fo->private:NULL,buffer,length,writes);
 }
 
@@ -205,16 +208,23 @@ static int tpm_tis_write_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,
 	return r;
 }
 
-static int tpm_tis_read(file*fo,void*buffer,size_t length,size_t*reads){
+static int tpm_tis_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+){
 	tpm_tis_file*opened=fo?fo->private:NULL;
-	size_t count;
+	size_t count,start;
 	if(reads)*reads=0;
 	if(unlikely(!opened||(!buffer&&length)))RET(EINVAL);
 	mutex_lock(&opened->lock);
-	count=opened->response_pos<opened->response_len?
-		MIN(length,opened->response_len-opened->response_pos):0;
-	if(count)memcpy(buffer,opened->response+opened->response_pos,count);
-	opened->response_pos+=count;
+	if(pos&&unlikely(*pos<0)){
+		mutex_unlock(&opened->lock);
+		RET(EINVAL);
+	}
+	start=pos?(size_t)*pos:opened->response_pos;
+	count=start<opened->response_len?MIN(length,opened->response_len-start):0;
+	if(count)memcpy(buffer,opened->response+start,count);
+	if(pos)*pos+=(off_t)count;
+	else opened->response_pos+=count;
 	if(reads)*reads=count;
 	mutex_unlock(&opened->lock);
 	return 0;
@@ -285,6 +295,7 @@ static const file_operations tpm_tis_fops={
 	.read_user=tpm_tis_read_user,
 	.write_user=tpm_tis_write_user,
 	.poll=tpm_tis_poll,
+	.positional_io=true,
 	.set_pos=tpm_tis_set_pos,
 	.get_pos=tpm_tis_get_pos,
 	.get_size=tpm_tis_get_size,

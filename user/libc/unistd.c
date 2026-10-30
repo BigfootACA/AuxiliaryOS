@@ -61,9 +61,13 @@
 #if WORD_SIZE==4
 #define SYS_readv      145
 #define SYS_writev     146
+#define SYS_preadv     361
+#define SYS_pwritev    362
 #else
 #define SYS_readv      65
 #define SYS_writev     66
+#define SYS_preadv     69
+#define SYS_pwritev    70
 #endif
 #define SYS_getcwd     17
 #define SYS_ioctl      29
@@ -163,6 +167,24 @@ ssize_t pwrite(int fd,const void*buf,size_t len,off_t off){
 	return sysret(syscall(SYS_pwrite64,fd,(uintn_t)buf,len,0,(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
 #else
 	return sysret(syscall(SYS_pwrite64,fd,(uintn_t)buf,len,(uintn_t)off));
+#endif
+}
+
+ssize_t preadv(int fd,const struct iovec*iov,int iovcnt,off_t off){
+#if WORD_SIZE==4
+	return sysret(syscall(SYS_preadv,fd,(uintn_t)iov,iovcnt,0,
+		(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
+#else
+	return sysret(syscall(SYS_preadv,fd,(uintn_t)iov,iovcnt,(uintn_t)off));
+#endif
+}
+
+ssize_t pwritev(int fd,const struct iovec*iov,int iovcnt,off_t off){
+#if WORD_SIZE==4
+	return sysret(syscall(SYS_pwritev,fd,(uintn_t)iov,iovcnt,0,
+		(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
+#else
+	return sysret(syscall(SYS_pwritev,fd,(uintn_t)iov,iovcnt,(uintn_t)off));
 #endif
 }
 

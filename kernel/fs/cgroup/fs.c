@@ -229,17 +229,18 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 	}
 }
 
-static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	cg_handle*h=handle_of(fo);
 	size_t len=0,copy;
 	char*text=NULL;
+	off_t off=file_io_offset(fo,pos);
 	*reads=0;
 	if(!h)return EBADF;
 	if(h->kind==CG_DIR)return EISDIR;
 	if(h->kind==CG_KILL)return EINVAL;
-	if(fo->pos<0)fo->pos=0;
+	if(off<0)off=0;
 	// what it says now from the start, else what it said then, made now only if it never was
-	if((fo->pos==0||!h->text)&&!(text=content(h,&len,fo->pos==0)))return ENOMEM;
+	if((off==0||!h->text)&&!(text=content(h,&len,off==0)))return ENOMEM;
 	spinlock_lock(&h->lock);
 	if(text){
 		char*old=h->text;
@@ -247,10 +248,10 @@ static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads){
 		h->len=len;
 		text=old;
 	}
-	copy=(size_t)fo->pos<h->len?MIN(h->len-(size_t)fo->pos,to_read):0;
-	memcpy(buff,h->text+fo->pos,copy);
+	copy=(size_t)off<h->len?MIN(h->len-(size_t)off,to_read):0;
+	memcpy(buff,h->text+off,copy);
 	spinlock_unlock(&h->lock);
-	fo->pos+=(off_t)copy;
+	file_io_advance(fo,pos,copy);
 	*reads=copy;
 	free(text);
 	return 0;
@@ -267,10 +268,13 @@ static int parse_number(const char*buf,size_t len,long*out){
 	return end==text||*end?EINVAL:0;
 }
 
-static int cg_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+static int cg_write(
+	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
+){
 	cg_handle*h=handle_of(fo);
 	long value;
 	int r;
+	(void)pos;
 	*writes=0;
 	if(!h)return EBADF;
 	switch(h->kind){

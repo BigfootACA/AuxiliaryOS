@@ -86,11 +86,14 @@ static int timerfd_close(file*fo){
 	return 0;
 }
 
-static int timerfd_read(file*fo,void*buff,size_t len,size_t*reads){
+static int timerfd_read(
+	file*fo,void*buff,size_t len,size_t*reads,off_t*pos
+){
 	timerfd*tf=fo->private;
 	uint64_t count=0;
 	int64_t now;
 	int r=0;
+	(void)pos;
 	if(len<sizeof(count))return EINVAL;
 	spinlock_lock(&tf->lock);
 	while(!settle_locked(tf,now=mono_ns())){

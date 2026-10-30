@@ -752,6 +752,11 @@ expect_in "product-programs" "$LOGDIR/product-programs.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"product command links, copying and multicall dispatch work through kifs"
 
+run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
+expect_in "fileio" "$LOGDIR/fileio.log" \
+	'ktest: [0-9]+ passed, 0 failed' \
+	"positional reads and writes follow each file description's type"
+
 run_case "busctl-scale" 1 yes "loglevel=6 rdinit=/bin/busctl-scale-selftest poweroff_after_test"
 expect_in "busctl-scale" "$LOGDIR/busctl-scale.log" \
 	'busctl scale self test done: [1-9][0-9]* passed, 0 failed' \

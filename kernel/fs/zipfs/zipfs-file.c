@@ -130,32 +130,54 @@ static int zipfs_close(file*fo){
 	return r?zipfs_error(NULL,zip_error,system_error):0;
 }
 
-static int zipfs_read(file*fo,void*buffer,size_t length,size_t*reads){
+static int zipfs_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
+){
 	zipfs_state*state;
 	zipfs_handle*handle;
-	zip_int64_t count;
-	int r;
+	zip_int64_t count,saved=0;
+	off_t offset=0;
+	int r,restore=0;
 	if(unlikely(!fo||!buffer))RET(EINVAL);
 	if(reads)*reads=0;
 	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
+	if(pos){
+		if(unlikely(*pos<0)){r=EINVAL;goto done;}
+		offset=*pos;
+	}
 	if(handle->cache){
-		size_t left=handle->cache_pos<(off_t)handle->cache_size?
-			handle->cache_size-(size_t)handle->cache_pos:0;
+		if(!pos)offset=handle->cache_pos;
+		size_t left=offset<(off_t)handle->cache_size?
+			handle->cache_size-(size_t)offset:0;
 		if(length>left)length=left;
-		memcpy(buffer,handle->cache+handle->cache_pos,length);
-		handle->cache_pos+=(off_t)length;
+		memcpy(buffer,handle->cache+offset,length);
+		if(pos)*pos+=(off_t)length;
+		else handle->cache_pos+=(off_t)length;
 		if(reads)*reads=length;
 		goto done;
 	}
 	if(unlikely(length>(size_t)ZIP_INT64_MAX))length=(size_t)ZIP_INT64_MAX;
+	if(pos){
+		if(unlikely(!handle->seekable)){r=ENOTSUP;goto done;}
+		if((saved=zip_ftell(handle->file))<0){r=zipfs_file_error(handle->file);goto done;}
+		if(saved!=(zip_int64_t)offset&&zip_fseek(handle->file,offset,SEEK_SET)!=0){
+			r=zipfs_file_error(handle->file);
+			goto done;
+		}
+	}
 	if((count=zip_fread(handle->file,buffer,length))<0){
 		r=zipfs_file_error(handle->file);
-		goto done;
+	}else{
+		if(unlikely((zip_uint64_t)count>length))r=EIO;
+		else{
+			if(pos)*pos+=(off_t)count;
+			if(reads)*reads=(size_t)count;
+		}
 	}
-	if(unlikely((zip_uint64_t)count>length))r=EIO;
-	else if(reads)*reads=(size_t)count;
+	if(pos&&zip_fseek(handle->file,saved,SEEK_SET)!=0)restore=zipfs_file_error(handle->file);
+	if(!r&&restore)r=restore;
 done:
 	mutex_unlock(&state->lock);
 	return r;

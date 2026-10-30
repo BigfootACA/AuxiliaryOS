@@ -208,7 +208,7 @@ static int scsi_identity_read(gendisk *disk, off_t offset, uint64_t lba)
 		r = EIO;
 	} else {
 		node.pos = offset;
-		r = node.ops->read(&node, data, sizeof(data), &received);
+		r = node.ops->read(&node, data, sizeof(data), &received, NULL);
 		if(
 			!r&&(received!=sizeof(data)||scsi_get_be32(data+8)!=device->lun||
 			scsi_get_be64(data)!=lba||data[12]!=(uint8_t)state->id)

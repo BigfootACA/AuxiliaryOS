@@ -101,13 +101,14 @@ static int tty_close(file*fo){
 	return 0;
 }
 
-static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
+static int tty_read(file*fo,void*buff,size_t len,size_t*reads,off_t*pos){
 	size_t done=0;
 	uint8_t*dst=buff;
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	bool resume_receiver=false;
 	task*cur=task_current();
+	(void)pos;
 	if(unlikely(!fo||!buff||!reads||!port))RET(EINVAL);
 	*reads=0;
 	/* An output-only console (a screen) blocks like a Linux tty that never gets input. */
@@ -156,7 +157,9 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
 	return 0;
 }
 
-static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
+static int tty_write(
+	file*fo,const void*buff,size_t len,size_t*writes,off_t*pos
+){
 	ssize_t r;
 	device*backend;
 	int error;
@@ -164,6 +167,7 @@ static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
 	tcflag_t oflag;
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
+	(void)pos;
 	if(unlikely(!fo||!buff||!writes||!port))RET(EINVAL);
 	*writes=0;
 	if(len==0)return 0;

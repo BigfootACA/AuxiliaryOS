@@ -57,6 +57,7 @@
 #include<linux/if_packet.h>
 #include<poll.h>
 #include<syscall.h>
+#include<pthread.h>
 #include"../ktools/ipcbus-common.h"
 
 extern char**environ;
@@ -3668,6 +3669,199 @@ static void test_memfd(void){
 	if(pair[0]>=0)close(pair[0]);
 	if(pair[1]>=0)close(pair[1]);
 	close(fd);
+}
+
+static void test_positional_io(void){
+	const char*path="/tmp/positional-io";
+	struct iovec read_vec[2]={{.iov_base=NULL,.iov_len=0}},write_vec[2];
+	char data[16]={0},first[2]={0},second[3]={0};
+	int fd=-1,pipefd[2]={-1,-1},pair[2]={-1,-1};
+
+	unlink(path);
+	fd=memfd_create("positional-io",0);
+	check(fd>=0,"memfd_create for positional I/O");
+	if(fd>=0){
+		check(pwrite(fd,"abcdef",6,2)==6,
+			"pwrite stores at an explicit memfd offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"pwrite preserves the memfd descriptor offset");
+		check(pread(fd,data,3,2)==3&&!memcmp(data,"abc",3),
+			"pread reads at an explicit memfd offset");
+		check(lseek(fd,0,SEEK_CUR)==0,"pread preserves the memfd descriptor offset");
+		check(pread(fd,data,1,8)==0,"pread at memfd end of file returns zero");
+		errno=0;
+		check(pread(fd,data,1,-1)<0&&errno==EINVAL,
+			"pread rejects a negative memfd offset");
+		errno=0;
+		check(pwrite(fd,data,1,-1)<0&&errno==EINVAL,
+			"pwrite rejects a negative memfd offset");
+		read_vec[0]=(struct iovec){.iov_base=first,.iov_len=sizeof(first)};
+		read_vec[1]=(struct iovec){.iov_base=second,.iov_len=sizeof(second)};
+		check(preadv(fd,read_vec,2,2)==5&&!memcmp(first,"ab",2)&&
+			!memcmp(second,"cde",3),
+			"preadv reads memfd vectors at an explicit offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"preadv preserves the memfd descriptor offset");
+		write_vec[0]=(struct iovec){.iov_base="UV",.iov_len=2};
+		write_vec[1]=(struct iovec){.iov_base="W",.iov_len=1};
+		check(pwritev(fd,write_vec,2,4)==3&&pread(fd,data,3,4)==3&&
+			!memcmp(data,"UVW",3),
+			"pwritev writes memfd vectors at an explicit offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"pwritev preserves the memfd descriptor offset");
+		errno=0;
+		check(preadv(fd,read_vec,2,-1)<0&&errno==EINVAL,
+			"preadv rejects a negative memfd offset");
+		errno=0;
+		check(pwritev(fd,write_vec,2,-1)<0&&errno==EINVAL,
+			"pwritev rejects a negative memfd offset");
+		close(fd);
+	}
+	fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);
+	check(fd>=0,"open a tmpfs file for positional I/O");
+	if(fd>=0){
+		check(pwrite(fd,"tmpfs",5,3)==5,
+			"pwrite stores at an explicit tmpfs offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"pwrite preserves the tmpfs descriptor offset");
+		check(pread(fd,data,3,4)==3&&!memcmp(data,"mpf",3),
+			"pread reads at an explicit tmpfs offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"pread preserves the tmpfs descriptor offset");
+		check(pread(fd,data,1,8)==0,"pread at tmpfs end of file returns zero");
+		errno=0;
+		check(pread(fd,data,1,-1)<0&&errno==EINVAL,
+			"pread rejects a negative tmpfs offset");
+		read_vec[0]=(struct iovec){.iov_base=first,.iov_len=sizeof(first)};
+		read_vec[1]=(struct iovec){.iov_base=second,.iov_len=sizeof(second)};
+		check(preadv(fd,read_vec,2,3)==5&&!memcmp(first,"tm",2)&&
+			!memcmp(second,"pfs",3),
+			"preadv reads tmpfs vectors at an explicit offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"preadv preserves the tmpfs descriptor offset");
+		write_vec[0]=(struct iovec){.iov_base="UV",.iov_len=2};
+		write_vec[1]=(struct iovec){.iov_base="W",.iov_len=1};
+		check(pwritev(fd,write_vec,2,5)==3&&pread(fd,data,3,5)==3&&
+			!memcmp(data,"UVW",3),
+			"pwritev writes tmpfs vectors at an explicit offset");
+		check(lseek(fd,0,SEEK_CUR)==0,
+			"pwritev preserves the tmpfs descriptor offset");
+		close(fd);
+	}
+	unlink(path);
+	if(pipe(pipefd)==0){
+		errno=0;
+		check(pread(pipefd[0],data,1,0)<0&&errno==ESPIPE,
+			"pread on a pipe returns ESPIPE");
+		errno=0;
+		check(pwrite(pipefd[1],data,1,0)<0&&errno==ESPIPE,
+			"pwrite on a pipe returns ESPIPE");
+		errno=0;
+		check(preadv(pipefd[0],read_vec,1,0)<0&&errno==ESPIPE,
+			"preadv on a pipe returns ESPIPE");
+		errno=0;
+		check(pwritev(pipefd[1],write_vec,1,0)<0&&errno==ESPIPE,
+			"pwritev on a pipe returns ESPIPE");
+		close(pipefd[0]);
+		close(pipefd[1]);
+	}else check(false,"create a pipe for positional I/O rejection");
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0){
+		errno=0;
+		check(pread(pair[0],data,1,0)<0&&errno==ESPIPE,
+			"pread on a socket returns ESPIPE");
+		errno=0;
+		check(pwrite(pair[1],data,1,0)<0&&errno==ESPIPE,
+			"pwrite on a socket returns ESPIPE");
+		errno=0;
+		check(preadv(pair[0],read_vec,1,0)<0&&errno==ESPIPE,
+			"preadv on a socket returns ESPIPE");
+		errno=0;
+		check(pwritev(pair[1],write_vec,1,0)<0&&errno==ESPIPE,
+			"pwritev on a socket returns ESPIPE");
+		close(pair[0]);
+		close(pair[1]);
+	}else check(false,"create a socketpair for positional I/O rejection");
+}
+
+#define POSITIONED_RACE_WORDS 4096U
+
+static int positioned_race_fd=-1;
+static int positioned_race_go;
+static int positioned_race_stop;
+static int positioned_race_failed;
+
+static uint32_t positioned_race_word(size_t index){
+	return (uint32_t)(index*0x9e3779b9U)^0xa5c35a3cU;
+}
+
+static void*positioned_race_pread(void*argument){
+	uint32_t word;
+	off_t offset=(off_t)(POSITIONED_RACE_WORDS/2U)*sizeof(word);
+	uint32_t expected=positioned_race_word(POSITIONED_RACE_WORDS/2U);
+	(void)argument;
+	while(!__atomic_load_n(&positioned_race_go,__ATOMIC_ACQUIRE))
+		syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
+	while(!__atomic_load_n(&positioned_race_stop,__ATOMIC_RELAXED)){
+		if(pread(positioned_race_fd,&word,sizeof(word),offset)!=(ssize_t)sizeof(word)||
+			word!=expected){
+			__atomic_store_n(&positioned_race_failed,1,__ATOMIC_RELEASE);
+			break;
+		}
+	}
+	return NULL;
+}
+
+static void test_positional_io_race(void){
+	const size_t bytes=POSITIONED_RACE_WORDS*sizeof(uint32_t);
+	uint32_t*data=malloc(bytes);
+	uint32_t word;
+	pthread_t thread;
+	bool started=false,ok=true;
+	int fd=-1;
+	__atomic_store_n(&positioned_race_go,0,__ATOMIC_RELAXED);
+	__atomic_store_n(&positioned_race_stop,0,__ATOMIC_RELAXED);
+	__atomic_store_n(&positioned_race_failed,0,__ATOMIC_RELAXED);
+	if(!data){
+		check(false,"allocate positioned I/O race data");
+		return;
+	}
+	fd=memfd_create("positional-race",0);
+	if(fd<0){
+		check(false,"create a memfd for the positioned I/O race");
+		goto done;
+	}
+	for(size_t i=0;i<POSITIONED_RACE_WORDS;i++)data[i]=positioned_race_word(i);
+	if(pwrite(fd,data,bytes,0)!=(ssize_t)bytes||lseek(fd,0,SEEK_SET)!=0){
+		check(false,"populate the positioned I/O race file");
+		goto done;
+	}
+	positioned_race_fd=fd;
+	if(pthread_create(&thread,NULL,positioned_race_pread,NULL)){
+		check(false,"start the positioned I/O race reader");
+		goto done;
+	}
+	started=true;
+	__atomic_store_n(&positioned_race_go,1,__ATOMIC_RELEASE);
+	for(unsigned int round=0;round<4&&ok;round++){
+		for(size_t i=0;i<POSITIONED_RACE_WORDS;i++){
+			if(read(fd,&word,sizeof(word))!=(ssize_t)sizeof(word)||
+				word!=positioned_race_word(i)){
+				ok=false;
+				break;
+			}
+		}
+		if(ok&&lseek(fd,0,SEEK_SET)!=0)ok=false;
+	}
+	__atomic_store_n(&positioned_race_stop,1,__ATOMIC_RELEASE);
+	pthread_join(thread,NULL);
+	started=false;
+	check(ok&&!__atomic_load_n(&positioned_race_failed,__ATOMIC_ACQUIRE),
+		"concurrent pread does not disturb a sequential reader");
+done:
+	positioned_race_fd=-1;
+	if(started)pthread_join(thread,NULL);
+	if(fd>=0)close(fd);
+	free(data);
 }
 
 static void test_sysv_shm(void){
@@ -11678,6 +11872,8 @@ int main(int argc,char**argv){
 			const char*name;
 			void(*run)(void);
 		}groups[]={
+			{"file-io",test_positional_io},
+			{"file-io",test_positional_io_race},
 			{"fuse",test_fuse},
 			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
@@ -11755,6 +11951,7 @@ int main(int argc,char**argv){
 	test_mmap();
 	test_mremap();
 	test_memfd();
+	test_positional_io();
 	test_sysv_shm();
 	test_mprotect();
 	test_patterns();

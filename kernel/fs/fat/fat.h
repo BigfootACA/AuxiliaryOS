@@ -203,9 +203,15 @@ extern int fat_dir_empty(fat_node*dir);
 extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name);
 extern int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out);
 
-extern int fat_file_read(file*fo,void*buff,size_t len,size_t*done);
-extern int fat_file_read_cached(file*fo,void*buff,size_t len,size_t*done);
-extern int fat_file_write(file*fo,const void*buff,size_t len,size_t*done);
+extern int fat_file_read(
+	file*fo,void*buff,size_t len,size_t*done,off_t*pos
+);
+extern int fat_file_read_cached(
+	file*fo,void*buff,size_t len,size_t*done,off_t*pos
+);
+extern int fat_file_write(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+);
 extern int fat_file_truncate(file*fo,size_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
 extern int fat_file_get_metadata(file*fo,file_metadata*metadata);

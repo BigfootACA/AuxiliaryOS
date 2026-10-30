@@ -411,14 +411,18 @@ size_t fd_count(void){
 
 static filesystem*console_fs=NULL;
 
-static int console_read(file*fo,void*buff,size_t to_read,size_t*reads){
-	(void)fo;(void)buff;(void)to_read;
+static int console_read(
+	file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos
+){
+	(void)fo;(void)buff;(void)to_read;(void)pos;
 	// there is no input source yet, so the console is always at end of file
 	if(reads)*reads=0;
 	return 0;
 }
 
-static int console_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+static int console_write(
+	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
+){
 	/*
 	 * 256 bytes at a time so the buffer stays well inside the 4 KiB stack
 	 * budget the build enforces.
@@ -427,6 +431,7 @@ static int console_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	size_t i,done=0,chunk;
 	const char*src=buff;
 	log_level level=has_bit(fo->flags,FILE_EXEC)?LOG_ERROR:LOG_INFO;
+	(void)pos;
 	while(done<to_write){
 		chunk=MIN(to_write-done,sizeof(line)-1);
 		memcpy(line,src+done,chunk);

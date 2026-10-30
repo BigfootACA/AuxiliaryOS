@@ -41,10 +41,13 @@ static int eventfd_close(file*fo){
 	return 0;
 }
 
-static int eventfd_read(file*fo,void*buff,size_t len,size_t*reads){
+static int eventfd_read(
+	file*fo,void*buff,size_t len,size_t*reads,off_t*pos
+){
 	eventfd*e=fo->private;
 	uint64_t value;
 	int r=0;
+	(void)pos;
 	if(len<sizeof(value))return EINVAL;
 	spinlock_lock(&e->lock);
 	while(!e->count){
@@ -65,10 +68,13 @@ static int eventfd_read(file*fo,void*buff,size_t len,size_t*reads){
 	return 0;
 }
 
-static int eventfd_write(file*fo,const void*buff,size_t len,size_t*writes){
+static int eventfd_write(
+	file*fo,const void*buff,size_t len,size_t*writes,off_t*pos
+){
 	eventfd*e=fo->private;
 	uint64_t value;
 	int r=0;
+	(void)pos;
 	if(len<sizeof(value))return EINVAL;
 	memcpy(&value,buff,sizeof(value));
 	if(value==UINT64_MAX)return EINVAL;

@@ -90,7 +90,8 @@ static int rmtfs_close(file*fo){
 }
 
 static int rmtfs_transfer(
-	file*fo,mm_struct*mm,uintn_t user,void*kernel,size_t length,size_t*done,bool write
+	file*fo,mm_struct*mm,uintn_t user,void*kernel,size_t length,size_t*done,
+	bool write,off_t*pos
 ){
 	qcom_rmtfs_mem*mem;
 	size_t offset;
@@ -108,11 +109,12 @@ static int rmtfs_transfer(
 	else r=0;
 	spinlock_unlock_irqrestore(&mem->lock,flags);
 	if(r)goto out;
-	if(unlikely(fo->pos<0)){
+	off_t start=file_io_offset(fo,pos);
+	if(unlikely(start<0)){
 		r=EINVAL;
 		goto out;
 	}
-	offset=(size_t)fo->pos;
+	offset=(size_t)start;
 	if(offset>=mem->size){
 		r=0;
 		goto out;
@@ -132,27 +134,31 @@ static int rmtfs_transfer(
 		goto out;
 	}
 	if(write)mem_barrier();
-	fo->pos+=(off_t)count;
+	file_io_advance(fo,pos,count);
 	*done=count;
 out:
 	mutex_unlock(&fo->pos_lock);
 	return r;
 }
 
-static int rmtfs_read(file*fo,void*buffer,size_t length,size_t*done){
-	return rmtfs_transfer(fo,NULL,0,buffer,length,done,false);
+static int rmtfs_read(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
+	return rmtfs_transfer(fo,NULL,0,buffer,length,done,false,pos);
 }
 
-static int rmtfs_write(file*fo,const void*buffer,size_t length,size_t*done){
-	return rmtfs_transfer(fo,NULL,0,(void*)buffer,length,done,true);
+static int rmtfs_write(
+	file*fo,const void*buffer,size_t length,size_t*done,off_t*pos
+){
+	return rmtfs_transfer(fo,NULL,0,(void*)buffer,length,done,true,pos);
 }
 
 static int rmtfs_read_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*done){
-	return rmtfs_transfer(fo,mm,buffer,NULL,length,done,false);
+	return rmtfs_transfer(fo,mm,buffer,NULL,length,done,false,NULL);
 }
 
 static int rmtfs_write_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*done){
-	return rmtfs_transfer(fo,mm,buffer,NULL,length,done,true);
+	return rmtfs_transfer(fo,mm,buffer,NULL,length,done,true,NULL);
 }
 
 static int rmtfs_set_pos(file*fo,off_t position){
@@ -210,6 +216,7 @@ static const file_operations rmtfs_fops={
 	.read_user=rmtfs_read_user,
 	.write_user=rmtfs_write_user,
 	.map=rmtfs_map,
+	.positional_io=true,
 	.set_pos=rmtfs_set_pos,
 	.get_pos=rmtfs_get_pos,
 	.get_size=rmtfs_get_size,

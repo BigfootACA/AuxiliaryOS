@@ -116,13 +116,16 @@ int optical_readdir(file*handle,size_t index,char*name,size_t capacity){
 	}
 }
 
-int optical_file_read(file*handle,void*data,size_t length,size_t*done){
-	if(!handle||!handle->userdata||handle->pos<0||!done)return EINVAL;
+int optical_file_read(
+	file*handle,void*data,size_t length,size_t*done,off_t*pos
+){
+	off_t off=file_io_offset(handle,pos);
+	if(!handle||!handle->userdata||off<0||!done)return EINVAL;
 	optical_node*node=handle->userdata;
 	if(node->type==FILE_FOLDER)return EISDIR;
 	if(node->type!=FILE_NORMAL)return EINVAL;
-	int error=optical_cached_read(node,(uint64_t)handle->pos,data,length,done);
-	handle->pos+=(off_t)*done;
+	int error=optical_cached_read(node,(uint64_t)off,data,length,done);
+	file_io_advance(handle,pos,*done);
 	return error;
 }
 

@@ -60,7 +60,10 @@ static int i2cdev_close(file*fo){
 	return 0;
 }
 
-static int i2cdev_read(file*fo,void*buf,size_t len,size_t*done){
+static int i2cdev_read(
+	file*fo,void*buf,size_t len,size_t*done,off_t*pos
+){
+	(void)pos;
 	i2c_client*client=fo?fo->private:NULL;
 	i2c_msg msg;
 	int messages=0,r;
@@ -83,7 +86,10 @@ static int i2cdev_read(file*fo,void*buf,size_t len,size_t*done){
 	return 0;
 }
 
-static int i2cdev_write(file*fo,const void*buf,size_t len,size_t*done){
+static int i2cdev_write(
+	file*fo,const void*buf,size_t len,size_t*done,off_t*pos
+){
+	(void)pos;
 	i2c_client*client=fo?fo->private:NULL;
 	i2c_msg msg;
 	int messages=0,r;
@@ -114,7 +120,7 @@ static int i2cdev_read_user(
 	if(unlikely(!fo||!mm||!buf||!done))RET(EINVAL);
 	*done=0;
 	if(unlikely(!(tmp=zalloc(count))))RET(ENOMEM);
-	r=i2cdev_read(fo,tmp,count,&read);
+	r=i2cdev_read(fo,tmp,count,&read,NULL);
 	if(!r&&read&&unlikely(mm_copy_to_user(mm,buf,tmp,read)!=0))r=EFAULT;
 	free(tmp);
 	if(!r)*done=read;
@@ -131,7 +137,7 @@ static int i2cdev_write_user(
 	*done=0;
 	if(unlikely(!(tmp=malloc(count))))RET(ENOMEM);
 	if(unlikely(mm_copy_from_user(mm,tmp,buf,count)!=0))r=EFAULT;
-	else r=i2cdev_write(fo,tmp,count,&written);
+	else r=i2cdev_write(fo,tmp,count,&written,NULL);
 	free(tmp);
 	if(!r)*done=written;
 	return r;

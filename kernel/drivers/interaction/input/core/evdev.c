@@ -82,12 +82,15 @@ static int evdev_close(file*fo){
 	return 0;
 }
 
-static int evdev_read(file*fo,void*buffer,size_t length,size_t*done){
+static int evdev_read(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
 	evdev_client*client=fo?fo->private:NULL;
 	evdev_event events[16];
 	size_t limit,count;
 	uintn_t flags;
 	int r;
+	(void)pos;
 	if(!client||!done||(!buffer&&length))return EINVAL;
 	*done=0;
 	if(!length){
@@ -122,7 +125,10 @@ static int evdev_read(file*fo,void*buffer,size_t length,size_t*done){
 	return 0;
 }
 
-static int evdev_write(file*fo,const void*buffer,size_t length,size_t*done){
+static int evdev_write(
+	file*fo,const void*buffer,size_t length,size_t*done,off_t*pos
+){
+	(void)pos;
 	evdev_client*client=fo?fo->private:NULL;
 	input_dev*input;
 	const evdev_event*events=buffer;
