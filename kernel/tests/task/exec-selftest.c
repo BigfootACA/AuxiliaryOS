@@ -138,7 +138,7 @@ static void elf_tests(void){
 		check(r==0,"prepare the native init image through format dispatch");
 		if(r)break;
 		check(image.mm&&image.type==EXEC_LINUX_EXEC,"select ELF and create its address space");
-		check(image.entry&&image.stack&&image.args[0]==image.stack,"preserve the ELF entry ABI");
+		check(image.entry&&image.stack&&!image.args[0],"preserve the Linux ELF entry ABI");
 		if(image.mm){
 			uintn_t argc=0,pointer=0;
 			char argument[16]={0};
