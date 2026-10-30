@@ -944,6 +944,7 @@ static void connection_prepare_response(httpd_connection*connection,const httpd_
 	response->head=connection->request.head;
 	response->close=!connection->request.keepalive;
 	if(response->status==204||response->status==304||response->head)response->chunked=false;
+	if(strcmp(connection->request.version,"1.1"))response->chunked=false;
 	if(response->chunked&&route&&!route->chunked)response->chunked=false;
 	if(!response_build_head(connection,connection->config,route,response)){
 		response_reset(response);
