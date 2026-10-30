@@ -6,6 +6,24 @@
 #include"display-core.h"
 #include<kernel/task/task.h>
 
+static void display_layer_free(display_layer*layer){
+	free(layer->overlay_under);
+	gfx_bo_put(layer->bo);
+	free(layer);
+}
+
+static void display_layer_put(display_layer*layer){
+	if(layer&&atomic_dec_and_test(&layer->references))display_layer_free(layer);
+}
+
+void display_layer_screen_release(screen*scr){
+	display_layer*layer;
+	if(!scr)return;
+	layer=container_of(scr,display_layer,screen);
+	atomic_dec(&layer->display->screen_references);
+	display_layer_put(layer);
+}
+
 static int display_layer_flush_output(display_device*display){
 	unsigned spins=0;
 	int r;
@@ -201,8 +219,6 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
-	/* A client may still hold the screen it borrowed; retry after clients drain. */
-	else if(unlikely(atomic_read(&layer->references)>1))r=EBUSY;
 	else{
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
@@ -231,11 +247,7 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(!r){
-		atomic_dec(&layer->references);
-		while(atomic_read(&layer->references))cpu_relax();
-		free(layer->overlay_under);
-		gfx_bo_put(layer->bo);
-		free(layer);
+		display_layer_put(layer);
 		/* Removal invalidates old pixels; wait briefly for a concurrent compose. */
 		(void)display_layer_flush_output(display);
 	}

@@ -170,16 +170,32 @@ static void operations_test(void){
 			sizeof(fixture->pixels),4,4,16,FORMAT_BGRA8888),
 		"create a layer whose screen can be borrowed independently"
 	)){
-		screen*borrowed=display_layer_get_screen(layer);
-		display_endpoint_test_check(
-			borrowed&&display_layer_destroy(layer)==EBUSY&&display_layer_count(&fixture->dev)==1,
-			"a borrowed layer screen keeps destruction retryable"
-		);
-		display_put_screen(borrowed);
-		display_endpoint_test_check(
-			!display_layer_destroy(layer)&&display_layer_count(&fixture->dev)==0,
-			"layer destruction succeeds after its last screen reference returns"
-		);
+		screen*first=display_layer_get_screen(layer);
+		screen*second=display_layer_get_screen(layer);
+		if(display_endpoint_test_check(
+			first&&second&&atomic_read(&fixture->display.screen_references)==2,
+			"two clients can borrow a layer screen independently"
+		)){
+			display_endpoint_test_check(
+				!display_layer_destroy(layer)&&display_layer_count(&fixture->dev)==0&&
+					first->buffer==fixture->pixels&&second->buffer==fixture->pixels,
+				"layer teardown completes while borrowed screen storage remains live"
+			);
+			display_put_screen(first);
+			display_endpoint_test_check(
+				second->buffer==fixture->pixels&&atomic_read(&fixture->display.screen_references)==1,
+				"a cancelled client's reference cannot free a screen another client still uses"
+			);
+			display_put_screen(second);
+			display_endpoint_test_check(
+				!atomic_read(&fixture->display.screen_references),
+				"the last returned screen reference frees the torn-down layer"
+			);
+		}else{
+			display_put_screen(first);
+			display_put_screen(second);
+			(void)display_layer_destroy(layer);
+		}
 	}
 	display_endpoint_test_check(
 		display_endpoint_access_begin(NULL,&access)==EINVAL&&display_endpoint_access_begin(endpoint,NULL)==EINVAL,

@@ -30,16 +30,6 @@ static void display_screen_release(screen*scr){
 	if(scr==&display->screen)atomic_dec(&display->screen_references);
 }
 
-void display_layer_screen_release(screen*scr){
-	display_layer*layer;
-	if(!scr)return;
-	layer=(display_layer*)((uint8_t*)scr-offsetof(display_layer,screen));
-	if(scr==&layer->screen){
-		atomic_dec(&layer->references);
-		atomic_dec(&layer->display->screen_references);
-	}
-}
-
 static display_client*display_clients;
 static display_client*display_clients_tail;
 static spinlock display_client_lock=spinlock_initiator;
