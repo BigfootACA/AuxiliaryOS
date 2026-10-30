@@ -89,7 +89,16 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 
 static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address){
 	uintn_t base=round_down(address,PAGE_SIZE);
+	uint8_t level;
+	table_desc*d;
 	mm_invalidation range={0};
+	/*
+	 * Population only promises residency. Rebuilding an already present
+	 * private page would discard its COW contents by reloading the file
+	 * and would break code already running from that page.
+	 */
+	d=mmu_lookup_map_in(mm->root,base,&level);
+	if(d&&d->valid&&level==3)return 0;
 	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
 	if(!result)result=populate_page_storage_locked(mm,area,address);
 	mm_notify_end_locked(&range);
@@ -470,6 +479,7 @@ mm_struct*mm_clone(mm_struct*src){
 	dst->stack_top=src->stack_top;
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
 	dst->lock_future=src->lock_future;
+	dst->lock_future_onfault=src->lock_future_onfault;
 	spinlock_lock(&src->lock);
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
@@ -478,6 +488,7 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
+		if(has_bit(a->flags,VM_DONTFORK))continue;
 		if(has_bit(a->flags,VM_PINNED)){
 			r=mm_map_pinned_flags(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot,a->flags&VM_NOWRITE);
 			if(r){
@@ -510,6 +521,8 @@ mm_struct*mm_clone(mm_struct*src){
 		insert_area_locked(dst,n);
 		/* Device/PFN mappings are re-established lazily through file_map(). */
 		if(pfnmap)continue;
+		/* WIPEONFORK promises zeroes, so no page is shared with the parent. */
+		if(has_bit(a->flags,VM_WIPEONFORK))continue;
 		// what of it is swapped out, in one look through the swap slots
 		if((r=mm_swap_clone_range(src,dst,a->start,a->end))<0){
 			failed=true;

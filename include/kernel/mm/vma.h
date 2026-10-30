@@ -93,6 +93,10 @@ struct mm_notifier;
 #define VM_NOWRITE   BIT(17)
 /* mlock: the region's present pages stay resident and are not migrated. */
 #define VM_LOCKED    BIT(18)
+/* madvise(MADV_DONTFORK): the region is absent from a forked child. */
+#define VM_DONTFORK  BIT(19)
+/* madvise(MADV_WIPEONFORK): the child starts with a zero-filled region. */
+#define VM_WIPEONFORK BIT(20)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
@@ -162,6 +166,8 @@ struct mm_struct{
 	bool nondumpable;
 	/* MCL_FUTURE: regions mapped later are born locked. */
 	bool lock_future;
+	/* MCL_ONFAULT: those regions lock their pages as they are faulted. */
+	bool lock_future_onfault;
 };
 #define HAVE_mm_struct
 #endif
@@ -257,9 +263,15 @@ extern int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot);
 /* Release present pages while keeping the regions themselves. */
 extern int mm_discard_area(mm_struct*mm,uintn_t start,size_t len);
 /* Set or clear VM_LOCKED, faulting pages in when locking. */
-extern int mm_lock_area(mm_struct*mm,uintn_t start,size_t len,bool lock);
+extern int mm_lock_area(
+	mm_struct*mm,uintn_t start,size_t len,bool lock,bool populate
+);
+/* Fault every page of a mapped range in without changing its lock state. */
+extern int mm_populate_area(mm_struct*mm,uintn_t start,size_t len);
 extern int mm_lock_future(mm_struct*mm,bool enable);
-extern void mm_lock_all(mm_struct*mm,bool current,bool future,bool lock);
+extern int mm_lock_all(
+	mm_struct*mm,bool current,bool future,bool lock,bool onfault
+);
 /* Residency of each page in vec, as mincore(2) reports it. */
 extern int mm_mincore_pages(
 	mm_struct*mm,uintn_t start,size_t len,unsigned char*vec

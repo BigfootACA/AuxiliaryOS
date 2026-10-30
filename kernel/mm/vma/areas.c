@@ -31,6 +31,11 @@ vm_area*alloc_area_locked(void){
 	return a;
 }
 
+/* Device and pinned views have no managed page to make resident. */
+static bool area_populatable(const vm_area*a){
+	return a&&!(a->flags&(VM_PFNMAP|VM_PINNED|VM_PINNED_CACHE));
+}
+
 // turn region protection into the flags the mapping code understands
 memory_map_flags prot_to_flags(uint32_t prot){
 	memory_map_flags f={.num=0};
@@ -385,6 +390,7 @@ int mm_map_area(
 ){
 	vm_area*a;
 	uintn_t end;
+	bool born_locked,onfault;
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
 	if(start>=VIRT_USER_END||len>VIRT_USER_END-start)RET(EINVAL);
@@ -392,10 +398,14 @@ int mm_map_area(
 	if(unlikely(start<VIRT_USER_START))RET(EINVAL);
 	if(unlikely(end>VIRT_USER_END||end<=start))RET(EINVAL);
 	if(unlikely(!(a=zalloc(sizeof(vm_area)))))RET(ENOMEM);
+	spinlock_lock(&mm->lock);
+	born_locked=mm->lock_future;
+	onfault=mm->lock_future_onfault;
+	spinlock_unlock(&mm->lock);
 	a->start=start;
 	a->end=end;
 	a->prot=prot;
-	a->flags=flags|(mm->lock_future?VM_LOCKED:0);
+	a->flags=flags|(born_locked?VM_LOCKED:0);
 	a->offset=offset;
 	a->backing=backing?file_ref(backing):NULL;
 	spinlock_lock(&mm->lock);
@@ -408,6 +418,25 @@ int mm_map_area(
 	if(error){
 		if(a->backing)file_unref(a->backing);
 		free(a);
+	}else if(born_locked&&!onfault){
+		uintn_t region_end=end;
+		/*
+		* MCL_FUTURE promises resident, locked mappings: fill the new
+		* region now. A short delay would leave untouched pages
+		* reclaimable despite the promise.
+		*/
+		for(uintn_t page=start;page<region_end;page+=PAGE_SIZE){
+			spinlock_lock(&mm->lock);
+			vm_area*cur=find_area_locked(mm,page);
+			spinlock_unlock(&mm->lock);
+			if(!cur||cur->start>page){
+				error=ENOMEM;
+				break;
+			}
+			if(!area_populatable(cur))continue;
+			if((error=mm_populate_page(mm,cur,page))!=0)break;
+		}
+		if(error)(void)mm_unmap_area(mm,start,region_end-start);
 	}
 	return error;
 }
@@ -528,7 +557,9 @@ done:
 	return r;
 }
 
-int mm_lock_area(mm_struct*mm,uintn_t start,size_t len,bool lock){
+int mm_lock_area(
+	mm_struct*mm,uintn_t start,size_t len,bool lock,bool populate
+){
 	uintn_t end,cursor;
 	vm_area*a;
 	int r=0;
@@ -548,9 +579,25 @@ int mm_lock_area(mm_struct*mm,uintn_t start,size_t len,bool lock){
 		else a->flags&=~VM_LOCKED;
 	}
 	spinlock_unlock(&mm->lock);
-	if(r||!lock)return r;
+	if(r||!lock||!populate)return r;
 	for(cursor=start;cursor<end;cursor+=PAGE_SIZE){
 		if(unlikely(!(a=mm_find_area(mm,cursor))))RET(ENOMEM);
+		if(!area_populatable(a))continue;
+		if((r=mm_populate_page(mm,a,cursor))!=0)return r;
+	}
+	return 0;
+}
+
+int mm_populate_area(mm_struct*mm,uintn_t start,size_t len){
+	uintn_t end,cursor;
+	vm_area*a;
+	int r=0;
+	if(unlikely(!mm||!len||start%PAGE_SIZE||len>UINTN_MAX-start))RET(EINVAL);
+	end=round_up(start+len,PAGE_SIZE);
+	if(unlikely(end>VIRT_USER_END))RET(ENOMEM);
+	for(cursor=start;cursor<end;cursor+=PAGE_SIZE){
+		if(unlikely(!(a=mm_find_area(mm,cursor))))RET(ENOMEM);
+		if(!area_populatable(a))RET(EINVAL);
 		if((r=mm_populate_page(mm,a,cursor))!=0)return r;
 	}
 	return 0;
@@ -560,6 +607,7 @@ int mm_lock_future(mm_struct*mm,bool enable){
 	if(unlikely(!mm))RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	mm->lock_future=enable;
+	mm->lock_future_onfault=false;
 	if(enable)for(list*l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(a,l,vm_area,node);
 		a->flags|=VM_LOCKED;
@@ -568,17 +616,47 @@ int mm_lock_future(mm_struct*mm,bool enable){
 	return 0;
 }
 
-void mm_lock_all(mm_struct*mm,bool current,bool future,bool lock){
+int mm_lock_all(
+	mm_struct*mm,bool current,bool future,bool lock,bool onfault
+){
 	list*l;
-	if(unlikely(!mm))return;
+	uintn_t cursor,start,end;
+	int r;
+	if(unlikely(!mm))return EINVAL;
 	spinlock_lock(&mm->lock);
 	mm->lock_future=future;
+	mm->lock_future_onfault=future&&onfault;
 	if(current&&(l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(lock)a->flags|=VM_LOCKED;
 		else a->flags&=~VM_LOCKED;
 	}while((l=list_next(l)));
 	spinlock_unlock(&mm->lock);
+	if(!current||!lock||onfault)return 0;
+	for(cursor=VIRT_USER_START;;cursor=end){
+		start=end=0;
+		spinlock_lock(&mm->lock);
+		if((l=list_first(mm->areas)))do{
+			container_val(a,l,vm_area,node);
+			if(a->end<=cursor)continue;
+			start=a->start,end=a->end;
+			break;
+		}while((l=list_next(l)));
+		spinlock_unlock(&mm->lock);
+		if(!end)break;
+		for(;start<end;start+=PAGE_SIZE){
+			spinlock_lock(&mm->lock);
+			vm_area*cur=find_area_locked(mm,start);
+			spinlock_unlock(&mm->lock);
+			if(!cur||cur->start>start)RET(ENOMEM);
+			if(!area_populatable(cur)){
+				start=cur->end-PAGE_SIZE;
+				continue;
+			}
+			if((r=mm_populate_page(mm,cur,start))!=0)return r;
+		}
+	}
+	return 0;
 }
 
 int mm_mincore_pages(

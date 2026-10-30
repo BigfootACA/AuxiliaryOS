@@ -37,8 +37,9 @@
 #define MADV_KEEPONFORK 19
 #define MADV_COLD       20
 #define MADV_PAGEOUT    21
-#define MADV_POPULATE   22
-#define MADV_READAHEAD  23
+#define MADV_POPULATE_READ  22
+#define MADV_POPULATE_WRITE 23
+#define MLOCK_ONFAULT 1
 
 static mm_struct*current_mm(void){
 	task*t=task_current();
@@ -201,7 +202,7 @@ static intn_t sys_mlock(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||addr%PAGE_SIZE)return -EINVAL;
 	if(!len)return 0;
-	return -mm_lock_area(mm,addr,(size_t)len,true);
+	return -mm_lock_area(mm,addr,(size_t)len,true,true);
 }
 
 static intn_t sys_munlock(
@@ -211,14 +212,19 @@ static intn_t sys_munlock(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||addr%PAGE_SIZE)return -EINVAL;
 	if(!len)return 0;
-	return -mm_lock_area(mm,addr,(size_t)len,false);
+	return -mm_lock_area(mm,addr,(size_t)len,false,false);
 }
 
 static intn_t sys_mlock2(
 	uintn_t addr,uintn_t len,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5
 ){
-	if(flags)return -EINVAL;
-	return sys_mlock(addr,len,a3,a4,a5,0);
+	mm_struct*mm=current_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(flags&~(uintn_t)MLOCK_ONFAULT)return -EINVAL;
+	if(!mm||addr%PAGE_SIZE)return -EINVAL;
+	if(!len)return 0;
+	// MLOCK_ONFAULT locks as pages arrive instead of faulting them in now
+	return -mm_lock_area(mm,addr,(size_t)len,true,!(flags&MLOCK_ONFAULT));
 }
 
 static intn_t sys_mlockall(
@@ -228,8 +234,9 @@ static intn_t sys_mlockall(
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!(flags&(MCL_CURRENT|MCL_FUTURE)))return -EINVAL;
 	if(flags&~((uintn_t)(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)))return -EINVAL;
-	mm_lock_all(mm,flags&MCL_CURRENT,flags&MCL_FUTURE,true);
-	return 0;
+	return -mm_lock_all(
+		mm,flags&MCL_CURRENT,flags&MCL_FUTURE,true,flags&MCL_ONFAULT
+	);
 }
 
 static intn_t sys_munlockall(
@@ -238,8 +245,7 @@ static intn_t sys_munlockall(
 	mm_struct*mm=current_mm();
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EINVAL;
-	mm_lock_all(mm,true,false,false);
-	return 0;
+	return -mm_lock_all(mm,true,false,false,false);
 }
 
 static intn_t sys_mincore(
@@ -263,6 +269,39 @@ static intn_t sys_mincore(
 	return r?-r:0;
 }
 
+/* Every region in the range is private anonymous memory. */
+static bool range_private_anon(mm_struct*mm,uintn_t start,uintn_t end){
+	vm_area*a;
+	uintn_t cursor;
+	bool ok=true;
+	spinlock_lock(&mm->lock);
+	for(cursor=start;cursor<end;cursor=a->end){
+		a=mm_find_area_locked(mm,cursor);
+		if(!a||a->start>cursor||!has_bit(a->flags,VM_ANON)||
+			has_bit(a->flags,VM_SHARED)){
+			ok=false;
+			break;
+		}
+	}
+	spinlock_unlock(&mm->lock);
+	return ok;
+}
+
+static int set_range_flag(
+	mm_struct*mm,uintn_t start,uintn_t end,uint32_t flag,bool set
+){
+	list*l;
+	spinlock_lock(&mm->lock);
+	if((l=list_first(mm->areas)))do{
+		container_val(a,l,vm_area,node);
+		if(a->end<=start||a->start>=end)continue;
+		if(set)a->flags|=flag;
+		else a->flags&=~flag;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mm->lock);
+	return 0;
+}
+
 static intn_t sys_madvise(
 	uintn_t addr,uintn_t len,uintn_t advice,uintn_t a3,uintn_t a4,uintn_t a5
 ){
@@ -275,20 +314,32 @@ static intn_t sys_madvise(
 	end=round_up(addr+len,PAGE_SIZE);
 	if(!range_mapped(mm,addr,end))return -ENOMEM;
 	switch((int)advice){
+		/* Placement and reclaim hints, which this VM has no policy for. */
 		case MADV_NORMAL:case MADV_RANDOM:case MADV_SEQUENTIAL:
-		case MADV_WILLNEED:case MADV_DONTFORK:case MADV_DOFORK:
-		case MADV_HUGEPAGE:case MADV_NOHUGEPAGE:case MADV_DONTDUMP:
-		case MADV_DODUMP:case MADV_WIPEONFORK:case MADV_KEEPONFORK:
-		case MADV_COLD:case MADV_PAGEOUT:case MADV_READAHEAD:
-			r=0;
+		case MADV_WILLNEED:case MADV_COLD:case MADV_PAGEOUT:
+			return 0;
+		case MADV_DONTFORK:case MADV_DOFORK:
+			r=set_range_flag(mm,addr,end,
+				VM_DONTFORK,advice==MADV_DONTFORK?1:0);
 			break;
-		case MADV_DONTNEED:case MADV_FREE:
+		case MADV_WIPEONFORK:case MADV_KEEPONFORK:
+			if(!range_private_anon(mm,addr,end))return -EINVAL;
+			r=set_range_flag(mm,addr,end,
+				VM_WIPEONFORK,advice==MADV_WIPEONFORK?1:0);
+			break;
+		/* No transparent huge pages and no core-dump writer to honour these. */
+		case MADV_HUGEPAGE:case MADV_NOHUGEPAGE:
+		case MADV_DONTDUMP:case MADV_DODUMP:
+			return -ENOSYS;
+		case MADV_DONTNEED:
 			r=mm_discard_area(mm,addr,(size_t)len);
 			break;
-		case MADV_POPULATE:
-			r=mm_lock_area(mm,addr,(size_t)len,true);
-			if(!r)r=mm_lock_area(mm,addr,(size_t)len,false);
+		case MADV_POPULATE_READ:
+			r=mm_populate_area(mm,addr,(size_t)len);
 			break;
+		/* Lazy-free and write population need reclaim/COW state we lack. */
+		case MADV_FREE:case MADV_POPULATE_WRITE:
+			return -ENOSYS;
 		case MADV_REMOVE:return -EOPNOTSUPP;
 		default:return -EINVAL;
 	}
