@@ -4,7 +4,10 @@
 #include<kernel/mm/nodemask.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/numa.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
 #include"../../../mm/numa/numa-private.h"
+#include"../../../mm/numa/discovery/numa-source-private.h"
 
 static bool first_usable_pages(uint64_t*base,size_t pages){
 	memory_map item;
@@ -116,10 +119,158 @@ static void test_rejection(void){
 	numa_topology_put(topology);
 }
 
+static int fixture_memory(
+	fdt tree,const char*name,uint32_t nid,uint64_t base,uint64_t size
+){
+	fdt32_t reg[]={
+		cpu_to_fdt32((uint32_t)(base>>32)),cpu_to_fdt32((uint32_t)base),
+		cpu_to_fdt32((uint32_t)(size>>32)),cpu_to_fdt32((uint32_t)size),
+	};
+	int node=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),name);
+	if(node<0||fdt_setprop_string(tree,node,"device_type","memory")<0||
+		fdt_setprop_u32(tree,node,"numa-node-id",nid)<0||
+		fdt_setprop(tree,node,"reg",reg,sizeof(reg))<0)return -1;
+	return node;
+}
+
+static int fixture_cpu(fdt tree,const char*name,uint32_t nid,uint32_t id){
+	int cpus=fdt_path_offset(tree,"/cpus");
+	if(cpus<0)return -1;
+	int node=fdt_add_subnode(tree,cpus,name);
+	if(node<0||fdt_setprop_string(tree,node,"device_type","cpu")<0||
+		fdt_setprop_u32(tree,node,"numa-node-id",nid)<0||
+		fdt_setprop_u32(tree,node,"reg",id)<0)return -1;
+	return node;
+}
+
+static bool fixture_distance(fdt tree,const fdt32_t*matrix,size_t bytes){
+	int node=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"distance-map");
+	return node>=0&&fdt_setprop_string(
+		tree,node,"compatible","numa-distance-map-v1"
+	)>=0&&fdt_setprop(tree,node,"distance-matrix",matrix,(int)bytes)>=0;
+}
+
+static bool fixture_start(fdt storage,size_t bytes){
+	int error=fdt_create_empty_tree(storage,bytes);
+	if(error<0){log_error("fdt create failed: %d",error);return false;}
+	int root=fdt_path_offset(storage,"/");
+	int a=fdt_setprop_u32(storage,root,"#address-cells",2);
+	int b=fdt_setprop_u32(storage,root,"#size-cells",2);
+	int cpus=fdt_add_subnode(storage,root,"cpus");
+	if(root<0||cpus<0){log_error("fdt nodes failed: %d/%d",root,cpus);return false;}
+	int c=fdt_setprop_u32(storage,cpus,"#address-cells",1);
+	int d=fdt_setprop_u32(storage,cpus,"#size-cells",0);
+	if(a<0||b<0||c<0||d<0){
+		log_error("fdt cells failed: %d/%d/%d/%d",a,b,c,d);
+		return false;
+	}
+	return true;
+}
+
+static void test_of_discovery(void){
+	size_t storage_size=8192;
+	fdt tree=zalloc(storage_size);
+	numa_builder_t*builder=NULL;
+	const fdt32_t distance[]={
+		cpu_to_fdt32(0),cpu_to_fdt32(0),cpu_to_fdt32(10),
+		cpu_to_fdt32(0),cpu_to_fdt32(1),cpu_to_fdt32(20),
+		cpu_to_fdt32(1),cpu_to_fdt32(0),cpu_to_fdt32(40),
+		cpu_to_fdt32(1),cpu_to_fdt32(1),cpu_to_fdt32(10),
+	};
+	check(tree!=NULL,"allocate a DT fixture");
+	if(!tree)return;
+	check(fixture_start(tree,storage_size),"create a two-node DT fixture");
+	check(fixture_memory(tree,"memory@10000000",1,0x10000000,0x08000000)>=0&&
+		fixture_memory(tree,"memory@20000000",1,0x20000000,0x08000000)>=0,
+		"add two memory tuples");
+	check(fixture_cpu(tree,"cpu@0",0,0)>=0&&fixture_cpu(tree,"cpu@1",0,1)>=0&&
+		fixture_cpu(tree,"cpu@2",1,2)>=0&&fixture_cpu(tree,"cpu@3",1,3)>=0,
+		"add four CPUs");
+	check(fixture_distance(tree,distance,sizeof(distance)),"add directed distances");
+	check(!numa_of_discover_tree(tree,&builder),"discover a two-node topology");
+	check(builder&&builder->nr_memory==2&&builder->nr_cpu==4&&
+		builder->nr_distance==2,"parse every memory tuple, CPU and distance");
+	numa_builder_abort(builder);
+
+
+	check(fixture_start(tree,storage_size),"create a sparse DT fixture");
+	check(fixture_memory(tree,"memory@30000000",12,0x30000000,0x10000000)>=0&&
+		fixture_cpu(tree,"cpu@0",5,0)>=0&&
+		fixture_cpu(tree,"cpu@1",12,1)>=0,
+		"add sparse CPU and memory nodes");
+	check(!numa_of_discover_tree(tree,&builder),"discover sparse node IDs");
+	check(builder&&builder->nr_memory==1,"sparse memory count");
+	check(builder&&builder->nr_cpu==2,"sparse CPU count");
+	check(builder&&builder->memory[0].fw_nid==12,"sparse memory node ID");
+	bool sparse_cpu=false;
+	if(builder)for(size_t i=0;i<builder->nr_cpu;i++)
+		if(builder->cpu[i].fw_nid==5)sparse_cpu=true;
+	check(sparse_cpu,"sparse CPU node ID");
+	numa_builder_abort(builder);
+
+	check(fixture_start(tree,storage_size),"create a four-node DT fixture");
+	check(fixture_memory(tree,"memory@20000000",2,0x20000000,0x08000000)>=0&&
+		fixture_memory(tree,"memory@30000000",5,0x30000000,0x08000000)>=0&&
+		fixture_memory(tree,"memory@40000000",7,0x40000000,0x08000000)>=0,
+		"add memory-only nodes");
+	check(fixture_cpu(tree,"cpu@0",0,0)>=0&&
+		fixture_cpu(tree,"cpu@1",5,1)>=0,
+		"add a memory-less CPU node");
+	check(!numa_of_discover_tree(tree,&builder),"discover four nodes");
+	check(builder&&builder->nr_memory==3&&builder->nr_cpu==2,
+		"memory-only and memory-less nodes are retained");
+	numa_builder_abort(builder);
+
+	const fdt32_t bad_distance[]={
+		cpu_to_fdt32(0),cpu_to_fdt32(0),cpu_to_fdt32(20),
+	};
+	check(fixture_start(tree,storage_size),"create an invalid-distance fixture");
+	check(fixture_memory(tree,"memory@10000000",0,0x10000000,0x08000000)>=0&&
+		fixture_cpu(tree,"cpu@0",0,0)>=0&&
+		fixture_distance(tree,bad_distance,sizeof(bad_distance)),
+		"add an invalid distance");
+	check(!numa_of_discover_tree(tree,&builder),"invalid distance retains ownership");
+	check(builder&&builder->nr_memory==1&&builder->nr_cpu==1&&
+		builder->nr_distance==0,"invalid distance is discarded alone");
+	numa_builder_abort(builder);
+
+	check(fixture_start(tree,storage_size),"create a malformed-memory fixture");
+	int memory=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"memory");
+	check(memory>=0&&fdt_setprop_string(tree,memory,"device_type","memory")>=0&&
+		fdt_setprop_u32(tree,memory,"numa-node-id",0)>=0&&
+		fdt_setprop_u32(tree,memory,"reg",0)>=0,
+		"add a truncated memory property");
+	check(numa_of_discover_tree(tree,&builder)==EINVAL&&!builder,
+		"malformed memory cells reject the whole candidate");
+
+
+	check(fixture_start(tree,storage_size),"create an overflowing-memory fixture");
+	check(fixture_memory(
+		tree,"memory@ffffffffffff0000",0,UINT64_MAX-0xffffU,0x20000
+	)>=0,"add a wrapping memory range");
+	check(numa_of_discover_tree(tree,&builder)==EINVAL&&!builder,
+		"wrapping memory ranges reject the whole candidate");
+
+	check(fixture_start(tree,storage_size),"create an UMA DT fixture");
+	check(fixture_memory(tree,"memory@10000000",0,0x10000000,0x08000000)>=0&&
+		fixture_cpu(tree,"cpu@0",0,0)>=0,
+		"add an ordinary UMA description");
+	int node=fdt_path_offset(tree,"/memory@10000000");
+	check(node>=0&&fdt_delprop(tree,node,"numa-node-id")>=0,
+		"remove the memory affinity");
+	node=fdt_path_offset(tree,"/cpus/cpu@0");
+	check(node>=0&&fdt_delprop(tree,node,"numa-node-id")>=0,
+		"remove the CPU affinity");
+	check(numa_of_discover_tree(tree,&builder)==ENODEV&&!builder,
+		"a DT without NUMA properties keeps UMA fallback");
+	free(tree);
+}
+
 void test_numa(void){
 	test_masks();
 	test_uma();
 	test_sparse_and_distance();
 	test_rejection();
+	test_of_discovery();
 	test_snapshot();
 }

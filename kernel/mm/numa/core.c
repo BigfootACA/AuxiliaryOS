@@ -140,7 +140,8 @@ int numa_builder_cpu(
 int numa_builder_distance(
 	numa_builder_t*builder,uint32_t from,uint32_t to,uint8_t distance
 ){
-	if(!builder||from==to||!distance)return EINVAL;
+	if(!builder||from==to||from>=NUMA_MAX_NODES||to>=NUMA_MAX_NODES||
+		!distance)return EINVAL;
 	if(!builder->distance){
 		builder->distance=calloc(
 			NUMA_MAX_NODES*NUMA_MAX_NODES,sizeof(*builder->distance)
@@ -269,7 +270,7 @@ static int set_distance_matrix(
 	for(size_t from=0;from<stride;from++)for(size_t to=0;to<stride;to++){
 		if(from==to||!topology->nodes[from].possible||
 			!topology->nodes[to].possible)continue;
-		bool found=false;
+		bool found=false,mirrored=false;
 		uint8_t value=NUMA_DIST_REMOTE;
 		for(size_t i=0;i<builder->nr_distance;i++){
 			const typeof(*builder->distance)*entry=&builder->distance[i];
@@ -281,11 +282,17 @@ static int set_distance_matrix(
 				mapped_from=entry->from<=topology->max_nid?entry->from:-1;
 				mapped_to=entry->to<=topology->max_nid?entry->to:-1;
 			}
-			if(mapped_from!=(int)from||mapped_to!=(int)to)continue;
-			found=true;
-			value=entry->distance;
-			break;
+			if(mapped_from==(int)from&&mapped_to==(int)to){
+				found=true;
+				value=entry->distance;
+				break;
+			}
+			if(mapped_from==(int)to&&mapped_to==(int)from){
+				mirrored=true;
+				value=entry->distance;
+			}
 		}
+		if(!found&&mirrored)found=true;
 		if(!found)complete=false;
 		if(found&&(value<=NUMA_DIST_LOCAL||value>NUMA_DIST_UNREACHABLE))invalid=true;
 		topology->distance[from*stride+to]=value;
@@ -782,13 +789,22 @@ int numa_bind_cpus(void){
 	numa_topology_t*copy=topology_clone(current);
 	numa_topology_put(current);
 	if(!copy)return ENOMEM;
-	for(unsigned nid=0;nid<copy->nr_nodes;nid++)cpumask_zero(&copy->nodes[nid].cpus);
+	nodemask_zero(&copy->has_cpu);
+	nodemask_zero(&copy->online);
+	for(unsigned nid=0;nid<copy->nr_nodes;nid++){
+		numa_node_t*node=&copy->nodes[nid];
+		cpumask_zero(&node->cpus);
+		node->has_cpu=false;
+		node->online=node->has_memory;
+		if(node->online)nodemask_set(&copy->online,nid);
+	}
 	cpumask_zero(&copy->online_cpus);
 	for(size_t index=0;index<ARRAYLEN(cpus_virt_map)&&index<CPUMASK_MAX_CPUS;index++){
 		cpu*processor=cpus_virt_map[index];
 		if(!processor||processor->status==CPU_INVALID)continue;
 		int nid=affinity_for_firmware(copy,processor->cpu_id);
-		if(nid<0&&copy->enabled&&copy->nodes[0].has_cpu)nid=0;
+		if(nid<0&&nodemask_weight(&copy->possible)==1)
+			nid=nodemask_first(&copy->possible);
 		if(nid<0||nid>copy->max_nid)continue;
 		cpumask_set(&copy->nodes[nid].cpus,(unsigned)index);
 		copy->nodes[nid].has_cpu=true;

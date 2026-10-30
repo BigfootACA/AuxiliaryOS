@@ -27,6 +27,7 @@
 #include<kernel/core/kernel.h>
 #include <kernel/core/boot-trace.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/numa.h>
 #include <kernel/mm/inventory.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
@@ -365,6 +366,7 @@ void kernel_main(void){
 	if(acpi_available())
 		PANIC_IF(acpi_platform_probe_cpus()!=0,"probe ACPI cpus failed: %s",strerr);
 	else if(boot_info.source!=BOOT_SOURCE_ACPI)cpus_probe_fdt();
+	if(numa_bind_cpus()!=0)log_warn("bind NUMA CPUs failed");
 
 	// create all devices
 	driver_scan_all();
@@ -377,6 +379,7 @@ void kernel_main(void){
 
 	// start all secondary cpu
 	cpus_start_all();
+	if(numa_bind_cpus()!=0)log_warn("refresh NUMA CPUs failed");
 
 	/*
 	 * Create the first kernel task before any constructor or device probe can
