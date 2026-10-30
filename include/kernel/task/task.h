@@ -17,6 +17,7 @@
 #include<sys/types.h>
 #include<context.h>
 #include<kernel/task/context.h>
+#include<kernel/task/ktimer.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
 #ifdef __cplusplus
@@ -266,6 +267,9 @@ struct task{
 	cpu_context*user_frame;
 	// tasks blocked in task_join waiting for this one to exit
 	wait_queue exited;
+	// CLONE_VFORK parent waiting for this child to exec or exit
+	wait_queue vfork;
+	bool vfork_exec_done;
 	// set by the scheduler tick to ask for a reschedule
 	bool need_resched;
 	// idle tasks never enter the run queue
@@ -320,6 +324,15 @@ struct task{
 	gid_t groups[TASK_NGROUPS];
 	// permission bits a file it makes does not get, unless a default list decides
 	mode_t umask;
+	/* The process root used for absolute paths, referenced; NULL is /. */
+	struct file*root;
+	/* Linux scheduler policy and personality, inherited across fork. */
+	uint32_t sched_policy;
+	uint32_t personality;
+	/* ITIMER_REAL, kept per task and armed on the kernel timer queue. */
+	ktimer itimer;
+	bool itimer_armed;
+	uint64_t itimer_interval;
 	/* Task-scoped performance events are serialized independently of sched_lock. */
 	spinlock perf_lock;
 	struct perf_task_event*perf_events;

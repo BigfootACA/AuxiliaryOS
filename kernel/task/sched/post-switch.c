@@ -41,7 +41,11 @@ void sched_post_switch(void*cookie){
 		(prev->state==TASK_RUNNING||
 		(prev->state==TASK_READY&&prev->queue_kind==TASK_QUEUE_NONE))
 	)sched_enqueue_locked(prev);
-	if(zombie)wait_queue_wake_all_locked(&prev->exited);
+	if(zombie){
+		prev->vfork_exec_done=true;
+		wait_queue_wake_all_locked(&prev->vfork);
+		wait_queue_wake_all_locked(&prev->exited);
+	}
 	sc->switching=false;
 	sched_lock_release();
 	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)sched_notify();

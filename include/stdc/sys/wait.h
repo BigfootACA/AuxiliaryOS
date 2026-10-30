@@ -8,6 +8,8 @@
 #define WNOHANG    1
 #define WUNTRACED  2
 #define WCONTINUED 8
+#define __WALL     0x40000000
+#define __WCLONE   0x80000000
 #define WIFEXITED(s)   (((s)&0x7f)==0)
 #define WEXITSTATUS(s) (((s)>>8)&0xff)
 #define WIFSIGNALED(s) (((s)&0x7f)!=0&&((s)&0x7f)!=0x7f)

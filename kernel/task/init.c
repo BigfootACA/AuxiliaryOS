@@ -88,6 +88,7 @@ static task*task_alloc(void){
 	for(size_t i=0;i<TASK_RLIMITS;i++)t->rlimits[i]=(struct task_rlimit){UINT64_MAX,UINT64_MAX};
 	t->rlimits[TASK_RLIMIT_NOFILE]=(struct task_rlimit){FD_MAX,FD_MAX};
 	t->exited=wait_queue_initiator("task-exit");
+	t->vfork=wait_queue_initiator("task-vfork");
 	t->wait_entries=list_queue_initiator;
 	t->wait_entry=wait_queue_entry_initiator;
 	spinlock_init(&t->perf_lock);
@@ -133,10 +134,16 @@ static void task_destroy(task*t){
 	 */
 	if(t->files)fdtable_unref(t->files);
 	if(t->cwd)file_unref(t->cwd);
+	if(t->root)file_unref(t->root);
+	if(t->itimer_armed){
+		t->itimer_interval=0;
+		ktimer_cancel(&t->itimer);
+		ktimer_disarm(&t->itimer);
+	}
 	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);
-	t->files=NULL,t->cwd=NULL,t->mm=NULL,t->signals=NULL;
+	t->files=NULL,t->cwd=NULL,t->root=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	if(t->cmdline)free(t->cmdline);

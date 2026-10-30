@@ -3,10 +3,13 @@
 #include"user-private.h"
 #include<kernel/task/exec.h>
 
-static void image_context(cpu_context*ctx,const exec_image*image){
+static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
 	user_context_exec(ctx,image->entry,image->stack);
 #if defined(HAVE_cpu_context_aarch64)
-	for(size_t i=0;i<ARRAY_SIZE(image->args);i++)ctx->arm64.gregs[i]=image->args[i];
+	/* Linux execve enters EL0 with every general register zeroed; argc/argv
+	 * are only on the stack. Images built in the kernel still pass args. */
+	if(!execve||image->type==EXEC_EFI)for(size_t i=0;i<ARRAY_SIZE(image->args);i++)
+		ctx->arm64.gregs[i]=image->args[i];
 	ctx->arm64.lr=image->return_address;
 #elif defined(HAVE_cpu_context_arm)
 	for(size_t i=0;i<4;i++)ctx->arm.gregs[i]=image->args[i];
@@ -192,7 +195,7 @@ int user_task_entry(void*arg){
 	mm_activate(mm);
 	arch_task_switch_user_tls(t);
 	arch_task_init_context(&context);
-	image_context(&context,&image);
+	image_context(&context,&image,false);
 	exec_task_resume(t,&context);
 	arch_user_return(&context);
 fail:
@@ -266,12 +269,20 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
 	/* The exec syscall returns into the new image, not to its old caller. */
-	image_context(t->trap_ctx,&image);
+	image_context(t->trap_ctx,&image,true);
 	mm_activate(mm);
 	arch_task_switch_user_tls(t);
 	mm_unref(old);
+	sched_lock_acquire();
+	t->vfork_exec_done=true;
+	wait_queue_wake_all_locked(&t->vfork);
+	sched_lock_release();
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,(int64_t)t->pid,path,image.entry);
+#if defined(__aarch64__)
+	return image.type==EXEC_EFI?(intn_t)image.args[0]:0;
+#else
 	return (intn_t)image.args[0];
+#endif
 fail:
 	free(cmdline);
 	exec_image_discard(&image);

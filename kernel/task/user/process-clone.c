@@ -2,6 +2,7 @@
 
 #include"user-private.h"
 #include<kernel/task/cgroup.h>
+#include<kernel/task/wait-event.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -35,6 +36,7 @@ static int fork_child_entry(void*arg){
 }
 
 #define CLONE_VM             0x00000100UL
+#define CLONE_VFORK          0x00004000UL
 #define CLONE_FILES          0x00000400UL
 #define CLONE_SIGHAND        0x00000800UL
 #define CLONE_THREAD         0x00010000UL
@@ -63,7 +65,7 @@ intn_t task_clone(
 	cpu_context*saved;
 	mm_struct*mm=NULL;
 	const uintn_t supported=
-		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_FILES|CLONE_SIGHAND|
+		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_VFORK|CLONE_FILES|CLONE_SIGHAND|
 		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
 		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID;
 	if(unlikely(!parent||!parent->mm))return -EINVAL;
@@ -130,6 +132,9 @@ intn_t task_clone(
 	child->sid=parent->sid;
 	task_creds_copy(child,parent);
 	if(parent->cwd)child->cwd=file_ref(parent->cwd);
+	if(parent->root)child->root=file_ref(parent->root);
+	child->sched_policy=parent->sched_policy;
+	child->personality=parent->personality;
 	/*
 	 * The child gets its own table of descriptors pointing at its
 	 * parent's open file descriptions, so the two share a position per
@@ -180,8 +185,15 @@ intn_t task_clone(
 	}
 	if(held){
 		cgroup_task_started(held,parent,&forked);
-		task_put(held);
 	}else cgroup_forked_release(&forked);
+	/* vfork: the parent resumes once the child execs or exits. */
+	if((flags&CLONE_VFORK)&&held){
+		wait_event(
+			&child->vfork,
+			__atomic_load_n(&child->vfork_exec_done,__ATOMIC_ACQUIRE)
+		);
+	}
+	if(held)task_put(held);
 	log_verbose(
 		"task %"FMT_64" cloned into %"FMT_64" (tgid %"FMT_64")",
 		(int64_t)parent->pid,(int64_t)pid,(int64_t)tgid

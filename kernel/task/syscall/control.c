@@ -37,6 +37,9 @@
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
 
+// Linux's default sysctl_nr_open, independent of our smaller fd table
+#define RLIMIT_NOFILE_MAX 1048576U
+
 // what Linux keeps of a name: 15 characters
 #define TASK_COMM_LEN 16
 
@@ -160,7 +163,7 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
 	if(!in)return 0;
 	if(in->cur>in->max)return EINVAL;
 	if(in->max>l->max&&cur&&cur->euid)return EPERM;
-	if(resource==TASK_RLIMIT_NOFILE&&in->max>FD_MAX&&in->max!=UINT64_MAX)return EPERM;
+	if(resource==TASK_RLIMIT_NOFILE&&in->max>RLIMIT_NOFILE_MAX)return EPERM;
 	// a process's limit, kept in each of its threads, so every one of them takes it
 	sched_lock_acquire();
 	if((lh=list_first(sched_tasks)))do{
@@ -188,10 +191,10 @@ static intn_t sys_prlimit64(uintn_t pid,uintn_t resource,uintn_t new_limit,uintn
 	int r;
 	(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	if(new_limit&&mm_copy_from_user(t->mm,&in,new_limit,sizeof(in)))return -EFAULT;
 	if(!pid)target=task_get(t);
 	else if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
 	if(target!=t&&target->tgid!=t->tgid&&!may_prlimit(t,target))r=EPERM;
+	else if(new_limit&&mm_copy_from_user(t->mm,&in,new_limit,sizeof(in)))r=EFAULT;
 	else r=do_prlimit(target,(unsigned)resource,new_limit?&in:NULL,&out);
 	task_put(target);
 	if(r)return -r;
