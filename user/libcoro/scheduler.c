@@ -187,6 +187,7 @@ int coro_scope_join(coro_scope*s){
 		if(r<0){error=errno;coro_scope_cancel(s);}
 		if(t->cancelled&&!error){error=ECANCELED;coro_scope_cancel(s);}
 	}
+	if(!error&&s->deadline<=coro_now())error=ETIMEDOUT;
 	if(!error)error=s->error;
 	return error?__coro_fail(error):0;
 }
