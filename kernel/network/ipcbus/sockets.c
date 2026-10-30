@@ -31,14 +31,14 @@ static void net_bus_write_endpoint(ipcbus_writer*w,const char*key,
 static void net_bus_write_socket(ipcbus_writer*w,const inet_flow*flow,
 	const char*protocol,const char*state,uint64_t inode,
 	size_t tx_queue,size_t rx_queue,pid_t pid,uid_t uid,
-	bool processes,bool own){
+	bool processes,bool remote){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"family");
 	ipcbus_write_int(w,flow->local.address.family);
 	ipcbus_write_key(w,"protocol");
 	ipcbus_write_string(w,protocol);
 	net_bus_write_endpoint(w,"local",&flow->local);
-	if(flow->remote.address.family&&(processes||own)){
+	if(flow->remote.address.family&&remote){
 		net_bus_write_endpoint(w,"remote",&flow->remote);
 	}
 	ipcbus_write_key(w,"state");
@@ -70,11 +70,19 @@ int net_bus_sockets(ipcbus_kcall*call,void*priv){
 	int64_t family=0;
 	bool all=true,tcp=true,udp=true;
 	bool processes=false;
-	uid_t caller=0;
+	uid_t caller=0,peer=0;
 	gid_t caller_gid=0;
+	int64_t request_uid=-1;
 	int r;
 	ipcbus_kcall_creds(call,&caller,&caller_gid);
 	(void)caller_gid;
+	peer=caller;
+	if(ipcbus_view_get(request,"uid").at){
+		if(!net_bus_arg_int(request,"uid",0,UINT32_MAX,&request_uid))
+			return -EINVAL;
+		if(caller&&(uid_t)request_uid!=caller)return -EACCES;
+		peer=(uid_t)request_uid;
+	}
 	if(ipcbus_view_get(request,"processes").at&&
 	   !net_bus_arg_bool(request,"processes",&processes))return -EINVAL;
 	if(processes&&caller)return -EACCES;
@@ -107,7 +115,8 @@ int net_bus_sockets(ipcbus_kcall*call,void*priv){
 						rows[i].transmit_queue,
 						rows[i].receive_queue,rows[i].pid,
 						rows[i].uid,processes,
-						rows[i].uid==caller);
+						socket_snapshot_remote_visible(
+							processes,rows[i].uid,peer));
 				}
 			}
 			free(rows);
@@ -131,7 +140,8 @@ int net_bus_sockets(ipcbus_kcall*call,void*priv){
 						rows[i].transmit_queue,
 						rows[i].receive_queue,rows[i].pid,
 						rows[i].uid,processes,
-						rows[i].uid==caller);
+						socket_snapshot_remote_visible(
+							processes,rows[i].uid,peer));
 				}
 			}
 			free(rows);

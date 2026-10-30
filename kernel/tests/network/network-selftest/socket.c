@@ -383,6 +383,13 @@ int network_selftest_socket(void){
 	int test_family=AF_MAX-1;
 	socket*sock;
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	check(
+		socket_snapshot_remote_visible(false,1000,1000)&&
+		!socket_snapshot_remote_visible(false,0,1000)&&
+		!socket_snapshot_remote_visible(false,1000,0)&&
+		socket_snapshot_remote_visible(true,0,1000),
+		"hide remote endpoints from users that do not own the socket"
+	);
 	transport_flow.local.address.family=AF_INET;
 	transport_flow.local.address.addr.v4=htonl(INADDR_LOOPBACK);
 	transport_flow.local.port=htons(40000);

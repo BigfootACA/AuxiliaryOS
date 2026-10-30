@@ -171,6 +171,16 @@ extern int socket_message_write(
 	const socket_message*message,size_t offset,const void*data,size_t length
 );
 
+/*
+ * A socket snapshot exposes a remote endpoint only to the user that owns
+ * the socket, unless the request explicitly asks for process data.
+ */
+static inline bool socket_snapshot_remote_visible(
+	bool processes,uid_t owner,uid_t caller
+){
+	return processes||owner==caller;
+}
+
 /* The caller includes sections.h/initdata.h before using this macro. */
 #if defined(KERNEL_CONSTRUCTOR)
 #define REGISTER_SOCKET_FAMILY(_family) \

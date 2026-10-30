@@ -310,6 +310,7 @@ int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
 	cJSON_AddNumberToObject(args,"family",(double)family);
 	cJSON_AddStringToObject(args,"protocol",protocol?: "all");
 	cJSON_AddBoolToObject(args,"processes",processes&&netd_admin(msg));
+	cJSON_AddNumberToObject(args,"uid",(double)msg->uid);
 	r=kernel_call(n,"Sockets",args,&result);
 	cJSON_Delete(args);
 	if(r){ipcbus_result_release(n->bus,&result);
