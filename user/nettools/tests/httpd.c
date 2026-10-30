@@ -197,6 +197,8 @@ static ipcbus_value*config_value(bool extra){
 		!map_integer(value,"timeout_ms",100)||!map_set(routes,"slow",value))return NULL;
 	if(!(value=script_route("/slowcap","js",HTTPD_TEST_ROOT "/slow.js"))||
 		!map_integer(value,"timeout_ms",60000)||!map_set(routes,"slowcap",value))return NULL;
+	if(!(value=script_route("/slowburst","js",HTTPD_TEST_ROOT "/slow.js"))||
+		!map_integer(value,"timeout_ms",500)||!map_set(routes,"slowburst",value))return NULL;
 	if(!(value=script_route("/memory","js",HTTPD_TEST_ROOT "/memory.js"))||
 		!map_integer(value,"memory_bytes",16U*1024U*1024U)||
 		!map_set(routes,"memory",value))return NULL;
@@ -1472,6 +1474,50 @@ static void test_accept_exhaustion(void){
 		"httpd backs off EMFILE and resumes accepting");
 }
 
+static void test_accept_burst(pid_t httpd){
+	enum{FLOOD=HTTPD_ACCEPT_BURST+4,RETAINED=8};
+	static const char request[]=
+		"GET /slowburst HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char ready_request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n";
+	int control=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	int flood[FLOOD],opened=0;
+	bool ready=control>=0&&exchange(control,ready_request,false,&response_a)==0&&
+		response_a.status==200;
+	bool stopped=ready&&kill(httpd,SIGSTOP)==0;
+	if(stopped){
+		int status=0;
+		while(waitpid(httpd,&status,WUNTRACED)<0&&errno==EINTR);
+		stopped=WIFSTOPPED(status);
+	}
+	for(;stopped&&opened<FLOOD;opened++){
+		flood[opened]=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		if(flood[opened]<0)break;
+	}
+	bool sent=stopped&&opened==FLOOD&&
+		send_all(control,request,strlen(request));
+	if(stopped)kill(httpd,SIGCONT);
+	usleep(200000);
+	unsigned pending=0;
+	for(int i=0;sent&&i<opened;i++){
+		char byte;
+		ssize_t got=recv(flood[i],&byte,1,MSG_DONTWAIT);
+		if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))pending++;
+	}
+	bool queued=sent&&pending>RETAINED;
+	exchange_reader=(test_reader){.fd=control};
+	bool served=sent&&read_response(&exchange_reader,false,&response_a)==0&&
+		response_a.status==504;
+	if(!queued||!served)printf("httpd selftest: accept burst pending %u, served %d status %d\n",
+		pending,served,response_a.status);
+	check(opened==FLOOD&&queued&&served,
+		"an accept burst does not starve established clients");
+	for(int i=0;i<opened;i++)close(flood[i]);
+	if(control>=0)close(control);
+	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",200,5000),"httpd recovers after the accept burst");
+}
+
 static void test_security_defaults(int bus){
 	check(config_missing_auth(bus),"publish a route without authentication");
 	usleep(500000);
@@ -2058,6 +2104,7 @@ int main(void){
 			test_body_preflight(bus);
 			test_connection_limits(bus);
 			test_accept_exhaustion();
+			test_accept_burst(httpd);
 			test_security_defaults(bus);
 			test_write_progress(bus);
 			test_limits_and_permissions();

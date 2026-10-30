@@ -2182,7 +2182,9 @@ static int httpd_loop(httpd_server*server){
 		uint64_t loop_now=monotonic_ms();
 		if(server->accept_pause_until&&loop_now>=server->accept_pause_until)
 			server->accept_pause_until=0;
+		unsigned accepted=0;
 		for(size_t i=0;i<server->listener_count&&
+			accepted<HTTPD_ACCEPT_BURST&&
 			connection_count<server->config->max_connections&&
 			(!server->accept_pause_until||loop_now>=server->accept_pause_until);i++){
 			pollfd[polled]=(struct pollfd){.fd=server->listeners[i],.events=POLLIN};
@@ -2227,8 +2229,10 @@ static int httpd_loop(httpd_server*server){
 		for(size_t i=0;i<listener_polled;i++){
 			if(!(pollfd[i].revents&POLLIN))continue;
 			for(;;){
+				if(accepted>=HTTPD_ACCEPT_BURST)break;
 				httpd_connection*connection=server_accept(server,server->listeners[i],connection_count);
 				if(!connection)break;
+				accepted++;
 				if(connection_count>=HTTPD_MAX_CONNECTIONS){
 					connection_close(connection);break;
 				}
