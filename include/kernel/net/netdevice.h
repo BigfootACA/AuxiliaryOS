@@ -149,6 +149,8 @@ struct net_device{
 	size_t private_size;
 	char name[NETDEV_NAME_LEN];
 	uint32_t ifindex;
+	/* Changes every time this name is registered again. */
+	uint32_t incarnation;
 	uint32_t flags;
 	uint32_t mtu;
 	uint32_t tx_queue_len;
@@ -207,6 +209,7 @@ struct netdev_unregister_notifier{
 struct net_device_info{
 	char name[NETDEV_NAME_LEN];
 	uint32_t ifindex;
+	uint32_t incarnation;
 	uint32_t flags;
 	uint32_t mtu;
 	uint32_t tx_queue_len;

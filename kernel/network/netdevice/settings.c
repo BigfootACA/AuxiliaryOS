@@ -16,6 +16,7 @@
 #include<string.h>
 #include<linux/if_ether.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/net/event.h>
 #include "tx-queue.h"
 
 static int netdev_callback_begin(net_device*dev){
@@ -212,7 +213,10 @@ int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	// what is stacked on it follows, once nothing of dev's is held
-	if(changed)netdev_notify_changed(dev);
+	if(changed){
+		netdev_notify_changed(dev);
+		netdev_event_raise(dev,NETDEV_EVENT_CHANGE,"link");
+	}
 	return 0;
 }
 
@@ -420,6 +424,9 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	out:
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
-	if(registered&&changed)netdev_notify_changed(dev);
+	if(registered&&changed){
+		netdev_notify_changed(dev);
+		netdev_event_raise(dev,NETDEV_EVENT_CHANGE,"link");
+	}
 	return 0;
 }

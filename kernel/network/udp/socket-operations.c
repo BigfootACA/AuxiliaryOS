@@ -385,6 +385,8 @@ int udp_socket_snapshot(
 			);
 			info.inode=endpoint->owner&&endpoint->owner->file?
 				endpoint->owner->file->ino:0;
+			info.pid=endpoint->owner?endpoint->owner->creator_pid:0;
+			info.uid=endpoint->owner?endpoint->owner->creator_uid:0;
 			info.receive_queue=endpoint->queued_bytes;
 			info.state=endpoint->connected?TCP_ESTABLISHED:TCP_CLOSE;
 			spinlock_unlock(&endpoint->lock);

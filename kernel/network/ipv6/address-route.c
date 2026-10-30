@@ -26,10 +26,15 @@
 #include<kernel/net/netdevice.h>
 #include "ipv6-private.h"
 
-int ipv6_address_add(net_device*dev,const struct in6_addr*address,uint8_t prefix_length,uint32_t flags){
+int ipv6_address_add_owned(
+	net_device*dev,const struct in6_addr*address,uint8_t prefix_length,
+	uint32_t flags,uint64_t owner,uint64_t preferred_until_ms,
+	uint64_t valid_until_ms
+){
 	ipv6_address_entry*entry,*allocated;
 	net_device_info info;
 	if(unlikely(!dev||!address||prefix_length>128||ipv6_address_unspecified(address)||ipv6_address_multicast(address)))RET(EINVAL);
+	if(unlikely(preferred_until_ms>valid_until_ms))RET(EINVAL);
 	CHKRET(netdev_get_info(dev,&info));
 	if(unlikely(ipv6_address_loopback(address)&&info.type!=ARPHRD_LOOPBACK))RET(EADDRNOTAVAIL);
 	if(info.type==ARPHRD_ETHER)CHKRET(ipv6_interface_ensure(dev));
@@ -40,11 +45,12 @@ int ipv6_address_add(net_device*dev,const struct in6_addr*address,uint8_t prefix
 		free(allocated);
 		RET(ENODEV);
 	}
+	allocated->owner=owner;
 	allocated->address=*address;
 	allocated->prefix_length=prefix_length;
 	allocated->flags=flags;
-	allocated->valid_until_ms=IPV6_INFINITE_DEADLINE;
-	allocated->preferred_until_ms=IPV6_INFINITE_DEADLINE;
+	allocated->valid_until_ms=valid_until_ms;
+	allocated->preferred_until_ms=preferred_until_ms;
 	allocated->onlink=true;
 	if(info.type==ARPHRD_ETHER&&!(info.flags&NETDEV_F_NOARP)){
 		allocated->flags|=IPV6_ADDRESS_F_TENTATIVE;
@@ -72,12 +78,24 @@ int ipv6_address_add(net_device*dev,const struct in6_addr*address,uint8_t prefix
 	return 0;
 }
 
-int ipv6_address_delete(net_device*dev,const struct in6_addr*address){
+int ipv6_address_add(
+	net_device*dev,const struct in6_addr*address,uint8_t prefix_length,
+	uint32_t flags
+){
+	return ipv6_address_add_owned(dev,address,prefix_length,flags,0,
+		IPV6_INFINITE_DEADLINE,IPV6_INFINITE_DEADLINE);
+}
+
+static int ipv6_address_remove(
+	net_device*dev,const struct in6_addr*address,uint64_t owner,
+	bool check_owner
+){
 	ipv6_address_entry**at,*entry;
 	if(unlikely(!dev||!address))RET(EINVAL);
 	spinlock_lock(&ipv6_config_lock);
 	for(at=&ipv6_addresses;*at;at=&(*at)->next)
-		if((*at)->dev==dev&&ipv6_address_equal(&(*at)->address,address))break;
+		if((*at)->dev==dev&&ipv6_address_equal(&(*at)->address,address)&&
+		   (!check_owner||(*at)->owner==owner))break;
 	if(!*at){
 		spinlock_unlock(&ipv6_config_lock);
 		RET(EADDRNOTAVAIL);
@@ -90,6 +108,17 @@ int ipv6_address_delete(net_device*dev,const struct in6_addr*address){
 	netdev_put(entry->dev);
 	free(entry);
 	return 0;
+}
+
+int ipv6_address_delete(net_device*dev,const struct in6_addr*address){
+	return ipv6_address_remove(dev,address,0,false);
+}
+
+int ipv6_address_delete_owned(
+	net_device*dev,const struct in6_addr*address,uint64_t owner
+){
+	if(unlikely(!owner))RET(EINVAL);
+	return ipv6_address_remove(dev,address,owner,true);
 }
 
 int ipv6_address_get(net_device*dev,ipv6_address_info*info){
@@ -304,7 +333,9 @@ static net_device*ipv6_route_device(const ipv6_route_info*route){
 	return dev;
 }
 
-int ipv6_route_add(const ipv6_route_info*route){
+int ipv6_route_add_owned(
+	const ipv6_route_info*route,uint64_t owner,uint64_t valid_until_ms
+){
 	ipv6_route_entry*entry,*allocated;
 	net_device*dev;
 	net_device_info info;
@@ -341,6 +372,7 @@ int ipv6_route_add(const ipv6_route_info*route){
 		RET(ENOMEM);
 	}
 	allocated->dev=dev;
+	allocated->owner=owner;
 	allocated->destination=route->destination;
 	allocated->gateway=route->gateway;
 	allocated->source=route->source;
@@ -348,7 +380,8 @@ int ipv6_route_add(const ipv6_route_info*route){
 	allocated->metric=route->metric;
 	allocated->mtu=route->mtu;
 	allocated->flags=route->flags;
-	allocated->expires_at_ms=IPV6_INFINITE_DEADLINE;
+	allocated->expires_at_ms=valid_until_ms;
+	if(valid_until_ms!=IPV6_INFINITE_DEADLINE)allocated->flags|=RTF_EXPIRES;
 	spinlock_lock(&ipv6_config_lock);
 	for(entry=ipv6_routes;entry;entry=entry->next)
 		if(
@@ -368,7 +401,13 @@ int ipv6_route_add(const ipv6_route_info*route){
 	return 0;
 }
 
-int ipv6_route_delete(const ipv6_route_info*route){
+int ipv6_route_add(const ipv6_route_info*route){
+	return ipv6_route_add_owned(route,0,IPV6_INFINITE_DEADLINE);
+}
+
+static int ipv6_route_remove(
+	const ipv6_route_info*route,uint64_t owner,bool check_owner
+){
 	ipv6_route_entry**at,*entry;
 	if(unlikely(!route||route->prefix_length>128||!ipv6_prefix_canonical(&route->destination,route->prefix_length)))
 		RET(EINVAL);
@@ -379,6 +418,7 @@ int ipv6_route_delete(const ipv6_route_info*route){
 			candidate->prefix_length!=route->prefix_length||!ipv6_address_equal(&candidate->destination,&route->destination)||
 			!ipv6_address_equal(&candidate->gateway,&route->gateway)
 		)continue;
+		if(check_owner&&candidate->owner!=owner)continue;
 		if(route->ifindex&&candidate->dev->ifindex!=route->ifindex)continue;
 		if(route->name[0]&&strcmp(candidate->dev->name,route->name))continue;
 		break;
@@ -394,6 +434,17 @@ int ipv6_route_delete(const ipv6_route_info*route){
 	netdev_put(entry->dev);
 	free(entry);
 	return 0;
+}
+
+int ipv6_route_delete(const ipv6_route_info*route){
+	return ipv6_route_remove(route,0,false);
+}
+
+int ipv6_route_delete_owned(
+	const ipv6_route_info*route,uint64_t owner
+){
+	if(unlikely(!owner))RET(EINVAL);
+	return ipv6_route_remove(route,owner,true);
 }
 
 static void ipv6_route_fill(const ipv6_route_entry*entry,ipv6_route_info*info){

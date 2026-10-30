@@ -34,7 +34,13 @@ static int ipv6_default_router_update(
 	ipv6_route_entry*entry,*allocated=NULL,*removed=NULL;
 	uint64_t now=ipv6_now_ms();
 	uint32_t metric=IP6_RT_PRIO_ADDRCONF;
+	ipv6_interface_entry*interface;
 	if(unlikely(!dev||!router||!ipv6_address_linklocal(router)))RET(EINVAL);
+	spinlock_lock(&ipv6_config_lock);
+	interface=ipv6_interface_find_locked(dev);
+	if(interface&&interface->default_metric)
+		metric=interface->default_metric;
+	spinlock_unlock(&ipv6_config_lock);
 	if(preference==1)metric/=2;
 	else if(preference==3)metric*=2;
 	if(lifetime){
@@ -248,7 +254,7 @@ static int ipv6_ra_validate_options(
 
 static int ipv6_ra_apply_options(
 	net_device*dev,const struct in6_addr*router,
-	const uint8_t*options,size_t length,uint32_t mtu
+	const uint8_t*options,size_t length,uint32_t mtu,bool autoconf
 ){
 	while(length){
 		size_t option_length=(size_t)options[1]*8U;
@@ -264,7 +270,7 @@ static int ipv6_ra_apply_options(
 			bool onlink=has_bit(
 				prefix->nd_opt_pi_flags_reserved,ND_OPT_PI_FLAG_ONLINK
 			);
-			bool autoconf=has_bit(
+			bool prefix_auto=has_bit(
 				prefix->nd_opt_pi_flags_reserved,ND_OPT_PI_FLAG_AUTO
 			);
 			int r;
@@ -284,7 +290,8 @@ static int ipv6_ra_apply_options(
 				);
 				if(r)return r;
 			}
-			if(autoconf&&prefix->nd_opt_pi_prefix_len==64){
+			if(autoconf&&prefix_auto&&
+			   prefix->nd_opt_pi_prefix_len==64){
 				r=ipv6_slaac_address_update(
 					dev,&canonical,64,false,valid,preferred
 				);
@@ -328,6 +335,7 @@ int ipv6_ra_input(
 	uint8_t preference;
 	uint32_t mtu;
 	bool learned=false;
+	bool accept_ra,autoconf,accept_ra_default;
 	int r;
 	if(unlikely(!dev||!ip||!payload))RET(EINVAL);
 	if(unlikely(length<sizeof(advertisement)))RET(EPROTO);
@@ -364,26 +372,29 @@ int ipv6_ra_input(
 	spinlock_lock(&ipv6_config_lock);
 	interface=ipv6_interface_find_locked(dev);
 	if(interface){
+		accept_ra=interface->accept_ra;
+		autoconf=interface->autoconf;
+		accept_ra_default=interface->accept_ra_default;
 		interface->ra_received=true;
 		if(advertisement.nd_ra_curhoplimit)
 			interface->hop_limit=advertisement.nd_ra_curhoplimit;
 		interface->mtu=mtu;
-	}
+	}else accept_ra=autoconf=accept_ra_default=true;
 	spinlock_unlock(&ipv6_config_lock);
 	if(options.source_hardware||wire_hardware)
 		learned=ipv6_neighbor_learn(
 			dev,&ip->saddr,options.source_hardware?:wire_hardware
 		);
 	if(learned)ipv6_pending_flush(dev,&ip->saddr);
+	if(!accept_ra)return 0;
 	router_lifetime=ntohs(advertisement.nd_ra_router_lifetime);
 	preference=(advertisement.nd_ra_flags_reserved>>3)&3U;
 	if(preference==2)preference=0;
-	CHKRET(ipv6_default_router_update(
-		dev,&ip->saddr,router_lifetime,preference,mtu
-	));
+	CHKRET(ipv6_default_router_update(dev,&ip->saddr,
+		accept_ra_default?router_lifetime:0,preference,mtu));
 	r=ipv6_ra_apply_options(
 		dev,&ip->saddr,(const uint8_t*)payload+sizeof(advertisement),
-		length-sizeof(advertisement),mtu
+		length-sizeof(advertisement),mtu,autoconf
 	);
 	if(r)return SETERR(r);
 	return 0;

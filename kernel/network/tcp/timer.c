@@ -584,6 +584,8 @@ int tcp_socket_snapshot(
 			inet_endpoint_present(endpoint->family,&info.flow.remote);
 			info.inode=endpoint->owner&&endpoint->owner->file?
 				endpoint->owner->file->ino:0;
+			info.pid=endpoint->owner?endpoint->owner->creator_pid:0;
+			info.uid=endpoint->owner?endpoint->owner->creator_uid:0;
 			info.transmit_queue=tcp_outstanding_locked(endpoint);
 			info.receive_queue=endpoint->receive_bytes;
 			info.state=endpoint->state;

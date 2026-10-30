@@ -12,6 +12,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/socket.h>
+#include<sys/types.h>
 #include<kernel/core/spinlock.h>
 
 #ifdef __cplusplus
@@ -123,6 +124,8 @@ struct socket{
 	uint64_t send_timeout_ms;
 	/* Generic Linux SO_LINGER state, consumed by stream protocols on release. */
 	uint64_t linger_ms;
+	pid_t creator_pid;
+	uid_t creator_uid;
 	socket_state state;
 	bool accepting;
 	bool oob_inline;

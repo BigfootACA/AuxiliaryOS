@@ -72,6 +72,7 @@ typedef struct ipv6_fragment_header{
 struct ipv6_address_entry{
 	ipv6_address_entry*next;
 	net_device*dev;
+	uint64_t owner;
 	struct in6_addr address;
 	uint8_t prefix_length;
 	uint32_t flags;
@@ -85,6 +86,7 @@ struct ipv6_address_entry{
 struct ipv6_route_entry{
 	ipv6_route_entry*next;
 	net_device*dev;
+	uint64_t owner;
 	struct in6_addr destination;
 	struct in6_addr gateway;
 	struct in6_addr source;
@@ -102,7 +104,11 @@ struct ipv6_interface_entry{
 	unsigned rs_probes;
 	uint8_t hop_limit;
 	uint32_t mtu;
+	uint32_t default_metric;
 	bool ra_received;
+	bool accept_ra;
+	bool autoconf;
+	bool accept_ra_default;
 };
 
 struct ipv6_dns_entry{

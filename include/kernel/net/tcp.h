@@ -17,6 +17,8 @@ typedef struct inet_packet_info inet_packet_info;
 typedef struct tcp_socket_info{
 	inet_flow flow;
 	uint64_t inode;
+	pid_t pid;
+	uid_t uid;
 	uint64_t timer_expires_ms;
 	size_t transmit_queue;
 	size_t receive_queue;

@@ -256,6 +256,9 @@ int ipv6_interface_ensure(net_device*dev){
 	allocated->hop_limit=64;
 	allocated->mtu=info.mtu;
 	allocated->next_rs_ms=ipv6_now_ms();
+	allocated->accept_ra=true;
+	allocated->autoconf=true;
+	allocated->accept_ra_default=true;
 	if(info.type==ARPHRD_ETHER){
 		if((r=netdev_change_rx_mode(dev,NETDEV_F_ALLMULTI,1))!=0){
 			netdev_put(allocated->dev);
@@ -287,6 +290,25 @@ int ipv6_interface_ensure(net_device*dev){
 		if(!entry)RET(ENOSPC);
 	}
 	return 0;
+}
+
+int ipv6_interface_policy_set(
+	net_device*dev,bool accept_ra,bool autoconf,bool accept_ra_default,
+	uint32_t metric
+){
+	ipv6_interface_entry*entry;
+	if(unlikely(!dev||metric>32766))RET(EINVAL);
+	CHKRET(ipv6_interface_ensure(dev));
+	spinlock_lock(&ipv6_config_lock);
+	entry=ipv6_interface_find_locked(dev);
+	if(entry){
+		entry->accept_ra=accept_ra;
+		entry->autoconf=autoconf;
+		entry->accept_ra_default=accept_ra_default;
+		entry->default_metric=metric;
+	}
+	spinlock_unlock(&ipv6_config_lock);
+	return entry?0:ENODEV;
 }
 
 void ipv6_address_fill(

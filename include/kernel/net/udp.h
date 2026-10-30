@@ -22,6 +22,8 @@ typedef struct net_device net_device;
 typedef struct udp_socket_info{
 	inet_flow flow;
 	uint64_t inode;
+	pid_t pid;
+	uid_t uid;
 	size_t transmit_queue;
 	size_t receive_queue;
 	uint8_t state;

@@ -20,6 +20,7 @@
 #include<net/if_arp.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/net/event.h>
 #include "tx-queue.h"
 
 /* TX completion IRQs can acquire device references. */
@@ -28,6 +29,7 @@ static net_device*netdev_list;
 static net_device*loopback_dev;
 static netdev_unregister_notifier*unregister_notifiers;
 static uint32_t next_ifindex=1;
+static uint32_t next_incarnation=1;
 static size_t unregister_notifier_count;
 
 static bool is_loopback(net_device*dev){
@@ -63,6 +65,23 @@ static uint32_t allocate_ifindex_locked(void){
 		if(!index)index=1;
 	}while(index!=first);
 	return 0;
+}
+
+static uint32_t allocate_incarnation_locked(void){
+	uint32_t value=next_incarnation++;
+	if(!value)value=next_incarnation++;
+	return value;
+}
+
+void netdev_event_raise(
+	net_device*dev,netdev_event_type type,const char*kind
+){
+	netdev_event event={.type=type,.dev=dev,.kind=kind};
+	if(!dev)return;
+	FOREACH_INITDATA(INITDATA_NET_OBSERVER,item){
+		const netdev_event_observer*observer=item.data->value;
+		if(observer&&observer->event)observer->event(&event);
+	}
 }
 
 static bool name_valid(const char*name,bool allow_pattern){
@@ -213,6 +232,7 @@ int netdev_register(net_device*dev){
 		goto done;
 	}
 	dev->ifindex=index;
+	dev->incarnation=allocate_incarnation_locked();
 	dev->next=netdev_list;
 	netdev_list=dev;
 	flags=spinlock_lock_irqsave(&dev->lock);
@@ -237,6 +257,7 @@ int netdev_register(net_device*dev){
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	netdev_run_notifiers(dev,NETDEV_NOTIFY_ADD);
+	netdev_event_raise(dev,NETDEV_EVENT_ADD,"added");
 	return 0;
 }
 
@@ -318,6 +339,7 @@ int netdev_unregister(net_device*dev){
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	netdev_run_notifiers(dev,NETDEV_NOTIFY_REMOVE);
+	netdev_event_raise(dev,NETDEV_EVENT_REMOVE,"removed");
 	/* Dynamic receive-mode ownership ends with this device registration. */
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	dev->promiscuity=0;
@@ -415,6 +437,7 @@ static void fill_info_locked(net_device*dev,net_device_info*info){
 	memzero(info,sizeof(*info));
 	strlcpy(info->name,dev->name,sizeof(info->name));
 	info->ifindex=dev->ifindex;
+	info->incarnation=dev->incarnation;
 	info->flags=dev->flags;
 	info->mtu=dev->mtu;
 	info->tx_queue_len=dev->tx_queue_len;

@@ -132,6 +132,7 @@ int ipv6_prefix_route_update(
 ){
 	static const struct in6_addr unspecified=IN6ADDR_ANY_INIT;
 	ipv6_route_entry*entry,*allocated=NULL,*removed=NULL;
+	ipv6_interface_entry*interface;
 	struct in6_addr destination;
 	uint64_t now=ipv6_now_ms();
 	if(unlikely(!dev||!prefix||prefix_length>128))RET(EINVAL);
@@ -147,6 +148,11 @@ int ipv6_prefix_route_update(
 		allocated->destination=destination;
 		allocated->prefix_length=prefix_length;
 		allocated->metric=IP6_RT_PRIO_ADDRCONF;
+		spinlock_lock(&ipv6_config_lock);
+		interface=ipv6_interface_find_locked(dev);
+		if(interface&&interface->default_metric)
+			allocated->metric=interface->default_metric;
+		spinlock_unlock(&ipv6_config_lock);
 		allocated->mtu=mtu;
 		allocated->flags=RTF_UP|RTF_ADDRCONF|RTF_PREFIX_RT;
 		allocated->expires_at_ms=ipv6_lifetime_deadline(now,valid_lifetime);

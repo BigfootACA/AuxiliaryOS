@@ -90,8 +90,16 @@ extern int ipv6_address_add(
 	net_device*dev,const struct in6_addr*address,uint8_t prefix_length,
 	uint32_t flags
 );
+extern int ipv6_address_add_owned(
+	net_device*dev,const struct in6_addr*address,uint8_t prefix_length,
+	uint32_t flags,uint64_t owner,uint64_t preferred_until_ms,
+	uint64_t valid_until_ms
+);
 extern int ipv6_address_delete(
 	net_device*dev,const struct in6_addr*address
+);
+extern int ipv6_address_delete_owned(
+	net_device*dev,const struct in6_addr*address,uint64_t owner
 );
 extern int ipv6_address_get(net_device*dev,ipv6_address_info*info);
 extern int ipv6_address_get_exact(
@@ -108,6 +116,16 @@ extern int ipv6_link_local_ensure(net_device*dev);
 
 extern int ipv6_route_add(const ipv6_route_info*route);
 extern int ipv6_route_delete(const ipv6_route_info*route);
+extern int ipv6_route_add_owned(
+	const ipv6_route_info*route,uint64_t owner,uint64_t valid_until_ms
+);
+extern int ipv6_route_delete_owned(
+	const ipv6_route_info*route,uint64_t owner
+);
+extern int ipv6_interface_policy_set(
+	net_device*dev,bool accept_ra,bool autoconf,bool accept_ra_default,
+	uint32_t metric
+);
 extern int ipv6_route_snapshot(
 	ipv6_route_info*out,size_t capacity,size_t*written,size_t*total
 );

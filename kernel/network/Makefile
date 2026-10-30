@@ -19,6 +19,7 @@ include $(TOPDIR)/kernel/network/can/Makefile
 include $(TOPDIR)/kernel/network/alg/Makefile
 include $(TOPDIR)/kernel/network/qrtr/Makefile
 include $(TOPDIR)/kernel/network/wireless/Makefile
+include $(TOPDIR)/kernel/network/ipcbus/Makefile
 include $(TOPDIR)/kernel/network/mac80211/Makefile
 include $(TOPDIR)/kernel/network/bluetooth/Makefile
 include $(TOPDIR)/kernel/network/switchdev/Makefile

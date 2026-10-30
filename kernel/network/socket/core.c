@@ -24,6 +24,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/mm/vma.h>
 #include<kernel/net/socket.h>
+#include<kernel/task/task.h>
 
 static spinlock family_lock=spinlock_initiator;
 static socket_family*families;
@@ -393,6 +394,10 @@ int socket_create_file(int domain,int type,int protocol,file**out){
 	if((r=socket_type_flags(type,&kind,&flags))!=0)return r;
 	sock=socket_alloc(domain,kind,protocol,true);
 	if(unlikely(!sock))return errno?:ENOMEM;
+	if(task_current()){
+		sock->creator_pid=task_current()->tgid;
+		sock->creator_uid=task_current()->euid;
+	}
 	fo=socket_file_alloc(sock,flags);
 	if(unlikely(!fo)){
 		r=errno?:ENOMEM;
@@ -493,6 +498,8 @@ int socket_accept(socket*sock,int flags,socket_address*peer,file**accepted){
 	child->send_timeout_ms=sock->send_timeout_ms;
 	child->linger_ms=sock->linger_ms;
 	child->linger_on=sock->linger_on;
+	child->creator_pid=sock->creator_pid;
+	child->creator_uid=sock->creator_uid;
 	spinlock_unlock(&sock->lock);
 	fo=socket_file_alloc(child,flags);
 	if(unlikely(!fo)){
