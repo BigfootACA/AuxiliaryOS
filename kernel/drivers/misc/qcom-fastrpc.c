@@ -1792,6 +1792,8 @@ static int fastrpc_device_ioctl(
 
 	if (unlikely(!user || !result))
 		return EINVAL;
+	if (!fastrpc_ioctl_supported(command))
+		return ENOTTY;
 	*result = 0;
 	switch (command) {
 	case FASTRPC_IOCTL_INIT_ATTACH:
@@ -1896,7 +1898,8 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		if (r)
 			goto detach;
 	}
-	r = devfs_register(channel->node_name, FILE_CHAR, channel->devt, 0666,
+	r = devfs_register(channel->node_name, FILE_CHAR, channel->devt,
+			   fastrpc_device_mode(channel->domain.secure),
 			   &fastrpc_device_ops, channel);
 	if (r)
 		goto detach;

@@ -31,6 +31,11 @@ struct fastrpc_ioctl_capability {
 	uint32_t reserved[4];
 };
 
+/*
+ * Implemented subset of the Linux FastRPC ABI. The create-process, mmap,
+ * munmap, mem_map, mem_unmap and set-option requests are not implemented;
+ * they and every other unknown command return ENOTTY.
+ */
 #define FASTRPC_IOCTL_ALLOC_DMA_BUFF \
 	_IOWR('R', 1, struct fastrpc_alloc_dma_buf)
 #define FASTRPC_IOCTL_FREE_DMA_BUFF _IOWR('R', 2, uint32_t)

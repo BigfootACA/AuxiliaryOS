@@ -238,6 +238,28 @@ static inline bool fastrpc_capability_reserved_zero(
 	return true;
 }
 
+/* Only the ioctls this transport implements are exposed to userspace. */
+static inline bool fastrpc_ioctl_supported(uint64_t command)
+{
+	switch (command) {
+	case FASTRPC_IOCTL_ALLOC_DMA_BUFF:
+	case FASTRPC_IOCTL_FREE_DMA_BUFF:
+	case FASTRPC_IOCTL_INVOKE:
+	case FASTRPC_IOCTL_INIT_ATTACH:
+	case FASTRPC_IOCTL_INIT_ATTACH_SNS:
+	case FASTRPC_IOCTL_GET_DSP_INFO:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Secure channels use Linux's root-only misc-device permissions. */
+static inline uint32_t fastrpc_device_mode(bool secure)
+{
+	return secure ? 0600 : 0666;
+}
+
 static inline int fastrpc_dsp_info_lengths(uint32_t entries,
 					    uint32_t *input_value,
 					    uint32_t *input_length,

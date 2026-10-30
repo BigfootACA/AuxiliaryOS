@@ -545,6 +545,24 @@ static int qcom_fastrpc_selftest(void)
 	capability.reserved[3] = 1;
 	check(!fastrpc_capability_reserved_zero(&capability),
 		      "reject a nonzero capability reserved word");
+	check(fastrpc_ioctl_supported(FASTRPC_IOCTL_ALLOC_DMA_BUFF) &&
+			  fastrpc_ioctl_supported(FASTRPC_IOCTL_FREE_DMA_BUFF) &&
+			  fastrpc_ioctl_supported(FASTRPC_IOCTL_INVOKE) &&
+			  fastrpc_ioctl_supported(FASTRPC_IOCTL_INIT_ATTACH) &&
+			  fastrpc_ioctl_supported(FASTRPC_IOCTL_INIT_ATTACH_SNS) &&
+			  fastrpc_ioctl_supported(FASTRPC_IOCTL_GET_DSP_INFO) &&
+			  !fastrpc_ioctl_supported(_IO('R', 5)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 6)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 7)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 9)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 10)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 11)) &&
+			  !fastrpc_ioctl_supported(_IO('R', 12)),
+		      "expose no unsupported create or mapping ioctls");
+	check(fastrpc_device_mode(true) == 0600 &&
+			  !(fastrpc_device_mode(true) & 0077) &&
+			  fastrpc_device_mode(false) == 0666,
+		      "make secure FastRPC channels root-only");
 	uint32_t info_value, info_length, info_output;
 
 	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,
