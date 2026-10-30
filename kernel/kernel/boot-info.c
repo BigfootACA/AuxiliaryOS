@@ -29,30 +29,56 @@ static bool same_token(const char*token,size_t length,const char*want){
 	return length==want_length&&!memcmp(token,want,length);
 }
 
-static int acpi_option(void){
+enum acpi_option{
+	ACPI_OPTION_AUTO,
+	ACPI_OPTION_OFF,
+	ACPI_OPTION_ON,
+	ACPI_OPTION_FORCE,
+};
+
+static enum acpi_option acpi_option(void){
 	const char*line=cmdline_get();
 	size_t length=cmdline_get_length(),offset=0;
-	int option=0;
+	enum acpi_option option=ACPI_OPTION_AUTO;
 	while(offset<length){
 		while(offset<length&&(line[offset]==' '||line[offset]=='\t'))offset++;
 		size_t start=offset;
 		while(offset<length&&line[offset]!=' '&&line[offset]!='\t')offset++;
 		size_t count=offset-start;
-		if(same_token(line+start,count,"acpi=off"))option=-1;
-		else if(same_token(line+start,count,"acpi=on")||same_token(line+start,count,"acpi=force"))option=1;
+		if(same_token(line+start,count,"acpi=off"))option=ACPI_OPTION_OFF;
+		else if(same_token(line+start,count,"acpi=on"))option=ACPI_OPTION_ON;
+		else if(same_token(line+start,count,"acpi=force"))option=ACPI_OPTION_FORCE;
 	}
 	return option;
 }
 
-static bool acpi_root_valid(uint64_t root,uint8_t revision){
-	if(!root)return false;
-	acpi_rsdp rsdp;
-	uintn_t mapping=mm_map_kernel_phy_mem(
-		root,sizeof(rsdp),MEM_FIRMWARE,
+bool boot_info_acpi_forced(void){
+	return acpi_option()==ACPI_OPTION_FORCE;
+}
+
+static int acpi_read(void*context,uint64_t address,void*buffer,size_t size){
+	(void)context;
+	if(!address||!size||size>1024U*1024U||address>UINT64_MAX-size)return EOVERFLOW;
+	uintn_t mapping;
+	/*
+	 * Source selection runs before mm_init() and needs an early mapping.
+	 * Later callers (self tests) must use the existing linear map instead:
+	 * remapping RAM as firmware would make the direct map read-only.
+	 */
+	if(mm_phy_is_initialized())mapping=mm_phys_to_virt(address);
+	else mapping=mm_map_kernel_phy_mem(
+		address,size,MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_READABLE}
 	);
-	if(!mapping)return false;
-	memcpy(&rsdp,(void*)mapping,sizeof(rsdp));
+	if(mapping==UINTN_MAX)return EFAULT;
+	if(!mapping)return ENOMEM;
+	memcpy(buffer,(void*)mapping,size);
+	return 0;
+}
+
+static bool acpi_root_valid(uint64_t root,uint8_t revision){
+	acpi_rsdp rsdp;
+	if(!root||acpi_read(NULL,root,&rsdp,sizeof(rsdp)))return false;
 	bool valid=!memcmp(rsdp.signature,"RSD PTR ",8);
 	valid=valid&&!sum_bytes(&rsdp,offsetof(acpi_rsdp,length));
 	valid=valid&&(!revision||rsdp.revision==revision);
@@ -61,18 +87,24 @@ static bool acpi_root_valid(uint64_t root,uint8_t revision){
 	return valid;
 }
 
+static int acpi_valid(uint64_t root,uint8_t revision){
+	if(!acpi_root_valid(root,revision))return EINVAL;
+	return acpi_source_walk(root,acpi_read,NULL,NULL);
+}
+
 bool boot_info_dt_is_hardware(int root){
 	int node;
 	if(root<0)return false;
+	if(fdt_getprop(fdt_address,root,"auxiliaryos,transport-only",NULL))return false;
 	fdt_for_each_subnode(node,fdt_address,root){
 		const char*name=fdt_get_name(fdt_address,node,NULL);
 		if(!name)continue;
-		if(!strcmp(name,"cpus")||!strcmp(name,"soc")||!strcmp(name,"interrupt-controller")||
-			!strcmp(name,"pci")||!strcmp(name,"pcie")||!strcmp(name,"memory@0"))
-			return true;
+		if(!strcmp(name,"chosen"))continue;
+		if(!strcmp(name,"hypervisor")&&
+			!fdt_node_check_compatible(fdt_address,node,"xen,xen"))continue;
+		return true;
 	}
-	return fdt_getprop(fdt_address,root,"compatible",NULL)!=NULL&&
-		!fdt_getprop(fdt_address,root,"auxiliaryos,transport-only",NULL);
+	return false;
 }
 
 void boot_info_reset(void){
@@ -112,36 +144,36 @@ void boot_info_set_initrd(uint64_t start,uint64_t end){
 }
 
 int boot_info_select(void){
-	int root=fdt_path_offset(fdt_address,"/");
-	int option=acpi_option();
+	int root=fdt_address?fdt_path_offset(fdt_address,"/"):-1;
+	enum acpi_option option=acpi_option();
 	bool hardware=root>=0&&boot_info_dt_is_hardware(root);
-	bool acpi=false;
+	int acpi_error=ENOENT;
 	if(boot_info.dt_kind==BOOT_DT_TRANSPORT)
 		hardware=false;
 	else if(boot_info.dt_kind==BOOT_DT_HARDWARE)
 		hardware=true;
-	if(boot_info.acpi_root)
-		acpi=acpi_root_valid(boot_info.acpi_root,boot_info.acpi_revision);
+	boot_info.acpi_error=0;
 	boot_info.dt_kind=hardware?BOOT_DT_HARDWARE:(root>=0?BOOT_DT_TRANSPORT:BOOT_DT_NONE);
-	if(option>0){
-		if(!acpi){
-			log_error("ACPI requested but no valid root was supplied");
-			return EINVAL;
-		}
-		boot_info.source=BOOT_SOURCE_ACPI;
-	}else if(option<0){
+	if(option==ACPI_OPTION_OFF){
 		if(!hardware){
 			log_error("ACPI disabled but no hardware device tree is available");
 			return ENOENT;
 		}
 		boot_info.source=BOOT_SOURCE_DT;
+	}else if(option==ACPI_OPTION_AUTO&&hardware){
+		boot_info.source=BOOT_SOURCE_DT;
+	}else if(!(acpi_error=acpi_valid(boot_info.acpi_root,boot_info.acpi_revision))){
+		boot_info.source=BOOT_SOURCE_ACPI;
+	}else if(option==ACPI_OPTION_FORCE){
+		boot_info.source=BOOT_SOURCE_ACPI;
+		boot_info.acpi_error=acpi_error;
+		log_error("ACPI is unusable at 0x%"FMT_H64": %s",boot_info.acpi_root,strerror(acpi_error));
 	}else if(hardware){
 		boot_info.source=BOOT_SOURCE_DT;
-	}else if(acpi){
-		boot_info.source=BOOT_SOURCE_ACPI;
+		log_warn("ACPI initialization failed; using the device tree: %s",strerror(acpi_error));
 	}else{
-		log_error("neither a hardware device tree nor a valid ACPI root is available");
-		return ENOENT;
+		log_error("neither a hardware device tree nor a valid ACPI root is available: %s",strerror(acpi_error));
+		return acpi_error;
 	}
 	if(boot_info.source==BOOT_SOURCE_ACPI)
 		boot_info.dt_kind=BOOT_DT_TRANSPORT;

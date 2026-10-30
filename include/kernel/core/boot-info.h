@@ -7,7 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 
-#define BOOT_INFO_VERSION 1U
+#define BOOT_INFO_VERSION 2U
 
 enum boot_firmware_source{
 	BOOT_SOURCE_NONE,
@@ -60,6 +60,7 @@ struct boot_info{
 	uint32_t dt_kind;
 	uint32_t dt_origin;
 	uint32_t acpi_origin;
+	uint32_t acpi_error;
 	uint64_t dt_address;
 	uint64_t dt_size;
 	uint64_t acpi_root;
@@ -91,6 +92,7 @@ extern void boot_info_set_efi(
 extern void boot_info_set_initrd(uint64_t start,uint64_t end);
 extern int boot_info_select(void);
 extern bool boot_info_dt_is_hardware(int node);
+extern bool boot_info_acpi_forced(void);
 extern void boot_info_publish(void);
 
 #endif

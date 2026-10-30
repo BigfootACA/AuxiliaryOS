@@ -201,6 +201,10 @@ static task*kernel_start_init(char**argv,char**envp,const char*mode){
 	return init;
 }
 
+static bool acpi_available(void){
+	return boot_info.source==BOOT_SOURCE_ACPI&&!boot_info.acpi_error;
+}
+
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init=NULL;
@@ -211,9 +215,9 @@ static int kernel_init_task(void*arg){
 	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
-	if(boot_info.source==BOOT_SOURCE_ACPI)
+	if(acpi_available())
 		PANIC_IF(acpi_interpreter_initialize()!=0,"initialize ACPI interpreter failed: %s",strerr);
-	if(boot_info.source==BOOT_SOURCE_ACPI)
+	if(acpi_available())
 		PANIC_IF(acpi_namespace_scan()!=0,"enumerate ACPI namespace failed: %s",strerr);
 	kernel_init_root();
 	kernel_boot_state("starting");
@@ -334,11 +338,15 @@ void kernel_main(void){
 	 * early handlers only need the boot heap and the initial direct map, and
 	 * their diagnostics make a later platform failure attributable.
 	 */
-	if(boot_info.source==BOOT_SOURCE_ACPI){
-		PANIC_IF(acpi_input_initialize(boot_info.acpi_root)!=0,"initialize ACPI input failed");
-		int error=acpi_table_dispatch(ACPI_PHASE_EARLY);
-		PANIC_IF(error,"validate essential ACPI tables failed: %s (%d)",
-			strerror(error),error);
+	if(acpi_available()){
+		int error=acpi_input_initialize(boot_info.acpi_root);
+		if(!error)error=acpi_table_dispatch(ACPI_PHASE_EARLY);
+		if(error){
+			boot_info.acpi_error=error;
+			PANIC_IF(!boot_info_acpi_forced(),
+				"initialize ACPI input failed: %s",strerror(error));
+			log_error("ACPI input disabled after forced failure: %s",strerror(error));
+		}
 	}
 
 	// early setup
@@ -347,16 +355,16 @@ void kernel_main(void){
 	// init system memory and mmu
 	mm_init();
 
-	if(boot_info.source==BOOT_SOURCE_ACPI){
+	if(acpi_available()){
 		PANIC_IF(acpi_platform_create()!=0,"create ACPI platform devices failed: %s",strerr);
 		boot_serial_init();
 		boot_trace_dump_log();
 	}
 
 	// probe all secondary cpu
-	if(boot_info.source==BOOT_SOURCE_ACPI)
+	if(acpi_available())
 		PANIC_IF(acpi_platform_probe_cpus()!=0,"probe ACPI cpus failed: %s",strerr);
-	else cpus_probe_fdt();
+	else if(boot_info.source!=BOOT_SOURCE_ACPI)cpus_probe_fdt();
 
 	// create all devices
 	driver_scan_all();
