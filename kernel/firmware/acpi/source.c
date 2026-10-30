@@ -135,7 +135,7 @@ static void discard_optional_table(acpi_graph*graph,unsigned index,int error){
 		node->signature[0],node->signature[1],node->signature[2],node->signature[3],
 		node->source,strerror(error));
 	graph->sizes[node->region]=node->offset;
-	graph->count=index;
+	if(index+1==graph->count)graph->count=index;
 }
 
 static int add_root_table(acpi_graph*graph,uint64_t address,acpi_source_read read,void*context,uint16_t*index){
@@ -166,7 +166,7 @@ static int discover_roots(acpi_graph*graph,uint64_t address,acpi_source_read rea
 	size_t entries=root->length-sizeof(acpi_header);
 	if(entries%entry_size||!entries)return EINVAL;
 	entries/=entry_size;
-	if(entries>ACPI_NODE_LIMIT)return E2BIG;
+	if(entries>ACPI_ROOT_LIMIT)return E2BIG;
 	for(size_t i=0;i<entries;i++){
 		uint64_t pointer=0;
 		uint64_t position=address+sizeof(acpi_header)+i*entry_size;
@@ -178,6 +178,7 @@ static int discover_roots(acpi_graph*graph,uint64_t address,acpi_source_read rea
 			pointer=pointer32;
 		}
 		if(!pointer)continue;
+		if(graph->root_count==ACPI_ROOT_LIMIT)return E2BIG;
 		error=add_root_table(graph,pointer,read,context,&index);
 		if(error)return error;
 		if(index==ACPI_NODE_ABSENT)continue;

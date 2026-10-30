@@ -17,7 +17,9 @@ typedef enum fixture_offset{
 	FIXTURE_BGRT=768,
 	FIXTURE_BITMAP=896,
 	FIXTURE_SSDT=1024,
-	FIXTURE_SIZE=2048,
+	FIXTURE_XSDT_MANY=4096,
+	FIXTURE_SSDT_MANY=8192,
+	FIXTURE_SIZE=16384,
 	FIXTURE_RSDT=160,
 	FIXTURE_XSDT_BAD=448,
 }fixture_offset;
@@ -93,6 +95,22 @@ static void fixture_reset(acpi_fixture*fixture){
 	uint32_t bitmap_size=54;
 	memcpy(fixture->bytes+FIXTURE_BITMAP+2,&bitmap_size,sizeof(bitmap_size));
 	header_at(fixture,FIXTURE_SSDT,"SSDT",sizeof(acpi_header));
+}
+
+static void fixture_root_count(acpi_fixture*fixture,unsigned count){
+	fixture_reset(fixture);
+	acpi_rsdp*rsdp=(void*)fixture->bytes;
+	rsdp->xsdt=FIXTURE_PHYSICAL+FIXTURE_XSDT_MANY;
+	finish_rsdp(rsdp);
+	header_at(fixture,FIXTURE_XSDT_MANY,"XSDT",sizeof(acpi_header)+count*sizeof(uint64_t));
+	uint64_t*roots=(void*)(fixture->bytes+FIXTURE_XSDT_MANY+sizeof(acpi_header));
+	roots[0]=FIXTURE_PHYSICAL+FIXTURE_FADT;
+	for(unsigned i=1;i<count;i++){
+		fixture_offset offset=FIXTURE_SSDT_MANY+(i-1)*64;
+		header_at(fixture,offset,"SSDT",sizeof(acpi_header));
+		roots[i]=FIXTURE_PHYSICAL+offset;
+	}
+	finish_header((void*)(fixture->bytes+FIXTURE_XSDT_MANY));
 }
 
 static int read_fixture(void*context,uint64_t address,void*buffer,size_t size){
@@ -302,6 +320,16 @@ static void source_tests(acpi_fixture*fixture){
 		"isolate a malformed optional table with an unknown signature");
 }
 
+static void root_capacity_tests(acpi_fixture*fixture){
+	acpi_graph graph;
+	fixture_root_count(fixture,ACPI_ROOT_LIMIT);
+	check(!acpi_graph_discover(&graph,FIXTURE_PHYSICAL,read_fixture,fixture)&&
+		graph.root_count==ACPI_ROOT_LIMIT,"accept exactly the root-table capacity");
+	fixture_root_count(fixture,ACPI_ROOT_LIMIT+1);
+	check(acpi_graph_discover(&graph,FIXTURE_PHYSICAL,read_fixture,fixture)==E2BIG,
+		"reject one root beyond the root-table capacity");
+}
+
 static void copy_tests(acpi_fixture*fixture){
 	fixture_reset(fixture);
 	acpi_snapshot*snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
@@ -410,6 +438,7 @@ static int acpi_selftest(void){
 	if(fixture){
 		subtable_tests();
 		source_tests(fixture);
+		root_capacity_tests(fixture);
 		copy_tests(fixture);
 		legacy_tests(fixture);
 		free(fixture);

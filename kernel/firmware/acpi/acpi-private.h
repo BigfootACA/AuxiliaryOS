@@ -10,7 +10,8 @@
 #include<string.h>
 #include<kernel/firmware/acpi.h>
 
-#define ACPI_NODE_LIMIT 64U
+#define ACPI_ROOT_LIMIT 64U
+#define ACPI_NODE_LIMIT (ACPI_ROOT_LIMIT+8U)
 #define ACPI_SOURCE_LIMIT (1024U*1024U)
 #define ACPI_NODE_ABSENT UINT16_MAX
 
@@ -55,7 +56,7 @@ typedef struct acpi_node{
 
 typedef struct acpi_graph{
 	acpi_node nodes[ACPI_NODE_LIMIT];
-	uint16_t roots[ACPI_NODE_LIMIT];
+	uint16_t roots[ACPI_ROOT_LIMIT];
 	unsigned count;
 	unsigned root_count;
 	uint16_t root_table;

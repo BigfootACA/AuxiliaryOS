@@ -19,6 +19,12 @@ struct __attribute__((packed)) acpi_gtdt{
 	uint32_t platform_timer_offset;
 };
 
+struct __attribute__((packed)) acpi_gtdt_platform_timer{
+	uint8_t type;
+	uint8_t length;
+	uint16_t reserved;
+};
+
 static struct acpi_timer_info timer_info;
 
 static int handle_gtdt(const acpi_table*table){
@@ -37,7 +43,11 @@ static int handle_gtdt(const acpi_table*table){
 	};
 	if(!info.gsiv[1]||!info.gsiv[2])return EINVAL;
 	if(gtdt->platform_timer_count){
-		if(!gtdt->platform_timer_offset||gtdt->platform_timer_offset>=header->length)
+		if(gtdt->platform_timer_offset<sizeof(*gtdt)||
+			gtdt->platform_timer_offset>header->length||
+			gtdt->platform_timer_count>
+				(header->length-gtdt->platform_timer_offset)/
+				sizeof(struct acpi_gtdt_platform_timer))
 			return EINVAL;
 	}
 	timer_info=info;

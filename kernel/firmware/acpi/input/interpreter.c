@@ -101,7 +101,7 @@ int acpi_interpreter_initialize_expected_snapshot(
 	AcpiOsSetRootPointer(regions[ACPI_REGION_RECLAIM].physical);
 	status=AcpiInitializeSubsystem();
 	if(ACPI_FAILURE(status))goto failed_status;
-	status=AcpiInitializeTables(NULL,ACPI_NODE_LIMIT,FALSE);
+	status=AcpiInitializeTables(NULL,ACPI_ROOT_LIMIT,FALSE);
 	if(ACPI_FAILURE(status))goto terminate_status;
 	status=AcpiLoadTables();
 	if(ACPI_FAILURE(status))goto terminate_status;
