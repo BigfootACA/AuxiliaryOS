@@ -256,6 +256,11 @@ struct fs_driver{
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	int(*fs_mknod)(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
 	int(*fs_symlink)(file*parent,file**out,const char*name,const char*target);
+	/*
+	 * A magic symlink may open as an object of its own instead of being
+	 * followed.  Returns 1 when it produced a handle, 0 to follow normally.
+	 */
+	int(*fs_open_link)(file*link,file**out);
 	int(*fs_readlink)(file*fo,char*target,size_t len,size_t*used);
 	// release whatever fs_open attached to fo->userdata
 	int(*fs_close)(file*fo);

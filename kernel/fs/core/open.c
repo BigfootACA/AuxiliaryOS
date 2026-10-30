@@ -209,6 +209,24 @@ static int resolve(
 			r=SETERR(ELOOP);
 			goto fail;
 		}
+		if(next->type==FILE_SYMLINK&&!*p&&!has_bit(flag,FILE_NOFOLLOW)){
+			fs_driver*link_drv=file_driver(next);
+			if(link_drv&&link_drv->fs_open_link){
+				file*handle=NULL;
+				r=link_drv->fs_open_link(next,&handle);
+				if(r<0)goto fail;
+				if(r==1){
+					if(unlikely(!handle)){
+						r=SETERR(ENOENT);
+						goto fail;
+					}
+					file_unref(cur),cur=handle;
+					file_unref(next),next=NULL;
+					*fresh=true;
+					continue;
+				}
+			}
+		}
 		if(next->type==FILE_SYMLINK&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
 			size_t used=0;
 			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){

@@ -1,4 +1,5 @@
 #include"procfs-private.h"
+#include<kernel/ns/nsfs.h>
 
 typedef struct proc_named_node{
 	const char*name;
@@ -41,6 +42,7 @@ static const proc_named_node pid_entries[]={
 	{"mem",PROC_PID_MEM},
 	{"mountinfo",PROC_PID_MOUNTINFO},
 	{"mounts",PROC_PID_MOUNTS},
+	{"ns",PROC_PID_NS},
 	{"regs",PROC_PID_REGS},
 	{"stat",PROC_PID_STAT},
 	{"status",PROC_PID_STATUS},
@@ -184,8 +186,8 @@ static int ensure_pids(proc_node*n){
 file_type kind_type(proc_kind kind){
 	switch(kind){
 		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
-		case PROC_PID_DIR:return FILE_FOLDER;
-		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:return FILE_SYMLINK;
+		case PROC_PID_DIR:case PROC_PID_NS:return FILE_FOLDER;
+		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:case PROC_PID_NS_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
 	}
 }
@@ -284,6 +286,18 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 		case PROC_PID_DIR:
 			if(!task_exists(p->pid))RET(ENOENT);
 			return open_named(parent,out,name,pid_entries,ARRAYLEN(pid_entries),p->pid);
+		case PROC_PID_NS:{
+			bool children=false;
+			const char*lookup=name;
+			namespace_type*type;
+			if(!task_exists(p->pid))RET(ENOENT);
+			if(!strcmp(name,"pid_for_children"))children=true,lookup="pid";
+			if(!strcmp(name,"time_for_children"))children=true,lookup="time";
+			if(!(type=ns_type_by_name(lookup))||!type->initial)RET(ENOENT);
+			n=new_node(PROC_PID_NS_LINK,p->pid,0,0,0);
+			if(n)n->ns_type=type->index,n->ns_for_children=children;
+			break;
+		}
 		default:RET(ENOTDIR);
 	}
 	if(unlikely(!n))RET(ENOMEM);
@@ -315,6 +329,27 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 	size_t available,copy;
 	if(unlikely(!fo||!target||!used||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(n->kind==PROC_MOUNTS_LINK)value="self/mounts";
+	else if(n->kind==PROC_PID_NS_LINK){
+		task*tsk=task_find_get(n->pid);
+		nsproxy*proxy;
+		ns_common*ns;
+		const namespace_type*type;
+		if(!tsk)RET(ENOENT);
+		proxy=task_nsproxy_get(tsk);
+		task_put(tsk);
+		if(!proxy)RET(ENOENT);
+		ns=proxy->ns[n->ns_type];
+		type=ns?ns->type:ns_type_by_index(n->ns_type);
+		if(!ns||!type){
+			nsproxy_put(proxy);
+			RET(ENOENT);
+		}
+		nbytes=snprintf(dynamic,sizeof(dynamic),"%s:[%u]",
+			n->ns_for_children?"pid":type->name,(unsigned)ns->inum);
+		nsproxy_put(proxy);
+		if(unlikely(nbytes<0||(size_t)nbytes>=sizeof(dynamic)))RET(EOVERFLOW);
+		value=dynamic;
+	}
 	else if(n->kind==PROC_SELF_LINK){
 		task*t=task_current();
 		pid_t pid;
@@ -452,6 +487,18 @@ static int named_readdir(
 	return 0;
 }
 
+static int ns_readdir(size_t index,char*name,size_t len){
+	size_t at=0;
+	for(uint8_t i=0;i<NS_INDEX_MAX;i++){
+		namespace_type*type=ns_type_by_index(i);
+		if(!type||!type->initial)continue;
+		if(at++!=index)continue;
+		if(unlikely(strlcpy(name,type->name,len)>=len))RET(ENAMETOOLONG);
+		return 0;
+	}
+	RET(ENOENT);
+}
+
 static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 	proc_node*n;
 	pid_t pid;
@@ -478,8 +525,30 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 		case PROC_PID_DIR:
 			if(!task_exists(n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
+		case PROC_PID_NS:return ns_readdir(index,name,len);
 		default:RET(ENOTDIR);
 	}
+}
+
+static int proc_open_link(struct file*link,struct file**out){
+	proc_node*n;
+	task*tsk;
+	nsproxy*proxy;
+	ns_common*ns;
+	int r;
+	if(!link||!out||(n=link->userdata)==NULL||n->kind!=PROC_PID_NS_LINK)return 0;
+	if(!(tsk=task_find_get(n->pid)))RET(ENOENT);
+	proxy=task_nsproxy_get(tsk);
+	task_put(tsk);
+	if(!proxy)RET(ENOENT);
+	ns=proxy->ns[n->ns_type];
+	if(!ns){
+		nsproxy_put(proxy);
+		RET(ENOENT);
+	}
+	r=nsfs_file_open(ns,out);
+	nsproxy_put(proxy);
+	return r?r:1;
 }
 
 fs_driver proc_driver={
@@ -488,6 +557,7 @@ fs_driver proc_driver={
 	.fs_mount=proc_mount,
 	.fs_statfs=proc_statfs,
 	.fs_open=proc_open,
+	.fs_open_link=proc_open_link,
 	.fs_readlink=proc_readlink,
 	.fs_close=proc_close,
 	.fs_read=proc_read,

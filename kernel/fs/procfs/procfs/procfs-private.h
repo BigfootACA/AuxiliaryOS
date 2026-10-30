@@ -32,6 +32,8 @@
 #include<kernel/net/tcp.h>
 #include<kernel/net/udp.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsproxy.h>
 #include<config.h>
 
 #define PROC_SUPER_MAGIC        0x9fa0
@@ -88,6 +90,8 @@ typedef enum proc_kind{
 	PROC_PID_MAPS,
 	PROC_PID_MEM,
 	PROC_PID_CGROUP,
+	PROC_PID_NS,
+	PROC_PID_NS_LINK,
 }proc_kind;
 
 typedef struct proc_node{
@@ -103,6 +107,9 @@ typedef struct proc_node{
 	pid_t*pids;
 	size_t pid_count;
 	bool pids_built;
+	/* Namespace magic link: registry index and for_children alias. */
+	uint8_t ns_type;
+	bool ns_for_children;
 }proc_node;
 
 typedef struct text_buffer{

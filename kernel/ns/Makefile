@@ -2,5 +2,6 @@ target-kernel-ns += $(O)/kernel/ns/core.c.o
 target-kernel-ns += $(O)/kernel/ns/nsproxy.c.o
 target-kernel-ns += $(O)/kernel/ns/uts.c.o
 target-kernel-ns += $(O)/kernel/ns/ipc.c.o
+target-kernel-ns += $(O)/kernel/ns/nsfs.c.o
 $(O)/kernel/ns/builtin.a: $(target-kernel-ns)
 target-kernel += $(O)/kernel/ns/builtin.a
