@@ -132,11 +132,10 @@ int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out){
 	if(unlikely(!path||!out))RET(EINVAL);
 	*out=NULL;
 	if(path[0]=='/'||file_path_is_url(path)){
-		if(t&&t->root)base=file_ref(t->root);
-		else if((base=filesystem_get_root()))base=file_ref(base);
-		if(unlikely(!base))RET(ENOENT);
+		if(unlikely(!(base=task_get_root(t))))RET(ENOENT);
 	}else if((intn_t)dirfd==AT_FDCWD){
-		base=t&&t->cwd?file_ref(t->cwd):file_ref(filesystem_get_root());
+		base=task_get_cwd(t);
+		if(!base)base=task_get_root(t);
 		if(unlikely(!base))RET(ENOENT);
 	}else if(unlikely(!(base=fd_get((int)dirfd))))RET(EBADF);
 	if(unlikely(base->type!=FILE_FOLDER)){
@@ -150,22 +149,41 @@ int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out){
 static intn_t sys_getcwd(uintn_t buf,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	char path[FILE_PATH_MAX];
 	size_t used;
+	int r;
 	task*t=task_current();
 	mm_struct*mm=syscall_file_mm();
+	file*cwd=task_get_cwd(t);
+	file*root=task_get_root(t);
 	(void)a2;(void)a3;(void)a4;(void)a5;
-	if(!t||!t->cwd||!mm)return -ENOENT;
-	if(!buf||len==0)return -EINVAL;
-	if(!file_get_path(t->cwd,path,sizeof(path)))return -ERANGE;
+	if(!t||!cwd||!mm){
+		r=-ENOENT;
+		goto done;
+	}
+	if(!buf||len==0){
+		r=-EINVAL;
+		goto done;
+	}
+	if(!file_get_path_from_root(root,cwd,path,sizeof(path))){
+		r=-ERANGE;
+		goto done;
+	}
 	used=strlen(path)+1;
-	if(used>len)return -ERANGE;
-	if(mm_copy_to_user(mm,buf,path,used)!=0)return -EFAULT;
-	return (intn_t)used;
+	if(used>len){
+		r=-ERANGE;
+		goto done;
+	}
+	r=mm_copy_to_user(mm,buf,path,used)==0?0:-EFAULT;
+	if(!r)r=(intn_t)used;
+done:
+	if(root)file_unref(root);
+	if(cwd)file_unref(cwd);
+	return r;
 }
 
 static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	char name[FILE_PATH_MAX];
-	file*base=NULL,*dir=NULL,*old;
+	file*base=NULL,*dir=NULL;
 	task*t=task_current();
 	mm_struct*mm=syscall_file_mm();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
@@ -180,9 +198,45 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 		file_unref(dir);
 		return -r;
 	}
-	old=t->cwd,t->cwd=dir;
-	if(old)file_unref(old);
+	r=task_set_cwd(t,dir);
+	file_unref(dir);
+	if(r)return -r;
 	return 0;
+}
+
+static intn_t sys_fchdir(uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	file*dir;
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(dir=fd_get((int)fd)))return -EBADF;
+	if(dir->type!=FILE_FOLDER){
+		file_unref(dir);
+		return -ENOTDIR;
+	}
+	if((r=file_permission(dir,PERM_EXEC|PERM_CHDIR))==0)
+		r=task_set_cwd(task_current(),dir);
+	file_unref(dir);
+	return -r;
+}
+
+static intn_t sys_chroot(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*dir=NULL;
+	task*t=task_current();
+	mm_struct*mm=syscall_file_mm();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!mm)return -ESRCH;
+	if(t->euid)return -EPERM;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(r)return -r;
+	if((r=file_permission(dir,PERM_EXEC|PERM_CHDIR))==0)
+		r=task_set_root(t,dir);
+	file_unref(dir);
+	return -r;
 }
 
 #define MOUNT_KNOWN_FLAGS ( \
@@ -437,7 +491,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 }
 
 static mode_t umask_of(const task*t){
-	return t?t->umask:0;
+	return t?task_get_umask((task*)t):0;
 }
 
 static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,uintn_t a4,uintn_t a5){
@@ -504,6 +558,8 @@ static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,
 REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);
 REGISTER_SYSCALL(getcwd,SYS_getcwd,"getcwd",sys_getcwd);
 REGISTER_SYSCALL(chdir,SYS_chdir,"chdir",sys_chdir);
+REGISTER_SYSCALL(fchdir,SYS_fchdir,"fchdir",sys_fchdir);
+REGISTER_SYSCALL(chroot,SYS_chroot,"chroot",sys_chroot);
 REGISTER_SYSCALL(mkdirat,SYS_mkdirat,"mkdirat",sys_mkdirat);
 REGISTER_SYSCALL(unlinkat,SYS_unlinkat,"unlinkat",sys_unlinkat);
 REGISTER_SYSCALL(renameat,SYS_renameat,"renameat",sys_renameat);

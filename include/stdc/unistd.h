@@ -92,6 +92,8 @@ extern int fchownat(int dirfd,const char*path,uid_t uid,gid_t gid,int flags);
 extern int access(const char*path,int mode);
 extern int faccessat(int dirfd,const char*path,int mode,int flags);
 extern int chdir(const char*path);
+extern int fchdir(int fd);
+extern int chroot(const char*path);
 extern char*getcwd(char*buf,size_t len);
 extern int rmdir(const char*path);
 extern int unlink(const char*path);

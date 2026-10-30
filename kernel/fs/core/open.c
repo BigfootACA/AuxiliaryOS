@@ -10,6 +10,7 @@
 
 #include"fs.h"
 #include<kernel/task/perm.h>
+#include<kernel/task/task-api.h>
 
 /*
  * May the current task open fo as flag asks? A handle only for its path
@@ -168,7 +169,7 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  * it, which then needs no permission to be opened as asked.
  */
 static int resolve(
-	file*base,file**out,const char*path,file_flag flag,mode_t mode,
+	file*root,file*base,file**out,const char*path,file_flag flag,mode_t mode,
 	bool*fresh,bool*created,unsigned depth
 ){
 	int r;
@@ -201,7 +202,11 @@ static int resolve(
 		 * the directories on the way just have to be traversable.
 		 */
 		while(*p=='/')p++;
-		r=file_lookup_mode(
+		/* The filesystem root is also the '..' boundary of a chroot. */
+		if(root&&cur==root&&!strcmp(name,"..")){
+			r=file_permission(cur,PERM_EXEC);
+			if(!r)next=file_ref(cur);
+		}else r=file_lookup_mode(
 			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
 		);
 		if(unlikely(r!=0))goto fail;
@@ -245,14 +250,11 @@ static int resolve(
 					goto fail;
 				}
 			}else strlcpy(joined,target,FILE_PATH_MAX);
-			linkbase=file_ref(
-				target[0]=='/'?
-					(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):filesystem_get_root()):
-					cur
-			);
+			linkbase=file_ref(target[0]=='/'?
+				(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):root):cur);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
-			r=resolve(linkbase,out,joined,flag,mode,fresh,created,depth+1);
+			r=resolve(root,linkbase,out,joined,flag,mode,fresh,created,depth+1);
 			file_unref(linkbase);
 			free(target),free(joined);
 			return r;
@@ -279,7 +281,7 @@ int file_open_mode(
 ){
 	int r;
 	bool fresh=false,created=false;
-	file*fo=NULL,*base;
+	file*fo=NULL,*base,*root;
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
 	if(file_path_is_url(name))return file_url_open_mode(out,name,flag,mode);
@@ -289,10 +291,19 @@ int file_open_mode(
 	 * folder. Callers treat a successful open as "the named thing exists".
 	 */
 	if(unlikely(!name[0]))RET(ENOENT);
-	// an absolute path ignores parent, and no parent means start at the root
-	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
+	/* An absolute path and a missing parent start at the task's root. */
+	root=task_get_root(task_current());
+	if(!root){
+		file*global=filesystem_get_root();
+		if(global)root=file_ref(global);
+	}
+	base=(name[0]=='/'||!parent)?file_ref(root):file_ref(parent);
 	if(unlikely(!base))RET(ENOENT);
-	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,&created,0))!=0))RET(r);
+	if(unlikely(!root))root=file_ref(base);
+	r=resolve(root,base,&fo,name,flag,mode,&fresh,&created,0);
+	file_unref(root);
+	file_unref(base);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
 		file_unref(fo);
 		RET(EROFS);

@@ -38,7 +38,6 @@ void task_creds_copy(task*child,const task*parent){
 	child->sgid=parent->sgid;
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
-	child->umask=parent->umask;
 	child->no_new_privs=parent->no_new_privs;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
 }

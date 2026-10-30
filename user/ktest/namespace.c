@@ -25,6 +25,10 @@
 extern void ktest_check(bool ok,const char*what);
 extern char**environ;
 #define check ktest_check
+extern int __clone(
+	int(*fn)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid
+);
 
 #define IPC_KEY 0x4e534354
 
@@ -376,6 +380,71 @@ static void test_time_isolation(void){
 		printf("ktest: time exec probe status %d\n",WEXITSTATUS(status));
 }
 
+static char fs_clone_stack[16384];
+
+static int fs_clone_child(void*arg){
+	const char*path=arg;
+	chdir(path);
+	return 0;
+}
+
+static void test_fs_context(void){
+	static const char root[]="/run/nsfs-root";
+	static const char outside[]="/run/nsfs-outside";
+	static const char marker[]="/run/nsfs-root/marker";
+	char path[256],saved[256];
+	int fd,status;
+	pid_t pid;
+	if(!getcwd(saved,sizeof(saved)))return;
+	if(mkdir(root,0755)&&errno!=EEXIST)return;
+	if((fd=open(marker,O_CREAT|O_WRONLY|O_TRUNC,0600))<0)goto remove_root;
+	close(fd);
+	if((fd=open(outside,O_CREAT|O_WRONLY|O_TRUNC,0600))<0)goto unlink_marker;
+	close(fd);
+	if(chdir("/run"))goto cleanup_files;
+	pid=__clone(fs_clone_child,fs_clone_stack+sizeof(fs_clone_stack),
+		CLONE_FS|SIGCHLD,(void*)"/",NULL,NULL,NULL);
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"fs: CLONE_FS child clone");
+	check(getcwd(path,sizeof(path))&&!strcmp(path,"/"),
+		"fs: CLONE_FS shares a working directory change");
+	check(chdir(saved)==0,"fs: reset shared working directory");
+	check(chdir("/run")==0,"fs: enter the test directory");
+	pid=fork();
+	if(pid==0)_exit(chdir("/")?1:0);
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"fs: fork working directory change");
+	check(getcwd(path,sizeof(path))&&!strcmp(path,"/run"),
+		"fs: fork copies the working directory");
+	pid=fork();
+	if(pid==0){
+		if(unshare(CLONE_FS))_exit(1);
+		_exit(chdir("/")?2:0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"fs: unshare(CLONE_FS)");
+	check(getcwd(path,sizeof(path))&&!strcmp(path,"/run"),
+		"fs: unshare separates the working directory");
+	pid=fork();
+	if(pid==0){
+		char cwd_text[16];
+		if(chroot(root))_exit(1);
+		if(chdir("/"))_exit(2);
+		if(access("/marker",F_OK))_exit(3);
+		if(access("/../nsfs-outside",F_OK)==0||errno!=ENOENT)_exit(4);
+		if(!getcwd(cwd_text,sizeof(cwd_text))||strcmp(cwd_text,"/"))_exit(5);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"fs: chroot clamps lookup at its root");
+cleanup_files:
+	unlink(outside);
+unlink_marker:
+	unlink(marker);
+remove_root:
+	rmdir(root);
+}
+
 void test_namespace(void){
 	printf("ktest: namespace\n");
 	test_uts_isolation();
@@ -385,4 +454,5 @@ void test_namespace(void){
 	test_cgroup_isolation();
 	test_mount_isolation();
 	test_time_isolation();
+	test_fs_context();
 }

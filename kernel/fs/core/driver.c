@@ -369,9 +369,9 @@ uint32_t filesystem_mount_namespace_count(mnt_namespace*ns){
 }
 
 int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
-	mount_entry*copy=NULL;
+	mount_entry**copy=NULL;
 	list*l;
-	size_t count=0,seen=0;
+	size_t count=0,seen=0,i;
 	int attempt;
 	if(unlikely(!from||!to||from==to||to->mounts))RET(EINVAL);
 	for(attempt=0;attempt<4;attempt++){
@@ -380,9 +380,15 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 		spinlock_unlock(&mount_lock);
 		if(!count)return 0;
 		if(unlikely(!(copy=calloc(count,sizeof(*copy)))))RET(ENOMEM);
+		for(i=0;i<count;i++)if(unlikely(!(copy[i]=zalloc(sizeof(*copy[i]))))){
+			while(i)free(copy[--i]);
+			free(copy),copy=NULL;
+			RET(ENOMEM);
+		}
 		spinlock_lock(&mount_lock);
 		if(unlikely(count!=mount_count_locked(from))){
 			spinlock_unlock(&mount_lock);
+			for(i=0;i<count;i++)free(copy[i]);
 			free(copy),copy=NULL;
 			continue;
 		}
@@ -390,13 +396,15 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			mount_entry*src=container_of(l,mount_entry,list);
 			if(src->mounting||src->unmounting){
 				spinlock_unlock(&mount_lock);
+				for(i=0;i<count;i++)free(copy[i]);
 				free(copy);
+				copy=NULL;
 				RET(EBUSY);
 			}
 		}
 		for(l=list_first(from->mounts);l;l=list_next(l)){
 			mount_entry*src=container_of(l,mount_entry,list);
-			mount_entry*dst=&copy[seen++];
+			mount_entry*dst=copy[seen++];
 			dst->fs=filesystem_ref(src->fs);
 			dst->mounting=src->mounting;
 			dst->unmounting=false;
@@ -405,6 +413,7 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			list_obj_add(&to->mounts,&dst->list);
 		}
 		spinlock_unlock(&mount_lock);
+		free(copy);
 		return 0;
 	}
 	return EBUSY;

@@ -26,7 +26,7 @@ typedef struct exit_resource_state{
 static int exit_resource_close(file*f){
 	exit_resource_state*state=f?f->userdata:NULL;
 	if(unlikely(!state||!state->owner))return EINVAL;
-	if(!state->owner->files&&!state->owner->cwd)
+	if(!state->owner->files&&!state->owner->fs)
 		__atomic_add_fetch(&state->detached,1,__ATOMIC_RELEASE);
 	if(state->owner->state!=TASK_ZOMBIE&&state->owner->state!=TASK_DEAD)
 		__atomic_add_fetch(&state->before_zombie,1,__ATOMIC_RELEASE);
@@ -53,7 +53,8 @@ static int exit_resource_worker(void*arg){
 	if(unlikely(!(cwd=file_new())))return ENOMEM;
 	cwd->ops=&exit_resource_ops;
 	cwd->userdata=state;
-	current->cwd=cwd;
+	task_set_cwd(current,cwd);
+	file_unref(cwd);
 	__atomic_store_n(&state->installed,1,__ATOMIC_RELEASE);
 	return 0;
 }

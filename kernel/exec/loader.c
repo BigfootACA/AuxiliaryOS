@@ -204,8 +204,9 @@ int exec_image_prepare_request(const exec_request*request,exec_image*image){
 		CHKRET(exec_handler_file_flags(hand,&flags));
 	}
 	task*current=task_current();
-	file*parent=request->path[0]!='/'&&current?current->cwd:NULL;
+	file*parent=request->path[0]!='/'&&current?task_get_cwd(current):NULL;
 	CHKRET(file_open(parent,&f,request->path,flags));
+	if(parent)file_unref(parent);
 	r=exec_image_prepare_file(f,request,image);
 	file_unref(f);
 	if(r!=0)RET(r);

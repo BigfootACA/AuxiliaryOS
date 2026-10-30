@@ -477,6 +477,8 @@ extern file*file_new_child(file*parent,const char*name,file_type type);
 
 // kernel/fs/core/path.c: absolute path of a file
 extern char*file_get_path(file*file,char*out,size_t len);
+/* Path relative to root, or NULL when the file is not below it. */
+extern char*file_get_path_from_root(file*root,file*file,char*out,size_t len);
 
 // kernel/fs/core/path.c: append the path of a file to out
 extern char*file_append_path(file*file,char*out,size_t len);

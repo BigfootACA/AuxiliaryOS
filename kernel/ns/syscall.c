@@ -17,6 +17,7 @@
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/nsfs.h>
+#include<kernel/task/fs.h>
 #include"../task/task.h"
 #undef TAG
 #define TAG "ns"
@@ -24,13 +25,31 @@
 static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*tsk=task_current();
 	nsproxy*proxy=NULL;
+	fs_context*fsc=NULL;
 	uint64_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!tsk||!tsk->mm)return -ESRCH;
+	if(flags&~(uintn_t)(CLONE_FS|CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME))
+		return -EINVAL;
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
-	if((r=nsproxy_prepare(tsk->nsproxy,nsflags,&proxy))!=0)return -r;
+	if(flags&CLONE_FS){
+		fs_context*old=task_fs_get(tsk);
+		fsc=fs_context_clone(old);
+		fs_context_put(old);
+		if(!fsc)return -ENOMEM;
+	}
+	if((r=nsproxy_prepare(tsk->nsproxy,nsflags,&proxy))!=0){
+		fs_context_put(fsc);
+		return -r;
+	}
+	if(fsc&&(r=task_fs_install(tsk,fsc))!=0){
+		fs_context_put(fsc);
+		nsproxy_put(proxy);
+		return -r;
+	}
 	if((r=task_nsproxy_install(tsk,proxy))!=0){
 		nsproxy_put(proxy);
 		return -r;

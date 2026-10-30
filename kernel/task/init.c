@@ -30,6 +30,7 @@
 #include<kernel/task/cgroup.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/task/fs.h>
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
@@ -41,9 +42,53 @@ pid_t task_get_pid(task*t){
 }
 
 file*task_get_cwd(task*t){
-	if(t&&t->cwd)
-		return file_ref(t->cwd);
-	return NULL;
+	return t?fs_context_get_cwd(t->fs):NULL;
+}
+
+file*task_get_root(task*t){
+	file*root=t?fs_context_get_root(t->fs):NULL;
+	if(!root){
+		file*global=filesystem_get_root();
+		if(global)root=file_ref(global);
+	}
+	return root;
+}
+
+mode_t task_get_umask(task*t){
+	return t?fs_context_get_umask(t->fs):0;
+}
+
+int task_set_cwd(task*t,file*cwd){
+	return t?fs_context_set_cwd(t->fs,cwd):EINVAL;
+}
+
+int task_set_root(task*t,file*root){
+	return t?fs_context_set_root(t->fs,root):EINVAL;
+}
+
+mode_t task_set_umask(task*t,mode_t mask){
+	return t?fs_context_set_umask(t->fs,mask):0;
+}
+
+fs_context*task_fs_get(task*t){
+	fs_context*fs=NULL;
+	if(!t)return NULL;
+	spinlock_lock(&t->context_lock);
+	fs=fs_context_get(t->fs);
+	spinlock_unlock(&t->context_lock);
+	return fs;
+}
+
+int task_fs_install(task*t,fs_context*fs){
+	fs_context*old;
+	if(!t||!fs)RET(EINVAL);
+	spinlock_lock(&t->context_lock);
+	old=t->fs;
+	t->fs=fs;
+	t->context_generation++;
+	spinlock_unlock(&t->context_lock);
+	fs_context_put(old);
+	return 0;
 }
 
 pid_t task_assign_pid(void){
@@ -84,7 +129,10 @@ static task*task_alloc(void){
 	t->atomic_depth=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
-	t->umask=TASK_UMASK_DEFAULT;
+	if(unlikely(!(t->fs=fs_context_new(NULL,NULL,TASK_UMASK_DEFAULT)))){
+		free(t);
+		EPRET(ENOMEM);
+	}
 	// unlimited, but for descriptors, which the table bounds
 	for(size_t i=0;i<TASK_RLIMITS;i++)t->rlimits[i]=(struct task_rlimit){UINT64_MAX,UINT64_MAX};
 	t->rlimits[TASK_RLIMIT_NOFILE]=(struct task_rlimit){FD_MAX,FD_MAX};
@@ -136,18 +184,17 @@ static void task_destroy(task*t){
 	 * selection safe against a concurrent reap.
 	 */
 	if(t->files)fdtable_unref(t->files);
-	if(t->cwd)file_unref(t->cwd);
-	if(t->root)file_unref(t->root);
 	if(t->itimer_armed){
 		t->itimer_interval=0;
 		ktimer_cancel(&t->itimer);
 		ktimer_disarm(&t->itimer);
 	}
+	fs_context_put(t->fs);
 	nsproxy_put(t->nsproxy);
 	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);
-	t->files=NULL,t->cwd=NULL,t->root=NULL,t->mm=NULL,t->signals=NULL;
+	t->files=NULL,t->fs=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	if(t->cmdline)free(t->cmdline);

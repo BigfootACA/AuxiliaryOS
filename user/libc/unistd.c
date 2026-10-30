@@ -80,6 +80,8 @@
 #endif
 #define SYS_renameat   38
 #define SYS_chdir      49
+#define SYS_fchdir     50
+#define SYS_chroot     51
 #if WORD_SIZE==4
 #define SYS_readlinkat 332
 #define SYS_newfstatat 327
@@ -431,6 +433,8 @@ pid_t waitpid(pid_t pid,int*status,int options){
 pid_t wait(int*status){ return waitpid(-1,status,0); }
 
 int chdir(const char*path){ return (int)sysret(syscall(SYS_chdir,(uintn_t)path)); }
+int fchdir(int fd){ return (int)sysret(syscall(SYS_fchdir,(uintn_t)fd)); }
+int chroot(const char*path){ return (int)sysret(syscall(SYS_chroot,(uintn_t)path)); }
 char*getcwd(char*buf,size_t len){
 	if(sysret(syscall(SYS_getcwd,(uintn_t)buf,(uintn_t)len))<0)return NULL;
 	return buf;

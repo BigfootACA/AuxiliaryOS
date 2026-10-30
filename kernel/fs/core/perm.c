@@ -277,7 +277,7 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 		if(!r&&folder)fn->dflt=perm_acl_get(dflt);
 		perm_acl_put(dflt);
 		if(r)return r;
-	}else if(has_bit(flag,FILE_UMASK)&&(t=task_current()))mode&=~(t->umask&PERM_MODE_BITS);
+	}else if(has_bit(flag,FILE_UMASK)&&(t=task_current()))mode&=~(task_get_umask(t)&PERM_MODE_BITS);
 	/*
 	 * A folder's set-group-id grants nothing; a file's waits for its owner
 	 * where owners are kept. Where they are not, the bits stay as asked

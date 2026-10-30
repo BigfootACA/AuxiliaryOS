@@ -1,4 +1,5 @@
 target-kernel-task += $(O)/kernel/task/init.c.o
+target-kernel-task += $(O)/kernel/task/fs.c.o
 include $(TOPDIR)/kernel/task/sched/Makefile
 target-kernel-task += $(target-kernel-task-sched)
 target-kernel-task += $(O)/kernel/task/wait.c.o

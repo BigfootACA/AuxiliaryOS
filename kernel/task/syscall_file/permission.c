@@ -38,7 +38,7 @@ int syscall_file_path(uintn_t dirfd,uintn_t upath,uintn_t flags,file**out){
 		if(!(flags&AT_EMPTY_PATH))return ENOENT;
 		if((intn_t)dirfd!=AT_FDCWD)return (*out=fd_get((int)dirfd))?0:EBADF;
 		t=task_current();
-		return (*out=t&&t->cwd?file_ref(t->cwd):NULL)?0:ENOENT;
+		return (*out=task_get_cwd(t))?0:ENOENT;
 	}
 	if((r=syscall_file_dirfd_base(dirfd,name,&base)))return r;
 	r=file_open(base,out,name,FILE_PATH|((flags&AT_SYMLINK_NOFOLLOW)?FILE_NOFOLLOW:0));
@@ -151,8 +151,7 @@ static intn_t sys_umask(uintn_t mask,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	mode_t old;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	old=t->umask;
-	t->umask=(mode_t)mask&0777;
+	old=task_set_umask(t,(mode_t)mask);
 	return (intn_t)old;
 }
 

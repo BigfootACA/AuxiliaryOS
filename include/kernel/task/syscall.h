@@ -78,6 +78,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_fstatfs      44
 #define SYS_ftruncate    46
 #define SYS_chdir        49
+#define SYS_fchdir       50
+#define SYS_chroot       51
 #define SYS_getcwd       17
 #define SYS_epoll_create1 20
 #define SYS_epoll_ctl    21

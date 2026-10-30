@@ -17,6 +17,13 @@ extern task*task_current(void);
 extern void sched_request_resched(void);
 extern pid_t task_get_pid(task*t);
 extern struct file*task_get_cwd(task*t);
+extern struct file*task_get_root(task*t);
+extern mode_t task_get_umask(task*t);
+extern int task_set_cwd(task*t,struct file*cwd);
+extern int task_set_root(task*t,struct file*root);
+extern mode_t task_set_umask(task*t,mode_t mask);
+extern struct fs_context*task_fs_get(task*t);
+extern int task_fs_install(task*t,struct fs_context*fs);
 extern const char*task_state_to_str(task_state st,const char*def);
 
 #if defined(HAVE_runnable_t)

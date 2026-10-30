@@ -32,6 +32,7 @@ typedef struct task_info_snapshot task_info_snapshot;
 struct file;
 struct exec_binding;
 struct nsproxy;
+struct fs_context;
 
 enum task_scope{
 	TASK_KERN,
@@ -242,8 +243,8 @@ struct task{
 	 * descriptor header, the same way mm_struct is handled.
 	 */
 	struct fd_table*files;
-	// current working directory, held by reference
-	struct file*cwd;
+	/* Root, working directory and umask, shared by CLONE_FS. */
+	struct fs_context*fs;
 	// pending and blocked signals, and what to do with them
 	struct signal_state*signals;
 	// entry point and stack of the user image, once one has been loaded
@@ -328,10 +329,6 @@ struct task{
 	gid_t gid,egid,sgid;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
-	// permission bits a file it makes does not get, unless a default list decides
-	mode_t umask;
-	/* The process root used for absolute paths, referenced; NULL is /. */
-	struct file*root;
 	/* Linux scheduler policy and personality, inherited across fork. */
 	uint32_t sched_policy;
 	uint32_t personality;

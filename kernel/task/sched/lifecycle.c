@@ -2,6 +2,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/pidfd.h>
 #include"handoff-private.h"
 
 // the process leader of tgid, a live one, sched_lock held
@@ -70,7 +71,7 @@ static noreturn void task_exit_common(int code,int sig){
 	task*parent;
 	mm_struct*mm;
 	fd_table*files;
-	file*cwd;
+	fs_context*fs;
 	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
@@ -94,11 +95,17 @@ static noreturn void task_exit_common(int code,int sig){
 	 * sched_lock held.
 	 */
 	files=t->files;
-	cwd=t->cwd;
 	t->files=NULL;
-	t->cwd=NULL;
+	/*
+	 * Detach the filesystem context from the current task before its
+	 * working directory can be released through another sharing task.
+	 */
+	spinlock_lock(&t->context_lock);
+	fs=t->fs;
+	t->fs=NULL;
+	spinlock_unlock(&t->context_lock);
 	if(files)fdtable_unref(files);
-	if(cwd)file_unref(cwd);
+	fs_context_put(fs);
 	// no longer what keeps its control group populated
 	cgroup_task_exit(t);
 	/*

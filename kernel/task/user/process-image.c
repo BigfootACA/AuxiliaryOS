@@ -115,7 +115,8 @@ int user_task_entry(void*arg){
 		return -EINVAL;
 	}
 	if(info->cwd){
-		t->cwd=info->cwd;
+		task_set_cwd(t,info->cwd);
+		file_unref(info->cwd);
 		info->cwd=NULL;
 	}
 	exec_request request={.path=info->path,.argv=info->argv,.envp=info->envp,.format=info->format,.context=info->context};
@@ -169,11 +170,13 @@ int user_task_entry(void*arg){
 			info->stdio[i]=NULL;
 		}
 	}else if(unlikely((r=fd_open_std())!=0))log_warn("cannot open the standard streams: %s",strerror(r));
-	if(!t->cwd&&unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
-		log_error("cannot open the working directory: %s",strerror(r));
+	if(unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
+		log_error("cannot open the filesystem root: %s",strerror(r));
 		goto fail;
 	}
-	if(!t->cwd)t->cwd=root;
+	if(!task_get_root(t))task_set_root(t,root);
+	if(!task_get_cwd(t))task_set_cwd(t,root);
+	file_unref(root);
 	t->signals=signal_state_new();
 	if(unlikely(!t->signals)){
 		r=SETERR(ENOMEM);

@@ -75,7 +75,7 @@ int unix_path_create(const char*path,file**out){
 		if(unlikely(r!=0))RET(r);
 	}
 	// as on Linux, the binder's umask takes from it, so a socket meant for few is never open to more
-	r=file_mknod(parent,&node,leaf,FILE_SOCKET,0777&~(task_current()?task_current()->umask:0),0);
+	r=file_mknod(parent,&node,leaf,FILE_SOCKET,0777&~(task_current()?task_get_umask(task_current()):0),0);
 	file_unref(parent);
 	if(unlikely(r!=0))RET(r);
 	*out=node;

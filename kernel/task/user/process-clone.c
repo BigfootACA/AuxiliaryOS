@@ -5,6 +5,7 @@
 #include<kernel/task/wait-event.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/task/fs.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -69,6 +70,7 @@ intn_t task_clone(
 	mm_struct*mm=NULL;
 	const uintn_t supported=
 		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_VFORK|CLONE_FILES|CLONE_SIGHAND|
+		CLONE_FS|
 		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
 		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|
 		CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|
@@ -147,8 +149,13 @@ intn_t task_clone(
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
 	task_creds_copy(child,parent);
-	if(parent->cwd)child->cwd=file_ref(parent->cwd);
-	if(parent->root)child->root=file_ref(parent->root);
+	fs_context_put(child->fs);
+	if(flags&CLONE_FS)child->fs=fs_context_get(parent->fs);
+	else child->fs=fs_context_clone(parent->fs);
+	if(unlikely(!child->fs)){
+		r=ENOMEM;
+		goto fail;
+	}
 	child->sched_policy=parent->sched_policy;
 	child->personality=parent->personality;
 	/*

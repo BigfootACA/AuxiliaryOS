@@ -39,3 +39,24 @@ char*file_get_path(file*fo,char*out,size_t len){
 	strlcpy(out,"/",len);
 	return file_append_path(fo,out,len);
 }
+
+static char*append_from_root(file*root,file*fo,char*out,size_t len){
+	size_t l;
+	if(fo==root){
+		if(len<2)EPRET(ENAMETOOLONG);
+		strlcpy(out,"/",len);
+		return out;
+	}
+	if(!fo->parent||!append_from_root(root,fo->parent,out,len))return NULL;
+	l=strnlen(out,len);
+	if(l>1&&l+1<len)out[l++]='/',out[l]=0;
+	if(unlikely(strlcat(out,fo->name,len)>=len))EPRET(ENAMETOOLONG);
+	return out;
+}
+
+char*file_get_path_from_root(file*root,file*fo,char*out,size_t len){
+	if(unlikely(!fo||!out||len<=0))EPRET(EINVAL);
+	memset(out,0,len);
+	if(!root)return file_get_path(fo,out,len);
+	return append_from_root(root,fo,out,len);
+}
