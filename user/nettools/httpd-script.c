@@ -23,16 +23,6 @@ static uint64_t script_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
-bool httpd_script_permission(const httpd_route*route,const char*path){
-	if(!path||path[0]!='/')return false;
-	for(size_t i=0;i<route->permission_count;i++){
-		size_t length=strlen(route->permissions[i]);
-		if(!strncmp(path,route->permissions[i],length)&&
-			(path[length]==0||path[length]=='/'||route->permissions[i][length-1]=='/'))return true;
-	}
-	return false;
-}
-
 static int read_source(const char*path,char**source,size_t*length){
 	FILE*file=fopen(path,"rb");
 	char*data=NULL;

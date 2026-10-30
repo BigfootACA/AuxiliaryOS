@@ -13,6 +13,26 @@ typedef struct httpd_script_context{
 }httpd_script_context;
 
 bool httpd_script_text(const ipcbus_value*value,const char**text,size_t*length);
-bool httpd_script_permission(const httpd_route*route,const char*path);
+
+static inline bool httpd_script_permission(const httpd_route*route,const char*path){
+	if(!route||!path||path[0]!='/')return false;
+	for(const char*part=path;*part;){
+		const char*end;
+		size_t length;
+		while(*part=='/')part++;
+		if(!*part)break;
+		end=strchr(part,'/');
+		length=end?(size_t)(end-part):strlen(part);
+		if(length==2&&part[0]=='.'&&part[1]=='.')return false;
+		if(!end)break;
+		part=end+1;
+	}
+	for(size_t i=0;i<route->permission_count;i++){
+		size_t length=strlen(route->permissions[i]);
+		if(!strncmp(path,route->permissions[i],length)&&
+			(path[length]==0||path[length]=='/'||route->permissions[i][length-1]=='/'))return true;
+	}
+	return false;
+}
 
 #endif

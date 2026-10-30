@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../httpd.h"
+#include"../httpd-script-private.h"
 #include<arpa/inet.h>
 #include<aux-log.h>
 #include<conf.h>
@@ -1177,6 +1178,13 @@ static void test_bad_requests(void){
 }
 
 static void test_limits_and_permissions(void){
+	static httpd_route permission;
+	permission.permission_count=1;
+	snprintf(permission.permissions[0],sizeof(permission.permissions[0]),"/network");
+	check(httpd_script_permission(&permission,"/network/value"),
+		"script permissions allow declared descendants");
+	check(!httpd_script_permission(&permission,"/network/../system/value"),
+		"script permissions reject parent traversal");
 	uint64_t start=now_ms();
 	int result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /slow HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
