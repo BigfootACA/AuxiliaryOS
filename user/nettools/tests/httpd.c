@@ -1543,6 +1543,25 @@ static void test_connection_limits(int bus){
 		rejected=false;
 	}
 	check(occupied>=0&&rejected,"per-address connection limit is enforced");
+	bool alias=local_alias("127.0.0.2",true);
+	enum{EXCESS=24};
+	int excess[EXCESS];
+	unsigned excess_count=0;
+	for(;excess_count<EXCESS;excess_count++){
+		excess[excess_count]=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		if(excess[excess_count]<0)break;
+	}
+	uint64_t started=now_ms();
+	bool other=alias&&request_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.2",
+		request,false,&response_a)==0&&response_a.status==200;
+	uint64_t elapsed=now_ms()-started;
+	if(!other||elapsed>=1500)
+		printf("httpd selftest: over-cap address other client %d after %llu ms\n",
+			other,(unsigned long long)elapsed);
+	check(excess_count==EXCESS&&other&&elapsed<1500,
+		"one over-cap address does not stall other clients");
+	for(unsigned i=0;i<excess_count;i++)close(excess[i]);
+	local_alias("127.0.0.2",false);
 	if(blocked>=0)close(blocked);
 	if(occupied>=0)close(occupied);
 	check(config_with_extra(bus,false),"restore connection policy");
