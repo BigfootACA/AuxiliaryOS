@@ -128,6 +128,15 @@ static int test_lease_validation(void){
 		"\"routes\":[{\"destination\":\"192.0.2.1/24\","
 		"\"gateway\":\"192.0.2.1\"}]}",
 		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"0.0.0.1/8\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"127.0.0.0/8\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"224.0.0.0/4\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
 		"\"routes\":[{\"destination\":\"192.0.2.0/24\","
 		"\"gateway\":\"224.0.0.1\"}]}",
 		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
@@ -143,6 +152,10 @@ static int test_lease_validation(void){
 		"\"server\":\"192.0.2.1\",\"routers\":[\"192.0.2.1\"],"
 		"\"dns\":[\"192.0.2.2\"],\"ntp\":[\"192.0.2.3\"],"
 		"\"routes\":[{\"destination\":\"198.51.100.0/24\","
+		"\"gateway\":\"192.0.2.1\"},"
+		"{\"destination\":\"0.0.0.0/1\","
+		"\"gateway\":\"192.0.2.1\"},"
+		"{\"destination\":\"0.0.0.0/7\","
 		"\"gateway\":\"192.0.2.1\"},"
 		"{\"destination\":\"0.0.0.0/0\","
 		"\"gateway\":\"192.0.2.1\"}]}",

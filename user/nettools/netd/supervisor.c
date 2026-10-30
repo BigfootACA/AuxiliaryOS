@@ -52,7 +52,9 @@ static bool lease_route_destination(const char*text){
 	host=ntohl(address.s_addr);
 	if(!prefix)return !host;
 	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
-	if((host&mask)!=host||!net_ipv4_unicast(host))return false;
+	if((host&mask)!=host)return false;
+	/* A route may start at 0; only loopback and multicast are invalid. */
+	if((host>>24)==127||(host>>24)>=224)return false;
 	return true;
 }
 
