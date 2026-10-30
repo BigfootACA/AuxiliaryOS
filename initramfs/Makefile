@@ -50,8 +50,9 @@ test-applets := app-launcher-selftest assistive-selftest \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest wifi-test window-manager-selftest xml-demo \
 	xml-demo-selftest
+test-programs += nettools-selftest
 ifeq ($(ARCH),arm64)
-test-programs += virt-vmm
+	test-programs += virt-vmm
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))

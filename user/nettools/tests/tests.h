@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef NETTOOLS_TESTS_H
+#define NETTOOLS_TESTS_H
+
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+
+struct test_result{
+	unsigned passed;
+	unsigned failed;
+};
+
+static inline void test_check(struct test_result*r,bool ok,const char*name){
+	if(ok)r->passed++;
+	else{
+		r->failed++;
+		printf("FAIL: %s\n",name);
+	}
+}
+
+extern int test_values(void);
+extern int test_profile(void);
+extern int test_supervisor(void);
+extern int test_dhcp_client(void);
+extern int test_cli(void);
+extern int test_applet(void);
+
+#endif

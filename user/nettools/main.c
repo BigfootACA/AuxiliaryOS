@@ -36,12 +36,23 @@ static void help(void){
 	free(items);
 }
 
+static void list(void){
+	const net_applet**items;
+	size_t count=0;
+	USER_INITDATA_FOREACH(USER_INITDATA_NET_APPLET,item)(void)item,count++;
+	if(!(items=malloc(count*sizeof(*items))))return;
+	count=applets(items,count);
+	for(size_t i=0;i<count;i++)puts(items[i]->name);
+	free(items);
+}
+
 int main(int argc,char **argv){
 	const char *name=net_basename(argv[0]);
 	const net_applet *applet;
 	if(!strcmp(name,"nettools")){
 		if(argc<2){help();return 1;}
 		if(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){help();return 0;}
+		if(!strcmp(argv[1],"--list")){list();return 0;}
 		name=argv[1],argv++,argc--;
 	}
 	applet=find(name);

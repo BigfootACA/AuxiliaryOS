@@ -19,13 +19,46 @@ target-user-nettools += $(O)/user/nettools/telnetd.c.o
 target-user-nettools += $(O)/user/nettools/tftp.c.o
 target-user-nettools += $(O)/user/nettools/wget.c.o
 target-user-nettools += $(O)/user/nettools/whois.c.o
+target-user-nettools += $(O)/user/nettools/rfkill.c.o
+target-user-nettools += $(O)/user/nettools/bluetoothctl.c.o
+target-user-nettools += $(O)/user/nettools/shared/time.c.o
+target-user-nettools += $(O)/user/nettools/shared/values.c.o
+target-user-nettools += $(O)/user/nettools/shared/snapshot.c.o
+target-user-nettools += $(O)/user/nettools/shared/atomic-file.c.o
+target-user-nettools += $(O)/user/nettools/netd/main.c.o
+target-user-nettools += $(O)/user/nettools/netd/bus.c.o
+target-user-nettools += $(O)/user/nettools/netd/config.c.o
+target-user-nettools += $(O)/user/nettools/netd/connection.c.o
+target-user-nettools += $(O)/user/nettools/netd/link.c.o
+target-user-nettools += $(O)/user/nettools/netd/model.c.o
+target-user-nettools += $(O)/user/nettools/netd/policy.c.o
+target-user-nettools += $(O)/user/nettools/netd/profile.c.o
+target-user-nettools += $(O)/user/nettools/netd/supervisor.c.o
+target-user-nettools += $(O)/user/nettools/netd/tool-commands.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/main.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/bus.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/client.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/arp.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/lease-store.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/options.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/packet.c.o
+target-user-nettools += $(O)/user/nettools/netctl/main.c.o
+target-user-nettools += $(O)/user/nettools/netctl/commands.c.o
+target-user-nettools += $(O)/user/nettools/netctl/output.c.o
+target-user-nettools += $(O)/user/nettools/netctl/parse.c.o
+target-user-nettools += $(O)/user/nettools/netctl/wait.c.o
 target-user-nettools += $(target-user-sshd) $(target-user-bluetoothd)
+ifeq ($(CONFIG_SELFTEST),y)
+target-user-nettools += $(target-user-wifi-test) $(target-user-tcp-mass-stress)
+endif
 target-user-nettools += $(filter-out $(O)/user/iperf3/upstream/main.c.o,$(target-user-iperf3))
 target-user-nettools += $(O)/user/nettools/iperf3-main.o
 target-flags-user-nettools += $(mbedtls-user-flags) \
+	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
 $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
+	$(O)/user/libcjson.so \
 	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a
 target-user += $(O)/user/nettools.stripped.elf
 

@@ -512,6 +512,7 @@ static int nc_copy_data(int fd,bool udp,const nc_options *options){
 	return status;
 }
 
+
 int nc_main(int argc,char **argv){
 	static const struct option long_options[]={
 		{"ipv4",no_argument,NULL,'4'},

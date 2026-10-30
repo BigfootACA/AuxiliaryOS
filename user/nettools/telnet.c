@@ -428,6 +428,7 @@ static int telnet_bind_socket(int fd,int family,const char*address){
 	return status;
 }
 
+
 static int telnet_connect(
 	const char*host,const char*service,const telnet_options*options,
 	char*numeric,size_t numeric_size

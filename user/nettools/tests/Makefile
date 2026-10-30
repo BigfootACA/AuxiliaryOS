@@ -1,0 +1,35 @@
+target-user-nettools-selftest += $(O)/user/nettools/tests/main.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/values.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/profile.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/supervisor.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-client.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/cli.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/applet.c.o
+
+target-user-nettools-selftest += $(O)/user/nettools/common.c.o
+target-user-nettools-selftest += $(O)/user/nettools/shared/time.c.o
+target-user-nettools-selftest += $(O)/user/nettools/shared/values.c.o
+target-user-nettools-selftest += $(O)/user/nettools/shared/snapshot.c.o
+target-user-nettools-selftest += $(O)/user/nettools/shared/atomic-file.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dhcpd/packet.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dhcpd/options.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dhcpd/client.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/link.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/connection.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/profile.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/policy.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/supervisor.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
+target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so
+
+target-flags-user-nettools-tests += -I$(TOPDIR)/user/nettools \
+	-I$(TOPDIR)/user/nettools/dhcpd -I$(TOPDIR)/user/nettools/netd \
+	-I$(TOPDIR)/user/nettools/netctl \
+	-I$(TOPDIR)/libs/cjson/upstream
+
+$(O)/user/nettools-selftest.elf: $(target-user-nettools-selftest)
+target-user += $(O)/user/nettools-selftest.stripped.elf

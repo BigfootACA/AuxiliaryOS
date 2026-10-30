@@ -70,6 +70,9 @@ extern cgroup cgroup_root;
 // woken whenever any group's events change, see cgroup_events_wait in core.c
 extern wait_queue cgroup_events_wait;
 
+// ipcbus.c: tell subscribers that some group's population changed
+extern void cgroup_ipcbus_events(void);
+
 // core.c
 extern cgroup*cgroup_get_locked(cgroup*cg);
 extern void cgroup_put(cgroup*cg);

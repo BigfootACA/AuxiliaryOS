@@ -12,7 +12,6 @@ target-user-ktools += $(O)/user/libcjson.so
 ifeq ($(CONFIG_MODULES),y)
 target-user-ktools += $(O)/user/ktools/modules.c.o
 endif
-target-user-ktools += $(O)/user/ktools/bluetoothctl.c.o
 target-user-ktools += $(O)/user/ktools/sysfs-common.c.o
 target-user-ktools += $(O)/user/ktools/ipcbus-common.c.o
 target-user-ktools += $(O)/user/ktools/kexec.c.o
@@ -61,7 +60,6 @@ target-user-ktools += $(O)/user/ktools/usbhid-stream.c.o
 target-user-ktools += $(O)/user/ktools/usbreset.c.o
 target-user-ktools += $(O)/user/ktools/sensors.c.o
 target-user-ktools += $(O)/user/ktools/thermal.c.o
-target-user-ktools += $(O)/user/ktools/rfkill.c.o
 target-user-ktools += $(O)/user/ktools/upower.c.o
 target-user-ktools += $(O)/user/ktools/brightnessctl.c.o
 target-user-ktools += $(O)/user/ktools/cpupower.c.o

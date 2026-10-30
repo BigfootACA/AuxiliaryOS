@@ -4,14 +4,14 @@
 #include<string.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<limits.h>
 #include<errno.h>
 #include<unistd.h>
 #include<time.h>
-#include<sys/wait.h>
 #include<ipcbus.h>
 
 static const char*path="/kernel/wireless/wlan0";
-static bool scanned,associated,leased,bad;
+static bool scanned,associated,bad;
 static bool connected,rejected,disconnected;
 static uint64_t sequence;
 static unsigned checks;
@@ -39,17 +39,13 @@ static void on_event(int bus,int sub,const ipcbus_message*msg,void*priv){
 	if(!strcmp(type,"Disconnected"))disconnected=true;
 }
 
-static void on_dhcp(int bus,int sub,const ipcbus_message*msg,void*priv){
-	(void)bus;(void)sub;(void)priv;
-	const char*state=ipcbus_view_string(ipcbus_view_get(msg->value,"state"),NULL);
-	const char*iface=ipcbus_view_string(ipcbus_view_get(msg->value,"interface"),NULL);
-	if(state&&iface&&!strcmp(state,"bound")&&!strcmp(iface,"wlan0"))leased=true;
-}
-
 static bool wait_event(int bus,bool*ready){
 	uint64_t deadline=now_ms()+5000;
-	while(!*ready&&!bad&&now_ms()<deadline)
-		if(ipcbus_poll(bus,100)<0)return false;
+	while(!*ready&&!bad&&now_ms()<deadline){
+		uint64_t left=deadline-now_ms();
+		if(ipcbus_poll(bus,left>INT_MAX?INT_MAX:(int)left)<0&&
+		   errno!=EINTR)return false;
+	}
 	return *ready&&!bad;
 }
 
@@ -62,19 +58,6 @@ static int call_at(int bus,const char*obj,const char*method,ipcbus_value*args){
 }
 
 static int call(int bus,const char*method,ipcbus_value*args){return call_at(bus,path,method,args);}
-
-static bool run_ping(void){
-	int status;
-	pid_t pid=fork();
-	if(pid<0)return false;
-	if(!pid){
-		char*const args[]={"ping","-c","1","-W","2","-I","wlan0","10.77.0.1",NULL};
-		execv("/usr/bin/ping",args);
-		_exit(127);
-	}
-	while(waitpid(pid,&status,0)<0)if(errno!=EINTR)return false;
-	return WIFEXITED(status)&&!WEXITSTATUS(status);
-}
 
 static int connect_test(int argc,char**argv){
 	const char*security="open",*password="password";
@@ -91,12 +74,11 @@ static int connect_test(int argc,char**argv){
 		else if(strcmp(argv[i],"--open"))return 2;
 	}
 	int bus=-1,result=1;
-	ipcbus_value*args=NULL,*dhcp=NULL;
+	ipcbus_value*args=NULL;
 	ipcbus_result res={0};
 	bool have_res=false;
 	CHECK((bus=ipcbus_create())>=0);
 	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
-	CHECK(ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp,NULL)>=0);
 	CHECK((args=ipcbus_value_map()));
 	ipcbus_value_set(args,"ssid",ipcbus_value_blob("aux-hwsim",9));
 	ipcbus_value_set(args,"security",ipcbus_value_string(security));
@@ -119,7 +101,6 @@ static int connect_test(int argc,char**argv){
 	ipcbus_destroy(bus);
 	CHECK((bus=ipcbus_create())>=0);
 	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
-	CHECK(ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp,NULL)>=0);
 	uint64_t deadline=now_ms()+15000;
 	while(!connected&&!rejected&&now_ms()<deadline){
 		CHECK(!ipcbus_read_property(bus,path,"State",&res));have_res=true;
@@ -128,7 +109,11 @@ static int connect_test(int argc,char**argv){
 		if(state&&!strcmp(state,"connected"))connected=true;
 		if(ipcbus_view_int(ipcbus_view_get(res.value,"error"),&error)&&error)rejected=true;
 		ipcbus_result_release(bus,&res);have_res=false;
-		if(!connected&&!rejected)CHECK(ipcbus_poll(bus,100)>=0);
+		if(!connected&&!rejected){
+			uint64_t left=deadline-now_ms();
+			CHECK(ipcbus_poll(bus,left>INT_MAX?INT_MAX:(int)left)>=0||
+				errno==EINTR);
+		}
 	}
 	if(reject){
 		CHECK(rejected&&!connected);
@@ -139,12 +124,7 @@ static int connect_test(int argc,char**argv){
 		result=0;goto out;
 	}
 	CHECK(connected&&!rejected);
-	CHECK((dhcp=ipcbus_value_map()));
-	ipcbus_value_set(dhcp,"interface",ipcbus_value_string("wlan0"));
-	CHECK(!call_at(bus,"/kernel/network","DhcpStart",dhcp));
-	CHECK(wait_event(bus,&leased));
-	CHECK(run_ping());
-	printf("RSN %s: kernel authentication, DHCP and ping passed\n",security);
+	printf("RSN %s: kernel authentication passed\n",security);
 	if(!strcmp(security,"sae")){
 		CHECK(wait_event(bus,&disconnected));
 		printf("RSN sae: authenticated BIP disconnect received\n");
@@ -158,10 +138,9 @@ static int connect_test(int argc,char**argv){
 out:
 	if(have_res)ipcbus_result_release(bus,&res);
 	if(bus>=0){
-		if(dhcp)call_at(bus,"/kernel/network","DhcpStop",dhcp);
 		call(bus,"Disconnect",NULL);ipcbus_destroy(bus);
 	}
-	ipcbus_value_free(args);ipcbus_value_free(dhcp);
+	ipcbus_value_free(args);
 	printf("RSN control: %u checks, %u failures\n",checks,result);
 	return result;
 }
@@ -205,11 +184,11 @@ out:
 	return result;
 }
 
-int main(int argc,char**argv){
+int wifi_test_main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scan-results"))return scan_results();
 	if(argc>1)return connect_test(argc,argv);
 	int bus=-1,other=-1,result=1;
-	ipcbus_value*args=NULL,*dhcp=NULL;
+	ipcbus_value*args=NULL;
 	ipcbus_result res={0};
 	bool have_res=false;
 	ipcbus_shm_ref shared={.fd=-1};
@@ -219,7 +198,6 @@ int main(int argc,char**argv){
 	CHECK((bus=ipcbus_create())>=0);
 	CHECK((other=ipcbus_create())>=0);
 	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
-	CHECK(ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp,NULL)>=0);
 	CHECK(!call(bus,"Claim",NULL));
 	CHECK(call(other,"Claim",NULL)==EBUSY);
 	CHECK(!call(bus,"Scan",NULL));
@@ -252,12 +230,6 @@ int main(int argc,char**argv){
 	bool authorized=false;
 	CHECK(ipcbus_view_bool(ipcbus_view_get(res.value,"authorized"),&authorized)&&authorized);
 	ipcbus_result_release(bus,&res);have_res=false;
-	CHECK((dhcp=ipcbus_value_map()));
-	ipcbus_value_set(dhcp,"interface",ipcbus_value_string("wlan0"));
-	CHECK(!call_at(bus,"/kernel/network","DhcpStart",dhcp));
-	CHECK(wait_event(bus,&leased));
-	CHECK(run_ping());
-	CHECK(!call_at(bus,"/kernel/network","DhcpStop",dhcp));
 	CHECK(!call(bus,"Disconnect",NULL));
 	scanned=false;
 	CHECK(!call(bus,"Scan",NULL));
@@ -277,8 +249,6 @@ out:
 	if(shared.fd>=0)close(shared.fd);
 	ipcbus_value_free(args);
 	ipcbus_value_free(bss_args);
-	if(bus>=0&&dhcp)call_at(bus,"/kernel/network","DhcpStop",dhcp);
-	ipcbus_value_free(dhcp);
 	if(bus>=0)ipcbus_destroy(bus);
 	if(other>=0)ipcbus_destroy(other);
 	printf("wireless userspace: %u checks, %u failures\n",checks,result);

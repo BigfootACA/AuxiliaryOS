@@ -146,6 +146,7 @@ static void telnet_negotiate(
 	}
 }
 
+
 static void telnet_apply_subneg(telnet_parser*parser,int master){
 	if(parser->subneg_option==TELOPT_NAWS&&parser->subneg_length>=4){
 		struct winsize size={

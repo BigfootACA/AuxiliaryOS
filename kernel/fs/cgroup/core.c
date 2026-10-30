@@ -82,7 +82,10 @@ void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
 	seen->kills=kills_locked(cg);
 	seen->killing=killing_locked(cg);
 	spinlock_unlock(&cgroup_lock);
-	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(changed){
+		wait_queue_wake_all(&cgroup_events_wait);
+		cgroup_ipcbus_events();
+	}
 }
 
 /*
@@ -130,7 +133,10 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	cgroup_put(old);
 	cgroup_put(seen->cg);
 	seen->cg=NULL;
-	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(changed){
+		wait_queue_wake_all(&cgroup_events_wait);
+		cgroup_ipcbus_events();
+	}
 	(void)cgroup_cpuset_task_started(child);
 	if(kill&&child->tgid!=1)(void)signal_send(child,SIGKILL,SI_KERNEL,0);
 }
@@ -144,7 +150,10 @@ void cgroup_task_exit(task*t){
 		changed=account_locked(of_locked(t),-1);
 	}
 	spinlock_unlock(&cgroup_lock);
-	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(changed){
+		wait_queue_wake_all(&cgroup_events_wait);
+		cgroup_ipcbus_events();
+	}
 }
 
 void cgroup_task_release(task*t){
@@ -323,7 +332,10 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	}
 	free(old);
 	free(tasks);
-	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(changed){
+		wait_queue_wake_all(&cgroup_events_wait);
+		cgroup_ipcbus_events();
+	}
 	if(!r)(void)cgroup_cpuset_refresh(cg);
 	if(strays&&++tries<ATTACH_TRIES)goto again;
 	return r;
@@ -331,12 +343,16 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 
 int cgroup_signal(cgroup*cg,int sig){
 	task**tasks;
+	task*current=task_current();
 	size_t n;
 	int r;
 	if(sig<=0||sig>=NSIG)return EINVAL;
 	n=collect(0,false,cg,&tasks,&r);
+	for(size_t i=0;i<n&&!r;i++)
+		if(!signal_may_send(current,tasks[i],sig))r=EPERM;
 	for(size_t i=0;i<n;i++){
-		if(tasks[i]->tgid!=1)(void)signal_send(tasks[i],sig,SI_KERNEL,0);
+		if(!r&&tasks[i]->tgid!=1)
+			(void)signal_send(tasks[i],sig,SI_USER,0);
 		task_put(tasks[i]);
 	}
 	free(tasks);

@@ -70,6 +70,13 @@ LD             = ld.lld
 endif
 LINK          ?= linux
 LTO           ?= 1
+LTO_JOBS      ?= 8
+ifneq ($(shell test $(LTO_JOBS) -gt 0 2>/dev/null&&printf yes),yes)
+override LTO_JOBS := 8
+endif
+ifeq ($(shell test $(LTO_JOBS) -gt 8 2>/dev/null&&printf yes),yes)
+override LTO_JOBS := 8
+endif
 default-ldflags := $(LDFLAGS) -EL -z noexecstack
 default-cflags := $(CFLAGS) \
 	-std=gnu23 \
@@ -175,7 +182,7 @@ default-cflags += -O$(OPTIMIZE)
 default-cxxflags += -O$(OPTIMIZE)
 ifneq ($(OPTIMIZE),0)
 ifneq ($(LTO),0)
-default-ccflags += -flto
+default-ccflags += -flto=$(LTO_JOBS)
 endif
 endif
 else
@@ -188,7 +195,7 @@ cc-version := $(shell $(CC) --version 2>/dev/null | head -n1)
 build-options-value := \
 	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
 	CC=$(CC)|CC_VERSION=$(cc-version)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
-	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)| \
+	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)|LTO_JOBS=$(LTO_JOBS)| \
 	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 

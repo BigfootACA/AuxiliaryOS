@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
+#include"shared/network.h"
+#include<ipcbus-value.h>
 
 static void arp_help(void){
 	puts("Usage: arp [-an] [-i IFACE] [HOST]\n"
@@ -14,57 +16,93 @@ static void arp_help(void){
 	     "  -h, --help      display this help and exit");
 }
 
-static char *arp_next(char **at){
-	char *value;
-	while(*at&&**at&&isspace((unsigned char)**at))(*at)++;
-	if(!*at||!**at)return NULL;
-	value=*at;
-	while(**at&&!isspace((unsigned char)**at))(*at)++;
-	if(**at)*(*at)++=0;
-	return value;
+static const char*neighbour_hardware(cJSON*item,char*text,size_t size){
+	const char*hex=net_json_string(item,"hardware",NULL);
+	uint8_t mac[6];
+	if(!hex||strlen(hex)!=12)return NULL;
+	for(size_t i=0;i<6;i++){
+		unsigned value;
+		char digit[3]={hex[i*2],hex[i*2+1],0};
+		if(sscanf(digit,"%2x",&value)!=1)return NULL;
+		mac[i]=(uint8_t)value;
+	}
+	strlcpy(text,"00:00:00:00:00:00",size);
+	for(size_t i=0;i<6;i++)
+		snprintf(text+i*3,i==5?3:4,i==5?"%02x":"%02x:",mac[i]);
+	return text;
 }
 
 static int arp_show(const char *host_filter,const char *device_filter){
-	char *buffer,*line,*next;
-	size_t length;
-	buffer=malloc(16384);if(!buffer){net_perror("malloc");return 1;}
-	if(net_read_file("/proc/net/arp",buffer,16384,&length)<0){net_perror("/proc/net/arp");free(buffer);return 1;}
-	line=buffer;
-	while(line&&*line){
-		char *at=line,*host,*type,*flags,*hardware,*mask,*device;
-		next=strchr(line,'\n');if(next)*next++=0;
-		host=arp_next(&at);
-		if(!host||!strcmp(host,"IP address")){line=next;continue;}
-		type=arp_next(&at);flags=arp_next(&at);hardware=arp_next(&at);mask=arp_next(&at);device=arp_next(&at);
-		(void)type;(void)mask;
-		if(!type||!flags||!hardware||!device){line=next;continue;}
-		if((host_filter&&strcmp(host_filter,host))||
-		   (device_filter&&strcmp(device_filter,device))){line=next;continue;}
-		printf("? (%s) at %s [%s] on %s\n",host,hardware,flags,device);
-		line=next;
+	cJSON*root=NULL;
+	int bus=ipcbus_create(),r;
+	if(bus<0)return 1;
+	if((r=net_tool_snapshot(bus,&root))){errno=r;net_perror("arp");ipcbus_destroy(bus);return 1;}
+	for(cJSON*link=cJSON_GetObjectItemCaseSensitive(root,"links")->child;
+	    link;link=link->next){
+		const char*name=net_json_string(link,"name","");
+		cJSON*neighbours=cJSON_GetObjectItemCaseSensitive(link,"neighbours");
+		if(device_filter&&strcmp(device_filter,name))continue;
+		for(cJSON*item=neighbours?neighbours->child:NULL;item;item=item->next){
+			const char*host=net_json_string(item,"address",NULL);
+			char hardware[18];
+			const char*mac=neighbour_hardware(item,hardware,sizeof(hardware));
+			bool permanent=net_json_bool(item,"permanent",false);
+			if(!host||net_json_int(item,"family",0,0,6)!=4)continue;
+			if(host_filter&&strcmp(host_filter,host))continue;
+			printf("? (%s) at %s [%s] on %s\n",host,mac?: "-",
+				permanent?"PERM":"COM",name);
+		}
 	}
-	free(buffer);
+	cJSON_Delete(root);
+	ipcbus_destroy(bus);
 	return 0;
 }
 
-static int arp_modify(int fd,bool deleting,const char *host,const char *hardware,const char *device,bool permanent,bool publish){
-	struct arpreq request={0};
-	uint32_t address;
+static int neighbour_call(int bus,cJSON*link,const char*method,
+	const char*host,const char*hardware,bool permanent){
+	char path[NETD_PATH_MAX];
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={0};
 	uint8_t mac[6];
-	struct sockaddr_in in={.sin_family=AF_INET};
-	if(!host||net_parse_ipv4(host,&address)<0){net_error("invalid host '%s'",host?:"");return 2;}
-	in.sin_addr.s_addr=address;memcpy(&request.arp_pa,&in,sizeof(in));
-	if(device)strlcpy(request.arp_dev,device,sizeof(request.arp_dev));
-	if(deleting){
-		if(!device)request.arp_dev[0]=0;
-		if(ioctl(fd,SIOCDARP,&request)<0){net_perror("arp delete");return 1;}
-		return 0;
+	int r;
+	if(!args)return -1;
+	ipcbus_value_set(args,"family",ipcbus_value_int(4));
+	ipcbus_value_set(args,"address",ipcbus_value_string(host));
+	if(hardware){
+		if(net_parse_mac(hardware,mac)<0){ipcbus_value_free(args);errno=EINVAL;return -1;}
+		ipcbus_value_set(args,"hardware",ipcbus_value_blob(mac,sizeof(mac)));
+		ipcbus_value_set(args,"permanent",ipcbus_value_bool(permanent));
 	}
-	if(!hardware||net_parse_mac(hardware,mac)<0){net_error("invalid hardware address");return 2;}
-	request.arp_ha.sa_family=ARPHRD_ETHER;memcpy(request.arp_ha.sa_data,mac,6);
-	request.arp_flags=ATF_COM|(permanent?ATF_PERM:0)|(publish?ATF_PUBL:0);
-	if(ioctl(fd,SIOCSARP,&request)<0){net_perror("arp set");return 1;}
-	return 0;
+	snprintf(path,sizeof(path),NETD_BUS_PATH "/Links/%s",
+		net_json_string(link,"id",""));
+	if(ipcbus_call_method(bus,path,method,args,&result)<0)r=-1;
+	else if(result.status){errno=result.status<0?-result.status:result.status;r=-1;}
+	else r=0;
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	return r;
+}
+
+static int arp_modify(bool deleting,const char *host,const char *hardware,
+	const char *device,bool permanent){
+	cJSON*root=NULL,*link;
+	int bus=ipcbus_create(),r;
+	if(bus<0)return 1;
+	if(!host||net_parse_ipv4(host,(uint32_t[1]){0})<0){
+		net_error("invalid host '%s'",host?: "");ipcbus_destroy(bus);return 2;
+	}
+	if(!deleting&&(!hardware||net_parse_mac(hardware,(uint8_t[6]){0})<0)){
+		net_error("invalid hardware address");ipcbus_destroy(bus);return 2;
+	}
+	if((r=net_tool_find_link(bus,device,&root,&link))){
+		errno=r;net_perror(device?: "arp");ipcbus_destroy(bus);return 1;
+	}
+	r=neighbour_call(bus,link,deleting?"DeleteNeighbour":"SetNeighbour",
+		host,hardware,permanent);
+	if(r<0)net_perror(deleting?"arp delete":"arp set");
+	cJSON_Delete(root);
+	ipcbus_destroy(bus);
+	return r<0?1:0;
 }
 
 int arp_main(int argc,char **argv){
@@ -74,21 +112,30 @@ int arp_main(int argc,char **argv){
 		{"set",no_argument,NULL,'s'},{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	int option,fd;bool all=false,deleting=false,setting=false,numeric=false,permanent=false,publish=false;
+	int option;bool all=false,deleting=false,setting=false,numeric=false;
+	bool permanent=false;
 	const char *device=NULL,*host=NULL,*hardware=NULL;
 	net_reset_getopt();
 	while((option=getopt_long(argc,argv,"adi:nsh",options,NULL))!=-1){
-		switch(option){case 'a':all=true;break;case 'd':deleting=true;break;case 'i':device=optarg;break;case 'n':numeric=true;break;case 's':setting=true;break;case 'h':arp_help();return 0;default:arp_help();return 2;}
+		switch(option){
+			case 'a':all=true;break;case 'd':deleting=true;break;
+			case 'i':device=optarg;break;case 'n':numeric=true;break;
+			case 's':setting=true;break;case 'h':arp_help();return 0;
+			default:arp_help();return 2;
+		}
 	}
-	(void)numeric;
+	(void)all;(void)numeric;
 	if(optind<argc)host=argv[optind++];
 	if(setting){
 		if(optind>=argc){net_error("missing hardware address");return 2;}
 		hardware=argv[optind++];
-		while(optind<argc){if(!strcmp(argv[optind],"perm")){permanent=true;optind++;}else if(!strcmp(argv[optind],"pub")){publish=true;optind++;}else if(!strcmp(argv[optind],"temp")){optind++;}else{net_error("unknown argument '%s'",argv[optind]);return 2;}}
+		while(optind<argc){
+			if(!strcmp(argv[optind],"perm")){permanent=true;optind++;}
+			else if(!strcmp(argv[optind],"pub")||
+				!strcmp(argv[optind],"temp"))optind++;
+			else{net_error("unknown argument '%s'",argv[optind]);return 2;}
+		}
 	}else if(optind<argc){net_error("unexpected argument '%s'",argv[optind]);return 2;}
-	fd=net_open_admin();if(fd<0){net_perror("socket");return 1;}
-	if(setting||deleting){int r=arp_modify(fd,deleting,host,hardware,device,permanent,publish);close(fd);return r;}
-	(void)all;
-	{int r=arp_show(host,device);close(fd);return r;}
+	if(setting||deleting)return arp_modify(deleting,host,hardware,device,permanent);
+	return arp_show(host,device);
 }

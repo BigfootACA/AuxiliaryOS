@@ -318,6 +318,7 @@ static int whois_query_once(
 	return status;
 }
 
+
 static int whois_query(
 	const char*initial_host,uint16_t initial_port,const char*object,
 	int family,uint32_t timeout_ms,bool recurse,bool display_redirects,bool verbose

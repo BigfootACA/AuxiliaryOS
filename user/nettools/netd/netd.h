@@ -1,0 +1,255 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef NETD_H
+#define NETD_H
+
+#include<signal.h>
+#include<net/if.h>
+#include<sys/types.h>
+#include"../shared/network.h"
+
+typedef struct netd netd;
+
+typedef struct netd_kernel{
+	unsigned ifindex;
+	unsigned incarnation;
+}netd_kernel;
+
+typedef struct netd_link{
+	netd*netd;
+	char id[NETD_ID_MAX];
+	char name[IFNAMSIZ];
+	char kind[24];
+	netd_kernel kernel;
+	uint8_t hardware[32];
+	size_t hardware_len;
+	bool present;
+	bool managed;
+	bool inhibited;
+	bool admin_up;
+	bool carrier;
+	unsigned mtu;
+	uint64_t rx_bytes;
+	uint64_t tx_bytes;
+	cJSON*addresses;
+	cJSON*routes;
+	cJSON*neighbours;
+	cJSON*ra_dns;
+	char connection[NETD_ID_MAX];
+	int info_prop,state_prop,events;
+	int set_link,neighbours_call,set_neighbour,delete_neighbour;
+}netd_link;
+
+typedef struct netd_profile{
+	char id[NETD_ID_MAX];
+	char name[NETD_NAME_MAX];
+	char type[16];
+	bool autoconnect;
+	int priority;
+	cJSON*value;
+	int summary_prop,events;
+}netd_profile;
+
+typedef struct netd_connection{
+	netd*netd;
+	char id[NETD_ID_MAX];
+	char profile[NETD_ID_MAX];
+	char link[NETD_ID_MAX];
+	char state[24];
+	char stage[24];
+	char reason[64];
+	bool default4;
+	bool default6;
+	bool eligible4;
+	bool eligible6;
+	bool autoconnect;
+	bool configured;
+	bool kernel_applied;
+	bool link_configured;
+	bool ipv6_configured;
+	bool dhcp_started;
+	unsigned references;
+	uint64_t started_ms;
+	char last_error[128];
+	char operation[NETD_PATH_MAX];
+	int operation_prop;
+	cJSON*lease;
+	uint64_t lease_expire_ms;
+	uint64_t lease_applied_ms;
+	uint64_t lease_applied_hash;
+	int state_prop,events;
+}netd_connection;
+
+typedef struct netd_child{
+	pid_t pid;
+	uint64_t bus;
+	uint64_t generation;
+	uint64_t exit_deadline;
+	uint64_t heartbeat_ms;
+	uint64_t restart_deadline;
+	uint64_t spawn_deadline;
+	uint64_t ready_since;
+	uint64_t window_start;
+	uint64_t kill_deadline;
+	uint64_t config_generation;
+	char state[24];
+	char epoch[NETD_EPOCH_MAX];
+	unsigned restart_count;
+	unsigned window_crashes;
+	int last_exit;
+	int last_signal;
+	char last_error[128];
+	int state_prop,events;
+	int hello,ready,heartbeat,report;
+	bool configured;
+	bool stop_requested;
+	bool restart_requested;
+	bool terminating;
+}netd_child;
+
+struct netd{
+	int bus;
+	int epoll;
+	int signal_fd;
+	int timer_fd;
+	int startup_fd;
+	volatile sig_atomic_t stop;
+	char epoch[NETD_EPOCH_MAX];
+	uint64_t generation;
+	uint64_t config_revision;
+	cJSON*config;
+	cJSON*operations;
+	bool config_valid;
+	bool ready;
+	bool degraded;
+	bool online4;
+	bool online6;
+	bool dns_ready;
+	bool dns_backed_up;
+	bool dns_written;
+	char dns_text[4096];
+	char last_error[128];
+	netd_kernel owner_saved;
+	netd_kernel owner;
+	char owner_id[NETD_ID_MAX];
+	netd_link links[NETD_MAX_LINKS];
+	size_t nlinks;
+	netd_profile profiles[NETD_MAX_PROFILES];
+	size_t nprofiles;
+	netd_connection connections[NETD_MAX_CONNECTIONS];
+	size_t nconnections;
+	unsigned next_connection;
+	unsigned next_operation;
+	netd_child dhcpd;
+	int root_events,dhcp_events,dhcp_sub,kernel_sub;
+	int version_prop,epoch_prop,generation_prop,state_prop,cap_prop;
+	int links_items,links_events,profiles_items,profiles_events;
+	int connections_items,connections_events,operations_items;
+	int dhcp_state;
+	uint64_t resnapshot_deadline;
+};
+
+extern void netd_generation(netd*n);
+extern void netd_event(netd*n,const char*kind,const char*path,
+	const char*operation,const char*error);
+extern int netd_publish_state(netd*n);
+extern int netd_publish_links(netd*n);
+extern int netd_publish_profiles(netd*n);
+extern int netd_publish_connections(netd*n);
+extern int netd_publish_network(netd*n);
+extern cJSON*netd_root_state_json(netd*n);
+extern cJSON*netd_link_state_json(netd*n,netd_link*link);
+extern cJSON*netd_connection_state_json(netd*n,netd_connection*connection);
+extern cJSON*netd_profile_summary_json(netd*n,netd_profile*profile);
+extern netd_link*netd_link_find(netd*n,const char*id);
+extern netd_link*netd_link_find_kernel(netd*n,unsigned ifindex,
+	unsigned incarnation);
+extern netd_connection*netd_connection_find(netd*n,const char*id);
+extern netd_connection*netd_connection_by_link(netd*n,const char*link);
+extern netd_profile*netd_profile_find(netd*n,const char*id);
+extern cJSON*netd_profile_for_link(netd*n,netd_link*link);
+extern int netd_link_create_objects(netd*n,netd_link*link);
+extern int netd_profile_create_objects(netd*n,netd_profile*profile);
+extern int netd_connection_create_objects(netd*n,netd_connection*connection);
+extern int netd_snapshot(netd*n);
+extern int netd_reconcile(netd*n);
+extern int netd_apply_connection(netd*n,netd_connection*connection);
+extern int netd_manual_connection(netd*n,netd_link*link,cJSON*network,
+	char*operation,size_t size);
+extern int netd_withdraw_connection(netd*n,netd_connection*connection);
+extern int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
+	bool automatic,char*operation,size_t size);
+extern int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
+	char*operation,size_t size);
+extern bool netd_network_covers(const cJSON*existing,const cJSON*requested);
+extern int netd_operation(netd*n,const char*connection,const char*state,
+	char*path,size_t size);
+extern int netd_operation_finish(netd*n,netd_connection*connection,
+	const char*state,const char*error);
+extern void netd_profiles_reload(netd*n);
+
+extern int netd_config_load(netd*n);
+extern int netd_config_default(cJSON**out);
+extern int netd_config_validate(netd*n,cJSON*value,char*error,size_t size);
+extern int netd_config_commit(netd*n,cJSON*value,bool persist,char*error,
+	size_t size);
+extern int netd_profile_add(netd*n,const cJSON*value,bool persist,int expected,
+	cJSON**result,char*error,size_t size);
+extern int netd_profile_update(netd*n,const char*id,const cJSON*value,
+	int expected,bool apply,char*error,size_t size);
+extern int netd_profile_delete(netd*n,const char*id,int expected,
+	bool disconnect,char*error,size_t size);
+extern int netd_policy_set(netd*n,const cJSON*value,int expected,char*error,
+	size_t size);
+extern int netd_dns_write(netd*n);
+extern void netd_dns_restore(netd*n);
+extern int netd_route_policy(netd*n);
+extern cJSON*netd_connection_dns(netd*n,netd_connection*connection);
+
+extern int netd_dhcp_start(netd*n);
+extern int netd_dhcp_stop(netd*n,bool release);
+extern int netd_dhcp_restart(netd*n);
+extern int netd_dhcp_configure(netd*n);
+extern int netd_dhcp_start_client(netd*n,netd_connection*connection);
+extern int netd_dhcp_stop_client(netd*n,netd_connection*connection,bool release);
+extern int netd_dhcp_renew_client(netd*n,netd_connection*connection);
+extern int netd_dhcp_handle_event(netd*n,ipcbus_view event);
+extern int netd_supervisor_init(netd*n);
+extern int netd_supervisor_poll(netd*n,int timeout_ms);
+extern int netd_supervisor_signal(netd*n);
+extern void netd_child_exited(netd*n,int status);
+
+extern int netd_bus_init(netd*n);
+extern int netd_call_reply(ipcbus_call*call,const cJSON*value);
+extern int netd_call_view(ipcbus_call*call,ipcbus_view value);
+extern int netd_call_error(ipcbus_call*call,int error,const char*message);
+extern bool netd_admin(const ipcbus_message*msg);
+extern int netd_method_snapshot(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_link_method(netd*n,netd_link*link,const char*name,
+	ipcbus_call*call,const ipcbus_message*msg);
+extern int netd_connection_method(netd*n,netd_connection*connection,
+	const char*name,ipcbus_call*call,const ipcbus_message*msg);
+extern int netd_method_profile(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_EditLink(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_CreateLink(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_DeleteLink(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_SetMaster(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_LinkFdb(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_RouteGet(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_RfkillList(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_method_SetRfkill(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+extern int netd_main(int argc,char**argv);
+extern int netctl_main(int argc,char**argv);
+
+#endif

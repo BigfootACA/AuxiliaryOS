@@ -1,0 +1,785 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<arpa/inet.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<ipcbus-value.h>
+#include"../nettools.h"
+#include"netd.h"
+
+static bool json_has(const cJSON*array,const cJSON*value){
+	if(!array||!cJSON_IsArray(array)||!value)return false;
+	for(const cJSON*item=array->child;item;item=item->next){
+		char*left=net_json_print(item,NULL),*right=net_json_print(value,NULL);
+		bool same=left&&right&&!strcmp(left,right);
+		free(left);free(right);
+		if(same)return true;
+	}
+	return false;
+}
+
+/*
+ * Whether the network a connection already applies satisfies everything
+ * another profile asks for. A profile that asks only for a subset, for
+ * example an address another profile added, shares that connection instead
+ * of replacing it.
+ */
+bool netd_network_covers(const cJSON*existing,const cJSON*requested){
+	static const char*const scalar_keys[]={"up","mtu","mac"};
+	const cJSON*addresses,*routes,*dhcp,*dns,*dns_servers,*dns_search;
+	if(!existing||!requested)return false;
+	for(size_t i=0;i<ARRAY_SIZE(scalar_keys);i++){
+		const cJSON*value=cJSON_GetObjectItemCaseSensitive(requested,
+			scalar_keys[i]);
+		if(!value)continue;
+		if(!cJSON_Compare(value,cJSON_GetObjectItemCaseSensitive(existing,
+			scalar_keys[i]),true))return false;
+	}
+	if((addresses=cJSON_GetObjectItemCaseSensitive(requested,"addresses")))
+		for(const cJSON*item=addresses->child;item;item=item->next)
+			if(!json_has(cJSON_GetObjectItemCaseSensitive(existing,
+				"addresses"),item))return false;
+	if((routes=cJSON_GetObjectItemCaseSensitive(requested,"routes")))
+		for(const cJSON*item=routes->child;item;item=item->next)
+			if(!json_has(cJSON_GetObjectItemCaseSensitive(existing,
+				"routes"),item))return false;
+	if((dhcp=cJSON_GetObjectItemCaseSensitive(requested,"dhcp"))&&
+	   cJSON_IsTrue(dhcp)&&
+	   !net_json_bool(existing,"dhcp",false))return false;
+	dns=cJSON_GetObjectItemCaseSensitive(requested,"dns");
+	if(dns){
+		dns_servers=cJSON_GetObjectItemCaseSensitive(dns,"servers");
+		dns_search=cJSON_GetObjectItemCaseSensitive(dns,"search");
+		for(const cJSON*item=dns_servers?dns_servers->child:NULL;item;
+			item=item->next)
+			if(!json_has(cJSON_GetObjectItemCaseSensitive(
+				cJSON_GetObjectItemCaseSensitive(existing,"dns"),
+				"servers"),item))return false;
+		for(const cJSON*item=dns_search?dns_search->child:NULL;item;
+			item=item->next)
+			if(!json_has(cJSON_GetObjectItemCaseSensitive(
+				cJSON_GetObjectItemCaseSensitive(existing,"dns"),
+				"search"),item))return false;
+	}
+	return true;
+}
+
+static unsigned type_metric(netd*n,const char*type){
+	cJSON*policy=cJSON_GetObjectItemCaseSensitive(n->config,"policy");
+	if(!strcmp(type,"wifi"))return (unsigned)net_json_int(policy,"wifi_metric",600,0,32766);
+	if(!strcmp(type,"cellular")||!strcmp(type,"ppp"))
+		return (unsigned)net_json_int(policy,"cellular_metric",700,0,32766);
+	return (unsigned)net_json_int(policy,"wired_metric",100,0,32766);
+}
+
+static int kernel_generation(netd*n,uint64_t*out){
+	ipcbus_result result={0};
+	int64_t value;
+	int r;
+	if(ipcbus_read_property(n->bus,NETD_KERNEL_BUS,"Generation",&result)<0)
+		return errno;
+	r=result.status<0?-result.status:
+		ipcbus_view_int(result.value,&value)&&value>0?0:EINVAL;
+	if(!r)*out=(uint64_t)value;
+	ipcbus_result_release(n->bus,&result);
+	return r;
+}
+
+static void kernel_object(ipcbus_writer*w,netd_link*link){
+	ipcbus_write_key(w,"kernel");
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"ifindex");
+	ipcbus_write_int(w,link->kernel.ifindex);
+	ipcbus_write_key(w,"incarnation");
+	ipcbus_write_int(w,link->kernel.incarnation);
+	ipcbus_write_map_end(w);
+}
+
+static int call_link(netd*n,netd_link*link,const char*name,
+	ipcbus_writer*w,ipcbus_value**result){
+	char path[NETD_PATH_MAX];
+	snprintf(path,sizeof(path),NETD_KERNEL_BUS"/Links/%s",link->id);
+	return net_bus_call_writer(n->bus,path,name,w,result);
+}
+
+static int set_link(netd*n,netd_link*link,cJSON*network){
+	ipcbus_writer w;
+	uint8_t mac[6];
+	const char*mac_text=net_json_string(network,"mac",NULL);
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"up");
+	ipcbus_write_bool(&w,net_json_bool(network,"up",true));
+	if(cJSON_GetObjectItemCaseSensitive(network,"mtu")){
+		ipcbus_write_key(&w,"mtu");
+		ipcbus_write_int(&w,net_json_int(network,"mtu",link->mtu,68,65535));
+	}
+	if(mac_text&&!net_parse_hardware(mac_text,mac,sizeof(mac))){
+		ipcbus_write_key(&w,"mac");
+		ipcbus_write_blob(&w,mac,6);
+	}
+	ipcbus_write_map_end(&w);
+	r=call_link(n,link,"SetLink",&w,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int set_ipv6(netd*n,netd_link*link,cJSON*network){
+	static const char*const defaults_key[]={"autoconf","accept_ra","required"};
+	cJSON*ipv6=cJSON_GetObjectItemCaseSensitive(network,"ipv6");
+	ipcbus_writer w;
+	int r;
+	(void)defaults_key;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"accept_ra");
+	ipcbus_write_bool(&w,ipv6?net_json_bool(ipv6,"accept_ra",true):true);
+	ipcbus_write_key(&w,"autoconf");
+	ipcbus_write_bool(&w,ipv6?net_json_bool(ipv6,"autoconf",true):true);
+	ipcbus_write_key(&w,"accept_ra_default");
+	ipcbus_write_bool(&w,!net_json_bool(network,"never_default",false));
+	ipcbus_write_key(&w,"default_metric");
+	ipcbus_write_int(&w,net_json_int(network,"metric",1280,0,32766));
+	ipcbus_write_map_end(&w);
+	r=call_link(n,link,"SetIpv6",&w,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int split_cidr(const char*text,char*address,size_t size,unsigned*prefix,
+	int*family){
+	const char*slash=strchr(text,'/');
+	char*end;
+	unsigned long value;
+	if(!slash||(size_t)(slash-text)>=size)return EINVAL;
+	memcpy(address,text,(size_t)(slash-text));
+	address[slash-text]=0;
+	value=strtoul(slash+1,&end,10);
+	if(*end)return EINVAL;
+	*family=strchr(address,':')?6:4;
+	if(value>(*family==4?32U:128U))return EINVAL;
+	*prefix=(unsigned)value;
+	return 0;
+}
+
+static int write_address(ipcbus_writer*w,const char*text,uint64_t valid){
+	char address[64];
+	unsigned prefix;
+	int family;
+	if(split_cidr(text,address,sizeof(address),&prefix,&family))return EINVAL;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"family");ipcbus_write_int(w,family);
+	ipcbus_write_key(w,"address");ipcbus_write_string(w,address);
+	ipcbus_write_key(w,"prefix");ipcbus_write_int(w,prefix);
+	if(valid){ipcbus_write_key(w,"valid_until_ms");ipcbus_write_int(w,valid);}
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int write_route(ipcbus_writer*w,const char*destination,
+	const char*gateway,int metric,uint64_t valid){
+	char text[64];
+	int family;
+	if(!strcmp(destination,"default")){
+		if(!gateway)return EINVAL;
+		family=strchr(gateway,':')?6:4;
+		strlcpy(text,family==6?"::/0":"0.0.0.0/0",sizeof(text));
+	}else{
+		family=strchr(destination,':')?6:4;
+		strlcpy(text,destination,sizeof(text));
+	}
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"family");ipcbus_write_int(w,family);
+	ipcbus_write_key(w,"destination");ipcbus_write_string(w,text);
+	if(gateway){ipcbus_write_key(w,"gateway");ipcbus_write_string(w,gateway);}
+	ipcbus_write_key(w,"metric");ipcbus_write_int(w,metric);
+	if(valid){ipcbus_write_key(w,"valid_until_ms");ipcbus_write_int(w,valid);}
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static uint64_t lease_valid(netd_connection*c){
+	if(c->lease&&net_json_bool(c->lease,"infinite",false))return 0;
+	return c->lease_expire_ms;
+}
+
+static uint64_t json_hash(const cJSON*value){
+	char*text=net_json_print(value,NULL);
+	uint64_t hash=1469598103934665603ULL;
+	if(!text)return 0;
+	for(const unsigned char*at=(const unsigned char*)text;*at;at++){
+		hash^=*at;
+		hash*=1099511628211ULL;
+	}
+	free(text);
+	return hash;
+}
+
+static int apply_once(netd*n,netd_connection*connection,netd_link*link,
+	cJSON*profile_value,uint64_t generation){
+	cJSON*network=cJSON_GetObjectItemCaseSensitive(profile_value,"network");
+	cJSON*addresses=cJSON_GetObjectItemCaseSensitive(network,"addresses");
+	cJSON*routes=cJSON_GetObjectItemCaseSensitive(network,"routes");
+	cJSON*lease=connection->lease;
+	cJSON*lease_routes=lease?cJSON_GetObjectItemCaseSensitive(lease,"routes"):NULL;
+	netd_profile*profile=netd_profile_find(n,connection->profile);
+	ipcbus_writer w;
+	int metric=net_json_int(network,"metric",
+		(int)type_metric(n,profile?profile->type:"wired"),0,32766);
+	int r=0;
+	uint64_t valid=lease_valid(connection);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"owner");ipcbus_write_string(&w,n->owner_id);
+	ipcbus_write_key(&w,"expected_generation");
+	ipcbus_write_int(&w,generation);
+	ipcbus_write_key(&w,"addresses");ipcbus_write_array_begin(&w);
+	if(lease){
+		const char*address=net_json_string(lease,"address","");
+		char cidr[80];
+		int prefix=net_json_int(lease,"prefix",32,0,128);
+		snprintf(cidr,sizeof(cidr),"%s/%d",address,prefix);
+		if(write_address(&w,cidr,valid))r=EINVAL;
+	}
+	for(cJSON*item=addresses?addresses->child:NULL;item&&!r;
+	    item=item->next)
+		if(cJSON_IsString(item)&&write_address(&w,item->valuestring,0))r=EINVAL;
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"routes");ipcbus_write_array_begin(&w);
+	for(cJSON*item=routes?routes->child:NULL;item&&!r;item=item->next)
+		if(cJSON_IsObject(item))r=write_route(&w,
+			net_json_string(item,"destination","default"),
+			net_json_string(item,"gateway",NULL),
+			net_json_int(item,"metric",metric,0,32766),0);
+	if(lease&&!net_json_bool(network,"never_default",false)){
+		cJSON*routers=cJSON_GetObjectItemCaseSensitive(lease,"routers");
+		if(cJSON_IsArray(routers)&&routers->child)
+			r=write_route(&w,"default",routers->child->valuestring,metric,
+				valid);
+	}
+	for(cJSON*item=lease_routes?lease_routes->child:NULL;item&&!r;
+	    item=item->next)
+		if(cJSON_IsObject(item)){
+			const char*destination=net_json_string(item,"destination",
+				"default");
+			if(!strcmp(destination,"default")&&
+			   net_json_bool(network,"never_default",false))continue;
+			r=write_route(&w,destination,
+				net_json_string(item,"gateway",NULL),
+				net_json_int(item,"metric",metric,0,32766),valid);
+		}
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!r)r=call_link(n,link,"Apply",&w,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int apply_connection(netd*n,netd_connection*connection,netd_link*link,
+	cJSON*profile){
+	uint64_t generation;
+	int r,i;
+	for(i=0;i<2;i++){
+		if((r=kernel_generation(n,&generation)))return r;
+		r=apply_once(n,connection,link,profile,generation);
+		if(r!=ESTALE)return r;
+	}
+	return r;
+}
+
+static int write_address_spec(ipcbus_writer*w,const cJSON*item){
+	const char*address=net_json_string(item,"address",NULL);
+	int family=net_json_int(item,"family",0,4,6);
+	int prefix=net_json_int(item,"prefix",-1,0,family==4?32:128);
+	int64_t preferred=net_json_i64(item,"preferred_until_ms",0,0,INT64_MAX);
+	int64_t valid=net_json_i64(item,"valid_until_ms",0,0,INT64_MAX);
+	if(!cJSON_IsObject(item)||!address||!family||prefix<0)return EINVAL;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"family");ipcbus_write_int(w,family);
+	ipcbus_write_key(w,"address");ipcbus_write_string(w,address);
+	ipcbus_write_key(w,"prefix");ipcbus_write_int(w,prefix);
+	if(preferred){ipcbus_write_key(w,"preferred_until_ms");
+		ipcbus_write_int(w,preferred);}
+	if(valid){ipcbus_write_key(w,"valid_until_ms");ipcbus_write_int(w,valid);}
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int write_route_spec(ipcbus_writer*w,const cJSON*item){
+	const char*destination=net_json_string(item,"destination",NULL);
+	const char*gateway=net_json_string(item,"gateway",NULL);
+	const char*source=net_json_string(item,"source",NULL);
+	int family=net_json_int(item,"family",0,4,6);
+	int metric=net_json_int(item,"metric",-1,0,32766);
+	int64_t valid=net_json_i64(item,"valid_until_ms",0,0,INT64_MAX);
+	if(!cJSON_IsObject(item)||!destination||!family||metric<0)return EINVAL;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"family");ipcbus_write_int(w,family);
+	ipcbus_write_key(w,"destination");ipcbus_write_string(w,destination);
+	if(gateway){ipcbus_write_key(w,"gateway");ipcbus_write_string(w,gateway);}
+	if(source){ipcbus_write_key(w,"source");ipcbus_write_string(w,source);}
+	ipcbus_write_key(w,"metric");ipcbus_write_int(w,metric);
+	if(valid){ipcbus_write_key(w,"valid_until_ms");ipcbus_write_int(w,valid);}
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int apply_specs_once(netd*n,netd_connection*connection,netd_link*link,
+	cJSON*network,uint64_t generation){
+	cJSON*addresses=cJSON_GetObjectItemCaseSensitive(network,"addresses");
+	cJSON*routes=cJSON_GetObjectItemCaseSensitive(network,"routes");
+	ipcbus_writer w;
+	int r=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"owner");ipcbus_write_string(&w,n->owner_id);
+	ipcbus_write_key(&w,"expected_generation");
+	ipcbus_write_int(&w,generation);
+	ipcbus_write_key(&w,"addresses");ipcbus_write_array_begin(&w);
+	for(cJSON*item=addresses?addresses->child:NULL;item&&!r;item=item->next)
+		r=write_address_spec(&w,item);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"routes");ipcbus_write_array_begin(&w);
+	for(cJSON*item=routes?routes->child:NULL;item&&!r;item=item->next)
+		r=write_route_spec(&w,item);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!r)r=call_link(n,link,"Apply",&w,NULL);
+	ipcbus_writer_fini(&w);
+	(void)connection;
+	return r;
+}
+
+static int apply_specs(netd*n,netd_connection*connection,netd_link*link,
+	cJSON*network){
+	uint64_t generation;
+	int r,i;
+	for(i=0;i<2;i++){
+		if((r=kernel_generation(n,&generation)))return r;
+		r=apply_specs_once(n,connection,link,network,generation);
+		if(r!=ESTALE)return r;
+	}
+	return r;
+}
+
+int netd_manual_connection(netd*n,netd_link*link,cJSON*network,
+	char*operation,size_t size){
+	netd_connection*old=netd_connection_by_link(n,link->id),*c;
+	char operation_id[NETD_PATH_MAX];
+	int r;
+	if(old)(void)netd_stop_connection(n,old,true,NULL,0);
+	if(n->nconnections>=ARRAY_SIZE(n->connections))return ENOSPC;
+	c=&n->connections[n->nconnections++];
+	memset(c,0,sizeof(*c));
+	c->state_prop=c->events=c->operation_prop=-1;
+	snprintf(c->id,sizeof(c->id),"c%08x",++n->next_connection);
+	strlcpy(c->link,link->id,sizeof(c->link));
+	strlcpy(c->state,"configuring",sizeof(c->state));
+	strlcpy(c->stage,"link",sizeof(c->stage));
+	c->started_ms=net_now_ms();
+	if(netd_connection_create_objects(n,c))return errno;
+	link->managed=true;
+	link->inhibited=true;
+	strlcpy(link->connection,c->id,sizeof(link->connection));
+	if((r=netd_operation(n,c->id,"running",operation_id,sizeof(operation_id))))
+		return r;
+	strlcpy(c->operation,operation_id,sizeof(c->operation));
+	if(operation)snprintf(operation,size,"%s",operation_id);
+	if((r=set_link(n,link,network)))goto failed;
+	c->link_configured=true;
+	if((r=set_ipv6(n,link,network)))goto failed;
+	c->ipv6_configured=true;
+	if((r=apply_specs(n,c,link,network)))goto failed;
+	c->kernel_applied=true;
+	strlcpy(c->state,"connected",sizeof(c->state));
+	strlcpy(c->stage,"done",sizeof(c->stage));
+	(void)netd_operation_finish(n,c,"done",NULL);
+	netd_generation(n);
+	(void)netd_snapshot(n);
+	netd_publish_connections(n);
+	netd_event(n,"state-changed",link->id,operation_id,NULL);
+	return 0;
+failed:
+	strlcpy(c->state,"failed",sizeof(c->state));
+	strlcpy(c->last_error,strerror(r),sizeof(c->last_error));
+	(void)netd_operation_finish(n,c,"failed",c->last_error);
+	return r;
+}
+
+#define CONNECTION_METHOD(_name) \
+static int connection_method_##_name(int bus,ipcbus_call*call, \
+	const ipcbus_message*msg,void*data){ \
+	netd_connection*connection=data; \
+	(void)bus; \
+	return netd_connection_method(connection->netd,connection,#_name,call,msg); \
+}
+
+CONNECTION_METHOD(Disconnect)
+CONNECTION_METHOD(Renew)
+CONNECTION_METHOD(Reconfigure)
+
+int netd_connection_create_objects(netd*n,netd_connection*connection){
+	char path[NETD_PATH_MAX];
+	int r;
+	connection->netd=n;
+	snprintf(path,sizeof(path),NETD_BUS_PATH"/Connections/%s",connection->id);
+	connection->state_prop=ipcbus_create_property(n->bus,path,"State",
+		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(connection->state_prop<0)return errno;
+	if((r=ipcbus_chmod(connection->state_prop,0444)))return errno;
+	connection->events=ipcbus_create_channel(n->bus,path,"Events");
+	if(connection->events<0)return errno;
+	if((r=ipcbus_chmod(connection->events,0444)))return errno;
+	r=ipcbus_create_method(n->bus,path,"Disconnect",
+		connection_method_Disconnect,connection);
+	if(r<0||ipcbus_chmod(r,0500)<0)return errno;
+	r=ipcbus_create_method(n->bus,path,"Renew",connection_method_Renew,
+		connection);
+	if(r<0||ipcbus_chmod(r,0500)<0)return errno;
+	r=ipcbus_create_method(n->bus,path,"Reconfigure",
+		connection_method_Reconfigure,connection);
+	if(r<0||ipcbus_chmod(r,0500)<0)return errno;
+	return 0;
+}
+
+
+int netd_operation(netd*n,const char*connection,const char*state,
+	char*path,size_t size){
+	char id[NETD_ID_MAX];
+	cJSON*value=cJSON_CreateObject();
+	int prop,r;
+	snprintf(id,sizeof(id),"o%08x",++n->next_operation);
+	snprintf(path,size,NETD_BUS_PATH"/Operations/%s",id);
+	if(!value)return ENOMEM;
+	cJSON_AddStringToObject(value,"id",id);
+	cJSON_AddStringToObject(value,"epoch",n->epoch);
+	cJSON_AddStringToObject(value,"action","connection");
+	cJSON_AddStringToObject(value,"target",connection?: "");
+	cJSON_AddStringToObject(value,"state",state);
+	cJSON_AddNumberToObject(value,"generation",(double)n->generation);
+	cJSON_AddNumberToObject(value,"started_ms",(double)net_now_ms());
+	if(!strcmp(state,"done")||!strcmp(state,"failed")||
+	   !strcmp(state,"cancelled"))
+		cJSON_AddNumberToObject(value,"finished_ms",(double)net_now_ms());
+	{
+		cJSON*result=cJSON_CreateObject();
+		cJSON_AddStringToObject(result,"connection",connection?: "");
+		cJSON_AddItemToObject(value,"result",result);
+	}
+	cJSON_AddItemToObject(value,"last_error",cJSON_CreateObject());
+	prop=net_bus_property(n->bus,path,"State",value);
+	cJSON_Delete(value);
+	if(prop<0)return errno;
+	{
+		netd_connection*c=connection?netd_connection_find(n,connection):NULL;
+		if(c)c->operation_prop=prop;
+	}
+	r=ipcbus_create_channel(n->bus,path,"Events");
+	if(r>=0)ipcbus_chmod(r,0444);
+	if(n->operations){
+		cJSON*summary=cJSON_CreateObject();
+		if(summary){
+			cJSON_AddStringToObject(summary,"id",id);
+			cJSON_AddStringToObject(summary,"state",state);
+			cJSON_AddStringToObject(summary,"action","connection");
+			cJSON_AddStringToObject(summary,"target",connection?: "");
+			cJSON_AddItemToArray(n->operations,summary);
+			while(cJSON_GetArraySize(n->operations)>128)
+				cJSON_DeleteItemFromArray(n->operations,0);
+			if(n->operations_items>=0){
+				cJSON*items=cJSON_CreateObject();
+				if(items){
+					cJSON_AddItemToObject(items,"Items",
+						cJSON_Duplicate(n->operations,1));
+					ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);
+					net_json_write(&w,items);
+					ipcbus_property_set_writer(n->operations_items,&w);
+					ipcbus_writer_fini(&w);cJSON_Delete(items);
+				}
+			}
+		}
+	}
+	netd_event(n,strcmp(state,"done")?"state-changed":"operation-complete",
+		path,NULL,NULL);
+	return 0;
+}
+
+int netd_operation_finish(netd*n,netd_connection*connection,
+	const char*state,const char*error){
+	cJSON*value;
+	ipcbus_writer w;
+	if(connection->operation_prop<0)return 0;
+	value=cJSON_CreateObject();
+	if(!value)return ENOMEM;
+	cJSON_AddStringToObject(value,"epoch",n->epoch);
+	cJSON_AddNumberToObject(value,"generation",(double)n->generation);
+	cJSON_AddStringToObject(value,"state",state);
+	cJSON_AddNumberToObject(value,"finished_ms",(double)net_now_ms());
+	cJSON_AddStringToObject(value,"connection",connection->id);
+	if(error&&*error){
+		cJSON*detail=cJSON_CreateObject();
+		cJSON_AddNumberToObject(detail,"code",EIO);
+		cJSON_AddStringToObject(detail,"name","Failed");
+		cJSON_AddStringToObject(detail,"message",error);
+		cJSON_AddItemToObject(value,"error",detail);
+	}
+	ipcbus_writer_init(&w,NULL,0);net_json_write(&w,value);
+	ipcbus_property_set_writer(connection->operation_prop,&w);
+	ipcbus_writer_fini(&w);cJSON_Delete(value);
+	netd_event(n,"operation-complete",connection->operation,NULL,error);
+	return 0;
+}
+
+int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
+	bool automatic,char*operation,size_t size){
+	netd_connection*existing=netd_connection_by_link(n,link->id);
+	netd_connection*c=NULL;
+	char operation_id[NETD_PATH_MAX];
+	int r;
+	if(existing){
+		if(strcmp(existing->profile,profile->id))return EBUSY;
+		snprintf(operation,size,"%s",existing->operation);
+		return 0;
+	}
+	for(size_t i=0;i<n->nconnections;i++){
+		netd_connection*old=&n->connections[i];
+		if(!strcmp(old->state,"disconnected")&&
+		   !strcmp(old->link,link->id)&&
+		   !strcmp(old->profile,profile->id)){
+			c=old;
+			break;
+		}
+	}
+	if(c){
+		/* A cached lease survives a preemption, so reapply it at once. */
+		strlcpy(c->state,"configuring",sizeof(c->state));
+		strlcpy(c->stage,"link",sizeof(c->stage));
+		c->reason[0]=0;
+		c->last_error[0]=0;
+		c->autoconnect=automatic;
+		c->started_ms=net_now_ms();
+		c->link_configured=false;
+		c->ipv6_configured=false;
+		c->configured=false;
+		c->dhcp_started=false;
+		c->kernel_applied=false;
+		c->default4=c->default6=false;
+		c->lease_applied_ms=0;
+	}else{
+		if(n->nconnections>=ARRAY_SIZE(n->connections))return ENOSPC;
+		c=&n->connections[n->nconnections++];
+		memset(c,0,sizeof(*c));
+		c->state_prop=c->events=c->operation_prop=-1;
+		snprintf(c->id,sizeof(c->id),"c%08x",++n->next_connection);
+		strlcpy(c->profile,profile->id,sizeof(c->profile));
+		strlcpy(c->link,link->id,sizeof(c->link));
+		strlcpy(c->state,"configuring",sizeof(c->state));
+		strlcpy(c->stage,"link",sizeof(c->stage));
+		c->autoconnect=automatic;
+		c->started_ms=net_now_ms();
+		if(netd_connection_create_objects(n,c))return errno;
+	}
+	link->managed=true;
+	link->inhibited=false;
+	strlcpy(link->connection,c->id,sizeof(link->connection));
+	if((r=netd_operation(n,c->id,"running",operation_id,sizeof(operation_id))))
+		return r;
+	strlcpy(c->operation,operation_id,sizeof(c->operation));
+	if(operation)snprintf(operation,size,"%s",operation_id);
+	netd_generation(n);
+	netd_event(n,"state-changed",link->id,operation_id,NULL);
+	return 0;
+}
+
+int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
+	char*operation,size_t size){
+	netd_link*link=netd_link_find(n,connection->link);
+	char operation_id[NETD_PATH_MAX];
+	int r;
+	if(link){
+		netd_withdraw_connection(n,connection);
+		link->managed=false;
+		if(inhibit)link->inhibited=true;
+		link->connection[0]=0;
+	}
+	if(connection->dhcp_started){
+		netd_dhcp_stop_client(n,connection,true);
+		connection->dhcp_started=false;
+	}
+	connection->references=0;
+	strlcpy(connection->state,"disconnected",sizeof(connection->state));
+	strlcpy(connection->stage,"done",sizeof(connection->stage));
+	strlcpy(connection->reason,inhibit?"user":"link",sizeof(connection->reason));
+	connection->default4=connection->default6=false;
+	connection->kernel_applied=false;
+	connection->configured=false;
+	connection->link_configured=false;
+	connection->ipv6_configured=false;
+	connection->lease_applied_ms=0;
+	/* Keep the lease, still valid, for a quick reapply after reconnecting. */
+	if((r=netd_operation(n,connection->id,"done",operation_id,
+		sizeof(operation_id))))return r;
+	if(operation)snprintf(operation,size,"%s",operation_id);
+	netd_generation(n);
+	netd_publish_connections(n);
+	netd_event(n,"state-changed",connection->link,operation_id,NULL);
+	return 0;
+}
+
+int netd_withdraw_connection(netd*n,netd_connection*connection){
+	netd_link*link=netd_link_find(n,connection->link);
+	ipcbus_writer w;
+	int r;
+	if(!link||n->owner_id[0]==0)return 0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	kernel_object(&w,link);
+	ipcbus_write_key(&w,"owner");ipcbus_write_string(&w,n->owner_id);
+	ipcbus_write_map_end(&w);
+	r=call_link(n,link,"Release",&w,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+int netd_apply_connection(netd*n,netd_connection*connection){
+	netd_link*link=netd_link_find(n,connection->link);
+	netd_profile*profile=netd_profile_find(n,connection->profile);
+	cJSON*network;
+	bool dhcp,has_static=false;
+	int r;
+	if(!link||!link->present){
+		strlcpy(connection->state,"disconnected",sizeof(connection->state));
+		strlcpy(connection->reason,"link removed",sizeof(connection->reason));
+		return ENODEV;
+	}
+	if(!connection->profile[0]){
+		if(!link->carrier&&connection->kernel_applied){
+			(void)netd_withdraw_connection(n,connection);
+			connection->kernel_applied=false;
+		}
+		return 0;
+	}
+	if(!profile){
+		strlcpy(connection->state,"disconnected",sizeof(connection->state));
+		strlcpy(connection->reason,"profile removed",sizeof(connection->reason));
+		return ENODEV;
+	}
+	network=cJSON_GetObjectItemCaseSensitive(profile->value,"network");
+	dhcp=net_json_bool(network,"dhcp",false);
+	if(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(network,"addresses")))
+		has_static=true;
+	/* Static resources do not need a carrier; only DHCP needs the link up. */
+	if(!link->carrier&&dhcp){
+		strlcpy(connection->stage,"link",sizeof(connection->stage));
+		if(connection->kernel_applied)netd_withdraw_connection(n,connection);
+		connection->kernel_applied=false;
+		connection->lease_applied_ms=0;
+		connection->default4=connection->default6=false;
+		if(connection->dhcp_started){
+			if((r=netd_dhcp_stop_client(n,connection,false)))return r;
+			connection->dhcp_started=false;
+		}
+		strlcpy(connection->state,"configuring",sizeof(connection->state));
+			return 0;
+	}
+	if(!connection->link_configured){
+		if((r=set_link(n,link,network)))return r;
+		connection->link_configured=true;
+	}
+	if(!connection->ipv6_configured){
+		if((r=set_ipv6(n,link,network)))return r;
+		connection->ipv6_configured=true;
+	}
+	if(dhcp){
+		if(!connection->configured){
+			if((r=netd_dhcp_configure(n)))return r;
+			connection->configured=true;
+		}
+		if(!connection->dhcp_started){
+			r=netd_dhcp_start_client(n,connection);
+			if(!r){
+				connection->dhcp_started=true;
+				strlcpy(connection->stage,"address",sizeof(connection->stage));
+			}else if(!connection->lease||
+				connection->lease_expire_ms<=net_now_ms())return r;
+		}
+		if(connection->lease&&connection->lease_expire_ms>net_now_ms()){
+			uint64_t hash=json_hash(connection->lease);
+			if(!connection->kernel_applied||
+			   connection->lease_applied_ms!=connection->lease_expire_ms||
+			   connection->lease_applied_hash!=hash){
+				if((r=apply_connection(n,connection,link,profile->value)))
+					return r;
+				connection->kernel_applied=true;
+				connection->lease_applied_ms=connection->lease_expire_ms;
+				connection->lease_applied_hash=hash;
+			}
+			strlcpy(connection->state,"connected",sizeof(connection->state));
+			strlcpy(connection->stage,"done",sizeof(connection->stage));
+			(void)netd_operation_finish(n,connection,"done",NULL);
+		}else if(!has_static){
+			strlcpy(connection->state,"configuring",sizeof(connection->state));
+		}
+	}else{
+		if((r=apply_connection(n,connection,link,profile->value)))return r;
+		connection->kernel_applied=true;
+		strlcpy(connection->state,"connected",sizeof(connection->state));
+		strlcpy(connection->stage,"done",sizeof(connection->stage));
+		(void)netd_operation_finish(n,connection,"done",NULL);
+	}
+	(void)netd_snapshot(n);
+	return 0;
+}
+
+int netd_reconcile(netd*n){
+	int r=0;
+	for(size_t i=0;i<n->nconnections;i++){
+		netd_connection*c=&n->connections[i];
+		if(!strcmp(c->state,"disconnected"))continue;
+		if(c->lease_expire_ms&&c->lease_expire_ms<=net_now_ms()){
+			(void)netd_withdraw_connection(n,c);
+			c->kernel_applied=false;
+			c->lease_applied_ms=0;
+			cJSON_Delete(c->lease);c->lease=NULL;
+			c->lease_expire_ms=0;
+			c->default4=c->default6=false;
+			strlcpy(c->state,"configuring",sizeof(c->state));
+			strlcpy(c->reason,"lease expired",sizeof(c->reason));
+			continue;
+		}
+		int rr=netd_apply_connection(n,c);
+		if(rr&&rr!=ENODEV){
+			r=rr;
+			strlcpy(c->state,"failed",sizeof(c->state));
+			strlcpy(c->reason,"apply failed",sizeof(c->reason));
+			strlcpy(c->last_error,strerror(rr),sizeof(c->last_error));
+			(void)netd_operation_finish(n,c,"failed",c->last_error);
+		}
+	}
+	for(size_t i=0;i<n->nlinks;i++){
+		netd_link*link=&n->links[i];
+		netd_profile*profile;
+		cJSON*value;
+		char operation[NETD_PATH_MAX];
+		if(!link->present||link->inhibited||netd_connection_by_link(n,link->id))
+			continue;
+		if(!(value=netd_profile_for_link(n,link)))continue;
+		profile=netd_profile_find(n,net_json_string(value,"id",""));
+		if(profile&&netd_start_connection(n,profile,link,true,operation,
+			sizeof(operation))){
+			link->inhibited=true;
+		}else if(profile){
+			netd_connection*c=netd_connection_by_link(n,link->id);
+			if(c)(void)netd_apply_connection(n,c);
+		}
+	}
+	netd_publish_network(n);
+	return r;
+}

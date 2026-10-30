@@ -266,7 +266,7 @@ static int run_clients(void){
 	return 0;
 }
 
-int main(int argc,char**argv){
+int tcp_mass_stress_main(int argc,char**argv){
 	pid_t server;
 	int status=0;
 	int server_status;

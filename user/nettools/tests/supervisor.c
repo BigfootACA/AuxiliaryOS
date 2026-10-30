@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<sys/wait.h>
+#include"../netd/netd.h"
+#include"tests.h"
+
+static void init_netd(netd*n){
+	memset(n,0,sizeof(*n));
+	n->bus=-1;
+	n->state_prop=-1;
+	n->dhcpd.state_prop=-1;
+	strlcpy(n->epoch,"0123456789abcdef0123456789abcdef",sizeof(n->epoch));
+	strlcpy(n->dhcpd.epoch,n->epoch,sizeof(n->dhcpd.epoch));
+	n->dhcpd.generation=7;
+	n->dhcpd.last_exit=-1;
+	n->dhcpd.last_signal=-1;
+}
+
+static int test_child_exit(void){
+	static netd n;
+	struct test_result r={0};
+	uint64_t before;
+	init_netd(&n);
+	before=net_now_ms();
+	n.dhcpd.pid=1001;
+	strlcpy(n.dhcpd.state,"registered",sizeof(n.dhcpd.state));
+	netd_child_exited(&n,1<<8);
+	test_check(&r,n.dhcpd.pid==0&&n.dhcpd.last_exit==1,
+		"reap and record the tracked child exit");
+	test_check(&r,!strcmp(n.dhcpd.state,"backoff")&&
+		n.dhcpd.restart_count==1&&n.dhcpd.restart_deadline>before,
+		"enter bounded restart backoff after a child exit");
+	for(unsigned i=2;i<=5;i++){
+		n.dhcpd.pid=1000+i;
+		netd_child_exited(&n,1<<8);
+	}
+	test_check(&r,n.dhcpd.restart_count==5&&
+		!strcmp(n.dhcpd.state,"failed")&&n.dhcpd.window_crashes>=5,
+		"stop restarting after five crashes in one window");
+	return (int)r.failed;
+}
+
+static int test_stop_and_ready(void){
+	static netd n;
+	struct test_result r={0};
+	init_netd(&n);
+	n.dhcpd.pid=2001;
+	n.dhcpd.stop_requested=true;
+	netd_child_exited(&n,0);
+	test_check(&r,!strcmp(n.dhcpd.state,"stopped")&&
+		!n.dhcpd.stop_requested,"record a requested stop without retrying");
+	n.dhcpd.pid=2002;
+	n.dhcpd.stop_requested=true;
+	n.dhcpd.restart_requested=true;
+	netd_child_exited(&n,0);
+	test_check(&r,!strcmp(n.dhcpd.state,"backoff")&&
+		!n.dhcpd.restart_requested,"allow an explicit restart after stopping");
+	n.dhcpd.pid=2003;
+	strlcpy(n.dhcpd.state,"ready",sizeof(n.dhcpd.state));
+	n.dhcpd.ready_since=net_now_ms()-61000;
+	n.dhcpd.restart_count=3;
+	n.dhcpd.window_crashes=4;
+	netd_supervisor_poll(&n,0);
+	test_check(&r,n.dhcpd.restart_count==0&&n.dhcpd.window_crashes==0,
+		"reset the crash budget after a minute of readiness");
+	return (int)r.failed;
+}
+
+static int expired_event(netd*n,const char*epoch,uint64_t generation){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"epoch");ipcbus_write_string(&w,epoch);
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,"expired");
+	ipcbus_write_key(&w,"link");ipcbus_write_string(&w,"l1_1");
+	ipcbus_write_key(&w,"lease_id");ipcbus_write_int(&w,4);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=netd_dhcp_handle_event(n,ipcbus_view_root(data,length,NULL));
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int test_event_generation(void){
+	static netd n;
+	struct test_result r={0};
+	init_netd(&n);
+	n.nconnections=1;
+	strlcpy(n.connections[0].link,"l1_1",sizeof(n.connections[0].link));
+	strlcpy(n.connections[0].state,"connected",
+		sizeof(n.connections[0].state));
+	n.connections[0].lease=cJSON_CreateObject();
+	n.connections[0].dhcp_started=true;
+	test_check(&r,expired_event(&n,"ffffffffffffffffffffffffffffffff",7)==0&&
+		n.connections[0].lease,"ignore an event from an old manager epoch");
+	test_check(&r,expired_event(&n,n.epoch,8)==0&&
+		n.connections[0].lease,"ignore an event from an old child generation");
+	test_check(&r,expired_event(&n,n.epoch,7)==0&&
+		!n.connections[0].lease&&!n.connections[0].dhcp_started,
+		"accept expiry only from the current child generation");
+	return (int)r.failed;
+}
+
+int test_supervisor(void){
+	int failed=0;
+	failed+=test_child_exit();
+	failed+=test_stop_and_ready();
+	failed+=test_event_generation();
+	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
+	return failed;
+}

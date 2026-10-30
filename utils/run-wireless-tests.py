@@ -47,7 +47,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
     image = ["-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
              "-initrd", str(build / "test-initramfs.cpio")]
     kernel_log = logs / f"kernel-{cpus}.log"
-    args = "loglevel=6 driver_selftest=wireless,wireless-crypto,crypto-ce,crypto-hash,sae-crypto,rsn,pmf kernel_only_test"
+    args = "loglevel=6 driver_selftest=wireless,wireless-crypto,crypto-ce,crypto-hash,sae-crypto,rsn,pmf kernel_only_test usb_gadget_functions=adb"
     subprocess.run(machine + image + ["-append", args, "-serial", f"file:{kernel_log}"],
                    check=True, timeout=120, stdout=subprocess.DEVNULL)
     text = kernel_log.read_text()
@@ -63,7 +63,8 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
     if "FAIL" in text or "PANIC" in text or "Unhandled CPU Exception" in text:
         raise RuntimeError(f"kernel regression: {kernel_log}")
     user_log = logs / f"userspace-{cpus}.log"
-    command = machine + image + ["-append", "loglevel=6 mac80211_hwsim",
+    command = machine + image + ["-append",
+              "loglevel=6 mac80211_hwsim usb_gadget_functions=adb",
               "-chardev", f"stdio,id=con,signal=off,logfile={user_log}",
               "-serial", "chardev:con"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -74,7 +75,8 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
             receive(proc, b" / # ", 10)
             send(proc, "wifi-test")
             output = receive(proc, b" / # ", 30)
-            if b"36 checks, 0 failures" not in output or b"FAIL" in output:
+            if b"wireless userspace: " not in output or \
+                    b" checks, 0 failures" not in output or b"FAIL" in output:
                 raise RuntimeError(f"userspace regression: {output.decode(errors='replace')}")
             send(proc, "crypto-test")
             output = receive(proc, b" / # ", 30)
@@ -82,7 +84,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 raise RuntimeError(f"AF_ALG regression: {output.decode(errors='replace')}")
             send(proc, "wifi-test --open")
             output = receive(proc, b" / # ", 30)
-            if b"RSN open: kernel authentication, DHCP and ping passed" not in output:
+            if b"RSN open: kernel authentication passed" not in output:
                 raise RuntimeError(f"open station: {output.decode(errors='replace')}")
             for command in ("busctl call /kernel/wireless Phys",
                             "busctl get /kernel/wireless/phy0 Info",
@@ -97,7 +99,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    print(f"PASS wireless: {cpus} vCPU, kernel and userspace scan/connect/DHCP/ping", flush=True)
+    print(f"PASS wireless: {cpus} vCPU, kernel and userspace scan/connect", flush=True)
     for protocol in (["WPA2", "SHA256", "PMK"] if wpa2 else []) + (["WPA3", "H2E", "TOKEN"] if sae else []):
         secure_log = logs / f"{protocol.lower()}-{cpus}.log"
         psk = protocol in ("WPA2", "SHA256", "PMK")
@@ -110,7 +112,8 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
             mode += " mac80211_hwsim_bad_token"
         option = {"WPA2": "--psk", "SHA256": "--sha256", "PMK": "--pmk", "H2E": "--h2e"}.get(protocol, "--sae")
         label = "psk-sha256" if protocol == "SHA256" else "psk" if psk else "sae"
-        command = machine + image + ["-append", f"loglevel=6 mac80211_hwsim {mode}",
+        command = machine + image + ["-append",
+                  f"loglevel=6 mac80211_hwsim {mode} usb_gadget_functions=adb",
                   "-chardev", f"stdio,id=con,signal=off,logfile={secure_log}", "-serial", "chardev:con"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
@@ -134,7 +137,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 reconnect = " --reconnect" if not psk else ""
                 send(proc, f"wifi-test {option}{reconnect}")
                 output = receive(proc, b" / # ", 120)
-                expected = f"RSN {label}: kernel authentication, DHCP and ping passed"
+                expected = f"RSN {label}: kernel authentication passed"
                 if expected.encode() not in output:
                     raise RuntimeError(f"{protocol} handshake: {output.decode(errors='replace')}")
                 peer_protocol = "WPA2" if psk else "WPA3"
@@ -154,7 +157,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
-        print(f"PASS {protocol}: {cpus} vCPU, wrong password rejected, four-way/CCMP/DHCP/ping", flush=True)
+        print(f"PASS {protocol}: {cpus} vCPU, wrong password rejected, four-way/CCMP", flush=True)
 
 
 def main():

@@ -7472,12 +7472,12 @@ static void test_gpio_dev(void){
 
 static void test_ktools(void){
 	static const char script[]=
-		"applets1='blkid bluetoothctl busctl brightnessctl clk cpupower devfreq devctl "
+		"applets1='blkid busctl brightnessctl clk cpupower devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr'; "
-		"applets2='perf regulator rfkill sensors setpci smbiosctl thermal upower "
+		"applets2='perf regulator sensors setpci smbiosctl thermal upower "
 		"usb-devices usb-tree usbctl usbhid-dump usbreset'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
@@ -7486,12 +7486,12 @@ static void test_ktools(void){
 		"echo ktools-actual:; cat /tmp/ktools-list; exit 100; }; "
 		"/bin/ktools --help > /tmp/ktools-main-help || exit 114; "
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
-		"for app in blkid bluetoothctl busctl brightnessctl clk cpupower devfreq devctl "
+		"for app in blkid busctl brightnessctl clk cpupower devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr perf "
-		"regulator rfkill sensors setpci smbiosctl thermal upower usb-devices "
+		"regulator sensors setpci smbiosctl thermal upower usb-devices "
 		"usb-tree usbctl usbhid-dump usbreset; do "
 		"[ -L /bin/$app ] || exit 101; "
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
@@ -7511,6 +7511,13 @@ static void test_ktools(void){
 		"cmp -s /tmp/ktools-link-help /tmp/ktools-moved-help || exit 109; "
 		"/bin/$app -- --help </dev/null >/dev/null 2>&1; s=$?; "
 		"[ $s -ne 0 ] || { echo ktools-accepted-help: $app; exit 110; }; "
+		"done; "
+		"for app in bluetoothctl rfkill; do "
+		"[ -L /bin/$app ] || exit 117; "
+		"readlink /bin/$app > /tmp/nettools-link || exit 118; "
+		"grep -qx nettools /tmp/nettools-link || exit 118; "
+		"/bin/$app --help > /tmp/nettools-link-help 2>&1 || exit 119; "
+		"[ -s /tmp/nettools-link-help ] || exit 120; "
 		"done; "
 		"/bin/setpci COMMAND.W >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 107; "
@@ -7704,11 +7711,6 @@ static void test_ktools_sysfs_status(void){
 		"thermal -j --sysroot $r > /tmp/ktools-sysfs/thermal || exit 5; "
 		"grep -F '\"temp\":42500' /tmp/ktools-sysfs/thermal >/dev/null || exit 6; "
 		"grep -F '\"cur_state\":1' /tmp/ktools-sysfs/thermal >/dev/null || exit 7; "
-		"rfkill -n -o ID,TYPE,DEVICE,SOFT,HARD --sysroot $r > /tmp/ktools-sysfs/rfkill || exit 8; "
-		"grep -E '^0[[:space:]]+bluetooth[[:space:]]+hci0[[:space:]]+blocked[[:space:]]+unblocked' "
-		"/tmp/ktools-sysfs/rfkill >/dev/null || exit 9; "
-		"rfkill --sysroot $r unblock 0 || exit 10; "
-		"grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 11; "
 		"upower -d --sysroot $r > /tmp/ktools-sysfs/upower || exit 12; "
 		"grep -F 'percentage:           73%' /tmp/ktools-sysfs/upower >/dev/null || exit 13; "
 		"grep -F 'state:                discharging' /tmp/ktools-sysfs/upower >/dev/null || exit 14; "
@@ -7731,18 +7733,7 @@ static void test_ktools_sysfs_status(void){
 		">/dev/null || exit 21; "
 		"regulator -n --sysroot $r | grep -E '^vdd[[:space:]]+enabled[[:space:]]+1500000[[:space:]]+1000000[[:space:]]+2000000[[:space:]]+1$' "
 		">/dev/null || exit 22; "
-		"bluetoothctl --sysroot $r list | grep -F 'Controller AA:BB:CC:DD:EE:FF' >/dev/null || exit 23; "
-		"bluetoothctl --sysroot $r show | grep -F 'Powered: yes' >/dev/null || exit 24; "
-		"bluetoothctl --sysroot $r power off || exit 25; "
-		"grep -qx 1 $r/sys/class/rfkill/rfkill0/soft || exit 26; "
-		"bluetoothctl --sysroot $r power on || exit 27; "
-		"grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 28; "
-		"mv $r/sys/class/bluetooth $r/sys/class/bluetooth.hidden || exit 29; "
-		"bluetoothctl --sysroot $r list | grep -F 'Controller hci0' >/dev/null || exit 30; "
-		"bluetoothctl --sysroot $r show hci0 | grep -F 'Powered: yes' >/dev/null || exit 31; "
-		"bluetoothctl --sysroot $r show | grep -F 'Powered: yes' >/dev/null || exit 32; "
-		"mv $r/sys/class/bluetooth.hidden $r/sys/class/bluetooth || exit 33";
-	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs",NULL};
+		"true";	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
 	intn_t pid,n;
@@ -7759,7 +7750,7 @@ static void test_ktools_sysfs_status(void){
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
 	check(n==pid&&status==0,
-		"power, thermal, radio, backlight and clock commands read the sysfs ABI");
+		"power, thermal, backlight and clock commands read the sysfs ABI");
 	if(n==pid&&status!=0)printf(
 		"subsystem status script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
@@ -7824,8 +7815,6 @@ static void test_ktools_sysfs_errors(void){
 		"grep -F 'unavailable' $e >/dev/null || exit 7; "
 		"regulator -n --sysroot $r > $e; [ $? -eq 1 ] || exit 8; "
 		"grep -F 'unavailable' $e >/dev/null || exit 9; "
-		"rfkill -n --sysroot $r > $e 2>&1; [ $? -eq 1 ] || exit 10; "
-		"[ -s $e ] || exit 11; "
 		"brightnessctl -d panel0 --sysroot $r -g > $e 2>&1; [ $? -eq 1 ] || exit 12; "
 		"[ -s $e ] || exit 13; "
 		"upower -d --sysroot $r > $e 2>&1; [ $? -eq 1 ] || exit 14; "
@@ -7863,16 +7852,13 @@ static void test_ktools_sysfs_write_permission(void){
 		"r=/tmp/ktools-sysfs; e=/tmp/ktools-sysfs-denied; "
 		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 1; "
 		"brightnessctl -d panel0 --sysroot $r 10 >$e 2>&1 && exit 2; "
-		"[ -s $e ] || exit 3; grep -qx 75 $r/sys/class/backlight/panel0/brightness || exit 4; "
-		"rfkill --sysroot $r block 0 >$e 2>&1 && exit 5; "
-		"[ -s $e ] || exit 6; grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 7";
+		"[ -s $e ] || exit 3; grep -qx 75 $r/sys/class/backlight/panel0/brightness || exit 4";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs-denied",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
 	intn_t pid,n;
 	if(ktest_sysfs_fixture()<0||
-		ktest_write_text("/tmp/ktools-sysfs/sys/class/backlight/panel0/brightness","75\n")<0||
-		ktest_write_text("/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/soft","0\n")<0){
+		ktest_write_text("/tmp/ktools-sysfs/sys/class/backlight/panel0/brightness","75\n")<0){
 		check(false,"create unprivileged write fixtures");
 		return;
 	}
@@ -7887,7 +7873,7 @@ static void test_ktools_sysfs_write_permission(void){
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
 	check(n==pid&&status==0,
-		"unprivileged backlight and rfkill writes fail without changing state");
+		"unprivileged backlight writes fail without changing state");
 	if(n==pid&&status!=0)printf(
 		"subsystem permission script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1

@@ -1,0 +1,166 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../netd/netd.h"
+#include"tests.h"
+
+static cJSON*first_profile(cJSON*config){
+	return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(config,
+		"profiles"),0);
+}
+
+static cJSON*network(cJSON*profile){
+	return cJSON_GetObjectItemCaseSensitive(profile,"network");
+}
+
+static bool accepts(cJSON*config){
+	char error[256]="";
+	return !netd_config_validate(NULL,config,error,sizeof(error));
+}
+
+static bool accepts_mutation(cJSON*config,void(*mutate)(cJSON*)){
+	cJSON*copy=cJSON_Duplicate(config,1);
+	bool ok;
+	if(!copy)return false;
+	mutate(copy);
+	ok=accepts(copy);
+	cJSON_Delete(copy);
+	return ok;
+}
+
+static void add_unknown_root(cJSON*c){
+	cJSON_AddStringToObject(c,"unexpected","value");
+}
+
+static void add_unknown_network(cJSON*c){
+	cJSON_AddStringToObject(network(first_profile(c)),"unexpected","value");
+}
+
+static void add_duplicate_id(cJSON*c){
+	cJSON*profiles=cJSON_GetObjectItemCaseSensitive(c,"profiles");
+	cJSON_AddItemToArray(profiles,cJSON_Duplicate(first_profile(c),1));
+}
+
+static void bad_profile_id(cJSON*c){
+	cJSON_ReplaceItemInObjectCaseSensitive(first_profile(c),"id",
+		cJSON_CreateString("bad/id"));
+}
+
+static void bad_interface(cJSON*c){
+	cJSON_ReplaceItemInObjectCaseSensitive(network(first_profile(c)),
+		"interface",cJSON_CreateString("eth?"));
+}
+
+static void bad_mac(cJSON*c){
+	cJSON_AddStringToObject(network(first_profile(c)),"mac",
+		"not-a-hardware-address");
+}
+
+static void good_mac(cJSON*c){
+	cJSON_AddStringToObject(network(first_profile(c)),"mac",
+		"02:00:00:12:34:56");
+}
+
+static void bad_gateway(cJSON*c){
+	cJSON*routes=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"routes");
+	cJSON*route=cJSON_CreateObject();
+	cJSON_AddStringToObject(route,"destination","default");
+	cJSON_AddStringToObject(route,"gateway","not-an-address");
+	cJSON_AddItemToArray(routes,route);
+}
+
+static void mismatched_gateway(cJSON*c){
+	cJSON*routes=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"routes");
+	cJSON*route=cJSON_CreateObject();
+	cJSON_AddStringToObject(route,"destination","192.0.2.0/24");
+	cJSON_AddStringToObject(route,"gateway","2001:db8::1");
+	cJSON_AddItemToArray(routes,route);
+}
+
+static void bad_client_id(cJSON*c){
+	cJSON*client=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"dhcp_client");
+	cJSON_AddStringToObject(client,"client_id_hex","abc");
+}
+
+static void uppercase_client_id(cJSON*c){
+	cJSON*client=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"dhcp_client");
+	cJSON_AddStringToObject(client,"client_id_hex","AABB");
+}
+
+static void good_client_id(cJSON*c){
+	cJSON*client=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"dhcp_client");
+	cJSON_AddStringToObject(client,"client_id_hex","01aabb");
+}
+
+static void add_ipv4_address(cJSON*c){
+	cJSON*addresses=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"addresses");
+	cJSON_AddItemToArray(addresses,cJSON_CreateString("192.0.2.2/24"));
+}
+
+static void add_ipv6_address(cJSON*c){
+	cJSON*addresses=cJSON_GetObjectItemCaseSensitive(network(first_profile(c)),
+		"addresses");
+	cJSON_AddItemToArray(addresses,cJSON_CreateString("2001:db8::2/64"));
+}
+
+static void wait_without_dhcp(cJSON*c){
+	cJSON*net=network(first_profile(c));
+	cJSON_ReplaceItemInObjectCaseSensitive(net,"dhcp",cJSON_CreateBool(false));
+	cJSON_ReplaceItemInObjectCaseSensitive(net,"dhcp-wait",
+		cJSON_CreateBool(true));
+}
+
+static void bad_ipv6_mtu(cJSON*c){
+	cJSON*net=network(first_profile(c));
+	cJSON*ipv6=cJSON_GetObjectItemCaseSensitive(net,"ipv6");
+	cJSON_ReplaceItemInObjectCaseSensitive(ipv6,"required",
+		cJSON_CreateBool(true));
+	cJSON_AddNumberToObject(net,"mtu",1200);
+}
+
+int test_profile(void){
+	struct test_result r={0};
+	cJSON*config=NULL;
+	test_check(&r,!netd_config_default(&config),
+		"create the default configuration");
+	test_check(&r,config&&accepts(config),"accept the default configuration");
+	test_check(&r,!accepts_mutation(config,add_unknown_root),
+		"reject unknown root keys");
+	test_check(&r,!accepts_mutation(config,add_unknown_network),
+		"reject unknown network keys");
+	test_check(&r,!accepts_mutation(config,add_duplicate_id),
+		"reject duplicate profile IDs");
+	test_check(&r,!accepts_mutation(config,bad_profile_id),
+		"reject profile IDs that are unsafe in bus paths");
+	test_check(&r,!accepts_mutation(config,bad_interface),
+		"reject unsupported interface pattern syntax");
+	test_check(&r,!accepts_mutation(config,bad_mac),
+		"reject malformed permanent MAC overrides");
+	test_check(&r,accepts_mutation(config,good_mac),
+		"accept a valid permanent MAC override");
+	test_check(&r,!accepts_mutation(config,bad_gateway),
+		"reject a non-address route gateway");
+	test_check(&r,!accepts_mutation(config,mismatched_gateway),
+		"reject a route gateway from the wrong family");
+	test_check(&r,!accepts_mutation(config,bad_client_id),
+		"reject an odd-length DHCP client ID");
+	test_check(&r,!accepts_mutation(config,uppercase_client_id),
+		"reject non-canonical DHCP client ID hex");
+	test_check(&r,accepts_mutation(config,good_client_id),
+		"accept an even-length lowercase DHCP client ID");
+	test_check(&r,!accepts_mutation(config,add_ipv4_address),
+		"reject static IPv4 together with DHCPv4");
+	test_check(&r,accepts_mutation(config,add_ipv6_address),
+		"accept static IPv6 together with DHCPv4");
+	test_check(&r,!accepts_mutation(config,wait_without_dhcp),
+		"require DHCP when dhcp-wait is enabled");
+	test_check(&r,!accepts_mutation(config,bad_ipv6_mtu),
+		"require an IPv6-safe MTU when IPv6 is required");
+	cJSON_Delete(config);
+	printf("nettools profile test: %s\n",r.failed?"failed":"passed");
+	return (int)r.failed;
+}

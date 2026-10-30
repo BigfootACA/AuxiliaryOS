@@ -60,8 +60,9 @@ include $(TOPDIR)/user/vm-host/Makefile
 include $(TOPDIR)/user/efi/Makefile
 include $(TOPDIR)/user/perf/Makefile
 include $(TOPDIR)/user/iperf3/Makefile
-include $(TOPDIR)/user/nettools/Makefile
 include $(TOPDIR)/user/tcp-mass-stress/Makefile
+include $(TOPDIR)/user/nettools/Makefile
+include $(TOPDIR)/user/nettools/tests/Makefile
 include $(TOPDIR)/user/ipcbus-bench/Makefile
 include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/sh/Makefile

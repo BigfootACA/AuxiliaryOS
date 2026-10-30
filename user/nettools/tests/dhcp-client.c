@@ -1,0 +1,489 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<arpa/inet.h>
+#include<linux/if_ether.h>
+#include<sys/socket.h>
+#include<unistd.h>
+#include"../dhcpd/dhcpd.h"
+#include"tests.h"
+
+#define IPV4_HEADER 20U
+#define UDP_HEADER 8U
+#define BOOTP_HEADER 240U
+#define TEST_NOW 100000ULL
+
+static unsigned published;
+static char published_event[16];
+static unsigned saved;
+
+static uint16_t read_be16(const uint8_t*p){
+	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
+}
+
+static uint32_t read_be32(const uint8_t*p){
+	return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
+}
+
+static void write_be16(uint8_t*p,uint16_t value){
+	p[0]=(uint8_t)(value>>8);p[1]=(uint8_t)value;
+}
+
+static void write_be32(uint8_t*p,uint32_t value){
+	p[0]=(uint8_t)(value>>24);p[1]=(uint8_t)(value>>16);
+	p[2]=(uint8_t)(value>>8);p[3]=(uint8_t)value;
+}
+
+static uint16_t checksum(const uint8_t*data,size_t length){
+	uint32_t sum=0;
+	while(length>1){
+		sum+=read_be16(data);data+=2;length-=2;
+	}
+	if(length)sum+=(uint16_t)data[0]<<8;
+	while(sum>>16)sum=(sum&0xffffU)+(sum>>16);
+	return (uint16_t)~sum;
+}
+
+static int add_option(uint8_t*options,size_t capacity,size_t*at,
+	uint8_t code,const void*data,size_t length){
+	if(length>255||*at+2+length>capacity)return ENOBUFS;
+	options[(*at)++]=code;options[(*at)++]=(uint8_t)length;
+	memcpy(options+*at,data,length);*at+=length;
+	return 0;
+}
+
+static size_t reply_packet(uint8_t*packet,size_t capacity,uint32_t xid,
+	const uint8_t*hardware,uint32_t source,uint32_t destination,
+	uint32_t yiaddr,const uint8_t*options,size_t options_length){
+	uint8_t*ip=packet,*udp=ip+IPV4_HEADER,*bootp=udp+UDP_HEADER;
+	size_t length=IPV4_HEADER+UDP_HEADER+BOOTP_HEADER;
+	if(capacity<length+options_length+1)return 0;
+	memset(packet,0,length+options_length+1);
+	memcpy(bootp+28,hardware,6);
+	memcpy(bootp+236,(const uint8_t[]){99,130,83,99},4);
+	bootp[0]=2;bootp[1]=1;bootp[2]=6;
+	write_be32(bootp+4,xid);write_be32(bootp+16,yiaddr);
+	memcpy(bootp+BOOTP_HEADER,options,options_length);
+	length+=options_length;bootp[BOOTP_HEADER+options_length]=255;
+	length++;
+	ip[0]=0x45;write_be16(ip+2,(uint16_t)length);
+	ip[8]=64;ip[9]=IPPROTO_UDP;
+	write_be32(ip+12,source);write_be32(ip+16,destination);
+	write_be16(ip+10,checksum(ip,IPV4_HEADER));
+	write_be16(udp,67);write_be16(udp+2,68);
+	write_be16(udp+4,(uint16_t)(UDP_HEADER+BOOTP_HEADER+options_length+1));
+	return length;
+}
+
+static void base_client(dhcp_client*c){
+	memset(c,0,sizeof(*c));
+	c->socket=-1;c->arp_socket=-1;
+	c->hardware_len=6;
+	memcpy(c->hardware,(const uint8_t[]){0x02,0,0,0x12,0x34,0x56},6);
+	c->xid=0x12345678;
+	strlcpy(c->state,"selecting",sizeof(c->state));
+}
+
+static int base_options(uint8_t*options,size_t capacity,size_t*length,
+	uint32_t seconds){
+	uint8_t mask[4]={255,255,255,0};
+	uint8_t server[4]={192,0,2,1};
+	uint8_t routers[4]={192,0,2,1};
+	uint8_t dns[4]={192,0,2,53};
+	uint8_t lease[4];
+	uint8_t type=DHCP_ACK;
+	*length=0;
+	write_be32(lease,seconds);
+	if(add_option(options,capacity,length,53,&type,1)||
+	   add_option(options,capacity,length,54,server,4)||
+	   add_option(options,capacity,length,51,lease,4)||
+	   add_option(options,capacity,length,1,mask,4)||
+	   add_option(options,capacity,length,3,routers,4)||
+	   add_option(options,capacity,length,6,dns,4))return EINVAL;
+	return 0;
+}
+
+static int parse_options(uint8_t*packet,size_t capacity,dhcp_client*c,
+	uint8_t*options,size_t options_length,dhcp_packet*parsed){
+	size_t length=reply_packet(packet,capacity,c->xid,c->hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,options_length);
+	if(!length)return ENOSPC;
+	return dhcp_packet_parse(packet,length,c,parsed);
+}
+
+static int apply_base(dhcp_client*c,dhcp_lease*lease){
+	static uint8_t options[512],packet[4096];
+	static dhcp_packet parsed;
+	size_t length;
+	int r;
+	if((r=base_options(options,sizeof(options),&length,1000)))return r;
+	if((r=parse_options(packet,sizeof(packet),c,options,length,&parsed)))return r;
+	return dhcp_options_apply_at(NULL,c,&parsed,lease,TEST_NOW);
+}
+
+static int test_basic_lease(void){
+	static dhcp_client c;
+	static dhcp_lease lease;
+	struct test_result r={0};
+	base_client(&c);
+	test_check(&r,!apply_base(&c,&lease),"apply a complete DHCP lease");
+	test_check(&r,!strcmp(lease.address,"192.0.2.10")&&lease.prefix==24,
+		"format the assigned address and parse the subnet mask");
+	test_check(&r,!strcmp(lease.broadcast,"192.0.2.255"),
+		"derive the broadcast address from the network mask");
+	test_check(&r,!strcmp(lease.server,"192.0.2.1")&&lease.nrouters==1&&
+		!strcmp(lease.routers[0],"192.0.2.1")&&lease.ndns==1&&
+		!strcmp(lease.dns[0],"192.0.2.53"),
+		"parse server, router and DNS addresses");
+	test_check(&r,lease.renew_ms==TEST_NOW+500000&&
+		lease.rebind_ms==TEST_NOW+875000&&
+		lease.expire_ms==TEST_NOW+1000000&&!lease.infinite,
+		"derive bounded T1, T2 and expiry deadlines");
+	return (int)r.failed;
+}
+
+static int test_transaction_checks(void){
+	static uint8_t options[512],packet[4096];
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	size_t length,packet_length;
+	struct test_result r={0};
+	base_client(&c);
+	base_options(options,sizeof(options),&length,60);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	c.xid++;
+	test_check(&r,dhcp_packet_parse(packet,packet_length,&c,&parsed)==ESTALE,
+		"reject a reply with another transaction ID");
+	base_client(&c);
+	base_options(options,sizeof(options),&length,60);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	c.hardware[5]++;
+	test_check(&r,dhcp_packet_parse(packet,packet_length,&c,&parsed)==ESTALE,
+		"reject a reply for another hardware address");
+	base_client(&c);
+	test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)==0,"accept a reply for the active transaction");
+	{
+		uint8_t type=DHCP_ACK,other=DHCP_NAK;
+		length=0;
+		add_option(options,sizeof(options),&length,53,&type,1);
+		add_option(options,sizeof(options),&length,53,&other,1);
+		test_check(&r,parse_options(packet,sizeof(packet),&c,options,length,
+			&parsed)==0&&dhcp_packet_message_type(&parsed,&type)==EBADMSG,
+			"reject conflicting duplicate message types");
+	}
+	return (int)r.failed;
+}
+
+static int optional_lease(uint8_t*options,size_t capacity,
+	size_t*length,bool server,bool lease,bool mask){
+	uint8_t bytes[4]={255,255,255,0};
+	uint32_t seconds=60;
+	uint8_t type=DHCP_ACK;
+	*length=0;
+	if(add_option(options,capacity,length,53,&type,1))return EINVAL;
+	if(server){
+		write_be32(bytes,0xc0000201U);
+		if(add_option(options,capacity,length,54,bytes,4))return EINVAL;
+	}
+	if(lease){
+		write_be32(bytes,seconds);
+		if(add_option(options,capacity,length,51,bytes,4))return EINVAL;
+	}
+	if(mask&&add_option(options,capacity,length,1,
+		(const uint8_t[]){255,255,255,0},4))return EINVAL;
+	return 0;
+}
+
+static int test_required_options(void){
+	static uint8_t options[512],packet[4096];
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	size_t length;
+	struct test_result r={0};
+	base_client(&c);
+	optional_lease(options,sizeof(options),&length,false,true,true);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"require a server identifier");
+	optional_lease(options,sizeof(options),&length,true,false,true);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"require a lease lifetime");
+	optional_lease(options,sizeof(options),&length,true,true,false);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"require a mask for a new address");
+	c.lease_valid=true;c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)&&lease.prefix==24,
+		"retain a known prefix when a renewal omits the mask");
+	c.lease_valid=false;
+	length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,0xc0000201U,
+		0xffffffffU,0,options,length);
+	test_check(&r,length&&!dhcp_packet_parse(packet,length,&c,&parsed)&&
+		dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)==EBADMSG,
+		"reject a lease without an assigned address");
+	return (int)r.failed;
+}
+
+static int test_routes(void){
+	static uint8_t options[512],packet[4096];
+	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
+	uint8_t router[4]={192,0,2,254};
+	uint8_t routes[]={3,192,0,2,192,0,2,1};
+	uint8_t defaults[]={0,192,0,2,1,3,198,51,100,192,0,2,1};
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	size_t length;
+	struct test_result r={0};
+	base_client(&c);
+	write_be32(lease_time,60);write_be32(mask,0xffffff00U);
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,3,router,4);
+	add_option(options,sizeof(options),&length,121,routes,sizeof(routes));
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.nroutes==1&&lease.nrouters==0&&
+		!strcmp(lease.routes[0],"192.0.2.0/24")&&
+		!strcmp(lease.gateways[0],"192.0.2.1"),
+		"use classless routes and suppress option 3 without a default");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,defaults,sizeof(defaults));
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.nroutes==2&&!strcmp(lease.routes[0],"198.51.100.0/24")&&
+		!strcmp(lease.routes[1],"0.0.0.0/0"),
+		"accept a classless default after a specific route");
+	return (int)r.failed;
+}
+
+static int test_malformed(void){
+	static uint8_t options[512],packet[4096];
+	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
+	uint8_t overload=1;
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	size_t length,file_length,packet_length;
+	struct test_result r={0};
+	base_client(&c);
+	write_be32(lease_time,60);write_be32(mask,0xffffff00U);
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,54,server,3);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject conflicting duplicate scalar options");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,
+		(const uint8_t[]){24,192,0,2},4);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject a truncated classless route");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,119,
+		(const uint8_t[]){0xc0,0},2);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject a looping domain-name compression pointer");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,52,&overload,1);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	test_check(&r,packet_length&&!dhcp_packet_parse(packet,packet_length,
+		&c,&parsed),"accept an overload option");
+	file_length=0;
+	add_option(options,sizeof(options),&file_length,54,server,4);
+	add_option(options,sizeof(options),&file_length,51,lease_time,4);
+	add_option(options,sizeof(options),&file_length,1,mask,4);
+	memcpy(packet+IPV4_HEADER+UDP_HEADER+108,options,file_length);
+	packet[IPV4_HEADER+UDP_HEADER+108+file_length]=255;
+	test_check(&r,!dhcp_packet_parse(packet,packet_length,&c,&parsed)&&
+		!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.prefix==24,"read required options from the overloaded file field");
+	return (int)r.failed;
+}
+
+static int lease_with_times(uint32_t seconds,uint32_t t1,uint32_t t2,
+	bool have_t1,bool have_t2,dhcp_lease*lease){
+	static uint8_t options[512],packet[4096];
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	uint8_t type=DHCP_ACK;
+	uint8_t server[4]={192,0,2,1},mask[4]={255,255,255,0},value[4];
+	size_t length=0;
+	int r;
+	base_client(&c);
+	write_be32(value,seconds);
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,value,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	if(have_t1){
+		write_be32(value,t1);
+		add_option(options,sizeof(options),&length,58,value,4);
+	}
+	if(have_t2){
+		write_be32(value,t2);
+		add_option(options,sizeof(options),&length,59,value,4);
+	}
+	if((r=parse_options(packet,sizeof(packet),&c,options,length,&parsed)))
+		return r;
+	return dhcp_options_apply_at(NULL,&c,&parsed,lease,TEST_NOW);
+}
+
+static int test_timers(void){
+	static dhcp_lease lease;
+	struct test_result r={0};
+	test_check(&r,!lease_with_times(1,0,0,false,false,&lease)&&
+		lease.renew_ms==TEST_NOW+500&&lease.rebind_ms==TEST_NOW+875&&
+		lease.expire_ms==TEST_NOW+1000,"accept a one-second lease");
+	test_check(&r,!lease_with_times(2,0,0,false,false,&lease)&&
+		lease.renew_ms==TEST_NOW+1000&&lease.rebind_ms==TEST_NOW+1750&&
+		lease.expire_ms==TEST_NOW+2000,"accept a two-second lease");
+	test_check(&r,!lease_with_times(10,2,5,true,true,&lease)&&
+		lease.renew_ms==TEST_NOW+2000&&lease.rebind_ms==TEST_NOW+5000,
+		"honor valid explicit T1 and T2 timers");
+	test_check(&r,!lease_with_times(10,9,10,true,true,&lease)&&
+		lease.renew_ms==TEST_NOW+5000&&lease.rebind_ms==TEST_NOW+8750,
+		"normalize out-of-order T1 and T2 timers");
+	test_check(&r,!lease_with_times(DHCPD_LEASE_INFINITE,0,0,false,false,
+		&lease)&&lease.infinite&&!lease.expire_ms&&!lease.renew_ms,
+		"represent an infinite lease without timers");
+	{
+		static uint8_t options[512],packet[4096];
+		uint8_t type=DHCP_ACK;
+		uint8_t server[4]={192,0,2,1},mask[4]={255,255,255,0},value[4];
+		static dhcp_client c;
+		static dhcp_packet parsed;
+		size_t length=0;
+		base_client(&c);
+		write_be32(value,2);
+		add_option(options,sizeof(options),&length,53,&type,1);
+		add_option(options,sizeof(options),&length,54,server,4);
+		add_option(options,sizeof(options),&length,51,value,4);
+		add_option(options,sizeof(options),&length,1,mask,4);
+		test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+			&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+			UINT64_MAX-1000)==EOVERFLOW,
+			"reject deadlines that overflow the monotonic clock");
+	}
+	return (int)r.failed;
+}
+
+static int test_wait_apply(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	published=0;saved=0;published_event[0]=0;
+	c.started=true;c.state_prop=-1;c.events=-1;
+	strlcpy(c.state,"wait-apply",sizeof(c.state));
+	c.lease.id=9;c.apply_lease_id=9;
+	c.lease.address_raw=0xc000020aU;
+	strlcpy(c.lease.address,"192.0.2.10",sizeof(c.lease.address));
+	strlcpy(c.apply_event,"bound",sizeof(c.apply_event));
+	dhcp_client_apply(&d,&c,true,NULL);
+	test_check(&r,c.lease_valid&&!strcmp(c.state,"bound")&&saved==1&&
+		published==2&&!strcmp(published_event,"bound"),
+		"install an accepted lease and persist it");
+	c.apply_lease_id++;
+	strlcpy(c.state,"wait-apply",sizeof(c.state));
+	published=0;
+	dhcp_client_apply(&d,&c,true,NULL);
+	test_check(&r,published==0&&!strcmp(c.state,"wait-apply"),
+		"ignore an apply result for another lease");
+
+	base_client(&c);
+	c.started=true;c.state_prop=-1;c.events=-1;
+	strlcpy(c.state,"wait-apply",sizeof(c.state));
+	c.lease.id=10;c.apply_lease_id=10;c.had_lease=true;
+	c.previous.address_raw=0xc000020aU;
+	strlcpy(c.previous.address,"192.0.2.10",sizeof(c.previous.address));
+	c.previous.prefix=24;
+	strlcpy(c.previous.server,"192.0.2.1",sizeof(c.previous.server));
+	c.lease.address_raw=0xc000020bU;
+	strlcpy(c.lease.address,"192.0.2.11",sizeof(c.lease.address));
+	dhcp_client_apply(&d,&c,false,"apply failed");
+	test_check(&r,c.lease_valid&&c.lease.address_raw==0xc000020aU&&
+		!strcmp(c.state,"bound")&&c.probing==false,
+		"restore the previous usable lease when renewal apply fails");
+	return (int)r.failed;
+}
+
+static int test_request_wire(void){
+	static dhcp_client c;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	size_t length=0;
+	struct test_result r={0};
+	base_client(&c);
+	c.lease_valid=true;c.lease.address_raw=0xc000020aU;
+	strlcpy(c.lease.server,"192.0.2.1",sizeof(c.lease.server));
+	strlcpy(c.state,"renewing",sizeof(c.state));
+	test_check(&r,!dhcp_packet_build_request(&c,DHCP_REQUEST,0,0,packet,
+		sizeof(packet),&length)&&length>28,
+		"build a renewal request");
+	test_check(&r,length>=28&&read_be32(packet+12)==0xc000020aU&&
+		read_be32(packet+16)==0xc0000201U,
+		"write renewal source and server destination in network order");
+	test_check(&r,length>=28&&read_be32(packet+IPV4_HEADER+UDP_HEADER+4)==
+		c.xid,
+		"preserve the transaction identifier on the wire");
+	return (int)r.failed;
+}
+
+int test_dhcp_client(void){
+	int failed=0;
+	failed+=test_basic_lease();
+	failed+=test_transaction_checks();
+	failed+=test_required_options();
+	failed+=test_routes();
+	failed+=test_malformed();
+	failed+=test_timers();
+	failed+=test_wait_apply();
+	failed+=test_request_wire();
+	printf("nettools DHCP client test: %s\n",failed?"failed":"passed");
+	return failed;
+}
+
+void dhcp_client_publish(dhcpd*d,dhcp_client*c,const char*kind){
+	(void)d;(void)c;
+	published++;
+	strlcpy(published_event,kind?: "",sizeof(published_event));
+}
+
+int dhcp_arp_open(dhcp_client*c){(void)c;return 0;}
+int dhcp_arp_probe(dhcp_client*c,uint32_t address){
+	(void)c;(void)address;return 0;
+}
+int dhcp_arp_check(dhcp_client*c,uint32_t address,bool*conflict){
+	(void)c;(void)address;*conflict=false;return 0;
+}
+void dhcp_arp_close(dhcp_client*c){(void)c;c->arp_socket=-1;}
+int dhcp_lease_save(const dhcp_client*c){(void)c;saved++;return 0;}
+int dhcp_lease_load(dhcp_client*c){(void)c;return 0;}
+int dhcp_lease_clear(const dhcp_client*c){(void)c;return 0;}

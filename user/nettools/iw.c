@@ -1,9 +1,35 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
+#include"shared/network.h"
 #include<ipcbus.h>
 #include<limits.h>
 
 #define IW_MAX 32U
+#define IW_SCAN_TIMEOUT_MS 15000U
+
+typedef struct iw_scan_wait{
+	bool done;
+	int status;
+	int error;
+}iw_scan_wait;
+
+static void iw_scan_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	iw_scan_wait*wait=data;
+	int64_t status;
+	const char*type;
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_LOST){
+		wait->error=msg->error?:ENOTCONN;
+		wait->done=true;
+		return;
+	}
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	type=ipcbus_view_string(ipcbus_view_get(msg->value,"type"),NULL);
+	if(!type||strcmp(type,"ScanDone"))return;
+	if(ipcbus_view_int(ipcbus_view_get(msg->value,"status"),&status))
+		wait->status=(int)status;
+	wait->done=true;
+}
 
 static void iw_usage(void){
 	puts("Usage: iw [dev|phy|list]\n"
@@ -172,14 +198,19 @@ static int iw_link(int bus,const char*name){
 
 static int iw_scan(int bus,const char*name,const char*ssid){
 	char path[64],phy_path[64];
-	ipcbus_result result={0},state={0},shm={0};
+	ipcbus_result result={0},shm={0};
 	unsigned number;
 	ipcbus_writer writer;
 	ipcbus_shm_ref ref;
+	iw_scan_wait wait={0};
+	int subscription;
 	void*address=NULL;
 	int r=0;
 	if((r=iw_find_interface(bus,name,&number,path,sizeof(path)))!=0)return r;
 	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/phy%u",number);
+	if((subscription=ipcbus_subscribe(bus,path,"Events",iw_scan_event,
+		&wait))<0)return errno;
+	(void)subscription;
 	ipcbus_writer_init(&writer,NULL,0);
 	if(ssid){
 		ipcbus_write_map_begin(&writer);
@@ -189,18 +220,22 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	}
 	r=ipcbus_call_method_writer(bus,phy_path,"Scan",&writer,&result);
 	ipcbus_writer_fini(&writer);
-	if(r<0)return errno;
-	if(result.status<0){r=-result.status;ipcbus_result_release(bus,&result);return r;}
+	if(r<0){r=errno;ipcbus_close(subscription);return r;}
+	if(result.status<0){r=-result.status;ipcbus_result_release(bus,&result);ipcbus_close(subscription);return r;}
 	ipcbus_result_release(bus,&result);
-	for(unsigned i=0;i<150;i++){
-		if(!iw_state(bus,path,&state)){r=errno;break;}
-		bool scanning=false;
-		(void)ipcbus_view_bool(ipcbus_view_get(state.value,"scanning"),&scanning);
-		ipcbus_result_release(bus,&state);
-		if(!scanning)break;
-		usleep(100000);
+	{
+		uint64_t deadline=net_now_ms()+IW_SCAN_TIMEOUT_MS;
+		while(!wait.done&&net_now_ms()<deadline){
+			uint64_t now=net_now_ms(),left=deadline>now?deadline-now:0;
+			if(ipcbus_poll(bus,left>INT_MAX?INT_MAX:(int)left)<0&&
+			   errno!=EINTR){r=errno;break;}
+		}
 	}
+	ipcbus_close(subscription);
 	if(r)return r;
+	if(!wait.done)return ETIMEDOUT;
+	if(wait.error)return wait.error;
+	if(wait.status)return wait.status<0?-wait.status:wait.status;
 	if(ipcbus_call_method(bus,phy_path,"ScanResults",NULL,&shm)<0)return errno;
 	if(!ipcbus_view_shm(ipcbus_view_get(shm.value,"results"),&ref)||
 	   ipcbus_shm_map(&ref,false,&address)<0){r=errno;goto done;}

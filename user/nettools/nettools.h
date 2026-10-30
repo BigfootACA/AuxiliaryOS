@@ -58,9 +58,12 @@ typedef struct net_applet{
 	net_command fn;
 }net_applet;
 
-#define NETTOOLS_APPLET(_name,_fn) const net_applet _net_applet_##_name={\
-	.name=#_name,.fn=_fn\
-};USER_INITDATA(net_applet_##_name,USER_INITDATA_NET_APPLET,&_net_applet_##_name)
+#define NETTOOLS_APPLET_NAMED(_id,_name,_fn) \
+	const net_applet _net_applet_##_id={\
+		.name=(_name),.fn=(_fn)\
+	};USER_INITDATA(net_applet_##_id,USER_INITDATA_NET_APPLET,&_net_applet_##_id)
+
+#define NETTOOLS_APPLET(_name,_fn) NETTOOLS_APPLET_NAMED(_name,#_name,_fn)
 
 int ip_main(int argc,char **argv);
 int ifconfig_main(int argc,char **argv);
@@ -84,5 +87,12 @@ int iw_main(int argc,char **argv);
 int sshd_main(int argc,char **argv);
 int bluetoothd_main(int argc,char **argv);
 int iperf3_main(int argc,char **argv);
+int rfkill_main(int argc,char **argv);
+int bluetoothctl_main(int argc,char **argv);
+int netd_main(int argc,char **argv);
+int dhcpd_main(int argc,char **argv);
+int netctl_main(int argc,char **argv);
+int wifi_test_main(int argc,char **argv);
+int tcp_mass_stress_main(int argc,char **argv);
 
 #endif

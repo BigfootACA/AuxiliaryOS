@@ -17,7 +17,6 @@ static const ktool_applet applets[]={
 	{"rmmod",modules_main},
 #endif
 	{"blkid",blkid_main},
-	{"bluetoothctl",bluetoothctl_main},
 	{"busctl",busctl_main},
 	{"brightnessctl",brightnessctl_main},
 	{"clk",clk_main},
@@ -59,7 +58,6 @@ static const ktool_applet applets[]={
 	{"pcilmr",pcilmr_main},
 	{"perf",perf_main},
 	{"regulator",regulator_main},
-	{"rfkill",rfkill_main},
 	{"sensors",sensors_main},
 	{"setpci",setpci_main},
 	{"smbiosctl",smbiosctl_main},

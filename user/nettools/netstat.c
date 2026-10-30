@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
+#include"shared/network.h"
 #include<netdb.h>
 #include<netinet/tcp.h>
-
-#define NETSTAT_FILE_LIMIT (8U*1024U*1024U)
+#include<sys/mman.h>
+#include<ipcbus-value.h>
 
 typedef struct netstat_record{
 	uint8_t local_address[16],remote_address[16];
-	uint32_t transmit_queue,receive_queue,timer_when,retransmits;
+	uint32_t transmit_queue,receive_queue;
 	uint64_t inode;
-	unsigned local_port,remote_port,state,uid,timer_active;
+	unsigned local_port,remote_port,state,uid;
 	sa_family_t family;
+	bool known_uid,has_remote;
 }netstat_record;
 
 typedef struct netstat_options{
@@ -43,136 +45,6 @@ static void netstat_help(void){
 	     "  -h, --help               display this help and exit");
 }
 
-static char*netstat_read_all(const char*path){
-	char*data=NULL;
-	size_t used=0,capacity=4096;
-	int fd=open(path,O_RDONLY);
-	if(fd<0)return NULL;
-	if(!(data=malloc(capacity))){close(fd);return NULL;}
-	for(;;){
-		ssize_t got;
-		if(used+1==capacity){
-			char*grown;
-			if(capacity>=NETSTAT_FILE_LIMIT){
-				free(data),close(fd),errno=EOVERFLOW;
-				return NULL;
-			}
-			capacity=MIN(capacity*2U,(size_t)NETSTAT_FILE_LIMIT);
-			if(!(grown=realloc(data,capacity))){free(data);close(fd);return NULL;}
-			data=grown;
-		}
-		got=read(fd,data+used,capacity-used-1);
-		if(got<0&&errno==EINTR)continue;
-		if(got<0){free(data);close(fd);return NULL;}
-		if(!got)break;
-		used+=(size_t)got;
-	}
-	data[used]=0;
-	close(fd);
-	return data;
-}
-
-static size_t netstat_words(char*line,char**words,size_t capacity){
-	size_t count=0;
-	char*at=line;
-	while(at&&*at){
-		while(*at&&isspace((unsigned char)*at))at++;
-		if(!*at)break;
-		if(count<capacity)words[count]=at;
-		count++;
-		while(*at&&!isspace((unsigned char)*at))at++;
-		if(*at)*at++=0;
-	}
-	return count;
-}
-
-static bool netstat_hex(const char*text,uint64_t limit,uint64_t*out){
-	char*end;
-	unsigned long value;
-	if(!text||!*text)return false;
-	errno=0,value=strtoul(text,&end,16);
-	if(errno||*end||(uint64_t)value>limit)return false;
-	if(out)*out=(uint64_t)value;
-	return true;
-}
-
-static bool netstat_endpoint(
-	char*word,uint8_t address[16],unsigned*port,sa_family_t family
-){
-	char*colon=strrchr(word,':');
-	uint64_t p;
-	if(!colon||colon==word||!colon[1])return false;
-	*colon++=0;
-	if(!netstat_hex(colon,UINT16_MAX,&p))return false;
-	memzero(address,16);
-	if(family==AF_INET){
-		uint64_t value;
-		uint32_t raw;
-		if(strlen(word)!=8||!netstat_hex(word,UINT32_MAX,&value))return false;
-		raw=(uint32_t)value;
-		memcpy(address,&raw,sizeof(raw));
-	}else if(family==AF_INET6){
-		if(strlen(word)!=32)return false;
-		for(size_t i=0;i<4;i++){
-			char part[9];
-			uint64_t value;
-			uint32_t raw;
-			memcpy(part,word+i*8,8),part[8]=0;
-			if(!netstat_hex(part,UINT32_MAX,&value))return false;
-			raw=(uint32_t)value;
-			memcpy(address+i*4,&raw,sizeof(raw));
-		}
-	}else return false;
-	*port=(unsigned)p;
-	return true;
-}
-
-static bool netstat_record_parse(
-	char*line,netstat_record*out,sa_family_t family
-){
-	char*words[16];
-	char*colon,*timer_colon;
-	uint64_t value,tx,rx,timer,tr,when;
-	if(!out||netstat_words(line,words,ARRAYLEN(words))<10||
-	   !(colon=strchr(words[4],':'))||!(timer_colon=strchr(words[5],':')))
-		return false;
-	*colon++=0;
-	*timer_colon++=0;
-	if(!netstat_endpoint(words[1],out->local_address,&out->local_port,family)||
-	   !netstat_endpoint(words[2],out->remote_address,&out->remote_port,family)||
-	   !netstat_hex(words[3],UINT8_MAX,&value))return false;
-	out->family=family;
-	out->state=(unsigned)value;
-	if(!netstat_hex(words[4],UINT32_MAX,&tx)||
-	   !netstat_hex(colon,UINT32_MAX,&rx))return false;
-	out->transmit_queue=(uint32_t)tx,out->receive_queue=(uint32_t)rx;
-	if(!netstat_hex(words[5],UINT8_MAX,&timer)||
-	   !netstat_hex(timer_colon,UINT32_MAX,&when)||
-	   !netstat_hex(words[6],UINT32_MAX,&tr))return false;
-	out->timer_active=(unsigned)timer,out->timer_when=(uint32_t)when;
-	out->retransmits=(uint32_t)tr;
-	errno=0,out->uid=(unsigned)strtoul(words[7],NULL,10);
-	if(errno)return false;
-	errno=0,out->inode=(uint64_t)strtoull(words[9],NULL,10);
-	return !errno;
-}
-
-static void netstat_timer_text(
-	const netstat_record*record,char*buffer,size_t capacity
-){
-	const char*name;
-	switch(record->timer_active){
-	case 0:name="off";break;
-	case 1:name="on";break;
-	case 2:name="keepalive";break;
-	case 3:name="timewait";break;
-	case 4:name="persist";break;
-	default:name="unknown";break;
-	}
-	snprintf(buffer,capacity,"%s (%u/%u/%u)",name,record->timer_when,
-		record->retransmits,0U);
-}
-
 static const char*netstat_tcp_state(unsigned state){
 	static const char*const names[]={
 		"UNKNOWN","ESTABLISHED","SYN_SENT","SYN_RECV","FIN_WAIT1",
@@ -182,38 +54,32 @@ static const char*netstat_tcp_state(unsigned state){
 	return state<ARRAYLEN(names)?names[state]:names[0];
 }
 
-static void netstat_endpoint_text(
-	const netstat_record*record,bool local,const char*protocol,
-	const netstat_options*options,char*buffer,size_t size
-){
+static void netstat_endpoint_text(const netstat_record*record,bool local,
+	const char*protocol,const netstat_options*options,char*buffer,size_t size){
 	struct sockaddr_storage storage={0};
 	struct sockaddr*address=(struct sockaddr*)&storage;
 	socklen_t address_length;
 	char host[NI_MAXHOST],service[NI_MAXSERV];
 	unsigned port=local?record->local_port:record->remote_port;
+	const uint8_t*raw=local?record->local_address:record->remote_address;
 	int flags=0;
+	if(!local&&!record->has_remote){strlcpy(buffer,"*:*",size);return;}
 	if(record->family==AF_INET){
 		struct sockaddr_in*inet=(struct sockaddr_in*)&storage;
-		inet->sin_family=AF_INET;
-		inet->sin_port=htons((uint16_t)port);
-		memcpy(&inet->sin_addr,local?record->local_address:
-			record->remote_address,sizeof(inet->sin_addr));
+		inet->sin_family=AF_INET;inet->sin_port=htons((uint16_t)port);
+		memcpy(&inet->sin_addr,raw,sizeof(inet->sin_addr));
 		address_length=sizeof(*inet);
 	}else{
 		struct sockaddr_in6*inet6=(struct sockaddr_in6*)&storage;
-		inet6->sin6_family=AF_INET6;
-		inet6->sin6_port=htons((uint16_t)port);
-		memcpy(&inet6->sin6_addr,local?record->local_address:
-			record->remote_address,sizeof(inet6->sin6_addr));
+		inet6->sin6_family=AF_INET6;inet6->sin6_port=htons((uint16_t)port);
+		memcpy(&inet6->sin6_addr,raw,sizeof(inet6->sin6_addr));
 		address_length=sizeof(*inet6);
 	}
 	if(options->numeric_hosts)flags|=NI_NUMERICHOST;
 	if(options->numeric_ports)flags|=NI_NUMERICSERV;
 	if(!strncmp(protocol,"udp",3))flags|=NI_DGRAM;
-	if(getnameinfo(address,address_length,
-	   host,sizeof(host),service,sizeof(service),flags)!=0){
-		const void*raw=local?(const void*)record->local_address:
-			(const void*)record->remote_address;
+	if(getnameinfo(address,address_length,host,sizeof(host),service,
+		sizeof(service),flags)!=0){
 		if(!inet_ntop(record->family,raw,host,sizeof(host)))
 			strlcpy(host,"?",sizeof(host));
 		snprintf(service,sizeof(service),"%u",port);
@@ -222,65 +88,59 @@ static void netstat_endpoint_text(
 	snprintf(buffer,size,"%s:%s",host,service);
 }
 
-static bool netstat_show_record(
-	const netstat_record*record,bool tcp,const netstat_options*options
-){
+static bool netstat_show_record(const netstat_record*record,bool tcp,
+	const netstat_options*options){
 	bool listening=tcp?record->state==TCP_LISTEN:
-		(!memcmp(record->remote_address,(uint8_t[16]){0},16)&&
-		 !record->remote_port);
+		(!record->has_remote||!record->remote_port);
 	if(options->all)return true;
 	if(options->listening)return listening;
 	return !listening;
 }
 
-static int netstat_protocol_file(
-	const char*path,const char*protocol,bool tcp,sa_family_t family,
-	const netstat_options*options
-){
-	char*data=netstat_read_all(path),*line,*next;
-	int status=0;
-	if(!data){
-		if(errno==ENOENT)return 0;
-		net_perror(path);
-		return 1;
+static int socket_snapshot(int bus,bool processes,cJSON**out){
+	ipcbus_result result={0};
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_shm_ref ref;
+	void*map=NULL;
+	int r;
+	if(!args)return -1;
+	ipcbus_value_set(args,"family",ipcbus_value_int(0));
+	ipcbus_value_set(args,"protocol",ipcbus_value_string("all"));
+	ipcbus_value_set(args,"processes",ipcbus_value_bool(processes));
+	if(ipcbus_call_method(bus,NETD_BUS_PATH,"SocketSnapshot",args,&result)<0){
+		r=-1;goto done;
 	}
-	line=strchr(data,'\n');
-	if(line)line++;
-	while(line&&*line){
-		netstat_record record={0};
-		char local[NI_MAXHOST+NI_MAXSERV+2],remote[NI_MAXHOST+NI_MAXSERV+2];
-		next=strchr(line,'\n');
-		if(next)*next++=0;
-		if(netstat_record_parse(line,&record,family)&&
-		   netstat_show_record(&record,tcp,options)){
-			char timer[48];
-			netstat_endpoint_text(&record,true,protocol,options,
-				local,sizeof(local));
-			netstat_endpoint_text(&record,false,protocol,options,
-				remote,sizeof(remote));
-			printf("%-5s %6u %6u %-*s %-*s %-12s",
-				protocol,record.receive_queue,record.transmit_queue,
-				options->wide?46:23,local,options->wide?46:23,remote,
-				tcp?netstat_tcp_state(record.state):
-					(record.state==TCP_ESTABLISHED?"ESTABLISHED":""));
-			if(options->extended)
-				printf(" %-5u %llu",record.uid,
-					(unsigned long long)record.inode);
-			if(options->programs)printf(" %-16s","-");
-			if(options->timers){
-				netstat_timer_text(&record,timer,sizeof(timer));
-				printf(" %-20s",timer);
-			}
-			putchar('\n');
-		}
-		line=next;
+	if(result.status){errno=result.status<0?-result.status:result.status;r=-1;goto done;}
+	if(!ipcbus_view_shm(ipcbus_view_get(result.value,"data"),&ref)){
+		errno=ENODATA;r=-1;goto done;
 	}
-	free(data);
-	return status;
+	if(ipcbus_shm_map(&ref,false,&map)<0){r=-1;goto done;}
+	r=net_bus_to_json(ipcbus_view_root(map,ref.size,NULL),out)?-1:0;
+	ipcbus_shm_unmap(&ref,map);
+done:
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	return r;
 }
 
-static int netstat_connections(const netstat_options*options){
-	int width=options->wide?46:23,status=0;
+static bool endpoint_address(cJSON*endpoint,uint8_t address[16],
+	unsigned*port,sa_family_t family){
+	const char*text=net_json_string(endpoint,"address",NULL);
+	int value=net_json_int(endpoint,"port",0,0,65535);
+	if(!text)return false;
+	if((family==AF_INET&&inet_pton(AF_INET,text,address)!=1)||
+	   (family==AF_INET6&&inet_pton(AF_INET6,text,address)!=1))return false;
+	*port=(unsigned)value;
+	return true;
+}
+
+static int netstat_sockets(const netstat_options*options){
+	int width=options->wide?46:23,status=0,bus=ipcbus_create();
+	cJSON*rows=NULL;
+	if(bus<0)return 1;
+	if(socket_snapshot(bus,options->programs,&rows)){
+		net_perror("sockets");ipcbus_destroy(bus);return 1;
+	}
 	puts(options->all?
 		"Active Internet connections (servers and established)":
 		(options->listening?"Active Internet connections (only servers)":
@@ -291,43 +151,67 @@ static int netstat_connections(const netstat_options*options){
 	if(options->programs)printf(" PID/Program name");
 	if(options->timers)printf(" Timer");
 	putchar('\n');
-	if(options->tcp){
-		if(options->ipv4)status|=netstat_protocol_file(
-			"/proc/net/tcp","tcp",true,AF_INET,options);
-		if(options->ipv6)status|=netstat_protocol_file(
-			"/proc/net/tcp6","tcp6",true,AF_INET6,options);
+	for(cJSON*item=rows?rows->child:NULL;item;item=item->next){
+		const char*protocol=net_json_string(item,"protocol","");
+		bool tcp=!strcmp(protocol,"tcp");
+		int family=net_json_int(item,"family",0,0,10);
+		netstat_record record={0};
+		cJSON*remote=cJSON_GetObjectItemCaseSensitive(item,"remote");
+		char local[NI_MAXHOST+NI_MAXSERV+2],foreign[NI_MAXHOST+NI_MAXSERV+2];
+		char timer[48]="off (0/0/0)";
+		if((tcp&&!options->tcp)||(!tcp&&!options->udp))continue;
+		if(family==2&&!options->ipv4)continue;
+		if(family==10&&!options->ipv6)continue;
+		record.family=family==10?AF_INET6:AF_INET;
+		if(!endpoint_address(cJSON_GetObjectItemCaseSensitive(item,"local"),
+			record.local_address,&record.local_port,record.family))continue;
+		if(remote&&endpoint_address(remote,record.remote_address,
+			&record.remote_port,record.family))record.has_remote=true;
+		record.state=(unsigned)net_json_int(item,"state",0,0,255);
+		record.receive_queue=(uint32_t)net_json_int(item,"rx_queue",0,0,INT_MAX);
+		record.transmit_queue=(uint32_t)net_json_int(item,"tx_queue",0,0,INT_MAX);
+		record.inode=(uint64_t)net_json_int(item,"inode",0,0,INT_MAX);
+		if(cJSON_GetObjectItemCaseSensitive(item,"uid")){
+			record.uid=(unsigned)net_json_int(item,"uid",0,0,INT_MAX);
+			record.known_uid=true;
+		}
+		if(!netstat_show_record(&record,tcp,options))continue;
+		netstat_endpoint_text(&record,true,protocol,options,local,sizeof(local));
+		netstat_endpoint_text(&record,false,protocol,options,foreign,
+			sizeof(foreign));
+		printf("%-5s %6u %6u %-*s %-*s %-12s",tcp?"tcp6":"udp6",
+			record.receive_queue,record.transmit_queue,width,local,width,foreign,
+			tcp?netstat_tcp_state(record.state):
+				(record.state==TCP_ESTABLISHED?"ESTABLISHED":""));
+		if(options->extended){
+			if(record.known_uid)printf(" %-5u",record.uid);
+			else put(" -    ");
+			printf(" %llu",(unsigned long long)record.inode);
+		}
+		if(options->programs)printf(" %-16s","-");
+		if(options->timers)printf(" %-20s",timer);
+		putchar('\n');
 	}
-	if(options->udp){
-		if(options->ipv4)status|=netstat_protocol_file(
-			"/proc/net/udp","udp",false,AF_INET,options);
-		if(options->ipv6)status|=netstat_protocol_file(
-			"/proc/net/udp6","udp6",false,AF_INET6,options);
-	}
+	cJSON_Delete(rows);
+	ipcbus_destroy(bus);
 	return status;
 }
 
 static int netstat_interfaces(void){
-	char*data=netstat_read_all("/proc/net/dev"),*line,*next;
-	unsigned lines=0;
-	if(!data){net_perror("/proc/net/dev");return 1;}
+	cJSON*root=NULL;
+	int bus=ipcbus_create(),r;
+	if(bus<0)return 1;
+	if((r=net_tool_snapshot(bus,&root))){errno=r;net_perror("interfaces");ipcbus_destroy(bus);return 1;}
 	puts("Iface             RX-OK RX-ERR RX-DRP      RX-B      TX-OK TX-ERR TX-DRP      TX-B");
-	for(line=data;line&&*line;line=next){
-		char*words[20],*name,*colon;
-		size_t count;
-		next=strchr(line,'\n');
-		if(next)*next++=0;
-		if(lines++<2)continue;
-		colon=strchr(line,':');
-		if(!colon)continue;
-		*colon++=0,name=line;
-		while(*name&&isspace((unsigned char)*name))name++;
-		count=netstat_words(colon,words,ARRAYLEN(words));
-		if(count<16)continue;
-		printf("%-12s %10s %6s %6s %9s %10s %6s %6s %9s\n",
-			name,words[1],words[2],words[3],words[0],
-			words[9],words[10],words[11],words[8]);
-	}
-	free(data);
+	for(cJSON*link=cJSON_GetObjectItemCaseSensitive(root,"links")->child;
+	    link;link=link->next)
+		printf("%-12s %10s %6s %6s %9llu %10s %6s %6s %9llu\n",
+			net_json_string(link,"name",""),"0","0","0",
+			(unsigned long long)net_json_int(link,"rx_bytes",0,0,INT_MAX),
+			"0","0","0",
+			(unsigned long long)net_json_int(link,"tx_bytes",0,0,INT_MAX));
+	cJSON_Delete(root);
+	ipcbus_destroy(bus);
 	return 0;
 }
 
@@ -344,8 +228,7 @@ int netstat_main(int argc,char**argv){
 		{"timers",no_argument,NULL,'o'},{"wide",no_argument,NULL,'W'},
 		{"continuous",no_argument,NULL,'c'},{"inet",no_argument,NULL,'4'},
 		{"inet6",no_argument,NULL,'6'},{"version",no_argument,NULL,'V'},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
+		{"help",no_argument,NULL,'h'},{NULL,0,NULL,0},
 	};
 	netstat_options state={.tcp=true,.udp=true,.ipv4=true,.ipv6=true};
 	int option,status;
@@ -356,12 +239,10 @@ int netstat_main(int argc,char**argv){
 			case 'i':state.interfaces=true;break;
 			case 't':
 				if(!state.protocol_selected)state.tcp=state.udp=false;
-				state.protocol_selected=state.tcp=true;
-				break;
+				state.protocol_selected=state.tcp=true;break;
 			case 'u':
 				if(!state.protocol_selected)state.tcp=state.udp=false;
-				state.protocol_selected=state.udp=true;
-				break;
+				state.protocol_selected=state.udp=true;break;
 			case 'l':state.listening=true;break;
 			case 'a':state.all=true;break;
 			case 'n':state.numeric_hosts=state.numeric_ports=true;break;
@@ -389,16 +270,7 @@ int netstat_main(int argc,char**argv){
 		char*route_argv[]={"route",state.numeric_hosts?"-n":NULL};
 		return route_main(state.numeric_hosts?2:1,route_argv);
 	}
-	if(state.interfaces){
-		do{
-			status=netstat_interfaces();
-			if(state.continuous)sleep(1);
-		}while(state.continuous);
-		return status;
-	}
-	do{
-		status=netstat_connections(&state);
-		if(state.continuous)sleep(1);
-	}while(state.continuous);
+	if(state.interfaces)return netstat_interfaces();
+	status=netstat_sockets(&state);
 	return status;
 }

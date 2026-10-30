@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<errno.h>
+#include<net/if.h>
+#include<stdlib.h>
+#include<string.h>
+#include<ipcbus-value.h>
+#include"../nettools.h"
+#include"netd.h"
+
+static int set_property(int handle,const cJSON*value){
+	ipcbus_writer w;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	r=net_json_write(&w,value);
+	if(!r)r=ipcbus_property_set_writer(handle,&w);
+	ipcbus_writer_fini(&w);
+	return r<0?errno:0;
+}
+
+static bool wildcard(const char*pattern,const char*text){
+	if(!pattern||!text)return false;
+	for(;;){
+		if(*pattern=='*'){
+			while(*pattern=='*')pattern++;
+			if(!*pattern)return true;
+			for(;*text;text++)if(wildcard(pattern,text))return true;
+			return false;
+		}
+		if(!*pattern||!*text)return !*pattern&&!*text;
+		if(*pattern!=*text)return false;
+		pattern++;
+		text++;
+	}
+}
+
+static bool link_matches(cJSON*profile,netd_link*link){
+	cJSON*network=cJSON_GetObjectItemCaseSensitive(profile,"network");
+	cJSON*match=cJSON_GetObjectItemCaseSensitive(profile,"match");
+	const char*interface=net_json_string(network,"interface","");
+	const char*kind=match?net_json_string(match,"kind",NULL):NULL;
+	const char*mac=match?net_json_string(match,"mac",NULL):NULL;
+	char hardware[32]="";
+	if(!wildcard(interface,link->name))return false;
+	if(kind&&strcmp(kind,link->kind))return false;
+	if(mac){
+		net_format_mac(link->hardware,link->hardware_len,hardware,
+			sizeof(hardware));
+		if(!wildcard(mac,hardware))return false;
+	}
+	return true;
+}
+
+static unsigned match_score(cJSON*profile,netd_link*link){
+	cJSON*match=cJSON_GetObjectItemCaseSensitive(profile,"match");
+	cJSON*network=cJSON_GetObjectItemCaseSensitive(profile,"network");
+	const char*interface=net_json_string(network,"interface","");
+	const char*kind=match?net_json_string(match,"kind",NULL):NULL;
+	unsigned score=0;
+	(void)link;
+	if(match&&net_json_string(match,"mac",NULL))score+=4;
+	if(strchr(interface,'*'))score+=1;
+	if(kind)score+=2;
+	return score;
+}
+
+static void write_info(ipcbus_writer*w,netd*n,netd_link*link){
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"id");ipcbus_write_string(w,link->id);
+	ipcbus_write_key(w,"kernel");ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"ifindex");ipcbus_write_int(w,link->kernel.ifindex);
+	ipcbus_write_key(w,"incarnation");ipcbus_write_int(w,link->kernel.incarnation);
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"name");ipcbus_write_string(w,link->name);
+	ipcbus_write_key(w,"kind");ipcbus_write_string(w,link->kind);
+	ipcbus_write_key(w,"hardware");ipcbus_write_blob(w,link->hardware,
+		link->hardware_len);
+	ipcbus_write_map_end(w);
+	(void)n;
+}
+
+cJSON*netd_link_state_json(netd*n,netd_link*link){
+	cJSON*state=cJSON_CreateObject(),*error;
+	if(!state)return NULL;
+	cJSON_AddStringToObject(state,"id",link->id);
+	cJSON_AddStringToObject(state,"epoch",n->epoch);
+	cJSON_AddNumberToObject(state,"generation",(double)n->generation);
+	cJSON_AddStringToObject(state,"name",link->name);
+	cJSON_AddStringToObject(state,"kind",link->kind);
+	{
+		cJSON*kernel=cJSON_CreateObject();
+		if(!kernel){cJSON_Delete(state);return NULL;}
+		cJSON_AddNumberToObject(kernel,"ifindex",link->kernel.ifindex);
+		cJSON_AddNumberToObject(kernel,"incarnation",link->kernel.incarnation);
+		cJSON_AddItemToObject(state,"kernel",kernel);
+	}
+	cJSON_AddBoolToObject(state,"managed",link->managed);
+	cJSON_AddBoolToObject(state,"admin_up",link->admin_up);
+	cJSON_AddBoolToObject(state,"carrier",link->carrier);
+	cJSON_AddNumberToObject(state,"mtu",link->mtu);
+	if(link->connection[0])cJSON_AddStringToObject(state,"connection",link->connection);
+	cJSON_AddItemToObject(state,"addresses",link->addresses?
+		cJSON_Duplicate(link->addresses,1):cJSON_CreateArray());
+	cJSON_AddItemToObject(state,"routes",link->routes?
+		cJSON_Duplicate(link->routes,1):cJSON_CreateArray());
+	cJSON_AddItemToObject(state,"neighbours",link->neighbours?
+		cJSON_Duplicate(link->neighbours,1):cJSON_CreateArray());
+	cJSON_AddItemToObject(state,"ra_dns",link->ra_dns?
+		cJSON_Duplicate(link->ra_dns,1):cJSON_CreateObject());
+	{
+		cJSON*dns=cJSON_CreateArray(),*record=NULL;
+		netd_connection*c=netd_connection_find(n,link->connection);
+		if(!dns){cJSON_Delete(state);return NULL;}
+		if(c&&(record=netd_connection_dns(n,c)))cJSON_AddItemToArray(dns,record);
+		cJSON_AddItemToObject(state,"dns",dns);
+	}
+	cJSON_AddNumberToObject(state,"rx_bytes",(double)link->rx_bytes);
+	cJSON_AddNumberToObject(state,"tx_bytes",(double)link->tx_bytes);
+	error=cJSON_CreateObject();
+	if(error){
+		cJSON_AddNumberToObject(error,"code",0);
+		cJSON_AddStringToObject(error,"name","None");
+		cJSON_AddStringToObject(error,"message","");
+		cJSON_AddItemToObject(state,"last_error",error);
+	}
+	return state;
+}
+
+static int publish_link_state(netd*n,netd_link*link){
+	cJSON*state=netd_link_state_json(n,link);
+	if(!state)return ENOMEM;
+	if(link->state_prop>=0)set_property(link->state_prop,state);
+	cJSON_Delete(state);
+	return 0;
+}
+
+#define LINK_METHOD(_name) \
+static int link_method_##_name(int bus,ipcbus_call*call, \
+	const ipcbus_message*msg,void*data){ \
+	netd_link*link=data; \
+	(void)bus; \
+	return netd_link_method(link->netd,link,#_name,call,msg); \
+}
+
+LINK_METHOD(SetLink)
+LINK_METHOD(Neighbours)
+LINK_METHOD(SetNeighbour)
+LINK_METHOD(DeleteNeighbour)
+
+int netd_link_create_objects(netd*n,netd_link*link){
+	char path[NETD_PATH_MAX];
+	ipcbus_writer w;
+	int r;
+	link->netd=n;
+	snprintf(path,sizeof(path),NETD_BUS_PATH"/Links/%s",link->id);
+	ipcbus_writer_init(&w,NULL,0);
+	write_info(&w,n,link);
+	link->info_prop=ipcbus_create_property_writer(n->bus,path,"Info",
+		IPCBUS_PROP_READONLY,&w,NULL,NULL);
+	ipcbus_writer_fini(&w);
+	if(link->info_prop<0)return errno;
+	if(ipcbus_chmod(link->info_prop,0444)<0)return errno;
+	link->state_prop=ipcbus_create_property(n->bus,path,"State",
+		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(link->state_prop<0)return errno;
+	if(ipcbus_chmod(link->state_prop,0444)<0)return errno;
+	link->events=ipcbus_create_channel(n->bus,path,"Events");
+	if(link->events<0)return errno;
+	if(ipcbus_chmod(link->events,0444)<0)return errno;
+	link->set_link=ipcbus_create_method(n->bus,path,"SetLink",
+		link_method_SetLink,link);
+	link->neighbours_call=ipcbus_create_method(n->bus,path,"Neighbours",
+		link_method_Neighbours,link);
+	link->set_neighbour=ipcbus_create_method(n->bus,path,"SetNeighbour",
+		link_method_SetNeighbour,link);
+	link->delete_neighbour=ipcbus_create_method(n->bus,path,"DeleteNeighbour",
+		link_method_DeleteNeighbour,link);
+	if(link->set_link<0||link->neighbours_call<0||link->set_neighbour<0||
+	   link->delete_neighbour<0)return errno;
+	if((r=ipcbus_chmod(link->set_link,0500))||
+	   (r=ipcbus_chmod(link->neighbours_call,0555))||
+	   (r=ipcbus_chmod(link->set_neighbour,0500))||
+	   (r=ipcbus_chmod(link->delete_neighbour,0500)))return r<0?errno:r;
+	return publish_link_state(n,link);
+}
+
+static void destroy_link_objects(netd*n,netd_link*link){
+	(void)n;
+	cJSON_Delete(link->addresses);cJSON_Delete(link->routes);
+	cJSON_Delete(link->neighbours);cJSON_Delete(link->ra_dns);
+	link->addresses=link->routes=link->neighbours=link->ra_dns=NULL;
+	if(link->set_link>=0)close(link->set_link);
+	if(link->neighbours_call>=0)close(link->neighbours_call);
+	if(link->set_neighbour>=0)close(link->set_neighbour);
+	if(link->delete_neighbour>=0)close(link->delete_neighbour);
+	if(link->info_prop>=0)close(link->info_prop);
+	if(link->state_prop>=0)close(link->state_prop);
+	if(link->events>=0)close(link->events);
+	link->set_link=link->neighbours_call=link->set_neighbour=-1;
+	link->delete_neighbour=link->info_prop=link->state_prop=link->events=-1;
+}
+
+static bool is_loopback(const char*name,const char*kind){
+	return !strcmp(kind,"loopback")||!strcmp(name,"lo");
+}
+
+static int parse_link(netd*n,ipcbus_view value){
+	ipcbus_view info=ipcbus_view_get(value,"info");
+	ipcbus_view kernel=ipcbus_view_get(info,"kernel");
+	ipcbus_view state=ipcbus_view_get(value,"state");
+	const char*id=ipcbus_view_string(ipcbus_view_get(info,"id"),NULL);
+	const char*name=ipcbus_view_string(ipcbus_view_get(info,"name"),NULL);
+	const char*kind=ipcbus_view_string(ipcbus_view_get(info,"kind"),NULL);
+	const void*hardware;
+	size_t hardware_len=0;
+	int64_t ifindex,incarnation,mtu=0,rx=0,tx=0;
+	bool admin_up=false,carrier=false;
+	hardware=ipcbus_view_blob(ipcbus_view_get(info,"hardware"),&hardware_len);
+	if(!id||!name||!kind||!ipcbus_view_int(ipcbus_view_get(kernel,"ifindex"),
+		&ifindex)||!ipcbus_view_int(ipcbus_view_get(kernel,"incarnation"),
+		&incarnation)||ifindex<=0||ifindex>UINT_MAX||incarnation<=0||
+	   incarnation>UINT_MAX)return EINVAL;
+	netd_link*link=netd_link_find_kernel(n,(unsigned)ifindex,(unsigned)incarnation);
+	if(!link){
+		if(n->nlinks>=ARRAY_SIZE(n->links))return ENOSPC;
+		link=&n->links[n->nlinks++];
+		memset(link,0,sizeof(*link));
+		link->info_prop=link->state_prop=link->events=-1;
+		link->set_link=link->neighbours_call=link->set_neighbour=-1;
+		link->delete_neighbour=-1;
+		link->kernel.ifindex=(unsigned)ifindex;
+		link->kernel.incarnation=(unsigned)incarnation;
+	}
+	strlcpy(link->id,id,sizeof(link->id));
+	strlcpy(link->name,name,sizeof(link->name));
+	strlcpy(link->kind,kind,sizeof(link->kind));
+	link->hardware_len=MIN(hardware_len,sizeof(link->hardware));
+	if(hardware)memcpy(link->hardware,hardware,link->hardware_len);
+	ipcbus_view_bool(ipcbus_view_get(state,"admin_up"),&admin_up);
+	ipcbus_view_bool(ipcbus_view_get(state,"carrier"),&carrier);
+	ipcbus_view_int(ipcbus_view_get(state,"mtu"),&mtu);
+	ipcbus_view_int(ipcbus_view_get(state,"rx_bytes"),&rx);
+	ipcbus_view_int(ipcbus_view_get(state,"tx_bytes"),&tx);
+	link->admin_up=admin_up;link->carrier=carrier;
+	link->mtu=(unsigned)MAX(mtu,0);
+	link->rx_bytes=(uint64_t)MAX(rx,0);link->tx_bytes=(uint64_t)MAX(tx,0);
+	cJSON_Delete(link->addresses);cJSON_Delete(link->routes);
+	cJSON_Delete(link->neighbours);cJSON_Delete(link->ra_dns);
+	link->addresses=link->routes=link->neighbours=link->ra_dns=NULL;
+	(void)net_bus_to_json(ipcbus_view_get(value,"addresses"),&link->addresses);
+	(void)net_bus_to_json(ipcbus_view_get(value,"routes"),&link->routes);
+	(void)net_bus_to_json(ipcbus_view_get(value,"neighbours"),
+		&link->neighbours);
+	(void)net_bus_to_json(ipcbus_view_get(value,"ra_dns"),&link->ra_dns);
+	link->present=true;
+	if(is_loopback(name,kind))link->managed=false;
+	return 0;
+}
+
+int netd_snapshot(netd*n){
+	ipcbus_result result={0};
+	ipcbus_shm_ref ref;
+	ipcbus_view root,links;
+	void*map=NULL;
+	int r;
+	if(ipcbus_call_method(n->bus,NETD_KERNEL_BUS,"Snapshot",NULL,&result)<0)
+		return errno;
+	if(result.status<0){r=-result.status;goto done;}
+	if(!ipcbus_view_shm(ipcbus_view_get(result.value,"data"),&ref)){
+		r=ENODATA;goto done;
+	}
+	if(ipcbus_shm_map(&ref,false,&map)<0){r=errno;goto done;}
+	root=ipcbus_view_root(map,ref.size,NULL);
+	links=ipcbus_view_get(root,"links");
+	for(size_t i=0;i<n->nlinks;i++)n->links[i].present=false;
+	for(size_t i=0;i<ipcbus_view_count(links);i++){
+		if((r=parse_link(n,ipcbus_view_at(links,i))))goto unmap;
+	}
+	for(size_t i=0;i<n->nlinks;i++){
+		netd_link*link=&n->links[i];
+		if(!link->present)continue;
+		if(link->info_prop<0)netd_link_create_objects(n,link);
+	}
+	for(size_t i=0;i<n->nlinks;i++){
+		netd_link*link=&n->links[i];
+		if(link->present)continue;
+		netd_connection*c=netd_connection_by_link(n,link->id);
+		if(c)netd_stop_connection(n,c,false,NULL,0);
+		destroy_link_objects(n,link);
+	}
+	r=netd_publish_network(n);
+unmap:
+	if(map)ipcbus_shm_unmap(&ref,map);
+done:
+	ipcbus_result_release(n->bus,&result);
+	return r;
+}
+
+cJSON*netd_profile_for_link(netd*n,netd_link*link){
+	netd_profile*best=NULL;
+	unsigned best_score=0;
+	if(!link->present||!strcmp(link->kind,"loopback")||
+	   !net_json_bool(cJSON_GetObjectItemCaseSensitive(n->config,"policy"),
+		"autoconnect",true))return NULL;
+	for(size_t i=0;i<n->nprofiles;i++){
+		netd_profile*p=&n->profiles[i];
+		unsigned score;
+		if(!p->autoconnect||!link_matches(p->value,link))continue;
+		score=match_score(p->value,link);
+		if(!best||p->priority>best->priority||
+		   (p->priority==best->priority&&score>best_score)||
+		   (p->priority==best->priority&&score==best_score&&
+		    strcmp(p->id,best->id)<0)){
+			best=p;best_score=score;
+		}
+	}
+	return best?best->value:NULL;
+}
