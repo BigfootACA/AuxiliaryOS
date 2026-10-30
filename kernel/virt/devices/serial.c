@@ -74,9 +74,9 @@ int virt_uart_parse_backend(const virt_device_open*open,
 		return 0;
 	}
 	if(stream.at){
-		if(ipcbus_view_count(value)!=1||
-			(r=take_file(stream,open->files,open->nfiles,&in,
-				FILE_READ|FILE_WRITE)))return r?r:EINVAL;
+		if(ipcbus_view_count(value)!=1)return EINVAL;
+		if((r=take_file(stream,open->files,open->nfiles,&in,
+			FILE_READ|FILE_WRITE)))return r;
 		out=file_ref(in);
 	}else{
 		if(ipcbus_view_count(value)>2)return EINVAL;
