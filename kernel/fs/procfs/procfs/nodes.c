@@ -212,7 +212,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind==PROC_PCI_CONFIG)return 0644;
 	if(kind==PROC_PID_TIMENS_OFFSETS)return 0644;
 	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
-	if(kind==PROC_PID_MEM||kind==PROC_PID_REGS)return 0400;
+	if(kind==PROC_PID_MEM)return 0400;
 	return 0444;
 }
 

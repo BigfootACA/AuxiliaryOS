@@ -203,6 +203,7 @@ mm_struct*mm_new(void){
 	mm->id=__atomic_add_fetch(&mm_id_next,1,__ATOMIC_RELAXED);
 	mm->refcnt=1;
 	mm->object_refs=1;
+	mm->map_generation=1;
 	if(unlikely(!(mm->root=mmu_alloc_tbl()))){
 		free(mm);
 		EPRET(ENOMEM);
@@ -579,6 +580,7 @@ int mm_map_area(
 		error=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
 		if(!error)error=unmap_areas_locked(mm,start,end,NULL);
 		if(!error)insert_area_locked(mm,a);
+		if(!error)mm->map_generation++;
 		mm_notify_end_locked(&range);
 	}
 	spinlock_unlock(&mm->lock);
@@ -670,6 +672,7 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	mm_invalidation range={0};
 	r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
 	if(!r)r=unmap_areas_locked(mm,start,end,NULL);
+	if(!r)mm->map_generation++;
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	return r;

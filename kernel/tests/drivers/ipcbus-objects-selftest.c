@@ -2,6 +2,7 @@
 #define TAG "ipcbus-objects-test"
 #include<defines.h>
 #include<errno.h>
+#include<sys/types.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -14,6 +15,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
 #include<kernel/storage/block.h>
+#include<kernel/mm/vma.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
@@ -1393,6 +1395,237 @@ static void mount_object_tests(void){
 		"mount options come from the shared serializer");
 }
 
+static int task_method_status(
+	const char*path,const char*name,const void*request,size_t request_len,uint32_t uid
+){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid};
+	int32_t status=0;
+	task*t=task_current();
+	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	kc.who.uid=uid;
+	if(t)kc.who.pid=kc.who.tgid=t->pid;
+	int r=ipcbus_call_lookup(path,name,&cred,&m);
+	if(!r){
+		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		ipcbus_method_put(m);
+	}
+	if(r)return r;
+	reply_len=kc.reply_len;
+	return status<0?-status:0;
+}
+
+static void task_object_tests(void){
+	task*self=task_current();
+	char path[64],value[128],saved[64];
+	int64_t count=0,generation=0,instance=0,start=0,nice=0,priority=0;
+	ipcbus_view view={0};
+	check(self!=NULL,"task objects need a current task");
+	if(!self)return;
+	snprintf(path,sizeof(path),"/kernel/task/%d",(int)self->pid);
+	check(!object_property("/kernel/task","Count",&view)&&
+		ipcbus_view_int(view,&count)&&count>0,
+		"task root Count covers visible tasks");
+	check(!object_property("/kernel/task","Generation",&view)&&
+		ipcbus_view_int(view,&generation)&&generation>0,
+		"task root publishes a registry generation");
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/task","Self",data,len),
+		"task Self resolves the authenticated caller");
+	ipcbus_writer_fini(&w);
+	view=ipcbus_view_root(reply,reply_len,NULL);
+	const char*self_path=ipcbus_view_string(ipcbus_view_get(view,"path"),NULL);
+	check(self_path&&!strcmp(self_path,path)&&
+		ipcbus_view_int(ipcbus_view_get(view,"start_ns"),&start)&&
+		(uint64_t)start==task_start_ns(self)&&
+		ipcbus_view_int(ipcbus_view_get(view,"instance"),&instance)&&
+		(uint64_t)instance==task_instance(self),
+		"task Self returns the canonical path and start identity");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/task","ListPage",data,len),
+		"task ListPage returns a bounded first page");
+	ipcbus_writer_fini(&w);
+	ipcbus_view page=ipcbus_view_root(reply,reply_len,NULL);
+	ipcbus_view entries=ipcbus_view_get(page,"entries");
+	const char*first=ipcbus_view_count(entries)?
+		ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL):NULL;
+	char first_path[64];
+	if(first)strlcpy(first_path,first,sizeof(first_path));
+	ipcbus_view next=ipcbus_view_get(page,"next");
+	check(ipcbus_view_count(entries)==1&&next.at&&!ipcbus_view_is_null(next)&&
+		ipcbus_view_int(ipcbus_view_get(next,"generation"),&generation),
+		"task ListPage gives a generation-bound cursor");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"cursor");
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	ipcbus_write_key(&w,"id");
+	const char*next_id=ipcbus_view_string(ipcbus_view_get(next,"id"),NULL);
+	ipcbus_write_string(&w,next_id?: "0");
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call("/kernel/task","ListPage",data,len),
+		"task ListPage continues from a cursor");
+	ipcbus_writer_fini(&w);
+	page=ipcbus_view_root(reply,reply_len,NULL);
+	entries=ipcbus_view_get(page,"entries");
+	const char*second=ipcbus_view_count(entries)?
+		ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL):NULL;
+	check(!second||strcmp(first_path,second),
+		"task pages never repeat one identity");
+	check(!object_property(path,"Identity",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"pid"),&count)&&count==self->pid&&
+		ipcbus_view_int(ipcbus_view_get(view,"tgid"),&count)&&count==self->tgid&&
+		ipcbus_view_int(ipcbus_view_get(view,"start_ns"),&start)&&
+		(uint64_t)start==task_start_ns(self),
+		"task Identity matches the task instance");
+	strlcpy(saved,self->name?: "",sizeof(saved));
+	check(!property_string(path,"Comm",value,sizeof(value))&&!strcmp(value,saved),
+		"task Comm reads the current name");
+	check(!object_property(path,"CommandLineInfo",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"bytes"),&count)&&count>=0,
+		"task CommandLineInfo describes the exact argv length");
+	check(!object_property(path,"Credentials",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"fsuid"),&count)&&
+		ipcbus_view_get(view,"groups").at,
+		"task Credentials expose all Linux id fields");
+	check(!object_property(path,"State",&view)&&
+		ipcbus_view_string(ipcbus_view_get(view,"state"),NULL)&&
+		ipcbus_view_int(ipcbus_view_get(view,"threads"),&count)&&count>=1&&
+		ipcbus_view_int(ipcbus_view_get(view,"priority"),&priority)&&
+		ipcbus_view_int(ipcbus_view_get(view,"nice"),&nice),
+		"task State reports scheduler and lifecycle fields");
+	check(!object_property(path,"Accounting",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"rss_bytes"),&count)&&count>=0&&
+		ipcbus_view_int(ipcbus_view_get(view,"vsize_bytes"),&count)&&count>=0,
+		"task Accounting reports measured memory sizes");
+	check(!object_property(path,"Mounts",&view)&&
+		view_is_string(ipcbus_view_get(view,"path"),"/kernel/mounts/1"),
+		"task Mounts references the shared namespace object");
+	mm_struct*probe=mm_new();
+	mm_struct*saved_mm=self->mm;
+	uintn_t address=0;
+	if(check(probe!=NULL,"prepare a task address space probe")){
+		check(!mm_map_area_unmapped(probe,0x10000000,PAGE_SIZE,
+			VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0,&address)&&
+			address&&
+			!mm_write_user(probe,address,"0123456789abcdef",16),
+			"map and fill a probe page");
+		sched_lock_acquire();
+		self->mm=probe;
+		sched_lock_release();
+		check(!object_property(path,"Maps",&view)&&
+			ipcbus_view_int(ipcbus_view_get(view,"count"),&count)&&count==1,
+			"task Maps is a generation and count summary");
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Maps");
+		ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+		ipcbus_write_map_end(&w);
+		check(!ipcbus_writer_finish(&w,&data,&len)&&
+			!call(path,"Snapshot",data,len),
+			"task Maps Snapshot returns the pinned rows");
+		ipcbus_writer_fini(&w);
+		ipcbus_view maps=ipcbus_view_root(reply,reply_len,NULL);
+		const char*map_path=ipcbus_view_count(maps)?
+			ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(maps,0),"path"),NULL):NULL;
+		check(ipcbus_view_count(maps)==1&&(!map_path||!map_path[0]),
+			"anonymous map rows carry a null path");
+		mm_write_user(probe,address+PAGE_SIZE-8,"ABCDEFGH",8);
+		uintn_t blob_address=address+PAGE_SIZE-8;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+		ipcbus_write_key(&w,"address");
+		ipcbus_write_blob(&w,&blob_address,sizeof(blob_address));
+		ipcbus_write_key(&w,"length");ipcbus_write_int(&w,32);
+		ipcbus_write_map_end(&w);
+		check(!ipcbus_writer_finish(&w,&data,&len)&&
+			!call(path,"ReadMemory",data,len),
+			"task ReadMemory copies a readable prefix");
+		ipcbus_writer_fini(&w);
+		view=ipcbus_view_root(reply,reply_len,NULL);
+		size_t got=0;
+		const void*bytes=ipcbus_view_blob(ipcbus_view_get(view,"bytes"),&got);
+		check(bytes&&got==8&&
+			!memcmp(bytes,"ABCDEFGH",8)&&
+			ipcbus_view_int(ipcbus_view_get(view,"completed_bytes"),&count)&&
+			count==(int64_t)got,
+			"task ReadMemory reports a partial page copy explicitly");
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+		ipcbus_write_key(&w,"address");
+		ipcbus_write_blob(&w,&blob_address,sizeof(blob_address));
+		ipcbus_write_key(&w,"length");ipcbus_write_int(&w,16);
+		ipcbus_write_map_end(&w);
+		check(!ipcbus_writer_finish(&w,&data,&len)&&
+			task_method_status(path,"ReadMemory",data,len,1234)==EACCES,
+			"task ReadMemory denies a different uid");
+		ipcbus_writer_fini(&w);
+		sched_lock_acquire();
+		self->mm=saved_mm;
+		sched_lock_release();
+	}
+	if(probe)mm_unref(probe);
+	size_t register_len=0;
+	check(ipcbus_kproperty_get(path,"Registers",system_value,sizeof(system_value),
+		&register_len,NULL)==EBUSY,
+		"running task Registers refuse a stopped-only snapshot");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+	ipcbus_write_key(&w,"value");ipcbus_write_string(&w,"ipcbus-task");
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call(path,"SetComm",data,len),
+		"SetComm replaces the caller's own task name");
+	ipcbus_writer_fini(&w);
+	check(!property_string(path,"Comm",value,sizeof(value))&&
+		!strcmp(value,"ipcbus-task"),
+		"a task name change is published through the same state");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+	ipcbus_write_key(&w,"value");ipcbus_write_string(&w,saved);
+	ipcbus_write_map_end(&w);
+	(void)ipcbus_writer_finish(&w,&data,&len);
+	(void)call(path,"SetComm",data,len);
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
+	ipcbus_write_key(&w,"signal");ipcbus_write_int(&w,0);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		!call(path,"Signal",data,len),
+		"Signal 0 checks permission without posting");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self)+1);
+	ipcbus_write_key(&w,"signal");ipcbus_write_int(&w,0);
+	ipcbus_write_map_end(&w);
+	check(!ipcbus_writer_finish(&w,&data,&len)&&
+		task_method_status(path,"Signal",data,len,0)==ESTALE,
+		"task methods reject a stale start identity instead of PID reuse");
+	ipcbus_writer_fini(&w);
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
@@ -1402,6 +1635,7 @@ static int ipcbus_device_selftest(void){
 	system_object_tests();
 	boot_object_tests();
 	mount_object_tests();
+	task_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

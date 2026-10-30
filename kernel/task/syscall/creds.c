@@ -137,10 +137,8 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 			t->cap_effective=0;
 		}
 	}
-	if (t->euid && !euid)
-		t->cap_effective = 0;
-	if (!t->euid && euid)
-		t->cap_effective = t->cap_permitted;
+	if(t->euid&&!euid)t->cap_effective=0;
+	if(euid&&!t->euid)t->cap_effective=t->cap_permitted;
 	return 0;
 }
 
@@ -153,6 +151,7 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 	if(!_r&&((t)->euid!=_euid||(t)->egid!=_egid)) \
 		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
 	sched_lock_release(); \
+	if(!_result)task_note_change(t); \
 	_result; \
 })
 
@@ -235,6 +234,7 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
 	memcpy(t->groups,groups,size*sizeof(groups[0]));
 	t->ngroups=(uint32_t)size;
+	task_note_change(t);
 	return 0;
 }
 

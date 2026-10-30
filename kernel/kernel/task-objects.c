@@ -1,0 +1,947 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "task-objects"
+#include<defines.h>
+#include<errno.h>
+#include<sys/types.h>
+#include<sys/stat.h>
+#include<stdio.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/core/system-state.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/soc/cpu.h>
+
+#define TASK_PATH "/kernel/task"
+#define TASK_PAGE_MAX 64
+#define TASK_NAME_MAX 16
+#define TASK_MEMORY_MAX 65536
+#define TASK_COMMAND_LINE_MAX 65536
+
+enum{
+	TASK_ROOT_PROP_COUNT,TASK_ROOT_PROP_GENERATION,TASK_ROOT_PROP_CAPABILITIES,
+};
+
+enum{
+	TASK_PROP_IDENTITY,TASK_PROP_COMM,TASK_PROP_COMMAND_LINE,
+	TASK_PROP_COMMAND_LINE_INFO,TASK_PROP_CREDENTIALS,TASK_PROP_STATE,
+	TASK_PROP_ACCOUNTING,TASK_PROP_MAPS,TASK_PROP_MOUNTS,
+	TASK_PROP_REGISTERS,TASK_PROP_GENERATION,TASK_PROP_CAPABILITIES,
+};
+
+enum task_access{
+	TASK_ACCESS_BASIC,TASK_ACCESS_READ,TASK_ACCESS_DEBUG,
+};
+
+typedef struct task_view{
+	kobject_bus*bus;
+	pid_t pid;
+	uint64_t start_ns,instance;
+	uint64_t published_generation;
+	struct task_view*next;
+}task_view;
+
+static task_view*task_views;
+/* How many task objects are published, read by the root Count property. */
+static unsigned task_views_published;
+static mutex task_views_lock=mutex_initiator("task-objects");
+static kobject_bus*task_root;
+static ipcbus_kchannel*task_events;
+static uint64_t task_root_generation=1;
+static bool task_objects_ready;
+
+static void task_views_sync(void);
+
+/* Under sched_lock: a task's names end with its exit, zombie or being gone. */
+static bool task_gone(task*t){
+	bool gone;
+	sched_lock_acquire();
+	gone=t->exiting||t->state==TASK_ZOMBIE||t->state==TASK_DEAD;
+	sched_lock_release();
+	return gone;
+}
+
+static const char*task_state_string(task_state state){
+	switch(state){
+		case TASK_RUNNING:return "running";
+		case TASK_UNINTERRUPT:return "uninterruptible";
+		case TASK_SLEEP:return "sleeping";
+		case TASK_NEW:return "new";
+		case TASK_READY:return "ready";
+		case TASK_STOPPED:return "stopped";
+		case TASK_ZOMBIE:return "zombie";
+		case TASK_DEAD:return "dead";
+		default:return "unknown";
+	}
+}
+
+static bool task_dumpable(task*t){
+	bool dumpable=false;
+	sched_lock_acquire();
+	if(t->mm)dumpable=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);
+	sched_lock_release();
+	return dumpable;
+}
+
+static int task_access(const ipcbus_kread*read,task*t,enum task_access need){
+	if(!read||read->kernel||!read->uid)return 0;
+	if(need==TASK_ACCESS_BASIC)return 0;
+	if(!task_may_read(t,read->uid))return EACCES;
+	if(need!=TASK_ACCESS_BASIC&&!task_dumpable(t))return EACCES;
+	return 0;
+}
+
+static task*task_view_get(task_view*view){
+	return task_find_start(view->pid,view->start_ns);
+}
+
+static void task_write_identity(ipcbus_writer*w,task*t){
+	pid_t pid,tgid,ppid,sid,pgid;
+	uint64_t start,instance;
+	sched_lock_acquire();
+	pid=t->pid,tgid=t->tgid,ppid=t->ppid,sid=t->sid,pgid=t->pgid;
+	start=t->start_ns,instance=t->instance;
+	sched_lock_release();
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"pid");ipcbus_write_int(w,pid);
+	ipcbus_write_key(w,"tgid");ipcbus_write_int(w,tgid);
+	ipcbus_write_key(w,"ppid");ipcbus_write_int(w,ppid);
+	ipcbus_write_key(w,"sid");ipcbus_write_int(w,sid);
+	ipcbus_write_key(w,"pgid");ipcbus_write_int(w,pgid);
+	ipcbus_write_key(w,"start_ns");ipcbus_write_int(w,start);
+	ipcbus_write_key(w,"instance");ipcbus_write_int(w,instance);
+	ipcbus_write_map_end(w);
+}
+
+static int task_write_comm(ipcbus_writer*w,task*t){
+	char name[TASK_NAME_MAX];
+	sched_lock_acquire();
+	strlcpy(name,t->name?:"",sizeof(name));
+	sched_lock_release();
+	return ipcbus_write_string(w,name);
+}
+
+static int task_write_command_line(ipcbus_writer*w,task*t){
+	const char*data;
+	size_t len;
+	sched_lock_acquire();
+	data=t->cmdline,len=t->cmdline_len;
+	sched_lock_release();
+	if(len>TASK_COMMAND_LINE_MAX)return EMSGSIZE;
+	return ipcbus_write_blob(w,data,len);
+}
+
+static int task_write_command_line_info(ipcbus_writer*w,task*t){
+	size_t len;
+	sched_lock_acquire();
+	len=t->cmdline_len;
+	sched_lock_release();
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"generation");ipcbus_write_int(w,task_generation(t));
+	ipcbus_write_key(w,"bytes");ipcbus_write_int(w,len);
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static void task_write_credentials(ipcbus_writer*w,task*t){
+	uid_t uid,euid,suid;
+	gid_t gid,egid,sgid;
+	uint32_t ngroups;
+	gid_t groups[TASK_NGROUPS];
+	sched_lock_acquire();
+	uid=t->uid,euid=t->euid,suid=t->suid;
+	gid=t->gid,egid=t->egid,sgid=t->sgid;
+	ngroups=MIN(t->ngroups,TASK_NGROUPS);
+	memcpy(groups,t->groups,ngroups*sizeof(groups[0]));
+	sched_lock_release();
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"uid");ipcbus_write_int(w,uid);
+	ipcbus_write_key(w,"euid");ipcbus_write_int(w,euid);
+	ipcbus_write_key(w,"suid");ipcbus_write_int(w,suid);
+	ipcbus_write_key(w,"fsuid");ipcbus_write_int(w,euid);
+	ipcbus_write_key(w,"gid");ipcbus_write_int(w,gid);
+	ipcbus_write_key(w,"egid");ipcbus_write_int(w,egid);
+	ipcbus_write_key(w,"sgid");ipcbus_write_int(w,sgid);
+	ipcbus_write_key(w,"fsgid");ipcbus_write_int(w,egid);
+	ipcbus_write_key(w,"groups");ipcbus_write_array_begin(w);
+	for(uint32_t i=0;i<ngroups;i++)ipcbus_write_int(w,groups[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+}
+
+static uint64_t task_vsize(task*t){
+	mm_struct*mm=task_mm_ref(t);
+	uint64_t low=0,high=0;
+	list*l;
+	if(!mm)return 0;
+	spinlock_lock(&mm->lock);
+	if((l=list_first(mm->areas)))do{
+		container_val(area,l,vm_area,node);
+		if(!low||area->start<low)low=area->start;
+		if(area->end>high)high=area->end;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mm->lock);
+	mm_unref(mm);
+	return high>low?high-low:0;
+}
+
+static void task_write_state(ipcbus_writer*w,task*t){
+	task_state state;
+	int priority,nice=0,cpu=-1,exit_code=0;
+	pid_t tgid;
+	bool have_exit=false;
+	sched_lock_acquire();
+	state=t->state;
+	priority=t->priority;
+	nice=t->nice_value;
+	tgid=t->tgid;
+	if(t->oncpu)cpu=(int)t->oncpu->index;
+	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD){
+		exit_code=t->exit_code;
+		have_exit=true;
+	}
+	sched_lock_release();
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"state");ipcbus_write_string(w,task_state_string(state));
+	ipcbus_write_key(w,"threads");ipcbus_write_int(w,task_thread_count(tgid));
+	ipcbus_write_key(w,"priority");ipcbus_write_int(w,priority);
+	ipcbus_write_key(w,"nice");ipcbus_write_int(w,nice);
+	ipcbus_write_key(w,"cpu");
+	if(cpu>=0)ipcbus_write_int(w,cpu);else ipcbus_write_null(w);
+	ipcbus_write_key(w,"exit_code");
+	if(have_exit)ipcbus_write_int(w,exit_code);else ipcbus_write_null(w);
+	ipcbus_write_map_end(w);
+}
+
+static void task_write_accounting(ipcbus_writer*w,task*t){
+	uint64_t rss=0;
+	mm_struct*mm=task_mm_ref(t);
+	if(mm){
+		rss=(uint64_t)mm->mapped_pages*PAGE_SIZE;
+		mm_unref(mm);
+	}
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
+	ipcbus_write_key(w,"user_ns");ipcbus_write_null(w);
+	ipcbus_write_key(w,"system_ns");ipcbus_write_null(w);
+	ipcbus_write_key(w,"rss_bytes");ipcbus_write_int(w,rss);
+	ipcbus_write_key(w,"vsize_bytes");ipcbus_write_int(w,task_vsize(t));
+	ipcbus_write_key(w,"minor_faults");ipcbus_write_null(w);
+	ipcbus_write_key(w,"major_faults");ipcbus_write_null(w);
+	ipcbus_write_map_end(w);
+}
+
+static void task_write_map_row(ipcbus_writer*w,const task_map_record*record){
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"start");ipcbus_write_blob(w,&record->start,sizeof(record->start));
+	ipcbus_write_key(w,"end");ipcbus_write_blob(w,&record->end,sizeof(record->end));
+	ipcbus_write_key(w,"read");ipcbus_write_bool(w,record->prot&VM_READ);
+	ipcbus_write_key(w,"write");ipcbus_write_bool(w,record->prot&VM_WRITE);
+	ipcbus_write_key(w,"execute");ipcbus_write_bool(w,record->prot&VM_EXEC);
+	ipcbus_write_key(w,"shared");ipcbus_write_bool(w,record->flags&VM_SHARED);
+	ipcbus_write_key(w,"offset_bytes");ipcbus_write_int(w,record->offset);
+	ipcbus_write_key(w,"major");ipcbus_write_int(w,major(record->dev));
+	ipcbus_write_key(w,"minor");ipcbus_write_int(w,minor(record->dev));
+	ipcbus_write_key(w,"inode");ipcbus_write_int(w,record->ino);
+	ipcbus_write_key(w,"path");
+	if(record->path[0])ipcbus_write_string(w,record->path);
+	else ipcbus_write_null(w);
+	ipcbus_write_map_end(w);
+}
+
+static int task_write_maps(ipcbus_writer*w,task*t){
+	task_map_record*rows=NULL;
+	size_t count=0;
+	uint64_t generation=0;
+	int r=task_maps_snapshot(t,&rows,&count,&generation);
+	if(r)return r;
+	ipcbus_writer measure;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&measure,NULL,0);
+	ipcbus_write_array_begin(&measure);
+	for(size_t i=0;i<count;i++)task_write_map_row(&measure,&rows[i]);
+	ipcbus_write_array_end(&measure);
+	size_t bytes=0;
+	if(!ipcbus_writer_finish(&measure,&data,&len))bytes=len;
+	ipcbus_writer_fini(&measure);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"generation");ipcbus_write_int(w,generation);
+	ipcbus_write_key(w,"count");ipcbus_write_int(w,count);
+	ipcbus_write_key(w,"bytes");ipcbus_write_int(w,bytes);
+	ipcbus_write_map_end(w);
+	free(rows);
+	return 0;
+}
+
+static int task_write_mounts(ipcbus_writer*w,task*t){
+	uint64_t id,instance;
+	char name[32],path[IPCBUS_PATH_MAX];
+	int r=filesystem_mount_namespace_of_task(t->pid,t->start_ns,&id);
+	if(r)return r;
+	instance=filesystem_mount_namespace_instance(id);
+	if(!instance)return ENODEV;
+	snprintf(name,sizeof(name),"%llu",(unsigned long long)id);
+	if((r=kobject_bus_path(path,sizeof(path),"/kernel/mounts",name))!=0)return r;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"path");ipcbus_write_string(w,path);
+	ipcbus_write_key(w,"instance");ipcbus_write_int(w,instance);
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int task_write_registers(ipcbus_writer*w,task*t){
+	cpu_context ctx;
+	int r=task_user_frame_get(t,&ctx);
+	if(r)return r;
+	if(ctx.arch!=ARCH_ARM64)return ENOTSUP;
+	const cpu_context_aarch64*cpu=&ctx.arm64;
+	char key[16];
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"arch");ipcbus_write_string(w,"aarch64");
+	ipcbus_write_key(w,"word_bits");ipcbus_write_int(w,64);
+	ipcbus_write_key(w,"stopped");ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"registers");ipcbus_write_map_begin(w);
+	for(unsigned i=0;i<31;i++){
+		snprintf(key,sizeof(key),"x%u",i);
+		ipcbus_write_key(w,key);
+		ipcbus_write_blob(w,&cpu->gregs[i],sizeof(cpu->gregs[i]));
+	}
+	ipcbus_write_key(w,"sp");ipcbus_write_blob(w,&cpu->sp,sizeof(cpu->sp));
+	ipcbus_write_key(w,"pc");ipcbus_write_blob(w,&cpu->elr,sizeof(cpu->elr));
+	ipcbus_write_key(w,"pstate");ipcbus_write_blob(w,&cpu->spsr,sizeof(cpu->spsr));
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static void task_write_capabilities(ipcbus_writer*w){
+	static const char*const properties[]={
+		"Identity","Comm","CommandLine","CommandLineInfo","Credentials",
+		"State","Accounting","Maps","Mounts","Registers","Generation",
+		"Capabilities",
+	};
+	static const char*const methods[]={"Snapshot","ReadMemory","Signal","SetComm"};
+	static const char*const channels[]={"Changed"};
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
+	ipcbus_write_key(w,"properties");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(properties);i++)ipcbus_write_string(w,properties[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"writable");ipcbus_write_array_begin(w);ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"methods");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(methods);i++)ipcbus_write_string(w,methods[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"channels");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(channels);i++)ipcbus_write_string(w,channels[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"max_transfer_bytes");ipcbus_write_int(w,0);
+	ipcbus_write_map_end(w);
+}
+
+static int task_property_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id
+){
+	task_view*view=data;
+	task*t=task_view_get(view);
+	if(!t)return ESRCH;
+	int r=0;
+	switch(id){
+		case TASK_PROP_IDENTITY:task_write_identity(w,t);break;
+		case TASK_PROP_COMM:r=task_write_comm(w,t);break;
+		case TASK_PROP_COMMAND_LINE:r=task_write_command_line(w,t);break;
+		case TASK_PROP_COMMAND_LINE_INFO:r=task_write_command_line_info(w,t);break;
+		case TASK_PROP_CREDENTIALS:task_write_credentials(w,t);break;
+		case TASK_PROP_STATE:task_write_state(w,t);break;
+		case TASK_PROP_ACCOUNTING:task_write_accounting(w,t);break;
+		case TASK_PROP_MAPS:
+			if(!(r=task_access(read,t,TASK_ACCESS_READ)))r=task_write_maps(w,t);
+			break;
+		case TASK_PROP_MOUNTS:r=task_write_mounts(w,t);break;
+		case TASK_PROP_REGISTERS:{
+			task_state state;
+			if((r=task_access(read,t,TASK_ACCESS_DEBUG)))break;
+			sched_lock_acquire();
+			state=t->state;
+			sched_lock_release();
+			if(state!=TASK_STOPPED)r=EBUSY;
+			else r=task_write_registers(w,t);
+		}break;
+		case TASK_PROP_GENERATION:ipcbus_write_int(w,task_generation(t));break;
+		case TASK_PROP_CAPABILITIES:task_write_capabilities(w);break;
+		default:r=EINVAL;
+	}
+	task_put(t);
+	return r;
+}
+
+static const kobject_bus_property task_properties[]={
+#define TPROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.mode=0444,.lazy=true,.get_cred=task_property_read}
+	TPROP("Identity",MAP,TASK_PROP_IDENTITY),
+	TPROP("Comm",STRING,TASK_PROP_COMM),
+	TPROP("CommandLine",BLOB,TASK_PROP_COMMAND_LINE),
+	TPROP("CommandLineInfo",MAP,TASK_PROP_COMMAND_LINE_INFO),
+	TPROP("Credentials",MAP,TASK_PROP_CREDENTIALS),
+	TPROP("State",MAP,TASK_PROP_STATE),
+	TPROP("Accounting",MAP,TASK_PROP_ACCOUNTING),
+	TPROP("Maps",MAP,TASK_PROP_MAPS),
+	TPROP("Mounts",MAP,TASK_PROP_MOUNTS),
+	TPROP("Registers",MAP,TASK_PROP_REGISTERS),
+	TPROP("Generation",INTEGER,TASK_PROP_GENERATION),
+	TPROP("Capabilities",MAP,TASK_PROP_CAPABILITIES),
+};
+
+static int task_request_start(ipcbus_view request,uint64_t*start){
+	int64_t value;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"start_ns"),&value)||value<=0)
+		return -EINVAL;
+	*start=(uint64_t)value;
+	return 0;
+}
+
+static int task_method_target(task_view*view,uint64_t start,task**out){
+	if(start!=view->start_ns)return -ESTALE;
+	task*t=task_view_get(view);
+	if(!t)return -ESRCH;
+	*out=t;
+	return 0;
+}
+
+static int task_snapshot_method(ipcbus_kcall*call,void*data){
+	task_view*view=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	const char*property=ipcbus_view_string(ipcbus_view_get(request,"property"),NULL);
+	if(!property)return -EINVAL;
+	uint64_t start=0,wanted=0;
+	int have=0;
+	if(task_request_start(request,&start))return -EINVAL;
+	ipcbus_view gen=ipcbus_view_get(request,"generation");
+	if(gen.at&&!ipcbus_view_is_null(gen)){
+		int64_t value;
+		if(!ipcbus_view_int(gen,&value)||value<0)return -EINVAL;
+		wanted=(uint64_t)value,have=1;
+	}
+	for(size_t i=0;i<ipcbus_view_count(request);i++){
+		const char*key=ipcbus_view_key_at(request,i,NULL);
+		if(!key||(strcmp(key,"property")&&strcmp(key,"generation")&&strcmp(key,"start_ns")))
+			return -EINVAL;
+	}
+	task*t=NULL;
+	int r=task_method_target(view,start,&t);
+	if(r)return r;
+	ipcbus_kread read={0};
+	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
+	ipcbus_kcall_creds(call,&read.uid,&read.gid);
+	read.kernel=!read.pid;
+	if(!strcmp(property,"Maps")){
+		if((r=task_access(&read,t,TASK_ACCESS_READ)))goto out;
+		uint64_t generation;
+		task_map_record*rows=NULL;
+		size_t count=0;
+		if((r=task_maps_snapshot(t,&rows,&count,&generation)))goto out;
+		if(have&&wanted!=generation){free(rows);r=EAGAIN;goto out;}
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_array_begin(&w);
+		for(size_t i=0;i<count;i++)task_write_map_row(&w,&rows[i]);
+		ipcbus_write_array_end(&w);
+		free(rows);
+		r=kobject_bus_reply(call,&w);
+		ipcbus_writer_fini(&w);
+	}else if(!strcmp(property,"CommandLine")){
+		const char*bytes;
+		size_t len;
+		sched_lock_acquire();
+		bytes=t->cmdline,len=t->cmdline_len;
+		sched_lock_release();
+		if(len>TASK_COMMAND_LINE_MAX)r=EMSGSIZE;
+		else{
+			ipcbus_writer w;
+			ipcbus_writer_init(&w,NULL,0);
+			ipcbus_write_blob(&w,bytes,len);
+			r=kobject_bus_reply(call,&w);
+			ipcbus_writer_fini(&w);
+		}
+	}else if(!strcmp(property,"Registers")){
+		task_state state;
+		if((r=task_access(&read,t,TASK_ACCESS_DEBUG)))goto out;
+		sched_lock_acquire();
+		state=t->state;
+		sched_lock_release();
+		if(state!=TASK_STOPPED)r=EBUSY;
+		else{
+			ipcbus_writer w;
+			ipcbus_writer_init(&w,NULL,0);
+			if(!(r=task_write_registers(&w,t)))r=kobject_bus_reply(call,&w);
+			ipcbus_writer_fini(&w);
+		}
+	}else r=ENOENT;
+out:
+	task_put(t);
+	return r?-r:0;
+}
+
+static int task_read_memory_method(ipcbus_kcall*call,void*data){
+	task_view*view=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	uint64_t start=0;
+	if(task_request_start(request,&start))return -EINVAL;
+	size_t blob_len=0;
+	const void*blob=ipcbus_view_blob(ipcbus_view_get(request,"address"),&blob_len);
+	int64_t length;
+	if(!blob||blob_len!=sizeof(uintn_t))return -EINVAL;
+	uintn_t address;
+	memcpy(&address,blob,sizeof(address));
+	if(!ipcbus_view_int(ipcbus_view_get(request,"length"),&length)||length<0||
+		length>TASK_MEMORY_MAX)return -EINVAL;
+	for(size_t i=0;i<ipcbus_view_count(request);i++){
+		const char*key=ipcbus_view_key_at(request,i,NULL);
+		if(!key||(strcmp(key,"start_ns")&&strcmp(key,"address")&&strcmp(key,"length")))
+			return -EINVAL;
+	}
+	task*t=NULL;
+	int r=task_method_target(view,start,&t);
+	if(r)return r;
+	ipcbus_kread read={0};
+	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
+	ipcbus_kcall_creds(call,&read.uid,&read.gid);
+	read.kernel=!read.pid;
+	if((r=task_access(&read,t,TASK_ACCESS_READ)))goto out;
+	mm_struct*mm=task_mm_ref(t);
+	if(!mm){r=ESRCH;goto out;}
+	uint8_t*buffer=malloc((size_t)length?:1);
+	if(!buffer){mm_unref(mm);r=ENOMEM;goto out;}
+	size_t done=0;
+	while(done<(size_t)length){
+		uintn_t at=address+done;
+		size_t chunk=MIN((size_t)length-done,PAGE_SIZE-(at&(PAGE_SIZE-1)));
+		if(mm_copy_from_user(mm,buffer+done,at,chunk))break;
+		done+=chunk;
+	}
+	mm_unref(mm);
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"bytes");ipcbus_write_blob(&w,buffer,done);
+	ipcbus_write_key(&w,"completed_bytes");ipcbus_write_int(&w,done);
+	ipcbus_write_map_end(&w);
+	free(buffer);
+	if(!done&&length)r=EIO;
+	if(!r)r=kobject_bus_reply(call,&w);
+	ipcbus_writer_fini(&w);
+out:
+	task_put(t);
+	return r?-r:0;
+}
+
+static int task_signal_method(ipcbus_kcall*call,void*data){
+	task_view*view=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	uint64_t start=0;
+	if(task_request_start(request,&start))return -EINVAL;
+	int64_t signal;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"signal"),&signal)||
+		signal<0||signal>NSIG)return -EINVAL;
+	for(size_t i=0;i<ipcbus_view_count(request);i++){
+		const char*key=ipcbus_view_key_at(request,i,NULL);
+		if(!key||(strcmp(key,"start_ns")&&strcmp(key,"signal")))return -EINVAL;
+	}
+	task*t=NULL;
+	int r=task_method_target(view,start,&t);
+	if(r)return r;
+	pid_t sender_pid;
+	ipcbus_kcall_sender(call,&sender_pid,NULL,NULL);
+	task*sender=sender_pid>0?task_find_get(sender_pid):task_get(task_current());
+	bool allowed=sender&&signal_may_send(sender,t,(int)signal);
+	task_put(sender);
+	if(!allowed)r=EPERM;
+	else if(!signal)r=0;
+	else r=signal_send(t,(int)signal,SI_USER,0);
+	task_put(t);
+	return r?-r:0;
+}
+
+static int task_set_comm_method(ipcbus_kcall*call,void*data){
+	task_view*view=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	uint64_t start=0;
+	if(task_request_start(request,&start))return -EINVAL;
+	size_t len=0;
+	const char*value=ipcbus_view_string(ipcbus_view_get(request,"value"),&len);
+	if(!value)return -EINVAL;
+	for(size_t i=0;i<ipcbus_view_count(request);i++){
+		const char*key=ipcbus_view_key_at(request,i,NULL);
+		if(!key||(strcmp(key,"start_ns")&&strcmp(key,"value")))return -EINVAL;
+	}
+	pid_t sender_pid;
+	ipcbus_kcall_sender(call,&sender_pid,NULL,NULL);
+	task*self=sender_pid>0?task_find_get(sender_pid):task_get(task_current());
+	if(!self)return -ESRCH;
+	int r=0;
+	if(self->pid!=view->pid||self->start_ns!=start)r=-ESRCH;
+	if(!r){
+		if(len>TASK_NAME_MAX-1)len=TASK_NAME_MAX-1;
+		char*copy=malloc(len+1);
+		if(!copy)r=-ENOMEM;
+		else{
+			memcpy(copy,value,len);
+			copy[len]=0;
+			char*old;
+			sched_lock_acquire();
+			old=self->name;
+			self->name=copy;
+			sched_lock_release();
+			free(old);
+			task_note_change(self);
+		}
+	}
+	task_put(self);
+	return r;
+}
+
+static const kobject_bus_method task_methods[]={
+	{.name="Snapshot",.call=task_snapshot_method,.mode=0555},
+	{.name="ReadMemory",.call=task_read_memory_method,.mode=0555},
+	{.name="Signal",.call=task_signal_method,.mode=0555},
+	{.name="SetComm",.call=task_set_comm_method,.mode=0555},
+};
+static const kobject_bus_desc task_desc={
+	.properties=task_properties,.nproperties=ARRAY_SIZE(task_properties),
+	.methods=task_methods,.nmethods=ARRAY_SIZE(task_methods),
+};
+
+static int task_root_write_count(ipcbus_writer*w){
+	return ipcbus_write_int(w,__atomic_load_n(&task_views_published,__ATOMIC_ACQUIRE));
+}
+
+static int task_root_write_generation(ipcbus_writer*w){
+	return ipcbus_write_int(w,__atomic_load_n(&task_root_generation,__ATOMIC_ACQUIRE));
+}
+
+static void task_root_write_capabilities(ipcbus_writer*w){
+	static const char*const properties[]={"Count","Generation","Capabilities"};
+	static const char*const methods[]={"ListPage","Self"};
+	static const char*const channels[]={"Changed","Events"};
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
+	ipcbus_write_key(w,"properties");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(properties);i++)ipcbus_write_string(w,properties[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"writable");ipcbus_write_array_begin(w);ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"methods");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(methods);i++)ipcbus_write_string(w,methods[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"channels");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<ARRAYLEN(channels);i++)ipcbus_write_string(w,channels[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"max_transfer_bytes");ipcbus_write_int(w,0);
+	ipcbus_write_map_end(w);
+}
+
+static int task_root_property_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id
+){
+	(void)read;
+	(void)data;
+	switch(id){
+		case TASK_ROOT_PROP_COUNT:return task_root_write_count(w);
+		case TASK_ROOT_PROP_GENERATION:return task_root_write_generation(w);
+		case TASK_ROOT_PROP_CAPABILITIES:task_root_write_capabilities(w);return 0;
+		default:return EINVAL;
+	}
+}
+
+static int task_root_snapshot(pid_t**out,size_t*count){
+	pid_t*rows=NULL;
+	size_t initial=0,written=0,total=0;
+	if(unlikely(!out||!count))RET(EINVAL);
+	*out=NULL,*count=0;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		CHKRET(task_pid_snapshot(NULL,0,&written,&initial));
+		if(initial>SIZE_MAX/sizeof(*rows))RET(EOVERFLOW);
+		if(initial){
+			rows=malloc(initial*sizeof(*rows));
+			if(!rows)RET(ENOMEM);
+		}
+		CHKRET(task_pid_snapshot(rows,initial,&written,&total));
+		if(total<=initial)break;
+		free(rows),rows=NULL;
+	}
+	if(!rows&&total)RET(ENOMEM);
+	for(size_t i=1;i<total;i++){
+		pid_t value=rows[i];
+		size_t at=i;
+		while(at&&rows[at-1]>value){
+			rows[at]=rows[at-1];
+			at--;
+		}
+		rows[at]=value;
+	}
+	*out=rows,*count=total;
+	return 0;
+}
+
+static int task_root_list_page(ipcbus_kcall*call,void*data){
+	(void)data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	uint64_t generation=__atomic_load_n(&task_root_generation,__ATOMIC_ACQUIRE);
+	pid_t after=0;
+	size_t limit=TASK_PAGE_MAX;
+	if(request.at&&!ipcbus_view_is_null(request)){
+		if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+		for(size_t i=0;i<ipcbus_view_count(request);i++){
+			const char*key=ipcbus_view_key_at(request,i,NULL);
+			if(!key||(strcmp(key,"cursor")&&strcmp(key,"limit")))return -EINVAL;
+		}
+		ipcbus_view v=ipcbus_view_get(request,"limit");
+		if(v.at&&!ipcbus_view_is_null(v)){
+			int64_t value;
+			if(!ipcbus_view_int(v,&value)||value<1||value>TASK_PAGE_MAX)return -EINVAL;
+			limit=(size_t)value;
+		}
+		v=ipcbus_view_get(request,"cursor");
+		if(v.at&&!ipcbus_view_is_null(v)){
+			int64_t want;
+			if(ipcbus_view_type(v)!=IPCBUS_TYPE_MAP)return -EINVAL;
+			if(!ipcbus_view_int(ipcbus_view_get(v,"generation"),&want)||
+				(uint64_t)want!=generation)return -EAGAIN;
+			const char*id=ipcbus_view_string(ipcbus_view_get(v,"id"),NULL);
+			if(!id)return -EINVAL;
+			char*end=NULL;
+			long value=strtol(id,&end,10);
+			if(!end||*end||value<=0)return -EINVAL;
+			after=(pid_t)value;
+		}
+	}
+	task_views_sync();
+	pid_t*pids=NULL;
+	size_t count=0;
+	int r=task_root_snapshot(&pids,&count);
+	if(r)return -r;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	ipcbus_write_key(&w,"entries");ipcbus_write_array_begin(&w);
+	size_t start=0,written=0;
+	pid_t last=0;
+	while(start<count&&pids[start]<=after)start++;
+	size_t i=start;
+	for(;i<count&&written<limit;i++){
+		task*t=task_find_get(pids[i]);
+		if(!t||task_gone(t)){task_put(t);continue;}
+		char name[16],path[IPCBUS_PATH_MAX];
+		snprintf(name,sizeof(name),"%d",(int)t->pid);
+		if(!kobject_bus_path(path,sizeof(path),TASK_PATH,name)){
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
+			ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,t->instance);
+			ipcbus_write_map_end(&w);
+			written++;
+			last=t->pid;
+		}
+		task_put(t);
+	}
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"next");
+	if(i<count&&written){
+		char id[16];
+		snprintf(id,sizeof(id),"%d",(int)last);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,id);
+		ipcbus_write_map_end(&w);
+	}else ipcbus_write_null(&w);
+	ipcbus_write_map_end(&w);
+	free(pids);
+	r=kobject_bus_reply(call,&w);
+	ipcbus_writer_fini(&w);
+	return r?-r:0;
+}
+
+static int task_root_self(ipcbus_kcall*call,void*data){
+	(void)data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(request.at&&!ipcbus_view_is_null(request)){
+		if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||ipcbus_view_count(request))
+			return -EINVAL;
+	}
+	pid_t pid;
+	ipcbus_kcall_sender(call,&pid,NULL,NULL);
+	task*t=pid>0?task_find_get(pid):task_get(task_current());
+	if(!t)return -ESRCH;
+	task_views_sync();
+	char name[16],path[IPCBUS_PATH_MAX];
+	snprintf(name,sizeof(name),"%d",(int)t->pid);
+	int r=kobject_bus_path(path,sizeof(path),TASK_PATH,name);
+	uint64_t start=t->start_ns,instance=t->instance;
+	task_put(t);
+	if(r)return -r;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,start);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_map_end(&w);
+	r=kobject_bus_reply(call,&w);
+	ipcbus_writer_fini(&w);
+	return r?-r:0;
+}
+
+static const kobject_bus_property task_root_properties[]={
+#define RPROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.mode=0444,.lazy=true,.get_cred=task_root_property_read}
+	RPROP("Count",INTEGER,TASK_ROOT_PROP_COUNT),
+	RPROP("Generation",INTEGER,TASK_ROOT_PROP_GENERATION),
+	RPROP("Capabilities",MAP,TASK_ROOT_PROP_CAPABILITIES),
+};
+static const kobject_bus_method task_root_methods[]={
+	{.name="ListPage",.call=task_root_list_page,.mode=0555},
+	{.name="Self",.call=task_root_self,.mode=0555},
+};
+static const kobject_bus_desc task_root_desc={
+	.properties=task_root_properties,.nproperties=ARRAY_SIZE(task_root_properties),
+	.methods=task_root_methods,.nmethods=ARRAY_SIZE(task_root_methods),
+};
+
+static task_view*find_view_locked(pid_t pid,uint64_t start_ns){
+	for(task_view*v=task_views;v;v=v->next)
+		if(v->pid==pid&&v->start_ns==start_ns)return v;
+	return NULL;
+}
+
+static int task_view_register_locked(task*t){
+	task_view*view=malloc(sizeof(*view));
+	char name[16],path[IPCBUS_PATH_MAX];
+	if(!view)return ENOMEM;
+	memzero(view,sizeof(*view));
+	view->pid=t->pid;
+	view->start_ns=t->start_ns;
+	view->instance=t->instance;
+	snprintf(name,sizeof(name),"%d",(int)view->pid);
+	int r=kobject_bus_path(path,sizeof(path),TASK_PATH,name);
+	if(!r)r=kobject_bus_register(path,&task_desc,view,&view->bus);
+	if(r){free(view);return r;}
+	view->next=task_views;
+	task_views=view;
+	task_views_published++;
+	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
+		(void)kobject_bus_update(view->bus,id);
+	view->published_generation=t->generation;
+	return 0;
+}
+
+static void task_view_update_locked(task_view*view,task*t){
+	if(view->published_generation==t->generation)return;
+	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
+		(void)kobject_bus_update(view->bus,id);
+	view->published_generation=t->generation;
+}
+
+/*
+ * A view whose task has gone is unregistered and forgotten. Its name is never
+ * made again: nothing publishes a task once it has started to exit.
+ */
+static void task_views_reap_locked(void){
+	for(task_view**pp=&task_views;*pp;){
+		task_view*view=*pp;
+		task*t=task_find_start(view->pid,view->start_ns);
+		bool gone=!t;
+		if(t){gone=task_gone(t);task_put(t);}
+		if(!gone){pp=&view->next;continue;}
+		*pp=view->next;
+		kobject_bus_unregister(view->bus);
+		free(view);
+		task_views_published--;
+	}
+}
+
+static void task_views_sync(void){
+	pid_t*pids=NULL;
+	size_t count=0;
+	int r=0;
+	if(!task_objects_ready)return;
+	mutex_lock_uninterruptible(&task_views_lock);
+	task_views_reap_locked();
+	if(!(r=task_root_snapshot(&pids,&count)))for(size_t i=0;i<count;i++){
+		task*t=task_find_get(pids[i]);
+		if(!t||t->is_idle){task_put(t);continue;}
+		if(task_gone(t)){task_put(t);continue;}
+		task_view*view=find_view_locked(t->pid,t->start_ns);
+		if(!view)(void)task_view_register_locked(t);
+		else task_view_update_locked(view,t);
+		task_put(t);
+	}
+	mutex_unlock(&task_views_lock);
+	free(pids);
+}
+
+static void task_views_workfn(work_struct*work){
+	(void)work;
+	task_views_sync();
+	if(task_root){
+		(void)kobject_bus_update(task_root,TASK_ROOT_PROP_COUNT);
+		(void)kobject_bus_update(task_root,TASK_ROOT_PROP_GENERATION);
+	}
+}
+static DECLARE_DELAYED_WORK(task_views_work,task_views_workfn);
+
+static void task_event_send(task_event_kind kind,task*t){
+	if(!task_events)return;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"sequence");
+	ipcbus_write_int(&w,__atomic_add_fetch(&task_root_generation,1,__ATOMIC_ACQ_REL));
+	ipcbus_write_key(&w,"monotonic_ns");ipcbus_write_int(&w,system_sample_ns());
+	ipcbus_write_key(&w,"kind");
+	ipcbus_write_string(&w,kind==TASK_EVENT_CREATE?"fork":kind==TASK_EVENT_EXEC?"exec":
+		kind==TASK_EVENT_EXIT?"exit":"change");
+	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,t->pid);
+	ipcbus_write_key(&w,"tgid");ipcbus_write_int(&w,t->tgid);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,t->start_ns);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,t->instance);
+	ipcbus_write_map_end(&w);
+	const void*data;
+	size_t len;
+	if(!ipcbus_writer_finish(&w,&data,&len))
+		(void)ipcbus_kchannel_send(task_events,data,len);
+	ipcbus_writer_fini(&w);
+}
+
+static void task_observer(task_event_kind kind,task*t){
+	if(!task_objects_ready)return;
+	if(kind!=TASK_EVENT_CHANGE){
+		__atomic_add_fetch(&task_root_generation,1,__ATOMIC_ACQ_REL);
+		task_event_send(kind,t);
+	}
+	(void)queue_delayed_work(system_wq,&task_views_work,0);
+}
+REGISTER_TASK_OBSERVER(task_observer);
+
+static void task_objects_init(void){
+	int r=kobject_bus_register(TASK_PATH,&task_root_desc,NULL,&task_root);
+	if(!r)r=ipcbus_kchannel_create_mode(TASK_PATH,"Events",0400,&task_events);
+	if(r){
+		log_error("task objects: %s",strerror(r));
+		kobject_bus_unregister(task_root);
+		task_root=NULL;
+		return;
+	}
+	task_objects_ready=true;
+	for(unsigned id=0;id<ARRAY_SIZE(task_root_properties);id++)
+		(void)kobject_bus_update(task_root,id);
+	task_views_sync();
+}
+REGISTER_TASK_INIT(task_objects_init);

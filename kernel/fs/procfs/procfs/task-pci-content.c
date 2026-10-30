@@ -119,66 +119,34 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	return done||!count?0:EIO;
 }
 
-typedef struct proc_map_area{
-	uintn_t start;
-	uintn_t end;
-	uint32_t prot;
-	uint32_t flags;
-	off_t offset;
-	file*backing;
-}proc_map_area;
-
 /*
  * The task's regions as Linux lists them, so a profiler can tell which file
- * a sampled address lies in. The regions are copied, holding their files,
- * under the address space's lock; the paths are looked up after it.
+ * a sampled address lies in. The shared task view copies the regions with
+ * their files under the address space's lock, and looks the paths up after.
  */
 static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
-	proc_map_area*areas=NULL;
-	size_t count=0,capacity=0;
+	task_map_record*rows=NULL;
+	size_t count=0;
+	uint64_t generation=0;
 	mm_struct*mm;
-	list*l;
 	int r=0;
 	if(!t)RET(ENOENT);
 	if(!(mm=n->mm)||!mm_ref(mm))RET(ESRCH);
-	for(;;){
-		size_t wanted=0;
-		spinlock_lock(&mm->lock);
-		if((l=list_first(mm->areas)))do wanted++;while((l=list_next(l)));
-		if(wanted<=capacity){
-			count=0;
-			if((l=list_first(mm->areas)))do{
-				container_val(area,l,vm_area,node);
-				areas[count++]=(proc_map_area){
-					area->start,area->end,area->prot,area->flags,area->offset,
-					area->backing?file_ref(area->backing):NULL,
-				};
-			}while((l=list_next(l)));
-			spinlock_unlock(&mm->lock);
-			break;
-		}
-		spinlock_unlock(&mm->lock);
-		free(areas);
-		capacity=wanted+8U;
-		if(!(areas=malloc(capacity*sizeof(*areas)))){
-			mm_unref(mm);
-			RET(ENOMEM);
-		}
-	}
+	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
 	mm_unref(mm);
+	if(r)RET(r);
 	for(size_t index=0;index<count;index++){
-		const proc_map_area*area=&areas[index];
-		char path[FILE_PATH_MAX]="";
-		if(area->backing&&!file_get_path(area->backing,path,sizeof(path)))path[0]=0;
+		const task_map_record*area=&rows[index];
 		if(!r)r=text_printf(
-			b,"%08llx-%08llx %c%c%c%c %08llx 00:00 0 %s\n",
+			b,"%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu %s\n",
 			(unsigned long long)area->start,(unsigned long long)area->end,
 			area->prot&VM_READ?'r':'-',area->prot&VM_WRITE?'w':'-',area->prot&VM_EXEC?'x':'-',
-			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,path
+			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,
+			major(area->dev),minor(area->dev),(unsigned long long)area->ino,area->path
 		);
-		if(area->backing)file_unref(area->backing);
 	}
-	free(areas);
+	free(rows);
+	(void)generation;
 	return r;
 }
 

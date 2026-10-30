@@ -327,6 +327,8 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	wait_queue_wake_all_locked(&t->vfork);
 	sched_lock_release();
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,(int64_t)t->pid,path,image.entry);
+	task_note_change(t);
+	task_notify(TASK_EVENT_EXEC,t);
 #if defined(__aarch64__)
 	return image.type==EXEC_EFI?(intn_t)image.args[0]:0;
 #else

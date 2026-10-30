@@ -6,6 +6,95 @@
 #include<kernel/task/fs.h>
 #include<kernel/ns/pid.h>
 #include"handoff-private.h"
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+
+size_t task_thread_count(pid_t tgid){
+	list*l;
+	size_t count=0;
+	if(tgid<=0)return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->tgid==tgid&&t->state!=TASK_DEAD)count++;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return count;
+}
+
+struct mm_struct*task_mm_ref(task*t){
+	struct mm_struct*mm=NULL;
+	if(unlikely(!t))return NULL;
+	sched_lock_acquire();
+	if(t->mm&&!t->mm_releasing)mm=mm_ref(t->mm);
+	sched_lock_release();
+	return mm;
+}
+
+int task_maps_snapshot_mm(
+	mm_struct*mm,task_map_record**out,size_t*count,uint64_t*generation
+){
+	file**files=NULL;
+	task_map_record*rows=NULL;
+	size_t capacity=0,n=0;
+	list*l;
+	if(unlikely(!out||!count||!generation))RET(EINVAL);
+	*out=NULL,*count=0,*generation=0;
+	if(!mm)return 0;
+	for(;;){
+		size_t wanted=0;
+		spinlock_lock(&mm->lock);
+		if((l=list_first(mm->areas)))do wanted++;while((l=list_next(l)));
+		if(wanted<=capacity||!wanted){
+			n=0;
+			if((l=list_first(mm->areas)))do{
+				container_val(area,l,vm_area,node);
+				rows[n]=(task_map_record){
+					.start=area->start,.end=area->end,
+					.prot=area->prot,.flags=area->flags,
+					.offset=area->offset,
+				};
+				files[n]=area->backing?file_ref(area->backing):NULL;
+				n++;
+			}while((l=list_next(l)));
+			*generation=mm->map_generation;
+			spinlock_unlock(&mm->lock);
+			break;
+		}
+		spinlock_unlock(&mm->lock);
+		free(rows);
+		free(files);
+		capacity=wanted+8U;
+		rows=malloc(capacity*sizeof(*rows));
+		files=malloc(capacity*sizeof(*files));
+		if(!rows||!files){
+			free(rows);
+			free(files);
+			RET(ENOMEM);
+		}
+	}
+	for(size_t i=0;i<n;i++){
+		if(!files[i])continue;
+		rows[i].dev=files[i]->fs?files[i]->fs->dev:0;
+		rows[i].ino=files[i]->ino;
+		file_get_path(files[i],rows[i].path,sizeof(rows[i].path));
+		file_unref(files[i]);
+	}
+	free(files);
+	*out=rows,*count=n;
+	return 0;
+}
+
+int task_maps_snapshot(
+	task*t,task_map_record**out,size_t*count,uint64_t*generation
+){
+	mm_struct*mm;
+	int r;
+	if(unlikely(!(mm=task_mm_ref(t))))return 0;
+	r=task_maps_snapshot_mm(mm,out,count,generation);
+	mm_unref(mm);
+	return r;
+}
 
 // the process leader of tgid, a live one, sched_lock held
 static task*live_leader_locked(pid_t tgid){
@@ -112,6 +201,13 @@ static noreturn void task_exit_common(int code,int sig){
 	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
+	sched_lock_acquire();
+	t->exiting=true;
+	sched_lock_release();
+	task_notify(TASK_EVENT_EXIT,t);
+	sched_lock_acquire();
+	t->generation++;
+	sched_lock_release();
 	sched_handoff_task_exit(t);
 	log_verbose(
 		"task %"FMT_64" (%s) exited with code %d",
@@ -1104,4 +1200,24 @@ mm_struct*task_mm_get(pid_t pid){
 	sched_lock_release();
 	task_put(t);
 	return mm;
+}
+int task_user_frame_copy(pid_t pid,cpu_context*out){
+	task*t=task_find_get(pid);
+	int r=ENODATA;
+	if(!t)return ENOENT;
+	r=task_user_frame_get(t,out);
+	task_put(t);
+	return r;
+}
+
+int task_user_frame_get(task*t,cpu_context*out){
+	int r=ENODATA;
+	if(unlikely(!t||!out))RET(EINVAL);
+	sched_lock_acquire();
+	if(t->scope==TASK_USER&&t->user_frame&&t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD){
+		*out=*t->user_frame;
+		r=0;
+	}
+	sched_lock_release();
+	return r;
 }

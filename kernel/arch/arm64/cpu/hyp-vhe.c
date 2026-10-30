@@ -14,7 +14,6 @@ extern char hyp_stacks[];
 extern int hyp_vhe_scoped(const hyp_call_data*data,void*stack,uint64_t physical);
 
 #ifdef CONFIG_SELFTEST
-extern uint64_t fdt_phy_address;
 extern uint64_t fdt_phy_size;
 
 #define FDT_MAGIC 0xd00dfeedU

@@ -162,6 +162,8 @@ struct mm_struct{
 	uintn_t stack_top;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	/* Advances on every map, unmap and protection change. */
+	uint64_t map_generation;
 	// anonymous pages currently held in the bounded swap backend
 	size_t swapped_pages;
 	// scheduler has stopped every user of this address space for reclaim

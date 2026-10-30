@@ -77,8 +77,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 
 static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
-		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
-		kind==PROC_PID_REGS;
+		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){

@@ -99,6 +99,9 @@ finish:
 	* memory that does not exist.
 	*/
 	if(unlikely(!found))RET(ENOMEM);
+	spinlock_lock(&mm->lock);
+	mm->map_generation++;
+	spinlock_unlock(&mm->lock);
 	return 0;
 }
 

@@ -174,6 +174,8 @@ struct task{
 	pid_t tgid;
 	/* Boot-relative start time, unique among tasks and never reused. */
 	uint64_t start_ns;
+	/* Object identity and state generation, neither reused within a boot. */
+	uint64_t instance,generation;
 	// scheduler ownership plus short-lived lookup/snapshot references
 	int refs;
 	// process relationship and job-control identity
@@ -314,6 +316,8 @@ struct task{
 	bool reclaim_was_ready;
 	// detached tasks are released by the reaper instead of task_join
 	bool detached;
+	/* In its exit path: its published names end there, before it is a zombie. */
+	bool exiting;
 	// told to die because another thread of its process ended it
 	bool group_killed;
 	/*

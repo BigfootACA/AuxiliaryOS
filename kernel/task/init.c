@@ -42,6 +42,7 @@ static spinlock pid_lock=spinlock_initiator;
 static spinlock task_ref_lock=spinlock_initiator;
 static spinlock identity_lock=spinlock_initiator;
 static uint64_t last_start_ns;
+static uint64_t next_instance=1;
 
 pid_t task_get_pid(task*t){
 	if(unlikely(!t))ERET(EINVAL);
@@ -116,6 +117,29 @@ uint64_t task_start_ns(const task*t){
 	return t?t->start_ns:0;
 }
 
+uint64_t task_instance(const task*t){
+	return t?t->instance:0;
+}
+
+uint64_t task_generation(const task*t){
+	return t?__atomic_load_n(&t->generation,__ATOMIC_ACQUIRE):0;
+}
+
+void task_notify(task_event_kind kind,task*t){
+	FOREACH_INITDATA(INITDATA_TASK_OBSERVER,item){
+		task_event_fn observer=item.data->value;
+		observer(kind,t);
+	}
+}
+
+void task_note_change(task*t){
+	if(!t)return;
+	sched_lock_acquire();
+	t->generation++;
+	sched_lock_release();
+	task_notify(TASK_EVENT_CHANGE,t);
+}
+
 task*task_find_start(pid_t pid,uint64_t start_ns){
 	task*t=task_find_get(pid);
 	if(!t||t->start_ns!=start_ns){
@@ -131,12 +155,13 @@ bool task_may_read(const task*t,uid_t uid){
 	return uid==t->uid||uid==t->euid||uid==t->suid;
 }
 
-static uint64_t task_next_start_ns(void){
+static uint64_t task_next_start_ns(uint64_t*instance){
 	uint64_t tick=timer_read_tick(),freq=timer_read_freq();
 	uint64_t now=freq?tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq:0;
 	spinlock_lock(&identity_lock);
 	if(now<=last_start_ns)now=last_start_ns+1;
 	last_start_ns=now;
+	*instance=next_instance++;
 	spinlock_unlock(&identity_lock);
 	return now;
 }
@@ -160,7 +185,8 @@ static task*task_alloc(void){
 	// the context must be zeroed, arch_task_switch restores every field
 	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
 	t->state=TASK_NEW;
-	t->start_ns=task_next_start_ns();
+	t->start_ns=task_next_start_ns(&t->instance);
+	t->generation=1;
 	t->refs=1;
 	// its first switch in drops the irq_save that switch was taken under
 	t->atomic_depth=1;
@@ -204,6 +230,7 @@ task*task_new(void){
 	}
 	t->pid=pid;
 	t->tgid=pid;
+	task_notify(TASK_EVENT_CREATE,t);
 	cur=task_current();
 	if(cur&&!cur->is_idle){
 		t->ppid=cur->pid;

@@ -3,6 +3,7 @@
 #define _KERNEL_TASK_API_H
 
 #include<kernel/task/task.h>
+#include<kernel/core/initdata.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -50,8 +51,41 @@ extern task*task_find_get(pid_t pid);
 /* The task with that pid and start identity, referenced, NULL if stale. */
 extern task*task_find_start(pid_t pid,uint64_t start_ns);
 extern uint64_t task_start_ns(const task*t);
+extern uint64_t task_instance(const task*t);
+extern uint64_t task_generation(const task*t);
 /* Whether a caller uid may read this task's private state, as Linux ptrace. */
 extern bool task_may_read(const task*t,uid_t uid);
+/* Increment the task's state generation and tell the observers why. */
+void task_note_change(task*t);
+typedef enum task_event_kind{
+	TASK_EVENT_CREATE,TASK_EVENT_EXEC,TASK_EVENT_EXIT,TASK_EVENT_CHANGE,
+}task_event_kind;
+typedef void(*task_event_fn)(task_event_kind kind,task*t);
+#define REGISTER_TASK_OBSERVER(_func) \
+	INITDATA(task_observer_##_func,INITDATA_TASK_OBSERVER,_func)
+/* task/init.c: identity-only lifecycle notification to registered observers. */
+extern void task_notify(task_event_kind kind,task*t);
+/* task/sched/lifecycle.c: the referenced address space of a pinned task. */
+extern struct mm_struct*task_mm_ref(task*t);
+extern size_t task_thread_count(pid_t tgid);
+extern int task_user_frame_get(task*t,cpu_context*out);
+/* One task's mappings, with file paths, copied for text and bus views. */
+#define TASK_MAP_PATH_MAX 512
+typedef struct task_map_record{
+	uintn_t start,end;
+	uint32_t prot,flags;
+	off_t offset;
+	dev_t dev;
+	uint64_t ino;
+	char path[TASK_MAP_PATH_MAX];
+}task_map_record;
+extern int task_maps_snapshot(
+	task*t,task_map_record**out,size_t*count,uint64_t*generation
+);
+extern int task_maps_snapshot_mm(
+	struct mm_struct*mm,task_map_record**out,size_t*count,
+	uint64_t*generation
+);
 extern size_t task_snapshot_get(task**out,size_t cap);
 extern int task_pid_snapshot(
 	pid_t*out,size_t cap,size_t*written,size_t*total

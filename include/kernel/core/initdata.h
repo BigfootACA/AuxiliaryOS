@@ -79,6 +79,7 @@ enum initdata_type{
 	INITDATA_NET_OBSERVER       = 0x1000003e,
 	INITDATA_OF_BACKEND         = 0x1000003f,
 	INITDATA_CPU_ONLINE         = 0x10000040,
+	INITDATA_TASK_OBSERVER      = 0x10000041,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type

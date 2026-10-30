@@ -73,6 +73,7 @@ static intn_t set_name(task*t,uintn_t addr){
 	t->name=copy;
 	sched_lock_release();
 	free(old);
+	task_note_change(t);
 	return 0;
 }
 
