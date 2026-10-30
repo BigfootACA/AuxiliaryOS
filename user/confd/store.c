@@ -400,7 +400,7 @@ static int user_mime_path(confd_store*store,const char*type,char*path,
 		root->uid=0;root->gid=0;root->mode=0755;store->root=root;
 	}
 	if(!root){errno=ENOENT;return -1;}
-	if(!root->directory||root->deleted||root->uid||root->gid||root->mode!=0755){
+	if(!root->directory||root->deleted||(root->mode&0022)){
 		errno=EACCES;return -1;
 	}
 	if(!confd_access(store,root,1)){errno=EACCES;return -1;}
@@ -432,8 +432,8 @@ int confd_mime_default_set(confd_store*store,const char*type,const char*app_id){
 	int result=-1,saved;
 	if(!store||!confd_app_id_valid(app_id)){errno=EINVAL;return -1;}
 	if(confd_clone(store,&next)<0)return -1;
-	if(user_mime_path(&next,type,path,sizeof(path),true)<0)goto done;
 	ipcbus_writer_init(&writer,NULL,0);
+	if(user_mime_path(&next,type,path,sizeof(path),true)<0)goto done;
 	result=ipcbus_write_string(&writer,app_id);
 	if(!result)result=confd_set(
 		&next,path,ipcbus_view_root(writer.buf,writer.len,NULL),false

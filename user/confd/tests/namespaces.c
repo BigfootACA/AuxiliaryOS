@@ -88,6 +88,19 @@ static int ns_mime(int bus,const char*ns,const char*media,const char*app){
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
+static bool ns_mime_is(int bus,const char*ns,const char*media,const char*wanted){
+	ipcbus_value*args=ipcbus_value_map(),*value=NULL;
+	const char*actual=NULL;
+	bool ok=false;
+	int r;
+	if(!args)return false;
+	r=ipcbus_value_set(args,"mediaType",ipcbus_value_string(media));
+	if(!r)r=conf_request_ns(bus,"GetMimeDefault",args,ns,&value);
+	if(!r&&(actual=ipcbus_value_as_string(value,NULL)))ok=!strcmp(actual,wanted);
+	ipcbus_value_free(args);ipcbus_value_free(value);
+	return ok;
+}
+
 static void storage_remove(const char*path){
 	struct entry{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];};
 	union{uint64_t align;char bytes[1024];}buf;
@@ -440,34 +453,59 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	}
 	check(conf_namespace_create(bus,"test/base",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_set_ns(bus,"test/base","/inherited",ipcbus_value_int(11))==0&&
-		conf_set_ns(bus,"test/base","/only-base",ipcbus_value_int(5))==0,
+		conf_set_ns(bus,"test/base","/only-base",ipcbus_value_int(5))==0&&
+		conf_set_ns(bus,"test/base","/delete-base",ipcbus_value_int(1))==0&&
+		conf_set_ns(bus,"test/base","/base-only",ipcbus_value_int(6))==0&&
+		conf_set_ns(bus,"test/base","/parent-default",ipcbus_value_int(12))==0&&
+		conf_set_ns(bus,"test/base","/parent-import",ipcbus_value_int(13))==0,
 		"create a runtime namespace with its own tree");
 	check(conf_namespace_create(bus,"test/child",0,0,0700,32768,base_parent,1,false)==0&&
 		ns_int(bus,"test/child","/inherited",11)&&
 		conf_set_ns(bus,"test/child","/inherited",ipcbus_value_int(22))==0&&
 		ns_int(bus,"test/child","/inherited",22)&&ns_int(bus,"test/base","/inherited",11),
 		"layered reads fall back while writes stay in the selected namespace");
-	check(conf_delete_ns(bus,"test/child","/only-base")==0&&
-		conf_get_ns(bus,"test/child","/only-base",&tombstone)<0&&errno==ENOENT&&
-		ns_int(bus,"test/base","/only-base",5),
+	check(conf_delete_ns(bus,"test/child","/delete-base")==0&&
+		conf_get_ns(bus,"test/child","/delete-base",&tombstone)<0&&errno==ENOENT&&
+		ns_int(bus,"test/base","/delete-base",1),
 		"a tombstone hides an inherited value without changing its parent");
 	ipcbus_value_free(tombstone);tombstone=NULL;
 	check(ns_default(bus,"test/child","/only-base",ipcbus_value_int(77))==0&&
 		ns_int(bus,"test/child","/only-base",77)&&ns_int(bus,"test/base","/only-base",5),
 		"default writes replace only the child value");
-	check(ns_rename(bus,"test/child","/only-base","/moved")<0&&errno==ENOENT&&
-		ns_int(bus,"test/base","/only-base",5),
+	check(ns_rename(bus,"test/child","/base-only","/moved")<0&&errno==ENOENT&&
+		ns_int(bus,"test/base","/base-only",6),
 		"rename cannot mutate an inherited parent value");
 	check(conf_import_ns(bus,"test/child","/imported","json","41")==0&&
 		ns_int(bus,"test/child","/imported",41)&&
 		conf_get_ns(bus,"test/base","/imported",&tombstone)<0&&errno==ENOENT,
 		"imports stay in the selected child namespace");
 	ipcbus_value_free(tombstone);tombstone=NULL;
+	int inherited_mode=ns_attribute(bus,"test/child","/base-only","Mode",0,false);
+	int inherited_error=errno;
+	check(inherited_mode<0&&inherited_error==ENOENT,
+		"metadata writes cannot mutate an inherited parent node");
+	check(ns_attribute(bus,"test/base","/base-only","Mode",0,false)==0700,
+		"a child metadata attempt leaves the parent mode unchanged");
+	check(ns_default(bus,"test/child","/parent-default",ipcbus_value_int(78))==0&&
+		ns_int(bus,"test/child","/parent-default",78)&&
+		ns_int(bus,"test/base","/parent-default",12),
+		"defaults over an inherited path stay in the child namespace");
+	check(conf_import_ns(bus,"test/child","/parent-import","json","79")==0&&
+		ns_int(bus,"test/child","/parent-import",79)&&
+		ns_int(bus,"test/base","/parent-import",13),
+		"imports over an inherited path stay in the child namespace");
+	check(ns_mime(bus,"test/base","text/plain","baseapp")==0&&
+		ns_mime(bus,"test/child","text/plain","childapp")==0&&
+		ns_mime_is(bus,"test/base","text/plain","baseapp")&&
+		ns_mime_is(bus,"test/child","text/plain","childapp"),
+		"MIME overrides stay in the child namespace");
 	check(conf_namespace_create(bus,"test/owner1",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/owner2",2002,2002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_namespace_create(bus,"test/public",2002,2002,0777,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_set_ns(bus,"test/owner1","/secret",ipcbus_value_int(7))==0&&
-		conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(21))==0,
+		conf_set_ns(bus,"test/public","/shared",ipcbus_value_int(21))==0&&
+		ns_mode(bus,"test/public","/shared",0644)==0&&
+		ns_mime(bus,"test/public","text/plain","editor")<0&&errno==EACCES,
 		"namespace owners and modes are recorded independently");
 	fflush(stdout);child=fork();
 	if(!child)_exit(isolation_child());
@@ -596,8 +634,10 @@ void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*)){
 	ipcbus_value*tombstone=NULL;
 	check(access(NS_DIR "/namespaces.json.tmp.dead",F_OK)==0&&
 		ns_int(bus,"test/base","/inherited",11)&&ns_int(bus,"test/child","/inherited",22)&&
-		ns_int(bus,"test/base","/only-base",5)&&
-		conf_get_ns(bus,"test/child","/only-base",&tombstone)<0&&errno==ENOENT,
+		ns_int(bus,"test/base","/only-base",5)&&ns_int(bus,"test/child","/only-base",77)&&
+		ns_int(bus,"test/base","/base-only",6)&&ns_int(bus,"test/child","/base-only",6)&&
+		ns_int(bus,"test/base","/delete-base",1)&&
+		conf_get_ns(bus,"test/child","/delete-base",&tombstone)<0&&errno==ENOENT,
 		"namespace values, parents and tombstones survive a restart despite an interrupted write");
 	ipcbus_value_free(tombstone);tombstone=NULL;
 	check(ns_int(bus,"user/2001","/user-only",41)&&ns_int(bus,"defaults/demo","/theme",9)&&
