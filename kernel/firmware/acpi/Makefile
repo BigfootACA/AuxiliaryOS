@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/firmware/acpi/aml/Makefile
+include $(TOPDIR)/kernel/firmware/acpi/input/Makefile
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/riscv-compat.c.o
 else

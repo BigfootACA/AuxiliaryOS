@@ -58,12 +58,14 @@ typedef struct acpi_graph{
 	uint16_t roots[ACPI_NODE_LIMIT];
 	unsigned count;
 	unsigned root_count;
-	uint16_t xsdt;
+	uint16_t root_table;
+	bool root64;
 	size_t sizes[ACPI_REGION_COUNT];
 }acpi_graph;
 
 struct acpi_snapshot{
 	unsigned refs;
+	acpi_table_provenance provenance;
 	acpi_graph graph;
 	uint8_t bytes[];
 };

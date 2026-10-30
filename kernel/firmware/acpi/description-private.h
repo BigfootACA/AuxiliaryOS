@@ -27,5 +27,4 @@ struct acpi_description_builder{
 
 extern int acpi_description_check_object(const acpi_description_builder*builder,acpi_object_token token,const acpi_object_description*object);
 extern int acpi_description_check_links(const acpi_description_builder*builder);
-
 #endif

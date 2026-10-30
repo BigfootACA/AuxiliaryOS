@@ -91,3 +91,6 @@
 [submodule "libs/optimized-routines/upstream"]
 	path = libs/optimized-routines/upstream
 	url = https://github.com/ARM-software/optimized-routines.git
+[submodule "libs/acpica/upstream"]
+	path = libs/acpica/upstream
+	url = https://github.com/acpica/acpica.git

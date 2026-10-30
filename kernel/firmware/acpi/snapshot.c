@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-private.h"
+#include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 
 static spinlock snapshot_lock=spinlock_initiator;
@@ -24,7 +25,7 @@ static int read_snapshot(void*context,uint64_t address,void*buffer,size_t size){
 }
 
 static bool same_graph(const acpi_graph*left,const acpi_graph*right){
-	if(left->count!=right->count||left->root_count!=right->root_count||left->xsdt!=right->xsdt)return false;
+	if(left->count!=right->count||left->root_count!=right->root_count||left->root_table!=right->root_table||left->root64!=right->root64)return false;
 	if(memcmp(left->sizes,right->sizes,sizeof(left->sizes)))return false;
 	if(memcmp(left->roots,right->roots,left->root_count*sizeof(left->roots[0])))return false;
 	for(unsigned i=0;i<left->count;i++){
@@ -39,12 +40,17 @@ static bool same_graph(const acpi_graph*left,const acpi_graph*right){
 acpi_snapshot*acpi_snapshot_capture(uint64_t root,acpi_source_read read,void*context){
 	acpi_graph graph;
 	int error=acpi_graph_discover(&graph,root,read,context);
-	if(error)EPRET(error);
+	if(error){
+		log_warn("ACPI snapshot discovery at 0x%"FMT_H64" failed: %s",
+			root,strerror(error));
+		EPRET(error);
+	}
 	size_t size=graph.sizes[ACPI_REGION_RECLAIM]+graph.sizes[ACPI_REGION_NVS];
 	acpi_snapshot*snapshot=zalloc(sizeof(*snapshot)+size);
 	acpi_graph*verified=NULL;
 	if(!snapshot)return NULL;
 	snapshot->refs=1;
+	snapshot->provenance=ACPI_TABLE_INCOMING;
 	snapshot->graph=graph;
 	for(unsigned i=0;i<graph.count;i++){
 		const acpi_node*node=graph.nodes+i;
@@ -58,7 +64,10 @@ acpi_snapshot*acpi_snapshot_capture(uint64_t root,acpi_source_read read,void*con
 	error=acpi_graph_discover(verified,root,read_snapshot,snapshot);
 	if(!error&&!same_graph(&graph,verified))error=ESTALE;
 	free(verified);
-	if(error)goto fail;
+	if(error){
+		log_warn("ACPI snapshot verification failed: %s",strerror(error));
+		goto fail;
+	}
 	return snapshot;
 fail:
 	free(snapshot);
@@ -92,4 +101,8 @@ int acpi_snapshot_publish(acpi_snapshot*snapshot){
 	if(!error)published=acpi_snapshot_ref(snapshot);
 	spinlock_unlock(&snapshot_lock);
 	return error;
+}
+
+acpi_table_provenance acpi_snapshot_provenance(const acpi_snapshot*snapshot){
+	return snapshot?snapshot->provenance:ACPI_TABLE_GENERATED;
 }

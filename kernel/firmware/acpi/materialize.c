@@ -64,13 +64,28 @@ int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region reg
 	}
 	const acpi_node*root=graph->nodes;
 	acpi_rsdp*rsdp=(void*)((uint8_t*)regions[root->region].data+root->offset);
+	const acpi_node*root_node=graph->nodes+graph->root_table;
+	uint8_t*root_table=(uint8_t*)regions[root_node->region].data+root_node->offset;
+	acpi_header*root_header=(void*)root_table;
+	size_t entry_size=graph->root64?sizeof(uint64_t):sizeof(uint32_t);
+	uint64_t root_address=node_address(snapshot,graph->root_table,regions);
+	size_t root_length=sizeof(*root_header)+graph->root_count*entry_size;
+	if(root_length>root_node->length)return EOVERFLOW;
+	memset(root_table+root_length,0,root_node->length-root_length);
+	root_header->length=root_length;
 	rsdp->rsdt=0;
-	rsdp->xsdt=node_address(snapshot,graph->xsdt,regions);
-	const acpi_node*xsdt_node=graph->nodes+graph->xsdt;
-	uint8_t*xsdt=(uint8_t*)regions[xsdt_node->region].data+xsdt_node->offset;
+	rsdp->xsdt=0;
+	if(graph->root64)rsdp->xsdt=root_address;
+	else rsdp->rsdt=root_address;
 	for(unsigned i=0;i<graph->root_count;i++){
 		uint64_t address=node_address(snapshot,graph->roots[i],regions);
-		memcpy(xsdt+sizeof(acpi_header)+i*sizeof(address),&address,sizeof(address));
+		uint8_t*entry=root_table+sizeof(acpi_header)+i*entry_size;
+		if(graph->root64)memcpy(entry,&address,sizeof(uint64_t));
+		else{
+			if(address>UINT32_MAX)return EOVERFLOW;
+			uint32_t address32=(uint32_t)address;
+			memcpy(entry,&address32,sizeof(address32));
+		}
 	}
 	for(unsigned i=0;i<graph->count;i++)if(graph->nodes[i].kind==ACPI_NODE_TABLE){
 		const acpi_node*node=graph->nodes+i;
@@ -79,8 +94,10 @@ int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region reg
 		header->checksum=0-acpi_checksum(header,node->length);
 	}
 	rsdp->checksum=0;
-	rsdp->extended_checksum=0;
 	rsdp->checksum=0-acpi_checksum(rsdp,offsetof(acpi_rsdp,length));
-	rsdp->extended_checksum=0-acpi_checksum(rsdp,root->length);
+	if(root->length>=sizeof(acpi_rsdp)){
+		rsdp->extended_checksum=0;
+		rsdp->extended_checksum=0-acpi_checksum(rsdp,sizeof(acpi_rsdp));
+	}
 	return 0;
 }

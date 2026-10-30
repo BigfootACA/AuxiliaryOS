@@ -37,6 +37,12 @@ typedef enum acpi_region_kind{
 	ACPI_REGION_COUNT,
 }acpi_region_kind;
 
+typedef enum acpi_table_provenance{
+	ACPI_TABLE_INCOMING,
+	ACPI_TABLE_GENERATED,
+	ACPI_TABLE_PROVENANCE_MAX = UINT32_MAX,
+}acpi_table_provenance;
+
 typedef struct acpi_region{
 	void*data;
 	size_t size;
@@ -57,5 +63,6 @@ extern size_t acpi_snapshot_size(const acpi_snapshot*snapshot,acpi_region_kind k
 extern int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region regions[ACPI_REGION_COUNT]);
 extern acpi_snapshot*acpi_snapshot_get(void);
 extern int acpi_snapshot_publish(acpi_snapshot*snapshot);
+extern acpi_table_provenance acpi_snapshot_provenance(const acpi_snapshot*snapshot);
 
 #endif

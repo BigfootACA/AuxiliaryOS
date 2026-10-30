@@ -99,74 +99,138 @@ static int add_bgrt_image(acpi_graph*graph,unsigned index,acpi_source_read read,
 	uint32_t size;
 	int error;
 	if(node->length<sizeof(bgrt)){
-		log_info("acpi-tables: BGRT is too short; keeping the table without its image");
+		log_warn("ACPI BGRT is too short; keeping the table without its image");
 		return 0;
 	}
 	if((error=read_bytes(read,context,node->source,&bgrt,sizeof(bgrt))))return error;
 	if(!bgrt.image)return 0;
-	/* Only the boot logo bitmap format is relocatable.  Firmware may use a
-	 * private image type; preserve the table but leave its asset in place. */
 	if(bgrt.image_type)return 0;
 	if((error=read_bytes(read,context,bgrt.image,header,sizeof(header)))){
-		log_info("acpi-tables: BGRT image cannot be read (%s); keeping the table without its image",strerror(error));
+		log_warn("ACPI BGRT image is unreadable; keeping the table without its image");
 		return 0;
 	}
 	memcpy(&size,header+2,sizeof(size));
 	if(memcmp(header,"BM",2)||size<54||size>ACPI_SOURCE_LIMIT){
-		log_info("acpi-tables: BGRT image is not a usable bitmap; keeping the table without its image");
+		log_warn("ACPI BGRT image is not usable; keeping the table without its image");
 		return 0;
 	}
 	if((error=validate_source(read,context,bgrt.image,size,false))){
-		log_info("acpi-tables: BGRT image cannot be preserved (%s); keeping the table without its image",strerror(error));
+		log_warn("ACPI BGRT image failed validation; keeping the table without its image");
 		return 0;
 	}
 	if((error=add_node(graph,bgrt.image,size,ACPI_NODE_BUFFER,NULL,&node->asset))){
-		log_info("acpi-tables: BGRT image cannot be relocated (%s); keeping the table without its image",strerror(error));
+		log_warn("ACPI BGRT image cannot be retained; keeping the table without its image");
 		return 0;
+	}
+	return 0;
+}
+
+static bool required_table(const char*signature){
+	return !memcmp(signature,"FACP",4);
+}
+
+static void discard_optional_table(acpi_graph*graph,unsigned index,int error){
+	const acpi_node*node=graph->nodes+index;
+	log_warn("ACPI optional table %c%c%c%c at 0x%"FMT_H64" discarded: %s",
+		node->signature[0],node->signature[1],node->signature[2],node->signature[3],
+		node->source,strerror(error));
+	graph->sizes[node->region]=node->offset;
+	graph->count=index;
+}
+
+static int add_root_table(acpi_graph*graph,uint64_t address,acpi_source_read read,void*context,uint16_t*index){
+	acpi_header header;
+	int error=read_bytes(read,context,address,&header,sizeof(header));
+	if(error){
+		log_warn("ACPI root table at 0x%"FMT_H64" is unreadable: %s",address,strerror(error));
+		*index=ACPI_NODE_ABSENT;
+		return 0;
+	}
+	error=add_table(graph,address,NULL,read,context,index);
+	if(error&&required_table(header.signature))return error;
+	if(error){
+		log_warn("ACPI optional table %c%c%c%c at 0x%"FMT_H64" discarded: %s",
+			header.signature[0],header.signature[1],header.signature[2],header.signature[3],
+			address,strerror(error));
+		*index=ACPI_NODE_ABSENT;
+	}
+	return 0;
+}
+
+static int discover_roots(acpi_graph*graph,uint64_t address,acpi_source_read read,void*context){
+	uint16_t index;
+	int error=add_table(graph,address,graph->root64?"XSDT":"RSDT",read,context,&graph->root_table);
+	if(error)return error;
+	acpi_node*root=graph->nodes+graph->root_table;
+	size_t entry_size=graph->root64?sizeof(uint64_t):sizeof(uint32_t);
+	size_t entries=root->length-sizeof(acpi_header);
+	if(entries%entry_size||!entries)return EINVAL;
+	entries/=entry_size;
+	if(entries>ACPI_NODE_LIMIT)return E2BIG;
+	for(size_t i=0;i<entries;i++){
+		uint64_t pointer=0;
+		uint64_t position=address+sizeof(acpi_header)+i*entry_size;
+		if(graph->root64){
+			if((error=read_bytes(read,context,position,&pointer,sizeof(uint64_t))))return error;
+		}else{
+			uint32_t pointer32;
+			if((error=read_bytes(read,context,position,&pointer32,sizeof(pointer32))))return error;
+			pointer=pointer32;
+		}
+		if(!pointer)continue;
+		error=add_root_table(graph,pointer,read,context,&index);
+		if(error)return error;
+		if(index==ACPI_NODE_ABSENT)continue;
+		const char*signature=graph->nodes[index].signature;
+		if(!memcmp(signature,"XSDT",4)||!memcmp(signature,"RSDT",4)||
+			!memcmp(signature,"DSDT",4)||!memcmp(signature,"FACS",4)){
+			discard_optional_table(graph,index,EINVAL);
+			continue;
+		}
+		if(!memcmp(signature,"FPDT",4)||!memcmp(signature,"UEFI",4)||
+			!memcmp(signature,"BERT",4)){
+			discard_optional_table(graph,index,ENOTSUP);
+			continue;
+		}
+		graph->roots[graph->root_count++]=index;
 	}
 	return 0;
 }
 
 int acpi_graph_discover(acpi_graph*graph,uint64_t root,acpi_source_read read,void*context){
 	acpi_rsdp rsdp;
+	uint8_t prefix[20];
 	uint16_t index;
 	int error;
 	if(!graph||!read)return EINVAL;
 	memset(graph,0,sizeof(*graph));
-	if((error=read_bytes(read,context,root,&rsdp,sizeof(rsdp))))return error;
-	if(memcmp(rsdp.signature,"RSD PTR ",8)||rsdp.revision<2||rsdp.length<sizeof(rsdp)||rsdp.length>4096||!rsdp.xsdt)return EINVAL;
-	if(acpi_checksum(&rsdp,offsetof(acpi_rsdp,length)))return EINVAL;
-	if((error=validate_source(read,context,root,rsdp.length,true)))return error;
-	if((error=add_node(graph,root,rsdp.length,ACPI_NODE_RSDP,NULL,&index)))return error;
-	if((error=add_table(graph,rsdp.xsdt,"XSDT",read,context,&graph->xsdt)))return error;
-	acpi_node*xsdt=graph->nodes+graph->xsdt;
-	size_t entries=xsdt->length-sizeof(acpi_header);
-	bool performance=false;
-	if(entries%sizeof(uint64_t)||!entries)return EINVAL;
-	entries/=sizeof(uint64_t);
-	if(entries>ACPI_NODE_LIMIT-2)return E2BIG;
-	for(size_t i=0;i<entries;i++){
-		uint64_t address;
-		if((error=read_bytes(read,context,rsdp.xsdt+sizeof(acpi_header)+i*sizeof(address),&address,sizeof(address))))return error;
-		if((error=add_table(graph,address,NULL,read,context,&index)))return error;
-		const char*signature=graph->nodes[index].signature;
-		if(!memcmp(signature,"XSDT",4)||!memcmp(signature,"RSDT",4)||!memcmp(signature,"DSDT",4)||!memcmp(signature,"FACS",4))return EINVAL;
-		/* Performance records live outside the table and cannot be relocated;
-		 * dropping them must not reject the rest of the firmware source. */
-		if(!memcmp(signature,"FPDT",4)){
-			log_info("acpi-tables: skipping FPDT: its performance records cannot be relocated");
-			graph->sizes[graph->nodes[index].region]=graph->nodes[index].offset;
-			graph->count--;
-			performance=true;
-			continue;
-		}
-		/* Error and runtime records must be retained with their external data. */
-		if(!memcmp(signature,"BERT",4)||!memcmp(signature,"UEFI",4))return ENOTSUP;
-		graph->roots[graph->root_count++]=index;
+	memset(&rsdp,0,sizeof(rsdp));
+	if((error=read_bytes(read,context,root,prefix,sizeof(prefix))))return error;
+	memcpy(&rsdp,prefix,sizeof(prefix));
+	if(memcmp(rsdp.signature,"RSD PTR ",8)||acpi_checksum(prefix,sizeof(prefix)))return EINVAL;
+	size_t root_length=sizeof(prefix);
+	uint64_t root_address=rsdp.rsdt;
+	if(rsdp.revision>=2){
+		if((error=read_bytes(read,context,root,&rsdp,sizeof(rsdp))))return error;
+		if(rsdp.length<sizeof(rsdp)||rsdp.length>4096)return EINVAL;
+		if((error=validate_source(read,context,root,rsdp.length,true)))return error;
+		root_length=rsdp.length;
+		if(rsdp.xsdt)root_address=rsdp.xsdt,graph->root64=true;
 	}
-	/* Keep the relocated XSDT from retaining a pointer to the dropped table. */
-	if(performance)
-		graph->nodes[graph->xsdt].length=sizeof(acpi_header)+graph->root_count*sizeof(uint64_t);
+	if(!root_address)return EINVAL;
+	if((error=add_node(graph,root,root_length,ACPI_NODE_RSDP,NULL,&index)))return error;
+	error=discover_roots(graph,root_address,read,context);
+	if(error&&graph->root64&&rsdp.rsdt){
+		graph->count=1;
+		graph->root_count=0;
+		graph->root_table=ACPI_NODE_ABSENT;
+		graph->root64=false;
+		graph->sizes[ACPI_REGION_RECLAIM]=root_length;
+		graph->sizes[ACPI_REGION_NVS]=0;
+		log_warn("ACPI XSDT is unusable (%s); falling back to the RSDT",strerror(error));
+		error=discover_roots(graph,rsdp.rsdt,read,context);
+	}
+	if(error)return error;
 	bool fadt=false;
 	unsigned tables=graph->count;
 	for(unsigned i=0;i<tables;i++)if(!memcmp(graph->nodes[i].signature,"FACP",4)){

@@ -96,6 +96,7 @@ acpi_snapshot*acpi_set_assemble_locked(acpi_set_builder*builder){
 	rsdp->checksum=0-acpi_checksum(rsdp,offsetof(acpi_rsdp,length));
 	rsdp->extended_checksum=0-acpi_checksum(rsdp,sizeof(*rsdp));
 	acpi_snapshot*snapshot=acpi_snapshot_capture(ACPI_ASSEMBLY_ORIGIN,read_assembly,&assembly);
+	if(snapshot)snapshot->provenance=ACPI_TABLE_GENERATED;
 	int saved_error=errno;
 	free(assembly.bytes);
 	errno=saved_error;
