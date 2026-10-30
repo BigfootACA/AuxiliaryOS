@@ -151,6 +151,15 @@ int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w){
 	return r;
 }
 
+bool ipcbus_kproperty_same(ipcbus_kproperty*prop,const void*data,size_t len){
+	if(!prop||(!data&&len))return false;
+	spinlock_lock(&prop->entry->lock);
+	bool same=prop->value&&prop->value->len==len&&
+		(len==0||memcmp(prop->value->data,data,len)==0);
+	spinlock_unlock(&prop->entry->lock);
+	return same;
+}
+
 // what kernel code may change of its own objects: everything
 static int kernel_perm(ipcbus_entry*e,ipcbus_perm*perm,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
 	uint32_t flags=IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL;

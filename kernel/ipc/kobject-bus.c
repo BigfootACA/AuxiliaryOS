@@ -227,6 +227,7 @@ int kobject_bus_set(kobject_bus*bus,unsigned id,ipcbus_writer*w){
 	for(size_t i=0;i<bus->desc->nproperties;i++)if(bus->props[i].desc->id==id){
 		bus_property*p=&bus->props[i];
 		if(ipcbus_view_type(ipcbus_view_root(data,len,NULL))!=p->desc->type)return EINVAL;
+		if(ipcbus_kproperty_same(p->prop,data,len))return 0;
 		r=bus->fail_set&&bus->fail_set_id==id?ENOMEM:ipcbus_kproperty_set(p->prop,data,len);
 		if(!r){
 			spinlock_lock(&bus->lock);

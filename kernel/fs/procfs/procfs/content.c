@@ -6,26 +6,37 @@
 #include <kernel/core/reboot.h>
 #include <kernel/task/task-api.h>
 
-static int build_interrupts(text_buffer *b)
+int build_interrupts(text_buffer *b)
 {
-	unsigned int cursor = 0;
-	uint64_t ticks;
-	irq_stat st;
-
-	CHKRET(text_printf(b, "TICK:"));
-	for (size_t i = 0; sched_cpu_ticks(i, &ticks); i++)
-		CHKRET(text_printf(b, " %llu", (unsigned long long)ticks));
-	CHKRET(text_printf(b, "  scheduler ticks per CPU\n"));
-	while (irq_stat_next(&cursor, &st))
-		CHKRET(text_printf(b, "%4u: %10llu %-8s hw%-5llu %s\n", st.irq,
-				   (unsigned long long)st.count,
-				   st.enabled ? "enabled" : "disabled",
-				   (unsigned long long)st.hwirq, st.name ?: "(unnamed)"));
+	system_interrupt *rows = NULL;
+	system_snapshot_info info;
+	CHKRET(system_interrupts_get(&rows, &info));
+	CHKRET(text_puts(b, "           CPU0\n"));
+	for (size_t i = 0; i < info.count; i++)
+		CHKRET(text_printf(b, "%4u: %10llu %-8s hw%-5llu %s\n", rows[i].irq,
+				   (unsigned long long)rows[i].count,
+				   rows[i].enabled ? "enabled" : "disabled",
+				   (unsigned long long)rows[i].hwirq, rows[i].name));
+	free(rows);
 	return 0;
 }
 
+int build_uptime(text_buffer*b){
+	system_uptime uptime;
+	system_uptime_get(&uptime);
+	return text_printf(b,"%llu.%02llu 0.00\n",
+		(unsigned long long)(uptime.uptime_ns/1000000000ULL),
+		(unsigned long long)((uptime.uptime_ns%1000000000ULL)/10000000ULL));
+}
+
+int build_version(text_buffer*b){
+	kernel_identity identity;
+	system_identity_get(&identity);
+	return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",
+		identity.release,identity.build_id,identity.version);
+}
+
 static int build_text(text_buffer*b,const proc_node*n){
-	uint64_t ms;
 	const char*cmdline;
 	if(unlikely(!b||!n))RET(EINVAL);
 	switch(n->kind){
@@ -38,10 +49,8 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_INTERRUPTS:return build_interrupts(b);
 		case PROC_MEMINFO:return build_meminfo(b);
 		case PROC_UPTIME:
-			ms=timer_read_milliseconds();
-			return text_printf(b,"%llu.%02llu 0.00\n",(unsigned long long)(ms/1000),(unsigned long long)((ms%1000)/10));
-		case PROC_VERSION:
-			return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",CONFIG_VERSION,CONFIG_BUILD_FQDN,CONFIG_BUILD_DATE);
+			return build_uptime(b);
+		case PROC_VERSION:return build_version(b);
 		/* Write-only, as on Linux; reading it yields nothing. */
 		case PROC_SYSRQ_TRIGGER:return 0;
 		case PROC_PCI_DEVICES:return build_pci_devices(b);

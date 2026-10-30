@@ -21,6 +21,7 @@ typedef struct fs_driver_entry{
 
 static list*fs_drivers=NULL;
 static spinlock drv_lock=spinlock_initiator;
+static uint64_t drv_generation=1;
 
 static fs_driver*lookup_locked(const char*name){
 	list*l;
@@ -49,9 +50,18 @@ int fs_driver_register(fs_driver*drv){
 	}
 	e->drv=drv;
 	list_obj_add(&fs_drivers,&e->list);
+	drv_generation++;
 	spinlock_unlock(&drv_lock);
 	log_verb("registered filesystem driver %s",drv->name);
 	return 0;
+}
+
+uint64_t fs_driver_generation(void){
+	uint64_t generation;
+	spinlock_lock(&drv_lock);
+	generation=drv_generation;
+	spinlock_unlock(&drv_lock);
+	return generation;
 }
 
 fs_driver*fs_driver_lookup(const char*name){

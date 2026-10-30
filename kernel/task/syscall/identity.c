@@ -13,6 +13,8 @@
 #include<kernel/task/syscall.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ns/uts.h>
+#include<kernel/core/identity.h>
+#include<kernel/core/system-state.h>
 
 typedef struct user_utsname{
 	char sysname[65];
@@ -45,6 +47,7 @@ static intn_t set_uts_name(bool domain,uintn_t addr,uintn_t len){
 	if(!(ns=uts_current()))return -ESRCH;
 	r=uts_set_name(ns,domain,name,len);
 	ns_put(&ns->ns);
+	if(!r)system_note_identity_change();
 	return r==0?0:-r;
 }
 
@@ -56,6 +59,31 @@ static intn_t sys_sethostname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uin
 static intn_t sys_setdomainname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	return set_uts_name(true,name,len);
+}
+
+void kernel_identity_get(kernel_identity*out){
+	uts_namespace*ns;
+#if defined(HAVE_cpu_context_aarch64)
+	static const char machine[]="aarch64";
+#elif defined(HAVE_cpu_context_arm)
+	static const char machine[]="armv7l";
+#elif defined(HAVE_cpu_context_x86_64)
+	static const char machine[]="x86_64";
+#else
+	static const char machine[]="unknown";
+#endif
+	if(!out)return;
+	memzero(out,sizeof(*out));
+	strlcpy(out->sysname,"AuxiliaryOS",sizeof(out->sysname));
+	strlcpy(out->release,CONFIG_VERSION,sizeof(out->release));
+	strlcpy(out->version,CONFIG_BUILD_DATE,sizeof(out->version));
+	strlcpy(out->machine,machine,sizeof(out->machine));
+	strlcpy(out->build_id,CONFIG_BUILD_FQDN,sizeof(out->build_id));
+	if(!(ns=uts_current()))return;
+	spinlock_lock(&ns->lock);
+	memcpy(out->nodename,ns->nodename,sizeof(out->nodename));
+	spinlock_unlock(&ns->lock);
+	ns_put(&ns->ns);
 }
 
 static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){

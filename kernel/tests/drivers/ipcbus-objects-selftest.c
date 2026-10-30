@@ -8,6 +8,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/core/system-state.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
@@ -18,6 +19,7 @@
 #include<kernel/tests/selftest.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/base/bus-private.h"
+#include"../../fs/procfs/procfs/procfs-private.h"
 
 static unsigned passed,failed;
 static uint64_t reply[131072];
@@ -536,6 +538,45 @@ static int property_int(const char*path,const char*name,int64_t*value){
 	return ipcbus_view_int(ipcbus_view_root(buf,len,NULL),value)?0:EBADMSG;
 }
 
+static uint64_t system_value[16384];
+
+static int system_property(const char*name,ipcbus_view*out){
+	size_t len;
+	if(ipcbus_kproperty_get("/kernel/system",name,system_value,sizeof(system_value),&len,NULL))
+		return errno?:EIO;
+	*out=ipcbus_view_root(system_value,len,NULL);
+	return 0;
+}
+
+static int system_snapshot_call(
+	const char*name,int64_t generation,int64_t limit,
+	const char*cursor,size_t*reply_len
+){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,name);
+	if(limit){
+		ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,limit);
+	}
+	if(generation>=0){
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+	}
+	if(cursor){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/system","Snapshot",data,len,reply_len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
 static device*object_device_firmware(device*parent,bool downstream){
 	static uint64_t storage[4096];
 	static fdt tree;
@@ -1000,11 +1041,144 @@ static void block_object_tests(void){
 		"block removal retires the inventory leaf");
 }
 
+static void system_proc_formatter_tests(void){
+	text_buffer text={0};
+	check(!build_meminfo(&text)&&text.data&&
+		strstr(text.data,"MemTotal:")&&strstr(text.data,"MemAvailable:")&&
+		strstr(text.data,"SwapTotal:")&&
+		strstr(text.data,"KernelHeap:"),
+		"proc meminfo is formatted from the system memory snapshot");
+	free(text.data);text=(text_buffer){0};
+	check(!build_filesystems(&text)&&text.data&&strstr(text.data,"nodev\tproc\n"),
+		"proc filesystems preserves Linux nodev formatting");
+	free(text.data);text=(text_buffer){0};
+	check(!build_cpuinfo(&text)&&text.data&&strstr(text.data,"processor\t: 0")&&
+		strstr(text.data,"model name\t: ")&&strstr(text.data,"Features\t: "),
+		"proc cpuinfo is formatted from the CPU topology snapshot");
+	free(text.data);text=(text_buffer){0};
+	check(!build_interrupts(&text)&&text.data&&strstr(text.data,"CPU0\n"),
+		"proc interrupts is formatted from the interrupt snapshot");
+	free(text.data);text=(text_buffer){0};
+	check(!build_uptime(&text)&&text.data&&strstr(text.data," 0.00\n"),
+		"proc uptime keeps the Linux idle column unmeasured");
+	free(text.data);text=(text_buffer){0};
+	check(!build_version(&text)&&text.data&&strstr(text.data,"AuxiliaryOS version "),
+		"proc version uses the same identity snapshot");
+	free(text.data);
+}
+
+static void system_object_tests(void){
+	system_memory memory;
+	kernel_identity identity;
+	ipcbus_view view={0};
+	size_t rlen=0;
+	int64_t value=0,total=0,generation=0;
+	system_memory_get(&memory);
+	system_identity_get(&identity);
+	check(!system_property("Memory",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"total_bytes"),&total)&&
+		total==(int64_t)memory.total_bytes&&
+		ipcbus_view_int(ipcbus_view_get(view,"free_bytes"),&value)&&
+		value==(int64_t)memory.free_bytes&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"buffers_bytes"))&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"slab_bytes")),
+		"system Memory uses the same byte counters as procfs");
+	check(!system_property("Uptime",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"uptime_ns"),&value)&&value>0&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns")),
+		"system Uptime reports ns and leaves unmeasured idle NULL");
+	check(!system_property("Load",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"runnable"),&value)&&value>=0&&
+		ipcbus_view_int(ipcbus_view_get(view,"tasks"),&value)&&value>0&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"load1"))&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"load5"))&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"load15")),
+		"system Load avoids invented load averages");
+	check(!system_property("Identity",&view)&&
+		view_is_string(ipcbus_view_get(view,"nodename"),identity.nodename)&&
+		view_is_string(ipcbus_view_get(view,"release"),identity.release)&&
+		view_is_string(ipcbus_view_get(view,"build_id"),identity.build_id),
+		"system Identity shares the uname snapshot");
+	check(!system_property("Capabilities",&view)&&
+		view_has_string(ipcbus_view_get(view,"methods"),"Snapshot")&&
+		view_has_string(ipcbus_view_get(view,"channels"),"Changed")&&
+		!view_has_string(ipcbus_view_get(view,"features"),"cpu_accounting")&&
+		!view_has_string(ipcbus_view_get(view,"features"),"load_average"),
+		"system capabilities advertise only measured features");
+	check(!property_int("/kernel/system","Generation",&generation)&&generation>0,
+		"system root publishes a state generation");
+	check(!system_snapshot_call("CpuTopology",-1,64,NULL,&rlen),
+		"system Snapshot enumerates CPU topology");
+	ipcbus_view root=ipcbus_view_root(reply,rlen,NULL);
+	ipcbus_view entries=ipcbus_view_get(root,"entries");
+	ipcbus_view row=ipcbus_view_at(entries,0);
+	int64_t count=0;
+	check(ipcbus_view_int(ipcbus_view_get(root,"count"),&count)&&count>0&&
+		ipcbus_view_count(entries)>0&&
+		ipcbus_view_type(ipcbus_view_get(row,"threads"))==IPCBUS_TYPE_ARRAY&&
+		ipcbus_view_string(ipcbus_view_get(row,"model"),NULL)&&
+		ipcbus_view_type(ipcbus_view_get(row,"features"))==IPCBUS_TYPE_ARRAY,
+		"CPU topology rows carry typed availability and model data");
+	int64_t topology_generation=0;
+	check(ipcbus_view_int(ipcbus_view_get(root,"generation"),&topology_generation)&&
+		system_snapshot_call("CpuTopology",topology_generation+1,1,NULL,&rlen)==EAGAIN,
+		"system Snapshot rejects a stale generation");
+	check(system_snapshot_call("Bogus",-1,1,NULL,&rlen)==ENOENT,
+		"system Snapshot rejects an unknown property");
+	check(system_snapshot_call("",-1,1,NULL,&rlen)==EINVAL,
+		"system Snapshot rejects a malformed request");
+	check(!system_snapshot_call("CpuAccounting",-1,64,NULL,&rlen),
+		"system Snapshot enumerates CPU accounting");
+	root=ipcbus_view_root(reply,rlen,NULL);
+	entries=ipcbus_view_get(root,"entries");
+	check(ipcbus_view_count(entries)>0&&
+		ipcbus_view_is_null(ipcbus_view_get(ipcbus_view_at(entries,0),"user_ns"))&&
+		ipcbus_view_is_null(ipcbus_view_get(ipcbus_view_at(entries,0),"system_ns"))&&
+		ipcbus_view_is_null(ipcbus_view_get(ipcbus_view_at(entries,0),"context_switches")),
+		"CPU accounting leaves unmeasured fields NULL");
+	check(!system_snapshot_call("Filesystems",-1,64,NULL,&rlen),
+		"system Snapshot enumerates filesystem types");
+	root=ipcbus_view_root(reply,rlen,NULL);
+	entries=ipcbus_view_get(root,"entries");
+	bool proc_found=false;
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view candidate=ipcbus_view_at(entries,i);
+		bool nodev=false;
+		if(view_is_string(ipcbus_view_get(candidate,"name"),"proc")&&
+			ipcbus_view_bool(ipcbus_view_get(candidate,"nodev"),&nodev)&&nodev)
+			proc_found=true;
+	}
+	check(proc_found,"filesystem rows preserve Linux nodev semantics");
+	check(!system_snapshot_call("Interrupts",-1,4,NULL,&rlen),
+		"system Snapshot bounds interrupt rows");
+	root=ipcbus_view_root(reply,rlen,NULL);
+	entries=ipcbus_view_get(root,"entries");
+	row=ipcbus_view_at(entries,0);
+	size_t blob_len=0,ticks_count=0;
+	const void*hwirq=ipcbus_view_blob(ipcbus_view_get(row,"hwirq"),&blob_len);
+	ipcbus_view ticks=ipcbus_view_get(row,"scheduler_ticks");
+	check(ipcbus_view_count(entries)>0&&hwirq&&blob_len==8&&
+		ipcbus_view_count(ipcbus_view_get(row,"counts"))>=1&&
+		ipcbus_view_type(ticks)==IPCBUS_TYPE_ARRAY&&
+		(ticks_count=ipcbus_view_count(ticks))>0,
+		"interrupt rows carry hwirq, counts, and scheduler ticks");
+	ipcbus_view next=ipcbus_view_get(root,"next");
+	if(!ipcbus_view_is_null(next)){
+		int64_t next_generation=0;
+		const char*cursor=ipcbus_view_string(ipcbus_view_get(next,"id"),NULL);
+		check(ipcbus_view_int(ipcbus_view_get(next,"generation"),&next_generation)&&cursor&&
+			!system_snapshot_call("Interrupts",next_generation,4,cursor,&rlen),
+			"interrupt Snapshot resumes from its cursor");
+	}
+}
+
 static int ipcbus_device_selftest(void){
 	passed=failed=0;
 	device_identity_tests();
 	event_object_tests();
 	block_object_tests();
+	system_proc_formatter_tests();
+	system_object_tests();
 	log_info("IPCBUS device identity self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }

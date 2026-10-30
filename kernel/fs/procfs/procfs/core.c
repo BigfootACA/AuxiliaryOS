@@ -152,83 +152,67 @@ int build_mounts(text_buffer*b,bool mountinfo){
 	return r;
 }
 
-static int driver_records_get(fs_driver***out,size_t*count){
-	fs_driver**drivers=NULL;
-	size_t initial,written,total;
-	int r;
-	if(unlikely(!out||!count))RET(EINVAL);
-	*out=NULL,*count=0;
-	for(unsigned attempt=0;attempt<4;attempt++){
-		initial=written=total=0;
-		CHKRET(fs_driver_snapshot(NULL,0,&written,&initial));
-		if(unlikely(initial>SIZE_MAX/sizeof(*drivers)))RET(EOVERFLOW);
-		if(initial){
-			drivers=malloc(initial*sizeof(*drivers));
-			if(unlikely(!drivers))RET(ENOMEM);
-		}
-		r=fs_driver_snapshot(drivers,initial,&written,&total);
-		if(unlikely(r!=0)){
-			free(drivers);
-			RET(r);
-		}
-		if(total<=initial){
-			*out=drivers,*count=written;
-			return 0;
-		}
-		free(drivers),drivers=NULL;
-	}
-	RET(EAGAIN);
-}
-
 int build_filesystems(text_buffer*b){
-	fs_driver**drivers=NULL;
-	size_t count=0;
-	int r=driver_records_get(&drivers,&count);
+	system_filesystem*rows=NULL;
+	system_snapshot_info info;
+	int r=system_filesystems_get(&rows,&info);
 	if(unlikely(r!=0))return r;
-	for(size_t i=0;i<count;i++){
-		if(!drivers[i]->requires_device)
-			if(unlikely((r=text_puts(b,"nodev\t"))!=0))break;
-		if(unlikely((r=text_printf(b,"%s\n",drivers[i]->name))!=0))break;
+	for(size_t i=0;i<info.count;i++){
+		if(rows[i].nodev)r=text_puts(b,"nodev\t");
+		else r=text_puts(b,"\t");
+		if(!r)r=text_printf(b,"%s\n",rows[i].name);
+		if(unlikely(r!=0))break;
 	}
-	free(drivers);
+	free(rows);
 	return r;
 }
 
 int build_meminfo(text_buffer*b){
-	uint64_t total=(uint64_t)mm_page_total_count()*PAGE_SIZE/1024;
-	uint64_t free=(uint64_t)mm_page_free_count()*PAGE_SIZE/1024;
+	system_memory memory;
+	system_memory_get(&memory);
+	uint64_t total=memory.total_bytes/1024;
+	uint64_t free=memory.free_bytes/1024;
+	uint64_t available=(memory.have_available?memory.available_bytes:0)/1024;
+	uint64_t buffers=(memory.have_buffers?memory.buffers_bytes:0)/1024;
+	uint64_t cached=(memory.have_cached?memory.cached_bytes:0)/1024;
+	uint64_t swap_total=(memory.have_swap?memory.swap_total_bytes:0)/1024;
+	uint64_t swap_free=(memory.have_swap?memory.swap_free_bytes:0)/1024;
 	uint64_t heap=(uint64_t)mm_get_heap_usage()/1024;
 	return text_printf(
 		b,
 		"MemTotal:       %8llu kB\n"
 		"MemFree:        %8llu kB\n"
 		"MemAvailable:   %8llu kB\n"
-		"Buffers:        %8u kB\n"
-		"Cached:         %8u kB\n"
+		"Buffers:        %8llu kB\n"
+		"Cached:         %8llu kB\n"
+		"SwapTotal:      %8llu kB\n"
+		"SwapFree:       %8llu kB\n"
 		"KernelHeap:     %8llu kB\n",
 		(unsigned long long)total,(unsigned long long)free,
-		(unsigned long long)free,0U,0U,(unsigned long long)heap
+		(unsigned long long)available,(unsigned long long)buffers,
+		(unsigned long long)cached,(unsigned long long)swap_total,
+		(unsigned long long)swap_free,(unsigned long long)heap
 	);
 }
 
 int build_cpuinfo(text_buffer*b){
-	size_t found=0;
-	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
-		if(!cpus_virt_map[i])continue;
-#if defined(__aarch64__)
-		CHKRET(text_printf(
-			b,
-			"processor\t: %zu\nmodel name\t: ARMv8 Processor rev 0\n"
-			"BogoMIPS\t: 100.00\nFeatures\t: fp asimd\n\n",found++));
-#elif defined(__arm__)
-		CHKRET(text_printf(
-			b,
-			"processor\t: %zu\nmodel name\t: ARMv7 Processor rev 0\n"
-			"BogoMIPS\t: 100.00\nFeatures\t: swp half thumb fastmult vfp\n\n",
-			found++));
-#else
-		CHKRET(text_printf(b,"processor\t: %zu\n\n",found++));
-#endif
+	system_cpu*rows=NULL;
+	system_snapshot_info info;
+	CHKRET(system_cpu_topology_get(&rows,&info));
+	for(size_t i=0;i<info.count;i++){
+		CHKRET(text_printf(b,"processor\t: %u\n",rows[i].cpu));
+		CHKRET(text_printf(b,"model name\t: %s\n",rows[i].model));
+		#if defined(__aarch64__)||defined(__arm__)
+		CHKRET(text_puts(b,"BogoMIPS\t: 100.00\nFeatures\t: "));
+		for(size_t f=0;f<rows[i].nfeatures;f++){
+			if(f)CHKRET(text_puts(b," "));
+			CHKRET(text_puts(b,rows[i].features[f]));
+		}
+		CHKRET(text_puts(b,"\n\n"));
+		#else
+		CHKRET(text_puts(b,"\n"));
+		#endif
 	}
+	free(rows);
 	return 0;
 }

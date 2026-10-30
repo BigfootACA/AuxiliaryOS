@@ -128,6 +128,8 @@ extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 extern int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w);
 extern int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len);
+// whether data and len are already the property's current committed value
+extern bool ipcbus_kproperty_same(ipcbus_kproperty*prop,const void*data,size_t len);
 extern int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags);
 /* Readers run on a bus worker. Calls wait interruptibly for at most 1 s;
  * destroy drains the worker before the owner's storage may be freed. */

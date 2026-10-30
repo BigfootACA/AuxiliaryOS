@@ -422,6 +422,8 @@ extern int fs_driver_register(fs_driver*drv);
 extern int fs_driver_snapshot(
 	fs_driver**out,size_t cap,size_t*written,size_t*total
 );
+// kernel/fs/core/driver.c: advances when a filesystem type is registered
+extern uint64_t fs_driver_generation(void);
 
 // kernel/fs/core/driver.c: find a registered driver by name
 extern fs_driver*fs_driver_lookup(const char*name);

@@ -36,6 +36,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/task-api.h>
+#include<kernel/core/system-state.h>
 #include<config.h>
 
 #define PROC_SUPER_MAGIC        0x9fa0
@@ -135,6 +136,9 @@ extern int build_mounts(text_buffer*b,bool mountinfo);
 extern int build_filesystems(text_buffer*b);
 extern int build_meminfo(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
+extern int build_uptime(text_buffer*b);
+extern int build_version(text_buffer*b);
+extern int build_interrupts(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
 extern struct task*proc_task_get(const proc_node*n);
 extern int build_task_numa_maps(text_buffer*b,const proc_node*n);
