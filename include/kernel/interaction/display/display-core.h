@@ -47,6 +47,7 @@ typedef struct display_layer_view display_layer_view;
 typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
 struct display_endpoint;
+struct display_refresh_modes;
 typedef struct display_ops display_ops;
 struct display_handoff_ops;
 typedef struct display_driver display_driver;
@@ -144,6 +145,7 @@ struct display_ops{
 		size_t layer_count,const area*dirty
 	);
 	int(*flush)(device*dev,const area*dirty);
+	int(*get_refresh_modes)(device*dev,struct display_refresh_modes*modes);
 	const struct display_handoff_ops*handoff;
 };
 #define HAVE_display_ops

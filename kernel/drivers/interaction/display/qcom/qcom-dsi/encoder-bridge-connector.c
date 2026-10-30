@@ -377,8 +377,27 @@ static int dsi_connector_valid(display_connector*connector,const display_timing*
 	return dsi_mode_valid(d,mode);
 }
 
+static int dsi_refresh_timing_valid(const display_timing*timing,void*private){
+	return dsi_mode_valid(private,timing);
+}
+
+static int dsi_connector_refresh_modes(display_connector*connector,display_refresh_modes*modes){
+	qcom_dsi*d=connector?connector->private:NULL;
+	of_node panel,endpoint;
+	if(!d||!modes)return EINVAL;
+	if(d->downstream){
+		if(!d->downstream_panel_valid)return ENOENT;
+		panel=d->downstream_panel;
+	}else{
+		if(of_graph_get_endpoint_by_id(&d->dev->of,1,0,&endpoint)||
+			of_graph_get_remote_port_parent(&endpoint,&panel))return ENOENT;
+	}
+	return display_refresh_parse(&panel,modes,dsi_refresh_timing_valid,d);
+}
+
 const display_connector_ops qcom_dsi_connector_ops={
 	.detect=dsi_connector_detect,
 	.get_modes=dsi_connector_get_modes,
 	.mode_valid=dsi_connector_valid,
+	.get_refresh_modes=dsi_connector_refresh_modes,
 };

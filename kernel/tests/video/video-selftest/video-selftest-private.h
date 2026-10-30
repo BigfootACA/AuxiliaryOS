@@ -70,6 +70,7 @@ extern void test_area(void);
 extern void test_color(void);
 extern void test_console_scroll(void);
 extern void test_display_framework(void);
+extern void test_display_refresh_modes(void);
 extern void test_display_hardware_layers(void);
 extern void test_display_owned_layer(void);
 void test_blit2d_engine(void);

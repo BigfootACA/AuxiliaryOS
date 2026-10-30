@@ -114,7 +114,7 @@ int display_mode_set(device*dev,size_t index){
 	return r;
 }
 
-static int display_refresh_mode(device*dev,bool nonblocking){
+static int display_refresh_output(device*dev,bool nonblocking){
 	int r=0;
 	area mapped;
 	uintn_t flags,layer_flags,screen_flags;
@@ -141,8 +141,8 @@ static int display_refresh_mode(device*dev,bool nonblocking){
 	return nonblocking?screen_try_flush(&display->screen):screen_flush(&display->screen);
 }
 
-int display_refresh(device*dev){return display_refresh_mode(dev,false);}
-int display_try_refresh(device*dev){return display_refresh_mode(dev,true);}
+int display_refresh(device*dev){return display_refresh_output(dev,false);}
+int display_try_refresh(device*dev){return display_refresh_output(dev,true);}
 
 bool display_flush_is_nonblocking(device*dev){
 	display_device*display=display_from_device(dev);

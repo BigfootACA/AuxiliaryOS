@@ -922,10 +922,41 @@ static const display_handoff_ops display_pipeline_handoff_ops={
 	.commit=display_pipeline_handoff_commit,
 };
 
+static int display_pipeline_refresh_modes(device*dev,display_refresh_modes*modes){
+	display_output*output=dev?dev->data:NULL;
+	int r=ENOENT;
+	if(!output||!modes)return EINVAL;
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(output->unregistering)r=ENODEV;
+	else if(output->connector->ops&&output->connector->ops->get_refresh_modes)
+		r=output->connector->ops->get_refresh_modes(output->connector,modes);
+	if(r==ENOENT&&output->connector->type!=DISPLAY_CONNECTOR_DSI){
+		memzero(modes,sizeof(*modes));
+		modes->link_count=1;
+		r=output->mode_count>DISPLAY_REFRESH_MAX_MODES?E2BIG:0;
+		if(!r)for(size_t i=0;i<output->mode_count;i++){
+			display_refresh_mode*mode=&modes->modes[modes->count++];
+			mode->timing=output->timings[i],mode->source=DISPLAY_REFRESH_DRIVER;
+			mode->pixel_clock_hz=(uint64_t)mode->timing.clock_khz*1000U;
+			mode->refresh_millihz=output->modes[i].refresh_millihz;
+			bool found=false;
+			for(size_t j=0;j<modes->rate_count;j++)if(modes->rates[j]==mode->refresh_millihz)found=true;
+			if(!found&&mode->refresh_millihz)modes->rates[modes->rate_count++]=mode->refresh_millihz;
+		}
+	}
+	if(!r)for(size_t i=0;i<modes->custom_count;i++){
+		r=display_link_mode_valid(output,&modes->custom[i].timing);
+		if(r)break;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
 const display_ops display_pipeline_ops={
 	.set_mode=display_pipeline_set_mode,
 	.compose=display_pipeline_compose,
 	.flush=display_pipeline_flush,
+	.get_refresh_modes=display_pipeline_refresh_modes,
 	.handoff=&display_pipeline_handoff_ops,
 };
 

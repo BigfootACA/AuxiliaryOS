@@ -133,6 +133,7 @@ struct display_connector_ops{
 		display_connector*connector,display_timing*timings,size_t capacity
 	);
 	int(*mode_valid)(display_connector*connector,const display_timing*timing);
+	int(*get_refresh_modes)(display_connector*connector,struct display_refresh_modes*modes);
 };
 
 struct display_bridge_ops{

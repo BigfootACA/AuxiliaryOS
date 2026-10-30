@@ -33,6 +33,69 @@ static void dtd(
 	d[17]=flags;
 }
 
+static void range_test(void){
+	uint8_t bytes[DISPLAY_EDID_BLOCK_SIZE]={0,255,255,255,255,255,255,0};
+	display_edid_refresh_range range;
+	uint8_t*d=bytes+72;
+	bytes[18]=1,bytes[19]=4,bytes[24]=1;
+	d[3]=0xfd,d[5]=40,d[6]=144,d[10]=1;
+	checksum(bytes);
+	display_endpoint_test_check(!display_edid_get_refresh_range(bytes,sizeof(bytes),&range)&&
+		range.valid&&range.min_millihz==40000&&range.max_millihz==144000,
+		"shared EDID parser preserves continuous monitor range limits");
+	d[4]=3;
+	checksum(bytes);
+	display_endpoint_test_check(!display_edid_get_refresh_range(bytes,sizeof(bytes),&range)&&
+		range.min_millihz==295000&&range.max_millihz==399000,
+		"EDID 1.4 range offsets extend both refresh endpoints");
+	d[4]=0,d[5]=0;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==EPROTO&&
+		!range.valid,"zero EDID range is rejected");
+	d[5]=145;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==EPROTO,
+		"reversed EDID range is rejected");
+	d[5]=40,d[10]=0;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"GTF range limits do not imply continuous VRR support");
+	d[10]=2;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"secondary GTF range limits do not imply continuous VRR support");
+	d[10]=4;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"CVT range limits do not imply continuous VRR support");
+	d[10]=255;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"unknown range formula does not imply continuous VRR support");
+	d[10]=1,d[3]=0xfc;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"monitor name descriptor cannot supply refresh bounds");
+	d[3]=0xff;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT&&
+		!range.valid,"monitor serial descriptor cannot supply refresh bounds");
+	d[3]=0xfd;
+	d[10]=1,bytes[24]=0;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT,
+		"EDID without continuous frequency support cannot advertise VRR range");
+	bytes[24]=1,bytes[19]=3;
+	checksum(bytes);
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==ENOENT,
+		"pre-1.4 EDID does not imply continuous VRR support");
+	bytes[19]=4;
+	checksum(bytes);
+	bytes[127]^=1;
+	display_endpoint_test_check(display_edid_get_refresh_range(bytes,sizeof(bytes),&range)==EPROTO&&
+		!range.valid,"bad EDID checksum cannot supply refresh bounds");
+}
+
 static void timing_test(void){
 	uint8_t bytes[2*DISPLAY_EDID_BLOCK_SIZE]={0,255,255,255,255,255,255,0};
 	bytes[18]=1,bytes[19]=4,bytes[126]=1;
@@ -93,6 +156,7 @@ static void timing_test(void){
 }
 
 void display_endpoint_test_edid(void){
+	range_test();
 	timing_test();
 	display_endpoint_fixture*fixture=display_endpoint_test_create("display-edid");
 	if(!display_endpoint_test_check(fixture!=NULL,"create real EDID metadata endpoint"))return;

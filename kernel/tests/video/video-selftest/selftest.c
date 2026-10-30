@@ -9,6 +9,7 @@ static int video_selftest(void){
 	test_drawing();
 	test_console_scroll();
 	test_display_framework();
+	test_display_refresh_modes();
 	test_display_software_layers();
 	test_display_hardware_layers();
 	test_display_primary_scanout();

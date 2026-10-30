@@ -1,6 +1,7 @@
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/clipboard.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/accessibility.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/display.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/refresh.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/device-input.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/layers.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/snapshot.c.o

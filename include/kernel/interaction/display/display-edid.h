@@ -20,6 +20,11 @@ typedef enum display_edid_policy{
 }display_edid_policy;
 
 typedef struct display_edid_blob display_edid_blob;
+typedef struct display_edid_refresh_range{
+	uint32_t min_millihz;
+	uint32_t max_millihz;
+	bool valid;
+}display_edid_refresh_range;
 typedef struct display_edid_snapshot{
 	const uint8_t*discovered;
 	const uint8_t*replacement;
@@ -30,11 +35,15 @@ typedef struct display_edid_snapshot{
 	uint64_t generation;
 	uint32_t policy;
 	bool override_present;
+	display_edid_refresh_range range;
 	display_edid_blob*discovered_ref;
 	display_edid_blob*override_ref;
 }display_edid_snapshot;
 
 extern bool display_edid_valid(const void*data,size_t size);
+/* Read the base-block monitor range limits, when the descriptor is present. */
+extern int display_edid_get_refresh_range(const void*data,size_t size,
+	display_edid_refresh_range*range);
 /*
  * Append the display timings described by one checksummed EDID block.
  * base requires the EDID base header. count is both the initial array size

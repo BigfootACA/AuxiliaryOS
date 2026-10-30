@@ -256,6 +256,27 @@ bool display_edid_valid(const void*data,size_t size){
 	return true;
 }
 
+int display_edid_get_refresh_range(const void*data,size_t size,
+	display_edid_refresh_range*range){
+	const uint8_t*base=data;
+	if(!range)return EINVAL;
+	*range=(display_edid_refresh_range){0};
+	if(!data||!display_edid_valid(data,size))return EPROTO;
+	if(base[18]!=1||base[19]<4||!(base[24]&BIT(0)))return ENOENT;
+	for(unsigned at=54;at+18U<=126U;at+=18U){
+		const uint8_t*descriptor=base+at;
+		uint32_t min,max;
+		if(descriptor[0]||descriptor[1]||descriptor[2]||descriptor[3]!=0xfdU)continue;
+		if(descriptor[10]!=1U)continue;
+		min=((uint32_t)descriptor[5]+((descriptor[4]&BIT(0))?255U:0U))*1000U;
+		max=((uint32_t)descriptor[6]+((descriptor[4]&BIT(1))?255U:0U))*1000U;
+		if(!min||!max||min>max)return EPROTO;
+		range->min_millihz=min,range->max_millihz=max,range->valid=true;
+		return 0;
+	}
+	return ENOENT;
+}
+
 void display_edid_blob_put(display_edid_blob*blob){
 	if(blob&&__atomic_sub_fetch(&blob->refs,1,__ATOMIC_ACQ_REL)==0)free(blob);
 }
@@ -327,6 +348,8 @@ int display_endpoint_edid_get(display_endpoint*endpoint,display_edid_snapshot*ou
 		(!(out->policy&DISPLAY_EDID_POLICY_DONT_OVERRIDE)||!out->discovered_size);
 	out->active=replace?out->replacement:out->discovered;
 	out->active_size=replace?out->replacement_size:out->discovered_size;
+	if(out->active_size)
+		(void)display_edid_get_refresh_range(out->active,out->active_size,&out->range);
 	return 0;
 }
 
