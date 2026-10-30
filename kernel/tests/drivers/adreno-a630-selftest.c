@@ -12,6 +12,8 @@ typedef struct model{
 	uint32_t*regs,pdc[0x1600],seq[1024];
 	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts;
 	unsigned zap_loads,zap_resumes,zap_stops;
+	unsigned snapshots;
+	bool drop_snapshot;
 	bool reject_secure,reject_resume,allow_zap_stop,collapse_gx;
 	adreno_mem copy_ib;
 	gfx2d_op*copy;
@@ -246,6 +248,28 @@ static void ring(model*m,uint32_t target){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(reg==0x902U&&value){
+		uint64_t base=m->regs[0x900U]|((uint64_t)m->regs[0x901U]<<32);
+		if(base<m->cfg.memstore.iova||base-m->cfg.memstore.iova>=m->cfg.memstore.size){m->bad++;return;}
+		uint64_t*script=(void*)((uint8_t*)m->cfg.memstore.cpu+base-m->cfg.memstore.iova);
+		unsigned selector=0U;
+		m->snapshots++,m->regs[0x903U]=0U;
+		if(m->drop_snapshot)return;
+		for(unsigned i=0;i<192U&&script[i+1U];i+=2U){
+			uint64_t command=script[i+1U];
+			unsigned target=command>>44;
+			if(command&BIT(21)){
+				if(target!=0xd000U){m->bad++;return;}
+				selector=script[i]>>8;
+			}else{
+				uint64_t address=script[i];
+				if(address<m->cfg.memstore.iova||address-m->cfg.memstore.iova>m->cfg.memstore.size-4U){m->bad++;return;}
+				if(target>=0xc800U&&target<0xc900U)target=target-0xc800U+(selector==0x20U?0xae00U:0xb600U);
+				*(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+address-m->cfg.memstore.iova)=m->regs[target];
+			}
+		}
+		m->regs[0x903U]=BIT(1);
+	}
 	if(reg==A6_CP_SQE_CNTL&&value==1U)m->cp_starts++;
 	if(reg==AD_GMU_RESET&&!value){
 		if(m->regs[AD_GMU_ITCM]!=0x11223344U||m->regs[AD_GMU_ITCM+1U]!=0x55667788U)m->bad++;
@@ -274,6 +298,47 @@ static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.res
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
 	*mem=(adreno_mem){.cpu=zalloc(size),.size=size,.iova=iova};
 	return mem->cpu?0:ENOMEM;
+}
+
+static bool snapshot_test(model*m){
+	const uint32_t regs[]={0xe00U,0xae01U,0xb601U,0xb604U,0xa9b0U};
+	uint32_t values[ARRAY_SIZE(regs)]={0};
+	adreno_mmio saved[3];
+	memcpy(saved,m->cfg.mmio,sizeof(saved));
+	if(adreno_exec_start(&m->exec))return false;
+	/* Shader registers have no CPU mapping in this fixture. */
+	m->cfg.mmio[0].size=0x10000U;
+	m->cfg.mmio[1]=(adreno_mmio){.base=(void*)(m->regs+0x1f000U),.offset=0x7c000U,.size=0x6000U};
+	m->cfg.mmio[2]=(adreno_mmio){0};
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)m->regs[regs[i]]=0x12340000U+i;
+	*(uint32_t*)m->cfg.memstore.cpu=0xabcdefU;
+	bool valid=!adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))&&m->snapshots==1U&&
+		*(uint32_t*)m->cfg.memstore.cpu==0xabcdefU&&!m->regs[0x902U];
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)valid=valid&&values[i]==0x12340000U+i;
+	m->regs[A6_GMU_POWER]|=BIT(2);
+	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EHOSTDOWN&&m->snapshots==1U;
+	m->regs[A6_GMU_POWER]&=~BIT(2);
+	m->regs[A6_GMU_POWER]|=BIT(6);
+	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EHOSTDOWN&&m->snapshots==1U;
+	m->regs[A6_GMU_POWER]&=~BIT(6);
+	m->regs[0x213U]=BIT(24);
+	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EBUSY&&m->snapshots==1U;
+	m->regs[0x213U]=0U,m->drop_snapshot=true;
+	uint64_t before=m->time;
+	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==ETIMEDOUT&&
+		m->time-before==10U&&!m->regs[0x902U];
+	m->drop_snapshot=false;
+	memcpy(m->cfg.mmio,saved,sizeof(saved));
+	m->regs[AD_GMU_AO_STATUS]=BIT(0);
+	valid=valid&&adreno_gen6_gmu_irq(&m->exec,false)&&m->exec.irq_error==EIO&&
+		!m->regs[A6_RBBM_INT_MASK]&&m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&
+		m->regs[AD_GMU_AO_MASK]==UINT32_MAX;
+	m->regs[AD_GMU_AO_STATUS]=BIT(3);
+	valid=valid&&adreno_gen6_gmu_irq(&m->exec,false)&&m->exec.irq_error==EIO;
+	m->regs[AD_GMU_AO_STATUS]=0U;
+	valid=valid&&!adreno_exec_abort(&m->exec)&&!adreno_exec_start(&m->exec)&&
+		!adreno_exec_stop(&m->exec)&&!m->bad;
+	return valid;
 }
 
 static bool copy_restart(model*m){
@@ -562,6 +627,7 @@ static int adreno_a630_selftest(void){
 		"release PAS only at explicit final teardown and make release idempotent");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
+	check(snapshot_test(m),"snapshot shader blocks without CPU MMIO and bound stalled crashdump before restart");
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};

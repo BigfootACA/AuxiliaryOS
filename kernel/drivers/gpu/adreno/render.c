@@ -254,7 +254,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	int error=ENOTSUP;
 	(void)engine;
 	if(!count||count>GFX2D_MAX_OPS)return EINVAL;
-	mutex_lock_uninterruptible(&backend.lock);
+	if((error=mutex_lock_uninterruptible_timeout(&backend.lock,2000U)))return error;
 	if(pending_retirements()){error=EIO;goto unlock;}
 	acquired=microseconds();
 	profile=enabled&&acquired-backend.last_profile>=1000000U;

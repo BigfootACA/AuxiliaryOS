@@ -623,10 +623,11 @@ static int adreno_exec_selftest(void){
 		"boot again after each failed-start cleanup");
 	REQUIRE(!adreno_exec_start(&m->exec),"start a fault containment fixture");
 	m->regs[AD_RBBM_INT_STATUS]=BIT(9);
-	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK]&&
+		m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&m->regs[AD_GMU_AO_MASK]==UINT32_MAX,
 		"mask the GPU interrupt source immediately on a hardware fault");
 	m->regs[AD_RBBM_INT_STATUS]=BIT(23);
-	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
+	REQUIRE(!adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&!m->regs[AD_RBBM_INT_MASK],
 		"retain the first fault when the hanging command asserts another IRQ");
 	unsigned recovered=m->exec.recoveries;
 	REQUIRE(!adreno_exec_recover(&m->exec)&&m->exec.recoveries==recovered+1U&&

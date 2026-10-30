@@ -23,5 +23,6 @@ extern int adreno_gen6_oob(adreno_exec*exec,bool on);
 extern int adreno_gen6_active(adreno_exec*exec,bool active);
 extern bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi);
 extern void adreno_gen6_fault_state(adreno_exec*exec);
+extern int adreno_gen6_snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,unsigned count);
 extern int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
 #endif

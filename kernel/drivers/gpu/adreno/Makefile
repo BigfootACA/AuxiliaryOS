@@ -17,6 +17,7 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/import.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/render.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-gmu.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-snapshot.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-block-gmu.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-resources.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-blit.c.o

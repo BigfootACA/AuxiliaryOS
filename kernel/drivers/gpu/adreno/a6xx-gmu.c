@@ -132,12 +132,15 @@ int adreno_gen6_gmu_start(adreno_exec*exec){
 	return adreno_gen6_active(exec,true);
 }
 int adreno_gen6_gmu_stop(adreno_exec*exec,bool force){
-	uint32_t value;
+	uint32_t value,power=BIT(6);
 	int error,first=0;
 	if(!exec->power_on)return 0;
 	#define TRY(x) do{error=(x);if(error){if(!force)return error;if(!first)first=error;}}while(0)
-	TRY(adreno_write(exec,A6_RBBM_INT_MASK,0U));
-	if(force)TRY(adreno_write(exec,A6_CP_SQE_CNTL,3U));
+	TRY(adreno_read(exec,A6_GMU_POWER,&power));
+	if(!(power&BIT(6))){
+		TRY(adreno_write(exec,A6_RBBM_INT_MASK,0U));
+		if(force)TRY(adreno_write(exec,A6_CP_SQE_CNTL,3U));
+	}
 	if(exec->firmware_started&&!force){
 		if(exec->oob)TRY(adreno_gen6_oob(exec,false));
 		TRY(adreno_poll(exec,AD_GMU_BUSY,BIT(23),0U,100U));
@@ -170,16 +173,22 @@ int adreno_gen6_gmu_stop(adreno_exec*exec,bool force){
 }
 bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi){
 	uint32_t status;
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return true;
 	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)return false;
 	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
 	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
+		(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
+		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
 		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
 		log_error("adreno: GMU %s fault IRQ %#x",hfi?"HFI":"AO",status);
 	}
 	return true;
 }
 void adreno_gen6_fault_state(adreno_exec*exec){
-	uint32_t status,opcode,rptr;
+	uint32_t status,opcode,rptr,power;
+	if(!exec||!exec->power_on||!exec->firmware_started)return;
+	if(adreno_read(exec,A6_GMU_POWER,&power)||power&BIT(6))return;
 	if(!adreno_read(exec,0x823U,&status)&&(status&BIT(0))&&
 		!adreno_write(exec,0x908U,1U)&&!adreno_read(exec,0x909U,&opcode))
 		log_error("Adreno CP_OPCODE_ERROR status %#x SQE_STAT[1] %#x",status,opcode);
@@ -203,10 +212,11 @@ void adreno_gen6_fault_state(adreno_exec*exec){
 		0x8400U,0x8405U,0x8406U,0x8c00U,0x8c17U,0x8c18U,
 		0x8c19U,0x8c1aU,0xb4c0U,0xb4c1U,0xb4c2U,0xb4c3U,0xb4c4U,
 	};
-	for(unsigned i=0;i<ARRAY_SIZE(state);i++){
-		uint32_t value;
-		if(!adreno_read(exec,state[i],&value))log_error("Adreno fault state %#x = %#x",state[i],value);
-	}
+	uint32_t values[ARRAY_SIZE(state)];
+	int error=adreno_gen6_snapshot(exec,state,values,ARRAY_SIZE(state));
+	if(error)log_error("Adreno fault snapshot: %s",strerror(error));
+	else for(unsigned i=0;i<ARRAY_SIZE(state);i++)
+		log_error("Adreno fault state %#x = %#x",state[i],values[i]);
 	const adreno_mem*ring=&exec->config->ring;
 	unsigned size=ring->size/4U;
 	if(ring->cpu&&size>=16U&&!adreno_read(exec,AD_CP_RPTR,&rptr)&&rptr<size){

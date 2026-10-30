@@ -73,10 +73,15 @@ static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 
 static bool gmu_irq(adreno_exec*exec,bool hfi){
 	uint32_t status;
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return true;
 	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)return false;
 	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
-	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5))))
+	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
+		(void)adreno_write(exec,AD_RBBM_INT_MASK,0U);
+		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
 		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
+	}
 	return true;
 }
 
