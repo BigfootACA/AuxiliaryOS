@@ -460,6 +460,8 @@ extern int filesystem_bind(file*source,file*target,bool recursive);
 extern int filesystem_move(file*source,file*target);
 extern int filesystem_remount(file*at,uint64_t flags);
 extern int filesystem_set_propagation(file*at,uint64_t flags,bool recursive);
+/* Atomically make new_root the task root and reattach the old root at put_old. */
+extern int filesystem_pivot_root(file*new_root,file*put_old);
 
 /* Boot-only root replacement; ordinary unmount deliberately refuses "/". */
 extern int filesystem_replace_root(file*root);

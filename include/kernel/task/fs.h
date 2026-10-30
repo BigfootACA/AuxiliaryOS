@@ -33,6 +33,10 @@ extern mode_t fs_context_get_umask(fs_context*ctx);
 extern int fs_context_set_root(fs_context*ctx,struct file*root);
 extern int fs_context_set_cwd(fs_context*ctx,struct file*cwd);
 extern mode_t fs_context_set_umask(fs_context*ctx,mode_t mask);
+/* Replace root and working directory in one filesystem-context transaction. */
+extern int fs_context_pivot(
+	fs_context*ctx,struct file*root,struct file*cwd
+);
 #ifdef __cplusplus
 }
 #endif

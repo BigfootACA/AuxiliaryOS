@@ -11,6 +11,8 @@
 #include"fs.h"
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ns/mnt.h>
+#include<kernel/task/fs.h>
+#include<kernel/task/task-api.h>
 
 typedef struct fs_driver_entry{
 	list list;
@@ -479,6 +481,21 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	}
 }
 
+static bool mount_hidden_by_unbindable_locked(
+	mnt_namespace*ns,mount_entry*item,const char*source
+){
+	mount_entry*candidate;
+	list*l;
+	if(item->propagation==MS_UNBINDABLE)return true;
+	if(ns&&(l=list_first(ns->mounts)))do{
+		candidate=container_of(l,mount_entry,list);
+		if(candidate->propagation!=MS_UNBINDABLE)continue;
+		if(!strcmp(candidate->path,source))continue;
+		if(mount_path_contains(candidate->path,item->path))return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
 static __attribute__((noinline)) int bind_descendant_mounts(
 	mnt_namespace*ns,const char*source,const char*target
 ){
@@ -502,6 +519,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			size_t len;
 			if(item->mounting||!mount_path_contains(source,item->path)||
 				!strcmp(source,item->path))continue;
+			if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
 			len=strlen(item->path);
 			if(len>=best)continue;
 			if(len==source_len)suffix[0]=0;
@@ -701,6 +719,79 @@ done:
 	if(root)file_unref(root);
 	if(alias)file_unref(alias);
 	ns_put(&ns->ns);
+	return r;
+}
+
+int filesystem_pivot_root(file*new_root,file*put_old){
+	char*storage=NULL,*new_path,*old_path,*put_path,*cwd_path;
+	file*old_root=NULL,*cwd=NULL;
+	fs_context*ctx=NULL;
+	mount_entry*entry;
+	mnt_namespace*ns;
+	task*tsk=task_current();
+	int r=0;
+	if(unlikely(!new_root||!put_old||!tsk))RET(EINVAL);
+	if(unlikely(new_root->type!=FILE_FOLDER||put_old->type!=FILE_FOLDER))
+		RET(ENOTDIR);
+	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
+	if(unlikely(!(storage=malloc(4*FILE_PATH_MAX)))){
+		r=ENOMEM;
+		goto done;
+	}
+	new_path=storage,old_path=new_path+FILE_PATH_MAX;
+	put_path=old_path+FILE_PATH_MAX,cwd_path=put_path+FILE_PATH_MAX;
+	old_root=task_get_root(tsk);
+	if(!old_root&&filesystem_get_root())old_root=file_ref(filesystem_get_root());
+	if(unlikely(!old_root)){
+		r=ENOENT;
+		goto done;
+	}
+	if(unlikely(!file_get_path(new_root,new_path,FILE_PATH_MAX)||
+		!file_get_path(put_old,put_path,FILE_PATH_MAX)||
+		!file_get_path(old_root,old_path,FILE_PATH_MAX))){
+		r=ENAMETOOLONG;
+		goto done;
+	}
+	if(new_root==old_root||!strcmp(new_path,old_path)||
+		!strcmp(new_path,put_path)){
+		r=EBUSY;
+		goto done;
+	}
+	if(!mount_path_contains(new_path,put_path)||!strcmp(new_path,put_path)){
+		r=EINVAL;
+		goto done;
+	}
+	spinlock_lock(&mount_lock);
+	entry=mount_lookup_locked(ns,new_path);
+	if(!entry||entry->mounting||entry->unmounting||strcmp(entry->path,new_path)||
+		!mount_lookup_locked(ns,old_path)||mount_lookup_locked(ns,put_path)){
+		spinlock_unlock(&mount_lock);
+		r=EINVAL;
+		goto done;
+	}
+	spinlock_unlock(&mount_lock);
+	if(unlikely(!(ctx=task_fs_get(tsk)))){
+		r=ENOENT;
+		goto done;
+	}
+	/* Reattach the old root as a real mount edge below the new root. */
+	if((r=filesystem_bind(old_root,put_old,false))!=0)goto done;
+	cwd=fs_context_get_cwd(ctx);
+	if(!cwd||!file_get_path_from_root(new_root,cwd,cwd_path,FILE_PATH_MAX)){
+		if(cwd)file_unref(cwd);
+		if(unlikely(!(cwd=file_ref(new_root)))){
+			r=ENOMEM;
+			goto done;
+		}
+	}
+	if((r=fs_context_pivot(ctx,new_root,cwd))==0)
+		log_info("pivoted root from %s to %s",old_path,new_path);
+done:
+	if(cwd)file_unref(cwd);
+	if(ctx)fs_context_put(ctx);
+	if(old_root)file_unref(old_root);
+	ns_put(&ns->ns);
+	free(storage);
 	return r;
 }
 

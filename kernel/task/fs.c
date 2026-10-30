@@ -113,3 +113,16 @@ mode_t fs_context_set_umask(fs_context*ctx,mode_t mask){
 	spinlock_unlock(&ctx->lock);
 	return old;
 }
+
+int fs_context_pivot(fs_context*ctx,file*root,file*cwd){
+	file*old_root,*old_cwd;
+	if(unlikely(!ctx||!root||!cwd))RET(EINVAL);
+	root=file_ref(root),cwd=file_ref(cwd);
+	spinlock_lock(&ctx->lock);
+	old_root=ctx->root,old_cwd=ctx->cwd;
+	ctx->root=root,ctx->cwd=cwd;
+	spinlock_unlock(&ctx->lock);
+	if(old_root)file_unref(old_root);
+	if(old_cwd)file_unref(old_cwd);
+	return 0;
+}

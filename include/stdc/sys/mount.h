@@ -145,6 +145,7 @@ extern int mount(
 );
 extern int umount(const char*target);
 extern int umount2(const char*target,int flags);
+extern int pivot_root(const char*new_root,const char*put_old);
 extern int statmount(
 	const struct mnt_id_req*req,struct statmount*buf,
 	size_t bufsize,unsigned int flags

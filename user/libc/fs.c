@@ -17,6 +17,7 @@
 #define SYS_mknodat 324
 #define SYS_umount2 52
 #define SYS_mount   21
+#define SYS_pivot_root 218
 #define SYS_statfs  266
 #define SYS_fstatfs 267
 #define SYS_sync    36
@@ -24,6 +25,7 @@
 #define SYS_mknodat 33
 #define SYS_umount2 39
 #define SYS_mount   40
+#define SYS_pivot_root 41
 #define SYS_statfs  43
 #define SYS_fstatfs 44
 #define SYS_sync    81
@@ -72,6 +74,12 @@ int umount2(const char*target,int flags){
 
 int umount(const char*target){
 	return umount2(target,0);
+}
+
+int pivot_root(const char*new_root,const char*put_old){
+	return syscall_result(syscall(
+		SYS_pivot_root,(uintn_t)new_root,(uintn_t)put_old
+	));
 }
 
 void sync(void){

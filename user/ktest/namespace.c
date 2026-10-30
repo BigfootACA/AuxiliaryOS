@@ -462,6 +462,67 @@ cleanup_dirs:
 	(void)rmdir(src);
 }
 
+static void test_mount_prune(void){
+	static const char src[]="/run/nsprune-src";
+	static const char dst[]="/run/nsprune-dst";
+	static const char hidden[]="/run/nsprune-src/hidden";
+	static const char marker[]="/run/nsprune-src/hidden/marker";
+	int fd;
+	if(mkdir(src,0755)||mkdir(dst,0755)||mkdir(hidden,0755))goto cleanup_dirs;
+	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
+	if(mkdir(hidden,0755)||mount("tmpfs",hidden,"tmpfs",0,NULL))goto unmount_src;
+	if((fd=open(marker,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	check(mount(NULL,hidden,NULL,MS_UNBINDABLE,NULL)==0,
+		"mnt: mark a descendant unbindable");
+	check(mount(src,dst,NULL,MS_BIND|MS_REC,NULL)==0,
+		"mnt: recursive bind skips an unbindable descendant");
+	check(access("/run/nsprune-dst/hidden/marker",F_OK)<0&&errno==ENOENT,
+		"mnt: unbindable subtree is not copied");
+	check(umount(dst)==0,"mnt: pruned bind teardown");
+	check(umount(hidden)==0,"mnt: hidden mount teardown");
+unmount_src:
+	check(umount(src)==0,"mnt: prune source teardown");
+cleanup_dirs:
+	(void)rmdir(hidden);
+	(void)rmdir(dst);
+	(void)rmdir(src);
+}
+
+static void test_mount_pivot(void){
+	static const char root[]="/run/nspivot-new";
+	static const char put[]="/run/nspivot-new/old";
+	static const char marker[]="/run/nspivot-new/marker";
+	static const char oldmark[]="/nspivot-oldmark";
+	int fd,status;
+	pid_t pid;
+	if(mkdir(root,0755))return;
+	if(mount("tmpfs",root,"tmpfs",0,NULL))goto cleanup_root;
+	if(mkdir(put,0755))goto unmount_root;
+	if((fd=open(marker,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if((fd=open(oldmark,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	pid=fork();
+	if(pid==0){
+		char cwd[8];
+		if(pivot_root(root,put))_exit(80);
+		if(chdir("/"))_exit(81);
+		if(access("/marker",F_OK))_exit(82);
+		if(access("/old/nspivot-oldmark",F_OK))_exit(83);
+		if(access("/../nspivot-oldmark",F_OK)==0||errno!=ENOENT)_exit(84);
+		if(!getcwd(cwd,sizeof(cwd))||strcmp(cwd,"/"))_exit(85);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"mnt: pivot_root switches the task root");
+	check(access(marker,F_OK)==0,"mnt: pivot_root leaves the parent unchanged");
+	check(umount(put)==0,"mnt: detach the old root from put_old");
+	unlink(oldmark);
+unmount_root:
+	check(umount(root)==0,"mnt: pivot root teardown");
+cleanup_root:
+	(void)rmdir(put);
+	(void)rmdir(root);
+}
+
 static void test_mount_flags(void){
 	static const char src[]="/run/nsflag-src";
 	static const char dst[]="/run/nsflag-dst";
@@ -574,6 +635,8 @@ void test_namespace(void){
 	test_mount_bind();
 	test_mount_tree();
 	test_mount_move();
+	test_mount_prune();
+	test_mount_pivot();
 	test_mount_flags();
 	test_time_isolation();
 	test_fs_context();

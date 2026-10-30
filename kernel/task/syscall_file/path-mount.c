@@ -239,6 +239,38 @@ static intn_t sys_chroot(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 	return -r;
 }
 
+static intn_t sys_pivot_root(
+	uintn_t new_root,uintn_t put_old,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	char new_name[FILE_PATH_MAX],put_name[FILE_PATH_MAX];
+	file*base=NULL,*new_dir=NULL,*put_dir=NULL;
+	task*t=task_current();
+	mm_struct*mm=syscall_file_mm();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!mm)return -ESRCH;
+	if(t->euid)return -EPERM;
+	if(mm_copy_str_from_user(mm,new_name,new_root,sizeof(new_name))!=0||
+		mm_copy_str_from_user(mm,put_name,put_old,sizeof(put_name))!=0)
+		return -EFAULT;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,new_name,&base))!=0)return -r;
+	r=file_open(base,&new_dir,new_name,FILE_PATH|FILE_DIR);
+	file_unref(base),base=NULL;
+	if(r)return -r;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,put_name,&base))!=0)goto done;
+	r=file_open(base,&put_dir,put_name,FILE_PATH|FILE_DIR);
+	if(r)goto done;
+	if((r=file_permission(new_dir,PERM_EXEC|PERM_CHDIR))==0&&
+		(r=file_permission(put_dir,PERM_EXEC|PERM_CHDIR))==0)
+		r=filesystem_pivot_root(new_dir,put_dir);
+done:
+	if(base)file_unref(base);
+	if(new_dir)file_unref(new_dir);
+	if(put_dir)file_unref(put_dir);
+	return -r;
+}
+
 #define MOUNT_KNOWN_FLAGS ( \
 	MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_SYNCHRONOUS|MS_REMOUNT| \
 	MS_MANDLOCK|MS_DIRSYNC|MS_NOSYMFOLLOW|MS_NOATIME|MS_NODIRATIME| \
@@ -614,6 +646,7 @@ REGISTER_SYSCALL(getcwd,SYS_getcwd,"getcwd",sys_getcwd);
 REGISTER_SYSCALL(chdir,SYS_chdir,"chdir",sys_chdir);
 REGISTER_SYSCALL(fchdir,SYS_fchdir,"fchdir",sys_fchdir);
 REGISTER_SYSCALL(chroot,SYS_chroot,"chroot",sys_chroot);
+REGISTER_SYSCALL(pivot_root,SYS_pivot_root,"pivot_root",sys_pivot_root);
 REGISTER_SYSCALL(mkdirat,SYS_mkdirat,"mkdirat",sys_mkdirat);
 REGISTER_SYSCALL(unlinkat,SYS_unlinkat,"unlinkat",sys_unlinkat);
 REGISTER_SYSCALL(renameat,SYS_renameat,"renameat",sys_renameat);
