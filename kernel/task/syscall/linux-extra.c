@@ -562,103 +562,25 @@ static intn_t sys_pidfd_getfd(
 	return -EPERM;
 }
 
-static bool waitid_matches(const task*t,int idtype,pid_t id){
-	switch(idtype){
-		case P_ALL:return true;
-		case P_PID:return t->pid==id;
-		case P_PGID:return t->pgid==id;
-		default:return false;
-	}
-}
-
-static void waitid_fill(
-	struct wait_siginfo*info,task*t,int code,int status
-){
-	memzero(info,sizeof(*info));
-	info->si_signo=SIGCHLD;
-	info->si_code=code;
-	info->si_pid=t->pid;
-	info->si_uid=t->uid;
-	info->si_status=status;
-}
-
-static bool waitid_exit_status(task*t,int*code,int*status){
-	int sig=(t->group_exited?t->group_exit_signal:t->exit_signal);
-	int value=(t->group_exited?t->group_exit_code:t->exit_code);
-	if(sig){
-		*code=CLD_KILLED;
-		*status=sig&0x7f;
-	}else{
-		*code=CLD_EXITED;
-		*status=value&0xff;
-	}
-	return true;
-}
-
 static intn_t sys_waitid(
 	uintn_t idtype,uintn_t id,uintn_t infop,uintn_t options,
 	uintn_t rusage,uintn_t a5
 ){
-	struct wait_siginfo info;
-	task*current=task_current(),*tasks[128];
-	bool child,found;
-	size_t count;
-	int code=0,status=0,wstatus=0,r;
+	struct k_siginfo info;
+	mm_struct*mm=current_mm();
+	intn_t r;
 	(void)rusage;(void)a5;
-	if(!current)return -ESRCH;
 	if(options&~((uintn_t)(WNOHANG|WEXITED|WSTOPPED|WCONTINUED|WNOWAIT)))
 		return -EINVAL;
 	if(!(options&(WEXITED|WSTOPPED|WCONTINUED)))return -EINVAL;
-	if((int)idtype!=P_ALL&&(int)idtype!=P_PID&&(int)idtype!=P_PGID)
-		return -EINVAL;
-	for(;;){
-		child=found=false;
-		count=task_snapshot_get(tasks,ARRAY_SIZE(tasks));
-		for(size_t i=0;i<count;i++){
-			task*t=tasks[i];
-			if(!t->signals||t->pid!=t->tgid||t->ppid!=current->tgid)
-				continue;
-			if(!waitid_matches(t,(int)idtype,(pid_t)id))continue;
-			child=true;
-			if((options&WSTOPPED)&&t->state==TASK_STOPPED&&
-				!t->stop_reported){
-				if(!(options&WNOWAIT)){
-					r=task_wait4(t->pid,&wstatus,WNOHANG|WUNTRACED);
-					if(r<=0)continue;
-				}
-				waitid_fill(&info,t,CLD_STOPPED,t->stop_signal&0xff);
-				found=true;
-				break;
-			}
-			if((options&WEXITED)&&t->state==TASK_ZOMBIE){
-				if(options&WNOWAIT)waitid_exit_status(t,&code,&status);
-				else{
-					r=task_wait4(t->pid,&wstatus,WNOHANG);
-					if(r<=0)continue;
-					if(WIFSTOPPED(wstatus))code=CLD_STOPPED,
-						status=WSTOPSIG(wstatus);
-					else if(WIFSIGNALED(wstatus))code=CLD_KILLED,
-						status=WTERMSIG(wstatus);
-					else code=CLD_EXITED,status=WEXITSTATUS(wstatus);
-				}
-				waitid_fill(&info,t,code,status);
-				found=true;
-				break;
-			}
-		}
-		for(size_t i=0;i<count;i++)task_put(tasks[i]);
-		if(found){
-			if(infop&&current->mm&&
-				mm_copy_to_user(current->mm,infop,&info,sizeof(info)))
-				return -EFAULT;
-			return 0;
-		}
-		if(options&WNOHANG)return 0;
-		if(!child)return -ECHILD;
-		r=wait_queue_wait_timeout(&task_child_wait,100);
-		if(r)return -r;
-		if(signal_pending(current))return -EINTR;
-	}
+	if(idtype>P_PIDFD)return -EINVAL;
+	if(idtype==P_PID&&(intn_t)id<=0)return -EINVAL;
+	if(idtype==P_PGID&&(intn_t)id<0)return -EINVAL;
+	memzero(&info,sizeof(info));
+	r=task_waitid((int)idtype,(pid_t)(intn_t)id,&info,(int)options);
+	if(r==0&&infop&&(!mm||mm_copy_to_user(mm,infop,&info,sizeof(info))!=0))
+		return -EFAULT;
+	return r;
 }
 
 static intn_t sys_clone3(

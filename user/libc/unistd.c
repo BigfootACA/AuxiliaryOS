@@ -139,6 +139,7 @@
 #define SYS_clone     220
 #define SYS_execve    221
 #define SYS_wait4     260
+#define SYS_waitid    95
 #define SYS_unshare   97
 #define SYS_setns     268
 #if WORD_SIZE==4
@@ -431,6 +432,12 @@ pid_t waitpid(pid_t pid,int*status,int options){
 	return (pid_t)sysret(syscall(SYS_wait4,(uintn_t)pid,(uintn_t)status,(uintn_t)options,0));
 }
 pid_t wait(int*status){ return waitpid(-1,status,0); }
+int waitid(int which,pid_t pid,siginfo_t*info,int options){
+	return (int)sysret(syscall(
+		SYS_waitid,(uintn_t)which,(uintn_t)pid,
+		(uintn_t)info,(uintn_t)options,0,0
+	));
+}
 
 int chdir(const char*path){ return (int)sysret(syscall(SYS_chdir,(uintn_t)path)); }
 int fchdir(int fd){ return (int)sysret(syscall(SYS_fchdir,(uintn_t)fd)); }

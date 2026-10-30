@@ -22,6 +22,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<pthread.h>
+#include<poll.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern char**environ;
@@ -32,6 +33,12 @@ extern int __clone(
 );
 
 #define IPC_KEY 0x4e534354
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
 
 static int read_pipe(int fd,char c){
 	return read(fd,&c,1)==1;
@@ -122,6 +129,114 @@ static void test_ipc_isolation(void){
 	check(shmctl(parent_id,IPC_RMID,NULL)==0,"ipc: parent segment removed");
 }
 
+static void test_pidfd(void){
+	int ready[2],pidfd,status;
+	struct pollfd pfd={0};
+	pid_t pid;
+	if(pipe(ready))return;
+	pid=fork();
+	if(pid==0){
+		close(ready[0]);
+		if(!write_pipe(ready[1],'r'))_exit(1);
+		for(;;)pause();
+	}
+	close(ready[1]);
+	check(pid>0&&read_pipe(ready[0],'r'),"pidfd: child is running");
+	close(ready[0]);
+	pidfd=(int)syscall(SYS_pidfd_open,(uintn_t)pid,0);
+	check(pidfd>=0,"pidfd: open pins the process");
+	if(pidfd>=0){
+		pfd.fd=pidfd,pfd.events=POLLIN;
+		check(poll(&pfd,1,0)==0&&!pfd.revents,
+			"pidfd: live process is not readable");
+		check(syscall(SYS_pidfd_send_signal,(uintn_t)pidfd,SIGTERM,0,0)==0,
+			"pidfd: send a signal by handle");
+		check(waitpid(pid,&status,0)==pid&&WIFSIGNALED(status)&&
+			WTERMSIG(status)==SIGTERM,"pidfd: signaled process exits");
+		pfd.revents=0;
+		check(poll(&pfd,1,0)==1&&(pfd.revents&POLLIN),
+			"pidfd: exited process becomes readable");
+		close(pidfd);
+	}else (void)kill(pid,9);
+}
+
+static void test_waitid(void){
+	int ready[2],pidfd,status;
+	siginfo_t si;
+	pid_t pid,parent;
+	if(pipe(ready))return;
+	pid=fork();
+	if(pid==0){
+		close(ready[0]);
+		if(!write_pipe(ready[1],'r'))_exit(1);
+		_exit(7);
+	}
+	close(ready[1]);
+	check(pid>0&&read_pipe(ready[0],'r'),"waitid: child exits");
+	close(ready[0]);
+	pidfd=(int)syscall(SYS_pidfd_open,(uintn_t)pid,0);
+	check(pidfd>=0,"waitid: pidfd pins the child");
+	if(pidfd>=0){
+		memzero(&si,sizeof(si));
+		check(waitid(P_PIDFD,pidfd,&si,WEXITED|WNOWAIT)==0,
+			"waitid: P_PIDFD reports an exited child");
+		check(si.si_signo==SIGCHLD&&si.si_code==CLD_EXITED&&
+			si.child.si_pid==pid&&si.child.si_status==7,
+			"waitid: siginfo carries the exit status");
+		check(waitid(P_PIDFD,pidfd,&si,WEXITED)==0&&
+			si.child.si_status==7,
+			"waitid: WNOWAIT leaves the child waitable");
+		check(waitid(P_PIDFD,pidfd,&si,WEXITED)==-1&&errno==ECHILD,
+			"waitid: a reaped pidfd target is gone");
+		close(pidfd);
+	}
+	pid=fork();
+	if(pid==0){
+		raise(SIGSTOP);
+		_exit(0);
+	}
+	check(pid>0&&waitid(P_PID,pid,&si,WSTOPPED)==0&&
+		si.si_code==CLD_STOPPED&&si.child.si_status==SIGSTOP,
+		"waitid: WSTOPPED reports a job-control stop");
+	check(kill(pid,SIGCONT)==0,"waitid: continue the stopped child");
+	check(waitid(P_PID,pid,&si,WCONTINUED)==0&&
+		si.si_code==CLD_CONTINUED,"waitid: WCONTINUED reports SIGCONT");
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"waitid: continued child reaped");
+
+	if(pipe(ready))return;
+	pid=fork();
+	if(pid==0){
+		close(ready[0]);
+		if(!write_pipe(ready[1],'r'))_exit(1);
+		for(;;)pause();
+	}
+	if(pid>0){
+		close(ready[1]);
+		check(read_pipe(ready[0],'r'),"waitid: live child is ready");
+		close(ready[0]);
+		memzero(&si,sizeof(si));
+		si.si_signo=0x7f;
+		check(waitid(P_ALL,0,&si,WEXITED|WNOHANG)==0&&
+			si.si_signo==0,"waitid: P_ALL accepts a zero id");
+		check(waitid(P_PID,pid,&si,WEXITED|WNOHANG)==0&&
+			si.si_signo==0&&si.si_code==0,
+			"waitid: WNOHANG clears siginfo with no event");
+		(void)kill(pid,9);
+		(void)waitpid(pid,&status,0);
+	}else close(ready[0]),close(ready[1]);
+
+	parent=getppid();
+	check(waitid(P_ALL,0,&si,WEXITED|WNOHANG)==-1&&errno==ECHILD,
+		"waitid: P_ALL with no children is ECHILD");
+	check(waitid(99,0,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: invalid selector is EINVAL");
+	check(waitid(P_PID,0,&si,WEXITED)==-1&&errno==EINVAL,
+		"waitid: non-positive P_PID is EINVAL");
+	check(waitid(P_PID,parent,&si,WEXITED)==-1&&errno==ECHILD,
+		"waitid: a non-child is ECHILD");
+}
+
 static void test_nsfs(void){
 	int fd,restore;
 	uint64_t id;
@@ -192,6 +307,15 @@ static void test_setns(void){
 	check(setns(restore,CLONE_NEWUTS)==0,"setns: restore initial namespace");
 	out:
 	close(restore);close(sync[0]);close(back[1]);
+}
+
+static void test_unsupported_namespaces(void){
+	check(unshare(CLONE_NEWPID)<0&&errno==EINVAL,
+		"ns: an unimplemented PID namespace is rejected");
+	check(unshare(CLONE_NEWUSER)<0&&errno==EINVAL,
+		"ns: an unimplemented user namespace is rejected");
+	check(unshare(CLONE_NEWNET)<0&&errno==EINVAL,
+		"ns: an unimplemented network namespace is rejected");
 }
 
 static int read_file(const char*path,char*buf,size_t len){
@@ -690,8 +814,11 @@ void test_namespace(void){
 	printf("ktest: namespace\n");
 	test_uts_isolation();
 	test_ipc_isolation();
+	test_pidfd();
+	test_waitid();
 	test_nsfs();
 	test_setns();
+	test_unsupported_namespaces();
 	test_cgroup_isolation();
 	test_mount_isolation();
 	test_mount_bind();

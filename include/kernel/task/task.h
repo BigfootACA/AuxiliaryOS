@@ -212,6 +212,8 @@ struct task{
 	int oom_score_adj;
 	int stop_signal;
 	bool stop_reported;
+	/* SIGCONT arrived and no wait has reported the continue event yet. */
+	bool continued_unreported;
 	// wake up deadline in milliseconds, 0 when not sleeping on time
 	uint64_t wake_at;
 	// number of times this task was switched in
@@ -315,6 +317,8 @@ struct task{
 	bool cgroup_live;
 	// ended: never counted in a group again
 	bool cgroup_exited;
+	/* Removed from the task list by wait, join or the detached reaper. */
+	bool reaped;
 	// getrlimit and setrlimit, kept across fork and exec, RLIM_INFINITY unlimited
 	struct task_rlimit{
 		uint64_t cur;

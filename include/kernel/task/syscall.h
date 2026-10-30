@@ -179,6 +179,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_getpid       172
 #define SYS_getppid      173
 #define SYS_gettid       178
+#define SYS_waitid       95
 #define SYS_socket       198
 #define SYS_socketpair   199
 #define SYS_bind         200

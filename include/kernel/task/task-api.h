@@ -80,6 +80,10 @@ extern int task_join(task*t,int*code);
 extern intn_t task_wait4(pid_t pid,int*status,int options);
 /* Woken when any child changes state, for waitid and pidfd polling. */
 extern wait_queue task_child_wait;
+struct k_siginfo;
+extern intn_t task_waitid(
+	int which,pid_t id,struct k_siginfo*info,int options
+);
 extern int task_set_pgid(task*t,pid_t pgid);
 extern int task_set_sid(task*t);
 extern int task_continue(task*t);

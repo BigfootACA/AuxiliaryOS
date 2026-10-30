@@ -366,6 +366,200 @@ static bool task_group_alive_locked(task*leader){
 
 wait_queue task_child_wait=wait_queue_initiator("child-wait");
 
+/* waitid selectors and event bits, kept local to the scheduler. */
+#define WAIT_P_ALL      0
+#define WAIT_P_PID      1
+#define WAIT_P_PGID     2
+#define WAIT_P_PIDFD    3
+#define WAIT_NOHANG     0x00000001
+#define WAIT_STOPPED    0x00000002
+#define WAIT_EXITED     0x00000004
+#define WAIT_CONTINUED  0x00000008
+#define WAIT_NOWAIT     0x01000000
+
+enum wait_event_kind{
+	WAIT_EVENT_NONE,
+	WAIT_EVENT_EXIT,
+	WAIT_EVENT_STOP,
+	WAIT_EVENT_CONT,
+	WAIT_EVENT_BUSY,
+};
+
+/* Fill the exit status the same way wait4 and waitid both report it. */
+static int task_wait_status_locked(task*t,int*code){
+	int sig;
+	if(t->group_exited){
+		sig=t->group_exit_signal;
+		if(sig){
+			*code=2; /* CLD_KILLED */
+			return sig&0x7f;
+		}
+		*code=1; /* CLD_EXITED */
+		return (t->group_exit_code&0xff)<<8;
+	}
+	sig=t->exit_signal;
+	if(sig){
+		*code=2;
+		return sig&0x7f;
+	}
+	*code=1;
+	return (t->exit_code&0xff)<<8;
+}
+
+/*
+ * One candidate for waitid.  The caller holds sched_lock and has already
+ * decided that t is a child of cur and matches the selector.
+ */
+static enum wait_event_kind task_wait_event_locked(
+	task*cur,task*t,int which,pid_t id,int options,
+	struct k_siginfo*info,int*status,bool*child
+){
+	int code=0;
+	(void)cur;(void)which;(void)id;
+	*child=true;
+	if(t->state==TASK_STOPPED&&(options&WAIT_STOPPED)&&!t->stop_reported){
+		if(!(options&WAIT_NOWAIT))t->stop_reported=true;
+		if(info){
+			memzero(info,sizeof(*info));
+			info->si_signo=SIGCHLD;
+			info->si_code=5; /* CLD_STOPPED */
+			info->child.si_pid=t->pid;
+			info->child.si_uid=t->uid;
+			info->child.si_status=t->stop_signal&0x7f;
+		}
+		*status=((t->stop_signal&0xff)<<8)|0x7f;
+		return WAIT_EVENT_STOP;
+	}
+	if(t->continued_unreported&&(options&WAIT_CONTINUED)){
+		if(!(options&WAIT_NOWAIT))t->continued_unreported=false;
+		if(info){
+			memzero(info,sizeof(*info));
+			info->si_signo=SIGCHLD;
+			info->si_code=6; /* CLD_CONTINUED */
+			info->child.si_pid=t->pid;
+			info->child.si_uid=t->uid;
+			info->child.si_status=SIGCONT;
+		}
+		*status=0xffff;
+		return WAIT_EVENT_CONT;
+	}
+	if(!(options&WAIT_EXITED)||t->state!=TASK_ZOMBIE)return WAIT_EVENT_NONE;
+	if(task_group_alive_locked(t)||t->oncpu)return WAIT_EVENT_BUSY;
+	*status=task_wait_status_locked(t,&code);
+	if(info){
+		memzero(info,sizeof(*info));
+		info->si_signo=SIGCHLD;
+		info->si_code=code;
+		info->child.si_pid=t->pid;
+		info->child.si_uid=t->uid;
+		info->child.si_status=(*status&0x7f)?(*status&0x7f):((*status>>8)&0xff);
+	}
+	return WAIT_EVENT_EXIT;
+}
+
+static bool task_wait_child_locked(task*cur,task*t,int which,pid_t id){
+	if(!t||t==cur||t->pid!=t->tgid||t->ppid!=cur->tgid)return false;
+	if(t->state==TASK_DEAD||t->reaped)return false;
+	if(!t->signals)return false;
+	switch(which){
+		case WAIT_P_ALL:return true;
+		case WAIT_P_PID:return t->pid==id;
+		case WAIT_P_PGID:return t->pgid==(id?id:cur->pgid);
+		case WAIT_P_PIDFD:return true;
+		default:return false;
+	}
+}
+
+static void task_wait_reap_locked(task*t){
+	list_obj_strip(&sched_tasks,&t->all);
+	t->reaped=true;
+	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+}
+
+intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
+	bool child,switching,prepared;
+	list*l;
+	task*cur=task_current(),*dead,*pinned=NULL;
+	wait_queue_entry entry;
+	wait_queue*queue=&task_child_wait;
+	enum wait_event_kind kind;
+	int status=0;
+	if(unlikely(!cur))return -ECHILD;
+	if(which==WAIT_P_PIDFD){
+		file*fo=fd_get(id);
+		if(!fo)return -EBADF;
+		if(!pidfd_is_file(fo)){
+			file_unref(fo);
+			return -EINVAL;
+		}
+		pinned=pidfd_get_task(fo);
+		file_unref(fo);
+		if(!pinned)return -EINVAL;
+	}
+	for(;;){
+		child=switching=false,dead=NULL,kind=WAIT_EVENT_NONE;
+		prepared=!(options&WAIT_NOHANG)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
+		sched_lock_acquire();
+		if(pinned){
+			if(task_wait_child_locked(cur,pinned,which,id)){
+				child=true;
+				kind=task_wait_event_locked(
+					cur,pinned,which,id,options,info,&status,&child
+				);
+				if(kind==WAIT_EVENT_EXIT&&!(options&WAIT_NOWAIT)){
+					task_wait_reap_locked(pinned);
+					dead=pinned;
+				}
+			}
+		}else if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(!task_wait_child_locked(cur,t,which,id))continue;
+			child=true;
+			kind=task_wait_event_locked(
+				cur,t,which,id,options,info,&status,&child
+			);
+			if(kind==WAIT_EVENT_NONE||kind==WAIT_EVENT_BUSY)continue;
+			if(kind==WAIT_EVENT_EXIT&&!(options&WAIT_NOWAIT)){
+				task_wait_reap_locked(t);
+				dead=t;
+			}
+			break;
+		}while((l=list_next(l)));
+		sched_lock_release();
+		if(prepared&&(kind!=WAIT_EVENT_NONE||!child))wait_queue_cancel_prepared();
+		if(kind==WAIT_EVENT_EXIT||kind==WAIT_EVENT_STOP||kind==WAIT_EVENT_CONT){
+			if(pinned)task_put(pinned);
+			if(dead)task_free(dead);
+			return 0;
+		}
+		if(!child){
+			if(pinned)task_put(pinned);
+			return -ECHILD;
+		}
+		if(kind==WAIT_EVENT_BUSY||switching){
+			cpu_relax();
+			continue;
+		}
+		if(options&WAIT_NOHANG){
+			if(pinned)task_put(pinned);
+			return 0;
+		}
+		if(prepared){
+			if(wait_queue_sleep_prepared()!=0){
+				if(pinned)task_put(pinned);
+				return -EINTR;
+			}
+			continue;
+		}
+		sched_handoff_checkpoint();
+		if(task_msleep_interruptible(10)!=0){
+			if(pinned)task_put(pinned);
+			return -EINTR;
+		}
+	}
+}
+
 /*
  * A child of parent ended or stopped: SIGCHLD for a handler, and a wake for
  * a parent blocked in wait4. Every waiting parent shares the one queue and
@@ -409,6 +603,12 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 				st=((t->stop_signal&0xff)<<8)|0x7f;
 				break;
 			}
+			if(t->continued_unreported&&(options&8)){
+				t->continued_unreported=false;
+				out=t->pid;
+				st=0xffff;
+				break;
+			}
 			if(t->state!=TASK_ZOMBIE)continue;
 			/*
 			 * The process has not ended while another of its threads runs:
@@ -430,6 +630,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			if(t->group_exited)st=t->group_exit_signal?(t->group_exit_signal&0x7f):((t->group_exit_code&0xff)<<8);
 			else st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
 			list_obj_strip(&sched_tasks,&t->all);
+			t->reaped=true;
 			if(likely(__atomic_load_n(
 				&sched_zombie_count,__ATOMIC_RELAXED
 			)>0))__atomic_sub_fetch(
@@ -526,6 +727,7 @@ static int join_task(task*t,int*code,bool handoff){
 	}
 	if(code)*code=t->exit_code;
 	list_obj_strip(&sched_tasks,&t->all);
+	t->reaped=true;
 	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
 		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	sched_lock_release();
@@ -594,6 +796,7 @@ void sched_reap(void){
 			// still switching off its stack
 			if(t->oncpu)continue;
 			list_obj_strip(&sched_tasks,&t->all);
+			t->reaped=true;
 			if(likely(__atomic_load_n(
 				&sched_zombie_count,__ATOMIC_RELAXED
 			)>0))__atomic_sub_fetch(

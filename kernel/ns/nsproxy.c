@@ -55,12 +55,18 @@ nsproxy*nsproxy_initial(void){
 }
 
 int ns_flags_supported(uint64_t flags){
+	static const uint32_t flag_by_index[NS_INDEX_MAX]={
+		[NS_MNT]=CLONE_NEWNS,[NS_UTS]=CLONE_NEWUTS,
+		[NS_IPC]=CLONE_NEWIPC,[NS_PID]=CLONE_NEWPID,
+		[NS_USER]=CLONE_NEWUSER,[NS_CGROUP]=CLONE_NEWCGROUP,
+		[NS_TIME]=CLONE_NEWTIME,[NS_NET]=CLONE_NEWNET,
+	};
 	if(flags&~(uint64_t)(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|
 		CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME))return EINVAL;
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++){
 		namespace_type*type=ns_type_by_index(i);
-		if(!type||!(flags&type->clone_flag))continue;
-		if(!type->enabled)return EINVAL;
+		if(!(flags&flag_by_index[i]))continue;
+		if(!type||!type->enabled||!type->initial)return EINVAL;
 	}
 	return 0;
 }

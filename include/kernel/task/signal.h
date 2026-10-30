@@ -125,6 +125,11 @@ struct k_siginfo{
 			int32_t si_uid;
 		}kill;
 		struct{
+			int32_t si_pid;
+			int32_t si_uid;
+			int32_t si_status;
+		}child;
+		struct{
 			#if __SIZEOF_POINTER__==4
 			uint32_t si_addr;
 			#else

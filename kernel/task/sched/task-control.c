@@ -340,6 +340,7 @@ int task_continue(task*t){
 	sched_lock_acquire();
 	if(t->state==TASK_STOPPED){
 		t->stop_reported=false;
+		t->continued_unreported=true;
 		sched_enqueue_locked(t);
 		woken=true;
 	}
