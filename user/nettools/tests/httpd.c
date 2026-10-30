@@ -13,6 +13,7 @@
 #include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/time.h>
+#include<sys/un.h>
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -67,8 +68,32 @@ static bool write_file(const char*path,const char*text){
 	return fclose(file)==0&&ok;
 }
 
+static bool write_fixture(const char*path,const char*text){
+	if(write_file(path,text))return true;
+	printf("httpd selftest: fixture %s: %s\n",path,strerror(errno));
+	return false;
+}
+
 static bool make_directory(const char*path){
 	return mkdir(path,0755)==0||errno==EEXIST;
+}
+
+static bool make_socket_file(const char*path){
+	/* Named pipes are unsupported; a socket node is also non-regular. */
+	if(strlen(path)>=UNIX_PATH_MAX){
+		errno=ENAMETOOLONG;
+		return false;
+	}
+	int fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+	if(fd<0)return false;
+	struct sockaddr_un address={.sun_family=AF_UNIX};
+	memcpy(address.sun_path,path,strlen(path)+1);
+	bool ok=bind(fd,(struct sockaddr*)&address,
+		(socklen_t)(sizeof(address.sun_family)+strlen(path)+1))==0;
+	int error=errno;
+	close(fd);
+	errno=error;
+	return ok;
 }
 
 static bool map_set(ipcbus_value*map,const char*key,ipcbus_value*value){
@@ -173,6 +198,12 @@ static ipcbus_value*config_value(bool extra){
 		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return NULL;
 	if(!(value=script_route("/large","js",HTTPD_TEST_ROOT "/large.js"))||
 		!map_integer(value,"max_response",1024)||!map_set(routes,"large",value))return NULL;
+	if(!(value=script_route("/no-content","js",HTTPD_TEST_ROOT "/no-content.js"))||
+		!map_set(routes,"no-content",value))return NULL;
+	if(!(value=script_route("/not-modified","js",HTTPD_TEST_ROOT "/not-modified.js"))||
+		!map_set(routes,"not-modified",value))return NULL;
+	if(!(value=script_route("/","js",HTTPD_TEST_ROOT "/js.js"))||
+		!map_set(routes,"root",value))return NULL;
 	if(!(value=script_route("/c","c",HTTPD_TEST_ROOT "/handler.c"))||
 		!map_bool(value,"trusted",true)||!map_integer(value,"memory_bytes",134217728)||
 		!map_set(routes,"c",value))return NULL;
@@ -275,11 +306,35 @@ fail:
 	return false;
 }
 
+static bool config_basic_padding(int bus){
+	ipcbus_value*root=config_value(false),*routes,*route,*auth;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=ipcbus_value_get(routes,"basic");
+	auth=ipcbus_value_map();
+	if(!routes||!route||!auth||!map_string(auth,"type","basic")||
+		!map_string(auth,"user","us")||!map_string(auth,"password","p")||
+		!map_set(route,"auth",auth))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
+}
+
 static bool config_connection_limits(int bus){
 	ipcbus_value*root=config_value(false);
 	if(!root)return false;
 	if(!map_integer(root,"max_connections_per_address",1)||
 		!map_integer(root,"max_requests_per_connection",1)){
+		ipcbus_value_free(root);return false;
+	}
+	return config_publish(bus,root);
+}
+
+static bool config_write_timeout(int bus){
+	ipcbus_value*root=config_value(false);
+	if(!root)return false;
+	if(!map_integer(root,"write_timeout_ms",100)){
 		ipcbus_value_free(root);return false;
 	}
 	return config_publish(bus,root);
@@ -654,6 +709,10 @@ static bool fixture_files(void){
 		"catch (e) { sys.call(\"http.response\",{status:403,body:\"denied\"}); }\n";
 	static const char large[]=
 		"sys.call(\"http.response\",{status:200,body:\"x\".repeat(2048)});\n";
+	static const char no_content[]=
+		"sys.call(\"http.response\",{status:204,body:\"must-not-be-sent\"});\n";
+	static const char not_modified[]=
+		"sys.call(\"http.response\",{status:304,body:\"must-not-be-sent\"});\n";
 	static const char c[]=
 		"#include<script-sys.h>\n"
 		"int script_main(sys_context*c){\n"
@@ -685,30 +744,39 @@ static bool fixture_files(void){
 		"\tif(out)sys.drop(c,out);\n"
 		"\treturn 0;\n"
 		"}\n";
-	bool ok=make_directory(HTTPD_TEST_ROOT)&&make_directory(HTTPD_TEST_ROOT "/www")&&
-		write_file(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
-		write_file(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
-		write_file(HTTPD_TEST_ROOT "/secret.txt","outside-secret\n")&&
-		write_file(HTTPD_TEST_ROOT "/js.js",js)&&
-		write_file(HTTPD_TEST_ROOT "/basic.lua",lua)&&
-		write_file(HTTPD_TEST_ROOT "/token.py",python)&&
-		write_file(HTTPD_TEST_ROOT "/slow.js",slow)&&
-		write_file(HTTPD_TEST_ROOT "/memory.js",memory)&&
-		write_file(HTTPD_TEST_ROOT "/deny.js",deny)&&
-		write_file(HTTPD_TEST_ROOT "/allow.js",allow)&&
-		write_file(HTTPD_TEST_ROOT "/large.js",large)&&
-		write_file(HTTPD_TEST_ROOT "/handler.c",c)&&
-		write_file(HTTPD_TEST_ROOT "/uid.c",uid)&&
-		write_file(HTTPD_TEST_ROOT "/root-only","private\n")&&
+	bool ok=make_directory("/tmp")&&make_directory(HTTPD_TEST_ROOT)&&
+		make_directory(HTTPD_TEST_ROOT "/www")&&
+		write_fixture(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
+		write_fixture(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
+		write_fixture(HTTPD_TEST_ROOT "/secret.txt","outside-secret\n")&&
+		write_fixture(HTTPD_TEST_ROOT "/js.js",js)&&
+		write_fixture(HTTPD_TEST_ROOT "/basic.lua",lua)&&
+		write_fixture(HTTPD_TEST_ROOT "/token.py",python)&&
+		write_fixture(HTTPD_TEST_ROOT "/slow.js",slow)&&
+		write_fixture(HTTPD_TEST_ROOT "/memory.js",memory)&&
+		write_fixture(HTTPD_TEST_ROOT "/deny.js",deny)&&
+		write_fixture(HTTPD_TEST_ROOT "/allow.js",allow)&&
+		write_fixture(HTTPD_TEST_ROOT "/large.js",large)&&
+		write_fixture(HTTPD_TEST_ROOT "/no-content.js",no_content)&&
+		write_fixture(HTTPD_TEST_ROOT "/not-modified.js",not_modified)&&
+		write_fixture(HTTPD_TEST_ROOT "/handler.c",c)&&
+		write_fixture(HTTPD_TEST_ROOT "/uid.c",uid)&&
+		write_fixture(HTTPD_TEST_ROOT "/root-only","private\n")&&
 		chmod(HTTPD_TEST_ROOT "/root-only",0600)==0;
 	int large_fd=open(HTTPD_TEST_ROOT "/www/large.bin",
 		O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
-	ok=ok&&large_fd>=0&&ftruncate(large_fd,4*1024*1024)==0;
+	bool large_ok=large_fd>=0&&ftruncate(large_fd,4*1024*1024)==0;
+	if(!large_ok)printf("httpd selftest: fixture large.bin: %s\n",strerror(errno));
+	ok=ok&&large_ok;
 	if(large_fd>=0)close(large_fd);
 	unlink(HTTPD_TEST_ROOT "/www/escape");
 	unlink(HTTPD_TEST_ROOT "/www/outside");
-	ok=ok&&symlink(HTTPD_TEST_ROOT "/secret.txt",HTTPD_TEST_ROOT "/www/escape")==0&&
-		symlink(HTTPD_TEST_ROOT,HTTPD_TEST_ROOT "/www/outside")==0;
+	unlink(HTTPD_TEST_ROOT "/www/socket");
+	bool links=symlink(HTTPD_TEST_ROOT "/secret.txt",HTTPD_TEST_ROOT "/www/escape")==0&&
+		symlink(HTTPD_TEST_ROOT,HTTPD_TEST_ROOT "/www/outside")==0&&
+		make_socket_file(HTTPD_TEST_ROOT "/www/socket");
+	if(!links)printf("httpd selftest: fixture non-regular: %s\n",strerror(errno));
+	ok=ok&&links;
 	return ok;
 }
 
@@ -769,6 +837,15 @@ static void test_keepalive_and_scripts(void){
 		header_equals(&response_a,"Cache-Control","no-store");
 	if(!script_ok)dump_response("javascript", &response_a);
 	check(script_ok,"JavaScript route returns a chunked response");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /custom-js HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&!response_a.chunked&&
+		response_a.body&&!strcmp((char*)response_a.body,"js:/custom-js"),
+		"HTTP/1.0 responses use Content-Length instead of chunking");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&response_a.body&&
+		!strcmp((char*)response_a.body,"js:/"),"exact root route matches /");
 	int chunked_fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	bool chunked_keepalive=chunked_fd>=0&&
 		exchange(chunked_fd,"GET /custom-js HTTP/1.1\r\nHost: test\r\n\r\n",false,
@@ -777,6 +854,16 @@ static void test_keepalive_and_scripts(void){
 			"Connection: close\r\n\r\n",false,&response_b)==0&&response_b.status==200;
 	check(chunked_keepalive,"chunked keep-alive response completes and serves the next request");
 	if(chunked_fd>=0)close(chunked_fd);
+	int request_fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	static const char chunked_request[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nTransfer-Encoding: chunked\r\n\r\n"
+		"1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n0\r\n\r\n";
+	bool counted=request_fd>=0&&exchange(request_fd,chunked_request,false,&response_a)==0&&
+		response_a.status==200&&exchange(request_fd,chunked_request,false,&response_b)==0&&
+		response_b.status==200;
+	check(counted,"chunk and metadata limits reset between keep-alive requests");
+	if(request_fd>=0)close(request_fd);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /basic HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==401&&
@@ -793,6 +880,10 @@ static void test_keepalive_and_scripts(void){
 		response_a.body&&!strcmp((char*)response_a.body,"py-engine");
 	if(!python_ok)dump_response("python", &response_a);
 	check(python_ok,"Python route accepts a bearer token");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /custom-js?bad=% HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+		false,&response_a)==0&&response_a.status==500,
+		"truncated query escapes are rejected");
 	char padded_token[512]="Bearer sekret";
 	memset(padded_token+13,'x',sizeof(padded_token)-14);
 	padded_token[sizeof(padded_token)-1]=0;
@@ -857,6 +948,10 @@ static void test_bad_requests(void){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /static/sample.txt HTTP/1.1\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==400,"missing Host is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1   \r\nHost: test\r\nConnection: close\r\n\r\n",
+		false,&response_a)==0&&response_a.status==200,
+		"request-line trailing whitespace is stripped");
 	static const char nul_header[]=
 		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nX-Bad: a\0b\r\n"
 		"Connection: close\r\n\r\n";
@@ -890,6 +985,13 @@ static void test_bad_requests(void){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /static/outside/secret.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==404,"directory symlink escape is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/socket HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==403&&
+		request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_b)==0&&response_b.status==200,
+		"non-regular static files are rejected without blocking");
 	bool oversized=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
 		&response_a)==0&&response_a.status==431;
 	if(!oversized)dump_response("oversized headers", &response_a);
@@ -1009,6 +1111,16 @@ static void test_limits_and_permissions(void){
 		"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==500,
 		"response size limit is enforced");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /no-content HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==204&&response_a.length==0&&
+		!response_header(&response_a,"Content-Length"),
+		"script 204 responses omit the body and Content-Length");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /not-modified HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==304&&response_a.length==0&&
+		!response_header(&response_a,"Content-Length"),
+		"script 304 responses omit the body and Content-Length");
 	if(!access("/usr/lib/script/libtcc1.a",R_OK)){
 		check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 			"GET /c HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
@@ -1125,6 +1237,30 @@ static void test_security_defaults(int bus){
 	usleep(500000);
 }
 
+static void test_write_progress(int bus){
+	check(config_write_timeout(bus),"publish a short httpd write timeout");
+	usleep(500000);
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	static const char request[]=
+		"GET /static/large.bin HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	bool sent=fd>=0&&send_all(fd,request,sizeof(request)-1);
+	exchange_reader=(test_reader){.fd=fd};
+	bool head=sent&&read_response(&exchange_reader,true,&response_a)==0&&response_a.status==200;
+	const char*length=head?response_header(&response_a,"Content-Length"):NULL;
+	size_t remaining=length?strtoull(length,NULL,10):0,received=0;
+	unsigned char buffer[32768];
+	while(remaining){
+		size_t take=remaining<sizeof(buffer)?remaining:sizeof(buffer);
+		if(reader_exact(&exchange_reader,buffer,take)<0){head=false;break;}
+		remaining-=take;received+=take;usleep(10000);
+	}
+	check(head&&received==4*1024*1024,
+		"write progress refreshes the response deadline");
+	if(fd>=0)close(fd);
+	check(config_with_extra(bus,false),"restore write timeout");
+	usleep(500000);
+}
+
 static void test_auth_inheritance(int bus){
 	static const char *static_auth=
 		"GET /inherit/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -1200,6 +1336,19 @@ static void test_auth_inheritance(int bus){
 		skip("failed client is rate limited before confd account lockout");
 		skip("another client can still authenticate while one client is limited");
 	}
+	check(config_basic_padding(bus),"publish basic credentials needing two pad bytes");
+	check(wait_status("POST /basic HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic dXM6cA==\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n",200,10000),
+		"base64 credentials accept standard double padding");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==401,"basic authentication rejects a shorter user name");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dXVzOnA=\r\n"
+		"Content-Length: 0\r\nConnection: close\r\n\r\n",false,&response_a)==0&&
+		response_a.status==401,"basic authentication rejects a longer user name");
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
 	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
 		"Connection: close\r\n\r\n",200,10000),
@@ -1368,6 +1517,7 @@ int main(void){
 			test_body_preflight();
 			test_connection_limits(bus);
 			test_security_defaults(bus);
+			test_write_progress(bus);
 			test_limits_and_permissions();
 			test_auth_inheritance(bus);
 			test_concurrency();

@@ -1015,16 +1015,47 @@ static int open_relative(int directory,const char*relative){
 		const char*end=strchr(at,'/');
 		size_t length=end?(size_t)(end-at):strlen(at);
 		int next;
+		struct stat status;
 		if(!length||(length==1&&at[0]=='.')||(length==2&&at[0]=='.'&&at[1]=='.')){
 			close(fd);errno=EINVAL;return -1;
 		}
 		if(length>=sizeof(part)){close(fd);errno=ENAMETOOLONG;return -1;}
 		memcpy(part,at,length);part[length]=0;
-		next=openat(fd,part,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-		{int error=errno;close(fd);errno=error;}
-		if(next<0)return -1;
-		fd=next;
-		if(!end)break;
+		next=openat(fd,part,O_PATH|O_CLOEXEC|O_NOFOLLOW);
+		if(next<0){int error=errno;close(fd);errno=error;return -1;}
+		if(fstat(next,&status)<0){
+			int error=errno;close(next);close(fd);errno=error;return -1;
+		}
+		if(!end){
+			if(S_ISREG(status.st_mode)){
+				struct stat reopened;
+				int opened=openat(fd,part,
+					O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+				if(opened<0){
+					int error=errno;close(next);close(fd);errno=error;return -1;
+				}
+				if(fstat(opened,&reopened)<0){
+					int error=errno;close(opened);close(next);close(fd);errno=error;return -1;
+				}
+				if(!S_ISREG(reopened.st_mode)||
+					reopened.st_dev!=status.st_dev||
+					reopened.st_ino!=status.st_ino){
+					close(opened);close(next);close(fd);errno=EACCES;return -1;
+				}
+				close(next);close(fd);return opened;
+			}
+			if(S_ISLNK(status.st_mode)){
+				close(next);close(fd);errno=ENOENT;return -1;
+			}
+			if(!S_ISDIR(status.st_mode)){
+				close(next);close(fd);errno=EACCES;return -1;
+			}
+			close(fd);return next;
+		}
+		if(!S_ISDIR(status.st_mode)){
+			close(next);close(fd);errno=ENOTDIR;return -1;
+		}
+		close(fd);fd=next;
 		at=end+1;while(*at=='/')at++;
 	}
 	return fd;
@@ -1057,7 +1088,7 @@ static __attribute__((noinline)) void static_response(
 	(void)config;
 	if(!route_relative_path(route,request->path,relative,sizeof(relative))||
 		(route->index[0]&&!index_path_valid(route->index))||
-		(root_fd=open(route->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0){
+		(root_fd=open(route->root,O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0){
 		connection_error(connection,404,"not found\n");return;
 	}
 	if(!relative[0]&&route->index[0]){
