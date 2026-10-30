@@ -25,6 +25,7 @@ void device_links_add(device*dev){
 	dev->link_next=devices;
 	devices=dev;
 	spinlock_unlock(&links_lock);
+	if(dev->status==DEVICE_STARTED)device_sync_state_changed(dev);
 }
 
 void device_links_del(device*dev){
@@ -124,4 +125,5 @@ void device_links_remove_end(device*dev){
 	block_supplier(dev,dev->status!=DEVICE_STARTED);
 	dev->link_removing=false;
 	spinlock_unlock(&links_lock);
+	device_sync_state_changed(dev);
 }

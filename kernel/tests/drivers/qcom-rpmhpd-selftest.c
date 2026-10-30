@@ -11,6 +11,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/device-sync.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/power/power_domain.h>
@@ -27,6 +28,7 @@
 extern driver rpmhpd_driver;
 extern void qcom_rpmhpd_test_boot_sync(bool synced);
 extern void qcom_rpmhpd_test_sync_state(void);
+extern void device_sync_test_counts(size_t*builds,size_t*edges,size_t*calls);
 extern const void *qcom_cmd_db_test_snapshot(size_t *size);
 extern bool qcom_cmd_db_test_restore(
 	const void *owned, const void *database, size_t size
@@ -209,6 +211,7 @@ static int pd_probe(pd_test_fixture *fixture, const of_match *match)
 		goto out;
 	}
 	fixture->probed = true;
+	device_sync_flush();
 	return 0;
 out:
 	free(fixture->dev.data);
@@ -346,6 +349,18 @@ static int pd_consumer_nodes(pd_test_fixture *fixture)
 		if (i == 3 && fdt_setprop_string(tree, node, "status", "disabled"))
 			return EINVAL;
 	}
+	node = fdt_path_offset(tree, "/gpu");
+	if (fdt_setprop_u32(tree, node, "phandle", 3))
+		return EINVAL;
+	node = fdt_path_offset(tree, "/bridge");
+	fdt32_t domains[] = {cpu_to_fdt32(1), cpu_to_fdt32(RPMHPD_CX),
+		cpu_to_fdt32(1), cpu_to_fdt32(RPMHPD_MX)};
+	if (fdt_setprop(tree, node, "power-domains", domains, sizeof(domains)) ||
+	    fdt_setprop_u32(tree, node, "qcom,gmu", 3))
+		return EINVAL;
+	node = fdt_add_subnode(tree, fdt_path_offset(tree, "/disabled"), "child");
+	if (node < 0 || fdt_setprop(tree, node, "power-domains", domain, sizeof(domain)))
+		return EINVAL;
 	fixture->node = fdt_path_offset(tree, "/rpmhpd");
 	return fixture->node < 0 ? EINVAL : 0;
 }
@@ -496,7 +511,9 @@ static int qcom_rpmhpd_selftest(void)
 	      !driver_call_probe(&fixture.client[0]),
 	      "bind one consumer while another DT consumer has no device");
 	qcom_rpmhpd_test_sync_state();
-	check(!pd_cx.state_synced && pd_cx.active_corner == 3 &&
+	size_t builds_before, edges_before, calls_before;
+	device_sync_test_counts(&builds_before, &edges_before, &calls_before);
+	check(!pd_cx.state_synced && !pd_mx.state_synced && pd_cx.active_corner == 3 &&
 	      pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS], pd_cx.addr, 3),
 	      "unregistered DT consumer keeps the boot corner through peer synchronization");
 	check(!pd_cx_ao.pd.ops->power_on(&pd_cx_ao.pd) && pd_cx.active_corner == 3 &&
@@ -511,15 +528,30 @@ static int qcom_rpmhpd_selftest(void)
 	check(!driver_call_probe(&fixture.client[1]) && !pd_cx.state_synced &&
 	      pd_cx.corner == 2 && pd_cx.active_corner == 3,
 	      "late consumer votes without releasing the unbound transitive consumer floor");
-	check(!driver_call_probe(&fixture.client[2]) && pd_cx.state_synced &&
+	check(!driver_call_remove(&fixture.client[0]),
+	      "unbind a consumer while another consumer remains unbound");
+	check(!driver_call_probe(&fixture.client[2]), "bind the last consumer in a cycle");
+	qcom_rpmhpd_test_sync_state();
+	check(!pd_cx.state_synced && pd_mx.state_synced && pd_cx.active_corner == 3,
+	      "unbind keeps its domain floor while a separate domain becomes ready");
+	check(!driver_call_probe(&fixture.client[0]), "rebind the direct consumer and restore its vote");
+	qcom_rpmhpd_test_sync_state();
+	check(pd_cx.state_synced &&
 	      pd_cx.active_corner == 2 &&
 	      pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS], pd_cx.addr, 2),
 	      "all enabled consumers bound releases the boot floor to their votes");
+	size_t builds_after, edges_after, calls_after;
+	device_sync_test_counts(&builds_after, &edges_after, &calls_after);
+	check(builds_after == builds_before && calls_after == calls_before + 2 &&
+	      edges_after > edges_before,
+	      "binding events reuse firmware links and synchronize each ready domain once");
 	check(!power_domain_set_performance_state(fixture.consumer[1].domain, 128) &&
 	      pd_cx.active_corner == 3 &&
 	      !power_domain_set_performance_state(fixture.consumer[1].domain, 48) &&
 	      pd_cx.active_corner == 1,
 	      "votes from the later bound consumer remain effective after synchronization");
+	/* Cut the synthetic firmware cycle before exercising the removal gate. */
+	fixture.client[2].of = (of_node){0};
 	for (unsigned int i = 3; i > 0; i--)
 		check(!driver_call_remove(&fixture.client[i - 1]) &&
 		      !device_unregister(&fixture.client[i - 1]),

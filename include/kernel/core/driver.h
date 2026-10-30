@@ -239,12 +239,6 @@ extern device*device_find_by_node(fdt fdt,int node);
 extern device*device_find_by_node_locked(fdt fdt,int node);
 extern device*device_find_owner_by_node(fdt fdt,int node);
 #endif
-#if defined(HAVE_of_node)
-typedef struct device_dt_sync device_dt_sync;
-extern device_dt_sync*device_dt_sync_snapshot(of_node*node);
-extern bool device_dt_consumers_bound(device_dt_sync*state,of_node*node);
-extern void device_dt_sync_put(device_dt_sync*state);
-#endif
 #if defined(HAVE_size_t)
 extern size_t device_probe_all(void);
 extern size_t device_probe_all_locked(void);

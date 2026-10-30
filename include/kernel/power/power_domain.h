@@ -19,6 +19,7 @@ typedef struct power_domain power_domain;
 typedef struct power_domain_ops power_domain_ops;
 typedef struct power_domain_provider power_domain_provider;
 typedef struct power_domain_handle power_domain_handle;
+typedef struct device_sync_provider device_sync_provider;
 
 #define POWER_DOMAIN_MAX_PARENTS 4U
 #define POWER_DOMAIN_ALWAYS_ON BIT(0)
@@ -51,6 +52,7 @@ struct power_domain{
 	bool parents_pinned;
 	bool boot_hold;
 	bool state_synced;
+	unsigned sync_index;
 };
 
 typedef power_domain*(*power_domain_xlate_fn)(
@@ -69,6 +71,7 @@ struct power_domain_provider{
 	power_domain_provider*next;
 	bool registered;
 	bool of_node_valid;
+	device_sync_provider*sync;
 };
 
 struct power_domain_handle{
@@ -98,7 +101,6 @@ extern int power_domain_set_performance_state(
 extern int power_domain_attach_all(device*consumer);
 extern int power_domain_detach_all(device *consumer);
 extern void power_domain_boot_handoff_complete(device *consumer);
-extern void power_domain_sync_state(void);
 
 #ifdef __cplusplus
 }

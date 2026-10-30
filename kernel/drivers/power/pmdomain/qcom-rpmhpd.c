@@ -283,13 +283,14 @@ fail:
 
 /* Test-only lifecycle controls; production devices use the driver hooks. */
 extern void power_domain_test_boot_sync(bool synced);
+extern void power_domain_test_sync_state(void);
 void qcom_rpmhpd_test_boot_sync(bool synced){
 	power_domain_test_boot_sync(synced);
 }
 
 void qcom_rpmhpd_test_sync_state(void){
 	power_domain_test_boot_sync(true);
-	power_domain_sync_state();
+	power_domain_test_sync_state();
 }
 
 static int rpmhpd_remove(device*dev){

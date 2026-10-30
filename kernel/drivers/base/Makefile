@@ -2,6 +2,7 @@ target-kernel-drivers-base += $(O)/kernel/drivers/base/device-serial.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/driver.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/device.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/device-links.c.o
+target-kernel-drivers-base += $(O)/kernel/drivers/base/sync-state.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/bus.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/bus-resources.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/mfd.c.o
