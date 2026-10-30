@@ -206,6 +206,8 @@ struct fs_driver{
 	bool case_insensitive;
 	/* Shared writable mappings require file writeback support. */
 	bool no_shared_write_mmap;
+	/* A pipe accepts splice/tee/vmsplice and has no seekable position. */
+	bool is_pipe;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Mount an anonymous URL source; the driver owns fs->source. */
@@ -256,6 +258,7 @@ struct fs_driver{
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes);
+	int(*fs_tee)(file*in,file*out,size_t len,size_t*copied);
 	int(*fs_ioctl)(
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
@@ -568,6 +571,8 @@ extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_read_guard_acquire(file*fo,file_read_guard**out);
 extern void file_read_guard_release(file_read_guard*guard);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
+extern int file_tee(file*in,file*out,size_t len,size_t*copied);
+extern bool file_is_pipe(file*fo);
 extern int file_write_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
 );

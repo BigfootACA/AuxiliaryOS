@@ -62,7 +62,9 @@ bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len){
 	return true;
 }
 
-static int path_parent(uintn_t dirfd,char*path,file**parent,char**leaf){
+int syscall_file_path_parent(
+	uintn_t dirfd,char*path,file**parent,char**leaf
+){
 	int r;
 	char*slash,*dirpath;
 	file*base=NULL,*dir=NULL;
@@ -130,8 +132,9 @@ int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out){
 	if(unlikely(!path||!out))RET(EINVAL);
 	*out=NULL;
 	if(path[0]=='/'||file_path_is_url(path)){
-		if(unlikely(!(base=filesystem_get_root())))RET(ENOENT);
-		base=file_ref(base);
+		if(t&&t->root)base=file_ref(t->root);
+		else if((base=filesystem_get_root()))base=file_ref(base);
+		if(unlikely(!base))RET(ENOENT);
 	}else if((intn_t)dirfd==AT_FDCWD){
 		base=t&&t->cwd?file_ref(t->cwd):file_ref(filesystem_get_root());
 		if(unlikely(!base))RET(ENOENT);
@@ -331,7 +334,7 @@ static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uin
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
-	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	// the caller's mode, which its umask or the folder's default list narrows
 	if(!(r=file_create(parent,&dir,leaf,FILE_DIR|FILE_READ|FILE_UMASK,(mode_t)mode&07777)))file_unref(dir);
 	file_unref(parent);
@@ -371,7 +374,7 @@ static intn_t sys_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t
 	r=file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
-	if((r=path_parent(newdir,newname,&parent,&leaf))==0)
+	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf))==0)
 		r=file_rename(fo,parent,leaf);
 	if(parent)file_unref(parent);
 	file_unref(fo);
@@ -441,7 +444,7 @@ static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,ui
 		case S_IFBLK:type=FILE_BLOCK;break;
 		default:return -EINVAL;
 	}
-	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777&~umask_of(task_current()),(dev_t)dev);
 	file_unref(parent);
 	return r==0?0:-r;
@@ -456,7 +459,7 @@ static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_
 	if(!(mm=syscall_file_mm()))return -EFAULT;
 	if(mm_copy_str_from_user(mm,to,target,sizeof(to))!=0)return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0)return -EFAULT;
-	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	r=file_symlink(parent,NULL,leaf,to);
 	file_unref(parent);
 	return r==0?0:-r;

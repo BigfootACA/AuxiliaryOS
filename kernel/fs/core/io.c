@@ -183,3 +183,20 @@ int file_write_user(
 	if(writes)*writes=vwrites;
 	return r;
 }
+
+bool file_is_pipe(file*fo){
+	fs_driver*drv=file_driver(fo);
+	return drv&&drv->is_pipe;
+}
+
+int file_tee(file*in,file*out,size_t len,size_t*copied){
+	fs_driver*drv;
+	if(copied)*copied=0;
+	if(unlikely(!in||!out))RET(EINVAL);
+	if(unlikely(!(drv=file_driver(out))||!drv->is_pipe||file_driver(in)!=drv))
+		RET(EINVAL);
+	if(unlikely(!has_bit(in->flags,FILE_READ)||
+		!has_bit(out->flags,FILE_WRITE)))RET(EBADF);
+	if(unlikely(!drv->fs_tee))RET(EOPNOTSUPP);
+	return drv->fs_tee(in,out,len,copied);
+}

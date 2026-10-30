@@ -25,7 +25,7 @@
  * What a path names, relative to dirfd, its final link followed unless
  * AT_SYMLINK_NOFOLLOW; an empty path with AT_EMPTY_PATH is dirfd itself.
  */
-static int path_file(uintn_t dirfd,uintn_t upath,uintn_t flags,file**out){
+int syscall_file_path(uintn_t dirfd,uintn_t upath,uintn_t flags,file**out){
 	char name[FILE_PATH_MAX];
 	mm_struct*mm=syscall_file_mm();
 	file*base=NULL;
@@ -50,7 +50,7 @@ static intn_t chmod_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	file*fo;
 	int r;
 	if(flags&~(uintn_t)(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
-	if((r=path_file(dirfd,path,flags,&fo)))return -r;
+	if((r=syscall_file_path(dirfd,path,flags,&fo)))return -r;
 	// a link has no mode of its own to change
 	if(fo->type==FILE_SYMLINK)r=EOPNOTSUPP;
 	else r=file_chmod(fo,(mode_t)mode&07777);
@@ -83,7 +83,7 @@ static intn_t sys_fchownat(uintn_t dirfd,uintn_t path,uintn_t uid,uintn_t gid,ui
 	int r;
 	(void)a5;
 	if(flags&~(uintn_t)(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
-	if((r=path_file(dirfd,path,flags,&fo)))return -r;
+	if((r=syscall_file_path(dirfd,path,flags,&fo)))return -r;
 	r=file_chown(fo,(uid_t)uid,(gid_t)gid);
 	file_unref(fo);
 	return -r;
@@ -120,7 +120,7 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 		t->euid=t->uid;
 		t->egid=t->gid;
 	}
-	if(!(r=path_file(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
+	if(!(r=syscall_file_path(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
 		if(mode&R_OK)want|=PERM_READ;
 		if(mode&W_OK)want|=PERM_WRITE;
 		if(mode&X_OK)want|=PERM_EXEC|PERM_RUN;
@@ -241,7 +241,7 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 		intn_t ret; \
 		int r; \
 		(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; \
-		if((r=path_file((uintn_t)(intn_t)AT_FDCWD,path,(_nofollow)?AT_SYMLINK_NOFOLLOW:0,&fo)))return -r; \
+		if((r=syscall_file_path((uintn_t)(intn_t)AT_FDCWD,path,(_nofollow)?AT_SYMLINK_NOFOLLOW:0,&fo)))return -r; \
 		ret=_call; \
 		file_unref(fo); \
 		return ret; \

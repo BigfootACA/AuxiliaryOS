@@ -5,3 +5,4 @@ target-kernel-task-syscall_file += $(O)/kernel/task/syscall_file/mount-info-sync
 target-kernel-task-syscall_file += $(O)/kernel/task/syscall_file/read-write-io.c.o
 target-kernel-task-syscall_file += $(O)/kernel/task/syscall_file/write-vector.c.o
 target-kernel-task-syscall_file += $(O)/kernel/task/syscall_file/descriptor-directory-pipe.c.o
+target-kernel-task-syscall_file += $(O)/kernel/task/syscall_file/vfs-extra.c.o

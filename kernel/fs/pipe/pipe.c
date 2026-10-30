@@ -117,7 +117,7 @@ static int pipe_wait(struct pipe*p,wait_queue*wq){
 	return wait_queue_wait_guarded(wq,&p->lock);
 }
 
-static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
+static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume){
 	int r=0;
 	size_t got=0,chunk;
 	char*dst=buff;
@@ -143,19 +143,29 @@ static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
 		chunk=MIN(to_read-got,PIPE_SIZE-p->tail);
 		if(chunk>p->used)chunk=p->used;
 		memcpy(dst+got,p->buf+p->tail,chunk);
-		p->tail=(p->tail+chunk)%PIPE_SIZE;
-		p->used-=chunk;
+		if(consume){
+			p->tail=(p->tail+chunk)%PIPE_SIZE;
+			p->used-=chunk;
+		}
 		got+=chunk;
 	}
 	done:
 	spinlock_unlock(&p->lock);
 	// space came free, so a blocked writer can make progress
-	if(got>0)wait_queue_wake(&p->wwait);
+	if(got>0&&consume)wait_queue_wake(&p->wwait);
 	if(reads)*reads=got;
 	// bytes that did reach the caller count, whatever happened after them
 	if(got>0)return 0;
 	if(r==0)return 0;
 	return SETERR(r);
+}
+
+static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
+	return pipe_copy(fo,buff,to_read,reads,true);
+}
+
+static int pipe_peek(file*fo,void*buff,size_t to_read,size_t*reads){
+	return pipe_copy(fo,buff,to_read,reads,false);
 }
 
 static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
@@ -204,6 +214,20 @@ static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	return SETERR(r);
 }
 
+static int pipe_tee(file*in,file*out,size_t len,size_t*copied){
+	size_t cap=MIN(len,(size_t)PIPE_SIZE),got=0,put=0;
+	char*buf;
+	int r;
+	if(copied)*copied=0;
+	if(!cap)return 0;
+	if(unlikely(!(buf=malloc(cap))))RET(ENOMEM);
+	if((r=pipe_peek(in,buf,cap,&got))==0&&got)
+		r=pipe_write(out,buf,got,&put);
+	free(buf);
+	if(copied)*copied=put;
+	return r;
+}
+
 // a pipe has no position, which is what makes lseek on one fail correctly
 static int pipe_set_pos(file*fo,off_t pos){
 	(void)fo;(void)pos;
@@ -247,8 +271,10 @@ static uint32_t pipe_poll(file*fo,poll_table*table){
 
 static fs_driver pipe_driver={
 	.name       = "pipefs",
+	.is_pipe    = true,
 	.fs_read    = pipe_read,
 	.fs_write   = pipe_write,
+	.fs_tee     = pipe_tee,
 	.fs_close   = pipe_close,
 	.fs_set_pos = pipe_set_pos,
 	.fs_get_pos = pipe_get_pos,
