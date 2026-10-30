@@ -917,6 +917,38 @@ static uint32_t filter_run(const uint8_t*ip,size_t length){
 	return 0;
 }
 
+static int test_renew_backoff(void){
+	static dhcpd d;
+	static dhcp_client c;
+	struct test_result r={0};
+	base_client(&c);
+	c.started=true;c.socket=-1;c.lease_valid=true;
+	c.lease.address_raw=0xc000020aU;c.lease.prefix=24;
+	c.lease.server_raw=0xc0000201U;
+	c.lease.renew_ms=1000;c.lease.rebind_ms=400000;
+	c.lease.expire_ms=800000;
+	strlcpy(c.state,"bound",sizeof(c.state));
+	dhcp_client_poll(&d,&c,1000);
+	test_check(&r,!strcmp(c.state,"renewing")&&c.deadline==5000,
+		"retry the first renewal after four seconds");
+	dhcp_client_poll(&d,&c,5000);
+	test_check(&r,c.deadline==13000,
+		"double the renewal retry interval");
+	dhcp_client_poll(&d,&c,13000);
+	test_check(&r,c.deadline==29000,
+		"double the renewal retry interval again");
+	dhcp_client_poll(&d,&c,29000);
+	test_check(&r,c.deadline==61000,
+		"grow the renewal retry interval past thirty seconds");
+	dhcp_client_poll(&d,&c,61000);
+	test_check(&r,c.deadline==125000,
+		"grow the renewal retry interval to one minute");
+	dhcp_client_poll(&d,&c,125000);
+	test_check(&r,c.deadline==189000,
+		"keep the capped renewal retry interval");
+	return (int)r.failed;
+}
+
 static int test_decline_backoff(void){
 	static dhcpd d;
 	static dhcp_client c;
@@ -999,6 +1031,7 @@ int test_dhcp_client(void){
 	failed+=test_timers();
 	failed+=test_wait_apply();
 	failed+=test_probe_errors();
+	failed+=test_renew_backoff();
 	failed+=test_decline_backoff();
 	failed+=test_reply_filter();
 	failed+=test_request_wire();

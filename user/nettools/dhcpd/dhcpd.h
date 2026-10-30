@@ -96,6 +96,7 @@ typedef struct dhcp_client{
 	uint32_t requested;
 	uint64_t deadline;
 	unsigned attempts;
+	unsigned renew_attempts;
 	int socket;
 	int state_prop;
 	int events;

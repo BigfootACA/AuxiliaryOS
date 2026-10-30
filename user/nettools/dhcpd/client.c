@@ -99,6 +99,7 @@ static int begin(dhcpd*d,dhcp_client*c,bool reboot){
 	uint64_t jitter=number()%1001;
 	c->xid=number();
 	c->attempts=0;
+	c->renew_attempts=0;
 	c->selected_server=reboot?c->lease.server_raw:0;
 	c->offered=0;
 	c->requested=reboot?c->lease.address_raw:0;
@@ -121,10 +122,15 @@ static int discover(dhcpd*d,dhcp_client*c){
 	return r;
 }
 
-static int renew(dhcpd*d,dhcp_client*c,bool rebind){
+static int renew(dhcpd*d,dhcp_client*c,bool rebind,uint64_t now){
+	uint64_t delay=RETRY_MS;
 	int r;
+	if(!rebind&&!strcmp(c->state,"renewing")){
+		if(c->renew_attempts<4)c->renew_attempts++;
+		delay=(uint64_t)RETRY_MS<<c->renew_attempts;
+	}else c->renew_attempts=0;
 	c->xid=number();
-	c->deadline=net_now_ms()+RETRY_MS;
+	c->deadline=now+delay;
 	state(d,c,rebind?"rebinding":"renewing",NULL);
 	r=send_request(d,c,DHCP_REQUEST,0,0);
 	if(r)strlcpy(c->last_error,strerror(r),sizeof(c->last_error));
@@ -379,13 +385,13 @@ int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now){
 			return 0;
 		}
 		if(!strcmp(c->state,"bound")&&now>=c->lease.rebind_ms)
-			return renew(d,c,true);
+			return renew(d,c,true,now);
 		if(!strcmp(c->state,"bound")&&now>=c->lease.renew_ms)
-			return renew(d,c,false);
+			return renew(d,c,false,now);
 		if((!strcmp(c->state,"renewing")||!strcmp(c->state,"rebinding"))&&
 		   now>=c->deadline){
-			if(now>=c->lease.rebind_ms)return renew(d,c,true);
-			return renew(d,c,false);
+			if(now>=c->lease.rebind_ms)return renew(d,c,true,now);
+			return renew(d,c,false,now);
 		}
 	}
 	return 0;
