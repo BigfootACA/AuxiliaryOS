@@ -61,6 +61,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_PID_CGROUP:case PROC_PID_TIMENS_OFFSETS:
 		case PROC_PID_MAPS:
 			return build_task_text(b,n);
+		case PROC_PID_NUMA_MAPS:return build_task_numa_maps(b,n->pid);
 		default:RET(EISDIR);
 	}
 }

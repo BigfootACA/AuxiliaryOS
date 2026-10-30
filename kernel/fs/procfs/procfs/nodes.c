@@ -44,6 +44,7 @@ static const proc_named_node pid_entries[]={
 	{"mountinfo",PROC_PID_MOUNTINFO},
 	{"mounts",PROC_PID_MOUNTS},
 	{"ns",PROC_PID_NS},
+	{"numa_maps",PROC_PID_NUMA_MAPS},
 	{"regs",PROC_PID_REGS},
 	{"stat",PROC_PID_STAT},
 	{"status",PROC_PID_STATUS},

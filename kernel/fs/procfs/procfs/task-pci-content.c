@@ -3,8 +3,37 @@
 #include"procfs-private.h"
 #include<kernel/ns/time.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/numa.h>
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
+
+static int task_mems_text(
+	pid_t pid,char*hex,size_t hex_size,char*list,size_t list_size
+){
+	nodemask_t mask;
+	task*t=task_find_get(pid);
+	if(!t)RET(ENOENT);
+	int r=cgroup_task_mems_allowed(t,&mask);
+	task_put(t);
+	if(r)RET(r);
+	unsigned groups=(NUMA_MAX_NODES+31U)/32U;
+	size_t used=0;
+	for(unsigned group=groups;group--;){
+		uint32_t value=0;
+		for(unsigned bit=0;bit<32;bit++){
+			unsigned node=group*32U+bit;
+			if(nodemask_test(&mask,node))value|=1U<<bit;
+		}
+		int n=snprintf(hex+used,hex_size>used?hex_size-used:0,
+			group==groups-1?"%08x":",%08x",value);
+		if(n<0)RET(EINVAL);
+		used+=(size_t)n;
+	}
+	if(used>=hex_size)RET(ENAMETOOLONG);
+	size_t len=nodemask_format_list(&mask,list,list_size);
+	if(len>=list_size)RET(ENAMETOOLONG);
+	return 0;
+}
 
 int proc_check_dumpable(const proc_node*n){
 	mm_struct*mm;
@@ -247,6 +276,12 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			);
 			break;
 		case PROC_PID_STATUS:
+			{
+			char mems_hex[((NUMA_MAX_NODES+31)/32)*9+1]={0};
+			char mems_list[512]={0};
+			r=task_mems_text(n->pid,mems_hex,sizeof(mems_hex),
+				mems_list,sizeof(mems_list));
+			if(r)break;
 			r=text_printf(
 				b,"Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
@@ -275,6 +310,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					text_printf(b,"NSsid:\t0\n");
 			}
 			if(!r)r=text_printf(b,"Threads:\t1\n");
+			if(!r)r=text_printf(
+				b,"Mems_allowed:\t%s\nMems_allowed_list:\t%s\n",
+				mems_hex,mems_list);
+			}
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,t);break;
 		case PROC_PID_MAPS:r=build_task_maps(b,t);break;

@@ -191,18 +191,20 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 		ipcbus_writer w;
 		*p=(bus_property){.bus=bus,.desc=&desc->properties[i]};
 		ipcbus_writer_init(&w,NULL,0);
+		uint32_t mode=p->desc->mode?:
+			(p->desc->set?0644:0444);
 		if(p->desc->lazy)r=ipcbus_kproperty_create_lazy(path,p->desc->name,
 			p->desc->set?IPCBUS_PROP_REVIEW:IPCBUS_PROP_READONLY,
-			p->desc->set?0644:0444,p->desc->set?review_property:NULL,read_property,p,&p->prop);
+			mode,p->desc->set?review_property:NULL,read_property,p,&p->prop);
 		else{
 			r=read_property(&w,p);
 			if(!r)r=ipcbus_writer_finish(&w,&value,&len);
 			if(!r)r=ipcbus_kproperty_create_mode(path,p->desc->name,
 				p->desc->set?IPCBUS_PROP_REVIEW:IPCBUS_PROP_READONLY,
-				p->desc->set?0644:0444,
+				mode,
 				value,len,p->desc->set?review_property:NULL,p,&p->prop);
 		}
-		if(!r)r=ipcbus_kproperty_set_perm(p->prop,0,0,p->desc->set?0644:0444,NULL,0);
+		if(!r)r=ipcbus_kproperty_set_perm(p->prop,0,0,mode,NULL,0);
 		if(!r&&!p->desc->lazy)r=ipcbus_kproperty_set_reader(p->prop,read_property,p);
 		ipcbus_writer_fini(&w);
 	}

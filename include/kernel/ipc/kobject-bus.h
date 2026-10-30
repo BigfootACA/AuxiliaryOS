@@ -8,6 +8,8 @@ typedef struct kobject_bus_property{
 	const char*name;
 	ipcbus_type type;
 	unsigned id;
+	/* 0 keeps the usual read-only or writable default for this property. */
+	uint32_t mode;
 	/* Publish metadata first; fetch values through the bounded reader. */
 	bool lazy;
 	int(*get)(ipcbus_writer*w,void*data,unsigned id);

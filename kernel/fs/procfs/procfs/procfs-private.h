@@ -95,6 +95,7 @@ typedef enum proc_kind{
 	PROC_PID_TIMENS_OFFSETS,
 	PROC_PID_NS,
 	PROC_PID_NS_LINK,
+	PROC_PID_NUMA_MAPS,
 }proc_kind;
 
 typedef struct proc_node{
@@ -133,6 +134,7 @@ extern int build_meminfo(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
 extern struct task*proc_task_get(const proc_node*n);
+extern int build_task_numa_maps(text_buffer*b,pid_t pid);
 extern int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern int proc_check_dumpable(const proc_node*n);
 extern int build_pci_devices(text_buffer*b);

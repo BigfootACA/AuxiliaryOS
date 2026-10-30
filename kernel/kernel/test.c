@@ -83,8 +83,11 @@ bool kernel_test_init_args(char*argv[],size_t count,const char**mode){
 		if(count>2)argv[1]=(char*)kernel_test_modes[index].argument;
 		if(count>3&&kernel_test_modes[index].value)
 			argv[2]=(char*)cmdline_get_value(value,sizeof(value),kernel_test_modes[index].option);
-		else if(count>3&&!strcmp(kernel_test_modes[index].option,"poweroff_after_test")&&cmdline_lookup("ktest_only")>=0)
+		else if(count>3&&
+			!strcmp(kernel_test_modes[index].option,"poweroff_after_test")&&
+			cmdline_lookup("ktest_only")>=0){
 			argv[2]=(char*)cmdline_get_value(value,sizeof(value),"ktest_only");
+		}
 	}
 	return poweroff;
 }

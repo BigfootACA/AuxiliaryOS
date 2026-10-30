@@ -1,0 +1,565 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<errno.h>
+#include<fcntl.h>
+#include<pthread.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/mman.h>
+#include<sys/auxv.h>
+#include<sys/wait.h>
+#include<syscall.h>
+#include<unistd.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+#define MPOL_DEFAULT 0
+#define MPOL_PREFERRED 1
+#define MPOL_BIND 2
+#define MPOL_INTERLEAVE 3
+#define MPOL_LOCAL 4
+#define MPOL_PREFERRED_MANY 5
+#define MPOL_F_STATIC_NODES (1U<<15)
+#define MPOL_F_RELATIVE_NODES (1U<<14)
+#define MPOL_F_NODE (1U<<0)
+#define MPOL_F_ADDR (1U<<1)
+#define MPOL_F_MEMS_ALLOWED (1U<<2)
+#define MPOL_MF_STRICT (1U<<0)
+#define MPOL_MF_MOVE (1U<<1)
+#define MPOL_MF_MOVE_ALL (1U<<2)
+
+#define SYS_SET_MEMPOLICY 237
+#define SYS_GET_MEMPOLICY 236
+#define SYS_MBIND 235
+#define SYS_MIGRATE_PAGES 238
+#define SYS_MOVE_PAGES 239
+#define SYS_GETCPU 168
+#define SYS_SCHED_SETAFFINITY 122
+#define SYS_SCHED_GETAFFINITY 123
+
+#if defined(__x86_64__)
+#undef SYS_SET_MEMPOLICY
+#undef SYS_GET_MEMPOLICY
+#undef SYS_MBIND
+#undef SYS_MIGRATE_PAGES
+#undef SYS_MOVE_PAGES
+#define SYS_SET_MEMPOLICY 238
+#define SYS_GET_MEMPOLICY 239
+#define SYS_MBIND 237
+#define SYS_MIGRATE_PAGES 256
+#define SYS_MOVE_PAGES 279
+#define SYS_GETCPU 309
+#define SYS_SCHED_SETAFFINITY 203
+#define SYS_SCHED_GETAFFINITY 204
+#endif
+
+static intn_t set_policy(unsigned mode,const uint64_t*mask,uint64_t maxnode){
+	return syscall(
+		SYS_SET_MEMPOLICY,(uintn_t)mode,(uintn_t)mask,(uintn_t)maxnode,
+		0,0,0
+	);
+}
+
+static intn_t get_policy(
+	int*value,uint64_t*mask,uint64_t maxnode,uintn_t address,unsigned flags
+){
+	return syscall(
+		SYS_GET_MEMPOLICY,(uintn_t)value,(uintn_t)mask,(uintn_t)maxnode,
+		address,flags,0
+	);
+}
+
+static intn_t bind_policy(
+	void*address,size_t length,unsigned mode,const uint64_t*mask,
+	uint64_t maxnode,unsigned flags
+){
+	return syscall(
+		SYS_MBIND,(uintn_t)address,(uintn_t)length,(uintn_t)mode,
+		(uintn_t)mask,(uintn_t)maxnode,(uintn_t)flags
+	);
+}
+
+static intn_t move_pages(
+	void**pages,size_t count,const int*nodes,int*status,unsigned flags
+){
+	return syscall(
+		SYS_MOVE_PAGES,0,(uintn_t)count,(uintn_t)pages,(uintn_t)nodes,
+		(uintn_t)status,(uintn_t)flags
+	);
+}
+
+static intn_t migrate_pages(const uint64_t*old,const uint64_t*new){
+	return syscall(
+		SYS_MIGRATE_PAGES,0,64,(uintn_t)old,(uintn_t)new,0,0
+	);
+}
+
+static unsigned allowed_nodes(uint64_t*mask){
+	int mode=-1;
+	memset(mask,0,32);
+	if(get_policy(&mode,mask,256,0,MPOL_F_MEMS_ALLOWED))return 0;
+	unsigned count=0;
+	for(unsigned i=0;i<256;i++)count+=(mask[i/64]>>(i%64))&1U;
+	return count;
+}
+
+static ssize_t read_text(const char*path,char*buffer,size_t size){
+	int fd=open(path,O_RDONLY);
+	ssize_t got;
+	if(fd<0)return -1;
+	got=read(fd,buffer,size-1);
+	close(fd);
+	if(got<0)return -1;
+	buffer[got]=0;
+	return got;
+}
+
+static void test_views(unsigned nodes){
+	static char text[8192];
+	check(read_text("/sys/devices/system/node/possible",text,sizeof(text))>0&&
+		strchr(text,'0'),"the sysfs possible-node list is available");
+	check(read_text("/sys/devices/system/node/online",text,sizeof(text))>0&&
+		strchr(text,'0'),"the sysfs online-node list is available");
+	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&
+		(nodes==1?strcmp(text,"10\n")==0:strcmp(text,"10 20\n")==0),
+		"sysfs distances use possible-node order");
+	check(read_text("/sys/devices/system/node/node0/cpu0/node0",text,
+		sizeof(text))>0&&strcmp(text,"0\n")==0,
+		"sysfs links a CPU back to its node");
+	check(read_text("/proc/self/status",text,sizeof(text))>0&&
+		strstr(text,"Mems_allowed:\t")&&strstr(text,"Mems_allowed_list:\t"),
+		"proc status reports the effective memory nodes");
+	check(read_text("/proc/self/numa_maps",text,sizeof(text))>0&&
+		strstr(text,"kernelpagesize_kB="),
+		"proc numa_maps describes the process mappings");
+}
+
+static bool policy_is(unsigned mode,uint64_t bit){
+	uint64_t mask[4]={0};
+	int value=-1;
+	if(get_policy(&value,mask,256,0,0))return false;
+	return value==(int)mode&&mask[0]==bit&&!mask[1]&&!mask[2]&&!mask[3];
+}
+
+static void test_affinity(unsigned nodes){
+	uint64_t mask[4]={0},saved[4]={0},one[4]={0};
+	unsigned cpu=0,node=0;int status=0;
+	intn_t got;
+	pid_t child;
+	got=syscall(SYS_SCHED_GETAFFINITY,0,sizeof(saved),(uintn_t)saved,0,0,0);
+	check(got>0&&!(got%sizeof(uint64_t)),
+		"sched_getaffinity returns the kernel CPU mask size");
+	while(cpu<256&&!(saved[cpu/64]&(UL(1)<<(cpu%64))))cpu++;
+	check(cpu<256,"the affinity mask is nonempty");
+	check(syscall(SYS_GETCPU,(uintn_t)&cpu,(uintn_t)&node,0,0,0,0)==0&&
+		cpu<256&&(nodes==1?node==0:node<256),"getcpu reports a valid CPU and node");
+	one[cpu/64]=UL(1)<<(cpu%64);
+	check(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(one),(uintn_t)one,0,0,0)==0,
+		"sched_setaffinity accepts one online CPU");
+	memset(mask,0,sizeof(mask));
+	got=syscall(SYS_SCHED_GETAFFINITY,0,sizeof(mask),(uintn_t)mask,0,0,0);
+	check(got>0&&mask[cpu/64]==one[cpu/64]&&!mask[(cpu/64)^1],
+		"and reports the narrowed mask");
+	child=fork();
+	if(child==0){
+		memset(mask,0,sizeof(mask));
+		if(syscall(SYS_SCHED_GETAFFINITY,0,sizeof(mask),(uintn_t)mask,0,0,0)<=0)
+			_exit(1);
+		_exit(mask[cpu/64]==one[cpu/64]?0:2);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"a new task inherits its parent affinity");
+	memset(mask,0,sizeof(mask));
+	check(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(mask),(uintn_t)mask,0,0,0)==-EINVAL,
+		"an empty affinity is rejected");
+	check(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(saved),(uintn_t)saved,0,0,0)==0,
+		"the original affinity is restored");
+}
+
+static void test_masks(void){
+	uint64_t mask[4]={0};
+	int value=-1;
+	unsigned nodes=allowed_nodes(mask);
+	check(nodes>=1&&(mask[0]&1),"the current memory-node mask is available");
+	check(set_policy(MPOL_PREFERRED,NULL,0)==0,"a null mask clears the thread policy");
+	check(policy_is(MPOL_LOCAL,0),"and reads back as local with an empty mask");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,0)==-EINVAL,
+		"maxnode zero with a non-null mask is rejected");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,64)==-EFAULT,
+		"an unreadable input mask reports EFAULT");
+	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,32770)==-EINVAL,
+		"an input mask larger than the bitmap page is rejected");
+	mask[0]=UL(1)<<63;
+	check(set_policy(MPOL_BIND,mask,64)==-EINVAL,
+		"a set bit outside the bounded mask is rejected");
+	mask[0]=0;
+	check(get_policy(&value,(uint64_t*)1,256,0,0)==-EFAULT,
+		"an unreadable output mask reports EFAULT");
+	check(get_policy(&value,mask,256,1,0)==-EINVAL,
+		"a non-address argument without MPOL_F_ADDR is rejected");
+	check(get_policy(&value,mask,256,0,MPOL_F_NODE)==-EINVAL,
+		"MPOL_F_NODE without an interleave policy is rejected");
+	check(get_policy(&value,mask,1,0,0)==-(nodes>1?EINVAL:0),
+		"output maxnode follows the highest online node number");
+}
+
+static void test_modes(void){
+	static const struct{
+		unsigned mode,flags;
+		bool empty_ok;
+	}modes[]={
+		{MPOL_PREFERRED,0,true},
+		{MPOL_PREFERRED,MPOL_F_STATIC_NODES,false},
+		{MPOL_PREFERRED,MPOL_F_RELATIVE_NODES,false},
+		{MPOL_BIND,0,false},
+		{MPOL_BIND,MPOL_F_STATIC_NODES,false},
+		{MPOL_BIND,MPOL_F_RELATIVE_NODES,false},
+		{MPOL_INTERLEAVE,0,false},
+		{MPOL_INTERLEAVE,MPOL_F_STATIC_NODES,false},
+		{MPOL_INTERLEAVE,MPOL_F_RELATIVE_NODES,false},
+		{MPOL_PREFERRED_MANY,0,false},
+		{MPOL_PREFERRED_MANY,MPOL_F_RELATIVE_NODES,false},
+	};
+	uint64_t mask[4]={0};
+	mask[0]=1;
+	for(size_t i=0;i<sizeof(modes)/sizeof(*modes);i++){
+		char text[96];
+		intn_t r=set_policy(modes[i].mode|modes[i].flags,mask,64);
+		snprintf(text,sizeof(text),"mode %u flags 0x%x accepts a node",
+			modes[i].mode,modes[i].flags);
+		check(r==0,text);
+		if(!r)check(policy_is(modes[i].mode|modes[i].flags,1),
+			"and preserves the user mask");
+		r=set_policy(modes[i].mode|modes[i].flags,NULL,0);
+		snprintf(text,sizeof(text),"mode %u flags 0x%x handles an empty mask",
+			modes[i].mode,modes[i].flags);
+		check(r==(modes[i].empty_ok?0:-EINVAL),text);
+	}
+	check(set_policy(MPOL_LOCAL,NULL,0)==0&&policy_is(MPOL_LOCAL,0),
+		"local policy is distinct from removing a policy");
+	check(set_policy(MPOL_PREFERRED|MPOL_F_STATIC_NODES|MPOL_F_RELATIVE_NODES,mask,64)==-EINVAL,
+		"static and relative masks are mutually exclusive");
+	check(set_policy(6,mask,64)==-EINVAL,"an unimplemented weighted mode is rejected");
+	check(set_policy(MPOL_DEFAULT,mask,64)==-EINVAL,"default policy rejects a nonempty mask");
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
+static void*thread_policy(void*arg){
+	uint64_t mask=1;
+	(void)arg;
+	if(set_policy(MPOL_BIND,&mask,64))return (void*)1;
+	if(!policy_is(MPOL_BIND,1))return (void*)2;
+	return NULL;
+}
+
+static void test_lifetime(void){
+	pthread_t thread;
+	uint64_t mask=1;
+	pid_t child;
+	int status=0;
+	check(set_policy(MPOL_PREFERRED,&mask,64)==0,
+		"set a policy before fork and thread creation");
+	child=fork();
+	if(child==0)_exit(policy_is(MPOL_PREFERRED,1)?0:1);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"fork inherits the thread policy");
+	check(pthread_create(&thread,NULL,thread_policy,NULL)==0,"create a policy thread");
+	void*result=NULL;
+	pthread_join(thread,&result);
+	check(!result,"a thread changes its own policy independently");
+	check(policy_is(MPOL_PREFERRED,1),"and does not change the parent's policy");
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
+static void test_vma(void){
+	uint64_t mask=1;
+	unsigned char*p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	int value=-1;
+	uint64_t got[4]={0};
+	if(p==MAP_FAILED){
+		check(false,"map pages for VMA policy tests");
+		return;
+	}
+	check(get_policy(&value,got,256,(uintn_t)p,MPOL_F_ADDR)==0&&value==MPOL_DEFAULT,
+		"an unbound VMA reports default policy rather than the task policy");
+	set_policy(MPOL_PREFERRED,&mask,64);
+	check(get_policy(&value,got,256,(uintn_t)p,MPOL_F_ADDR)==0&&value==MPOL_DEFAULT,
+		"MPOL_F_ADDR does not substitute the thread policy");
+	check(bind_policy(p+PAGE_SIZE,PAGE_SIZE,MPOL_BIND,&mask,64,0)==0,
+		"bind a one-page interval inside a VMA");
+	check(get_policy(&value,got,256,(uintn_t)p,MPOL_F_ADDR)==0&&value==MPOL_DEFAULT,
+		"the rest of the split VMA keeps its old policy");
+	check(get_policy(&value,got,256,(uintn_t)p+PAGE_SIZE,MPOL_F_ADDR)==0&&value==MPOL_BIND,
+		"the bound interval reports its policy");
+	check(bind_policy(p,4*PAGE_SIZE,MPOL_DEFAULT,NULL,0,MPOL_MF_STRICT)==0,
+		"default policy may cross a hole and clears VMA policies");
+	check(munmap(p+PAGE_SIZE,PAGE_SIZE)==0&&
+		bind_policy(p,3*PAGE_SIZE,MPOL_BIND,&mask,64,0)==-ENOMEM,
+		"a non-default binding across a hole reports ENOMEM");
+	check(bind_policy(p,3*PAGE_SIZE,MPOL_DEFAULT,NULL,0,0)==0,
+		"default binding across the same hole succeeds");
+	check(bind_policy((void*)1,0,MPOL_DEFAULT,NULL,0,0)==-EINVAL,
+		"mbind rejects a non-page-aligned address even for a zero length");
+	check(bind_policy(p,0,6,&mask,64,0)==-EINVAL,
+		"mbind validates the mode before a zero length");
+	check(bind_policy(p,0,MPOL_BIND,(uint64_t*)1,64,0)==-EFAULT,
+		"mbind reads the mask before a zero length");
+	check(bind_policy((void*)(UINTPTR_MAX-PAGE_SIZE+1),PAGE_SIZE,MPOL_DEFAULT,NULL,0,0)<0,
+		"mbind rejects an overflowing range");
+	check(munmap(p,4*PAGE_SIZE)==0,"release the policy test range");
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
+static void test_residency(unsigned nodes){
+	uint64_t mask[4]={0};
+	unsigned char*p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	int nodes_seen[4]={-1,-1,-1,-1};
+	if(p==MAP_FAILED){
+		check(false,"map pages for residency tests");
+		return;
+	}
+	mask[0]=3;
+	if(nodes>1)check(bind_policy(p,4*PAGE_SIZE,MPOL_INTERLEAVE,mask,64,0)==0,
+		"bind a deterministic two-node interleave");
+	for(unsigned i=0;i<4;i++){
+		p[i*PAGE_SIZE]=1;
+		check(get_policy(&nodes_seen[i],mask,256,
+			(uintn_t)p+i*PAGE_SIZE,MPOL_F_ADDR|MPOL_F_NODE)==0,
+			"query the resident node of a populated page");
+	}
+	if(nodes>1){
+		check(nodes_seen[0]!=nodes_seen[1]&&nodes_seen[1]!=nodes_seen[2]&&
+			nodes_seen[2]!=nodes_seen[3],
+			"interleave selects nodes by page offset");
+		check((nodes_seen[0]==0&&nodes_seen[2]==0&&nodes_seen[1]==1&&nodes_seen[3]==1)||
+			(nodes_seen[0]==1&&nodes_seen[2]==1&&nodes_seen[1]==0&&nodes_seen[3]==0),
+			"interleave visits both nodes evenly");
+		unsigned char*relative=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		uint64_t relative_mask[4]={5,0,0,0};
+		int relative_nodes[4]={-1,-1,-1,-1};
+		if(relative==MAP_FAILED)check(false,"map a relative-mask range");
+		else{
+			check(bind_policy(relative,4*PAGE_SIZE,MPOL_INTERLEAVE|
+				MPOL_F_RELATIVE_NODES,relative_mask,64,0)==0,
+				"bind a non-contiguous relative node mask");
+			for(unsigned i=0;i<4;i++){
+				relative[i*PAGE_SIZE]=1;
+				check(get_policy(&relative_nodes[i],mask,256,
+					(uintn_t)relative+i*PAGE_SIZE,
+					MPOL_F_ADDR|MPOL_F_NODE)==0,
+					"query a page with a relative VMA policy");
+			}
+			check(relative_nodes[0]==0&&relative_nodes[2]==0&&
+				relative_nodes[1]==1&&relative_nodes[3]==1,
+				"relative masks fold onto the allowed node set");
+			munmap(relative,4*PAGE_SIZE);
+		}
+	}else for(unsigned i=0;i<4;i++)check(nodes_seen[i]==0,"a UMA page is on node zero");
+	void*moved=mremap(p,4*PAGE_SIZE,8*PAGE_SIZE,MREMAP_MAYMOVE);
+	if(moved==MAP_FAILED)check(false,"remap a policy-bearing VMA");
+	else{
+		mask[0]=1;
+		check(bind_policy(moved,4*PAGE_SIZE,MPOL_PREFERRED,mask,64,0)==0,
+			"replacement policy on a remapped VMA");
+		int value=-1;
+		check(get_policy(&value,mask,256,(uintn_t)moved,MPOL_F_ADDR)==0&&
+			value==MPOL_PREFERRED,
+			"mremap preserves VMA policy metadata");
+		munmap(moved,8*PAGE_SIZE);
+	}
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
+static int opposite_node(unsigned node){
+	return node?0:1;
+}
+
+static void test_move_pages(unsigned nodes){
+	uint64_t mask[4]={0};
+	unsigned char*p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	void*addresses[4];
+	int target[4],status[4]={0};
+	if(p==MAP_FAILED||nodes<2){
+		check(p!=MAP_FAILED,"map pages for move_pages tests");
+		if(p!=MAP_FAILED)munmap(p,4*PAGE_SIZE);
+		return;
+	}
+	for(unsigned i=0;i<4;i++){
+		p[i*PAGE_SIZE]=(unsigned char)(0x40+i);
+		addresses[i]=p+i*PAGE_SIZE;
+	}
+	check(move_pages(addresses,4,NULL,status,0)==0,
+		"move_pages reports resident nodes without moving");
+	for(unsigned i=0;i<4;i++)check(status[i]>=0,"each resident page has a node");
+	for(unsigned i=0;i<4;i++)target[i]=opposite_node((unsigned)status[i]);
+	check(move_pages(addresses,4,target,status,MPOL_MF_MOVE)==0,
+		"move_pages migrates private resident pages");
+	for(unsigned i=0;i<4;i++)check(status[i]==target[i],"each moved page reports its target");
+	for(unsigned i=0;i<4;i++)check(p[i*PAGE_SIZE]==(unsigned char)(0x40+i),
+		"migration preserves page contents");
+	memset(status,0,sizeof(status));
+	check(move_pages(addresses,4,NULL,status,0)==0,
+		"move_pages queries the nodes after migration");
+	for(unsigned i=0;i<4;i++)check(status[i]==target[i],"residency reflects migrated pages");
+
+	addresses[2]=(void*)(UL(1)<<40);
+	for(unsigned i=0;i<4;i++)target[i]=opposite_node((unsigned)status[i]);
+	check(move_pages(addresses,4,target,status,MPOL_MF_MOVE)==0,
+		"an unmapped page is a per-page status rather than a fatal error");
+	check(status[2]==-ENOENT,"the unmapped page reports ENOENT");
+
+	mask[0]=UL(1)<<target[0];
+	check(bind_policy(p,4*PAGE_SIZE,MPOL_BIND,mask,64,MPOL_MF_MOVE|MPOL_MF_STRICT)==0,
+		"mbind MOVE migrates the range to its new policy");
+	for(unsigned i=0;i<4;i++){
+		int node=-1;
+		check(get_policy(&node,mask,256,(uintn_t)p+i*PAGE_SIZE,
+			MPOL_F_ADDR|MPOL_F_NODE)==0&&node==target[0],
+			"mbind MOVE leaves every page on the bound node");
+		check(p[i*PAGE_SIZE]==(unsigned char)(0x40+i),
+			"mbind MOVE preserves page contents");
+	}
+	check(munmap(p,4*PAGE_SIZE)==0,"release the move_pages range");
+	set_policy(MPOL_DEFAULT,NULL,0);
+}
+
+static void test_cow_migration(unsigned nodes){
+	unsigned char*p;
+	int node=-1,target;
+	pid_t child;
+	int status=0;
+	if(nodes<2)return;
+	p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(nodes<2)return;
+	if(p==MAP_FAILED){
+		check(false,"map a COW page for migration");
+		return;
+	}
+	*p=0x5a;
+	check(get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE)==0&&node>=0,
+		"query the node of a private page before fork");
+	child=fork();
+	if(child==0){
+		*p=0xa5;
+		_exit(*p==0xa5?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a forked writer creates and releases its COW copy");
+	target=opposite_node((unsigned)node);
+	void*page=p;
+	int target_node=target,move_status=0;
+	check(move_pages(&page,1,&target_node,&move_status,MPOL_MF_MOVE)==0,
+		"a private COW page remains migratable after its sharer exits");
+	check(*p==0x5a,"COW migration preserves the surviving parent contents");
+	*p=0x3c;
+	check(*p==0x3c,"the migrated COW mapping still accepts writes");
+	munmap(p,PAGE_SIZE);
+}
+
+static void test_shared_migration(unsigned nodes){
+	int ready[2],go[2];
+	unsigned char*p;
+	int node=-1,target,move_status=0;
+	void*page;
+	pid_t child;
+	int status=0;
+	if(nodes<2)return;
+	p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(p==MAP_FAILED||pipe(ready)||pipe(go)){
+		check(false,"map and synchronize a shared migration page");
+		if(p!=MAP_FAILED)munmap(p,PAGE_SIZE);
+		return;
+	}
+	*p=0x75;
+	check(get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE)==0&&node>=0,
+		"query the node of a shared page");
+	child=fork();
+	if(child==0){
+		close(ready[0]);
+		close(go[1]);
+		char byte=0;
+		if(write(ready[1],&byte,1)!=1)_exit(2);
+		if(read(go[0],&byte,1)!=1)_exit(3);
+		_exit(*p==0x75?0:4);
+	}
+	close(ready[1]);
+	close(go[0]);
+	check(child>0,"fork a second mapper of the shared page");
+	char byte=0;
+	if(child>0&&read(ready[0],&byte,1)==1){
+		target=opposite_node((unsigned)node);
+		page=p;
+		check(move_pages(&page,1,&target,&move_status,MPOL_MF_MOVE_ALL)==0,
+			"move_pages MOVE_ALL migrates every shared alias");
+		check(move_status==target,"the shared page reports its new node");
+		byte=1;
+		write(go[1],&byte,1);
+	}
+	close(ready[0]);
+	close(go[1]);
+	if(child>0)waitpid(child,&status,0);
+	check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"the second mapper sees valid data after the shared move");
+	munmap(p,PAGE_SIZE);
+}
+
+static void test_migrate_pages_syscall(unsigned nodes){
+	uint64_t old[4]={0},new[4]={0};
+	unsigned char*p;
+	int node=-1,target;
+	if(nodes<2)return;
+	p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(p==MAP_FAILED){
+		check(false,"map a page for migrate_pages");
+		return;
+	}
+	*p=0x6d;
+	if(get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE)||node<0){
+		check(false,"query a page before migrate_pages");
+		goto done;
+	}
+	target=opposite_node((unsigned)node);
+	old[0]=UL(1)<<node;
+	new[0]=UL(1)<<target;
+	check(migrate_pages(old,new)>=0,"migrate_pages maps one source set to one target set");
+	check(get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE)==0&&node==target,
+		"migrate_pages moved pages from the old node set");
+	check(*p==0x6d,"migrate_pages preserves page contents");
+	done:
+	munmap(p,PAGE_SIZE);
+}
+
+static void test_auxv(void){
+	const unsigned char*random=(const unsigned char*)getauxval(AT_RANDOM);
+	bool nonzero=false;
+	for(unsigned i=0;random&&i<16;i++)nonzero|=random[i]!=0;
+	check(random&&nonzero,"exec supplies AT_RANDOM bytes to libc");
+}
+
+void test_numa(void){
+	test_auxv();
+	uint64_t mask[4]={0};
+	unsigned nodes;
+	printf("ktest: numa\n");
+	nodes=allowed_nodes(mask);
+	if(!nodes){
+		check(false,"read the effective memory-node mask");
+		return;
+	}
+	test_masks();
+	test_modes();
+	test_views(nodes);
+	test_affinity(nodes);
+	test_lifetime();
+	test_vma();
+	test_residency(nodes);
+	test_move_pages(nodes);
+	test_cow_migration(nodes);
+	test_shared_migration(nodes);
+	test_migrate_pages_syscall(nodes);
+}
