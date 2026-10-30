@@ -421,8 +421,10 @@ static int app_child(int sync_fd,int ready_fd){
 		!(current=ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL))||
 		strcmp(current,"app/editor"))return 2;
 	ipcbus_value_free(info);info=NULL;
-	if(!ns_int(bus,NULL,"/user-only",41)||!ns_int(bus,NULL,"/system-only",42)||
-		!ns_int(bus,NULL,"/app-only",43))return 3;
+	if(!ns_int(bus,NULL,"/user-only",41))return 31;
+	if(!ns_int(bus,"","/user-only",41))return 34;
+	if(!ns_int(bus,NULL,"/system-only",42))return 32;
+	if(!ns_int(bus,NULL,"/app-only",43))return 33;
 	if(conf_set_ns(bus,NULL,"/written",ipcbus_value_int(44))<0||
 		!ns_int(bus,NULL,"/written",44))return 4;
 	if(conf_get_ns(bus,"app/other","/app-only",&v)>=0||errno!=EACCES)return 5;
@@ -571,6 +573,12 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_namespace_create(bus,"user/2001",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_set_ns(bus,"user/2001","/user-only",ipcbus_value_int(41))==0,
 		"system defaults and per-user data are separate layers");
+	ipcbus_value*legacy=NULL;
+	int64_t legacy_value=0;
+	check(conf_get(bus,"/system-only",&legacy)==0&&
+		ipcbus_value_as_int(legacy,&legacy_value)&&legacy_value==42,
+		"legacy calls keep selecting the system namespace");
+	ipcbus_value_free(legacy);legacy=NULL;
 	check(conf_namespace_create(bus,"app/editor",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
 		conf_namespace_create(bus,"app/other",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
 		conf_set_ns(bus,"app/editor","/app-only",ipcbus_value_int(43))==0,
