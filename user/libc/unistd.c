@@ -137,6 +137,8 @@
 #define SYS_clone     220
 #define SYS_execve    221
 #define SYS_wait4     260
+#define SYS_unshare   97
+#define SYS_setns     268
 #if WORD_SIZE==4
 #define SYS_perf_event_open 364
 #else
@@ -645,4 +647,12 @@ int sethostname(const char*name,size_t len){
 
 int setdomainname(const char*name,size_t len){
 	return (int)sysret(syscall(SYS_setdomainname,(uintn_t)name,(uintn_t)len));
+}
+
+int unshare(int flags){
+	return (int)sysret(syscall(SYS_unshare,(uintn_t)flags));
+}
+
+int setns(int fd,int nstype){
+	return (int)sysret(syscall(SYS_setns,(uintn_t)fd,(uintn_t)nstype));
 }

@@ -63,6 +63,8 @@ extern pid_t getpgid(pid_t pid);
 extern int setpgid(pid_t pid,pid_t pgid);
 extern pid_t getsid(pid_t pid);
 extern pid_t setsid(void);
+extern int unshare(int flags);
+extern int setns(int fd,int nstype);
 extern int gethostname(char*name,size_t len);
 extern int sethostname(const char*name,size_t len);
 extern int getdomainname(char*name,size_t len);

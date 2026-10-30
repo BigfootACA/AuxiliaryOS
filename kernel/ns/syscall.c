@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Linux namespace syscalls: unshare, setns and clone3.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/context.h>
+#include<kernel/mm/vma.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsproxy.h>
+#include<kernel/ns/nsfs.h>
+#include"../task/task.h"
+#undef TAG
+#define TAG "ns"
+
+static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*tsk=task_current();
+	nsproxy*proxy=NULL;
+	uint64_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
+		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET);
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!tsk||!tsk->mm)return -ESRCH;
+	if((r=ns_flags_supported(nsflags))!=0)return -r;
+	if((r=nsproxy_prepare(tsk->nsproxy,nsflags,&proxy))!=0)return -r;
+	if((r=task_nsproxy_install(tsk,proxy))!=0){
+		nsproxy_put(proxy);
+		return -r;
+	}
+	return 0;
+}
+
+static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*tsk=task_current();
+	nsproxy*proxy=NULL;
+	ns_common*ns;
+	file*fo;
+	const namespace_type*type;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!tsk||!tsk->mm)return -ESRCH;
+	if(!(fo=fd_get_inflight((int)fd)))return -EBADF;
+	if(!nsfs_file_is(fo)){
+		file_unref(fo);
+		return -EINVAL;
+	}
+	if(!(ns=nsfs_file_get_ns(fo))){
+		file_unref(fo);
+		return -EINVAL;
+	}
+	file_unref(fo);
+	type=ns->type;
+	if(!type||!type->enabled){
+		ns_put(ns);
+		return -EINVAL;
+	}
+	if(nstype&&nstype!=type->clone_flag){
+		ns_put(ns);
+		return -EINVAL;
+	}
+	if((r=nsproxy_replace(tsk->nsproxy,type->index,ns,&proxy))!=0){
+		ns_put(ns);
+		return -r;
+	}
+	ns_put(ns);
+	if((r=task_nsproxy_install(tsk,proxy))!=0){
+		nsproxy_put(proxy);
+		return -r;
+	}
+	return 0;
+}
+
+REGISTER_SYSCALL(unshare,SYS_unshare,"unshare",sys_unshare);
+REGISTER_SYSCALL(setns,SYS_setns,"setns",sys_setns);

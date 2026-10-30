@@ -108,6 +108,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_sync_file_range 84
 #define SYS_exit         93
 #define SYS_exit_group   94
+#define SYS_unshare      97
 #define SYS_set_tid_address 96
 #define SYS_futex        98
 #define SYS_nanosleep    101
@@ -202,6 +203,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_perf_event_open 241
 #define SYS_accept4      242
 #define SYS_wait4        260
+#define SYS_setns        268
 #define SYS_clock_adjtime 266
 #define SYS_getrandom     278
 #define SYS_membarrier    283

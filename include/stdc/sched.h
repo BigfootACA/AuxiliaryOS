@@ -4,6 +4,24 @@
 #include<stddef.h>
 #include<stdint.h>
 
+#define CLONE_NEWNS     0x00020000
+#define CLONE_NEWCGROUP 0x02000000
+#define CLONE_NEWUTS    0x04000000
+#define CLONE_NEWIPC    0x08000000
+#define CLONE_NEWUSER   0x10000000
+#define CLONE_NEWPID    0x20000000
+#define CLONE_NEWNET    0x40000000
+#define CLONE_NEWTIME   0x00000080
+
+#define CLONE_NEWNS     0x00020000
+#define CLONE_NEWCGROUP 0x02000000
+#define CLONE_NEWUTS    0x04000000
+#define CLONE_NEWIPC    0x08000000
+#define CLONE_NEWUSER   0x10000000
+#define CLONE_NEWPID    0x20000000
+#define CLONE_NEWNET    0x40000000
+#define CLONE_NEWTIME   0x00000080
+
 #define CPU_SETSIZE 1024
 #define __CPU_BITS (8*sizeof(unsigned long))
 
@@ -21,6 +39,10 @@ typedef struct cpu_set_t{
 
 #ifdef USER
 extern int sched_yield(void);
+extern int unshare(int flags);
+extern int setns(int fd,int nstype);
+extern int unshare(int flags);
+extern int setns(int fd,int nstype);
 extern int sched_setaffinity(int pid,size_t size,const cpu_set_t*set);
 extern int sched_getaffinity(int pid,size_t size,cpu_set_t*set);
 #endif
