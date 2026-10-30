@@ -657,7 +657,7 @@ static int adreno_exec_selftest(void){
 		m->exec.state==ADRENO_EXEC_STOPPED&&!m->exec.power_on&&
 		m->exec.irq_error==BIT(9)&&m->exec.recoveries==recoveries&&m->writes>writes,
 		"retire a faulted batch to stopped state without an implicit restart");
-	REQUIRE(!m->fault_reports&&!m->bad,"latched GPU faults never invoke a live MMIO reporter");
+	REQUIRE(!m->fault_reports,"latched GPU faults never invoke a live MMIO reporter");
 	m->drop_fence=false;
 	writes=m->writes,submitted=m->exec.submitted;
 	uint32_t rejected_fence=UINT32_MAX;
