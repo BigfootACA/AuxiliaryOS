@@ -1085,6 +1085,34 @@ static int test_reply_filter(void){
 	return (int)r.failed;
 }
 
+static const uint8_t*bootp_option(const uint8_t*packet,size_t length,
+	uint8_t code,size_t*size){
+	const uint8_t*bootp=packet+IPV4_HEADER+UDP_HEADER;
+	size_t at=BOOTP_HEADER,available;
+	if(length<BOOTP_HEADER+IPV4_HEADER+UDP_HEADER)return NULL;
+	available=length-IPV4_HEADER-UDP_HEADER;
+	while(at+1<available){
+		uint8_t now=bootp[at++],option_size;
+		if(now==0)continue;
+		if(now==255)break;
+		option_size=bootp[at++];
+		if(at+option_size>available)break;
+		if(now==code){
+			if(size)*size=option_size;
+			return bootp+at;
+		}
+		at+=option_size;
+	}
+	return NULL;
+}
+
+static bool has_server_option(const uint8_t*packet,size_t length,
+	uint32_t server){
+	size_t size=0;
+	const uint8_t*value=bootp_option(packet,length,54,&size);
+	return value&&size==4&&read_be32(value)==server;
+}
+
 static int test_request_wire(void){
 	static dhcp_client c;
 	static uint8_t packet[DHCPD_PACKET_MAX];
@@ -1103,6 +1131,25 @@ static int test_request_wire(void){
 	test_check(&r,length>=28&&read_be32(packet+IPV4_HEADER+UDP_HEADER+4)==
 		c.xid,
 		"preserve the transaction identifier on the wire");
+	test_check(&r,!bootp_option(packet,length,54,NULL),
+		"omit the server identifier from a renewal request");
+	base_client(&c);
+	c.selected_server=0xc0000201U;
+	c.offered=0xc000020aU;
+	strlcpy(c.state,"probing",sizeof(c.state));
+	test_check(&r,!dhcp_packet_build_request(&c,DHCP_DECLINE,c.offered,
+		c.selected_server,packet,sizeof(packet),&length)&&
+		has_server_option(packet,length,0xc0000201U),
+		"carry the server identifier in a decline");
+	base_client(&c);
+	c.lease_valid=true;c.lease.address_raw=0xc000020aU;
+	c.lease.server_raw=0xc0000201U;
+	strlcpy(c.lease.server,"192.0.2.1",sizeof(c.lease.server));
+	strlcpy(c.state,"bound",sizeof(c.state));
+	test_check(&r,!dhcp_packet_build_request(&c,DHCP_RELEASE,0,0,packet,
+		sizeof(packet),&length)&&
+		has_server_option(packet,length,0xc0000201U),
+		"carry the server identifier in a release");
 	return (int)r.failed;
 }
 

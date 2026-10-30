@@ -66,6 +66,8 @@ int dhcp_packet_build_request(dhcp_client*c,uint32_t type,uint32_t requested,
 	if(capacity<IPV4_HEADER+UDP_HEADER+BOOTP_HEADER+64||
 	   c->hardware_len!=6)return ENOSPC;
 	memset(buffer,0,IPV4_HEADER+UDP_HEADER+BOOTP_HEADER);
+	if(!server&&c->lease_valid)server=c->lease.server_raw;
+	if(!server)server=c->selected_server;
 	if((renew||rebind||type==DHCP_RELEASE)&&c->lease_valid){
 		source=c->lease.address_raw;
 		if((renew||type==DHCP_RELEASE)&&c->lease.server[0]){
@@ -92,11 +94,13 @@ int dhcp_packet_build_request(dhcp_client*c,uint32_t type,uint32_t requested,
 		write_be32(value,requested);
 		if((r=append_option(bootp,bootp_capacity,&at,50,value,
 			sizeof(value))))return r;
-		if(server&&type==DHCP_REQUEST){
-			write_be32(value,server);
-			if((r=append_option(bootp,bootp_capacity,&at,54,value,
-				sizeof(value))))return r;
-		}
+	}
+	if(server&&(type==DHCP_DECLINE||type==DHCP_RELEASE||
+	   (type==DHCP_REQUEST&&!source))){
+		uint8_t value[4];
+		write_be32(value,server);
+		if((r=append_option(bootp,bootp_capacity,&at,54,value,
+			sizeof(value))))return r;
 	}
 	if(at>=bootp_capacity)return ENOSPC;
 	bootp[at++]=255;
