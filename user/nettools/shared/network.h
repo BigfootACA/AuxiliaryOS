@@ -52,6 +52,8 @@ extern int net_json_int(const cJSON*object,const char*key,int fallback,
 extern int64_t net_json_i64(const cJSON*object,const char*key,
 	int64_t fallback,int64_t min,int64_t max);
 extern bool net_json_bool(const cJSON*object,const char*key,bool fallback);
+extern bool net_ipv4_unicast(uint32_t address);
+extern bool net_ipv4_usable(uint32_t address,unsigned prefix);
 extern cJSON*net_json_load(const char*text,size_t length);
 extern char*net_json_print(const cJSON*value,size_t*length);
 extern int net_bus_call(int bus,const char*path,const char*name,

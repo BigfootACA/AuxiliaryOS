@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
 #include<math.h>
+#include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -18,6 +19,22 @@ const char*net_error_name(int error){
 	if(error>=0&&(size_t)error<ARRAY_SIZE(error_names)&&error_names[error])
 		return error_names[error];
 	return "Failed";
+}
+
+bool net_ipv4_unicast(uint32_t address){
+	return address&&address!=UINT32_MAX&&(address>>24)!=0&&
+		(address>>24)!=127&&(address>>28)<0xeU;
+}
+
+bool net_ipv4_usable(uint32_t address,unsigned prefix){
+	uint32_t mask,network,broadcast;
+	if(prefix<1||prefix>32||!net_ipv4_unicast(address))return false;
+	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
+	network=address&mask;
+	broadcast=network|~mask;
+	/* RFC 3021 point-to-point prefixes use both host addresses. */
+	if(prefix>=31)return true;
+	return address!=network&&address!=broadcast;
 }
 
 int net_parse_hardware(const char*text,uint8_t*mac,size_t capacity){

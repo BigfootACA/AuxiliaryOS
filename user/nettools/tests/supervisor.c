@@ -113,6 +113,40 @@ static int test_event_generation(void){
 
 static int test_lease_validation(void){
 	static netd n;
+	static const char*const invalid[]={
+		"{\"address\":\"127.0.0.1\",\"prefix\":24}",
+		"{\"address\":\"224.0.0.1\",\"prefix\":24}",
+		"{\"address\":\"240.0.0.1\",\"prefix\":24}",
+		"{\"address\":\"192.0.2.0\",\"prefix\":24}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":0}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,\"server\":\"bad\"}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routers\":[\"192.0.2.1\",\"bad\"]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,\"routers\":\"192.0.2.1\"}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,\"dns\":[\"224.0.0.1\"]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"192.0.2.1/24\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"192.0.2.0/24\","
+		"\"gateway\":\"224.0.0.1\"}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"192.0.2.0/24\",\"gateway\":4}]}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":24,"
+		"\"routes\":[{\"destination\":\"default\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+	};
+	static const char*const valid[]={
+		"{\"address\":\"192.0.2.10\",\"prefix\":24}",
+		"{\"address\":\"192.0.2.0\",\"prefix\":31}",
+		"{\"address\":\"192.0.2.10\",\"prefix\":32,"
+		"\"server\":\"192.0.2.1\",\"routers\":[\"192.0.2.1\"],"
+		"\"dns\":[\"192.0.2.2\"],\"ntp\":[\"192.0.2.3\"],"
+		"\"routes\":[{\"destination\":\"198.51.100.0/24\","
+		"\"gateway\":\"192.0.2.1\"},"
+		"{\"destination\":\"0.0.0.0/0\","
+		"\"gateway\":\"192.0.2.1\"}]}",
+	};
 	struct test_result r={0};
 	cJSON*lease,*network;
 	init_netd(&n);
@@ -143,6 +177,18 @@ static int test_lease_validation(void){
 	cJSON_DeleteItemFromObject(lease,"prefix");
 	test_check(&r,!netd_lease_valid(lease),"reject a lease without a prefix");
 	cJSON_AddNumberToObject(lease,"prefix",24);
+	for(size_t i=0;i<ARRAY_SIZE(invalid);i++){
+		cJSON*parsed=cJSON_Parse(invalid[i]);
+		test_check(&r,!parsed||!netd_lease_valid(parsed),
+			"reject malformed lease addresses, servers and routes");
+		cJSON_Delete(parsed);
+	}
+	for(size_t i=0;i<ARRAY_SIZE(valid);i++){
+		cJSON*parsed=cJSON_Parse(valid[i]);
+		test_check(&r,parsed&&netd_lease_valid(parsed),
+			"accept validated lease addresses, servers and routes");
+		cJSON_Delete(parsed);
+	}
 	cJSON_ReplaceItemInObject(n.profiles[0].value,"network",
 		cJSON_Parse("{\"dhcp\":false}"));
 	test_check(&r,!netd_connection_dhcp(&n,&n.connections[0]),

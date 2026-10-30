@@ -23,13 +23,81 @@ bool netd_connection_dhcp(netd*n,netd_connection*connection){
 	return network&&net_json_bool(network,"dhcp",false);
 }
 
-bool netd_lease_valid(const cJSON*lease){
+static bool lease_v4(const char*text,uint32_t*out){
 	struct in_addr address;
-	const char*text;
-	if(!cJSON_IsObject(lease))return false;
-	text=net_json_string(lease,"address",NULL);
 	if(!text||inet_pton(AF_INET,text,&address)!=1)return false;
-	return net_json_i64(lease,"prefix",-1,0,32)>=0;
+	if(!net_ipv4_unicast(ntohl(address.s_addr)))return false;
+	if(out)*out=ntohl(address.s_addr);
+	return true;
+}
+
+static bool lease_route_destination(const char*text){
+	struct in_addr address;
+	char buffer[INET_ADDRSTRLEN];
+	const char*slash;
+	char*end;
+	size_t length;
+	unsigned long prefix;
+	uint32_t host,mask;
+	if(!text)return false;
+	slash=strchr(text,'/');
+	if(!slash||!slash[1])return false;
+	length=(size_t)(slash-text);
+	if(!length||length>=sizeof(buffer))return false;
+	memcpy(buffer,text,length);
+	buffer[length]=0;
+	prefix=strtoul(slash+1,&end,10);
+	if(*end||prefix>32)return false;
+	if(inet_pton(AF_INET,buffer,&address)!=1)return false;
+	host=ntohl(address.s_addr);
+	if(!prefix)return !host;
+	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
+	if((host&mask)!=host||!net_ipv4_unicast(host))return false;
+	return true;
+}
+
+static bool lease_list(const cJSON*array){
+	if(!array)return true;
+	if(!cJSON_IsArray(array))return false;
+	for(const cJSON*item=array->child;item;item=item->next)
+		if(!cJSON_IsString(item)||!lease_v4(item->valuestring,NULL))
+			return false;
+	return true;
+}
+
+static bool lease_routes(const cJSON*array){
+	if(!array)return true;
+	if(!cJSON_IsArray(array))return false;
+	for(const cJSON*item=array->child;item;item=item->next){
+		const cJSON*gateway;
+		if(!cJSON_IsObject(item)||!lease_route_destination(
+		   net_json_string(item,"destination",NULL)))return false;
+		gateway=cJSON_GetObjectItemCaseSensitive(item,"gateway");
+		if(gateway&&(!cJSON_IsString(gateway)||
+		   !lease_v4(gateway->valuestring,NULL)))return false;
+	}
+	return true;
+}
+
+bool netd_lease_valid(const cJSON*lease){
+	const cJSON*server;
+	const char*address;
+	uint32_t raw;
+	int prefix;
+	if(!cJSON_IsObject(lease))return false;
+	address=net_json_string(lease,"address",NULL);
+	if(!lease_v4(address,&raw))return false;
+	prefix=net_json_int(lease,"prefix",-1,1,32);
+	if(prefix<0||!net_ipv4_usable(raw,(unsigned)prefix))return false;
+	server=cJSON_GetObjectItemCaseSensitive(lease,"server");
+	if(server&&(!cJSON_IsString(server)||
+	   !lease_v4(server->valuestring,NULL)))return false;
+	if(!lease_list(cJSON_GetObjectItemCaseSensitive(lease,"routers"))||
+	   !lease_list(cJSON_GetObjectItemCaseSensitive(lease,"dns"))||
+	   !lease_list(cJSON_GetObjectItemCaseSensitive(lease,"ntp"))||
+	   !lease_routes(cJSON_GetObjectItemCaseSensitive(lease,"routes")))
+		return false;
+	return true;
 }
 
 static int child_reply(ipcbus_call*call,const cJSON*value){

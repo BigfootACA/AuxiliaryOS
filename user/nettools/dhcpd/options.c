@@ -49,18 +49,11 @@ static bool has_option(const dhcp_packet*packet,uint8_t code){
 }
 
 bool dhcp_address_unicast(uint32_t address){
-	return address!=0&&address!=UINT32_MAX&&(address>>24)!=0&&
-		(address>>24)!=127&&(address>>28)<0xeU;
+	return net_ipv4_unicast(address);
 }
 
 bool dhcp_address_usable(uint32_t address,unsigned prefix){
-	uint32_t mask,network,broadcast;
-	if(prefix<1||prefix>32||!dhcp_address_unicast(address))return false;
-	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
-	network=address&mask;
-	broadcast=network|~mask;
-	if(prefix==31)return true;
-	return address!=network&&(prefix==32||address!=broadcast);
+	return net_ipv4_usable(address,prefix);
 }
 
 static void format_v4(uint32_t address,char*out,size_t size){
