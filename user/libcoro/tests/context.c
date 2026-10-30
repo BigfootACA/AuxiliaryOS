@@ -17,6 +17,7 @@ static unsigned child_fp;
 static coro_frame error_caller,error_child;
 extern int coro_register_test(coro_context*from,coro_context*to);
 extern int coro_altstack_test(void);
+extern int coro_scheduler_test(void);
 
 static unsigned fp_get(void){
 	unsigned value;
@@ -107,6 +108,7 @@ int main(int argc,char**argv){
 	__coro_stack_destroy(&stack);
 	if(stack.mapping||stack.length)failed=1;
 	failed|=coro_altstack_test();
+	failed|=coro_scheduler_test();
 	printf("coro context: %s (%u switches)\n",failed?"FAIL":"PASS",switches);
 	return failed;
 }
