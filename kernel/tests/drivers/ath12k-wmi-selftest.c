@@ -13,6 +13,7 @@
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
 #include"../../drivers/net/wireless/ath/ath12k/radio.h"
 #include<kernel/net/cfg80211.h>
+#include"../../network/mac80211/ieee80211_i.h"
 
 static uint32_t word(const void*buffer,size_t offset){
 	uint32_t value;
@@ -447,30 +448,64 @@ static int wmi_selftest(void){
 	check(word(control.data,0)==0x6001&&word(control.data,4)==((97U<<16)|16));
 	check(word(control.data,8)==3&&!memcmp(control.data+12,peer_addr,6));
 	check(word(control.data,24)==((18U<<16)|8)&&word(control.data,28)==((0x3d5U<<16)|4));
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,peer_ies,sizeof(peer_ies),false));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,peer_ies,sizeof(peer_ies),false,false));
 	check(word(control.data,4)==((101U<<16)|244)&&word(control.data,16)==3);
 	check(word(control.data,24)==42&&word(control.data,28)==1&&word(control.data,56)==1);
 	check(word(control.data,76)==8&&word(control.data,252)==((17U<<16)|8));
 	check(!memcmp(control.data+256,(uint8_t[]){12,18,24,36,48,72,96,108},8));
 	check(control.length==304&&word(control.data,268)==((102U<<16)|16));
 	uint8_t secure_ies[]={1,1,0x8c,48,2,1,0};
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),false));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),false,false));
 	check(word(control.data,28)==4&&word(control.data,32)==0x11);
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x1431,5180,secure_ies,sizeof(secure_ies),false));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x1431,5180,secure_ies,sizeof(secure_ies),false,false));
 	check(word(control.data,32)==0x1431&&word(control.data,28)==4);
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),true));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),true,false));
 	check(word(control.data,28)==(4|BIT(27))&&!word(control.data,80));
 	uint8_t wpa_ies[]={1,1,0x8c,221,4,0,0x50,0xf2,1};
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,wpa_ies,sizeof(wpa_ies),false));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,wpa_ies,sizeof(wpa_ies),false,false));
 	check(word(control.data,28)==20);
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,0,0,5180,peer_ies,sizeof(peer_ies),false)==EINVAL);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,0,0,5180,peer_ies,sizeof(peer_ies),false,false)==EINVAL);
 	peer_ies[2]=0x82;
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies),false)==ENOTSUP);
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3,false)==EBADMSG);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies),false,false)==ENOTSUP);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3,false,false)==EBADMSG);
 	uint8_t mixed_ies[]={1,8,0x82,0x84,0x8b,0x96,12,18,24,36,50,4,48,72,96,108};
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,2412,mixed_ies,sizeof(mixed_ies),false));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,2412,mixed_ies,sizeof(mixed_ies),false,false));
 	check(word(control.data,64)==1&&word(control.data,76)==8);
 	check(!memcmp(control.data+256,(uint8_t[]){2,4,11,22,12,24,48,108},8));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x1431,2412,secure_ies,sizeof(secure_ies),true,true));
+	check(word(control.data,28)==(6|BIT(27))&&word(control.data,32)==0x1431);
+	struct ieee80211_tx_queue_params edca[IEEE80211_NUM_ACS]={
+		[IEEE80211_AC_BE]={.cw_min=15,.cw_max=1023,.aifs=3},
+		[IEEE80211_AC_BK]={.cw_min=15,.cw_max=1023,.aifs=7},
+		[IEEE80211_AC_VI]={.cw_min=7,.cw_max=15,.aifs=2,.txop=94},
+		[IEEE80211_AC_VO]={.cw_min=3,.cw_max=7,.aifs=2,.txop=47,.acm=true}};
+	check(!ath12k_wmi_wmm(&control,3,edca)&&control.length==128);
+	check(word(control.data,0)==0x500d&&word(control.data,4)==((199U<<16)|120));
+	check(word(control.data,8)==3&&word(control.data,12)==((199U<<16)|24));
+	check(word(control.data,16)==15&&word(control.data,20)==1023&&word(control.data,24)==3);
+	check(word(control.data,52)==7&&word(control.data,80)==2&&word(control.data,84)==94);
+	check(word(control.data,100)==3&&word(control.data,104)==7&&word(control.data,112)==47);
+	check(word(control.data,116)==1&&!word(control.data,120)&&!word(control.data,124));
+	edca[IEEE80211_AC_BE].cw_max=7;
+	check(ath12k_wmi_wmm(&control,3,edca)==EINVAL);
+	uint8_t wmm_ies[]={221,24,0,0x50,0xf2,2,1,1,0,0,
+		3,0xa4,0,0,0x27,0xa4,0,0,0x42,0x43,94,0,0x62,0x32,47,0};
+	check(ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca));
+	check(edca[IEEE80211_AC_BE].cw_min==15&&edca[IEEE80211_AC_BK].aifs==7);
+	check(edca[IEEE80211_AC_VI].txop==94&&edca[IEEE80211_AC_VO].cw_max==7);
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),false,
+		ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca)));
+	check(word(control.data,28)==6);
+	uint8_t wmm_combined[35]={221,7,0,0x50,0xf2,2,0,1,0};
+	memcpy(wmm_combined+9,wmm_ies,sizeof(wmm_ies));
+	check(ieee80211_wmm_params(wmm_combined,sizeof(wmm_combined),edca));
+	check(!ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies)-1,edca));
+	wmm_ies[7]=2;
+	check(!ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca));
+	wmm_ies[7]=1,wmm_ies[14]=3;
+	check(!ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca));
+	wmm_ies[14]=0x27,wmm_ies[11]=0x34;
+	check(!ieee80211_wmm_params(wmm_ies,sizeof(wmm_ies),edca));
 	check(!ath12k_wmi_command(&control,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&echo_cookie,1)&&control.length==12);
 	check(word(control.data,0)==0x1d001&&word(control.data,4)==0x00950004&&word(control.data,8)==0x210400);
 	{

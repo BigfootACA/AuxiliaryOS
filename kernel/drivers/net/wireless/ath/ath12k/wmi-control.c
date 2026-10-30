@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<string.h>
 #include<endian.h>
+#include<kernel/net/mac80211.h>
 #include"wmi-control.h"
 
 static uint32_t get32(const void*data){
@@ -132,7 +133,7 @@ int ath12k_wmi_peer_create(struct ath12k_wmi_command*c,unsigned vdev,const uint8
 }
 
 int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
-	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf){
+	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf,bool qos){
 	static const uint8_t supported[]={2,4,11,22,12,18,24,36,48,72,96,108};
 	uint32_t words[61]={0},vht[4]={0};
 	uint8_t rates[12]={0};
@@ -158,6 +159,7 @@ int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
 	if(!count)return ENOTSUP;
 	if(flags&BIT(2))flags&=~BIT(0);
 	if(pmf)flags|=BIT(27);
+	if(qos)flags|=BIT(1);
 	words[2]=vdev,words[3]=1,words[4]=aid,words[5]=flags;
 	words[6]=caps,words[7]=10,words[12]=1,words[14]=frequency<2500?1:0,words[17]=count;
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_PEER_ASSOC,ATH12K_WMI_TAG_PEER_ASSOC,words,ARRAY_SIZE(words))))return r;
@@ -168,6 +170,20 @@ int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
 	/* Legacy association has no HE, MLO, partner-link or EHT rates. */
 	for(unsigned i=0;i<4;i++)if((r=append(c,ATH12K_WMI_ARRAY_STRUCT,NULL,0)))return r;
 	return 0;
+}
+
+int ath12k_wmi_wmm(struct ath12k_wmi_command*c,unsigned vdev,const struct ieee80211_tx_queue_params*params){
+	uint32_t words[30]={vdev};
+	if(!c||!params||vdev>255)return EINVAL;
+	for(unsigned i=0;i<IEEE80211_NUM_ACS;i++){
+		unsigned queue=i<2?i+2:3-i,at=1+i*7;
+		const struct ieee80211_tx_queue_params*p=&params[queue];
+		if(p->aifs<2||p->aifs>15||!p->cw_min||p->cw_min>p->cw_max)return EINVAL;
+		words[at]=(ATH12K_WMI_TAG_VDEV_WMM<<16)|24;
+		words[at+1]=p->cw_min,words[at+2]=p->cw_max,words[at+3]=p->aifs;
+		words[at+4]=p->txop,words[at+5]=p->acm;
+	}
+	return ath12k_wmi_command(c,ATH12K_WMI_VDEV_WMM,ATH12K_WMI_TAG_VDEV_WMM,words,ARRAY_SIZE(words));
 }
 
 static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7],bool scan){

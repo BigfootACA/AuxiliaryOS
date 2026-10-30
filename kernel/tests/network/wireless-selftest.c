@@ -12,6 +12,18 @@ static unsigned prepared,detached;
 static uint16_t assoc_capability;
 static bool fail_prepare,fail_assoc;
 static unsigned country_requests,indoor_requests;
+static unsigned wmm_configured;
+static bool assoc_wme;
+
+static int conf_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,
+	const struct ieee80211_tx_queue_params params[IEEE80211_NUM_ACS]){
+	(void)hw;(void)vif;
+	if(params[IEEE80211_AC_BE].cw_min!=15||params[IEEE80211_AC_BE].cw_max!=1023||
+		params[IEEE80211_AC_BK].aifs!=7||params[IEEE80211_AC_VI].txop!=94||
+		params[IEEE80211_AC_VO].txop!=47)return EINVAL;
+	wmm_configured++;
+	return 0;
+}
 
 static int indoor_request(struct ieee80211_hw*hw,bool indoor){
 	(void)hw;(void)indoor;
@@ -35,7 +47,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	(void)hw;
 	if(!vif->assoc)detached++;
-	else assoc_capability=vif->assoc_capability;
+	else assoc_capability=vif->assoc_capability,assoc_wme=vif->wme;
 	return vif->assoc&&fail_assoc?EIO:0;
 }
 #define CHECK(_expr) do{checks++;if(!(_expr)){log_error("wireless check line %u: %s",__LINE__,#_expr);failures++;goto out;}}while(0)
@@ -396,6 +408,7 @@ static int wireless_selftest(void){
 	CHECK((hw=mac80211_hwsim_create(addr)));
 	struct ieee80211_local*local=hw_to_local(hw);
 	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed,ops.set_country=country_request;
+	ops.conf_tx=conf_tx;
 	ops.set_indoor=indoor_request;
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	local->ops=&ops;
@@ -437,6 +450,7 @@ static int wireless_selftest(void){
 	CHECK(!wireless_event(bus,"Authenticate",0));
 	CHECK(!wireless_event(bus,"Associate",0));
 	CHECK(assoc_capability==0x0421&&local->vif.assoc_capability==0x0421);
+	CHECK(!assoc_wme&&!wmm_configured&&!peer->wmm_requested);
 	CHECK(d->bss.capability!=assoc_capability);
 	CHECK(__atomic_load_n(&peer->auths,__ATOMIC_RELAXED)==1&&__atomic_load_n(&peer->assocs,__ATOMIC_RELAXED)==1);
 	CHECK(!net_packet_handler_register(&handler));
@@ -461,6 +475,22 @@ static int wireless_selftest(void){
 	CHECK(!unprotected_receive_test(hw,bus));
 	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(bus,"Disconnected",3));
+	peer->wmm=true;
+	CHECK(!wireless_call(bus,d->path,"Scan",NULL));
+	CHECK(!wireless_event(bus,"ScanDone",0));
+	wireless_bss_args(&w,peer->addr);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"Associate",0));
+	CHECK(peer->wmm_requested&&assoc_wme&&wmm_configured==1);
+	CHECK(local->vif.wme&&local->vif.tx_conf[IEEE80211_AC_VI].cw_min==7);
+	unsigned received=rx.count;
+	packet[13]=0xb5;
+	CHECK(!netdev_xmit(d->netdev,packet,sizeof(packet)));
+	CHECK(!wait_for_completion_timeout(&rx.done,1000)&&rx.count==received+1&&!rx.bad);
+	rx.count=received;
+	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
+	CHECK(!wireless_event(bus,"Disconnected",3));
+	CHECK(!local->vif.wme);
 	__atomic_store_n(&peer->reject_auth,true,__ATOMIC_RELAXED);
 	wireless_bss_args(&w,peer->addr);
 	CHECK(!wireless_call(bus,d->path,"Authenticate",&w));

@@ -2,6 +2,7 @@
 #ifndef ATH12K_WMI_CONTROL_H
 #define ATH12K_WMI_CONTROL_H
 #include"wmi.h"
+struct ieee80211_tx_queue_params;
 
 enum ath12k_wmi_command_id{
 	ATH12K_WMI_SCAN=0x3001,ATH12K_WMI_SCAN_STOP,ATH12K_WMI_SCAN_CHANNELS,
@@ -10,6 +11,7 @@ enum ath12k_wmi_command_id{
 	ATH12K_WMI_VDEV_START,ATH12K_WMI_VDEV_RESTART,ATH12K_WMI_VDEV_UP,
 	ATH12K_WMI_VDEV_STOP,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_VDEV_PARAM,
 	ATH12K_WMI_VDEV_KEY,
+	ATH12K_WMI_VDEV_WMM=0x500d,
 	ATH12K_WMI_PEER_CREATE=0x6001,ATH12K_WMI_PEER_DELETE,
 	ATH12K_WMI_PEER_FLUSH,ATH12K_WMI_PEER_PARAM,ATH12K_WMI_PEER_ASSOC,
 	ATH12K_WMI_PEER_REORDER=0x6013,
@@ -32,6 +34,7 @@ enum ath12k_wmi_control_tag{
 	ATH12K_WMI_TAG_PEER_CREATE=97,ATH12K_WMI_TAG_PEER_DELETE=98,
 	ATH12K_WMI_TAG_PEER_PARAM=100,ATH12K_WMI_TAG_PEER_ASSOC=101,
 	ATH12K_WMI_TAG_VHT_RATES=102,
+	ATH12K_WMI_TAG_VDEV_WMM=199,
 	ATH12K_WMI_TAG_REORDER=549,
 	ATH12K_WMI_TAG_STREAMS=411,ATH12K_WMI_TAG_MGMT_TX=422,
 	ATH12K_WMI_TAG_MGMT_COMPLETE=423,ATH12K_WMI_TAG_MGMT_BUNDLE=552,
@@ -84,7 +87,9 @@ extern int ath12k_wmi_peer_routing(struct ath12k_wmi_command*command,unsigned vd
 extern int ath12k_wmi_peer_reorder(struct ath12k_wmi_command*command,unsigned vdev,
 	const uint8_t address[6],unsigned tid,uint64_t queue);
 extern int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*command,unsigned vdev,
-	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf);
+	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf,bool qos);
+extern int ath12k_wmi_wmm(struct ath12k_wmi_command*command,unsigned vdev,
+	const struct ieee80211_tx_queue_params*params);
 extern int ath12k_wmi_scan_channels(struct ath12k_wmi_command*command,unsigned pdev,
 	const struct ath12k_wmi_channel*channels,unsigned count);
 extern int ath12k_wmi_scan_start(struct ath12k_wmi_command*command,unsigned vdev,

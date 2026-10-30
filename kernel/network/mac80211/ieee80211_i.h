@@ -33,7 +33,7 @@ struct ieee80211_local{
 	bool started,accepting,added;
 	uint32_t freq;
 	uint16_t sequence,rx_sequence;
-	bool rx_sequence_valid;
+	bool rx_sequence_valid,wmm_requested;
 	size_t scan_channel;
 	uint64_t scan_cookie,scan_due,mlme_deadline;
 	spinlock scan_lock;
@@ -71,6 +71,9 @@ extern int ieee80211_mgd_auth(struct wiphy*p,struct wireless_dev*d,struct cfg802
 extern int ieee80211_mgd_assoc(struct wiphy*p,struct wireless_dev*d,struct cfg80211_assoc_request*req);
 extern int ieee80211_mgd_deauth(struct wiphy*p,struct wireless_dev*d,uint16_t reason);
 extern void ieee80211_rx_mgmt_frame(struct ieee80211_local*local,struct sk_buff*skb);
+extern bool ieee80211_wmm_params(const void*ies,size_t length,
+	struct ieee80211_tx_queue_params params[IEEE80211_NUM_ACS]);
+extern int ieee80211_wmm_config(struct ieee80211_local*local,const void*ies,size_t length);
 extern void ieee80211_clear_keys(struct ieee80211_local*local);
 extern int ieee80211_subif_start_xmit(net_device*dev,const void*data,size_t len);
 extern int ieee80211_tx_ethernet(struct ieee80211_local*local,const uint8_t*data,size_t len,bool control,bool unencrypted);

@@ -4,6 +4,9 @@ include/net/mac80211.h and include/linux/ieee80211.h.
 Native single-STA subset: legacy management, software scanning and 802.3/802.11
 conversion. An ordered task queue serializes RX and timers under the wiphy lock.
 No aggregation, QoS TX, rate control or roaming yet. Unsupported features fail.
+WMM parameter negotiation follows net/mac80211/mlme.c: all four ACIs are
+validated, ECW is expanded to CW and the association response enables QoS.
+Driver conf_tx applies EDCA; associated beacons can refresh the parameters.
 Peer preparation precedes authentication. BSS callback errors prevent carrier
 and association success; timeout/rejection/disconnect release peer state.
 Legacy 5 GHz association advertises OFDM rates without CCK.

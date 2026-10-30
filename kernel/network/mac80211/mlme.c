@@ -27,6 +27,8 @@ int ieee80211_mgd_auth(struct wiphy*p,struct wireless_dev*d,struct cfg80211_auth
 		(req->auth_type==3&&(!req->auth_data||req->auth_data_len<4||req->auth_data_len>410)))return EOPNOTSUPP;
 	if((r=ieee80211_config_channel(l,req->bss->freq)))return r;
 	memcpy(l->vif.bssid,d->bss.bssid,6);
+	l->vif.wme=l->wmm_requested=false;
+	memset(l->vif.tx_conf,0,sizeof(l->vif.tx_conf));
 	size_t body_len=req->auth_type==3?2+req->auth_data_len:6;
 	if(!(skb=ieee80211_mgmt_frame(l,IEEE80211_STYPE_AUTH,l->vif.bssid,l->vif.bssid,body_len)))return ENOMEM;
 	if(l->ops->prepare_peer&&(r=l->ops->prepare_peer(&l->hw,&l->vif))){kfree_skb(skb);return r;}
@@ -45,9 +47,11 @@ int ieee80211_mgd_assoc(struct wiphy*p,struct wireless_dev*d,struct cfg80211_ass
 	struct ieee80211_local*l=p->priv;
 	struct sk_buff*skb;
 	size_t ssid_len=d->bss.ssid_len;
+	struct ieee80211_tx_queue_params params[IEEE80211_NUM_ACS];
+	l->wmm_requested=l->ops->conf_tx&&ieee80211_wmm_params(d->bss.ies,d->bss.ie_len,params);
 	int r;
 	if(!(skb=ieee80211_mgmt_frame(l,IEEE80211_STYPE_ASSOC_REQ,l->vif.bssid,l->vif.bssid,
-		4+2+ssid_len+sizeof(rates2)+req->ie_len)))return ENOMEM;
+		4+2+ssid_len+sizeof(rates2)+req->ie_len+(l->wmm_requested?9:0))))return ENOMEM;
 	uint8_t*body=skb->data+24;
 	ieee80211_put_le16(body,1|(req->privacy?0x10:0));
 	ieee80211_put_le16(body+2,10);
@@ -55,6 +59,8 @@ int ieee80211_mgd_assoc(struct wiphy*p,struct wireless_dev*d,struct cfg80211_ass
 	memcpy(body+6,d->bss.ssid,ssid_len);
 	memcpy(body+6+ssid_len,rates,sizeof(rates2));
 	if(req->ie_len)memcpy(body+6+ssid_len+sizeof(rates2),req->ie,req->ie_len);
+	if(l->wmm_requested)memcpy(body+6+ssid_len+sizeof(rates2)+req->ie_len,
+		"\xdd\x07\x00\x50\xf2\x02\x00\x01\x00",9);
 	if(!(r=l->ops->tx(&l->hw,&l->vif,skb)))ieee80211_mgd_timer(l);
 	return r;
 }
@@ -72,6 +78,7 @@ int ieee80211_mgd_deauth(struct wiphy*p,struct wireless_dev*d,uint16_t reason){
 	cancel_delayed_work(&l->mlme_work);
 	l->mlme_deadline=0;
 	l->vif.assoc=false;
+	l->vif.wme=l->wmm_requested=false;
 	l->rx_sequence_valid=false;
 	ieee80211_clear_keys(l);
 	if(l->ops->bss_info_changed)l->ops->bss_info_changed(&l->hw,&l->vif);
@@ -103,6 +110,8 @@ void ieee80211_rx_mgmt_frame(struct ieee80211_local*l,struct sk_buff*skb){
 	if(type==IEEE80211_STYPE_BEACON||type==IEEE80211_STYPE_PROBE_RESP){
 		if(skb->len<36||memcmp(h->addr2,h->addr3,6))return;
 		if(type==IEEE80211_STYPE_PROBE_RESP&&memcmp(h->addr1,l->vif.addr,6))return;
+		if(l->vif.assoc&&l->vif.wme&&status->freq==d->bss.freq&&!memcmp(h->addr3,l->vif.bssid,6))
+			(void)ieee80211_wmm_config(l,skb->data+36,skb->len-36);
 		cfg80211_inform_bss(l->hw.wiphy,status->freq,status->signal,h->addr3,
 			ieee80211_get_le16(skb->data+34),ieee80211_get_le16(skb->data+32),
 			skb->data+36,skb->len-36);
@@ -130,11 +139,14 @@ void ieee80211_rx_mgmt_frame(struct ieee80211_local*l,struct sk_buff*skb){
 		l->vif.aid=aid;
 		l->vif.assoc=!code;
 		l->vif.assoc_capability=code?0:ieee80211_get_le16(skb->data+24);
+		l->vif.wme=false;
 		l->rx_sequence_valid=false;
+		int error=code?0:ieee80211_wmm_config(l,skb->data+30,skb->len-30);
 		if(l->ops->bss_info_changed){
-			int r=l->ops->bss_info_changed(&l->hw,&l->vif);
+			int r=error?:l->ops->bss_info_changed(&l->hw,&l->vif);
 			if(r&&!code){
 				l->vif.assoc=false;
+				l->vif.wme=false;
 				l->ops->bss_info_changed(&l->hw,&l->vif);
 				cfg80211_mgmt_timeout(d);
 				return;
@@ -144,6 +156,7 @@ void ieee80211_rx_mgmt_frame(struct ieee80211_local*l,struct sk_buff*skb){
 	}else if(type==IEEE80211_STYPE_DEAUTH||type==IEEE80211_STYPE_DISASSOC){
 		if(skb->len<26)return;
 		l->vif.assoc=false;
+		l->vif.wme=l->wmm_requested=false;
 		l->mlme_deadline=0;
 		cancel_delayed_work(&l->mlme_work);
 		ieee80211_clear_keys(l);

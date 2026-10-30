@@ -221,10 +221,10 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	const struct cfg80211_bss*bss=&vif->wdev->bss;
 	if((error=parameter(r,0x8002,0)))goto fail;
 	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,vif->assoc_capability,
-		bss->freq,bss->ies,bss->ie_len,vif->wdev->mfp)))goto fail;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k association policy: caps %#x flags %#x rate caps %#x NSS %u PHY %u legacy rates %u HT rates %u",
+		bss->freq,bss->ies,bss->ie_len,vif->wdev->mfp,vif->wme)))goto fail;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k association policy: caps %#x flags %#x rate caps %#x NSS %u PHY %u legacy rates %u HT rates %u WME %u",
 		get32(command.data+32),get32(command.data+28),get32(command.data+52),get32(command.data+56),
-		get32(command.data+64),get32(command.data+76),get32(command.data+80));
+		get32(command.data+64),get32(command.data+76),get32(command.data+80),vif->wme);
 	if((error=ath12k_transport_command(r->ar,&command,r->assoc_confirm?&reply:NULL)))goto fail;
 	words[1]=vif->aid;
 	memcpy(words+2,vif->bssid,6);
@@ -237,6 +237,19 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	return 0;
 fail:
 	dev_info(r->ar->mhi.cntrl_dev,"ath12k %s failed: %s",r->stage,strerror(error));
+	return error;
+}
+
+static int conf_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,
+	const struct ieee80211_tx_queue_params params[IEEE80211_NUM_ACS]){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	if(!r->started||vif->wdev!=hw->wiphy->wdev)return ENOTCONN;
+	int error=ath12k_wmi_wmm(&command,0,params);
+	if(!error)error=ath12k_transport_command_sync(r->ar,&command);
+	for(unsigned i=0;i<IEEE80211_NUM_ACS;i++)
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k WMM config: AC %u AIFS %u CW %u/%u TXOP %u ACM %u status %d",
+			i,params[i].aifs,params[i].cw_min,params[i].cw_max,params[i].txop,params[i].acm,error);
 	return error;
 }
 
@@ -377,7 +390,7 @@ static int set_indoor(struct ieee80211_hw*hw,bool indoor){
 
 static const struct ieee80211_ops operations={
 	.start=start,.stop=stop,.add_interface=add_interface,.remove_interface=remove_interface,
-	.config=config,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
+	.config=config,.conf_tx=conf_tx,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
 	.prepare_peer=prepare_peer,.bss_info_changed=bss_changed,
 	.set_country=set_country,.set_indoor=set_indoor,.set_key=set_key,
 	.set_station_authorized=set_station_authorized,

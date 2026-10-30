@@ -43,11 +43,20 @@ struct ieee80211_rx_status{
 #define IEEE80211_SKB_RXCB(_skb) ((struct ieee80211_rx_status*)(_skb)->cb)
 
 struct ieee80211_hw;
+enum ieee80211_ac_numbers{IEEE80211_AC_VO,IEEE80211_AC_VI,IEEE80211_AC_BE,IEEE80211_AC_BK,IEEE80211_NUM_ACS};
+
+struct ieee80211_tx_queue_params{
+	uint16_t cw_min,cw_max,txop;
+	uint8_t aifs;
+	bool acm;
+};
+
 struct ieee80211_vif{
 	struct wireless_dev*wdev;
 	uint8_t addr[6],bssid[6];
 	uint16_t aid,assoc_capability;
-	bool assoc;
+	bool assoc,wme;
+	struct ieee80211_tx_queue_params tx_conf[IEEE80211_NUM_ACS];
 	void*drv_priv;
 };
 
@@ -69,6 +78,8 @@ struct ieee80211_ops{
 	int(*add_interface)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	void(*remove_interface)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	int(*config)(struct ieee80211_hw*hw,uint32_t freq);
+	int(*conf_tx)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,
+		const struct ieee80211_tx_queue_params params[IEEE80211_NUM_ACS]);
 	/* tx consumes skb, including on failure; RX is queued through rx_irqsafe. */
 	int(*tx)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb);
 	int(*prepare_peer)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);

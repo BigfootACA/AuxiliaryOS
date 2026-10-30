@@ -10,6 +10,8 @@
 #include<kernel/tests/selftest.h>
 
 static const uint8_t peer_ies[]={0,9,'a','u','x','-','h','w','s','i','m',1,4,0x82,0x84,0x8b,0x96,3,1,1};
+static const uint8_t peer_wmm[]={221,24,0,0x50,0xf2,2,1,1,0,0,
+	3,0xa4,0,0,0x27,0xa4,0,0,0x42,0x43,94,0,0x62,0x32,47,0};
 static const uint8_t peer_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
 static const uint8_t peer_sha256_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,6,0,0};
 static const uint8_t peer_sae_rsn[]={48,26,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,8,0xc0,0,0,0,0,15,172,6};
@@ -275,11 +277,13 @@ static struct sk_buff*peer_frame(struct wireless_peer*p,uint16_t type,const uint
 int wireless_peer_send(struct wireless_peer*p,const uint8_t*data,size_t len){
 	static const uint8_t snap[]={0xaa,0xaa,3,0,0,0};
 	if(len<14)return EINVAL;
-	struct sk_buff*skb=peer_frame(p,IEEE80211_FTYPE_DATA|IEEE80211_FCTL_FROMDS,data,len-14+8);
+	bool qos=p->wmm&&p->wmm_requested&&!(data[0]&1)&&peer_be16(data+12)!=0x888e;
+	unsigned header=qos?26:24;
+	struct sk_buff*skb=peer_frame(p,IEEE80211_FTYPE_DATA|IEEE80211_FCTL_FROMDS|(qos?0x80:0),data,len-14+8+(qos?2:0));
 	if(!skb)return ENOMEM;
 	memcpy(skb->data+16,p->addr,6);
-	memcpy(skb->data+24,snap,6);
-	memcpy(skb->data+30,data+12,len-12);
+	memcpy(skb->data+header,snap,6);
+	memcpy(skb->data+header+6,data+12,len-12);
 	if(p->privacy&&(!len||peer_be16(data+12)!=0x888e)&&ieee80211_ccmp_encrypt(&p->key,skb)){kfree_skb(skb);return EIO;}
 	return mac80211_hwsim_xmit(p->radio,skb);
 }
@@ -388,11 +392,13 @@ static void peer_receive(void*priv,struct sk_buff*skb){
 		size_t rsn_len=0;
 		const uint8_t*rsn=peer_rsn_data(p,&rsn_len);
 		if(!p->secure)rsn_len=0;
-		if(!(reply=peer_frame(p,IEEE80211_STYPE_PROBE_RESP,h->addr2,12+sizeof(peer_ies)+rsn_len+(p->h2e?3:0))))goto out;
+		if(!(reply=peer_frame(p,IEEE80211_STYPE_PROBE_RESP,h->addr2,
+			12+sizeof(peer_ies)+rsn_len+(p->h2e?3:0)+(p->wmm?sizeof(peer_wmm):0))))goto out;
 		reply->data[32]=100;reply->data[34]=1|(p->privacy?0x10:0);
 		memcpy(reply->data+36,peer_ies,sizeof(peer_ies));
 		if(rsn_len)memcpy(reply->data+36+sizeof(peer_ies),rsn,rsn_len);
 		if(p->h2e)memcpy(reply->data+36+sizeof(peer_ies)+rsn_len,"\xf4\1\x20",3);
+		if(p->wmm)memcpy(reply->data+36+sizeof(peer_ies)+rsn_len+(p->h2e?3:0),peer_wmm,sizeof(peer_wmm));
 	}else if(memcmp(h->addr1,p->addr,6))goto out;
 	else if(fc==IEEE80211_STYPE_AUTH){
 		if(p->sae_mode){reply=peer_sae_auth(p,skb);goto transmit;}
@@ -419,6 +425,10 @@ static void peer_receive(void*priv,struct sk_buff*skb){
 	}else if(fc==IEEE80211_STYPE_ASSOC_REQ){
 		if(skb->len<30||!p->authenticated||memcmp(h->addr2,p->station,6)||
 			!cfg80211_valid_ies(skb->data+28,skb->len-28))goto out;
+		p->wmm_requested=false;
+		for(size_t off=28;off<skb->len;off+=skb->data[off+1]+2)
+			if(skb->data[off]==221&&skb->data[off+1]==7&&
+				!memcmp(skb->data+off+2,"\0\x50\xf2\2\0\1\0",7))p->wmm_requested=true;
 		if(p->secure){
 			size_t n;
 			const uint8_t*rsn=peer_rsn_data(p,&n);
@@ -440,10 +450,11 @@ static void peer_receive(void*priv,struct sk_buff*skb){
 		__atomic_add_fetch(&p->assocs,1,__ATOMIC_RELAXED);
 		if(__atomic_load_n(&p->ignore_assoc,__ATOMIC_RELAXED))goto out;
 		p->associated=true;
-		if(!(reply=peer_frame(p,IEEE80211_STYPE_ASSOC_RESP,h->addr2,12)))goto out;
+		if(!(reply=peer_frame(p,IEEE80211_STYPE_ASSOC_RESP,h->addr2,12+(p->wmm?sizeof(peer_wmm):0))))goto out;
 		ieee80211_put_le16(reply->data+24,p->assoc_capability?:1);
 		reply->data[28]=1;reply->data[29]=0xc0;
 		memcpy(reply->data+30,peer_ies+11,6);
+		if(p->wmm)memcpy(reply->data+36,peer_wmm,sizeof(peer_wmm));
 	}else if((fc&~IEEE80211_FCTL_PROTECTED)==(IEEE80211_FTYPE_DATA|IEEE80211_FCTL_TODS))peer_ethernet(p,skb);
 	else if(fc==IEEE80211_STYPE_DEAUTH){p->associated=false;p->authenticated=false;}
 transmit:
