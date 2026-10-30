@@ -245,7 +245,8 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	unsigned used=0,ends[16],buffers=0,start=0;
 	size_t packed=0;
 	bool enabled=cmdline_lookup("adreno_profile")>=0,profile=false,counters=false;
-	uint64_t begin=microseconds(),acquired,prepared,allocated=0,bound=0,finished=0,retired=0;
+	uint64_t begin=microseconds(),acquired,prepared=begin;
+	uint64_t allocated=0,bound=0,finished=0,retired=0;
 	const char*stage="admission";
 	int error=ENOTSUP;
 	(void)engine;
