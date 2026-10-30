@@ -210,6 +210,9 @@ extern int mm_map_area(
 /* Choose/insert under mm->lock; VM_FIXED requires the exact hint, no replace. */
 extern int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,
 	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address);
+/* Reserve a free range for a driver map_user to replace in place. */
+extern int mm_map_area_unmapped_reserved(mm_struct*mm,uintn_t hint,size_t len,
+	uint32_t prot,uint32_t flags,file*backing,off_t offset,uintn_t*address);
 
 // kernel/mm/vma.c: remove a range, splitting regions that only partly overlap
 extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
@@ -268,10 +271,18 @@ extern int mm_lock_area(
 );
 /* Fault every page of a mapped range in without changing its lock state. */
 extern int mm_populate_area(mm_struct*mm,uintn_t start,size_t len);
-extern int mm_lock_future(mm_struct*mm,bool enable);
 extern int mm_lock_all(
 	mm_struct*mm,bool current,bool future,bool lock,bool onfault
 );
+/* Pages in locked regions, over a range, and the address space's total. */
+extern size_t mm_locked_pages(mm_struct*mm);
+extern size_t mm_locked_pages_in_range(
+	mm_struct*mm,uintn_t start,size_t len
+);
+extern size_t mm_virtual_pages(mm_struct*mm);
+/* Precheck and apply MCL_FUTURE to a range mapped by a driver. */
+extern int mm_future_lock_check(mm_struct*mm,size_t len);
+extern int mm_future_lock_area(mm_struct*mm,uintn_t start,size_t len);
 /* Residency of each page in vec, as mincore(2) reports it. */
 extern int mm_mincore_pages(
 	mm_struct*mm,uintn_t start,size_t len,unsigned char*vec

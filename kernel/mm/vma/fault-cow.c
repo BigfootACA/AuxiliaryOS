@@ -478,8 +478,6 @@ mm_struct*mm_clone(mm_struct*src){
 	dst->brk_end=src->brk_end;
 	dst->stack_top=src->stack_top;
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
-	dst->lock_future=src->lock_future;
-	dst->lock_future_onfault=src->lock_future_onfault;
 	spinlock_lock(&src->lock);
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
@@ -506,7 +504,8 @@ mm_struct*mm_clone(mm_struct*src){
 		n->prot=a->prot;
 		pfnmap=has_bit(a->flags,VM_PFNMAP);
 		/* The child faults against whatever storage the file exposes now. */
-		n->flags=a->flags&~VM_PFNMAP;
+		/* Locking is per address space: fork starts the child unlocked. */
+		n->flags=a->flags&~(VM_PFNMAP|VM_LOCKED);
 		n->offset=a->offset;
 		n->backing=a->backing?file_ref(a->backing):NULL;
 		/*

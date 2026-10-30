@@ -112,12 +112,19 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	if(backing&&has_bit(flags,MAP_SHARED)&&!has_bit(backing->flags,FILE_WRITE))vmflags|=VM_NOWRITE;
 	if(has_bit(flags,MAP_FIXED))vmflags|=VM_FIXED;
 	if(backing&&backing->ops&&backing->ops->map_user){
+		if((r=mm_future_lock_check(mm,len))!=0){
+			file_unref(backing);
+			return -r;
+		}
 		if(!has_bit(flags,MAP_FIXED)){
-			r=mm_map_area_unmapped(mm,addr,len,0,VM_PRIVATE|VM_ANON,NULL,0,&addr);
+			r=mm_map_area_unmapped_reserved(
+				mm,addr,len,0,VM_PRIVATE|VM_ANON,NULL,0,&addr
+			);
 			if(r){file_unref(backing);return -r;}
 			reserved=true;
 		}
 		r=backing->ops->map_user(backing,mm,addr,(off_t)off,len,prot_of(prot),vmflags|(reserved?VM_FIXED:0));
+		if(!r)r=mm_future_lock_area(mm,addr,len);
 		if(r&&reserved)mm_unmap_area(mm,addr,len);
 	}else if(has_bit(flags,MAP_FIXED))r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
 	else r=mm_map_area_unmapped(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off,&addr);
@@ -195,13 +202,47 @@ static intn_t sys_msync(
 	return 0;
 }
 
+/* Linux lets root lock regardless of RLIMIT_MEMLOCK without CAP_IPC_LOCK. */
+static bool memlock_unrestricted(void){
+	task*t=task_current();
+	return !t||!t->euid;
+}
+
+static uint64_t memlock_limit_pages(void){
+	task*t=task_current();
+	return t?t->rlimits[TASK_RLIMIT_MEMLOCK].cur/PAGE_SIZE:0;
+}
+
+static int memlock_area_check(mm_struct*mm,uintn_t start,size_t len){
+	size_t pages,locked;
+	uint64_t limit;
+	if(memlock_unrestricted())return 0;
+	if(!(limit=memlock_limit_pages()))return EPERM;
+	if(len>UINTN_MAX-(PAGE_SIZE-1))return EINVAL;
+	pages=round_up(len,PAGE_SIZE)/PAGE_SIZE;
+	locked=pages+mm_locked_pages(mm);
+	/* Pages already locked in the range are not charged a second time. */
+	if(locked>limit)locked-=mm_locked_pages_in_range(mm,start,len);
+	return locked>limit?ENOMEM:0;
+}
+
+static int memlock_all_check(mm_struct*mm,uintn_t flags){
+	uint64_t limit;
+	if(memlock_unrestricted())return 0;
+	if(!(limit=memlock_limit_pages()))return EPERM;
+	if((flags&MCL_CURRENT)&&mm_virtual_pages(mm)>limit)return ENOMEM;
+	return 0;
+}
+
 static intn_t sys_mlock(
 	uintn_t addr,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	mm_struct*mm=current_mm();
+	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||addr%PAGE_SIZE)return -EINVAL;
 	if(!len)return 0;
+	if((r=memlock_area_check(mm,addr,(size_t)len))!=0)return -r;
 	return -mm_lock_area(mm,addr,(size_t)len,true,true);
 }
 
@@ -219,10 +260,12 @@ static intn_t sys_mlock2(
 	uintn_t addr,uintn_t len,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	mm_struct*mm=current_mm();
+	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(flags&~(uintn_t)MLOCK_ONFAULT)return -EINVAL;
 	if(!mm||addr%PAGE_SIZE)return -EINVAL;
 	if(!len)return 0;
+	if((r=memlock_area_check(mm,addr,(size_t)len))!=0)return -r;
 	// MLOCK_ONFAULT locks as pages arrive instead of faulting them in now
 	return -mm_lock_area(mm,addr,(size_t)len,true,!(flags&MLOCK_ONFAULT));
 }
@@ -231,9 +274,11 @@ static intn_t sys_mlockall(
 	uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	mm_struct*mm=current_mm();
+	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!(flags&(MCL_CURRENT|MCL_FUTURE)))return -EINVAL;
 	if(flags&~((uintn_t)(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)))return -EINVAL;
+	if((r=memlock_all_check(mm,flags))!=0)return -r;
 	return -mm_lock_all(
 		mm,flags&MCL_CURRENT,flags&MCL_FUTURE,true,flags&MCL_ONFAULT
 	);

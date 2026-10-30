@@ -408,6 +408,33 @@ static void mm_calls(void){
 	check(future!=MAP_FAILED&&syscall(NR_mincore,(uintn_t)future,2*4096,
 		(uintn_t)vec,0,0,0)==0&&(vec[0]&1)&&(vec[1]&1),
 		"MCL_FUTURE populates a new mapping at map time");
+	child=fork();
+	if(child==0){
+		unsigned char child_vec=0;
+		char*probe=mmap(NULL,4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(probe==MAP_FAILED)_exit(1);
+		if(syscall(NR_mincore,(uintn_t)probe,4096,
+			(uintn_t)&child_vec,0,0,0)!=0)_exit(2);
+		_exit(child_vec&1?3:0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"fork does not inherit MCL_FUTURE");
+	child=fork();
+	if(child==0){
+		struct user_rlimit64 limit={4096,4096};
+		char*probe;
+		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(1);
+		if(setuid(1000)!=0)_exit(2);
+		probe=mmap(NULL,4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(probe==MAP_FAILED)_exit(3);
+		_exit(syscall(NR_mlock,(uintn_t)probe,4096,0,0,0,0)==0?0:4);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"fork does not inherit a locked VMA");
 	munmap(future,2*4096);
 	check(syscall(NR_mlockall,MCL_FUTURE|MCL_ONFAULT,0,0,0,0,0)==0,
 		"mlockall MCL_FUTURE|MCL_ONFAULT succeeds");
@@ -422,6 +449,81 @@ static void mm_calls(void){
 		(vec[0]&1),"the future on-fault page becomes resident");
 	munmap(future,4096);
 	check(syscall(NR_munlockall,0,0,0,0,0,0)==0,"munlockall clears MCL_FUTURE");
+	future=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	memset(vec,0,sizeof(vec));
+	check(future!=MAP_FAILED&&syscall(NR_mincore,(uintn_t)future,4096,
+		(uintn_t)vec,0,0,0)==0&&!(vec[0]&1),
+		"munlockall stops locking future mappings");
+	munmap(future,4096);
+
+	child=fork();
+	if(child==0){
+		struct user_rlimit64 limit={0,0};
+		char*probe=mmap(NULL,4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(probe==MAP_FAILED)_exit(1);
+		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(2);
+		if(setuid(1000)!=0)_exit(3);
+		if(syscall(NR_mlock,(uintn_t)probe,4096,0,0,0,0)!=-EPERM)_exit(4);
+		if(syscall(NR_mlockall,MCL_FUTURE,0,0,0,0,0)!=-EPERM)_exit(5);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"an unprivileged zero memlock limit reports EPERM");
+	child=fork();
+	if(child==0){
+		struct user_rlimit64 limit={4096,4096};
+		char*probe=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(probe==MAP_FAILED)_exit(1);
+		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(2);
+		if(setuid(1000)!=0)_exit(3);
+		if(syscall(NR_mlock,(uintn_t)probe,2*4096,0,0,0,0)!=-ENOMEM)_exit(4);
+		if(syscall(NR_mlockall,MCL_CURRENT,0,0,0,0,0)!=-ENOMEM)_exit(5);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"unprivileged mlock obeys RLIMIT_MEMLOCK");
+	child=fork();
+	if(child==0){
+		struct user_rlimit64 limit={4096,4096};
+		char*probe;
+		if(syscall(NR_mlockall,MCL_FUTURE,0,0,0,0,0)!=0)_exit(1);
+		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(2);
+		if(setuid(1000)!=0)_exit(3);
+		errno=0;
+		probe=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		_exit(probe==MAP_FAILED&&errno==EAGAIN?0:4);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"a future mapping over the memlock limit reports EAGAIN");
+#if __SIZEOF_POINTER__==8
+	child=fork();
+	if(child==0){
+		struct user_rlimit64 limit={4096,4096};
+		struct timespec before,after;
+		char*probe=mmap(NULL,4096,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(probe==MAP_FAILED)_exit(1);
+		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(2);
+		if(setuid(1000)!=0)_exit(3);
+		if(clock_gettime(CLOCK_MONOTONIC,&before)!=0)_exit(4);
+		if(syscall(NR_mlock,(uintn_t)probe,(uintn_t)180<<30,
+			0,0,0,0)!=-ENOMEM)_exit(5);
+		if(clock_gettime(CLOCK_MONOTONIC,&after)!=0)_exit(6);
+		if(after.tv_sec-before.tv_sec>1)_exit(7);
+		if(after.tv_sec==before.tv_sec+1&&
+			after.tv_nsec>before.tv_nsec)_exit(7);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"an oversized mlock range is rejected without a page walk");
+#endif
 
 	lazy=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	lazy[0]='A',lazy[4096]='B';
