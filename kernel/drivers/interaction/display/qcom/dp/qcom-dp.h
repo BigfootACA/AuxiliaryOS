@@ -26,6 +26,7 @@
 #include<kernel/soc/phy.h>
 #include <kernel/soc/dma-handoff.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-edid.h>
 #include<kernel/interaction/display/display-dp-mst.h>
 #include<kernel/interaction/display/display-dp-events.h>
 #include<kernel/task/sync.h>

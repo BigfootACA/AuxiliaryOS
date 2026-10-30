@@ -4,6 +4,7 @@
 #define KERNEL_INTERACTION_DISPLAY_EDID_H
 
 #include<kernel/interaction/display/display-endpoint.h>
+#include<kernel/interaction/display/display-pipeline.h>
 
 #define DISPLAY_EDID_BLOCK_SIZE 128U
 #define DISPLAY_EDID_MAX_SIZE (256U*DISPLAY_EDID_BLOCK_SIZE)
@@ -34,6 +35,25 @@ typedef struct display_edid_snapshot{
 }display_edid_snapshot;
 
 extern bool display_edid_valid(const void*data,size_t size);
+/*
+ * Append the display timings described by one checksummed EDID block.
+ * base requires the EDID base header. count is both the initial array size
+ * and the resulting size. Unknown extension blocks contribute no modes.
+ */
+extern int display_edid_append_timings(
+	const uint8_t block[DISPLAY_EDID_BLOCK_SIZE],bool base,
+	display_timing*timings,size_t capacity,size_t*count
+);
+/* Parse a complete EDID payload and report both written and required modes. */
+extern int display_edid_timings(
+	const void*data,size_t size,display_timing*timings,size_t capacity,
+	size_t*written,size_t*total
+);
+/* Convert valid timings to BGRA scanout modes, dropping inaccessible sizes. */
+extern int display_edid_build_modes(
+	const display_timing*timings,size_t count,size_t maximum_buffer,
+	display_mode*modes,size_t capacity,size_t*written,size_t*total
+);
 /* NULL/0 removes the named source. Override policy may exist without replacement bytes. */
 extern int display_endpoint_edid_update(display_endpoint*endpoint,display_edid_source source,const void*data,size_t size,uint32_t policy);
 extern int display_endpoint_edid_get(display_endpoint*endpoint,display_edid_snapshot*snapshot);
