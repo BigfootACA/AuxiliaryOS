@@ -99,14 +99,15 @@ void client_identity_tests(void(*check)(bool,const char*)){
 	if(!child){
 		char byte='x';
 		close(ready[0]);close(start[1]);
-		if(setgid(USER_GID)<0||setuid(USER_UID)<0||write(ready[1],&byte,1)!=1)_exit(1);
+		if(setresgid(0,USER_GID,0)<0||setresuid(0,USER_UID,0)<0||
+			write(ready[1],&byte,1)!=1)_exit(1);
 		if(read(start[0],&byte,1)!=1)_exit(1);
 		_exit(0);
 	}
 	close(ready[1]);ready[1]=-1;close(start[0]);start[0]=-1;
 	check(child>0&&read(ready[0],&(char){0},1)==1&&
 		confd_namespace_register_client(&registry,child,USER_UID,"app/identity")==0,
-		"client bindings use the target process identity");
+		"client bindings use the target process's effective uid");
 	client=confd_namespace_client(&registry,child,USER_UID);
 	check(client!=NULL,"a live process identity satisfies its binding");
 	if(client){

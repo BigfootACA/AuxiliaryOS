@@ -133,11 +133,19 @@ static int process_identity(pid_t pid,uid_t*uid,uint64_t*starttime){
 	if(length<=0||length==(ssize_t)sizeof(text)-1){errno=ESRCH;return -1;}
 	text[length]=0;
 	for(char*line=text;line&&*line;line=strchr(line,'\n')){
+		char*cursor;
 		unsigned long value;
 		if(*line=='\n')line++;
 		if(strncmp(line,"Uid:",4))continue;
-		value=strtoul(line+4,&end,10);
-		if(end==line+4||(*end&&*end!='\n'&&*end!='\t'&&*end!=' ')){errno=EINVAL;return -1;}
+		cursor=line+4;
+		for(unsigned i=0;i<2;i++){
+			while(*cursor==' '||*cursor=='\t')cursor++;
+			value=strtoul(cursor,&end,10);
+			if(end==cursor||(*end&&*end!='\n'&&*end!='\t'&&*end!=' ')){
+				errno=EINVAL;return -1;
+			}
+			cursor=end;
+		}
 		*uid=(uid_t)value;found=true;break;
 	}
 	if(!found){errno=EINVAL;return -1;}
