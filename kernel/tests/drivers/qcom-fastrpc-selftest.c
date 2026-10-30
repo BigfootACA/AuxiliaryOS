@@ -389,6 +389,35 @@ static int qcom_fastrpc_selftest(void)
 		  FASTRPC_SCALARS_OUTBUFS(scalars) == 1 &&
 		  FASTRPC_SCALARS_LENGTH(scalars) == 2,
 	      "decode input and output scalar counts");
+	check(FASTRPC_SCALARS(0, 1, 1) == 0x10100U &&
+		  FASTRPC_SENSORS_PD == 2U,
+	      "encode the sensors capability query handle and method");
+	check(fastrpc_invoke_allowed(false, true, FASTRPC_DSP_UTILITIES_HANDLE) &&
+		  !fastrpc_invoke_allowed(false, true, FASTRPC_INIT_HANDLE) &&
+		  !fastrpc_invoke_allowed(false, false,
+					   FASTRPC_DSP_UTILITIES_HANDLE) &&
+		  fastrpc_invoke_allowed(true, false, FASTRPC_INIT_HANDLE),
+	      "leave static utility calls to the remote policy for userspace");
+	check(fastrpc_remote_status(0) == 0 &&
+		  fastrpc_remote_status(-EPERM) == EPERM &&
+		  fastrpc_remote_status(17) == EIO &&
+		  fastrpc_remote_status(FASTRPC_DSP_UNSUPPORTED_API) ==
+		      EOPNOTSUPP,
+	      "map remote invoke results without losing unsupported-API status");
+	uint32_t info_input, info_output;
+
+	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,
+					 &info_input, &info_output) &&
+		  info_input == sizeof(uint32_t) &&
+		  info_output == (FASTRPC_MAX_DSP_ATTRIBUTES - 1U) *
+					 sizeof(uint32_t),
+	      "size the DSP capability query as 256 words");
+	check(fastrpc_dsp_info_lengths(1, &info_input, &info_output) ==
+		      EINVAL &&
+		  fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES + 1U,
+					    &info_input, &info_output) ==
+		      EINVAL,
+	      "reject DSP capability queries without an output word");
 	r = fastrpc_protocol_layout_init(&layout, payload, 2048U, scalars,
 					ARRAY_SIZE(buffers));
 	if (r)
