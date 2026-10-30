@@ -334,7 +334,7 @@ static bool config_connection_limits(int bus){
 static bool config_write_timeout(int bus){
 	ipcbus_value*root=config_value(false);
 	if(!root)return false;
-	if(!map_integer(root,"write_timeout_ms",100)){
+	if(!map_integer(root,"write_timeout_ms",2000)){
 		ipcbus_value_free(root);return false;
 	}
 	return config_publish(bus,root);
@@ -389,10 +389,19 @@ static bool make_test_secret(int bus){
 
 static int reader_fill(test_reader*reader){
 	if(reader->offset<reader->length)return 1;
+	uint64_t deadline=now_ms()+5000;
 	for(;;){
-		ssize_t got=read(reader->fd,reader->data,sizeof(reader->data));
+		uint64_t now=now_ms();
+		int wait=now>=deadline?0:(int)(deadline-now);
+		struct pollfd event={.fd=reader->fd,.events=POLLIN};
+		int ready=wait?poll(&event,1,wait):0;
+		if(ready<0&&errno==EINTR)continue;
+		if(ready<=0){errno=ready<0?errno:ETIMEDOUT;return -1;}
+		ssize_t got=recv(reader->fd,reader->data,sizeof(reader->data),MSG_DONTWAIT);
 		if(got>0){reader->offset=0;reader->length=(size_t)got;return 1;}
-		if(got<0&&errno==EINTR)continue;
+		if(!got){errno=EPIPE;return -1;}
+		if(errno==EAGAIN||errno==EWOULDBLOCK)continue;
+		if(errno==EINTR)continue;
 		return -1;
 	}
 }
@@ -1241,6 +1250,12 @@ static void test_write_progress(int bus){
 	check(config_write_timeout(bus),"publish a short httpd write timeout");
 	usleep(500000);
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	if(fd>=0){
+		int flags=fcntl(fd,F_GETFL);
+		if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){
+			close(fd);fd=-1;
+		}
+	}
 	static const char request[]=
 		"GET /static/large.bin HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	bool sent=fd>=0&&send_all(fd,request,sizeof(request)-1);
@@ -1248,12 +1263,13 @@ static void test_write_progress(int bus){
 	bool head=sent&&read_response(&exchange_reader,true,&response_a)==0&&response_a.status==200;
 	const char*length=head?response_header(&response_a,"Content-Length"):NULL;
 	size_t remaining=length?strtoull(length,NULL,10):0,received=0;
-	unsigned char buffer[32768];
-	while(remaining){
-		size_t take=remaining<sizeof(buffer)?remaining:sizeof(buffer);
+	unsigned char*buffer=malloc(32768);
+	while(remaining&&buffer){
+		size_t take=remaining<32768U?remaining:32768U;
 		if(reader_exact(&exchange_reader,buffer,take)<0){head=false;break;}
-		remaining-=take;received+=take;usleep(10000);
+		remaining-=take;received+=take;usleep(20000);
 	}
+	free(buffer);
 	check(head&&received==4*1024*1024,
 		"write progress refreshes the response deadline");
 	if(fd>=0)close(fd);

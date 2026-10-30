@@ -2,6 +2,7 @@
 #include"httpd.h"
 #include<conf.h>
 #include<netdb.h>
+#include<netinet/tcp.h>
 #include<sys/ioctl.h>
 #include<sys/timerfd.h>
 
@@ -1759,6 +1760,7 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 				connection->output_length-connection->output_offset);
 			if(sent>0){
 				connection->output_offset+=(size_t)sent;
+				connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
 				if(connection->output_offset<connection->output_length)return true;
 				continue;
 			}
@@ -1950,6 +1952,8 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 	}
 	if((flags=fcntl(fd,F_GETFL))<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0||
 		fcntl(fd,F_SETFD,FD_CLOEXEC)<0){close(fd);return NULL;}
+	int nodelay=1;
+	(void)setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&nodelay,sizeof(nodelay));
 	httpd_connection*connection=calloc(1,sizeof(*connection));
 	if(!connection){close(fd);return NULL;}
 	connection->fd=fd;connection->config=server->config;httpd_config_ref(server->config);
