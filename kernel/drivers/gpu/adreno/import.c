@@ -75,7 +75,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	dma_sg*sg;
 	size_t count=0;
 	iommu_map_stats stats={0};
-	uint64_t begin,pinned,found;
+	uint64_t begin,allocated,pinned,found,freed;
 	int error=0;
 	const char*stage="pin";
 	if(!imports||!imports->dev||!bo||!out)return EINVAL;
@@ -88,6 +88,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		!(sg=calloc(bo->npages,sizeof(*sg)))){
 		free(mapping->pages);free(mapping);return ENOMEM;
 	}
+	allocated=imports->profile?microseconds():0;
 	mapping->span=bo->npages*PAGE_SIZE;
 	mapping->storage=bo->dma;
 	dma_buffer_get(mapping->storage);
@@ -113,13 +114,18 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(dma_is_coherent(imports->dev)?IOMMU_CACHE:0),
 			&mapping->mapped,imports->profile?&stats:NULL);
 	}
+	freed=imports->profile?microseconds():0;
 	free(sg);
 	if(imports->profile){
+		uint64_t end=microseconds(),total=end-begin;
 		imports->timing.calls++,imports->timing.failures+=error!=0;
 		imports->timing.pages+=mapping->npages,imports->timing.sgs+=count;
-		imports->timing.pin_us+=pinned-begin,imports->timing.find_us+=found-pinned;
+		imports->timing.alloc_us+=allocated-begin,imports->timing.pin_us+=pinned-allocated;
+		imports->timing.find_us+=found-pinned;
+		imports->timing.validate_us+=stats.validate_us,imports->timing.snapshot_us+=stats.snapshot_us;
 		imports->timing.map_us+=stats.map_us,imports->timing.flush_us+=stats.flush_us;
-		imports->timing.total_us+=microseconds()-begin;
+		imports->timing.release_us+=stats.release_us,imports->timing.free_us+=end-freed;
+		imports->timing.total_us+=total,imports->timing.max_us=MAX(imports->timing.max_us,total);
 	}
 	if(error){
 		dev_err(imports->dev,"import %s: %s pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu",

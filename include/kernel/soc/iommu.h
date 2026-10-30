@@ -100,7 +100,7 @@ extern int iommu_map_device(
 );
 struct dma_sg;
 typedef struct iommu_map_stats{
-	uint64_t map_us,flush_us;
+	uint64_t validate_us,snapshot_us,map_us,flush_us,release_us;
 }iommu_map_stats;
 extern int iommu_find_iova_device(
 	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova

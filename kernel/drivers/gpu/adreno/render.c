@@ -493,11 +493,17 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	VALUE("map_pages",backend.imports.timing.pages);
 	VALUE("map_sgs",backend.imports.timing.sgs);
 	VALUE("iova_wraps",backend.imports.timing.wraps);
+	VALUE("alloc_us",backend.imports.timing.alloc_us);
 	VALUE("pin_us",backend.imports.timing.pin_us);
 	VALUE("find_us",backend.imports.timing.find_us);
+	VALUE("validate_us",backend.imports.timing.validate_us);
+	VALUE("snapshot_us",backend.imports.timing.snapshot_us);
 	VALUE("pte_us",backend.imports.timing.map_us);
 	VALUE("tlb_us",backend.imports.timing.flush_us);
+	VALUE("release_us",backend.imports.timing.release_us);
+	VALUE("sg_free_us",backend.imports.timing.free_us);
 	VALUE("map_total_us",backend.imports.timing.total_us);
+	VALUE("map_max_us",backend.imports.timing.max_us);
 	#undef VALUE
 	mutex_unlock(&backend.lock);
 }

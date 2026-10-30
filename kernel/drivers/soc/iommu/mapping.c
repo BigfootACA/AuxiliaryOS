@@ -89,7 +89,7 @@ int iommu_map_sg_device(
 ){
 	iommu_attachment**items;
 	size_t n,total=0;
-	uint64_t start,end,frequency=stats?timer_read_freq():0;
+	uint64_t start=stats?timer_read_tick():0,end,begin=start,frequency=stats?timer_read_freq():0;
 	int r;
 
 	if(stats)*stats=(iommu_map_stats){0};
@@ -101,10 +101,18 @@ int iommu_map_sg_device(
 			sg[i].addr>UINT64_MAX-(sg[i].len-1)||sg[i].len>SIZE_MAX-total)return EINVAL;
 		total+=sg[i].len;
 	}
-	if((r=iommu_attachment_snapshot_get(consumer,&items,&n)))return r;
+	end=stats?timer_read_tick():0;
+	if(stats&&frequency)stats->validate_us=(end-start)*1000000/frequency;
+	start=end;
+	r=iommu_attachment_snapshot_get(consumer,&items,&n);
+	end=stats?timer_read_tick():0;
+	if(stats&&frequency)stats->snapshot_us=(end-start)*1000000/frequency;
+	if(r)return r;
+	begin=end;
 	if(n!=1||items[0]->domain->dma_direct){r=ENOTSUP;goto out;}
 	if(!mapping_valid(items[0]->domain,iova,total)){r=ERANGE;goto out;}
 	start=stats?timer_read_tick():0;
+	if(stats&&frequency)stats->validate_us+=(start-begin)*1000000/frequency;
 	for(unsigned i=0;i<count;i++){
 		r=items[0]->provider->ops->map(
 			items[0]->domain,iova+*mapped,sg[i].addr,sg[i].len,prot
@@ -118,7 +126,9 @@ int iommu_map_sg_device(
 		items[0]->provider->ops->flush_all(items[0]->domain);
 	if(stats&&frequency)stats->flush_us=(timer_read_tick()-end)*1000000/frequency;
 out:
+	start=stats?timer_read_tick():0;
 	iommu_attachment_snapshot_put(items,n);
+	if(stats&&frequency)stats->release_us=(timer_read_tick()-start)*1000000/frequency;
 	return r;
 }
 
