@@ -7,6 +7,8 @@ objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --redefine-sym main=$(1) $@ && \
 	$(OBJCOPY) --keep-global-symbol=$(1) $@
 
+ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/contracts.c.o
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\

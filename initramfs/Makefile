@@ -31,6 +31,8 @@ test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-applets := app-launcher-selftest assistive-selftest \
+	ff-provider-display ff-provider-topology ff-provider-policy \
+	ff-provider-input ff-provider-reservation \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \
 	bluetoothd-secret-selftest bluetoothd-selftest boot-config-selftest \
 	bootmenu-selftest \

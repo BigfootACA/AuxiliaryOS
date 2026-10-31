@@ -2,6 +2,12 @@
 #include"../multicall.h"
 #include<string.h>
 
+int ff_provider_display_main(int argc,char**argv);
+int ff_provider_topology_main(int argc,char**argv);
+int ff_provider_policy_main(int argc,char**argv);
+int ff_provider_input_main(int argc,char**argv);
+int ff_provider_reservation_main(int argc,char**argv);
+
 int app_launcher_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
 int bcdedit_compat_selftest_main(int argc,char**argv);
@@ -93,6 +99,11 @@ int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 
 static const multicall_applet applets[]={
+	{"ff-provider-display",ff_provider_display_main},
+	{"ff-provider-topology",ff_provider_topology_main},
+	{"ff-provider-policy",ff_provider_policy_main},
+	{"ff-provider-input",ff_provider_input_main},
+	{"ff-provider-reservation",ff_provider_reservation_main},
 	{"app-launcher-selftest",app_launcher_selftest_main},
 	{"assistive-selftest",assistive_selftest_main},
 	{"bcdedit-compat-selftest",bcdedit_compat_selftest_main},
