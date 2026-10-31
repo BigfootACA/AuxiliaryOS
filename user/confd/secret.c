@@ -10,8 +10,6 @@
 #include<time.h>
 
 #define SECRET_LEGACY_PIN 4
-#define SECRET_RATE_MAX 5U
-#define SECRET_FLOOD_MAX 128U
 
 typedef struct secret_entry{
 	const char*path;
@@ -40,12 +38,16 @@ static void wipe(void*data,size_t size){
 void confd_secret_clear(confd_secrets*s){
 	free(s->file);free(s->key);s->file=s->key=NULL;s->error=ENOKEY;
 	if(s->rates)explicit_bzero(s->rates,sizeof(*s->rates)*CONFD_SECRET_RATES);
+	if(s->paths)explicit_bzero(s->paths,sizeof(*s->paths)*CONFD_SECRET_PATHS);
+	if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*CONFD_SECRET_FLOODS);
 	s->flood_window=s->flood_attempts=0;
 }
 
 void confd_secret_fini(confd_secrets*s){
 	confd_secret_clear(s);
 	free(s->rates);s->rates=NULL;
+	free(s->paths);s->paths=NULL;
+	free(s->floods);s->floods=NULL;
 }
 
 static const char*text(ipcbus_view value,const char*key){
@@ -257,46 +259,115 @@ static int password_hash(const char*password,struct crypt_data*hash){
 	explicit_bzero(random,sizeof(random));explicit_bzero(setting,sizeof(setting));errno=saved;return r;
 }
 
-static confd_secret_rate*rate_find(confd_secrets*s,const ipcbus_message*m,const char*path,
-	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*oldest
-){
+static confd_secret_rate*rate_find(confd_secrets*s,uid_t uid,const char*path,
+	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*oldest_same,
+	unsigned*uid_slots){
 	confd_secret_rate*rate=NULL;
-	*free_slot=CONFD_SECRET_RATES;*oldest=0;
+	*free_slot=CONFD_SECRET_RATES;*oldest_same=CONFD_SECRET_RATES;*uid_slots=0;
 	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
-		if(s->rates[i].window&&stamp-s->rates[i].window>=60)
-			s->rates[i]=(confd_secret_rate){0};
-		if(s->rates[i].window&&s->rates[i].uid==m->uid&&!strcmp(s->rates[i].name,path)&&
-			!strcmp(s->rates[i].tag,tag))
-			rate=&s->rates[i];
-		if(!s->rates[i].window)*free_slot=i;
-		if(s->rates[i].window<s->rates[*oldest].window)*oldest=i;
+		confd_secret_rate*item=&s->rates[i];
+		if(item->window&&stamp-item->window>=60)*item=(confd_secret_rate){0};
+		if(item->window&&item->uid==uid){
+			(*uid_slots)++;
+			if(*oldest_same==CONFD_SECRET_RATES||item->window<s->rates[*oldest_same].window)
+				*oldest_same=i;
+		}
+		if(item->window&&item->uid==uid&&!strcmp(item->name,path)&&!strcmp(item->tag,tag))
+			rate=item;
+		if(!item->window)*free_slot=i;
 	}
 	return rate;
+}
+
+static confd_secret_path*path_find(confd_secrets*s,uid_t uid,const char*path,
+	uint64_t stamp,unsigned*free_slot,unsigned*oldest_same,unsigned*uid_slots){
+	confd_secret_path*found=NULL;
+	*free_slot=CONFD_SECRET_PATHS;*oldest_same=CONFD_SECRET_PATHS;*uid_slots=0;
+	for(unsigned i=0;i<CONFD_SECRET_PATHS;i++){
+		confd_secret_path*item=&s->paths[i];
+		if(item->window&&stamp-item->window>=60)*item=(confd_secret_path){0};
+		if(item->window&&item->uid==uid){
+			(*uid_slots)++;
+			if(*oldest_same==CONFD_SECRET_PATHS||item->window<s->paths[*oldest_same].window)
+				*oldest_same=i;
+		}
+		if(item->window&&item->uid==uid&&!strcmp(item->name,path))found=item;
+		if(!item->window)*free_slot=i;
+	}
+	return found;
+}
+
+static confd_secret_flood*flood_find(confd_secrets*s,uid_t uid,bool create){
+	confd_secret_flood*free=NULL;
+	for(unsigned i=0;i<CONFD_SECRET_FLOODS;i++){
+		confd_secret_flood*item=&s->floods[i];
+		if(item->active&&item->uid==uid)return item;
+		if(!item->active&&!free)free=item;
+	}
+	if(!create||!free)return NULL;
+	*free=(confd_secret_flood){.active=true,.uid=uid};
+	return free;
+}
+
+static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned oldest_same,
+	unsigned uid_slots,confd_secret_rate**result){
+	unsigned index;
+	if(free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
+	else if(oldest_same!=CONFD_SECRET_RATES)index=oldest_same;
+	else{errno=EAGAIN;return false;}
+	*result=&s->rates[index];
+	return true;
+}
+
+static bool path_slot(confd_secrets*s,unsigned free_slot,unsigned oldest_same,
+	unsigned uid_slots,confd_secret_path**result){
+	unsigned index;
+	if(free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
+	else if(oldest_same!=CONFD_SECRET_PATHS)index=oldest_same;
+	else{errno=EAGAIN;return false;}
+	*result=&s->paths[index];
+	return true;
 }
 
 static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const char*tag,
 	int outcome){
 	struct timespec now;
 	uint64_t seconds,stamp;
-	unsigned free_slot=CONFD_SECRET_RATES,oldest=0;
+	unsigned free_rate=CONFD_SECRET_RATES,oldest_rate=CONFD_SECRET_RATES,rate_slots=0;
+	unsigned free_path=CONFD_SECRET_PATHS,oldest_path=CONFD_SECRET_PATHS,path_slots=0;
 	confd_secret_rate*rate;
+	confd_secret_path*aggregate;
+	confd_secret_flood*flood;
 	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return -1;
 	seconds=now.tv_sec;stamp=seconds+1;
-	if(!s->flood_window||stamp-s->flood_window>=60){s->flood_window=stamp;s->flood_attempts=0;}
-	if(s->flood_attempts>=SECRET_FLOOD_MAX){errno=EAGAIN;return -1;}
-	rate=rate_find(s,m,path,tag,stamp,&free_slot,&oldest);
-	if(outcome<0)return rate&&rate->attempts>=SECRET_RATE_MAX?(errno=EAGAIN,-1):0;
-	if(!rate){
-		if(free_slot==CONFD_SECRET_RATES)free_slot=oldest;
-		rate=&s->rates[free_slot];
+	if(!s->flood_window||stamp-s->flood_window>=60){
+		s->flood_window=stamp;s->flood_attempts=0;
+		explicit_bzero(s->floods,sizeof(*s->floods)*CONFD_SECRET_FLOODS);
+	}
+	if(s->flood_attempts>=CONFD_SECRET_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
+	flood=flood_find(s,m->uid,false);
+	if(flood&&flood->attempts>=CONFD_SECRET_UID_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
+	rate=rate_find(s,m->uid,path,tag,stamp,&free_rate,&oldest_rate,&rate_slots);
+	aggregate=path_find(s,m->uid,path,stamp,&free_path,&oldest_path,&path_slots);
+	if(aggregate&&aggregate->attempts>=CONFD_SECRET_PATH_ATTEMPTS){errno=EAGAIN;return -1;}
+	if(rate&&rate->attempts>=CONFD_SECRET_TAG_ATTEMPTS){errno=EAGAIN;return -1;}
+	if(outcome<0)return 0;
+	if(!rate&&!rate_slot(s,free_rate,oldest_rate,rate_slots,&rate))return -1;
+	if(!aggregate&&!path_slot(s,free_path,oldest_path,path_slots,&aggregate))return -1;
+	if(!flood&&!(flood=flood_find(s,m->uid,true))){errno=EAGAIN;return -1;}
+	if(!rate->window){
 		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
 		strlcpy(rate->name,path,sizeof(rate->name));
 		strlcpy(rate->tag,tag,sizeof(rate->tag));
 	}
-	if(rate->attempts>=SECRET_RATE_MAX){errno=EAGAIN;return -1;}
+	if(!aggregate->window){
+		*aggregate=(confd_secret_path){.window=stamp,.uid=m->uid};
+		strlcpy(aggregate->name,path,sizeof(aggregate->name));
+	}
 	s->flood_attempts++;
-	if(outcome)rate->attempts=0;
-	else rate->attempts++;
+	flood->attempts++;
+	if(outcome){rate->attempts=0;aggregate->attempts=0;}
+	else{rate->attempts++;aggregate->attempts++;}
 	return 0;
 }
 
@@ -434,6 +505,8 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 		"Set","Get","List","Delete","SetAccess","Verify","ImportPin"};
 	s->error=ENOKEY;
 	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
+	if(!(s->paths=calloc(CONFD_SECRET_PATHS,sizeof(*s->paths))))goto fail;
+	if(!(s->floods=calloc(CONFD_SECRET_FLOODS,sizeof(*s->floods))))goto fail;
 	if(ipcbus_set_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		s->methods[i]=(confd_secret_method){.store=s,.name=methods[i]};

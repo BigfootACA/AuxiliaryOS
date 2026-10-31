@@ -17,6 +17,11 @@
 #define SECRET_FILE SECRET_DIR "/store"
 #define SECRET_KEY SECRET_DIR "/key"
 #define SECRET_PATH "/wifi/test/psk"
+#define RATE_PATH0 "/wifi/rate0"
+#define RATE_PATH1 "/wifi/rate1"
+#define RATE_PATH2 "/wifi/rate2"
+#define RATE_PATH3 "/wifi/rate3"
+#define RATE_PATH4 "/wifi/rate4"
 
 static const char canary[]="confd-secret-canary-7aBz93";
 static const char password[]="confd-password-canary-42";
@@ -42,6 +47,12 @@ typedef struct dump_test{
 	int input;
 	bool ok;
 }dump_test;
+
+typedef struct tag_flood{
+	unsigned accepted;
+	int error;
+	bool matched;
+}tag_flood;
 
 static void*fork_dump_test(void*userdata){
 	dump_test*t=userdata;
@@ -109,6 +120,49 @@ static bool peer(uid_t uid,gid_t gid,unsigned test){
 		ipcbus_destroy(bus);_exit(0);
 	}
 	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static bool flood_tags(uid_t uid,gid_t gid,const char*path,unsigned count,
+	unsigned*accepted,int*error){
+	int pipefd[2],status=0;
+	tag_flood result={0};
+	pid_t child;
+	if(pipe(pipefd)<0)return false;
+	fflush(stdout);child=fork();
+	if(child<0){close(pipefd[0]);close(pipefd[1]);return false;}
+	if(!child){
+		int bus;
+		close(pipefd[0]);
+		if(setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
+			result.error=errno;
+			goto done;
+		}
+		for(unsigned i=0;i<count;i++){
+			char tag[32];
+			bool match=false;
+			snprintf(tag,sizeof(tag),"tag-%u",i);
+			if(conf_secret_verify(bus,path,tag,"wrong",&match)<0){
+				result.error=errno;break;
+			}
+			if(match){result.matched=true;break;}
+			result.accepted++;
+		}
+		ipcbus_destroy(bus);
+done:
+		_exit(write(pipefd[1],&result,sizeof(result))==sizeof(result)?0:2);
+	}
+	close(pipefd[1]);
+	size_t used=0;
+	while(used<sizeof(result)){
+		ssize_t got=read(pipefd[0],(char*)&result+used,sizeof(result)-used);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0)break;
+		used+=(size_t)got;
+	}
+	close(pipefd[0]);
+	*accepted=result.accepted;*error=result.error;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status)&&used==sizeof(result)&&!result.matched;
 }
 
 void confd_test_secrets(int bus,void(*check)(bool,const char*)){
@@ -186,6 +240,46 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	for(unsigned i=1;i<5;i++)(void)conf_secret_verify(bus,"/users/test/password","test","wrong",&match);
 	check(conf_secret_verify(bus,"/users/test/password","test",password,&match)<0&&errno==EAGAIN&&!match,
 		"verification rate limit survives new peer connections");
+	static const char*const rate_paths[]={RATE_PATH0,RATE_PATH1,RATE_PATH2,RATE_PATH3,RATE_PATH4};
+	uid_t flood_reader=1006;
+	bool provisioned=true;
+	for(size_t i=0;i<sizeof(rate_paths)/sizeof(*rate_paths);i++)
+		provisioned=provisioned&&conf_secret_set(bus,rate_paths[i],CONF_SECRET_PASSWORD,
+			password,strlen(password))==0&&
+			conf_secret_access(bus,rate_paths[i],0,0,0600,&flood_reader,1)==0;
+	check(provisioned,"provision secrets for multi-uid verification limits");
+	unsigned accepted=0;
+	int limit_error=0;
+	bool flooded=flood_tags(1006,1006,RATE_PATH0,64,&accepted,&limit_error);
+	if(!flooded||accepted!=CONFD_SECRET_PATH_ATTEMPTS||limit_error!=EAGAIN)
+		printf("confd selftest: tag flood accepted %u error %d\n",accepted,limit_error);
+	check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN,
+		"rotating tags stops at the per-caller path limit");
+	for(unsigned i=0;i<CONFD_SECRET_TAG_ATTEMPTS;i++)
+		(void)conf_secret_verify(bus,RATE_PATH1,"victim","wrong",&match);
+	flooded=flood_tags(1006,1006,RATE_PATH1,64,&accepted,&limit_error);
+	check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN&&
+		conf_secret_verify(bus,RATE_PATH1,"victim","wrong",&match)<0&&errno==EAGAIN,
+		"tag spraying cannot replace another caller's lockout state");
+	for(size_t i=2;i<4;i++){
+		flooded=flood_tags(1006,1006,rate_paths[i],64,
+			&accepted,&limit_error);
+		check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN,
+			i==2?"a caller cannot exceed its own flood share":
+			"a caller's flood share spans multiple secret paths");
+	}
+	flooded=flood_tags(1006,1006,RATE_PATH4,1,&accepted,&limit_error);
+	check(flooded&&accepted==0&&limit_error==EAGAIN,
+		"the per-caller flood share cannot be reset with a fresh path");
+	bool root_match=false;
+	int root=conf_secret_verify(bus,RATE_PATH0,"sshd",password,&root_match);
+	check(root==0&&root_match,"another caller verifies after an unprivileged flood");
+	check(conf_secret_set(bus,"/desktop/lock-pin",CONF_SECRET_PASSWORD,"1234",4)==0,
+		"provision the PIN secret during the verification flood");
+	bool pin_match=false;
+	int pin=conf_secret_verify(bus,"/desktop/lock-pin","pin","1234",&pin_match);
+	check(pin==0&&pin_match,"PIN verification survives an unprivileged flood");
+	check(conf_secret_delete(bus,"/desktop/lock-pin")==0,"remove the flood-test PIN secret");
 	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
 		"secret store and separate key have private modes");
 	void*file=NULL;

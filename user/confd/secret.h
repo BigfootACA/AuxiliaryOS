@@ -11,6 +11,13 @@ typedef struct confd_secret_method{
 }confd_secret_method;
 
 #define CONFD_SECRET_RATES 32U
+#define CONFD_SECRET_PATHS 32U
+#define CONFD_SECRET_FLOODS 32U
+#define CONFD_SECRET_TAG_ATTEMPTS 5U
+#define CONFD_SECRET_PATH_ATTEMPTS 16U
+#define CONFD_SECRET_UID_SLOTS 8U
+#define CONFD_SECRET_FLOOD_ATTEMPTS 128U
+#define CONFD_SECRET_UID_FLOOD_ATTEMPTS 64U
 
 typedef struct confd_secret_rate{
 	uint64_t window;
@@ -20,12 +27,27 @@ typedef struct confd_secret_rate{
 	char tag[CONF_SECRET_TAG_MAX];
 }confd_secret_rate;
 
+typedef struct confd_secret_path{
+	uint64_t window;
+	uint32_t uid;
+	unsigned attempts;
+	char name[CONF_PATH_MAX];
+}confd_secret_path;
+
+typedef struct confd_secret_flood{
+	bool active;
+	uint32_t uid;
+	unsigned attempts;
+}confd_secret_flood;
+
 typedef struct confd_secrets{
 	char*file,*key;
 	int error;
 	uint64_t flood_window;
 	unsigned flood_attempts;
 	confd_secret_rate*rates;
+	confd_secret_path*paths;
+	confd_secret_flood*floods;
 	bool migration_pending;
 	confd_secret_method methods[12];
 }confd_secrets;
