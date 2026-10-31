@@ -18,6 +18,7 @@
 #define SERVER_RATE_INTERFACE 32U
 #define SERVER_RATE_CLIENT 4U
 #define SERVER_PROBE_INTERVAL_MS 250U
+#define SERVER_STORE_DEBOUNCE_MS 1000U
 
 static uint16_t read_be16_local(const uint8_t*p)
 {
@@ -464,11 +465,10 @@ static bool rate_allow(dhcp_server*server,const uint8_t*hardware,uint64_t now)
 {
 	size_t slot=ARRAY_SIZE(server->rates);
 	size_t free_slot=ARRAY_SIZE(server->rates);
+	size_t stale_slot=ARRAY_SIZE(server->rates);
 	if(!server->window_ms||now-server->window_ms>=SERVER_RATE_INTERVAL_MS){
 		server->window_ms=now;
 		server->window_allocations=0;
-		for(size_t i=0;i<ARRAY_SIZE(server->rates);i++)
-			server->rates[i].window_ms=0;
 	}
 	for(size_t i=0;i<ARRAY_SIZE(server->rates);i++){
 		if(!server->rates[i].used){
@@ -479,10 +479,16 @@ static bool rate_allow(dhcp_server*server,const uint8_t*hardware,uint64_t now)
 			slot=i;
 			break;
 		}
+		if(!server->rates[i].window_ms||
+		   now-server->rates[i].window_ms>=SERVER_RATE_INTERVAL_MS){
+			if(stale_slot==ARRAY_SIZE(server->rates)||
+			   server->rates[i].window_ms<
+			   server->rates[stale_slot].window_ms)stale_slot=i;
+		}
 	}
 	if(slot==ARRAY_SIZE(server->rates)){
-		if(free_slot==ARRAY_SIZE(server->rates))return false;
-		slot=free_slot;
+		slot=free_slot!=ARRAY_SIZE(server->rates)?free_slot:stale_slot;
+		if(slot==ARRAY_SIZE(server->rates))return false;
 		memset(&server->rates[slot],0,sizeof(server->rates[slot]));
 		server->rates[slot].used=true;
 		memcpy(server->rates[slot].hardware,hardware,6);
@@ -584,13 +590,34 @@ static const char*request_hostname(const dhcp_packet*packet,char*out,
 {
 	const dhcp_option*option=dhcp_option_find(packet,12);
 	size_t length;
-	if(!option||!option->length||option->length>=size)return NULL;
+	if(!option||!option->length||option->length>63||
+	   option->length>=size)return NULL;
 	length=option->length;
-	for(size_t i=0;i<length;i++)
-		if(option->data[i]<0x21||option->data[i]>0x7e)return NULL;
+	for(size_t i=0;i<length;i++){
+		unsigned char c=option->data[i];
+		bool edge=i==0||i+1==length;
+		if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+		   (c>='0'&&c<='9')||(c=='-'&&!edge)))return NULL;
+	}
 	memcpy(out,option->data,length);
 	out[length]=0;
 	return out;
+}
+
+void dhcp_server_store_mark(dhcpd*d,uint64_t now)
+{
+	if(!d||d->store_dirty)return;
+	d->store_dirty=true;
+	d->store_due_ms=now+SERVER_STORE_DEBOUNCE_MS;
+}
+
+int dhcp_server_store_flush(dhcpd*d,uint64_t now)
+{
+	int r;
+	if(!d||!d->store_dirty||now<d->store_due_ms)return 0;
+	if((r=dhcp_server_store_save(d)))return r;
+	d->store_dirty=false;
+	return 0;
 }
 
 int dhcp_server_lease_apply(dhcp_server*server,const uint8_t*hardware,
@@ -696,7 +723,6 @@ static int handle_discover(dhcpd*d,dhcp_server*server,
 	}
 	client_id=request_client_id(request,&client_id_len);
 	hostname=request_hostname(request,hostname_buffer,sizeof(hostname_buffer));
-	if(!rate_allow(server,request->chaddr,now))return 0;
 	l=available_lease(server,request->chaddr,request->hlen,client_id,
 		client_id_len,requested,now);
 	if(!l||server->npending>=ARRAY_SIZE(server->pending))return 0;
@@ -752,6 +778,9 @@ static int handle_request(dhcpd*d,dhcp_server*server,
 	uint32_t selected=0,requested=0,target=0;
 	dhcp_server_lease*l;
 	bool renewing;
+	dhcp_lease_state old_state;
+	uint64_t old_expire;
+	char old_hostname[sizeof(l->hostname)];
 	if(server_option){
 		if(server_option->length!=4)return 0;
 		selected=read_be32_local(server_option->data);
@@ -779,17 +808,21 @@ static int handle_request(dhcpd*d,dhcp_server*server,
 	if(!server->config.authoritative&&l->state!=DHCP_ADDRESS_OFFERED&&
 	   l->state!=DHCP_ADDRESS_BOUND)return 0;
 	renewing=l->state==DHCP_ADDRESS_BOUND;
+	old_state=l->state;
+	old_expire=l->expire_ms;
+	strlcpy(old_hostname,l->hostname,sizeof(old_hostname));
 	if(dhcp_server_lease_apply(server,request->chaddr,request->hlen,
 	   client_id,client_id_len,target,server->config.lease_seconds*1000U,
 	   now,hostname))return EIO;
-	if((dhcp_server_store_save(d)))return EIO;
+	if(l->state!=old_state||l->expire_ms!=old_expire||
+	   strcmp(l->hostname,old_hostname))dhcp_server_store_mark(d,now);
 	deliver(d,server,request,DHCP_ACK,target,
 		renewing?"lease-renewed":"lease-bound");
 	return 0;
 }
 
 static int handle_release(dhcpd*d,dhcp_server*server,
-	const dhcp_packet*request)
+	const dhcp_packet*request,uint64_t now)
 {
 	const uint8_t*client_id;
 	size_t client_id_len;
@@ -801,7 +834,8 @@ static int handle_release(dhcpd*d,dhcp_server*server,
 	memset(l,0,sizeof(*l));
 	l->address=request->ciaddr;
 	l->state=DHCP_ADDRESS_FREE;
-	return dhcp_server_store_save(d);
+	dhcp_server_store_mark(d,now);
+	return 0;
 }
 
 static int handle_decline(dhcpd*d,dhcp_server*server,
@@ -824,7 +858,8 @@ static int handle_decline(dhcpd*d,dhcp_server*server,
 	l->expire_ms=now+DHCPD_DECLINE_MS;
 	l->durable=true;
 	dhcp_server_publish(d,server,"lease-declined");
-	return dhcp_server_store_save(d);
+	dhcp_server_store_mark(d,now);
+	return 0;
 }
 
 static int dispatch(dhcpd*d,dhcp_server*server,const dhcp_packet*request,
@@ -839,10 +874,13 @@ static int dispatch(dhcpd*d,dhcp_server*server,const dhcp_packet*request,
 	   destination!=server->config.address&&destination!=server->config.broadcast&&
 	   destination!=request->ciaddr)return 0;
 	if(dhcp_packet_message_type(request,&type))return 0;
+	if(type==DHCP_DISCOVER||type==DHCP_REQUEST||type==DHCP_RELEASE||
+	   type==DHCP_DECLINE)
+		if(!rate_allow(server,request->chaddr,now))return 0;
 	switch(type){
 		case DHCP_DISCOVER:return handle_discover(d,server,request,now);
 		case DHCP_REQUEST:return handle_request(d,server,request,now);
-		case DHCP_RELEASE:return handle_release(d,server,request);
+		case DHCP_RELEASE:return handle_release(d,server,request,now);
 		case DHCP_DECLINE:return handle_decline(d,server,request,now);
 		case DHCP_INFORM:
 			if(!request->ciaddr)return 0;

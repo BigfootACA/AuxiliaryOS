@@ -143,6 +143,24 @@ static size_t request_packet(uint8_t*packet,size_t capacity,uint32_t xid,
 	return length;
 }
 
+static size_t packet_hostname(uint8_t*packet,size_t capacity,size_t length,
+	const char*hostname){
+	size_t name_length=strlen(hostname);
+	size_t total;
+	if(name_length>255||length<1||packet[length-1]!=255)return 0;
+	total=length+2+name_length;
+	if(total>capacity)return 0;
+	packet[length-1]=12;
+	packet[length]=(uint8_t)name_length;
+	memcpy(packet+length+1,hostname,name_length);
+	packet[length+1+name_length]=255;
+	write_be16(packet+2,(uint16_t)total);
+	write_be16(packet+IPV4_HEADER+4,(uint16_t)(total-IPV4_HEADER));
+	write_be16(packet+IPV4_HEADER+10,0);
+	write_be16(packet+IPV4_HEADER+10,checksum(packet,IPV4_HEADER));
+	return total;
+}
+
 static uint32_t parse_v4(const char*text){
 	struct in_addr address;
 	return inet_pton(AF_INET,text,&address)==1?ntohl(address.s_addr):0;
@@ -180,6 +198,7 @@ static int test_allocation(void){
 		"192.168.50.11");
 	size_t length;
 	uint64_t now=100000;
+	(void)unlink(TEST_STORE);
 	s=setup(&d);
 	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
 	   "192.168.50.10","192.168.50.20","192.168.50.1",true,false),s)){
@@ -207,7 +226,12 @@ static int test_allocation(void){
 		UINT32_MAX,now+2000),"accept a matching REQUEST");
 	test_check(&r,dhcp_server_lease_find(s,address)->state==
 		DHCP_ADDRESS_BOUND,"REQUEST binds the lease");
-	test_check(&r,access(TEST_STORE,R_OK)==0,"ACK commits the store");
+	test_check(&r,access(TEST_STORE,R_OK)!=0&&d.store_dirty,
+		"ACK debounces the store");
+	test_check(&r,!dhcp_server_store_flush(&d,now+2000+999)&&
+		access(TEST_STORE,R_OK)!=0&&
+		!dhcp_server_store_flush(&d,now+2000+1000)&&
+		access(TEST_STORE,R_OK)==0,"flush the debounced store at its deadline");
 	length=request_packet(packet,sizeof(packet),0x99,other,DHCP_DISCOVER,
 		0,0,0);
 	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+2100);
@@ -392,8 +416,102 @@ static int test_rate_limit(void){
 		0,0,0);
 	if(!length)return 1;
 	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,3003);
-	test_check(&r,s->window_allocations==0,
-		"a full rate table refuses a new client after a window reset");
+	test_check(&r,s->window_allocations==1,
+		"a full rate table recycles a stale slot after a window reset");
+	return r.failed;
+}
+
+static int test_request_rate_and_store(void){
+	static dhcpd d;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,6};
+	uint32_t address=parse_v4("192.168.50.11");
+	uint32_t server=parse_v4("192.168.50.1");
+	dhcp_server*s;
+	size_t length;
+	uint64_t now=1000;
+	struct test_result r={0};
+	(void)unlink(TEST_STORE);
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,0,
+		0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now);
+	for(unsigned i=0;i<4;i++)dhcp_server_poll(&d,s,now+250*(i+1));
+	length=request_packet(packet,sizeof(packet),2,client,DHCP_REQUEST,
+		address,server,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+1000);
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_BOUND,"bind a lease before renew checks");
+	test_check(&r,dhcp_server_store_flush(&d,now+2000)==0&&
+		!d.store_dirty&&access(TEST_STORE,R_OK)==0,
+		"flush the bound lease store");
+	(void)unlink(TEST_STORE);
+	for(unsigned i=0;i<6;i++){
+		length=request_packet(packet,sizeof(packet),10+i,client,
+			DHCP_REQUEST,address,server,0);
+		(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,
+			now+1001U+i);
+	}
+	test_check(&r,s->window_allocations==4&&d.store_dirty&&
+		access(TEST_STORE,R_OK)!=0,
+		"REQUEST renewals obey the rate limit and are stored once, later");
+	length=request_packet(packet,sizeof(packet),20,client,DHCP_RELEASE,
+		0,0,address);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+1007);
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_BOUND,
+		"RELEASE obeys the same rate limit in the closed window");
+	(void)unlink(TEST_STORE);
+	return r.failed;
+}
+
+static int test_hostname_option(void){
+	static dhcpd d;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,7};
+	dhcp_server*s;
+	dhcp_server_lease*lease;
+	size_t length,total;
+	struct test_result r={0};
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,0,
+		0,0);
+	total=packet_hostname(packet,sizeof(packet),length,"www.example.com");
+	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
+	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));
+	test_check(&r,total&&lease&&!lease->hostname[0],
+		"drop a DHCP hostname that is not one label");
+	(void)unlink(TEST_STORE);
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),2,client,DHCP_DISCOVER,0,
+		0,0);
+	total=packet_hostname(packet,sizeof(packet),length,"-edge-");
+	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
+	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));
+	test_check(&r,total&&lease&&!lease->hostname[0],
+		"drop a DHCP hostname with an edge hyphen");
+	(void)unlink(TEST_STORE);
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),3,client,DHCP_DISCOVER,0,
+		0,0);
+	total=packet_hostname(packet,sizeof(packet),length,"good-name");
+	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
+	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));
+	test_check(&r,total&&lease&&!strcmp(lease->hostname,"good-name"),
+		"keep a single RFC 1123 DHCP hostname label");
+	(void)unlink(TEST_STORE);
 	return r.failed;
 }
 
@@ -405,5 +523,7 @@ int test_dhcp_server(void){
 	failed+=test_store();
 	failed+=test_packets();
 	failed+=test_rate_limit();
+	failed+=test_request_rate_and_store();
+	failed+=test_hostname_option();
 	return failed;
 }

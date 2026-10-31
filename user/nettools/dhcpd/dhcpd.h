@@ -245,6 +245,8 @@ extern dhcp_server_lease*dhcp_server_lease_find(dhcp_server*server,
 extern int dhcp_server_store_prepare(void);
 extern int dhcp_server_store_set_path(const char*path);
 extern int dhcp_server_store_save(dhcpd*d);
+extern void dhcp_server_store_mark(dhcpd*d,uint64_t now);
+extern int dhcp_server_store_flush(dhcpd*d,uint64_t now);
 extern int dhcp_server_store_load(dhcpd*d);
 extern void dhcp_server_publish(dhcpd*d,dhcp_server*server,const char*kind);
 extern int dhcp_server_snapshot_leases(dhcp_server*server,ipcbus_call*call);
@@ -275,6 +277,8 @@ typedef struct dhcpd{
 	int events;
 	int control_events;
 	int control_ping;
+	bool store_dirty;
+	uint64_t store_due_ms;
 }dhcpd;
 
 extern int dhcp_packet_build_request(dhcp_client*c,uint32_t type,

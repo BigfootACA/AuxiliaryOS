@@ -467,6 +467,10 @@ int dhcpd_main(int argc,char**argv){
 			uint64_t left=next<=now?0:next-now;
 			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
 		}
+		if(d->store_dirty){
+			uint64_t left=d->store_due_ms<=now?0:d->store_due_ms-now;
+			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
+		}
 		if(poll(fds,count,timeout)<0&&errno!=EINTR)goto done;
 		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR)goto done;
 		now=net_now_ms();
@@ -478,10 +482,12 @@ int dhcpd_main(int argc,char**argv){
 				(void)dhcp_server_receive(d,&d->servers[i]);
 			(void)dhcp_server_poll(d,&d->servers[i],now);
 		}
+		(void)dhcp_server_store_flush(d,now);
 	}
 	result=0;
 	goto done;
 done:
+	(void)dhcp_server_store_flush(d,UINT64_MAX);
 	for(size_t i=0;i<d->nclients;i++){
 		if(d->clients[i].socket>=0)close(d->clients[i].socket);
 		if(d->clients[i].arp_socket>=0)close(d->clients[i].arp_socket);
