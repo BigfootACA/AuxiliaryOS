@@ -899,6 +899,176 @@ done:
 	return r;
 }
 
+static int down_review_init(down_test_fixture *fixture, const uint8_t *levels,
+			    size_t length)
+{
+	qcom_cmd_db_fake_entry entry = {
+		.name = levels ? "arc16" : "vrm1",
+		.address = levels ? 0x31000 : 0x41000,
+		.data = levels, .length = length,
+	};
+	int r;
+
+	memzero(fixture, sizeof(*fixture));
+	strlcpy(fixture->dev.id, "rpmh-review-selftest", sizeof(fixture->dev.id));
+	fixture->tree = fixture->tree_storage;
+	if (fdt_create_empty_tree(fixture->tree, REG_TEST_TREE))
+		return EINVAL;
+	r = qcom_cmd_db_fake_build(fixture->db, sizeof(fixture->db), &entry, 1);
+	if (r)
+		return r;
+	fixture->owned = qcom_cmd_db_test_snapshot(&fixture->owned_size);
+	if (!qcom_cmd_db_test_restore(NULL, fixture->db, sizeof(fixture->db)))
+		return EINVAL;
+	return down_init_rsc(fixture);
+}
+
+static int down_review_cleanup(down_test_fixture *fixture)
+{
+	int r = down_remove(fixture);
+	int removed = rpmh_unregister_controller(&fixture->rsc);
+	bool restored = qcom_cmd_db_test_restore(fixture->db, fixture->owned,
+					       fixture->owned_size);
+
+	return r ? r : removed ? removed : restored ? 0 : EIO;
+}
+
+static int down_arc16_review(unsigned int *passed, unsigned int *failed)
+{
+	static const char *const socs[] = {"SM8550", "SM8750", "SC8280XP", "SDM845"};
+	static const uint16_t corners[16] = {
+		0, 16, 32, 48, 64, 80, 96, 128,
+		144, 192, 224, 256, 288, 384, 416, 512,
+	};
+	static down_test_fixture fixture;
+	uint8_t bytes[32];
+	int r = 0;
+
+#define check(condition, what) do { \
+	if (condition) (*passed)++; \
+	else { (*failed)++; log_error("FAIL: %s: %s", socs[soc], what); } \
+} while (0)
+	for (unsigned int soc = 0; soc < ARRAY_SIZE(socs); soc++) {
+		for (unsigned int padded = 0; padded < 2; padded++) {
+			unsigned int count = padded ? 8 + soc : ARRAY_SIZE(corners);
+			unsigned int selected = count / 2;
+			int node, child;
+
+			memzero(bytes, sizeof(bytes));
+			for (unsigned int level = 0; level < count; level++) {
+				bytes[level * 2] = corners[level] & 0xff;
+				bytes[level * 2 + 1] = corners[level] >> 8;
+			}
+			r = down_review_init(&fixture, bytes, sizeof(bytes));
+			check(!r, "initialize a 32-byte command DB table");
+			if (r)
+				return r;
+			node = down_parent(fixture.tree, "arc16", "qcom,rpmh-arc-regulator", "arc16", NULL);
+			child = node < 0 ? -1 : down_child(fixture.tree, node, "rail", "arc16-review", 3, -1);
+			r = child < 0 ? EINVAL : fdt_setprop_u32(fixture.tree, child,
+				"qcom,init-voltage-level", corners[selected] + 1);
+			if (!r)
+				r = down_probe(&fixture, node);
+			check(!r, "probe exact sixteen-level and zero-padded tables");
+			if (!r) {
+				rpmh_downstream_data *data = fixture.dev.data;
+				rpmh_downstream_rail *rail = &data->rails[0];
+				const regulator_ops *ops = rail->rdev->desc->ops;
+
+				check(data->level_count == count, "preserve the valid level count");
+				for (unsigned int level = 0; level < count; level++)
+					check(data->levels[level] == corners[level] + 1U &&
+					      ops->list_voltage(rail->rdev, level) == corners[level] + 1,
+					      "preserve every little-endian corner and selector mapping");
+				check(rail->selector == selected && ops->get_voltage_sel(rail->rdev) == selected,
+				      "preserve the initial corner selector");
+				check(ops->list_voltage(rail->rdev, count) == EINVAL &&
+				      ops->set_voltage_sel(rail->rdev, count) == EINVAL,
+				      "reject selectors beyond valid levels or into zero padding");
+				check(!ops->enable(rail->rdev) &&
+				      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, count - 1),
+				      "retain the exact maximum boot selector");
+				check(!rpmh_downstream_sync(data) && data->state_synced &&
+				      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, selected),
+				      "release the boot vote to the original selected corner");
+			}
+			check(!down_review_cleanup(&fixture), "restore the command DB and RSC");
+		}
+	}
+#undef check
+	return r;
+}
+
+static int down_pmic7_review(unsigned int *passed, unsigned int *failed)
+{
+	static const struct {
+		const char *name;
+		uint32_t hardware[5], framework[5];
+	} cases[] = {
+		{"pmic7-ldo", {0, 3, 4, 5, 7},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+		{"pmic7-hfsmps", {0, 3, 4, 6, 7},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+		{"pmic7-ftsmps", {0, 3, 0, 0, 7},
+		 {0, REGULATOR_MODE_STANDBY, 0, 0, REGULATOR_MODE_FAST}},
+		{"pmic7-bob", {2, 0, 4, 6, 7},
+		 {REGULATOR_MODE_STANDBY, 0, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+	};
+	static const uint32_t inputs[] = {0, 1, 2, 3, 4, 5, UINT32_MAX};
+	static down_test_fixture fixture;
+	int r = 0;
+
+#define check(condition, what) do { \
+	if (condition) (*passed)++; \
+	else { (*failed)++; log_error("FAIL: %s mode %u: %s", cases[alias].name, mode, what); } \
+} while (0)
+	for (unsigned int alias = 0; alias < ARRAY_SIZE(cases); alias++) {
+		for (unsigned int input = 0; input < ARRAY_SIZE(inputs); input++) {
+			uint32_t mode = inputs[input];
+			uint32_t framework = mode < 5 ? cases[alias].framework[mode] : 0;
+			int node, child;
+
+			r = down_review_init(&fixture, NULL, 0);
+			check(!r, "initialize PMIC7 command DB fixture");
+			if (r)
+				return r;
+			node = down_parent(fixture.tree, "pmic7", "qcom,rpmh-vrm-regulator", "vrm1", cases[alias].name);
+			child = node < 0 ? -1 : down_child(fixture.tree, node, "rail", "pmic7-review", 3, 1200000);
+			r = child < 0 ? EINVAL : fdt_setprop_u32(fixture.tree, child, "qcom,init-mode", mode);
+			if (!r)
+				r = fdt_setprop_u32(fixture.tree, node, "qcom,supported-modes", mode);
+			if (!r)
+				r = fdt_setprop_u32(fixture.tree, node, "qcom,mode-threshold-currents", 0);
+			check(!r, "describe the generic mode and initial vote");
+			if (!r)
+				r = down_probe(&fixture, fdt_path_offset(fixture.tree, "/pmic7"));
+			check(r == (framework ? 0 : EINVAL), "accept exactly the Linux and vendor mode set");
+			if (!r) {
+				rpmh_downstream_data *data = fixture.dev.data;
+				rpmh_downstream_rail *rail = &data->rails[0];
+				const regulator_ops *ops = rail->rdev->desc->ops;
+
+				check(data->mode_count == 1 && data->modes[0].generic == mode &&
+				      data->modes[0].hardware == cases[alias].hardware[mode] &&
+				      data->modes[0].framework == framework && rail->mode == framework &&
+				      rail->request[2] == cases[alias].hardware[mode],
+				      "map the initial generic, framework and hardware modes exactly");
+				check(!ops->enable(rail->rdev) && !ops->set_mode(rail->rdev, framework) &&
+				      ops->get_mode(rail->rdev) == framework &&
+				      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, cases[alias].hardware[mode]),
+				      "emit the exact mode register value");
+				check(ops->set_mode(rail->rdev, 0) == EINVAL &&
+				      ops->set_mode(rail->rdev, UINT_MAX) == EINVAL &&
+				      ops->get_mode(rail->rdev) == framework,
+				      "reject invalid framework modes without changing state");
+			}
+			check(!down_review_cleanup(&fixture), "restore the command DB and RSC");
+		}
+	}
+#undef check
+	return r;
+}
+
 static int qcom_rpmh_regulator_selftest(void)
 {
 	static reg_test_fixture fixture;
@@ -1107,6 +1277,8 @@ done:
 	r = reg_fixture_cleanup(&fixture);
 	check(r == 0, "restore Command DB and unregister the RSC");
 	r = reg_downstream_test(&passed, &failed);
+	r = down_arc16_review(&passed, &failed);
+	r = down_pmic7_review(&passed, &failed);
 	log_info("Qualcomm RPMh regulator self test: %u passed, %u failed",
 		 passed, failed);
 #undef check
