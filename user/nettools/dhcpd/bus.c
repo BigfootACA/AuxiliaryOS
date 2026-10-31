@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
-#include<poll.h>
+#include<coro.h>
+#include<sys/epoll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -15,6 +16,11 @@ static const char*view_string(ipcbus_view value,const char*key){
 }
 
 static dhcpd*running;
+
+static int dhcpd_fail(int error){
+	errno=error;
+	return -1;
+}
 
 static void parent_done(int bus,int async,const ipcbus_message*msg,void*data){
 	dhcpd*d=data;
@@ -175,8 +181,13 @@ static int start_client(dhcpd*d,ipcbus_view value){
 		c->socket=c->arp_socket=c->state_prop=c->events=-1;
 	}
 	if((r=configured(d,c,value)))return r;
+	c->owner=d;
 	if((r=create_client(d,c)))return r;
 	if((r=dhcp_client_start(d,c)))return r;
+	if((r=dhcp_client_worker_start(d,c))){
+		dhcp_client_stop(d,c,false);
+		return r;
+	}
 	dhcp_client_publish(d,c,"state-changed");
 	return 0;
 }
@@ -207,7 +218,8 @@ static int configure(dhcpd*d,ipcbus_call*call,ipcbus_view value){
 		if(c)seen[c-d->clients]=true;
 	}
 	for(size_t i=0;i<d->nclients;i++)
-		if(!seen[i])dhcp_client_stop(d,&d->clients[i],false);
+		if(!seen[i]&&dhcp_client_worker_stop(d,&d->clients[i],false))
+			return error(call,errno,"stop client");
 	d->config_generation=(uint64_t)generation;
 	d->ready_pending=true;
 	{
@@ -270,7 +282,8 @@ static int control_method(dhcpd*d,const char*name,ipcbus_call*call,
 		if(!c)return error(call,ENOENT,"client not found");
 		if(!ipcbus_view_bool(ipcbus_view_get(msg->value,"release"),&release))
 			release=true;
-		dhcp_client_stop(d,c,release);
+		if(dhcp_client_worker_stop(d,c,release))
+			return error(call,errno,"stop client");
 		return reply(call,NULL);
 	}
 	if(!strcmp(name,"RenewClient")){
@@ -292,14 +305,15 @@ static int control_method(dhcpd*d,const char*name,ipcbus_call*call,
 			&accepted))return error(call,EINVAL,"invalid apply result");
 		if(detail.at)message=view_string(detail,"message");
 		dhcp_client_apply(d,c,accepted,message);
+		(void)dhcp_client_worker_kick(c);
 		return reply(call,NULL);
 	}
 	if(!strcmp(name,"Snapshot"))return snapshot(d,call);
 	if(!strcmp(name,"Shutdown")){
 		bool release=true;dhcpd*ctx=d;
 		ipcbus_view_bool(ipcbus_view_get(msg->value,"release"),&release);
-		for(size_t i=0;i<d->nclients;i++)dhcp_client_stop(d,&d->clients[i],
-			release);
+		for(size_t i=0;i<d->nclients;i++)
+			(void)dhcp_client_worker_stop(d,&d->clients[i],release);
 		reply(call,NULL);ctx->stop=1;return 0;
 	}
 	return error(call,EOPNOTSUPP,"unsupported method");
@@ -330,6 +344,75 @@ static void signal_stop(int number){
 	(void)number;
 	if(running)running->stop=1;
 }
+
+typedef struct dhcpd_loop{
+	dhcpd*d;
+	uint64_t heartbeat;
+}dhcpd_loop;
+
+static int dhcpd_loop_main(void*arg){
+	dhcpd_loop*loop=arg;
+	dhcpd*d=loop->d;
+	struct coro_fd*bus=NULL;
+	uint64_t deadline=loop->heartbeat;
+	int result=0,number=-1;
+	if(coro_fd_adopt_event(d->bus,&bus)<0)return -errno;
+	while(!d->stop){
+		uint64_t now=net_now_ms();
+		coro_deadline wait=coro_now()+(deadline<=now?0:
+			(deadline-now)*1000000ULL);
+		unsigned ready=0;
+		int r=coro_wait_fd(bus,EPOLLIN,wait,&ready);
+		if(r<0){
+			if(errno==ECANCELED)break;
+			if(errno==EINTR)continue;
+			if(errno==ETIMEDOUT)r=0;
+			else{result=errno;break;}
+		}
+		if(r>=0&&(ready&EPOLLIN)&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR){
+			result=errno;break;
+		}
+		now=net_now_ms();
+		if(now>=deadline){
+			ipcbus_value*args=ipcbus_value_map();
+			if(args){
+				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
+				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
+					(int64_t)d->child_generation));
+				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
+					(int64_t)d->config_generation));
+				parent_call(d,"Heartbeat",args);
+			}
+			deadline=now+5000;
+		}
+		if(d->ready_pending){
+			ipcbus_value*args=ipcbus_value_map();
+			d->ready_pending=false;
+			if(args){
+				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
+				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
+					(int64_t)d->child_generation));
+				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
+					(int64_t)d->config_generation));
+				parent_call(d,"Ready",args);
+			}
+		}
+		if(coro_checkpoint()<0){result=errno;break;}
+	}
+	int error=dhcp_client_workers_close(d);
+	if(!result&&error!=ECANCELED)result=error;
+	for(size_t i=0;i<d->nclients;i++)
+		(void)dhcp_client_worker_stop(d,&d->clients[i],false);
+	if(bus&&coro_fd_detach(bus,&number)<0)result=errno;
+	return result?dhcpd_fail(result):0;
+}
+
+#ifdef CONFIG_SELFTEST
+int dhcpd_test_loop(dhcpd*d){
+	dhcpd_loop loop={.d=d,.heartbeat=net_now_ms()+5000};
+	return dhcpd_loop_main(&loop);
+}
+#endif
 
 int dhcpd_main(int argc,char**argv){
 	static const struct{
@@ -411,61 +494,15 @@ int dhcpd_main(int argc,char**argv){
 	}
 	signal(SIGTERM,signal_stop);signal(SIGINT,signal_stop);
 	signal(SIGPIPE,SIG_IGN);
-	while(!d->stop){
-		struct pollfd fds[DHCPD_MAX_CLIENTS+1];
-		nfds_t count=1;
-		uint64_t now;
-		int timeout=1000;
-		fds[0].fd=d->bus;fds[0].events=POLLIN;fds[0].revents=0;
-		for(size_t i=0;i<d->nclients;i++)if(d->clients[i].socket>=0){
-			fds[count].fd=d->clients[i].socket;
-			fds[count].events=POLLIN;
-			fds[count].revents=0;
-			count++;
-		}
-		now=net_now_ms();
-		for(size_t i=0;i<d->nclients;i++){
-			uint64_t next=dhcp_client_next_deadline(&d->clients[i]);
-			uint64_t left;
-			if(next==UINT64_MAX)continue;
-			left=next<=now?0:next-now;
-			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
-		}
-		if(deadline<=now)timeout=0;
-		else if(deadline-now<INT_MAX&&(int)(deadline-now)<timeout)
-			timeout=(int)(deadline-now);
-		if(poll(fds,count,timeout)<0&&errno!=EINTR)goto done;
-		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR)goto done;
-		now=net_now_ms();
-		for(size_t i=0;i<d->nclients;i++)
-			if(dhcp_client_poll(d,&d->clients[i],now))
-				dhcp_client_publish(d,&d->clients[i],"error");
-		if(now>=deadline){
-			ipcbus_value*args=ipcbus_value_map();
-			if(args){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-					(int64_t)d->config_generation));
-				parent_call(d,"Heartbeat",args);
-			}
-			deadline=now+5000;
-		}
-		if(d->ready_pending){
-			ipcbus_value*args=ipcbus_value_map();
-			d->ready_pending=false;
-			if(args){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-					(int64_t)d->config_generation));
-				parent_call(d,"Ready",args);
-			}
-		}
+	{
+		coro_config config={
+			.poller="poll",.max_tasks=DHCPD_MAX_CLIENTS+1,
+			.max_stack_bytes=(DHCPD_MAX_CLIENTS+1)*CORO_STACK_DEFAULT,
+			.stack_size=CORO_STACK_DEFAULT,
+		};
+		dhcpd_loop loop={.d=d,.heartbeat=deadline};
+		result=coro_run(&config,dhcpd_loop_main,&loop)<0;
 	}
-	result=0;
 	goto done;
 bad_argv:
 	fprintf(stderr,"usage: dhcpd --parent-epoch EPOCH --generation N\n");

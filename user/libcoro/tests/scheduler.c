@@ -94,6 +94,13 @@ static int close_waiter(void*arg){
 	return r==-1&&errno==EBADF?0:-EIO;
 }
 
+static int interrupt_waiter(void*arg){
+	(void)arg;
+	char byte;
+	int r=coro_read(input,&byte,1,CORO_NEVER);
+	return r==-1&&errno==EINTR?0:-EIO;
+}
+
 static int connector(void*arg){
 	(void)arg;
 	struct sockaddr_in address={.sin_family=AF_INET,
@@ -211,6 +218,12 @@ static int root(void*arg){
 	check(coro_now()>=before+2000000,"deadline does not fire early");
 	s=coro_scope_open(CORO_NEVER);
 	if(!s)return -errno;
+	check(coro_spawn(s,NULL,interrupt_waiter,NULL,NULL)==0,
+		"spawn interrupt waiter");
+	coro_yield();
+	check(coro_fd_interrupt(input)==0,"interrupt a blocked descriptor");
+	check(coro_scope_join(s)==0&&coro_scope_close(s)==0,
+		"interrupt wakes its waiter once");
 	check(coro_spawn(s,NULL,close_waiter,NULL,NULL)==0,"spawn close waiter");
 	coro_yield();
 	check(coro_fd_close(input)==0,"close blocked descriptor");

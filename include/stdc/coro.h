@@ -52,6 +52,7 @@ extern int coro_cleanup_push(void(*fn)(void*),void*arg,coro_cleanup**out);
 extern int coro_cleanup_pop(coro_cleanup*cleanup,int run);
 extern int coro_fd_adopt(int fd,coro_fd**out);
 extern int coro_fd_adopt_event(int fd,coro_fd**out);
+extern int coro_fd_interrupt(coro_fd*fd);
 extern int coro_fd_close(coro_fd*fd);
 extern int coro_fd_detach(coro_fd*fd,int*number);
 extern int coro_fd_number(const coro_fd*fd);

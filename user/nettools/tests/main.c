@@ -13,6 +13,7 @@ int main(void){
 		{"supervisor",test_supervisor},
 		{"owner",test_owner},
 		{"dhcp-client",test_dhcp_client},
+		{"dhcp-worker",test_dhcp_worker},
 		{"cli",test_cli},
 		{"applet",test_applet},
 		{"telnetd",test_telnetd},

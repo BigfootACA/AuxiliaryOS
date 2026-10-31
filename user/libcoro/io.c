@@ -64,6 +64,13 @@ static int fd_adopt(int fd,coro_fd**out,bool event){
 int coro_fd_adopt(int fd,coro_fd**out){return fd_adopt(fd,out,false);}
 int coro_fd_adopt_event(int fd,coro_fd**out){return fd_adopt(fd,out,true);}
 
+int coro_fd_interrupt(coro_fd*f){
+	coro_loop*l=__coro_loop();
+	if(!f||f->loop!=l)return __coro_fail(EINVAL);
+	if(f->reader)__coro_wake(f->reader,EINTR);
+	return 0;
+}
+
 int coro_fd_number(const coro_fd*f){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
 	return f->fd;

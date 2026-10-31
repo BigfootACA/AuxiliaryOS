@@ -460,10 +460,17 @@ int dhcp_client_stop(dhcpd*d,dhcp_client*c,bool release){
 	return 0;
 }
 
+int dhcp_client_release(dhcpd*d,dhcp_client*c){
+	if(!c->lease_valid||c->socket<0)return 0;
+	if(!send_request(d,c,DHCP_RELEASE,0,0))dhcp_lease_clear(c);
+	return 0;
+}
+
 int dhcp_client_renew(dhcp_client*c){
 	if(!c->started||!c->lease_valid)return EINVAL;
 	c->xid=number();
-	c->deadline=net_now_ms()+RETRY_MS;
+	c->deadline=net_now_ms();
 	strlcpy(c->state,"renewing",sizeof(c->state));
+	(void)dhcp_client_worker_kick(c);
 	return 0;
 }

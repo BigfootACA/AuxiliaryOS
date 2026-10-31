@@ -1,5 +1,6 @@
 target-user-nettools += $(O)/user/nettools/dhcpd/main.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/bus.c.o
+target-user-nettools += $(O)/user/nettools/dhcpd/worker.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/packet.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/options.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/client.c.o

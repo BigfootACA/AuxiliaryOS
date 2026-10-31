@@ -90,7 +90,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose"
-VALID_GROUPS="$VALID_GROUPS efi-net"
+VALID_GROUPS="$VALID_GROUPS efi-net nettools"
 
 validate_group_registry(){
 	local name base group found
@@ -1185,6 +1185,12 @@ run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_aft
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
+
+run_case "nettools" 1 yes \
+	"loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
+expect_in "nettools" "$LOGDIR/nettools.log" \
+	'nettools self test done: 9 suites passed, 0 failed' \
+	'nettools DHCP renewal wakes its coroutine worker'
 
 run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after_test"
 expect_in "regedit" "$LOGDIR/regedit.log" \

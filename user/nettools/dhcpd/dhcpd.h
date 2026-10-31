@@ -9,6 +9,8 @@
 #include<sys/types.h>
 #include"../shared/network.h"
 
+struct dhcpd;
+
 #define DHCPD_BUS_PATH "/system/network/Dhcp"
 #define DHCPD_CONTROL DHCPD_BUS_PATH "/Control"
 #define DHCPD_EVENTS DHCPD_BUS_PATH "/Events"
@@ -84,6 +86,7 @@ typedef struct dhcp_lease{
 }dhcp_lease;
 
 typedef struct dhcp_client{
+	struct dhcpd*owner;
 	char link[NETD_ID_MAX];
 	unsigned ifindex;
 	unsigned incarnation;
@@ -116,6 +119,8 @@ typedef struct dhcp_client{
 	uint32_t apply_lease_id;
 	char apply_event[16];
 	int arp_socket;
+	bool worker,worker_running,worker_stop;
+	struct coro_fd*packet;
 }dhcp_client;
 
 typedef struct dhcpd{
@@ -129,6 +134,7 @@ typedef struct dhcpd{
 	uint64_t controller_bus;
 	bool ready_pending;
 	uint32_t next_lease_id;
+	struct coro_scope*workers;
 	dhcp_client clients[DHCPD_MAX_CLIENTS];
 	size_t nclients;
 	int control_shutdown;
@@ -161,8 +167,13 @@ extern int dhcp_options_apply(dhcpd*d,dhcp_client*c,const dhcp_packet*packet,
 extern int dhcp_options_apply_at(dhcpd*d,dhcp_client*c,
 	const dhcp_packet*packet,dhcp_lease*lease,uint64_t now);
 extern int dhcp_options_write_json(const dhcp_lease*lease,cJSON*lease_json);
+extern int dhcp_client_worker_start(dhcpd*d,dhcp_client*c);
+extern int dhcp_client_worker_stop(dhcpd*d,dhcp_client*c,bool release);
+extern int dhcp_client_worker_kick(dhcp_client*c);
+extern int dhcp_client_workers_close(dhcpd*d);
 extern int dhcp_client_start(dhcpd*d,dhcp_client*c);
 extern int dhcp_client_stop(dhcpd*d,dhcp_client*c,bool release);
+extern int dhcp_client_release(dhcpd*d,dhcp_client*c);
 extern int dhcp_client_renew(dhcp_client*c);
 extern int dhcp_client_poll(dhcpd*d,dhcp_client*c,uint64_t now);
 extern void dhcp_client_apply(dhcpd*d,dhcp_client*c,bool accepted,
