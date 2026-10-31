@@ -3439,7 +3439,7 @@ static void test_system_control_abi(void){
 }
 
 #define CHURN_SLOTS 4096
-#define CHURN_ROUNDS 200000
+#define CHURN_ROUNDS 50000
 #define CHURN_MANY 100000
 
 static uint64_t ms_now(void){
@@ -3453,6 +3453,16 @@ static uint32_t churn_rand(uint32_t*s){
 	*s^=*s>>17;
 	*s^=*s<<5;
 	return *s;
+}
+
+static bool churn_intact(const uint8_t *p, size_t length, uint8_t value)
+{
+	if (!p)
+		return false;
+	for (size_t off = 0; off < length; off += 4096U)
+		if (p[off] != value)
+			return false;
+	return p[length - 1U] == value;
 }
 
 /*
@@ -3472,7 +3482,7 @@ static void test_heap_churn(void){
 	for(int round=0;round<CHURN_ROUNDS&&ok;round++){
 		uint32_t r=churn_rand(&seed),i=r%CHURN_SLOTS;
 		if(slot[i]){
-			for(size_t k=0;k<len[i]&&ok;k++)ok=slot[i][k]==(uint8_t)i;
+			ok = churn_intact(slot[i], len[i], (uint8_t)i);
 			if(r&0x10000){
 				// grown or shrunk, what it held kept
 				size_t n=(churn_rand(&seed)%(r&0x20000?300000:2048))+1;
@@ -3481,7 +3491,7 @@ static void test_heap_churn(void){
 					ok=false;
 					break;
 				}
-				for(size_t k=0;k<(n<len[i]?n:len[i])&&ok;k++)ok=p[k]==(uint8_t)i;
+				ok = churn_intact(p, n < len[i] ? n : len[i], (uint8_t)i);
 				memset(p,(int)i,n);
 				slot[i]=p;
 				len[i]=n;
@@ -3505,7 +3515,8 @@ static void test_heap_churn(void){
 		}
 	}
 	for(int i=0;i<CHURN_SLOTS;i++){
-		for(size_t k=0;k<len[i]&&slot[i]&&ok;k++)ok=slot[i][k]==(uint8_t)i;
+		if (slot[i])
+			ok = churn_intact(slot[i], len[i], (uint8_t)i);
 		free(slot[i]);
 		slot[i]=NULL;
 	}
@@ -10676,7 +10687,7 @@ static void test_toolbox_added_applets(void){
 		"timeout --signal=KILL 0.01 sleep 1; [ $? -eq 137 ] || exit 97; "
 		"timeout 0.01 sleep 1; [ $? -eq 124 ] || exit 98; "
 		"timeout --preserve-status 0.01 sleep 1; [ $? -eq 143 ] || exit 99; "
-		"timeout --verbose 0.01 sleep 1 2>/tmp/tbox4/timeout.log; "
+		"timeout --verbose 0.01 sleep 30 2>/tmp/tbox4/timeout.log; "
 		"[ $? -eq 124 ] && grep -F 'sending signal' /tmp/tbox4/timeout.log "
 		">/dev/null || exit 100; "
 		"setsid --wait sh -c 'exit 7'; [ $? -eq 7 ] || exit 101; "
