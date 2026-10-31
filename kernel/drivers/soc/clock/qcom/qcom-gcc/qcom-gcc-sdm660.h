@@ -1,0 +1,6 @@
+#ifndef KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SDM660_H
+#define KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SDM660_H
+
+#include "qcom-gcc-sdm660/data.h"
+
+#endif

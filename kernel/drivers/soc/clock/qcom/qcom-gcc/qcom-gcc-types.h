@@ -59,6 +59,7 @@
 #define QCOM_PLL_TYPE_LUCID_5LPE     6U
 #define QCOM_PLL_TYPE_RIVIAN_ELU     7U
 #define QCOM_PLL_TYPE_LUCID_OLE      8U
+#define QCOM_PLL_TYPE_DEFAULT        9U
 #define QCOM_PLL_LUCID_CAL_L         0x44U
 #define QCOM_PLL_TAYCAN_CAL_SHIFT    16U
 #define QCOM_PLL_OLE_RING_CAL_SHIFT  24U
@@ -308,6 +309,7 @@ typedef struct qcom_gcc_profile_group{
 }qcom_gcc_profile_group;
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_sdm660_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm845_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm845_gpu_legacy_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;
