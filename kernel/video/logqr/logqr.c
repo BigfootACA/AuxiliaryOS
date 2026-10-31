@@ -22,6 +22,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
@@ -412,7 +413,7 @@ static void logqr_init(void){
 		auto_deadline_ms=(uint64_t)auto_seconds*1000U;
 		schedule_logqr_work(auto_deadline_ms?auto_deadline_ms:0);
 	}
-	if((r=input_register_handler(&logqr_input)))
+	if(!selftest_requested()&&(r=input_register_handler(&logqr_input)))
 		log_warn("logqr: input handler unavailable: %s",strerror(r));
 }
 REGISTER_TASK_INIT(logqr_init);
