@@ -217,6 +217,7 @@ static void test_boot(void){
 static void test_efi_api(void){
 	ipcbus_writer writer;
 	call_reply reply=call("EfiVariables",NULL);
+	uid_t saved;
 	int r;
 	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
 		"bootmgrd forwards the EFI variable inventory");
@@ -240,6 +241,28 @@ static void test_efi_api(void){
 	}
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"ChosenVar"),
 		"bootmgrd forwards an EFI variable write");
+	saved=geteuid();
+	check(!seteuid(65534),"a boot menu can read EFI variables as an unprivileged user");
+	reply=call("EfiVariables",NULL);
+	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
+		"an unprivileged menu reads EFI variables through bootmgrd");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"Name");
+	ipcbus_write_string(&writer,"DeniedVar");
+	ipcbus_write_map_end(&writer);
+	set_variable[0]=0;
+	reply=(call_reply){0};
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0)reply.done=true,reply.status=-errno;
+	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	check(reply.done&&reply.status==-EACCES&&!set_variable[0],
+		"only root may write EFI variables through bootmgrd");
+	check(!seteuid(saved),"and the test returns to its own user");
 }
 
 int main(void){
