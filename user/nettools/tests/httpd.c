@@ -28,7 +28,7 @@
 #define HTTPD_TEST_IPV6 "::1"
 #define HTTPD_TEST_PORT "18080"
 #define HTTPD_TEST_PORT6 "18081"
-#define HTTPD_TEST_NOFILE 24U
+#define HTTPD_TEST_NOFILE 40U
 #define HTTPD_TEST_INHERITED_FD 511
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
@@ -342,6 +342,27 @@ static bool config_basic_secret_path(int bus,const char*secret){
 
 static bool config_basic_secret(int bus){
 	return config_basic_secret_path(bus,HTTPD_TEST_SECRET);
+}
+
+static bool config_basic_secret_slots(int bus,const char*slot_secret){
+	ipcbus_value*root=config_value(false),*routes,*route,*auth;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=ipcbus_value_get(routes,"basic");
+	auth=ipcbus_value_map();
+	if(!routes||!route||!auth||!map_string(auth,"type","basic")||
+		!map_string(auth,"user","u")||!map_string(auth,"secret",HTTPD_TEST_SECRET)||
+		!map_set(route,"auth",auth))goto fail;
+	auth=ipcbus_value_map();
+	if(!(route=script_route("/slot","lua",HTTPD_TEST_ROOT "/basic.lua"))||!auth||
+		!map_set(route,"methods",methods("POST",NULL))||
+		!map_string(auth,"type","basic")||!map_string(auth,"user","u")||
+		!map_string(auth,"secret",slot_secret)||!map_set(route,"auth",auth)||
+		!map_set(routes,"slot",route))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
 }
 
 static bool config_token_secret_path(int bus,const char*secret){
@@ -1931,12 +1952,16 @@ static void test_auth_flood(int bus){
 		}
 		local_alias(address,false);
 	}
+	check(config_basic_secret(bus),"reload authentication after the HTTP flood");
+	bool recovered=wait_status(good_creds,200,10000);
+	if(!recovered)printf("httpd selftest: post-flood authentication %d\n",response_a.status);
+	check(recovered,"the HTTP flood does not exhaust the confd path budget");
 	bool pin_match=false,sshd_match=false;
 	int pin=conf_secret_verify(bus,"/desktop/lock-pin","pin","1234",&pin_match);
 	int sshd=conf_secret_verify(bus,"/users/test/password","sshd","pass",&sshd_match);
 	if(pin<0||sshd<0)printf("httpd selftest: post-flood verify: pin %s, sshd %s\n",
 		pin<0?strerror(errno):"ok",sshd<0?strerror(errno):"ok");
-	check(attempts&&aliases&&pin==0&&pin_match&&sshd==0&&sshd_match,
+	check(attempts&&aliases&&recovered&&pin==0&&pin_match&&sshd==0&&sshd_match,
 		"an HTTP flood leaves sshd and PIN verification available");
 	(void)conf_secret_delete(bus,"/desktop/lock-pin");
 	(void)conf_secret_delete(bus,"/users/test/password");
@@ -1944,6 +1969,8 @@ static void test_auth_flood(int bus){
 		local_alias(sources[i],false);
 	local_alias("127.0.0.5",false);
 	check(config_with_extra(bus,false),"restore auth policy after the flood");
+	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Connection: close\r\n\r\n",200,10000),"static routes recover after the auth flood");
 	usleep(500000);
 }
 
@@ -1952,16 +1979,21 @@ static void test_auth_table_takeover(int bus){
 		"POST /basic HTTP/1.1\r\nHost: test\r\n"
 		"Content-Length: 0\r\nConnection: close\r\n\r\n";
 	static const char good_creds[]=
-		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
+		"POST /slot HTTP/1.1\r\nHost: test\r\nAuthorization: Basic dTpwYXNz\r\n"
 		"Content-Length: 0\r\nConnection: close\r\n\r\n";
 	char address[HTTPD_MAX_ADDRESS];
 	if(!secret_up){
 		skip("a new throttle slot does not inherit another address's failures");
 		return;
 	}
-	check(config_basic_secret(bus),"publish authentication before the slot test");
+	check(conf_secret_set(bus,HTTPD_TEST_SECRET_CACHE,CONF_SECRET_HASH,
+		HTTPD_TEST_PASS_HASH,strlen(HTTPD_TEST_PASS_HASH))==0,
+		"create a second secret for the throttle-slot test");
+	check(config_basic_secret_slots(bus,HTTPD_TEST_SECRET_CACHE),
+		"publish authentication before the slot test");
 	check(wait_status("POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
 		"Connection: close\r\n\r\n",401,10000),"the slot-test route is ready");
+	check(wait_status(good_creds,200,10000),"the throttle-slot target route is ready");
 	bool aliases=true;
 	for(unsigned i=2;i<2+HTTPD_AUTH_CLIENTS;i++){
 		snprintf(address,sizeof(address),"127.0.0.%u",i);
@@ -1987,6 +2019,8 @@ static void test_auth_table_takeover(int bus){
 		local_alias(address,false);
 	}
 	local_alias("127.0.0.34",false);
+	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
+		"remove the throttle-slot secret");
 	check(config_with_extra(bus,false),"restore auth policy after the slot test");
 	usleep(500000);
 }
