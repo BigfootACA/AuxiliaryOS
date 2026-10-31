@@ -159,12 +159,7 @@ static bool perf_task_unlink_locked(task*t,perf_task_event*pte){
 static int perf_task_activate_locked(perf_task_event*pte){
 	int r;
 	if(pte->closed||!pte->enabled||pte->event.added)return 0;
-	if((r=perf_event_add(&pte->event,0))!=0){
-		pte->error=r;
-		return r;
-	}
-	if((r=perf_event_start(&pte->event,0))!=0){
-		perf_event_del(&pte->event,0);
+	if((r=perf_event_activate(&pte->event,0))!=0){
 		pte->error=r;
 		return r;
 	}
@@ -393,7 +388,7 @@ static intn_t sys_perf_event_open(
 		}
 		perf_event_set_overflow(&pte->event,perf_task_sample,pte);
 	}
-	/* Scheduling code controls activation, even when userspace omitted disabled. */
+	/* Keep registration inactive until the scheduler selects this task. */
 	pte->event.attr.flags|=PERF_ATTR_DISABLED;
 	if(unlikely(!(fo=file_new()))){
 		r=ENOMEM;

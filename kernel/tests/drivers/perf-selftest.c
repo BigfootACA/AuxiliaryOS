@@ -9,6 +9,8 @@
 typedef struct perf_test_state{
 	bool used;
 	uint64_t value;
+	bool started_after_add;
+	bool started_disabled;
 }perf_test_state;
 
 static int perf_test_event_init(perf_event*event){
@@ -40,12 +42,20 @@ static void perf_test_reset(perf_event*event){
 	state->value=0;
 }
 
+static void perf_test_start(perf_event*event,unsigned flags){
+	perf_test_state*state=event->pmu->private;
+	(void)flags;
+	state->started_after_add=event->added;
+	state->started_disabled=!!(event->attr.flags&PERF_ATTR_DISABLED);
+}
+
 static const perf_pmu_ops perf_test_ops={
 	.event_init=perf_test_event_init,
 	.add=perf_test_add,
 	.del=perf_test_del,
 	.read=perf_test_read,
 	.reset=perf_test_reset,
+	.start=perf_test_start,
 };
 
 static int perf_selftest(void){
@@ -62,7 +72,7 @@ static int perf_selftest(void){
 		.ops=&perf_test_ops,
 		.private=&state,
 	};
-	perf_event event,other,short_event;
+	perf_event event,other,short_event,activated;
 	struct perf_event_attr short_attr=attr,bad_attr=attr;
 	uint64_t before,after;
 	int r;
@@ -93,7 +103,22 @@ static int perf_selftest(void){
 		r=EIO;
 		goto delete;
 	}
+	perf_event_del(&event,0);
+	if((r=perf_event_init(&activated,&attr,&pmu))!=0)goto unregister;
+	state.started_after_add=state.started_disabled=true;
+	if((r=perf_event_activate(&activated,0))!=0)goto unregister;
+	if(
+		!state.started_after_add||state.started_disabled||
+		!activated.added||!activated.enabled||
+		(activated.attr.flags&PERF_ATTR_DISABLED)
+	){
+		r=EIO;
+		perf_event_del(&activated,0);
+		goto unregister;
+	}
+	perf_event_del(&activated,0);
 	r=0;
+	goto unregister;
 delete:
 	perf_event_del(&event,0);
 unregister:

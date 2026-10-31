@@ -84,6 +84,7 @@ extern int perf_event_init(
 extern int perf_event_add(perf_event *event, unsigned flags);
 extern int perf_event_del(perf_event *event, unsigned flags);
 extern int perf_event_start(perf_event *event, unsigned flags);
+extern int perf_event_activate(perf_event *event, unsigned flags);
 extern int perf_event_stop(perf_event *event, unsigned flags);
 extern uint64_t perf_event_read(perf_event *event);
 extern int perf_event_reset(perf_event *event);

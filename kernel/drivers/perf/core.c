@@ -199,6 +199,23 @@ int perf_event_start(perf_event *event,unsigned flags){
 	return 0;
 }
 
+/*
+ * Reserve the counter before enabling it, and only report it enabled once
+ * the backend is running. A failed start leaves the event disabled and
+ * releases the reservation.
+ */
+int perf_event_activate(perf_event*event,unsigned flags){
+	int r;
+	if(unlikely(!event))RET(EINVAL);
+	if((r=perf_event_add(event,flags))!=0)return r;
+	event->attr.flags&=~PERF_ATTR_DISABLED;
+	if((r=perf_event_start(event,flags))!=0){
+		event->attr.flags|=PERF_ATTR_DISABLED;
+		perf_event_del(event,flags);
+	}
+	return r;
+}
+
 int perf_event_stop(perf_event *event,unsigned flags){
 	if(unlikely(!event||!event->added))RET(EINVAL);
 	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
