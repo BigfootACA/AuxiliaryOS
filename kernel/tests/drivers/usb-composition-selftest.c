@@ -379,7 +379,7 @@ static void test_adb_cnxn(composition_model*m){
 	if(!f||!state){check(false,"prepare the ADB CNXN fixture");return;}
 	state->no_auth=true;
 	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
-	check(request&&request->request.length==ADB_RX_BUFFER_SIZE,
+	check(request && request->request.length == ADB_RX_CHUNK_SIZE,
 		"ADB keeps one large OUT request in flight");
 	if(!request)return;
 	for(size_t i=0;i<length;i++)checksum+=(uint8_t)banner[i];
@@ -395,7 +395,8 @@ static void test_adb_cnxn(composition_model*m){
 		"the CNXN header completes as its own OUT transfer");
 	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
 	check(request&&request->request.buf==state->rx_buffer+sizeof(adb_message)&&
-		request->request.length==ADB_RX_BUFFER_SIZE-sizeof(adb_message),
+		request->request.length == MIN(ADB_RX_CHUNK_SIZE,
+			ADB_RX_BUFFER_SIZE - sizeof(adb_message)),
 		"the ADB receive path immediately requeues the CNXN payload");
 	if(!request)return;
 	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),banner,length),

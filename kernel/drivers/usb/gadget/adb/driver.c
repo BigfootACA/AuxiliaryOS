@@ -236,7 +236,8 @@ static int adb_queue_out(adb_state *state)
 	if (state->rx_received >= ADB_RX_BUFFER_SIZE)
 		return EOVERFLOW;
 	state->out_request->buf = state->rx_buffer + state->rx_received;
-	length = MIN(8192U, ADB_RX_BUFFER_SIZE - state->rx_received);
+	length = MIN(ADB_RX_CHUNK_SIZE,
+		     ADB_RX_BUFFER_SIZE - state->rx_received);
 	state->out_request->length = length;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
