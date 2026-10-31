@@ -1065,13 +1065,11 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 		/* Discard cache lines left by the previous cached owner. */
 		cache_wb_inv_data(backing, mapped_size);
 		alias = vmap_phys(physical, mapped_size, MEM_KERNEL, map_flags);
-		if (!alias && (uintn_t)backing != physical)
+		if (!alias)
 			goto fail_backing;
 	}
 	cpu = alias ? alias : backing;
 	memzero(cpu, mapped_size);
-	if (uncached && !alias)
-		cache_wb_inv_data(backing, mapped_size);
 	mapping->dev = dev;
 	mapping->cpu = cpu;
 	mapping->backing = backing;
