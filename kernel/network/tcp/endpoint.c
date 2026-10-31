@@ -278,10 +278,22 @@ bool tcp_bind_conflict_locked(
 		if(other==endpoint)continue;
 		spinlock_lock(&other->lock);
 		overlaps=tcp_binding_overlap(address,endpoint->v6_only,&other->bind_address,other->v6_only);
+		bool reuse=(endpoint->reuse_port&&other->reuse_port)||
+			(endpoint->reuse_address&&other->reuse_address&&
+			endpoint->state!=TCP_LISTEN&&other->state!=TCP_LISTEN);
+		/*
+		 * Released connections have no user to protect, including before
+		 * TIME_WAIT. Owned endpoints still require the same user.
+		 */
+		if(reuse){
+			if(other->owner)reuse=endpoint->owner&&
+				endpoint->owner->creator_uid==
+				other->owner->creator_uid;
+			else reuse=other->state!=TCP_LISTEN;
+		}
 		if(
 			tcp_endpoint_ifindex_locked(other,&other_ifindex)==0&&other->bound&&!other->closed&&other->flow.local.port==port&&overlaps&&
-			(!ifindex||!other_ifindex||ifindex==other_ifindex)&&!(endpoint->reuse_port&&other->reuse_port)&&
-			!(endpoint->reuse_address&&other->reuse_address&&endpoint->state!=TCP_LISTEN&&other->state!=TCP_LISTEN)
+			(!ifindex||!other_ifindex||ifindex==other_ifindex)&&!reuse
 		)conflict=true;
 		spinlock_unlock(&other->lock);
 		if(conflict)return true;

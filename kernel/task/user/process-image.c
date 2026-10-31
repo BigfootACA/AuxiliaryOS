@@ -128,12 +128,15 @@ static bool shares_state(task*t){
  */
 static bool exec_set_ids(task*t,const exec_image*image){
 	uint32_t euid=t->euid,egid=t->egid;
+	bool set_id=false;
 	if((image->set_uid||image->set_gid)&&shares_state_locked(t))
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
 	else{
 		if(image->set_uid)t->euid=image->uid;
 		if(image->set_gid)t->egid=image->gid;
+		set_id=image->set_uid||image->set_gid;
 	}
+	if(set_id)t->cap_ambient=0;
 	t->suid=t->euid;
 	t->sgid=t->egid;
 	/*

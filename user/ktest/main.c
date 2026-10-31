@@ -2135,6 +2135,75 @@ static void test_tcp_buffered_fin_order(void){
 	if(listener>=0)close(listener);
 }
 
+static void test_tcp_fin_wait_rebind(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct tcp_info info;
+	struct pollfd ready;
+	socklen_t length=sizeof(address);
+	int listener=-1,client=-1,accepted=-1,rebind=-1,one=1,status=0;
+	bool setup,fin_wait=false;
+	intn_t pid,n;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	setup=listener>=0&&setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,
+		&one,sizeof(one))==0&&bind(listener,(struct sockaddr*)&address,
+		sizeof(address))==0&&listen(listener,2)==0&&
+		getsockname(listener,(struct sockaddr*)&address,&length)==0;
+	check(setup,"create the FIN_WAIT2 reuse listener");
+	if(!setup)goto done;
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	setup=client>=0&&test_tcp_connect_nonblocking(client,&address);
+	check(setup,"connect the FIN_WAIT2 reuse client");
+	if(!setup)goto done;
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN))
+		accepted=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	setup=accepted>=0&&shutdown(accepted,SHUT_WR)==0&&
+		test_socket_recv_eof(client);
+	check(setup,"acknowledge the server FIN while keeping the client open");
+	if(!setup)goto done;
+	test_wait_while(!fin_wait){
+		length=sizeof(info);
+		if(getsockopt(accepted,SOL_TCP,TCP_INFO,&info,&length))break;
+		fin_wait=info.tcpi_state==TCP_FIN_WAIT2;
+		if(!fin_wait)usleep(1000);
+	}
+	check(fin_wait,"observe the accepted endpoint in FIN_WAIT2");
+	if(!fin_wait)goto done;
+	close(listener);listener=-1;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(!pid){
+		int fd,r,error;
+		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
+			syscall(SYS_EXIT,126,0,0,0,0,0);
+		fd=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		if(fd<0||setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)))
+			syscall(SYS_EXIT,125,0,0,0,0,0);
+		errno=0;
+		r=bind(fd,(struct sockaddr*)&address,sizeof(address));
+		error=errno;
+		close(fd);
+		syscall(SYS_EXIT,r<0&&error==EADDRINUSE?0:1,0,0,0,0,0);
+	}
+	n=pid>0?syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0):-1;
+	check(pid>0&&n==pid&&status==0,
+		"a different uid cannot reuse an owned FIN_WAIT2 endpoint");
+	setup=close(accepted)==0;accepted=-1;
+	check(setup,"release the FIN_WAIT2 endpoint before the peer closes");
+	if(!setup)goto done;
+	rebind=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	setup=rebind>=0&&setsockopt(rebind,SOL_SOCKET,SO_REUSEADDR,
+		&one,sizeof(one))==0;
+	check(setup&&bind(rebind,(struct sockaddr*)&address,sizeof(address))==0,
+		"SO_REUSEADDR rebinds an ownerless FIN_WAIT2 port");
+done:
+	if(rebind>=0)close(rebind);
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
 static void test_tcp_error_and_tuple_rules(void){
 	struct sockaddr_in server={
 		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
@@ -11990,6 +12059,7 @@ int main(int argc,char**argv){
 		test_inet_transport_loopback();
 		test_dns_tcp_fallback();
 		test_inet_socket_option_abi();
+		test_tcp_fin_wait_rebind();
 		test_inet_message_flags_and_names();
 		test_tcp_reuseport_distribution();
 		test_udp_bind_source_rules();
@@ -12041,7 +12111,8 @@ int main(int argc,char**argv){
 			{"fuse",test_fuse},
 #endif
 			{"ext",test_ext_filesystems},
-			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
+			{"procctl",test_procctl},{"tcp-reuse",test_tcp_fin_wait_rebind},
+			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"namespace",test_namespace},{"numa",test_numa},
@@ -12095,6 +12166,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_packet_loopback_cooked_send);
 	RUN_TEST(test_inet_transport_loopback);
 	RUN_TEST(test_inet_socket_option_abi);
+	RUN_TEST(test_tcp_fin_wait_rebind);
 	RUN_TEST(test_inet_message_flags_and_names);
 	RUN_TEST(test_tcp_reuseport_distribution);
 	RUN_TEST(test_udp_bind_source_rules);

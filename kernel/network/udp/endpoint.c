@@ -17,6 +17,7 @@
 #include<kernel/net/inet.h>
 #include<kernel/net/socket.h>
 #include "udp-private.h"
+#include<kernel/ns/capable.h>
 
 int udp_release(socket*sock){
 	udp_endpoint*endpoint=sock?sock->private:NULL;
@@ -115,6 +116,9 @@ int udp_bind(socket*sock,const socket_address*address){
 	r=udp_ifindex_merge(local.ifindex,__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE),&ifindex);
 	if(r)return r;
 	if(!udp_address_bindable(&local.address,ifindex))RET(EADDRNOTAVAIL);
+	if(local.port&&ntohs(local.port)<1024&&
+	   !ns_capable(NULL,NS_CAP_NET_BIND_SERVICE))
+		RET(EACCES);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	spinlock_lock(&udp_table_lock);
 	spinlock_lock(&endpoint->lock);

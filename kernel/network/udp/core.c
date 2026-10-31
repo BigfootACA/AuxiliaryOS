@@ -267,15 +267,18 @@ bool udp_bind_conflict_locked(
 			spinlock_unlock(&other->lock);
 			return true;
 		}
+		bool reuse=(endpoint->reuse_port&&other->reuse_port)||
+			(endpoint->reuse_address&&other->reuse_address);
+		if(reuse&&endpoint->owner&&other->owner)
+			reuse=endpoint->owner->creator_uid==other->owner->creator_uid;
+		else reuse=false;
 		if(
 			other->bound&&!other->closed&&other->flow.local.port==port&&
 			udp_binding_overlap(
 				address,endpoint->v6_only,
 				&other->bind_address,other->v6_only
 			)&&
-			(!ifindex||!other_ifindex||ifindex==other_ifindex)&&
-			!((endpoint->reuse_port&&other->reuse_port)||
-			(endpoint->reuse_address&&other->reuse_address))
+			(!ifindex||!other_ifindex||ifindex==other_ifindex)&&!reuse
 		)conflict=true;
 		spinlock_unlock(&other->lock);
 		if(conflict)return true;

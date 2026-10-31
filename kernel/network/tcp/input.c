@@ -1,4 +1,5 @@
 #include "tcp-private.h"
+#include<kernel/ns/capable.h>
 
 static size_t tcp_rx_chunk_length(const tcp_rx_chunk*chunk){
 	return chunk&&chunk->length>=chunk->offset?
@@ -1182,6 +1183,9 @@ int tcp_bind(socket*sock,const socket_address*address){
 		__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE),&ifindex
 	))!=0)return r;
 	if(!tcp_address_bindable(&local.address,ifindex))RET(EADDRNOTAVAIL);
+	if(local.port&&ntohs(local.port)<1024&&
+	   !ns_capable(NULL,NS_CAP_NET_BIND_SERVICE))
+		RET(EACCES);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	spinlock_lock(&tcp_table_lock);
 	spinlock_lock(&endpoint->lock);
