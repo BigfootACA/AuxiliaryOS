@@ -3,13 +3,10 @@
 #include<errno.h>
 #include<stdint.h>
 #include<string.h>
-#include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
-#include<kernel/core/initdata.h>
-#include<kernel/core/boot.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kconf.h>
-#include<kernel/task/task-api.h>
+#include<kernel/tests/selftest.h>
 
 static int update(ipcbus_kconn*conn,const char*method,bool tree,int value){
 	uint64_t request[64],reply[16];
@@ -34,7 +31,7 @@ static int update(ipcbus_kconn*conn,const char*method,bool tree,int value){
 	return r?:status<0?-status:0;
 }
 
-static void kconf_real_selftest(void){
+static int kconf_real_selftest(void){
 	kconf_watch_t*watch=NULL;
 	ipcbus_kconn*conn=NULL;
 	uint64_t buf[32];
@@ -42,7 +39,6 @@ static void kconf_real_selftest(void){
 	int64_t value;
 	unsigned passed=0,failed=0;
 	int r;
-	if(cmdline_lookup("kconf_real_test")<0)return;
 	if((r=ipcbus_kconn_create(0,&conn))||
 		(r=kconf_watch("/tests/kconf/value",5000,&watch))){
 		log_error("FAIL: real config service unavailable: %s",strerror(r));
@@ -61,22 +57,10 @@ static void kconf_real_selftest(void){
 	kconf_unwatch(watch);
 	if(conn)ipcbus_kconn_destroy(conn);
 	log_info("kconf real self test done: %u passed, %u failed",passed,failed);
-}
-/* The configuration daemon is a userspace service which only starts once
- * the kernel reports the completed boot, so a probe-init test would wait
- * for an event that cannot happen yet. */
-static int kconf_real_task(void*arg){
-	(void)arg;
-	while(!kernel_boot_completed())task_msleep(10);
-	kconf_real_selftest();
-	return 0;
+	return failed?EIO:0;
 }
 
-static void kconf_real_start(void){
-	task*worker;
-	if(cmdline_lookup("kconf_real_test")<0)return;
-	if(!(worker=task_create_kernel_ex("kconf-real",kconf_real_task,NULL,
-		TASK_PRIORITY_DEFAULT,true))||task_start(worker))
-		log_error("cannot start the real configuration self test");
-}
-REGISTER_PROBE_INIT(kconf_real_start);
+/* The configuration daemon only starts after the kernel reports boot
+ * completion, so the runner defers this entry until that point. */
+REGISTER_SELFTEST(kconf_real,"kconf-real","kconf_selftest",
+	"real configuration service updates and watches",kconf_real_selftest,SELFTEST_DEFER);

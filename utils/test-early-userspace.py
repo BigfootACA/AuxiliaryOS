@@ -34,7 +34,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
     if degraded:
         args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
     if real_config:
-        args += ' kconf_real_test'
+        args += ' kconf_selftest'
     command = machine + ['-dtb', str(dtb), '-kernel', str(OUTPUT / 'kernel.kern'),
                          '-append', args, '-serial', 'stdio']
     if archive:
