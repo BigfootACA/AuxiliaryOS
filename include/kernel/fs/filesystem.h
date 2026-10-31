@@ -211,8 +211,6 @@ struct fs_driver{
 	bool accepts_options;
 	/* fs_open already matches names regardless of case. */
 	bool case_insensitive;
-	/* Shared writable mappings require file writeback support. */
-	bool no_shared_write_mmap;
 	/* A pipe accepts splice/tee/vmsplice and has no seekable position. */
 	bool is_pipe;
 	/* Identify media without acquiring a filesystem claim or writing it. */

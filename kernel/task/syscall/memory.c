@@ -98,13 +98,15 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 			file_unref(backing);
 			return -EINVAL;
 		}
-		fs_driver*drv=backing->ops?NULL:(backing->fs?backing->fs->drv:NULL);
-		if(drv&&drv->no_shared_write_mmap&&has_bit(flags,MAP_SHARED)){
-			if(has_bit(prot,PROT_WRITE)){
+		if(has_bit(flags,MAP_SHARED)){
+			fs_driver*drv=backing->ops?NULL:(backing->fs?backing->fs->drv:NULL);
+			bool mapped=backing->ops?
+				(backing->ops->map_user||backing->ops->map):(drv&&drv->fs_map);
+			if(has_bit(prot,PROT_WRITE)&&!mapped){
 				file_unref(backing);
-				return -ENOTSUP;
+				return -ENODEV;
 			}
-			vmflags|=VM_NOWRITE;
+			if(!mapped)vmflags|=VM_NOWRITE;
 		}
 	}
 	vmflags|=has_bit(flags,MAP_SHARED)?VM_SHARED:VM_PRIVATE;

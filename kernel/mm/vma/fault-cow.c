@@ -5,16 +5,25 @@
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
+typedef struct file_fault_read{
+	file*backing;
+	uintn_t start;
+	uintn_t end;
+	uintn_t offset;
+	page*page;
+	size_t got;
+	bool prepared;
+}file_fault_read;
+
 /*
  * Back one page of a region with real memory. Anonymous pages start as
  * zeroes; a private file backed page is filled from the file, and the tail
  * past the end of the file is zeroed.
  */
-static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file_fault_read*read){
 	int r;
 	page*p;
 	uintn_t va;
-	size_t off,got=0;
 	void*dst;
 	bool swapped;
 	if(unlikely(!mm||!a))RET(EINVAL);
@@ -36,60 +45,79 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		if(!r)return 0;
 		if(r!=ENOTSUP&&r!=ENOSYS)return r;
 	}
-	if(unlikely(!(p=mempolicy_alloc_page(
-		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
-	))))return ENOMEM;
-	dst=page_to_virt(p);
-	if(swapped){
-		if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
-			free_page(p);
-			RET(r);
-		}
-	}else memzero(dst,PAGE_SIZE);
-	if(!swapped&&a->backing){
-		off=(size_t)a->offset+(va-a->start);
-		/*
-		* file_pread reports a short read as EIO, and the last page of
-		* a file legitimately is short, so fall back to a plain read
-		* for that case. Both leave the handle's position alone: the
-		* region shares its backing handle with whatever descriptor
-		* the process mapped it through, and dragging that position
-		* around on every fault would be visible to the program.
-		*/
-		if(file_pread(a->backing,(off_t)off,dst,PAGE_SIZE)!=0){
-			off_t saved=0;
-			if(file_get_pos(a->backing,&saved)!=0)saved=0;
-			if(file_set_pos(a->backing,(off_t)off)==0)
-				file_read(a->backing,dst,PAGE_SIZE,&got);
-			file_set_pos(a->backing,saved);
-		}
+	if(read&&read->prepared){
+		p=read->page;
+		dst=page_to_virt(p);
+	}else{
+		if(unlikely(!(p=mempolicy_alloc_page(
+			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
+		))))return ENOMEM;
+		dst=page_to_virt(p);
+		if(swapped){
+			if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
+				free_page(p);
+				RET(r);
+			}
+		}else memzero(dst,PAGE_SIZE);
 	}
-	/*
-	 * File/anon pages are filled through the D-cache. Before user mode can
-	 * fetch instructions from an executable mapping, clean to PoU and drop
-	 * any stale I-cache lines for this physical page (common under KVM).
-	 * That has to be done before the mapping is published: another thread
-	 * of the process finds it there without faulting, and would fetch
-	 * whatever the I-cache still held.
-	 */
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(p),PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_flags(a->prot)
 	);
-	if(unlikely(r!=0)){
-		free_page(p);
-		RET(r);
-	}
+	if(unlikely(r!=0))goto free;
 	arch_flush_tlb_after_map(va);
 	page_owner_set(p,mm,va);
+	if(read&&read->prepared)read->page=NULL;
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
 		mm->swapped_pages--;
 	return 0;
+free:
+	free_page(p);
+	if(read&&read->prepared)read->page=NULL;
+	return r;
 }
 
-static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address){
+static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_fault_read*read){
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!backing||!a||va<a->start||va>=a->end))return EINVAL;
+	if(unlikely(!(read->page=mempolicy_alloc_page(
+		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
+	))))return ENOMEM;
+	memzero(page_to_virt(read->page),PAGE_SIZE);
+	read->backing=file_ref(backing);
+	read->start=a->start;
+	read->end=a->end;
+	read->offset=(uintn_t)(a->offset+(off_t)(va-a->start));
+	read->prepared=true;
+	return 0;
+}
+
+static int file_fault_read_do(file_fault_read*read){
+	if(unlikely(!read||!read->backing||!read->page))return EINVAL;
+	int r=mutex_lock(&read->backing->pos_lock);
+	if(unlikely(r))return r;
+	r=file_read_at(read->backing,(off_t)read->offset,
+		page_to_virt(read->page),PAGE_SIZE,&read->got);
+	mutex_unlock(&read->backing->pos_lock);
+	return r;
+}
+
+static void file_fault_read_put(file_fault_read*read){
+	if(read&&read->backing)file_unref(read->backing);
+	if(read&&read->page)free_page(read->page);
+	if(read)memzero(read,sizeof(*read));
+}
+
+static bool file_fault_read_match(file_fault_read*read,vm_area*a,uintn_t addr){
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	return read&&read->prepared&&read->start==a->start&&read->end==a->end&&
+		read->backing==a->backing&&
+		read->offset==(uintn_t)(a->offset+(off_t)(va-a->start));
+}
+
+static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_fault_read*read){
 	uintn_t base=round_down(address,PAGE_SIZE);
 	uint8_t level;
 	table_desc*d;
@@ -102,7 +130,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address){
 	d=mmu_lookup_map_in(mm->root,base,&level);
 	if(d&&d->valid&&level==3&&mmu_leaf_user(d))return 0;
 	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
-	if(!result)result=populate_page_storage_locked(mm,area,address);
+	if(!result)result=populate_page_storage_locked(mm,area,address,read);
 	mm_notify_end_locked(&range);
 	return result;
 }
@@ -112,11 +140,26 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	vm_area*current;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm||!a))RET(EINVAL);
+	file_fault_read read={0};
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||current!=a))r=EINVAL;
-	else r=populate_page_locked(mm,current,va);
+	else if(current->backing&&!has_bit(current->flags,VM_SHARED)){
+		if(file_fault_read_prepare(current->backing,current,va,&read))r=ENOMEM;
+		else r=EAGAIN;
+	}else r=populate_page_locked(mm,current,va,NULL);
 	spinlock_unlock(&mm->lock);
+	if(r==EAGAIN){
+		r=file_fault_read_do(&read);
+	}
+	if(r==0&&read.prepared){
+		spinlock_lock(&mm->lock);
+		current=find_area_locked(mm,va);
+		if(!current||!file_fault_read_match(&read,current,va))r=EFAULT;
+		else r=populate_page_locked(mm,current,va,&read);
+		spinlock_unlock(&mm->lock);
+	}
+	file_fault_read_put(&read);
 	return r;
 }
 
@@ -127,10 +170,10 @@ int mm_populate_user(mm_struct*mm,uintn_t addr){
 	if(unlikely(!mm))RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
-	if(unlikely(!current))r=EFAULT;
-	else r=populate_page_locked(mm,current,va);
+	r=current?0:EFAULT;
 	spinlock_unlock(&mm->lock);
-	return r;
+	if(!current)return r;
+	return mm_populate_page(mm,current,va);
 }
 
 static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
@@ -173,7 +216,7 @@ void*user_page_kaddr_locked(
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
 	if(!a)return NULL;
-	int error=populate_page_locked(mm,a,va);
+	int error=populate_page_locked(mm,a,va,NULL);
 	if(error)EPRET(error);
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
 	if(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
@@ -350,36 +393,53 @@ bool mm_user_fault(fault_info*fi){
 	task*t;
 	mm_struct*mm;
 	vm_area*a;
+	file_fault_read read={0};
 	int r=EFAULT;
 	bool handled=false;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
-	spinlock_lock(&mm->lock);
-	if(!(a=find_area_locked(mm,fi->addr)))goto out;
-	// a write to a region that is not writable is a real access violation
-	if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
-	if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
-	switch(fi->kind){
-		case FAULT_TRANSLATION:
-			// the page has never been touched, back it now
-			r=populate_page_locked(mm,a,fi->addr);
-			handled=r==0||r==ENOMEM;
-			break;
-		case FAULT_PERMISSION:
-			/*
-			* The region allows the access but the descriptor does
-			* not, which is exactly what a copy-on-write page looks
-			* like on its first write.
-			*/
-			if(!fi->write||!has_bit(a->flags,VM_COW))break;
-			r=break_cow_locked(mm,a,fi->addr);
-			handled=r==0||r==ENOMEM;
-			break;
-		default:break;
+	for(;;){
+		spinlock_lock(&mm->lock);
+		if(!(a=find_area_locked(mm,fi->addr)))goto out;
+		// a write to a region that is not writable is a real access violation
+		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
+		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
+		if(fi->kind==FAULT_TRANSLATION&&a->backing&&
+			!has_bit(a->flags,VM_SHARED)&&!read.prepared){
+			if(file_fault_read_prepare(a->backing,a,fi->addr,&read)){
+				r=ENOMEM;
+				handled=true;
+				goto out;
+			}
+			spinlock_unlock(&mm->lock);
+			if((r=file_fault_read_do(&read)))goto read_done;
+			continue;
+		}
+		switch(fi->kind){
+			case FAULT_TRANSLATION:
+				// the page has never been touched, back it now
+				r=populate_page_locked(mm,a,fi->addr,read.prepared?&read:NULL);
+				handled=r==0||r==ENOMEM;
+				break;
+			case FAULT_PERMISSION:
+				/*
+				* The region allows the access but the descriptor does
+				* not, which is exactly what a copy-on-write page looks
+				* like on its first write.
+				*/
+				if(!fi->write||!has_bit(a->flags,VM_COW))break;
+				r=break_cow_locked(mm,a,fi->addr);
+				handled=r==0||r==ENOMEM;
+				break;
+			default:break;
+		}
+		break;
 	}
-	out:
+out:
 	spinlock_unlock(&mm->lock);
+read_done:
+	file_fault_read_put(&read);
 	if(unlikely(r==ENOMEM))
 		/* OOM is not an address error: terminate without SIGSEGV. */
 		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
