@@ -180,6 +180,88 @@ int main(void)
 		printf("HBTP-HW release assertions failed\n");
 		failures++;
 	}
+	memset(&frame, 0, sizeof(frame));
+	frame.num_touches = 2;
+	frame.touches[0] = (struct hbtp_input_touch){
+		.active = true,
+		.tool = MT_TOOL_FINGER,
+		.x = 150,
+		.y = 250,
+		.pressure = 55,
+	};
+	frame.touches[1] = (struct hbtp_input_touch){
+		.active = true,
+		.tool = MT_TOOL_FINGER,
+		.x = 450,
+		.y = 550,
+		.pressure = 65,
+	};
+	if (ioctl(hbtp, HBTP_SET_TOUCHDATA_EXT, &frame) < 0) {
+		printf("HBTP-HW move frame failed: %s\n", strerror(errno));
+		failures++;
+	}
+	count = capture(event, events, 512);
+	dump_events("move", events, count);
+	if (!has_event(events, count, EV_ABS, ABS_MT_POSITION_X, 150) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_Y, 250) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_X, 450) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_Y, 550) ||
+	    !has_event(events, count, EV_KEY, BTN_TOUCH, 1)) {
+		printf("HBTP-HW move assertions failed\n");
+		failures++;
+	}
+	frame.num_touches = 1;
+	frame.touches[0].active = false;
+	if (ioctl(hbtp, HBTP_SET_TOUCHDATA_EXT, &frame) < 0) {
+		printf("HBTP-HW single release frame failed: %s\n",
+		       strerror(errno));
+		failures++;
+	}
+	count = capture(event, events, 512);
+	dump_events("release-one", events, count);
+	if (!has_event(events, count, EV_ABS, ABS_MT_TRACKING_ID, -1) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_X, 450) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_Y, 550) ||
+	    !has_event(events, count, EV_KEY, BTN_TOUCH, 1)) {
+		printf("HBTP-HW single release assertions failed\n");
+		failures++;
+	}
+	memset(&frame, 0, sizeof(frame));
+	frame.num_touches = 1;
+	frame.touches[0] = (struct hbtp_input_touch){
+		.active = true,
+		.tool = MT_TOOL_FINGER,
+		.x = 600,
+		.y = 700,
+		.pressure = 30,
+	};
+	if (ioctl(hbtp, HBTP_SET_TOUCHDATA_EXT, &frame) < 0) {
+		printf("HBTP-HW slot reuse frame failed: %s\n", strerror(errno));
+		failures++;
+	}
+	count = capture(event, events, 512);
+	dump_events("reuse", events, count);
+	if (!has_event(events, count, EV_ABS, ABS_MT_SLOT, 0) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_X, 600) ||
+	    !has_event(events, count, EV_ABS, ABS_MT_POSITION_Y, 700) ||
+	    !has_event(events, count, EV_KEY, BTN_TOUCH, 1) ||
+	    !has_event(events, count, EV_SYN, SYN_REPORT, 0)) {
+		printf("HBTP-HW slot reuse assertions failed\n");
+		failures++;
+	}
+	memset(&frame, 0, sizeof(frame));
+	if (ioctl(hbtp, HBTP_SET_TOUCHDATA_EXT, &frame) < 0) {
+		printf("HBTP-HW final release frame failed: %s\n",
+		       strerror(errno));
+		failures++;
+	}
+	count = capture(event, events, 512);
+	dump_events("release-all", events, count);
+	if (!has_event(events, count, EV_ABS, ABS_MT_TRACKING_ID, -1) ||
+	    !has_event(events, count, EV_KEY, BTN_TOUCH, 0)) {
+		printf("HBTP-HW final release assertions failed\n");
+		failures++;
+	}
 	close(event);
 	close(hbtp);
 	printf("HBTP-HW RESULT %s\n", failures ? "FAIL" : "PASS");
