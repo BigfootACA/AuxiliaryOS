@@ -177,12 +177,8 @@ static compressor zlib_desc={
 	.mimes=zlib_mimes,
 	.codec=&compressor_zlib_codec,
 	.ops=&zlib_ops,
-#ifdef KERNEL
-	.capabilities=COMPRESSOR_CAP_DECOMPRESS,
-#else
 	.capabilities=COMPRESSOR_CAP_COMPRESS|COMPRESSOR_CAP_DECOMPRESS|
 		COMPRESSOR_CAP_DICTIONARY,
-#endif
 	.check=COMPRESSOR_CHECK_ADLER32,
 	.trailer_size=4,
 	.min_window=32768,

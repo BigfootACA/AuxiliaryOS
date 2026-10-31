@@ -1,4 +1,5 @@
 target-kernel-lib-stdc += $(O)/kernel/lib/stdc/assert.c.o
+target-kernel-lib-stdc += $(O)/kernel/lib/stdc/abs.c.o
 target-kernel-lib-stdc += $(O)/kernel/lib/stdc/free.c.o
 target-kernel-lib-stdc += $(O)/kernel/lib/stdc/malloc.c.o
 target-kernel-lib-stdc += $(O)/kernel/lib/stdc/memalign.c.o

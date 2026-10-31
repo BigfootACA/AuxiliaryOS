@@ -50,7 +50,9 @@ compress-bzip2-kernel-local-src := decode.c
 compress-bzip2-kernel-src := crctable.c decompress.c randtable.c
 compress-bzip2-user-src := blocksort.c bzlib.c compress.c crctable.c decompress.c \
 	huffman.c randtable.c
-compress-zlib-kernel-src := inflate.c inffast.c inftrees.c
+compress-zlib-kernel-src := upstream/adler32.c upstream/crc32.c \
+	upstream/deflate.c upstream/inflate.c upstream/inffast.c \
+	upstream/inftrees.c upstream/trees.c upstream/zutil.c
 compress-zlib-user-src := upstream/adler32.c upstream/crc32.c \
 	upstream/deflate.c upstream/inflate.c upstream/inffast.c \
 	upstream/inftrees.c upstream/trees.c upstream/zutil.c

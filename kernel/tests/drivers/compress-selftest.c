@@ -108,7 +108,11 @@ static void vector_tests(void){
 	check(gzip&&zlib&&raw,"register gzip, zlib and raw deflate");
 	if(!gzip||!zlib||!raw)return;
 	check((compressor_capabilities(gzip)&COMPRESSOR_CAP_COMPRESS)==0,
-		"kernel descriptors are decoder only");
+		"gzip kernel descriptor is decoder only");
+	check((compressor_capabilities(zlib)&(COMPRESSOR_CAP_COMPRESS|
+		COMPRESSOR_CAP_DECOMPRESS|COMPRESSOR_CAP_DICTIONARY))==
+		(COMPRESSOR_CAP_COMPRESS|COMPRESSOR_CAP_DECOMPRESS|
+		COMPRESSOR_CAP_DICTIONARY),"zlib kernel codec has full support");
 	check(!decode_raw(gzip,compress_gzip_hello,sizeof(compress_gzip_hello),out,sizeof(out),
 		&used,NULL)&&used==strlen(compress_text)&&!memcmp(out,compress_text,used),
 		"gzip known answer");
@@ -465,7 +469,7 @@ static void error_tests(void){
 	compressor*gzip=compressor_get_by_name("gzip");
 	compressor*zlib=compressor_get_by_name("zlib");
 	compressor_options opts;
-	uint8_t input[256],out[256];
+	uint8_t input[256],out[256],encoded[256];
 	size_t used;
 	memcpy(input,compress_gzip_hello,sizeof(compress_gzip_hello));
 	input[sizeof(compress_gzip_hello)-8]^=1;
@@ -527,17 +531,25 @@ static void error_tests(void){
 	opts.dictionary=compress_dictionary;
 	opts.dictionary_size=strlen(compress_dictionary);
 	check(decode_raw(zlib,compress_zlib_hello,sizeof(compress_zlib_hello),out,sizeof(out),
-		&used,&opts)==ENOTSUP,"kernel rejects dictionary on a plain stream");
+		&used,&opts)==EINVAL,"reject a dictionary for a plain zlib stream");
 	compressor_options_init(zlib,&opts);
 	opts.dictionary=compress_dictionary;
 	opts.dictionary_size=strlen(compress_dictionary);
-	check(decode_raw(zlib,compress_zlib_dictionary,sizeof(compress_zlib_dictionary),out,
-		sizeof(out),&used,&opts)==ENOTSUP,"kernel has no preset dictionary decoder");
+	decode_expect(zlib,compress_zlib_dictionary,sizeof(compress_zlib_dictionary),
+		compress_text,strlen(compress_text),&opts,"zlib preset dictionary decoder");
 	check(decode_raw(zlib,compress_zlib_dictionary,sizeof(compress_zlib_dictionary),out,
 		sizeof(out),&used,NULL)==ENOTSUP,"dictionary stream is rejected");
 	compressor_io io={.input=compress_text,.input_size=strlen(compress_text),
 		.output=out,.output_size=sizeof(out)};
 	check(compressor_compress(gzip,NULL,&io)==ENOTSUP,"kernel has no encoder");
+	compressor_options_init(zlib,&opts);
+	io=(compressor_io){.input=compress_text,.input_size=strlen(compress_text),
+		.output=encoded,.output_size=sizeof(encoded)};
+	check(!compressor_compress(zlib,&opts,&io)&&io.output_used,
+		"zlib kernel encoder produces a stream");
+	check(!decode_raw(zlib,encoded,io.output_used,out,sizeof(out),&used,NULL)&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"zlib kernel encoder round trip");
 	compressor_stream*stream=NULL;
 	compressor_options_init(gzip,&opts);
 	opts.output_limit=0;

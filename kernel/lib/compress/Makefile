@@ -39,14 +39,16 @@ $(O)/kernel/lib/compress/zlib/glue.c.o: $(TOPDIR)/libs/zlib/glue.c $(O)/include/
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DKERNEL \
-		-I$(TOPDIR)/libs/zlib/kernel/include -c $< -o $@";\
+		-DZ_PREFIX -DZ_SOLO -I$(TOPDIR)/libs/zlib/upstream \
+		-c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/kernel/lib/compress/zlib/%.c.o: $(TOPDIR)/libs/zlib/kernel/%.c $(O)/include/config.h $(build-options-stamp)
+$(O)/kernel/lib/compress/zlib/upstream/%.c.o: $(TOPDIR)/libs/zlib/upstream/%.c $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DKERNEL \
-		-I$(TOPDIR)/libs/zlib/kernel/include -c $< -o $@";\
+		-DZ_PREFIX -DZ_SOLO -w -I$(TOPDIR)/libs/zlib/upstream \
+		-c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/kernel/lib/compress/lzma/adapter/%.c.o: $(TOPDIR)/libs/lzma/%.c $(O)/include/config.h $(build-options-stamp)
