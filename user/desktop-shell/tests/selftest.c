@@ -9,6 +9,7 @@
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
 #include<errno.h>
+#include<gui/i18n.h>
 #include<limits.h>
 #include<locale.h>
 #include<linux/input-event-codes.h>
@@ -194,6 +195,30 @@ static void test_launcher_entries(void){
 	desktop_shell_launcher_apps_clear(&apps);
 }
 
+static void test_ff_desktop_name(void){
+	static const char entry[]=
+		"[Desktop Entry]\n"
+		"Type=Application\n"
+		"Name=Counter\n"
+		"Name[zh_CN]=计数器\n"
+		"Exec=/bin/counter %U\n"
+		"Icon=counter\n"
+		"MimeType=text/plain;\n";
+	desktop_shell_launcher_apps apps={0};
+	FILE*file=fopen("/tmp/ff-desktop-name.desktop","w");
+	check(file&&fputs(entry,file)>=0&&fclose(file)==0,
+		"ff-desktop-name: write a supplied desktop entry");
+	check(desktop_shell_launcher_apps_add(&apps,"Fallback label","/bin/counter")==0&&
+		desktop_shell_launcher_apps_load(&apps,"/tmp/ff-desktop-name.desktop")==0,
+		"ff-desktop-name: the supplied desktop entry loads");
+	(void)gui_i18n_set_locale("zh-CN");
+	check(apps.count==1&&!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"计数器"),
+		"ff-desktop-name: supplied localized Name beats label");
+	(void)gui_i18n_set_locale("en");
+	unlink("/tmp/ff-desktop-name.desktop");
+	desktop_shell_launcher_apps_clear(&apps);
+}
+
 static void test_launcher_pages(void){
 	desktop_shell_launcher_page page=desktop_shell_launcher_page_make(64,9,4);
 	check(page.paged&&page.capacity==9&&page.page==4&&page.page_count==8&&
@@ -360,6 +385,7 @@ int main(void){
 	test_desktop_tabs();
 	test_launcher_apps();
 	test_launcher_entries();
+	test_ff_desktop_name();
 	test_launcher_pages();
 	test_desktop_shortcuts();
 	test_keyboard_grid();
