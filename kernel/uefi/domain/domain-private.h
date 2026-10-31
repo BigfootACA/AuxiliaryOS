@@ -192,6 +192,7 @@ struct efi_domain{
 	list*loaded_images;
 	size_t image_count;
 	size_t active;
+	size_t aps;
 	bool registered;
 	bool inventoried;
 	/* The last map under efi_map_snapshot_lock, valid while its key is
@@ -199,6 +200,7 @@ struct efi_domain{
 	efi_memory_descriptor*map_cache;
 	size_t map_cache_count;
 	uint64_t map_cache_key;
+	bool ready_to_boot;
 	uintn_t tables;
 	uintn_t stubs;
 	size_t configuration_count;

@@ -29,9 +29,13 @@ void efi_event_signal_locked(efi_domain*domain,efi_domain_event*event){
 
 void efi_events_signal_group(efi_domain*domain,const efi_guid*group){
 	spinlock_lock(&domain->event_lock);
-	if(efi_event_live(domain))for(list*l=list_first(domain->events);l;l=list_next(l)){
-		container_val(event,l,efi_domain_event,node);
-		if(event->grouped&&!memcmp(&event->group,group,sizeof(*group)))signal_one_locked(domain,event);
+	if(efi_event_live(domain)){
+		if(!memcmp(group,&gEfiEventReadyToBootGuid,sizeof(*group)))
+			__atomic_store_n(&domain->ready_to_boot,true,__ATOMIC_RELEASE);
+		for(list*l=list_first(domain->events);l;l=list_next(l)){
+			container_val(event,l,efi_domain_event,node);
+			if(event->grouped&&!memcmp(&event->group,group,sizeof(*group)))signal_one_locked(domain,event);
+		}
 	}
 	spinlock_unlock(&domain->event_lock);
 	wait_queue_wake_all(&domain->event_wait);
