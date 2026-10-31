@@ -9,6 +9,18 @@
 
 typedef struct supplier_snapshot{device**devices;size_t count;}supplier_snapshot;
 
+enum supplier_reference_kind{SUPPLIER_REF_NONE,SUPPLIER_REF_FIXED_ONE,SUPPLIER_REF_FIXED_LIST};
+
+static enum supplier_reference_kind supplier_reference_kind(const char*name){
+	size_t n=strlen(name);
+	if((n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent"))
+		return SUPPLIER_REF_FIXED_ONE;
+	if(!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9')
+		return SUPPLIER_REF_FIXED_LIST;
+	if(!strcmp(name,"qcom,gmu"))return SUPPLIER_REF_FIXED_ONE;
+	return SUPPLIER_REF_NONE;
+}
+
 static device*find_supplier(of_node*node,void*data){
 	supplier_snapshot*s=data;
 	fdt tree=of_node_get_fdt(node);
@@ -65,10 +77,10 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 		const void*value=fdt_getprop_by_offset(tree,off,&name,&len);
 		if(!value||!name)continue;
 		size_t n=strlen(name);
-		bool supply=n>7&&!strcmp(name+n-7,"-supply");
 		bool gpio=!strcmp(name,"gpios")||(n>6&&!strcmp(name+n-6,"-gpios"));
-		bool pin=!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9';
-		bool single=supply||!strcmp(name,"msi-parent")||!strcmp(name,"qcom,gmu");
+		enum supplier_reference_kind kind=supplier_reference_kind(name);
+		bool single=kind==SUPPLIER_REF_FIXED_ONE;
+		bool pin=kind==SUPPLIER_REF_FIXED_LIST;
 		if(gpio){
 			for(int index=0;;index++){
 				of_phandle_args args;
@@ -151,12 +163,6 @@ static void found_supplier(device*consumer,device*supplier,of_node*node,const ch
 	if(supplier)*(bool*)data=true;
 }
 
-static bool single_supplier_ref(const char*name){
-	size_t n=strlen(name);
-	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")?
-		1:!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9'?2:0;
-}
-
 bool device_bus_has_supplier(device*consumer,device*supplier){
 	fdt tree;
 	int len;
@@ -173,10 +179,11 @@ bool device_bus_has_supplier(device*consumer,device*supplier){
 			const char*name;
 			const fdt32_t*value=fdt_getprop_by_offset(tree,off,&name,&len);
 			if(!value||!name)continue;
-			int kind=single_supplier_ref(name);
+			enum supplier_reference_kind kind=supplier_reference_kind(name);
 			if(!kind)continue;
-			if(kind==1&&len>=4&&fdt32_to_cpu(value[0])==target)return true;
-			if(kind==2)for(int i=0;i<len/4;i++)if(fdt32_to_cpu(value[i])==target)return true;
+			if(kind==SUPPLIER_REF_FIXED_ONE&&len>=4&&fdt32_to_cpu(value[0])==target)return true;
+			if(kind==SUPPLIER_REF_FIXED_LIST)
+				for(int i=0;i<len/4;i++)if(fdt32_to_cpu(value[i])==target)return true;
 		}
 	}
 	bool found=false;
