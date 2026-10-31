@@ -74,7 +74,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             if degraded:
                 receive(b'kernel boot completed')
             send("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
-                 "test -x /kifs/bin/ktests && test -x /kifs/bin/ktest && "
+                 "test -x /usr/bin/ktests && test -x /usr/bin/ktest && "
                  "mkdir -p /lib/firmware && printf firmware > /lib/firmware/early-test && "
                  "printf 'EARLY_%s_OK\\n' SHELL")
             receive(b'EARLY_SHELL_OK')
