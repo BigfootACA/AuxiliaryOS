@@ -23,14 +23,28 @@ static uint64_t ramoops_tree_data[256];
 static fdt ramoops_tree=ramoops_tree_data;
 static bool ramoops_ready;
 
+static int ramoops_digit(char c){
+	if(c>='0'&&c<='9')return c-'0';
+	if(c>='a'&&c<='f')return c-'a'+10;
+	if(c>='A'&&c<='F')return c-'A'+10;
+	return -1;
+}
+
 int ramoops_parse_number(const char*text,uint64_t*value){
-	char*end;
-	unsigned long long parsed;
+	const char*s=text;
+	uint64_t parsed=0;
+	unsigned base=10;
+	int digit;
 	if(!text||!value||!text[0]||text[0]=='-')return EINVAL;
-	errno=0;
-	parsed=strtoull(text,&end,0);
-	if(errno)return errno;
-	if(end==text||*end)return EINVAL;
+	if(*s=='+')s++;
+	if(s[0]=='0'&&(s[1]=='x'||s[1]=='X'))base=16,s+=2;
+	else if(s[0]=='0'&&s[1])base=8;
+	if(!*s)return EINVAL;
+	for(;*s;s++){
+		if((digit=ramoops_digit(*s))<0||(unsigned)digit>=base)return EINVAL;
+		if(parsed>(UINT64_MAX-(unsigned)digit)/base)return ERANGE;
+		parsed=parsed*base+(unsigned)digit;
+	}
 	*value=parsed;
 	return 0;
 }

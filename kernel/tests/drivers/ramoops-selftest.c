@@ -40,6 +40,9 @@ static void ramoops_layout_test(void){
 	};
 	check(ramoops_parse_number("0xb0000000",&value)==0&&value==UINT64_C(0xb0000000),
 		"parse a hexadecimal physical address without truncation");
+	check(ramoops_parse_number("0",&value)==0&&value==0&&
+		ramoops_parse_number("010",&value)==0&&value==8,
+		"parse zero and C-style octal parameters");
 	check(ramoops_parse_number("4194304",&value)==0&&value==0x400000,
 		"parse Linux decimal parameter values");
 	check(ramoops_parse_number("18446744073709551616",&value)!=0&&

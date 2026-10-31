@@ -358,7 +358,11 @@ void boot_serial_init(void){
 		}
 		// one that fails, a serial port or a firmware display, leaves the others to come up
 		if(unlikely((r=driver_call_probe(d))!=0)){
-			log_warn("probe of %s (%s) failed: %s",d->id,d->driver->id,strerror(r));
+			if(r==EPROBE_DEFER||r==ENODEV)
+				log_debug("probe of %s (%s) %s",d->id,d->driver->id,
+					r==ENODEV?"found no hardware":"deferred");
+			else
+				log_warn("probe of %s (%s) failed: %s",d->id,d->driver->id,strerror(r));
 			continue;
 		}
 		if(d->driver->type==DRIVER_SERIAL){
