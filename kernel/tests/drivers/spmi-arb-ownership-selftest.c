@@ -19,14 +19,6 @@ typedef struct arb_fixture{
 
 static arb_fixture fixture;
 static uint64_t arb_tree_storage[4096/sizeof(uint64_t)];
-static spmi_controller_ops arb_controller_ops;
-
-static bool arb_test_address_owned(
-	spmi_controller*controller,uint8_t sid,uint16_t address
-){
-	(void)controller;
-	return sid==0&&address==0x40;
-}
 
 static size_t arb_map_offset(enum pmic_arb_revision revision,uint16_t apid){
 	if(revision==PMIC_ARB_V5)return 0x900U+4U*apid;
@@ -91,11 +83,9 @@ static int arb_fixture_init(enum pmic_arb_revision revision){
 		.apid_count=4,
 	};
 	spinlock_init(&f->bus.hw_lock);
-	arb_controller_ops=pmic_arb_controller_ops;
-	arb_controller_ops.address_owned=arb_test_address_owned;
 	f->bus.controller.dev=&f->dev;
 	f->bus.controller.private=&f->bus;
-	f->bus.controller.ops=&arb_controller_ops;
+	f->bus.controller.ops=&pmic_arb_controller_ops;
 	f->domain.host_data=&f->bus;
 	f->core[PMIC_ARB_FEATURES/4]=4;
 	for(uint16_t apid=0;apid<2;apid++){
