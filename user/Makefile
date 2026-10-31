@@ -120,7 +120,6 @@ user-dyn-ldflags := \
 	$(user-exec-ldflags)
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 user-dyn-ldflags += -rdynamic
-user-dyn-ldflags += -fuse-ld=lld
 endif
 
 # Nothing interposes a library's own symbols, so -Bsymbolic binds them at link
@@ -144,7 +143,11 @@ user-exec-ldflags += -Wl,-Ttext-segment=0x10000
 endif
 endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+ifeq ($(cc-family),clang)
 user-exec-ldflags += -Wl,--image-base=0x10000
+else
+user-exec-ldflags += -Wl,-Ttext-segment=0x10000
+endif
 endif
 
 # Shared library link (libc.so, liblvgl.so, libgui.so).

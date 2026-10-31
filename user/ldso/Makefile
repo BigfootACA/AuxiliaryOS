@@ -20,7 +20,11 @@ else
 ldso-text-segment := 0x20000000
 endif
 ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
+ifeq ($(cc-family),clang)
 ldso-address-flags := -Wl,--image-base=$(ldso-text-segment)
+else
+ldso-address-flags := -Wl,-Ttext-segment=$(ldso-text-segment)
+endif
 else
 ldso-address-flags := -Wl,-Ttext-segment=$(ldso-text-segment)
 endif
