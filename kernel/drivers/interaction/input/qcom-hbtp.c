@@ -70,6 +70,7 @@ int hbtp_create_input(hbtp_device *hbtp,
 	}
 	hbtp_reset_input(hbtp);
 	hbtp->input.name = HBTP_INPUT_NAME;
+	hbtp->input.phys = "input/hbtp";
 	hbtp->input.kind = INPUT_DEVICE_TOUCHSCREEN;
 	hbtp->input.id.bustype = BUS_VIRTUAL;
 	r = input_set_capability(&hbtp->input, EV_KEY, BTN_TOUCH);
