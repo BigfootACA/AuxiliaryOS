@@ -74,6 +74,21 @@ LTO           ?= 1
 LTO_JOBS      ?= 8
 cc-version    := $(shell $(CC) --version 2>/dev/null | head -n1)
 cc-family     := $(if $(findstring clang,$(cc-version)),clang,gcc)
+gcc-only      = $(if $(filter gcc,$(cc-family)),$(1))
+clang-only    = $(if $(filter clang,$(cc-family)),$(1))
+# GCC cannot consume the LLVM tools and linker selected for the default
+# Clang targets, so use the binutils that match the compiler instead.
+ifeq ($(cc-family),gcc)
+AS             = $(CROSS_COMPILE)as
+AR             = $(CROSS_COMPILE)ar
+NM             = $(CROSS_COMPILE)nm
+OBJCOPY        = $(CROSS_COMPILE)objcopy
+OBJDUMP        = $(CROSS_COMPILE)objdump
+RANLIB         = $(CROSS_COMPILE)ranlib
+STRIP          = $(CROSS_COMPILE)strip
+CCLD           = $(CROSS_COMPILE)g++
+LD             = $(CROSS_COMPILE)ld
+endif
 ifneq ($(shell test $(LTO_JOBS) -gt 0 2>/dev/null&&printf yes),yes)
 override LTO_JOBS := 8
 endif
@@ -117,35 +132,58 @@ default-ccflags := $(CCFLAGS) \
 	-fstack-protector-strong
 ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
 stack-limit = -Wframe-larger-than=$(1)
-stack-warning-only = -Wno-error=frame-larger-than
-gcc-only =
-no-loop-vectorize = -fno-vectorize -fno-slp-vectorize
+stack-warning-only = $(call gcc-only,-Wno-error=frame-larger-than=) \
+	$(call clang-only,-Wno-error=frame-larger-than)
+no-loop-vectorize = $(call gcc-only,-fno-tree-loop-vectorize) \
+	$(call clang-only,-fno-vectorize -fno-slp-vectorize)
 stack-unlimited = -Wno-frame-larger-than
 default-ccflags += -Wframe-larger-than=4096
 default-ccflags += -fPIC
-default-cflags += -Wno-tautological-constant-out-of-range-compare
-default-cxxflags += -Wno-tautological-constant-out-of-range-compare
+default-cflags += \
+	$(call clang-only,-Wno-tautological-constant-out-of-range-compare)
+default-cxxflags += \
+	$(call clang-only,-Wno-tautological-constant-out-of-range-compare)
 else
-stack-limit = -Werror=stack-usage=$(1)
-stack-warning-only = -Wno-error=stack-usage=4096
-gcc-only = $(1)
-no-loop-vectorize = -fno-tree-loop-vectorize
-stack-unlimited = -Wno-stack-usage
-default-ccflags += -Werror=stack-usage=4096 -Wno-lto-type-mismatch
+stack-limit = $(call gcc-only,-Werror=stack-usage=$(1)) \
+	$(call clang-only,-Wframe-larger-than=$(1))
+stack-warning-only = $(call gcc-only,-Wno-error=stack-usage=4096) \
+	$(call clang-only,-Wno-error=frame-larger-than)
+no-loop-vectorize = $(call gcc-only,-fno-tree-loop-vectorize) \
+	$(call clang-only,-fno-vectorize -fno-slp-vectorize)
+stack-unlimited = $(call gcc-only,-Wno-stack-usage) \
+	$(call clang-only,-Wno-frame-larger-than)
+default-ccflags += \
+	$(call gcc-only,-Werror=stack-usage=4096 -Wno-lto-type-mismatch)
 endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
-default-ccflags += -Wno-error=atomic-alignment \
+default-ccflags += $(call clang-only,-Wno-error=atomic-alignment \
 	-Wno-error=unused-command-line-argument \
 	-Wno-error=pointer-to-int-cast \
 	-Wno-error=unknown-attributes \
 	-Wno-error=empty-body \
-	-Wno-error=implicit-const-int-float-conversion
+	-Wno-error=implicit-const-int-float-conversion)
 endif
 default-ldflags := $(LDFLAGS) \
 	-Wl,--no-undefined \
 	-Wl,--no-dynamic-linker \
 	-Wl,-Bsymbolic
 default-libs := $(LIBS)
+
+# Clang installations do not always ship compiler-rt for the target, while
+# GCC only provides libgcc.  Resolve the archive the compiler can use once
+# per build instead of assuming one runtime for every compiler.
+ifeq ($(cc-family),clang)
+runtime-lib = $(shell \
+	lib=$$($(CC) $(default-ccflags) \
+		--rtlib=compiler-rt --print-libgcc-file-name 2>/dev/null); \
+	[ -f "$$lib" ] || lib=$$($(CC) $(default-ccflags) \
+		--rtlib=libgcc --print-libgcc-file-name 2>/dev/null); \
+	[ -f "$$lib" ] && printf '%s\n' "$$lib")
+else
+runtime-lib = $(shell $(CC) $(default-ccflags) \
+	--print-libgcc-file-name 2>/dev/null)
+endif
+
 default-qemu-flags := $(QEMU_FLAGS)
 arch-link-dir := $(ARCH)
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
@@ -177,7 +215,7 @@ ifeq (,$(findstring -display,$(default-qemu-flags)))
 endif
 
 ifeq ($(CONFIG_USE_LIBGCC),y)
-	default-libs += $(shell $(CC) $(default-ccflags) --print-libgcc-file-name)
+	default-libs += $(runtime-lib)
 endif
 
 ifdef OPTIMIZE

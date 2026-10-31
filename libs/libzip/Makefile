@@ -1,6 +1,6 @@
 libzip-upstream-dir := $(TOPDIR)/libs/libzip/upstream/lib
 ifeq ($(ARCH),x86_64)
-target-flags-libs-libzip += -Wno-error=frame-larger-than
+target-flags-libs-libzip += -Wno-error=frame-larger-than=
 endif
 libzip-exclude := \
 	zip_algorithm_bzip2.c zip_algorithm_deflate.c zip_algorithm_xz.c zip_algorithm_zstd.c \

@@ -1,5 +1,9 @@
 include $(TOPDIR)/utils/fixtures/fdt-shape/Makefile
 
+# The ABI test keeps a value in a fixed register across setjmp and longjmp;
+# GCC cannot prove that it survives and warns although the register is saved.
+target-flags-utils-x86_64-abi.c.o += $(call gcc-only,-Wno-clobbered)
+
 $(O)/utils/dump-log: $(TOPDIR)/utils/dump-log.c
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
