@@ -397,7 +397,8 @@ int conf_read_simple(const char *name, int def)
 	char *p, *val;
 	struct symbol *sym;
 	int def_flags;
-	const char *warn_unknown, *sym_name;
+	const char *warn_unknown;
+	char *sym_name;
 
 	warn_unknown = getenv("KCONFIG_WARN_UNKNOWN_SYMBOLS");
 	if (name) {
