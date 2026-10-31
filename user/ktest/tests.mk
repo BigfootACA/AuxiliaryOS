@@ -223,7 +223,7 @@ $(O)/user/ktests/desktop-shell-wallpaper-selftest.o:  $(O)/user/ktests/obj/user/
 	@$(call objcopy-applet,desktop_shell_wallpaper_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-wallpaper-selftest.o
 
-$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o $(O)/user/ktests/obj/user/bootmenu/boot.c.o
+$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmgrd/efi.c.o $(O)/user/ktests/obj/user/bootmgrd/boot.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -303,7 +303,7 @@ $(O)/user/ktests/compress-test.o:  $(O)/user/ktests/obj/user/compress-test/main.
 ktests-aggregates += $(O)/user/ktests/compress-test.o
 ktests-libs += $(O)/user/libcompress.so
 
-$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o $(O)/user/ktests/obj/user/bootmenu/boot.c.o
+$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

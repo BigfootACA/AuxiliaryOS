@@ -23,7 +23,9 @@
 
 const bootmgrd_ops bootmgrd_default_ops={
 	.scan=bootmenu_scan,
-	.boot=bootmenu_boot_efi,
+	.boot=bootmgrd_boot_efi,
+	.efi_variables=bootmgrd_efi_variables,
+	.efi_set_variable=bootmgrd_efi_set_variable,
 	.devices=BOOTMGRD_DEVICES_PATH,
 };
 
@@ -182,6 +184,31 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	return 0;
 }
 
+static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	ipcbus_writer writer;
+	int r;
+	(void)bus,(void)message;
+	if(!state->ops->efi_variables)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	ipcbus_writer_init(&writer,NULL,0);
+	r=state->ops->efi_variables(state->bus,&writer);
+	if(r<0)r=bootmgrd_reply_error(call,-r);
+	else if(writer.error)r=bootmgrd_reply_error(call,writer.error);
+	else r=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	int r;
+	(void)bus;
+	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	r=state->ops->efi_set_variable(state->bus,message);
+	if(r<0)return bootmgrd_reply_error(call,-r);
+	return 0;
+}
+
 /* The image returned, or the child died: answer the call that waits. */
 static void bootmgrd_boot_done(bootmgrd*state){
 	bootmgrd_result result={.error=EIO};
@@ -227,7 +254,15 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	/* Starting an image is root's alone; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
 		ipcbus_chmod(method,0711)<0||
-		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0)goto fail;
+		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"EfiVariables",bootmgrd_on_efi_variables,state
+		))<0||
+		ipcbus_chmod(method,0555)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"EfiSetVariable",bootmgrd_on_efi_set_variable,state
+		))<0||
+		ipcbus_chmod(method,0500)<0)goto fail;
 	if(bootmgrd_publish_runtimes(state)<0)goto fail;
 	if(bootmgrd_scan(state)<0){
 		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
