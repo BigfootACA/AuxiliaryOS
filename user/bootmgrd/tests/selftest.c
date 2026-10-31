@@ -10,6 +10,9 @@
 #define TEST_DEVICES "/test/bootmgr-devices"
 #define TEST_STEPS 50U
 
+static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
+	0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
+
 static unsigned failures;
 /* Disks the fake scan finds, one entry each. */
 static unsigned disks;
@@ -164,6 +167,66 @@ static call_reply call(const char*method,const char*id){
 	return reply;
 }
 
+typedef struct efi_write{
+	const char*name;
+	const void*guid;
+	size_t guid_len;
+	const void*data;
+	size_t data_len;
+	int64_t attributes;
+	bool has_attributes,data_null,data_string,extra;
+}efi_write;
+
+static call_reply set_efi(const efi_write*write){
+	call_reply reply={0};
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(write->name){
+		ipcbus_write_key(&writer,"Name");
+		ipcbus_write_string(&writer,write->name);
+	}
+	if(write->guid){
+		ipcbus_write_key(&writer,"Guid");
+		ipcbus_write_blob(&writer,write->guid,write->guid_len);
+	}
+	if(write->has_attributes){
+		ipcbus_write_key(&writer,"Attributes");
+		ipcbus_write_int(&writer,write->attributes);
+	}
+	if(write->data_string){
+		ipcbus_write_key(&writer,"Data");
+		ipcbus_write_string(&writer,"value");
+	}else if(write->data_null){
+		ipcbus_write_key(&writer,"Data");
+		ipcbus_write_null(&writer);
+	}else{
+		ipcbus_write_key(&writer,"Data");
+		ipcbus_write_blob(&writer,write->data,write->data_len);
+	}
+	if(write->extra){
+		ipcbus_write_key(&writer,"Extra");
+		ipcbus_write_int(&writer,1);
+	}
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0)reply.done=true,reply.status=-errno;
+	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	return reply;
+}
+
+static void rejected(const efi_write*write,int status,const char*what){
+	call_reply reply;
+	set_variable[0]=0;
+	reply=set_efi(write);
+	check(reply.done&&reply.status==status&&!set_variable[0],what);
+}
+
 static void test_entries(void){
 	bootmenu_list list={0};
 	uint64_t generation=0;
@@ -215,51 +278,57 @@ static void test_boot(void){
 }
 
 static void test_efi_api(void){
-	ipcbus_writer writer;
+	static uint8_t large[64U*1024U+1U];
+	efi_write write={
+		.name="Boot0000",.guid=global_guid,.guid_len=sizeof(global_guid),
+		.data="value",.data_len=5,.attributes=7,.has_attributes=true,
+	};
 	call_reply reply=call("EfiVariables",NULL);
 	uid_t saved;
-	int r;
 	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
 		"bootmgrd forwards the EFI variable inventory");
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"Name");
-	ipcbus_write_string(&writer,"ChosenVar");
-	ipcbus_write_key(&writer,"Attributes");
-	ipcbus_write_int(&writer,7);
-	ipcbus_write_key(&writer,"Data");
-	ipcbus_write_blob(&writer,"value",5);
-	ipcbus_write_map_end(&writer);
 	set_variable[0]=0;
-	reply=(call_reply){0};
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0)reply.done=true,reply.status=-errno;
-	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
-		(void)bootmgrd_step(&server,20);
-		(void)ipcbus_poll(client,0);
-	}
-	check(reply.done&&reply.status==0&&!strcmp(set_variable,"ChosenVar"),
-		"bootmgrd forwards an EFI variable write");
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000"),
+		"bootmgrd forwards a valid EFI boot variable write");
+
+	write.name="ChosenVar";
+	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
+	write.name="Boot0001";
+	write.guid_len=15;
+	rejected(&write,-EINVAL,"a malformed GUID is refused");
+	write.guid_len=sizeof(global_guid);
+	write.guid=NULL;
+	rejected(&write,-EINVAL,"a missing GUID is refused");
+	write.guid=global_guid;
+	write.attributes=0x80;
+	rejected(&write,-EINVAL,"unknown attribute bits are refused");
+	write.attributes=7|0x20;
+	rejected(&write,-EACCES,"authenticated writes are refused");
+	write.attributes=7;
+	write.has_attributes=false;
+	rejected(&write,-EINVAL,"missing attributes are refused");
+	write.has_attributes=true;
+	write.data_string=true;
+	rejected(&write,-EINVAL,"a non-blob value is refused");
+	write.data_string=false;
+	write.data=large;
+	write.data_len=sizeof(large);
+	rejected(&write,-EINVAL,"oversized variable data is refused");
+	write.data="value";
+	write.data_len=5;
+	write.extra=true;
+	rejected(&write,-EINVAL,"an unknown request key is refused");
+	write.extra=false;
+
 	saved=geteuid();
 	check(!seteuid(65534),"a boot menu can read EFI variables as an unprivileged user");
 	reply=call("EfiVariables",NULL);
 	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
 		"an unprivileged menu reads EFI variables through bootmgrd");
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"Name");
-	ipcbus_write_string(&writer,"DeniedVar");
-	ipcbus_write_map_end(&writer);
+	write.name="Boot0001";
 	set_variable[0]=0;
-	reply=(call_reply){0};
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0)reply.done=true,reply.status=-errno;
-	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
-		(void)bootmgrd_step(&server,20);
-		(void)ipcbus_poll(client,0);
-	}
+	reply=set_efi(&write);
 	check(reply.done&&reply.status==-EACCES&&!set_variable[0],
 		"only root may write EFI variables through bootmgrd");
 	check(!seteuid(saved),"and the test returns to its own user");
