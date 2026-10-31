@@ -30,35 +30,21 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/ipcbus-collection.h>
+#include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/fault.h>
-#include<kernel/fs/devtmpfs.h>
 #include<kernel/mm/memory.h>
 #include<kernel/soc/qcom/scm.h>
 #include<platform.h>
+#include"rmtfs-mem.h"
 
 #define RMTFS_CHAR_MAJOR 241U
 #define RMTFS_MAX_MINOR  0xfffffU
 #define RMTFS_MAX_VMIDS  2U
 #define RMTFS_MAX_PERMS  (RMTFS_MAX_VMIDS+1U)
-
-typedef struct qcom_rmtfs_mem{
-	device*dev;
-	spinlock lock;
-	void*base;
-	uint64_t physical;
-	size_t size;
-	uint32_t client_id;
-	unsigned users;
-	unsigned target_count;
-	qcom_scm_vmperm target[RMTFS_MAX_PERMS];
-	uint64_t ownership;
-	char name[32];
-	bool registered;
-	bool assignment_active;
-	bool ready;
-	bool removing;
-}qcom_rmtfs_mem;
 
 static int rmtfs_open(file*fo,void*data){
 	qcom_rmtfs_mem*mem=data;
@@ -254,6 +240,7 @@ static int rmtfs_failed_probe_cleanup(qcom_rmtfs_mem*mem){
 	uint64_t hlos_mask=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
 	int r;
 	if(unlikely(!mem))return EINVAL;
+	rmtfs_ipcbus_unregister(mem);
 	if(mem->assignment_active&&mem->ownership!=hlos_mask){
 		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
 		if(r)return r;
@@ -366,6 +353,10 @@ static int rmtfs_probe(device*dev){
 	state_flags=spinlock_lock_irqsave(&mem->lock);
 	mem->ready=true;
 	spinlock_unlock_irqrestore(&mem->lock,state_flags);
+	if((r=rmtfs_ipcbus_register(mem))){
+		dev_warn(dev,"failed to publish remote-filesystem object: %s",
+			strerror(r));
+	}
 	dev_info(
 		dev,"remote-filesystem client %u memory 0x%"FMT_H64"-0x%"FMT_H64" exposed as /dev/%s%s",
 		client_id,physical,physical+size-1U,mem->name,vmid_count?", SCM protected":""
@@ -404,6 +395,7 @@ static int rmtfs_remove(device*dev){
 		return EBUSY;
 	}
 	spinlock_unlock_irqrestore(&mem->lock,flags);
+	rmtfs_ipcbus_unregister(mem);
 	if(mem->assignment_active&&mem->ownership!=hlos_mask){
 		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
 		if(r)goto restore;
