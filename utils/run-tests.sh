@@ -216,6 +216,7 @@ run_case(){
 		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
 		*driver_selftest=of-api-conformance*)limit=720;;
 		*driver_selftest*)limit=240;;
+		*esysmgr_test*)limit=${RUN_TESTS_ESYSMGR_LIMIT:-300};;
 	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
