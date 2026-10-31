@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=XML UI Demo
+Exec=/usr/bin/xml-demo
+Icon=application

@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<application id="calendar" domain="calendar">
-	<name>Calendar</name>
-	<exec>/kifs/bin/calendar</exec>
-	<icon>calendar</icon>
-</application>

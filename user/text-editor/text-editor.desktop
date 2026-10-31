@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[zh_CN]=文本修改
+Exec=/kifs/bin/text-editor
+Icon=text-editor
+MimeType=application/json;application/xml;text/css;text/html;text/markdown;text/plain;text/x-csrc;text/x-c++src;

@@ -13,7 +13,7 @@ requires:
 # a display may come up after init does: wait for it rather than give up
 conditions:
   bus-object: /kernel/window/0
-  path-exists: /usr/share/auxiliaryos/apps/bootmenu.xml
+  path-exists: /usr/share/auxiliaryos/apps/bootmenu.desktop
   retry: 1
 restart:
   mode: always

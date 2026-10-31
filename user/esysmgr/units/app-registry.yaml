@@ -8,7 +8,7 @@ after:
 before:
   - desktop-session
 conditions:
-  path-exists: /usr/share/auxiliaryos/apps/bootmenu.xml
+  path-exists: /usr/share/auxiliaryos/apps/bootmenu.desktop
   retry: 1
 restart:
   mode: always

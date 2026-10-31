@@ -17,7 +17,7 @@ initramfs-deps := $(initramfs-icons) \
 	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
-		$(wildcard $(TOPDIR)/user/*/*.xml)) \
+		$(wildcard $(TOPDIR)/user/*/*.desktop)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 ifneq ($(strip $(ADB_KEYS)),)
 initramfs-adb-keys-deps := $(ADB_KEYS) $(TOPDIR)/utils/validate-adb-keys.py
@@ -146,7 +146,7 @@ ifneq ($(script-wasm),)
 	@cp $(TOPDIR)/libs/wamr/upstream/LICENSE \
 		$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md $(INITRAMFS_DIR)/usr/share/licenses/wamr/
 endif
-	@cp $(filter $(TOPDIR)/user/%,$(filter %.xml,$(initramfs-deps))) \
+	@cp $(filter $(TOPDIR)/user/%,$(filter %.desktop,$(initramfs-deps))) \
 		$(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 ifeq ($(CONFIG_MODULES),y)

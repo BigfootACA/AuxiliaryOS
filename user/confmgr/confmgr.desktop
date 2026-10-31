@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Config Manager
+Name[zh_CN]=配置管理器
+Name[zh_TW]=設定管理員
+Exec=/kifs/bin/confmgr
+Icon=confmgr

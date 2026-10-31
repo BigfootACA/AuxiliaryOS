@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bus Manager
+Name[zh_CN]=总线管理器
+Name[zh_TW]=匯流排管理器
+Exec=/kifs/bin/busmgr
+Icon=busmgr

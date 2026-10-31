@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Registry Editor
+Name[zh_CN]=注册表编辑器
+Exec=/kifs/bin/registry-editor
+Icon=settings

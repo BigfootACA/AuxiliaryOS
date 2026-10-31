@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Name[zh_CN]=计算
+Exec=/kifs/bin/calculator
+Icon=calculator

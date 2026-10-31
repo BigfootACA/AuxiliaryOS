@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Boot Configuration
+Name[zh_CN]=启动配置
+Exec=/kifs/bin/boot-config
+Icon=bootmenu

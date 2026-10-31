@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=LVGL Benchmark
+Name[zh_CN]=LVGL 性能测试
+Exec=/usr/bin/lvgl-benchmark
+Icon=lvgl-benchmark

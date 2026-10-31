@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Screen Test
+Name[zh_CN]=屏幕测试
+Exec=/usr/bin/screen-test
+Icon=screen-test

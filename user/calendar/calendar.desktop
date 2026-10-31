@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Name[zh_CN]=日历
+Exec=/kifs/bin/calendar
+Icon=calendar

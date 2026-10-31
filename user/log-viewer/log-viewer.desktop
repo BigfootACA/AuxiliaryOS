@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Log Viewer
+Name[zh_CN]=日志查看
+Exec=/kifs/bin/log-viewer
+Icon=log-viewer

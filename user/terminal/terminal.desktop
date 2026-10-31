@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[zh_CN]=命令行
+Exec=/kifs/bin/terminal
+Icon=terminal

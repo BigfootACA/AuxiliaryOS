@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Touch Test
+Name[zh_CN]=触摸测试
+Exec=/usr/bin/touch-test
+Icon=touch-test

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Name[zh_CN]=系统查看
+Exec=/kifs/bin/system-monitor
+Icon=system-monitor

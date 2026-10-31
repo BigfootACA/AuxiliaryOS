@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+Exec=/kifs/bin/file-manager
+Icon=file-manager
+MimeType=inode/directory;
