@@ -1,0 +1,175 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "ipcbus-backlight-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/interaction/display/backlight.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+static uint8_t property_value[8192];
+static uint8_t request_data[256];
+
+static bool check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+	return good;
+}
+
+static int get(const char*path,const char*name,ipcbus_view*out){
+	size_t length;
+	int r=ipcbus_kproperty_get(path,name,property_value,
+		sizeof(property_value),&length,NULL);
+	if(r)return r;
+	*out=ipcbus_view_root(property_value,length,NULL);
+	return 0;
+}
+
+static unsigned mock_value=40;
+static unsigned mock_sets;
+
+static int mock_set(backlight_device*backlight,unsigned brightness){
+	(void)backlight;
+	mock_sets++;
+	mock_value=brightness;
+	return 0;
+}
+
+static int mock_get(backlight_device*backlight,unsigned*brightness){
+	(void)backlight;
+	*brightness=mock_value;
+	return 0;
+}
+
+static const backlight_ops mock_ops={.set_brightness=mock_set,
+	.get_brightness=mock_get};
+
+static device mock_device={.id="ipcbus-test-backlight"};
+static backlight_device mock={.name="ipcbus-test",
+	.dev=&mock_device,.ops=&mock_ops,.brightness=40,.max_brightness=100};
+
+static int write_brightness(const char*path,int64_t value){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,value);
+	r=w.error;
+	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r&&length<=sizeof(request_data)){
+		memcpy(request_data,data,length);
+		data=request_data;
+	}
+	if(!r)r=ipcbus_kproperty_write(path,"Brightness",data,length,2000,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	int r;
+	for(unsigned attempt=0;attempt<6;attempt++){
+		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		if(r)return r;
+		if(!got)return ETIMEDOUT;
+		if(ent.type!=IPCBUS_MSG_EVENT){
+			if(ent.off!=IPCBUS_OFF_NONE){
+				uint32_t handle=ent.handle;
+				(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+			}
+			continue;
+		}
+		ipcbus_view view=ipcbus_kconn_value(conn,&ent);
+		int64_t number;
+		r=ipcbus_view_int(ipcbus_view_get(view,"brightness"),&number)?
+			0:EBADMSG;
+		if(!r)*brightness=(unsigned)number;
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+		}
+		return r;
+	}
+	return EAGAIN;
+}
+
+static int backlight_selftest(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*subscription=NULL;
+	ipcbus_view value;
+	file*file=NULL;
+	char path[160],text[32];
+	size_t done=0;
+	int64_t number;
+	unsigned brightness=0;
+	passed=failed=0;
+	if(!check(!backlight_device_register(&mock),
+	   "register a synthetic backlight"))goto out;
+	if(kobject_bus_path(path,sizeof(path),"/kernel/display/backlight",
+	   mock_device.id)){
+		check(false,"format the backlight object path");
+		goto out;
+	}
+	check(!backlight_enable(&mock),"enable the synthetic backlight");
+	if(!check(!get(path,"Info",&value),"read backlight Info"))goto out;
+	check(ipcbus_view_int(ipcbus_view_get(value,"max_brightness"),
+		&number)&&number==100,"Info reports the maximum step");
+	if(!check(!get(path,"Brightness",&value),"read backlight Brightness"))
+		goto out;
+	check(ipcbus_view_int(value,&number)&&number==40,
+		"Brightness reports the current step");
+	if(!check(!get(path,"ActualBrightness",&value),
+	   "read backlight ActualBrightness"))goto out;
+	check(ipcbus_view_int(value,&number)&&number==40,
+		"ActualBrightness reports the hardware step");
+	if(!check(!get(path,"Power",&value),"read backlight Power"))goto out;
+	check(ipcbus_view_type(value)==IPCBUS_TYPE_STRING,
+		"Power reports a state string");
+	conn=ipcbus_kconn_create(0,&conn)?NULL:conn;
+	if(!check(conn,"create a bus connection"))goto out;
+	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
+		"subscribe to backlight changes");
+	check(!write_brightness(path,70),"Brightness accepts a valid step");
+	check(mock_sets>=1&&mock_value==70,
+		"Brightness calls the existing setter");
+	check(write_brightness(path,101)==ERANGE,
+		"Brightness rejects a step above the maximum");
+	check(write_brightness(path,-1)==ERANGE,
+		"Brightness rejects a negative step");
+	check(!recv_changed(conn,&brightness)&&brightness==70,
+		"a brightness change publishes private state");
+	if(!check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/brightness",
+	   FILE_READ),"open the sysfs brightness view"))goto out;
+	check(!file_read(file,text,sizeof(text)-1,&done)&&done>0,
+		"read the sysfs brightness view");
+	text[done]=0;
+	check(strtoul(text,NULL,10)==70,"sysfs reports the same brightness");
+	if(file){file_unref(file);file=NULL;}
+	check(!backlight_device_unregister(&mock),
+		"unregister the synthetic backlight");
+	check(get(path,"Info",&value)==ENOENT,
+		"unregistering withdraws the object");
+	check(file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/brightness",
+	   FILE_READ)!=0,"the sysfs brightness view is gone");
+out:
+	if(file)file_unref(file);
+	if(subscription)ipcbus_ksub_destroy(subscription);
+	if(conn)ipcbus_kconn_destroy(conn);
+	log_info("IPCBUS backlight self test done: %u passed, %u failed",passed,
+		failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_backlight_state,"ipcbus-backlight",
+	"IPCBUS backlight state and reviewed writes",
+	backlight_selftest,SELFTEST_DEFAULT);

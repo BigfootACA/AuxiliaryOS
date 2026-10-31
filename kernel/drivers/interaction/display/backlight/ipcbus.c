@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Backlight brightness and power state on ipcbus. */
+
+#define TAG "backlight-ipcbus"
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/system-state.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/ipcbus-collection.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/interaction/display/backlight.h>
+#include<kernel/task/sync.h>
+
+#define BL_BUS_PATH "/kernel/display/backlight"
+#define BL_PATH_MAX 160U
+
+struct bl_object{
+	backlight_device*backlight;
+	spinlock ref_lock;
+	wait_queue refs_wait;
+	unsigned refs;
+	uint64_t generation;
+	uint64_t sequence;
+	char path[BL_PATH_MAX];
+	ipcbus_kproperty*device_prop;
+	ipcbus_kproperty*info;
+	ipcbus_kproperty*brightness;
+	ipcbus_kproperty*actual;
+	ipcbus_kproperty*power;
+	ipcbus_kproperty*capabilities;
+	ipcbus_kchannel*changed;
+	bool removed;
+};
+
+static mutex bl_lock=mutex_initiator("backlight-ipcbus");
+static ipcbus_collection bl_root;
+static bool bl_root_ready;
+
+static struct bl_object*bl_get(backlight_device*backlight){
+	struct bl_object*object;
+	if(!backlight)return NULL;
+	object=__atomic_load_n(&backlight->ipcbus,__ATOMIC_ACQUIRE);
+	if(!object)return NULL;
+	spinlock_lock(&object->ref_lock);
+	if(object->removed){
+		spinlock_unlock(&object->ref_lock);
+		return NULL;
+	}
+	object->refs++;
+	spinlock_unlock(&object->ref_lock);
+	return object;
+}
+
+static void bl_put(struct bl_object*object){
+	bool wake=false,free_object=false;
+	if(!object)return;
+	spinlock_lock(&object->ref_lock);
+	if(!--object->refs)free_object=true;
+	else if(object->removed&&object->refs==1)wake=true;
+	spinlock_unlock(&object->ref_lock);
+	if(wake)wait_queue_wake_all(&object->refs_wait);
+	if(free_object)free(object);
+}
+
+static int bl_device_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct bl_object*object=priv;
+	char path[BL_PATH_MAX];
+	(void)read;
+	if(!object->backlight->dev||kobject_bus_path(path,sizeof(path),
+	   "/kernel/device",object->backlight->dev->id))return ENODATA;
+	return ipcbus_write_string(w,path);
+}
+
+static int bl_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct bl_object*object=priv;
+	(void)read;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"name");
+	ipcbus_write_string(w,object->backlight->name);
+	ipcbus_write_key(w,"type");ipcbus_write_string(w,"raw");
+	ipcbus_write_key(w,"max_brightness");
+	ipcbus_write_int(w,object->backlight->max_brightness);
+	ipcbus_write_map_end(w);
+	return w->error;
+}
+
+static int bl_brightness_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct bl_object*object=priv;
+	unsigned value;
+	int r;
+	(void)read;
+	if((r=backlight_get_brightness(object->backlight,&value)))
+		return r;
+	return ipcbus_write_int(w,value);
+}
+
+static int bl_actual_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct bl_object*object=priv;
+	unsigned value;
+	int r;
+	(void)read;
+	if(!object->backlight->ops->get_brightness)return ipcbus_write_null(w);
+	if((r=backlight_get_brightness(object->backlight,&value)))
+		return r;
+	return ipcbus_write_int(w,value);
+}
+
+static int bl_power_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct bl_object*object=priv;
+	(void)read;
+	return ipcbus_write_string(w,object->backlight->enabled?"on":"off");
+}
+
+static int bl_capabilities_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct bl_object*object=priv;
+	(void)read;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"brightness");ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"actual_brightness");
+	ipcbus_write_bool(w,object->backlight->ops->get_brightness!=NULL);
+	ipcbus_write_key(w,"power");ipcbus_write_bool(w,false);
+	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
+	ipcbus_write_map_end(w);
+	return w->error;
+}
+
+static int bl_brightness_review(ipcbus_kproperty*prop,ipcbus_view value,
+	pid_t pid,void*priv){
+	struct bl_object*object=priv;
+	int64_t brightness;
+	int r;
+	(void)prop;(void)pid;
+	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_INTEGER)return -EINVAL;
+	if(!ipcbus_view_int(value,&brightness))return -EINVAL;
+	if(brightness<0||
+	   brightness>(int64_t)object->backlight->max_brightness)return -ERANGE;
+	if((r=backlight_set_brightness(object->backlight,
+	   (unsigned)brightness)))return -r;
+	__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
+	return 0;
+}
+
+void backlight_ipcbus_changed(backlight_device*backlight){
+	struct bl_object*object=bl_get(backlight);
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	unsigned bright=0;
+	if(!object)return;
+	(void)backlight_get_brightness(backlight,&bright);
+	__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"sequence");
+	ipcbus_write_int(&w,MIN(__atomic_add_fetch(&object->sequence,1,
+		__ATOMIC_ACQ_REL),(uint64_t)INT64_MAX));
+	ipcbus_write_key(&w,"monotonic_ns");
+	ipcbus_write_int(&w,MIN(system_sample_ns(),(uint64_t)INT64_MAX));
+	ipcbus_write_key(&w,"brightness");ipcbus_write_int(&w,bright);
+	ipcbus_write_key(&w,"power");
+	ipcbus_write_string(&w,backlight->enabled?"on":"off");
+	ipcbus_write_map_end(&w);
+	if(!w.error&&!ipcbus_writer_finish(&w,&data,&length)&&object->changed)
+		(void)ipcbus_kchannel_send(object->changed,data,length);
+	ipcbus_writer_fini(&w);
+	bl_put(object);
+}
+
+static int bl_root_prepare(void){
+	int r=0;
+	mutex_lock_uninterruptible(&bl_lock);
+	if(!bl_root_ready){
+		if(!(r=ipcbus_collection_init(&bl_root,BL_BUS_PATH)))
+			bl_root_ready=true;
+	}
+	mutex_unlock(&bl_lock);
+	return r;
+}
+
+static void bl_members_destroy(struct bl_object*object){
+	ipcbus_kchannel_destroy(object->changed);object->changed=NULL;
+	ipcbus_kproperty_destroy(object->capabilities);
+	object->capabilities=NULL;
+	ipcbus_kproperty_destroy(object->power);object->power=NULL;
+	ipcbus_kproperty_destroy(object->actual);object->actual=NULL;
+	ipcbus_kproperty_destroy(object->brightness);object->brightness=NULL;
+	ipcbus_kproperty_destroy(object->info);object->info=NULL;
+	ipcbus_kproperty_destroy(object->device_prop);object->device_prop=NULL;
+}
+
+void backlight_ipcbus_register(backlight_device*backlight){
+	struct bl_object*object=NULL;
+	int r=0;
+	if(!backlight)return;
+	if((r=bl_root_prepare()))goto fail;
+	if(!(object=zalloc(sizeof(*object)))){r=ENOMEM;goto fail;}
+	object->backlight=backlight;
+	object->refs=1;
+	object->generation=1;
+	spinlock_init(&object->ref_lock);
+	object->refs_wait=wait_queue_initiator("backlight-ipcbus-refs");
+	if(kobject_bus_path(object->path,sizeof(object->path),BL_BUS_PATH,
+	   backlight->dev->id)){r=ENAMETOOLONG;goto fail;}
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Device",
+		IPCBUS_PROP_READONLY,0444,NULL,bl_device_read,object,
+		&object->device_prop);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Info",
+		IPCBUS_PROP_READONLY,0444,NULL,bl_info_read,object,
+		&object->info);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Brightness",
+		IPCBUS_PROP_REVIEW,0644,bl_brightness_review,bl_brightness_read,
+		object,&object->brightness);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"ActualBrightness",
+		IPCBUS_PROP_READONLY,0444,NULL,bl_actual_read,object,
+		&object->actual);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Power",
+		IPCBUS_PROP_READONLY,0444,NULL,bl_power_read,object,
+		&object->power);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
+		IPCBUS_PROP_READONLY,0444,NULL,bl_capabilities_read,object,
+		&object->capabilities);
+	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
+		&object->changed);
+	if(r)goto fail;
+	if((r=ipcbus_collection_add(&bl_root,object->path,1)))goto fail;
+	__atomic_store_n(&backlight->ipcbus,object,__ATOMIC_RELEASE);
+	return;
+fail:
+	if(object){
+		if(object->path[0])ipcbus_collection_remove(&bl_root,object->path);
+		bl_members_destroy(object);
+		free(object);
+	}
+	if(r)log_warn("backlight ipcbus: cannot publish %s: %s",
+		backlight->name,strerror(r));
+}
+
+void backlight_ipcbus_unregister(backlight_device*backlight){
+	struct bl_object*object;
+	if(!backlight)return;
+	object=__atomic_exchange_n(&backlight->ipcbus,NULL,__ATOMIC_ACQ_REL);
+	if(!object)return;
+	spinlock_lock(&object->ref_lock);
+	object->removed=true;
+	spinlock_unlock(&object->ref_lock);
+	ipcbus_collection_remove(&bl_root,object->path);
+	spinlock_lock(&object->ref_lock);
+	while(object->refs>1)
+		(void)wait_queue_wait_guarded_uninterruptible(&object->refs_wait,
+			&object->ref_lock);
+	spinlock_unlock(&object->ref_lock);
+	bl_members_destroy(object);
+	bl_put(object);
+}
+
+REGISTER_IPCBUS_NAMESPACE(backlight,BL_BUS_PATH,bl_root_prepare);

@@ -34,6 +34,8 @@ struct backlight_device{
 	wait_queue sysfs_wait;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
+	/* Published ipcbus object, owned by the subsystem. */
+	void*ipcbus;
 	backlight_device*next;
 	bool registered;
 	bool enabled;
@@ -52,5 +54,8 @@ extern int backlight_set_brightness(backlight_device*backlight,unsigned brightne
 extern int backlight_get_brightness(backlight_device*backlight,unsigned*brightness);
 extern int backlight_enable(backlight_device*backlight);
 extern int backlight_disable(backlight_device*backlight);
+extern void backlight_ipcbus_register(backlight_device*backlight);
+extern void backlight_ipcbus_unregister(backlight_device*backlight);
+extern void backlight_ipcbus_changed(backlight_device*backlight);
 
 #endif

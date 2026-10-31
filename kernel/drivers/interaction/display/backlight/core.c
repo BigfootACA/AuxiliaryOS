@@ -227,6 +227,7 @@ int backlight_device_register(backlight_device*backlight){
 	backlight->enabled=false;
 	backlight->unregistering=false;
 	spinlock_unlock(&backlight_devices_lock);
+	backlight_ipcbus_register(backlight);
 	return 0;
 }
 
@@ -270,6 +271,7 @@ int backlight_device_unregister(backlight_device*backlight){
 	backlight->registered=false;
 	backlight->unregistering=false;
 	spinlock_unlock(&backlight_devices_lock);
+	backlight_ipcbus_unregister(backlight);
 	return 0;
 }
 
@@ -324,9 +326,11 @@ int backlight_put(backlight_device*backlight){
 }
 
 int backlight_set_brightness(backlight_device*backlight,unsigned brightness){
+	unsigned previous;
 	int r;
 	if(unlikely(!backlight||brightness>backlight->max_brightness))return EINVAL;
 	if((r=mutex_lock(&backlight->lock))!=0)return r;
+	previous=backlight->brightness;
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled){
 		r=backlight->ops->set_brightness(backlight,brightness);
@@ -336,6 +340,7 @@ int backlight_set_brightness(backlight_device*backlight,unsigned brightness){
 		r=0;
 	}
 	mutex_unlock(&backlight->lock);
+	if(!r&&brightness!=previous)backlight_ipcbus_changed(backlight);
 	return r;
 }
 
@@ -357,9 +362,11 @@ int backlight_get_brightness(backlight_device*backlight,unsigned*brightness){
 }
 
 int backlight_enable(backlight_device*backlight){
+	bool was_enabled;
 	int r;
 	if(unlikely(!backlight))return EINVAL;
 	if((r=mutex_lock(&backlight->lock))!=0)return r;
+	was_enabled=backlight->enabled;
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled)r=0;
 	else{
@@ -369,17 +376,21 @@ int backlight_enable(backlight_device*backlight){
 		if(!r)backlight->enabled=true;
 	}
 	mutex_unlock(&backlight->lock);
+	if(!r&&!was_enabled)backlight_ipcbus_changed(backlight);
 	return r;
 }
 
 int backlight_disable(backlight_device*backlight){
+	bool was_enabled;
 	int r;
 	if(unlikely(!backlight))return EINVAL;
 	if((r=mutex_lock(&backlight->lock))!=0)return r;
+	was_enabled=backlight->enabled;
 	if(!backlight->registered)r=ENODEV;
 	else if(!backlight->enabled)r=0;
 	else if((r=backlight->ops->set_brightness(backlight,0))==0)
 		backlight->enabled=false;
 	mutex_unlock(&backlight->lock);
+	if(!r&&was_enabled)backlight_ipcbus_changed(backlight);
 	return r;
 }
