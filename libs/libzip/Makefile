@@ -23,7 +23,7 @@ target-flags-libs-libzip += -fPIC -iquote $(TOPDIR)/libs/libzip \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/include -I$(libzip-upstream-dir) \
 	-I$(TOPDIR)/libs/zlib/kernel/include \
 	-include $(TOPDIR)/libs/libzip/zipfs-kernel.h -Wno-unused-parameter \
-	-fno-lto $(stack-warning-only) $(call gcc-only,-Wno-error=maybe-uninitialized)
+	-fno-lto $(stack-unlimited) $(call gcc-only,-Wno-error=maybe-uninitialized)
 # Nonseekable sources use an 8 KiB skip buffer; URL sources are seekable.
 target-flags-libs-libzip-upstream-lib-zip_source_window.c.o += -fno-lto $(stack-warning-only)
 target-flags-libs-libzip-upstream-lib-zip_close.c.o += -fno-lto $(stack-warning-only)
@@ -39,7 +39,8 @@ $(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZip
 $(O)/libs/libzip/zip_err_str.c.o: $(O)/libs/libzip/zip_err_str.c
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) \
-		$(target-flags-libs-libzip) -Wno-error -c $< -o $@
+		$(target-flags-libs-libzip) -include $(TOPDIR)/libs/libzip/zip-err-str.h \
+		-Wno-error -c $< -o $@
 
 $(O)/libs/libzip/builtin.a: $(target-libs-libzip)
 target-libs += $(O)/libs/libzip/builtin.a
