@@ -89,6 +89,7 @@ intn_t task_clone(
 	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
 	if(unlikely((flags&CLONE_NEWTIME)&&(flags&CLONE_VM)))return -EINVAL;
+	if(unlikely((flags&CLONE_NEWUSER)&&(flags&(CLONE_THREAD|CLONE_VM))))return -EINVAL;
 	if(unlikely(nsflags&&(flags&CLONE_THREAD)))return -EINVAL;
 	if(unlikely((flags&CLONE_SIGHAND)&&!(flags&CLONE_VM)))return -EINVAL;
 	if(

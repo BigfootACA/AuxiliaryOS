@@ -37,6 +37,7 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME))
 		return -EINVAL;
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
+	if((nsflags&CLONE_NEWUSER)&&!task_is_single_threaded(tsk))return -EINVAL;
 	if(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return -EPERM;
 	if(flags&CLONE_FS){
 		fs_context*old=task_fs_get(tsk);
@@ -56,6 +57,12 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	if((r=task_nsproxy_install(tsk,proxy))!=0){
 		nsproxy_put(proxy);
 		return -r;
+	}
+	if (nsflags & CLONE_NEWUSER) {
+		tsk->aux_role = AUX_ROLE_NONE;
+		tsk->aux_role_pending = false;
+		tsk->aux_role_grant_admin = false;
+		tsk->aux_role_unit[0] = 0;
 	}
 	return 0;
 }
@@ -102,6 +109,10 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 		ns_put(ns);
 		return -EUSERS;
 	}
+	if(type->index==NS_USER&&!task_is_single_threaded(tsk)){
+		ns_put(ns);
+		return -EINVAL;
+	}
 	if((r=nsproxy_replace(tsk->nsproxy,type->index,ns,&proxy))!=0){
 		ns_put(ns);
 		return -r;
@@ -110,6 +121,12 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 	if((r=task_nsproxy_install(tsk,proxy))!=0){
 		nsproxy_put(proxy);
 		return -r;
+	}
+	if (type->index == NS_USER) {
+		tsk->aux_role = AUX_ROLE_NONE;
+		tsk->aux_role_pending = false;
+		tsk->aux_role_grant_admin = false;
+		tsk->aux_role_unit[0] = 0;
 	}
 	return 0;
 }
