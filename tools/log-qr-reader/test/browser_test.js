@@ -23,7 +23,7 @@ assert(fs.existsSync(manifestFile), 'run run.sh first');
 const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
 const payload = fs.readFileSync(payloadFile);
 
-if (!fs.existsSync(video)) {
+if (!fs.existsSync(video) || fs.statSync(video).mtimeMs < fs.statSync(manifestFile).mtimeMs) {
 	const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
 		'-framerate', String(manifest.fps), '-i', path.join(frames, 'frame-%04d.png'),
 		'-vf', 'pad=800:800:25:25:white,format=yuv420p',
@@ -118,8 +118,9 @@ async function main() {
 		const start = Date.now();
 		let ready = false;
 		for (let i = 0; i < 100; i++) {
-			ready = await evaluate("document.readyState === 'complete' && !!document.getElementById('status-text')");
+			ready = await evaluate("!!window.ui && !!document.getElementById('status-text')");
 			if (ready) break;
+			if (i === 20) await send('Page.navigate', { url: target.url });
 			await sleep(100);
 		}
 		assert(ready, 'page loaded: ' + target.url + '\n' + logs.join('\n'));

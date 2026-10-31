@@ -50,7 +50,9 @@ def select_blocks(session_id, parity_index, source_count, degree):
 
 
 def parity_degree(source_count):
-    degree = min(7, source_count)
+    if source_count <= 2:
+        return 1
+    degree = min(7, source_count - 2)
     if degree % 2 == 0:
         degree -= 1
     return degree
@@ -75,7 +77,7 @@ def build_frames(payload, session_id, block_size=700, parity_count=None):
     padded = compressed + bytes(pad)
     blocks = [padded[i * block_size:(i + 1) * block_size] for i in range(source_count)]
     if parity_count is None:
-        parity_count = max(16, source_count + 8)
+        parity_count = max(32, 2 * source_count + 8)
     block_count = source_count + parity_count
     if block_count > 65535:
         raise ValueError('too many blocks')

@@ -108,7 +108,8 @@
 	}
 
 	function parityDegree(sourceCount) {
-		let d = Math.min(7, sourceCount);
+		if (sourceCount <= 2) return 1;
+		let d = Math.min(7, sourceCount - 2);
 		if ((d & 1) === 0) d--;
 		return d;
 	}

@@ -70,8 +70,8 @@ polynomial `0xedb88320`, initial value `0xffffffff`, final XOR `0xffffffff`.
 3. `k = ceil(compressed_size / S)`, at least 1.  Split the stream into `k`
    source blocks and zero-pad the last block to `S` bytes.
 4. `block_count = k + r`, where `r` is a sender choice.  Recommended
-   `r = max(16, k + 8)`, so about `2k` frames are sent per loop and any `k`
-   complete source blocks plus a few parity frames are enough.  Frames
+   `r = max(32, 2 * k + 8)`, so about `3k` frames are sent per loop and any
+   `k` complete source blocks plus a few parity frames are enough.  Frames
    `0 .. block_count - 1` are sent in order, then the sequence repeats forever.
 
 The reader ignores the padding beyond `compressed_size` after inflating.
@@ -88,12 +88,14 @@ parity[p] = XOR of source[b] for every b selected by select(session_id, p, k, d)
 `d` is the header `degree` field:
 
 ```
-d = min(7, k)
-if d is even: d = d - 1
+if k <= 2: d = 1
+else:      d = largest odd value <= min(7, k - 2)
 ```
 
 The degree is odd so the all-ones vector is not a null vector; an even degree
 would make one missing block unobservable when only parity frames are present.
+Keeping `d < k - 1` for larger `k` also avoids the complement rows
+`all-ones XOR e[i]`, which cover one block in every parity equation.
 The selection is deterministic and identical in sender and reader:
 
 ```
@@ -128,7 +130,7 @@ The reader keeps every source block and every distinct parity frame.  Unknown
 source blocks form a system of linear equations over GF(2); known source blocks
 are XORed into each parity right-hand side.  Gaussian elimination recovers the
 missing blocks once the equations reach rank `k`.  With the recommended `r`,
-any `k + a few` distinct frames normally suffice.  The reader should attempt a
+the parity set is normally full rank on its own; the reader should attempt a
 solve after each new parity frame when it has at least `missing + 8` parity
 equations, and whenever a source block arrives.
 

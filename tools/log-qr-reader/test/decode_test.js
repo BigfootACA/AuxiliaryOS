@@ -97,6 +97,39 @@ const payload = fs.readFileSync(payloadFile);
 assert.strictEqual(require('crypto').createHash('sha256').update(payload).digest('hex'), manifest.payload_sha256);
 assert(manifest.frames.length === manifest.block_count);
 
+function parityRank(k, session, count) {
+	const rows = [];
+	for (let p = 0; p < count; p++) {
+		const bits = new Uint32Array((k + 31) >>> 5);
+		for (const b of LogQR.selectBlocks(session, p, k, LogQR.parityDegree(k)))
+			bits[b >>> 5] ^= 1 << (b & 31);
+		rows.push(bits);
+	}
+	let rank = 0;
+	for (let col = 0; col < k && rank < rows.length; col++) {
+		const word = col >>> 5, bit = 1 << (col & 31);
+		let r = rank;
+		while (r < rows.length && !(rows[r][word] & bit)) r++;
+		if (r === rows.length) continue;
+		[rows[rank], rows[r]] = [rows[r], rows[rank]];
+		for (let j = rank + 1; j < rows.length; j++) {
+			if (!(rows[j][word] & bit)) continue;
+			for (let w = 0; w < rows[j].length; w++) rows[j][w] ^= rows[rank][w];
+		}
+		rank++;
+	}
+	return rank;
+}
+
+for (const session of [manifest.session_id, 1, 0xdeadbeef]) {
+	for (let k = 1; k <= 64; k++) {
+		const count = Math.max(32, 2 * k + 8);
+		assert.strictEqual(parityRank(k, session, count), k,
+			'fountain parity rank for k=' + k + ', session=' + session.toString(16));
+	}
+}
+console.log('PASS fountain parity rank 1..64');
+
 const decoded = new Map();
 for (const entry of manifest.frames) {
 	const text = decodePng(path.join(dir, entry.file));
