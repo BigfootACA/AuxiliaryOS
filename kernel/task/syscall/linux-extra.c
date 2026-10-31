@@ -421,6 +421,7 @@ static intn_t sys_capset(
 	t->cap_permitted=permitted;
 	t->cap_effective=effective;
 	t->cap_inheritable=inheritable;
+	t->cap_ambient&=permitted&inheritable;
 	return 0;
 }
 

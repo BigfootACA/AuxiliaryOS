@@ -150,6 +150,7 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 	uint32_t egid,int r){
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	if(r)return -r;
+	if(t->euid!=euid||t->egid!=egid)t->cap_ambient=0;
 	if(t->uid&&t->euid&&t->suid){
 		if(t->aux_role==AUX_ROLE_ADMIN)
 			task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);

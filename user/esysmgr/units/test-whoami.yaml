@@ -6,6 +6,7 @@ service:
   working-directory: /tmp
   umask: "077"
   no-new-privileges: true
+  capabilities: [net_raw]
   limits:
     nofile: 64
   environs:

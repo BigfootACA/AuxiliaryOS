@@ -137,12 +137,17 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	t->suid=t->euid;
 	t->sgid=t->egid;
 	/*
-	 * No image has file capabilities, so a new effective root gets the
-	 * whole permitted and effective sets, real root only permitted ones,
-	 * and anyone else starts without capabilities, as on Linux.
+	 * No image has file capabilities.  Ambient capabilities are what a
+	 * service manager hands a program that runs as its own user, so they
+	 * become permitted and effective here; otherwise a new effective root
+	 * gets the whole sets, real root only permitted ones, and anyone else
+	 * starts without capabilities, as on Linux.
 	 */
 	if(!t->euid){
 		t->cap_permitted=NS_CAP_FULL;
+		t->cap_effective=t->cap_permitted;
+	}else if(t->cap_ambient){
+		t->cap_permitted=t->cap_ambient;
 		t->cap_effective=t->cap_permitted;
 	}else if(!t->uid){
 		t->cap_permitted=NS_CAP_FULL;

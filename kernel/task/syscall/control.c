@@ -19,6 +19,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
 #include<kernel/ns/pid.h>
 #include<kernel/fs/filesystem.h>
 #if defined(__aarch64__)
@@ -40,6 +41,11 @@
 #define PR_GET_NO_NEW_PRIVS    39
 #define PR_AUX_SET_EXEC_ROLE   0x415801
 #define PR_AUX_GRANT_ADMIN     1
+#define PR_CAP_AMBIENT         47
+#define PR_CAP_AMBIENT_IS_SET  1
+#define PR_CAP_AMBIENT_RAISE   2
+#define PR_CAP_AMBIENT_LOWER   3
+#define PR_CAP_AMBIENT_CLEAR_ALL 4
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
 
@@ -202,6 +208,27 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			return t->no_new_privs;
 		case PR_AUX_SET_EXEC_ROLE:
 			return set_exec_role(t, a1, a2, a3);
+		case PR_CAP_AMBIENT:
+			if(a3||a4)return -EINVAL;
+			if(a1==PR_CAP_AMBIENT_CLEAR_ALL){
+				if(a2)return -EINVAL;
+				t->cap_ambient=0;
+				return 0;
+			}
+			if(a1!=PR_CAP_AMBIENT_IS_SET&&a1!=PR_CAP_AMBIENT_RAISE&&
+			   a1!=PR_CAP_AMBIENT_LOWER)return -EINVAL;
+			if(!a2||a2>NS_CAP_LAST)return -EINVAL;
+			{
+				u64 bit=1ULL<<a2;
+				if(a1==PR_CAP_AMBIENT_IS_SET)
+					return (t->cap_ambient&bit)!=0;
+				if(a1==PR_CAP_AMBIENT_RAISE){
+					if(!(t->cap_permitted&bit)||
+					   !(t->cap_inheritable&bit))return -EPERM;
+					t->cap_ambient|=bit;
+				}else t->cap_ambient&=~bit;
+			}
+			return 0;
 		default:return -EINVAL;
 	}
 }

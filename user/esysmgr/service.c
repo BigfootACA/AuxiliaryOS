@@ -12,6 +12,7 @@
  *     working-directory: /path              its user's home otherwise
  *     umask: 022
  *     no-new-privileges: bool
+ *     capabilities: [net_raw, ...]          carried through exec and kept
  *     limits: {nofile: N | [soft, hard], core: ..., ...}
  *     session-scopes: bool                 may make scopes for user processes
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
@@ -42,6 +43,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/epoll.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/stat.h>
@@ -103,6 +105,8 @@ typedef struct service{
 	bool has_umask;
 	mode_t umask;
 	bool no_new_privs;
+	uint64_t capabilities;
+	bool has_capabilities;
 	struct{
 		int resource;
 		struct rlimit limit;
@@ -275,6 +279,43 @@ static int parse_limits(unit*u,service*s,const cfg*c,char*error,size_t len){
 	return 0;
 }
 
+static const struct{
+	const char*name;
+	unsigned number;
+}capability_names[]={
+	{"chown",0},{"dac_override",1},{"dac_read_search",2},{"fowner",3},
+	{"fsetid",4},{"kill",5},{"setgid",6},{"setuid",7},{"setpcap",8},
+	{"linux_immutable",9},{"net_bind_service",10},{"net_broadcast",11},
+	{"net_admin",12},{"net_raw",13},{"ipc_lock",14},{"ipc_owner",15},
+	{"sys_module",16},{"sys_rawio",17},{"sys_chroot",18},
+	{"sys_ptrace",19},{"sys_pacct",20},{"sys_admin",21},{"sys_boot",22},
+	{"sys_nice",23},{"sys_resource",24},{"sys_time",25},
+	{"sys_tty_config",26},{"mknod",27},{"lease",28},{"audit_write",29},
+	{"audit_control",30},{"setfcap",31},
+};
+
+static int parse_capabilities(unit*u,service*s,const cfg*c,char*error,
+	size_t len){
+	char**names;
+	if(!(names=cfg_strings(c)))FAIL("%s: capabilities is a list of names",u->name);
+	s->has_capabilities=true;
+	for(size_t i=0;names[i];i++){
+		const char*name=names[i];
+		size_t j;
+		for(j=0;j<sizeof(capability_names)/sizeof(*capability_names);j++)
+			if(!strcmp(name,capability_names[j].name))break;
+		if(j==sizeof(capability_names)/sizeof(*capability_names)){
+			char unknown[64];
+			strlcpy(unknown,name,sizeof(unknown));
+			strv_free(names);
+			FAIL("%s: there is no capability %s",u->name,unknown);
+		}
+		s->capabilities|=1ULL<<capability_names[j].number;
+	}
+	strv_free(names);
+	return 0;
+}
+
 static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	service*s;
 	const char*mode;
@@ -325,6 +366,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			s->has_umask=true;
 		}else if(!strcmp(key,"no-new-privileges")){
 			if(!cfg_bool(v,&s->no_new_privs))FAIL("%s: no-new-privileges is true or false",u->name);
+		}else if(!strcmp(key,"capabilities")){
+			if((r=parse_capabilities(u,s,v,error,len)))return r;
 		}else if(!strcmp(key,"limits")){
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		}else if(!strcmp(key,"bus-activate")){
@@ -527,6 +570,25 @@ static void exec_path(char*const argv[],char*const envp[]){
 	}
 }
 
+static int apply_capabilities(service*s){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct caps[2]={{0}};
+	caps[0].permitted=(uint32_t)s->capabilities;
+	caps[0].effective=(uint32_t)s->capabilities;
+	caps[0].inheritable=(uint32_t)s->capabilities;
+	caps[1].permitted=(uint32_t)(s->capabilities>>32);
+	caps[1].effective=(uint32_t)(s->capabilities>>32);
+	caps[1].inheritable=(uint32_t)(s->capabilities>>32);
+	if(capset(&header,caps)<0)return errno;
+	for(unsigned cap=0;cap<64;cap++)if(s->capabilities&(1ULL<<cap))
+		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,cap,0,0)<0)
+			return errno;
+	return 0;
+}
+
 // in the child: become what the action says and run it; on failure the errno goes to err
 static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int startup_fd){
 	char procs[600],*home=NULL;
@@ -619,12 +681,18 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		goto fail;
 	}
 	if(user||a->group){
+		if(s->has_capabilities&&s->capabilities&&
+		   prctl(PR_SET_KEEPCAPS,1,0,0,0)<0){
+			e=errno;
+			goto fail;
+		}
 		if(user&&(e=user_groups(user,gid,groups,32,&ngroups)))goto fail;
 		if(setgroups(ngroups,groups)<0||setresgid(gid,gid,gid)<0||(user&&setresuid(uid,uid,uid)<0)){
 			e=errno;
 			goto fail;
 		}
 	}
+	if(s->has_capabilities&&(e=apply_capabilities(s)))goto fail;
 	if(!(env=environment(u,s,home,user,nfds,startup_fd))){
 		e=ENOMEM;
 		goto fail;

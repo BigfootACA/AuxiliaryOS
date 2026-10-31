@@ -411,6 +411,8 @@ struct task{
 	uint64_t cap_permitted;
 	uint64_t cap_effective;
 	uint64_t cap_inheritable;
+	/* Capabilities raised into every program this task execs. */
+	u64 cap_ambient;
 	bool keep_caps;
 	/* Linux scheduler policy and personality, inherited across fork. */
 	uint32_t sched_policy;

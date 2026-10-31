@@ -20,6 +20,11 @@
 #define AUX_ROLE_SERVICE       1
 #define AUX_ROLE_ADMIN         2
 #define AUX_ROLE_MANAGER       3
+#define PR_CAP_AMBIENT         47
+#define PR_CAP_AMBIENT_IS_SET  1
+#define PR_CAP_AMBIENT_RAISE   2
+#define PR_CAP_AMBIENT_LOWER   3
+#define PR_CAP_AMBIENT_CLEAR_ALL 4
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
 

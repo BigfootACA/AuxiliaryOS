@@ -26,6 +26,7 @@
 #include<net/if.h>
 #include<netinet/in.h>
 #include<sys/ioctl.h>
+#include<sys/capability.h>
 #include<sys/mount.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
@@ -1736,6 +1737,10 @@ int esysmgr_listeners(void){
 // test-whoami: whether it runs as its unit says, as its exit status
 int esysmgr_whoami(void){
 	struct rlimit l;
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,.pid=0,
+	};
+	struct __user_cap_data_struct caps[2]={{0}};
 	char cwd[64];
 	mode_t mask=umask(0);
 	if(getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
@@ -1747,6 +1752,11 @@ int esysmgr_whoami(void){
 	if(!getenv("ESYSMGR_UNIT")||strcmp(getenv("ESYSMGR_UNIT"),"test-whoami"))return 7;
 	if (role_probe() != 0)
 		return 8;
+	if(capget(&header,caps)<0)return 9;
+	if(caps[0].permitted!=(1U<<CAP_NET_RAW)||
+	   caps[0].effective!=(1U<<CAP_NET_RAW)||
+	   caps[0].inheritable!=(1U<<CAP_NET_RAW)||
+	   caps[1].permitted||caps[1].effective||caps[1].inheritable)return 10;
 	return 0;
 }
 
