@@ -223,7 +223,7 @@ static void clockevent_tick(clockevent_device*event){
 int clockevent_register(clockevent_device*event){
 	clockevent_device*old;
 	if(unlikely(!event||!event->name||event->irq>=IRQ_COUNT||!event->frequency||!event->set_next_event))RET(EINVAL);
-	if(!event->tick_cycles)event->tick_cycles=MAX(event->frequency/100,1);
+	if(!event->tick_cycles)event->tick_cycles=MAX(event->frequency/SCHED_TICK_HZ,1);
 	if(!event->min_delta)event->min_delta=1;
 	if(!event->max_delta)event->max_delta=UINT64_MAX;
 	if(!event->event_handler)event->event_handler=clockevent_tick;

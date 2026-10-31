@@ -55,8 +55,8 @@ extern void sched_post_switch(void*cookie);
 extern void sched_enqueue_locked(task*t);
 
 /*
- * Put a woken task at the head of its priority queue and preempt a busy cpu
- * when the task can run there, sched_lock must be held.
+ * Queue a woken task FIFO and select it for the next switch when it can run
+ * on the current cpu, sched_lock must be held.
  */
 extern void sched_enqueue_wake_locked(task*t);
 

@@ -21,6 +21,9 @@ typedef struct sched_cpu{
 	task*idle;
 	task*prev;
 	task*next;
+	task*wake_target;
+	/* Deadline in milliseconds for another wake to preempt this CPU. */
+	uint64_t wake_protect_until;
 	bool switching;
 	uint64_t ticks;
 	unsigned busy_seq;
@@ -63,6 +66,9 @@ extern void sched_timed_publish_locked(void);
 extern void sched_timed_remove_locked(task*t);
 extern void sched_unlink_ready_locked(task*t);
 extern task*sched_pick_locked(void);
+extern task*sched_wake_target_locked(sched_cpu*sc,unsigned priority,cpu*current);
+extern bool sched_wake_link_locked(task*t);
+extern bool sched_wake_defer_locked(sched_cpu*sc);
 extern bool sched_wake_ipi(unsigned irq,void*arg);
 extern void sched_wake_expired(void);
 extern void sched_reap(void);

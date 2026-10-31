@@ -119,9 +119,7 @@ int wait_queue_wake_all_locked(wait_queue*wq){
 }
 
 static void wait_queue_wake_notify(int woken){
-	task*current;
 	if(woken<=0)return;
-	if((current=task_current())&&!current->is_idle)current->need_resched=true;
 	sched_notify();
 }
 

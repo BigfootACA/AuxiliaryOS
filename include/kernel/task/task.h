@@ -34,6 +34,7 @@ typedef struct mempolicy mempolicy_t;
 typedef struct wait_queue wait_queue;
 typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
+struct sched_cpu;
 struct file;
 struct exec_binding;
 struct nsproxy;
@@ -116,6 +117,10 @@ struct task_info_snapshot{
 
 // how many scheduler ticks a task may run before being preempted
 #define TASK_SLICE_DEFAULT 10
+// clockevent_tick() calls sched_tick() at this rate
+#define SCHED_TICK_HZ 100U
+// the timeout used to keep one CPU from preempting on every wake
+#define TASK_SLICE_MS (TASK_SLICE_DEFAULT * (1000U / SCHED_TICK_HZ))
 // supplementary groups a task can be in, as setgroups takes them
 // the umask every task starts with, as Linux's first process has
 #define TASK_UMASK_DEFAULT 0022
@@ -214,6 +219,8 @@ struct task{
 	 */
 	unsigned queued_priority;
 	int slice;
+	/* CPU that selected this task for its next switch, under sched_lock. */
+	struct sched_cpu*wake_target_cpu;
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;
 	int exit_signal;

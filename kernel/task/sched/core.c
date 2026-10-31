@@ -222,7 +222,7 @@ void sched_timed_remove_locked(task*t){
 	sched_timed_publish_locked();
 }
 
-static bool sched_link_ready_locked(task*t,bool wake){
+static bool sched_link_ready_locked(task*t){
 	if(unlikely(!t))return false;
 	// the idle task is never queued, it is only used as a fallback
 	if(unlikely(t->is_idle))return false;
@@ -275,8 +275,7 @@ static bool sched_link_ready_locked(task*t,bool wake){
 	 * where it was put.
 	 */
 	t->queued_priority=sched_priority_of(t);
-	if(wake)list_queue_push_head(&sched_ready[t->queued_priority],&t->node);
-	else list_queue_push(&sched_ready[t->queued_priority],&t->node);
+	list_queue_push(&sched_ready[t->queued_priority],&t->node);
 	t->queue_kind=TASK_QUEUE_READY;
 	sched_ready_map|=BIT(t->queued_priority);
 	if(t->bound_cpu)__atomic_add_fetch(&sched_cpus[t->bound_cpu->index].bound_ready,1,__ATOMIC_RELEASE);
@@ -286,30 +285,53 @@ static bool sched_link_ready_locked(task*t,bool wake){
 }
 
 void sched_enqueue_locked(task*t){
-	(void)sched_link_ready_locked(t,false);
+	(void)sched_link_ready_locked(t);
+}
+
+bool sched_wake_link_locked(task*t){
+	if(sched_link_ready_locked(t))return true;
+	/* It was already runnable: the new wake still reports work. */
+	return t->state==TASK_READY&&t->queue_kind==TASK_QUEUE_READY;
+}
+
+bool sched_wake_defer_locked(sched_cpu*sc){
+	/* sched_post_switch() wakes waiters before the incoming task runs. */
+	return sc&&!sc->switching;
 }
 
 void sched_enqueue_wake_locked(task*t){
-	if(!sched_link_ready_locked(t,true))return;
+	if(!sched_wake_link_locked(t))return;
 	/*
 	 * A wake normally means an I/O or IPC waiter can make progress, while
-	 * the running task is often CPU bound. Let it run next even when every
-	 * CPU is busy, instead of waiting for a full round-robin slice.
+	 * the running task is often CPU bound. A task that is already ready
+	 * still reports new work, so both cases become the next wake target.
 	 */
 	task*current=task_current();
 	if(!current||current==t||current->is_idle)return;
 	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE))return;
 	cpu*c=cpu_get_current();
 	if(!c)return;
+	sched_cpu*sc=sched_cpu_get(c);
+	if(!sched_wake_defer_locked(sc))return;
 	if(!sched_handoff_eligible_locked(t,c))return;
 	if(!sched_task_eligible_locked(t,c))return;
 	if(sched_priority_of(t)>sched_priority_of(current))return;
+	uint64_t now=timer_read_milliseconds();
+	if(now<sc->wake_protect_until)return;
+	sc->wake_protect_until=now+TASK_SLICE_MS;
+	if(sc->wake_target&&sc->wake_target!=t)sc->wake_target->wake_target_cpu=NULL;
+	sc->wake_target=t;
+	t->wake_target_cpu=sc;
 	current->need_resched=true;
 }
 
 void sched_unlink_ready_locked(task*t){
 	unsigned p;
 	if(unlikely(!t||t->queue_kind!=TASK_QUEUE_READY))return;
+	if(t->wake_target_cpu){
+		if(t->wake_target_cpu->wake_target==t)t->wake_target_cpu->wake_target=NULL;
+		t->wake_target_cpu=NULL;
+	}
 	p=t->queued_priority;
 	PANIC_IF(
 		p>=SCHED_PRIORITY_COUNT||
@@ -372,6 +394,29 @@ static task*sched_take_locked(task*t){
 	return t;
 }
 
+/*
+ * The woken task must start before its same-priority peers, so return it
+ * before walking the FIFO queue. A target that is no longer usable, or that
+ * belongs to another priority, is dropped instead of blocking a higher one.
+ */
+task*sched_wake_target_locked(sched_cpu*sc,unsigned priority,cpu*current){
+	task*target=sc?sc->wake_target:NULL;
+	if(!target)return NULL;
+	if(
+		sched_priority_of(target)!=priority||
+		target->state!=TASK_READY||
+		target->queue_kind!=TASK_QUEUE_READY||
+		target->oncpu||
+		!sched_handoff_eligible_locked(target,current)||
+		!sched_task_eligible_locked(target,current)
+	){
+		sc->wake_target=NULL;
+		target->wake_target_cpu=NULL;
+		return NULL;
+	}
+	return target;
+}
+
 static unsigned sched_node_distance(sched_cpu*sc,int node){
 	if(!sc||node<0||(unsigned)node>=NUMA_MAX_NODES)
 		return NUMA_DIST_UNREACHABLE;
@@ -392,8 +437,11 @@ task*sched_pick_locked(void){
 	while(map){
 		unsigned p=(unsigned)__builtin_ctzll(map);
 		list*l=sched_ready[p].head;
+		task*target;
 		task*remote=NULL;
 		unsigned remote_distance=NUMA_DIST_UNREACHABLE;
+		if((target=sched_wake_target_locked(sc,p,current)))
+			return sched_take_locked(target);
 		while(l){
 			list*n=list_next(l);
 			container_val(t,l,task,node);
