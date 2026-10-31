@@ -29,10 +29,14 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/link.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/connection.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/dns.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/profile.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/secret.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/policy.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/supervisor.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/tether.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
 target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
 	$(O)/user/libcoro.so

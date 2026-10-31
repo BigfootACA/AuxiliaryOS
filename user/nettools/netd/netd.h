@@ -16,6 +16,53 @@ typedef struct netd_kernel{
 
 #define NETD_MAX_OWNERS 32U
 #define NETD_MAX_CONNECTION_REFS 8U
+#define NETD_MAX_WIFI 32U
+#define NETD_WIFI_SECURITY_MAX 4U
+#define NETD_WIFI_SSID_MAX 32U
+#define NETD_WIFI_CREDENTIAL_MAX 255U
+#define NETD_SECRET_PATH "/system/secrets"
+#define NETD_WIFI_SECRET_PATH NETD_SECRET_PATH "/wifi"
+#define NETD_WIFI_SECRET_MAX 2048U
+#define NETD_MAX_EPHEMERAL_SECRETS 16U
+
+typedef struct netd_ephemeral_secret{
+	bool used;
+	char profile[NETD_ID_MAX];
+	char type[16];
+	uint8_t value[NETD_WIFI_CREDENTIAL_MAX];
+	size_t length;
+}netd_ephemeral_secret;
+
+typedef struct netd_wifi{
+	netd*netd;
+	char id[NETD_ID_MAX];
+	char link[NETD_ID_MAX];
+	char path[NETD_PATH_MAX];
+	char phy[NETD_PATH_MAX];
+	char ifname[IFNAMSIZ];
+	char security[NETD_WIFI_SECURITY_MAX][16];
+	size_t nsecurity;
+	char state[24];
+	char authentication[24];
+	char last_error[128];
+	uint8_t ssid[NETD_WIFI_SSID_MAX];
+	size_t ssid_len;
+	uint8_t bssid[6];
+	size_t bssid_len;
+	char scan_operation[NETD_PATH_MAX];
+	int64_t frequency;
+	int64_t signal_mbm;
+	int64_t scan_cookie;
+	int64_t scan_generation;
+	int64_t sequence;
+	bool present;
+	bool authorized;
+	bool scanning;
+	bool blocked_soft;
+	bool blocked_hard;
+	int info_prop,state_prop,events;
+	int scan,scan_results,connect,disconnect,forget,set_credential,set_blocked;
+}netd_wifi;
 
 typedef struct netd_owner{
 	bool used;
@@ -86,6 +133,9 @@ typedef struct netd_connection{
 	bool ipv6_configured;
 	bool dhcp_started;
 	bool renew_pending;
+	bool wifi_started;
+	uint64_t wifi_retry_ms;
+	unsigned wifi_attempts;
 	unsigned references;
 	netd_connection_ref refs[NETD_MAX_CONNECTION_REFS];
 	uint64_t started_ms;
@@ -103,6 +153,8 @@ typedef struct netd_connection{
 }netd_connection;
 
 typedef struct netd_child{
+	netd*netd;
+	unsigned index;
 	pid_t pid;
 	uint64_t bus;
 	uint64_t generation;
@@ -114,6 +166,7 @@ typedef struct netd_child{
 	uint64_t window_start;
 	uint64_t kill_deadline;
 	uint64_t config_generation;
+	uint64_t config_hash;
 	char state[24];
 	char epoch[NETD_EPOCH_MAX];
 	unsigned restart_count;
@@ -124,10 +177,15 @@ typedef struct netd_child{
 	int state_prop,events;
 	int hello,ready,heartbeat,report;
 	bool configured;
+	bool has_config_hash;
 	bool stop_requested;
 	bool restart_requested;
 	bool terminating;
 }netd_child;
+
+#define NETD_CHILD_DHCPD 0
+#define NETD_CHILD_DNSD 1
+#define NETD_CHILD_COUNT 2
 
 struct netd{
 	int bus;
@@ -154,6 +212,7 @@ struct netd{
 	netd_kernel owner_saved;
 	netd_kernel owner;
 	char owner_id[NETD_ID_MAX];
+	char secret_root[NETD_PATH_MAX];
 	netd_link links[NETD_MAX_LINKS];
 	size_t nlinks;
 	netd_profile profiles[NETD_MAX_PROFILES];
@@ -163,12 +222,16 @@ struct netd{
 	netd_owner owners[NETD_MAX_OWNERS];
 	unsigned next_connection;
 	unsigned next_operation;
-	netd_child dhcpd;
+	netd_child children[NETD_CHILD_COUNT];
+	netd_wifi wifi[NETD_MAX_WIFI];
+	size_t nwifi;
+	netd_ephemeral_secret secrets[NETD_MAX_EPHEMERAL_SECRETS];
 	int root_events,dhcp_events,dhcp_sub,kernel_sub;
 	int version_prop,epoch_prop,generation_prop,state_prop,cap_prop;
 	int links_items,links_events,profiles_items,profiles_events;
 	int connections_items,connections_events,operations_items;
-	int dhcp_state;
+	int modems_items,modems_events;
+	int dhcp_state,wifi_items,wifi_events;
 	uint64_t resnapshot_deadline;
 };
 
@@ -223,6 +286,11 @@ extern int netd_mtu_state_clear(const char*link);
 extern void netd_mtu_state_set_path(const char*path);
 extern int netd_operation(netd*n,const char*connection,const char*state,
 	char*path,size_t size);
+extern int netd_operation_action(netd*n,const char*action,const char*target,
+	const char*state,char*path,size_t size);
+extern int netd_operation_action_result(netd*n,const char*action,
+	const char*target,const char*state,const cJSON*result,char*path,
+	size_t size);
 extern int netd_operation_finish(netd*n,netd_connection*connection,
 	const char*state,const char*error);
 extern void netd_profiles_reload(netd*n);
@@ -261,16 +329,50 @@ extern int netd_dhcp_start(netd*n);
 extern int netd_dhcp_stop(netd*n,bool release);
 extern int netd_dhcp_restart(netd*n);
 extern int netd_dhcp_configure(netd*n);
+extern int netd_dns_start(netd*n);
+extern int netd_dns_stop(netd*n);
+extern int netd_dns_restart(netd*n);
+extern int netd_dns_configure(netd*n);
+extern int netd_dns_set(netd*n,const cJSON*value,int expected,char*error,
+	size_t size);
+extern int netd_dns_flush(netd*n,const char*name,const char*link,
+	cJSON**out);
 extern int netd_dhcp_start_client(netd*n,netd_connection*connection);
 extern int netd_dhcp_stop_client(netd*n,netd_connection*connection,bool release);
 extern int netd_dhcp_renew_client(netd*n,netd_connection*connection);
 extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
+extern int netd_dhcp_server_write(netd*n,ipcbus_writer*w);
+extern cJSON*netd_dhcp_servers_json(netd*n);
+extern int netd_dhcp_configure_server(netd*n,const cJSON*value,int expected,
+	char*error,size_t size);
+extern int netd_dhcp_disable_server(netd*n,const char*id,int expected,
+	char*error,size_t size);
 extern bool netd_connection_dhcp(netd*n,netd_connection*connection);
 extern bool netd_lease_valid(const cJSON*lease);
 extern int netd_supervisor_init(netd*n);
 extern int netd_supervisor_poll(netd*n,int timeout_ms);
 extern int netd_supervisor_signal(netd*n);
 extern void netd_child_exited(netd*n,int status);
+extern int netd_wifi_init(netd*n);
+extern int netd_wifi_poll(netd*n);
+extern netd_wifi*netd_wifi_find(netd*n,const char*id);
+extern netd_wifi*netd_wifi_by_link(netd*n,const char*link);
+extern int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile);
+extern int netd_wifi_disconnect(netd*n,netd_wifi*wifi);
+extern int64_t netd_wifi_profile_signal(netd*n,netd_wifi*wifi,
+	const cJSON*profile);
+extern bool netd_wifi_authorized(netd*n,netd_wifi*wifi);
+extern bool netd_wifi_blocked(netd*n,netd_wifi*wifi);
+extern int netd_wifi_method(netd*n,netd_wifi*wifi,const char*name,
+	ipcbus_call*call,const ipcbus_message*msg);
+extern cJSON*netd_wifi_state_json(netd*n,netd_wifi*wifi);
+extern int netd_secret_save(netd*n,const char*profile,const char*type,
+	const void*data,size_t length,bool persist);
+extern int netd_secret_load(netd*n,const char*profile,char*type,size_t size,
+	void*data,size_t capacity,size_t*length);
+extern int netd_secret_remove(netd*n,const char*profile);
+extern bool netd_secret_exists(netd*n,const char*profile);
+extern void netd_secret_set_path(netd*n,const char*path);
 
 extern int netd_bus_init(netd*n);
 extern int netd_call_reply(ipcbus_call*call,const cJSON*value);

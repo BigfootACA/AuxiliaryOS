@@ -39,8 +39,11 @@ static bool link_matches(cJSON*profile,netd_link*link){
 	const char*interface=net_json_string(network,"interface","");
 	const char*kind=match?net_json_string(match,"kind",NULL):NULL;
 	const char*mac=match?net_json_string(match,"mac",NULL):NULL;
+	const char*type=net_json_string(profile,"type","");
 	char hardware[32]="";
 	if(!wildcard(interface,link->name))return false;
+	if(!strcmp(type,"wifi")&&strcmp(link->kind,"wifi"))return false;
+	if(strcmp(type,"wifi")&&!strcmp(link->kind,"wifi"))return false;
 	if(kind&&strcmp(kind,link->kind))return false;
 	if(mac){
 		net_format_mac(link->hardware,link->hardware_len,hardware,
@@ -298,19 +301,27 @@ done:
 cJSON*netd_profile_for_link(netd*n,netd_link*link){
 	netd_profile*best=NULL;
 	unsigned best_score=0;
+	int64_t best_signal=INT64_MIN;
 	if(!link->present||!strcmp(link->kind,"loopback")||
 	   !net_json_bool(cJSON_GetObjectItemCaseSensitive(n->config,"policy"),
 		"autoconnect",true))return NULL;
 	for(size_t i=0;i<n->nprofiles;i++){
 		netd_profile*p=&n->profiles[i];
 		unsigned score;
+		int64_t signal=INT64_MIN;
 		if(!p->autoconnect||!link_matches(p->value,link))continue;
 		score=match_score(p->value,link);
+		if(!strcmp(link->kind,"wifi")){
+			netd_wifi*wifi=netd_wifi_by_link(n,link->id);
+			if(wifi)signal=netd_wifi_profile_signal(n,wifi,p->value);
+		}
 		if(!best||p->priority>best->priority||
 		   (p->priority==best->priority&&score>best_score)||
 		   (p->priority==best->priority&&score==best_score&&
-		    strcmp(p->id,best->id)<0)){
-			best=p;best_score=score;
+		    signal>best_signal)||
+		   (p->priority==best->priority&&score==best_score&&
+		    signal==best_signal&&strcmp(p->id,best->id)<0)){
+			best=p;best_score=score;best_signal=signal;
 		}
 	}
 	return best?best->value:NULL;

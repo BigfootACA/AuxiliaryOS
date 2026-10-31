@@ -14,7 +14,27 @@
 #include"../nettools.h"
 #include"netd.h"
 
-#define CHILD_PATH NETD_BUS_PATH "/Children/dhcpd"
+typedef struct netd_child_desc{
+	const char*name;
+	const char*path;
+	const char*control;
+	uid_t uid;
+}netd_child_desc;
+
+static const netd_child_desc child_desc[NETD_CHILD_COUNT]={
+	[NETD_CHILD_DHCPD]={"dhcpd",NETD_BUS_PATH "/Children/dhcpd",
+		NETD_BUS_PATH "/Dhcp/Control",NETD_DHCP_UID},
+	[NETD_CHILD_DNSD]={"dnsd",NETD_BUS_PATH "/Children/dnsd",
+		NETD_BUS_PATH "/Dns/Control",NETD_DNS_UID},
+};
+
+static netd_child*child_of(netd*n,unsigned index){
+	return &n->children[index];
+}
+
+static const netd_child_desc*child_info(const netd_child*child){
+	return &child_desc[child->index];
+}
 
 bool netd_connection_dhcp(netd*n,netd_connection*connection){
 	netd_profile*profile=netd_profile_find(n,connection->profile);
@@ -112,27 +132,28 @@ static int child_reply(ipcbus_call*call,const cJSON*value){
 	return r<0?-errno:r;
 }
 
-static int publish_child(netd*n){
+static int publish_child(netd*n,unsigned index){
+	netd_child*child=child_of(n,index);
 	cJSON*state=cJSON_CreateObject();
 	if(!state)return ENOMEM;
-	cJSON_AddStringToObject(state,"kind","dhcpd");
-	if(n->dhcpd.pid>0)cJSON_AddNumberToObject(state,"pid",n->dhcpd.pid);
-	cJSON_AddNumberToObject(state,"child_generation",(double)n->dhcpd.generation);
-	cJSON_AddStringToObject(state,"state",n->dhcpd.state);
-	cJSON_AddNumberToObject(state,"restart_count",n->dhcpd.restart_count);
-	if(n->dhcpd.last_exit>=0)cJSON_AddNumberToObject(state,"last_exit",n->dhcpd.last_exit);
-	if(n->dhcpd.last_signal)cJSON_AddNumberToObject(state,"last_signal",n->dhcpd.last_signal);
+	cJSON_AddStringToObject(state,"kind",child_desc[index].name);
+	if(child->pid>0)cJSON_AddNumberToObject(state,"pid",child->pid);
+	cJSON_AddNumberToObject(state,"child_generation",(double)child->generation);
+	cJSON_AddStringToObject(state,"state",child->state);
+	cJSON_AddNumberToObject(state,"restart_count",child->restart_count);
+	if(child->last_exit>=0)cJSON_AddNumberToObject(state,"last_exit",child->last_exit);
+	if(child->last_signal)cJSON_AddNumberToObject(state,"last_signal",child->last_signal);
 	cJSON*error=cJSON_CreateObject();
 	if(error){
-		cJSON_AddNumberToObject(error,"code",n->dhcpd.last_error[0]?EIO:0);
-		cJSON_AddStringToObject(error,"name",n->dhcpd.last_error[0]?"Failed":"None");
-		cJSON_AddStringToObject(error,"message",n->dhcpd.last_error);
+		cJSON_AddNumberToObject(error,"code",child->last_error[0]?EIO:0);
+		cJSON_AddStringToObject(error,"name",child->last_error[0]?"Failed":"None");
+		cJSON_AddStringToObject(error,"message",child->last_error);
 		cJSON_AddItemToObject(state,"last_error",error);
 	}
-	if(n->dhcpd.state_prop>=0){
+	if(child->state_prop>=0){
 		ipcbus_writer w;int r;
 		ipcbus_writer_init(&w,NULL,0);net_json_write(&w,state);
-		r=ipcbus_property_set_writer(n->dhcpd.state_prop,&w);
+		r=ipcbus_property_set_writer(child->state_prop,&w);
 		ipcbus_writer_fini(&w);
 		(void)r;
 	}
@@ -140,23 +161,26 @@ static int publish_child(netd*n){
 	return 0;
 }
 
-static int child_hello(netd*n,ipcbus_call*call,const ipcbus_message*msg){
+static int child_hello(netd_child*child,ipcbus_call*call,
+	const ipcbus_message*msg){
+	netd*n=child->netd;
+	const netd_child_desc*info=child_info(child);
 	ipcbus_view value=msg->value;
 	const char*epoch=ipcbus_view_string(ipcbus_view_get(value,"epoch"),NULL);
 	int64_t generation,version=0;
 	cJSON*reply;
-	if(!n->dhcpd.pid||!epoch||strcmp(epoch,n->dhcpd.epoch)||
+	if(!child->pid||!epoch||strcmp(epoch,child->epoch)||
 	   !ipcbus_view_int(ipcbus_view_get(value,"child_generation"),&generation)||
-	   (uint64_t)generation!=n->dhcpd.generation||
+	   (uint64_t)generation!=child->generation||
 	   !ipcbus_view_int(ipcbus_view_get(value,"version"),&version)||version!=1)
 		return netd_call_error(call,ESTALE,"child hello mismatch");
-	if(msg->uid!=NETD_DHCP_UID||msg->tgid!=n->dhcpd.pid)
+	if(msg->uid!=info->uid||msg->tgid!=child->pid)
 		return netd_call_error(call,EACCES,"child identity mismatch");
-	if(n->dhcpd.bus&&n->dhcpd.bus!=msg->bus)
+	if(child->bus&&child->bus!=msg->bus)
 		return netd_call_error(call,EACCES,"child bus mismatch");
-	n->dhcpd.bus=msg->bus;
-	strlcpy(n->dhcpd.state,"registered",sizeof(n->dhcpd.state));
-	publish_child(n);
+	child->bus=msg->bus;
+	strlcpy(child->state,"registered",sizeof(child->state));
+	publish_child(n,child->index);
 	reply=cJSON_CreateObject();
 	if(!reply)return netd_call_error(call,ENOMEM,"child hello");
 	cJSON_AddNumberToObject(reply,"controller_tgid",(double)getpid());
@@ -169,47 +193,53 @@ static int child_hello(netd*n,ipcbus_call*call,const ipcbus_message*msg){
 	}
 }
 
-static bool child_identity(netd*n,const ipcbus_message*msg){
+static bool child_identity(netd_child*child,const ipcbus_message*msg){
+	const netd_child_desc*info=child_info(child);
 	const char*epoch=ipcbus_view_string(ipcbus_view_get(msg->value,"epoch"),
 		NULL);
 	int64_t generation;
-	return msg->uid==NETD_DHCP_UID&&msg->tgid==n->dhcpd.pid&&
-		msg->bus==n->dhcpd.bus&&
-		epoch&&!strcmp(epoch,n->dhcpd.epoch)&&
+	return msg->uid==info->uid&&msg->tgid==child->pid&&
+		msg->bus==child->bus&&
+		epoch&&!strcmp(epoch,child->epoch)&&
 		ipcbus_view_int(ipcbus_view_get(msg->value,"child_generation"),
-			&generation)&&(uint64_t)generation==n->dhcpd.generation;
+			&generation)&&(uint64_t)generation==child->generation;
 }
 
-static bool child_config_generation(netd*n,const ipcbus_message*msg){
+static bool child_config_generation(netd_child*child,
+	const ipcbus_message*msg){
 	int64_t generation;
 	return ipcbus_view_int(ipcbus_view_get(msg->value,"config_generation"),
 		&generation)&&generation>=0&&
-		(uint64_t)generation==n->dhcpd.config_generation;
+		(uint64_t)generation==child->config_generation;
 }
 
-static int child_method(netd*n,const char*name,ipcbus_call*call,
+static int child_method(netd_child*child,const char*name,ipcbus_call*call,
 	const ipcbus_message*msg){
-	if(!strcmp(name,"Hello"))return child_hello(n,call,msg);
-	if(!child_identity(n,msg))return netd_call_error(call,EACCES,
+	netd*n=child->netd;
+	if(!strcmp(name,"Hello"))return child_hello(child,call,msg);
+	if(!child_identity(child,msg))return netd_call_error(call,EACCES,
 		"child identity mismatch");
 	if(!strcmp(name,"Ready")){
-		if(!child_config_generation(n,msg))
+		if(!child_config_generation(child,msg))
 			return netd_call_error(call,ESTALE,"child configuration mismatch");
-		strlcpy(n->dhcpd.state,"ready",sizeof(n->dhcpd.state));
-		n->dhcpd.heartbeat_ms=net_now_ms();
-		n->dhcpd.ready_since=net_now_ms();
-		n->dhcpd.spawn_deadline=0;
-		publish_child(n);
+		strlcpy(child->state,"ready",sizeof(child->state));
+		child->heartbeat_ms=net_now_ms();
+		child->ready_since=net_now_ms();
+		child->spawn_deadline=0;
+		publish_child(n,child->index);
+		if(child->index==NETD_CHILD_DNSD)(void)netd_dns_write(n);
 		netd_publish_state(n);
 		return child_reply(call,NULL);
 	}
 	if(!strcmp(name,"Heartbeat")){
-		if(!child_config_generation(n,msg))
+		if(!child_config_generation(child,msg))
 			return netd_call_error(call,ESTALE,"child configuration mismatch");
-		n->dhcpd.heartbeat_ms=net_now_ms();
+		child->heartbeat_ms=net_now_ms();
 		return child_reply(call,NULL);
 	}
 	if(!strcmp(name,"Report")){
+		if(child->index!=NETD_CHILD_DHCPD)
+			return netd_call_error(call,EOPNOTSUPP,"child method");
 		ipcbus_view report=msg->value;
 		const char*lm=ipcbus_view_string(ipcbus_view_get(report,"link"),NULL);
 		netd_connection*c=lm?netd_connection_by_link(n,lm):NULL;
@@ -245,65 +275,74 @@ CHILD_METHOD(Heartbeat)
 CHILD_METHOD(Report)
 
 int netd_supervisor_init(netd*n){
-	int r;
-	if(ipcbus_set_policy(n->bus,CHILD_PATH,0,-1)<0)return errno;
-	n->dhcpd.state_prop=ipcbus_create_property(n->bus,CHILD_PATH,"State",
-		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	n->dhcpd.events=ipcbus_create_channel(n->bus,CHILD_PATH,"Events");
-	if(n->dhcpd.state_prop<0||n->dhcpd.events<0)goto fail;
-	if(ipcbus_chmod(n->dhcpd.state_prop,0444)<0||
-	   ipcbus_chmod(n->dhcpd.events,0444)<0)goto fail;
-	{
-		const struct{
-			const char*name;
-			ipcbus_method_cb callback;
-			int*handle;
-		}methods[]={
-			{"Hello",child_method_Hello,&n->dhcpd.hello},
-			{"Ready",child_method_Ready,&n->dhcpd.ready},
-			{"Heartbeat",child_method_Heartbeat,&n->dhcpd.heartbeat},
-			{"Report",child_method_Report,&n->dhcpd.report},
-		};
-		for(size_t i=0;i<ARRAY_SIZE(methods);i++){
-			*methods[i].handle=ipcbus_create_method(n->bus,CHILD_PATH,
-				methods[i].name,methods[i].callback,n);
-			// the unprivileged child must be able to call them
-			if(*methods[i].handle<0||
-			   ipcbus_chown(*methods[i].handle,NETD_DHCP_UID,-1)<0||
-			   ipcbus_chmod(*methods[i].handle,0500)<0)
-				goto fail;
+	static const struct{
+		const char*name;
+		ipcbus_method_cb callback;
+	}methods[]={
+		{"Hello",child_method_Hello},
+		{"Ready",child_method_Ready},
+		{"Heartbeat",child_method_Heartbeat},
+		{"Report",child_method_Report},
+	};
+	for(unsigned index=0;index<NETD_CHILD_COUNT;index++){
+		netd_child*child=child_of(n,index);
+		const netd_child_desc*info=&child_desc[index];
+		int*handles[]={&child->hello,&child->ready,&child->heartbeat,
+			&child->report};
+		child->netd=n;
+		child->index=index;
+		child->pid=0;
+		child->bus=0;
+		child->generation=0;
+		child->last_exit=-1;
+		child->last_signal=-1;
+		strlcpy(child->state,"stopped",sizeof(child->state));
+		if(ipcbus_set_policy(n->bus,info->path,0,-1)<0)return errno;
+		child->state_prop=ipcbus_create_property(n->bus,info->path,"State",
+			IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+		child->events=ipcbus_create_channel(n->bus,info->path,"Events");
+		if(child->state_prop<0||child->events<0)return errno;
+		if(ipcbus_chmod(child->state_prop,0444)<0||
+		   ipcbus_chmod(child->events,0444)<0)return errno;
+		for(size_t method=0;method<ARRAY_SIZE(methods);method++){
+			*handles[method]=ipcbus_create_method(n->bus,info->path,
+				methods[method].name,methods[method].callback,child);
+			/* The unprivileged child must be able to call them. */
+			if(*handles[method]<0||
+			   ipcbus_chown(*handles[method],info->uid,-1)<0||
+			   ipcbus_chmod(*handles[method],0500)<0)
+				return errno;
 		}
+		if(publish_child(n,index))return errno;
 	}
-	n->dhcpd.pid=0;n->dhcpd.bus=0;n->dhcpd.generation=0;
-	n->dhcpd.last_exit=n->dhcpd.last_signal=-1;
-	strlcpy(n->dhcpd.state,"stopped",sizeof(n->dhcpd.state));
-	r=publish_child(n);
-	return r;
-fail:
-	r=errno;return r;
+	return 0;
 }
 
-int netd_dhcp_start(netd*n){
+static int child_start(netd*n,unsigned index){
+	netd_child*child=child_of(n,index);
+	const netd_child_desc*info=&child_desc[index];
 	char generation[32];
 	pid_t pid;
-	if(n->dhcpd.pid>0)return 0;
+	if(child->pid>0)return 0;
 	pid_t parent=getpid();
-	n->dhcpd.generation++;
+	child->generation++;
 	snprintf(generation,sizeof(generation),"%llu",
-		(unsigned long long)n->dhcpd.generation);
-	strlcpy(n->dhcpd.epoch,n->epoch,sizeof(n->dhcpd.epoch));
-	strlcpy(n->dhcpd.state,"spawning",sizeof(n->dhcpd.state));
-	n->dhcpd.bus=0;n->dhcpd.configured=false;
-	n->dhcpd.spawn_deadline=net_now_ms()+5000;
+		(unsigned long long)child->generation);
+	strlcpy(child->epoch,n->epoch,sizeof(child->epoch));
+	strlcpy(child->state,"spawning",sizeof(child->state));
+	child->bus=0;
+	child->configured=false;
+	child->spawn_deadline=net_now_ms()+5000;
 	pid=fork();
 	if(pid<0){
-		strlcpy(n->dhcpd.state,"failed",sizeof(n->dhcpd.state));
-		snprintf(n->dhcpd.last_error,sizeof(n->dhcpd.last_error),"%s",strerror(errno));
-		publish_child(n);
+		strlcpy(child->state,"failed",sizeof(child->state));
+		snprintf(child->last_error,sizeof(child->last_error),"%s",
+			strerror(errno));
+		publish_child(n,index);
 		return errno;
 	}
 	if(!pid){
-		char*argv[]={"/bin/nettools","dhcpd","--parent-epoch",n->epoch,
+		char*argv[]={"/bin/nettools",(char*)info->name,"--parent-epoch",n->epoch,
 			"--generation",generation,NULL};
 		(void)prctl(PR_SET_PDEATHSIG,SIGTERM);
 		if(getppid()!=parent)_exit(3);
@@ -311,50 +350,62 @@ int netd_dhcp_start(netd*n){
 		execv(argv[0],argv);
 		_exit(127);
 	}
-	n->dhcpd.pid=pid;
-	n->dhcpd.stop_requested=false;
-	n->dhcpd.restart_requested=false;
-	publish_child(n);
+	child->pid=pid;
+	child->stop_requested=false;
+	child->restart_requested=false;
+	publish_child(n,index);
 	return 0;
 }
 
-int netd_dhcp_stop(netd*n,bool release){
+static int child_stop(netd*n,unsigned index,bool release){
+	netd_child*child=child_of(n,index);
+	const netd_child_desc*info=&child_desc[index];
 	ipcbus_value*args;
-	if(!n->dhcpd.pid)return 0;
-	n->dhcpd.stop_requested=true;
+	if(!child->pid)return 0;
+	child->stop_requested=true;
 	args=ipcbus_value_map();
 	if(args){
 		ipcbus_value_set(args,"epoch",ipcbus_value_string(n->epoch));
 		ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-			(int64_t)n->dhcpd.generation));
-		ipcbus_value_set(args,"release",ipcbus_value_bool(release));
-		(void)net_bus_call(n->bus,NETD_BUS_PATH"/Dhcp/Control","Shutdown",args,
-			NULL);
+			(int64_t)child->generation));
+		if(index==NETD_CHILD_DHCPD)
+			ipcbus_value_set(args,"release",ipcbus_value_bool(release));
+		(void)net_bus_call(n->bus,info->control,"Shutdown",args,NULL);
 		ipcbus_value_free(args);
 	}
-	strlcpy(n->dhcpd.state,"stopping",sizeof(n->dhcpd.state));
-	n->dhcpd.exit_deadline=net_now_ms()+2000;
-	publish_child(n);
+	strlcpy(child->state,"stopping",sizeof(child->state));
+	child->exit_deadline=net_now_ms()+2000;
+	publish_child(n,index);
 	return 0;
 }
 
-int netd_dhcp_restart(netd*n){
-	n->dhcpd.restart_requested=true;
-	n->dhcpd.restart_count=0;
-	n->dhcpd.window_crashes=0;
-	n->dhcpd.window_start=0;
-	n->dhcpd.restart_deadline=0;
-	n->dhcpd.last_error[0]=0;
-	if(n->dhcpd.pid)return netd_dhcp_stop(n,true);
-	strlcpy(n->dhcpd.state,"stopped",sizeof(n->dhcpd.state));
-	return netd_dhcp_start(n);
+static int child_restart(netd*n,unsigned index){
+	netd_child*child=child_of(n,index);
+	child->restart_requested=true;
+	child->restart_count=0;
+	child->window_crashes=0;
+	child->window_start=0;
+	child->restart_deadline=0;
+	child->last_error[0]=0;
+	if(child->pid)return child_stop(n,index,index==NETD_CHILD_DHCPD);
+	strlcpy(child->state,"stopped",sizeof(child->state));
+	return child_start(n,index);
 }
+
+int netd_dhcp_start(netd*n){return child_start(n,NETD_CHILD_DHCPD);}
+int netd_dhcp_stop(netd*n,bool release){
+	return child_stop(n,NETD_CHILD_DHCPD,release);
+}
+int netd_dhcp_restart(netd*n){return child_restart(n,NETD_CHILD_DHCPD);}
+int netd_dns_start(netd*n){return child_start(n,NETD_CHILD_DNSD);}
+int netd_dns_stop(netd*n){return child_stop(n,NETD_CHILD_DNSD,false);}
+int netd_dns_restart(netd*n){return child_restart(n,NETD_CHILD_DNSD);}
 
 static int child_configure_args(netd*n,ipcbus_writer*w,const char*entry){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"epoch");ipcbus_write_string(w,n->epoch);
 	ipcbus_write_key(w,"child_generation");ipcbus_write_int(w,
-		n->dhcpd.generation);
+		n->children[NETD_CHILD_DHCPD].generation);
 	ipcbus_write_key(w,"config_generation");ipcbus_write_int(w,n->generation);
 	if(entry){
 		ipcbus_write_key(w,entry);
@@ -365,7 +416,7 @@ static int child_configure_args(netd*n,ipcbus_writer*w,const char*entry){
 int netd_dhcp_configure(netd*n){
 	ipcbus_writer w;
 	int r;
-	if(!n->dhcpd.pid||!n->dhcpd.bus)return 0;
+	if(!n->children[NETD_CHILD_DHCPD].pid||!n->children[NETD_CHILD_DHCPD].bus)return 0;
 	ipcbus_writer_init(&w,NULL,0);
 	child_configure_args(n,&w,NULL);
 	ipcbus_write_key(&w,"clients");ipcbus_write_array_begin(&w);
@@ -394,15 +445,16 @@ int netd_dhcp_configure(netd*n){
 	}
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"servers");ipcbus_write_array_begin(&w);
+	(void)netd_dhcp_server_write(n,&w);
 	ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
 	r=net_bus_call_writer(n->bus,NETD_BUS_PATH"/Dhcp/Control","Configure",&w,
 		NULL);
 	if(!r){
-		strlcpy(n->dhcpd.state,"configuring",sizeof(n->dhcpd.state));
-		n->dhcpd.configured=true;
-		n->dhcpd.config_generation=n->generation;
-		publish_child(n);
+		strlcpy(n->children[NETD_CHILD_DHCPD].state,"configuring",sizeof(n->children[NETD_CHILD_DHCPD].state));
+		n->children[NETD_CHILD_DHCPD].configured=true;
+		n->children[NETD_CHILD_DHCPD].config_generation=n->generation;
+		publish_child(n,NETD_CHILD_DHCPD);
 	}
 	return r;
 }
@@ -442,7 +494,7 @@ int netd_dhcp_stop_client(netd*n,netd_connection*connection,bool release){
 	if(!args)return ENOMEM;
 	ipcbus_value_set(args,"epoch",ipcbus_value_string(n->epoch));
 	ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-		(int64_t)n->dhcpd.generation));
+		(int64_t)n->children[NETD_CHILD_DHCPD].generation));
 	ipcbus_value_set(args,"link",ipcbus_value_string(connection->link));
 	ipcbus_value_set(args,"release",ipcbus_value_bool(release));
 	r=net_bus_call(n->bus,NETD_BUS_PATH"/Dhcp/Control","StopClient",args,NULL);
@@ -456,65 +508,77 @@ int netd_dhcp_renew_client(netd*n,netd_connection*connection){
 	if(!args)return ENOMEM;
 	ipcbus_value_set(args,"epoch",ipcbus_value_string(n->epoch));
 	ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-		(int64_t)n->dhcpd.generation));
+		(int64_t)n->children[NETD_CHILD_DHCPD].generation));
 	ipcbus_value_set(args,"link",ipcbus_value_string(connection->link));
 	r=net_bus_call(n->bus,NETD_BUS_PATH"/Dhcp/Control","RenewClient",args,NULL);
 	ipcbus_value_free(args);
 	return r;
 }
 
-void netd_child_exited(netd*n,int status){
+static void child_exited(netd*n,unsigned index,int status){
+	netd_child*child=child_of(n,index);
 	uint64_t now=net_now_ms();
 	unsigned shift;
-	for(size_t i=0;i<n->nconnections;i++)if(n->connections[i].renew_pending)
-		(void)netd_operation_finish(n,&n->connections[i],"failed",
-			"DHCP child exited");
-	n->dhcpd.last_exit=WIFEXITED(status)?WEXITSTATUS(status):-1;
-	n->dhcpd.last_signal=WIFSIGNALED(status)?WTERMSIG(status):0;
-	n->dhcpd.pid=0;n->dhcpd.bus=0;n->dhcpd.configured=false;
-	n->dhcpd.kill_deadline=0;n->dhcpd.heartbeat_ms=0;
-	n->dhcpd.ready_since=0;n->dhcpd.spawn_deadline=0;
-	if(n->dhcpd.stop_requested){
-		n->dhcpd.stop_requested=false;
-		if(n->dhcpd.restart_requested){
-			n->dhcpd.restart_requested=false;
-			n->dhcpd.restart_deadline=now;
-			strlcpy(n->dhcpd.state,"backoff",sizeof(n->dhcpd.state));
+	if(index==NETD_CHILD_DHCPD)
+		for(size_t i=0;i<n->nconnections;i++)
+			if(n->connections[i].renew_pending)
+				(void)netd_operation_finish(n,&n->connections[i],"failed",
+					"DHCP child exited");
+	child->last_exit=WIFEXITED(status)?WEXITSTATUS(status):-1;
+	child->last_signal=WIFSIGNALED(status)?WTERMSIG(status):0;
+	child->pid=0;child->bus=0;child->configured=false;
+	child->kill_deadline=0;child->heartbeat_ms=0;
+	child->ready_since=0;child->spawn_deadline=0;
+	if(child->stop_requested){
+		child->stop_requested=false;
+		if(child->restart_requested){
+			child->restart_requested=false;
+			child->restart_deadline=now;
+			strlcpy(child->state,"backoff",sizeof(child->state));
 		}else{
-			strlcpy(n->dhcpd.state,"stopped",sizeof(n->dhcpd.state));
-			n->dhcpd.restart_deadline=0;
+			strlcpy(child->state,"stopped",sizeof(child->state));
+			child->restart_deadline=0;
 		}
-		publish_child(n);
+		publish_child(n,index);
 		return;
 	}
-	if(!n->dhcpd.window_start||now-n->dhcpd.window_start>=60000){
-		n->dhcpd.window_start=now;
-		n->dhcpd.window_crashes=0;
+	if(!child->window_start||now-child->window_start>=60000){
+		child->window_start=now;
+		child->window_crashes=0;
 	}
-	n->dhcpd.restart_count++;
-	n->dhcpd.window_crashes++;
-	shift=MIN(n->dhcpd.restart_count-1,6U);
-	strlcpy(n->dhcpd.state,"backoff",sizeof(n->dhcpd.state));
+	child->restart_count++;
+	child->window_crashes++;
+	shift=MIN(child->restart_count-1,6U);
+	strlcpy(child->state,"backoff",sizeof(child->state));
 	{
 		uint64_t base=MIN((1ULL<<shift)*1000ULL,60000ULL),jitter=0;
 		uint32_t random;
 		if(getrandom(&random,sizeof(random),GRND_NONBLOCK)==
 		   (ssize_t)sizeof(random))jitter=base/4?random%(base/4+1):0;
-		n->dhcpd.restart_deadline=now+base+jitter;
+		child->restart_deadline=now+base+jitter;
 	}
-	if(n->dhcpd.window_crashes>=5){
-		strlcpy(n->dhcpd.state,"failed",sizeof(n->dhcpd.state));
-		strlcpy(n->dhcpd.last_error,"child crash limit",sizeof(n->dhcpd.last_error));
+	if(child->window_crashes>=5){
+		strlcpy(child->state,"failed",sizeof(child->state));
+		strlcpy(child->last_error,"child crash limit",
+			sizeof(child->last_error));
 	}
-	publish_child(n);
+	publish_child(n,index);
 	netd_publish_state(n);
+}
+
+void netd_child_exited(netd*n,int status){
+	child_exited(n,NETD_CHILD_DHCPD,status);
 }
 
 int netd_supervisor_signal(netd*n){
 	pid_t pid;
 	int status;
 	while((pid=waitpid(-1,&status,WNOHANG))>0)
-		if(pid==n->dhcpd.pid)netd_child_exited(n,status);
+		for(unsigned index=0;index<NETD_CHILD_COUNT;index++)
+			if(pid==n->children[index].pid){
+				child_exited(n,index,status);
+				break;
+			}
 	return 0;
 }
 
@@ -522,40 +586,49 @@ int netd_supervisor_poll(netd*n,int timeout_ms){
 	uint64_t now=net_now_ms();
 	(void)timeout_ms;
 	netd_supervisor_signal(n);
-	if(!n->dhcpd.pid&&!strcmp(n->dhcpd.state,"backoff")&&
-	   now>=n->dhcpd.restart_deadline)netd_dhcp_start(n);
-	if(n->dhcpd.pid&&!strcmp(n->dhcpd.state,"stopping")&&
-	   now>=n->dhcpd.exit_deadline&&!n->dhcpd.kill_deadline){
-		kill(n->dhcpd.pid,SIGTERM);
-		n->dhcpd.kill_deadline=now+2000;
-	}
-	if(n->dhcpd.pid&&n->dhcpd.kill_deadline&&now>=n->dhcpd.kill_deadline){
-		kill(n->dhcpd.pid,SIGKILL);
-		n->dhcpd.kill_deadline=0;
-	}
-	if(n->dhcpd.pid&&!strcmp(n->dhcpd.state,"registered")&&!n->dhcpd.configured)
-		netd_dhcp_configure(n);
-	if(n->dhcpd.pid&&n->dhcpd.bus&&n->dhcpd.heartbeat_ms&&
-	   now-n->dhcpd.heartbeat_ms>15000){
-		kill(n->dhcpd.pid,SIGTERM);
-		n->dhcpd.heartbeat_ms=now;
-		n->dhcpd.kill_deadline=now+2000;
-	}
-	if(n->dhcpd.pid&&strcmp(n->dhcpd.state,"ready")&&
-	   n->dhcpd.spawn_deadline&&now>n->dhcpd.spawn_deadline){
-		strlcpy(n->dhcpd.last_error,"child start timeout",
-			sizeof(n->dhcpd.last_error));
-		kill(n->dhcpd.pid,SIGTERM);
-		n->dhcpd.spawn_deadline=0;
-		n->dhcpd.kill_deadline=now+2000;
-	}
-	if(!strcmp(n->dhcpd.state,"ready")&&n->dhcpd.ready_since&&
-	   now-n->dhcpd.ready_since>=60000){
-		n->dhcpd.ready_since=0;
-		n->dhcpd.restart_count=0;
-		n->dhcpd.window_crashes=0;
-		n->dhcpd.window_start=now;
-		publish_child(n);
+	for(unsigned index=0;index<NETD_CHILD_COUNT;index++){
+		netd_child*child=child_of(n,index);
+		if(!child->pid&&!strcmp(child->state,"backoff")&&
+		   now>=child->restart_deadline)child_start(n,index);
+		if(child->pid&&!strcmp(child->state,"stopping")&&
+		   now>=child->exit_deadline&&!child->kill_deadline){
+			kill(child->pid,SIGTERM);
+			child->kill_deadline=now+2000;
+		}
+		if(child->pid&&child->kill_deadline&&
+		   now>=child->kill_deadline){
+			kill(child->pid,SIGKILL);
+			child->kill_deadline=0;
+		}
+		if(child->pid&&!strcmp(child->state,"registered")&&
+		   !child->configured){
+			int r=index==NETD_CHILD_DHCPD?netd_dhcp_configure(n):
+				netd_dns_configure(n);
+			if(r)snprintf(child->last_error,sizeof(child->last_error),
+				"configure: %s",strerror(r));
+		}
+		if(child->pid&&child->bus&&child->heartbeat_ms&&
+		   now-child->heartbeat_ms>15000){
+			kill(child->pid,SIGTERM);
+			child->heartbeat_ms=now;
+			child->kill_deadline=now+2000;
+		}
+		if(child->pid&&strcmp(child->state,"ready")&&
+		   child->spawn_deadline&&now>child->spawn_deadline){
+			strlcpy(child->last_error,"child start timeout",
+				sizeof(child->last_error));
+			kill(child->pid,SIGTERM);
+			child->spawn_deadline=0;
+			child->kill_deadline=now+2000;
+		}
+		if(!strcmp(child->state,"ready")&&child->ready_since&&
+		   now-child->ready_since>=60000){
+			child->ready_since=0;
+			child->restart_count=0;
+			child->window_crashes=0;
+			child->window_start=now;
+			publish_child(n,index);
+		}
 	}
 	return 0;
 }
@@ -574,7 +647,7 @@ static int apply_result(netd*n,netd_connection*c,int64_t lease_id,
 	ipcbus_write_key(&w,"epoch");
 	ipcbus_write_string(&w,n->epoch);
 	ipcbus_write_key(&w,"child_generation");
-	ipcbus_write_int(&w,n->dhcpd.generation);
+	ipcbus_write_int(&w,n->children[NETD_CHILD_DHCPD].generation);
 	ipcbus_write_key(&w,"link");
 	ipcbus_write_string(&w,c->link);
 	ipcbus_write_key(&w,"lease_id");
@@ -652,10 +725,10 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 	const char*epoch=ipcbus_view_string(ipcbus_view_get(event,"epoch"),NULL);
 	netd_connection*c=link?netd_connection_by_link(n,link):NULL;
 	int64_t generation,lease_id;
-	if(!kind||!c||!epoch||!bus||bus!=n->dhcpd.bus||
-	   strcmp(epoch,n->dhcpd.epoch)||
+	if(!kind||!c||!epoch||!bus||bus!=n->children[NETD_CHILD_DHCPD].bus||
+	   strcmp(epoch,n->children[NETD_CHILD_DHCPD].epoch)||
 	   !ipcbus_view_int(ipcbus_view_get(event,"generation"),&generation)||
-	   generation<0||(uint64_t)generation!=n->dhcpd.generation)return 0;
+	   generation<0||(uint64_t)generation!=n->children[NETD_CHILD_DHCPD].generation)return 0;
 	if(!ipcbus_view_int(ipcbus_view_get(event,"lease_id"),&lease_id)||
 	   lease_id<=0)lease_id=0;
 	if(!strcmp(kind,"lease-offered")||!strcmp(kind,"bound")||

@@ -5,37 +5,41 @@
 #include"tests.h"
 
 static void init_netd(netd*n){
+	netd_child*child;
 	memset(n,0,sizeof(*n));
+	child=&n->children[NETD_CHILD_DHCPD];
 	n->bus=-1;
 	n->state_prop=-1;
-	n->dhcpd.state_prop=-1;
+	child->state_prop=-1;
 	strlcpy(n->epoch,"0123456789abcdef0123456789abcdef",sizeof(n->epoch));
-	strlcpy(n->dhcpd.epoch,n->epoch,sizeof(n->dhcpd.epoch));
-	n->dhcpd.generation=7;
-	n->dhcpd.last_exit=-1;
-	n->dhcpd.last_signal=-1;
+	strlcpy(child->epoch,n->epoch,sizeof(child->epoch));
+	child->generation=7;
+	child->last_exit=-1;
+	child->last_signal=-1;
 }
 
 static int test_child_exit(void){
 	static netd n;
 	struct test_result r={0};
 	uint64_t before;
+	netd_child*child;
 	init_netd(&n);
+	child=&n.children[NETD_CHILD_DHCPD];
 	before=net_now_ms();
-	n.dhcpd.pid=1001;
-	strlcpy(n.dhcpd.state,"registered",sizeof(n.dhcpd.state));
+	child->pid=1001;
+	strlcpy(child->state,"registered",sizeof(child->state));
 	netd_child_exited(&n,1<<8);
-	test_check(&r,n.dhcpd.pid==0&&n.dhcpd.last_exit==1,
+	test_check(&r,child->pid==0&&child->last_exit==1,
 		"reap and record the tracked child exit");
-	test_check(&r,!strcmp(n.dhcpd.state,"backoff")&&
-		n.dhcpd.restart_count==1&&n.dhcpd.restart_deadline>before,
+	test_check(&r,!strcmp(child->state,"backoff")&&
+		child->restart_count==1&&child->restart_deadline>before,
 		"enter bounded restart backoff after a child exit");
 	for(unsigned i=2;i<=5;i++){
-		n.dhcpd.pid=1000+i;
+		child->pid=1000+i;
 		netd_child_exited(&n,1<<8);
 	}
-	test_check(&r,n.dhcpd.restart_count==5&&
-		!strcmp(n.dhcpd.state,"failed")&&n.dhcpd.window_crashes>=5,
+	test_check(&r,child->restart_count==5&&
+		!strcmp(child->state,"failed")&&child->window_crashes>=5,
 		"stop restarting after five crashes in one window");
 	return (int)r.failed;
 }
@@ -43,25 +47,27 @@ static int test_child_exit(void){
 static int test_stop_and_ready(void){
 	static netd n;
 	struct test_result r={0};
+	netd_child*child;
 	init_netd(&n);
-	n.dhcpd.pid=2001;
-	n.dhcpd.stop_requested=true;
+	child=&n.children[NETD_CHILD_DHCPD];
+	child->pid=2001;
+	child->stop_requested=true;
 	netd_child_exited(&n,0);
-	test_check(&r,!strcmp(n.dhcpd.state,"stopped")&&
-		!n.dhcpd.stop_requested,"record a requested stop without retrying");
-	n.dhcpd.pid=2002;
-	n.dhcpd.stop_requested=true;
-	n.dhcpd.restart_requested=true;
+	test_check(&r,!strcmp(child->state,"stopped")&&
+		!child->stop_requested,"record a requested stop without retrying");
+	child->pid=2002;
+	child->stop_requested=true;
+	child->restart_requested=true;
 	netd_child_exited(&n,0);
-	test_check(&r,!strcmp(n.dhcpd.state,"backoff")&&
-		!n.dhcpd.restart_requested,"allow an explicit restart after stopping");
-	n.dhcpd.pid=2003;
-	strlcpy(n.dhcpd.state,"ready",sizeof(n.dhcpd.state));
-	n.dhcpd.ready_since=net_now_ms()-61000;
-	n.dhcpd.restart_count=3;
-	n.dhcpd.window_crashes=4;
+	test_check(&r,!strcmp(child->state,"backoff")&&
+		!child->restart_requested,"allow an explicit restart after stopping");
+	child->pid=2003;
+	strlcpy(child->state,"ready",sizeof(child->state));
+	child->ready_since=net_now_ms()-61000;
+	child->restart_count=3;
+	child->window_crashes=4;
 	netd_supervisor_poll(&n,0);
-	test_check(&r,n.dhcpd.restart_count==0&&n.dhcpd.window_crashes==0,
+	test_check(&r,child->restart_count==0&&child->window_crashes==0,
 		"reset the crash budget after a minute of readiness");
 	return (int)r.failed;
 }
@@ -89,8 +95,10 @@ static int expired_event(netd*n,int bus,const char*epoch,uint64_t generation){
 static int test_event_generation(void){
 	static netd n;
 	struct test_result r={0};
+	netd_child*child;
 	init_netd(&n);
-	n.dhcpd.bus=7;
+	child=&n.children[NETD_CHILD_DHCPD];
+	child->bus=7;
 	n.nconnections=1;
 	strlcpy(n.connections[0].link,"l1_1",sizeof(n.connections[0].link));
 	strlcpy(n.connections[0].state,"connected",
@@ -101,11 +109,11 @@ static int test_event_generation(void){
 		n.connections[0].lease,"ignore an event from an old manager epoch");
 	test_check(&r,expired_event(&n,7,n.epoch,8)==0&&
 		n.connections[0].lease,"ignore an event from an old child generation");
-	n.dhcpd.bus=8;
+	child->bus=8;
 	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
 		n.connections[0].lease,
 		"ignore an event from another child bus");
-	n.dhcpd.bus=7;
+	child->bus=7;
 	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
 		!n.connections[0].lease&&!n.connections[0].dhcp_started,
 		"accept expiry only from the current child generation");

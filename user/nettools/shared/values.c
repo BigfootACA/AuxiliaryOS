@@ -59,6 +59,31 @@ int net_format_mac(const uint8_t*mac,size_t length,char*text,size_t size){
 	return n<0||(size_t)n>=size?ENOSPC:0;
 }
 
+int net_hex_decode(const char*text,uint8_t*out,size_t capacity,size_t*length){
+	size_t used=0,size;
+	if(length)*length=0;
+	if(!text)return EINVAL;
+	size=strlen(text);
+	if(size&1U)return EINVAL;
+	if(size/2>capacity)return E2BIG;
+	for(size_t i=0;i<size;i+=2){
+		unsigned char high=(unsigned char)text[i];
+		unsigned char low=(unsigned char)text[i+1];
+		if(high>='0'&&high<='9')high=(unsigned char)(high-'0');
+		else if(high>='a'&&high<='f')high=(unsigned char)(high-'a'+10);
+		else if(high>='A'&&high<='F')high=(unsigned char)(high-'A'+10);
+		else return EINVAL;
+		if(low>='0'&&low<='9')low=(unsigned char)(low-'0');
+		else if(low>='a'&&low<='f')low=(unsigned char)(low-'a'+10);
+		else if(low>='A'&&low<='F')low=(unsigned char)(low-'A'+10);
+		else return EINVAL;
+		if(out)out[used]=(uint8_t)((high<<4)|low);
+		used++;
+	}
+	if(length)*length=used;
+	return 0;
+}
+
 char*net_hex_encode(const void*data,size_t length){
 	static const char digits[]="0123456789abcdef";
 	const uint8_t*bytes=data;

@@ -138,7 +138,8 @@ cJSON*netd_profile_summary_json(netd*n,netd_profile*p){
 	cJSON_AddStringToObject(summary,"match",
 		net_json_string(cJSON_GetObjectItemCaseSensitive(p->value,"match"),
 			"kind",""));
-	cJSON_AddBoolToObject(summary,"has_secret",false);
+	cJSON_AddBoolToObject(summary,"has_secret",
+		!strcmp(p->type,"wifi")&&netd_secret_exists(n,p->id));
 	cJSON_AddItemToObject(summary,"active",active);
 	return summary;
 }

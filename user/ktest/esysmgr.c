@@ -1387,6 +1387,41 @@ static int netd_unprivileged(void){
 	return ok?0:3;
 }
 
+static bool dns_names(bool server,bool search){
+	ipcbus_result res={0};
+	bool found_server=false,found_search=false;
+	if(ipcbus_read_property(bus,"/system/network/Dns","State",&res)<0)
+		return false;
+	{
+		ipcbus_view links=ipcbus_view_get(res.value,"links");
+		for(size_t i=0;i<ipcbus_view_count(links);i++){
+			ipcbus_view servers=ipcbus_view_get(ipcbus_view_at(links,i),
+				"servers");
+			for(size_t j=0;j<ipcbus_view_count(servers);j++){
+				const char*text=ipcbus_view_string(
+					ipcbus_view_at(servers,j),NULL);
+				if(text&&!strcmp(text,"192.0.2.53"))found_server=true;
+			}
+		}
+		ipcbus_view items=ipcbus_view_get(res.value,"search");
+		for(size_t i=0;i<ipcbus_view_count(items);i++){
+			const char*text=ipcbus_view_string(ipcbus_view_at(items,i),
+				NULL);
+			if(text&&!strcmp(text,"example.test"))found_search=true;
+		}
+	}
+	ipcbus_result_release(bus,&res);
+	return found_server==server&&found_search==search;
+}
+
+static bool dns_names_wait(bool server,bool search,int timeout_ms){
+	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
+		if(dns_names(server,search))return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(20);
+	}
+}
+
 // the network units: a lease on boot, and one's own address, route and name server
 static void test_networks(void){
 	static const char mine[]="# not esysmgr's\nnameserver 203.0.113.9\n";
@@ -1406,7 +1441,10 @@ static void test_networks(void){
 	// 198.51.100.0, little endian in hex
 	check(has_route("006433c6"),"its route is there");
 	resolv=read_file("/etc/resolv.conf");
-	check(resolv&&strstr(resolv,"nameserver 192.0.2.53")&&strstr(resolv,"search example.test"),"and its name server is in resolv.conf");
+	check(resolv&&strstr(resolv,"nameserver 127.0.0.1")&&
+		strstr(resolv,"search example.test")&&
+		!strstr(resolv,"192.0.2.53")&&dns_names_wait(true,true,2000),
+		"its name server and search list reach the resolver");
 	free(resolv);
 	check(!call("Start","test-net-shared")&&reaches("test-net-shared","running",2000)&&
 		!call("Stop","test-net-shared")&&reaches("test-net-shared","stopped",2000)&&has_address("eth0","192.0.2.2"),
@@ -1414,8 +1452,9 @@ static void test_networks(void){
 	check(!call("Stop","test-net")&&reaches("test-net","stopped",2000),"stopped");
 	check(!has_address("eth0","192.0.2.2")&&!has_route("006433c6"),"it takes its address and route away");
 	resolv=read_file("/etc/resolv.conf");
-	check(!resolv||!strstr(resolv,"192.0.2.53"),"and its name server");
-	check(resolv&&!strstr(resolv,"192.0.2.53")&&!strstr(resolv,"example.test"),
+	check(dns_names_wait(false,false,2000),"and its name server is gone");
+	check(resolv&&strstr(resolv,"nameserver 127.0.0.1")&&
+		!strstr(resolv,"192.0.2.53")&&!strstr(resolv,"example.test"),
 		"and the manager writes the resolver again without it");
 	free(resolv);
 	if(before)write_file("/etc/resolv.conf",before);

@@ -133,26 +133,72 @@ static cJSON*root_snapshot(netd*n){
 	if(!(array=cJSON_CreateArray())||!cJSON_AddItemToObject(root,"radios",array)){
 		cJSON_Delete(array);goto fail;
 	}
+	for(size_t i=0;i<n->nwifi;i++)if(n->wifi[i].present){
+		cJSON*item=netd_wifi_state_json(n,&n->wifi[i]);
+		if(item)cJSON_AddItemToArray(array,item);
+	}
 	if(!(array=cJSON_CreateArray())||!cJSON_AddItemToObject(root,"modems",array)){
 		cJSON_Delete(array);goto fail;
 	}
 	if(!(dns=cJSON_CreateObject()))goto fail;
-	cJSON_AddStringToObject(dns,"state","external");
+	{
+		netd_child*child=&n->children[NETD_CHILD_DNSD];
+		const char*state=!child->pid?"unavailable":
+			!strcmp(child->state,"ready")?"ready":"starting";
+		cJSON*links=cJSON_CreateArray(),*listeners=cJSON_CreateArray();
+		cJSON*search=cJSON_CreateArray();
+		if(!links||!listeners||!search){
+			cJSON_Delete(links);cJSON_Delete(listeners);
+			cJSON_Delete(search);cJSON_Delete(dns);goto fail;
+		}
+		cJSON_AddStringToObject(dns,"state",state);
+		cJSON_AddNumberToObject(dns,"config_generation",
+			(double)n->generation);
+		for(size_t i=0;i<n->nconnections;i++){
+			cJSON*item;
+			if(strcmp(n->connections[i].state,"connected"))continue;
+			item=netd_connection_dns(n,&n->connections[i]);
+			if(item)cJSON_AddItemToArray(links,item);
+		}
+		cJSON_AddItemToObject(dns,"links",links);
+		{
+			cJSON*item=cJSON_CreateObject();
+			if(item){
+				cJSON_AddStringToObject(item,"address","127.0.0.1");
+				cJSON_AddNumberToObject(item,"port",53);
+				cJSON_AddItemToArray(listeners,item);
+			}
+		}
+		cJSON_AddItemToObject(dns,"listeners",listeners);
+		cJSON_AddItemToObject(dns,"search",search);
+		cJSON_AddNumberToObject(dns,"cache_entries",0);
+		cJSON_AddNumberToObject(dns,"cache_bytes",0);
+		cJSON_AddNumberToObject(dns,"hits",0);
+		cJSON_AddNumberToObject(dns,"misses",0);
+		if((error=cJSON_CreateObject())){
+			cJSON_AddNumberToObject(error,"code",
+				child->last_error[0]?EIO:0);
+			cJSON_AddStringToObject(error,"name",
+				child->last_error[0]?"Failed":"None");
+			cJSON_AddStringToObject(error,"message",child->last_error);
+			cJSON_AddItemToObject(dns,"last_error",error);
+		}
+	}
 	if(!cJSON_AddItemToObject(root,"dns",dns)){cJSON_Delete(dns);goto fail;}
 	if(!(dhcp=cJSON_CreateObject()))goto fail;
 	if(!cJSON_AddItemToObject(root,"dhcp",dhcp)){cJSON_Delete(dhcp);goto fail;}
-	cJSON_AddBoolToObject(dhcp,"ready",!strcmp(n->dhcpd.state,"ready"));
+	cJSON_AddBoolToObject(dhcp,"ready",!strcmp(n->children[NETD_CHILD_DHCPD].state,"ready"));
 	if(!(clients=cJSON_CreateArray()))goto fail;
 	for(size_t i=0;i<n->nconnections;i++)
 		if(n->connections[i].dhcp_started)
 			cJSON_AddItemToArray(clients,cJSON_CreateString(
 				n->connections[i].link));
 	cJSON_AddItemToObject(dhcp,"clients",clients);
-	cJSON_AddItemToObject(dhcp,"servers",cJSON_CreateArray());
+	cJSON_AddItemToObject(dhcp,"servers",netd_dhcp_servers_json(n));
 	if(!(error=cJSON_CreateObject()))goto fail;
-	cJSON_AddNumberToObject(error,"code",n->dhcpd.last_error[0]?EIO:0);
-	cJSON_AddStringToObject(error,"name",n->dhcpd.last_error[0]?"Failed":"None");
-	cJSON_AddStringToObject(error,"message",n->dhcpd.last_error);
+	cJSON_AddNumberToObject(error,"code",n->children[NETD_CHILD_DHCPD].last_error[0]?EIO:0);
+	cJSON_AddStringToObject(error,"name",n->children[NETD_CHILD_DHCPD].last_error[0]?"Failed":"None");
+	cJSON_AddStringToObject(error,"message",n->children[NETD_CHILD_DHCPD].last_error);
 	cJSON_AddItemToObject(dhcp,"last_error",error);
 	return root;
 fail:
@@ -413,9 +459,10 @@ static int root_method(netd*n,const char*name,ipcbus_call*call,
 	   !strcmp(name,"SetPolicy"))return root_profile_action(n,call,msg,name);
 	if(!strcmp(name,"RestartChild")){
 		const char*kind=view_string(request,"kind");
-		if(!kind||strcmp(kind,"dhcpd"))return netd_call_error(call,EOPNOTSUPP,
-			"unsupported child");
-		r=netd_dhcp_restart(n);
+		if(!kind)return netd_call_error(call,EINVAL,"child kind required");
+		if(!strcmp(kind,"dhcpd"))r=netd_dhcp_restart(n);
+		else if(!strcmp(kind,"dnsd"))r=netd_dns_restart(n);
+		else return netd_call_error(call,EOPNOTSUPP,"unsupported child");
 		if(r)return netd_call_error(call,r,"restart child");
 		if((r=netd_operation(n,"","running",operation,sizeof(operation))))
 			return netd_call_error(call,r,"restart child");
@@ -424,6 +471,74 @@ static int root_method(netd*n,const char*name,ipcbus_call*call,
 		cJSON_AddStringToObject(value,"operation",operation);
 		r=netd_call_reply(call,value);
 		cJSON_Delete(value);
+		return r;
+	}
+	if(!strcmp(name,"ConfigureDhcpServer")){
+		cJSON*input=NULL,*answer;
+		char error[256]="";
+		int expected=(int)view_int(request,"expected_revision",
+			(int64_t)n->config_revision);
+		r=net_bus_to_json(ipcbus_view_get(request,"value"),&input);
+		if(!r)r=netd_dhcp_configure_server(n,input,expected,error,
+			sizeof(error));
+		cJSON_Delete(input);
+		if(r)return netd_call_error(call,r,error[0]?error:
+			"configure dhcp server");
+		if((answer=cJSON_CreateObject())){
+			cJSON_AddNumberToObject(answer,"revision",
+				(double)n->config_revision);
+			cJSON_AddStringToObject(answer,"operation","dhcp-server");
+			r=netd_call_reply(call,answer);
+			cJSON_Delete(answer);
+			return r;
+		}
+		return netd_call_error(call,ENOMEM,"configure dhcp server");
+	}
+	if(!strcmp(name,"DisableDhcpServer")){
+		const char*id=view_string(request,"id");
+		char error[256]="";
+		cJSON*answer;
+		int expected=(int)view_int(request,"expected_revision",
+			(int64_t)n->config_revision);
+		r=netd_dhcp_disable_server(n,id,expected,error,sizeof(error));
+		if(r)return netd_call_error(call,r,error[0]?error:
+			"disable dhcp server");
+		if((answer=cJSON_CreateObject())){
+			cJSON_AddNumberToObject(answer,"revision",
+				(double)n->config_revision);
+			cJSON_AddStringToObject(answer,"operation","dhcp-server");
+			r=netd_call_reply(call,answer);
+			cJSON_Delete(answer);
+			return r;
+		}
+		return netd_call_error(call,ENOMEM,"disable dhcp server");
+	}
+	if(!strcmp(name,"SetDns")){
+		cJSON*input=NULL,*answer;
+		char error[256]="";
+		int expected=(int)view_int(request,"expected_revision",
+			(int64_t)n->config_revision);
+		r=net_bus_to_json(request,&input);
+		if(!r)r=netd_dns_set(n,input,expected,error,sizeof(error));
+		cJSON_Delete(input);
+		if(r)return netd_call_error(call,r,error[0]?error:"set dns");
+		if(!(answer=cJSON_CreateObject()))
+			return netd_call_error(call,ENOMEM,"set dns");
+		cJSON_AddNumberToObject(answer,"revision",
+			(double)n->config_revision);
+		cJSON_AddStringToObject(answer,"operation","dns");
+		r=netd_call_reply(call,answer);
+		cJSON_Delete(answer);
+		return r;
+	}
+	if(!strcmp(name,"FlushDns")){
+		const char*name_value=view_string(request,"name");
+		const char*link=view_string(request,"link");
+		cJSON*answer=NULL;
+		r=netd_dns_flush(n,name_value,link,&answer);
+		if(r)return netd_call_error(call,r,"flush dns");
+		r=netd_call_reply(call,answer);
+		cJSON_Delete(answer);
 		return r;
 	}
 	if(!strcmp(name,"SetAirplane"))return netd_call_error(call,EOPNOTSUPP,
@@ -457,6 +572,10 @@ ROOT_METHOD(SetPolicy)
 ROOT_METHOD(SetAirplane)
 ROOT_METHOD(RestartChild)
 ROOT_METHOD(GetPolicy)
+ROOT_METHOD(ConfigureDhcpServer)
+ROOT_METHOD(DisableDhcpServer)
+ROOT_METHOD(SetDns)
+ROOT_METHOD(FlushDns)
 
 static int link_set(netd*n,ipcbus_call*call,netd_link*link,ipcbus_view request){
 	ipcbus_writer w;
@@ -659,6 +778,10 @@ int netd_bus_init(netd*n){
 		{"SetAirplane",root_method_SetAirplane},
 		{"RestartChild",root_method_RestartChild},
 		{"GetPolicy",root_method_GetPolicy},
+		{"ConfigureDhcpServer",root_method_ConfigureDhcpServer},
+		{"DisableDhcpServer",root_method_DisableDhcpServer},
+		{"SetDns",root_method_SetDns},
+		{"FlushDns",root_method_FlushDns},
 		{"EditLink",netd_method_EditLink},
 		{"CreateLink",netd_method_CreateLink},
 		{"DeleteLink",netd_method_DeleteLink},
@@ -694,6 +817,10 @@ int netd_bus_init(netd*n){
 		cJSON*caps=cJSON_CreateArray();
 		cJSON_AddItemToArray(caps,cJSON_CreateString("wired"));
 		cJSON_AddItemToArray(caps,cJSON_CreateString("dhcp4-client"));
+		cJSON_AddItemToArray(caps,cJSON_CreateString("wifi"));
+		cJSON_AddItemToArray(caps,cJSON_CreateString("dhcp4-server"));
+		cJSON_AddItemToArray(caps,cJSON_CreateString("dns-resolver"));
+		cJSON_AddItemToArray(caps,cJSON_CreateString("dns-server"));
 		if(n->cap_prop>=0){
 			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);
 			net_json_write(&w,caps);ipcbus_property_set_writer(n->cap_prop,&w);
@@ -706,6 +833,9 @@ int netd_bus_init(netd*n){
 	if((r=create_collection(n,"Connections",&n->connections_items,
 		&n->connections_events)))return r;
 	if((r=create_collection(n,"Operations",&n->operations_items,NULL)))return r;
+	if((r=create_collection(n,"Modems",&n->modems_items,&n->modems_events)))
+		return r;
+	if((r=netd_wifi_init(n)))return r;
 	{
 		cJSON*dhcp=cJSON_CreateObject();
 		if(!dhcp)return ENOMEM;

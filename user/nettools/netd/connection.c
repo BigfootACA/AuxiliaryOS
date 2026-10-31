@@ -841,8 +841,8 @@ void netd_owner_reap(netd*n){
 }
 
 
-int netd_operation(netd*n,const char*connection,const char*state,
-	char*path,size_t size){
+int netd_operation_action_result(netd*n,const char*action,const char*target,
+	const char*state,const cJSON*result_value,char*path,size_t size){
 	char id[NETD_ID_MAX];
 	cJSON*value=cJSON_CreateObject();
 	int prop;
@@ -851,8 +851,8 @@ int netd_operation(netd*n,const char*connection,const char*state,
 	if(!value)return ENOMEM;
 	cJSON_AddStringToObject(value,"id",id);
 	cJSON_AddStringToObject(value,"epoch",n->epoch);
-	cJSON_AddStringToObject(value,"action","connection");
-	cJSON_AddStringToObject(value,"target",connection?: "");
+	cJSON_AddStringToObject(value,"action",action?: "");
+	cJSON_AddStringToObject(value,"target",target?: "");
 	cJSON_AddStringToObject(value,"state",state);
 	cJSON_AddNumberToObject(value,"generation",(double)n->generation);
 	cJSON_AddNumberToObject(value,"started_ms",(double)net_now_ms());
@@ -861,7 +861,12 @@ int netd_operation(netd*n,const char*connection,const char*state,
 		cJSON_AddNumberToObject(value,"finished_ms",(double)net_now_ms());
 	{
 		cJSON*result=cJSON_CreateObject();
-		cJSON_AddStringToObject(result,"connection",connection?: "");
+		if(!strcmp(action?: "","connection"))
+			cJSON_AddStringToObject(result,"connection",target?: "");
+		if(result_value)
+			for(const cJSON*item=result_value->child;item;item=item->next)
+				cJSON_AddItemToObject(result,item->string,
+					cJSON_Duplicate(item,1));
 		cJSON_AddItemToObject(value,"result",result);
 	}
 	cJSON_AddItemToObject(value,"last_error",cJSON_CreateObject());
@@ -869,7 +874,8 @@ int netd_operation(netd*n,const char*connection,const char*state,
 	cJSON_Delete(value);
 	if(prop<0)return errno;
 	{
-		netd_connection*c=connection?netd_connection_find(n,connection):NULL;
+		netd_connection*c=!strcmp(action?: "","connection")?
+			netd_connection_find(n,target):NULL;
 		if(c){
 			if(c->renew_pending)(void)netd_operation_finish(n,c,"cancelled",NULL);
 			c->operation_prop=!strcmp(state,"running")?prop:-1;
@@ -880,8 +886,8 @@ int netd_operation(netd*n,const char*connection,const char*state,
 		if(summary){
 			cJSON_AddStringToObject(summary,"id",id);
 			cJSON_AddStringToObject(summary,"state",state);
-			cJSON_AddStringToObject(summary,"action","connection");
-			cJSON_AddStringToObject(summary,"target",connection?: "");
+			cJSON_AddStringToObject(summary,"action",action?: "");
+			cJSON_AddStringToObject(summary,"target",target?: "");
 			cJSON_AddItemToArray(n->operations,summary);
 			while(cJSON_GetArraySize(n->operations)>128)
 				cJSON_DeleteItemFromArray(n->operations,0);
@@ -901,6 +907,16 @@ int netd_operation(netd*n,const char*connection,const char*state,
 	netd_event(n,strcmp(state,"done")?"state-changed":"operation-complete",
 		path,NULL,NULL);
 	return 0;
+}
+
+int netd_operation_action(netd*n,const char*action,const char*target,
+	const char*state,char*path,size_t size){
+	return netd_operation_action_result(n,action,target,state,NULL,path,size);
+}
+
+int netd_operation(netd*n,const char*connection,const char*state,
+	char*path,size_t size){
+	return netd_operation_action(n,"connection",connection,state,path,size);
 }
 
 int netd_operation_finish(netd*n,netd_connection*connection,
@@ -966,6 +982,9 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 		c->configured=false;
 		c->dhcp_started=false;
 		c->kernel_applied=false;
+		c->wifi_started=false;
+		c->wifi_attempts=0;
+		c->wifi_retry_ms=0;
 		c->default4=c->default6=false;
 	}else{
 		if(n->nconnections>=ARRAY_SIZE(n->connections))return ENOSPC;
@@ -998,8 +1017,16 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 	char*operation,size_t size){
 	netd_link*link=netd_link_find(n,connection->link);
+	netd_profile*profile=netd_profile_find(n,connection->profile);
+	netd_wifi*wifi=netd_wifi_by_link(n,connection->link);
 	char operation_id[NETD_PATH_MAX];
 	int r;
+	if(connection->wifi_started&&wifi&&profile&&
+	   !strcmp(profile->type,"wifi"))
+		(void)netd_wifi_disconnect(n,wifi);
+	connection->wifi_started=false;
+	connection->wifi_attempts=0;
+	connection->wifi_retry_ms=0;
 	if(link){
 		netd_withdraw_connection(n,connection);
 		link->managed=false;
@@ -1059,6 +1086,7 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 	netd_profile*profile=netd_profile_find(n,connection->profile);
 	cJSON*network;
 	bool dhcp,has_static=false;
+	netd_wifi*wifi=NULL;
 	int r;
 	if(!link||!link->present){
 		strlcpy(connection->state,"disconnected",sizeof(connection->state));
@@ -1081,6 +1109,55 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 	dhcp=net_json_bool(network,"dhcp",false);
 	if(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(network,"addresses")))
 		has_static=true;
+	if(!strcmp(profile->type,"wifi")){
+		bool authorized;
+		uint64_t now=net_now_ms();
+		if(!(wifi=netd_wifi_by_link(n,link->id)))return ENODEV;
+		if(netd_wifi_blocked(n,wifi)){
+			strlcpy(connection->last_error,"radio blocked",
+				sizeof(connection->last_error));
+			return EACCES;
+		}
+		authorized=netd_wifi_authorized(n,wifi);
+		if(!authorized&&(!connection->wifi_started||
+		   (!strcmp(wifi->state,"idle")&&now>=connection->wifi_retry_ms))){
+			if(connection->wifi_attempts>=5){
+				strlcpy(connection->state,"failed",sizeof(connection->state));
+				strlcpy(connection->last_error,"Wi-Fi association failed",
+					sizeof(connection->last_error));
+				(void)netd_operation_finish(n,connection,"failed",
+					connection->last_error);
+				return 0;
+			}
+			r=netd_wifi_connect(n,wifi,profile->id);
+			if(r&&r!=EBUSY){
+				strlcpy(connection->last_error,strerror(r),
+					sizeof(connection->last_error));
+				return r;
+			}
+			connection->wifi_started=true;
+			connection->wifi_attempts++;
+			connection->wifi_retry_ms=now+((uint64_t)1000<<
+				MIN(connection->wifi_attempts,5U));
+			authorized=netd_wifi_authorized(n,wifi);
+		}
+		if(!authorized){
+			if(connection->kernel_applied)
+				(void)netd_withdraw_connection(n,connection);
+			connection->kernel_applied=false;
+			connection->lease_applied_id=0;
+			connection->default4=connection->default6=false;
+			if(connection->dhcp_started){
+				if((r=netd_dhcp_stop_client(n,connection,false)))return r;
+				connection->dhcp_started=false;
+			}
+			strlcpy(connection->state,"connecting",sizeof(connection->state));
+			strlcpy(connection->stage,"wifi",sizeof(connection->stage));
+			return 0;
+		}
+		connection->wifi_started=true;
+		connection->wifi_attempts=0;
+	}
 	/* Static resources do not need a carrier; only DHCP needs the link up. */
 	if(!link->carrier&&dhcp){
 		strlcpy(connection->stage,"link",sizeof(connection->stage));

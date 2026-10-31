@@ -80,6 +80,24 @@ static bool valid_interface(const char*text){
 	return true;
 }
 
+static int validate_wifi(const cJSON*wifi){
+	static const char*const keys[]={"ssid_hex","security","hidden",
+		"bssid_hex"};
+	const char*ssid=net_json_string(wifi,"ssid_hex",NULL);
+	const char*security=net_json_string(wifi,"security",NULL);
+	const char*bssid=net_json_string(wifi,"bssid_hex",NULL);
+	if(!object_keys(wifi,keys,ARRAY_SIZE(keys))||
+	   !valid_string(wifi,"ssid_hex",false,2,NETD_WIFI_SSID_MAX*2)||
+	   !valid_hex(ssid,2,NETD_WIFI_SSID_MAX*2)||
+	   !valid_string(wifi,"security",false,1,15)||
+	   !valid_bool(wifi,"hidden",true)||
+	   !valid_string(wifi,"bssid_hex",true,12,12)||
+	   (bssid&&!valid_hex(bssid,12,12)))return EINVAL;
+	if(strcmp(security,"open")&&strcmp(security,"psk")&&
+	   strcmp(security,"psk-sha256")&&strcmp(security,"sae"))return EINVAL;
+	return 0;
+}
+
 static bool valid_unicast(const char*text,bool prefix,unsigned family){
 	char copy[INET6_ADDRSTRLEN+8];
 	char*slash;
@@ -177,6 +195,174 @@ static int validate_dns(const cJSON*object,bool required){
 	return 0;
 }
 
+static bool parse_cidr_v4(const char*text,uint32_t*address,unsigned*prefix){
+	char copy[INET_ADDRSTRLEN+8];
+	struct in_addr parsed;
+	char*slash,*end;
+	unsigned long value;
+	if(!text||strlen(text)>=sizeof(copy))return false;
+	strlcpy(copy,text,sizeof(copy));
+	if(!(slash=strchr(copy,'/')))return false;
+	*slash++=0;
+	if(!*slash||inet_pton(AF_INET,copy,&parsed)!=1)return false;
+	errno=0;
+	value=strtoul(slash,&end,10);
+	if(errno||*end||value>32)return false;
+	if(address)*address=ntohl(parsed.s_addr);
+	if(prefix)*prefix=(unsigned)value;
+	return true;
+}
+
+static bool parse_v4_address(const char*text,uint32_t*address){
+	struct in_addr parsed;
+	if(!text||inet_pton(AF_INET,text,&parsed)!=1)return false;
+	if(address)*address=ntohl(parsed.s_addr);
+	return true;
+}
+
+static int validate_record_data(const cJSON*record){
+	const char*type=net_json_string(record,"type",NULL);
+	const cJSON*data=cJSON_GetObjectItemCaseSensitive(record,"data");
+	if(!type||!cJSON_IsObject(data))return EINVAL;
+	if(!strcmp(type,"A")||!strcmp(type,"AAAA")){
+		static const char*const keys[]={"address"};
+		const char*text=net_json_string(data,"address",NULL);
+		uint8_t bytes[16];
+		if(!object_keys(data,keys,ARRAY_SIZE(keys))||!text)return EINVAL;
+		if((!strcmp(type,"A")?inet_pton(AF_INET,text,bytes):
+		   inet_pton(AF_INET6,text,bytes))!=1)return EINVAL;
+		return 0;
+	}
+	if(!strcmp(type,"CNAME")||!strcmp(type,"PTR")){
+		static const char*const keys[]={"target"};
+		const char*text=net_json_string(data,"target",NULL);
+		if(!object_keys(data,keys,ARRAY_SIZE(keys))||!valid_domain(text))
+			return EINVAL;
+		return 0;
+	}
+	if(!strcmp(type,"SRV")){
+		static const char*const keys[]={"priority","weight","port","target"};
+		const char*target=net_json_string(data,"target",NULL);
+		if(!object_keys(data,keys,ARRAY_SIZE(keys))||
+		   !valid_int(data,"priority",false,0,65535)||
+		   !valid_int(data,"weight",false,0,65535)||
+		   !valid_int(data,"port",false,0,65535)||!valid_domain(target))
+			return EINVAL;
+		return 0;
+	}
+	if(!strcmp(type,"TXT")){
+		static const char*const keys[]={"strings"};
+		const cJSON*strings=cJSON_GetObjectItemCaseSensitive(data,"strings");
+		if(!object_keys(data,keys,ARRAY_SIZE(keys))||!cJSON_IsArray(strings)||
+		   cJSON_GetArraySize(strings)>32)return EINVAL;
+		for(const cJSON*item=strings->child;item;item=item->next)
+			if(!cJSON_IsString(item)||strlen(item->valuestring)>255)
+				return EINVAL;
+		return 0;
+	}
+	return EINVAL;
+}
+
+static int validate_static_records(const cJSON*array){
+	static const char*const keys[]={"name","type","ttl","data"};
+	if(!cJSON_IsArray(array)||cJSON_GetArraySize(array)>256)return EINVAL;
+	for(const cJSON*record=array->child;record;record=record->next){
+		const char*name,*type;
+		if(!object_keys(record,keys,ARRAY_SIZE(keys))||
+		   !valid_string(record,"name",false,1,254)||
+		   !valid_string(record,"type",false,1,8)||
+		   !valid_int(record,"ttl",false,0,2147483647))return EINVAL;
+		name=net_json_string(record,"name",NULL);
+		type=net_json_string(record,"type",NULL);
+		if(!valid_domain(name)||!type)return EINVAL;
+		if(strcmp(type,"A")&&strcmp(type,"AAAA")&&strcmp(type,"CNAME")&&
+		   strcmp(type,"PTR")&&strcmp(type,"SRV")&&strcmp(type,"TXT"))
+			return EINVAL;
+		if(validate_record_data(record))return EINVAL;
+	}
+	return 0;
+}
+
+static int validate_reservations(const cJSON*array,uint32_t pool_start,
+	uint32_t pool_end){
+	static const char*const keys[]={"address","mac","client_id_hex",
+		"hostname"};
+	if(!cJSON_IsArray(array)||cJSON_GetArraySize(array)>64)return EINVAL;
+	for(const cJSON*item=array->child;item;item=item->next){
+		uint32_t address;
+		const char*mac=net_json_string(item,"mac",NULL);
+		const char*client=net_json_string(item,"client_id_hex",NULL);
+		const char*hostname=net_json_string(item,"hostname",NULL);
+		uint8_t hardware[6];
+		if(!object_keys(item,keys,ARRAY_SIZE(keys))||
+		   !parse_v4_address(net_json_string(item,"address",NULL),&address)||
+		   address<pool_start||address>pool_end||
+		   !valid_string(item,"hostname",true,1,63)||
+		   !valid_string(item,"mac",true,17,17)||
+		   !valid_string(item,"client_id_hex",true,4,510))return EINVAL;
+		if((mac?1:0)+(client?1:0)!=1)return EINVAL;
+		if(mac&&net_parse_hardware(mac,hardware,sizeof(hardware)))return EINVAL;
+		if(client&&!valid_hex(client,4,510))return EINVAL;
+		if(hostname&&!valid_domain(hostname))return EINVAL;
+	}
+	return 0;
+}
+
+static int validate_dhcp_server(const cJSON*server){
+	static const char*const keys[]={"id","profile","enabled","interface",
+		"address","pool_start","pool_end","lease_seconds","authoritative",
+		"router","dns","domain","search","ntp","mtu","routes","reservations",
+		"dns_listen"};
+	uint32_t address,pool_start,pool_end,mask,network,broadcast;
+	unsigned prefix;
+	const char*text;
+	if(!object_keys(server,keys,ARRAY_SIZE(keys))||
+	   !valid_string(server,"id",false,1,NETD_ID_MAX-1)||
+	   !valid_id(net_json_string(server,"id",NULL))||
+	   !valid_string(server,"profile",false,1,NETD_ID_MAX-1)||
+	   !valid_bool(server,"enabled",true)||
+	   !valid_string(server,"interface",false,1,IFNAMSIZ-1)||
+	   !valid_interface(net_json_string(server,"interface",NULL))||
+	   !valid_string(server,"address",false,3,INET_ADDRSTRLEN+3)||
+	   !valid_string(server,"pool_start",false,7,15)||
+	   !valid_string(server,"pool_end",false,7,15)||
+	   !valid_int(server,"lease_seconds",true,60,604800)||
+	   !valid_bool(server,"authoritative",true)||
+	   !valid_string(server,"router",true,7,15)||
+	   !valid_string(server,"domain",true,1,253)||
+	   !valid_int(server,"mtu",true,68,65535)||
+	   !valid_bool(server,"dns_listen",true)||!valid_interface(
+	   net_json_string(server,"interface","")))return EINVAL;
+	if(strchr(net_json_string(server,"interface",""),'*'))return EINVAL;
+	if(!parse_cidr_v4(net_json_string(server,"address",NULL),&address,&prefix)||
+	   !parse_v4_address(net_json_string(server,"pool_start",NULL),&pool_start)||
+	   !parse_v4_address(net_json_string(server,"pool_end",NULL),&pool_end)||
+	   prefix>30||prefix==0||!net_ipv4_usable(address,prefix)||
+	   !net_ipv4_usable(pool_start,prefix)||!net_ipv4_usable(pool_end,prefix)||
+	   pool_start>pool_end)return EINVAL;
+	mask=prefix==32?UINT32_MAX:UINT32_MAX<<(32-prefix);
+	network=address&mask;
+	broadcast=network|~mask;
+	if((pool_start&mask)!=network||(pool_end&mask)!=network||
+	   address==pool_start||address==pool_end||address==broadcast||
+	   address==network)return EINVAL;
+	if(pool_end-pool_start+1>256)return EINVAL;
+	text=net_json_string(server,"router",NULL);
+	if(text){
+		uint32_t router;
+		if(!parse_v4_address(text,&router)||!net_ipv4_unicast(router)||
+		   (router&mask)!=network||router==address)return EINVAL;
+	}
+	if(validate_strings(server,"dns",true,8,true,false)||
+	   validate_strings(server,"search",true,6,false,false)||
+	   validate_strings(server,"ntp",true,8,true,false)||
+	   validate_routes(server,true)||
+	   !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(server,"reservations"))||
+	   validate_reservations(cJSON_GetObjectItemCaseSensitive(server,
+		"reservations"),pool_start,pool_end))return EINVAL;
+	return 0;
+}
+
 static int validate_network(const cJSON*network){
 	static const char*const keys[]={"interface","up","mtu","mac","addresses",
 		"routes","dhcp","dhcp-wait","dns","ipv6","dhcp_client","metric",
@@ -264,6 +450,8 @@ static int validate_profile(const cJSON*profile){
 	if(strcmp(type,"wired")&&strcmp(type,"wifi")&&strcmp(type,"cellular")&&
 	   strcmp(type,"ppp"))return EINVAL;
 	if(strcmp(type,"wired")&&extras!=1)return EINVAL;
+	if(!strcmp(type,"wifi")&&validate_wifi(
+	   cJSON_GetObjectItemCaseSensitive(profile,"wifi")))return EINVAL;
 	return 0;
 }
 
@@ -330,11 +518,24 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	   !valid_int(dns,"ndots",false,0,15)||
 	   !valid_int(dns,"timeout_ms",false,100,10000)||
 	   !valid_int(dns,"attempts",false,1,4)||
-	   !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(dns,"static_records")))
+	   validate_static_records(cJSON_GetObjectItemCaseSensitive(dns,
+		"static_records")))
 		CONFIG_FAIL("invalid dns");
 	servers=cJSON_GetObjectItemCaseSensitive(value,"dhcp_servers");
 	if(!cJSON_IsArray(servers)||cJSON_GetArraySize(servers)>8)
 		CONFIG_FAIL("invalid dhcp servers");
+	for(const cJSON*server=servers->child;server;server=server->next){
+		const char*profile=net_json_string(server,"profile",NULL);
+		const char*id=net_json_string(server,"id",NULL);
+		bool found=false;
+		if(validate_dhcp_server(server))CONFIG_FAIL("invalid dhcp server");
+		for(const cJSON*item=profiles->child;item;item=item->next)
+			if(!strcmp(net_json_string(item,"id",""),profile))found=true;
+		if(!found)CONFIG_FAIL("dhcp server profile");
+		for(const cJSON*other=servers->child;other!=server;other=other->next)
+			if(!strcmp(id,net_json_string(other,"id","")))
+				CONFIG_FAIL("duplicate dhcp server");
+	}
 	return 0;
 }
 
