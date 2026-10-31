@@ -374,7 +374,7 @@ static int ufs_qcom_protocol_selftest(void){
 	{
 		device dev={0};
 		of_node node;
-		qcom_ufs hw={0};
+		static qcom_ufs hw;
 		uint32_t limit;
 
 		ufs_test_tree=ufs_test_tree_storage;
@@ -382,6 +382,7 @@ static int ufs_qcom_protocol_selftest(void){
 		node=(of_node){.fdt=&ufs_test_tree,.node=0};
 		strlcpy(dev.id,"ufs-hw-test",sizeof(dev.id));
 		dev.of=node;
+		memzero(&hw,sizeof(hw));
 		memzero(ufs_test_registers,sizeof(ufs_test_registers));
 		hw.base=ufs_test_registers;
 		hw.length=sizeof(ufs_test_registers);
