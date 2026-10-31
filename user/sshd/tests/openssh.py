@@ -220,12 +220,17 @@ try:
         else:
             raise TimeoutError("esysmgr did not start the SSH listener")
         check(ssh("echo SERVICE_OK").strip() == b"SERVICE_OK", "default esysmgr SSH login")
+        cgroup = ssh("cat /proc/self/cgroup")
+        check(b"/sessions/" in cgroup, "service SSH session has an esysmgr session scope")
         state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
         check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     time.sleep(3)
+    sources = (ROOT / "user/sshd").glob("*.c")
+    check(all(b"/kernel/cgroup" not in source.read_bytes() for source in sources),
+          "sshd does not address the kernel cgroup interface")
     text = shell("/bin/sshd --selftest")
     check("0 failures" in text and "FAIL" not in text, "protocol selftests")
     text = shell("/ktest --only cgroup")
