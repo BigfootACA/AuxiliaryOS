@@ -107,6 +107,19 @@ static const ipa_smmu_profile ipa_smmu_uc_profile={.name="uC",.require_iova_rang
 static const ipa_profile ipa_downstream_profile={.downstream_wrapper=true};
 static const ipa_profile ipa_mainline_profile={.downstream_wrapper=false};
 
+static int ipa_clock_profile(uint32_t version,const char**name,uint64_t*rate){
+	if(!name||!rate)return EINVAL;
+	if(version==IPA_V55_HW_VERSION){
+		*name="core_clk";
+		*rate=IPA_V55_CORE_RATE;
+		return 0;
+	}
+	if(version!=IPA_SDM845_HW_VERSION)return ENOTSUP;
+	*name="ipa";
+	*rate=IPA_SDM845_CORE_RATE;
+	return 0;
+}
+
 static device_mem*ipa_find_containing_resource(device*dev,uint64_t real,size_t size,uint32_t*offset){
 	if(unlikely(!offset))return NULL;
 	for(device_mem*resource=dev?dev->res:NULL;resource;resource=resource->next){
@@ -156,10 +169,10 @@ static int ipa_get_resources(device*dev,const ipa_profile*profile,ipa_hw*ipa){
 }
 
 static int ipa_enable_power(device*dev,const ipa_profile*profile,ipa_hw*ipa){
-	const char*name="ipa";
+	const char*name;
+	uint64_t rate;
 	int r;
-	uint64_t rate=ipa->version==IPA_V55_HW_VERSION?IPA_V55_CORE_RATE:IPA_SDM845_CORE_RATE;
-	if(ipa->version==IPA_V55_HW_VERSION)name="core_clk";
+	if((r=ipa_clock_profile(ipa->version,&name,&rate)))return r;
 	if(profile->downstream_wrapper)ipa->core_clock=clk_get_by_name(dev,name);
 	else ipa->core_clock=clk_get(dev,"core");
 	if(!ipa->core_clock){
@@ -226,6 +239,28 @@ static int ipa_configure(ipa_hw*ipa){
 		default:return ENOTSUP;
 	}
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int ipa_test_clock_profile(uint32_t version,const char**name,uint64_t*rate){
+	return ipa_clock_profile(version,name,rate);
+}
+#endif
+
+#ifdef CONFIG_FULL_SELFTEST
+int ipa_test_configure(uint32_t version,void*registers,size_t size,
+	uint32_t*hardware_version
+){
+	ipa_hw ipa={
+		.version=version,
+		.ipa_base=registers,
+		.ipa_size=size,
+		.clock_enabled=true,
+	};
+	int r=ipa_configure(&ipa);
+	if(hardware_version)*hardware_version=ipa.hardware_version;
+	return r;
+}
+#endif
 
 static int ipa_probe(device*dev){
 	ipa_hw*ipa;
