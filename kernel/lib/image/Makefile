@@ -5,12 +5,12 @@ image-kernel-third-party := $(O)/kernel/lib/image/lodepng.c.o \
 	$(O)/kernel/lib/image/tjpgd.c.o
 
 target-flags-kernel-lib-image += -DIMAGE_KERNEL \
-	-I$(TOPDIR)/libs/lvgl/src/libs/lodepng \
-	-I$(TOPDIR)/libs/lvgl/src/libs/tjpgd
-target-flags-kernel-lib-image-lodepng.c.o += \
 	-DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ENCODER \
 	-DLODEPNG_NO_COMPILE_ANCILLARY_CHUNKS \
-	-DLODEPNG_MAX_ALLOC=33554432 -Wno-unused-function
+	-DLODEPNG_MAX_ALLOC=33554432 \
+	-I$(TOPDIR)/libs/lvgl/src/libs/lodepng \
+	-I$(TOPDIR)/libs/lvgl/src/libs/tjpgd
+target-flags-kernel-lib-image-lodepng.c.o += -Wno-unused-function
 target-flags-kernel-lib-image-tjpgd.c.o += -DLV_USE_TJPGD=1
 
 $(O)/kernel/lib/image/lodepng.c.o: \
