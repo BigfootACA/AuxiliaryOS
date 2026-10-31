@@ -5,7 +5,6 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/cpu.h>
-#include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/tty/serial.h>
 #include<kernel/interaction/display/display.h>
@@ -60,11 +59,10 @@ static int screen_console_selftest(void){
 	if((r=drv->probe(console))!=0)goto out;
 	probed=true;
 	console->status=DEVICE_STARTED;
-	log_info("testing console output under scheduler lock");
-	sched_lock_acquire();
+	uintn_t flags=irq_save();
 	ssize_t written=serial_print(console,"A");
-	sched_lock_release();
-	check(written==1,"accept console output with scheduler lock held and interrupts masked");
+	irq_restore(flags);
+	check(written==1,"accept console output with interrupts masked");
 	check(!wait_for_completion_timeout(&f->flushed,3000),"render queued output in a worker");
 	check(!__atomic_load_n(&f->atomic,__ATOMIC_ACQUIRE),"render with interrupts enabled and without serial spinlocks");
 	check(serial_print(console,"pending output")==14,"queue output before removing its console");

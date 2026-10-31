@@ -25,7 +25,7 @@
 #include<kernel/tty/serial.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
-#include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
 #include<kernel/video/color.h>
 #include<kernel/video/area.h>
 #include<kernel/video/font.h>
@@ -37,6 +37,7 @@ struct screen_vconsole{
 	vconsole con;
 	int putc_fail;
 	spinlock lock;
+	completion ready;
 	task*worker;
 	bool stopping;
 	unsigned head,count;
@@ -51,18 +52,19 @@ static int screen_vconsole_worker(void*arg){
 	uint8_t bytes[64];
 	unsigned count;
 	for(;;){
-		sched_handoff_checkpoint();
-		uintn_t flags=spinlock_lock_irqsave(&con->lock);
-		if(con->stopping){spinlock_unlock_irqrestore(&con->lock,flags);return 0;}
-		count=MIN(con->count,sizeof(bytes));
-		for(unsigned i=0;i<count;i++)bytes[i]=con->pending[(con->head+i)%sizeof(con->pending)];
-		con->head=(con->head+count)%sizeof(con->pending);
-		con->count-=count;
-		spinlock_unlock_irqrestore(&con->lock,flags);
-		/* Log producers may hold the scheduler lock, so only the worker sleeps. */
-		if(!count){task_msleep(10);continue;}
-		for(unsigned i=0;i<count;i++)con->putc_fail=vconsole_putchar(&con->con,bytes[i]);
-		task_yield();
+		(void)wait_for_completion_handoff(&con->ready);
+		for(;;){
+			uintn_t flags=spinlock_lock_irqsave(&con->lock);
+			if(con->stopping){spinlock_unlock_irqrestore(&con->lock,flags);return 0;}
+			count=MIN(con->count,sizeof(bytes));
+			for(unsigned i=0;i<count;i++)bytes[i]=con->pending[(con->head+i)%sizeof(con->pending)];
+			con->head=(con->head+count)%sizeof(con->pending);
+			con->count-=count;
+			spinlock_unlock_irqrestore(&con->lock,flags);
+			if(!count)break;
+			for(unsigned i=0;i<count;i++)con->putc_fail=vconsole_putchar(&con->con,bytes[i]);
+			task_yield();
+		}
 	}
 }
 
@@ -94,6 +96,7 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 	struct screen_vconsole*con;
 	task*current=task_current();
 	uintn_t flags;
+	bool wake;
 	(void)nonblock;
 	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
 	/* Display diagnostics must not feed the console rendering them. */
@@ -105,9 +108,11 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 		errno=r;
 		return -r;
 	}
+	wake=!con->count;
 	con->pending[(con->head+con->count)%sizeof(con->pending)]=c;
 	con->count++;
 	spinlock_unlock_irqrestore(&con->lock,flags);
+	if(wake)complete(&con->ready);
 	errno=0;
 	return 1;
 }
@@ -150,6 +155,7 @@ static int screen_vconsole_probe(device*dev){
 			dev_warn(dev,"vconsole scale %u unavailable: %s",scale,strerror(r));
 	}
 	spinlock_init(&con->lock);
+	completion_init(&con->ready,"screen-console");
 	if(screen_workers_ready&&(r=screen_vconsole_start(dev))!=0){
 		display_put_screen(con->con.screen);
 		con->con.screen=NULL;
@@ -174,6 +180,7 @@ static int screen_vconsole_remove(device*dev){
 	con->stopping=true;
 	spinlock_unlock_irqrestore(&con->lock,flags);
 	if(con->worker){
+		complete_all(&con->ready);
 		do{r=task_join(con->worker,NULL);}while(r==EINTR);
 		if(r)return r;
 		con->worker=NULL;
