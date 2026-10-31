@@ -31,8 +31,9 @@ test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-applets := app-launcher-selftest assistive-selftest \
-	bcdedit-compat-selftest bcdedit-selftest bluetoothd-secret-selftest \
-	bluetoothd-selftest boot-config-selftest bootmenu-selftest \
+	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \
+	bluetoothd-secret-selftest bluetoothd-selftest boot-config-selftest \
+	bootmenu-selftest \
 	bootmgrd-selftest busctl-scale-selftest calculator-selftest \
 	calendar-selftest compress-test confd-selftest confmgr-drop \
 	confmgr-selftest crypto-test desktop-session-selftest \

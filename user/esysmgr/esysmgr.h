@@ -327,6 +327,7 @@ extern void unit_dispatch(void);
 extern void unit_free(unit*u);
 // the defaults and timers of a unit just made
 extern void unit_init(unit*u);
+extern bool service_role_path_valid(const char *source,const char *name);
 // put the definition a reload staged in place, the unit being down
 extern void unit_apply_pending(unit*u);
 // whom a unit names in its deps of a kind, or who names it

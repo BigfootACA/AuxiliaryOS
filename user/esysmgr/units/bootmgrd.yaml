@@ -9,6 +9,8 @@ restart:
   limit: 0
 service:
   mode: foreground
+  security:
+    role: service
   # running once its first scan is published, so the boot menu finds the entries there
   startup-pipe: true
   console: log

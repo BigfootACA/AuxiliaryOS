@@ -90,7 +90,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net nettools"
+VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
 
 validate_group_registry(){
 	local name base group found
@@ -1191,6 +1191,26 @@ run_case "nettools" 1 yes \
 expect_in "nettools" "$LOGDIR/nettools.log" \
 	'nettools self test done: 9 suites passed, 0 failed' \
 	'nettools DHCP renewal wakes its coroutine worker'
+
+run_case "bluetooth-backend" 1 yes \
+	"loglevel=6 rdinit=/bin/bluetoothd-backend-selftest poweroff_after_test"
+expect_in "bluetooth-backend" "$LOGDIR/bluetooth-backend.log" \
+	'bluetoothd backend status self test done: 6 passed, 0 failed' \
+	'backend status failures keep their real errors instead of going pending'
+
+TESTS=$((TESTS+1))
+if ! group_selected bluetooth;then
+	TESTS=$((TESTS-1))
+elif O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-bluetooth-desktop.py" --build "$BUILD_DIR" \
+	--output "$LOGDIR/bluetooth-desktop" \
+	>"$LOGDIR/bluetooth-desktop.log" 2>&1;then
+	say "  ok   bluetooth-desktop: a pending secret backend is a startup dependency"
+else
+	echo "FAIL bluetooth-desktop: pending backend regression"
+	tail -30 "$LOGDIR/bluetooth-desktop.log"
+	FAILURES=$((FAILURES+1))
+fi
 
 run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after_test"
 expect_in "regedit" "$LOGDIR/regedit.log" \

@@ -16,6 +16,8 @@ restart:
   limit: 0
 service:
   mode: foreground
+  security:
+    role: service
   startup-pipe: true
   console: log
   bus-activate:

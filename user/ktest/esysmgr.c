@@ -40,6 +40,51 @@ extern void ktest_check(bool ok,const char*what);
 #define MGR "/system/esysmgr"
 
 static int bus=-1;
+static int call(const char *method, const char *name);
+static void write_file(const char *path, const char *text);
+
+static int role_probe(void)
+{
+	char text[512] = {0};
+	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0)
+		return -1;
+	text[n] = 0;
+	if (strstr(text, "AuxRole:\tmanager"))
+		return 3;
+	if (strstr(text, "AuxRole:\tservice"))
+		return 1;
+	if (strstr(text, "AuxRole:\tadmin"))
+		return 2;
+	return 0;
+}
+
+static void test_roles(void)
+{
+	check(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "/tmp/ktest-role", 0, 0) < 0 &&
+		errno == EPERM,
+		"a non-manager cannot grant a role");
+	mkdir("/run/esysmgr", 0755);
+	mkdir("/run/esysmgr/units", 0755);
+	write_file("/run/esysmgr/units/test-role-policy.yaml",
+		"name: test-role-policy\ntype: service\nservice: {security: {role: service, grants: [admin]}}\n");
+	check(call("DaemonReload", NULL) < 0,
+		"an out-of-trust unit cannot claim a service role");
+	unlink("/run/esysmgr/units/test-role-policy.yaml");
+	symlink("/kifs/etc/esysmgr/units/role-probe.yaml","/run/esysmgr/units/role-probe.yaml");
+	mkdir("/run/esysmgr/units/role-probe.yaml.d",0755);
+	write_file("/run/esysmgr/units/role-probe.yaml.d/limit.yaml","description: ignored override\n");
+	check(call("DaemonReload",NULL)<0,"immutable aliases reject writable drop-ins visibly");
+	unlink("/run/esysmgr/units/role-probe.yaml.d/limit.yaml");
+	rmdir("/run/esysmgr/units/role-probe.yaml.d");
+	unlink("/run/esysmgr/units/role-probe.yaml");
+	check(!call("DaemonReload", NULL),
+		"a trusted unit with no grants is accepted");
+}
 
 static uint64_t now_ms(void){
 	struct timespec ts;
@@ -1496,6 +1541,7 @@ void test_esysmgr(void){
 	printf("ktest: esysmgr\n");
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
 	check(reaches("default","started",10000),"the system has started");
+	test_roles();
 	test_gate();
 	test_foreground();
 	test_restart_limit();
@@ -1574,6 +1620,8 @@ int esysmgr_whoami(void){
 	if(getrlimit(RLIMIT_NOFILE,&l)||l.rlim_cur!=64)return 5;
 	if(!getenv("TEST_GREETING")||strcmp(getenv("TEST_GREETING"),"hello"))return 6;
 	if(!getenv("ESYSMGR_UNIT")||strcmp(getenv("ESYSMGR_UNIT"),"test-whoami"))return 7;
+	if (role_probe() != 0)
+		return 8;
 	return 0;
 }
 

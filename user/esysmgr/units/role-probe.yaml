@@ -1,0 +1,12 @@
+name: role-probe
+type: service
+description: Role transition regression probe
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  console: null
+  actions:
+    start:
+      command: /bin/role-probe /proc/self/status /run/role-probe

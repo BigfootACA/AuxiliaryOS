@@ -22,5 +22,7 @@ extern int bt_store_reopen_secret(struct bt_store*store,int bus);
 extern int bt_store_add(struct bt_store*store,ipcbus_view key);
 extern int bt_store_save(struct bt_store*store);
 extern void bt_store_close(struct bt_store*store);
+extern int bluetoothd_backend_status(int client,int*error);
+extern bool bluetoothd_backend_pending(int error);
 extern int bluetoothd_run(void);
 #endif

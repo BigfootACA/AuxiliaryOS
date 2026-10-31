@@ -352,6 +352,14 @@ $(O)/user/ktests/bluetoothd-secret-selftest.o:  $(O)/user/ktests/obj/user/blueto
 ktests-aggregates += $(O)/user/ktests/bluetoothd-secret-selftest.o
 ktests-libs += $(O)/user/libconf.so
 
+$(O)/user/ktests/bluetoothd-backend-selftest.o:  $(O)/user/ktests/obj/user/bluetoothd/backend-test.c.o $(O)/user/ktests/obj/user/bluetoothd/backend.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,bluetoothd_backend_selftest_main)
+ktests-aggregates += $(O)/user/ktests/bluetoothd-backend-selftest.o
+ktests-libs += $(O)/user/libconf.so
+
 $(O)/user/ktests/gui-accessibility-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/accessibility-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

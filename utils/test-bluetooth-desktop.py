@@ -198,6 +198,8 @@ def main():
         guest.command("esysctl restart bluetoothd")
         restarted = await_state(lambda s: bool(s.get("Adapters")))
         assert not any(d["Paired"] for d in restarted["Devices"])
+        assert "secret backend is not open" not in guest.history, \
+            "a pending secret backend is a startup dependency, not a warning"
         output = guest.command("pidof settings")
         settings_pids = []
         for line in output.splitlines():
@@ -219,6 +221,8 @@ def main():
         bonds = [d for d in restored["Devices"] if d["LE"] and d["Paired"]]
         assert bonds[0]["Identity"] == bonds[1]["Identity"]
         assert {d["IdentityAddressType"] for d in bonds} == {0, 1}
+        assert "secret backend is not open" not in guest.history, \
+            "a pending secret backend is a startup dependency, not a warning"
         print("PASS: stale connection replies rejected, current pairing, secret restore, rfkill and live passkey drafts", flush=True)
     except Exception:
         if guest.serial:

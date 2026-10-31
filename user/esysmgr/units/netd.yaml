@@ -12,6 +12,8 @@ restart:
   delay: 2
 service:
   mode: foreground
+  security:
+    role: service
   startup-pipe: true
   console: log
   bus-activate:

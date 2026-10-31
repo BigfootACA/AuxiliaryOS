@@ -5,6 +5,7 @@ target-user-esysmgr += $(O)/user/esysmgr/dispatch.c.o
 target-user-esysmgr += $(O)/user/esysmgr/loop.c.o
 target-user-esysmgr += $(O)/user/esysmgr/log.c.o
 target-user-esysmgr += $(O)/user/esysmgr/util.c.o
+target-user-esysmgr += $(O)/user/esysmgr/role-path.c.o
 target-user-esysmgr += $(O)/user/esysmgr/cfg.c.o
 target-user-esysmgr += $(O)/user/esysmgr/cgroup.c.o
 target-user-esysmgr += $(O)/user/esysmgr/sessions.c.o

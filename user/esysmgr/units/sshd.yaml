@@ -10,6 +10,8 @@ restart:
   delay: 5
 service:
   mode: foreground
+  security:
+    role: service
   startup-pipe: true
   session-scopes: true
   console: log

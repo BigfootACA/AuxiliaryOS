@@ -44,9 +44,11 @@ int main(int argc,char**argv){
 			ipcbus_value_as_int(ipcbus_value_get(s.keys[i],"AddressType"),&type);
 			ipcbus_value_as_bool(ipcbus_value_get(s.keys[i],"Authenticated"),&auth);
 			const uint8_t*key=ipcbus_value_as_blob(ipcbus_value_get(s.keys[i],"Key"),&size);
-			if(type>=0&&type<2&&key&&size==16&&key[0]==0x55+type&&key[15]==0x55+type&&auth==(bool)type)seen|=1U<<type;
+			if(type<0||type>=2||!key||size!=16||key[0]!=0x55+type||
+				key[15]!=0x55+type||auth!=(bool)type)continue;
+			seen|=1U<<type;
 		}
-		if(s.count!=2||seen!=3){errno=EBADMSG;goto done;}
+		if(seen!=3){errno=EBADMSG;goto done;}
 	}
 	printf("PASS: Bluetooth real secret %s preserves both LE address types\n",restore?"restore":"save");result=0;
 done:

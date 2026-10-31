@@ -92,6 +92,9 @@ typedef struct svc_action{
 
 typedef struct service{
 	svc_mode mode;
+	bool role_service;
+	bool role_none;
+	bool grants_admin;
 	bool startup_pipe;
 	svc_console console;
 	char*console_path;
@@ -324,6 +327,31 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
 		}else if(!strcmp(key,"session-scopes")){
 			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
+		} else if (!strcmp(key, "security")) {
+			const char *role;
+			char **grants;
+			const cfg *grants_cfg = cfg_get(v, "grants");
+
+			if (v->kind != CFG_MAP)
+				FAIL("%s: security is a map", u->name);
+			role = cfg_str(cfg_get(v, "role"));
+			if (!role || (strcmp(role, "none") && strcmp(role, "service")) ||
+			    (!strcmp(role, "service") &&
+			     !service_role_path_valid(u->source, u->name)))
+				FAIL("%s: security role %s needs a trusted unit at %s", u->name,
+					role ?: "(missing)", u->source ?: "(none)");
+			s->role_service = !strcmp(role, "service");
+			s->role_none = !strcmp(role, "none");
+			if (grants_cfg) {
+				grants = cfg_strings(grants_cfg);
+				if (!grants || (!grants[0] || grants[1] ||
+				    strcmp(grants[0], "admin"))) {
+					strv_free(grants);
+					FAIL("%s: security grants is [admin]", u->name);
+				}
+				s->grants_admin = true;
+				strv_free(grants);
+			}
 		}else if(!strcmp(key,"actions")){
 			if(v->kind!=CFG_MAP)FAIL("%s: actions is a map",u->name);
 			for(size_t j=0;j<v->count;j++){
@@ -571,6 +599,13 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	if(!(env=environment(u,s,home,user,nfds,startup_fd))){
 		e=ENOMEM;
 		goto fail;
+	}
+	if (s->role_service) {
+		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, u->name,
+			s->grants_admin ? PR_AUX_GRANT_ADMIN : 0, 0) < 0) {
+			e = errno;
+			goto fail;
+		}
 	}
 	exec_path(a->argv,env);
 	e=errno;

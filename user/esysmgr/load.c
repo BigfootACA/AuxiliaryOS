@@ -480,6 +480,22 @@ static int load_units_dir(loading*ld,const char*dir){
 		cfg*doc;
 		snprintf(path,sizeof(path),"%s/%s",dir,names[i]);
 		if(has_extension(names[i],stem,sizeof(stem))){
+			unit*existing=staged(ld,stem);
+			char target[600];
+			ssize_t length;
+			if(existing&&service_role_path_valid(existing->source,stem)&&
+				(length=readlink(path,target,sizeof(target)))>0&&
+				(size_t)length==strlen(existing->source)&&!memcmp(target,existing->source,(size_t)length)){
+				char dropins[608];
+				struct stat st;
+				snprintf(dropins,sizeof(dropins),"%s.d",path);
+				if(!stat(dropins,&st)&&S_ISDIR(st.st_mode)){
+					mgr_log(LOG_WARN,"%s: writable drop-ins for an immutable alias are rejected",path);
+					snprintf(ld->error,ld->len,"%s: immutable alias drop-ins are rejected",path);
+					r=bad_file(ld,EPERM);
+				}
+				continue;
+			}
 			if(masked(path)){
 				unit*old=staged(ld,stem);
 				if(old){

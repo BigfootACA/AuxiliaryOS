@@ -6,6 +6,7 @@ int app_launcher_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
 int bcdedit_compat_selftest_main(int argc,char**argv);
 int bcdedit_selftest_main(int argc,char**argv);
+int bluetoothd_backend_selftest_main(int argc,char**argv);
 int bluetoothd_secret_selftest_main(int argc,char**argv);
 int bluetoothd_selftest_main(int argc,char**argv);
 int boot_config_selftest_main(int argc,char**argv);
@@ -96,6 +97,7 @@ static const multicall_applet applets[]={
 	{"assistive-selftest",assistive_selftest_main},
 	{"bcdedit-compat-selftest",bcdedit_compat_selftest_main},
 	{"bcdedit-selftest",bcdedit_selftest_main},
+	{"bluetoothd-backend-selftest",bluetoothd_backend_selftest_main},
 	{"bluetoothd-secret-selftest",bluetoothd_secret_selftest_main},
 	{"bluetoothd-selftest",bluetoothd_selftest_main},
 	{"boot-config-selftest",boot_config_selftest_main},

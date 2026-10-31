@@ -38,6 +38,13 @@ static void memory_only(struct manager*m,int error){
 	}
 }
 
+static void defer_store(struct manager*m){
+	bt_store_close(&m->store);
+	m->store.secret=false;
+	m->storage_error=ENOKEY;
+	m->storage_retry=0;
+}
+
 static const char*string(ipcbus_view v,const char*key){return ipcbus_view_string(ipcbus_view_get(v,key),NULL);}
 static unsigned integer(ipcbus_view v,const char*key){int64_t n=0;ipcbus_view_int(ipcbus_view_get(v,key),&n);return n<0||n>UINT_MAX?0:n;}
 static bool boolean(ipcbus_view v,const char*key){bool b=false;ipcbus_view_bool(ipcbus_view_get(v,key),&b);return b;}
@@ -369,11 +376,13 @@ static void reconnect(struct manager*m){
 }
 
 static void retry_store(struct manager*m){
-	int error;
+	int error=0;
 	time_t now=time(NULL);
 	if(m->store.secret||now<m->storage_retry)return;
 	m->storage_retry=now+5;
-	if(conf_secret_status(m->client,&error)<0||error)return;
+	if(bluetoothd_backend_status(m->client,&error)<0){memory_only(m,error);return;}
+	if(bluetoothd_backend_pending(error))return;
+	if(error){memory_only(m,error);return;}
 	if(bt_store_reopen_secret(&m->store,m->client)<0){memory_only(m,errno);return;}
 	m->storage_error=0;m->persistence_warned=false;
 	for(unsigned i=0;i<m->adapters_count;i++)load_keys(m,m->adapters[i].path);
@@ -388,7 +397,11 @@ int bluetoothd_run(void){
 	m->bus=m->client=-1;
 	if((m->bus=ipcbus_create())<0||(m->client=ipcbus_create())<0)goto done;
 	if(ipcbus_set_mode(m->bus,0600)<0)goto done;
-	if(bt_store_open_secret(&m->store,m->client)<0){
+	int backend_error=0;
+	if(bluetoothd_backend_status(m->client,&backend_error)<0){memory_only(m,backend_error);}
+	else if(bluetoothd_backend_pending(backend_error)){defer_store(m);}
+	else if(backend_error){memory_only(m,backend_error);}
+	else if(bt_store_open_secret(&m->store,m->client)<0){
 		int saved=errno;
 		bt_store_close(&m->store);
 		memory_only(m,saved);

@@ -21,6 +21,8 @@ restart:
   limit: 0
 service:
   mode: foreground
+  security:
+    role: service
   console: log
   actions:
     start:
