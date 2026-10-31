@@ -68,6 +68,7 @@ typedef struct qcom_dsi_phy_variant{
 	int supply_loads[DSI_PHY_MAX_SUPPLIES];
 	unsigned supply_count;
 	unsigned lane_offset;
+	unsigned id_shift;
 	uint32_t quirks;
 	bool has_lane_resource;
 	bool has_regulator_resource;

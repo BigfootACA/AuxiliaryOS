@@ -191,6 +191,34 @@ static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*c
 	return *phy_node<0||*consumer_node<0?EIO:0;
 }
 
+static bool qcom_dsi_phy_test_index(uint64_t address,unsigned shift,unsigned expected){
+	const qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,.lane_offset=0x200,.id_shift=shift,
+	};
+	device_mem pll={.base=address+0x500,.length=0x400};
+	device_mem base={.base=address,.length=0xa00,.next=&pll};
+	device dev={.res=&base};
+	qcom_dsi_phy state={.dev=&dev,.variant=&variant};
+	return !dsi_phy_map_resources(&state)&&state.id==expected;
+}
+
+static bool qcom_dsi_phy_test_variant_index(const char*compatible,uint64_t address,unsigned expected){
+	uint32_t storage[128];
+	fdt tree=storage;
+	device_mem pll={.base=address+0x500,.length=0x400};
+	device_mem lane={.base=address+0x200,.length=0x300,.next=&pll};
+	device_mem base={.base=address,.length=0xa00};
+	device dev={.res=&base};
+	qcom_dsi_phy state={.dev=&dev};
+	of_match*match=NULL;
+	if(fdt_create_empty_tree(tree,sizeof(storage))||
+	   fdt_setprop_string(tree,0,"compatible",compatible))return false;
+	dev.of=(of_node){.fdt=&tree,.node=0};
+	if(!driver_find_by_node(tree,0,&match)||!match||!(state.variant=match->data))return false;
+	base.next=state.variant->has_lane_resource?&lane:&pll;
+	return !dsi_phy_map_resources(&state)&&state.id==expected;
+}
+
 static bool qcom_dsi_phy_test_adopt_state(unsigned mux,bool cphy,bool valid,uint64_t pixel,unsigned dividers,bool v7,int delta,unsigned missing){
 	const qcom_dsi_phy_variant variant={
 		.generation=v7?QCOM_DSI_PHY_7NM:QCOM_DSI_PHY_10NM,
@@ -486,6 +514,14 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(!r && d.byte_rate == 100000000ULL && d.bit_rate == 800000000ULL &&
 	      d.pixel_rate == 266666666ULL,
 	      "propagate byte rates and round pixel output to a real PHY postdivider");
+	check(qcom_dsi_phy_test_index(0x9ac1000,14,0),"identify the first 3nm PHY register window");
+	check(qcom_dsi_phy_test_index(0x9ac4000,14,1),"identify the second 3nm PHY register window");
+	check(qcom_dsi_phy_test_index(0xae96400,0,1),"preserve the existing PHY register-window stride");
+	check(qcom_dsi_phy_test_variant_index("qcom,sm8750-dsi-phy-3nm",0xae95000,0),"map SM8750 DSI0 to PHY0 through its compatible");
+	check(qcom_dsi_phy_test_variant_index("qcom,sm8750-dsi-phy-3nm",0xae97000,1),"map SM8750 DSI1 to PHY1 through its compatible");
+	check(qcom_dsi_phy_test_variant_index("qcom,kaanapali-dsi-phy-3nm",0x9ac1000,0),"map Kaanapali DSI0 to PHY0 through its compatible");
+	check(qcom_dsi_phy_test_variant_index("qcom,kaanapali-dsi-phy-3nm",0x9ac4000,1),"map Kaanapali DSI1 to PHY1 through its compatible");
+	check(qcom_dsi_phy_test_variant_index("qcom,dsi-phy-v7.2",0xae95000,0),"keep the generic 7.2 variant on the SM8750 stride");
 	check(qcom_dsi_phy_test_adopt(1,false,true,189210000,0x21),"adopt D-PHY from the divided bit-clock mux");
 	check(qcom_dsi_phy_test_adopt(3,true,true,108120000,0x21),"adopt C-PHY from the VCO two-sevenths mux");
 	check(qcom_dsi_phy_test_adopt(0,false,true,378420000,0x21),"adopt D-PHY from the direct bit-clock mux");

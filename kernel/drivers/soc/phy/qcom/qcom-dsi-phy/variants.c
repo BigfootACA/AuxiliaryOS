@@ -276,6 +276,20 @@ static const qcom_dsi_phy_variant phy_3nm_v72={
 	.supports_cphy=true,
 };
 
+static const qcom_dsi_phy_variant phy_3nm_v72_kaanapali={
+	.name="3nm-v7.2 Kaanapali",
+	.id_shift=14,
+	.generation=QCOM_DSI_PHY_7NM,
+	.min_pll_rate=600000000ULL,
+	.max_pll_rate=5000000000ULL,
+	.supplies={"vdds"},
+	.supply_loads={98000},
+	.supply_count=1,
+	.quirks=DSI_PHY_QUIRK_V7_2,
+	.has_lane_resource=true,
+	.supports_cphy=true,
+};
+
 static unsigned dsi_phy_v52_clock_id_base(fdt tree,unsigned id){
 	/* Kera numbers the two PLL outputs from zero at each PHY phandle. */
 	if(tree&&fdt_node_check_compatible(tree,0,"qcom,kera")==0)return 0;
@@ -343,7 +357,7 @@ const of_match qcom_dsi_phy_of_match[]={
 	{"qcom,sm8550-dsi-phy-4nm",&phy_4nm_8550},
 	{"qcom,sm8650-dsi-phy-4nm",&phy_4nm_8650},
 	{"qcom,sm8750-dsi-phy-3nm",&phy_3nm_v72},
-	{"qcom,kaanapali-dsi-phy-3nm",&phy_3nm_v72},
+	{"qcom,kaanapali-dsi-phy-3nm",&phy_3nm_v72_kaanapali},
 	/* The SC8280XP DTS uses this string before the mainline fallback. */
 	{"qcom,sc8280xp-dsi-phy-5nm",&phy_5nm_v42},
 	{NULL,NULL},

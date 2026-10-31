@@ -65,7 +65,7 @@ int dsi_phy_map_resources(qcom_dsi_phy*d){
 	}
 	d->reg_base=reg?(uint8_t*)(uintptr_t)reg->base:NULL;
 	d->reg_length=reg?(size_t)reg->length:0;
-	d->id=(unsigned)((base->base>>13)&1U);
+	d->id=(unsigned)((base->base>>(d->variant->id_shift?:13U))&1U);
 	switch(d->variant->generation){
 	case QCOM_DSI_PHY_7NM:
 		if(d->base_length<0x1b0||d->lane_length<0x280||d->pll_length<0x264)return ERANGE;
