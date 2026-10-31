@@ -161,6 +161,33 @@ fail:
 	return EIO;
 }
 
+static int driver_scan_fallback_selftest(void){
+	uint64_t storage[128];
+	fdt tree=storage;
+	device*placeholder=NULL,*owner=NULL;
+	int node,r=EIO;
+	if(fdt_create_empty_tree(storage,sizeof(storage)))return EIO;
+	if((node=fdt_add_subnode(storage,0,"scan-target"))<0)return EIO;
+	placeholder=driver_lifecycle_device("scan-placeholder");
+	owner=driver_lifecycle_device("scan-owner");
+	if(!placeholder||!owner)goto out;
+	of_node of={.fdt=&tree,.node=node};
+	if(device_fill_of_node(placeholder,&of)||device_fill_of_node(owner,&of))goto out;
+	placeholder->bus_unmatched=true;
+	if(device_register(drv_system,placeholder)||device_register(drv_system,owner))goto out;
+	if(driver_scan_test_find(tree,node)!=owner)goto out;
+	driver_scan_test_fail(DRIVER_SCAN_FAIL_ADD);
+	if(driver_scan_test_find(tree,node)!=owner)goto out;
+	driver_scan_test_fail(DRIVER_SCAN_FAIL_SNAPSHOT);
+	if(driver_scan_test_find(tree,node)!=owner)goto out;
+	r=0;
+out:
+	driver_scan_test_resume();
+	driver_lifecycle_dispose(owner);
+	driver_lifecycle_dispose(placeholder);
+	return r;
+}
+
 static int manual_power_selftest(void){
 	uint64_t storage[128];
 	fdt tree=storage;
@@ -353,7 +380,8 @@ static int fdt_selftest(void){
 		fdt_getprop_u32(storage,node,"values",-1,&value)!=-FDT_ERR_BADOFFSET
 	)
 		goto bad;
-	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0)return EIO;
+	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
+	   driver_scan_fallback_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
 bad:

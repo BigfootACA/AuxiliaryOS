@@ -6,6 +6,12 @@
 #include<kernel/task/sync.h>
 
 enum{DEVICE_BUS_FAIL_SNAPSHOT=1,DEVICE_BUS_FAIL_DEVICE,DEVICE_BUS_FAIL_DRIVER,DEVICE_BUS_FAIL_COMMIT};
+#ifdef CONFIG_FULL_SELFTEST
+enum{DRIVER_SCAN_FAIL_SNAPSHOT=1,DRIVER_SCAN_FAIL_ADD};
+extern void driver_scan_test_fail(unsigned stage);
+extern void driver_scan_test_resume(void);
+extern device*driver_scan_test_find(fdt tree,int offset);
+#endif
 extern void device_bus_test_fail_publish(unsigned stage,const char*id);
 extern void device_bus_test_resume(void);
 extern int device_bus_test_publish_error(void);

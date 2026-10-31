@@ -65,6 +65,9 @@ static hashmap driver_matches=hashmap_initiator;
 static const driver unbound_driver={.id="unbound",.name="Unmatched device",.type=DRIVER_NONE,.features.describe_only=true};
 static bool driver_matches_tried=false;
 static char trace_probe_driver[64];
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned driver_scan_test_failure;
+#endif
 
 static uint64_t driver_node_hash(fdt tree,int offset){
 	uint64_t key[2]={(uintptr_t)tree,(uint32_t)offset};
@@ -76,6 +79,11 @@ static bool driver_scan_index_add(driver_scan_index*index,device*dev){
 	fdt tree;
 	if(!index||!dev||!dev->driver||!(tree=of_node_get_fdt(&dev->of))||dev->of.node<0)
 		return true;
+#ifdef CONFIG_FULL_SELFTEST
+	if(driver_scan_test_failure==DRIVER_SCAN_FAIL_ADD){
+		return false;
+	}
+#endif
 	if(!index->nodes.buckets||!(entry=zalloc(sizeof(*entry))))return false;
 	entry->dev=dev;
 	entry->tree=tree;
@@ -106,6 +114,12 @@ static void driver_scan_index_init(driver_scan_index*index){
 	index->nodes=hashmap_initiator;
 	index->fallback=true;
 	if(hashmap_init(&index->nodes,DRIVER_NODE_INDEX_BUCKETS)!=0)return;
+#ifdef CONFIG_FULL_SELFTEST
+	if(driver_scan_test_failure==DRIVER_SCAN_FAIL_SNAPSHOT){
+		driver_scan_test_failure=0;
+		return;
+	}
+#endif
 	if(!(snapshot=device_snapshot_take()))return;
 	index->fallback=false;
 	count=device_snapshot_count(snapshot);
@@ -126,6 +140,25 @@ static void driver_scan_index_free(driver_scan_index*index){
 	}
 	hashmap_free(&index->nodes);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void driver_scan_test_fail(unsigned stage){
+	driver_scan_test_failure=stage;
+}
+
+void driver_scan_test_resume(void){
+	driver_scan_test_failure=0;
+}
+
+device*driver_scan_test_find(fdt tree,int offset){
+	driver_scan_index index;
+	device*found;
+	driver_scan_index_init(&index);
+	found=driver_scan_find(&index,tree,offset);
+	driver_scan_index_free(&index);
+	return found;
+}
+#endif
 
 REGISTER_CMDLINE(device_trace_probe){
 	.key="device.trace_probe=",.type=cmd_cb_str,
