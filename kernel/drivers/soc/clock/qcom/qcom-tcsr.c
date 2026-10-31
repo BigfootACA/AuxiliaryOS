@@ -278,6 +278,8 @@ static of_match qcom_tcsr_matches[]={
 	{"qcom,sun-tcsrcc",&qcom_tcsr_sm8750},
 	{"qcom,eliza-tcsr",&qcom_tcsr_eliza},
 	{"qcom,kera-tcsrcc",&qcom_tcsr_kera},
+	{"qcom,kaanapali-tcsr",&qcom_tcsr_kaanapali},
+	{"qcom,canoe-tcsrcc",&qcom_tcsr_canoe},
 	{NULL,NULL},
 };
 
