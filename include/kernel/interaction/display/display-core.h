@@ -248,6 +248,8 @@ extern bool display_firmware_framebuffers_retired(void);
 /* Acquire the current logical output screen. Call display_put_screen() when done. */
 extern screen*display_get_screen(device*dev);
 extern void display_put_screen(screen*scr);
+/* True while no visible application layer covers the kernel console. */
+extern bool display_console_available(device*dev);
 extern size_t display_mode_count(device*dev);
 extern int display_mode_get(device*dev,size_t index,display_mode*mode);
 extern int display_mode_current(device*dev,size_t*index,display_mode*mode);

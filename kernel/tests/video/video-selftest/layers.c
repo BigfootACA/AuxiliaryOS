@@ -192,7 +192,8 @@ void test_display_primary_scanout(void){
 			&dev,&primary,UINT32_MAX,fallback,sizeof(fallback),4,4,16,
 			FORMAT_RGBA8888,&primary_state,&test,display_test_storage_changed
 		)==0&&(primary_screen=display_layer_get_owned_screen(primary,&test))&&
-			primary_screen->buffer==output&&output[0]==255,
+			primary_screen->buffer==output&&output[0]==255&&
+			display_console_available(&dev),
 		"a sole software primary layer directly aliases scanout storage");
 	output[0]=17;
 	check(
@@ -226,8 +227,10 @@ void test_display_primary_scanout(void){
 			&dev,&top,1,top_buffer,sizeof(top_buffer),1,1,4,
 			FORMAT_RGBA8888,&top_state
 		)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
-			display_refresh(&dev)==0&&output[1]==255,
+			display_refresh(&dev)==0&&output[1]==255&&
+			!display_console_available(&dev),
 		"adding a software layer preserves the primary in composition storage");
+	check(!display_console_available(&dev),"a visible application layer hides the console");
 	output[0]=73;
 	{
 		display_layer_state alias_state={
@@ -273,7 +276,8 @@ void test_display_primary_scanout(void){
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(
-		display_layer_destroy(top)==0&&primary_screen->buffer==output&&output[0]==42&&display_refresh(&dev)==0,
+		display_layer_destroy(top)==0&&primary_screen->buffer==output&&output[0]==42&&
+			display_refresh(&dev)==0&&display_console_available(&dev),
 		"removing the final overlay restores direct primary scanout"
 	);
 	check(test.storage_changes>=3,"primary storage transitions notify mapped clients");
@@ -315,7 +319,8 @@ void test_display_owned_layer(void){
 			&dev,&layer,UINT32_MAX,surface,sizeof(surface),1,1,4,
 			FORMAT_RGBA8888,&state,&owner
 		)==0&&display_layer_get_info(layer,&info)==0&&
-			info.state.z==INT32_MIN&&info.state.opaque,
+			info.state.z==INT32_MIN&&info.state.opaque&&
+			display_console_available(&dev),
 		"an owned layer registers at the requested bottom z order");
 	check(
 		display_layer_get_screen(layer)==NULL&&display_layer_set_state(layer,&state)==EPERM&&

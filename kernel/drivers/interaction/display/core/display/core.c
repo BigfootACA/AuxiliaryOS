@@ -1348,6 +1348,26 @@ screen*display_get_screen(device*dev){
 	return result;
 }
 
+bool display_console_available(device*dev){
+	display_device*display=display_from_device(dev);
+	bool available=false;
+	uintn_t flags;
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(display->registered&&!display->unregistering){
+		available=true;
+		for(display_layer*layer=display->layers;layer;layer=layer->next){
+			/* INT32_MIN is the console's background plane. */
+			if(!layer->registered||layer->state.z==INT32_MIN||layer->state.overlay)continue;
+			if(!layer->state.visible||!layer->state.opacity)continue;
+			available=false;
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return available;
+}
+
 void display_put_screen(screen*scr){
 	if(scr&&scr->release)scr->release(scr);
 }
