@@ -2,6 +2,7 @@
 Type=Application
 Name=Files
 Name[zh_CN]=文件
+Name[zh_TW]=檔案
 Exec=/kifs/bin/file-manager
 Icon=file-manager
 MimeType=inode/directory;

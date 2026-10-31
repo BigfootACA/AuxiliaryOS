@@ -2,5 +2,6 @@
 Type=Application
 Name=Boot Manager
 Name[zh_CN]=启动管理器
+Name[zh_TW]=開機管理程式
 Exec=/kifs/bin/bootmenu
 Icon=bootmenu

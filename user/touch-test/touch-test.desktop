@@ -2,5 +2,6 @@
 Type=Application
 Name=Touch Test
 Name[zh_CN]=触摸测试
+Name[zh_TW]=觸控測試
 Exec=/usr/bin/touch-test
 Icon=touch-test

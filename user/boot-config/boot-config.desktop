@@ -2,5 +2,6 @@
 Type=Application
 Name=Boot Configuration
 Name[zh_CN]=启动配置
+Name[zh_TW]=開機設定
 Exec=/kifs/bin/boot-config
 Icon=bootmenu

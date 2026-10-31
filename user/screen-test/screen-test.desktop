@@ -2,5 +2,6 @@
 Type=Application
 Name=Screen Test
 Name[zh_CN]=屏幕测试
+Name[zh_TW]=螢幕測試
 Exec=/usr/bin/screen-test
 Icon=screen-test

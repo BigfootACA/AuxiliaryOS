@@ -1,5 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=XML UI Demo
+Name[zh_CN]=XML UI 演示
+Name[zh_TW]=XML UI 示範
 Exec=/usr/bin/xml-demo
 Icon=application

@@ -2,5 +2,6 @@
 Type=Application
 Name=Calendar
 Name[zh_CN]=日历
+Name[zh_TW]=行事曆
 Exec=/kifs/bin/calendar
 Icon=calendar
