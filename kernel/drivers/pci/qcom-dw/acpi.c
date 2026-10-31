@@ -557,10 +557,13 @@ static void pcie_write_device(aml_bytes*scope,acpi_dt_context*context,const acpi
 }
 
 static void pcie_begin(aml_bytes*scope,acpi_dt_context*context){
+	(void)scope;
 	context->pcie.count=0;
 }
 
 static void pcie_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	(void)scope;
+	(void)index;
 	if(!acpi_dt_is_pci_host_bridge(context->fdt,node)||context->pcie.count>=ACPI_PCIE_MAX)return;
 	acpi_dt_pcie_bridge*bridge=&context->pcie.entries[context->pcie.count++];
 	memset(bridge,0,sizeof(*bridge));
@@ -569,6 +572,7 @@ static void pcie_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 }
 
 static void pcie_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
+	(void)claimed;
 	if(!context->pcie.count)return;
 	pcie_resolve(context,&context->pcie);
 	for(size_t i=0;i<context->pcie.count;i++)pcie_write_device(scope,context,&context->pcie.entries[i]);

@@ -242,12 +242,12 @@ def main():
     parser.add_argument('config', type=pathlib.Path)
     parser.add_argument('inputs', nargs='+', type=pathlib.Path,
                         help='DTBs or DTS/DTSI files to inspect')
+    parser.add_argument('--dts-tree', type=pathlib.Path,
+                        help='source tree used to expand DTS includes')
     parser.add_argument('--tree', type=pathlib.Path,
                         default=pathlib.Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    source_tree = args.tree
-    if not (source_tree / 'arch').is_dir():
-        source_tree = source_tree.parent
+    source_tree = args.dts_tree or args.tree
     index = driver_compatible_index(args.tree / 'kernel' / 'drivers')
     make_symbols = make_source_symbols(args.tree, set().union(*index.values()))
     enabled = enabled_symbols(args.config)
