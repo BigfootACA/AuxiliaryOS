@@ -353,7 +353,7 @@ run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	register_case "$name"
 	group_runs_case "$name"||return 0
-	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90 memory=""
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override=""
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
@@ -369,10 +369,17 @@ run_case(){
 	case "$args" in
 		# a loaded shared build host slows the full ktest boot well past 360 s
 		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
-		*driver_selftest=of-api-conformance*)limit=720;;
+		*driver_selftest=of-api-conformance*)limit=1200;;
 		*driver_selftest*)limit=240;;
 		*esysmgr_test*)limit=${RUN_TESTS_ESYSMGR_LIMIT:-300};;
 	esac
+	case "$name" in
+		of-api-high-*)memory=2048;;
+		of-api-*|gunyah-*)memory=512;;
+		esysmgr)memory=512;;
+	esac
+	case "$args" in *driver_selftest=all*)memory=512;;esac
+	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
 		echo "FAIL $name: cannot build a device tree"
@@ -381,13 +388,8 @@ run_case(){
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
-	case "$name" in
-		gunyah-*)extra="$extra -m 512";;
-		of-api-*)extra="$extra -m 512";;
-		esysmgr)extra="$extra -m 512";;
-	esac
 	case "$args" in
-		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
+		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ];then
 		extra="$extra -drive if=none,file=$ROFS_DISK,format=raw,id=rofsdisk"
@@ -894,42 +896,72 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 
 if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
-	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-boot,fdt,driver-remove kernel_only_test"
+	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
+	OF_BOOT="driver_selftest=of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
 	queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
 	queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
-	queue_case "of-api-fallback-smp1" 1 yes "loglevel=6 of.index_fail $OF_TESTS"
-	queue_case "of-api-fallback-smp4" 4 yes "loglevel=6 of.index_fail $OF_TESTS"
+	queue_case "of-api-unflattened-smp1" 1 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
+	queue_case "of-api-unflattened-smp4" 4 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
 	flush_cases
-	PROFILES=("of-api-smp1" "of-api-smp4" "of-api-fallback-smp1" "of-api-fallback-smp4")
-	for profile in "${PROFILES[@]}";do
+	for profile in of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4;do
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'of API conformance: [1-9][0-9]* passed, 0 failed' \
-			"both OF blob backends match the generated fixtures"
+			"all three OF backends match the generated fixtures"
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'index budget=PASS scaling=PASS' \
 			"OF index construction and queries meet their budgets"
 		expect_in "$profile" "$LOGDIR/$profile.log" \
-			'OF boot inventory: [1-9][0-9]* devices, 0 failed' \
-			"OF device lookups match the boot registry"
+			'unflattened budget=PASS scaling=PASS' \
+			"OF unflattened construction and queries meet their budgets"
 	done
-	for profile in "${PROFILES[@]}";do
-		[[ "$profile" == of-api-fallback-smp* ]]||continue
-		cpus=${profile##*smp}
-		profile="of-api-fallback-smp$cpus"
-		expect_in "$profile" "$LOGDIR/$profile.log" \
-			'index creation failed: .*; using blob backend' \
-			"injected index failure selects the blob backend"
-		for variant in "of-api-smp$cpus" "$profile";do
-			sed -n 's/^.*boot device: //p' "$LOGDIR/$variant.log"|LC_ALL=C sort >"$LOGDIR/$variant.devices"
+	for cpus in 1 4;do
+		queue_case "of-api-blob-smp$cpus" "$cpus" yes "loglevel=6 of.backend=blob $OF_BOOT"
+		queue_case "of-api-fallback-smp$cpus" "$cpus" yes "loglevel=6 of.index_fail $OF_BOOT"
+		queue_case "of-api-high-auto-smp$cpus" "$cpus" yes "loglevel=6 $OF_BOOT"
+		queue_case "of-api-high-index-smp$cpus" "$cpus" yes "loglevel=6 of.backend=index $OF_BOOT"
+		queue_case "of-api-high-fallback-smp$cpus" "$cpus" yes "loglevel=6 of.unflattened_fail $OF_BOOT"
+		queue_case "of-api-high-blob-smp$cpus" "$cpus" yes "loglevel=6 of.unflattened_fail of.index_fail $OF_BOOT"
+	done
+	flush_cases
+	for cpus in 1 4;do
+		for mode in auto unflattened blob fallback high-auto high-index high-fallback high-blob;do
+			profile="of-api-$mode-smp$cpus"
+			[ "$mode" != auto ]||profile="of-api-smp$cpus"
+			expect_in "$profile" "$LOGDIR/$profile.log" \
+				'OF boot inventory: [1-9][0-9]* devices, 0 failed' \
+				"OF device lookups match the boot registry"
+			case "$mode" in
+				auto|high-index|high-fallback)backend=index;;
+				unflattened|high-auto)backend=unflattened;;
+				*)backend=blob;;
+			esac
+			expect_in "$profile" "$LOGDIR/$profile.log" "of-tree: $backend:" \
+				"OF boot selects the expected backend"
+			case "$mode" in
+				high-fallback|high-blob)
+					expect_in "$profile" "$LOGDIR/$profile.log" \
+						'unflattened creation failed: .*; using index backend' \
+						"unflattened allocation failure falls back to index";;
+			esac
+			case "$mode" in
+				fallback|high-blob)
+					expect_in "$profile" "$LOGDIR/$profile.log" \
+						'index creation failed: .*; using blob backend' \
+						"index allocation failure falls back to blob";;
+			esac
+			sed -n 's/^.*boot device: //p' "$LOGDIR/$profile.log"|LC_ALL=C sort >"$LOGDIR/$profile.devices"
 		done
-		TESTS=$((TESTS+1))
-		if [ -s "$LOGDIR/$profile.devices" ]&&diff -u \
-			"$LOGDIR/of-api-smp$cpus.devices" "$LOGDIR/$profile.devices";then
-			say "  ok   OF blob fallback boots the same SMP$cpus devices"
-		else
-			echo "FAIL: OF blob fallback SMP$cpus device inventory differs"
-			FAILURES=$((FAILURES+1))
-		fi
+		for mode in unflattened blob fallback high-auto high-index high-fallback high-blob;do
+			profile="of-api-$mode-smp$cpus"
+			TESTS=$((TESTS+1))
+			if [ -s "$LOGDIR/$profile.devices" ]&&diff -u \
+				"$LOGDIR/of-api-smp$cpus.devices" "$LOGDIR/$profile.devices";then
+				say "  ok   OF $mode boots the same SMP$cpus devices"
+			else
+				echo "FAIL: OF $mode SMP$cpus device inventory differs"
+				FAILURES=$((FAILURES+1))
+			fi
+		done
 	done
 fi
 
