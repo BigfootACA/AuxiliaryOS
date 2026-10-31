@@ -23,6 +23,7 @@
 #include<kernel/core/boot-info.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include <kernel/core/boot-trace.h>
@@ -353,6 +354,7 @@ void kernel_main(void){
 
 	// init system memory and mmu
 	mm_init();
+	of_tree_init_default();
 
 	if(acpi_available()){
 		PANIC_IF(acpi_platform_create()!=0,"create ACPI platform devices failed: %s",strerr);

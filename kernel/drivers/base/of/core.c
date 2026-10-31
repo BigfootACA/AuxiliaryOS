@@ -8,16 +8,18 @@
  *
  */
 
-#include "of-private.h"
+#include "tree-private.h"
 
 int32_t of_get_address_cells(of_node*node){
-	if(unlikely(!of_node_get_fdt(node)))return -FDT_ERR_NOTFOUND;
-	return fdt_get_address_cells(of_node_get_fdt(node),node->node);
+	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
+	uint32_t id=of_tree_id(tree,node);
+	return id?tree->ops->cells(tree,id,true):-FDT_ERR_NOTFOUND;
 }
 
 int32_t of_get_size_cells(of_node*node){
-	if(unlikely(!of_node_get_fdt(node)))return -FDT_ERR_NOTFOUND;
-	return fdt_get_size_cells(of_node_get_fdt(node),node->node);
+	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
+	uint32_t id=of_tree_id(tree,node);
+	return id?tree->ops->cells(tree,id,false):-FDT_ERR_NOTFOUND;
 }
 
 char*of_get_path(of_node*node,size_t*length){
@@ -26,7 +28,7 @@ char*of_get_path(of_node*node,size_t*length){
 	if(length)*length=0;
 	if(unlikely(!of_node_get_fdt(node)))return NULL;
 	if(unlikely(!(ret=zalloc(PAGE_SIZE*2))))return NULL;
-	r=fdt_get_path(of_node_get_fdt(node),node->node,ret,PAGE_SIZE*2-1);
+	r=of_node_full_name(node,ret,PAGE_SIZE*2-1);
 	if(likely(r>=0)){
 		if(length)*length=strlen(ret);
 		return ret;
@@ -41,12 +43,28 @@ char*of_get_name(of_node*node,size_t*length){
 	const char*str;
 	if(length)*length=0;
 	if(unlikely(!of_node_get_fdt(node)))return NULL;
-	str=fdt_get_name(of_node_get_fdt(node),node->node,&len);
+	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
+	uint32_t id=of_tree_id(tree,node);
+	str=id?tree->ops->name(tree,id,&len):NULL;
 	if(unlikely(!str||len<=0))return NULL;
 	if(unlikely(!(ret=zalloc(len+1))))return NULL;
 	if(length)*length=len;
 	memcpy(ret,str,len);
 	return ret;
+}
+
+const char*of_property_string(of_node*node,const char*name,int index,int*length){
+	int remaining;
+	const char*value=of_get_property(node,name,&remaining);
+	if(length)*length=value?-FDT_ERR_NOTFOUND:remaining;
+	if(!value||index<0)return NULL;
+	while(remaining>0){
+		const char*end=memchr(value,0,(size_t)remaining);
+		if(!end){if(length)*length=-FDT_ERR_BADVALUE;return NULL;}
+		if(!index--){if(length)*length=(int)(end-value);return value;}
+		remaining-=(int)(end-value)+1;value=end+1;
+	}
+	return NULL;
 }
 
 char*of_read_string_index(of_node*node,const char*name,int id,size_t*length){
@@ -55,7 +73,7 @@ char*of_read_string_index(of_node*node,const char*name,int id,size_t*length){
 	const char*str;
 	if(length)*length=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return NULL;
-	str=fdt_stringlist_get(of_node_get_fdt(node),node->node,name,id,&len);
+	str=of_property_string(node,name,id,&len);
 	if(unlikely(!str||len<=0))return NULL;
 	if(unlikely(!(ret=zalloc(len+1))))return NULL;
 	if(length)*length=len;
@@ -66,31 +84,61 @@ char*of_read_string_index(of_node*node,const char*name,int id,size_t*length){
 int of_read_u8_index(of_node*node,const char*name,int id,uint8_t*val){
 	if(val)*val=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_getprop_u8(of_node_get_fdt(node),node->node,name,id,val);
+	int length;
+	const uint8_t*prop=of_get_property(node,name,&length);
+	if(length<0)return length;
+	if(id<0||id>=length)return -FDT_ERR_BADOFFSET;
+	if(val)*val=prop[id];
+	return 0;
 }
 
 int of_read_u16_index(of_node*node,const char*name,int id,uint16_t*val){
 	if(val)*val=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_getprop_u16(of_node_get_fdt(node),node->node,name,id,val);
+	int length;
+	const uint8_t*prop=of_get_property(node,name,&length);
+	if(length<0)return length;
+	if(length%2)return -FDT_ERR_BADVALUE;
+	if(id<0||id>=length/2)return -FDT_ERR_BADOFFSET;
+	uint16_t raw;memcpy(&raw,prop+id*2,2);
+	if(val)*val=fdt16_to_cpu(raw);
+	return 0;
 }
 
 int of_read_u32_index(of_node*node,const char*name,int id,uint32_t*val){
 	if(val)*val=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_getprop_u32(of_node_get_fdt(node),node->node,name,id,val);
+	int length;
+	const uint8_t*prop=of_get_property(node,name,&length);
+	if(length<0)return length;
+	if(length%4)return -FDT_ERR_BADVALUE;
+	if(id<0||id>=length/4)return -FDT_ERR_BADOFFSET;
+	uint32_t raw;memcpy(&raw,prop+id*4,4);
+	if(val)*val=fdt32_to_cpu(raw);
+	return 0;
 }
 
 int of_read_u64_index(of_node*node,const char*name,int id,uint64_t*val){
 	if(val)*val=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_getprop_u64(of_node_get_fdt(node),node->node,name,id,val);
+	int length;
+	const uint8_t*prop=of_get_property(node,name,&length);
+	if(length<0)return length;
+	if(length%8)return -FDT_ERR_BADVALUE;
+	if(id<0||id>=length/8)return -FDT_ERR_BADOFFSET;
+	uint64_t raw;memcpy(&raw,prop+id*8,8);
+	if(val)*val=fdt64_to_cpu(raw);
+	return 0;
 }
 
 int of_read_un_index(of_node*node,const char*name,int id,uintn_t*val){
 	if(val)*val=0;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_getprop_un(of_node_get_fdt(node),node->node,name,id,val);
+	#if BIT_LEN==64
+	return of_read_u64_index(node,name,id,(uint64_t*)val);
+	#else
+	return of_read_u32_index(node,name,id,(uint32_t*)val);
+	#endif
 }
 
 int of_read_u8(of_node*node,const char*name,uint8_t*val){
@@ -120,7 +168,7 @@ char*of_read_string(of_node*node,const char*name,size_t*length){
 int of_count_u8(of_node*node,const char*name){
 	int len;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	fdt_getprop(of_node_get_fdt(node),node->node,name,&len);
+	of_get_property(node,name,&len);
 	if(len<0)return len;
 	if(unlikely(len%sizeof(uint8_t)!=0))return -FDT_ERR_BADVALUE;
 	return len/sizeof(uint8_t);
@@ -129,7 +177,7 @@ int of_count_u8(of_node*node,const char*name){
 int of_count_u16(of_node*node,const char*name){
 	int len;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	fdt_getprop(of_node_get_fdt(node),node->node,name,&len);
+	of_get_property(node,name,&len);
 	if(len<0)return len;
 	if(unlikely(len%sizeof(uint16_t)!=0))return -FDT_ERR_BADVALUE;
 	return len/sizeof(uint16_t);
@@ -138,7 +186,7 @@ int of_count_u16(of_node*node,const char*name){
 int of_count_u32(of_node*node,const char*name){
 	int len;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	fdt_getprop(of_node_get_fdt(node),node->node,name,&len);
+	of_get_property(node,name,&len);
 	if(len<0)return len;
 	if(unlikely(len%sizeof(uint32_t)!=0))return -FDT_ERR_BADVALUE;
 	return len/sizeof(uint32_t);
@@ -147,7 +195,7 @@ int of_count_u32(of_node*node,const char*name){
 int of_count_u64(of_node*node,const char*name){
 	int len;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	fdt_getprop(of_node_get_fdt(node),node->node,name,&len);
+	of_get_property(node,name,&len);
 	if(len<0)return len;
 	if(unlikely(len%sizeof(uint64_t)!=0))return -FDT_ERR_BADVALUE;
 	return len/sizeof(uint64_t);
@@ -156,7 +204,7 @@ int of_count_u64(of_node*node,const char*name){
 int of_count_un(of_node*node,const char*name){
 	int len;
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	fdt_getprop(of_node_get_fdt(node),node->node,name,&len);
+	of_get_property(node,name,&len);
 	if(len<0)return len;
 	if(unlikely(len%sizeof(uintn_t)!=0))return -FDT_ERR_BADVALUE;
 	return len/sizeof(uintn_t);
@@ -164,31 +212,74 @@ int of_count_un(of_node*node,const char*name){
 
 int of_count_string(of_node*node,const char*name){
 	if(unlikely(!of_node_get_fdt(node)||!name))return -FDT_ERR_NOTFOUND;
-	return fdt_stringlist_count(of_node_get_fdt(node),node->node,name);
+	int length,count=0;
+	const char*value=of_get_property(node,name,&length);
+	if(!value)return length;
+	while(length>0){
+		const char*end=memchr(value,0,(size_t)length);
+		if(!end)return -FDT_ERR_BADVALUE;
+		length-=(int)(end-value)+1;value=end+1;count++;
+	}
+	return count;
+}
+
+static bool read_cells(const uint8_t*data,int cells,uint64_t*out){
+	uint64_t value=0;
+	if(cells<0||cells>2)return false;
+	for(int i=0;i<cells;i++){
+		fdt32_t word;memcpy(&word,data+i*4,4);
+		value=(value<<32)|fdt32_to_cpu(word);
+	}
+	if(out)*out=value;
+	return true;
 }
 
 bool of_get_reg(of_node*node,int index,uint64_t*base,uint64_t*size){
-	if(unlikely(!of_node_get_fdt(node)))return false;
-	return fdt_get_reg(of_node_get_fdt(node),node->node,index,base,size);
+	of_node parent;
+	int length,ac,sc;
+	if(base)*base=0;
+	if(size)*size=0;
+	if(index<0||of_get_parent(node,&parent))return false;
+	ac=of_get_address_cells(&parent);sc=of_get_size_cells(&parent);
+	if(ac<0||ac>2||sc<0||sc>2||!((ac+sc)))return false;
+	const uint8_t*data=of_get_property(node,"reg",&length);
+	int width=(ac+sc)*4;
+	if(!data||length<width||index>=length/width)return false;
+	data+=(size_t)index*width;
+	return read_cells(data,ac,base)&&read_cells(data+ac*4,sc,size);
 }
 
 bool of_get_ranges(of_node*node,int index,uint64_t*base,uint64_t*target,uint64_t*size){
-	if(unlikely(!of_node_get_fdt(node)))return false;
-	return fdt_get_ranges(of_node_get_fdt(node),node->node,index,base,target,size);
+	of_node parent;
+	int length,ac,pc,sc;
+	if(base)*base=0;
+	if(target)*target=0;
+	if(size)*size=0;
+	if(index<0)return false;
+	const uint8_t*data=of_get_property(node,"ranges",&length);
+	if(!data||length<=0||of_get_parent(node,&parent))return false;
+	ac=of_get_address_cells(node);sc=of_get_size_cells(node);
+	pc=of_get_address_cells(&parent);
+	if(ac<0||ac>2||pc<0||pc>2||sc<0||sc>2||!(ac+pc+sc))return false;
+	int width=(ac+pc+sc)*4;
+	if(!data||length<width||index>=length/width)return false;
+	data+=(size_t)index*width;
+	return read_cells(data,ac,base)&&read_cells(data+ac*4,pc,target)&&
+		read_cells(data+(ac+pc)*4,sc,size);
 }
 
-static int of_translate_bus_address(fdt tree,int bus,uint64_t*address){
+static int of_translate_bus_address(of_node*bus,uint64_t*address){
 	uint64_t child,parent,length,delta;
 	const void*ranges;
 	int index,len;
-	if(unlikely(!tree||bus<0||!address))return EINVAL;
-	ranges=fdt_getprop(tree,bus,"ranges",&len);
+	if(unlikely(!bus||!address))return EINVAL;
+	ranges=of_get_property(bus,"ranges",&len);
 	if(!ranges)return len==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
 	/* An empty ranges property is the OF representation of an identity map. */
 	if(!len)return 0;
 	if(len<0)return EINVAL;
-	for(index=0;fdt_get_ranges(
-		tree,bus,index,&child,&parent,&length
+	for(index=0;of_get_ranges(
+		bus,index,&child,&parent,&length
 	);index++){
 		if(!length||*address<child)continue;
 		delta=*address-child;
@@ -201,19 +292,18 @@ static int of_translate_bus_address(fdt tree,int bus,uint64_t*address){
 }
 
 int of_translate_address(of_node*node,uint64_t*address){
-	fdt tree;
-	int bus,parent,r;
+	of_node bus,parent;
+	int r;
 	unsigned depth;
-	if(unlikely(!node||!address||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	bus=fdt_parent_offset(tree,node->node);
-	for(depth=0;bus>=0&&depth<64U;depth++){
-		parent=fdt_parent_offset(tree,bus);
-		if(parent<0)break;
-		if((r=of_translate_bus_address(tree,bus,address))!=0)return r;
-		if(parent==bus)return ELOOP;
+	if(unlikely(!node||!address||!of_node_is_valid(node)))return EINVAL;
+	if(of_get_parent(node,&bus))return 0;
+	for(depth=0;depth<64U;depth++){
+		if(of_get_parent(&bus,&parent))break;
+		if((r=of_translate_bus_address(&bus,address))!=0)return r;
+		if(of_node_equal(&parent,&bus))return ELOOP;
 		bus=parent;
 	}
-	if(bus>=0&&depth==64U)return ELOOP;
+	if(depth==64U)return ELOOP;
 	return 0;
 }
 
@@ -227,7 +317,7 @@ int of_address_to_resource(
 	if(size)*size=0;
 	if(unlikely(!node||index<0||(tree=of_node_get_fdt(node))==NULL))
 		return EINVAL;
-	if(!fdt_get_reg(tree,node->node,index,&address,&length))return ENOENT;
+	if(!of_get_reg(node,index,&address,&length))return ENOENT;
 	if((r=of_translate_address(node,&address))!=0)return r;
 	if(base)*base=address;
 	if(size)*size=length;
@@ -236,19 +326,25 @@ int of_address_to_resource(
 
 bool of_read_bool(of_node*node,const char*name){
 	if(unlikely(!of_node_get_fdt(node)||!name))return false;
-	return fdt_getprop(of_node_get_fdt(node),node->node,name,NULL)!=NULL;
+	return of_get_property(node,name,NULL)!=NULL;
 }
 
 bool of_is_enabled(of_node*node){
 	if(unlikely(!of_node_get_fdt(node)))return false;
-	return fdt_is_enabled(of_node_get_fdt(node),node->node);
+	int length;
+	const char*status=of_property_string(node,"status",0,&length);
+	if(!status)return true;
+	return (length==2&&!strncasecmp(status,"ok",2))||
+		(length==4&&!strncasecmp(status,"okay",4));
 }
 
 bool of_is_compatible(of_node*node,const char*compatible){
 	if(unlikely(!of_node_get_fdt(node)||!compatible))return false;
-	return fdt_node_check_compatible(
-		of_node_get_fdt(node),node->node,compatible
-	)==0;
+	for(int i=0;;i++){
+		const char*value=of_property_string(node,"compatible",i,NULL);
+		if(!value)return false;
+		if(!strcmp(value,compatible))return true;
+	}
 }
 
 bool of_is_child_enabled(of_node*node,const char*child){
@@ -418,7 +514,7 @@ static int parse_phandle(
 		return phandle_parse_error(EINVAL,count_only);
 	if(unlikely(!(tree=of_node_get_fdt(node))))
 		return phandle_parse_error(ENODEV,count_only);
-	list=fdt_getprop(tree,node->node,list_name,&len);
+	list=of_get_property(node,list_name,&len);
 	if(!list)return phandle_parse_error(len<0?ENOENT:EINVAL,count_only);
 	if(len<0||len%(int)sizeof(*list))
 		return phandle_parse_error(EINVAL,count_only);
@@ -478,7 +574,10 @@ int of_parse_phandle_with_args_by_name(
 	int index;
 	if(unlikely(!node||!names_name||!name))return EINVAL;
 	if(unlikely(!(tree=of_node_get_fdt(node))))return ENODEV;
-	index=fdt_stringlist_search(tree,node->node,names_name,name);
-	if(index<0)return ENOENT;
+	for(index=0;;index++){
+		const char*value=of_property_string(node,names_name,index,NULL);
+		if(!value)return ENOENT;
+		if(!strcmp(value,name))break;
+	}
 	return of_parse_phandle_with_args(node,list_name,cells_name,index,out);
 }

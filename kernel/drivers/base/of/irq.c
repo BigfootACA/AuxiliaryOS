@@ -1,17 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "of-private.h"
+#include<kernel/core/of-tree.h>
 
 int of_irq_get_parent(of_node*node,of_node*parent){
-	fdt tree;
 	const fdt32_t*extended;
 	of_phandle_args args;
-	int candidate,current,len,r;
+	of_node candidate,current;
+	int len,r;
 	uint32_t phandle;
-	if(unlikely(!node||!parent||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	if(unlikely(fdt_check_header(tree)!=0||!fdt_get_name(tree,node->node,NULL)))
-		return EINVAL;
+	if(unlikely(!node||!parent||!of_node_is_valid(node)))return EINVAL;
 	/* An interrupts-extended entry carries its own interrupt-parent. */
-	extended=fdt_getprop(tree,node->node,"interrupts-extended",&len);
+	extended=of_get_property(node,"interrupts-extended",&len);
 	if(extended){
 		r=of_parse_phandle_with_args(
 			node,"interrupts-extended","#interrupt-cells",0,&args
@@ -21,35 +20,33 @@ int of_irq_get_parent(of_node*node,of_node*parent){
 		return 0;
 	}
 	if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-	current=node->node;
-	for(unsigned depth=0;current>=0&&depth<64;depth++){
+	current=*node;
+	for(unsigned depth=0;depth<64;depth++){
 		/*
 		 * Follow an explicit interrupt-parent when present, otherwise walk
 		 * the physical parent chain.  The first ancestor carrying
 		 * #interrupt-cells is the interrupt parent; this matters for buses
 		 * such as SPMI whose controller is also an interrupt controller.
 		 */
-		if(fdt_getprop(tree,current,"interrupt-parent",&len)){
+		if(of_get_property(&current,"interrupt-parent",&len)){
 			if(len!=(int)sizeof(fdt32_t))return EINVAL;
-			r=fdt_getprop_u32(tree,current,"interrupt-parent",0,&phandle);
+			r=of_read_u32(&current,"interrupt-parent",&phandle);
 			if(r<0||phandle==0)return EINVAL;
-			if((r=of_find_node_by_phandle(node,phandle,parent))!=0)return r;
-			candidate=parent->node;
+			if((r=of_find_node_by_phandle(node,phandle,&candidate))!=0)return r;
 		}else{
 			if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-			candidate=fdt_parent_offset(tree,current);
-			if(candidate<0)return ENOENT;
+			if(of_get_parent(&current,&candidate))return ENOENT;
 		}
-		if(fdt_getprop(tree,candidate,"#interrupt-cells",&len)){
+		if(of_get_property(&candidate,"#interrupt-cells",&len)){
 			if(len!=(int)sizeof(fdt32_t))return EINVAL;
-			*parent=(of_node){.fdt=node->fdt,.node=candidate};
+			*parent=candidate;
 			return 0;
 		}
 		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-		if(candidate==current)return ELOOP;
+		if(of_node_equal(&candidate,&current))return ELOOP;
 		current=candidate;
 	}
-	return current<0?ENOENT:ELOOP;
+	return ELOOP;
 }
 
 int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){

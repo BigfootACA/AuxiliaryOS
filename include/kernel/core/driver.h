@@ -183,6 +183,8 @@ struct device{
 	device_feature features;
 	device_status status;
 	device*parent;
+	device*id_hash_next;
+	device*of_hash_next;
 	#if defined(HAVE_list)
 	list_ext*children;
 	#else

@@ -9,6 +9,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/mm/numa.h>
 #include"numa-source-private.h"
 
@@ -29,9 +30,10 @@ static int inherited_nid(fdt tree,int node,uint32_t*nid){
 
 int numa_of_node_nid(const void*tree,int node){
 	fdt fdt_tree=(fdt)tree;
+	of_node of={.fdt=&fdt_tree,.node=node};
 	uint32_t nid=0;
 	if(!fdt_tree||node<0||fdt_check_header(fdt_tree))return NUMA_NO_NODE;
-	if(inherited_nid(fdt_tree,node,&nid)||nid>=NUMA_MAX_NODES)
+	if(of_get_numa_id(&of,&nid)||nid>=NUMA_MAX_NODES)
 		return NUMA_NO_NODE;
 	numa_node_t info;
 	if(numa_node_get((int)nid,&info)||!info.possible)return NUMA_NO_NODE;
