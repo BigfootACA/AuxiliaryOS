@@ -19,6 +19,11 @@ static void link_init(dnsd_link*link,const char*id,const char*domain,
 
 int test_dns_scope(void){
 	static dnsd d;
+	static uint8_t answer[DNSD_PACKET_MAX];
+	uint32_t ttl=0;
+	size_t length=0;
+	char source[24]="";
+	dns_question question;
 	struct test_result r={0};
 	dnsd_link*a,*b,*c;
 	memset(&d,0,sizeof(d));
@@ -44,5 +49,24 @@ int test_dns_scope(void){
 	link_init(a,"l1","other",1,100,false);
 	test_check(&r,dnsd_select_link(&d,"www.example.net")==a,
 		"break equal scopes by stable link id");
+	memset(&d,0,sizeof(d));
+	d.nlinks=1;
+	d.ndots=1;
+	d.timeout_ms=100;
+	d.attempts=1;
+	a=&d.links[0];
+	link_init(a,"l1","corp.example",1,100,false);
+	a->servers[0].family=AF_INET6;
+	a->servers[0].port=53;
+	inet_pton(AF_INET6,"2001:db8::53",a->servers[0].address);
+	memset(&question,0,sizeof(question));
+	question.id=0x1234;
+	question.type=DNS_TYPE_A;
+	question.class_=DNS_CLASS_IN;
+	strlcpy(question.name,"host.corp.example",sizeof(question.name));
+	test_check(&r,dnsd_query_packet(&d,&question,NULL,1003,answer,
+		sizeof(answer),&length,&ttl,source,sizeof(source))!=0||
+		(answer[3]&15U)!=3,
+		"forward a route domain instead of answering NXDOMAIN");
 	return (int)r.failed;
 }

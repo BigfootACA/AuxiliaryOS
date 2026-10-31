@@ -291,3 +291,177 @@ done:
 	free(answer);
 	return result;
 }
+
+static int build_query(dnsd_job*job){
+	const dnsd_server*server=&job->link.servers[job->server];
+	char error[128];
+	int r;
+	if(dnsd_forward_validate(server,error,sizeof(error)))return -EINVAL;
+	if(job->edns)
+		r=dns_wire_query_edns(job->question.name,job->question.type,
+			job->question.class_,1232,query_id(),job->query,
+			sizeof(job->query),&job->query_length);
+	else
+		r=dns_wire_query(job->question.name,job->question.type,
+			job->question.class_,query_id(),job->query,
+			sizeof(job->query),&job->query_length);
+	return r?-r:0;
+}
+
+int dnsd_forward_udp_start(dnsd_job*job,uint64_t now){
+	const dnsd_server*server;
+	int fd=-1,error;
+	if(!job||!job->have_link||job->server>=job->link.nservers)return -EINVAL;
+	server=&job->link.servers[job->server];
+	if((error=build_query(job)))return error;
+	if((error=endpoint(server,&job->link,&job->target,
+	   &job->target_length)))return -error;
+	if((fd=socket(job->target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|
+	   SOCK_NONBLOCK,0))<0)return -errno;
+	if((error=bind_device(fd,&job->link)))goto fail;
+	if(connect(fd,(struct sockaddr*)&job->target,job->target_length)<0){
+		error=errno;
+		goto fail;
+	}
+	if(sendto(fd,job->query,job->query_length,0,
+	   (struct sockaddr*)&job->target,job->target_length)<0){
+		error=errno;
+		goto fail;
+	}
+	job->fd=fd;
+	job->state=DNSD_JOB_UDP;
+	job->deadline=now+MAX(job->d->timeout_ms,100U);
+	return 0;
+fail:
+	close(fd);
+	return -error;
+}
+
+int dnsd_forward_tcp_start(dnsd_job*job,uint64_t now){
+	int fd=-1,error,connected;
+	if(!job||!job->have_link||job->server>=job->link.nservers)return -EINVAL;
+	if((error=build_query(job)))return error;
+	if((error=endpoint(&job->link.servers[job->server],&job->link,
+	   &job->target,&job->target_length)))return -error;
+	if((fd=socket(job->target.ss_family,SOCK_STREAM|SOCK_CLOEXEC|
+	   SOCK_NONBLOCK,0))<0)return -errno;
+	if((error=bind_device(fd,&job->link)))goto fail;
+	connected=connect(fd,(struct sockaddr*)&job->target,job->target_length);
+	if(connected<0&&errno!=EINPROGRESS){
+		error=errno;
+		goto fail;
+	}
+	job->fd=fd;
+	job->tcp_used=0;
+	job->reply[0]=(uint8_t)(job->query_length>>8);
+	job->reply[1]=(uint8_t)job->query_length;
+	job->state=connected?DNSD_JOB_TCP_CONNECT:DNSD_JOB_TCP_WRITE;
+	job->deadline=now+MAX(job->d->timeout_ms,100U);
+	return 0;
+fail:
+	close(fd);
+	return -error;
+}
+
+static int tcp_write(dnsd_job*job){
+	while(job->tcp_used<2+job->query_length){
+		const uint8_t*data;
+		size_t left;
+		ssize_t put;
+		if(job->tcp_used<2){
+			data=job->reply+job->tcp_used;
+			left=2-job->tcp_used;
+		}else{
+			data=job->query+job->tcp_used-2;
+			left=2+job->query_length-job->tcp_used;
+		}
+		put=write(job->fd,data,left);
+		if(put>0){job->tcp_used+=(size_t)put;continue;}
+		if(put<0&&errno==EINTR)continue;
+		if(put<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return 0;
+		return put?-(int)errno:-EPIPE;
+	}
+	job->tcp_used=0;
+	job->state=DNSD_JOB_TCP_READ_PREFIX;
+	return 0;
+}
+
+static int tcp_read(dnsd_job*job){
+	for(;;){
+		ssize_t got;
+		size_t want;
+		if(job->state==DNSD_JOB_TCP_READ_PREFIX){
+			want=2-job->tcp_used;
+			got=read(job->fd,job->reply+job->tcp_used,want);
+			if(got>0){
+				job->tcp_used+=(size_t)got;
+				if(job->tcp_used<2)continue;
+				job->tcp_length=(uint16_t)((uint16_t)job->reply[0]<<8|
+					job->reply[1]);
+				if(job->tcp_length<12||job->tcp_length>
+				   sizeof(job->reply))return -EPROTO;
+				job->tcp_used=0;
+				job->state=DNSD_JOB_TCP_READ_BODY;
+				continue;
+			}
+		}else{
+			want=job->tcp_length-job->tcp_used;
+			got=read(job->fd,job->reply+job->tcp_used,want);
+			if(got>0){
+				job->tcp_used+=(size_t)got;
+				if(job->tcp_used<job->tcp_length)continue;
+				job->reply_length=job->tcp_length;
+				return 1;
+			}
+		}
+		if(!got)return -EPIPE;
+		if(errno==EINTR)continue;
+		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
+		return -(int)errno;
+	}
+}
+
+int dnsd_forward_tcp_data(dnsd_job*job,short revents){
+	dns_question question;
+	int error;
+	(void)revents;
+	if(job->state==DNSD_JOB_TCP_CONNECT){
+		socklen_t size=sizeof(error);
+		error=0;
+		if(getsockopt(job->fd,SOL_SOCKET,SO_ERROR,&error,&size)<0)
+			return -(int)errno;
+		if(error)return -error;
+		job->state=DNSD_JOB_TCP_WRITE;
+	}
+	if(job->state==DNSD_JOB_TCP_WRITE){
+		if((error=tcp_write(job)))return error;
+		if(job->state==DNSD_JOB_TCP_WRITE)return 0;
+	}
+	if((error=tcp_read(job))<=0)return error;
+	if(dns_wire_response(job->query,job->query_length,job->reply,
+	   job->reply_length,&question))return -EPROTO;
+	return 1;
+}
+
+int dnsd_forward_udp_data(dnsd_job*job,short revents){
+	struct sockaddr_storage from;
+	socklen_t from_length=sizeof(from);
+	dns_question question;
+	ssize_t got;
+	int error;
+	(void)revents;
+	got=recvfrom(job->fd,job->reply,sizeof(job->reply),0,
+		(struct sockaddr*)&from,&from_length);
+	if(got<0){
+		if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)return 0;
+		return -(int)errno;
+	}
+	if(!same_source(&from,&job->target))return 0;
+	if((error=dns_wire_response(job->query,job->query_length,job->reply,
+	   (size_t)got,&question)))return 0;
+	if(job->edns&&((job->reply[3]&15U)==1))return 2;
+	if(job->reply[2]&0x02)return 3;
+	job->reply_length=(size_t)got;
+	job->reply[3]&=~(uint8_t)0x20;
+	return 1;
+}

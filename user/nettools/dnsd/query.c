@@ -4,6 +4,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/random.h>
+#include<unistd.h>
 #include"dnsd.h"
 
 static const char*type_name(uint16_t type){
@@ -381,4 +382,396 @@ fail:
 	cJSON_Delete(records);
 	cJSON_Delete(root);
 	return NULL;
+}
+
+#define DNSD_SOURCE_LIMIT 8U
+
+static int source_acquire(dnsd*d,int family,const uint8_t*source){
+	size_t size=family==AF_INET?4:family==AF_INET6?16:0;
+	dnsd_source_inflight*entry=NULL;
+	if(!size||!source||d->inflight>=DNSD_MAX_INFLIGHT)return EAGAIN;
+	for(size_t i=0;i<d->nsource_inflight;i++){
+		entry=&d->source_inflight[i];
+		if(entry->used&&entry->family==family&&
+		   !memcmp(entry->address,source,size))break;
+		entry=NULL;
+	}
+	if(!entry&&d->nsource_inflight<ARRAY_SIZE(d->source_inflight)){
+		entry=&d->source_inflight[d->nsource_inflight++];
+		entry->used=true;
+		entry->family=family;
+		memcpy(entry->address,source,size);
+		entry->count=0;
+	}
+	if(!entry||entry->count>=DNSD_SOURCE_LIMIT)return EAGAIN;
+	entry->count++;
+	d->inflight++;
+	return 0;
+}
+
+static void source_release(dnsd*d,int family,const uint8_t*source){
+	size_t size=family==AF_INET?4:family==AF_INET6?16:0;
+	for(size_t i=0;i<d->nsource_inflight;i++){
+		dnsd_source_inflight*entry=&d->source_inflight[i];
+		if(!entry->used||entry->family!=family||
+		   memcmp(entry->address,source,size))continue;
+		if(entry->count)entry->count--;
+		if(d->inflight)d->inflight--;
+		if(!entry->count){
+			entry->used=false;
+			if(i+1==d->nsource_inflight)d->nsource_inflight--;
+		}
+		return;
+	}
+}
+
+static void job_release(dnsd*d,dnsd_job*job){
+	if(job->has_source)source_release(d,job->source_family,
+		job->source_address);
+	else inflight_release(d,job->uid);
+}
+
+static void job_fix_flags(dnsd_job*job,uint8_t*packet,size_t length){
+	if(length<4)return;
+	write_u16(packet,job->question.id);
+	packet[2]=(uint8_t)((packet[2]&~1U)|(job->client_flags&1U));
+}
+
+static void job_close_fd(dnsd_job*job){
+	if(job->fd>=0)close(job->fd);
+	job->fd=-1;
+	job->state=DNSD_JOB_IDLE;
+}
+
+static void job_finish(dnsd*d,dnsd_job*job,int result){
+	job_close_fd(job);
+	job_release(d,job);
+	if(job->done)job->done(d,job,result,job->user);
+	job->used=false;
+}
+
+static int job_nxdomain(dnsd_job*job){
+	uint8_t query[512];
+	size_t query_length=0;
+	int r=make_query(&job->question,query,sizeof(query),&query_length);
+	if(r)return r;
+	r=dns_wire_answer(query,query_length,NULL,0,3,job->out,
+		sizeof(job->out),&job->out_length);
+	if(r)return r;
+	job_fix_flags(job,job->out,job->out_length);
+	job->ttl=0;
+	strlcpy(job->source,"local",sizeof(job->source));
+	return 0;
+}
+
+static void job_try(dnsd*d,dnsd_job*job,uint64_t now);
+
+static void job_next_candidate(dnsd*d,dnsd_job*job,uint64_t now){
+	job->candidate++;
+	job_try(d,job,now);
+}
+
+static void job_start_server(dnsd*d,dnsd_job*job,uint64_t now){
+	for(;;){
+		char error[128];
+		int r;
+		if(job->attempt>=MAX(d->attempts,1U)){
+			job_next_candidate(d,job,now);
+			return;
+		}
+		if(job->server>=job->link.nservers){
+			job->server=0;
+			job->attempt++;
+			continue;
+		}
+		if(dnsd_forward_validate(&job->link.servers[job->server],error,
+		   sizeof(error))){
+			job->server++;
+			continue;
+		}
+		r=dnsd_forward_udp_start(job,now);
+		if(r<0){
+			job->server++;
+			continue;
+		}
+		return;
+	}
+}
+
+static void job_try(dnsd*d,dnsd_job*job,uint64_t now){
+	while(job->candidate<job->ncandidates){
+		dnsd_link*link;
+		int r;
+		strlcpy(job->question.name,job->candidates[job->candidate],
+			sizeof(job->question.name));
+		r=local_answer(d,&job->question,false,job->out,sizeof(job->out),
+			&job->out_length,&job->ttl,job->source,sizeof(job->source),
+			now);
+		if(!r){
+			job_fix_flags(job,job->out,job->out_length);
+			job_finish(d,job,0);
+			return;
+		}
+		if(r!=ENOENT){
+			job_finish(d,job,r);
+			return;
+		}
+		if(job->fixed_link){
+			link=find_link(d,job->link_id);
+			if(!link){
+				job_finish(d,job,ENOENT);
+				return;
+			}
+		}else link=dnsd_select_link(d,job->question.name);
+		if(!link){
+			r=job_nxdomain(job);
+			job_finish(d,job,r);
+			return;
+		}
+		if(!dnsd_cache_lookup(d,job->question.name,job->question.type,
+		   job->question.class_,link->scope,d->generation,job->out,
+		   sizeof(job->out),&job->out_length)){
+			bool negative=false;
+			r=dns_wire_ttl(job->out,job->out_length,&negative,&job->ttl);
+			if(r&&r!=-ENODATA){
+				job_finish(d,job,r);
+				return;
+			}
+			if(r==-ENODATA)job->ttl=0;
+			job_fix_flags(job,job->out,job->out_length);
+			strlcpy(job->source,"cache",sizeof(job->source));
+			job_finish(d,job,0);
+			return;
+		}
+		job->link=*link;
+		job->have_link=true;
+		job->attempt=0;
+		job->server=0;
+		job->edns=true;
+		job_start_server(d,job,now);
+		return;
+	}
+	job_finish(d,job,ENOENT);
+}
+
+static void job_advance(dnsd*d,dnsd_job*job,uint64_t now){
+	job_close_fd(job);
+	job->server++;
+	job_start_server(d,job,now);
+}
+
+static void job_accept(dnsd*d,dnsd_job*job,uint64_t now){
+	bool negative=false;
+	int r;
+	if(job->reply_length>sizeof(job->out)){
+		job_advance(d,job,now);
+		return;
+	}
+	r=dns_wire_ttl(job->reply,job->reply_length,&negative,&job->ttl);
+	if(r&&r!=-ENODATA){
+		job_advance(d,job,now);
+		return;
+	}
+	if(r==-ENODATA)job->ttl=0;
+	memcpy(job->out,job->reply,job->reply_length);
+	job->out_length=job->reply_length;
+	job_fix_flags(job,job->out,job->out_length);
+	strlcpy(job->source,"upstream",sizeof(job->source));
+	if(job->ttl)(void)dnsd_cache_store(d,job->question.name,
+		job->question.type,job->question.class_,job->link.scope,
+		job->generation,job->out,job->out_length,now);
+	job_finish(d,job,0);
+}
+
+static int job_bytes_source(int family){
+	return family==AF_INET?4:family==AF_INET6?16:0;
+}
+
+int dnsd_query_start(dnsd*d,const dnsd_request*request,
+	void(*done)(dnsd*d,dnsd_job*,int,void*),void*user,dnsd_job**out){
+	dnsd_job*job=NULL;
+	size_t name_length,total=0;
+	bool absolute_first,trailing;
+	char absolute[DNSD_NAME_MAX];
+	int r;
+	if(out)*out=NULL;
+	if(!d||!request||!request->name||!*request->name||!done)
+		return EINVAL;
+	if(request->class_!=DNS_CLASS_IN||!request->type)return EINVAL;
+	name_length=strlen(request->name);
+	if(name_length>=sizeof(absolute))return ENAMETOOLONG;
+	trailing=request->name[name_length-1]=='.';
+	strlcpy(absolute,request->name,sizeof(absolute));
+	if(trailing)absolute[name_length-1]=0;
+	if(!absolute[0]||strlen(absolute)>253)return EINVAL;
+	if(!d->jobs&&!(d->jobs=calloc(DNSD_MAX_INFLIGHT,sizeof(*d->jobs))))
+		return ENOMEM;
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++)if(!d->jobs[i].used){
+		job=&d->jobs[i];
+		break;
+	}
+	if(!job)return EAGAIN;
+	memset(job,0,sizeof(*job));
+	job->fd=-1;
+	job->d=d;
+	job->done=done;
+	job->user=user;
+	job->uid=request->uid;
+	job->generation=d->generation;
+	job->client_flags=request->client_flags;
+	job->question.id=request->client_id?request->client_id:random_id();
+	job->question.type=request->type;
+	job->question.class_=request->class_;
+	if(request->link){
+		if(strlen(request->link)>=sizeof(job->link_id))return EINVAL;
+		strlcpy(job->link_id,request->link,sizeof(job->link_id));
+		job->fixed_link=true;
+	}
+	if(request->source){
+		int size=job_bytes_source(request->source_family);
+		if(!size)return EINVAL;
+		job->has_source=true;
+		job->source_family=request->source_family;
+		memcpy(job->source_address,request->source,(size_t)size);
+		if((r=source_acquire(d,request->source_family,
+		   request->source)))return r;
+	}else if((r=inflight_acquire(d,request->uid)))return r;
+	for(const char*at=absolute;*at;at++)
+		if(*at=='.'&&at[1])total++;
+	absolute_first=trailing||total>=(d->ndots?:1);
+	if(absolute_first)
+		strlcpy(job->candidates[job->ncandidates++],absolute,DNSD_NAME_MAX);
+	if(request->search&&!trailing){
+		dnsd_link*link=find_link(d,request->link);
+		if(link)for(size_t i=0;i<link->nsearch;i++)
+			search_add(job->candidates,ARRAY_SIZE(job->candidates),
+				&job->ncandidates,absolute,link->search[i]);
+		for(size_t i=0;i<d->nlinks;i++)
+			for(size_t j=0;j<d->links[i].nsearch;j++)
+				search_add(job->candidates,ARRAY_SIZE(job->candidates),
+					&job->ncandidates,absolute,d->links[i].search[j]);
+	}
+	if(!absolute_first)
+		strlcpy(job->candidates[job->ncandidates++],absolute,DNSD_NAME_MAX);
+	if(!job->ncandidates){
+		job_release(d,job);
+		return EINVAL;
+	}
+	job->used=true;
+	job->finish_ms=net_now_ms()+DNSD_JOB_TOTAL_MS;
+	job_try(d,job,net_now_ms());
+	if(job->used&&out)*out=job;
+	return 0;
+}
+
+int dnsd_job_fds(dnsd*d,struct pollfd*fds,size_t capacity,size_t*count){
+	size_t used=0;
+	if(!d||!fds||!count)return EINVAL;
+	if(!d->jobs){*count=0;return 0;}
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++){
+		dnsd_job*job=&d->jobs[i];
+		short events;
+		if(!job->used||job->fd<0)continue;
+		if(used>=capacity)return ENOSPC;
+		if(job->state==DNSD_JOB_TCP_CONNECT||job->state==DNSD_JOB_TCP_WRITE)
+			events=POLLOUT;
+		else events=POLLIN;
+		fds[used++]=(struct pollfd){.fd=job->fd,.events=events};
+	}
+	*count=used;
+	return 0;
+}
+
+int dnsd_job_data(dnsd*d,int fd,short revents,uint64_t now){
+	dnsd_job*job=NULL;
+	int r;
+	if(!d)return EINVAL;
+	if(!d->jobs)return 0;
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++)
+		if(d->jobs[i].used&&d->jobs[i].fd==fd){
+			job=&d->jobs[i];
+			break;
+		}
+	if(!job)return 0;
+	if(job->state==DNSD_JOB_UDP)r=dnsd_forward_udp_data(job,revents);
+	else r=dnsd_forward_tcp_data(job,revents);
+	if(!r)return 0;
+	if(r==1){
+		job_accept(d,job,now);
+		return 0;
+	}
+	if(r==2){
+		job_close_fd(job);
+		job->edns=false;
+		if(dnsd_forward_udp_start(job,now)<0)job_advance(d,job,now);
+		return 0;
+	}
+	if(r==3){
+		job_close_fd(job);
+		if(dnsd_forward_tcp_start(job,now)<0)job_advance(d,job,now);
+		return 0;
+	}
+	job_advance(d,job,now);
+	return 0;
+}
+
+int dnsd_job_poll(dnsd*d,uint64_t now){
+	if(!d)return EINVAL;
+	if(!d->jobs)return 0;
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++){
+		dnsd_job*job=&d->jobs[i];
+		if(!job->used)continue;
+		if(now>=job->finish_ms){
+			job_finish(d,job,ETIMEDOUT);
+			continue;
+		}
+		if(job->fd<0||now<job->deadline)continue;
+		job_advance(d,job,now);
+	}
+	return 0;
+}
+
+uint64_t dnsd_job_next_deadline(dnsd*d){
+	uint64_t next=UINT64_MAX;
+	if(!d||!d->jobs)return next;
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++){
+		dnsd_job*job=&d->jobs[i];
+		if(!job->used)continue;
+		if(job->finish_ms<next)next=job->finish_ms;
+		if(job->fd>=0&&job->deadline<next)next=job->deadline;
+	}
+	return next;
+}
+
+void dnsd_job_fail(dnsd*d,dnsd_job*job,int result){
+	if(!d||!job||!job->used)return;
+	job_finish(d,job,result);
+}
+
+void dnsd_job_cancel(dnsd*d,dnsd_job*job){
+	if(!d||!job||!job->used)return;
+	job_close_fd(job);
+	job_release(d,job);
+	job->used=false;
+}
+
+void dnsd_job_close_all(dnsd*d){
+	if(!d||!d->jobs)return;
+	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++)
+		if(d->jobs[i].used)dnsd_job_cancel(d,&d->jobs[i]);
+	free(d->jobs);
+	d->jobs=NULL;
+}
+
+int dnsd_job_error_answer(dnsd_job*job,uint8_t rcode,uint8_t*out,
+	size_t capacity,size_t*length){
+	uint8_t query[512];
+	size_t query_length=0;
+	int r;
+	if(!job||!out||!length)return EINVAL;
+	r=make_query(&job->question,query,sizeof(query),&query_length);
+	if(r)return r;
+	r=dns_wire_answer(query,query_length,NULL,0,rcode,out,capacity,length);
+	if(!r)job_fix_flags(job,out,*length);
+	return r;
 }

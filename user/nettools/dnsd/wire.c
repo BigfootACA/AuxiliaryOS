@@ -133,6 +133,48 @@ int dns_wire_question(const uint8_t*packet,size_t length,dns_question*question){
 	return 0;
 }
 
+int dns_wire_udp_size(const uint8_t*packet,size_t length,size_t*maximum){
+	dns_question question;
+	char owner[DNSD_NAME_MAX];
+	size_t at;
+	bool seen=false;
+	int r;
+	if(!maximum)return EINVAL;
+	if((r=dns_wire_question(packet,length,&question)))return r;
+	*maximum=512;
+	at=question.question_end;
+	for(size_t section=0;section<3;section++){
+		uint16_t count=read_u16(packet+6+section*2);
+		for(uint16_t i=0;i<count;i++){
+			uint16_t type,size,bytes;
+			size_t end;
+			if((r=dns_wire_name(packet,length,at,owner,sizeof(owner),&at)))
+				return r;
+			if(at>length||length-at<10)return EBADMSG;
+			type=read_u16(packet+at);size=read_u16(packet+at+2);
+			bytes=read_u16(packet+at+8);
+			at+=10;
+			if(bytes>length-at)return EBADMSG;
+			end=at+bytes;
+			if(type==DNS_TYPE_OPT){
+				if(section!=2||seen||owner[0])return EBADMSG;
+				seen=true;
+				*maximum=MIN(size,1232U);
+				while(at<end){
+					uint16_t option;
+					if(end-at<4)return EBADMSG;
+					option=read_u16(packet+at+2);
+					at+=4;
+					if(option>end-at)return EBADMSG;
+					at+=option;
+				}
+			}
+			at=end;
+		}
+	}
+	return at==length?0:EBADMSG;
+}
+
 static int validate_rdata(const uint8_t*packet,size_t length,uint16_t type,
 	const uint8_t*data,size_t data_length){
 	char name[DNSD_NAME_MAX];
@@ -255,16 +297,20 @@ int dns_wire_tcp_frame(const uint8_t*data,size_t length,size_t maximum,
 	return 0;
 }
 
-static int soa_minimum(const dns_rr*rr,uint32_t*minimum){
+static int soa_minimum(const uint8_t*packet,size_t length,const dns_rr*rr,
+	uint32_t*minimum){
 	char name[DNSD_NAME_MAX];
-	size_t next;
+	size_t offset,next;
 	if(!rr||rr->type!=DNS_TYPE_SOA)return EINVAL;
-	if(dns_wire_name(rr->data,rr->length,0,name,sizeof(name),&next))
+	if(rr->data<packet||(size_t)(rr->data-packet)>length)return EBADMSG;
+	offset=(size_t)(rr->data-packet);
+	if(dns_wire_name(packet,length,offset,name,sizeof(name),&next))
 		return EBADMSG;
-	if(dns_wire_name(rr->data,rr->length,next,name,sizeof(name),&next))
+	if(next>offset+rr->length||
+	   dns_wire_name(packet,length,next,name,sizeof(name),&next))
 		return EBADMSG;
-	if(next+20!=rr->length)return EBADMSG;
-	*minimum=read_u32(rr->data+next+16);
+	if(next+20!=offset+rr->length)return EBADMSG;
+	*minimum=read_u32(packet+next+16);
 	return 0;
 }
 
@@ -287,7 +333,7 @@ int dns_wire_ttl(const uint8_t*packet,size_t length,bool*negative,
 			if(records[i].ttl<best)best=records[i].ttl;
 		}else if(records[i].type==DNS_TYPE_SOA){
 			uint32_t minimum;
-			if(!soa_minimum(&records[i],&minimum)){
+			if(!soa_minimum(packet,length,&records[i],&minimum)){
 				uint32_t value=MIN(records[i].ttl,minimum);
 				if(value<soa)soa=value;
 			}
@@ -339,6 +385,28 @@ int dns_wire_limit(uint8_t*packet,size_t length,uint32_t maximum){
 	for(size_t i=0;i<count;i++)
 		if(records[i].ttl>maximum)write_u32(records[i].ttl_at,maximum);
 	free(records);
+	return 0;
+}
+
+int dns_wire_truncate(uint8_t*packet,size_t length,size_t maximum,
+	size_t*out_length){
+	size_t at=DNS_HEADER,next=0;
+	char name[DNSD_NAME_MAX];
+	uint16_t qdcount;
+	int r;
+	if(!packet||!out_length)return EINVAL;
+	if(length<DNS_HEADER)return EBADMSG;
+	qdcount=read_u16(packet+4);
+	if(qdcount!=1)return EBADMSG;
+	r=dns_wire_name(packet,length,at,name,sizeof(name),&next);
+	if(r)return r;
+	at=next;
+	if(at+4>length)return EBADMSG;
+	at+=4;
+	if(at>maximum)return ENOSPC;
+	memset(packet+6,0,6);
+	packet[2]|=0x02;
+	*out_length=at;
 	return 0;
 }
 

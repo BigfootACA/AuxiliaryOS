@@ -30,6 +30,7 @@
 #define DNSD_MAX_INFLIGHT_UID 32U
 #define DNSD_MAX_INFLIGHT_ROOT 64U
 #define DNSD_HOSTS_LIMIT 65536U
+#define DNSD_JOB_TOTAL_MS 10000U
 
 #define DNS_TYPE_A 1U
 #define DNS_TYPE_CNAME 5U
@@ -70,6 +71,8 @@ typedef struct dnsd_link{
 	size_t nsearch;
 	char domains[DNSD_MAX_DOMAINS][DNSD_NAME_MAX];
 	size_t ndomains;
+	char local_domains[DNSD_MAX_DOMAINS][DNSD_NAME_MAX];
+	size_t nlocal_domains;
 	dnsd_subnet subnets[DNSD_MAX_SUBNETS];
 	size_t nsubnets;
 	bool default_route;
@@ -104,7 +107,9 @@ typedef struct dnsd_cache_entry{
 
 typedef struct dnsd_tcp_client{
 	bool used;
+	bool closing;
 	int fd;
+	struct dnsd_job*job;
 	char link[NETD_ID_MAX];
 	uint8_t address[16];
 	int family;
@@ -121,6 +126,13 @@ typedef struct dnsd_uid_inflight{
 	uid_t uid;
 	unsigned count;
 }dnsd_uid_inflight;
+
+typedef struct dnsd_source_inflight{
+	bool used;
+	int family;
+	uint8_t address[16];
+	unsigned count;
+}dnsd_source_inflight;
 
 struct dnsd{
 	int bus;
@@ -158,6 +170,11 @@ struct dnsd{
 	unsigned inflight;
 	dnsd_uid_inflight uid_inflight[32];
 	size_t nuid_inflight;
+	dnsd_source_inflight source_inflight[32];
+	size_t nsource_inflight;
+	struct dnsd_job*jobs;
+	struct dnsd_job*udp_jobs[DNSD_MAX_INFLIGHT];
+	size_t nudp_jobs;
 	dnsd_tcp_client tcp[DNSD_MAX_LISTENERS*2];
 	size_t ntcp;
 	int state_prop,generation_prop;
@@ -174,6 +191,69 @@ typedef struct dns_question{
 	uint16_t class_;
 	size_t question_end;
 }dns_question;
+
+typedef enum dnsd_job_state{
+	DNSD_JOB_IDLE=0,
+	DNSD_JOB_UDP,
+	DNSD_JOB_TCP_CONNECT,
+	DNSD_JOB_TCP_WRITE,
+	DNSD_JOB_TCP_READ_PREFIX,
+	DNSD_JOB_TCP_READ_BODY,
+}dnsd_job_state;
+
+typedef struct dnsd_request{
+	const char*name;
+	uint16_t type;
+	uint16_t class_;
+	const char*link;
+	bool search;
+	uid_t uid;
+	uint16_t client_id;
+	uint16_t client_flags;
+	int source_family;
+	const uint8_t*source;
+}dnsd_request;
+
+typedef struct dnsd_job{
+	bool used;
+	dnsd*d;
+	void(*done)(dnsd*d,struct dnsd_job*job,int result,void*user);
+	void*user;
+	uid_t uid;
+	bool has_source;
+	int source_family;
+	uint8_t source_address[16];
+	char link_id[NETD_ID_MAX];
+	bool fixed_link;
+	char candidates[DNSD_MAX_SEARCH+1][DNSD_NAME_MAX];
+	size_t ncandidates;
+	size_t candidate;
+	dns_question question;
+	uint16_t client_flags;
+	uint64_t started_ms;
+	uint64_t generation;
+	uint8_t out[DNSD_PACKET_MAX];
+	size_t out_length;
+	uint32_t ttl;
+	char source[24];
+	dnsd_link link;
+	bool have_link;
+	unsigned attempt;
+	size_t server;
+	bool edns;
+	int fd;
+	dnsd_job_state state;
+	uint64_t deadline;
+	uint8_t query[DNSD_PACKET_MAX];
+	size_t query_length;
+	uint8_t reply[DNSD_PACKET_MAX];
+	size_t reply_length;
+	uint64_t finish_ms;
+	struct sockaddr_storage target;
+	socklen_t target_length;
+	size_t tcp_used;
+	uint16_t tcp_length;
+}dnsd_job;
 
 typedef struct dns_rr{
 	char owner[DNSD_NAME_MAX];
@@ -203,6 +283,7 @@ extern int dns_wire_encode_name(const char*name,uint8_t*out,size_t capacity,
 	size_t*length);
 extern int dns_wire_question(const uint8_t*packet,size_t length,
 	dns_question*question);
+extern int dns_wire_udp_size(const uint8_t*packet,size_t length,size_t*maximum);
 extern int dns_wire_response(const uint8_t*query,size_t query_length,
 	const uint8_t*response,size_t length,dns_question*question);
 extern int dns_wire_records(const uint8_t*packet,size_t length,dns_rr*records,
@@ -213,6 +294,8 @@ extern int dns_wire_tcp_frame(const uint8_t*data,size_t length,size_t maximum,
 	size_t*frame);
 extern int dns_wire_age(uint8_t*packet,size_t length,uint64_t elapsed_ms);
 extern int dns_wire_limit(uint8_t*packet,size_t length,uint32_t maximum);
+extern int dns_wire_truncate(uint8_t*packet,size_t length,size_t maximum,
+	size_t*out_length);
 extern int dns_wire_query(const char*name,uint16_t type,uint16_t class_,
 	uint16_t id,uint8_t*out,size_t capacity,size_t*length);
 extern int dns_wire_query_edns(const char*name,uint16_t type,uint16_t class_,
@@ -235,6 +318,8 @@ extern int dnsd_forward(dnsd*d,const dnsd_link*link,const char*name,
 	uint16_t type,uint16_t class_,uint8_t*out,size_t capacity,
 	size_t*length,uint32_t*ttl,uint64_t now);
 extern dnsd_link*dnsd_select_link(dnsd*d,const char*name);
+extern bool dnsd_domain_match(const char*name,const char*domain,
+	size_t*score);
 extern int dnsd_query(dnsd*d,const char*name,uint16_t type,uint16_t class_,
 	const char*link,bool search,uid_t uid,uint8_t*out,size_t capacity,
 	size_t*length,uint32_t*ttl,char*source,size_t source_size,
@@ -242,6 +327,23 @@ extern int dnsd_query(dnsd*d,const char*name,uint16_t type,uint16_t class_,
 extern int dnsd_query_packet(dnsd*d,const dns_question*question,
 	const char*link,uid_t uid,uint8_t*out,size_t capacity,size_t*length,
 	uint32_t*ttl,char*source,size_t source_size);
+extern int dnsd_query_start(dnsd*d,const dnsd_request*request,
+	void(*done)(dnsd*d,dnsd_job*job,int result,void*user),void*user,
+	dnsd_job**out);
+extern int dnsd_job_fds(dnsd*d,struct pollfd*fds,size_t capacity,
+	size_t*count);
+extern int dnsd_job_data(dnsd*d,int fd,short revents,uint64_t now);
+extern int dnsd_job_poll(dnsd*d,uint64_t now);
+extern uint64_t dnsd_job_next_deadline(dnsd*d);
+extern void dnsd_job_cancel(dnsd*d,dnsd_job*job);
+extern void dnsd_job_fail(dnsd*d,dnsd_job*job,int result);
+extern void dnsd_job_close_all(dnsd*d);
+extern int dnsd_job_error_answer(dnsd_job*job,uint8_t rcode,uint8_t*out,
+	size_t capacity,size_t*length);
+extern int dnsd_forward_udp_start(dnsd_job*job,uint64_t now);
+extern int dnsd_forward_tcp_start(dnsd_job*job,uint64_t now);
+extern int dnsd_forward_udp_data(dnsd_job*job,short revents);
+extern int dnsd_forward_tcp_data(dnsd_job*job,short revents);
 
 extern int dnsd_local_lookup(dnsd*d,const char*name,uint16_t type,
 	dns_local_record*records,size_t capacity,size_t*count,bool*zone,

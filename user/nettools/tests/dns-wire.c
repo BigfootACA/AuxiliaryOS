@@ -5,6 +5,10 @@
 #include"../dnsd/dnsd.h"
 #include"tests.h"
 
+static uint16_t read_u16(const uint8_t*p){
+	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
+}
+
 static int test_name_limits(void){
 	char label[65],name[300];
 	uint8_t out[512];
@@ -128,6 +132,35 @@ static int test_tcp_bounds(void){
 	return (int)r.failed;
 }
 
+static int test_negative_soa(void){
+	static const char qname[]="a.test";
+	uint8_t packet[128];
+	uint32_t ttl=0;
+	bool negative=false;
+	size_t at=12;
+	struct test_result r={0};
+	memset(packet,0,sizeof(packet));
+	packet[2]=0x81;packet[3]=0x83;
+	packet[5]=1;packet[7]=1;
+	packet[at++]=(uint8_t)(sizeof(qname)-1);
+	memcpy(packet+at,qname,sizeof(qname)-1);at+=sizeof(qname)-1;
+	packet[at++]=0;
+	packet[at++]=0;packet[at++]=6;
+	packet[at++]=0;packet[at++]=1;
+	packet[at++]=0xc0;packet[at++]=0x0c;
+	packet[at++]=0;packet[at++]=6;
+	packet[at++]=0;packet[at++]=1;
+	packet[at++]=0;packet[at++]=0;packet[at++]=0;packet[at++]=60;
+	packet[at++]=0;packet[at++]=24;
+	packet[at++]=0xc0;packet[at++]=0x0c;
+	packet[at++]=0xc0;packet[at++]=0x0c;
+	memset(packet+at,0,20);at+=20;
+	packet[at-4]=0;packet[at-3]=0;packet[at-2]=0;packet[at-1]=30;
+	test_check(&r,dns_wire_ttl(packet,at,&negative,&ttl)==0&&negative&&
+		ttl==30,"read a negative TTL through a compressed SOA");
+	return (int)r.failed;
+}
+
 static int test_answer_parse(void){
 	uint8_t query[512],answer[1024];
 	dns_local_record record;
@@ -167,7 +200,28 @@ static int test_answer_parse(void){
 	return (int)r.failed;
 }
 
+static int test_truncate(void){
+	uint8_t packet[1024];
+	size_t length=0,out_length=0x1234;
+	struct test_result r={0};
+	memset(packet,0,sizeof(packet));
+	test_check(&r,dns_wire_query("large.test",DNS_TYPE_A,DNS_CLASS_IN,
+		0x4321,packet,sizeof(packet),&length)==0&&length<512,
+		"build a DNS response question");
+	for(size_t at=length;at<600;at++)packet[at]=at&0xff;
+	length=600;
+	packet[2]=0x81;packet[3]=0x80;packet[5]=1;
+	packet[6]=0;packet[7]=1;
+	test_check(&r,dns_wire_truncate(packet,length,512,&out_length)==0&&
+		out_length==28&&(packet[2]&2)&&
+		read_u16(packet+4)==1&&read_u16(packet+6)==0&&
+		read_u16(packet+8)==0&&read_u16(packet+10)==0,
+		"truncate an oversized response to its question with TC");
+	return (int)r.failed;
+}
+
 int test_dns_wire(void){
 	return test_name_limits()+test_pointer_loop()+test_tcp_bounds()+
-		test_answer_parse()+test_record_bounds();
+		test_answer_parse()+test_record_bounds()+test_negative_soa()+
+		test_truncate();
 }

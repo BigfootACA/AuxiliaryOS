@@ -35,7 +35,7 @@ static __attribute__((noinline)) int reply(ipcbus_call*call,
 	return r<0?-errno:r;
 }
 
-static int error(ipcbus_call*call,int code,const char*message){
+static int error_call(ipcbus_call*call,int code,const char*message){
 	const char*name="org.auxiliary.Network.Error.Failed";
 	if(code==EINVAL)name="org.auxiliary.Network.Error.InvalidArgument";
 	else if(code==ENOENT)name="org.auxiliary.Network.Error.NotFound";
@@ -44,6 +44,10 @@ static int error(ipcbus_call*call,int code,const char*message){
 	else if(code==ETIMEDOUT)name="org.auxiliary.Network.Error.Timeout";
 	else if(code==EOPNOTSUPP)name="org.auxiliary.Network.Error.NotSupported";
 	return ipcbus_reply_error(call,-code,name,message);
+}
+
+static int error(ipcbus_call*call,int code,const char*message){
+	return error_call(call,code,message);
 }
 
 int dnsd_publish(dnsd*d,const char*kind,const char*message){
@@ -277,6 +281,9 @@ static int parse_link(ipcbus_view value,dnsd_link*link,uint64_t generation,
 	   DNSD_MAX_SEARCH,&link->nsearch,message,size)))return r;
 	if((r=parse_strings(ipcbus_view_get(value,"route_domains"),link->domains,
 	   DNSD_MAX_DOMAINS,&link->ndomains,message,size)))return r;
+	if((r=parse_strings(ipcbus_view_get(value,"local_zones"),
+	   link->local_domains,DNSD_MAX_DOMAINS,&link->nlocal_domains,
+	   message,size)))return r;
 	subnets=ipcbus_view_get(value,"subnets");
 	if(ipcbus_view_count(subnets)>DNSD_MAX_SUBNETS){
 		snprintf(message,size,"too many DNS listener subnets");
@@ -416,39 +423,97 @@ static uint16_t type_value(const char*text){
 	return 0;
 }
 
+typedef struct bus_query{
+	ipcbus_call*call;
+	bool resolve;
+	char name[DNSD_NAME_MAX];
+	uint16_t type;
+}bus_query;
+
+static void bus_query_done(dnsd*d,dnsd_job*job,int result,void*data){
+	bus_query*q=data;
+	if(result){
+		error_call(q->call,result,"DNS query failed");
+		goto done;
+	}
+	if(q->resolve){
+		cJSON*answer=dnsd_resolve_json(d,q->name,q->type,job->out,
+			job->out_length,job->source,net_now_ms());
+		if(!answer){
+			error_call(q->call,ENOMEM,"encode DNS answer");
+			goto done;
+		}
+		(void)reply(q->call,answer);
+		cJSON_Delete(answer);
+	}else{
+		char canonical[DNSD_NAME_MAX];
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"rcode");
+		ipcbus_write_int(&w,job->out[3]&15U);
+		ipcbus_write_key(&w,"packet");
+		ipcbus_write_blob(&w,job->out,job->out_length);
+		ipcbus_write_key(&w,"source");
+		ipcbus_write_string(&w,job->source);
+		ipcbus_write_key(&w,"config_generation");
+		ipcbus_write_int(&w,(int64_t)d->generation);
+		if(!dnsd_canonical(job->out,job->out_length,canonical,
+		   sizeof(canonical))){
+			ipcbus_write_key(&w,"canonical");
+			ipcbus_write_string(&w,canonical);
+		}
+		ipcbus_write_map_end(&w);
+		(void)ipcbus_reply_writer(q->call,0,&w);
+		ipcbus_writer_fini(&w);
+	}
+done:
+	free(q);
+}
+
+static int32_t start_query(dnsd*d,ipcbus_call*call,bus_query*q,
+	const dnsd_request*request){
+	int r;
+	q->call=ipcbus_defer(call);
+	if(!q->call){
+		free(q);
+		return error(call,ENOMEM,"DNS query");
+	}
+	r=dnsd_query_start(d,request,bus_query_done,q,NULL);
+	if(r){
+		error_call(q->call,r,"DNS query failed");
+		free(q);
+	}
+	return 0;
+}
+
 static int32_t resolve_method(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data){
 	dnsd*d=data;
 	const char*name=view_string(msg->value,"name");
-	const char*type_text=view_string(msg->value,"type");
 	const char*link=view_string(msg->value,"link");
-	uint8_t*packet;
-	size_t length=0;
-	uint32_t ttl=0;
-	char source[24];
 	bool search=true;
 	int64_t class_=DNS_CLASS_IN;
 	uint16_t type;
-	int r;
+	bus_query*q;
+	dnsd_request request;
 	(void)bus;
-	if(!name||strlen(name)>253||!(type=type_value(type_text)))
+	if(!name||strlen(name)>253||!(type=type_value(
+	   view_string(msg->value,"type"))))
 		return error(call,EINVAL,"invalid resolve request");
-	if(!(packet=malloc(DNSD_PACKET_MAX)))return error(call,ENOMEM,"DNS query");
 	(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"search"),&search);
 	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"class"),&class_);
 	if(class_!=DNS_CLASS_IN)return error(call,EINVAL,"invalid DNS class");
-	r=dnsd_query(d,name,type,(uint16_t)class_,link,search,msg->uid,packet,
-		DNSD_PACKET_MAX,&length,&ttl,source,sizeof(source),d->generation);
-	if(r){free(packet);return error(call,r,"DNS query failed");}
-	{
-		cJSON*answer=dnsd_resolve_json(d,name,type,packet,length,source,
-			net_now_ms());
-		if(!answer){free(packet);return error(call,ENOMEM,"encode DNS answer");}
-		r=reply(call,answer);
-		cJSON_Delete(answer);
-	}
-	free(packet);
-	return r;
+	if(link&&msg->uid!=0)return error(call,EACCES,"DNS link requires root");
+	if(strlen(name)>=DNSD_NAME_MAX)return error(call,ENAMETOOLONG,
+		"DNS name is too long");
+	if(!(q=calloc(1,sizeof(*q))))return error(call,ENOMEM,"DNS query");
+	q->resolve=true;
+	q->type=type;
+	strlcpy(q->name,name,sizeof(q->name));
+	request=(dnsd_request){.name=q->name,.type=type,.class_=DNS_CLASS_IN,
+		.link=link,.search=search,.uid=msg->uid,.client_flags=0x0100};
+	return start_query(d,call,q,&request);
 }
 
 static int32_t query_method(int bus,ipcbus_call*call,
@@ -456,47 +521,27 @@ static int32_t query_method(int bus,ipcbus_call*call,
 	dnsd*d=data;
 	const char*name=view_string(msg->value,"name");
 	const char*link=view_string(msg->value,"link");
-	uint8_t*packet;
-	size_t length=0;
-	uint32_t ttl=0;
-	char source[24],canonical[DNSD_NAME_MAX];
 	int64_t type,class_=DNS_CLASS_IN;
 	bool search=false;
-	int r;
+	bus_query*q;
+	dnsd_request request;
 	(void)bus;
 	if(!name||strlen(name)>253||
 	   !ipcbus_view_int(ipcbus_view_get(msg->value,"type"),&type)||
 	   type<=0||type>65535)return error(call,EINVAL,"invalid DNS query");
 	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"class"),&class_);
-	if(class_<=0||class_>65535)return error(call,EINVAL,"invalid DNS class");
+	if(class_!=DNS_CLASS_IN)return error(call,EINVAL,"invalid DNS class");
 	(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"search"),&search);
-	if(!(packet=malloc(DNSD_PACKET_MAX)))return error(call,ENOMEM,"DNS query");
-	r=dnsd_query(d,name,(uint16_t)type,(uint16_t)class_,link,search,msg->uid,
-		packet,DNSD_PACKET_MAX,&length,&ttl,source,sizeof(source),
-		d->generation);
-	if(r){free(packet);return error(call,r,"DNS query failed");}
-	{
-		ipcbus_writer w;
-		ipcbus_writer_init(&w,NULL,0);
-		ipcbus_write_map_begin(&w);
-		ipcbus_write_key(&w,"rcode");
-		ipcbus_write_int(&w,packet[3]&15U);
-		ipcbus_write_key(&w,"packet");
-		ipcbus_write_blob(&w,packet,length);
-		ipcbus_write_key(&w,"source");
-		ipcbus_write_string(&w,source);
-		ipcbus_write_key(&w,"config_generation");
-		ipcbus_write_int(&w,(int64_t)d->generation);
-		if(!dnsd_canonical(packet,length,canonical,sizeof(canonical))){
-			ipcbus_write_key(&w,"canonical");
-			ipcbus_write_string(&w,canonical);
-		}
-		ipcbus_write_map_end(&w);
-		r=ipcbus_reply_writer(call,0,&w);
-		ipcbus_writer_fini(&w);
-	}
-	free(packet);
-	return r<0?-errno:r;
+	if(link&&msg->uid!=0)return error(call,EACCES,"DNS link requires root");
+	if(strlen(name)>=DNSD_NAME_MAX)return error(call,ENAMETOOLONG,
+		"DNS name is too long");
+	if(!(q=calloc(1,sizeof(*q))))return error(call,ENOMEM,"DNS query");
+	q->type=(uint16_t)type;
+	strlcpy(q->name,name,sizeof(q->name));
+	request=(dnsd_request){.name=q->name,.type=(uint16_t)type,
+		.class_=DNS_CLASS_IN,.link=link,.search=search,.uid=msg->uid,
+		.client_flags=0x0100};
+	return start_query(d,call,q,&request);
 }
 
 static int32_t get_config_method(int bus,ipcbus_call*call,
@@ -689,32 +734,46 @@ int dnsd_main(int argc,char**argv){
 	if((result=dnsd_hosts_load(d,"/etc/hosts")))goto done;
 	if((result=dnsd_listener_inherit(d)))goto done;
 	if((result=startup_ready()))goto done;
-	if(!(fds=calloc(DNSD_MAX_LISTENERS*4+1,sizeof(*fds)))){result=ENOMEM;goto done;}
+	if(!(fds=calloc(DNSD_MAX_INFLIGHT+DNSD_MAX_LISTENERS*4+1,
+	   sizeof(*fds)))){result=ENOMEM;goto done;}
 	running=d;
 	signal(SIGTERM,signal_stop);signal(SIGINT,signal_stop);
 	signal(SIGPIPE,SIG_IGN);
 	while(!d->stop){
-		size_t count=1,extra=0;
+		size_t count=1,extra=0,jobs=0,capacity=DNSD_MAX_INFLIGHT+
+			DNSD_MAX_LISTENERS*4;
 		uint64_t now=net_now_ms();
 		int timeout=1000;
+		uint64_t next=dnsd_job_next_deadline(d);
+		if(next!=UINT64_MAX)timeout=next<=now?0:
+			(int)MIN(next-now,(uint64_t)timeout);
 		fds[0]=(struct pollfd){.fd=d->bus,.events=POLLIN};
 		if((result=dnsd_listener_fds(d,fds+1,DNSD_MAX_LISTENERS*4,&extra)))
 			goto done;
 		count+=extra;
-		(void)dnsd_listener_poll(d,now);
+		if((result=dnsd_job_fds(d,fds+count,capacity-extra,&jobs)))
+			goto done;
+		count+=jobs;
 		if(poll(fds,count,timeout)<0&&errno!=EINTR){result=errno;goto done;}
 		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR){
 			result=errno;
 			goto done;
 		}
-		for(size_t i=1;i<count;i++)if(fds[i].revents){
+		for(size_t i=1;i<1+extra;i++)if(fds[i].revents){
 			(void)dnsd_listener_data(d,fds[i].fd,fds[i].revents,
 				net_now_ms());
 		}
+		for(size_t i=1+extra;i<count;i++)if(fds[i].revents)
+			(void)dnsd_job_data(d,fds[i].fd,fds[i].revents,
+				net_now_ms());
+		now=net_now_ms();
+		(void)dnsd_job_poll(d,now);
+		(void)dnsd_listener_poll(d,now);
 	}
 	result=0;
 done:
 	dnsd_listener_close(d);
+	dnsd_job_close_all(d);
 	free(fds);
 	if(d->bus>=0)ipcbus_destroy(d->bus);
 	free(d);

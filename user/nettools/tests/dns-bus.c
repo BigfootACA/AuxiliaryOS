@@ -1,8 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
 #include<errno.h>
+#include<stdlib.h>
+#include<net/if.h>
+#include<poll.h>
+#include<sys/ioctl.h>
+#include<unistd.h>
 #include<cJSON.h>
 #include"../dnsd/dnsd.h"
+#include"../netd/netd.h"
 #include"tests.h"
 
 static cJSON*record(const char*name,const char*type,const char*key,
@@ -20,6 +26,481 @@ static cJSON*record(const char*name,const char*type,const char*key,
 	cJSON_AddItemToObject(item,"data",data);
 	if(until)cJSON_AddNumberToObject(item,"valid_until_ms",(double)until);
 	return item;
+}
+
+static void query_done(dnsd*d,dnsd_job*job,int result,void*data){
+	int*answer=data;
+	(void)d;(void)job;
+	*answer=result;
+}
+
+static int test_lease_copy(void){
+	static uint8_t buffer[8192];
+	static const size_t too_large=256U*1024U+1U;
+	ipcbus_writer w;
+	const void*data;
+	size_t length=0;
+	void*large=calloc(1,too_large);
+	cJSON*json=NULL;
+	struct test_result tests={0};
+	ipcbus_writer_init(&w,buffer,sizeof(buffer));
+	ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_string(&w,"192.0.2.30");
+	ipcbus_write_key(&w,"hostname");ipcbus_write_string(&w,"host");
+	ipcbus_write_key(&w,"state");ipcbus_write_string(&w,"bound");
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	test_check(&tests,ipcbus_writer_finish(&w,&data,&length)==0&&
+		(json=netd_dns_bus_json(data,length))&&cJSON_IsArray(json)&&
+		cJSON_GetArraySize(json)==1,"parse a copied dhcpd lease value");
+	cJSON_Delete(json);
+	test_check(&tests,large&&!netd_dns_bus_json(large,too_large),
+		"refuse dhcpd shared memory past the lease bound");
+	free(large);
+	return (int)tests.failed;
+}
+
+
+static int bind_ipv4(const char*address,uint16_t port,int type,uint16_t*port_out){
+	int fd=socket(AF_INET,type|SOCK_CLOEXEC|SOCK_NONBLOCK,0),one=1;
+	struct sockaddr_in local={.sin_family=AF_INET,.sin_port=htons(port)};
+	socklen_t length=sizeof(local);
+	if(fd<0)return -1;
+	(void)one;
+	if(inet_pton(AF_INET,address,&local.sin_addr)!=1||
+	   bind(fd,(struct sockaddr*)&local,sizeof(local))<0||
+	   (type==SOCK_STREAM&&listen(fd,4)<0)||
+	   getsockname(fd,(struct sockaddr*)&local,&length)<0){
+		close(fd);
+		return -1;
+	}
+	if(port_out)*port_out=ntohs(local.sin_port);
+	return fd;
+}
+
+static int loopback_alias(const char*address,bool add){
+	struct ifreq ifr;
+	struct sockaddr_in*local=(struct sockaddr_in*)&ifr.ifr_addr;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0),r;
+	if(fd<0)return errno;
+	memset(&ifr,0,sizeof(ifr));
+	strlcpy(ifr.ifr_name,"lo:0",sizeof(ifr.ifr_name));
+	local->sin_family=AF_INET;
+	if(inet_pton(AF_INET,address,&local->sin_addr)!=1){
+		close(fd);
+		return EINVAL;
+	}
+	r=ioctl(fd,add?SIOCSIFADDR:SIOCDIFADDR,&ifr);
+	r=r<0?errno:0;
+	close(fd);
+	return r;
+}
+
+static void dnsd_listener_test_init(dnsd*d,uint16_t listener_port,int type,
+	const char*upstream,uint16_t upstream_port){
+	dnsd_listener*l;
+	memset(d,0,sizeof(*d));
+	d->local=cJSON_CreateArray();
+	d->hosts=cJSON_CreateArray();
+	d->nlinks=1;
+	strlcpy(d->links[0].id,"l1",sizeof(d->links[0].id));
+	d->links[0].servers[0].family=AF_INET;
+	d->links[0].servers[0].port=upstream_port;
+	inet_pton(AF_INET,upstream,d->links[0].servers[0].address);
+	strlcpy(d->links[0].servers[0].text,upstream,
+		sizeof(d->links[0].servers[0].text));
+	d->links[0].nservers=1;
+	d->links[0].subnets[0].prefix=8;
+	d->links[0].subnets[0].network=0x7f000000U;
+	d->links[0].subnets[0].broadcast=0x7fffffffU;
+	d->links[0].nsubnets=1;
+	d->links[0].default_route=true;
+	d->links[0].scope=1;
+	d->timeout_ms=500;
+	d->attempts=1;
+	l=&d->listeners[0];
+	l->family=AF_INET;
+	l->port=listener_port;
+	inet_pton(AF_INET,"127.0.0.1",l->address);
+	strlcpy(l->text,"127.0.0.1",sizeof(l->text));
+	strlcpy(l->link,"l1",sizeof(l->link));
+	l->udp=l->tcp=-1;
+	if(type==SOCK_DGRAM)l->udp=bind_ipv4("127.0.0.1",listener_port,
+		SOCK_DGRAM,&l->port);
+	else l->tcp=bind_ipv4("127.0.0.1",listener_port,SOCK_STREAM,&l->port);
+	d->nlisteners=1;
+}
+
+static __attribute__((noinline)) int test_forwarded_answer(void){
+	static const char upstream_address[]="203.0.113.1";
+	static dnsd d;
+	struct sockaddr_in upstream_addr,from;
+	socklen_t from_length=sizeof(from);
+	struct pollfd fds[8];
+	uint8_t query[512],answer[512];
+	size_t query_length=0,answer_length=0,count=0;
+	int upstream,client,listener,r=1,error;
+	bool replied=false;
+	struct test_result tests={0};
+	error=loopback_alias(upstream_address,true);
+	test_check(&tests,!error,"give the forwarding test a non-loopback upstream");
+	if(error)return 1;
+	upstream=bind_ipv4(upstream_address,0,SOCK_DGRAM,NULL);
+	if(upstream<0)goto join;
+	{
+		socklen_t length=sizeof(upstream_addr);
+		(void)getsockname(upstream,(struct sockaddr*)&upstream_addr,&length);
+	}
+	dnsd_listener_test_init(&d,0,SOCK_DGRAM,upstream_address,
+		ntohs(upstream_addr.sin_port));
+	listener=d.listeners[0].udp;
+	client=bind_ipv4("127.0.0.1",0,SOCK_DGRAM,NULL);
+	if(listener<0||client<0||dns_wire_query("forwarded.test",DNS_TYPE_A,
+	   DNS_CLASS_IN,0x1234,query,sizeof(query),&query_length)){
+		r=1;
+		goto done;
+	}
+	query[2]&=~(uint8_t)0x01;
+	if(sendto(client,query,query_length,0,
+	   (struct sockaddr*)&(struct sockaddr_in){.sin_family=AF_INET,
+	   .sin_port=htons(d.listeners[0].port),.sin_addr={htonl(INADDR_LOOPBACK)}},
+	   sizeof(struct sockaddr_in))<(ssize_t)query_length)goto done;
+	for(uint64_t end=net_now_ms()+3000;net_now_ms()<end&&r;){
+		size_t used=0,jobs=0;
+		fds[used++]=(struct pollfd){.fd=client,.events=POLLIN};
+		fds[used++]=(struct pollfd){.fd=upstream,.events=POLLIN};
+		fds[used++]=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(dnsd_job_fds(&d,fds+used,ARRAY_SIZE(fds)-used,&jobs))goto done;
+		used+=jobs;
+		if(poll(fds,used,20)<0){
+			if(errno==EINTR)continue;
+			goto done;
+		}
+		if(fds[1].revents&POLLIN&&!replied){
+			cJSON data;
+			dns_local_record record;
+			ssize_t got=recvfrom(upstream,answer,sizeof(answer),0,
+				(struct sockaddr*)&from,&from_length);
+			memset(&data,0,sizeof(data));
+			data.type=cJSON_Object;
+			cJSON_AddStringToObject(&data,"address","192.0.2.7");
+			record=(dns_local_record){.name="forwarded.test",
+				.type=DNS_TYPE_A,.class_=DNS_CLASS_IN,.ttl=60,
+				.data=&data,.source="static"};
+			if(got<0||dns_wire_answer(answer,(size_t)got,&record,1,0,
+			   answer,sizeof(answer),&answer_length)||
+			   sendto(upstream,answer,answer_length,0,
+			    (struct sockaddr*)&from,from_length)<0)goto done;
+			replied=true;
+		}
+		if(fds[2].revents&POLLIN)
+			(void)dnsd_listener_data(&d,listener,POLLIN,net_now_ms());
+		for(size_t i=3;i<used;i++)
+			if(fds[i].revents)
+				(void)dnsd_job_data(&d,fds[i].fd,fds[i].revents,
+					net_now_ms());
+		if(fds[0].revents&POLLIN){
+			ssize_t got=recv(client,answer,sizeof(answer),0);
+			if(got>=12){
+				r=(answer[0]!=(uint8_t)(0x1234>>8)||
+				   answer[1]!=(uint8_t)0x1234||
+				   (answer[2]&1U))?1:0;
+				count=(size_t)got;
+			}
+		}
+		(void)dnsd_job_poll(&d,net_now_ms());
+		(void)dnsd_listener_poll(&d,net_now_ms());
+	}
+	test_check(&tests,r==0&&replied&&count>=12,
+		"restore the client's ID and RD flag on a forwarded UDP answer");
+	r=0;
+done:
+	if(listener>=0){close(listener);d.listeners[0].udp=-1;}
+	if(client>=0)close(client);
+	if(upstream>=0)close(upstream);
+	dnsd_job_close_all(&d);
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+join:
+	(void)loopback_alias(upstream_address,false);
+	return (int)tests.failed;
+}
+
+static __attribute__((noinline)) int test_spoofed_answers(void){
+	static dnsd d;
+	static const char address[]="203.0.113.1";
+	struct test_result tests={0};
+	int error=loopback_alias(address,true);
+	test_check(&tests,!error,"M1: create the spoofed-answer upstream");
+	if(error)return 1;
+	for(unsigned kind=0;kind<3;kind++){
+		struct sockaddr_in upstream_address,from,peer;
+		socklen_t size=sizeof(upstream_address),from_size=sizeof(from);
+		socklen_t peer_size=sizeof(peer);
+		uint8_t query[512],answer[512],bad[512];
+		size_t length=0;
+		dnsd_job*job=NULL;
+		struct pollfd ready;
+		int result=0x55,upstream=-1,spoof=-1,fd=-1;
+		uint64_t deadline=0;
+		ssize_t got;
+		upstream=bind_ipv4(address,0,SOCK_DGRAM,NULL);
+		spoof=bind_ipv4(address,0,SOCK_DGRAM,NULL);
+		test_check(&tests,upstream>=0&&spoof>=0,"M1: bind reply sources");
+		if(upstream<0||spoof<0)goto release;
+		if(getsockname(upstream,(struct sockaddr*)&upstream_address,&size))
+			goto release;
+		dnsd_listener_test_init(&d,0,SOCK_DGRAM,address,
+			ntohs(upstream_address.sin_port));
+		test_check(&tests,!dnsd_query_start(&d,&(dnsd_request){
+			.name="spoof.test",.type=DNS_TYPE_A,.class_=DNS_CLASS_IN,
+			.uid=0},query_done,&result,&job)&&job,
+			"M1: start an isolated upstream attempt");
+		if(!job)goto close_jobs;
+		fd=job->fd;deadline=job->deadline;
+		if(!kind)test_check(&tests,
+			!getpeername(fd,(struct sockaddr*)&peer,&peer_size)&&
+			peer.sin_port==upstream_address.sin_port&&
+			peer.sin_addr.s_addr==upstream_address.sin_addr.s_addr,
+			"M1: connect the upstream UDP peer for kernel filtering");
+		ready=(struct pollfd){.fd=upstream,.events=POLLIN};
+		if(poll(&ready,1,200)!=1)goto close_jobs;
+		got=recvfrom(upstream,query,sizeof(query),0,
+			(struct sockaddr*)&from,&from_size);
+		if(got<0||dns_wire_answer(query,(size_t)got,NULL,0,0,
+		   answer,sizeof(answer),&length))goto close_jobs;
+		memcpy(bad,answer,length);
+		if(kind==1)bad[1]^=1;
+		if(kind==2)bad[13]^=1;
+		if(sendto(kind?upstream:spoof,bad,length,0,
+		   (struct sockaddr*)&from,from_size)<0)goto close_jobs;
+		ready=(struct pollfd){.fd=fd,.events=POLLIN};
+		(void)poll(&ready,1,30);
+		(void)dnsd_job_data(&d,fd,ready.revents,net_now_ms());
+		test_check(&tests,job->used&&job->fd==fd&&job->server==0&&
+			job->deadline==deadline&&result==0x55,
+			kind==0?"M1: wrong source leaves the attempt and deadline intact":
+			kind==1?"M1: wrong ID leaves the attempt and deadline intact":
+			"M1: wrong question leaves the attempt and deadline intact");
+		if(job->used){
+			(void)sendto(upstream,answer,length,0,
+				(struct sockaddr*)&from,from_size);
+			ready=(struct pollfd){.fd=fd,.events=POLLIN};
+			if(poll(&ready,1,200)==1)
+				(void)dnsd_job_data(&d,fd,ready.revents,net_now_ms());
+		}
+		test_check(&tests,result==0,"M1: accept a valid answer after a spoof");
+	close_jobs:
+		dnsd_job_close_all(&d);
+		if(d.listeners[0].udp>=0)close(d.listeners[0].udp);
+		cJSON_Delete(d.local);cJSON_Delete(d.hosts);
+		dnsd_cache_clear(&d);
+	release:
+		if(upstream>=0)close(upstream);
+		if(spoof>=0)close(spoof);
+	}
+	(void)loopback_alias(address,false);
+	return (int)tests.failed;
+}
+
+static __attribute__((noinline)) int test_udp_limits(void){
+	static dnsd d;
+	static const struct{uint16_t size;bool opt;size_t maximum;}cases[]={
+		{0,false,512},{512,true,512},{600,true,600},
+		{4096,true,1232},{4096,false,512},
+	};
+	struct test_result tests={0};
+	static uint8_t query[512],answer[4096];
+	char text[201];
+	cJSON*item,*data,*strings;
+	struct sockaddr_in target={.sin_family=AF_INET,
+		.sin_addr={htonl(INADDR_LOOPBACK)}};
+	int client,listener;
+	dnsd_listener_test_init(&d,0,SOCK_DGRAM,"203.0.113.1",9);
+	listener=d.listeners[0].udp;
+	client=bind_ipv4("127.0.0.1",0,SOCK_DGRAM,NULL);
+	test_check(&tests,listener>=0&&client>=0,"L5: bind the UDP limit fixture");
+	if(listener<0||client<0)goto done;
+	target.sin_port=htons(d.listeners[0].port);
+	item=record("large.test","TXT","unused","","static",0);
+	data=cJSON_GetObjectItemCaseSensitive(item,"data");
+	strings=cJSON_AddArrayToObject(data,"strings");
+	memset(text,'x',sizeof(text)-1);text[sizeof(text)-1]=0;
+	for(unsigned i=0;i<8;i++)cJSON_AddItemToArray(strings,cJSON_CreateString(text));
+	cJSON_AddItemToArray(d.local,item);
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		size_t length=0;
+		struct pollfd ready={.fd=client,.events=POLLIN};
+		ssize_t got=-1;
+		int r=cases[i].size?dns_wire_query_edns("large.test",DNS_TYPE_TXT,
+			DNS_CLASS_IN,cases[i].size,0x1234,query,sizeof(query),&length):
+			dns_wire_query("large.test",DNS_TYPE_TXT,DNS_CLASS_IN,
+				0x1234,query,sizeof(query),&length);
+		if(cases[i].size&&!cases[i].opt){
+			if(r||length<10||length>sizeof(query))r=EINVAL;
+			else{query[length-10]=0xfd;query[length-9]=0xe8;}
+		}
+		if(!r&&sendto(client,query,length,0,(struct sockaddr*)&target,
+		   sizeof(target))==(ssize_t)length){
+			(void)dnsd_listener_data(&d,listener,POLLIN,net_now_ms());
+			if(poll(&ready,1,200)==1)got=recv(client,answer,sizeof(answer),0);
+		}
+		test_check(&tests,got>=12&&(size_t)got<=cases[i].maximum&&
+			(answer[2]&2U)&&!(answer[3]&15U),
+			!cases[i].size?"L5: truncate a non-EDNS answer to 512 bytes":
+			!cases[i].opt?"L5: a non-OPT additional record keeps the 512-byte limit":
+			cases[i].size==600?"L5: respect the advertised 600-byte UDP limit":
+			cases[i].size==4096?"L5: cap advertised UDP size at 1232 bytes":
+			"L5: respect the advertised 512-byte UDP limit");
+	}
+	{
+		size_t length=0;
+		struct pollfd ready={.fd=client,.events=POLLIN};
+		d.links[0].nsubnets=0;
+		(void)dns_wire_query("large.test",DNS_TYPE_TXT,DNS_CLASS_IN,
+			0x1234,query,sizeof(query),&length);
+		(void)sendto(client,query,length,0,(struct sockaddr*)&target,sizeof(target));
+		(void)dnsd_listener_data(&d,listener,POLLIN,net_now_ms());
+		test_check(&tests,poll(&ready,1,50)==0,
+			"L5: silently drop a query from a disallowed source");
+	}
+	{
+		static const char source[]="203.0.113.2";
+		struct sockaddr_in local={.sin_family=AF_INET};
+		int tcp=bind_ipv4("127.0.0.1",d.listeners[0].port,SOCK_STREAM,NULL);
+		int peer=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+		struct pollfd ready={.fd=peer,.events=POLLOUT};
+		size_t length=0;
+		ssize_t got=-1;
+		int alias=loopback_alias(source,true);
+		inet_pton(AF_INET,source,&local.sin_addr);
+		d.links[0].nsubnets=1;
+		d.links[0].subnets[0].network=0xcb007102U;
+		d.links[0].subnets[0].broadcast=0xcb007102U;
+		d.listeners[0].tcp=tcp;
+		if(!alias&&tcp>=0&&peer>=0&&
+		   bind(peer,(struct sockaddr*)&local,sizeof(local))==0&&
+		   (connect(peer,(struct sockaddr*)&target,sizeof(target))==0||
+		    errno==EINPROGRESS)&&poll(&ready,1,200)==1){
+			(void)dnsd_listener_data(&d,tcp,POLLIN,net_now_ms());
+			if(d.ntcp&&d.tcp[0].used){
+				d.links[0].nsubnets=0;
+				(void)dns_wire_query("large.test",DNS_TYPE_TXT,DNS_CLASS_IN,
+					0x1234,query+2,sizeof(query)-2,&length);
+				query[0]=(uint8_t)(length>>8);query[1]=(uint8_t)length;
+				if(write(peer,query,length+2)==(ssize_t)(length+2)){
+					(void)dnsd_listener_data(&d,d.tcp[0].fd,POLLIN|POLLOUT,
+						net_now_ms());
+					ready.events=POLLIN;
+					if(poll(&ready,1,200)==1)
+						got=recv(peer,answer,sizeof(answer),0);
+				}
+			}
+		}
+		test_check(&tests,got==0,"L5: close a revoked TCP source without REFUSED");
+		if(peer>=0)close(peer);
+		if(!alias)(void)loopback_alias(source,false);
+	}
+done:
+	if(client>=0)close(client);
+	dnsd_listener_close(&d);dnsd_job_close_all(&d);dnsd_cache_clear(&d);
+	cJSON_Delete(d.local);cJSON_Delete(d.hosts);
+	return (int)tests.failed;
+}
+
+static __attribute__((noinline)) int test_tcp_frame_bounds(void){
+	static dnsd d;
+	uint8_t frame[4];
+	int listener,client,r=1,error;
+	struct test_result tests={0};
+	error=loopback_alias("203.0.113.1",true);
+	test_check(&tests,!error,"give the TCP framing test a non-loopback upstream");
+	if(error)return 1;
+	dnsd_listener_test_init(&d,0,SOCK_STREAM,"203.0.113.1",53);
+	listener=d.listeners[0].tcp;
+	client=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+	if(listener<0||client<0||
+	   (connect(client,(struct sockaddr*)&(struct sockaddr_in){.sin_family=AF_INET,
+	   .sin_port=htons(d.listeners[0].port),.sin_addr={htonl(INADDR_LOOPBACK)}},
+	   sizeof(struct sockaddr_in))<0&&errno!=EINPROGRESS))goto done;
+	frame[0]=0xff;frame[1]=0xff;
+	if(write(client,frame,2)!=2)goto done;
+	for(uint64_t end=net_now_ms()+2000;net_now_ms()<end&&r;){
+		(void)dnsd_listener_data(&d,listener,POLLIN,net_now_ms());
+		if(d.ntcp&&d.tcp[0].used)
+			(void)dnsd_listener_data(&d,d.tcp[0].fd,POLLIN,net_now_ms());
+		(void)dnsd_listener_poll(&d,net_now_ms());
+		if(d.ntcp&&d.tcp[0].used){
+			uint8_t byte;
+			ssize_t got=read(client,&byte,1);
+			if(!got||(got<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK))r=0;
+		}
+		if(r)usleep(10000);
+	}
+	test_check(&tests,r==0,"close a TCP client whose DNS frame exceeds the bound");
+	r=0;
+done:
+	if(listener>=0){close(listener);d.listeners[0].tcp=-1;}
+	if(client>=0)close(client);
+	dnsd_job_close_all(&d);
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	(void)loopback_alias("203.0.113.1",false);
+	return (int)tests.failed;
+}
+
+static int test_nonblocking_query(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint64_t started;
+	int result=EPROTO,r;
+	struct test_result tests={0};
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=1;
+	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
+	d.links[0].servers[0].family=AF_INET;
+	d.links[0].servers[0].port=53;
+	inet_pton(AF_INET,"192.0.2.53",d.links[0].servers[0].address);
+	strlcpy(d.links[0].servers[0].text,"192.0.2.53",
+		sizeof(d.links[0].servers[0].text));
+	d.links[0].nservers=1;
+	d.links[0].default_route=true;
+	d.links[0].scope=1;
+	d.timeout_ms=5000;
+	d.attempts=1;
+	started=net_now_ms();
+	{
+		dnsd_request request={.name="blackhole.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1000,.client_id=0x1234,
+			.client_flags=0x0100};
+		test_check(&tests,dnsd_query_start(&d,&request,query_done,&result,
+			&job)==0&&job&&net_now_ms()-started<100,
+			"start a blackholed upstream query without waiting for it");
+	}
+	{
+		cJSON*local=record("local.test","A","address","192.0.2.7",
+			"static",0);
+		dnsd_request request={.name="local.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1001};
+		started=net_now_ms();
+		result=EPROTO;
+		test_check(&tests,dnsd_local_add_json(&d,local,"static",NULL,0)==0&&
+			dnsd_query_start(&d,&request,query_done,&result,NULL)==0&&
+			result==0&&net_now_ms()-started<100,
+			"answer another caller while a forwarded query is pending");
+		cJSON_Delete(local);
+	}
+	dnsd_job_cancel(&d,job);
+	r=dnsd_query_start(&d,&(dnsd_request){.name="x",.type=DNS_TYPE_A,
+		.class_=3,.uid=1000},query_done,&result,NULL);
+	test_check(&tests,d.inflight==0&&r==EINVAL&&!d.jobs,
+		"reject a non-IN class before allocating a query job");
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	return (int)tests.failed;
 }
 
 int test_dns_bus(void){
@@ -52,6 +533,11 @@ int test_dns_bus(void){
 		&zone,now)==ENOENT,"drop expired DHCP local records");
 	cJSON_Delete(d.local);
 	d.local=cJSON_CreateArray();
+	d.nlinks=1;
+	strlcpy(d.links[0].id,"l1_1",sizeof(d.links[0].id));
+	strlcpy(d.links[0].local_domains[0],"test",
+		sizeof(d.links[0].local_domains[0]));
+	d.links[0].nlocal_domains=1;
 	ipcbus_writer_init(&w,buffer,sizeof(buffer));
 	ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
@@ -74,5 +560,49 @@ int test_dns_bus(void){
 	test_check(&r,dnsd_local_add_json(&d,record("bad..name","A","address",
 		"192.0.2.1","dhcp",0),"dhcp",NULL,0)==EINVAL,
 		"reject invalid local record names");
-	return (int)r.failed;
+	{
+		cJSON*leases=cJSON_Parse("[{\"address\":\"192.0.2.20\","
+			"\"hostname\":\"host\",\"state\":\"bound\","
+			"\"expire_ms\":90000},"
+			"{\"address\":\"192.0.2.21\",\"hostname\":\"www.example.com\","
+			"\"state\":\"bound\",\"expire_ms\":90000}]");
+		cJSON*local_json=cJSON_CreateArray();
+		cJSON*no_domain=cJSON_CreateArray();
+		test_check(&r,leases&&local_json&&no_domain,
+			"build DHCP lease DNS inputs");
+		netd_dns_add_lease_json(local_json,leases,"lan.test","l1",now);
+		netd_dns_add_lease_json(no_domain,leases,NULL,"l1",now);
+		test_check(&r,cJSON_GetArraySize(local_json)==2&&
+			cJSON_GetArraySize(no_domain)==0,
+			"publish only single-label leases under a configured domain");
+		cJSON_Delete(no_domain);
+		cJSON_Delete(local_json);
+		cJSON_Delete(leases);
+	}
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=1;
+	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
+	strlcpy(d.links[0].domains[0],"corp.example",
+		sizeof(d.links[0].domains[0]));
+	d.links[0].ndomains=1;
+	strlcpy(d.links[0].local_domains[0],"lan",
+		sizeof(d.links[0].local_domains[0]));
+	d.links[0].nlocal_domains=1;
+	test_check(&r,dnsd_local_lookup(&d,"host.corp.example",DNS_TYPE_A,
+		records,8,&count,&zone,now)==ENOENT&&!zone,
+		"route domains are not authoritative local zones");
+	test_check(&r,dnsd_local_lookup(&d,"foo.wlan",DNS_TYPE_A,records,8,
+		&count,&zone,now)==ENOENT&&!zone&&
+		dnsd_local_lookup(&d,"x.plan",DNS_TYPE_A,records,8,&count,&zone,
+		now)==ENOENT&&!zone,"local zones match complete labels");
+	test_check(&r,dnsd_local_lookup(&d,"host.lan",DNS_TYPE_A,records,8,
+		&count,&zone,now)==ENOENT&&zone,
+		"a local zone owns names below it");
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	return (int)(r.failed+test_lease_copy()+test_nonblocking_query()+
+		test_forwarded_answer()+test_spoofed_answers()+test_udp_limits()+
+		test_tcp_frame_bounds());
 }

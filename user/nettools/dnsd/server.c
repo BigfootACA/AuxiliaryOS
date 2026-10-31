@@ -14,6 +14,14 @@
 #include"dnsd.h"
 
 #define TCP_IDLE_MS 10000U
+#define TCP_SOURCE_MAX 4U
+
+typedef struct dnsd_udp_request{
+	int fd;
+	size_t maximum;
+	struct sockaddr_storage from;
+	socklen_t from_length;
+}dnsd_udp_request;
 
 static void address_text(const uint8_t*address,int family,char*text,size_t size){
 	(void)inet_ntop(family,address,text,size);
@@ -310,7 +318,16 @@ int dnsd_listener_update(dnsd*d,ipcbus_view listeners,ipcbus_view sockets,
 			goto out;
 		}
 	}
-	for(size_t j=0;j<nold;j++)if(!reused[j])close_one(&old[j]);
+	for(size_t j=0;j<nold;j++)if(!reused[j]){
+		for(size_t i=0;i<d->nudp_jobs;){
+			dnsd_job*job=d->udp_jobs[i];
+			dnsd_udp_request*request=job->user;
+			if(request&&request->fd==old[j].udp)
+				dnsd_job_fail(d,job,ESHUTDOWN);
+			else i++;
+		}
+		close_one(&old[j]);
+	}
 	memcpy(d->listeners,fresh,count*sizeof(*fresh));
 	d->nlisteners=count;
 	r=0;
@@ -367,29 +384,38 @@ static size_t error_answer(const uint8_t*query,size_t query_length,uint8_t rcode
 	return 12;
 }
 
-static int answer_query(dnsd*d,const dnsd_listener*listener,
-	const struct sockaddr_storage*from,const uint8_t*query,size_t query_length,
-	uint8_t*out,size_t capacity,size_t*length){
-	dns_question question;
-	uint32_t ttl;
-	char source[24];
-	int r;
-	if(!source_allowed(d,listener,from)){
-		*length=error_answer(query,query_length,5,out,capacity);
-		return 0;
+static void udp_job_untrack(dnsd*d,dnsd_job*job){
+	for(size_t i=0;i<d->nudp_jobs;i++)
+		if(d->udp_jobs[i]==job){
+			d->udp_jobs[i]=d->udp_jobs[--d->nudp_jobs];
+			return;
+		}
+}
+
+static void udp_job_done(dnsd*d,dnsd_job*job,int result,void*data){
+	dnsd_udp_request*request=data;
+	size_t length=result?0:job->out_length,truncated;
+	if(!length&&dnsd_job_error_answer(job,2,job->out,sizeof(job->out),
+	   &length))length=0;
+	if(length>request->maximum){
+		if(!dns_wire_truncate(job->out,length,request->maximum,&truncated))
+			length=truncated;
+		else if(dnsd_job_error_answer(job,2,job->out,request->maximum,&length))
+			length=0;
 	}
-	r=dns_wire_question(query,query_length,&question);
-	if(r){
-		*length=error_answer(query,query_length,r==ENOTSUP?4:1,out,capacity);
-		return 0;
-	}
-	r=dnsd_query_packet(d,&question,listener->link[0]?listener->link:NULL,
-		NETD_DNS_UID,out,capacity,length,&ttl,source,sizeof(source));
-	if(r){
-		*length=error_answer(query,query_length,2,out,capacity);
-		return 0;
-	}
-	return 0;
+	if(length)(void)sendto(request->fd,job->out,length,0,
+		(struct sockaddr*)&request->from,request->from_length);
+	udp_job_untrack(d,job);
+	free(request);
+}
+
+static void udp_reply(dnsd_listener*listener,const struct sockaddr_storage*from,
+	socklen_t from_length,const uint8_t*query,size_t query_length,uint8_t rcode,
+	uint8_t*answer){
+	size_t length=error_answer(query,query_length,rcode,answer,
+		DNSD_PACKET_MAX);
+	if(length)(void)sendto(listener->udp,answer,length,0,
+		(struct sockaddr*)from,from_length);
 }
 
 static void udp_data(dnsd*d,dnsd_listener*listener){
@@ -398,24 +424,66 @@ static void udp_data(dnsd*d,dnsd_listener*listener){
 	for(;;){
 		struct sockaddr_storage from;
 		socklen_t from_length=sizeof(from);
-		size_t length=0;
-		ssize_t got=recvfrom(listener->udp,query,DNSD_PACKET_MAX,0,
+		dnsd_udp_request*request=NULL;
+		dnsd_job*job=NULL;
+		dns_question question;
+		const uint8_t*source=NULL;
+		ssize_t got;
+		size_t maximum;
+		int r;
+		got=recvfrom(listener->udp,query,DNSD_PACKET_MAX,0,
 			(struct sockaddr*)&from,&from_length);
 		if(got<0){
 			if(errno==EINTR)continue;
 			break;
 		}
 		if(!got)continue;
-		if(answer_query(d,listener,&from,query,(size_t)got,answer,
-		   DNSD_PACKET_MAX,&length)||!length)continue;
-		(void)sendto(listener->udp,answer,length,0,(struct sockaddr*)&from,
-			from_length);
+		if(!source_allowed(d,listener,&from))continue;
+		if((r=dns_wire_question(query,(size_t)got,&question))){
+			udp_reply(listener,&from,from_length,query,(size_t)got,
+				(uint8_t)(r==ENOTSUP?4:1),answer);
+			continue;
+		}
+		if((r=dns_wire_udp_size(query,(size_t)got,&maximum))){
+			udp_reply(listener,&from,from_length,query,(size_t)got,1,answer);
+			continue;
+		}
+		if(from.ss_family==AF_INET)
+			source=(const uint8_t*)&((struct sockaddr_in*)&from)->sin_addr;
+		else if(from.ss_family==AF_INET6)
+			source=(const uint8_t*)&((struct sockaddr_in6*)&from)->sin6_addr;
+		if(!(request=calloc(1,sizeof(*request))))continue;
+		request->fd=listener->udp;
+		request->maximum=maximum;
+		request->from=from;
+		request->from_length=from_length;
+		{
+			dnsd_request value={
+				.name=question.name,.type=question.type,
+				.class_=question.class_,.search=false,
+				.uid=NETD_DNS_UID,.client_id=question.id,
+				.client_flags=(uint16_t)(question.flags&1U),
+				.source_family=from.ss_family,.source=source,
+			};
+			r=dnsd_query_start(d,&value,udp_job_done,request,&job);
+		}
+		if(r){
+			udp_reply(listener,&from,from_length,query,(size_t)got,2,
+				answer);
+			free(request);
+			continue;
+		}
+		if(job)d->udp_jobs[d->nudp_jobs++]=job;
 	}
 	free(query);free(answer);
 }
 
 static void tcp_close(dnsd*d,dnsd_tcp_client*client){
 	if(!client->used)return;
+	if(client->job){
+		dnsd_job_cancel(d,client->job);
+		client->job=NULL;
+	}
 	close(client->fd);
 	memset(client,0,sizeof(*client));
 	client->fd=-1;
@@ -436,6 +504,18 @@ static void tcp_accept(dnsd*d,dnsd_listener*listener){
 		if(!source_allowed(d,listener,&from)){
 			close(fd);
 			continue;
+		}
+		{
+			unsigned same=0;
+			for(size_t i=0;i<ARRAY_SIZE(d->tcp);i++){
+				if(!d->tcp[i].used||d->tcp[i].family!=from.ss_family)
+					continue;
+				if(from.ss_family==AF_INET&&!memcmp(d->tcp[i].address,
+				   &((struct sockaddr_in*)&from)->sin_addr,4))same++;
+				else if(from.ss_family==AF_INET6&&!memcmp(d->tcp[i].address,
+				   &((struct sockaddr_in6*)&from)->sin6_addr,16))same++;
+			}
+			if(same>=TCP_SOURCE_MAX){close(fd);continue;}
 		}
 		for(size_t i=0;i<ARRAY_SIZE(d->tcp);i++)if(!d->tcp[i].used){
 			client=&d->tcp[i];
@@ -472,64 +552,109 @@ static int tcp_flush(dnsd_tcp_client*client){
 	return 0;
 }
 
+static bool tcp_source_allowed(dnsd*d,dnsd_tcp_client*client){
+	dnsd_listener listener;
+	struct sockaddr_storage from;
+	memset(&listener,0,sizeof(listener));
+	memset(&from,0,sizeof(from));
+	from.ss_family=client->family;
+	listener.loopback=client->family==AF_INET?client->address[0]==127:
+		IN6_IS_ADDR_LOOPBACK((const struct in6_addr*)client->address);
+	strlcpy(listener.link,client->link,sizeof(listener.link));
+	if(client->family==AF_INET)
+		memcpy(&((struct sockaddr_in*)&from)->sin_addr,client->address,4);
+	else memcpy(&((struct sockaddr_in6*)&from)->sin6_addr,client->address,16);
+	return source_allowed(d,&listener,&from);
+}
+
+static void tcp_reply_error(dnsd_tcp_client*client,const uint8_t*query,
+	size_t query_length,uint8_t rcode){
+	size_t length=error_answer(query,query_length,rcode,client->output+2,
+		sizeof(client->output)-2);
+	if(!length){
+		client->closing=true;
+		return;
+	}
+	client->output[0]=(uint8_t)(length>>8);
+	client->output[1]=(uint8_t)length;
+	client->output_offset=0;
+	client->output_length=length+2;
+}
+
+static void tcp_job_done(dnsd*d,dnsd_job*job,int result,void*data){
+	dnsd_tcp_client*client=data;
+	size_t length=0;
+	(void)d;
+	if(client->job==job)client->job=NULL;
+	if(!result)length=job->out_length;
+	if(!length&&dnsd_job_error_answer(job,2,job->out,sizeof(job->out),
+	   &length))length=0;
+	if(!length){
+		client->closing=true;
+		return;
+	}
+	client->output[0]=(uint8_t)(length>>8);
+	client->output[1]=(uint8_t)length;
+	memcpy(client->output+2,job->out,length);
+	client->output_offset=0;
+	client->output_length=length+2;
+}
+
+static int tcp_query(dnsd*d,dnsd_tcp_client*client,const uint8_t*query,
+	size_t query_length,uint64_t now){
+	const uint8_t*source=client->address;
+	dnsd_request request;
+	dns_question question;
+	dnsd_job*job=NULL;
+	int r;
+	if(!tcp_source_allowed(d,client)){
+		client->closing=true;
+		return 0;
+	}
+	if((r=dns_wire_question(query,query_length,&question))){
+		tcp_reply_error(client,query,query_length,
+			(uint8_t)(r==ENOTSUP?4:1));
+		return 0;
+	}
+	if(question.class_!=DNS_CLASS_IN||!question.type){
+		tcp_reply_error(client,query,query_length,2);
+		return 0;
+	}
+	request=(dnsd_request){.name=question.name,.type=question.type,
+		.class_=question.class_,.link=client->link[0]?client->link:NULL,
+		.search=false,.uid=NETD_DNS_UID,.client_id=question.id,
+		.client_flags=(uint16_t)(question.flags&1U),
+		.source_family=client->family,.source=source};
+	client->last_ms=now;
+	r=dnsd_query_start(d,&request,tcp_job_done,client,&job);
+	if(r){
+		tcp_reply_error(client,query,query_length,2);
+		return 0;
+	}
+	if(job)client->job=job;
+	return 0;
+}
+
 static int tcp_process(dnsd*d,dnsd_tcp_client*client){
 	for(;;){
-		if(!client->output_length&&client->input_length>=2){
-			size_t frame=0,length;
-			uint8_t*answer;
-			struct sockaddr_storage from;
-			size_t answer_length=0;
-			int f=dns_wire_tcp_frame(client->input,
-				client->input_length,DNSD_PACKET_MAX,&frame);
-			if(f==EAGAIN)return 0;
-			if(f){
-				tcp_close(d,client);
-				return EPROTO;
-			}
-			length=frame-2;
-			if(!(answer=malloc(DNSD_PACKET_MAX)))return ENOMEM;
-			memset(&from,0,sizeof(from));
-			from.ss_family=client->family;
-			if(client->family==AF_INET){
-				struct sockaddr_in*in=(struct sockaddr_in*)&from;
-				memcpy(&in->sin_addr,client->address,4);
-			}else{
-				struct sockaddr_in6*in6=(struct sockaddr_in6*)&from;
-				memcpy(&in6->sin6_addr,client->address,16);
-			}
-			{
-				dnsd_listener listener;
-				memset(&listener,0,sizeof(listener));
-				listener.loopback=client->family==AF_INET?
-					client->address[0]==127:
-					IN6_IS_ADDR_LOOPBACK(
-						(const struct in6_addr*)client->address);
-				strlcpy(listener.link,client->link,
-					sizeof(listener.link));
-				if(answer_query(d,&listener,&from,client->input+2,
-				   length,answer,DNSD_PACKET_MAX,&answer_length)){
-					free(answer);
-					return EIO;
-				}
-			}
-			if(answer_length+2>sizeof(client->output)){
-				free(answer);
-				tcp_close(d,client);
-				return ENOSPC;
-			}
-			client->output[0]=(uint8_t)(answer_length>>8);
-			client->output[1]=(uint8_t)answer_length;
-			memcpy(client->output+2,answer,answer_length);
-			free(answer);
-			client->output_length=answer_length+2;
-			client->input_length-=frame;
-			memmove(client->input,client->input+frame,client->input_length);
-		}
-		{
-			int r=tcp_flush(client);
+		size_t frame=0;
+		int f,r;
+		if(client->closing)return EPIPE;
+		if(client->output_length){
+			r=tcp_flush(client);
 			if(r)return r;
 		}
-		if(client->input_length<2)return 0;
+		if(client->job||client->input_length<2)return 0;
+		f=dns_wire_tcp_frame(client->input,client->input_length,
+			DNSD_PACKET_MAX,&frame);
+		if(f==EAGAIN)return 0;
+		if(f)return EPROTO;
+		if(tcp_query(d,client,client->input+2,frame-2,net_now_ms()))
+			return EIO;
+		client->input_length-=frame;
+		memmove(client->input,client->input+frame,client->input_length);
+		if(client->closing)return EPIPE;
+		if(client->job)return 0;
 	}
 }
 
@@ -537,6 +662,7 @@ static void tcp_data(dnsd*d,dnsd_tcp_client*client){
 	for(;;){
 		size_t available=sizeof(client->input)-client->input_length;
 		ssize_t got;
+		if(client->job)return;
 		if(!available){
 			tcp_close(d,client);
 			return;
@@ -549,6 +675,7 @@ static void tcp_data(dnsd*d,dnsd_tcp_client*client){
 				int r=tcp_process(d,client);
 				if(r){if(r==EAGAIN)return;tcp_close(d,client);return;}
 			}
+			if(client->job)return;
 			continue;
 		}
 		if(!got){tcp_close(d,client);return;}
@@ -569,7 +696,10 @@ int dnsd_listener_data(dnsd*d,int fd,short revents,uint64_t now){
 	for(size_t i=0;i<d->ntcp;i++){
 		dnsd_tcp_client*client=&d->tcp[i];
 		if(!client->used||client->fd!=fd)continue;
-		if(revents&(POLLHUP|POLLERR)){tcp_close(d,client);return 0;}
+		if((revents&(POLLHUP|POLLERR))||client->closing){
+			tcp_close(d,client);
+			return 0;
+		}
 		if(revents&POLLIN)tcp_data(d,client);
 		if(client->used&&(revents&POLLOUT)&&client->output_length){
 			int r=tcp_process(d,client);
@@ -608,8 +738,15 @@ int dnsd_listener_poll(dnsd*d,uint64_t now){
 	if(!d)return EINVAL;
 	for(size_t i=0;i<d->ntcp;i++){
 		dnsd_tcp_client*client=&d->tcp[i];
-		if(client->used&&now-client->last_ms>TCP_IDLE_MS)
+		int r;
+		if(!client->used)continue;
+		if(now-client->last_ms>TCP_IDLE_MS){
 			tcp_close(d,client);
+			continue;
+		}
+		if(client->job)continue;
+		if(!(r=tcp_process(d,client)))continue;
+		if(r!=EAGAIN)tcp_close(d,client);
 	}
 	return 0;
 }

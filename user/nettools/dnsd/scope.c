@@ -9,7 +9,7 @@ static size_t name_length(const char*name){
 	return length;
 }
 
-static bool domain_match(const char*name,const char*domain,size_t*score){
+bool dnsd_domain_match(const char*name,const char*domain,size_t*score){
 	size_t nl=name_length(name),dl=name_length(domain);
 	if(!dl||(dl==1&&domain[0]=='.')){
 		*score=0;
@@ -42,7 +42,7 @@ dnsd_link*dnsd_select_link(dnsd*d,const char*name){
 		size_t score;
 		if(!link->nservers)continue;
 		for(size_t j=0;j<link->ndomains;j++)
-			if(domain_match(name,link->domains[j],&score)&&
+			if(dnsd_domain_match(name,link->domains[j],&score)&&
 			   better(link,best,score,best_score)){
 				best=link;
 				best_score=score;

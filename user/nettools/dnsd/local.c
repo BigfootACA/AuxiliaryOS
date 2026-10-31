@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<arpa/inet.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include"dnsd.h"
@@ -22,6 +23,35 @@ static bool valid_name_text(const char*text){
 	if(!text||!*text)return false;
 	return dns_wire_encode_name(text,encoded,sizeof(encoded),&length)==0&&
 		length>1;
+}
+
+static bool reverse_in_link(const dnsd_link*link,const char*name){
+	unsigned bytes[4];
+	char tail[16];
+	uint32_t address;
+	if(!link||!name||sscanf(name,"%u.%u.%u.%u.%15s",&bytes[0],&bytes[1],
+	   &bytes[2],&bytes[3],tail)!=5||strcmp(tail,"in-addr.arpa"))return false;
+	for(size_t i=0;i<4;i++)if(bytes[i]>255)return false;
+	address=(bytes[3]<<24)|(bytes[2]<<16)|(bytes[1]<<8)|bytes[0];
+	for(size_t i=0;i<ARRAY_SIZE(link->subnets);i++)
+		if(link->subnets[i].prefix&&address>=link->subnets[i].network&&
+		   address<=link->subnets[i].broadcast)return true;
+	return false;
+}
+
+static bool local_record_allowed(dnsd*d,const char*name,uint16_t type,
+	const char*link_id,const char*source){
+	dnsd_link*link=NULL;
+	if(!source||strcmp(source,"dhcp"))return true;
+	for(size_t i=0;link_id&&i<d->nlinks;i++)
+		if(!strcmp(d->links[i].id,link_id))link=&d->links[i];
+	if(!link)return false;
+	if(type==DNS_TYPE_PTR)return reverse_in_link(link,name);
+	for(size_t i=0;i<link->nlocal_domains;i++){
+		size_t score;
+		if(dnsd_domain_match(name,link->local_domains[i],&score))return true;
+	}
+	return false;
 }
 
 int dnsd_local_add_json(dnsd*d,const cJSON*record,const char*source,
@@ -75,11 +105,17 @@ int dnsd_local_set(dnsd*d,ipcbus_view records,uint64_t now){
 		const char*link=net_json_string(item,"link",NULL);
 		int64_t until=net_json_i64(item,"valid_until_ms",0,0,INT64_MAX);
 		cJSON*copy=cJSON_Duplicate(record?record:item,1);
+		if(!copy)continue;
 		const char*name=net_json_string(copy,"name",NULL);
 		const char*type=net_json_string(copy,"type",NULL);
 		const cJSON*data=cJSON_GetObjectItemCaseSensitive(copy,"data");
-		if(!copy||!valid_name_text(name)||!type_value(type)||
+		if(!valid_name_text(name)||!type_value(type)||
 		   !cJSON_IsObject(data)){
+			cJSON_Delete(copy);
+			continue;
+		}
+		if(!local_record_allowed(d,name,(uint16_t)type_value(type),link,
+		   source)){
 			cJSON_Delete(copy);
 			continue;
 		}
@@ -223,9 +259,10 @@ int dnsd_local_lookup(dnsd*d,const char*name,uint16_t type,
 	if(!d||!name||!records||!count)return EINVAL;
 	*zone=false;
 	for(size_t i=0;i<d->nlinks;i++)
-		for(size_t j=0;j<d->links[i].ndomains;j++){
-			size_t dl=strlen(d->links[i].domains[j]),nl=strlen(name);
-			if(dl<=nl&&!strcasecmp(name+nl-dl,d->links[i].domains[j]))*zone=true;
+		for(size_t j=0;j<d->links[i].nlocal_domains;j++){
+			size_t score;
+			if(dnsd_domain_match(name,d->links[i].local_domains[j],&score))
+				*zone=true;
 		}
 	local_pass(d,name,type,records,capacity,&used,true,now);
 	if(cJSON_IsArray(d->hosts))for(const cJSON*item=d->hosts->child;item;
