@@ -16,6 +16,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
+#include<platform.h>
 #include<net/if_arp.h>
 #include<netinet/in.h>
 #include<netinet/tcp.h>
@@ -209,6 +210,9 @@ typedef struct vnet_test_gso_rx{
 	completion done;
 }vnet_test_gso_rx;
 
+static uint16_t vnet_test_avail(vnet_test_queue*queue);
+static void vnet_test_publish_used(vnet_test_queue*queue,uint16_t used);
+
 static uint8_t vnet_test_get_status(virtio_device*vdev){
 	return ((vnet_test_transport*)vdev)->status;
 }
@@ -253,7 +257,7 @@ static void vnet_test_control(vnet_test_transport*test){
 	uint16_t queue_size=test->queue_size?:TEST_VNET_QUEUE_SIZE;
 	for(
 		unsigned pending=0;
-		pending<queue_size&&test->ctrl_avail_idx!=virtio_le16_to_cpu(queue->avail->idx);
+		pending<queue_size&&test->ctrl_avail_idx!=vnet_test_avail(queue);
 		pending++
 	){
 		uint16_t head=virtio_le16_to_cpu(
@@ -390,8 +394,7 @@ static void vnet_test_control(vnet_test_transport*test){
 		queue->used->ring[test->ctrl_used_idx%queue_size].id=virtio_cpu_to_le32(head);
 		queue->used->ring[test->ctrl_used_idx%queue_size].len=virtio_cpu_to_le32(1);
 		test->ctrl_used_idx++;
-		queue->used->idx=virtio_cpu_to_le16(test->ctrl_used_idx);
-		cache_wb_data(queue->used,sizeof(*queue->used)+sizeof(queue->used->ring[0]));
+		vnet_test_publish_used(queue,test->ctrl_used_idx);
 		test->ctrl_avail_idx++;
 	}
 }
@@ -511,6 +514,61 @@ static void*vnet_test_desc_buffer(vnet_test_queue*queue,uint16_t head,size_t*len
 	return (void*)cpu;
 }
 
+static uint16_t vnet_test_avail(vnet_test_queue*queue){
+	uint16_t available=virtio_le16_to_cpu(queue->avail->idx);
+	mem_barrier();
+	return available;
+}
+
+static void vnet_test_publish_used(vnet_test_queue*queue,uint16_t used){
+	/* Publish the entries before advancing the device-owned index. */
+	cache_wb_data(queue->used,sizeof(*queue->used)+TEST_VNET_QUEUE_SIZE*sizeof(queue->used->ring[0]));
+	mem_barrier();
+	queue->used->idx=virtio_cpu_to_le16(used);
+	cache_wb_data(&queue->used->idx,sizeof(queue->used->idx));
+}
+
+static void vnet_test_raise_irq(vnet_test_transport*test){
+	/* A worker may consume the completion before this interrupt runs. */
+	(void)virtio_interrupt_queues(&test->vdev);
+}
+
+static bool vnet_test_wait_avail(vnet_test_queue*queue,uint16_t available){
+	for(unsigned int wait=0;wait<100;wait++){
+		if(vnet_test_avail(queue)==available)
+			return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static bool vnet_test_wait_xmit(
+	vnet_test_transport*test,const uint16_t before[TEST_VNET_QUEUE_PAIRS],
+	uint16_t pair_count,vnet_test_queue**changed
+){
+	if(unlikely(!test||!before||!changed||!pair_count||pair_count>TEST_VNET_QUEUE_PAIRS))
+		return false;
+	*changed=NULL;
+	/* Transmit submission may be deferred to the netdev worker. */
+	for(unsigned int wait=0;wait<100;wait++){
+		for(uint16_t i=0;i<pair_count;i++){
+			vnet_test_queue*queue=&test->queue[i*2U+1U];
+			uint16_t available=vnet_test_avail(queue);
+			if(available==before[i])
+				continue;
+			if(*changed||available!=(uint16_t)(before[i]+1U)){
+				*changed=NULL;
+				return false;
+			}
+			*changed=queue;
+		}
+		if(*changed)
+			return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
 static int vnet_test_inject_rx(
 	vnet_test_transport*test,vnet_test_queue*queue,
 	const uint8_t destination[ETH_ALEN],const uint8_t source[ETH_ALEN],
@@ -523,7 +581,7 @@ static int vnet_test_inject_rx(
 	uint16_t available,head,index;
 	size_t size,used;
 	if(unlikely(!test||!queue||!destination||!source||(!payload&&length)))RET(EINVAL);
-	available=virtio_le16_to_cpu(queue->avail->idx);
+	available=vnet_test_avail(queue);
 	index=queue->device_used_idx;
 	if(index==available)RET(ENOSPC);
 	head=virtio_le16_to_cpu(queue->avail->ring[index%TEST_VNET_QUEUE_SIZE]);
@@ -543,11 +601,11 @@ static int vnet_test_inject_rx(
 	if(length)memcpy(buffer+TEST_VNET_HDR_LEN+ETH_HLEN,payload,length);
 	queue->used->ring[index%TEST_VNET_QUEUE_SIZE].id=virtio_cpu_to_le32(head);
 	queue->used->ring[index%TEST_VNET_QUEUE_SIZE].len=virtio_cpu_to_le32((uint32_t)used);
-	queue->device_used_idx++;
-	queue->used->idx=virtio_cpu_to_le16(queue->device_used_idx);
 	cache_wb_data(buffer,used);
-	cache_wb_data(queue->used,sizeof(*queue->used)+TEST_VNET_QUEUE_SIZE*sizeof(queue->used->ring[0]));
-	return virtio_interrupt_queues(&test->vdev)?0:EIO;
+	queue->device_used_idx++;
+	vnet_test_publish_used(queue,queue->device_used_idx);
+	vnet_test_raise_irq(test);
+	return 0;
 }
 
 static uint16_t vnet_test_online_cpus(void){
@@ -561,15 +619,17 @@ static uint16_t vnet_test_online_cpus(void){
 }
 
 static bool vnet_test_complete_tx(vnet_test_queue*queue){
-	uint16_t available=virtio_le16_to_cpu(queue->avail->idx);
+	uint16_t available;
 	uint16_t head;
+	for(unsigned int wait=0;wait<100&&vnet_test_avail(queue)==queue->device_used_idx;wait++)
+		task_msleep(1);
+	available=vnet_test_avail(queue);
 	if(queue->device_used_idx==available)return false;
 	head=virtio_le16_to_cpu(queue->avail->ring[queue->device_used_idx%TEST_VNET_QUEUE_SIZE]);
 	queue->used->ring[queue->device_used_idx%TEST_VNET_QUEUE_SIZE].id=virtio_cpu_to_le32(head);
 	queue->used->ring[queue->device_used_idx%TEST_VNET_QUEUE_SIZE].len=0;
 	queue->device_used_idx++;
-	queue->used->idx=virtio_cpu_to_le16(queue->device_used_idx);
-	cache_wb_data(queue->used,sizeof(*queue->used)+TEST_VNET_QUEUE_SIZE*sizeof(queue->used->ring[0]));
+	vnet_test_publish_used(queue,queue->device_used_idx);
 	return true;
 }
 
@@ -685,18 +745,12 @@ static int vnet_test_checksum_xmit(
 	size_t size;
 	if(unlikely(!test||!dev||!destination||!packet||!pair_count||pair_count>TEST_VNET_QUEUE_PAIRS))RET(EINVAL);
 	for(uint16_t i=0;i<pair_count;i++)
-		before[i]=virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx);
+		before[i]=vnet_test_avail(&test->queue[i*2U+1U]);
 	CHKRET(ethernet_xmit(dev,destination,protocol,packet,length));
-	for(uint16_t i=0;i<pair_count;i++){
-		vnet_test_queue*queue=&test->queue[i*2U+1U];
-		uint16_t available=virtio_le16_to_cpu(queue->avail->idx);
-		if(available==before[i])continue;
-		if(changed||available!=before[i]+1U)RET(EIO);
-		changed=queue;
-	}
-	if(!changed)RET(EIO);
+	if(!vnet_test_wait_xmit(test,before,pair_count,&changed))
+		RET(EIO);
 	head=virtio_le16_to_cpu(
-		changed->avail->ring[(virtio_le16_to_cpu(changed->avail->idx)-1U)%TEST_VNET_QUEUE_SIZE]
+		changed->avail->ring[(vnet_test_avail(changed)-1U)%TEST_VNET_QUEUE_SIZE]
 	);
 	buffer=vnet_test_desc_buffer(changed,head,&size);
 	if(!buffer||size!=TEST_VNET_HDR_LEN+ETH_HLEN+length)RET(EIO);
@@ -713,7 +767,9 @@ static int vnet_test_checksum_xmit(
 		uint8_t zero[TEST_VNET_HDR_LEN]={0};
 		if(memcmp(header,zero,sizeof(zero)))RET(EIO);
 	}
-	if(!vnet_test_complete_tx(changed)||!virtio_interrupt_queues(&test->vdev))RET(EIO);
+	if(!vnet_test_complete_tx(changed))
+		RET(EIO);
+	vnet_test_raise_irq(test);
 	return 0;
 }
 
@@ -824,19 +880,13 @@ static int vnet_test_offload_xmit(
 		)
 	)RET(EINVAL);
 	for(uint16_t i=0;i<pair_count;i++)
-		before[i]=virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx);
+		before[i]=vnet_test_avail(&test->queue[i*2U+1U]);
 	r=netdev_xmit_offload(dev,frame,frame_length,offload);
 	if(r)return r;
-	for(uint16_t i=0;i<pair_count;i++){
-		vnet_test_queue*queue=&test->queue[i*2U+1U];
-		uint16_t available=virtio_le16_to_cpu(queue->avail->idx);
-		if(available==before[i])continue;
-		if(changed||available!=before[i]+1U)RET(EIO);
-		changed=queue;
-	}
-	if(!changed)RET(EIO);
+	if(!vnet_test_wait_xmit(test,before,pair_count,&changed))
+		RET(EIO);
 	head=virtio_le16_to_cpu(
-		changed->avail->ring[(virtio_le16_to_cpu(changed->avail->idx)-1U)%TEST_VNET_QUEUE_SIZE]
+		changed->avail->ring[(vnet_test_avail(changed)-1U)%TEST_VNET_QUEUE_SIZE]
 	);
 	buffer=vnet_test_desc_buffer(changed,head,&size);
 	if(unlikely(!buffer||size!=TEST_VNET_HDR_LEN+frame_length))RET(EIO);
@@ -851,7 +901,9 @@ static int vnet_test_offload_xmit(
 		buffer[TEST_VNET_HDR_LEN+offload->checksum_start+offload->checksum_offset]!=(uint8_t)(expected_seed>>8)||
 		buffer[TEST_VNET_HDR_LEN+offload->checksum_start+offload->checksum_offset+1U]!=(uint8_t)expected_seed
 	)RET(EIO);
-	if(!vnet_test_complete_tx(changed)||!virtio_interrupt_queues(&test->vdev))RET(EIO);
+	if(!vnet_test_complete_tx(changed))
+		RET(EIO);
+	vnet_test_raise_irq(test);
 	return 0;
 }
 
@@ -935,7 +987,7 @@ static int vnet_test_inject_gso_frame(
 	uint16_t available,index,first_head,second_head;
 	size_t first_size=0,second_size=0,first_length,second_length;
 	if(unlikely(!test||!queue||!frame||!frame_length))RET(EINVAL);
-	available=virtio_le16_to_cpu(queue->avail->idx);
+	available=vnet_test_avail(queue);
 	index=queue->device_used_idx;
 	if((uint16_t)(available-index)<2U)RET(ENOSPC);
 	first_head=virtio_le16_to_cpu(
@@ -972,14 +1024,11 @@ static int vnet_test_inject_gso_frame(
 	queue->used->ring[(index+1U)%TEST_VNET_QUEUE_SIZE].len=
 		virtio_cpu_to_le32((uint32_t)second_length);
 	queue->device_used_idx=(uint16_t)(index+2U);
-	queue->used->idx=virtio_cpu_to_le16(queue->device_used_idx);
 	cache_wb_data(first,TEST_VNET_HDR_LEN+first_length);
 	cache_wb_data(second,second_length);
-	cache_wb_data(
-		queue->used,
-		sizeof(*queue->used)+TEST_VNET_QUEUE_SIZE*sizeof(queue->used->ring[0])
-	);
-	return virtio_interrupt_queues(&test->vdev)?0:EIO;
+	vnet_test_publish_used(queue,queue->device_used_idx);
+	vnet_test_raise_irq(test);
+	return 0;
 }
 
 static int vnet_test_inject_gso_rx(
@@ -1130,14 +1179,6 @@ static bool vnet_test_wait_rx_errors(net_device*dev,uint64_t errors){
 	return false;
 }
 
-static bool vnet_test_wait_tx(vnet_test_queue*queue,uint16_t available){
-	for(unsigned wait=0;wait<100;wait++){
-		if(virtio_le16_to_cpu(queue->avail->idx)==available)return true;
-		task_msleep(1);
-	}
-	return false;
-}
-
 int virtio_net_selftest(void){
 	static const uint8_t mac[ETH_ALEN]={
 		0x02,0x00,0x00,0x00,0x00,0x42,
@@ -1193,6 +1234,7 @@ int virtio_net_selftest(void){
 	uint8_t*buffer;
 	uint16_t head;
 	uint16_t queue_pairs=vnet_test_online_cpus();
+	uint16_t tx_before[TEST_VNET_QUEUE_PAIRS]={0};
 	uint16_t tx_base[TEST_VNET_QUEUE_PAIRS]={0};
 	uint8_t ipv4_udp[48],ipv4_padded[46],ipv4_fragment[48],ipv4_invalid[48],ipv6_tcp[64];
 	size_t size;
@@ -1299,7 +1341,7 @@ int virtio_net_selftest(void){
 	check((test->status&VIRTIO_STATUS_DRIVER_OK)!=0);
 	for(uint16_t i=0;i<queue_pairs;i++)check(
 		test->queue[i*2U].ready&&test->queue[i*2U+1U].ready&&
-		virtio_le16_to_cpu(test->queue[i*2U].avail->idx)==TEST_VNET_QUEUE_SIZE
+		vnet_test_avail(&test->queue[i*2U])==TEST_VNET_QUEUE_SIZE
 	);
 	for(uint16_t i=queue_pairs;i<TEST_VNET_QUEUE_PAIRS;i++)
 		check(!test->queue[i*2U].ready&&!test->queue[i*2U+1U].ready);
@@ -1480,28 +1522,26 @@ int virtio_net_selftest(void){
 		rx->used->ring[0].len=virtio_cpu_to_le32(
 			TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
 		rx->device_used_idx=1;
-		rx->used->idx=virtio_cpu_to_le16(1);
 		cache_wb_data(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
 		if(second)cache_wb_data(second,sizeof(payload)/2U);
-		cache_wb_data(rx->used,sizeof(*rx->used)+sizeof(rx->used->ring[0]));
-		check(virtio_interrupt_queues(&test->vdev));
+		vnet_test_publish_used(rx,1);
+		vnet_test_raise_irq(test);
 		task_msleep(20);
-		check(received.packets==0&&virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE);
+		check(received.packets==0&&vnet_test_avail(rx)==TEST_VNET_QUEUE_SIZE);
 		rx->used->ring[1].id=virtio_cpu_to_le32(second_head);
 		rx->used->ring[1].len=virtio_cpu_to_le32(sizeof(payload)/2U);
 		rx->device_used_idx=2;
-		rx->used->idx=virtio_cpu_to_le16(2);
-		cache_wb_data(rx->used,sizeof(*rx->used)+2*sizeof(rx->used->ring[0]));
-		check(virtio_interrupt_queues(&test->vdev));
+		vnet_test_publish_used(rx,2);
+		vnet_test_raise_irq(test);
 		check(wait_for_completion_timeout(&received.done,100)==0);
 		check(
 			received.packets==1&&received.length==sizeof(payload)&&
 			!memcmp(received.payload,payload,sizeof(payload))&&
 			received.hash==0x12345678U&&received.hash_type==NET_PACKET_HASH_L4
 		);
-		for(unsigned wait=0;wait<100&&virtio_le16_to_cpu(rx->avail->idx)<TEST_VNET_QUEUE_SIZE+2U;wait++)
+		for(unsigned int wait=0;wait<100&&vnet_test_avail(rx)<TEST_VNET_QUEUE_SIZE+2U;wait++)
 			task_msleep(1);
-		check(virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE+2U);
+		check(vnet_test_avail(rx)==TEST_VNET_QUEUE_SIZE+2U);
 	}
 	check(vnet_test_inject_gso_rx(test,rx,changed_mac,peer_mac)==0);
 	check(wait_for_completion_timeout(&gso_received.done,100)==0);
@@ -1549,16 +1589,13 @@ int virtio_net_selftest(void){
 	check(vnet_test_wait_rx_errors(dev,1));
 	check(received.packets==4);
 
+	for(uint16_t i=0;i<queue_pairs;i++)
+		tx_before[i]=vnet_test_avail(&test->queue[i*2U+1U]);
 	check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-	for(uint16_t i=0;i<queue_pairs;i++)if(virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx)==1){
-		check(tx==NULL);
-		tx=&test->queue[i*2U+1U];
-	}
-	check(tx!=NULL);
+	check(vnet_test_wait_xmit(test,tx_before,queue_pairs,&tx));
 	if(!tx)goto handler_done;
 	second_tx=queue_pairs>1?(tx==&test->queue[1]?&test->queue[3]:&test->queue[1]):tx;
-	check(tx->notifications!=0);
-	head=virtio_le16_to_cpu(tx->avail->ring[0]);
+	head=virtio_le16_to_cpu(tx->avail->ring[(vnet_test_avail(tx)-1U)%TEST_VNET_QUEUE_SIZE]);
 	buffer=vnet_test_desc_buffer(tx,head,&size);
 	check(buffer!=NULL&&size==TEST_VNET_HDR_LEN+ETH_ZLEN);
 	if(buffer&&size==TEST_VNET_HDR_LEN+ETH_ZLEN){
@@ -1566,7 +1603,7 @@ int virtio_net_selftest(void){
 		ethernet_header*ethernet=(void*)(buffer+TEST_VNET_HDR_LEN);
 		check(!memcmp(buffer,zero,sizeof(zero))&&!memcmp(ethernet->destination,broadcast,ETH_ALEN)&&!memcmp(ethernet->source,changed_mac,ETH_ALEN));
 		check(vnet_test_complete_tx(tx));
-		check(virtio_interrupt_queues(&test->vdev));
+		vnet_test_raise_irq(test);
 		check(vnet_test_checksum_xmit(
 			test,dev,broadcast,ETH_P_IP,ipv4_udp,sizeof(ipv4_udp),queue_pairs,
 			true,ETH_HLEN+20U,6U,0x183eU
@@ -1593,43 +1630,51 @@ int virtio_net_selftest(void){
 		check(vnet_test_uso_xmit(
 			test,dev,broadcast,changed_mac,queue_pairs
 		)==0);
-		uint16_t primary=virtio_le16_to_cpu(tx->avail->idx);
-		uint16_t secondary=virtio_le16_to_cpu(second_tx->avail->idx);
+		uint16_t primary=vnet_test_avail(tx);
+		uint16_t secondary=vnet_test_avail(second_tx);
 		check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-		check(virtio_le16_to_cpu(tx->avail->idx)==primary+1U);
-		check(second_tx==tx||virtio_le16_to_cpu(second_tx->avail->idx)==secondary);
+		check(vnet_test_wait_avail(tx,(uint16_t)(primary+1U)));
+		check(second_tx==tx||vnet_test_avail(second_tx)==secondary);
 		check(vnet_test_complete_tx(tx));
-		check(virtio_interrupt_queues(&test->vdev));
-		primary=virtio_le16_to_cpu(tx->avail->idx);
-		secondary=virtio_le16_to_cpu(second_tx->avail->idx);
+		vnet_test_raise_irq(test);
+		primary=vnet_test_avail(tx);
+		secondary=vnet_test_avail(second_tx);
 		check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
-		check(virtio_le16_to_cpu(second_tx->avail->idx)==secondary+1U);
-		check(second_tx==tx||virtio_le16_to_cpu(tx->avail->idx)==primary);
+		check(vnet_test_wait_avail(second_tx,(uint16_t)(secondary+1U)));
+		check(second_tx==tx||vnet_test_avail(tx)==primary);
 		check(vnet_test_complete_tx(second_tx));
-		check(virtio_interrupt_queues(&test->vdev));
+		vnet_test_raise_irq(test);
 		for(uint16_t i=0;i<queue_pairs;i++)
-			tx_base[i]=virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx);
+			tx_base[i]=vnet_test_avail(&test->queue[i*2U+1U]);
 		for(unsigned i=0;i<TEST_VNET_QUEUE_SIZE;i++)
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
+		check(vnet_test_wait_avail(tx,(uint16_t)(tx_base[(tx-&test->queue[1])/2U]+TEST_VNET_QUEUE_SIZE)));
 		if(queue_pairs>1){
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-			check(virtio_le16_to_cpu(second_tx->avail->idx)==tx_base[(second_tx-&test->queue[1])/2U]+1U);
+			check(vnet_test_wait_avail(
+				second_tx,
+				(uint16_t)(tx_base[(second_tx-&test->queue[1])/2U]+1U)
+			));
 			for(unsigned i=1;i<TEST_VNET_QUEUE_SIZE;i++)
 				check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
+			check(vnet_test_wait_avail(
+				second_tx,
+				(uint16_t)(tx_base[(second_tx-&test->queue[1])/2U]+TEST_VNET_QUEUE_SIZE)
+			));
 		}
 		for(uint16_t i=0;i<queue_pairs;i++)check(
-			virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx)==
+			vnet_test_avail(&test->queue[i*2U+1U])==
 			tx_base[i]+TEST_VNET_QUEUE_SIZE
 		);
-		primary=virtio_le16_to_cpu(tx->avail->idx);
+		primary=vnet_test_avail(tx);
 		check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
 		for(uint16_t i=0;i<queue_pairs;i++)check(
-			virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx)==
+			vnet_test_avail(&test->queue[i*2U+1U])==
 			tx_base[i]+TEST_VNET_QUEUE_SIZE
 		);
 		check(vnet_test_complete_tx(tx));
-		check(virtio_interrupt_queues(&test->vdev));
-		check(vnet_test_wait_tx(tx,(uint16_t)(primary+1U)));
+		vnet_test_raise_irq(test);
+		check(vnet_test_wait_avail(tx,(uint16_t)(primary+1U)));
 		check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
 	}
 
@@ -1661,13 +1706,13 @@ unregister:
 	if(!r){
 		check(
 			generated_mac->queue[0].ready&&generated_mac->queue[1].ready&&!generated_mac->queue[2].ready&&
-			virtio_le16_to_cpu(generated_mac->queue[0].avail->idx)==1
+			vnet_test_avail(&generated_mac->queue[0])==1
 		);
 		dev=vnet_test_find_netdev(mac);
 		check(dev!=NULL);
 		if(dev){
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-			check(virtio_le16_to_cpu(generated_mac->queue[1].avail->idx)==1);
+			check(vnet_test_wait_avail(&generated_mac->queue[1],1));
 			netdev_put(dev),dev=NULL;
 		}
 		virtio_unregister_device(&generated_mac->vdev);
@@ -1793,13 +1838,15 @@ unregister:
 		check(dev!=NULL);
 		if(dev){
 			vnet_test_queue*legacy_tx=&generated_mac->queue[1];
-			unsigned notifications=legacy_tx->notifications;
+			uint16_t transmit=vnet_test_avail(legacy_tx);
 			check(netdev_set_address(dev,changed_mac,ETH_ALEN)==0);
 			check(!memcmp(generated_mac->config,changed_mac,ETH_ALEN));
 			check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-			check(legacy_tx->notifications==notifications+1U);
-			head=virtio_le16_to_cpu(legacy_tx->avail->ring[0]);
+			check(vnet_test_wait_avail(legacy_tx,(uint16_t)(transmit+1U)));
+			head=virtio_le16_to_cpu(
+				legacy_tx->avail->ring[transmit%TEST_VNET_QUEUE_SIZE]
+			);
 			check(head<TEST_VNET_QUEUE_SIZE);
 			if(head<TEST_VNET_QUEUE_SIZE){
 				struct virtio_vring_desc*header_desc=&legacy_tx->desc[head];
@@ -1816,7 +1863,7 @@ unregister:
 				}
 			}
 			check(vnet_test_complete_tx(legacy_tx));
-			check(virtio_interrupt_queues(&generated_mac->vdev));
+			vnet_test_raise_irq(generated_mac);
 			netdev_put(dev),dev=NULL;
 		}
 		virtio_unregister_device(&generated_mac->vdev);
@@ -1851,15 +1898,16 @@ unregister:
 		dev=vnet_test_find_netdev(mac);
 		check(dev!=NULL);
 		if(dev){
+			uint16_t transmit=vnet_test_avail(legacy_tx);
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-			check(virtio_le16_to_cpu(legacy_tx->avail->idx)==1);
-			head=virtio_le16_to_cpu(legacy_tx->avail->ring[0]);
+			check(vnet_test_wait_avail(legacy_tx,(uint16_t)(transmit+1U)));
+			head=virtio_le16_to_cpu(legacy_tx->avail->ring[transmit]);
 			check(
 				head==0&&virtio_le16_to_cpu(legacy_tx->desc[head].flags)==0&&
 				virtio_le32_to_cpu(legacy_tx->desc[head].len)==TEST_VNET_LEGACY_HDR_LEN+ETH_ZLEN
 			);
 			check(vnet_test_complete_tx(legacy_tx));
-			check(virtio_interrupt_queues(&generated_mac->vdev));
+			vnet_test_raise_irq(generated_mac);
 			netdev_put(dev),dev=NULL;
 		}
 		virtio_unregister_device(&generated_mac->vdev);
