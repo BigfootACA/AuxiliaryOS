@@ -28,6 +28,7 @@ struct fbdev{
 	device*display;
 	display_layer*layer;
 	screen*screen;
+	void*ipcbus;
 	void*allocation;
 	dma_addr_t allocation_dma;
 	size_t size;
@@ -38,16 +39,36 @@ struct fbdev{
 	size_t open_count;
 	color_format format;
 	unsigned index;
+	const void*backend_owner;
+	uint64_t backend_bus;
 	bool registered;
 	bool unregistering;
 	bool teardown_complete;
 	bool dma_allocation;
+	bool backend_is_bus;
+	bool blanked;
 };
+
+typedef struct fbdev_info{
+	size_t width,height,stride,size;
+	unsigned bits_per_pixel;
+	color_format format;
+	bool blanked;
+}fbdev_info;
 
 extern const file_operations fbdev_fops;
 extern int fbdev_lock(file*fo,fbdev**result);
 extern int fbdev_refresh(fbdev*fb);
 extern int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern void fbdev_storage_changed(display_layer*layer,const void*owner);
+extern int fbdev_backend_acquire(fbdev*fb,const void*owner,uint64_t bus,bool bus_owner,const char*name);
+extern void fbdev_backend_release(fbdev*fb,const void*owner);
+extern int fbdev_info_get(fbdev*fb,fbdev_info*info);
+extern int fbdev_pixels_read(fbdev*fb,size_t offset,void*buffer,size_t length,size_t*done);
+extern int fbdev_pixels_write(fbdev*fb,size_t offset,const void*buffer,size_t length,size_t*done);
+extern int fbdev_blank(fbdev*fb,bool blank);
+extern int fbdev_pan(fbdev*fb,size_t xoffset,size_t yoffset);
+extern int fb_ipcbus_register(fbdev*fb);
+extern void fb_ipcbus_unregister(fbdev*fb);
 
 #endif

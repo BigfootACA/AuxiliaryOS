@@ -375,6 +375,45 @@ bool display_has_hardware_layers(device*dev){
 	return display_hardware_layers(display_from_device(dev));
 }
 
+int display_scanout_claim(device*dev,const void*owner,const char*name){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!display||!owner||!name||!*name))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(unlikely(!display->registered||display->unregistering))r=ENODEV;
+	else if(display->scanout_owner&&display->scanout_owner!=owner)r=EBUSY;
+	else{
+		display->scanout_owner=owner;
+		strlcpy(display->scanout_name,name,sizeof(display->scanout_name));
+	}
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+void display_scanout_release(device*dev,const void*owner){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	if(unlikely(!display||!owner))return;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(display->scanout_owner==owner){
+		display->scanout_owner=NULL;
+		display->scanout_name[0]=0;
+	}
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+}
+
+int display_scanout_get(device*dev,const void**owner,char*name,size_t size){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	if(unlikely(!display||!owner||(!name&&size)))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	*owner=display->scanout_owner;
+	if(name&&size)strlcpy(name,display->scanout_name,size);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return 0;
+}
+
 display_layer*display_primary_locked(display_device*display){
 	for(display_layer*layer=display?display->layers:NULL;layer;layer=layer->next)
 		if(layer->primary)return layer;

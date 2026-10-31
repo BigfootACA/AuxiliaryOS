@@ -220,6 +220,9 @@ struct display_device{
 	const void*console_owner;
 	/* Overlays such as the cursor stay off: the primary screen's owner draws the whole picture for now. */
 	bool overlays_held;
+	/* Exclusive scanout claimant, protected by screen.lock. */
+	const void*scanout_owner;
+	char scanout_name[64];
 };
 #define HAVE_display_device
 
@@ -275,6 +278,10 @@ extern int display_capture(
 	size_t width,size_t height,size_t stride,color_format format
 );
 extern bool display_has_hardware_layers(device*dev);
+/* One backend draws and reads live scanout pixels at a time. */
+extern int display_scanout_claim(device*dev,const void*owner,const char*name);
+extern void display_scanout_release(device*dev,const void*owner);
+extern int display_scanout_get(device*dev,const void**owner,char*name,size_t size);
 extern int display_layer_create(
 	device*dev,display_layer**layer,uint32_t id,void*buffer,
 	size_t buffer_length,size_t width,size_t height,size_t stride,

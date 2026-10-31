@@ -210,7 +210,13 @@ int window_method_manager_claim(window_request*request){
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(r)return r;
+	if(!r)r=display_scanout_claim(windowdev->display,client,"compositor");
+	if(r){
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		if(windowdev->manager==client)windowdev->manager=NULL,client->manager=false;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		return r;
+	}
 	window_manager_reply_status(request);
 	return 0;
 }
@@ -228,6 +234,7 @@ int window_method_manager_release(window_request*request){
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!r)display_scanout_release(windowdev->display,client);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
 	if(!r)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);

@@ -160,6 +160,9 @@ static int fbdev_attach(device*display){
 	spinlock_lock(&fbdev_registry_lock);
 	framebuffers[index]=fb;
 	spinlock_unlock(&fbdev_registry_lock);
+	if((r=fb_ipcbus_register(fb))!=0){
+		dev_warn(display,"framebuffer ipcbus object unavailable: %s",strerror(r));
+	}
 	dev_info(display,"registered /dev/%s (%zux%zu, %zu bpp)",name,mode.width,mode.height,color_format_bits(mode.format));
 	return 0;
 fail_layer:
@@ -184,6 +187,7 @@ static bool fbdev_mapping_matches(const file*fo,const void*data){
 
 static int fbdev_detach(device*display){
 	fbdev*fb;
+	const void*backend_owner;
 	display_layer*layer;
 	void*allocation;
 	dma_addr_t allocation_dma;
@@ -195,6 +199,7 @@ static int fbdev_detach(device*display){
 	char name[16];
 	int r;
 	if(unlikely(!display||!(fb=fbdev_find(display))))RET(ENODEV);
+	fb_ipcbus_unregister(fb);
 	CHKRET(mutex_lock(&fb->lock));
 	if(fb->teardown_complete){
 		mutex_unlock(&fb->lock);
@@ -202,8 +207,11 @@ static int fbdev_detach(device*display){
 	}
 	fb->unregistering=true;
 	fb->registered=false;
+	backend_owner=fb->backend_owner;
+	fb->backend_owner=NULL;
 	index=fb->index;
 	mutex_unlock(&fb->lock);
+	if(backend_owner)display_scanout_release(fb->display,backend_owner);
 	snprintf(name,sizeof(name),"fb%u",index);
 	r=devfs_unregister(name,FILE_CHAR,makedev(FBDEV_MAJOR,index));
 	if(r&&r!=ENODEV)return r;

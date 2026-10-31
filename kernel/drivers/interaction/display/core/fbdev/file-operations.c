@@ -17,6 +17,7 @@
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
 #include<kernel/task/task.h>
+#include<kernel/interaction/display/display-core.h>
 #include "fbdev.h"
 
 /* How long a read or write waits for a composition or mode change to let the buffer go. */
@@ -28,14 +29,23 @@ static int fbdev_open(file*fo,void*data){
 	if(unlikely(!fo||!fb))RET(ENODEV);
 	CHKRET(mutex_lock(&fb->lock));
 	if(unlikely(!fb->registered||fb->unregistering||fb->teardown_complete))r=ENODEV;
-	else fb->open_count++,fo->private=fb,r=0;
+	else if(unlikely(fb->backend_owner&&fb->backend_owner!=fb))r=EBUSY;
+	else if(unlikely((r=display_scanout_claim(fb->display,fb,"fbdev")))){}
+	else{
+		fb->backend_owner=fb;
+		fb->backend_bus=0;
+		fb->backend_is_bus=false;
+		fb->open_count++;
+		fo->private=fb;
+		r=0;
+	}
 	mutex_unlock(&fb->lock);
 	return r;
 }
 
 static int fbdev_close(file*fo){
 	fbdev*fb;
-	bool release=false;
+	bool release=false,release_backend=false;
 	int r=0;
 	if(unlikely(!fo))RET(EINVAL);
 	fb=fo->private;
@@ -45,8 +55,13 @@ static int fbdev_close(file*fo){
 			r=fbdev_refresh(fb);
 		WARN_ON(!fb->open_count);
 		if(fb->open_count)fb->open_count--;
+		if(!fb->open_count&&fb->backend_owner==fb){
+			fb->backend_owner=NULL;
+			release_backend=true;
+		}
 		release=fb->teardown_complete&&!fb->open_count;
 		mutex_unlock(&fb->lock);
+		if(release_backend)display_scanout_release(fb->display,fb);
 	}
 	fo->private=NULL;
 	if(release)free(fb);
@@ -222,6 +237,118 @@ static int fbdev_sync(file*fo){
 	if(!r)r=fbdev_refresh(fb);
 	mutex_unlock(&fb->lock);
 	return r;
+}
+
+int fbdev_backend_acquire(fbdev*fb,const void*owner,uint64_t bus,
+	bool bus_owner,const char*name){
+	int r;
+	if(unlikely(!fb||!owner||!name||!*name))RET(EINVAL);
+	CHKRET(mutex_lock(&fb->lock));
+	if(unlikely(!fb->registered||fb->unregistering||!fb->layer||!fb->screen))r=ENODEV;
+	else if(fb->backend_owner&&fb->backend_owner!=owner)r=EBUSY;
+	else if((r=display_scanout_claim(fb->display,owner,name))){}
+	else{
+		fb->backend_owner=owner;
+		fb->backend_bus=bus;
+		fb->backend_is_bus=bus_owner;
+	}
+	mutex_unlock(&fb->lock);
+	return r;
+}
+
+void fbdev_backend_release(fbdev*fb,const void*owner){
+	bool release=false;
+	if(unlikely(!fb||!owner))return;
+	(void)mutex_lock_uninterruptible(&fb->lock);
+	if(fb->backend_owner==owner){
+		fb->backend_owner=NULL;
+		fb->backend_bus=0;
+		release=true;
+	}
+	mutex_unlock(&fb->lock);
+	if(release)display_scanout_release(fb->display,owner);
+}
+
+int fbdev_info_get(fbdev*fb,fbdev_info*info){
+	display_layer_info layer;
+	int r;
+	if(unlikely(!fb||!info))RET(EINVAL);
+	CHKRET(mutex_lock(&fb->lock));
+	if(unlikely(!fb->registered||!fb->layer||!fb->screen)){r=ENODEV;goto out;}
+	if(unlikely((r=display_layer_get_info(fb->layer,&layer))))goto out;
+	info->width=fb->width;
+	info->height=fb->height;
+	info->stride=fb->stride;
+	info->size=fb->size;
+	info->bits_per_pixel=color_format_bits(fb->format);
+	info->format=fb->format;
+	info->blanked=!layer.state.visible;
+out:
+	mutex_unlock(&fb->lock);
+	return r;
+}
+
+int fbdev_pixels_read(fbdev*fb,size_t offset,void*buffer,size_t length,size_t*done){
+	uintn_t flags;
+	int r;
+	if(unlikely(!fb||!buffer||!done))RET(EINVAL);
+	*done=0;
+	CHKRET(mutex_lock(&fb->lock));
+	if(unlikely(!fb->registered||!fb->layer||!fb->screen)){r=ENODEV;goto out;}
+	if(unlikely(offset>fb->size||length>fb->size-offset)){r=ERANGE;goto out;}
+	if(unlikely((r=fbdev_screen_lock(fb,false,&flags))))goto out;
+	memcpy(buffer,(const uint8_t*)fb->screen->buffer+offset,length);
+	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
+	*done=length;
+out:
+	mutex_unlock(&fb->lock);
+	return r;
+}
+
+int fbdev_pixels_write(fbdev*fb,size_t offset,const void*buffer,size_t length,size_t*done){
+	area dirty;
+	uintn_t flags;
+	size_t end;
+	int r;
+	if(unlikely(!fb||!buffer||!done))RET(EINVAL);
+	*done=0;
+	CHKRET(mutex_lock(&fb->lock));
+	if(unlikely(!fb->registered||!fb->layer||!fb->screen)){r=ENODEV;goto out;}
+	if(unlikely(offset>fb->size||length>fb->size-offset)){r=ERANGE;goto out;}
+	end=offset+length;
+	dirty=(area){{0,offset/fb->stride},{fb->width,MIN(fb->height,(end+fb->stride-1)/fb->stride)}};
+	if(unlikely((r=fbdev_screen_lock(fb,true,&flags))))goto out;
+	memcpy((uint8_t*)fb->screen->buffer+offset,buffer,length);
+	r=screen_mark_dirty_locked(fb->screen,&dirty);
+	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
+	if(!r)r=fbdev_refresh(fb);
+	if(!r)*done=length;
+out:
+	mutex_unlock(&fb->lock);
+	return r;
+}
+
+int fbdev_blank(fbdev*fb,bool blank){
+	display_layer_info info;
+	display_layer_state state;
+	int r;
+	if(unlikely(!fb))RET(EINVAL);
+	CHKRET(mutex_lock(&fb->lock));
+	if(unlikely(!fb->registered||!fb->layer||!fb->screen)){r=ENODEV;goto out;}
+	if(unlikely((r=display_layer_get_info(fb->layer,&info))))goto out;
+	state=info.state;
+	state.visible=!blank;
+	if(!(r=display_layer_set_owned_state(fb->layer,&state,fb)))r=fbdev_refresh(fb);
+	if(!r)fb->blanked=blank;
+out:
+	mutex_unlock(&fb->lock);
+	return r;
+}
+
+int fbdev_pan(fbdev*fb,size_t xoffset,size_t yoffset){
+	if(unlikely(!fb))RET(EINVAL);
+	if(xoffset||yoffset)RET(EOPNOTSUPP);
+	return 0;
 }
 
 static bool fbdev_mapping_matches(const file*fo,const void*data){
