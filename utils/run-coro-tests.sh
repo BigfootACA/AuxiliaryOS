@@ -7,22 +7,30 @@ if [ "$mode" = pack ];then
 	build=$1
 	out=$2
 	program=${3:-coro-selftest}
+	image=$program
+	init=/bin/coro-selftest
 	if [ "$program" = nettools-selftest ];then
 		marker=${4:-nettools self test done:}
+	elif [ "$program" = tcp-mass-stress ];then
+		marker=${4:-tcp-mass-stress: 512 mutual TCP streams passed}
+		image=nettools
+		init=/bin/tcp-mass-stress
 	else
 		marker=${4:-coro context: PASS}
 	fi
 	mkdir -p "$out/root/bin" "$out/root/tmp" "$out/root/dev"
 	cp "$build/kernel.kern" "$out/kernel.kern"
 	ln -s /kifs/lib "$out/root/lib"
-	cp "$build/user/$program.elf" "$out/root/bin/coro-selftest"
-	if [ "$program" = nettools-selftest ];then
-		cp "$build/user/nettools.elf" "$out/root/bin/nettools"
+	cp "$build/user/$image.elf" "$out/root$init"
+	if [ "$program" = nettools-selftest ]||[ "$program" = tcp-mass-stress ];then
+		[ "$init" = /bin/nettools ]||cp "$build/user/nettools.elf" \
+			"$out/root/bin/nettools"
 		ln -s nettools "$out/root/bin/iperf3"
 		ln -s nettools "$out/root/bin/telnetd"
 		cp "$build/user/coro-selftest.elf" "$out/root/bin/coro-selftest-child"
 	fi
 	printf '%s\n' "$marker" >"$out/expected-marker"
+	printf '%s\n' "$init" >"$out/init-path"
 	(cd "$out/root"&&find . -print0|sort -z|cpio --null -o -H newc --quiet) >"$out/initramfs.cpio"
 	rm -r "$out/root"
 	exit
@@ -30,7 +38,9 @@ fi
 [ "$mode" = run ]||exit 2
 arch=$1
 out=$2
-args="loglevel=6 rdinit=/bin/coro-selftest poweroff_after_test usb_gadget_functions=adb"
+init=/bin/coro-selftest
+if [ -f "$out/init-path" ];then IFS= read -r init <"$out/init-path";fi
+args="loglevel=6 rdinit=$init poweroff_after_test usb_gadget_functions=adb"
 case "$arch" in
 arm64)
 	vm=(qemu-system-aarch64 -machine virt,virtualization=off -accel kvm
