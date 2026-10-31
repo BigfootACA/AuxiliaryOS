@@ -23,6 +23,9 @@
 /* The otherwise-unprivileged user the DHCP daemon runs as. */
 #define NETD_DHCP_UID 993U
 #define NETD_DHCP_GID 993U
+/* The otherwise-unprivileged user the DNS daemon runs as. */
+#define NETD_DNS_UID 992U
+#define NETD_DNS_GID 992U
 
 typedef struct netd_strings{
 	char**items;
