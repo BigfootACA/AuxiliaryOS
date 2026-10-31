@@ -58,6 +58,10 @@
 		</magic>
 		<glob pattern="*.png" weight="80"/>
 	</mime-type>
+	<mime-type type="image/svg+xml">
+		<comment>Scalable Vector Graphics image</comment>
+		<glob pattern="*.svg" weight="80"/>
+	</mime-type>
 	<mime-type type="image/x-portable-anymap">
 		<comment>Portable anymap image</comment>
 		<magic priority="50">

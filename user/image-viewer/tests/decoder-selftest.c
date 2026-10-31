@@ -190,6 +190,21 @@ static void test_jpeg(void){
 	gui_image_viewer_image_destroy(&image);
 }
 
+static void test_svg(void){
+	static const uint8_t svg[]=
+		"<?xml version=\"1.0\"?>\n"
+		"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"1\">"
+		"<rect width=\"2\" height=\"1\" fill=\"#ff0000\"/></svg>";
+	gui_image_viewer_image image={0};
+	image_viewer_test_check(gui_image_viewer_decode(svg,sizeof(svg)-1,&image)==0&&
+		image.format==GUI_IMAGE_VIEWER_FORMAT_SVG&&image.width==1024&&
+		image.height==512,"SVG input rasterizes through the vendored NanoSVG decoder");
+	image_viewer_test_check(image.pixels&&image_viewer_test_color(
+		image.pixels[0],255,0,0,255
+	),"SVG fills reach the viewer's RGBA pixels");
+	gui_image_viewer_image_destroy(&image);
+}
+
 static void test_decoder_failures(void){
 	static const uint8_t truncated[]="P6\n2 1\n255\nabc";
 	static const uint8_t bad_maximum[]="P5\n1 1\n65536\nxx";
@@ -242,5 +257,6 @@ void image_viewer_decoder_selftest(void){
 	test_pnm_binary();
 	test_png();
 	test_jpeg();
+	test_svg();
 	test_decoder_failures();
 }

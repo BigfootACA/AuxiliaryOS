@@ -5,4 +5,4 @@ Name[zh_CN]=影像查看
 Name[zh_TW]=影像檢視器
 Exec=/kifs/bin/image-viewer
 Icon=image-viewer
-MimeType=image/bmp;image/gif;image/jpeg;image/png;image/x-portable-anymap;
+MimeType=image/bmp;image/gif;image/jpeg;image/png;image/svg+xml;image/x-portable-anymap;

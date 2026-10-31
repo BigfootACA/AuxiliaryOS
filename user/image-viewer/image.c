@@ -2,6 +2,7 @@
 
 #include"image-viewer-private.h"
 #include<errno.h>
+#include<gui/image.h>
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
@@ -9,6 +10,51 @@
 static const uint8_t image_viewer_png_signature[]={
 	0x89,'P','N','G','\r','\n',0x1a,'\n',
 };
+
+#define IMAGE_VIEWER_SVG_RASTER_SIZE 1024U
+
+static bool image_viewer_svg(const uint8_t*data,size_t length){
+	size_t offset=0;
+	if(length>=3U&&data[0]==0xef&&data[1]==0xbb&&data[2]==0xbf)offset=3U;
+	while(offset<length&&(data[offset]==' '||data[offset]=='\t'||
+		data[offset]=='\r'||data[offset]=='\n'))offset++;
+	if(length-offset<4U)return false;
+	if(!memcmp(data+offset,"<svg",4U))return true;
+	if(length-offset<5U)return false;
+	if(memcmp(data+offset,"<?xml",5U))return false;
+	for(size_t index=offset+5U;index+4U<=length&&index<offset+512U;index++)
+		if(!memcmp(data+index,"<svg",4U))return true;
+	return false;
+}
+
+static int image_viewer_decode_svg(
+	const uint8_t*data,size_t length,gui_image_viewer_image*image
+){
+	gui_image decoded={0};
+	uint32_t*argb;
+	int saved;
+	if(gui_image_decode(
+		data,length,"svg",IMAGE_VIEWER_SVG_RASTER_SIZE,&decoded
+	)<0)return -1;
+	if(gui_image_viewer_image_allocate(
+		image,decoded.width,decoded.height,GUI_IMAGE_VIEWER_FORMAT_SVG
+	)<0){saved=errno;goto fail;}
+	argb=decoded.pixels;
+	for(size_t index=0;index<(size_t)decoded.width*decoded.height;index++){
+		uint32_t pixel=argb[index];
+		image->pixels[index]=GUI_COLOR(
+			(uint8_t)(pixel>>16),(uint8_t)(pixel>>8),
+			(uint8_t)pixel,(uint8_t)(pixel>>24)
+		);
+	}
+	gui_image_destroy(&decoded);
+	return 0;
+fail:
+	gui_image_destroy(&decoded);
+	gui_image_viewer_image_destroy(image);
+	errno=saved;
+	return -1;
+}
 
 int gui_image_viewer_image_allocate(
 	gui_image_viewer_image*image,uint32_t width,uint32_t height,
@@ -46,7 +92,9 @@ int gui_image_viewer_decode(
 	int result;
 	if(!image||(!data&&length)){errno=EINVAL;return -1;}
 	if(length>GUI_IMAGE_VIEWER_FILE_MAX){errno=EFBIG;return -1;}
-	if(length>=2&&data[0]=='B'&&data[1]=='M')
+	if(image_viewer_svg(data,length))
+		result=image_viewer_decode_svg(data,length,&decoded);
+	else if(length>=2&&data[0]=='B'&&data[1]=='M')
 		result=image_viewer_decode_bmp(data,length,&decoded);
 	else if(length>=2&&data[0]=='P'&&data[1]>='1'&&data[1]<='6')
 		result=image_viewer_decode_pnm(data,length,&decoded);
@@ -70,6 +118,7 @@ const char*gui_image_viewer_format_name(gui_image_viewer_format format){
 	case GUI_IMAGE_VIEWER_FORMAT_PPM:return "PPM";
 	case GUI_IMAGE_VIEWER_FORMAT_PNG:return "PNG";
 	case GUI_IMAGE_VIEWER_FORMAT_JPEG:return "JPEG";
+	case GUI_IMAGE_VIEWER_FORMAT_SVG:return "SVG";
 	case GUI_IMAGE_VIEWER_FORMAT_UNKNOWN:return "Unknown";
 	}
 	return "Unknown";

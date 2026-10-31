@@ -37,6 +37,7 @@ enum gui_image_viewer_format{
 	GUI_IMAGE_VIEWER_FORMAT_PPM,
 	GUI_IMAGE_VIEWER_FORMAT_PNG,
 	GUI_IMAGE_VIEWER_FORMAT_JPEG,
+	GUI_IMAGE_VIEWER_FORMAT_SVG,
 };
 
 enum gui_image_viewer_zoom_mode{
