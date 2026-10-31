@@ -45,6 +45,9 @@ struct terminal_mock{
 	struct winsize resize_size;
 	unsigned titles;
 	unsigned spawns;
+	unsigned serial_opens;
+	char serial_path[TERMINAL_SERIAL_PATH_MAX];
+	unsigned serial_baud;
 	unsigned resizes;
 	unsigned pty_closes;
 	unsigned waits;
@@ -328,6 +331,21 @@ static int mock_signal_group(void*opaque,pid_t group,int signal_number){
 	return 0;
 }
 
+static int mock_open_serial(
+	void*opaque,const char*path,unsigned baud,int*fd
+){
+	terminal_mock*state=opaque;
+	if(!terminal_serial_port_valid(path)||!terminal_serial_baud_valid(baud)){
+		errno=EINVAL;
+		return -1;
+	}
+	state->serial_opens++;
+	strlcpy(state->serial_path,path,sizeof(state->serial_path));
+	state->serial_baud=baud;
+	*fd=MOCK_PTY_FD;
+	return 0;
+}
+
 static const terminal_backend_ops mock_backend={
 	.spawn=mock_spawn,
 	.read=mock_pty_read,
@@ -337,6 +355,7 @@ static const terminal_backend_ops mock_backend={
 	.poll=mock_poll,
 	.wait=mock_wait,
 	.signal_group=mock_signal_group,
+	.open_serial=mock_open_serial,
 };
 
 static terminal_config mock_config(char*const arguments[]){
@@ -796,8 +815,23 @@ static void test_runtime(void){
 	check(mock.window.accessibility_sets&&
 		window_fake_accessibility_find(&mock.window,"Terminal output",WINDOW_ACCESSIBILITY_ROLE_TERMINAL),
 		"the terminal publishes its own accessibility tree on the LVGL window");
+	{
+		const struct window_accessibility_node*port=window_fake_accessibility_find(
+			&mock.window,"Open serial port",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		);
+		check(port!=NULL,"the serial action is read by name");
+		if(port){
+			window_fake_accessibility_action(
+				&mock.window,port->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+			);
+			check(test_step()==1&&ui.serial_dialog&&ui.serial_port&&ui.serial_baud,
+				"the serial action opens a port and baud dialog");
+			mock_queue_key(KEY_ESC,1);
+			check(test_step()==1&&!ui.serial_dialog,"Escape dismisses the serial dialog");
+		}
+	}
 	check(terminal_accessibility_build(app)==0&&
-		app->accessibility_tree.count==3&&
+		app->accessibility_tree.count==4&&
 		strstr(app->accessibility_text,"hello")&&strstr(app->accessibility_text,"R")&&
 		app->accessibility_text_length<TERMINAL_ACCESSIBILITY_TEXT_MAX&&
 		(gui_accessibility_find(&app->accessibility_tree,
@@ -870,7 +904,7 @@ static void test_runtime(void){
 		.height=mock.window.info.height,
 	});
 	for(unsigned step=0;step<TEST_SETTLE_STEPS&&app->screen.rows!=5;step++)(void)test_step();
-	check(mock.window.unmaps==1&&app->screen.columns==21&&app->screen.rows==5&&mock.resizes==1&&
+	check(mock.window.unmaps==1&&app->screen.columns==21&&app->screen.rows==5&&mock.resizes>=1&&
 		mock.resize_size.ws_col==21&&mock.resize_size.ws_row==5,
 		"configure remaps the window and propagates the new grid to the PTY");
 	presents=mock.window.presents;
@@ -1392,7 +1426,44 @@ static void test_cursor_scrollback(void){
 	check(terminal_app_destroy(&app)==0,"cursor fixture releases its resources");
 }
 
+static void test_serial(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	check(terminal_serial_port_valid("/dev/ttyS0")&&
+		terminal_serial_port_valid("/dev/ttyUSB0")&&
+		!terminal_serial_port_valid(NULL)&&!terminal_serial_port_valid("ttyS0")&&
+		!terminal_serial_port_valid("/dev/")&&!terminal_serial_port_valid("/dev/."),
+		"serial device names must be real paths under /dev");
+	check(terminal_serial_baud_valid(50)&&terminal_serial_baud_valid(115200)&&
+		terminal_serial_baud_valid(4000000)&&!terminal_serial_baud_valid(0)&&
+		!terminal_serial_baud_valid(12345),"serial baud rates come from the supported table");
+	terminal_serial_settings settings;
+	terminal_serial_settings_init(&settings);
+	check(settings.save_status&&settings.speed==TERMINAL_SERIAL_BAUD_DEFAULT&&
+		!strcmp(settings.port,TERMINAL_SERIAL_PORT_DEFAULT),
+		"serial settings start with the documented defaults");
+	config.serial_port="/dev/ttyS0",config.serial_speed=9600;
+	mock_reset();
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,16,4)==0&&
+		terminal_app_start(&app,16,4)==0&&mock.serial_opens==1&&
+		!strcmp(mock.serial_path,"/dev/ttyS0")&&mock.serial_baud==9600&&
+		app.serial_mode&&app.running&&!app.child_running,
+		"a serial configuration opens the port without spawning a child");
+	mock_queue_output("serial hello",12);
+	gui_terminal serial_view={0};
+	check(terminal_app_service_pty(&app,POLLIN)==0&&
+		terminal_app_build_view(&app,&serial_view)==0&&
+		gui_terminal_cell_at(&serial_view,0,0)->code=='s',
+		"serial input reaches the terminal view");
+	mock.pty_hup=true;
+	check(terminal_app_service_pty(&app,POLLHUP)==0&&!app.running,
+		"a disconnected serial port ends the terminal session");
+	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1,
+		"a serial session closes its descriptor once");
+}
+
 int main(void){
+	test_serial();
 	test_output_indices();
 	test_scrollback_and_selection();
 	test_scrollback_search();

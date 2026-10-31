@@ -26,7 +26,7 @@
 #define TERMINAL_INPUT_LIMIT 65536U
 #define TERMINAL_SEARCH_LIMIT 4096U
 #define TERMINAL_ACCESSIBILITY_TEXT_MAX 65536U
-#define TERMINAL_ACCESSIBILITY_NODE_COUNT 8U
+#define TERMINAL_ACCESSIBILITY_NODE_COUNT 9U
 #define TERMINAL_ACCESSIBILITY_ROOT_ID UINT64_C(1)
 #define TERMINAL_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
 #define TERMINAL_ACCESSIBILITY_TERMINAL_ID UINT64_C(3)
@@ -35,12 +35,17 @@
 #define TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID UINT64_C(6)
 #define TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID UINT64_C(7)
 #define TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID UINT64_C(8)
+#define TERMINAL_ACCESSIBILITY_SERIAL_ID UINT64_C(9)
+#define TERMINAL_SERIAL_PATH_MAX 256U
+#define TERMINAL_SERIAL_BAUD_DEFAULT 115200U
+#define TERMINAL_SERIAL_PORT_DEFAULT "/dev/ttyS0"
 
 typedef struct terminal_backend_ops terminal_backend_ops;
 typedef struct terminal_config terminal_config;
 typedef struct terminal_selection_point terminal_selection_point;
 typedef struct terminal_search_layout terminal_search_layout;
 typedef struct terminal_app terminal_app;
+typedef struct terminal_serial_settings terminal_serial_settings;
 
 struct terminal_backend_ops{
 	pid_t(*spawn)(
@@ -54,6 +59,9 @@ struct terminal_backend_ops{
 	int(*poll)(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms);
 	pid_t(*wait)(void*opaque,pid_t child,int*status,int options);
 	int(*signal_group)(void*opaque,pid_t group,int signal_number);
+	int(*open_serial)(
+		void*opaque,const char*path,unsigned baud,int*fd
+	);
 };
 
 struct terminal_config{
@@ -63,6 +71,8 @@ struct terminal_config{
 	void*window_opaque;
 	const char*command;
 	char*const*arguments;
+	const char*serial_port;
+	unsigned serial_speed;
 	unsigned output;
 	size_t columns;
 	size_t rows;
@@ -87,6 +97,8 @@ struct terminal_app{
 	void*backend_opaque;
 	const char*command;
 	char*const*arguments;
+	char serial_port[TERMINAL_SERIAL_PATH_MAX];
+	unsigned serial_speed;
 	/* What the front end opens its window through, and the window once it is open. */
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
@@ -113,6 +125,8 @@ struct terminal_app{
 	size_t view_offset;
 	uint64_t history_sequence;
 	gui_rect terminal_frame;
+	/* The serial action in the app bar, as the front end last laid it out. */
+	gui_rect serial_action_frame;
 	/* The whole surface and the search bar in it, as the front end last laid them out. */
 	gui_rect surface;
 	terminal_search_layout search_layout;
@@ -160,6 +174,8 @@ struct terminal_app{
 	bool child_running;
 	bool child_status_valid;
 	bool pty_eof;
+	bool serial_mode;
+	bool serial_request;
 	bool dirty;
 	bool title_is_default;
 	bool focused;
@@ -178,6 +194,24 @@ struct terminal_app{
 
 extern const terminal_backend_ops terminal_posix_backend;
 
+struct terminal_serial_settings{
+	char port[TERMINAL_SERIAL_PATH_MAX];
+	unsigned speed;
+	bool save_status;
+};
+
+extern const unsigned terminal_serial_bauds[];
+extern const size_t terminal_serial_baud_count;
+extern int terminal_serial_open(void*opaque,const char*path,unsigned baud,int*fd);
+extern bool terminal_serial_port_valid(const char*path);
+extern bool terminal_serial_baud_valid(unsigned baud);
+extern size_t terminal_serial_ports(
+	char ports[][TERMINAL_SERIAL_PATH_MAX],size_t capacity
+);
+extern void terminal_serial_settings_init(terminal_serial_settings*settings);
+extern void terminal_serial_settings_load(terminal_serial_settings*settings);
+extern int terminal_serial_settings_save(const terminal_serial_settings*settings);
+
 /* Everything but the drawing: the window, font and cell size are the front end's. */
 extern int terminal_app_init_model(terminal_app*app,const terminal_config*config);
 /*
@@ -189,6 +223,10 @@ extern int terminal_app_handle_event(terminal_app*app,const struct window_event*
 extern void terminal_app_input_lost(terminal_app*app);
 /* Size the screen and start the command on a new pseudo-terminal. */
 extern int terminal_app_start(terminal_app*app,size_t columns,size_t rows);
+/* Replaces the running command or serial session with a raw serial port. */
+extern int terminal_app_open_serial(
+	terminal_app*app,const char*path,unsigned baud
+);
 /* Read, write and reap for the pseudo-terminal after poll reported revents on it. */
 extern int terminal_app_service_pty(terminal_app*app,short revents);
 extern int terminal_app_resize_pty(terminal_app*app);

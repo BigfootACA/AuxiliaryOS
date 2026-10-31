@@ -19,10 +19,12 @@ static void terminal_ui_signal(int signal_number){
 static void terminal_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [--] [COMMAND [ARG]...]\n"
-		"Run a command in a graphical pseudo-terminal window.\n\n"
+		"Run a command or serial port in a graphical terminal window.\n\n"
 		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
 		"  -g, --geometry=COLSxROWS initial terminal geometry (default: 100x32)\n"
 		"  -s, --scrollback=LINES   retained history rows (default: 1024)\n"
+		"      --serial=PORT        open a serial port instead of a command\n"
+		"      --baud=RATE          serial baud rate (default: 115200)\n"
 		"  -h, --help               display this help and exit\n\n"
 		"With no COMMAND, run /bin/sh. Shift+PageUp and Shift+PageDown scroll;\n"
 		"Ctrl+Shift+C and Ctrl+Shift+V copy and paste the current selection;\n"
@@ -71,6 +73,8 @@ static int terminal_parse_options(
 		{"display",required_argument,NULL,'d'},
 		{"geometry",required_argument,NULL,'g'},
 		{"scrollback",required_argument,NULL,'s'},
+		{"serial",required_argument,NULL,1000},
+		{"baud",required_argument,NULL,1001},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -89,6 +93,12 @@ static int terminal_parse_options(
 			if(terminal_parse_unsigned(optarg,TERMINAL_MAX_SCROLLBACK,&value)<0)return -1;
 			config->scrollback_rows=(size_t)value;
 			break;
+		case 1000:config->serial_port=optarg;break;
+		case 1001:
+			if(terminal_parse_unsigned(optarg,UINT32_MAX,&value)<0||
+			   !terminal_serial_baud_valid((unsigned)value))return -1;
+			config->serial_speed=(unsigned)value;
+			break;
 		case 'h':terminal_usage(argv[0]);return 1;
 		default:return -1;
 		}
@@ -105,6 +115,7 @@ int main(int argc,char**argv){
 		.columns=TERMINAL_DEFAULT_COLUMNS,
 		.rows=TERMINAL_DEFAULT_ROWS,
 		.scrollback_rows=TERMINAL_DEFAULT_SCROLLBACK,
+		.serial_speed=TERMINAL_SERIAL_BAUD_DEFAULT,
 	};
 	terminal_ui*ui=&terminal_ui_main;
 	gui_window_caps caps;
@@ -115,6 +126,11 @@ int main(int argc,char**argv){
 	if(result>0)return 0;
 	if(result<0){terminal_usage(argv[0]);return 2;}
 	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
+	if(config.serial_port&&(!terminal_serial_port_valid(config.serial_port)||
+	   !terminal_serial_baud_valid(config.serial_speed))){
+		fprintf(stderr,"terminal: invalid serial port or baud rate\n");
+		return 2;
+	}
 	if(gui_wm_client_path(config.output,ui->wm_socket,sizeof(ui->wm_socket))<0){
 		fprintf(stderr,"terminal: %s\n",strerror(errno));
 		return 1;

@@ -136,6 +136,17 @@ int terminal_accessibility_build(terminal_app*app){
 	};
 	if(app->focused&&!app->search_active)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_SERIAL_ID,
+		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+		.frame=app->serial_action_frame,
+		.name=_("Open serial port"),
+		.name_length=strlen(_("Open serial port")),
+	};
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
 	if(!app->search_active)return 0;
 	layout=app->search_layout;
 	node=(gui_accessibility_node){
@@ -188,6 +199,20 @@ int terminal_accessibility_handle_event(
 	size_t target;
 	if(!app||!event||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	id=event->accessibility.node_id;
+	if(id==TERMINAL_ACCESSIBILITY_SERIAL_ID){
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			app->focused=true;
+			app->dirty=true;
+			return 1;
+		}
+		if(event->accessibility.action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			errno=ENOTSUP;
+			return -1;
+		}
+		app->serial_request=true;
+		app->dirty=true;
+		return 1;
+	}
 	if(id>=TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID&&
 		id<=TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID){
 		if(!app->search_active){errno=ENOENT;return -1;}

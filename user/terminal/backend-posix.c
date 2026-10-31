@@ -89,4 +89,5 @@ const terminal_backend_ops terminal_posix_backend={
 	.poll=terminal_posix_poll,
 	.wait=terminal_posix_wait,
 	.signal_group=terminal_posix_signal_group,
+	.open_serial=terminal_serial_open,
 };

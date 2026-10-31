@@ -16,6 +16,7 @@
 
 #define TERMINAL_FONT_PX 14U
 #define TERMINAL_PAD 12
+#define TERMINAL_BAR_HEIGHT_DP 64U
 #define TERMINAL_SEARCH_WIDTH 440
 #define TERMINAL_SEARCH_HEIGHT 52
 #define TERMINAL_SCROLLBAR_WIDTH 4
@@ -433,13 +434,126 @@ static void terminal_build_search(terminal_ui*ui){
 	}
 }
 
+static void terminal_serial_dialog_close(terminal_ui*ui){
+	if(!ui->serial_dialog)return;
+	aux_m3_dialog_close(ui->serial_dialog);
+	ui->serial_dialog=NULL;
+	ui->serial_port=NULL;
+	ui->serial_baud=NULL;
+	ui->serial_error=NULL;
+}
+
+static void terminal_serial_cancel(lv_event_t*event){
+	terminal_serial_dialog_close(lv_event_get_user_data(event));
+}
+
+static void terminal_serial_apply(lv_event_t*event){
+	terminal_ui*ui=lv_event_get_user_data(event);
+	terminal_serial_settings settings;
+	const char*port;
+	unsigned selected;
+	terminal_serial_settings_init(&settings);
+	if(!ui->serial_port||!ui->serial_baud){
+		if(ui->serial_error)lv_label_set_text(ui->serial_error,_("No serial port selected"));
+		return;
+	}
+	port=lv_textarea_get_text(ui->serial_port);
+	selected=lv_dropdown_get_selected(ui->serial_baud);
+	if(!terminal_serial_port_valid(port)){
+		lv_label_set_text(ui->serial_error,_("Enter a serial device under /dev"));
+		return;
+	}
+	if(selected>=terminal_serial_baud_count){
+		lv_label_set_text(ui->serial_error,_("Select a baud rate"));
+		return;
+	}
+	strlcpy(settings.port,port,sizeof(settings.port));
+	settings.speed=terminal_serial_bauds[selected];
+	(void)terminal_serial_settings_save(&settings);
+	if(terminal_app_open_serial(&ui->app,settings.port,settings.speed)<0){
+		lv_label_set_text(ui->serial_error,strerror(errno));
+		return;
+	}
+	terminal_serial_dialog_close(ui);
+}
+
+static void terminal_serial_dialog_open(terminal_ui*ui){
+	terminal_serial_settings settings;
+	char(*ports)[TERMINAL_SERIAL_PATH_MAX];
+	char options[512],hint[512];
+	size_t count,used=0;
+	lv_obj_t*field,*button,*label;
+	if(ui->serial_dialog)return;
+	terminal_serial_settings_load(&settings);
+	ui->serial_dialog=aux_m3_dialog(ui->screen,_("Open serial port"),NULL);
+	/* The dialog floats over the grid; it must not take a flex slot from it. */
+	lv_obj_add_flag(ui->serial_dialog,LV_OBJ_FLAG_IGNORE_LAYOUT);
+	field=aux_m3_text_field(ui->serial_dialog,_("Serial port"),TERMINAL_SERIAL_PORT_DEFAULT);
+	ui->serial_port=aux_m3_text_field_input(field);
+	lv_textarea_set_text(ui->serial_port,settings.port);
+	(void)aux_lv_set_accessible_name(ui->serial_port,_("Serial port"));
+	ports=malloc(32U*TERMINAL_SERIAL_PATH_MAX);
+	count=ports?terminal_serial_ports(ports,32U):0;
+	hint[0]=0;
+	for(size_t index=0;index<count;index++){
+		int written=snprintf(hint+used,sizeof(hint)-used,"%s%s",used?", ":"",ports[index]);
+		if(written<0||(size_t)written>=sizeof(hint)-used)break;
+		used+=(size_t)written;
+	}
+	free(ports);
+	if(count){
+		label=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,"");
+		snprintf(options,sizeof(options),_("Discovered: %s"),hint);
+		lv_label_set_text(label,options);
+		aux_m3_text_set_variant(label);
+	}
+	label=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,_("Baud rate"));
+	aux_m3_text_set_variant(label);
+	ui->serial_baud=lv_dropdown_create(ui->serial_dialog);
+	options[0]=0,used=0;
+	for(size_t index=0;index<terminal_serial_baud_count;index++){
+		int written=snprintf(
+			options+used,sizeof(options)-used,"%s%u",index?"\n":"",
+			terminal_serial_bauds[index]
+		);
+		if(written<0||(size_t)written>=sizeof(options)-used)break;
+		used+=(size_t)written;
+	}
+	lv_dropdown_set_options(ui->serial_baud,options);
+	for(size_t index=0;index<terminal_serial_baud_count;index++)
+		if(terminal_serial_bauds[index]==settings.speed)
+			lv_dropdown_set_selected(ui->serial_baud,(uint32_t)index);
+	lv_obj_set_width(ui->serial_baud,LV_PCT(100));
+	(void)aux_lv_set_accessible_name(ui->serial_baud,_("Baud rate"));
+	ui->serial_error=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,"");
+	lv_obj_set_style_text_color(ui->serial_error,aux_m3_scheme_current()->error,0);
+	button=aux_m3_dialog_action(ui->serial_dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,terminal_serial_cancel,LV_EVENT_CLICKED,ui);
+	button=aux_m3_dialog_action(ui->serial_dialog,_("Connect"));
+	lv_obj_add_event_cb(button,terminal_serial_apply,LV_EVENT_CLICKED,ui);
+}
+
+static void terminal_serial_open_clicked(lv_event_t*event){
+	terminal_serial_dialog_open(lv_event_get_user_data(event));
+}
+
 static void terminal_build(terminal_ui*ui){
+	lv_obj_t*bar;
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
 	lv_obj_remove_flag(ui->screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_style_pad_all(ui->screen,0,0);
 	lv_obj_set_style_bg_opa(ui->screen,LV_OPA_COVER,0);
+	lv_obj_set_flex_flow(ui->screen,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(ui->screen,0,0);
+	bar=aux_m3_app_bar(ui->screen,NULL,ui->app.title);
+	ui->bar=bar;
+	ui->title=aux_m3_app_bar_title(bar);
+	ui->serial_action=aux_m3_app_bar_action(bar,LV_SYMBOL_DRIVE,NULL);
+	(void)aux_lv_set_accessible_name(ui->serial_action,_("Open serial port"));
+	lv_obj_add_event_cb(ui->serial_action,terminal_serial_open_clicked,LV_EVENT_CLICKED,ui);
 	ui->view=lv_obj_create(ui->screen);
-	lv_obj_set_size(ui->view,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_width(ui->view,LV_PCT(100));
+	lv_obj_set_flex_grow(ui->view,1);
 	lv_obj_set_style_bg_opa(ui->view,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(ui->view,0,0);
 	lv_obj_set_style_radius(ui->view,0,0);
@@ -462,7 +576,7 @@ static bool terminal_point_in(lv_obj_t*obj,int64_t x,int64_t y){
 /* The search bar is LVGL's to answer; everything else on the grid is the terminal's. */
 static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 	const struct window_event_input*input=&event->input;
-	bool inside=terminal_point_in(ui->view,input->local_x,input->local_y)&&
+	bool inside=!ui->serial_dialog&&terminal_point_in(ui->view,input->local_x,input->local_y)&&
 		!terminal_point_in(ui->search,input->local_x,input->local_y);
 	bool touch=event->type>=WINDOW_EVENT_TOUCH_DOWN&&event->type<=WINDOW_EVENT_TOUCH_CANCEL;
 	int result;
@@ -523,6 +637,13 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 		return;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		/* A phone's Back closes Find, or else sends the terminal to the background. */
+		if(event->input.input_type==EV_KEY&&event->input.input_code==KEY_ESC&&
+		   event->input.input_value==1&&ui->serial_dialog){
+			terminal_serial_dialog_close(ui);
+			return;
+		}
+		/* The dialog's own text fields and dropdown take the keys while it is open. */
+		if(ui->serial_dialog)return;
 		if(event->input.input_type==EV_KEY&&event->input.input_code==KEY_BACK){
 			if(event->input.input_value==1)terminal_ui_back(ui);
 			return;
@@ -554,8 +675,21 @@ static void terminal_ui_search_layout(terminal_ui*ui){
 static void terminal_ui_sync(terminal_ui*ui){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	terminal_app*app=&ui->app;
-	if(!app->dirty)return;
+	if(!app->dirty&&!app->serial_request)return;
 	app->dirty=false;
+	if(ui->serial_action){
+		lv_area_t action;
+		lv_obj_get_coords(ui->serial_action,&action);
+		app->serial_action_frame=(gui_rect){
+			action.x1,action.y1,
+			(uint32_t)lv_area_get_width(&action),(uint32_t)lv_area_get_height(&action)
+		};
+	}
+	if(app->serial_request){
+		app->serial_request=false;
+		terminal_serial_dialog_open(ui);
+	}
+	if(ui->title)lv_label_set_text(ui->title,app->title);
 	ui->view_valid=terminal_app_build_view(app,&ui->view_cells)==0;
 	lv_area_t area;
 	lv_obj_get_coords(ui->view,&area);
@@ -686,7 +820,8 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	ui->app.cell_height=(uint32_t)lv_font_get_line_height(ui->font)?:1U;
 	ui->pad=(int32_t)shell_prefs_px(TERMINAL_PAD);
 	width=ui->app.requested_columns*ui->app.cell_width+(uint64_t)ui->pad*2U;
-	height=ui->app.requested_rows*ui->app.cell_height+(uint64_t)ui->pad*2U;
+	height=ui->app.requested_rows*ui->app.cell_height+(uint64_t)ui->pad*2U+
+		(uint64_t)shell_prefs_px(TERMINAL_BAR_HEIGHT_DP);
 	if(caps->width&&width>caps->width)width=caps->width;
 	if(caps->height&&height>caps->height)height=caps->height;
 	create=(struct aux_lv_window_create){
@@ -727,10 +862,12 @@ int terminal_ui_start(terminal_ui*ui){
 	size_t columns=ui->app.terminal_frame.width/ui->app.cell_width;
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
 	if(terminal_app_start(&ui->app,columns?:1U,rows?:1U)<0)return -1;
-	ui->started=true;
 	terminal_ui_sync(ui);
 	lv_obj_invalidate(ui->screen);
 	lv_refr_now(lv_obj_get_display(ui->screen));
+	/* Layout is stable now; resize events from this first frame must not
+	 * shorten the PTY grid before the window is shown. */
+	ui->started=true;
 	if(aux_lv_window_present_full(ui->window)<0)return -1;
 	/* The manager shows the window with its frame; without one, it shows itself. */
 	if((!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0)&&
@@ -771,6 +908,13 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
 	if(terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
 	terminal_ui_sync(ui);
+	/* The shell may have exited with output still queued for the frame; draw and
+	 * publish it before the loop returns and the window is torn down. */
+	if(!app->running){
+		lv_obj_invalidate(ui->screen);
+		lv_refr_now(lv_obj_get_display(ui->screen));
+		if(aux_lv_window_present(ui->window)<0)return -1;
+	}
 	/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
 	now=terminal_now_ms();
 	if(now>ui->ticked)
@@ -781,6 +925,8 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		if(errno==ENODEV)return 0;
 		return -1;
 	}
+	/* An accessibility activation queued above asks for the serial dialog now. */
+	if(app->serial_request)terminal_ui_sync(ui);
 	/* Input LVGL just delivered may have changed the grid; draw that before sleeping. */
 	ui->again=app->dirty;
 	terminal_ui_sync_ime(ui);

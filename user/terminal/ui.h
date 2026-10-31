@@ -20,6 +20,13 @@ struct terminal_ui{
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*view;
+	lv_obj_t*bar;
+	lv_obj_t*title;
+	lv_obj_t*serial_action;
+	lv_obj_t*serial_dialog;
+	lv_obj_t*serial_port;
+	lv_obj_t*serial_baud;
+	lv_obj_t*serial_error;
 	lv_obj_t*search;
 	lv_obj_t*search_field;
 	lv_obj_t*search_text;

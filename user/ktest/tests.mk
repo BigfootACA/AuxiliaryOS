@@ -181,13 +181,13 @@ ktests-external-objs += $(O)/user/lvgl-benchmark/font12.c.o $(O)/user/lvgl-bench
 ktests-external-objs += $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_avatar.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_alpha256.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_argb.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_indexed16.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_rgb.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_12_compr_az.c.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_16_compr_az.c.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_28_compr_az.c.c.o $(O)/libs/lvgl/demos/widgets/lv_demo_widgets.c.o $(O)/libs/lvgl/demos/widgets/assets/img_clothes.c.o $(O)/libs/lvgl/demos/widgets/assets/img_demo_widgets_avatar.c.o $(O)/libs/lvgl/demos/widgets/assets/img_demo_widgets_needle.c.o $(O)/libs/lvgl/demos/widgets/assets/img_lvgl_logo.c.o
 ktests-libs += $(O)/user/liblvgl.so $(O)/user/libgui.so $(O)/user/libcjson.so
 
-$(O)/user/ktests/terminal-selftest.o:  $(O)/user/ktests/obj/user/terminal/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/terminal/screen.c.o $(O)/user/ktests/obj/user/terminal/selection.c.o $(O)/user/ktests/obj/user/terminal/clipboard.c.o $(O)/user/ktests/obj/user/terminal/search.c.o $(O)/user/ktests/obj/user/terminal/keyboard.c.o $(O)/user/ktests/obj/user/terminal/pointer.c.o $(O)/user/ktests/obj/user/terminal/backend-posix.c.o $(O)/user/ktests/obj/user/terminal/application.c.o $(O)/user/ktests/obj/user/terminal/accessibility.c.o $(O)/user/ktests/obj/user/terminal/ui.c.o
+$(O)/user/ktests/terminal-selftest.o:  $(O)/user/ktests/obj/user/terminal/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/terminal/screen.c.o $(O)/user/ktests/obj/user/terminal/selection.c.o $(O)/user/ktests/obj/user/terminal/clipboard.c.o $(O)/user/ktests/obj/user/terminal/search.c.o $(O)/user/ktests/obj/user/terminal/keyboard.c.o $(O)/user/ktests/obj/user/terminal/pointer.c.o $(O)/user/ktests/obj/user/terminal/backend-posix.c.o $(O)/user/ktests/obj/user/terminal/serial.c.o $(O)/user/ktests/obj/user/terminal/application.c.o $(O)/user/ktests/obj/user/terminal/accessibility.c.o $(O)/user/ktests/obj/user/terminal/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=terminal_selftest_main --keep-global-symbol=terminal_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/terminal-selftest.o
-ktests-libs += $(O)/user/libtsm.so $(O)/user/libgui.so $(O)/user/liblvgl.so
+ktests-libs += $(O)/user/libtsm.so $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
 $(O)/user/ktests/sshd-session-test.o:  $(O)/user/ktests/obj/user/sshd/tests/session.c.o
 	@mkdir -p $(@D)

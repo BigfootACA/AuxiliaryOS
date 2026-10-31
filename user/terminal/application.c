@@ -11,11 +11,12 @@
 #include<sys/wait.h>
 #include<unistd.h>
 #include<gui/i18n.h>
+#include<stdio.h>
 
 static bool terminal_backend_valid(const terminal_backend_ops*backend){
 	return backend&&backend->spawn&&backend->read&&backend->write&&
 		backend->resize&&backend->close&&backend->poll&&backend->wait&&
-		backend->signal_group;
+		backend->signal_group&&backend->open_serial;
 }
 
 bool terminal_app_wants_ime(const terminal_app*app){
@@ -27,7 +28,7 @@ int terminal_app_resize_pty(terminal_app*app){
 		.ws_row=(uint16_t)app->screen.rows,
 		.ws_col=(uint16_t)app->screen.columns,
 	};
-	if(!winsize.ws_row||!winsize.ws_col||app->pty_fd<0)return 0;
+	if(!winsize.ws_row||!winsize.ws_col||app->pty_fd<0||app->serial_mode)return 0;
 	return app->backend->resize(app->backend_opaque,app->pty_fd,&winsize);
 }
 
@@ -75,12 +76,15 @@ int terminal_app_service_pty(terminal_app*app,short revents){
 		)<0)return -1;
 	if(revents&POLLOUT)
 		if(terminal_app_flush_input(app)<0)return -1;
+	if(app->serial_mode&&app->pty_eof)app->running=false;
 	return terminal_reap_child(app);
 }
 
 int terminal_app_init_model(terminal_app*app,const terminal_config*config){
 	if(!app||!config||!terminal_backend_valid(config->backend?:&terminal_posix_backend)||
-		!config->command||!config->command[0]||
+		(!config->serial_port&&(!config->command||!config->command[0]))||
+		(config->serial_port&&(!terminal_serial_port_valid(config->serial_port)||
+			!terminal_serial_baud_valid(config->serial_speed)))||
 		(config->arguments&&!config->arguments[0])||config->output>WINDOW_OUTPUT_INDEX_MAX||
 		config->columns>TERMINAL_MAX_COLUMNS||config->rows>TERMINAL_MAX_ROWS||
 		config->scrollback_rows>TERMINAL_MAX_SCROLLBACK){errno=EINVAL;return -1;}
@@ -88,6 +92,10 @@ int terminal_app_init_model(terminal_app*app,const terminal_config*config){
 	app->backend=config->backend?:&terminal_posix_backend;
 	app->backend_opaque=config->backend?config->backend_opaque:NULL;
 	app->command=config->command,app->arguments=config->arguments;
+	if(config->serial_port){
+		strlcpy(app->serial_port,config->serial_port,sizeof(app->serial_port));
+		app->serial_speed=config->serial_speed;
+	}
 	app->output=config->output;
 	app->requested_columns=config->columns?:TERMINAL_DEFAULT_COLUMNS;
 	app->requested_rows=config->rows?:TERMINAL_DEFAULT_ROWS;
@@ -99,6 +107,66 @@ int terminal_app_init_model(terminal_app*app,const terminal_config*config){
 	gui_theme_load(&app->theme);
 	app->window_ops=config->window_ops,app->window_opaque=config->window_opaque;
 	app->initialized=true;
+	return 0;
+}
+
+static int terminal_stop_session(terminal_app*app){
+	int saved=0;
+	if(app->child_running){
+		if(app->backend->signal_group(app->backend_opaque,app->child,SIGHUP)<0&&errno!=ESRCH&&!saved)
+			saved=errno;
+		if(app->backend->signal_group(app->backend_opaque,app->child,SIGTERM)<0&&errno!=ESRCH&&!saved)
+			saved=errno;
+	}
+	if(app->pty_fd>=0){
+		if(app->backend->close(app->backend_opaque,app->pty_fd)<0&&!saved)saved=errno;
+		app->pty_fd=-1;
+	}
+	if(app->child_running){
+		pid_t result;
+		do result=app->backend->wait(
+			app->backend_opaque,app->child,&app->child_status,WNOHANG
+		);while(result<0&&errno==EINTR);
+		if(!result){
+			if(app->backend->signal_group(
+				app->backend_opaque,app->child,SIGKILL
+			)<0&&errno!=ESRCH&&!saved)saved=errno;
+			do result=app->backend->wait(
+				app->backend_opaque,app->child,&app->child_status,0
+			);while(result<0&&errno==EINTR);
+		}
+		if(result==app->child)app->child_running=false,app->child_status_valid=true;
+		else if(result<0&&!saved)saved=errno;
+	}
+	app->child=-1;
+	app->child_running=false;
+	app->pty_eof=false;
+	app->serial_mode=false;
+	app->running=false;
+	if(saved){errno=saved;return -1;}
+	return 0;
+}
+
+int terminal_app_open_serial(terminal_app*app,const char*path,unsigned baud){
+	char title[GUI_TERMINAL_TITLE_MAX];
+	int fd=-1;
+	if(!app||!app->initialized||!terminal_serial_port_valid(path)||
+	   !terminal_serial_baud_valid(baud)){errno=EINVAL;return -1;}
+	(void)terminal_stop_session(app);
+	if(app->backend->open_serial(app->backend_opaque,path,baud,&fd)<0)return -1;
+	app->pty_fd=fd;
+	app->serial_mode=true;
+	app->running=true;
+	app->focused=true;
+	app->dirty=true;
+	strlcpy(app->serial_port,path,sizeof(app->serial_port));
+	app->serial_speed=baud;
+	snprintf(title,sizeof(title),_("Serial %s"),path);
+	strlcpy(app->title,title,sizeof(app->title));
+	app->title_is_default=false;
+	if(app->window_alive&&app->client&&(app->client->caps.features&WINDOW_FEATURE_TITLE))
+		(void)gui_window_client_set_title(app->client,app->title);
+	if(terminal_app_feed_output(app,"\033[2J\033[H",7)<0)return -1;
 	return 0;
 }
 
@@ -160,6 +228,9 @@ int terminal_app_start(terminal_app*app,size_t columns,size_t rows){
 	if(app->requested_columns&&app->requested_columns<columns)columns=app->requested_columns;
 	if(app->requested_rows&&app->requested_rows<rows)rows=app->requested_rows;
 	if(terminal_app_resize_screen(app,columns,rows)<0)return -1;
+	if(app->serial_port[0])return terminal_app_open_serial(
+		app,app->serial_port,app->serial_speed
+	);
 	winsize=(struct winsize){.ws_row=(uint16_t)rows,.ws_col=(uint16_t)columns};
 	if(!arguments){
 		default_arguments[0]=(char*)app->command,default_arguments[1]=NULL;
@@ -187,32 +258,7 @@ int terminal_app_exit_status(const terminal_app*app){
 int terminal_app_destroy(terminal_app*app){
 	int saved=0;
 	if(!app)return 0;
-	if(app->child_running){
-		if(app->backend->signal_group(app->backend_opaque,app->child,SIGHUP)<0&&errno!=ESRCH&&!saved)
-			saved=errno;
-		if(app->backend->signal_group(app->backend_opaque,app->child,SIGTERM)<0&&errno!=ESRCH&&!saved)
-			saved=errno;
-	}
-	if(app->pty_fd>=0){
-		if(app->backend->close(app->backend_opaque,app->pty_fd)<0&&!saved)saved=errno;
-		app->pty_fd=-1;
-	}
-	if(app->child_running){
-		pid_t result;
-		do result=app->backend->wait(
-			app->backend_opaque,app->child,&app->child_status,WNOHANG
-		);while(result<0&&errno==EINTR);
-		if(!result){
-			if(app->backend->signal_group(
-				app->backend_opaque,app->child,SIGKILL
-			)<0&&errno!=ESRCH&&!saved)saved=errno;
-			do result=app->backend->wait(
-				app->backend_opaque,app->child,&app->child_status,0
-			);while(result<0&&errno==EINTR);
-		}
-		if(result==app->child)app->child_running=false,app->child_status_valid=true;
-		else if(result<0&&!saved)saved=errno;
-	}
+	if(terminal_stop_session(app)<0)saved=errno;
 	free(app->view_cells),free(app->line_cells),free(app->damage);
 	tsm_vte_unref(app->vte),tsm_screen_unref(app->tsm);
 	free(app->input_buffer),free(app->clipboard),free(app->search_query);

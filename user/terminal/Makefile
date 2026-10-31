@@ -5,6 +5,7 @@ target-user-terminal-core += $(O)/user/terminal/search.c.o
 target-user-terminal-core += $(O)/user/terminal/keyboard.c.o
 target-user-terminal-core += $(O)/user/terminal/pointer.c.o
 target-user-terminal-core += $(O)/user/terminal/backend-posix.c.o
+target-user-terminal-core += $(O)/user/terminal/serial.c.o
 target-user-terminal-core += $(O)/user/terminal/application.c.o
 target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
 target-user-terminal-core += $(O)/user/terminal/ui.c.o
@@ -27,6 +28,7 @@ $(O)/user/terminal.elf: \
 	$(O)/user/libtsm.so \
 	$(target-user-terminal) \
 	$(O)/user/libgui.so \
+	$(O)/user/libconf.so \
 	$(O)/user/liblvgl.so
 target-user += $(O)/user/terminal.stripped.elf
 
@@ -39,6 +41,7 @@ $(O)/user/terminal-selftest.elf: \
 	$(O)/user/libtsm.so \
 	$(target-user-terminal-selftest) \
 	$(O)/user/libgui.so \
+	$(O)/user/libconf.so \
 	$(O)/user/liblvgl.so
 
 terminal-selftest: $(O)/user/terminal-selftest.elf
