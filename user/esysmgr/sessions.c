@@ -7,6 +7,7 @@
  * removes it. Scopes left by a dead owner are killed and reaped.
  */
 #include<errno.h>
+#include<fcntl.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -14,7 +15,6 @@
 #include<string.h>
 #include<unistd.h>
 #include<ipcbus.h>
-#include<sys/stat.h>
 #include<syscall.h>
 #include"esysmgr.h"
 
@@ -97,6 +97,27 @@ static size_t owner_scopes(pid_t owner){
 
 static int scope_pidfd(pid_t pid){
 	return (int)syscall(SYS_pidfd_open,(long)pid,0);
+}
+
+/* /proc/<pid> reports root here, so the task's own status names its user. */
+static int scope_task_uid(pid_t pid,uid_t*uid){
+	char path[64],text[512],*line,*end;
+	ssize_t n;
+	int fd;
+	if(snprintf(path,sizeof(path),"/proc/%d/status",(int)pid)>=(int)sizeof(path))return ERANGE;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return errno;
+	n=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(n<0)return errno;
+	text[n]=0;
+	if(!(line=strstr(text,"\nUid:"))){
+		if(strncmp(text,"Uid:",4))return EPROTO;
+		line=text;
+	}else line++;
+	for(line+=4;*line==' '||*line=='\t';line++);
+	if(*line<'0'||*line>'9')return EPROTO;
+	*uid=(uid_t)strtoul(line,&end,10);
+	return end==line?EPROTO:0;
 }
 
 static bool scope_task_gone(int pidfd){
@@ -192,8 +213,8 @@ static int32_t write_scope(ipcbus_call*call,const session_scope*scope){
 
 static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
-	struct stat st;
 	char name[64],service[SCOPE_CGROUP_MAX],leader_service[SCOPE_CGROUP_MAX];
+	uid_t leader_uid=0;
 	int64_t user,leader;
 	int error,r,owner_pidfd,leader_pidfd=-1;
 	(void)bus;(void)data;
@@ -205,21 +226,27 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if((owner_pidfd=scope_pidfd(msg->tgid))<0)
 		return reply_error(call,errno?errno:ESRCH,"cannot pin the scope owner");
 	if(leader){
-		snprintf(name,sizeof(name),"/proc/%d",(int)leader);
-		if(stat(name,&st)<0){
-			error=errno;
-			close(owner_pidfd);
-			return reply_error(call,error,NULL);
-		}
-		if(st.st_uid!=(uid_t)user){
-			close(owner_pidfd);
-			return reply_error(call,EPERM,"the leader is not the user's");
-		}
+		/* The pidfd pins the task the status and the cgroup are read for. */
 		if((leader_pidfd=scope_pidfd((pid_t)leader))<0||scope_task_gone(leader_pidfd)){
 			error=errno?errno:ESRCH;
 			close(owner_pidfd);
 			if(leader_pidfd>=0)close(leader_pidfd);
 			return reply_error(call,error,"the leader is not running");
+		}
+		if((error=scope_task_uid((pid_t)leader,&leader_uid))){
+			close(owner_pidfd);
+			close(leader_pidfd);
+			return reply_error(call,error,NULL);
+		}
+		if(scope_task_gone(leader_pidfd)){
+			close(owner_pidfd);
+			close(leader_pidfd);
+			return reply_error(call,ESRCH,"the leader is not running");
+		}
+		if(leader_uid!=(uid_t)user){
+			close(owner_pidfd);
+			close(leader_pidfd);
+			return reply_error(call,EPERM,"the leader is not the user's");
 		}
 		if(service_cgroup_of_pid((pid_t)leader,leader_service,sizeof(leader_service))||
 		   strcmp(leader_service,service)){

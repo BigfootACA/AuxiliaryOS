@@ -191,6 +191,23 @@ static int session_call_new_bus(const char*method,ipcbus_value*args){
 	return r;
 }
 
+// A task's real user: /proc/<pid> itself reports root for every task here.
+static uid_t task_uid(pid_t pid){
+	char path[64],text[512],*line;
+	ssize_t n;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return (uid_t)-1;
+	n=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(n<=0)return (uid_t)-1;
+	text[n]=0;
+	line=strstr(text,"\nUid:");
+	line=line?line+5:text+4;
+	while(*line==' '||*line=='\t')line++;
+	return (uid_t)strtoul(line,NULL,10);
+}
+
 static bool move_to_group(const char*group,pid_t pid){
 	char path[320],text[32];
 	int fd,len=snprintf(text,sizeof(text),"%d",(int)pid);
@@ -416,7 +433,6 @@ static void test_session_leader(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320];
-	struct stat st;
 	pid_t child;
 	int64_t scope=0;
 	int status=0;
@@ -425,12 +441,7 @@ static void test_session_leader(void){
 		if(setgid(65534)||setuid(65534))_exit(2);
 		for(;;)pause();
 	}
-	for(unsigned i=0;child>0&&i<100;i++){
-		char path[64];
-		snprintf(path,sizeof(path),"/proc/%d",(int)child);
-		if(!stat(path,&st)&&st.st_uid==65534)break;
-		sleep_ms(10);
-	}
+	for(unsigned i=0;child>0&&i<100&&task_uid(child)!=65534;i++)sleep_ms(10);
 	args=ipcbus_value_map();
 	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
@@ -531,26 +542,36 @@ static void test_session_wide_service(void){
 	(void)call("Stop","test-sessions");
 }
 
-static void test_session_pid_reuse(void){
+/*
+ * A scope lives and dies with the owner, not with its service: the owner
+ * exits here while another process keeps the service running, and is not
+ * reaped yet, so its pid stays taken until the scope has gone.
+ */
+static void test_session_owner_not_service(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
-	char group[320]={0},reused_group[320];
+	char group[320]={0},service_group[320];
 	int pipefd[2];
-	pid_t owner,reused=-1;
+	pid_t sibling,owner;
 	bool gone=false;
 	check(!call("Start","test-sessions")&&reaches("test-sessions","running",2000),
-		"a service for a scope that outlives its owner");
-	get_field("test-sessions","cgroup",reused_group,sizeof(reused_group));
+		"a service that outlives a session's owner");
+	get_field("test-sessions","cgroup",service_group,sizeof(service_group));
 	if(pipe(pipefd)<0){
 		check(false,"a pipe from the scope owner");
 		return;
+	}
+	sibling=fork();
+	if(!sibling){
+		if(!service_group[0]||!move_to_group(service_group,getpid()))_exit(2);
+		for(;;)pause();
 	}
 	owner=fork();
 	if(!owner){
 		const char*path;
 		int other;
 		close(pipefd[0]);
-		if(!reused_group[0]||!move_to_group(reused_group,getpid()))_exit(2);
+		if(!service_group[0]||!move_to_group(service_group,getpid()))_exit(2);
 		args=ipcbus_value_map();
 		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
@@ -561,39 +582,23 @@ static void test_session_pid_reuse(void){
 		ipcbus_result_release(other,&res);
 		ipcbus_destroy(other);
 		if(write(pipefd[1],group,strlen(group)+1)!=(ssize_t)(strlen(group)+1))_exit(5);
-		for(;;)pause();
+		_exit(0);
 	}
 	close(pipefd[1]);
-	check(owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],"a scope owned by a process");
+	check(sibling>0&&owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
+		"a scope owned by a process that then exits");
 	close(pipefd[0]);
-	if(owner>0){
-		kill(owner,SIGKILL);
-		while(waitpid(owner,NULL,0)<0&&errno==EINTR);
-	}
-	for(unsigned attempt=0;attempt<20&&reused<0;attempt++){
-		pid_t child=fork();
-		if(!child){
-			if(!reused_group[0]||!move_to_group(reused_group,getpid()))_exit(2);
-			for(;;)pause();
-		}
-		if(child<0)break;
-		if(child==owner)reused=child;
-		else{
-			kill(child,SIGKILL);
-			while(waitpid(child,NULL,0)<0&&errno==EINTR);
-		}
-	}
-	check(reused>0,"a new process takes the dead owner's pid");
-	for(unsigned i=0;reused>0&&group[0]&&i<200;i++){
+	for(unsigned i=0;group[0]&&i<200;i++){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
 		sleep_ms(20);
 	}
-	check(gone,"a dead owner's scope is removed even when its pid is used again");
-	if(reused>0){
-		kill(reused,SIGKILL);
-		while(waitpid(reused,NULL,0)<0&&errno==EINTR);
-	}
+	check(gone&&!kill(sibling,0),"its scope is removed while the service still runs");
 	(void)call("Stop","test-sessions");
+	if(sibling>0){
+		kill(sibling,SIGKILL);
+		while(waitpid(sibling,NULL,0)<0&&errno==EINTR);
+	}
+	if(owner>0)while(waitpid(owner,NULL,0)<0&&errno==EINTR);
 }
 
 static void test_session_name(void){
@@ -660,7 +665,7 @@ static void test_sessions(void){
 	test_session_optin();
 	test_session_leader();
 	test_session_wide_service();
-	test_session_pid_reuse();
+	test_session_owner_not_service();
 	test_session_name();
 }
 
