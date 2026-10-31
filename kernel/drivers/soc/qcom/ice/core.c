@@ -161,7 +161,7 @@ static int qcom_ice_wait_bist(qcom_ice*ice){
 	uint32_t status;
 	while(qcom_ice_read(ice,QCOM_ICE_REG_BIST_STATUS)&QCOM_ICE_BIST_STATUS_MASK){
 		if(elapsed>=QCOM_ICE_BIST_TIMEOUT_US){
-			dev_error(ice->dev,"timed out waiting for ICE self-test");
+			dev_error(ice->dev,"timed out waiting for ICE BIST");
 			return ETIMEDOUT;
 		}
 		usleep(QCOM_ICE_BIST_POLL_US);
@@ -172,7 +172,7 @@ static int qcom_ice_wait_bist(qcom_ice*ice){
 		QCOM_ICE_HWKM_CRYPTO_BIST_DONE(ice->hwkm_version)|QCOM_ICE_HWKM_BIST_DONE(ice->hwkm_version);
 	status=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_TZ_KM_STATUS);
 	if(status!=expected)
-		dev_warn(ice->dev,"HWKM self-test status is 0x%08x, expected 0x%08x",status,expected);
+		dev_warn(ice->dev,"HWKM BIST status is 0x%08x, expected 0x%08x",status,expected);
 	return 0;
 }
 
