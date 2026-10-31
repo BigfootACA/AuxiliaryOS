@@ -144,13 +144,21 @@ int qpnp_tm_cleanup(qpnp_tm_chip*chip){
 	return r;
 }
 
+static int qpnp_tm_identity_absent(qpnp_tm_chip*chip,unsigned offset,int error){
+	dev_info(chip->dev,"SPMI peripheral absent at SID %u address %#x",
+		chip->spmi.sid,(unsigned)(chip->base+offset));
+	return error==EIO||error==ENXIO?ENODEV:error;
+}
+
 int qpnp_tm_identify(qpnp_tm_chip*chip){
 	uint16_t revision;
 	uint8_t type;
 	int r;
+	if((r=qpnp_tm_read(chip,QPNP_TM_REG_TYPE,&type))!=0)
+		return qpnp_tm_identity_absent(chip,QPNP_TM_REG_TYPE,r);
+	if((r=qpnp_tm_read(chip,QPNP_TM_REG_SUBTYPE,&chip->subtype))!=0)
+		return qpnp_tm_identity_absent(chip,QPNP_TM_REG_SUBTYPE,r);
 	if(
-		(r=qpnp_tm_read(chip,QPNP_TM_REG_TYPE,&type))!=0||
-		(r=qpnp_tm_read(chip,QPNP_TM_REG_SUBTYPE,&chip->subtype))!=0||
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MAJOR,&chip->dig_major))!=0||
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MINOR,&chip->dig_minor))!=0
 	){

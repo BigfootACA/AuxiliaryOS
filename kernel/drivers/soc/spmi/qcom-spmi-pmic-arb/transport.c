@@ -233,6 +233,13 @@ static int pmic_arb_status_error(pmic_arb*arb,uint32_t status){
 	return 0;
 }
 
+static bool pmic_arb_status_nack(pmic_arb*arb,uint32_t status){
+	if(!(status&PMIC_ARB_STATUS_DONE))return false;
+	if(status&PMIC_ARB_STATUS_FAILURE)return true;
+	return arb->revision==PMIC_ARB_V8P5&&
+		(status&PMIC_ARB_STATUS_V8P5_NACK);
+}
+
 static int pmic_arb_wait(pmic_arb_bus*bus,uint8_t*base,size_t base_size,size_t offset,uint8_t sid,uint16_t address){
 	uint32_t status=0;
 	uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
@@ -242,7 +249,8 @@ static int pmic_arb_wait(pmic_arb_bus*bus,uint8_t*base,size_t base_size,size_t o
 		status=arb_read(base,offset+PMIC_ARB_STATUS);
 		if((r=pmic_arb_status_error(bus->arb,status))!=EAGAIN){
 			uint16_t apid,ppid=((uint16_t)sid<<8)|(address>>8);
-			if(r&&!pmic_arb_ppid_to_apid(bus,ppid,&apid)&&
+			if(r&&!pmic_arb_status_nack(bus->arb,status)&&
+			   !pmic_arb_ppid_to_apid(bus,ppid,&apid)&&
 			   !__atomic_exchange_n(&bus->apids[apid].transfer_warned,true,__ATOMIC_RELAXED))
 				dev_warn(bus->arb->dev,
 					"SPMI SID %u address %#x APID %u status %#x EE %u write/IRQ owner %u/%u",
@@ -377,11 +385,26 @@ static int pmic_arb_controller_command(spmi_controller*controller,uint8_t opcode
 	return r;
 }
 
+static bool pmic_arb_controller_address_owned(
+	spmi_controller*controller,uint8_t sid,uint16_t address
+){
+	pmic_arb_bus*bus=controller?controller->private:NULL;
+	pmic_arb*arb=bus?bus->arb:NULL;
+	uint16_t ppid,apid;
+	if(unlikely(!arb||sid>=SPMI_MAX_SLAVE_ID))return false;
+	ppid=(uint16_t)(((uint16_t)sid<<8)|(address>>8));
+	/* Keep probing legacy platforms whose controller has no ownership map. */
+	if(pmic_arb_ppid_to_apid(bus,ppid,&apid)!=0)return true;
+	if(unlikely(apid>=arb->max_periphs||!bus->apids[apid].valid))return false;
+	return (bus->apids[apid].write_ee&7U)==(arb->ee&7U);
+}
+
 const spmi_controller_ops pmic_arb_controller_ops={
 	.command=pmic_arb_controller_command,
 	.read=pmic_arb_controller_read,
 	.write=pmic_arb_controller_write,
 	.masked_write=pmic_arb_controller_masked_write,
+	.address_owned=pmic_arb_controller_address_owned,
 };
 
 int pmic_arb_init_mapping(pmic_arb_bus*bus){

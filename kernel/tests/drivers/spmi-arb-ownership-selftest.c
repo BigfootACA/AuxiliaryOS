@@ -18,6 +18,15 @@ typedef struct arb_fixture{
 }arb_fixture;
 
 static arb_fixture fixture;
+static uint64_t arb_tree_storage[4096/sizeof(uint64_t)];
+static spmi_controller_ops arb_controller_ops;
+
+static bool arb_test_address_owned(
+	spmi_controller*controller,uint8_t sid,uint16_t address
+){
+	(void)controller;
+	return sid==0&&address==0x40;
+}
 
 static size_t arb_map_offset(enum pmic_arb_revision revision,uint16_t apid){
 	if(revision==PMIC_ARB_V5)return 0x900U+4U*apid;
@@ -82,7 +91,11 @@ static int arb_fixture_init(enum pmic_arb_revision revision){
 		.apid_count=4,
 	};
 	spinlock_init(&f->bus.hw_lock);
+	arb_controller_ops=pmic_arb_controller_ops;
+	arb_controller_ops.address_owned=arb_test_address_owned;
+	f->bus.controller.dev=&f->dev;
 	f->bus.controller.private=&f->bus;
+	f->bus.controller.ops=&arb_controller_ops;
 	f->domain.host_data=&f->bus;
 	f->core[PMIC_ARB_FEATURES/4]=4;
 	for(uint16_t apid=0;apid<2;apid++){
@@ -109,6 +122,10 @@ static int arb_ownership_test(void){
 		arb_fixture*f=&fixture;
 		size_t write_owned,write_denied,read_denied,enable;
 		uint8_t value=0x3c,read=0;
+		fdt tree=NULL;
+		device owned_dev={0},foreign_dev={0};
+		spmi_device spmi={0};
+		int controller,parent,peripheral;
 		if((r=arb_fixture_init(revision))!=0){
 			log_error("revision v%u fixture: %s",(unsigned)revision,strerror(r));
 			failed++;
@@ -120,6 +137,43 @@ static int arb_ownership_test(void){
 		enable=arb_enable_offset(revision,1);
 		check(f->bus.apids[0].write_ee==0&&f->bus.apids[1].write_ee==1);
 		check(f->bus.apids[0].irq_ee==0&&f->bus.apids[1].irq_ee==1);
+		check(pmic_arb_controller_ops.address_owned(
+			&f->bus.controller,0,0x40));
+		check(!pmic_arb_controller_ops.address_owned(
+			&f->bus.controller,0,0x140));
+		f->bus.apids[0].irq_ee=1;
+		check(pmic_arb_controller_ops.address_owned(
+			&f->bus.controller,0,0x40));
+		f->bus.apids[0].write_ee=0x10;
+		check(pmic_arb_controller_ops.address_owned(
+			&f->bus.controller,0,0x40));
+		f->bus.apids[0].write_ee=0;
+
+		memzero(arb_tree_storage,sizeof(arb_tree_storage));
+		tree=arb_tree_storage;
+		if(fdt_create_empty_tree(tree,sizeof(arb_tree_storage))||
+		   (controller=fdt_add_subnode(tree,0,"spmi@0"))<0||
+		   (parent=fdt_add_subnode(tree,controller,"pmic@0"))<0||
+		   fdt_setprop_u32(tree,parent,"reg",0)||
+		   (peripheral=fdt_add_subnode(tree,parent,"peripheral"))<0||
+		   fdt_setprop_u32(tree,peripheral,"reg",0x40)){
+			check(false);
+			free(f->bus.ppid_to_apid);
+			free(f->bus.apids);
+			continue;
+		}
+		f->bus.controller.node=(of_node){.fdt=&tree,.node=controller};
+		check(spmi_controller_register(&f->bus.controller)==0);
+		owned_dev.of=(of_node){.fdt=&tree,.node=peripheral};
+		foreign_dev.of=(of_node){.fdt=&tree,.node=peripheral};
+		spinlock_init(&owned_dev.lock);
+		spinlock_init(&foreign_dev.lock);
+		r=spmi_device_init(&owned_dev,&spmi);
+		if(r)log_error("owned peripheral init: %s",strerror(r));
+		check(r==0&&spmi.sid==0);
+		check(fdt_setprop_u32(tree,peripheral,"reg",0x140)==0);
+		check(spmi_device_init(&foreign_dev,&spmi)==ENODEV);
+		check(spmi_controller_unregister(&f->bus.controller)==0);
 
 		memset(f->wr,0x5a,sizeof(f->wr));
 		check(pmic_arb_controller_write(

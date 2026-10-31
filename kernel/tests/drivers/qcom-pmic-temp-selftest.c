@@ -62,9 +62,27 @@ static adc_device adc;
 static device*adc_dev;
 static unsigned passed,failed;
 
+typedef struct temp_log_capture{
+	const char*id;
+	unsigned absent;
+	unsigned warnings;
+	unsigned errors;
+}temp_log_capture;
+
 static void check(bool ok,const char*what){
 	if(ok)passed++;
 	else failed++,log_error("FAIL: %s",what);
+}
+
+static bool capture_temp_log(log_level level,const char*str,size_t length,void*data){
+	temp_log_capture*capture=data;
+	(void)length;
+	if(level==LOG_INFO&&strstr(str,"SPMI peripheral absent")&&
+		(!capture->id||strstr(str,capture->id)))capture->absent++;
+	if(capture->id&&!strstr(str,capture->id))return true;
+	if(level==LOG_WARNING)capture->warnings++;
+	else if(level==LOG_ERROR||level<LOG_ERROR)capture->errors++;
+	return true;
 }
 
 static uint16_t reg_addr(unsigned offset){
@@ -178,6 +196,9 @@ static int build_tree(void){
 		{"tm-vadc-nochan",0x215,0x54},{"tm-vadc-defer",0x216,0x55},
 		{"tm-irq",0x217,0x56},{"tm-qpnp",0x218,0x57},
 		{"tm-qpnp-lite",0x219,0x58},
+		{"tm-absent-type",0x21a,0x59},
+		{"tm-absent-subtype",0x21b,0x5a},
+		{"tm-error-major",0x21c,0x5b},
 	};
 	static const temp_trip v2_trips[]={
 		{80000,"passive"},{120000,"passive"},{130000,"passive"},
@@ -913,10 +934,91 @@ out:
 	return r;
 }
 
+static int core_probe_with_fault(const char*id,unsigned offset,int expected,
+	unsigned expected_reads,bool absent){
+	driver probe_driver={
+		.id="temp-alarm-core-test",
+		.name="temperature alarm core behavior test",
+		.type=DRIVER_GENERIC,
+		.data_size=sizeof(qpnp_tm_chip),
+	};
+	temp_log_capture log={.id=id};
+	log_backend*backend=NULL;
+	device*dev=NULL;
+	of_match*match=NULL;
+	int node,r=EIO,result;
+	memzero(fixture->faults,sizeof(fixture->faults));
+	qcom_pmic_fixture_clear_events(fixture);
+	if((node=sensor_path(id))<0||!driver_find_by_node(tree,node,&match)){
+		check(false,"find the identity probe test node");
+		goto out;
+	}
+	if(qcom_pmic_fixture_set_fault(fixture,0,reg_addr(offset),EIO,0,0)){
+		check(false,"install the identity read fault");
+		goto out;
+	}
+	if(!(dev=device_create_by_driver(&probe_driver))){
+		check(false,"allocate the identity probe device");
+		goto out;
+	}
+	probe_driver.probe=tm_driver->probe;
+	dev->of=(of_node){.fdt=&tree,.node=node,.match=match};
+	snprintf(dev->id,sizeof(dev->id),"%s",id);
+	if(device_register(drv_system,dev)){
+		check(false,"register the identity probe device");
+		goto out;
+	}
+	backend=log_register_flush_cb_no_replay(
+		id,LOG_INFO,capture_temp_log,&log);
+	if(!backend){
+		check(false,"capture identity probe log output");
+		goto out;
+	}
+	result=driver_call_probe(dev);
+	(void)log_unregister_flush_cb(backend);
+	backend=NULL;
+	check(result==expected,"return the expected identity probe result");
+	check(fixture->event_count==expected_reads,
+		"perform identity reads only as far as the faulted register");
+	if(absent){
+		check(dev->absent&&dev->status==DEVICE_FAILED,
+			"record a NACKed identity peripheral as absent");
+		check(log.absent==1&&!log.warnings&&!log.errors,
+			"report an absent identity peripheral exactly once without warnings");
+	}else{
+		check(!dev->absent&&dev->status==DEVICE_FAILED,
+			"keep a post-identity I/O failure as a real error");
+		check(!log.absent&&log.warnings,"report a post-identity I/O failure");
+	}
+	check(device_unregister(dev)==0,"unregister the identity probe fixture");
+	free(dev->data);
+	free(dev);
+	dev=NULL;
+	r=0;
+out:
+	if(backend)log_unregister_flush_cb(backend);
+	if(dev){
+		(void)device_unregister(dev);
+		free(dev->data);
+		free(dev);
+	}
+	memzero(fixture->faults,sizeof(fixture->faults));
+	return r;
+}
+
 static int test_faults(void){
 	qpnp_tm_chip chip;
 	device dev;
 	int r=EIO;
+	if(core_probe_with_fault(
+		"tm-absent-type",TM_REG_TYPE,ENODEV,1,true
+	))goto out;
+	if(core_probe_with_fault(
+		"tm-absent-subtype",TM_REG_SUBTYPE,ENODEV,2,true
+	))goto out;
+	if(core_probe_with_fault(
+		"tm-error-major",TM_REG_DIG_MAJOR,EIO,3,false
+	))goto out;
 	if(fill_id(9,8,0,0)||fill8(TM_REG_STATUS,0)||
 		fill8(TM_REG_SHUTDOWN_CTRL1,0)||chip_setup(&chip,&dev,"tm-gen1"))goto out;
 	if(qcom_pmic_fixture_set_fault(
@@ -925,8 +1027,8 @@ static int test_faults(void){
 	check(qpnp_tm_threshold_init(&chip)==EIO,
 		"propagate a threshold bank read failure");
 	if(qcom_pmic_fixture_set_fault(fixture,0,reg_addr(TM_REG_TYPE),EIO,0,0))goto out;
-	check(qpnp_tm_identify(&chip)==EIO,
-		"propagate an identity read failure");
+	check(qpnp_tm_identify(&chip)==ENODEV,
+		"classify a failed identity read as absent hardware");
 	r=0;
 out:
 	return r;

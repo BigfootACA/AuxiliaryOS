@@ -61,6 +61,10 @@ struct spmi_controller_ops{
 		spmi_controller*controller,uint8_t sid,uint16_t address,
 		const uint8_t*value,const uint8_t*mask,size_t length
 	);
+	/* Optional: false skips a peripheral assigned to another EE. */
+	bool(*address_owned)(
+		spmi_controller*controller,uint8_t sid,uint16_t address
+	);
 };
 
 struct spmi_controller{

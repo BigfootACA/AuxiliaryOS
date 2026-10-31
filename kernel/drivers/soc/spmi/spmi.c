@@ -95,6 +95,7 @@ int spmi_device_init(device*dev,spmi_device*out){
 	fdt tree;
 	int child,current;
 	uint32_t sid;
+	uint32_t address;
 	if(unlikely(!dev||!out||(tree=device_get_fdt(dev))==NULL||dev->of.node<0))RET(EINVAL);
 	child=dev->of.node;
 	spinlock_lock(&spmi_registry_lock);
@@ -105,6 +106,11 @@ int spmi_device_init(device*dev,spmi_device*out){
 	spinlock_unlock(&spmi_registry_lock);
 	if(!controller)RET(EPROBE_DEFER);
 	if(child==current||fdt_getprop_u32(tree,child,"reg",0,&sid)<0||sid>=SPMI_MAX_SLAVE_ID)RET(EINVAL);
+	if(dev->of.node!=child&&controller->ops->address_owned){
+		if(fdt_getprop_u32(tree,dev->of.node,"reg",0,&address)<0||address>UINT16_MAX)RET(EINVAL);
+		if(!controller->ops->address_owned(controller,(uint8_t)sid,(uint16_t)address))
+			RET(ENODEV);
+	}
 	*out=(spmi_device){
 		.dev=dev,
 		.controller=controller,
