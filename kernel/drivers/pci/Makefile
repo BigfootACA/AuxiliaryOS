@@ -26,5 +26,6 @@ target-kernel-drivers-pci += $(O)/kernel/drivers/pci/pci-of.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/msi.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/ecam.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/config-user.c.o
+target-kernel-drivers-pci += $(O)/kernel/drivers/pci/ipcbus.c.o
 $(O)/kernel/drivers/pci/builtin.a: $(target-kernel-drivers-pci)
 target-kernel-drivers += $(O)/kernel/drivers/pci/builtin.a

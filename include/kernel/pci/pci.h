@@ -217,6 +217,7 @@ struct pci_dev{
 	bool msi_pending;
 	void*msi_controller;
 	void*driver_data;
+	void*ipcbus;
 	char name[20];
 	bool removed;
 	bool cleanup_iommu_attached;

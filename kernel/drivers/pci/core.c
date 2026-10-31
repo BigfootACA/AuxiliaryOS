@@ -190,11 +190,13 @@ void pci_publish_device(pci_dev*dev){
 	dev->global_next=devices;
 	devices=dev;
 	spinlock_unlock(&pci_lock);
+	(void)pci_ipcbus_device_add(dev);
 }
 
 void pci_unpublish_device(pci_dev*dev){
 	pci_dev**at;
 	if(unlikely(!dev))return;
+	pci_ipcbus_device_remove(dev);
 	spinlock_lock(&pci_lock);
 	for(at=&devices;*at;at=&(*at)->global_next)if(*at==dev){
 		*at=dev->global_next;
@@ -401,6 +403,7 @@ static void pci_bind_device_impl(pci_dev*dev){
 void pci_bind_device(pci_dev*dev){
 	if(device_handoff_mutation_begin())return;
 	pci_bind_device_impl(dev);
+	pci_ipcbus_device_changed(dev);
 	device_handoff_mutation_end();
 }
 
@@ -465,6 +468,7 @@ void pci_release_bound_device(pci_dev*dev){
 	if(unlikely(!dev||!(driver=dev->driver)))return;
 	if(driver->remove)driver->remove(dev);
 	dev->driver=NULL,dev->id=NULL;
+	pci_ipcbus_device_changed(dev);
 #ifdef CONFIG_MODULES
 	module_put(driver->module);
 #endif
