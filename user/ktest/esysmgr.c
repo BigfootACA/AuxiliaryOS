@@ -1742,6 +1742,41 @@ static void test_gate(void){
 	ipcbus_value_free(value);
 }
 
+static void test_capability_user(void){
+	static const char unit[]="name: test-capability-user\ntype: service\n"
+		"service:\n  mode: foreground\n  capabilities: [net_raw]\n"
+		"  actions:\n    start:\n      command: /bin/sleep 5\n"
+		"      user: \"1000\"\n      group: \"1000\"\n";
+	char uid[64]="",caps[64]="";
+	pid_t pid;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	write_file("/run/esysmgr/units/test-capability-user.yaml",unit);
+	check(!call("DaemonReload",NULL)&&!call("Start","test-capability-user")&&
+		reaches("test-capability-user","running",3000),
+		"capabilities with a non-root start user do not require other actions");
+	pid=main_pid("test-capability-user");
+	check(pid>0&&status_field(pid,"Uid",uid,sizeof(uid))&&
+		strtoul(uid,NULL,10)==1000U&&
+		status_field(pid,"CapEff",caps,sizeof(caps))&&
+		strtoull(caps,NULL,16)==(1ULL<<13),
+		"and the unit runs as that user with the capability applied");
+	check(!call("Stop","test-capability-user")&&
+		reaches("test-capability-user","stopped",3000),
+		"it stops when asked");
+	unlink("/run/esysmgr/units/test-capability-user.yaml");
+	check(!call("DaemonReload",NULL),"drop the capability user unit");
+	write_file("/run/esysmgr/units/test-capability-root.yaml",
+		"name: test-capability-root\ntype: service\nservice:\n"
+		"  mode: once\n  capabilities: [net_raw]\n  actions:\n"
+		"    start:\n      command: /bin/true\n");
+	check(call("DaemonReload",NULL)<0,"capabilities without a user are refused");
+	check(call("Start","test-capability-root")<0,
+		"and the refused unit cannot start");
+	unlink("/run/esysmgr/units/test-capability-root.yaml");
+	check(!call("DaemonReload",NULL),"drop the refused capability unit");
+}
+
 void test_esysmgr(void){
 	printf("ktest: esysmgr\n");
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
@@ -1771,6 +1806,7 @@ void test_esysmgr(void){
 	test_cycle();
 	test_second_review();
 	test_third_review();
+	test_capability_user();
 	test_mounts();
 	test_timer_times();
 	test_networks();
