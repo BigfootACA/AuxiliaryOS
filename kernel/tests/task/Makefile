@@ -23,6 +23,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
 ifeq ($(ARCH),arm64)
+target-kernel-tests-task += $(O)/kernel/tests/task/arm64-secondary-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/execmem-selftest.c.o \
 	$(O)/kernel/tests/task/execmem-selftest.S.o
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-backtrace-selftest.c.o

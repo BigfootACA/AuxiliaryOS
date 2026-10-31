@@ -15,6 +15,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/soc/cpu.h>
 #include<reference/sctlr.h>
+#include<secondary.h>
 
 // output: $x0 = (uint64_t)virt_offset
 DECL_ASM_FUNC(switch_to_virt)
@@ -102,33 +103,34 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	ret
 END_ASM_FUNC(primary_setup_mmu)
 
-// input: $x0 = (cpu*) physical pointer
+// input: $x0 = (arm64_secondary_data*) physical pointer
 DECL_ASM_FUNC(secondary_setup_mmu)
 	push6(x0,x1,x2,x3,x29,x30)
-	/* Cached reads must not see stale lines for the uncached startup frame. */
-	ldr x0, [sp, #0x20]
-	ldr x1, [x0, #CPU_OFF_STACK_PHYS_MEM]
-	ldr x2, [x0, #CPU_OFF_STACK_SIZE]
-	mov x0, x1
-	mov x1, x2
-	bl cache_inv_data
+	/* Discard stale lines before cached reads of the uncached call frames. */
+	ldr x1, [x0, #SECONDARY_STACK_PHYS]
+	ldr x2, [x0, #SECONDARY_STACK_SIZE]
+	sub x2, x1, x2
+	mrs x3, ctr_el0
+	ubfx x3, x3, #16, #4
+	mov x4, #4
+	lsl x3, x4, x3
+	sub x4, x3, #1
+	bic x2, x2, x4
+.Lsecondary_stack_invalidate:
+	dc ivac, x2
+	add x2, x2, x3
+	cmp x2, x1
+	b.lo .Lsecondary_stack_invalidate
+	dsb sy
 
 	// load register
-	adrp x1, mmu_linear_table
-	add x1, x1, #:lo12:mmu_linear_table
-	ldr x1, [x1]
+	ldr x1, [x0, #SECONDARY_TTBR0]
 	msr ttbr0_el1, x1
-	adrp x1, mmu_virtual_table
-	add x1, x1, #:lo12:mmu_virtual_table
-	ldr x1, [x1]
+	ldr x1, [x0, #SECONDARY_TTBR1]
 	msr ttbr1_el1, x1
-	adrp x1, arm64_default_tcr
-	add x1, x1, #:lo12:arm64_default_tcr
-	ldr x1, [x1]
+	ldr x1, [x0, #SECONDARY_TCR]
 	msr tcr_el1, x1
-	adrp x1, arm64_default_mair
-	add x1, x1, #:lo12:arm64_default_mair
-	ldr x1, [x1]
+	ldr x1, [x0, #SECONDARY_MAIR]
 	msr mair_el1, x1
 	/* Drop reset-time translations before they can shadow the new tables. */
 	bl arm_inv_tlb_local_el1
@@ -145,22 +147,17 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	isb
 
 	// jump virtual kernel address
-	bl switch_to_virt
-	/* cpu_get_by_id_nostack only clobbers x0-x7. */
-	mov x8, x0
-
-	// load cpu virt address
-	mrs x0, mpidr_el1
-	adrp x1, cpus_virt_map
-	add x1, x1, #:lo12:cpus_virt_map
-	bl cpu_get_by_id_nostack
-	cbnz x0, .Lsecondary_mmu_cpu_found
-	b cpu_freeze
-.Lsecondary_mmu_cpu_found:
+	ldr x8, [x0, #SECONDARY_VIRT_OFFSET]
+	adr x1, .Lsecondary_mmu_virtual
+	add x1, x1, x8
+	br x1
+.Lsecondary_mmu_virtual:
+	adrp x0, arm64_secondary_boot
+	add x0, x0, #:lo12:arm64_secondary_boot
 
 	// fix sp and lr
-	ldr x1, [x0, #CPU_OFF_STACK_VIRT_START]
-	ldr x2, [x0, #CPU_OFF_STACK_PHYS_START]
+	ldr x1, [x0, #SECONDARY_STACK_VIRT]
+	ldr x2, [x0, #SECONDARY_STACK_PHYS]
 	sub x0, x1, x2
 	mov x1, sp
 	add x1, x1, x0

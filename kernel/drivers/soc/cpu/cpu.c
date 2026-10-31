@@ -39,6 +39,7 @@
 #include<platform.h>
 #if defined(__aarch64__)
 #include<cpu-identity.h>
+#include<secondary.h>
 #endif
 
 cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
@@ -317,7 +318,12 @@ static int cpu_start_one(cpu*c){
 	__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
 	/* CPU_STARTING shares a cache line with the physical stack pointer. */
 	cache_wb_data(c,sizeof(*c));
-	if(ops->cpu_on)r=ops->cpu_on(c);
+	if(ops->cpu_on){
+		#if defined(__aarch64__)
+		arm64_secondary_prepare(c);
+		#endif
+		r=ops->cpu_on(c);
+	}
 	else r=ENOTSUP;
 	if(unlikely(r!=0)){
 		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);

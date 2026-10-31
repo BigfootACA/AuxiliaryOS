@@ -14,9 +14,10 @@
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
 #include<kernel/soc/cpu.h>
+#include<secondary.h>
 
 DECL_ASM_FUNC(secondary_setup_stack)
-	ldr x1, [x0, #CPU_OFF_STACK_PHYS_START]
+	ldr x1, [x0, #SECONDARY_STACK_PHYS]
 	mov sp, x1
 	msr sp_el0, x1
 	ret
@@ -27,17 +28,20 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	/* Reset cache/MMU state before consulting shared startup memory. */
 	mov x19, x0
 	bl setup_secondary_cpu
-	mov x0, x19
-	adrp x1, cpus_phys_map
-	add x1, x1, #:lo12:cpus_phys_map
-	bl cpu_get_by_id_nostack
-	cbnz x0, .Lsecondary_cpu_found_phys
+	adrp x0, arm64_secondary_boot
+	add x0, x0, #:lo12:arm64_secondary_boot
+	ldr x1, [x0, #SECONDARY_CPU_ID]
+	ldr x2, =0xff00ffffff
+	and x1, x1, x2
+	and x2, x19, x2
+	cmp x1, x2
+	b.eq .Lsecondary_cpu_found_phys
 	b cpu_freeze
 .Lsecondary_cpu_found_phys:
 	mov x19, x0
 	bl secondary_setup_stack
 	bl arm_el3_to_el2
-	ldr x0, [x19, #CPU_OFF_INDEX]
+	ldr x0, [x19, #SECONDARY_CPU_INDEX]
 	bl hyp_init
 	mov x0, x19
 	bl secondary_setup_mmu

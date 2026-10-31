@@ -498,7 +498,7 @@ UEFI_CODE=/usr/share/AAVMF/AAVMF_CODE.fd
 UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
 
 run_uefi_case(){
-	local name="$1" args="$2"
+	local name="$1" args="$2" cpus="${3:-1}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
 	case ",${RUN_TEST_GROUPS:-all}," in
 		*,all,*|*,"${name%%-*}",*) ;;
@@ -523,12 +523,12 @@ run_uefi_case(){
 	# Generate it with the same pflash setup as the real boot: QEMU omits
 	# firmware-owned devices (notably the PL061 power-button GPIO) in that
 	# configuration.
-	"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" \
+	"$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 -machine dumpdtb="$esp/dtb.dtb" \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		>/dev/null 2>&1
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
-	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
+	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw,media=disk \
@@ -957,6 +957,7 @@ cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
 run_uefi_case "uefi" "loglevel=6 $KERNEL"
+run_uefi_case "uefi-smp4" "loglevel=6 driver_selftest=arm64-secondary kernel_only_test" 4
 
 # ---------------------------------------------------------------- behaviour
 say ""
@@ -1201,6 +1202,12 @@ if [ -f "$LOGDIR/uefi.log" ];then
 	expect_in "uefi" "$LOGDIR/uefi.log" \
 		'kernel-only tests finished, powering off' \
 		"firmware boot completes the kernel regression fast path"
+fi
+
+if [ -f "$LOGDIR/uefi-smp4.log" ];then
+	expect_in "uefi-smp4" "$LOGDIR/uefi-smp4.log" \
+		'secondary handoff isolated=1 published=1 online=4' \
+		"firmware starts all CPUs through an isolated published handoff"
 fi
 
 TESTS=$((TESTS+1))
