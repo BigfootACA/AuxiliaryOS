@@ -37,6 +37,7 @@ endif
 endif
 test-programs += auxmedia-gst-selftest
 test-programs += desktop-shell-handheld-selftest
+test-programs += fsbench
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
@@ -138,6 +139,7 @@ endif
 test-initramfs-deps += $(script-test-sources)
 test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
 test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
+test-initramfs-deps += $(TOPDIR)/utils/fsbench-init.sh
 ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
@@ -280,6 +282,9 @@ endif
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
 		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
+	@cp $(TOPDIR)/utils/fsbench-init.sh \
+		$(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
 	@cp $(linux-static-sync-file) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-sync-file

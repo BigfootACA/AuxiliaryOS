@@ -6099,12 +6099,24 @@ static void test_ext_filesystems(void){
 		check(fd>=0&&read(fd,buffer,sizeof(buffer)-1)==(ssize_t)sizeof(fixture)-1&&
 			!memcmp(buffer,fixture,sizeof(fixture)-1),
 			"read the host-created ext fixture");
-		if(fd>=0)close(fd);
 		if(index==2){
 			int direct=do_open(from,O_RDONLY|O_DIRECT);
 			check(direct==-EINVAL,"ext4 rejects unsupported direct I/O");
 			if(direct>=0)close(direct);
+			unsigned char*mapped;
+			mapped=(unsigned char*)syscall(
+				SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,
+				(uintn_t)fd,0
+			);
+			if((intn_t)mapped<0||!mapped){
+				check(false,"map the ext4 fixture for the known file-fault warning");
+			}else{
+				printf("XFAIL: map ext4 file and touch (expected to WARN until P4.1)\n");
+				(void)mapped[0];
+				syscall(SYS_MUNMAP,(uintn_t)mapped,PAGE,0,0,0,0,0);
+			}
 		}
+		if(fd>=0)close(fd);
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
 		memset(buffer,0,sizeof(buffer));

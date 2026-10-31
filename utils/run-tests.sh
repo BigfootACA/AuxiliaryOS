@@ -1896,6 +1896,16 @@ expect_in "bugreport" "$LOGDIR/bugreport.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"bugreport archives diagnostics and rejects unprivileged callers"
 
+if group_selected fileio;then
+	register_case "fileio-initramfs"
+	TESTS=$((TESTS+1))
+	if bash "$TOPDIR/utils/test-test-initramfs-trusted-confd.sh" "$BUILD_DIR/test-initramfs.cpio";then
+		say "  ok   fileio-initramfs: trusted confd keeps its KIFS executable alias"
+	else
+		echo "FAIL fileio-initramfs: test archive shadows the trusted confd executable"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
