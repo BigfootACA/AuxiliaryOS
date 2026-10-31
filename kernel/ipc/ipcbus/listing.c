@@ -88,7 +88,5 @@ static void listing_init(void){
 	ipcbus_kmethod*method;
 	int r=ipcbus_kmethod_create("/bus","ListPage",list_page,NULL,&method);
 	if(r)log_error("register ListPage failed: %s",strerror(r));
-	r=ipcbus_kmethod_create("/kernel/ipcbus","ListPage",list_page,NULL,&method);
-	if(r)log_error("register legacy ListPage failed: %s",strerror(r));
 }
 REGISTER_TASK_INIT(listing_init);

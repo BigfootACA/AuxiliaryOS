@@ -612,7 +612,7 @@ int busmgr_selftest(int bus){
 			page_server_stop(server);
 		}
 		page_bad=0,model->list_path="/bus",model->paged=0;
-		check(busmgr_refresh(model)==0,"restores the kernel listing");
+		check(busmgr_refresh(model)==0,"restores the bus listing");
 	}
 	(void)busmgr_set_filter(model,"Echo");
 	for(size_t i=0;i<model->count;i++)if(busmgr_entry_visible(model,&model->entries[i]))visible++;

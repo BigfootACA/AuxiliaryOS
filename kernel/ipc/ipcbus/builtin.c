@@ -303,12 +303,6 @@ static void ipcbus_builtin_init(void){
 		log_error("register " BUS_PATH " Properties failed: %s",strerror(r));
 	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Policy",policy,NULL,&m)))
 		log_error("register " KERNEL_PATH " Policy failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Ping",ping,NULL,&m)))
-		log_error("register legacy " KERNEL_PATH " Ping failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(KERNEL_PATH,"List",list_names,NULL,&m)))
-		log_error("register legacy " KERNEL_PATH " List failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Properties",properties,NULL,&m)))
-		log_error("register legacy " KERNEL_PATH " Properties failed: %s",strerror(r));
 }
 
 REGISTER_TASK_INIT(ipcbus_builtin_init);

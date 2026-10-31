@@ -1291,6 +1291,13 @@ static bool root_pages(void){
 	return false;
 }
 
+static bool missing_method(const char*path,const char*name){
+	static uint64_t reply[16];
+	size_t len=0;
+	int status=0;
+	return ipcbus_kconn_call(NULL,path,name,NULL,0,reply,sizeof(reply),&len,&status,0)==ENOENT;
+}
+
 static void test_bus(void){
 	static uint64_t reply[256];
 	const void*data;
@@ -1305,6 +1312,9 @@ static void test_bus(void){
 	check(status==4&&listed(root,"List").at&&listed(root,"ListPage").at&&
 		listed(root,"Properties").at&&listed(root,"Ping").at,
 		"the bus serves every introspection method");
+	check(missing_method("/kernel/ipcbus","List")&&missing_method("/kernel/ipcbus","ListPage")&&
+		missing_method("/kernel/ipcbus","Properties")&&missing_method("/kernel/ipcbus","Ping"),
+		"the kernel path no longer serves introspection");
 	check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Stats",NULL,0,reply,sizeof(reply),&len,&status,0)&&!status,
 		"the kernel path keeps Stats");
 	check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Policy",NULL,0,reply,sizeof(reply),&len,&status,0)&&status>=0,
