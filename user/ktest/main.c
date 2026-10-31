@@ -2204,6 +2204,144 @@ done:
 	if(listener>=0)close(listener);
 }
 
+static void test_privileged_ports_and_reuse(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	socklen_t length;
+	int listener=-1,status=0,one=1;
+	intn_t pid,n;
+	bool listening;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	listening=listener>=0&&setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,
+		sizeof(one))==0&&setsockopt(listener,SOL_SOCKET,SO_REUSEPORT,&one,
+		sizeof(one))==0&&bind(listener,(struct sockaddr*)&address,
+		sizeof(address))==0&&listen(listener,2)==0;
+	check(listening,"create the privileged-port reuse baseline");
+	if(!listening)goto done;
+	length=sizeof(address);
+	listening=getsockname(listener,(struct sockaddr*)&address,&length)==0&&
+		address.sin_port!=0;
+	check(listening,"resolve the privileged-port baseline");
+	if(!listening)goto done;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		int first=-1,second=-1,result=0;
+		struct sockaddr_in low={
+			.sin_family=AF_INET,
+			.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+			.sin_port=htons(654),
+		};
+		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
+			syscall(SYS_EXIT,126,0,0,0,0,0);
+		first=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+		errno=0;
+		if(first<0||bind(first,(struct sockaddr*)&low,sizeof(low))==0||
+		   errno!=EACCES)result=1;
+		if(first>=0)close(first);
+		first=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		if(first<0||setsockopt(first,SOL_SOCKET,SO_REUSEADDR,&one,
+		   sizeof(one))<0||bind(first,(struct sockaddr*)&address,
+		   sizeof(address))==0||errno!=EADDRINUSE)result=2;
+		if(first>=0)close(first);
+		first=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		if(first<0||setsockopt(first,SOL_SOCKET,SO_REUSEPORT,&one,
+		   sizeof(one))<0||bind(first,(struct sockaddr*)&address,
+		   sizeof(address))==0||errno!=EADDRINUSE)result=6;
+		if(first>=0)close(first);
+		first=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		second=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		if(first<0||second<0||setsockopt(first,SOL_SOCKET,SO_REUSEPORT,
+		   &one,sizeof(one))<0||setsockopt(second,SOL_SOCKET,SO_REUSEPORT,
+		   &one,sizeof(one))<0)result=3;
+		{
+			struct sockaddr_in local={
+				.sin_family=AF_INET,
+				.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+			};
+			length=sizeof(local);
+			if(!result&&(bind(first,(struct sockaddr*)&local,sizeof(local))<0||
+			   listen(first,2)<0||getsockname(first,
+			   (struct sockaddr*)&local,&length)<0))
+				result=4;
+			if(!result&&(bind(second,(struct sockaddr*)&local,
+			   sizeof(local))<0||listen(second,2)<0))result=5;
+		}
+		if(first>=0)close(first);
+		if(second>=0)close(second);
+		syscall(SYS_EXIT,result,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the privileged-port socket child");
+	if(pid>0){
+		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+		check(n==pid&&status==0,
+			"privileged ports need a capability and reuse needs one uid");
+		if(n==pid&&status!=0)printf(
+			"privileged-port socket child status: %d\n",status
+		);
+	}
+	done:
+	if(listener>=0)close(listener);
+}
+
+/*
+ * A connection closed by the accepting side lingers in TIME_WAIT: its port
+ * stays bound with no owner, and Linux still lets SO_REUSEADDR bind a new
+ * listener over it.
+ */
+static void test_tcp_time_wait_rebind(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct pollfd ready;
+	socklen_t length=sizeof(address);
+	int listener=-1,client=-1,accepted=-1,rebind=-1;
+	int one=1,r=-1;
+	bool listening=false,connected=false,closed=false;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	listening=listener>=0&&setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,
+		&one,sizeof(one))==0&&bind(listener,(struct sockaddr*)&address,
+		sizeof(address))==0&&listen(listener,2)==0&&
+		getsockname(listener,(struct sockaddr*)&address,&length)==0;
+	check(listening,"create the listener whose port a connection will hold");
+	if(listening)connected=test_tcp_connect_nonblocking(
+		client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP),
+		&address);
+	check(connected,"connect a client to it");
+	if(connected){
+		ready=(struct pollfd){.fd=listener,.events=POLLIN};
+		accepted=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(ready.revents&POLLIN)?accept4(listener,NULL,NULL,
+			SOCK_NONBLOCK):-1;
+	}
+	check(accepted>=0,"accept it");
+	if(accepted>=0){
+		/* the accepting side closes first, so it is the one in TIME_WAIT */
+		int peer_closed=close(accepted),client_closed=close(client);
+		closed=peer_closed==0&&client_closed==0;
+		accepted=client=-1;
+	}
+	check(closed,"close both ends so the connection enters TIME_WAIT");
+	if(listener>=0){close(listener);listener=-1;}
+	if(closed){
+		rebind=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		bool setup=rebind>=0&&setsockopt(rebind,SOL_SOCKET,SO_REUSEADDR,
+			&one,sizeof(one))==0;
+		/* its end reaches TIME_WAIT once the last ACK has gone out */
+		for(unsigned i=0;setup&&i<100;i++){
+			errno=0;
+			r=bind(rebind,(struct sockaddr*)&address,sizeof(address));
+			if(!r||errno!=EADDRINUSE)break;
+			usleep(10000);
+		}
+		check(setup&&!r,"a listener takes over a port left in TIME_WAIT");
+		if(r)printf("time-wait rebind status: %s\n",strerror(errno));
+	}
+	if(rebind>=0)close(rebind);
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+}
+
 static void test_tcp_error_and_tuple_rules(void){
 	struct sockaddr_in server={
 		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
@@ -12058,8 +12196,10 @@ int main(int argc,char**argv){
 		test_packet_loopback_cooked_send();
 		test_inet_transport_loopback();
 		test_dns_tcp_fallback();
-		test_inet_socket_option_abi();
+	test_inet_socket_option_abi();
 		test_tcp_fin_wait_rebind();
+		test_privileged_ports_and_reuse();
+		test_tcp_time_wait_rebind();
 		test_inet_message_flags_and_names();
 		test_tcp_reuseport_distribution();
 		test_udp_bind_source_rules();
@@ -12167,6 +12307,8 @@ int main(int argc,char**argv){
 	RUN_TEST(test_inet_transport_loopback);
 	RUN_TEST(test_inet_socket_option_abi);
 	RUN_TEST(test_tcp_fin_wait_rebind);
+	RUN_TEST(test_privileged_ports_and_reuse);
+	RUN_TEST(test_tcp_time_wait_rebind);
 	RUN_TEST(test_inet_message_flags_and_names);
 	RUN_TEST(test_tcp_reuseport_distribution);
 	RUN_TEST(test_udp_bind_source_rules);
