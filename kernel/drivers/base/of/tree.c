@@ -5,52 +5,40 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/atomic.h>
 #include<kernel/time/timer.h>
 #include<list.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
+#include"policy-private.h"
 
 static of_tree*trees,*default_tree;
 static spinlock trees_lock=spinlock_initiator;
-static bool index_fail_test;
+static atomic32 live_trees=ATOMIC32_VALUE(0);
+static char backend_option[32];
+static bool initializing_default;
 
-REGISTER_EARLY_CMDLINE(of_index_fail){
-	.key="of.index_fail",
-	.type=cmd_cb_bool,
-	.target.boolean=&index_fail_test,
-	.val_len=sizeof(index_fail_test),
+REGISTER_EARLY_CMDLINE(of_backend){
+	.key="of.backend=",
+	.type=cmd_cb_str,
+	.target.ptr=backend_option,
+	.val_len=sizeof(backend_option),
 };
 
 of_tree*of_tree_create(fdt blob,of_backend backend){
 	of_tree*tree;
 	if(!blob||fdt_check_header(blob))EPRET(EINVAL);
-	if(backend!=OF_BACKEND_BLOB&&backend!=OF_BACKEND_INDEX)EPRET(EINVAL);
-	if(backend==OF_BACKEND_BLOB&&fdt_check_full(blob,fdt_totalsize(blob)))EPRET(EINVAL);
+	const of_backend_driver*implementation=of_backend_find(backend);
+	if(!implementation)EPRET(EINVAL);
 	if(!(tree=zalloc(sizeof(*tree))))EPRET(ENOMEM);
+	atomic32_inc(&live_trees);
 	tree->blob=blob;tree->ops=&of_blob_ops;
-	if(backend==OF_BACKEND_INDEX){
-		int r;
-		if(index_fail_test&&blob==fdt_address){index_fail_test=false;r=ENOMEM;}
-		else r=of_index_build(tree);
-		if(r){free(tree);EPRET(r);}
-	}
-	if(backend==OF_BACKEND_BLOB){
-		size_t slots=(size_t)fdt_size_dt_struct(blob)/4+1;
-		tree->stats.bytes=sizeof(*tree);
-		if(slots<=SIZE_MAX/sizeof(struct device*)){
-			size_t size=slots*sizeof(struct device*);
-			tree->data=zalloc(size);
-			if(tree->data)tree->stats.bytes+=size;
-		}
-		if(!tree->data)log_warn("blob device slots unavailable; using registry lookup");
-		int offset=0,next;
-		uint32_t tag;
-		while((tag=fdt_next_tag(blob,offset,&next))!=FDT_END){
-			if(tag==FDT_BEGIN_NODE)tree->stats.nodes++;
-			if(tag==FDT_PROP)tree->stats.properties++;
-			tree->stats.build_steps++;offset=next;
-		}
-	}
+	tree->implementation=implementation;
+	bool fail=initializing_default&&implementation->fail_test&&*implementation->fail_test;
+	if(fail)*implementation->fail_test=false;
+	int r=implementation->build(tree,fail);
+	if(r){free(tree);atomic32_dec(&live_trees);EPRET(r);}
 	spinlock_lock(&trees_lock);
 	tree->next=trees;trees=tree;
 	spinlock_unlock(&trees_lock);
@@ -66,6 +54,22 @@ void of_tree_destroy(of_tree*tree){
 	spinlock_unlock(&trees_lock);
 	if(tree->ops->destroy)tree->ops->destroy(tree);
 	free(tree);
+	atomic32_dec(&live_trees);
+}
+
+unsigned of_tree_live_count(void){
+	return atomic32_read(&live_trees);
+}
+
+bool of_tree_registered(fdt blob){
+	of_tree*tree;
+	bool found=false;
+	if(!blob)return false;
+	spinlock_lock(&trees_lock);
+	for(tree=trees;tree;tree=tree->next)
+		if(tree->blob==blob){found=true;break;}
+	spinlock_unlock(&trees_lock);
+	return found;
 }
 
 void of_tree_get_stats(of_tree*tree,of_tree_stats*stats){
@@ -282,22 +286,42 @@ int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out){
 void of_tree_init_default(void){
 	if(default_tree||!fdt_address)return;
 	uint64_t start=timer_read_tick();
-	const char*backend="index";
-	default_tree=of_tree_create(fdt_address,OF_BACKEND_INDEX);
-	if(!default_tree){
-		int r=errno;
-		log_warn("index creation failed: %s (%d); using blob backend",strerror(r),r);
-		default_tree=of_tree_create(fdt_address,OF_BACKEND_BLOB);
-		if(!default_tree)panic("cannot create firmware device tree: %s (%d)",strerror(errno),errno);
-		backend="blob";
+	uint64_t ram=0;
+	memory_map map;
+	for(size_t id=0;mm_get_phy_map_item(&map,MEM_UNKNOWN,id);id++){
+		if(map.type!=MEM_AVAILABLE&&map.type!=MEM_HEAP&&map.type!=MEM_KERNEL)continue;
+		ram=map.size>UINT64_MAX-ram?UINT64_MAX:ram+map.size;
 	}
+	of_backend selected=OF_BACKEND_INDEX,next;
+	bool forced=backend_option[0]&&strcmp(backend_option,"auto");
+	if(of_tree_policy(ram,backend_option,&selected)){
+		log_warn("unknown of.backend=%s; selecting by RAM",backend_option);
+		of_tree_policy(ram,NULL,&selected);
+		forced=false;
+	}
+	const char*reason=forced?"cmdline":"RAM";
+	bool fallback=false;
+	initializing_default=true;
+	for(;;){
+		default_tree=of_tree_create(fdt_address,selected);
+		if(default_tree)break;
+		int r=errno;
+		if(of_tree_fallback(selected,&next))
+			panic("cannot create firmware device tree: %s (%d)",strerror(r),r);
+		const of_backend_driver*failed=of_backend_find(selected),*replacement=of_backend_find(next);
+		log_warn("%s creation failed: %s (%d); using %s backend",
+			failed?failed->name:"unavailable",strerror(r),r,replacement?replacement->name:"unavailable");
+		selected=next;fallback=true;
+	}
+	initializing_default=false;
 	/* The root and early devices were registered before the heap was available. */
 	for(list_ext*entry=list_last_ext(drv_devices);entry;entry=list_prev_ext(entry)){
 		device*dev=entry->data;
 		device**slot=dev?of_node_device_slot(&dev->of):NULL;
 		if(slot){dev->of_hash_next=*slot;*slot=dev;}
 	}
-	log_info("%s: %zu nodes, %zu properties, %zu bytes, %llu ticks",
-		backend,default_tree->stats.nodes,default_tree->stats.properties,
-		default_tree->stats.bytes,(unsigned long long)(timer_read_tick()-start));
+	log_info("%s: %zu nodes, %zu properties, %zu bytes, %llu ticks (%s%s, RAM=%llu MiB)",
+		default_tree->implementation->name,default_tree->stats.nodes,default_tree->stats.properties,
+		default_tree->stats.bytes,(unsigned long long)(timer_read_tick()-start),reason,
+		fallback?" fallback":"",(unsigned long long)(ram/(1024*1024)));
 }

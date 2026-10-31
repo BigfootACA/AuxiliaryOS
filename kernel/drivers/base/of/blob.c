@@ -1,5 +1,28 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"tree-private.h"
+#include<kernel/core/log.h>
+
+static int blob_build(of_tree*tree,bool fail){
+	(void)fail;
+	fdt blob=tree->blob;
+	if(fdt_check_full(blob,fdt_totalsize(blob)))return EINVAL;
+	size_t slots=(size_t)fdt_size_dt_struct(blob)/4+1;
+	tree->stats.bytes=sizeof(*tree);
+	if(slots<=SIZE_MAX/sizeof(struct device*)){
+		size_t size=slots*sizeof(struct device*);
+		tree->data=zalloc(size);
+		if(tree->data)tree->stats.bytes+=size;
+	}
+	if(!tree->data)log_warn("blob device slots unavailable; using registry lookup");
+	int offset=0,next;
+	uint32_t tag;
+	while((tag=fdt_next_tag(blob,offset,&next))!=FDT_END){
+		if(tag==FDT_BEGIN_NODE)tree->stats.nodes++;
+		if(tag==FDT_PROP)tree->stats.properties++;
+		tree->stats.build_steps++;offset=next;
+	}
+	return 0;
+}
 
 static uint32_t blob_lookup(of_tree*tree,int offset){
 	return offset>=0&&fdt_get_name(tree->blob,offset,NULL)?(uint32_t)offset+1:0;
@@ -87,3 +110,8 @@ const of_tree_ops of_blob_ops={
 	.next_property=blob_next_property,.name=blob_name,.path=blob_path,.cells=blob_cells,
 	.numa=blob_numa,.device_slot=blob_device_slot,.destroy=blob_destroy,
 };
+
+static const of_backend_driver blob_backend={
+	.backend=OF_BACKEND_BLOB,.name="blob",.build=blob_build,
+};
+REGISTER_OF_BACKEND(blob_backend);

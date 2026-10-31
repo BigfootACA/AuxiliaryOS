@@ -3,6 +3,7 @@
 #define _OF_TREE_PRIVATE_H
 #include"of-private.h"
 #include<kernel/core/of-tree.h>
+#include"backend-private.h"
 #include<stdlib.h>
 
 typedef struct of_tree_ops{
@@ -25,6 +26,7 @@ typedef struct of_tree_ops{
 
 struct of_tree{
 	fdt blob;
+	const of_backend_driver*implementation;
 	const of_tree_ops*ops;
 	void*data;
 	of_tree_stats stats;
@@ -33,6 +35,8 @@ struct of_tree{
 
 extern const of_tree_ops of_blob_ops;
 extern int of_index_build(of_tree*tree);
+extern unsigned of_tree_live_count(void);
+extern bool of_tree_registered(fdt blob);
 extern of_tree*of_tree_resolve(of_node*node,of_tree*fallback);
 extern uint32_t of_tree_id(of_tree*tree,of_node*node);
 extern int of_tree_output(of_tree*tree,uint32_t id,of_node*out);

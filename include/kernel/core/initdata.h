@@ -77,6 +77,7 @@ enum initdata_type{
 	INITDATA_NUMA_SOURCE        = 0x1000003c,
 	INITDATA_MEMPOLICY_MODE     = 0x1000003d,
 	INITDATA_NET_OBSERVER       = 0x1000003e,
+	INITDATA_OF_BACKEND         = 0x1000003f,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type

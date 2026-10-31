@@ -7,6 +7,7 @@ typedef struct of_tree of_tree;
 typedef enum of_backend{
 	OF_BACKEND_BLOB,
 	OF_BACKEND_INDEX,
+	OF_BACKEND_UNFLATTENED,
 }of_backend;
 
 typedef struct of_tree_stats{

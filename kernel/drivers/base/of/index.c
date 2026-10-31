@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"tree-private.h"
+#include<kernel/core/cmdline.h>
+
+static bool index_fail_test;
+REGISTER_EARLY_CMDLINE(of_index_fail){
+	.key="of.index_fail",
+	.type=cmd_cb_bool,
+	.target.boolean=&index_fail_test,
+	.val_len=sizeof(index_fail_test),
+};
 
 typedef struct index_node{
 	int offset,ac,sc,numa_error;
@@ -371,3 +380,13 @@ nomem:
 	free(stack);free(last);free(name_keys);index_destroy(tree);
 	return ENOMEM;
 }
+
+static int index_build(of_tree*tree,bool fail){
+	return fail?ENOMEM:of_index_build(tree);
+}
+
+static const of_backend_driver index_backend={
+	.backend=OF_BACKEND_INDEX,.name="index",.build=index_build,
+	.fail_test=&index_fail_test,
+};
+REGISTER_OF_BACKEND(index_backend);

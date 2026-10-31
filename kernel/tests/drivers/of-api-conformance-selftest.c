@@ -382,7 +382,23 @@ static int boot_inventory(void){
 	return errors?EIO:0;
 }
 
+static int unflattened_smoke(void){
+	fdt blob=NULL;
+	int r=of_fixture_load("small",&blob);
+	if(r)return r;
+	of_tree*tree=of_tree_create(blob,OF_BACKEND_UNFLATTENED);
+	if(!tree){free(blob);return ENODEV;}
+	of_node root;
+	r=of_tree_get_node(tree,0,&root);
+	const char*model=r?NULL:of_property_string(&root,"compatible",0,NULL);
+	if(!model)r=EIO;
+	of_tree_destroy(tree);free(blob);
+	return r;
+}
+
 REGISTER_DRIVER_SELFTEST(of_api_conformance,"of-api-conformance",
 	"OF blob/index API conformance",conformance,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(of_boot_inventory,"of-boot",
 	"OF boot device inventory and registry",boot_inventory,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(of_unflattened_smoke,"of-unflattened",
+	"OF unflattened backend ownership",unflattened_smoke,SELFTEST_EXPLICIT);
