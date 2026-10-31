@@ -39,7 +39,8 @@ void confd_secret_clear(confd_secrets*s){
 	free(s->file);free(s->key);s->file=s->key=NULL;s->error=ENOKEY;
 	if(s->rates)explicit_bzero(s->rates,sizeof(*s->rates)*CONFD_SECRET_RATES);
 	if(s->paths)explicit_bzero(s->paths,sizeof(*s->paths)*CONFD_SECRET_PATHS);
-	if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*CONFD_SECRET_FLOODS);
+	if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*s->flood_capacity);
+	s->flood_count=0;
 	s->flood_window=s->flood_attempts=0;
 }
 
@@ -47,7 +48,7 @@ void confd_secret_fini(confd_secrets*s){
 	confd_secret_clear(s);
 	free(s->rates);s->rates=NULL;
 	free(s->paths);s->paths=NULL;
-	free(s->floods);s->floods=NULL;
+	free(s->floods);s->floods=NULL;s->flood_count=s->flood_capacity=0;
 }
 
 static const char*text(ipcbus_view value,const char*key){
@@ -296,15 +297,20 @@ static confd_secret_path*path_find(confd_secrets*s,uid_t uid,const char*path,
 }
 
 static confd_secret_flood*flood_find(confd_secrets*s,uid_t uid,bool create){
-	confd_secret_flood*free=NULL;
-	for(unsigned i=0;i<CONFD_SECRET_FLOODS;i++){
-		confd_secret_flood*item=&s->floods[i];
-		if(item->active&&item->uid==uid)return item;
-		if(!item->active&&!free)free=item;
+	confd_secret_flood*floods;
+	unsigned capacity;
+	for(unsigned i=0;i<s->flood_count;i++)
+		if(s->floods[i].uid==uid)return &s->floods[i];
+	if(!create)return NULL;
+	if(s->flood_count==s->flood_capacity){
+		capacity=s->flood_capacity?s->flood_capacity*2:32;
+		floods=realloc(s->floods,sizeof(*floods)*capacity);
+		if(!floods){errno=ENOMEM;return NULL;}
+		s->floods=floods;s->flood_capacity=capacity;
 	}
-	if(!create||!free)return NULL;
-	*free=(confd_secret_flood){.active=true,.uid=uid};
-	return free;
+	floods=&s->floods[s->flood_count++];
+	*floods=(confd_secret_flood){.uid=uid};
+	return floods;
 }
 
 static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
@@ -342,7 +348,8 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	seconds=now.tv_sec;stamp=seconds+1;
 	if(!s->flood_window||stamp-s->flood_window>=60){
 		s->flood_window=stamp;s->flood_attempts=0;
-		explicit_bzero(s->floods,sizeof(*s->floods)*CONFD_SECRET_FLOODS);
+		s->flood_count=0;
+		if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*s->flood_capacity);
 	}
 	if(s->flood_attempts>=CONFD_SECRET_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
 	flood=flood_find(s,m->uid,false);
@@ -354,7 +361,7 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	if(outcome<0)return 0;
 	if(!rate&&!rate_slot(s,free_rate,reuse_rate,rate_slots,&rate))return -1;
 	if(!aggregate&&!path_slot(s,free_path,reuse_path,path_slots,&aggregate))return -1;
-	if(!flood&&!(flood=flood_find(s,m->uid,true))){errno=EAGAIN;return -1;}
+	if(!flood&&!(flood=flood_find(s,m->uid,true)))return -1;
 	if(!rate->window){
 		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
 		strlcpy(rate->name,path,sizeof(rate->name));
@@ -506,7 +513,6 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	s->error=ENOKEY;
 	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
 	if(!(s->paths=calloc(CONFD_SECRET_PATHS,sizeof(*s->paths))))goto fail;
-	if(!(s->floods=calloc(CONFD_SECRET_FLOODS,sizeof(*s->floods))))goto fail;
 	if(ipcbus_set_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		s->methods[i]=(confd_secret_method){.store=s,.name=methods[i]};

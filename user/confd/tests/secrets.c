@@ -261,7 +261,8 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	check(evict_provisioned,"provision secrets for rate-slot eviction tests");
 	unsigned accepted=0;
 	int limit_error=0;
-	bool flooded=flood_tags(1006,1006,RATE_PATH0,0,CONFD_SECRET_TAG_ATTEMPTS,64,
+	bool flooded=false;
+	flooded=flood_tags(1006,1006,RATE_PATH0,0,CONFD_SECRET_TAG_ATTEMPTS,64,
 		&accepted,&limit_error);
 	if(!flooded||accepted!=CONFD_SECRET_PATH_ATTEMPTS||limit_error!=EAGAIN)
 		printf("confd selftest: tag flood accepted %u error %d\n",accepted,limit_error);
@@ -322,6 +323,16 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	flooded=flood_tags(1008,1008,evict_paths[0],0,1,1,&accepted,&limit_error);
 	check(flooded&&accepted==0&&limit_error==EAGAIN,
 		"a locked tag stays locked after rotating other tags");
+	bool flood_table_filled=true;
+	for(unsigned i=0;i<32;i++){
+		flooded=flood_tags(2000+i,2000+i,evict_paths[0],0,1,1,
+			&accepted,&limit_error);
+		flood_table_filled=flood_table_filled&&flooded&&accepted==1&&!limit_error;
+	}
+	check(flood_table_filled,"each caller gets its own verification flood budget");
+	flooded=flood_tags(3000,3000,evict_paths[0],0,1,1,&accepted,&limit_error);
+	check(flooded&&accepted==1&&!limit_error,
+		"a new caller is not blocked by other callers' flood entries");
 	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
 		"secret store and separate key have private modes");
 	void*file=NULL;
