@@ -46,35 +46,6 @@ size_t module_reloc_size(unsigned machine,unsigned type){
 			default:return SIZE_MAX;
 		}
 	}
-	if(machine==EM_RISCV){
-		switch(type){
-			case R_RISCV_32:case R_RISCV_ADD32:case R_RISCV_SUB32:
-				u32=value;memcpy(place,&u32,4);return 0;
-			case R_RISCV_64:case R_RISCV_ADD64:case R_RISCV_SUB64:
-				u64=value;memcpy(place,&u64,8);return 0;
-			case R_RISCV_HI20:case R_RISCV_LO12_I:case R_RISCV_LO12_S:
-			case R_RISCV_PCREL_HI20:case R_RISCV_PCREL_LO12_I:
-			case R_RISCV_PCREL_LO12_S:
-			case R_RISCV_CALL:case R_RISCV_CALL_PLT:case R_RISCV_RVC_JUMP:
-				memcpy(&insn,place,4);
-				if(type==R_RISCV_HI20||type==R_RISCV_PCREL_HI20){
-					int64_t encoded=type==R_RISCV_PCREL_HI20?relative:value;
-					insn=(insn&0xfff)|((uint32_t)((encoded+0x800)>>12)&0xfffff)<<12;
-				}else if(type==R_RISCV_LO12_I||type==R_RISCV_PCREL_LO12_I){
-					int64_t encoded=type==R_RISCV_PCREL_LO12_I?relative:value;
-					insn=(insn&0xfffff)|(uint32_t)(encoded&0xfff)<<20;
-				}else if(type==R_RISCV_LO12_S||type==R_RISCV_PCREL_LO12_S){
-					int64_t encoded=type==R_RISCV_PCREL_LO12_S?relative:value;
-					uint32_t low=(uint32_t)(encoded&0xfff);
-					insn=(insn&0x1fff07f)|(low>>5)<<25|(low&0x1f)<<7;
-				}else{
-					if((relative&3)||!signed_fit(relative,21))return ERANGE;
-					insn=(insn&0xfff)|(relative&0xff000)|(((uint32_t)relative>>12)&0x7f)<<25|(((uint32_t)relative>>11)&1)<<7;
-				}
-				memcpy(place,&insn,4);return 0;
-			default:return ENOTSUP;
-		}
-	}
 	return SIZE_MAX;
 }
 
@@ -107,6 +78,35 @@ int module_reloc_apply(unsigned machine,unsigned type,void*place,uint64_t symbol
 			default:value=relative;if(!signed_fit(value,32))return ERANGE;break;
 		}
 		u32=value;memcpy(place,&u32,4);return 0;
+	}
+	if(machine==EM_RISCV){
+		switch(type){
+			case R_RISCV_32:case R_RISCV_ADD32:case R_RISCV_SUB32:
+				u32=value;memcpy(place,&u32,4);return 0;
+			case R_RISCV_64:case R_RISCV_ADD64:case R_RISCV_SUB64:
+				u64=value;memcpy(place,&u64,8);return 0;
+			case R_RISCV_HI20:case R_RISCV_LO12_I:case R_RISCV_LO12_S:
+			case R_RISCV_PCREL_HI20:case R_RISCV_PCREL_LO12_I:
+			case R_RISCV_PCREL_LO12_S:
+			case R_RISCV_CALL:case R_RISCV_CALL_PLT:case R_RISCV_RVC_JUMP:
+				memcpy(&insn,place,4);
+				if(type==R_RISCV_HI20||type==R_RISCV_PCREL_HI20){
+					int64_t encoded=type==R_RISCV_PCREL_HI20?relative:value;
+					insn=(insn&0xfff)|((uint32_t)((encoded+0x800)>>12)&0xfffff)<<12;
+				}else if(type==R_RISCV_LO12_I||type==R_RISCV_PCREL_LO12_I){
+					int64_t encoded=type==R_RISCV_PCREL_LO12_I?relative:value;
+					insn=(insn&0xfffff)|(uint32_t)(encoded&0xfff)<<20;
+				}else if(type==R_RISCV_LO12_S||type==R_RISCV_PCREL_LO12_S){
+					int64_t encoded=type==R_RISCV_PCREL_LO12_S?relative:value;
+					uint32_t low=(uint32_t)(encoded&0xfff);
+					insn=(insn&0x1fff07f)|(low>>5)<<25|(low&0x1f)<<7;
+				}else{
+					if((relative&3)||!signed_fit(relative,21))return ERANGE;
+					insn=(insn&0xfff)|(relative&0xff000)|(((uint32_t)relative>>12)&0x7f)<<25|(((uint32_t)relative>>11)&1)<<7;
+				}
+				memcpy(place,&insn,4);return 0;
+			default:return ENOTSUP;
+		}
 	}
 	switch(type){
 		case R_AARCH64_ABS64:u64=value;memcpy(place,&u64,8);return 0;
