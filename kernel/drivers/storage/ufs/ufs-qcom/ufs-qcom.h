@@ -373,7 +373,6 @@ typedef struct qcom_ufs{
 	uint32_t readonly_rpmb_size,readonly_rpmb_count;
 	bool readonly_rpmb_sense;
 	uint64_t readonly_queued,readonly_issued,readonly_completed;
-	uint64_t readonly_log_start;
 	uint64_t readonly_lun_count[SCSI_MAX_LUNS];
 	uint64_t readonly_mutations[SCSI_MAX_LUNS][4];
 	scsi_command readonly_command;

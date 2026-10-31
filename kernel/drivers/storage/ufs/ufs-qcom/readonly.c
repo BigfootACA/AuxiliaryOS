@@ -4,14 +4,11 @@
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/ufs-readonly.h>
 
-#define QCOM_UFS_READONLY_LIMIT 2048U
-
 void qcom_ufs_readonly_init(qcom_ufs*q){
 	char value[8];
 	if(!cmdline_get_value(value,sizeof(value),"qcom_ufs.readonly")||strcmp(value,"1"))return;
 	blk_readonly_init(&q->readonly);
-	q->readonly_log_start=log_stored_bytes();
-	dev_info(q->dev,"read-only firewall armed before discovery; limit=%u",QCOM_UFS_READONLY_LIMIT);
+	dev_info(q->dev,"read-only firewall armed before discovery");
 }
 
 static int refuse(qcom_ufs*q){
@@ -21,11 +18,6 @@ static int refuse(qcom_ufs*q){
 		(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
 		(unsigned long long)q->readonly_completed);
 	return r;
-}
-
-static bool log_full(const qcom_ufs*q){
-	uint64_t bytes=log_stored_bytes();
-	return bytes<q->readonly_log_start||bytes-q->readonly_log_start>LOG_MAX_USAGE-16384U;
 }
 
 static int validate(qcom_ufs*q,const scsi_command*c,uint64_t*lba,uint32_t*blocks){
@@ -68,7 +60,7 @@ int qcom_ufs_readonly_queue(qcom_ufs*q,const scsi_command*c){
 	uint32_t blocks;
 	if(!q->readonly.enabled)return 0;
 	if(blk_readonly_stopped(&q->readonly)||q->readonly_finished||q->readonly_pending||
-		log_full(q)||q->readonly_queued>=QCOM_UFS_READONLY_LIMIT||validate(q,c,&lba,&blocks))return refuse(q);
+		validate(q,c,&lba,&blocks))return refuse(q);
 	q->readonly_command=*c;
 	q->readonly_device=*c->device;
 	q->readonly_command.device=&q->readonly_device;
@@ -85,7 +77,6 @@ int qcom_ufs_readonly_issue(qcom_ufs*q,unsigned type,unsigned direction,size_t b
 	unsigned expected_direction;
 	if(!q->readonly.enabled)return 0;
 	if(blk_readonly_stopped(&q->readonly))return EROFS;
-	if(log_full(q))return refuse(q);
 	/* Management traffic is separately limited to baseline volatile init/reads. */
 	if(type==UFS_UTP_CMD_DEVICE_MANAGEMENT){
 		if(direction||bytes||slot||dun||q->readonly_bound)return refuse(q);
@@ -198,7 +189,7 @@ bool qcom_ufs_readonly_ready(gendisk*d){
 	blk_crypto_config config={.crypto_mode=BLK_ENCRYPTION_MODE_AES_256_XTS,.data_unit_size=4096,
 		.dun_bytes=8,.key_type=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED};
 	return q&&q->crypto_profile.num_slots&&blk_crypto_config_supported(&q->crypto_profile,&config)&&
-		!blk_readonly_stopped(&q->readonly)&&!log_full(q)&&!q->readonly_bound&&!q->readonly_finished;
+		!blk_readonly_stopped(&q->readonly)&&!q->readonly_bound&&!q->readonly_finished;
 }
 
 int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
@@ -235,7 +226,7 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 		q->readonly_finished=true;
 		if(q->readonly_programs==q->readonly_clears)q->readonly_key=NULL;
 		if(q->readonly_queued!=q->readonly_issued||q->readonly_issued!=q->readonly_completed||
-			blk_readonly_stopped(&q->readonly)||log_full(q))r=EROFS;
+			blk_readonly_stopped(&q->readonly))r=EROFS;
 		for(unsigned i=0;i<SCSI_MAX_LUNS;i++)if(q->readonly_lun_count[i]){
 			uint64_t*m=q->readonly_mutations[i];
 			if(m[0]||m[1]||m[2]||m[3])r=EROFS;

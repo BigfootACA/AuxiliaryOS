@@ -113,7 +113,7 @@ static int mcq_controller(void*data){
 }
 
 static int mcq_submission_test(bool coherent){
-	const unsigned reads=128;
+	const unsigned reads=100000;
 	mcq_fake*f=zalloc(sizeof(*f));
 	qcom_ufs*q=f?&f->q:NULL;
 	task*worker=NULL;
@@ -153,14 +153,23 @@ static int mcq_submission_test(bool coherent){
 	started=true;
 	check(!cpu_get_current()->atomic_depth&&!cpu_get_current()->irq_frame,"submission begins outside spinlocks and IRQ context");
 	check(!scsi_read_blocks(d,0,1,buffer)&&!q->mcq_inflight,"unguarded real queue and completion return");
-	blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+	blk_readonly_init(&q->readonly);
 	check(!qcom_ufs_board_serial(q,serial,sizeof(serial)),"guarded descriptor queries use the real MCQ path");
 	uint64_t started_ms=timer_read_milliseconds(),log_start=log_stored_bytes();
 	for(unsigned i=0;i<reads;i++){
+		u8 read16[16]={SCSI_OP_READ_16};
+		unsigned sector=i%d->logical_blocks;
+		read16[8]=sector>>8;read16[9]=sector;read16[13]=1;
 		memzero(buffer,4096);
-		check(!scsi_read_blocks(d,i,1,buffer)&&buffer[0]==0x35&&buffer[4095]==0x35&&
-			!q->mcq_inflight&&!q->readonly_pending&&!cpu_get_current()->atomic_depth,
-			"host mutex queue guard SQ wrap and CQ completion return");
+		int r=i&1?scsi_execute(d,read16,sizeof(read16),SCSI_DATA_FROM_DEVICE,buffer,4096,NULL):
+			scsi_read_blocks(d,sector,1,buffer);
+		if(r||buffer[0]!=0x35||buffer[4095]!=0x35||q->mcq_inflight||q->readonly_pending||
+		   cpu_get_current()->atomic_depth){
+			failed++;
+			log_error("FAIL: MCQ host mutex queue guard SQ wrap and CQ completion return");
+			break;
+		}
+		passed++;
 	}
 	log_info("UFS MCQ read rate coherent=%u reads=%u ms=%llu log_bytes=%llu",coherent,reads,
 		(unsigned long long)(timer_read_milliseconds()-started_ms),
@@ -288,7 +297,7 @@ static int storage_readonly_selftest(void){
 		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_STRING,1},
 	};
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned i=0;i<=ARRAY_SIZE(queries);i++){
-		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();q->mcq_enabled=mcq;
+		blk_readonly_init(&q->readonly);q->mcq_enabled=mcq;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		if(i<ARRAY_SIZE(queries)){
 			if(queries[i].op==UFS_QUERY_READ_DESC){
@@ -304,14 +313,14 @@ static int storage_readonly_selftest(void){
 	}
 	for(unsigned op=0;op<256;op++){
 		if(op==UFS_QUERY_READ_DESC||op==UFS_QUERY_READ_FLAG||op==UFS_QUERY_SET_FLAG)continue;
-		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+		blk_readonly_init(&q->readonly);
 		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed query fixture");
 		q->request[12]=op;
 		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS&&
 			blk_readonly_stopped(&q->readonly),"attribute descriptor and other unsupported query operations stop");
 	}
 	for(unsigned idn=0;idn<256;idn++)if(idn!=UFS_QUERY_FDEVICEINIT){
-		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+		blk_readonly_init(&q->readonly);
 		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed flag fixture");
 		q->request[13]=idn;
 		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS,
@@ -322,7 +331,6 @@ static int storage_readonly_selftest(void){
 	c.cdb[0]=0x28,c.cdb[8]=1;
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned mutation=0;mutation<10;mutation++){
 		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_queued=q->readonly_issued=0;q->mcq_enabled=mcq;
-		q->readonly_log_start=log_stored_bytes();
 		check(!qcom_ufs_readonly_queue(q,&c),"upper read accepted before encoded snapshot");
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_COMMAND,q->request[1]=UFS_UPIU_FLAG_READ;
@@ -351,7 +359,7 @@ static int storage_readonly_selftest(void){
 	c.crypt_key=&f->view.key;c.crypt_keyslot=other;c.cdb[5]=16;
 	q->readonly_bound=true;q->readonly_start=128;q->readonly_sectors=129;q->readonly_lun=0;q->readonly_key=&f->view.key;
 	for(unsigned mutation=0;mutation<5;mutation++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;
 		c.crypt_dun[0]=0;c.crypt_dun[1]=0;c.cdb[5]=16;c.crypt_key=&f->view.key;
 		if(mutation==1)c.crypt_dun[0]=16;
 		if(mutation==2)c.crypt_dun[1]=1;
@@ -366,7 +374,7 @@ static int storage_readonly_selftest(void){
 	q->readonly_bound=false;
 	device.lun=0xc4;c.crypt_key=NULL;c.crypt_keyslot=NULL;
 	for(unsigned type=0;type<7;type++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;
 		q->readonly_rpmb_size=256;q->readonly_rpmb_sense=true;q->readonly_rpmb_count=0;
 		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=type;
 		memzero(c.cdb,sizeof(c.cdb));c.cdb_len=12;c.cdb[0]=0xb5;c.cdb[1]=0xec;c.cdb[3]=1;c.cdb[8]=2;
@@ -378,7 +386,7 @@ static int storage_readonly_selftest(void){
 	memzero(f->buffer,512);f->buffer[504]=1;f->buffer[505]=44;f->buffer[506]=0;f->buffer[507]=34;f->buffer[511]=4;
 	check(!qcom_ufs_readonly_queue(q,&c),"RPMB read address uses 256-byte units in both halves of the device");
 	for(unsigned mutation=0;mutation<4;mutation++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;
 		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=4;
 		if(mutation==0)f->buffer[0]=1;
 		if(mutation==1)f->buffer[507]=0;
@@ -387,7 +395,7 @@ static int storage_readonly_selftest(void){
 		check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB unexpected bytes zero count range overflow or unknown size stop");
 		q->readonly_rpmb_size=256;
 	}
-	blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+	blk_readonly_init(&q->readonly);q->readonly_pending=false;
 	c.cdb[0]=0xa2;c.data_len=34U*512U;c.cdb[8]=0x44;c.direction=SCSI_DATA_FROM_DEVICE;
 	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB IN cannot run without a preceding accepted OUT");
 	q->readonly_finished=true;
