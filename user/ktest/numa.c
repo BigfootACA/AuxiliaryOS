@@ -201,11 +201,14 @@ static pid_t cpuset_target(const char*group,uid_t uid,int*ready,int*go){
 static ssize_t read_text(const char*path,char*buffer,size_t size);
 
 static bool cpuset_only(pid_t pid,unsigned node){
-	char path[64],text[4096],want[32];
+	char path[64],want[32],*text;
+	bool found;
+	if(!(text=malloc(PAGE_SIZE)))return false;
 	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
 	snprintf(want,sizeof(want),"Mems_allowed_list:\t%u\n",node);
-	if(read_text(path,text,sizeof(text))<0)return false;
-	return strstr(text,want)!=NULL;
+	found=read_text(path,text,PAGE_SIZE)>=0&&strstr(text,want)!=NULL;
+	free(text);
+	return found;
 }
 
 static void test_move_pages_permissions(void){
