@@ -14,8 +14,9 @@ export KCONFIG_AUTOHEADER := $(O)/include/generated/autoconf.h
 export KCONFIG_RUSTCCFG := $(O)/include/generated/rustc_cfg
 
 config-goals := defconfig full_defconfig qemu_defconfig x86_64_defconfig minimal_defconfig modules_defconfig \
-	module-selftest_defconfig menuconfig olddefconfig oldconfig savedefconfig allnoconfig \
-	allyesconfig clean
+	module-selftest_defconfig sdm660_defconfig sdm845_defconfig sm8550_defconfig sm8750_defconfig \
+	sm8850_defconfig sc8280xp_defconfig msm8916_defconfig qcs8750_defconfig riscv64_defconfig \
+	riscv32_defconfig menuconfig olddefconfig oldconfig savedefconfig allnoconfig allyesconfig clean
 ifneq ($(filter $(config-goals),$(MAKECMDGOALS)),)
 ifneq ($(filter-out $(config-goals),$(MAKECMDGOALS)),)
 $(error configuration goals must be run in a separate make invocation)
@@ -54,12 +55,16 @@ $(kconfig-out)/mconf: $(kconfig-menu) $(kconfig-objects) $(kconfig-out)/mconf-li
 	$(HOSTCC) $(filter %.o,$^) $$(cat $(kconfig-out)/mconf-libs) -o $@
 
 .PHONY: defconfig full_defconfig qemu_defconfig minimal_defconfig modules_defconfig \
-	module-selftest_defconfig menuconfig \
+	module-selftest_defconfig sdm660_defconfig sdm845_defconfig sm8550_defconfig sm8750_defconfig \
+	sm8850_defconfig sc8280xp_defconfig msm8916_defconfig qcs8750_defconfig riscv64_defconfig \
+	riscv32_defconfig menuconfig \
 	olddefconfig oldconfig savedefconfig allnoconfig allyesconfig
 defconfig full_defconfig: $(kconfig-out)/conf
 	$< --defconfig=$(TOPDIR)/configs/full_defconfig $(TOPDIR)/Kconfig
 
-qemu_defconfig x86_64_defconfig minimal_defconfig modules_defconfig module-selftest_defconfig: $(kconfig-out)/conf
+qemu_defconfig x86_64_defconfig minimal_defconfig modules_defconfig module-selftest_defconfig \
+sdm660_defconfig sdm845_defconfig sm8550_defconfig sm8750_defconfig sm8850_defconfig \
+sc8280xp_defconfig msm8916_defconfig qcs8750_defconfig riscv64_defconfig riscv32_defconfig: $(kconfig-out)/conf
 	$< --defconfig=$(TOPDIR)/configs/$@ $(TOPDIR)/Kconfig
 
 olddefconfig oldconfig allnoconfig allyesconfig: $(kconfig-out)/conf
