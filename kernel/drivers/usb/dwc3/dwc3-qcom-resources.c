@@ -56,6 +56,7 @@ int qcom_dwc3_node_classify(fdt tree,int node,qcom_dwc3_node_kind*kind){
 	flat=qcom_dwc3_compatible(tree,node,"qcom,snps-dwc3");
 	wrapper=qcom_dwc3_compatible(tree,node,"qcom,dwc3")||
 		qcom_dwc3_compatible(tree,node,"qcom,sdm845-dwc3")||
+		qcom_dwc3_compatible(tree,node,"qcom,sdm660-dwc3")||
 		qcom_dwc3_compatible(tree,node,"qcom,dwc-usb3-msm");
 	/*
 	 * Linux gives the QCOM glue priority over the generic DWC3 core

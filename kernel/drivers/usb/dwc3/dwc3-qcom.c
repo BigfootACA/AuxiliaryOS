@@ -276,6 +276,7 @@ static of_match qcom_dwc3_of_match[]={
 	/* SoC compatibles are shared by legacy and flat bindings. */
 	{"qcom,dwc3",NULL},
 	{"qcom,sdm845-dwc3",NULL},
+	{"qcom,sdm660-dwc3",NULL},
 	{"qcom,dwc-usb3-msm",NULL},
 	{NULL,NULL},
 };
