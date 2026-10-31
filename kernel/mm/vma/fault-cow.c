@@ -204,6 +204,26 @@ int mm_populate_user(mm_struct*mm,uintn_t addr){
 	return mm_populate_page(mm,current,va);
 }
 
+/*
+ * Kernel accesses to user memory take the mm lock.  A private file page
+ * cannot be read from its backing file there, so fault it in first.  Other
+ * page kinds keep their existing lazy population path.
+ */
+static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
+	vm_area*a;
+	bool file=false;
+	if(!mm)RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,addr);
+	if(!a||(a->prot&permissions)!=permissions){
+		spinlock_unlock(&mm->lock);
+		RET(EFAULT);
+	}
+	file=a->backing&&!has_bit(a->flags,VM_SHARED);
+	spinlock_unlock(&mm->lock);
+	return file?mm_populate_user(mm,addr):0;
+}
+
 static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
 	uintptr_t source=0;
 	size_t length;
@@ -257,8 +277,10 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 	size_t chunk,done=0;
 	vm_area*a;
 	void*k;
+	int r;
 	if(unlikely(!mm||!src))RET(EINVAL);
 	while(done<len){
+		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
 		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
@@ -280,8 +302,10 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 	size_t chunk,done=0;
 	vm_area*a;
 	void*k;
+	int r;
 	if(unlikely(!mm))RET(EINVAL);
 	while(done<len){
+		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
 		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
@@ -311,10 +335,12 @@ static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t 
 	size_t chunk,done=0;
 	vm_area*a;
 	void*k;
+	int r;
 	if(unlikely(!mm||!dst))RET(EINVAL);
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
+		if(unlikely((r=prepare_user_access(mm,src+done,permissions))))RET(r);
 		// the source has to be inside a readable region
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,src+done);
@@ -348,6 +374,7 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	size_t chunk,done=0;
 	vm_area*a;
 	void*k;
+	int r;
 	if(unlikely(!mm||!src))RET(EINVAL);
 	exec_memory_access access={.operation=EXEC_MEMORY_WRITE,.address=dst,.buffer=(void*)src,.size=len,.permissions=VM_WRITE};
 	int delegated=exec_task_memory_access(task_current(),mm,&access);
@@ -355,6 +382,7 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	if(unlikely(dst<VIRT_USER_START||dst+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(dst+len<dst))RET(EFAULT);
 	while(done<len){
+		if(unlikely((r=prepare_user_access(mm,dst+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,dst+done);
 		if(unlikely(!a||!has_bit(a->prot,VM_WRITE)))k=NULL;
@@ -381,6 +409,7 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
  */
 int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 	size_t done=0;
+	int r;
 	if(unlikely(!mm||!dst||len==0))RET(EINVAL);
 	if(exec_task_memory_delegated(task_current())){
 		for(size_t i=0;i<len;i++){
@@ -397,6 +426,7 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 		vm_area*a;
 		void*k;
 		if(unlikely(at<src||at<VIRT_USER_START||at>=VIRT_USER_END))RET(EFAULT);
+		if(unlikely((r=prepare_user_access(mm,at,VM_READ))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,at);
 		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;

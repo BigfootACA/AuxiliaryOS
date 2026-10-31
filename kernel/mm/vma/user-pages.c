@@ -70,6 +70,8 @@ static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned
 	if(error)goto done;
 	__atomic_store_n(&pages->valid,true,__ATOMIC_RELEASE);
 	for(size_t index=0;index<count;index++){
+		bool populated=false;
+	retry:
 		if(__atomic_load_n(&mm->released,__ATOMIC_ACQUIRE)||!mm_user_pages_valid(pages)){
 			error=__atomic_load_n(&mm->released,__ATOMIC_ACQUIRE)?ESRCH:EAGAIN;
 			break;
@@ -94,6 +96,29 @@ static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned
 		if((access&MM_PIN_WRITE)&&!write&&!sparse){
 			error=EFAULT;
 			break;
+		}
+		/*
+		 * A private file page cannot be read under the mm lock.  Drop the
+		 * lock once so the fault path can fill it, then revalidate the
+		 * area and retry.
+		 */
+		if(!populated&&area->backing&&!(area->flags&VM_SHARED)){
+			populated=true;
+			spinlock_unlock(&mm->lock);
+			error=mm_populate_user(mm,va);
+			spinlock_lock(&mm->lock);
+			if(error){
+				if(sparse&&error==EFAULT){
+					error=0;
+					goto captured;
+				}
+				break;
+			}
+			if(!mm_user_pages_valid(pages)){
+				error=EAGAIN;
+				break;
+			}
+			goto retry;
 		}
 		if(area->backing){
 			size_t length;
