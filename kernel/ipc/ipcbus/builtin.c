@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * The bus's own methods under /kernel/ipcbus:
+ * The bus's introspection methods under /bus:
  *
  *   Ping   answers with what it was sent, descriptors and all: the bus is
  *          there, and a kernel method to measure the cost of a call against
- *   Stats  how many names, buses, calls, subscriptions, descriptors in
+ *   Stats  under /kernel/ipcbus, how many names, buses, calls,
+ *          subscriptions, descriptors in
  *          flight, shared memory windows, properties and property values
  *          exist, a MAP of INTEGERs; a stress run checks they all come
  *          back once its processes exit
@@ -20,7 +21,8 @@
  *          every property right at {"path": STRING} the caller may read, a
  *          MAP of their names and values, which never shows part of a
  *          write of several; the status is how many
- *   Policy who may make names where, see policy.c. From root,
+ *   Policy under /kernel/ipcbus, who may make names where, see policy.c.
+ *          From root,
  *          {"prefix": STRING, "uid": INTEGER, "gid": INTEGER} gives a
  *          prefix to a user, and a group's members if gid is there, and
  *          {"prefix": STRING, "remove": true} takes it back. The answer is
@@ -31,6 +33,9 @@
 #include"ipcbus-private.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+
+#define BUS_PATH "/bus"
+#define KERNEL_PATH "/kernel/ipcbus"
 
 static int ping(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
@@ -288,16 +293,22 @@ static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
 	int r;
 	ipcbus_pending_cache_init();
-	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Ping",ping,NULL,&m)))
-		log_error("register /kernel/ipcbus Ping failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Stats",stats,NULL,&m)))
-		log_error("register /kernel/ipcbus Stats failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create("/kernel/ipcbus","List",list_names,NULL,&m)))
-		log_error("register /kernel/ipcbus List failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Properties",properties,NULL,&m)))
-		log_error("register /kernel/ipcbus Properties failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Policy",policy,NULL,&m)))
-		log_error("register /kernel/ipcbus Policy failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(BUS_PATH,"Ping",ping,NULL,&m)))
+		log_error("register " BUS_PATH " Ping failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Stats",stats,NULL,&m)))
+		log_error("register " KERNEL_PATH " Stats failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(BUS_PATH,"List",list_names,NULL,&m)))
+		log_error("register " BUS_PATH " List failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(BUS_PATH,"Properties",properties,NULL,&m)))
+		log_error("register " BUS_PATH " Properties failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Policy",policy,NULL,&m)))
+		log_error("register " KERNEL_PATH " Policy failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Ping",ping,NULL,&m)))
+		log_error("register legacy " KERNEL_PATH " Ping failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(KERNEL_PATH,"List",list_names,NULL,&m)))
+		log_error("register legacy " KERNEL_PATH " List failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Properties",properties,NULL,&m)))
+		log_error("register legacy " KERNEL_PATH " Properties failed: %s",strerror(r));
 }
 
 REGISTER_TASK_INIT(ipcbus_builtin_init);

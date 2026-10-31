@@ -1251,7 +1251,7 @@ static int list_under(const char*prefix,uint64_t*reply,size_t cap,size_t*len){
 		ipcbus_write_map_end(&tw);
 		data=finish(&dlen);
 	}
-	if(ipcbus_kconn_call(NULL,"/kernel/ipcbus","List",data,dlen,reply,cap,len,&status,0))return INT32_MIN;
+	if(ipcbus_kconn_call(NULL,"/bus","List",data,dlen,reply,cap,len,&status,0))return INT32_MIN;
 	return status;
 }
 
@@ -1279,7 +1279,7 @@ static bool root_pages(void){
 		if(next.at){ipcbus_write_key(&tw,"cursor");ipcbus_write_view(&tw,next);}
 		ipcbus_write_map_end(&tw);
 		if(ipcbus_writer_finish(&tw,&data,&len)||
-		   ipcbus_kconn_call(NULL,"/kernel/ipcbus","ListPage",data,len,reply,sizeof(reply),&len,&status,1000)||status<0)return false;
+		   ipcbus_kconn_call(NULL,"/bus","ListPage",data,len,reply,sizeof(reply),&len,&status,1000)||status<0)return false;
 		ipcbus_view result=ipcbus_view_root(reply,len,NULL),rows=ipcbus_view_get(result,"entries");
 		if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||(size_t)status!=ipcbus_view_count(rows))return false;
 		total+=(unsigned)status;
@@ -1289,6 +1289,26 @@ static bool root_pages(void){
 		if(ipcbus_view_type(next)!=IPCBUS_TYPE_MAP)return false;
 	}
 	return false;
+}
+
+static void test_bus(void){
+	static uint64_t reply[256];
+	const void*data;
+	ipcbus_view root;
+	size_t len=0;
+	int status=0;
+	data=value_string("ping",&len);
+	check(!ipcbus_kconn_call(NULL,"/bus","Ping",data,len,reply,sizeof(reply),&len,&status,0)&&
+		!status&&is_string(ipcbus_view_root(reply,len,NULL),"ping"),"the bus Ping answers its caller");
+	status=list_under("/bus",reply,sizeof(reply),&len);
+	root=ipcbus_view_root(reply,len,NULL);
+	check(status==4&&listed(root,"List").at&&listed(root,"ListPage").at&&
+		listed(root,"Properties").at&&listed(root,"Ping").at,
+		"the bus serves every introspection method");
+	check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Stats",NULL,0,reply,sizeof(reply),&len,&status,0)&&!status,
+		"the kernel path keeps Stats");
+	check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Policy",NULL,0,reply,sizeof(reply),&len,&status,0)&&status>=0,
+		"the kernel path keeps Policy");
 }
 
 static void test_list(void){
@@ -1361,7 +1381,7 @@ static void test_many(void){
 	{
 		size_t qlen;
 		const void*q=finish(&qlen);
-		check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Properties",q,qlen,reply,sizeof(reply),&rlen,&status,0)&&status==2&&
+		check(!ipcbus_kconn_call(NULL,"/bus","Properties",q,qlen,reply,sizeof(reply),&rlen,&status,0)&&status==2&&
 			(root=ipcbus_view_root(reply,rlen,NULL)).at&&ipcbus_view_int(ipcbus_view_get(root,"A"),&a)&&a==1&&
 			ipcbus_view_int(ipcbus_view_get(root,"B"),&b)&&b==2,"Properties reads every property at a path");
 	}
@@ -1685,6 +1705,7 @@ static int ipcbus_selftest(void){
 	test_order();
 	test_prefix();
 	test_list();
+	test_bus();
 	test_many();
 	test_queued();
 	test_kcall_wait();
