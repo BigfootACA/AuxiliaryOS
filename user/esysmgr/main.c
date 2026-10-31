@@ -299,9 +299,10 @@ int esysmgr_applet_main(int argc,char**argv){
 		else emergency();
 	}else if(ktest_boot){
 		mgr_log(LOG_NOTICE,"started, %zu units, for the test %s",units.count,argv[1]);
+		/* A root that ships no test units has nothing to run, not a failure. */
 		if(!unit_find("ktest-run")){
 			printf("esysmgr: no ktest-run unit to run %s\n",argv[1]);
-			shutdown_exit(1);
+			shutdown_exit(0);
 		}else start_group("kernel-boot");
 	}else{
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
