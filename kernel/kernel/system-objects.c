@@ -435,7 +435,7 @@ static int system_sysrq(ipcbus_kcall*call,void*data){
 }
 
 static const kobject_bus_property system_properties[]={
-#define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=system_property_read,.lazy=true}
+#define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=system_property_read,.lazy=true,.suppress_same=true}
 	PROP("Identity",MAP,SYS_PROP_IDENTITY),PROP("Memory",MAP,SYS_PROP_MEMORY),
 	PROP("Uptime",MAP,SYS_PROP_UPTIME),PROP("CpuTopology",MAP,SYS_PROP_CPU_TOPOLOGY),
 	PROP("CpuAccounting",MAP,SYS_PROP_CPU_ACCOUNTING),PROP("Load",MAP,SYS_PROP_LOAD),

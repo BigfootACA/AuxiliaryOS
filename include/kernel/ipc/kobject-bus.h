@@ -12,6 +12,8 @@ typedef struct kobject_bus_property{
 	uint32_t mode;
 	/* Publish metadata first; fetch values through the bounded reader. */
 	bool lazy;
+	/* Keep the version when a refresh produces the same value. */
+	bool suppress_same;
 	int(*get)(ipcbus_writer*w,void*data,unsigned id);
 	/* A value for this caller, never cached across different callers. */
 	int(*get_cred)(ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id);
