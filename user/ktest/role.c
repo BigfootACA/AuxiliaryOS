@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<signal.h>
@@ -15,8 +16,14 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<unistd.h>
+#include<pthread.h>
+#include<sched.h>
+
+extern bool service_role_path_valid(const char *source, const char *name);
 
 extern char **environ;
+extern int __clone(int(*fn)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid);
 #ifndef PR_AUX_SET_EXEC_ROLE
 #define PR_AUX_SET_EXEC_ROLE 0x415801
 #define PR_AUX_GRANT_ADMIN 1
@@ -132,27 +139,14 @@ static void direct_exec(void)
 
 static void pending_untrusted_exec(void)
 {
-	char *argv[] = {"ktest", "--role-probe", "direct", NULL};
-	char *envp[] = {"PATH=/bin", NULL};
-
-	if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "logd", 0, 0))
-		_exit(2);
-	execve("/bin/ktests", argv, envp);
-	_exit(errno == EPERM ? 128 + EPERM : 127);
+	_exit(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "logd", 0, 0) < 0 &&
+		errno == EPERM ? 0 : 1);
 }
 
 static void admin_denied_exec(void)
 {
-	char *argv[] = {"ktest", "--role-probe", "admin", NULL};
-	char *envp[] = {"PATH=/bin", NULL};
-
-	if (!prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0,
-		PR_AUX_GRANT_ADMIN, 0))
-		_exit(0);
-	if (errno != EPERM)
-		_exit(2);
-	execve("/bin/ktests", argv, envp);
-	_exit(127);
+	_exit(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0) < 0 &&
+		errno == EPERM ? 0 : 1);
 }
 
 static void user_namespace_clear(void)
@@ -170,41 +164,63 @@ static void user_namespace_clear(void)
 static void pid_namespace_manager(void)
 {
 	struct clone_args args = {.flags = CLONE_NEWPID, .exit_signal = SIGCHLD};
-	int sync[2], result;
-	char token;
 	pid_t pid = (pid_t)syscall(SYS_clone3, &args, sizeof(args), 0, 0, 0, 0);
 
-	if (pipe(sync))
-		_exit(1);
 	if (pid < 0)
 		_exit(2);
 	if (!pid) {
-		pid_t child;
+		ipcbus_result reply = {0};
+		int bus = ipcbus_create();
+		int result = bus >= 0 ? ipcbus_call_method(bus, "/kernel/boot",
+			"CoreReady", NULL, &reply) : -1;
+		bool denied = result >= 0 && (reply.status == -EPERM || reply.status == -EACCES);
 
-		close(sync[0]);
-		if (role_probe() != AUX_ROLE_MANAGER)
-			_exit(3);
-		child = fork();
-		if (child == 0) {
-			char *argv[] = {"ktest", "--role-probe", "direct", NULL};
-			char *envp[] = {"PATH=/bin", NULL};
-
-			execve("/bin/ktests", argv, envp);
-			_exit(4);
+		if (bus >= 0) {
+			ipcbus_result_release(bus, &reply);
+			ipcbus_destroy(bus);
 		}
-		result = wait_status(child);
-		if (write(sync[1], &result, 1) != 1)
-			_exit(5);
-		_exit(0);
+		_exit(getpid() == 1 && role_probe() == AUX_ROLE_NONE && denied ? 0 : 3);
 	}
-	close(sync[1]);
-	if (read(sync[0], &token, 1) != 1)
-		result = -1;
-	else
-		result = (unsigned char)token;
-	close(sync[0]);
-	wait_status(pid);
-	_exit(result == 0 ? 0 : 6);
+	_exit(wait_status(pid) == 0 ? 0 : 6);
+}
+
+static void*namespace_thread(void*arg){
+	char byte;
+	int*pipefd=arg;
+	(void)read(pipefd[0],&byte,1);
+	return NULL;
+}
+
+static void namespace_threads_denied(void){
+	pthread_t thread;
+	int pipefd[2];
+	int ns=open("/proc/self/ns/user",O_RDONLY|O_CLOEXEC);
+	if(ns<0||pipe(pipefd)||pthread_create(&thread,NULL,namespace_thread,pipefd))_exit(1);
+	bool unshare_denied=unshare(CLONE_NEWUSER)<0&&errno==EINVAL;
+	bool setns_denied=setns(ns,CLONE_NEWUSER)<0&&errno==EINVAL;
+	(void)write(pipefd[1],"x",1);
+	pthread_join(thread,NULL);
+	close(pipefd[0]);
+	close(pipefd[1]);
+	close(ns);
+	_exit(unshare_denied&&setns_denied?0:2);
+}
+
+static int namespace_vm_child(void*arg){
+	(void)arg;
+	return 3;
+}
+
+static void namespace_vm_denied(void){
+	char*stack=malloc(65536);
+	if(!stack)_exit(4);
+	const uintn_t variants[]={CLONE_NEWUSER|0x100|SIGCHLD,CLONE_NEWUSER|0x10900};
+	for(size_t index=0;index<sizeof(variants)/sizeof(variants[0]);index++){
+		pid_t child=__clone(namespace_vm_child,stack+65536,variants[index],NULL,NULL,NULL,NULL);
+		if(child>0){wait_status(child);_exit(1);}
+		if(child!=-EINVAL)_exit(2);
+	}
+	_exit(0);
 }
 
 int role_probe_main(int argc, char **argv)
@@ -220,64 +236,81 @@ int role_probe_main(int argc, char **argv)
 	return 127;
 }
 
-static int service_role_probe(void)
+static int service_role_probe(const char *unit, const char *output)
 {
-	char text[64];
-	int fd;
-	ssize_t n;
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result reply = {0};
+	int bus = ipcbus_create(), result = -1;
 
-	if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
-		return 0;
+	unlink(output);
+	if (!args || bus < 0)
+		goto out;
+	ipcbus_value_set(args, "name", ipcbus_value_string(unit));
+	if (ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &reply) < 0 || reply.status < 0)
+		goto out;
 	for (unsigned int attempt = 0; attempt < 200; attempt++) {
-		fd = open("/run/role-probe", O_RDONLY | O_CLOEXEC);
-		n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
-		if (fd >= 0)
-			close(fd);
-		if (n > 0) {
-			text[n] = 0;
-			return strstr(text, "AuxRole:\tservice") != NULL;
-		}
+		result = role_probe_pid(output);
+		if (result >= 0)
+			break;
 		usleep(50000);
 	}
-	return 0;
+out:
+	if (bus >= 0) {
+		ipcbus_result_release(bus, &reply);
+		ipcbus_destroy(bus);
+	}
+	ipcbus_value_free(args);
+	return result;
 }
 
-static void service_probe_start(void);
-void role_service_start(void);
+static void test_role_unit_paths(void)
+{
+	check(service_role_path_valid(
+		"/kifs/etc/esysmgr/units/role-probe.yaml", "role-probe"),
+		"a trusted unit accepts an exact role path");
+	check(!service_role_path_valid(
+		"/kifs/etc/esysmgr/units/role-probe.conf", "role-probe"),
+		"a wrong suffix is rejected");
+	check(!service_role_path_valid(
+		"/kifs/etc/esysmgr/units/nested/role-probe.yaml", "role-probe"),
+		"a nested trusted path is rejected");
+	check(!service_role_path_valid(
+		"/kifs/etc/esysmgr/units/role-probe-extra.yaml", "role-probe"),
+		"a lookalike name is rejected");
+}
 
 void test_roles(void)
 {
 	int manager_role;
 
+	test_role_unit_paths();
 	check(child_exec(direct_exec) == 0, "ordinary exec starts with no role");
-	check(child_exec(pending_untrusted_exec) == 128 + EPERM,
-		"a pending role cannot execute an untrusted image");
+	check(child_exec(pending_untrusted_exec) == 0,
+		"ordinary root cannot request a service role");
 	check(child_exec(admin_denied_exec) == 0,
 		"only an admin grantor can request an admin role");
 	check(child_exec(user_namespace_clear) == 0,
 		"entering a user namespace clears a role");
 	check(child_exec(pid_namespace_manager) == 0,
 		"PID namespace identity cannot create the manager role");
+	check(child_exec(namespace_threads_denied)==0,
+		"threaded processes cannot unshare or join user namespaces");
+	check(child_exec(namespace_vm_denied)==0,
+		"a user namespace cannot share memory or join a thread group");
 
 	manager_role = role_probe_pid("/proc/1/status");
 	check(manager_role == AUX_ROLE_MANAGER,
 		"the initial process keeps the manager role");
-	(void)prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0);
-	role_service_start();
-	check(service_role_probe() == 1,
-		"a kifs service has the service role");
-}
-
-static void service_probe_start(void)
-{
-	static char *argv[] = {"esysctl", "start", "role-probe", NULL};
-	static char *envp[] = {"PATH=/bin:/sbin:/usr/bin:/usr/sbin", NULL};
-
-	execve("/bin/esysctl", argv, envp);
-	_exit(127);
-}
-
-void role_service_start(void)
-{
-	(void)child_exec(service_probe_start);
+	check(service_role_probe("role-probe", "/run/role-probe") == AUX_ROLE_SERVICE,
+		"an immutable kifs service has the service role");
+	check(service_role_probe("test-role-service", "/run/role-exec") == AUX_ROLE_NONE,
+		"ordinary exec clears a service role");
+	check(service_role_probe("test-role-admin", "/run/role-admin") == AUX_ROLE_ADMIN,
+		"an immutable kifs service can grant the admin role");
+	check(service_role_probe("test-role-userns", "/run/role-userns") == AUX_ROLE_NONE,
+		"entering a user namespace clears a service role");
+	check(service_role_probe("test-role-admin-drop", "/run/role-admin-drop") == AUX_ROLE_NONE,
+		"giving up all root user IDs clears the admin role");
+	check(service_role_probe("test-role-pending-admin-drop","/run/role-pending-admin-drop")==AUX_ROLE_NONE,
+		"giving up root before exec clears a pending admin grant");
 }

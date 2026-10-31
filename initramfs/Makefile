@@ -5,7 +5,7 @@ ADB_KEYS ?=
 TEST_BUSYBOX ?=
 TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
-initramfs-options-value := ADB_KEYS=$(ADB_KEYS)
+initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
@@ -26,7 +26,7 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := ktests confctl display-refresh-test ff-focus-buttons
+test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
@@ -67,7 +67,8 @@ test-programs += nettools-selftest
 ifeq ($(ARCH),arm64)
 	test-programs += virt-vmm
 endif
-test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
+test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\
+	$(addsuffix .yaml,$(kifs-units) $(kifs-test-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
 ifneq ($(CONFIG_MODULES),y)
 test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-units))
@@ -199,7 +200,6 @@ endif
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
 		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
-	@cp --remove-destination $(O)/user/confd-test.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/confd
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
 endif

@@ -26,6 +26,7 @@ if [ ! -f "$BUILD_DIR/.config" ];then
 fi
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 LTO="${LTO:-1}" -j"${BUILD_JOBS:-32}" \
+		TEST_FIXTURES=1 \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/x86_64/abi.elf" >"$LOGDIR/build.log" 2>&1||{
 		tail -30 "$LOGDIR/build.log";exit 1;
 	}

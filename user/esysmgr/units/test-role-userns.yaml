@@ -1,0 +1,10 @@
+name: test-role-userns
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/role-probe, --userns, /proc/self/status, /run/role-userns]

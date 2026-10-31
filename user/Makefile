@@ -70,6 +70,9 @@ include $(TOPDIR)/user/ipcbus-bench/Makefile
 include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/sh/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
+ifeq ($(CONFIG_SELFTEST),y)
+include $(TOPDIR)/user/role-probe/Makefile
+endif
 include $(TOPDIR)/user/bcdedit/Makefile
 include $(TOPDIR)/user/regedit/Makefile
 include $(TOPDIR)/user/registry-editor/Makefile

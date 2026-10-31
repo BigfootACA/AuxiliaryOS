@@ -14,6 +14,9 @@
 #define KIFS_DIR(path)
 #define KIFS_LINK(path,target)
 #include"contents.h"
+#ifdef KIFS_TEST_CONTENTS
+#include"contents-test.h"
+#endif
 #undef KIFS_FILE
 #undef KIFS_TEXT
 #undef KIFS_DIR
@@ -34,6 +37,9 @@
 	{path,FILE_NORMAL,fs_kifs_##id##_data,NULL,sizeof(text)-1,0444},
 static const kifs_node builtin_nodes[]={
 #include"contents.h"
+#ifdef KIFS_TEST_CONTENTS
+#include"contents-test.h"
+#endif
 };
 #undef KIFS_FILE
 #undef KIFS_TEXT

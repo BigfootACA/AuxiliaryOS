@@ -45,8 +45,8 @@ static pid_t start_server(int bus){
 	up=false;watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_up,NULL);
 	fflush(stdout);child=fork();
 	if(!child){
-		char*const argv[]={"/usr/bin/confd",NULL};
-		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
+		char*const argv[]={"confd",NULL};
+		unsetenv("ESYSMGR_STARTUP_FD");execv("/usr/bin/confd-test",argv);_exit(127);
 	}
 	for(unsigned i=0;watch>=0&&child>0&&!up&&i<50;i++)ipcbus_poll(bus,100);
 	if(watch>=0)ipcbus_close(watch);

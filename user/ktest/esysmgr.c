@@ -42,6 +42,8 @@ extern void ktest_check(bool ok,const char*what);
 static int bus=-1;
 static int call(const char *method, const char *name);
 static void write_file(const char *path, const char *text);
+static void get_field(const char *name,const char *field,char *out,size_t len);
+static bool reaches(const char *name,const char *status,int timeout_ms);
 
 static int role_probe(void)
 {
@@ -63,15 +65,52 @@ static int role_probe(void)
 	return 0;
 }
 
+static int unit_pid(const char *name)
+{
+	char got[32];
+
+	get_field(name,"main-pid",got,sizeof(got));
+	return atoi(got);
+}
+
+static int unit_role(const char *name)
+{
+	char path[64],text[512]={0};
+	pid_t pid=unit_pid(name);
+	char *role;
+	int fd;
+	ssize_t n;
+
+	if(pid<=0)return -1;
+	snprintf(path,sizeof(path),"/proc/%d/status",pid);
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	n=fd>=0?read(fd,text,sizeof(text)-1):-1;
+	if(fd>=0)close(fd);
+	if(n<=0)return -1;
+	text[n]=0;
+	role=strstr(text,"AuxRole:");
+	if(!role)return 0;
+	role+=sizeof("AuxRole:")-1;
+	while(*role=='\t'||*role==' ')role++;
+	if(!strncmp(role,"manager",sizeof("manager")-1))return 3;
+	if(!strncmp(role,"service",sizeof("service")-1))return 1;
+	if(!strncmp(role,"admin",sizeof("admin")-1))return 2;
+	return 0;
+}
+
 static void test_roles(void)
 {
+	char result[32], reason[256];
+	int status;
+	bool stopped;
+
 	check(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "/tmp/ktest-role", 0, 0) < 0 &&
 		errno == EPERM,
 		"a non-manager cannot grant a role");
 	mkdir("/run/esysmgr", 0755);
 	mkdir("/run/esysmgr/units", 0755);
 	write_file("/run/esysmgr/units/test-role-policy.yaml",
-		"name: test-role-policy\ntype: service\nservice: {security: {role: service, grants: [admin]}}\n");
+		"name: test-role-policy\ntype: service\nservice: {mode: once, security: {role: service, grants: [admin]}}\n");
 	check(call("DaemonReload", NULL) < 0,
 		"an out-of-trust unit cannot claim a service role");
 	unlink("/run/esysmgr/units/test-role-policy.yaml");
@@ -84,6 +123,15 @@ static void test_roles(void)
 	unlink("/run/esysmgr/units/role-probe.yaml");
 	check(!call("DaemonReload", NULL),
 		"a trusted unit with no grants is accepted");
+	check(reaches("confd","running",3000)&&unit_role("confd")==1,
+		"the test image starts the confd unit with the service role");
+	status = call("Start", "test-role-untrusted");
+	stopped = reaches("test-role-untrusted", "stopped", 3000);
+	get_field("test-role-untrusted", "result", result, sizeof(result));
+	get_field("test-role-untrusted", "reason", reason, sizeof(reason));
+	check(!status && stopped && !strcmp(result, "failed") &&
+		strstr(reason, "Operation not permitted"),
+		"a pending service role cannot execute a writable test image");
 }
 
 static uint64_t now_ms(void){

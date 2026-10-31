@@ -22,3 +22,6 @@
 #define KIFS_LINK(path,target)
 #define KIFS_TEXT(id,path,text)
 #include"contents.h"
+#ifdef KIFS_TEST_CONTENTS
+#include"contents-test.h"
+#endif

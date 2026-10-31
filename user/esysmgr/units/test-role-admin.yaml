@@ -1,0 +1,11 @@
+name: test-role-admin
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --admin, /proc/self/status, /run/role-admin]

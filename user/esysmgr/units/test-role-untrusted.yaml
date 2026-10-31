@@ -1,0 +1,10 @@
+name: test-role-untrusted
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/ktests, --role-probe, direct]

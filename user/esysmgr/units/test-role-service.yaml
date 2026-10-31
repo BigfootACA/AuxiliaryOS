@@ -1,0 +1,10 @@
+name: test-role-service
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/role-probe, --exec, /proc/self/status, /run/role-exec]

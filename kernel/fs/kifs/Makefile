@@ -1,3 +1,4 @@
+TEST_FIXTURES ?=
 kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
@@ -9,11 +10,14 @@ endif
 kifs-libraries := libc libcoro libconf libcompress libimage liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry httpd
+kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
+	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop
+kifs-test-programs := role-probe
 kifs-options-stamp := $(O)/.kifs-options
 kifs-manifest := $(O)/kifs.manifest
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
-	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' > $@.new
+	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' > $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 ifneq ($(strip $(ADB_KEYS)),)
 kifs-adb-keys := $(O)/kifs-adb-keys
@@ -40,8 +44,15 @@ kifs-user-files := \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf
+ifeq ($(TEST_FIXTURES),1)
+kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
+kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
+endif
 $(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifeq ($(TEST_FIXTURES),1)
+target-flags-kernel-fs-kifs += -DKIFS_TEST_CONTENTS
+endif
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-builtin.c.o
@@ -51,16 +62,31 @@ target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
 
 kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
 	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifeq ($(TEST_FIXTURES),1)
+kifs-manifest-flags += -DKIFS_TEST_CONTENTS
+endif
 ifneq ($(strip $(ADB_KEYS)),)
 kifs-manifest-flags += -DKIFS_ADB_KEYS
 endif
 $(kifs-manifest): $(TOPDIR)/kernel/fs/kifs/contents.h \
+		$(TOPDIR)/kernel/fs/kifs/contents-test.h \
 		$(TOPDIR)/kernel/fs/kifs/kifs-manifest.h $(kifs-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CPP     $$(realpath --relative-to=$(O) $@)"
 	@$(CPP) -P $(default-incs) $(default-ccflags) $(kifs-manifest-flags) \
 		-x c -include $(TOPDIR)/kernel/fs/kifs/kifs-manifest.h \
 		/dev/null -o $@
+
+.PHONY: check-kifs-production
+check-kifs-production: $(kifs-manifest)
+	@python3 -B $(TOPDIR)/utils/check-kifs-production.py $(kifs-manifest)
+
+ifeq ($(filter 1,$(TEST_FIXTURES) $(TEST_PROVIDERS)),)
+$(O)/.kifs-production-check: $(kifs-manifest) $(TOPDIR)/utils/check-kifs-production.py
+	@python3 -B $(TOPDIR)/utils/check-kifs-production.py $(kifs-manifest)
+	@touch $@
+$(O)/kernel/fs/kifs/builtin.S.o: $(O)/.kifs-production-check
+endif
 
 ifeq ($(CONFIG_KIFS_BUILTIN),y)
 kifs-userspace-deps :=

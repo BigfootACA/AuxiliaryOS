@@ -310,7 +310,6 @@ extern void test_security_p0_ptrace(void);
 extern void test_security_p0_net(void);
 extern void test_esysmgr(void);
 extern void test_roles(void);
-extern void role_service_start(void);
 extern int role_probe_main(int argc, char **argv);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);

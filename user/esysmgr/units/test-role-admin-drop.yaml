@@ -1,0 +1,11 @@
+name: test-role-admin-drop
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --admin-drop, /proc/self/status, /run/role-admin-drop]

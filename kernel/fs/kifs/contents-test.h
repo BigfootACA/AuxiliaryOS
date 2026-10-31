@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Immutable inventory used only by role-focused test builds. */
+#define KIFS_TEST_UNIT(id,name,file) \
+	KIFS_FILE(id,"/etc/esysmgr/units/"#name".yaml",UNITDIR,/file.yaml,0444)
+#define KIFS_TEST_BIN(id,name,file) \
+	KIFS_FILE(id,"/bin/"#name,OUTDIR,/user/file.stripped.elf,0555)
+
+KIFS_TEST_UNIT(unit_role_probe,role-probe,role-probe)
+KIFS_TEST_UNIT(unit_test_role_service,test-role-service,test-role-service)
+KIFS_TEST_UNIT(unit_test_role_admin,test-role-admin,test-role-admin)
+KIFS_TEST_UNIT(unit_test_role_userns,test-role-userns,test-role-userns)
+KIFS_TEST_UNIT(unit_test_role_admin_drop,test-role-admin-drop,test-role-admin-drop)
+KIFS_TEST_UNIT(unit_test_role_pending_admin_drop,test-role-pending-admin-drop,test-role-pending-admin-drop)
+KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
+KIFS_TEST_BIN(role_probe,role-probe,role-probe)
+
+#undef KIFS_TEST_UNIT
+#undef KIFS_TEST_BIN

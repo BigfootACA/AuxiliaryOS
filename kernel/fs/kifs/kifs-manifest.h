@@ -11,3 +11,6 @@
 #define KIFS_LINK(path,target) path "\tL\t" target "\t0777\n"
 #define KIFS_TEXT(id,path,text)
 #include"contents.h"
+#ifdef KIFS_TEST_CONTENTS
+#include"contents-test.h"
+#endif
