@@ -89,7 +89,8 @@ static void finish(efi_provider_call*call){
 
 static void unwind(void*data){
 	efi_provider_call*call=data;
-	mutex_lock_uninterruptible(&call->instance->call_lock);
+	if(!call->instance->ops->concurrent_calls)
+		mutex_lock_uninterruptible(&call->instance->call_lock);
 	finish(call);
 }
 
@@ -99,11 +100,12 @@ static void resume(efi_execution*image,task*owner,cpu_context*context,void*data,
 	call->owner=owner;
 	call->context=context;
 	call->pending=false;
-	mutex_lock_uninterruptible(&call->instance->call_lock);
+	if(!call->instance->ops->concurrent_calls)
+		mutex_lock_uninterruptible(&call->instance->call_lock);
 	if(!efi_event_live(call->domain))status=EFI_ABORTED;
 	else status=call->ops->resume(call,call->instance->state,call->data,status);
 	if(call->pending){
-		mutex_unlock(&call->instance->call_lock);
+		if(!call->instance->ops->concurrent_calls)mutex_unlock(&call->instance->call_lock);
 		return;
 	}
 #if defined(HAVE_cpu_context_aarch64)
@@ -163,7 +165,7 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	call->background=efi_provider_discovery_current(domain);
 	status=instance->ops->begin(call,domain,instance->state,(unsigned)method,args);
 	if(call->pending){
-		mutex_unlock(&instance->call_lock);
+		if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 		return true;
 	}
 	finish(call);

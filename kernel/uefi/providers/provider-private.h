@@ -24,6 +24,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_METRONOME,
 	EFI_PROVIDER_TIMER,
 	EFI_PROVIDER_UNICODE_COLLATION,
+	EFI_PROVIDER_MP_SERVICES,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -81,6 +82,8 @@ typedef struct efi_provider_ops{
 	bool(*needs_context)(unsigned method,const uint64_t*args);
 	/* Opt-in control methods enforce their own prepared-state restrictions. */
 	bool handoff_calls;
+	/* Stateful providers that may invoke or wait on another processor. */
+	bool concurrent_calls;
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 	);

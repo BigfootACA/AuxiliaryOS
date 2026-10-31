@@ -14,11 +14,11 @@ static int dispatcher_prepare(efi_domain*domain,exec_image*prepared){
 	prepared->type=EXEC_EFI;
 	prepared->mm=efi_domain_mm_get(domain);
 	if(!prepared->mm)return ECANCELED;
-	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&image->dispatcher_stack);
+	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&image->service_stack);
 	if(status!=EFI_SUCCESS)return ENOMEM;
 	prepared->entry=efi_stub_address(domain,EFI_SVC_DISPATCH_EVENTS);
 	prepared->return_address=prepared->entry;
-	prepared->stack=image->dispatcher_stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
+	prepared->stack=image->service_stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
 	return 0;
 }
 

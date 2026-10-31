@@ -129,6 +129,7 @@ typedef enum efi_configuration_copy{
 typedef enum efi_execution_kind{
 	EFI_EXECUTION_IMAGE,
 	EFI_EXECUTION_DISPATCHER,
+	EFI_EXECUTION_AP,
 }efi_execution_kind;
 
 typedef struct efi_execution{
@@ -140,8 +141,11 @@ typedef struct efi_execution{
 	efi_image_record*current;
 	uint64_t handle_key;
 	efi_execution_kind kind;
-	uintn_t dispatcher_stack;
+	uintn_t service_stack;
 	bool stopping;
+	bool ap_stopping;
+	void*mp_state;
+	void*mp_ap;
 	unsigned call_depth;
 	efi_image_call calls[EFI_IMAGE_CALL_DEPTH];
 	efi_tpl tpl;
@@ -193,6 +197,8 @@ extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*si
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern efi_status efi_configuration_install(efi_domain*domain,const efi_guid*guid,uintn_t address);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
+extern bool efi_mp_ap_service(efi_execution*image,task*owner,cpu_context*context);
+extern void efi_mp_execution_release(efi_execution*image);
 extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context);
 extern void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*context);
 extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);

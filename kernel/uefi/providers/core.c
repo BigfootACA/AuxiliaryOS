@@ -83,9 +83,9 @@ static int prepare_provider(
 		instance->dirty=false;
 		instance->calls++;
 		mutex_unlock(&domain->provider_lock);
-		mutex_lock_uninterruptible(&instance->call_lock);
+		if(!instance->ops->concurrent_calls)mutex_lock_uninterruptible(&instance->call_lock);
 		int r=ops->refresh(domain,instance->state,kind);
-		mutex_unlock(&instance->call_lock);
+		if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 		mutex_lock_uninterruptible(&domain->provider_lock);
 		instance->calls--;
 		if(instance->dirty)*deferred=true;
@@ -212,12 +212,12 @@ efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type 
 	}else instance=NULL;
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
-	if(instance)mutex_lock_uninterruptible(&instance->call_lock);
+	if(instance&&!instance->ops->concurrent_calls)mutex_lock_uninterruptible(&instance->call_lock);
 	return instance;
 }
 
 void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,bool background){
-	mutex_unlock(&instance->call_lock);
+	if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	bool refresh=instance->dirty;
 	instance->calls--;
@@ -264,9 +264,9 @@ void efi_providers_quiesce(efi_domain*domain){
 		container_val(instance,l,efi_provider_instance,node);
 		if(!instance->ops->quiesce)continue;
 		mutex_unlock(&domain->provider_lock);
-		mutex_lock_uninterruptible(&instance->call_lock);
+		if(!instance->ops->concurrent_calls)mutex_lock_uninterruptible(&instance->call_lock);
 		instance->ops->quiesce(domain,instance->state);
-		mutex_unlock(&instance->call_lock);
+		if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 		mutex_lock_uninterruptible(&domain->provider_lock);
 	}
 	mutex_unlock(&domain->provider_lock);

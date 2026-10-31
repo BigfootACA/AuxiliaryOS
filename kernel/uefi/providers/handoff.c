@@ -75,10 +75,11 @@ int efi_providers_handoff_prepare_timeout(
 	mutex_unlock(&domain->provider_lock);
 	for(size_t i=0;i<handoff->count&&!error;i++){
 		efi_provider_handoff_record*record=handoff->records+i;
-		if(record->instance->ops->handoff_calls&&
+		if(record->instance->ops->handoff_calls&&!record->instance->ops->concurrent_calls&&
 			(error=lock_until(&record->instance->call_lock,deadline)))break;
 		error=record->instance->ops->handoff->prepare(domain,record->instance->state,&record->prepared);
-		if(record->instance->ops->handoff_calls)mutex_unlock(&record->instance->call_lock);
+		if(record->instance->ops->handoff_calls&&!record->instance->ops->concurrent_calls)
+			mutex_unlock(&record->instance->call_lock);
 	}
 	if(error){
 		int release=efi_providers_handoff_release(handoff);
