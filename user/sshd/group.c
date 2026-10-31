@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * A session runs in a scope esysmgr makes and owns. sshd names the
+ * authenticated user, joins the child to the scope before exec, and uses
+ * the scope to signal and wait for everything that session left behind.
+ * Standalone sshd, with no service manager to ask, keeps sessions in its
+ * own process tree only and never touches the kernel cgroup interface.
+ */
 #include"sshd.h"
 #include<errno.h>
-#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
-#include<string.h>
-#include<time.h>
 #include<unistd.h>
 #include<ipcbus.h>
 
-#define CGROUP_BUS "/kernel/cgroup"
-
-static void group_event(int bus,int sub,const ipcbus_message*msg,void*priv){
-	(void)bus;(void)sub;(void)msg;(void)priv;
-}
+#define SESSIONS_BUS "/system/esysmgr/sessions"
 
 static uint64_t group_now(void){
 	struct timespec time;
@@ -27,7 +27,7 @@ static int group_call(const char*method,ipcbus_value*args,
 	if(bus<0)return -1;
 	*bus_out=-1;
 	result->timeout_ms=5000;
-	int r=ipcbus_call_method(bus,CGROUP_BUS,method,args,result);
+	int r=ipcbus_call_method(bus,SESSIONS_BUS,method,args,result);
 	if(r<0){
 		int saved=errno;
 		ipcbus_destroy(bus);
@@ -52,41 +52,35 @@ static void group_result_release(ipcbus_result*result,int*bus){
 	}
 }
 
-static int group_empty(const char*path){
+static bool group_missing(int error){
+	return error==ENOENT||error==ENOTCONN||error==ECONNREFUSED||
+		error==ENOTSUP||error==ENOSYS;
+}
+
+static bool group_empty(const sshgroup*g){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result result={0};
 	int bus=-1;
-	bool empty=false;
-	if(!args)return 0;
-	ipcbus_value_set(args,"group",ipcbus_value_string(path));
-	if(!group_call("State",args,&result,&bus)){
-		bool populated=true;
-		if(ipcbus_view_bool(ipcbus_view_get(result.value,"populated"),
-		   &populated))empty=!populated;
-	}
+	bool empty=false,populated=true;
+	if(!g->scoped||!args)goto out;
+	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
+	if(!group_call("State",args,&result,&bus)&&
+	   ipcbus_view_bool(ipcbus_view_get(result.value,"populated"),&populated))
+		empty=!populated;
+out:
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
 	return empty;
 }
 
-static void group_wait_empty(const char*path,unsigned timeout_ms){
-	int bus=ipcbus_create(),sub;
+static void group_wait_empty(const sshgroup*g,unsigned timeout_ms){
 	uint64_t deadline=group_now()+timeout_ms;
-	if(bus<0)return;
-	sub=ipcbus_subscribe(bus,CGROUP_BUS,"Events",group_event,NULL);
-	if(sub<0)goto out;
-	while(!group_empty(path)){
+	if(!g->scoped)return;
+	while(!group_empty(g)){
 		uint64_t now=group_now();
-		struct pollfd pfd={.fd=bus,.events=POLLIN};
-		int wait;
 		if(now>=deadline)break;
-		wait=(int)(deadline-now);
-		if(poll(&pfd,1,wait)<0&&errno!=EINTR)break;
-		if(pfd.revents&POLLIN&&ipcbus_poll(bus,0)<0&&errno!=EINTR)break;
+		usleep(20000);
 	}
-	ipcbus_close(sub);
-out:
-	ipcbus_destroy(bus);
 }
 
 static int group_value(ipcbus_value**value){
@@ -98,55 +92,45 @@ static int group_value(ipcbus_value**value){
 	return 0;
 }
 
-int ssh_group_create(sshgroup*g){
-	static unsigned serial;
-	ipcbus_value*args=NULL;
+int ssh_group_create(sshgroup*g,uid_t user){
+	ipcbus_value*args;
 	ipcbus_result result={0};
-	int bus=-1;
-	const char*parent;
-	char name[64];
-	int r=-1;
+	int bus=-1,error;
+	int64_t scope;
 	if(!g)return -1;
-	g->path[0]=0;
-	args=ipcbus_value_map();
-	if(!args)return -1;
-	if(group_call("Self",args,&result,&bus))goto out;
-	parent=ipcbus_view_string(ipcbus_view_get(result.value,"group"),NULL);
-	if(!parent||strlcpy(g->path,parent,sizeof(g->path))>=sizeof(g->path)){
-		errno=ENAMETOOLONG;
-		goto out;
+	g->scope=0;
+	g->pgid=0;
+	g->scoped=false;
+	if(group_value(&args))return -1;
+	ipcbus_value_set(args,"user",ipcbus_value_int(user));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+	if(group_call("CreateScope",args,&result,&bus)){
+		error=errno;
+		ipcbus_value_free(args);
+		if(group_missing(error))return 0;
+		errno=error;
+		return -1;
 	}
-	group_result_release(&result,&bus);
-	ipcbus_value_free(args);
-	if(group_value(&args))goto fail;
-	if(snprintf(name,sizeof(name),"ssh-%d-%u",getpid(),++serial)>=
-	   (int)sizeof(name))goto fail;
-	ipcbus_value_set(args,"parent",ipcbus_value_string(g->path));
-	ipcbus_value_set(args,"name",ipcbus_value_string(name));
-	if(group_call("Create",args,&result,&bus))goto fail;
-	parent=ipcbus_view_string(ipcbus_view_get(result.value,"group"),NULL);
-	if(!parent||strlcpy(g->path,parent,sizeof(g->path))>=sizeof(g->path)){
-		errno=ENAMETOOLONG;
-		goto fail;
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"scope"),&scope)||scope<=0){
+		ipcbus_value_free(args);
+		group_result_release(&result,&bus);
+		errno=EPROTO;
+		return -1;
 	}
-	r=0;
-	goto out;
-fail:
-	g->path[0]=0;
-out:
+	g->scope=(uint64_t)scope;
+	g->scoped=true;
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
-	return r;
+	return 0;
 }
 
 int ssh_group_join(sshgroup*g){
-	ipcbus_value*args=NULL;
+	ipcbus_value*args;
 	ipcbus_result result={0};
-	int bus=-1;
-	int r=-1;
-	if(!g||!g->path[0])return -1;
+	int bus=-1,r=-1;
+	if(!g||!g->scoped)return 0;
 	if(group_value(&args))return -1;
-	ipcbus_value_set(args,"group",ipcbus_value_string(g->path));
+	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
 	if(!group_call("Join",args,&result,&bus))r=0;
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
@@ -154,13 +138,16 @@ int ssh_group_join(sshgroup*g){
 }
 
 int ssh_group_signal(sshgroup*g,int sig){
-	ipcbus_value*args=NULL;
+	ipcbus_value*args;
 	ipcbus_result result={0};
-	int bus=-1;
-	int r=-1;
-	if(!g||!g->path[0])return -1;
+	int bus=-1,r=-1;
+	if(!g){errno=EINVAL;return -1;}
+	if(!g->scoped){
+		if(g->pgid<=0){errno=ESRCH;return -1;}
+		return kill(-g->pgid,sig);
+	}
 	if(group_value(&args))return -1;
-	ipcbus_value_set(args,"group",ipcbus_value_string(g->path));
+	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
 	ipcbus_value_set(args,"signal",ipcbus_value_int(sig));
 	if(!group_call("Signal",args,&result,&bus))r=0;
 	ipcbus_value_free(args);
@@ -169,27 +156,29 @@ int ssh_group_signal(sshgroup*g,int sig){
 }
 
 void ssh_group_stop(sshgroup*g){
-	if(!g||!g->path[0])return;
+	if(!g)return;
 	(void)ssh_group_signal(g,SIGHUP);
 	(void)ssh_group_signal(g,SIGCONT);
+	if(g->scoped)(void)group_wait_empty(g,100);
+	else for(unsigned i=0;g->pgid>0&&i<10;i++){
+		if(kill(-g->pgid,0)<0&&errno==ESRCH)break;
+		usleep(10000);
+	}
 	(void)ssh_group_signal(g,SIGKILL);
 }
 
 void ssh_group_free(sshgroup*g){
-	ipcbus_value*args=NULL;
+	ipcbus_value*args;
 	ipcbus_result result={0};
 	int bus=-1;
-	if(!g||!g->path[0])return;
-	if(group_value(&args))return;
-	ipcbus_value_set(args,"group",ipcbus_value_string(g->path));
-	group_wait_empty(g->path,500);
-	if(group_empty(g->path)){
-		ipcbus_value_free(args);
-		if(group_value(&args))return;
-		ipcbus_value_set(args,"group",ipcbus_value_string(g->path));
+	if(!g||!g->scoped)return;
+	group_wait_empty(g,500);
+	if(group_empty(g)&&!group_value(&args)){
+		ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
 		(void)group_call("Remove",args,&result,&bus);
+		ipcbus_value_free(args);
+		group_result_release(&result,&bus);
 	}
-	g->path[0]=0;
-	ipcbus_value_free(args);
-	group_result_release(&result,&bus);
+	g->scope=0;
+	g->scoped=false;
 }

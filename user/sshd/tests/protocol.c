@@ -118,6 +118,12 @@ done:
 
 int ssh_selftest(void){
 	checks=failures=0;
+	{
+		sshgroup missing={0};
+		errno=0;
+		check(ssh_group_signal(&missing,SIGHUP)<0&&errno==ESRCH,
+			"a standalone signal without a process group reports failure");
+	}
 	buffers();hashes();ed25519();packets(0);packets(1);packets(2);
 	sshconn*c=calloc(1,sizeof(*c));sshbuf data={0},received={0};
 	uint8_t*bytes=calloc(1,32768),*large=calloc(1,200000),*huge=calloc(1,SSH_MAX);

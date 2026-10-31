@@ -38,7 +38,11 @@ typedef struct sshkeys{
 	mbedtls_rsa_context rsa;
 }sshkeys;
 
-typedef struct sshgroup{char path[768];}sshgroup;
+typedef struct sshgroup{
+	uint64_t scope;
+	pid_t pgid;
+	bool scoped;
+}sshgroup;
 
 typedef struct sshconfig{
 	char address[64],keydir[512],chroot[512];
@@ -112,7 +116,7 @@ extern int ssh_reserve(void);
 extern int ssh_channels(sshconn*c);
 extern int ssh_sftp(int root);
 extern int ssh_selftest(void);
-extern int ssh_group_create(sshgroup*g);
+extern int ssh_group_create(sshgroup*g,uid_t user);
 extern int ssh_group_join(sshgroup*g);
 extern int ssh_group_signal(sshgroup*g,int sig);
 extern void ssh_group_stop(sshgroup*g);

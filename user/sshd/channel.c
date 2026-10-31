@@ -102,7 +102,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 	int ready[2]={-1,-1};
 	int root=-1;
 	pid_t child=-1;
-	if(ssh_group_create(&h->group))goto fail;
+	if(ssh_group_create(&h->group,c->user.uid))goto fail;
 	if(!h->pty&&(pipe2(input,O_CLOEXEC)<0||pipe2(output,O_CLOEXEC)<0||pipe2(error,O_CLOEXEC)<0))goto fail;
 	if(pipe2(ready,O_CLOEXEC)<0)goto fail;
 	if(sftp&&c->config->chroot[0]&&
@@ -155,6 +155,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 	if(available<=0||ssh_io(ready[0],&byte,1,false)||byte!='R')goto fail;
 	close(ready[0]);ready[0]=-1;
 	h->child=child;h->started=true;
+	h->group.pgid=child;
 	if(h->pty){close(h->slave);h->slave=-1;h->input=h->output;}
 	else{
 		close(input[0]);close(output[1]);close(error[1]);
