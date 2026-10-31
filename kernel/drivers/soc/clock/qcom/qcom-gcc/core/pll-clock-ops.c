@@ -13,6 +13,7 @@ static int qcom_pll_is_enabled(clk_hw*hw){
 	if(unlikely(!clock||!clock->owner||!clock->desc||!(layout=qcom_pll_layout_for(clock->desc->shift))))return EINVAL;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&mode))!=0)return r;
 	if(mode&QCOM_PLL_VOTE_FSM_ENA)return !!(mode&QCOM_PLL_ACTIVE_FLAG);
+	if(!qcom_pll_has_opmode(layout))return !!(mode&QCOM_PLL_LOCK_DET);
 	if(!(mode&QCOM_PLL_OUTCTRL))return 0;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->opmode,&opmode))!=0)return r;
 	return !!(opmode&QCOM_PLL_RUN);
@@ -22,7 +23,7 @@ static int qcom_pll_enable(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	const qcom_gcc_clock_desc*desc;
 	const qcom_pll_layout*layout;
-	uint32_t lock_mask,mode,opmode,user,vote_bit;
+	uint32_t lock_mask,mode,opmode=0,user,vote_bit;
 	int enabled,r;
 	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!(layout=qcom_pll_layout_for(desc->shift))))return EINVAL;
 	if((r=qcom_pll_configure_once(clock))!=0)return r;
@@ -31,10 +32,17 @@ static int qcom_pll_enable(clk_hw*hw){
 	vote_bit=qcom_pll_user_vote_bit(desc);
 	if(vote_bit&&(user&vote_bit))return qcom_pll_user_vote(clock,true);
 	if(mode&QCOM_PLL_VOTE_FSM_ENA)return qcom_pll_vote(clock,true);
-	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->opmode,&opmode))!=0)return r;
-	enabled=!!((mode&QCOM_PLL_OUTCTRL)&&(opmode&QCOM_PLL_RUN));
+	if(qcom_pll_has_opmode(layout)&&
+	   (r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->opmode,&opmode))!=0)return r;
+	enabled=qcom_pll_has_opmode(layout)?
+		!!((mode&QCOM_PLL_OUTCTRL)&&(opmode&QCOM_PLL_RUN)):
+		(mode&(QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N))==
+			(QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N);
 	if(enabled)return 0;
-	if(desc->shift==3U){
+	if(!qcom_pll_has_opmode(layout)){
+		if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_BYPASSNL,QCOM_PLL_BYPASSNL))!=0)goto restore;
+		usleep(5);
+	}else if(desc->shift==3U){
 		if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_BYPASSNL,QCOM_PLL_BYPASSNL))!=0)goto restore;
 		usleep(1);
 	}else if(desc->shift==1U){
@@ -42,7 +50,8 @@ static int qcom_pll_enable(clk_hw*hw){
 		if((r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,QCOM_PLL_STANDBY))!=0)goto restore;
 	}
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N,QCOM_PLL_RESET_N))!=0)goto restore;
-	if((r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,QCOM_PLL_RUN))!=0)goto restore;
+	if(qcom_pll_has_opmode(layout)&&
+	   (r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,QCOM_PLL_RUN))!=0)goto restore;
 	if((r=qcom_pll_lock_mask(clock,&lock_mask))!=0)goto restore;
 	if((r=qcom_pll_wait(clock,lock_mask,true))!=0)goto restore;
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg+layout->user,qcom_pll_output_mask(desc),qcom_pll_output_mask(desc)))!=0)goto restore;
@@ -58,18 +67,23 @@ restore:
 static int qcom_pll_disable_direct(qcom_gcc_clock*clock){
 	const qcom_gcc_clock_desc*desc=clock->desc;
 	const qcom_pll_layout*layout=qcom_pll_layout_for(desc->shift);
-	uint32_t mode,opmode,user;
+	uint32_t mode,opmode=0,user;
 	int r;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
-	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->opmode,&opmode))!=0)return r;
+	if(qcom_pll_has_opmode(layout)&&
+	   (r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->opmode,&opmode))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->user,&user))!=0)return r;
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_OUTCTRL,0))!=0)goto restore;
-	if(
+	if(qcom_pll_has_opmode(layout)&&
 		desc->shift!=QCOM_PLL_TYPE_PONGO_ELU&&
 		(r=qcom_gcc_update(clock->owner,desc->bank,desc->reg+layout->user,qcom_pll_output_mask(desc),0))!=0
 	)goto restore;
-	if((r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,QCOM_PLL_STANDBY))!=0)goto restore;
-	if(
+	if(!qcom_pll_has_opmode(layout)){
+		usleep(1);
+		if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL,0))!=0)
+			goto restore;
+	}else if((r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,QCOM_PLL_STANDBY))!=0)goto restore;
+	if(qcom_pll_has_opmode(layout)&&
 		desc->shift==QCOM_PLL_TYPE_ZONDA&&
 		(r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL,0))!=0
 	)goto restore;

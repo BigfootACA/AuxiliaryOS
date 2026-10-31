@@ -10,7 +10,8 @@ static int qcom_pll_write_config(qcom_gcc_data*data,const qcom_gcc_pll_config*co
 int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 	const qcom_pll_layout*layout=qcom_pll_layout_for(config->type);
 	uint32_t saved_reg[24],saved_value[24];
-	uint32_t mode,opmode,l_existing,l_value,user_value;
+	uint32_t mode,opmode=0,l_existing,l_value,user_value;
+	bool running;
 	unsigned saved_count=0;
 	int cleanup,r;
 	if (data->clocks)
@@ -26,14 +27,17 @@ int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 		}
 	if(unlikely(!layout))return EINVAL;
 	if((r=qcom_gcc_read(data,config->bank,config->offset,&mode))!=0)return r;
-	if((r=qcom_gcc_read(data,config->bank,config->offset+layout->opmode,&opmode)))return r;
+	if(qcom_pll_has_opmode(layout)&&
+	   (r=qcom_gcc_read(data,config->bank,config->offset+layout->opmode,&opmode)))return r;
+	running=(mode&QCOM_PLL_OUTCTRL)&&
+		(qcom_pll_has_opmode(layout)?opmode&QCOM_PLL_RUN:mode&QCOM_PLL_LOCK_DET);
 	if(config->type==QCOM_PLL_TYPE_PONGO_ELU){
 		if((r=qcom_gcc_update(data,config->bank,config->offset+layout->user,0x3U,0x3U)))return r;
-		if(((mode&QCOM_PLL_OUTCTRL)&&(opmode&QCOM_PLL_RUN))||((mode&QCOM_PLL_VOTE_FSM_ENA)&&(mode&QCOM_PLL_ACTIVE_FLAG)))
+		if(running||((mode&QCOM_PLL_VOTE_FSM_ENA)&&(mode&QCOM_PLL_ACTIVE_FLAG)))
 			return 0;
 		if((r=qcom_gcc_read(data,config->bank,config->offset+layout->l,&l_existing)))return r;
 		if(l_existing&0xfffU)return 0;
-	}else if(((mode&QCOM_PLL_OUTCTRL)&&(opmode&QCOM_PLL_RUN))||((mode&QCOM_PLL_VOTE_FSM_ENA)&&(mode&QCOM_PLL_ACTIVE_FLAG)))return 0;
+	}else if(running||((mode&QCOM_PLL_VOTE_FSM_ENA)&&(mode&QCOM_PLL_ACTIVE_FLAG)))return 0;
 	l_value=config->l;
 	if(config->type==QCOM_PLL_TYPE_TAYCAN_ELU)
 		l_value|=(config->cal_l?:QCOM_PLL_LUCID_CAL_L)<<
@@ -62,7 +66,7 @@ int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 	} \
 }while(0)
 	PLL_CONFIG_SAVE(0,true);
-	PLL_CONFIG_SAVE(layout->opmode,true);
+	PLL_CONFIG_SAVE(layout->opmode,qcom_pll_has_opmode(layout));
 	PLL_CONFIG_SAVE(layout->l,l_value!=0);
 	PLL_CONFIG_SAVE(0x08U,config->type==QCOM_PLL_TYPE_LUCID||
 		config->type==QCOM_PLL_TYPE_LUCID_5LPE);
@@ -205,7 +209,8 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->user))!=0)return r;
 			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->test))!=0)return r;
 			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->status))!=0)return r;
-			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->opmode))!=0)return r;
+			if(qcom_pll_has_opmode(layout)&&
+			   (r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->opmode))!=0)return r;
 			if(desc->vote_reg&&(r=qcom_gcc_check_reg(data,desc->bank,desc->vote_reg))!=0)return r;
 		}else if(desc->type==QCOM_CLK_PLL_POSTDIV){
 			end=(unsigned)desc->rate_start+desc->rate_count;

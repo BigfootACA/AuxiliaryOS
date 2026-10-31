@@ -115,6 +115,7 @@ typedef struct qcom_pll_layout {
 
 extern const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group*group,const char*compatible);
 extern const qcom_gcc_profile*qcom_gcc_find_compatible_profile(const qcom_gcc_profile_group*group,const char*compatible);
+extern bool qcom_pll_has_opmode(const qcom_pll_layout*layout);
 extern clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern uint32_t qcom_mask(unsigned width);
 extern int qcom_gcc_check_reg(qcom_gcc_data *data, uint8_t bank, uint32_t reg);

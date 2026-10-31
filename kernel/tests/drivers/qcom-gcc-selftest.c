@@ -429,6 +429,39 @@ static int qcom_gcc_sdm660_selftest(void){
 		if(cond)passed++;\
 		else{failed++;log_error("FAIL: %s",message);}\
 	}while(0)
+	{
+		const qcom_pll_layout*layout=qcom_pll_layout_for(QCOM_PLL_TYPE_DEFAULT);
+		static uint32_t regs[64];
+		qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=sizeof(regs)};
+		qcom_gcc_data data={.banks=&bank,.num_banks=1};
+		const qcom_gcc_clock_desc desc={
+			.name="gpll-default-test",.type=QCOM_CLK_PLL,
+			.reg=0U,.mask=1U,.vote_reg=0x80U,
+			.shift=QCOM_PLL_TYPE_DEFAULT,
+		};
+		qcom_gcc_clock clock={.owner=&data,.desc=&desc};
+		clk_hw hw={.name=desc.name,.private=&clock,.ops=qcom_clock_ops(desc.type)};
+		bool ok=true;
+		if(!layout)
+			check(false,"find a default alpha PLL layout");
+		else{
+			ok=!layout->opmode&&!qcom_pll_has_opmode(layout);
+			memzero(regs,sizeof(regs));
+			regs[desc.reg/sizeof(uint32_t)]=QCOM_PLL_LOCK_DET;
+			regs[layout->user/sizeof(uint32_t)]=BIT(3);
+			ok=ok&&hw.ops&&!hw.ops->enable(&hw)&&
+				(regs[desc.reg/sizeof(uint32_t)]&
+				(QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N|QCOM_PLL_LOCK_DET))==
+				(QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N|QCOM_PLL_LOCK_DET)&&
+				(regs[layout->user/sizeof(uint32_t)]&(BIT(3)|0x7U))==(BIT(3)|0x7U)&&
+				hw.ops->is_enabled(&hw)==1;
+			hw.ops->disable(&hw);
+			ok=ok&&!(regs[desc.reg/sizeof(uint32_t)]&
+				(QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N))&&
+				(regs[layout->user/sizeof(uint32_t)]&(BIT(3)|0x7U))==(BIT(3)|0x7U);
+			check(ok,"drive a default alpha PLL without aliasing MODE as OPMODE");
+		}
+	}
 	check(group->count==2&&sdm660&&sdm630,"resolve the SDM660 and SDM630 GCC profiles");
 	if(!sdm660||!sdm630)goto done;
 	check(sdm660->num_clocks==136&&sdm660->num_parents==71&&

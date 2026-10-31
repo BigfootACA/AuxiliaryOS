@@ -311,6 +311,10 @@ const qcom_pll_layout*qcom_pll_layout_for(uint8_t type){
 	return type>0&&type<ARRAY_SIZE(qcom_pll_layouts)?&qcom_pll_layouts[type]:NULL;
 }
 
+bool qcom_pll_has_opmode(const qcom_pll_layout*layout){
+	return layout&&layout->opmode;
+}
+
 int qcom_pll_wait(qcom_gcc_clock*clock,uint32_t mask,bool set){
 	uint32_t value;
 	int r;
@@ -379,7 +383,8 @@ int qcom_pll_restore(qcom_gcc_clock*clock,uint32_t mode,uint32_t opmode,uint32_t
 	uint32_t control=QCOM_PLL_OUTCTRL|QCOM_PLL_BYPASSNL|QCOM_PLL_RESET_N;
 	int first=0,r;
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg+layout->user,qcom_pll_output_mask(desc),user))!=0)first=r;
-	if((r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,opmode))!=0&&!first)first=r;
+	if(qcom_pll_has_opmode(layout)&&
+	   (r=qcom_gcc_write(clock->owner,desc->bank,desc->reg+layout->opmode,opmode))!=0&&!first)first=r;
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,control,mode))!=0&&!first)first=r;
 	return first;
 }
