@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
@@ -14,6 +15,10 @@
 #include<kernel/tests/selftest.h>
 #include"of-fixture.h"
 #include"../../drivers/base/bus-private.h"
+#include"../../drivers/base/of/policy-private.h"
+#include"../../drivers/base/of/tree-private.h"
+
+#define BACKEND_COUNT 3U
 
 static unsigned passed,failed;
 
@@ -46,7 +51,27 @@ static void check_numbers(of_node*node,of_node*ref,const char*name){
 	check(of_read_un(node,name,&an)==of_read_un(ref,name,&bn)&&an==bn,"read native");
 }
 
-static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int controller){
+static bool in_blob(fdt blob,const void*value){
+	return (uintptr_t)value-(uintptr_t)blob<(size_t)fdt_totalsize(blob);
+}
+
+static void check_malformed(
+	const char*name,unsigned backend,fdt corrupt,int expected
+){
+	char what[96];
+	unsigned before=of_tree_live_count();
+	errno=0;
+	of_tree*tree=of_tree_create(corrupt,(of_backend)backend);
+	int error=errno;
+	bool registered=of_tree_registered(corrupt);
+	bool rejected=!tree&&error==expected&&!registered&&
+		of_tree_live_count()==before;
+	of_tree_destroy(tree);
+	snprintf(what,sizeof(what),"%s rejected by backend %u",name,backend);
+	check(rejected,what);
+}
+
+static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int controller,of_backend backend){
 	of_node node,ref,parent={0},child,found={0};
 	char expected[1024],actual[1024];
 	int length,r,po,child_offset;
@@ -92,11 +117,16 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 		check(value&&length==iter.length&&!strcmp(name,iter.name)&&!memcmp(value,iter.value,(size_t)length),"property iteration");
 		int got;
 		const void*property=of_get_property(&node,name,&got);
-		check(property==value&&got==length,"property pointer/length");
+		check(property&&got==length&&!memcmp(property,value,(size_t)length),"property value/length");
+		if(backend==OF_BACKEND_UNFLATTENED)
+			check(!in_blob(blob,property)&&!in_blob(blob,iter.name),"unflattened property ownership");
+		else check(property==value,"borrowed property pointer");
 		check(of_read_bool(&node,name),"boolean property");
 		prop=fdt_next_property_offset(blob,prop);
 	}
 	check(prop<0,"property end");
+	iter.position=UINT_MAX;
+	check(of_next_property(&node,&iter)==ENOENT,"property iterator end bound");
 	check(!of_get_property(&node,"missing-property",&length)&&length==-FDT_ERR_NOTFOUND,"missing property");
 	check(!of_read_bool(&node,"missing-property"),"missing boolean");
 	uint64_t a,b,c,d;
@@ -166,7 +196,15 @@ static int check_edges(void){
 	void*corrupt=malloc(fdt_totalsize(blob));
 	if(!corrupt){r=ENOMEM;goto done;}
 	int prop_offset=fdt_first_property_offset(blob,bad);
-	for(unsigned fault=0;fault<4;fault++){
+	int end_offset=0,next;
+	while(fdt_next_tag(blob,end_offset,&next)!=FDT_END)end_offset=next;
+	static const char*const faults[]={
+		"bad magic","nonempty root name","nameoff past strings",
+		"wrapped property length","truncated header",
+		"property length past struct block","unbalanced nesting",
+		"truncated deep nesting",
+	};
+	for(unsigned fault=0;fault<ARRAYLEN(faults);fault++){
 		memcpy(corrupt,blob,fdt_totalsize(blob));
 		char*structure=(char*)corrupt+fdt_off_dt_struct(corrupt);
 		struct fdt_property*prop=(void*)(structure+prop_offset);
@@ -174,14 +212,16 @@ static int check_edges(void){
 		if(fault==1)structure[4]='x';
 		if(fault==2)prop->nameoff=cpu_to_fdt32(fdt_size_dt_strings(corrupt));
 		if(fault==3)prop->len=cpu_to_fdt32(UINT32_MAX);
-		for(unsigned backend=0;backend<2;backend++){
-			of_tree*invalid=of_tree_create(corrupt,backend?OF_BACKEND_INDEX:OF_BACKEND_BLOB);
-			check(!invalid,"reject malformed structure");of_tree_destroy(invalid);
-		}
+		if(fault==4)fdt_set_totalsize(corrupt,FDT_V1_SIZE-1);
+		if(fault==5)prop->len=cpu_to_fdt32(fdt_size_dt_struct(corrupt));
+		if(fault==6)*(fdt32_t*)structure=cpu_to_fdt32(FDT_END_NODE);
+		if(fault==7)*(fdt32_t*)(structure+end_offset)=cpu_to_fdt32(FDT_BEGIN_NODE);
+		for(unsigned backend=0;backend<BACKEND_COUNT;backend++)
+			check_malformed(faults[fault],backend,corrupt,EINVAL);
 	}
 	free(corrupt);
-	for(unsigned backend=0;backend<2;backend++){
-		of_tree*tree=of_tree_create(blob,backend?OF_BACKEND_INDEX:OF_BACKEND_BLOB);
+	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
+		of_tree*tree=of_tree_create(blob,(of_backend)backend);
 		if(!tree){r=ENOMEM;goto done;}
 		of_node root,node,p,e,other;
 		of_tree_get_node(tree,0,&root);
@@ -265,23 +305,28 @@ done:
 
 static int check_fixture(const char*name){
 	fdt blob=NULL;
-	of_tree*trees[2]={0};
+	of_tree*trees[BACKEND_COUNT]={0};
 	int r=of_fixture_load(name,&blob),offset=-1,depth=-1;
 	if(r)return r;
-	trees[0]=of_tree_create(blob,OF_BACKEND_BLOB);
-	trees[1]=of_tree_create(blob,OF_BACKEND_INDEX);
-	if(!trees[0]||!trees[1]){r=ENOMEM;goto done;}
+	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
+		trees[backend]=of_tree_create(blob,(of_backend)backend);
+		if(!trees[backend]){r=errno?:ENOMEM;goto done;}
+	}
 	unsigned visited=0;
 	int controller=fdt_node_offset_by_phandle(blob,1);
 	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0){
-		for(unsigned backend=0;backend<2;backend++)check_node(blob,trees[backend],trees[0],offset,controller);
+		for(unsigned backend=0;backend<BACKEND_COUNT;backend++)
+			check_node(blob,trees[backend],trees[0],offset,controller,(of_backend)backend);
 		if(!(++visited%1024))log_info("%s: checked %u nodes",name,visited);
 	}
 	of_tree_stats stats;
 	of_tree_get_stats(trees[1],&stats);
 	check(stats.nodes==(!strcmp(name,"small")?300U:5310U),"fixture node count");
 	check(stats.properties==(!strcmp(name,"small")?1600U:24511U),"fixture property count");
-	for(unsigned backend=0;backend<2;backend++){
+	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
+		of_tree_stats actual;
+		of_tree_get_stats(trees[backend],&actual);
+		check(actual.nodes==stats.nodes&&actual.properties==stats.properties,"backend counts");
 		of_node root,node,provider;
 		check(!of_tree_get_node(trees[backend],0,&root),"root");
 		check(of_tree_get_node(trees[backend],offset,&node)==ENOENT,"end sentinel rejected");
@@ -325,7 +370,8 @@ static int check_fixture(const char*name){
 		check(of_is_child_compatible(&provider,"/device@7000","test,shape"),"child compatible");
 	}
 done:
-	of_tree_destroy(trees[1]);of_tree_destroy(trees[0]);free(blob);
+	for(unsigned backend=0;backend<BACKEND_COUNT;backend++)of_tree_destroy(trees[backend]);
+	free(blob);
 	return r;
 }
 
@@ -349,7 +395,7 @@ static int conformance(void){
 	if(!r)r=check_edges();
 	if(!r)check_registry();
 	log_info("of API conformance: %u passed, %u failed",passed,failed);
-	return r?:failed?EIO:0;
+	return r?r:!passed||failed?EIO:0;
 }
 
 static int boot_inventory(void){
@@ -391,14 +437,49 @@ static int unflattened_smoke(void){
 	of_node root;
 	r=of_tree_get_node(tree,0,&root);
 	const char*model=r?NULL:of_property_string(&root,"compatible",0,NULL);
-	if(!model)r=EIO;
+	if(!model||in_blob(blob,model))r=EIO;
+	if(!r){
+		char*original=(char*)fdt_getprop(blob,0,"compatible",NULL);
+		char saved=*original;
+		*original=saved=='x'?'y':'x';
+		const char*copied=of_property_string(&root,"compatible",0,NULL);
+		if(!copied||*copied!=saved)r=EIO;
+		*original=saved;
+		of_node soc;
+		int offset=fdt_path_offset(blob,"/soc");
+		if(offset<0||fdt_set_name(blob,offset,"xxx"))r=EIO;
+		else{
+			if(of_get_child_by_name(&root,"soc",&soc))r=EIO;
+			if(fdt_set_name(blob,offset,"soc"))r=EIO;
+		}
+	}
 	of_tree_destroy(tree);free(blob);
 	return r;
 }
 
+static int policy_smoke(void){
+	of_backend backend;
+	uint64_t gib=1024ULL*1024*1024;
+	if(of_tree_policy(0,NULL,&backend)||backend!=OF_BACKEND_INDEX)return EIO;
+	if(of_tree_policy(2*gib-1,"auto",&backend)||backend!=OF_BACKEND_INDEX)return EIO;
+	if(of_tree_policy(2*gib,NULL,&backend)||backend!=OF_BACKEND_UNFLATTENED)return EIO;
+	if(of_tree_policy(UINT64_MAX,"",&backend)||backend!=OF_BACKEND_UNFLATTENED)return EIO;
+	if(of_tree_policy(0,"unflattened",&backend)||backend!=OF_BACKEND_UNFLATTENED)return EIO;
+	if(of_tree_policy(4*gib,"index",&backend)||backend!=OF_BACKEND_INDEX)return EIO;
+	if(of_tree_policy(4*gib,"blob",&backend)||backend!=OF_BACKEND_BLOB)return EIO;
+	if(of_tree_policy(gib,"tree",&backend)!=EINVAL||of_tree_policy(gib,"invalid",&backend)!=EINVAL)return EIO;
+	if(of_tree_policy(gib,NULL,NULL)!=EINVAL)return EIO;
+	if(of_tree_fallback(OF_BACKEND_UNFLATTENED,&backend)||backend!=OF_BACKEND_INDEX)return EIO;
+	if(of_tree_fallback(OF_BACKEND_INDEX,&backend)||backend!=OF_BACKEND_BLOB)return EIO;
+	if(of_tree_fallback(OF_BACKEND_BLOB,&backend)!=ENOENT)return EIO;
+	return 0;
+}
+
 REGISTER_DRIVER_SELFTEST(of_api_conformance,"of-api-conformance",
-	"OF blob/index API conformance",conformance,SELFTEST_EXPLICIT);
+	"OF blob/index/unflattened API conformance",conformance,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(of_boot_inventory,"of-boot",
 	"OF boot device inventory and registry",boot_inventory,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(of_unflattened_smoke,"of-unflattened",
 	"OF unflattened backend ownership",unflattened_smoke,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(of_policy_smoke,"of-policy",
+	"OF RAM policy and fallback chain",policy_smoke,SELFTEST_EXPLICIT);
