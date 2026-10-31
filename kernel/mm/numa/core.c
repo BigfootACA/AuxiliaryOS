@@ -436,7 +436,8 @@ static int populate_memory(
 	}
 	if(unaffiliated){
 		builder->unaffiliated_bytes+=unaffiliated;
-		log_warn("assigned %"FMT_H64" unaffined bytes to node 0",unaffiliated);
+		log_info("assigned %"FMT_H64" unaffined bytes to node 0%s",
+			unaffiliated,builder->enabled?"":", UMA topology has no affinity");
 	}
 	for(unsigned nid=0;nid<topology->nr_nodes;nid++){
 		numa_node_t*node=&topology->nodes[nid];
