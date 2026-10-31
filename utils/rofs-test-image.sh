@@ -7,11 +7,17 @@
 
 set -eu
 
+TOPDIR=$(cd "$(dirname "$0")/.."&&pwd)
+FIXTURE="$TOPDIR/utils/rofs-fixture.py"
 SECTORS_PER_IMAGE=131072
 PARTITION_STARTS=(2048 133120 264192 395264 526336 657408)
 FILESYSTEMS=(exfat ntfs f2fs)
+IMAGE_BYTES=$(((PARTITION_STARTS[5]+SECTORS_PER_IMAGE)*512))
+FIXED_EPOCH=1577836800
+FAKETIME=
 MOUNTED=
 WORK=
+VERIFY_WORK=
 
 usage(){
 	echo "Usage: $0 create DISK" >&2
@@ -33,7 +39,9 @@ root(){
 cleanup_image(){
 	local status=$?
 	[ -z "$MOUNTED" ]||root umount "$MOUNTED" 2>/dev/null||true
-	[ -z "$WORK" ]||rm -rf -- "$WORK"
+	[ -n "${ROFS_KEEP_WORK:-}" ]||[ -z "$WORK" ]||rm -rf -- "$WORK"
+	[ -n "${ROFS_KEEP_WORK:-}" ]||[ -z "$VERIFY_WORK" ]||\
+		rm -rf -- "$VERIFY_WORK"
 	exit "$status"
 }
 
@@ -56,13 +64,8 @@ mount_exfat(){
 }
 
 mount_ntfs(){
-	root ntfs-3g -o "uid=$(id -u),gid=$(id -g),umask=000" "$1" "$2"
-	MOUNTED="$2"
-}
-
-mount_f2fs(){
-	root modprobe f2fs 2>/dev/null||true
-	root mount -t f2fs "$1" "$2"
+	root env LD_PRELOAD="$FAKETIME" ntfs-3g \
+		-o "uid=$(id -u),gid=$(id -g),umask=000" "$1" "$2"
 	MOUNTED="$2"
 }
 
@@ -86,17 +89,23 @@ create_tree(){
 	printf 'head\n'|dd of="$tree/sparse.bin" conv=notrunc status=none
 	printf 'tail\n'|dd of="$tree/sparse.bin" bs=1 seek=131067 conv=notrunc status=none
 	yes 'f2fs compression fixture line 0123456789'|head -n 4096 >"$tree/compressed.txt"
-	dd if=/dev/urandom of="$tree/raw-unit.bin" bs=70001 count=1 status=none
+	python3 -c \
+		'import sys;sys.stdout.buffer.write(bytes((i*37+11)&255 for i in range(70001)))' \
+		>"$tree/raw-unit.bin"
+	find "$tree" -exec touch -h -d "@$FIXED_EPOCH" {} +
 }
 
 create_exfat(){
 	local image="$1" tree="$2" mount="$3"
+	truncate -s 0 "$image"
 	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
-	mkfs.exfat -q -n rofs-exfat "$image" >/dev/null
+	env LD_PRELOAD="$FAKETIME" mkfs.exfat -q -n rofs-exfat \
+		-U 12345678-1234-1234-1234-123456789abc "$image" >/dev/null
 	mount_exfat "$image" "$mount"
 	cp -a --sparse=always "$tree/." "$mount/"
 	sync
 	unmount "$mount"
+	python3 "$FIXTURE" normalize-exfat "$image"
 	fsck.exfat -n "$image" >/dev/null
 }
 
@@ -138,8 +147,10 @@ EOF
 
 create_ntfs(){
 	local image="$1" tree="$2" mount="$3"
+	truncate -s 0 "$image"
 	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
-	mkfs.ntfs -q -F -L rofs-ntfs "$image" >/dev/null 2>&1
+	env LD_PRELOAD="$FAKETIME" mkfs.ntfs -q -F -T -L rofs-ntfs \
+		"$image" >/dev/null 2>&1
 	mount_ntfs "$image" "$mount"
 	cp -a --sparse=always "$tree/." "$mount/"
 	ln "$mount/manifest.txt" "$mount/hardlink.txt"
@@ -159,16 +170,20 @@ create_ntfs(){
 }
 
 create_f2fs(){
-	local image="$1" tree="$2" source="$3" mount="$4"
+	local image="$1" source="$2"
+	mkdir -p "$source/encrypted"
+	printf 'encrypted fixture\n' >"$source/encrypted/secret.txt"
+	touch -h -d "@$FIXED_EPOCH" "$source/encrypted" \
+		"$source/encrypted/secret.txt"
+	truncate -s 0 "$image"
 	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
-	mkfs.f2fs -q -f -O extra_attr,compression,encrypt -l rofs-f2fs "$image" >/dev/null
-	sload.f2fs -f "$source" -c -i txt -L 2 -a lz4 "$image" >/dev/null
-	mount_f2fs "$image" "$mount"
-	mkdir "$mount/encrypted"
-	printf 'rofs encryption passphrase\n'|
-		root script -qec "f2fscrypt add_key -S 0x00112233445566778899aabbccddeeff '$mount/encrypted' && printf 'encrypted fixture\\n' >'$mount/encrypted/secret.txt'" /dev/null >/dev/null
-	sync
-	unmount "$mount"
+	mkfs.f2fs -q -f -O extra_attr,compression,encrypt -l rofs-f2fs \
+		-U 12345678-1234-1234-1234-123456789abc -T "$FIXED_EPOCH" \
+		-r "$image" >/dev/null
+	sload.f2fs -f "$source" -T "$FIXED_EPOCH" -c -i txt -L 2 -a lz4 \
+		"$image" >/dev/null
+	python3 "$FIXTURE" encrypt-f2fs "$image"
+	python3 "$FIXTURE" normalize-f2fs "$image"
 	fsck.f2fs --dry-run -f "$image" >/dev/null
 }
 
@@ -176,18 +191,22 @@ create_disk(){
 	local disk="$1" work tree source image corrupt index
 	work=$(mktemp -d "$(dirname "$disk")/rofs-test-image.XXXXXX")
 	WORK="$work"
-	trap cleanup_image EXIT
 	tree="$work/tree"
 	source="$work/f2fs-tree"
+	FAKETIME="$work/rofs-faketime.so"
+	cc -shared -fPIC -O2 -Wall -Wextra -Werror -o "$FAKETIME" \
+		"$TOPDIR/utils/rofs-faketime.c" -ldl
 	mkdir -p "$work/mnt" "$tree"
 	create_tree "$tree"
 	cp -a "$tree" "$source"
 	ln "$source/manifest.txt" "$source/hardlink.txt"
 	ln -s manifest.txt "$source/symlink"
 
-	truncate -s "$(((PARTITION_STARTS[5]+SECTORS_PER_IMAGE)*512))" "$disk"
+	truncate -s 0 "$disk"
+	truncate -s "$IMAGE_BYTES" "$disk"
 	{
 		echo 'label: dos'
+		echo 'label-id: 0x5a17c0de'
 		echo 'unit: sectors'
 		echo
 		for index in 0 1 2 3 4 5;do
@@ -207,7 +226,7 @@ $(ntfs_layout "$work/ntfs-corrupt.img")
 EOF
 	printf 'BAD!'|dd of="$work/ntfs-corrupt.img" bs=1 seek="$corrupt" conv=notrunc status=none
 	image="$work/f2fs.img"
-	create_f2fs "$image" "$tree" "$source" "$work/mnt"
+	create_f2fs "$image" "$source"
 	cp "$image" "$work/f2fs-corrupt.img"
 	corrupt=$(od -An -tu4 -j$((1024+76)) -N4 "$work/f2fs-corrupt.img")
 	dd if=/dev/zero of="$work/f2fs-corrupt.img" bs=4096 seek="$corrupt" count=1 conv=notrunc status=none
@@ -217,39 +236,72 @@ EOF
 		write_image "$disk" "$index" "$work/${FILESYSTEMS[$index]}.img"
 		write_image "$disk" "$((index+3))" "$work/${FILESYSTEMS[$index]}-corrupt.img"
 	done
+	verify_disk "$disk" self
 	( cd "$(dirname "$disk")" && sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
 
 verify_disk(){
-	local disk="$1" work image index type
+	local disk="$1" checksum="${2:-yes}" work image index type
 	work=$(mktemp -d "$(dirname "$disk")/rofs-test-verify.XXXXXX")
-	WORK="$work"
-	trap cleanup_image EXIT
-	( cd "$(dirname "$disk")" && sha256sum -c --status "$(basename "$disk").sha256" )||{
-		echo "read-only filesystem image changed" >&2
+	VERIFY_WORK="$work"
+	[ "$(stat -c %s "$disk")" = "$IMAGE_BYTES" ]||{
+		echo "read-only filesystem image has the wrong size" >&2
 		return 1
 	}
+	if [ "$checksum" != self ];then
+		( cd "$(dirname "$disk")"&&
+			sha256sum -c --status "$(basename "$disk").sha256" )||{
+			echo "read-only filesystem image changed" >&2
+			return 1
+		}
+	fi
 	for index in 0 1 2;do
 		type="${FILESYSTEMS[$index]}"
 		image="$work/$type.img"
 		image_path "$disk" "$index" "$image"
 		case "$type" in
-			exfat)fsck.exfat -n "$image" >/dev/null;;
-			ntfs)ntfsfix -n "$image" >/dev/null;;
-			f2fs)fsck.f2fs --dry-run -f "$image" >/dev/null;;
+			exfat)
+				fsck.exfat -n "$image" >/dev/null&&
+					python3 "$FIXTURE" check-exfat "$image"
+				;;
+			ntfs)
+				ntfsfix -n "$image" >/dev/null&&
+					[ "$(ntfscat "$image" manifest.txt)" = \
+						"read-only filesystem fixture" ]
+				;;
+			f2fs)
+				fsck.f2fs --dry-run -f "$image" >/dev/null&&
+					python3 "$FIXTURE" check-f2fs "$image"
+				;;
 		esac||{
 			echo "$type verification failed" >&2
 			return 1
 		}
 	done
+	for index in 3 4 5;do
+		type="${FILESYSTEMS[$((index-3))]}"
+		image="$work/$type-corrupt.img"
+		image_path "$disk" "$index" "$image"
+		case "$type" in
+			exfat)fsck.exfat -n "$image" >/dev/null 2>&1;;
+			ntfs)ntfsfix -n "$image" >/dev/null 2>&1;;
+			f2fs)fsck.f2fs --dry-run -f "$image" >/dev/null 2>&1;;
+		esac&&{
+			echo "$type rejected fixture was accepted" >&2
+			return 1
+		}
+	done
+	rm -rf -- "$VERIFY_WORK"
+	VERIFY_WORK=
 }
 
+trap cleanup_image EXIT
 [ "$#" = 2 ]||usage
 case "$1" in
 	create)
+		need cc
 		need cp
 		need dd
-		need f2fscrypt
 		need fsck.exfat
 		need fsck.f2fs
 		need mkfs.exfat
@@ -257,12 +309,15 @@ case "$1" in
 		need mkfs.ntfs
 		need mktemp
 		need ntfs-3g
+		need ntfscat
 		need ntfsfix
 		need ntfsinfo
 		need od
+		need python3
 		need sfdisk
 		need sha256sum
 		need sload.f2fs
+		need stat
 		need sudo
 		need truncate
 		need yes
@@ -273,8 +328,11 @@ case "$1" in
 		need fsck.exfat
 		need fsck.f2fs
 		need mktemp
+		need ntfscat
 		need ntfsfix
+		need python3
 		need sha256sum
+		need stat
 		verify_disk "$2"
 		;;
 	*)usage;;
