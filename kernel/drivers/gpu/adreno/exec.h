@@ -17,7 +17,13 @@
 #include"regs.h"
 
 typedef struct adreno_exec adreno_exec;
-typedef struct adreno_mem{void*cpu;uint64_t iova;size_t size;}adreno_mem;
+typedef struct adreno_mem{
+	void*cpu;
+	uint64_t iova;
+	size_t size;
+	device*dev;
+	bool cpu_coherent;
+}adreno_mem;
 #include"backend.h"
 typedef struct adreno_mmio{volatile uint8_t*base;uint32_t offset;size_t size;}adreno_mmio;
 typedef struct adreno_exec_ops{
@@ -30,6 +36,7 @@ typedef struct adreno_exec_ops{
 	uint64_t(*now)(void*context);
 	void(*progress)(void*context);
 	void(*written)(void*context,uint32_t reg,uint32_t value);
+	void(*published)(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced);
 }adreno_exec_ops;
 typedef struct adreno_level{uint32_t vote,dependency,khz;}adreno_level;
 typedef struct adreno_exec_config{
@@ -89,6 +96,7 @@ typedef struct adreno_2d_op{
 extern uint32_t adreno_pkt4(uint32_t reg,unsigned words);
 extern uint32_t adreno_pkt7(unsigned opcode,unsigned words);
 extern void adreno_barrier(void);
+extern int adreno_mem_alloc(device*dev,adreno_mem*mem,size_t size);
 extern int adreno_read(adreno_exec*exec,uint32_t reg,uint32_t*out);
 extern int adreno_write(adreno_exec*exec,uint32_t reg,uint32_t value);
 extern int adreno_write64(adreno_exec*exec,uint32_t reg,uint64_t value);

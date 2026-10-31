@@ -32,10 +32,9 @@ int adreno_hardware_paint(adreno_platform*gpu){
 	int error=ENOMEM;
 	bool safe=true;
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++){
-		memory[i].cpu=dma_alloc_coherent(gpu->dev,memory[i].size,&memory[i].iova);
-		if(!memory[i].cpu)goto out;
+		if((error=adreno_mem_alloc(gpu->dev,&memory[i],memory[i].size)))goto out;
 	}
-	if(!(expected=malloc(memory[0].size)))goto out;
+	if(!(expected=malloc(memory[0].size))){error=ENOMEM;goto out;}
 	gfx_bo surface={.cpu=memory[0].cpu,.size=memory[0].size,.width=16,.height=16,
 		.stride=128,.format=FORMAT_BGRA8888,.writable=true};
 	gfx_bo reference=surface;
@@ -119,8 +118,7 @@ int adreno_hardware_large_paint(adreno_platform*gpu){
 	gpu->paint_validated=false;
 	if(!(reference.cpu=malloc(reference.size)))return ENOMEM;
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++){
-		memory[i].cpu=dma_alloc_coherent(gpu->dev,memory[i].size,&memory[i].iova);
-		if(!memory[i].cpu)goto out;
+		if((error=adreno_mem_alloc(gpu->dev,&memory[i],memory[i].size)))goto out;
 	}
 	surface.cpu=memory[0].cpu;
 	memset(surface.cpu,0x3c,surface.size),memset(reference.cpu,0x3c,reference.size);
@@ -510,10 +508,10 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 	int error=ENOMEM;
 	bool safe=true;
 	source.size=dest.size=4096U;
-	source.cpu=dma_alloc_coherent(gpu->dev,source.size,&source.iova);
-	dest.cpu=dma_alloc_coherent(gpu->dev,dest.size,&dest.iova);
-	expected=malloc(dest.size);
-	if(!source.cpu||!dest.cpu||!expected)goto out;
+	error=adreno_mem_alloc(gpu->dev,&source,source.size);
+	if(!error)error=adreno_mem_alloc(gpu->dev,&dest,dest.size);
+	if(error)goto out;
+	if(!(expected=malloc(dest.size))){error=ENOMEM;goto out;}
 	for(unsigned mode=0;mode<7U;mode++){
 		color_format sf=mode==5U?FORMAT_RGB565:FORMAT_RGBA8888;
 		color_format df=mode==1U||mode==4U||mode==6U?FORMAT_RGB565:FORMAT_RGBA8888;

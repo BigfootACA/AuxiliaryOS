@@ -162,7 +162,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
 	.release=noop,.now=now,.progress=progress,.written=written};
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
-	*mem=(adreno_mem){.cpu=zalloc(size),.size=size,.iova=iova};
+	*mem=(adreno_mem){.cpu=zalloc(size),.size=size,.iova=iova,.cpu_coherent=true};
 	return mem->cpu?0:ENOMEM;
 }
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){

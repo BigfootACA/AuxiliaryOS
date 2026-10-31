@@ -8,12 +8,16 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/mm/fault.h>
+#include<kernel/soc/dma.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct model{
 	adreno_exec exec;
 	adreno_exec_config cfg;
 	adreno_mem indirect;
+	const adreno_mem*watch;
+	size_t publish_offsets[2],publish_sizes[2];
+	unsigned publications,expected_publications;
 	uint32_t*regs;
 	uint64_t time;
 	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears,writes;
@@ -197,9 +201,17 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 static void command_processor(model*m,uint32_t target){
 	m->regs[AD_CP_RPTR]=packets(m,m->cfg.ring.cpu,m->regs[AD_CP_RPTR],target,8192U,0U);
 }
+static void published(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced){
+	model*m=context;
+	if(mem!=m->watch)return;
+	unsigned i=m->publications++;
+	if(i>=ARRAY_SIZE(m->publish_sizes)||!synced||
+		m->publish_offsets[i]!=offset||m->publish_sizes[i]!=size)m->bad++;
+}
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
 	m->writes++;
+	if(reg==AD_CP_WPTR&&m->watch&&m->publications!=m->expected_publications)m->bad++;
 	if(reg==AD_GMU_RESET&&!value){
 		if(!m->regs[AD_GMU_ITCM]||!m->regs[AD_GMU_QTBL_ADDR])m->bad++;
 		for(unsigned i=0;i<4U;i++)if(m->regs[0x3c03U+i]!=0x71e20U)m->bad++;
@@ -235,12 +247,13 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	if(reg==AD_CP_WPTR&&!m->hold_ring)command_processor(m,value);
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
-	.release=release,.report_faults=report_faults,.now=now,.progress=progress,.written=written};
+	.release=release,.report_faults=report_faults,.now=now,.progress=progress,
+	.written=written,.published=published};
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
 	mem->cpu=vmalloc(size);
 	if(!mem->cpu)return ENOMEM;
 	memzero(mem->cpu,size);
-	mem->size=size,mem->iova=iova;
+	mem->size=size,mem->iova=iova,mem->cpu_coherent=true;
 	return 0;
 }
 static void free_model(model*m){
@@ -312,7 +325,8 @@ static void pixels(model*m){
 		uint8_t*p=m->expected+y*128U+x*4U;
 		p[0]=0x12,p[1]=0x34,p[2]=0x56,p[3]=0xff;
 	}
-	m->indirect=(adreno_mem){.cpu=indirect,.iova=0x72000000U,.size=sizeof(indirect)};
+	m->indirect=(adreno_mem){.cpu=indirect,.iova=0x72000000U,
+		.size=sizeof(indirect),.cpu_coherent=true};
 	uint32_t before=m->exec.submitted;
 	check(!r&&!adreno_exec_indirect_wait(&m->exec,&m->indirect,first+second,10U)&&
 		!m->bad&&m->exec.submitted==before+1U&&!memcmp(m->expected,m->destination,sizeof(m->expected)),
@@ -334,6 +348,50 @@ static void pixels(model*m){
 	check(adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U)==EINVAL&&
 		m->exec.submitted==before+2U,"reject empty indirect segments before publication");
 	m->indirect=(adreno_mem){0};
+}
+static void cached_publication(model*m){
+	device dev={0};
+	adreno_mem rejected={0},ring=m->cfg.ring;
+	uint32_t saved=m->exec.wptr,fence=0;
+	unsigned ends[]={2U,1026U};
+	spinlock_init(&dev.lock);
+	check(adreno_mem_alloc(&dev,&rejected,4096U)==ENOTSUP&&!rejected.cpu&&
+		!dma_device_has_mappings(&dev),"native allocations reject a cacheable CPU view");
+	m->indirect=(adreno_mem){.dev=&dev,.size=8192U};
+	m->indirect.cpu=dma_alloc_coherent(&dev,m->indirect.size,&m->indirect.iova);
+	if(!check(m->indirect.cpu!=NULL,"force a cacheable DMA allocation"))return;
+	m->indirect.cpu_coherent=dma_coherent_is_cpu_coherent(&dev,m->indirect.cpu);
+	check(!m->indirect.cpu_coherent,"cacheable DMA allocation reports noncoherent CPU access");
+	for(unsigned i=0;i<ends[1];i+=2U){
+		((uint32_t*)m->indirect.cpu)[i]=adreno_pkt7(AD_CP_NOP,1U);
+		((uint32_t*)m->indirect.cpu)[i+1U]=0U;
+	}
+	m->watch=&m->indirect,m->publications=0,m->expected_publications=1U;
+	m->publish_offsets[0]=0U,m->publish_sizes[0]=ends[1]*4U;
+	check(!adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,2U,10U)&&
+		m->publications==1U&&!m->bad,"clean the complete multi-page IB before its doorbell");
+	m->watch=NULL;
+	check(!dma_free_coherent_checked(&dev,m->indirect.size,m->indirect.cpu,m->indirect.iova),
+		"retire the cacheable IB after the fence");
+	m->indirect=(adreno_mem){0};
+	m->cfg.ring=(adreno_mem){.dev=&dev,.size=32768U};
+	m->cfg.ring.cpu=dma_alloc_coherent(&dev,m->cfg.ring.size,&m->cfg.ring.iova);
+	if(!check(m->cfg.ring.cpu!=NULL,"allocate a cacheable ring fixture"))goto out;
+	m->cfg.ring.cpu_coherent=dma_coherent_is_cpu_coherent(&dev,m->cfg.ring.cpu);
+	m->exec.wptr=m->regs[AD_CP_RPTR]=8190U;
+	m->watch=&m->cfg.ring,m->publications=0,m->expected_publications=2U;
+	m->publish_offsets[0]=32760U,m->publish_sizes[0]=8U;
+	m->publish_offsets[1]=0U,m->publish_sizes[1]=20U;
+	check(!m->cfg.ring.cpu_coherent&&!adreno_exec_nop(&m->exec,&fence)&&
+		!adreno_exec_wait(&m->exec,fence,10U)&&m->publications==2U&&!m->bad,
+		"clean both wrapped ring spans before updating the MMIO write pointer");
+	m->watch=NULL;
+	check(!dma_free_coherent_checked(&dev,m->cfg.ring.size,m->cfg.ring.cpu,m->cfg.ring.iova),
+		"retire the cacheable ring after the fence");
+out:
+	m->watch=NULL,m->cfg.ring=ring;
+	m->exec.wptr=m->regs[AD_CP_RPTR]=saved;
+	check(!dma_device_has_mappings(&dev),"publication tests release every DMA allocation");
 }
 static bool stream_reg(const uint32_t*words,unsigned count,unsigned reg,uint32_t*value){
 	for(unsigned i=0;i<count;){
@@ -569,6 +627,7 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_wait(&m->exec,other,10U)&&!adreno_exec_drain(&m->exec)&&m->exec.retired==other,
 		"retire a delayed submission after its completion and DMA drain");
 	pixels(m);
+	cached_publication(m);
 	paint_commands();
 	paint_generations();
 	for(unsigned i=0;i<1200U;i++){
@@ -604,7 +663,8 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_start(&m->exec),"restart the command processor for timeout retirement");
 	uint32_t timeout_words[]={adreno_pkt7(AD_CP_NOP,1U),0U};
 	unsigned timeout_ends[]={ARRAY_SIZE(timeout_words)};
-	m->indirect=(adreno_mem){.cpu=timeout_words,.iova=0x62040000U,.size=sizeof(timeout_words)};
+	m->indirect=(adreno_mem){.cpu=timeout_words,.iova=0x62040000U,
+		.size=sizeof(timeout_words),.cpu_coherent=true};
 	m->drop_fence=true;
 	int timeout=adreno_exec_indirects_wait(&m->exec,&m->indirect,timeout_ends,1U,5U);
 	m->drop_fence=false,m->indirect=(adreno_mem){0};
@@ -652,7 +712,8 @@ static int adreno_exec_selftest(void){
 	m->drop_fence=true;
 	m->fault_on_progress=true;
 	REQUIRE(adreno_exec_indirects_fenced(&m->exec,
-		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,.size=sizeof(fault_words)},
+		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,
+			.size=sizeof(fault_words),.cpu_coherent=true},
 		fault_ends,1U,10U,NULL,&fault_fence)==EIO&&fault_fence==fault_submitted+1U&&
 		m->exec.state==ADRENO_EXEC_STOPPED&&!m->exec.power_on&&
 		m->exec.irq_error==BIT(9)&&m->exec.recoveries==recoveries&&m->writes>writes,
@@ -662,7 +723,8 @@ static int adreno_exec_selftest(void){
 	writes=m->writes,submitted=m->exec.submitted;
 	uint32_t rejected_fence=UINT32_MAX;
 	REQUIRE(adreno_exec_indirects_fenced(&m->exec,
-		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,.size=sizeof(fault_words)},
+		&(adreno_mem){.cpu=fault_words,.iova=0x62050000U,
+			.size=sizeof(fault_words),.cpu_coherent=true},
 		fault_ends,1U,10U,NULL,&rejected_fence)==EIO&&!rejected_fence&&m->writes==writes&&
 		m->exec.submitted==submitted&&m->exec.state==ADRENO_EXEC_STOPPED,
 		"fail later GPU submissions before MMIO until an explicit restart");

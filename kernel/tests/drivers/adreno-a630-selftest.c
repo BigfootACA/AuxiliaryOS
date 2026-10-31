@@ -3,12 +3,17 @@
 #include"../../drivers/gpu/adreno/paint.h"
 #include"../../drivers/gpu/adreno/paint-cases.h"
 #include<kernel/mm/fault.h>
+#include<kernel/soc/dma-buffer.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
 
 typedef struct model{
 	adreno_exec exec;
 	adreno_exec_config cfg;
+	device dma;
+	fdt tree;
+	uint64_t tree_data[128];
+	unsigned nc_allocations;
 	uint32_t*regs,pdc[0x1600],seq[1024];
 	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts,gmu_starts,gpu_oobs;
 	unsigned zap_loads,zap_resumes,zap_stops;
@@ -148,7 +153,7 @@ static void hfi(model*m){
 	if(m->commands<ARRAY_SIZE(ids)){
 		unsigned index=m->commands;
 		if(id!=ids[index]||count!=sizes[index])m->bad++;
-		if(!id&&(request[2]!=0x60020000U||request[3]!=16384U||request[4]!=1U))m->bad++;
+		if(!id&&(request[2]!=m->cfg.debug.iova||request[3]!=16384U||request[4]!=1U))m->bad++;
 		if(id==4U&&(request[1]!=2U||request[2]!=2U||request[6]!=200000U||request[38]!=200000U))m->bad++;
 	}
 	m->commands++;
@@ -306,9 +311,21 @@ static void written(void*context,uint32_t reg,uint32_t value){
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=noop,
 	.release=noop,.now=now,.progress=progress,.written=written};
-static int memory(adreno_mem*mem,size_t size,uint64_t iova){
-	*mem=(adreno_mem){.cpu=zalloc(size),.size=size,.iova=iova};
-	return mem->cpu?0:ENOMEM;
+static int memory(model*m,adreno_mem*mem,size_t size){
+	dma_buffer_view*view=NULL;
+	int error=adreno_mem_alloc(&m->dma,mem,size);
+	if(error)return error;
+	error=dma_buffer_acquire(&m->dma,mem->cpu,mem->iova,size,&view);
+	if(!error&&(!view->uncached||!mem->cpu_coherent||dma_is_coherent(&m->dma)))error=EIO;
+	dma_buffer_put(view);
+	if(!error)m->nc_allocations++;
+	return error;
+}
+static int memory_free(adreno_mem*mem){
+	if(!mem->cpu)return 0;
+	int error=dma_free_coherent_checked(mem->dev,mem->size,mem->cpu,mem->iova);
+	if(!error)*mem=(adreno_mem){0};
+	return error;
 }
 
 static bool snapshot_test(model*m){
@@ -362,7 +379,7 @@ static bool snapshot_test(model*m){
 static bool copy_restart(model*m){
 	adreno_mem ib={0};
 	uint8_t*data=malloc(3U*4096U);
-	bool valid=data&&memory(&ib,4096U,0x76000000U)==0;
+	bool valid=data&&memory(m,&ib,4096U)==0;
 	if(!valid)goto out;
 	gfx_bo src={.cpu=data,.size=4096,.width=16,.height=16,.stride=128,
 		.format=FORMAT_BGRA8888},dst=src;
@@ -408,7 +425,7 @@ static bool copy_restart(model*m){
 	(void)adreno_exec_stop(&m->exec);
 	m->collapse_gx=false;
 out:
-	free(ib.cpu);free(data);
+	valid=!memory_free(&ib)&&valid;free(data);
 	return valid;
 }
 static uint32_t stress_next(uint32_t*seed){
@@ -418,7 +435,7 @@ static uint32_t stress_next(uint32_t*seed){
 static bool copy_stress(model*m){
 	adreno_mem ib={0};
 	uint8_t*data=malloc(3U*4096U);
-	bool valid=data&&memory(&ib,4096U,0x76000000U)==0;
+	bool valid=data&&memory(m,&ib,4096U)==0;
 	unsigned restarts=0,collapses=0,cached=0,native=0,recycled=0;
 	if(!valid)goto out;
 	gfx_bo src={.cpu=data,.size=4096,.width=16,.height=16,.stride=128,
@@ -444,9 +461,10 @@ static bool copy_stress(model*m){
 				valid=!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U);
 			}
 			if((choice&31U)==16U){
-				void*old=ib.cpu;
-				valid=valid&&!memory(&ib,4096U,0x76000000U+((choice>>8)&15U)*4096U);
-				free(old);recycled++;
+				adreno_mem old=ib;
+				ib=(adreno_mem){0};
+				valid=valid&&!memory(m,&ib,4096U);
+				valid=!memory_free(&old)&&valid;recycled++;
 			}
 			if(!valid)break;
 			for(unsigned i=0;i<src.size;i++)data[i]=stress_next(&random)&255U;
@@ -496,7 +514,7 @@ static bool copy_stress(model*m){
 out:
 	m->copy=NULL,m->pixel=NULL,m->copy_ib=(adreno_mem){0};
 	(void)adreno_exec_stop(&m->exec);m->collapse_gx=false;
-	free(ib.cpu);free(data);
+	valid=!memory_free(&ib)&&valid;free(data);
 	return valid;
 }
 static int raw_write(void*context,unsigned region,size_t offset,const void*data,size_t size){
@@ -558,6 +576,11 @@ static int adreno_a630_selftest(void){
 	catalog_packets();
 	bindings();
 	#define REQUIRE(c,s) do{if(!check(c,s))goto out;}while(0)
+	m->tree=m->tree_data;
+	REQUIRE(!fdt_create_empty_tree(m->tree,sizeof(m->tree_data)),
+		"create a noncoherent DMA fixture");
+	m->dma.of=(of_node){.fdt=&m->tree,.node=0};
+	spinlock_init(&m->dma.lock);
 	check(adreno_gmu_fw_load_legacy(firmware,32769U,raw_write,&writes)==EBADMSG&&
 		adreno_gmu_fw_load_legacy(firmware,7U,raw_write,&writes)==EBADMSG&&
 		adreno_gmu_fw_load_legacy(firmware,0U,raw_write,&writes)==EINVAL&&!writes,
@@ -579,9 +602,9 @@ static int adreno_a630_selftest(void){
 		m->cfg.info->zap_resume&&m->cfg.info->backend==&adreno_gen6_backend&&
 		adreno_info_lookup(0x06030001U),
 		"select A630 revisions and legacy firmware protocol from the catalog");
-	REQUIRE(!memory(&m->cfg.hfi,16384U,0x60010000U)&&!memory(&m->cfg.debug,16384U,0x60020000U)&&
-		!memory(&m->cfg.log,16384U,0x60030000U)&&!memory(&m->cfg.sqe,4096U,0x1000000U)&&
-		!memory(&m->cfg.ring,32768U,0x100000U)&&!memory(&m->cfg.memstore,4096U,0x110000U),
+	REQUIRE(!memory(m,&m->cfg.hfi,16384U)&&!memory(m,&m->cfg.debug,16384U)&&
+		!memory(m,&m->cfg.log,16384U)&&!memory(m,&m->cfg.sqe,4096U)&&
+		!memory(m,&m->cfg.ring,32768U)&&!memory(m,&m->cfg.memstore,4096U),
 		"allocate legacy memory without Gen8 cache or AQE buffers");
 	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate the legacy backend configuration");
 	error=adreno_exec_start(&m->exec);
@@ -658,7 +681,11 @@ static int adreno_a630_selftest(void){
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};
-	for(unsigned i=0;i<ARRAY_SIZE(mem);i++)free(mem[i]->cpu);
+	for(unsigned i=0;i<ARRAY_SIZE(mem);i++)
+		check(!memory_free(mem[i]),"retire native NC fixture storage");
+	check(m->nc_allocations>=8U&&!dma_device_has_mappings(&m->dma),
+		"every A630 ring, scratch and IB allocation uses an owned NC view");
+	log_info("A630 DMA: %u owned NC allocations",m->nc_allocations);
 	if(m->regs)vfree(m->regs);
 	free(m);
 	log_info("Adreno A630 self test: %u passed, %u failed",passed,failed);

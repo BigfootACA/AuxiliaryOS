@@ -276,15 +276,14 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		i+=n;
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].size){
-		if(memory[i].size>dma_max_coherent_size(backend.dev))goto out;
+		if(memory[i].size>dma_max_coherent_size(backend.dev)){error=ENOTSUP;goto out;}
 		if(i<ARRAY_SIZE(backend.scratch)&&backend.scratch[i].cpu&&
 			memory[i].size<=backend.scratch[i].size){
 			memory[i]=backend.scratch[i];
 			backend.scratch[i]=(adreno_mem){0};
 			continue;
 		}
-		memory[i].cpu=dma_alloc_coherent(backend.dev,memory[i].size,&memory[i].iova);
-		if(!memory[i].cpu)goto out;
+		if((error=adreno_mem_alloc(backend.dev,&memory[i],memory[i].size)))goto out;
 	}
 	if(profile)allocated=microseconds();
 	stage="import-map";
@@ -644,8 +643,7 @@ static int transfer(screen*output,const area*dest,const void*src,size_t stride,
 	}
 	for(unsigned i=0;i<(fill?1U:2U);i++){
 		if(memory[i].size>dma_max_coherent_size(backend.dev)){error=ENOTSUP;goto out;}
-		memory[i].cpu=dma_alloc_coherent(backend.dev,memory[i].size,&memory[i].iova);
-		if(!memory[i].cpu){error=errno?:ENOMEM;goto out;}
+		if((error=adreno_mem_alloc(backend.dev,&memory[i],memory[i].size)))goto out;
 		if(i&&(error=adreno_screen_source(&update,memory[i].cpu,src,memory[i].size)))goto out;
 	}
 	op.dst.iova=memory[0].iova,op.src.iova=memory[1].iova;

@@ -119,8 +119,8 @@ static int adreno_backend_selftest(void){
 	check(gen6_paint_packets(0x06090000U),
 		"block GMU catalog emits Gen6 LPAC mirrors and invalidates cached pipeline changes");
 	cfg.mmio[0]=(adreno_mmio){.base=(void*)m->regs,.size=sizeof(m->regs)};
-	cfg.ring=(adreno_mem){.cpu=zalloc(32768U),.size=32768U,.iova=0x100000U};
-	cfg.memstore=(adreno_mem){.cpu=zalloc(4096U),.size=4096U,.iova=0x110000U};
+	cfg.ring=(adreno_mem){.cpu=zalloc(32768U),.size=32768U,.iova=0x100000U,.cpu_coherent=true};
+	cfg.memstore=(adreno_mem){.cpu=zalloc(4096U),.size=4096U,.iova=0x110000U,.cpu_coherent=true};
 	if(!cfg.ring.cpu||!cfg.memstore.cpu){error=ENOMEM;goto out;}
 	cfg.info=NULL;
 	check(adreno_exec_init(&m->exec,&cfg)==EINVAL&&!m->power,

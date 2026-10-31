@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
 #include<platform.h>
@@ -13,6 +14,31 @@ void adreno_barrier(void){
 	__atomic_signal_fence(__ATOMIC_SEQ_CST);
 	mem_barrier();
 	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+}
+int adreno_mem_alloc(device*dev,adreno_mem*mem,size_t size){
+	if(!mem||!size)return EINVAL;
+	*mem=(adreno_mem){.dev=dev,.size=size};
+	mem->cpu=dma_alloc_coherent(dev,size,&mem->iova);
+	if(!mem->cpu){*mem=(adreno_mem){0};return errno?:ENOMEM;}
+	mem->cpu_coherent=dma_coherent_is_cpu_coherent(dev,mem->cpu);
+	if(!mem->cpu_coherent){
+		int error=dma_free_coherent_checked(dev,size,mem->cpu,mem->iova);
+		if(!error)*mem=(adreno_mem){0};
+		return error?:ENOTSUP;
+	}
+	return 0;
+}
+static int publish(adreno_exec*exec,const adreno_mem*mem,size_t offset,size_t size){
+	if(!mem||!mem->cpu||offset>mem->size||size>mem->size-offset||
+		mem->iova>UINT64_MAX-offset)return EINVAL;
+	bool synced=size&&!mem->cpu_coherent;
+	if(synced){
+		if(!dma_is_coherent_allocation(mem->dev,mem->iova+offset,size))return EINVAL;
+		dma_sync_single_for_device(mem->dev,mem->iova+offset,size,DMA_TO_DEVICE);
+	}
+	if(exec->config->ops->published)
+		exec->config->ops->published(exec->config->context,mem,offset,size,synced);
+	return 0;
 }
 static unsigned parity(uint32_t value){
 	value^=value>>16,value^=value>>8,value^=value>>4;
@@ -99,7 +125,7 @@ int adreno_ring_idle(adreno_exec*exec){
 	return exec->config->info->backend->idle(exec);
 }
 int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count){
-	uint32_t rptr;
+	uint32_t rptr,start=exec->wptr;
 	unsigned size=(unsigned)(exec->config->ring.size/4U);
 	int error=adreno_read(exec,exec->config->info->backend->rptr,&rptr);
 	if(error)return error;
@@ -109,6 +135,9 @@ int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count){
 		((volatile uint32_t*)exec->config->ring.cpu)[exec->wptr]=words[i];
 		exec->wptr=(exec->wptr+1U)%size;
 	}
+	unsigned first=MIN(count,size-start);
+	if((error=publish(exec,&exec->config->ring,start*4U,first*4U)))return error;
+	if(count>first&&(error=publish(exec,&exec->config->ring,0U,(count-first)*4U)))return error;
 	adreno_barrier();
 	return adreno_write(exec,exec->config->info->backend->wptr,exec->wptr);
 }
@@ -157,6 +186,9 @@ static int start(adreno_exec*exec){
 	}
 	exec->wptr=0;
 	memzero(cfg->memstore.cpu,cfg->memstore.size);
+	if((error=publish(exec,&cfg->memstore,0U,cfg->memstore.size))!=0){
+		stage="memstore publish";goto fail;
+	}
 	if((error=cfg->info->backend->cp_start(exec))!=0){stage="cp start";goto fail;}
 	if(cfg->info->backend->hwcg&&(error=cfg->info->backend->hwcg(exec))!=0){stage="hwcg";goto fail;}
 	if((error=adreno_oob(exec,false))!=0){stage="oob off";goto fail;}
@@ -427,6 +459,7 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		words[i*4+2]=address>>32,words[i*4+3]=ends[i]-start;
 		start=ends[i];
 	}
+	if((error=publish(exec,commands,0U,(size_t)ends[buffers-1U]*4U)))return error;
 	adreno_barrier();
 	if(timing)(void)elapsed(&stamp);
 	if((error=lock_exec(exec)))return error;
