@@ -8,6 +8,7 @@
 #include"../../execution/execution-private.h"
 #include<kernel/soc/cpu.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
@@ -46,12 +47,16 @@ struct efi_mp_request{
 	efi_mp_state*state;
 	efi_image_record*record;
 	efi_domain_event*event;
+	wait_queue timer_wait;
+	completion timer_done;
+	task*timer_task;
 	uintn_t procedure;
 	uintn_t argument;
 	uintn_t event_handle;
 	uintn_t finished_address;
 	uintn_t failed_address;
 	uintn_t failed_pool;
+	uint64_t deadline;
 	bool*failed;
 	bool*completed;
 	bool*responsible;
@@ -69,6 +74,7 @@ struct efi_mp_request{
 	bool done;
 	bool finalized;
 	bool starting;
+	bool timer_stop;
 };
 
 static void mp_stop_workers(efi_mp_state*state);
@@ -188,11 +194,96 @@ static void mp_finish_request(efi_mp_request*request){
 	}
 }
 
+static void mp_timer_stop(efi_mp_request*request){
+	spinlock_lock(&request->state->lock);
+	task*timer=request->timer_task;
+	if(timer){
+		request->timer_task=NULL;
+		request->timer_stop=true;
+	}
+	spinlock_unlock(&request->state->lock);
+	if(!timer)return;
+	if(task_current()!=timer){
+		wait_queue_wake_all(&request->timer_wait);
+		(void)wait_for_completion(&request->timer_done);
+	}
+	task_put(timer);
+}
+
 /* Drop the base reference exactly once. */
 static void mp_request_finalize(efi_mp_request*request){
 	if(!request)return;
+	mp_timer_stop(request);
 	mp_finish_request(request);
 	mp_request_unref(request);
+}
+
+static int mp_timeout_task(void*data){
+	efi_mp_request*request=data;
+	efi_mp_state*state=request->state;
+	bool fire=false;
+	spinlock_lock(&state->lock);
+	for(;;){
+		if(request->timer_stop||request->finalized)break;
+		if(!efi_event_live(state->domain)){
+			fire=true;
+			break;
+		}
+		if(request->starting){
+			(void)wait_queue_wait_guarded(&request->timer_wait,&state->lock);
+			continue;
+		}
+		uint64_t now=timer_read_milliseconds();
+		if(now>=request->deadline){
+			fire=true;
+			break;
+		}
+		int r=wait_queue_wait_guarded_timeout(&request->timer_wait,&state->lock,request->deadline-now);
+		if(r==ETIMEDOUT){
+			fire=true;
+			break;
+		}
+	}
+	spinlock_unlock(&state->lock);
+	if(fire){
+		mp_abort_request(request);
+		spinlock_lock(&state->lock);
+		bool finalize=!request->finalized;
+		if(finalize)request->finalized=true;
+		spinlock_unlock(&state->lock);
+		if(finalize)mp_request_finalize(request);
+	}
+	complete(&request->timer_done);
+	mp_request_unref(request);
+	return 0;
+}
+
+static int mp_timer_start(efi_mp_request*request,uint64_t deadline){
+	request->deadline=deadline;
+	spinlock_lock(&request->state->lock);
+	request->refs++;
+	spinlock_unlock(&request->state->lock);
+	task*timer=task_create_kernel_ex(
+		"efi-mp-timeout",mp_timeout_task,request,TASK_PRIORITY_DEFAULT,true
+	);
+	if(!timer){
+		int error=errno?:ENOMEM;
+		spinlock_lock(&request->state->lock);
+		request->refs--;
+		spinlock_unlock(&request->state->lock);
+		return error;
+	}
+	request->timer_task=task_get(timer);
+	int error=task_start(timer);
+	if(error){
+		request->timer_task=NULL;
+		task_put(timer);
+		task_free(timer);
+		spinlock_lock(&request->state->lock);
+		request->refs--;
+		spinlock_unlock(&request->state->lock);
+	}
+	return error;
 }
 
 static size_t mp_next_responsible(efi_mp_request*request){
@@ -587,6 +678,8 @@ static efi_mp_request*mp_request_create(efi_mp_state*state,efi_image_record*reco
 	request->record=record;
 	request->event=event;
 	request->count=state->count;
+	request->timer_wait=(wait_queue)wait_queue_initiator("efi-mp-timeout");
+	completion_init(&request->timer_done,"efi-mp-timeout");
 	request->refs=1;
 	return request;
 }
@@ -605,7 +698,6 @@ static efi_status mp_startup(efi_provider_call*call,efi_domain*domain,efi_mp_sta
 	uintn_t timeout=args[4];
 	bool nonblocking=event_handle!=0;
 	if(nonblocking&&__atomic_load_n(&domain->ready_to_boot,__ATOMIC_ACQUIRE))return EFI_UNSUPPORTED;
-	if(nonblocking&&timeout)return EFI_UNSUPPORTED;
 	size_t selected=SIZE_MAX;
 	spinlock_lock(&state->lock);
 	bool busy=state->stopping;
@@ -684,6 +776,13 @@ static efi_status mp_startup(efi_provider_call*call,efi_domain*domain,efi_mp_sta
 			return aborted?EFI_ABORTED:EFI_OUT_OF_RESOURCES;
 		}
 	}
+	if(nonblocking&&milliseconds){
+		int r=mp_timer_start(request,deadline);
+		if(r){
+			mp_release_request(request);
+			return r==ECANCELED?EFI_ABORTED:EFI_OUT_OF_RESOURCES;
+		}
+	}
 	if(!all||!single_thread){
 		for(size_t i=0;i<state->count;i++)
 			if(request->responsible[i])mp_dispatch_one(state,request,i);
@@ -692,6 +791,7 @@ static efi_status mp_startup(efi_provider_call*call,efi_domain*domain,efi_mp_sta
 		if(next!=SIZE_MAX)mp_dispatch_one(state,request,next);
 	}
 	bool finalize=false;
+	bool wake_timer=false;
 	spinlock_lock(&state->lock);
 	request->starting=false;
 	if(request->pending==0&&request->live==0&&!request->finalized){
@@ -699,8 +799,9 @@ static efi_status mp_startup(efi_provider_call*call,efi_domain*domain,efi_mp_sta
 			request->finalized=true;
 			finalize=true;
 		}
-	}
+	}else if(request->timer_task)wake_timer=true;
 	spinlock_unlock(&state->lock);
+	if(wake_timer)wait_queue_wake_all(&request->timer_wait);
 	if(finalize){
 		mp_request_finalize(request);
 		return EFI_SUCCESS;
@@ -891,6 +992,7 @@ static void mp_stop_workers(efi_mp_state*state){
 			if(finalize)request->finalized=true;
 			spinlock_unlock(&state->lock);
 			if(finalize)mp_request_finalize(request);
+			else mp_timer_stop(request);
 			mp_request_unref(request);
 		}
 		if(worker){
