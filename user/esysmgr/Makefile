@@ -7,6 +7,7 @@ target-user-esysmgr += $(O)/user/esysmgr/log.c.o
 target-user-esysmgr += $(O)/user/esysmgr/util.c.o
 target-user-esysmgr += $(O)/user/esysmgr/cfg.c.o
 target-user-esysmgr += $(O)/user/esysmgr/cgroup.c.o
+target-user-esysmgr += $(O)/user/esysmgr/sessions.c.o
 target-user-esysmgr += $(O)/user/esysmgr/unit.c.o
 target-user-esysmgr += $(O)/user/esysmgr/load.c.o
 target-user-esysmgr += $(O)/user/esysmgr/simple.c.o

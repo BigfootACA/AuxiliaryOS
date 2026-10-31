@@ -7,6 +7,7 @@
  */
 #include<errno.h>
 #include<fcntl.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -103,6 +104,15 @@ bool cgroup_populated(cgroup_watch*cg){
 	return cg&&read_populated(cg,cg->probe);
 }
 
+int cgroup_join(cgroup_watch*cg,pid_t pid){
+	char path[CGROUP_PATH_MAX+32],text[32];
+	if(!cg)return ESRCH;
+	if(pid<=0)return EINVAL;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
+	snprintf(text,sizeof(text),"%d",(int)pid);
+	return write_text(path,text);
+}
+
 size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
 	char path[CGROUP_PATH_MAX+32],*text,*at,*end;
 	size_t n=0;
@@ -124,4 +134,18 @@ int cgroup_kill_all(cgroup_watch*cg){
 	if(!cg)return ESRCH;
 	snprintf(path,sizeof(path),"%s/cgroup.kill",cg->path);
 	return write_text(path,"1");
+}
+
+int cgroup_signal(cgroup_watch*cg,int sig){
+	char path[CGROUP_PATH_MAX+32],text[16];
+	if(!cg)return ESRCH;
+	if(sig<=0||sig>64)return EINVAL;
+	snprintf(path,sizeof(path),"%s/cgroup.signal",cg->path);
+	snprintf(text,sizeof(text),"%d",sig);
+	return write_text(path,text);
+}
+
+int cgroup_remove(cgroup_watch*cg){
+	if(!cg)return ESRCH;
+	return rmdir(cg->path)?errno:0;
 }

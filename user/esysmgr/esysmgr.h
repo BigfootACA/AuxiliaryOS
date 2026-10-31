@@ -20,6 +20,8 @@
 #include<list.h>
 
 #define ESYSMGR_BUS_PATH "/system/esysmgr"
+// where session scopes are made and managed
+#define ESYSMGR_SESSIONS_PATH ESYSMGR_BUS_PATH "/sessions"
 // where each unit's control group is
 #define ESYSMGR_CGROUP "/sys/fs/cgroup/esysmgr"
 
@@ -431,8 +433,14 @@ extern cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx);
 extern void cgroup_close(cgroup_watch*cg);
 extern const char*cgroup_path(const cgroup_watch*cg);
 extern bool cgroup_populated(cgroup_watch*cg);
+extern int cgroup_join(cgroup_watch*cg,pid_t pid);
 extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
 extern int cgroup_kill_all(cgroup_watch*cg);
+extern int cgroup_signal(cgroup_watch*cg,int sig);
+extern int cgroup_remove(cgroup_watch*cg);
+
+// sessions.c: session scopes for services that start user processes
+extern int sessions_init(int bus);
 
 // main.c
 extern void config_unit_changed(unit*u);

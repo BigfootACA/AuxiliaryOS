@@ -865,6 +865,7 @@ int bus_init(void){
 	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;
 	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
 		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
+	if((e=sessions_init(bus)))goto fail;
 	if(!watch_fd(bus,EPOLLIN,on_bus,NULL)){
 		e=ENOMEM;
 		goto fail;
