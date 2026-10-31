@@ -172,12 +172,16 @@ static bool selftest_all_drivers_selected(void){
 		!strcmp(driver_selectors,"1")||!strcmp(driver_selectors,"true");
 }
 
+static bool selftest_driver_selected(const selftest_entry*entry,const char*selectors,bool all){
+	return (all&&!(entry->flags&SELFTEST_EXPLICIT))||
+		selftest_selector_has(selectors,entry->selector);
+}
+
 static bool selftest_entry_selected(const selftest_entry*entry,
 	bool all_drivers,bool have_drivers
 ){
 	if(entry->flags&SELFTEST_DRIVER)
-		return have_drivers&&(selftest_selector_has(driver_selectors,entry->selector)||
-			(all_drivers&&!(entry->flags&SELFTEST_EXPLICIT)));
+		return have_drivers&&selftest_driver_selected(entry,driver_selectors,all_drivers);
 	return selftest_command_requested(entry->command);
 }
 
@@ -194,6 +198,22 @@ static int selftest_deferred_task(void*arg){
 	}
 	return 0;
 }
+
+static int selftest_selection_test(void){
+	selftest_entry entry={.selector="fault-probe",.flags=SELFTEST_DRIVER|SELFTEST_EXPLICIT};
+	if(selftest_driver_selected(&entry,"all",true)||
+		selftest_driver_selected(&entry,"",true)||
+		selftest_driver_selected(&entry,"other-fault-probe",false)||
+		selftest_driver_selected(&entry,"fault-probe-other",false)||
+		!selftest_driver_selected(&entry,"fault-probe",false)||
+		!selftest_driver_selected(&entry,"other,fault-probe,last",false))return EIO;
+	entry.flags=SELFTEST_DRIVER;
+	if(!selftest_driver_selected(&entry,"all",true))return EIO;
+	log_info("selftest selection: 7 checks, 0 failures");
+	return 0;
+}
+REGISTER_DRIVER_SELFTEST(selftest_selection,"selftest-selection","Explicit selftest selection",
+	selftest_selection_test,SELFTEST_DEFAULT);
 
 static void selftest_run_requested(void){
 	bool all_drivers=selftest_all_drivers_selected();

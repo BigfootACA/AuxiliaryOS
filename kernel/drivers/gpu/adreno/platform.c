@@ -347,3 +347,41 @@ static int hardware_selftest(void){
 }
 REGISTER_DRIVER_SELFTEST(adreno_hw,"adreno-hw","Adreno hardware execution",hardware_selftest,
 	SELFTEST_ALLOW_ENODEV|SELFTEST_NO_BUS_FLUSH);
+
+static int cp_fault_selftest(void){
+	adreno_platform*gpu=active_gpu;
+	adreno_mem memory={0};
+	if(!gpu||gpu->config.info->backend->paint_isa!=6U||!gpu->config.checkpoints)return ENOTSUP;
+	int error=hardware_selftest();
+	if(error)return error;
+	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
+	gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
+	if((error=adreno_mem_alloc(gpu->dev,&memory,4096U)))return error;
+	uint64_t address=gpu->config.memstore.iova+ADRENO_CHECKPOINT_OFFSET;
+	uint32_t*words=memory.cpu;
+	const uint32_t commands[]={
+		adreno_pkt7(0x3dU,3U),address,address>>32,0xf0010001U,
+		adreno_pkt7(0x12U,0U),adreno_pkt7(0x7eU,1U),0U,
+		adreno_pkt7(0x3dU,3U),address,address>>32,0xf0010002U,
+		adreno_pkt7(0x12U,0U),
+	};
+	memcpy(words,commands,sizeof(commands));
+	error=adreno_exec_indirect_wait(&gpu->exec,&memory,ARRAY_SIZE(commands),1000U);
+	uint32_t checkpoint=*(volatile uint32_t*)((uint8_t*)gpu->config.memstore.cpu+ADRENO_CHECKPOINT_OFFSET);
+	bool opcode=false;
+	for(unsigned i=0;i<gpu->exec.fault_count;i++)
+		if(gpu->exec.fault_regs[i].reg==0x823U)opcode=(gpu->exec.fault_regs[i].value&BIT(0))!=0;
+	uint32_t sequence;
+	if(error==EIO&&opcode&&checkpoint==0xf0010001U&&gpu->exec.state==ADRENO_EXEC_STOPPED&&
+		!gpu->exec.power_on&&adreno_exec_nop(&gpu->exec,&sequence)==EIO){
+		dev_info(gpu->dev,"Adreno CP opcode fault contained; checkpoint %#x STOPPED EIO",checkpoint);
+		error=0;
+	}else error=EIO;
+	if(!gpu->exec.power_on){
+		int cleanup=dma_free_coherent_checked(gpu->dev,memory.size,memory.cpu,memory.iova);
+		if(!error)error=cleanup;
+	}
+	return error;
+}
+REGISTER_DRIVER_SELFTEST(adreno_cp_fault,"adreno-cp-fault","Adreno CP opcode fault containment",
+	cp_fault_selftest,SELFTEST_EXPLICIT|SELFTEST_NO_BUS_FLUSH);
