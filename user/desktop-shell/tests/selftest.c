@@ -123,7 +123,7 @@ static void test_launcher_apps(void){
 			"launcher registry grows beyond the former sixteen-application limit");
 	}
 	check(apps.count==64&&apps.capacity>=apps.count&&
-		!strcmp(apps.items[63].name,"Application 63"),
+		!strcmp(desktop_shell_launcher_app_title(&apps.items[63]),"Application 63"),
 		"dynamic launcher registry preserves every application entry");
 	check(desktop_shell_launcher_apps_add_spec(
 		&apps,"Application 63=/bin/replacement"
@@ -141,57 +141,38 @@ static void test_launcher_apps(void){
 		"launcher registry cleanup releases all owned application state");
 }
 
-/* An application's XML entry names it, and its own catalog translates the name. */
+/* An application's desktop entry supplies every display name. */
 static void test_launcher_entries(void){
 	static const char entry[]=
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<application id=\"file-manager\" domain=\"file-manager\">\n"
-		"\t<name>Files</name>\n\t<exec>/kifs/bin/file-manager</exec>\n\t<icon>folder</icon>\n"
-		"\t<mimetype>application/json</mimetype>\n"
-		"</application>\n";
+		"[Desktop Entry]\n"
+		"Type=Application\n"
+		"Name=Files\n"
+		"Name[zh_CN]=文件\n"
+		"Exec=/kifs/bin/file-manager\n"
+		"Icon=folder\n"
+		"MimeType=application/json;\n";
 	desktop_shell_launcher_apps apps={0};
-	FILE*file=fopen("/tmp/shell-entry.xml","w");
+	FILE*file=fopen("/tmp/file-manager.desktop","w");
 	check(file&&fputs(entry,file)>=0&&fclose(file)==0,"write an application entry");
-	check(desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&apps.count==1&&
+	check(desktop_shell_launcher_apps_load(&apps,"/tmp/file-manager.desktop")==0&&apps.count==1&&
 		!strcmp(apps.items[0].id,"file-manager")&&
 		!strcmp(apps.items[0].name,"Files")&&!strcmp(apps.items[0].program,"/kifs/bin/file-manager")&&
 		apps.items[0].mime_type_count==1&&
 		!strcmp(apps.items[0].mime_types[0],"application/json")&&
-		!strcmp(apps.items[0].domain,"file-manager")&&!strcmp(apps.items[0].icon,"folder"),
-		"an XML entry gives the name, program, domain and icon");
-	(void)setlocale(LC_MESSAGES,"zh_CN");
+		!strcmp(apps.items[0].icon,"folder"),
+		"a desktop entry gives the name, program and icon");
+	(void)gui_i18n_set_locale("zh-CN");
 	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"文件"),
-		"the name shown is the application's own translation");
+		"the supplied localized name is shown");
 	desktop_shell_launcher_apps_filter(&apps,"文件");
-	check(apps.filtered_count==1,"search finds an application by its translated name");
+	check(apps.filtered_count==1,"search finds an application by its localized name");
 	desktop_shell_launcher_apps_filter(&apps,"files");
 	check(apps.filtered_count==1,"search still finds it by the entry's name");
-	(void)setlocale(LC_MESSAGES,"C");
-	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"Files"),"without a translation the entry's name shows");
-	check(desktop_shell_launcher_apps_load(&apps,"/no-such-entry.xml")<0&&apps.count==1,
+	(void)gui_i18n_set_locale("en");
+	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"Files"),"the default Name applies without a locale match");
+	check(desktop_shell_launcher_apps_load(&apps,"/no-such-entry.desktop")<0&&apps.count==1,
 		"a missing entry adds nothing");
-	{
-		static char padding[4096];
-		const char*prefix="<?xml version=\"1.0\"?><application id=\"text-editor\"><!--";
-		const char*suffix="--><name>";
-		size_t length=4095U-strlen(prefix)-strlen(suffix);
-		memset(padding,'x',length);
-		file=fopen("/tmp/shell-entry.xml","w");
-		if(file){
-			check(fputs(prefix,file)>=0&&fwrite(padding,1,length,file)==length&&
-				fputs(suffix,file)>=0&&
-				fputs("文件</name><exec>/kifs/bin/text-editor</exec>"
-					"</application>",file)>=0,
-				"write an entry with a split UTF-8 character");
-			fclose(file);
-		}
-		check(file&&desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&
-			apps.count==2&&apps.items[1].name&&
-			!strcmp(apps.items[1].name,"文件")&&apps.items[1].program&&
-			!strcmp(apps.items[1].program,"/kifs/bin/text-editor"),
-			"application entries preserve UTF-8 across a buffered read boundary");
-	}
-	unlink("/tmp/shell-entry.xml");
+	unlink("/tmp/file-manager.desktop");
 	desktop_shell_launcher_apps_clear(&apps);
 }
 

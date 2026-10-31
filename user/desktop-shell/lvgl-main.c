@@ -2082,7 +2082,8 @@ static uint32_t shell_open_app_window(const char*program,char*title,size_t size)
 	for(size_t index=0;index<count&&!found;index++){
 		const char*window_title=windows[index].title;
 		if(shell_is_shell_surface(window_title))continue;
-		if(strcmp(window_title,app->name)&&strcmp(window_title,desktop_shell_launcher_app_title(app)))continue;
+		if((!app->name||strcmp(window_title,app->name))&&
+		   strcmp(window_title,desktop_shell_launcher_app_title(app)))continue;
 		found=windows[index].id;
 		snprintf(title,size,"%s",window_title);
 	}

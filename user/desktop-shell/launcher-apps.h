@@ -4,10 +4,11 @@
 #define AUXILIARYOS_USER_DESKTOP_SHELL_LAUNCHER_APPS_H
 
 #include<gui/app-registry.h>
+#include<gui/desktop-entry.h>
 #include<stddef.h>
 #include<stdint.h>
 
-/* Where each application describes itself, one XML file apiece. */
+/* Where each application describes itself, one desktop entry apiece. */
 #define DESKTOP_SHELL_APPLICATIONS_DIR "/usr/share/auxiliaryos/apps"
 
 typedef struct desktop_shell_launcher_app desktop_shell_launcher_app;
@@ -15,14 +16,16 @@ typedef struct desktop_shell_launcher_apps desktop_shell_launcher_apps;
 
 struct desktop_shell_launcher_app{
 	char*id;
-	/* The name as the application's entry writes it: in its domain, the msgid of the name it shows. */
+	/* The default Name in the supplied desktop entry. */
 	char*name;
 	char*program;
-	/* The application's gettext domain; NULL shows the name as it is. */
-	char*domain;
+	/* The package manifest's label, used only when the entry has no Name. */
+	char*label;
 	/* The icon theme's name for it; NULL takes the program's. */
 	char*icon;
 	char*program_args;
+	gui_desktop_entry_name*localized_names;
+	size_t localized_name_count;
 	char**mime_types;
 	size_t mime_type_count;
 };
@@ -45,18 +48,13 @@ extern int desktop_shell_launcher_apps_add_entry(
 extern int desktop_shell_launcher_apps_add_spec(
 	desktop_shell_launcher_apps*apps,const char*spec
 );
-/*
- * Adds the application an XML entry describes:
- *   <application id="terminal" domain="terminal">
- *     <name>Terminal</name><exec>/bin/terminal</exec><icon>terminal</icon>
- *   </application>
- */
+/* Adds the application a supplied desktop entry describes. */
 extern int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path);
-/* Unknown XML files are ignored; malformed application entries fail. */
+/* Unknown files are ignored; malformed desktop entries fail. */
 extern int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const char*dir);
 /* Adds the applications pkgd has committed to its /system/apps registry. */
 extern int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps);
-/* The name to show, in the application's own translation for the current locale. */
+/* The supplied Name[locale], default Name, or the manifest label. */
 extern const char*desktop_shell_launcher_app_title(const desktop_shell_launcher_app*app);
 extern void desktop_shell_launcher_apps_filter(
 	desktop_shell_launcher_apps*apps,const char*query
