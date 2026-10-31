@@ -1,6 +1,7 @@
 target-user-app-launcher += $(O)/user/app-launcher/association.c.o
 target-user-app-launcher += $(O)/user/app-launcher/posix-backend.c.o
 target-user-app-launcher += $(O)/user/app-launcher/registry.c.o
+target-user-app-launcher += $(O)/user/gui/desktop-entry.c.o
 
 target-flags-user-app-launcher-registry.c.o += -I$(TOPDIR)/libs/mxml
 target-flags-user-app-launcher-main.c.o += \

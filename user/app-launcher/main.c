@@ -2,6 +2,7 @@
 
 #include<gui/app-launcher.h>
 #include<gui/app-registry.h>
+#include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-material.h>
@@ -105,7 +106,7 @@ static void open_dialog_build(lv_obj_t*content,void*opaque){
 		lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 		label=lv_label_create(row);
-		lv_label_set_text(label,app->domain?dgettext(app->domain,app->name):app->name);
+		lv_label_set_text(label,gui_app_registry_entry_title(app,gui_i18n_get_locale()));
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		lv_obj_set_flex_grow(label,1);
 		indicator=lv_label_create(row);

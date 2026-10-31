@@ -131,11 +131,11 @@ static void test_registered_associations(void){
 	static const char*const text_types[]={"text/plain","text/html","text/markdown","text/css","application/json","application/xml"};
 	gui_app_registry registry={0};
 	gui_app_registry_entry image={
-		.id="image-viewer",.name="Image Viewer",.program="/kifs/bin/open",
+		.id="image-viewer",.name="Image Viewer",.program="/kifs/bin/desktopd",
 		.media_types=(char**)image_types,.media_type_count=5,
 	};
 	gui_app_registry_entry text={
-		.id="text-editor",.name="Text Editor",.program="/kifs/bin/open",
+		.id="text-editor",.name="Text Editor",.program="/kifs/bin/desktopd",
 		.media_types=(char**)text_types,.media_type_count=6,
 	};
 	gui_app_launcher_options options={
@@ -153,7 +153,7 @@ static void test_registered_associations(void){
 	check(true,"application registry owns validated capability records");
 	launch(&mock,"/pictures/-cover.unknown",S_IFREG|0644,bmp,sizeof(bmp),NULL,&options);
 	check(!strcmp(mock.request.app_id,"image-viewer")&&
-		!strcmp(mock.request.program,"/kifs/bin/open")&&
+		!strcmp(mock.request.program,"/kifs/bin/desktopd")&&
 		!strcmp(mock.request.media_type,"image/bmp"),"BMP magic selects a capable registered app");
 	check(mock.request.argument_count==5&&!strcmp(mock.arguments[1],"--display")&&
 		!strcmp(mock.arguments[2],"4294967294")&&!strcmp(mock.arguments[3],"--")&&
@@ -282,7 +282,7 @@ static void test_registry_validation(void){
 	static char*duplicates[]={"application/json","application/json"};
 	gui_app_registry_entry entry={
 		.id="path-validation",.name="Path validation",
-		.program="/kifs/bin/open",
+		.program="/kifs/bin/desktopd",
 		.media_types=types,.media_type_count=1,
 	};
 	gui_app_registry_entry copy={0};
@@ -300,7 +300,7 @@ static void test_registry_validation(void){
 	entry.program="/kifs/bin/no-such-registered-program";errno=0;
 	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==ENOENT,
 		"missing executable paths are rejected");
-	entry.program="/kifs/bin/open";entry.icon="";errno=0;
+	entry.program="/kifs/bin/desktopd";entry.icon="";errno=0;
 	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EINVAL,
 		"empty optional display metadata is rejected");
 	entry.icon=NULL;
@@ -325,36 +325,38 @@ static bool write_entry_file(const char*path,const char*contents){
 	return ok;
 }
 
-static void test_registry_xml_filter(void){
+static void test_registry_desktop_filter(void){
 	static const char valid[]=
-		"<?xml version=\"1.0\"?><application id=\"registry-test\"><name>Registry test</name>"
-		"<exec>/kifs/bin/open</exec></application>";
+		"[Desktop Entry]\nType=Application\nName=Registry test\n"
+		"Name[zh_CN]=注册表测试\nExec=/kifs/bin/desktopd\n";
 	static const char unknown[]=
 		"<mime-info><application id=\"nested\"><name>Nested</name>"
-		"<exec>/kifs/bin/open</exec></application></mime-info>";
-	static const char malformed[]="<application id=\"broken\"><name>Broken</application>";
+		"<exec>/kifs/bin/desktopd</exec></application></mime-info>";
+	static const char malformed[]=
+		"[Desktop Entry]\nType=Application\nName=Broken\nExec=relative\n";
 	const char*directory="/tmp/app-registry-selftest";
 	gui_app_registry registry={0};
 	gui_app_registry_entry entry={0};
 	char valid_path[128],unknown_path[128],bad_path[128],link_path[128];
 	check(mkdir(directory,0700)==0,"create an application registry fixture directory");
-	snprintf(valid_path,sizeof(valid_path),"%s/10-valid.xml",directory);
+	snprintf(valid_path,sizeof(valid_path),"%s/registry-test.desktop",directory);
 	snprintf(unknown_path,sizeof(unknown_path),"%s/20-unknown.xml",directory);
-	snprintf(bad_path,sizeof(bad_path),"%s/30-malformed.xml",directory);
-	snprintf(link_path,sizeof(link_path),"%s/15-symlink.xml",directory);
+	snprintf(bad_path,sizeof(bad_path),"%s/30-malformed.desktop",directory);
+	snprintf(link_path,sizeof(link_path),"%s/15-symlink.desktop",directory);
 	check(write_entry_file(valid_path,valid)&&write_entry_file(unknown_path,unknown),
-		"write application and unrelated XML fixtures");
+		"write application and unrelated fixtures");
 	errno=0;
 	check(symlink(valid_path,link_path)==0&&
 		gui_app_registry_entry_load(&entry,link_path)<0&&errno==ELOOP,
 		"application registry descriptors are not followed through symlinks");
 	gui_app_registry_entry_clear(&entry);unlink(link_path);
 	check(gui_app_registry_load_dir(&registry,directory)==0&&registry.count==1&&
-		!strcmp(registry.items[0].id,"registry-test"),
-		"the registry filters unrelated XML documents");
+		!strcmp(registry.items[0].id,"registry-test")&&
+		!strcmp(gui_app_registry_entry_title(&registry.items[0],"zh-CN"),"注册表测试"),
+		"the registry reads supplied localized names and ignores unrelated files");
 	check(write_entry_file(bad_path,malformed)&&
 		gui_app_registry_load_dir(&registry,directory)<0&&errno==EINVAL,
-		"malformed application XML fails registry loading");
+		"malformed desktop entries fail registry loading");
 	gui_app_registry_clear(&registry);
 	unlink(valid_path);unlink(unknown_path);unlink(bad_path);unlink(link_path);rmdir(directory);
 }
@@ -363,7 +365,7 @@ static void test_registry_ipc(void){
 	static char*types[]={"application/json"};
 	static const char id[]="app-launcher-selftest";
 	gui_app_registry_entry entry={
-		.id=(char*)id,.name="Launcher test",.program="/kifs/bin/open",
+		.id=(char*)id,.name="Launcher test",.program="/kifs/bin/desktopd",
 		.media_types=types,.media_type_count=1,
 	};
 	gui_app_registry registry={0};
@@ -405,7 +407,7 @@ int main(void){
 	test_custom_associations();
 	test_validation_and_errors();
 	test_registry_validation();
-	test_registry_xml_filter();
+	test_registry_desktop_filter();
 	test_registry_ipc();
 	if(failures){printf("Application launcher selftest: %u failure(s)\n",failures);return 1;}
 	puts("Application launcher selftest: all checks passed");

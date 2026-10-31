@@ -3,6 +3,7 @@
 #ifndef AUXILIARYOS_GUI_APP_REGISTRY_H
 #define AUXILIARYOS_GUI_APP_REGISTRY_H
 
+#include<gui/desktop-entry.h>
 #include<gui/mime.h>
 #include<signal.h>
 #include<stddef.h>
@@ -20,8 +21,9 @@ struct gui_app_registry_entry{
 	char*id;
 	char*name;
 	char*program;
-	char*domain;
 	char*icon;
+	gui_desktop_entry_name*localized_names;
+	size_t localized_name_count;
 	char**media_types;
 	size_t media_type_count;
 	size_t media_type_capacity;
@@ -34,6 +36,9 @@ struct gui_app_registry{
 };
 
 extern bool gui_app_registry_id_valid(const char*id);
+extern const char*gui_app_registry_entry_title(
+	const gui_app_registry_entry*entry,const char*locale
+);
 extern void gui_app_registry_entry_clear(gui_app_registry_entry*entry);
 extern int gui_app_registry_entry_copy(
 	gui_app_registry_entry*copy,const gui_app_registry_entry*entry

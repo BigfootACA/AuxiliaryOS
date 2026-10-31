@@ -2,12 +2,11 @@
 
 #include<gui/app-registry.h>
 #include<gui/app-launcher.h>
+#include<gui/i18n.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
 #include<limits.h>
-#include<libintl.h>
-#include<mxml.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -39,6 +38,8 @@ struct registry_method{
 	const char*name;
 };
 
+static void registry_entry_clear_types(gui_app_registry_entry*entry);
+
 static int registry_reserve(gui_app_registry*registry,size_t required){
 	gui_app_registry_entry*items;
 	size_t capacity=registry->capacity?:16U;
@@ -65,9 +66,20 @@ bool gui_app_registry_id_valid(const char*id){
 
 void gui_app_registry_entry_clear(gui_app_registry_entry*entry){
 	if(!entry)return;
-	free(entry->id);free(entry->name);free(entry->program);free(entry->domain);free(entry->icon);
+	free(entry->id);free(entry->name);free(entry->program);free(entry->icon);
+	free(entry->localized_names);
 	for(size_t index=0;index<entry->media_type_count;index++)free(entry->media_types[index]);
 	free(entry->media_types);*entry=(gui_app_registry_entry){0};
+}
+
+const char*gui_app_registry_entry_title(
+	const gui_app_registry_entry*entry,const char*locale
+){
+	const char*title;
+	if(!entry)return "";
+	title=gui_desktop_entry_name_list(entry->name,entry->localized_names,
+		entry->localized_name_count,locale);
+	return title?title:"";
 }
 
 void gui_app_registry_clear(gui_app_registry*registry){
@@ -135,18 +147,22 @@ int gui_app_registry_entry_copy(
 ){
 	if(!copy||!entry){errno=EINVAL;return -1;}
 	if(!gui_app_registry_id_valid(entry->id)||!entry->name||!entry->name[0]||
-		(entry->domain&&(!entry->domain[0]||
-			strnlen(entry->domain,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX))||
 		(entry->icon&&(!entry->icon[0]||
 			strnlen(entry->icon,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX))||
-		entry->media_type_count>64U||
+		entry->media_type_count>64U||entry->localized_name_count>GUI_DESKTOP_ENTRY_NAMES_MAX||
 		(entry->media_type_count&&!entry->media_types)){errno=EINVAL;return -1;}
 	if(registry_program_validate(entry->program)<0)return -1;
 	*copy=(gui_app_registry_entry){0};
 	if(!(copy->id=strdup(entry->id))||!(copy->name=strdup(entry->name))||
 		!(copy->program=strdup(entry->program))||
-		(entry->domain&&!(copy->domain=strdup(entry->domain)))||
 		(entry->icon&&!(copy->icon=strdup(entry->icon))))goto fail;
+	if(entry->localized_name_count){
+		if(!(copy->localized_names=calloc(entry->localized_name_count,
+			sizeof(*copy->localized_names))))goto fail;
+		memcpy(copy->localized_names,entry->localized_names,
+			entry->localized_name_count*sizeof(*copy->localized_names));
+		copy->localized_name_count=entry->localized_name_count;
+	}
 	for(size_t index=0;index<entry->media_type_count;index++)
 		if(registry_entry_add_type(copy,entry->media_types[index])<0)goto fail;
 	return 0;
@@ -200,65 +216,36 @@ bool gui_app_registry_handles(
 	return false;
 }
 
-static const char*registry_element_text(mxml_node_t*element){
-	for(mxml_node_t*child=mxmlGetFirstChild(element);child;child=mxmlGetNextSibling(child))
-		if(mxmlGetType(child)==MXML_OPAQUE)return mxmlGetOpaque(child);
-	return NULL;
-}
-
-static const char*registry_xml_text(mxml_node_t*element,const char*tag){
-	for(mxml_node_t*child=mxmlGetFirstChild(element);child;child=mxmlGetNextSibling(child))
-		if(mxmlGetType(child)==MXML_ELEMENT&&
-			!strcmp(mxmlGetElement(child),tag))return registry_element_text(child);
-	return NULL;
-}
-
-static mxml_node_t*registry_document_element(mxml_node_t*tree){
-	const char*name=mxmlGetElement(tree);
-	mxml_node_t*root=tree;
-	if(name&&name[0]=='?'){
-		root=mxmlGetFirstChild(tree);
-		while(root&&mxmlGetType(root)!=MXML_ELEMENT)root=mxmlGetNextSibling(root);
-	}
-	return root;
-}
-
 int gui_app_registry_entry_load(gui_app_registry_entry*entry,const char*path){
-	mxml_node_t*tree,*root;
-	const char*id,*name,*program,*domain,*icon;
+	gui_desktop_entry*parsed_entry;
 	gui_app_registry_entry parsed={0};
-	int fd,status,saved;
+	int saved,result;
 	if(!entry||!path){errno=EINVAL;return -1;}
-	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
-	tree=mxmlLoadFdStatus(NULL,fd,MXML_OPAQUE_CALLBACK,&status);close(fd);
-	if(!tree||status!=1){if(tree)mxmlDelete(tree);errno=EINVAL;return -1;}
-	root=registry_document_element(tree);
-	if(!root||strcmp(mxmlGetElement(root),"application")){
-		errno=ENOMSG;goto fail;
-	}
-	id=root?mxmlElementGetAttr(root,"id"):NULL;
-	domain=root?mxmlElementGetAttr(root,"domain"):NULL;
-	name=root?registry_xml_text(root,"name"):NULL;
-	program=root?registry_xml_text(root,"exec"):NULL;
-	icon=root?registry_xml_text(root,"icon"):NULL;
-	if(!gui_app_registry_id_valid(id)||!name||!program||program[0]!='/'){
-		errno=EINVAL;goto fail;
-	}
+	if(!(parsed_entry=calloc(1,sizeof(*parsed_entry))))return -1;
+	if(gui_desktop_entry_load(parsed_entry,path)<0)goto fail_entry;
+	if(!parsed_entry->name[0]){errno=EINVAL;goto fail_entry;}
 	parsed=(gui_app_registry_entry){
-		.id=(char*)id,.name=(char*)name,.program=(char*)program,
-		.domain=(char*)domain,.icon=(char*)icon,
+		.id=parsed_entry->id,.name=parsed_entry->name,.program=parsed_entry->program,
+		.icon=parsed_entry->icon[0]?parsed_entry->icon:NULL,
+		.localized_names=parsed_entry->localized,
+		.localized_name_count=parsed_entry->localized_count,
 	};
-	for(mxml_node_t*node=mxmlGetFirstChild(root);node;node=mxmlGetNextSibling(node))
-		if(mxmlGetType(node)==MXML_ELEMENT&&
-			!strcmp(mxmlGetElement(node),"mimetype")){
-			const char*type=registry_element_text(node);
-			if(registry_entry_add_type(&parsed,type)<0)goto fail;
+	if(parsed_entry->mime_type_count){
+		if(!(parsed.media_types=calloc(parsed_entry->mime_type_count,
+			sizeof(*parsed.media_types))))goto fail_entry;
+		parsed.media_type_capacity=parsed_entry->mime_type_count;
+		for(size_t index=0;index<parsed_entry->mime_type_count;index++){
+			if(!(parsed.media_types[index]=strdup(parsed_entry->mime_types[index])))goto fail;
+			parsed.media_type_count++;
 		}
-	if(gui_app_registry_entry_copy(entry,&parsed)<0)goto fail;
-	mxmlDelete(tree);return 0;
+	}
+	result=gui_app_registry_entry_copy(entry,&parsed);
+	saved=errno;registry_entry_clear_types(&parsed);free(parsed_entry);errno=saved;
+	return result;
 fail:
-	saved=errno?:EINVAL;mxmlDelete(tree);gui_app_registry_entry_clear(&parsed);errno=saved;
-	return -1;
+	registry_entry_clear_types(&parsed);
+fail_entry:
+	saved=errno?:EINVAL;free(parsed_entry);errno=saved;return -1;
 }
 
 static int entry_id_order(const void*left,const void*right){
@@ -293,7 +280,7 @@ int gui_app_registry_load_dir(gui_app_registry*registry,const char*path){
 			name_capacity=item->record_length-(size_t)offsetof(registry_dirent64,name);
 			name_length=strnlen(item->name,name_capacity);
 			if(!name_length||name_length==name_capacity||item->name[0]=='.'||
-				name_length<5U||strcmp(item->name+name_length-4U,".xml"))continue;
+				name_length<9U||strcmp(item->name+name_length-8U,".desktop"))continue;
 			if(snprintf(filename,GUI_APP_LAUNCHER_PATH_MAX,"%s/%s",path,item->name)>=
 				(int)GUI_APP_LAUNCHER_PATH_MAX){result=-1,errno=ENAMETOOLONG;break;}
 			if(gui_app_registry_entry_load(&entry,filename)<0){
@@ -324,8 +311,18 @@ static int write_entry(ipcbus_writer*writer,const gui_app_registry_entry*entry){
 	ENTRY_WRITE_STRING("id",entry->id);
 	ENTRY_WRITE_STRING("name",entry->name);
 	ENTRY_WRITE_STRING("exec",entry->program);
-	ENTRY_WRITE_STRING("domain",entry->domain);
 	ENTRY_WRITE_STRING("icon",entry->icon);
+	if(!result)result=ipcbus_write_key(writer,"localizedNames");
+	if(!result)result=ipcbus_write_array_begin(writer);
+	for(size_t index=0;!result&&index<entry->localized_name_count;index++){
+		if(!result)result=ipcbus_write_map_begin(writer);
+		if(!result)result=ipcbus_write_key(writer,"locale");
+		if(!result)result=ipcbus_write_string(writer,entry->localized_names[index].locale);
+		if(!result)result=ipcbus_write_key(writer,"name");
+		if(!result)result=ipcbus_write_string(writer,entry->localized_names[index].name);
+		if(!result)result=ipcbus_write_map_end(writer);
+	}
+	if(!result)result=ipcbus_write_array_end(writer);
 	if(!result)result=ipcbus_write_key(writer,"mimeTypes");
 	if(!result)result=ipcbus_write_array_begin(writer);
 	for(size_t index=0;!result&&index<entry->media_type_count;index++)
@@ -359,22 +356,37 @@ static int view_entry(gui_app_registry_entry*entry,ipcbus_view view){
 	const char*id=view_string(ipcbus_view_get(view,"id"));
 	const char*name=view_string(ipcbus_view_get(view,"name"));
 	const char*program=view_string(ipcbus_view_get(view,"exec"));
-	const char*domain=view_string(ipcbus_view_get(view,"domain"));
 	const char*icon=view_string(ipcbus_view_get(view,"icon"));
 	ipcbus_view types=ipcbus_view_get(view,"mimeTypes");
+	ipcbus_view names=ipcbus_view_get(view,"localizedNames");
 	int saved;
 	gui_app_registry_entry parsed={.id=(char*)id,.name=(char*)name,
-		.program=(char*)program,.domain=(char*)domain,.icon=(char*)icon};
+		.program=(char*)program,.icon=(char*)icon};
 	if(!id||!name||!program||ipcbus_view_type(types)!=IPCBUS_TYPE_ARRAY||
-		ipcbus_view_count(types)>64U){errno=EINVAL;return -1;}
+		ipcbus_view_count(types)>64U||ipcbus_view_type(names)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_view_count(names)>GUI_DESKTOP_ENTRY_NAMES_MAX){errno=EINVAL;return -1;}
+	if(ipcbus_view_count(names)){
+		if(!(parsed.localized_names=calloc(ipcbus_view_count(names),
+			sizeof(*parsed.localized_names))))goto fail;
+		parsed.localized_name_count=ipcbus_view_count(names);
+		for(size_t index=0;index<parsed.localized_name_count;index++){
+			ipcbus_view item=ipcbus_view_at(names,index);
+			const char*locale=view_string(ipcbus_view_get(item,"locale"));
+			const char*localized=view_string(ipcbus_view_get(item,"name"));
+			if(!locale||!localized||strlen(locale)>=GUI_DESKTOP_ENTRY_LOCALE_MAX||
+			   strlen(localized)>=GUI_DESKTOP_ENTRY_NAME_MAX){errno=EINVAL;goto fail;}
+			strcpy(parsed.localized_names[index].locale,locale);
+			strcpy(parsed.localized_names[index].name,localized);
+		}
+	}
 	for(size_t index=0;index<ipcbus_view_count(types);index++){
 		const char*type=view_string(ipcbus_view_at(types,index));
 		if(registry_entry_add_type(&parsed,type)<0)goto fail;
 	}
 	if(gui_app_registry_entry_copy(entry,&parsed)<0)goto fail;
-	registry_entry_clear_types(&parsed);return 0;
+	registry_entry_clear_types(&parsed);free(parsed.localized_names);return 0;
 fail:
-	saved=errno;registry_entry_clear_types(&parsed);errno=saved;return -1;
+	saved=errno;registry_entry_clear_types(&parsed);free(parsed.localized_names);errno=saved;return -1;
 }
 
 static int registry_value_read(gui_app_registry*registry,ipcbus_view view){
