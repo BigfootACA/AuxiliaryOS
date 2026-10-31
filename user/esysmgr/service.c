@@ -346,6 +346,30 @@ int service_exit_code(unit*u){
 	return -1;
 }
 
+// Which service owns a process, as the cgroup every process of it joins before exec.
+int service_cgroup_of_pid(pid_t pid,char*out,size_t len){
+	pid_t pids[256];
+	if(pid<=0||!out||!len)return EINVAL;
+	out[0]=0;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		service*s;
+		size_t n;
+		if(u->type!=UNIT_SERVICE||(u->status!=STAT_STARTING&&!unit_active(u))||
+		   !(s=SVC(u))||!s->cg)continue;
+		n=cgroup_pids(s->cg,pids,sizeof(pids)/sizeof(*pids));
+		for(size_t i=0;i<n;i++)if(pids[i]==pid){
+			const char*path=cgroup_path(s->cg);
+			if(!path||(size_t)snprintf(out,len,"%s",path)>=len){
+				out[0]=0;
+				return ENAMETOOLONG;
+			}
+			return 0;
+		}
+	}
+	return ESRCH;
+}
+
 /* -------------------------------------------------------------- processes */
 
 // the environment a process of u starts with

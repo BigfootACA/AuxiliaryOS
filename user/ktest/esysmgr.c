@@ -297,10 +297,10 @@ static void test_session_quota(void){
 
 static void test_session_owner_death(void){
 	ipcbus_value*args;
-	ipcbus_result res={0};
+	ipcbus_result res;
 	char group[320]={0},text[320];
 	const char*path;
-	int pipefd[2];
+	int pipefd[2],other;
 	pid_t child;
 	bool gone=false;
 	if(pipe(pipefd)<0){
@@ -310,12 +310,16 @@ static void test_session_owner_death(void){
 	child=fork();
 	if(!child){
 		close(pipefd[0]);
+		memset(&res,0,sizeof(res));
 		args=ipcbus_value_map();
 		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
-		if(session_call("CreateScope",args,&res))_exit(1);
+		other=ipcbus_create();
+		if(other<0||ipcbus_call_method(other,SESSIONS,"CreateScope",args,&res)||res.status)_exit(1);
 		path=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL);
 		if(!path||snprintf(text,sizeof(text),"%s",path)>=(int)sizeof(text))_exit(1);
+		ipcbus_result_release(other,&res);
+		ipcbus_destroy(other);
 		if(write(pipefd[1],text,strlen(text)+1)!=(ssize_t)(strlen(text)+1))_exit(1);
 		for(;;)pause();
 	}
@@ -349,12 +353,17 @@ static void test_session_cross_owner(void){
 	get_field("test-sleep","cgroup",group,sizeof(group));
 	child=fork();
 	if(!child){
-		args=ipcbus_value_map();
-		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
 		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
-		status=session_call_new_bus("State",args);
-		ipcbus_value_free(args);
-		_exit(status==-EACCES?0:1);
+		status=0;
+		for(unsigned i=0;i<3;i++){
+			static const char*const methods[]={"Signal","State","Remove"};
+			args=ipcbus_value_map();
+			ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+			if(i==0)ipcbus_value_set(args,"signal",ipcbus_value_int(SIGTERM));
+			if(session_call_new_bus(methods[i],args)!=-EACCES)status=1;
+			ipcbus_value_free(args);
+		}
+		_exit(status);
 	}
 	status=0;
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),

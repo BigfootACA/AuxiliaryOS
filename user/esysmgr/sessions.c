@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * Session scopes are control groups for processes a service starts for an
- * authenticated user. The service names the user and may attach the leader,
- * then waits for the group to empty, signals what is left, and removes it.
+ * authenticated user. A scope belongs to the active service cgroup that made
+ * it and to its owner process, which names the user and may attach the leader.
+ * The service then waits for the group to empty, signals what is left, and
+ * removes it. Scopes left by a dead owner are killed and reaped.
  */
 #include<errno.h>
 #include<signal.h>
@@ -15,30 +17,42 @@
 #include"esysmgr.h"
 
 #define ERROR_PREFIX "org.auxiliaryos.esysmgr.Error."
+#define SCOPE_CGROUP_MAX 512
+#define SCOPES_PER_SERVICE 64
+#define SCOPES_TOTAL 1024
+#define SCOPE_REAP_MS 1000
 
 typedef struct session_scope{
 	list node;
 	uint64_t id;
 	uid_t user;
 	pid_t leader;
+	pid_t owner;
+	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
+	bool closing;
 }session_scope;
 
 static list_queue scopes=list_queue_initiator;
 static uint64_t next_scope=1;
+static size_t scope_count;
+static mgr_timer reap_timer;
 
 static int32_t reply_error(ipcbus_call*call,int error,const char*message){
 	const char*name=error==EINVAL?ERROR_PREFIX "InvalidArguments":
 		error==EACCES||error==EPERM?ERROR_PREFIX "AccessDenied":
 		error==ENOENT?ERROR_PREFIX "NoSuchScope":
-		error==EBUSY?ERROR_PREFIX "Busy":ERROR_PREFIX "Failed";
+		error==EBUSY?ERROR_PREFIX "Busy":
+		error==ENOSPC?ERROR_PREFIX "ResourceExhausted":ERROR_PREFIX "Failed";
 	(void)ipcbus_reply_error(call,-error,name,message?message:strerror(error));
 	return -error;
 }
 
-static bool from_root(ipcbus_call*call,const ipcbus_message*msg){
-	if(!msg->uid)return true;
-	(void)reply_error(call,EACCES,"only root may manage session scopes");
+static bool caller_service(ipcbus_call*call,const ipcbus_message*msg,
+	char*service,size_t len){
+	int error=service_cgroup_of_pid(msg->tgid,service,len);
+	if(!error)return true;
+	(void)reply_error(call,EACCES,"only a system service may manage session scopes");
 	return false;
 }
 
@@ -50,7 +64,62 @@ static session_scope*scope_find(uint64_t id){
 	return NULL;
 }
 
-static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg){
+static size_t service_scopes(const char*service){
+	size_t count=0;
+	for(list*l=scopes.head;l;l=list_next(l)){
+		session_scope*scope=container_of(l,session_scope,node);
+		if(!strcmp(scope->service,service))count++;
+	}
+	return count;
+}
+
+static uint64_t new_scope_id(void){
+	uint64_t first=next_scope;
+	for(;;){
+		uint64_t id=next_scope++;
+		if(!next_scope)next_scope=1;
+		if(!scope_find(id))return id;
+		if(next_scope==first)return 0;
+	}
+}
+
+static void scope_drop(session_scope*scope){
+	list_queue_remove(&scopes,&scope->node);
+	cgroup_close(scope->cg);
+	free(scope);
+	scope_count--;
+}
+
+// Kill what is left and remove the scope once its group is empty.
+static void scope_close(session_scope*scope){
+	int error;
+	scope->closing=true;
+	if(cgroup_populated(scope->cg)){
+		(void)cgroup_kill_all(scope->cg);
+		if(cgroup_populated(scope->cg))return;
+	}
+	if((error=cgroup_remove(scope->cg))&&error!=ENOENT){
+		mgr_log(LOG_WARN,"session %llu: cannot remove its control group: %s",
+			(unsigned long long)scope->id,strerror(error));
+		return;
+	}
+	scope_drop(scope);
+}
+
+static void reap_scopes(mgr_timer*t){
+	char service[SCOPE_CGROUP_MAX];
+	for(list*l=scopes.head;l;){
+		list*next=list_next(l);
+		session_scope*scope=container_of(l,session_scope,node);
+		if(scope->closing||service_cgroup_of_pid(scope->owner,service,sizeof(service))||
+		   strcmp(service,scope->service))scope_close(scope);
+		l=next;
+	}
+	timer_arm_in(t,SCOPE_REAP_MS);
+}
+
+static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg,
+	const char*service){
 	int64_t id;
 	session_scope*scope;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"scope"),&id)||id<=0){
@@ -59,6 +128,10 @@ static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg){
 	}
 	if(!(scope=scope_find((uint64_t)id)))
 		(void)reply_error(call,ENOENT,"no such session scope");
+	else if(strcmp(scope->service,service)){
+		(void)reply_error(call,EACCES,"the scope belongs to another service");
+		scope=NULL;
+	}
 	return scope;
 }
 
@@ -86,11 +159,11 @@ static int32_t write_scope(ipcbus_call*call,const session_scope*scope){
 static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
 	struct stat st;
-	char name[64];
+	char name[64],service[SCOPE_CGROUP_MAX],leader_service[SCOPE_CGROUP_MAX];
 	int64_t user,leader;
-	int error;
+	int error,r;
 	(void)bus;(void)data;
-	if(!from_root(call,msg))return -EACCES;
+	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"user"),&user)||user<0||
 	   (uint64_t)user>(uid_t)-1||!ipcbus_view_int(ipcbus_view_get(msg->value,"leader"),&leader)||
 	   leader<0||leader>INT32_MAX)
@@ -99,12 +172,21 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		snprintf(name,sizeof(name),"/proc/%d",(int)leader);
 		if(stat(name,&st)<0)return reply_error(call,errno,NULL);
 		if(st.st_uid!=(uid_t)user)return reply_error(call,EPERM,"the leader is not the user's");
+		if(service_cgroup_of_pid((pid_t)leader,leader_service,sizeof(leader_service))||
+		   strcmp(leader_service,service))
+			return reply_error(call,EACCES,"the leader belongs to another service");
 	}
+	if(service_scopes(service)>=SCOPES_PER_SERVICE||scope_count>=SCOPES_TOTAL)
+		return reply_error(call,ENOSPC,"too many live session scopes");
 	if(!(scope=calloc(1,sizeof(*scope))))return reply_error(call,ENOMEM,NULL);
-	scope->id=next_scope++;
-	if(!scope->id)scope->id=next_scope++;
+	if(!(scope->id=new_scope_id())){
+		free(scope);
+		return reply_error(call,EAGAIN,"no session scope id is free");
+	}
 	scope->user=(uid_t)user;
 	scope->leader=(pid_t)leader;
+	scope->owner=msg->tgid;
+	snprintf(scope->service,sizeof(scope->service),"%s",service);
 	snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
 	if(!(scope->cg=cgroup_open(name,NULL,NULL))){
 		error=errno?:ENOMEM;
@@ -117,30 +199,37 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		return reply_error(call,error,"cannot attach the session leader");
 	}
 	list_queue_push(&scopes,&scope->node);
-	return write_scope(call,scope);
+	scope_count++;
+	if((r=write_scope(call,scope))<0)scope_close(scope);
+	return r;
 }
 
 static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
+	char service[SCOPE_CGROUP_MAX],target_service[SCOPE_CGROUP_MAX];
 	int64_t pid=msg->tgid;
 	int error;
 	(void)bus;(void)data;
-	if(!from_root(call,msg))return -EACCES;
-	if(!(scope=request_scope(call,msg)))return 0;
+	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
+	if(!(scope=request_scope(call,msg,service)))return 0;
 	if(ipcbus_view_get(msg->value,"pid").at&&
 	   (!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||pid<=0||pid>INT32_MAX))
 		return reply_error(call,EINVAL,"pid is a process id");
+	if(service_cgroup_of_pid((pid_t)pid,target_service,sizeof(target_service))||
+	   strcmp(target_service,service))
+		return reply_error(call,EACCES,"the process belongs to another service");
 	if((error=cgroup_join(scope->cg,(pid_t)pid)))return reply_error(call,error,NULL);
 	return 0;
 }
 
 static int32_t on_signal(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
+	char service[SCOPE_CGROUP_MAX];
 	int64_t sig;
 	int error;
 	(void)bus;(void)data;
-	if(!from_root(call,msg))return -EACCES;
-	if(!(scope=request_scope(call,msg)))return 0;
+	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
+	if(!(scope=request_scope(call,msg,service)))return 0;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"signal"),&sig)||sig<=0||sig>64)
 		return reply_error(call,EINVAL,"signal is a signal number");
 	if((error=cgroup_signal(scope->cg,(int)sig)))return reply_error(call,error,NULL);
@@ -151,11 +240,12 @@ static int32_t on_state(int bus,ipcbus_call*call,const ipcbus_message*msg,void*d
 	session_scope*scope;
 	ipcbus_writer writer;
 	pid_t pids[64];
+	char service[SCOPE_CGROUP_MAX];
 	size_t tasks;
 	int32_t r;
 	(void)bus;(void)data;
-	if(!from_root(call,msg))return -EACCES;
-	if(!(scope=request_scope(call,msg)))return 0;
+	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
+	if(!(scope=request_scope(call,msg,service)))return 0;
 	tasks=cgroup_pids(scope->cg,pids,sizeof(pids)/sizeof(*pids));
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -173,15 +263,14 @@ static int32_t on_state(int bus,ipcbus_call*call,const ipcbus_message*msg,void*d
 
 static int32_t on_remove(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
+	char service[SCOPE_CGROUP_MAX];
 	int error;
 	(void)bus;(void)data;
-	if(!from_root(call,msg))return -EACCES;
-	if(!(scope=request_scope(call,msg)))return 0;
+	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
+	if(!(scope=request_scope(call,msg,service)))return 0;
 	if(cgroup_populated(scope->cg))return reply_error(call,EBUSY,"the session scope is not empty");
-	if((error=cgroup_remove(scope->cg)))return reply_error(call,error,NULL);
-	list_queue_remove(&scopes,&scope->node);
-	cgroup_close(scope->cg);
-	free(scope);
+	if((error=cgroup_remove(scope->cg))&&error!=ENOENT)return reply_error(call,error,NULL);
+	scope_drop(scope);
 	return 0;
 }
 
@@ -202,5 +291,7 @@ int sessions_init(int bus){
 			return error;
 		}
 	}
+	reap_timer.fn=reap_scopes;
+	timer_arm_in(&reap_timer,SCOPE_REAP_MS);
 	return 0;
 }

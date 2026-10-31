@@ -376,6 +376,8 @@ extern int socket_take_connection(unit*socket);
 extern char**service_bus_prefixes(unit*u);
 // service.c: how its main process last ended, 128+N for signal N; -1 before it has
 extern int service_exit_code(unit*u);
+// service.c: the active service cgroup pid is in, empty with ESRCH when there is none
+extern int service_cgroup_of_pid(pid_t pid,char*out,size_t len);
 // timer.c and socket.c: what they start
 extern const char*timer_target(unit*u);
 extern const char*socket_target(unit*u);
