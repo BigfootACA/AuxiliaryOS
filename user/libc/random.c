@@ -9,6 +9,8 @@
 
 #if WORD_SIZE==4
 #define SYS_getrandom 384
+#elif defined(__x86_64__)
+#define SYS_getrandom 318
 #else
 #define SYS_getrandom 278
 #endif

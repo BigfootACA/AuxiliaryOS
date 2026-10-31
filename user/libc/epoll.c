@@ -10,6 +10,10 @@
 #define SYS_epoll_create1 357
 #define SYS_epoll_ctl 251
 #define SYS_epoll_pwait 346
+#elif defined(__x86_64__)
+#define SYS_epoll_create1 291
+#define SYS_epoll_ctl 233
+#define SYS_epoll_pwait 281
 #else
 #define SYS_epoll_create1 20
 #define SYS_epoll_ctl 21

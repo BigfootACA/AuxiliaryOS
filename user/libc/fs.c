@@ -21,6 +21,14 @@
 #define SYS_statfs  266
 #define SYS_fstatfs 267
 #define SYS_sync    36
+#elif defined(__x86_64__)
+#define SYS_mknodat 259
+#define SYS_umount2 166
+#define SYS_mount   165
+#define SYS_pivot_root 155
+#define SYS_statfs  137
+#define SYS_fstatfs 138
+#define SYS_sync    162
 #else
 #define SYS_mknodat 33
 #define SYS_umount2 39

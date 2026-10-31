@@ -386,10 +386,12 @@ int stat_main(int argc,char**argv){
 			if(date_format_time(change,sizeof(change),"%Y-%m-%d %H:%M:%S.%N +0000",&stamp,false)!=0)
 				snprintf(change,sizeof(change),"%lld",(long long)st.st_ctime);
 		if(printf("  File: ")<0||emit_default_name(argv[optind],&st)<0||
-		   printf("\n  Size: %-10lld Blocks: %-10lld IO Block: %-6d %s\n",
-			st.st_size,st.st_blocks,st.st_blksize,file_type(st.st_mode))<0||
-		   printf("Device: %u,%u Inode: %-10llu Links: %u\n",
-			major(st.st_dev),minor(st.st_dev),st.st_ino,st.st_nlink)<0||
+		   printf("\n  Size: %-10lld Blocks: %-10lld IO Block: %-6lld %s\n",
+			st.st_size,st.st_blocks,(long long)st.st_blksize,
+			file_type(st.st_mode))<0||
+		   printf("Device: %u,%u Inode: %-10llu Links: %llu\n",
+			major(st.st_dev),minor(st.st_dev),st.st_ino,
+			(unsigned long long)st.st_nlink)<0||
 		   ((S_ISCHR(st.st_mode)||S_ISBLK(st.st_mode))&&
 		    printf("Device type: %u,%u\n",major(st.st_rdev),minor(st.st_rdev))<0)||
 		   printf("Access: (%04o/%s)  Uid: (%5u/%s)   Gid: (%5u/%s)\n",

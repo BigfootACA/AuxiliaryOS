@@ -340,11 +340,16 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 		l->config.stack_size<CORO_STACK_MIN||l->config.stack_size>CORO_STACK_MAX){free(l);return __coro_fail(EINVAL);}
 	if(__coro_poll_init(l)<0){free(l);return -1;}
 	if(__coro_fault_init(l)<0){error=errno;l->poller->destroy(l);free(l);return __coro_fail(error);}
+	if(l->config.processes&&__coro_process_launcher_start(l)<0){
+		error=errno;__coro_fault_destroy(l);l->poller->destroy(l);free(l);
+		return __coro_fail(error);
+	}
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&old_cancel);
 	__pthread_coro_set(l);
 	l->root.loop=l,l->root.deadline=CORO_NEVER;
 	if(__coro_spawn(&l->root,NULL,main,arg,NULL)<0)error=errno;
-	while(l->root.live){
+	while(l->root.live||__coro_jobs_busy(l)){
+		__coro_jobs_poll(l);
 		int bus_ready=__coro_bus_poll(l);
 		__coro_diag_poll(l);
 		coro_deadline now=coro_now(),turn=now;
@@ -364,7 +369,7 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 			l->current=NULL;
 			if(t->state==CORO_DONE)task_destroy(t);
 		}
-		if(!l->root.live)break;
+		if(!l->root.live&&!__coro_jobs_busy(l))break;
 		int timeout=l->ready?0:-1;
 		if(!l->ready&&l->heap_count){
 			now=coro_now();
@@ -373,13 +378,16 @@ int coro_run(const coro_config*config,coro_fn main,void*arg){
 		}
 		struct epoll_event events[64];
 		timeout=__coro_bus_timeout(l,timeout);
+		if(__coro_jobs_busy(l)&&(timeout<0||timeout>10))timeout=10;
 		if(bus_ready)timeout=0;
 		int n=l->poller->wait(l,events,64,timeout);
 		if(n<0&&errno!=EINTR){error=errno;coro_scope_cancel(&l->root);}
 		for(int i=0;i<n;i++)__coro_fd_event(l,events[i].data.u64,events[i].events);
 	}
 	if(!error)error=l->root.error;
+	__coro_jobs_destroy(l);
 	__coro_bus_destroy(l);
+	__coro_process_launcher_stop(l);
 	while(l->fds)coro_fd_close(l->fds);
 	if(l->root.children||l->all||l->stack_bytes||l->tasks)abort();
 	l->poller->destroy(l);

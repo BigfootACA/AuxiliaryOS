@@ -8,10 +8,17 @@
 #include<sys/shm.h>
 #include<sys/stat.h>
 
+#if defined(__x86_64__)
+#define SYS_shmget 29
+#define SYS_shmat 30
+#define SYS_shmctl 31
+#define SYS_shmdt 67
+#else
 #define SYS_shmget 194
 #define SYS_shmctl 195
 #define SYS_shmat 196
 #define SYS_shmdt 197
+#endif
 
 /* The same folding glibc and musl use, so keys agree with Linux programs. */
 key_t ftok(const char*path,int project){

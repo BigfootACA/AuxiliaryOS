@@ -19,16 +19,25 @@
 #include<syscall.h>
 #include<time.h>
 
+#if WORD_SIZE==4
 #define SYS_exit 93
 #define SYS_getpid 172
-#if WORD_SIZE==4
 #define SYS_gettid 224
 #define SYS_futex 240
+#define SYS_tgkill 131
+#elif defined(__x86_64__)
+#define SYS_exit 60
+#define SYS_getpid 39
+#define SYS_gettid 186
+#define SYS_futex 202
+#define SYS_tgkill 234
 #else
+#define SYS_exit 93
+#define SYS_getpid 172
 #define SYS_gettid 178
 #define SYS_futex 98
-#endif
 #define SYS_tgkill 131
+#endif
 
 #define FUTEX_WAIT_PRIVATE 128
 #define FUTEX_WAKE_PRIVATE 129
@@ -88,6 +97,7 @@ static int fallback_h_errno;
 static char fallback_dlerror[512];
 static int fallback_dlerror_valid;
 static volatile int pthread_initialized;
+static unsigned live_threads=1;
 static pthread_t detached_reap_head;
 
 static void detached_queue(pthread_t thread){
@@ -168,6 +178,11 @@ void __pthread_fork_child(void){
 	if(!self)return;
 	self->tid=(int)syscall(SYS_gettid,0,0,0,0,0,0);
 	self->tgid=(int)syscall(SYS_getpid,0,0,0,0,0,0);
+	__atomic_store_n(&live_threads,1,__ATOMIC_RELEASE);
+}
+
+int __pthread_single_threaded(void){
+	return __atomic_load_n(&live_threads,__ATOMIC_ACQUIRE)==1;
 }
 
 pthread_t pthread_self(void){
@@ -355,11 +370,13 @@ int pthread_create(
 	thread->start=start;
 	thread->arg=arg;
 	top=(void*)((uintptr_t)thread->stack+thread->stack_size);
+	__atomic_add_fetch(&live_threads,1,__ATOMIC_ACQ_REL);
 	tid=__clone(
 		thread_start,top,flags,thread,
 		(int*)&thread->tid,thread,(int*)&thread->tid
 	);
 	if(unlikely(tid<0)){
+		__atomic_sub_fetch(&live_threads,1,__ATOMIC_ACQ_REL);
 		int error=-tid;
 		free(thread->stack);
 		free(thread);
@@ -379,6 +396,7 @@ noreturn void pthread_exit(void*result){
 			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
 		))detached_queue(self);
 	}
+	__atomic_sub_fetch(&live_threads,1,__ATOMIC_ACQ_REL);
 	syscall(SYS_exit,0,0,0,0,0,0);
 	while(1);
 }

@@ -37,7 +37,11 @@ typedef union epoll_data{
 struct epoll_event{
 	uint32_t events;
 	epoll_data_t data;
-};
+}
+#if defined(__x86_64__)
+__attribute__((packed))
+#endif
+;
 
 #ifdef USER
 #include<signal.h>

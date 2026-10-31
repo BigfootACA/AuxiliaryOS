@@ -67,7 +67,7 @@ static int worker_loop(void*arg){
 	coro_fd*event;
 	int copy=fcntl(worker->event,F_DUPFD_CLOEXEC,0);
 	if(copy<0)return -errno;
-	if(__coro_fd_adopt_event(copy,&event)<0){int error=errno;close(copy);return -error;}
+	if(coro_fd_adopt_event(copy,&event)<0){int error=errno;close(copy);return -error;}
 	coro_scope*s=coro_scope_open(CORO_NEVER);
 	if(!s)return -errno;
 	for(;;){

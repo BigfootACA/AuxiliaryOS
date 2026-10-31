@@ -3,9 +3,10 @@
 #include<errno.h>
 #include<netdb.h>
 #include<stdio.h>
-#include<string.h>
 #include<stdlib.h>
+#include<fcntl.h>
 #include<unistd.h>
+#include<string.h>
 #include<sys/wait.h>
 #include<signal.h>
 #include"../context.h"
@@ -19,6 +20,24 @@ extern int coro_register_test(coro_context*from,coro_context*to);
 extern int coro_altstack_test(void);
 extern int coro_scheduler_test(void);
 extern int coro_bus_sync_test(void);
+extern int coro_process_file_test(void);
+extern int coro_http_test(void);
+
+static int telnet_login_helper(void){
+	for(int fd=3;fd<1024;fd++)if(fcntl(fd,F_GETFD)>=0){
+		fprintf(stderr,"FAIL: login inherited descriptor %d\n",fd);
+		return 125;
+	}
+	const char ready[]="TELNET-READY\n";
+	if(write(STDOUT_FILENO,ready,sizeof(ready)-1)!=(ssize_t)(sizeof(ready)-1))return 1;
+	for(;;){
+		char byte;
+		ssize_t got=read(STDIN_FILENO,&byte,1);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0)return 0;
+		if(write(STDOUT_FILENO,&byte,1)!=1)return 1;
+	}
+}
 
 static unsigned fp_get(void){
 	unsigned value;
@@ -63,6 +82,20 @@ static int guard_test(void*address){
 	return WIFSIGNALED(status)&&WTERMSIG(status)==11?0:-1;
 }
 
+static int fatal_root(void*arg){
+	(void)arg;
+	raise(SIGSEGV);
+	return -EIO;
+}
+
+static int fatal_test(void){
+	int status;
+	pid_t child=fork();
+	if(!child){coro_run(NULL,fatal_root,NULL);_exit(125);}
+	return child<0||waitpid(child,&status,0)!=child||
+		!WIFSIGNALED(status)||WTERMSIG(status)!=SIGSEGV;
+}
+
 static void error_entry(void*arg){
 	(void)arg;
 	for(;;){
@@ -74,10 +107,27 @@ static void error_entry(void*arg){
 }
 
 int main(int argc,char**argv){
+	if(argc>1&&!strcmp(argv[1],"--http-test"))return coro_http_test();
+	if(argc>1&&!strcmp(argv[1],"--process-test"))return coro_process_file_test();
+	if(argc>1&&!strcmp(argv[1],"--fatal-test"))return fatal_test();
+	if(getenv("CORO_TELNET_LOGIN"))return telnet_login_helper();
 	if(argc>1&&!strcmp(argv[1],"--altstack-default")){
 		stack_t s;
 		return sigaltstack(NULL,&s)<0||s.ss_sp||s.ss_size||s.ss_flags!=SS_DISABLE;
 	}
+	if(argc>1&&!strcmp(argv[1],"--child-exit"))return 23;
+	if(argc>1&&!strcmp(argv[1],"--child-fd-clean")){
+		for(int fd=3;fd<1024;fd++)if(fcntl(fd,F_GETFD)>=0)return 125;
+		return 23;
+	}
+	if(argc>1&&!strcmp(argv[1],"--child-background")){
+		pid_t child=fork();
+		if(child<0)return 125;
+		if(!child){sleep(100);_exit(0);}
+		printf("%d\n",child);
+		return 23;
+	}
+	if(argc>1&&!strcmp(argv[1],"--child-sleep")){sleep(100);return 0;}
 	unsigned original=fp_get(),fp;
 	child_fp=original;
 #if defined(__aarch64__)
@@ -92,6 +142,10 @@ int main(int argc,char**argv){
 	}
 	__coro_context_init(&child,&stack,entry,&stack);
 	int failed=0;
+	if(fatal_test()){
+		printf("FAIL: runtime fatal handler did not preserve SIGSEGV\n");
+		failed=1;
+	}
 	for(unsigned i=0;i<100000;i++){
 		fp_set(fp);
 		if(coro_register_test(&caller,&child)||fp_get()!=fp)failed=1;
@@ -111,6 +165,8 @@ int main(int argc,char**argv){
 	failed|=coro_altstack_test();
 	failed|=coro_scheduler_test();
 	failed|=coro_bus_sync_test();
+	failed|=coro_process_file_test();
+	failed|=coro_http_test();
 	printf("coro context: %s (%u switches)\n",failed?"FAIL":"PASS",switches);
 	return failed;
 }

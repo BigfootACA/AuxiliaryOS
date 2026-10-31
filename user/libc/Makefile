@@ -17,6 +17,7 @@ target-user-libc-so += $(O)/user/libc/environment.c.o
 target-user-libc-so += $(O)/user/libc/random.c.o
 target-user-libc-so += $(O)/user/libc/pty.c.o
 target-user-libc-so += $(O)/user/libc/pthread.c.o
+target-user-libc-so += $(O)/user/libc/pidfd.c.o
 target-user-libc-so += $(O)/user/libc/fs.c.o
 target-user-libc-so += $(O)/user/libc/perm.c.o
 target-user-libc-so += $(O)/user/libc/events.c.o

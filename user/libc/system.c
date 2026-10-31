@@ -16,6 +16,9 @@
 #if WORD_SIZE==4
 #define SYS_reboot 88
 #define SYS_syslog 103
+#elif defined(__x86_64__)
+#define SYS_reboot 169
+#define SYS_syslog 103
 #else
 #define SYS_reboot 142
 #define SYS_syslog 116

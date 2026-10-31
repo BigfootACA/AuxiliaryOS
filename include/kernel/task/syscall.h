@@ -52,7 +52,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_fchmodat2    452
 #define SYS_getrlimit    163
 #define SYS_setrlimit    164
-#define SYS_prctl        167
 #define SYS_prlimit64    261
 #define SYS_eventfd2     19
 #define SYS_signalfd4    74
@@ -96,6 +95,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_write        64
 #define SYS_readv        65
 #define SYS_writev       66
+#define SYS_pread64      67
+#define SYS_pwrite64     68
 #define SYS_preadv       69
 #define SYS_pwritev      70
 #define SYS_ppoll        73
@@ -121,8 +122,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_clock_getres 114
 #define SYS_clock_nanosleep 115
 #define SYS_utimensat    88
-#define SYS_capget       90
-#define SYS_capset       91
 #define SYS_personality  92
 #define SYS_waitid       95
 #define SYS_getitimer    102
@@ -150,20 +149,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_setpriority  140
 #define SYS_getpriority  141
 #define SYS_reboot       142
-#define SYS_setregid     143
-#define SYS_setgid       144
-#define SYS_setreuid     145
-#define SYS_setuid       146
-#define SYS_setresuid    147
-#define SYS_getresuid    148
-#define SYS_setresgid    149
-#define SYS_getresgid    150
-#define SYS_getgroups    158
-#define SYS_setgroups    159
-#define SYS_getuid       174
-#define SYS_geteuid      175
-#define SYS_getgid       176
-#define SYS_getegid      177
 #define SYS_setpgid      154
 #define SYS_getpgid      155
 #define SYS_getsid       156
@@ -185,7 +170,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_bind         200
 #define SYS_listen       201
 #define SYS_accept       202
-#define SYS_connect      203
 #define SYS_getsockname  204
 #define SYS_getpeername  205
 #define SYS_sendto       206
@@ -211,8 +195,27 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_migrate_pages 256
 #define SYS_move_pages   279
 #define SYS_getcpu       309
-#define SYS_sched_setaffinity 203
-#define SYS_sched_getaffinity 204
+#define SYS_connect      65537
+#define SYS_memfd_create 65566
+#define SYS_capget       65567
+#define SYS_capset       65568
+#define SYS_prctl        65569
+#define SYS_setgid       65570
+#define SYS_setuid       65571
+#define SYS_setgroups    65572
+#define SYS_getuid       65573
+#define SYS_getgid       65574
+#define SYS_geteuid      65575
+#define SYS_getegid      65576
+#define SYS_setreuid     65577
+#define SYS_setregid     65578
+#define SYS_getgroups    65579
+#define SYS_setresuid    65580
+#define SYS_getresuid    65581
+#define SYS_setresgid    65582
+#define SYS_getresgid    65583
+#define SYS_sched_setaffinity 65584
+#define SYS_sched_getaffinity 65585
 #else
 #define SYS_mbind        235
 #define SYS_get_mempolicy 236
@@ -220,6 +223,24 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_migrate_pages 238
 #define SYS_move_pages   239
 #define SYS_getcpu       168
+#define SYS_connect      203
+#define SYS_capget       90
+#define SYS_capset       91
+#define SYS_prctl        167
+#define SYS_setgid       144
+#define SYS_setuid       146
+#define SYS_setgroups    159
+#define SYS_getuid       174
+#define SYS_geteuid      175
+#define SYS_getgid       176
+#define SYS_getegid      177
+#define SYS_setregid     143
+#define SYS_setreuid     145
+#define SYS_setresuid    147
+#define SYS_getresuid    148
+#define SYS_setresgid    149
+#define SYS_getresgid    150
+#define SYS_getgroups    158
 #define SYS_sched_setaffinity 122
 #define SYS_sched_getaffinity 123
 #endif
@@ -234,7 +255,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_copy_file_range 285
 #define SYS_statx         291
 #define SYS_rseq          293
+#if !defined(__x86_64__)
 #define SYS_memfd_create  279
+#endif
 #define SYS_shmget        194
 #define SYS_shmctl        195
 #define SYS_shmat         196

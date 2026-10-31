@@ -12,6 +12,168 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 
+#if defined(HAVE_cpu_context_x86_64)
+static uintn_t x86_64_syscall_number(uintn_t nr){
+	switch(nr){
+		case 0:return SYS_read;
+		case 1:return SYS_write;
+		case 3:return SYS_close;
+		case 5:return SYS_fstat;
+		case 8:return SYS_lseek;
+		case 9:return SYS_mmap;
+		case 10:return SYS_mprotect;
+		case 11:return SYS_munmap;
+		case 12:return SYS_brk;
+		case 13:return SYS_rt_sigaction;
+		case 14:return SYS_rt_sigprocmask;
+		case 16:return SYS_ioctl;
+		case 17:return SYS_pread64;
+		case 18:return SYS_pwrite64;
+		case 19:return SYS_readv;
+		case 20:return SYS_writev;
+		case 25:return SYS_mremap;
+		case 29:return SYS_shmget;
+		case 30:return SYS_shmat;
+		case 31:return SYS_shmctl;
+		case 32:return SYS_dup;
+		case 35:return SYS_nanosleep;
+		case 39:return SYS_getpid;
+		case 41:return SYS_socket;
+		case 42:return SYS_connect;
+		case 43:return SYS_accept;
+		case 44:return SYS_sendto;
+		case 45:return SYS_recvfrom;
+		case 46:return SYS_sendmsg;
+		case 47:return SYS_recvmsg;
+		case 48:return SYS_shutdown;
+		case 49:return SYS_bind;
+		case 50:return SYS_listen;
+		case 51:return SYS_getsockname;
+		case 52:return SYS_getpeername;
+		case 53:return SYS_socketpair;
+		case 54:return SYS_setsockopt;
+		case 55:return SYS_getsockopt;
+		case 56:return SYS_clone;
+		case 59:return SYS_execve;
+		case 60:return SYS_exit;
+		case 61:return SYS_wait4;
+		case 62:return SYS_kill;
+		case 63:return SYS_uname;
+		case 67:return SYS_shmdt;
+		case 72:return SYS_fcntl;
+		case 74:return SYS_fsync;
+		case 75:return SYS_fdatasync;
+		case 77:return SYS_ftruncate;
+		case 79:return SYS_getcwd;
+		case 80:return SYS_chdir;
+		case 81:return SYS_fchdir;
+		case 91:return SYS_fchmod;
+		case 93:return SYS_fchown;
+		case 95:return SYS_umask;
+		case 96:return SYS_gettimeofday;
+		case 98:return SYS_getrusage;
+		case 102:return SYS_getuid;
+		case 103:return SYS_syslog;
+		case 104:return SYS_getgid;
+		case 105:return SYS_setuid;
+		case 106:return SYS_setgid;
+		case 107:return SYS_geteuid;
+		case 108:return SYS_getegid;
+		case 109:return SYS_setpgid;
+		case 110:return SYS_getppid;
+		case 112:return SYS_setsid;
+		case 113:return SYS_setreuid;
+		case 114:return SYS_setregid;
+		case 115:return SYS_getgroups;
+		case 116:return SYS_setgroups;
+		case 117:return SYS_setresuid;
+		case 118:return SYS_getresuid;
+		case 119:return SYS_setresgid;
+		case 120:return SYS_getresgid;
+		case 121:return SYS_getpgid;
+		case 124:return SYS_getsid;
+		case 125:return SYS_capget;
+		case 126:return SYS_capset;
+		case 130:return SYS_rt_sigsuspend;
+		case 131:return SYS_sigaltstack;
+		case 137:return SYS_statfs;
+		case 138:return SYS_fstatfs;
+		case 140:return SYS_getpriority;
+		case 141:return SYS_setpriority;
+		case 155:return SYS_pivot_root;
+		case 157:return SYS_prctl;
+		case 159:return SYS_adjtimex;
+		case 161:return SYS_chroot;
+		case 162:return SYS_sync;
+		case 164:return SYS_settimeofday;
+		case 165:return SYS_mount;
+		case 166:return SYS_umount2;
+		case 169:return SYS_reboot;
+		case 170:return SYS_sethostname;
+		case 171:return SYS_setdomainname;
+		case 186:return SYS_gettid;
+		case 188:return SYS_setxattr;
+		case 189:return SYS_lsetxattr;
+		case 190:return SYS_fsetxattr;
+		case 191:return SYS_getxattr;
+		case 192:return SYS_lgetxattr;
+		case 193:return SYS_fgetxattr;
+		case 194:return SYS_listxattr;
+		case 195:return SYS_llistxattr;
+		case 196:return SYS_flistxattr;
+		case 197:return SYS_removexattr;
+		case 198:return SYS_lremovexattr;
+		case 199:return SYS_fremovexattr;
+		case 202:return SYS_futex;
+		case 203:return SYS_sched_setaffinity;
+		case 204:return SYS_sched_getaffinity;
+		case 217:return SYS_getdents64;
+		case 227:return SYS_clock_settime;
+		case 228:return SYS_clock_gettime;
+		case 229:return SYS_clock_getres;
+		case 231:return SYS_exit_group;
+		case 233:return SYS_epoll_ctl;
+		case 234:return SYS_tgkill;
+		case 247:return SYS_waitid;
+		case 257:return SYS_openat;
+		case 258:return SYS_mkdirat;
+		case 259:return SYS_mknodat;
+		case 260:return SYS_fchownat;
+		case 262:return SYS_newfstatat;
+		case 263:return SYS_unlinkat;
+		case 264:return SYS_renameat;
+		case 266:return SYS_symlinkat;
+		case 267:return SYS_readlinkat;
+		case 268:return SYS_fchmodat;
+		case 269:return SYS_faccessat;
+		case 271:return SYS_ppoll;
+		case 272:return SYS_unshare;
+		case 281:return SYS_epoll_pwait;
+		case 283:return SYS_timerfd_create;
+		case 286:return SYS_timerfd_settime;
+		case 287:return SYS_timerfd_gettime;
+		case 288:return SYS_accept4;
+		case 289:return SYS_signalfd4;
+		case 290:return SYS_eventfd2;
+		case 291:return SYS_epoll_create1;
+		case 292:return SYS_dup3;
+		case 293:return SYS_pipe2;
+		case 295:return SYS_preadv;
+		case 296:return SYS_pwritev;
+		case 298:return SYS_perf_event_open;
+		case 299:return SYS_recvmmsg;
+		case 302:return SYS_prlimit64;
+		case 305:return SYS_clock_adjtime;
+		case 307:return SYS_sendmmsg;
+		case 308:return SYS_setns;
+		case 318:return SYS_getrandom;
+		case 319:return SYS_memfd_create;
+		case 436:return SYS_close_range;
+		default:return nr;
+	}
+}
+#endif
+
 #if defined(HAVE_cpu_context_arm)
 typedef enum arm_eabi_kexec_number{
 	ARM_EABI_KEXEC_LOAD=347,
@@ -140,7 +302,7 @@ bool syscall_handle(cpu_context*ctx){
 			syscall_dispatch(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5));
 	}
 #elif defined(HAVE_cpu_context_x86_64)
-	cpu->rax=(uint64_t)syscall_dispatch(cpu->rax,cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
+	cpu->rax=(uint64_t)syscall_dispatch(x86_64_syscall_number(cpu->rax),cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
 #elif defined(HAVE_cpu_context_riscv)
 	cpu->gregs[10]=(uintn_t)syscall_dispatch(cpu->gregs[17],cpu->gregs[10],
 		cpu->gregs[11],cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],

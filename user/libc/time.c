@@ -25,6 +25,14 @@
 #define SYS_clock_getres 406
 #define SYS_gettimeofday_legacy 78
 #define SYS_settimeofday_legacy 79
+#elif defined(__x86_64__)
+#define SYS_clock_gettime 228
+#define SYS_clock_settime 227
+#define SYS_clock_adjtime 305
+#define SYS_clock_getres 229
+#define SYS_gettimeofday 96
+#define SYS_settimeofday 164
+#define SYS_adjtimex 159
 #else
 #define SYS_clock_gettime 113
 #define SYS_clock_settime 112
@@ -32,8 +40,8 @@
 #define SYS_clock_getres 114
 #define SYS_gettimeofday 169
 #define SYS_settimeofday 170
-#endif
 #define SYS_adjtimex 171
+#endif
 
 typedef struct libc_kernel_timex64{
 	uint32_t modes;

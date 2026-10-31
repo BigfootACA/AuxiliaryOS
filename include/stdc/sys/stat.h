@@ -38,10 +38,19 @@
 	(((dev_t)(ma)&~0xfff)<<32)|(((dev_t)(mi)&~0xff)<<12) \
 ))
 
-/* asm-generic 64-bit stat ABI used by aarch64 Linux. */
 struct stat{
 	uint64_t st_dev;
 	uint64_t st_ino;
+#if defined(__x86_64__)
+	uint64_t st_nlink;
+	uint32_t st_mode;
+	uint32_t st_uid;
+	uint32_t st_gid;
+	uint32_t __pad0;
+	uint64_t st_rdev;
+	int64_t st_size;
+	int64_t st_blksize;
+#else
 	uint32_t st_mode;
 	uint32_t st_nlink;
 	uint32_t st_uid;
@@ -51,15 +60,24 @@ struct stat{
 	int64_t st_size;
 	int32_t st_blksize;
 	int32_t __pad2;
+#endif
 	int64_t st_blocks;
 	union{struct{int64_t st_atime;uint64_t st_atime_nsec;};struct timespec st_atim;};
 	union{struct{int64_t st_mtime;uint64_t st_mtime_nsec;};struct timespec st_mtim;};
 	union{struct{int64_t st_ctime;uint64_t st_ctime_nsec;};struct timespec st_ctim;};
+#if defined(__x86_64__)
+	int64_t __unused[3];
+#else
 	uint32_t __unused4;
 	uint32_t __unused5;
+#endif
 };
 
+#if defined(__x86_64__)
+static_assert(sizeof(struct stat)==144,"x86_64 stat ABI size mismatch");
+#else
 static_assert(sizeof(struct stat)==128,"aarch64 stat ABI size mismatch");
+#endif
 
 #ifdef USER
 extern int stat(const char*path,struct stat*st);

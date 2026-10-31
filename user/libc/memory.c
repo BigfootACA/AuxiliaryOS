@@ -40,6 +40,8 @@
 // brk: the generic number is taken by setgid on 32 bit ARM, which has one of its own
 #if WORD_SIZE==4
 #define SYS_brk 45
+#elif defined(__x86_64__)
+#define SYS_brk 12
 #else
 #define SYS_brk 214
 #endif

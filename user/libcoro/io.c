@@ -42,8 +42,10 @@ static int fd_adopt(int fd,coro_fd**out,bool event){
 	for(f=l->fds;f;f=f->next)count++;
 	if(count>=l->config.max_tasks*4)return __coro_fail(EAGAIN);
 	for(f=l->fds;f;f=f->next)if(f->fd==fd)return __coro_fail(EBUSY);
-	if(fstat(fd,&st)<0)return -1;
-	if((S_ISREG(st.st_mode)&&!event)||S_ISDIR(st.st_mode)||S_ISBLK(st.st_mode))return __coro_fail(ENOTSUP);
+	int stat_error=fstat(fd,&st)<0?errno:0;
+	if(stat_error&&(!event||stat_error!=EOPNOTSUPP))return __coro_fail(stat_error);
+	if(!stat_error&&((S_ISREG(st.st_mode)&&!event)||S_ISDIR(st.st_mode)||
+	   S_ISBLK(st.st_mode)))return __coro_fail(ENOTSUP);
 	if((flags=fcntl(fd,F_GETFL))<0||(fdflags=fcntl(fd,F_GETFD))<0)return -1;
 	if(!(f=calloc(1,sizeof(*f))))return -1;
 	if(fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0||fcntl(fd,F_SETFD,fdflags|FD_CLOEXEC)<0){
@@ -60,7 +62,7 @@ static int fd_adopt(int fd,coro_fd**out,bool event){
 }
 
 int coro_fd_adopt(int fd,coro_fd**out){return fd_adopt(fd,out,false);}
-int __coro_fd_adopt_event(int fd,coro_fd**out){return fd_adopt(fd,out,true);}
+int coro_fd_adopt_event(int fd,coro_fd**out){return fd_adopt(fd,out,true);}
 
 int coro_fd_number(const coro_fd*f){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
@@ -91,6 +93,20 @@ int coro_fd_close(coro_fd*f){
 	__coro_fd_put(f);
 	errno=error;
 	return r;
+}
+
+int coro_fd_detach(coro_fd*f,int*number){
+	coro_loop*l=__coro_loop();
+	if(!f||!number||!l||f->loop!=l)return __coro_fail(EINVAL);
+	if(f->reader||f->writer)return __coro_fail(EBUSY);
+	coro_fd**p=&l->fds;
+	while(*p!=f)p=&(*p)->next;
+	if(f->events&&__coro_poll_control(l,EPOLL_CTL_DEL,f->fd,0,0)<0)return -1;
+	*p=f->next;
+	*number=f->fd;
+	f->fd=-1,f->events=0;
+	__coro_fd_put(f);
+	return 0;
 }
 
 int coro_wait_fd(coro_fd*f,unsigned events,coro_deadline deadline,unsigned*ready){
@@ -171,9 +187,10 @@ ssize_t coro_write(coro_fd*f,const void*buf,size_t size,coro_deadline deadline){
 }
 
 int coro_write_all(coro_fd*f,const void*buf,size_t size,coro_deadline deadline,size_t*committed){
+	if(!committed)committed=&(size_t){0};
 	size_t done=0;
 	int error=0;
-	if(!committed||!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
+	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
 	f->references++;
 	*committed=0;
 	while(done<size){
@@ -188,11 +205,13 @@ int coro_write_all(coro_fd*f,const void*buf,size_t size,coro_deadline deadline,s
 	return error?__coro_fail(error):0;
 }
 
-static int accept_wait(coro_fd*listener,coro_deadline deadline,coro_fd**out){
+static int accept_wait(coro_fd*listener,struct sockaddr*peer,socklen_t*length,
+	coro_deadline deadline,coro_fd**out
+){
 	if(!out)return __coro_fail(EINVAL);
 	for(;;){
 		if(io_start(listener,deadline)<0)return -1;
-		int fd=accept4(listener->fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+		int fd=accept4(listener->fd,peer,length,SOCK_NONBLOCK|SOCK_CLOEXEC);
 		if(fd>=0){
 			if(coro_fd_adopt(fd,out)==0)return 0;
 			int error=errno;
@@ -200,7 +219,14 @@ static int accept_wait(coro_fd*listener,coro_deadline deadline,coro_fd**out){
 			return __coro_fail(error);
 		}
 		if(errno==EINTR)continue;
-		if(errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
+		if(errno!=EAGAIN&&errno!=EWOULDBLOCK){
+			if(errno!=ECONNABORTED&&errno!=EPROTO&&errno!=ENOBUFS&&
+			   errno!=EMFILE&&errno!=ENFILE)return -1;
+			coro_deadline retry=coro_now()+10000000ULL;
+			if(deadline<retry)retry=deadline;
+			if(coro_sleep_until(retry)<0)return -1;
+			continue;
+		}
 		if(coro_wait_fd(listener,EPOLLIN,deadline,NULL)<0)return -1;
 	}
 }
@@ -216,10 +242,12 @@ static int connect_wait(coro_fd*f,const struct sockaddr*peer,socklen_t length,co
 	return error?__coro_fail(error):0;
 }
 
-int coro_accept(coro_fd*f,coro_deadline deadline,coro_fd**out){
+int coro_accept(coro_fd*f,struct sockaddr*peer,socklen_t*length,
+	coro_deadline deadline,coro_fd**out
+){
 	if(!f||f->loop!=__coro_loop())return __coro_fail(EINVAL);
 	f->references++;
-	int r=accept_wait(f,deadline,out),error=errno;
+	int r=accept_wait(f,peer,length,deadline,out),error=errno;
 	__coro_fd_put(f);
 	errno=error;
 	return r;

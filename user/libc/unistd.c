@@ -33,17 +33,13 @@
 #include<sys/utsname.h>
 #include<sys/uio.h>
 
+#if WORD_SIZE==4
 #define SYS_dup        23
 #define SYS_dup3       24
 #define SYS_fcntl      25
 #define SYS_ftruncate  46
-#if WORD_SIZE==4
 #define SYS_fsync      118
 #define SYS_fdatasync  148
-#else
-#define SYS_fsync      82
-#define SYS_fdatasync  83
-#endif
 #define SYS_openat     56
 #define SYS_close      57
 #define SYS_pipe2      59
@@ -51,100 +47,193 @@
 #define SYS_lseek      62
 #define SYS_read       63
 #define SYS_write      64
-#if WORD_SIZE==4
 #define SYS_pread64    180
 #define SYS_pwrite64   181
-#else
-#define SYS_pread64    67
-#define SYS_pwrite64   68
-#endif
-#if WORD_SIZE==4
 #define SYS_readv      145
 #define SYS_writev     146
 #define SYS_preadv     361
 #define SYS_pwritev    362
-#else
-#define SYS_readv      65
-#define SYS_writev     66
-#define SYS_preadv     69
-#define SYS_pwritev    70
-#endif
 #define SYS_getcwd     17
 #define SYS_ioctl      29
 #define SYS_mkdirat    34
 #define SYS_unlinkat   35
-#if WORD_SIZE==4
-#define SYS_symlinkat 331
-#else
-#define SYS_symlinkat  36
-#endif
+#define SYS_symlinkat  331
 #define SYS_renameat   38
 #define SYS_chdir      49
 #define SYS_fchdir     50
 #define SYS_chroot     51
-#if WORD_SIZE==4
 #define SYS_readlinkat 332
 #define SYS_newfstatat 327
-#else
-#define SYS_readlinkat 78
-#define SYS_newfstatat 79
-#endif
 #define SYS_fstat      80
-#define SYS_nanosleep 101
-#define SYS_kill      129
+#define SYS_nanosleep  101
+#define SYS_kill       129
 #define SYS_sigsuspend 133
-#define SYS_sigaction 134
-#define SYS_sigmask   135
-#define SYS_setpgid   154
-#define SYS_getpgid   155
-#define SYS_getsid    156
-#define SYS_setsid    157
-#define SYS_uname     160
+#define SYS_sigaction  134
+#define SYS_sigmask    135
+#define SYS_setpgid    154
+#define SYS_getpgid    155
+#define SYS_getsid     156
+#define SYS_setsid     157
+#define SYS_uname      160
 #define SYS_sethostname 161
 #define SYS_setdomainname 162
-#define SYS_getpid    172
-#define SYS_getppid   173
-#if WORD_SIZE==4
-// the 32 bit id calls
-#define SYS_getuid    199
-#define SYS_getgid    200
-#define SYS_geteuid   201
-#define SYS_getegid   202
-#define SYS_setreuid  203
-#define SYS_setregid  204
-#define SYS_getgroups 205
-#define SYS_setgroups 206
-#define SYS_setresuid 208
-#define SYS_getresuid 209
-#define SYS_setresgid 210
-#define SYS_getresgid 211
-#define SYS_setuid    213
-#define SYS_setgid    214
-#else
-#define SYS_setregid  143
-#define SYS_setgid    144
-#define SYS_setreuid  145
-#define SYS_setuid    146
-#define SYS_setresuid 147
-#define SYS_getresuid 148
-#define SYS_setresgid 149
-#define SYS_getresgid 150
-#define SYS_getgroups 158
-#define SYS_setgroups 159
-#define SYS_getuid    174
-#define SYS_geteuid   175
-#define SYS_getgid    176
-#define SYS_getegid   177
-#endif
-#define SYS_clone     220
-#define SYS_execve    221
-#define SYS_wait4     260
-#define SYS_waitid    95
-#define SYS_unshare   97
-#define SYS_setns     268
-#if WORD_SIZE==4
+#define SYS_getpid     172
+#define SYS_getppid    173
+/* the 32 bit id calls */
+#define SYS_getuid     199
+#define SYS_getgid     200
+#define SYS_geteuid    201
+#define SYS_getegid    202
+#define SYS_setreuid   203
+#define SYS_setregid   204
+#define SYS_getgroups  205
+#define SYS_setgroups  206
+#define SYS_setresuid  208
+#define SYS_getresuid  209
+#define SYS_setresgid  210
+#define SYS_getresgid  211
+#define SYS_setuid     213
+#define SYS_setgid     214
+#define SYS_clone      220
+#define SYS_execve     221
+#define SYS_wait4      260
+#define SYS_waitid     95
+#define SYS_unshare    97
+#define SYS_setns      268
 #define SYS_perf_event_open 364
+#elif defined(__x86_64__)
+#define SYS_dup        32
+#define SYS_dup3       292
+#define SYS_fcntl      72
+#define SYS_ftruncate  77
+#define SYS_fsync      74
+#define SYS_fdatasync  75
+#define SYS_openat     257
+#define SYS_close      3
+#define SYS_pipe2      293
+#define SYS_getdents64 217
+#define SYS_lseek      8
+#define SYS_read       0
+#define SYS_write      1
+#define SYS_pread64    17
+#define SYS_pwrite64   18
+#define SYS_readv      19
+#define SYS_writev     20
+#define SYS_preadv     295
+#define SYS_pwritev    296
+#define SYS_getcwd     79
+#define SYS_ioctl      16
+#define SYS_mkdirat    258
+#define SYS_unlinkat   263
+#define SYS_symlinkat  266
+#define SYS_renameat   264
+#define SYS_chdir      80
+#define SYS_fchdir     81
+#define SYS_chroot     161
+#define SYS_readlinkat 267
+#define SYS_newfstatat 262
+#define SYS_fstat      5
+#define SYS_nanosleep  35
+#define SYS_kill       62
+#define SYS_sigsuspend 130
+#define SYS_sigaction  13
+#define SYS_sigmask    14
+#define SYS_setpgid    109
+#define SYS_getpgid    121
+#define SYS_getsid     124
+#define SYS_setsid     112
+#define SYS_uname      63
+#define SYS_sethostname 170
+#define SYS_setdomainname 171
+#define SYS_getpid     39
+#define SYS_getppid    110
+#define SYS_getuid     102
+#define SYS_getgid     104
+#define SYS_setuid     105
+#define SYS_setgid     106
+#define SYS_geteuid    107
+#define SYS_getegid    108
+#define SYS_setreuid   113
+#define SYS_setregid   114
+#define SYS_getgroups  115
+#define SYS_setgroups  116
+#define SYS_setresuid  117
+#define SYS_getresuid  118
+#define SYS_setresgid  119
+#define SYS_getresgid  120
+#define SYS_clone      56
+#define SYS_execve     59
+#define SYS_wait4      61
+#define SYS_waitid     247
+#define SYS_unshare    272
+#define SYS_setns      308
+#define SYS_perf_event_open 298
 #else
+#define SYS_dup        23
+#define SYS_dup3       24
+#define SYS_fcntl      25
+#define SYS_ftruncate  46
+#define SYS_fsync      82
+#define SYS_fdatasync  83
+#define SYS_openat     56
+#define SYS_close      57
+#define SYS_pipe2      59
+#define SYS_getdents64 61
+#define SYS_lseek      62
+#define SYS_read       63
+#define SYS_write      64
+#define SYS_pread64    67
+#define SYS_pwrite64   68
+#define SYS_readv      65
+#define SYS_writev     66
+#define SYS_preadv     69
+#define SYS_pwritev    70
+#define SYS_getcwd     17
+#define SYS_ioctl      29
+#define SYS_mkdirat    34
+#define SYS_unlinkat   35
+#define SYS_symlinkat  36
+#define SYS_renameat   38
+#define SYS_chdir      49
+#define SYS_fchdir     50
+#define SYS_chroot     51
+#define SYS_readlinkat 78
+#define SYS_newfstatat 79
+#define SYS_fstat      80
+#define SYS_nanosleep  101
+#define SYS_kill       129
+#define SYS_sigsuspend 133
+#define SYS_sigaction  134
+#define SYS_sigmask    135
+#define SYS_setpgid    154
+#define SYS_getpgid    155
+#define SYS_getsid     156
+#define SYS_setsid     157
+#define SYS_uname      160
+#define SYS_sethostname 161
+#define SYS_setdomainname 162
+#define SYS_getpid     172
+#define SYS_getppid    173
+#define SYS_setregid   143
+#define SYS_setgid     144
+#define SYS_setreuid   145
+#define SYS_setuid     146
+#define SYS_setresuid  147
+#define SYS_getresuid  148
+#define SYS_setresgid  149
+#define SYS_getresgid  150
+#define SYS_getgroups  158
+#define SYS_setgroups  159
+#define SYS_getuid     174
+#define SYS_geteuid    175
+#define SYS_getgid     176
+#define SYS_getegid    177
+#define SYS_clone      220
+#define SYS_execve     221
+#define SYS_wait4      260
+#define SYS_waitid     95
+#define SYS_unshare    97
+#define SYS_setns      268
 #define SYS_perf_event_open 241
 #endif
 
@@ -157,6 +246,10 @@ static intn_t sysret(intn_t r){
 		return -1;
 	}
 	return r;
+}
+
+int close_range(unsigned first,unsigned last,int flags){
+	return (int)sysret(syscall(436,(uintn_t)first,(uintn_t)last,(uintn_t)flags));
 }
 
 ssize_t pread(int fd,void*buf,size_t len,off_t off){

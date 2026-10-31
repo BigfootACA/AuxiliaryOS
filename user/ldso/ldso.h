@@ -10,6 +10,31 @@
 #include<elf-native.h>
 #include<kernel/task/syscall.h>
 
+#if defined(__x86_64__)
+#undef SYS_close
+#undef SYS_exit
+#undef SYS_exit_group
+#undef SYS_gettid
+#undef SYS_lseek
+#undef SYS_mmap
+#undef SYS_munmap
+#undef SYS_openat
+#undef SYS_read
+#undef SYS_sched_yield
+#undef SYS_write
+#define SYS_close      3
+#define SYS_exit       60
+#define SYS_exit_group 231
+#define SYS_gettid     186
+#define SYS_lseek      8
+#define SYS_mmap       9
+#define SYS_munmap     11
+#define SYS_openat     257
+#define SYS_read       0
+#define SYS_sched_yield 24
+#define SYS_write      1
+#endif
+
 #define LDSO_MAX_MODULES 32
 #define LDSO_MAX_DEPS 16
 #define LDSO_MAX_SEGMENTS 16

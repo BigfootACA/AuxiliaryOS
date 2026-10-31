@@ -4,6 +4,7 @@
 #include<coro-sync.h>
 #include<coro-pool.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
 #include<unistd.h>
@@ -156,6 +157,12 @@ static int root(void*arg){
 	coro_bus*bus;
 	if(coro_bus_create(&bus)<0)return -errno;
 	int fd=coro_bus_number(bus);
+	int event_fd=fcntl(fd,F_DUPFD_CLOEXEC,0);
+	coro_fd*adopted;
+	if(event_fd<0)return -errno;
+	if(coro_fd_adopt(event_fd,&adopted)>=0||errno!=ENOTSUP)return -EIO;
+	if(coro_fd_adopt_event(event_fd,&adopted)<0||coro_fd_close(adopted)<0)
+		return -errno;
 	if(ipcbus_create_method(fd,"/test/coroutine","Echo",echo,NULL)<0)return -errno;
 	if(coro_bus_diagnostics(bus,"/test/coroutine")<0)return -errno;
 	coro_scope*methods=coro_scope_open(CORO_NEVER);

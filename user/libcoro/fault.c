@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<pthread.h>
-#include<syscall.h>
 #include"private.h"
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -24,8 +23,7 @@ static void fatal(int sig,siginfo_t*info,void*context){
 	sigset_t mask;
 	sigemptyset(&mask);
 	sigaddset(&mask,sig);
-	long pid=syscall(172,0,0,0,0,0,0),tid=syscall(178,0,0,0,0,0,0);
-	syscall(131,pid,tid,sig,0,0,0);
+	raise(sig);
 	sigprocmask(SIG_UNBLOCK,&mask,NULL);
 	_exit(128+sig);
 }

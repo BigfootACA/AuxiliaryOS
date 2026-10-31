@@ -9,7 +9,11 @@
 
 #define SYS_setpriority 140
 #define SYS_getpriority 141
+#if defined(__x86_64__)
+#define SYS_getrusage 98
+#else
 #define SYS_getrusage 165
+#endif
 
 int getpriority(int which,id_t who){
 	intn_t result=syscall(

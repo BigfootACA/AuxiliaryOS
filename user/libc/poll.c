@@ -8,6 +8,8 @@
 
 #if WORD_SIZE==4
 #define SYS_ppoll 414
+#elif defined(__x86_64__)
+#define SYS_ppoll 271
 #else
 #define SYS_ppoll 73
 #endif

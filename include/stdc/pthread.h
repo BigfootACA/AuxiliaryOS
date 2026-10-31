@@ -108,6 +108,7 @@ extern int pthread_atfork(void(*prepare)(void),void(*parent)(void),void(*child)(
 
 /* Called by the user CRT before main. */
 extern void __pthread_initialize(void);
+extern int __pthread_single_threaded(void);
 
 #ifdef __cplusplus
 }

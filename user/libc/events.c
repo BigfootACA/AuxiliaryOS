@@ -16,19 +16,32 @@
 #include<sys/prctl.h>
 #include<sys/resource.h>
 
+#if WORD_SIZE==4
 #define SYS_eventfd2        19
 #define SYS_signalfd4       74
 #define SYS_timerfd_create  85
-#if WORD_SIZE==4
 // the 64 bit time forms, which a 32 bit caller has to name
 #define SYS_timerfd_settime 411
 #define SYS_timerfd_gettime 410
-#else
-#define SYS_timerfd_settime 86
-#define SYS_timerfd_gettime 87
-#endif
 #define SYS_prctl           167
 #define SYS_prlimit64       261
+#elif defined(__x86_64__)
+#define SYS_eventfd2        290
+#define SYS_signalfd4       289
+#define SYS_timerfd_create  283
+#define SYS_timerfd_settime 286
+#define SYS_timerfd_gettime 287
+#define SYS_prctl           157
+#define SYS_prlimit64       302
+#else
+#define SYS_eventfd2        19
+#define SYS_signalfd4       74
+#define SYS_timerfd_create  85
+#define SYS_timerfd_settime 86
+#define SYS_timerfd_gettime 87
+#define SYS_prctl           167
+#define SYS_prlimit64       261
+#endif
 
 static intn_t result(intn_t r){
 	if(r<0){

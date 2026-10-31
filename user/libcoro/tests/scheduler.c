@@ -7,12 +7,14 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/socket.h>
+#include<netinet/in.h>
 #include"../private.h"
 
 static unsigned failed,finished,cleaned;
 static coro_fd*input,*output;
 static coro_scope*cleanup_scope;
 static unsigned rejected;
+static uint16_t accept_port;
 
 static int deadline_child(void*arg){
 	(void)arg;
@@ -48,10 +50,14 @@ static int cancelled_reader(void*arg){
 
 static int expired_join(void*arg){
 	(void)arg;
-	coro_scope*s=coro_scope_open(coro_now()+1000000);
+	coro_deadline deadline=coro_now()+10000000;
+	coro_scope*s=coro_scope_open(deadline);
 	if(!s||coro_spawn(s,NULL,deadline_child,NULL,NULL)<0)return -errno;
-	if(coro_scope_join(s)>=0||errno!=ETIMEDOUT)return -EIO;
-	coro_scope_close(s);
+	if(coro_sleep_until(deadline)<0)return -errno;
+	int joined=coro_scope_join(s),join_error=errno;
+	int closed=coro_scope_close(s),close_error=errno;
+	if(joined>=0||join_error!=ETIMEDOUT)return -EIO;
+	if(closed>=0||close_error!=ETIMEDOUT)return -EIO;
 	return 0;
 }
 
@@ -88,6 +94,50 @@ static int close_waiter(void*arg){
 	return r==-1&&errno==EBADF?0:-EIO;
 }
 
+static int connector(void*arg){
+	(void)arg;
+	struct sockaddr_in address={.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},.sin_port=accept_port};
+	int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,IPPROTO_TCP);
+	coro_fd*socket=NULL;
+	if(fd<0||coro_fd_adopt(fd,&socket)<0)return -errno;
+	int r=coro_connect(socket,(struct sockaddr*)&address,sizeof(address),CORO_NEVER);
+	size_t committed=0;
+	if(!r)r=coro_write_all(socket,"a",1,CORO_NEVER,&committed);
+	if(r<0||committed!=1)return errno?:-EIO;
+	coro_sleep_until(coro_now()+100000000);
+	coro_fd_close(socket);
+	return r<0?-errno:0;
+}
+
+static int accept_peer(void){
+	int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,IPPROTO_TCP);
+	struct sockaddr_in address={.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},.sin_port=htons(19079)};
+	coro_fd*listener=NULL,*accepted=NULL;
+	if(fd<0)return -1;
+	if(bind(fd,(struct sockaddr*)&address,sizeof(address))<0)return -1;
+	if(listen(fd,1)<0)return -1;
+	if(coro_fd_adopt(fd,&listener)<0)return -1;
+	accept_port=address.sin_port;
+	coro_scope*s=coro_scope_open(CORO_NEVER);
+	if(!s)return -1;
+	if(coro_spawn(s,NULL,connector,NULL,NULL)<0)return -1;
+	struct sockaddr_storage peer={0};
+	socklen_t peer_length=sizeof(peer);
+	if(coro_accept(listener,(struct sockaddr*)&peer,&peer_length,coro_now()+5000000000,
+	   &accepted)<0)return -1;
+	check(peer_length>=sizeof(struct sockaddr_in)&&peer.ss_family==AF_INET,
+		"accept returns the connected peer");
+	char byte;
+	check(coro_read(accepted,&byte,1,coro_now()+100000000)==1&&byte=='a',
+		"accepted descriptor carries peer data");
+	check(coro_scope_join(s)==0&&coro_scope_close(s)==0,"accept connector joins");
+	coro_fd_close(accepted);
+	coro_fd_close(listener);
+	return failed?-EIO:0;
+}
+
 static int failing(void*arg){(void)arg;return -EPROTO;}
 static int quick(void*arg){(*(unsigned*)arg)++;return 0;}
 
@@ -122,6 +172,15 @@ static int root(void*arg){
 	int pair[2];
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,pair)<0)return -errno;
 	if(coro_fd_adopt(pair[0],&input)<0||coro_fd_adopt(pair[1],&output)<0)return -errno;
+	unsigned ready=0;
+	char marker='x',consumed=0;
+	size_t committed=0;
+	if(coro_write_all(output,&marker,1,CORO_NEVER,&committed)<0||
+	   committed!=1)return -errno;
+	check(coro_wait_fd(input,EPOLLIN,CORO_NEVER,&ready)==0&&
+		(ready&EPOLLIN),"fd wait returns readiness on success");
+	if(coro_read(input,&consumed,1,CORO_NEVER)!=1||consumed!=marker)
+		return -EIO;
 	int cleanup_result=cleanup_waiter(NULL);
 	check(cleanup_result==0,"cleanup wait rejection completes");
 	check(rejected==4,"cleanup waits leave no registration");
@@ -135,6 +194,7 @@ static int root(void*arg){
 	}
 	int expired_result=expired_join(NULL);
 	check(expired_result==0,"expired join reports its deadline");
+	check(accept_peer()==0,"accept peer metadata test");
 	check(__coro_loop()->stack_bytes==baseline,"expired join releases stacks");
 	check(!input->reader,"cancelled reads release their waiter");
 	if(expired_result<0||__coro_loop()->stack_bytes!=baseline||input->reader)return -EIO;

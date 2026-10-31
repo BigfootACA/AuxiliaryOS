@@ -35,6 +35,10 @@ or reuse their numeric descriptors directly. A pending operation retains the
 handle and reports a concurrent close. One reader and one writer may wait on a
 descriptor. Socket and pipe writes report how many bytes were committed.
 
+`coro_fd_adopt_event` accepts pollable event objects for which `fstat` reports
+`EOPNOTSUPP`; `coro_fd_adopt` keeps strict file-type validation for ordinary
+descriptors.
+
 `coro_bus` uses bounded ipcbus dispatch, copies replies, and owns passed reply
 descriptors until taken or released. Deferred methods belong to a scope.
 `DumpCoroutines` and `CoroutineStats` use owner-only permissions; dumps are paged
@@ -48,8 +52,26 @@ handoff between independent loops; create and close it outside a running loop.
 Close drains work while retaining the handle for racing submitters. Join those
 submitters, then call `coro_pool_destroy` from the thread that created the pool.
 
-RISC-V currently supports single-thread loops; pools return `ENOTSUP` until
-its libc pthread bootstrap supports them.
+Set `coro_config.processes` before `coro_run` to create the single-threaded
+process launcher. It is forked with the loop, before DNS and file helper threads
+exist, and remains isolated from their address space. `coro_process_spawn`
+sends a bounded request and up to three standard descriptors to the launcher.
+The child performs only descriptor setup and exec, so callers may spawn sessions
+after helper threads start. The private process-group owner reports completion;
+the caller owns the handle and other coroutines may await it. Completion stops
+remaining group members before reaping the leader. Cancellation, the process
+deadline, or a wait deadline is bounded by coroutine operations. Wait deadlines
+stop only that waiter; closing the handle still tears down the process group.
+
+File reads and DNS use two helper threads with at most 16 outstanding jobs and
+64 KiB per file job. Inputs and buffers belong to the job. A timeout abandons
+its waiter; the loop retains the job until completion and joins helpers at
+shutdown. Completion notification failures reach the waiter through a bounded
+poll recheck. Shutdown can wait for kernel I/O. `coro_sendfile` copies data through
+these helpers and coroutine writes, retaining the input identity for the whole
+transfer. Blocking `getaddrinfo` runs only in helpers. RISC-V currently supports
+single-thread loops; pools and blocking helpers return `ENOTSUP` until its
+libc pthread bootstrap supports them.
 
 Scheduling is cooperative: runtime loop operations checkpoint even when they
 can complete immediately. Pure computation must call `coro_checkpoint`; a

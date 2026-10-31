@@ -4,6 +4,7 @@
 
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 #include<sys/types.h>
 #include<sys/socket.h>
 
@@ -24,6 +25,7 @@ typedef struct coro_config{
 	size_t max_tasks;
 	size_t max_stack_bytes;
 	size_t stack_size;
+	bool processes;
 }coro_config;
 
 typedef struct coro_options{
@@ -49,7 +51,9 @@ extern int coro_sleep_until(coro_deadline deadline);
 extern int coro_cleanup_push(void(*fn)(void*),void*arg,coro_cleanup**out);
 extern int coro_cleanup_pop(coro_cleanup*cleanup,int run);
 extern int coro_fd_adopt(int fd,coro_fd**out);
+extern int coro_fd_adopt_event(int fd,coro_fd**out);
 extern int coro_fd_close(coro_fd*fd);
+extern int coro_fd_detach(coro_fd*fd,int*number);
 extern int coro_fd_number(const coro_fd*fd);
 extern int coro_fd_take(coro_fd*fd);
 extern int coro_wait_fd(coro_fd*fd,unsigned events,coro_deadline deadline,unsigned*ready);
@@ -57,7 +61,8 @@ extern ssize_t coro_read(coro_fd*fd,void*buffer,size_t size,coro_deadline deadli
 extern ssize_t coro_write(coro_fd*fd,const void*buffer,size_t size,coro_deadline deadline);
 extern int coro_write_all(coro_fd*fd,const void*buffer,size_t size,
 	coro_deadline deadline,size_t*committed);
-extern int coro_accept(coro_fd*listener,coro_deadline deadline,coro_fd**out);
+extern int coro_accept(coro_fd*listener,struct sockaddr*peer,socklen_t*length,
+	coro_deadline deadline,coro_fd**out);
 extern int coro_connect(coro_fd*fd,const struct sockaddr*peer,socklen_t length,
 	coro_deadline deadline);
 

@@ -15,6 +15,20 @@
 #include<sys/xattr.h>
 #include<sys/capability.h>
 
+#if defined(__x86_64__)
+#define SYS_setxattr     188
+#define SYS_lsetxattr    189
+#define SYS_fsetxattr    190
+#define SYS_getxattr     191
+#define SYS_lgetxattr    192
+#define SYS_fgetxattr    193
+#define SYS_listxattr    194
+#define SYS_llistxattr   195
+#define SYS_flistxattr   196
+#define SYS_removexattr  197
+#define SYS_lremovexattr 198
+#define SYS_fremovexattr 199
+#else
 #define SYS_setxattr     5
 #define SYS_lsetxattr    6
 #define SYS_fsetxattr    7
@@ -27,6 +41,15 @@
 #define SYS_removexattr  14
 #define SYS_lremovexattr 15
 #define SYS_fremovexattr 16
+#endif
+#if defined(__x86_64__)
+#define SYS_faccessat    269
+#define SYS_fchmod       91
+#define SYS_fchmodat     268
+#define SYS_fchownat     260
+#define SYS_fchown       93
+#define SYS_umask        95
+#else
 #define SYS_faccessat    48
 #if WORD_SIZE==4
 #define SYS_fchmod       94
@@ -37,6 +60,7 @@
 #define SYS_fchownat     54
 #define SYS_fchown       55
 #define SYS_umask        166
+#endif
 #if defined(__x86_64__)
 #define SYS_capget       125
 #define SYS_capset       126

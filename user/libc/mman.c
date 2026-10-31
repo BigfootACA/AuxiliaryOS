@@ -7,11 +7,19 @@
 #include<syscall.h>
 #include<sys/mman.h>
 
+#if defined(__x86_64__)
+#define SYS_munmap 11
+#define SYS_mremap 25
+#define SYS_mprotect 10
+#define SYS_mmap 9
+#define SYS_memfd_create 319
+#else
 #define SYS_munmap 215
 #define SYS_mremap 216
 #define SYS_mprotect 226
 #define SYS_mmap 222
 #define SYS_memfd_create 279
+#endif
 
 int memfd_create(const char*name,unsigned int flags){
 	intn_t result=syscall(SYS_memfd_create,(uintn_t)name,(uintn_t)flags);

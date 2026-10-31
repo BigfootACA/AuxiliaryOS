@@ -276,7 +276,8 @@ static int print_long(
 	);
 	else snprintf(size,sizeof(size),"%lld",(long long)entry->stat.st_size);
 	if(print_prefix(entry,options,inode_width,block_width)<0||
-	   printf("%s %*u",mode,(int)links_width,entry->stat.st_nlink)<0)return -1;
+	   printf("%s %*llu",mode,(int)links_width,
+		(unsigned long long)entry->stat.st_nlink)<0)return -1;
 	if(options->show_owner&&printf(" %*s",(int)uid_width,entry->owner)<0)return -1;
 	if(options->show_group&&printf(" %*s",(int)gid_width,entry->group)<0)return -1;
 	if(printf(" %*s %s ",(int)size_width,size,date)<0||emit_name(entry,options)<0)return -1;

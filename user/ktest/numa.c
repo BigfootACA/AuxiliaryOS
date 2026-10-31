@@ -40,7 +40,10 @@ extern void ktest_check(bool ok,const char*what);
 #define SYS_MBIND 237
 #define SYS_MIGRATE_PAGES 256
 #define SYS_MOVE_PAGES 279
+#undef SYS_GETCPU
 #define SYS_GETCPU 309
+#undef SYS_SCHED_SETAFFINITY
+#undef SYS_SCHED_GETAFFINITY
 #define SYS_SCHED_SETAFFINITY 203
 #define SYS_SCHED_GETAFFINITY 204
 #else

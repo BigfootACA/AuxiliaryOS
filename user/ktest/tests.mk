@@ -380,6 +380,7 @@ $(O)/user/ktests/tcp-mass-stress.o:  $(O)/user/ktests/obj/user/tcp-mass-stress/m
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,tcp_mass_stress_main)
 ktests-aggregates += $(O)/user/ktests/tcp-mass-stress.o
+ktests-libs += $(O)/user/libcoro.so
 
 $(O)/user/ktests/wifi-test.o:  $(O)/user/ktests/obj/user/wifi-test/main.c.o
 	@mkdir -p $(@D)
