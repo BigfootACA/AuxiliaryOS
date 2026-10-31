@@ -440,7 +440,7 @@ static int ath12k_test(unsigned absent,unsigned bad,bool rejected,bool invalid){
 	CHECK(ath12k_qmi_poll(q,now)==EAGAIN&&p.id==0x24);
 	size_t cap_size=capability(cap,absent,bad,rejected);
 	CHECK(!peer_message(&p,QMI_RESPONSE,p.id,cap,cap_size));
-	CHECK(ath12k_qmi_poll(q,now)==(bad?EMSGSIZE:absent?EBADMSG:rejected?EREMOTEIO:0));
+	CHECK(ath12k_qmi_poll(q,now)==(bad?EMSGSIZE:absent&~2?EBADMSG:rejected?EREMOTEIO:0));
 	if(!absent&&!bad&&!rejected){
 		CHECK(q->state==ATH12K_QMI_CAP_READY&&q->target.chip.id==1&&q->target.board==3&&q->target.soc==4);
 		CHECK(!peer_message(&p,QMI_INDICATION,0x35,request,sizeof(request)));
