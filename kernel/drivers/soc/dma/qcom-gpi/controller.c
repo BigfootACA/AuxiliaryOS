@@ -262,6 +262,32 @@ void gpi_event_work(work_struct*work){
 	}
 }
 
+uint32_t gpi_process_global_error(gpi_instance *instance, uint32_t *log)
+{
+	gpi_device *gpi = instance->gpi;
+	uint32_t status = gpi_read(gpi, GPI_GLOBAL_IRQ_STATUS(instance->id));
+	uint32_t error_log = gpi_read(gpi, GPI_ERROR_LOG(instance->id));
+	/*
+	 * Linux consumes the documented global error bit and hardware log
+	 * before carrying on. A transfer failure is reported by its completion.
+	 */
+	gpi_write(gpi, GPI_GLOBAL_IRQ_CLEAR(instance->id), status);
+	gpi_write(gpi, GPI_ERROR_LOG(instance->id), 0);
+	instance->irq_error_log = error_log;
+	if (log)
+		*log = error_log;
+	return status;
+}
+
+void gpi_process_general_error(gpi_instance *instance)
+{
+	gpi_device *gpi = instance->gpi;
+	uint32_t status = gpi_read(gpi, GPI_GENERAL_IRQ_STATUS(instance->id));
+
+	/* General status is informational; acknowledge it without stopping DMA. */
+	gpi_write(gpi, GPI_GENERAL_IRQ_CLEAR(instance->id), status);
+}
+
 static bool gpi_handle_irq(gpi_instance*instance,bool polling){
 	gpi_device*gpi;
 	bool handled=false;
@@ -288,18 +314,10 @@ static bool gpi_handle_irq(gpi_instance*instance,bool polling){
 		}
 		handled=true;
 		__atomic_store_n(&instance->irq_consumed,polling,__ATOMIC_RELEASE);
-		if(type&GPI_IRQ_GLOBAL){
-			status=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(instance->id));
-			instance->irq_error_log=gpi_read(gpi,GPI_ERROR_LOG(instance->id));
-			gpi_write(gpi,GPI_GLOBAL_IRQ_CLEAR(instance->id),status);
-			gpi_write(gpi,GPI_ERROR_LOG(instance->id),0);
-			error|=GPI_IRQ_GLOBAL;
-		}
-		if(type&GPI_IRQ_GENERAL){
-			uint32_t general=gpi_read(gpi,GPI_GENERAL_IRQ_STATUS(instance->id));
-			gpi_write(gpi,GPI_GENERAL_IRQ_CLEAR(instance->id),general);
-			if(general)error|=GPI_IRQ_GENERAL,status|=general;
-		}
+		if (type & GPI_IRQ_GLOBAL)
+			(void)gpi_process_global_error(instance, NULL);
+		if (type & GPI_IRQ_GENERAL)
+			gpi_process_general_error(instance);
 		if(type&GPI_IRQ_EV_CTRL){
 			uint32_t source=gpi_read(gpi,GPI_EV_IRQ_SOURCE(instance->id));
 			gpi_write(gpi,GPI_EV_IRQ_CLEAR(instance->id),source);
