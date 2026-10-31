@@ -297,7 +297,7 @@ static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off
 	}else memset(buffer,0xa5,length);
 	task_msleep(20);
 	*reads=length;
-	*pos+=length;
+	if(pos)*pos+=length;
 	fault_fixture_state.reads++;
 	return 0;
 }
@@ -478,7 +478,7 @@ void test_private_file_fault_recovery(void){
 	slow_change->flags=FILE_READ;
 	swap_file->ops=&fault_fixture_ops;
 	swap_file->private=&in;
-	swap_file->flags=FILE_READ;
+	swap_file->flags=FILE_RW;
 	mm=mm_new();
 	if(!mm){
 		check(false,"allocate private fault recovery address space");
@@ -512,6 +512,8 @@ void test_private_file_fault_recovery(void){
 		"the replacement mapping faults from its own file");
 
 	if(!swap_file)goto out;
+	check(mm_unmap_area(mm,base,PAGE_SIZE)==0,
+		"release the stale fault page before swap recovery");
 	map_error=mm_map_area(mm,swap_base,PAGE_SIZE,VM_READ|VM_WRITE,
 		VM_PRIVATE,swap_file,0);
 	if(!map_error)map_error=mm_write_user(mm,swap_base,&changed,sizeof(changed));
