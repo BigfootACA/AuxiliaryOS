@@ -5,6 +5,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
 #include<kernel/fs/devtmpfs.h>
@@ -140,7 +141,7 @@ void device_bus_event(device*dev,const char*action){
 static void write_of_path(ipcbus_writer*w,of_node*node){
 	char path[512];
 	fdt tree=of_node_get_fdt(node);
-	if(!tree||fdt_get_path(tree,node->node,path,sizeof(path)))path[0]=0;
+	if(!tree||of_node_full_name(node,path,sizeof(path)))path[0]=0;
 	ipcbus_write_string(w,path);
 }
 
@@ -231,7 +232,7 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 				}else if(defer_reason&&of_node_get_fdt(&defer_node)){
 					device*supplier=NULL;
 					fdt tree=of_node_get_fdt(&defer_node);
-					for(int off=defer_node.node;off>=0&&!supplier;off=fdt_parent_offset(tree,off))
+					for(int off=defer_node.node;off>=0&&!supplier;off=of_parent_offset(tree,off))
 						for(size_t i=0;i<count;i++)if(of_node_get_fdt(&devices[i]->of)==tree&&devices[i]->of.node==off)supplier=devices[i];
 					state.deferred=false;
 					write_supplier(dev,supplier,&defer_node,defer_reason,&state);

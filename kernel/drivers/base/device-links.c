@@ -2,6 +2,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<libfdt.h>
+#include<kernel/core/of-tree.h>
 #include"bus-private.h"
 
 static spinlock links_lock=spinlock_initiator;
@@ -44,7 +45,7 @@ static device*resolve(of_node*node,void*data){
 	(void)data;
 	fdt tree=of_node_get_fdt(node);
 	if(!tree)return NULL;
-	for(int off=node->node;off>=0;off=fdt_parent_offset(tree,off))
+	for(int off=node->node;off>=0;off=of_parent_offset(tree,off))
 		for(device*p=devices;p;p=p->link_next)
 			if(of_node_get_fdt(&p->of)==tree&&p->of.node==off)return p;
 	return NULL;
