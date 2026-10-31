@@ -153,11 +153,11 @@ static bool qcom_scm_dload_absent_tests(void){
 	}
 	if(qcom_scm_set_download_mode_state_with_transport(NULL,QCOM_SCM_DLOAD_NODUMP,NULL)!=EINVAL)
 		success=false;
-	if(qcom_scm_download_mode!=QCOM_SCM_DLOAD_NODUMP){
+	if(qcom_scm_download_mode!=QCOM_SCM_DLOAD_FULLDUMP){
 		log_error("download mode defaulted to %u",qcom_scm_download_mode);
 		success=false;
 	}
-	return check(success,"default is off and an absent mechanism is a no-op");
+	return check(success,"default is full and an absent mechanism is a no-op");
 }
 
 static bool qcom_scm_dload_notifier_tests(void){

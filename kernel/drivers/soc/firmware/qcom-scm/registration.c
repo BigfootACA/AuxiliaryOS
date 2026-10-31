@@ -29,7 +29,7 @@
 #include<kernel/soc/watchdog.h>
 #include"tzmem.h"
 
-uint32_t qcom_scm_download_mode=QCOM_SCM_DLOAD_NODUMP;
+uint32_t qcom_scm_download_mode=QCOM_SCM_DLOAD_FULLDUMP;
 
 static void qcom_scm_download_mode_cmdline(cmdline_argument*argument){
 	uint32_t mode;
