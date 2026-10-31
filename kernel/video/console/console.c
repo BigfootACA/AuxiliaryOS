@@ -150,6 +150,18 @@ int vconsole_add_char(vconsole*con,uint64_t ch){
 	return vconsole_update(con);
 }
 
+int vconsole_draw_char_at(vconsole*con,uint64_t row,uint64_t col,uint64_t ch){
+	point p;
+	uint64_t scale;
+	if(unlikely(!con||!con->f||!con->screen))RET(EINVAL);
+	if(unlikely(row>=con->rows_cnt||col>=con->cols_cnt))RET(ERANGE);
+	scale=con->scale?con->scale:1;
+	p.x=col*con->char_width;
+	p.y=row*con->char_height;
+	if(scale>1)return vconsole_draw_scaled(con,&p,ch);
+	return screen_draw_char(con->screen,&p,con->f,ch);
+}
+
 int vconsole_putchar(vconsole*con,uint64_t ch){
 	switch(ch){
 		case '\r':return vconsole_add_cr(con);

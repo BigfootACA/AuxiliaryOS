@@ -48,6 +48,7 @@ extern int vconsole_add_cr(vconsole*con);
 extern int vconsole_add_lf(vconsole*con);
 extern int vconsole_add_tab(vconsole*con);
 extern int vconsole_putchar(vconsole*con,uint64_t ch);
+extern int vconsole_draw_char_at(vconsole*con,uint64_t row,uint64_t col,uint64_t ch);
 extern uint64_t vconsole_get_row_pos_y(vconsole*con,uint64_t row);
 extern uint64_t vconsole_get_col_pos_x(vconsole*con,uint64_t col);
 extern uint64_t vconsole_get_pos_pixel(vconsole*con,uint64_t row,uint64_t col);
