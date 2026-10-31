@@ -368,6 +368,7 @@ static int process_cgroup(pid_t pid,char*buf,size_t len){
 	name=line+3;
 	if(*name!='/')return EPROTO;
 	if((end=strpbrk(name,"\r\n"))) *end=0;
+	if(name!=buf)memmove(buf,name,strlen(name)+1);
 	return 0;
 }
 
@@ -402,7 +403,9 @@ bool service_session_scopes(const char*path){
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		service*s;
-		if(u->type!=UNIT_SERVICE||!unit_active(u)||!(s=SVC(u))||!s->cg||!s->session_scopes)continue;
+		/* A service still starting has its cgroup, and may already have children. */
+		if(u->type!=UNIT_SERVICE||(u->status!=STAT_STARTING&&!unit_active(u))||
+		   !(s=SVC(u))||!s->cg||!s->session_scopes)continue;
 		if(!strcmp(cgroup_path(s->cg),path))return true;
 	}
 	return false;
