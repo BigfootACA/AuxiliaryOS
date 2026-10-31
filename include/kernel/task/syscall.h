@@ -133,8 +133,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_sched_setscheduler 119
 #define SYS_sched_getscheduler 120
 #define SYS_sched_getparam 121
-#define SYS_sched_setaffinity 122
-#define SYS_sched_getaffinity 123
 #define SYS_sched_get_priority_max 125
 #define SYS_sched_get_priority_min 126
 #define SYS_sched_rr_get_interval 127
@@ -173,7 +171,6 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_setdomainname 162
 #define SYS_getrusage    165
 #define SYS_times        153
-#define SYS_getcpu       168
 #define SYS_gettimeofday 169
 #define SYS_settimeofday 170
 #define SYS_adjtimex     171

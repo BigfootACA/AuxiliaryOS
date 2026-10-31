@@ -34,21 +34,7 @@ extern void ktest_check(bool ok,const char*what);
 #define MPOL_MF_MOVE (1U<<1)
 #define MPOL_MF_MOVE_ALL (1U<<2)
 
-#define SYS_SET_MEMPOLICY 237
-#define SYS_GET_MEMPOLICY 236
-#define SYS_MBIND 235
-#define SYS_MIGRATE_PAGES 238
-#define SYS_MOVE_PAGES 239
-#define SYS_GETCPU 168
-#define SYS_SCHED_SETAFFINITY 122
-#define SYS_SCHED_GETAFFINITY 123
-
 #if defined(__x86_64__)
-#undef SYS_SET_MEMPOLICY
-#undef SYS_GET_MEMPOLICY
-#undef SYS_MBIND
-#undef SYS_MIGRATE_PAGES
-#undef SYS_MOVE_PAGES
 #define SYS_SET_MEMPOLICY 238
 #define SYS_GET_MEMPOLICY 239
 #define SYS_MBIND 237
@@ -57,6 +43,15 @@ extern void ktest_check(bool ok,const char*what);
 #define SYS_GETCPU 309
 #define SYS_SCHED_SETAFFINITY 203
 #define SYS_SCHED_GETAFFINITY 204
+#else
+#define SYS_SET_MEMPOLICY 237
+#define SYS_GET_MEMPOLICY 236
+#define SYS_MBIND 235
+#define SYS_MIGRATE_PAGES 238
+#define SYS_MOVE_PAGES 239
+#define SYS_GETCPU 168
+#define SYS_SCHED_SETAFFINITY 122
+#define SYS_SCHED_GETAFFINITY 123
 #endif
 
 static intn_t set_policy(unsigned mode,const uint64_t*mask,uint64_t maxnode){
