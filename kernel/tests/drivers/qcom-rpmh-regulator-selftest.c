@@ -1004,19 +1004,28 @@ static int down_pmic7_review(unsigned int *passed, unsigned int *failed)
 	static const struct {
 		const char *name;
 		uint32_t hardware[5], framework[5];
+		bool bypass;
 	} cases[] = {
 		{"pmic7-ldo", {0, 3, 4, 5, 7},
-		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}, false},
 		{"pmic7-hfsmps", {0, 3, 4, 6, 7},
-		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}, false},
 		{"pmic7-ftsmps", {0, 3, 0, 0, 7},
-		 {0, REGULATOR_MODE_STANDBY, 0, 0, REGULATOR_MODE_FAST}},
+		 {0, REGULATOR_MODE_STANDBY, 0, 0, REGULATOR_MODE_FAST}, false},
 		{"pmic7-bob", {2, 0, 4, 6, 7},
-		 {REGULATOR_MODE_STANDBY, 0, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}},
+		 {REGULATOR_MODE_STANDBY, 0, REGULATOR_MODE_IDLE, REGULATOR_MODE_NORMAL, REGULATOR_MODE_FAST}, false},
+		{"pmic5-ldo", {0, 3, 4, 0, 7},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, 0, REGULATOR_MODE_FAST}, false},
+		{"pmic5-ldo", {0, 3, 4, 0, 7},
+		 {0, REGULATOR_MODE_STANDBY, REGULATOR_MODE_IDLE, 0, REGULATOR_MODE_FAST}, true},
 	};
 	static const uint32_t inputs[] = {0, 1, 2, 3, 4, 5, UINT32_MAX};
 	static down_test_fixture fixture;
+	static rpmh_downstream_mode pmic5_modes[5];
+	static bool pmic5_seen[5];
 	int r = 0;
+	memzero(pmic5_modes,sizeof(pmic5_modes));
+	memzero(pmic5_seen,sizeof(pmic5_seen));
 
 #define check(condition, what) do { \
 	if (condition) (*passed)++; \
@@ -1026,7 +1035,9 @@ static int down_pmic7_review(unsigned int *passed, unsigned int *failed)
 		for (unsigned int input = 0; input < ARRAY_SIZE(inputs); input++) {
 			uint32_t mode = inputs[input];
 			uint32_t framework = mode < 5 ? cases[alias].framework[mode] : 0;
+			bool pmic5 = !strcmp(cases[alias].name, "pmic5-ldo");
 			int node, child;
+			if(pmic5&&!mode)continue;
 
 			r = down_review_init(&fixture, NULL, 0);
 			check(!r, "initialize PMIC7 command DB fixture");
@@ -1034,29 +1045,80 @@ static int down_pmic7_review(unsigned int *passed, unsigned int *failed)
 				return r;
 			node = down_parent(fixture.tree, "pmic7", "qcom,rpmh-vrm-regulator", "vrm1", cases[alias].name);
 			child = node < 0 ? -1 : down_child(fixture.tree, node, "rail", "pmic7-review", 3, 1200000);
-			r = child < 0 ? EINVAL : fdt_setprop_u32(fixture.tree, child, "qcom,init-mode", mode);
+			r = child < 0 ? EINVAL : 0;
+			if (!r)
+				r = fdt_setprop_u32(fixture.tree, child, "qcom,init-mode", mode);
 			if (!r)
 				r = fdt_setprop_u32(fixture.tree, node, "qcom,supported-modes", mode);
 			if (!r)
 				r = fdt_setprop_u32(fixture.tree, node, "qcom,mode-threshold-currents", 0);
+			if (!r && pmic5 && cases[alias].bypass && mode) {
+				const fdt32_t modes[] = {0, cpu_to_fdt32(mode)};
+				const fdt32_t thresholds[] = {0, cpu_to_fdt32(1)};
+				r = fdt_setprop(fixture.tree, node, "qcom,supported-modes", modes, sizeof(modes));
+				if (!r)
+					r = fdt_setprop(fixture.tree, node, "qcom,mode-threshold-currents", thresholds, sizeof(thresholds));
+			}
 			check(!r, "describe the generic mode and initial vote");
 			if (!r)
 				r = down_probe(&fixture, fdt_path_offset(fixture.tree, "/pmic7"));
-			check(r == (framework ? 0 : EINVAL), "accept exactly the Linux and vendor mode set");
+			check(r == (framework ? 0 : EINVAL),
+				"accept exactly the Linux and vendor mode set");
 			if (!r) {
 				rpmh_downstream_data *data = fixture.dev.data;
 				rpmh_downstream_rail *rail = &data->rails[0];
 				const regulator_ops *ops = rail->rdev->desc->ops;
-
-				check(data->mode_count == 1 && data->modes[0].generic == mode &&
-				      data->modes[0].hardware == cases[alias].hardware[mode] &&
-				      data->modes[0].framework == framework && rail->mode == framework &&
+				rpmh_downstream_mode *parsed = &data->modes[0];
+				check(data->mode_count == 1 &&
+				      data->bypass_supported == cases[alias].bypass &&
+				      parsed->generic == mode &&
+				      parsed->hardware == cases[alias].hardware[mode] &&
+				      parsed->framework == framework && rail->mode == framework &&
+				      !rail->bypassed &&
 				      rail->request[2] == cases[alias].hardware[mode],
 				      "map the initial generic, framework and hardware modes exactly");
-				check(!ops->enable(rail->rdev) && !ops->set_mode(rail->rdev, framework) &&
+				if(pmic5){
+					if(cases[alias].bypass){
+						check(pmic5_seen[mode]&&
+							pmic5_modes[mode].generic==parsed->generic&&
+							pmic5_modes[mode].framework==parsed->framework&&
+							pmic5_modes[mode].hardware==parsed->hardware,
+							"keep this consumer's mode map when bypass support is added");
+					}else{
+						pmic5_modes[mode]=*parsed;
+						pmic5_seen[mode]=true;
+					}
+				}
+				check(!ops->enable(rail->rdev) &&
+				      !ops->set_mode(rail->rdev, framework) &&
 				      ops->get_mode(rail->rdev) == framework &&
-				      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, cases[alias].hardware[mode]),
+				      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008,
+					       cases[alias].hardware[mode]),
 				      "emit the exact mode register value");
+				if (pmic5 && cases[alias].bypass) {
+					bool bypassed = false;
+					check(!ops->get_bypass(rail->rdev, &bypassed) && !bypassed,
+					      "advertise bypass separately from the framework mode table");
+					check(!ops->set_bypass(rail->rdev, true) &&
+					      ops->get_mode(rail->rdev) == framework &&
+					      !ops->get_bypass(rail->rdev, &bypassed) && bypassed &&
+					      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 2U),
+					      "enable bypass without changing the selected framework mode");
+					check(!ops->set_mode(rail->rdev, framework) &&
+					      !ops->get_bypass(rail->rdev, &bypassed) && bypassed &&
+					      rail->request[2] == 2U &&
+					      rail->bypass_request == cases[alias].hardware[mode],
+					      "select a mode without changing the bypass request");
+					check(!ops->set_bypass(rail->rdev, false) &&
+					      !ops->get_bypass(rail->rdev, &bypassed) && !bypassed &&
+					      rail->request[2] == cases[alias].hardware[mode],
+					      "restore the current mode encoding after bypass");
+				} else if (pmic5) {
+					bool bypassed = false;
+					check(ops->set_bypass(rail->rdev, true) == EINVAL &&
+					      ops->get_bypass(rail->rdev, &bypassed) == EINVAL,
+					      "reject bypass when the supported-mode list omits it");
+				}
 				check(ops->set_mode(rail->rdev, 0) == EINVAL &&
 				      ops->set_mode(rail->rdev, UINT_MAX) == EINVAL &&
 				      ops->get_mode(rail->rdev) == framework,

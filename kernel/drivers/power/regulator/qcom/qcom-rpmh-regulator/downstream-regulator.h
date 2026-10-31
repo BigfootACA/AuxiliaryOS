@@ -37,11 +37,11 @@ typedef struct rpmh_downstream_rail{
 	char*name;
 	char*supply_name;
 	uint32_t request[RPMH_DOWNSTREAM_REG_COUNT];
-	uint32_t valid;
+	uint32_t valid,bypass_request,bypass_valid;
 	unsigned set;
 	unsigned selector;
 	unsigned mode;
-	bool enabled;
+	bool enabled,bypassed;
 }rpmh_downstream_rail;
 
 typedef struct rpmh_downstream_data{
@@ -61,6 +61,7 @@ typedef struct rpmh_downstream_data{
 	bool sleep_request_sent;
 	bool state_synced;
 	bool boot_vote_sent;
+	bool bypass_supported;
 	struct rpmh_downstream_data*next;
 }rpmh_downstream_data;
 

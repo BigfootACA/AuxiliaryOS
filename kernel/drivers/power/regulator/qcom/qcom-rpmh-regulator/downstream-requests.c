@@ -182,6 +182,7 @@ static int rpmh_downstream_is_enabled(regulator_dev*rdev){
 static int rpmh_downstream_set_mode(regulator_dev*rdev,unsigned mode){
 	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
 	uint32_t previous_request,previous_valid;
+	uint32_t previous_bypass_request,previous_bypass_valid;
 	unsigned previous;
 	int r;
 	if(unlikely(!rail||!rail->data))return EINVAL;
@@ -190,19 +191,79 @@ static int rpmh_downstream_set_mode(regulator_dev*rdev,unsigned mode){
 		previous=rail->mode;
 		previous_request=rail->request[2];
 		previous_valid=rail->valid;
+		previous_bypass_request=rail->bypass_request;
+		previous_bypass_valid=rail->bypass_valid;
 		rail->mode=mode;
-		rail->request[2]=rail->data->modes[index].hardware;
-		rail->valid|=BIT(2);
+		if(rail->bypassed){
+			rail->bypass_request=rail->data->modes[index].hardware;
+			rail->bypass_valid|=BIT(2);
+		}else{
+			rail->request[2]=rail->data->modes[index].hardware;
+			rail->valid|=BIT(2);
+		}
 		r=rpmh_downstream_update_locked(rail->data,true);
 		if(r){
 			rail->mode=previous;
 			rail->request[2]=previous_request;
 			rail->valid=previous_valid;
+			rail->bypass_request=previous_bypass_request;
+			rail->bypass_valid=previous_bypass_valid;
 		}
 		mutex_unlock(&rail->data->lock);
 		return r;
 	}
 	return EINVAL;
+}
+
+static int rpmh_downstream_set_bypass(regulator_dev*rdev,bool enable){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	uint32_t previous_request,previous_valid;
+	uint32_t previous_bypass_request,previous_bypass_valid;
+	bool previous_bypassed;
+	int r;
+	if(unlikely(!rail||!rail->data||!rail->data->bypass_supported))return EINVAL;
+	mutex_lock_uninterruptible(&rail->data->lock);
+	if(enable==rail->bypassed){
+		mutex_unlock(&rail->data->lock);
+		return 0;
+	}
+	previous_request=rail->request[2];
+	previous_valid=rail->valid;
+	previous_bypass_request=rail->bypass_request;
+	previous_bypass_valid=rail->bypass_valid;
+	previous_bypassed=rail->bypassed;
+	if(enable){
+		if(rail->valid&BIT(2)){
+			rail->bypass_request=rail->request[2];
+			rail->bypass_valid=BIT(2);
+		}else{
+			rail->bypass_request=7U;
+			rail->bypass_valid=BIT(2);
+		}
+		rail->request[2]=2U;
+		rail->valid|=BIT(2);
+	}else{
+		rail->request[2]=rail->bypass_request;
+		rail->valid=(rail->valid&~BIT(2))|rail->bypass_valid;
+	}
+	rail->bypassed=enable;
+	r=rpmh_downstream_update_locked(rail->data,true);
+	if(r){
+		rail->request[2]=previous_request;
+		rail->valid=previous_valid;
+		rail->bypass_request=previous_bypass_request;
+		rail->bypass_valid=previous_bypass_valid;
+		rail->bypassed=previous_bypassed;
+	}
+	mutex_unlock(&rail->data->lock);
+	return r;
+}
+
+static int rpmh_downstream_get_bypass(regulator_dev*rdev,bool*enabled){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	if(unlikely(!rail||!rail->data||!rail->data->bypass_supported||!enabled))return EINVAL;
+	*enabled=rail->bypassed;
+	return 0;
 }
 
 static unsigned rpmh_downstream_get_mode(regulator_dev*rdev){
@@ -229,6 +290,8 @@ const regulator_ops rpmh_downstream_vrm_ops={
 	.set_mode=rpmh_downstream_set_mode,
 	.get_mode=rpmh_downstream_get_mode,
 	.get_optimum_mode=rpmh_downstream_get_optimum_mode,
+	.set_bypass=rpmh_downstream_set_bypass,
+	.get_bypass=rpmh_downstream_get_bypass,
 };
 
 const regulator_ops rpmh_downstream_arc_ops={

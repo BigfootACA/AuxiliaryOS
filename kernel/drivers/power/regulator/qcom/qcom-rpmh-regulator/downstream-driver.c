@@ -81,11 +81,17 @@ static int rpmh_downstream_parse_modes(rpmh_downstream_data*data){
 	for(int index=0;index<count;index++){
 		if(of_read_u32_index(&data->dev->of,"qcom,supported-modes",index,&generic)!=0)return EINVAL;
 		if(of_read_u32_index(&data->dev->of,"qcom,mode-threshold-currents",index,&threshold)!=0)return EINVAL;
-		if((r=rpmh_downstream_map_mode(type,generic,&data->modes[index]))!=0)return r;
-		if(index&&threshold<=data->modes[index-1].min_load_uA)return EINVAL;
-		data->modes[index].min_load_uA=threshold;
+		if(type==RPMH_DOWNSTREAM_HW_PMIC5_LDO&&!generic){
+			if(data->bypass_supported)return EINVAL;
+			data->bypass_supported=true;
+			continue;
+		}
+		if(data->mode_count>=RPMH_DOWNSTREAM_MAX_MODES)return E2BIG;
+		if((r=rpmh_downstream_map_mode(type,generic,&data->modes[data->mode_count]))!=0)return r;
+		if(data->mode_count&&threshold<=data->modes[data->mode_count-1U].min_load_uA)return EINVAL;
+		data->modes[data->mode_count++].min_load_uA=threshold;
 	}
-	data->mode_count=(unsigned)count;
+	if(!data->mode_count&&!data->bypass_supported)return EINVAL;
 	return 0;
 }
 
@@ -138,9 +144,17 @@ static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
 		rail->valid|=BIT(0);
 	}
 	if(data->type==RPMH_DOWNSTREAM_VRM&&!of_read_u32(&rail->node,"qcom,init-mode",&value)){
-		if(rpmh_downstream_map_mode(type,value,&mode)!=0)return EINVAL;
-		rail->mode=mode.framework;
-		rail->request[2]=mode.hardware;
+		if(type==RPMH_DOWNSTREAM_HW_PMIC5_LDO&&!value&&data->bypass_supported){
+			rail->mode=REGULATOR_MODE_INVALID;
+			rail->bypassed=true;
+			rail->request[2]=2U;
+			rail->bypass_request=7U;
+			rail->bypass_valid=BIT(2);
+		}else{
+			if(rpmh_downstream_map_mode(type,value,&mode)!=0)return EINVAL;
+			rail->mode=mode.framework;
+			rail->request[2]=mode.hardware;
+		}
 		rail->valid|=BIT(2);
 	}
 	return 0;
