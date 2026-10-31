@@ -18,10 +18,23 @@
 #define TEST_GID 1001U
 #define TEST_MOUNT "/var/lib/auxiliaryos/pkgd-mount-test"
 #define BASE_MANIFEST \
-	"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"name\":\"Hello\"," \
-	"\"version\":\"1\",\"code\":1,\"icon\":\"/assets/icon.svg\"}," \
-	"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\"," \
-	"\"activities\":[\"/apps/main.xml\"]}]}"
+	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
+	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
+	"\"label\":{\"default\":\"Hello\",\"localized\":{\"zh_CN\":\"你好\"}}," \
+	"\"icon\":\"/assets/icon.svg\",\"runtime\":{\"kind\":\"script\",\"engine\":\"lua\"}," \
+	"\"instances\":{\"supportsMultiple\":true}," \
+	"\"shellPolicy\":{\"car\":{\"supported\":false,\"activities\":[]}}," \
+	"\"permissions\":{\"uses\":[\"aux.permission.portal.files\"],\"declares\":[],\"bus\":[]}," \
+	"\"activities\":[{\"id\":\"hello-world.main\",\"exported\":true,\"permission\":null," \
+	"\"entry\":{\"view\":\"/apps/main.xml\",\"css\":\"/layouts/main.css\",\"script\":\"/src/main.lua\"}," \
+	"\"launchMode\":\"standard\",\"stateSchema\":1," \
+	"\"window\":{\"minimumDp\":{\"width\":240,\"height\":240}," \
+	"\"preferredDp\":{\"width\":720,\"height\":600},\"resizable\":true," \
+	"\"supportedTypes\":[\"Phone\",\"Tablet\",\"Desktop\"]," \
+	"\"compatibility\":{\"policy\":\"letterbox\",\"sizeDp\":{\"width\":360,\"height\":640}}}," \
+	"\"filters\":[{\"actions\":[\"org.auxiliaryos.intent.action.MAIN\"]," \
+	"\"categories\":[\"org.auxiliaryos.intent.category.LAUNCHER\"],\"data\":[]}]}]," \
+	"\"services\":[],\"receivers\":[]}"
 
 typedef struct selftest_dirent{
 	uint64_t inode,offset;
@@ -88,71 +101,150 @@ static const char*fixture(const char*name){
 }
 
 static void rejects_manifest(const char*message,const char*json){
-	pkgd_manifest manifest;
-	check(pkgd_manifest_parse(&manifest,json,strlen(json))<0,message);
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	check(manifest&&pkgd_manifest_parse(manifest,json,strlen(json))<0,message);
+	free(manifest);
+}
+
+static void rejects_manifest_errno(const char*message,const char*json,int expected){
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));int result;
+	errno=0;result=manifest?pkgd_manifest_parse(manifest,json,strlen(json)):-1;
+	check(result<0&&errno==expected,message);
+	free(manifest);
 }
 
 static void manifest_tests(void){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	check(manifest&&pkgd_manifest_parse(manifest,BASE_MANIFEST,strlen(BASE_MANIFEST))==0,
 		"canonical manifest parses");
+	check(manifest&&manifest->version==1&&manifest->code==1&&manifest->minimum_framework==1&&
+		manifest->activity_count==1&&manifest->config_count==1&&manifest->supports_multiple&&
+		!strcmp(manifest->runtime_kind,"script")&&!strcmp(manifest->runtime_engine,"lua")&&
+		!strcmp(manifest->configs[0].launcher,"hello-world.main")&&
+		!strcmp(manifest->configs[0].entry,"/apps/main.xml"),
+		"canonical fields and the compatibility config are normalized");
+	{
+		static const char desktop[]=
+			"[Desktop Entry]\nType=Application\nName=Entry name\n"
+			"Name[zh_CN]=桌面名称\nExec=/bin/true\n";
+		check(manifest&&gui_desktop_entry_parse(&manifest->desktop,desktop,
+			strlen(desktop),"hello-world.desktop")==0&&
+			!strcmp(pkgd_manifest_title(manifest,"zh-CN"),"桌面名称")&&
+			!strcmp(pkgd_manifest_title(manifest,"en"),"Entry name"),
+			"a resolved desktop name beats the manifest label");
+	}
 	rejects_manifest("unknown root field is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}],\"extra\":true}");
-	rejects_manifest("unknown info field is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\",\"extra\":true},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
-	rejects_manifest("unknown config field is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\",\"extra\":true}]}");
-	rejects_manifest("manifest version must be the integer 1",
-		"{\"version\":\"1\",\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"extra\":true}");
+	rejects_manifest("unknown version field is rejected",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1,\"extra\":true},"
+		"\"desktopEntry\":\"/a.desktop\"}");
+	rejects_manifest("unknown activity field is rejected",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"hello-world.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"},\"extra\":true}]}");
+	rejects_manifest("manifest schema must be the integer 1",
+		"{\"schema\":\"1\",\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\"}");
 	rejects_manifest("package code must be an integer",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"code\":1.5,\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1.5},"
+		"\"desktopEntry\":\"/a.desktop\"}");
 	rejects_manifest("package code must be numeric",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"code\":\"1\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":\"1\"},"
+		"\"desktopEntry\":\"/a.desktop\"}");
 	rejects_manifest("relative icon path is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"assets/icon.svg\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"icon\":\"assets/icon.svg\"}");
 	rejects_manifest("icon dot component is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets/./icon.svg\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"icon\":\"/assets/./icon.svg\"}");
 	rejects_manifest("icon duplicate separator is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets//icon.svg\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"icon\":\"/assets//icon.svg\"}");
 	rejects_manifest("icon trailing separator is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets/icon.svg/\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"icon\":\"/assets/icon.svg/\"}");
 	rejects_manifest("duplicate activity is rejected",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
-		"\"activities\":[\"/apps/main.xml\",\"/apps/main.xml\"]}]}");
-	rejects_manifest("launcher must belong to the package",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"launcher\":\"other.main\","
-		"\"activities\":[\"/apps/main.xml\"]}]}");
-	rejects_manifest("launcher identifier characters are bounded",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world/main\","
-		"\"activities\":[\"/apps/main.xml\"]}]}");
-	rejects_manifest("launcher activity must match its path",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
-		"\"activities\":[\"/apps/other.xml\"]}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":["
+		"{\"id\":\"hello-world.main\",\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"}},"
+		"{\"id\":\"hello-world.main\",\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"}}]}");
+	rejects_manifest("activity must belong to the package",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"other.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"}}]}");
 	rejects_manifest("activity path must be canonical",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
-		"\"activities\":[\"/apps/../main.xml\"]}]}");
-	rejects_manifest("application entry path must be canonical",
-		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"app\",\"entry\":\"/apps/./main.xml\","
-		"\"launcher\":\"hello-world.main\",\"activities\":[\"/apps/main.xml\"]}]}");
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"hello-world.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/../main.xml\"}}]}");
+	rejects_manifest("explicit exported is required",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"hello-world.main\","
+		"\"entry\":{\"view\":\"/apps/main.xml\"}}]}");
+	rejects_manifest("instances cannot carry an admission limit",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"instances\":{\"max\":2}}");
+	rejects_manifest("script runtime requires an engine",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"runtime\":{\"kind\":\"script\"}}");
+	rejects_manifest("native runtime rejects a script engine",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"runtime\":{\"kind\":\"native\",\"engine\":\"lua\"}}");
+	rejects_manifest("invalid UTF-8 metadata is rejected",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"label\":{\"default\":\"\xff\"}}");
+	rejects_manifest("escaped NUL metadata is rejected",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"label\":{\"default\":\"a\\u0000b\"}}");
+	rejects_manifest_errno("unsupported framework versions fail installation",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"minimumFramework\":2}",ENOTSUP);
 	rejects_manifest("package identifier characters are bounded",
-		"{\"version\":1,\"info\":{\"id\":\"hello/world\",\"icon\":\"/a\"},"
-		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+		"{\"schema\":1,\"id\":\"hello/world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\"}");
+	rejects_manifest("Car candidates must be declared and exported",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"car\":{\"supported\":true,"
+		"\"activities\":[\"hello-world.other\"]}},\"activities\":[{\"id\":\"hello-world.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"}}]}");
+	rejects_manifest("Kiosk entry must resolve to an exported activity",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"kiosk\":{\"entry\":\"hello-world.other\","
+		"\"recoveryComponent\":\"hello-world.recovery/hello-world.recovery.Main\"}}}");
+	check(manifest&&pkgd_manifest_parse(manifest,
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"kiosk\":{\"entry\":\"hello-world.main\","
+		"\"recoveryComponent\":\"hello-world.recovery/hello-world.recovery.Main\"}},"
+		"\"activities\":[{\"id\":\"hello-world.main\",\"exported\":true,"
+		"\"entry\":{\"view\":\"/apps/main.xml\"}}]}",strlen(
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"kiosk\":{\"entry\":\"hello-world.main\","
+		"\"recoveryComponent\":\"hello-world.recovery/hello-world.recovery.Main\"}},"
+		"\"activities\":[{\"id\":\"hello-world.main\",\"exported\":true,"
+		"\"entry\":{\"view\":\"/apps/main.xml\"}}]}"))==0,
+		"a complete Kiosk declaration validates");
+	{
+		char json[8192];size_t used=0;unsigned activities=33;
+		used+=(size_t)snprintf(json+used,sizeof(json)-used,
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"activities\":[");
+		for(unsigned i=0;i<activities;i++)used+=(size_t)snprintf(json+used,sizeof(json)-used,
+			"%s{\"id\":\"hello-world.a%u\",\"exported\":true,\"entry\":{\"view\":\"/apps/a%u.xml\"}}",
+			i?",":"",i,i);
+		snprintf(json+used,sizeof(json)-used,"]}");
+		rejects_manifest_errno("manifest activity count limit is rejected",json,E2BIG);
+	}
+	{
+		static const uint64_t memory[]={0,2ULL<<30,16ULL<<30};
+		static const unsigned limits[]={1,2,4};
+		for(size_t i=0;i<3;i++){
+			pkgd_instance_policy policy;
+			check(pkgd_instance_policy_init(&policy,memory[i],7)==0&&policy.revision==7&&
+				policy.per_app_limit==limits[i]&&policy.per_app_limit>=PKGD_INSTANCE_LIMIT_MIN&&
+				policy.per_app_limit<=PKGD_INSTANCE_LIMIT_MAX&&policy.system_task_limit>0,
+				"effective instance policy stays within the system cap");
+		}
+	}
 	manifest->icon[0]='.';manifest->icon[1]='.';manifest->icon[2]='/';manifest->icon[3]='x';manifest->icon[4]=0;
 	check(pkgd_manifest_validate_paths(manifest)<0,"mutated manifest path traversal is rejected");
 	free(manifest);
@@ -170,7 +262,7 @@ static void store_package_modes(const char*root){
 		check(S_ISREG(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0444,
 			"installed record has a fixed read-only mode");
 	else check(0,"installed record exists");
-	if(snprintf(path,sizeof(path),"%s/application.xml",root)<(int)sizeof(path)&&!lstat(path,&st))
+	if(snprintf(path,sizeof(path),"%s/application.desktop",root)<(int)sizeof(path)&&!lstat(path,&st))
 		check(S_ISREG(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0444,
 			"installed application descriptor has a fixed read-only mode");
 	else check(0,"installed application descriptor exists");
@@ -236,10 +328,12 @@ static int package_readable(const char*hash){
 }
 
 static int stored_archive_matches(const char*hash){
-	char path[PKGD_PATH_MAX],actual[65];pkgd_manifest manifest;
+	char path[PKGD_PATH_MAX],actual[65];
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));int result=0;
 	if(snprintf(path,sizeof(path),PKGD_STORE "/pkg-%.16s/archive.zip",hash)>=(int)sizeof(path))return 0;
-	return pkgd_read_archive(path,&manifest,actual)==0&&!strcmp(manifest.id,"hello-world")&&
-		!strcmp(actual,hash);
+	if(manifest&&pkgd_read_archive(path,manifest,actual)==0&&
+	   !strcmp(manifest->id,"hello-world")&&!strcmp(actual,hash))result=1;
+	free(manifest);return result;
 }
 
 static int copy_file(const char*source,const char*destination){
@@ -281,7 +375,8 @@ static void fixture_tests(void){
 		"unsafe-traversal.zip","unsafe-absolute.zip","unsafe-duplicate.zip",
 		"unsafe-case.zip","unsafe-bomb.zip","unsafe-total.zip","unsafe-count.zip",
 		"unsafe-depth.zip","unsafe-missing-icon.zip","unsafe-icon-dir.zip",
-		"unsafe-missing-activity.zip",
+		"unsafe-missing-activity.zip","unsafe-malformed-metadata.zip",
+		"unsafe-manifest-limit.zip",
 	};
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	for(size_t i=0;i<sizeof(hostile)/sizeof(hostile[0]);i++){
@@ -290,9 +385,16 @@ static void fixture_tests(void){
 		check(manifest&&load(fixture(hostile[i]),manifest)<0,message);
 	}
 	check(manifest&&load(fixture("hello-world.zip"),manifest)==0,"hello-world manifest parses");
-	check(manifest&&!strcmp(manifest->id,"hello-world")&&manifest->code==1&&manifest->config_count==1,
+	check(manifest&&!strcmp(manifest->id,"hello-world")&&manifest->code==1&&
+	      manifest->config_count==1&&manifest->activity_count==1&&
+	      !strcmp(pkgd_manifest_title(manifest,"zh-CN"),"你好世界")&&
+	      !strcmp(pkgd_manifest_title(manifest,"en"),"Hello World"),
 		"sample app metadata");
-	check(manifest&&load(fixture("2048.zip"),manifest)==0&&manifest->config_count==1,"2048 manifest parses");
+	check(manifest&&load(fixture("2048.zip"),manifest)==0&&manifest->config_count==1&&
+	      !strcmp(manifest->id,"game-2048"),"2048 manifest parses");
+	check(manifest&&load(fixture("hello-world-fallback.zip"),manifest)==0&&
+	      !strcmp(pkgd_manifest_title(manifest,"zh-CN"),"回退名称"),
+	      "a missing desktop Name uses the localized manifest label");
 	check(manifest&&load(fixture("sophon-theme.zip"),manifest)==0&&manifest->config_count==1&&
 	      manifest->configs[0].type==PKGD_CONFIG_ICON_THEME&&!strcmp(manifest->id,"legacy-sophon-god")&&
 	      !strcmp(manifest->name,"Sophon God Theme"),"legacy icon-theme archive is synthesized");
@@ -360,6 +462,35 @@ static int launch_status(const char*id,const char*activity){
 	ipcbus_write_map_end(&writer);
 	int status=call_status(PKGD_PATH,"Launch",&writer);
 	ipcbus_writer_fini(&writer);return status;
+}
+
+static bool published_policy(void){
+	int bus=ipcbus_create();ipcbus_result version={0},policy={0};
+	int64_t value;const char*memory_class;bool result=false;
+	if(bus<0)return false;
+	if(ipcbus_read_property(bus,PKGD_PATH,"FrameworkVersion",&version)<0)goto done;
+	if(!ipcbus_view_int(version.value,&value)||value!=PKGD_FRAMEWORK_VERSION||
+	   ipcbus_read_property(bus,PKGD_PATH,"InstancePolicy",&policy)<0||
+	   ipcbus_view_type(policy.value)!=IPCBUS_TYPE_MAP)goto done;
+	if(!ipcbus_view_int(ipcbus_view_get(policy.value,"revision"),&value)||value<1||
+	   !ipcbus_view_int(ipcbus_view_get(policy.value,"perAppLimit"),&value)||
+	   value<PKGD_INSTANCE_LIMIT_MIN||value>PKGD_INSTANCE_LIMIT_MAX||
+	   !ipcbus_view_int(ipcbus_view_get(policy.value,"systemTaskLimit"),&value)||value<1)goto done;
+	memory_class=ipcbus_view_string(ipcbus_view_get(policy.value,"memoryClass"),NULL);
+	result=memory_class&&(!strcmp(memory_class,"low")||!strcmp(memory_class,"normal")||
+		!strcmp(memory_class,"high"));
+done:
+	ipcbus_result_release(bus,&version);ipcbus_result_release(bus,&policy);
+	ipcbus_destroy(bus);return result;
+}
+
+static bool descriptor_contains(const char*path,const char*needle){
+	char text[2048];ssize_t length;bool result=false;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	length=read(fd,text,sizeof(text)-1U);
+	if(length>0){text[length]=0;result=strstr(text,needle)!=NULL;}
+	close(fd);return result;
 }
 
 static int list_status(const char*path,const char*id){
@@ -507,14 +638,18 @@ static void fault_transaction_tests(const char*first,const char*second){
 		PKGD_FAULT_RECOVER_NEW_UNMOUNT,PKGD_FAULT_RECOVER_NEW_REMOVE,
 		PKGD_FAULT_RECOVER_TRASH_REMOVE,PKGD_FAULT_RECOVER_FINISH,
 	};
-	pkgd_manifest first_manifest,second_manifest;char first_hash[65],second_hash[65],message[160];
-	if(load(first,&first_manifest)<0||load(second,&second_manifest)<0){
+	pkgd_manifest*manifests=calloc(2,sizeof(*manifests));
+	char first_hash[65],second_hash[65],message[160];
+	if(!manifests||load(first,manifests)<0||load(second,manifests+1)<0){
+		free(manifests);
 		check(0,"load fault transaction packages");return;
 	}
-	if(pkgd_read_archive(first,&first_manifest,first_hash)<0||
-	   pkgd_read_archive(second,&second_manifest,second_hash)<0){
+	if(pkgd_read_archive(first,manifests,first_hash)<0||
+	   pkgd_read_archive(second,manifests+1,second_hash)<0){
+		free(manifests);
 		check(0,"hash fault transaction packages");return;
 	}
+	free(manifests);
 	check(!store_state(0),"fault tests start with an empty store");
 	for(size_t i=0;i<sizeof(install_faults)/sizeof(install_faults[0]);i++){
 		snprintf(message,sizeof(message),"install fault %u leaves no residue",install_faults[i]);
@@ -609,11 +744,13 @@ static void fault_transaction_tests(const char*first,const char*second){
 
 static void mutable_fd_test(const char*source,const char*mutation,const char*expected_hash){
 	const char*temporary="/tmp/pkgd-mutable.zip";char subject[256],actual_hash[65];
-	pkgd_manifest manifest;int fd=-1,result=-1;pid_t child=-1;int64_t prompt;bool asked=false;
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	int fd=-1,result=-1;pid_t child=-1;int64_t prompt;bool asked=false;
 	unlink(temporary);
+	if(!manifest){check(0,"allocate mutable package manifest");goto done;}
 	if(copy_file(source,temporary)<0){check(0,"copy mutable package");goto done;}
 	if((fd=open(temporary,O_RDWR|O_CLOEXEC))<0){check(0,"open mutable package");goto done;}
-	if(pkgd_read_archive(source,&manifest,actual_hash)<0||strcmp(actual_hash,expected_hash)){
+	if(pkgd_read_archive(source,manifest,actual_hash)<0||strcmp(actual_hash,expected_hash)){
 		check(0,"snapshot source hash");goto done;
 	}
 	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s\ncode 1",expected_hash)>=(int)sizeof(subject)){
@@ -639,11 +776,13 @@ static void mutable_fd_test(const char*source,const char*mutation,const char*exp
 done:
 	if(child>0){kill(child,SIGKILL);child_exit(child);}
 	if(fd>=0)close(fd);
+	free(manifest);
 	unlink(temporary);
 }
 
 static void service_tests(void){
-	pkgd_manifest manifest;char hash[65],subject[256],descriptor[PKGD_PATH_MAX];
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	char hash[65],subject[256],descriptor[PKGD_PATH_MAX];
 	char bad_path[512],install_path[512],replacement_path[512],mutation_path[512];
 	snprintf(bad_path,sizeof(bad_path),"%s",fixture("unsafe-symlink.zip"));
 	snprintf(install_path,sizeof(install_path),"%s",fixture("hello-world.zip"));
@@ -653,7 +792,10 @@ static void service_tests(void){
 	char*const install_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkgd","pkg","install",
 		install_path,NULL};
 	char*const remove_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkgd","pkg","remove","hello-world",NULL};
-	if(pkgd_read_archive(install_path,&manifest,hash)<0){check(0,"load test package");return;}
+	if(!manifest||pkgd_read_archive(install_path,manifest,hash)<0){
+		free(manifest);check(0,"load test package");return;
+	}
+	free(manifest);
 	bool lifecycle=confd_available();
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");
@@ -688,8 +830,11 @@ static void service_tests(void){
 		namespace_owner("app/hello-world")==(int)TEST_UID,
 		"namespace reconciliation restores a registered application invariant");
 	check(!store_state(1),"installed package has the fixed ownership and modes");
-	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.xml",hash)>=
+	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.desktop",hash)>=
 	   (int)sizeof(descriptor)){check(0,"format application descriptor");return;}
+	check(descriptor_contains(descriptor,"Name[zh_CN]=你好世界"),
+		"installed descriptor keeps the supplied localized Name");
+	check(published_policy(),"framework version and instance policy are published");
 	check(apps_status("Unregister","hello-world",NULL)==0,"root can unregister an application");
 	if(lifecycle)check(!namespace_exists("app/hello-world"),
 		"unregistering an application removes its configuration namespace");

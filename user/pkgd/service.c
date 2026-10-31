@@ -3,7 +3,6 @@
 #include<conf.h>
 #include<cJSON.h>
 #include<ipcbus.h>
-#include<mxml.h>
 #include<stddef.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -284,9 +283,215 @@ static bool json_int(const cJSON*object,const char*key,int64_t minimum,int64_t m
 	*out=(int64_t)number;return true;
 }
 
+static cJSON* string_array_json(const char*base,size_t item_size,size_t count){
+	cJSON*array=cJSON_CreateArray();
+	if(!array)return NULL;
+	for(size_t i=0;i<count;i++){
+		cJSON*item=cJSON_CreateString(base+i*item_size);
+		if(!item||!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);cJSON_Delete(array);return NULL;}
+	}
+	return array;
+}
+
+static bool add_string_array(cJSON*object,const char*key,const char*base,size_t item_size,size_t count){
+	cJSON*array=string_array_json(base,item_size,count);
+	if(!array||!cJSON_AddItemToObject(object,key,array)){cJSON_Delete(array);return false;}
+	return true;
+}
+
+static cJSON* filters_json(const char*text){
+	return text&&text[0]?cJSON_Parse(text):NULL;
+}
+
+static cJSON* activity_json(const pkgd_activity*activity){
+	cJSON*item=cJSON_CreateObject(),*entry=cJSON_CreateObject(),*window=NULL;
+	if(!item||!entry||!cJSON_AddStringToObject(item,"id",activity->id)||
+	   !cJSON_AddBoolToObject(item,"exported",activity->exported))goto fail;
+	if(activity->permission[0]){
+		if(!cJSON_AddStringToObject(item,"permission",activity->permission))goto fail;
+	}else if(!cJSON_AddNullToObject(item,"permission"))goto fail;
+	if(!cJSON_AddStringToObject(entry,"view",activity->view))goto fail;
+	if(activity->css[0]&&!cJSON_AddStringToObject(entry,"css",activity->css))goto fail;
+	if(activity->script[0]&&!cJSON_AddStringToObject(entry,"script",activity->script))goto fail;
+	if(!cJSON_AddItemToObject(item,"entry",entry))goto fail;
+	entry=NULL;
+	if(!cJSON_AddStringToObject(item,"launchMode",activity->launch_mode)||
+	   !cJSON_AddNumberToObject(item,"stateSchema",activity->state_schema))goto fail;
+	if(activity->supported_type_count||activity->minimum_width||activity->minimum_height||
+	   activity->preferred_width||activity->preferred_height||activity->has_compatibility){
+		window=cJSON_CreateObject();
+		if(!window)goto fail;
+		if(activity->minimum_width||activity->minimum_height){
+			cJSON*minimum=cJSON_CreateObject();
+			if(!minimum||!cJSON_AddNumberToObject(minimum,"width",activity->minimum_width)||
+			   !cJSON_AddNumberToObject(minimum,"height",activity->minimum_height)||
+			   !cJSON_AddItemToObject(window,"minimumDp",minimum)){cJSON_Delete(minimum);goto fail;}
+		}
+		if(activity->preferred_width||activity->preferred_height){
+			cJSON*preferred=cJSON_CreateObject();
+			if(!preferred||!cJSON_AddNumberToObject(preferred,"width",activity->preferred_width)||
+			   !cJSON_AddNumberToObject(preferred,"height",activity->preferred_height)||
+			   !cJSON_AddItemToObject(window,"preferredDp",preferred)){cJSON_Delete(preferred);goto fail;}
+		}
+		if(!cJSON_AddBoolToObject(window,"resizable",activity->resizable)||
+		   (activity->supported_type_count&&!add_string_array(window,"supportedTypes",
+			activity->supported_types[0],sizeof(activity->supported_types[0]),activity->supported_type_count))){
+			goto fail;
+		}
+		if(activity->has_compatibility){
+			cJSON*compatibility=cJSON_CreateObject();
+			if(!compatibility||!cJSON_AddStringToObject(compatibility,"policy",
+			   activity->compatibility_policy)){cJSON_Delete(compatibility);goto fail;}
+			if(strcmp(activity->compatibility_policy,"none")){
+				cJSON*size=cJSON_CreateObject();
+				if(!size||!cJSON_AddNumberToObject(size,"width",activity->compatibility_width)||
+				   !cJSON_AddNumberToObject(size,"height",activity->compatibility_height)||
+				   !cJSON_AddItemToObject(compatibility,"sizeDp",size)){
+					cJSON_Delete(size);cJSON_Delete(compatibility);goto fail;
+				}
+			}
+			if(!cJSON_AddItemToObject(window,"compatibility",compatibility)){
+				cJSON_Delete(compatibility);goto fail;
+			}
+		}
+		if(!cJSON_AddItemToObject(item,"window",window))goto fail;
+		window=NULL;
+	}
+	if(activity->filters_json[0]){
+		cJSON*filters=filters_json(activity->filters_json);
+		if(!filters||!cJSON_AddItemToObject(item,"filters",filters)){cJSON_Delete(filters);goto fail;}
+	}
+	if(activity->desktop_entry[0]&&!cJSON_AddStringToObject(item,"desktopEntry",activity->desktop_entry))goto fail;
+	return item;
+fail:
+	cJSON_Delete(window);cJSON_Delete(entry);cJSON_Delete(item);return NULL;
+}
+
+static cJSON* service_json(const pkgd_service_entry*service){
+	cJSON*item=cJSON_CreateObject();
+	if(!item||!cJSON_AddStringToObject(item,"id",service->id)||
+	   !cJSON_AddStringToObject(item,"entry",service->entry)||
+	   !cJSON_AddBoolToObject(item,"exported",service->exported))goto fail;
+	if(service->permission[0]){
+		if(!cJSON_AddStringToObject(item,"permission",service->permission))goto fail;
+	}else if(!cJSON_AddNullToObject(item,"permission"))goto fail;
+	if(!cJSON_AddStringToObject(item,"activation",service->activation)||
+	   !cJSON_AddNumberToObject(item,"idleMs",service->idle_ms))goto fail;
+	return item;
+fail:
+	cJSON_Delete(item);return NULL;
+}
+
+static cJSON* receiver_json(const pkgd_receiver*receiver){
+	cJSON*item=cJSON_CreateObject(),*filters=NULL;
+	if(!item||!cJSON_AddStringToObject(item,"name",receiver->name))goto fail;
+	if(receiver->script[0]){
+		if(!cJSON_AddStringToObject(item,"script",receiver->script))goto fail;
+	}else if(!cJSON_AddStringToObject(item,"entry",receiver->entry))goto fail;
+	if(!cJSON_AddBoolToObject(item,"exported",receiver->exported))goto fail;
+	if(receiver->permission[0]){
+		if(!cJSON_AddStringToObject(item,"permission",receiver->permission))goto fail;
+	}else if(!cJSON_AddNullToObject(item,"permission"))goto fail;
+	if(!cJSON_AddNumberToObject(item,"priority",receiver->priority))goto fail;
+	filters=filters_json(receiver->filters_json);
+	if(!filters||!cJSON_AddItemToObject(item,"filters",filters)){cJSON_Delete(filters);goto fail;}
+	return item;
+fail:
+	cJSON_Delete(filters);cJSON_Delete(item);return NULL;
+}
+
+static cJSON* manifest_json(const pkgd_manifest*manifest){
+	cJSON*root=cJSON_CreateObject(),*version,*array,*object;
+	if(!root||!cJSON_AddNumberToObject(root,"schema",manifest->version)||
+	   !cJSON_AddStringToObject(root,"id",manifest->id))goto fail;
+	version=cJSON_CreateObject();
+	if(!version||!cJSON_AddNumberToObject(version,"code",manifest->code)||
+	   (manifest->version_text[0]&&!cJSON_AddStringToObject(version,"name",manifest->version_text))||
+	   !cJSON_AddItemToObject(root,"version",version)){cJSON_Delete(version);goto fail;}
+	if(!cJSON_AddNumberToObject(root,"minimumFramework",manifest->minimum_framework))goto fail;
+	if(manifest->desktop_entry[0]&&!cJSON_AddStringToObject(root,"desktopEntry",manifest->desktop_entry))goto fail;
+	if(manifest->name[0]){
+		object=cJSON_CreateObject();
+		if(!object||!cJSON_AddStringToObject(object,"default",manifest->name)){cJSON_Delete(object);goto fail;}
+		if(manifest->localized_label_count){
+			cJSON*localized=cJSON_CreateObject();
+			if(!localized){cJSON_Delete(object);goto fail;}
+			for(size_t i=0;i<manifest->localized_label_count;i++)
+				if(!cJSON_AddStringToObject(localized,manifest->localized_labels[i].locale,
+				   manifest->localized_labels[i].name)){cJSON_Delete(localized);cJSON_Delete(object);goto fail;}
+			if(!cJSON_AddItemToObject(object,"localized",localized)){cJSON_Delete(localized);cJSON_Delete(object);goto fail;}
+		}
+		if(!cJSON_AddItemToObject(root,"label",object)){cJSON_Delete(object);goto fail;}
+	}
+	if(manifest->icon[0]&&!cJSON_AddStringToObject(root,"icon",manifest->icon))goto fail;
+	if(manifest->runtime_kind[0]){
+		object=cJSON_CreateObject();
+		if(!object||!cJSON_AddStringToObject(object,"kind",manifest->runtime_kind)||
+		   (manifest->runtime_engine[0]&&!cJSON_AddStringToObject(object,"engine",manifest->runtime_engine))||
+		   !cJSON_AddItemToObject(root,"runtime",object)){cJSON_Delete(object);goto fail;}
+	}
+	object=cJSON_CreateObject();
+	if(!object||!cJSON_AddBoolToObject(object,"supportsMultiple",manifest->supports_multiple)||
+	   !cJSON_AddItemToObject(root,"instances",object)){cJSON_Delete(object);goto fail;}
+	if(manifest->car_supported||manifest->kiosk_entry[0]){
+		cJSON*policy=cJSON_CreateObject();
+		if(!policy)goto fail;
+		if(manifest->car_supported){
+			cJSON*car=cJSON_CreateObject();
+			if(!car||!cJSON_AddBoolToObject(car,"supported",true)||
+			   !add_string_array(car,"activities",manifest->car_activities[0],
+				sizeof(manifest->car_activities[0]),manifest->car_activity_count)||
+			   !cJSON_AddItemToObject(policy,"car",car)){cJSON_Delete(car);cJSON_Delete(policy);goto fail;}
+		}
+		if(manifest->kiosk_entry[0]){
+			cJSON*kiosk=cJSON_CreateObject();
+			if(!kiosk||!cJSON_AddStringToObject(kiosk,"entry",manifest->kiosk_entry)||
+			   !cJSON_AddStringToObject(kiosk,"recoveryComponent",manifest->kiosk_recovery)||
+			   !cJSON_AddItemToObject(policy,"kiosk",kiosk)){cJSON_Delete(kiosk);cJSON_Delete(policy);goto fail;}
+		}
+		if(!cJSON_AddItemToObject(root,"shellPolicy",policy)){cJSON_Delete(policy);goto fail;}
+	}
+	if(manifest->permission_use_count||manifest->permission_declare_count||manifest->permission_bus_count){
+		object=cJSON_CreateObject();
+		if(!object||!add_string_array(object,"uses",manifest->permission_uses[0],
+		   sizeof(manifest->permission_uses[0]),manifest->permission_use_count)||
+		   !add_string_array(object,"declares",manifest->permission_declares[0],
+		   sizeof(manifest->permission_declares[0]),manifest->permission_declare_count)||
+		   !add_string_array(object,"bus",manifest->permission_bus[0],
+		   sizeof(manifest->permission_bus[0]),manifest->permission_bus_count)||
+		   !cJSON_AddItemToObject(root,"permissions",object)){cJSON_Delete(object);goto fail;}
+	}
+	array=cJSON_CreateArray();
+	if(!array)goto fail;
+	for(size_t i=0;i<manifest->activity_count;i++){
+		cJSON*item=activity_json(manifest->activities+i);
+		if(!item||!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);cJSON_Delete(array);goto fail;}
+	}
+	if(!cJSON_AddItemToObject(root,"activities",array)){cJSON_Delete(array);goto fail;}
+	array=cJSON_CreateArray();
+	if(!array)goto fail;
+	for(size_t i=0;i<manifest->service_count;i++){
+		cJSON*item=service_json(manifest->services+i);
+		if(!item||!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);cJSON_Delete(array);goto fail;}
+	}
+	if(!cJSON_AddItemToObject(root,"services",array)){cJSON_Delete(array);goto fail;}
+	array=cJSON_CreateArray();
+	if(!array)goto fail;
+	for(size_t i=0;i<manifest->receiver_count;i++){
+		cJSON*item=receiver_json(manifest->receivers+i);
+		if(!item||!cJSON_AddItemToArray(array,item)){cJSON_Delete(item);cJSON_Delete(array);goto fail;}
+	}
+	if(!cJSON_AddItemToObject(root,"receivers",array)){cJSON_Delete(array);goto fail;}
+	return root;
+fail:
+	cJSON_Delete(root);return NULL;
+}
+
 static cJSON*record_to_json(const pkgd_record*record){
-	cJSON*object=cJSON_CreateObject(),*configs=cJSON_CreateArray();
-	if(!object||!configs||!cJSON_AddStringToObject(object,"id",record->manifest.id)||
+	cJSON*object=cJSON_CreateObject(),*canonical;
+	const pkgd_config_type type=record->manifest.config_count?
+		record->manifest.configs[0].type:PKGD_CONFIG_NONE;
+	if(!object||!cJSON_AddStringToObject(object,"id",record->manifest.id)||
 	   !cJSON_AddStringToObject(object,"name",record->manifest.name)||
 	   !cJSON_AddStringToObject(object,"version",record->manifest.version_text)||
 	   !cJSON_AddStringToObject(object,"author",record->manifest.author)||
@@ -298,28 +503,27 @@ static cJSON*record_to_json(const pkgd_record*record){
 	   !cJSON_AddNumberToObject(object,"owner",record->owner)||
 	   !cJSON_AddNumberToObject(object,"group",record->group)||
 	   !cJSON_AddNumberToObject(object,"code",record->manifest.code)||
+	   !cJSON_AddNumberToObject(object,"minimumFramework",record->manifest.minimum_framework)||
+	   !cJSON_AddStringToObject(object,"desktopEntry",record->manifest.desktop_entry)||
+	   !cJSON_AddBoolToObject(object,"supportsMultiple",record->manifest.supports_multiple)||
+	   !cJSON_AddStringToObject(object,"type",pkgd_config_type_name(type))||
 	   !cJSON_AddBoolToObject(object,"registered",record->registered))goto fail;
-	for(size_t i=0;i<record->manifest.config_count;i++){
-		const pkgd_config*config=record->manifest.configs+i;
-		cJSON*item=cJSON_CreateObject(),*activities=cJSON_CreateArray();
-		if(!item||!activities||!cJSON_AddStringToObject(item,"type",pkgd_config_type_name(config->type))||
-		   !cJSON_AddStringToObject(item,"entry",config->entry)||
-		   !cJSON_AddStringToObject(item,"launcher",config->launcher))goto fail;
-		for(size_t j=0;j<config->activity_count;j++){
-			cJSON*activity=cJSON_CreateString(config->activities[j]);
-			if(!activity||!cJSON_AddItemToArray(activities,activity)){cJSON_Delete(activity);goto fail;}
-		}
-		if(!cJSON_AddItemToObject(item,"activities",activities)||!cJSON_AddItemToArray(configs,item))goto fail;
+	canonical=manifest_json(&record->manifest);
+	if(!canonical||!cJSON_AddItemToObject(object,"manifest",canonical)){
+		cJSON_Delete(canonical);goto fail;
 	}
-	if(!cJSON_AddItemToObject(object,"configs",configs))goto fail;
 	return object;
 fail:
-	cJSON_Delete(configs);cJSON_Delete(object);return NULL;
+	cJSON_Delete(object);return NULL;
 }
 
 static int record_from_json(const cJSON*object,pkgd_record*record){
-	const cJSON*configs,*registered,*owner,*group;
-	int64_t code,owner_number=0,group_number=0;size_t count;
+	const cJSON*registered,*owner,*group,*canonical;
+	pkgd_manifest*parsed;
+	char*text;
+	int64_t code,owner_number=0,group_number=0;
+	const char*type;
+	int result=-1;
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
 	   copy_json_string(object,"id",record->manifest.id,sizeof(record->manifest.id),true)<0||
 	   copy_json_string(object,"name",record->manifest.name,sizeof(record->manifest.name),false)<0||
@@ -338,37 +542,28 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	if(owner&&!json_int(object,"owner",0,UINT32_MAX,&owner_number))return -1;
 	if(group&&!json_int(object,"group",0,UINT32_MAX,&group_number))return -1;
 	record->owner=(uid_t)owner_number;record->group=(gid_t)group_number;
-	configs=cJSON_GetObjectItem(object,"configs");
-	if(!cJSON_IsArray(configs))return -1;
-	count=(size_t)cJSON_GetArraySize(configs);
-	if(!count||count>PKGD_CONFIG_MAX)return -1;
-	record->manifest.version=PKGD_MANIFEST_VERSION;
-	record->manifest.code=(int)code;
-	record->manifest.config_count=count;
-	for(size_t i=0;i<count;i++){
-		const cJSON*item=cJSON_GetArrayItem(configs,(int)i),*activities;
-		const char*type=json_string(item,"type");
-		if(!type)return -1;
-		if(!strcmp(type,"app"))record->manifest.configs[i].type=PKGD_CONFIG_APP;
-		else if(!strcmp(type,"icon-theme"))record->manifest.configs[i].type=PKGD_CONFIG_ICON_THEME;
-		else if(!strcmp(type,"theme"))record->manifest.configs[i].type=PKGD_CONFIG_THEME;
-		else return -1;
-		if(copy_json_string(item,"entry",record->manifest.configs[i].entry,sizeof(record->manifest.configs[i].entry),false)<0||
-		   copy_json_string(item,"launcher",record->manifest.configs[i].launcher,sizeof(record->manifest.configs[i].launcher),false)<0)return -1;
-		activities=cJSON_GetObjectItem(item,"activities");
-		if(!cJSON_IsArray(activities))return -1;
-		size_t activity_count=(size_t)cJSON_GetArraySize(activities);
-		if(activity_count>PKGD_ACTIVITY_MAX)return -1;
-		record->manifest.configs[i].activity_count=activity_count;
-		for(size_t j=0;j<activity_count;j++){
-			const char*value=cJSON_GetStringValue(cJSON_GetArrayItem(activities,(int)j));
-			if(!value||strlen(value)>=PKGD_PATH_MAX)return -1;
-			strcpy(record->manifest.configs[i].activities[j],value);
+	canonical=cJSON_GetObjectItem(object,"manifest");
+	if(!cJSON_IsObject(canonical))return -1;
+	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
+	if(!(text=cJSON_PrintUnformatted(canonical)))goto done;
+	if(pkgd_manifest_parse(parsed,text,strlen(text))<0||strcmp(parsed->id,record->manifest.id)||
+	   parsed->code!=code||!root_valid(record->root)||!hash_valid(record->hash)||
+	   pkgd_manifest_validate_paths(parsed)<0)goto done;
+	type=json_string(object,"type");
+	if(!parsed->config_count&&type){
+		pkgd_config*config=&parsed->configs[0];
+		if(!strcmp(type,"icon-theme"))config->type=PKGD_CONFIG_ICON_THEME;
+		else if(!strcmp(type,"theme"))config->type=PKGD_CONFIG_THEME;
+		else if(strcmp(type,"none"))goto done;
+		if(config->type!=PKGD_CONFIG_NONE){
+			if(!parsed->icon[0]||strlen(parsed->icon)>=sizeof(config->entry))goto done;
+			strcpy(config->entry,parsed->icon);
+			parsed->config_count=1;
 		}
 	}
-	if(!pkgd_identifier_valid(record->manifest.id)||!root_valid(record->root)||
-	   !hash_valid(record->hash)||pkgd_manifest_validate_paths(&record->manifest)<0)return -1;
-	return 0;
+	record->manifest=*parsed;result=0;
+done:
+	free(text);free(parsed);return result;
 }
 
 static int index_load(pkgd_record**out,size_t*count){
@@ -862,19 +1057,58 @@ done:
 	return result;
 }
 
+static int desktop_escape(char*out,size_t size,const char*value){
+	size_t used=0;
+	if(!value)return -1;
+	for(;*value;value++){
+		const char*escape=NULL;
+		switch(*value){
+		case '\\':escape="\\\\";break;
+		case '\n':escape="\\n";break;
+		case '\r':escape="\\r";break;
+		case '\t':escape="\\t";break;
+		}
+		if(escape){
+			if(used+2U>=size)return -1;
+			out[used++]=escape[0];out[used++]=escape[1];
+		}else{
+			if(used+1U>=size)return -1;
+			out[used++]=*value;
+		}
+	}
+	out[used]=0;return 0;
+}
+
+static int descriptor_append(char*buffer,size_t size,size_t*used,const char*format,...){
+	va_list args;int length;
+	if(*used>=size)return -1;
+	va_start(args,format);length=vsnprintf(buffer+*used,size-*used,format,args);va_end(args);
+	if(length<0||(size_t)length>=size-*used)return -1;
+	*used+=(size_t)length;return 0;
+}
+
 static int descriptor_text(const pkgd_record*record,const pkgd_config*config,char**text){
-	mxml_node_t*tree=mxmlNewXML(NULL),*app,*node;
-	char command[PKGD_PATH_MAX],*result=NULL;
-	if(!tree||format(command,sizeof(command),"/bin/pkgd pkg launch %s %s",record->manifest.id,config->launcher)<0)goto done;
-	app=mxmlNewElement(tree,"application");if(!app)goto done;
-	mxmlElementSetAttr(app,"id",record->manifest.id);
-	node=mxmlNewElement(app,"name");mxmlNewOpaque(node,record->manifest.name);
-	node=mxmlNewElement(app,"exec");mxmlNewOpaque(node,command);
-	node=mxmlNewElement(app,"icon");mxmlNewOpaque(node,record->manifest.icon);
-	node=mxmlNewElement(app,"mimetype");mxmlNewOpaque(node,"application/x-auxiliaryos-package");
-	result=mxmlSaveAllocString(tree,NULL);
-done:
-	mxmlDelete(tree);*text=result;return result?0:-1;
+	char buffer[8192],name[PKGD_LABEL_MAX*2],icon[PKGD_PATH_MAX*2];
+	size_t used=0;const char*title=record->manifest.desktop.name[0]?
+		record->manifest.desktop.name:record->manifest.name;
+	if(!title[0]||desktop_escape(name,sizeof(name),title)<0||
+	   desktop_escape(icon,sizeof(icon),record->manifest.icon)<0||
+	   descriptor_append(buffer,sizeof(buffer),&used,"[Desktop Entry]\nType=Application\nName=%s\n",name)<0)
+		return -1;
+	for(size_t i=0;i<record->manifest.desktop.localized_count;i++){
+		char localized[GUI_DESKTOP_ENTRY_NAME_MAX*2];
+		if(desktop_escape(localized,sizeof(localized),record->manifest.desktop.localized[i].name)<0||
+		   descriptor_append(buffer,sizeof(buffer),&used,"Name[%s]=%s\n",
+			record->manifest.desktop.localized[i].locale,localized)<0)return -1;
+	}
+	if(descriptor_append(buffer,sizeof(buffer),&used,
+	   "Exec=/bin/pkgd pkg launch %s %s\n",record->manifest.id,config->launcher)<0)return -1;
+	if(record->manifest.icon[0]&&descriptor_append(buffer,sizeof(buffer),&used,
+	   "Icon=%s\n",icon)<0)return -1;
+	if(descriptor_append(buffer,sizeof(buffer),&used,
+	   "MimeType=application/x-auxiliaryos-package;\n")<0)return -1;
+	if(!(*text=strdup(buffer)))return -1;
+	return 0;
 }
 
 static const pkgd_config*record_app(const pkgd_record*record){
@@ -957,7 +1191,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	const pkgd_config*app=record_app(record);
 	if(app){
 		if(descriptor_text(record,app,&descriptor)<0||
-		   write_stage_file(dirfd,"application.xml",descriptor,strlen(descriptor),0444)<0)goto done;
+		   write_stage_file(dirfd,"application.desktop",descriptor,strlen(descriptor),0444)<0)goto done;
 	}
 	STAGE("stage-sync");
 	if(fchmod(dirfd,0555)<0||FAULT(PKGD_FAULT_STAGE_FSYNC)||fsync(dirfd)<0)goto done;
@@ -1124,6 +1358,7 @@ static int package_clear(const char*id){
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
+	const pkgd_activity*selected=NULL;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
 	char*args[7];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1};pid_t child;
@@ -1132,10 +1367,10 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
-	if(strcmp(activity,app->launcher)){errno=EINVAL;goto done;}
-	const char*suffix=strchr(activity,'.');
-	if(!suffix||!suffix[1]){errno=EINVAL;goto done;}
-	if(format(activity_path,sizeof(activity_path),"apps/%s.xml",suffix+1)<0){errno=EINVAL;goto done;}
+	for(size_t i=0;i<record->manifest.activity_count;i++)
+		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
+	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
+	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0){errno=EINVAL;goto done;}
 	if(format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,record->root)<0)goto done;
 	rootfd=open(root_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(rootfd<0)goto done;
@@ -1201,7 +1436,7 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 		if(app){
 			char command[PKGD_PATH_MAX],descriptor[PKGD_PATH_MAX];
 			if(format(command,sizeof(command),"/bin/pkgd pkg launch %s %s",record->manifest.id,app->launcher)<0||
-			   record_path(record,"application.xml",descriptor,sizeof(descriptor))<0){
+			   record_path(record,"application.desktop",descriptor,sizeof(descriptor))<0){
 				ipcbus_writer_fini(&writer);return -EINVAL;
 			}
 			ipcbus_write_key(&writer,"exec");ipcbus_write_string(&writer,command);
@@ -1264,7 +1499,7 @@ static int32_t apps_register(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	   !pkgd_identifier_valid(id))return -EINVAL;
 	if(index_load(&records,&count)<0){result=-errno;goto done;}
 	if(record_find(records,count,id,&record)<0){result=-ENOENT;goto done;}
-	if(!record_app(record)||record_path(record,"application.xml",expected,sizeof(expected))<0||
+	if(!record_app(record)||record_path(record,"application.desktop",expected,sizeof(expected))<0||
 	   strcmp(descriptor,expected)){result=-EINVAL;goto done;}
 	if(!record->registered){
 		record->registered=true;
@@ -1321,6 +1556,44 @@ int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){
 }
 #endif
 
+static uint64_t memory_total_bytes(void){
+	char buffer[4096];uint64_t result=0;char*line;ssize_t length;
+	int fd=open("/proc/meminfo",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return 0;
+	length=read(fd,buffer,sizeof(buffer)-1U);
+	close(fd);
+	if(length<=0)return 0;
+	buffer[length]=0;
+	line=strstr(buffer,"MemTotal:");
+	if(line)result=(uint64_t)strtoull(line+9,NULL,10)*1024U;
+	return result;
+}
+
+static int publish_policy(int bus){
+	uint64_t memory=memory_total_bytes();
+	pkgd_instance_policy policy;ipcbus_value*version=ipcbus_value_int(PKGD_FRAMEWORK_VERSION);
+	ipcbus_writer writer;const char*class_name;int result=-1;
+	if(!version||pkgd_instance_policy_init(&policy,memory,1)<0)goto done;
+	if(ipcbus_create_property(bus,PKGD_PATH,"FrameworkVersion",IPCBUS_PROP_READONLY,version,NULL,NULL)<0)goto done;
+	switch(policy.memory_class){
+	case PKGD_MEMORY_LOW:class_name="low";break;
+	case PKGD_MEMORY_HIGH:class_name="high";break;
+	default:class_name="normal";break;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,policy.revision);
+	ipcbus_write_key(&writer,"perAppLimit");ipcbus_write_int(&writer,policy.per_app_limit);
+	ipcbus_write_key(&writer,"systemTaskLimit");ipcbus_write_int(&writer,policy.system_task_limit);
+	ipcbus_write_key(&writer,"memoryClass");ipcbus_write_string(&writer,class_name);
+	ipcbus_write_map_end(&writer);
+	if(!writer.error&&ipcbus_create_property_writer(bus,PKGD_PATH,"InstancePolicy",
+	   IPCBUS_PROP_READONLY,&writer,NULL,NULL)>=0)result=0;
+	ipcbus_writer_fini(&writer);
+done:
+	ipcbus_value_free(version);return result;
+}
+
 int pkgd_service(volatile int*stop){
 	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
@@ -1328,6 +1601,7 @@ int pkgd_service(volatile int*stop){
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
+	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
 	namespace_reconcile_pending=true;
 	(void)app_namespaces_settle(bus);
 	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
