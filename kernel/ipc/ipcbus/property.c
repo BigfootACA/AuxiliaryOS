@@ -474,7 +474,11 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 					used=true;
 				}
 			}
+			bool report=r==ETIMEDOUT&&found->reading&&
+				__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
 			spinlock_unlock(&found->read_state);
+			if(report)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
+				found->entry->key,found->entry->name,r);
 			if(r)return r;
 			if(used)return 0;
 			continue;
@@ -535,9 +539,11 @@ int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,
 	}
 	spinlock_unlock(&e->lock);
 	if(found&&value)r=ipcbus_property_refresh(found,value,NULL);
-	if(!r&&found){
+	/* A caller's access can change while a lazy getter runs. */
+	if(!r&&found&&cred){
 		spinlock_lock(&e->lock);
-		if(!e->prop||e->prop!=found||!ipcbus_perm_allows_locked(&found->perm,cred,want))r=EACCES;
+		if(!e->prop||e->prop!=found)r=ENOENT;
+		else if(!ipcbus_perm_allows_locked(&found->perm,cred,want))r=EACCES;
 		spinlock_unlock(&e->lock);
 	}
 	if(r&&value){ipcbus_pvalue_put(*value);*value=NULL;}
