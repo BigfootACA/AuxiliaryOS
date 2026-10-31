@@ -32,12 +32,18 @@ int numa_of_node_nid(const void*tree,int node){
 	fdt fdt_tree=(fdt)tree;
 	of_node of={.fdt=&fdt_tree,.node=node};
 	uint32_t nid=0;
+	numa_topology_t*topology=numa_topology_get();
+	int result=NUMA_NO_NODE;
 	if(!fdt_tree||node<0||fdt_check_header(fdt_tree))return NUMA_NO_NODE;
+	if(!topology||!topology->enabled||topology->source==NUMA_SOURCE_UMA)goto out;
 	if(of_get_numa_id(&of,&nid)||nid>=NUMA_MAX_NODES)
-		return NUMA_NO_NODE;
+		goto out;
 	numa_node_t info;
-	if(numa_node_get((int)nid,&info)||!info.possible)return NUMA_NO_NODE;
-	return (int)nid;
+	if(numa_node_get((int)nid,&info)||!info.possible)goto out;
+	result=(int)nid;
+out:
+	numa_topology_put(topology);
+	return result;
 }
 
 static bool nid_known(numa_builder_t*builder,uint32_t nid){

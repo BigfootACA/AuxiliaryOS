@@ -53,12 +53,33 @@ static void test_masks(void){
 }
 
 static void test_uma(void){
+	uint64_t storage[32];
+	numa_topology_t*old=numa_topology_get();
 	numa_topology_t*topology=numa_topology_uma();
+	fdt tree=(fdt)storage;
 	check(topology&&!topology->enabled,"UMA topology is present and disabled");
 	check(topology&&topology->max_nid==0&&topology->nodes[0].has_memory,
 		"UMA places usable RAM on node zero");
 	check(topology&&topology->distance[0]==NUMA_DIST_LOCAL,"UMA diagonal is local");
+	int replace=numa_replace_topology(topology);
+	check(topology&&!replace,"publish the UMA topology for locality lookup");
+	if(!topology||replace)goto out;
+	if(fdt_create_empty_tree(tree,sizeof(storage))){
+		check(false,"create a tree with a stale NUMA association");
+		goto out;
+	}
+	int node=fdt_add_subnode(tree,0,"device");
+	if(node<0||fdt_setprop_u32(tree,node,"numa-node-id",0)){
+		check(false,"add a NUMA association to the disabled UMA tree");
+		goto out;
+	}
+	check(numa_of_node_nid(tree,node)==NUMA_NO_NODE,
+		"disabled UMA topology skips FDT locality traversal");
+	if(old)check(!numa_replace_topology(old),
+		"restore the previous topology after UMA lookup tests");
+out:
 	numa_topology_put(topology);
+	if(old)numa_topology_put(old);
 }
 
 static void test_sparse_and_distance(void){
