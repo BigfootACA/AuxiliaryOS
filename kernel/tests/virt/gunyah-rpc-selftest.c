@@ -4,36 +4,12 @@
 #include"../../virt/gunyah/gunyah-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
-#include<kernel/core/cmdline.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
 
 static unsigned passed,failed;
-static bool hardware_test,identify_test,inventory_test;
-static int hardware_result=ENODEV;
-
-REGISTER_CMDLINE(gunyah_rm_test){
-	.key="gunyah_rm_test",
-	.type=cmd_cb_bool,
-	.target.boolean=&hardware_test,
-	.val_len=sizeof(hardware_test),
-};
-
-REGISTER_CMDLINE(gunyah_identify_test){
-	.key="gunyah_identify_test",
-	.type=cmd_cb_bool,
-	.target.boolean=&identify_test,
-	.val_len=sizeof(identify_test),
-};
-
-REGISTER_CMDLINE(gunyah_rm_info_test){
-	.key="gunyah_rm_info_test",
-	.type=cmd_cb_bool,
-	.target.boolean=&inventory_test,
-	.val_len=sizeof(inventory_test),
-};
 
 static bool check(bool ok,const char*message){
 	if(ok)passed++;
@@ -657,25 +633,23 @@ static int rpc_selftest(void){
 	return failed?EIO:0;
 }
 
-static void early_hardware_test(void){
-	if(identify_test||inventory_test||!hardware_test)return;
-	log_info("early RM diagnostic begin before general device probing");
-	hardware_result=gh_rm_diagnostic();
-	if(!hardware_result)log_info("early RM diagnostic passed");
-	else if(hardware_result==ENODEV)log_warn("early RM diagnostic unavailable: %s",strerror(hardware_result));
-	else log_error("early RM diagnostic failed: %s",strerror(hardware_result));
+static int rm_hardware_selftest(void){
+	int r=gh_rm_diagnostic();
+	if(!r)log_info("RM diagnostic passed");
+	else if(r==ENODEV)log_info("RM diagnostic unavailable: %s",strerror(r));
+	else log_error("RM diagnostic failed: %s",strerror(r));
+	return r;
 }
 
-static void identify_hardware_test(void){
-	if(!identify_test&&!inventory_test)return;
-	log_info("read-only hypervisor identification begin after device probing");
-	int result=gh_identify_diagnostic(inventory_test);
-	if(result)log_info("read-only identification result: %s",strerror(result));
+static int identify_hardware_selftest(void){
+	return gh_identify_diagnostic(false);
 }
 
-static int hardware_selftest(void){return hardware_test?hardware_result:ENODEV;}
+static int inventory_hardware_selftest(void){
+	return gh_identify_diagnostic(true);
+}
 
-REGISTER_TASK_INIT(early_hardware_test);
-REGISTER_PROBE_INIT(identify_hardware_test);
 REGISTER_DRIVER_SELFTEST(gunyah_rpc,"gunyah-rpc","Gunyah RM wire format and transaction ownership",rpc_selftest,SELFTEST_DEFAULT);
-REGISTER_DRIVER_SELFTEST(gunyah_rm,"gunyah-rm","Gunyah RM identification and empty VM teardown",hardware_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(gunyah_rm,"gunyah-rm","Gunyah RM empty VM teardown",rm_hardware_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(gunyah_identify,"gunyah-identify","Gunyah hypervisor identification",identify_hardware_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(gunyah_rm_info,"gunyah-rm-info","Gunyah RM resource inventory",inventory_hardware_selftest,SELFTEST_ALLOW_ENODEV);
