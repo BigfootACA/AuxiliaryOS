@@ -904,7 +904,8 @@ static void publish_devices(work_struct*work){
 		bool dirty=__atomic_exchange_n(&dev->bus_dirty,false,__ATOMIC_ACQ_REL);
 		if(dirty||related){
 			__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
-			object->pending|=(1U<<ARRAY_SIZE(properties))-1;
+			object->pending|=dirty?(1U<<ARRAY_SIZE(properties))-1:
+				(1U<<PROP_SUPPLIERS)|(1U<<PROP_CONSUMERS);
 		}
 		if(object->stalled){
 			unsigned p=object->stalled-1;
