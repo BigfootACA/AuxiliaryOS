@@ -164,6 +164,11 @@ static int test_submit(usb_hcd*hcd,usb_urb*urb){
 		state->fail_next=false;
 		return EIO;
 	}
+	if(state->next_status){
+		int status=state->next_status;
+		state->next_status=0;
+		return status;
+	}
 	if(urb->type==USB_TRANSFER_CONTROL)return test_control(state,urb);
 	if(!state->configuration)return ENODEV;
 	if(urb->type==USB_TRANSFER_BULK){

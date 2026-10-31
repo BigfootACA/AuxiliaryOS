@@ -1,4 +1,5 @@
 #include"core-registration.h"
+#include"usb-objects.h"
 #include<kernel/core/device-handoff.h>
 
 static int usb_get_child_device(usb_device*parent,usb_device**out){
@@ -138,6 +139,7 @@ static int usb_unregister_device_impl(usb_device*udev){
 		interface->next=NULL,interface->registered=false;
 	}
 	spinlock_unlock(&usb_lock);
+	usb_objects_removed(udev);
 	if(udev->hcd_data&&udev->bus&&udev->bus->hcd&&udev->bus->hcd->ops&&udev->bus->hcd->ops->free_device)
 		udev->bus->hcd->ops->free_device(udev->bus->hcd,udev);
 	usb_release_address(udev);

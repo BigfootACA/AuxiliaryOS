@@ -179,6 +179,7 @@ struct usb_device{
 	unsigned port;
 	uint8_t address;
 	usb_speed speed;
+	uint32_t model_id;
 	usb_device_descriptor descriptor;
 	uint8_t*bos_blob;
 	size_t bos_length;

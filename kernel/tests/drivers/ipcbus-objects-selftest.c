@@ -26,6 +26,18 @@
 #include<kernel/storage/mtd.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/net/ipv4.h>
+#include<kernel/net/ipv6.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/net/socket.h>
+#include<kernel/net/tcp.h>
+#include<kernel/net/udp.h>
+#include<kernel/usb/usb.h>
+#include<net/if_arp.h>
+#include<net/route.h>
+#include<netinet/in.h>
+#include<sys/socket.h>
+#include<linux/if_ether.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
@@ -38,6 +50,10 @@
 #include"../../drivers/base/bus-private.h"
 #include"../../kernel/log/log-private.h"
 #include"../../fs/procfs/procfs/procfs-private.h"
+#include"usb-selftest/usb-selftest-private.h"
+#undef passed
+#undef failed
+#undef check
 
 static unsigned passed,failed;
 static uint64_t reply[131072];
@@ -4778,6 +4794,7 @@ static int loop_object_call(const char*path,const char*name,
 	int32_t status=0;
 	int r=ipcbus_kconn_call_files(NULL,path,name,request,request_len,files,
 		nfiles,reply,sizeof(reply),out_len,&status,2000);
+	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
 
@@ -5499,3 +5516,391 @@ static int ipcbus_mtd_objects_selftest(void){
 REGISTER_DRIVER_SELFTEST(ipcbus_mtd_objects,"ipcbus-mtd",
 	"IPCBUS MTD device, partition and raw IO objects",
 	ipcbus_mtd_objects_selftest,SELFTEST_DEFAULT);
+
+static const char*const usb_object_root="/kernel/usb/device";
+static unsigned usb_object_binds,usb_object_disconnects;
+
+static int usb_object_probe(usb_interface*interface,const usb_device_id*id){
+	(void)interface;(void)id;
+	usb_object_binds++;
+	return 0;
+}
+
+static void usb_object_disconnect(usb_interface*interface){
+	(void)interface;
+	usb_object_disconnects++;
+}
+
+static const usb_device_id usb_object_ids[]={
+	{USB_INTERFACE_INFO(USB_CLASS_VENDOR_SPEC,0,0)},
+	{},
+};
+
+static usb_driver usb_object_driver={
+	.name="ipcbus-usb-test",
+	.id_table=usb_object_ids,
+	.probe=usb_object_probe,
+	.disconnect=usb_object_disconnect,
+};
+
+static int usb_object_path(usb_device*udev,char*out,size_t size){
+	char id[16];
+	snprintf(id,sizeof(id),"%x",udev->model_id);
+	return kobject_bus_path(out,size,usb_object_root,id);
+}
+
+static int usb_object_empty_call(const char*path,const char*name){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,name,data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_interface_call(const char*path,const char*name,
+	int64_t interface){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"interface");ipcbus_write_int(&w,interface);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,name,data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_set_configuration(const char*path,int64_t value){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"value");ipcbus_write_int(&w,value);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,"SetConfiguration",data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_disconnect_claim(const char*path,int64_t interface,
+	const char*mode,const char*driver,char*created,size_t size){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"interface");ipcbus_write_int(&w,interface);
+	if(mode){ipcbus_write_key(&w,"filter_mode");ipcbus_write_string(&w,mode);}
+	if(driver){ipcbus_write_key(&w,"driver_filter");ipcbus_write_string(&w,driver);}
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,"DisconnectClaim",data,len,NULL,0,&len);
+	if(!r&&created){
+		ipcbus_view root=ipcbus_view_root(reply,reply_len,NULL);
+		const char*value=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		if(value)strlcpy(created,value,size);
+	}
+	return r;
+}
+
+static int usb_object_transfer(const char*path,int64_t endpoint,
+	size_t length,int64_t timeout){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"endpoint");ipcbus_write_int(&w,endpoint);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,length);
+	ipcbus_write_key(&w,"timeout_ms");ipcbus_write_int(&w,timeout);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,"Transfer",data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_endpoint_call(const char*path,const char*name,
+	int64_t endpoint){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"endpoint");ipcbus_write_int(&w,endpoint);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,name,data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_alt_call(const char*path,int64_t value){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"value");ipcbus_write_int(&w,value);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,"SetAlternate",data,len,NULL,0,&len);
+	return r;
+}
+
+static int usb_object_control_device(const char*path,int64_t request_type,
+	int64_t request,int64_t value,int64_t index,size_t length){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"request_type");ipcbus_write_int(&w,request_type);
+	ipcbus_write_key(&w,"request");ipcbus_write_int(&w,request);
+	ipcbus_write_key(&w,"value");ipcbus_write_int(&w,value);
+	ipcbus_write_key(&w,"index");ipcbus_write_int(&w,index);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,length);
+	ipcbus_write_key(&w,"timeout_ms");ipcbus_write_int(&w,1000);
+	ipcbus_write_map_end(&w);
+	if(!(r=loop_object_finish(&w,&data,&len)))
+		r=loop_object_call(path,"Control",data,len,NULL,0,&len);
+	return r;
+}
+
+static bool usb_object_array_has_int(ipcbus_view array,int64_t value){
+	int64_t got;
+	for(size_t i=0;i<ipcbus_view_count(array);i++)
+		if(ipcbus_view_int(ipcbus_view_at(array,i),&got)&&got==value)
+			return true;
+	return false;
+}
+
+static const char*usb_object_interface_driver(ipcbus_view interfaces,
+	int64_t number){
+	int64_t got;
+	for(size_t i=0;i<ipcbus_view_count(interfaces);i++){
+		ipcbus_view row=ipcbus_view_at(interfaces,i);
+		if(ipcbus_view_int(ipcbus_view_get(row,"number"),&got)&&got==number)
+			return ipcbus_view_string(ipcbus_view_get(row,"driver"),NULL);
+	}
+	return NULL;
+}
+
+static bool usb_object_blob_contains(const uint8_t*data,size_t length,
+	const void*needle,size_t needle_length){
+	if(!needle_length||needle_length>length)return false;
+	for(size_t i=0;i+needle_length<=length;i++)
+		if(!memcmp(data+i,needle,needle_length))return true;
+	return false;
+}
+
+static int usb_object_session(const char*path,char*out,size_t size){
+	int r=usb_object_interface_call(path,"ClaimInterface",1);
+	ipcbus_view root;
+	const char*created;
+	if(r)return r;
+	root=ipcbus_view_root(reply,reply_len,NULL);
+	if(!(created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL)))
+		return EBADMSG;
+	if(strlcpy(out,created,size)>=size)return ENAMETOOLONG;
+	return 0;
+}
+
+static void ipcbus_usb_object_tests(void){
+	usb_test_state state;
+	usb_device*udev=NULL;
+	char path[256]={0},session[256]={0},second[256]={0};
+	ipcbus_view root,info,state_view,interfaces;
+	const uint8_t*blob=NULL;
+	size_t blob_length=0,data_length=0;
+	int64_t number,status;
+	bool flag,snapshot_ok=false;
+	int r;
+	memzero(&state,sizeof(state));
+	usb_object_binds=usb_object_disconnects=0;
+	strlcpy(state.hcd.bus.name,"ipcbus-usb-test",sizeof(state.hcd.bus.name));
+	state.hcd.bus.busnum=-1,state.hcd.ops=&test_hcd_ops,state.hcd.data=&state;
+	state.string_langid=0x0409;
+	if(!check(!usb_register_hcd(&state.hcd),"register the synthetic USB host"))
+		return;
+	if(!check(!usb_register_driver(&usb_object_driver),
+	   "register the synthetic USB interface driver"))goto out;
+	if(!check(!usb_enumerate_device(&state.hcd,NULL,1,USB_SPEED_FULL,&udev)&&
+	   udev&&udev->registered,"enumerate the synthetic USB device"))goto out;
+	if(!check(udev->model_id&&!usb_object_path(udev,path,sizeof(path)),
+	   "assign a stable USB device model ID and object path"))goto out;
+	check(usb_object_binds==1,"bind the interface driver before publication");
+	check(!loop_object_get(path,"Info",&info)&&
+		ipcbus_view_int(ipcbus_view_get(info,"vendor_id"),&number)&&number==0x1234&&
+		ipcbus_view_int(ipcbus_view_get(info,"product_id"),&number)&&number==0x5678&&
+		ipcbus_view_int(ipcbus_view_get(info,"bcd_device"),&number)&&number==0x0100&&
+		ipcbus_view_int(ipcbus_view_get(info,"speed_mbps"),&number)&&number==12&&
+		ipcbus_view_int(ipcbus_view_get(info,"bus_number"),&number)&&
+		number==state.hcd.bus.busnum&&
+		ipcbus_view_int(ipcbus_view_get(info,"device_number"),&number)&&
+		number==udev->address,"USB Info reports identity, speed and topology");
+	interfaces=ipcbus_view_get(info,"interfaces");
+	check(ipcbus_view_string(ipcbus_view_get(info,"manufacturer"),NULL)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(info,"manufacturer"),NULL),
+		"Vendor")&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(info,"product"),NULL),
+		"Storage")&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(info,"serial"),NULL),
+		"NONENGLISH"),"USB Info follows descriptor strings");
+	check(usb_object_interface_driver(interfaces,0)&&
+		!strcmp(usb_object_interface_driver(interfaces,0),"ipcbus-usb-test")&&
+		!usb_object_interface_driver(interfaces,1),
+		"USB Info exposes interface-driver links");
+	check(!loop_object_get(path,"State",&state_view)&&
+		ipcbus_view_int(ipcbus_view_get(state_view,"configuration"),&number)&&number==1&&
+		ipcbus_view_bool(ipcbus_view_get(state_view,"authorized"),&flag)&&flag&&
+		ipcbus_view_bool(ipcbus_view_get(state_view,"suspended"),&flag)&&!flag&&
+		usb_object_array_has_int(ipcbus_view_get(state_view,"bound_interfaces"),0),
+		"USB State reports configuration, authorization and bound interfaces");
+	check(!loop_object_get(path,"Descriptors",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"configurations"),&number)==0,
+		"USB Descriptors summary lists configurations");
+	r=usb_object_empty_call(path,"Snapshot");
+	if(r)log_error("usb snapshot call: %d",r);
+	if(!r&&
+	   (blob=ipcbus_view_blob(ipcbus_view_root(reply,reply_len,NULL),
+	   &blob_length))){
+		snapshot_ok=blob_length>=sizeof(test_device_descriptor)+
+			sizeof(test_config_descriptor)&&
+			usb_object_blob_contains(blob,blob_length,test_device_descriptor,
+			sizeof(test_device_descriptor))&&
+			usb_object_blob_contains(blob,blob_length,test_config_descriptor,
+			sizeof(test_config_descriptor));
+	}
+	check(snapshot_ok,
+		"USB Snapshot retains raw device and configuration descriptors");
+	check(usb_object_interface_call(path,"ClaimInterface",0)==EBUSY,
+		"ClaimInterface refuses an interface with a bound driver");
+	check(usb_object_empty_call(path,"Reset")==EBUSY,
+		"Reset refuses a device with a bound driver");
+	check(!usb_object_interface_call(path,"DisconnectDriver",0)&&
+		usb_object_disconnects==1,"DisconnectDriver detaches the interface driver");
+	number=(int64_t)state.resets;
+	r=usb_object_empty_call(path,"Reset");
+	check(!r&&state.resets==(unsigned)number+1,
+		"Reset reaches the host controller without conflicting owners");
+	check(!usb_object_set_configuration(path,0)&&
+		!loop_object_get(path,"State",&state_view)&&
+		ipcbus_view_int(ipcbus_view_get(state_view,"configuration"),&number)&&
+		number==0,"SetConfiguration clears the active configuration");
+	check(!usb_object_set_configuration(path,1)&&
+		!loop_object_get(path,"State",&state_view)&&
+		ipcbus_view_int(ipcbus_view_get(state_view,"configuration"),&number)&&
+		number==1,"SetConfiguration restores the active configuration");
+	check(!usb_object_interface_call(path,"ConnectDriver",0)&&
+		usb_object_binds==2,"ConnectDriver rebinds the matched interface driver");
+	r=usb_object_session(path,session,sizeof(session));
+	if(!check(!r,"ClaimInterface creates an interface session"))goto out;
+	check(!loop_object_get(session,"State",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"interface"),&number)&&number==1&&
+		ipcbus_view_int(ipcbus_view_get(root,"alternate"),&number)&&number==0&&
+		ipcbus_view_bool(ipcbus_view_get(root,"claimed"),&flag)&&flag,
+		"USB session State reports interface, alternate and claim");
+	check(!usb_object_transfer(session,0x82,8,1000)&&
+		(root=ipcbus_view_root(reply,reply_len,NULL),1)&&
+		ipcbus_view_int(ipcbus_view_get(root,"actual_length"),&number)&&number==3&&
+		ipcbus_view_int(ipcbus_view_get(root,"status"),&number)&&number==0&&
+		ipcbus_view_blob(ipcbus_view_get(root,"data"),&data_length)&&
+		data_length==3,
+		"USB Transfer returns interrupt data and status");
+	check(usb_object_transfer(session,0x81,8,1000)==EACCES,
+		"USB Transfer rejects an endpoint on another interface");
+	check(usb_object_transfer(session,0x8f,8,1000)==ENOENT,
+		"USB Transfer rejects an unknown endpoint");
+	check(usb_object_transfer(session,0x99,8,1000)==EINVAL,
+		"USB Transfer rejects a malformed endpoint address");
+	check(usb_object_transfer(session,0x82,17U*1024U*1024U,1000)==ERANGE,
+		"USB Transfer rejects an unbounded length");
+	state.next_status=-ETIMEDOUT;
+	check(!usb_object_transfer(session,0x82,8,1000)&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,reply_len,NULL),
+		"status"),&status)&&status==-ETIMEDOUT,
+		"USB Transfer reports the host controller timeout status");
+	check(!usb_object_control_device(session,
+		USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,USB_REQ_GET_DESCRIPTOR,
+		USB_DT_DEVICE<<8,0,sizeof(test_device_descriptor))&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,reply_len,NULL),
+		"actual_length"),&number)&&number==sizeof(test_device_descriptor),
+		"USB Control returns a standard descriptor");
+	check(usb_object_control_device(session,
+		USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
+		USB_REQ_SET_CONFIGURATION,1,0,0)==EACCES,
+		"USB Control cannot bypass Admin configuration changes");
+	check(usb_object_control_device(session,
+		USB_DIR_IN|USB_TYPE_VENDOR|USB_RECIP_INTERFACE,1,0,0,1)==EACCES,
+		"USB Control rejects an interface it does not own");
+	number=state.clear_halts;
+	check(!usb_object_endpoint_call(session,"ClearHalt",0x82)&&
+		state.clear_halts==number+1,"USB ClearHalt clears the endpoint stall");
+	check(!usb_object_endpoint_call(session,"ResetEndpoint",0x82)&&
+		state.clear_halts==number+1,
+		"USB ResetEndpoint stays distinct from ClearHalt");
+	check(!usb_object_alt_call(session,1)&&
+		!loop_object_get(session,"State",&root)&&
+		ipcbus_view_int(ipcbus_view_get(root,"alternate"),&number)&&number==1,
+		"USB SetAlternate updates the claimed interface setting");
+	check(usb_object_transfer(session,0x82,8,1000)==ENOENT&&
+		!usb_object_transfer(session,0x83,8,1000),
+		"USB Transfer follows the current alternate endpoint set");
+	check(!usb_object_empty_call(session,"Close"),
+		"Close releases the interface session claim");
+	check(usb_object_disconnect_claim(path,0,"only",NULL,NULL,0)==EINVAL,
+		"DisconnectClaim requires a filter for only/except modes");
+	r=usb_object_disconnect_claim(path,0,"only","ipcbus-usb-test",
+		second,sizeof(second));
+	if(r)log_error("usb disconnect claim: %d",r);
+	check(!r,"DisconnectClaim performs the filtered detach and claim");
+	check(usb_object_disconnects==2,
+		"DisconnectClaim detaches the matching driver");
+	if(second[0])check(!usb_object_empty_call(second,"Close"),
+		"close the DisconnectClaim session");
+	check(!usb_object_interface_call(path,"ConnectDriver",0)&&
+		usb_object_binds==3,"ConnectDriver restores the filtered driver");
+	if(!check(!usb_object_session(path,session,sizeof(session)),
+	   "open a session for the disconnect test"))goto out;
+	r=usb_unregister_device(udev);
+	udev=NULL;
+	check(!r,"unplug the synthetic USB device with an open session");
+	check(ipcbus_kproperty_get(path,"Info",system_value,sizeof(system_value),
+		&data_length,NULL)==ENOENT,
+		"a removed USB device leaf leaves the collection");
+	check(usb_object_transfer(session,0x82,8,1000)==ENODEV,
+		"an open USB session reports ENODEV after disconnect");
+	check(!usb_object_empty_call(session,"Close"),
+		"close a session whose device has disconnected");
+out:
+	if(session[0])usb_object_empty_call(session,"Close");
+	if(second[0])usb_object_empty_call(second,"Close");
+	if(udev&&udev->registered)usb_unregister_device(udev);
+	if(usb_object_driver.registered)usb_unregister_driver(&usb_object_driver);
+	if(state.hcd.bus.registered)usb_unregister_hcd(&state.hcd);
+}
+
+static int ipcbus_usb_objects_selftest(void){
+	passed=failed=0;
+	ipcbus_usb_object_tests();
+	log_info("IPCBUS USB object self test done: %u passed, %u failed",
+		passed,failed);
+	return failed?-1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_usb_objects,"ipcbus-usb",
+	"IPCBUS USB host device, descriptor and transfer objects",
+	ipcbus_usb_objects_selftest,SELFTEST_DEFAULT);

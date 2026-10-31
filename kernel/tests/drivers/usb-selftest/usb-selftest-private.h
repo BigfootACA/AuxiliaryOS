@@ -26,6 +26,7 @@ typedef struct usb_test_state{
 	uint8_t configuration;
 	uint8_t alternate;
 	bool fail_next;
+	int next_status;
 	unsigned starts;
 	unsigned stops;
 	unsigned resets;

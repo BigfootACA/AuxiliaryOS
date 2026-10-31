@@ -9,6 +9,7 @@
  */
 
 #include"core-registration.h"
+#include"usb-objects.h"
 #include<kernel/core/device-handoff.h>
 #include<kernel/core/module.h>
 
@@ -17,6 +18,7 @@ usb_hcd*hcds;
 usb_device*devices;
 usb_interface*interfaces;
 usb_driver*usb_drivers;
+static uint32_t usb_model_serial;
 
 #ifdef CONFIG_MODULES
 static void usb_modalias(usb_interface*interface,char*buffer,size_t size){
@@ -458,6 +460,7 @@ usb_device*usb_get_device_by_devt(dev_t dev){
 
 static int usb_register_device_impl(usb_device*udev){
 	usb_device*it,**at;
+	uint32_t model_id;
 	unsigned n;
 	int r;
 	if(unlikely(!udev||!udev->bus||!udev->address||udev->address>USB_MAX_ADDRESS))RET(EINVAL);
@@ -494,6 +497,12 @@ static int usb_register_device_impl(usb_device*udev){
 		spinlock_unlock(&usb_lock);
 		RET(EOVERFLOW);
 	}
+	do{
+		model_id=++usb_model_serial;
+		if(!model_id)model_id=++usb_model_serial;
+		for(it=devices;it&&it->model_id!=model_id;it=it->next);
+	}while(it);
+	udev->model_id=model_id;
 	if(!udev->address_reserved){
 		udev->bus->address_map[udev->address/64]|=BIT(udev->address%64);
 		udev->address_reserved=true;
@@ -524,6 +533,7 @@ static int usb_register_device_impl(usb_device*udev){
 	}
 	for(n=0;n<udev->num_interfaces;n++)usb_bind_interface(&udev->interfaces[n]);
 	usb_put_device(udev);
+	usb_objects_added(udev);
 	return 0;
 }
 

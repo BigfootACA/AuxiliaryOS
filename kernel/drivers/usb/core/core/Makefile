@@ -4,3 +4,4 @@ target-kernel-drivers-usb-core-core += $(O)/kernel/drivers/usb/core/core/hcd-lif
 target-kernel-drivers-usb-core-core += $(O)/kernel/drivers/usb/core/core/hcd-handoff.c.o
 target-kernel-drivers-usb-core-core += $(O)/kernel/drivers/usb/core/core/lifecycle-guard.c.o
 target-kernel-drivers-usb-core-core += $(O)/kernel/drivers/usb/core/core/interface-lifecycle.c.o
+target-kernel-drivers-usb-core-core += $(O)/kernel/drivers/usb/core/core/usb-objects.c.o
