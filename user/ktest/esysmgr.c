@@ -179,6 +179,49 @@ static int session_call(const char*method,ipcbus_value*args,ipcbus_result*res){
 	return res->status;
 }
 
+static int session_call_new_bus(const char*method,ipcbus_value*args){
+	ipcbus_result res={0};
+	int other=ipcbus_create(),r;
+	if(other<0)return -errno;
+	r=ipcbus_call_method(other,SESSIONS,method,args,&res)<0?-errno:res.status;
+	ipcbus_result_release(other,&res);
+	ipcbus_destroy(other);
+	return r;
+}
+
+static bool move_to_group(const char*group,pid_t pid){
+	char path[320],text[32];
+	int fd,len=snprintf(text,sizeof(text),"%d",(int)pid);
+	bool ok;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+	if(len<=0||(fd=open(path,O_WRONLY|O_CLOEXEC))<0)return false;
+	ok=write(fd,text,(size_t)len)==len;
+	close(fd);
+	return ok;
+}
+
+static int64_t create_scope(ipcbus_result*res){
+	ipcbus_value*args=ipcbus_value_map();
+	int64_t scope=0;
+	if(!args)return 0;
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+	if(session_call("CreateScope",args,res)||
+	   !ipcbus_view_int(ipcbus_view_get(res->value,"scope"),&scope))scope=0;
+	ipcbus_value_free(args);
+	return scope;
+}
+
+static void remove_scope(int64_t scope){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	if(!args)return;
+	ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+	(void)session_call("Remove",args,&res);
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+}
+
 static void session_state(uint64_t scope,bool*want,bool*populated,uint64_t*tasks){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result res={0};
@@ -190,6 +233,134 @@ static void session_state(uint64_t scope,bool*want,bool*populated,uint64_t*tasks
 	if(*want)*tasks=count<0?0:(uint64_t)count;
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
+}
+
+static void test_session_access(void){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	int status;
+	pid_t child;
+	int64_t scope=create_scope(&res);
+	check(scope>0,"a scope for the access checks");
+	if(scope){
+		child=fork();
+		if(!child)for(;;)pause();
+		check(child>0,"a process another service might attach");
+		if(child>0){
+			check(move_to_group("/sys/fs/cgroup",child),
+				"a process outside the caller's service");
+			args=ipcbus_value_map();
+			ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+			ipcbus_value_set(args,"pid",ipcbus_value_int(child));
+			check(session_call("Join",args,&res)==-EACCES,
+				"a service cannot attach a process outside itself");
+			ipcbus_value_free(args);
+			kill(child,SIGKILL);
+			while(waitpid(child,NULL,0)<0&&errno==EINTR);
+		}
+		remove_scope(scope);
+	}
+	ipcbus_result_release(bus,&res);
+
+	child=fork();
+	if(!child){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		if(!move_to_group("/sys/fs/cgroup",getpid()))_exit(2);
+		status=session_call_new_bus("CreateScope",args);
+		ipcbus_value_free(args);
+		_exit(status==-EACCES?0:1);
+	}
+	status=0;
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a root process outside a service cannot make a scope");
+}
+
+static void test_session_quota(void){
+	ipcbus_result res;
+	int64_t scopes[65];
+	size_t count=0;
+	int status=0;
+	while(count<sizeof(scopes)/sizeof(*scopes)){
+		memset(&res,0,sizeof(res));
+		scopes[count]=create_scope(&res);
+		status=res.status;
+		ipcbus_result_release(bus,&res);
+		if(!scopes[count])break;
+		count++;
+	}
+	check(count<sizeof(scopes)/sizeof(*scopes)&&status==-ENOSPC,
+		"a service has a bound on live session scopes");
+	while(count)remove_scope(scopes[--count]);
+}
+
+static void test_session_owner_death(void){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	char group[320]={0},text[320];
+	const char*path;
+	int pipefd[2];
+	pid_t child;
+	bool gone=false;
+	if(pipe(pipefd)<0){
+		check(false,"a pipe to an owner process");
+		return;
+	}
+	child=fork();
+	if(!child){
+		close(pipefd[0]);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		if(session_call("CreateScope",args,&res))_exit(1);
+		path=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL);
+		if(!path||snprintf(text,sizeof(text),"%s",path)>=(int)sizeof(text))_exit(1);
+		if(write(pipefd[1],text,strlen(text)+1)!=(ssize_t)(strlen(text)+1))_exit(1);
+		for(;;)pause();
+	}
+	close(pipefd[1]);
+	check(child>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
+		"a scope owned by another process");
+	close(pipefd[0]);
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	for(unsigned i=0;i<150&&group[0];i++){
+		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
+		sleep_ms(20);
+	}
+	check(gone,"a scope is removed when its owner exits");
+}
+
+static void test_session_cross_owner(void){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	char group[320];
+	pid_t child;
+	int status;
+	int64_t scope=create_scope(&res);
+	ipcbus_result_release(bus,&res);
+	check(scope>0,"a scope to keep from another service");
+	if(!scope)return;
+	check(!call("Start","test-sleep")&&reaches("test-sleep","running",2000),
+		"another service to own the scope's peer");
+	get_field("test-sleep","cgroup",group,sizeof(group));
+	child=fork();
+	if(!child){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
+		status=session_call_new_bus("State",args);
+		ipcbus_value_free(args);
+		_exit(status==-EACCES?0:1);
+	}
+	status=0;
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"another service cannot use someone else's scope");
+	(void)call("Stop","test-sleep");
+	remove_scope(scope);
 }
 
 static void test_sessions(void){
@@ -237,6 +408,10 @@ static void test_sessions(void){
 		ipcbus_result_release(bus,&res);
 	}
 	ipcbus_value_free(args);
+	test_session_access();
+	test_session_quota();
+	test_session_owner_death();
+	test_session_cross_owner();
 }
 
 // esysctl with args, as uid; its exit status
