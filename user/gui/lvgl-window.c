@@ -51,6 +51,10 @@ typedef enum aux_lv_modifier{
 }aux_lv_modifier;
 
 #define AUX_LV_MOD_SHIFT (AUX_LV_MOD_LEFT_SHIFT|AUX_LV_MOD_RIGHT_SHIFT)
+#define AUX_LV_MOD_COMMAND \
+	(AUX_LV_MOD_LEFT_CTRL|AUX_LV_MOD_RIGHT_CTRL| \
+	 AUX_LV_MOD_LEFT_ALT|AUX_LV_MOD_RIGHT_ALT| \
+	 AUX_LV_MOD_LEFT_META|AUX_LV_MOD_RIGHT_META)
 
 struct aux_lv_window{
 	struct aux_lv_window*next;
@@ -143,6 +147,14 @@ static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
 static int aux_lv_dispatch_transient_events(aux_lv_window*parent);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 static void aux_lv_sync_keypad(aux_lv_window*window);
+static lv_obj_t*aux_lv_window_focused(aux_lv_window*window);
+static int aux_lv_window_move(
+	aux_lv_window*window,gui_accessibility_direction direction,bool wrap
+);
+static int aux_lv_window_move_sequence(aux_lv_window*window,bool forward);
+static int aux_lv_window_scroll_focused(
+	aux_lv_window*window,int32_t dx,int32_t dy
+);
 static int aux_lv_direct_buffer(aux_lv_window*window);
 
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
@@ -752,7 +764,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
 			if(timer)lv_timer_pause(timer);
 		}
-		if(!options->own_accessibility&&(caps.features&WINDOW_FEATURE_ACCESSIBILITY)&&
+		if(!options->own_accessibility&&
 			!(window->accessibility=aux_lv_accessibility_create(options->title)))goto fail;
 	}
 
@@ -1044,6 +1056,9 @@ void aux_lv_window_inject_pointer_axis(
 	if(!horizontal&&code!=REL_WHEEL&&code!=REL_WHEEL_HI_RES)return;
 	pixels=aux_lv_window_axis_pixels(window,code,value);
 	if(!pixels)return;
+	if(!window->pointer_active&&aux_lv_window_scroll_focused(
+		window,horizontal?pixels:0,horizontal?0:pixels
+	)>0)return;
 	window->pointer_active=true;
 	aux_lv_sync_pointer(window,window->pointer_pressed);
 	for(object=aux_lv_window_pointer_object(window);object;object=lv_obj_get_parent(object)){
@@ -1061,6 +1076,60 @@ void aux_lv_window_inject_pointer_axis(
 			if(lv_obj_get_scroll_y(object)!=before)return;
 		}
 	}
+	(void)aux_lv_window_scroll_focused(
+		window,horizontal?pixels:0,horizontal?0:pixels
+	);
+}
+
+static bool aux_lv_window_semantic_key(
+	aux_lv_window*window,uint16_t code,uint32_t*key
+){
+	lv_obj_t*focused=aux_lv_window_focused(window);
+	bool text=focused&&lv_obj_has_class(focused,&lv_textarea_class);
+	bool command=(window->modifiers&AUX_LV_MOD_COMMAND)!=0;
+	gui_accessibility_direction direction;
+	switch(code){
+	case KEY_TAB:
+		if(!window->accessibility)return false;
+		(void)aux_lv_window_move_sequence(
+			window,(window->modifiers&AUX_LV_MOD_SHIFT)==0
+		);
+		return true;
+	case BTN_DPAD_LEFT:direction=GUI_ACCESSIBILITY_DIRECTION_LEFT;break;
+	case BTN_DPAD_RIGHT:direction=GUI_ACCESSIBILITY_DIRECTION_RIGHT;break;
+	case BTN_DPAD_UP:direction=GUI_ACCESSIBILITY_DIRECTION_UP;break;
+	case BTN_DPAD_DOWN:direction=GUI_ACCESSIBILITY_DIRECTION_DOWN;break;
+	case KEY_LEFT:
+		if(text||command)return false;
+		if(focused&&lv_obj_has_class(focused,&lv_slider_class))return false;
+		direction=GUI_ACCESSIBILITY_DIRECTION_LEFT;
+		break;
+	case KEY_RIGHT:
+		if(text||command)return false;
+		if(focused&&lv_obj_has_class(focused,&lv_slider_class))return false;
+		direction=GUI_ACCESSIBILITY_DIRECTION_RIGHT;
+		break;
+	case KEY_UP:
+		if(text||command)return false;
+		direction=GUI_ACCESSIBILITY_DIRECTION_UP;
+		break;
+	case KEY_DOWN:
+		if(text||command)return false;
+		direction=GUI_ACCESSIBILITY_DIRECTION_DOWN;
+		break;
+	case KEY_SPACE:
+		if(!focused||text||command)return false;
+		*key=LV_KEY_ENTER;
+		return true;
+	case BTN_SOUTH:
+		if(!focused)return false;
+		*key=LV_KEY_ENTER;
+		return true;
+	default:return false;
+	}
+	if(!window->accessibility)return false;
+	(void)aux_lv_window_move(window,direction,false);
+	return true;
 }
 
 void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
@@ -1084,7 +1153,10 @@ void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
 		window->last_key_code=0;
 		return;
 	}
-	if(!(key=aux_lv_map_key(window,code)))return;
+	key=0;
+	if(!aux_lv_window_semantic_key(window,code,&key)&&
+		!(key=aux_lv_map_key(window,code)))return;
+	if(!key)return;
 	if(window->key_active&&(window->last_key_code!=code||value==2)){
 		window->key_pressed=false;
 		aux_lv_sync_keypad(window);
@@ -1205,6 +1277,44 @@ static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
 
 static void aux_lv_sync_keypad(aux_lv_window*window){
 	if(window&&window->keypad)lv_indev_read(window->keypad);
+}
+
+static lv_obj_t*aux_lv_window_focused(aux_lv_window*window){
+	return window->group?lv_group_get_focused(window->group):NULL;
+}
+
+static int aux_lv_window_move(
+	aux_lv_window*window,gui_accessibility_direction direction,bool wrap
+){
+	lv_obj_t*screen;
+	if(!window->accessibility||!window->display)return 0;
+	screen=lv_display_get_screen_active(window->display);
+	if(!screen)return 0;
+	return aux_lv_accessibility_move_direction(
+		window->accessibility,screen,window->group,direction,wrap
+	);
+}
+
+static int aux_lv_window_move_sequence(aux_lv_window*window,bool forward){
+	lv_obj_t*screen;
+	if(!window->accessibility||!window->display)return 0;
+	screen=lv_display_get_screen_active(window->display);
+	if(!screen)return 0;
+	return aux_lv_accessibility_move_sequence(
+		window->accessibility,screen,window->group,forward,true
+	);
+}
+
+static int aux_lv_window_scroll_focused(
+	aux_lv_window*window,int32_t dx,int32_t dy
+){
+	lv_obj_t*screen;
+	if(!window->accessibility||!window->display)return 0;
+	screen=lv_display_get_screen_active(window->display);
+	if(!screen)return 0;
+	return aux_lv_accessibility_scroll_focused(
+		window->accessibility,screen,dx,dy
+	);
 }
 
 /*
