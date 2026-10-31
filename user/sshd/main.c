@@ -19,18 +19,12 @@
 #include<time.h>
 #include<unistd.h>
 
-typedef struct sshsession{
-	pid_t pid;
-	uint32_t ip;
-	bool authenticated;
-	char address[64];
-}sshsession;
-
 typedef struct sshserver{
 	sshsession sessions[SSH_WORKERS];
 	struct{uint32_t ip;time_t stamp;unsigned tokens;bool used;}rates[128];
 	int property;
 	unsigned max_sessions;
+	unsigned max_user_sessions;
 }sshserver;
 
 static volatile sig_atomic_t stopping;
@@ -56,8 +50,9 @@ static int count(const char*text,unsigned low,unsigned high,unsigned*out){
 	*out=n;return 0;
 }
 
-static int config(sshconfig*c,const char*file,bool required){
-	*c=(sshconfig){.port=22,.max_sessions=SSH_SESSIONS,.grace=60,.password=true,.root=1,.rekey=1024*1024*1024U};
+static __attribute__((noinline)) int config(sshconfig*c,const char*file,bool required){
+	*c=(sshconfig){.port=22,.max_sessions=SSH_SESSIONS,.max_user_sessions=SSH_SESSIONS/2,
+		.grace=60,.password=true,.root=1,.rekey=1024*1024*1024U};
 	strcpy(c->address,"0.0.0.0");strcpy(c->keydir,"/var/lib/sshd");
 	int fd=open(file,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return !required&&errno==ENOENT?0:-1;
@@ -77,6 +72,7 @@ static int config(sshconfig*c,const char*file,bool required){
 		if(!value||strtok_r(NULL," \t\r\n",&save))goto done;
 		if(!strcmp(key,"Port")){if(count(value,1,65535,&c->port))goto done;}
 		else if(!strcmp(key,"MaxSessions")){if(count(value,1,SSH_SESSIONS,&c->max_sessions))goto done;}
+		else if(!strcmp(key,"MaxSessionsPerUser")){if(count(value,1,SSH_SESSIONS,&c->max_user_sessions))goto done;}
 		else if(!strcmp(key,"LoginGraceTime")){if(count(value,5,300,&c->grace))goto done;}
 		else if(!strcmp(key,"RekeyLimit")){
 			unsigned limit;if(count(value,65536,UINT32_MAX,&limit))goto done;c->rekey=limit;
@@ -132,16 +128,29 @@ static int publish(sshserver*s){
 
 static int32_t authenticated(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
 	sshserver*s=data;
+	int64_t user;
 	(void)bus;(void)call;
 	if(m->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(m->value,"user"),&user)||user<0||(uint64_t)user>(uid_t)-1)
+		return -EINVAL;
 	unsigned count=0;
 	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid&&s->sessions[i].authenticated)count++;
 	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid==m->tgid){
 		if(s->sessions[i].authenticated)return 0;
 		if(count>=s->max_sessions)return -ENOSPC;
+		if(ssh_user_sessions(s->sessions,SSH_WORKERS,(uid_t)user)>=s->max_user_sessions)
+			return -ENOSPC;
+		s->sessions[i].user=(uid_t)user;
 		s->sessions[i].authenticated=true;return 0;
 	}
 	return -ESRCH;
+}
+
+unsigned ssh_user_sessions(const sshsession*sessions,unsigned count,uid_t user){
+	unsigned found=0;
+	for(unsigned i=0;i<count;i++)
+		if(sessions[i].pid&&sessions[i].authenticated&&sessions[i].user==user)found++;
+	return found;
 }
 
 static bool admit(sshserver*s,uint32_t ip);
@@ -190,7 +199,7 @@ static bool admit(sshserver*s,uint32_t ip){
 	s->rates[index].tokens--;return true;
 }
 
-static int connection(int fd,sshkeys*keys,sshconfig*cfg){
+static __attribute__((noinline)) int connection(int fd,sshkeys*keys,sshconfig*cfg){
 	sshconn*c=calloc(1,sizeof(*c));
 	if(!c)return 1;
 	c->fd=fd;c->keys=keys;c->config=cfg;
@@ -224,11 +233,19 @@ done:
 	explicit_bzero(c,sizeof(*c));free(c);return r;
 }
 
-int ssh_reserve(void){
+int ssh_reserve(uid_t user){
 	int bus=ipcbus_create();
+	ipcbus_value*args;
 	if(bus<0)return -1;
 	ipcbus_result result={0};
-	int r=ipcbus_call_method(bus,SSH_BUS,"Authenticated",NULL,&result);
+	args=ipcbus_value_map();
+	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(user))<0){
+		ipcbus_value_free(args);
+		ipcbus_destroy(bus);
+		return -1;
+	}
+	int r=ipcbus_call_method(bus,SSH_BUS,"Authenticated",args,&result);
+	ipcbus_value_free(args);
 	if(!r){r=result.status? -1:0;ipcbus_result_release(bus,&result);}
 	ipcbus_destroy(bus);return r;
 }
@@ -270,6 +287,7 @@ int sshd_main(int argc,char**argv){
 		bind(listener,(void*)&address,sizeof(address))<0||listen(listener,32)<0||(bus=ipcbus_create())<0)goto done;
 	if(!(s=calloc(1,sizeof(*s))))goto done;
 	s->max_sessions=cfg.max_sessions;
+	s->max_user_sessions=cfg.max_user_sessions;
 	ipcbus_value*empty=ipcbus_value_array();
 	if(!empty)goto done;
 	s->property=ipcbus_create_property(bus,SSH_BUS,"Sessions",IPCBUS_PROP_READONLY,empty,NULL,NULL);

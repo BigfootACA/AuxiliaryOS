@@ -8,12 +8,39 @@
  */
 #include"sshd.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<signal.h>
 #include<stdio.h>
+#include<string.h>
 #include<unistd.h>
 #include<ipcbus.h>
 
 #define SESSIONS_BUS "/system/esysmgr/sessions"
+
+bool ssh_group_proc_service(const char*text){
+	const char*at;
+	if(!text||!*text)return true;
+	if(!(at=strstr(text,"0::")))return true;
+	at+=3;
+	return !strncmp(at,"/esysmgr",8)&&(at[8]==0||at[8]=='/'||at[8]=='\n');
+}
+
+static bool group_self_service(void){
+	char text[256];
+	ssize_t n;
+	int fd=open("/proc/self/cgroup",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return true;
+	n=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(n<=0)return true;
+	text[n]=0;
+	return ssh_group_proc_service(text);
+}
+
+bool ssh_group_standalone_allowed(int error,bool from_server,bool in_service){
+	if(from_server||in_service)return false;
+	return error==ENOENT||error==ENOTCONN||error==ECONNREFUSED;
+}
 
 static uint64_t group_now(void){
 	struct timespec time;
@@ -21,13 +48,14 @@ static uint64_t group_now(void){
 	return (uint64_t)time.tv_sec*1000+(uint64_t)time.tv_nsec/1000000;
 }
 
-static int group_call(const char*method,ipcbus_value*args,
-	ipcbus_result*result,int*bus_out){
+static int group_call(const char*path,const char*method,ipcbus_value*args,
+	ipcbus_result*result,int*bus_out,bool*from_server){
 	int bus=ipcbus_create();
 	if(bus<0)return -1;
 	*bus_out=-1;
+	if(from_server)*from_server=false;
 	result->timeout_ms=5000;
-	int r=ipcbus_call_method(bus,SESSIONS_BUS,method,args,result);
+	int r=ipcbus_call_method(bus,path,method,args,result);
 	if(r<0){
 		int saved=errno;
 		ipcbus_destroy(bus);
@@ -35,6 +63,7 @@ static int group_call(const char*method,ipcbus_value*args,
 		return -1;
 	}
 	if(result->status){
+		if(from_server)*from_server=true;
 		errno=result->status<0?-result->status:result->status;
 		ipcbus_result_release(bus,result);
 		ipcbus_destroy(bus);
@@ -52,11 +81,6 @@ static void group_result_release(ipcbus_result*result,int*bus){
 	}
 }
 
-static bool group_missing(int error){
-	return error==ENOENT||error==ENOTCONN||error==ECONNREFUSED||
-		error==ENOTSUP||error==ENOSYS;
-}
-
 static bool group_empty(const sshgroup*g){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result result={0};
@@ -64,7 +88,7 @@ static bool group_empty(const sshgroup*g){
 	bool empty=false,populated=true;
 	if(!g->scoped||!args)goto out;
 	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
-	if(!group_call("State",args,&result,&bus)&&
+	if(!group_call(SESSIONS_BUS,"State",args,&result,&bus,NULL)&&
 	   ipcbus_view_bool(ipcbus_view_get(result.value,"populated"),&populated))
 		empty=!populated;
 out:
@@ -96,6 +120,7 @@ int ssh_group_create(sshgroup*g,uid_t user){
 	ipcbus_value*args;
 	ipcbus_result result={0};
 	int bus=-1,error;
+	bool from_server=false;
 	int64_t scope;
 	if(!g)return -1;
 	g->scope=0;
@@ -104,10 +129,10 @@ int ssh_group_create(sshgroup*g,uid_t user){
 	if(group_value(&args))return -1;
 	ipcbus_value_set(args,"user",ipcbus_value_int(user));
 	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
-	if(group_call("CreateScope",args,&result,&bus)){
+	if(group_call(SESSIONS_BUS,"CreateScope",args,&result,&bus,&from_server)){
 		error=errno;
 		ipcbus_value_free(args);
-		if(group_missing(error))return 0;
+		if(ssh_group_standalone_allowed(error,from_server,group_self_service()))return 0;
 		errno=error;
 		return -1;
 	}
@@ -131,7 +156,7 @@ int ssh_group_join(sshgroup*g){
 	if(!g||!g->scoped)return 0;
 	if(group_value(&args))return -1;
 	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
-	if(!group_call("Join",args,&result,&bus))r=0;
+	if(!group_call(SESSIONS_BUS,"Join",args,&result,&bus,NULL))r=0;
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
 	return r;
@@ -149,7 +174,7 @@ int ssh_group_signal(sshgroup*g,int sig){
 	if(group_value(&args))return -1;
 	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
 	ipcbus_value_set(args,"signal",ipcbus_value_int(sig));
-	if(!group_call("Signal",args,&result,&bus))r=0;
+	if(!group_call(SESSIONS_BUS,"Signal",args,&result,&bus,NULL))r=0;
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
 	return r;
@@ -175,7 +200,7 @@ void ssh_group_free(sshgroup*g){
 	group_wait_empty(g,500);
 	if(group_empty(g)&&!group_value(&args)){
 		ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
-		(void)group_call("Remove",args,&result,&bus);
+		(void)group_call(SESSIONS_BUS,"Remove",args,&result,&bus,NULL);
 		ipcbus_value_free(args);
 		group_result_release(&result,&bus);
 	}

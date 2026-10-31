@@ -47,7 +47,7 @@ static __attribute__((noinline)) bool groups(sshuser*u){
 	fclose(f);return ok;
 }
 
-static bool account(sshbuf name,sshuser*u){
+static __attribute__((noinline)) bool account(sshbuf name,sshuser*u){
 	char line[2048],wanted[64];
 	if(!ssh_copy(name,wanted,sizeof(wanted))||!wanted[0]||
 		strspn(wanted,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(wanted))return false;
@@ -195,7 +195,7 @@ int ssh_auth(sshconn*c){
 		}else if(ssh_equal(method,"none")){if(!ssh_done(&packet))break;}
 		else packet.pos=packet.len;
 		if(ok&&!probe){
-			if(ssh_reserve())break;
+			if(ssh_reserve(c->user.uid))break;
 			ssh_u8(&reply,52);
 			if(!ssh_send(c,&reply)){c->authenticated=true;r=0;}
 			break;

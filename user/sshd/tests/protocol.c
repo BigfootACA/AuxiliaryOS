@@ -116,7 +116,7 @@ done:
 	ssh_free(&payload);ssh_free(&received);close(fds[0]);close(fds[1]);
 }
 
-int ssh_selftest(void){
+__attribute__((noinline)) int ssh_selftest(void){
 	checks=failures=0;
 	{
 		sshgroup missing={0};
@@ -194,6 +194,38 @@ int ssh_selftest(void){
 		ssh_free(&c->queued);
 	}else check(false,"rekey queue allocation");
 	ssh_free(&data);ssh_free(&received);free(bytes);free(large);free(huge);free(c);
+	check(!ssh_group_standalone_allowed(ENOENT,true,false),
+		"a server saying ENOENT is not an absent service manager");
+	check(!ssh_group_standalone_allowed(ENOTSUP,true,false)&&
+		!ssh_group_standalone_allowed(ENOSYS,true,false)&&
+		!ssh_group_standalone_allowed(EACCES,true,false),
+		"every other server refusal fails the session instead");
+	check(ssh_group_standalone_allowed(ENOENT,false,false)&&
+		ssh_group_standalone_allowed(ENOTCONN,false,false),
+		"only a path that is not there, with no service cgroup, is standalone");
+	check(!ssh_group_standalone_allowed(ENOENT,false,true),
+		"a scoped sshd may not fall back to running without a scope");
+	check(ssh_group_proc_service("0::/esysmgr/sshd\n")&&
+		ssh_group_proc_service("0::/esysmgr/sessions/7\n"),
+		"a service cgroup is recognized from /proc/self/cgroup");
+	check(!ssh_group_proc_service("0::/\n"),"the root cgroup is not a service");
+	check(ssh_group_proc_service(""),"an unreadable cgroup fails closed");
+	{
+		static sshsession users[SSH_WORKERS];
+		memset(users,0,sizeof(users));
+		for(unsigned i=0;i<SSH_CHANNELS;i++){
+			users[i].pid=(pid_t)(i+1);
+			users[i].authenticated=true;
+			users[i].user=1001;
+		}
+		check(ssh_user_sessions(users,SSH_WORKERS,1001)==SSH_CHANNELS,
+			"authenticated workers are counted for their own user");
+		check(!ssh_user_sessions(users,SSH_WORKERS,1002),
+			"and only for that user");
+		users[0].authenticated=false;
+		check(ssh_user_sessions(users,SSH_WORKERS,1001)==SSH_CHANNELS-1,
+			"an unauthenticated worker holds no slot");
+	}
 	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

@@ -37,14 +37,18 @@ ten-second deadline. Each connection permits six failed authentication attempts.
 
 Session channels support shell, exec, PTY modes, resizing, LANG/LC_ environment
 variables, signals, separate stderr and exit status. A connection admits eight
-session channels; MaxSessions bounds authenticated workers. Every login child
+session channels; MaxSessions bounds authenticated workers and
+MaxSessionsPerUser (sixteen unless configured) bounds them per account. Every login child
 uses the authenticated account's UID, primary GID, supplementary groups from
 `/etc/group`, home directory, login shell and umask 022, with the original
 resource limits. Each channel runs in a scope that esysmgr creates and owns;
 sshd joins the child before dropping privileges. Cleanup sends HUP and CONT,
 allows a short grace period, signals the scope and removes it once empty. Scope
 operations go through `/system/esysmgr/sessions`, so sshd never addresses the
-kernel cgroup interface. The bus exposes `/system/sshd` Sessions
+kernel cgroup interface. One connection may hold at most eight scopes, and
+the listener fails a login rather than leave it unscoped when esysmgr refuses
+one; only a missing manager, with sshd itself outside a service cgroup, means
+scopes are unavailable. The bus exposes `/system/sshd` Sessions
 and a root-only Kill method accepting `{"pid": WORKER_PID}`. Authenticated
 workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-only
 Authenticated method reserves a slot for the calling worker after key/password

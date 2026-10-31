@@ -44,9 +44,17 @@ typedef struct sshgroup{
 	bool scoped;
 }sshgroup;
 
+typedef struct sshsession{
+	pid_t pid;
+	uint32_t ip;
+	bool authenticated;
+	uid_t user;
+	char address[64];
+}sshsession;
+
 typedef struct sshconfig{
 	char address[64],keydir[512],chroot[512];
-	unsigned port,max_sessions,grace;
+	unsigned port,max_sessions,max_user_sessions,grace;
 	bool password;
 	unsigned root;
 	struct rlimit limits[2];
@@ -112,10 +120,13 @@ extern void ssh_mpint(sshbuf*b,const mbedtls_mpi*n);
 extern int ssh_getmpi(sshbuf*b,mbedtls_mpi*n);
 extern int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const void*data,size_t size);
 extern int ssh_auth(sshconn*c);
-extern int ssh_reserve(void);
+extern int ssh_reserve(uid_t user);
+extern unsigned ssh_user_sessions(const sshsession*sessions,unsigned count,uid_t user);
 extern int ssh_channels(sshconn*c);
 extern int ssh_sftp(int root);
 extern int ssh_selftest(void);
+extern bool ssh_group_proc_service(const char*text);
+extern bool ssh_group_standalone_allowed(int error,bool from_server,bool in_service);
 extern int ssh_group_create(sshgroup*g,uid_t user);
 extern int ssh_group_join(sshgroup*g);
 extern int ssh_group_signal(sshgroup*g,int sig);

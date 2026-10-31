@@ -225,6 +225,20 @@ try:
         state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
         check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
+        scope = re.search(rb"/sessions/(\d+)", cgroup)
+        if scope:
+            call = "/bin/busctl call /system/esysmgr/sessions State " + shlex.quote(
+                json.dumps({"scope": int(scope.group(1))}))
+            out = ssh(call + " 2>&1; echo RC:$?")
+            check(b"AccessDenied" in out and b"RC:0" not in out,
+                  "a root SSH session cannot manage esysmgr scope state")
+            call = "/bin/busctl call /system/esysmgr/sessions CreateScope " + shlex.quote(
+                json.dumps({"user": 0, "leader": 0}))
+            out = ssh(call + " 2>&1; echo RC:$?")
+            check(b"AccessDenied" in out and b"RC:0" not in out,
+                  "nor make a scope from inside its session")
+        else:
+            check(False, "service SSH session reports its scope id")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     time.sleep(3)
@@ -343,6 +357,17 @@ try:
     _, stdout, _ = user.exec_command("/sshd-session-test credentials")
     check(stdout.read().splitlines()[0] == b"1001 1001 1001 1001 2 1001 2000",
           "unprivileged confd password login")
+    _, stdout, _ = user.exec_command("cat /proc/self/cgroup")
+    scope = re.search(rb"/sessions/(\d+)", stdout.read())
+    if scope:
+        call = "/bin/busctl call /system/esysmgr/sessions Signal " + shlex.quote(
+            json.dumps({"scope": int(scope.group(1)), "signal": 9})) + " 2>&1; echo RC:$?"
+        _, stdout, stderr = user.exec_command(call)
+        out = stdout.read() + stderr.read()
+        check(b"AccessDenied" in out and b"RC:0" not in out,
+              "an unprivileged SSH session cannot signal esysmgr scopes")
+    else:
+        check(False, "unprivileged SSH session reports its scope id")
     user.close()
     env = dict(os.environ, DISPLAY="sshd-test:0", SSH_ASKPASS=str(WORK / "askpass"),
                SSH_ASKPASS_REQUIRE="force", SSHD_TEST_PASSWORD="ssh-test-password")
