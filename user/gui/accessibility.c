@@ -109,6 +109,10 @@ static int accessibility_validate_node(
 		errno=EINVAL;
 		return -1;
 	}
+	if(node->next_id==node->id||node->previous_id==node->id)
+		goto invalid;
+	for(size_t index=0;index<GUI_ACCESSIBILITY_DIRECTION_COUNT;index++)
+		if(node->directional[index]==node->id)goto invalid;
 	if(accessibility_validate_text(node->name,node->name_length)<0||
 		accessibility_validate_text(node->value,node->value_length)<0||
 		accessibility_validate_text(node->description,node->description_length)<0){
@@ -136,6 +140,9 @@ static int accessibility_validate_node(
 		return -1;
 	}
 	return 0;
+invalid:
+	errno=EINVAL;
+	return -1;
 }
 
 static void accessibility_focus_raw(
@@ -276,14 +283,209 @@ static bool accessibility_focusable(
 		(node->actions&GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS));
 }
 
+static int64_t accessibility_rect_right(const gui_rect*rect){
+	return (int64_t)rect->x+rect->width;
+}
+
+static int64_t accessibility_rect_bottom(const gui_rect*rect){
+	return (int64_t)rect->y+rect->height;
+}
+
+static int64_t accessibility_rect_center_x(const gui_rect*rect){
+	return (int64_t)rect->x+(int64_t)rect->width/2;
+}
+
+static int64_t accessibility_rect_center_y(const gui_rect*rect){
+	return (int64_t)rect->y+(int64_t)rect->height/2;
+}
+
+static bool accessibility_scope_role(gui_accessibility_role role){
+	return role==GUI_ACCESSIBILITY_ROLE_DIALOG||role==GUI_ACCESSIBILITY_ROLE_MENU;
+}
+
+static uint64_t accessibility_ancestor_scope(
+	const gui_accessibility_tree*tree,uint64_t id,bool modal
+){
+	for(size_t depth=0;id&&depth<tree->count;depth++){
+		const gui_accessibility_node*node=gui_accessibility_find(tree,id);
+		if(!node)break;
+		id=node->parent_id;
+		if(!id)break;
+		node=gui_accessibility_find(tree,id);
+		if(!node)break;
+		if(modal?accessibility_scope_role(node->role):node->role==GUI_ACCESSIBILITY_ROLE_LIST)
+			return node->id;
+	}
+	return GUI_ACCESSIBILITY_ID_NONE;
+}
+
+static uint64_t accessibility_modal_scope(const gui_accessibility_tree*tree){
+	uint64_t scope=GUI_ACCESSIBILITY_ID_NONE,active=GUI_ACCESSIBILITY_ID_NONE;
+	if(tree->focused_id)
+		scope=accessibility_ancestor_scope(tree,tree->focused_id,true);
+	if(scope)return scope;
+	for(size_t index=0;index<tree->count;index++){
+		const gui_accessibility_node*node=&tree->nodes[index];
+		if(!accessibility_scope_role(node->role)||
+			accessibility_effectively_blocked(tree,node))continue;
+		active=node->id;
+	}
+	return active;
+}
+
+static uint64_t accessibility_directional_link(
+	const gui_accessibility_tree*tree,const gui_accessibility_node*node,
+	gui_accessibility_direction direction
+){
+	uint64_t id;
+	const gui_accessibility_node*target;
+	if(!node||(unsigned)direction>=GUI_ACCESSIBILITY_DIRECTION_COUNT)return 0;
+	id=node->directional[direction];
+	if(!id||id==node->id)return 0;
+	target=gui_accessibility_find(tree,id);
+	if(!target||!accessibility_focusable(tree,target))return 0;
+	return id;
+}
+
+static int64_t accessibility_cross_gap(
+	const gui_rect*first,const gui_rect*second,bool vertical
+){
+	if(vertical){
+		if(accessibility_rect_right(first)<second->x)
+			return (int64_t)second->x-accessibility_rect_right(first);
+		if(accessibility_rect_right(second)<first->x)
+			return (int64_t)first->x-accessibility_rect_right(second);
+		return 0;
+	}
+	if(accessibility_rect_bottom(first)<second->y)
+		return (int64_t)second->y-accessibility_rect_bottom(first);
+	if(accessibility_rect_bottom(second)<first->y)
+		return (int64_t)first->y-accessibility_rect_bottom(second);
+	return 0;
+}
+
+static bool accessibility_direction_score(
+	const gui_rect*from,const gui_rect*to,gui_accessibility_direction direction,
+	bool rtl,bool wrap,int64_t*score
+){
+	bool vertical=direction==GUI_ACCESSIBILITY_DIRECTION_UP||
+		direction==GUI_ACCESSIBILITY_DIRECTION_DOWN;
+	bool negative=direction==GUI_ACCESSIBILITY_DIRECTION_LEFT||
+		direction==GUI_ACCESSIBILITY_DIRECTION_UP;
+	int64_t from_center,to_center,primary,cross;
+	if(rtl&&(direction==GUI_ACCESSIBILITY_DIRECTION_LEFT||
+		direction==GUI_ACCESSIBILITY_DIRECTION_RIGHT))negative=!negative;
+	if(vertical){
+		from_center=accessibility_rect_center_y(from);
+		to_center=accessibility_rect_center_y(to);
+	}else{
+		from_center=accessibility_rect_center_x(from);
+		to_center=accessibility_rect_center_x(to);
+	}
+	if(wrap?(negative?to_center<=from_center:to_center>=from_center):
+		(negative?to_center>=from_center:to_center<=from_center))return false;
+	if(wrap&&vertical)primary=negative?-to_center:to_center;
+	else if(wrap)primary=negative?-to_center:to_center;
+	else if(vertical){
+		primary=negative?from->y-accessibility_rect_bottom(to):
+			to->y-accessibility_rect_bottom(from);
+	}else{
+		primary=negative?from->x-accessibility_rect_right(to):
+			to->x-accessibility_rect_right(from);
+	}
+	if(!wrap&&primary<0)primary=0;
+	cross=accessibility_cross_gap(from,to,vertical);
+	*score=wrap?primary*INT64_C(1000000)+cross:primary+cross*2;
+	return true;
+}
+
+static uint64_t accessibility_spatial_target(
+	const gui_accessibility_tree*tree,const gui_accessibility_node*focused,
+	gui_accessibility_direction direction,bool wrap,uint64_t modal_scope,
+	uint64_t list_scope
+){
+	uint64_t best=GUI_ACCESSIBILITY_ID_NONE,explicit;
+	int64_t best_score=INT64_MAX;
+	bool vertical=direction==GUI_ACCESSIBILITY_DIRECTION_UP||
+		direction==GUI_ACCESSIBILITY_DIRECTION_DOWN;
+	if((explicit=accessibility_directional_link(tree,focused,direction))&&
+		(!modal_scope||accessibility_descends_from(tree,explicit,modal_scope)))
+		return explicit;
+	for(size_t index=0;index<tree->count;index++){
+		const gui_accessibility_node*node=&tree->nodes[index];
+		int64_t score;
+		if(node->id==focused->id||!accessibility_focusable(tree,node))continue;
+		if(modal_scope&&!accessibility_descends_from(tree,node->id,modal_scope))continue;
+		if(list_scope&&vertical&&!accessibility_descends_from(tree,node->id,list_scope))continue;
+		if(!accessibility_direction_score(
+			&focused->frame,&node->frame,direction,tree->rtl,wrap,&score
+		))continue;
+		if(score>=best_score)continue;
+		best=node->id,best_score=score;
+	}
+	return best;
+}
+
+static bool accessibility_move_to(
+	gui_accessibility_tree*tree,uint64_t id,uint64_t*focused_id
+){
+	if(!id||id==tree->focused_id){if(focused_id)*focused_id=tree->focused_id;return false;}
+	accessibility_focus_raw(tree,id);
+	tree->generation=accessibility_next_generation(tree->generation);
+	if(focused_id)*focused_id=tree->focused_id;
+	return true;
+}
+
+int gui_accessibility_move_focus_directional(
+	gui_accessibility_tree*tree,gui_accessibility_direction direction,bool wrap,
+	uint64_t*focused_id
+){
+	const gui_accessibility_node*focused;
+	uint64_t target,scope,list_scope=GUI_ACCESSIBILITY_ID_NONE;
+	if(!accessibility_tree_valid(tree)||(unsigned)direction>=GUI_ACCESSIBILITY_DIRECTION_COUNT){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!tree->count){if(focused_id)*focused_id=GUI_ACCESSIBILITY_ID_NONE;return 0;}
+	scope=accessibility_modal_scope(tree);
+	focused=gui_accessibility_find(tree,tree->focused_id);
+	if(!focused){
+		for(size_t index=0;index<tree->count;index++){
+			const gui_accessibility_node*node=&tree->nodes[index];
+			if(!accessibility_focusable(tree,node))continue;
+			if(scope&&!accessibility_descends_from(tree,node->id,scope))continue;
+			return accessibility_move_to(tree,node->id,focused_id);
+		}
+		if(focused_id)*focused_id=GUI_ACCESSIBILITY_ID_NONE;
+		return 0;
+	}
+	if(direction==GUI_ACCESSIBILITY_DIRECTION_UP||
+		direction==GUI_ACCESSIBILITY_DIRECTION_DOWN)
+		list_scope=accessibility_ancestor_scope(tree,focused->id,false);
+	target=accessibility_spatial_target(
+		tree,focused,direction,wrap,scope,list_scope
+	);
+	if(target)return accessibility_move_to(tree,target,focused_id);
+	if(focused_id)*focused_id=tree->focused_id;
+	return 0;
+}
+
 int gui_accessibility_move_focus(
 	gui_accessibility_tree*tree,int direction,bool wrap,uint64_t*focused_id
 ){
+	uint64_t scope;
 	int64_t start;
 	if(!accessibility_tree_valid(tree)||!direction){errno=EINVAL;return -1;}
 	if(!tree->count){if(focused_id)*focused_id=GUI_ACCESSIBILITY_ID_NONE;return 0;}
+	scope=accessibility_modal_scope(tree);
 	if(tree->focused_id){
 		gui_accessibility_node*focused=accessibility_find_mutable(tree,tree->focused_id);
+		uint64_t link=focused?(direction>0?focused->next_id:focused->previous_id):0;
+		const gui_accessibility_node*target=link?gui_accessibility_find(tree,link):NULL;
+		if(target&&target->id!=tree->focused_id&&
+			accessibility_focusable(tree,target)&&
+			(!scope||accessibility_descends_from(tree,target->id,scope)))
+			return accessibility_move_to(tree,target->id,focused_id);
 		start=focused?(int64_t)(focused-tree->nodes):(direction>0?-1:(int64_t)tree->count);
 	}else start=direction>0?-1:(int64_t)tree->count;
 	for(size_t step=1;step<=tree->count;step++){
@@ -294,7 +496,8 @@ int gui_accessibility_move_focus(
 		if(position<0)position+=(int64_t)tree->count;
 		index=(size_t)position;
 		if(!accessibility_focusable(tree,&tree->nodes[index])||
-			tree->nodes[index].id==tree->focused_id)continue;
+			tree->nodes[index].id==tree->focused_id||
+			(scope&&!accessibility_descends_from(tree,tree->nodes[index].id,scope)))continue;
 		accessibility_focus_raw(tree,tree->nodes[index].id);
 		tree->generation=accessibility_next_generation(tree->generation);
 		if(focused_id)*focused_id=tree->focused_id;
@@ -302,6 +505,31 @@ int gui_accessibility_move_focus(
 	}
 	if(focused_id)*focused_id=tree->focused_id;
 	return 0;
+}
+
+int gui_accessibility_focus_save(gui_accessibility_tree*tree){
+	if(!accessibility_tree_valid(tree)){errno=EINVAL;return -1;}
+	tree->restore_id=tree->focused_id;
+	return tree->restore_id?1:0;
+}
+
+int gui_accessibility_focus_restore(
+	gui_accessibility_tree*tree,uint64_t*focused_id
+){
+	uint64_t restore;
+	const gui_accessibility_node*node;
+	if(!accessibility_tree_valid(tree)){errno=EINVAL;return -1;}
+	restore=tree->restore_id,tree->restore_id=GUI_ACCESSIBILITY_ID_NONE;
+	node=restore?gui_accessibility_find(tree,restore):NULL;
+	if(!node||!accessibility_focusable(tree,node)){
+		if(focused_id)*focused_id=tree->focused_id;
+		return 0;
+	}
+	if(tree->focused_id==restore){if(focused_id)*focused_id=restore;return 0;}
+	accessibility_focus_raw(tree,restore);
+	tree->generation=accessibility_next_generation(tree->generation);
+	if(focused_id)*focused_id=restore;
+	return 1;
 }
 
 static int64_t accessibility_value_step(

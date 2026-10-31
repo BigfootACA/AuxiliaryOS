@@ -18,6 +18,7 @@ extern "C"{
 typedef enum gui_accessibility_role gui_accessibility_role;
 typedef enum gui_accessibility_state gui_accessibility_state;
 typedef enum gui_accessibility_action gui_accessibility_action;
+typedef enum gui_accessibility_direction gui_accessibility_direction;
 typedef struct gui_accessibility_node gui_accessibility_node;
 typedef struct gui_accessibility_tree gui_accessibility_tree;
 typedef int(*gui_accessibility_action_fn)(
@@ -68,6 +69,14 @@ enum gui_accessibility_action{
 	GUI_ACCESSIBILITY_ACTION_COUNT,
 };
 
+enum gui_accessibility_direction{
+	GUI_ACCESSIBILITY_DIRECTION_LEFT,
+	GUI_ACCESSIBILITY_DIRECTION_RIGHT,
+	GUI_ACCESSIBILITY_DIRECTION_UP,
+	GUI_ACCESSIBILITY_DIRECTION_DOWN,
+	GUI_ACCESSIBILITY_DIRECTION_COUNT,
+};
+
 struct gui_accessibility_node{
 	uint64_t id;
 	uint64_t parent_id;
@@ -86,6 +95,9 @@ struct gui_accessibility_node{
 	int64_t value_maximum;
 	int64_t value_step;
 	bool numeric;
+	uint64_t next_id;
+	uint64_t previous_id;
+	uint64_t directional[GUI_ACCESSIBILITY_DIRECTION_COUNT];
 };
 
 struct gui_accessibility_tree{
@@ -94,6 +106,8 @@ struct gui_accessibility_tree{
 	size_t count;
 	uint64_t generation;
 	uint64_t focused_id;
+	uint64_t restore_id;
+	bool rtl;
 };
 
 extern int gui_accessibility_tree_init(
@@ -119,6 +133,14 @@ extern int gui_accessibility_hit_test(
 );
 extern int gui_accessibility_move_focus(
 	gui_accessibility_tree*tree,int direction,bool wrap,uint64_t*focused_id
+);
+extern int gui_accessibility_move_focus_directional(
+	gui_accessibility_tree*tree,gui_accessibility_direction direction,bool wrap,
+	uint64_t*focused_id
+);
+extern int gui_accessibility_focus_save(gui_accessibility_tree*tree);
+extern int gui_accessibility_focus_restore(
+	gui_accessibility_tree*tree,uint64_t*focused_id
 );
 extern int gui_accessibility_perform(
 	gui_accessibility_tree*tree,uint64_t id,gui_accessibility_action action,

@@ -5,7 +5,10 @@
 #include<stdio.h>
 #include<string.h>
 
-#define ACCESSIBILITY_TEST_NODES 16U
+#define ACCESSIBILITY_TEST_NODES 32U
+#define FOCUS_ACTIONS \
+	(GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)| \
+	 GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE))
 
 typedef struct action_result action_result;
 
@@ -162,13 +165,162 @@ static void test_toggle_callback_and_removal(void){
 	check(gui_accessibility_remove(&tree,2)==3&&tree.count==2&&
 		!gui_accessibility_find(&tree,3)&&gui_accessibility_find(&tree,8)&&
 		tree.focused_id==0,
-		"subtree removal drops interleaved descendants without deleting a hidden sibling");
+			"subtree removal drops interleaved descendants without deleting a hidden sibling");
+}
+
+static void add_button(uint64_t id,uint64_t parent,int32_t x,int32_t y,const char*name){
+	gui_accessibility_node node=make_node(
+		id,parent,GUI_ACCESSIBILITY_ROLE_BUTTON,0,FOCUS_ACTIONS,
+		(gui_rect){x,y,100,40},name
+	);
+	(void)gui_accessibility_upsert(&tree,&node);
+}
+
+static void test_directional_navigation(void){
+	uint64_t focused=0;
+	gui_accessibility_node node;
+	reset_tree();
+	node=make_node(1,0,GUI_ACCESSIBILITY_ROLE_WINDOW,0,0,(gui_rect){0,0,320,240},"Window");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(2,1,20,20,"One");
+	add_button(3,1,180,20,"Two");
+	add_button(4,1,20,90,"Three");
+	add_button(5,1,180,90,"Four");
+	(void)gui_accessibility_perform(&tree,2,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==3,"right chooses the aligned control on the right");
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,false,&focused
+	)==1&&focused==5,"down chooses the aligned control below");
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_LEFT,false,&focused
+	)==1&&focused==4,"left chooses the aligned control on the left");
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_UP,false,&focused
+	)==1&&focused==2,"up returns to the control above");
+
+	node=*gui_accessibility_find(&tree,2);
+	node.directional[GUI_ACCESSIBILITY_DIRECTION_RIGHT]=5;
+	(void)gui_accessibility_upsert(&tree,&node);
+	(void)gui_accessibility_perform(&tree,2,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==5,"an explicit neighbor overrides geometry");
+	node=*gui_accessibility_find(&tree,2);
+	node.directional[GUI_ACCESSIBILITY_DIRECTION_RIGHT]=999;
+	(void)gui_accessibility_upsert(&tree,&node);
+	(void)gui_accessibility_perform(&tree,2,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==3,"a stale explicit neighbor falls back to geometry");
+}
+
+static void test_rtl_and_disabled_links(void){
+	uint64_t focused=0;
+	gui_accessibility_node node;
+	reset_tree();
+	node=make_node(1,0,GUI_ACCESSIBILITY_ROLE_WINDOW,0,0,(gui_rect){0,0,240,120},"Window");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(2,1,0,20,"Left");
+	add_button(3,1,70,20,"Center");
+	add_button(4,1,140,20,"Right");
+	(void)gui_accessibility_perform(&tree,3,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==4,"left-to-right fallback follows the visual direction");
+	tree.rtl=true;
+	(void)gui_accessibility_perform(&tree,3,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==2,"right-to-left reverses the horizontal fallback");
+	tree.rtl=false;
+
+	node=*gui_accessibility_find(&tree,3);
+	node.next_id=2;
+	(void)gui_accessibility_upsert(&tree,&node);
+	(void)gui_accessibility_perform(&tree,3,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	node=*gui_accessibility_find(&tree,2);
+	node.state|=GUI_ACCESSIBILITY_STATE_DISABLED;
+	(void)gui_accessibility_upsert(&tree,&node);
+	check(gui_accessibility_move_focus(&tree,1,false,&focused)==1&&focused==4,
+		"sequential navigation skips a disabled explicit target");
+}
+
+static void test_modal_and_list_scopes(void){
+	uint64_t focused=0;
+	gui_accessibility_node node;
+	reset_tree();
+	node=make_node(1,0,GUI_ACCESSIBILITY_ROLE_WINDOW,0,0,(gui_rect){0,0,320,240},"Window");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(2,1,0,0,"Outside");
+	node=make_node(3,1,GUI_ACCESSIBILITY_ROLE_DIALOG,0,0,(gui_rect){0,100,200,120},"Dialog");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(4,3,10,110,"Inside one");
+	add_button(5,3,60,110,"Inside two");
+	(void)gui_accessibility_perform(&tree,2,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,false,&focused
+	)==1&&focused==4,"a visible dialog scopes focus away from outside controls");
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==5,"focus remains inside the dialog scope");
+
+	reset_tree();
+	node=make_node(1,0,GUI_ACCESSIBILITY_ROLE_WINDOW,0,0,(gui_rect){0,0,320,240},"Window");
+	(void)gui_accessibility_upsert(&tree,&node);
+	node=make_node(2,1,GUI_ACCESSIBILITY_ROLE_LIST,0,0,(gui_rect){0,0,100,200},"List");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(3,2,10,0,"Row one");
+	add_button(4,2,10,40,"Row two");
+	add_button(5,2,10,80,"Row three");
+	add_button(6,1,200,0,"Outside");
+	(void)gui_accessibility_perform(&tree,3,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,false,&focused
+	)==1&&focused==4,"vertical focus walks list items");
+	(void)gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,true,&focused
+	);
+	(void)gui_accessibility_perform(&tree,5,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,false,&focused
+	)==0&&focused==5,"vertical focus stops at the list edge without wrapping");
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_RIGHT,false,&focused
+	)==1&&focused==6,"horizontal focus can leave a vertical list");
+	(void)gui_accessibility_perform(&tree,5,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_move_focus_directional(
+		&tree,GUI_ACCESSIBILITY_DIRECTION_DOWN,true,&focused
+	)==1&&focused==3,"wrapping vertical focus stays in the list scope");
+}
+
+static void test_focus_restore(void){
+	uint64_t focused=0;
+	gui_accessibility_node node;
+	reset_tree();
+	node=make_node(1,0,GUI_ACCESSIBILITY_ROLE_WINDOW,0,0,(gui_rect){0,0,200,100},"Window");
+	(void)gui_accessibility_upsert(&tree,&node);
+	add_button(2,1,0,0,"First");
+	add_button(3,1,0,50,"Second");
+	(void)gui_accessibility_perform(&tree,2,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_focus_save(&tree)==1,"focus save records the active control");
+	(void)gui_accessibility_perform(&tree,3,GUI_ACCESSIBILITY_ACTION_FOCUS,0,NULL,NULL);
+	check(gui_accessibility_focus_restore(&tree,&focused)==1&&focused==2&&
+		tree.focused_id==2,"focus restore returns to the saved control");
+	(void)gui_accessibility_remove(&tree,2);
+	check(gui_accessibility_focus_restore(&tree,&focused)==0,
+		"focus restore ignores a control that no longer exists");
 }
 
 int main(void){
 	test_structure_and_hit_testing();
 	test_focus_and_actions();
 	test_toggle_callback_and_removal();
+	test_directional_navigation();
+	test_rtl_and_disabled_links();
+	test_modal_and_list_scopes();
+	test_focus_restore();
 	if(failures){
 		printf("GUI accessibility selftest: %u failure(s)\n",failures);
 		return 1;
