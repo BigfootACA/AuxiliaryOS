@@ -57,6 +57,7 @@ static int sunxi_probe(device*dev){
 	if(!dev||!dev->data||!dev->res||!dev->res->length)return EINVAL;
 	d=dev->data;
 	soc=dev->of.match?(const sunxi_soc_data*)dev->of.match->data:NULL;
+	if(soc&&soc->prepare&&(r=soc->prepare((sunxi_soc_data*)soc)))return r;
 	if(!soc||!soc->banks||soc->banks>SUNXI_MAX_BANKS)return EINVAL;
 	if(dev->res->length<(uint64_t)soc->banks*SUNXI_BANK_SIZE)return EINVAL;
 	memzero(d,sizeof(*d));

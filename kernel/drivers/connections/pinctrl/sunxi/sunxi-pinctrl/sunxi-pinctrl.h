@@ -81,6 +81,7 @@ typedef struct sunxi_irq_entry{
 }sunxi_irq_entry;
 
 typedef struct sunxi_soc_data{
+	int(*prepare)(struct sunxi_soc_data*soc);
 	const sunxi_mux_entry*mux;
 	size_t mux_count;
 	const sunxi_mux_table*mux_tables;
@@ -108,7 +109,7 @@ typedef struct sunxi_pinctrl_dt_storage{
 }sunxi_pinctrl_dt_storage;
 
 /* kernel/drivers/connections/pinctrl/sunxi/sunxi-pinctrl/sunxi-pinctrl-dt.c */
-extern void sunxi_pinctrl_dt_load(const void*blob,size_t size,
+extern int sunxi_pinctrl_dt_load(const void*blob,size_t size,
 	sunxi_soc_data*soc,sunxi_pinctrl_dt_storage*storage,const char*name);
 
 struct sunxi_pinctrl_data;

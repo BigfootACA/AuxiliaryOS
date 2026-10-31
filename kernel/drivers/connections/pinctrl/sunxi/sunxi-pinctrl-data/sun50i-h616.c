@@ -7,15 +7,21 @@ extern const uint8_t _binary_sun50i_h616_dtb_end[];
 
 static sunxi_pinctrl_dt_storage sun50i_h616_dt_storage;
 
-sunxi_soc_data sun50i_h616_data;
+static bool sun50i_h616_dt_loaded;
 
-static void sun50i_h616_dt_init(void){
+static int sun50i_h616_dt_init(sunxi_soc_data*soc){
 	const void*blob=_binary_sun50i_h616_dtb_start;
 	size_t size=(size_t)(_binary_sun50i_h616_dtb_end-_binary_sun50i_h616_dtb_start);
-	sunxi_pinctrl_dt_load(blob,size,&sun50i_h616_data,
-		&sun50i_h616_dt_storage,"sunxi-pinctrl-dt");
+	int r;
+	if(sun50i_h616_dt_loaded)return 0;
+	r=sunxi_pinctrl_dt_load(blob,size,soc,&sun50i_h616_dt_storage,"sunxi-pinctrl-dt");
+	if(!r)sun50i_h616_dt_loaded=true;
+	return r;
 }
-REGISTER_PROBE_INIT(sun50i_h616_dt_init);
+
+sunxi_soc_data sun50i_h616_data={
+	.prepare=sun50i_h616_dt_init,
+};
 
 static const sunxi_mux_entry sun50i_h616_r_mux[]={
 	{0U,0U,"gpio_in"},

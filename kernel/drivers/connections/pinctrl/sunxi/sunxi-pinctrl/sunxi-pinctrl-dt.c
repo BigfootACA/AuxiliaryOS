@@ -108,7 +108,7 @@ static int sunxi_dt_parse(const void*blob,size_t size,sunxi_soc_data*soc,
 }
 
 /* Check the parsed fields against each other; no SoC knows its own numbers. */
-static bool sunxi_dt_selftest(const sunxi_soc_data*soc){
+static bool sunxi_dt_validate(const sunxi_soc_data*soc){
 	size_t pins;
 	if(!soc||!soc->valid||!soc->banks||!soc->mux||!soc->mux_count)return false;
 	if(!soc->functions||!soc->function_count)return false;
@@ -133,23 +133,24 @@ static bool sunxi_dt_selftest(const sunxi_soc_data*soc){
 	return true;
 }
 
-void sunxi_pinctrl_dt_load(const void*blob,size_t size,sunxi_soc_data*soc,
+int sunxi_pinctrl_dt_load(const void*blob,size_t size,sunxi_soc_data*soc,
 	sunxi_pinctrl_dt_storage*store,const char*name
 ){
 	uint64_t start=timer_read_tick(),freq=timer_read_freq();
 	uint64_t ticks;
 	if(sunxi_dt_parse(blob,size,soc,store)){
 		log_warn("%s: internal blob rejected",name);
-		return;
+		return EINVAL;
 	}
-	if(!sunxi_dt_selftest(soc)){
-		log_warn("%s: parsed table self-test failed",name);
-		return;
+	if(!sunxi_dt_validate(soc)){
+		log_warn("%s: parsed table validation failed",name);
+		return EINVAL;
 	}
 	ticks=timer_read_tick()-start;
 	log_info(
-		"%s: %zu pins, %zu irqs, %u functions, %zu bytes, %llu ticks, %llu us, self-test passed",
+		"%s: %zu pins, %zu irqs, %u functions, %zu bytes, %llu ticks, %llu us",
 		name,soc->mux_count,soc->irq_count,soc->function_count,size,ticks,
 		freq?ticks*1000000U/freq:0
 	);
+	return 0;
 }
