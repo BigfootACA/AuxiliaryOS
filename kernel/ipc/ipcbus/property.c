@@ -455,7 +455,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value){
 	}
 	found->read_waiters++;
 	spinlock_unlock(&found->read_state);
-	r=wait_for_completion_timeout(&found->read_done,1000);
+	r = wait_for_completion_handoff_timeout(&found->read_done, 1000);
 	if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 	spinlock_lock(&found->read_state);
 	if(!r){
