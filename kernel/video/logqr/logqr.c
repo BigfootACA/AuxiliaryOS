@@ -1,0 +1,418 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/device-snapshot.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/crypt/hwrng.h>
+#include<kernel/video/font.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
+#include<kernel/video/color.h>
+#include<kernel/video/screen.h>
+#include"logqr-private.h"
+#include"qrcodegen.h"
+
+#define LOGQR_FRAME_MS 125U
+#define LOGQR_RETRY_MS 250U
+#define LOGQR_BUSY_MS 20U
+#define LOGQR_QUIET_ZONE 4U
+#define LOGQR_TEXT_HEIGHT 52U
+#define LOGQR_RELEASE_RETRIES 100U
+#define LOGQR_AUTO_ATTEMPTS 20U
+
+typedef struct logqr_session{
+	device*display;
+	display_layer*layer;
+	screen*screen;
+	void*buffer;
+	size_t buffer_size;
+	uint32_t width;
+	uint32_t height;
+	size_t module_size;
+	size_t qr_size;
+	size_t qr_bytes;
+	point qr_position;
+	uint8_t*qr_image;
+	uint8_t*qr_modules;
+	uint8_t*qr_temp;
+	char*qr_ascii;
+	font*text_font;
+	logqr_stream stream;
+	uint16_t next_frame;
+}logqr_session;
+
+typedef struct logqr_state{
+	spinlock lock;
+	logqr_power_state power;
+	bool active;
+	bool claimed;
+	bool toggle_pending;
+}logqr_state;
+
+static logqr_state state={
+	.lock=spinlock_initiator,
+};
+static logqr_session session;
+static mutex session_lock=mutex_initiator("logqr");
+static delayed_work work;
+static uint32_t auto_seconds;
+static uint64_t auto_deadline_ms;
+static unsigned auto_attempts;
+static bool auto_finished;
+static bool initialized;
+
+REGISTER_CMDLINE(logqr_auto){
+	.key="logqr.auto=",
+	.type=cmd_cb_unsigned,
+	.target.uint32=&auto_seconds,
+	.val_len=sizeof(auto_seconds),
+	.max.uint32=86400,
+};
+
+static uint64_t now_ms(void){
+	return timer_read_milliseconds();
+}
+
+static int session_clear(void){
+	int r=0;
+	if(session.screen){
+		display_put_screen(session.screen);
+		session.screen=NULL;
+	}
+	if(session.layer){
+		for(unsigned attempt=0;attempt<LOGQR_RELEASE_RETRIES;attempt++){
+			r=display_layer_destroy_owned(session.layer,&session);
+			if(r!=EBUSY)break;
+			task_msleep(1);
+		}
+		if(r&&r!=ENODEV)return r;
+		session.layer=NULL;
+	}
+	logqr_stream_free(&session.stream);
+	free(session.qr_image);
+	free(session.qr_modules);
+	free(session.qr_temp);
+	free(session.qr_ascii);
+	free(session.buffer);
+	if(session.text_font)font_cache_invalidate(session.text_font);
+	free(session.text_font);
+	memzero(&session,sizeof(session));
+	return 0;
+}
+
+static device*find_display(screen_info*info){
+	device_snapshot*snapshot=device_snapshot_take();
+	device*found=NULL;
+	if(!snapshot)return NULL;
+	for(size_t i=0;i<device_snapshot_count(snapshot);i++){
+		device*dev=device_snapshot_at(snapshot,i);
+		screen*scr;
+		screen_info current;
+		if(!dev||dev->status!=DEVICE_STARTED||!dev->driver||
+			dev->driver->type!=DRIVER_DISPLAY)continue;
+		if(!(scr=display_get_screen(dev)))continue;
+		if(screen_get_info(scr,&current)==0&&current.width&&current.height){
+			*info=current;
+			found=dev;
+		}
+		display_put_screen(scr);
+		if(found)break;
+	}
+	device_snapshot_release(snapshot);
+	return found;
+}
+
+static uint32_t new_session_id(void){
+	uint32_t id=0;
+	static uint32_t sequence;
+	if(hwrng_read_random(&id,sizeof(id),true)&&id)return id;
+	id=(uint32_t)timer_read_tick()^
+		(uint32_t)(timer_read_tick()>>32)^
+		++sequence^0x6d2b79f5U;
+	return id?:1U;
+}
+
+static int session_layout(screen_info*info){
+	size_t available_height;
+	size_t bits=color_format_bits(info->format);
+	if(bits<8U||bits%8U)return ENOTSUP;
+	if(info->width>UINT32_MAX||info->height>UINT32_MAX)return EOVERFLOW;
+	session.width=(uint32_t)info->width;
+	session.height=(uint32_t)info->height;
+	if(info->height<=LOGQR_TEXT_HEIGHT+125U*3U)return ENOSPC;
+	available_height=info->height-LOGQR_TEXT_HEIGHT;
+	session.module_size=MIN((size_t)6U,
+		MIN(info->width,available_height)/(117U+LOGQR_QUIET_ZONE*2U));
+	if(session.module_size<3U)return ENOSPC;
+	session.qr_size=(117U+LOGQR_QUIET_ZONE*2U)*session.module_size;
+	session.qr_position.x=(info->width-session.qr_size)/2U;
+	session.qr_position.y=(info->height-LOGQR_TEXT_HEIGHT-session.qr_size)/2U;
+	session.qr_bytes=session.qr_size*session.qr_size*color_format_bytes(info->format);
+	return 0;
+}
+
+static int render_frame(void){
+	uint8_t frame[LOGQR_HEADER_SIZE+LOGQR_BLOCK_SIZE];
+	size_t ascii_length,bits;
+	char line[128];
+	area text_area;
+	size_t bpp;
+	uint8_t black[8],white[8];
+	int r;
+	uint16_t index;
+	if(!session.screen||!session.qr_image||!session.stream.blocks)return ENODEV;
+	index=session.next_frame++%session.stream.block_count;
+	if((r=logqr_frame_build(&session.stream,index,frame,sizeof(frame))))return r;
+	ascii_length=logqr_base64url_encode(frame,sizeof(frame),session.qr_ascii);
+	if(ascii_length>997U)return EOVERFLOW;
+	memcpy(session.qr_temp,session.qr_ascii,ascii_length);
+	if(!qrcodegen_encodeBinary(session.qr_temp,ascii_length,session.qr_modules,
+		qrcodegen_Ecc_MEDIUM,LOGQR_QR_VERSION,LOGQR_QR_VERSION,
+		qrcodegen_Mask_AUTO,false))return EOVERFLOW;
+	bits=color_format_bits(session.screen->format);
+	if(bits<8U||bits%8U||bits/8U>sizeof(black))return ENOTSUP;
+	bpp=bits/8U;
+	if((r=color_gen_pixel(session.screen->format,color_black,black)))return r;
+	if((r=color_gen_pixel(session.screen->format,color_white,white)))return r;
+	for(size_t y=0;y<session.qr_size;y++){
+		uint8_t*row=session.qr_image+y*session.qr_size*bpp;
+		size_t module_y=y/session.module_size;
+		for(size_t x=0;x<session.qr_size;x++){
+			size_t module_x=x/session.module_size;
+			int qr_x=(int)module_x-(int)LOGQR_QUIET_ZONE;
+			int qr_y=(int)module_y-(int)LOGQR_QUIET_ZONE;
+			bool dark=qr_x>=0&&qr_y>=0&&qr_x<117&&qr_y<117&&
+				qrcodegen_getModule(session.qr_modules,qr_x,qr_y);
+			memcpy(row+x*bpp,dark?black:white,bpp);
+		}
+	}
+	if((r=screen_draw_image(session.screen,&session.qr_position,
+		session.screen->format,session.qr_image,session.qr_size,
+		session.qr_size,NULL)))return r;
+	text_area=(area){{0,session.qr_position.y+session.qr_size},
+		{session.width,session.height}};
+	if((r=screen_fill_block(session.screen,&text_area,color_black)))return r;
+	snprintf(line,sizeof(line),"LOGQR session %08x  frame %u/%u",
+		session.stream.session_id,index,session.stream.block_count);
+	point position={8,session.qr_position.y+session.qr_size+2U};
+	(void)screen_draw_ascii_string(session.screen,&position,session.text_font,line);
+	snprintf(line,sizeof(line),"source %u  parity %u  crc %08x",
+		session.stream.source_count,session.stream.parity_count,session.stream.total_crc32);
+	position.y+=16U;
+	(void)screen_draw_ascii_string(session.screen,&position,session.text_font,line);
+	position.y+=16U;
+	(void)screen_draw_ascii_string(session.screen,&position,session.text_font,
+		"triple POWER exits");
+	return screen_flush(session.screen);
+}
+
+static int enter_mode(void){
+	screen_info info;
+	void*payload=NULL;
+	size_t payload_size=0;
+	display_layer_state layer_state={
+		.z=INT32_MAX-1,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	uint32_t id=new_session_id();
+	int r;
+	memzero(&session,sizeof(session));
+	if(!(session.display=find_display(&info)))return ENODEV;
+	if((r=session_layout(&info)))return r;
+	if((r=logqr_snapshot_build(&payload,&payload_size)))return r;
+	r=logqr_stream_build(payload,payload_size,id,&session.stream);
+	free(payload);
+	if(r)return r;
+	if(!(session.buffer=malloc(info.stride*info.height))){r=ENOMEM;goto fail;}
+	session.buffer_size=info.stride*info.height;
+	if(!(session.qr_image=malloc(session.qr_bytes))){r=ENOMEM;goto fail;}
+	session.qr_modules=malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(LOGQR_QR_VERSION));
+	session.qr_temp=malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(LOGQR_QR_VERSION));
+	session.qr_ascii=malloc(1000U);
+	session.text_font=font_new_by_id("thin-ascii");
+	if(!session.qr_modules||!session.qr_temp||!session.qr_ascii||!session.text_font){
+		r=ENOMEM;
+		goto fail;
+	}
+	if((r=display_layer_create_owned_with_state(session.display,&session.layer,
+		DISPLAY_LAYER_ID_AUTO,session.buffer,session.buffer_size,
+		info.width,info.height,info.stride,info.format,&layer_state,&session)))goto fail;
+	if(!(session.screen=display_layer_get_owned_screen(session.layer,&session))){
+		r=ENODEV;
+		goto fail;
+	}
+	if((r=screen_fill_screen(session.screen,color_black)))goto fail;
+	if((r=render_frame()))goto fail;
+	log_debug("logqr: session=%08x payload=%zu compressed=%zu crc=%08x k=%u r=%u",
+		session.stream.session_id,payload_size,session.stream.compressed_size,
+		session.stream.total_crc32,session.stream.source_count,session.stream.parity_count);
+	return 0;
+fail:
+	{
+		int release=session_clear();
+		if(release)return release;
+	}
+	return r;
+}
+
+static int exit_mode(void){
+	uint32_t id=session.stream.session_id;
+	int r=session_clear();
+	if(r)return r;
+	log_debug("logqr: session=%08x exit",id);
+	return 0;
+}
+
+static void schedule_logqr_work(uint64_t delay){
+	(void)schedule_delayed_work(&work,delay);
+}
+
+static void logqr_work_fn(work_struct*item){
+	bool toggle,active,claimed,automatic=false;
+	uintn_t flags;
+	uint64_t now;
+	int r=0;
+	(void)item;
+	now=now_ms();
+	flags=spinlock_lock_irqsave(&state.lock);
+	toggle=state.toggle_pending;
+	state.toggle_pending=false;
+	active=state.active;
+	claimed=state.claimed;
+	spinlock_unlock_irqrestore(&state.lock,flags);
+	if(!active&&session.layer){
+		(void)mutex_lock_uninterruptible(&session_lock);
+		r=session_clear();
+		mutex_unlock(&session_lock);
+		if(r){schedule_logqr_work(LOGQR_RETRY_MS);return;}
+	}
+	if(toggle&&active){
+		(void)mutex_lock_uninterruptible(&session_lock);
+		r=exit_mode();
+		mutex_unlock(&session_lock);
+		if(r){
+			flags=spinlock_lock_irqsave(&state.lock);
+			state.toggle_pending=true;
+			spinlock_unlock_irqrestore(&state.lock,flags);
+			log_warn("logqr: exit failed: %s",strerror(r));
+			schedule_logqr_work(LOGQR_RETRY_MS);
+			return;
+		}
+		flags=spinlock_lock_irqsave(&state.lock);
+		state.active=false;
+		state.claimed=false;
+		spinlock_unlock_irqrestore(&state.lock,flags);
+		return;
+	}
+	if(!active&&(toggle||(!claimed&&auto_seconds&&!auto_finished&&now>=auto_deadline_ms))){
+		automatic=!toggle;
+		if(!toggle){
+			flags=spinlock_lock_irqsave(&state.lock);
+			state.claimed=true;
+			spinlock_unlock_irqrestore(&state.lock,flags);
+		}
+		(void)mutex_lock_uninterruptible(&session_lock);
+		r=enter_mode();
+		mutex_unlock(&session_lock);
+		flags=spinlock_lock_irqsave(&state.lock);
+		if(r){
+			state.active=false;
+			state.claimed=false;
+		}else{
+			state.active=true;
+			state.claimed=true;
+		}
+		spinlock_unlock_irqrestore(&state.lock,flags);
+		if(r){
+			if(toggle)log_warn("logqr: enter failed: %s",strerror(r));
+			else if(automatic&&++auto_attempts>=LOGQR_AUTO_ATTEMPTS){
+				auto_finished=true;
+				log_warn("logqr: auto entry failed: %s",strerror(r));
+			}
+			schedule_logqr_work(LOGQR_RETRY_MS);
+			return;
+		}
+		auto_attempts=0;
+		active=true,auto_finished=true;
+	}
+	if(active){
+		(void)mutex_lock_uninterruptible(&session_lock);
+		r=render_frame();
+		mutex_unlock(&session_lock);
+		schedule_logqr_work(r==EBUSY?LOGQR_BUSY_MS:LOGQR_FRAME_MS);
+	}else if(auto_seconds&&!auto_finished&&now<auto_deadline_ms){
+		schedule_logqr_work(MIN(auto_deadline_ms-now,LOGQR_RETRY_MS));
+	}else if(auto_seconds&&!auto_finished){
+		schedule_logqr_work(LOGQR_RETRY_MS);
+	}
+}
+
+static bool logqr_match(input_dev*dev,void*data){
+	(void)dev;
+	(void)data;
+	return true;
+}
+
+static bool logqr_consume(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	logqr_power_state power;
+	bool consume=false,toggle=false,active;
+	uintn_t flags;
+	(void)dev;
+	(void)data;
+	if(type!=EV_KEY||code!=KEY_POWER)return false;
+	flags=spinlock_lock_irqsave(&state.lock);
+	active=state.active||state.claimed;
+	power=state.power;
+	(void)logqr_power_event(&power,now_ms(),value==1,active,&consume,&toggle);
+	state.power=power;
+	if(toggle)state.toggle_pending=state.claimed=true;
+	spinlock_unlock_irqrestore(&state.lock,flags);
+	if(toggle)schedule_logqr_work(0);
+	return consume;
+}
+
+static void logqr_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	(void)dev;
+	(void)type;
+	(void)code;
+	(void)value;
+	(void)data;
+}
+
+static input_handler logqr_input={
+	.match=logqr_match,
+	.consume=logqr_consume,
+	.event=logqr_event,
+};
+
+static void logqr_init(void){
+	int r;
+	if(initialized)return;
+	initialized=true;
+	INIT_DELAYED_WORK(&work,logqr_work_fn);
+	if(auto_seconds){
+		auto_deadline_ms=(uint64_t)auto_seconds*1000U;
+		schedule_logqr_work(auto_deadline_ms?auto_deadline_ms:0);
+	}
+	if((r=input_register_handler(&logqr_input)))
+		log_warn("logqr: input handler unavailable: %s",strerror(r));
+}
+REGISTER_TASK_INIT(logqr_init);
