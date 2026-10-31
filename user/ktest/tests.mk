@@ -2,6 +2,11 @@
 # one relocatable object whose local symbols cannot collide with another
 # test, and whose main() is renamed to the applet entry point.
 
+# GNU objcopy cannot combine --redefine-sym with --keep-global-symbol.
+objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
+	$(OBJCOPY) --redefine-sym main=$(1) $@ && \
+	$(OBJCOPY) --keep-global-symbol=$(1) $@
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
@@ -18,21 +23,21 @@ $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/s
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=libc_string_selftest_main --keep-global-symbol=libc_string_selftest_main $@
+	@$(call objcopy-applet,libc_string_selftest_main)
 ktests-aggregates += $(O)/user/ktests/libc-string-selftest.o
 
 $(O)/user/ktests/efi-bus-selftest.o:  $(O)/user/ktests/obj/user/efi/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=efi_bus_selftest_main --keep-global-symbol=efi_bus_selftest_main $@
+	@$(call objcopy-applet,efi_bus_selftest_main)
 ktests-aggregates += $(O)/user/ktests/efi-bus-selftest.o
 
 $(O)/user/ktests/calendar-selftest.o:  $(O)/user/ktests/obj/user/calendar/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/calendar/model.c.o $(O)/user/ktests/obj/user/calendar/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=calendar_selftest_main --keep-global-symbol=calendar_selftest_main $@
+	@$(call objcopy-applet,calendar_selftest_main)
 ktests-aggregates += $(O)/user/ktests/calendar-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -40,7 +45,7 @@ $(O)/user/ktests/gui-freetype-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/f
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_freetype_selftest_main --keep-global-symbol=gui_freetype_selftest_main $@
+	@$(call objcopy-applet,gui_freetype_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-freetype-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -48,14 +53,14 @@ $(O)/user/ktests/busctl-scale-selftest.o:  $(O)/user/ktests/obj/user/busctl/test
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=busctl_scale_selftest_main --keep-global-symbol=busctl_scale_selftest_main $@
+	@$(call objcopy-applet,busctl_scale_selftest_main)
 ktests-aggregates += $(O)/user/ktests/busctl-scale-selftest.o
 
 $(O)/user/ktests/kvm-test.o:  $(O)/user/ktests/obj/user/kvm-test/main.c.o $(O)/user/ktests/obj/user/kvm-test/power.c.o $(O)/user/ktests/obj/user/kvm-test/interrupt.c.o $(O)/user/ktests/obj/user/kvm-test/vgic.c.o $(O)/user/ktests/obj/user/kvm-test/cpu.c.o $(O)/user/ktests/obj/user/kvm-test/cpu-guest.S.o $(O)/user/ktests/obj/user/kvm-test/vgic-guest.S.o $(O)/user/ktests/obj/user/kvm-test/guest.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=kvm_test_main --keep-global-symbol=kvm_test_main $@
+	@$(call objcopy-applet,kvm_test_main)
 ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/kvm-test.o
 endif
@@ -64,7 +69,7 @@ $(O)/user/ktests/devctl-selftest.o:  $(O)/user/ktests/obj/user/devctl/tests/self
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=devctl_selftest_main --keep-global-symbol=devctl_selftest_main $@
+	@$(call objcopy-applet,devctl_selftest_main)
 ktests-aggregates += $(O)/user/ktests/devctl-selftest.o
 ktests-libs += $(O)/user/libcjson.so
 
@@ -72,14 +77,14 @@ $(O)/user/ktests/fuse-api-test.o:  $(O)/user/ktests/obj/user/libfuse/api-test.c.
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=fuse_api_test_main --keep-global-symbol=fuse_api_test_main $@
+	@$(call objcopy-applet,fuse_api_test_main)
 ktests-aggregates += $(O)/user/ktests/fuse-api-test.o
 
 $(O)/user/ktests/sve-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/sve-selftest.c.o $(O)/user/ktests/obj/user/libc/tests/sve-state.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=sve_selftest_main --keep-global-symbol=sve_selftest_main $@
+	@$(call objcopy-applet,sve_selftest_main)
 ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/sve-selftest.o
 endif
@@ -88,7 +93,7 @@ $(O)/user/ktests/portal-selftest.o:  $(O)/user/ktests/obj/user/portal/tests/self
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=portal_selftest_main --keep-global-symbol=portal_selftest_main $@
+	@$(call objcopy-applet,portal_selftest_main)
 ktests-aggregates += $(O)/user/ktests/portal-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/libs/mbedtls/builtin.a $(O)/user/libconf.so
 
@@ -96,7 +101,7 @@ $(O)/user/ktests/bcdedit-compat-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/t
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bcdedit_compat_selftest_main --keep-global-symbol=bcdedit_compat_selftest_main $@
+	@$(call objcopy-applet,bcdedit_compat_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bcdedit-compat-selftest.o
 ktests-libs += $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
@@ -104,7 +109,7 @@ $(O)/user/ktests/hive-parsing.o:  $(O)/user/ktests/obj/user/regedit/tests/hive-p
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=hive_parsing_main --keep-global-symbol=hive_parsing_main $@
+	@$(call objcopy-applet,hive_parsing_main)
 ktests-aggregates += $(O)/user/ktests/hive-parsing.o
 ktests-libs += $(O)/user/libhivex.so
 
@@ -112,7 +117,7 @@ $(O)/user/ktests/gui-lvgl-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/lvgl-
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_lvgl_selftest_main --keep-global-symbol=gui_lvgl_selftest_main $@
+	@$(call objcopy-applet,gui_lvgl_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-lvgl-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -120,7 +125,7 @@ $(O)/user/ktests/touch-test.o:  $(O)/user/ktests/obj/user/touch-test/main.c.o $(
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=touch_test_main --keep-global-symbol=touch_test_main $@
+	@$(call objcopy-applet,touch_test_main)
 ktests-aggregates += $(O)/user/ktests/touch-test.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -128,7 +133,7 @@ $(O)/user/ktests/regedit-selftest.o:  $(O)/user/ktests/obj/user/regedit/tests/se
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=regedit_selftest_main --keep-global-symbol=regedit_selftest_main $@
+	@$(call objcopy-applet,regedit_selftest_main)
 ktests-aggregates += $(O)/user/ktests/regedit-selftest.o
 ktests-libs += $(O)/user/libhivex.so
 
@@ -136,7 +141,7 @@ $(O)/user/ktests/touch-test-benchmark.o:  $(O)/user/ktests/obj/user/touch-test/t
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=touch_test_benchmark_main --keep-global-symbol=touch_test_benchmark_main $@
+	@$(call objcopy-applet,touch_test_benchmark_main)
 ktests-aggregates += $(O)/user/ktests/touch-test-benchmark.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -144,14 +149,14 @@ $(O)/user/ktests/desktop-session-selftest.o:  $(O)/user/ktests/obj/user/desktop-
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_session_selftest_main --keep-global-symbol=desktop_session_selftest_main $@
+	@$(call objcopy-applet,desktop_session_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-session-selftest.o
 
 $(O)/user/ktests/gui-i18n-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/i18n-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_i18n_selftest_main --keep-global-symbol=gui_i18n_selftest_main $@
+	@$(call objcopy-applet,gui_i18n_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-i18n-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -159,7 +164,7 @@ $(O)/user/ktests/image-viewer-selftest.o:  $(O)/user/ktests/obj/user/image-viewe
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=image_viewer_selftest_main --keep-global-symbol=image_viewer_selftest_main $@
+	@$(call objcopy-applet,image_viewer_selftest_main)
 ktests-aggregates += $(O)/user/ktests/image-viewer-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -167,7 +172,7 @@ $(O)/user/ktests/registry-editor-selftest.o:  $(O)/user/ktests/obj/user/registry
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=registry_editor_selftest_main --keep-global-symbol=registry_editor_selftest_main $@
+	@$(call objcopy-applet,registry_editor_selftest_main)
 ktests-aggregates += $(O)/user/ktests/registry-editor-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libhivex.so
 
@@ -175,7 +180,7 @@ $(O)/user/ktests/lvgl-benchmark.o:  $(O)/user/ktests/obj/user/lvgl-benchmark/mai
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=lvgl_benchmark_main --keep-global-symbol=lvgl_benchmark_main $@
+	@$(call objcopy-applet,lvgl_benchmark_main)
 ktests-aggregates += $(O)/user/ktests/lvgl-benchmark.o
 ktests-external-objs += $(O)/user/lvgl-benchmark/font12.c.o $(O)/user/lvgl-benchmark/font18.c.o $(O)/user/lvgl-benchmark/font24.c.o
 ktests-external-objs += $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_avatar.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_alpha256.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_argb.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_indexed16.c.o $(O)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_rgb.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_12_compr_az.c.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_16_compr_az.c.c.o $(O)/libs/lvgl/demos/benchmark/assets/lv_font_benchmark_montserrat_28_compr_az.c.c.o $(O)/libs/lvgl/demos/widgets/lv_demo_widgets.c.o $(O)/libs/lvgl/demos/widgets/assets/img_clothes.c.o $(O)/libs/lvgl/demos/widgets/assets/img_demo_widgets_avatar.c.o $(O)/libs/lvgl/demos/widgets/assets/img_demo_widgets_needle.c.o $(O)/libs/lvgl/demos/widgets/assets/img_lvgl_logo.c.o
@@ -185,7 +190,7 @@ $(O)/user/ktests/terminal-selftest.o:  $(O)/user/ktests/obj/user/terminal/tests/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=terminal_selftest_main --keep-global-symbol=terminal_selftest_main $@
+	@$(call objcopy-applet,terminal_selftest_main)
 ktests-aggregates += $(O)/user/ktests/terminal-selftest.o
 ktests-libs += $(O)/user/libtsm.so $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
@@ -193,14 +198,14 @@ $(O)/user/ktests/sshd-session-test.o:  $(O)/user/ktests/obj/user/sshd/tests/sess
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=sshd_session_test_main --keep-global-symbol=sshd_session_test_main $@
+	@$(call objcopy-applet,sshd_session_test_main)
 ktests-aggregates += $(O)/user/ktests/sshd-session-test.o
 
 $(O)/user/ktests/system-monitor-selftest.o:  $(O)/user/ktests/obj/user/system-monitor/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/system-monitor/model.c.o $(O)/user/ktests/obj/user/system-monitor/storage.c.o $(O)/user/ktests/obj/user/system-monitor/backend-proc.c.o $(O)/user/ktests/obj/user/system-monitor/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=system_monitor_selftest_main --keep-global-symbol=system_monitor_selftest_main $@
+	@$(call objcopy-applet,system_monitor_selftest_main)
 ktests-aggregates += $(O)/user/ktests/system-monitor-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -208,28 +213,28 @@ $(O)/user/ktests/desktop-shell-mobile-history-selftest.o:  $(O)/user/ktests/obj/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_mobile_history_selftest_main --keep-global-symbol=desktop_shell_mobile_history_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_mobile_history_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-mobile-history-selftest.o
 
 $(O)/user/ktests/desktop-shell-wallpaper-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/wallpaper-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/wallpaper.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_wallpaper_selftest_main --keep-global-symbol=desktop_shell_wallpaper_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_wallpaper_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-wallpaper-selftest.o
 
 $(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o $(O)/user/ktests/obj/user/bootmenu/boot.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bootmgrd_selftest_main --keep-global-symbol=bootmgrd_selftest_main $@
+	@$(call objcopy-applet,bootmgrd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bootmgrd-selftest.o
 
 $(O)/user/ktests/bcdedit-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bcdedit_selftest_main --keep-global-symbol=bcdedit_selftest_main $@
+	@$(call objcopy-applet,bcdedit_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bcdedit-selftest.o
 ktests-libs += $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
@@ -237,7 +242,7 @@ $(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manage
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=file_manager_selftest_main --keep-global-symbol=file_manager_selftest_main $@
+	@$(call objcopy-applet,file_manager_selftest_main)
 ktests-aggregates += $(O)/user/ktests/file-manager-selftest.o
 ktests-libs += $(O)/user/file-manager/builtin.a $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmime.so
 
@@ -245,7 +250,7 @@ $(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=logd_selftest_main --keep-global-symbol=logd_selftest_main $@
+	@$(call objcopy-applet,logd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/logd-selftest.o
 ktests-libs += $(O)/user/libcjson.so
 
@@ -253,14 +258,14 @@ $(O)/user/ktests/desktop-shell-battery-selftest.o:  $(O)/user/ktests/obj/user/de
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_battery_selftest_main --keep-global-symbol=desktop_shell_battery_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_battery_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-battery-selftest.o
 
 $(O)/user/ktests/gui-gfx2d-bench.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2d-bench.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_gfx2d_bench_main --keep-global-symbol=gui_gfx2d_bench_main $@
+	@$(call objcopy-applet,gui_gfx2d_bench_main)
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-bench.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -268,7 +273,7 @@ $(O)/user/ktests/notification-selftest.o:  $(O)/user/ktests/obj/user/notificatio
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=notification_selftest_main --keep-global-symbol=notification_selftest_main $@
+	@$(call objcopy-applet,notification_selftest_main)
 ktests-aggregates += $(O)/user/ktests/notification-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -276,7 +281,7 @@ $(O)/user/ktests/kvm-linux-test.o:  $(O)/user/ktests/obj/user/kvm-linux-test/mai
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=kvm_linux_test_main --keep-global-symbol=kvm_linux_test_main $@
+	@$(call objcopy-applet,kvm_linux_test_main)
 ifeq ($(ARCH),arm64)
 ktests-aggregates += $(O)/user/ktests/kvm-linux-test.o
 ktests-libs += $(O)/libs/libfdt/builtin.a
@@ -287,14 +292,14 @@ $(O)/user/ktests/sh-selftest.o:  $(O)/user/ktests/obj/user/sh/arithmetic.c.o $(O
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=sh_selftest_main --keep-global-symbol=sh_selftest_main $@
+	@$(call objcopy-applet,sh_selftest_main)
 ktests-aggregates += $(O)/user/ktests/sh-selftest.o
 
 $(O)/user/ktests/compress-test.o:  $(O)/user/ktests/obj/user/compress-test/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=compress_test_main --keep-global-symbol=compress_test_main $@
+	@$(call objcopy-applet,compress_test_main)
 ktests-aggregates += $(O)/user/ktests/compress-test.o
 ktests-libs += $(O)/user/libcompress.so
 
@@ -302,21 +307,21 @@ $(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bootmenu_selftest_main --keep-global-symbol=bootmenu_selftest_main $@
+	@$(call objcopy-applet,bootmenu_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bootmenu-selftest.o
 
 $(O)/user/ktests/confmgr-drop.o:  $(O)/user/ktests/obj/user/confmgr/tests/drop.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=confmgr_drop_main --keep-global-symbol=confmgr_drop_main $@
+	@$(call objcopy-applet,confmgr_drop_main)
 ktests-aggregates += $(O)/user/ktests/confmgr-drop.o
 
 $(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/log-viewer/model.c.o $(O)/user/ktests/obj/user/log-viewer/page.c.o $(O)/user/ktests/obj/user/log-viewer/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=log_viewer_selftest_main --keep-global-symbol=log_viewer_selftest_main $@
+	@$(call objcopy-applet,log_viewer_selftest_main)
 ktests-aggregates += $(O)/user/ktests/log-viewer-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
@@ -331,7 +336,7 @@ $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-sc
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_xml_selftest_main --keep-global-symbol=gui_xml_selftest_main $@
+	@$(call objcopy-applet,gui_xml_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-xml-selftest.o
 ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -339,7 +344,7 @@ $(O)/user/ktests/bluetoothd-secret-selftest.o:  $(O)/user/ktests/obj/user/blueto
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bluetoothd_secret_selftest_main --keep-global-symbol=bluetoothd_secret_selftest_main $@
+	@$(call objcopy-applet,bluetoothd_secret_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bluetoothd-secret-selftest.o
 ktests-libs += $(O)/user/libconf.so
 
@@ -347,7 +352,7 @@ $(O)/user/ktests/gui-accessibility-selftest.o:  $(O)/user/ktests/obj/user/gui/te
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_accessibility_selftest_main --keep-global-symbol=gui_accessibility_selftest_main $@
+	@$(call objcopy-applet,gui_accessibility_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-accessibility-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -355,7 +360,7 @@ $(O)/user/ktests/gui-simd-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/simd-
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_simd_selftest_main --keep-global-symbol=gui_simd_selftest_main $@
+	@$(call objcopy-applet,gui_simd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-simd-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -363,7 +368,7 @@ $(O)/user/ktests/gui-terminal-protocol-selftest.o:  $(O)/user/ktests/obj/user/gu
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_terminal_protocol_selftest_main --keep-global-symbol=gui_terminal_protocol_selftest_main $@
+	@$(call objcopy-applet,gui_terminal_protocol_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-terminal-protocol-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -371,21 +376,21 @@ $(O)/user/ktests/tcp-mass-stress.o:  $(O)/user/ktests/obj/user/tcp-mass-stress/m
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=tcp_mass_stress_main --keep-global-symbol=tcp_mass_stress_main $@
+	@$(call objcopy-applet,tcp_mass_stress_main)
 ktests-aggregates += $(O)/user/ktests/tcp-mass-stress.o
 
 $(O)/user/ktests/wifi-test.o:  $(O)/user/ktests/obj/user/wifi-test/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=wifi_test_main --keep-global-symbol=wifi_test_main $@
+	@$(call objcopy-applet,wifi_test_main)
 ktests-aggregates += $(O)/user/ktests/wifi-test.o
 
 $(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/settings/model.c.o $(O)/user/ktests/obj/user/settings/storage.c.o $(O)/user/ktests/obj/user/settings/backend-posix.c.o $(O)/user/ktests/obj/user/settings/preferences.c.o $(O)/user/ktests/obj/user/settings/menu.c.o $(O)/user/ktests/obj/user/settings/live-information.c.o $(O)/user/ktests/obj/user/settings/datetime.c.o $(O)/user/ktests/obj/user/settings/services.c.o $(O)/user/ktests/obj/user/settings/bluetooth.c.o $(O)/user/ktests/obj/user/settings/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=settings_selftest_main --keep-global-symbol=settings_selftest_main $@
+	@$(call objcopy-applet,settings_selftest_main)
 ktests-aggregates += $(O)/user/ktests/settings-selftest.o
 ktests-libs += $(O)/user/libconf.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -393,7 +398,7 @@ $(O)/user/ktests/screen-test.o:  $(O)/user/ktests/obj/user/screen-test/main.c.o 
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=screen_test_main --keep-global-symbol=screen_test_main $@
+	@$(call objcopy-applet,screen_test_main)
 ktests-aggregates += $(O)/user/ktests/screen-test.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -401,7 +406,7 @@ $(O)/user/ktests/desktop-shell-production-accessibility-selftest.o:  $(O)/user/k
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_production_accessibility_selftest_main --keep-global-symbol=desktop_shell_production_accessibility_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_production_accessibility_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-production-accessibility-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -409,14 +414,14 @@ $(O)/user/ktests/crypto-test.o:  $(O)/user/ktests/obj/user/crypto-test/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=crypto_test_main --keep-global-symbol=crypto_test_main $@
+	@$(call objcopy-applet,crypto_test_main)
 ktests-aggregates += $(O)/user/ktests/crypto-test.o
 
 $(O)/user/ktests/confmgr-selftest.o:  $(O)/user/ktests/obj/user/confmgr/tests/selftest.c.o $(O)/user/ktests/obj/user/confmgr/model.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=confmgr_selftest_main --keep-global-symbol=confmgr_selftest_main $@
+	@$(call objcopy-applet,confmgr_selftest_main)
 ktests-aggregates += $(O)/user/ktests/confmgr-selftest.o
 ktests-libs += $(O)/user/libconf.so $(O)/user/libcjson.so
 
@@ -424,7 +429,7 @@ $(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_gfx2d_selftest_main --keep-global-symbol=gui_gfx2d_selftest_main $@
+	@$(call objcopy-applet,gui_gfx2d_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -432,7 +437,7 @@ $(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=pkgd_selftest_main --keep-global-symbol=pkgd_selftest_main $@
+	@$(call objcopy-applet,pkgd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pkgd-selftest.o
 ktests-external-objs += $(O)/libs/mxml/mxml-attr.c.o $(O)/libs/mxml/mxml-entity.c.o $(O)/libs/mxml/mxml-file.c.o $(O)/libs/mxml/mxml-get.c.o $(O)/libs/mxml/mxml-index.c.o $(O)/libs/mxml/mxml-node.c.o $(O)/libs/mxml/mxml-private.c.o $(O)/libs/mxml/mxml-search.c.o $(O)/libs/mxml/mxml-set.c.o $(O)/libs/mxml/mxml-string.c.o
 ktests-libs += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(O)/libs/mxml/builtin.a
@@ -441,7 +446,7 @@ $(O)/user/ktests/gui-shell-prefs-selftest.o:  $(O)/user/ktests/obj/user/gui/test
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_shell_prefs_selftest_main --keep-global-symbol=gui_shell_prefs_selftest_main $@
+	@$(call objcopy-applet,gui_shell_prefs_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-shell-prefs-selftest.o
 ktests-libs += $(O)/user/libconf.so
 
@@ -449,7 +454,7 @@ $(O)/user/ktests/gui-css-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/css-se
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_css_selftest_main --keep-global-symbol=gui_css_selftest_main $@
+	@$(call objcopy-applet,gui_css_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-css-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -457,14 +462,14 @@ $(O)/user/ktests/ipcbus-stress.o:  $(O)/user/ktests/obj/user/ipcbus-stress/main.
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=ipcbus_stress_main --keep-global-symbol=ipcbus_stress_main $@
+	@$(call objcopy-applet,ipcbus_stress_main)
 ktests-aggregates += $(O)/user/ktests/ipcbus-stress.o
 
 $(O)/user/ktests/screen-test-selftest.o:  $(O)/user/ktests/obj/user/screen-test/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/screen-test/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=screen_test_selftest_main --keep-global-symbol=screen_test_selftest_main $@
+	@$(call objcopy-applet,screen_test_selftest_main)
 ktests-aggregates += $(O)/user/ktests/screen-test-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -472,7 +477,7 @@ $(O)/user/ktests/calculator-selftest.o:  $(O)/user/ktests/obj/user/calculator/te
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=calculator_selftest_main --keep-global-symbol=calculator_selftest_main $@
+	@$(call objcopy-applet,calculator_selftest_main)
 ktests-aggregates += $(O)/user/ktests/calculator-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -480,21 +485,21 @@ $(O)/user/ktests/libc-tz-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/tz-se
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=libc_tz_selftest_main --keep-global-symbol=libc_tz_selftest_main $@
+	@$(call objcopy-applet,libc_tz_selftest_main)
 ktests-aggregates += $(O)/user/ktests/libc-tz-selftest.o
 
 $(O)/user/ktests/bluetoothd-selftest.o:  $(O)/user/ktests/obj/user/bluetoothd/selftest.c.o $(O)/user/ktests/obj/user/bluetoothd/store.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=bluetoothd_selftest_main --keep-global-symbol=bluetoothd_selftest_main $@
+	@$(call objcopy-applet,bluetoothd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bluetoothd-selftest.o
 
 $(O)/user/ktests/fuse-hello.o:  $(O)/user/ktests/obj/user/libfuse/hello.c.o $(O)/user/ktests/obj/user/libfuse/hello-main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=fuse_hello_main --keep-global-symbol=fuse_hello_main $@
+	@$(call objcopy-applet,fuse_hello_main)
 ktests-aggregates += $(O)/user/ktests/fuse-hello.o
 ktests-libs += $(O)/user/libfuse3.so
 
@@ -502,7 +507,7 @@ $(O)/user/ktests/gfx2d-scene.o:  $(O)/user/ktests/obj/user/gfx2d-scene/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gfx2d_scene_main --keep-global-symbol=gfx2d_scene_main $@
+	@$(call objcopy-applet,gfx2d_scene_main)
 ktests-aggregates += $(O)/user/ktests/gfx2d-scene.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -510,7 +515,7 @@ $(O)/user/ktests/xml-demo.o:  $(O)/user/ktests/obj/user/xml-demo/main.c.o $(O)/u
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=xml_demo_main --keep-global-symbol=xml_demo_main $@
+	@$(call objcopy-applet,xml_demo_main)
 ktests-aggregates += $(O)/user/ktests/xml-demo.o
 ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -518,7 +523,7 @@ $(O)/user/ktests/portal-overlay-test.o:  $(O)/user/ktests/obj/user/portal/tests/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=portal_overlay_test_main --keep-global-symbol=portal_overlay_test_main $@
+	@$(call objcopy-applet,portal_overlay_test_main)
 ktests-aggregates += $(O)/user/ktests/portal-overlay-test.o
 ktests-libs += $(O)/user/libgui.so
 
@@ -526,7 +531,7 @@ $(O)/user/ktests/gui-window-client-selftest.o:  $(O)/user/ktests/obj/user/gui/te
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_window_client_selftest_main --keep-global-symbol=gui_window_client_selftest_main $@
+	@$(call objcopy-applet,gui_window_client_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-window-client-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -534,7 +539,7 @@ $(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selfte
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=confd_selftest_main --keep-global-symbol=confd_selftest_main $@
+	@$(call objcopy-applet,confd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/confd-selftest.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so
 
@@ -542,7 +547,7 @@ $(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/http
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=httpd_selftest_main --keep-global-symbol=httpd_selftest_main $@
+	@$(call objcopy-applet,httpd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/httpd-selftest.o
 ktests-libs += $(O)/user/libconf.so
 
@@ -550,7 +555,7 @@ $(O)/user/ktests/text-editor-selftest.o:  $(O)/user/ktests/obj/user/text-editor/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=text_editor_selftest_main --keep-global-symbol=text_editor_selftest_main $@
+	@$(call objcopy-applet,text_editor_selftest_main)
 ktests-aggregates += $(O)/user/ktests/text-editor-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -558,21 +563,21 @@ $(O)/user/ktests/dlopen-selftest.o:  $(O)/user/ktests/obj/user/ldso/tests/selfte
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=dlopen_selftest_main --keep-global-symbol=dlopen_selftest_main $@
+	@$(call objcopy-applet,dlopen_selftest_main)
 ktests-aggregates += $(O)/user/ktests/dlopen-selftest.o
 
 $(O)/user/ktests/ipcbus-bench.o:  $(O)/user/ktests/obj/user/ipcbus-bench/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=ipcbus_bench_main --keep-global-symbol=ipcbus_bench_main $@
+	@$(call objcopy-applet,ipcbus_bench_main)
 ktests-aggregates += $(O)/user/ktests/ipcbus-bench.o
 
 $(O)/user/ktests/gui-image-animation-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/image-animation-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_image_animation_selftest_main --keep-global-symbol=gui_image_animation_selftest_main $@
+	@$(call objcopy-applet,gui_image_animation_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-image-animation-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -580,7 +585,7 @@ $(O)/user/ktests/xml-demo-selftest.o:  $(O)/user/ktests/obj/user/xml-demo/tests/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=xml_demo_selftest_main --keep-global-symbol=xml_demo_selftest_main $@
+	@$(call objcopy-applet,xml_demo_selftest_main)
 ktests-aggregates += $(O)/user/ktests/xml-demo-selftest.o
 ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -588,7 +593,7 @@ $(O)/user/ktests/assistive-selftest.o:  $(O)/user/ktests/obj/user/assistive/test
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=assistive_selftest_main --keep-global-symbol=assistive_selftest_main $@
+	@$(call objcopy-applet,assistive_selftest_main)
 ktests-aggregates += $(O)/user/ktests/assistive-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -596,14 +601,14 @@ $(O)/user/ktests/desktop-shell-notification-selftest.o:  $(O)/user/ktests/obj/us
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_notification_selftest_main --keep-global-symbol=desktop_shell_notification_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_notification_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-notification-selftest.o
 
 $(O)/user/ktests/app-launcher-selftest.o:  $(O)/user/ktests/obj/user/app-launcher/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=app_launcher_selftest_main --keep-global-symbol=app_launcher_selftest_main $@
+	@$(call objcopy-applet,app_launcher_selftest_main)
 ktests-aggregates += $(O)/user/ktests/app-launcher-selftest.o
 ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so $(O)/user/libmime.so
 
@@ -611,7 +616,7 @@ $(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=boot_config_selftest_main --keep-global-symbol=boot_config_selftest_main $@
+	@$(call objcopy-applet,boot_config_selftest_main)
 ktests-aggregates += $(O)/user/ktests/boot-config-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
@@ -619,7 +624,7 @@ $(O)/user/ktests/fuse-passthrough.o:  $(O)/user/ktests/obj/user/libfuse/passthro
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=fuse_passthrough_main --keep-global-symbol=fuse_passthrough_main $@
+	@$(call objcopy-applet,fuse_passthrough_main)
 ktests-aggregates += $(O)/user/ktests/fuse-passthrough.o
 ktests-libs += $(O)/user/libfuse3.so
 
@@ -627,14 +632,14 @@ $(O)/user/ktests/gui-activity-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/a
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=gui_activity_selftest_main --keep-global-symbol=gui_activity_selftest_main $@
+	@$(call objcopy-applet,gui_activity_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-activity-selftest.o
 
 $(O)/user/ktests/window-manager-selftest.o:  $(O)/user/ktests/obj/user/window-manager/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/window-manager/manager.c.o $(O)/user/ktests/obj/user/window-manager/frame-state.c.o $(O)/user/ktests/obj/user/window-manager/border-input.c.o $(O)/user/ktests/obj/user/window-manager/resize-preview.c.o $(O)/user/ktests/obj/user/window-manager/snapshot.c.o $(O)/user/ktests/obj/user/window-manager/icon-pool.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=window_manager_selftest_main --keep-global-symbol=window_manager_selftest_main $@
+	@$(call objcopy-applet,window_manager_selftest_main)
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -643,7 +648,7 @@ $(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/kt
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=ktest_main --keep-global-symbol=ktest_main $@
+	@$(call objcopy-applet,ktest_main)
 ktests-aggregates += $(O)/user/ktests/ktest.o
 ktests-libs += $(O)/user/libfuse3.so
 
@@ -651,7 +656,7 @@ $(O)/user/ktests/imaged-selftest.o:  $(O)/user/ktests/obj/user/imaged/tests/self
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=imaged_selftest_main --keep-global-symbol=imaged_selftest_main $@
+	@$(call objcopy-applet,imaged_selftest_main)
 ktests-aggregates += $(O)/user/ktests/imaged-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -659,14 +664,14 @@ $(O)/user/ktests/desktop-shell-task-preview-selftest.o:  $(O)/user/ktests/obj/us
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_task_preview_selftest_main --keep-global-symbol=desktop_shell_task_preview_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_task_preview_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-task-preview-selftest.o
 
 $(O)/user/ktests/touch-test-selftest.o:  $(O)/user/ktests/obj/user/touch-test/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/touch-test/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=touch_test_selftest_main --keep-global-symbol=touch_test_selftest_main $@
+	@$(call objcopy-applet,touch_test_selftest_main)
 ktests-aggregates += $(O)/user/ktests/touch-test-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
@@ -674,7 +679,7 @@ $(O)/user/ktests/desktop-shell-selftest.o:  $(O)/user/ktests/obj/user/desktop-sh
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=desktop_shell_selftest_main --keep-global-symbol=desktop_shell_selftest_main $@
+	@$(call objcopy-applet,desktop_shell_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-selftest.o
 ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libmime.so
 
@@ -682,7 +687,7 @@ $(O)/user/ktests/kexec-test.o:  $(O)/user/ktests/obj/user/kexec-test/main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=kexec_test_main --keep-global-symbol=kexec_test_main $@
+	@$(call objcopy-applet,kexec_test_main)
 ktests-aggregates += $(O)/user/ktests/kexec-test.o
 ktests-libs += $(O)/libs/libfdt/builtin.a
 
@@ -690,7 +695,4 @@ ifeq ($(ARCH),x86_64)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/x86-context.c.o
 endif
 
-ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
-$(ktests-aggregates): OBJCOPY += --globalize-symbol=main
-endif
 $(ktests-aggregates): $(TOPDIR)/user/ktest/tests.mk
