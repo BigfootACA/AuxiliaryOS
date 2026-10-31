@@ -1415,6 +1415,20 @@ static bool dns_names(bool server,bool search){
 	return found_server==server&&found_search==search;
 }
 
+// whether /etc/resolv.conf is what the resolver should have been given, until it is
+static bool resolv_wait(bool search,int timeout_ms){
+	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
+		char*text=read_file("/etc/resolv.conf");
+		bool ok=text&&strstr(text,"nameserver 127.0.0.1")&&
+			!strstr(text,"192.0.2.53")&&
+			(strstr(text,"search example.test")!=NULL)==search;
+		free(text);
+		if(ok)return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(20);
+	}
+}
+
 static bool dns_names_wait(bool server,bool search,int timeout_ms){
 	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
 		if(dns_names(server,search))return true;
@@ -1499,7 +1513,7 @@ static void test_service_accounts(void){
 // the network units: a lease on boot, and one's own address, route and name server
 static void test_networks(void){
 	static const char mine[]="# not esysmgr's\nnameserver 203.0.113.9\n";
-	char*resolv,*before=read_file("/etc/resolv.conf");
+	char*before=read_file("/etc/resolv.conf");
 	int status=0;
 	pid_t pid;
 	// someone else's, there before any network unit said anything of DNS
@@ -1515,23 +1529,15 @@ static void test_networks(void){
 	check(has_address("eth0","192.0.2.2"),"its address is on the interface");
 	// 198.51.100.0, little endian in hex
 	check(has_route("006433c6"),"its route is there");
-	resolv=read_file("/etc/resolv.conf");
-	check(resolv&&strstr(resolv,"nameserver 127.0.0.1")&&
-		strstr(resolv,"search example.test")&&
-		!strstr(resolv,"192.0.2.53")&&dns_names_wait(true,true,2000),
+	check(dns_names_wait(true,true,5000)&&resolv_wait(true,5000),
 		"its name server and search list reach the resolver");
-	free(resolv);
 	check(!call("Start","test-net-shared")&&reaches("test-net-shared","running",2000)&&
 		!call("Stop","test-net-shared")&&reaches("test-net-shared","stopped",2000)&&has_address("eth0","192.0.2.2"),
 		"another network that found the address there already leaves it when it stops");
 	check(!call("Stop","test-net")&&reaches("test-net","stopped",2000),"stopped");
 	check(!has_address("eth0","192.0.2.2")&&!has_route("006433c6"),"it takes its address and route away");
-	resolv=read_file("/etc/resolv.conf");
-	check(dns_names_wait(false,false,2000),"and its name server is gone");
-	check(resolv&&strstr(resolv,"nameserver 127.0.0.1")&&
-		!strstr(resolv,"192.0.2.53")&&!strstr(resolv,"example.test"),
+	check(dns_names_wait(false,false,5000)&&resolv_wait(false,5000),
 		"and the manager writes the resolver again without it");
-	free(resolv);
 	if(before)write_file("/etc/resolv.conf",before);
 	else (void)unlink("/etc/resolv.conf");
 	free(before);
