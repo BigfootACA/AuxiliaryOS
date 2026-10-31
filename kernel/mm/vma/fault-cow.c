@@ -5,6 +5,8 @@
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
+#define FILE_FAULT_READ_ATTEMPTS 3
+
 typedef struct file_fault_read{
 	file*backing;
 	uintn_t start;
@@ -45,10 +47,14 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		if(!r)return 0;
 		if(r!=ENOTSUP&&r!=ENOSYS)return r;
 	}
-	if(read&&read->prepared){
+	if(read&&read->prepared&&!swapped){
 		p=read->page;
 		dst=page_to_virt(p);
 	}else{
+		if(read&&read->prepared){
+			free_page(read->page);
+			read->page=NULL;
+		}
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
@@ -60,6 +66,14 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 			}
 		}else memzero(dst,PAGE_SIZE);
 	}
+	/*
+	 * File/anon pages are filled through the D-cache. Before user mode can
+	 * fetch instructions from an executable mapping, clean to PoU and drop
+	 * any stale I-cache lines for this physical page (common under KVM).
+	 * That has to be done before the mapping is published: another thread
+	 * of the process finds it there without faulting, and would fetch
+	 * whatever the I-cache still held.
+	 */
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(p),PAGE_SIZE,
@@ -95,12 +109,29 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 }
 
 static int file_fault_read_do(file_fault_read*read){
+	int r;
+	size_t got=0;
 	if(unlikely(!read||!read->backing||!read->page))return EINVAL;
-	int r=mutex_lock(&read->backing->pos_lock);
-	if(unlikely(r))return r;
-	r=file_read_at(read->backing,(off_t)read->offset,
-		page_to_virt(read->page),PAGE_SIZE,&read->got);
-	mutex_unlock(&read->backing->pos_lock);
+	/*
+	* file_pread reports a short read as EIO, and the last page of
+	* a file legitimately is short, so fall back to a plain read
+	* for that case. Both leave the handle's position alone: the
+	* region shares its backing handle with whatever descriptor
+	* the process mapped it through, and dragging that position
+	* around on every fault would be visible to the program.
+	*/
+	if(file_pread(read->backing,(off_t)read->offset,
+		page_to_virt(read->page),PAGE_SIZE)==0){
+		read->got=PAGE_SIZE;
+		return 0;
+	}
+	off_t saved=0;
+	if(file_get_pos(read->backing,&saved)!=0)saved=0;
+	if(file_set_pos(read->backing,(off_t)read->offset)==0)
+		r=file_read(read->backing,page_to_virt(read->page),PAGE_SIZE,&got);
+	else r=EIO;
+	file_set_pos(read->backing,saved);
+	read->got=got;
 	return r;
 }
 
@@ -394,19 +425,21 @@ bool mm_user_fault(fault_info*fi){
 	mm_struct*mm;
 	vm_area*a;
 	file_fault_read read={0};
+	unsigned attempts=0;
 	int r=EFAULT;
 	bool handled=false;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
-	for(;;){
+	while(attempts++<FILE_FAULT_READ_ATTEMPTS){
 		spinlock_lock(&mm->lock);
 		if(!(a=find_area_locked(mm,fi->addr)))goto out;
 		// a write to a region that is not writable is a real access violation
 		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
 		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
 		if(fi->kind==FAULT_TRANSLATION&&a->backing&&
-			!has_bit(a->flags,VM_SHARED)&&!read.prepared){
+			!has_bit(a->flags,VM_SHARED)&&!mm_swap_contains(mm,fi->addr)&&
+			!read.prepared){
 			if(file_fault_read_prepare(a->backing,a,fi->addr,&read)){
 				r=ENOMEM;
 				handled=true;
@@ -414,6 +447,12 @@ bool mm_user_fault(fault_info*fi){
 			}
 			spinlock_unlock(&mm->lock);
 			if((r=file_fault_read_do(&read)))goto read_done;
+			continue;
+		}
+		if(read.prepared&&!file_fault_read_match(&read,a,fi->addr)){
+			file_fault_read_put(&read);
+			spinlock_unlock(&mm->lock);
+			r=0;
 			continue;
 		}
 		switch(fi->kind){
@@ -434,8 +473,9 @@ bool mm_user_fault(fault_info*fi){
 				break;
 			default:break;
 		}
-		break;
+		goto out;
 	}
+	r=EFAULT;
 out:
 	spinlock_unlock(&mm->lock);
 read_done:
