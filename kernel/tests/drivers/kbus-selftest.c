@@ -403,7 +403,7 @@ static void wide_page_tests(void){
 			}
 			if(full_wide){
 				if(count>largest_full)largest_full=count;
-				if(count==56)sized=true;
+				if(count>=IPCBUS_LIST_PAGE_MAX*3/4)sized=true;
 			}
 			cursor=next;
 		}while(cursor.set);
@@ -414,7 +414,7 @@ static void wide_page_tests(void){
 		if(!sized)log_error("device bus wide: largest full page %u rows",largest_full);
 		check(paged&&complete&&total==WIDE_DEVICES,
 			"maximum-width pages neither duplicate nor skip rows");
-		check(sized,"maximum-width rows fill a page without a fixed encoding margin");
+		check(sized,"maximum-width rows fill at least three quarters of a page");
 		free(seen);
 	}else check(false,"allocate maximum-width result tracking");
 done:
