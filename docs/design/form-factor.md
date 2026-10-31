@@ -40,6 +40,9 @@ This design refines the earlier apphost specification in these places:
   payload and desktopd metadata have separate visibility; pkgd reads neither.
 * Per-instance endpoint ownership needs bus-bound delegation, beyond existing
   UID-prefix policy, before an untrusted sibling can publish private members.
+* Non-service processes, including trusted image-built apps, cannot address
+  `/kernel/*` by name. desktopd grants recipient-bound window-client handles;
+  the client never learns a kernel path or obtains service status.
 * The manifest declares only support for multiple instances. System policy
   determines the simultaneous-task limit, including limits by memory class.
 * Implement Car, Kiosk, E-ink and multi-session as lowest-priority slices.
@@ -80,6 +83,7 @@ flowchart TB
     PKG["pkgd: manifest authority, instances, permissions, broadcasts"]
     DESK["desktopd: session coordinator, tasks, per-display shell policy"]
     HOST["apphost or native app: activities, model, XML/CSS, UI loop"]
+    HANDLE["recipient-bound window-client handle: allowed members only"]
     WM["desktopd WM: scenes, focus, composition, per-output workers"]
     ES["esysmgr: service activation and lease lifetime"]
     PORTAL["portal: consent UI and task URI grants"]
@@ -88,7 +92,9 @@ flowchart TB
     PKG <-->|"supervised host protocol"| HOST
     DESK <-->|"managed activity transitions"| PKG
     DESK <-->|"configuration and scene transactions"| WM
-    HOST <-->|"window buffers and events"| K
+    WM -->|"OpenClient grants handle"| HOST
+    HOST <-->|"handle operations; no kernel-name lookup"| HANDLE
+    HANDLE <-->|"bounded window buffers and targeted events"| K
     WM <-->|"composition and present"| K
     PKG <-->|"permission and document requests"| PORTAL
     PKG <-->|"service leases"| ES
@@ -105,8 +111,11 @@ for `pkgd_exec_t`. am/pm remain pkgd applets. One instance initially owns one
 task and its activity
 contexts; a second simultaneous app window is another task/instance, subject
 to system instance limits and manifest capability. Back-stack contexts can be
-unloaded independently. F06a runs only trusted image-built apps and is explicitly
-not a sandbox; F06b gates all third-party installation and isolated launch.
+unloaded independently. The F06a series runs only trusted image-built apps and
+is explicitly not a sandbox; F06b gates third-party installation and isolated
+launch. Both execute as App-role processes, never system services: kernel-domain
+gate enforcement applies before DAC/MAC even with a shared UID or permissive
+MAC. Neither trust nor a handle permits kernel-name access.
 
 desktopd's registry applet owns `/system/applications`, a catalog derived from
 pkgd's normalized manifests and desktop-entry metadata, and resolves intents.
@@ -172,8 +181,10 @@ Physical-device mappings are maintained only in the local round record.
 | synthetic square/round Watch and E-ink displays | Watch or E-ink | first implementation target is QEMU with fake capabilities and update timing |
 | Car, Kiosk and multiple sessions | configured type/session policy | implement at lowest priority; validate manifest restrictions/recovery and cross-session isolation |
 
-Sensors, dock associations, CEC and display capabilities come from generic
-driver ipcbus objects. Both mainline and downstream DT discovery must feed the
+Sensors, dock associations, CEC and display capabilities reach desktopd through
+owning system services' generic `/system` provider APIs. Those services alone
+consume kernel driver objects by name; apps see projections or granted handles.
+Both mainline and downstream DT discovery must feed the
 same capability model, without rewriting either DT. No DT is changed here.
 Every mapping above, including physical dock/DP/posture behavior, is **未验证**.
 
@@ -254,6 +265,9 @@ INTEGER is signed int64; IDs/revisions are positive within that range, never
 reused within an owner epoch. Rectangles have nonnegative sizes, signed origins;
 times are monotonic INTEGER nanoseconds unless explicitly marked wall time.
 Object paths below are names, not filesystem paths.
+`HANDLE` denotes an FD value carrying an ipcbus capability, not a new wire
+type, string identifier or a raw bus-connection descriptor exposed to scripts.
+The apphost/native window runtime consumes it; scripts retain scoped resources.
 
 All properties are read-only to clients. Methods perform actions and return
 status 0 or negative errno with a typed result. Property watch is the sole
@@ -309,8 +323,9 @@ Access roles in the following tables:
   UID/MCS), and the bound live instance for actions using retained process/bus
   identity and generation. We do not promise read isolation between sibling
   instances of one app; private commands and input still bind the exact bus.
-* S: bound system controller (desktopd, pkgd, portal or esysmgr), with explicit
-  member authority, not every arbitrary uid-0 caller.
+* S: esysmgr-designated system-service role (desktopd, pkgd, portal or esysmgr),
+  bound to its declared unit/domain and explicit member authority; not a
+  trusted App, an arbitrary daemon executable or any uid-0 caller.
 
 Reserve service prefixes with kernel ipcbus policy before app launch. The
 service owns published state and grants read/method ACLs to U/A/S as listed;
@@ -327,6 +342,10 @@ Extend `ipcbus_name_policy` with delegating and target connection/owner epoch,
 exact prefix/member scope and revoke-on-disconnect checks in name-create.
 S3.10's sender-credential token authorizes private calls. Implement these hooks
 once in the security series; trusted-only F06a must not claim this isolation.
+Only designated system services publish under `/system` and `/desktop`;
+userspace never creates names under `/kernel`, even with a service role.
+App-owned host callbacks therefore live under the delegated `/apps/<package>`
+prefix. Delegating App callbacks cannot make an app a system service.
 
 ### 5.2 Session, display and task objects owned by desktopd
 
@@ -344,6 +363,7 @@ multi-session slice allocates isolated trees with the same contract.
 | D `Home`, `ShowRecents`, `QuickSwitch` | `{seat}` -> `{accepted,revision}` | trusted shell/WM U/S; not arbitrary app focus injection |
 | D `Back`, `ActivateTask`, `CloseTask` | `{task}` -> `{accepted,revision}` | U/A own task; Back requires focus |
 | D `Events` | non-state removal/ANR events; fixed controller view | U/S only |
+| `/desktop/wm/N` `OpenClient` | `{activity,configurationRevision}` -> `{client:HANDLE}` | registered A only for its allocated window; desktopd verifies caller bus/UID/task and grants enumerated members |
 | D `/displays/<id>` `Configuration` | MAP `{epoch,revision,kernelPath,attachGeneration,connected,enabled,desktopType,selectionSource,boundsPx,density,safeArea,posture,capabilities,seat,locked}` | U/S only |
 | display `SetDesktopType` | `{type,automatic,request,expectedRevision}` -> `{operation}` | U subject to administrative policy |
 | display `SetRotationLock`, `SetOneHanded` | `{enabled}` -> `{accepted,revision}`; one-handed also `{side}` | U; policy toggle dispatch only |
@@ -353,8 +373,8 @@ multi-session slice allocates isolated trees with the same contract.
 | task `Save` | `{request}` -> `{operation}` | S; state content stays private |
 | task `Events` | removed/ANR only; portal subscribes with S authority | U/S only |
 | task `/grant-context` `Identity` | fixed `{user,package,task,live,revision}` with no checkpoint payload | portal/desktopd S only; removal also gives HANGUP |
-| D `/apps/i<ID>` `Context` | bounded `{epoch,revision,task,display,seat,displayCapabilities}` projection with no foreign tasks or kernel paths | bound A/S; identical value for all permitted readers |
-| D `/apps/i<ID>` `Events` | that instance's removed/ANR events only | bound A/S only; separate publisher from D Events |
+| D `/instances/i<ID>` `Context` | bounded `{epoch,revision,task,display,seat,displayCapabilities}` projection with no foreign tasks or kernel paths | bound A/S; identical value for all permitted readers |
+| D `/instances/i<ID>` `Events` | that instance's removed/ANR events only | bound A/S only; distinct from exported `/apps/<package>` services |
 | D `/activities/<id>` `Configuration` | last committed immutable MAP from section 4 | bound A and desktopd/WM S only; U gets task summary instead |
 | activity `Lifecycle` | MAP `{state,visible,focusedSeats,drawAllowed,transition,savedRevision}`; focusedSeats maximum 8 | owning A and desktopd only; no WM/pkgd checkpoint metadata read |
 | activity `RenderPolicy` | fixed `{drawAllowed,configurationRevision,clockGeneration,locked}` without savedRevision | WM/desktopd only; minimum policy projection for rendering |
@@ -364,15 +384,15 @@ multi-session slice allocates isolated trees with the same contract.
 | window `SetGestureExclusion` | `{configurationRevision,rects}` -> `{effectiveRects}` | bound A own window; WM validates bounds and system edge budgets |
 | window `Navigation` | `{mode,immersive,handleVisible,backHandler}` | bound A/WM; cached by input thread; SetNavigation requests immersive/handler changes subject to policy |
 | window `CompleteBack` | `{gesture,consumed}` -> `{accepted}` | bound focused A; valid only for its outstanding commit token |
-| kernel/WM window `GamepadMapping` | `{revision,controller,profile}` | bound A/WM; per-controller map/capability pages are authenticated methods |
-| window `GetGamepadCapabilities` | `{controller,cursor}` -> paged axis/button capabilities | focused A/WM for its assigned controllers only; no global device enumeration |
+| window-client handle `GamepadMapping` | `{revision,controller,profile}` | bound A via handle only; WM has its own service access |
+| window-client handle `GetGamepadCapabilities` | `{controller,cursor}` -> paged axis/button capabilities | focused A via handle for assigned controllers only; no global device enumeration |
 
 For each display capability map, publish supported inputs, display shape,
 rotation, independent/mirrored role, resize/move support, refresh range,
 partial-update support and availability of posture/CEC/dock signals. A request
-never creates an unreported hardware capability. Kernel/WM window
-`RequestFrame{client,cookie,configurationRevision}` queues one demand request;
-frame opportunities use the existing per-window targeted Events channel with
+never creates an unreported hardware capability. The window-client handle's
+`RequestFrame{cookie,configurationRevision}` member queues one demand request;
+handle Events subscription receives existing per-window targeted events with
 input. There is no desktopd per-frame method, property write or event.
 WM cancels opportunities when drawAllowed is false. A lost opportunity is
 replaced by the next request; missed frame timestamps are not replayed.
@@ -380,8 +400,32 @@ replaced by the next request; missed frame timestamps are not replayed.
 Existing `/desktop/wm/N` remains the per-output scene/presentation control
 surface, including Screenshot. Update all in-tree WM clients together where
 authorization or arguments change; do not add an old-protocol dispatcher.
-Kernel `/kernel/window/N` remains the window resource authority. New activity
-objects reference those resources rather than mirror raw SHM in properties.
+Kernel `/kernel/window/N` remains the resource authority visible by name only
+to the owning system service. An app opens via `/desktop/wm/N OpenClient`,
+then addresses the returned FD handle (path NULL plus member name) for call,
+get/set and subscribe. It cannot name the backing kernel object, obtain its
+path, enumerate siblings or derive another window from the handle.
+
+KDA K3.3/K5.3 define the shared mechanism: OpenClient requests kernel OpenFor
+for the authenticated recipient bus; the returned handle binds that bus and
+UID, defaults to NO_TRANSFER/CLOEXEC, and cannot delegate more authority than
+the service possesses. Window clients retain bus/mm/surface-generation checks.
+Allowed members are own-window Open/Close/Info/Create/Buffer/Destroy/Move/
+Resize/SetBorder/SetVisible/SetOpacity/Restack/Damage/Present/SetTitle/Caps,
+permission-scoped Clipboard and own Desktop operations, RequestFrame,
+GamepadMapping/GetGamepadCapabilities, targeted Events and authorized own-tree
+AccessibilitySet. Manager*, BootLogo, global Outputs, raw display Present,
+capture and accessibility inspection are excluded. Window Present submits
+only the app's own content to composition, never raw output scanout.
+
+Handle operations bypass kernel-name lookup/gate and object DAC because the
+handle is the bounded authority; they still undergo the ipcbus_handle MAC
+class and recipient/member/generation validation. Permission revocation,
+issuer/client death or object removal revokes the handle; later operations
+return ENODEV. Outstanding buffers/fences retain their safe completion or
+cancellation rules; revocation never implies DMA has stopped. Direct App
+kernel-name calls always fail EACCES before prepare, including nonexistent
+names. No developer switch or F06a trust exception grants App access.
 
 ### 5.3 Manifest, process, private host and service objects
 
@@ -390,8 +434,9 @@ objects reference those resources rather than mirror raw SHM in properties.
 | `/system/applications`, desktopd registry | `Catalog:{epoch,revision,count}` only | paged `List` for U; paged `ResolveIntent{intent,cursor}` returns caller-authorized candidates/default for U/A; watch Catalog, no duplicate Events |
 | `/system/applications/<package>`, registry | fixed public `Entry` with resolved name, icon and public launcher metadata; each at most 48KiB | U/A read; private/unexported component enumeration is a permission-checked method, never a caller-filtered property |
 | `/system/pkgd`, pkgd | `FrameworkVersion:INTEGER`, `InstancePolicy:{revision,perAppLimit,systemTaskLimit,memoryClass}`, package/grant summaries with pages | private S-only `LaunchResolved{component,generation,task,transition,request}`; private `HostHello`, `HostReport` for expected child; no U/A launch or placement API |
+| `/system/pkgd/packages`, pkgd | `Summary:{epoch,revision,count}` | S-only paged `List` and `PackageEvents` channel: `{epoch,revision,kind,package,generation}` for committed `package-removed` only; portal authenticates pkgd and re-queries state on LOST/HANGUP |
 | `/system/apps/instances/i<ID>`, pkgd | `Identity:{package,packageGeneration,instance,uid,mode}`, `Process:{state,importance,exitCode,lastError,grantRevision}`; fixed A/desktopd S view | paged `ListActivities` and S-only `ApplyTransition{transition,activities,configuration,deadlineNs}`; activity batch maximum 32; non-state Exit/ANR events to A/S only |
-| `/system/pkgd/hosts/i<ID>`, apphost/native runtime | no public writable state | private `ApplyLifecycle`, `Configure`, `SaveState`, `DeliverIntent`, `Revoke`, `Close`, existing `DeliverBroadcast`; expected bound pkgd controller only |
+| `/apps/<package>/instances/i<ID>/host`, apphost/native runtime | no public writable state | delegated private `ApplyLifecycle`, `Configure`, `SaveState`, `DeliverIntent`, `Revoke`, `Close`, existing `DeliverBroadcast`; expected bound pkgd controller only; distinct from exported services |
 | `/system/esysmgr/app-services/<unit>/leases/<id>`, esysmgr | `Snapshot:{state,instance,unit,deadlineNs}` | root service `Acquire{service,instance,request}` -> `{lease}` via pkgd S; lease `Release{}` for owner; watch Snapshot |
 | `/apps/<package>/services/<service>`, bound app service | service-declared fixed properties and authorized event channels | package prefix reserved by pkgd, each service child delegated to its selected instance bus; manifest export/permission plus DAC/MAC gate callers |
 | `/system/portal`, portal | no shared request or URI payload property | Request/FileChooser/RequestPermission and GrantUri/OpenUri/RevokeUri methods below; ListRequests is an authenticated U/S method, not filtered property |
@@ -839,6 +884,10 @@ StartActivity, never shell interpolation or an arbitrary manifest command.
 F06a is supervised execution of trusted, immutable system-image apps only,
 using a shared trusted app UID if necessary. It provides Hello/Report,
 containment and lifecycle transport and explicitly provides no sandbox claim.
+It still obeys the kernel-domain gate and uses only service-granted handles
+for window resources. It does not claim cross-app confd payload isolation with
+a shared UID: F09's trusted-stage tests cover durability and distinct service
+identities only. Cross-app denial, UID reuse and MCS tests belong to F06b.
 Until F06b's gates pass, pkgd rejects third-party bundle installation and
 launch; neither a test flag nor a bundle signature field bypasses this gate.
 
@@ -868,16 +917,20 @@ concrete domains and least-privilege bus objects:
 | --- | --- | --- |
 | desktopd_t | its session/task prefixes, private pkgd launch/transition calls, its confd task records and app metadata objects | read app checkpoint payload, raw scanout/device administration, arbitrary app UID impersonation |
 | wm_t (separate process even if same multicall ELF) | its `/desktop/wm/N` prefix, kernel manager input/scene/display-present methods | app private confd payload, package install/grant writes; capture APIs require the separate capture authority |
-| app_t with per-user/app MCS categories | delegated own window/surface methods, own targeted input, scoped IME, own confd payload and declared service bindings | global window enumeration/input subscription, manager claim, other-app surface/input, raw display present, Screenshot and accessibility inspection |
+| app_t with per-user/app MCS categories | recipient-bound window-client handle members, own targeted input, scoped IME, own confd payload and declared service bindings | all `/kernel/*` name access including F06a, global input/Outputs/Manager*/BootLogo/raw display Present, capture and accessibility inspection |
 | authorized capture/inspection service domains | portal-approved session/output/window scope with explicit member ACL and grant check | locked/protected surfaces, undelegated outputs, app-provided identity or stale grant |
 
-Split kernel window member ACLs by operation, not blanket access to
-`/kernel/window/N`: Open/own-client surface calls enforce registered bus and
-generation; manager claims and global input stay wm_t only. Surface queues are
-WM-owned under its prefix. IME per-window operations verify current focus and
-own client. MAC allows app_t only these window types; DAC/instance-token checks
-further narrow each client. Add policy neverallow for app_domain calling
-manager/display/capture/inspection member types. A portal-approved capture
+Apps use only the enumerated window-client handle from desktopd OpenClient,
+never kernel window names or a kernel method ACL assigned to an App UID.
+The always-on gate precedes name lookup/prepare/DAC/MAC; app_t has no kernel
+name allow rule to relax in permissive mode. Handle member checks, recipient
+binding/revocation and `ipcbus_handle` MAC narrow the high-frequency window
+path. Only wm_t uses kernel manager/global-input names; its own gate+DAC/MAC
+authorization bounds what it can mint. Surface queues stay WM-owned under its
+prefix and deliver dma-buf/sync-file FDs there. IME/window operations verify
+focus and own client; do not grant a global input subscription. Add policy
+neverallow for app_domain kernel-name access and for capture/inspection
+authority outside its bounded handle set. A portal-approved capture
 executes in the authorized service domain and cannot turn app_t into a global
 inspector. App/domain has no entrypoint permission for pkgd_exec_t; only
 apphost_exec_t or an explicitly approved native executable is usable.
@@ -895,6 +948,8 @@ Manifest permissions are requests. pkgd computes effective grants from user,
 package generation, policy and portal approval; privileged service methods
 still validate callers. `permissions.bus` names exact binding/path/member
 allowlists as in the apphost specification, not wildcard root authority.
+Reject manifest/permission-table bindings to `/kernel` names at validation
+(KDA K3.10); a runtime handle grant is not such a name binding.
 Scripts receive scoped service/document/widget resources, never a raw bus FD
 or a root proxy. All engine instruction/deadline/heap limits remain mandatory.
 
@@ -928,7 +983,8 @@ to that task before opening. Instance-scoped "only this time" runtime
 permissions are different and do expire on instance death.
 `RevokeUri{uri}` -> `{revoked}` is idempotent for its owner/controller.
 portal watches desktopd task grant-context metadata/removal and pkgd protected
-instance lifetime/package-removal events, and queries current identity at open.
+instance lifetime events plus `/system/pkgd/packages` PackageEvents
+(`kind:package-removed`), and queries current identity at open.
 It resynchronizes on LOST/HANGUP; no valid task/package evidence means deny
 new opens pending recovery, not silently grant. Task grant-context has its
 own fixed metadata-only object/ACL, never access to the app's saved payload.
@@ -989,7 +1045,8 @@ design and must be reviewed with its owner before F06b/F18 claim completion:
   payload and desktopd-only additional metadata read; pkgd cannot read either.
   No app state directory or pkgd checkpoint store is an alternate path.
 * S5.11/S4.7: desktopd_t, wm_t, app_t window/IME permissions and capture/
-  inspection neverallow; distinct apphost_exec_t and per-runtime seccomp.
+  inspection neverallow; KDA K3.3/K5.3 window-client handles replace all
+  App kernel-name access; distinct apphost_exec_t and per-runtime seccomp.
 * S6.7/S6.8: pkgd alone writes permission grants; portal returns consent, has
   read-only grant access and owns the separate task URI-grant table.
 * S6.9/S6.10: credential-changing revocation restarts affected runtimes;
@@ -1012,7 +1069,8 @@ Async service/portal completion posts to the UI loop, never nests it. Keep
 initial bootlogo first-frame and display hand-off guarantees intact; app
 scheduling must not defer early kernel drawing or drop completion callbacks.
 
-Frame requests attach to the kernel window/WM surface. The per-output worker
+Apps issue frame requests via their window-client handle; its retained window
+identity supplies the target without a kernel path. The per-output worker
 uses the display-frame listener and sends a demand opportunity through the
 existing per-window targeted input/event channel. desktopd participates only
 when draw permission or clock source/rate changes; it does no per-frame calls,
@@ -1106,8 +1164,11 @@ that a scrollbar appears. Model data paging is independent of widget recycling.
 
 Keep semantic role, label, value, state, actions, logical collection position
 and focus relationships for every widget; focus navigation needs those even
-without an inspector. Export the existing kernel accessibility tree and
-recompute/export bounds only while an authorized inspector is subscribed.
+without an inspector. Apps publish only their own tree through the authorized
+AccessibilitySet member of their window-client handle; system inspection reads
+the existing kernel tree via the owning service. Recompute/publish bounds only
+while an authorized inspector is subscribed. The app never names a kernel
+object or receives global AccessibilityRead/Claim/Action inspection authority.
 No inspector means zero accessibility publications/bounds-export work.
 Inspector attach builds a consistent initial snapshot; detach cancels export
 work, not the semantic focus model.
@@ -1249,39 +1310,65 @@ diagnostics use the project's synchronous log path, never a new async log
 queue. Run assertions and fake-provider setup from ktest/selftest programs;
 no tests, assertions or synthetic devices are installed by an init hook.
 
-| ID / proposed subject | Dependency and bounded change | Focused acceptance |
-| --- | --- | --- |
-| F00 `tests: provide synthetic display and input capabilities` | F01; runtime ktest fixtures for display/regions, hinge/dock/CEC/driving, power, gamepad and multitouch; QEMU multi-output gate | enumerate two independent guest outputs or report model-only fallback; round Watch/E-ink, Linux gamepad axes/buttons, contact-slot/ID streams, no production/init-hook provider |
-| F01 `docs: specify desktop configuration contracts` | this document; agree owner/type/error schemas | cross-review lifecycle, privacy, migration and source assumptions |
-| F02 `ipcbus: bind runtime lifetime watches` | F01; existing HANGUP helper; conn-bound delegation belongs to SEC S2.6/S3.9 and gates F06b, not trusted F06a | registration/death/UP race, close without exit, exactly-once cleanup; coordinate same-UID preemption test with S3.9 |
-| F03 `pkgd: normalize manifests and supplied desktop names` | F01; convert built-in metadata, parse desktopEntry, fallback label, manifest Car/Kiosk declarations, FrameworkVersion and system instance policy | locale Name beats label, no-name fallback, invalid entry/recovery/Car support rejected, manifest count limit rejected, system cap enforced; no old reader |
-| F04 `desktopd: resolve managed activity intents` | F03; catalog derived from pkgd, default chooser, managed open/launcher | MIME/category/URI/explicit matrix, removed default, export denial, catalog generation race |
-| F05 `script: compose restricted host providers` | F02; prior apphost extraction prerequisite, UI/app/service/broadcast providers | detach one provider, stale handle, infinite script/heap budget, restrictions remain enabled |
-| F06a `pkgd: supervise trusted application instances` | F02/F03/F05; separate apphost binary, native helper, Hello/Report, containment and lifecycle; immutable image-built apps only, explicitly no sandbox | forged/stale reports, broker death ends children, no privileged apphost entrypoint, third-party install/launch denied |
-| F06b `pkgd: enable isolated third-party applications` | F06a; SEC S1.4, S3.9, S3.10, S6.1, S6.2, S6.4, S6.5; enforced cgroup controllers and section 9.1 domain policies | distinct UID/MCS, same-UID prefix theft denied, window/IME isolation, app-default/app-script seccomp and fail-closed setup, actual quotas, no app-state read by pkgd |
-| F07 `desktopd: publish per-window configuration` | F00/F06a; fixed visibility objects, bounded/paged snapshots, independent density | class boundaries, two independent outputs or explicit model-only evidence, no foreign task/config data, LOST resync, public committed versus private pending revision |
-| F08 `apphost: enforce activity visibility lifecycle` | F06a/F07; activity records versus runtime, saved state, WM draw gate | start/pause/stop/saved/restore, visible paused draw, hidden zero submissions, no dropped callbacks |
-| F09 `confd: commit app-private state with metadata` | F08; split into durable tree transaction/ACL task then runtime checkpoint integration | app dies before/after commit but before ack, confd restart, concurrent writer epoch, metadata/payload atomicity, desktopd metadata only, denied pkgd/other-app export/watch, revoked-permission restart |
-| F10 `desktopd: manage tasks and back navigation` | F04/F08/F09; stack, result token, IME/modal precedence | standard/singleTop/singleTask, root background, cross-package return, failed launch leaves stack intact |
-| F11 `desktopd: transact task display moves` | F07/F09/F10; coordinator, forced preemption and replacement output window | rollback, source park, move during fold/ANR, stale token rejection, desktopd/pkgd restart with saved tasks and no reattach; with F15, clock retarget |
-| F12 `gui: provide universal focus navigation` | no prerequisite; widget semantic model | operate sample by buttons/D-pad/keyboard/rotary/gamepad; modal/list/RTL focus; no dependence on managed tasks |
-| F13 `desktopd: select shell policies per display` | F07/F12; one module/resource set per type; policy tasks below | independent type selection without task migration; fixed role ACLs; no F11 dependency for basic shells |
-| F14 `desktopd: route posture dock and input changes` | F00/F07/F13; generic providers, debounce, overrides and IME; move integration when F11 lands | tabletop/fold, dock bounce, ANR parking, mixed rear/main/DP, CEC; forced display transition does not wait for app |
-| F15 `gui: schedule UI frames from display clocks` | F08 only; demand frames on existing output presentation path | static desktop plus N stopped tasks: desktopd/WM 0 wakeups/s; animation has zero per-frame desktopd work; dynamic rates, no early bootlogo regression |
-| F16 `gui: resolve adaptive resources and property bindings` | F05/F07/F09/F15; resolver, service.watch, XML binding | width/locale/theme/input fixtures, async denial/loss/revoke, rebuild drops old callbacks, focus/scroll preserved |
-| F17 `gui: recycle list rows through semantic identities` | F12/F16; widget pooling and demand-only accessibility export | 100k-item model, bounded widgets, row cancellation/stale action/focus, no inspector means 0 accessibility publications |
-| F18 `portal: broker runtime permissions and task URI grants` | F02/F06b/F10, SEC S6.7-S6.11 and section 9 amendments | pkgd-only grant writer, approval/revoke/upgrade races, GID revocation restart, task grant survives reclaim/move, task finish revokes, protected capture and false identity denied |
-| F19 `esysmgr: reference count bound application services` | F02/F06a; exported `/apps/<package>` service and explicit leases; untrusted use gated by F06b | concurrent start/death/release, idle-stop race, activation rollback, namespace ownership and cross-user isolation |
-| F20 `pkgd: detect stalled UI and reclaim cached tasks` | F08/F09/F19; importance and deadline policy | wedged UI with live worker still ANRs, bounded save, visible task outranks cached, restore after reclaim, no restart loop |
-| F21 `pkgd: deliver bounded application broadcasts` | F03/F05/F06a/F18/F19; prior broker plan in focused subseries | hot/cold normal/ordered, protected actions, timeout/death/cancel, no GUI focus or uncertain replay |
-| F22 `video: export per-window dma-buf and sync-file queues` | F11/F15, SEC S6.11; late presentation subseries under WM-owned prefix | Linux ABI/layout/poll/import/export, acquire/release ordering, exhausted credits, out-of-order/resize/death/unplug DMA lifetime |
-| F23 `gui: integrate Handheld gamepad power and resume` | F00/F08/F09/F12/F13; normal priority; evdev mapping, controller IME, power profile and suspend | stick/hat/trigger/button capabilities, neutralize focus/unplug, pause/suspend/checkpoint/resume, dock TV/Desktop, thermal/battery profile clamp |
-| F24 `desktopd: recognize full-screen touch navigation` | F00/F10/F13/F15; WM input-thread recognizer and predictive Back; normal priority | synthetic multitouch Home/hold/quick-switch/both-edge Back, intercept/cancel, immersive double swipe, exclusions/resize, button fallback, split/float minima, zero per-frame desktopd wakeups |
-| F25 `desktopd: protect lock screen and inactive displays` | F08/F10/F13; trusted keyguard and secondary-screen policy | screen-off/lock stops drawing/input, hung app cannot block lock, no private rear-screen/preview/capture content, safe unlock |
-| F26 `desktopd: isolate multiple sessions and seats` | F06b/F11/F18; lowest priority, per-user namespace and display/input ownership | two synthetic users cannot see tasks/state/URI/input/services across sessions; authenticated switch and cleanup |
+F01 is this documentation/review gate, not a product implementation row.
+Every implementation and shell-policy row below first commits the named
+ktest/selftest and records its expected assertion failure on the pre-feature
+baseline; the following commit(s) implement the behavior and make it pass.
+Missing APIs/capabilities are failures, not skip/PASS. Keep baseline revision,
+command and actual failing diagnostic in the round record; do not make a test
+fail artificially or mirror implementation details. These are future tests,
+not tests run by this documentation task. Each row names the first test and
+the assertion text it must fail; further acceptance remains required.
+
+F00a–d are four distinct `/system` test-provider contracts described in
+section 12. F06a1–3 form the trusted-supervision group F06a; F09a–c form the
+checkpoint group F09; F11a–d form the move/recovery group F11. An unqualified
+group dependency means all its rows; more precise dependencies are listed
+where only part is needed.
+
+| ID / proposed subject | Dependency and bounded change | First failing ktest/selftest: expected assertion | Further acceptance |
+| --- | --- | --- | --- |
+| F00a `tests: supply display topology fixtures` | F01; `/system` display provider, independent QEMU output gate, model-only fallback | `ff-provider-display`: expected two advertised test displays | distinct scanouts versus regions recorded; synthetic round Watch/E-ink timing |
+| F00b `tests: supply posture and dock fixtures` | F01; `/system` topology provider for hinge angle/posture/dock | `ff-provider-topology`: expected dock transition at one revision | unknown/noisy angles, tabletop regions, debounce and detach |
+| F00c `tests: supply driving and power fixtures` | F01; `/system` policy provider for driving state and power/refresh limits | `ff-provider-policy`: expected unknown-driving restriction and clamped profile | missing/revoked signal, thermal/battery and rate revisions |
+| F00d `tests: supply controller and touch fixtures` | F01; `/system` input provider for CEC/gamepad/multitouch | `ff-provider-input`: expected trigger axis and multitouch tracking IDs | hats/buttons/SYN_REPORT, slot cancellation, CEC focus; owned test outputs only |
+| F02 `ipcbus: bind runtime lifetime watches` | F01; HANGUP helper; SEC S2.6/S3.9 own conn delegation | `ff-lifetime-close`: expected one cleanup when registration bus closes | UP/death races and no duplicate cleanup; no trusted-stage isolation claim |
+| F03 `pkgd: normalize manifests and desktop names` | F01; supplied desktopEntry, fallback label, Car/Kiosk validation, FrameworkVersion/system limits | `ff-desktop-name`: expected supplied localized Name to beat label | malformed metadata, no-name fallback, manifest count limit rejected, system cap enforced |
+| F04 `desktopd: resolve managed activity intents` | F03; single launch entry, catalog/chooser/placement | `ff-launch-entry`: expected managed StartActivity result with task identity | MIME/category/URI/export/default/generation matrix |
+| F05 `script: compose restricted host providers` | F02; scoped UI/app/service/broadcast providers | `ff-provider-coexist`: expected UI binding to survive detaching app provider | stale handle, infinite script/heap budgets, restrictions stay enabled |
+| F06a1 `apphost: separate trusted activity runtime` | F03/F05; separate ELF and shared native runtime helper, image-built apps only | `ff-host-executable`: expected trusted bundle in separate apphost executable | host ELF excludes package-service code; third-party install/launch denied |
+| F06a2 `pkgd: supervise trusted host reports` | F02/F06a1, KDA K3.3/K5.3; Hello/Report and OpenClient handle flow | `ff-host-report`: expected stale transition report rejection | child/bus/generation checks; App kernel names denied while handle window works |
+| F06a3 `pkgd: contain trusted host lifetimes` | F06a2; supervised process groups and broker death cleanup | `ff-host-containment`: expected every old host reaped before replacement | owned identities only, no name-based kill, shared UID remains explicitly non-sandboxed |
+| F06b `pkgd: enable isolated third-party apps` | F06a/F09b; SEC S1.4/S3.9/S3.10/S6.1/S6.2/S6.4/S6.5, controllers and domain policies | `ff-app-state-isolation`: expected other-app ReadState/Export/watch and reused UID denied | distinct UID/MCS, pkgd entrypoint/prefix theft denied, handle/IME scope, seccomp failure closed, actual quotas; trusted shared-UID F09 does not claim this |
+| F07 `desktopd: publish per-window configuration` | F00a/F06a, KDA K3.3/K5.3; projections/pages and density | `ff-config-boundary`: expected compact below 600dp through granted client | pending/committed revisions, no foreign data, LOST resync, multi-output or explicit model-only evidence |
+| F08 `apphost: enforce runtime visibility lifecycle` | F06a/F07, KDA K3.3/K5.3; callback order and handle render gate | `ff-stopped-draw`: expected stopped context to submit zero frames | visible paused draws; callback order; volatile context teardown/rebuild only, durable restore belongs to F09c |
+| F09a `confd: commit durable state transactions` | F06a2; bounded CAS payload/header/metadata and persistence | `ff-state-commit-race`: expected durable revision to win without acknowledgment | pre-commit abort, confd restart, writer-epoch conflict, no partial state |
+| F09b `confd: separate state and metadata visibility` | F09a; app versus distinct pkgd/desktopd service identities | `ff-state-service-boundary`: expected pkgd payload denial and desktopd metadata-only read | Get/List/Export/watch boundaries; shared trusted app UID has no cross-app privacy claim; F06b adds UID/MCS isolation tests |
+| F09c `apphost: restore checkpointed activities` | F08/F09b; persistent saved records and same-ID reconstruction | `ff-state-restore`: expected edit/focus/scroll restored after runtime termination | state schema/generation, timeout, permission-revocation restart path with F18 |
+| F10 `desktopd: manage tasks and back navigation` | F04/F08/F09c; stack, return token and IME/modal precedence | `ff-task-back`: expected unconsumed Back to pop exactly one activity | launch modes, root background, failed launch preserves stack |
+| F11a `desktopd: prepare and commit task moves` | F07/F09c/F10; coordinator and replacement recipient-bound window | `ff-move-rollback`: expected source task usable after target prepare failure | same IDs/state, no double input, source fence retirement; F15 clock retarget integration |
+| F11b `desktopd: preempt moves on forced topology` | F11a/F00b; forced token invalidation and immediate park | `ff-move-forced`: expected fold to cancel pending user move without waiting | ANR task parks, stale replies rejected, display switch independent of save |
+| F11c `pkgd: recover tasks after broker failure` | F11a/F06a3; terminate old hosts then restore saved tasks | `ff-broker-recovery`: expected zero old hosts before replacement launch | checkpoint/grants survive retained task; old operations unknown, no adoption |
+| F11d `desktopd: rebuild tasks after coordinator failure` | F11a/F25; confd metadata, trusted lock and fresh epoch | `ff-coordinator-recovery`: expected saved task reconstruction with no stale focus | no reattach/old handles; authenticated unlock; no private preview |
+| F12 `gui: provide universal focus navigation` | no prerequisite; widget semantic model | `ff-focus-buttons`: expected every sample action reachable without touch | keyboard/rotary/gamepad/RTL/modal/list focus |
+| F13 `desktopd: select shell policies per display` | F07/F12; type registration core and policy rows | `ff-display-policy`: expected two displays with independently selected types | fixed visibility/ACL; basic shells do not depend on task moves |
+| F14 `desktopd: route topology and input changes` | F00b/F00c/F00d/F07/F13; provider consumers, debounce/IME | `ff-dock-policy`: expected display-local dock policy change | tabletop/unknown/CEC; forced-move integration requires F11b, no app wait |
+| F15 `gui: schedule demand frames through handles` | F08, KDA K3.3/K5.3; direct handle RequestFrame/Events | `ff-idle-wakeups`: expected desktopd/WM 0 wakeups/s on static scene | animation has zero per-frame desktopd work, independent rate sources, early bootlogo gate |
+| F16 `gui: bind adaptive resources and properties` | F05/F07/F09c/F15; resolver/service.watch/XML binding | `ff-binding-rebuild`: expected retired view callback to be cancelled | locale/width/theme/input, denial/LOST/revoke, semantic state restore |
+| F17 `gui: recycle semantic list rows` | F12/F16; pooling and handle-bound demand-only a11y export | `ff-list-pool`: expected bounded widget count with 100k model items | stale actions/cancel/focus; no inspector means 0 tree export |
+| F18 `portal: broker permissions and task URI grants` | F02/F06b/F10; SEC S6.7–S6.11 and section 9 | `ff-uri-reclaim`: expected task URI grant usable after instance reclaim | pkgd sole grant writer, consent/revoke/update race, GID restart, task finish revokes, protected capture denied |
+| F19 `esysmgr: count bound application service leases` | F02/F06a; `/apps/<package>` service and explicit lease | `ff-service-idle-race`: expected reacquire to cancel zero-reference stop | concurrent start/death/release, rollback and namespace ownership; cross-user acceptance belongs to F26 |
+| F20 `pkgd: detect ANR and reclaim cached tasks` | F08/F09c/F19; UI progress/deadline/importance | `ff-anr-ui`: expected wedged UI reported despite live worker | bounded save, visible over cached, lazy restore/no restart loop |
+| F21 `pkgd: deliver bounded broadcasts` | F03/F05/F06a/F18/F19; prior broker subseries | `ff-broadcast-cold`: expected ordered reply from headless cold receiver | permissions/protected producers/death/cancel; no focus or uncertain replay |
+| F22 `video: export dma-buf and sync-file queues` | F11a/F15, SEC S6.11; WM-owned presentation subseries | `ff-buffer-release`: expected unsignalled release while consumer still reads | Linux ABI/poll/import/export, credits/order/resize/death/unplug DMA lifetime |
+| F23 `gui: integrate Handheld controls and resume` | F00c/F00d/F08/F09c/F12/F13, KDA K3.3/K5.3 | `ff-handheld-handle`: expected trigger report via handle with kernel names denied | controller IME, neutralize focus/unplug, pause/suspend/restore, profile clamp; docking transfer requires F11a |
+| F24 `desktopd: recognize full-screen touch navigation` | F00d/F10/F13/F15, KDA K3.3/K5.3; WM input thread | `ff-gesture-back`: expected one interceptable predictive Back via granted window | Home/hold/quick-switch, immersive/exclusions/button fallback/split/float, 0 per-frame desktopd work |
+| F25 `desktopd: protect lock and inactive displays` | F08/F10/F13; trusted keyguard/secondary-screen policy | `ff-lock-stalled-app`: expected lock surface while app UI is hung | screen-off stops drawing/input, no private preview/capture, safe unlock |
+| F26 `desktopd: isolate multiple sessions and seats` | F06b/F11/F18; lowest-priority per-user namespaces | `ff-session-service-isolation`: expected another user's app service to be unreachable | cross-user task/state/URI/input/service denial; switch/cleanup |
 
 F13 is several policy commits, not nine shells in one patch. F06a enables
-F07–F17 without waiting for the security series; F06b alone enables isolation.
+F07–F17 without waiting for full App isolation, but KDA K3.3/K5.3's handle
+path and kernel-domain gate still apply. F06b alone enables App isolation.
 F22 is deliberately after useful shells and applications can run on the current
 path; F15 still uses real existing output fences. Broadcast extraction and
 permission work coordinate with the prior apphost owner rather than duplicate
@@ -1290,17 +1377,17 @@ that series. Do not rewrite all native apps as a prerequisite for these tasks.
 Implement F13's registration/selection core separately, then review each shell
 policy as its own task:
 
-| Policy slice | Prerequisite beyond F13 core | Focused acceptance |
-| --- | --- | --- |
-| P1 Phone (normal) | existing mobile shell, F12; full gestures integrate F24 | rotation lock, one-handed transform, cutout-safe split/float, lock and full-screen gesture/button navigation |
-| P2 Tablet | P1 shared placement helpers | landscape split/floating, stylus capability and compact windows on a large panel |
-| P3 Desktop | existing desktop shell, F11/F12 | taskbar, snap, independent monitors/density and keyboard focus |
-| P4 TV | P2 shared placement helpers | fullscreen remote-only operation, 10-foot scale, overscan, CEC/IME fixtures |
-| P5 Watch | F00/F12, first target synthetic QEMU display | square/round and button-only paths, rotary/bezel, low-rate ambient scene |
-| P6 Car (lowest) | F00/F18, validated manifest support and trusted provider | forged support cannot self-approve, driving/unknown restrictions, accessible rotary controls |
-| P7 Kiosk (lowest) | F18/F25, validated manifest recovery reference | one app, no focus/hotkey/portal/output escape; authenticated independent recovery works even if app/recovery request hangs |
-| P8 E-ink (lowest) | F00/F15; first target synthetic QEMU display | no animation, partial damage/full refresh, honest completion timing; no physical controller prerequisite |
-| P9 Handheld (normal) | F23, shared TV fullscreen/focus helpers; F24 for touch gestures | landscape fullscreen internal panel, gamepad/controller keyboard/touch, pause/resume, observable power profile, docked display TV/Desktop |
+| Policy slice | Prerequisite beyond F13 core | First failing ktest/selftest: expected assertion | Further acceptance |
+| --- | --- | --- | --- |
+| P1 Phone (normal) | existing mobile shell, F12; gesture integration F24 | `ff-phone-onehand`: expected hit-test coordinates to match transformed scene | rotation lock, cutout-safe split/float, lock, gesture/button nav |
+| P2 Tablet | P1 shared placement helpers | `ff-tablet-split`: expected compact layout in narrow split on large panel | landscape split/float and declared stylus capability |
+| P3 Desktop | existing desktop shell, F11a/F12 | `ff-desktop-dpi-snap`: expected taskbar and snap allocation recomputed after per-display type/density change | independent monitors, taskbar placement and keyboard focus |
+| P4 TV | P2 shared placement helpers | `ff-tv-focus`: expected remote-only access to every launch/IME action | 10-foot scale, overscan and CEC fixture |
+| P5 Watch | F00a/F12; first target synthetic QEMU display | `ff-watch-round`: expected all focused controls inside circular safe region | buttons-only path, rotary/bezel and bounded ambient scene |
+| P6 Car (lowest) | F00c/F18 and validated manifest support | `ff-car-unknown`: expected launch denied with unknown driving state | declaration cannot self-approve; accessible rotary controls |
+| P7 Kiosk (lowest) | F18/F25 and validated manifest recovery | `ff-kiosk-recovery`: expected trusted recovery while locked app is hung | no focus/hotkey/portal/output escape; authenticated recovery |
+| P8 E-ink (lowest) | F00a/F15; first target synthetic QEMU display | `ff-eink-static`: expected zero animation frames and damage-limited update | forced full refresh and honest completion timing |
+| P9 Handheld (normal) | F23, shared fullscreen/focus helpers; F24 gestures | `ff-handheld-ime`: expected controller-only completion of text input | landscape internal display, pause/resume, profiles, dock TV/Desktop |
 
 Deliver independent widget focus and demand-frame work early (F12, then F15
 after F08). F06a supports useful windows/UI while F06b's security prerequisites
@@ -1350,22 +1437,43 @@ WM and resource lifetime; mocked callbacks alone do not prove composition,
 isolation or memory enforcement. Existing window/output/accessibility/display
 and pkgd/portal/script tests remain regression gates.
 
-F00 is a pre-F07 testability gate. Emulator option inspection confirms
+F00a is a pre-F07 testability gate. Emulator option inspection confirms
 virtio-gpu-pci exposes `max_outputs` and an output list; the current driver
 reads num_scanouts and registers each enabled output. This confirms available
 multi-output machinery, not a completed two-output guest test. Start with
 `-device virtio-gpu-pci,max_outputs=3` and configure/verify at least two active
 guest outputs, independent scenes and input coordinates. If that backend
-cannot activate them, use a selftest fake-display endpoint provider, with
-single-output regions for visible policy tests. Label region/model evidence
+cannot activate them, use the `/system` test display provider to advertise
+logical displays backed by regions of one real output for visible policy tests.
+This provider does not register kernel display endpoints. Label region/model evidence
 explicitly: it does not pass independent scanout/fence composition acceptance.
 Watch/E-ink and Handheld first use these synthetic providers in QEMU.
 
-The same runtime test binary creates fake hinge/dock/CEC/driving/power sources,
-evdev-style gamepad reports and proper multitouch slot/tracking-ID/SYN_REPORT
-streams. Injection is scoped to its owned test outputs and absent from normal
-production units; no init hook starts the fixture. Test profiles cover missing,
-noisy, revoked and disconnected providers. Physical deployment and build/test
+Choose a `/system` provider abstraction, not userspace fake kernel drivers.
+F00a–d publish four separate contracts under
+`/system/desktop-test/<run>/{display,topology,policy,input}`:
+
+* display: bounded logical output/shape/update capabilities and revisions;
+* topology: hinge angle/posture/dock state, including unknown/disconnected;
+* policy: driving state and battery/thermal/DVFS/refresh-limit revisions;
+* input: CEC keys, evdev-style gamepad reports and proper multitouch
+  slot/tracking-ID/SYN_REPORT streams for assigned test displays/seats.
+
+An immutable, test-image-only esysmgr unit grants the provider process service
+role S and reserves exactly this `/system` prefix. A ktest/selftest command
+explicitly starts/configures/stops it; assertions run in that command, never
+in unit startup or an init hook. Its scoped Configure/Inject methods require
+the harness's authenticated test lease; it never publishes `/kernel` names.
+Ordinary apps and an unprivileged harness cannot create these service objects.
+The provider has no unrestricted hardware method proxy or policy override.
+desktopd/WM consume these same generic provider contracts in an explicitly
+selected test session; production uses owning system-service providers.
+
+Input injection occurs through the WM test-provider path, not a kernel-name
+call from the harness or app. Scope data to its leased outputs/seat, revoke on
+test end/death, and ensure no normal production unit/provider publishes this
+test prefix. Test missing/noisy/revoked/disconnected providers and denied
+cross-session injection. Physical deployment and build/test
 machine commands live only in ignored local records. Use the current resource
 admission rules, one build tree and bounded suites there; keep durable textual
 evidence out of disposable build directories.
@@ -1414,8 +1522,9 @@ not requests for the user to decide these product directions again.
 
 * Task: `agents/2026-10-25-round001-form-factor-design-task.md` and
   `TASKS.md` sections “App 與 UI 框架” and “多類型桌面” at the baseline.
-* Coordinator apphost architecture/specification, architecture review and
-  security design; review IDs F1–F29 and security task IDs S* are preserved
+* Coordinator apphost architecture/specification, architecture review/recheck,
+  security design and kernel-domain access design; review IDs F1–F29/R1–R4,
+  security task IDs S* and kernel-domain task IDs K* are preserved
   for traceability in the local round record.
 * User decisions on names, confd state, service namespace, priorities, instance
   policy, manifest recovery, Linux presentation ABI, Handheld and gestures.
