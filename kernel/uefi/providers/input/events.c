@@ -64,7 +64,8 @@ static void apply_event(efi_input_device*device,const input_event_data*event){
 }
 
 static void lost_events(efi_input_device*device){
-	if(input_stream_reset(device->subscription,&device->sample)||device->sample.disconnected){
+	if(input_stream_reset(device->subscription,UINT32_MAX,
+	   &device->sample)||device->sample.disconnected){
 		efi_input_mark_removed(device);
 		return;
 	}

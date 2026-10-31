@@ -30,6 +30,27 @@ void input_endpoint_put(input_endpoint*endpoint){
 	if(endpoint&&__atomic_fetch_sub(&endpoint->references,1,__ATOMIC_ACQ_REL)==1)free(endpoint);
 }
 
+input_dev*input_endpoint_device(input_endpoint*endpoint){
+	input_dev*dev;
+	uintn_t flags;
+	if(!endpoint)return NULL;
+	flags=spinlock_lock_irqsave(&inventory_lock);
+	dev=endpoint->backing;
+	if(dev&&input_device_get(dev))dev=NULL;
+	spinlock_unlock_irqrestore(&inventory_lock,flags);
+	return dev;
+}
+
+bool input_endpoint_is_device(input_endpoint*endpoint,input_dev*dev){
+	bool match;
+	uintn_t flags;
+	if(!endpoint||!dev)return false;
+	flags=spinlock_lock_irqsave(&inventory_lock);
+	match=endpoint->backing==dev;
+	spinlock_unlock_irqrestore(&inventory_lock,flags);
+	return match;
+}
+
 input_endpoint*input_stream_prepare(void){
 	input_endpoint*endpoint=zalloc(sizeof(*endpoint));
 	if(!endpoint)return NULL;

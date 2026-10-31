@@ -69,6 +69,10 @@ extern int input_inventory_snapshot(input_record*records,size_t capacity,size_t*
 extern input_endpoint*input_endpoint_get_by_id(uint64_t id);
 extern input_endpoint*input_endpoint_ref(input_endpoint*endpoint);
 extern void input_endpoint_put(input_endpoint*endpoint);
+/* A held device reference; NULL once the hardware has gone. */
+extern input_dev*input_endpoint_device(input_endpoint*endpoint);
+/* Whether this endpoint still backs dev, without pinning the device. */
+extern bool input_endpoint_is_device(input_endpoint*endpoint,input_dev*dev);
 /* Metadata remains readable after unplug; no endpoint reference pins hardware. */
 extern int input_endpoint_record_get(input_endpoint*endpoint,input_record*record);
 extern int input_endpoint_state_get(input_endpoint*endpoint,input_stream_state*state);
@@ -81,10 +85,11 @@ extern int input_stream_subscribe(
 extern int input_stream_read(input_subscription*subscription,input_event_data*events,size_t capacity,size_t*read);
 extern int input_stream_status(input_subscription*subscription,input_subscription_status*status);
 /*
- * After SYN_DROPPED, reset atomically snapshots real state and drops this cursor's
- * pending input. Overflows/grab resumption supply SYN_DROPPED followed by SYN_REPORT.
+ * After SYN_DROPPED, reset atomically snapshots real state and drops pending
+ * input for the selected event types. UINT32_MAX selects every type.
  */
-extern int input_stream_reset(input_subscription*subscription,input_stream_state*state_out);
+extern int input_stream_reset(input_subscription*subscription,uint32_t types,
+	input_stream_state*state_out);
 /* Interruptible guarded wait. Zero timeout checks readiness; caller retains subscription. */
 extern int input_stream_wait(input_subscription*subscription,uint64_t timeout_ms);
 /* Stops/drains synchronous wakes; caller must first stop its concurrent readers/waiters. */

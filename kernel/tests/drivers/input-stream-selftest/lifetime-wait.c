@@ -110,7 +110,8 @@ static void test_output_pin_and_unplug(input_stream_fixture*fixture){
 	input_report_rel(&fixture->dev,REL_X,44);
 	input_sync(&fixture->dev);
 	input_stream_test_check(
-		input_stream_reset(fixture->subscriptions[0],&fixture->state)==0,
+		input_stream_reset(fixture->subscriptions[0],UINT32_MAX,
+		&fixture->state)==0,
 		"prepare empty waiter while another cursor retains a completed frame"
 	);
 	context_init(&output,fixture);
@@ -159,7 +160,8 @@ static void test_output_pin_and_unplug(input_stream_fixture*fixture){
 	);
 	input_stream_test_check(input_stream_read(fixture->subscriptions[1],fixture->events,1,&count)==ENODEV&&!count,"drained disconnected streams report removal");
 	input_stream_test_check(
-		input_stream_reset(fixture->subscriptions[0],&fixture->state)==0&&fixture->state.disconnected,
+		input_stream_reset(fixture->subscriptions[0],UINT32_MAX,
+		&fixture->state)==0&&fixture->state.disconnected,
 		"retained state resync is safe after hardware teardown"
 	);
 }

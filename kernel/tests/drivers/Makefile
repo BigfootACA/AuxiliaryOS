@@ -3,6 +3,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-core-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/kbus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-objects-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-dev-nodes-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-input-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crng-selftest.c.o

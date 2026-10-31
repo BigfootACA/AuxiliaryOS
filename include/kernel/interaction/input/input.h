@@ -665,6 +665,7 @@ extern int input_ff_upload(input_dev*dev,input_ff_effect*effect,void*owner);
 extern int input_ff_erase(input_dev*dev,int effect_id,void*owner);
 extern void input_ff_flush(input_dev*dev,void*owner);
 extern int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern int input_ff_play(input_dev*dev,int effect_id,int value,void*owner);
 extern size_t input_fetch_events(input_dev*dev,input_event_data*events,size_t count);
 extern void input_flush_events(input_dev*dev);
 extern void*input_get_drvdata(input_dev*dev);

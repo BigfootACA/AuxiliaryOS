@@ -109,7 +109,8 @@ static void frames_and_cursors(input_stream_fixture*fixture){
 		"independent subscriptions never consume the global Linux input cursor"
 	);
 	input_stream_test_check(
-		input_stream_reset(fixture->subscriptions[1],&fixture->state)==0&&fixture->state.sequence==2,
+		input_stream_reset(fixture->subscriptions[1],UINT32_MAX,
+		&fixture->state)==0&&fixture->state.sequence==2,
 		"reset pairs the state snapshot with its future event cursor"
 	);
 	input_report_key(&fixture->dev,KEY_A,false);
@@ -140,7 +141,9 @@ static void overflow_and_grabs(input_stream_fixture*fixture){
 		input_stream_status(fixture->subscriptions[0],&status)==0&&status.available==6&&!status.dropped,
 		"one bounded subscriber cannot overflow another cursor"
 	);
-	input_stream_test_check(input_stream_reset(fixture->subscriptions[2],&fixture->state)==0,"overflow recovery snapshots actual state");
+	input_stream_test_check(input_stream_reset(fixture->subscriptions[2],
+		UINT32_MAX,&fixture->state)==0,
+		"overflow recovery snapshots actual state");
 	input_report_rel(&fixture->dev,REL_X,-7);
 	input_sync(&fixture->dev);
 	input_stream_test_check(
@@ -165,7 +168,9 @@ static void overflow_and_grabs(input_stream_fixture*fixture){
 		fixture->events[0].code==SYN_DROPPED&&fixture->events[1].code==SYN_REPORT,
 		"grab release forces state resynchronization before resumed physical frames"
 	);
-	input_stream_test_check(input_stream_reset(fixture->subscriptions[0],&fixture->state)==0,"grab recovery captures current modifier state");
+	input_stream_test_check(input_stream_reset(fixture->subscriptions[0],
+		UINT32_MAX,&fixture->state)==0,
+		"grab recovery captures current modifier state");
 	input_stream_test_check(input_grab_device(&fixture->dev,&fixture->grabber)==0,"grab before handler removal succeeds");
 	input_stream_test_check(input_unregister_handler(&fixture->grabber)==0,"handler unregister releases its grabs synchronously");
 	fixture->handler_registered=false;

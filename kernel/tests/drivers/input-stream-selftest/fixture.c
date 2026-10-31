@@ -82,7 +82,10 @@ int input_stream_fixture_create(input_stream_fixture*fixture){
 void input_stream_fixture_reset(input_stream_fixture*fixture){
 	for(unsigned index=0;index<ARRAY_SIZE(fixture->subscriptions);index++){
 		if(fixture->subscriptions[index])
-			input_stream_test_check(input_stream_reset(fixture->subscriptions[index],&fixture->state)==0,"reset independent fixture cursor");
+			input_stream_test_check(input_stream_reset(
+				fixture->subscriptions[index],UINT32_MAX,
+				&fixture->state)==0,
+				"reset independent fixture cursor");
 	}
 	if(fixture->registered)input_flush_events(&fixture->dev);
 }

@@ -176,3 +176,15 @@ int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value){
 	mutex_unlock(&ff->lock);
 	return 0;
 }
+
+int input_ff_play(input_dev*dev,int effect_id,int value,void*owner){
+	input_ff_device*ff;
+	int r;
+	if(!dev||!(ff=dev->ff))return ENODEV;
+	if((r=mutex_lock(&ff->lock))!=0)return r;
+	if((r=input_ff_owner_check(ff,effect_id,owner))!=0||!ff->playback)
+		r=r?:EOPNOTSUPP;
+	else ff->playback(dev,(unsigned)effect_id,value);
+	mutex_unlock(&ff->lock);
+	return r;
+}

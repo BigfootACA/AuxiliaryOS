@@ -80,13 +80,32 @@ int input_stream_status(input_subscription*subscription,input_subscription_statu
 	return 0;
 }
 
-int input_stream_reset(input_subscription*subscription,input_stream_state*state_out){
+int input_stream_reset(input_subscription*subscription,uint32_t types,
+	input_stream_state*state_out){
+	size_t removed=0;
 	if(!subscription||!state_out)return EINVAL;
 	input_endpoint*endpoint=subscription->endpoint;
 	uintn_t flags=spinlock_lock_irqsave(&endpoint->lock);
-	subscription->head=subscription->count=subscription->available=0;
-	subscription->dropped=0;
-	subscription->overflowing=false;
+	if(types==UINT32_MAX){
+		subscription->head=subscription->count=subscription->available=0;
+		subscription->dropped=0;
+		subscription->overflowing=false;
+	}else{
+		size_t old_available=subscription->available;
+		size_t old_count=subscription->count;
+		size_t out=0;
+		for(size_t index=0;index<old_count;index++){
+			input_event_data event=subscription->events[
+				(subscription->head+index)%subscription->capacity];
+			if(index<old_available&&event.type<=31&&
+			   (types&BIT(event.type)))removed++;
+			else subscription->events[(subscription->head+out++)%
+				subscription->capacity]=event;
+		}
+		subscription->count=out;
+		subscription->available=old_available-removed;
+		subscription->dropped+=removed;
+	}
 	*state_out=endpoint->state;
 	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	return 0;
