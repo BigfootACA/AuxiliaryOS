@@ -261,9 +261,9 @@ int system_interrupts_get(system_interrupt**rows,system_snapshot_info*info){
 		row->count=stat.count;
 		row->enabled=stat.enabled;
 		strlcpy(row->name,stat.name?:"(unnamed)",sizeof(row->name));
+		/* Counts are values; cursor validity follows membership. */
 		sign=mix(sign,stat.irq);
 		sign=mix(sign,stat.hwirq);
-		sign=mix(sign,stat.count);
 		sign=mix(sign,stat.enabled);
 		for(const char*p=row->name;*p;p++)sign=mix(sign,(unsigned char)*p);
 	}
