@@ -201,6 +201,8 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 26:return SYS_ptrace;
 		case 118:return SYS_fsync;
 		case 124:return SYS_compat_adjtimex_time32;
+		case 184:return SYS_capget;
+		case 185:return SYS_capset;
 		case 145:return SYS_readv;
 		case 146:return SYS_writev;
 		case 361:return SYS_preadv;

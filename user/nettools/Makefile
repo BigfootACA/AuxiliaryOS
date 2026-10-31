@@ -70,7 +70,7 @@ endif
 target-user-nettools += $(O)/user/libscript.so $(O)/user/libconf.so \
 	$(O)/user/libmxml.so $(O)/user/libmime.so
 $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
-	$(O)/user/libcjson.so \
+	$(O)/user/libcjson.so $(O)/user/libcoro.so \
 	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a
 target-user += $(O)/user/nettools.stripped.elf
 

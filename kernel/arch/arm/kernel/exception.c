@@ -173,6 +173,10 @@ void arm_exception_handler(uint32_t vector,cpu_context*ctx){
 		(ctx->arm.cpsr&ARM_CPSR_MODE_MASK)!=ARM_MODE_USR&&
 		(ctx->arm.cpsr&ARM_CPSR_MODE_MASK)!=ARM_MODE_SVC
 	))fatal_exception(vector,ctx);
+	if(exception_from_user(&ctx->arm)){
+		task*current=task_current();
+		if(current&&current->scope==TASK_USER)current->user_tls=arm_read_tpidr();
+	}
 	dispatch_exception(vector,ctx);
 	if(exception_from_user(&ctx->arm))exception_exit_to_user(ctx);
 }

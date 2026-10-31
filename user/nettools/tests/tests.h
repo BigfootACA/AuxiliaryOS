@@ -26,5 +26,8 @@ extern int test_owner(void);
 extern int test_dhcp_client(void);
 extern int test_cli(void);
 extern int test_applet(void);
+extern int test_telnetd(void);
+extern int telnetd_test_listener_cloexec(void);
+extern int telnetd_test_master_cleanup(int master,int source,int*replacement,int*remaining);
 
 #endif

@@ -28,7 +28,7 @@ static void handler(int sig,siginfo_t*info,void*context){
 	stack_t current,off={.ss_flags=SS_DISABLE};
 	stack_context*saved=context;
 	if(!saved||saved->stack.ss_sp!=alternate.ss_sp||saved->stack.ss_size!=alternate.ss_size)failed=1;
-#if defined(__riscv)
+#ifdef __riscv_flen
 	unsigned mode=2U<<5;
 	__asm__ volatile("fscsr %0"::"r"(mode));
 #endif
@@ -39,8 +39,10 @@ static void handler(int sig,siginfo_t*info,void*context){
 	if(sigaltstack(&off,NULL)!=-1||errno!=EPERM)failed=1;
 	handled++;
 	if(!nested){nested=1;raise(SIGUSR1);}
-#if defined(__riscv)
-	__asm__ volatile("fmv.d.x f0,zero;fmv.d.x f31,zero":::"f0","f31");
+#if __riscv_flen == 64
+	__asm__ volatile("fcvt.d.w f0,zero;fcvt.d.w f31,zero":::"f0","f31");
+#elif __riscv_flen == 32
+	__asm__ volatile("fcvt.s.w f0,zero;fcvt.s.w f31,zero":::"f0","f31");
 #endif
 }
 

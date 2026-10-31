@@ -68,27 +68,37 @@ void __coro_stack_destroy(coro_stack*stack){
 void __coro_context_init(coro_context*ctx,coro_stack*stack,
 	void(*entry)(void*),void*arg
 ){
-	uintptr_t top=((uintptr_t)stack->base+stack->size)&~(uintptr_t)15;
+	uintptr_t top=(uintptr_t)stack->base+stack->size;
 	memset(ctx,0,sizeof(*ctx));
 #if defined(__aarch64__)
 	ctx->x[0]=(uintptr_t)entry;
 	ctx->x[1]=(uintptr_t)arg;
 	ctx->x[11]=(uintptr_t)__coro_bootstrap;
-	ctx->sp=top;
+	ctx->sp=top&~(uintptr_t)15;
 	__asm__ volatile("mrs %0,fpcr":"=r"(ctx->fpcr));
 	__asm__ volatile("mrs %0,fpsr":"=r"(ctx->fpsr));
+#elif defined(__arm__)
+	ctx->r[0]=(uintptr_t)entry;
+	ctx->r[1]=(uintptr_t)arg;
+	ctx->sp=top&~(uintptr_t)7;
+	ctx->lr=(uintptr_t)__coro_bootstrap;
+#ifdef __ARM_FP
+	__asm__ volatile("vmrs %0,fpscr":"=r"(ctx->fpscr));
+#endif
 #elif defined(__x86_64__)
 	ctx->gpr[2]=(uintptr_t)entry;
 	ctx->gpr[3]=(uintptr_t)arg;
-	ctx->sp=top-16;
+	ctx->sp=(top&~(uintptr_t)15)-16;
 	*(uintptr_t*)ctx->sp=(uintptr_t)__coro_bootstrap;
 	__asm__ volatile("stmxcsr %0":"=m"(ctx->mxcsr));
 	__asm__ volatile("fnstenv %0\n\tfldenv %0":"=m"(ctx->x87));
 #else
 	ctx->s[0]=(uintptr_t)entry;
 	ctx->s[1]=(uintptr_t)arg;
-	ctx->sp=top;
+	ctx->sp=top&~(uintptr_t)15;
 	ctx->ra=(uintptr_t)__coro_bootstrap;
+#ifdef __riscv_flen
 	__asm__ volatile("frcsr %0":"=r"(ctx->fcsr));
+#endif
 #endif
 }

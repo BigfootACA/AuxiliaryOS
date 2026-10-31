@@ -6,7 +6,9 @@ target-user-nettools-selftest += $(O)/user/nettools/tests/owner.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-client.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/cli.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/applet.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/telnetd.c.o
 
+target-user-nettools-selftest += $(O)/user/nettools/telnetd.c.o
 target-user-nettools-selftest += $(O)/user/nettools/common.c.o
 target-user-nettools-selftest += $(O)/user/nettools/shared/time.c.o
 target-user-nettools-selftest += $(O)/user/nettools/shared/values.c.o
@@ -27,7 +29,8 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/policy.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/supervisor.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
-target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so
+target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
+	$(O)/user/libcoro.so
 
 target-flags-user-nettools-tests += -I$(TOPDIR)/user/nettools \
 	-I$(TOPDIR)/user/nettools/dhcpd -I$(TOPDIR)/user/nettools/netd \

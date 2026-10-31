@@ -29,8 +29,7 @@ __asm__(
 "user_start:\n"
 "\tcmp r0, #0\n"
 "\tmoveq r0, sp\n"
-"\tldr r12, =user_crt_main\n"
-"\tbx r12\n"
+"\tb user_crt_main\n"
 ".size user_start,.-user_start\n"
 );
 #elif defined(__x86_64__)

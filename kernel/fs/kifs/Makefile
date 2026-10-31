@@ -6,7 +6,7 @@ kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif
-kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libmime libtsm libyaml libcjson \
+kifs-libraries := libc libcoro libconf libcompress libimage liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry httpd
 kifs-options-stamp := $(O)/.kifs-options

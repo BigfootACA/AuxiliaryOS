@@ -47,8 +47,12 @@ static unsigned fp_get(void){
 	value=wide;
 #elif defined(__x86_64__)
 	__asm__ volatile("stmxcsr %0":"=m"(value));
-#else
+#elif defined(__ARM_FP)
+	__asm__ volatile("vmrs %0,fpscr":"=r"(value));
+#elif defined(__riscv_flen)
 	__asm__ volatile("frcsr %0":"=r"(value));
+#else
+	value=0;
 #endif
 	return value;
 }
@@ -58,8 +62,12 @@ static void fp_set(unsigned value){
 	__asm__ volatile("msr fpcr,%0"::"r"((unsigned long)value));
 #elif defined(__x86_64__)
 	__asm__ volatile("ldmxcsr %0"::"m"(value));
-#else
+#elif defined(__ARM_FP)
+	__asm__ volatile("vmsr fpscr,%0"::"r"(value));
+#elif defined(__riscv_flen)
 	__asm__ volatile("fscsr %0"::"r"(value));
+#else
+	(void)value;
 #endif
 }
 
@@ -130,12 +138,14 @@ int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--child-sleep")){sleep(100);return 0;}
 	unsigned original=fp_get(),fp;
 	child_fp=original;
-#if defined(__aarch64__)
+#if defined(__aarch64__)||defined(__ARM_FP)
 	fp=(original&~(3U<<22))|(1U<<22);
 #elif defined(__x86_64__)
 	fp=(original&~(3U<<13))|(1U<<13);
-#else
+#elif defined(__riscv_flen)
 	fp=(original&~(7U<<5))|(2U<<5);
+#else
+	fp=original;
 #endif
 	if(coro_supported()<0||__coro_stack_create(&stack,CORO_STACK_DEFAULT)<0){
 		printf("FAIL: coro context setup (errno %d)\n",errno);return 1;

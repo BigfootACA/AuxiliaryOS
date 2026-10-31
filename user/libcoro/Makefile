@@ -1,4 +1,3 @@
-ifneq ($(filter arm64 x86_64 riscv64,$(ARCH)),)
 target-user-libcoro += $(O)/user/libcoro/context.c.o
 target-user-libcoro += $(O)/user/libcoro/scheduler.c.o
 target-user-libcoro += $(O)/user/libcoro/io.c.o
@@ -29,4 +28,3 @@ target-user-coro-selftest += $(O)/user/libcoro/tests/$(ARCH).S.o
 $(O)/user/coro-selftest.elf: $(target-user-coro-selftest) $(O)/user/libcoro.so
 coro-selftest: $(O)/user/coro-selftest.elf
 .PHONY: coro-selftest
-endif

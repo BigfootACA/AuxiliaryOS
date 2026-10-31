@@ -8,12 +8,14 @@
  */
 
 #include"nettools.h"
+#include<coro.h>
+#include<coro-file.h>
+#include<coro-process.h>
+#include<coro-sync.h>
 #include<netdb.h>
 #include<netinet/tcp.h>
-#include<poll.h>
 #include<pty.h>
 #include<signal.h>
-#include<sys/wait.h>
 #include<termios.h>
 
 #define TELNET_IAC  255
@@ -30,6 +32,15 @@
 #define TELOPT_LINEMODE 34
 
 #define TELNET_BUFFER 8192
+#define TELNET_CHUNK 1024
+#define TELNET_MAX_CLIENTS 128U
+#define TELNET_STACK_SIZE (96U*1024U)
+#define TELNET_RELAY_STACK_SIZE (48U*1024U)
+
+static int telnet_fail(int error){
+	errno=error;
+	return -1;
+}
 
 typedef struct telnetd_options{
 	const char*login;
@@ -43,6 +54,8 @@ typedef struct telnetd_options{
 	bool reverse_lookup;
 	bool line_mode;
 	unsigned debug;
+	uint8_t*issue_data;
+	size_t issue_length;
 }telnetd_options;
 
 typedef struct telnet_buffer{
@@ -68,6 +81,26 @@ typedef struct telnet_parser{
 	size_t subneg_length;
 	bool pending_cr;
 }telnet_parser;
+
+typedef struct telnet_chunk{
+	size_t length;
+	uint8_t data[TELNET_CHUNK];
+}telnet_chunk;
+
+typedef struct telnet_session{
+	coro_fd*socket;
+	coro_fd*master;
+	coro_channel*pty_input;
+	coro_channel*socket_output;
+	coro_channel*events;
+	coro_process*process;
+	const telnetd_options*options;
+	int master_fd;
+	telnet_buffer input;
+	telnet_buffer responses;
+	telnet_buffer output;
+	telnet_parser parser;
+}telnet_session;
 
 static void telnetd_help(void){
 	puts("Usage: telnetd [OPTION...]\n"
@@ -112,13 +145,6 @@ static bool telnet_buffer_append(
 	memcpy(buffer->data+buffer->offset+buffer->length,data,length);
 	buffer->length+=length;
 	return true;
-}
-
-static void telnet_buffer_consume(telnet_buffer*buffer,size_t length){
-	if(length>buffer->length)length=buffer->length;
-	buffer->offset+=length;
-	buffer->length-=length;
-	if(!buffer->length)buffer->offset=0;
 }
 
 static bool telnet_queue_command(
@@ -232,184 +258,293 @@ static bool telnet_encode(
 	return true;
 }
 
-static int telnet_send_all(int fd,const void*data,size_t length){
-	const uint8_t*at=data;
-	while(length){
-		ssize_t sent=send(fd,at,length,MSG_NOSIGNAL);
-		if(sent>0){at+=sent,length-=(size_t)sent;continue;}
-		if(sent<0&&errno==EINTR)continue;
-		return -1;
+static int telnet_load_issue(telnetd_options*options){
+	char*data=NULL;
+	size_t length=0,used=0;
+	if(!options->issue)return 0;
+	if(!(data=malloc(4096))||!(options->issue_data=malloc(8192))){
+		free(data);free(options->issue_data);options->issue_data=NULL;
+		return ENOMEM;
+	}
+	if(net_read_file(options->issue,data,4096,&length)<0){
+		free(options->issue_data);options->issue_data=NULL;free(data);
+		return 0;
+	}
+	for(size_t i=0;i<length&&used<8192;i++){
+		if(data[i]=='\n'&&(i==0||data[i-1]!='\r')&&used<8192)
+			options->issue_data[used++]='\r';
+		if(used>=8192)break;
+		options->issue_data[used++]=(uint8_t)data[i];
+		if((uint8_t)data[i]==TELNET_IAC&&used<8192)
+			options->issue_data[used++]=TELNET_IAC;
+	}
+	options->issue_length=used;
+	free(data);
+	return 0;
+}
+
+enum telnet_event{
+	TELNET_SOCKET_EOF,
+	TELNET_SOCKET_ERROR,
+	TELNET_PTY_EOF,
+	TELNET_PTY_ERROR,
+	TELNET_CHILD_EXIT,
+};
+
+static void telnet_event_send(telnet_session*s,enum telnet_event event){
+	if(coro_channel_send(s->events,&event,CORO_NEVER)<0&&errno!=ECANCELED)
+		net_perror("Telnet event");
+}
+
+static int telnet_send_buffer(coro_channel*channel,const telnet_buffer*buffer){
+	telnet_chunk chunk;
+	size_t done=0;
+	while(done<buffer->length){
+		size_t length=buffer->length-done;
+		if(length>sizeof(chunk.data))length=sizeof(chunk.data);
+		chunk.length=length;
+		memcpy(chunk.data,buffer->data+buffer->offset+done,length);
+		if(coro_channel_send(channel,&chunk,CORO_NEVER)<0)return -1;
+		done+=length;
 	}
 	return 0;
 }
 
-static void telnet_send_issue(int fd,const char*path){
-	char*data=NULL;
-	uint8_t*encoded=NULL;
-	size_t length=0,used=0;
-	if(!path||!(data=malloc(4096))||!(encoded=malloc(8192))){
-		if(data)free(data);
-		return;
+static int telnet_socket_reader(void*arg){
+	telnet_session*s=arg;
+	uint8_t data[512];
+	s->input.offset=s->input.length=0;
+	s->responses.offset=s->responses.length=0;
+	for(;;){
+		ssize_t received=coro_read(s->socket,data,sizeof(data),CORO_NEVER);
+		if(received<0){
+			if(errno==ECANCELED)return 0;
+			telnet_event_send(s,TELNET_SOCKET_ERROR);
+			return -errno;
+		}
+		if(!received){
+			if(s->parser.pending_cr){
+				uint8_t cr='\r';
+				(void)telnet_buffer_append(&s->input,&cr,1);
+				s->parser.pending_cr=false;
+			}
+			if(s->input.length&&telnet_send_buffer(s->pty_input,&s->input)<0)
+				return -errno;
+			s->input.offset=s->input.length=0;
+			telnet_event_send(s,TELNET_SOCKET_EOF);
+			return 0;
+		}
+		s->input.offset=s->input.length=0;
+		s->responses.offset=s->responses.length=0;
+		if(!telnet_decode(&s->parser,&s->input,&s->responses,data,
+			(size_t)received,s->master_fd)){
+			telnet_event_send(s,TELNET_SOCKET_ERROR);
+			return telnet_fail(ENOBUFS);
+		}
+		if(s->input.length&&telnet_send_buffer(s->pty_input,&s->input)<0)
+			return -errno;
+		if(s->responses.length&&
+			telnet_send_buffer(s->socket_output,&s->responses)<0)
+			return -errno;
+		if(coro_checkpoint()<0)return -errno;
 	}
-	if(net_read_file(path,data,4096,&length)<0){free(encoded);free(data);return;}
-	for(size_t i=0;i<length&&used<8192;i++){
-		if(data[i]=='\n'&&(i==0||data[i-1]!='\r')&&used<8192)
-			encoded[used++]='\r';
-		if(used>=8192)break;
-		encoded[used++]=(uint8_t)data[i];
-		if((uint8_t)data[i]==TELNET_IAC&&used<8192)
-			encoded[used++]=TELNET_IAC;
-	}
-	(void)telnet_send_all(fd,encoded,used);
-	free(encoded);
-	free(data);
 }
 
-static int telnet_relay(
-	int socket_fd,int master,pid_t child,const telnetd_options*options
-){
-	telnet_buffer*buffers=calloc(2,sizeof(*buffers));
-	telnet_buffer*to_pty=buffers,*to_network=buffers?buffers+1:NULL;
-	telnet_parser parser={0};
-	bool socket_eof=false,pty_eof=false,child_done=false;
-	int status=0;
-	if(!buffers){net_perror("calloc");return 1;}
-	{
-		int flags=fcntl(socket_fd,F_GETFL);
-		if(flags>=0)(void)fcntl(socket_fd,F_SETFL,(uintn_t)(flags|O_NONBLOCK));
-		flags=fcntl(master,F_GETFL);
-		if(flags>=0)(void)fcntl(master,F_SETFL,(uintn_t)(flags|O_NONBLOCK));
-	}
+static int telnet_pty_reader(void*arg){
+	telnet_session*s=arg;
+	uint8_t data[512];
 	for(;;){
-		struct pollfd descriptors[2]={
-			{.fd=socket_fd},{.fd=master},
-		};
-		int ready,child_status;
-		pid_t waited;
-		if(!child_done){
-			waited=waitpid(child,&child_status,WNOHANG);
-			if(waited==child){
-				child_done=true;
-				if(options->close_on_exit)break;
-			}
+		ssize_t received=coro_read(s->master,data,sizeof(data),CORO_NEVER);
+		if(received<0){
+			if(errno==ECANCELED)return 0;
+			telnet_event_send(s,TELNET_PTY_ERROR);
+			return -errno;
 		}
-		if(socket_eof&&to_pty->length==0)break;
-		if(pty_eof&&to_network->length==0)break;
-		if(!socket_eof&&telnet_buffer_space(to_pty)>=512&&
-		   telnet_buffer_space(to_network)>=1536)
-			descriptors[0].events|=POLLIN;
-		if(to_network->length)descriptors[0].events|=POLLOUT;
-		if(!pty_eof&&telnet_buffer_space(to_network)>=1024)
-			descriptors[1].events|=POLLIN;
-		if(to_pty->length)descriptors[1].events|=POLLOUT;
-		ready=poll(descriptors,2,-1);
-		if(ready<0){
-			if(errno==EINTR)continue;
-			net_perror("poll");status=1;break;
+		if(!received){
+			telnet_event_send(s,TELNET_PTY_EOF);
+			return 0;
 		}
-		if(descriptors[0].revents&POLLNVAL||descriptors[1].revents&POLLNVAL){
-			errno=EBADF;net_perror("poll");status=1;break;
+		s->output.offset=s->output.length=0;
+		if(!telnet_encode(&s->output,data,(size_t)received)){
+			telnet_event_send(s,TELNET_PTY_ERROR);
+			return telnet_fail(ENOBUFS);
 		}
-		if(to_network->length&&descriptors[0].revents&(
-			POLLOUT|POLLERR|POLLHUP
-		)){
-			ssize_t sent=send(
-				socket_fd,to_network->data+to_network->offset,
-				to_network->length,MSG_DONTWAIT|MSG_NOSIGNAL
-			);
-			if(sent>0)telnet_buffer_consume(to_network,(size_t)sent);
-			else if(!sent)socket_eof=true;
-			else if(sent<0&&errno!=EAGAIN&&errno!=EINTR){
-				socket_eof=true;
-				if(options->debug)net_perror("send");
-			}
+		if(telnet_send_buffer(s->socket_output,&s->output)<0)return -errno;
+	}
+}
+
+static int telnet_pty_writer(void*arg){
+	telnet_session*s=arg;
+	telnet_chunk chunk;
+	for(;;){
+		if(coro_channel_receive(s->pty_input,&chunk,CORO_NEVER)<0){
+			if(errno==ECANCELED)return 0;
+			telnet_event_send(s,TELNET_PTY_ERROR);
+			return -errno;
 		}
-		if(to_pty->length&&descriptors[1].revents&(
-			POLLOUT|POLLERR|POLLHUP
-		)){
-			ssize_t wrote=write(
-				master,to_pty->data+to_pty->offset,to_pty->length
-			);
-			if(wrote>0)telnet_buffer_consume(to_pty,(size_t)wrote);
-			else if(!wrote)pty_eof=true;
-			else if(wrote<0&&errno!=EAGAIN&&errno!=EINTR)pty_eof=true;
-		}
-		if(!socket_eof&&descriptors[0].revents&(
-			POLLIN|POLLHUP|POLLERR|POLLRDHUP
-		)){
-			uint8_t data[512];
-			ssize_t received=recv(socket_fd,data,sizeof(data),MSG_DONTWAIT);
-			if(received>0){
-				if(!telnet_decode(&parser,to_pty,to_network,data,
-					(size_t)received,master)){
-					errno=ENOBUFS;net_perror("Telnet input");status=1;break;
-				}
-			}else if(received==0){
-				if(parser.pending_cr){
-					uint8_t cr='\r';
-					(void)telnet_buffer_append(to_pty,&cr,1);
-					parser.pending_cr=false;
-				}
-				socket_eof=true;
-			}
-			else if(errno!=EAGAIN&&errno!=EINTR){
-				socket_eof=true;
-				if(options->debug)net_perror("recv");
-			}else if(descriptors[0].revents&(POLLERR|POLLHUP|POLLRDHUP))
-				socket_eof=true;
-		}
-		if(!pty_eof&&descriptors[1].revents&(
-			POLLIN|POLLHUP|POLLERR|POLLRDHUP
-		)){
-			uint8_t data[512];
-			ssize_t received=read(master,data,sizeof(data));
-			if(received>0){
-				if(!telnet_encode(to_network,data,(size_t)received)){
-					errno=ENOBUFS;net_perror("Telnet output");status=1;break;
-				}
-			}else if(received==0)pty_eof=true;
-			else if(errno!=EAGAIN&&errno!=EINTR)pty_eof=true;
-			else if(descriptors[1].revents&(POLLERR|POLLHUP|POLLRDHUP))
-				pty_eof=true;
+		size_t committed=0;
+		if(coro_write_all(s->master,chunk.data,chunk.length,CORO_NEVER,
+			&committed)<0||committed!=chunk.length){
+			telnet_event_send(s,TELNET_PTY_ERROR);
+			return errno?telnet_fail(errno):telnet_fail(EIO);
 		}
 	}
-	free(buffers);
-	if(!child_done){
-		(void)kill(child,SIGHUP);
-		do child=waitpid(child,NULL,0);while(child<0&&errno==EINTR);
+}
+
+static int telnet_socket_writer(void*arg){
+	telnet_session*s=arg;
+	telnet_chunk chunk;
+	for(;;){
+		if(coro_channel_receive(s->socket_output,&chunk,CORO_NEVER)<0){
+			if(errno==ECANCELED)return 0;
+			telnet_event_send(s,TELNET_SOCKET_ERROR);
+			return -errno;
+		}
+		size_t committed=0;
+		if(coro_write_all(s->socket,chunk.data,chunk.length,CORO_NEVER,
+			&committed)<0||committed!=chunk.length){
+			telnet_event_send(s,TELNET_SOCKET_ERROR);
+			return errno?telnet_fail(errno):telnet_fail(EIO);
+		}
+	}
+}
+
+static int telnet_child_waiter(void*arg){
+	telnet_session*s=arg;
+	int status;
+	int r=coro_process_wait(s->process,CORO_NEVER,&status);
+	if(s->options->debug)net_error("session fd=%d child wait=%d status=0x%x errno=%d",coro_fd_number(s->socket),r,status,errno);
+	if(r<0&&errno!=ECANCELED)return -errno;
+	if(!r)telnet_event_send(s,TELNET_CHILD_EXIT);
+	return 0;
+}
+
+static int telnet_relay(telnet_session*s){
+	static const coro_options options={
+		.name="telnet relay",.stack_size=TELNET_RELAY_STACK_SIZE,
+		.run_cancelled=1,
+	};
+	coro_scope*scope=coro_scope_open(CORO_NEVER);
+	int status=0;
+	if(!scope||coro_spawn(scope,&options,telnet_socket_reader,s,NULL)<0||
+	   coro_spawn(scope,&options,telnet_socket_writer,s,NULL)<0||
+	   coro_spawn(scope,&options,telnet_pty_reader,s,NULL)<0||
+	   coro_spawn(scope,&options,telnet_pty_writer,s,NULL)<0||
+	   coro_spawn(scope,&options,telnet_child_waiter,s,NULL)<0)
+		goto done;
+	for(;;){
+		enum telnet_event event;
+		int r=coro_channel_receive(s->events,&event,CORO_NEVER);
+		if(r<0){
+			if(errno!=ECANCELED)status=1;
+			break;
+		}
+		if(event==TELNET_CHILD_EXIT){
+			if(s->options->debug)net_error("session fd=%d child exited",coro_fd_number(s->socket));
+			if(s->options->close_on_exit)break;
+		}else break;
+	}
+done:
+	if(scope){
+		coro_scope_cancel(scope);
+		if(coro_scope_join(scope)<0)status=1;
+		if(coro_scope_close(scope)<0)status=1;
 	}
 	return status;
 }
 
-static int telnet_session(int socket_fd,const telnetd_options*options){
+static int telnet_session_task(void*arg);
+
+typedef struct telnet_connection{
+	int fd;
+	coro_fd*socket;
+	const telnetd_options*options;
+}telnet_connection;
+
+static int telnet_server_session(void*arg){
+	(void)telnet_session_task(arg);
+	return 0;
+}
+
+static int telnet_adopt_master(telnet_session*session){
+	if(coro_fd_adopt(session->master_fd,&session->master)<0){
+		close(session->master_fd);
+		session->master_fd=-1;
+		return -1;
+	}
+	session->master_fd=coro_fd_number(session->master);
+	return 0;
+}
+
+static void telnet_close_master(telnet_session*session){
+	if(session->master)coro_fd_close(session->master);
+	else if(session->master_fd>=0)close(session->master_fd);
+}
+
+static int telnet_session_task(void*arg){
 	static const uint8_t negotiation[]={
 		TELNET_IAC,TELNET_WILL,TELOPT_ECHO,
 		TELNET_IAC,TELNET_WILL,TELOPT_SGA,
 		TELNET_IAC,TELNET_DO,TELOPT_SGA,
 		TELNET_IAC,TELNET_DO,TELOPT_NAWS,
 	};
-	int master=-1,status;
-	pid_t child;
-	if(telnet_send_all(socket_fd,negotiation,sizeof(negotiation))<0){
+	telnet_connection*connection=arg;
+	const telnetd_options*options=connection->options;
+	telnet_session*session=calloc(1,sizeof(*session));
+	int slave=-1,status=1;
+	if(!session)goto done;
+	session->options=options,session->master_fd=-1;
+	if(connection->socket)session->socket=connection->socket;
+	else if(coro_fd_adopt(connection->fd,&session->socket)<0){
+		close(connection->fd);goto done;
+	}
+	if(options->debug)net_error("session fd=%d negotiated",coro_fd_number(session->socket));
+	if(coro_write_all(session->socket,negotiation,sizeof(negotiation),CORO_NEVER,
+	   NULL)<0){
 		if(options->debug)net_perror("negotiate");
-		return 1;
+		goto done;
 	}
 	if(options->line_mode){
 		uint8_t line[]={TELNET_IAC,TELNET_DO,TELOPT_LINEMODE};
-		(void)telnet_send_all(socket_fd,line,sizeof(line));
+		(void)coro_write_all(session->socket,line,sizeof(line),CORO_NEVER,NULL);
 	}
-	telnet_send_issue(socket_fd,options->issue);
-	child=forkpty(&master,NULL,NULL,NULL);
-	if(child<0){net_perror("forkpty");return 1;}
-	if(child==0){
-		char*const arguments[]={(char*)options->login,NULL};
-		if(socket_fd>STDERR_FILENO)close(socket_fd);
-		execvp(options->login,arguments);
-		net_perror(options->login);
-		exit(errno==ENOENT?127:126);
+	if(options->issue_length&&coro_write_all(session->socket,options->issue_data,
+	   options->issue_length,CORO_NEVER,NULL)<0)goto done;
+	if(options->debug)net_error("session fd=%d opening pty",coro_fd_number(session->socket));
+	if(openpty(&session->master_fd,&slave,NULL,NULL,NULL)<0){
+		net_perror("openpty");goto done;
 	}
-	status=telnet_relay(socket_fd,master,child,options);
-	close(master);
+	if(options->debug)net_error("session fd=%d pty=%d",coro_fd_number(session->socket),session->master_fd);
+	char*arguments[]={(char*)options->login,NULL};
+	coro_process_options process={
+		.path=options->login,.argv=arguments,.input=slave,.output=slave,
+		.error=slave,.controlling_terminal=true,.deadline=CORO_NEVER,
+	};
+	if(coro_process_spawn(&process,&session->process)<0){
+		net_perror("login process");goto done;
+	}
+	if(options->debug)net_error("session fd=%d login spawned",coro_fd_number(session->socket));
+	close(slave);slave=-1;
+	if(telnet_adopt_master(session)<0)goto done;
+	session->pty_input=coro_channel_create(8,sizeof(telnet_chunk));
+	session->socket_output=coro_channel_create(8,sizeof(telnet_chunk));
+	session->events=coro_channel_create(8,sizeof(enum telnet_event));
+	if(!session->pty_input||!session->socket_output||!session->events)goto done;
+	if(options->debug)net_error("session fd=%d relaying",coro_fd_number(session->socket));
+	status=telnet_relay(session);
+	if(options->debug)net_error("session fd=%d relay status=%d errno=%d",coro_fd_number(session->socket),status,errno);
+done:
+	if(slave>=0)close(slave);
+	if(session){
+		if(session->process)coro_process_close(session->process);
+		telnet_close_master(session);
+		if(session->socket)coro_fd_close(session->socket);
+		if(session->events)coro_channel_destroy(session->events);
+		if(session->socket_output)coro_channel_destroy(session->socket_output);
+		if(session->pty_input)coro_channel_destroy(session->pty_input);
+		free(session);
+	}
+	free(connection);
 	return status;
 }
 
@@ -451,7 +586,8 @@ static int telnet_listener(const telnetd_options*options){
 	result=getaddrinfo(host[0]?host:NULL,port,&hints,&addresses);
 	if(result){net_error("%s",gai_strerror(result));errno=EINVAL;return -1;}
 	for(address=addresses;address;address=address->ai_next){
-		fd=socket(address->ai_family,address->ai_socktype,address->ai_protocol);
+		fd=socket(address->ai_family,address->ai_socktype|SOCK_CLOEXEC,
+			address->ai_protocol);
 		if(fd<0){saved=errno;continue;}
 		(void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
 		if(bind(fd,address->ai_addr,address->ai_addrlen)==0&&listen(fd,16)==0)break;
@@ -467,11 +603,12 @@ static bool telnet_reverse_ok(
 	const struct sockaddr*address,socklen_t length,const telnetd_options*options
 ){
 	char host[NI_MAXHOST];
-	int result;
+	int resolver_error;
 	if(!options->reverse_lookup)return true;
-	result=getnameinfo(address,length,host,sizeof(host),NULL,0,NI_NAMEREQD);
-	if(result){
-		if(options->debug)net_error("reverse lookup failed: %s",gai_strerror(result));
+	if(coro_nameinfo(address,length,host,sizeof(host),NULL,0,NI_NAMEREQD,
+	   &resolver_error,CORO_NEVER)<0||resolver_error){
+		if(options->debug)net_error("reverse lookup failed: %s",
+			gai_strerror(resolver_error));
 		return false;
 	}
 	return true;
@@ -491,6 +628,102 @@ static int telnet_daemonize(void){
 		if(nullfd>STDERR_FILENO)close(nullfd);
 	}
 	return 0;
+}
+
+typedef struct telnet_server{
+	int listener;
+	const telnetd_options*options;
+}telnet_server;
+
+static int telnet_server_root(void*arg){
+	static const coro_options session_options={
+		.name="telnet session",.stack_size=TELNET_STACK_SIZE,.run_cancelled=1,
+	};
+	telnet_server*server=arg;
+	coro_fd*listener=NULL;
+	coro_scope*sessions=coro_scope_open(CORO_NEVER);
+	int result=1;
+	if(!sessions||coro_fd_adopt(server->listener,&listener)<0){
+		close(server->listener);goto done;
+	}
+	for(;;){
+		telnet_connection*connection=NULL;
+		coro_fd*connected=NULL;
+		struct sockaddr_storage peer={0};
+		socklen_t peer_length=sizeof(peer);
+		if(coro_accept(listener,(struct sockaddr*)&peer,&peer_length,
+		   CORO_NEVER,&connected)<0){
+			if(server->options->debug)net_error("accept failed: %s",strerror(errno));
+			if(errno==ECANCELED){result=0;break;}
+			if(coro_sleep_until(coro_now()+10000000ULL)<0){
+				if(errno==ECANCELED)result=0;
+				break;
+			}
+			continue;
+		}
+		if(server->options->debug)net_error("accepted fd=%d",coro_fd_number(connected));
+		if(!telnet_reverse_ok((struct sockaddr*)&peer,peer_length,server->options)){
+			coro_fd_close(connected);continue;
+		}
+		if(!(connection=calloc(1,sizeof(*connection)))){
+			coro_fd_close(connected);continue;
+		}
+		int connected_fd=coro_fd_number(connected);
+		int one=1;
+		if(server->options->keepalive)
+			(void)setsockopt(connected_fd,SOL_SOCKET,SO_KEEPALIVE,
+				&one,sizeof(one));
+		connection->fd=connected_fd;
+		connection->socket=connected;
+		connection->options=server->options;
+		if(coro_spawn(sessions,&session_options,telnet_server_session,
+		   connection,NULL)<0){
+			if(server->options->debug)net_error("session spawn failed: %s",strerror(errno));
+			coro_fd_close(connected);free(connection);
+		}
+	}
+done:
+	if(sessions){
+		coro_scope_cancel(sessions);
+		if(coro_scope_join(sessions)<0)result=1;
+		if(coro_scope_close(sessions)<0)result=1;
+	}
+	else if(server->listener>=0)close(server->listener);
+	if(listener)coro_fd_close(listener);
+	return result?telnet_fail(errno):0;
+}
+
+#ifdef CONFIG_SELFTEST
+int telnetd_test_master_cleanup(int master,int source,int*replacement,int*remaining){
+	telnet_session*session=calloc(1,sizeof(*session));
+	if(!session){close(master);return -1;}
+	session->master_fd=master;
+	int result=telnet_adopt_master(session),error=errno;
+	*replacement=fcntl(source,F_DUPFD_CLOEXEC,master);
+	telnet_close_master(session);
+	*remaining=session->master_fd;
+	free(session);
+	errno=error;
+	return result;
+}
+
+int telnetd_test_listener_cloexec(void){
+	telnetd_options options={.bind="127.0.0.1:0",.port="0"};
+	int fd=telnet_listener(&options);
+	if(fd<0)return -1;
+	int flags=fcntl(fd,F_GETFD);
+	close(fd);
+	return flags<0?-1:!!(flags&FD_CLOEXEC);
+}
+
+#endif
+
+static int telnet_inetd_root(void*arg){
+	telnet_connection*source=arg;
+	telnet_connection*owned=calloc(1,sizeof(*owned));
+	if(!owned)return -1;
+	*owned=*source;
+	return telnet_session_task(owned);
 }
 
 int telnetd_main(int argc,char**argv){
@@ -553,39 +786,34 @@ int telnetd_main(int argc,char**argv){
 		net_error("login program and port must not be empty");return 2;
 	}
 	(void)signal(SIGPIPE,SIG_IGN);
-	if(options.inetd)return telnet_session(STDIN_FILENO,&options);
+	if(telnet_load_issue(&options)){
+		net_perror("issue file");
+		return 1;
+	}
+	coro_config config={
+		.poller="epoll",.max_tasks=TELNET_MAX_CLIENTS*6+1,
+		.max_stack_bytes=TELNET_MAX_CLIENTS*(TELNET_STACK_SIZE+
+			TELNET_RELAY_STACK_SIZE*5)+TELNET_STACK_SIZE,
+		.stack_size=TELNET_STACK_SIZE,.processes=true,
+	};
+	if(options.inetd){
+		telnet_connection connection={.fd=STDIN_FILENO,.options=&options};
+		int result=coro_run(&config,telnet_inetd_root,&connection);
+		free(options.issue_data);
+		return result<0?1:result;
+	}
 	listener=telnet_listener(&options);
-	if(listener<0){net_perror("listen");return 1;}
+	if(listener<0){net_perror("listen");free(options.issue_data);return 1;}
 	if(!options.foreground){
 		daemonized=telnet_daemonize();
-		if(daemonized<0){net_perror("fork");close(listener);return 1;}
-		if(daemonized>0){close(listener);return 0;}
+		if(daemonized<0){
+			net_perror("fork");close(listener);free(options.issue_data);return 1;
+		}
+		if(daemonized>0){close(listener);free(options.issue_data);return 0;}
 	}
-	for(;;){
-		struct sockaddr_storage peer={0};
-		socklen_t peer_length=sizeof(peer);
-		int connected,one=1;
-		pid_t child;
-		while(waitpid(-1,NULL,WNOHANG)>0);
-		connected=accept(listener,(struct sockaddr*)&peer,&peer_length);
-		if(connected<0){
-			if(errno==EINTR)continue;
-			net_perror("accept");close(listener);return 1;
-		}
-		if(!telnet_reverse_ok((struct sockaddr*)&peer,peer_length,&options)){
-			close(connected);continue;
-		}
-		if(options.keepalive)
-			(void)setsockopt(connected,SOL_SOCKET,SO_KEEPALIVE,&one,sizeof(one));
-		child=fork();
-		if(child<0){net_perror("fork");close(connected);continue;}
-		if(child==0){
-			int status;
-			close(listener);
-			status=telnet_session(connected,&options);
-			close(connected);
-			exit(status);
-		}
-		close(connected);
-	}
+	telnet_server server={.listener=listener,.options=&options};
+	int result=coro_run(&config,telnet_server_root,&server);
+	if(result<0)net_perror("telnetd");
+	free(options.issue_data);
+	return result<0?1:result;
 }

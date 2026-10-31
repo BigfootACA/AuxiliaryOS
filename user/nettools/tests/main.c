@@ -15,6 +15,7 @@ int main(void){
 		{"dhcp-client",test_dhcp_client},
 		{"cli",test_cli},
 		{"applet",test_applet},
+		{"telnetd",test_telnetd},
 	};
 	unsigned passed=0,failed=0;
 	for(size_t i=0;i<sizeof(suites)/sizeof(suites[0]);i++){

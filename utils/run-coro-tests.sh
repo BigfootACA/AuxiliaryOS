@@ -6,11 +6,23 @@ shift
 if [ "$mode" = pack ];then
 	build=$1
 	out=$2
-	mkdir -p "$out/root/bin" "$out/root/lib" "$out/root/tmp" "$out/root/dev"
+	program=${3:-coro-selftest}
+	if [ "$program" = nettools-selftest ];then
+		marker=${4:-nettools self test done:}
+	else
+		marker=${4:-coro context: PASS}
+	fi
+	mkdir -p "$out/root/bin" "$out/root/tmp" "$out/root/dev"
 	cp "$build/kernel.kern" "$out/kernel.kern"
-	cp "$build/user/ldso.elf" "$out/root/lib/ld.so"
-	cp "$build/user/libc.so" "$build/user/libcoro.so" "$out/root/lib/"
-	cp "$build/user/${3:-coro-selftest}.elf" "$out/root/bin/coro-selftest"
+	ln -s /kifs/lib "$out/root/lib"
+	cp "$build/user/$program.elf" "$out/root/bin/coro-selftest"
+	if [ "$program" = nettools-selftest ];then
+		cp "$build/user/nettools.elf" "$out/root/bin/nettools"
+		ln -s nettools "$out/root/bin/iperf3"
+		ln -s nettools "$out/root/bin/telnetd"
+		cp "$build/user/coro-selftest.elf" "$out/root/bin/coro-selftest-child"
+	fi
+	printf '%s\n' "$marker" >"$out/expected-marker"
 	(cd "$out/root"&&find . -print0|sort -z|cpio --null -o -H newc --quiet) >"$out/initramfs.cpio"
 	rm -r "$out/root"
 	exit
@@ -24,8 +36,11 @@ arm64)
 	vm=(qemu-system-aarch64 -machine virt,virtualization=off -accel kvm
 		-cpu host -kernel "$out/kernel.kern" -initrd "$out/initramfs.cpio"
 		-append "$args");;
-riscv64)
-	vm=(qemu-system-riscv64 -machine virt -bios default -cpu rv64
+arm)
+	vm=(qemu-system-arm -machine virt,virtualization=off -accel tcg -cpu cortex-a7
+		-kernel "$out/kernel.kern" -initrd "$out/initramfs.cpio" -append "$args");;
+riscv32|riscv64)
+	vm=("qemu-system-$arch" -machine virt -bios default -cpu "rv${arch#riscv}"
 		-kernel "$out/kernel.kern" -initrd "$out/initramfs.cpio" -append "$args");;
 x86_64)
 	args="$args console=ttyS0"
@@ -41,12 +56,18 @@ x86_64)
 *)exit 2;;
 esac
 status=0
-timeout "${CORO_QEMU_TIMEOUT:-180}" "${vm[@]}" -smp 2 -m 1024 -display none -no-reboot \
+timeout "${CORO_QEMU_TIMEOUT:-180}" "${vm[@]}" -smp "${CORO_QEMU_SMP:-2}" \
+	-m "${CORO_QEMU_MEMORY:-1024}" -display none -no-reboot \
 	-serial "file:$out/test.log" >"$out/qemu.log" 2>&1||status=$?
 if [ "$status" != 0 ];then
-	[ "$arch" = riscv64 ]&&[ "$status" = 124 ]||exit "$status"
+	[[ "$arch" == riscv* ]]&&[ "$status" = 124 ]||exit "$status"
 fi
-grep -aq 'coro context: PASS' "$out/test.log"
+if [ -f "$out/expected-marker" ];then
+	IFS= read -r marker <"$out/expected-marker"
+else
+	marker='coro context: PASS'
+fi
+grep -Faq -- "$marker" "$out/test.log"
 grep -aq 'userspace init exited with 0' "$out/test.log"
 running=$(grep -a 'Command line:' "$out/test.log"|head -1|tr -d '\r')
 count=0
