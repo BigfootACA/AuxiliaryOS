@@ -16,6 +16,18 @@ $(O)/utils/efi-fixtures/metronome-hold.c.o: $(TOPDIR)/utils/efi-fixtures/metrono
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_METRONOME_HOLD -c $< -o $@
 
+$(O)/utils/efi-fixtures/mp-probe-1.c.o: $(TOPDIR)/utils/efi-fixtures/mp-probe.c $(TOPDIR)/include/efi/protocols/mp_services.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -mno-outline-atomics -DEFI_MP_EXPECTED_CPUS=1 -c $< -o $@
+
+$(O)/utils/efi-fixtures/mp-probe-4.c.o: $(TOPDIR)/utils/efi-fixtures/mp-probe.c $(TOPDIR)/include/efi/protocols/mp_services.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -mno-outline-atomics -DEFI_MP_EXPECTED_CPUS=4 -c $< -o $@
+
+$(O)/utils/efi-fixtures/mp-ready.c.o: $(TOPDIR)/utils/efi-fixtures/mp-probe.c $(TOPDIR)/include/efi/protocols/mp_services.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -mno-outline-atomics -DEFI_MP_EXPECTED_CPUS=1 -DEFI_MP_READY_ONLY -c $< -o $@
+
 $(O)/utils/efi-fixtures/nv-fault.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

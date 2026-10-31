@@ -106,6 +106,7 @@ summary_pattern+='|EFI DXE self test done:'
 summary_pattern+='|TE self test done:|EFI TE self test done:'
 summary_pattern+='|EFI Metronome self test done:'
 summary_pattern+='|EFI Timer architectural self test done:'
+summary_pattern+='|EFI MP Services self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|EFI identity table self test done:'
@@ -184,6 +185,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/metronome-probe.efi" "$BUILD_DIR/
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-probe.efi" "$BUILD_DIR/utils/efi-fixtures/timer-arch-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-driver.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-peer.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/mp-probe-1.efi" "$BUILD_DIR/utils/efi-fixtures/mp-probe-4.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/mp-ready.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
@@ -227,6 +230,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{metronome-probe,metronome-hold}.efi "$LOGDIR
 chmod 755 "$LOGDIR/initramfs/efi/"{metronome-probe,metronome-hold}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"timer-arch-{probe,fault,driver,peer}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"timer-arch-{probe,fault,driver,peer}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{mp-probe-1,mp-probe-4,mp-ready}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{mp-probe-1,mp-probe-4,mp-ready}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi
@@ -465,6 +470,14 @@ run_case(){
 		if [ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI Metronome native execution: el1' "$log";fi
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI (Metronome|Stall).*' "$log"
+		return
+	fi
+	if [ "$checks" = mp ];then
+		grep -aEq 'EFI MP Services self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq "EFI MP Services probe passed: $cpus processor" "$log"
+		grep -aq 'EFI MP Services ReadyToBoot restriction passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI MP Services (probe passed|ReadyToBoot restriction passed|self test done:)' "$log"
 		return
 	fi
 	if [ "$checks" = te ];then
@@ -796,6 +809,7 @@ selectors+=',efi-dxe'
 selectors+=',te,efi-te'
 selectors+=',efi-metronome'
 selectors+=',efi-timer-arch'
+selectors+=',efi-mp-services'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',efi-identity'
@@ -853,6 +867,11 @@ fi
 if [ "${EFI_TIMER_ARCH_ONLY:-0}" = 1 ];then
 	run_case timer-arch-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-timer-arch kernel_only_test" timer_arch
 	run_case timer-arch-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-timer-arch kernel_only_test" timer_arch
+	exit
+fi
+if [ "${EFI_MP_ONLY:-0}" = 1 ];then
+	run_case mp-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-mp-services kernel_only_test" mp
+	run_case mp-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-mp-services kernel_only_test" mp
 	exit
 fi
 if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
