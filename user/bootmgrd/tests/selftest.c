@@ -13,6 +13,7 @@
 static unsigned failures;
 /* Disks the fake scan finds, one entry each. */
 static unsigned disks;
+static char set_variable[32];
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
@@ -49,9 +50,42 @@ static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*statu
 	return 0;
 }
 
+static int fake_variables(int bus,ipcbus_writer*writer){
+	static const uint8_t guid[16]={0};
+	(void)bus;
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Variables");
+	ipcbus_write_array_begin(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"TestVar");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,guid,sizeof(guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,"test",4);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_array_end(writer);
+	ipcbus_write_key(writer,"StorageUsed");
+	ipcbus_write_int(writer,4);
+	ipcbus_write_map_end(writer);
+	return writer->error?-1:0;
+}
+
+static int fake_set_variable(int bus,const ipcbus_message*message){
+	const char*name=ipcbus_view_string(ipcbus_view_get(message->value,"Name"),NULL);
+	(void)bus;
+	if(!name)return -EINVAL;
+	snprintf(set_variable,sizeof(set_variable),"%s",name);
+	return 0;
+}
+
 static const bootmgrd_ops fake_ops={
 	.scan=fake_scan,
 	.boot=fake_boot,
+	.efi_variables=fake_variables,
+	.efi_set_variable=fake_set_variable,
 	.devices=TEST_DEVICES,
 };
 
@@ -90,6 +124,7 @@ typedef struct call_reply{
 	int32_t status;
 	int64_t exit_code;
 	int64_t efi_status;
+	char variable[32];
 }call_reply;
 
 static void on_reply(int bus,int async,const ipcbus_message*message,void*userdata){
@@ -99,6 +134,9 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 	reply->status=message->error?-message->error:message->status;
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"exit_code"),&reply->exit_code);
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"status"),&reply->efi_status);
+	ipcbus_view variables=ipcbus_view_get(message->value,"Variables");
+	const char*name=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(variables,0),"Name"),NULL);
+	if(name)snprintf(reply->variable,sizeof(reply->variable),"%s",name);
 }
 
 /* Calls a method of the daemon and runs both ends until it answers. */
@@ -176,6 +214,34 @@ static void test_boot(void){
 	check(!seteuid(saved),"and the test returns to its own user");
 }
 
+static void test_efi_api(void){
+	ipcbus_writer writer;
+	call_reply reply=call("EfiVariables",NULL);
+	int r;
+	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
+		"bootmgrd forwards the EFI variable inventory");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"Name");
+	ipcbus_write_string(&writer,"ChosenVar");
+	ipcbus_write_key(&writer,"Attributes");
+	ipcbus_write_int(&writer,7);
+	ipcbus_write_key(&writer,"Data");
+	ipcbus_write_blob(&writer,"value",5);
+	ipcbus_write_map_end(&writer);
+	set_variable[0]=0;
+	reply=(call_reply){0};
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0)reply.done=true,reply.status=-errno;
+	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"ChosenVar"),
+		"bootmgrd forwards an EFI variable write");
+}
+
 int main(void){
 	if((client=ipcbus_create())<0){
 		printf("FAIL: open a bus: %s\n",strerror(errno));
@@ -183,6 +249,7 @@ int main(void){
 	}
 	test_entries();
 	test_boot();
+	test_efi_api();
 	bootmgrd_close(&server);
 	(void)ipcbus_destroy(client);
 	if(failures){

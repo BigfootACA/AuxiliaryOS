@@ -18,6 +18,9 @@
 typedef struct bootmgrd_ops{
 	int(*scan)(bootmenu_list*list);
 	int(*boot)(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+	/* EFI variables as the kernel interface reports them, and a write of the caller's map. */
+	int(*efi_variables)(int bus,ipcbus_writer*writer);
+	int(*efi_set_variable)(int bus,const ipcbus_message*message);
 	const char*devices;
 }bootmgrd_ops;
 
