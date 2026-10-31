@@ -27,25 +27,41 @@
 #include<kernel/soc/iommu.h>
 
 #define IPA_SDM845_HW_VERSION 0x0dU
+#define IPA_V55_HW_VERSION 0x18U
 #define IPA_SDM845_CORE_RATE 75000000ULL
+#define IPA_V55_CORE_RATE 120000000ULL
 #define IPA_DOWNSTREAM_WRAPPER_SIZE 0x34000U
 #define IPA_DOWNSTREAM_REG_OFFSET 0x40000U
 #define IPA_REGISTER_SIZE 0x7000U
 #define IPA_SHARED_SIZE 0x2000U
 #define GSI_MIN_REGISTER_SIZE 0x2c000U
 
-#define IPA_VERSION_OFFSET 0x34U
-#define IPA_QSB_MAX_WRITES_OFFSET 0x74U
-#define IPA_QSB_MAX_READS_OFFSET 0x78U
-#define IPA_BCR_OFFSET 0x1d0U
-#define IPA_COUNTER_CFG_OFFSET 0x1f0U
-#define IPA_IDLE_INDICATION_CFG_OFFSET 0x220U
+#define IPA_SDM845_VERSION_OFFSET 0x34U
+#define IPA_SDM845_QSB_MAX_WRITES_OFFSET 0x74U
+#define IPA_SDM845_QSB_MAX_READS_OFFSET 0x78U
+#define IPA_SDM845_BCR_OFFSET 0x1d0U
+#define IPA_SDM845_COUNTER_CFG_OFFSET 0x1f0U
+#define IPA_SDM845_IDLE_INDICATION_CFG_OFFSET 0x220U
 
 #define IPA_SDM845_BCR 0x3bU
 #define IPA_SDM845_QSB_MAX_WRITES 0x48U
 #define IPA_SDM845_QSB_MAX_READS 0xc8U
 #define IPA_SDM845_COUNTER_CFG 0xf0U
 #define IPA_SDM845_IDLE_DEBOUNCE 0x100U
+
+#define IPA_V55_COMP_HW_VERSION_OFFSET 0x40U
+#define IPA_V55_VERSION_OFFSET 0x44U
+#define IPA_V55_COMP_CFG_OFFSET 0x48U
+#define IPA_V55_QSB_MAX_WRITES_OFFSET 0x70U
+#define IPA_V55_QSB_MAX_READS_OFFSET 0x74U
+#define IPA_V55_IDLE_INDICATION_CFG_OFFSET 0x4a8U
+
+#define IPA_V55_COMP_CFG_MULTI_INORDER 0x180U
+#define IPA_V55_QSB_MAX_WRITES 0x00U
+#define IPA_V55_QSB_MAX_READS 0x8cU
+#define IPA_V55_IDLE_DEBOUNCE 0x100U
+#define IPA_V55_HW_MAJOR(value) ((value)>>28)
+#define IPA_V55_HW_MINOR(value) (((value)>>16)&0xfffU)
 
 typedef struct ipa_profile{
 	bool downstream_wrapper;
@@ -91,25 +107,36 @@ static const ipa_smmu_profile ipa_smmu_uc_profile={.name="uC",.require_iova_rang
 static const ipa_profile ipa_downstream_profile={.downstream_wrapper=true};
 static const ipa_profile ipa_mainline_profile={.downstream_wrapper=false};
 
-static device_mem*ipa_find_resource(device*dev,uint64_t real){
-	for(device_mem*resource=dev?dev->res:NULL;resource;resource=resource->next)
-		if(resource->real==real)return resource;
+static device_mem*ipa_find_containing_resource(device*dev,uint64_t real,size_t size,uint32_t*offset){
+	if(unlikely(!offset))return NULL;
+	for(device_mem*resource=dev?dev->res:NULL;resource;resource=resource->next){
+		if(unlikely(real<resource->real))continue;
+		uint64_t delta=real-resource->real;
+		if(delta>resource->length||size>resource->length-delta)continue;
+		*offset=(uint32_t)delta;
+		return resource;
+	}
 	return NULL;
 }
 
 static int ipa_get_resources(device*dev,const ipa_profile*profile,ipa_hw*ipa){
 	device_mem*first,*second,*third,*registers;
+	uint32_t offset=0,register_offset=IPA_DOWNSTREAM_REG_OFFSET;
 	uint64_t register_real;
 	if(unlikely(!dev||!profile||!ipa||!(first=dev->res)||!(second=first->next)))return EINVAL;
 	if(profile->downstream_wrapper){
 		if(first->length<IPA_DOWNSTREAM_WRAPPER_SIZE||second->length<GSI_MIN_REGISTER_SIZE)return ERANGE;
-		register_real=first->real+IPA_DOWNSTREAM_REG_OFFSET;
+		(void)of_read_u32(&dev->of,"qcom,ipa-cfg-offset",&register_offset);
+		if(register_offset&3U)return EINVAL;
+		register_real=(uint64_t)first->real+register_offset;
 		if(register_real<first->real)return EOVERFLOW;
-		registers=ipa_find_resource(dev,register_real);
-		if(!registers&&(registers=device_mem_add(dev,(uintptr_t)register_real,IPA_REGISTER_SIZE+IPA_SHARED_SIZE))==NULL)
-			return errno?:ENOMEM;
-		if(registers->length<IPA_REGISTER_SIZE+IPA_SHARED_SIZE)return ERANGE;
-		ipa->ipa_base=(uint8_t*)(uintptr_t)registers->base;
+		if((registers=ipa_find_containing_resource(dev,register_real,IPA_REGISTER_SIZE+IPA_SHARED_SIZE,&offset)))
+			ipa->ipa_base=(uint8_t*)(uintptr_t)registers->base+offset;
+		else{
+			registers=device_mem_add(dev,(uintptr_t)register_real,IPA_REGISTER_SIZE+IPA_SHARED_SIZE);
+			if(!registers)return errno?:ENOMEM;
+			ipa->ipa_base=(uint8_t*)(uintptr_t)registers->base;
+		}
 		ipa->shared_base=ipa->ipa_base+IPA_REGISTER_SIZE;
 		ipa->gsi_base=(uint8_t*)(uintptr_t)second->base;
 		ipa->ipa_size=IPA_REGISTER_SIZE;
@@ -129,15 +156,18 @@ static int ipa_get_resources(device*dev,const ipa_profile*profile,ipa_hw*ipa){
 }
 
 static int ipa_enable_power(device*dev,const ipa_profile*profile,ipa_hw*ipa){
+	const char*name="ipa";
 	int r;
-	if(profile->downstream_wrapper)ipa->core_clock=clk_get_by_name(dev,"ipa");
+	uint64_t rate=ipa->version==IPA_V55_HW_VERSION?IPA_V55_CORE_RATE:IPA_SDM845_CORE_RATE;
+	if(ipa->version==IPA_V55_HW_VERSION)name="core_clk";
+	if(profile->downstream_wrapper)ipa->core_clock=clk_get_by_name(dev,name);
 	else ipa->core_clock=clk_get(dev,"core");
 	if(!ipa->core_clock){
 		r=errno?:EPROBE_DEFER;
 		if(profile->downstream_wrapper&&r==ENOENT)r=EPROBE_DEFER;
 		return r;
 	}
-	r=clk_set_rate(ipa->core_clock,IPA_SDM845_CORE_RATE);
+	r=clk_set_rate(ipa->core_clock,rate);
 	if(r&&r!=ENOTSUP)goto fail;
 	if((r=clk_prepare_enable(ipa->core_clock))!=0)goto fail;
 	ipa->clock_enabled=true;
@@ -151,17 +181,50 @@ fail:
 static int ipa_configure_sdm845(ipa_hw*ipa){
 	uint32_t version;
 	if(unlikely(!ipa||!ipa->clock_enabled||!ipa->ipa_base||ipa->ipa_size<IPA_REGISTER_SIZE))return EINVAL;
-	version=mmio_read32(ipa->ipa_base+IPA_VERSION_OFFSET);
+	version=mmio_read32(ipa->ipa_base+IPA_SDM845_VERSION_OFFSET);
 	if(!version||version==UINT32_MAX)return ENODEV;
-	mmio_write32(ipa->ipa_base+IPA_BCR_OFFSET,IPA_SDM845_BCR);
-	mmio_write32(ipa->ipa_base+IPA_QSB_MAX_WRITES_OFFSET,IPA_SDM845_QSB_MAX_WRITES);
-	mmio_write32(ipa->ipa_base+IPA_QSB_MAX_READS_OFFSET,IPA_SDM845_QSB_MAX_READS);
-	mmio_write32(ipa->ipa_base+IPA_COUNTER_CFG_OFFSET,IPA_SDM845_COUNTER_CFG);
-	mmio_write32(ipa->ipa_base+IPA_IDLE_INDICATION_CFG_OFFSET,IPA_SDM845_IDLE_DEBOUNCE);
-	if(mmio_read32(ipa->ipa_base+IPA_BCR_OFFSET)!=IPA_SDM845_BCR)return EIO;
+	mmio_write32(ipa->ipa_base+IPA_SDM845_BCR_OFFSET,IPA_SDM845_BCR);
+	mmio_write32(ipa->ipa_base+IPA_SDM845_QSB_MAX_WRITES_OFFSET,IPA_SDM845_QSB_MAX_WRITES);
+	mmio_write32(ipa->ipa_base+IPA_SDM845_QSB_MAX_READS_OFFSET,IPA_SDM845_QSB_MAX_READS);
+	mmio_write32(ipa->ipa_base+IPA_SDM845_COUNTER_CFG_OFFSET,IPA_SDM845_COUNTER_CFG);
+	mmio_write32(ipa->ipa_base+IPA_SDM845_IDLE_INDICATION_CFG_OFFSET,IPA_SDM845_IDLE_DEBOUNCE);
+	if(mmio_read32(ipa->ipa_base+IPA_SDM845_BCR_OFFSET)!=IPA_SDM845_BCR)return EIO;
 	ipa->hardware_version=version;
 	ipa->configured=true;
 	return 0;
+}
+
+static int ipa_configure_v55(ipa_hw*ipa){
+	uint32_t revision,ipa_revision,value;
+	if(unlikely(!ipa||!ipa->clock_enabled||!ipa->ipa_base||ipa->ipa_size<IPA_REGISTER_SIZE))return EINVAL;
+	revision=mmio_read32(ipa->ipa_base+IPA_V55_COMP_HW_VERSION_OFFSET);
+	ipa_revision=mmio_read32(ipa->ipa_base+IPA_V55_VERSION_OFFSET);
+	if(!revision||revision==UINT32_MAX||!ipa_revision||ipa_revision==UINT32_MAX)return ENODEV;
+	if(IPA_V55_HW_MAJOR(revision)!=5U||IPA_V55_HW_MINOR(revision)!=5U)return ENOTSUP;
+	value=mmio_read32(ipa->ipa_base+IPA_V55_COMP_CFG_OFFSET);
+	mmio_write32(ipa->ipa_base+IPA_V55_COMP_CFG_OFFSET,value|IPA_V55_COMP_CFG_MULTI_INORDER);
+	mmio_write32(ipa->ipa_base+IPA_V55_QSB_MAX_WRITES_OFFSET,IPA_V55_QSB_MAX_WRITES);
+	mmio_write32(ipa->ipa_base+IPA_V55_QSB_MAX_READS_OFFSET,IPA_V55_QSB_MAX_READS);
+	mmio_write32(ipa->ipa_base+IPA_V55_IDLE_INDICATION_CFG_OFFSET,IPA_V55_IDLE_DEBOUNCE);
+	if(
+		(mmio_read32(ipa->ipa_base+IPA_V55_COMP_CFG_OFFSET)&IPA_V55_COMP_CFG_MULTI_INORDER)!=
+			IPA_V55_COMP_CFG_MULTI_INORDER||
+		(mmio_read32(ipa->ipa_base+IPA_V55_QSB_MAX_WRITES_OFFSET)&0xffU)!=
+			IPA_V55_QSB_MAX_WRITES||
+		(mmio_read32(ipa->ipa_base+IPA_V55_QSB_MAX_READS_OFFSET)&0xffU)!=
+			IPA_V55_QSB_MAX_READS
+	)return EIO;
+	ipa->hardware_version=revision;
+	ipa->configured=true;
+	return 0;
+}
+
+static int ipa_configure(ipa_hw*ipa){
+	switch(ipa->version){
+		case IPA_SDM845_HW_VERSION:return ipa_configure_sdm845(ipa);
+		case IPA_V55_HW_VERSION:return ipa_configure_v55(ipa);
+		default:return ENOTSUP;
+	}
 }
 
 static int ipa_probe(device*dev){
@@ -179,20 +242,18 @@ static int ipa_probe(device*dev){
 	if(profile->downstream_wrapper){
 		if(of_read_u32(&dev->of,"qcom,ipa-hw-ver",&version)!=0)return EINVAL;
 	}else version=IPA_SDM845_HW_VERSION;
-	if(version!=IPA_SDM845_HW_VERSION)return ENOTSUP;
+	if(version!=IPA_SDM845_HW_VERSION&&version!=IPA_V55_HW_VERSION)return ENOTSUP;
 	memzero(ipa,sizeof(*ipa));
 	ipa->dev=dev;
 	ipa->version=version;
 	if((r=ipa_enable_power(dev,profile,ipa))!=0)return r;
 	if((r=ipa_get_resources(dev,profile,ipa))!=0)goto fail;
-	if((r=ipa_configure_sdm845(ipa))!=0)goto fail;
+	if((r=ipa_configure(ipa))!=0)goto fail;
 	tree=of_node_get_fdt(&dev->of);
 	if(tree&&fdt_getprop(tree,dev->of.node,"qcom,use-64-bit-dma-mask",NULL))
 		if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)goto fail;
-	dev_info(
-		dev,"Qualcomm IPA 3.5.1 hardware %#x configured with 75 MHz RPMh vote",
-		ipa->hardware_version
-	);
+	dev_info(dev,"Qualcomm IPA %s configured (revision %#x)",
+		version==IPA_V55_HW_VERSION?"5.5":"3.5.1",ipa->hardware_version);
 	return 0;
 fail:
 	if(ipa->clock_enabled)clk_disable_unprepare(ipa->core_clock);
