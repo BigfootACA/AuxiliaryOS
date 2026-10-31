@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Log QR Reader</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<!-- Scan view -->
+<section id="scan" class="view" aria-label="掃描">
+	<video id="camera" playsinline muted></video>
+	<div class="scrim-top"></div>
+	<header class="top-bar">
+		<div class="title">
+			<span class="headline">Log QR Reader</span>
+			<span id="session-chip" class="chip assist" hidden>
+				<svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z"/></svg>
+				<span id="session-id">—</span>
+			</span>
+		</div>
+		<button id="btn-torch" class="icon-btn" aria-label="手電筒" aria-pressed="false" hidden>
+			<svg viewBox="0 0 24 24"><path d="M7 2h10v5l-3 4v11h-4V11L7 7z"/></svg>
+		</button>
+	</header>
+	<div class="viewfinder" aria-hidden="true">
+		<span class="corner tl"></span><span class="corner tr"></span>
+		<span class="corner bl"></span><span class="corner br"></span>
+	</div>
+	<div id="hint" class="hint">將相機對準板子螢幕上的 QR 碼</div>
+
+	<div class="sheet" role="region" aria-label="接收進度">
+		<div class="handle"></div>
+		<div class="progress-row">
+			<div class="ring" id="ring" style="--p:0">
+				<span id="percent">0%</span>
+			</div>
+			<div class="stats">
+				<div class="title-medium" id="status-text">等待第一個區塊…</div>
+				<div class="body-medium dim">
+					<span id="blocks">0 / 0</span> 區塊 ·
+					<span id="fps">0</span> 格/秒 ·
+					缺 <span id="missing-count">0</span>
+				</div>
+			</div>
+			<button id="btn-pause" class="fab-small tonal" aria-label="暫停">
+				<svg class="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+				<svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+			</button>
+		</div>
+		<div id="block-map" class="block-map" aria-label="區塊地圖"></div>
+		<div class="sheet-actions">
+			<button id="btn-reset" class="btn text">重新開始</button>
+			<button id="btn-open" class="btn filled" disabled>查看日誌</button>
+		</div>
+	</div>
+</section>
+
+<!-- Result view -->
+<section id="result" class="view" hidden aria-label="日誌">
+	<header class="top-bar surface">
+		<button id="btn-back" class="icon-btn" aria-label="返回掃描">
+			<svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg>
+		</button>
+		<span class="headline">日誌</span>
+		<span class="spacer"></span>
+		<button id="btn-copy" class="icon-btn" aria-label="複製">
+			<svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z"/></svg>
+		</button>
+		<button id="btn-save" class="icon-btn" aria-label="儲存">
+			<svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5zm7-3 6-6-1.4-1.4-3.6 3.6V3h-2v10.2L7.4 9.6 6 11z"/></svg>
+		</button>
+		<button id="btn-share" class="icon-btn" aria-label="分享">
+			<svg viewBox="0 0 24 24"><path d="M18 16a3 3 0 0 0-2.2 1l-7-4.1a3 3 0 0 0 0-1.8l7-4A3 3 0 1 0 15 5a3 3 0 0 0 .1.8l-7 4a3 3 0 1 0 0 4.4l7.1 4.1A3 3 0 1 0 18 16z"/></svg>
+		</button>
+	</header>
+
+	<div class="result-body">
+		<div class="search-bar">
+			<svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
+			<input id="search" type="search" placeholder="搜尋日誌" autocomplete="off">
+			<span id="match-count" class="label-medium dim"></span>
+		</div>
+		<div class="chips" role="group" aria-label="篩選">
+			<button class="chip filter selected" data-filter="all">全部</button>
+			<button class="chip filter" data-filter="error">ERROR <span class="badge error" id="n-error">0</span></button>
+			<button class="chip filter" data-filter="warn">WARN <span class="badge warn" id="n-warn">0</span></button>
+			<button class="chip filter" data-filter="state">系統狀態</button>
+		</div>
+		<div id="meta" class="card outlined meta"></div>
+		<pre id="log" class="log" tabindex="0"></pre>
+	</div>
+</section>
+
+<div id="snackbar" class="snackbar" role="status" aria-live="polite"></div>
+<script src="ui.js"></script>
+</body>
+</html>
