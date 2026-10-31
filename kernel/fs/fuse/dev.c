@@ -14,6 +14,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/mm/vma.h>
+#include<kernel/task/task.h>
 
 #define FUSE_MAX_PENDING 1024U
 
@@ -46,6 +47,11 @@ typedef struct fuse_connection{
 	unsigned refs;
 	unsigned pending;
 	uint64_t id;
+	uint32_t owner_uid;
+	uint32_t max_background;
+	uint32_t congestion_threshold;
+	char mountpoint[FILE_PATH_MAX];
+	void*ipcbus;
 	bool aborted;
 	bool mounted;
 	bool no_interrupt;
@@ -85,6 +91,7 @@ static void fuse_abort(fuse_connection*c){
 	}
 	spinlock_unlock(&c->lock);
 	wait_queue_wake_all(&c->readable);wait_queue_wake_all(&c->writable);
+	fuse_ipcbus_connection_notify(&c->ipcbus);
 }
 
 static void fuse_connection_put(fuse_transport*core){
@@ -97,7 +104,7 @@ static void fuse_connection_put(fuse_transport*core){
 		if(*at)*at=c->next;
 	}
 	spinlock_unlock(&connections_lock);
-	if(release){fuse_abort(c);free(c);}
+	if(release){fuse_ipcbus_connection_remove(&c->ipcbus);fuse_abort(c);free(c);}
 }
 
 static void fuse_dev_disconnect(fuse_transport*core){fuse_abort(core->private);}
@@ -118,7 +125,7 @@ static fuse_request*fuse_request_new(const void*in,size_t size,size_t capacity,b
 static bool fuse_space(fuse_connection*c){
 	bool ready;
 	spinlock_lock(&c->lock);
-	ready=c->aborted||c->pending<FUSE_MAX_PENDING;
+	ready=c->aborted||c->pending<c->congestion_threshold;
 	spinlock_unlock(&c->lock);
 	return ready;
 }
@@ -132,7 +139,7 @@ static int fuse_enqueue(fuse_connection*c,fuse_request*req){
 			spinlock_unlock(&c->lock);
 			return ENOTCONN;
 		}
-		if(c->pending<FUSE_MAX_PENDING||fuse_force(((fuse_in_header*)req->in)->opcode)){
+		if(c->pending<c->max_background||fuse_force(((fuse_in_header*)req->in)->opcode)){
 			for(at=&c->requests;*at;at=&(*at)->next);
 			*at=req;c->pending++;
 			spinlock_unlock(&c->lock);
@@ -220,6 +227,9 @@ static int fuse_dev_open(file*fo,void*data){
 	c->core=(fuse_transport){.rpc=fuse_dev_rpc,.forget=fuse_dev_forget,.background=fuse_dev_background,
 		.put=fuse_connection_put,.disconnect=fuse_dev_disconnect,.private=c};
 	c->refs=1;
+	c->owner_uid=task_current()?task_current()->uid:0;
+	c->max_background=FUSE_MAX_PENDING;
+	c->congestion_threshold=FUSE_MAX_PENDING*3U/4U;
 	spinlock_init(&c->lock);
 	c->readable=wait_queue_initiator("fuse-read");
 	c->writable=wait_queue_initiator("fuse-space");
@@ -228,13 +238,137 @@ static int fuse_dev_open(file*fo,void*data){
 	c->next=connections;connections=c;
 	spinlock_unlock(&connections_lock);
 	fo->private=c;
+	fuse_ipcbus_connection_add(&c->ipcbus,c->id,c->owner_uid);
 	return 0;
+}
+
+static fuse_connection*fuse_connection_ref(uint64_t id){
+	fuse_connection*c;
+	spinlock_lock(&connections_lock);
+	for(c=connections;c&&c->id!=id;c=c->next);
+	if(c)c->refs++;
+	spinlock_unlock(&connections_lock);
+	return c;
+}
+
+size_t fuse_connection_inventory(fuse_connection_info*info,size_t capacity){
+	size_t count=0;
+	spinlock_lock(&connections_lock);
+	for(fuse_connection*c=connections;c;c=c->next){
+		if(count<capacity){
+			info[count]=(fuse_connection_info){
+				.id=c->id,
+				.owner_uid=c->owner_uid,
+				.pending=c->pending,
+				.max_background=c->max_background,
+				.congestion_threshold=c->congestion_threshold,
+				.connected=!c->aborted,
+				.aborted=c->aborted,
+				.mounted=c->mounted,
+			};
+		}
+		count++;
+	}
+	spinlock_unlock(&connections_lock);
+	return count;
+}
+
+int fuse_connection_info_get(uint64_t id,fuse_connection_info*info){
+	fuse_connection*c;
+	if(!info)return EINVAL;
+	if(!(c=fuse_connection_ref(id)))return ENOENT;
+	spinlock_lock(&c->lock);
+	*info=(fuse_connection_info){
+		.id=c->id,
+		.owner_uid=c->owner_uid,
+		.pending=c->pending,
+		.max_background=c->max_background,
+		.congestion_threshold=c->congestion_threshold,
+		.connected=!c->aborted,
+		.aborted=c->aborted,
+		.mounted=c->mounted,
+	};
+	spinlock_unlock(&c->lock);
+	fuse_connection_put(&c->core);
+	return 0;
+}
+
+int fuse_connection_abort_by_id(uint64_t id){
+	fuse_connection*c=fuse_connection_ref(id);
+	if(!c)return ENOENT;
+	fuse_abort(c);
+	fuse_connection_put(&c->core);
+	return 0;
+}
+
+int fuse_connection_limits_get(uint64_t id,uint32_t*max_background,
+	uint32_t*threshold){
+	fuse_connection*c;
+	if(!max_background||!threshold)return EINVAL;
+	if(!(c=fuse_connection_ref(id)))return ENOENT;
+	spinlock_lock(&c->lock);
+	*max_background=c->max_background;
+	*threshold=c->congestion_threshold;
+	spinlock_unlock(&c->lock);
+	fuse_connection_put(&c->core);
+	return 0;
+}
+
+int fuse_connection_limits_set(uint64_t id,uint32_t max_background,
+	uint32_t threshold){
+	fuse_connection*c;
+	if(!max_background||max_background>FUSE_MAX_PENDING||
+	   threshold>max_background)return EINVAL;
+	if(!(c=fuse_connection_ref(id)))return ENOENT;
+	spinlock_lock(&c->lock);
+	if(c->aborted){
+		spinlock_unlock(&c->lock);
+		fuse_connection_put(&c->core);
+		return ENOTCONN;
+	}
+	c->max_background=max_background;
+	c->congestion_threshold=threshold;
+	spinlock_unlock(&c->lock);
+	wait_queue_wake_all(&c->writable);
+	fuse_ipcbus_connection_notify(&c->ipcbus);
+	fuse_connection_put(&c->core);
+	return 0;
+}
+
+void fuse_dev_set_mountpoint(fuse_transport*transport,const char*path){
+	fuse_connection*c;
+	if(!transport||!(c=transport->private))return;
+	spinlock_lock(&c->lock);
+	if(path)strlcpy(c->mountpoint,path,sizeof(c->mountpoint));
+	else c->mountpoint[0]=0;
+	spinlock_unlock(&c->lock);
+}
+
+size_t fuse_connection_mountpoint(uint64_t id,char*buf,size_t cap){
+	fuse_connection*c=fuse_connection_ref(id);
+	size_t length=0;
+	if(!c)return 0;
+	spinlock_lock(&c->lock);
+	if(c->mounted&&c->mountpoint[0]){
+		length=strlen(c->mountpoint);
+		if(buf&&cap){
+			if(length>=cap)length=cap-1;
+			memcpy(buf,c->mountpoint,length);
+			buf[length]=0;
+		}
+	}
+	spinlock_unlock(&c->lock);
+	fuse_connection_put(&c->core);
+	return length;
 }
 
 static int fuse_dev_close(file*fo){
 	fuse_connection*c=fo->private;
 	fo->private=NULL;
-	if(c){fuse_abort(c);fuse_connection_put(&c->core);}
+	if(c){
+		fuse_abort(c);
+		fuse_connection_put(&c->core);
+	}
 	return 0;
 }
 
@@ -453,19 +587,12 @@ static int fuse_connections_read(void*context,uint64_t offset,void*buffer,size_t
 static int fuse_abort_write(void*context,const void*buffer,size_t size){
 	char text[32],*end;
 	unsigned long long id;
-	fuse_connection*c;
 	(void)context;
 	if(!size||size>=sizeof(text))return EINVAL;
 	memcpy(text,buffer,size);text[size]=0;
 	id=strtoull(text,&end,10);
 	if(end==text||(*end&&strcmp(end,"\n")))return EINVAL;
-	spinlock_lock(&connections_lock);
-	for(c=connections;c&&c->id!=id;c=c->next);
-	if(c)c->refs++;
-	spinlock_unlock(&connections_lock);
-	if(!c)return ENOENT;
-	fuse_abort(c);fuse_connection_put(&c->core);
-	return 0;
+	return fuse_connection_abort_by_id(id);
 }
 
 static const sysfs_attribute fuse_connections_attr={.path="/fs/fuse/connections",.mode=0444,

@@ -262,6 +262,11 @@ static int fuse_mount(filesystem*fs,file*root){
 		if((r=fuse_start_init(super)))goto fail;
 		fs->userdata=super;
 	}
+	if(super->local){
+		char path[FILE_PATH_MAX];
+		if(file_get_path(root,path,sizeof(path)))
+			fuse_dev_set_mountpoint(super->transport,path);
+	}
 	if(!(state=zalloc(sizeof(*state)))){r=ENOMEM;goto fail;}
 	state->super=super;
 	state->nodeid=FUSE_ROOT_ID;
