@@ -81,7 +81,7 @@ static int list_mode(const char*path,const char*name,unsigned kind,unsigned*mode
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=call("/kernel/ipcbus","List",data,len);
+	if(!r)r=call("/bus","List",data,len);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
 	ipcbus_view rows=ipcbus_view_root(reply,reply_len,NULL);
@@ -152,7 +152,7 @@ static int properties_uid(const char*path,const ipcbus_kread*read,int64_t*uid){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_call_lookup("/kernel/ipcbus","Properties",&cred,&m);
+	if(!r)r=ipcbus_call_lookup("/bus","Properties",&cred,&m);
 	if(!r){
 		kc=(ipcbus_kcall){.req=data,.req_len=len,.kreply=reply,.cap=sizeof(reply),.cred=&cred,.read=read};
 		r=kmethod_invoke(m,&kc,&status);
@@ -2530,7 +2530,7 @@ static void kexec_object_tests(void){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=identity_method_ctx_as(1234,"/kernel/ipcbus","Properties",data,length,
+	if(!r)r=identity_method_ctx_as(1234,"/bus","Properties",data,length,
 		NULL,0,&read,&reply_length);
 	ipcbus_writer_fini(&w);
 	if(!r){

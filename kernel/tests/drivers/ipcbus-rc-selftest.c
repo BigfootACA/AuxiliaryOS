@@ -67,7 +67,7 @@ static int list_mode(const char*path,const char*name,unsigned kind,
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	if(!(r=finish(&w,&data,&length)))
-		r=call(NULL,"/kernel/ipcbus","List",data,length,&length);
+		r=call(NULL,"/bus","List",data,length,&length);
 	if(r)return r;
 	ipcbus_view rows=ipcbus_view_root(reply,reply_len,NULL);
 	for(size_t i=0;i<ipcbus_view_count(rows);i++){
