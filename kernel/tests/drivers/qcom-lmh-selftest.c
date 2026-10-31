@@ -30,8 +30,10 @@ static int rail_load(regulator_dev*rdev,int load){
 static int lmh_selftest(void){
 	static const regulator_ops ops={.enable=rail_enable,.disable=rail_disable,.set_load=rail_load};
 	regulator_desc desc[2]={
-		{.name="lmh-ref-test0",.ops=&ops,.fixed_uV=1200000},
-		{.name="lmh-ref-test1",.ops=&ops,.fixed_uV=880000},
+		{.name = "lmh-ref-test0", .ops = &ops, .n_voltages = 1,
+		 .fixed_uV = 1200000},
+		{.name = "lmh-ref-test1", .ops = &ops, .n_voltages = 1,
+		 .fixed_uV = 880000},
 	};
 	struct lmh_test_rail rails[2]={0};
 	regulator_dev*providers[2]={0};
