@@ -146,10 +146,15 @@ static uint32_t qcom_wdt_ticks(qcom_wdt*wdt,uint32_t seconds){
 static void qcom_wdt_program(qcom_wdt*wdt,uint32_t timeout,bool enable){
 	uint32_t pretimeout=wdt->bark_irq_registered&&timeout>1U?1U:0U;
 	qcom_wdt_write(wdt,QCOM_WDT_EN,0);
+	mem_barrier();
 	qcom_wdt_write(wdt,QCOM_WDT_RST,1);
+	mem_barrier();
 	qcom_wdt_write(wdt,QCOM_WDT_BARK_TIME,qcom_wdt_ticks(wdt,timeout-pretimeout));
+	mem_barrier();
 	qcom_wdt_write(wdt,QCOM_WDT_BITE_TIME,qcom_wdt_ticks(wdt,timeout));
+	mem_barrier();
 	if(enable)qcom_wdt_write(wdt,QCOM_WDT_EN,QCOM_WDT_ENABLE);
+	mem_barrier();
 	if(enable&&wdt->bark_irq_registered)irq_enable(wdt->bark_irq);
 }
 
