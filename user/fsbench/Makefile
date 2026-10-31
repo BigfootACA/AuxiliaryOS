@@ -11,11 +11,11 @@ target-user-fsbench-init += $(O)/user/fsbench/main.c.o
 target-user-fsbench-init += $(O)/libs/cjson/upstream/cJSON.c.o
 target-user-fsbench-init += $(O)/user/libcjson.so
 target-flags-libs-cjson-upstream-cJSON.c.o += -fPIC -fno-lto
-target-flags-user-fsbench-init += -fPIC -fno-lto
+target-flags-user-fsbench-init += -fPIC
 $(O)/user/fsbench-init.elf: $(target-user-fsbench-init) $(O)/user/start.c.o $(O)/user/libc.so
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
-	@FLAGS="$(target-flags-user-fsbench-init) -fPIC -fno-lto";\
+	@FLAGS="$(target-flags-user-fsbench-init) -fPIC";\
 	$(CCLD) $(default-ccflags) $(default-cflags) $(user-dyn-ldflags) \
 		-Wl,-e,user_start \
 		$${FLAGS} \
