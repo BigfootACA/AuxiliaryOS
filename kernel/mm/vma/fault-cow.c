@@ -157,6 +157,7 @@ static int file_fault_read_do(file_fault_read*read){
 	* backing handle with the descriptor the process mapped it through,
 	* and dragging that position around on every fault would be visible.
 	*/
+	might_sleep();
 	if((r=file_read_at(read->backing,(off_t)read->offset,
 		page_to_virt(read->page),PAGE_SIZE,&got))!=0)
 		return r;

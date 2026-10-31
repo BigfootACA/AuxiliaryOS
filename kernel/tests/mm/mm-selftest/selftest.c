@@ -62,6 +62,7 @@ static int mm_self_test(void){
 	test_brk_no_replace();
 	test_shared_anon_fork();
 	test_vma_area_lock_lifetime();
+	test_user_fault_sleep_context();
 	test_memtest();
 	mm_page_dump();
 	mm_slab_dump();
