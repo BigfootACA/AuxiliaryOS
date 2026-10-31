@@ -1839,6 +1839,7 @@ static __attribute__((noinline)) bool connection_read(
 static bool connection_queue_body(httpd_connection*connection){
 	httpd_response*response=&connection->response;
 	size_t left=response->body_length-connection->body_sent;
+	size_t sent;
 	if(!left)return true;
 	size_t take=left<16384U?left:16384U;
 	if(response->body_fd>=0){
@@ -1846,6 +1847,7 @@ static bool connection_queue_body(httpd_connection*connection){
 		ssize_t got=read(response->body_fd,connection->output,take);
 		if(got<=0){if(!got)errno=EIO;return false;}
 		connection->output_length=(size_t)got;
+		sent=(size_t)got;
 	}else{
 		if(response->chunked){
 			char prefix[32];
@@ -1860,8 +1862,9 @@ static bool connection_queue_body(httpd_connection*connection){
 			memcpy(connection->output,response->body+connection->body_sent,take);
 			connection->output_length=take;
 		}
+		sent=take;
 	}
-	connection->output_offset=0;connection->body_sent+=take;
+	connection->output_offset=0;connection->body_sent+=sent;
 	return true;
 }
 

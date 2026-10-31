@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define FUSE_USE_VERSION 31
 #include"../httpd.h"
 #include"../httpd-script-private.h"
 #include<arpa/inet.h>
@@ -6,6 +7,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<fuse3/fuse.h>
 #include<net/if.h>
 #include<netdb.h>
 #include<poll.h>
@@ -17,6 +19,7 @@
 #include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/ioctl.h>
+#include<sys/mount.h>
 #include<sys/time.h>
 #include<sys/un.h>
 #include<sys/wait.h>
@@ -24,6 +27,9 @@
 #include<unistd.h>
 
 #define HTTPD_TEST_ROOT "/tmp/httpd"
+#define HTTPD_SLOW_ROOT "/tmp/httpd-slow"
+#define HTTPD_SLOW_SIZE 20000U
+#define HTTPD_SLOW_READ 100U
 #define HTTPD_TEST_IPV4 "127.0.0.1"
 #define HTTPD_TEST_IPV6 "::1"
 #define HTTPD_TEST_PORT "18080"
@@ -140,17 +146,21 @@ static ipcbus_value*methods(const char*first,const char*second){
 	return array;
 }
 
-static ipcbus_value*static_route_auth(const char*path,const char*auth){
+static ipcbus_value*static_route_root(const char*path,const char*root,const char*index,
+	const char*auth){
 	ipcbus_value*route=ipcbus_value_map(),*headers=ipcbus_value_map();
 	if(!route||!headers||!map_string(route,"path",path)||
 		!map_bool(route,"prefix",true)||!map_string(route,"handler","static")||
-		!map_string(route,"root",HTTPD_TEST_ROOT "/www")||
-		!map_string(route,"index","index.html")||
+		!map_string(route,"root",root)||!map_string(route,"index",index)||
 		(auth&&!map_string(route,"auth",auth))||
 		!map_set(route,"methods",methods("GET","HEAD"))||
 		!map_string(headers,"X-Httpd-Test","route")||
 		!map_set(route,"headers",headers)||!map_string(route,"cors","*"))return NULL;
 	return route;
+}
+
+static ipcbus_value*static_route_auth(const char*path,const char*auth){
+	return static_route_root(path,HTTPD_TEST_ROOT "/www","index.html",auth);
 }
 
 static ipcbus_value*static_route_at(const char*path){
@@ -185,7 +195,9 @@ static ipcbus_value*config_value(bool extra){
 		ipcbus_value_append(listen,ipcbus_value_string("[" HTTPD_TEST_IPV6 "]:" HTTPD_TEST_PORT6))<0)
 		return NULL;
 	if(!map_set(routes,"static",static_route())||
-		!map_set(routes,"public",static_route_at("/public")))return NULL;
+		!map_set(routes,"public",static_route_at("/public"))||
+		!map_set(routes,"slowfile",static_route_root("/slowfile",HTTPD_SLOW_ROOT,"","none")))
+		return NULL;
 	if(!(value=script_route("/custom-js","js",HTTPD_TEST_ROOT "/js.js"))||
 		!map_bool(value,"chunked",true)||!map_string(value,"cors","*")||
 		!map_set(routes,"custom-js",value))return NULL;
@@ -1019,6 +1031,7 @@ static bool fixture_files(void){
 		"\treturn 0;\n"
 		"}\n";
 	bool ok=make_directory("/tmp")&&make_directory(HTTPD_TEST_ROOT)&&
+		make_directory(HTTPD_SLOW_ROOT)&&
 		make_directory(HTTPD_TEST_ROOT "/www")&&
 		write_fixture(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
 		write_fixture(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
@@ -1102,6 +1115,115 @@ static void test_static_and_range(void){
 		&response_a)==0&&response_a.status==200&&
 		header_equals(&response_a,"Content-Type","text/plain"),
 		"IPv6 listener serves static content");
+}
+
+static void slow_getattr(fuse_req_t req,fuse_ino_t ino,struct fuse_file_info*fi){
+	struct stat status={
+		.st_ino=ino,
+		.st_mode=ino==1?S_IFDIR|0755:S_IFREG|0444,
+		.st_size=ino==1?0:HTTPD_SLOW_SIZE,
+		.st_nlink=1,
+	};
+	(void)fi;fuse_reply_attr(req,&status,0);
+}
+
+static void slow_lookup(fuse_req_t req,fuse_ino_t parent,const char*name){
+	struct fuse_entry_param entry={
+		.ino=2,
+		.attr={
+			.st_ino=2,
+			.st_mode=S_IFREG|0444,
+			.st_size=HTTPD_SLOW_SIZE,
+			.st_nlink=1,
+		},
+	};
+	(void)parent;
+	if(!strcmp(name,"slow.bin"))fuse_reply_entry(req,&entry);
+	else fuse_reply_err(req,ENOENT);
+}
+
+static void slow_open(fuse_req_t req,fuse_ino_t ino,struct fuse_file_info*fi){
+	if(ino!=2)return(void)fuse_reply_err(req,EISDIR);
+	fi->direct_io=1;
+	fuse_reply_open(req,fi);
+}
+
+static void slow_read(fuse_req_t req,fuse_ino_t ino,size_t size,off_t offset,
+	struct fuse_file_info*fi){
+	static char buffer[HTTPD_SLOW_READ];
+	(void)fi;
+	if(ino!=2||offset<0)return(void)fuse_reply_err(req,EIO);
+	if((size_t)offset>=HTTPD_SLOW_SIZE)return(void)fuse_reply_buf(req,NULL,0);
+	size_t length=HTTPD_SLOW_SIZE-(size_t)offset;
+	if(length>size)length=size;
+	if(length>sizeof(buffer))length=sizeof(buffer);
+	memset(buffer,'s',length);
+	fuse_reply_buf(req,buffer,length);
+}
+
+static const struct fuse_lowlevel_ops slow_ops={
+	.getattr=slow_getattr,
+	.lookup=slow_lookup,
+	.open=slow_open,
+	.read=slow_read,
+};
+
+static pid_t start_slow_fuse(void){
+	int ready[2];
+	pid_t child;
+	char value=0;
+	if(pipe(ready)<0)return -1;
+	fflush(stdout);child=fork();
+	if(child<0){close(ready[0]);close(ready[1]);return -1;}
+	if(!child){
+		struct fuse_args args=FUSE_ARGS_INIT(0,NULL);
+		struct fuse_session*session;
+		close(ready[0]);
+		session=fuse_session_new(&args,&slow_ops,sizeof(slow_ops),NULL);
+		if(!session||fuse_session_mount(session,HTTPD_SLOW_ROOT)<0)_exit(90);
+		(void)write(ready[1],"R",1);
+		close(ready[1]);
+		int result=fuse_session_loop(session);
+		fuse_session_destroy(session);
+		_exit(result?91:0);
+	}
+	close(ready[1]);
+	bool mounted=read(ready[0],&value,1)==1&&value=='R';
+	close(ready[0]);
+	if(!mounted){
+		if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+		return -1;
+	}
+	return child;
+}
+
+static void test_static_short_read(void){
+	static const char requests[]=
+		"GET /slowfile/slow.bin HTTP/1.1\r\nHost: test\r\n\r\n"
+		"GET /slowfile/slow.bin HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static test_reader reader;
+	pid_t daemon=start_slow_fuse();
+	int status=0,fd=-1;
+	bool ok=false;
+	check(daemon>0,"mount a file system with short reads");
+	if(daemon<0)return;
+	fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	if(fd>=0&&send_all(fd,requests,sizeof(requests)-1)){
+		reader=(test_reader){.fd=fd};
+		ok=read_response(&reader,false,&response_a)==0&&response_a.status==200&&
+			response_a.length==HTTPD_SLOW_SIZE;
+		if(!ok)dump_response("short read first",(&response_a));
+		if(ok){
+			ok=read_response(&reader,false,&response_b)==0&&response_b.status==200&&
+				response_b.length==HTTPD_SLOW_SIZE;
+			if(!ok)dump_response("short read second",(&response_b));
+		}
+	}
+	check(ok,"short static reads keep keep-alive responses in sequence");
+	if(fd>=0)close(fd);
+	(void)umount2(HTTPD_SLOW_ROOT,0);
+	kill(daemon,SIGKILL);
+	(void)waitpid(daemon,&status,0);
 }
 
 static void test_keepalive_and_scripts(void){
@@ -2312,6 +2434,7 @@ int main(void){
 		if(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,1000)){
 			test_log_query(bus);
 			test_static_and_range();
+			test_static_short_read();
 			test_keepalive_and_scripts();
 			test_pipelining();
 			test_slowloris();
