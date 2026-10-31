@@ -26,6 +26,7 @@ ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests confctl display-refresh-test ff-focus-buttons
+test-programs += console-scrollback-input
 test-applets := app-launcher-selftest assistive-selftest \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-secret-selftest \
 	bluetoothd-selftest boot-config-selftest bootmenu-selftest \
@@ -78,6 +79,7 @@ script-test-sources += $(TOPDIR)/user/script/tests/common.c $(TOPDIR)/user/scrip
 test-initramfs-deps += $(O)/user/scriptd.stripped.elf
 endif
 test-initramfs-deps += $(script-test-sources)
+test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
 ifeq ($(ARCH),arm64)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
@@ -175,6 +177,9 @@ ifneq ($(strip $(ADB_KEYS)),)
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
+		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 	@cp --remove-destination $(O)/user/confd-test.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/confd
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls

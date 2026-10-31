@@ -15,6 +15,7 @@ include $(TOPDIR)/user/libmime/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile
+include $(TOPDIR)/user/console-scrollback-input/Makefile
 include $(TOPDIR)/user/calendar/Makefile
 include $(TOPDIR)/user/log-viewer/Makefile
 include $(TOPDIR)/user/touch-test/Makefile
