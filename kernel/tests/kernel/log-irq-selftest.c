@@ -43,6 +43,7 @@ static bool interrupt_log(unsigned irq,void*data){
 	t->in_irq=cpu_get_current()->irq_frame&&!irq_enabled();
 	log_info("interrupt line");
 	t->synchronous=t->inner==1;
+	errno=EIO;
 	return true;
 }
 
@@ -181,6 +182,31 @@ static int span_test(void){
 	return result.failed?EIO:0;
 }
 
+static int errno_test(void){
+	irq_chip chip={.name="log-irq-errno-test"};
+	int saved_errno=errno;
+	log_irq_test t={.cpu=cpu_get_number(),.irq=IRQ_SPURIOUS,
+		.name="errno"};
+	bool registered=false;
+	t.domain=irq_domain_create("log-irq-errno-test",&t,0,2,&chip,NULL,&t,NULL,0);
+	if(!check(&t,t.domain!=NULL,"create simulated IRQ domain for errno test"))return EIO;
+	if(!check(&t,!irq_domain_create_mapping(t.domain,1,IRQ_TYPE_LEVEL_HIGH,&t.irq),"map errno test IRQ"))goto out;
+	if(!check(&t,!irq_register(t.irq,interrupt_log,&t,"log-irq-errno-test"),"register errno test IRQ action"))goto unmap;
+	registered=true;
+	irq_enable(t.irq);
+	errno=E2BIG;
+	deliver(&t);
+	check(&t,errno==E2BIG,"task errno survives a same-CPU interrupt");
+	errno=saved_errno;
+	if(registered){irq_disable(t.irq);check(&t,!irq_unregister_handler(t.irq,interrupt_log,&t),"remove errno test IRQ action");}
+unmap:
+	if(t.irq!=IRQ_SPURIOUS)check(&t,!irq_domain_dispose_mapping(t.irq),"dispose errno test IRQ mapping");
+out:
+	check(&t,!irq_domain_remove(t.domain),"remove errno test IRQ domain");
+	log_info("=== Logger IRQ errno self test: %u passed, %u failed ===",t.checks-t.failed,t.failed);
+	return t.failed?EIO:0;
+}
+
 static int buffer_test(void){return run(LOG_TEST_BUFFER);}
 static int flush_test(void){return run(LOG_TEST_FLUSH);}
 static int owner_test(void){return run(LOG_TEST_OWNER);}
@@ -215,6 +241,7 @@ out:
 	return result.failed?EIO:0;
 }
 
+REGISTER_DRIVER_SELFTEST(log_irq_errno,"log-irq-errno","Logger task errno IRQ self test",errno_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_buffer,"log-irq-buffer","Logger buffer IRQ self test",buffer_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_flush,"log-irq-flush","Logger flush IRQ self test",flush_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_owner,"log-irq-owner","Logger owner IRQ self test",owner_test,SELFTEST_DEFAULT);

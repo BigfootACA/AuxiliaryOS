@@ -62,6 +62,7 @@ cpu*cpu_get_by_id(uintn_t cpu_id,cpu**map){
 
 int*__errno_location(void){
 	cpu*c=cpu_get_current();
+	if(c&&c->task&&!c->irq_frame)return &c->task->errno_value;
 	size_t index=c?c->index:0;
 	if(unlikely(index>=ARRAYLEN(cpu_errno)))index=0;
 	return &cpu_errno[index];

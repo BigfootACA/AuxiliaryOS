@@ -167,6 +167,8 @@ struct task{
 	// linkage into the global task list
 	list all;
 	pid_t pid;
+	/* Per-thread errno, kept out of CPU storage used by interrupt handlers. */
+	int errno_value;
 	/* Linux thread-group id. Process leaders have tgid == pid. */
 	pid_t tgid;
 	// scheduler ownership plus short-lived lookup/snapshot references
