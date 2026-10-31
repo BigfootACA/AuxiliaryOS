@@ -159,11 +159,13 @@ struct linux_dirent64{
 #define DT_CHR     2
 #define DT_DIR     4
 #define DT_BLK     6
+#define DT_FIFO    1
 #define DT_REG     8
 #define DT_LNK     10
 
 static uint8_t file_dtype(file_type type){
 	switch(type){
+		case FILE_PIPE:return DT_FIFO;
 		case FILE_CHAR:return DT_CHR;
 		case FILE_FOLDER:return DT_DIR;
 		case FILE_BLOCK:return DT_BLK;

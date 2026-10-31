@@ -61,6 +61,7 @@ enum file_type{
 	FILE_CHAR,
 	FILE_BLOCK,
 	FILE_SOCKET,
+	FILE_PIPE,
 };
 #define HAVE_file_type
 

@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 struct stream_case {
 	struct file *ends[2];
@@ -219,6 +220,8 @@ static int blocking_stream(void)
 		return ENOMEM;
 	if (!check(!pipe_create(&test->ends[0], &test->ends[1], 0), "create a real blocking pipe"))
 		goto out;
+	check(S_ISFIFO(file_get_mode(test->ends[0])) && S_ISFIFO(file_get_mode(test->ends[1])),
+	      "pipe ends expose Linux FIFO file types");
 	if (!check(!start_worker(test, 0), "start the real blocking reader task"))
 		goto out;
 	if (!check(wait_for_reader(test), "the reader sleeps on the empty pipe before writer start"))

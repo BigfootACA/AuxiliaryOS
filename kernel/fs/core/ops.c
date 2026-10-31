@@ -284,6 +284,7 @@ mode_t file_get_mode(file*fo){
 		case FILE_CHAR:type=S_IFCHR;break;
 		case FILE_BLOCK:type=S_IFBLK;break;
 		case FILE_SOCKET:type=S_IFSOCK;break;
+		case FILE_PIPE:type=S_IFIFO;break;
 		default:type=S_IFREG;break;
 	}
 	return type|(fo->mode&07777);

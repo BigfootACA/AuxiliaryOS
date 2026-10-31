@@ -300,7 +300,7 @@ static file*pipe_end(struct pipe*p,file_flag flag){
 	file*f;
 	if(unlikely(!(f=file_new())))return NULL;
 	strlcpy(f->name,has_bit(flag,FILE_READ)?"pipe:read":"pipe:write",sizeof(f->name));
-	f->type=FILE_NORMAL;
+	f->type=FILE_PIPE;
 	f->mode=S_IRUSR|S_IWUSR;
 	f->flags=flag;
 	f->userdata=p;
