@@ -1,0 +1,29 @@
+From: Junhao Xie <bigfoot@radxa.com>
+Subject: [PATCH] quickjs: avoid false uninitialized and large stack warnings
+
+Zero-initialize the temporary BigInt used by the slow binary logic path.
+Allocate the callsite array only when the prepare stack hook is active so
+the normal backtrace path does not reserve a 4 KiB stack frame.
+---
+ quickjs.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -6750 +6750 @@
+-    JSCallSiteData csd[64];
++    JSCallSiteData *csd = NULL;
+@@ -6778 +6778 @@
+-    stack_trace_limit = min_int(stack_trace_limit, countof(csd));
++    stack_trace_limit = min_int(stack_trace_limit, 64);
+@@ -6788,0 +6789,5 @@
++    if (has_prepare && stack_trace_limit > 0) {
++        csd = js_malloc(ctx, stack_trace_limit * sizeof(*csd));
++        if (!csd)
++            stack_trace_limit = 0;
++    }
+@@ -6922,0 +6928,2 @@
++    js_free(ctx, csd);
++
+@@ -14307,0 +14315 @@
++        memset(&buf2, 0, sizeof(buf2));

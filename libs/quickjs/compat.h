@@ -4,3 +4,4 @@
 #undef unlikely
 #undef force_inline
 #undef noreturn
+#undef STRINGIFY
