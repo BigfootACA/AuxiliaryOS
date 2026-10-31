@@ -6,10 +6,11 @@
  *
  * Physical page frames and the page allocator
  *
- * Boot memory has one struct page in a flat array (mem_map). Hotplug memory
- * has descriptors in separately allocated, permanently published extents.
- * Stable PFNs and extent IDs make the conversion and buddy operations work
- * for both without moving the boot array or invalidating existing page*.
+ * Boot and hotplug memory both use descriptors in separately allocated,
+ * permanently published extents. mem_map points at the first boot extent for
+ * compatibility with early callers; lookups walk the extents. Stable PFNs and
+ * extent IDs keep conversion and buddy operations valid without invalidating
+ * existing page pointers.
  *
  * Pages handed out by this allocator always live in the linear map window at
  * VIRT_MEMORY_START, so the virt/phys/page conversions below are arithmetic
@@ -91,7 +92,7 @@ struct page{
 	list node;
 	// physical frame number, also valid for dynamically registered memory
 	uintn_t pfn;
-	// zero for boot mem_map, otherwise the immutable hotplug extent id
+	// immutable extent id shared by a contiguous metadata allocation
 	uint32_t section_id;
 	uint32_t properties;
 	uint32_t flags;
@@ -145,12 +146,12 @@ struct mm_page_watermarks{
 
 #if defined(HAVE_page)&&defined(HAVE_size_t)&&defined(HAVE_uintn_t)
 
-// kernel/mm/page_alloc.c: the frame array and the range it covers
+// kernel/mm/page_alloc: first boot extent and the covered PFN range
 extern page*mem_map;
 extern uintn_t mem_map_start_pfn;
 extern uintn_t mem_map_end_pfn;
 
-// kernel/mm/page_alloc.c: build mem_map, must run before any page is freed in
+// kernel/mm/page_alloc: build boot extents, before any page is freed
 extern void mm_page_init(void);
 
 // kernel/mm/page_alloc.c: hand a physical range to the allocator

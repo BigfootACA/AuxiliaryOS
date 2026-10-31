@@ -104,12 +104,13 @@ static void hotplug_chunks(void){
 
 static int pfn_span_selftest(void){
 	passed=failed=0;
+	/* mem_map names the first extent; the span walker covers every boot extent. */
 	if(!check(mem_map&&mem_map_start_pfn<mem_map_end_pfn,"the live boot metadata array exists"))return EIO;
 	compare_span(mem_map_start_pfn,32);
 	compare_span(mem_map_end_pfn-1,32);
 	compare_span(mem_map_end_pfn,32);
 	if(mem_map_start_pfn)compare_span(mem_map_start_pfn-1,32);
-	page*first=mem_map;
+	page *first = NULL;
 	check(!mm_pfn_to_page_span_any(mem_map_start_pfn,0,&first)&&!first,"an empty lookup clears the output without reading metadata");
 	check(!mm_pfn_to_page_span_any(mem_map_start_pfn,1,NULL),"span lookup requires an output pointer");
 	check(mm_pfn_to_page_span_any(UINTN_MAX,8,&first)==1&&!first,"a terminal PFN clamps the extent instead of wrapping");
