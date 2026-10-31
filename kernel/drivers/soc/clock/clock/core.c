@@ -82,7 +82,6 @@ clk_hw*hw_parent(clk_hw*hw){
 
 int clk_hw_register(clk_hw*hw){
 	clk_hw*it;
-	int r;
 	if(unlikely(!hw||!hw->name||!hw->ops))RET(EINVAL);
 	(void)mutex_lock_uninterruptible(&clock_registration_lock);
 	spinlock_lock(&clock_lock);
@@ -99,12 +98,7 @@ int clk_hw_register(clk_hw*hw){
 	hw->transition_disable_warned=false;
 	hw->transition_unprepare_warned=false;
 	hw->transition_owner=NULL;
-	spinlock_unlock(&clock_lock);
-	if((r=clk_sysfs_add(hw))!=0){
-		mutex_unlock(&clock_registration_lock);
-		return r;
-	}
-	spinlock_lock(&clock_lock);
+	hw->state_generation=0;
 	hw->next=clocks;
 	clocks=hw;
 	spinlock_unlock(&clock_lock);
@@ -162,22 +156,8 @@ int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count){
 		hw->next=NULL;
 	}
 	spinlock_unlock(&clock_lock);
-	for(i=0;i<count&&!r;i++)
-		if(hws[i]&&(r=clk_sysfs_withdraw(hws[i]))!=0){
-			size_t failed=i;
-			while(i<failed)(void)clk_sysfs_restore(hws[i++]);
-			spinlock_lock(&clock_lock);
-			while(i){
-				if((hw=hws[--i])){
-					hw->next=clocks;
-					clocks=hw;
-				}
-			}
-			spinlock_unlock(&clock_lock);
-			break;
-		}
+	for(i=0;i<count&&!r;i++)if(hws[i])clk_bus_remove(hws[i]);
 	for(i=0;i<count&&!r;i++)if(hws[i])hws[i]->provider=NULL;
-	if(!r)for(i=0;i<count;i++)if(hws[i])clk_sysfs_discard(hws[i]);
 	mutex_unlock(&clock_registration_lock);
 	return r;
 }
@@ -263,13 +243,23 @@ int clk_provider_register(clk_provider*provider){
 		r = clk_set_defaults(provider->dev, true);
 	}
 	spinlock_lock(&clock_lock);
-	if(likely(r==0)){
-		provider->configuring=false;
-		provider->registered=true;
-		__atomic_add_fetch(&provider_generation,1,__ATOMIC_RELEASE);
-		spinlock_unlock(&clock_lock);
-		return 0;
+	if(unlikely(r!=0))goto fail;
+	provider->configuring=false;
+	spinlock_unlock(&clock_lock);
+	for(i=0;i<provider->num_clocks;i++)if(provider->clocks[i]&&
+	   (r=clk_bus_add(provider->clocks[i],true)))break;
+	if(unlikely(r!=0)){
+		for(i=0;i<provider->num_clocks;i++)
+			if(provider->clocks[i])clk_bus_remove(provider->clocks[i]);
+		spinlock_lock(&clock_lock);
+		goto fail;
 	}
+	spinlock_lock(&clock_lock);
+	provider->registered=true;
+	__atomic_add_fetch(&provider_generation,1,__ATOMIC_RELEASE);
+	spinlock_unlock(&clock_lock);
+	return 0;
+fail:
 	for(at=&providers;*at&&*at!=provider;at=&(*at)->next);
 	if(*at){
 		*at=provider->next;
@@ -328,6 +318,8 @@ int clk_provider_unregister(clk_provider*provider){
 	provider->registered=false;
 	provider->configuring=false;
 	spinlock_unlock(&clock_lock);
+	for(i=0;i<provider->num_clocks;i++)
+		if(provider->clocks[i])clk_bus_remove(provider->clocks[i]);
 	clk_provider_boot_handoff_abort(provider);
 	return 0;
 }

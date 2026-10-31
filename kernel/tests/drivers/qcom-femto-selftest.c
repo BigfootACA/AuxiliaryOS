@@ -437,6 +437,7 @@ static int register_providers(femto_test*test){
 		}
 		test->clk_hw_registered[i]=true;
 		test->clk_dev[i].status=DEVICE_STARTED;
+		strlcpy(test->clk_dev[i].id,clk_names[i],sizeof(test->clk_dev[i].id));
 		test->clk_provider[i]=(clk_provider){
 			.dev=&test->clk_dev[i],
 			.of_fdt=test->tree,

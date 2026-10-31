@@ -26,6 +26,7 @@ typedef struct clk_mux clk_mux;
 #define CLK_DIVIDER_ONE_BASED BIT(1)
 #define CLK_DIVIDER_POWER_OF_TWO BIT(2)
 #define CLK_GATE_SET_TO_DISABLE BIT(3)
+#define CLK_IS_CRITICAL BIT(12)
 
 #if defined(HAVE_bool)&&defined(HAVE_device)&&defined(HAVE_uint64_t)
 typedef int(*clock_enable)(device*dev,uint64_t id);
@@ -75,6 +76,7 @@ struct clk_hw{
 	unsigned int prepare_count;
 	unsigned int enable_count;
 	unsigned int boot_handoff_count;
+	uint64_t state_generation;
 	bool transition_pending;
 	bool transition_enable;
 	bool transition_disable_pending;
@@ -83,8 +85,8 @@ struct clk_hw{
 	bool transition_unprepare_warned;
 	void*transition_owner; /* task that owns the transition */
 	clk_provider*provider;
-	struct sysfs_attribute**sysfs_files;
-	size_t sysfs_count;
+	/* Published ipcbus object, owned by the common clock core. */
+	void*ipcbus;
 	clk_hw*next;
 	clk_hw*parent_storage;
 	void*private;

@@ -3,91 +3,100 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#include"sysfs-common.h"
+#include"ipcbus-common.h"
 #include<getopt.h>
 
 static void clk_usage(void){
 	puts("Usage: clk [summary] [OPTION]... [CLOCK]\n"
-	     "Display clock rates and use counts from /sys/kernel/clk.\n\n"
+	     "Display provider clock state from /kernel/soc/clock.\n\n"
 	     "  -n, --noheadings      omit the header\n"
-	     "      --sysroot DIR     read sysfs below DIR\n"
 	     "  -h, --help            display this help");
 }
 
-static char*read_text(const char*dir,const char*name){
-	char path[KTOOL_PATH_MAX],*text,*end;
-	if(snprintf(path,sizeof(path),"%s/%s",dir,name)>=(int)sizeof(path))return NULL;
-	if(!(text=ktool_sysfs_read(path,NULL)))return NULL;
-	end=text+strlen(text);
-	while(end>text&&isspace((unsigned char)end[-1]))*--end=0;
-	return text;
+static char*view_string(ipcbus_view view,const char*key){
+	const char*text=ipcbus_view_string(ipcbus_view_get(view,key),NULL);
+	return text?strdup(text):NULL;
 }
 
-static int read_number(const char*dir,const char*name,long long*value){
-	char path[KTOOL_PATH_MAX];
-	if(snprintf(path,sizeof(path),"%s/%s",dir,name)>=(int)sizeof(path))return -1;
-	return ktool_sysfs_read_ll(path,value);
+static int clk_show(int bus,const char*path,bool headings,bool*listed,
+	const char*requested){
+	ipcbus_result info={0},state={0};
+	char*name=NULL,*parent=NULL,*provider=NULL;
+	int64_t rate=0,enable=0,prepare=0,clock_id=0;
+	bool incomplete=false,match;
+	const char*basename=ktool_basename(path);
+	int r=0;
+	if(ipcbus_read_property(bus,path,"Info",&info)<0){
+		ktool_error("%s: %s",path,strerror(errno));
+		return 1;
+	}
+	name=view_string(info.value,"name");
+	provider=view_string(info.value,"provider");
+	if(!name||!provider||!ipcbus_view_int(ipcbus_view_get(info.value,
+	   "clock_id"),&clock_id))incomplete=true;
+	match=!requested||(name&&!strcmp(name,requested))||
+		!strcmp(basename,requested);
+	if(!match)goto done;
+	if(ipcbus_read_property(bus,path,"State",&state)<0){
+		ktool_error("%s: %s",path,strerror(errno));
+		r=1;
+		goto done;
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(state.value,"rate_hz"),&rate)||
+	   !ipcbus_view_int(ipcbus_view_get(state.value,"enable_count"),&enable)||
+	   !ipcbus_view_int(ipcbus_view_get(state.value,"prepare_count"),&prepare))
+		incomplete=true;
+	parent=view_string(state.value,"parent");
+	if(headings&&!*listed)
+		puts("CLOCK                            PROVIDER          ENABLE PREPARE         RATE PARENT");
+	printf("%-32s %-16s %6lld %7lld %12lld %s%s\n",
+		name?:basename,provider?:"unavailable",(long long)enable,
+		(long long)prepare,(long long)rate,parent?:"-",
+		incomplete?" (incomplete)":"");
+	*listed=true;
+done:
+	ipcbus_result_release(bus,&state);
+	ipcbus_result_release(bus,&info);
+	free(name);
+	free(provider);
+	free(parent);
+	(void)clock_id;
+	return r;
 }
 
 int clk_main(int argc,char**argv){
 	static const struct option long_options[]={
 		{"noheadings",no_argument,NULL,'n'},
-		{"sysroot",required_argument,NULL,256},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
 	const char*requested=NULL;
+	char**paths=NULL;
+	size_t count=0;
 	bool headings=true,listed=false,incomplete=false;
-	int option;
+	int option,bus,r=0;
 	optind=0;
 	while((option=getopt_long(argc,argv,"nh",long_options,NULL))!=-1)
 		switch(option){
 			case 'n':headings=false;break;
-			case 256:ktool_set_sysroot(optarg);break;
 			case 'h':clk_usage();return 0;
 			default:clk_usage();return 1;
 		}
 	if(optind<argc&&!strcmp(argv[optind],"summary"))optind++;
 	if(optind<argc)requested=argv[optind++];
 	if(optind!=argc){clk_usage();return 1;}
-	char**names;
-	size_t count=0;
-	if(!(names=ktool_sysfs_list("/sys/kernel/clk",NULL,&count))){
-		if(errno==ENOENT&&!requested)return 0;
-		ktool_perror("/sys/kernel/clk");return 1;
+	if((bus=ktool_ipcbus_open())<0){ktool_perror("ipcbus");return 1;}
+	if(ktool_ipcbus_paths(bus,"/kernel/soc/clock",&paths,&count)<0){
+		if(errno!=ENOENT||requested){ktool_perror("/kernel/soc/clock");r=1;}
+		goto done;
 	}
 	for(size_t i=0;i<count;i++){
-		char dir[KTOOL_PATH_MAX],*parent;
-		char rate_text[32],enable_text[32],prepare_text[32];
-		long long enable,prepare,rate;
-		if(requested&&strcmp(names[i],requested))continue;
-		if(snprintf(dir,sizeof(dir),"/sys/kernel/clk/%s",names[i])>=(int)sizeof(dir)){
-			ktool_error("clock '%s': path too long",names[i]);
-			incomplete=true;
-			continue;
-		}
-		if(read_number(dir,"rate",&rate)<0){
-			strlcpy(rate_text,"unavailable",sizeof(rate_text));
-			incomplete=true;
-		}else snprintf(rate_text,sizeof(rate_text),"%lld",rate);
-		if(read_number(dir,"enable_count",&enable)<0){
-			strlcpy(enable_text,"unavailable",sizeof(enable_text));
-			incomplete=true;
-		}else snprintf(enable_text,sizeof(enable_text),"%lld",enable);
-		if(read_number(dir,"prepare_count",&prepare)<0){
-			strlcpy(prepare_text,"unavailable",sizeof(prepare_text));
-			incomplete=true;
-		}else snprintf(prepare_text,sizeof(prepare_text),"%lld",prepare);
-		parent=read_text(dir,"parent");
-		if(!parent)incomplete=true;
-		if(headings&&!listed)
-			puts("CLOCK                              ENABLE PREPARE         RATE PARENT");
-		printf("%-32s %6s %7s %12s %s\n",names[i],enable_text,prepare_text,
-			rate_text,parent?:"unavailable");
-		listed=true;
-		free(parent);
+		int status=clk_show(bus,paths[i],headings&&!listed,&listed,requested);
+		if(status)incomplete=true;
 	}
-	ktool_sysfs_free_list(names,count);
-	if(requested&&!listed){ktool_error("clock '%s' not found",requested);return 1;}
-	return incomplete?1:0;
+	if(requested&&!listed){ktool_error("clock '%s' not found",requested);r=1;}
+done:
+	ktool_ipcbus_free_paths(paths,count);
+	ktool_ipcbus_close(bus);
+	return r||incomplete?1:0;
 }

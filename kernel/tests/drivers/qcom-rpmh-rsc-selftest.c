@@ -2,6 +2,7 @@
 #define TAG "qcom-rpmh-rsc-test"
 
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
+#include<string.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
 
@@ -253,6 +254,7 @@ static void rsc_test_lazy(unsigned int *passed, unsigned int *failed)
 	memcpy(fixture->before, fixture->regs, RSC_TEST_REGS);
 	fixture->hw = (clk_hw){.name = "rsc-lazy-test-clock", .ops = &ops, .private = fixture};
 	fixture->clockdev.status = DEVICE_STARTED;
+	strlcpy(fixture->clockdev.id, "rsc-lazy-clock", sizeof(fixture->clockdev.id));
 	fixture->slot = &fixture->hw;
 	r = clk_hw_register(&fixture->hw);
 	check(!r, "register the on-demand RSC interface clock");

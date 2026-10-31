@@ -7727,9 +7727,6 @@ static int ktest_sysfs_fixture(void){
 		"/tmp/ktools-sysfs/sys/class/regulator/regulator0",
 		"/tmp/ktools-sysfs/sys/class/bluetooth",
 		"/tmp/ktools-sysfs/sys/class/bluetooth/hci0",
-		"/tmp/ktools-sysfs/sys/kernel",
-		"/tmp/ktools-sysfs/sys/kernel/clk",
-		"/tmp/ktools-sysfs/sys/kernel/clk/ref",
 	};
 	static const struct{const char*path;const char*text;}files[]={
 		{"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0/name","testchip\n"},
@@ -7761,10 +7758,6 @@ static int ktest_sysfs_fixture(void){
 		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/min_microvolts","1000000\n"},
 		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/max_microvolts","2000000\n"},
 		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/num_users","1\n"},
-		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/rate","24000000\n"},
-		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/enable_count","2\n"},
-		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/prepare_count","3\n"},
-		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/parent","xo\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/address","AA:BB:CC:DD:EE:FF\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/name","Test BT\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/powered","1\n"},
@@ -7779,8 +7772,6 @@ static int ktest_sysfs_fixture(void){
 static void test_ktools_sysfs_status(void){
 	static const char script[]=
 		"r=/tmp/ktools-sysfs; "
-		"clk -n | grep -E '^[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+24000000([[:space:]]|$)' "
-		">/dev/null || exit 34; "
 		"sensors -A --sysroot $r > /tmp/ktools-sysfs/sensors || exit 2; "
 		"printf 'testchip\\nfan1: 1200 RPM\\nSoC: +42.5C\\n' > /tmp/ktools-sysfs/sensors.want; "
 		"cmp -s /tmp/ktools-sysfs/sensors /tmp/ktools-sysfs/sensors.want || { "
@@ -7808,8 +7799,6 @@ static void test_ktools_sysfs_status(void){
 		"brightnessctl -d panel0 --sysroot $r 10 || exit 18; "
 		"brightnessctl -d panel0 --sysroot $r --restore --save-file /tmp/ktools-sysfs/brightness.save || exit 19; "
 		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 20; "
-		"clk -n --sysroot $r | grep -E '^ref[[:space:]]+2[[:space:]]+3[[:space:]]+24000000[[:space:]]+xo$' "
-		">/dev/null || exit 21; "
 		"regulator -n --sysroot $r | grep -E '^vdd[[:space:]]+enabled[[:space:]]+1500000[[:space:]]+1000000[[:space:]]+2000000[[:space:]]+1$' "
 		">/dev/null || exit 22; "
 		"true";	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs",NULL};
@@ -7829,7 +7818,7 @@ static void test_ktools_sysfs_status(void){
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
 	check(n==pid&&status==0,
-		"power, thermal, backlight and clock commands read the sysfs ABI");
+		"power, thermal and backlight commands read the sysfs ABI");
 	if(n==pid&&status!=0)printf(
 		"subsystem status script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
@@ -7854,9 +7843,6 @@ static int ktest_sysfs_error_fixture(void){
 		"/tmp/ktools-error-sysfs/sys/class/backlight/panel0",
 		"/tmp/ktools-error-sysfs/sys/class/regulator",
 		"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0",
-		"/tmp/ktools-error-sysfs/sys/kernel",
-		"/tmp/ktools-error-sysfs/sys/kernel/clk",
-		"/tmp/ktools-error-sysfs/sys/kernel/clk/ref",
 	};
 	static const struct{const char*path;const char*text;}files[]={
 		{"/tmp/ktools-error-sysfs/sys/class/hwmon/hwmon0/name","broken-chip\n"},
@@ -7890,8 +7876,6 @@ static void test_ktools_sysfs_errors(void){
 		"thermal -n --sysroot $r > $e; [ $? -eq 1 ] || exit 21; "
 		"grep -F 'evil\\x1b[31m' $e >/dev/null || exit 22; "
 		"grep -F \"$(printf '\\033')\" $e >/dev/null && exit 23; "
-		"clk -n --sysroot $r > $e; [ $? -eq 1 ] || exit 6; "
-		"grep -F 'unavailable' $e >/dev/null || exit 7; "
 		"regulator -n --sysroot $r > $e; [ $? -eq 1 ] || exit 8; "
 		"grep -F 'unavailable' $e >/dev/null || exit 9; "
 		"brightnessctl -d panel0 --sysroot $r -g > $e 2>&1; [ $? -eq 1 ] || exit 12; "

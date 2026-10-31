@@ -220,6 +220,7 @@ static int ufs_clock_fixture_init(
 		if(clk_hw_register(&f->hws[i]))return EINVAL;
 		f->registered++;
 	}
+	strlcpy(f->provider_dev.id,"ufs-clock-fixture",sizeof(f->provider_dev.id));
 	f->provider_dev.status=DEVICE_STARTED;
 	f->provider_dev.of=(of_node){.fdt=&f->tree,.node=f->provider_node};
 	f->provider=(clk_provider){

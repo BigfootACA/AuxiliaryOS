@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
+#include<string.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct qcom_gcc_parent_fixture{
@@ -34,6 +35,7 @@ static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
 		f->hws[i]=(clk_hw){.name=hw_names[i],.ops=&qcom_gcc_test_parent_ops};
 		f->slots[i]=&f->hws[i];
 		f->devices[i]=(device){.status=DEVICE_STARTED};
+		strlcpy(f->devices[i].id,hw_names[i],sizeof(f->devices[i].id));
 		clocks[i]=cpu_to_fdt32(0x101U+i);
 		int node=fdt_add_subnode(f->tree,0,hw_names[i]);
 		if(node<0||fdt_setprop_u32(f->tree,node,"phandle",0x101U+i)<0||

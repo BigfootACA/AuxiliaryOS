@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-dpu-perf-test"
 #include <stdlib.h>
+#include <string.h>
 #include <kernel/power/power_domain.h>
 #include <kernel/soc/interconnect.h>
 #include <kernel/tests/selftest.h>
@@ -276,12 +277,16 @@ static int perf_tree(struct perf_fixture *test)
 static int perf_register(struct perf_fixture *test)
 {
 	static const char *const paths[] = { "/clocks", "/power", "/interconnect" };
+	static const char *const supplier_ids[] = { "dpu-perf-clocks",
+		"dpu-perf-power", "dpu-perf-interconnect" };
 	static const char *const consumers[] = { "/consumer-a", "/consumer-b" };
 	static const char *const names[] = { "dpu-perf-test-a", "dpu-perf-test-b" };
 	int r;
 
 	for (unsigned int i = 0; i < 3; i++) {
 		test->suppliers[i].status = DEVICE_STARTED;
+		strlcpy(test->suppliers[i].id, supplier_ids[i],
+			sizeof(test->suppliers[i].id));
 		test->suppliers[i].of = (of_node) {
 			.fdt = &test->tree, .node = fdt_path_offset(test->tree, paths[i]),
 		};

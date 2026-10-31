@@ -165,6 +165,7 @@ static int test_fixture(qcom_qmp_usbc_test*test){
 
 static void bind(qcom_qmp_usbc_test*test,device*dev,int node){
 	*dev=(device){0};
+	strlcpy(dev->id,"qmp-usbc-test",sizeof(dev->id));
 	dev->of=(of_node){.fdt=&test->tree,.node=node};
 	dev->res=&test->mem;
 }

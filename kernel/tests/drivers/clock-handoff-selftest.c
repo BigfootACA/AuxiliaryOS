@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <libfdt.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
@@ -91,6 +92,8 @@ static int clock_handoff_selftest(void)
 	supplier = fdt_path_offset(test->tree, "/clock-provider");
 	consumer = fdt_path_offset(test->tree, "/console");
 	check(supplier >= 0 && consumer >= 0);
+	strlcpy(test->supplier.id, "clock-handoff-supplier",
+		sizeof(test->supplier.id));
 	test->supplier.status = DEVICE_STARTED;
 	test->supplier.of = (of_node) { .fdt = &test->tree, .node = supplier };
 	test->consumer.status = DEVICE_STARTED;

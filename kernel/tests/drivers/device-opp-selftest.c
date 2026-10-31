@@ -299,12 +299,16 @@ static int fixture_tree(struct opp_fixture *test)
 static int fixture_register(struct opp_fixture *test)
 {
 	static const char *const suppliers[] = { "/clocks", "/domain-a", "/domain-b" };
+	static const char *const supplier_ids[] = { "opp-test-clocks",
+		"opp-test-domain-a", "opp-test-domain-b" };
 	static const char *const consumers[] = { "/consumer-a", "/consumer-b" };
 	static const char *const names[] = { "opp-test-clock-a", "opp-test-clock-b" };
 	int r;
 
 	for (unsigned int i = 0; i < 3; i++) {
 		test->suppliers[i].status = DEVICE_STARTED;
+		strlcpy(test->suppliers[i].id, supplier_ids[i],
+			sizeof(test->suppliers[i].id));
 		test->suppliers[i].of = (of_node) {
 			.fdt = &test->tree, .node = fdt_path_offset(test->tree, suppliers[i]),
 		};

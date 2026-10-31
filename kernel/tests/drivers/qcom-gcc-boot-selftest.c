@@ -58,6 +58,7 @@ static int boot_inputs(struct boot_fixture*f){
 		(void)of_read_u32(&args.node,"clock-frequency",&rate);
 		snprintf(input->name,sizeof(input->name),"gcc-boot-input-%u",f->num_inputs);
 		input->dev.status=DEVICE_STARTED;
+		strlcpy(input->dev.id,input->name,sizeof(input->dev.id));
 		input->hw=clk_fixed_rate_init(&input->fixed,input->name,rate);
 		if(!input->hw)return errno?:ENOMEM;
 		if((r=clk_hw_register(input->hw))!=0)return r;

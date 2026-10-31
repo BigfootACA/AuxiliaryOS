@@ -4,12 +4,17 @@
 static bool hw_unprepare(clk_hw*hw,clk*clock);
 static bool hw_disable(clk_hw*hw,clk*clock);
 
+static void hw_state_changed_locked(clk_hw*hw){
+	hw->state_generation++;
+}
+
 static void hw_transition_begin_locked(clk_hw*hw,task*owner,bool enable){
 	hw->transition_pending=true;
 	hw->transition_enable=enable;
 	hw->transition_disable_pending=false;
 	hw->transition_unprepare_pending=false;
 	hw->transition_owner=owner;
+	hw_state_changed_locked(hw);
 }
 
 static void hw_transition_end_locked(clk_hw*hw){
@@ -18,6 +23,7 @@ static void hw_transition_end_locked(clk_hw*hw){
 	hw->transition_disable_pending=false;
 	hw->transition_unprepare_pending=false;
 	hw->transition_owner=NULL;
+	hw_state_changed_locked(hw);
 }
 
 static bool hw_transition_warn_locked(bool*warned){
@@ -112,10 +118,14 @@ static int hw_prepare(clk_hw*hw,clk*clock){
 		first=hw->prepare_count++==0;
 		if(clock)clock->prepare_count++;
 		if(first)hw_transition_begin_locked(hw,current,false);
+		else hw_state_changed_locked(hw);
 		spinlock_unlock(&clock_lock);
 		break;
 	}
-	if(!first)return 0;
+	if(!first){
+		clk_bus_changed(hw);
+		return 0;
+	}
 	parent=hw_parent(hw);
 	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
 		r = EPROBE_DEFER;
@@ -132,6 +142,7 @@ static int hw_prepare(clk_hw*hw,clk*clock){
 	if(r&&clock&&clock->prepare_count)clock->prepare_count--;
 	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
+	if(!r)clk_bus_changed(hw);
 	return r;
 }
 
@@ -158,7 +169,9 @@ static bool hw_unprepare(clk_hw*hw,clk*clock){
 				if(hw->prepare_count>1){
 					hw->prepare_count--;
 					if(clock)clock->prepare_count--;
+					hw_state_changed_locked(hw);
 					spinlock_unlock(&clock_lock);
+					clk_bus_changed(hw);
 					return true;
 				}
 				if(hw->prepare_count==1&&hw->transition_disable_pending){
@@ -187,7 +200,9 @@ static bool hw_unprepare(clk_hw*hw,clk*clock){
 		if(hw->prepare_count>1){
 			hw->prepare_count--;
 			if(clock)clock->prepare_count--;
+			hw_state_changed_locked(hw);
 			spinlock_unlock(&clock_lock);
+			clk_bus_changed(hw);
 			return true;
 		}
 		hw_transition_begin_locked(hw,current,false);
@@ -203,6 +218,7 @@ static bool hw_unprepare(clk_hw*hw,clk*clock){
 	if(hw->prepare_count)hw->prepare_count--;
 	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
+	clk_bus_changed(hw);
 	return true;
 }
 
@@ -240,11 +256,14 @@ static int hw_enable(clk_hw*hw,clk*clock){
 		if(clock)clock->enable_count++;
 		if(first){
 			hw_transition_begin_locked(hw,current,true);
-		}
+		}else hw_state_changed_locked(hw);
 		spinlock_unlock(&clock_lock);
 		break;
 	}
-	if(!first)return 0;
+	if(!first){
+		clk_bus_changed(hw);
+		return 0;
+	}
 	parent=hw_parent(hw);
 	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
 		r = EPROBE_DEFER;
@@ -272,6 +291,7 @@ static int hw_enable(clk_hw*hw,clk*clock){
 	hw->transition_unprepare_pending=false;
 	if(disable||unprepare)hw->transition_enable=false;
 	else hw_transition_end_locked(hw);
+	if(disable||unprepare)hw_state_changed_locked(hw);
 	spinlock_unlock(&clock_lock);
 	if(disable){
 		if(!clk_hw_boot_protected(hw)&&hw->ops&&hw->ops->disable)
@@ -291,7 +311,9 @@ static int hw_enable(clk_hw*hw,clk*clock){
 		hw_transition_end_locked(hw);
 		spinlock_unlock(&clock_lock);
 	}
-	return !r&&disable?ECANCELED:r;
+	r=!r&&disable?ECANCELED:r;
+	if(!r||r==ECANCELED)clk_bus_changed(hw);
+	return r;
 }
 
 static bool hw_disable(clk_hw*hw,clk*clock){
@@ -339,7 +361,9 @@ static bool hw_disable(clk_hw*hw,clk*clock){
 		if(hw->enable_count>1){
 			hw->enable_count--;
 			if(clock)clock->enable_count--;
+			hw_state_changed_locked(hw);
 			spinlock_unlock(&clock_lock);
+			clk_bus_changed(hw);
 			return true;
 		}
 		hw_transition_begin_locked(hw,current,false);
@@ -355,6 +379,7 @@ static bool hw_disable(clk_hw*hw,clk*clock){
 	if(hw->enable_count)hw->enable_count--;
 	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
+	clk_bus_changed(hw);
 	return true;
 }
 
@@ -416,7 +441,9 @@ static int hw_disable_checked_transition(clk_hw*hw){
 		count=hw->enable_count;
 		if(count>1){
 			hw->enable_count--;
+			hw_state_changed_locked(hw);
 			spinlock_unlock(&clock_lock);
+			clk_bus_changed(hw);
 			return 0;
 		}
 		hw_transition_begin_locked(hw,current,false);
@@ -442,6 +469,7 @@ out:
 	if(!r&&count==1&&hw->enable_count)hw->enable_count--;
 	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
+	if(!r&&count)clk_bus_changed(hw);
 	return r;
 }
 
@@ -555,9 +583,10 @@ static bool hw_rate_unchanged(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
 
 static int hw_set_rate(clk_hw*hw,uint64_t rate){
 	int r;
-	uint64_t parent_rate,wanted=rate;
+	uint64_t parent_rate,wanted=rate,before;
 	clk_hw*parent;
 	if(unlikely(!hw))return EINVAL;
+	before=hw_get_rate(hw);
 	parent=hw_parent(hw);
 	parent_rate=hw_get_rate(parent);
 	if (hw_rate_unchanged(hw, rate, parent_rate))
@@ -571,15 +600,28 @@ static int hw_set_rate(clk_hw*hw,uint64_t rate){
 		rate=(uint64_t)rounded;
 		if(hw->flags&CLK_SET_RATE_PARENT)wanted=target;
 	}
+	spinlock_lock(&clock_lock);
+	hw_state_changed_locked(hw);
+	spinlock_unlock(&clock_lock);
 	if(hw->flags&CLK_SET_RATE_PARENT){
-		if(parent&&(r=hw_set_rate(parent,wanted))!=0)return r;
+		if(parent&&(r=hw_set_rate(parent,wanted))!=0)goto out;
 		parent_rate=hw_get_rate(parent);
 	}
 	if(!hw->ops||!hw->ops->set_rate){
-		if((hw->flags&CLK_SET_RATE_PARENT)&&parent)return 0;
-		return hw_get_rate(hw)==rate?0:ENOTSUP;
+		if((hw->flags&CLK_SET_RATE_PARENT)&&parent){
+			r=0;
+			goto out;
+		}
+		r=hw_get_rate(hw)==rate?0:ENOTSUP;
+		goto out;
 	}
-	return hw->ops->set_rate(hw,rate,parent_rate);
+	r=hw->ops->set_rate(hw,rate,parent_rate);
+out:
+	spinlock_lock(&clock_lock);
+	hw_state_changed_locked(hw);
+	spinlock_unlock(&clock_lock);
+	if(!r&&hw_get_rate(hw)!=before)clk_bus_changed(hw);
+	return r;
 }
 
 int clk_set_rate(clk*clock,uint64_t rate){
@@ -678,6 +720,7 @@ int clk_set_parent(clk*clock,clk_hw*parent){
 	}
 	if(enabled&&old)hw_disable(old,NULL);
 	if(prepared&&old)hw_unprepare(old,NULL);
+	clk_bus_changed(hw);
 	r=0;
 out:
 	spinlock_lock(&clock_lock);

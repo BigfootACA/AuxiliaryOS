@@ -79,6 +79,12 @@ typedef struct rpmh_test_cmd_db{
 
 static void rpmh_test_check(unsigned*passed,unsigned*failed,bool success,const char*what);
 
+static device*rpmh_test_device_create(const driver*drv,const char*id){
+	device*dev=device_create_by_driver(drv);
+	if(dev)strlcpy(dev->id,id,sizeof(dev->id));
+	return dev;
+}
+
 static void rpmh_test_clock_snapshot(
 	rpmh_test_occupancy*snapshot,const char*const*names,unsigned count
 ){
@@ -424,7 +430,7 @@ static void rpmh_test_probe(
 	if(r!=0)goto done;
 	probe_check(qcom_cmd_db_ready()==0,"make the Command DB ready for the RPMh fixture");
 
-	dev=device_create_by_driver(drv);
+	dev=rpmh_test_device_create(drv,"rpmh-clock-graph");
 	if(!dev){
 		probe_check(false,"allocate the RPMh provider fixture");
 	}else{
@@ -469,7 +475,7 @@ static void rpmh_test_probe(
 		rpmh_test_device_free(dev);
 	}
 
-	dev=device_create_by_driver(drv);
+	dev=rpmh_test_device_create(drv,"rpmh-clock-conflict");
 	if(!dev){
 		probe_check(false,"allocate the provider rollback fixture");
 		goto partial_rollback;
@@ -495,7 +501,7 @@ static void rpmh_test_probe(
 	rpmh_test_device_free(dev);
 
 partial_rollback:
-	dev=device_create_by_driver(drv);
+	dev=rpmh_test_device_create(drv,"rpmh-clock-partial");
 	if(!dev){
 		probe_check(false,"allocate the partial rollback fixture");
 		goto provider_rollback;
@@ -540,7 +546,7 @@ partial_rollback:
 	rpmh_test_device_free(dev);
 
 provider_rollback:
-	dev=device_create_by_driver(drv);
+	dev=rpmh_test_device_create(drv,"rpmh-clock-provider");
 	if(!dev){
 		probe_check(false,"allocate the provider rollback fixture");
 		goto done;

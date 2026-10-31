@@ -24,7 +24,6 @@
 #define CLK_GET_RATE_NOCACHE       BIT(9)
 #define CLK_SET_RATE_NO_REPARENT   BIT(10)
 #define CLK_OPS_PARENT_ENABLE      BIT(11)
-#define CLK_IS_CRITICAL            BIT(12)
 
 /* Component-local flags. */
 #define CLK_MUX_HIWORD_MASK        BIT(2)

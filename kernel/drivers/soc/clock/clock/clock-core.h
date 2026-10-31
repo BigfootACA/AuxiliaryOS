@@ -40,9 +40,8 @@ extern void clk_release_parent_assignments(clk_parent_assignment*assignments,siz
 extern void clk_release_rate_assignments(clk_rate_assignment*assignments,size_t count);
 extern int clk_collect_parent_assignments(device*dev,of_node*node,bool clk_supplier,clk_parent_assignment**out,size_t*out_count,bool*skip);
 extern int clk_collect_rate_assignments(device*dev,of_node*node,bool clk_supplier,clk_rate_assignment**out,size_t*out_count,bool*skip);
-extern int clk_sysfs_add(clk_hw*hw);
-extern int clk_sysfs_withdraw(clk_hw*hw);
-extern int clk_sysfs_restore(clk_hw*hw);
-extern void clk_sysfs_discard(clk_hw*hw);
+extern int clk_bus_add(clk_hw*hw,bool registering);
+extern void clk_bus_remove(clk_hw*hw);
+extern void clk_bus_changed(clk_hw*hw);
 
 #endif

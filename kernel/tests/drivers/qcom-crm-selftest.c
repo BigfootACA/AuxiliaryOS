@@ -106,6 +106,7 @@ static int make_tree(void){
 	test.native.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/native")};
 	test.voter_dev.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/voter")};
 	test.supplier.status=DEVICE_STARTED;
+	strlcpy(test.supplier.id,"crm-test-supplier",sizeof(test.supplier.id));
 	test.crm=(struct qcom_crm){.dev=&test.supplier,.layout=&qcom_crm_pcie_v2,
 		.base_size=sizeof(test.registers),.common_size=sizeof(test.common),
 		.io={.read=read_reg,.write=write_reg,.map=map_sm,.unmap=unmap_sm}};
@@ -150,9 +151,10 @@ static int test_transactions(void){
 
 static int test_clocks(void){
 	struct qcom_crm*crm=&test.crm;
+	device native_provider={.id="crm-test-native",.status=DEVICE_STARTED};
 	clk_fixed_rate fixed;
 	clk_hw*hw=clk_fixed_rate_init(&fixed,"crm-test-explicit",19200000),*slots[]={hw};
-	clk_provider provider={.dev=&test.supplier,.clocks=slots,.num_clocks=1,
+	clk_provider provider={.dev=&native_provider,.clocks=slots,.num_clocks=1,
 		.of_node_valid=true,.of_fdt=test.tree,.of_node=fdt_path_offset(test.tree,"/fixed")};
 	clk*clock,*other;
 	int r;

@@ -35,6 +35,8 @@ void scmi_init_protocol_owners(scmi_smc_data *data)
 	data->power_owner.status = DEVICE_PROBING;
 	data->perf_owner.parent = data->dev;
 	data->perf_owner.status = DEVICE_PROBING;
+	snprintf(data->perf_owner.id, sizeof(data->perf_owner.id), "%s-perf",
+		data->dev->id);
 }
 
 static void scmi_cleanup_pending(scmi_smc_data *data)
