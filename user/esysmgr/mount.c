@@ -26,6 +26,7 @@
 #include<strings.h>
 #include<unistd.h>
 #include<sys/mount.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
@@ -250,6 +251,7 @@ static int run_helper(unit*u,bool unmounting,bool detach){
 	}
 	if(!pid){
 		int r=0;
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))_exit(EPERM);
 		for(int fd=3;fd<4096;fd++)(void)close(fd);
 		// a bind takes no type, but the call wants one there; the unmount takes no flags but none
 		if(unmounting)r=umount2(m->target,detach?MNT_DETACH:0)<0?errno:0;

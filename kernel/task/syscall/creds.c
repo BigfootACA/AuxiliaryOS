@@ -43,7 +43,22 @@ void task_creds_copy(task*child,const task*parent){
 	child->cap_inheritable=parent->cap_inheritable;
 	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
+	child->aux_role = parent->aux_role;
+	strlcpy(child->aux_role_unit, parent->aux_role_unit, sizeof(child->aux_role_unit));
+	child->aux_role_pending = parent->aux_role_pending;
+	child->aux_role_grant_admin = parent->aux_role_grant_admin;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
+}
+
+void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_admin)
+{
+	if (!t)
+		return;
+	t->aux_role = role;
+	t->aux_role_pending = false;
+	t->aux_role_grant_admin = role == AUX_ROLE_SERVICE && grant_admin;
+	strlcpy(t->aux_role_unit, role == AUX_ROLE_SERVICE && unit ? unit : "",
+		sizeof(t->aux_role_unit));
 }
 
 bool task_in_group(const task*t,gid_t gid){
@@ -131,6 +146,13 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 	uint32_t egid,int r){
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	if(r)return -r;
+	if(t->uid&&t->euid&&t->suid){
+		if(t->aux_role==AUX_ROLE_ADMIN)
+			task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);
+		if(t->aux_role_pending==AUX_ROLE_ADMIN)
+			t->aux_role_pending=AUX_ROLE_NONE;
+		t->aux_role_grant_admin=false;
+	}
 	if((!uid||!euid||!suid)&&t->uid&&t->euid&&t->suid){
 		if(!t->keep_caps){
 			t->cap_permitted=0;

@@ -200,6 +200,7 @@ extern void ipcbus_kcall_reply_discard(ipcbus_kcall*call);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
+extern uint8_t ipcbus_kcall_role(const ipcbus_kcall*call);
 /*
  * The descriptor an FD value of the request names, a reference of the
  * handler's own to drop with file_unref, or NULL for any other value.

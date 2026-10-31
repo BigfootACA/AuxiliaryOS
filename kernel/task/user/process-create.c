@@ -109,6 +109,7 @@ static task*user_task_create_args_common(
 		t->ns_ppid=0;
 		t->ns_pgid=1;
 		t->ns_sid=1;
+		t->aux_role_pending = AUX_ROLE_MANAGER;
 	}
 	return t;
 fail:

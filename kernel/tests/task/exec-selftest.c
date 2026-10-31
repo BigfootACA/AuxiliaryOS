@@ -12,17 +12,19 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/elf_load.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
 static unsigned finalized,passed,failed;
 
-static void check(bool success,const char*description){
+static bool check(bool success,const char*description){
 	if(success)passed++;
 	else{
 		failed++;
 		log_error("FAIL: %s",description);
 	}
+	return success;
 }
 
 static int failing_init(exec_loader*loader){
@@ -188,12 +190,48 @@ static void publication_tests(void){
 	exec_image_discard(&image);
 }
 
+static void interpreter_trust_tests(void){
+	const char original[]="/lib/ld.so",replacement[]="/roleld.so";
+	file*source=NULL,*copy=NULL,*interpreter=NULL;
+	unsigned char*bytes=NULL;
+	size_t length=0;
+	mm_struct*mm=NULL;
+	uintn_t entry=0;
+	elf_aux_info aux={.trusted_interp=true};
+	bool found=false;
+	if(!check(!file_open(NULL,&source,"/usr/bin/esysmgr",FILE_ROX),"open an ELF interpreter trust fixture"))goto out;
+	if(!check(!file_get_size(source,&length)&&length&&length<16*1024*1024,"bound the ELF fixture size"))goto out;
+	bytes=malloc(length);
+	if(!check(bytes&&!file_pread(source,0,bytes,length),"read the native ELF fixture"))goto out;
+	for(size_t offset=0;offset+sizeof(original)<=length;offset++){
+		if(memcmp(bytes+offset,original,sizeof(original)))continue;
+		memcpy(bytes+offset,replacement,sizeof(replacement));
+		found=true;
+		break;
+	}
+	if(!check(found,"point PT_INTERP at a writable filesystem"))goto out;
+	if(!check(!file_open_mode(NULL,&copy,"/role-interp-image",FILE_READ|FILE_WRITE|FILE_CREATE|FILE_EXCL,0755),"create a private ELF fixture"))goto out;
+	if(!check(!file_pwrite(copy,0,bytes,length),"write the ELF interpreter fixture"))goto out;
+	if(!check(!file_open_mode(NULL,&interpreter,replacement,FILE_READ|FILE_WRITE|FILE_CREATE|FILE_EXCL,0755),"create a writable interpreter"))goto out;
+	if(!check(!file_pwrite(interpreter,0,"x",1),"populate the writable interpreter"))goto out;
+	mm=mm_new();
+	if(check(mm!=NULL,"allocate the interpreter test address space"))
+		check(elf_load(copy,mm,&entry,&aux)==EPERM,"privileged ELF loading refuses PT_INTERP outside kifs");
+out:
+	if(interpreter){file_remove(interpreter);file_unref(interpreter);}
+	if(copy){file_remove(copy);file_unref(copy);}
+	if(source)file_unref(source);
+	mm_unref(mm);
+	free(bytes);
+}
+
 static int exec_selftest(void){
 	passed=failed=0;
 	lifecycle_tests();
 	file_access_tests();
 	publication_tests();
 	elf_tests();
+	interpreter_trust_tests();
 	log_info("exec self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

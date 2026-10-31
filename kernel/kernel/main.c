@@ -168,10 +168,8 @@ int kernel_boot_wait_completed(uint64_t timeout_ms){
 static wait_queue core_wait=wait_queue_initiator("core-ready");
 
 static int kernel_core_ready(ipcbus_kcall*call,void*priv){
-	pid_t pid=0;
 	(void)priv;
-	ipcbus_kcall_sender(call,&pid,NULL,NULL);
-	if(pid!=1)return -EPERM;
+	if(ipcbus_kcall_role(call)!=AUX_ROLE_MANAGER)return -EPERM;
 	__atomic_store_n(&core_ready,true,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&core_wait);
 	return 0;

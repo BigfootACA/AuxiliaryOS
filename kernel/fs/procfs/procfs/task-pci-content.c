@@ -287,6 +287,12 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if(!r)r=text_printf(
 				b,"Mems_allowed:\t%s\nMems_allowed_list:\t%s\n",
 				mems_hex,mems_list);
+			if (!r)
+				r = text_printf(b, "AuxRole:\t%s%s%s\n",
+					info.aux_role == 1 ? "service" :
+					info.aux_role == 2 ? "admin" :
+					info.aux_role == 3 ? "manager" : "none",
+					info.aux_role_unit[0] ? " " : "", info.aux_role_unit);
 			}
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,n,t);break;

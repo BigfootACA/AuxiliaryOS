@@ -5,6 +5,43 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
 
+static int exec_role_validate(task *t, const exec_image *image)
+{
+	if (!t)
+		return EINVAL;
+	if (t->aux_role_pending == AUX_ROLE_SERVICE && !image->kifs_image)
+		return EPERM;
+	return 0;
+}
+
+static void exec_role_install(task *t)
+{
+	uint8_t role;
+
+	if(t->uid&&t->euid&&t->suid){
+		if(t->aux_role==AUX_ROLE_ADMIN)t->aux_role=AUX_ROLE_NONE;
+		if(t->aux_role_pending==AUX_ROLE_ADMIN)t->aux_role_pending=AUX_ROLE_NONE;
+		t->aux_role_grant_admin=false;
+	}
+	role = t->aux_role_pending;
+	if (role) {
+		t->aux_role = role;
+		t->aux_role_pending = AUX_ROLE_NONE;
+		if (role != AUX_ROLE_SERVICE)
+			t->aux_role_unit[0] = 0;
+		if (role != AUX_ROLE_SERVICE)
+			t->aux_role_grant_admin = false;
+		return;
+	}
+	if (t->aux_role == AUX_ROLE_ADMIN)
+		return;
+	if (t->aux_role == AUX_ROLE_SERVICE || t->aux_role == AUX_ROLE_MANAGER) {
+		t->aux_role = AUX_ROLE_NONE;
+		t->aux_role_unit[0] = 0;
+		t->aux_role_grant_admin = false;
+	}
+}
+
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
 	(void)execve;
 	user_context_exec(ctx,image->entry,image->stack);
@@ -153,6 +190,9 @@ int user_task_entry(void*arg){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;
 	}
+	r = exec_role_validate(t, &image);
+	if (r)
+		goto fail;
 	mm=image.mm;
 	task_cmdline=flatten_strings(info->argv,&task_cmdline_len);
 	if(unlikely(!task_cmdline)){
@@ -210,6 +250,7 @@ int user_task_entry(void*arg){
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
+	exec_role_install(t);
 	t->mm=mm;
 	old_environ=t->environ;
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
@@ -259,6 +300,9 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	 */
 	request.no_set_id=shares_state(t);
 	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0))goto fail;
+	r = exec_role_validate(t, &image);
+	if (r)
+		goto fail;
 	mm=image.mm;
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);
@@ -297,6 +341,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	// the new image runs with the ids it is given, now that the others are gone
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
+	exec_role_install(t);
 	old=t->mm;
 	t->mm=mm;
 	oldname=t->name;

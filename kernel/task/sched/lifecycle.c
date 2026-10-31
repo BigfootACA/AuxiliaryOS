@@ -1092,6 +1092,9 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
 		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
 		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
+		out->aux_role = t->aux_role;
+		strlcpy(out->aux_role_unit, t->aux_role_unit,
+			sizeof(out->aux_role_unit));
 		strlcpy(out->name,t->name?:"",sizeof(out->name));
 		sched_lock_release();
 		return 0;

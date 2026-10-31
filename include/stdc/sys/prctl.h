@@ -14,6 +14,12 @@
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
 #define PR_GET_NO_NEW_PRIVS    39
+#define PR_AUX_SET_EXEC_ROLE   0x415801
+#define PR_AUX_GRANT_ADMIN     1
+#define AUX_ROLE_NONE          0
+#define AUX_ROLE_SERVICE       1
+#define AUX_ROLE_ADMIN         2
+#define AUX_ROLE_MANAGER       3
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
 

@@ -20,6 +20,8 @@ int elf_loader_prepare(exec_loader*ld,const exec_request*request,exec_image*imag
 		aux.euid=image->set_uid?image->uid:t->euid;
 		aux.egid=image->set_gid?image->gid:t->egid;
 		aux.secure=aux.euid!=aux.uid||aux.egid!=aux.gid;
+		aux.secure = aux.secure || image->role_secure;
+		aux.trusted_interp=image->role_secure;
 		/* Our signal frame fits within the architecture's guaranteed minimum. */
 		#if defined(__aarch64__)
 		aux.at_minsigstksz=5120;

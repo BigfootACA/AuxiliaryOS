@@ -41,6 +41,7 @@
 #include<string.h>
 #include<strings.h>
 #include<time.h>
+#include<sys/prctl.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
@@ -495,6 +496,7 @@ static void store_last(unit*u,int64_t when){
 		return;
 	}
 	if(!pid){
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))_exit(EPERM);
 		/*
 		 * Nothing of the manager's held while it waits on the storage: a
 		 * socket's listener kept here would go on taking connections

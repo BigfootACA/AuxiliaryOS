@@ -19,6 +19,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
+#include<kernel/fs/filesystem.h>
 #if defined(__aarch64__)
 #include<platform.h>
 #include<asm/hwcap.h>
@@ -36,6 +37,8 @@
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
 #define PR_GET_NO_NEW_PRIVS    39
+#define PR_AUX_SET_EXEC_ROLE   0x415801
+#define PR_AUX_GRANT_ADMIN     1
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
 
@@ -48,6 +51,64 @@
 static task*current_user(void){
 	task*t=task_current();
 	return t&&t->mm?t:NULL;
+}
+
+static bool unit_is_kifs(task *t, const char *unit)
+{
+	file *fo;
+	char path[128];
+	bool ok = false;
+
+	if (!t || !unit || !unit[0])
+		return false;
+	snprintf(path, sizeof(path), "/kifs/etc/esysmgr/units/%s.yaml", unit);
+	if (file_open(NULL, &fo, path, FILE_PATH | FILE_EXEC))
+		return false;
+	ok = fo->fs && fo->fs->drv && !strcmp(fo->fs->drv->name, "kifs");
+	file_unref(fo);
+	return ok;
+}
+
+static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t flags)
+{
+	char unit[64] = {0};
+	int r;
+
+	if (flags & ~(uintn_t)PR_AUX_GRANT_ADMIN)
+		return -EINVAL;
+	if (role < AUX_ROLE_NONE || role > AUX_ROLE_MANAGER)
+		return -EINVAL;
+	if (role == AUX_ROLE_NONE) {
+		if (flags)
+			return -EINVAL;
+		task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);
+		return 0;
+	}
+	if (role == AUX_ROLE_ADMIN) {
+		if (flags || !t->aux_role_grant_admin || (t->uid && t->euid && t->suid))
+			return -EPERM;
+		t->aux_role_pending = AUX_ROLE_ADMIN;
+		t->aux_role_grant_admin = false;
+		t->aux_role_unit[0] = 0;
+		return 0;
+	}
+	if (t->aux_role != AUX_ROLE_MANAGER || role != AUX_ROLE_SERVICE)
+		return -EPERM;
+	if (unit_addr) {
+		r = mm_copy_str_from_user(t->mm, unit, unit_addr, sizeof(unit));
+		if (r)
+			return -r;
+		if (!unit[0] || strchr(unit,'/') || strstr(unit,".."))
+			return -EINVAL;
+	} else {
+		return -EINVAL;
+	}
+	if (!unit_is_kifs(t, unit))
+		return -EPERM;
+	t->aux_role_pending = AUX_ROLE_SERVICE;
+	t->aux_role_grant_admin = (flags & PR_AUX_GRANT_ADMIN) != 0;
+	strlcpy(t->aux_role_unit, unit, sizeof(t->aux_role_unit));
+	return 0;
 }
 
 // the process leader of t, whose process-wide settings these are, referenced
@@ -137,6 +198,8 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 		case PR_GET_NO_NEW_PRIVS:
 			if(a1||a2||a3||a4)return -EINVAL;
 			return t->no_new_privs;
+		case PR_AUX_SET_EXEC_ROLE:
+			return set_exec_role(t, a1, a2, a3);
 		default:return -EINVAL;
 	}
 }
@@ -238,6 +301,43 @@ static intn_t sys_setrlimit(uintn_t resource,uintn_t limit,uintn_t a2,uintn_t a3
 }
 
 REGISTER_SYSCALL(prctl,SYS_prctl,"prctl",sys_prctl);
+
+#if defined(CONFIG_SELFTEST)
+#include<kernel/tests/selftest.h>
+
+static int role_control_selftest(void){
+	const uintn_t address=0x2100000;
+	const char missing[]="missing-role-unit";
+	const char invalid[]="../logd";
+	char overlong[80];
+	task*subject=zalloc(sizeof(*subject));
+	mm_struct*mm=mm_new();
+	int result=EIO;
+	if(!subject||!mm)goto out;
+	subject->mm=mm;
+	subject->aux_role=AUX_ROLE_MANAGER;
+	if(mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0))goto out;
+	if(mm_copy_to_user(mm,address,missing,sizeof(missing)))goto out;
+	if(set_exec_role(subject,AUX_ROLE_SERVICE,address,0)!=-EPERM)goto out;
+	if(mm_copy_to_user(mm,address,invalid,sizeof(invalid)))goto out;
+	if(set_exec_role(subject,AUX_ROLE_SERVICE,address,0)!=-EINVAL)goto out;
+	memset(overlong,'a',sizeof(overlong));
+	overlong[sizeof(overlong)-1]=0;
+	if(mm_copy_to_user(mm,address,overlong,sizeof(overlong)))goto out;
+	if(set_exec_role(subject,AUX_ROLE_SERVICE,address,0)!=-ENAMETOOLONG)goto out;
+	subject->uid=subject->euid=subject->suid=1000;
+	subject->aux_role_grant_admin=true;
+	if(set_exec_role(subject,AUX_ROLE_ADMIN,0,0)!=-EPERM)goto out;
+	if(set_exec_role(subject,AUX_ROLE_NONE,0,0)||subject->aux_role!=AUX_ROLE_NONE)goto out;
+	result=0;
+out:
+	mm_unref(mm);
+	free(subject);
+	log_info("role control self test: %s",result?"FAIL":"PASS");
+	return result;
+}
+REGISTER_DRIVER_SELFTEST(aux_role_control,"aux-role-control","trusted role request validation",role_control_selftest,SELFTEST_DEFAULT);
+#endif
 REGISTER_SYSCALL(prlimit64,SYS_prlimit64,"prlimit64",sys_prlimit64);
 REGISTER_SYSCALL(getrlimit,SYS_getrlimit,"getrlimit",sys_getrlimit);
 REGISTER_SYSCALL(setrlimit,SYS_setrlimit,"setrlimit",sys_setrlimit);

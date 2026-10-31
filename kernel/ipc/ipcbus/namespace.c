@@ -718,6 +718,7 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->sid=t->sid;
 	who->uid=t->euid;
 	who->gid=t->egid;
+	who->role=t->aux_role;
 }
 
 int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len){

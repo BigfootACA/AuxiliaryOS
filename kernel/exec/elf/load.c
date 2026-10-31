@@ -347,6 +347,10 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 			goto done;
 		}
 		if(file_permission(interp,PERM_READ))mm->nondumpable=true;
+		if(aux&&aux->trusted_interp&&(!interp->fs||!interp->fs->drv||strcmp(interp->fs->drv->name,"kifs"))){
+			r=EPERM;
+			goto done;
+		}
 		if(unlikely((r=file_get_size(interp,&ifile_size))!=0))goto done;
 		if(unlikely((r=file_pread(interp,0,&ieh,sizeof(ieh)))!=0))goto done;
 		if(unlikely((r=check_header(&ieh))!=0))goto done;

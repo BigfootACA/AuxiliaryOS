@@ -138,14 +138,24 @@ void exec_image_discard(exec_image*image){
 
 static void exec_image_set_ids(file*f,exec_image*image);
 
+static bool file_is_kifs(file *f)
+{
+	return f && f->fs && f->fs->drv && !strcmp(f->fs->drv->name, "kifs");
+}
+
 int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	int r;
 	exec_loader*loader;
+	task *current;
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
 	image->nondumpable=file_permission(f,PERM_READ)!=0;
 	// settled first: what the image is told of the ids it runs with, AT_SECURE among them, goes by them
 	if(!request->no_set_id)exec_image_set_ids(f,image);
+	image->kifs_image = file_is_kifs(f);
+	current = task_current();
+	image->role_secure = current && (current->aux_role_pending ||
+		current->aux_role == AUX_ROLE_ADMIN);
 	if(request->format){
 		loader=exec_loader_new(request->format);
 		if(loader){

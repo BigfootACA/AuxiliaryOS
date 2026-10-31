@@ -39,6 +39,13 @@ struct exec_binding;
 struct nsproxy;
 struct fs_context;
 
+enum aux_role {
+	AUX_ROLE_NONE,
+	AUX_ROLE_SERVICE,
+	AUX_ROLE_ADMIN,
+	AUX_ROLE_MANAGER,
+};
+
 enum task_scope{
 	TASK_KERN,
 	TASK_USER,
@@ -95,6 +102,8 @@ struct task_info_snapshot{
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	char name[64];
+	uint8_t aux_role;
+	char aux_role_unit[64];
 };
 #define HAVE_task_info_snapshot
 #endif
@@ -364,6 +373,14 @@ struct task{
 	 */
 	uid_t uid,euid,suid;
 	gid_t gid,egid,sgid;
+	/*
+	 * Phase 1 system-role credential.  The pending role is inherited by
+	 * fork and becomes active only for a trusted kifs image.
+	 */
+	uint8_t aux_role;
+	uint8_t aux_role_pending;
+	char aux_role_unit[64];
+	bool aux_role_grant_admin;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	/*

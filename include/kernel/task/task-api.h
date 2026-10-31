@@ -44,6 +44,7 @@ extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
 #if defined(HAVE_pid_t)
 // kernel/task/syscall/creds.c: a new task's ids are its parent's
 extern void task_creds_copy(task*child,const task*parent);
+extern void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_admin);
 // whether t's effective group, or one of its supplementary groups, is gid
 extern bool task_in_group(const task*t,gid_t gid);
 extern task*task_find(pid_t pid);

@@ -38,6 +38,7 @@ typedef struct elf_aux_info{
 	 */
 	uint32_t uid,euid,gid,egid;
 	bool secure;
+	bool trusted_interp;
 }elf_aux_info;
 
 /*
