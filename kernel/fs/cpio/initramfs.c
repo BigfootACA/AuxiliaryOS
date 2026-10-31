@@ -134,6 +134,16 @@ int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
 			if(off==size)break;
 		}
 		remaining=size-off;
+		/*
+		 * Firmware may report a boot-image extent that also contains the
+		 * verified-boot footer. A valid ramdisk ends before AVB0; bytes after
+		 * that marker are not another cpio segment.
+		 */
+		if(total&&remaining>=4U&&!memcmp(data+off,"AVB0",4)){
+			log_info("boot payload ends before AVB footer at offset %zu",off);
+			off=size;
+			break;
+		}
 		if((variant=cpio_variant_find(data+off,remaining))){
 			if((r=cpio_parser_begin(parser,false)))break;
 			if((r=cpio_parser_feed(parser,data+off,remaining,&consumed)))break;

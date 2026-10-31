@@ -138,6 +138,36 @@ static int legacy_followed_by_gzip(void){
 	return r;
 }
 
+static int verified_boot_tail(void){
+	struct image image={.data=malloc(IMAGE_CAPACITY)};
+	file*root=new_root();
+	size_t entries=0;
+	int r;
+	if(!image.data||!root){
+		free(image.data);
+		if(root)file_unref(root);
+		return ENOMEM;
+	}
+	add(&image,initramfs_lz4_legacy_one,INITRAMFS_LZ4_LEGACY_ONE_SIZE);
+	add(&image,(const uint8_t*)"AVB0",4);
+	pad(&image,32);
+	r=initramfs_extract(root,image.data,image.len,&entries);
+	if(!r&&(entries!=1||!expect_file(root,"a","first\n")))r=EIO;
+	file_unref(root);
+	if(!r){
+		file*fallback=new_root();
+		if(!fallback)r=ENOMEM;
+		else{
+			memset(image.data,0,image.len);
+			memcpy(image.data,"AVB0",4);
+			r=initramfs_extract(fallback,image.data,image.len,NULL)==EBADMSG?0:EIO;
+			file_unref(fallback);
+		}
+	}
+	free(image.data);
+	return r;
+}
+
 static int damaged_segments(void){
 	uint8_t*image=malloc(IMAGE_CAPACITY);
 	file*root=new_root();
@@ -175,6 +205,7 @@ static int initramfs_selftest(void){
 	if((r=mixed_codecs()))return r;
 	if((r=plain_concatenation()))return r;
 	if((r=legacy_followed_by_gzip()))return r;
+	if((r=verified_boot_tail()))return r;
 	if((r=damaged_segments()))return r;
 	if((r=truncated_segment()))return r;
 	log_info("initramfs self test: mixed segments and damage handling passed");
