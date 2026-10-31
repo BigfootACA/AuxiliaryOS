@@ -203,6 +203,7 @@ static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	spinlock_init(&prop->read_state);
 	INIT_WORK(&prop->read_work,property_read_work);
 	completion_init(&prop->read_done,"ipcbus-property-read");
+	prop->read_idle=wait_queue_initiator("ipcbus-property-idle");
 	prop->conn=ipcbus_conn_get(conn);
 	prop->cookie=cookie;
 	prop->flags=flags;
@@ -335,6 +336,11 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	spinlock_unlock(&prop->read_state);
 	mutex_unlock(&prop->read_lock);
 	flush_work(&prop->read_work);
+	/* A reader that observed the getter must leave before its context goes. */
+	spinlock_lock(&prop->read_state);
+	while(prop->read_waiters)
+		(void)wait_queue_wait_guarded_uninterruptible(&prop->read_idle,&prop->read_state);
+	spinlock_unlock(&prop->read_state);
 	if(prop->review){
 		ipcbus_method_destroy(prop->review);
 		prop->review=NULL;
@@ -495,7 +501,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		r=wait_for_completion_handoff_timeout(&found->read_done,1000);
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 		spinlock_lock(&found->read_state);
-		found->read_waiters--;
+		if(!--found->read_waiters)wait_queue_wake_all(&found->read_idle);
 		if(!r&&gen==found->read_gen&&reuse_read(found,&wanted)){
 			r=found->read_result;
 			if(!r){

@@ -14,6 +14,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/usb/usb.h>
+#include<kernel/time/timer.h>
 
 extern mutex gadget_registry_lock;
 extern usb_gadget*udcs;

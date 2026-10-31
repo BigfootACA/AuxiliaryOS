@@ -1,5 +1,14 @@
 #define TAG "dwc3-gadget"
+#include<kernel/core/initdata.h>
+#include<kernel/ipc/kobject-bus.h>
 #include"gadget-controller.h"
+
+static int dwc3_counter_namespace_prepare(void){
+	return 0;
+}
+
+REGISTER_IPCBUS_NAMESPACE(usb_dwc3_gadget_counters,
+	"/kernel/usb/dwc3/gadget", dwc3_counter_namespace_prepare);
 
 bool dwc3_offset_valid(const dwc3_gadget*g,unsigned offset){
 	return g&&g->base&&offset<=g->length&&g->length-offset>=sizeof(uint32_t);
@@ -61,6 +70,51 @@ dwc3_gadget*dwc3_from_usb_gadget(usb_gadget*gadget){
 	return NULL;
 }
 
+static int dwc3_counters_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	dwc3_gadget*g=priv;
+	(void)read;
+	if(!g||!w)return EINVAL;
+	(void)ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"irq_count");
+	(void)ipcbus_write_int(w,__atomic_load_n(&g->irq_count,__ATOMIC_RELAXED));
+	ipcbus_write_key(w,"event_count");
+	(void)ipcbus_write_int(w,__atomic_load_n(&g->event_count_total,__ATOMIC_RELAXED));
+	ipcbus_write_key(w,"request_completions");
+	(void)ipcbus_write_int(w,__atomic_load_n(&g->request_completion_count,__ATOMIC_RELAXED));
+	(void)ipcbus_write_map_end(w);
+	return 0;
+}
+
+int dwc3_counters_publish(dwc3_gadget*g){
+	int r;
+	if(!g)return EINVAL;
+	if(g->counters_property)return 0;
+	g->counters_property=NULL;
+	g->counters_path[0]=0;
+	if(!g->dev||kobject_bus_path(g->counters_path,sizeof(g->counters_path),
+	   "/kernel/usb/dwc3/gadget",g->dev->id)){
+		log_warn("DWC3 counter property has no instance path");
+		g->counters_path[0]=0;
+		return EINVAL;
+	}
+	r=ipcbus_kproperty_create_lazy(g->counters_path,"Counters",
+		IPCBUS_PROP_READONLY,0444,NULL,dwc3_counters_read,g,
+		&g->counters_property);
+	if(r){
+		g->counters_property=NULL;
+		g->counters_path[0]=0;
+		log_warn("DWC3 counter property unavailable: %s",strerror(r));
+	}
+	return r;
+}
+
+void dwc3_counters_destroy(dwc3_gadget*g){
+	if(!g)return;
+	ipcbus_kproperty_destroy(g->counters_property);
+	g->counters_property=NULL;
+	g->counters_path[0]=0;
+}
+
 void dwc3_pending_append(dwc3_ep*ep,dwc3_request*request){
 	request->next=NULL;
 	if(ep->pending_tail)ep->pending_tail->next=request;
@@ -113,6 +167,7 @@ void dwc3_finish_requests(dwc3_gadget*g,dwc3_request*head){
 	while(head){
 		dwc3_request*next=head->complete_next;
 		usb_ep*ep=head->request.ep;
+		__atomic_add_fetch(&g->request_completion_count,1,__ATOMIC_RELAXED);
 		dwc3_unmap_request(g,head);
 		head->complete_next=NULL;
 		head->started=false;

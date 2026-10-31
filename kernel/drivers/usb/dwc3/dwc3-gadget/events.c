@@ -357,6 +357,7 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 	dwc3_finish_requests(g,done);
 }
 static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
+	__atomic_add_fetch(&g->event_count_total,1,__ATOMIC_RELAXED);
 	if(g->event_trace_count<24U){
 		uint32_t dsts=dwc3_readl(g,DWC3_DSTS);
 		dev_info(
@@ -574,6 +575,7 @@ bool dwc3_irq_handler(unsigned int irq, void *arg)
 	(void)irq;
 	if (!g || !g->event_buffer || !g->event_cache)
 		return false;
+	__atomic_add_fetch(&g->irq_count,1,__ATOMIC_RELAXED);
 	flags = spinlock_lock_irqsave(&g->event_lock);
 	captured = dwc3_capture_events_locked(g);
 	spinlock_unlock_irqrestore(&g->event_lock, flags);

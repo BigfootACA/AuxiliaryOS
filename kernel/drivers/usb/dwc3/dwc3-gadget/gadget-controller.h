@@ -28,6 +28,7 @@
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/usb/usb.h>
 #include<platform.h>
 #include"../dwc3-gadget.h"
@@ -375,6 +376,11 @@ struct dwc3_gadget{
 	unsigned event_trace_count;
 	unsigned setup_trace_count;
 	unsigned stale_setup_count;
+	uint64_t irq_count;
+	uint64_t event_count_total;
+	uint64_t request_completion_count;
+	ipcbus_kproperty*counters_property;
+	char counters_path[IPCBUS_PATH_MAX];
 	dwc3_trb*ep0_trbs;
 	dma_addr_t ep0_trbs_dma;
 	usb_ctrlrequest*control;
@@ -458,6 +464,8 @@ extern uint32_t dwc3_dma_high(dma_addr_t dma);
 extern dwc3_ep*dwc3_ep_from_usb(usb_ep*ep);
 extern dwc3_request*dwc3_request_from_usb(usb_request*request);
 extern dwc3_gadget*dwc3_from_usb_gadget(usb_gadget*gadget);
+extern int dwc3_counters_publish(dwc3_gadget*g);
+extern void dwc3_counters_destroy(dwc3_gadget*g);
 extern void dwc3_pending_append(dwc3_ep*ep,dwc3_request*request);
 extern void dwc3_pending_remove(dwc3_ep*ep,dwc3_request*request);
 extern void dwc3_complete_append(dwc3_request**head,dwc3_request**tail,dwc3_request*request,int status,size_t actual);

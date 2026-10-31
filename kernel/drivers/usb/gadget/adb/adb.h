@@ -121,7 +121,17 @@ struct adb_state {
 	bool out_pending;
 	unsigned int out_traced;
 	uint64_t out_completed_ms;
+	uint64_t out_queued_ms;
+	uint64_t out_completion_count;
+	uint64_t out_request_latency_ms;
+	uint64_t out_max_request_latency_ms;
+	uint64_t rx_completion_count;
+	uint64_t rx_request_latency_ms;
+	uint64_t rx_max_request_latency_ms;
+	uint64_t wake_latency_ms;
+	uint64_t wake_max_latency_ms;
 	bool queue_error;
+	ipcbus_kproperty*counters_property;
 };
 
 /* Receive-path stalls longer than this are logged with their cause. */
@@ -130,8 +140,18 @@ typedef struct adb_state adb_state;
 
 static_assert(sizeof(adb_message) == 24, "ADB message size mismatch");
 
+static inline uint64_t adb_request_latency_ms(uint64_t queued_at,
+					      uint64_t completed_at)
+{
+	if (!queued_at || completed_at < queued_at)
+		return 0;
+	return completed_at - queued_at;
+}
+
 int adb_describe(usb_function *function, usb_speed speed, bool other_speed,
 		 void *buffer, size_t capacity, size_t *length);
+int adb_counters_publish(adb_state *state);
+void adb_counters_destroy(adb_state *state);
 int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		      uint32_t arg1, const void *payload,
 		      size_t payload_length);

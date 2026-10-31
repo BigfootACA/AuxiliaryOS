@@ -582,6 +582,7 @@ struct ipcbus_property{
 	spinlock read_state;
 	work_struct read_work;
 	completion read_done;
+	wait_queue read_idle;
 	ipcbus_pvalue*read_value;
 	unsigned read_waiters;
 	bool reading;

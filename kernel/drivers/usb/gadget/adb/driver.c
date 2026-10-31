@@ -18,7 +18,16 @@
 #include <kernel/time/timer.h>
 #include <kernel/task/handoff.h>
 #include <kernel/tty/serial.h>
+#include <kernel/core/initdata.h>
+#include <kernel/ipc/ipcbus.h>
 #include "adb.h"
+
+static int adb_counter_namespace_prepare(void){
+	return 0;
+}
+
+REGISTER_IPCBUS_NAMESPACE(usb_adb_counters,
+	"/kernel/usb/gadget/adb", adb_counter_namespace_prepare);
 
 static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
 	char line[256];
@@ -27,14 +36,17 @@ static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
 		length=snprintf(
 		line,sizeof(line),
 		"adb-state %s cfg=%u spd=%u out=%#x/%u in=%#x/%u pend=%u tx=%u/%u "
-		"rx=%zu/%zu st=%d act=%zu",
+		"rx=%zu/%zu st=%d act=%zu out#=%llu lat=%llu/%llu",
 		why,state->configured?1U:0U,(unsigned)state->function->gadget->speed,
 		state->out_descriptor.bEndpointAddress,
 		(unsigned)usb_get_le16(&state->out_descriptor.wMaxPacketSize),
 		state->in_descriptor.bEndpointAddress,
 		(unsigned)usb_get_le16(&state->in_descriptor.wMaxPacketSize),
 		state->out_pending?1U:0U,state->tx_active?1U:0U,state->tx_count,
-		state->rx_received,state->rx_expected,status,actual
+		state->rx_received,state->rx_expected,status,actual,
+		(unsigned long long)state->out_completion_count,
+		(unsigned long long)state->out_request_latency_ms,
+		(unsigned long long)state->out_max_request_latency_ms
 	);
 	if(length<=0)return;
 	log_info("%s",line);
@@ -43,6 +55,51 @@ static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
 		line[length]=0;
 	}
 	(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+}
+
+static int adb_counters_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	adb_state*state=priv;
+	(void)read;
+	if(!state||!w)return EINVAL;
+	(void)ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"out_completions");
+	(void)ipcbus_write_int(w,state->out_completion_count);
+	ipcbus_write_key(w,"rx_completions");
+	(void)ipcbus_write_int(w,state->rx_completion_count);
+	ipcbus_write_key(w,"out_request_latency_ms");
+	(void)ipcbus_write_int(w,state->out_request_latency_ms);
+	ipcbus_write_key(w,"out_max_request_latency_ms");
+	(void)ipcbus_write_int(w,state->out_max_request_latency_ms);
+	ipcbus_write_key(w,"rx_request_latency_ms");
+	(void)ipcbus_write_int(w,state->rx_request_latency_ms);
+	ipcbus_write_key(w,"rx_max_request_latency_ms");
+	(void)ipcbus_write_int(w,state->rx_max_request_latency_ms);
+	ipcbus_write_key(w,"wake_latency_ms");
+	(void)ipcbus_write_int(w,state->wake_latency_ms);
+	ipcbus_write_key(w,"wake_max_latency_ms");
+	(void)ipcbus_write_int(w,state->wake_max_latency_ms);
+	(void)ipcbus_write_map_end(w);
+	return 0;
+}
+
+int adb_counters_publish(adb_state*state){
+	int r;
+	if(!state||state->counters_property)return 0;
+	state->counters_property=NULL;
+	r=ipcbus_kproperty_create_lazy("/kernel/usb/gadget/adb","Counters",
+		IPCBUS_PROP_READONLY,0444,NULL,adb_counters_read,state,
+		&state->counters_property);
+	if(r){
+		state->counters_property=NULL;
+		log_warn("ADB counter property unavailable: %s",strerror(r));
+	}
+	return r;
+}
+
+void adb_counters_destroy(adb_state*state){
+	if(!state)return;
+	ipcbus_kproperty_destroy(state->counters_property);
+	state->counters_property=NULL;
 }
 
 static uint32_t adb_checksum(const void *payload, size_t length)
@@ -251,9 +308,17 @@ static int adb_queue_out(adb_state *state)
 static void adb_out_complete(usb_ep *ep, usb_request *request)
 {
 	adb_state *state = request->context;
+	uint64_t completed = timer_read_milliseconds();
+	uint64_t latency;
 
 	(void)ep;
-	state->out_completed_ms = timer_read_milliseconds();
+	state->out_completed_ms = completed;
+	state->out_queued_ms = request->queued_at;
+	state->out_completion_count++;
+	latency = adb_request_latency_ms(request->queued_at, completed);
+	state->out_request_latency_ms = latency;
+	if (latency > state->out_max_request_latency_ms)
+		state->out_max_request_latency_ms = latency;
 	state->out_pending = false;
 	if (state->out_traced < 4U || request->status) {
 		state->out_traced++;
@@ -388,12 +453,16 @@ static int adb_daemon(void *argument)
 		(void)wait_for_completion_handoff(&state->rx_ready);
 		if (!state->configured)
 			break;
-		if (state->out_completed_ms &&
-		    timer_read_milliseconds() - state->out_completed_ms >=
-			    ADB_STALL_MS)
-			log_warn("ADB receiver woke %llu ms after its transfer",
-				 (unsigned long long)(timer_read_milliseconds() -
-						      state->out_completed_ms));
+		if (state->out_completed_ms) {
+			uint64_t latency=timer_read_milliseconds()-
+				state->out_completed_ms;
+			state->wake_latency_ms=latency;
+			if(latency>state->wake_max_latency_ms)
+				state->wake_max_latency_ms=latency;
+			if (latency>=ADB_STALL_MS)
+				log_warn("ADB receiver woke %llu ms after its transfer",
+					 (unsigned long long)latency);
+		}
 		state->out_completed_ms = 0;
 		if (state->transport_error)
 			adb_connection_reset(state, "transmit failed");
@@ -413,6 +482,13 @@ static int adb_daemon(void *argument)
 				adb_connection_reset(state, "receive overflow");
 			} else {
 				state->rx_received += actual;
+				state->rx_completion_count++;
+				uint64_t latency = adb_request_latency_ms(
+					state->out_queued_ms,
+					timer_read_milliseconds());
+				state->rx_request_latency_ms = latency;
+				if (latency > state->rx_max_request_latency_ms)
+					state->rx_max_request_latency_ms = latency;
 				adb_process_rx(state);
 			}
 		}
@@ -523,8 +599,18 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	state->out_pending = false;
 	state->out_traced = 0;
 	state->out_completed_ms = 0;
+	state->out_queued_ms = 0;
+	state->out_completion_count = 0;
+	state->out_request_latency_ms = 0;
+	state->out_max_request_latency_ms = 0;
+	state->rx_completion_count = 0;
+	state->rx_request_latency_ms = 0;
+	state->rx_max_request_latency_ms = 0;
+	state->wake_latency_ms = 0;
+	state->wake_max_latency_ms = 0;
 	state->queue_error = false;
 	state->configured = true;
+	(void)adb_counters_publish(state);
 	state->daemon = task_create_kernel_ex("adbd", adb_daemon, state,
 					      TASK_PRIORITY_DEFAULT, false);
 	if (!state->daemon) {
@@ -607,6 +693,7 @@ static void adb_unbind(usb_function *function)
 	if (adb_disable(state))
 		return;
 	adb_auth_destroy(state);
+	adb_counters_destroy(state);
 	if (state->in_request)
 		usb_ep_free_request(function->endpoints[1], state->in_request);
 	if (state->out_request)

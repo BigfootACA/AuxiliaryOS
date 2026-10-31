@@ -194,6 +194,7 @@ int dwc3_gadget_destroy(dwc3_gadget*g){
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		return r;
 	}
+	dwc3_counters_destroy(g);
 	dwc3_free_resources(g);
 	free(g);
 	return 0;

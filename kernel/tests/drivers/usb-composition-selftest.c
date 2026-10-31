@@ -10,6 +10,8 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/usb/usb-composite.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/task.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include"../../drivers/usb/gadget/adb/adb.h"
 #include"../../drivers/usb/gadget/composite/composite.h"
@@ -217,6 +219,278 @@ static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*da
 	if(!model_event(m,(physical<<1)|(DWC3_DEPEVT_XFERNOTREADY<<6)|(DWC3_DEPEVT_CTRL_STATUS<<12)))return false;
 	g->ep0_trbs[0].size=0;
 	return model_event(m,(physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6));
+}
+
+static bool counter_path_readable(const char*path){
+	uint64_t value[64];
+	size_t len;
+	return path&&!ipcbus_kproperty_get(path,"Counters",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_count(ipcbus_view_root(value,len,NULL))>0;
+}
+
+static bool counter_readable(dwc3_gadget*g){
+	return g&&g->counters_path[0]&&counter_path_readable(g->counters_path);
+}
+
+static dwc3_gadget counter_first,counter_second;
+static device counter_first_dev,counter_second_dev;
+static adb_state counter_adb;
+
+typedef struct counter_read_race{
+	completion entered,release_read,done,destroyed;
+	const char*path;
+	ipcbus_kproperty*property;
+	void(*destroy)(void*owner);
+	void*owner;
+	int result;
+	task*reader,*destroyer;
+}counter_read_race;
+
+static void counter_read_wait(int error,void*data){
+	counter_read_race*race=data;
+	if(!error){
+		complete(&race->entered);
+		wait_for_completion(&race->release_read);
+	}
+}
+
+static int counter_reader(void*data){
+	counter_read_race*race=data;
+	uint64_t value[64];
+	size_t len;
+	race->result=ipcbus_kproperty_get(race->path,"Counters",value,
+		sizeof(value),&len,NULL);
+	complete(&race->done);
+	return 0;
+}
+
+static int counter_destroyer(void*data){
+	counter_read_race*race=data;
+	race->destroy(race->owner);
+	complete(&race->destroyed);
+	return 0;
+}
+
+static void counter_destroy_adb(void*owner){
+	adb_counters_destroy(owner);
+}
+
+static void counter_destroy_dwc3(void*owner){
+	dwc3_counters_destroy(owner);
+}
+
+static bool counter_read_race_run(const char*path,ipcbus_kproperty*property,
+	void(*destroy)(void*),void*owner){
+	counter_read_race race={
+		.entered=completion_initiator("counter-read-entered"),
+		.release_read=completion_initiator("counter-read-release"),
+		.done=completion_initiator("counter-read-done"),
+		.destroyed=completion_initiator("counter-destroyed"),
+		.path=path,.property=property,.destroy=destroy,.owner=owner,
+	};
+	int reader_code=0,destroyer_code=0;
+	bool good=false;
+	property->test_read_wait=counter_read_wait;
+	property->test_read_data=&race;
+	race.reader=task_create_kernel_ex("counter-reader",counter_reader,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!race.reader||task_start(race.reader))goto out;
+	if(wait_for_completion_timeout(&race.entered,1000))goto out;
+	race.destroyer=task_create_kernel_ex("counter-destroyer",counter_destroyer,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!race.destroyer||task_start(race.destroyer))goto out;
+	/* The getter is finished, but its reader still holds the private context. */
+	task_msleep(20);
+	if(wait_for_completion_timeout(&race.destroyed,100)!=ETIMEDOUT)goto out;
+	complete(&race.release_read);
+	if(wait_for_completion_timeout(&race.done,1000)||
+	   wait_for_completion_timeout(&race.destroyed,1000))goto out;
+	good=!race.result;
+out:
+	complete(&race.release_read);
+	if(race.reader&&task_join(race.reader,&reader_code))reader_code=-1;
+	if(race.destroyer&&task_join(race.destroyer,&destroyer_code))destroyer_code=-1;
+	return good&&!reader_code&&!destroyer_code;
+}
+
+static bool counter_occupy(const char*path,ipcbus_kproperty**property){
+	return !ipcbus_kproperty_create(path,"Counters",0,NULL,0,NULL,NULL,property);
+}
+
+static int timestamp_queue(usb_ep*ep,usb_request*request){
+	(void)ep;
+	(void)request;
+	return 0;
+}
+
+static void test_request_timestamp(void){
+	usb_ep_ops ops={.queue=timestamp_queue};
+	usb_ep endpoint={.ops=&ops};
+	usb_request*request;
+	uint64_t first;
+	request=usb_ep_alloc_request(&endpoint);
+	check(request!=NULL,"allocate a request for the timestamp test");
+	if(!request)return;
+	check(!usb_ep_queue(&endpoint,request)&&request->queued_at!=0,
+		"queueing stamps the request's first batch");
+	first=request->queued_at;
+	task_msleep(20);
+	usb_gadget_giveback_request(&endpoint,request,0,0);
+	check(!request->queued,"giveback ends the first batch");
+	task_msleep(20);
+	check(!usb_ep_queue(&endpoint,request)&&request->queued_at>first,
+		"a second queue stamps a new batch instead of keeping the old time");
+	check(adb_request_latency_ms(first,first+7)==7&&
+		adb_request_latency_ms(request->queued_at,request->queued_at+3)==3&&
+		adb_request_latency_ms(request->queued_at,first+7)==0,
+		"ADB latency follows the request's current queue batch");
+	usb_gadget_giveback_request(&endpoint,request,0,0);
+	usb_ep_free_request(&endpoint,request);
+}
+
+static void test_counter_lifecycle(void){
+	dwc3_gadget*first=&counter_first,*second=&counter_second;
+	char first_path[IPCBUS_PATH_MAX];
+	ipcbus_kproperty*blocker=NULL;
+	size_t len;
+	int r;
+	memset(first,0,sizeof(*first));
+	memset(second,0,sizeof(*second));
+	memset(&counter_adb,0,sizeof(counter_adb));
+	memset(&counter_first_dev,0,sizeof(counter_first_dev));
+	memset(&counter_second_dev,0,sizeof(counter_second_dev));
+	strlcpy(counter_first_dev.id,"usb-counter-first",sizeof(counter_first_dev.id));
+	strlcpy(counter_second_dev.id,"usb-counter-second",sizeof(counter_second_dev.id));
+	first->dev=&counter_first_dev;
+	second->dev=&counter_second_dev;
+	dwc3_counters_publish(first);
+	dwc3_counters_publish(second);
+	check(first->counters_property&&second->counters_property,
+		"publish counters for two DWC3 instances");
+	check(strcmp(first->counters_path,second->counters_path)&&
+		counter_readable(first)&&counter_readable(second),
+		"each DWC3 instance has its own readable counter property");
+	strlcpy(first_path,first->counters_path,sizeof(first_path));
+	dwc3_counters_destroy(first);
+	check(!first->counters_property&&
+		ipcbus_kproperty_get(first_path,"Counters",NULL,0,&len,NULL)==ENOENT,
+		"a destroyed DWC3 counter property is gone");
+	dwc3_counters_publish(first);
+	check(first->counters_property&&counter_readable(first),
+		"a DWC3 instance can publish its counters again");
+	dwc3_counters_destroy(first);
+	dwc3_counters_destroy(second);
+
+	check(!adb_counters_publish(&counter_adb)&&
+		counter_adb.counters_property&&
+		counter_path_readable("/kernel/usb/gadget/adb"),
+		"ADB publishes a non-empty counter map");
+	check(counter_read_race_run("/kernel/usb/gadget/adb",
+		counter_adb.counters_property,counter_destroy_adb,&counter_adb),
+		"destroying ADB counters waits for an active counter reader");
+	check(!counter_adb.counters_property,
+		"destroying ADB counters clears the owner's property");
+	check(ipcbus_kproperty_get("/kernel/usb/gadget/adb","Counters",NULL,0,&len,NULL)==ENOENT,
+		"the ADB counter name is gone after destroy");
+	check(counter_occupy("/kernel/usb/gadget/adb",&blocker),
+		"occupy the ADB counter name to force a create failure");
+	r=adb_counters_publish(&counter_adb);
+	check(r==EEXIST&&!counter_adb.counters_property,
+		"a failed ADB counter create leaves no owner pointer");
+	ipcbus_kproperty_destroy(blocker);blocker=NULL;
+	check(!adb_counters_publish(&counter_adb)&&counter_adb.counters_property,
+		"ADB counters publish after a failed create is cleared");
+	adb_counters_destroy(&counter_adb);
+
+	dwc3_counters_publish(first);
+	strlcpy(first_path,first->counters_path,sizeof(first_path));
+	check(counter_read_race_run(first_path,first->counters_property,
+		counter_destroy_dwc3,first),
+		"destroying DWC3 counters waits for an active counter reader");
+	check(!first->counters_property&&!first->counters_path[0],
+		"destroying DWC3 counters clears both owner fields");
+	strlcpy(first->counters_path,"stale",sizeof(first->counters_path));
+	dwc3_counters_destroy(first);
+	check(!first->counters_path[0],
+		"destroying a missing DWC3 counter still clears its old path");
+	check(counter_occupy(first_path,&blocker),
+		"occupy the DWC3 counter name to force a create failure");
+	r=dwc3_counters_publish(first);
+	check(r==EEXIST&&!first->counters_property&&!first->counters_path[0],
+		"a failed DWC3 counter create clears the pointer and path");
+	ipcbus_kproperty_destroy(blocker);
+	check(!dwc3_counters_publish(first)&&counter_readable(first),
+		"DWC3 counters publish after a failed create is cleared");
+	dwc3_counters_destroy(first);
+}
+
+typedef struct counter_live{
+	dwc3_gadget gadget;
+	usb_ep ep0;
+}counter_live;
+
+static usb_gadget_ops counter_gadget_ops;
+static device counter_live_dev;
+
+static counter_live*counter_live_create(void){
+	counter_live*live=zalloc(sizeof(*live));
+	dwc3_gadget*g;
+	if(!live)return NULL;
+	g=&live->gadget;
+	spinlock_init(&g->lock);
+	spinlock_init(&g->event_lock);
+	g->dev=&counter_live_dev;
+	g->gadget=(usb_gadget){
+		.name="usb-counter-live",.ops=&counter_gadget_ops,
+		.max_speed=USB_SPEED_SUPER,.controller_data=g
+	};
+	live->ep0=(usb_ep){
+		.name="ep0",.ops=&dwc3_ep0_ops,.gadget=&g->gadget,
+		.caps={.type_control=true,.dir_in=true,.dir_out=true}
+	};
+	g->gadget.ep0=&live->ep0;
+	return live;
+}
+
+static bool counter_live_install(counter_live*live){
+	int r;
+	if(!live)return false;
+	if((r=usb_add_gadget_udc(&counter_live_dev,&live->gadget.gadget))!=0){
+		log_warn("cannot register counter fixture: %s",strerror(r));
+		free(live);
+		return false;
+	}
+	dwc3_counters_publish(&live->gadget);
+	return live->gadget.counters_property!=NULL;
+}
+
+static void test_counter_teardown(void){
+	counter_live*live,*again;
+	char path[IPCBUS_PATH_MAX];
+	size_t len;
+	int r;
+	memset(&counter_live_dev,0,sizeof(counter_live_dev));
+	strlcpy(counter_live_dev.id,"usb-counter-live",sizeof(counter_live_dev.id));
+	counter_gadget_ops=dwc3_gadget_ops;
+	if(!(live=counter_live_create()))return;
+	if(!counter_live_install(live)){
+		check(false,"register a live DWC3 counter fixture");
+		return;
+	}
+	strlcpy(path,live->gadget.counters_path,sizeof(path));
+	check(counter_readable(&live->gadget),
+		"a live DWC3 controller publishes readable counters");
+	r=dwc3_gadget_destroy(&live->gadget);
+	check(!r&&ipcbus_kproperty_get(path,"Counters",NULL,0,&len,NULL)==ENOENT,
+		"destroying the DWC3 controller withdraws its counter property");
+	if(!(again=counter_live_create()))return;
+	check(counter_live_install(again)&&counter_readable(&again->gadget),
+		"a DWC3 controller recreated on the same device publishes counters again");
+	if(again){
+		strlcpy(path,again->gadget.counters_path,sizeof(path));
+		check(!dwc3_gadget_destroy(&again->gadget),
+			"the recreated DWC3 controller tears down cleanly");
+	}
 }
 
 static bool enumerate(composition_model*m,unsigned interfaces){
@@ -975,6 +1249,7 @@ static int composition_selftest(void){
 	int r;
 	passed=failed=0;
 	if(!m)return ENOMEM;
+	test_counter_lifecycle();
 	test_ss_companions();
 	model_init(m);
 	usb_composite_get_functions(previous,sizeof(previous));
@@ -982,6 +1257,8 @@ static int composition_selftest(void){
 	r=usb_add_gadget_udc(&m->dev,&m->controller.gadget);
 	check(!r&&m->controller.running,"bind and connect the real composite with DWC3 operations");
 	if(r)goto done;
+	test_request_timestamp();
+	test_counter_teardown();
 	check(enumerate(m,1),"enumerate ADB through native DWC3 SETUP and status events");
 	test_adb_cnxn(m);
 	usb_ctrlrequest feature={.bRequest=USB_REQ_SET_FEATURE,.wValue=usb_cpu_to_le16(USB_DEVICE_U1_ENABLE)};

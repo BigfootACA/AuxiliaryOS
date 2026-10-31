@@ -7,6 +7,7 @@
 #define TAG "usb-gadget"
 #include"gadget-framework.h"
 #include<platform.h>
+#include<kernel/ipc/ipcbus.h>
 
 mutex gadget_registry_lock=mutex_initiator("usb-gadget-registry");
 usb_gadget*udcs;
@@ -144,6 +145,7 @@ int usb_ep_queue(usb_ep*ep,usb_request*request){
 	request->actual=0;
 	request->status=EINPROGRESS;
 	request->queued=true;
+	request->queued_at=timer_read_milliseconds();
 	request->queue.prev=request->queue.next=NULL;
 	if((r=ep->ops->queue(ep,request))!=0){
 		request->status=r;

@@ -30,6 +30,7 @@ struct usb_request{
 	bool queued;
 	bool allocated;
 	bool completion_tracked;
+	uint64_t queued_at;
 };
 
 struct usb_ep_caps{

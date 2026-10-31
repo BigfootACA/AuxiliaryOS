@@ -737,6 +737,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	g->gadget.name=g->name;
 	if((r=dwc3_initialize_endpoints(g))!=0)goto fail;
 	if((r=usb_add_gadget_udc(dev,&g->gadget))!=0)goto fail;
+	dwc3_counters_publish(g);
 	dev_info(
 		dev,
 		"DWC3 UDC %x.%04x: %u physical endpoints, %u IN, %u-bit DMA",
