@@ -5,7 +5,7 @@
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
-#define FILE_FAULT_READ_ATTEMPTS 3
+#define FILE_FAULT_READ_ATTEMPTS 4
 
 typedef struct file_fault_read{
 	file*backing;
@@ -113,26 +113,18 @@ static int file_fault_read_do(file_fault_read*read){
 	size_t got=0;
 	if(unlikely(!read||!read->backing||!read->page))return EINVAL;
 	/*
-	* file_pread reports a short read as EIO, and the last page of
-	* a file legitimately is short, so fall back to a plain read
-	* for that case. Both leave the handle's position alone: the
-	* region shares its backing handle with whatever descriptor
-	* the process mapped it through, and dragging that position
-	* around on every fault would be visible to the program.
+	* A file's last page legitimately may be short. Read at an explicit
+	* offset and leave the handle's position alone: the region shares its
+	* backing handle with the descriptor the process mapped it through,
+	* and dragging that position around on every fault would be visible.
 	*/
-	if(file_pread(read->backing,(off_t)read->offset,
-		page_to_virt(read->page),PAGE_SIZE)==0){
-		read->got=PAGE_SIZE;
-		return 0;
-	}
-	off_t saved=0;
-	if(file_get_pos(read->backing,&saved)!=0)saved=0;
-	if(file_set_pos(read->backing,(off_t)read->offset)==0)
-		r=file_read(read->backing,page_to_virt(read->page),PAGE_SIZE,&got);
-	else r=EIO;
-	file_set_pos(read->backing,saved);
+	if((r=file_read_at(read->backing,(off_t)read->offset,
+		page_to_virt(read->page),PAGE_SIZE,&got))!=0)
+		return r;
+	if(got>PAGE_SIZE)return EIO;
+	if(got<PAGE_SIZE)memzero(page_to_virt(read->page)+got,PAGE_SIZE-got);
 	read->got=got;
-	return r;
+	return 0;
 }
 
 static void file_fault_read_put(file_fault_read*read){
