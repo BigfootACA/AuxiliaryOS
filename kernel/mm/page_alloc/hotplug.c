@@ -23,7 +23,7 @@
 
 #define MM_HOTPLUG_MAX_RANGES 1024U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
-#define MM_HOTPLUG_METADATA_MAX (UL(64)*1024U*1024U)
+#define MM_HOTPLUG_METADATA_MAX (UL(512)*1024U*1024U)
 
 enum mm_page_section_state{
 	MM_PAGE_SECTION_UNUSED,
@@ -49,6 +49,7 @@ typedef struct mm_page_section{
 }mm_page_section;
 
 static mm_page_section hotplug_sections[MM_HOTPLUG_MAX_RANGES];
+static page*boot_chunks[MM_HOTPLUG_MAX_RANGES];
 static unsigned hotplug_section_count;
 static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
@@ -70,10 +71,7 @@ static void*hotplug_zalloc(size_t size){
 }
 
 static page*hotplug_lookup_pfn(uintn_t pfn,bool include_transition){
-	unsigned count;
-	if(mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
-		return &mem_map[pfn-mem_map_start_pfn];
-	count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
+	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
 		mm_page_hotplug*range=&section->range;
@@ -97,7 +95,9 @@ size_t mm_page_hotplug_metadata_span(const mm_page_hotplug*range,size_t index,si
 	if(!first)return 0;
 	*first=NULL;
 	if(!range||!limit||index>=range->page_count)return 0;
-	size_t remaining=MM_HOTPLUG_CHUNK_PAGES-index%MM_HOTPLUG_CHUNK_PAGES;
+	size_t remaining=range->chunk_count==1?
+		range->page_count-index:
+		MM_HOTPLUG_CHUNK_PAGES-index%MM_HOTPLUG_CHUNK_PAGES;
 	*first=hotplug_page(range,index);
 	return MIN(limit,MIN(remaining,range->page_count-index));
 }
@@ -107,12 +107,7 @@ size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first){
 	*first=NULL;
 	if(!limit)return 0;
 	if(limit-1>UINTN_MAX-pfn)limit=UINTN_MAX-pfn+1;
-	if(mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn){
-		*first=mem_map+(pfn-mem_map_start_pfn);
-		return MIN(limit,mem_map_end_pfn-pfn);
-	}
 	size_t hole=limit;
-	if(mem_map&&pfn<mem_map_start_pfn)hole=MIN(hole,mem_map_start_pfn-pfn);
 	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
@@ -148,7 +143,6 @@ static bool hotplug_reserve_section_ids(size_t count,uint32_t*first){
 static bool hotplug_overlaps_locked(uintn_t start,size_t count){
 	uintn_t end=start+count;
 	unsigned sections=hotplug_section_count;
-	if(mem_map&&start<mem_map_end_pfn&&end>mem_map_start_pfn)return true;
 	for(unsigned i=0;i<sections;i++){
 		mm_page_section*section=&hotplug_sections[i];
 		uintn_t section_end;
@@ -234,6 +228,81 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	__atomic_store_n(&hotplug_section_count,slot+1U,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
 	return &section->range;
+}
+
+static int boot_register_range(uintn_t phys,size_t len){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	mm_page_section*section;
+	size_t count=len/PAGE_SIZE,bytes;
+	uintn_t start=phys>>PAGE_SIZE_BITS,phys_meta,virt;
+	uint32_t section_id;
+	unsigned slot=hotplug_section_count;
+	page*pages;
+	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE||slot>=MM_HOTPLUG_MAX_RANGES))return EINVAL;
+	if(unlikely(count>SIZE_MAX/sizeof(page)))return EOVERFLOW;
+	bytes=count*sizeof(page);
+	if(unlikely(bytes>MM_HOTPLUG_METADATA_MAX-hotplug_metadata_bytes))return ENOSPC;
+	phys_meta=mm_early_reserve_phys("page metadata",bytes,PAGE_SIZE);
+	if(unlikely(!phys_meta))return ENOMEM;
+	virt=mm_map_kernel_phy_block(phys_meta,round_up(bytes,PAGE_SIZE),MEM_KERNEL,flags);
+	if(unlikely(!virt))return ENOMEM;
+	pages=(page*)virt;
+	memzero(pages,bytes);
+	if(unlikely(!hotplug_reserve_section_ids(1,&section_id)))return ENOSPC;
+	for(size_t i=0;i<count;i++){
+		pages[i].pfn=start+i;
+		pages[i].section_id=section_id;
+		pages[i].nid=MM_PAGE_NID_NONE;
+		pages[i].zone=MM_PAGE_ZONE_NONE;
+	}
+	section=&hotplug_sections[slot];
+	section->range.chunks=&boot_chunks[slot];
+	section->range.chunk_count=1;
+	section->range.phys=phys;
+	section->range.len=len;
+	section->range.page_count=count;
+	section->range.section=slot;
+	section->start_pfn=start;
+	boot_chunks[slot]=pages;
+	hotplug_metadata_bytes+=bytes;
+	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	__atomic_store_n(&hotplug_section_count,slot+1U,__ATOMIC_RELEASE);
+	return 0;
+}
+
+int mm_page_boot_init(void){
+	struct{
+		uintn_t phys;
+		size_t len;
+	}ranges[MM_HOTPLUG_MAX_RANGES];
+	memory_map item;
+	size_t count=0;
+	int r;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		uintn_t base,end;
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		base=round_up(item.base,PAGE_SIZE);
+		end=round_down(item.base+item.size,PAGE_SIZE);
+		if(base>=end)continue;
+		if(count>=ARRAYLEN(ranges))return ENOSPC;
+		ranges[count++]=(typeof(ranges[0])){.phys=base,.len=end-base};
+	}
+	if(!count)return ENODEV;
+	mem_map_start_pfn=ranges[0].phys>>PAGE_SIZE_BITS;
+	mem_map_end_pfn=(ranges[0].phys+ranges[0].len)>>PAGE_SIZE_BITS;
+	for(size_t i=0;i<count;i++){
+		uintn_t end=(ranges[i].phys+ranges[i].len)>>PAGE_SIZE_BITS;
+		mem_map_start_pfn=MIN(mem_map_start_pfn,ranges[i].phys>>PAGE_SIZE_BITS);
+		mem_map_end_pfn=MAX(mem_map_end_pfn,end);
+	}
+	for(size_t i=0;i<count;i++)
+		if((r=boot_register_range(ranges[i].phys,ranges[i].len)))return r;
+	mem_map=boot_chunks[0];
+	return 0;
+}
+
+size_t mm_page_boot_metadata_bytes(void){
+	return hotplug_metadata_bytes;
 }
 
 int mm_page_hotplug_online(mm_page_hotplug*range){
