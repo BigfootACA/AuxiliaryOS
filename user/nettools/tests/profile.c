@@ -142,9 +142,9 @@ static int test_dns_text(void){
 		"build a bounded resolv.conf");
 	test_check(&r,used>0&&used<sizeof(text)&&!text[used]&&
 		text[used-1]=='\n',"truncate resolv.conf on a line boundary");
-	test_check(&r,strstr(text,"\nnameserver 192.0.2.1\n")!=NULL&&
-		!strstr(text,"192.0.2.20"),
-		"keep complete entries before the truncation");
+	test_check(&r,strstr(text,"\nnameserver 127.0.0.1\n")!=NULL&&
+		!strstr(text,"192.0.2."),
+		"point resolv.conf at the local resolver");
 	cJSON_Delete(n.connections[0].lease);
 	return (int)r.failed;
 }

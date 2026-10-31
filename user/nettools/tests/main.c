@@ -16,6 +16,13 @@ int main(void){
 		{"cli",test_cli},
 		{"applet",test_applet},
 		{"telnetd",test_telnetd},
+		{"dhcp-server",test_dhcp_server},
+		{"wifi",test_wifi},
+		{"secrets",test_secrets},
+		{"dns-wire",test_dns_wire},
+		{"dns-cache",test_dns_cache},
+		{"dns-scope",test_dns_scope},
+		{"dns-bus",test_dns_bus},
 	};
 	unsigned passed=0,failed=0;
 	for(size_t i=0;i<sizeof(suites)/sizeof(suites[0]);i++){

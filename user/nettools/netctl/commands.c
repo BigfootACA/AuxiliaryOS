@@ -499,9 +499,16 @@ int netctl_commands(const netctl_options*options,int argc,char**argv){
 		r=call_result(bus,path,"Cancel",NULL,&answer);
 		if(!r)netctl_output(options,answer);
 		cJSON_Delete(answer);
-	}else if(!strcmp(argv[0],"wifi")||!strcmp(argv[0],"modem")||
-		!strcmp(argv[0],"dns")||!strcmp(argv[0],"dhcp-server")||
-		!strcmp(argv[0],"airplane"))r=EOPNOTSUPP;
+	}else if(!strcmp(argv[0],"wifi"))
+		r=netctl_wifi(bus,options,argc-1,argv+1);
+	else if(!strcmp(argv[0],"dhcp-server"))
+		r=netctl_dhcp_server(bus,options,argc-1,argv+1);
+	else if(!strcmp(argv[0],"dns"))
+		r=netctl_dns(bus,options,argc-1,argv+1);
+	else if(!strcmp(argv[0],"modem"))
+		r=netctl_modem(bus,options,argc-1,argv+1);
+	else if(!strcmp(argv[0],"airplane"))
+		r=EOPNOTSUPP;
 	else r=EINVAL;
 	ipcbus_destroy(bus);
 	if(r)return netctl_fail(options,r,r==EOPNOTSUPP?

@@ -18,5 +18,12 @@ extern void netctl_output(const netctl_options*options,const cJSON*value);
 extern int netctl_fail(const netctl_options*options,int error,const char*message);
 extern int netctl_wait(int bus,const netctl_options*options,const char*path);
 extern int netctl_snapshot(int bus,cJSON**out);
+extern int netctl_wifi(int bus,const netctl_options*options,int argc,char**argv);
+extern int netctl_dhcp_server(int bus,const netctl_options*options,int argc,
+	char**argv);
+extern int netctl_dns(int bus,const netctl_options*options,int argc,char**argv);
+extern int netctl_modem(int bus,const netctl_options*options,int argc,
+	char**argv);
+extern int netctl_read_secret(int fd,bool hex,uint8_t*out,size_t capacity,size_t*length);
 
 #endif

@@ -6,6 +6,7 @@ NETTOOLS_APPLET(arping,arping_main);
 NETTOOLS_APPLET(bluetoothd,bluetoothd_main);
 NETTOOLS_APPLET(bluetoothctl,bluetoothctl_main);
 NETTOOLS_APPLET(dhcpd,dhcpd_main);
+NETTOOLS_APPLET(dnsd,dnsd_main);
 NETTOOLS_APPLET(ftpget,ftpget_main);
 NETTOOLS_APPLET(ftpput,ftpput_main);
 NETTOOLS_APPLET(httpd,httpd_main);

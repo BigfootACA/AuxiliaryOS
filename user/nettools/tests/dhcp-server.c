@@ -1,0 +1,350 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<arpa/inet.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<netinet/in.h>
+#include<sys/stat.h>
+#include<unistd.h>
+#include"../dhcpd/dhcpd.h"
+#include"tests.h"
+
+#define IPV4_HEADER 20U
+#define UDP_HEADER 8U
+#define BOOTP_HEADER 240U
+#define TEST_STORE "/tmp/nettools-dhcp-servers.json"
+
+static uint16_t read_be16(const uint8_t*p){
+	return (uint16_t)((uint16_t)p[0]<<8|p[1]);
+}
+
+static void write_be16(uint8_t*p,uint16_t value){
+	p[0]=(uint8_t)(value>>8);p[1]=(uint8_t)value;
+}
+
+static void write_be32(uint8_t*p,uint32_t value){
+	p[0]=(uint8_t)(value>>24);p[1]=(uint8_t)(value>>16);
+	p[2]=(uint8_t)(value>>8);p[3]=(uint8_t)value;
+}
+
+static uint16_t checksum(const uint8_t*data,size_t length){
+	uint32_t sum=0;
+	while(length>1){
+		sum+=read_be16(data);data+=2;length-=2;
+	}
+	if(length)sum+=(uint16_t)data[0]<<8;
+	while(sum>>16)sum=(sum&0xffffU)+(sum>>16);
+	return (uint16_t)~sum;
+}
+
+static void put_kernel(ipcbus_writer*w){
+	ipcbus_write_key(w,"kernel");ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"ifindex");ipcbus_write_int(w,7);
+	ipcbus_write_key(w,"incarnation");ipcbus_write_int(w,11);
+	ipcbus_write_map_end(w);
+}
+
+static ipcbus_view config_value(const char*id,const char*address,
+	const char*start,const char*end,const char*router,bool reserve,
+	bool dns_listen){
+	static uint8_t buffer[32768];
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	ipcbus_writer_init(&w,buffer,sizeof(buffer));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"id");ipcbus_write_string(&w,id);
+	ipcbus_write_key(&w,"link");ipcbus_write_string(&w,"lan0");
+	put_kernel(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_string(&w,address);
+	ipcbus_write_key(&w,"pool_start");ipcbus_write_string(&w,start);
+	ipcbus_write_key(&w,"pool_end");ipcbus_write_string(&w,end);
+	ipcbus_write_key(&w,"lease_seconds");ipcbus_write_int(&w,3600);
+	ipcbus_write_key(&w,"authoritative");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"dns_listen");ipcbus_write_bool(&w,dns_listen);
+	if(router){
+		ipcbus_write_key(&w,"router");ipcbus_write_string(&w,router);
+	}
+	ipcbus_write_key(&w,"dns");ipcbus_write_array_begin(&w);
+	ipcbus_write_string(&w,"192.168.50.1");ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"ntp");ipcbus_write_array_begin(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_key(&w,"domain");ipcbus_write_string(&w,"lan.test");
+	ipcbus_write_key(&w,"mtu");ipcbus_write_int(&w,1500);
+	ipcbus_write_key(&w,"reservations");ipcbus_write_array_begin(&w);
+	if(reserve){
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"address");
+		ipcbus_write_string(&w,"192.168.50.10");
+		ipcbus_write_key(&w,"mac");ipcbus_write_string(&w,
+			"02:00:00:00:00:0a");
+		ipcbus_write_key(&w,"hostname");ipcbus_write_string(&w,
+			"printer");
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(ipcbus_writer_finish(&w,&data,&length))return ipcbus_view_root(
+		NULL,0,NULL);
+	ipcbus_writer_fini(&w);
+	return ipcbus_view_root(data,length,NULL);
+}
+
+static dhcp_server*setup(dhcpd*d){
+	dhcp_server*s;
+	memset(d,0,sizeof(*d));
+	s=&d->servers[0];
+	memset(s,0,sizeof(*s));
+	s->socket=s->arp_socket=s->state_prop=s->events=-1;
+	s->leases_method=-1;
+	d->nservers=1;
+	dhcp_server_store_set_path(TEST_STORE);
+	return s;
+}
+
+static int add_option(uint8_t*options,size_t capacity,size_t*at,
+	uint8_t code,const void*data,size_t length){
+	if(length>255||*at+2+length>capacity)return ENOBUFS;
+	options[(*at)++]=code;options[(*at)++]=(uint8_t)length;
+	memcpy(options+*at,data,length);*at+=length;
+	return 0;
+}
+
+static size_t request_packet(uint8_t*packet,size_t capacity,uint32_t xid,
+	const uint8_t*hardware,uint8_t type,uint32_t requested,uint32_t server,
+	uint32_t ciaddr){
+	uint8_t*ip=packet,*udp=ip+IPV4_HEADER,*bootp=udp+UDP_HEADER;
+	uint8_t options[128];
+	uint8_t value[4];
+	size_t at=0,length;
+	if(add_option(options,sizeof(options),&at,53,&type,1))return 0;
+	if(requested){
+		write_be32(value,requested);
+		if(add_option(options,sizeof(options),&at,50,value,4))return 0;
+	}
+	if(server){
+		write_be32(value,server);
+		if(add_option(options,sizeof(options),&at,54,value,4))return 0;
+	}
+	length=IPV4_HEADER+UDP_HEADER+BOOTP_HEADER+at+1;
+	if(capacity<length)return 0;
+	memset(packet,0,length);
+	memcpy(bootp+28,hardware,6);
+	memcpy(bootp+236,(const uint8_t[]){99,130,83,99},4);
+	bootp[0]=1;bootp[1]=1;bootp[2]=6;
+	write_be32(bootp+4,xid);
+	write_be32(bootp+12,ciaddr);
+	memcpy(bootp+BOOTP_HEADER,options,at);
+	bootp[BOOTP_HEADER+at]=255;
+	ip[0]=0x45;write_be16(ip+2,(uint16_t)length);ip[8]=64;
+	ip[9]=IPPROTO_UDP;write_be32(ip+16,UINT32_MAX);
+	write_be16(ip+10,checksum(ip,IPV4_HEADER));
+	write_be16(udp,68);write_be16(udp+2,67);
+	write_be16(udp+4,(uint16_t)(UDP_HEADER+BOOTP_HEADER+at+1));
+	return length;
+}
+
+static uint32_t parse_v4(const char*text){
+	struct in_addr address;
+	return inet_pton(AF_INET,text,&address)==1?ntohl(address.s_addr):0;
+}
+
+static int test_config(void){
+	struct test_result r={0};
+	static dhcpd d;
+	dhcp_server*s;
+	int configured;
+	s=setup(&d);
+	configured=dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+		"192.168.50.10","192.168.50.20","192.168.50.1",true,true),s);
+	test_check(&r,configured==0,
+		"accept a valid server configuration");
+	test_check(&r,s->nleases==11,"pool size follows the configured range");
+	test_check(&r,s->leases[0].durable,"reservation address stays durable");
+	test_check(&r,dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+		"192.168.51.10","192.168.51.20",NULL,false,false),s)==EINVAL,
+		"reject a pool outside the subnet");
+	test_check(&r,dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+		"192.168.50.10","192.168.50.20","192.168.51.1",false,false),s)==EINVAL,
+		"reject a router outside the subnet");
+	return r.failed;
+}
+
+static int test_allocation(void){
+	struct test_result r={0};
+	static dhcpd d;
+	dhcp_server*s;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,1};
+	const uint8_t other[6]={0x02,0,0,0,0,2};
+	uint32_t server=parse_v4("192.168.50.1"),address=parse_v4(
+		"192.168.50.11");
+	size_t length;
+	uint64_t now=100000;
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20","192.168.50.1",true,false),s)){
+		printf("FAIL: configure allocation server\n");
+		return 1;
+	}
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),0x11223344,client,
+		DHCP_DISCOVER,0,0,0);
+	test_check(&r,length&&!dhcp_server_handle(&d,s,packet,length,0,
+		UINT32_MAX,now),"accept a direct DISCOVER");
+	test_check(&r,s->npending==1,"reserve one address before offering");
+	test_check(&r,dhcp_server_lease_find(s,parse_v4("192.168.50.11"))->
+		state==DHCP_ADDRESS_PROBING,"candidate is probing");
+	length=request_packet(packet,sizeof(packet),0x55667788,client,
+		DHCP_DISCOVER,0,0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+10);
+	test_check(&r,s->npending==1,"duplicate DISCOVER reuses the reservation");
+	for(unsigned i=0;i<4;i++)dhcp_server_poll(&d,s,now+250*(i+1));
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_OFFERED,"four probe passes produce an offer");
+	length=request_packet(packet,sizeof(packet),0x11223344,client,
+		DHCP_REQUEST,address,server,0);
+	test_check(&r,length&&!dhcp_server_handle(&d,s,packet,length,0,
+		UINT32_MAX,now+2000),"accept a matching REQUEST");
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_BOUND,"REQUEST binds the lease");
+	test_check(&r,access(TEST_STORE,R_OK)==0,"ACK commits the store");
+	length=request_packet(packet,sizeof(packet),0x99,other,DHCP_DISCOVER,
+		0,0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+2100);
+	test_check(&r,dhcp_server_lease_find(s,parse_v4("192.168.50.12"))->
+		state==DHCP_ADDRESS_PROBING,"a reserved address is not offered");
+	length=request_packet(packet,sizeof(packet),0x9a,other,DHCP_DECLINE,
+		address,0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+3100);
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_BOUND,"DECLINE cannot free an unrelated lease");
+	length=request_packet(packet,sizeof(packet),0x99,client,DHCP_RELEASE,
+		0,0,address);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now+3000);
+	test_check(&r,dhcp_server_lease_find(s,address)->state==
+		DHCP_ADDRESS_FREE,"RELEASE frees a matching lease");
+	(void)unlink(TEST_STORE);
+	return r.failed;
+}
+
+static int test_reservation(void){
+	struct test_result r={0};
+	static dhcpd d;
+	dhcp_server*s;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t reserved[6]={0x02,0,0,0,0,0x0a};
+	const uint8_t other[6]={0x02,0,0,0,0,3};
+	size_t length;
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,true,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),1,other,DHCP_DISCOVER,0,0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	test_check(&r,dhcp_server_lease_find(s,parse_v4("192.168.50.10"))->
+		state==DHCP_ADDRESS_FREE,"reserved address stays free for others");
+	test_check(&r,dhcp_server_lease_find(s,parse_v4("192.168.50.11"))->
+		state==DHCP_ADDRESS_PROBING,"other client gets the next address");
+	length=request_packet(packet,sizeof(packet),2,reserved,DHCP_DISCOVER,0,
+		0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	test_check(&r,dhcp_server_lease_find(s,parse_v4("192.168.50.10"))->
+		state==DHCP_ADDRESS_PROBING,"reserved client gets its address");
+	(void)unlink(TEST_STORE);
+	return r.failed;
+}
+
+static int test_store(void){
+	struct test_result r={0};
+	static dhcpd d;
+	dhcp_server*s;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,4};
+	uint32_t address=parse_v4("192.168.50.11");
+	size_t length;
+	int fd;
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,0,0,0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	for(unsigned i=0;i<4;i++)dhcp_server_poll(&d,s,1000+250*(i+1));
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_REQUEST,
+		address,parse_v4("192.168.50.1"),0);
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,3000);
+	test_check(&r,dhcp_server_lease_apply(s,client,6,NULL,0,address,
+		3600000,3000,"host")==0,"apply a lease for persistence");
+	test_check(&r,dhcp_server_store_save(&d)==0,"save the server store");
+	{
+		static dhcpd restored;
+		dhcp_server*saved=setup(&restored);
+		if(dhcp_server_configure(&restored,config_value("lan",
+		   "192.168.50.1/24","192.168.50.10","192.168.50.20",NULL,
+		   false,false),saved)){
+			printf("FAIL: configure restored server\n");
+			return 1;
+		}
+		test_check(&r,dhcp_server_store_load(&restored)==0,
+			"load a valid server store");
+		test_check(&r,dhcp_server_lease_find(saved,address)->state==
+			DHCP_ADDRESS_BOUND,"restore a bound lease");
+	}
+	fd=open(TEST_STORE,O_WRONLY|O_TRUNC);
+	if(fd>=0){write(fd,"garbage",7);close(fd);}
+	test_check(&r,dhcp_server_store_load(&d)==EINVAL,
+		"reject a corrupt server store");
+	(void)unlink(TEST_STORE);
+	{
+		int target=open("/tmp/nettools-dhcp-target",O_CREAT|O_WRONLY,0600);
+		if(target>=0)close(target);
+		(void)unlink(TEST_STORE);
+		test_check(&r,!symlink("/tmp/nettools-dhcp-target",TEST_STORE),
+			"plant a symlink in the server store path");
+		test_check(&r,dhcp_server_store_load(&d)!=0,
+			"never follow a server store symlink");
+		(void)unlink(TEST_STORE);
+		(void)unlink("/tmp/nettools-dhcp-target");
+	}
+	return r.failed;
+}
+
+static int test_packets(void){
+	struct test_result r={0};
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,5};
+	static dhcp_packet parsed;
+	uint32_t source,destination;
+	int pr;
+	size_t length=request_packet(packet,sizeof(packet),1,client,
+		DHCP_DISCOVER,0,0,0);
+	pr=length?dhcp_server_packet_parse(packet,length,&parsed,&source,
+		&destination):-1;
+	test_check(&r,length&&!pr,"parse a source-zero DISCOVER");
+	test_check(&r,source==0&&destination==UINT32_MAX,
+		"source zero and broadcast are reported");
+	packet[10]^=0xff;
+	test_check(&r,dhcp_server_packet_parse(packet,length,&parsed,&source,
+		&destination)==EBADMSG,"reject a bad IPv4 checksum");
+	packet[10]^=0xff;
+	test_check(&r,dhcp_server_packet_parse(packet,length-1,&parsed,&source,
+		&destination)==EBADMSG,"reject a truncated datagram");
+	write_be32(packet+IPV4_HEADER+UDP_HEADER+24,parse_v4("10.0.0.1"));
+	test_check(&r,dhcp_server_packet_parse(packet,length,&parsed,&source,
+		&destination)==EBADMSG,"reject a relayed packet");
+	write_be32(packet+IPV4_HEADER+UDP_HEADER+24,0);
+	packet[IPV4_HEADER+UDP_HEADER+2]=5;
+	test_check(&r,dhcp_server_packet_parse(packet,length,&parsed,&source,
+		&destination)==EBADMSG,"reject a bad hardware length");
+	return r.failed;
+}
+
+int test_dhcp_server(void){
+	int failed=0;
+	failed+=test_config();
+	failed+=test_allocation();
+	failed+=test_reservation();
+	failed+=test_store();
+	failed+=test_packets();
+	return failed;
+}

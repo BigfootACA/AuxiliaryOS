@@ -4,9 +4,16 @@ target-user-nettools-selftest += $(O)/user/nettools/tests/profile.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/supervisor.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/owner.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-client.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-server.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/cli.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/applet.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/telnetd.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/wifi.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/secrets.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dns-wire.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dns-cache.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dns-scope.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/dns-bus.c.o
 
 target-user-nettools-selftest += $(O)/user/nettools/telnetd.c.o
 target-user-nettools-selftest += $(O)/user/nettools/common.c.o
@@ -24,6 +31,13 @@ target-user-nettools-selftest += $(O)/user/nettools/dhcpd/worker.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/lease-store.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/privs.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/wire.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/cache.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/local.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/scope.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/forward.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/query.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/server.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o
@@ -42,7 +56,8 @@ target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
 	$(O)/user/libcoro.so
 
 target-flags-user-nettools-tests += -I$(TOPDIR)/user/nettools \
-	-I$(TOPDIR)/user/nettools/dhcpd -I$(TOPDIR)/user/nettools/netd \
+	-I$(TOPDIR)/user/nettools/dhcpd -I$(TOPDIR)/user/nettools/dnsd \
+	-I$(TOPDIR)/user/nettools/netd \
 	-I$(TOPDIR)/user/nettools/netctl \
 	-I$(TOPDIR)/libs/cjson/upstream
 
