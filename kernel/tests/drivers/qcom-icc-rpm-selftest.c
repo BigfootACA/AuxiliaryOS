@@ -315,7 +315,7 @@ static int qcom_icc_rpm_selftest(void){
 		icc_endpoint endpoint;
 		int node;
 		memset(&dev,0,sizeof(dev));
-		strncpy(dev.id,"icc-rpm-test",sizeof(dev.id)-1);
+		strlcpy(dev.id,"icc-rpm-test",sizeof(dev.id));
 		dev.status=DEVICE_STARTED;
 		dev.parent=&fake->provider;
 		dev.data=probe;

@@ -86,7 +86,7 @@ static int qcom_rpm_clock_selftest(void){
 	if(qcom_smd_rpm_fake_init(fake,"rpmcc-test"))return ENOMEM;
 	memset(data,0,sizeof(*data));
 	memset(&dev,0,sizeof(dev));
-	strncpy(dev.id,"rpmcc-test",sizeof(dev.id)-1);
+	strlcpy(dev.id,"rpmcc-test",sizeof(dev.id));
 	dev.status=DEVICE_STARTED;
 	dev.parent=&fake->provider;
 	dev.data=data;
