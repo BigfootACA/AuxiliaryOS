@@ -38,6 +38,7 @@ extern int net_write_atomic(const char*path,const void*data,size_t length,
 extern int net_parse_hardware(const char*text,uint8_t*mac,size_t capacity);
 extern int net_format_mac(const uint8_t*mac,size_t length,char*text,
 	size_t size);
+extern char*net_hex_encode(const void*data,size_t length);
 extern bool net_string_array(ipcbus_view view,netd_strings*out);
 extern void net_strings_free(netd_strings*strings);
 extern bool net_view_key_allowed(ipcbus_view view,const char*const*keys,

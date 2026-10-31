@@ -123,6 +123,142 @@ typedef struct dhcp_client{
 	struct coro_fd*packet;
 }dhcp_client;
 
+
+typedef struct dhcpd dhcpd;
+
+#define DHCPD_MAX_SERVERS 8U
+#define DHCPD_MAX_POOL 256U
+#define DHCPD_MAX_RESERVATIONS 64U
+#define DHCPD_MAX_PROBES 16U
+#define DHCPD_OFFER_MS 30000U
+#define DHCPD_DECLINE_MS 600000U
+#define DHCPD_SERVER_STORE "/var/lib/netd/dhcp/servers.json"
+
+typedef enum dhcp_lease_state{
+	DHCP_ADDRESS_FREE=0,
+	DHCP_ADDRESS_PROBING,
+	DHCP_ADDRESS_OFFERED,
+	DHCP_ADDRESS_BOUND,
+	DHCP_ADDRESS_DECLINED,
+}dhcp_lease_state;
+
+typedef struct dhcp_reservation{
+	uint32_t address;
+	uint8_t hardware[16];
+	size_t hardware_len;
+	uint8_t client_id[255];
+	size_t client_id_len;
+	char hostname[64];
+}dhcp_reservation;
+
+typedef struct dhcp_server_config{
+	char id[NETD_ID_MAX];
+	char link[NETD_ID_MAX];
+	unsigned ifindex;
+	unsigned incarnation;
+	uint32_t address;
+	unsigned prefix;
+	uint32_t broadcast;
+	uint32_t pool_start;
+	uint32_t pool_end;
+	uint32_t lease_seconds;
+	bool authoritative;
+	bool dns_listen;
+	bool has_router;
+	uint32_t router;
+	uint32_t dns[8];
+	size_t ndns;
+	char domain[256];
+	uint32_t ntp[8];
+	size_t nntp;
+	unsigned mtu;
+	dhcp_reservation reservations[DHCPD_MAX_RESERVATIONS];
+	size_t nreservations;
+}dhcp_server_config;
+
+typedef struct dhcp_server_lease{
+	uint32_t address;
+	dhcp_lease_state state;
+	uint8_t hardware[16];
+	size_t hardware_len;
+	uint8_t client_id[255];
+	size_t client_id_len;
+	char hostname[64];
+	uint64_t acquired_ms;
+	uint64_t expire_ms;
+	uint64_t offered_ms;
+	bool durable;
+}dhcp_server_lease;
+
+typedef struct dhcp_pending_offer{
+	bool used;
+	unsigned probes;
+	uint64_t next_probe;
+	uint32_t xid;
+	uint32_t requested;
+	uint16_t flags;
+	uint8_t hardware[16];
+	size_t hardware_len;
+	uint8_t client_id[255];
+	size_t client_id_len;
+	char hostname[64];
+	unsigned lease;
+}dhcp_pending_offer;
+
+typedef struct dhcp_server{
+	dhcp_server_config config;
+	dhcp_server_lease leases[DHCPD_MAX_POOL];
+	size_t nleases;
+	dhcp_pending_offer pending[DHCPD_MAX_PROBES];
+	size_t npending;
+	int socket;
+	int arp_socket;
+	int state_prop;
+	int events;
+	int leases_method;
+	uint64_t window_ms;
+	unsigned window_allocations;
+	struct{
+		uint8_t hardware[6];
+		uint64_t window_ms;
+		unsigned allocations;
+		bool used;
+	}rates[64];
+	pid_t controller_pid;
+	bool running;
+	bool configured;
+	char last_error[128];
+}dhcp_server;
+
+extern int dhcp_server_configure(dhcpd*d,const ipcbus_view value,
+	dhcp_server*server);
+extern int dhcp_server_start(dhcpd*d,dhcp_server*server);
+extern void dhcp_server_stop(dhcpd*d,dhcp_server*server,bool withdraw);
+extern int dhcp_server_poll(dhcpd*d,dhcp_server*server,uint64_t now);
+extern int dhcp_server_receive(dhcpd*d,dhcp_server*server);
+extern int dhcp_server_handle(dhcpd*d,dhcp_server*server,const uint8_t*data,
+	size_t length,uint32_t source,uint32_t destination,uint64_t now);
+extern int dhcp_server_fd(const dhcp_server*server);
+extern int dhcp_server_probe_address(dhcp_server*server,uint32_t address);
+extern int dhcp_server_lease_apply(dhcp_server*server,const uint8_t*hardware,
+	size_t hardware_len,const uint8_t*client_id,size_t client_id_len,
+	uint32_t address,uint32_t duration_ms,uint64_t now,const char*hostname);
+extern dhcp_server_lease*dhcp_server_lease_find(dhcp_server*server,
+	uint32_t address);
+extern int dhcp_server_store_prepare(void);
+extern int dhcp_server_store_set_path(const char*path);
+extern int dhcp_server_store_save(dhcpd*d);
+extern int dhcp_server_store_load(dhcpd*d);
+extern void dhcp_server_publish(dhcpd*d,dhcp_server*server,const char*kind);
+extern int dhcp_server_snapshot_leases(dhcp_server*server,ipcbus_call*call);
+extern int dhcp_server_packet_parse(const uint8_t*data,size_t length,
+	dhcp_packet*packet,uint32_t*source,uint32_t*destination);
+extern int dhcp_server_packet_build(uint8_t*out,size_t capacity,size_t*length,
+	const dhcp_server*server,const dhcp_packet*request,uint32_t yiaddr,
+	uint32_t source,uint32_t destination,uint8_t type,uint32_t lease_seconds);
+extern int dhcp_server_info(dhcp_server*server,dhcpd*owner);
+extern bool dhcp_server_owns(dhcp_server*server,uint32_t address);
+
 typedef struct dhcpd{
 	int bus;
 	volatile sig_atomic_t stop;
@@ -137,6 +273,8 @@ typedef struct dhcpd{
 	struct coro_scope*workers;
 	dhcp_client clients[DHCPD_MAX_CLIENTS];
 	size_t nclients;
+	dhcp_server servers[DHCPD_MAX_SERVERS];
+	size_t nservers;
 	int control_shutdown;
 	int control_configure;
 	int control_start;

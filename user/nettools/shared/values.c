@@ -59,6 +59,20 @@ int net_format_mac(const uint8_t*mac,size_t length,char*text,size_t size){
 	return n<0||(size_t)n>=size?ENOSPC:0;
 }
 
+char*net_hex_encode(const void*data,size_t length){
+	static const char digits[]="0123456789abcdef";
+	const uint8_t*bytes=data;
+	char*text;
+	if(length&&!data)return NULL;
+	if(!(text=malloc(length*2+1)))return NULL;
+	for(size_t i=0;i<length;i++){
+		text[i*2]=digits[bytes[i]>>4];
+		text[i*2+1]=digits[bytes[i]&15];
+	}
+	text[length*2]=0;
+	return text;
+}
+
 bool net_view_key_allowed(ipcbus_view view,const char*const*keys,size_t count){
 	for(size_t i=0;i<ipcbus_view_count(view);i++){
 		const char*key=ipcbus_view_key_at(view,i,NULL);
