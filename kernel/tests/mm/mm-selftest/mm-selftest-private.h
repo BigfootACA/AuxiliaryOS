@@ -79,6 +79,7 @@ extern void test_swap_reclaim(void);
 extern void test_swap_remap_and_rollback(void);
 extern void test_usage(void);
 extern void test_user_fault_paths(void);
+extern void mm_user_fault_test_force_retries(bool enable);
 extern void test_vma(void);
 extern void test_vmalloc(void);
 extern void test_vmalloc_many(void);

@@ -422,6 +422,9 @@ typedef struct fault_recovery_fixture{
 	file*slow_change;
 	file*swap_file;
 	const char*failure;
+	bool force_retries;
+	bool lock_after_fault;
+	bool handled;
 }fault_recovery_fixture;
 
 static int fault_recovery_worker(void*arg){
@@ -429,13 +432,21 @@ static int fault_recovery_worker(void*arg){
 	task*current=task_current();
 	fault_info fi={.addr=fault_fixture_state.mapped_address,
 		.kind=FAULT_TRANSLATION,.user=true};
-	int r;
+	int r=0;
 	if(!current)return EINVAL;
 	current->mm=mm_ref(fixture->mm);
-	r=mm_user_fault(&fi)?0:EIO;
+	if(fixture->force_retries)mm_user_fault_test_force_retries(true);
+	fixture->handled=mm_user_fault(&fi);
+	mm_user_fault_test_force_retries(false);
+	fixture->lock_after_fault=spinlock_locked(&fixture->mm->lock)!=0;
+	if(!fixture->handled||fixture->lock_after_fault)r=EIO;
 	current->mm=NULL;
 	mm_unref(fixture->mm);
 	return r;
+}
+
+weak_func void mm_user_fault_test_force_retries(bool enable){
+	(void)enable;
 }
 
 void test_private_file_fault_recovery(void){
@@ -510,6 +521,18 @@ void test_private_file_fault_recovery(void){
 	out=0;
 	check(mm_copy_from_user(mm,&out,base,sizeof(out))==0&&out==changed,
 		"the replacement mapping faults from its own file");
+
+	fixture=(fault_recovery_fixture){.mm=mm,.force_retries=true};
+	worker=task_create_kernel_ex("fault-retry",fault_recovery_worker,
+		&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		check(false,"force a private fault retry budget exhaustion");
+		goto out;
+	}
+	join_error=task_join(worker,&worker_code);
+	worker=NULL;
+	check(join_error==0&&worker_code==0&&!fixture.lock_after_fault&&fixture.handled,
+		"exhaust fault retries without leaving mm->lock held");
 
 	if(!swap_file)goto out;
 	check(mm_unmap_area(mm,base,PAGE_SIZE)==0,
