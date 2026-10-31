@@ -39,11 +39,17 @@ static int removed(device*dev){
 }
 
 static display_client test_client={.added=added,.removed=removed};
+static bool test_client_registered;
 
 display_endpoint_fixture*display_endpoint_test_create(const char*id){
 	display_endpoint_fixture*fixture=zalloc(sizeof(*fixture));
 	int r=0;
 	if(!fixture)return NULL;
+	if(!test_client_registered){
+		r=display_client_register(&test_client);
+		if(r&&r!=EALREADY)goto fail;
+		test_client_registered=true;
+	}
 	strlcpy(fixture->dev.id,id,sizeof(fixture->dev.id));
 	fixture->dev.driver=&test_driver.driver;
 	fixture->dev.data=&fixture->display;
@@ -80,10 +86,3 @@ void display_endpoint_test_destroy(display_endpoint_fixture*fixture){
 		return;
 	free(fixture);
 }
-
-static void fixture_init(void){
-	int r=display_client_register(&test_client);
-	if(r&&r!=EALREADY)log_warn("fixture display client registration failed: %s",strerror(r));
-}
-
-KERNEL_CONSTRUCTOR(fixture_init);
