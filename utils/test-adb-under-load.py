@@ -3,12 +3,17 @@
 """Push and pull a large file through ADB while every vCPU is busy."""
 
 import argparse
+import base64
+import binascii
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -25,6 +30,11 @@ HERE = Path(__file__).resolve().parent
 forward = load_module("adb_forward", HERE / "test-adb-forward.py")
 Guest = forward.Guest
 
+PERF_FRAME_BEGIN = "__ADB_UNDER_LOAD_PERF_BEGIN__"
+PERF_FRAME_END = "__ADB_UNDER_LOAD_PERF_END__"
+ADB_COUNTER_PATH = "/kernel/usb/gadget/adb"
+DWC3_COUNTER_ROOT = "/kernel/usb/dwc3/gadget"
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -32,6 +42,150 @@ def sha256(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def decode_perf_frame(text):
+    lines = [line.strip() for line in text.splitlines()]
+    starts = [index for index, line in enumerate(lines)
+              if line == PERF_FRAME_BEGIN]
+    if not starts:
+        raise AssertionError("perf export has no begin frame")
+    start = starts[-1]
+    ends = [index for index in range(start + 1, len(lines))
+            if lines[index].startswith(PERF_FRAME_END + " ")]
+    if not ends:
+        raise AssertionError("perf export has no end frame")
+    end = ends[0]
+    fields = lines[end].split()
+    if len(fields) != 4:
+        raise AssertionError(f"perf export has malformed status: {lines[end]}")
+    try:
+        wc_status, base64_status, encoded_size = map(int, fields[1:])
+    except ValueError as error:
+        raise AssertionError(f"perf export has non-numeric status: {error}")
+    if wc_status:
+        raise AssertionError(f"perf wc -c failed with status {wc_status}")
+    if base64_status:
+        raise AssertionError(f"perf base64 failed with status {base64_status}")
+    encoded = "".join(lines[start + 1:end])
+    if not encoded:
+        raise AssertionError("perf base64 frame is empty")
+    try:
+        payload = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise AssertionError(f"perf export is not valid base64: {error}")
+    if not payload:
+        raise AssertionError("perf data is empty")
+    if len(payload) != encoded_size:
+        raise AssertionError(
+            f"perf size mismatch: wc -c={encoded_size}, base64={len(payload)}")
+    return payload
+
+
+def export_perf(guest, output, name):
+    path = output / f"{name}.perf.txt"
+    script = (
+        "size=$(wc -c < /tmp/perf.data); wc_status=$?; "
+        f"printf '\\n{PERF_FRAME_BEGIN}\\n'; "
+        "base64 /tmp/perf.data; base64_status=$?; "
+        f"printf '\\n{PERF_FRAME_END} %s %s %s\\n' "
+        "\"$wc_status\" \"$base64_status\" \"$size\""
+    )
+    payload = decode_perf_frame(guest.command(script, timeout=60))
+    path.write_bytes(payload)
+    print(f"PERF export {path} {len(payload)} bytes", flush=True)
+    return len(payload)
+
+
+def start_perf(guest, target_pid):
+    if target_pid <= 1:
+        raise AssertionError(f"invalid perf target PID {target_pid}")
+    guest.command("rm -f /tmp/perf.data /tmp/perf.pid /tmp/perf.log",
+                  timeout=10)
+    guest.command(f"perf record -c 100000 -p {target_pid} "
+                  "-o /tmp/perf.data >/tmp/perf.log 2>&1 & "
+                  "echo $! > /tmp/perf.pid", timeout=15)
+    text = guest.command("cat /tmp/perf.pid", timeout=10)
+    pids = [int(line.strip()) for line in text.splitlines()
+            if re.fullmatch(r"[0-9]+", line.strip())]
+    if len(pids) != 1 or pids[0] <= 1 or pids[0] == target_pid:
+        raise AssertionError(f"perf returned an invalid PID: {pids}")
+    guest.command(f"kill -0 {pids[0]}", timeout=5)
+    return pids[0]
+
+
+def stop_perf(guest, pid, timeout=20):
+    if pid <= 1:
+        raise AssertionError(f"refusing to kill invalid PID {pid}")
+    guest.command(f"kill -INT {pid}", timeout=10)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            guest.command(
+                f"test -r /proc/{pid}/stat && "
+                f"test \"$(awk '{{print $3}}' /proc/{pid}/stat)\" != Z",
+                timeout=5)
+        except RuntimeError:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"perf PID {pid} did not exit")
+
+
+def json_record(text, kind, what):
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line or line[0] not in "[{":
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, kind):
+            return record
+    raise AssertionError(f"{what}: no JSON {kind.__name__} in output")
+
+
+def counter_map(text, name):
+    record = json_record(text, dict, name)
+    if record.get("status", 0):
+        raise AssertionError(f"{name}: counter read failed: {record}")
+    value = record.get("value")
+    if not isinstance(value, dict) or not value:
+        raise AssertionError(f"{name}: counter map is empty")
+    return value
+
+
+def collect_counters(guest, cpus):
+    adb_entries = json_record(
+        guest.command(f"busctl --json list {ADB_COUNTER_PATH}", timeout=15),
+        list, "ADB counter listing")
+    if not any(entry.get("path") == ADB_COUNTER_PATH and
+               entry.get("name") == "Counters" for entry in adb_entries):
+        raise AssertionError("ADB Counters property was not discovered")
+    counters = {"adb": counter_map(
+        guest.command(f"busctl --json get {ADB_COUNTER_PATH} Counters",
+                      timeout=15), "ADB Counters")}
+    entries = json_record(
+        guest.command(f"busctl --json list {DWC3_COUNTER_ROOT}", timeout=15),
+        list, "DWC3 counter listing")
+    targets = []
+    for entry in entries:
+        path = entry.get("path")
+        if entry.get("name") != "Counters" or not isinstance(path, str):
+            continue
+        if not path.startswith(DWC3_COUNTER_ROOT + "/"):
+            continue
+        if entry.get("error"):
+            raise AssertionError(f"DWC3 counter {path} is unavailable: {entry}")
+        targets.append(path)
+    for index, path in enumerate(sorted(set(targets))):
+        name = f"dwc3-{index}-{path.rsplit('/', 1)[-1]}"
+        counters[name] = counter_map(
+            guest.command(f"busctl --json get {path} Counters", timeout=15),
+            f"DWC3 Counters {path}")
+    print(f"COUNTERS vCPU {cpus}: {json.dumps(counters, sort_keys=True)}",
+          flush=True)
+    return counters
 
 
 class Adb:
@@ -44,12 +198,33 @@ class Adb:
         self.environment["ADB_MDNS_AUTO_CONNECT"] = ""
         self.environment["ADB_LIBUSB"] = "0"
         self.key = self.home / ".android" / "adbkey"
-        self.run("keygen", str(self.key))
-        self.public = Path(str(self.key) + ".pub").read_text().strip()
+        public_key = Path(str(self.key) + ".pub")
+        try:
+            self.run("keygen", str(self.key))
+            if not public_key.exists():
+                raise AssertionError(f"{public_key} was not created")
+        except (subprocess.SubprocessError, OSError, AssertionError):
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt",
+                 "rsa_keygen_bits:2048", "-out", str(self.key)],
+                check=True, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            modulus = subprocess.check_output(
+                ["openssl", "rsa", "-in", str(self.key), "-noout", "-modulus"],
+                stderr=subprocess.DEVNULL)
+            number = int(modulus.decode().strip().split("=")[1], 16)
+            raw = (struct.pack("<II", 64, -pow(number, -1, 1 << 32) & 0xffffffff) +
+                   number.to_bytes(256, "little") +
+                   pow(2, 4096, number).to_bytes(256, "little") +
+                   struct.pack("<I", 65537))
+            public_key.write_bytes(base64.b64encode(raw) + b"\n")
+        self.public = public_key.read_text().strip().split()[0]
         self.serial = None
 
     def run(self, *words, timeout=180):
-        return subprocess.run(["adb", "-P", str(self.port), *words],
+        executable = os.environ.get("ADB", "adb")
+        return subprocess.run([executable, "-P", str(self.port), *words],
                               check=True, text=True, capture_output=True,
                               env=self.environment, timeout=timeout)
 
@@ -86,11 +261,14 @@ def free_port():
 def transfer(adb, source, remote, pulled):
     started = time.monotonic()
     adb.command("push", str(source), remote, timeout=300)
+    pushed = time.monotonic()
     adb.command("pull", remote, str(pulled), timeout=300)
-    return time.monotonic() - started
+    finished = time.monotonic()
+    return finished - started, pushed - started, finished - pushed
 
 
-def run_case(build, output, cpus, size, loops, max_seconds):
+def run_case(build, output, cpus, size, loops, max_seconds, profile,
+             no_counters):
     port = free_port()
     server_port = free_port()
     extra = ("-nic", "none", "-netdev",
@@ -103,6 +281,7 @@ def run_case(build, output, cpus, size, loops, max_seconds):
     source = output / f"source-{cpus}.bin"
     pulled = output / f"pulled-{cpus}.bin"
     remote = f"/tmp/adb-under-load-{cpus}.bin"
+    perf_pid = None
     try:
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
@@ -117,17 +296,52 @@ def run_case(build, output, cpus, size, loops, max_seconds):
         if loops:
             guest.command(" ".join(["while :; do :; done &"] * loops) + " true",
                           timeout=15)
-        elapsed = transfer(adb, source, remote, pulled)
+        adbd_pid = None
+        if profile:
+            process_output = guest.command("pidof adb-tcp-tx", timeout=10)
+            adbd = [line.strip() for line in process_output.splitlines()
+                    if line.strip().isdigit()]
+            if not adbd:
+                raise AssertionError("ADB TCP transmit task is not running")
+            adbd_pid = int(adbd[-1])
+            perf_pid = start_perf(guest, adbd_pid)
+            print(f"PERF ADB start perf pid {perf_pid} "
+                  f"tracing adbd pid {adbd_pid}", flush=True)
+        elapsed, push_elapsed, pull_elapsed = transfer(adb, source, remote, pulled)
         shell = adb.command("shell", f"wc -c < {remote}", timeout=30)
         assert shell.stdout.strip() == str(size), shell.stdout
         assert sha256(pulled) == expected, "pulled data differs from source"
         loaded_rate = size / elapsed / (1024 * 1024)
+        push_rate = size / push_elapsed / (1024 * 1024)
+        pull_rate = size / pull_elapsed / (1024 * 1024)
         assert elapsed <= max_seconds, (elapsed, max_seconds)
         state = f"{cpus} busy CPUs" if loops else f"{cpus} idle CPUs"
         print(f"PASS ADB push/pull {size} bytes with {state} "
-              f"({elapsed:.1f} s, {loaded_rate:.1f} MiB/s)",
+              f"({elapsed:.1f} s, push {push_elapsed:.1f} s / "
+              f"{push_rate:.1f} MiB/s, pull {pull_elapsed:.1f} s / "
+              f"{pull_rate:.1f} MiB/s, combined {loaded_rate:.1f} MiB/s)",
               flush=True)
+        if profile:
+            stop_perf(guest, perf_pid)
+            perf_pid = None
+            exported = export_perf(guest, output, f"adb-adbd-{cpus}")
+            print(f"PERF ADB adbd pid {adbd_pid} data {exported} bytes",
+                  flush=True)
+        if no_counters:
+            print(f"COUNTERS vCPU {cpus}: skipped by --no-counters",
+                  flush=True)
+        else:
+            counters = collect_counters(guest, cpus)
+            (output / f"counters-{cpus}.json").write_text(
+                json.dumps(counters, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8")
     finally:
+        if perf_pid is not None:
+            try:
+                stop_perf(guest, perf_pid, timeout=5)
+            except (RuntimeError, subprocess.SubprocessError, OSError,
+                    AssertionError):
+                pass
         adb.stop()
         guest.close()
 
@@ -142,14 +356,19 @@ def main():
                         help="busy loops per vCPU; zero leaves the CPUs idle")
     parser.add_argument("--max-seconds", type=float, default=180,
                         help="upper bound for one loaded push and pull")
+    parser.add_argument("--profile", action="store_true",
+                        help="record adbd samples during each transfer")
+    parser.add_argument("--no-counters", action="store_true",
+                        help="explicitly skip counter collection")
     args = parser.parse_args()
     build = args.build.resolve()
     tempfile.tempdir = str(build)
-    output = Path(tempfile.mkdtemp(prefix="adb-under-load-", dir=build))
+    output_parent = Path(os.environ.get("ADB_TEST_OUTPUT", build))
+    output = Path(tempfile.mkdtemp(prefix="adb-under-load-", dir=output_parent))
     print("logs:", output, flush=True)
     for cpus in (int(value) for value in args.smp.split(",")):
         run_case(build, output, cpus, args.size, cpus * args.loops,
-                 args.max_seconds)
+                 args.max_seconds, args.profile, args.no_counters)
 
 
 if __name__ == "__main__":
