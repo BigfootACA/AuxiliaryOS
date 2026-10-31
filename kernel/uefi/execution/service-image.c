@@ -11,7 +11,7 @@ void efi_execution_images_release(efi_execution*image){
 		free(call->guest.continuation.handles);
 		if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
 		if(call->ops&&call->ops->release)call->ops->release(call->data);
-		efi_image_detach(call->target);
+		if(call->type!=EFI_IMAGE_CALL_GUEST)efi_image_detach(call->target);
 		efi_image_call_put(call->target);
 	}
 	if(image->root){

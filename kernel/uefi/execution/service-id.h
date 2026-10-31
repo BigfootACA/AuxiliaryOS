@@ -91,6 +91,7 @@ typedef enum efi_service_id{
 	EFI_SVC_IMAGE_CALL_RETURN,
 	EFI_SVC_DISPATCH_EVENTS,
 	EFI_SVC_PROVIDER_METHOD,
+	EFI_SVC_AP_WAIT,
 	EFI_SVC_COUNT,
 }efi_service_id;
 

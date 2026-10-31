@@ -95,6 +95,7 @@ static int attach(exec_binding*binding,task*owner){
 		image->owner=task_get(owner);
 		if(image->root)image->root->calls++;
 		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers++;
+		else if(image->kind==EFI_EXECUTION_AP)domain->aps++;
 		else{
 			domain->active++;
 			spinlock_lock(&domain->event_lock);
@@ -130,8 +131,10 @@ static void release(exec_binding*binding,task*owner){
 		free(image);
 		return;
 	}
-	bool stopped=image->kind==EFI_EXECUTION_DISPATCHER&&(__atomic_load_n(&image->stopping,__ATOMIC_ACQUIRE)||!efi_event_live(domain));
+	bool stopped=(image->kind==EFI_EXECUTION_DISPATCHER&&(__atomic_load_n(&image->stopping,__ATOMIC_ACQUIRE)||!efi_event_live(domain)))||
+		(image->kind==EFI_EXECUTION_AP&&(image->ap_stopping||image->returned||!efi_event_live(domain)));
 	if(owner&&!image->returned&&!stopped)efi_execution_abort(image,owner->user_entry,"execution terminated");
+	if(image->kind==EFI_EXECUTION_AP)efi_mp_execution_release(image);
 #if defined(__aarch64__)
 	efi_el1_release(image);
 #endif
@@ -143,13 +146,14 @@ static void release(exec_binding*binding,task*owner){
 	efi_execution_images_release(image);
 	/* Only successful resident drivers can still own events at this point. */
 	efi_events_reassign_owner(domain,(uintn_t)image,0);
-	if(image->dispatcher_stack)efi_domain_free_owned(domain,image->dispatcher_stack,EFI_IMAGE_STACK_PAGES);
+	if(image->service_stack)efi_domain_free_owned(domain,image->service_stack,EFI_IMAGE_STACK_PAGES);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(image->registered)list_obj_strip(&domain->images,&image->node);
 	if(image->owner){
 		pin=image->owner;
 		image->owner=NULL;
 		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers--;
+		else if(image->kind==EFI_EXECUTION_AP)domain->aps--;
 		else{
 			domain->active--;
 			spinlock_lock(&domain->event_lock);
@@ -166,11 +170,11 @@ static void release(exec_binding*binding,task*owner){
 		domain->dispatcher_present=false;
 		spinlock_unlock(&domain->event_lock);
 	}
-	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->dispatchers;
+	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->dispatchers&&!domain->aps;
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	wait_queue_wake_all(&domain->dispatcher_wait);
-	if(owner){
+	if(owner&&image->kind!=EFI_EXECUTION_AP){
 		if(dead)efi_domain_destroy(domain);
 		else (void)efi_dispatcher_ensure(domain);
 	}
@@ -194,7 +198,8 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 	efi_service_trace_exception(image,context);
 	if(efi_arm64_exception_route(image,&context->arm64))return true;
 	efi_execution_report(image,context,"unrecoverable EL0 exception");
-	efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
+	if(image->kind==EFI_EXECUTION_AP)efi_mp_execution_release(image);
+	else efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
 	task_exit_signal(SIGSEGV);
 #else
 	(void)binding;
