@@ -1,0 +1,17 @@
+From: Junhao Xie <bigfoot@radxa.com>
+Subject: [PATCH] tccgen: avoid unused parameter and uninitialized warnings
+
+Keep the return register selection parameter live on targets without a
+second return register. Initialize ret_align for calls that do not return
+a structure in registers.
+---
+ upstream/tccgen.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/upstream/tccgen.c
++++ b/upstream/tccgen.c
+@@ -253,0 +254 @@
++    (void)t;
+@@ -6260 +6261 @@
+-            int nb_args, ret_nregs, ret_align, regsize, variadic;
++            int nb_args, ret_nregs, ret_align = 0, regsize, variadic;

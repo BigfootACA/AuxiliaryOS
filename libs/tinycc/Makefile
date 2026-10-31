@@ -7,13 +7,35 @@ tcc-target := x86_64
 tcc-target-flag := -DTCC_TARGET_X86_64
 endif
 ifneq ($(tcc-target),)
+target-libs-tinycc := $(O)/libs/tinycc/adapter.c.o
+tinycc-src := $(O)/libs/tinycc/src
+tinycc-patches := $(sort $(wildcard $(TOPDIR)/libs/tinycc/patches/*.patch))
 target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
-	-std=gnu11 -Wno-error -Wno-unused-parameter $(stack-warning-only) \
+	-std=gnu11 -Wno-error -Wno-unused-parameter -Wno-unused-function \
+	-Wno-implicit-fallthrough -Wno-missing-field-initializers \
+	-Wno-missing-braces -Wno-unused-variable $(stack-unlimited) \
 	$(tcc-target-flag) -I$(TOPDIR)/kernel/lib/math/include \
 	-iquote $(TOPDIR)/libs/tinycc -include $(TOPDIR)/libs/tinycc/compat.h
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
-$(O)/libs/tinycc/adapter.c.o: $(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])
-$(O)/libs/tinycc.a: $(O)/libs/tinycc/adapter.c.o
+$(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
+	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \
+	$(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])
+	@rm -rf $(tinycc-src)
+	@mkdir -p $(tinycc-src)/upstream
+	@cp $(TOPDIR)/libs/tinycc/adapter.c $(TOPDIR)/libs/tinycc/compat.h $(tinycc-src)/
+	@cp -a $(TOPDIR)/libs/tinycc/upstream/. $(tinycc-src)/upstream/
+	@for p in $(tinycc-patches);do patch -s -d $(tinycc-src) -p1 <$$p||exit;done
+	@touch $@
+$(tinycc-src)/adapter.c: $(tinycc-src)/.stamp ;
+$(tinycc-src)/upstream/%: $(tinycc-src)/.stamp ;
+$(target-libs-tinycc): $(tinycc-src)/adapter.c $(O)/include/config.h $(build-options-stamp)
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+$(O)/libs/tinycc.a: $(target-libs-tinycc)
 tcc-runtime := $(if $(filter arm64,$(tcc-target)),lib-arm64,libtcc1)
 tcc-runtime-objects := $(O)/libs/tinycc/upstream/lib/$(tcc-runtime).c.o \
 	$(O)/libs/tinycc/upstream/lib/builtin.c.o $(O)/libs/tinycc/upstream/lib/alloca.S.o \
