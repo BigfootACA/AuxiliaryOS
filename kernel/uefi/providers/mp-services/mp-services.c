@@ -423,6 +423,7 @@ void efi_mp_execution_release(efi_execution*image){
 	request=processor->request;
 	if(request){
 		size_t index=(size_t)(processor-state->processors);
+		request->refs++;
 		if(!request->timed_out&&!request->aborted)mp_mark_failed_locked(request,index);
 		if(request->live)request->live--;
 		processor->request=NULL;
