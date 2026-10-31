@@ -31,6 +31,7 @@
 #include<kernel/power/power_domain.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/device-snapshot.h>
 #include<kernel/tty/tty-stream.h>
 #include<platform.h>
 #include<kernel/core/device-handoff.h>
@@ -45,10 +46,86 @@ typedef struct driver_match_index{
 	size_t order;
 }driver_match_index;
 
+typedef struct driver_scan_node{
+	list node;
+	device*dev;
+	fdt tree;
+	int offset;
+	uint64_t hash;
+}driver_scan_node;
+
+typedef struct driver_scan_index{
+	hashmap nodes;
+	bool fallback;
+}driver_scan_index;
+
+#define DRIVER_NODE_INDEX_BUCKETS 256U
+
 static hashmap driver_matches=hashmap_initiator;
 static const driver unbound_driver={.id="unbound",.name="Unmatched device",.type=DRIVER_NONE,.features.describe_only=true};
 static bool driver_matches_tried=false;
 static char trace_probe_driver[64];
+
+static uint64_t driver_node_hash(fdt tree,int offset){
+	uint64_t key[2]={(uintptr_t)tree,(uint32_t)offset};
+	return hash_bytes(key,sizeof(key));
+}
+
+static bool driver_scan_index_add(driver_scan_index*index,device*dev){
+	driver_scan_node*entry;
+	fdt tree;
+	if(!index||!dev||!dev->driver||!(tree=of_node_get_fdt(&dev->of))||dev->of.node<0)
+		return true;
+	if(!index->nodes.buckets||!(entry=zalloc(sizeof(*entry))))return false;
+	entry->dev=dev;
+	entry->tree=tree;
+	entry->offset=dev->of.node;
+	entry->hash=driver_node_hash(tree,entry->offset);
+	hashmap_add(&index->nodes,&entry->node,entry->hash);
+	return true;
+}
+
+static device*driver_scan_find(driver_scan_index*index,fdt tree,int offset){
+	device*placeholder=NULL;
+	if(!index->nodes.buckets)return device_find_by_node(tree,offset);
+	uint64_t hash=driver_node_hash(tree,offset);
+	for(list*l=hashmap_bucket(&index->nodes,hash);l;l=list_next(l)){
+		container_val(entry,l,driver_scan_node,node);
+		if(entry->tree!=tree||entry->offset!=offset)continue;
+		if(!entry->dev->bus_unmatched)return entry->dev;
+		if(!placeholder)placeholder=entry->dev;
+	}
+	if(index->fallback)return device_find_by_node(tree,offset);
+	return placeholder;
+}
+
+static void driver_scan_index_init(driver_scan_index*index){
+	device_snapshot*snapshot;
+	size_t count;
+	if(!index)return;
+	index->nodes=hashmap_initiator;
+	index->fallback=true;
+	if(hashmap_init(&index->nodes,DRIVER_NODE_INDEX_BUCKETS)!=0)return;
+	if(!(snapshot=device_snapshot_take()))return;
+	index->fallback=false;
+	count=device_snapshot_count(snapshot);
+	for(size_t i=0;i<count;i++)
+		if(!driver_scan_index_add(index,device_snapshot_at(snapshot,i)))
+			index->fallback=true;
+	device_snapshot_release(snapshot);
+}
+
+static void driver_scan_index_free(driver_scan_index*index){
+	if(!index||!index->nodes.buckets)return;
+	for(size_t i=0;i<index->nodes.nbuckets;i++){
+		while(index->nodes.buckets[i]){
+			container_val(entry,index->nodes.buckets[i],driver_scan_node,node);
+			hashmap_del(&index->nodes,&entry->node,entry->hash);
+			free(entry);
+		}
+	}
+	hashmap_free(&index->nodes);
+}
 
 REGISTER_CMDLINE(device_trace_probe){
 	.key="device.trace_probe=",.type=cmd_cb_str,
@@ -135,36 +212,42 @@ static const driver*driver_find_by_compatible_linear(const char*comp,int len,of_
 	return NULL;
 }
 
-static void scan_driver(device*parent,of_node*node,int parent_node){
+static void scan_driver(
+	driver_scan_index*index,device*parent,fdt*fdt,int off,int parent_node
+){
 	int r;
-	of_node child;
 	device*dev=NULL;
 	of_match*match=NULL;
 	const driver*drv=NULL;
 	if(!parent)parent=drv_system;
-	if(!of_is_enabled(node))return;
-	if((dev=device_find_by_node(of_node_get_fdt(node),of_node_legacy_offset(node)))){if(!dev->bus_unmatched)parent=dev;}
-	else if((drv=driver_find_by_node(of_node_get_fdt(node),of_node_legacy_offset(node),&match))||of_get_property(node,"compatible",NULL)){
+	if(!fdt_is_enabled(*fdt,off))return;
+	if((dev=driver_scan_find(index,*fdt,off))){if(!dev->bus_unmatched)parent=dev;}
+	else if((drv=driver_find_by_node(*fdt,off,&match))||fdt_getprop(*fdt,off,"compatible",NULL)){
 		bool unmatched=!drv;
 		if(unmatched)drv=&unbound_driver;
 		if(unlikely(!(dev=device_create_by_driver(drv))))
 			EDONE(log_warn("create device failed: %s",strerr));
 		dev->bus_unmatched=dev->bus_unbound=unmatched;
-		node->match=match;
-		if(unlikely(device_fill_of_node_with_parent(dev,node,parent_node)!=0))
+		of_node node={.fdt=fdt,.node=off,.match=match};
+		if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
 			EDONE(log_warn("fill of node failed: %s",strerr));
 		if(unlikely(device_register(parent,dev)!=0))
 			EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
+		if(!driver_scan_index_add(index,dev))index->fallback=true;
 		if(!unmatched)parent=dev;
 	}
-	for(r=of_get_next_child(node,NULL,&child);!r;r=of_get_next_child(node,&child,&child))
-		scan_driver(parent,&child,of_node_legacy_offset(node));
+	if((r=fdt_first_subnode(*fdt,off))>=0)do{
+		scan_driver(index,parent,fdt,r,off);
+	}while((r=fdt_next_subnode(*fdt,r))>=0);
 	done:;
 }
 
 void driver_scan_all(void){
-	of_node root={.fdt=&fdt_address,.node=0};
-	scan_driver(drv_system,&root,-1);
+	driver_scan_index index;
+	int root=fdt_path_offset(fdt_address,"/");
+	driver_scan_index_init(&index);
+	scan_driver(&index,drv_system,&fdt_address,root,-1);
+	driver_scan_index_free(&index);
 }
 
 const driver*driver_find_by_id(const char*id){
