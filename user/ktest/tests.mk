@@ -312,13 +312,13 @@ $(O)/user/ktests/confmgr-drop.o:  $(O)/user/ktests/obj/user/confmgr/tests/drop.c
 	@$(OBJCOPY) --redefine-sym main=confmgr_drop_main --keep-global-symbol=confmgr_drop_main $@
 ktests-aggregates += $(O)/user/ktests/confmgr-drop.o
 
-$(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/log-viewer/model.c.o $(O)/user/ktests/obj/user/log-viewer/ui.c.o
+$(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/log-viewer/model.c.o $(O)/user/ktests/obj/user/log-viewer/page.c.o $(O)/user/ktests/obj/user/log-viewer/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=log_viewer_selftest_main --keep-global-symbol=log_viewer_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/log-viewer-selftest.o
-ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
+ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)

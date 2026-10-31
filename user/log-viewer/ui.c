@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"log-viewer-private.h"
+#include<conf.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
@@ -49,18 +50,43 @@ static void log_viewer_table_resized(lv_event_t*event){
 	log_viewer_columns(lv_event_get_target(event));
 }
 
-/* The rows the filter keeps, newest last and in view. */
+static void log_viewer_pager_update(log_viewer_ui*ui){
+	char text[32];
+	if(!ui->page_label)return;
+	if(ui->page_count)
+		snprintf(text,sizeof(text),"%zu/%zu",ui->page,ui->page_count);
+	else snprintf(text,sizeof(text),"0/0");
+	lv_label_set_text(ui->page_label,text);
+	ui->pager_updating=true;
+	lv_slider_set_range(ui->slider,0,ui->page_count?ui->page_count-1U:0);
+	lv_slider_set_value(ui->slider,ui->page_count?ui->page-1U:0,LV_ANIM_OFF);
+	ui->pager_updating=false;
+}
+
+/* The rows the filter keeps on the current page, newest last and in view. */
 static int log_viewer_show(log_viewer_ui*ui){
 	const log_viewer_model*model=&ui->model;
-	size_t shown=0;
-	if(model->count>ui->row_capacity){
-		size_t*rows=realloc(ui->rows,model->count*sizeof(*rows));
-		if(!rows)return -1;
-		ui->rows=rows,ui->row_capacity=model->count;
-	}
+	size_t shown=0,first,rows_on_page,matching=0,seen=0;
 	for(size_t index=0;index<model->count;index++)
-		if(log_viewer_line_shown(&model->lines[index],ui->filter))ui->rows[shown++]=index;
+		if(log_viewer_line_shown(&model->lines[index],ui->filter))matching++;
+	ui->matching=matching;
+	ui->page_count=log_viewer_page_count(matching,ui->per_page);
+	ui->page=log_viewer_page_clamp(ui->page,ui->page_count);
+	first=log_viewer_page_first(
+		ui->page,ui->per_page,matching,&rows_on_page
+	);
+	if(rows_on_page>ui->row_capacity){
+		size_t*rows=realloc(ui->rows,rows_on_page*sizeof(*rows));
+		if(!rows)return -1;
+		ui->rows=rows,ui->row_capacity=rows_on_page;
+	}
+	for(size_t index=0;index<model->count&&shown<rows_on_page;index++){
+		if(!log_viewer_line_shown(&model->lines[index],ui->filter))continue;
+		if(seen++<first)continue;
+		ui->rows[shown++]=index;
+	}
 	ui->row_count=shown;
+	log_viewer_pager_update(ui);
 	if(!ui->table)return 0;
 	lv_table_set_row_count(ui->table,(uint32_t)shown);
 	for(size_t row=0;row<shown;row++){
@@ -68,7 +94,7 @@ static int log_viewer_show(log_viewer_ui*ui){
 		lv_table_set_cell_value(ui->table,(uint32_t)row,0,line->time);
 		lv_table_set_cell_value(ui->table,(uint32_t)row,1,line->message);
 	}
-	snprintf(ui->summary,sizeof(ui->summary),_("%zu of %zu lines"),shown,model->count);
+	snprintf(ui->summary,sizeof(ui->summary),_("%zu of %zu lines"),matching,model->count);
 	if(ui->status)lv_label_set_text(ui->status,ui->summary);
 	lv_obj_update_layout(ui->table);
 	lv_obj_scroll_to_y(ui->table,LV_COORD_MAX,LV_ANIM_OFF);
@@ -89,6 +115,7 @@ int log_viewer_ui_reload(log_viewer_ui*ui){
 void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter){
 	if(filter>=LOG_VIEWER_FILTER_COUNT)return;
 	ui->filter=filter;
+	ui->page=1;
 	for(unsigned index=0;index<LOG_VIEWER_FILTER_COUNT;index++)if(ui->chips[index]){
 		if(index==filter)lv_obj_add_state(ui->chips[index],LV_STATE_CHECKED);
 		else lv_obj_remove_state(ui->chips[index],LV_STATE_CHECKED);
@@ -98,6 +125,40 @@ void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter){
 
 static void log_viewer_reload_clicked(lv_event_t*event){
 	(void)log_viewer_ui_reload(lv_event_get_user_data(event));
+}
+
+int log_viewer_ui_set_page(log_viewer_ui*ui,size_t page){
+	if(!ui){errno=EINVAL;return -1;}
+	ui->page=log_viewer_page_clamp(page,ui->page_count);
+	return log_viewer_show(ui);
+}
+
+size_t log_viewer_ui_set_per_page(log_viewer_ui*ui,size_t per_page){
+	if(!ui||per_page<LOG_VIEWER_PER_PAGE_MIN||per_page>LOG_VIEWER_PER_PAGE_MAX)
+		return ui?ui->per_page:0;
+	ui->per_page=per_page;
+	ui->page=1;
+	(void)log_viewer_show(ui);
+	return ui->per_page;
+}
+
+static void log_viewer_page_button(lv_event_t*event){
+	log_viewer_ui*ui=lv_event_get_user_data(event);
+	const char*action=lv_obj_get_user_data(lv_event_get_target(event));
+	if(!action)return;
+	if(!strcmp(action,"first"))ui->page=1;
+	else if(!strcmp(action,"previous"))ui->page=ui->page?ui->page-1U:1U;
+	else if(!strcmp(action,"next"))ui->page=ui->page+1U;
+	else if(!strcmp(action,"last"))ui->page=ui->page_count;
+	(void)log_viewer_ui_set_page(ui,ui->page);
+}
+
+static void log_viewer_slider_changed(lv_event_t*event){
+	log_viewer_ui*ui=lv_event_get_user_data(event);
+	size_t page;
+	if(ui->pager_updating)return;
+	page=(size_t)lv_slider_get_value(lv_event_get_target(event))+1U;
+	(void)log_viewer_ui_set_page(ui,page);
 }
 
 static void log_viewer_end_clicked(lv_event_t*event){
@@ -112,9 +173,93 @@ static void log_viewer_chip_clicked(lv_event_t*event){
 		if(ui->chips[index]==chip)log_viewer_ui_set_filter(ui,(log_viewer_filter)index);
 }
 
+static void log_viewer_control_close(log_viewer_ui*ui){
+	if(!ui->control_dialog)return;
+	aux_m3_dialog_close(ui->control_dialog);
+	ui->control_dialog=NULL,ui->control_field=NULL;
+}
+
+static void log_viewer_control_cancel(lv_event_t*event){
+	log_viewer_control_close(lv_event_get_user_data(event));
+}
+
+static void log_viewer_control_apply(lv_event_t*event){
+	log_viewer_ui*ui=lv_event_get_user_data(event);
+	lv_obj_t*input=aux_m3_text_field_input(ui->control_field);
+	const char*text=input?lv_textarea_get_text(input):NULL;
+	char*end;
+	unsigned long value;
+	errno=0;
+	value=text&&text[0]?strtoul(text,&end,10):0;
+	if(errno||!text||!text[0]||end==text||*end||
+	   value<LOG_VIEWER_PER_PAGE_MIN||value>LOG_VIEWER_PER_PAGE_MAX){
+		if(input){
+			lv_textarea_set_placeholder_text(input,_("Enter at least 64 lines"));
+			lv_obj_set_style_border_color(
+				ui->control_field,aux_m3_scheme_current()->error,0
+			);
+		}
+		return;
+	}
+	(void)log_viewer_ui_set_per_page(ui,(size_t)value);
+	(void)log_viewer_settings_save((size_t)value);
+	log_viewer_control_close(ui);
+}
+
+static void log_viewer_control_clicked(lv_event_t*event){
+	log_viewer_ui*ui=lv_event_get_user_data(event);
+	lv_obj_t*apply,*cancel;
+	char text[32];
+	if(ui->control_dialog)return;
+	ui->control_dialog=aux_m3_dialog(ui->screen,_("Control"),NULL);
+	snprintf(text,sizeof(text),"%zu",ui->per_page);
+	ui->control_field=aux_m3_text_field(ui->control_dialog,_("Lines per page"),text);
+	if(ui->control_field)lv_textarea_set_text(
+		aux_m3_text_field_input(ui->control_field),text
+	);
+	cancel=aux_m3_dialog_action(ui->control_dialog,_("Cancel"));
+	lv_obj_add_event_cb(cancel,log_viewer_control_cancel,LV_EVENT_CLICKED,ui);
+	apply=aux_m3_dialog_action(ui->control_dialog,_("Apply"));
+	lv_obj_add_event_cb(apply,log_viewer_control_apply,LV_EVENT_CLICKED,ui);
+}
+
+void log_viewer_settings_load(size_t*per_page){
+	ipcbus_value*value=NULL;
+	int64_t number;
+	int bus;
+	if(!per_page)return;
+	*per_page=LOG_VIEWER_PER_PAGE_DEFAULT;
+	if((bus=ipcbus_create())<0)return;
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,LOG_VIEWER_PER_PAGE_SETTING,&value)==0&&
+	   ipcbus_value_as_int(value,&number)&&number>=LOG_VIEWER_PER_PAGE_MIN&&
+	   number<=LOG_VIEWER_PER_PAGE_MAX)*per_page=(size_t)number;
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+}
+
+int log_viewer_settings_save(size_t per_page){
+	ipcbus_value*value;
+	int bus,result;
+	if(per_page<LOG_VIEWER_PER_PAGE_MIN||per_page>LOG_VIEWER_PER_PAGE_MAX){
+		errno=EINVAL;
+		return -1;
+	}
+	if((bus=ipcbus_create())<0)return -1;
+	if(!(value=ipcbus_value_int((int64_t)per_page))){
+		ipcbus_destroy(bus);
+		return -1;
+	}
+	result=conf_set(bus,CONF_NAMESPACE_SYSTEM,LOG_VIEWER_PER_PAGE_SETTING,value);
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+	return result;
+}
+
 void log_viewer_ui_init(log_viewer_ui*ui,const char*path){
 	memset(ui,0,sizeof(*ui));
 	ui->path=path?path:LOG_VIEWER_DEFAULT_PATH;
+	ui->page=1;
+	log_viewer_settings_load(&ui->per_page);
 }
 
 void log_viewer_ui_destroy(log_viewer_ui*ui){
@@ -123,15 +268,21 @@ void log_viewer_ui_destroy(log_viewer_ui*ui){
 	ui->rows=NULL,ui->row_count=ui->row_capacity=0;
 }
 
-/* Reload and jump to the end in the bar, the level filter under it, then the log. */
+/* Reload and jump to the end in the bar, the level filter under it, then the log and pager. */
 void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	log_viewer_ui*ui=opaque;
+	static const char*const actions[]={"first","previous","next","last"};
+	static const char*const icons[]={LV_SYMBOL_PREV,LV_SYMBOL_LEFT,LV_SYMBOL_RIGHT,LV_SYMBOL_NEXT};
+	static const char*const names[]={N_("First page"),N_("Previous page"),N_("Next page"),N_("Last page")};
 	lv_obj_t*bar,*button,*row;
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	bar=aux_m3_app_bar(screen,NULL,_("Log Viewer"));
+	button=aux_m3_app_bar_action(bar,LV_SYMBOL_SETTINGS,NULL);
+	(void)aux_lv_set_accessible_name(button,_("Control"));
+	lv_obj_add_event_cb(button,log_viewer_control_clicked,LV_EVENT_CLICKED,ui);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_DOWN,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Newest"));
 	lv_obj_add_event_cb(button,log_viewer_end_clicked,LV_EVENT_CLICKED,ui);
@@ -169,16 +320,41 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_flag(ui->table,LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
 	lv_obj_add_event_cb(ui->table,log_viewer_table_draw,LV_EVENT_DRAW_TASK_ADDED,ui);
 	lv_obj_add_event_cb(ui->table,log_viewer_table_resized,LV_EVENT_SIZE_CHANGED,NULL);
+	ui->pager=lv_obj_create(screen);
+	lv_obj_remove_style_all(ui->pager);
+	lv_obj_set_size(ui->pager,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(ui->pager,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_ver(ui->pager,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_column(ui->pager,aux_m3_dp(6),0);
+	lv_obj_set_flex_flow(ui->pager,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(ui->pager,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	for(unsigned index=0;index<4;index++){
+		button=aux_m3_button(ui->pager,AUX_M3_BUTTON_ICON,icons[index],NULL);
+		lv_obj_set_user_data(button,(void*)actions[index]);
+		(void)aux_lv_set_accessible_name(button,_(names[index]));
+		lv_obj_add_event_cb(button,log_viewer_page_button,LV_EVENT_CLICKED,ui);
+	}
+	ui->slider=lv_slider_create(ui->pager);
+	lv_obj_set_flex_grow(ui->slider,1);
+	lv_obj_add_event_cb(ui->slider,log_viewer_slider_changed,LV_EVENT_VALUE_CHANGED,ui);
+	ui->page_label=aux_m3_text(ui->pager,AUX_M3_TEXT_LABEL,"0/0");
 	lv_obj_update_layout(screen);
 	log_viewer_columns(ui->table);
+	log_viewer_pager_update(ui);
 	log_viewer_ui_set_filter(ui,ui->filter);
 	(void)log_viewer_ui_reload(ui);
 }
 
 /* Escape closes the window, as in the other tools. */
 int log_viewer_ui_event(const struct window_event*event,void*opaque){
-	(void)opaque;
+	log_viewer_ui*ui=opaque;
 	if(event&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
-		event->input.input_code==KEY_ESC&&event->input.input_value==1)return AUX_LV_APP_EVENT_QUIT;
+		event->input.input_code==KEY_ESC&&event->input.input_value==1){
+		if(ui&&ui->control_dialog){
+			log_viewer_control_close(ui);
+			return AUX_LV_APP_EVENT_NONE;
+		}
+		return AUX_LV_APP_EVENT_QUIT;
+	}
 	return AUX_LV_APP_EVENT_NONE;
 }

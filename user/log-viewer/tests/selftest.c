@@ -58,6 +58,19 @@ static void test_model(void){
 	log_viewer_model_clear(&model);
 }
 
+static void test_pages(void){
+	size_t count=0;
+	check(log_viewer_page_count(0,64)==0&&log_viewer_page_count(64,64)==1&&
+		log_viewer_page_count(65,64)==2&&log_viewer_page_count(130,64)==3,
+		"paging counts a full page and a partial last page");
+	check(log_viewer_page_clamp(0,3)==1&&log_viewer_page_clamp(2,3)==2&&
+		log_viewer_page_clamp(9,3)==3&&log_viewer_page_clamp(4,0)==1,
+		"the current page is clamped to the pages that exist");
+	check(log_viewer_page_first(1,64,130,&count)==0&&count==64&&
+		log_viewer_page_first(3,64,130,&count)==128&&count==2,
+		"a page starts at its first matching line and reports its own length");
+}
+
 static void test_window(void){
 	struct aux_lv_window_create options={
 		.width=880,
@@ -107,6 +120,48 @@ static void test_window(void){
 	check(fd>=0&&write(fd,"\n[    4.000000]  ERROR: again\n",30)==30,"the log grows");
 	if(fd>=0)(void)close(fd);
 	check(log_viewer_ui_reload(&ui)==0&&lv_table_get_row_count(ui.table)==2,"refresh reads what the log gained");
+	{
+		const struct window_accessibility_node*control=
+			window_fake_accessibility_find(&window_mock,"Control",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		const struct window_accessibility_node*apply=NULL;
+		FILE*more;
+		check(control!=NULL,"the Control action is read by name");
+		if(control){
+			window_fake_accessibility_action(
+				&window_mock,control->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+			);
+			check(aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,300)==0&&
+				ui.control_dialog&&ui.control_field,
+				"Control opens the per-page setting");
+			if(ui.control_field){
+				lv_textarea_set_text(aux_m3_text_field_input(ui.control_field),"64");
+				apply=window_fake_accessibility_find(
+					&window_mock,"Apply",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+				);
+			}
+			check(apply!=NULL,"the per-page setting has an Apply action");
+			if(apply){
+				window_fake_accessibility_action(
+					&window_mock,apply->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+				);
+				check(aux_lv_window_dispatch_input(window)==0&&!ui.control_dialog&&
+					ui.per_page==64,"Apply sets the page length and closes Control");
+			}
+		}
+		log_viewer_ui_set_filter(&ui,LOG_VIEWER_FILTER_ALL);
+		more=fopen(TEST_LOG_PATH,"a");
+		for(unsigned index=0;index<130U&&more;index++)
+			fprintf(more,"[%5u.000000]   INFO: generated line %u\n",index,index);
+		if(more)(void)fclose(more);
+		check(log_viewer_ui_reload(&ui)==0&&ui.matching==137&&ui.page_count==3&&
+			ui.page==1&&ui.row_count==64&&lv_table_get_row_count(ui.table)==64,
+			"the first page holds only the configured number of matching lines");
+		check(log_viewer_ui_set_page(&ui,3)==0&&ui.page==3&&ui.row_count==9&&
+			lv_table_get_row_count(ui.table)==9,
+			"the final page holds the remaining matching lines");
+		check(log_viewer_ui_set_page(&ui,99)==0&&ui.page==3,
+			"a page past the end clamps to the final page");
+	}
 	ui.path="/missing/log";
 	check(log_viewer_ui_reload(&ui)<0&&strstr(lv_label_get_text(ui.status),"/missing/log"),
 		"a log that cannot be read says so");
@@ -119,6 +174,7 @@ static void test_window(void){
 int main(void){
 	(void)gui_i18n_set_locale("en");
 	test_model();
+	test_pages();
 	test_window();
 	if(failures){
 		printf("log-viewer selftest: %u failure(s)\n",failures);

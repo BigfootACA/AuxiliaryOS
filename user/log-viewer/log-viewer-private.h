@@ -12,6 +12,10 @@
 #define LOG_VIEWER_DEFAULT_PATH "/system/log"
 /* The newest lines kept; older ones are dropped as a log grows past it. */
 #define LOG_VIEWER_LINES_MAX 4000U
+#define LOG_VIEWER_PER_PAGE_MIN 64U
+#define LOG_VIEWER_PER_PAGE_DEFAULT 128U
+#define LOG_VIEWER_PER_PAGE_MAX 1000000U
+#define LOG_VIEWER_PER_PAGE_SETTING "/gui/logviewer/per_page"
 
 typedef enum log_viewer_level log_viewer_level;
 typedef enum log_viewer_filter log_viewer_filter;
@@ -64,10 +68,20 @@ struct log_viewer_ui{
 	lv_obj_t*table;
 	lv_obj_t*status;
 	lv_obj_t*chips[LOG_VIEWER_FILTER_COUNT];
+	lv_obj_t*pager;
+	lv_obj_t*page_label;
+	lv_obj_t*slider;
+	lv_obj_t*control_dialog;
+	lv_obj_t*control_field;
 	/* The model line each table row shows. */
 	size_t*rows;
 	size_t row_count;
 	size_t row_capacity;
+	size_t per_page;
+	size_t page;
+	size_t page_count;
+	size_t matching;
+	bool pager_updating;
 	char summary[64];
 };
 
@@ -84,8 +98,19 @@ extern void log_viewer_ui_destroy(log_viewer_ui*ui);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void log_viewer_ui_build(lv_obj_t*screen,void*opaque);
 extern int log_viewer_ui_event(const struct window_event*event,void*opaque);
+/* Pages a set of matching lines; page is one-based and empty input has no pages. */
+extern size_t log_viewer_page_count(size_t lines,size_t per_page);
+extern size_t log_viewer_page_clamp(size_t page,size_t pages);
+/* The matching line where page starts and how many it holds. */
+extern size_t log_viewer_page_first(
+	size_t page,size_t per_page,size_t lines,size_t*count
+);
 /* Reads the log again and shows what the filter keeps: 0, or -1 and errno. */
 extern int log_viewer_ui_reload(log_viewer_ui*ui);
 extern void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter);
+extern size_t log_viewer_ui_set_per_page(log_viewer_ui*ui,size_t per_page);
+extern int log_viewer_ui_set_page(log_viewer_ui*ui,size_t page);
+extern void log_viewer_settings_load(size_t*per_page);
+extern int log_viewer_settings_save(size_t per_page);
 
 #endif
