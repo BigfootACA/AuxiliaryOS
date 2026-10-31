@@ -29,3 +29,4 @@ target-libs-optimized-routines-string-aarch64 += $(O)/libs/optimized-routines/st
 $(O)/libs/optimized-routines/string/aarch64/builtin.a: $(target-libs-optimized-routines-string-aarch64)
 target-libs-optimized-routines-string += $(O)/libs/optimized-routines/string/aarch64/builtin.a
 target-flags-libs-optimized-routines-string += -march=armv8-a+sve
+$(O)/libs/optimized-routines/string/aarch64/%-sve.S.o: default-ccflags += -march=armv8-a+sve
