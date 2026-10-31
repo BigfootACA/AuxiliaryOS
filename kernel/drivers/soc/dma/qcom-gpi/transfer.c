@@ -331,6 +331,11 @@ dma_status gpi_tx_status(dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state){
 	if(!channel||!cookie)return DMA_TX_UNKNOWN;
 	if(state)state->error=0;
 	flags=spinlock_lock_irqsave(&channel->lock);
+	if(channel->result_cookie==cookie){
+		status=DMA_TX_ERROR;
+		if(state)state->error=channel->result;
+		goto out;
+	}
 	for(desc=channel->pending_head;desc;desc=desc->next)
 		if(desc->tx.cookie==cookie)break;
 	if(!desc)for(desc=channel->active_head;desc;desc=desc->next)
@@ -345,6 +350,7 @@ dma_status gpi_tx_status(dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state){
 	}
 	else if(channel->completed_cookie&&cookie<=channel->completed_cookie)
 		status=DMA_TX_COMPLETE;
+	out:
 	spinlock_unlock_irqrestore(&channel->lock,flags);
 	return status;
 }

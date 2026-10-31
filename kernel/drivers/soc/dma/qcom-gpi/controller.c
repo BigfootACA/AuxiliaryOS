@@ -249,12 +249,16 @@ void gpi_event_work(work_struct*work){
 		gpi_probe_step(&instance->channels[0],"event IEOB enable returned",0);
 	}
 	gpi_irq_unlock(instance,flags);
-	bool recover=instance->recovery_needed&&!instance->command_waiting;
-	instance->recovery_needed=false;
+	bool recover=instance->recovery_needed;
+	if(recover&&!instance->command_waiting)instance->recovery_needed=false;
 	mutex_unlock(&instance->event_lock);
 	gpi_probe_step(&instance->channels[0],"event worker returned",0);
 	for(unsigned i=0;recover&&i<GPI_CHANNELS_PER_INSTANCE;i++){
 		gpi_channel*channel=&instance->channels[i];
+		if(instance->command_waiting){
+			instance->recovery_needed=true;
+			break;
+		}
 		if(channel->failed&&channel->resources){
 			(void)gpi_reset(channel->chan,true);
 			break;
@@ -279,13 +283,14 @@ uint32_t gpi_process_global_error(gpi_instance *instance, uint32_t *log)
 	return status;
 }
 
-void gpi_process_general_error(gpi_instance *instance)
+uint32_t gpi_process_general_error(gpi_instance *instance)
 {
 	gpi_device *gpi = instance->gpi;
 	uint32_t status = gpi_read(gpi, GPI_GENERAL_IRQ_STATUS(instance->id));
 
 	/* General status is informational; acknowledge it without stopping DMA. */
 	gpi_write(gpi, GPI_GENERAL_IRQ_CLEAR(instance->id), status);
+	return status;
 }
 
 static bool gpi_handle_irq(gpi_instance*instance,bool polling){

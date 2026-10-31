@@ -185,7 +185,7 @@ typedef struct gpi_instance gpi_instance;
 typedef struct gpi_device gpi_device;
 extern int gpi_probe_snapshot(gpi_instance*instance,const char*phase);
 extern uint32_t gpi_process_global_error(gpi_instance *instance, uint32_t *log);
-extern void gpi_process_general_error(gpi_instance *instance);
+extern uint32_t gpi_process_general_error(gpi_instance *instance);
 
 struct gpi_desc{
 	dma_async_tx_descriptor tx;

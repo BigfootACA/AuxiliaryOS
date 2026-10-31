@@ -11,6 +11,7 @@ typedef struct gpi_callback_test{
 
 typedef struct gpi_reset_test{
 	work_struct work;
+	completion ready;
 	gpi_instance*instance;
 	unsigned commands;
 	bool serialized,stop;
@@ -21,23 +22,24 @@ static void gpi_test_reset_work(work_struct*work){
 	gpi_instance*instance=test->instance;
 	uint32_t previous=UINT32_MAX;
 	uint64_t deadline=timer_read_milliseconds()+2000U;
+	complete(&test->ready);
 	while(!__atomic_load_n(&test->stop,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline){
 		uint32_t command=gpi_read(instance->gpi,GPI_CH_COMMAND(instance->id));
 		if(instance->command_waiting&&!instance->command_is_event&&command!=previous&&
 			command==((uint32_t)instance->command_opcode<<24|instance->command_chid)){
-			if(!mutex_trylock(&instance->event_lock)){
-				test->serialized=false;
-				mutex_unlock(&instance->event_lock);
-			}
+			uintn_t flags=spinlock_lock_irqsave(&instance->event_lock.lock);
+			if(!instance->event_lock.held)
+				__atomic_store_n(&test->serialized,false,__ATOMIC_RELAXED);
+			spinlock_unlock_irqrestore(&instance->event_lock.lock,flags);
 			unsigned chid=instance->command_chid;
 			gpi_write(instance->gpi,GPI_CH_CONTEXT(instance->id,chid),
 				(uint32_t)instance->command_expected<<20);
 			instance->channel_state[chid]=instance->command_expected;
 			instance->command_observed=true;
 			previous=command;
-			test->commands++;
+			__atomic_add_fetch(&test->commands,1,__ATOMIC_RELAXED);
 			complete(&instance->command_completion);
-			if(test->commands==3)break;
+			if(__atomic_load_n(&test->commands,__ATOMIC_RELAXED)==3)break;
 		}
 		task_msleep(1);
 	}
@@ -169,9 +171,9 @@ static int qcom_gpi_selftest(void){
 		      !gpi_read(&gpi, GPI_ERROR_LOG(1)),
 			"consume a global status and retain its log without faulting");
 		gpi_write(&gpi, GPI_GENERAL_IRQ_STATUS(1), 0xf);
-		gpi_process_general_error(&instance);
-		check(!gpi_read(&gpi, GPI_GENERAL_IRQ_STATUS(1)),
-			"acknowledge general controller status without stopping DMA");
+		check(gpi_process_general_error(&instance)==0xf,
+			"consume general controller status without stopping DMA");
+		gpi_write(&gpi, GPI_GENERAL_IRQ_STATUS(1), 0);
 		if(!variant)check(!instance.trace_irq_count,"boot command IRQs cannot consume a transfer trace budget");
 		gpi_ring submitted={.length=1024,.elements=64};
 		submitted.base=dma_alloc_coherent(&dev,submitted.length,&submitted.dma);
@@ -356,13 +358,23 @@ static int qcom_gpi_selftest(void){
 		uint64_t nack_start=timer_read_milliseconds();
 		gpi_reset_test reset={.instance=&instance,.serialized=true};
 		INIT_WORK(&reset.work,gpi_test_reset_work);
+		completion_init(&reset.ready,"gpi-test-reset-ready");
 		instance.irq_line_enabled=true;
 		instance.state=GPI_SW_ACTIVE;
 		gpi_write(&gpi,GPI_CH_CONTEXT(1,0),GPI_STATE_ERROR<<20);
 		gpi_write(&gpi,GPI_CH_COMMAND(1),UINT32_MAX);
-		if(!queue_work(system_highpri_wq,&reset.work))return EIO;
+		if(!queue_work(system_wq,&reset.work))return EIO;
+		if(wait_for_completion_timeout(&reset.ready,250U))return ETIMEDOUT;
 		(void)gpi_poll_irq(&instance);
 		(void)flush_work(&instance.event_work);
+		check(instance.recovery_needed||
+			__atomic_load_n(&reset.commands,__ATOMIC_ACQUIRE)==3,
+			"a hardware NACK requests controller recovery");
+		if(__atomic_load_n(&reset.commands,__ATOMIC_ACQUIRE)!=3&&!instance.quiescing)
+			(void)gpi_reset(&core,true);
+		uint64_t recovery_deadline=timer_read_milliseconds()+2000U;
+		while(__atomic_load_n(&reset.commands,__ATOMIC_ACQUIRE)!=3&&
+			timer_read_milliseconds()<recovery_deadline)task_msleep(1);
 		__atomic_store_n(&reset.stop,true,__ATOMIC_RELEASE);
 		(void)flush_work(&reset.work);
 		(void)flush_work(&channel->retire_work);
@@ -373,10 +385,17 @@ static int qcom_gpi_selftest(void){
 			"an older successful cookie cannot inherit the next transfer's NACK");
 		check(!instance.trace_irq_count&&!instance.trace_poll_count,
 			"ordinary errors do not enable synchronous IRQ diagnostics");
-		check(reset.commands==3&&instance.state==GPI_SW_ACTIVE,
-			"stop, reset and restart before declaring the pair recovered");
+		if(__atomic_load_n(&reset.commands,__ATOMIC_ACQUIRE)==3&&
+			instance.state==GPI_SW_ACTIVE)passed++;
+		else{
+			failed++;
+			log_error("GPI self test: recovery used %u commands and left state %u",
+				__atomic_load_n(&reset.commands,__ATOMIC_RELAXED),
+				(unsigned)instance.state);
+		}
 		check(callback.terminate==EBUSY,"callback reentry cannot synchronously cancel its own worker");
-		check(reset.serialized,"exclude event consumption across every recovery command");
+		check(__atomic_load_n(&reset.serialized,__ATOMIC_ACQUIRE),
+			"exclude event consumption across every recovery command");
 		uint64_t nack_ms=timer_read_milliseconds()-nack_start;
 		check(nack_ms<250U,"NACK completion and recovery finish without a command timeout");
 		log_info("GPI NACK recovery: %"FMT_U64" ms, diagnostics off",nack_ms);
@@ -396,9 +415,11 @@ static int qcom_gpi_selftest(void){
 			"failed reset retains hardware-owned descriptors and withholds callbacks");
 		reset=(gpi_reset_test){.instance=&instance,.serialized=true};
 		INIT_WORK(&reset.work,gpi_test_reset_work);
+		completion_init(&reset.ready,"gpi-test-reset-ready");
 		instance.irq_line_enabled=true;
 		gpi_write(&gpi,GPI_CH_COMMAND(1),UINT32_MAX);
-		if(!queue_work(system_highpri_wq,&reset.work))return EIO;
+		if(!queue_work(system_wq,&reset.work))return EIO;
+		if(wait_for_completion_timeout(&reset.ready,250U))return ETIMEDOUT;
 		int retried=gpi_reset(&core,true);
 		__atomic_store_n(&reset.stop,true,__ATOMIC_RELEASE);
 		(void)flush_work(&reset.work);

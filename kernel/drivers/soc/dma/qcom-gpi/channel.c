@@ -262,6 +262,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	if(!r&&!ignore_state&&opcode!=GPI_CH_CMD_DEALLOCATE&&instance->channel_state[channel->chid]!=expected)r=EIO;
 	mem_barrier();
 	instance->command_waiting=false;
+	if(instance->recovery_needed)(void)queue_work(system_highpri_wq,&instance->event_work);
 	gpi_probe_step(channel,"command returned",r);
 	return r;
 }
