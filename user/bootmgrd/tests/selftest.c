@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../bootmgrd.h"
+#include<efi/efi_types.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
@@ -76,9 +77,9 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	return writer->error?-1:0;
 }
 
-static int fake_set_variable(int bus,const ipcbus_message*message){
+static int fake_set_variable(int bus,const ipcbus_message*message,ipcbus_writer*writer){
 	const char*name=ipcbus_view_string(ipcbus_view_get(message->value,"Name"),NULL);
-	(void)bus;
+	(void)bus;(void)writer;
 	if(!name)return -EINVAL;
 	snprintf(set_variable,sizeof(set_variable),"%s",name);
 	return 0;
@@ -174,7 +175,7 @@ typedef struct efi_write{
 	const void*data;
 	size_t data_len;
 	int64_t attributes;
-	bool has_attributes,data_null,data_string,extra;
+	bool has_attributes,data_null,data_string,no_data,extra,duplicate;
 }efi_write;
 
 static call_reply set_efi(const efi_write*write){
@@ -201,9 +202,13 @@ static call_reply set_efi(const efi_write*write){
 	}else if(write->data_null){
 		ipcbus_write_key(&writer,"Data");
 		ipcbus_write_null(&writer);
-	}else{
+	}else if(!write->no_data){
 		ipcbus_write_key(&writer,"Data");
 		ipcbus_write_blob(&writer,write->data,write->data_len);
+	}
+	if(write->duplicate){
+		ipcbus_write_key(&writer,"Name");
+		ipcbus_write_string(&writer,write->name);
 	}
 	if(write->extra){
 		ipcbus_write_key(&writer,"Extra");
@@ -224,6 +229,9 @@ static void rejected(const efi_write*write,int status,const char*what){
 	call_reply reply;
 	set_variable[0]=0;
 	reply=set_efi(write);
+	if(!reply.done||reply.status!=status||set_variable[0])
+		printf("  %s: done %d, status %d, forwarded %s\n",what,reply.done,
+			reply.status,set_variable[0]?set_variable:"nothing");
 	check(reply.done&&reply.status==status&&!set_variable[0],what);
 }
 
@@ -278,7 +286,12 @@ static void test_boot(void){
 }
 
 static void test_efi_api(void){
+	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
+	static char long_name[257]={"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
 	efi_write write={
 		.name="Boot0000",.guid=global_guid,.guid_len=sizeof(global_guid),
 		.data="value",.data_len=5,.attributes=7,.has_attributes=true,
@@ -294,12 +307,20 @@ static void test_efi_api(void){
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
+	write.name=NULL;
+	rejected(&write,-EINVAL,"a missing variable name is refused");
+	write.name="";
+	rejected(&write,-EINVAL,"an empty variable name is refused");
+	write.name=long_name;
+	rejected(&write,-EINVAL,"an oversized variable name is refused");
 	write.name="Boot0001";
 	write.guid_len=15;
 	rejected(&write,-EINVAL,"a malformed GUID is refused");
 	write.guid_len=sizeof(global_guid);
 	write.guid=NULL;
 	rejected(&write,-EINVAL,"a missing GUID is refused");
+	write.guid=other_guid;
+	rejected(&write,-EACCES,"a GUID outside the boot namespace is refused");
 	write.guid=global_guid;
 	write.attributes=0x80;
 	rejected(&write,-EINVAL,"unknown attribute bits are refused");
@@ -309,6 +330,11 @@ static void test_efi_api(void){
 	write.has_attributes=false;
 	rejected(&write,-EINVAL,"missing attributes are refused");
 	write.has_attributes=true;
+	write.attributes=EFI_VARIABLE_RUNTIME_ACCESS;
+	rejected(&write,-EINVAL,"runtime access without boot service access is refused");
+	write.attributes=EFI_VARIABLE_NON_VOLATILE;
+	rejected(&write,-EINVAL,"a non-delete write without boot service access is refused");
+	write.attributes=7;
 	write.data_string=true;
 	rejected(&write,-EINVAL,"a non-blob value is refused");
 	write.data_string=false;
@@ -317,6 +343,12 @@ static void test_efi_api(void){
 	rejected(&write,-EINVAL,"oversized variable data is refused");
 	write.data="value";
 	write.data_len=5;
+	write.no_data=true;
+	rejected(&write,-EINVAL,"a missing data value is refused");
+	write.no_data=false;
+	write.duplicate=true;
+	rejected(&write,-EEXIST,"a duplicate request key is refused");
+	write.duplicate=false;
 	write.extra=true;
 	rejected(&write,-EINVAL,"an unknown request key is refused");
 	write.extra=false;

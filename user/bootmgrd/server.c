@@ -43,6 +43,8 @@ static int32_t bootmgrd_reply_error(ipcbus_call*call,int error){
 		case ENOENT:name=BOOTMGRD_ERROR "NotFound";break;
 		case EINVAL:name=BOOTMGRD_ERROR "InvalidArguments";break;
 		case EBUSY:name=BOOTMGRD_ERROR "Busy";break;
+		case EACCES:
+		case EPERM:name=BOOTMGRD_ERROR "AccessDenied";break;
 		default:name=BOOTMGRD_ERROR "Failed";break;
 	}
 	(void)ipcbus_reply_error(call,-error,name,strerror(error));
@@ -201,10 +203,14 @@ static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_m
 
 static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
+	ipcbus_writer writer;
 	int r;
 	(void)bus;
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
-	r=state->ops->efi_set_variable(state->bus,message);
+	if((r=bootmgrd_efi_check_variable(message,&writer))<0)
+		return bootmgrd_reply_error(call,-r);
+	r=state->ops->efi_set_variable(state->bus,message,&writer);
+	ipcbus_writer_fini(&writer);
 	if(r<0)return bootmgrd_reply_error(call,-r);
 	return 0;
 }
