@@ -101,6 +101,47 @@ bool regulator_voltage_allowed(regulator_dev*rdev,int uv){
 	return true;
 }
 
+int regulator_rdev_voltage(regulator_dev*rdev){
+	const regulator_ops*ops;
+	int selector,r;
+	if(unlikely(!rdev))return EINVAL;
+	mutex_lock_uninterruptible(&rdev->lock);
+	ops=rdev->desc->ops;
+	if(ops&&ops->get_voltage_sel){
+		selector=ops->get_voltage_sel(rdev);
+		r=selector<0?selector:regulator_voltage_at(rdev,(unsigned)selector);
+	}else if(rdev->desc->n_voltages==1)
+		r=regulator_voltage_at(rdev,0);
+	else r=ENOTSUP;
+	mutex_unlock(&rdev->lock);
+	return r;
+}
+
+int regulator_rdev_enabled(regulator_dev*rdev){
+	const regulator_ops*ops;
+	int r;
+	if(unlikely(!rdev))return EINVAL;
+	mutex_lock_uninterruptible(&rdev->lock);
+	ops=rdev->desc->ops;
+	if(ops&&ops->is_enabled)r=ops->is_enabled(rdev);
+	else r=rdev->use_count?1:0;
+	mutex_unlock(&rdev->lock);
+	return r;
+}
+
+int regulator_rdev_mode(regulator_dev*rdev){
+	const regulator_ops*ops;
+	unsigned mode;
+	if(unlikely(!rdev))return EINVAL;
+	mutex_lock_uninterruptible(&rdev->lock);
+	ops=rdev->desc->ops;
+	mode=ops&&ops->get_mode?ops->get_mode(rdev):REGULATOR_MODE_INVALID;
+	mutex_unlock(&rdev->lock);
+	if(!mode)return ENOTSUP;
+	if(mode>INT_MAX)return ERANGE;
+	return (int)mode;
+}
+
 static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	const regulator_ops*ops;
 	unsigned i;
@@ -325,6 +366,7 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 			if(r==EPROBE_DEFER){
 				rdev->use_count=1;
 				__atomic_store_n(&rdev->enable_deferred,true,__ATOMIC_RELEASE);
+				regulator_ipcbus_register(rdev);
 				errno=0;
 				return rdev;
 			}
@@ -333,6 +375,7 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 		}
 	}
 	retry_deferred_enables();
+	regulator_ipcbus_register(rdev);
 	errno=0;
 	return rdev;
 }
@@ -395,6 +438,7 @@ int regulator_bulk_unregister(regulator_dev*const*rdevs,size_t count){
 			return r;
 		}
 	}
+	for(i=0;i<count;i++)regulator_ipcbus_unregister(rdevs[i]);
 	spinlock_lock(&regulator_lock);
 	for(i=0;i<count;i++)list_obj_del_data(&regulators,rdevs[i],NULL);
 	spinlock_unlock(&regulator_lock);
@@ -528,16 +572,21 @@ void regulator_put(regulator *reg) { (void)regulator_put_checked(reg); }
 
 int regulator_enable(regulator*reg){
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];
+	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
 	memzero(stack,sizeof(stack));
-	return enable_rdev(reg->rdev,stack,0);
+	if(!(r=enable_rdev(reg->rdev,stack,0)))regulator_ipcbus_changed(reg->rdev);
+	return r;
 }
 
 int regulator_disable(regulator*reg){
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];
+	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
 	memzero(stack,sizeof(stack));
-	return regulator_disable_rdev_internal(reg->rdev,stack,0);
+	if(!(r=regulator_disable_rdev_internal(reg->rdev,stack,0)))
+		regulator_ipcbus_changed(reg->rdev);
+	return r;
 }
 
 int regulator_is_enabled(regulator*reg){

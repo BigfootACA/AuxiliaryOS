@@ -37,6 +37,8 @@ struct regulator_dev{
 	regulator*consumers;
 	mutex lock;
 	unsigned id;
+	/* Published ipcbus object, owned by the regulator core. */
+	void*ipcbus;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	unsigned use_count;
@@ -62,9 +64,15 @@ struct regulator{
 
 extern int regulator_voltage_at(regulator_dev*rdev,unsigned selector);
 extern bool regulator_voltage_allowed(regulator_dev*rdev,int uv);
+extern int regulator_rdev_voltage(regulator_dev*rdev);
+extern int regulator_rdev_enabled(regulator_dev*rdev);
+extern int regulator_rdev_mode(regulator_dev*rdev);
 extern int regulator_sysfs_add(regulator_dev*rdev);
 extern int regulator_sysfs_withdraw(regulator_dev*rdev);
 extern int regulator_sysfs_restore(regulator_dev*rdev);
 extern void regulator_sysfs_discard(regulator_dev*rdev);
+extern void regulator_ipcbus_register(regulator_dev*rdev);
+extern void regulator_ipcbus_unregister(regulator_dev*rdev);
+extern void regulator_ipcbus_changed(regulator_dev*rdev);
 
 #endif

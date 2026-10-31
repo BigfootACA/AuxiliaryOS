@@ -1,0 +1,333 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "ipcbus-regulator-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/power/regulator.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/power/regulator/core/regulator-private.h"
+
+static unsigned passed,failed;
+static uint8_t property_value[8192];
+
+static bool check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+	return good;
+}
+
+static int get(const char*path,const char*name,ipcbus_view*out){
+	size_t length;
+	int r=ipcbus_kproperty_get(path,name,property_value,
+		sizeof(property_value),&length,NULL);
+	if(r)return r;
+	*out=ipcbus_view_root(property_value,length,NULL);
+	return 0;
+}
+
+static bool get_bool(ipcbus_view view,const char*name,bool*out){
+	return ipcbus_view_bool(ipcbus_view_get(view,name),out);
+}
+
+static int read_text(const char*path,char*text,size_t size,size_t*done){
+	file*file=NULL;
+	int r=file_open(NULL,&file,path,FILE_READ);
+	if(r)return r;
+	r=file_read(file,text,size-1,done);
+	file_unref(file);
+	if(!r)text[*done]=0;
+	return r;
+}
+
+struct mock_rail{
+	bool enabled;
+	unsigned selector,sets,enables,disables,mode;
+};
+
+static int mock_enable(regulator_dev*rdev){
+	struct mock_rail*rail=regulator_get_drvdata(rdev);
+	rail->enabled=true,rail->enables++;
+	return 0;
+}
+
+static int mock_disable(regulator_dev*rdev){
+	struct mock_rail*rail=regulator_get_drvdata(rdev);
+	rail->enabled=false,rail->disables++;
+	return 0;
+}
+
+static int mock_enabled(regulator_dev*rdev){
+	return ((struct mock_rail*)regulator_get_drvdata(rdev))->enabled?1:0;
+}
+
+static int mock_get_selector(regulator_dev*rdev){
+	return (int)((struct mock_rail*)regulator_get_drvdata(rdev))->selector;
+}
+
+static int mock_set_selector(regulator_dev*rdev,unsigned selector){
+	struct mock_rail*rail=regulator_get_drvdata(rdev);
+	rail->selector=selector,rail->sets++;
+	return 0;
+}
+
+static unsigned mock_get_mode(regulator_dev*rdev){
+	return ((struct mock_rail*)regulator_get_drvdata(rdev))->mode;
+}
+
+static const regulator_ops mock_ops={
+	.enable=mock_enable,
+	.disable=mock_disable,
+	.is_enabled=mock_enabled,
+	.get_voltage_sel=mock_get_selector,
+	.set_voltage_sel=mock_set_selector,
+	.get_mode=mock_get_mode,
+};
+
+static int recv_changed(ipcbus_kconn*conn,int64_t*users,bool*enabled){
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	int r;
+	for(unsigned attempt=0;attempt<8;attempt++){
+		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		if(r)return r;
+		if(!got)return ETIMEDOUT;
+		if(ent.type!=IPCBUS_MSG_EVENT){
+			if(ent.off!=IPCBUS_OFF_NONE){
+				uint32_t handle=ent.handle;
+				(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+			}
+			continue;
+		}
+		ipcbus_view view=ipcbus_kconn_value(conn,&ent);
+		r=ipcbus_view_int(ipcbus_view_get(view,"users"),users)?0:EBADMSG;
+		if(!r){
+			ipcbus_view value=ipcbus_view_get(view,"enabled");
+			r=value.at&&ipcbus_view_type(value)==IPCBUS_TYPE_BOOL?0:EBADMSG;
+			if(!r&&!ipcbus_view_bool(value,enabled))r=EBADMSG;
+		}
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+		}
+		return r;
+	}
+	return EAGAIN;
+}
+
+static int state_users(const char*path,int64_t*users){
+	ipcbus_view value;
+	int r;
+	if((r=get(path,"State",&value)))return r;
+	return ipcbus_view_int(ipcbus_view_get(value,"users"),users)?0:EBADMSG;
+}
+
+static int regulator_selftest(void){
+	struct mock_rail rail={.selector=1,.mode=REGULATOR_MODE_NORMAL};
+	struct mock_rail protected={.selector=1,.mode=REGULATOR_MODE_NORMAL};
+	regulation_constraints constraints={.min_uV=900000,.max_uV=1200000};
+	regulator_desc desc={
+		.name="ipcbus-regulator-test",
+		.ops=&mock_ops,
+		.n_voltages=4,
+		.min_uV=900000,
+		.uV_step=100000,
+	};
+	regulator_desc always_desc={
+		.name="ipcbus-regulator-always-test",
+		.ops=&mock_ops,
+		.n_voltages=4,
+		.min_uV=900000,
+		.uV_step=100000,
+	};
+	device dev={0},always_dev={0};
+	regulator_config config={.dev=&dev,.driver_data=&rail,
+		.constraints=constraints};
+	regulator_config always_config={.dev=&always_dev,
+		.driver_data=&protected};
+	regulator_dev*tested=NULL,*always=NULL;
+	regulator*first=NULL,*second=NULL,*third=NULL,*unused=NULL;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*subscription=NULL;
+	ipcbus_view value;
+	char base[160],path[192],always_path[192],text[64],expected[64];
+	size_t done=0;
+	unsigned tested_id=0,always_id=0;
+	int64_t users,number;
+	bool enabled,flag;
+	passed=failed=0;
+	strlcpy(dev.id,"ipcbus-regulator-test",sizeof(dev.id));
+	strlcpy(always_dev.id,"ipcbus-regulator-always",sizeof(always_dev.id));
+	always_config.constraints=constraints;
+	always_config.constraints.always_on=true;
+	if(!check((tested=regulator_register(&desc,&config))!=NULL,
+	   "register a synthetic regulator"))goto out;
+	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",dev.id)||
+	   snprintf(path,sizeof(path),"%s/regulator0",base)>=(int)sizeof(path)){
+		check(false,"format the regulator object path");
+		goto out;
+	}
+	if(!check(!get(path,"Info",&value),"read regulator Info"))goto out;
+	check(ipcbus_view_type(value)==IPCBUS_TYPE_MAP,"Info is a map");
+	number=0;
+	check(ipcbus_view_int(ipcbus_view_get(value,"min_uv"),&number)&&
+		number==900000,"Info reports the minimum voltage");
+	check(ipcbus_view_int(ipcbus_view_get(value,"max_uv"),&number)&&
+		number==1200000,"Info reports the maximum voltage");
+	check(get_bool(value,"always_on",&flag)&&!flag,
+		"Info reports a non-always-on rail");
+	check(get_bool(value,"can_set_voltage",&flag)&&flag,
+		"Info reports voltage control");
+	if(!check(!get(path,"Constraints",&value),"read regulator Constraints"))
+		goto out;
+	check(ipcbus_view_int(ipcbus_view_get(value,"min_uv"),&number)&&
+		number==900000,"Constraints reports the minimum");
+	check(ipcbus_view_int(ipcbus_view_get(value,"max_uv"),&number)&&
+		number==1200000,"Constraints reports the maximum");
+	if(!check(!get(path,"State",&value),"read regulator State"))goto out;
+	check(get_bool(value,"enabled",&flag)&&!flag,"State starts disabled");
+	check(ipcbus_view_int(ipcbus_view_get(value,"users"),&number)&&!number,
+		"State starts with no users");
+	check(ipcbus_view_int(ipcbus_view_get(value,"voltage_uv"),&number)&&
+		number==1000000,"State reports the current voltage");
+	check(ipcbus_view_type(ipcbus_view_get(value,"mode"))==
+		IPCBUS_TYPE_STRING,"State reports a mode string");
+	if(!check(!get(path,"Consumers",&value),"read regulator Consumers"))
+		goto out;
+	check(ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&!number,
+		"Consumers starts empty");
+	first=regulator_get(NULL,desc.name);
+	second=regulator_get(NULL,desc.name);
+	if(!check(first&&second,"open two consumer votes"))goto out;
+	check(!regulator_enable(first),"enable the first consumer vote");
+	check(!regulator_enable(second),"enable the second consumer vote");
+	check(!regulator_set_voltage(first,1100000,1200000),
+		"first consumer requests a voltage");
+	check(!regulator_set_voltage(second,1000000,1200000),
+		"second consumer requests a compatible voltage");
+	check(rail.selector==2,"the aggregated voltage picks 1.1 V");
+	if(!check(!state_users(path,&users),"read State after the votes"))goto out;
+	check(users==2,"State counts both consumer votes");
+	if(!check(!get(path,"State",&value),"read voltage State"))goto out;
+	check(get_bool(value,"enabled",&flag)&&flag,
+		"State reports the enabled aggregation");
+	check(ipcbus_view_int(ipcbus_view_get(value,"voltage_uv"),&number)&&
+		number==1100000,"State reports the aggregated voltage");
+	if(!check(!get(path,"Consumers",&value),"read the consumer snapshot"))
+		goto out;
+	check(ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&number==2,
+		"Consumers counts both votes");
+	tested_id=tested->id;
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+		tested_id);
+	if(!check(!read_text(expected,text,sizeof(text),&done),
+	   "read the sysfs state parity view"))goto out;
+	check(!strcmp(text,"enabled\n"),"sysfs state matches the bus state");
+	snprintf(expected,sizeof(expected),
+		"/sys/class/regulator/regulator%u/microvolts",tested_id);
+	if(!check(!read_text(expected,text,sizeof(text),&done),
+	   "read the sysfs microvolts parity view"))goto out;
+	check(strtol(text,NULL,10)==1100000,
+		"sysfs microvolts matches the bus voltage");
+	snprintf(expected,sizeof(expected),
+		"/sys/class/regulator/regulator%u/num_users",tested_id);
+	if(!check(!read_text(expected,text,sizeof(text),&done),
+	   "read the sysfs num_users parity view"))goto out;
+	check(strtol(text,NULL,10)==2,"sysfs users match the bus users");
+	conn=ipcbus_kconn_create(0,&conn)?NULL:conn;
+	if(!check(conn,"create a bus connection"))goto out;
+	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
+		"subscribe to regulator changes");
+	check(!regulator_disable(first),"drop the first consumer vote");
+	check(!recv_changed(conn,&users,&enabled)&&users==1&&enabled,
+		"Changed publishes the surviving vote");
+	if(!check(!state_users(path,&users),"read State after one vote"))goto out;
+	check(users==1,"one consumer vote remains");
+	check(!regulator_disable(second),"drop the second consumer vote");
+	if(!check(!state_users(path,&users),"read State after all votes"))goto out;
+	check(!users,"all consumer votes are released");
+	if(!check(!get(path,"State",&value),"read disabled State"))goto out;
+	check(get_bool(value,"enabled",&flag)&&!flag,
+		"the rail is disabled without votes");
+	regulator_put(first),first=NULL;
+	regulator_put(second),second=NULL;
+	check(!regulator_unregister(tested),"unregister the synthetic regulator");
+	tested=NULL;
+	check(get(path,"Info",&value)==ENOENT,
+		"unregistering withdraws the regulator object");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+		tested_id);
+	check(read_text(expected,text,sizeof(text),&done)!=0,
+		"the sysfs regulator view is gone");
+	if(!check((always=regulator_register(&always_desc,&always_config))!=NULL,
+	   "register a protected always-on rail"))goto out;
+	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",
+	   always_dev.id)||snprintf(always_path,sizeof(always_path),
+	   "%s/regulator0",base)>=(int)sizeof(always_path)){
+		check(false,"format the always-on object path");
+		goto out;
+	}
+	if(!check(!get(always_path,"Info",&value),"read always-on Info"))goto out;
+	check(get_bool(value,"always_on",&flag)&&flag,
+		"Info marks the protected rail always-on");
+	if(!check(!get(always_path,"State",&value),"read always-on State"))
+		goto out;
+	check(get_bool(value,"enabled",&flag)&&flag,
+		"the protected rail is enabled at registration");
+	check(ipcbus_view_int(ipcbus_view_get(value,"users"),&number)&&number==1,
+		"the protected rail carries its boot reference");
+	third=regulator_get(NULL,always_desc.name);
+	if(!check(third,"open the protected rail consumer"))goto out;
+	check(!regulator_enable(third),"add a protected rail consumer vote");
+	if(!check(!state_users(always_path,&users),"read protected users"))goto out;
+	check(users==2,"the protected rail aggregates both votes");
+	check(!regulator_disable(third),"release the protected rail consumer vote");
+	regulator_put(third),third=NULL;
+	unused=regulator_get(NULL,always_desc.name);
+	if(!check(unused,"open an unvoted protected rail handle"))goto out;
+	check(regulator_disable(unused)==EPERM,
+		"an unvoted handle cannot undo the always-on reference");
+	regulator_put(unused),unused=NULL;
+	check(regulator_unregister(always)==EBUSY,
+		"a protected rail with a boot reference cannot unregister");
+	always_id=always->id;
+	mutex_lock_uninterruptible(&always->lock);
+	always->use_count=0;
+	mutex_unlock(&always->lock);
+	check(!regulator_unregister(always),"retire the protected test rail");
+	always=NULL;
+	check(get(always_path,"Info",&value)==ENOENT,
+		"the protected rail object is withdrawn");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+		always_id);
+	check(read_text(expected,text,sizeof(text),&done)!=0,
+		"the protected sysfs view is gone");
+out:
+	if(subscription)ipcbus_ksub_destroy(subscription);
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(unused)regulator_put(unused);
+	if(third)regulator_put(third);
+	if(second)regulator_put(second);
+	if(first)regulator_put(first);
+	if(tested)regulator_unregister(tested);
+	if(always){
+		mutex_lock_uninterruptible(&always->lock);
+		always->use_count=0;
+		mutex_unlock(&always->lock);
+		regulator_unregister(always);
+	}
+	log_info("IPCBUS regulator self test done: %u passed, %u failed",passed,
+		failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_regulator_state,"ipcbus-regulator",
+	"IPCBUS aggregated regulator state",
+	regulator_selftest,SELFTEST_DEFAULT);

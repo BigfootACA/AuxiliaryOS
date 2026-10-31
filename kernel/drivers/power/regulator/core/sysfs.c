@@ -20,21 +20,9 @@ typedef struct regulator_sysfs_file{
 
 static unsigned next_id;
 
-static int regulator_voltage_locked(regulator_dev*rdev){
-	const regulator_ops*ops=rdev->desc->ops;
-	int selector;
-	if(ops&&ops->get_voltage_sel){
-		if((selector=ops->get_voltage_sel(rdev))<0)return selector;
-		return regulator_voltage_at(rdev,(unsigned)selector);
-	}
-	if(rdev->desc->n_voltages==1)return regulator_voltage_at(rdev,0);
-	return ENOTSUP;
-}
-
 static int regulator_sysfs_render(
 	const regulator_sysfs_file*file,char**out,size_t*length
 ){
-	const regulator_ops*ops=file->rdev->desc->ops;
 	const char*state;
 	char*buffer;
 	uint32_t unsigned_value;
@@ -42,10 +30,7 @@ static int regulator_sysfs_render(
 	if(file->kind==REGULATOR_SYSFS_NAME||file->kind==REGULATOR_SYSFS_STATE){
 		if(file->kind==REGULATOR_SYSFS_NAME)state=file->rdev->name;
 		else{
-			mutex_lock_uninterruptible(&file->rdev->lock);
-			if(ops&&ops->is_enabled)r=ops->is_enabled(file->rdev);
-			else r=file->rdev->use_count?1:0;
-			mutex_unlock(&file->rdev->lock);
+			r=regulator_rdev_enabled(file->rdev);
 			if(r<0)return r;
 			state=r?"enabled":"disabled";
 		}
@@ -60,11 +45,13 @@ static int regulator_sysfs_render(
 		used=snprintf(buffer,32,"%u\n",unsigned_value);
 		goto done;
 	}
-	mutex_lock_uninterruptible(&file->rdev->lock);
 	if(file->kind==REGULATOR_SYSFS_MICROVOLTS)
-		value=regulator_voltage_locked(file->rdev);
-	else value=(int)file->rdev->use_count;
-	mutex_unlock(&file->rdev->lock);
+		value=regulator_rdev_voltage(file->rdev);
+	else{
+		mutex_lock_uninterruptible(&file->rdev->lock);
+		value=(int)file->rdev->use_count;
+		mutex_unlock(&file->rdev->lock);
+	}
 	if(value<0)return value;
 	if(!(buffer=malloc(32)))return ENOMEM;
 	used=snprintf(buffer,32,"%d\n",value);

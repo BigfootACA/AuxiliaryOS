@@ -68,6 +68,7 @@ static int regulator_set_voltage_range(
 	}
 out:
 	mutex_unlock(&reg->rdev->lock);
+	if(!r)regulator_ipcbus_changed(reg->rdev);
 	return r;
 }
 
