@@ -187,12 +187,36 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	rtc.anchored=anchored;
 	spinlock_unlock(&rtc_lock);
 	log_info("registered realtime clock %s",dev->id);
+	rtc_ipcbus_register(dev);
 	RET(0);
 }
 
 int rtc_register(device*dev,rtc_read_fn read){
 	rtc_ops ops={.read_time=read};
 	return rtc_register_ops(dev,&ops);
+}
+
+int rtc_info_get(rtc_info*info){
+	if(!info)RET(EINVAL);
+	memzero(info,sizeof(*info));
+	spinlock_lock(&rtc_lock);
+	if(rtc.ops.read_time){
+		info->present=true;
+		info->can_set_time=rtc.ops.set_time!=NULL;
+		info->can_read_alarm=rtc.ops.read_alarm!=NULL;
+		info->can_set_alarm=rtc.ops.set_alarm!=NULL;
+		info->can_toggle_alarm=rtc.ops.alarm_enable!=NULL;
+	}
+	spinlock_unlock(&rtc_lock);
+	return 0;
+}
+
+device*rtc_device_get(void){
+	device*dev;
+	spinlock_lock(&rtc_lock);
+	dev=rtc.dev;
+	spinlock_unlock(&rtc_lock);
+	return dev;
 }
 
 int rtc_unregister(device*dev){
@@ -213,6 +237,7 @@ int rtc_unregister(device*dev){
 		spinlock_unlock(&rtc_lock);
 		return r;
 	}
+	rtc_ipcbus_unregister(dev);
 	return 0;
 }
 
@@ -310,6 +335,7 @@ void rtc_alarm_notify(device*dev){
 	spinlock_lock(&rtc_lock);
 	if(rtc.dev==dev)rtc.alarm_events++;
 	spinlock_unlock(&rtc_lock);
+	rtc_ipcbus_alarm_notify(dev);
 }
 
 uint64_t rtc_alarm_events(void){

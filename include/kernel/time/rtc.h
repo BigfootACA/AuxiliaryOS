@@ -30,6 +30,17 @@ typedef struct rtc_ops{
 	int(*alarm_enable)(struct device*dev,bool enable);
 }rtc_ops;
 
+/* Capabilities of the registered RTC, for object publication. */
+typedef struct rtc_info{
+	bool present;
+	bool can_set_time;
+	bool can_read_alarm;
+	bool can_set_alarm;
+	bool can_toggle_alarm;
+}rtc_info;
+
+extern int rtc_info_get(rtc_info*info);
+extern struct device*rtc_device_get(void);
 extern int rtc_register(struct device*dev,rtc_read_fn read);
 extern int rtc_register_ops(struct device*dev,const rtc_ops*ops);
 extern int rtc_unregister(struct device*dev);
@@ -40,6 +51,9 @@ extern int rtc_set_alarm(const rtc_alarm*alarm);
 extern int rtc_alarm_enable(bool enable);
 extern void rtc_alarm_notify(struct device*dev);
 extern uint64_t rtc_alarm_events(void);
+extern void rtc_ipcbus_register(struct device*dev);
+extern void rtc_ipcbus_unregister(struct device*dev);
+extern void rtc_ipcbus_alarm_notify(struct device*dev);
 
 #ifdef __cplusplus
 }

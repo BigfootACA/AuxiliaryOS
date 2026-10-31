@@ -11,6 +11,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rmtfs-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-fuse-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-pci-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rtc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crng-selftest.c.o

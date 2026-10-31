@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "ipcbus-rtc-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<string.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/log.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/time/rtc.h>
+
+static unsigned passed,failed;
+static uint8_t property_value[8192];
+static uint8_t reply[2048];
+static uint8_t request_data[256];
+
+static bool check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+	return good;
+}
+
+static int get(const char*path,const char*name,ipcbus_view*out){
+	size_t length;
+	int r=ipcbus_kproperty_get(path,name,property_value,
+		sizeof(property_value),&length,NULL);
+	if(r)return r;
+	*out=ipcbus_view_root(property_value,length,NULL);
+	return 0;
+}
+
+static int finish(ipcbus_writer*w,const void**data,size_t*length){
+	int r=w->error;
+	if(!r)r=ipcbus_writer_finish(w,data,length);
+	if(!r&&*length<=sizeof(request_data)){
+		memcpy(request_data,*data,*length);
+		*data=request_data;
+	}
+	ipcbus_writer_fini(w);
+	return r;
+}
+
+static int call(ipcbus_kconn*conn,const char*path,const char*name,
+	const void*data,size_t length,size_t*out_len){
+	int32_t status=0;
+	int r=ipcbus_kconn_call(conn,path,name,data,length,reply,sizeof(reply),
+		out_len,&status,2000);
+	return r?:status<0?-status:0;
+}
+
+static int set_time(ipcbus_kconn*conn,const char*path,int64_t sec){
+	ipcbus_writer w;
+	const void*data;
+	size_t length=0,out=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"unix_sec");ipcbus_write_int(&w,sec);
+	ipcbus_write_map_end(&w);
+	if((r=finish(&w,&data,&length)))return r;
+	return call(conn,path,"SetTime",data,length,&out);
+}
+
+static int set_alarm(ipcbus_kconn*conn,const char*path,int64_t enabled,
+	int64_t sec,bool with_time){
+	ipcbus_writer w;
+	const void*data;
+	size_t length=0,out=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"enabled");ipcbus_write_int(&w,enabled);
+	if(with_time){ipcbus_write_key(&w,"unix_sec");ipcbus_write_int(&w,sec);}
+	ipcbus_write_map_end(&w);
+	if((r=finish(&w,&data,&length)))return r;
+	return call(conn,path,"SetAlarm",data,length,&out);
+}
+
+static int empty_call(ipcbus_kconn*conn,const char*path,const char*name){
+	ipcbus_writer w;
+	const void*data;
+	size_t length=0,out=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+	if((r=finish(&w,&data,&length)))return r;
+	return call(conn,path,name,data,length,&out);
+}
+
+static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	int r;
+	for(unsigned attempt=0;attempt<6;attempt++){
+		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		if(r)return r;
+		if(!got)return ETIMEDOUT;
+		if(ent.type!=IPCBUS_MSG_EVENT){
+			if(ent.off!=IPCBUS_OFF_NONE){
+				uint32_t handle=ent.handle;
+				(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+			}
+			continue;
+		}
+		ipcbus_view view=ipcbus_kconn_value(conn,&ent);
+		ipcbus_view value=ipcbus_view_get(view,"unix_sec");
+		int64_t number;
+		*have_time=value.at&&ipcbus_view_int(value,&number);
+		if(*have_time)*sec=number;
+		r=ipcbus_view_int(ipcbus_view_get(view,"sequence"),&number)&&
+			number>0?0:EBADMSG;
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+		}
+		return r;
+	}
+	return EAGAIN;
+}
+
+static int rtc_selftest(void){
+	device*dev=rtc_device_get();
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*subscription=NULL;
+	ipcbus_view value;
+	char path[160];
+	int64_t number,epoch,nsec;
+	bool flag;
+	passed=failed=0;
+	if(!check(dev,"an RTC device is registered"))goto out;
+	if(kobject_bus_path(path,sizeof(path),"/kernel/rtc",dev->id)){
+		check(false,"format the RTC object path");
+		goto out;
+	}
+	if(!check(!get(path,"Info",&value),"read RTC Info"))goto out;
+	check(ipcbus_view_type(value)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_get(value,"name").at,"Info reports a name");
+	check(ipcbus_view_bool(ipcbus_view_get(value,"has_alarm"),
+		&flag)&&flag,"Info reports alarm support");
+	if(!check(!get(path,"Time",&value),"read RTC Time"))goto out;
+	check(ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&epoch)&&
+		ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
+		nsec>=0&&nsec<1000000000L&&
+		ipcbus_view_bool(ipcbus_view_get(value,"valid"),&flag)&&flag,
+		"Time reports a valid wall clock");
+	if(!check(!get(path,"Capabilities",&value),"read RTC Capabilities"))
+		goto out;
+	check(ipcbus_view_bool(ipcbus_view_get(value,"set_time"),&flag)&&
+		flag,"Capabilities reports time setting");
+	check(ipcbus_view_bool(ipcbus_view_get(value,"acknowledge_alarm"),
+		&flag)&&!flag,"AcknowledgeAlarm is not advertised");
+	if(!check(!get(path,"Alarm",&value),"read RTC Alarm"))goto out;
+	check(ipcbus_view_get(value,"enabled").at&&
+		ipcbus_view_get(value,"pending").at,"Alarm reports its state");
+	conn=ipcbus_kconn_create(0,&conn)?NULL:conn;
+	if(!check(conn,"create a bus connection"))goto out;
+	check(!ipcbus_kconn_subscribe(conn,path,"AlarmEvents",0,&subscription),
+		"subscribe to alarm events");
+	check(!set_time(conn,path,epoch),"SetTime accepts the current time");
+	check(!get(path,"Time",&value)&&
+		ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&number)&&
+		number==epoch,"SetTime keeps the requested epoch");
+	check(empty_call(conn,path,"SetTime")==EINVAL,
+		"SetTime rejects an empty request");
+	check(!set_alarm(conn,path,0,epoch,true),
+		"SetAlarm disables the alarm");
+	rtc_ipcbus_alarm_notify(dev);
+	check(!recv_alarm(conn,&number,&flag),
+		"an alarm delivery publishes a private event");
+	log_info("IPCBUS RTC self test done: %u passed, %u failed",passed,failed);
+out:
+	if(subscription)ipcbus_ksub_destroy(subscription);
+	if(conn)ipcbus_kconn_destroy(conn);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_rtc_time,"ipcbus-rtc",
+	"IPCBUS RTC time and alarm state",rtc_selftest,SELFTEST_DEFAULT);
