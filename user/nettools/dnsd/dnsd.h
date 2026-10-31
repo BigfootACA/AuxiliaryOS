@@ -14,7 +14,6 @@
 #define DNSD_BUS_PATH "/system/network/Dns"
 #define DNSD_CONTROL DNSD_BUS_PATH "/Control"
 #define DNSD_EVENTS DNSD_BUS_PATH "/Events"
-#define DNSD_PARENT_CHILD "/system/network/Children/dnsd"
 #define DNSD_NAME_MAX 256U
 #define DNSD_PACKET_MAX 4096U
 #define DNSD_MAX_LINKS 16U
@@ -126,16 +125,11 @@ typedef struct dnsd_uid_inflight{
 struct dnsd{
 	int bus;
 	volatile sig_atomic_t stop;
-	char epoch[NETD_EPOCH_MAX];
-	uint64_t child_generation;
 	uint64_t config_generation;
 	uint64_t generation;
-	pid_t controller_tgid;
-	uint64_t controller_bus;
 	uint64_t started_ms;
 	bool configured;
 	bool ready;
-	bool ready_pending;
 	bool conf4;
 	bool conf6;
 	bool dns_ready;
@@ -166,7 +160,7 @@ struct dnsd{
 	size_t nuid_inflight;
 	dnsd_tcp_client tcp[DNSD_MAX_LISTENERS*2];
 	size_t ntcp;
-	int state_prop,epoch_prop,generation_prop;
+	int state_prop,generation_prop;
 	int events,control_events;
 	int control_configure,control_leases,control_shutdown;
 	int resolve,query,get_config,flush;
@@ -215,6 +209,8 @@ extern int dns_wire_records(const uint8_t*packet,size_t length,dns_rr*records,
 	size_t capacity,size_t*count);
 extern int dns_wire_ttl(const uint8_t*packet,size_t length,bool*negative,
 	uint32_t*ttl);
+extern int dns_wire_tcp_frame(const uint8_t*data,size_t length,size_t maximum,
+	size_t*frame);
 extern int dns_wire_age(uint8_t*packet,size_t length,uint64_t elapsed_ms);
 extern int dns_wire_limit(uint8_t*packet,size_t length,uint32_t maximum);
 extern int dns_wire_query(const char*name,uint16_t type,uint16_t class_,
@@ -261,8 +257,9 @@ extern cJSON*dnsd_resolve_json(dnsd*d,const char*name,uint16_t type,
 extern int dnsd_canonical(const uint8_t*packet,size_t length,char*name,
 	size_t size);
 extern int dnsd_publish(dnsd*d,const char*kind,const char*message);
-extern int dnsd_listener_update(dnsd*d,ipcbus_view listeners,char*error,
-	size_t size);
+extern int dnsd_listener_update(dnsd*d,ipcbus_view listeners,
+	ipcbus_view sockets,char*error,size_t size);
+extern int dnsd_listener_inherit(dnsd*d);
 extern int dnsd_listener_poll(dnsd*d,uint64_t now);
 extern int dnsd_listener_fds(dnsd*d,struct pollfd*fds,size_t capacity,
 	size_t*count);

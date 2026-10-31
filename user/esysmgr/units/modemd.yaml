@@ -1,0 +1,16 @@
+name: modemd
+type: service
+description: Modem service skeleton
+after: [base]
+restart:
+  mode: failed
+  delay: 2
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/nettools modemd
+      user: modemd
+      group: modemd

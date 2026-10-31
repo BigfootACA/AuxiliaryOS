@@ -6,10 +6,10 @@
 #define OUTPUT_MAX 65536U
 
 static const char*const expected[]={
-	"arp","arping","bluetoothctl","bluetoothd","dhcpd","ftpget","ftpput",
-	"ifconfig","iperf3","ip","iw","nc","netcat","netctl","netd","netstat",
-	"nslookup","ntpd","ping","pscan","rfkill","route","sshd","tcp-mass-stress",
-	"telnet","telnetd","tftp","wget","whois","wifi-test",
+	"arp","arping","bluetoothctl","bluetoothd","dhcpd","dnsd","ftpget",
+	"ftpput","ifconfig","iperf3","ip","iw","modemd","nc","netcat","netctl",
+	"netd","netstat","nslookup","ntpd","ping","pscan","rfkill","route","sshd",
+	"tcp-mass-stress","telnet","telnetd","tftp","wget","whois","wifi-test",
 };
 
 static int capture(char*const argv[],char*out,size_t size){

@@ -325,8 +325,7 @@ int netd_dns_write(netd*n){
 	char*text=malloc(sizeof(n->dns_text));
 	size_t used=0;
 	int r;
-	if(!n->children[NETD_CHILD_DNSD].pid||
-	   strcmp(n->children[NETD_CHILD_DNSD].state,"ready")){
+	if(!n->dnsd.ready){
 		n->dns_ready=false;
 		return 0;
 	}

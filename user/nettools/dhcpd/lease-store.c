@@ -29,11 +29,6 @@ static int mkdir_one(const char*path,mode_t mode){
 	return 0;
 }
 
-/*
- * Only the daemon-owned tree is created or touched from here on; root
- * prepares it once and never resolves anything below it, so a daemon
- * cannot redirect a privileged operation through a planted symlink.
- */
 static int mkdirs(void){
 	int r;
 	if((r=mkdir_one("/var/lib",0755))||
@@ -43,40 +38,23 @@ static int mkdirs(void){
 	return 0;
 }
 
-static int root_open_dir(const char*path){
-	return open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-}
-
-static int root_search_only(const char*path){
+static int owned_dir(const char*path){
+	struct stat info;
 	int fd,r;
-	if((fd=root_open_dir(path))<0)return errno;
-	r=fchmod(fd,0711);
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
+		return errno;
+	r=fstat(fd,&info);
+	if(!r&&(!S_ISDIR(info.st_mode)||info.st_uid!=geteuid()||
+	   (info.st_mode&0777)!=0700))r=EACCES;
 	{int saved=errno;close(fd);errno=saved;}
 	return r<0?errno:0;
 }
 
-static int root_own_tree(const char*path){
-	int fd,r;
-	if((fd=root_open_dir(path))<0)return errno;
-	r=fchown(fd,NETD_DHCP_UID,NETD_DHCP_GID);
-	if(!r)r=fchmod(fd,0700);
-	{int saved=errno;close(fd);errno=saved;}
-	return r<0?errno:0;
-}
-
-/*
- * Root prepares only the daemon's own directory and never opens or
- * chowns anything inside it; clients/ is created by the daemon after it
- * drops privileges.
- */
 int dhcpd_store_prepare(void){
 	int r;
-	if((r=mkdir_one("/var/lib",0755))||
-	   (r=mkdir_one(STORE_ROOT,0711))||
-	   (r=mkdir_one(DHCP_STORE,0700)))return r;
-	if((r=root_search_only(STORE_ROOT)))return r;
-	if((r=root_own_tree(DHCP_STORE)))return r;
-	return 0;
+	if((r=mkdirs()))return r;
+	if((r=owned_dir(DHCP_STORE)))return r;
+	return owned_dir(CLIENT_STORE);
 }
 
 static int wall_ms(uint64_t*value){

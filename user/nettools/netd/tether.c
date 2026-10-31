@@ -136,7 +136,7 @@ static cJSON*server_summary(netd*n,const cJSON*server){
 	cJSON*state=NULL,*summary,*error;
 	if(!id)return NULL;
 	snprintf(path,sizeof(path),NETD_BUS_PATH"/Dhcp/Servers/%s",id);
-	if(n->children[NETD_CHILD_DHCPD].bus&&ipcbus_read_property(n->bus,path,"State",&result)>=0){
+	if(n->dhcpd.available&&ipcbus_read_property(n->bus,path,"State",&result)>=0){
 		if(result.status>=0)net_bus_to_json(result.value,&state);
 		ipcbus_result_release(n->bus,&result);
 	}
@@ -231,7 +231,7 @@ static int update_servers(netd*n,const cJSON*input,const char*disable,
 	if(!r){
 		netd_profiles_reload(n);
 		netd_reconcile(n);
-		if(n->children[NETD_CHILD_DHCPD].pid&&!strcmp(n->children[NETD_CHILD_DHCPD].state,"ready"))
+		if(n->dhcpd.ready)
 			netd_dhcp_configure(n);
 	}
 	return r;

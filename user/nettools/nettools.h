@@ -92,6 +92,7 @@ int bluetoothctl_main(int argc,char **argv);
 int netd_main(int argc,char **argv);
 int dhcpd_main(int argc,char **argv);
 int dnsd_main(int argc,char **argv);
+int modemd_main(int argc,char **argv);
 int netctl_main(int argc,char **argv);
 int wifi_test_main(int argc,char **argv);
 int tcp_mass_stress_main(int argc,char **argv);

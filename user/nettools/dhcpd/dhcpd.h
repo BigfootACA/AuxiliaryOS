@@ -14,7 +14,6 @@ struct dhcpd;
 #define DHCPD_BUS_PATH "/system/network/Dhcp"
 #define DHCPD_CONTROL DHCPD_BUS_PATH "/Control"
 #define DHCPD_EVENTS DHCPD_BUS_PATH "/Events"
-#define DHCPD_PARENT_CHILD "/system/network/Children/dhcpd"
 #define DHCPD_MAX_CLIENTS 128U
 #define DHCPD_MAX_OPTIONS 64U
 #define DHCPD_PACKET_MAX 4096U
@@ -23,7 +22,6 @@ struct dhcpd;
 #define DHCPD_MIN_LEASE_MS 10000U
 
 extern const struct sock_filter dhcp_reply_filter[];
-extern int dhcpd_drop_privileges(void);
 extern int dhcpd_store_prepare(void);
 extern const unsigned dhcp_reply_filter_len;
 
@@ -224,7 +222,6 @@ typedef struct dhcp_server{
 		unsigned allocations;
 		bool used;
 	}rates[64];
-	pid_t controller_pid;
 	bool running;
 	bool configured;
 	char last_error[128];
@@ -256,19 +253,12 @@ extern int dhcp_server_packet_parse(const uint8_t*data,size_t length,
 extern int dhcp_server_packet_build(uint8_t*out,size_t capacity,size_t*length,
 	const dhcp_server*server,const dhcp_packet*request,uint32_t yiaddr,
 	uint32_t source,uint32_t destination,uint8_t type,uint32_t lease_seconds);
-extern int dhcp_server_info(dhcp_server*server,dhcpd*owner);
 extern bool dhcp_server_owns(dhcp_server*server,uint32_t address);
 
 typedef struct dhcpd{
 	int bus;
 	volatile sig_atomic_t stop;
-	char epoch[NETD_EPOCH_MAX];
-	uint64_t child_generation;
 	uint64_t config_generation;
-	uint64_t heartbeat_deadline;
-	pid_t controller_tgid;
-	uint64_t controller_bus;
-	bool ready_pending;
 	uint32_t next_lease_id;
 	struct coro_scope*workers;
 	dhcp_client clients[DHCPD_MAX_CLIENTS];
@@ -284,7 +274,7 @@ typedef struct dhcpd{
 	int control_snapshot;
 	int events;
 	int control_events;
-	int parent_sub;
+	int control_ping;
 }dhcpd;
 
 extern int dhcp_packet_build_request(dhcp_client*c,uint32_t type,

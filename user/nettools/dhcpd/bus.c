@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<limits.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -15,19 +16,6 @@ static const char*view_string(ipcbus_view value,const char*key){
 }
 
 static dhcpd*running;
-
-static void parent_done(int bus,int async,const ipcbus_message*msg,void*data){
-	dhcpd*d=data;
-	(void)bus;(void)async;
-	if(msg->type==IPCBUS_MSG_REPLY&&msg->error)d->stop=1;
-}
-
-static __attribute__((noinline)) void parent_call(dhcpd*d,const char*name,
-	ipcbus_value*args){
-	if(ipcbus_call_method_async(d->bus,DHCPD_PARENT_CHILD,name,args,0,
-		parent_done,d)<0)d->stop=1;
-	ipcbus_value_free(args);
-}
 
 static __attribute__((noinline)) int reply(ipcbus_call*call,
 	const cJSON*value){
@@ -56,8 +44,6 @@ static dhcp_client*find(dhcpd*d,const char*link){
 static void publish_events(dhcpd*d,const char*kind,dhcp_client*c){
 	cJSON*event=cJSON_CreateObject();
 	if(!event)return;
-	cJSON_AddStringToObject(event,"epoch",d->epoch);
-	cJSON_AddNumberToObject(event,"generation",(double)d->child_generation);
 	cJSON_AddStringToObject(event,"kind",kind);
 	if(c)cJSON_AddStringToObject(event,"link",c->link);
 	if(c&&c->lease.id)cJSON_AddNumberToObject(event,"lease_id",c->lease.id);
@@ -70,28 +56,6 @@ static void publish_events(dhcpd*d,const char*kind,dhcp_client*c){
 		ipcbus_send_channel_writer(d->control_events,&w);ipcbus_writer_fini(&w);
 	}
 	cJSON_Delete(event);
-	if(c&&(!strcmp(kind,"bound")||!strcmp(kind,"renewed")||
-	   !strcmp(kind,"rebound"))){
-		ipcbus_value*args=ipcbus_value_map();
-		ipcbus_value*value=NULL;
-		cJSON*lease=cJSON_CreateObject();
-		if(args&&lease){
-			dhcp_options_write_json(&c->lease,lease);
-			if(!net_json_to_bus(lease,&value)){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"kind",ipcbus_value_string(kind));
-				ipcbus_value_set(args,"link",ipcbus_value_string(c->link));
-				if(ipcbus_value_set(args,"lease",value)<0)value=NULL;
-				else parent_call(d,"Report",args);
-				args=NULL;
-			}
-		}
-		ipcbus_value_free(value);
-		ipcbus_value_free(args);
-		cJSON_Delete(lease);
-	}
 }
 
 __attribute__((noinline)) void dhcp_client_publish(dhcpd*d,dhcp_client*c,
@@ -185,13 +149,8 @@ static __attribute__((noinline)) int start_client(dhcpd*d,ipcbus_view value){
 }
 
 static bool identity(dhcpd*d,const ipcbus_message*msg){
-	const char*epoch=view_string(msg->value,"epoch");
-	int64_t generation;
-	return msg->uid==0&&
-		msg->tgid==d->controller_tgid&&msg->bus==d->controller_bus&&epoch&&
-		!strcmp(epoch,d->epoch)&&
-		ipcbus_view_int(ipcbus_view_get(msg->value,"child_generation"),
-			&generation)&&(uint64_t)generation==d->child_generation;
+	(void)d;
+	return msg->uid==0;
 }
 
 static __attribute__((noinline)) int configure(dhcpd*d,ipcbus_call*call,
@@ -248,14 +207,12 @@ static __attribute__((noinline)) int configure(dhcpd*d,ipcbus_call*call,
 		if(seen_servers[i]){
 			if(!server->running&&(r=dhcp_server_start(d,server)))
 				return error(call,r,"start server");
-			(void)dhcp_server_info(server,d);
 		}else if(server->configured){
 			dhcp_server_stop(d,server,true);
 			server->configured=false;
 		}
 	}
 	d->config_generation=(uint64_t)generation;
-	d->ready_pending=true;
 	{
 		ipcbus_writer w;cJSON*answer=cJSON_CreateObject();
 		cJSON_AddNumberToObject(answer,"config_generation",(double)generation);
@@ -324,7 +281,19 @@ static __attribute__((noinline)) int snapshot(dhcpd*d,ipcbus_call*call){
 
 static __attribute__((noinline)) int control_method(dhcpd*d,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg){
-	if(!identity(d,msg))return error(call,EACCES,"child identity mismatch");
+	if(!identity(d,msg))return error(call,EACCES,"control identity mismatch");
+	if(!strcmp(name,"Ping")){
+		cJSON*answer=cJSON_CreateObject();
+		int r;
+		if(!answer)return error(call,ENOMEM,"ping");
+		cJSON_AddBoolToObject(answer,"ready",true);
+		cJSON_AddNumberToObject(answer,"pid",(double)getpid());
+		cJSON_AddNumberToObject(answer,"config_generation",
+			(double)d->config_generation);
+		r=reply(call,answer);
+		cJSON_Delete(answer);
+		return r;
+	}
 	if(!strcmp(name,"Configure"))return configure(d,call,msg->value);
 	if(!strcmp(name,"StartClient")){
 		int r=start_client(d,ipcbus_view_get(msg->value,"client"));
@@ -384,6 +353,7 @@ static int control_##_name(int bus,ipcbus_call*call,const ipcbus_message*msg, \
 }
 
 CONTROL_METHOD(Configure)
+CONTROL_METHOD(Ping)
 CONTROL_METHOD(StartClient)
 CONTROL_METHOD(StopClient)
 CONTROL_METHOD(RenewClient)
@@ -391,44 +361,21 @@ CONTROL_METHOD(ApplyResult)
 CONTROL_METHOD(Snapshot)
 CONTROL_METHOD(Shutdown)
 
-static void parent_event(int bus,int sub,const ipcbus_message*msg,void*data){
-	dhcpd*d=data;
-	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP)d->stop=1;
-}
-
 static void signal_stop(int number){
 	(void)number;
 	if(running)running->stop=1;
 }
 
-static __attribute__((noinline)) uint64_t child_hello(dhcpd*d){
-	ipcbus_value*args=ipcbus_value_map();ipcbus_result hello={0};
-	int64_t controller_pid,controller_bus,heartbeat;
-	if(!args)return 0;
-	ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-	ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-		(int64_t)d->child_generation));
-	ipcbus_value_set(args,"version",ipcbus_value_int(1));
-	if(ipcbus_call_method(d->bus,DHCPD_PARENT_CHILD,"Hello",args,&hello)<0){
-		ipcbus_value_free(args);
-		return 0;
-	}
-	ipcbus_value_free(args);
-	if(hello.status<0||!ipcbus_view_int(ipcbus_view_get(hello.value,
-		"controller_tgid"),&controller_pid)||
-	   !ipcbus_view_int(ipcbus_view_get(hello.value,"controller_bus"),
-		&controller_bus)||
-	   !ipcbus_view_int(ipcbus_view_get(hello.value,"heartbeat_ms"),
-		&heartbeat)||controller_pid!=getppid()||controller_bus<=0||
-	   heartbeat<=0){
-		ipcbus_result_release(d->bus,&hello);
-		return 0;
-	}
-	d->controller_tgid=(pid_t)controller_pid;
-	d->controller_bus=(uint64_t)controller_bus;
-	ipcbus_result_release(d->bus,&hello);
-	return (uint64_t)heartbeat;
+static int startup_ready(void){
+	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	char*end;
+	long fd;
+	if(!text||!*text)return 0;
+	fd=strtol(text,&end,10);
+	if(*end||fd<0||fd>INT_MAX)return EINVAL;
+	if(write((int)fd,"OK\n",3)!=3)return errno;
+	close((int)fd);
+	return 0;
 }
 
 int dhcpd_main(int argc,char**argv){
@@ -437,6 +384,7 @@ int dhcpd_main(int argc,char**argv){
 		ipcbus_method_cb callback;
 	}methods[]={
 		{"Configure",control_Configure},
+		{"Ping",control_Ping},
 		{"StartClient",control_StartClient},
 		{"StopClient",control_StopClient},
 		{"RenewClient",control_RenewClient},
@@ -447,8 +395,9 @@ int dhcpd_main(int argc,char**argv){
 	dhcpd*d=calloc(1,sizeof(*d));
 	struct pollfd*fds;
 	size_t*server_fd;
-	uint64_t deadline;
 	int result=1;
+	(void)argv;
+	if(argc!=1){fprintf(stderr,"usage: dhcpd\n");return 2;}
 	if(!d)return 1;
 	if(!(fds=malloc((DHCPD_MAX_CLIENTS+DHCPD_MAX_SERVERS+1)*sizeof(*fds)))||
 	   !(server_fd=malloc(DHCPD_MAX_SERVERS*sizeof(*server_fd)))){
@@ -457,23 +406,12 @@ int dhcpd_main(int argc,char**argv){
 	}
 	running=d;
 	d->bus=d->events=d->control_events=d->control_shutdown=-1;
-	d->parent_sub=-1;d->controller_tgid=0;d->controller_bus=0;
 	for(size_t i=0;i<ARRAY_SIZE(d->clients);i++)
 		d->clients[i].socket=d->clients[i].arp_socket=-1;
 	for(size_t i=0;i<ARRAY_SIZE(d->servers);i++)
 		d->servers[i].socket=d->servers[i].arp_socket=-1;
-	if(argc!=5||strcmp(argv[1],"--parent-epoch")||
-	   strcmp(argv[3],"--generation"))goto bad_argv;
-	if(strlen(argv[2])!=32||!strcmp(argv[4],"0"))goto bad_argv;
-	{
-		char*end;unsigned long long generation=strtoull(argv[4],&end,10);
-		if(*end||generation>INT_MAX)goto bad_argv;
-		d->child_generation=generation;
-	}
-	strlcpy(d->epoch,argv[2],sizeof(d->epoch));
 	if((d->bus=ipcbus_create())<0)goto done;
-	if(ipcbus_set_policy(d->bus,DHCPD_BUS_PATH,NETD_DHCP_UID,-1)<0||
-		ipcbus_set_mode(d->bus,0500)<0)goto done;
+	if(ipcbus_set_mode(d->bus,0500)<0)goto done;
 	d->events=ipcbus_create_channel(d->bus,DHCPD_BUS_PATH,"Events");
 	d->control_events=ipcbus_create_channel(d->bus,DHCPD_CONTROL,"Events");
 	if(d->events<0||d->control_events<0||
@@ -485,8 +423,6 @@ int dhcpd_main(int argc,char**argv){
 		if(handle<0||ipcbus_chmod(handle,0500)<0)goto done;
 		if(!strcmp(methods[i].name,"Shutdown"))d->control_shutdown=handle;
 	}
-	if(ipcbus_watch_property(d->bus,DHCPD_PARENT_CHILD,"State",parent_event,d)<0)
-		goto done;
 	{
 		int r=dhcpd_store_prepare();
 		if(r)fprintf(stderr,"dhcpd: cannot prepare lease store: %s\n",strerror(r));
@@ -494,12 +430,7 @@ int dhcpd_main(int argc,char**argv){
 			fprintf(stderr,"dhcpd: cannot prepare server store: %s\n",
 				strerror(r));
 	}
-	if(dhcpd_drop_privileges())goto done;
-	{
-		uint64_t heartbeat=child_hello(d);
-		if(!heartbeat)goto done;
-		deadline=net_now_ms()+heartbeat;
-	}
+	if((result=startup_ready()))goto done;
 	signal(SIGTERM,signal_stop);signal(SIGINT,signal_stop);
 	signal(SIGPIPE,SIG_IGN);
 	while(!d->stop){
@@ -536,9 +467,6 @@ int dhcpd_main(int argc,char**argv){
 			uint64_t left=next<=now?0:next-now;
 			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
 		}
-		if(deadline<=now)timeout=0;
-		else if(deadline-now<INT_MAX&&(int)(deadline-now)<timeout)
-			timeout=(int)(deadline-now);
 		if(poll(fds,count,timeout)<0&&errno!=EINTR)goto done;
 		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR)goto done;
 		now=net_now_ms();
@@ -550,36 +478,9 @@ int dhcpd_main(int argc,char**argv){
 				(void)dhcp_server_receive(d,&d->servers[i]);
 			(void)dhcp_server_poll(d,&d->servers[i],now);
 		}
-		if(now>=deadline){
-			ipcbus_value*args=ipcbus_value_map();
-			if(args){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-					(int64_t)d->config_generation));
-				parent_call(d,"Heartbeat",args);
-			}
-			deadline=now+5000;
-		}
-		if(d->ready_pending){
-			ipcbus_value*args=ipcbus_value_map();
-			d->ready_pending=false;
-			if(args){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-					(int64_t)d->config_generation));
-				parent_call(d,"Ready",args);
-			}
-		}
 	}
 	result=0;
 	goto done;
-bad_argv:
-	fprintf(stderr,"usage: dhcpd --parent-epoch EPOCH --generation N\n");
-	result=2;
 done:
 	for(size_t i=0;i<d->nclients;i++){
 		if(d->clients[i].socket>=0)close(d->clients[i].socket);

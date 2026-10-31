@@ -1097,13 +1097,6 @@ static int server_method_leases(int bus,ipcbus_call*call,
 	return dhcp_server_snapshot_leases(data,call);
 }
 
-int dhcp_server_info(dhcp_server*server,dhcpd*owner)
-{
-	if(!server||!owner)return EINVAL;
-	server->controller_pid=owner->controller_tgid;
-	return 0;
-}
-
 bool dhcp_server_owns(dhcp_server*server,uint32_t address)
 {
 	return server&&server->configured&&address>=server->config.pool_start&&

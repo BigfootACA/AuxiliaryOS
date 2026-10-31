@@ -1,7 +1,7 @@
 target-user-nettools-selftest += $(O)/user/nettools/tests/main.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/values.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/profile.c.o
-target-user-nettools-selftest += $(O)/user/nettools/tests/supervisor.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/service.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/owner.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-client.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-server.c.o
@@ -30,7 +30,6 @@ target-user-nettools-selftest += $(O)/user/nettools/dhcpd/client.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/worker.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dhcpd/lease-store.c.o
-target-user-nettools-selftest += $(O)/user/nettools/dhcpd/privs.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/wire.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/cache.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/local.c.o
@@ -47,18 +46,20 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/dns.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/profile.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/secret.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/policy.c.o
-target-user-nettools-selftest += $(O)/user/nettools/netd/supervisor.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/service.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/state.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tether.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
 target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
-	$(O)/user/libcoro.so
+	$(O)/user/libcoro.so $(O)/libs/monocypher/builtin.a
 
 target-flags-user-nettools-tests += -I$(TOPDIR)/user/nettools \
 	-I$(TOPDIR)/user/nettools/dhcpd -I$(TOPDIR)/user/nettools/dnsd \
 	-I$(TOPDIR)/user/nettools/netd \
 	-I$(TOPDIR)/user/nettools/netctl \
+	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/cjson/upstream
 
 $(O)/user/nettools-selftest.elf: $(target-user-nettools-selftest)

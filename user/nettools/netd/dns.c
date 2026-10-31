@@ -134,6 +134,129 @@ static void add_listener(cJSON*listeners,const char*address,const char*link){
 	cJSON_AddItemToArray(listeners,item);
 }
 
+static bool listener_loopback(const char*address){
+	struct in_addr v4;
+	struct in6_addr v6;
+	if(inet_pton(AF_INET,address,&v4)==1)return (ntohl(v4.s_addr)>>24)==127;
+	if(inet_pton(AF_INET6,address,&v6)==1)
+		return IN6_IS_ADDR_LOOPBACK(&v6);
+	return false;
+}
+
+static int bind_listener_socket(const char*text,uint16_t port,int type){
+	struct sockaddr_storage storage;
+	socklen_t length;
+	int fd,one=1,r;
+	memset(&storage,0,sizeof(storage));
+	if(inet_pton(AF_INET,text,&((struct sockaddr_in*)&storage)->sin_addr)==1){
+		struct sockaddr_in*in=(struct sockaddr_in*)&storage;
+		in->sin_family=AF_INET;
+		in->sin_port=htons(port);
+		length=sizeof(*in);
+	}else{
+		struct sockaddr_in6*in6=(struct sockaddr_in6*)&storage;
+		if(inet_pton(AF_INET6,text,&in6->sin6_addr)!=1)return -EINVAL;
+		in6->sin6_family=AF_INET6;
+		in6->sin6_port=htons(port);
+		length=sizeof(*in6);
+	}
+	if((fd=socket(storage.ss_family,type|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0)
+		return -errno;
+	if(storage.ss_family==AF_INET6)
+		(void)setsockopt(fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one));
+	if(setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+	   bind(fd,(struct sockaddr*)&storage,length)<0){
+		r=errno;
+		close(fd);
+		return -r;
+	}
+	if(type==SOCK_STREAM&&listen(fd,16)<0){
+		r=errno;
+		close(fd);
+		return -r;
+	}
+	return fd;
+}
+
+static netd_dns_socket*socket_find(netd*n,const char*address,uint16_t port){
+	for(size_t i=0;i<ARRAY_SIZE(n->dns_sockets);i++)
+		if(n->dns_sockets[i].used&&n->dns_sockets[i].port==port&&
+		   !strcmp(n->dns_sockets[i].address,address))
+			return &n->dns_sockets[i];
+	return NULL;
+}
+
+/*
+ * Port 53 belongs to root or to a manager that can bind it. The local
+ * endpoint comes from the socket unit that starts dnsd; every other one
+ * is made here and handed over, so dnsd needs no bind capability. The
+ * manager keeps what it bound, as an unchanged endpoint keeps its sockets
+ * across a reconfigure.
+ */
+static int listener_sockets(netd*n,const cJSON*listeners,ipcbus_writer*w,
+	char*error,size_t size){
+	static netd_dns_socket*found[NETD_DNS_SOCKET_MAX];
+	size_t nfound=0;
+	int r=0;
+	for(const cJSON*item=listeners->child;item;item=item->next){
+		const char*address=net_json_string(item,"address",NULL);
+		int64_t port=net_json_i64(item,"port",53,1,65535);
+		netd_dns_socket*socket;
+		if(!address||port>=1024||listener_loopback(address))continue;
+		if(nfound>=ARRAY_SIZE(found)){r=ENOSPC;goto done;}
+		if((socket=socket_find(n,address,(uint16_t)port))){
+			found[nfound++]=socket;
+		}else{
+			size_t i;
+			for(i=0;i<ARRAY_SIZE(n->dns_sockets);i++)
+				if(!n->dns_sockets[i].used)break;
+			if(i==ARRAY_SIZE(n->dns_sockets)){r=ENOSPC;goto done;}
+			socket=&n->dns_sockets[i];
+			if((socket->udp=bind_listener_socket(address,(uint16_t)port,
+			   SOCK_DGRAM))<0||(socket->tcp=bind_listener_socket(address,
+			    (uint16_t)port,SOCK_STREAM))<0){
+				r=socket->udp<0?-socket->udp:-socket->tcp;
+				if(socket->udp>=0)close(socket->udp);
+				socket->udp=socket->tcp=-1;
+				snprintf(error,size,"bind %s:%lld failed: %s",address,
+					(long long)port,strerror(r));
+				goto done;
+			}
+			socket->used=true;
+			socket->port=(uint16_t)port;
+			strlcpy(socket->address,address,sizeof(socket->address));
+			found[nfound++]=socket;
+		}
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"address");ipcbus_write_string(w,address);
+		ipcbus_write_key(w,"port");ipcbus_write_int(w,port);
+		ipcbus_write_key(w,"udp");ipcbus_write_fd(w,socket->udp);
+		ipcbus_write_key(w,"tcp");ipcbus_write_fd(w,socket->tcp);
+		ipcbus_write_map_end(w);
+	}
+done:
+	/* an endpoint the configuration dropped gives its sockets back */
+	for(size_t i=0;i<ARRAY_SIZE(n->dns_sockets);i++){
+		bool kept=false;
+		for(size_t j=0;j<nfound;j++)if(found[j]==&n->dns_sockets[i])kept=true;
+		if(!n->dns_sockets[i].used||kept)continue;
+		close(n->dns_sockets[i].udp);
+		close(n->dns_sockets[i].tcp);
+		memset(&n->dns_sockets[i],0,sizeof(n->dns_sockets[i]));
+		n->dns_sockets[i].udp=n->dns_sockets[i].tcp=-1;
+	}
+	return r;
+}
+
+void netd_dns_sockets_close(netd*n){
+	for(size_t i=0;i<ARRAY_SIZE(n->dns_sockets);i++){
+		if(!n->dns_sockets[i].used)continue;
+		close(n->dns_sockets[i].udp);
+		close(n->dns_sockets[i].tcp);
+		memset(&n->dns_sockets[i],0,sizeof(n->dns_sockets[i]));
+	}
+}
+
 static void add_domain(cJSON*item,const char*domain){
 	cJSON*domains=cJSON_GetObjectItemCaseSensitive(item,"route_domains");
 	if(!cJSON_IsArray(domains)||!domain||!*domain)return;
@@ -300,13 +423,13 @@ static uint64_t config_hash(const cJSON*value){
 }
 
 int netd_dns_configure(netd*n){
-	netd_child*child=&n->children[NETD_CHILD_DNSD];
-	cJSON*root=NULL,*links=NULL,*listeners=NULL,*local=NULL,*static_records;
+	cJSON*root=NULL,*links=NULL,*listeners=NULL,*listener_list=NULL,*local=NULL;
+	cJSON*static_records;
+	char message[160]="";
 	uint64_t hash;
 	bool created=false;
-	ipcbus_value*args=NULL;
 	int r=ENOMEM;
-	if(!child->pid||!child->bus)return 0;
+	if(!n->dnsd.available)return 0;
 	if(!(root=cJSON_CreateObject())||!(links=cJSON_CreateArray())||
 	   !(listeners=cJSON_CreateArray()))goto done;
 	static_records=cJSON_GetObjectItemCaseSensitive(
@@ -319,36 +442,52 @@ int netd_dns_configure(netd*n){
 	if(!(local=build_local(n)))goto done;
 	build_links(n,links,listeners);
 	add_server_listeners(n,links,listeners);
-	cJSON_AddStringToObject(root,"epoch",n->epoch);
-	cJSON_AddNumberToObject(root,"child_generation",(double)child->generation);
 	cJSON_AddNumberToObject(root,"config_generation",(double)n->generation);
 	cJSON_AddBoolToObject(root,"configured4",configured_family(n,4));
 	cJSON_AddBoolToObject(root,"configured6",configured_family(n,6));
 	cJSON_AddItemToObject(root,"links",links);links=NULL;
-	cJSON_AddItemToObject(root,"listeners",listeners);listeners=NULL;
+	cJSON_AddItemToObject(root,"listeners",listeners);listener_list=listeners;
+	listeners=NULL;
 	cJSON_AddItemToObject(root,"settings",settings(n));
 	cJSON_AddItemToObject(root,"static",cJSON_Duplicate(static_records,1));
 	cJSON_AddItemToObject(root,"local",local);local=NULL;
 	hash=config_hash(root);
-	if(child->configured&&child->has_config_hash&&
-	   child->config_hash==hash){
+	if(n->dnsd.configured&&n->dnsd.config_hash==hash){
 		r=0;
 		goto done;
 	}
-	if((r=net_json_to_bus(root,&args)))goto done;
-	if(ipcbus_call_method(n->bus,NETD_BUS_PATH"/Dns/Control","Configure",args,
-	   NULL)<0)r=errno;
-	else{
-		strlcpy(child->state,"configuring",sizeof(child->state));
-		child->configured=true;
-		child->config_generation=n->generation;
-		child->config_hash=hash;
-		child->has_config_hash=true;
+	{
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		for(const cJSON*item=root->child;item;item=item->next){
+			ipcbus_write_key(&w,item->string?:"");
+			if(net_json_write(&w,item)<0){r=ENOMEM;goto call;}
+		}
+		ipcbus_write_key(&w,"sockets");ipcbus_write_array_begin(&w);
+		if((r=listener_sockets(n,listener_list,&w,message,sizeof(message))))
+			goto call;
+		ipcbus_write_array_end(&w);
+		ipcbus_write_map_end(&w);
+		r=net_bus_call_writer(n->bus,NETD_BUS_PATH"/Dns/Control","Configure",
+			&w,NULL);
+	call:
+		ipcbus_writer_fini(&w);
+	}
+	if(r){
+		if(message[0])snprintf(n->dnsd.last_error,
+			sizeof(n->dnsd.last_error),"%s",message);
+		goto done;
+	}
+	{
+		n->dnsd.configured=true;
+		n->dnsd.ready=true;
+		n->dnsd.config_generation=n->generation;
+		n->dnsd.config_hash=hash;
 		(void)netd_dns_write(n);
 	}
 done:
 	if(created)cJSON_Delete(static_records);
-	ipcbus_value_free(args);
 	cJSON_Delete(local);
 	cJSON_Delete(listeners);
 	cJSON_Delete(links);
@@ -396,8 +535,7 @@ int netd_dns_set(netd*n,const cJSON*value,int expected,char*error,size_t size){
 	if(!r){
 		netd_profiles_reload(n);
 		netd_reconcile(n);
-		if(n->children[NETD_CHILD_DNSD].pid&&
-		   !strcmp(n->children[NETD_CHILD_DNSD].state,"ready"))
+		if(n->dnsd.ready)
 			r=netd_dns_configure(n);
 	}
 done:

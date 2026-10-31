@@ -1,8 +1,8 @@
 name: netd
 type: service
-description: Wired network policy, connections and child managers
+description: Network policy, connections and service coordination
 requires: [confd]
-after: [confd]
+after: [confd, dnsd-socket]
 wanted-by: [network]
 timeout:
   starting: 10

@@ -41,7 +41,8 @@ target-user-nettools += $(O)/user/nettools/netd/model.c.o
 target-user-nettools += $(O)/user/nettools/netd/policy.c.o
 target-user-nettools += $(O)/user/nettools/netd/profile.c.o
 target-user-nettools += $(O)/user/nettools/netd/secret.c.o
-target-user-nettools += $(O)/user/nettools/netd/supervisor.c.o
+target-user-nettools += $(O)/user/nettools/netd/service.c.o
+target-user-nettools += $(O)/user/nettools/netd/state.c.o
 target-user-nettools += $(O)/user/nettools/netd/tether.c.o
 target-user-nettools += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools += $(O)/user/nettools/netd/wifi.c.o
@@ -54,11 +55,7 @@ target-user-nettools += $(O)/user/nettools/dhcpd/server-store.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/client.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/arp.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/lease-store.c.o
-target-user-nettools += $(O)/user/nettools/dhcpd/privs.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/options.c.o
-target-user-nettools += $(O)/user/nettools/dhcpd/server.c.o
-target-user-nettools += $(O)/user/nettools/dhcpd/server-packet.c.o
-target-user-nettools += $(O)/user/nettools/dhcpd/server-store.c.o
 target-user-nettools += $(O)/user/nettools/dhcpd/packet.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/wire.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/cache.c.o
@@ -69,6 +66,7 @@ target-user-nettools += $(O)/user/nettools/dnsd/query.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/server.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/bus.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/main.c.o
+target-user-nettools += $(O)/user/nettools/modemd/main.c.o
 target-user-nettools += $(O)/user/nettools/netctl/main.c.o
 target-user-nettools += $(O)/user/nettools/netctl/commands.c.o
 target-user-nettools += $(O)/user/nettools/netctl/output.c.o
@@ -94,9 +92,20 @@ target-flags-user-nettools-httpd-script.c.o += -DSCRIPT_NATIVE
 endif
 target-user-nettools += $(O)/user/libscript.so $(O)/user/libconf.so \
 	$(O)/user/libmxml.so $(O)/user/libmime.so
+
+# dhcpd, dnsd and modemd are esysmgr units; netd only talks to them over ipcbus.
+netd-sources := $(wildcard $(TOPDIR)/user/nettools/netd/*.c)
+$(O)/user/nettools/netd/no-children.stamp: $(netd-sources)
+	@mkdir -p $(@D)
+	@if grep -nE '\b(fork|vfork|posix_spawn|execv|execve|execvp)[[:space:]]*\(|/Children' $^; then \
+		echo "netd must not start or supervise services" >&2; exit 1; fi
+	@touch $@
+
 $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
 	$(O)/user/libcjson.so $(O)/user/libcoro.so \
-	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a
+	$(O)/libs/mbedtls/builtin.a \
+	$(O)/libs/monocypher/builtin.a \
+	$(O)/user/nettools/netd/no-children.stamp
 target-user += $(O)/user/nettools.stripped.elf
 
 $(O)/user/nettools/iperf3-main.o: $(O)/user/iperf3/upstream/main.c.o

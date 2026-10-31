@@ -2,6 +2,7 @@
 #include<arpa/inet.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<net/if.h>
 #include<netinet/in.h>
 #include<poll.h>
@@ -106,54 +107,217 @@ static bool same_endpoint(const dnsd_listener*a,const dnsd_listener*b){
 		!memcmp(a->address,b->address,a->family==AF_INET?4:16);
 }
 
-int dnsd_listener_update(dnsd*d,ipcbus_view listeners,char*error,size_t size){
-	dnsd_listener fresh[DNSD_MAX_LISTENERS];
-	size_t reuse[DNSD_MAX_LISTENERS],count=ipcbus_view_count(listeners);
+static dnsd_listener*inherit_endpoint(dnsd*d,const struct sockaddr_storage*storage){
+	dnsd_listener item;
+	memset(&item,0,sizeof(item));
+	if(storage->ss_family==AF_INET){
+		const struct sockaddr_in*in=(const struct sockaddr_in*)storage;
+		item.family=AF_INET;
+		item.port=ntohs(in->sin_port);
+		memcpy(item.address,&in->sin_addr,4);
+	}else if(storage->ss_family==AF_INET6){
+		const struct sockaddr_in6*in6=(const struct sockaddr_in6*)storage;
+		item.family=AF_INET6;
+		item.port=ntohs(in6->sin6_port);
+		memcpy(item.address,&in6->sin6_addr,16);
+	}else return NULL;
+	if(!item.port)return NULL;
+	item.loopback=address_loopback(item.address,item.family);
+	address_text(item.address,item.family,item.text,sizeof(item.text));
+	for(size_t i=0;i<d->nlisteners;i++)
+		if(same_endpoint(&d->listeners[i],&item))return &d->listeners[i];
+	if(d->nlisteners>=DNSD_MAX_LISTENERS)return NULL;
+	item.udp=item.tcp=-1;
+	d->listeners[d->nlisteners]=item;
+	return &d->listeners[d->nlisteners++];
+}
+
+int dnsd_listener_inherit(dnsd*d){
+	const char*count_text=getenv("ESYSMGR_LISTEN_FDS");
+	const char*start_text=getenv("ESYSMGR_LISTEN_FD_START");
+	char*end;
+	long count,start=3;
+	if(!count_text||!*count_text)return 0;
+	count=strtol(count_text,&end,10);
+	if(*end||count<0||count>DNSD_MAX_LISTENERS)return EINVAL;
+	if(start_text&&*start_text){
+		start=strtol(start_text,&end,10);
+		if(*end||start<0||start>INT_MAX)return EINVAL;
+	}
+	for(long i=0;i<count;i++){
+		struct sockaddr_storage storage;
+		socklen_t length=sizeof(storage);
+		dnsd_listener*listener;
+		int type,fd=(int)(start+i);
+		socklen_t type_length=sizeof(type);
+		if(getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&type_length)<0)
+			return errno;
+		memset(&storage,0,sizeof(storage));
+		if(getsockname(fd,(struct sockaddr*)&storage,&length)<0)
+			return errno;
+		if(!(listener=inherit_endpoint(d,&storage)))return ENOSPC;
+		if(type==SOCK_DGRAM){
+			if(listener->udp>=0)return EINVAL;
+			listener->udp=fd;
+		}else if(type==SOCK_STREAM){
+			if(listener->tcp>=0)return EINVAL;
+			listener->tcp=fd;
+		}else return EINVAL;
+	}
+	return 0;
+}
+
+static int inherited_socket(int fd,int family,const uint8_t*address,
+	uint16_t port,int type){
+	struct sockaddr_storage storage;
+	socklen_t length=sizeof(storage);
+	int got=0;
+	socklen_t got_length=sizeof(got);
+	if(fd<0)return EINVAL;
+	if(getsockopt(fd,SOL_SOCKET,SO_TYPE,&got,&got_length)<0||got!=type)
+		return EINVAL;
+	if(getsockname(fd,(struct sockaddr*)&storage,&length)<0)return errno;
+	if(storage.ss_family!=family)return EINVAL;
+	if(family==AF_INET){
+		const struct sockaddr_in*in=(const struct sockaddr_in*)&storage;
+		if(in->sin_port!=htons(port)||
+		   memcmp(&in->sin_addr,address,4))return EINVAL;
+	}else{
+		const struct sockaddr_in6*in6=(const struct sockaddr_in6*)&storage;
+		if(in6->sin6_port!=htons(port)||
+		   memcmp(&in6->sin6_addr,address,16))return EINVAL;
+	}
+	return 0;
+}
+
+/*
+ * A port a service account cannot bind arrives as a socket from the
+ * manager that owns the policy; each one names the endpoint it serves.
+ */
+static int inherited_sockets(const dnsd_listener*fresh,size_t count,
+	ipcbus_view sockets,int*udp,int*tcp,char*error,size_t size){
+	for(size_t i=0;i<count;i++)udp[i]=tcp[i]=-1;
+	for(size_t i=0;i<ipcbus_view_count(sockets);i++){
+		ipcbus_view entry=ipcbus_view_at(sockets,i);
+		const char*text=ipcbus_view_string(ipcbus_view_get(entry,"address"),
+			NULL);
+		uint8_t address[16];
+		size_t match=SIZE_MAX;
+		int64_t port;
+		int family,u=-1,t=-1;
+		if(!text||inet_pton(AF_INET,text,address)!=1){
+			if(!text||inet_pton(AF_INET6,text,address)!=1)
+				goto invalid;
+			family=AF_INET6;
+		}else family=AF_INET;
+		if(!ipcbus_view_int(ipcbus_view_get(entry,"port"),&port)||
+		   port<=0||port>65535)goto invalid;
+		for(size_t j=0;j<count;j++)
+			if(fresh[j].family==family&&fresh[j].port==(uint16_t)port&&
+			   !memcmp(fresh[j].address,address,
+			    family==AF_INET?4:16)){
+				match=j;
+				break;
+			}
+		if(match==SIZE_MAX||udp[match]>=0||tcp[match]>=0)goto invalid;
+		if((u=ipcbus_view_take_fd(ipcbus_view_get(entry,"udp")))<0)
+			goto invalid;
+		if((t=ipcbus_view_take_fd(ipcbus_view_get(entry,"tcp")))<0){
+			close(u);
+			goto invalid;
+		}
+		if(inherited_socket(u,family,address,(uint16_t)port,SOCK_DGRAM)||
+		   inherited_socket(t,family,address,(uint16_t)port,SOCK_STREAM)){
+			close(u);close(t);
+			goto invalid;
+		}
+		udp[match]=u;tcp[match]=t;
+	}
+	return 0;
+invalid:
+	snprintf(error,size,"invalid inherited DNS listener");
+	for(size_t i=0;i<count;i++){
+		if(udp[i]>=0)close(udp[i]);
+		if(tcp[i]>=0)close(tcp[i]);
+		udp[i]=tcp[i]=-1;
+	}
+	return EINVAL;
+}
+
+int dnsd_listener_update(dnsd*d,ipcbus_view listeners,ipcbus_view sockets,
+	char*error,size_t size){
+	dnsd_listener*fresh,*old;
+	int inherit_udp[DNSD_MAX_LISTENERS],inherit_tcp[DNSD_MAX_LISTENERS];
+	bool reused[DNSD_MAX_LISTENERS]={false};
+	bool borrowed[DNSD_MAX_LISTENERS]={false};
+	size_t count=ipcbus_view_count(listeners),nold=d->nlisteners;
+	int r;
 	if(!d||!error||!size)return EINVAL;
-	if(count>ARRAY_SIZE(fresh)){
+	if(count>DNSD_MAX_LISTENERS){
 		snprintf(error,size,"too many DNS listeners");
 		return ENOSPC;
 	}
-	memset(fresh,0,sizeof(fresh));
+	/* Two tables of listeners do not fit the small kernel stack. */
+	if(!(fresh=calloc(DNSD_MAX_LISTENERS,sizeof(*fresh)))||
+	   !(old=malloc(DNSD_MAX_LISTENERS*sizeof(*old)))){
+		free(fresh);
+		return ENOMEM;
+	}
 	for(size_t i=0;i<count;i++){
 		fresh[i].udp=fresh[i].tcp=-1;
-		if(!parse_listener(ipcbus_view_at(listeners,i),&fresh[i],error,size))
-			return EINVAL;
+		if(!parse_listener(ipcbus_view_at(listeners,i),&fresh[i],error,size)){
+			r=EINVAL;
+			goto out;
+		}
 		for(size_t j=0;j<i;j++)if(same_endpoint(&fresh[i],&fresh[j])){
 			snprintf(error,size,"duplicate DNS listener");
-			return EINVAL;
+			r=EINVAL;
+			goto out;
 		}
-		reuse[i]=SIZE_MAX;
-		for(size_t j=0;j<d->nlisteners;j++)
-			if(same_endpoint(&fresh[i],&d->listeners[j])){
-				reuse[i]=j;
-				break;
-			}
-		if(reuse[i]!=SIZE_MAX){
-			fresh[i].udp=d->listeners[reuse[i]].udp;
-			fresh[i].tcp=d->listeners[reuse[i]].tcp;
+	}
+	if((r=inherited_sockets(fresh,count,sockets,inherit_udp,inherit_tcp,
+	   error,size)))goto out;
+	memcpy(old,d->listeners,nold*sizeof(*old));
+	for(size_t i=0;i<count;i++){
+		size_t match=SIZE_MAX;
+		bool inherited=inherit_udp[i]>=0||inherit_tcp[i]>=0;
+		for(size_t j=0;j<nold;j++)if(same_endpoint(&fresh[i],&old[j])){
+			match=j;
+			break;
+		}
+		if(!inherited&&match!=SIZE_MAX){
+			fresh[i].udp=old[match].udp;
+			fresh[i].tcp=old[match].tcp;
+			reused[match]=true;
+			borrowed[i]=true;
 			continue;
 		}
-		if((fresh[i].udp=bind_one(fresh[i].family,fresh[i].address,
-		   fresh[i].port,SOCK_DGRAM,fresh[i].link))<0||
-		   (fresh[i].tcp=bind_one(fresh[i].family,fresh[i].address,
-		    fresh[i].port,SOCK_STREAM,fresh[i].link))<0){
+		if(inherit_udp[i]>=0)fresh[i].udp=inherit_udp[i];
+		if(inherit_tcp[i]>=0)fresh[i].tcp=inherit_tcp[i];
+		if((fresh[i].udp<0&&(fresh[i].udp=bind_one(fresh[i].family,
+		   fresh[i].address,fresh[i].port,SOCK_DGRAM,fresh[i].link))<0)||
+		   (fresh[i].tcp<0&&(fresh[i].tcp=bind_one(fresh[i].family,
+		    fresh[i].address,fresh[i].port,SOCK_STREAM,fresh[i].link))<0)){
 			int saved=errno;
 			snprintf(error,size,"bind %s:%u failed: %s",fresh[i].text,
 				fresh[i].port,strerror(saved));
-			for(size_t j=0;j<i;j++)if(reuse[j]==SIZE_MAX)
-				close_one(&fresh[j]);
-			return saved;
+			for(size_t j=0;j<=i;j++)if(!borrowed[j])close_one(&fresh[j]);
+			for(size_t j=i+1;j<count;j++){
+				if(inherit_udp[j]>=0)close(inherit_udp[j]);
+				if(inherit_tcp[j]>=0)close(inherit_tcp[j]);
+			}
+			r=saved;
+			goto out;
 		}
 	}
-	for(size_t i=0;i<d->nlisteners;i++){
-		bool kept=false;
-		for(size_t j=0;j<count;j++)if(reuse[j]==i)kept=true;
-		if(!kept)close_one(&d->listeners[i]);
-	}
-	memcpy(d->listeners,fresh,sizeof(fresh));
+	for(size_t j=0;j<nold;j++)if(!reused[j])close_one(&old[j]);
+	memcpy(d->listeners,fresh,count*sizeof(*fresh));
 	d->nlisteners=count;
-	return 0;
+	r=0;
+out:
+	free(old);
+	free(fresh);
+	return r;
 }
 
 static dnsd_link*listener_link(dnsd*d,const dnsd_listener*listener){
@@ -311,47 +475,55 @@ static int tcp_flush(dnsd_tcp_client*client){
 static int tcp_process(dnsd*d,dnsd_tcp_client*client){
 	for(;;){
 		if(!client->output_length&&client->input_length>=2){
-		size_t length=((size_t)client->input[0]<<8)|client->input[1];
-		uint8_t*answer;
-		struct sockaddr_storage from;
-		size_t answer_length=0;
-		if(!length||length>DNSD_PACKET_MAX){
-			tcp_close(d,client);
-			return EPROTO;
-		}
-		if(client->input_length<length+2)return 0;
-		if(!(answer=malloc(DNSD_PACKET_MAX)))return ENOMEM;
-		memset(&from,0,sizeof(from));
-		from.ss_family=client->family;
-		if(client->family==AF_INET){
-			struct sockaddr_in*in=(struct sockaddr_in*)&from;
-			memcpy(&in->sin_addr,client->address,4);
-		}else{
-			struct sockaddr_in6*in6=(struct sockaddr_in6*)&from;
-			memcpy(&in6->sin6_addr,client->address,16);
-		}
-		{
-			dnsd_listener listener;
-			memset(&listener,0,sizeof(listener));
-			listener.loopback=client->family==AF_INET?
-				client->address[0]==127:
-				IN6_IS_ADDR_LOOPBACK((const struct in6_addr*)client->address);
-			strlcpy(listener.link,client->link,sizeof(listener.link));
-			if(answer_query(d,&listener,&from,client->input+2,length,
-			   answer,DNSD_PACKET_MAX,&answer_length)){free(answer);return EIO;}
-		}
-		if(answer_length+2>sizeof(client->output)){
+			size_t frame=0,length;
+			uint8_t*answer;
+			struct sockaddr_storage from;
+			size_t answer_length=0;
+			int f=dns_wire_tcp_frame(client->input,
+				client->input_length,DNSD_PACKET_MAX,&frame);
+			if(f==EAGAIN)return 0;
+			if(f){
+				tcp_close(d,client);
+				return EPROTO;
+			}
+			length=frame-2;
+			if(!(answer=malloc(DNSD_PACKET_MAX)))return ENOMEM;
+			memset(&from,0,sizeof(from));
+			from.ss_family=client->family;
+			if(client->family==AF_INET){
+				struct sockaddr_in*in=(struct sockaddr_in*)&from;
+				memcpy(&in->sin_addr,client->address,4);
+			}else{
+				struct sockaddr_in6*in6=(struct sockaddr_in6*)&from;
+				memcpy(&in6->sin6_addr,client->address,16);
+			}
+			{
+				dnsd_listener listener;
+				memset(&listener,0,sizeof(listener));
+				listener.loopback=client->family==AF_INET?
+					client->address[0]==127:
+					IN6_IS_ADDR_LOOPBACK(
+						(const struct in6_addr*)client->address);
+				strlcpy(listener.link,client->link,
+					sizeof(listener.link));
+				if(answer_query(d,&listener,&from,client->input+2,
+				   length,answer,DNSD_PACKET_MAX,&answer_length)){
+					free(answer);
+					return EIO;
+				}
+			}
+			if(answer_length+2>sizeof(client->output)){
+				free(answer);
+				tcp_close(d,client);
+				return ENOSPC;
+			}
+			client->output[0]=(uint8_t)(answer_length>>8);
+			client->output[1]=(uint8_t)answer_length;
+			memcpy(client->output+2,answer,answer_length);
 			free(answer);
-			tcp_close(d,client);
-			return ENOSPC;
-		}
-		client->output[0]=(uint8_t)(answer_length>>8);
-		client->output[1]=(uint8_t)answer_length;
-		memcpy(client->output+2,answer,answer_length);
-		free(answer);
-		client->output_length=answer_length+2;
-			client->input_length-=length+2;
-			memmove(client->input,client->input+length+2,client->input_length);
+			client->output_length=answer_length+2;
+			client->input_length-=frame;
+			memmove(client->input,client->input+frame,client->input_length);
 		}
 		{
 			int r=tcp_flush(client);

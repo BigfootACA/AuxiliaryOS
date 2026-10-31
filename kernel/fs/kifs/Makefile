@@ -10,7 +10,8 @@ ifeq ($(ARCH),arm64)
 endif
 kifs-libraries := libc libcoro libconf libcompress libimage liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
-kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry httpd
+kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd \
+	dhcpd dnsd dnsd-socket modemd app-registry httpd
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop
 kifs-test-programs := role-probe

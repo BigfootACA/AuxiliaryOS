@@ -1,0 +1,12 @@
+name: dnsd-socket
+type: socket
+description: DNS on the loopback resolver port
+wanted-by: [network]
+before: [netd]
+socket:
+  service: dnsd
+  listen:
+    - "udp://127.0.0.1:53"
+    - "tcp://127.0.0.1:53"
+    - "udp://[::1]:53"
+    - "tcp://[::1]:53"

@@ -28,8 +28,11 @@ static void kernel_event(int bus,int sub,const ipcbus_message*msg,void*data){
 static void dhcp_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	netd*n=data;
 	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_EVENT)
+	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP){
+		n->dhcp_sub=-1;
+	}else if(msg->type==IPCBUS_MSG_EVENT){
 		netd_dhcp_handle_event(n,msg->bus,msg->value);
+	}
 }
 
 static int epoch(char*out,size_t size){
@@ -79,7 +82,7 @@ static void owner_release(netd*n){
 static void dhcp_state_publish(netd*n){
 	cJSON*state=cJSON_CreateObject(),*clients=cJSON_CreateArray();
 	if(!state)return;
-	cJSON_AddBoolToObject(state,"ready",!strcmp(n->children[NETD_CHILD_DHCPD].state,"ready"));
+	cJSON_AddBoolToObject(state,"ready",n->dhcpd.ready);
 	for(size_t i=0;i<n->nconnections;i++)
 		if(n->connections[i].dhcp_started)
 			cJSON_AddItemToArray(clients,cJSON_CreateString(
@@ -88,10 +91,10 @@ static void dhcp_state_publish(netd*n){
 	cJSON_AddItemToObject(state,"servers",netd_dhcp_servers_json(n));
 	{
 		cJSON*problem=cJSON_CreateObject();
-		cJSON_AddNumberToObject(problem,"code",n->children[NETD_CHILD_DHCPD].last_error[0]?EIO:0);
-		cJSON_AddStringToObject(problem,"name",n->children[NETD_CHILD_DHCPD].last_error[0]?
+		cJSON_AddNumberToObject(problem,"code",n->dhcpd.last_error[0]?EIO:0);
+		cJSON_AddStringToObject(problem,"name",n->dhcpd.last_error[0]?
 			"Failed":"None");
-		cJSON_AddStringToObject(problem,"message",n->children[NETD_CHILD_DHCPD].last_error);
+		cJSON_AddStringToObject(problem,"message",n->dhcpd.last_error);
 		cJSON_AddItemToObject(state,"last_error",problem);
 	}
 	if(n->dhcp_state>=0){
@@ -102,7 +105,7 @@ static void dhcp_state_publish(netd*n){
 }
 
 static int subscribe_dhcp(netd*n){
-	if(n->dhcp_sub>=0||!n->children[NETD_CHILD_DHCPD].pid||!n->children[NETD_CHILD_DHCPD].bus)return 0;
+	if(n->dhcp_sub>=0||!n->dhcpd.available)return 0;
 	n->dhcp_sub=ipcbus_subscribe(n->bus,NETD_BUS_PATH"/Dhcp","Events",
 		dhcp_event,n);
 	return n->dhcp_sub<0?(errno==ENOENT?0:errno):0;
@@ -126,11 +129,6 @@ int netd_main(int argc,char**argv){
 	n->bus=n->signal_fd=n->timer_fd=n->startup_fd=-1;
 	n->kernel_sub=n->dhcp_sub=n->dhcp_state=-1;
 	n->root_events=-1;
-	for(unsigned i=0;i<NETD_CHILD_COUNT;i++){
-		n->children[i].state_prop=n->children[i].events=-1;
-		n->children[i].hello=n->children[i].ready=-1;
-		n->children[i].heartbeat=n->children[i].report=-1;
-	}
 	for(size_t i=0;i<ARRAY_SIZE(n->owners);i++)n->owners[i].pidfd=-1;
 	{
 		const char*ready_fd=getenv("ESYSMGR_STARTUP_FD");
@@ -149,10 +147,10 @@ int netd_main(int argc,char**argv){
 	if((n->bus=ipcbus_create())<0){result=errno;goto done;}
 	STAGE("config");
 	if((result=netd_config_load(n)))goto done;
+	STAGE("service state");
+	if((result=netd_prepare_state()))goto done;
 	STAGE("bus objects");
 	if((result=netd_bus_init(n)))goto done;
-	STAGE("supervisor");
-	if((result=netd_supervisor_init(n)))goto done;
 	STAGE("profiles");
 	for(size_t i=0;i<n->nprofiles;i++)
 		if(n->profiles[i].summary_prop<0&&
@@ -166,14 +164,9 @@ int netd_main(int argc,char**argv){
 	n->kernel_sub=ipcbus_subscribe(n->bus,NETD_KERNEL_BUS,"Events",
 		kernel_event,n);
 	if(n->kernel_sub<0&&errno!=ENOENT){result=errno;goto done;}
-	STAGE("dhcpd");
-	if((result=netd_dhcp_start(n)))goto done;
-	dhcp_state_publish(n);
-	STAGE("dnsd");
-	if((result=netd_dns_start(n)))goto done;
 	STAGE("signals");
 	sigemptyset(&signals);sigaddset(&signals,SIGTERM);sigaddset(&signals,SIGINT);
-	sigaddset(&signals,SIGCHLD);sigprocmask(SIG_BLOCK,&signals,NULL);
+	sigprocmask(SIG_BLOCK,&signals,NULL);
 	if((n->signal_fd=signalfd(-1,&signals,SFD_CLOEXEC|SFD_NONBLOCK))<0){
 		result=errno;goto done;
 	}
@@ -204,6 +197,8 @@ int netd_main(int argc,char**argv){
 		if(r<0&&errno!=EINTR){result=errno;goto done;}
 		if(fds[0].revents&POLLIN){
 			if(ipcbus_poll(n->bus,0)<0&&errno!=EINTR){result=errno;goto done;}
+			(void)netd_service_poll(n);
+			(void)subscribe_dhcp(n);
 			dhcp_state_publish(n);
 		}
 		netd_owner_reap(n);
@@ -215,46 +210,38 @@ int netd_main(int argc,char**argv){
 		if(fds[1].revents&POLLIN){
 			struct signalfd_siginfo info;
 			while(read(n->signal_fd,&info,sizeof(info))==(ssize_t)sizeof(info)){
-				if(info.ssi_signo==SIGCHLD)netd_supervisor_signal(n);
-				else n->stop=1;
+				n->stop=1;
 			}
 		}
 		if(fds[2].revents&POLLIN){
 			uint64_t ticks;
 			while(read(n->timer_fd,&ticks,sizeof(ticks))==(ssize_t)sizeof(ticks))
-				netd_supervisor_poll(n,0);
+				(void)netd_service_poll(n);
 			(void)netd_wifi_poll(n);
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
 			(void)subscribe_dhcp(n);
-				bool settled=true,all_ready=true;
-				const char*problem=NULL;
-				for(unsigned i=0;i<NETD_CHILD_COUNT;i++){
-					if(strcmp(n->children[i].state,"ready"))all_ready=false;
-					if(strcmp(n->children[i].state,"ready")&&
-					   strcmp(n->children[i].state,"failed")&&
-					   !(n->children[i].pid&&net_now_ms()>start_deadline))
-						settled=false;
-					if(!problem&&strcmp(n->children[i].state,"ready")&&
-					   n->children[i].last_error[0])
-						problem=n->children[i].last_error;
-				}
+			{
+				bool all_ready=n->dhcpd.ready&&n->dnsd.ready;
+				bool settled=all_ready||net_now_ms()>start_deadline;
+				const char*problem=n->dhcpd.last_error[0]?
+					n->dhcpd.last_error:n->dnsd.last_error;
 				if(!ready&&settled){
 					n->degraded=!all_ready;
+					if(netd_reconcile(n))n->degraded=true;
 					if(n->startup_fd>=0){
 						if(write(n->startup_fd,"OK\n",3)!=3){result=EIO;goto done;}
-					close(n->startup_fd);n->startup_fd=-1;
-				}
-				if((result=netd_reconcile(n)))goto done;
+						close(n->startup_fd);n->startup_fd=-1;
+					}
 					n->ready=true;
 					(void)netd_publish_state(n);
 					netd_event(n,"ready",NETD_BUS_PATH,NULL,
 						n->degraded?problem:NULL);
 					ready=1;
 				}
+			}
 		}
-		if(n->dhcp_state>=0&&n->children[NETD_CHILD_DHCPD].bus&&
-		   !strcmp(n->children[NETD_CHILD_DHCPD].state,"ready"))dhcp_state_publish(n);
+		if(n->dhcp_state>=0&&n->dhcpd.ready)dhcp_state_publish(n);
 	}
 	result=0;
 done:
@@ -269,9 +256,8 @@ done:
 		for(size_t i=0;i<n->nconnections;i++)
 			if(strcmp(n->connections[i].state,"disconnected"))
 			(void)netd_stop_connection(n,&n->connections[i],true,NULL,0);
-		(void)netd_dhcp_stop(n,true);
-		(void)netd_dns_stop(n);
 		netd_dns_restore(n);
+		netd_dns_sockets_close(n);
 		owner_release(n);
 	}
 	if(n->startup_fd>=0)close(n->startup_fd);

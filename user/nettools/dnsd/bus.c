@@ -2,6 +2,7 @@
 #include<arpa/inet.h>
 #include<ctype.h>
 #include<errno.h>
+#include<limits.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -10,7 +11,6 @@
 #include<sys/prctl.h>
 #include<sys/random.h>
 #include<sys/resource.h>
-#include<sys/capability.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
 #include"../nettools.h"
@@ -46,24 +46,10 @@ static int error(ipcbus_call*call,int code,const char*message){
 	return ipcbus_reply_error(call,-code,name,message);
 }
 
-static void parent_done(int bus,int async,const ipcbus_message*msg,void*data){
-	dnsd*d=data;
-	(void)bus;(void)async;
-	if(msg->type==IPCBUS_MSG_REPLY&&msg->error)d->stop=1;
-}
-
-static void parent_call(dnsd*d,const char*name,ipcbus_value*args){
-	if(ipcbus_call_method_async(d->bus,DNSD_PARENT_CHILD,name,args,0,
-	   parent_done,d)<0)d->stop=1;
-	ipcbus_value_free(args);
-}
-
 int dnsd_publish(dnsd*d,const char*kind,const char*message){
 	cJSON*event=cJSON_CreateObject();
 	int r=0;
 	if(!event)return ENOMEM;
-	cJSON_AddStringToObject(event,"epoch",d->epoch);
-	cJSON_AddNumberToObject(event,"child_generation",(double)d->child_generation);
 	cJSON_AddNumberToObject(event,"config_generation",(double)d->config_generation);
 	cJSON_AddStringToObject(event,"kind",kind);
 	if(message){
@@ -332,23 +318,8 @@ static int parse_settings(dnsd*d,ipcbus_view settings,char*message,size_t size){
 }
 
 static bool identity(dnsd*d,const ipcbus_message*msg){
-	const char*epoch=view_string(msg->value,"epoch");
-	int64_t generation;
-	return msg->uid==0&&msg->tgid==d->controller_tgid&&
-		msg->bus==d->controller_bus&&epoch&&!strcmp(epoch,d->epoch)&&
-		ipcbus_view_int(ipcbus_view_get(msg->value,"child_generation"),
-			&generation)&&(uint64_t)generation==d->child_generation;
-}
-
-static void notify_ready(dnsd*d){
-	ipcbus_value*args=ipcbus_value_map();
-	if(!args)return;
-	ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-	ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-		(int64_t)d->child_generation));
-	ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-		(int64_t)d->config_generation));
-	parent_call(d,"Ready",args);
+	(void)d;
+	return msg->uid==0;
 }
 
 static bool listener_link_known(ipcbus_view listeners,dnsd_link*links,
@@ -384,7 +355,8 @@ static int configure(dnsd*d,ipcbus_call*call,ipcbus_view value){
 		free(links);
 		return error(call,EINVAL,"DNS listener link is not configured");
 	}
-	if((r=dnsd_listener_update(d,listeners,message,sizeof(message)))){
+	if((r=dnsd_listener_update(d,listeners,
+	   ipcbus_view_get(value,"sockets"),message,sizeof(message)))){
 		free(links);
 		strlcpy(d->state,"degraded",sizeof(d->state));
 		strlcpy(d->last_error,message,sizeof(d->last_error));
@@ -426,12 +398,10 @@ static int configure(dnsd*d,ipcbus_call*call,ipcbus_view value){
 	dnsd_cache_clear(d);
 	d->configured=true;
 	d->ready=true;
-	d->ready_pending=false;
 	strlcpy(d->state,"ready",sizeof(d->state));
 	d->last_error[0]=0;
 	publish_state(d);
 	dnsd_publish(d,"config-applied",NULL);
-	notify_ready(d);
 	return reply(call,NULL);
 }
 
@@ -578,7 +548,19 @@ static int32_t control_named(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data,const char*name){
 	dnsd*d=data;
 	(void)bus;
-	if(!identity(d,msg))return error(call,EACCES,"child identity mismatch");
+	if(!identity(d,msg))return error(call,EACCES,"control identity mismatch");
+	if(!strcmp(name,"Ping")){
+		cJSON*answer=cJSON_CreateObject();
+		int r;
+		if(!answer)return error(call,ENOMEM,"ping");
+		cJSON_AddBoolToObject(answer,"ready",d->configured);
+		cJSON_AddNumberToObject(answer,"pid",(double)getpid());
+		cJSON_AddNumberToObject(answer,"config_generation",
+			(double)d->config_generation);
+		r=reply(call,answer);
+		cJSON_Delete(answer);
+		return r;
+	}
 	if(!strcmp(name,"Configure"))return configure(d,call,msg->value);
 	if(!strcmp(name,"SetLeases")){
 		int64_t generation;
@@ -603,6 +585,7 @@ static int32_t control_##_name(int bus,ipcbus_call*call, \
 	(void)bus;return control_named(bus,call,msg,data,#_name); \
 }
 CONTROL_METHOD(Configure)
+CONTROL_METHOD(Ping)
 CONTROL_METHOD(SetLeases)
 CONTROL_METHOD(Shutdown)
 
@@ -616,66 +599,27 @@ PUBLIC_METHOD(query)
 PUBLIC_METHOD(get_config)
 PUBLIC_METHOD(flush)
 
-static void parent_event(int bus,int sub,const ipcbus_message*msg,void*data){
-	dnsd*d=data;
-	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP)d->stop=1;
-}
-
 static void signal_stop(int number){
 	(void)number;
 	if(running)running->stop=1;
 }
 
-static __attribute__((noinline)) uint64_t child_hello(dnsd*d){
-	ipcbus_value*args=ipcbus_value_map();ipcbus_result hello={0};
-	int64_t controller_pid,controller_bus,heartbeat;
-	if(!args)return 0;
-	ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-	ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-		(int64_t)d->child_generation));
-	ipcbus_value_set(args,"version",ipcbus_value_int(1));
-	if(ipcbus_call_method(d->bus,DNSD_PARENT_CHILD,"Hello",args,&hello)<0){
-		ipcbus_value_free(args);
-		return 0;
-	}
-	ipcbus_value_free(args);
-	if(hello.status<0||!ipcbus_view_int(ipcbus_view_get(hello.value,
-		"controller_tgid"),&controller_pid)||
-	   !ipcbus_view_int(ipcbus_view_get(hello.value,"controller_bus"),
-		&controller_bus)||
-	   !ipcbus_view_int(ipcbus_view_get(hello.value,"heartbeat_ms"),
-		&heartbeat)||controller_pid!=getppid()||controller_bus<=0||
-	   heartbeat<=0){
-		ipcbus_result_release(d->bus,&hello);
-		return 0;
-	}
-	d->controller_tgid=(pid_t)controller_pid;
-	d->controller_bus=(uint64_t)controller_bus;
-	ipcbus_result_release(d->bus,&hello);
-	return (uint64_t)heartbeat;
-}
-
-static int drop_privileges(void){
-	struct __user_cap_header_struct header={
-		.version=_LINUX_CAPABILITY_VERSION_3,
-		.pid=0,
-	};
-	struct __user_cap_data_struct caps[2]={{0}};
-	if(setgroups(0,NULL)<0)return errno;
-	if(setgid(NETD_DNS_GID)<0)return errno;
-	if(prctl(PR_SET_KEEPCAPS,1,0,0,0)<0)return errno;
-	if(setuid(NETD_DNS_UID)<0)return errno;
-	if(prctl(PR_SET_KEEPCAPS,0,0,0,0)<0)return errno;
-	caps[0].permitted=(1U<<CAP_NET_RAW)|(1U<<CAP_NET_BIND_SERVICE);
-	caps[0].effective=caps[0].permitted;
-	if(capset(&header,caps)<0)return errno;
+static int startup_ready(void){
+	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	char*end;
+	long fd;
+	if(!text||!*text)return 0;
+	fd=strtol(text,&end,10);
+	if(*end||fd<0||fd>INT_MAX)return EINVAL;
+	if(write((int)fd,"OK\n",3)!=3)return errno;
+	close((int)fd);
 	return 0;
 }
 
 static int create_objects(dnsd*d){
 	static const struct{const char*name;ipcbus_method_cb cb;}control[]={
 		{"Configure",control_Configure},
+		{"Ping",control_Ping},
 		{"SetLeases",control_SetLeases},
 		{"Shutdown",control_Shutdown},
 	};
@@ -686,18 +630,15 @@ static int create_objects(dnsd*d){
 		{"Flush",public_method_flush},
 	};
 	int handle;
-	if(ipcbus_set_policy(d->bus,DNSD_BUS_PATH,NETD_DNS_UID,-1)<0||
-	   ipcbus_set_mode(d->bus,0500)<0)return errno;
+	if(ipcbus_set_mode(d->bus,0500)<0)return errno;
 	d->events=ipcbus_create_channel(d->bus,DNSD_BUS_PATH,"Events");
-	d->epoch_prop=ipcbus_create_property(d->bus,DNSD_BUS_PATH,"Epoch",
-		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
 	d->generation_prop=ipcbus_create_property(d->bus,DNSD_BUS_PATH,"Generation",
 		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
 	d->state_prop=ipcbus_create_property(d->bus,DNSD_BUS_PATH,"State",
 		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	if(d->events<0||d->epoch_prop<0||d->generation_prop<0||d->state_prop<0)
+	if(d->events<0||d->generation_prop<0||d->state_prop<0)
 		return errno;
-	if(ipcbus_chmod(d->events,0444)<0||ipcbus_chmod(d->epoch_prop,0444)<0||
+	if(ipcbus_chmod(d->events,0444)<0||
 	   ipcbus_chmod(d->generation_prop,0444)<0||
 	   ipcbus_chmod(d->state_prop,0444)<0)return errno;
 	for(size_t i=0;i<ARRAY_SIZE(public);i++)
@@ -705,8 +646,6 @@ static int create_objects(dnsd*d){
 		   public[i].cb,d))<0||ipcbus_chmod(handle,0555)<0)return errno;
 	{
 		ipcbus_writer w;
-		ipcbus_writer_init(&w,NULL,0);ipcbus_write_string(&w,d->epoch);
-		ipcbus_property_set_writer(d->epoch_prop,&w);ipcbus_writer_fini(&w);
 		ipcbus_writer_init(&w,NULL,0);ipcbus_write_int(&w,0);
 		ipcbus_property_set_writer(d->generation_prop,&w);ipcbus_writer_fini(&w);
 	}
@@ -728,11 +667,12 @@ int dnsd_main(int argc,char**argv){
 	dnsd*d=calloc(1,sizeof(*d));
 	struct pollfd*fds=NULL;
 	struct rlimit core={0};
-	uint64_t heartbeat,deadline;
 	int result=1;
+	(void)argv;
+	if(argc!=1){fprintf(stderr,"usage: dnsd\n");return 2;}
 	if(!d)return 1;
 	d->bus=d->events=d->control_events=-1;
-	d->state_prop=d->epoch_prop=d->generation_prop=-1;
+	d->state_prop=d->generation_prop=-1;
 	d->control_configure=d->control_leases=d->control_shutdown=-1;
 	d->max_entries=DNSD_CACHE_ENTRIES;
 	d->max_bytes=DNSD_CACHE_BYTES;
@@ -742,25 +682,13 @@ int dnsd_main(int argc,char**argv){
 	d->timeout_ms=2000;
 	d->attempts=2;
 	strlcpy(d->state,"starting",sizeof(d->state));
-	if(argc!=5||strcmp(argv[1],"--parent-epoch")||
-	   strcmp(argv[3],"--generation"))goto bad_argv;
-	if(strlen(argv[2])!=32||!strcmp(argv[4],"0"))goto bad_argv;
-	{
-		char*end;unsigned long long generation=strtoull(argv[4],&end,10);
-		if(*end||generation>INT_MAX)goto bad_argv;
-		d->child_generation=generation;
-	}
-	strlcpy(d->epoch,argv[2],sizeof(d->epoch));
 	(void)setrlimit(RLIMIT_CORE,&core);
 	(void)prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL);
 	if((d->bus=ipcbus_create())<0)goto done;
 	if((result=create_objects(d)))goto done;
-	if(ipcbus_watch_property(d->bus,DNSD_PARENT_CHILD,"State",parent_event,d)<0)
-		goto done;
 	if((result=dnsd_hosts_load(d,"/etc/hosts")))goto done;
-	if((result=drop_privileges()))goto done;
-	if(!(heartbeat=child_hello(d))){result=EPROTO;goto done;}
-	deadline=net_now_ms()+heartbeat;
+	if((result=dnsd_listener_inherit(d)))goto done;
+	if((result=startup_ready()))goto done;
 	if(!(fds=calloc(DNSD_MAX_LISTENERS*4+1,sizeof(*fds)))){result=ENOMEM;goto done;}
 	running=d;
 	signal(SIGTERM,signal_stop);signal(SIGINT,signal_stop);
@@ -774,9 +702,6 @@ int dnsd_main(int argc,char**argv){
 			goto done;
 		count+=extra;
 		(void)dnsd_listener_poll(d,now);
-		if(deadline<=now)timeout=0;
-		else if(deadline-now<INT_MAX&&(int)(deadline-now)<timeout)
-			timeout=(int)(deadline-now);
 		if(poll(fds,count,timeout)<0&&errno!=EINTR){result=errno;goto done;}
 		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR){
 			result=errno;
@@ -786,19 +711,6 @@ int dnsd_main(int argc,char**argv){
 			(void)dnsd_listener_data(d,fds[i].fd,fds[i].revents,
 				net_now_ms());
 		}
-		now=net_now_ms();
-		if(now>=deadline){
-			ipcbus_value*args=ipcbus_value_map();
-			if(args){
-				ipcbus_value_set(args,"epoch",ipcbus_value_string(d->epoch));
-				ipcbus_value_set(args,"child_generation",ipcbus_value_int(
-					(int64_t)d->child_generation));
-				ipcbus_value_set(args,"config_generation",ipcbus_value_int(
-					(int64_t)d->config_generation));
-				parent_call(d,"Heartbeat",args);
-			}
-			deadline=now+heartbeat;
-		}
 	}
 	result=0;
 done:
@@ -807,8 +719,4 @@ done:
 	if(d->bus>=0)ipcbus_destroy(d->bus);
 	free(d);
 	return result;
-bad_argv:
-	fprintf(stderr,"usage: dnsd --parent-epoch EPOCH --generation N\n");
-	free(d);
-	return 2;
 }

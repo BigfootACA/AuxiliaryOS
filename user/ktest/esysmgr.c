@@ -1423,6 +1423,79 @@ static bool dns_names_wait(bool server,bool search,int timeout_ms){
 	}
 }
 
+// a field of a process status, its value without the label, as text
+static bool status_field(pid_t pid,const char*field,char*out,size_t len){
+	char path[64];
+	char*text;
+	size_t used=0,flen=strlen(field);
+	bool found=false;
+	out[0]=0;
+	if(pid<=0)return false;
+	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
+	if(!(text=read_file(path)))return false;
+	for(char*line=text;line&&*line;){
+		char*end=strchr(line,'\n');
+		if(!strncmp(line,field,flen)&&line[flen]==':'){
+			const char*value=line+flen+1;
+			while(*value==' '||*value=='\t')value++;
+			for(size_t i=0;value[i]&&value[i]!='\n'&&used+1<len;i++)
+				out[used++]=value[i];
+			out[used]=0;
+			found=true;
+			break;
+		}
+		if(!end)break;
+		line=end+1;
+	}
+	free(text);
+	return found;
+}
+
+/*
+ * dhcpd, dnsd and modemd are esysmgr units with their own accounts; the
+ * manager sets who they run as and what they may do at exec, so nothing
+ * in them drops privileges itself. dnsd binds no privileged port either:
+ * its loopback sockets come from dnsd-socket.
+ */
+static void test_service_accounts(void){
+	static const struct{
+		const char*unit;
+		unsigned uid;
+		unsigned long long caps;
+	}units[]={
+		{"dhcpd",993U,1ULL<<13},
+		{"dnsd",992U,0ULL},
+		{"modemd",991U,0ULL},
+	};
+	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
+		const char*unit=units[i].unit;
+		char state[32];
+		char uid[64]="",caps[64]="",want[64];
+		pid_t pid;
+		bool started,uid_ok,caps_ok;
+		get_field(unit,"status",state,sizeof(state));
+		if(strcmp(state,"running"))call("Start",unit);
+		started=reaches(unit,"running",2000);
+		pid=started?main_pid(unit):0;
+		uid_ok=status_field(pid,"Uid",uid,sizeof(uid))&&
+			strtoul(uid,NULL,10)==units[i].uid;
+		caps_ok=status_field(pid,"CapEff",caps,sizeof(caps))&&
+			strtoull(caps,NULL,16)==units[i].caps;
+		snprintf(want,sizeof(want),"%u",units[i].uid);
+		if(!uid_ok)printf("  %s runs as uid %s, not %s\n",unit,
+			uid[0]?uid:"-",want);
+		snprintf(want,sizeof(want),"%016llx",units[i].caps);
+		if(!caps_ok)printf("  %s has CapEff %s, not %s\n",unit,
+			caps[0]?caps:"-",want);
+		check(started&&uid_ok&&caps_ok,
+			"the manager gives each network service its account, and only dhcpd a capability");
+	}
+	check(count_pids("netd")==1,
+		"netd runs no children: the services are units of their own");
+	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
+		"the DHCP and DNS services are separate running units");
+}
+
 // the network units: a lease on boot, and one's own address, route and name server
 static void test_networks(void){
 	static const char mine[]="# not esysmgr's\nnameserver 203.0.113.9\n";
@@ -1437,6 +1510,7 @@ static void test_networks(void){
 	if(!pid)_exit(netd_unprivileged());
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		!WEXITSTATUS(status),"netd keeps snapshots and configuration root-only");
+	test_service_accounts();
 	check(!call("Start","test-net")&&reaches("test-net","running",2000),"a network unit of an address and a route starts");
 	check(has_address("eth0","192.0.2.2"),"its address is on the interface");
 	// 198.51.100.0, little endian in hex

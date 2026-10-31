@@ -10,7 +10,7 @@ int main(void){
 	static const struct suite suites[]={
 		{"values",test_values},
 		{"profile",test_profile},
-		{"supervisor",test_supervisor},
+		{"service",test_service},
 		{"owner",test_owner},
 		{"dhcp-client",test_dhcp_client},
 		{"cli",test_cli},

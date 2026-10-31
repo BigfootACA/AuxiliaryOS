@@ -486,13 +486,6 @@ int netctl_commands(const netctl_options*options,int argc,char**argv){
 		r=call_result(bus,NETD_ROOT,"Reload",NULL,&answer);
 		if(!r)netctl_output(options,answer);
 		cJSON_Delete(answer);
-	}else if(!strcmp(argv[0],"child")&&argc==3&&!strcmp(argv[1],"restart")){
-		cJSON*args=cJSON_CreateObject();if(!args)r=ENOMEM;
-		else{
-			cJSON_AddStringToObject(args,"kind",argv[2]);
-			r=operation_call(bus,options,NETD_ROOT,"RestartChild",args);
-			cJSON_Delete(args);
-		}
 	}else if(!strcmp(argv[0],"cancel")&&argc==2){
 		char path[NETD_PATH_MAX];cJSON*answer=NULL;
 		snprintf(path,sizeof(path),NETD_ROOT"/Operations/%s",argv[1]);

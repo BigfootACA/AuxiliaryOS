@@ -8,6 +8,7 @@
 #include<sys/wait.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
+#include"../netd/netd.h"
 #include"tests.h"
 
 #define IPV4_HEADER 20U
@@ -949,26 +950,28 @@ static int test_privileges(void){
 	pid_t pid;
 	int status=0;
 	if(geteuid())return 0;
-	test_check(&r,!dhcpd_store_prepare(),
-		"hand the lease store to the DHCP user");
-	(void)rmdir(clients);
-	(void)unlink(clients);
-	(void)rmdir(target);
-	(void)mkdir(target,0755);
-	test_check(&r,!symlink(target,clients),
-		"plant a symlink where the lease directory belongs");
-	test_check(&r,!dhcpd_store_prepare()&&!lstat(clients,&st)&&
-		S_ISLNK(st.st_mode)&&!stat(target,&st)&&
-		st.st_uid==0&&st.st_gid==0,
-		"never chown through a symlink in the lease store");
-	(void)unlink(clients);
-	(void)rmdir(target);
+	test_check(&r,!netd_prepare_state(),
+		"prepare the lease store for the DHCP user");
 	test_check(&r,!stat("/var/lib/netd",&st)&&st.st_uid==0&&
 		(st.st_mode&0777)==0711&&
 		!stat("/var/lib/netd/dhcp",&st)&&
 		st.st_uid==NETD_DHCP_UID&&st.st_gid==NETD_DHCP_GID&&
 		(st.st_mode&0777)==0700,
 		"keep the parent root-owned and hand only the tree to the daemon");
+	(void)rmdir(clients);
+	(void)unlink(clients);
+	(void)rmdir(target);
+	(void)mkdir(target,0755);
+	test_check(&r,!symlink(target,clients),
+		"plant a symlink where the lease directory belongs");
+	test_check(&r,netd_prepare_state()==ELOOP&&!lstat(clients,&st)&&
+		S_ISLNK(st.st_mode)&&!stat(target,&st)&&
+		st.st_uid==0&&st.st_gid==0,
+		"never chown through a symlink in the lease store");
+	(void)unlink(clients);
+	(void)rmdir(target);
+	test_check(&r,!netd_prepare_state(),
+		"restore the lease store after the link");
 	pid=fork();
 	if(pid==0){
 		if(setgid(1000)<0||setuid(1000)<0)_exit(10);
@@ -983,12 +986,12 @@ static int test_privileges(void){
 	if(pid==0){
 		static dhcp_client c,loaded;
 		struct stat st;
-		if(dhcpd_drop_privileges())_exit(12);
+		gid_t group=NETD_DHCP_GID;
+		if(setgroups(1,&group)<0||setgid(NETD_DHCP_GID)<0||
+		   setuid(NETD_DHCP_UID)<0)_exit(12);
 		if(geteuid()!=NETD_DHCP_UID||getegid()!=NETD_DHCP_GID)_exit(13);
 		if(setuid(0)==0)_exit(14);
-		int fd=socket(AF_PACKET,SOCK_DGRAM|SOCK_CLOEXEC,htons(ETH_P_IP));
-		if(fd<0)_exit(15);
-		close(fd);
+		if(dhcpd_store_prepare())_exit(15);
 		base_client(&c);
 		strlcpy(c.link,"store-test",sizeof(c.link));
 		c.lease_valid=true;c.lease.address_raw=0xc000020aU;
@@ -999,13 +1002,7 @@ static int test_privileges(void){
 		c.lease.renew_ms=c.lease.acquired_ms+5000;
 		c.lease.rebind_ms=c.lease.acquired_ms+7000;
 		c.lease.expire_ms=c.lease.acquired_ms+9000;
-		{
-			int saved=dhcp_lease_save(&c);
-			if(saved){
-				printf("dhcp lease save error: %d\n",saved);
-				_exit(16);
-			}
-		}
+		if(dhcp_lease_save(&c))_exit(16);
 		if(stat("/var/lib/netd/dhcp/clients",&st)<0||
 		   st.st_uid!=NETD_DHCP_UID||st.st_gid!=NETD_DHCP_GID||
 		   (st.st_mode&0777)!=0700)_exit(19);
@@ -1019,7 +1016,7 @@ static int test_privileges(void){
 		if(!WIFEXITED(status)||WEXITSTATUS(status))
 			printf("dhcp privilege child status: 0x%x\n",status);
 		test_check(&r,WIFEXITED(status)&&WEXITSTATUS(status)==0,
-			"drop to the DHCP uid with only raw packet access");
+			"use the DHCP service account for the lease store");
 	}
 	return (int)r.failed;
 }

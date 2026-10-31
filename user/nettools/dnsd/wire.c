@@ -239,6 +239,17 @@ int dns_wire_response(const uint8_t*query,size_t query_length,
 	return 0;
 }
 
+int dns_wire_tcp_frame(const uint8_t*data,size_t length,size_t maximum,
+	size_t*frame){
+	size_t size;
+	if(!data||!frame||length<2)return EAGAIN;
+	size=((size_t)data[0]<<8)|data[1];
+	if(!size||size>maximum)return EBADMSG;
+	if(length<size+2)return EAGAIN;
+	*frame=size+2;
+	return 0;
+}
+
 static int soa_minimum(const dns_rr*rr,uint32_t*minimum){
 	char name[DNSD_NAME_MAX];
 	size_t next;

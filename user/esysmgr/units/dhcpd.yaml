@@ -1,0 +1,19 @@
+name: dhcpd
+type: service
+description: DHCP client and server service
+after: [base]
+restart:
+  mode: failed
+  delay: 2
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/network/Dhcp
+  capabilities: [net_raw]
+  actions:
+    start:
+      command: /bin/nettools dhcpd
+      user: dhcpd
+      group: dhcpd

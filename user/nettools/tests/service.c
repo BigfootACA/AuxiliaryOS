@@ -1,89 +1,26 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include<sys/wait.h>
 #include<sys/stat.h>
 #include"../netd/netd.h"
 #include"tests.h"
 
 static void init_netd(netd*n){
-	netd_child*child;
 	memset(n,0,sizeof(*n));
-	child=&n->children[NETD_CHILD_DHCPD];
 	n->bus=-1;
 	n->state_prop=-1;
-	child->state_prop=-1;
 	strlcpy(n->epoch,"0123456789abcdef0123456789abcdef",sizeof(n->epoch));
-	strlcpy(child->epoch,n->epoch,sizeof(child->epoch));
-	child->generation=7;
-	child->last_exit=-1;
-	child->last_signal=-1;
 }
 
-static int test_child_exit(void){
-	static netd n;
-	struct test_result r={0};
-	uint64_t before;
-	netd_child*child;
-	init_netd(&n);
-	child=&n.children[NETD_CHILD_DHCPD];
-	before=net_now_ms();
-	child->pid=1001;
-	strlcpy(child->state,"registered",sizeof(child->state));
-	netd_child_exited(&n,1<<8);
-	test_check(&r,child->pid==0&&child->last_exit==1,
-		"reap and record the tracked child exit");
-	test_check(&r,!strcmp(child->state,"backoff")&&
-		child->restart_count==1&&child->restart_deadline>before,
-		"enter bounded restart backoff after a child exit");
-	for(unsigned i=2;i<=5;i++){
-		child->pid=1000+i;
-		netd_child_exited(&n,1<<8);
-	}
-	test_check(&r,child->restart_count==5&&
-		!strcmp(child->state,"failed")&&child->window_crashes>=5,
-		"stop restarting after five crashes in one window");
-	return (int)r.failed;
-}
-
-static int test_stop_and_ready(void){
-	static netd n;
-	struct test_result r={0};
-	netd_child*child;
-	init_netd(&n);
-	child=&n.children[NETD_CHILD_DHCPD];
-	child->pid=2001;
-	child->stop_requested=true;
-	netd_child_exited(&n,0);
-	test_check(&r,!strcmp(child->state,"stopped")&&
-		!child->stop_requested,"record a requested stop without retrying");
-	child->pid=2002;
-	child->stop_requested=true;
-	child->restart_requested=true;
-	netd_child_exited(&n,0);
-	test_check(&r,!strcmp(child->state,"backoff")&&
-		!child->restart_requested,"allow an explicit restart after stopping");
-	child->pid=2003;
-	strlcpy(child->state,"ready",sizeof(child->state));
-	child->ready_since=net_now_ms()-61000;
-	child->restart_count=3;
-	child->window_crashes=4;
-	netd_supervisor_poll(&n,0);
-	test_check(&r,child->restart_count==0&&child->window_crashes==0,
-		"reset the crash budget after a minute of readiness");
-	return (int)r.failed;
-}
-
-static int expired_event(netd*n,int bus,const char*epoch,uint64_t generation){
+static int dhcp_event(netd*n,int bus,const char*kind,const char*link,
+	int64_t lease_id){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
 	int r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	ipcbus_write_key(&w,"epoch");ipcbus_write_string(&w,epoch);
-	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
-	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,"expired");
-	ipcbus_write_key(&w,"link");ipcbus_write_string(&w,"l1_1");
-	ipcbus_write_key(&w,"lease_id");ipcbus_write_int(&w,4);
+	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,kind);
+	ipcbus_write_key(&w,"link");ipcbus_write_string(&w,link);
+	ipcbus_write_key(&w,"lease_id");ipcbus_write_int(&w,lease_id);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=netd_dhcp_handle_event(n,bus,
@@ -92,31 +29,147 @@ static int expired_event(netd*n,int bus,const char*epoch,uint64_t generation){
 	return r;
 }
 
-static int test_event_generation(void){
+static int expired_event(netd*n,int bus,const char*link){
+	return dhcp_event(n,bus,"expired",link,4);
+}
+
+static int test_event(void){
 	static netd n;
 	struct test_result r={0};
-	netd_child*child;
 	init_netd(&n);
-	child=&n.children[NETD_CHILD_DHCPD];
-	child->bus=7;
 	n.nconnections=1;
 	strlcpy(n.connections[0].link,"l1_1",sizeof(n.connections[0].link));
 	strlcpy(n.connections[0].state,"connected",
 		sizeof(n.connections[0].state));
+	n.connections[0].operation_prop=-1;
 	n.connections[0].lease=cJSON_CreateObject();
 	n.connections[0].dhcp_started=true;
-	test_check(&r,expired_event(&n,7,"ffffffffffffffffffffffffffffffff",7)==0&&
-		n.connections[0].lease,"ignore an event from an old manager epoch");
-	test_check(&r,expired_event(&n,7,n.epoch,8)==0&&
-		n.connections[0].lease,"ignore an event from an old child generation");
-	child->bus=8;
-	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
-		n.connections[0].lease,
-		"ignore an event from another child bus");
-	child->bus=7;
-	test_check(&r,expired_event(&n,7,n.epoch,7)==0&&
+	test_check(&r,expired_event(&n,7,"unknown")==0&&
+		n.connections[0].lease,"ignore an event for an unknown link");
+	test_check(&r,expired_event(&n,7,"l1_1")==0&&
 		!n.connections[0].lease&&!n.connections[0].dhcp_started,
-		"accept expiry only from the current child generation");
+		"withdraw a connection when its lease expires");
+	return (int)r.failed;
+}
+
+static bool operation_is(netd*n,const char*path,const char*expected){
+	ipcbus_result result={0};
+	const char*state;
+	bool matches=false;
+	if(ipcbus_read_property(n->bus,path,"State",&result)<0)return false;
+	state=ipcbus_view_string(ipcbus_view_get(result.value,"state"),NULL);
+	matches=state&&!strcmp(state,expected);
+	ipcbus_result_release(n->bus,&result);
+	return matches;
+}
+
+static int renew_test_init(netd*n,netd_connection**connection){
+	init_netd(n);
+	if((n->bus=ipcbus_create())<0)return errno;
+	n->nconnections=1;
+	*connection=&n->connections[0];
+	strlcpy((*connection)->id,"c00000001",sizeof((*connection)->id));
+	strlcpy((*connection)->link,"l1_1",sizeof((*connection)->link));
+	strlcpy((*connection)->state,"connected",sizeof((*connection)->state));
+	(*connection)->state_prop=(*connection)->events=
+		(*connection)->operation_prop=-1;
+	(*connection)->dhcp_started=true;
+	return 0;
+}
+
+static int begin_pending_renew(netd*n,netd_connection*c){
+	char path[NETD_PATH_MAX];
+	int r=netd_operation(n,c->id,"running",path,sizeof(path));
+	if(r)return r;
+	strlcpy(c->operation,path,sizeof(c->operation));
+	c->renew_pending=true;
+	return 0;
+}
+
+static void check_retry(struct test_result*r,netd*n,netd_connection*c,
+	const char*name){
+	char previous[NETD_PATH_MAX],operation[NETD_PATH_MAX];
+	int status;
+	strlcpy(previous,c->operation,sizeof(previous));
+	c->dhcp_started=true;
+	status=netd_connection_renew(n,c,operation,sizeof(operation));
+	test_check(r,status!=EBUSY&&operation[0]&&
+		strcmp(previous,operation)&&!strcmp(c->operation,operation),name);
+	test_check(r,!c->renew_pending&&operation_is(n,operation,"failed"),
+		"a retry publishes its own terminal operation state");
+}
+
+static int test_daemon_renew_failure(bool restart){
+	static netd n;
+	struct test_result r={0};
+	netd_connection*c;
+	if(renew_test_init(&n,&c))return 1;
+	n.dhcpd.available=true;
+	n.dhcpd.pid=123;
+	test_check(&r,!begin_pending_renew(&n,c),
+		"create an accepted DHCP renewal operation");
+	if(restart)
+		netd_service_ping_update(&n,&n.dhcpd,"dhcpd",0,124);
+	else
+		netd_service_ping_update(&n,&n.dhcpd,"dhcpd",ENOENT,0);
+	test_check(&r,!c->renew_pending&&operation_is(&n,c->operation,"failed"),
+		restart?"fail a pending renew when dhcpd restarts":
+		"fail a pending renew when dhcpd disappears");
+	check_retry(&r,&n,c,"allow another Renew after a daemon failure");
+	(void)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
+
+static int test_dhcp_failure_renew(const char*kind){
+	static netd n;
+	struct test_result r={0};
+	netd_connection*c;
+	char event_name[80],failure_name[96],retry_name[96];
+	if(renew_test_init(&n,&c))return 1;
+	snprintf(event_name,sizeof(event_name),"handle a DHCP %s event",kind);
+	snprintf(failure_name,sizeof(failure_name),
+		"finish a pending renew as failed after DHCP %s",kind);
+	snprintf(retry_name,sizeof(retry_name),
+		"allow another Renew after DHCP %s",kind);
+	test_check(&r,!begin_pending_renew(&n,c),
+		"create an accepted DHCP renewal operation");
+	test_check(&r,!dhcp_event(&n,n.bus,kind,c->link,4),event_name);
+	test_check(&r,!c->renew_pending&&operation_is(&n,c->operation,"failed"),
+		failure_name);
+	check_retry(&r,&n,c,retry_name);
+	(void)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
+
+static int test_apply_renew_failure(void){
+	static netd n;
+	struct test_result r={0};
+	netd_connection*c;
+	cJSON*state;
+	char path[NETD_PATH_MAX];
+	if(renew_test_init(&n,&c))return 1;
+	n.nprofiles=1;
+	strlcpy(n.profiles[0].id,"p1",sizeof(n.profiles[0].id));
+	strlcpy(c->profile,"p1",sizeof(c->profile));
+	n.profiles[0].value=cJSON_Parse("{\"network\":{\"dhcp\":true}}");
+	state=cJSON_Parse("{\"lease\":{\"id\":4,\"address\":\"192.0.2.10\",\"prefix\":24}}");
+	snprintf(path,sizeof(path),NETD_BUS_PATH "/Dhcp/Clients/%s",c->link);
+	if(!n.profiles[0].value||!state||
+	   net_bus_property(n.bus,path,"State",state)<0){
+		cJSON_Delete(state);cJSON_Delete(n.profiles[0].value);
+		(void)ipcbus_destroy(n.bus);
+		return 1;
+	}
+	cJSON_Delete(state);
+	test_check(&r,!begin_pending_renew(&n,c),
+		"create an accepted DHCP renewal operation");
+	test_check(&r,!dhcp_event(&n,n.bus,"renewed",c->link,4),
+		"handle a DHCP renewal lease event");
+	test_check(&r,!c->renew_pending&&operation_is(&n,c->operation,"failed"),
+		"finish a pending renew as failed after lease apply rollback");
+	check_retry(&r,&n,c,"allow another Renew after lease apply rollback");
+	cJSON_Delete(n.profiles[0].value);
+	(void)ipcbus_destroy(n.bus);
 	return (int)r.failed;
 }
 
@@ -363,17 +416,21 @@ static int test_mtu_persistence(void){
 	return (int)r.failed;
 }
 
-int test_supervisor(void){
+int test_service(void){
 	int failed=0;
-	failed+=test_child_exit();
-	failed+=test_stop_and_ready();
-	failed+=test_event_generation();
+	failed+=test_event();
+	failed+=test_daemon_renew_failure(false);
+	failed+=test_daemon_renew_failure(true);
+	failed+=test_dhcp_failure_renew("expired");
+	failed+=test_dhcp_failure_renew("nak");
+	failed+=test_dhcp_failure_renew("error");
+	failed+=test_apply_renew_failure();
 	failed+=test_lease_validation();
 	failed+=test_route_defaults();
 	failed+=test_mtu_restore();
 	failed+=test_lease_mtu();
 	failed+=test_lease_mtu_apply();
 	failed+=test_mtu_persistence();
-	printf("nettools supervisor test: %s\n",failed?"failed":"passed");
+	printf("nettools service test: %s\n",failed?"failed":"passed");
 	return failed;
 }

@@ -26,6 +26,9 @@
 /* The otherwise-unprivileged user the DNS daemon runs as. */
 #define NETD_DNS_UID 992U
 #define NETD_DNS_GID 992U
+/* The otherwise-unprivileged user the modem daemon runs as. */
+#define NETD_MODEM_UID 991U
+#define NETD_MODEM_GID 991U
 
 typedef struct netd_strings{
 	char**items;
