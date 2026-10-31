@@ -38,7 +38,9 @@ union table_desc{
 		bool dirty:1;
 		uintn_t reserved:2;
 		uintn_t page:RISCV_PTE_PPN_BITS;
+#if BIT_LEN - 10 - RISCV_PTE_PPN_BITS > 0
 		uintn_t reserved2:BIT_LEN-10-RISCV_PTE_PPN_BITS;
+#endif
 	};
 	struct{bool unwritable;}block;
 	uintn_t value;

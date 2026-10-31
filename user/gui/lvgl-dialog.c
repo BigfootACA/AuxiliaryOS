@@ -12,6 +12,29 @@
 #include<stdlib.h>
 #include<string.h>
 
+#if !defined(HAVE_uint128_t)
+static uint64_t aux_lv_dialog_scale(uint64_t value, uint64_t maximum)
+{
+	uint64_t remainder = 0, result = 0;
+	unsigned int bit, input;
+
+	for (bit = 0; bit < 74; bit++) {
+		input = bit < 64 ? (value >> (63 - bit)) & 1U : 0;
+		result <<= 1;
+		if (remainder >= maximum - remainder)
+			remainder = remainder * 2 - maximum;
+		else
+			remainder *= 2;
+		remainder += input;
+		if (remainder >= maximum) {
+			remainder -= maximum;
+			result |= 1;
+		}
+	}
+	return result;
+}
+#endif
+
 struct aux_lv_dialog{
 	aux_lv_window*parent;
 	aux_lv_window*window;
@@ -367,7 +390,12 @@ int aux_lv_dialog_set_progress(
 	if(!dialog||!dialog->progress||!maximum){errno=EINVAL;return -1;}
 	if(progress>maximum)progress=maximum;
 	if(progress>=maximum)scaled=1000U;
+#if defined(HAVE_uint128_t)
 	else scaled=(uint64_t)(((__uint128_t)progress*1000U)/maximum);
+#else
+	else
+		scaled = aux_lv_dialog_scale(progress, maximum);
+#endif
 	lv_bar_set_value(dialog->progress,(int32_t)scaled,LV_ANIM_OFF);
 	return 0;
 }

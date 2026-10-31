@@ -24,7 +24,8 @@ int dwc_ep_config_bar(dwc_ep*ep,uint8_t function,unsigned bar,
 	mmio_write32(ep->dbi+offset,flags&(PCI_EPC_BAR_IO|PCI_EPC_BAR_MEM|
 		PCI_EPC_BAR_64BIT|PCI_EPC_BAR_PREFETCH));
 	if(flags&PCI_EPC_BAR_64BIT){
-		mmio_write32(ep->dbi2+offset+4U,(uint32_t)((size-1U)>>32));
+		mmio_write32(ep->dbi2+offset+4U,
+			(uint32_t)((uint64_t)(size-1U)>>32));
 		mmio_write32(ep->dbi+offset+4U,0);
 	}
 	return 0;

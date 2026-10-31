@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include<stdint.h>
 
+#if defined(HAVE_uint128_t)
 static uint128_t udivmodti(
 	uint128_t dividend,uint128_t divisor,uint128_t*remainder
 ){
@@ -21,3 +22,4 @@ uint128_t __udivti3(uint128_t dividend,uint128_t divisor){
 	uint128_t remainder;
 	return udivmodti(dividend,divisor,&remainder);
 }
+#endif

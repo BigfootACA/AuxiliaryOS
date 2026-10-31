@@ -7,7 +7,7 @@ include $(TOPDIR)/kernel/drivers/interaction/input/keyboard/Makefile
 include $(if $(CONFIG_INPUT_BUTTONS),$(TOPDIR)/kernel/drivers/interaction/input/button/Makefile)
 include $(if $(CONFIG_INPUT_IR),$(TOPDIR)/kernel/drivers/interaction/input/remote-control/Makefile)
 include $(TOPDIR)/kernel/drivers/interaction/input/virtio-input/Makefile
-ifeq ($(ARCH),x86_64)
+ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
 target-flags-kernel-drivers-interaction-input-hid-input.c.o += $(call stack-limit,8192)
 target-flags-kernel-drivers-interaction-input-keyboard-usb-hid-keyboard.c.o += $(call stack-limit,8192)
 target-flags-kernel-drivers-interaction-input-tablet-usb-wacom-penpartner.c.o += $(call stack-limit,8192)

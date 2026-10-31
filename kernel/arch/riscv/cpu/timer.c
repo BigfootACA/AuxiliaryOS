@@ -57,7 +57,12 @@ static void riscv_clockevent_shutdown(clockevent_device*event){
 	riscv_sbi_call call={
 		.eid=RISCV_SBI_EXT_TIMER,
 		.fid=RISCV_SBI_TIMER_SET,
-		.a0=UINT64_MAX,
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+		.a0 = UINT32_MAX,
+		.a1 = UINT32_MAX,
+#else
+		.a0 = UINT64_MAX,
+#endif
 	};
 	arch_sbi_call(call);
 }
