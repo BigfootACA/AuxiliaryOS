@@ -256,7 +256,9 @@ int sshd_main(int argc,char**argv){
 	sshserver*s=NULL;
 	const char*file="/etc/sshd.conf";
 	int listener=-1,bus=-1,r=1;
-	if(argc==2&&!strcmp(argv[1],"--selftest"))return ssh_selftest();
+	/* The test init runs its program with --test. */
+	if(argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")))
+		return ssh_selftest();
 	if(argc==3&&!strcmp(argv[1],"-f"))file=argv[2];
 	else if(argc!=1){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
 	umask(0077);

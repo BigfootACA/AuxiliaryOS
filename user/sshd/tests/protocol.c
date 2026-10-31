@@ -1,18 +1,65 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../sshd.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<ipcbus.h>
 #include<monocypher-ed25519.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
 static unsigned checks,failures;
+
+/* Answers like a service manager that cannot make the scope. */
+static int32_t refuse_scope(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
+	(void)bus,(void)message,(void)data;
+	return ipcbus_reply_error(call,-ENOENT,"NoSuchScope","no free session scope");
+}
 
 static void check(bool ok,const char*name){
 	checks++;
 	printf("sshd selftest: %s: %s\n",ok?"ok":"FAIL",name);
 	if(!ok)failures++;
+}
+
+static void fail_closed(void){
+	sshgroup group={0};
+	char ready;
+	int fds[2],r=-1,error=EIO;
+	pid_t pid;
+	if(pipe2(fds,O_CLOEXEC)<0){
+		check(false,"a service manager to refuse a scope");
+		return;
+	}
+	if((pid=fork())<0){
+		close(fds[0]),close(fds[1]);
+		check(false,"a service manager to refuse a scope");
+		return;
+	}
+	if(!pid){
+		int bus;
+		close(fds[0]);
+		if((bus=ipcbus_create())<0||
+		   ipcbus_create_method(
+			bus,"/system/esysmgr/sessions","CreateScope",refuse_scope,NULL
+		   )<0||write(fds[1],&ready,1)!=1)_exit(1);
+		for(;;)(void)ipcbus_poll(bus,1000);
+	}
+	check(true,"a service manager to refuse a scope");
+	close(fds[1]);
+	if(read(fds[0],&ready,1)==1){
+		r=ssh_group_create(&group,1001);
+		error=errno;
+	}
+	close(fds[0]);
+	(void)kill(pid,SIGKILL);
+	while(waitpid(pid,NULL,0)<0&&errno==EINTR);
+	check(r<0&&error==ENOENT&&!group.scoped,
+		"a service manager that refuses a scope fails the session");
 }
 
 static void decode(const char*hex,uint8_t*out,size_t size){
@@ -210,6 +257,7 @@ __attribute__((noinline)) int ssh_selftest(void){
 		"a service cgroup is recognized from /proc/self/cgroup");
 	check(!ssh_group_proc_service("0::/\n"),"the root cgroup is not a service");
 	check(ssh_group_proc_service(""),"an unreadable cgroup fails closed");
+	fail_closed();
 	{
 		static sshsession users[SSH_WORKERS];
 		memset(users,0,sizeof(users));
