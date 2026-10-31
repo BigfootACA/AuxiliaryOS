@@ -641,6 +641,37 @@ static int down_build_tree(down_test_fixture *fixture)
 			(fdt32_t[]){cpu_to_fdt32(10000), cpu_to_fdt32(1000)}, 8) < 0 ||
 	    down_child(fixture->tree, node, "rail", "vddbad", 3, 1000000) < 0)
 		return EINVAL;
+	node = down_parent(fixture->tree, "pmic7-ldo", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "pmic7-ldo");
+	if (node < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,supported-modes", modes,
+			sizeof(modes)) < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,mode-threshold-currents", thresholds,
+			sizeof(thresholds)) < 0 ||
+	    down_child(fixture->tree, node, "ldo", "vdd-pmic7", 3, 1200000) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/pmic7-ldo/ldo"),
+			    "qcom,init-mode", 3) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "pmic7-ftsmps", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "pmic7-ftsmps");
+	if (node < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,supported-modes",
+			(fdt32_t[]){cpu_to_fdt32(1), cpu_to_fdt32(4)}, 8) < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,mode-threshold-currents",
+			(fdt32_t[]){cpu_to_fdt32(0), cpu_to_fdt32(10000)}, 8) < 0 ||
+	    down_child(fixture->tree, node, "smps", "vdd-pmic7", 3, 900000) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/pmic7-ftsmps/smps"),
+			    "qcom,init-mode", 4) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "arc-wide", "qcom,rpmh-arc-regulator",
+			   "arc3", NULL);
+	if (node < 0 || down_child(fixture->tree, node, "gfx", "vddgfx", 3, -1) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/arc-wide/gfx"),
+			    "qcom,init-voltage-level", 448) < 0)
+		return EINVAL;
 	node = down_parent(fixture->tree, "wrong-type", "qcom,rpmh-arc-regulator",
 			   "vrm1", "pmic5-ldo");
 	if (node < 0 || down_child(fixture->tree, node, "cx", "vddbad", 3, -1) < 0)
@@ -650,7 +681,12 @@ static int down_build_tree(down_test_fixture *fixture)
 
 static int down_fixture_init(down_test_fixture *fixture)
 {
-	static const uint8_t arc_aux[] = {0, 0, 1, 0, 2, 0};
+	static const uint8_t arc_aux[40] = {0, 0, 1, 0, 2, 0};
+	static const uint8_t arc_wide_aux[] = {
+		0, 0, 1, 0, 1, 0, 52, 0, 54, 0, 56, 0, 60, 0, 64, 0,
+		76, 0, 80, 0, 128, 0, 144, 0, 192, 0, 224, 0, 0, 1,
+		128, 1, 160, 1, 176, 1, 192, 1, 196, 1,
+	};
 	static const qcom_cmd_db_fake_entry entries[] = {
 		{.name = "vrm1", .address = 0x41000},
 		{.name = "pbs1", .address = 0x42000},
@@ -658,6 +694,8 @@ static int down_fixture_init(down_test_fixture *fixture)
 		 .length = sizeof(arc_aux)},
 		{.name = "arc2", .address = 0x32000, .data = arc_aux,
 		 .length = sizeof(arc_aux)},
+		{.name = "arc3", .address = 0x33000, .data = arc_wide_aux,
+		 .length = sizeof(arc_wide_aux)},
 		{.name = "xob1", .address = 0x03000},
 	};
 	int r;
@@ -741,6 +779,44 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      "reject unknown mode and selector values");
 	check(down_remove(&fixture) == 0,
 	      "remove the downstream VRM provider");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/pmic7-ldo")) == 0,
+	      "probe a PMIC7 LDO with AUTO mode");
+	data = fixture.dev.data;
+	check(data && data->count == 1 && data->mode_count == 4 &&
+	      data->rails[0].mode == REGULATOR_MODE_NORMAL &&
+	      data->rails[0].request[2] == 5,
+	      "translate PMIC7 AUTO to the OPM hardware request");
+	check(data && !data->rails[0].rdev->desc->ops->set_mode(
+		      data->rails[0].rdev, REGULATOR_MODE_IDLE) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 4),
+	      "switch a PMIC7 LDO to low power mode");
+	check(data && !data->rails[0].rdev->desc->ops->set_mode(
+		      data->rails[0].rdev, REGULATOR_MODE_NORMAL) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 5),
+	      "restore a PMIC7 LDO to automatic mode");
+	check(down_remove(&fixture) == 0, "remove the PMIC7 LDO provider");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/pmic7-ftsmps")) == 0,
+	      "probe a PMIC7 FTSMPS with the PMIC5 mode encoding");
+	data = fixture.dev.data;
+	check(data && data->count == 1 && data->mode_count == 2 &&
+	      data->rails[0].mode == REGULATOR_MODE_FAST &&
+	      data->rails[0].request[2] == 7,
+	      "translate PMIC7 FTSMPS high power mode");
+	check(data && !data->rails[0].rdev->desc->ops->set_mode(
+		      data->rails[0].rdev, REGULATOR_MODE_STANDBY) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 3),
+	      "vote PMIC7 FTSMPS retention mode");
+	check(down_remove(&fixture) == 0, "remove the PMIC7 FTSMPS provider");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc-wide")) == 0,
+	      "probe an ARC resource with twenty unpadded levels");
+	data = fixture.dev.data;
+	check(data && data->level_count == 20 && data->levels[19] == 453 &&
+	      data->rails[0].selector == 18,
+	      "retain ARC levels beyond the old sixteen-level limit");
+	check(data && !data->rails[0].rdev->desc->ops->enable(data->rails[0].rdev) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x33000, 19),
+	      "hold the twentieth ARC boot corner until sync_state");
+	check(down_remove(&fixture) == 0, "remove the twenty-level ARC provider");
 
 	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc")) == 0,
 	      "probe an ARC level regulator");

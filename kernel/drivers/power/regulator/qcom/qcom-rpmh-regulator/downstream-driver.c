@@ -19,6 +19,7 @@ typedef enum rpmh_downstream_hw_type{
 	RPMH_DOWNSTREAM_HW_PMIC5_HFSMPS,
 	RPMH_DOWNSTREAM_HW_PMIC5_FTSMPS,
 	RPMH_DOWNSTREAM_HW_PMIC5_BOB,
+	RPMH_DOWNSTREAM_HW_PMIC7_LDO,
 }rpmh_downstream_hw_type;
 
 static int rpmh_downstream_map_mode(rpmh_downstream_hw_type type,uint32_t generic,rpmh_downstream_mode*mode){
@@ -30,6 +31,7 @@ static int rpmh_downstream_map_mode(rpmh_downstream_hw_type type,uint32_t generi
 		[RPMH_DOWNSTREAM_HW_PMIC5_HFSMPS]={0,3,4,6,7},
 		[RPMH_DOWNSTREAM_HW_PMIC5_FTSMPS]={0,3,0,0,7},
 		[RPMH_DOWNSTREAM_HW_PMIC5_BOB]={2,0,4,6,7},
+		[RPMH_DOWNSTREAM_HW_PMIC7_LDO]={0,3,4,5,7},
 	};
 	static const uint8_t framework[][RPMH_DOWNSTREAM_MAX_MODES]={
 		[RPMH_DOWNSTREAM_HW_PMIC4_LDO]={0,REGULATOR_MODE_STANDBY,REGULATOR_MODE_IDLE,0,REGULATOR_MODE_FAST},
@@ -39,6 +41,7 @@ static int rpmh_downstream_map_mode(rpmh_downstream_hw_type type,uint32_t generi
 		[RPMH_DOWNSTREAM_HW_PMIC5_HFSMPS]={0,REGULATOR_MODE_STANDBY,REGULATOR_MODE_IDLE,REGULATOR_MODE_NORMAL,REGULATOR_MODE_FAST},
 		[RPMH_DOWNSTREAM_HW_PMIC5_FTSMPS]={0,REGULATOR_MODE_STANDBY,0,0,REGULATOR_MODE_FAST},
 		[RPMH_DOWNSTREAM_HW_PMIC5_BOB]={REGULATOR_MODE_STANDBY,0,REGULATOR_MODE_IDLE,REGULATOR_MODE_NORMAL,REGULATOR_MODE_FAST},
+		[RPMH_DOWNSTREAM_HW_PMIC7_LDO]={0,REGULATOR_MODE_STANDBY,REGULATOR_MODE_IDLE,REGULATOR_MODE_NORMAL,REGULATOR_MODE_FAST},
 	};
 	if(type==RPMH_DOWNSTREAM_HW_UNKNOWN||generic>=RPMH_DOWNSTREAM_MAX_MODES||!framework[type][generic])return EINVAL;
 	mode->generic=generic;
@@ -55,9 +58,10 @@ static rpmh_downstream_hw_type rpmh_downstream_parse_hw_type(of_node*node){
 	else if(strcmp(name,"pmic4-hfsmps")==0||strcmp(name,"pmic4-ftsmps")==0)type=RPMH_DOWNSTREAM_HW_PMIC4_SMPS;
 	else if(strcmp(name,"pmic4-bob")==0)type=RPMH_DOWNSTREAM_HW_PMIC4_BOB;
 	else if(strcmp(name,"pmic5-ldo")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_LDO;
-	else if(strcmp(name,"pmic5-hfsmps")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_HFSMPS;
-	else if(strcmp(name,"pmic5-ftsmps")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_FTSMPS;
-	else if(strcmp(name,"pmic5-bob")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_BOB;
+	else if(strcmp(name,"pmic5-hfsmps")==0||strcmp(name,"pmic7-hfsmps")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_HFSMPS;
+	else if(strcmp(name,"pmic5-ftsmps")==0||strcmp(name,"pmic7-ftsmps")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_FTSMPS;
+	else if(strcmp(name,"pmic5-bob")==0||strcmp(name,"pmic7-bob")==0)type=RPMH_DOWNSTREAM_HW_PMIC5_BOB;
+	else if(strcmp(name,"pmic7-ldo")==0)type=RPMH_DOWNSTREAM_HW_PMIC7_LDO;
 	free(name);
 	return type;
 }

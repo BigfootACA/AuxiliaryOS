@@ -6,7 +6,7 @@
 #include"qcom-rpmh-regulator.h"
 #include<kernel/task/sync.h>
 
-#define RPMH_DOWNSTREAM_MAX_LEVELS 16U
+#define RPMH_DOWNSTREAM_MAX_LEVELS 32U
 #define RPMH_DOWNSTREAM_MAX_MODES  5U
 #define RPMH_DOWNSTREAM_REG_COUNT  4U
 
