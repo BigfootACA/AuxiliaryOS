@@ -175,7 +175,12 @@ static int wait_child(pid_t child,uint64_t deadline){
 		if(result==child)return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 		if(result<0&&errno!=EINTR)return -1;
 		uint64_t now=script_now_ms();
-		if(now>=deadline){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR);errno=ETIMEDOUT;return -1;}
+		if(now>=deadline){
+			kill(child,SIGKILL);
+			while(waitpid(child,&status,0)<0&&errno==EINTR){}
+			errno=ETIMEDOUT;
+			return -1;
+		}
 		uint64_t left=deadline-now;
 		poll(NULL,0,left>10U?10:(int)left);
 	}

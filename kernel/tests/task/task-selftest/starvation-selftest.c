@@ -14,8 +14,8 @@
 
 struct starvation_state {
 	wait_queue queues[2];
-	atomic_bool started[2];
-	atomic_bool stop;
+	bool started[2];
+	bool stop;
 };
 
 struct starvation_peer_arg {

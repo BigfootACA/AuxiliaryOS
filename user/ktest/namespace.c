@@ -543,7 +543,7 @@ static void test_pid_namespace_init_death(void){
 	struct pollfd pfd;
 	int ready[2],release[2],gone[2],status;
 	pid_t outer;
-	char c;
+	char c=0;
 	if(pipe(ready)||pipe(release)||pipe(gone))return;
 	outer=fork();
 	if(outer==0){
