@@ -68,6 +68,7 @@ power_supply*power_supply_register(device*dev,const power_supply_desc*desc,const
 		int r=power_supply_sysfs_add(psy);
 		if(r)log_warn("%s: cannot publish in sysfs: %s",desc->name,strerror(r));
 	}
+	power_supply_ipcbus_register(psy);
 	return psy;
 }
 
@@ -90,6 +91,7 @@ int power_supply_unregister(power_supply*psy){
 		spinlock_unlock_irqrestore(&power_supply_lock,flags);
 		return r;
 	}
+	power_supply_ipcbus_unregister(psy);
 	flags=spinlock_lock_irqsave(&power_supply_lock);
 	for(link=&power_supplies;*link&&*link!=psy;link=&(*link)->next);
 	if(!*link||!psy->registered){
@@ -197,6 +199,7 @@ void power_supply_changed(power_supply*psy){
 	flags=spinlock_lock_irqsave(&power_supply_lock);
 	if(psy->registered)psy->change_generation++;
 	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	power_supply_ipcbus_changed(psy);
 }
 
 void*power_supply_get_drvdata(power_supply*psy){

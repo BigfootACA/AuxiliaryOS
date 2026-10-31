@@ -34,7 +34,7 @@ struct power_supply_sysfs_file{
 	char path[];
 };
 
-static const char*const power_supply_property_names[]={
+const char*const power_supply_property_names[]={
 	[POWER_SUPPLY_PROP_STATUS]="status",
 	[POWER_SUPPLY_PROP_INPUT_SUSPEND]="input_suspend",
 	[POWER_SUPPLY_PROP_CHARGE_TYPE]="charge_type",
@@ -91,8 +91,9 @@ static const char*const power_supply_property_names[]={
 	[POWER_SUPPLY_PROP_MANUFACTURE_MONTH]="manufacture_month",
 	[POWER_SUPPLY_PROP_MANUFACTURE_DAY]="manufacture_day",
 };
+const size_t power_supply_property_names_count=ARRAY_SIZE(power_supply_property_names);
 
-static const char*const power_supply_type_text[]={
+const char*const power_supply_type_text[]={
 	[POWER_SUPPLY_TYPE_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_TYPE_BATTERY]="Battery",
 	[POWER_SUPPLY_TYPE_UPS]="UPS",
@@ -107,16 +108,18 @@ static const char*const power_supply_type_text[]={
 	[POWER_SUPPLY_TYPE_APPLE_BRICK_ID]="BrickID",
 	[POWER_SUPPLY_TYPE_WIRELESS]="Wireless",
 };
+const size_t power_supply_type_text_count=ARRAY_SIZE(power_supply_type_text);
 
-static const char*const power_supply_status_text[]={
+const char*const power_supply_status_text[]={
 	[POWER_SUPPLY_STATUS_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_STATUS_CHARGING]="Charging",
 	[POWER_SUPPLY_STATUS_DISCHARGING]="Discharging",
 	[POWER_SUPPLY_STATUS_NOT_CHARGING]="Not charging",
 	[POWER_SUPPLY_STATUS_FULL]="Full",
 };
+const size_t power_supply_status_text_count=ARRAY_SIZE(power_supply_status_text);
 
-static const char*const power_supply_charge_type_text[]={
+const char*const power_supply_charge_type_text[]={
 	[POWER_SUPPLY_CHARGE_TYPE_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_CHARGE_TYPE_NONE]="N/A",
 	[POWER_SUPPLY_CHARGE_TYPE_TRICKLE]="Trickle",
@@ -126,8 +129,9 @@ static const char*const power_supply_charge_type_text[]={
 	[POWER_SUPPLY_CHARGE_TYPE_CUSTOM]="Custom",
 	[POWER_SUPPLY_CHARGE_TYPE_LONGLIFE]="Long Life",
 };
+const size_t power_supply_charge_type_text_count=ARRAY_SIZE(power_supply_charge_type_text);
 
-static const char*const power_supply_health_text[]={
+const char*const power_supply_health_text[]={
 	[POWER_SUPPLY_HEALTH_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_HEALTH_GOOD]="Good",
 	[POWER_SUPPLY_HEALTH_OVERHEAT]="Overheat",
@@ -143,8 +147,9 @@ static const char*const power_supply_health_text[]={
 	[POWER_SUPPLY_HEALTH_COOL]="Cool",
 	[POWER_SUPPLY_HEALTH_HOT]="Hot",
 };
+const size_t power_supply_health_text_count=ARRAY_SIZE(power_supply_health_text);
 
-static const char*const power_supply_technology_text[]={
+const char*const power_supply_technology_text[]={
 	[POWER_SUPPLY_TECHNOLOGY_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_TECHNOLOGY_NiMH]="NiMH",
 	[POWER_SUPPLY_TECHNOLOGY_LION]="Li-ion",
@@ -153,8 +158,9 @@ static const char*const power_supply_technology_text[]={
 	[POWER_SUPPLY_TECHNOLOGY_NiCd]="NiCd",
 	[POWER_SUPPLY_TECHNOLOGY_LiMn]="LiMn",
 };
+const size_t power_supply_technology_text_count=ARRAY_SIZE(power_supply_technology_text);
 
-static const char*const power_supply_capacity_level_text[]={
+const char*const power_supply_capacity_level_text[]={
 	[POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL]="Critical",
 	[POWER_SUPPLY_CAPACITY_LEVEL_LOW]="Low",
@@ -162,8 +168,9 @@ static const char*const power_supply_capacity_level_text[]={
 	[POWER_SUPPLY_CAPACITY_LEVEL_HIGH]="High",
 	[POWER_SUPPLY_CAPACITY_LEVEL_FULL]="Full",
 };
+const size_t power_supply_capacity_level_text_count=ARRAY_SIZE(power_supply_capacity_level_text);
 
-static const char*const power_supply_usb_type_text[]={
+const char*const power_supply_usb_type_text[]={
 	[POWER_SUPPLY_USB_TYPE_UNKNOWN]="Unknown",
 	[POWER_SUPPLY_USB_TYPE_SDP]="SDP",
 	[POWER_SUPPLY_USB_TYPE_DCP]="DCP",
@@ -175,6 +182,7 @@ static const char*const power_supply_usb_type_text[]={
 	[POWER_SUPPLY_USB_TYPE_PD_PPS]="PD_PPS",
 	[POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID]="BrickID",
 };
+const size_t power_supply_usb_type_text_count=ARRAY_SIZE(power_supply_usb_type_text);
 
 static const char*power_supply_text(const char*const*table,size_t count,int value){
 	return value>=0&&(size_t)value<count&&table[value]?table[value]:"Unknown";

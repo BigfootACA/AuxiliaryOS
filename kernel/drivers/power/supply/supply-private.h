@@ -9,4 +9,26 @@ extern int power_supply_sysfs_add(power_supply*psy);
 /* EBUSY while a file of the supply is open; nothing is withdrawn then. */
 extern int power_supply_sysfs_remove(power_supply*psy);
 
+extern const char*const power_supply_property_names[];
+extern const size_t power_supply_property_names_count;
+extern const char*const power_supply_type_text[];
+extern const size_t power_supply_type_text_count;
+extern const char*const power_supply_status_text[];
+extern const size_t power_supply_status_text_count;
+extern const char*const power_supply_charge_type_text[];
+extern const size_t power_supply_charge_type_text_count;
+extern const char*const power_supply_health_text[];
+extern const size_t power_supply_health_text_count;
+extern const char*const power_supply_technology_text[];
+extern const size_t power_supply_technology_text_count;
+extern const char*const power_supply_capacity_level_text[];
+extern const size_t power_supply_capacity_level_text_count;
+extern const char*const power_supply_usb_type_text[];
+extern const size_t power_supply_usb_type_text_count;
+
+/* Regulator-style hooks keep the object out of the power-supply core. */
+extern void power_supply_ipcbus_register(power_supply*psy);
+extern void power_supply_ipcbus_unregister(power_supply*psy);
+extern void power_supply_ipcbus_changed(power_supply*psy);
+
 #endif

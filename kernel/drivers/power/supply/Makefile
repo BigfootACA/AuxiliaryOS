@@ -1,5 +1,6 @@
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply-sysfs.c.o
+target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply-ipcbus.c.o
 include $(if $(CONFIG_CHARGER_QCOM),$(TOPDIR)/kernel/drivers/power/supply/qcom-battmgr/Makefile)
 include $(if $(CONFIG_CHARGER_RK8XX),$(TOPDIR)/kernel/drivers/power/supply/rk8xx-charger/Makefile)
 include $(if $(CONFIG_CHARGER_MCA),$(TOPDIR)/kernel/drivers/power/supply/xiaomi-mca/Makefile)

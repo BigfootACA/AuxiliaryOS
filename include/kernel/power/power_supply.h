@@ -200,6 +200,8 @@ struct power_supply{
 	struct power_supply_sysfs_file**sysfs_files;
 	size_t sysfs_count;
 	uint64_t change_generation;
+	/* Published ipcbus object, owned by the power-supply core. */
+	void*ipcbus;
 	unsigned users;
 	bool removing;
 	bool registered;
