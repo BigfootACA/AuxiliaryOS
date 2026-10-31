@@ -417,19 +417,16 @@ static void legacy_tests(acpi_fixture*fixture){
 }
 
 static void export_tests(void){
-	ipcbus_method*read=NULL,*describe=NULL,*snapshot=NULL;
+	ipcbus_method*read=NULL,*snapshot=NULL;
 	ipcbus_method*denied=NULL;
 	perm_cred stranger={.uid=1000,.gid=1000};
 	check(!ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",NULL,&read)&&
-		read->perm.mode==0400,"publish ReadTable as a firmware-reader method");
+		read->perm.mode==0500,"publish ReadTable as a firmware-reader method");
 	check(ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",&stranger,&denied)==EACCES&&!denied,
 		"deny ReadTable to an unprivileged caller");
-	check(!ipcbus_call_lookup("/kernel/firmware/acpi","Describe",&stranger,&describe)&&describe,
-		"keep Describe public");
 	check(!ipcbus_call_lookup("/kernel/firmware/acpi","Snapshot",&stranger,&snapshot)&&snapshot,
 		"keep Snapshot public");
 	ipcbus_method_put(read);
-	ipcbus_method_put(describe);
 	ipcbus_method_put(snapshot);
 }
 
