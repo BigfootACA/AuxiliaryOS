@@ -143,6 +143,7 @@ extern void warning(const char*fmt,...) cdecl_attr_printf(1,2);
 })
 #define WARN_ON(_expr) WARN_WITH(_expr,"Expression: %s failed",#_expr)
 #if defined(HAVE_bool)
+extern void might_sleep(void);
 extern noreturn void panic_advance(int skip,bool stack,const char*fmt,...) cdecl_attr_printf(3,4);
 #if defined(HAVE_va_list)
 extern noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va);

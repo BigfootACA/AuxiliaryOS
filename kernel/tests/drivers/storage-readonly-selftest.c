@@ -8,6 +8,7 @@
 
 typedef struct readonly_fake{
 	gendisk parent,part;
+	scsi_device device;
 	request_queue queue;
 	blk_crypto_profile profile;
 	blk_readonly_policy policy;
@@ -45,6 +46,7 @@ static const block_device_operations block_ops={.submit=submit};
 static int init(readonly_fake*f){
 	int r;
 	memzero(f,sizeof(*f));memset(f->key,0x59,sizeof(f->key));
+	f->device.sector_size=4096;
 	blk_readonly_init(&f->policy);
 	blk_queue_init(&f->queue);
 	if((r=blk_crypto_profile_init(&f->profile,4)))return r;
@@ -54,10 +56,11 @@ static int init(readonly_fake*f){
 	f->profile.max_dun_bytes_supported=8;
 	f->profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
 	f->queue.crypto_profile=&f->profile;
-	f->parent=(gendisk){.capacity=1024,.logical_block_size=4096,.readonly_policy=&f->policy};
+	f->parent=(gendisk){.capacity=1024,.logical_block_size=4096,.readonly_policy=&f->policy,.registered=true};
 	f->part=(gendisk){.parent=&f->parent,.start_sector=128,.capacity=129,.logical_block_size=4096,
 		.queue=&f->queue,.ops=&block_ops,.private=f,.registered=true};
 	spinlock_init(&f->parent.claim_lock);spinlock_init(&f->part.lifetime_lock);
+	spinlock_init(&f->parent.stat_lock);spinlock_init(&f->part.stat_lock);
 	return blk_crypto_readonly_init(&f->view,&f->part,f->key,sizeof(f->key));
 }
 
@@ -326,8 +329,7 @@ static int storage_readonly_selftest(void){
 		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS,
 			"startup permission does not allow setting another flag");
 	}
-	scsi_device device={.lun=0,.sector_size=4096};
-	scsi_command c={.device=&device,.cdb_len=10,.direction=SCSI_DATA_FROM_DEVICE,.data=f->buffer,.data_len=4096};
+	scsi_command c={.device=&f->device,.cdb_len=10,.direction=SCSI_DATA_FROM_DEVICE,.data=f->buffer,.data_len=4096};
 	c.cdb[0]=0x28,c.cdb[8]=1;
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned mutation=0;mutation<10;mutation++){
 		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_queued=q->readonly_issued=0;q->mcq_enabled=mcq;
@@ -372,7 +374,7 @@ static int storage_readonly_selftest(void){
 	check(!blk_crypto_evict_key(&q->crypto_profile,&f->view.key)&&!blk_crypto_profile_destroy(&q->crypto_profile)&&
 		!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release owned descriptor fixture");
 	q->readonly_bound=false;
-	device.lun=0xc4;c.crypt_key=NULL;c.crypt_keyslot=NULL;
+	f->device.lun=0xc4;c.crypt_key=NULL;c.crypt_keyslot=NULL;
 	for(unsigned type=0;type<7;type++){
 		blk_readonly_init(&q->readonly);q->readonly_pending=false;
 		q->readonly_rpmb_size=256;q->readonly_rpmb_sense=true;q->readonly_rpmb_count=0;

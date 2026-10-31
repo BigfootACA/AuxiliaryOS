@@ -405,16 +405,22 @@ int add_disk(gendisk*d){
 	int r,partition_result;
 	devfs_register_item item;
 	if((r=blk_prepare_disk(d)))return r;
+	spinlock_init(&d->stat_lock);
+	d->stat_io_depth=0,d->stat_read_depth=0,d->stat_write_depth=0;
+	d->stat_io_ticks=0,d->stat_time_in_queue=0;
+	if((r=blk_disk_stats_publish(d)))return r;
 	blk_disk_device(d,&item);
 	r=devfs_register(
 		item.name,item.type,item.rdev,item.mode,item.ops,item.data
 	);
 	if(unlikely(r!=0)){
+		blk_disk_stats_unpublish(d);
 		return r;
 	}
 	r=blk_registry_publish(d);
 	if(unlikely(r!=0)){
 		(void)devfs_unregister(d->name,FILE_BLOCK,d->dev);
+		blk_disk_stats_unpublish(d);
 		return r;
 	}
 	/*
@@ -494,6 +500,7 @@ int blk_del_disk_locked(gendisk*d){
 	d->remove_active=false;
 	spinlock_unlock(&d->lifetime_lock);
 	if(!r)blk_registry_remove(d);
+	if(!r&&!first_error)blk_disk_stats_unpublish(d);
 	if(!r&&!first_error)blk_disk_identity_put(d);
 	if(first_error)return first_error;
 	return r;

@@ -10,6 +10,7 @@
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/task-api.h>
+#include<kernel/tests/fixture-alloc.h>
 
 static __attribute__((noinline)) bool fat_test_label_link(const char*label,const char*name){
 	char path[FILE_PATH_MAX],target[FILE_PATH_MAX],value[FILE_PATH_MAX];
@@ -346,60 +347,63 @@ static int fat_test_repeated_claim(fat_test_disk*td,fat_test_mount*mount){
 	return r;
 }
 
-static int fat_test_fat12_suite(void){
-	fat_test_disk td;
-	fat_test_mount mount,remount;
-	struct statfs st;
-	unsigned flushes;
+static int fat_test_fat12_suite(unsigned fail_after){
+	fat_test_disk*td=fixture_alloc(sizeof(*td),&fail_after);
+	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
+	fat_test_mount*remount=fixture_alloc(sizeof(*remount),&fail_after);
+	struct statfs*st=fixture_alloc(sizeof(*st),&fail_after);
+	unsigned flushes=0;
 	int r=0,close_r;
-	memzero(&mount,sizeof(mount)),memzero(&remount,sizeof(remount));
-	if(unlikely((r=fat_test_disk_init(&td,FAT_KIND_12))!=0))goto out;
-	if(unlikely((r=fat_test_mount_open(&td,&mount))!=0))goto out;
-	fat_test_check(((fat_super*)mount.fs->userdata)->kind==FAT_KIND_12,"mount a synthetic FAT12 BPB");
+	if(!td||!mount||!remount||!st){r=ENOMEM;goto out;}
+	if(unlikely((r=fat_test_disk_init(td,FAT_KIND_12))!=0))goto out;
+	if(unlikely((r=fat_test_mount_open(td,mount))!=0))goto out;
+	fat_test_check(((fat_super*)mount->fs->userdata)->kind==FAT_KIND_12,"mount a synthetic FAT12 BPB");
 	fat_test_check(
-		file_statfs(mount.root,&st)==0&&st.f_type==0x4d44&&
-		st.f_bsize==BLOCK_SECTOR_SIZE&&st.f_blocks>0&&
-		st.f_bfree<=st.f_blocks&&mount.root->ino==1,
+		file_statfs(mount->root,st)==0&&st->f_type==0x4d44&&
+		st->f_bsize==BLOCK_SECTOR_SIZE&&st->f_blocks>0&&
+		st->f_bfree<=st->f_blocks&&mount->root->ino==1,
 		"FAT statfs and root inode expose Linux-compatible identities"
 	);
-	if(unlikely((r=fat_test_repeated_claim(&td,&mount))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_fat12_entries(&mount))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_cross_cluster(mount.root))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_sparse(mount.root))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_lfn(mount.root))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_unlink_open(mount.root))!=0))goto mounted_out;
-	if(unlikely((r=fat_test_rename(mount.root))!=0))goto mounted_out;
-	flushes=td.flushes;
-	fat_test_check(file_sync(mount.root)==0,"sync the synthetic FAT volume");
-	fat_test_check(blk_flush(&td.disk)==0&&td.flushes>flushes,"sync reaches the synthetic block backend");
+	if(unlikely((r=fat_test_repeated_claim(td,mount))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_fat12_entries(mount))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_cross_cluster(mount->root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_sparse(mount->root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_lfn(mount->root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_unlink_open(mount->root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_rename(mount->root))!=0))goto mounted_out;
+	flushes=td->flushes;
+	fat_test_check(file_sync(mount->root)==0,"sync the synthetic FAT volume");
+	fat_test_check(blk_flush(&td->disk)==0&&td->flushes>flushes,"sync reaches the synthetic block backend");
 mounted_out:
-	close_r=fat_test_mount_close(&mount);
+	close_r=fat_test_mount_close(mount);
 	if(!r)r=close_r;
-	fat_test_check(!blk_claimed(&td.disk),"unmount releases the FAT disk claim");
+	fat_test_check(!blk_claimed(&td->disk),"unmount releases the FAT disk claim");
 	if(r)goto out;
-	if(unlikely((r=fat_test_mount_open(&td,&remount))!=0))goto out;
-	fat_test_check(((fat_super*)remount.fs->userdata)->kind==FAT_KIND_12,"remount the persisted synthetic FAT12 image");
-	if(unlikely((r=fat_test_verify_persistence(remount.root))!=0))goto remount_out;
+	if(unlikely((r=fat_test_mount_open(td,remount))!=0))goto out;
+	fat_test_check(((fat_super*)remount->fs->userdata)->kind==FAT_KIND_12,"remount the persisted synthetic FAT12 image");
+	if(unlikely((r=fat_test_verify_persistence(remount->root))!=0))goto remount_out;
 remount_out:
-	close_r=fat_test_mount_close(&remount);
+	close_r=fat_test_mount_close(remount);
 	if(!r)r=close_r;
 out:
-	if(remount.fs)fat_test_mount_close(&remount);
-	if(mount.fs)fat_test_mount_close(&mount);
-	fat_test_disk_destroy(&td);
+	if(remount&&remount->fs)fat_test_mount_close(remount);
+	if(mount&&mount->fs)fat_test_mount_close(mount);
+	if(td)fat_test_disk_destroy(td);
+	free(st),free(remount),free(mount),free(td);
 	return r;
 }
 
 static int fat_test_cycle(void){
-	fat_test_disk td={0};
+	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	fat_dirent entry;
 	uint8_t deleted[32]={0};
 	uint8_t valid[32]={0};
 	int r=0,close_r;
-	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
-	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
-	if((r=fat_test_mount_open(&td,&mount)))goto out;
+	if(!td)return ENOMEM;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_image_entry(td,FAT_KIND_32,2,2)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
 	memset(deleted,0xe5,16);
 	for(unsigned slot=0;slot<16;slot++)
 		if((r=fat_dir_slot_write(mount.fs->userdata,mount.root->userdata,slot,deleted))!=0)goto out;
@@ -415,19 +419,21 @@ static int fat_test_cycle(void){
 	if(!r)r=close_r;
 out:
 	if(mount.fs)fat_test_mount_close(&mount),mount.fs=NULL;
-	fat_test_disk_destroy(&td);
+	fat_test_disk_destroy(td);
+	free(td);
 	return r;
 }
 
 static int fat_test_bad_dotdot(void){
-	fat_test_disk td={0};
+	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	file*source=NULL,*target=NULL;
 	uint8_t raw[32]={0},before[32]={0},after[32]={0};
 	fat_super*sb;
 	int r=0,close_r;
-	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
-	if((r=fat_test_mount_open(&td,&mount)))goto out;
+	if(!td)return ENOMEM;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	if((r=file_create(mount.root,&source,"a",FILE_RW|FILE_DIR,0600))!=0)goto out;
 	if((r=file_create(mount.root,&target,"target",FILE_RW|FILE_DIR,0600))!=0)goto out;
@@ -452,50 +458,53 @@ out:
 	if(source)file_unref(source),source=NULL;
 	if(target)file_unref(target),target=NULL;
 	if(mount.fs)fat_test_mount_close(&mount),mount.fs=NULL;
-	fat_test_disk_destroy(&td);
+	fat_test_disk_destroy(td);
+	free(td);
 	return r;
 }
 
 static int fat_test_mount_smoke(
-	fat_kind kind,const char*mount_what,const char*remount_what
+	fat_kind kind,const char*mount_what,const char*remount_what,unsigned fail_after
 ){
 	static const char payload[]="persistent";
-	fat_test_disk td;
-	fat_test_mount mount,remount;
+	fat_test_disk*td=fixture_alloc(sizeof(*td),&fail_after);
+	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
+	fat_test_mount*remount=fixture_alloc(sizeof(*remount),&fail_after);
 	file*fo=NULL;
-	char data[sizeof(payload)];
+	char*data=fixture_alloc(sizeof(payload),&fail_after);
 	size_t done=0;
 	int r=0,close_r;
-	memzero(&mount,sizeof(mount)),memzero(&remount,sizeof(remount));
-	if(unlikely((r=fat_test_disk_init(&td,kind))!=0))goto out;
-	if(unlikely((r=fat_test_mount_open(&td,&mount))!=0))goto out;
-	fat_test_check(((fat_super*)mount.fs->userdata)->kind==kind,mount_what);
-	if(unlikely((r=fat_test_create(mount.root,"SMOKE.TXT",&fo))!=0))goto mounted_out;
+	if(!td||!mount||!remount||!data){r=ENOMEM;goto out;}
+	if(unlikely((r=fat_test_disk_init(td,kind))!=0))goto out;
+	if(unlikely((r=fat_test_mount_open(td,mount))!=0))goto out;
+	fat_test_check(((fat_super*)mount->fs->userdata)->kind==kind,mount_what);
+	if(unlikely((r=fat_test_create(mount->root,"SMOKE.TXT",&fo))!=0))goto mounted_out;
 	if(unlikely((r=file_write(fo,payload,sizeof(payload),&done))!=0)||done!=sizeof(payload))goto mounted_out;
 	file_unref(fo),fo=NULL;
 mounted_out:
 	if(fo)file_unref(fo),fo=NULL;
-	close_r=fat_test_mount_close(&mount);
+	close_r=fat_test_mount_close(mount);
 	if(!r)r=close_r;
 	if(r)goto out;
-	if(unlikely((r=fat_test_mount_open(&td,&remount))!=0))goto out;
-	fat_test_check(((fat_super*)remount.fs->userdata)->kind==kind,remount_what);
-	if(unlikely((r=file_lookup(remount.root,&fo,"SMOKE.TXT",FILE_READ))!=0))
+	if(unlikely((r=fat_test_mount_open(td,remount))!=0))goto out;
+	fat_test_check(((fat_super*)remount->fs->userdata)->kind==kind,remount_what);
+	if(unlikely((r=file_lookup(remount->root,&fo,"SMOKE.TXT",FILE_READ))!=0))
 		goto remounted_out;
-	memzero(data,sizeof(data)),done=0;
+	memzero(data,sizeof(payload)),done=0;
 	fat_test_check(
-		file_read(fo,data,sizeof(data),&done)==0&&done==sizeof(data)&&!memcmp(data,payload,sizeof(data)),
+		file_read(fo,data,sizeof(payload),&done)==0&&done==sizeof(payload)&&!memcmp(data,payload,sizeof(payload)),
 		kind==FAT_KIND_16?"FAT16 fixed-root data survives remount":"FAT32 cluster-root data survives remount"
 	);
 remounted_out:
 	if(fo)file_unref(fo),fo=NULL;
-	close_r=fat_test_mount_close(&remount);
+	close_r=fat_test_mount_close(remount);
 	if(!r)r=close_r;
 out:
 	if(fo)file_unref(fo);
-	if(remount.fs)fat_test_mount_close(&remount);
-	if(mount.fs)fat_test_mount_close(&mount);
-	fat_test_disk_destroy(&td);
+	if(remount&&remount->fs)fat_test_mount_close(remount);
+	if(mount&&mount->fs)fat_test_mount_close(mount);
+	if(td)fat_test_disk_destroy(td);
+	free(data),free(remount),free(mount),free(td);
 	return r;
 }
 
@@ -733,18 +742,24 @@ out:
 int fat_selftest(void){
 	int r12,r16,r32,url;
 	fat_test_passed=fat_test_failed=0;
-	log_debug("=== FAT self test start ===");
-	r12=fat_test_fat12_suite();
+	log_info("=== FAT self test start ===");
+	for(unsigned fail_after=1;fail_after<=4;fail_after++){
+		fat_test_check(fat_test_fat12_suite(fail_after)==ENOMEM,
+			"FAT12 fixture allocation failure cleans up and reports ENOMEM");
+		fat_test_check(fat_test_mount_smoke(FAT_KIND_16,"","",fail_after)==ENOMEM,
+			"FAT smoke fixture allocation failure cleans up and reports ENOMEM");
+	}
+	r12=fat_test_fat12_suite(0);
 	fat_test_check(fat_test_cycle()==EIO||fat_test_cycle()==ELOOP,
 		"FAT malformed directory chain cannot loop under the superblock lock");
 	fat_test_check(fat_test_bad_dotdot()==EIO||fat_test_bad_dotdot()==ELOOP,
 		"FAT malformed parent entries cannot be rewritten during relocation");
 	if(r12)log_error("FAT12 regression suite returned %s",strerror(r12));
 	fat_test_check(r12==0,"complete FAT12 file and directory regressions");
-	r16=fat_test_mount_smoke(FAT_KIND_16,"mount a synthetic FAT16 BPB","remount the persisted FAT16 image");
+	r16=fat_test_mount_smoke(FAT_KIND_16,"mount a synthetic FAT16 BPB","remount the persisted FAT16 image",0);
 	if(r16)log_error("FAT16 regression suite returned %s",strerror(r16));
 	fat_test_check(r16==0,"complete FAT16 fixed-root regression");
-	r32=fat_test_mount_smoke(FAT_KIND_32,"mount a synthetic FAT32 BPB","remount the persisted FAT32 image");
+	r32=fat_test_mount_smoke(FAT_KIND_32,"mount a synthetic FAT32 BPB","remount the persisted FAT32 image",0);
 	if(r32)log_error("FAT32 regression suite returned %s",strerror(r32));
 	fat_test_check(r32==0,"complete FAT32 cluster-root regression");
 	fat_test_check(fat_test_relocate_index(FAT_KIND_12)==0,"complete FAT12 relocation and rehash regression");

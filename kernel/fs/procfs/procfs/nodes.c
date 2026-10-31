@@ -14,6 +14,7 @@ static const proc_named_node root_entries[]={
 	{"net",PROC_NET},
 	{"cmdline",PROC_CMDLINE},
 	{"cpuinfo",PROC_CPUINFO},
+	{"diskstats",PROC_DISKSTATS},
 	{"filesystems",PROC_FILESYSTEMS},
 	{"interrupts", PROC_INTERRUPTS},
 	{"meminfo",PROC_MEMINFO},

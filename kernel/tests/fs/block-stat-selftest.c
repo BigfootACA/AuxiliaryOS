@@ -1,0 +1,516 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "block-stat-selftest"
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/fs/sysfs.h>
+#include<kernel/ipc/ipcbus.h>
+#include"../../drivers/storage/block/block-partition-private.h"
+#include<stdio.h>
+#include<stdlib.h>
+
+static unsigned passed,failed;
+
+enum{STAT_FIELDS=17,DISKSTATS_SIZE=8192};
+
+static bool check(bool ok,const char*what){
+	if(ok)passed++;
+	else failed++,log_error("FAIL: %s",what);
+	return ok;
+}
+
+static bool parse_values(
+	const char*text,unsigned long long*values,unsigned count
+){
+	char*end;
+	for(unsigned index=0;index<count;index++){
+		while(*text==' '||*text=='\t')text++;
+		if(*text<'0'||*text>'9')return false;
+		values[index]=strtoull(text,&end,10);
+		if(end==text)return false;
+		text=end;
+		if(index+1<count&&*text!=' '&&*text!='\t')return false;
+	}
+	while(*text==' '||*text=='\t')text++;
+	return *text=='\n';
+}
+
+static bool parse_stat(const char*path,unsigned long long values[17]){
+	file*fo=NULL;
+	char text[512]={0};
+	size_t done=0;
+	bool ok=false;
+	if(file_open(NULL,&fo,path,FILE_READ))return false;
+	if(file_read(fo,text,sizeof(text)-1,&done)||done==sizeof(text)-1)goto out;
+	text[done]=0;
+	ok=parse_values(text,values,17);
+out:
+	file_unref(fo);
+	return ok;
+}
+
+static bool parse_diskstats_row(
+	const char*text,const char*name,unsigned long long values[17]
+){
+	const char*line=text,*end;
+	while(*line){
+		char*at=(char*)line,*number_end;
+		for(unsigned index=0;index<2;index++){
+			while(*at==' '||*at=='\t')at++;
+			(void)strtoull(at,&number_end,10);
+			if(number_end==at)return false;
+			at=number_end;
+			if(*at!=' '&&*at!='\t')return false;
+		}
+		while(*at==' '||*at=='\t')at++;
+		end=at;
+		while(*end&&*end!='\n'&&*end!=' '&&*end!='\t')end++;
+		if((size_t)(end-at)==strlen(name)&&!memcmp(at,name,end-at)){
+			if(*end!=' '&&*end!='\t')return false;
+			end++;
+			while(*end==' '||*end=='\t')end++;
+			return parse_values(end,values,STAT_FIELDS);
+		}
+		line=end;
+		while(*line&&*line++!='\n');
+	}
+	return false;
+}
+
+typedef struct timing_fixture{
+	gendisk*disk;
+	const block_device_operations*backend;
+	completion read_started,write_started,flush_started,release_read,
+		release_write,release_flush;
+	uint8_t read_buffer[BLOCK_SECTOR_SIZE],write_buffer[BLOCK_SECTOR_SIZE];
+}timing_fixture;
+
+static timing_fixture*timing;
+
+static task*start_worker(const char*name,runnable_t*entry,void*arg){
+	task*worker=task_create_kernel_ex(name,entry,arg,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static int timed_wait(completion*started,completion*release){
+	complete(started);
+	if(wait_for_completion_timeout(release,5000))return ETIMEDOUT;
+	return 0;
+}
+
+static int timed_submit(gendisk*disk,bio*request){
+	completion*started;
+	completion*release;
+	int r;
+	switch(request->op){
+	case BIO_READ:started=&timing->read_started,release=&timing->release_read;break;
+	case BIO_WRITE:started=&timing->write_started,release=&timing->release_write;break;
+	default:started=&timing->flush_started,release=&timing->release_flush;break;
+	}
+	if((r=timed_wait(started,release)))return r;
+	return timing->backend->submit(disk,request);
+}
+
+static int timed_flush(gendisk*disk){
+	int r;
+	if((r=timed_wait(&timing->flush_started,&timing->release_flush)))return r;
+	return timing->backend->flush?timing->backend->flush(disk):0;
+}
+
+static const block_device_operations timed_ops={
+	.submit=timed_submit,
+	.flush=timed_flush,
+};
+
+typedef struct registry_growth_fixture{
+	gendisk*disk;
+	int result;
+}registry_growth_fixture;
+
+static void add_disk_during_snapshot(void*context){
+	registry_growth_fixture*fixture=context;
+	fixture->result=ramdisk_create("ramdisk-stat-growth",makedev(240,129),
+		BLOCK_SECTOR_SIZE,&fixture->disk);
+	if(!fixture->result)blk_disk_probe_stop(fixture->disk);
+}
+
+static int read_worker(void*arg){
+	timing_fixture*fixture=arg;
+	return blk_read(fixture->disk,0,fixture->read_buffer,BLOCK_SECTOR_SIZE);
+}
+
+static int write_worker(void*arg){
+	timing_fixture*fixture=arg;
+	file*handle=NULL;
+	char path[FILE_NAME_MAX+6];
+	size_t done=0;
+	int r;
+	snprintf(path,sizeof(path),"/dev/%s",fixture->disk->name);
+	if((r=file_open(NULL,&handle,path,FILE_WRITE)))return r;
+	r=file_write(handle,fixture->write_buffer,BLOCK_SECTOR_SIZE,&done);
+	file_unref(handle);
+	return r?:done==BLOCK_SECTOR_SIZE?0:EIO;
+}
+
+static int flush_worker(void*arg){
+	timing_fixture*fixture=arg;
+	return blk_flush(fixture->disk);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+static void test_tick_conversion(void){
+	uint64_t frequency=1000000000ULL;
+	uint64_t ticks=frequency*(UINT64_MAX/frequency)+1ULL;
+	uint128_t exact=(uint128_t)ticks*1000ULL/frequency;
+	uint64_t expected=(uint64_t)MIN(exact,UINT64_MAX);
+
+	check(blk_stat_test_ticks_to_milliseconds(ticks,frequency)==expected,
+		"large cumulative statistics avoid multiplication overflow");
+	check(blk_stat_test_ticks_to_milliseconds(ticks,0)==0,
+		"statistics conversion tolerates an unavailable timer");
+}
+#endif
+
+static void test_busy_time(gendisk*disk){
+	timing_fixture*fixture=zalloc(sizeof(*fixture));
+	blk_stat_summary before,overlap,active,completed,idle;
+	task*reader=NULL,*writer=NULL,*flusher=NULL;
+	file*handle=NULL;
+	char path[FILE_NAME_MAX+32],line[32]={0};
+	size_t done;
+	int code;
+	uint64_t deadline,started;
+	if(!check(fixture!=NULL,"allocate real queued-I/O fixture"))return;
+	fixture->disk=disk,fixture->backend=disk->ops;
+	completion_init(&fixture->read_started,"stat-read-start");
+	completion_init(&fixture->write_started,"stat-write-start");
+	completion_init(&fixture->flush_started,"stat-flush-start");
+	completion_init(&fixture->release_read,"stat-read-release");
+	completion_init(&fixture->release_write,"stat-write-release");
+	completion_init(&fixture->release_flush,"stat-flush-release");
+	blk_disk_stats_get(disk,&before);
+	check(!blk_disk_set_read_only(disk,true)&&!blk_disk_set_read_only(disk,false),
+		"change raw write policy without submitting I/O");
+	blk_disk_stats_get(disk,&active);
+	check(!memcmp(&before,&active,sizeof(before)),"policy lifetime guards do not change I/O statistics");
+	timing=fixture,disk->ops=&timed_ops;
+	started=timer_read_milliseconds();
+	reader=start_worker("stat-reader",read_worker,fixture);
+	if(!check(reader&&!wait_for_completion_timeout(&fixture->read_started,1000),
+		"hold the first real read in its backend"))goto out;
+	writer=start_worker("stat-raw-writer",write_worker,fixture);
+	if(!check(writer!=NULL,"start the queued raw write"))goto out;
+	deadline=timer_read_milliseconds()+1000;
+	do{
+		blk_disk_stats_get(disk,&overlap);
+		if(overlap.in_flight==2&&overlap.writes_in_flight==1)break;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	deadline=timer_read_milliseconds()+1000;
+	do{
+		blk_disk_stats_get(disk,&overlap);
+		if(overlap.in_flight==2&&overlap.writes_in_flight==1)break;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	check(overlap.in_flight==2&&overlap.reads_in_flight==1&&
+		overlap.writes_in_flight==1,
+		"raw write and read each count as one outstanding request");
+	snprintf(path,sizeof(path),"/sys/block/%s/inflight",disk->name);
+	check(!file_open(NULL,&handle,path,FILE_READ)&&
+		!file_read(handle,line,sizeof(line)-1,&done)&&!strcmp(line,"1 1\n"),
+		"Linux inflight reports separate active read and write fields");
+	file_unref(handle),handle=NULL;
+	flusher=start_worker("stat-flusher",flush_worker,fixture);
+	if(!check(flusher!=NULL,"start the queued flush"))goto out;
+	deadline=timer_read_milliseconds()+1000;
+	do{
+		blk_disk_stats_get(disk,&overlap);
+		if(overlap.in_flight==3&&overlap.reads_in_flight==1&&
+			overlap.writes_in_flight==1)break;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	check(overlap.in_flight==3&&overlap.reads_in_flight==1&&
+		overlap.writes_in_flight==1,
+		"held flush does not inflate write-inflight statistics");
+	snprintf(path,sizeof(path),"/sys/block/%s/inflight",disk->name);
+	check(!file_open(NULL,&handle,path,FILE_READ)&&
+		!file_read(handle,line,sizeof(line)-1,&done)&&!strcmp(line,"1 1\n"),
+		"Linux inflight excludes a held flush");
+	file_unref(handle),handle=NULL;
+	task_msleep(20);
+	blk_disk_stats_get(disk,&active);
+	check(active.time_in_queue-overlap.time_in_queue+2>=
+		2*(active.io_ticks-overlap.io_ticks),"weighted time includes both queued requests");
+	check(active.total_ticks==before.total_ticks,
+		"Linux aggregate time includes completed requests only");
+	complete(&fixture->release_read);
+	if(!check(!wait_for_completion_timeout(&fixture->write_started,1000),
+		"the second backend begins after first completion"))goto out;
+	blk_disk_stats_get(disk,&completed);
+	check(completed.reads==before.reads+1&&completed.in_flight==2&&
+		!completed.reads_in_flight&&completed.writes_in_flight==1,
+		"completion accounting ends before the submitter drains the next request");
+	task_msleep(20);
+	blk_disk_stats_get(disk,&active);
+	check(active.read_ticks==completed.read_ticks,
+		"completed read time excludes the unrelated slow write");
+out:
+	complete_all(&fixture->release_read),complete_all(&fixture->release_write);
+	complete_all(&fixture->release_flush);
+	if(reader)check(!task_join(reader,&code)&&!code,"read submitter exits cleanly");
+	if(writer)check(!task_join(writer,&code)&&!code,"raw write submitter exits cleanly");
+	if(flusher)check(!task_join(flusher,&code)&&!code,"flush submitter exits cleanly");
+	disk->ops=fixture->backend,timing=NULL;
+	blk_disk_stats_get(disk,&completed);
+	check(completed.io_ticks-before.io_ticks<=timer_read_milliseconds()-started+1,
+		"repeated snapshots do not double-count busy intervals");
+	task_msleep(2);
+	blk_disk_stats_get(disk,&idle);
+	check(!idle.in_flight&&idle.io_ticks==completed.io_ticks&&
+		idle.time_in_queue==completed.time_in_queue,"idle timing remains stable");
+	file_unref(handle);
+	free(fixture);
+}
+
+static void test_linux_fields(gendisk*disk){
+	blk_cpu_stats*saved=malloc(sizeof(*saved)*CPU_MAX_COUNT);
+	unsigned long long values[STAT_FIELDS],proc_values[STAT_FIELDS];
+	char*text=calloc(DISKSTATS_SIZE,1);
+	file*proc=NULL;
+	size_t done=0;
+	uint64_t frequency=timer_read_freq(),busy;
+	uintn_t flags;
+	if(!check(saved&&text&&frequency&&frequency%8==0,
+		"prepare exact Linux stat field units"))goto out;
+	flags=spinlock_lock_irqsave(&disk->stat_lock);
+	memcpy(saved,disk->cpu_stats,sizeof(*saved)*CPU_MAX_COUNT);
+	memzero(disk->cpu_stats,sizeof(*saved)*CPU_MAX_COUNT);
+	busy=disk->stat_io_ticks;
+	disk->stat_io_ticks=8*frequency;
+	disk->cpu_stats[0]=(blk_cpu_stats){.reads=2,.read_sectors=5,
+		.read_ticks=2*frequency+frequency/4,.writes=3,.write_sectors=7,
+		.write_ticks=3*frequency+frequency/2,.flushes=11,
+		.flush_ticks=9*frequency+3*frequency/8};
+	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	bool sysfs=parse_stat("/sys/block/ramdisk-stat-selftest/stat",values);
+	bool procfs=!file_open(NULL,&proc,"/proc/diskstats",FILE_READ)&&
+		!file_read(proc,text,DISKSTATS_SIZE-1,&done)&&
+		parse_diskstats_row(text,disk->name,proc_values);
+	flags=spinlock_lock_irqsave(&disk->stat_lock);
+	memcpy(disk->cpu_stats,saved,sizeof(*saved)*CPU_MAX_COUNT);
+	disk->stat_io_ticks=busy;
+	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	check(sysfs&&procfs,"read both Linux stat views with controlled counters");
+	const unsigned long long expected[STAT_FIELDS]={
+		2,0,5,2250,3,0,7,3500,0,8000,15125,0,0,0,0,11,9375};
+	for(unsigned field=0;field<STAT_FIELDS;field++){
+		char label[80];
+		snprintf(label,sizeof(label),"Linux stat column %u has its documented value",field+1);
+		check(sysfs&&procfs&&values[field]==expected[field]&&
+			proc_values[field]==expected[field],label);
+	}
+out:
+	if(proc)file_unref(proc);
+	free(text),free(saved);
+}
+
+static void test_partition(gendisk*disk,uint8_t*buffer){
+	blk_stat_summary parent_before,parent_after,part_before,part_after;
+	unsigned long long values[STAT_FIELDS];
+	gendisk*part;
+	if(!check(!blk_partition_add(disk,0,0,2048,NULL,NULL),"register a real partition"))return;
+	part=disk->partitions[0];
+	blk_disk_probe_stop(part);
+	blk_disk_stats_get(disk,&parent_before);
+	blk_disk_stats_get(part,&part_before);
+	check(!blk_read(part,0,buffer,1024U*1024U),"read one MiB through a partition");
+	blk_disk_stats_get(disk,&parent_after);
+	blk_disk_stats_get(part,&part_after);
+	check(parent_after.reads==parent_before.reads+1&&
+		parent_after.read_sectors==parent_before.read_sectors+2048,
+		"partition read increments containing disk counters");
+	check(part_after.reads==part_before.reads+1&&
+		part_after.read_sectors==part_before.read_sectors+2048,
+		"partition read increments its own counters");
+	check(parse_stat("/sys/block/ramdisk-stat-selftest/ramdisk-stat-selftest1/stat",values)&&
+		values[2]==part_after.read_sectors,"partition publishes Linux stat view");
+	check(!blk_flush(part),"flush through a partition");
+	blk_disk_stats_get(disk,&parent_after);
+	blk_disk_stats_get(part,&part_after);
+	check(parent_after.flushes==parent_before.flushes+1&&
+		part_after.flushes==part_before.flushes,"flush counts only on the whole disk");
+}
+
+typedef struct rollback_fixture{
+	gendisk*disk;
+	unsigned snapshots;
+	bool stop;
+}rollback_fixture;
+
+static int snapshot_worker(void*arg){
+	rollback_fixture*fixture=arg;
+	blk_stat_summary stats;
+	while(!__atomic_load_n(&fixture->stop,__ATOMIC_ACQUIRE)){
+		blk_disk_stats_get(fixture->disk,&stats);
+		__atomic_add_fetch(&fixture->snapshots,1,__ATOMIC_RELAXED);
+		task_yield();
+	}
+	return 0;
+}
+
+static int collision_read(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
+	(void)context;(void)offset;(void)buffer;(void)size;
+	*done=0;
+	return 0;
+}
+
+static void test_publication_rollback(gendisk*disk){
+	gendisk*unpublished=zalloc(sizeof(*unpublished));
+	rollback_fixture fixture={.disk=unpublished};
+	sysfs_attribute collision={.path="/block/stat-rollback/inflight",.mode=0444,.read=collision_read};
+	task*reader=NULL;
+	bool registered=false,ok=true;
+	if(!check(unpublished!=NULL,"allocate stats rollback fixture"))return;
+	strlcpy(unpublished->name,"stat-rollback",sizeof(unpublished->name));
+	unpublished->dev=makedev(240,144),unpublished->capacity=disk->capacity;
+	unpublished->queue=disk->queue,unpublished->ops=disk->ops;
+	unpublished->no_partition_scan=true;
+	spinlock_init(&unpublished->stat_lock);
+	if(!check(!sysfs_register_attribute(&collision),"inject second-attribute publication failure"))goto out;
+	registered=true;
+	reader=start_worker("stat-rollback-reader",snapshot_worker,&fixture);
+	if(!check(reader!=NULL,"read snapshots concurrently with publication rollback"))goto out;
+	for(unsigned i=0;i<64;i++){
+		if(blk_disk_stats_publish(unpublished)!=EEXIST||unpublished->registered||
+			unpublished->cpu_stats||unpublished->stats_attr||unpublished->inflight_attr)ok=false;
+		task_yield();
+	}
+	check(ok,"failed publication detaches statistics and never discovers the disk");
+out:
+	__atomic_store_n(&fixture.stop,true,__ATOMIC_RELEASE);
+	if(reader){task_join(reader,NULL);check(fixture.snapshots>0,"rollback raced live statistics snapshots");}
+	if(registered)check(add_disk(unpublished)==EEXIST&&!unpublished->registered,
+		"add_disk refuses discovery when statistics publication fails");
+	if(registered)sysfs_unregister_attribute(&collision);
+	free(unpublished);
+}
+
+static void test_stats_bus(gendisk*disk){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length,reply_length=0;
+	char*reply=malloc(2048);
+	int status=-1,r;
+	int64_t sectors=0;
+	blk_stat_summary stats;
+	if(!check(reply!=NULL,"allocate block statistics bus reply"))return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,disk->name);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/block","GetStats",data,length,
+		reply,2048,&reply_length,&status,0);
+	blk_disk_stats_get(disk,&stats);
+	check(!r&&!status&&ipcbus_view_int(ipcbus_view_get(
+		ipcbus_view_root(reply,reply_length,NULL),"read_sectors"),&sectors)&&
+		(uint64_t)sectors==stats.read_sectors,"ipcbus and Linux views share authoritative counters");
+	ipcbus_writer_fini(&writer);
+	free(reply);
+}
+
+static void test_diskstats_registry_growth(void){
+	registry_growth_fixture fixture={0};
+	file*proc=NULL;
+	char*text=calloc(DISKSTATS_SIZE,1);
+	size_t done=0;
+	int r=ENOMEM;
+	if(!check(text!=NULL,"allocate registry growth diskstats buffer"))goto out;
+	blk_registry_test_set_snapshot_hook(add_disk_during_snapshot,&fixture);
+	if(!check(!file_open(NULL,&proc,"/proc/diskstats",FILE_READ),
+		"open diskstats for a controlled registry growth"))goto out;
+	r=file_read(proc,text,DISKSTATS_SIZE-1,&done);
+	check(!fixture.result&&fixture.disk&&r==0&&done>0&&
+		parse_diskstats_row(text,"ramdisk-stat-growth",(unsigned long long[STAT_FIELDS]){0}),
+		"diskstats retries when the registry grows after its capacity query");
+out:
+	blk_registry_test_set_snapshot_hook(NULL,NULL);
+	if(proc)file_unref(proc);
+	free(text);
+	if(fixture.disk){
+		check(!del_disk(fixture.disk),"remove the registry growth fixture");
+		free(fixture.disk);
+	}
+}
+
+static __attribute__((noinline)) int selftest(void){
+	const char*stat_path="/sys/block/ramdisk-stat-selftest/stat";
+	const char*inflight_path="/sys/block/ramdisk-stat-selftest/inflight";
+	unsigned long long*before=NULL,*after=NULL,*proc_values=NULL;
+	uint8_t*buffer=NULL;
+	gendisk*disk=NULL;
+	char*diskstats=NULL;
+	char inflight[16]={0};
+	file*proc=NULL,*inflight_file=NULL;
+	size_t done=0;
+	int r=0;
+	passed=failed=0;
+	before=calloc(STAT_FIELDS,sizeof(*before));
+	after=calloc(STAT_FIELDS,sizeof(*after));
+	proc_values=calloc(STAT_FIELDS,sizeof(*proc_values));
+	diskstats=calloc(DISKSTATS_SIZE,1);
+	if(!before||!after||!proc_values||!diskstats){r=ENOMEM;goto out;}
+	r=ramdisk_create("ramdisk-stat-selftest",makedev(240,128),
+		2048U*BLOCK_SECTOR_SIZE,&disk);
+	if(r)goto out;
+	blk_disk_probe_stop(disk);
+	check(parse_stat(stat_path,before),"publish whole-disk stat in sysfs");
+	buffer=malloc(1024U*1024U);
+	check(
+		buffer&&!blk_read(disk,0,buffer,1024U*1024U),
+		"read one MiB from the block device"
+	);
+	check(parse_stat(stat_path,after),"read the updated whole-disk stat");
+	check(after[0]==before[0]+1,"reads completed increases once");
+	check(after[2]==before[2]+2048,"sectors read increases by 2048");
+	if(!check(!file_open(NULL,&proc,"/proc/diskstats",FILE_READ),
+		"publish Linux diskstats"))goto out;
+	if(!check(!file_read(proc,diskstats,DISKSTATS_SIZE-1,&done)&&
+		done>0&&done<DISKSTATS_SIZE-1,"read the complete Linux diskstats"))goto out;
+	check(parse_diskstats_row(diskstats,"ramdisk-stat-selftest",proc_values),
+		"diskstats has an exact whole-disk row");
+	check(!memcmp(proc_values,after,STAT_FIELDS*sizeof(*after)),
+		"diskstats and sysfs report the same 17 statistics");
+	check(!file_open(NULL,&inflight_file,inflight_path,FILE_READ),
+		"publish whole-disk inflight");
+	check(!file_read(inflight_file,inflight,sizeof(inflight)-1,&done)&&
+		!strcmp(inflight,"0 0\n"),"inflight has two zero fields after the synchronous read");
+#ifdef CONFIG_FULL_SELFTEST
+	test_tick_conversion();
+#endif
+	test_busy_time(disk);
+	test_linux_fields(disk);
+	if(buffer)test_partition(disk,buffer);
+	test_publication_rollback(disk);
+	test_stats_bus(disk);
+	test_diskstats_registry_growth();
+out:
+	if(inflight_file)file_unref(inflight_file);
+	if(proc)file_unref(proc);
+	free(buffer);
+	free(diskstats);
+	free(proc_values);
+	free(after);
+	free(before);
+	if(disk)del_disk(disk);
+	log_info("block stat self test done: %u passed, %u failed",passed,failed);
+	return failed||r?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(block_stat,"block-stat","per-CPU block counters and Linux stat views",selftest,SELFTEST_DEFAULT);

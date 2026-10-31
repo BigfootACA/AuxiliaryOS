@@ -71,7 +71,24 @@ typedef struct bio_crypt_ctx bio_crypt_ctx;
 typedef struct blk_crypto_keyslot blk_crypto_keyslot;
 typedef struct blk_crypto_profile blk_crypto_profile;
 typedef struct blk_crypto_ll_ops blk_crypto_ll_ops;
+typedef struct sysfs_attribute sysfs_attribute;
 typedef void(*bio_end_io_t)(bio*bio);
+
+typedef struct blk_cpu_stats{
+	uint64_t reads, read_sectors, read_ticks;
+	uint64_t writes, write_sectors, write_ticks;
+	uint64_t flushes, flush_ticks;
+	uint64_t discards, discard_sectors, discard_ticks;
+}blk_cpu_stats;
+
+typedef struct blk_stat_summary{
+	uint64_t reads, read_merges, read_sectors, read_ticks;
+	uint64_t writes, write_merges, write_sectors, write_ticks;
+	uint64_t in_flight, io_ticks, time_in_queue, total_ticks;
+	uint64_t reads_in_flight, writes_in_flight;
+	uint64_t discards, discard_merges, discard_sectors, discard_ticks;
+	uint64_t flushes, flush_ticks;
+}blk_stat_summary;
 
 typedef enum bio_op{
 	BIO_READ,
@@ -179,6 +196,8 @@ struct bio{
 	blk_crypto_keyslot*crypt_keyslot;
 	/* Meaningful only for BIO_RESET. */
 	bool extended_verify;
+	bool stat_active;
+	uint64_t stat_start_tick;
 };
 
 struct request{
@@ -314,6 +333,16 @@ struct gendisk{
 	bool removing;
 	bool remove_active;
 	uint64_t registry_id;
+	spinlock stat_lock;
+	blk_cpu_stats*cpu_stats;
+	sysfs_attribute*stats_attr;
+	sysfs_attribute*inflight_attr;
+	char stats_path[FILE_PATH_MAX];
+	char inflight_path[FILE_PATH_MAX];
+	uint64_t stat_queued_updated;
+	uint64_t stat_io_ticks, stat_time_in_queue;
+	unsigned stat_io_depth;
+	unsigned stat_read_depth,stat_write_depth;
 	/* Shared by a whole disk and its partitions, as Linux's diskseq is. */
 	uint64_t diskseq;
 	uint64_t media_generation;
@@ -436,6 +465,13 @@ extern int blk_disk_enter_io(gendisk*disk);
 extern void blk_disk_exit_io(gendisk*disk);
 extern int blk_parse_partitions(gendisk*disk);
 extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);
+extern void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats);
+extern int blk_disk_stats_publish(gendisk*disk);
+extern void blk_disk_stats_unpublish(gendisk*disk);
+#ifdef CONFIG_FULL_SELFTEST
+extern uint64_t blk_stat_test_ticks_to_milliseconds(
+	uint64_t ticks,uint64_t frequency);
+#endif
 
 #ifdef __cplusplus
 }

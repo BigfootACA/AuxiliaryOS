@@ -8,6 +8,15 @@ static spinlock block_disks_lock=spinlock_initiator;
 static uint64_t next_disk_id=1;
 static uint64_t next_diskseq=1;
 static uint64_t registry_generation;
+#ifdef CONFIG_FULL_SELFTEST
+static blk_registry_snapshot_test_hook snapshot_test_hook;
+static void*snapshot_test_context;
+
+void blk_registry_test_set_snapshot_hook(blk_registry_snapshot_test_hook hook,void*context){
+	snapshot_test_context=context;
+	__atomic_store_n(&snapshot_test_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
 
 typedef enum blk_registry_match{
 	BLK_REGISTRY_NAME,
@@ -268,6 +277,12 @@ static int snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,size
 	spinlock_unlock(&block_disks_lock);
 	*written=used;
 	*total=count;
+#ifdef CONFIG_FULL_SELFTEST
+	blk_registry_snapshot_test_hook hook=__atomic_exchange_n(
+		&snapshot_test_hook,NULL,__ATOMIC_ACQ_REL
+	);
+	if(hook)hook(snapshot_test_context);
+#endif
 	return 0;
 }
 

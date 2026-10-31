@@ -6,6 +6,8 @@
  */
 
 #include"procfs-private.h"
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 
 int text_reserve(text_buffer*b,size_t extra){
 	size_t want,capacity;
@@ -189,6 +191,61 @@ int build_meminfo(text_buffer*b){
 		(unsigned long long)cached,(unsigned long long)swap_total,
 		(unsigned long long)swap_free,(unsigned long long)heap
 	);
+}
+
+int build_diskstats(text_buffer*b){
+	blk_disk_record*records=NULL;
+	size_t initial,written,total;
+	int r;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		initial=written=total=0;
+		CHKRET(blk_registry_snapshot(NULL,0,&written,&initial));
+		if(!initial)return 0;
+		if(initial>SIZE_MAX/sizeof(*records))RET(EOVERFLOW);
+		records=malloc(initial*sizeof(*records));
+		if(!records)RET(ENOMEM);
+		r=blk_registry_snapshot(records,initial,&written,&total);
+		if(!r&&total>initial){
+			free(records),records=NULL;
+			continue;
+		}
+		if(r){
+			free(records);
+			return r;
+		}
+		for(size_t i=0;i<written;i++){
+			gendisk*disk=blk_disk_get_by_name(records[i].name);
+			blk_stat_summary stats;
+			if(!disk)continue;
+			blk_disk_stats_get(disk,&stats);
+			r=text_printf(b,
+				"%u %u %s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+				(unsigned)major(records[i].dev),(unsigned)minor(records[i].dev),
+				records[i].name,
+				(unsigned long long)stats.reads,
+				(unsigned long long)stats.read_merges,
+				(unsigned long long)stats.read_sectors,
+				(unsigned long long)stats.read_ticks,
+				(unsigned long long)stats.writes,
+				(unsigned long long)stats.write_merges,
+				(unsigned long long)stats.write_sectors,
+				(unsigned long long)stats.write_ticks,
+				(unsigned long long)stats.in_flight,
+				(unsigned long long)stats.io_ticks,
+				(unsigned long long)stats.total_ticks,
+				(unsigned long long)stats.discards,
+				(unsigned long long)stats.discard_merges,
+				(unsigned long long)stats.discard_sectors,
+				(unsigned long long)stats.discard_ticks,
+				(unsigned long long)stats.flushes,
+				(unsigned long long)stats.flush_ticks);
+			blk_disk_put(disk);
+			if(r)break;
+		}
+		free(records);
+		return r;
+	}
+	return EAGAIN;
 }
 
 int build_cpuinfo(text_buffer*b){

@@ -59,24 +59,25 @@ static bool payload_matches(const uint8_t*bytes,size_t offset,size_t length){
 }
 
 static void read_suite(fat_kind kind,unsigned sectors_per_cluster){
-	counted_read_disk fixture={0};
+	counted_read_disk*fixture=zalloc(sizeof(*fixture));
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	uint8_t*buffer=NULL;
 	uint8_t sector[BLOCK_SECTOR_SIZE];
-	if(!check(!fat_test_disk_init(&fixture.backing,kind),"initialize counted FAT read storage"))goto out;
+	if(!fixture)goto out;
+	if(!check(!fat_test_disk_init(&fixture->backing,kind),"initialize counted FAT read storage"))goto out;
 	if(sectors_per_cluster>1){
-		int r=blk_read(&fixture.backing.disk,0,sector,sizeof(sector));
+		int r=blk_read(&fixture->backing.disk,0,sector,sizeof(sector));
 		if(!check(!r,"read the fixture BPB before increasing its cluster size"))goto out;
 		uint32_t first_data=32+2*fat_get_le32(sector+36);
-		uint32_t total=first_data+((uint32_t)fixture.backing.disk.capacity-first_data)*sectors_per_cluster;
+		uint32_t total=first_data+((uint32_t)fixture->backing.disk.capacity-first_data)*sectors_per_cluster;
 		sector[13]=(uint8_t)sectors_per_cluster;
 		fat_put_le32(sector+32,total);
-		fixture.backing.disk.capacity=total;
-		if(!r)r=blk_write(&fixture.backing.disk,0,sector,sizeof(sector));
+		fixture->backing.disk.capacity=total;
+		if(!r)r=blk_write(&fixture->backing.disk,0,sector,sizeof(sector));
 		if(!check(!r,"prepare a valid FAT32 volume with4KiB clusters"))goto out;
 	}
-	if(!check(!fat_test_mount_open(&fixture.backing,&mount),"mount counted read fixture"))goto out;
+	if(!check(!fat_test_mount_open(&fixture->backing,&mount),"mount counted read fixture"))goto out;
 	if(!check(!fat_test_create(mount.root,"stream.bin",&fo),"create counted read file"))goto out;
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo);
@@ -96,9 +97,9 @@ static void read_suite(fat_kind kind,unsigned sectors_per_cluster){
 	if(!r)r=fat_dir_update(node);
 	if(!check(!r,"prepare a fragmented chain crossing FAT table-window boundaries"))goto out;
 	sb->read_only=true;
-	fixture.super=sb;
-	fixture.backend=fixture.backing.disk.ops;
-	fixture.backing.disk.ops=&counted_ops;
+	fixture->super=sb;
+	fixture->backend=fixture->backing.disk.ops;
+	fixture->backing.disk.ops=&counted_ops;
 	buffer=malloc(node->size);
 	if(!check(buffer!=NULL,"allocate independent data verification buffer"))goto out;
 	bool correct=true;
@@ -107,35 +108,35 @@ static void read_suite(fat_kind kind,unsigned sectors_per_cluster){
 		if(file_read(fo,buffer+offset,length,&done)||done!=length)correct=false;
 	}
 	check(correct&&payload_matches(buffer,0,node->size),"sequential segmented reads preserve every payload byte across fragmentation");
-	check(fixture.table_reads<=5,"sequential segments share FAT windows instead of repeating prefix block reads");
-	check(fixture.data_reads<=((node->size+4095)/4096)+1,"each segmented request combines physically adjacent clusters into one data transfer");
+	check(fixture->table_reads<=5,"sequential segments share FAT windows instead of repeating prefix block reads");
+	check(fixture->data_reads<=((node->size+4095)/4096)+1,"each segmented request combines physically adjacent clusters into one data transfer");
 	size_t seek=sectors_per_cluster>1?1024:17;
 	fo->pos=(off_t)seek;
-	fixture.data_reads=fixture.table_reads=0;
+	fixture->data_reads=fixture->table_reads=0;
 	size_t done=0;
 	r=file_read(fo,buffer,node->size-seek,&done);
 	check(!r&&done==node->size-seek&&payload_matches(buffer,seek,done),"a backward seek resets the inode cursor and preserves unaligned data");
-	check(fixture.data_reads<=node->size/(128U*1024U)+4&&fixture.table_reads<=5,
+	check(fixture->data_reads<=node->size/(128U*1024U)+4&&fixture->table_reads<=5,
 		"large reads combine contiguous extents within the strict backend transfer limit");
 	fo->pos=node->size-BLOCK_SECTOR_SIZE;
 	check(!file_read(fo,buffer,BLOCK_SECTOR_SIZE,&done)&&done==BLOCK_SECTOR_SIZE&&
 		payload_matches(buffer,node->size-BLOCK_SECTOR_SIZE,done),"later seeks advance from the saved immutable cluster position");
 	uint64_t generation=sb->media_generation;
-	sb->media_generation=blk_disk_media_generation(&fixture.backing.disk)+1;
-	unsigned transfers=fixture.data_reads+fixture.table_reads;
+	sb->media_generation=blk_disk_media_generation(&fixture->backing.disk)+1;
+	unsigned transfers=fixture->data_reads+fixture->table_reads;
 	fo->pos=node->size-BLOCK_SECTOR_SIZE;
 	check(file_read(fo,buffer,BLOCK_SECTOR_SIZE,&done)==ESTALE&&done==0&&
-		fixture.data_reads+fixture.table_reads==transfers,"cached hits reject changed media before any data transfer");
+		fixture->data_reads+fixture->table_reads==transfers,"cached hits reject changed media before any data transfer");
 	sb->media_generation=generation;
-	fixture.fail_data=true;
+	fixture->fail_data=true;
 	check(file_read(fo,buffer,BLOCK_SECTOR_SIZE,&done)==EIO&&done==0,"data I/O errors do not expose stale buffer contents as successful reads");
-	fixture.fail_data=false;
+	fixture->fail_data=false;
 	fo->pos=(off_t)cluster_bytes;
 	node->read_cluster=0;
 	sb->read_table_valid=0;
-	fixture.fail_table=true;
+	fixture->fail_table=true;
 	check(file_read(fo,buffer,BLOCK_SECTOR_SIZE,&done)==EIO&&done==0,"table refill errors propagate without inventing the next cluster");
-	fixture.fail_table=false;
+	fixture->fail_table=false;
 	sb->read_only=false;
 	r=fat_entry_set(sb,first,eoc);
 	sb->read_only=true;
@@ -143,11 +144,12 @@ static void read_suite(fat_kind kind,unsigned sectors_per_cluster){
 	check(!r&&file_read(fo,buffer,2*cluster_bytes,&done)==EIO&&done==cluster_bytes&&
 		payload_matches(buffer,0,done),"truncated chains report an error while retaining the completed valid prefix");
 out:
-	if(fixture.backend)fixture.backing.disk.ops=fixture.backend;
+	if(fixture&&fixture->backend)fixture->backing.disk.ops=fixture->backend;
 	if(fo)file_unref(fo);
 	if(mount.fs)fat_test_mount_close(&mount);
-	fat_test_disk_destroy(&fixture.backing);
+	if(fixture)fat_test_disk_destroy(&fixture->backing);
 	free(buffer);
+	free(fixture);
 }
 
 static int fat_read_cache_selftest(void){

@@ -74,6 +74,7 @@ typedef enum proc_kind{
 	PROC_PCI_CONFIG,
 	PROC_CMDLINE,
 	PROC_CPUINFO,
+	PROC_DISKSTATS,
 	PROC_FILESYSTEMS,
 	PROC_INTERRUPTS,
 	PROC_MEMINFO,
@@ -135,6 +136,7 @@ extern int text_printf(text_buffer*b,const char*fmt,...);
 extern int build_mounts(text_buffer*b,bool mountinfo);
 extern int build_filesystems(text_buffer*b);
 extern int build_meminfo(text_buffer*b);
+extern int build_diskstats(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
 extern int build_uptime(text_buffer*b);
 extern int build_version(text_buffer*b);

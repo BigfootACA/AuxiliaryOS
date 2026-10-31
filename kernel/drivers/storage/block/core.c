@@ -11,6 +11,12 @@
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/time/timer.h>
+#include<kernel/fs/sysfs.h>
+#include<kernel/soc/cpu.h>
+#include<stdlib.h>
+#include<stdio.h>
 
 struct blk_range_claim{
 	blk_range_claim*next;
@@ -26,6 +32,173 @@ static void blk_wait_for_completion(completion*done){
 static bool write_protected_range_owner(
 	gendisk*d,sector_t start,sector_t count,void*owner,bool raw
 );
+
+static blk_cpu_stats*blk_stat_cpu(gendisk*disk){
+	cpu*c=cpu_get_current();
+	if(!disk||!disk->cpu_stats||!c||c->index>=CPU_MAX_COUNT)return NULL;
+	return &disk->cpu_stats[c->index];
+}
+
+static uint64_t blk_stat_ticks_to_milliseconds_at(uint64_t ticks,uint64_t frequency){
+	uint128_t milliseconds;
+	if(!frequency)return 0;
+	milliseconds=(uint128_t)ticks*1000/frequency;
+	return milliseconds>UINT64_MAX?UINT64_MAX:(uint64_t)milliseconds;
+}
+
+static uint64_t blk_stat_ticks_to_milliseconds(uint64_t ticks){
+	return blk_stat_ticks_to_milliseconds_at(ticks,timer_read_freq());
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+uint64_t blk_stat_test_ticks_to_milliseconds(
+	uint64_t ticks,uint64_t frequency
+){
+	return blk_stat_ticks_to_milliseconds_at(ticks,frequency);
+}
+#endif
+
+static void blk_stat_timing_update_locked(gendisk*disk){
+	uint64_t now;
+	if(!disk||!disk->stat_io_depth)return;
+	now=timer_read_tick();
+	disk->stat_time_in_queue+=(now-disk->stat_queued_updated)*disk->stat_io_depth;
+	disk->stat_io_ticks+=now-disk->stat_queued_updated;
+	disk->stat_queued_updated=now;
+}
+
+static void blk_stat_add(
+	blk_cpu_stats*stats,bio_op op,uint64_t sectors,uint64_t ticks
+){
+	if(!stats)return;
+	switch(op){
+	case BIO_READ:
+		stats->reads++,stats->read_sectors+=sectors,stats->read_ticks+=ticks;
+		break;
+	case BIO_WRITE:
+		stats->writes++,stats->write_sectors+=sectors,stats->write_ticks+=ticks;
+		break;
+	case BIO_FLUSH:
+		stats->flushes++,stats->flush_ticks+=ticks;
+		break;
+	case BIO_RESET:
+		break;
+	default:break;
+	}
+}
+
+void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats){
+	uintn_t flags;
+	if(!disk||!stats)return;
+	memzero(stats,sizeof(*stats));
+	flags=spinlock_lock_irqsave(&disk->stat_lock);
+	if(!disk->cpu_stats)goto out;
+	blk_stat_timing_update_locked(disk);
+	for(unsigned i=0;i<CPU_MAX_COUNT;i++){
+		blk_cpu_stats*c=&disk->cpu_stats[i];
+		stats->reads+=c->reads;
+		stats->read_sectors+=c->read_sectors;
+		stats->read_ticks+=c->read_ticks;
+		stats->writes+=c->writes;
+		stats->write_sectors+=c->write_sectors;
+		stats->write_ticks+=c->write_ticks;
+		stats->flushes+=c->flushes;
+		stats->flush_ticks+=c->flush_ticks;
+		stats->discards+=c->discards;
+		stats->discard_sectors+=c->discard_sectors;
+		stats->discard_ticks+=c->discard_ticks;
+	}
+	stats->in_flight=disk->stat_io_depth;
+	stats->reads_in_flight=disk->stat_read_depth;
+	stats->writes_in_flight=disk->stat_write_depth;
+	stats->total_ticks=blk_stat_ticks_to_milliseconds(stats->read_ticks+
+		stats->write_ticks+stats->discard_ticks+stats->flush_ticks);
+	stats->read_ticks=blk_stat_ticks_to_milliseconds(stats->read_ticks);
+	stats->write_ticks=blk_stat_ticks_to_milliseconds(stats->write_ticks);
+	stats->discard_ticks=blk_stat_ticks_to_milliseconds(stats->discard_ticks);
+	stats->flush_ticks=blk_stat_ticks_to_milliseconds(stats->flush_ticks);
+	stats->io_ticks=blk_stat_ticks_to_milliseconds(disk->stat_io_ticks);
+	stats->time_in_queue=blk_stat_ticks_to_milliseconds(disk->stat_time_in_queue);
+out:
+	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+}
+
+static int blk_stat_read(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
+	gendisk*disk=context;
+	blk_stat_summary stats;
+	char line[17*21+1];
+	size_t length;
+	if(!disk||!buffer||!done)RET(EINVAL);
+	blk_disk_stats_get(disk,&stats);
+	length=snprintf(line,sizeof(line),
+		"%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+		(unsigned long long)stats.reads,
+		(unsigned long long)stats.read_merges,
+		(unsigned long long)stats.read_sectors,
+		(unsigned long long)stats.read_ticks,
+		(unsigned long long)stats.writes,
+		(unsigned long long)stats.write_merges,
+		(unsigned long long)stats.write_sectors,
+		(unsigned long long)stats.write_ticks,
+		(unsigned long long)stats.in_flight,
+		(unsigned long long)stats.io_ticks,
+		(unsigned long long)stats.total_ticks,
+		(unsigned long long)stats.discards,
+		(unsigned long long)stats.discard_merges,
+		(unsigned long long)stats.discard_sectors,
+		(unsigned long long)stats.discard_ticks,
+		(unsigned long long)stats.flushes,
+		(unsigned long long)stats.flush_ticks);
+	if(offset>=length)*done=0;
+	else *done=MIN(size,length-(size_t)offset),memcpy(buffer,line+(size_t)offset,*done);
+	return 0;
+}
+
+static int blk_stat_get_size(void*context,size_t*size){
+	blk_stat_summary stats;
+	char line[17*21+1];
+	if(!context||!size)RET(EINVAL);
+	blk_disk_stats_get(context,&stats);
+	*size=(size_t)snprintf(line,sizeof(line),
+		"%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+		(unsigned long long)stats.reads,(unsigned long long)stats.read_merges,
+		(unsigned long long)stats.read_sectors,(unsigned long long)stats.read_ticks,
+		(unsigned long long)stats.writes,(unsigned long long)stats.write_merges,
+		(unsigned long long)stats.write_sectors,(unsigned long long)stats.write_ticks,
+		(unsigned long long)stats.in_flight,(unsigned long long)stats.io_ticks,
+		(unsigned long long)stats.total_ticks,(unsigned long long)stats.discards,
+		(unsigned long long)stats.discard_merges,
+		(unsigned long long)stats.discard_sectors,
+		(unsigned long long)stats.discard_ticks,
+		(unsigned long long)stats.flushes,(unsigned long long)stats.flush_ticks);
+	return 0;
+}
+
+static int blk_inflight_read(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
+	gendisk*disk=context;
+	blk_stat_summary stats;
+	char line[48];
+	size_t length;
+	if(!disk||!buffer||!done)RET(EINVAL);
+	blk_disk_stats_get(disk,&stats);
+	length=snprintf(line,sizeof(line),"%llu %llu\n",
+		(unsigned long long)stats.reads_in_flight,
+		(unsigned long long)stats.writes_in_flight);
+	if(offset>=length)*done=0;
+	else *done=MIN(size,length-(size_t)offset),memcpy(buffer,line+(size_t)offset,*done);
+	return 0;
+}
+
+static int blk_inflight_get_size(void*context,size_t*size){
+	blk_stat_summary stats;
+	char line[48];
+	if(!context||!size)RET(EINVAL);
+	blk_disk_stats_get(context,&stats);
+	*size=(size_t)snprintf(line,sizeof(line),"%llu %llu\n",
+		(unsigned long long)stats.reads_in_flight,
+		(unsigned long long)stats.writes_in_flight);
+	return 0;
+}
 
 int blk_disk_enter_io(gendisk*d){
 	int r=0;
@@ -57,8 +230,47 @@ void blk_queue_init(request_queue*q){
 	q->crypto_profile=NULL;
 }
 
+static void blk_stat_begin(bio*b){
+	if(b->op==BIO_RESET)return;
+	b->stat_start_tick=timer_read_tick();
+	for(gendisk*disk=b->disk;disk;disk=disk->parent){
+		uintn_t flags;
+		if(disk->parent&&b->op==BIO_FLUSH)continue;
+		flags=spinlock_lock_irqsave(&disk->stat_lock);
+		blk_stat_timing_update_locked(disk);
+		if(!disk->stat_io_depth++)disk->stat_queued_updated=b->stat_start_tick;
+		if(b->op==BIO_READ)disk->stat_read_depth++;
+		else if(b->op==BIO_WRITE)disk->stat_write_depth++;
+		spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	}
+	b->stat_active=true;
+}
+
+static void blk_stat_end(bio*b){
+	uint64_t elapsed,sectors;
+	if(!b->stat_active)return;
+	b->stat_active=false;
+	elapsed=timer_read_tick()-b->stat_start_tick;
+	sectors=(b->op==BIO_READ||b->op==BIO_WRITE)?b->bytes/BLOCK_SECTOR_SIZE:0;
+	for(gendisk*disk=b->disk;disk;disk=disk->parent){
+		uintn_t flags;
+		if(disk->parent&&b->op==BIO_FLUSH)continue;
+		flags=spinlock_lock_irqsave(&disk->stat_lock);
+		blk_stat_timing_update_locked(disk);
+		blk_stat_add(blk_stat_cpu(disk),b->op,sectors,elapsed);
+		disk->stat_io_depth--;
+		switch(b->op){
+		case BIO_READ:disk->stat_read_depth--;break;
+		case BIO_WRITE:disk->stat_write_depth--;break;
+		default:break;
+		}
+		spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	}
+}
+
 void bio_endio(bio*b,int status){
 	if(unlikely(!b))return;
+	blk_stat_end(b);
 	b->status=status;
 	if(b->end_io)b->end_io(b);
 	complete(&b->done);
@@ -185,6 +397,19 @@ static void dispatch_one(request*r){
 	complete(&r->done);
 }
 
+static int blk_bio_enter(gendisk*disk){
+	int r;
+	if(disk->parent&&(r=blk_bio_enter(disk->parent)))return r;
+	if(!(r=blk_disk_enter_io(disk)))return 0;
+	for(gendisk*parent=disk->parent;parent;parent=parent->parent)
+		blk_disk_exit_io(parent);
+	return r;
+}
+
+static void blk_bio_exit(gendisk*disk){
+	for(;disk;disk=disk->parent)blk_disk_exit_io(disk);
+}
+
 int submit_bio(bio*b){
 	int r;
 	bool dispatch=false;
@@ -194,12 +419,14 @@ int submit_bio(bio*b){
 	};
 	request_queue*q;
 	if(unlikely(!b||!b->disk))RET(EINVAL);
-	if(unlikely((r=blk_disk_enter_io(b->disk))!=0))return r;
+	might_sleep();
+	if(unlikely((r=blk_bio_enter(b->disk))!=0))return r;
 	if(unlikely((r=bio_validate(b))!=0))goto done;
 	completion_init(&b->done,"bio");
 	completion_init(&req.done,"block-request");
 	req.crypt_ctx=b->crypt_ctx;
 	b->status=EINPROGRESS;
+	blk_stat_begin(b);
 	q=b->disk->queue;
 	spinlock_lock(&q->lock);
 	if(q->tail)q->tail->next=&req;
@@ -224,8 +451,61 @@ int submit_bio(bio*b){
 	blk_wait_for_completion(&req.done);
 	r=b->status;
 done:
-	blk_disk_exit_io(b->disk);
+	blk_bio_exit(b->disk);
 	return r;
+}
+
+int blk_disk_stats_publish(gendisk*disk){
+	int r;
+	blk_cpu_stats*stats;
+	uintn_t flags;
+	if(unlikely(!disk))RET(EINVAL);
+	if(unlikely(disk->stats_attr||disk->inflight_attr))RET(EEXIST);
+	stats=zalloc(sizeof(*stats)*CPU_MAX_COUNT);
+	if(!stats)RET(ENOMEM);
+	disk->stats_attr=zalloc(sizeof(*disk->stats_attr));
+	disk->inflight_attr=zalloc(sizeof(*disk->inflight_attr));
+	if(!disk->stats_attr||!disk->inflight_attr){
+		free(disk->stats_attr),free(disk->inflight_attr),free(stats);
+		disk->stats_attr=NULL,disk->inflight_attr=NULL;
+		return ENOMEM;
+	}
+	flags=spinlock_lock_irqsave(&disk->stat_lock);
+	disk->cpu_stats=stats;
+	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	if(disk->parent)snprintf(disk->stats_path,sizeof(disk->stats_path),
+		"/block/%s/%s/stat",disk->parent->name,disk->name);
+	else snprintf(disk->stats_path,sizeof(disk->stats_path),"/block/%s/stat",disk->name);
+	*disk->stats_attr=(sysfs_attribute){.path=disk->stats_path,.mode=0444,.context=disk,
+		.read=blk_stat_read,.get_size=blk_stat_get_size};
+	if(disk->parent)snprintf(disk->inflight_path,sizeof(disk->inflight_path),
+		"/block/%s/%s/inflight",disk->parent->name,disk->name);
+	else snprintf(disk->inflight_path,sizeof(disk->inflight_path),"/block/%s/inflight",disk->name);
+	*disk->inflight_attr=(sysfs_attribute){.path=disk->inflight_path,.mode=0444,.context=disk,
+		.read=blk_inflight_read,.get_size=blk_inflight_get_size};
+	if((r=sysfs_register_attribute(disk->stats_attr))!=0)goto fail;
+	if((r=sysfs_register_attribute(disk->inflight_attr))!=0){
+		(void)sysfs_unregister_attribute(disk->stats_attr);
+		goto fail;
+	}
+	return 0;
+fail:
+	blk_disk_stats_unpublish(disk);
+	return r;
+}
+
+void blk_disk_stats_unpublish(gendisk*disk){
+	blk_cpu_stats*stats;
+	uintn_t flags;
+	if(!disk)return;
+	if(disk->inflight_attr)(void)sysfs_unregister_attribute(disk->inflight_attr);
+	if(disk->stats_attr)(void)sysfs_unregister_attribute(disk->stats_attr);
+	flags=spinlock_lock_irqsave(&disk->stat_lock);
+	stats=disk->cpu_stats;
+	disk->cpu_stats=NULL;
+	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	free(disk->inflight_attr),free(disk->stats_attr),free(stats);
+	disk->inflight_attr=NULL,disk->stats_attr=NULL;
 }
 
 static int blk_rw(
@@ -434,7 +714,9 @@ static bool write_protected_range_owner(
 	return protected;
 }
 
-bool blk_write_protected_range_owner(gendisk*d,sector_t start,sector_t count,void*owner){
+bool blk_write_protected_range_owner(
+	gendisk*d,sector_t start,sector_t count,void*owner
+){
 	return write_protected_range_owner(d,start,count,owner,false);
 }
 

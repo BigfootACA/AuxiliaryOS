@@ -54,13 +54,14 @@ static int enlarge_fat12_fixture(fat_test_disk*disk){
 }
 
 static void allocation_read_suite(fat_kind kind){
-	metadata_count_disk fixture={0};
+	metadata_count_disk*fixture=zalloc(sizeof(*fixture));
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	file_metadata metadata;
-	if(!check(!fat_test_disk_init(&fixture.backing,kind),"initialize allocation read-count fixture"))goto out;
-	if(kind==FAT_KIND_12&&!check(!enlarge_fat12_fixture(&fixture.backing),"prepare FAT12 entry crossing the read-window boundary"))goto out;
-	if(!check(!fat_test_mount_open(&fixture.backing,&mount),"mount allocation read-count fixture"))goto out;
+	if(!fixture)return;
+	if(!check(!fat_test_disk_init(&fixture->backing,kind),"initialize allocation read-count fixture"))goto out;
+	if(kind==FAT_KIND_12&&!check(!enlarge_fat12_fixture(&fixture->backing),"prepare FAT12 entry crossing the read-window boundary"))goto out;
+	if(!check(!fat_test_mount_open(&fixture->backing,&mount),"mount allocation read-count fixture"))goto out;
 	if(!check(!fat_test_create(mount.root,"chain.bin",&fo),"create allocation-chain metadata fixture"))goto out;
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=node->sb;
@@ -74,32 +75,33 @@ static void allocation_read_suite(fat_kind kind){
 	if(!r)r=fat_dir_update(node);
 	mutex_unlock(&sb->lock);
 	if(!check(!r,"prepare chain spanning FAT sectors and read windows"))goto out;
-	fixture.backend=fixture.backing.disk.ops;
-	fixture.backing.disk.ops=&metadata_count_ops;
+	fixture->backend=fixture->backing.disk.ops;
+	fixture->backing.disk.ops=&metadata_count_ops;
 	check(!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)count*sb->bytes_per_sector,
 		"batched metadata preserves exact physical allocation and packed FAT entries");
-	check(fixture.reads<=3,"long allocation query uses at most three block reads including the directory entry");
+	check(fixture->reads<=3,"long allocation query uses at most three block reads including the directory entry");
 	mutex_lock(&sb->lock);
 	r=fat_entry_set(sb,first+count/2-1,eoc);
 	node->size=count/2*sb->bytes_per_sector;
 	if(!r)r=fat_dir_update(node);
 	mutex_unlock(&sb->lock);
-	fixture.reads=0;
+	fixture->reads=0;
 	check(!r&&!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector,
 		"a later metadata query observes chain changes instead of stale cached entries");
-	check(fixture.reads<=3,"updated chain keeps bounded block read count");
-	fixture.fail_read=true;
+	check(fixture->reads<=3,"updated chain keeps bounded block read count");
+	fixture->fail_read=true;
 	check(fat_file_get_metadata(fo,&metadata)==EIO&&metadata.allocated_size==0,"table read failures propagate without fabricated allocation");
-	fixture.fail_read=false;
+	fixture->fail_read=false;
 	mutex_lock(&sb->lock);
 	r=fat_entry_set(sb,first+count/2-1,first);
 	mutex_unlock(&sb->lock);
 	check(!r&&fat_file_get_metadata(fo,&metadata)==ELOOP,"batched traversal still rejects cyclic allocation chains");
 out:
-	if(fixture.backend)fixture.backing.disk.ops=fixture.backend;
+	if(fixture->backend)fixture->backing.disk.ops=fixture->backend;
 	if(fo)file_unref(fo);
 	if(mount.fs)fat_test_mount_close(&mount);
-	fat_test_disk_destroy(&fixture.backing);
+	fat_test_disk_destroy(&fixture->backing);
+	free(fixture);
 }
 
 static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
@@ -254,15 +256,16 @@ static int fat_boot_labels(fat_test_disk*disk,fat_kind kind){
 }
 
 static void fat_suite(fat_kind kind){
-	fat_test_disk disk={0};
+	fat_test_disk*disk=zalloc(sizeof(*disk));
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	file_metadata expected=metadata_request(true),actual,invalid;
 	char label[32],name[FILE_NAME_MAX];
 	uint8_t boot[BLOCK_SECTOR_SIZE];
 	unsigned offset=kind==FAT_KIND_32?71:43;
-	if(!check(fat_test_disk_init(&disk,kind)==0&&fat_boot_labels(&disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
-	if(!check(mount_open(&fat_driver,&disk.disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
+	if(!disk)return;
+	if(!check(fat_test_disk_init(disk,kind)==0&&fat_boot_labels(disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
+	if(!check(mount_open(&fat_driver,&disk->disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
 	if(!check(file_create(mount.root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
 	check(file_pwrite(fo,2*BLOCK_SECTOR_SIZE+13,"x",1)==0,"allocate FAT data chain across three clusters");
 	check(
@@ -289,13 +292,13 @@ static void fat_suite(fat_kind kind){
 		file_readdir(mount.root,0,name,sizeof(name))==0&&!strcmp(name,"META.TXT")&&file_readdir(mount.root,1,name,sizeof(name))==ENOENT,
 		"FAT volume-label entry never appears in directory enumeration"
 	);
-	check(blk_read(&disk.disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
+	check(blk_read(&disk->disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
 	if(kind==FAT_KIND_32)
-		check(blk_read(&disk.disk,6,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
+		check(blk_read(&disk->disk,6,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
 	file_unref(fo);
 	fo=NULL;
 	mount_close(&mount);
-	if(!check(mount_open(&fat_driver,&disk.disk,&mount)==0,"remount persisted FAT metadata image"))goto out;
+	if(!check(mount_open(&fat_driver,&disk->disk,&mount)==0,"remount persisted FAT metadata image"))goto out;
 	if(!check(file_lookup(mount.root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
 	check(
 		file_get_metadata(fo,&actual)==0&&actual.fields==FILE_METADATA_ALL&&actual.mode==0444&&actual.attributes==expected.attributes&&
@@ -317,7 +320,8 @@ static void fat_suite(fat_kind kind){
 out:
 	if(fo)file_unref(fo);
 	mount_close(&mount);
-	fat_test_disk_destroy(&disk);
+	fat_test_disk_destroy(disk);
+	free(disk);
 }
 
 static int ext_image(fat_test_disk*disk,unsigned inode_size){
@@ -353,7 +357,7 @@ static int ext_image(fat_test_disk*disk,unsigned inode_size){
 	if((r=blk_write(&disk->disk,4,raw,sizeof(raw))))return r;
 	memzero(raw,sizeof(raw));
 	for(i=0;i<root_block;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
-	for(i=63;i<sizeof(raw)*8;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
+	for(i=63;i<1024U*8;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
 	if((r=blk_write(&disk->disk,6,raw,sizeof(raw))))return r;
 	memset(raw,0xff,sizeof(raw));
 	for(i=10;i<32;i++)raw[i>>3]&=(uint8_t)~(1U<<(i&7));
@@ -381,16 +385,17 @@ static int ext_image(fat_test_disk*disk,unsigned inode_size){
 }
 
 static void ext_suite(unsigned inode_size){
-	fat_test_disk disk={0};
+	fat_test_disk*disk=zalloc(sizeof(*disk));
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	file_metadata expected=metadata_request(true),actual,invalid;
 	char label[32];
 	bool extended=inode_size>128;
+	if(!disk)return;
 	expected.attributes=FILE_ATTRIBUTE_READ_ONLY;
 	if(!extended)expected.fields&=~FILE_METADATA_BIRTH;
-	if(!check(ext_image(&disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
-	if(!check(mount_open(&ext4_driver,&disk.disk,&mount)==0,"mount isolated ext metadata image"))goto out;
+	if(!check(ext_image(disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,&mount)==0,"mount isolated ext metadata image"))goto out;
 	if(!check(file_create(mount.root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
 	check(file_pwrite(fo,7*1024+13,"x",1)==0,"create sparse ext metadata fixture");
 	check(
@@ -419,7 +424,7 @@ static void ext_suite(unsigned inode_size){
 	file_unref(fo);
 	fo=NULL;
 	mount_close(&mount);
-	if(!check(mount_open(&ext4_driver,&disk.disk,&mount)==0,"remount ext metadata image"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,&mount)==0,"remount ext metadata image"))goto out;
 	if(!check(file_lookup(mount.root,&fo,"metadata",FILE_READ)==0,"reopen ext metadata inode after remount"))goto out;
 	check(
 		file_get_metadata(fo,&actual)==0&&actual.mode==0444&&actual.attributes==FILE_ATTRIBUTE_READ_ONLY&&
@@ -440,7 +445,8 @@ static void ext_suite(unsigned inode_size){
 out:
 	if(fo)file_unref(fo);
 	mount_close(&mount);
-	fat_test_disk_destroy(&disk);
+	fat_test_disk_destroy(disk);
+	free(disk);
 }
 
 static int metadata_selftest(void){

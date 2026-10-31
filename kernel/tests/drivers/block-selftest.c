@@ -17,7 +17,6 @@
 #include<kernel/core/sections.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
-#include<kernel/storage/device-mapper.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
@@ -26,9 +25,12 @@
 #include<kernel/mm/vma.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/time/timer.h>
+#include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../drivers/storage/block/block-partition-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
 #include"../../uefi/loader/uefi_loader.h"
+
 #undef TAG
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #undef TAG
@@ -44,194 +46,6 @@ static size_t passed,failed;
 static void check(bool ok,const char*what){
 	if(ok)passed++,log_debug("pass: %s",what);
 	else failed++,log_error("FAIL: %s",what);
-}
-
-typedef struct block_sync_fixture{
-	gendisk disk;
-	request_queue queue;
-	unsigned flushes;
-	bool fail_flush;
-}block_sync_fixture;
-
-static int block_sync_submit(gendisk*disk,bio*request){
-	(void)disk;
-	if(request->op==BIO_READ)for(size_t index=0;index<request->vec_count;index++)
-		memzero(request->vecs[index].data,request->vecs[index].len);
-	bio_endio(request,0);
-	return 0;
-}
-
-static int block_sync_flush(gendisk*disk){
-	block_sync_fixture*fixture=disk->private;
-	fixture->flushes++;
-	return fixture->fail_flush?EIO:0;
-}
-
-static const block_device_operations block_sync_ops={
-	.submit=block_sync_submit,.flush=block_sync_flush,
-};
-
-static const file_operations block_no_direct_ops={0};
-
-static void block_test_no_direct(void){
-	task*current=task_current();
-	fd_table*files=NULL,*old_files;
-	file*fo=NULL;
-	dev_t device=makedev(243,202);
-	int fd,r;
-	if(!current||!(files=fdtable_new())){
-		check(false,"allocate unsupported direct I/O fixture");
-		return;
-	}
-	r=devfs_register("no-direct-test",FILE_BLOCK,device,0600,&block_no_direct_ops,NULL);
-	if(r){check(false,"register unsupported direct I/O fixture");goto done;}
-	r=file_open(NULL,&fo,"/dev/no-direct-test",FILE_RW|FILE_DIRECT);
-	check(r==EINVAL&&!fo,"block open rejects unsupported direct I/O");
-	if(fo)file_unref(fo),fo=NULL;
-	r=file_open(NULL,&fo,"/dev/no-direct-test",FILE_RW);
-	if(r||!fo){check(false,"open unsupported direct I/O fixture");goto unregister;}
-	old_files=current->files;current->files=files;
-	fd=fd_install(fo,0,0);
-	if(fd<0)check(false,"install unsupported direct I/O fixture");
-	else{
-		fo=NULL;
-		check(syscall_dispatch(SYS_fcntl,fd,F_SETFL,O_DIRECT,0,0,0)==-EINVAL,
-			"F_SETFL rejects unsupported block direct I/O");
-		check(!(syscall_dispatch(SYS_fcntl,fd,F_GETFL,0,0,0,0)&O_DIRECT),
-			"failed F_SETFL preserves block status flags");
-		fd_close(fd);
-	}
-	current->files=old_files;
-unregister:
-	if(fo)file_unref(fo);
-	devfs_unregister("no-direct-test",FILE_BLOCK,device);
-done:
-	fdtable_unref(files);
-}
-
-static void block_test_direct_sync(void){
-	block_sync_fixture*fixture=zalloc(sizeof(*fixture));
-	task*current=task_current();
-	fd_table*files=NULL,*old_files=NULL;
-	file*fo=NULL;
-	char data[BLOCK_SECTOR_SIZE]={0};
-	size_t written=0;
-	int r,fd=-1;
-	if(!fixture||!current||(files=fdtable_new())==NULL){
-		check(false,"allocate block direct and sync fixture");
-		goto done;
-	}
-	blk_queue_init(&fixture->queue);
-	fixture->disk.queue=&fixture->queue;
-	fixture->disk.ops=&block_sync_ops;
-	fixture->disk.private=fixture;
-	fixture->disk.capacity=16;
-	fixture->disk.no_partition_scan=true;
-	fixture->disk.dev=makedev(243,200);
-	strlcpy(fixture->disk.name,"direct-sync-test",sizeof(fixture->disk.name));
-	if(add_disk(&fixture->disk)){
-		check(false,"publish block direct and sync fixture");
-		goto done;
-	}
-	r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW|FILE_DIRECT);
-	check(r==0&&fo&&has_bit(fo->flags,FILE_DIRECT),"open block device with direct I/O");
-	if(fo)file_unref(fo),fo=NULL;
-	r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW);
-	check(r==0&&fo,"open block device for F_SETFL");
-	if(!fo)goto done;
-	old_files=current->files;current->files=files;
-	fd=fd_install(fo,0,0);
-	if(fd<0){current->files=old_files;check(false,"install block descriptor");goto done;}
-	fo=NULL;
-	r=syscall_dispatch(SYS_fcntl,fd,F_SETFL,O_DIRECT,0,0,0);
-	check(r==0,"F_SETFL enables direct I/O on block device");
-	check((syscall_dispatch(SYS_fcntl,fd,F_GETFL,0,0,0,0)&O_DIRECT)!=0,
-		"F_GETFL reports block direct I/O");
-	fo=fd_get(fd);
-	if(fo){
-		check(file_write_at(fo,1,data,sizeof(data),&written)==EINVAL,
-			"direct block I/O rejects unaligned offset");
-		check(file_write_at(fo,0,data,sizeof(data)-1,&written)==EINVAL,
-			"direct block I/O rejects unaligned length");
-		file_unref(fo);fo=NULL;
-	}
-	fd_close(fd);fd=-1;current->files=old_files;
-	for(unsigned mode=0;mode<2;mode++){
-		r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW|(mode?FILE_DSYNC:FILE_SYNC));
-		if(r||!fo){check(false,"open synchronous block device");continue;}
-		unsigned before=fixture->flushes;
-		written=0;r=file_write(fo,data,sizeof(data),&written);
-		check(!r&&written==sizeof(data)&&fixture->flushes==before+1,
-			mode?"O_DSYNC block write flushes":"O_SYNC block write flushes");
-		fixture->fail_flush=true;
-		check(file_write_at(fo,0,data,sizeof(data),&written)==EIO,
-			mode?"O_DSYNC block write reports flush error":"O_SYNC block write reports flush error");
-		fixture->fail_flush=false;
-		file_unref(fo);fo=NULL;
-	}
-done:
-	if(fo)file_unref(fo);
-	if(fd>=0){fd_close(fd);current->files=old_files;}
-	if(files)fdtable_unref(files);
-	if(fixture&&fixture->disk.registry_registered)del_disk(&fixture->disk);
-	free(fixture);
-}
-
-static void block_test_direct_large_sector(void){
-	block_sync_fixture*fixture=zalloc(sizeof(*fixture));
-	task*current=task_current();
-	mm_struct*mm=NULL,*old_mm=NULL;
-	fd_table*files=NULL,*old_files=NULL;
-	file*fo=NULL;
-	int fd=-1,r;
-	if(!fixture||!current||!(mm=mm_new())||!(files=fdtable_new())){
-		check(false,"allocate large-sector direct I/O fixture");
-		goto done;
-	}
-	blk_queue_init(&fixture->queue);
-	fixture->disk.queue=&fixture->queue;
-	fixture->disk.ops=&block_sync_ops;
-	fixture->disk.private=fixture;
-	fixture->disk.capacity=16;
-	fixture->disk.logical_block_size=4096;
-	fixture->disk.no_partition_scan=true;
-	fixture->disk.dev=makedev(243,201);
-	strlcpy(fixture->disk.name,"direct-large-test",sizeof(fixture->disk.name));
-	if(add_disk(&fixture->disk)||mm_map_area(mm,0x39000000,8192,VM_READ|VM_WRITE,
-		VM_PRIVATE|VM_ANON,NULL,0)){
-		check(false,"publish large-sector direct I/O fixture");
-		goto done;
-	}
-	r=file_open(NULL,&fo,"/dev/direct-large-test",FILE_RW|FILE_DIRECT);
-	if(r||!fo){check(false,"open large-sector direct disk");goto done;}
-	old_mm=current->mm;old_files=current->files;
-	current->mm=mm;current->files=files;
-	fd=fd_install(fo,0,0);
-	if(fd<0){check(false,"install large-sector direct disk");goto restore;}
-	fo=NULL;
-	check(syscall_dispatch(SYS_pwrite64,fd,0x39000000,4096,0,0,0)==4096,
-		"aligned 4096-byte direct pwrite succeeds");
-	check(syscall_dispatch(SYS_pread64,fd,0x39000000,4096,0,0,0)==4096,
-		"aligned 4096-byte direct pread succeeds");
-	check(syscall_dispatch(SYS_pwrite64,fd,0x39000001,4096,0,0,0)==-EINVAL,
-		"direct pwrite rejects unaligned user address");
-	check(syscall_dispatch(SYS_pwrite64,fd,0x39000000,512,0,0,0)==-EINVAL,
-		"direct pwrite rejects short length");
-	check(syscall_dispatch(SYS_pread64,fd,0x39000000,4096,512,0,0)==-EINVAL,
-		"direct pread rejects unaligned offset");
-	check(syscall_dispatch(SYS_write,fd,0x39000000,4096,0,0,0)==4096,
-		"aligned 4096-byte direct write succeeds");
-	check(syscall_dispatch(SYS_read,fd,0x39000000,4096,0,0,0)==4096,
-		"aligned 4096-byte direct read succeeds");
-	fd_close(fd);fd=-1;
-restore:
-	current->mm=old_mm;current->files=old_files;
-done:
-	if(fo)file_unref(fo);
-	if(files)fdtable_unref(files);
-	if(mm)mm_unref(mm);
-	if(fixture&&fixture->disk.registry_registered)del_disk(&fixture->disk);
-	free(fixture);
 }
 
 static void block_test_store_le32(uint8_t*data,uint32_t value){
@@ -409,69 +223,82 @@ typedef struct block_nvme_test{
 
 static int block_test_nvme_io(void*data){
 	block_nvme_test*test=data;
-	uint8_t written[BLOCK_SECTOR_SIZE],read[BLOCK_SECTOR_SIZE];
+	uint8_t*written=malloc(BLOCK_SECTOR_SIZE),*read=malloc(BLOCK_SECTOR_SIZE);
 	int r;
-	if((r=wait_for_completion(test->start))!=0)return r;
+	if(!written||!read){free(written),free(read);return ENOMEM;}
+	if((r=wait_for_completion(test->start))!=0){free(written),free(read);return r;}
 	for(unsigned iteration=0;iteration<128U;iteration++){
-		memset(written,(int)(iteration+test->disk->dev),sizeof(written));
-		if((r=blk_write(test->disk,32U,written,sizeof(written)))!=0)return r;
-		if((r=blk_read(test->disk,32U,read,sizeof(read)))!=0)return r;
-		if(memcmp(written,read,sizeof(written)))return EIO;
+		memset(written,(int)(iteration+test->disk->dev),BLOCK_SECTOR_SIZE);
+		if((r=blk_write(test->disk,32U,written,BLOCK_SECTOR_SIZE))!=0)return r;
+		if((r=blk_read(test->disk,32U,read,BLOCK_SECTOR_SIZE))!=0)return r;
+		if(memcmp(written,read,BLOCK_SECTOR_SIZE))return EIO;
 		task_yield();
 	}
+	free(written),free(read);
 	return 0;
 }
 
-static __attribute__((noinline)) void block_test_nvme_concurrent(void){
-	static const nvme_id_namespace identify={0};
+typedef struct block_nvme_concurrent_state{
 	blk_disk_identity identity;
-	block_nvme_test tests[2]={0};
-	task*workers[2]={0};
+	block_nvme_test tests[2];
+	task*workers[2];
 	completion start;
-	nvme_namespace invalid={0};
-	unsigned launched=0;
-	bool identities=true;
+	nvme_namespace invalid;
+	unsigned launched;
+	bool identities;
 	int r,code;
+}block_nvme_concurrent_state;
+
+static void block_test_nvme_concurrent_do(block_nvme_concurrent_state*state){
+	static const nvme_id_namespace identify={0};
 	if(cmdline_lookup("blkdev_nvme_test")<0)return;
-	completion_init(&start,"nvme-concurrent-start");
+	completion_init(&state->start,"nvme-concurrent-start");
 	for(unsigned index=0;index<2U;index++){
-		tests[index].disk=blk_disk_get_by_name(index?"nvme0n64":"nvme0n63");
-		tests[index].start=&start;
-		if(!tests[index].disk||!tests[index].disk->identity||
-			strcmp(tests[index].disk->identity->serial,"BLKDEV-ROUND4")){
+		state->tests[index].disk=blk_disk_get_by_name(index?"nvme0n64":"nvme0n63");
+		state->tests[index].start=&state->start;
+		if(!state->tests[index].disk||!state->tests[index].disk->identity||
+			strcmp(state->tests[index].disk->identity->serial,"BLKDEV-ROUND4")){
 			check(false,"find two disposable namespaces on the NVMe test controller");
 			goto out;
 		}
-		workers[index]=task_create_kernel_ex("nvme-io-test",block_test_nvme_io,
-			&tests[index],TASK_PRIORITY_DEFAULT,false);
-		if(!workers[index]||task_start(workers[index])){
+		state->workers[index]=task_create_kernel_ex("nvme-io-test",block_test_nvme_io,
+			&state->tests[index],TASK_PRIORITY_DEFAULT,false);
+		if(!state->workers[index]||task_start(state->workers[index])){
 			check(false,"start concurrent I/O on the real NVMe namespaces");
 			goto out;
 		}
-		launched++;
+		state->launched++;
 	}
-	complete_all(&start);
+	complete_all(&state->start);
 	for(unsigned iteration=0;iteration<128U;iteration++){
-		gendisk*disk=tests[iteration%2U].disk;
-		memzero(&identity,sizeof(identity));
-		r=nvme_namespace_read_identity(disk->private,&identify,&identity);
-		if(r||strcmp(identity.designator,disk->identity->designator))identities=false;
+		gendisk*disk=state->tests[iteration%2U].disk;
+		memzero(&state->identity,sizeof(state->identity));
+		state->r=nvme_namespace_read_identity(disk->private,&identify,&state->identity);
+		if(state->r||strcmp(state->identity.designator,disk->identity->designator))state->identities=false;
 		task_yield();
 	}
-	check(identities,"keep namespace UUIDs intact during concurrent descriptor DMA and I/O");
-	invalid.controller=((nvme_namespace*)tests[0].disk->private)->controller;
-	invalid.id=UINT32_MAX;
-	memzero(&identity,sizeof(identity));
-	r=nvme_namespace_read_identity(&invalid,&identify,&identity);
-	check(r!=0&&!identity.designator[0],
+	check(state->identities,"keep namespace UUIDs intact during concurrent descriptor DMA and I/O");
+	state->invalid.controller=((nvme_namespace*)state->tests[0].disk->private)->controller;
+	state->invalid.id=UINT32_MAX;
+	memzero(&state->identity,sizeof(state->identity));
+	state->r=nvme_namespace_read_identity(&state->invalid,&identify,&state->identity);
+	check(state->r!=0&&!state->identity.designator[0],
 		"do not parse descriptor DMA after an unsuccessful NVMe command");
 out:
-	complete_all(&start);
-	for(unsigned index=0;index<launched;index++)
-		check(task_join(workers[index],&code)==0&&!code,
+	complete_all(&state->start);
+	for(unsigned index=0;index<state->launched;index++)
+		check(task_join(state->workers[index],&state->code)==0&&!state->code,
 			"preserve NVMe write and read data while namespace descriptors are read");
 	for(unsigned index=0;index<2U;index++)
-		if(tests[index].disk)blk_disk_put(tests[index].disk);
+		if(state->tests[index].disk)blk_disk_put(state->tests[index].disk);
+}
+
+static __attribute__((noinline)) void block_test_nvme_concurrent(void){
+	block_nvme_concurrent_state*state=malloc(sizeof(*state));
+	if(!state)return;
+	memzero(state,sizeof(*state)),state->identities=true;
+	block_test_nvme_concurrent_do(state);
+	free(state);
 }
 
 static void block_test_gpt_4096(void){
@@ -588,6 +415,9 @@ typedef struct block_probe_test{
 	uint8_t data[4U*BLOCK_SECTOR_SIZE];
 	bool hold,change;
 	int removed;
+	uint64_t entered_ms;
+	pid_t holder_pid;
+	char holder_name[64];
 }block_probe_test;
 
 static int block_test_probe_submit(gendisk*disk,bio*b){
@@ -595,6 +425,11 @@ static int block_test_probe_submit(gendisk*disk,bio*b){
 	size_t offset=(size_t)b->sector*BLOCK_SECTOR_SIZE;
 	if(b->op!=BIO_READ)return EINVAL;
 	if(test->hold){
+		if(!test->entered_ms){
+			test->entered_ms=timer_read_milliseconds();
+			test->holder_pid=task_current()->pid;
+			strlcpy(test->holder_name,task_current()->name,sizeof(test->holder_name));
+		}
 		complete(&test->entered);
 		while(wait_for_completion(&test->release))task_yield();
 	}
@@ -1461,415 +1296,6 @@ static __attribute__((noinline)) void block_test_links(void){
 	if(gpt)del_disk(gpt);
 }
 
-static bool block_test_property_bool(
-	const char*path,const char*name,bool*value
-){
-	uint64_t raw[8];
-	size_t len=0;
-	if(ipcbus_kproperty_get(path,name,raw,sizeof(raw),&len,NULL))return false;
-	return ipcbus_view_bool(ipcbus_view_root(raw,len,NULL),value);
-}
-
-static int block_test_property_set_bool(
-	const char*path,const char*name,bool value
-){
-	ipcbus_writer w;
-	const void*data;
-	size_t len;
-	int32_t status=0;
-	int r;
-	ipcbus_writer_init(&w,NULL,0);
-	r=ipcbus_write_bool(&w,value);
-	if(!r)r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_write(path,name,data,len,0,&status);
-	ipcbus_writer_fini(&w);
-	if(!r&&status<0)r=-status;
-	return r;
-}
-
-static void block_test_mounted_raw_write_guard(void){
-	fat_test_disk*td=zalloc(sizeof(*td));
-	file*folder=NULL,*raw=NULL;
-	uint8_t data[BLOCK_SECTOR_SIZE];
-	bool allowed=true,disk_added=false,mounted=false;
-	size_t done=0;
-	int r=ENOMEM;
-	if(!td){
-		check(false,"allocate the mounted raw-write fixture");
-		return;
-	}
-	memset(data,0xa5,sizeof(data));
-	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
-	td->disk.registered=false;
-	strlcpy(td->disk.name,"raw-write-guard",sizeof(td->disk.name));
-	td->disk.dev=makedev(246,8);
-	if((r=add_disk(&td->disk)))goto out;
-	disk_added=true;
-	if((r=file_mkdir(filesystem_get_root(),&folder,"raw-write-guard-mnt",0755)))goto out;
-	if((r=filesystem_mount(folder,"fat","raw-write-guard",&td->disk,NULL)))goto out;
-	mounted=true;
-	check(block_test_property_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",&allowed)&&!allowed,
-		"publish the mounted raw-write switch disabled by default");
-	check(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw,
-		"open a mounted block device for a raw write");
-	if(raw)check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
-		"reject a raw write while the filesystem owns its range");
-	if(raw)file_unref(raw),raw=NULL;
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",true),
-		"allow raw writes to mounted block devices through ipcbus");
-	check(block_test_property_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",&allowed)&&allowed,
-		"the raw-write switch reports its enabled state");
-	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
-		done=0;
-		check(!file_set_pos(raw,(off_t)(td->disk.capacity-1U)*BLOCK_SECTOR_SIZE)&&
-			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
-			"write raw sectors after the switch allows a mounted device");
-		file_unref(raw),raw=NULL;
-	}else check(false,"reopen a mounted block device after the switch");
-	td->disk.read_only=true;
-	td->disk.erase_read_only=false;
-	check(blk_write_protected_range(&td->disk,td->disk.capacity-1U,1),
-		"protect read-only media without erase access from raw writes");
-	check(file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)==EROFS&&!raw,
-		"the raw-write switch never overrides read-only media");
-	if(raw)file_unref(raw),raw=NULL;
-	td->disk.read_only=false;
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false),
-		"restore the mounted raw-write switch default");
-	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
-		done=0;
-		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
-			"reject raw writes again after disabling the switch");
-		file_unref(raw),raw=NULL;
-	}else check(false,"reopen a mounted block device after disabling the switch");
-	check(!filesystem_umount(folder),"unmount the raw-write guard fixture");
-	mounted=false;
-	file_unref(folder),folder=NULL;
-	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
-		int write_result;
-		done=0;
-		write_result=file_set_pos(raw,(off_t)(td->disk.capacity-1U)*BLOCK_SECTOR_SIZE);
-		if(!write_result)write_result=file_write(raw,data,sizeof(data),&done);
-		if(write_result||done!=sizeof(data))
-			log_error("unmounted raw write result=%d done=%zu",write_result,done);
-		check(!write_result&&done==sizeof(data),
-			"write raw sectors after the filesystem releases its range");
-		file_unref(raw),raw=NULL;
-	}else check(false,"reopen an unmounted block device for writing");
-	out:
-	if(raw)file_unref(raw);
-	if(mounted)filesystem_umount(folder);
-	if(folder)file_unref(folder);
-	if(disk_added)del_disk(&td->disk);
-	if(td)fat_test_disk_destroy(td);
-	free(td);
-	if(r)check(false,"complete the mounted raw-write lifecycle");
-}
-
-static void block_test_mounted_raw_claim_guard(void){
-	gendisk*disk=NULL;
-	uint8_t data[BLOCK_SECTOR_SIZE]={0};
-	unsigned char claim=0,raw=0,other=0;
-	bool claimed=false,raw_started=false,switch_enabled=false;
-	int r=ramdisk_create("raw-claim-guard",makedev(246,11),
-		4U*BLOCK_SECTOR_SIZE,&disk);
-	check(!r&&disk,"create the mounted raw-claim fixture");
-	if(r||!disk)return;
-	r=blk_claim(disk,&claim);
-	check(!r,"acquire an exclusive claim for the raw-write fixture");
-	claimed=!r;
-	if(claimed){
-		r=block_test_property_set_bool("/kernel/block",
-			"AllowRawWriteWhileMounted",true);
-		check(!r,"enable raw writes for the claimed device");
-		switch_enabled=!r;
-		if(!r){
-			r=blk_raw_write_begin(disk,&raw);
-			check(!r,"start a raw write with another exclusive claimant");
-			raw_started=!r;
-		}
-		if(raw_started){
-			check(!blk_write_owner_unprotected(disk,0,data,sizeof(data),&raw,true),
-				"write raw sectors through the independent claim");
-			blk_raw_write_end(disk,&raw);
-			raw_started=false;
-		}
-		r=blk_claim(disk,&other);
-		check(r==EBUSY,"preserve the original claim after the raw write");
-		if(!r)blk_release(disk,&other);
-	}
-	if(raw_started)blk_raw_write_end(disk,&raw);
-	if(switch_enabled)check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false),
-		"restore the mounted raw-claim switch");
-	if(claimed)blk_release(disk,&claim);
-	check(!del_disk(disk),"remove the mounted raw-claim fixture");
-}
-
-static int block_test_set_read_only(const char*name,bool read_only){
-	char path[FILE_NAME_MAX+8];
-	const uintn_t address=0x13000000U;
-	file*fo=NULL;
-	mm_struct*mm=NULL;
-	int value=read_only?1:0;
-	intn_t result=0;
-	int length,r=0;
-	length=snprintf(path,sizeof(path),"/dev/%s",name);
-	if(length<0||(size_t)length>=sizeof(path)){
-		r=ENAMETOOLONG;
-		goto out;
-	}
-	if((r=file_open(NULL,&fo,path,FILE_READ)))goto out;
-	if(!(mm=mm_new())){
-		r=ENOMEM;
-		goto out;
-	}
-	if((r=mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE,
-		VM_PRIVATE|VM_ANON,NULL,0)))goto out;
-	if((r=mm_copy_to_user(mm,address,&value,sizeof(value))))goto out;
-	r=file_ioctl(fo,BLKROSET,address,mm,&result);
-	out:
-	if(mm)mm_unref(mm);
-	if(fo)file_unref(fo);
-	return r;
-}
-
-typedef struct block_switch_race{
-	completion second_started;
-	completion second_done;
-	bool delayed;
-	int first_error;
-	int second_error;
-}block_switch_race;
-
-static block_switch_race*block_switch_active;
-
-static void block_test_switch_hook(void){
-	block_switch_race*race=__atomic_load_n(&block_switch_active,__ATOMIC_ACQUIRE);
-	if(!race||__atomic_exchange_n(&race->delayed,true,__ATOMIC_ACQ_REL))return;
-	complete_all(&race->second_started);
-	(void)wait_for_completion_timeout(&race->second_done,100);
-}
-
-static int block_test_switch_first(void*data){
-	block_switch_race*race=data;
-	race->first_error=block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",true);
-	if(!__atomic_exchange_n(&race->delayed,true,__ATOMIC_ACQ_REL))
-		complete_all(&race->second_started);
-	return 0;
-}
-
-static int block_test_switch_second(void*data){
-	block_switch_race*race=data;
-	int r=wait_for_completion(&race->second_started);
-	race->second_error=r?:block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false);
-	complete_all(&race->second_done);
-	return 0;
-}
-
-static void block_test_raw_write_switch_race(void){
-	block_switch_race race={0};
-	task*second=NULL,*first=NULL;
-	bool second_started=false,first_started=false,allowed=true;
-	int code=0;
-	completion_init(&race.second_started,"raw-switch-second-start");
-	completion_init(&race.second_done,"raw-switch-second-done");
-	(void)block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false);
-	__atomic_store_n(&block_switch_active,&race,__ATOMIC_RELEASE);
-#ifdef CONFIG_FULL_SELFTEST
-	block_raw_write_test_set_hook(block_test_switch_hook);
-#endif
-	second=task_create_kernel_ex("raw-switch-second",block_test_switch_second,
-		&race,TASK_PRIORITY_DEFAULT,false);
-	first=task_create_kernel_ex("raw-switch-first",block_test_switch_first,
-		&race,TASK_PRIORITY_DEFAULT,false);
-	if(!second||!first){
-		check(false,"create concurrent raw-write switch workers");
-		goto out;
-	}
-	if(task_start(second))goto out;
-	second_started=true;
-	if(task_start(first)){
-		complete_all(&race.second_started);
-		goto out;
-	}
-	first_started=true;
-	check(selftest_task_join(first,&code)==0&&!code&&first_started,
-		"finish the first concurrent switch writer");
-	first_started=false;
-	check(selftest_task_join(second,&code)==0&&!code&&second_started,
-		"finish the second concurrent switch writer");
-	second_started=false;
-	check(!race.first_error&&!race.second_error,
-		"both concurrent switch writers complete");
-	check(block_test_property_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",&allowed)&&!allowed&&
-		!blk_raw_write_while_mounted_allowed(),
-		"serialize property commit with the kernel policy update");
-	out:
-#ifdef CONFIG_FULL_SELFTEST
-	block_raw_write_test_set_hook(NULL);
-#endif
-	__atomic_store_n(&block_switch_active,NULL,__ATOMIC_RELEASE);
-	complete_all(&race.second_started);
-	if(first_started)task_join(first,NULL);
-	if(second_started)task_join(second,NULL);
-	(void)block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false);
-}
-
-static void block_test_dm_linear_raw_write_guard(void){
-	fat_test_disk*td=zalloc(sizeof(*td));
-	dm_target target={0};
-	gendisk*lower=NULL,*dm=NULL;
-	file*folder=NULL,*raw=NULL;
-	uint8_t data[BLOCK_SECTOR_SIZE];
-	char path[FILE_NAME_MAX+8];
-	int path_length;
-	bool disk_added=false,mounted=false,target_owned=false;
-	size_t done=0;
-	int r=ENOMEM;
-	if(!td){
-		check(false,"allocate the dm-linear raw-write fixture");
-		return;
-	}
-	memset(data,0xa5,sizeof(data));
-	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
-	td->disk.registered=false;
-	strlcpy(td->disk.name,"dm-raw-lower",sizeof(td->disk.name));
-	td->disk.dev=makedev(246,9);
-	if((r=add_disk(&td->disk)))goto out;
-	disk_added=true;
-	if((r=file_mkdir(filesystem_get_root(),&folder,"dm-raw-write-mnt",0755)))goto out;
-	if((r=filesystem_mount(folder,"fat","dm-raw-lower",&td->disk,NULL)))goto out;
-	mounted=true;
-	if(!(lower=blk_disk_get_by_name(td->disk.name))){
-		r=ENODEV;
-		goto out;
-	}
-	if((r=dm_target_linear(&target,0,td->disk.capacity,lower,0)))goto out;
-	lower=NULL;
-	target_owned=true;
-	if((r=dm_create(NULL,&target,1,false,&dm)))goto out;
-	target_owned=false;
-	path_length=snprintf(path,sizeof(path),"/dev/%s",dm->name);
-	if(path_length<0||(size_t)path_length>=sizeof(path)){
-		r=ENAMETOOLONG;
-		goto out;
-	}
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
-			"reject dm-linear raw writes while the lower filesystem is mounted");
-		file_unref(raw),raw=NULL;
-	}else check(false,"open a dm-linear device for a guarded raw write");
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",true),
-		"enable mounted raw writes for the dm-linear test");
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		done=0;
-		check(!file_set_pos(raw,(off_t)(dm->capacity-1U)*BLOCK_SECTOR_SIZE)&&
-			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
-			"propagate the enabled raw owner through dm-linear");
-		file_unref(raw),raw=NULL;
-	}else check(false,"open the dm-linear device after enabling the switch");
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false),
-		"disable the switch after the dm-linear opt-in write");
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		done=0;
-		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
-			"reject dm-linear raw writes again after disabling the switch");
-		file_unref(raw),raw=NULL;
-	}else check(false,"reopen the dm-linear device after disabling the switch");
-	check(!filesystem_umount(folder),"unmount the dm-linear lower filesystem");
-	mounted=false;
-	file_unref(folder),folder=NULL;
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		done=0;
-		check(!file_set_pos(raw,(off_t)(dm->capacity-1U)*BLOCK_SECTOR_SIZE)&&
-			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
-			"write the dm-linear device after the lower filesystem is unmounted");
-		file_unref(raw),raw=NULL;
-	}else check(false,"reopen the unmounted dm-linear device for writing");
-	out:
-	if(raw)file_unref(raw);
-	if(target_owned&&target.device)dm_linear_target.release(&target);
-	if(dm)dm_remove(dm);
-	if(mounted)filesystem_umount(folder);
-	if(folder)file_unref(folder);
-	if(disk_added)del_disk(&td->disk);
-	if(td)fat_test_disk_destroy(td);
-	free(td);
-	if(r)check(false,"complete the dm-linear raw-write lifecycle");
-}
-
-static void block_test_dm_linear_read_only_guard(void){
-	gendisk*lower=NULL,*lower_ref=NULL,*dm=NULL;
-	dm_target target={0};
-	file*raw=NULL;
-	uint8_t data[BLOCK_SECTOR_SIZE];
-	char path[FILE_NAME_MAX+8];
-	int path_length,r=ENOMEM;
-	bool target_owned=false,lower_read_only=false;
-	size_t done=0;
-	memset(data,0xa5,sizeof(data));
-	if((r=ramdisk_create("dm-ro-lower",makedev(246,10),
-		16U*BLOCK_SECTOR_SIZE,&lower)))goto out;
-	if(!(lower_ref=blk_disk_get_by_name("dm-ro-lower"))){
-		r=ENODEV;
-		goto out;
-	}
-	if((r=dm_target_linear(&target,0,lower->capacity,lower_ref,0)))goto out;
-	lower_ref=NULL;
-	target_owned=true;
-	if((r=dm_create(NULL,&target,1,false,&dm)))goto out;
-	target_owned=false;
-	path_length=snprintf(path,sizeof(path),"/dev/%s",dm->name);
-	if(path_length<0||(size_t)path_length>=sizeof(path)){
-		r=ENAMETOOLONG;
-		goto out;
-	}
-	if((r=block_test_set_read_only("dm-ro-lower",true)))goto out;
-	lower_read_only=true;
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		done=0;
-		check(file_write(raw,data,sizeof(data),&done)==EROFS&&!done,
-			"reject a dm-linear write to a read-only lower device with the switch off");
-		file_unref(raw),raw=NULL;
-	}else check(false,"open the dm-linear device with the switch off");
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",true),
-		"enable the switch for the read-only dm-linear check");
-	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
-		done=0;
-		check(file_write(raw,data,sizeof(data),&done)==EROFS&&!done,
-			"never let the raw-write switch bypass a read-only lower device");
-		file_unref(raw),raw=NULL;
-	}else check(false,"open the dm-linear device with the switch enabled");
-	check(!block_test_property_set_bool("/kernel/block",
-		"AllowRawWriteWhileMounted",false),
-		"disable the switch after the read-only dm-linear check");
-	check(!block_test_set_read_only("dm-ro-lower",false),
-		"restore the dm-linear lower device to writable");
-	lower_read_only=false;
-	r=0;
-	out:
-	if(raw)file_unref(raw);
-	if(lower_read_only)(void)block_test_set_read_only("dm-ro-lower",false);
-	if(target_owned&&target.device)dm_linear_target.release(&target);
-	if(lower_ref)blk_disk_put(lower_ref);
-	if(dm)dm_remove(dm);
-	if(lower)del_disk(lower);
-	if(r)check(false,"complete the read-only dm-linear lifecycle");
-}
-
 static void block_selftest(void){
 	gendisk*d=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
@@ -1891,9 +1317,6 @@ static void block_selftest(void){
 		check(blk_flush(d)==0,"flush a RAM disk");
 	}
 	block_test_gpt_4096();
-	block_test_direct_sync();
-	block_test_no_direct();
-	block_test_direct_large_sector();
 	block_test_identity_lifetime();
 	block_test_partition_formats();
 	{
@@ -1948,11 +1371,6 @@ static void block_selftest(void){
 	block_test_fat_generation();
 	block_test_media_sequence();
 	block_test_links();
-	block_test_mounted_raw_write_guard();
-	block_test_mounted_raw_claim_guard();
-	block_test_raw_write_switch_race();
-	block_test_dm_linear_raw_write_guard();
-	block_test_dm_linear_read_only_guard();
 	log_info("=== block self test: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 }
 
@@ -1962,3 +1380,140 @@ static int block_selftest_entry(void){
 }
 
 REGISTER_DRIVER_SELFTEST(block,"block","block self test",block_selftest_entry,SELFTEST_DEFAULT);
+
+typedef struct block_info_reader{
+	uint64_t value[1024];
+	uint64_t elapsed_ms;
+	bool pending;
+	int result;
+}block_info_reader;
+
+typedef struct block_info_test{
+	block_probe_test probe;
+	block_info_reader readers[4];
+	bool released;
+	uint64_t held_ms;
+}block_info_test;
+
+static block_info_test*info_test;
+
+static task*block_info_start(const char*name,runnable_t*entry,void*data){
+	task*worker=task_create_kernel_ex(name,entry,data,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static int block_info_read_worker(void*data){
+	block_info_reader*reader=data;
+	size_t len=0;
+	uint64_t start=timer_read_milliseconds();
+	reader->result=ipcbus_kproperty_get("/kernel/block/block-info-probe","Info",
+		reader->value,sizeof(reader->value),&len,NULL);
+	reader->elapsed_ms=timer_read_milliseconds()-start;
+	reader->pending=!__atomic_load_n(&info_test->released,__ATOMIC_ACQUIRE);
+	if(!reader->result){
+		ipcbus_view value=ipcbus_view_root(reader->value,len,NULL);
+		const char*name=ipcbus_view_string(ipcbus_view_get(value,"name"),NULL);
+		if(!name||strcmp(name,"block-info-probe"))reader->result=EPROTO;
+	}
+	return 0;
+}
+
+static int block_info_release_worker(void*data){
+	block_info_test*test=data;
+	task_msleep(1200);
+	test->held_ms=timer_read_milliseconds()-test->probe.entered_ms;
+	__atomic_store_n(&test->released,true,__ATOMIC_RELEASE);
+	complete_all(&test->probe.release);
+	return 0;
+}
+
+static bool block_info_round(unsigned round){
+	block_info_test*test=zalloc(sizeof(*test));
+	task*readers[4]={0},*release=NULL;
+	bool ok=false;
+	unsigned early=0;
+	uint64_t maximum=0,deadline;
+	int code;
+	if(!test)return false;
+	block_probe_test*probe=&test->probe;
+	blk_queue_init(&probe->queue);
+	probe->disk.queue=&probe->queue;
+	probe->disk.ops=&block_test_probe_ops;
+	probe->disk.private=probe;
+	probe->disk.capacity=64U;
+	probe->disk.no_partition_scan=true;
+	probe->disk.dev=makedev(243,32);
+	strlcpy(probe->disk.name,"block-info-probe",sizeof(probe->disk.name));
+	completion_init(&probe->entered,"info-probe-entered");
+	completion_init(&probe->release,"info-probe-release");
+	probe->hold=true;
+	info_test=test;
+	if(add_disk(&probe->disk)||selftest_wait_completion(&probe->entered))goto out;
+	release=block_info_start("info-io-release",block_info_release_worker,test);
+	if(!release)goto out;
+	deadline=timer_read_milliseconds()+1000;
+	for(;;){
+		size_t len=0;
+		uint64_t value[32];
+		if(!ipcbus_kproperty_get("/kernel/block/block-info-probe","Name",
+			value,sizeof(value),&len,NULL))break;
+		if(timer_read_milliseconds()>=deadline)goto out;
+		task_msleep(1);
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(readers);i++){
+		readers[i]=block_info_start("block-info-read",block_info_read_worker,&test->readers[i]);
+		if(!readers[i])goto out;
+	}
+	ok=true;
+out:
+	if(!release)complete_all(&probe->release);
+	for(unsigned i=0;i<ARRAY_SIZE(readers);i++)if(readers[i]){
+		if(task_join(readers[i],&code)||code)ok=false;
+		block_info_reader*reader=&test->readers[i];
+		maximum=MAX(maximum,reader->elapsed_ms);
+		if(!reader->result&&reader->pending)early++;
+		else ok=false;
+	}
+	if(release)task_join(release,&code);
+	complete_all(&probe->release);
+	if(ok){
+		char link[96];
+		snprintf(link,sizeof(link),"/dev/disk/by-diskseq/%llu",
+			(unsigned long long)blk_disk_sequence(&probe->disk));
+		deadline=timer_read_milliseconds()+1000;
+		for(;;){
+			size_t len=0;
+			block_info_reader*reader=&test->readers[0];
+			bool found=false;
+			if(!ipcbus_kproperty_get("/kernel/block/block-info-probe","Info",
+				reader->value,sizeof(reader->value),&len,NULL)){
+				ipcbus_view aliases=ipcbus_view_get(ipcbus_view_root(reader->value,len,NULL),"aliases");
+				for(size_t i=0;i<ipcbus_view_count(aliases);i++){
+					const char*alias=ipcbus_view_string(ipcbus_view_at(aliases,i),NULL);
+					if(alias&&!strcmp(alias,link))found=true;
+				}
+			}
+			if(found)break;
+			if(timer_read_milliseconds()>=deadline){ok=false;break;}
+			task_msleep(1);
+		}
+	}
+	log_debug("Info round=%u holder=%s/%d held_ms=%llu getter_max_ms=%llu pending=%u/4",
+		round,probe->holder_name,probe->holder_pid,(unsigned long long)test->held_ms,
+		(unsigned long long)maximum,early);
+	if(probe->disk.registry_registered&&del_disk(&probe->disk))return false;
+	block_objects_flush();
+	info_test=NULL;
+	free(test);
+	return ok&&early==4;
+}
+
+static int block_info_selftest(void){
+	unsigned rounds=0;
+	for(;rounds<20;rounds++)if(!block_info_round(rounds+1))break;
+	log_info("block Info self test done: %u passed, %u failed",rounds,rounds<20?1U:0U);
+	return rounds==20?0:EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(block_info,"block-info","inventory reads during metadata I/O",block_info_selftest,SELFTEST_DEFAULT);

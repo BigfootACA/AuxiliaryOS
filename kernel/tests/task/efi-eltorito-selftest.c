@@ -44,21 +44,23 @@ static void catalog_fixture(optical_fixture*fixture){
 }
 
 static void suite(unsigned logical){
-	optical_fixture fixture={0};
+	optical_fixture*fixture=malloc(sizeof(*fixture));
 	efi_domain*domain=NULL;
 	uint8_t*data=NULL;
-	if(!check(!optical_fixture_init(&fixture,logical),"initialize native optical partition storage"))return;
-	catalog_fixture(&fixture);
-	fixture.data[22*2048+4]^=1;
-	check(blk_parse_eltorito(&fixture.disk)==EINVAL,"a corrupt boot-catalog checksum publishes no image");
-	catalog_fixture(&fixture);
-	optical_test_le32(fixture.data+22*2048+40,OPTICAL_TEST_BLOCKS);
-	check(blk_parse_eltorito(&fixture.disk)==EIO,"a boot image outside the real optical medium is rejected");
-	catalog_fixture(&fixture);
-	fixture.disk.dev=makedev(249,0);
-	fixture.disk.registered=false;
-	if(!check(!add_disk(&fixture.disk),"publish optical media and its boot catalog"))goto out;
-	gendisk*child=fixture.disk.partitions[0];
+	if(!fixture||!check(!optical_fixture_init(fixture,logical),"initialize native optical partition storage")){
+		free(fixture);return;
+	}
+	catalog_fixture(fixture);
+	fixture->data[22*2048+4]^=1;
+	check(blk_parse_eltorito(&fixture->disk)==EINVAL,"a corrupt boot-catalog checksum publishes no image");
+	catalog_fixture(fixture);
+	optical_test_le32(fixture->data+22*2048+40,OPTICAL_TEST_BLOCKS);
+	check(blk_parse_eltorito(&fixture->disk)==EIO,"a boot image outside the real optical medium is rejected");
+	catalog_fixture(fixture);
+	fixture->disk.dev=makedev(249,0);
+	fixture->disk.registered=false;
+	if(!check(!add_disk(&fixture->disk),"publish optical media and its boot catalog"))goto out;
+	gendisk*child=fixture->disk.partitions[0];
 	if(!check(child!=NULL,"discover a no-emulation El Torito boot image"))goto out;
 	check(
 		child->partition.scheme==BLK_PARTITION_ELTORITO&&child->partition.boot_entry==0&&
@@ -68,7 +70,7 @@ static void suite(unsigned logical){
 	);
 	data=malloc(2048);
 	if(check(data!=NULL,"allocate a bounded boot-image read buffer")){
-		check(!blk_read(child,0,data,2048)&&!memcmp(data,fixture.data+40*2048,2048),"a boot-image block read addresses its real parent range");
+		check(!blk_read(child,0,data,2048)&&!memcmp(data,fixture->data+40*2048,2048),"a boot-image block read addresses its real parent range");
 	}
 	domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	if(!check(domain&&!efi_execution_tables_create(domain),"create a Runtime with real optical block inventory"))goto out;
@@ -97,9 +99,10 @@ out:
 		(void)efi_domain_destroy(domain);
 		efi_domain_unref(domain);
 	}
-	if(fixture.disk.registry_registered)check(!del_disk(&fixture.disk),"retire boot image and parent after firmware pins drain");
+	if(fixture->disk.registry_registered)check(!del_disk(&fixture->disk),"retire boot image and parent after firmware pins drain");
 	free(data);
-	optical_fixture_destroy(&fixture);
+	optical_fixture_destroy(fixture);
+	free(fixture);
 }
 
 static int run(void){

@@ -66,6 +66,8 @@ void vwarning(int skip,bool stack,const char*fmt,va_list va){
 	errno=e;
 }
 
+void might_sleep(void){}
+
 void warning(const char*fmt,...){
 	int e=errno;
 	va_list va;

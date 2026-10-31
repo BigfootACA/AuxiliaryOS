@@ -80,6 +80,10 @@ extern int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*
 extern int blk_disk_tree_snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,
 	size_t capacity,size_t*written,size_t*total);
 extern uint64_t blk_registry_generation(void);
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*blk_registry_snapshot_test_hook)(void*context);
+extern void blk_registry_test_set_snapshot_hook(blk_registry_snapshot_test_hook hook,void*context);
+#endif
 extern uint64_t blk_disk_sequence(gendisk*disk);
 
 /* Every successful lookup owns a temporary disk and parent opener pin. */

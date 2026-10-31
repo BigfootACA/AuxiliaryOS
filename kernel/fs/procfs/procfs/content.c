@@ -4,6 +4,7 @@
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/task/task-api.h>
+#include <kernel/storage/block-registry.h>
 
 int build_interrupts(text_buffer *b)
 {
@@ -44,6 +45,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 			CHKRET(text_append(b,cmdline,strlen(cmdline)));
 			return text_append(b,"\n",1);
 		case PROC_CPUINFO:return build_cpuinfo(b);
+		case PROC_DISKSTATS:return build_diskstats(b);
 		case PROC_FILESYSTEMS:return build_filesystems(b);
 		case PROC_INTERRUPTS:return build_interrupts(b);
 		case PROC_MEMINFO:return build_meminfo(b);
@@ -76,7 +78,8 @@ static int build_text(text_buffer*b,const proc_node*n){
 
 static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
-		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE;
+		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
+		kind==PROC_DISKSTATS||kind==PROC_PID_REGS;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){

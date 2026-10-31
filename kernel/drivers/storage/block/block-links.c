@@ -54,7 +54,20 @@ typedef struct block_link_diskseq{
 	bool seen;
 }block_link_diskseq;
 
+typedef struct block_alias{
+	uint64_t id;
+	char path[FILE_PATH_MAX];
+}block_alias;
+
+typedef struct block_alias_snapshot{
+	unsigned refs;
+	size_t count;
+	block_alias aliases[];
+}block_alias_snapshot;
+
 static mutex block_links_lock=mutex_initiator("block-links");
+static spinlock block_alias_lock=spinlock_initiator;
+static block_alias_snapshot*block_aliases;
 static list*block_link_managed_list;
 static list*block_link_diskseq_list;
 static void block_link_retry_work(work_struct*work);
@@ -865,13 +878,41 @@ static int block_link_apply(list*desired){
 }
 
 void block_links_foreach_alias(uint64_t id,block_alias_fn fn,void*priv){
+	block_alias_snapshot*snapshot;
 	if(!fn)return;
-	mutex_lock_uninterruptible(&block_links_lock);
+	spinlock_lock(&block_alias_lock);
+	snapshot=block_aliases;
+	if(snapshot)snapshot->refs++;
+	spinlock_unlock(&block_alias_lock);
+	if(!snapshot)return;
+	for(size_t i=0;i<snapshot->count;i++)
+		if(snapshot->aliases[i].id==id)fn(priv,snapshot->aliases[i].path);
+	spinlock_lock(&block_alias_lock);
+	bool last=!--snapshot->refs;
+	spinlock_unlock(&block_alias_lock);
+	if(last)free(snapshot);
+}
+
+/* Publish completed links without making readers join filesystem probes. */
+static int block_alias_publish(void){
+	block_alias_snapshot*snapshot,*old;
+	size_t count=0,index=0;
+	for(list*at=list_first(block_link_managed_list);at;at=list_next(at))count++;
+	if(count>(SIZE_MAX-sizeof(*snapshot))/sizeof(block_alias))return EOVERFLOW;
+	if(!(snapshot=malloc(sizeof(*snapshot)+count*sizeof(block_alias))))return ENOMEM;
+	snapshot->count=count,snapshot->refs=1;
 	for(list*at=list_first(block_link_managed_list);at;at=list_next(at)){
 		container_val(managed,at,block_link_managed,node);
-		if(managed->id==id)fn(priv,managed->path);
+		snapshot->aliases[index].id=managed->id;
+		strlcpy(snapshot->aliases[index++].path,managed->path,FILE_PATH_MAX);
 	}
-	mutex_unlock(&block_links_lock);
+	spinlock_lock(&block_alias_lock);
+	old=block_aliases;
+	block_aliases=snapshot;
+	bool last=old&&!--old->refs;
+	spinlock_unlock(&block_alias_lock);
+	if(last)free(old);
+	return 0;
 }
 
 static block_link_diskseq*block_link_find_diskseq(const char*path){
@@ -994,6 +1035,7 @@ static int block_link_reconcile(void){
 	block_link_build_error(
 		block_link_desired_build(records,count,&desired,&retry),&first,&retry);
 	block_link_build_error(block_link_apply(desired),&first,&retry);
+	block_link_build_error(block_alias_publish(),&first,&retry);
 	r=first?:retry?EAGAIN:0;
 out:
 	block_link_desired_free(desired);
