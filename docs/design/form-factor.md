@@ -1,6 +1,7 @@
 # Multi-form-factor desktop and application framework
 
-Design date: 2026-10-31. Source baseline: `9a13cd7a1442`.
+Design date: 2026-10-31; revised after architecture/security review and user
+decisions. Source baseline: `9a13cd7a1442`.
 Status: design for review; the interfaces and tests proposed here are not
 implemented or runtime-verified by this document.
 
@@ -33,10 +34,23 @@ This design refines the earlier apphost specification in these places:
 * Replace coarse instance foreground/background state with a separate process
   state and the activity lifecycle below. Keep pkgd's instance namespace,
   desktopd's catalog and the broadcast broker ownership already specified.
-* Future QEMU acceptance uses the current `.53` admission scheduler, not the
-  old exclusive/shared suite lock described in that specification.
+* apphost is a separate executable, not a pkgd applet. App-supplied desktop
+  entries own application names; manifest labels are a missing-name fallback.
+* All application saved/state data is persisted centrally by confd. Application
+  payload and desktopd metadata have separate visibility; pkgd reads neither.
 * Per-instance endpoint ownership needs bus-bound delegation, beyond existing
   UID-prefix policy, before an untrusted sibling can publish private members.
+* The manifest declares only support for multiple instances. System policy
+  determines the simultaneous-task limit, including limits by memory class.
+* Implement Car, Kiosk, E-ink and multi-session as lowest-priority slices.
+  Watch/E-ink first target synthetic QEMU displays. Presentation exports Linux
+  dma-buf and sync-file ABIs. Car support and Kiosk recovery are declared in
+  manifests and validated/enforced by system policy.
+
+The security design's task IDs (S*) are cross-design dependencies, not existing
+implementation claims. Section 9 records the shared contract amendments that
+must land with its owner. Source provenance and physical-device/test-host
+procedures stay in the local round record, outside this repository document.
 
 ## 2. Existing foundations and ownership
 
@@ -58,6 +72,8 @@ for the new framework:
 | `user/portal/server.c:239`, `user/portal/portal.h` | `/system/portal` Request/FileChooser/Cancel and FD replies exist; app identity and URI grants need integration |
 | `include/stdc/ipcbus.h`, `include/stdc/sys/ipcbus.h` | typed values, FD/SHM passing, property watches, atomic property writes, UP/HANGUP/LOST and authenticated sender identity exist |
 | `user/esysmgr/bus.c:24` | demand activation exists; reference-counted app service leases are additional work |
+| `include/stdc/conf.h`, `user/confd/{namespace,store,file}.c` | per-app namespace, node permissions and persistence exist; durable atomic state/metadata transactions and security-token checks below are new work |
+| `kernel/drivers/interaction/display/virtio-gpu-lifecycle.c:255` | enumerates multiple scanouts and registers enabled outputs; emulator configuration and end-to-end independent outputs still need the F00 gate |
 
 ```mermaid
 flowchart TB
@@ -66,7 +82,8 @@ flowchart TB
     HOST["apphost or native app: activities, model, XML/CSS, UI loop"]
     WM["desktopd WM: scenes, focus, composition, per-output workers"]
     ES["esysmgr: service activation and lease lifetime"]
-    PORTAL["portal + confd: consent and stored decisions"]
+    PORTAL["portal: consent UI and task URI grants"]
+    CONF["confd: grants, app-private state, desktop metadata"]
     K["kernel ipcbus: window, input, display, fences, task resources"]
     PKG <-->|"supervised host protocol"| HOST
     DESK <-->|"managed activity transitions"| PKG
@@ -75,19 +92,27 @@ flowchart TB
     WM <-->|"composition and present"| K
     PKG <-->|"permission and document requests"| PORTAL
     PKG <-->|"service leases"| ES
+    HOST <-->|"app-only saved/state transactions"| CONF
+    DESK <-->|"state metadata and task records"| CONF
+    PKG -->|"sole permission grant writer"| CONF
 ```
 
 pkgd is the only authority for installed manifests, package generations,
-per-user package identities, process launches and effective grants. apphost
-remains an applet of the pkgd executable, one process per application instance;
-it never runs bundle scripts inside the package service. am/pm remain applets
-of the same executable. One instance initially owns one task and its activity
+per-user package identities, process launches and effective grants. apphost is
+a separate `/bin/apphost` executable with `apphost_exec_t`, one process per
+application instance; neither host process nor app_t has entrypoint permission
+for `pkgd_exec_t`. am/pm remain pkgd applets. One instance initially owns one
+task and its activity
 contexts; a second simultaneous app window is another task/instance, subject
-to manifest instance limits. Back-stack contexts can be unloaded independently.
+to system instance limits and manifest capability. Back-stack contexts can be
+unloaded independently. F06a runs only trusted image-built apps and is explicitly
+not a sandbox; F06b gates all third-party installation and isolated launch.
 
 desktopd's registry applet owns `/system/applications`, a catalog derived from
-pkgd's normalized manifests, and resolves intents. pkgd rechecks the selected
-component, generation and permission before launch. desktopd owns task order,
+pkgd's normalized manifests and desktop-entry metadata, and resolves intents.
+desktopd is the single public StartActivity entry. It resolves/places tasks
+before a private call asks pkgd to recheck component, generation and permission
+and supervise the child. desktopd owns task order,
 activity desired state and the session-wide transaction coordinator. WM workers
 retain per-output rendering; cross-output changes have one coordinator rather
 than independent workers racing to focus the same activity. Policy is user
@@ -107,6 +132,7 @@ query ipcbus rather than `/proc`, `/sys` or device compatibility views.
 | Tablet | Phone policy extended with landscape preference, larger split arrangements and floating windows | stylus, palm rejection and handwriting capability; recognized keyboard dock can change this display to Desktop |
 | Desktop | free placement, decorations, taskbar, snapping, workspaces and multiple monitors | keyboard/mouse shortcuts, per-seat focus, independent output density; paired phone surface can act as a touchpad for the external display |
 | TV | Tablet placement base with one fullscreen task and remote-oriented launcher | 10-foot scale, D-pad focus, remote IME, HDMI-CEC key normalization, user-calibrated overscan insets; no assumption of touch |
+| Handheld | landscape fullscreen on the device's own display; normal-priority launcher, game/library, overlay and task UI | physical sticks, D-pad, face/shoulder buttons and triggers primary, touch secondary; controller keyboard, pause/suspend/resume and observable performance/battery profiles; docked output independently TV or Desktop |
 | Car | large glanceable controls, approved task set, touch and rotary focus | trusted driving-state restrictions enforced by broker and WM, including launch/move/intents; missing driving state defaults to restricted |
 | Kiosk | one administratively selected fullscreen task, no public launcher/task switch | protected exit/recovery action; focus, shortcuts, notifications, portals and external-display moves obey the lock policy |
 | E-ink | simple persistent shell, no animation, damage-driven partial update | controller-provided waveform/update capabilities and ghosting limits; full refresh when required, no fabricated high-rate VSYNC |
@@ -131,24 +157,36 @@ identity; removal/re-addition must reject stale handles. A display can be
 present without accepting tasks. Mirror mode shares a scene with its source;
 it does not offer a second independent activity or a second focus target.
 
-Required topology mappings are planning inputs, not claims about connected
-hardware. These names are documentation only and must never become driver,
-manifest, protocol or commit identifiers.
+Topology mappings are planning inputs, not claims about connected hardware.
+Physical-device mappings are maintained only in the local round record.
 
-| Reference device/topology | Initial shell policy | Change and acceptance target |
+| Topology | Initial shell policy | Change and acceptance target |
 | --- | --- | --- |
-| piano | internal Tablet | recognized keyboard dock: Tablet to Desktop and back, preserving editor state; Type-C DP is a separate Desktop |
-| NX729J, myron, Redmi 2, MTP | internal Phone | independent external Desktop when supported; portrait/rotation/cutout and low-memory cases per actual capabilities |
-| Y700 | internal Tablet | split/floating windows, stylus only if exposed, optional external Desktop |
-| CM-Q87, Q8B | connected monitor Desktop | configured TV for remote use or locked Kiosk; selection is deployment policy, never a board-name test |
+| tablet with keyboard dock | internal Tablet | recognized dock: Tablet to Desktop and back, preserving editor state; Type-C DP is a separate Desktop |
+| single-panel phone | internal Phone | independent external Desktop when supported; portrait/rotation/cutout and low-memory cases per actual capabilities |
+| touch/stylus tablet | internal Tablet | split/floating windows, stylus only if exposed, optional external Desktop |
+| external-monitor system | connected monitor Desktop | configured TV for remote use or locked Kiosk; selection is validated deployment policy |
 | rear-screen phone | main Phone, rear Watch | simultaneous different shells; move a supported task without duplicating it |
 | foldable | unfolded Tablet, folded Phone | hinge/posture change; tabletop exposes two usable regions around the hinge |
-| future Watch, Car, E-ink deployments | their configured type | synthetic capability fixtures first; real-device support and validation remain separate |
+| handheld game system | internal Handheld | external/docked display selects TV or Desktop; retain task/state, gamepad routing and effective power/refresh profile |
+| synthetic square/round Watch and E-ink displays | Watch or E-ink | first implementation target is QEMU with fake capabilities and update timing |
+| Car, Kiosk and multiple sessions | configured type/session policy | implement at lowest priority; validate manifest restrictions/recovery and cross-session isolation |
 
 Sensors, dock associations, CEC and display capabilities come from generic
 driver ipcbus objects. Both mainline and downstream DT discovery must feed the
 same capability model, without rewriting either DT. No DT is changed here.
 Every mapping above, including physical dock/DP/posture behavior, is **未验证**.
+
+Phone keyguard is a trusted shell surface. Lock stops all ordinary activities
+on every associated output, blocks their input/capture and clears private
+thumbnails; screen-off likewise transitions ordinary activities to stopped.
+A rear/ambient display can show only a policy-approved redacted clock/status
+scene, never private notification text by default. Unlock restores allowed
+tasks through the normal lifecycle. Kiosk recovery is authenticated even when
+the locked app is hung; Car restrictions remain active across lock/unlock.
+Multi-session, simultaneous multi-seat focus, mirror mode and phone-as-touchpad
+retain the schemas here; unsupported early implementations return ENOTSUP.
+Multi-session has an explicit lowest-priority implementation slice below.
 
 ## 4. Application configuration and size classes
 
@@ -159,19 +197,23 @@ measurements use NULL or an explicit unknown enum, never invented readings.
 
 | Configuration field | Type and meaning |
 | --- | --- |
-| `epoch`, `revision` | STRING owner incarnation and INTEGER increasing committed configuration revision |
+| `epoch`, `revision` | STRING owner incarnation and INTEGER monotonically allocated configuration revision; public value is last committed |
 | `display`, `outputGeneration`, `windowGeneration` | STRING stable display ID and INTEGER resource generations |
 | `desktopType`, `windowMode` | STRING type above; `fullscreen`, `split`, `floating` or `compatibility` |
 | `boundsPx`, `contentBoundsPx` | `{x,y,width,height}` INTEGER pixels in display and local surface coordinates respectively; excludes reserved shell chrome |
 | `layoutSizeDp`, `sizeClass` | `{width,height}` logical dimensions and `{width,height}` class strings for the allocated content area |
 | `orientation`, `rotation` | `portrait`, `landscape`, `square`; INTEGER degrees 0/90/180/270 |
 | `posture` | `{kind,hingeDegrees,occlusionsPx,regionsPx}`; kind `unknown`, `flat`, `folded`, `book`, `tabletop`; angle NUMBER or NULL |
-| `input` | `{seat,available,dominant,keyboardDocked,stylus}`; STRING seat, ARRAY of modes, STRING dominant mode and BOOL capabilities |
+| `input` | `{seat,available,dominant,keyboardDocked,stylus,gamepad}`; STRING seat, ARRAY of modes including gamepad/touch, dominant mode and BOOL capabilities |
 | `density` | `{logicalDpi,physicalDpi,scale,fontScale}`; positive NUMBERs, physicalDpi NUMBER or NULL |
 | `safeArea` | `{insetsPx,exclusionsPx,clip}`; four INTEGER insets, ARRAY of local cutout/hinge rectangles, clip rect/circle/polygon geometry |
 | `ime` | `{visible,occludedPx}` BOOL and local rectangle; transient IME does not change size class |
 | `appearance`, `locales` | `{theme,contrast,reducedMotion}` and ordered ARRAY of locale strings |
 | `presentation` | `{enabled,ambient,maxRateHz,partialUpdate,animationAllowed}`; BOOLs and NUMBER rate limit |
+| `locked` | BOOL trusted session lock state; an app cannot clear it |
+| `navigation` | `{mode,immersive,handleVisible,edgeWidthDp,sensitivity}`; gesture/button mode, BOOLs and bounded NUMBER settings |
+| `powerProfile` | `{requested,effective,limitsRevision,refreshCapHz,reason}`; profile strings, INTEGER revision, NUMBER rate cap, STRING thermal/battery/policy constraint reason |
+| `pending`, `transition` | BOOL and STRING-or-NULL; private runtime configuration may be pending, public property is committed only |
 | `restrictions` | ARRAY of effective policy names, such as driving or kiosk; queried for explanation, enforced outside the app |
 
 Define `dp = px * 160 / logicalDpi`, independently per window. Font scale
@@ -191,6 +233,18 @@ hints and occlusions; the shell still computes the actual window allocation.
 An expanded Desktop window and an expanded Tablet window use the same content
 layout. A narrow split on either uses compact layout.
 
+There is one revision allocator in desktopd. Private Configure carries that
+exact revision plus `transition` and `pending:true`; the runtime lays out from
+this private transaction. `app.configuration()` returns its currently applied
+configuration and pending flag, and runtime change callbacks follow the same
+path (`app.on("configuration", callback)` in scripts, equivalent libgui
+callback for native apps). `app.on("lifecycle", callback)` reports applied
+activity transitions; callback acknowledgment is separate from queue acceptance.
+The public Configuration property remains last committed with
+`pending:false`. Commit publishes the prepared revision; rollback reapplies
+the previous committed configuration and cancels the pending one. Property
+watches are query/observer APIs, never a second UI configuration input.
+
 ## 5. ipcbus contract
 
 ### 5.1 Shared transport, identity and change rules
@@ -202,23 +256,29 @@ times are monotonic INTEGER nanoseconds unless explicitly marked wall time.
 Object paths below are names, not filesystem paths.
 
 All properties are read-only to clients. Methods perform actions and return
-status 0 or negative errno, with a typed result. Events notify; they do not
-carry the only copy of a lifecycle command. Each authoritative owner commits
-properties before publishing its event `{epoch,revision,kind,subject,request}`.
-`subject` is an authorized object path; `request` is an operation ID or NULL.
-Sensitive payloads, user documents and intent extras are absent from shared
-events. Private responses use per-member ACLs or targeted events.
+status 0 or negative errno with a typed result. Property watch is the sole
+notification for state changes; do not also send the same change on Events.
+Non-state channels carry removal/ANR/input/frame-opportunity events only,
+with `{epoch,kind,subject,request}` and the specific event payload. They never
+carry the only copy of a lifecycle command or private intent/document data.
+
+A property has one value for every authorized reader, and a broadcast channel
+has one payload for all its subscribers. Never promise per-caller sanitizing
+of either. Publish separate objects for separate visibility levels, with
+fixed contents and ACLs, or use an authenticated query method to filter its
+reply. Targeted kernel window events are an existing, distinct mechanism.
 
 Subscribe before reading the snapshot, retain the newest epoch/revision and
 discard older events. On LOST, sequence gaps, UP, HANGUP or incarnation change,
 reread authoritative properties and outstanding operation state. Channels are
-lossy hints. A single MAP snapshot is the cross-field authority; use existing
+lossy hints; missed frame opportunities recover on a new frame request, not a
+per-frame property snapshot. A single MAP is the cross-field authority; use existing
 atomic property writes for small related publications. Cross-owner commits
 use the coordinator transaction ID, not an assumed distributed bus transaction.
 
 Actions returning an operation path are accepted, not completed. Each such
-object has `Status:{state,result,error}` with states `pending,committed,failed,
-cancelled`, and `Events` with the common envelope. `Cancel{}` is owner-only,
+object has `Status:{epoch,revision,state,result,error}` with states
+`pending,committed,failed,cancelled`; watch Status for completion. `Cancel{}` is owner-only,
 best effort before commit. Terminal objects live 60 seconds within a bounded
 128-entry history per session; never evict a pending operation. A repeated
 `request` from the same authenticated caller with identical arguments returns
@@ -226,11 +286,29 @@ the same operation while retained; changed arguments return EEXIST. A timeout
 requires a state query, not blind replay. Stale generations return ESTALE,
 policy denial EACCES, insufficient room ENOSPC, unsupported capability ENOTSUP.
 
+Only launch, move, type change, checkpoint, restart and other genuinely long
+actions allocate operations. Rotation-lock/one-handed policy toggles, activate,
+back and close requests return `{accepted,revision}` immediately after ordered
+dispatch. Their eventual state follows property watches and lifecycle reports;
+they do not create history/dedup/Cancel objects. They cannot synchronously wait
+for application code. A separate long restart/transition operation is created
+internally when the requested action needs one.
+
+Every published property and paged reply is at most 48KiB encoded, below
+`IPCBUS_PROPERTY_MAX` (64KiB). List methods take an opaque cursor, limit up to
+64 and expected epoch/revision; return `{items,next,epoch,revision}`. A changed
+collection returns ESTALE to restart enumeration. Never truncate silently.
+Cap fixed configuration arrays: 16 input modes/locales/restrictions, 32
+occlusion/safe rectangles, 8 posture regions and 64 polygon vertices; reject
+unsupported oversized geometry. Other unbounded collections use pagination.
+
 Access roles in the following tables:
 
-* U: owning authenticated user/session; read sanitized session/catalog state.
-* A: the bound app instance, checked by UID, retained process identity, bus and
-  package generation; read/control only its objects and grants.
+* U: owning authenticated user/session controller; read its fixed shell view.
+* A: the owning app principal for private reads (same-package instances share
+  UID/MCS), and the bound live instance for actions using retained process/bus
+  identity and generation. We do not promise read isolation between sibling
+  instances of one app; private commands and input still bind the exact bus.
 * S: bound system controller (desktopd, pkgd, portal or esysmgr), with explicit
   member authority, not every arbitrary uid-0 caller.
 
@@ -240,43 +318,64 @@ path possession and caller-supplied package names are never authorization.
 Private members reject same-UID sibling instances with a different binding.
 Accessibility inspectors and screen capture require separate portal authority.
 Existing UID/GID prefix rules alone cannot delegate publication to one of
-several instances sharing a UID. F02/F06 must add and test a generic delegation
-bound to the registered child bus, revoked on death, for the exact private
+several instances sharing a UID. F02 coordinates SEC S2.6/S3.9's generic
+delegation; F06b requires it. It is bound to the registered child bus,
+revoked on death, for the exact private
 host path. Do not advertise that isolation based only on a callback UID check;
 a sibling must also be unable to preempt the method name and receive commands.
+Extend `ipcbus_name_policy` with delegating and target connection/owner epoch,
+exact prefix/member scope and revoke-on-disconnect checks in name-create.
+S3.10's sender-credential token authorizes private calls. Implement these hooks
+once in the security series; trusted-only F06a must not claim this isolation.
 
 ### 5.2 Session, display and task objects owned by desktopd
 
-Let `D=/desktop/session0`; additional sessions substitute their own ID.
+Let `D=/desktop/session0`. Start with one session/seat; the lowest-priority
+multi-session slice allocates isolated trees with the same contract.
 
 | Object/member | Type or arguments -> result | Access |
 | --- | --- | --- |
-| D `Displays`, `Tasks`, `Seats` | ARRAY of authorized object paths | U read; A only associated display/seat summary |
-| D `Epoch`, `Revision` | STRING, INTEGER | U/A read |
+| D `Summary` | `{epoch,revision,displayCount,taskCount,seatCount,locked}` | U/S only |
+| D `ListDisplays`, `ListTasks`, `ListSeats` | paged methods as defined above | U/S only; no app read of the global lists |
+| D `QueryContext` | `{}` -> associated display/seat/task summaries, paged if needed | A; reply derived from authenticated instance, no caller-selected identity |
+| D `StartActivity` | `{intent,task?,display?,newInstance,request}` -> `{operation}` | U/A; sole public launch entry, policy-checked |
 | D `MoveTask` | `{task,display,region?,request,expectedRevision}` -> `{operation}` | U or A for own task; policy-checked |
-| D `Back` | `{task,request}` -> `{operation}` | focused U/A; no arbitrary task injection |
-| D `ActivateTask`, `CloseTask` | `{task,request}` -> `{operation}` | U; A for own task |
-| D `Events` | common envelope: topology/task/focus/policy changes | U; A filtered |
-| D `/displays/<id>` `Configuration` | MAP `{epoch,revision,kernelPath,attachGeneration,connected,enabled,desktopType,selectionSource,boundsPx,density,safeArea,posture,capabilities,seat}` | U; associated A sanitized read |
+| D `RequestWindowMode` | `{task,mode,region?,request}` -> `{operation}` | U/A own; split/floating/fullscreen checked against policy and geometry |
+| D `Home`, `ShowRecents`, `QuickSwitch` | `{seat}` -> `{accepted,revision}` | trusted shell/WM U/S; not arbitrary app focus injection |
+| D `Back`, `ActivateTask`, `CloseTask` | `{task}` -> `{accepted,revision}` | U/A own task; Back requires focus |
+| D `Events` | non-state removal/ANR events; fixed controller view | U/S only |
+| D `/displays/<id>` `Configuration` | MAP `{epoch,revision,kernelPath,attachGeneration,connected,enabled,desktopType,selectionSource,boundsPx,density,safeArea,posture,capabilities,seat,locked}` | U/S only |
 | display `SetDesktopType` | `{type,automatic,request,expectedRevision}` -> `{operation}` | U subject to administrative policy |
-| display `SetRotationLock`, `SetOneHanded` | `{enabled,request}` -> `{operation}`; one-handed also `{side}` | U; supported types only |
-| display `Events` | common envelope, configuration/power/removed | U/associated A |
-| D `/tasks/<id>` `Snapshot` | MAP `{epoch,revision,package,instance,display,region,mode,activities,top,focusedSeats,restrictions}` | U and owning A; paths in activities |
-| task `Navigate` | `{intent,request}` -> `{operation}` | A own task/U; broker validates component |
+| display `SetRotationLock`, `SetOneHanded` | `{enabled}` -> `{accepted,revision}`; one-handed also `{side}` | U; policy toggle dispatch only |
+| display `SetPowerProfile` | `{profile}` -> `{accepted,revision}` | shell U/S; DVFS/power service clamps actual limits, apps observe effective state |
+| D `/tasks/<id>` `Snapshot` | MAP `{epoch,revision,package,instance,display,region,mode,top,activityCount,restrictions}` | U/S fixed shell summary; no app payload |
+| task `ListActivities` | paged metadata-only records | U/S only |
 | task `Save` | `{request}` -> `{operation}` | S; state content stays private |
-| task `Events` | common envelope, stack/move/focus/close | U/owning A |
-| D `/activities/<id>` `Configuration` | immutable MAP defined in section 4 | owning A, U sanitized, S |
-| activity `Lifecycle` | MAP `{state,visible,focusedSeats,drawAllowed,transition,savedRevision}` | owning A/U/S read |
-| activity `Frames` | MAP `{epoch,sequence,timestampNs,intervalNs,source,enabled}` | owning A read; source distinguishes hardware/synthetic/update-completion |
-| activity `RequestFrame` | `{cookie,configurationRevision}` -> `{accepted}` | A; coalesced, no perpetual subscription |
-| activity `Events` | common envelope, configuration/lifecycle/frame-opportunity | owning A/S; frame event also carries Frames snapshot |
+| task `Events` | removed/ANR only; portal subscribes with S authority | U/S only |
+| task `/grant-context` `Identity` | fixed `{user,package,task,live,revision}` with no checkpoint payload | portal/desktopd S only; removal also gives HANGUP |
+| D `/apps/i<ID>` `Context` | bounded `{epoch,revision,task,display,seat,displayCapabilities}` projection with no foreign tasks or kernel paths | bound A/S; identical value for all permitted readers |
+| D `/apps/i<ID>` `Events` | that instance's removed/ANR events only | bound A/S only; separate publisher from D Events |
+| D `/activities/<id>` `Configuration` | last committed immutable MAP from section 4 | bound A and desktopd/WM S only; U gets task summary instead |
+| activity `Lifecycle` | MAP `{state,visible,focusedSeats,drawAllowed,transition,savedRevision}`; focusedSeats maximum 8 | owning A and desktopd only; no WM/pkgd checkpoint metadata read |
+| activity `RenderPolicy` | fixed `{drawAllowed,configurationRevision,clockGeneration,locked}` without savedRevision | WM/desktopd only; minimum policy projection for rendering |
+| activity `FrameClock` | `{source,intervalNs,enabled,clockGeneration}` | bound A/WM S; changes only on clock/rate/gate changes, never each frame |
+| activity `Surface` | `{wmPath,surface,generation}` or NULL | bound A/WM S; resource reference only |
+| `/desktop/wm/N/windows/<id>` `GestureExclusion` | `{configurationRevision,requestedRects,effectiveRects}`; at most 8 local rectangles, same value to bound A/WM | owning A/WM only; controller-owned property |
+| window `SetGestureExclusion` | `{configurationRevision,rects}` -> `{effectiveRects}` | bound A own window; WM validates bounds and system edge budgets |
+| window `Navigation` | `{mode,immersive,handleVisible,backHandler}` | bound A/WM; cached by input thread; SetNavigation requests immersive/handler changes subject to policy |
+| window `CompleteBack` | `{gesture,consumed}` -> `{accepted}` | bound focused A; valid only for its outstanding commit token |
+| kernel/WM window `GamepadMapping` | `{revision,controller,profile}` | bound A/WM; per-controller map/capability pages are authenticated methods |
+| window `GetGamepadCapabilities` | `{controller,cursor}` -> paged axis/button capabilities | focused A/WM for its assigned controllers only; no global device enumeration |
 
 For each display capability map, publish supported inputs, display shape,
 rotation, independent/mirrored role, resize/move support, refresh range,
 partial-update support and availability of posture/CEC/dock signals. A request
-never creates an unreported hardware capability. Per-activity Frames snapshots
-make a missed opportunity recoverable, but missed frames are coalesced rather
-than replayed. Input events continue on the existing targeted window channel.
+never creates an unreported hardware capability. Kernel/WM window
+`RequestFrame{client,cookie,configurationRevision}` queues one demand request;
+frame opportunities use the existing per-window targeted Events channel with
+input. There is no desktopd per-frame method, property write or event.
+WM cancels opportunities when drawAllowed is false. A lost opportunity is
+replaced by the next request; missed frame timestamps are not replayed.
 
 Existing `/desktop/wm/N` remains the per-output scene/presentation control
 surface, including Screenshot. Update all in-tree WM clients together where
@@ -288,26 +387,39 @@ objects reference those resources rather than mirror raw SHM in properties.
 
 | Object/owner | Properties | Methods and channels; access |
 | --- | --- | --- |
-| `/system/applications`, desktopd registry | `Catalog:{epoch,revision,applications}`; entries include localized labels, components and launch capabilities | `ResolveIntent{intent,request}` -> `{revision,candidates,default}` for U/A; `Events` catalog changes for U/A; pkgd-only catalog publication |
-| `/system/pkgd`, pkgd | existing package index, plus normalized manifest/grant revision snapshots | `StartActivity{intent,task?,display?,newInstance,request}` -> `{operation}` for U/A after policy; private `HostHello`, `HostReport` for expected child; package control retains administrative checks |
-| `/system/apps/instances/i<ID>`, pkgd | `Identity:{package,packageGeneration,instance,uid,mode}`, `Process:{state,importance,exitCode,lastError,grantRevision}`, `Activities:ARRAY<path>` | `Close{reason,request}`, `Focus{request}` for U/A own; `ApplyTransition{transition,activities,configuration,deadlineNs}` for desktopd S only; `Events` private to authorized U/A/S |
+| `/system/applications`, desktopd registry | `Catalog:{epoch,revision,count}` only | paged `List` for U; paged `ResolveIntent{intent,cursor}` returns caller-authorized candidates/default for U/A; watch Catalog, no duplicate Events |
+| `/system/applications/<package>`, registry | fixed public `Entry` with resolved name, icon and public launcher metadata; each at most 48KiB | U/A read; private/unexported component enumeration is a permission-checked method, never a caller-filtered property |
+| `/system/pkgd`, pkgd | `FrameworkVersion:INTEGER`, `InstancePolicy:{revision,perAppLimit,systemTaskLimit,memoryClass}`, package/grant summaries with pages | private S-only `LaunchResolved{component,generation,task,transition,request}`; private `HostHello`, `HostReport` for expected child; no U/A launch or placement API |
+| `/system/apps/instances/i<ID>`, pkgd | `Identity:{package,packageGeneration,instance,uid,mode}`, `Process:{state,importance,exitCode,lastError,grantRevision}`; fixed A/desktopd S view | paged `ListActivities` and S-only `ApplyTransition{transition,activities,configuration,deadlineNs}`; activity batch maximum 32; non-state Exit/ANR events to A/S only |
 | `/system/pkgd/hosts/i<ID>`, apphost/native runtime | no public writable state | private `ApplyLifecycle`, `Configure`, `SaveState`, `DeliverIntent`, `Revoke`, `Close`, existing `DeliverBroadcast`; expected bound pkgd controller only |
-| `/system/esysmgr/app-services/<unit>/leases/<id>`, esysmgr | `Snapshot:{state,instance,unit,deadlineNs}` | root service `Acquire{service,instance,request}` -> `{lease}` via pkgd S; lease `Release{}` for owner; `Events` for owner/S |
-| `/system/portal`, portal with pkgd | existing Request/FileChooser; `PermissionRequests` sanitized for authorized session UI only | `RequestPermission{permission,request}` -> `{operation}`; `GrantUri{document,target,access,lifetime,request}` -> `{uri}`; `OpenUri{uri,access}` -> `{fd}`; `RevokeUri{uri}` -> `{revoked}`; bound A/U/S checks |
+| `/system/esysmgr/app-services/<unit>/leases/<id>`, esysmgr | `Snapshot:{state,instance,unit,deadlineNs}` | root service `Acquire{service,instance,request}` -> `{lease}` via pkgd S; lease `Release{}` for owner; watch Snapshot |
+| `/apps/<package>/services/<service>`, bound app service | service-declared fixed properties and authorized event channels | package prefix reserved by pkgd, each service child delegated to its selected instance bus; manifest export/permission plus DAC/MAC gate callers |
+| `/system/portal`, portal | no shared request or URI payload property | Request/FileChooser/RequestPermission and GrantUri/OpenUri/RevokeUri methods below; ListRequests is an authenticated U/S method, not filtered property |
+| `/system/portal/requests/<id>`, portal | fixed `Status` for requester A and consent UI S only | watch Status; no cross-request broadcast payload |
+| `/system/config/ns/<encodedNamespace>/state/<task>/<activity>/private`, confd | no public payload property | owning app-only CommitSave/ReadState, described in section 6 |
+| same state slot `/metadata`, confd | `Metadata:{revision,schema,generation,writerEpoch,durable}` | owning app and desktopd only; watch Metadata; pkgd/portal/U have no read ACL |
 
 Process states are `starting,running,closing,exited,failed`; activity states
 are separate. Headless broadcast receivers have no activity, window or focus.
 Instance public records are broker-owned so a crash leaves inspectable status;
 retain terminal instances with the same bounded history rule. Native programs
 launched as apps use the same authenticated Hello/report and instance lifetime.
+U controls instances through desktopd; it does not gain direct access to a
+private Process/Identity object. A separate desktopd task summary is its view.
+Service namespaces across users add a user-specific connection namespace
+mapping under the same logical `/apps/<package>` interface in the multi-session
+slice; never allow one user's service to preempt another's. Fail ENOTSUP until
+that isolation is implemented, rather than silently use a global singleton.
 
 Private host calls include instance, package generation, transition ID and
 deadline. They use deferred replies or retained queued commands, and send
-`HostReport{instance,transition,activity,appliedState,savedRevision,error}` back
+`HostReport{instance,transition,activity,appliedState,error}` back
 to pkgd. Queue acceptance is distinct from completed lifecycle callbacks.
 pkgd completes desktopd's operation only after the required acknowledgments;
 stale/duplicate reports cannot advance a later transition. No script callback
-is dispatched reentrantly from an ipcbus method handler.
+is dispatched reentrantly from an ipcbus method handler. Saved-state content
+and revision authority travel directly between app, confd and desktopd, never
+through HostReport. CommitSave acknowledgment is the save completion source.
 
 The existing broadcast specification's `/system/pkgd/broadcast` and private
 DeliverBroadcast remain the broker model: bounded normal/ordered jobs,
@@ -315,6 +427,8 @@ sender/receiver permission checks, protected producer identities, cold headless
 execution, fixed deadlines and no automatic replay after uncertain delivery.
 Lifecycle/configuration delivery does not become a broadcast. Service and URI
 resource methods above describe new work, not existing esysmgr/portal members.
+Replace the earlier broadcast draft's duplicate job-state Events with property
+watches; actual delivery remains a retained authenticated method command.
 
 ## 6. Activity lifecycle, tasks and saved state
 
@@ -328,7 +442,10 @@ stateDiagram-v2
     started --> stopped: no visible region
     paused --> stopped: no visible region
     stopped --> started: visible again
-    stopped --> destroyed: finish or reclaim
+    stopped --> saved: reclaim runtime and retain record
+    saved --> created: restore in a new runtime
+    stopped --> destroyed: finish task activity
+    saved --> destroyed: finish retained activity
     created --> destroyed: creation failed or cancelled
     destroyed --> [*]
 ```
@@ -338,8 +455,13 @@ is visible, can receive frame opportunities and may draw. `resumed` is visible
 and focused on at least one seat. `paused` has lost focus but can remain
 visible in split/floating mode and draw when dirty. `stopped` is invisible:
 cancel frame callbacks and visual timers, stop rendering/GPU submission, release
-UI buffers and suspend nonessential property bindings. `destroyed` invalidates
-view handles and callbacks. Visibility, focus and process lifetime are distinct.
+UI buffers and suspend nonessential property bindings. `saved` retains a
+desktopd activity record with no live runtime context; its task/activity ID,
+checkpoint metadata and task-scoped URI grants survive reclaim. Restoring it
+creates a new runtime context with the same activity ID. Only `destroyed`
+means the activity was finished and its retained record can be removed.
+View handles die whenever a context is unloaded, including saved. Visibility,
+record lifetime and process lifetime are distinct.
 At most one activity has keyboard focus per seat; different seats can focus
 different activities. Losing the last focused seat triggers paused.
 
@@ -348,7 +470,9 @@ ID. A rapid sequence coalesces desired configuration, not required callbacks:
 pause/stop/save/destroy, release and hand-off completion cannot be silently
 dropped. Close of a resumed activity runs pause, stop, save-if-retained and
 destroy in order. Process death is a separate terminal event; callbacks cannot
-be promised after a crash or hard memory failure.
+be promised after a crash or hard memory failure. A retained activity whose
+runtime dies transitions directly to saved without fictitious callbacks;
+the record, not the dead context, is later restored.
 
 WM enforces `drawAllowed`; a misbehaving stopped app cannot retain a frame
 lease or publish new scene buffers. Existing scanout/in-flight buffers are
@@ -362,7 +486,8 @@ gets drawing authority just because the display is ambient.
 desktopd owns each task's activity back stack. Launch modes are `standard`
 (push), `singleTop` (deliver to matching top), and `singleTask` (activate the
 existing task, pop above its target). Default launch reuses the primary task;
-an explicit new-instance request is bounded by the manifest. Cross-package
+an explicit new-instance request requires manifest supportsMultiple and stays
+within system admission limits. Cross-package
 launch creates or activates the recipient's task and records a return edge;
 it does not put foreign script contexts in the caller process. Untrusted
 extras cannot forge task IDs, return edges or launch flags.
@@ -373,29 +498,99 @@ Back and Phone gestures use that same action. Desktop Close finishes the task;
 minimize backgrounds it. Kiosk and driving policy can refuse navigation.
 Results use a one-use broker return token with cancellation/death semantics,
 not a callback address or an activity title lookup.
+Keyboard, remote, gamepad and gesture Back all use the same interceptable
+back event. Predictive begin/progress/cancel must not mutate lifecycle or the
+back stack; only one committed unconsumed action reaches desktopd (section 10.4).
 
-Saved state is a bounded typed value map (initial maximum 256KiB per activity,
-2MiB per task), without FD/SHM/pointers, raw grants or widget handles. Save
-model values, selection, scroll anchor, focused semantic ID and navigation
-state. Durable documents belong in app storage, not saved state. Store state
-in a pkgd-owned per-user private data directory with atomic replacement,
-package generation/schema and revision; confd stores settings/grant decisions,
-not large UI snapshots. The host reports the saved revision only after the
-state write succeeds. Crash recovery uses the last committed state.
+### 6.1 Central confd state and crash winner
+
+All application saved/state data, including checkpoints and settings, lives in
+confd; neither pkgd storage nor app files are an alternate state store.
+Ordinary user documents remain files shared through the portal, not framework
+checkpoints. Save model values, selection, scroll anchor, semantic focus and
+navigation; never store bitmaps, FD/SHM/pointers, raw grants or widget handles.
+
+Allocate a confd namespace `app/u<userId>/a<appId>`, using stable registry IDs
+so existing namespace-name limits are respected. Its ACL is owning app UID
+0700, plus its app MCS category. No inheritance from a shared user/system
+namespace and no namespace-wide read for desktopd, pkgd or portal. Only confd
+as the trusted storage service can access backing storage; generic Get/List,
+Export/Import, watches and direct VFS access must obey the same boundary.
+An app cannot relax namespace labels/ACLs or export another app's payload.
+
+Within that namespace, `state/<task>/<activity>/private` is app-readable and
+writable only through authenticated transactional state methods. The sibling
+`.../metadata` object publishes only `{revision,schema,generation,writerEpoch,
+durable}` to that app and desktopd. These are separate objects with fixed
+contents/ACLs, not a single filtered value. confd validates task ownership and
+the current writer instance/bus epoch from controller-installed bindings;
+neither knowing a task ID nor reusing an old UID authorizes a save. desktopd
+reads metadata and maintains task records in its own confd namespace; pkgd
+retains identity/reclaim decisions but no checkpoint payload or revision store.
+
+Initial policy budgets are 32KiB encoded per activity, 128KiB per task and
+256KiB per app namespace; task-instance admission also accounts for this quota.
+Respect existing confd 4KiB leaf-value limits by storing a validated tree;
+the whole transaction/reply stays below 48KiB. Larger future budgets require
+an explicit bounded chunked transaction design, not an oversized property.
+This uses current namespace machinery but adds durable atomic transactions
+and separate metadata ACLs; current Set/Flush is not claimed to provide them.
+
+`CommitSave{task,activity,expectedRevision,schema,generation,writerEpoch,payload}`
+is app-only and returns `{revision,durable:true}`. confd validates the typed
+tree and quota, performs a compare-and-swap on expectedRevision, and commits
+payload/header/metadata as one durable transaction before acknowledging or
+publishing Metadata. A stale concurrent writer gets EAGAIN and rereads;
+replaced runtime epochs get ESTALE. `ReadState{task,activity}` returns the
+latest complete `{metadata,payload}` to the owning app only. A reconnect
+queries rather than replaying a timed-out save blindly.
+
+The winner is always confd's highest complete durable revision for the bound
+activity/schema/generation. If connection-loss cancellation wins before the
+commit point, discard staging and keep the previous revision. If a complete
+durable commit wins, use it even if the app dies before acknowledgment or
+desktopd sees death before the metadata watch. Death/report timestamps do not override
+the durable transaction record. desktopd rereads Metadata rather than trusting
+a missing host report. A confd
+crash recovers the last complete durable transaction from its atomic persistence
+record; uncommitted staging never becomes a checkpoint. Payload and metadata
+cannot recover at different revisions. Corrupt/incompatible state starts a
+fresh activity with a recovery notice; schema migration is app-owned and bounded.
 
 Save before stop/reconstruction/move, on important model changes with bounded
 debouncing, and on normal shutdown. Initial save deadline is 1s, policy-adjusted
 for measured slow systems. A refusal/timeout in an ordinary move leaves the
-source usable and reports failure. A vanished output must instead park or
-recover from the latest committed state. A package update invalidates runtime
+source usable and reports failure. Topology-forced transitions below do not
+wait for this deadline to change the display. A package update invalidates runtime
 handles and either explicitly migrates its declared state schema or starts
 fresh with user-visible recovery; do not reinterpret arbitrary old bytes.
 
+### 6.2 Restart and lock transitions
+
+`Restart{reason:permissionRevoked|packageUpdated}` preserves task/activity IDs:
+revoke new privileged operations first, pause/stop, attempt a bounded confd
+checkpoint, end the old process and all old bindings, then create from the
+winning checkpoint under the new generation/grant set. A timeout uses the last
+complete revision and cannot postpone revocation. GID-based permissions cannot
+be removed from a live process by changing its grant property; terminate the
+old credential instance before admitting another call/open. Multiple affected
+instances are all restarted or left saved; no partially revoked process stays
+usable. Dynamic ACL/broker permissions additionally revoke immediately.
+
+Lock and screen-off cancel input/IME and frame authority before delivering
+stop callbacks; a stalled app cannot prevent the trusted lock surface. On
+unlock, recompute restrictions and geometry, restore saved contexts as needed,
+then start/resume after focus is safely assigned.
+
 ## 7. Moving a task, folding and changing shell policy
 
-The session coordinator serializes transitions touching either display and
-the task. Use the following transaction for drag-to-monitor, a menu move,
-dock/type/rotation changes, and fold-region reassignment:
+Classify transitions as user-initiated (may fail/roll back) or topology-forced
+(must not be blocked by an app). Physical fold/panel closure, unplug and an
+automatic dock policy change are forced; a user move/type preference is not.
+The coordinator serializes commits touching a task/display, but forced work
+preempts uncommitted user work with ESTALE/cancelled and invalidates its token.
+It never sits behind a save/configure timeout. Use this normal move transaction
+when the source remains available:
 
 1. Validate the retained task identity, expected revision, destination attach
    generation, user/seat, minimum geometry, and Car/Kiosk/lock/permission policy.
@@ -411,8 +606,8 @@ dock/type/rotation changes, and fold-region reassignment:
    private transition token and pending revision; old source geometry cannot
    authorize destination buffers. Render/acquire completion establishes that
    staging is ready, not that the user has seen a destination frame.
-5. Commit the scene/task/display/configuration decision and publish its change
-   events. The source can show a frozen noninteractive snapshot. Submit the
+5. Commit the prepared revision to scene/task/display/configuration state;
+   property watches notify observers. The source can show a frozen noninteractive snapshot. Submit the
    staged destination scene and await its actual present acknowledgment before
    granting destination input/focus and resuming the activity. The operation
    remains pending through this interval; never call staging a display fence.
@@ -432,10 +627,36 @@ interactive copies. If the destination disappears, abort preparation. If the
 source disappears, choose an authorized compatible display; otherwise stop and
 park the task. A kiosk task must not escape to an unlocked output. If the host
 dies, pkgd reports failure and desktopd offers restoration from the checkpoint.
-If desktopd dies, hosts stop drawing on controller HANGUP, retain bounded model
-state, and reattach only after authenticated coordinator recovery; unknown
-instances are closed if recovery cannot validate them. Persisted task metadata
-does not persist an old bus or SHM capability.
+
+A forced transition updates the display topology/lock and revokes old input
+and render authority immediately. Send each affected host a new Configure with
+a deadline, while usable tasks prepare in parallel. A slow/ANR task is stopped
+and parked as a placeholder or permitted frozen snapshot using its last confd
+checkpoint; create an ANR diagnostic operation. Display reconfiguration never
+waits for any task. Late saved state/configuration/frame replies from a
+preempted transition cannot revive old geometry. A forced event after a commit
+is a new recovery transition, with safe in-flight fence retirement preserved.
+
+Choose deterministic fail-closed broker recovery: pkgd death ends all of its
+app instances rather than adopting unknown children. On its HANGUP, host
+runtimes reject commands, stop drawing and exit; WM revokes its bound grants,
+and esysmgr's supervised app process groups reap any noncooperative survivors
+before pkgd can launch replacements. Delegations/lifetimes expire with their
+owning broker connection. desktopd retains tasks as saved and restores on
+demand after pkgd restart, using confd metadata and fresh identities. URI
+grants tied to those retained tasks survive; instance-scoped runtime grants
+and service leases do not. This containment is a launch prerequisite, not
+best-effort cleanup by searching a process name.
+
+desktopd death also stops ordinary drawing/input on controller HANGUP; WM
+holds a trusted lock/recovery surface. esysmgr restarts desktopd, which reads
+its confd task/stack metadata and each app's metadata-only checkpoint, asks
+pkgd to close old runtimes and await retained-identity death, then recreates
+contexts as saved tasks with fresh configuration epochs. The first version
+does not reattach surviving contexts. Never restore bus/SHM handles from disk.
+Operation records from the old epoch are failed/unknown and are not replayed;
+pending URI consent is cancelled. Recovery remains locked until the trusted
+session authority confirms unlock; an old app report cannot grant focus.
 
 For a fold, posture filtering reports unknown when sensing is unavailable;
 angle thresholds/hysteresis belong to platform capability configuration. A
@@ -447,11 +668,12 @@ mode with a visible exit action, no input broadcast to both displays.
 
 ## 8. Canonical manifest, intent resolution and localization
 
-Use one validated package `manifest.json` and one normalized model shared by
-pkgd and registry libraries. Replace our old XML app entries and old package
+Use one validated package `manifest.json`, its app-supplied desktop entry, and
+one normalized model shared by pkgd and registry libraries. Replace old XML app entries and package
 activity strings together, without a legacy reader or an alternate live
-registry. Native built-in apps and XML/CSS/script apps use the same activity
-metadata; only runtime/entry validation differs. Keep pkgd's package archive
+registry. The manifest owns activity/permission/runtime semantics; the supplied
+desktop entry owns display names. Native built-in apps and XML/CSS/script apps
+use the same metadata model; only runtime/entry validation differs. Keep pkgd's archive
 transaction and immutable generation pins. Theme/icon package schemas are
 separate handlers, not activity special cases in the core.
 
@@ -463,10 +685,18 @@ Illustrative canonical application manifest:
   "id": "org.example.Notes",
   "version": {"name": "1.0", "code": 1},
   "minimumFramework": 1,
+  "desktopEntry": "/share/applications/org.example.Notes.desktop",
   "label": {"default": "Notes", "localized": {"zh_CN": "笔记", "zh_TW": "筆記"}},
   "icon": "/assets/icon.svg",
   "runtime": {"kind": "script", "engine": "lua"},
-  "instances": {"mode": "multiple", "maximum": 4},
+  "instances": {"supportsMultiple": true},
+  "shellPolicy": {
+    "car": {"supported": false, "activities": []},
+    "kiosk": {
+      "entry": "org.example.Notes.Main",
+      "recoveryComponent": "org.auxiliaryos.Recovery/org.auxiliaryos.Recovery.KioskExit"
+    }
+  },
   "permissions": {
     "uses": ["aux.permission.portal.files"],
     "declares": [],
@@ -499,15 +729,34 @@ Illustrative canonical application manifest:
 ```
 
 The schema number describes the canonical format; it is not an instruction to
-retain the current pre-release parser. Required root keys are those shown.
+retain the current pre-release parser. Root keys are those shown; label is an
+optional fallback, and shellPolicy is optional without Car/Kiosk declarations.
 Unknown/duplicate fields, invalid UTF-8/NUL, nonfinite numbers and unsupported
 framework versions fail installation. Initially permit at most 32 activities,
 32 receivers, 16 services and 64 requested permissions. IDs are unique and
 package-prefixed, components are `package/full.component.Name`, exported is
-explicit, and permissions refer to installed declarations. Each label requires
-a nonempty default; component labels can override the application label.
+explicit, and permissions refer to installed declarations. A fallback label
+requires a nonempty default; it cannot override a resolved desktop Name.
 Window dimensions are positive finite dp values, minimum not above preferred,
-and instance maximum is 1..8 (`single` requires 1).
+and instances contains only supportsMultiple (BOOL, default false). Reject
+manifest maximum/count limits: system policy alone owns per-app, per-session
+and global admission limits based on memory class. Initial system per-app
+limits are selected within 1..8, not an ABI ceiling; unsupported multiple means
+one task. Publish effective policy via pkgd InstancePolicy.
+
+Car support/approved activity candidates and Kiosk entry/recoveryComponent
+are manifest declarations validated at install and every policy transition.
+Car activity IDs must be declared, exported only as authorized, and consistent
+with supportedTypes. System policy validates the app's verified identity and
+capabilities and enforces driving restrictions outside the app; declaring
+support cannot self-grant approval or clear an unknown-driving restriction.
+Kiosk recoveryComponent must resolve to a system-validated trusted recovery
+component declared in its target package. It runs in an independent supervised
+context, invokes authenticated system recovery, and cannot rely on the locked
+app's UI loop. The system rejects a Kiosk deployment without a working,
+authorized recovery reference; exit requests never bypass authentication.
+These contracts settle where approval/recovery are declared; validation and
+fault tests remain technical work, not open product decisions.
 
 Native runtime uses a validated installed executable entry, never a script
 bundle path to an arbitrary host command. Script engines use existing
@@ -560,21 +809,40 @@ system producers can send protected `org.auxiliaryos.intent.action.*` events.
 Background receivers cannot start a visible activity or steal focus without
 an explicit user interaction token and current shell permission.
 
-Manifest labels resolve metadata, independently of gettext inside app views.
-The `.desktop` Linux-compatible view maps `label.default` to Name and locale
-entries to `Name[locale]`, including component labels, Icon and MIME metadata.
+Application-name source alternatives were reviewed:
+
+| Option | Authority and consequence | Decision |
+| --- | --- | --- |
+| A | app supplies desktopEntry; Name/Name[locale] owns the name, manifest label used only if no name resolves | adopted by user decision; every in-tree app ships its desktop entry |
+| B | manifest label owns names and generates desktop entries | considered, not selected; no second live naming authority |
+
+pkgd parses and validates the supplied desktop entry at installation and pins
+it to the package generation. Normalized metadata takes Name/Name[locale],
+Icon and MimeType from that file; MIME advertisements must correspond to
+exported intent capabilities. A per-activity desktopEntry override can provide
+component names. The shell displays the resolved name and never translates
+it with gettext. Gettext still applies to UI text inside the app.
 Normalize POSIX locale by removing encoding and try `lang_COUNTRY@modifier`,
 `lang_COUNTRY`, `lang@modifier`, `lang`, then default, skipping inapplicable
 forms. C/POSIX uses default. Resolve the session message locale from LC_ALL,
-LC_MESSAGES then LANG. Do not gettext an English Name and claim localized
-desktop metadata exists. Locale change refreshes the catalog and launcher
-without reinstalling packages. Export safe Exec through the managed launcher
-with desktop-entry quoting/field-code rules, never shell interpolation; these
-files are compatibility views, not a second authoritative app registry.
+LC_MESSAGES then LANG. If no nonempty desktop Name resolves, use the manifest
+label with the same fallback chain; if neither supplies a name, reject the
+launcher entry with a diagnostic. Missing standard Name is diagnosed; any
+installed Linux-visible entry fills it from the allowed fallback so it remains
+a valid desktop entry. A matching desktop localized/default name always wins
+over any manifest label. Locale change refreshes catalog names without reinstall.
+Validate desktop-entry quoting/field codes and route Exec through managed
+StartActivity, never shell interpolation or an arbitrary manifest command.
 
 ## 9. Isolation, permissions, death, services and memory
 
-Allocate one stable UID per package per user; instances retain separate
+F06a is supervised execution of trusted, immutable system-image apps only,
+using a shared trusted app UID if necessary. It provides Hello/Report,
+containment and lifecycle transport and explicitly provides no sandbox claim.
+Until F06b's gates pass, pkgd rejects third-party bundle installation and
+launch; neither a test flag nor a bundle signature field bypasses this gate.
+
+F06b allocates one stable UID per package per user; instances retain separate
 process/bus identities even when they share that UID. Before exec, pin the
 package generation, close inherited descriptors, drop groups/capabilities,
 set UID/GID, apply process/FD/CPU/memory limits and prevent privilege regain.
@@ -583,6 +851,45 @@ enforcement before enabling untrusted apps: private mount view, app-private
 data and temporary directories, IPC/process isolation, no host device tree or
 privileged service namespace. Do not treat cgroup membership as proof that
 memory/CPU controllers enforce limits. Fail closed for required primitives.
+Its explicit security prerequisites are S1.4, S3.9, S3.10, S6.1, S6.2,
+S6.4 and S6.5 plus actually enforced memory/CPU/pids controllers and the
+service/domain policies below. UID-prefix authority alone is insufficient.
+pkgd selects seccomp by runtime: native uses app-default, script apphost uses
+app-script; install the architecture-correct filter and no_new_privs before
+exec. Filter/domain/namespace/controller setup failure fails the launch.
+App state lives in confd, not a mounted app state-file directory.
+
+### 9.1 Desktop and window security contract
+
+Coordinate S2.6/S3.9/S3.10, S4.7, S5.2/S5.9/S5.11 and S6.4/S6.5 with these
+concrete domains and least-privilege bus objects:
+
+| Domain | Allowed scope | Denied scope / mandatory negative test |
+| --- | --- | --- |
+| desktopd_t | its session/task prefixes, private pkgd launch/transition calls, its confd task records and app metadata objects | read app checkpoint payload, raw scanout/device administration, arbitrary app UID impersonation |
+| wm_t (separate process even if same multicall ELF) | its `/desktop/wm/N` prefix, kernel manager input/scene/display-present methods | app private confd payload, package install/grant writes; capture APIs require the separate capture authority |
+| app_t with per-user/app MCS categories | delegated own window/surface methods, own targeted input, scoped IME, own confd payload and declared service bindings | global window enumeration/input subscription, manager claim, other-app surface/input, raw display present, Screenshot and accessibility inspection |
+| authorized capture/inspection service domains | portal-approved session/output/window scope with explicit member ACL and grant check | locked/protected surfaces, undelegated outputs, app-provided identity or stale grant |
+
+Split kernel window member ACLs by operation, not blanket access to
+`/kernel/window/N`: Open/own-client surface calls enforce registered bus and
+generation; manager claims and global input stay wm_t only. Surface queues are
+WM-owned under its prefix. IME per-window operations verify current focus and
+own client. MAC allows app_t only these window types; DAC/instance-token checks
+further narrow each client. Add policy neverallow for app_domain calling
+manager/display/capture/inspection member types. A portal-approved capture
+executes in the authorized service domain and cannot turn app_t into a global
+inspector. App/domain has no entrypoint permission for pkgd_exec_t; only
+apphost_exec_t or an explicitly approved native executable is usable.
+
+confd is the trusted persistence service and enforces app UID/MCS/token checks
+on every payload route. Its own domain may persist state internally; that
+does not grant pkgd, desktopd, portal or an administrator a payload-read API.
+State metadata is a distinct type permitting desktopd read only. Extend the
+security design's state and confd policy tests to include direct Get/List,
+Export, watcher, UID-reuse and privileged-service bypass attempts.
+
+### 9.2 Runtime permissions and task document grants
 
 Manifest permissions are requests. pkgd computes effective grants from user,
 package generation, policy and portal approval; privileged service methods
@@ -591,21 +898,40 @@ allowlists as in the apphost specification, not wildcard root authority.
 Scripts receive scoped service/document/widget resources, never a raw bus FD
 or a root proxy. All engine instruction/deadline/heap limits remain mandatory.
 
-portal displays trusted package identity and permission purpose; pkgd stores
-decisions via confd under a per-user/package grant node with revision and
+portal displays trusted package identity and permission purpose, returning
+its authenticated decision plus request/instance/generation to pkgd. pkgd is
+the single writer and effective-grant calculator: it serializes approval,
+revoke and upgrade, and commits decisions via confd under
+`user/<uid>/grants/<package>` with revision and
 verified signer identity when available. An unverified package hash is not a
 signature privilege. Newly requested upgrade permissions start denied.
-Revocation cancels operations, disconnects bindings and prevents new resource
+portal has no write ACL on grant nodes. confd validates the sole-writer ACL;
+the app can read only its own grants. Revocation cancels operations, disconnects bindings and prevents new resource
 use; cached script grants are not authoritative. Portal resolves app-to-user
-identity through task/session/pkgd ipcbus, replacing its current `/proc`
+identity through authenticated sender-credential tokens and pkgd
+`QueryIdentity{senderToken}`, replacing its current `/proc`
 credential lookup. No permission decision follows a caller-supplied username.
 
 File selection returns an app-bound document resource. Sharing creates a
-temporary `content:` URI grant scoped to exact recipient user/package and
-task/operation, access bits, grant revision and expiry. `OpenUri` rechecks
+temporary `content:` URI grant scoped to exact `(user,package,task)`, access
+bits, grant revision and expiry. portal is this table's sole owner/writer.
+`RequestPermission{permission,request}` returns a consent operation; its
+completion records pkgd's committed decision, not merely a portal button click.
+`GrantUri{document,targetTask,access,lifetime,request}` -> `{uri}` validates the
+task's recipient; `OpenUri{uri,access}` -> `{fd}` rechecks
 those constraints and returns a restricted FD. Never reopen a display-label
 pathname, grant recursive directory access implicitly or place a raw FD in
-intent extras. Grant death/timeout/task finish/uninstall revokes future opens.
+intent extras. Task finish, expiry, explicit revoke, relevant permission
+revocation or uninstall invalidates future opens. Instance exit/reclaim/restart
+does not revoke a retained task's URI grant; new runtime identity must rebind
+to that task before opening. Instance-scoped "only this time" runtime
+permissions are different and do expire on instance death.
+`RevokeUri{uri}` -> `{revoked}` is idempotent for its owner/controller.
+portal watches desktopd task grant-context metadata/removal and pkgd protected
+instance lifetime/package-removal events, and queries current identity at open.
+It resynchronizes on LOST/HANGUP; no valid task/package evidence means deny
+new opens pending recovery, not silently grant. Task grant-context has its
+own fixed metadata-only object/ACL, never access to the app's saved payload.
 Already transferred POSIX FDs cannot generally be recalled: cancellation stops
 broker I/O and closes host-managed resources, but cannot undo bytes already
 read or revoke an independently retained FD. Sensitive resources needing hard
@@ -620,7 +946,7 @@ pkgd also reaps the actual retained child. A runtime helper links to
 `{path,member,ownerEpoch}` and calls its cleanup exactly once on that owner's
 loss. Subscribe/read/recheck closes the initial registration race. A name's
 later UP is a new owner, not resurrection. A closed registration bus cancels
-that instance's leases, URI operations, dynamic receivers, callbacks and
+that instance's leases, in-flight URI operations, dynamic receivers, callbacks and
 window clients even if a process lingers; actual process exit is recorded
 separately. No generic connection count is inferred from a public method name.
 
@@ -652,6 +978,27 @@ importance/reclaim reason in Process state; an emergency kill can lose state
 since the last checkpoint. A paused but visible split window outranks a hidden
 task. Do not implement a separate board-specific low-memory killer.
 
+### 9.3 Shared amendments to the security series
+
+These requirements supersede conflicting draft passages in the security
+design and must be reviewed with its owner before F06b/F18 claim completion:
+
+* S2.6/S3.9: connection-bound exact private-prefix delegation, revocation on
+  target or broker death, and sender/target hook parameters; not UID-only rules.
+* S5.2/S5.9 and S6.4/S6.7: centrally persisted app state in confd with app-only
+  payload and desktopd-only additional metadata read; pkgd cannot read either.
+  No app state directory or pkgd checkpoint store is an alternate path.
+* S5.11/S4.7: desktopd_t, wm_t, app_t window/IME permissions and capture/
+  inspection neverallow; distinct apphost_exec_t and per-runtime seccomp.
+* S6.7/S6.8: pkgd alone writes permission grants; portal returns consent, has
+  read-only grant access and owns the separate task URI-grant table.
+* S6.9/S6.10: credential-changing revocation restarts affected runtimes;
+  task-scoped URI grants survive reclaim, with task/package/removal watches.
+
+The referenced security draft is an external read-only input. Its owner must
+apply these same decisions to that draft; conflicting old examples are not
+alternative implementation options in this document.
+
 ## 10. Shared UI, frame scheduling and presentation
 
 ### 10.1 VSYNC and buffer lifetime
@@ -664,6 +1011,16 @@ activity requests no frame; timers that change only hidden UI are suspended.
 Async service/portal completion posts to the UI loop, never nests it. Keep
 initial bootlogo first-frame and display hand-off guarantees intact; app
 scheduling must not defer early kernel drawing or drop completion callbacks.
+
+Frame requests attach to the kernel window/WM surface. The per-output worker
+uses the display-frame listener and sends a demand opportunity through the
+existing per-window targeted input/event channel. desktopd participates only
+when draw permission or clock source/rate changes; it does no per-frame calls,
+property writes or event forwarding. Remove periodic UI/broker polling for
+idle windows: static desktop plus N stopped activities requires **0 wakeups
+per second in desktopd and WM** without external events; visible animation
+must still cause no per-frame desktopd work. Measure scheduler wakeups, not
+just GPU submissions. There is no every-VSYNC broadcast to idle consumers.
 
 Use display frame clocks and dynamic refresh capabilities. Request a rate
 within driver bounds based on visible content; slow and ambient/E-ink outputs
@@ -684,8 +1041,12 @@ Release signals only after every consumer/hardware reader is done; display
 present success alone is not automatically buffer release.
 
 Use individual backend files for CPU SHM and supported GPU buffers. No new
-Linux-incompatible device interface; any externally visible dma-buf/sync-file
-ABI must match Linux exactly. Queue cancellation, resize, death and hot-unplug
+Linux-incompatible device interface. Export Linux-compatible dma-buf and
+sync-file: use Linux descriptor ownership, mmap/poll semantics,
+DMA_BUF_IOCTL_SYNC and supported SYNC_IOC_* layout/behavior. Transfer those
+FDs through ipcbus, with no private substitute ioctls. Advertise only
+implemented format/modifier/import/export capabilities and return ENOTSUP
+for unsupported backends. Queue cancellation, resize, death and hot-unplug
 must complete or fail each credit/fence exactly once without freeing in-flight
 memory. Timeouts trigger recovery, not a fake release. Bound queued buffers and
 drop/coalesce obsolete unlatched frames while still completing their resource
@@ -693,19 +1054,26 @@ lifetimes. Keep the current per-output two-credit limit distinct from the
 future per-window producer credits. A task move retargets its scheduler to
 the destination clock and cannot continue rendering against the old output.
 
-The proposed queue object is a child of its activity,
-`/desktop/session0/activities/<id>/surfaces/<generation>`, owned by WM. Its
+The proposed queue object is `/desktop/wm/N/surfaces/<id>`, owned entirely by
+that WM worker under its reserved prefix. The activity's Surface property
+references it; no cross-process ownership is hidden in the activity tree. Its
 read-only `State` MAP contains generation, capacity, available credits and
 `open,draining,closed,failed` status. Owner-A methods are
 `Dequeue{request}` -> `{slot,buffer}`, `Queue{slot,configurationRevision,damage,
 acquire,cookie}` -> `{submission,presentFence,releaseFence}`, and `Cancel{slot}`
 -> `{cancelled}` for a dequeued, unsubmitted slot. Buffer/fence fields are
-restricted resource references, not copied bytes or guessable global IDs.
-`Events` reports credit/status/submission changes to the bound producer;
-status rereads recover missed hints. `Close{}` is coordinator-only and drains
+restricted descriptors, not copied bytes or guessable global IDs: buffer is
+a Linux dma-buf FD with validated format/stride/modifier/size metadata;
+acquire is NULL or a sync-file FD, and presentFence/releaseFence are sync-file
+FDs backed by the existing presentation lifetimes. The current CPU SHM path
+remains an internal predecessor; a backend unable to export these resources
+reports unsupported capability rather than returning a mislabeled FD.
+watch State for credits/status; targeted per-window events signal submission
+completion. Do not duplicate state notifications. `Close{}` is coordinator-only and drains
 outstanding consumers. Bound wait operations are asynchronous and cancellable;
 Queue rejects wrong owner/generation or a reused slot. Backend-specific
-resource transfer and Linux ABI choices are the F22 decision gate.
+import/export support and Linux ABI conformance are F22 implementation gates;
+the choice to expose dma-buf/sync-file is settled.
 
 ### 10.2 Resources, bindings, lists and accessibility
 
@@ -736,8 +1104,13 @@ accessibility use logical item IDs even when a row has no live widget.
 Large file/log/registry views validate bounded widget/heap growth, not merely
 that a scrollbar appears. Model data paging is independent of widget recycling.
 
-Extend the existing accessibility tree with role, label, value, state, bounds,
-actions, logical collection position and focus relationships for every widget.
+Keep semantic role, label, value, state, actions, logical collection position
+and focus relationships for every widget; focus navigation needs those even
+without an inspector. Export the existing kernel accessibility tree and
+recompute/export bounds only while an authorized inspector is subscribed.
+No inspector means zero accessibility publications/bounds-export work.
+Inspector attach builds a consistent initial snapshot; detach cancels export
+work, not the semantic focus model.
 Generation-check action requests, redact sensitive text, and gate inspection
 and injection with accessibility permission. Reuse this tree for automated
 focus/action assertions; a stale node must not act on a newly recycled row.
@@ -756,7 +1129,8 @@ button-only cancellation and focus restoration are common tests.
 
 desktopd chooses the IME per focused seat/window: Phone touch keyboard,
 Tablet keyboard/stylus handwriting when available, Desktop physical keyboard
-with optional on-screen input, TV D-pad keyboard, Watch compact/voice only
+with optional on-screen input, TV D-pad keyboard, Handheld controller keyboard,
+Watch compact/voice only
 when implemented, Car restricted input, Kiosk approved input. Do not infer
 text capabilities that drivers/services do not provide. Surrounding text and
 composition are private to the focused editor; password fields are redacted.
@@ -764,41 +1138,150 @@ Switching displays, focus or input mode cancels/completes composition with an
 explicit acknowledgment and publishes new IME occlusion. Rotation lock,
 remote CEC keys and keyboard docks use the same focus contract.
 
+### 10.4 Full-screen gesture navigation
+
+Phone, Tablet and Handheld touch shells share one WM/input-thread recognizer:
+
+| Gesture | Confirmed navigation action |
+| --- | --- |
+| swipe up from bottom | Home; background the current task and show shell |
+| swipe up and hold | Recents with an authorized task preview |
+| horizontal swipe along bottom | quick switch to the previous/next authorized task |
+| swipe inward from left/right edge | Back to the focused app, with predictive preview |
+| two-finger swipe up from the bottom system edge | split-screen target chooser, then a checked window-mode request |
+| two-finger drag from top system edge/chrome | floating-window preview; commit float/split placement if geometry permits |
+
+Recognize only configured system edge/chrome gestures; content-area pinch or
+swipe remains app input. Settings in confd control gesture/button mode,
+sensitivity, edge width and gesture-handle visibility with bounded accessible
+defaults. Button fallback exposes the same Home/Recents/Back actions, including
+controller/keyboard focus. Immersive mode may hide the handle and bars: the
+first edge swipe reveals navigation without leaving the app, and a second
+deliberate swipe within the configured interval performs navigation. An app
+cannot hide all escape controls or override Kiosk/lock policy.
+
+The app requests at most eight local gesture-exclusion rectangles through its
+window method; the WM-owned GestureExclusion property publishes requested and
+effective rectangles at one configuration revision. Clamp against visible
+content, cutouts, and system-reserved Home/escape strips/edge budgets. Cache
+them on the input thread; stale revisions are rejected or cleared on resize,
+rotation, migration, focus loss or owner death. App swipes in valid exclusions
+are not stolen. A recognition winner receives the stream once: tentative
+recognition buffers bounded samples; when shell recognition claims it, send
+explicit touch cancel to the app, never deliver a second completed gesture.
+On overflow/lost contacts, cancel cleanly and neutralize the recognizer.
+
+Predictive Back uses per-window targeted events `BackBegin`, coalesced
+`BackProgress`, `BackCancel`, `BackCommit`, each with gesture token, edge,
+configuration revision and progress; these are input events, not desktopd
+properties. A registered app back handler can preview and consume committed
+Back (for example return within a view or show an unsaved-changes dialog).
+It answers CompleteBack for that token; unconsumed Back follows section 6's
+IME/modal/view/activity/task precedence exactly once. Apps without a handler
+use the WM's protected prior-scene preview and default stack navigation.
+Predictive progress is tentative: cancellation restores the current view and
+never pops a stack, destroys an activity or persists a false navigation state.
+
+The UI loop dispatches BackCommit to the app's interceptable back callback.
+WM never synchronously waits on it in the input thread; enforce a bounded
+response deadline. An unresponsive handler cancels preview, reports ANR and
+offers shell recovery rather than guessing that app work completed. Begin/
+progress loss, focus/lock change, another pointer policy, rotation or forced
+topology change cancels the token and rejects late completions. Preview cannot
+reveal another user's, locked or protected task content. Shared native/script
+back APIs expose begin/progress/cancel/commit without a second back stack.
+
+Thresholds, progress and preview transforms execute in the WM input/compositor
+threads. Progress repaint uses the normal window frame/fence path; there are
+no desktopd wakeups per input sample or animation frame. Only a confirmed
+shell navigation/window-mode action calls desktopd once. Home and Recents
+cannot wait for an app save/ANR; stop/save callbacks follow asynchronously.
+Split/floating actions obey minimum size, resizability and Car/Kiosk/lock
+policy; rejected actions settle back without leaving a half-moved task.
+
+### 10.5 Handheld controls, power and suspend
+
+Handheld uses landscape fullscreen on the internal display, physical gamepad
+as primary input and touch as secondary. Normalize sticks, D-pad, face/
+shoulder buttons and analog triggers without losing Linux evdev semantics:
+EV_KEY with BTN_* codes, EV_ABS with ABS_* codes (including hat axes), and
+SYN_REPORT sample boundaries/timestamps. Publish axis min/max/fuzz/flat/
+resolution and supported buttons in bounded capability pages. Expose raw
+values and a versioned controller mapping/profile to focused apps through
+their targeted input channel; any Linux evdev compatibility view uses Linux
+numbers/structs. Our apps consume ipcbus, not device-node reads. Mappings,
+dead zones and shell repeat policy never rewrite the advertised raw ABI.
+
+The shell maps D-pad/stick/activate/back/menu controls to semantic focus while
+it owns focus; a game gets focused app controls, not duplicate shell actions.
+Reserve trusted Home/overlay controls. Focus loss, controller unplug, pause
+and resume explicitly cancel held buttons and neutralize axes. The on-screen
+keyboard supports stick/D-pad selection, confirm/delete and composition, with
+touch optional. No launcher, portal, recents or IME operation requires touch.
+
+An in-game pause/overlay takes focus and delivers paused; the app checkpoints
+model/play state through confd. Suspend transitions through paused/stopped,
+quiesces rendering/input and attempts bounded durable save; it does not wait
+indefinitely for an app. Resume normally reuses the retained runtime for speed,
+resets frame/input generations and starts/resumes it; after reclaim or crash,
+restore the winning checkpoint with the same task/activity IDs. System suspend
+control stays in the power service. Docking assigns the associated external
+display TV or Desktop, with any task transfer using the normal/forced move
+rules; the internal display's policy is independently retained or disabled.
+
+Shell SetPowerProfile selects power-save/balanced/performance through the
+generic power/DVFS service and display refresh policy. Thermal/battery and
+system resource limits always override a request. Publish requested/effective
+profile, limitsRevision, refreshCapHz and reason in committed configuration;
+apps watch that state and never program frequencies directly. Synthetic power
+providers test clamping and refresh changes. Handheld policy and its input/
+suspend/profile integration are normal-priority slices, ahead of the lowest-
+priority Car/Kiosk/E-ink/multi-session work.
+
 ## 11. Implementation slices and acceptance gates
 
 Each row is a small reviewable task; split further if it cannot be reviewed
 independently. Dependencies are row IDs, not an instruction to implement the
 whole architecture in one patch. Extend existing subsystems; our framework
 code stays outside `libs/`, external sources stay unmodified in pinned
-submodules. All tests below are future acceptance criteria.
+submodules. All tests below are future acceptance criteria. ANR/transition
+diagnostics use the project's synchronous log path, never a new async log
+queue. Run assertions and fake-provider setup from ktest/selftest programs;
+no tests, assertions or synthetic devices are installed by an init hook.
 
 | ID / proposed subject | Dependency and bounded change | Focused acceptance |
 | --- | --- | --- |
+| F00 `tests: provide synthetic display and input capabilities` | F01; runtime ktest fixtures for display/regions, hinge/dock/CEC/driving, power, gamepad and multitouch; QEMU multi-output gate | enumerate two independent guest outputs or report model-only fallback; round Watch/E-ink, Linux gamepad axes/buttons, contact-slot/ID streams, no production/init-hook provider |
 | F01 `docs: specify desktop configuration contracts` | this document; agree owner/type/error schemas | cross-review lifecycle, privacy, migration and source assumptions |
-| F02 `ipcbus: bind runtime lifetime and endpoint ownership` | F01; helper on HANGUP and per-bus private-path delegation | registration/death/UP race, close without exit, duplicate cleanup, same-UID endpoint preemption denied |
-| F03 `pkgd: unify application manifests and localized labels` | F01; one parser/model, convert all built-in XML/package metadata and consumers, section registration | invalid/duplicate/oversized fields, component uniqueness, locale fallback and desktop Name export; no old reader |
+| F02 `ipcbus: bind runtime lifetime watches` | F01; existing HANGUP helper; conn-bound delegation belongs to SEC S2.6/S3.9 and gates F06b, not trusted F06a | registration/death/UP race, close without exit, exactly-once cleanup; coordinate same-UID preemption test with S3.9 |
+| F03 `pkgd: normalize manifests and supplied desktop names` | F01; convert built-in metadata, parse desktopEntry, fallback label, manifest Car/Kiosk declarations, FrameworkVersion and system instance policy | locale Name beats label, no-name fallback, invalid entry/recovery/Car support rejected, manifest count limit rejected, system cap enforced; no old reader |
 | F04 `desktopd: resolve managed activity intents` | F03; catalog derived from pkgd, default chooser, managed open/launcher | MIME/category/URI/explicit matrix, removed default, export denial, catalog generation race |
 | F05 `script: compose restricted host providers` | F02; prior apphost extraction prerequisite, UI/app/service/broadcast providers | detach one provider, stale handle, infinite script/heap budget, restrictions remain enabled |
-| F06 `pkgd: supervise isolated application instances` | F02/F03/F05; apphost applet, native helper, UID/namespace and enforced resource dependencies | distinct identities, forged Hello/report, inherited FD and bus prefix denial, child crash, actual quota enforcement |
-| F07 `desktopd: publish per-window configuration` | F06; display IDs, immutable snapshots, independent density/size classes | exact class boundaries, square/rotation, bad EDID, two displays and two widths on one display, LOST resync |
-| F08 `apphost: enforce activity visibility lifecycle` | F06/F07; host callbacks and WM draw gate | ordered start/pause/stop, visible paused draw, hidden zero submissions, no callback loss under queued frames |
-| F09 `pkgd: checkpoint activity state` | F08; bounded serialized state and restore | edit/selection/scroll survive reconstruction/kill, save timeout, atomic write failure, no FD in state |
+| F06a `pkgd: supervise trusted application instances` | F02/F03/F05; separate apphost binary, native helper, Hello/Report, containment and lifecycle; immutable image-built apps only, explicitly no sandbox | forged/stale reports, broker death ends children, no privileged apphost entrypoint, third-party install/launch denied |
+| F06b `pkgd: enable isolated third-party applications` | F06a; SEC S1.4, S3.9, S3.10, S6.1, S6.2, S6.4, S6.5; enforced cgroup controllers and section 9.1 domain policies | distinct UID/MCS, same-UID prefix theft denied, window/IME isolation, app-default/app-script seccomp and fail-closed setup, actual quotas, no app-state read by pkgd |
+| F07 `desktopd: publish per-window configuration` | F00/F06a; fixed visibility objects, bounded/paged snapshots, independent density | class boundaries, two independent outputs or explicit model-only evidence, no foreign task/config data, LOST resync, public committed versus private pending revision |
+| F08 `apphost: enforce activity visibility lifecycle` | F06a/F07; activity records versus runtime, saved state, WM draw gate | start/pause/stop/saved/restore, visible paused draw, hidden zero submissions, no dropped callbacks |
+| F09 `confd: commit app-private state with metadata` | F08; split into durable tree transaction/ACL task then runtime checkpoint integration | app dies before/after commit but before ack, confd restart, concurrent writer epoch, metadata/payload atomicity, desktopd metadata only, denied pkgd/other-app export/watch, revoked-permission restart |
 | F10 `desktopd: manage tasks and back navigation` | F04/F08/F09; stack, result token, IME/modal precedence | standard/singleTop/singleTask, root background, cross-package return, failed launch leaves stack intact |
-| F11 `desktopd: transact task display moves` | F07/F09/F10; coordinator and replacement output window | type/density move with unchanged task/model, destination failure rollback, source unplug parking, no double input, stale surface rejection |
-| F12 `gui: provide universal focus navigation` | F07/F08; shared widget semantic focus | operate sample entirely by buttons/D-pad/keyboard/rotary; modal/list/RTL focus and safe-area checks |
-| F13 `desktopd: select shell policies per display` | F07/F10/F11/F12; one module/resource set per type; split by type for review | Phone/Tablet split/floating, Desktop taskbar/snap/multimonitor, round/button Watch, TV overscan/10-foot, Car denial, locked Kiosk, static E-ink |
-| F14 `desktopd: route posture dock and input changes` | F11/F13; generic capability signals, debounce, overrides, IME | synthetic hinge tabletop/fold, dock bounce and override, mixed rear/main/DP policies, touchpad route/cancel, CEC mapping |
-| F15 `gui: schedule UI frames from display clocks` | F08/F11; demand frames on current presentation path | idle/stopped no work, dynamic rate and independent clocks, slow E-ink completion, no early bootlogo hand-off regression |
+| F11 `desktopd: transact task display moves` | F07/F09/F10; coordinator, forced preemption and replacement output window | rollback, source park, move during fold/ANR, stale token rejection, desktopd/pkgd restart with saved tasks and no reattach; with F15, clock retarget |
+| F12 `gui: provide universal focus navigation` | no prerequisite; widget semantic model | operate sample by buttons/D-pad/keyboard/rotary/gamepad; modal/list/RTL focus; no dependence on managed tasks |
+| F13 `desktopd: select shell policies per display` | F07/F12; one module/resource set per type; policy tasks below | independent type selection without task migration; fixed role ACLs; no F11 dependency for basic shells |
+| F14 `desktopd: route posture dock and input changes` | F00/F07/F13; generic providers, debounce, overrides and IME; move integration when F11 lands | tabletop/fold, dock bounce, ANR parking, mixed rear/main/DP, CEC; forced display transition does not wait for app |
+| F15 `gui: schedule UI frames from display clocks` | F08 only; demand frames on existing output presentation path | static desktop plus N stopped tasks: desktopd/WM 0 wakeups/s; animation has zero per-frame desktopd work; dynamic rates, no early bootlogo regression |
 | F16 `gui: resolve adaptive resources and property bindings` | F05/F07/F09/F15; resolver, service.watch, XML binding | width/locale/theme/input fixtures, async denial/loss/revoke, rebuild drops old callbacks, focus/scroll preserved |
-| F17 `gui: recycle list rows through semantic identities` | F12/F16; widget pooling and existing accessibility extensions | 100k-item paged model with bounded widget count, row reuse cancellation, stale action fails, focus offscreen then scroll |
-| F18 `portal: broker runtime permissions and URI grants` | F02/F06/F10; app/user identity and confd grant policy | allow/deny/revoke/upgrade, recipient and expiry mismatch, forged identity, move preserves valid grant, hard-revocation limits documented |
-| F19 `esysmgr: reference count bound application services` | F02/F06; explicit leases and idle policy | concurrent acquire/start, death/release race, zero-to-one versus idle stop, activation failure rolls back |
+| F17 `gui: recycle list rows through semantic identities` | F12/F16; widget pooling and demand-only accessibility export | 100k-item model, bounded widgets, row cancellation/stale action/focus, no inspector means 0 accessibility publications |
+| F18 `portal: broker runtime permissions and task URI grants` | F02/F06b/F10, SEC S6.7-S6.11 and section 9 amendments | pkgd-only grant writer, approval/revoke/upgrade races, GID revocation restart, task grant survives reclaim/move, task finish revokes, protected capture and false identity denied |
+| F19 `esysmgr: reference count bound application services` | F02/F06a; exported `/apps/<package>` service and explicit leases; untrusted use gated by F06b | concurrent start/death/release, idle-stop race, activation rollback, namespace ownership and cross-user isolation |
 | F20 `pkgd: detect stalled UI and reclaim cached tasks` | F08/F09/F19; importance and deadline policy | wedged UI with live worker still ANRs, bounded save, visible task outranks cached, restore after reclaim, no restart loop |
-| F21 `pkgd: deliver bounded application broadcasts` | F03/F05/F06/F18/F19; implement prior broker plan in focused subseries | hot/cold normal/ordered, permissions/protected actions, timeout/death/cancel, no GUI focus or uncertain replay |
-| F22 `video: compose per-window fenced buffer queues` | F11/F15; long-term backend/queue subseries | acquire/release order, credit exhaustion, out-of-order completion, resize/death/unplug with outstanding DMA, independent output queues |
+| F21 `pkgd: deliver bounded application broadcasts` | F03/F05/F06a/F18/F19; prior broker plan in focused subseries | hot/cold normal/ordered, protected actions, timeout/death/cancel, no GUI focus or uncertain replay |
+| F22 `video: export per-window dma-buf and sync-file queues` | F11/F15, SEC S6.11; late presentation subseries under WM-owned prefix | Linux ABI/layout/poll/import/export, acquire/release ordering, exhausted credits, out-of-order/resize/death/unplug DMA lifetime |
+| F23 `gui: integrate Handheld gamepad power and resume` | F00/F08/F09/F12/F13; normal priority; evdev mapping, controller IME, power profile and suspend | stick/hat/trigger/button capabilities, neutralize focus/unplug, pause/suspend/checkpoint/resume, dock TV/Desktop, thermal/battery profile clamp |
+| F24 `desktopd: recognize full-screen touch navigation` | F00/F10/F13/F15; WM input-thread recognizer and predictive Back; normal priority | synthetic multitouch Home/hold/quick-switch/both-edge Back, intercept/cancel, immersive double swipe, exclusions/resize, button fallback, split/float minima, zero per-frame desktopd wakeups |
+| F25 `desktopd: protect lock screen and inactive displays` | F08/F10/F13; trusted keyguard and secondary-screen policy | screen-off/lock stops drawing/input, hung app cannot block lock, no private rear-screen/preview/capture content, safe unlock |
+| F26 `desktopd: isolate multiple sessions and seats` | F06b/F11/F18; lowest priority, per-user namespace and display/input ownership | two synthetic users cannot see tasks/state/URI/input/services across sessions; authenticated switch and cleanup |
 
-F13 is several policy commits, not eight shells in one patch. F06 cannot claim
-sandboxing until its generic controller/namespace dependencies are enforced.
+F13 is several policy commits, not nine shells in one patch. F06a enables
+F07–F17 without waiting for the security series; F06b alone enables isolation.
 F22 is deliberately after useful shells and applications can run on the current
 path; F15 still uses real existing output fences. Broadcast extraction and
 permission work coordinate with the prior apphost owner rather than duplicate
@@ -809,21 +1292,24 @@ policy as its own task:
 
 | Policy slice | Prerequisite beyond F13 core | Focused acceptance |
 | --- | --- | --- |
-| P1 Phone | existing mobile shell, F12 | gesture/rotation lock, one-handed input transform, split/floating minimum sizes and cutout-safe controls |
+| P1 Phone (normal) | existing mobile shell, F12; full gestures integrate F24 | rotation lock, one-handed transform, cutout-safe split/float, lock and full-screen gesture/button navigation |
 | P2 Tablet | P1 shared placement helpers | landscape split/floating, stylus capability and compact windows on a large panel |
 | P3 Desktop | existing desktop shell, F11/F12 | taskbar, snap, independent monitors/density and keyboard focus |
 | P4 TV | P2 shared placement helpers | fullscreen remote-only operation, 10-foot scale, overscan, CEC/IME fixtures |
-| P5 Watch | F12, constrained surface fixture | square/round and button-only paths, rotary/bezel, low-rate ambient scene |
-| P6 Car | F18 and trusted restrictions provider | launch/intent/move denied while driving or unknown, accessible rotary controls |
-| P7 Kiosk | F18 and administrative recovery policy | one app, no focus/hotkey/portal/output escape, authenticated recovery |
-| P8 E-ink | F15 and update capability fixture | no animation, partial damage and forced full refresh, honest completion timing |
+| P5 Watch | F00/F12, first target synthetic QEMU display | square/round and button-only paths, rotary/bezel, low-rate ambient scene |
+| P6 Car (lowest) | F00/F18, validated manifest support and trusted provider | forged support cannot self-approve, driving/unknown restrictions, accessible rotary controls |
+| P7 Kiosk (lowest) | F18/F25, validated manifest recovery reference | one app, no focus/hotkey/portal/output escape; authenticated independent recovery works even if app/recovery request hangs |
+| P8 E-ink (lowest) | F00/F15; first target synthetic QEMU display | no animation, partial damage/full refresh, honest completion timing; no physical controller prerequisite |
+| P9 Handheld (normal) | F23, shared TV fullscreen/focus helpers; F24 for touch gestures | landscape fullscreen internal panel, gamepad/controller keyboard/touch, pause/resume, observable power profile, docked display TV/Desktop |
 
-Suggested delivery phases are foundation (F02–F06), useful managed windows
-(F07–F12), independent shells/input and adaptive UI (F13–F17), permission and
-resource policy (F18–F21), then queue composition (F22). These are scheduling
-groups, not additional dependency edges: land F18 before enabling P6/P7, and
-F15 before P8. F14 can integrate each provider with its relevant policy as it
-becomes available without waiting for every shell.
+Deliver independent widget focus and demand-frame work early (F12, then F15
+after F08). F06a supports useful windows/UI while F06b's security prerequisites
+progress separately. Normal-priority shell/input/UI includes Phone, Tablet,
+Desktop, TV, Watch, Handheld, gestures and lock (F23–F25); QEMU synthetic Watch
+is the first Watch target. Queue composition stays after useful current-path
+presentation. Implement Car/Kiosk/E-ink and multi-session last (P6–P8/F26),
+rather than remove them or wait for physical hardware. These priority groups
+add no dependency edges; F14 integrates each provider as it is ready.
 
 Use one Notes/Counter-style bundle plus one native sample to exercise the
 contract. Test edit state, list position, focus and document grant while moving
@@ -844,11 +1330,19 @@ registry into a second framework.
 | split/floating/minimize/background | class follows each window, visible paused window updates, stopped window has zero frame requests/submissions |
 | round/button Watch and ambient | every action reachable by focus, controls inside circle, ambient cap enforced without ordinary background drawing |
 | TV remote/CEC and overscan | focus-visible 10-foot controls, modal/Back behavior, safe text and remote keyboard |
+| Handheld synthetic controller/dock/power | evdev-correct sticks/triggers/hats/buttons, controller-only keyboard, pause/suspend/checkpoint/resume, dock TV/Desktop, app observes clamped DVFS/refresh profile |
+| Phone/Tablet/Handheld synthetic multitouch navigation | Home/hold-recents/quick-switch/left-right predictive Back with intercept/cancel, gesture exclusions and config revision, immersive second swipe, sensitivity/button fallback, split/floating requests |
+| gesture-input performance and races | no per-sample/per-animation desktopd wakeups, cancel on lock/fold/focus/multiple contacts, app touch cancelled once, late Back completion rejected |
 | Car moving/unknown, Kiosk plus hotplug | launch/intent/move restrictions enforced outside app; protected recovery available, no locked-task escape |
 | E-ink partial/full update | bounded damage, no animation, required full refresh and honest update-completion timing |
 | crash/ANR/death/memory pressure | no global desktop stall, resources released once, private grants stay private, last committed state restores |
 | late fence/resize/unplug during move | no use-after-free or DMA reuse, terminal operation evidence, no completion inferred solely from timeout |
 | locale and metadata | localized launcher Name and matching desktop entries; fallback/default works without gettext catalog side effects |
+| confd checkpoint commit/death | complete durable revision wins even without host acknowledgment; partial transaction discarded; desktopd metadata only and pkgd/other-app read denied |
+| broker/coordinator crash and revoked credential | all old processes contained before restart, saved task IDs recover, GID rights gone, task URI grants survive reclaim but expire at task finish |
+| idle and unobserved accessibility | static desktop plus stopped activities has 0 desktopd/WM wakeups/s; animation bypasses desktopd; no inspector means 0 tree export work |
+| lock/screen-off/rear output | trusted lock stays responsive with hung app; ordinary apps stopped, private preview/notification/capture hidden, safe unlock |
+| lowest-priority multi-session | user-specific tasks, confd payloads, service namespace, gamepad/touch routing and grants isolated across synthetic sessions |
 
 Pure parser/policy/state-machine tests use deterministic fake displays, clocks,
 input and faults. Kernel/UI integration tests exercise actual ipcbus ownership,
@@ -856,17 +1350,28 @@ WM and resource lifetime; mocked callbacks alone do not prove composition,
 isolation or memory enforcement. Existing window/output/accessibility/display
 and pkgd/portal/script tests remain regression gates.
 
-For implementation, build on `.52` through `sudo -u bigfoot aux-slot`, one
-reused O= tree, `-j8` with at most eight LTO workers and `ADB_KEYS` as required
-for any hardware image. Focused ARM KVM QEMU on `.53` goes through
-`/home/bigfoot/qemu-runs/qslot.sh 4 2 COMMAND` for one VM up to 4 vCPU/2GiB;
-declare actual larger budgets. A final suite uses `qslot.sh 16 8 COMMAND`,
-`utils/run-tests.sh -k -q -j4`, at most once per round. Transfer only needed
-artifacts directly with compressed scp/rsync; keep durable text evidence in
-`agents/`, not disposable build directories. Name known baseline failures and
-use at most one focused baseline/branch replay where needed.
+F00 is a pre-F07 testability gate. Emulator option inspection confirms
+virtio-gpu-pci exposes `max_outputs` and an output list; the current driver
+reads num_scanouts and registers each enabled output. This confirms available
+multi-output machinery, not a completed two-output guest test. Start with
+`-device virtio-gpu-pci,max_outputs=3` and configure/verify at least two active
+guest outputs, independent scenes and input coordinates. If that backend
+cannot activate them, use a selftest fake-display endpoint provider, with
+single-output regions for visible policy tests. Label region/model evidence
+explicitly: it does not pass independent scanout/fence composition acceptance.
+Watch/E-ink and Handheld first use these synthetic providers in QEMU.
 
-QMP supplies keyboard, pointer and touch input. Capture evidence with the
+The same runtime test binary creates fake hinge/dock/CEC/driving/power sources,
+evdev-style gamepad reports and proper multitouch slot/tracking-ID/SYN_REPORT
+streams. Injection is scoped to its owned test outputs and absent from normal
+production units; no init hook starts the fixture. Test profiles cover missing,
+noisy, revoked and disconnected providers. Physical deployment and build/test
+machine commands live only in ignored local records. Use the current resource
+admission rules, one build tree and bounded suites there; keep durable textual
+evidence out of disposable build directories.
+
+QMP supplies ordinary keyboard/pointer input; the guest test provider supplies
+gamepad and multitouch where QMP cannot represent them. Capture evidence with the
 guest's compositor `screenshot --wm /desktop/wm/N FILE`, plus accessibility
 and bus snapshots, changing-frame counters and content-region checks. Do not
 read `/dev/fb0` or use QMP screendump as compositor acceptance evidence.
@@ -881,45 +1386,43 @@ tests must record display/seat/sensor discovery and resource matches separately;
 QEMU policy fixtures do not prove hardware coverage. Build, QEMU, screenshots,
 both DT variants, physical boot and hardware features in this round: **未验证**.
 
-## 13. Open questions and decision gates
+## 13. Settled decisions and remaining technical gates
 
-1. Which generic input/sensor service will publish trusted hinge, dock, CEC
-   and driving-state objects? F14 must agree actual provider schemas; absence
-   stays explicit, and driving restrictions fail closed.
-2. Which cgroup/namespace enforcement and retained task-identity APIs have
-   landed when F06 begins? Audit those exact revisions before exposing
-   untrusted bundles, and coordinate missing primitives with their owners.
-3. Should an application opt into simultaneous multiple task instances on
-   very small systems? Initial maximum is manifest-limited 1..8; tune defaults
-   from measured memory rather than relaxing process isolation.
-4. What is the administrator-authorized Kiosk recovery path, and which Car
-   applications/actions are approved? Deployment policy must supply it before
-   these types can be enabled; type selection alone is not safety certification.
-5. Which real E-ink controller/update and Watch ambient capabilities will be
-   first? Synthetic policy coverage is possible now; waveform, burn-in, power
-   and refresh-quality acceptance need specific hardware.
-6. Does long-term presentation export Linux dma-buf/sync-file capabilities or
-   retain only opaque ipcbus resources? F22 must decide with the display/GPU
-   owners while preserving acquire/release ownership and Linux-visible ABI.
-7. Which user-facing recovery policy should handle corrupt/incompatible saved
-   state? The default is fresh activity plus a recovery notice; state-schema
-   migration must be app-owned and bounded, not a generic legacy compatibility
-   layer.
+No product decisions remain open. The following decisions replace earlier
+questions; their implementation still needs review and tests:
+
+| Review key | Settled contract |
+| --- | --- |
+| N1 | supplied desktop Name/Name[locale] authoritative; manifest label only missing-name fallback; shell never translates names |
+| N2 | all saved/state data in per-app confd namespace, app-only payload and desktopd metadata; confd durable revision wins |
+| N3 | exported app services under `/apps/<package>` with bound-instance delegation |
+| N4 | implement Car/Kiosk/E-ink and multi-session at lowest priority; Handheld and full-screen gestures at normal priority |
+| N5/N6 | no board/test-host names or deployment commands here; apphost is a separate executable |
+| Q3 | system/policy sets instance limit, initially by memory class within 1..8; manifest only supportsMultiple |
+| Q4 | manifest declares Car support/activity candidates and Kiosk exit/recovery entry; system validates and enforces both |
+| Q5 | first Watch/E-ink target is QEMU synthetic displays/providers |
+| Q6 | export Linux-compatible dma-buf and sync-file for presentation |
+
+Technical gates are the exact confd durable transaction/metadata ACL protocol
+with its owner (F09), connection-bound delegation and desktop domains with the
+security owner (F06b), independent QEMU output evidence (F00), controller/
+multitouch/power capability schemas and gesture budgets (F23/F24), and complete
+Linux buffer/fence import/export behavior (F22). These are engineering tasks,
+not requests for the user to decide these product directions again.
 
 ## 14. Design inputs
 
 * Task: `agents/2026-10-25-round001-form-factor-design-task.md` and
   `TASKS.md` sections “App 與 UI 框架” and “多類型桌面” at the baseline.
-* Coordinator inputs: `port-tasks/vmmgrd-apphost-spec.md` and
-  `port-tasks/vmmgrd-apphost-architecture.md` in the session job directory.
-* Prior specification, read-only:
-  `/home/bigfoot/code/test1-vm-host/agents/2026-10-29-apphost-spec.md`,
-  particularly sections 1, 3–9 and 12; revised here where later project rules
-  remove pre-release compatibility paths and update test scheduling.
-* Gap audit, read-only:
-  `/home/bigfoot/code/agents-recovered/simple-init-gap-20261031.md`, based on
-  authoritative simple-init commit `233eb893d4c9`; audit statuses are source
-  findings, not observed execution or proof of current feature absence.
-* Source integration points are listed in section 2. Private task records and
-  hardware procedures remain local; this document adds no board identifiers
-  to product code or commit messages.
+* Coordinator apphost architecture/specification, architecture review and
+  security design; review IDs F1–F29 and security task IDs S* are preserved
+  for traceability in the local round record.
+* User decisions on names, confd state, service namespace, priorities, instance
+  policy, manifest recovery, Linux presentation ABI, Handheld and gestures.
+* Prior apphost specification sections 1, 3–9 and 12, revised where this document
+  chooses separate host execution, unified pre-release interfaces and the
+  state/security contracts above.
+* Authoritative simple-init gap audit based on commit `233eb893d4c9`; its
+  findings motivate mechanisms, not a claim of runtime parity.
+* Source integration points are listed in section 2. Exact external source
+  paths and test infrastructure details stay in the ignored round record.
