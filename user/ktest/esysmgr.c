@@ -172,6 +172,73 @@ static bool gone(pid_t pid){
 	return false;
 }
 
+#define SESSIONS "/system/esysmgr/sessions"
+
+static int session_call(const char*method,ipcbus_value*args,ipcbus_result*res){
+	if(ipcbus_call_method(bus,SESSIONS,method,args,res)<0)return -errno;
+	return res->status;
+}
+
+static void session_state(uint64_t scope,bool*want,bool*populated,uint64_t*tasks){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	int64_t count=0;
+	*want=args&&!ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)scope))&&
+		!session_call("State",args,&res);
+	if(*want)*want=ipcbus_view_bool(ipcbus_view_get(res.value,"populated"),populated);
+	if(*want)ipcbus_view_int(ipcbus_view_get(res.value,"tasks"),&count);
+	if(*want)*tasks=count<0?0:(uint64_t)count;
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+}
+
+static void test_sessions(void){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	char proc[64],cg[256]={0},want[256];
+	const char*group=NULL;
+	int64_t scope=0;
+	uint64_t tasks=0;
+	bool populated=false,ok;
+	pid_t child=fork();
+	int fd,r;
+	if(child==0)for(;;)pause();
+	check(child>0,"a process for a session scope");
+	if(child<0)return;
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
+	r=session_call("CreateScope",args,&res);
+	group=r?NULL:ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL);
+	check(!r&&group&&ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope)&&scope>0,
+		"a session scope is made for a user and its leader");
+	if(group){
+		snprintf(proc,sizeof(proc),"/proc/%d/cgroup",(int)child);
+		if((fd=open(proc,O_RDONLY))>=0){
+			ssize_t n=read(fd,cg,sizeof(cg)-1);
+			close(fd);
+			if(n>0)cg[n]=0;
+		}
+		ok=!strncmp(group,"/sys/fs/cgroup/esysmgr/",strlen("/sys/fs/cgroup/esysmgr/"));
+		if(ok)snprintf(want,sizeof(want),"/esysmgr%s",group+strlen("/sys/fs/cgroup/esysmgr"));
+		check(ok&&strstr(cg,want),"the leader is in the session's control group");
+	}
+	if(!r){
+		session_state((uint64_t)scope,&ok,&populated,&tasks);
+		check(ok&&populated&&tasks,"the scope reports its leader");
+	}
+	if(!r)ipcbus_result_release(bus,&res);
+	kill(child,SIGKILL);
+	while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	if(!r){
+		ipcbus_value_free(args);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		check(!session_call("Remove",args,&res),"an empty session scope is removed");
+		ipcbus_result_release(bus,&res);
+	}
+	ipcbus_value_free(args);
+}
+
 // esysctl with args, as uid; its exit status
 static int esysctl(uid_t uid,const char*a,const char*b){
 	char*argv[]={"esysctl",(char*)a,(char*)b,NULL},*envp[]={"PATH=/bin:/sbin",NULL};
@@ -903,6 +970,7 @@ void test_esysmgr(void){
 	test_reload_leak();
 	test_scale();
 	test_esysctl();
+	test_sessions();
 	ipcbus_destroy(bus);
 }
 
