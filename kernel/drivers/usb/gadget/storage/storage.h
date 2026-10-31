@@ -16,11 +16,13 @@
 typedef struct storage_lun{
 	file*backing;
 	gendisk*disk;
+	file*pending;
 	char path[FILE_PATH_MAX];
 	uint64_t bytes;
 	unsigned block_size,users;
 	uint32_t sense;
 	bool used,loading,removing,read_only,removable,ejected,prevent,attention;
+	bool fd_backing;
 	bool range_claim;
 }storage_lun;
 
@@ -71,6 +73,9 @@ typedef struct storage_port{
 extern mutex storage_lock;
 extern storage_lun storage_luns[STORAGE_LUNS];
 extern int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable);
+/* Takes the caller's file reference, including when validation fails. */
+extern int storage_lun_add_file(unsigned id,file*backing,bool read_only,
+	bool removable);
 extern int storage_lun_remove(unsigned id);
 extern int storage_lun_eject(storage_lun*lun,unsigned pins);
 extern int storage_lun_load(storage_lun*lun);

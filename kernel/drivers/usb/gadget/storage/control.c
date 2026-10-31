@@ -10,8 +10,23 @@
 static ipcbus_kproperty*lun_property;
 static ipcbus_kproperty*composition_property;
 static ipcbus_kproperty*switch_property;
+static ipcbus_kchannel*changed_channel;
 static mutex publication_lock=mutex_initiator("usb-storage-properties");
 static mutex switch_publication_lock=mutex_initiator("usb-switch-properties");
+
+static void storage_control_changed(const char*kind){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	if(!changed_channel)return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,kind);
+	ipcbus_write_map_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&length))
+		(void)ipcbus_kchannel_send(changed_channel,data,length);
+	ipcbus_writer_fini(&w);
+}
 
 void storage_control_update(void){
 	ipcbus_writer w;
@@ -42,6 +57,7 @@ void storage_control_update(void){
 		(void)ipcbus_kproperty_set(lun_property,data,length);
 	ipcbus_writer_fini(&w);
 	mutex_unlock(&publication_lock);
+	storage_control_changed("luns");
 }
 
 static int get_id(ipcbus_view request,unsigned*id){
@@ -53,8 +69,9 @@ static int get_id(ipcbus_view request,unsigned*id){
 }
 
 static int add_lun(ipcbus_kcall*call,void*private){
-	ipcbus_view request=ipcbus_kcall_request(call),value;
+	ipcbus_view request=ipcbus_kcall_request(call),value,file_value;
 	const char*path;
+	file*backing=NULL;
 	char*copy;
 	size_t length;
 	unsigned id;
@@ -62,16 +79,24 @@ static int add_lun(ipcbus_kcall*call,void*private){
 	int r;
 	(void)private;
 	if((r=get_id(request,&id)))return -r;
+	file_value=ipcbus_view_get(request,"file");
 	path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
-	if(!path||!length||length>=FILE_PATH_MAX||memchr(path,0,length))return -EINVAL;
+	if(file_value.at&&ipcbus_view_get(request,"path").at)return -EINVAL;
+	if(!file_value.at&&(!path||!length||length>=FILE_PATH_MAX||
+	   memchr(path,0,length)))return -EINVAL;
 	value=ipcbus_view_get(request,"read_only");
 	if(value.at&&!ipcbus_view_is_null(value)&&!ipcbus_view_bool(value,&ro))return -EINVAL;
 	value=ipcbus_view_get(request,"removable");
 	if(value.at&&!ipcbus_view_is_null(value)&&!ipcbus_view_bool(value,&removable))return -EINVAL;
-	if(!(copy=malloc(length+1)))return -ENOMEM;
-	memcpy(copy,path,length);copy[length]=0;
-	r=storage_lun_add(id,copy,ro,removable);
-	free(copy);
+	if(file_value.at){
+		if(!(backing=ipcbus_kcall_file(call,file_value)))return -EINVAL;
+		r=storage_lun_add_file(id,backing,ro,removable);
+	}else{
+		if(!(copy=malloc(length+1)))return -ENOMEM;
+		memcpy(copy,path,length);copy[length]=0;
+		r=storage_lun_add(id,copy,ro,removable);
+		free(copy);
+	}
 	if(!r)storage_control_update();
 	return -r;
 }
@@ -140,6 +165,7 @@ static void publish_switch(void){
 	if(!ipcbus_writer_finish(&w,&data,&length))
 		(void)ipcbus_kproperty_set(switch_property,data,length);
 	ipcbus_writer_fini(&w);
+	storage_control_changed("composition");
 out:
 	mutex_unlock(&switch_publication_lock);
 }
@@ -203,6 +229,8 @@ void storage_control_init(void){
 		data,length,NULL,NULL,&switch_property);
 	ipcbus_writer_fini(&w);
 	if(!r)r=ipcbus_kproperty_set_perm(switch_property,0,0,0644,NULL,0);
+	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",0444,
+		&changed_channel);
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
 		r=ipcbus_kmethod_create(STORAGE_BUS_PATH,names[i],methods[i],NULL,&objects[i]);
 		if(!r)r=ipcbus_kmethod_set_perm(objects[i],0,0,0600,NULL,0);
@@ -212,6 +240,7 @@ void storage_control_init(void){
 	ipcbus_kproperty_destroy(composition_property);composition_property=NULL;
 	ipcbus_kproperty_destroy(switch_property);switch_property=NULL;
 	ipcbus_kproperty_destroy(lun_property);lun_property=NULL;
+	ipcbus_kchannel_destroy(changed_channel);changed_channel=NULL;
 	log_error("storage control failed: %s",strerror(r));
 }
 

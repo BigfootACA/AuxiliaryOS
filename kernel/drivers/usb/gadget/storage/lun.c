@@ -25,13 +25,16 @@ static void storage_lun_close(storage_lun*lun){
 }
 
 int storage_lun_load(storage_lun*lun){
-	file*fo=NULL;
+	file*fo=lun->pending;
 	gendisk*disk=NULL;
 	size_t bytes=0;
 	unsigned block=512;
 	int r;
 	if(!lun->ejected)return 0;
-	if((r=file_open(NULL,&fo,lun->path,lun->read_only?FILE_READ:FILE_RW)))return r;
+	lun->pending=NULL;
+	if(!fo&&lun->fd_backing)return ENOMEDIUM;
+	if(!fo&&(r=file_open(NULL,&fo,lun->path,
+	   lun->read_only?FILE_READ:FILE_RW)))return r;
 	if(fo->type==FILE_BLOCK){
 		if(!(disk=blk_disk_get_by_dev(fo->rdev))){r=ENODEV;goto fail;}
 		r=blk_claim_range(disk,lun,0,disk->capacity);
@@ -87,15 +90,29 @@ int storage_lun_eject(storage_lun*lun,unsigned pins){
 	return r;
 }
 
-int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable){
+static int storage_lun_add_common(unsigned id,const char*path,file*backing,
+	bool read_only,bool removable){
 	storage_lun*lun;
 	int r;
-	if(id>=STORAGE_LUNS||!path||path[0]!='/'||strlen(path)>=FILE_PATH_MAX)return EINVAL;
+	if(id>=STORAGE_LUNS)return EINVAL;
+	if(!backing&&(!path||path[0]!='/'||strlen(path)>=FILE_PATH_MAX)){
+		if(backing)file_unref(backing);
+		return EINVAL;
+	}
 	mutex_lock_uninterruptible(&storage_lock);
 	lun=&storage_luns[id];
-	if(lun->used||lun->loading||lun->removing){r=EEXIST;goto out;}
+	if(lun->used||lun->loading||lun->removing){
+		if(backing)file_unref(backing);
+		r=EEXIST;
+		goto out;
+	}
 	memzero(lun,sizeof(*lun));
-	strlcpy(lun->path,path,sizeof(lun->path));
+	if(backing){
+		strlcpy(lun->path,backing->name[0]?backing->name:"fd",
+			sizeof(lun->path));
+		lun->pending=backing;
+		lun->fd_backing=true;
+	}else strlcpy(lun->path,path,sizeof(lun->path));
 	lun->read_only=read_only;
 	lun->removable=removable;
 	lun->ejected=true;
@@ -109,6 +126,16 @@ int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable){
 out:
 	mutex_unlock(&storage_lock);
 	return r;
+}
+
+int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable){
+	return storage_lun_add_common(id,path,NULL,read_only,removable);
+}
+
+int storage_lun_add_file(unsigned id,file*backing,bool read_only,
+	bool removable){
+	if(!backing)return EINVAL;
+	return storage_lun_add_common(id,NULL,backing,read_only,removable);
 }
 
 int storage_lun_remove(unsigned id){
