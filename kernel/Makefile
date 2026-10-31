@@ -104,10 +104,10 @@ $(O)/ksymtab.bin: $(O)/kernel.thin.elf $(O)/utils/gen-symtab
 		$(O)/ksymtab.bin
 
 kernel.kern: $(O)/kernel.kern
-	@if [ ! -e "$@" ]&&! [ -L "$@" ];then ln -sfn $< $@;fi
+	$(LINK_OUTPUT)
 
 kernel.elf: $(O)/kernel.elf
-	@if [ ! -e "$@" ]&&! [ -L "$@" ];then ln -sfn $< $@;fi
+	$(LINK_OUTPUT)
 
 kernel.gz: $(O)/kernel.gz
 	@[ -f "$@" ]||ln -sfn $< $@

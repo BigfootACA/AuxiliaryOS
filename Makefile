@@ -1,5 +1,6 @@
 O             ?= $(PWD)
 override O     := $(abspath $(O))
+override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$<" ];};then :;else ln -sfn "$<" "$@";fi
 TOPDIR         = $(PWD)
 ARCH          ?= arm64
 OPTIMIZE      ?= 2
@@ -338,7 +339,7 @@ $(O)/compile_commands.json: $(O)/commands.lst
 	printf '\n]\n') > $@
 
 compile_commands.json: $(O)/compile_commands.json
-	@if [ ! -e "$@" ]&&! [ -L "$@" ];then ln -sfn $< $@;fi
+	$(LINK_OUTPUT)
 
 clean:
 	@find $(O) -type f -name '*.gz' -delete
@@ -366,4 +367,4 @@ cloc:
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio
-	@if [ ! -e "$@" ]&&! [ -L "$@" ];then ln -sfn $< $@;fi
+	$(LINK_OUTPUT)
