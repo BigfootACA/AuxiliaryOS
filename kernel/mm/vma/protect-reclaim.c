@@ -242,7 +242,7 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 			if(has_bit(a->flags,VM_PINNED|VM_LOCKED))continue;
 			if(mode==MM_RECLAIM_FILE){
 				if(!a->backing||has_bit(a->prot,VM_WRITE)||has_bit(a->flags,VM_PFNMAP))continue;
-			}else if(!has_bit(a->flags,VM_ANON)||has_bit(a->flags,VM_SHARED))continue;
+			}else if(has_bit(a->flags,VM_SHARED))continue;
 			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){
 				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;

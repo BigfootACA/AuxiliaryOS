@@ -282,12 +282,23 @@ void test_file_mapping_invalidation(void){
 	}
 }
 
+typedef struct fault_fixture_state{
+	uintn_t mapped_address;
+	size_t reads;
+}fault_fixture_state_type;
+
+static fault_fixture_state_type fault_fixture_state;
+
 static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off_t*pos){
-	(void)fo;
+	uint8_t value;
+	if(fo->private){
+		value=*(uint8_t*)fo->private;
+		memset(buffer,value,length);
+	}else memset(buffer,0xa5,length);
 	task_msleep(20);
-	memset(buffer,0xa5,length);
 	*reads=length;
 	*pos+=length;
+	fault_fixture_state.reads++;
 	return 0;
 }
 
@@ -403,6 +414,129 @@ static int fault_fixture_worker(void*arg){
 	result->code=r;
 	if(r)result->failure="slow file fault completes without sleeping under mm->lock";
 	return r;
+}
+
+typedef struct fault_recovery_fixture{
+	mm_struct*mm;
+	file*slow;
+	file*slow_change;
+	file*swap_file;
+	const char*failure;
+}fault_recovery_fixture;
+
+static int fault_recovery_worker(void*arg){
+	fault_recovery_fixture*fixture=arg;
+	task*current=task_current();
+	fault_info fi={.addr=fault_fixture_state.mapped_address,
+		.kind=FAULT_TRANSLATION,.user=true};
+	int r;
+	if(!current)return EINVAL;
+	current->mm=mm_ref(fixture->mm);
+	r=mm_user_fault(&fi)?0:EIO;
+	current->mm=NULL;
+	mm_unref(fixture->mm);
+	return r;
+}
+
+void test_private_file_fault_recovery(void){
+	mm_struct*mm=NULL;
+	filesystem*fs=NULL;
+	file*root=NULL,*slow=NULL,*slow_change=NULL,*swap_file=NULL;
+	fault_recovery_fixture fixture={0};
+	task*worker=NULL;
+	uintn_t base=0x3c000000,swap_base=0x3c100000;
+	unsigned char in=0x7c,out=0,changed=0x2b;
+	int map_error,join_error,worker_code,swap_error;
+	fault_fixture_state=(fault_fixture_state_type){0};
+	fs=filesystem_new();
+	root=file_new();
+	if(!fs||!root){
+		check(false,"allocate private fault recovery filesystem");
+		goto out;
+	}
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->flags=FILE_READ;
+	fs->anonymous=true;
+	fs->drv=fs_driver_lookup("tmpfs");
+	if(!fs->drv||fs->drv->fs_mount(fs,root)!=0){
+		check(false,"mount private fault recovery fixtures");
+		goto out;
+	}
+	slow=file_new();
+	slow_change=file_new();
+	swap_file=file_new();
+	if(!slow||!slow_change||!swap_file){
+		check(false,"allocate private fault recovery files");
+		goto out;
+	}
+	slow->ops=&fault_fixture_ops;
+	slow->private=&in;
+	slow->flags=FILE_READ;
+	slow_change->ops=&fault_fixture_ops;
+	slow_change->private=&changed;
+	slow_change->flags=FILE_READ;
+	swap_file->ops=&fault_fixture_ops;
+	swap_file->private=&in;
+	swap_file->flags=FILE_READ;
+	mm=mm_new();
+	if(!mm){
+		check(false,"allocate private fault recovery address space");
+		goto out;
+	}
+	fault_fixture_state.mapped_address=base;
+	map_error=mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,slow,0);
+	check(!map_error,"map the slow private fault fixture");
+	if(map_error)goto out;
+	fixture=(fault_recovery_fixture){.mm=mm,.slow=slow,
+		.slow_change=slow_change,.swap_file=swap_file};
+	worker=task_create_kernel_ex("fault-recovery",fault_recovery_worker,
+		&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		check(false,"start the slow private fault");
+		goto out;
+	}
+	task_msleep(2);
+	check(mm_unmap_area(mm,base,PAGE_SIZE)==0,
+		"replace a VMA while its private fault read is in flight");
+	check(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,slow_change,0)==0,
+		"install the replacement private mapping");
+	join_error=task_join(worker,&worker_code);
+	worker=NULL;
+	check(join_error==0&&worker_code==0&&!fixture.failure,
+		"revalidate a private file read before publication");
+	check(fault_fixture_state.reads==2,
+		"discard the stale private read and retry the replacement mapping");
+	out=0;
+	check(mm_copy_from_user(mm,&out,base,sizeof(out))==0&&out==changed,
+		"the replacement mapping faults from its own file");
+
+	if(!swap_file)goto out;
+	map_error=mm_map_area(mm,swap_base,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE,swap_file,0);
+	if(!map_error)map_error=mm_write_user(mm,swap_base,&changed,sizeof(changed));
+	if(!map_error)swap_error=mm_reclaim_address_space(mm,1,MM_RECLAIM_SWAP);
+	else swap_error=map_error;
+	check(map_error==0&&swap_error==1&&mm_swap_contains(mm,swap_base),
+		"swap a dirty private file page for fault recovery");
+	out=0;
+	check(mm_copy_from_user(mm,&out,swap_base,sizeof(out))==0&&out==changed,
+		"a swapped private file page restores dirty contents");
+out:
+	if(worker){
+		if(task_start(worker)==0)(void)task_join(worker,NULL);
+		else task_free(worker);
+	}
+	if(mm)mm_unref(mm);
+	if(slow)file_unref(slow);
+	if(slow_change)file_unref(slow_change);
+	if(swap_file)file_unref(swap_file);
+	if(root){
+		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
+			(void)root->fs->drv->fs_umount(root->fs);
+		file_unref(root);
+	}
+	if(fs)filesystem_unref(fs);
 }
 
 void test_shared_write_map_policy(void){

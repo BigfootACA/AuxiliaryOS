@@ -34,6 +34,7 @@ static int mm_self_test(void){
 	test_shared_file_mapping();
 	test_file_mapping_invalidation();
 	test_shared_write_map_policy();
+	test_private_file_fault_recovery();
 	test_memory_compaction();
 	test_buddy_merge();
 	test_slab();

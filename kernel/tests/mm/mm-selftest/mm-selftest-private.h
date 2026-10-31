@@ -48,6 +48,7 @@ extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);
 extern void test_shared_write_map_policy(void);
 extern void test_file_reclaim(void);
+extern void test_private_file_fault_recovery(void);
 extern void test_free_null(void);
 extern void test_hashmap(void);
 extern void test_hotplug_metadata(void);
