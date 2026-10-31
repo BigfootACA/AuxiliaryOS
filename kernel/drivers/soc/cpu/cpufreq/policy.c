@@ -216,6 +216,7 @@ static int set_limits(cpufreq_domain*d,uint64_t min,uint64_t max){
 
 static int bus_write(void*data,unsigned property,ipcbus_view value){
 	cpufreq_domain*d=data;
+	uint64_t min,max;
 	int64_t freq;
 	int r;
 	const char*name;
@@ -225,6 +226,9 @@ static int bus_write(void*data,unsigned property,ipcbus_view value){
 	else if(property==DVFS_GOVERNOR){
 		name=ipcbus_view_string(value,&len);
 		r=name&&strlen(name)==len?set_governor(d,name):EINVAL;
+	}else if(property==DVFS_LIMITS){
+		r=dvfs_parse_limits(value,&min,&max);
+		if(!r)r=set_limits(d,min,max);
 	}else if(!ipcbus_view_int(value,&freq)||freq<=0)r=EINVAL;
 	else if(property==DVFS_MIN)r=set_limits(d,freq,d->policy.user_max);
 	else if(property==DVFS_MAX)r=set_limits(d,d->policy.user_min,freq);
@@ -232,6 +236,36 @@ static int bus_write(void*data,unsigned property,ipcbus_view value){
 	cpufreq_policy_publish(d);
 	mutex_unlock(&d->lock);
 	return r;
+}
+
+static int bus_cpus(void*data,ipcbus_writer*w){
+	cpufreq_domain*d=data;
+	ipcbus_write_array_begin(w);
+	for(size_t i=0;i<d->cpu_count;i++)
+		ipcbus_write_int(w,d->cpus[i]->index);
+	ipcbus_write_array_end(w);
+	return w->error;
+}
+
+static int bus_opps(void*data,ipcbus_writer*w){
+	cpufreq_domain*d=data;
+	ipcbus_write_array_begin(w);
+	for(size_t i=0;i<d->opp_count;i++){
+		const cpufreq_opp*opp=&d->opps[i];
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"frequency_hz");
+		ipcbus_write_int(w,opp->frequency_hz);
+		ipcbus_write_key(w,"voltage_uv");
+		if(opp->microvolt)ipcbus_write_int(w,opp->microvolt);
+		else ipcbus_write_null(w);
+		ipcbus_write_key(w,"boost");
+		ipcbus_write_bool(w,opp->boost);
+		ipcbus_write_key(w,"available");
+		ipcbus_write_bool(w,!opp->boost||d->boost_enabled);
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+	return w->error;
 }
 
 int cpufreq_set_governor(cpufreq_domain*d,const char*name){
@@ -322,6 +356,8 @@ int cpufreq_policy_init(cpufreq_domain*d){
 	if((r=cpufreq_policy_recompute(d))!=0)goto fail;
 	snprintf(d->bus.path,sizeof(d->bus.path),"/kernel/cpufreq/policy%u",id);
 	d->bus.write=bus_write;d->bus.data=d;
+	d->bus.device=d->dev;
+	d->bus.read_cpus=bus_cpus;d->bus.read_opps=bus_opps;
 	s=status(d);
 	if((r=dvfs_interface_register(&d->bus,&s))!=0)goto fail;
 	for(size_t i=0;i<d->cpu_count;i++){

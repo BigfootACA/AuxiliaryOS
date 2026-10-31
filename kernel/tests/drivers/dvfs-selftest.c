@@ -202,6 +202,55 @@ static bool property_is(const char*path,const char*name,const char*str,int64_t v
 	return ipcbus_view_int(v,&read)&&read==value;
 }
 
+static bool object_view(const char*path,const char*name,ipcbus_view*out){
+	static uint64_t storage[4][2048];
+	static unsigned slot;
+	uint64_t*buf=storage[slot++%ARRAY_SIZE(storage)];
+	size_t len;
+	if(ipcbus_kproperty_get(path,name,buf,sizeof(*buf)*2048,&len,NULL))
+		return false;
+	*out=ipcbus_view_root(buf,len,NULL);
+	return true;
+}
+
+static bool map_value_is(const char*path,const char*name,const char*key,
+	int64_t value){
+	ipcbus_view view;
+	int64_t read;
+	return object_view(path,name,&view)&&
+		ipcbus_view_type(view)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(view,key),&read)&&read==value;
+}
+
+static int write_limits(const char*path,uint64_t min,uint64_t max){
+	ipcbus_writer w;
+	uint64_t buf[16];
+	const void*data;
+	size_t len;
+	int32_t status;
+	int r;
+	ipcbus_writer_init(&w,buf,sizeof(buf));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"min_hz");ipcbus_write_int(&w,min);
+	ipcbus_write_key(&w,"max_hz");ipcbus_write_int(&w,max);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write(path,"Limits",data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool last_opp_flags(const char*path,size_t*count,bool*boost,
+	bool*available){
+	ipcbus_view view,row;
+	if(!object_view(path,"OPPs",&view)||ipcbus_view_count(view)!=4)
+		return false;
+	row=ipcbus_view_at(view,3);
+	*count=ipcbus_view_count(view);
+	return ipcbus_view_bool(ipcbus_view_get(row,"boost"),boost)&&
+		ipcbus_view_bool(ipcbus_view_get(row,"available"),available);
+}
+
 static void cpu_tests(void){
 	cpufreq_domain*d=test.domain;
 	cpufreq_policy p;
@@ -297,11 +346,56 @@ static void bus_tests(void){
 	const char*paths[]={cpufreq_policy_path(test.domain),devfreq_path(test.df)};
 	for(unsigned i=0;i<2;i++){
 		const char*p=paths[i];
+		ipcbus_view view;
+		int64_t number;
+		bool available;
+		check(object_view(p,"Device",&view)&&
+			ipcbus_view_string(view,NULL)&&
+			!strcmp(ipcbus_view_string(view,NULL),
+			"/kernel/device/dvfs-test"),"DVFS Device links the canonical device");
+		check(property_is(p,"Instance",NULL,test.dev.bus_instance),
+			"DVFS Instance reports the device instance");
+		if(!check(object_view(p,"RelatedCpus",&view),
+		   "read the DVFS CPU list"))continue;
+		check(ipcbus_view_count(view)==(i?0:test.domain->cpu_count),
+			"RelatedCpus is populated for CPU policies only");
+		if(!i)for(size_t c=0;c<test.domain->cpu_count;c++)
+			check(ipcbus_view_int(ipcbus_view_at(view,c),&number)&&
+				number==(int64_t)test.domain->cpus[c]->index,
+				"RelatedCpus reports every CPU index");
+		if(!check(object_view(p,"OPPs",&view),"read the DVFS OPP snapshot"))
+			continue;
+		check(ipcbus_view_count(view)==3,"OPPs lists every operating point");
+		check(ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(view,0),
+			"frequency_hz"),&number)&&number==LOW,
+			"OPPs reports frequencies in Hz");
+		check(ipcbus_view_type(ipcbus_view_get(ipcbus_view_at(view,0),
+			"voltage_uv"))==IPCBUS_TYPE_NULL,
+			"OPPs omits an unavailable voltage");
+		check(ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(view,0),
+			"available"),&available)&&available,
+			"OPPs marks every non-boost point available");
+		check(map_value_is(p,"Limits","min_hz",LOW)&&
+			map_value_is(p,"Limits","max_hz",HIGH),
+			"Limits mirrors the validated range");
 		check(!write_property(p,"Governor","powersave",0)&&property_is(p,"Governor","powersave",0),"IPCBUS governor write round trip");
 		check(property_is(p,"CurFreq",NULL,LOW),"IPCBUS publishes current rate");
 		check(!write_property(p,"MinFreq",NULL,MID)&&property_is(p,"MinFreq",NULL,MID)&&property_is(p,"CurFreq",NULL,MID),"IPCBUS minimum write updates policy and frequency");
 		check(!write_property(p,"MaxFreq",NULL,MID)&&property_is(p,"MaxFreq",NULL,MID),"IPCBUS maximum write round trip");
 		check(write_property(p,"MaxFreq",NULL,LOW)==ERANGE&&property_is(p,"MaxFreq",NULL,MID),"IPCBUS rejects inconsistent limits without changing value");
+		check(!write_limits(p,MID,HIGH)&&property_is(p,"MinFreq",NULL,MID)&&
+			property_is(p,"MaxFreq",NULL,HIGH)&&property_is(p,"CurFreq",NULL,MID)&&
+			map_value_is(p,"Limits","min_hz",MID)&&
+			map_value_is(p,"Limits","max_hz",HIGH),
+			"Limits applies an atomic minimum and maximum together");
+		check(write_limits(p,HIGH,LOW)==ERANGE&&
+			map_value_is(p,"Limits","min_hz",MID)&&
+			map_value_is(p,"Limits","max_hz",HIGH),
+			"Limits rejects an inverted interval without changing state");
+		check(write_limits(p,MID+1,HIGH-1)==ERANGE&&
+			map_value_is(p,"Limits","min_hz",MID),
+			"Limits rejects an interval without an available OPP");
+		check(!write_limits(p,LOW,HIGH),"Limits restores the full range");
 		check(write_property(p,"CurFreq",NULL,HIGH)==EACCES,"IPCBUS current rate is read only");
 		check(write_property(p,"Governor","unknown",0)==EINVAL&&property_is(p,"Governor","powersave",0),"IPCBUS rejects unknown governor");
 		check(write_property(p,"MinFreq","bad",0)==EINVAL,"IPCBUS rejects wrong property type");
@@ -563,6 +657,7 @@ static int slow_setup(bool downstream){
 	}
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		slow.dev[i].of=(of_node){.fdt=&slow.trees[downstream],.node=fdt_node_offset_by_phandle(slow.tree,i+1)};
+		snprintf(slow.dev[i].id,sizeof(slow.dev[i].id),"%s",slow.names[i]);
 		slow.sensor[i]=(thermal_device){.name=slow.names[i],.dev=&slow.dev[i],
 			.ops=&slow_sensor_ops,.channel_base=i,.channels=1};
 		slow.cooling[i]=(thermal_cooling_device){.name=slow.cooling_names[i],.dev=&slow.dev[i],
@@ -669,10 +764,19 @@ static void boost_tests(void){
 	if(!check(test.domain!=NULL,"CPU domain can register again after removal"))return;
 	cpufreq_domain*d=test.domain;
 	thermal_cooling_device*c=cpufreq_cooling_device(d,0);
+	const char*path=cpufreq_policy_path(d);
+	size_t count;
+	bool boost,available;
+	check(last_opp_flags(path,&count,&boost,&available)&&count==4&&
+		boost&&!available,"OPPs marks a disabled boost point unavailable");
 	check(!cpufreq_set_governor(d,"performance")&&cpu_rate()==HIGH,"disabled boost is excluded from policy maximum");
 	check(!cpufreq_domain_enable_boost(d,true)&&cpu_rate()==600000000,"enabling boost updates policy limits");
+	check(last_opp_flags(path,&count,&boost,&available)&&boost&&available,
+		"enabling boost refreshes OPP availability");
 	check(!thermal_cooling_set_cur_state(c,2)&&cpu_rate()==MID,"cooling limits boost-enabled domain");
 	check(!cpufreq_domain_enable_boost(d,false)&&cpu_rate()==MID,"disabling boost preserves thermal ceiling");
+	check(last_opp_flags(path,&count,&boost,&available)&&boost&&!available,
+		"disabling boost refreshes OPP availability");
 	check(!thermal_cooling_set_cur_state(c,0)&&cpu_rate()==HIGH,"cooling release excludes disabled boost");
 	check(!cpufreq_domain_unregister(d),"remove boost test domain");
 	test.domain=NULL;

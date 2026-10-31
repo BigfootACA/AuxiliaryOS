@@ -426,6 +426,7 @@ int cpufreq_domain_enable_boost(cpufreq_domain*domain,bool enable){
 		(void)cpufreq_policy_recompute(domain);
 	}
 	cpufreq_policy_publish(domain);
+	if(!r)(void)dvfs_interface_refresh(&domain->bus,DVFS_OPPS);
 out:
 	mutex_unlock(&domain->lock);
 	return r;
