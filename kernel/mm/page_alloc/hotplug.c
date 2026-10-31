@@ -61,7 +61,9 @@ bool mm_page_hotplug_registered(void){
 }
 
 static page*hotplug_page(const mm_page_hotplug*range,size_t index){
-	return range->chunks[index/MM_HOTPLUG_CHUNK_PAGES]+index%MM_HOTPLUG_CHUNK_PAGES;
+	if(range->chunk_count==1)return *range->chunks+index;
+	return range->chunks[index/MM_HOTPLUG_CHUNK_PAGES]+
+		index%MM_HOTPLUG_CHUNK_PAGES;
 }
 
 static void*hotplug_zalloc(size_t size){
@@ -271,10 +273,6 @@ static int boot_register_range(uintn_t phys,size_t len){
 }
 
 int mm_page_boot_init(void){
-	struct{
-		uintn_t phys;
-		size_t len;
-	}ranges[MM_HOTPLUG_MAX_RANGES];
 	memory_map item;
 	size_t count=0;
 	int r;
@@ -284,19 +282,17 @@ int mm_page_boot_init(void){
 		base=round_up(item.base,PAGE_SIZE);
 		end=round_down(item.base+item.size,PAGE_SIZE);
 		if(base>=end)continue;
-		if(count>=ARRAYLEN(ranges))return ENOSPC;
-		ranges[count++]=(typeof(ranges[0])){.phys=base,.len=end-base};
+		if(!count){
+			mem_map_start_pfn=base>>PAGE_SIZE_BITS;
+			mem_map_end_pfn=end>>PAGE_SIZE_BITS;
+		}else{
+			mem_map_start_pfn=MIN(mem_map_start_pfn,base>>PAGE_SIZE_BITS);
+			mem_map_end_pfn=MAX(mem_map_end_pfn,end>>PAGE_SIZE_BITS);
+		}
+		if((r=boot_register_range(base,end-base)))return r;
+		count++;
 	}
 	if(!count)return ENODEV;
-	mem_map_start_pfn=ranges[0].phys>>PAGE_SIZE_BITS;
-	mem_map_end_pfn=(ranges[0].phys+ranges[0].len)>>PAGE_SIZE_BITS;
-	for(size_t i=0;i<count;i++){
-		uintn_t end=(ranges[i].phys+ranges[i].len)>>PAGE_SIZE_BITS;
-		mem_map_start_pfn=MIN(mem_map_start_pfn,ranges[i].phys>>PAGE_SIZE_BITS);
-		mem_map_end_pfn=MAX(mem_map_end_pfn,end);
-	}
-	for(size_t i=0;i<count;i++)
-		if((r=boot_register_range(ranges[i].phys,ranges[i].len)))return r;
 	mem_map=boot_chunks[0];
 	return 0;
 }

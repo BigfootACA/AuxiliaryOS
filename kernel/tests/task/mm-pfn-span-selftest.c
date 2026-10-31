@@ -107,6 +107,9 @@ static int pfn_span_selftest(void){
 	/* mem_map names the first extent; the span walker covers every boot extent. */
 	if(!check(mem_map&&mem_map_start_pfn<mem_map_end_pfn,"the live boot metadata array exists"))return EIO;
 	compare_span(mem_map_start_pfn,32);
+	if(mem_map_start_pfn+MM_HOTPLUG_CHUNK_PAGES<mem_map_end_pfn&&
+			mm_pfn_to_page_any(mem_map_start_pfn+MM_HOTPLUG_CHUNK_PAGES))
+		compare_span(mem_map_start_pfn+MM_HOTPLUG_CHUNK_PAGES,32);
 	compare_span(mem_map_end_pfn-1,32);
 	compare_span(mem_map_end_pfn,32);
 	if(mem_map_start_pfn)compare_span(mem_map_start_pfn-1,32);

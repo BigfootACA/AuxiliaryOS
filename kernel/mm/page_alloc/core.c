@@ -318,7 +318,7 @@ void mm_page_init(void){
 	size_t bytes;
 	int r;
 	if(unlikely(mem_map))return;
-	if((r=mm_page_boot_init()))PANIC("Cannot build page metadata: %s",strerror(r));
+	PANIC_IF(r=mm_page_boot_init(),"Cannot build page metadata: %s",strerror(r));
 	bytes=mm_page_boot_metadata_bytes();
 	mm_zone_count=(unsigned)numa_max_node()+1U;
 	if(!mm_zone_count)mm_zone_count=1;
