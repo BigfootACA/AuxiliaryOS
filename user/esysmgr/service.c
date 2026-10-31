@@ -13,6 +13,7 @@
  *     umask: 022
  *     no-new-privileges: bool
  *     limits: {nofile: N | [soft, hard], core: ..., ...}
+ *     session-scopes: bool                 may make scopes for user processes
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
  *     actions:
@@ -105,6 +106,8 @@ typedef struct service{
 	}limits[LIMITS_MAX];
 	size_t nlimits;
 	char**bus_activate;
+	// this service starts processes for users and may make session scopes
+	bool session_scopes;
 	svc_action*actions[ST_COUNT];
 
 	// what it is doing
@@ -319,6 +322,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		}else if(!strcmp(key,"bus-activate")){
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
+		}else if(!strcmp(key,"session-scopes")){
+			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
 		}else if(!strcmp(key,"actions")){
 			if(v->kind!=CFG_MAP)FAIL("%s: actions is a map",u->name);
 			for(size_t j=0;j<v->count;j++){
@@ -346,28 +351,61 @@ int service_exit_code(unit*u){
 	return -1;
 }
 
+// The cgroup of a process as /proc/<pid>/cgroup names it, once, not every service.
+static int process_cgroup(pid_t pid,char*buf,size_t len){
+	char path[64],*line,*end,*name;
+	ssize_t n;
+	int fd;
+	if(snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid)>=(int)sizeof(path))return ERANGE;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return errno;
+	n=read(fd,buf,len-1);
+	close(fd);
+	if(n<0)return errno;
+	buf[n]=0;
+	line=strstr(buf,"\n0::");
+	line=line?line+1:strncmp(buf,"0::",3)?NULL:buf;
+	if(!line||!line[3])return EPROTO;
+	name=line+3;
+	if(*name!='/')return EPROTO;
+	if((end=strpbrk(name,"\r\n"))) *end=0;
+	return 0;
+}
+
 // Which service owns a process, as the cgroup every process of it joins before exec.
 int service_cgroup_of_pid(pid_t pid,char*out,size_t len){
-	pid_t pids[256];
+	static const char root[]="/sys/fs/cgroup";
+	char where[512];
+	int r;
 	if(pid<=0||!out||!len)return EINVAL;
 	out[0]=0;
+	if((r=process_cgroup(pid,where,sizeof(where))))return r;
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		service*s;
-		size_t n;
+		const char*path;
 		if(u->type!=UNIT_SERVICE||(u->status!=STAT_STARTING&&!unit_active(u))||
 		   !(s=SVC(u))||!s->cg)continue;
-		n=cgroup_pids(s->cg,pids,sizeof(pids)/sizeof(*pids));
-		for(size_t i=0;i<n;i++)if(pids[i]==pid){
-			const char*path=cgroup_path(s->cg);
-			if(!path||(size_t)snprintf(out,len,"%s",path)>=len){
-				out[0]=0;
-				return ENAMETOOLONG;
-			}
-			return 0;
+		path=cgroup_path(s->cg);
+		if(!path||strncmp(path,root,sizeof(root)-1))continue;
+		if(strcmp(path+sizeof(root)-1,where))continue;
+		if((size_t)snprintf(out,len,"%s",path)>=len){
+			out[0]=0;
+			return ENAMETOOLONG;
 		}
+		return 0;
 	}
 	return ESRCH;
+}
+
+bool service_session_scopes(const char*path){
+	if(!path)return false;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		service*s;
+		if(u->type!=UNIT_SERVICE||!unit_active(u)||!(s=SVC(u))||!s->cg||!s->session_scopes)continue;
+		if(!strcmp(cgroup_path(s->cg),path))return true;
+	}
+	return false;
 }
 
 /* -------------------------------------------------------------- processes */
@@ -1084,7 +1122,7 @@ static int service_start(unit*u){
 	s->kill_timer.ctx=u;
 	s->term_timer.fn=term_fire;
 	s->term_timer.ctx=u;
-	if(!s->cg)s->cg=cgroup_open(u->name,on_empty,u);
+	if(!s->cg)s->cg=cgroup_open(u->name,NULL,on_empty,u);
 	if(!s->cg)mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);

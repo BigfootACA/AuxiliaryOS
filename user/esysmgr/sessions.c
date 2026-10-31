@@ -7,6 +7,7 @@
  * removes it. Scopes left by a dead owner are killed and reaped.
  */
 #include<errno.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -14,13 +15,19 @@
 #include<unistd.h>
 #include<ipcbus.h>
 #include<sys/stat.h>
+#include<syscall.h>
 #include"esysmgr.h"
 
 #define ERROR_PREFIX "org.auxiliaryos.esysmgr.Error."
 #define SCOPE_CGROUP_MAX 512
-#define SCOPES_PER_SERVICE 64
+#define SCOPES_PER_OWNER ESYSMGR_SCOPES_PER_OWNER
+#define SCOPES_PER_SERVICE ESYSMGR_SCOPES_PER_SERVICE
 #define SCOPES_TOTAL 1024
 #define SCOPE_REAP_MS 1000
+
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
 
 typedef struct session_scope{
 	list node;
@@ -28,6 +35,8 @@ typedef struct session_scope{
 	uid_t user;
 	pid_t leader;
 	pid_t owner;
+	int leader_pidfd;
+	int owner_pidfd;
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
 	bool closing;
@@ -51,7 +60,11 @@ static int32_t reply_error(ipcbus_call*call,int error,const char*message){
 static bool caller_service(ipcbus_call*call,const ipcbus_message*msg,
 	char*service,size_t len){
 	int error=service_cgroup_of_pid(msg->tgid,service,len);
-	if(!error)return true;
+	if(!error){
+		if(service_session_scopes(service))return true;
+		(void)reply_error(call,EACCES,"this service may not make session scopes");
+		return false;
+	}
 	(void)reply_error(call,EACCES,"only a system service may manage session scopes");
 	return false;
 }
@@ -73,6 +86,24 @@ static size_t service_scopes(const char*service){
 	return count;
 }
 
+static size_t owner_scopes(pid_t owner){
+	size_t count=0;
+	for(list*l=scopes.head;l;l=list_next(l)){
+		session_scope*scope=container_of(l,session_scope,node);
+		if(scope->owner==owner)count++;
+	}
+	return count;
+}
+
+static int scope_pidfd(pid_t pid){
+	return (int)syscall(SYS_pidfd_open,(long)pid,0);
+}
+
+static bool scope_task_gone(int pidfd){
+	struct pollfd ready={.fd=pidfd,.events=POLLIN};
+	return pidfd<0||(poll(&ready,1,0)>0&&(ready.revents&(POLLIN|POLLHUP)));
+}
+
 static uint64_t new_scope_id(void){
 	uint64_t first=next_scope;
 	for(;;){
@@ -86,6 +117,8 @@ static uint64_t new_scope_id(void){
 static void scope_drop(session_scope*scope){
 	list_queue_remove(&scopes,&scope->node);
 	cgroup_close(scope->cg);
+	if(scope->leader_pidfd>=0)close(scope->leader_pidfd);
+	if(scope->owner_pidfd>=0)close(scope->owner_pidfd);
 	free(scope);
 	scope_count--;
 }
@@ -111,7 +144,8 @@ static void reap_scopes(mgr_timer*t){
 	for(list*l=scopes.head;l;){
 		list*next=list_next(l);
 		session_scope*scope=container_of(l,session_scope,node);
-		if(scope->closing||service_cgroup_of_pid(scope->owner,service,sizeof(service))||
+		if(scope->closing||scope_task_gone(scope->owner_pidfd)||
+		   service_cgroup_of_pid(scope->owner,service,sizeof(service))||
 		   strcmp(service,scope->service))scope_close(scope);
 		l=next;
 	}
@@ -161,41 +195,75 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	struct stat st;
 	char name[64],service[SCOPE_CGROUP_MAX],leader_service[SCOPE_CGROUP_MAX];
 	int64_t user,leader;
-	int error,r;
+	int error,r,owner_pidfd,leader_pidfd=-1;
 	(void)bus;(void)data;
 	if(!caller_service(call,msg,service,sizeof(service)))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"user"),&user)||user<0||
 	   (uint64_t)user>(uid_t)-1||!ipcbus_view_int(ipcbus_view_get(msg->value,"leader"),&leader)||
 	   leader<0||leader>INT32_MAX)
 		return reply_error(call,EINVAL,"the request is {user: uid, leader: pid}");
+	if((owner_pidfd=scope_pidfd(msg->tgid))<0)
+		return reply_error(call,errno?errno:ESRCH,"cannot pin the scope owner");
 	if(leader){
 		snprintf(name,sizeof(name),"/proc/%d",(int)leader);
-		if(stat(name,&st)<0)return reply_error(call,errno,NULL);
-		if(st.st_uid!=(uid_t)user)return reply_error(call,EPERM,"the leader is not the user's");
+		if(stat(name,&st)<0){
+			error=errno;
+			close(owner_pidfd);
+			return reply_error(call,error,NULL);
+		}
+		if(st.st_uid!=(uid_t)user){
+			close(owner_pidfd);
+			return reply_error(call,EPERM,"the leader is not the user's");
+		}
+		if((leader_pidfd=scope_pidfd((pid_t)leader))<0||scope_task_gone(leader_pidfd)){
+			error=errno?errno:ESRCH;
+			close(owner_pidfd);
+			if(leader_pidfd>=0)close(leader_pidfd);
+			return reply_error(call,error,"the leader is not running");
+		}
 		if(service_cgroup_of_pid((pid_t)leader,leader_service,sizeof(leader_service))||
-		   strcmp(leader_service,service))
+		   strcmp(leader_service,service)){
+			close(owner_pidfd);
+			close(leader_pidfd);
 			return reply_error(call,EACCES,"the leader belongs to another service");
+		}
 	}
-	if(service_scopes(service)>=SCOPES_PER_SERVICE||scope_count>=SCOPES_TOTAL)
+	if(owner_scopes(msg->tgid)>=SCOPES_PER_OWNER||
+	   service_scopes(service)>=SCOPES_PER_SERVICE||scope_count>=SCOPES_TOTAL){
+		close(owner_pidfd);
+		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,ENOSPC,"too many live session scopes");
-	if(!(scope=calloc(1,sizeof(*scope))))return reply_error(call,ENOMEM,NULL);
+	}
+	if(!(scope=calloc(1,sizeof(*scope)))){
+		close(owner_pidfd);
+		if(leader_pidfd>=0)close(leader_pidfd);
+		return reply_error(call,ENOMEM,NULL);
+	}
 	if(!(scope->id=new_scope_id())){
 		free(scope);
+		close(owner_pidfd);
+		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,EAGAIN,"no session scope id is free");
 	}
 	scope->user=(uid_t)user;
 	scope->leader=(pid_t)leader;
 	scope->owner=msg->tgid;
+	scope->owner_pidfd=owner_pidfd;
+	scope->leader_pidfd=leader_pidfd;
 	snprintf(scope->service,sizeof(scope->service),"%s",service);
 	snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
-	if(!(scope->cg=cgroup_open(name,NULL,NULL))){
-		error=errno?:ENOMEM;
+	if(!(scope->cg=cgroup_open(name,&error,NULL,NULL))){
+		if(!error)error=ENOMEM;
 		free(scope);
+		close(owner_pidfd);
+		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,error,"cannot make the session control group");
 	}
 	if(scope->leader&&(error=cgroup_join(scope->cg,scope->leader))){
 		cgroup_close(scope->cg);
 		free(scope);
+		close(owner_pidfd);
+		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,error,"cannot attach the session leader");
 	}
 	list_queue_push(&scopes,&scope->node);

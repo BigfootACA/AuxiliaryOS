@@ -11,6 +11,7 @@ restart:
 service:
   mode: foreground
   startup-pipe: true
+  session-scopes: true
   console: log
   actions:
     start:

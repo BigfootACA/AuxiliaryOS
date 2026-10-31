@@ -174,6 +174,8 @@ static bool gone(pid_t pid){
 
 #define SESSIONS "/system/esysmgr/sessions"
 
+static void write_file(const char*path,const char*text);
+
 static int session_call(const char*method,ipcbus_value*args,ipcbus_result*res){
 	if(ipcbus_call_method(bus,SESSIONS,method,args,res)<0)return -errno;
 	return res->status;
@@ -279,9 +281,11 @@ static void test_session_access(void){
 
 static void test_session_quota(void){
 	ipcbus_result res;
-	int64_t scopes[65];
+	int64_t scopes[9];
 	size_t count=0;
-	int status=0;
+	int status=0,other=0;
+	ipcbus_value*args;
+	pid_t child;
 	while(count<sizeof(scopes)/sizeof(*scopes)){
 		memset(&res,0,sizeof(res));
 		scopes[count]=create_scope(&res);
@@ -291,7 +295,19 @@ static void test_session_quota(void){
 		count++;
 	}
 	check(count<sizeof(scopes)/sizeof(*scopes)&&status==-ENOSPC,
-		"a service has a bound on live session scopes");
+		"an owner has a bound on its live session scopes");
+	child=fork();
+	if(!child){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		other=session_call_new_bus("CreateScope",args);
+		ipcbus_value_free(args);
+		_exit(other==0?0:1);
+	}
+	status=0;
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"another owner of the service still makes a scope");
 	while(count)remove_scope(scopes[--count]);
 }
 
@@ -372,6 +388,226 @@ static void test_session_cross_owner(void){
 	remove_scope(scope);
 }
 
+static void test_session_optin(void){
+	ipcbus_value*args;
+	char group[320];
+	pid_t child;
+	int status=0;
+	check(!call("Start","test-sleep")&&reaches("test-sleep","running",2000),
+		"a service that does not make session scopes");
+	get_field("test-sleep","cgroup",group,sizeof(group));
+	child=fork();
+	if(!child){
+		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		status=session_call_new_bus("CreateScope",args);
+		ipcbus_value_free(args);
+		_exit(status==-EACCES?0:1);
+	}
+	status=0;
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"cannot make a scope without asking for session scopes");
+	(void)call("Stop","test-sleep");
+}
+
+static void test_session_leader(void){
+	ipcbus_value*args;
+	ipcbus_result res;
+	char group[320];
+	struct stat st;
+	pid_t child;
+	int64_t scope=0;
+	int status=0;
+	child=fork();
+	if(!child){
+		if(setgid(65534)||setuid(65534))_exit(2);
+		for(;;)pause();
+	}
+	for(unsigned i=0;child>0&&i<100;i++){
+		char path[64];
+		snprintf(path,sizeof(path),"/proc/%d",(int)child);
+		if(!stat(path,&st)&&st.st_uid==65534)break;
+		sleep_ms(10);
+	}
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
+	status=session_call("CreateScope",args,&res);
+	check(child>0&&status==-EPERM,"a scope leader must belong to the user it names");
+	ipcbus_value_free(args);
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+
+	check(!call("Start","test-sleep")&&reaches("test-sleep","running",2000),
+		"another service for a foreign leader");
+	get_field("test-sleep","cgroup",group,sizeof(group));
+	child=fork();
+	if(!child){
+		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
+		for(;;)pause();
+	}
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
+	memset(&res,0,sizeof(res));
+	status=session_call("CreateScope",args,&res);
+	check(child>0&&status==-EACCES,"a scope leader must belong to the calling service");
+	ipcbus_value_free(args);
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	(void)call("Stop","test-sleep");
+
+	child=fork();
+	if(!child)for(;;)pause();
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
+	memset(&res,0,sizeof(res));
+	if(!session_call("CreateScope",args,&res))
+		(void)ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope);
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+	memset(&res,0,sizeof(res));
+	status=session_call("Remove",args,&res);
+	check(scope>0&&status==-EBUSY,"a scope with processes in it cannot be removed");
+	ipcbus_value_free(args);
+	ipcbus_result_release(bus,&res);
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	if(scope>0){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		memset(&res,0,sizeof(res));
+		check(!session_call("Remove",args,&res),"it can once it is empty");
+		ipcbus_value_free(args);
+		ipcbus_result_release(bus,&res);
+	}
+}
+
+static void test_session_wide_service(void){
+	static pid_t fillers[300];
+	ipcbus_value*args;
+	char group[320];
+	pid_t tester;
+	size_t count=0;
+	int status=0;
+	check(!call("Start","test-sessions")&&reaches("test-sessions","running",2000),
+		"a service that may make session scopes");
+	get_field("test-sessions","cgroup",group,sizeof(group));
+	for(;group[0]&&count<sizeof(fillers)/sizeof(*fillers);count++){
+		fillers[count]=fork();
+		if(!fillers[count]){
+			if(!move_to_group(group,getpid()))_exit(2);
+			for(;;)pause();
+		}
+		if(fillers[count]<0)break;
+	}
+	tester=fork();
+	if(!tester){
+		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		status=session_call_new_bus("CreateScope",args);
+		ipcbus_value_free(args);
+		_exit(status==0?0:1);
+	}
+	status=0;
+	check(count==sizeof(fillers)/sizeof(*fillers)&&tester>0&&waitpid(tester,&status,0)==tester&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a process in a service with more than 256 processes is still its own service");
+	for(size_t i=0;i<count;i++)if(fillers[i]>0)kill(fillers[i],SIGKILL);
+	for(size_t i=0;i<count;i++)if(fillers[i]>0)while(waitpid(fillers[i],NULL,0)<0&&errno==EINTR);
+	(void)call("Stop","test-sessions");
+}
+
+static void test_session_pid_reuse(void){
+	ipcbus_value*args;
+	ipcbus_result res={0};
+	char group[320]={0},reused_group[320];
+	int pipefd[2];
+	pid_t owner,reused=-1;
+	bool gone=false;
+	check(!call("Start","test-sessions")&&reaches("test-sessions","running",2000),
+		"a service for a scope that outlives its owner");
+	get_field("test-sessions","cgroup",reused_group,sizeof(reused_group));
+	if(pipe(pipefd)<0){
+		check(false,"a pipe from the scope owner");
+		return;
+	}
+	owner=fork();
+	if(!owner){
+		const char*path;
+		int other;
+		close(pipefd[0]);
+		if(!reused_group[0]||!move_to_group(reused_group,getpid()))_exit(2);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+		other=ipcbus_create();
+		if(other<0||ipcbus_call_method(other,SESSIONS,"CreateScope",args,&res)||res.status)_exit(3);
+		path=ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL);
+		if(!path||snprintf(group,sizeof(group),"%s",path)>=(int)sizeof(group))_exit(4);
+		ipcbus_result_release(other,&res);
+		ipcbus_destroy(other);
+		if(write(pipefd[1],group,strlen(group)+1)!=(ssize_t)(strlen(group)+1))_exit(5);
+		for(;;)pause();
+	}
+	close(pipefd[1]);
+	check(owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],"a scope owned by a process");
+	close(pipefd[0]);
+	if(owner>0){
+		kill(owner,SIGKILL);
+		while(waitpid(owner,NULL,0)<0&&errno==EINTR);
+	}
+	for(unsigned attempt=0;attempt<20&&reused<0;attempt++){
+		pid_t child=fork();
+		if(!child){
+			if(!reused_group[0]||!move_to_group(reused_group,getpid()))_exit(2);
+			for(;;)pause();
+		}
+		if(child<0)break;
+		if(child==owner)reused=child;
+		else{
+			kill(child,SIGKILL);
+			while(waitpid(child,NULL,0)<0&&errno==EINTR);
+		}
+	}
+	check(reused>0,"a new process takes the dead owner's pid");
+	for(unsigned i=0;reused>0&&group[0]&&i<200;i++){
+		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
+		sleep_ms(20);
+	}
+	check(gone,"a dead owner's scope is removed even when its pid is used again");
+	if(reused>0){
+		kill(reused,SIGKILL);
+		while(waitpid(reused,NULL,0)<0&&errno==EINTR);
+	}
+	(void)call("Stop","test-sessions");
+}
+
+static void test_session_name(void){
+	static const char unit[]="name: sessions\ntype: service\nservice:\n  mode: once\n"
+		"  actions:\n    start:\n      execute: [/bin/true]\n";
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	write_file("/run/esysmgr/units/sessions.yaml",unit);
+	check(call("DaemonReload",NULL)<0,"a unit may not take the session scope tree's name");
+	check(call("Start","sessions")<0,"and nothing starts under it");
+	unlink("/run/esysmgr/units/sessions.yaml");
+	check(!call("DaemonReload",NULL),"the unit files load again once it is gone");
+}
+
 static void test_sessions(void){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result res={0};
@@ -421,6 +657,11 @@ static void test_sessions(void){
 	test_session_quota();
 	test_session_owner_death();
 	test_session_cross_owner();
+	test_session_optin();
+	test_session_leader();
+	test_session_wide_service();
+	test_session_pid_reuse();
+	test_session_name();
 }
 
 // esysctl with args, as uid; its exit status

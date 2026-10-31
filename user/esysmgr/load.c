@@ -137,6 +137,8 @@ static const unit_ops*ops_of(unit_type type){
 
 static bool name_ok(const char*name){
 	if(!name||!*name||strlen(name)>255)return false;
+	/* The scope tree is not a unit's: a unit that took this name would kill it. */
+	if(!strcmp(name,"sessions"))return false;
 	if((*name>='0'&&*name<='9')||*name=='-')return false;
 	for(const char*p=name;*p;p++)
 		if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_'||*p=='-'))return false;

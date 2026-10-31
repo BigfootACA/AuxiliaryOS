@@ -51,24 +51,31 @@ static void on_events(void*ctx,uint32_t ev){
 	if(was&&!cg->populated&&cg->empty)cg->empty(cg->ctx);
 }
 
-cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx){
+cgroup_watch*cgroup_open(const char*name,int*error,cgroup_empty_fn empty,void*ctx){
 	cgroup_watch*cg=calloc(1,sizeof(*cg));
 	char events[CGROUP_PATH_MAX+32];
-	int r;
-	if(!cg)return NULL;
-	if((size_t)snprintf(cg->path,sizeof(cg->path),ESYSMGR_CGROUP "/%s",name)>=sizeof(cg->path))r=ENAMETOOLONG;
+	int r=0;
+	if(error)*error=0;
+	if(!cg)r=ENOMEM;
+	else if((size_t)snprintf(cg->path,sizeof(cg->path),ESYSMGR_CGROUP "/%s",name)>=sizeof(cg->path))r=ENAMETOOLONG;
 	else r=mkdir_p(cg->path,0755);
 	if(r){
+		if(error)*error=r;
+		errno=r;
 		mgr_log(LOG_WARN,"%s: no control group: %s",name,strerror(r));
 		free(cg);
 		return NULL;
 	}
 	snprintf(events,sizeof(events),"%s/cgroup.events",cg->path);
 	if((cg->events=open(events,O_RDONLY|O_CLOEXEC))<0){
+		r=errno;
+		if(error)*error=r;
 		free(cg);
 		return NULL;
 	}
 	if((cg->probe=open(events,O_RDONLY|O_CLOEXEC))<0){
+		r=errno;
+		if(error)*error=r;
 		close(cg->events);
 		free(cg);
 		return NULL;

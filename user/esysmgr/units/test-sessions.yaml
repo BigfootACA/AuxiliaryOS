@@ -1,0 +1,11 @@
+# A service that may make scopes for user processes, for the session tests.
+name: test-sessions
+type: service
+description: A foreground service that may make session scopes
+service:
+  mode: foreground
+  session-scopes: true
+  console: log
+  actions:
+    start:
+      command: /bin/sleep 1000

@@ -9,6 +9,7 @@ timeout:
   starting: 300
 service:
   mode: once
+  session-scopes: true
   console: path
   actions:
     start:

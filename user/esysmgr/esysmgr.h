@@ -22,6 +22,9 @@
 #define ESYSMGR_BUS_PATH "/system/esysmgr"
 // where session scopes are made and managed
 #define ESYSMGR_SESSIONS_PATH ESYSMGR_BUS_PATH "/sessions"
+// one owner may hold this many, and a service this many; each is a connection's channels
+#define ESYSMGR_SCOPES_PER_OWNER 8
+#define ESYSMGR_SCOPES_PER_SERVICE 256
 // where each unit's control group is
 #define ESYSMGR_CGROUP "/sys/fs/cgroup/esysmgr"
 
@@ -378,6 +381,8 @@ extern char**service_bus_prefixes(unit*u);
 extern int service_exit_code(unit*u);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none
 extern int service_cgroup_of_pid(pid_t pid,char*out,size_t len);
+// service.c: whether that service may make session scopes for user processes
+extern bool service_session_scopes(const char*path);
 // timer.c and socket.c: what they start
 extern const char*timer_target(unit*u);
 extern const char*socket_target(unit*u);
@@ -431,7 +436,7 @@ extern void bus_on_netd_events(bus_netd_fn fn);
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;
 typedef void(*cgroup_empty_fn)(void*ctx);
-extern cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx);
+extern cgroup_watch*cgroup_open(const char*name,int*error,cgroup_empty_fn empty,void*ctx);
 extern void cgroup_close(cgroup_watch*cg);
 extern const char*cgroup_path(const cgroup_watch*cg);
 extern bool cgroup_populated(cgroup_watch*cg);
