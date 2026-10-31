@@ -66,6 +66,7 @@
 	_(gEfiAdapterInfoNetworkBootGuid) \
 	_(gEfiAdapterInfoSanMacAddressGuid) \
 	_(gEfiAdapterInfoUndiIpv6SupportGuid) \
+	_(gEfiAdapterInfoMediaTypeGuid) \
 	_(gEfiMemoryTypeInformationGuid) \
 	_(gEdkiiStatusCodeDataTypeVariableGuid) \
 	_(gEfiMdeModulePkgTokenSpaceGuid) \

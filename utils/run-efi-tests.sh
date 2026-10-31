@@ -75,6 +75,7 @@ summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI RNG self test done:'
+summary_pattern+='|EFI WiFi self test done:'
 summary_pattern+='|Crypto hash self test done:|EFI service binding self test done:|EFI Hash2 self test done:'
 summary_pattern+='|Pinned protection self test done:|EFI memory attribute self test done:'
 summary_pattern+='|Pinned views self test done:'
@@ -548,6 +549,12 @@ run_case(){
 		grep -aE 'EFI RNG.*(passed|self test done:|native execution:)' "$log"
 		return
 	fi
+	if [ "$checks" = wifi ];then
+		grep -aEq 'EFI WiFi self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI WiFi self test done:' "$log"
+		return
+	fi
 	if [ "$checks" = atomic ];then
 		grep -aEq 'ARM64 atomic instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
@@ -904,6 +911,11 @@ fi
 if [ "${EFI_HASH2_ONLY:-0}" = 1 ];then
 	run_case hash2-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=crypto-hash,efi-service-binding,efi-hash2 kernel_only_test" hash2
 	run_case hash2-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=crypto-hash,efi-service-binding,efi-hash2 kernel_only_test" hash2
+	exit
+fi
+if [ "${EFI_WIFI_ONLY:-0}" = 1 ];then
+	run_case wifi-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-wifi kernel_only_test" wifi
+	run_case wifi-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-wifi kernel_only_test" wifi
 	exit
 fi
 if [ "${EFI_RNG_ONLY:-0}" = 1 ];then
