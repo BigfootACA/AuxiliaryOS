@@ -1,3 +1,4 @@
+include $(TOPDIR)/utils/fixtures/fdt-shape/Makefile
 
 $(O)/utils/dump-log: $(TOPDIR)/utils/dump-log.c
 	@mkdir -p $$(dirname $@)

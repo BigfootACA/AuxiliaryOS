@@ -69,6 +69,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
+test-initramfs-deps += $(fdt-shape-dtbs)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
@@ -166,6 +167,8 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power
+	@mkdir -p $(TEST_INITRAMFS_DIR)/fdt-shape
+	@cp $(fdt-shape-dtbs) $(TEST_INITRAMFS_DIR)/fdt-shape/
 	@for source in $(filter %.dts,$(test-initramfs-deps));do \
 		name=$$(basename $$source .dts); \
 		dtc -I dts -O dtb -o $(TEST_INITRAMFS_DIR)/qcom-power/$$name.dtb $$source || exit; \
