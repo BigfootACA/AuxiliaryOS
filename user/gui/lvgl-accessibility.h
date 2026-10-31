@@ -12,6 +12,7 @@
  */
 
 #include<stdbool.h>
+#include<gui/accessibility.h>
 #include<gui/window-client.h>
 #include<lvgl.h>
 
@@ -23,6 +24,19 @@ extern void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility);
 extern void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility);
 /* True while a change waits to be read: the window has to wake for it within the period. */
 extern bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility);
+/* Moves the semantic focus of the window and the LVGL group that shows it. */
+extern int aux_lv_accessibility_move_direction(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,
+	gui_accessibility_direction direction,bool wrap
+);
+extern int aux_lv_accessibility_move_sequence(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,
+	bool forward,bool wrap
+);
+/* Scrolls the list around the focused control without changing its identity. */
+extern int aux_lv_accessibility_scroll_focused(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,int32_t dx,int32_t dy
+);
 /*
  * Reads the tree off screen when it is due and publishes it through client
  * when it differs from the last one: 1 published, 0 nothing to do, -1 and errno.
