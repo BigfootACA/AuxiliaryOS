@@ -341,7 +341,7 @@ int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode
 ){
 	const char*scheme_end,*device,*source_end,*path;
-	size_t scheme_length,device_length,decoded_length;
+	size_t scheme_length,device_length=0,decoded_length;
 	char*description=NULL;
 	char scheme[FILE_NAME_MAX];
 	fs_driver*driver;

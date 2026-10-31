@@ -338,7 +338,7 @@ void thermal_rebind_locked(void){
 		for(unsigned i=0;i<zone->map_count;i++){
 			thermal_map*map=&zone->maps[i];
 			for(thermal_cooling_device*cooling=thermal_cooling_devices;cooling;cooling=cooling->next){
-				unsigned maximum,lower,upper;
+				unsigned maximum,lower=0,upper=0;
 				if(!cooling->registered||cooling->unregistering||!thermal_same_provider(cooling->dev,zone->tree,map->cooling_node))continue;
 				if(thermal_cooling_get_max_state(cooling,&maximum)!=0)
 					break;

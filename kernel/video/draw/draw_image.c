@@ -23,7 +23,7 @@ int screen_draw_image_locked(
 	int r;
 	size_t dy,sps,dps,rw,rows,src_stride;
 	area dirty;
-	color_convertor*conv;
+	color_convertor*conv=NULL;
 	if(unlikely(!screen_check_locked(scr)||!img||!p||!w||!h))RET(EINVAL);
 	if(unlikely(p->x>=scr->width||p->y>=scr->height))RET(ERANGE);
 	if(unlikely((sps=color_format_bits(fmt))<=0))RET(EINVAL);

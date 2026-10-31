@@ -1088,7 +1088,7 @@ ipcbus_value*ipcbus_value_from_view(ipcbus_view v){
 	const void*data;
 	int64_t i;
 	double n;
-	size_t len;
+	size_t len=0;
 	bool b;
 	switch(ipcbus_view_type(v)){
 		case IPCBUS_TYPE_NULL:return ipcbus_value_null();
