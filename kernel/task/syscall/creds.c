@@ -131,11 +131,17 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 	uint32_t egid,int r){
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	if(r)return -r;
-	if((!uid||!euid||!suid)&&t->uid&&t->euid&&t->suid){
-		if(!t->keep_caps)t->cap_permitted=t->cap_effective=0;
+	if ((!t->uid || !t->euid || !t->suid) &&
+	    uid && euid && suid) {
+		if (!t->keep_caps) {
+			t->cap_permitted = 0;
+			t->cap_effective = 0;
+		}
 	}
-	if(!euid&&t->euid)t->cap_effective=0;
-	if(euid&&!t->euid)t->cap_effective=t->cap_permitted;
+	if (t->euid && !euid)
+		t->cap_effective = 0;
+	if (!t->euid && euid)
+		t->cap_effective = t->cap_permitted;
 	return 0;
 }
 
