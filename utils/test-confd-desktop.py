@@ -18,7 +18,7 @@ import time
 
 class Desktop:
     def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
-                 initrd="initramfs.cpio"):
+                 initrd="initramfs.cpio", memory=512, smp=2):
         self.output = output
         self.sockets = Path(tempfile.mkdtemp(prefix="desktop-", dir=build))
         self.serial = None
@@ -33,7 +33,7 @@ class Desktop:
         accel = os.environ.get("QEMU_ACCEL", "kvm")
         cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
         common = [qemu, "-machine", "virt,virtualization=off", "-accel", accel,
-                  "-cpu", cpu, "-m", "512", "-smp", "2", "-display", "none",
+                  "-cpu", cpu, "-m", str(memory), "-smp", str(smp), "-display", "none",
                   "-device", "virtio-rng-pci", "-device",
                   "virtio-gpu-pci,xres=1024,yres=768", "-device",
                   "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
