@@ -43,6 +43,7 @@ bool dns_wire_name_equal(const char*a,const char*b){
 int dns_wire_name(const uint8_t*packet,size_t length,size_t offset,char*out,
 	size_t capacity,size_t*next){
 	size_t at=offset,outlen=0,hops=0,resume=SIZE_MAX;
+	size_t targets[128];
 	if(!packet||!out||!capacity||offset>=length)return EINVAL;
 	for(;;){
 		uint8_t value;
@@ -58,7 +59,11 @@ int dns_wire_name(const uint8_t*packet,size_t length,size_t offset,char*out,
 			size_t pointer;
 			if(at>=length)return EBADMSG;
 			pointer=((size_t)(value&0x3f)<<8)|packet[at++];
-			if(pointer>=at-2||pointer>=length||++hops>128)return EBADMSG;
+			if(pointer>=at-2||pointer>=length||hops>=ARRAY_SIZE(targets))
+				return EBADMSG;
+			for(size_t i=0;i<hops;i++)
+				if(targets[i]==pointer)return EBADMSG;
+			targets[hops++]=pointer;
 			if(resume==SIZE_MAX)resume=at;
 			at=pointer;
 			continue;

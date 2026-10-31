@@ -31,6 +31,100 @@ static int test_pointer_loop(void){
 		&next)==EBADMSG,"reject a compression pointer loop");
 	test_check(&r,dns_wire_name(packet,1,1,name,sizeof(name),&next)==EINVAL,
 		"reject a name outside the packet");
+	packet[0]=3;packet[1]='a';packet[2]='b';packet[3]='c';
+	packet[4]=0xc0;packet[5]=10;packet[6]=0;
+	test_check(&r,dns_wire_name(packet,7,0,name,sizeof(name),&next)==EBADMSG,
+		"reject a pointer that jumps forward");
+	packet[4]=0xc0;packet[5]=0;
+	test_check(&r,dns_wire_name(packet,6,0,name,sizeof(name),&next)==EBADMSG,
+		"reject a pointer that aliases the name it belongs to");
+	packet[0]=0xc0;packet[1]=2;packet[2]=0xc0;packet[3]=0;
+	test_check(&r,dns_wire_name(packet,4,0,name,sizeof(name),&next)==EBADMSG,
+		"reject two pointers that lead nowhere");
+	return (int)r.failed;
+}
+
+static int test_record_bounds(void){
+	uint8_t packet[512];
+	dns_rr records[4];
+	size_t count=1;
+	struct test_result r={0};
+	/* one question for the root, then one A answer for it */
+	memset(packet,0,sizeof(packet));
+	packet[7]=1;                       /* ANCOUNT=1 */
+	packet[5]=1;                       /* QDCOUNT=1 */
+	packet[12]=0;                      /* question name: root */
+	packet[13]=0;packet[14]=1;         /* type A */
+	packet[15]=0;packet[16]=1;         /* class IN */
+	packet[17]=0;                      /* answer name: root */
+	packet[18]=0;packet[19]=1;         /* type A */
+	packet[20]=0;packet[21]=1;         /* class IN */
+	packet[22]=0;packet[23]=0;packet[24]=0;packet[25]=60;
+	packet[26]=0;packet[27]=4;         /* RDLENGTH */
+	packet[28]=192;packet[29]=0;packet[30]=2;packet[31]=7;
+	test_check(&r,dns_wire_records(packet,32,records,4,&count)==0&&
+		count==1&&records[0].type==DNS_TYPE_A&&records[0].length==4,
+		"parse an answer that ends at the last byte");
+	packet[5]=2;
+	test_check(&r,dns_wire_records(packet,32,records,4,&count)==EBADMSG,
+		"reject a question count the packet does not hold");
+	packet[5]=1;packet[26]=0xff;packet[27]=0xff;
+	test_check(&r,dns_wire_records(packet,32,records,4,&count)==EBADMSG,
+		"reject an RDLENGTH past the packet");
+	packet[26]=0;packet[27]=4;
+	packet[6]=0xff;packet[7]=0xff;
+	test_check(&r,dns_wire_records(packet,32,records,4,&count)==ENOSPC,
+		"bound the record count before reading any of them");
+	packet[6]=0;packet[7]=0;
+	{
+		/* an SOA whose rname is a pointer to its owner name */
+		static const uint8_t soa[]={1,'b',0,0xc0,0x0c,0,0,0,0,0,0,0,0,0,
+			0,0,0,0,0,0,0,0,0,0,0};
+		memset(packet,0,sizeof(packet));
+		packet[2]=0x80;
+		packet[7]=1;
+		packet[12]=1;packet[13]='a';packet[14]=0;
+		packet[15]=0;packet[16]=6;         /* type SOA */
+		packet[17]=0;packet[18]=1;         /* class IN */
+		packet[19]=0;packet[20]=0;packet[21]=0;packet[22]=60;
+		packet[23]=0;packet[24]=(uint8_t)sizeof(soa);
+		memcpy(packet+25,soa,sizeof(soa));
+		test_check(&r,dns_wire_records(packet,25+sizeof(soa),records,4,
+			&count)==0&&count==1&&records[0].type==DNS_TYPE_SOA,
+			"resolve an SOA name through a pointer to its owner");
+		packet[24]=(uint8_t)(sizeof(soa)-1);
+		test_check(&r,dns_wire_records(packet,24+sizeof(soa),records,4,
+			&count)==EBADMSG,"reject an SOA one byte short of its fields");
+	}
+	return (int)r.failed;
+}
+
+static int test_tcp_bounds(void){
+	static uint8_t frame[4+DNSD_PACKET_MAX];
+	size_t used=0;
+	struct test_result r={0};
+	memset(frame,0,sizeof(frame));
+	frame[0]=0xff;frame[1]=0xff;
+	test_check(&r,dns_wire_tcp_frame(frame,sizeof(frame),DNSD_PACKET_MAX,
+		&used)==EBADMSG,"reject a 65535-byte TCP DNS prefix");
+	frame[0]=(uint8_t)((DNSD_PACKET_MAX+1)>>8);
+	frame[1]=(uint8_t)(DNSD_PACKET_MAX+1);
+	test_check(&r,dns_wire_tcp_frame(frame,sizeof(frame),DNSD_PACKET_MAX,
+		&used)==EBADMSG,"reject a TCP DNS prefix past the packet bound");
+	frame[0]=(uint8_t)(DNSD_PACKET_MAX>>8);
+	frame[1]=(uint8_t)DNSD_PACKET_MAX;
+	test_check(&r,dns_wire_tcp_frame(frame,2,DNSD_PACKET_MAX,
+		&used)==EAGAIN,"wait for the rest of a bounded TCP frame");
+	frame[2]=0x12;
+	test_check(&r,dns_wire_tcp_frame(frame,3,DNSD_PACKET_MAX,&used)==EAGAIN,
+		"wait across a partial TCP read");
+	frame[DNSD_PACKET_MAX+1]=0x34;
+	test_check(&r,dns_wire_tcp_frame(frame,DNSD_PACKET_MAX+2,
+		DNSD_PACKET_MAX,&used)==0&&used==DNSD_PACKET_MAX+2,
+		"accept one complete frame at the exact bound");
+	frame[0]=0;frame[1]=0;
+	test_check(&r,dns_wire_tcp_frame(frame,2,DNSD_PACKET_MAX,&used)==EBADMSG,
+		"reject a zero-length TCP DNS frame");
 	return (int)r.failed;
 }
 
@@ -74,5 +168,6 @@ static int test_answer_parse(void){
 }
 
 int test_dns_wire(void){
-	return test_name_limits()+test_pointer_loop()+test_answer_parse();
+	return test_name_limits()+test_pointer_loop()+test_tcp_bounds()+
+		test_answer_parse()+test_record_bounds();
 }
