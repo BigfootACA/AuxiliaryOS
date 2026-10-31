@@ -140,7 +140,7 @@ need "$READELF"
 say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
-DRIVER_INITRAMFS="$BUILD_DIR/test-initramfs.cpio"
+DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 ROFS_DISK="$LOGDIR/rofs-regression.img"
 
 # ---------------------------------------------------------------- device tree
@@ -597,17 +597,15 @@ if [ "$BACKTRACE_ONLY" = 1 ];then
 	exit $?
 fi
 
-if [ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
-	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
-	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
-		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
-		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
-	elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
-		>"$LOGDIR/driver-initramfs.log" 2>&1;then
-		echo "FAIL: driver selftest fixtures"
-		tail -30 "$LOGDIR/driver-initramfs.log"
-		exit 1
-	fi
+DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
+if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
+	DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
+	[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
+elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
+	>"$LOGDIR/driver-initramfs.log" 2>&1;then
+	echo "FAIL: driver selftest fixtures"
+	tail -30 "$LOGDIR/driver-initramfs.log"
+	exit 1
 fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
