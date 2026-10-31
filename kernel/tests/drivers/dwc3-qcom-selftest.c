@@ -156,6 +156,9 @@ static int test_fixture(dwc3_qcom_test*test){
 	if(test_child(test,vendor_min,"usb@51000000",12)<0)return EIO;
 	legacy=test_node(test,"legacy-nores","qcom,dwc3",UINT32_MAX);
 	if(legacy<0||test_child(test,legacy,"usb@61000000",14)<0)return EIO;
+	int sdm660=test_node(test,"sdm660","qcom,sdm660-dwc3\0qcom,dwc3",
+		UINT32_MAX);
+	if(sdm660<0||test_child(test,sdm660,"usb@71000000",15)<0)return EIO;
 	intc=fdt_path_offset(test->tree,"/intc");
 	if(intc<0)return intc;
 	test->chip=(irq_chip){.name="dwc3-qcom-test"};
@@ -193,9 +196,6 @@ static int test_fixture(dwc3_qcom_test*test){
 	test_bind(&test->legacy_nores_child,test,fdt_path_offset(test->tree,
 		"/legacy-nores/usb@61000000"),NULL);
 	test->legacy_nores_child.parent=&test->legacy_nores;
-	int sdm660=test_node(test,"sdm660","qcom,sdm660-dwc3\0qcom,dwc3",
-		UINT32_MAX);
-	if(sdm660<0||test_child(test,sdm660,"usb@71000000",15)<0)return EIO;
 	test_bind(&test->sdm660,test,sdm660,&test->mem[9]);
 	return 0;
 }
