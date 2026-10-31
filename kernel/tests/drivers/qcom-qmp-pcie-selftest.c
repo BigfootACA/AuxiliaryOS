@@ -23,15 +23,45 @@ static unsigned qmp_test_reset_deasserts[2];
 static unsigned qmp_test_clock_enables;
 static unsigned qmp_test_clock_disables;
 static bool qmp_test_clock_fail;
+static bool qmp_test_supply_on;
+static bool qmp_test_ready;
+static bool qmp_test_order_error;
+static bool qmp_test_supply_fail;
+static bool qmp_test_reset_fail;
+static regulator_dev*qmp_test_supply;
+
+static int qmp_test_reg_enable(regulator_dev*rdev){
+	(void)rdev;
+	if(qmp_test_supply_fail)return EIO;
+	qmp_test_supply_on=true;
+	return 0;
+}
+
+static int qmp_test_reg_disable(regulator_dev*rdev){
+	(void)rdev;
+	qmp_test_supply_on=false;
+	return 0;
+}
+
+static const regulator_ops qmp_test_reg_ops={
+	.enable=qmp_test_reg_enable,.disable=qmp_test_reg_disable,
+};
+
+static const regulator_desc qmp_test_reg_desc={
+	.name="qcom-qmp-pcie-test-supply",.ops=&qmp_test_reg_ops,
+};
 
 static int qmp_test_reset_assert(reset_controller*controller,uint32_t id){
 	(void)id;
+	if(!qmp_test_supply_on||!qmp_test_clock_enables)qmp_test_order_error=true;
 	qmp_test_reset_asserts[(uintptr_t)controller->private]++;
 	return 0;
 }
 
 static int qmp_test_reset_deassert(reset_controller*controller,uint32_t id){
 	(void)id;
+	if(qmp_test_reset_fail)return EIO;
+	if(!qmp_test_supply_on)qmp_test_order_error=true;
 	qmp_test_reset_deasserts[(uintptr_t)controller->private]++;
 	return 0;
 }
@@ -53,7 +83,13 @@ static void qmp_test_clk_unprepare(clk_hw*hw){
 static int qmp_test_clk_enable(clk_hw*hw){
 	(void)hw;
 	if(qmp_test_clock_fail)return EIO;
+	if(!qmp_test_supply_on||!qmp_test_reset_deasserts[0])qmp_test_order_error=true;
 	qmp_test_clock_enables++;
+	if(qmp_test_ready){
+		qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+		mmio_write32(qmp->pcs.base+0x04,SERDES_START|PCS_START);
+		mmio_write32(qmp->pcs.base+0x0c,qmp->cfg->pwrdn_ctrl);
+	}
 	return 0;
 }
 
@@ -179,6 +215,12 @@ static int qmp_test_build(unsigned lanes,bool port_b){
 }
 
 static void qmp_test_free(void){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	phy lane={.private=qmp};
+	if(qmp->initialized)qmp_pcie_phy_ops.exit(&lane);
+	if(qmp->vregs[0])regulator_put(qmp->vregs[0]);
+	if(qmp_test_supply)regulator_unregister(qmp_test_supply);
+	qmp_test_supply=NULL;
 	free(qmp_test_state.mem);
 	memzero(&qmp_test_state,sizeof(qmp_test_state));
 }
@@ -324,6 +366,15 @@ static int qmp_handoff_build(bool ready,bool tables){
 	qmp_test_reset_deasserts[0]=qmp_test_reset_deasserts[1]=0;
 	qmp_test_clock_enables=qmp_test_clock_disables=0;
 	qmp_test_clock_fail=false;
+	qmp_test_supply_on=qmp_test_order_error=false;
+	qmp_test_supply_fail=qmp_test_reset_fail=false;
+	qmp_test_ready=ready;
+	regulator_config supply_config={.dev=qmp->dev};
+	qmp_test_supply=regulator_register(&qmp_test_reg_desc,&supply_config);
+	if(!qmp_test_supply)return errno?:ENOMEM;
+	qmp->vregs[0]=regulator_get(NULL,qmp_test_reg_desc.name);
+	if(!qmp->vregs[0])return errno?:ENOMEM;
+	qmp->num_vregs=1;
 	for(unsigned i=0;i<2;i++){
 		qmp_test_reset_controllers[i]=(reset_controller){
 			.ops=&qmp_test_reset_ops,.private=(void*)(uintptr_t)i,.registered=true,
@@ -338,11 +389,6 @@ static int qmp_handoff_build(bool ready,bool tables){
 	qmp->resets[0]=&qmp_test_reset_controls[0];
 	qmp->nocsr_reset=&qmp_test_reset_controls[1];
 	qmp->clks[0]=&qmp_test_clock;
-	if(ready){
-		mmio_write32(qmp->pcs.base+0x04,SERDES_START|PCS_START);
-		mmio_write32(qmp->pcs.base+0x0c,qmp->cfg->pwrdn_ctrl);
-		mmio_write32(qmp->pcs.base+0x08,0);
-	}
 	if(!tables)qmp_test_state.cfg.tbls.serdes_num=0;
 	return 0;
 }
@@ -350,41 +396,57 @@ static int qmp_handoff_build(bool ready,bool tables){
 static void qmp_handoff_states(unsigned*passed,unsigned*failed){
 	static phy lane;
 	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: handoff: %s",what);}}while(0)
-	if(qmp_handoff_build(true,true)){check(false,"builds the ready fixture");qmp_test_free();return;}
+	if(qmp_handoff_build(true,false)){check(false,"builds the ready fixture");qmp_test_free();return;}
 	lane=(phy){.private=&qmp_test_state.qmp};
 	check(qmp_pcie_phy_ops.init(&lane)==0&&qmp_test_state.qmp.initialized,
 		"accepts a ready PHY without an init sequence");
-	check(!qmp_test_reset_asserts[0]&&!qmp_test_reset_deasserts[0]&&
+	check(!qmp_test_reset_asserts[0]&&qmp_test_reset_deasserts[0]==1&&
 		!qmp_test_reset_asserts[1]&&!qmp_test_reset_deasserts[1]&&
-		qmp_test_clock_enables==1,"does not reset a ready PHY");
+		qmp_test_clock_enables==1&&!qmp_test_order_error,
+		"checks warm PCS state only after supplies, reset and clocks are ready");
 	qmp_test_free();
 	if(qmp_handoff_build(true,false)){check(false,"builds the not-ready fixture");qmp_test_free();return;}
 	mmio_write32(qmp_test_state.qmp.pcs.base+0x08,qmp_test_state.qmp.cfg->phy_status);
 	lane=(phy){.private=&qmp_test_state.qmp};
 	check(qmp_pcie_phy_ops.init(&lane)==0&&
 		qmp_test_reset_asserts[1]==1&&!qmp_test_reset_deasserts[1]&&
-		!qmp_test_reset_asserts[0]&&!qmp_test_reset_deasserts[0],
+		!qmp_test_reset_asserts[0]&&qmp_test_reset_deasserts[0]==1,
 		"only resets a started PHY that is not ready");
 	qmp_test_free();
 	if(qmp_handoff_build(false,false)){check(false,"builds the cold fixture");qmp_test_free();return;}
 	lane=(phy){.private=&qmp_test_state.qmp};
 	check(qmp_pcie_phy_ops.init(&lane)==ENODATA&&
-		!qmp_test_reset_asserts[0]&&!qmp_test_clock_enables,
-		"rejects a cold PHY without an init sequence");
+		!qmp_test_reset_asserts[0]&&qmp_test_clock_disables==1&&
+		!qmp_test_supply_on&&!qmp_test_clock_hw.enable_count,
+		"releases supplies and clocks for a cold PHY without tables");
 	qmp_test_free();
 	if(qmp_handoff_build(false,true)){check(false,"builds the cold-init fixture");qmp_test_free();return;}
 	lane=(phy){.private=&qmp_test_state.qmp};
 	check(qmp_pcie_phy_ops.init(&lane)==0&&
-		qmp_test_reset_asserts[0]==1&&qmp_test_reset_deasserts[0]==1&&
+		qmp_test_reset_asserts[0]==1&&qmp_test_reset_deasserts[0]==2&&
 		qmp_test_reset_asserts[1]==1&&!qmp_test_reset_deasserts[1]&&
-		qmp_test_clock_enables==1,"cold-initializes a PHY with tables");
+		qmp_test_clock_enables==1&&!qmp_test_order_error,
+		"cold-initializes a PHY after enabling its resources");
 	qmp_test_free();
 	if(qmp_handoff_build(true,true)){check(false,"builds the clock-failure fixture");qmp_test_free();return;}
 	qmp_test_clock_fail=true;
 	lane=(phy){.private=&qmp_test_state.qmp};
 	check(qmp_pcie_phy_ops.init(&lane)==EIO&&
 		!qmp_test_state.qmp.initialized&&!qmp_test_reset_asserts[0]&&
-		!qmp_test_reset_asserts[1],"preserves a ready PHY across clock failure");
+		!qmp_test_reset_asserts[1]&&!qmp_test_supply_on&&
+		!qmp_test_clock_hw.prepare_count,"unwinds a clock failure before PCS access");
+	qmp_test_free();
+	if(qmp_handoff_build(true,true)){check(false,"builds the supply-failure fixture");qmp_test_free();return;}
+	qmp_test_supply_fail=true;
+	lane=(phy){.private=&qmp_test_state.qmp};
+	check(qmp_pcie_phy_ops.init(&lane)==EIO&&!qmp_test_reset_deasserts[0]&&
+		!qmp_test_clock_enables,"stops before reset and PCS on supply failure");
+	qmp_test_free();
+	if(qmp_handoff_build(true,true)){check(false,"builds the reset-failure fixture");qmp_test_free();return;}
+	qmp_test_reset_fail=true;
+	lane=(phy){.private=&qmp_test_state.qmp};
+	check(qmp_pcie_phy_ops.init(&lane)==EIO&&!qmp_test_supply_on&&
+		!qmp_test_clock_enables,"unwinds a reset failure before PCS access");
 	qmp_test_free();
 	#undef check
 }
