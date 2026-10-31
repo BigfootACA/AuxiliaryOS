@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 
 #define TEST_PATH "/test/bootmgr"
 #define TEST_DEVICES "/test/bootmgr-devices"
@@ -152,6 +153,8 @@ static void test_entries(void){
 }
 
 static void test_boot(void){
+	ipcbus_result result={0};
+	uid_t saved;
 	call_reply reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7&&(uint64_t)reply.efi_status==UINT64_C(0x800000000000000e),
 		"Boot answers with what the image returned");
@@ -162,6 +165,15 @@ static void test_boot(void){
 	check(reply.done&&reply.status==-ENOENT,"an id nobody found is not found");
 	reply=call("Boot",NULL);
 	check(reply.done&&reply.status==-EINVAL,"Boot needs an id");
+	check(ipcbus_read_property(client,TEST_PATH,"Runtimes",&result)==0&&
+		ipcbus_view_type(result.value)==IPCBUS_TYPE_ARRAY,"bootmgrd publishes EFI runtimes for the menu");
+	ipcbus_result_release(client,&result);
+	saved=geteuid();
+	check(!seteuid(65534),"a boot menu can run as an unprivileged user");
+	reply=call("Boot","disk0");
+	check(reply.done&&reply.status==0&&reply.exit_code==7,
+		"an unprivileged menu starts an entry through bootmgrd");
+	check(!seteuid(saved),"and the test returns to its own user");
 }
 
 int main(void){
