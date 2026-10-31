@@ -107,8 +107,8 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	entry->attribute=*attribute;
 	entry->owner=attribute;
 	completion_init(&entry->idle,"sysfs-attribute");
-	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	if(publish_test_hook)publish_test_hook(publish_test_context);
+	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
 		const char *path = at->attribute.path;

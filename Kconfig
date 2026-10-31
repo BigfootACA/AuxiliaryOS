@@ -20,6 +20,13 @@ config AUXINSTALL_ENFORCING
 	  a bypass. Remote commands use the shell account. The installer
 	  socket provides the only ADB route to a privileged service.
 
+config DEBUG_ATOMIC_SLEEP
+	bool "Detect sleeping calls in atomic context"
+	default y
+	help
+	  Track spinlock and interrupt mask depth and warn when a blocking
+	  primitive is entered from an atomic section.
+
 config ARM
 	def_bool "$(ARCH)" = "arm"
 

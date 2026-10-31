@@ -8,6 +8,7 @@
 #include<kernel/mm/page-range.h>
 #include<kernel/mm/pinned-range.h>
 #include"../../mm/page_alloc/page-allocator-private.h"
+#include"../../uefi/domain/domain-private.h"
 
 #define PRESSURE_CLASSES 4U
 #define PRESSURE_LIMIT 2048U
@@ -74,9 +75,10 @@ static void exercise(metadata_case operation){
 	size_t count=0;
 	bool owned=false,released=false;
 	uintn_t retained=0;
+	if(domain)mutex_lock_uninterruptible(&domain->lock);
 	/* Keep local IRQ consumers from replenishing the caches or taking the
-	 * selected frame. All allocations in this section are non-reclaiming;
-	 * the private EFI domain's uncontended mutex never needs to sleep. */
+	 * selected frame. Acquire the private domain's mutex before masking IRQs;
+	 * the exact allocation and its metadata growth are non-reclaiming. */
 	uintn_t irqs=irq_save();
 	bool pressured=exhaust_small_caches(held,&count);
 	uintn_t target=pressured?next_buddy_frame():0;
@@ -107,10 +109,10 @@ static void exercise(metadata_case operation){
 			}
 			case METADATA_EFI:{
 				uintn_t address=target;
-				efi_status status=efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,1,&address);
+				efi_status status=efi_allocate_locked(domain,allocate_address,efi_loader_data,1,
+					EFI_ALLOCATION_PAGES,VM_READ|VM_WRITE,&address);
 				owned=status==EFI_SUCCESS&&address==target;
-				if(status==EFI_SUCCESS)owned=efi_domain_free_pages(domain,address,1)==EFI_SUCCESS&&owned;
-				if(owned)retained=target;
+				if(status==EFI_SUCCESS)retained=address;
 				break;
 			}
 			default:break;
@@ -119,7 +121,9 @@ static void exercise(metadata_case operation){
 		released=p&&(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL));
 	}
 	irq_restore(irqs);
+	if(domain)mutex_unlock(&domain->lock);
 	if(retained){
+		owned=efi_domain_free_pages(domain,retained,1)==EFI_SUCCESS&&owned;
 		(void)efi_domain_destroy(domain);
 		page*p=phys_to_page(retained);
 		released=p&&(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL));

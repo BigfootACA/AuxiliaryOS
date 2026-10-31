@@ -27,9 +27,11 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/soc/cpu.h>
 
 static bool panic_on_warn=false;
+static unsigned might_sleep_warnings;
 
 REGISTER_EARLY_CMDLINE(panic_on_warn){
 	.key="panic_on_warn=",
@@ -66,7 +68,20 @@ void vwarning(int skip,bool stack,const char*fmt,va_list va){
 	errno=e;
 }
 
+#if defined(CONFIG_DEBUG_ATOMIC_SLEEP)
+void might_sleep(void){
+	cpu*c=cpu_get_current();
+	if(!sched_is_enabled())return;
+	if(!c||c->atomic_depth||c->irq_frame){
+		__atomic_add_fetch(&might_sleep_warnings,1,__ATOMIC_RELAXED);
+		warning("might_sleep called from atomic context");
+	}
+}
+#else
 void might_sleep(void){}
+#endif
+
+unsigned might_sleep_warning_count(void){return __atomic_load_n(&might_sleep_warnings,__ATOMIC_RELAXED);}
 
 void warning(const char*fmt,...){
 	int e=errno;

@@ -17,3 +17,4 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/panic-smp-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/review-b1-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/clocksource-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm-arch-timer-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o

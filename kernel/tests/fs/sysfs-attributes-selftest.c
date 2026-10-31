@@ -118,13 +118,14 @@ typedef struct publish_barrier{
 	completion retire_release;
 	bool publish_hook;
 	bool retire_hook;
+	int publish_result;
 }publish_barrier;
 
 static void publish_barrier_enter(void*context){
 	publish_barrier*barrier=context;
 	if(!__atomic_exchange_n(&barrier->publish_hook,true,__ATOMIC_ACQ_REL)) {
 		complete(&barrier->publish_entered);
-		(void)wait_for_completion(&barrier->publish_release);
+		barrier->publish_result=wait_for_completion(&barrier->publish_release);
 	}
 }
 
@@ -294,7 +295,7 @@ static void publish_retire_overlap_checks(void){
 	if(publish_started)
 		complete(&barrier.publish_release);
 	if(publish_started)
-		check(!task_join(publish_task,&publish_code)&&!publish_code&&!publish.result,
+		check(!task_join(publish_task,&publish_code)&&!publish_code&&!publish.result&&!barrier.publish_result,
 		      "publish completes after retirement freed the stale entry");
 	identity_error=sysfs_unregister_attribute(&original);
 	check(identity_error==ENOENT,

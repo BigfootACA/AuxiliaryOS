@@ -20,6 +20,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/handoff.h>
+#include<kernel/core/kernel.h>
 #include<kernel/time/timer.h>
 
 void mutex_init(mutex*m,const char*name){
@@ -44,6 +45,7 @@ int mutex_trylock(mutex*m){
 int mutex_lock(mutex*m){
 	int r;
 	if(unlikely(!m))return EINVAL;
+	might_sleep();
 	spinlock_lock(&m->lock);
 	while(m->held){
 		r=wait_queue_wait_guarded(&m->wait,&m->lock);
@@ -92,6 +94,7 @@ int mutex_lock_timeout(mutex*m,uint64_t timeout_ms){
 int mutex_lock_uninterruptible(mutex*m){
 	int r;
 	if(unlikely(!m))return EINVAL;
+	might_sleep();
 	spinlock_lock(&m->lock);
 	while(m->held){
 		// ENOTSUP before the scheduler runs: nobody else can hold it then for long
@@ -110,6 +113,7 @@ int mutex_lock_uninterruptible_timeout(mutex*m,uint64_t timeout_ms){
 	int r;
 	if(unlikely(!m))return EINVAL;
 	if(!timeout_ms)return mutex_lock_uninterruptible(m);
+	might_sleep();
 	if(!timer_is_initialized()||!sched_is_enabled())return mutex_trylock(m);
 	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	if(deadline<timeout_ms)deadline=UINT64_MAX;
@@ -141,6 +145,7 @@ int mutex_lock_uninterruptible_timeout(mutex*m,uint64_t timeout_ms){
 
 int mutex_lock_handoff(mutex*m){
 	if(unlikely(!m))return EINVAL;
+	might_sleep();
 	sched_handoff_checkpoint();
 	spinlock_lock(&m->lock);
 	while(m->held){
@@ -221,6 +226,7 @@ static int completion_wait(completion*c,completion_wait_mode mode){
 	int r;
 	uintn_t flags;
 	if(unlikely(!c))return EINVAL;
+	might_sleep();
 	flags=spinlock_lock_irqsave(&c->lock);
 	while(!c->all&&c->done==0){
 		if(mode==COMPLETION_WAIT_HANDOFF)r=sched_handoff_wait(&c->wait,&c->lock,&flags,0);
@@ -284,6 +290,7 @@ int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
 	uintn_t flags;
 	int r;
 	if(unlikely(!c||ms==0))return EINVAL;
+	might_sleep();
 	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
 	sched_handoff_checkpoint();
 	start=timer_read_milliseconds();
@@ -313,6 +320,7 @@ int wait_for_completion_timeout(completion*c,uint64_t ms){
 	uintn_t flags;
 	int r;
 	if(unlikely(!c||ms==0))return EINVAL;
+	might_sleep();
 	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
 	start=timer_read_milliseconds();
 	flags=spinlock_lock_irqsave(&c->lock);
