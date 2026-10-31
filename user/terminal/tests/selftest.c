@@ -61,7 +61,7 @@ static terminal_app app;
 static terminal_ui ui;
 static unsigned failures;
 
-static int test_feed(terminal_app*target,const void*data,size_t length){
+static __attribute__((noinline)) int test_feed(terminal_app*target,const void*data,size_t length){
 	gui_terminal view=target->screen;
 	int r=terminal_app_feed_output(target,data,length);
 	if(r<0)return r;
@@ -70,7 +70,7 @@ static int test_feed(terminal_app*target,const void*data,size_t length){
 
 #define terminal_app_feed_output test_feed
 
-static int test_resize(terminal_app*target,size_t columns,size_t rows){
+static __attribute__((noinline)) int test_resize(terminal_app*target,size_t columns,size_t rows){
 	int r=terminal_app_resize_screen(target,columns,rows);
 	if(r<0)return r;
 	gui_terminal view={0};
