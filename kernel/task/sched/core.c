@@ -7,11 +7,9 @@
  * Task scheduler
  *
  * A priority aware round robin scheduler over a single global run queue.
- * Switching is currently cooperative: a task gives the cpu up by calling
- * schedule(), task_yield(), task_block() or task_msleep(), or by exiting.
- * sched_tick() already maintains time slices and sets need_resched, so
- * wiring it into a timer interrupt is all that is needed to become
- * preemptive.
+ * A task gives the cpu up by calling schedule(), task_yield(), task_block()
+ * or task_msleep(), or by exiting. sched_tick() maintains time slices, and a
+ * wake can also request preemption of a busy cpu so I/O waiters run promptly.
  *
  * Locking: sched_lock protects the run queue, the global task list, every
  * task state field and every wait queue. It is never held across
@@ -224,23 +222,23 @@ void sched_timed_remove_locked(task*t){
 	sched_timed_publish_locked();
 }
 
-void sched_enqueue_locked(task*t){
-	if(unlikely(!t))return;
+static bool sched_link_ready_locked(task*t,bool wake){
+	if(unlikely(!t))return false;
 	// the idle task is never queued, it is only used as a fallback
-	if(unlikely(t->is_idle))return;
-	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
+	if(unlikely(t->is_idle))return false;
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return false;
 	if(unlikely(t->handoff_frozen)){
 		/* SIGCONT/SIGKILL may release a job-control stop, but only rollback
 		 * may publish its saved context on a runnable queue. */
 		if(t->state==TASK_STOPPED)t->state=TASK_READY;
-		return;
+		return false;
 	}
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
 	/* A reclaimer owns the address space; remember the wake for its release. */
 	if(unlikely(t->mm_reclaiming)){
 		t->reclaim_wake_pending=true;
-		return;
+		return false;
 	}
 	/*
 	 * A task may be woken just before the cpu that put it to sleep switches
@@ -249,7 +247,7 @@ void sched_enqueue_locked(task*t){
 	 */
 	if(t->queue_kind==TASK_QUEUE_READY){
 		t->state=TASK_READY;
-		return;
+		return false;
 	}
 	if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
 	PANIC_IF(
@@ -264,7 +262,7 @@ void sched_enqueue_locked(task*t){
 	 * queue until sched_post_switch() has retired the live cpu context.
 	 */
 	t->state=TASK_READY;
-	if(unlikely(t->oncpu))return;
+	if(unlikely(t->oncpu))return false;
 	if(!t->bound_cpu){
 		cpu*current=cpu_get_current();
 		int nid=current?
@@ -277,12 +275,36 @@ void sched_enqueue_locked(task*t){
 	 * where it was put.
 	 */
 	t->queued_priority=sched_priority_of(t);
-	list_queue_push(&sched_ready[t->queued_priority],&t->node);
+	if(wake)list_queue_push_head(&sched_ready[t->queued_priority],&t->node);
+	else list_queue_push(&sched_ready[t->queued_priority],&t->node);
 	t->queue_kind=TASK_QUEUE_READY;
 	sched_ready_map|=BIT(t->queued_priority);
 	if(t->bound_cpu)__atomic_add_fetch(&sched_cpus[t->bound_cpu->index].bound_ready,1,__ATOMIC_RELEASE);
 	else __atomic_add_fetch(&sched_unbound_ready,1,__ATOMIC_RELEASE);
 	__atomic_add_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
+	return true;
+}
+
+void sched_enqueue_locked(task*t){
+	(void)sched_link_ready_locked(t,false);
+}
+
+void sched_enqueue_wake_locked(task*t){
+	if(!sched_link_ready_locked(t,true))return;
+	/*
+	 * A wake normally means an I/O or IPC waiter can make progress, while
+	 * the running task is often CPU bound. Let it run next even when every
+	 * CPU is busy, instead of waiting for a full round-robin slice.
+	 */
+	task*current=task_current();
+	if(!current||current==t||current->is_idle)return;
+	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE))return;
+	cpu*c=cpu_get_current();
+	if(!c)return;
+	if(!sched_handoff_eligible_locked(t,c))return;
+	if(!sched_task_eligible_locked(t,c))return;
+	if(sched_priority_of(t)>sched_priority_of(current))return;
+	current->need_resched=true;
 }
 
 void sched_unlink_ready_locked(task*t){

@@ -239,7 +239,7 @@ static void signal_wake_up(task*t,bool stopped){
 	if(t->state==TASK_SLEEP||(stopped&&t->state==TASK_STOPPED)){
 		wait_queue_remove_task_locked(t);
 		// clears wake_at and puts it back on the run queue
-		sched_enqueue_locked(t);
+		sched_enqueue_wake_locked(t);
 		woken=true;
 	}
 	sched_lock_release();

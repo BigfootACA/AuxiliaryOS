@@ -105,8 +105,8 @@ static int wake_locked(wait_queue*wq,wait_wake_mode mode){
 		}
 		if(mode==WAIT_WAKE_EVENT&&entry->exclusive&&exclusive_woken)continue;
 		wait_queue_remove_task_locked(t);
-		// sched_enqueue_locked re-links task.node into the run queue
-		sched_enqueue_locked(t);
+		// re-links task.node into the run queue and preempts a CPU hog
+		sched_enqueue_wake_locked(t);
 		woken++;
 		if(entry->exclusive)exclusive_woken=true;
 		if(mode==WAIT_WAKE_ONE)break;

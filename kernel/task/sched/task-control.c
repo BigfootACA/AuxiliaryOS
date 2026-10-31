@@ -416,7 +416,7 @@ int task_continue(task*t){
 	if(t->state==TASK_STOPPED){
 		t->stop_reported=false;
 		t->continued_unreported=true;
-		sched_enqueue_locked(t);
+		sched_enqueue_wake_locked(t);
 		woken=true;
 	}
 	sched_lock_release();
@@ -448,7 +448,7 @@ int task_wake(task*t){
 		case TASK_SLEEP:
 		case TASK_UNINTERRUPT:
 			wait_queue_remove_task_locked(t);
-			sched_enqueue_locked(t);
+			sched_enqueue_wake_locked(t);
 			woken=true;
 			break;
 		default:

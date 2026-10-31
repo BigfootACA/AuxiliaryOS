@@ -54,6 +54,12 @@ extern void sched_post_switch(void*cookie);
 // Put a runnable task on the run queue, sched_lock must be held.
 extern void sched_enqueue_locked(task*t);
 
+/*
+ * Put a woken task at the head of its priority queue and preempt a busy cpu
+ * when the task can run there, sched_lock must be held.
+ */
+extern void sched_enqueue_wake_locked(task*t);
+
 // Take a task off the run queue, sched_lock must be held.
 extern void sched_dequeue_locked(task*t);
 
