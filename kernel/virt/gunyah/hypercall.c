@@ -62,13 +62,15 @@ int gh_hyp_decode(gh_hyp*hyp,uint64_t api,const uint64_t features[3],bool legacy
 int gh_hyp_identify(gh_hyp*hyp,bool legacy){
 	if(!hyp)return EINVAL;
 	arm_smccc_res uid={0};
+	arm_call_method method=arm_smccc_1_1_get_conduit();
 	if(legacy){
+		// only a platform that answers SMC has a downstream call to make
+		if(method!=arm_call_method_smc)return ENODEV;
 		arm_smccc_smc(0x86003f01U,0,0,0,0,0,0,0,&uid);
 		bool first=uid.a0==0x19bd54bdU&&uid.a1==0x0b37571bU&&uid.a2==0x946f609bU&&uid.a3==0x54539de6U;
 		bool second=uid.a0==0xbd54bd19U&&uid.a1==0x1b57370bU&&uid.a2==0x9b606f94U&&uid.a3==0xe69d5354U;
 		if(!first&&!second)return ENODEV;
 	}else{
-		arm_call_method method=arm_smccc_1_1_get_conduit();
 		if(method==arm_call_method_smc)arm_smccc_smc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
 		if(method!=arm_call_method_smc||!gunyah_uid(&uid))arm_smccc_hvc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
 		if(!gunyah_uid(&uid))return ENODEV;
