@@ -2,7 +2,7 @@
 micropython-src := $(wildcard $(TOPDIR)/libs/micropython/upstream/py/*.c)
 target-libs-micropython := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(micropython-src))
 target-flags-libs-micropython += -DUSER -DNDEBUG -fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 \
-	-Wno-error $(stack-warning-only) \
+	-Wno-error -Wno-unused-parameter $(stack-unlimited) \
 	-I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/upstream/ports/embed \
 	-I$(O)/libs/micropython/embed -I$(TOPDIR)/kernel/lib/math/include \
 	-include $(TOPDIR)/kernel/lib/math/include/math-extra.h
