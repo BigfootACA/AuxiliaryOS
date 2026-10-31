@@ -28,6 +28,7 @@ typedef struct bootmgrd{
 	const char*path;
 	int bus;
 	int entries;
+	int runtimes;
 	int devices_watch;
 	bootmenu_list list;
 	/* Moves each time the published entries change. */

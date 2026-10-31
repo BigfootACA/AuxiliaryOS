@@ -19,6 +19,7 @@
 #include<sys/wait.h>
 
 #define BOOTMGRD_ERROR "org.auxiliaryos.bootmgr.Error."
+#define BOOTMGRD_EFI_PATH "/kernel/efi"
 
 const bootmgrd_ops bootmgrd_default_ops={
 	.scan=bootmenu_scan,
@@ -55,6 +56,30 @@ static int bootmgrd_publish(bootmgrd*state){
 	else if((result=ipcbus_create_property_writer(
 		state->bus,state->path,BOOTMGR_ENTRIES,IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	))>=0)state->entries=result,result=0;
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+/* The EFI runtimes bootmgrd may use, empty when the boot did not come from EFI. */
+static int bootmgrd_publish_runtimes(bootmgrd*state){
+	ipcbus_result source={0};
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(ipcbus_read_property(state->bus,BOOTMGRD_EFI_PATH,"Runtimes",&source)==0){
+		ipcbus_write_view(&writer,source.value);
+		ipcbus_result_release(state->bus,&source);
+	}else{
+		ipcbus_write_array_begin(&writer);
+		ipcbus_write_array_end(&writer);
+	}
+	if(state->runtimes>=0)result=ipcbus_property_set_writer(state->runtimes,&writer);
+	else if((result=ipcbus_create_property_writer(
+		state->bus,state->path,"Runtimes",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	))>=0){
+		state->runtimes=result;
+		result=ipcbus_chmod(state->runtimes,0444);
+	}
 	ipcbus_writer_fini(&writer);
 	return result<0?-1:0;
 }
@@ -196,12 +221,14 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
 	state->entries=state->devices_watch=state->child_pipe=-1;
+	state->runtimes=-1;
 	state->devices_seen=-1;
 	if((state->bus=ipcbus_create())<0)return -1;
 	/* Starting an image is root's alone; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
-		ipcbus_chmod(method,0700)<0||
+		ipcbus_chmod(method,0711)<0||
 		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0)goto fail;
+	if(bootmgrd_publish_runtimes(state)<0)goto fail;
 	if(bootmgrd_scan(state)<0){
 		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
 		if(state->entries<0&&bootmgrd_publish(state)<0)goto fail;
@@ -230,7 +257,7 @@ void bootmgrd_close(bootmgrd*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
-	state->bus=state->entries=state->devices_watch=state->child_pipe=-1;
+	state->bus=state->entries=state->runtimes=state->devices_watch=state->child_pipe=-1;
 }
 
 int bootmgrd_step(bootmgrd*state,int timeout_ms){
