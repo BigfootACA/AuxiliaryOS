@@ -6,9 +6,19 @@
 #include<libfdt.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/log.h>
+#include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
+static unsigned warnings;
+
+static bool capture_warning(log_level level,const char*text,size_t length,void*data){
+	(void)text;
+	(void)length;
+	(void)data;
+	if(level==LOG_WARNING)warnings++;
+	return true;
+}
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -82,6 +92,26 @@ static int boot_serial_ramoops_selftest(void){
 	      !boot_serial_ramoops_path("/soc/no-such-device")&&
 	      !boot_serial_ramoops_path(NULL)&&!boot_serial_ramoops_path(""),
 	      "do not divert unrelated or empty boot serial paths");
+	{
+		static const driver ramoops_driver={.id="ramoops"};
+		static const driver uart_driver={.id="uart"};
+		device ramoops={.driver=&ramoops_driver};
+		device uart={.driver=&uart_driver};
+		log_backend*backend;
+		strlcpy(ramoops.id,"ramoops@b0000000",sizeof(ramoops.id));
+		strlcpy(uart.id,"uart@a84000",sizeof(uart.id));
+		warnings=0;
+		backend=log_register_flush_cb_no_replay(
+			"boot-serial-outcome-test",LOG_WARNING,capture_warning,NULL);
+		if(!check(backend!=NULL,"capture boot serial probe warnings"))goto done;
+		boot_serial_report_probe_failure(&ramoops,ENODEV);
+		boot_serial_report_probe_failure(&uart,EPROBE_DEFER);
+		check(!warnings,"keep expected ramoops absence and deferral quiet");
+		boot_serial_report_probe_failure(&uart,ENODEV);
+		boot_serial_report_probe_failure(&ramoops,EIO);
+		check(warnings==2,"keep unexpected boot serial failures visible");
+		(void)log_unregister_flush_cb(backend);
+	}
 	log_info("Boot serial ramoops self test: %u passed, %u failed",passed,failed);
 done:
 	free(empty);

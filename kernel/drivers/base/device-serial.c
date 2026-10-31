@@ -339,6 +339,17 @@ static bool do_scan_serial(list_ext**lst){
 	return scan_serial_driver(lst,&fdt_address,root,-1,NULL);
 }
 
+void boot_serial_report_probe_failure(device*dev,int error){
+	const driver*driver=dev?dev->driver:NULL;
+	bool absent=error==ENODEV&&driver&&!strcmp(driver->id,"ramoops");
+	if(error==EPROBE_DEFER||absent)
+		log_debug("probe of %s (%s) %s",dev?dev->id:"unknown",
+			driver?driver->id:"unknown",absent?"found no hardware":"deferred");
+	else
+		log_warn("probe of %s (%s) failed: %s",dev?dev->id:"unknown",
+			driver?driver->id:"unknown",strerror(error));
+}
+
 void boot_serial_init(void){
 	int r;
 	list_ext*lst=NULL,*l,*n;
@@ -358,11 +369,7 @@ void boot_serial_init(void){
 		}
 		// one that fails, a serial port or a firmware display, leaves the others to come up
 		if(unlikely((r=driver_call_probe(d))!=0)){
-			if(r==EPROBE_DEFER||r==ENODEV)
-				log_debug("probe of %s (%s) %s",d->id,d->driver->id,
-					r==ENODEV?"found no hardware":"deferred");
-			else
-				log_warn("probe of %s (%s) failed: %s",d->id,d->driver->id,strerror(r));
+			boot_serial_report_probe_failure(d,r);
 			continue;
 		}
 		if(d->driver->type==DRIVER_SERIAL){

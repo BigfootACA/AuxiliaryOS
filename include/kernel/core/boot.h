@@ -5,11 +5,13 @@
 #ifdef __cplusplus
 extern "C"{
 #endif
+struct device;
 extern void kernel_check_fdt(void);
 extern void kernel_fdt_import_cmdline(fdt tree);
 extern void kernel_main(void);
 extern bool kernel_boot_completed(void);
 extern void boot_serial_init(void);
+extern void boot_serial_report_probe_failure(struct device*dev,int error);
 extern void arch_boot_serial_handoff(void);
 /* An absent boot serial path that names ramoops falls back to its DT record. */
 extern bool boot_serial_ramoops_path(const char*path);
