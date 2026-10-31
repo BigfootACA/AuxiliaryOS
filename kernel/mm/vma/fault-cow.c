@@ -6,6 +6,11 @@
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
 #define FILE_FAULT_READ_ATTEMPTS 4
+static bool fault_remap_test;
+
+void mm_user_fault_test_force_retries(bool enable){
+	fault_remap_test=enable;
+}
 
 typedef struct file_fault_read{
 	file*backing;
@@ -426,6 +431,10 @@ bool mm_user_fault(fault_info*fi){
 	while(attempts++<FILE_FAULT_READ_ATTEMPTS){
 		spinlock_lock(&mm->lock);
 		if(!(a=find_area_locked(mm,fi->addr)))goto out;
+		if(unlikely(fault_remap_test)){
+			spinlock_unlock(&mm->lock);
+			continue;
+		}
 		// a write to a region that is not writable is a real access violation
 		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
 		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
@@ -467,7 +476,13 @@ bool mm_user_fault(fault_info*fi){
 		}
 		goto out;
 	}
-	r=EFAULT;
+	/*
+	 * A concurrent remap can invalidate every prepared read. Retry the
+	 * original fault rather than turning a transient race into SIGSEGV.
+	 */
+	r=EAGAIN;
+	handled=true;
+	goto read_done;
 out:
 	spinlock_unlock(&mm->lock);
 read_done:
