@@ -1,0 +1,231 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-window.h>
+#include<gui/window-client.h>
+#include<linux/input-event-codes.h>
+#include<stdio.h>
+#include<string.h>
+#include<lvgl.h>
+#include"window-fake.h"
+
+#define TEST_WIDTH 320
+#define TEST_HEIGHT 240
+
+static window_fake mock;
+static unsigned failures;
+static unsigned checks;
+static unsigned clicks[4];
+
+static void check(bool condition,const char*message){
+	checks++;
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static void clicked(lv_event_t*event){
+	unsigned index=(unsigned)(uintptr_t)lv_event_get_user_data(event);
+	if(index<sizeof(clicks)/sizeof(clicks[0]))clicks[index]++;
+}
+
+static lv_obj_t*button(
+	lv_obj_t*parent,int32_t x,int32_t y,const char*text,unsigned index
+){
+	lv_obj_t*object=lv_button_create(parent);
+	lv_obj_t*label;
+	lv_obj_set_pos(object,x,y);
+	lv_obj_set_size(object,100,40);
+	lv_obj_add_event_cb(object,clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)index);
+	label=lv_label_create(object);
+	lv_label_set_text(label,text);
+	lv_obj_center(label);
+	return object;
+}
+
+static void input_key(aux_lv_window*window,uint16_t code,int32_t value){
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=value},
+	},1);
+	check(aux_lv_window_dispatch_input(window)==0,
+		"the focus test dispatches a keyboard event");
+}
+
+static void press_key(aux_lv_window*window,uint16_t code){
+	input_key(window,code,1);
+	input_key(window,code,0);
+}
+
+static void input_axis(aux_lv_window*window,uint16_t code,int32_t value){
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_AXIS,
+		.input={.input_type=EV_REL,.input_code=code,.input_value=value},
+	},1);
+	check(aux_lv_window_dispatch_input(window)==0,
+		"the focus test dispatches a pointer axis event");
+}
+
+static void test_spatial_focus(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*first=button(screen,20,20,"One",0);
+	lv_obj_t*second=button(screen,180,20,"Two",1);
+	lv_obj_t*third=button(screen,20,90,"Three",2);
+	lv_obj_t*fourth=button(screen,180,90,"Four",3);
+	lv_obj_t*slider=lv_slider_create(screen);
+
+	lv_obj_set_pos(slider,20,180);
+	lv_obj_set_size(slider,280,20);
+	lv_slider_set_range(slider,0,10);
+	lv_slider_set_value(slider,5,LV_ANIM_OFF);
+	lv_obj_update_layout(screen);
+
+	lv_group_focus_obj(first);
+	press_key(window,KEY_RIGHT);
+	check(lv_group_get_focused(group)==second,
+		"right moves focus to the control on the right");
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==fourth,
+		"down moves focus to the control below");
+	press_key(window,KEY_LEFT);
+	check(lv_group_get_focused(group)==third,
+		"left moves focus to the control on the left");
+	press_key(window,KEY_UP);
+	check(lv_group_get_focused(group)==first,
+		"up moves focus to the control above");
+
+	lv_group_focus_obj(fourth);
+	press_key(window,KEY_TAB);
+	check(lv_group_get_focused(group)==slider,
+		"Tab moves focus to the next adjustable control");
+	lv_group_focus_obj(slider);
+	press_key(window,KEY_TAB);
+	check(lv_group_get_focused(group)==first,
+		"Tab wraps to the first control");
+	input_key(window,KEY_LEFTSHIFT,1);
+	press_key(window,KEY_TAB);
+	input_key(window,KEY_LEFTSHIFT,0);
+	check(lv_group_get_focused(group)==slider,
+		"Shift+Tab wraps to the last control");
+
+	lv_obj_add_state(second,LV_STATE_DISABLED);
+	lv_group_focus_obj(first);
+	press_key(window,KEY_RIGHT);
+	check(lv_group_get_focused(group)==fourth,
+		"directional focus skips a disabled control");
+	lv_obj_remove_state(second,LV_STATE_DISABLED);
+
+	lv_group_focus_obj(fourth);
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==slider,
+		"direction navigation reaches an adjustable control");
+	if(lv_group_get_focused(group)==slider){
+		press_key(window,KEY_RIGHT);
+		check(lv_slider_get_value(slider)==6,
+			"right adjusts a focused slider instead of leaving it");
+		check(lv_group_get_focused(group)==slider,
+			"adjusting a slider keeps keyboard focus");
+	}
+}
+
+static void test_activation(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*first=lv_obj_get_child(screen,0);
+	lv_obj_t*fourth=lv_obj_get_child(screen,3);
+	lv_obj_t*textarea;
+	unsigned before;
+
+	before=clicks[0];
+	lv_group_focus_obj(first);
+	press_key(window,KEY_ENTER);
+	check(clicks[0]==before+1,
+		"Enter activates the focused action");
+	before=clicks[0];
+	press_key(window,KEY_SPACE);
+	check(clicks[0]==before+1,
+		"Space activates the focused action");
+	before=clicks[3];
+	lv_group_focus_obj(fourth);
+	press_key(window,BTN_SOUTH);
+	check(clicks[3]==before+1,
+		"a gamepad face button activates the focused action");
+	before=clicks[0];
+	lv_group_focus_obj(first);
+	press_key(window,BTN_DPAD_RIGHT);
+	check(lv_group_get_focused(group)==lv_obj_get_child(screen,1),
+		"a gamepad D-pad moves focus");
+
+	textarea=lv_textarea_create(screen);
+	lv_textarea_set_one_line(textarea,true);
+	lv_textarea_set_text(textarea,"text");
+	lv_group_focus_obj(textarea);
+	press_key(window,KEY_SPACE);
+	check(strcmp(lv_textarea_get_text(textarea),"text ")==0,
+		"Space types into a focused text field");
+	check(lv_group_get_focused(group)==textarea,
+		"typing a space keeps focus in the text field");
+}
+
+static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*list=lv_obj_create(screen);
+	lv_obj_t*rows[8];
+	int32_t bottom;
+	lv_obj_set_pos(list,20,20);
+	lv_obj_set_size(list,280,120);
+	lv_obj_set_scroll_dir(list,LV_DIR_VER);
+	for(unsigned index=0;index<8;index++){
+		rows[index]=button(list,20,(int32_t)index*40,"Row",0);
+		(void)rows[index];
+	}
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(rows[0]);
+	for(unsigned index=1;index<8;index++)press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==rows[7],
+		"directional focus reaches a row below the visible list area");
+	check(lv_obj_get_scroll_y(list)>0,
+		"moving focus scrolls a list to keep the target visible");
+	bottom=lv_obj_get_scroll_y(list);
+	input_axis(window,REL_WHEEL,1);
+	check(lv_obj_get_scroll_y(list)<bottom,
+		"rotary input scrolls the list around the focused row");
+	check(lv_group_get_focused(group)==rows[7],
+		"rotary scrolling does not change the focused row");
+}
+
+int main(void){
+	aux_lv_window*window;
+	lv_group_t*group;
+	struct aux_lv_window_create options={
+		.output=0,
+		.x=10,
+		.y=10,
+		.width=TEST_WIDTH,
+		.height=TEST_HEIGHT,
+		.title="ff-focus-buttons",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+
+	window_fake_init(&mock,TEST_WIDTH,TEST_HEIGHT);
+	check(aux_lv_init()==0,"LVGL initializes for focus navigation");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"the focus test window is created");
+	if(!window){
+		window_fake_fini(&mock);
+		printf("ff-focus-buttons: %u passed, %u failed\n",checks-failures,failures);
+		return 1;
+	}
+	group=lv_group_get_default();
+	check(group!=NULL,"the window owns a focus group");
+	if(group){
+		test_spatial_focus(window,group);
+		test_activation(window,group);
+	}
+	if(group)test_focus_visibility(window,group);
+	aux_lv_window_destroy(window);
+	window_fake_fini(&mock);
+	printf("ff-focus-buttons: %u passed, %u failed\n",checks-failures,failures);
+	return failures?1:0;
+}

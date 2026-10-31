@@ -164,6 +164,23 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-user-gui-focus-selftest += $(O)/user/gui/tests/focus-selftest.c.o
+target-user-gui-focus-selftest += $(O)/user/gui/tests/window-fake.c.o
+target-user-gui-focus-selftest += $(O)/user/libgui.so
+target-user-gui-focus-selftest += $(O)/user/liblvgl.so
+
+target-flags-user-gui-tests-focus-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/ff-focus-buttons.elf: $(target-user-gui-focus-selftest)
+target-user += $(O)/user/ff-focus-buttons.stripped.elf
+
+ff-focus-buttons: $(O)/user/ff-focus-buttons.elf
+.PHONY: ff-focus-buttons
+
 target-user-gui-image-animation-selftest += $(O)/user/gui/tests/image-animation-selftest.c.o
 target-user-gui-image-animation-selftest += $(O)/user/libgui.so
 target-user-gui-image-animation-selftest += $(O)/user/liblvgl.so
