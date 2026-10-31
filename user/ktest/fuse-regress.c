@@ -648,7 +648,7 @@ static void mappings(void){
 	peer_stats after=snapshot(&p);
 	check(after.reads>=before.reads+4&&after.written==before.written,
 		"mapping faults send READ and private writes send no WRITE");
-	check(fd>=0&&mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED&&errno==ENOTSUP,
+	check(fd>=0&&mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED&&errno==ENODEV,
 		"shared writable FUSE mappings require writeback support");
 	if(ro>=0)close(ro);
 	if(fd>=0)close(fd);

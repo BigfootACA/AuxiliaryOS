@@ -282,6 +282,225 @@ void test_file_mapping_invalidation(void){
 	}
 }
 
+static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off_t*pos){
+	(void)fo;
+	task_msleep(20);
+	memset(buffer,0xa5,length);
+	*reads=length;
+	*pos+=length;
+	return 0;
+}
+
+static const file_operations fault_fixture_ops={.read=fault_fixture_read};
+
+typedef struct mapping_policy_result{
+	int code;
+	const char*failure;
+}mapping_policy_result;
+
+typedef struct mapping_policy_fixture{
+	mm_struct*mm;
+	file*unsupported;
+	file*shared;
+	mapping_policy_result result;
+}mapping_policy_fixture;
+
+static int mapping_policy_worker(void*arg){
+	mapping_policy_fixture*fixture=arg;
+	mapping_policy_result*result=&fixture->result;
+	mm_struct*mm=fixture->mm;
+	task*current=task_current();
+	int fd,r=-1;
+	result->code=0;
+	result->failure=NULL;
+	if(!current)return ENOMEM;
+	if(!(current->files=fdtable_new())){
+		result->failure="allocate the real task fd table";
+		return ENOMEM;
+	}
+	current->mm=mm_ref(mm);
+	if((fd=fd_install(file_ref(fixture->unsupported),0,0))<0){
+		result->code=-fd;
+		result->failure="install the unsupported fixture descriptor";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_mmap,0,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_FIXED,fd,0);
+	if(r!=-ENODEV){
+		result->failure="shared writable mmap is refused without fs_map";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_mmap,0x3a100000,PAGE_SIZE,PROT_READ,
+		MAP_SHARED|MAP_FIXED,fd,0);
+	if(r!=0x3a100000){
+		result->failure="read-only shared mappings remain available";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_mprotect,0x3a100000,PAGE_SIZE,
+		PROT_READ|PROT_WRITE,0,0,0);
+	if(r!=-EACCES){
+		result->failure="mprotect cannot grant write without fs_map";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_munmap,0x3a100000,PAGE_SIZE,0,0,0,0);
+	if(r!=0){
+		result->failure="unmap the read-only shared fixture";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_mmap,0x3a200000,PAGE_SIZE,PROT_READ,
+		MAP_PRIVATE|MAP_FIXED,fd,0);
+	if(r!=0x3a200000){
+		result->failure="private file mapping remains available";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_munmap,0x3a200000,PAGE_SIZE,0,0,0,0);
+	if(r!=0){
+		result->failure="unmap the private file fixture";
+		goto out;
+	}
+	r=fd_close(fd);
+	fd=-1;
+	if(r!=0){
+		result->failure="close the unsupported fixture";
+		goto out;
+	}
+	if((fd=fd_install(file_ref(fixture->shared),0,0))<0){
+		result->code=-fd;
+		result->failure="install the supported fixture descriptor";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_mmap,0x3a000000,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_FIXED,fd,0);
+	if(r!=0x3a000000){
+		result->failure="a mapped filesystem supports shared writable mmap";
+		goto out;
+	}
+	r=syscall_dispatch(SYS_munmap,0x3a000000,PAGE_SIZE,0,0,0,0);
+	if(r!=0){
+		result->failure="unmap the supported shared fixture";
+		goto out;
+	}
+	r=fd_close(fd);
+	fd=-1;
+	if(r!=0)result->failure="close the supported fixture";
+out:
+	if(fd>=0)(void)fd_close(fd);
+	if(result->failure&&!result->code)result->code=r;
+	return 0;
+}
+
+static int fault_fixture_worker(void*arg){
+	mapping_policy_fixture*fixture=arg;
+	mapping_policy_result*result=&fixture->result;
+	mm_struct*mm=fixture->mm;
+	task*current=task_current();
+	if(!current)return EINVAL;
+	current->mm=mm_ref(mm);
+	fault_info fi={.addr=0x3a300000,.kind=FAULT_TRANSLATION,.user=true};
+	int r=mm_user_fault(&fi)?0:EIO;
+	current->mm=NULL;
+	mm_unref(mm);
+	result->code=r;
+	if(r)result->failure="slow file fault completes without sleeping under mm->lock";
+	return r;
+}
+
+void test_shared_write_map_policy(void){
+	mm_struct*mm=NULL;
+	filesystem*fs=NULL;
+	file*root=NULL,*shared=NULL,*unsupported=file_new(),*fault=file_new();
+	mapping_policy_fixture policy={0};
+	task*worker=NULL;
+	int map_error,join_error,worker_code;
+	if(!unsupported||!fault){
+		check(false,"allocate mapping policy fixtures");
+		goto out;
+	}
+	fs=filesystem_new();
+	root=file_new();
+	if(!fs||!root){
+		check(false,"allocate the mapped fixture");
+		goto out;
+	}
+	fault->ops=&fault_fixture_ops;
+	fault->flags=FILE_READ;
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->flags=FILE_READ;
+	fs->anonymous=true;
+	fs->drv=fs_driver_lookup("tmpfs");
+	if(!fs->drv||fs->drv->fs_mount(fs,root)!=0){
+		check(false,"mount the mapping policy fixture");
+		goto out;
+	}
+	unsupported->ops=&fault_fixture_ops;
+	unsupported->flags=FILE_RW;
+	if(file_create(root,&shared,"supported-map",FILE_RW,0600)!=0||
+		file_truncate(shared,PAGE_SIZE)!=0){
+		check(false,"create the mapping policy fixtures");
+		goto out;
+	}
+	mm=mm_new();
+	if(!mm){
+		check(false,"allocate the fault address space");
+		goto out;
+	}
+	policy=(mapping_policy_fixture){.mm=mm,.unsupported=unsupported,
+		.shared=shared};
+	map_error=mm_map_area(mm,0x3a300000,PAGE_SIZE,VM_READ,VM_PRIVATE,fault,0);
+	check(!map_error,"map the slow file fixture");
+	worker=task_create_kernel_ex("map-policy",mapping_policy_worker,&policy,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		check(false,"run mapping policy checks as a real task");
+		goto out;
+	}
+	worker=NULL;
+	join_error=task_join(worker,&worker_code);
+	policy.result.code=worker_code;
+	if(join_error==0&&worker_code==0&&!policy.result.failure)
+		check(true,"mapping policy checks use real mmap and mprotect");
+	else{
+		log_error("map-policy fixture: join %d code %d %s",
+			join_error,worker_code,policy.result.failure?:"no detail");
+		check(false,policy.result.failure?:
+			"mapping policy checks use real mmap and mprotect");
+	}
+	worker=task_create_kernel_ex("fault-map",fault_fixture_worker,&policy,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		check(false,"run a file fault as a real task");
+		goto out;
+	}
+	worker=NULL;
+	policy.result.failure=NULL;
+	join_error=task_join(worker,&worker_code);
+	policy.result.code=worker_code;
+	if(join_error==0&&worker_code==0&&!policy.result.failure)
+		check(true,"slow file fault completes without sleeping under mm->lock");
+	else{
+		log_error("fault-map fixture: join %d code %d %s",
+			join_error,worker_code,policy.result.failure?:"no detail");
+		check(false,policy.result.failure?:
+			"slow file fault completes without sleeping under mm->lock");
+	}
+out:
+	if(worker){
+		if(task_start(worker)==0)(void)task_join(worker,NULL);
+		else task_free(worker);
+	}
+	if(mm)mm_unref(mm);
+	if(shared)file_unref(shared);
+	if(unsupported)file_unref(unsupported);
+	if(root){
+		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
+			(void)root->fs->drv->fs_umount(root->fs);
+		file_unref(root);
+	}
+	if(fs)filesystem_unref(fs);
+	if(fault)file_unref(fault);
+}
+
 void test_memory_compaction(void){
 	mm_struct*mm=NULL;
 	page*old,*new,*block;

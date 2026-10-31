@@ -27,6 +27,8 @@
 #include <kernel/core/spinlock.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
+#include <kernel/task/fd.h>
+#include <kernel/task/syscall.h>
 #include <kernel/task/task.h>
 #include <kernel/mm/oom.h>
 #include <kernel/mm/swap.h>
@@ -44,6 +46,7 @@ extern void test_alloc(void);
 extern void test_buddy_merge(void);
 extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);
+extern void test_shared_write_map_policy(void);
 extern void test_file_reclaim(void);
 extern void test_free_null(void);
 extern void test_hashmap(void);
