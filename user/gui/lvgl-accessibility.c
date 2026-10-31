@@ -193,7 +193,8 @@ bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,c
 	if(name)*name=NULL;
 	if(lv_obj_has_class(object,&lv_msgbox_class))*role=GUI_ACCESSIBILITY_ROLE_DIALOG;
 	else if(lv_obj_has_class(object,&lv_menu_class))*role=GUI_ACCESSIBILITY_ROLE_MENU;
-	else if(lv_obj_has_class(object,&lv_list_button_class))*role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM;
+	else if(lv_obj_has_class(object,&lv_list_button_class))
+		*role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM;
 	else if(lv_obj_has_class(object,&lv_list_class))*role=GUI_ACCESSIBILITY_ROLE_LIST;
 	/* A message box's buttons are plain objects that look and act as buttons. */
 	else if(lv_obj_has_class(object,&lv_button_class)||lv_obj_has_class(object,&lv_imagebutton_class)||
@@ -208,9 +209,11 @@ bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,c
 	else if(lv_obj_has_class(object,&lv_textarea_class))*role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD;
 	else if(lv_obj_has_class(object,&lv_table_class))*role=GUI_ACCESSIBILITY_ROLE_LIST;
 	else if(lv_obj_has_class(object,&lv_label_class))*role=GUI_ACCESSIBILITY_ROLE_LABEL;
-	else if(lv_obj_get_class(object)==&lv_obj_class&&lv_obj_get_child_count(object)>0)
-		*role=lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE)?
-			GUI_ACCESSIBILITY_ROLE_LIST:GUI_ACCESSIBILITY_ROLE_GROUP;
+	else if(lv_obj_get_class(object)==&lv_obj_class&&lv_obj_get_child_count(object)>0){
+		if(lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))
+			*role=GUI_ACCESSIBILITY_ROLE_LIST;
+		else *role=GUI_ACCESSIBILITY_ROLE_GROUP;
+	}
 	else return false;
 	if(name&&*role==GUI_ACCESSIBILITY_ROLE_LABEL&&(*name=lv_label_get_text(object))){
 		/* An icon before the text is drawn, not read. */

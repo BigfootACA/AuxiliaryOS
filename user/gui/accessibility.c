@@ -313,7 +313,8 @@ static uint64_t accessibility_ancestor_scope(
 		if(!id)break;
 		node=gui_accessibility_find(tree,id);
 		if(!node)break;
-		if(modal?accessibility_scope_role(node->role):node->role==GUI_ACCESSIBILITY_ROLE_LIST)
+		if(modal?accessibility_scope_role(node->role):
+			node->role==GUI_ACCESSIBILITY_ROLE_LIST)
 			return node->id;
 	}
 	return GUI_ACCESSIBILITY_ID_NONE;
@@ -416,7 +417,8 @@ static uint64_t accessibility_spatial_target(
 		int64_t score;
 		if(node->id==focused->id||!accessibility_focusable(tree,node))continue;
 		if(modal_scope&&!accessibility_descends_from(tree,node->id,modal_scope))continue;
-		if(list_scope&&vertical&&!accessibility_descends_from(tree,node->id,list_scope))continue;
+		if(list_scope&&vertical&&
+			!accessibility_descends_from(tree,node->id,list_scope))continue;
 		if(!accessibility_direction_score(
 			&focused->frame,&node->frame,direction,tree->rtl,wrap,&score
 		))continue;
@@ -497,7 +499,8 @@ int gui_accessibility_move_focus(
 		index=(size_t)position;
 		if(!accessibility_focusable(tree,&tree->nodes[index])||
 			tree->nodes[index].id==tree->focused_id||
-			(scope&&!accessibility_descends_from(tree,tree->nodes[index].id,scope)))continue;
+			(scope&&!accessibility_descends_from(
+				tree,tree->nodes[index].id,scope)))continue;
 		accessibility_focus_raw(tree,tree->nodes[index].id);
 		tree->generation=accessibility_next_generation(tree->generation);
 		if(focused_id)*focused_id=tree->focused_id;
