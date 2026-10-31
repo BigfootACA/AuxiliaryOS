@@ -226,6 +226,30 @@ int net_bus_link_create(net_device*dev,struct net_bus_link**out){
 	return 0;
 }
 
+int netdev_ipcbus_path(const net_device*dev,char*path,size_t size){
+	struct net_bus_link*link;
+	int r;
+	if(!dev||!path||!size)return EINVAL;
+	mutex_lock_uninterruptible(&net_bus_lock);
+	for(link=net_bus_links;link;link=link->next)if(link->dev==dev&&
+	   !link->removed){
+		r=strlcpy(path,link->path,size)>=size?ENAMETOOLONG:0;
+		mutex_unlock(&net_bus_lock);
+		return r;
+	}
+	mutex_unlock(&net_bus_lock);
+	if((r=net_bus_link_create((net_device*)dev,NULL))&&r!=EEXIST)return r;
+	mutex_lock_uninterruptible(&net_bus_lock);
+	for(link=net_bus_links;link;link=link->next)if(link->dev==dev&&
+	   !link->removed){
+		r=strlcpy(path,link->path,size)>=size?ENAMETOOLONG:0;
+		mutex_unlock(&net_bus_lock);
+		return r;
+	}
+	mutex_unlock(&net_bus_lock);
+	return ENOENT;
+}
+
 void net_bus_link_objects_remove(struct net_bus_link*link){
 	bool found=false;
 	if(!link)return;

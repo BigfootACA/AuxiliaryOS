@@ -74,6 +74,7 @@ int wiphy_register(struct wiphy*p){
 	p->index=next_index++;
 	snprintf(p->name,sizeof(p->name),"phy%u",p->index);
 	p->wdev->wiphy=p;
+	if(!p->dev)p->dev=p->wdev->netdev->parent;
 	cfg80211_rsn_init(p->wdev);
 	p->closing=false;
 	if((r=cfg80211_bus_register(p)))goto out;

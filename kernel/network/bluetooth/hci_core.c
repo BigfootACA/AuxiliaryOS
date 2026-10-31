@@ -7,6 +7,7 @@
 #include<stdio.h>
 
 static DEFINE_IDA(hci_ids);
+static unsigned next_instance;
 
 static int set_block(rfkill*radio,bool blocked){
 	struct hci_dev*hdev=radio->private;
@@ -79,6 +80,9 @@ int hci_register_dev(struct hci_dev*hdev){
 	r=ida_alloc(&hci_ids,GFP_KERNEL);
 	if(r<0)return -r;
 	hdev->id=r;
+	hdev->instance=__atomic_add_fetch(&next_instance,1,__ATOMIC_RELAXED);
+	if(!hdev->instance)
+		hdev->instance=__atomic_add_fetch(&next_instance,1,__ATOMIC_RELAXED);
 	snprintf(hdev->name,sizeof(hdev->name),"hci%d",hdev->id);
 	strlcpy(hdev->dev.id,hdev->name,sizeof(hdev->dev.id));
 	snprintf(hdev->path,sizeof(hdev->path),"/kernel/bluetooth/%s",hdev->name);

@@ -271,6 +271,7 @@ void rfkill_ipcbus_register(rfkill*rfk){
 		&object->changed);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rfk_root,object->path,index)))goto fail;
+	strlcpy(rfk->ipcbus_path,object->path,sizeof(rfk->ipcbus_path));
 	__atomic_store_n(&rfk->ipcbus,object,__ATOMIC_RELEASE);
 	return;
 fail:
@@ -290,6 +291,7 @@ void rfkill_ipcbus_unregister(rfkill*rfk){
 	device*dev;
 	if(!rfk)return;
 	dev=rfk->dev;
+	rfk->ipcbus_path[0]=0;
 	object=__atomic_exchange_n(&rfk->ipcbus,NULL,__ATOMIC_ACQ_REL);
 	if(!object)return;
 	spinlock_lock(&object->ref_lock);
@@ -305,4 +307,10 @@ void rfkill_ipcbus_unregister(rfkill*rfk){
 	rfk_members_destroy(object);
 	free(object);
 	rfk_index_release(dev);
+}
+
+int rfkill_ipcbus_path(rfkill*rfk,char*path,size_t size){
+	if(!rfk||!path||!size)return EINVAL;
+	if(!rfk->ipcbus_path[0])return ENOENT;
+	return strlcpy(path,rfk->ipcbus_path,size)>=size?ENAMETOOLONG:0;
 }

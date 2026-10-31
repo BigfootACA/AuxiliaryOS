@@ -2,8 +2,14 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/time/timer.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/core/driver.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/radio/rfkill.h>
 #include"core.h"
 #include<stdio.h>
+
+#define WIRELESS_DEVICE_PATH_MAX 192U
+#define WIRELESS_LINK_PATH_MAX 128U
 
 static int cfg80211_reply(ipcbus_kcall*call,ipcbus_writer*w){
 	const void*data;
@@ -348,6 +354,49 @@ static int cfg80211_property(const char*path,const char*name,ipcbus_writer*w,ipc
 	return r;
 }
 
+static int cfg80211_link_property(const char*path,const char*name,
+	ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**prop){
+	return ipcbus_kproperty_create_lazy(path,name,IPCBUS_PROP_READONLY,0444,
+		NULL,read,priv,prop);
+}
+
+static int wireless_device_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct wiphy*p=priv;
+	char path[WIRELESS_DEVICE_PATH_MAX];
+	(void)read;
+	if(!p->dev||!p->dev->id[0]||kobject_bus_path(path,sizeof(path),
+	   "/kernel/device",p->dev->id))return ipcbus_write_null(w);
+	return ipcbus_write_string(w,path);
+}
+
+static int wireless_instance_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct wiphy*p=priv;
+	(void)read;
+	return ipcbus_write_int(w,(int64_t)p->index+1);
+}
+
+static int wireless_interface_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct wiphy*p=priv;
+	char path[WIRELESS_LINK_PATH_MAX];
+	(void)read;
+	if(!p->wdev||!p->wdev->netdev||netdev_ipcbus_path(p->wdev->netdev,
+	   path,sizeof(path)))return ipcbus_write_null(w);
+	return ipcbus_write_string(w,path);
+}
+
+static int wireless_rfkill_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct wiphy*p=priv;
+	char path[RFKILL_IPCBUS_PATH_MAX];
+	(void)read;
+	if(!p->radio||rfkill_ipcbus_path(p->radio,path,sizeof(path)))
+		return ipcbus_write_null(w);
+	return ipcbus_write_string(w,path);
+}
+
 int cfg80211_bus_register(struct wiphy*p){
 	static const struct{const char*name;ipcbus_kmethod_fn fn;uint32_t flags;}methods[]={
 		{"Claim",bus_claim,0},{"Release",bus_release,0},{"Scan",bus_scan,0},
@@ -390,8 +439,24 @@ int cfg80211_bus_register(struct wiphy*p){
 	}
 	ipcbus_write_array_end(&w);
 	if((r=cfg80211_property(path,"Regulatory",&w,&p->regulatory)))goto out;
+	if((r=cfg80211_link_property(path,"Device",wireless_device_read,p,
+	   &p->device_prop)))goto out;
+	if((r=cfg80211_link_property(path,"Instance",wireless_instance_read,p,
+	   &p->instance_prop)))goto out;
+	if((r=cfg80211_link_property(path,"NetworkInterface",
+	   wireless_interface_read,p,&p->interface_prop)))goto out;
+	if((r=cfg80211_link_property(path,"Rfkill",wireless_rfkill_read,p,
+	   &p->rfkill_prop)))goto out;
 	cfg80211_state_value(d,&w);
 	if((r=cfg80211_property(d->path,"State",&w,&d->state_prop)))goto out;
+	if((r=cfg80211_link_property(d->path,"Device",wireless_device_read,p,
+	   &d->device_prop)))goto out;
+	if((r=cfg80211_link_property(d->path,"Instance",wireless_instance_read,p,
+	   &d->instance_prop)))goto out;
+	if((r=cfg80211_link_property(d->path,"NetworkInterface",
+	   wireless_interface_read,p,&d->interface_prop)))goto out;
+	if((r=cfg80211_link_property(d->path,"Rfkill",wireless_rfkill_read,p,
+	   &d->rfkill_prop)))goto out;
 	if((r=ipcbus_kchannel_create(d->path,"Events",&d->events)))goto out;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){
 		if((r=ipcbus_kmethod_create_ex(d->path,methods[i].name,methods[i].flags,
@@ -418,10 +483,26 @@ void cfg80211_bus_unregister(struct wiphy*p){
 	ipcbus_kwatch_cancel(watch);
 	if(d->events)ipcbus_kchannel_destroy(d->events);
 	if(d->state_prop)ipcbus_kproperty_destroy(d->state_prop);
+	if(d->device_prop)ipcbus_kproperty_destroy(d->device_prop);
+	if(d->instance_prop)ipcbus_kproperty_destroy(d->instance_prop);
+	if(d->interface_prop)ipcbus_kproperty_destroy(d->interface_prop);
+	if(d->rfkill_prop)ipcbus_kproperty_destroy(d->rfkill_prop);
 	if(p->info)ipcbus_kproperty_destroy(p->info);
 	if(p->regulatory)ipcbus_kproperty_destroy(p->regulatory);
+	if(p->device_prop)ipcbus_kproperty_destroy(p->device_prop);
+	if(p->instance_prop)ipcbus_kproperty_destroy(p->instance_prop);
+	if(p->interface_prop)ipcbus_kproperty_destroy(p->interface_prop);
+	if(p->rfkill_prop)ipcbus_kproperty_destroy(p->rfkill_prop);
 	d->events=NULL;
 	d->state_prop=NULL;
+	d->device_prop=NULL;
+	d->instance_prop=NULL;
+	d->interface_prop=NULL;
+	d->rfkill_prop=NULL;
 	p->info=NULL;
 	p->regulatory=NULL;
+	p->device_prop=NULL;
+	p->instance_prop=NULL;
+	p->interface_prop=NULL;
+	p->rfkill_prop=NULL;
 }

@@ -2,7 +2,10 @@
 #define TAG "wireless-test"
 #include"wireless-peer.h"
 #include"../../network/wireless/core.h"
+#include<stdio.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/radio/rfkill.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<stdio.h>
@@ -51,6 +54,42 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	return vif->assoc&&fail_assoc?EIO:0;
 }
 #define CHECK(_expr) do{checks++;if(!(_expr)){log_error("wireless check line %u: %s",__LINE__,#_expr);failures++;goto out;}}while(0)
+
+static struct device link_device;
+
+static int link_block(rfkill*radio,bool blocked){
+	(void)radio;(void)blocked;
+	return 0;
+}
+
+static const rfkill_ops link_ops={.set_block=link_block};
+
+static bool link_string(const char*path,const char*name,char*out,size_t size){
+	uint64_t buffer[64];
+	size_t len;
+	const char*value;
+	if(ipcbus_kproperty_get(path,name,buffer,sizeof(buffer),&len,NULL))
+		return false;
+	value=ipcbus_view_string(ipcbus_view_root(buffer,len,NULL),NULL);
+	if(!value)return false;
+	strlcpy(out,value,size);
+	return true;
+}
+
+static bool link_int(const char*path,const char*name,int64_t*out){
+	uint64_t buffer[64];
+	size_t len;
+	if(ipcbus_kproperty_get(path,name,buffer,sizeof(buffer),&len,NULL))
+		return false;
+	return ipcbus_view_int(ipcbus_view_root(buffer,len,NULL),out);
+}
+
+static bool link_null(const char*path,const char*name){
+	uint64_t buffer[64];
+	size_t len;
+	return !ipcbus_kproperty_get(path,name,buffer,sizeof(buffer),&len,NULL)&&
+		ipcbus_view_type(ipcbus_view_root(buffer,len,NULL))==IPCBUS_TYPE_NULL;
+}
 
 static int wireless_call(ipcbus_kconn*bus,const char*path,const char*method,ipcbus_writer*w){
 	const void*data=NULL;
@@ -394,16 +433,27 @@ static int wireless_selftest(void){
 	struct wireless_peer*peer=NULL;
 	struct ieee80211_hw*hw=NULL;
 	struct ieee80211_ops ops;
+	rfkill radio={.name="wireless-selftest",.dev=&link_device,
+		.type=RFKILL_TYPE_WLAN,.ops=&link_ops};
 	ipcbus_kconn*bus=NULL,*other=NULL;
 	ipcbus_ksub*sub=NULL;
 	ipcbus_writer w;
 	struct wireless_rx_test rx={0};
 	net_packet_handler handler={.protocol=0x88b5,.receive=wireless_receive,.private=&rx};
+	char wlan_path[64],phy_path[64],interface_link[128],interface_again[128];
+	char device_link[192],radio_link[RFKILL_IPCBUS_PATH_MAX];
+	char radio_path[RFKILL_IPCBUS_PATH_MAX];
+	uint64_t property[64];
+	size_t property_len;
+	int64_t instance;
+	bool radio_registered=false;
 	uint8_t packet[18]={0};
 	int result=EIO;
 	checks=failures=0;
 	ipcbus_writer_init(&w,NULL,0);
 	completion_init(&rx.done,"wireless-rx");
+	strlcpy(link_device.id,"wireless-selftest",sizeof(link_device.id));
+	link_device.bus_instance=11;
 	CHECK((peer=wireless_peer_create()));
 	CHECK((hw=mac80211_hwsim_create(addr)));
 	struct ieee80211_local*local=hw_to_local(hw);
@@ -414,7 +464,33 @@ static int wireless_selftest(void){
 	local->ops=&ops;
 	mutex_unlock(&hw->wiphy->lock);
 	prepared=detached=0,fail_prepare=fail_assoc=false;
+	hw->wiphy->dev=&link_device;
+	hw->wiphy->radio=&radio;
+	CHECK(!rfkill_register(&radio));
+	radio_registered=true;
 	struct wireless_dev*d=hw->wiphy->wdev;
+	strlcpy(wlan_path,d->path,sizeof(wlan_path));
+	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",
+		hw->wiphy->name);
+	CHECK(link_string(wlan_path,"Device",device_link,sizeof(device_link))&&
+		!strcmp(device_link,"/kernel/device/wireless-selftest")&&
+		link_string(phy_path,"Device",device_link,sizeof(device_link))&&
+		!strcmp(device_link,"/kernel/device/wireless-selftest"));
+	CHECK(link_int(wlan_path,"Instance",&instance)&&
+		instance==(int64_t)hw->wiphy->index+1&&
+		link_int(phy_path,"Instance",&instance)&&
+		instance==(int64_t)hw->wiphy->index+1);
+	CHECK(link_string(wlan_path,"NetworkInterface",interface_link,
+		sizeof(interface_link))&&
+		!strncmp(interface_link,"/kernel/network/Links/l",23));
+	CHECK(link_string(phy_path,"NetworkInterface",interface_again,
+		sizeof(interface_again))&&!strcmp(interface_link,interface_again));
+	CHECK(link_string(wlan_path,"Rfkill",radio_link,sizeof(radio_link))&&
+		!rfkill_ipcbus_path(&radio,radio_path,sizeof(radio_path))&&
+		!strcmp(radio_link,radio_path));
+	CHECK(!netdev_set_name(d->netdev,"wlan-renamed"));
+	CHECK(link_string(wlan_path,"NetworkInterface",interface_again,
+		sizeof(interface_again))&&!strcmp(interface_link,interface_again));
 	CHECK(!ipcbus_kconn_create(65536,&bus));
 	CHECK(!ipcbus_kconn_create(65536,&other));
 	CHECK(!ipcbus_kconn_subscribe(bus,d->path,"Events",1,&sub));
@@ -511,6 +587,12 @@ static int wireless_selftest(void){
 	CHECK(idle);
 	CHECK(!wireless_call(other,d->path,"Scan",NULL));
 	mac80211_hwsim_destroy(hw);hw=NULL;
+	CHECK(ipcbus_kproperty_get(wlan_path,"Device",property,
+		sizeof(property),&property_len,NULL)==ENOENT&&
+		ipcbus_kproperty_get(wlan_path,"NetworkInterface",property,
+		sizeof(property),&property_len,NULL)==ENOENT&&
+		ipcbus_kproperty_get(wlan_path,"Rfkill",property,
+		sizeof(property),&property_len,NULL)==ENOENT);
 	wireless_peer_destroy(peer);peer=NULL;
 	CHECK((peer=wireless_peer_create()));
 	peer->privacy=true;
@@ -524,6 +606,11 @@ static int wireless_selftest(void){
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	local->ops=&ops;
 	mutex_unlock(&hw->wiphy->lock);
+	hw->wiphy->dev=&link_device;
+	hw->wiphy->radio=&radio;
+	strlcpy(wlan_path,d->path,sizeof(wlan_path));
+	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",
+		hw->wiphy->name);
 	CHECK(!wireless_call(other,d->path,"Claim",NULL));
 	CHECK(!ipcbus_kconn_subscribe(other,d->path,"Events",2,&sub));
 	CHECK(!wireless_call(other,d->path,"Scan",NULL));
@@ -635,6 +722,11 @@ static int wireless_selftest(void){
 	CHECK((hw=mac80211_hwsim_create(addr)));
 	d=hw->wiphy->wdev;
 	local=hw_to_local(hw);
+	hw->wiphy->dev=&link_device;
+	hw->wiphy->radio=&radio;
+	strlcpy(wlan_path,d->path,sizeof(wlan_path));
+	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",
+		hw->wiphy->name);
 	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed;
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	local->ops=&ops;
@@ -665,12 +757,16 @@ static int wireless_selftest(void){
 	CHECK(peer->msg4_retries&&!peer->msg4_retry_protected);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(other,"Disconnected",3));
+	CHECK(!rfkill_unregister(&radio));
+	radio_registered=false;
+	CHECK(link_null(wlan_path,"Rfkill")&&link_null(phy_path,"Rfkill"));
 	result=0;
 out:
 	if(handler.registered)net_packet_handler_unregister(&handler);
 	if(sub)ipcbus_ksub_destroy(sub);
 	if(bus)ipcbus_kconn_destroy(bus);
 	if(other)ipcbus_kconn_destroy(other);
+	if(radio_registered)rfkill_unregister(&radio);
 	if(hw)mac80211_hwsim_destroy(hw);
 	wireless_peer_destroy(peer);
 	ipcbus_writer_fini(&w);

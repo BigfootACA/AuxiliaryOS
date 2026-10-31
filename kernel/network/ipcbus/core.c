@@ -29,7 +29,7 @@ uint64_t net_bus_generation=1;
 bool net_bus_ready;
 mutex net_bus_config_lock=mutex_initiator("net-bus-config");
 
-mutex net_bus_lock;
+mutex net_bus_lock=mutex_initiator("network-ipcbus");
 static struct net_bus_owner*net_bus_owners;
 static uint64_t net_bus_next_owner=1;
 static ipcbus_kchannel*net_bus_events;
@@ -904,7 +904,7 @@ int net_bus_links_init(void){
 		if(!dev)continue;
 		r=net_bus_link_create(dev,NULL);
 		netdev_put(dev);
-		if(r)goto out;
+		if(r&&r!=EEXIST)goto out;
 	}
 out:
 	free(devices);
@@ -919,7 +919,6 @@ static int net_bus_init(void){
 }while(0)
 	mutex_lock_uninterruptible(&net_bus_prepare_lock);
 	if(net_bus_prepared){mutex_unlock(&net_bus_prepare_lock);return 0;}
-	mutex_init(&net_bus_lock,"network-ipcbus");
 	NET_BUS_CREATE("Version",ipcbus_kproperty_create_lazy(NET_BUS_PATH,"Version",
 		IPCBUS_PROP_READONLY,0444,NULL,net_bus_version_read,NULL,
 		&net_bus_version_prop));

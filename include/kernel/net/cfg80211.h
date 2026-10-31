@@ -19,6 +19,8 @@
 struct wiphy;
 struct wireless_dev;
 struct cfg80211_rsn;
+struct device;
+struct rfkill;
 struct ieee80211_channel{
 	uint32_t center_freq;
 	uint32_t flags;
@@ -102,6 +104,8 @@ struct wireless_dev{
 	ipcbus_kwatch*watch;
 	ipcbus_kchannel*events;
 	ipcbus_kproperty*state_prop;
+	ipcbus_kproperty*device_prop,*instance_prop;
+	ipcbus_kproperty*interface_prop,*rfkill_prop;
 	ipcbus_kmethod*methods[16];
 	size_t n_methods;
 	char path[64];
@@ -135,6 +139,10 @@ struct wiphy{
 	struct cfg80211_scan_request scan_req;
 	uint64_t scan_cookie,scan_generation;
 	ipcbus_kproperty*info,*regulatory;
+	ipcbus_kproperty*device_prop,*instance_prop;
+	ipcbus_kproperty*interface_prop,*rfkill_prop;
+	struct device*dev;
+	struct rfkill*radio;
 };
 
 extern struct wiphy*wiphy_new(const struct cfg80211_ops*ops,size_t priv_size);

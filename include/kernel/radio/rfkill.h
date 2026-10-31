@@ -17,6 +17,8 @@ typedef struct rfkill_info rfkill_info;
 typedef struct rfkill_ops rfkill_ops;
 typedef enum rfkill_type rfkill_type;
 
+#define RFKILL_IPCBUS_PATH_MAX 160U
+
 enum rfkill_type{
 	RFKILL_TYPE_ALL=0,
 	RFKILL_TYPE_WLAN,
@@ -46,6 +48,7 @@ struct rfkill{
 	unsigned users;
 	/* Published ipcbus object, owned by the rfkill core. */
 	void*ipcbus;
+	char ipcbus_path[RFKILL_IPCBUS_PATH_MAX];
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	rfkill*next;
@@ -82,5 +85,6 @@ extern int rfkill_sysfs_remove(rfkill*rfk);
 extern void rfkill_ipcbus_register(rfkill*rfk);
 extern void rfkill_ipcbus_unregister(rfkill*rfk);
 extern void rfkill_ipcbus_changed(rfkill*rfk);
+extern int rfkill_ipcbus_path(rfkill*rfk,char*path,size_t size);
 
 #endif

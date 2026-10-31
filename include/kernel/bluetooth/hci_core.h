@@ -21,6 +21,7 @@ struct hci_dev{
 	struct kref ref;
 	char name[16],path[64];
 	int id;
+	unsigned instance;
 	spinlock lock;
 	/* tx_lock also serializes connection lifecycle with transport admission. */
 	mutex req_lock,cmd_lock,tx_lock,conn_lock;

@@ -3,10 +3,13 @@
 #include<kernel/bluetooth/hci_core.h>
 #include<kernel/bluetooth/smp.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/radio/rfkill.h>
 #include<kernel/time/timer.h>
 
 struct hci_bus{
 	ipcbus_kproperty*powered,*address,*discovering,*monitor_header,*blocked,*connectable;
+	ipcbus_kproperty*device_prop,*instance_prop,*rfkill_prop;
 	ipcbus_kmethod*set_powered,*start,*stop,*set_blocked,*set_connectable;
 	ipcbus_kchannel*found,*monitor;
 };
@@ -57,6 +60,37 @@ static int method(struct hci_dev*hdev,const char*name,ipcbus_kmethod_fn fn,ipcbu
 	return r;
 }
 
+static int hci_device_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct hci_dev*hdev=priv;
+	char path[192];
+	(void)read;
+	if(!hdev->dev.parent||!hdev->dev.parent->id[0]||
+	   kobject_bus_path(path,sizeof(path),"/kernel/device",
+	   hdev->dev.parent->id))return ipcbus_write_null(w);
+	return ipcbus_write_string(w,path);
+}
+
+static int hci_instance_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct hci_dev*hdev=priv;
+	(void)read;
+	return ipcbus_write_int(w,hdev->instance);
+}
+
+static int hci_rfkill_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct hci_dev*hdev=priv;
+	char path[RFKILL_IPCBUS_PATH_MAX];
+	(void)read;
+	if(rfkill_ipcbus_path(&hdev->radio,path,sizeof(path)))
+		return ipcbus_write_null(w);
+	return ipcbus_write_string(w,path);
+}
+
+static int link_property(struct hci_dev*hdev,const char*name,
+	ipcbus_kproperty_read_fn read,ipcbus_kproperty**out){
+	return ipcbus_kproperty_create_lazy(hdev->path,name,IPCBUS_PROP_READONLY,
+		0444,NULL,read,hdev,out);
+}
+
 int hci_bus_register(struct hci_dev*hdev){
 	struct hci_bus*bus=zalloc(sizeof(*bus));
 	uint64_t buffer[16];
@@ -76,6 +110,12 @@ int hci_bus_register(struct hci_dev*hdev){
 	ipcbus_writer_reset(&w);
 	ipcbus_write_blob(&w,snoop_header,sizeof(snoop_header));
 	if((r=property(hdev,"MonitorHeader",&w,&bus->monitor_header)))goto fail;
+	if((r=link_property(hdev,"Device",hci_device_read,&bus->device_prop)))
+		goto fail;
+	if((r=link_property(hdev,"Instance",hci_instance_read,
+	   &bus->instance_prop)))goto fail;
+	if((r=link_property(hdev,"Rfkill",hci_rfkill_read,&bus->rfkill_prop)))
+		goto fail;
 	if((r=ipcbus_kchannel_create(hdev->path,"DeviceFound",&bus->found)))goto fail;
 	if((r=ipcbus_kchannel_create(hdev->path,"Monitor",&bus->monitor)))goto fail;
 	if((r=ipcbus_kchannel_set_perm(bus->monitor,0,0,0600,NULL,0)))goto fail;
@@ -117,6 +157,9 @@ void hci_bus_unregister(struct hci_dev*hdev){
 	ipcbus_kproperty_destroy(b->monitor_header);
 	ipcbus_kproperty_destroy(b->blocked);
 	ipcbus_kproperty_destroy(b->connectable);
+	ipcbus_kproperty_destroy(b->device_prop);
+	ipcbus_kproperty_destroy(b->instance_prop);
+	ipcbus_kproperty_destroy(b->rfkill_prop);
 	hdev->bus=NULL;
 	free(b);
 }

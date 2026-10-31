@@ -196,21 +196,47 @@ static void test_connections(struct hci_dev*hdev){
 static int bluetooth_selftest(void){
 	struct script script={0};
 	struct hci_dev*hdev=hci_vhci_create(&script_ops,&script);
+	struct device parent={0};
 	ipcbus_kconn*c=NULL;
 	ipcbus_ksub*found=NULL,*monitor=NULL;
 	struct hci_conn*held=NULL;
 	uint64_t property[32];
 	size_t len;
 	bool on=true,off=false;
+	char path[64],rfkill_path[RFKILL_IPCBUS_PATH_MAX];
+	int r;
 	passed=failed=0;
 	if(!check(hdev!=NULL,"register a virtual HCI controller"))return EIO;
+	strlcpy(parent.id,"bluetooth-selftest",sizeof(parent.id));
+	parent.bus_instance=12;
+	hdev->dev.parent=&parent;
+	strlcpy(path,hdev->path,sizeof(path));
 	if(!check(!ipcbus_kconn_create(0,&c),"connect to the HCI management bus"))goto done;
 	check(!ipcbus_kconn_subscribe(c,hdev->path,"DeviceFound",1,&found)&&
 		!ipcbus_kconn_subscribe(c,hdev->path,"Monitor",2,&monitor),"subscribe to discovery and HCI monitor channels");
+	r=ipcbus_kproperty_get(hdev->path,"Device",property,sizeof(property),
+		&len,NULL);
+	const char*device=r?NULL:ipcbus_view_string(ipcbus_view_root(property,
+		len,NULL),NULL);
+	check(device&&!strcmp(device,"/kernel/device/bluetooth-selftest"),
+		"Bluetooth Device links the canonical parent device");
+	r=ipcbus_kproperty_get(hdev->path,"Instance",property,sizeof(property),
+		&len,NULL);
+	int64_t instance=-1;
+	check(!r&&ipcbus_view_int(ipcbus_view_root(property,len,NULL),
+		&instance)&&instance==(int64_t)hdev->instance,
+		"Bluetooth Instance reports its allocation incarnation");
+	r=ipcbus_kproperty_get(hdev->path,"Rfkill",property,sizeof(property),
+		&len,NULL);
+	const char*rfkill=r?NULL:ipcbus_view_string(ipcbus_view_root(property,
+		len,NULL),NULL);
+	check(rfkill&&!rfkill_ipcbus_path(&hdev->radio,rfkill_path,
+		sizeof(rfkill_path))&&!strcmp(rfkill,rfkill_path),
+		"Bluetooth Rfkill links the shared per-radio object");
 	check(bool_property(hdev->path,"Powered",false),"a registered controller starts powered off");
 	if(!check(!bus_call(c,hdev->path,"SetPowered",&on),"power-up finishes only after controller initialization"))goto done;
 	check(bool_property(hdev->path,"Powered",true)&&bool_property(hdev->path,"Discovering",false),"controller state is published after command acknowledgements");
-	int r=ipcbus_kproperty_get(hdev->path,"Address",property,sizeof(property),&len,NULL);
+	r=ipcbus_kproperty_get(hdev->path,"Address",property,sizeof(property),&len,NULL);
 	const char*address=r?NULL:ipcbus_view_string(ipcbus_view_root(property,len,NULL),NULL);
 	check(address&&!strcmp(address,"02:00:00:12:34:56"),"Address comes from Read BD_ADDR");
 	r=ipcbus_kproperty_get(hdev->path,"MonitorHeader",property,sizeof(property),&len,NULL);
@@ -253,6 +279,10 @@ done:
 	ipcbus_ksub_destroy(monitor);
 	if(c)ipcbus_kconn_destroy(c);
 	check(!hci_vhci_destroy(hdev),"unregister drains transport, commands and bus callbacks");
+	check(ipcbus_kproperty_get(path,"Device",property,sizeof(property),&len,
+		NULL)==ENOENT&&ipcbus_kproperty_get(path,"Rfkill",property,
+		sizeof(property),&len,NULL)==ENOENT,
+		"Bluetooth removal withdraws the device and rfkill links");
 	if(held){
 		check(held->handle==12&&!held->hdev->registered&&kref_read(&held->ref)==1,
 			"a connection reference pins the removed controller until its final put");

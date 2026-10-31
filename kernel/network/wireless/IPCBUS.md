@@ -3,6 +3,10 @@
 `/kernel/wireless` exposes `Phys` and `Events`. Each radio has immutable `Info`
 and `Regulatory` properties at `/kernel/wireless/phyN`. Frequencies are MHz;
 channel flags are 1 (disabled) and 2 (no initiating radiation).
+Both the phy and station objects carry read-only `Device`, `Instance`,
+`NetworkInterface` and `Rfkill` links.  A link is null when the provider has
+no canonical object.  The interface link names the network bus object and
+does not change when the interface is renamed.
 
 Station control methods at `/kernel/wireless/wlanN` require uid 0. `Connect`
 takes a binary `ssid` (1–32 bytes), `security` (`open`, `psk`, `psk-sha256`,

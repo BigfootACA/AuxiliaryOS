@@ -292,6 +292,8 @@ extern int netdev_set_link_settings(
 );
 extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
 extern int netdev_set_name(net_device*dev,const char*name);
+/* Canonical network interface object for an already referenced device. */
+extern int netdev_ipcbus_path(const net_device*dev,char*path,size_t size);
 extern int netdev_set_tx_queue_len(net_device*dev,uint32_t length);
 extern int netdev_set_features(net_device*dev,uint64_t features);
 extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
