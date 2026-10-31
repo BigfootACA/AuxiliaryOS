@@ -64,7 +64,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
         raise RuntimeError(f"kernel regression: {kernel_log}")
     user_log = logs / f"userspace-{cpus}.log"
     command = machine + image + ["-append",
-              "loglevel=6 mac80211_hwsim usb_gadget_functions=adb",
+              "loglevel=6 driver_selftest=wireless-hwsim usb_gadget_functions=adb",
               "-chardev", f"stdio,id=con,signal=off,logfile={user_log}",
               "-serial", "chardev:con"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -113,7 +113,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
         option = {"WPA2": "--psk", "SHA256": "--sha256", "PMK": "--pmk", "H2E": "--h2e"}.get(protocol, "--sae")
         label = "psk-sha256" if protocol == "SHA256" else "psk" if psk else "sae"
         command = machine + image + ["-append",
-                  f"loglevel=6 mac80211_hwsim {mode} usb_gadget_functions=adb",
+                  f"loglevel=6 driver_selftest=wireless-hwsim {mode} usb_gadget_functions=adb",
                   "-chardev", f"stdio,id=con,signal=off,logfile={secure_log}", "-serial", "chardev:con"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:

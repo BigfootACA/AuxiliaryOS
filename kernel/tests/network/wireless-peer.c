@@ -7,6 +7,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/crypt/hash.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/tests/selftest.h>
 
 static const uint8_t peer_ies[]={0,9,'a','u','x','-','h','w','s','i','m',1,4,0x82,0x84,0x8b,0x96,3,1,1};
 static const uint8_t peer_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
@@ -478,14 +479,10 @@ void wireless_peer_destroy(struct wireless_peer*p){
 	free(p);
 }
 
-static bool hwsim_boot;
 static bool hwsim_secure;
 static bool hwsim_sae;
 static bool hwsim_sha256;
 static bool hwsim_h2e,hwsim_token,hwsim_bad_token;
-REGISTER_CMDLINE(mac80211_hwsim){
-	.key="mac80211_hwsim",.type=cmd_cb_bool,.target.boolean=&hwsim_boot,.val_len=sizeof(hwsim_boot),
-};
 REGISTER_CMDLINE(mac80211_hwsim_secure){
 	.key="mac80211_hwsim_secure",.type=cmd_cb_bool,.target.boolean=&hwsim_secure,.val_len=sizeof(hwsim_secure),
 };
@@ -505,22 +502,28 @@ REGISTER_CMDLINE(mac80211_hwsim_bad_token){
 	.key="mac80211_hwsim_bad_token",.type=cmd_cb_bool,.target.boolean=&hwsim_bad_token,.val_len=sizeof(hwsim_bad_token),
 };
 
-static void wireless_hwsim_boot(void){
+static int wireless_hwsim_boot(void){
 	static const uint8_t addr[]={2,0,0,0,0,2};
-	if(!hwsim_boot)return;
 	struct wireless_peer*p=(hwsim_secure||hwsim_sae)?wireless_peer_create_secure():wireless_peer_create();
-	if(p)p->sha256=hwsim_sha256;
-	if(p&&hwsim_sae){
+	int r=0;
+	if(!p)return errno?:ENOMEM;
+	p->sha256=hwsim_sha256;
+	if(hwsim_sae){
 		p->sae_mode=true;
 		p->h2e=hwsim_h2e;p->token_mode=hwsim_token;
 		p->bad_token=hwsim_bad_token;
 		p->igtk=(struct ieee80211_key){.valid=true,.conf={.cipher=WLAN_CIPHER_SUITE_AES_CMAC,.keyidx=4,.keylen=16}};
 		p->bigtk=(struct ieee80211_key){.valid=true,.conf={.cipher=WLAN_CIPHER_SUITE_AES_CMAC,.keyidx=6,.keylen=16}};
 		if(hwrng_read_random(p->igtk.conf.key,16,false)||hwrng_read_random(p->bigtk.conf.key,16,false)||
-			hwrng_read_random(p->token,sizeof(p->token),false)){wireless_peer_destroy(p);p=NULL;}
+			hwrng_read_random(p->token,sizeof(p->token),false)){
+			r=errno?:EIO;
+			wireless_peer_destroy(p);
+			p=NULL;
+		}
 	}
 	struct ieee80211_hw*hw=p?mac80211_hwsim_create(addr):NULL;
-	if(!hw){wireless_peer_destroy(p);log_error("hwsim creation failed");return;}
+	if(!hw){wireless_peer_destroy(p);return r?:errno?:ENOMEM;}
 	log_info("hwsim station %s, test AP aux-hwsim",hw->wiphy->wdev->netdev->name);
+	return 0;
 }
-REGISTER_PROBE_INIT(wireless_hwsim_boot);
+REGISTER_DRIVER_SELFTEST(wireless_hwsim,"wireless-hwsim","mac80211 hwsim peer fixture",wireless_hwsim_boot,SELFTEST_DEFAULT);
