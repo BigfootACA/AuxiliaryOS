@@ -429,6 +429,108 @@ static int test_routes(void){
 	return (int)r.failed;
 }
 
+static int test_parser_bounds(void){
+	static uint8_t options[512],packet[4096];
+	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
+	uint8_t zero=0,overload=3,cross[]={24,192,0,2,1};
+	static dhcp_client c;
+	static dhcp_packet parsed;
+	static dhcp_lease lease;
+	size_t length,file_length,packet_length;
+	struct test_result r={0};
+	base_client(&c);
+	write_be32(lease_time,60);write_be32(mask,0xffffff00U);
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,6,&zero,0);
+	add_option(options,sizeof(options),&length,6,&zero,0);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.ndns==0,"accept empty address lists, length and all");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,0);
+	add_option(options,sizeof(options),&length,53,&type,1);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject a zero-length scalar before its twin");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,cross,sizeof(cross));
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject a classless route that ends mid entry");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,121,
+		(const uint8_t[]){0,192,0,2,1,0,192,0,2,1},10);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject two classless default routes");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,52,&zero,0);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	test_check(&r,packet_length&&dhcp_packet_parse(packet,packet_length,&c,
+		&parsed)==EBADMSG,"reject an empty overload declaration");
+	{
+		uint8_t four=4;
+		length=0;
+		add_option(options,sizeof(options),&length,53,&type,1);
+		add_option(options,sizeof(options),&length,52,&four,1);
+		packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+			0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+		test_check(&r,packet_length&&dhcp_packet_parse(packet,packet_length,
+			&c,&parsed)==EBADMSG,
+			"reject an overload flag that names no field");
+	}
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,52,&overload,1);
+	packet_length=reply_packet(packet,sizeof(packet),c.xid,c.hardware,
+		0xc0000201U,0xffffffffU,0xc000020aU,options,length);
+	memset(packet+IPV4_HEADER+UDP_HEADER+44,0,64);
+	file_length=0;
+	add_option(options,sizeof(options),&file_length,52,&overload,1);
+	memcpy(packet+IPV4_HEADER+UDP_HEADER+44,options,file_length);
+	test_check(&r,packet_length&&dhcp_packet_parse(packet,packet_length,&c,
+		&parsed)==EBADMSG,"reject an overload declaration in sname");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,119,
+		(const uint8_t[]){3,'a','b','c'},4);
+	add_option(options,sizeof(options),&length,119,
+		(const uint8_t[]){0,2,'d','e',0},5);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&!dhcp_options_apply_at(NULL,&c,&parsed,&lease,TEST_NOW)&&
+		lease.nsearch==2&&!strcmp(lease.search[0],"abc")&&
+		!strcmp(lease.search[1],"de"),
+		"join a search name split across option 119 instances");
+	length=0;
+	add_option(options,sizeof(options),&length,53,&type,1);
+	add_option(options,sizeof(options),&length,54,server,4);
+	add_option(options,sizeof(options),&length,51,lease_time,4);
+	add_option(options,sizeof(options),&length,1,mask,4);
+	add_option(options,sizeof(options),&length,119,
+		(const uint8_t[]){2,'a','b',3,'c'},5);
+	test_check(&r,!parse_options(packet,sizeof(packet),&c,options,length,
+		&parsed)&&dhcp_options_apply_at(NULL,&c,&parsed,&lease,
+		TEST_NOW)==EBADMSG,"reject a search list that ends in a label");
+	return (int)r.failed;
+}
+
 static int test_malformed(void){
 	static uint8_t options[512],packet[4096];
 	uint8_t type=DHCP_ACK,server[4]={192,0,2,1},lease_time[4],mask[4];
@@ -1265,6 +1367,7 @@ int test_dhcp_client(void){
 	failed+=test_required_options();
 	failed+=test_address_validation();
 	failed+=test_routes();
+	failed+=test_parser_bounds();
 	failed+=test_malformed();
 	failed+=test_option_overflow();
 	failed+=test_privileges();

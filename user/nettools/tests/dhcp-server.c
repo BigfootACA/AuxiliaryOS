@@ -339,6 +339,64 @@ static int test_packets(void){
 	return r.failed;
 }
 
+static int test_rate_limit(void){
+	static dhcpd d;
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	dhcp_server*s;
+	uint8_t hardware[6]={0x02,0,0,0,0,1};
+	size_t length;
+	struct test_result r={0};
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	length=request_packet(packet,sizeof(packet),1,hardware,DHCP_DISCOVER,
+		0,0,0);
+	if(!length)return 1;
+	for(unsigned i=0;i<4;i++)
+		(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	test_check(&r,s->window_allocations==4,
+		"a client gets four allocations in its window");
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	test_check(&r,s->window_allocations==4,
+		"a fifth allocation from one client is refused");
+	hardware[5]=2;
+	length=request_packet(packet,sizeof(packet),1,hardware,DHCP_DISCOVER,
+		0,0,0);
+	if(!length)return 1;
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,1000);
+	test_check(&r,s->window_allocations==5,
+		"one client's quota does not stop another");
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,2001);
+	test_check(&r,s->window_allocations==1,
+		"the allocation window reopens after its interval");
+
+	/* Fill both window budgets and then every rate-table slot. */
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	s->running=true;
+	for(unsigned window=0;window<2;window++)
+		for(unsigned i=0;i<32;i++){
+			hardware[3]=(uint8_t)window;hardware[5]=(uint8_t)i;
+			length=request_packet(packet,sizeof(packet),2,hardware,
+				DHCP_DISCOVER,0,0,0);
+			if(!length)return 1;
+			(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,
+				1000+window*1001);
+		}
+	test_check(&r,s->window_allocations==32,
+		"the interface budget bounds one allocation window");
+	hardware[3]=2;hardware[5]=0;
+	length=request_packet(packet,sizeof(packet),3,hardware,DHCP_DISCOVER,
+		0,0,0);
+	if(!length)return 1;
+	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,3003);
+	test_check(&r,s->window_allocations==0,
+		"a full rate table refuses a new client after a window reset");
+	return r.failed;
+}
+
 int test_dhcp_server(void){
 	int failed=0;
 	failed+=test_config();
@@ -346,5 +404,6 @@ int test_dhcp_server(void){
 	failed+=test_reservation();
 	failed+=test_store();
 	failed+=test_packets();
+	failed+=test_rate_limit();
 	return failed;
 }
