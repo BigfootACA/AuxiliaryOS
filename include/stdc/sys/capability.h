@@ -20,6 +20,7 @@ struct __user_cap_data_struct{
 #define CAP_FOWNER     3
 #define CAP_NET_ADMIN 12
 #define CAP_NET_RAW   13
+#define CAP_NET_BIND_SERVICE 10
 #define CAP_SYS_ADMIN 21
 
 extern int capget(struct __user_cap_header_struct*header,

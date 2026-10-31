@@ -23,6 +23,7 @@
 #include<sys/ioctl.h>
 #include<time.h>
 #include<unistd.h>
+#include"resolver-private.h"
 
 #define DNS_HEADER_SIZE 12
 #define DNS_PORT 53
@@ -549,7 +550,7 @@ static int dns_exchange_one(
 	return -1;
 }
 
-static int dns_query_internal(
+int resolver_wire_query(
 	const char *name,int class_,int type,unsigned char *answer,int answer_length,
 	const struct sockaddr_storage *server,struct sockaddr_storage *used_server
 ){
@@ -563,15 +564,16 @@ static int dns_query_internal(
 	}
 	if(dns_build_query(name,class_,type,query,sizeof(query),&query_length,&query_id)<0)
 		return -1;
-	if(server){
-		servers[0]=*server;
-		if(!resolver_server_length(&servers[0])){
-			errno=EAFNOSUPPORT;h_errno=NO_RECOVERY;return -1;
-		}
-		if(!resolver_server_port(&servers[0]))
-			resolver_server_set_port(&servers[0],htons(DNS_PORT));
-		count=1;
-	}else count=resolv_get_nameservers_ex(servers,RESOLV_MAX_NAMESERVERS);
+	if(!server){
+		errno=EINVAL;h_errno=NO_RECOVERY;return -1;
+	}
+	servers[0]=*server;
+	if(!resolver_server_length(&servers[0])){
+		errno=EAFNOSUPPORT;h_errno=NO_RECOVERY;return -1;
+	}
+	if(!resolver_server_port(&servers[0]))
+		resolver_server_set_port(&servers[0],htons(DNS_PORT));
+	count=1;
 	for(int index=0;index<count&&index<RESOLV_MAX_NAMESERVERS;index++){
 		int length=dns_exchange_one(query,query_length,query_id,answer,
 			(size_t)answer_length,&servers[index]);
@@ -579,79 +581,6 @@ static int dns_query_internal(
 		if(h_errno==HOST_NOT_FOUND||h_errno==NO_RECOVERY)return -1;
 	}
 	return -1;
-}
-
-int res_query_server(
-	const char *name,int class_,int type,unsigned char *answer,int answer_length,
-	const struct sockaddr_in *server
-){
-	struct sockaddr_storage storage;
-	if(!server)return dns_query_internal(
-		name,class_,type,answer,answer_length,NULL,NULL
-	);
-	memzero(&storage,sizeof(storage));
-	memcpy(&storage,server,sizeof(*server));
-	return dns_query_internal(
-		name,class_,type,answer,answer_length,&storage,NULL
-	);
-}
-
-int res_query_server_ex(
-	const char *name,int class_,int type,unsigned char *answer,int answer_length,
-	const struct sockaddr_storage *server
-){
-	return dns_query_internal(
-		name,class_,type,answer,answer_length,server,NULL
-	);
-}
-
-int res_query(
-	const char *name,int class_,int type,unsigned char *answer,int answer_length
-){
-	return dns_query_internal(name,class_,type,answer,answer_length,NULL,NULL);
-}
-
-int dn_expand(
-	const unsigned char *message,const unsigned char *end,
-	const unsigned char *compressed,char *expanded,int length
-){
-	const unsigned char *at=compressed;
-	size_t consumed=0,output=0,steps=0,total;
-	int jumped=0;
-	if(!message||!end||!compressed||!expanded||length<=0||
-	   end<message||compressed<message||compressed>=end)return -1;
-	total=(size_t)(end-message);
-	for(;;){
-		unsigned value;
-		if(at>=end||++steps>total)return -1;
-		value=*at++;
-		if(!jumped)consumed++;
-		if(!value)break;
-		if((value&0xc0)==0xc0){
-			size_t offset;
-			if(at>=end)return -1;
-			offset=((size_t)(value&0x3f)<<8)|*at++;
-			if(!jumped)consumed++;
-			if(offset>=total)return -1;
-			at=message+offset;
-			jumped=1;
-			continue;
-		}
-		if(value&0xc0||value>63||(size_t)(end-at)<value)return -1;
-		if(output){if(output+1>=(size_t)length)return -1;expanded[output++]='.';}
-		if(output+value>=(size_t)length)return -1;
-		for(unsigned index=0;index<value;index++){
-			unsigned character=at[index];
-			if(character<=0x20||character>=0x7f||character=='.'||character=='\\')
-				return -1;
-			expanded[output++]=(char)character;
-		}
-		at+=value;
-		if(!jumped)consumed+=value;
-	}
-	expanded[output]=0;
-	if(consumed>INT_MAX)return -1;
-	return (int)consumed;
 }
 
 static const unsigned char *dns_skip_name(
@@ -828,6 +757,15 @@ static void resolv_answer_set_server(
 		answer->server=*(const struct sockaddr_in*)server;
 }
 
+static int resolver_exchange(const char*name,int type,unsigned char*answer,
+	int answer_length,const struct sockaddr_storage*server,
+	struct sockaddr_storage*selected){
+	if(server)return resolver_wire_query(name,C_IN,type,answer,answer_length,
+		server,selected);
+	if(selected)memzero(selected,sizeof(*selected));
+	return resolver_bus_query(name,C_IN,type,answer,answer_length);
+}
+
 static int resolv_lookup_address_ex(
 	const char *name,const struct sockaddr_storage *server,
 	struct resolv_answer *answer,int query_type
@@ -850,9 +788,8 @@ static int resolv_lookup_address_ex(
 	strlcpy(answer->canonical_name,name,sizeof(answer->canonical_name));
 	for(;;){
 		struct sockaddr_storage selected;
-		int length=dns_query_internal(
-			current,C_IN,query_type,packet,DNS_RESPONSE_SIZE,server,&selected
-		);
+		int length=resolver_exchange(current,query_type,packet,
+			DNS_RESPONSE_SIZE,server,&selected);
 		if(length<0)goto out;
 		memzero(parsed,sizeof(*parsed));
 		parsed->authoritative=!!(dns_u16(packet+2)&0x0400);
@@ -886,7 +823,7 @@ static int resolv_lookup_address_ex(
 			memcpy(answer->addresses6,parsed->addresses6,
 				parsed->address6_count*sizeof(answer->addresses6[0]));
 			answer->authoritative=parsed->authoritative;
-			resolv_answer_set_server(answer,&selected);
+			if(server)resolv_answer_set_server(answer,&selected);
 			result=0;
 			goto out;
 		}
@@ -1000,7 +937,8 @@ int resolv_lookup_ptr_ex(
 	}
 	packet=malloc(DNS_RESPONSE_SIZE);
 	if(!packet){errno=ENOMEM;h_errno=NO_RECOVERY;return -1;}
-	length=dns_query_internal(query,C_IN,T_PTR,packet,DNS_RESPONSE_SIZE,server,&selected);
+	length=resolver_exchange(query,T_PTR,packet,DNS_RESPONSE_SIZE,server,
+		&selected);
 	if(length<0){free(packet);return -1;}
 	result=resolv_parse_ptr(packet,(size_t)length,query,host,host_length);
 	free(packet);
@@ -1081,75 +1019,14 @@ static int resolver_parse_ipv6_address(
 	return 1;
 }
 
-static int resolver_hex_value(char value){
-	if(value>='0'&&value<='9')return value-'0';
-	if(value>='a'&&value<='f')return value-'a'+10;
-	if(value>='A'&&value<='F')return value-'A'+10;
-	return -1;
-}
-
-static int resolver_ipv4_configured(void){
-	struct if_nameindex *names=if_nameindex();
-	int fd,saved=errno,found=0;
-	if(!names)return 0;
-	fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
-	if(fd<0){
-		if_freenameindex(names);
-		errno=saved;
-		return 0;
-	}
-	for(struct if_nameindex *entry=names;entry->if_index;entry++){
-		struct ifreq request={0};
-		struct sockaddr_in *address;
-		strlcpy(request.ifr_name,entry->if_name,sizeof(request.ifr_name));
-		if(ioctl(fd,SIOCGIFADDR,&request)<0)continue;
-		address=(struct sockaddr_in*)&request.ifr_addr;
-		if(address->sin_family!=AF_INET||!address->sin_addr.s_addr)continue;
-		if((ntohl(address->sin_addr.s_addr)&0xff000000U)==0x7f000000U)continue;
-		found=1;
-		break;
-	}
-	close(fd);
-	if_freenameindex(names);
-	errno=saved;
-	return found;
-}
-
-static int resolver_ipv6_configured(void){
-	char *buffer=resolver_read_file("/proc/net/if_inet6"),*cursor,*line;
-	int saved=errno,found=0;
-	if(!buffer)return 0;
-	cursor=buffer;
-	while((line=resolver_line(&cursor))){
-		char *at=line,*text=resolver_token(&at);
-		unsigned char address[sizeof(struct in6_addr)];
-		int valid=1,nonzero=0,loopback=1;
-		if(!text||strlen(text)!=sizeof(address)*2)continue;
-		for(unsigned index=0;index<sizeof(address);index++){
-			int high=resolver_hex_value(text[index*2]);
-			int low=resolver_hex_value(text[index*2+1]);
-			if(high<0||low<0){valid=0;break;}
-			address[index]=(unsigned char)((high<<4)|low);
-		}
-		if(!valid)continue;
-		for(unsigned index=0;index<sizeof(address);index++)
-			if(address[index]){nonzero=1;break;}
-		if(!nonzero)continue;
-		for(unsigned index=0;index<sizeof(address)-1;index++)
-			if(address[index]){loopback=0;break;}
-		if(loopback&&address[sizeof(address)-1]==1)continue;
-		found=1;
-		break;
-	}
-	free(buffer);
-	errno=saved;
-	return found;
-}
-
 static unsigned resolver_configured_families(void){
+	int saved=errno,ipv4=0,ipv6=0;
 	unsigned configured=0;
-	if(resolver_ipv4_configured())configured|=RESOLVER_CONFIG_IPV4;
-	if(resolver_ipv6_configured())configured|=RESOLVER_CONFIG_IPV6;
+	if(!resolver_bus_config(&ipv4,&ipv6)){
+		if(ipv4)configured|=RESOLVER_CONFIG_IPV4;
+		if(ipv6)configured|=RESOLVER_CONFIG_IPV6;
+	}
+	errno=saved;
 	return configured;
 }
 

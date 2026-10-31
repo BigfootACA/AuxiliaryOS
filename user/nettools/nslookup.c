@@ -313,11 +313,11 @@ static int nslookup_address(
 	result=resolv_lookup_a_ex(
 		name,explicit_server?server:NULL,answer
 	);
-	if(!result)selected=answer->server_address;
+	if(explicit_server&&!result)selected=answer->server_address;
 	result6=resolv_lookup_aaaa_ex(
 		name,explicit_server?server:NULL,answer6
 	);
-	if(result&&!result6)selected=answer6->server_address;
+	if(explicit_server&&result&&!result6)selected=answer6->server_address;
 	nslookup_print_server(server_label,&selected);
 	if(result<0&&result6<0){
 		net_error("server can't find %s: %s",name,nslookup_error());
