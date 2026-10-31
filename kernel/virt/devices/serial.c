@@ -58,7 +58,7 @@ int virt_uart_parse_backend(const virt_device_open*open,
 	ipcbus_view input,output,stream,null;
 	file*in=NULL,*out=NULL;
 	bool null_value;
-	int r;
+	int r=0;
 	if(!backend||!open)return EINVAL;
 	*backend=(virt_uart_backend){0};
 	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP||
