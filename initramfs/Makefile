@@ -63,6 +63,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(O)/kernel/tests/task/smbios-external.dtb \
 	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
+test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
@@ -148,6 +149,11 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power
+	@for source in $(filter %.dts,$(test-initramfs-deps));do \
+		name=$$(basename $$source .dts); \
+		dtc -I dts -O dtb -o $(TEST_INITRAMFS_DIR)/qcom-power/$$name.dtb $$source || exit; \
+	done
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
@@ -159,6 +165,7 @@ ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
 endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@for app in pkg pkgd-launch apphost pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/scriptd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/scriptd
