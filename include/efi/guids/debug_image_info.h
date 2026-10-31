@@ -13,9 +13,7 @@ typedef struct efi_debug_image_info_normal{
 	uintn_t image_handle;
 }efi_debug_image_info_normal;
 typedef struct efi_debug_image_info{
-	uint32_t image_info_type;
-	uintn_t loaded_image_protocol_instance;
-	uintn_t image_handle;
+	uintn_t normal_image;
 }efi_debug_image_info;
 typedef struct efi_debug_image_info_table_header{
 	uint32_t update_status;

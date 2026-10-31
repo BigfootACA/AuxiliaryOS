@@ -44,8 +44,15 @@ static void configuration_tables(efi_domain*domain){
 			efi_rt_properties_table value={0};
 			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
 				value.version==EFI_RT_PROPERTIES_TABLE_VERSION&&value.length==sizeof(value),"publish runtime properties table");
-			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_UPDATE_CAPSULE|EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES))&&
-				(value.runtime_services_supported&EFI_RT_SUPPORTED_GET_TIME),"advertise only callable runtime services");
+			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP|
+				EFI_RT_SUPPORTED_CONVERT_POINTER|EFI_RT_SUPPORTED_RESET_SYSTEM|
+				EFI_RT_SUPPORTED_UPDATE_CAPSULE|EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES))&&
+				value.runtime_services_supported==(EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_SET_TIME|
+					EFI_RT_SUPPORTED_GET_WAKEUP_TIME|EFI_RT_SUPPORTED_SET_WAKEUP_TIME|
+					EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
+					EFI_RT_SUPPORTED_SET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
+					EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO),
+				"advertise only callable runtime services");
 			rt=true;
 		}else if(!memcmp(&tables->configuration[i].guid,&memory_guid,sizeof(memory_guid))){
 			efi_memory_attributes_table value={0};
@@ -165,7 +172,8 @@ static int efi_configuration_selftest(void){
 	entry_table_tests();
 	check(a&&b,"create two EFI Runtime table consumers");
 	if(!a||!b)goto done;
-	check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"publish configuration tables before either Runtime executes");
+	int first_result=efi_execution_tables_create(a),second_result=efi_execution_tables_create(b);
+	check(!first_result&&!second_result,"publish configuration tables before either Runtime executes");
 	if(!a->tables||!b->tables)goto done;
 	acpi_tests(a,b);
 	efi_execution_tables*first=(void*)mm_phys_to_virt(a->tables);

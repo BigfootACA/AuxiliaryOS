@@ -40,9 +40,10 @@ static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pa
 	*table=(efi_rt_properties_table){
 		.version=EFI_RT_PROPERTIES_TABLE_VERSION,
 		.length=sizeof(*table),
-		.runtime_services_supported=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_GET_WAKEUP_TIME|
+		.runtime_services_supported=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_SET_TIME|
+			EFI_RT_SUPPORTED_GET_WAKEUP_TIME|EFI_RT_SUPPORTED_SET_WAKEUP_TIME|
 			EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
-			EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|EFI_RT_SUPPORTED_RESET_SYSTEM|
+			EFI_RT_SUPPORTED_SET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
 			EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO,
 	};
 	return 0;
@@ -50,24 +51,33 @@ static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pa
 
 static int publish_memory_attributes(efi_domain*domain,uintn_t*copies,size_t*pages){
 	size_t count=0;
-	efi_status status=efi_domain_memory_snapshot(domain,NULL,&count,NULL);
-	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return EIO;
-	size_t bytes=sizeof(efi_memory_attributes_table)+count*sizeof(efi_memory_descriptor);
-	pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
-	status=efi_allocate_locked(
-		domain,allocate_any_pages,efi_acpi_reclaim_memory,pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES],
-		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]
-	);
-	if(status!=EFI_SUCCESS)return ENOMEM;
-	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]);
-	*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
-		.entry_count=count,.descriptor_size=sizeof(efi_memory_descriptor)};
-	efi_memory_descriptor*descriptors=(void*)(table+1);
-	size_t actual=count;
-	status=efi_domain_memory_snapshot(domain,descriptors,&actual,NULL);
-	if(status!=EFI_SUCCESS||actual!=count)return EIO;
-	for(size_t i=0;i<actual;i++)if(descriptors[i].type==efi_rs_code)table->flags=EFI_MEMORY_ATTRIBUTES_FLAGS_RT_FORWARD_CONTROL_FLOW_GUARD;
-	return 0;
+	uint64_t generation;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		count=0;
+		efi_status status=efi_domain_memory_snapshot_locked(domain,NULL,&count,&generation);
+		if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return EIO;
+		size_t bytes=sizeof(efi_memory_attributes_table)+(count+2)*sizeof(efi_memory_descriptor);
+		pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
+		status=efi_allocate_locked(
+			domain,allocate_any_pages,efi_acpi_reclaim_memory,pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES],
+			EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]
+		);
+		if(status!=EFI_SUCCESS)return ENOMEM;
+		efi_memory_attributes_table*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]);
+		*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
+			.entry_count=count,.descriptor_size=sizeof(efi_memory_descriptor)};
+		efi_memory_descriptor*descriptors=(void*)(table+1);
+		size_t actual=count+2;
+		status=efi_domain_memory_snapshot_locked(domain,descriptors,&actual,&generation);
+		if(status==EFI_SUCCESS&&actual<=count+2){
+			table->entry_count=actual;
+			for(size_t i=0;i<actual;i++)if(descriptors[i].type==efi_rs_code)
+				table->flags=EFI_MEMORY_ATTRIBUTES_FLAGS_RT_FORWARD_CONTROL_FLOW_GUARD;
+			return 0;
+		}
+		if(status!=EFI_BUFFER_TOO_SMALL)return EIO;
+	}
+	return EIO;
 }
 
 static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*pages){
@@ -80,6 +90,7 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]);
 	*table=(efi_debug_image_info_table_header){.efi_debug_image_info_table=0};
 	domain->debug_image_table=copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO];
+	domain->debug_image_capacity=4096/sizeof(efi_debug_image_info_normal);
 	return 0;
 }
 

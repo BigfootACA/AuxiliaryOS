@@ -208,6 +208,7 @@ struct efi_domain{
 	uintn_t stubs;
 	uintn_t debug_image_table;
 	uintn_t debug_image_entries;
+	uintn_t debug_image_records;
 	size_t debug_image_capacity;
 	size_t configuration_count;
 	efi_guid configuration_guids[16];

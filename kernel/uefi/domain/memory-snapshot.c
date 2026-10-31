@@ -38,12 +38,11 @@ static void snapshot_arena(const efi_arena_view*view,efi_memory_descriptor*map,s
 	}
 }
 
-efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation){
+static efi_status snapshot_locked(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation){
 	size_t required=0,capacity;
 	efi_status status=EFI_SUCCESS;
-	if(!domain||!count||!generation)return EFI_INVALID_PARAMETER;
+	if(!domain||!count)return EFI_INVALID_PARAMETER;
 	capacity=*count;
-	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
@@ -62,9 +61,22 @@ efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*ma
 	}
 	if(!emitted)snapshot_arena(&primary,map,capacity,&required);
 	*count=required;
-	*generation=domain->memory_generation;
+	if(generation)*generation=domain->memory_generation;
 	if(!map||capacity<required)status=EFI_BUFFER_TOO_SMALL;
 done:
+	return status;
+}
+
+efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	efi_status status=snapshot_locked(domain,map,count,generation);
 	mutex_unlock(&domain->lock);
 	return status;
+}
+
+efi_status efi_domain_memory_snapshot_locked(
+	efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation
+){
+	return snapshot_locked(domain,map,count,generation);
 }
