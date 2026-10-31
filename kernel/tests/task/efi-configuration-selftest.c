@@ -6,6 +6,9 @@
 #include<kernel/core/sections.h>
 #include<kernel/firmware/smbios.h>
 #include<kernel/tests/selftest.h>
+#include<efi/guids/runtime_properties.h>
+#include<efi/guids/memory_attributes.h>
+#include<efi/guids/debug_image_info.h>
 
 static unsigned passed,failed;
 
@@ -27,6 +30,36 @@ static efi_status efiapi table_output(efi_simple_text_output_protocol*output,cha
 	(void)output;(void)text;
 	console_calls++;
 	return EFI_SUCCESS;
+}
+
+static void configuration_tables(efi_domain*domain){
+	const efi_guid rt_guid=EFI_RT_PROPERTIES_TABLE_GUID;
+	const efi_guid memory_guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
+	const efi_guid debug_guid=EFI_DEBUG_IMAGE_INFO_TABLE_GUID;
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	size_t count=tables->system.entries;
+	bool rt=false,memory=false,debug=false;
+	for(size_t i=0;i<count;i++){
+		if(!memcmp(&tables->configuration[i].guid,&rt_guid,sizeof(rt_guid))){
+			efi_rt_properties_table value={0};
+			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+				value.version==EFI_RT_PROPERTIES_TABLE_VERSION&&value.length==sizeof(value),"publish runtime properties table");
+			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_UPDATE_CAPSULE|EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES))&&
+				(value.runtime_services_supported&EFI_RT_SUPPORTED_GET_TIME),"advertise only callable runtime services");
+			rt=true;
+		}else if(!memcmp(&tables->configuration[i].guid,&memory_guid,sizeof(memory_guid))){
+			efi_memory_attributes_table value={0};
+			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+				value.version==EFI_MEMORY_ATTRIBUTES_TABLE_VERSION&&value.descriptor_size==sizeof(efi_memory_descriptor),"publish memory attributes table");
+			memory=true;
+		}else if(!memcmp(&tables->configuration[i].guid,&debug_guid,sizeof(debug_guid))){
+			efi_debug_image_info_table_header value={0};
+			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+				value.update_status==0&&value.table_size==0,"publish empty debug image info table");
+			debug=true;
+		}
+	}
+	check(rt&&memory&&debug,"publish all P0 configuration tables");
 }
 static void entry_table_tests(void){
 	efi_system_table system={.header={.sign=EFI_SYSTEM_TABLE_SIGNATURE,
@@ -142,6 +175,7 @@ static int efi_configuration_selftest(void){
 		"configuration array pointers use actual physical identity addresses"
 	);
 	check(efi_check_st(&first->system)&&efi_check_st(&second->system),"system table CRCs include populated configuration entries");
+	configuration_tables(a);
 	fdt_a=config_address(a,&fdt_guid),fdt_b=config_address(b,&fdt_guid);
 	check(fdt_a&&fdt_b&&fdt_a!=fdt_b,"every Runtime receives an independent FDT copy");
 	if(fdt_a&&fdt_b){

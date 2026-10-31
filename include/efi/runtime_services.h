@@ -5,6 +5,7 @@
 #ifndef EFI_WRAPPER_RUNTIME_SERVICES_H
 #define EFI_WRAPPER_RUNTIME_SERVICES_H
 #include "efi_status.h"
+#include "efi_types.h"
 
 #define EFI_RUNTIME_SERVICES_SIGNATURE  SIGNATURE_64 ('R','U','N','T','S','E','R','V')
 #define EFI_RUNTIME_SERVICES_REVISION   EFI_SPECIFICATION_VERSION
@@ -129,5 +130,26 @@ typedef struct efi_runtime_services{
 	efi_query_variable_info         query_var_info;
 }efi_runtime_services;
 #define HAVE_efi_runtime_services
+typedef struct efi_rt_properties_table{
+	uint16_t version;
+	uint16_t length;
+	uint32_t runtime_services_supported;
+}efi_rt_properties_table;
+#define EFI_RT_PROPERTIES_TABLE_GUID {0xEB66918A,0x7EEF,0x402A,{0x84,0x2E,0x93,0x1D,0x21,0xC3,0x8A,0xE9}}
+#define EFI_RT_PROPERTIES_TABLE_VERSION 1U
+#define EFI_RT_SUPPORTED_GET_TIME (1U<<0)
+#define EFI_RT_SUPPORTED_SET_TIME (1U<<1)
+#define EFI_RT_SUPPORTED_GET_WAKEUP_TIME (1U<<2)
+#define EFI_RT_SUPPORTED_SET_WAKEUP_TIME (1U<<3)
+#define EFI_RT_SUPPORTED_GET_VARIABLE (1U<<4)
+#define EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME (1U<<5)
+#define EFI_RT_SUPPORTED_SET_VARIABLE (1U<<6)
+#define EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP (1U<<7)
+#define EFI_RT_SUPPORTED_CONVERT_POINTER (1U<<8)
+#define EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT (1U<<9)
+#define EFI_RT_SUPPORTED_RESET_SYSTEM (1U<<10)
+#define EFI_RT_SUPPORTED_UPDATE_CAPSULE (1U<<11)
+#define EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES (1U<<12)
+#define EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO (1U<<13)
 extern bool efi_check_rt(efi_runtime_services*tab);
 #endif //EFI_WRAPPER_RUNTIME_SERVICES_H

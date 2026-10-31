@@ -11,6 +11,10 @@
 #include<kernel/mm/vma.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<efi/protocols/device_path_utils.h>
+#include<efi/protocols/device_path_to_text.h>
+#include<efi/protocols/device_path_from_text.h>
+#include"../../uefi/execution/execution-private.h"
 
 static unsigned passed,failed;
 
@@ -112,10 +116,30 @@ done:
 	}
 }
 
+static void device_path_protocols(void){
+	const efi_guid utilities_guid=EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
+	const efi_guid to_text_guid=EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
+	const efi_guid from_text_guid=EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID;
+	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
+	int created=domain?efi_execution_tables_create(domain):EIO;
+	check(domain&&created==0,"prepare device path Runtime");
+	if(!domain||created)goto done;
+	uintn_t utilities=0,to_text=0,from_text=0;
+	check(efi_protocol_first(domain,&utilities_guid,&utilities)==EFI_SUCCESS&&utilities,"publish DevicePathUtilities");
+	check(efi_protocol_first(domain,&to_text_guid,&to_text)==EFI_SUCCESS&&to_text,"publish DevicePathToText");
+	check(efi_protocol_first(domain,&from_text_guid,&from_text)==EFI_SUCCESS&&from_text,"publish DevicePathFromText");
+done:
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
 static int efi_path_protocol_selftest(void){
 	passed=failed=0;
 	paths();
 	protocols();
+	device_path_protocols();
 	log_info("EFI path protocol self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
