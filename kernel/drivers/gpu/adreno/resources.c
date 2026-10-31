@@ -141,10 +141,12 @@ int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,ui
 	if(gpu->allocation_count>=ARRAY_SIZE(gpu->allocations))return E2BIG;
 	if(size>dma_max_coherent_size(dev))return E2BIG;
 	error=adreno_mem_alloc(dev,mem,size);
-	if(error&&!mem->cpu)return error;
-	allocation=&gpu->allocations[gpu->allocation_count++];
-	*allocation=(adreno_allocation){.dev=dev,.memory=mem,.original=mem->iova,
-		.prot=prot};
+	allocation=&gpu->allocations[gpu->allocation_count];
+	if(mem->cpu){
+		*allocation=(adreno_allocation){.dev=dev,.memory=mem,.original=mem->iova,
+			.prot=prot};
+		gpu->allocation_count++;
+	}
 	if(error)return error;
 	if(!fixed||fixed==mem->iova)return prot?ENOTSUP:0;
 	for(size_t off=0;off<size;off+=4096U)
