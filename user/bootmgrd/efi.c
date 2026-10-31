@@ -113,22 +113,13 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 }
 
 /* The menu only needs the boot namespace and never variable payloads. */
-int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
-	ipcbus_result result={0};
-	ipcbus_view source,variables,item;
+int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer){
+	ipcbus_view variables,item;
 	int64_t attributes;
 	const void*guid;
 	const char*name;
 	size_t guid_len,length;
-	int r;
-	if(ipcbus_call_method(bus,EFI_VARIABLES_PATH,"List",NULL,&result)<0)
-		return errno?-errno:-EIO;
-	if(result.status){
-		r=-efi_error(&result);
-		ipcbus_result_release(bus,&result);
-		return r;
-	}
-	source=result.value;
+	int r=0;
 	variables=ipcbus_view_get(source,"Variables");
 	if(ipcbus_view_type(source)!=IPCBUS_TYPE_MAP||
 	   ipcbus_view_type(variables)!=IPCBUS_TYPE_ARRAY){r=-EPROTO;goto done;}
@@ -155,6 +146,20 @@ int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_map_end(writer);
 	r=writer->error?-writer->error:0;
 done:
+	return r;
+}
+
+/* The kernel's variable database, as bootmgrd reads it before filtering. */
+int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
+	ipcbus_result result={0};
+	int r;
+	if(ipcbus_call_method(bus,EFI_VARIABLES_PATH,"List",NULL,&result)<0)
+		return errno?-errno:-EIO;
+	if(result.status)r=-efi_error(&result);
+	else{
+		ipcbus_write_view(writer,result.value);
+		r=writer->error?-writer->error:0;
+	}
 	ipcbus_result_release(bus,&result);
 	return r;
 }

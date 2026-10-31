@@ -30,6 +30,8 @@ typedef struct bootmgrd_ops{
 extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
+/* Keep only what the boot menu needs from the kernel's variable database. */
+extern int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer);
 extern int bootmgrd_efi_runtimes(int bus,ipcbus_writer*writer);
 extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer);
 /* Apply the EFI write policy and serialize exactly what a backend may receive. */

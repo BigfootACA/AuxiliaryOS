@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/mman.h>
 #include<unistd.h>
 
 #define TEST_PATH "/test/bootmgr"
@@ -18,7 +19,8 @@ static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 static unsigned failures;
 /* Disks the fake scan finds, one entry each. */
 static unsigned disks;
-static unsigned boot_calls;
+/* The backend runs in the daemon's child, so its calls are counted across the fork. */
+static unsigned*boot_calls;
 static char set_variable[32];
 static int64_t set_attributes;
 static char set_data[16];
@@ -52,7 +54,7 @@ static int fake_scan(bootmenu_list*list){
 
 /* Runs in the child: disk1 cannot be started, the others return a status. */
 static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
-	boot_calls++;
+	(*boot_calls)++;
 	if(!strcmp(entry->id,"disk1")){
 		errno=EIO;
 		return -1;
@@ -87,6 +89,26 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_int(writer,7);
 	ipcbus_write_key(writer,"Data");
 	ipcbus_write_blob(writer,"0000",4);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"VendorVar");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,"vendorsecret",12);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"Boot0001");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,guid,sizeof(guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,"othersecret",11);
 	ipcbus_write_map_end(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
@@ -229,13 +251,15 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 		ipcbus_view item=ipcbus_view_at(variables,i);
 		const char*item_name=ipcbus_view_string(ipcbus_view_get(item,"Name"),NULL);
 		if(ipcbus_view_get(item,"Data").at)reply->variable_data=true;
-		if(item_name&&!strcmp(item_name,"TestVar"))reply->vendor_variable=true;
+		if(item_name&&(!strcmp(item_name,"TestVar")||!strcmp(item_name,"VendorVar")))
+			reply->vendor_variable=true;
 	}
 }
 
 static bool drop_to(gid_t gid,bool group_member){
 	gid_t groups[1]={gid};
-	return !setgroups(group_member?1U:0U,groups)&&!setgid(gid)&&!seteuid(65534);
+	return !setgroups(group_member?1U:0U,groups)&&
+		!setgid(group_member?gid:(gid_t)65534)&&!seteuid(65534);
 }
 
 static bool restore_root(void){
@@ -364,6 +388,7 @@ static void test_boot(void){
 	ipcbus_result result={0};
 	int64_t state=0;
 	uid_t saved;
+	unsigned calls;
 	call_reply reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7&&(uint64_t)reply.efi_status==UINT64_C(0x800000000000000e),
 		"Boot answers with what the image returned");
@@ -387,18 +412,21 @@ static void test_boot(void){
 	ipcbus_result_release(client,&result);
 	saved=geteuid();
 	check(drop_to(BOOTMGRD_BOOT_GID,false),"a process outside the boot group");
+	calls=*boot_calls;
 	reply=call("Boot","disk0");
 	check(reply.done&&reply.status==-EACCES,"cannot hand the machine to another OS");
+	check(*boot_calls==calls,"and never starts an image for it");
 	check(ipcbus_read_property(client,TEST_PATH,"Runtimes",&result)<0&&errno==EACCES,
 		"nor read where the EFI runtime is in memory");
-	check(!restore_root(),"the test restores its own user");
+	check(restore_root(),"the test restores its own user");
 	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
 	reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7,
 		"starts an entry through bootmgrd without /kernel/efi");
+	check(*boot_calls==calls+1,"and starts it exactly once");
 	check(runtime_summary(&state,&result)&&state==2,"and sees the runtimes it may use");
 	ipcbus_result_release(client,&result);
-	check(!restore_root(),"the test returns to its own user");
+	check(restore_root(),"the test returns to its own user");
 	(void)saved;
 }
 
@@ -518,7 +546,7 @@ static void test_efi_api(void){
 		check(r<0&&(errno==EACCES||errno==ENOENT),"and cannot reach it in the kernel itself");
 		if(r>=0)ipcbus_result_release(client,&direct);
 	}
-	check(!restore_root(),"the test restores its own user");
+	check(restore_root(),"the test restores its own user");
 	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
 	reply=call("EfiVariables",NULL);
 	check(reply.done&&reply.status==0&&reply.variable_count==2&&!reply.variable_data,
@@ -528,11 +556,16 @@ static void test_efi_api(void){
 	reply=set_efi(&write);
 	check(reply.done&&reply.status==-EACCES&&!set_variable[0],
 		"only root may write EFI variables through bootmgrd");
-	check(!restore_root(),"and the test returns to its own user");
+	check(restore_root(),"and the test returns to its own user");
 	(void)saved;
 }
 
 int main(void){
+	boot_calls=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(boot_calls==MAP_FAILED){
+		printf("FAIL: share the backend call count: %s\n",strerror(errno));
+		return 1;
+	}
 	if((client=ipcbus_create())<0){
 		printf("FAIL: open a bus: %s\n",strerror(errno));
 		return 1;

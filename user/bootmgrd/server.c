@@ -199,15 +199,23 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 
 static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
+	ipcbus_writer raw;
 	ipcbus_writer writer;
 	int r;
 	(void)bus;
 	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
 	if(!state->ops->efi_variables)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	ipcbus_writer_init(&raw,NULL,0);
+	r=state->ops->efi_variables(state->bus,&raw);
+	if(r>=0&&raw.error)r=-raw.error;
+	if(r<0){
+		ipcbus_writer_fini(&raw);
+		return bootmgrd_reply_error(call,-r);
+	}
 	ipcbus_writer_init(&writer,NULL,0);
-	r=state->ops->efi_variables(state->bus,&writer);
+	r=bootmgrd_efi_filter_variables(ipcbus_view_root(raw.buf,raw.len,NULL),&writer);
+	ipcbus_writer_fini(&raw);
 	if(r<0)r=bootmgrd_reply_error(call,-r);
-	else if(writer.error)r=bootmgrd_reply_error(call,writer.error);
 	else r=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);
 	return r;
