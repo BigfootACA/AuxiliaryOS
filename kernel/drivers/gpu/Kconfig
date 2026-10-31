@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 menu "GPU drivers"
 
-config DRM_ADRENO
+config DISPLAY_ADRENO
 	bool "Qualcomm Adreno GPU"
 	depends on ARM || ARM64
 	select QCOM_SOC

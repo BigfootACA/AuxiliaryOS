@@ -239,7 +239,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serial-onlcr-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-firmware-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
-ifeq ($(CONFIG_DRM_ADRENO),y)
+ifeq ($(CONFIG_DISPLAY_ADRENO),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-exec-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-backend-selftest.c.o

@@ -154,10 +154,10 @@ config BACKLIGHT_KTZ8866
 config BACKLIGHT_QCOM_WLED
 	bool "Qualcomm WLED backlight"
 	default y if FULL
-config DRM_PANEL_HARDWARE
+config DISPLAY_PANEL_HARDWARE
 	bool "DSI and I2C panels"
 	default y if FULL
-config DRM_BRIDGE_HARDWARE
+config DISPLAY_BRIDGE_HARDWARE
 	bool "Display bridge devices"
 	default y if FULL
 config BLIT_RGA

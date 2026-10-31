@@ -1,4 +1,4 @@
-ifeq ($(CONFIG_DRM_ADRENO),y)
+ifeq ($(CONFIG_DISPLAY_ADRENO),y)
 include $(TOPDIR)/kernel/drivers/gpu/adreno/Makefile
 include $(TOPDIR)/kernel/drivers/gpu/qcom-gxclkctl/Makefile
 target-kernel-drivers-gpu += $(O)/kernel/drivers/gpu/adreno/builtin.a
