@@ -83,9 +83,11 @@ static void mp_request_finalize(efi_mp_request*request);
 static void mp_abort_request(efi_mp_request*request);
 static void mp_dispatch_one(efi_mp_state*state,efi_mp_request*request,size_t index);
 
+#if defined(HAVE_cpu_context_aarch64)
 static bool mp_ap_execution(const efi_execution*image){
 	return image&&image->kind==EFI_EXECUTION_AP;
 }
+#endif
 
 static efi_mp_processor*mp_processor_for_number(efi_mp_state*state,uintn_t number){
 	return number<state->count?&state->processors[number]:NULL;
@@ -299,6 +301,7 @@ static void mp_mark_failed_locked(efi_mp_request*request,size_t index){
 	if(request->pending)request->pending--;
 }
 
+#if defined(HAVE_cpu_context_aarch64)
 static void mp_processor_done(efi_mp_processor*processor,bool success){
 	efi_mp_state*state=processor->state;
 	efi_mp_request*request=NULL;
@@ -334,7 +337,9 @@ static void mp_processor_done(efi_mp_processor*processor,bool success){
 	mp_request_unref(request);
 	if(finalize)mp_request_finalize(request);
 }
+#endif
 
+#if defined(HAVE_cpu_context_aarch64)
 static void mp_ap_complete(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status){
 	(void)image;
 	(void)owner;
@@ -346,6 +351,7 @@ static void mp_ap_complete(efi_execution*image,task*owner,cpu_context*context,vo
 static const efi_guest_call_ops mp_ap_call_ops={
 	.complete=mp_ap_complete,
 };
+#endif
 
 static int mp_worker_create(efi_mp_state*state,efi_mp_processor*processor){
 #if defined(HAVE_cpu_context_aarch64)
@@ -852,6 +858,7 @@ static efi_status mp_startup(efi_provider_call*call,efi_domain*domain,efi_mp_sta
 	return EFI_SUCCESS;
 }
 
+#if defined(HAVE_cpu_context_aarch64)
 static void mp_processor_information(efi_processor_information*info,uint64_t mpidr,uint64_t fallback){
 	memzero(info,sizeof(*info));
 	uint64_t id=mpidr?mpidr:fallback;
@@ -878,6 +885,7 @@ static void mp_processor_information(efi_processor_information*info,uint64_t mpi
 		info->extended_information.location2.thread=0;
 	}
 }
+#endif
 
 static void mp_destroy(efi_domain*domain,void*data){
 	efi_mp_state*state=data;
