@@ -215,6 +215,21 @@ svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
 .log mark { background: var(--md-primary-container); color: var(--md-on-primary-container); border-radius: 2px; }
 .log mark.current { background: var(--md-primary); color: var(--md-on-primary); }
 
+.menu {
+	position: fixed; z-index: 20; min-width: 160px; padding: 8px 0;
+	border-radius: 4px; background: var(--md-surface-container); color: var(--md-on-surface);
+	box-shadow: 0 2px 6px 2px rgba(0, 0, 0, .15), 0 1px 2px rgba(0, 0, 0, .3);
+}
+.menu button {
+	display: flex; align-items: center; width: 100%; height: 48px; padding: 0 16px 0 48px; border: 0;
+	background: transparent; color: inherit; font: 400 14px/20px var(--font); text-align: left; cursor: pointer; position: relative;
+}
+.menu button:hover, .menu button:focus-visible { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); outline: 0; }
+.menu button[aria-checked="true"]::before {
+	content: ""; position: absolute; left: 18px; top: 50%; width: 6px; height: 11px; margin-top: -8px;
+	border: solid var(--md-primary); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+
 .snackbar {
 	position: fixed; z-index: 10; left: 16px; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom));
 	max-width: 560px; margin: 0 auto; padding: 14px 16px; border-radius: 4px;

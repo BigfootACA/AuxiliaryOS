@@ -4,22 +4,105 @@
 // reader -> ui:
 //   ui.setSession(id | null)
 //   ui.setProgress({ received, total, needed, fps, missing: [indices], recovered: [indices] })
-//   ui.setStatus(text)
+//   ui.setStatus(key | text, vars)   // key from STRINGS (e.g. 'scanning'), otherwise shown verbatim
 //   ui.setTorchAvailable(bool)
-//   ui.complete({ text, meta: [[label, value], ...] })   // reassembly verified, shows "查看日誌"
-//   ui.snackbar(text)
+//   ui.complete({ text, meta: [[labelKey | label, value], ...] })   // reassembly verified
+//   ui.snackbar(key | text, vars)
+//   ui.t(key, vars) -> localized string, ui.lang() -> 'zh-Hans' | 'zh-Hant' | 'en'
 // ui -> reader (CustomEvent on window):
 //   "ui:pause" {detail:{paused}}, "ui:reset", "ui:torch" {detail:{on}}, "ui:save" {detail:{text}}, "ui:share" {detail:{text}}
+//   "ui:lang" {detail:{lang}}
 (function () {
 	'use strict';
+	const STRINGS = {
+		'zh-Hant': {
+			app: 'Log QR Reader', scan: '掃描', torch: '手電筒', language: '語言', progress: '接收進度',
+			hint: '將相機對準板子螢幕上的 QR 碼', pause: '暫停', resume: '繼續', blockMap: '區塊地圖',
+			reset: '重新開始', open: '查看日誌', logTitle: '日誌', back: '返回掃描', copy: '複製', save: '儲存',
+			share: '分享', search: '搜尋日誌', filter: '篩選', all: '全部', state: '系統狀態',
+			waiting: '等待第一個區塊…', scanning: '掃描中…', paused: '已暫停', done: '接收完成，CRC 校驗通過',
+			stats: '{received} / {needed} 區塊 · {fps} 格/秒 · 缺 {missing}', matches: '{n} 筆',
+			copied: '已複製', copyFailed: '無法複製', saved: '已儲存', cameraDenied: '無法使用相機，請允許相機權限',
+			version: '版本', uptime: '開機時間', memory: '記憶體', notStarted: '未啟動', cmdline: '核心參數', reason: '重開原因',
+		},
+		'zh-Hans': {
+			app: 'Log QR Reader', scan: '扫描', torch: '手电筒', language: '语言', progress: '接收进度',
+			hint: '将相机对准板子屏幕上的二维码', pause: '暂停', resume: '继续', blockMap: '区块地图',
+			reset: '重新开始', open: '查看日志', logTitle: '日志', back: '返回扫描', copy: '复制', save: '保存',
+			share: '分享', search: '搜索日志', filter: '筛选', all: '全部', state: '系统状态',
+			waiting: '等待第一个区块…', scanning: '扫描中…', paused: '已暂停', done: '接收完成，CRC 校验通过',
+			stats: '{received} / {needed} 区块 · {fps} 帧/秒 · 缺 {missing}', matches: '{n} 处',
+			copied: '已复制', copyFailed: '无法复制', saved: '已保存', cameraDenied: '无法使用相机，请允许相机权限',
+			version: '版本', uptime: '运行时间', memory: '内存', notStarted: '未启动', cmdline: '内核参数', reason: '重启原因',
+		},
+		en: {
+			app: 'Log QR Reader', scan: 'Scan', torch: 'Flashlight', language: 'Language', progress: 'Receive progress',
+			hint: "Point the camera at the QR code on the board's screen", pause: 'Pause', resume: 'Resume', blockMap: 'Block map',
+			reset: 'Start over', open: 'View log', logTitle: 'Log', back: 'Back to scan', copy: 'Copy', save: 'Save',
+			share: 'Share', search: 'Search log', filter: 'Filter', all: 'All', state: 'System state',
+			waiting: 'Waiting for the first block…', scanning: 'Scanning…', paused: 'Paused', done: 'Received, CRC verified',
+			stats: '{received} / {needed} blocks · {fps} fps · {missing} missing', matches: '{n} matches',
+			copied: 'Copied', copyFailed: 'Could not copy', saved: 'Saved', cameraDenied: 'Camera unavailable - allow camera access',
+			version: 'Version', uptime: 'Uptime', memory: 'Memory', notStarted: 'Not started', cmdline: 'Kernel cmdline', reason: 'Reset reason',
+		},
+	};
+	const LANG_KEY = 'log-qr-reader.lang';
+
 	const $ = (id) => document.getElementById(id);
-	const state = { total: 0, text: '', meta: [], filter: 'all', query: '' };
+	const state = {
+		total: 0, text: '', meta: [], filter: 'all', query: '', lang: 'en',
+		status: ['waiting'], progress: { received: 0, total: 0, needed: 0, fps: 0, missing: [] },
+	};
 	const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
+	function detectLang() {
+		const forced = new URLSearchParams(location.search).get('lang');
+		if (forced && STRINGS[forced]) return forced;
+		let saved = null;
+		try { saved = localStorage.getItem(LANG_KEY); } catch { /* storage unavailable */ }
+		if (saved && STRINGS[saved]) return saved;
+		for (const l of navigator.languages || [navigator.language || 'en']) {
+			const s = l.toLowerCase();
+			if (s.startsWith('zh')) return /hant|tw|hk|mo/.test(s) ? 'zh-Hant' : 'zh-Hans';
+			if (s.startsWith('en')) return 'en';
+		}
+		return 'en';
+	}
+
+	function t(key, vars) {
+		const table = STRINGS[state.lang];
+		let s = table[key] ?? STRINGS.en[key] ?? key;
+		if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+		return s;
+	}
+
+	function applyStatic() {
+		document.documentElement.lang = state.lang;
+		document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+		document.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
+		document.querySelectorAll('[data-i18n-ph]').forEach((el) => el.setAttribute('placeholder', t(el.dataset.i18nPh)));
+		const paused = $('btn-pause').getAttribute('aria-pressed') === 'true';
+		$('btn-pause').setAttribute('aria-label', t(paused ? 'resume' : 'pause'));
+		document.querySelectorAll('#lang-menu [data-lang]').forEach((b) =>
+			b.setAttribute('aria-checked', String(b.dataset.lang === state.lang)));
+	}
+
+	function setLang(lang) {
+		if (!STRINGS[lang]) return;
+		state.lang = lang;
+		try { localStorage.setItem(LANG_KEY, lang); } catch { /* storage unavailable */ }
+		applyStatic();
+		renderStatus();
+		renderStats();
+		renderMeta();
+		renderLog();
+		emit('ui:lang', { lang });
+	}
+
 	let snackTimer = 0;
-	function snackbar(text) {
+	function snackbar(key, vars) {
 		const el = $('snackbar');
-		el.textContent = text;
+		el.textContent = t(key, vars);
 		el.classList.add('show');
 		clearTimeout(snackTimer);
 		snackTimer = setTimeout(() => el.classList.remove('show'), 2500);
@@ -40,32 +123,40 @@
 		state.total = total;
 	}
 
+	function renderStats() {
+		const p = state.progress;
+		const need = p.needed || p.total || 0;
+		$('stats-line').textContent = t('stats', {
+			received: p.received || 0, needed: need, fps: (p.fps || 0).toFixed(1), missing: (p.missing || []).length,
+		});
+	}
+
 	function setProgress(p) {
+		state.progress = p;
 		const total = p.total || 0;
 		if (total !== state.total) buildMap(total);
 		const need = p.needed || total;
 		const pct = need ? Math.min(100, Math.floor((p.received / need) * 100)) : 0;
 		$('ring').style.setProperty('--p', pct);
 		$('percent').textContent = pct + '%';
-		$('blocks').textContent = `${p.received} / ${need}`;
-		$('fps').textContent = (p.fps || 0).toFixed(1);
+		renderStats();
 		const missing = new Set(p.missing || []);
 		const recovered = new Set(p.recovered || []);
-		$('missing-count').textContent = missing.size;
 		const cells = $('block-map').children;
 		for (let i = 0; i < cells.length; i++)
 			cells[i].className = missing.has(i) ? '' : recovered.has(i) ? 'recovered' : 'ok';
 		if (p.received) $('hint').hidden = true;
 	}
 
-	function setStatus(text) { $('status-text').textContent = text; }
+	function renderStatus() { $('status-text').textContent = t(state.status[0], state.status[1]); }
+	function setStatus(key, vars) { state.status = [key, vars]; renderStatus(); }
 
 	function setTorchAvailable(ok) { $('btn-torch').hidden = !ok; }
 
 	function complete(result) {
 		state.text = result.text || '';
 		state.meta = result.meta || [];
-		setStatus('接收完成，CRC 校驗通過');
+		setStatus('done');
 		$('btn-open').disabled = false;
 		renderMeta();
 		renderLog();
@@ -75,14 +166,14 @@
 	function renderMeta() {
 		const el = $('meta');
 		el.textContent = '';
-		el.hidden = !state.meta.length;
 		for (const [k, v] of state.meta) {
 			const dt = document.createElement('dt');
 			const dd = document.createElement('dd');
-			dt.textContent = k;
+			dt.textContent = t(k);
 			dd.textContent = v;
 			el.append(dt, dd);
 		}
+		el.hidden = !state.meta.length || !(state.filter === 'all' || state.filter === 'state');
 	}
 
 	const levelOf = (line) => /\b(ERROR|FAIL|panic|Oops)\b/i.test(line) ? 'error' : /\bWARN/i.test(line) ? 'warn' : '';
@@ -102,7 +193,8 @@
 			const span = document.createElement('span');
 			if (lvl) span.className = 'l-' + lvl;
 			if (q) {
-				let i = 0, lower = line.toLowerCase(), at;
+				let i = 0, at;
+				const lower = line.toLowerCase();
 				while ((at = lower.indexOf(q, i)) >= 0) {
 					span.append(line.slice(i, at));
 					const m = document.createElement('mark');
@@ -122,8 +214,8 @@
 		log.appendChild(frag);
 		$('n-error').textContent = nErr;
 		$('n-warn').textContent = nWarn;
-		$('match-count').textContent = q ? `${hits} 筆` : '';
-		$('meta').hidden = state.filter !== 'state' && state.filter !== 'all' || !state.meta.length;
+		$('match-count').textContent = q ? t('matches', { n: hits }) : '';
+		$('meta').hidden = !state.meta.length || !(state.filter === 'all' || state.filter === 'state');
 		$('log').hidden = state.filter === 'state';
 	}
 
@@ -132,11 +224,35 @@
 		$('result').hidden = !on;
 	}
 
+	function openLangMenu(anchor) {
+		const menu = $('lang-menu');
+		const r = anchor.getBoundingClientRect();
+		menu.hidden = false;
+		menu.style.top = r.bottom + 4 + 'px';
+		menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
+		menu.querySelector('[aria-checked="true"]')?.focus();
+	}
+	function closeLangMenu() { $('lang-menu').hidden = true; }
+
+	document.querySelectorAll('.btn-lang').forEach((b) => b.addEventListener('click', (e) => {
+		e.stopPropagation();
+		if ($('lang-menu').hidden) openLangMenu(e.currentTarget);
+		else closeLangMenu();
+	}));
+	$('lang-menu').addEventListener('click', (e) => {
+		const item = e.target.closest('[data-lang]');
+		if (!item) return;
+		setLang(item.dataset.lang);
+		closeLangMenu();
+	});
+	document.addEventListener('click', (e) => { if (!e.target.closest('#lang-menu')) closeLangMenu(); });
+	document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLangMenu(); });
+
 	$('btn-pause').addEventListener('click', (e) => {
 		const paused = e.currentTarget.getAttribute('aria-pressed') !== 'true';
 		e.currentTarget.setAttribute('aria-pressed', String(paused));
-		e.currentTarget.setAttribute('aria-label', paused ? '繼續' : '暫停');
-		setStatus(paused ? '已暫停' : '掃描中…');
+		e.currentTarget.setAttribute('aria-label', t(paused ? 'resume' : 'pause'));
+		setStatus(paused ? 'paused' : 'scanning');
 		emit('ui:pause', { paused });
 	});
 	$('btn-torch').addEventListener('click', (e) => {
@@ -150,14 +266,14 @@
 		setProgress({ received: 0, total: 0 });
 		$('btn-open').disabled = true;
 		$('hint').hidden = false;
-		setStatus('等待第一個區塊…');
+		setStatus('waiting');
 		emit('ui:reset');
 	});
 	$('btn-open').addEventListener('click', () => showResult(true));
 	$('btn-back').addEventListener('click', () => showResult(false));
 	$('btn-copy').addEventListener('click', async () => {
-		try { await navigator.clipboard.writeText(state.text); snackbar('已複製'); }
-		catch { snackbar('無法複製'); }
+		try { await navigator.clipboard.writeText(state.text); snackbar('copied'); }
+		catch { snackbar('copyFailed'); }
 	});
 	$('btn-save').addEventListener('click', () => emit('ui:save', { text: state.text }));
 	$('btn-share').addEventListener('click', () => emit('ui:share', { text: state.text }));
@@ -168,5 +284,10 @@
 		renderLog();
 	}));
 
-	window.ui = { setSession, setProgress, setStatus, setTorchAvailable, complete, snackbar };
+	state.lang = detectLang();
+	applyStatic();
+	renderStatus();
+	renderStats();
+
+	window.ui = { setSession, setProgress, setStatus, setTorchAvailable, complete, snackbar, t, lang: () => state.lang, setLang };
 })();
