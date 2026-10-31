@@ -512,8 +512,7 @@ static int arb_bus_id_test(void)
 	f.bus.apids = NULL;
 	f.bus.id = 1;
 	check(pmic_arb_init_mapping(&f.bus) == 0 &&
-	      f.bus.base_apid == 7 && f.bus.apid_count == 5,
-	      "select the APID window of a shared-register second bus");
+	      f.bus.base_apid == 7 && f.bus.apid_count == 5);
 	r = failed ? EIO : 0;
 out:
 	arb_case_free(&f);
