@@ -71,6 +71,8 @@ endif
 LINK          ?= linux
 LTO           ?= 1
 LTO_JOBS      ?= 8
+cc-version    := $(shell $(CC) --version 2>/dev/null | head -n1)
+cc-family     := $(if $(findstring clang,$(cc-version)),clang,gcc)
 ifneq ($(shell test $(LTO_JOBS) -gt 0 2>/dev/null&&printf yes),yes)
 override LTO_JOBS := 8
 endif
@@ -182,7 +184,12 @@ default-cflags += -O$(OPTIMIZE)
 default-cxxflags += -O$(OPTIMIZE)
 ifneq ($(OPTIMIZE),0)
 ifneq ($(LTO),0)
+ifeq ($(cc-family),clang)
+default-ccflags += -flto=thin
+default-ldflags += -Wl,--thinlto-jobs=$(LTO_JOBS)
+else
 default-ccflags += -flto=$(LTO_JOBS)
+endif
 endif
 endif
 else
@@ -191,7 +198,6 @@ default-cxxflags += -O0
 endif
 
 build-options-stamp := $(O)/.build-options
-cc-version := $(shell $(CC) --version 2>/dev/null | head -n1)
 build-options-value := \
 	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
 	CC=$(CC)|CC_VERSION=$(cc-version)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
