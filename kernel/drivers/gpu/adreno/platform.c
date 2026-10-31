@@ -30,11 +30,7 @@ static int probe_check(device*dev){
 }
 static void report_faults(void*context){
 	adreno_platform*gpu=context;
-	if(gpu->exec.state!=ADRENO_EXEC_RUNNING||
-		__atomic_load_n(&gpu->exec.irq_error,__ATOMIC_ACQUIRE))return;
-	(void)iommu_report_faults(gpu->dev);
-	(void)iommu_report_faults(gpu->gmu->dev);
-	if(gpu->config.info->backend->fault_state)gpu->config.info->backend->fault_state(&gpu->exec);
+	adreno_exec_report_fault(&gpu->exec);
 }
 static int native_power(void*context,bool on){
 	adreno_platform*gpu=context;
@@ -137,25 +133,15 @@ static bool gpu_irq(unsigned irq,void*context){
 }
 static bool gmu_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
-	uintn_t flags;
-	bool handled=false;
 	(void)irq;
-	flags=spinlock_lock_irqsave(&gpu->exec.ring_lock);
-	if(gpu->exec.state==ADRENO_EXEC_RUNNING&&gpu->config.info->backend->gmu_irq)
-		handled=gpu->config.info->backend->gmu_irq(&gpu->exec,false);
-	spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
-	return handled;
+	return gpu->config.info->backend->gmu_irq&&
+		gpu->config.info->backend->gmu_irq(&gpu->exec,false);
 }
 static bool hfi_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
-	uintn_t flags;
-	bool handled=false;
 	(void)irq;
-	flags=spinlock_lock_irqsave(&gpu->exec.ring_lock);
-	if(gpu->exec.state==ADRENO_EXEC_RUNNING&&gpu->config.info->backend->gmu_irq)
-		handled=gpu->config.info->backend->gmu_irq(&gpu->exec,true);
-	spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
-	return handled;
+	return gpu->config.info->backend->gmu_irq&&
+		gpu->config.info->backend->gmu_irq(&gpu->exec,true);
 }
 static int irqs(adreno_platform*gpu){
 	irq_type type;

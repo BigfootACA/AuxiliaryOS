@@ -19,6 +19,9 @@ typedef struct model{
 	unsigned zap_loads,zap_resumes,zap_stops;
 	unsigned snapshots;
 	unsigned fault_selects;
+	unsigned report_reads,report_writes;
+	unsigned irq_mmio_after_latch;
+	bool reporting,latch_on_read,monitor_irq;
 	bool drop_snapshot,gx_off,secure_pending;
 	bool reject_secure,reject_resume,allow_zap_stop,collapse_gx;
 	adreno_mem copy_ib;
@@ -260,8 +263,18 @@ static void ring(model*m,uint32_t target){
 	if(!budget)m->bad++;
 	m->regs[AD_CP_RPTR]=ptr;
 }
+static void read_register(void*context,uint32_t reg,uint32_t value){
+	model*m=context;
+	(void)reg;(void)value;
+	if(m->monitor_irq&&m->exec.irq_error)m->irq_mmio_after_latch++;
+	if(!m->reporting)return;
+	m->report_reads++;
+	if(m->latch_on_read)m->exec.irq_error=BIT(9);
+}
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(m->monitor_irq&&m->exec.irq_error)m->irq_mmio_after_latch++;
+	if(m->reporting)m->report_writes++;
 	if(reg==0x908U){
 		if(value!=1U||m->exec.irq_error||!m->exec.power_on||m->exec.state!=ADRENO_EXEC_RUNNING)m->bad++;
 		m->fault_selects++;
@@ -322,7 +335,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	if(reg==AD_CP_WPTR)ring(m,value);
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=noop,
-	.release=noop,.now=now,.progress=progress,.written=written};
+	.release=noop,.now=now,.progress=progress,.read=read_register,.written=written};
 static int memory(model*m,adreno_mem*mem,size_t size){
 	dma_buffer_view*view=NULL;
 	int error=adreno_mem_alloc(&m->dma,mem,size);
@@ -355,10 +368,16 @@ static bool snapshot_test(model*m){
 	bool valid=!adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))&&m->snapshots==1U&&
 		*(uint32_t*)m->cfg.memstore.cpu==0xabcdefU&&!m->regs[0x902U];
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)valid=valid&&values[i]==0x12340000U+i;
+	m->reporting=true,m->latch_on_read=true;
+	adreno_gen6_fault_state(&m->exec);
+	valid=valid&&!m->report_reads&&!m->report_writes&&!m->exec.irq_error;
+	m->latch_on_read=false;
 	m->exec.irq_error=BIT(9);
 	m->cfg.mmio[0].base=NULL,m->cfg.mmio[1].base=NULL;
 	valid=valid&&adreno_gen6_snapshot(&m->exec,regs,values,ARRAY_SIZE(regs))==EIO&&m->snapshots==1U;
 	adreno_gen6_fault_state(&m->exec);
+	valid=valid&&!m->report_reads&&!m->report_writes;
+	m->reporting=false;
 	m->cfg.mmio[0].base=(void*)m->regs;
 	m->cfg.mmio[1].base=(void*)(m->regs+0x1f000U);
 	m->exec.irq_error=0U;
@@ -377,14 +396,22 @@ static bool snapshot_test(model*m){
 	m->drop_snapshot=false;
 	memcpy(m->cfg.mmio,saved,sizeof(saved));
 	m->regs[AD_GMU_AO_STATUS]=BIT(0);
+	m->monitor_irq=true;
 	valid=valid&&adreno_gen6_gmu_irq(&m->exec,false)&&m->exec.irq_error==EIO&&
+		m->exec.fault_count==1U&&m->exec.fault_regs[0].reg==AD_GMU_AO_STATUS&&
+		m->exec.fault_regs[0].value==BIT(0)&&
 		!m->regs[A6_RBBM_INT_MASK]&&m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&
 		m->regs[AD_GMU_AO_MASK]==UINT32_MAX;
 	m->regs[AD_GMU_AO_STATUS]=BIT(3);
-	valid=valid&&adreno_gen6_gmu_irq(&m->exec,false)&&m->exec.irq_error==EIO;
+	valid=valid&&adreno_gen6_gmu_irq(&m->exec,false)&&m->exec.irq_error==EIO&&
+		m->exec.fault_regs[0].value==BIT(0)&&!m->irq_mmio_after_latch;
+	m->monitor_irq=false;
 	m->regs[AD_GMU_AO_STATUS]=0U;
 	valid=valid&&!adreno_exec_abort(&m->exec)&&!adreno_exec_start(&m->exec)&&
 		!adreno_exec_stop(&m->exec)&&!m->bad;
+	m->reporting=true;
+	valid=valid&&!adreno_gen6_gmu_irq(&m->exec,false)&&!m->report_reads&&!m->report_writes;
+	m->reporting=false;
 	return valid;
 }
 
@@ -429,22 +456,62 @@ out:
 }
 static bool fault_capture(model*m){
 	if(adreno_exec_start(&m->exec))return false;
+	uint32_t ib_words[]={0x11223344U,0x55667788U};
+	adreno_mem ib={.cpu=ib_words,.iova=0x200000U,.size=sizeof(ib_words)};
+	m->exec.active_ib=&ib,m->exec.active_ib_words=ARRAY_SIZE(ib_words),m->exec.active_ib_buffers=1U;
+	((uint32_t*)m->cfg.ring.cpu)[8192U-5U]=0x7abcdef0U;
+	((uint32_t*)m->cfg.ring.cpu)[0]=0x12345678U;
+	*(uint32_t*)m->cfg.memstore.cpu=0x1234U;
+	*(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+ADRENO_CHECKPOINT_OFFSET)=0x123405U;
 	const uint32_t regs[]={0x823U,0x824U,0x821U,AD_CP_RPTR,
 		0x928U,0x929U,0x92aU,0x92bU,0x92cU,0x92dU};
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)m->regs[regs[i]]=i?0x100U+i:1U;
+	m->regs[AD_CP_RPTR]=3U;
 	m->regs[0x909U]=0x70a18003U;
 	m->regs[0x201U]=BIT(9);
+	m->monitor_irq=true;
 	bool valid=adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&
 		m->exec.fault_count==12U&&m->fault_selects==1U&&!m->bad&&
 		m->exec.fault_regs[0].reg==0x201U&&m->exec.fault_regs[0].value==BIT(9)&&
-		m->exec.fault_regs[11].reg==0x909U&&m->exec.fault_regs[11].value==0x70a18003U;
+		m->exec.fault_regs[11].reg==0x909U&&m->exec.fault_regs[11].value==0x70a18003U&&
+		m->exec.fault_memstore==0x1234U&&m->exec.fault_checkpoint==0x123405U&&
+		m->exec.fault_ring_count==16U&&
+		m->exec.fault_ring[0]==0x7abcdef0U&&m->exec.fault_ring[5]==0x12345678U&&
+		m->exec.fault_ib_count==2U&&
+		m->exec.fault_ib_iova==ib.iova&&!memcmp(m->exec.fault_ib,ib_words,sizeof(ib_words));
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)
 		valid=valid&&m->exec.fault_regs[i+1U].reg==regs[i]&&
-			m->exec.fault_regs[i+1U].value==(i?0x100U+i:1U);
+			m->exec.fault_regs[i+1U].value==(i==3U?3U:i?0x100U+i:1U);
 	m->regs[0x909U]=0U,m->regs[0x201U]=BIT(9);
 	valid=valid&&!adreno_exec_irq(&m->exec)&&m->fault_selects==1U&&
-		m->exec.fault_regs[11].value==0x70a18003U;
-	return !adreno_exec_abort(&m->exec)&&valid;
+		m->exec.fault_regs[11].value==0x70a18003U&&!m->irq_mmio_after_latch;
+	m->monitor_irq=false;
+	memset(ib_words,0,sizeof(ib_words));
+	m->exec.active_ib=NULL;
+	void*ring=m->cfg.ring.cpu,*memstore=m->cfg.memstore.cpu;
+	m->cfg.ring.cpu=NULL,m->cfg.memstore.cpu=NULL;
+	m->reporting=true;
+	adreno_gen6_fault_state(&m->exec);
+	valid=valid&&!m->report_reads&&!m->report_writes&&m->exec.fault_ib[0]==0x11223344U&&
+		m->exec.fault_ib[1]==0x55667788U&&m->exec.fault_ring[0]==0x7abcdef0U;
+	m->reporting=false;
+	m->cfg.ring.cpu=ring,m->cfg.memstore.cpu=memstore;
+	if(adreno_exec_abort(&m->exec)||!valid)return false;
+	uint32_t*large=calloc(1025U,sizeof(uint32_t));
+	if(!large)return false;
+	ib=(adreno_mem){.cpu=large,.iova=0x200000U,.size=1025U*4U};
+	large[1023]=0x87654321U,large[1024]=0xdeadbeefU;
+	valid=!adreno_exec_start(&m->exec);
+	if(valid){
+		m->exec.active_ib=&ib,m->exec.active_ib_words=1025U,m->exec.active_ib_buffers=1U;
+		m->regs[0x201U]=BIT(9);
+		valid=adreno_exec_irq(&m->exec)&&m->exec.fault_ib_words==1025U&&
+			m->exec.fault_ib_count==1024U&&m->exec.fault_ib[1023]==0x87654321U;
+		m->exec.active_ib=NULL;
+		valid=!adreno_exec_abort(&m->exec)&&valid;
+	}
+	free(large);
+	return valid;
 }
 static bool copy_restart(model*m){
 	adreno_mem ib={0};

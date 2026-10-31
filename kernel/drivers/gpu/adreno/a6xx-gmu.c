@@ -173,59 +173,8 @@ int adreno_gen6_gmu_stop(adreno_exec*exec,bool force){
 	return first;
 }
 bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi){
-	uint32_t status;
-	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return true;
-	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)return false;
-	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
-	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
-		(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
-		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
-		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
-		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
-		log_error("adreno: GMU %s fault IRQ %#x",hfi?"HFI":"AO",status);
-	}
-	return true;
+	return adreno_exec_gmu_irq(exec,hfi);
 }
 void adreno_gen6_fault_state(adreno_exec*exec){
-	uint32_t status,opcode,rptr,power;
-	if(!exec||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
-		exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||!exec->firmware_started)return;
-	if(adreno_read(exec,A6_GMU_POWER,&power)||power&BIT(6))return;
-	if(!adreno_read(exec,0x823U,&status)&&(status&BIT(0))&&
-		!adreno_write(exec,0x908U,1U)&&!adreno_read(exec,0x909U,&opcode))
-		log_error("Adreno CP_OPCODE_ERROR status %#x SQE_STAT[1] %#x",status,opcode);
-	const uint32_t regs[]={0x201U,0x210U,0x821U,0x823U,0x824U,
-		AD_CP_RPTR,AD_CP_WPTR,0x928U,0x929U,0x92aU,0x92bU,0x92cU,0x92dU,
-		AD_GMU_INIT_RESULT,AD_GMU_CONFIG,AD_GMU_AO_STATUS,
-		AD_GMU_INTR_INFO,A6_GMU_POWER,AD_GMU_BUSY,0x1cbffU};
-	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
-		uint32_t value;
-		if(!adreno_read(exec,regs[i],&value))log_error("Adreno fault register %#x = %#x",regs[i],value);
-	}
-	const uint32_t state[]={
-		0xe00U,0xe01U,0xe05U,0xe06U,0xe07U,0xe08U,0xe09U,0xe0aU,
-		0xe0bU,0xe0cU,0xe0dU,0xe0eU,0xe17U,0xe18U,0xe19U,
-		0xae01U,0xae02U,0xb600U,0xb601U,0xb604U,0xb180U,0xb181U,
-		0xa9b0U,0xa9b1U,0xa9b4U,0xa9b5U,0xa9bbU,0xa9bcU,
-		0xa9e2U,0xa9e3U,0xa9e6U,0xa9e7U,0xa9e8U,0xa9e9U,
-		0xa9eaU,0xa9ebU,0xa9ecU,0xa9edU,0xa9eeU,0xa9efU,
-		0xa9f0U,0xa9f1U,0xa9f2U,0xa9f3U,0xaa00U,0xb980U,
-		0xb987U,0xb997U,0xb998U,0x8e04U,0x8e07U,0x8e08U,
-		0x8400U,0x8405U,0x8406U,0x8c00U,0x8c17U,0x8c18U,
-		0x8c19U,0x8c1aU,0xb4c0U,0xb4c1U,0xb4c2U,0xb4c3U,0xb4c4U,
-	};
-	uint32_t values[ARRAY_SIZE(state)];
-	int error=adreno_gen6_snapshot(exec,state,values,ARRAY_SIZE(state));
-	if(error)log_error("Adreno fault snapshot: %s",strerror(error));
-	else for(unsigned i=0;i<ARRAY_SIZE(state);i++)
-		log_error("Adreno fault state %#x = %#x",state[i],values[i]);
-	const adreno_mem*ring=&exec->config->ring;
-	unsigned size=ring->size/4U;
-	if(ring->cpu&&size>=16U&&!adreno_read(exec,AD_CP_RPTR,&rptr)&&rptr<size){
-		const volatile uint32_t*words=ring->cpu;
-		for(unsigned i=0;i<16U;i++){
-			unsigned index=(rptr+size-8U+i)%size;
-			log_error("Adreno fault ring %#"FMT_H64" = %#x",ring->iova+index*4U,words[index]);
-		}
-	}
+	adreno_exec_report_fault(exec);
 }

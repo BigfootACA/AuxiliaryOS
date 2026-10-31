@@ -4,7 +4,7 @@
 #define SNAPSHOT_SCRIPT 64U
 #define SNAPSHOT_DATA 2048U
 
-int adreno_gen6_snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,unsigned count){
+static int snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,unsigned count){
 	uint32_t power,status,selector=UINT32_MAX;
 	unsigned used=0;
 	int error;
@@ -45,4 +45,12 @@ int adreno_gen6_snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,un
 	adreno_barrier();
 	memcpy(values,(uint8_t*)mem->cpu+SNAPSHOT_DATA,count*4U);
 	return 0;
+}
+
+int adreno_gen6_snapshot(adreno_exec*exec,const uint32_t*regs,uint32_t*values,unsigned count){
+	if(!exec||!exec->config)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	int error=snapshot(exec,regs,values,count);
+	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	return error;
 }

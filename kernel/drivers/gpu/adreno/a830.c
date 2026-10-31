@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include"exec.h"
-#include<crc.h>
-#include<kernel/core/irq.h>
 
 /* Linux a8xx_catalog.c; pipe masks use the hardware aperture IDs. */
 typedef struct setting{uint32_t reg,value,pipes;}setting;
@@ -131,73 +129,6 @@ int adreno_a830_hwcg(adreno_exec*exec){
 	return 0;
 }
 
-static void cpu_buffer_state(adreno_exec*exec){
-#if defined(__aarch64__)
-	uint64_t saved,par,mair,el;
-	asm volatile("mrs %0,currentel":"=r"(el));
-	if(el!=4U)return;
-	uintn_t flags=irq_save();
-	asm volatile(
-		"mrs %0,par_el1\n"
-		"dsb sy\n"
-		"at s1e1r,%3\n"
-		"isb\n"
-		"mrs %1,par_el1\n"
-		"mrs %2,mair_el1\n"
-		"msr par_el1,%0\n"
-		"isb"
-		:"=&r"(saved),"=&r"(par),"=&r"(mair)
-		:"r"((uintptr_t)exec->config->icache.cpu):"memory"
-	);
-	irq_restore(flags);
-	log_error("GMU CPU buffer %p PAR %#llx MAIR %#llx",exec->config->icache.cpu,
-		(unsigned long long)par,(unsigned long long)mair);
-#else
-	(void)exec;
-#endif
-}
-
-static int tcm_state(adreno_exec*exec,bool data){
-	uint32_t words[32];
-	int error;
-	if((error=adreno_write(exec,AD_CX_TCM_ADDR,BIT(31)|(data?BIT(20):0U))))return error;
-	for(unsigned i=0;i<4096U;i++){
-		if((error=adreno_read(exec,AD_CX_TCM_DATA,&words[i&31U])))break;
-		if((i&31U)==31U)log_error("GMU %s %#x CRC %#x first %#x",data?"DTCM":"ITCM",
-			(data?0x10004000U:0U)+(i-31U)*4U,crc32(words,sizeof(words)),words[0]);
-	}
-	(void)adreno_write(exec,AD_CX_TCM_ADDR,0U);
-	return error;
-}
-
 void adreno_a830_fault_state(adreno_exec*exec){
-	uint32_t power,result,config,before,after,words[4];
-	uint64_t start;
-	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
-		exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||!exec->firmware_started)return;
-	cpu_buffer_state(exec);
-	if(adreno_read(exec,AD_GMU_PWR_STATUS,&power)||!(power&3U)||
-		adreno_read(exec,AD_GMU_INIT_RESULT,&result)||(result&0xe00U)||
-		adreno_read(exec,AD_GMU_CONFIG,&config)||(config&BIT(9))||
-		adreno_read(exec,AD_CX_TCM_ADDR,&words[0])||
-		adreno_read(exec,AD_GMU_DTCM+0xff7U,&before))return;
-	if(tcm_state(exec,false)||tcm_state(exec,true))return;
-	if(adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX))return;
-	adreno_barrier();
-	if(adreno_write(exec,AD_GMU_CONFIG,config|BIT(9)))return;
-	adreno_barrier();
-	start=adreno_now(exec);
-	do{
-		if(adreno_read(exec,AD_GMU_DTCM+0xff7U,&after))return;
-		if(after!=before)break;
-		adreno_progress(exec);
-	}while(adreno_now(exec)-start<1U);
-	log_error("GMU NMI progress %#x -> %#x",before,after);
-	if(adreno_write(exec,AD_CX_TCM_ADDR,BIT(20)|BIT(31)))return;
-	for(unsigned i=0;i<4096U;i++){
-		if(adreno_read(exec,AD_CX_TCM_DATA,&words[i&3U]))break;
-		if(i>=3072U&&(i&3U)==3U)log_error("GMU DTCM %#x: %08x %08x %08x %08x",
-			0x10004000U+(i-3U)*4U,words[0],words[1],words[2],words[3]);
-	}
-	(void)adreno_write(exec,AD_CX_TCM_ADDR,0U);
+	adreno_exec_report_fault(exec);
 }

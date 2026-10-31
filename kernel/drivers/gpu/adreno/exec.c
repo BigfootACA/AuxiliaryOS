@@ -65,6 +65,7 @@ int adreno_read(adreno_exec*exec,uint32_t reg,uint32_t*out){
 	volatile uint8_t*address=reg_address(exec,reg);
 	if(!address||!out)return ERANGE;
 	*out=mmio_read32((void*)address);
+	if(exec->config->ops->read)exec->config->ops->read(exec->config->context,reg,*out);
 	return 0;
 }
 int adreno_write(adreno_exec*exec,uint32_t reg,uint32_t value){
@@ -186,6 +187,7 @@ static int start(adreno_exec*exec){
 	}
 	exec->wptr=0;
 	exec->fault_count=0;
+	exec->fault_ring_count=0,exec->fault_ib_count=0,exec->fault_checkpoint=0,exec->fault_memstore=0;
 	memzero(cfg->memstore.cpu,cfg->memstore.size);
 	if((error=publish(exec,&cfg->memstore,0U,cfg->memstore.size))!=0){
 		stage="memstore publish";goto fail;
@@ -204,7 +206,8 @@ fail:
 	(void)shutdown(exec,true);
 	return error;
 }
-static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*fence){
+static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*fence,
+	const adreno_mem*ib,unsigned ib_words,unsigned ib_buffers){
 	uint32_t buffer[256],next;
 	uintn_t flags;
 	int error;
@@ -217,6 +220,7 @@ static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*
 	count+=exec->config->info->backend->fence(exec,buffer+count,next);
 	{
 		uint32_t old_wptr=exec->wptr;
+		exec->active_ib=ib,exec->active_ib_words=ib_words,exec->active_ib_buffers=ib_buffers;
 		exec->submitted=next;
 		error=adreno_ring_publish(exec,buffer,count);
 		if(error)exec->submitted--,exec->wptr=old_wptr;
@@ -231,6 +235,50 @@ int adreno_exec_nop(adreno_exec*exec,uint32_t*fence){
 	uint32_t words[]={exec->config->info->backend->packet(AD_CP_NOP,1U),0U};
 	return adreno_exec_submit(exec,words,ARRAY_SIZE(words),fence);
 }
+/* ring_lock pins active_ib and serializes the first fault. */
+static void capture_memory(adreno_exec*exec){
+	const adreno_mem*mem=&exec->config->memstore,*ring=&exec->config->ring;
+	adreno_barrier();
+	if(mem->cpu&&mem->size>=4U)exec->fault_memstore=*(volatile uint32_t*)mem->cpu;
+	if(mem->cpu&&mem->size>=ADRENO_CHECKPOINT_OFFSET+4U)
+		exec->fault_checkpoint=*(volatile uint32_t*)((uint8_t*)mem->cpu+ADRENO_CHECKPOINT_OFFSET);
+	for(unsigned i=0;i<exec->fault_count;i++)if(exec->fault_regs[i].reg==exec->config->info->backend->rptr){
+		unsigned size=ring->size/4U,rptr=exec->fault_regs[i].value;
+		if(!ring->cpu||size<ARRAY_SIZE(exec->fault_ring)||rptr>=size)break;
+		unsigned first=(rptr+size-8U)%size;
+		exec->fault_ring_iova=ring->iova+first*4U;
+		exec->fault_ring_base=ring->iova,exec->fault_ring_size=ring->size;
+		exec->fault_ring_count=ARRAY_SIZE(exec->fault_ring);
+		for(unsigned n=0;n<exec->fault_ring_count;n++)
+			exec->fault_ring[n]=((volatile uint32_t*)ring->cpu)[(first+n)%size];
+		break;
+	}
+	if(exec->active_ib){
+		mem=exec->active_ib;
+		exec->fault_ib_iova=mem->iova,exec->fault_ib_words=exec->active_ib_words;
+		exec->fault_ib_buffers=exec->active_ib_buffers;
+		exec->fault_ib_count=MIN(exec->active_ib_words,ARRAY_SIZE(exec->fault_ib));
+		for(unsigned i=0;i<exec->fault_ib_count;i++)
+			exec->fault_ib[i]=((volatile uint32_t*)mem->cpu)[i];
+	}
+}
+void adreno_exec_report_fault(adreno_exec*exec){
+	if(!exec||!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return;
+	for(unsigned i=0;i<exec->fault_count;i++)
+		log_err("Adreno IRQ register %#x = %#x",exec->fault_regs[i].reg,exec->fault_regs[i].value);
+	log_err("Adreno checkpoint completed %#x",exec->fault_checkpoint);
+	for(unsigned i=0;i<exec->fault_ring_count;i++){
+		uint64_t base=exec->fault_ring_base;
+		uint64_t offset=(exec->fault_ring_iova-base+i*4U)%exec->fault_ring_size;
+		log_err("Adreno IRQ ring %#"FMT_H64" = %#x",base+offset,exec->fault_ring[i]);
+	}
+	if(exec->fault_ib_count)log_err("Adreno fault IB %#"FMT_H64" dwords %u dump %u buffers %u",
+		exec->fault_ib_iova,exec->fault_ib_words,exec->fault_ib_count,exec->fault_ib_buffers);
+	for(unsigned i=0;i<exec->fault_ib_count;i++){
+		log_err("Adreno fault PM4 %#"FMT_H64" = %#x",exec->fault_ib_iova+i*4U,exec->fault_ib[i]);
+		if(!(i&15U))task_yield_if_safe();
+	}
+}
 bool adreno_exec_irq(adreno_exec*exec){
 	uint32_t status=0,done=0,submitted=0;
 	bool handled=false,bad_fence=false,first_fault=false;
@@ -242,12 +290,19 @@ bool adreno_exec_irq(adreno_exec*exec){
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		adreno_read(exec,backend->int_status,&status)||!status)goto out;
 	if(status&backend->irq_fault){
+		exec->fault_regs[0]=(adreno_reg){.reg=backend->int_status,.value=status};
+		exec->fault_count=1U;
 		if(backend->capture_fault)backend->capture_fault(exec,status);
+		else{
+			uint32_t rptr;
+			if(!adreno_read(exec,backend->rptr,&rptr))
+				exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=backend->rptr,.value=rptr};
+		}
+		capture_memory(exec);
 		(void)adreno_write(exec,backend->int_mask,0U);
 		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
 		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
-		first_fault=!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE);
-		if(first_fault)__atomic_store_n(&exec->irq_error,status,__ATOMIC_RELEASE);
+		first_fault=true;
 	}
 	(void)adreno_write(exec,backend->int_clear,status);
 	if(status&backend->irq_fence){
@@ -258,16 +313,41 @@ bool adreno_exec_irq(adreno_exec*exec){
 			(void)adreno_write(exec,backend->int_mask,0U);
 			(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
 			(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
-			__atomic_store_n(&exec->irq_error,EPROTO,__ATOMIC_RELEASE);
+			if(!first_fault)capture_memory(exec);
 		}
 		else __atomic_store_n(&exec->completed,done,__ATOMIC_RELEASE);
 	}
+	if(first_fault||bad_fence)
+		__atomic_store_n(&exec->irq_error,first_fault?status:EPROTO,__ATOMIC_RELEASE);
 	handled=true;
 out:
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	if(first_fault)log_err("adreno: fault IRQ %#x fence %u/%u",
 		status,exec->completed,exec->submitted);
 	if(bad_fence)log_err("adreno: fence IRQ %#x returned %u beyond submitted %u",status,done,submitted);
+	return handled;
+}
+bool adreno_exec_gmu_irq(adreno_exec*exec,bool hfi){
+	uint32_t status;
+	bool handled=false;
+	if(!exec||!exec->config)return false;
+	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	if(exec->state!=ADRENO_EXEC_RUNNING)goto out;
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){handled=true;goto out;}
+	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)goto out;
+	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
+	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
+		exec->fault_regs[0]=(adreno_reg){.reg=hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,.value=status};
+		exec->fault_count=1U;
+		capture_memory(exec);
+		(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
+		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
+	}
+	handled=true;
+out:
+	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	return handled;
 }
 static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
@@ -281,7 +361,12 @@ static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 		if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence)return 0;
 		adreno_progress(exec);
 	}while(adreno_now(exec)-start<timeout);
-	__atomic_store_n(&exec->irq_error,ETIMEDOUT,__ATOMIC_RELEASE);
+	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	if(!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		capture_memory(exec);
+		__atomic_store_n(&exec->irq_error,ETIMEDOUT,__ATOMIC_RELEASE);
+	}
+	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	return ETIMEDOUT;
 }
 static int shutdown(adreno_exec*exec,bool force){
@@ -366,7 +451,7 @@ int adreno_exec_submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint
 	int error;
 	if(!exec||!exec->config)return EINVAL;
 	if((error=lock_exec(exec)))return error;
-	error=submit(exec,words,count,fence);
+	error=submit(exec,words,count,fence,NULL,0U,0U);
 	mutex_unlock(&exec->lock);
 	return error;
 }
@@ -414,7 +499,7 @@ int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeou
 	if(!exec->config->info->backend->emit_2d)return ENOTSUP;
 	if((error=exec->config->info->backend->emit_2d(exec,op,words,ARRAY_SIZE(words),&count)))return error;
 	if((error=lock_exec(exec)))return error;
-	error=submit(exec,words,count,&fence);
+	error=submit(exec,words,count,&fence,NULL,0U,0U);
 	if(!error)error=wait(exec,fence,timeout);
 	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))(void)shutdown(exec,true);
 	mutex_unlock(&exec->lock);
@@ -478,7 +563,7 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		if(exec->active_gx<exec->config->gx_count)timing->khz=exec->config->gx[exec->active_gx].khz;
 	}
 	if(!error){
-		stage="submit";error=submit(exec,words,buffers*4U,&fence);
+		stage="submit";error=submit(exec,words,buffers*4U,&fence,commands,ends[buffers-1U],buffers);
 		if(sequence)*sequence=fence;
 		if(timing)timing->submit_us=elapsed(&stamp);
 	}
@@ -495,42 +580,19 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 	if(error)log_err("adreno: indirect %s: %s target %u fence %u/%u memstore %u "
 		"IRQ %#x state %u power %u failed %u recoveries %u wptr %u",
 		stage,strerror(error),fence,exec->completed,exec->submitted,
-		*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
+		exec->irq_error?exec->fault_memstore:*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
 		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
 	if(error&&(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
-		for(unsigned i=0;i<exec->fault_count;i++)
-			log_err("Adreno IRQ register %#x = %#x",exec->fault_regs[i].reg,exec->fault_regs[i].value);
-		const adreno_mem*memstore=&exec->config->memstore;
-		if(memstore->cpu&&memstore->size>=ADRENO_CHECKPOINT_OFFSET+4U)
-			log_err("Adreno checkpoint completed %#x",
-				*(volatile uint32_t*)((uint8_t*)memstore->cpu+ADRENO_CHECKPOINT_OFFSET));
-		for(unsigned i=0;i<exec->fault_count;i++)if(exec->fault_regs[i].reg==exec->config->info->backend->rptr){
-			const adreno_mem*ring=&exec->config->ring;
-			unsigned size=ring->size/4U,rptr=exec->fault_regs[i].value;
-			if(!ring->cpu||rptr>=size)break;
-			for(unsigned n=0;n<16U;n++){
-				unsigned index=(rptr+size-8U+n)%size;
-				log_err("Adreno IRQ ring %#"FMT_H64" = %#x",ring->iova+index*4U,
-					((volatile uint32_t*)ring->cpu)[index]);
-			}
-			break;
-		}
-		if(exec->power_on){
-			const volatile uint32_t*pm4=commands->cpu;
-			unsigned count=MIN(ends[buffers-1],1024U);
-			log_err("Adreno fault IB %#"FMT_H64" dwords %u dump %u buffers %u",
-				commands->iova,ends[buffers-1],count,buffers);
-			for(unsigned i=0;i<count;i++){
-				log_err("Adreno fault PM4 %#"FMT_H64" = %#x",commands->iova+i*4U,pm4[i]);
-				if(!(i&15U))task_yield_if_safe();
-			}
-		}
 		log_err("adreno: fault shutdown begin");
 		int stop_error=shutdown(exec,true);
 		log_err("adreno: fault shutdown end: %s state %u power %u",
 			strerror(stop_error),exec->state,exec->power_on);
+		adreno_exec_report_fault(exec);
 	}
+	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	exec->active_ib=NULL;
+	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	mutex_unlock(&exec->lock);
 	return error;
 }

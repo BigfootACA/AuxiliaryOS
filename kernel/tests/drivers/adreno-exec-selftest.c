@@ -22,6 +22,8 @@ typedef struct model{
 	uint64_t time;
 	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears,writes;
 	unsigned zap_resumes;
+	unsigned report_reads,report_writes;
+	bool reporting,latch_on_read;
 	bool allow_zap_stop;
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	unsigned ack_mode;
@@ -208,8 +210,16 @@ static void published(void*context,const adreno_mem*mem,size_t offset,size_t siz
 	if(i>=ARRAY_SIZE(m->publish_sizes)||!synced||
 		m->publish_offsets[i]!=offset||m->publish_sizes[i]!=size)m->bad++;
 }
+static void read_register(void*context,uint32_t reg,uint32_t value){
+	model*m=context;
+	(void)reg;(void)value;
+	if(!m->reporting)return;
+	m->report_reads++;
+	if(m->latch_on_read)m->exec.irq_error=BIT(9);
+}
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(m->reporting)m->report_writes++;
 	m->writes++;
 	if(reg==AD_CP_WPTR&&m->watch&&m->publications!=m->expected_publications)m->bad++;
 	if(reg==AD_GMU_RESET&&!value){
@@ -248,7 +258,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
 	.release=release,.report_faults=report_faults,.now=now,.progress=progress,
-	.written=written,.published=published};
+	.read=read_register,.written=written,.published=published};
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
 	mem->cpu=vmalloc(size);
 	if(!mem->cpu)return ENOMEM;
@@ -589,6 +599,14 @@ static int adreno_exec_selftest(void){
 	REQUIRE(m->secure_calls==1U&&m->zap_calls==1U&&m->power_votes==1U,
 		"hold power and secure firmware ownership through CP start");
 	REQUIRE(!m->rscc_wakes,"cold boot does not request a wake from an awake RSC");
+	m->reporting=true,m->latch_on_read=true;
+	m->cfg.info->backend->fault_state(&m->exec);
+	REQUIRE(!m->report_reads&&!m->report_writes&&!m->exec.irq_error,
+		"Gen8 reporter cannot race a newly latched IRQ through live MMIO");
+	m->latch_on_read=false,m->exec.irq_error=BIT(9);
+	m->cfg.info->backend->fault_state(&m->exec);
+	REQUIRE(!m->report_reads&&!m->report_writes,"Gen8 reporter performs no MMIO with a latched fault");
+	m->reporting=false,m->exec.irq_error=0U;
 	REQUIRE(m->bus_clears==1U&&!m->bus_halted&&m->regs[AD_GBIF_ACK]==3U,
 		"clear a retained bus halt before starting firmware");
 	{
@@ -719,6 +737,9 @@ static int adreno_exec_selftest(void){
 		m->exec.irq_error==BIT(9)&&m->exec.recoveries==recoveries&&m->writes>writes,
 		"retire a faulted batch to stopped state without an implicit restart");
 	REQUIRE(!m->fault_reports,"latched GPU faults never invoke a live MMIO reporter");
+	REQUIRE(m->exec.fault_ib_count==ARRAY_SIZE(fault_words)&&
+		!memcmp(m->exec.fault_ib,fault_words,sizeof(fault_words))&&!m->exec.active_ib,
+		"retain submitted command evidence after the caller's buffer is released");
 	m->drop_fence=false;
 	writes=m->writes,submitted=m->exec.submitted;
 	uint32_t rejected_fence=UINT32_MAX;
