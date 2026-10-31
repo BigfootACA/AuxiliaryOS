@@ -63,6 +63,7 @@ typedef struct adreno_backend{
 	unsigned required_count;
 	uint32_t rptr,wptr,int_status,int_clear,int_mask;
 	uint32_t irq_fence,irq_fault;
+	void(*capture_fault)(adreno_exec*exec,uint32_t status);
 	uint32_t(*packet)(unsigned opcode,unsigned words);
 	int(*validate)(const adreno_exec_config*cfg);
 	int(*cp_start)(adreno_exec*exec);

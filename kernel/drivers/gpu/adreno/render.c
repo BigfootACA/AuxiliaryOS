@@ -35,6 +35,7 @@ static struct{
 	uint64_t last_profile;
 	adreno_exec_timing last_execution;
 	size_t hint_size;
+	uint32_t checkpoint_sequence;
 	adreno_mem scratch[2];
 	adreno_mem retired[6];
 	bool retired_active;
@@ -307,6 +308,12 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		error=build(ops[i].op,ops[i].src,ops[i].dst,&command);
 		if(!error){
 			state=(adreno_compute_state){0};
+			if(backend.exec->config->checkpoints){
+				if(backend.checkpoint_sequence==0xffffffU){error=EOVERFLOW;goto out;}
+				command.checkpoint=++backend.checkpoint_sequence<<8;
+				dev_info(backend.dev,"Adreno checkpoint %#x op %zu format %u opcode %u",
+					command.checkpoint,i,ops[i].op->dst->format,command.opcode);
+			}
 			error=backend.exec->config->info->backend->emit_2d(backend.exec,&command,words,ARRAY_SIZE(words),&emitted);
 		}
 		if(error&&backend.exec->config->info->backend->paint&&backend.gpu->paint_validated){
@@ -543,6 +550,7 @@ static int prepare_engine(adreno_exec*exec,device*dev){
 	backend.retired_active=false;
 	INIT_DELAYED_WORK(&backend.retire_work,retry_retirements);
 	backend.hint_size=0,backend.last_profile=0;
+	backend.checkpoint_sequence=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
 	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,.validated=true,

@@ -185,6 +185,7 @@ static int start(adreno_exec*exec){
 		stage="secure init";goto fail;
 	}
 	exec->wptr=0;
+	exec->fault_count=0;
 	memzero(cfg->memstore.cpu,cfg->memstore.size);
 	if((error=publish(exec,&cfg->memstore,0U,cfg->memstore.size))!=0){
 		stage="memstore publish";goto fail;
@@ -241,6 +242,7 @@ bool adreno_exec_irq(adreno_exec*exec){
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		adreno_read(exec,backend->int_status,&status)||!status)goto out;
 	if(status&backend->irq_fault){
+		if(backend->capture_fault)backend->capture_fault(exec,status);
 		(void)adreno_write(exec,backend->int_mask,0U);
 		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
 		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
@@ -497,6 +499,23 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
 	if(error&&(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
+		for(unsigned i=0;i<exec->fault_count;i++)
+			log_err("Adreno IRQ register %#x = %#x",exec->fault_regs[i].reg,exec->fault_regs[i].value);
+		const adreno_mem*memstore=&exec->config->memstore;
+		if(memstore->cpu&&memstore->size>=ADRENO_CHECKPOINT_OFFSET+4U)
+			log_err("Adreno checkpoint completed %#x",
+				*(volatile uint32_t*)((uint8_t*)memstore->cpu+ADRENO_CHECKPOINT_OFFSET));
+		for(unsigned i=0;i<exec->fault_count;i++)if(exec->fault_regs[i].reg==exec->config->info->backend->rptr){
+			const adreno_mem*ring=&exec->config->ring;
+			unsigned size=ring->size/4U,rptr=exec->fault_regs[i].value;
+			if(!ring->cpu||rptr>=size)break;
+			for(unsigned n=0;n<16U;n++){
+				unsigned index=(rptr+size-8U+n)%size;
+				log_err("Adreno IRQ ring %#"FMT_H64" = %#x",ring->iova+index*4U,
+					((volatile uint32_t*)ring->cpu)[index]);
+			}
+			break;
+		}
 		if(exec->power_on){
 			const volatile uint32_t*pm4=commands->cpu;
 			unsigned count=MIN(ends[buffers-1],1024U);

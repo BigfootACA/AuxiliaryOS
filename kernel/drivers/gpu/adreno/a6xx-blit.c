@@ -26,6 +26,12 @@ static void setup(emitter*out,uint64_t scratch,uint32_t ccu){
 	word(out,adreno_pkt7(0x65U,1U));word(out,12U);
 	reg(out,0x8e07U,ccu);
 }
+static void checkpoint(emitter*out,adreno_exec*exec,uint32_t value){
+	if(!exec->config->checkpoints)return;
+	uint64_t address=exec->config->memstore.iova+ADRENO_CHECKPOINT_OFFSET;
+	word(out,adreno_pkt7(0x3dU,3U));word(out,address);word(out,address>>32);word(out,value);
+	word(out,adreno_pkt7(0x12U,0U));
+}
 static void blit_mode(emitter*out,uint32_t mask,bool on){
 	if(!mask)return;
 	word(out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
@@ -45,6 +51,7 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 		(!fill&&op->src.iova+op->src.size-1U>limit))return ERANGE;
 	uint32_t format=op->dst.format==ADRENO_2D_RGBA8888?0x30U:0xeU;
 	uint32_t control=(15U<<20)|(fill?BIT(7):0U)|(format<<8);
+	checkpoint(&out,exec,op->checkpoint|1U);
 	setup(&out,exec->config->memstore.iova+16U,exec->config->info->ccu_cntl);
 	reg(&out,0x8c00U,control);
 	reg(&out,0x8c01U,0U);
@@ -74,10 +81,14 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 	reg(&out,0x8406U,(op->dx+op->dw-1U)|((op->dy+op->dh-1U)<<16));
 	reg(&out,0x840aU,op->dx|(op->dy<<16));
 	reg(&out,0x840bU,(op->dx+op->dw-1U)|((op->dy+op->dh-1U)<<16));
+	checkpoint(&out,exec,op->checkpoint|2U);
 	blit_mode(&out,exec->config->info->blit_eco,true);
+	checkpoint(&out,exec,op->checkpoint|3U);
 	word(&out,adreno_pkt7(AD_CP_BLIT,1U));word(&out,3U);
+	checkpoint(&out,exec,op->checkpoint|4U);
 	blit_mode(&out,exec->config->info->blit_eco,false);
 	flush(&out,exec->config->memstore.iova+16U,false);
+	checkpoint(&out,exec,op->checkpoint|5U);
 	if(out.count>capacity)return ENOSPC;
 	memcpy(words,out.words,out.count*4U);
 	*count=out.count;

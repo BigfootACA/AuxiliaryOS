@@ -74,6 +74,23 @@ static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	words[3]=(uint32_t)(exec->config->memstore.iova>>32),words[4]=sequence;
 	return 5U;
 }
+static void capture_fault(adreno_exec*exec,uint32_t status){
+	const uint32_t regs[]={0x823U,0x824U,0x821U,AD_CP_RPTR,
+		0x928U,0x929U,0x92aU,0x92bU,0x92cU,0x92dU};
+	if(!(status&BIT(9)))return;
+	exec->fault_regs[0]=(adreno_reg){.reg=0x201U,.value=status};
+	exec->fault_count=1U;
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
+		uint32_t value;
+		if(adreno_read(exec,regs[i],&value))break;
+		exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=regs[i],.value=value};
+	}
+	if(exec->fault_count>1U&&(exec->fault_regs[1].value&BIT(0))){
+		uint32_t value;
+		if(!adreno_write(exec,0x908U,1U)&&!adreno_read(exec,0x909U,&value))
+			exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=0x909U,.value=value};
+	}
+}
 static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS};
 static int hwcg(adreno_exec*exec){
 	const adreno_info*info=exec->config->info;
@@ -94,6 +111,7 @@ const adreno_backend adreno_gen6_block_backend={
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,.int_mask=A6_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
+	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,.hwcg=hwcg,
 	.gmu_start=adreno_gen6_block_gmu_start,.gmu_stop=adreno_gen6_block_gmu_stop,
 	.oob=adreno_block_oob,.active=adreno_block_active,.gmu_irq=adreno_gen6_gmu_irq,
@@ -106,6 +124,7 @@ const adreno_backend adreno_gen6_backend={
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,.int_mask=A6_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
+	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,
 	.gmu_start=adreno_gen6_gmu_start,.gmu_stop=adreno_gen6_gmu_stop,
 	.oob=adreno_gen6_oob,.active=adreno_gen6_active,.gmu_irq=adreno_gen6_gmu_irq,

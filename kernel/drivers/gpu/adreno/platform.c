@@ -218,6 +218,7 @@ static int gpu_probe(device*dev){
 	if(gpu->gmu->consumer)return EBUSY;
 	gpu->gmu->consumer=dev;
 	gpu->config.ops=&native_ops,gpu->config.context=gpu,gpu->config.info=binding.info;
+	gpu->config.checkpoints=cmdline_lookup("adreno_checkpoints")>=0;
 	if((error=binding.info->backend->platform->resources(gpu)))goto fail_resources;
 	if((error=adreno_exec_init(&gpu->exec,&gpu->config)))goto fail_exec;
 	gpu->initialized=true;

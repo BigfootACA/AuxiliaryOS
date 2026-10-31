@@ -17,6 +17,7 @@
 #include"regs.h"
 
 typedef struct adreno_exec adreno_exec;
+#define ADRENO_CHECKPOINT_OFFSET 32U
 typedef struct adreno_mem{
 	void*cpu;
 	uint64_t iova;
@@ -56,7 +57,7 @@ typedef struct adreno_exec_config{
 	uint32_t rscc,pdc,pdc_seq;
 	const adreno_reg*gbif;
 	unsigned gbif_count;
-	bool emulated,zap;
+	bool emulated,zap,checkpoints;
 }adreno_exec_config;
 typedef enum adreno_exec_state{
 	ADRENO_EXEC_OFF,ADRENO_EXEC_GMU,ADRENO_EXEC_RUNNING,
@@ -69,6 +70,8 @@ struct adreno_exec{
 	spinlock ring_lock;
 	adreno_exec_state state;
 	uint32_t wptr,submitted,completed,retired,failed_through,irq_error;
+	adreno_reg fault_regs[12];
+	unsigned fault_count;
 	unsigned recoveries;
 	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
@@ -91,6 +94,7 @@ typedef struct adreno_2d_op{
 	enum adreno_2d_opcode opcode;
 	adreno_2d_surface src,dst;
 	uint32_t sx,sy,sw,sh,dx,dy,dw,dh,argb;
+	uint32_t checkpoint;
 }adreno_2d_op;
 
 extern uint32_t adreno_pkt4(uint32_t reg,unsigned words);

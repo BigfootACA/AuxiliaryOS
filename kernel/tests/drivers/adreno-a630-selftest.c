@@ -18,6 +18,7 @@ typedef struct model{
 	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts,gmu_starts,gpu_oobs;
 	unsigned zap_loads,zap_resumes,zap_stops;
 	unsigned snapshots;
+	unsigned fault_selects;
 	bool drop_snapshot,gx_off,secure_pending;
 	bool reject_secure,reject_resume,allow_zap_stop,collapse_gx;
 	adreno_mem copy_ib;
@@ -221,6 +222,11 @@ static void ring(model*m,uint32_t target){
 			if(reg!=0x8e04U)m->bad++;
 			else m->regs[reg]=(m->regs[reg]&words[(ptr+1U)%size])|words[(ptr+2U)%size];
 		}
+		if(type==7U&&op==0x3dU){
+			uint64_t address=words[ptr]|((uint64_t)words[(ptr+1U)%size]<<32);
+			if(count!=3U||address!=m->cfg.memstore.iova+ADRENO_CHECKPOINT_OFFSET)m->bad++;
+			else *(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+ADRENO_CHECKPOINT_OFFSET)=words[(ptr+2U)%size];
+		}
 		if(type==7U&&op==AD_CP_BLIT){
 			if(m->regs[0x8e04U]!=0x05100000U||m->regs[0x8e07U]!=0x10000000U||
 				m->regs[0x8400U]!=m->regs[0x8c00U]||m->regs[0xacc0U]!=0xf180U)m->bad++;
@@ -256,6 +262,12 @@ static void ring(model*m,uint32_t target){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(reg==0x908U){
+		if(value!=1U||m->exec.irq_error||!m->exec.power_on||m->exec.state!=ADRENO_EXEC_RUNNING)m->bad++;
+		m->fault_selects++;
+	}
+	if(reg==A6_RBBM_INT_MASK&&!value&&m->exec.fault_count)
+		m->regs[0x823U]=0xdeadbeefU;
 	if(reg==0x902U&&value){
 		uint64_t base=m->regs[0x900U]|((uint64_t)m->regs[0x901U]<<32);
 		if(base<m->cfg.memstore.iova||base-m->cfg.memstore.iova>=m->cfg.memstore.size){m->bad++;return;}
@@ -376,6 +388,64 @@ static bool snapshot_test(model*m){
 	return valid;
 }
 
+static bool checkpoints(model*m){
+	uint32_t*plain=malloc(256U*4U),*traced=malloc(256U*4U);
+	adreno_2d_op op={.opcode=ADRENO_2D_COPY,.sx=1,.sy=2,.sw=23,.sh=13,
+		.dx=7,.dy=4,.dw=23,.dh=13,.checkpoint=0x123400U,
+		.src={.iova=0x200000U,.size=20480U,.width=80U,.height=48U,.stride=384U},
+		.dst={.iova=0x205000U,.size=20480U,.width=80U,.height=48U,.stride=384U}};
+	unsigned a=0,b=0,at=0,stage=0;
+	bool valid=plain&&traced;
+	if(!valid)goto out;
+	m->cfg.checkpoints=false;
+	valid=!adreno_gen6_2d_emit(&m->exec,&op,plain,256U,&a);
+	m->cfg.checkpoints=true;
+	valid=valid&&!adreno_gen6_2d_emit(&m->exec,&op,traced,256U,&b);
+	for(unsigned i=0;i<b&&valid;){
+		uint32_t header=traced[i];
+		unsigned n=(header>>28)==4U?header&127U:header&0x3fffU;
+		if(i+n>=b){valid=false;break;}
+		if(header==adreno_pkt7(0x3dU,3U)){
+			uint64_t address=traced[i+1U]|((uint64_t)traced[i+2U]<<32);
+			valid=++stage<=5U&&address==m->cfg.memstore.iova+ADRENO_CHECKPOINT_OFFSET&&
+				traced[i+3U]==(op.checkpoint|stage)&&i+4U<b&&
+				traced[i+4U]==adreno_pkt7(0x12U,0U);
+			if(stage==1U)valid=valid&&!at;
+			if(stage==3U)valid=valid&&i+5U<b&&traced[i+5U]==adreno_pkt7(AD_CP_BLIT,1U);
+			if(stage==4U)valid=valid&&at>=2U&&plain[at-2U]==adreno_pkt7(AD_CP_BLIT,1U);
+			i+=5U;
+		}else{
+			valid=at+n<a&&!memcmp(plain+at,traced+i,(n+1U)*4U);
+			at+=n+1U,i+=n+1U;
+		}
+	}
+	valid=valid&&stage==5U&&at==a;
+	if(valid)valid=!adreno_exec_blit_wait(&m->exec,&op,10U)&&!m->bad&&
+		*(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+ADRENO_CHECKPOINT_OFFSET)==(op.checkpoint|5U);
+out:
+	m->cfg.checkpoints=false;
+	free(plain);free(traced);
+	return valid;
+}
+static bool fault_capture(model*m){
+	if(adreno_exec_start(&m->exec))return false;
+	const uint32_t regs[]={0x823U,0x824U,0x821U,AD_CP_RPTR,
+		0x928U,0x929U,0x92aU,0x92bU,0x92cU,0x92dU};
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)m->regs[regs[i]]=i?0x100U+i:1U;
+	m->regs[0x909U]=0x70a18003U;
+	m->regs[0x201U]=BIT(9);
+	bool valid=adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&
+		m->exec.fault_count==12U&&m->fault_selects==1U&&!m->bad&&
+		m->exec.fault_regs[0].reg==0x201U&&m->exec.fault_regs[0].value==BIT(9)&&
+		m->exec.fault_regs[11].reg==0x909U&&m->exec.fault_regs[11].value==0x70a18003U;
+	for(unsigned i=0;i<ARRAY_SIZE(regs);i++)
+		valid=valid&&m->exec.fault_regs[i+1U].reg==regs[i]&&
+			m->exec.fault_regs[i+1U].value==(i?0x100U+i:1U);
+	m->regs[0x909U]=0U,m->regs[0x201U]=BIT(9);
+	valid=valid&&!adreno_exec_irq(&m->exec)&&m->fault_selects==1U&&
+		m->exec.fault_regs[11].value==0x70a18003U;
+	return !adreno_exec_abort(&m->exec)&&valid;
+}
 static bool copy_restart(model*m){
 	adreno_mem ib={0};
 	uint8_t*data=malloc(3U*4096U);
@@ -629,6 +699,7 @@ static int adreno_a630_selftest(void){
 	REQUIRE(!adreno_exec_blit_wait(&m->exec,&op,10U)&&m->blits==1U&&!m->bad&&
 		m->regs[0x8e04U]==0x04100000U&&!m->regs[0x8500U],
 		"emit A630 2D state and restore the baseline blit workaround bits");
+	check(checkpoints(m),"bracket linear RGBA setup and blit without changing the original packet stream");
 	uint32_t request[]={0U};
 	const int expected[]={EPROTO,EPROTO,ETIMEDOUT,EIO,EPROTO};
 	for(unsigned i=0;i<ARRAY_SIZE(expected);i++){
@@ -678,6 +749,7 @@ static int adreno_a630_selftest(void){
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(snapshot_test(m),"snapshot shader blocks without CPU MMIO and bound stalled crashdump before restart");
+	check(fault_capture(m),"capture CP registers before mask and latch, then preserve them without another MMIO capture");
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};
