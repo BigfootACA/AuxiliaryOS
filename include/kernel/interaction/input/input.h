@@ -585,6 +585,10 @@ typedef void(*input_event_fn)(
 	input_dev*dev,unsigned type,unsigned code,
 	int value,void*data
 );
+typedef bool(*input_consume_fn)(
+	input_dev*dev,unsigned type,unsigned code,
+	int value,void*data
+);
 
 struct input_handler{
 	input_match_fn match;
@@ -593,6 +597,8 @@ struct input_handler{
 	/* Optional: a registered device was attached or detached, see input_set_attached(). */
 	input_attach_fn attach;
 	input_event_fn event;
+	/* Optional: take an event before grab delivery, queues and other handlers. */
+	input_consume_fn consume;
 	void*data;
 	input_handler*next;
 	completion callbacks_idle;

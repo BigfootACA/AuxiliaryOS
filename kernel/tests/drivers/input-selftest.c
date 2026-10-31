@@ -33,6 +33,12 @@ typedef struct handler_state{
 	input_device_kind match_kind;
 }handler_state;
 
+typedef struct consume_state{
+	unsigned seen;
+	unsigned power;
+	bool swallow;
+}consume_state;
+
 static size_t passed,failed;
 
 static void check(bool ok,const char*what){
@@ -118,6 +124,29 @@ static void test_event(input_dev*dev,unsigned type,unsigned code,int value,void*
 	state->last_value=value;
 }
 
+static bool test_consume(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	consume_state*state=data;
+	(void)dev;
+	state->seen++;
+	if(type!=EV_KEY||code!=KEY_POWER)return false;
+	if(value)state->power++;
+	return state->swallow;
+}
+
+static bool consume_match(input_dev*dev,void*data){
+	(void)dev;
+	(void)data;
+	return true;
+}
+
+static void consume_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	(void)dev;
+	(void)type;
+	(void)code;
+	(void)value;
+	(void)data;
+}
+
 static int fail_connect(input_dev*dev,void*data){
 	(void)dev;
 	(void)data;
@@ -136,6 +165,7 @@ static int configure_devices(input_dev*devs){
 		},
 	};
 	if((r=input_set_capability(&devs[0],EV_KEY,KEY_A))!=0)return r;
+	if((r=input_set_capability(&devs[0],EV_KEY,KEY_POWER))!=0)return r;
 	if((r=input_set_capability(&devs[0],EV_MSC,MSC_SCAN))!=0)return r;
 	if((r=input_set_capability(&devs[0],EV_LED,LED_CAPSL))!=0)return r;
 	devs[1]=(input_dev){
@@ -192,8 +222,10 @@ static int input_selftest(void){
 	input_handler all_handler;
 	input_handler touch_handler;
 	input_handler bad_handler;
+	input_handler consume_handler;
 	handler_state all_state;
 	handler_state touch_state;
+	consume_state consumed;
 	input_event_data*events;
 	input_dev*devs;
 	size_t count;
@@ -210,6 +242,7 @@ static int input_selftest(void){
 	}
 	memzero(&all_state,sizeof(all_state));
 	memzero(&touch_state,sizeof(touch_state));
+	memzero(&consumed,sizeof(consumed));
 	all_state.match_kind=INPUT_DEVICE_GENERIC;
 	touch_state.match_kind=INPUT_DEVICE_TOUCHSCREEN;
 	all_handler=(input_handler){
@@ -231,6 +264,12 @@ static int input_selftest(void){
 		.connect=fail_connect,
 		.event=test_event,
 		.data=&touch_state,
+	};
+	consume_handler=(input_handler){
+		.match=consume_match,
+		.consume=test_consume,
+		.event=consume_event,
+		.data=&consumed,
 	};
 	log_info("=== input self test start ===");
 	check(configure_devices(devs)==0,"configure five input device classes");
@@ -287,6 +326,34 @@ static int input_selftest(void){
 		"bound an overflowing event queue and preserve newest events"
 	);
 	check(input_register_handler(&bad_handler)==EIO&&!bad_handler.registered,"roll back a handler whose connect callback fails");
+	check(input_register_handler(&consume_handler)==0,"register an event consumer");
+	{
+		unsigned events_before=all_state.events;
+		input_flush_events(&devs[0]);
+		consumed.swallow=true;
+		consumed.power=0;
+		input_report_key(&devs[0],KEY_POWER,true);
+		input_report_key(&devs[0],KEY_POWER,false);
+		input_sync(&devs[0]);
+		count=input_fetch_events(&devs[0],events,INPUT_EVENT_QUEUE_LEN);
+		check(consumed.power==1&&count==1&&events[0].type==EV_SYN&&
+			all_state.events==events_before+1,
+			"a consumer hides a swallowed key from userspace and handlers");
+		check(input_grab_device(&devs[0],&all_handler)==0,
+			"grab a device with another handler");
+		events_before=all_state.events;
+		consumed.power=0;
+		input_report_key(&devs[0],KEY_POWER,true);
+		input_sync(&devs[0]);
+		count=input_fetch_events(&devs[0],events,INPUT_EVENT_QUEUE_LEN);
+		check(consumed.power==1,"a consumer sees power while the device is grabbed");
+		check(count==1,"a grabbed device queues only the unconsumed sync");
+		check(all_state.events==events_before+1&&all_state.last_type==EV_SYN,
+			"the exclusive grab receives only the unconsumed sync");
+		check(input_release_device(&devs[0],&all_handler)==0,"release the test grab");
+		consumed.swallow=false;
+	}
+	check(input_unregister_handler(&consume_handler)==0,"unregister the event consumer");
 	check(input_unregister_handler(&touch_handler)==0&&touch_state.disconnects>=1,"disconnect a device-specific handler");
 	for(i=0;i<TEST_DEVICES;i++)input_unregister_device(&devs[i]);
 	check(all_state.disconnects==TEST_DEVICES,"disconnect handlers during device teardown");

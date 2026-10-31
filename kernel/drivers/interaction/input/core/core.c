@@ -631,6 +631,7 @@ static bool input_event_targets_device(unsigned type){
 static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value){
 	input_event_data event;
 	input_handler*handlers[INPUT_HANDLER_MAX];
+	input_handler*grab=NULL;
 	size_t handler_count=0;
 	bool wake_repeat=false;
 	uintn_t flags;
@@ -642,9 +643,8 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 		spinlock_unlock_irqrestore(&input_lock,flags);
 		goto done;
 	}
-	if(dev->grab){
-		if(input_handler_get_locked(dev->grab))handlers[handler_count++]=dev->grab;
-	}else handler_count=input_handler_snapshot_locked(handlers);
+	grab=dev->grab;
+	handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_unlock_irqrestore(&input_lock,flags);
 	event=(input_event_data){
 		.timestamp_ms=timer_read_milliseconds(),
@@ -652,6 +652,15 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 		.code=(uint16_t)code,
 		.value=value,
 	};
+	for(size_t i=0;i<handler_count;i++){
+		input_handler*handler=handlers[i];
+		if(handler->consume&&handler_matches(handler,dev)&&
+			handler->consume(dev,type,code,value,handler->data)){
+			for(size_t j=0;j<handler_count;j++)input_handler_put(handlers[j]);
+			input_device_put(dev);
+			return;
+		}
+	}
 	if(!input_store_event(dev,&event,&wake_repeat))goto put_handlers;
 	if(wake_repeat)input_repeat_notify();
 	if(source&&input_event_targets_device(type)){
@@ -660,7 +669,7 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 	}
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
-		if(handler_matches(handler,dev))
+		if(handler_matches(handler,dev)&&(!grab||handler==grab))
 			handler->event(dev,type,code,value,handler->data);
 		input_handler_put(handler);
 	}
