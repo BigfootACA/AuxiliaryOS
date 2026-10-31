@@ -41,6 +41,8 @@ $(O)/user/ktests/calendar-selftest.o:  $(O)/user/ktests/obj/user/calendar/tests/
 ktests-aggregates += $(O)/user/ktests/calendar-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/role.c.o
+
 $(O)/user/ktests/gui-freetype-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/freetype-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

@@ -309,6 +309,9 @@ extern void test_security_p0_priv(void);
 extern void test_security_p0_ptrace(void);
 extern void test_security_p0_net(void);
 extern void test_esysmgr(void);
+extern void test_roles(void);
+extern void role_service_start(void);
+extern int role_probe_main(int argc, char **argv);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);
 extern int esysmgr_whoami(void);
@@ -11847,6 +11850,8 @@ int main(int argc,char**argv){
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();
+	if (argc == 3 && !strcmp(argv[1], "--role-probe"))
+		return role_probe_main(argc, argv);
 	if(argc==2&&!strcmp(argv[1],"--dumpable-probe"))return prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==1?0:1;
 	if(argc==2&&!strcmp(argv[1],"--time-ns-probe")){
 		struct timespec monotonic;
@@ -11952,6 +11957,7 @@ int main(int argc,char**argv){
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"namespace",test_namespace},{"numa",test_numa},
+			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
 			{"ktools-sysfs-errors",test_ktools_sysfs_errors},
@@ -12129,6 +12135,7 @@ int main(int argc,char**argv){
 	test_procctl();
 	test_cgroup();
 	test_namespace();
+	test_roles();
 	test_numa();
 	test_signal_registers();
 	test_signal_mask();
