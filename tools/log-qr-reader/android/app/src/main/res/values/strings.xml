@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">Log QR Reader</string>
+	<string name="camera_required">Camera access is required to scan</string>
+	<string name="log_saved">Log saved</string>
+	<string name="save_failed">Could not save: %1$s</string>
+	<string name="share_log">Share log</string>
+</resources>

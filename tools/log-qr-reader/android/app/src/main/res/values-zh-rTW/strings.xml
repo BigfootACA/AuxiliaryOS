@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">日誌 QR 讀取器</string>
+	<string name="camera_required">需要相機權限才能掃描</string>
+	<string name="log_saved">日誌已儲存</string>
+	<string name="save_failed">儲存失敗：%1$s</string>
+	<string name="share_log">分享日誌</string>
+</resources>
