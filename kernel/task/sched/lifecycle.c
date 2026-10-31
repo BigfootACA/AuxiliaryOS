@@ -1200,6 +1200,10 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
 		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
+		out->cap_inheritable=t->cap_inheritable;
+		out->cap_permitted=t->cap_permitted;
+		out->cap_effective=t->cap_effective;
+		out->cap_ambient=t->cap_ambient;
 		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
 		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
 		out->aux_role = t->aux_role;

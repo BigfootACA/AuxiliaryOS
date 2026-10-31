@@ -100,6 +100,10 @@ struct task_info_snapshot{
 	uint64_t rss_pages;
 	uid_t uid,euid,suid;
 	gid_t gid,egid,sgid;
+	uint64_t cap_inheritable;
+	uint64_t cap_permitted;
+	uint64_t cap_effective;
+	uint64_t cap_ambient;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	char name[64];
