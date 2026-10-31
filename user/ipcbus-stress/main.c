@@ -499,7 +499,7 @@ static void client_kernel(void){
 	}else{
 		size_t size=below(&rng,4097);
 		uint64_t seed=encode_blob(size);
-		if(sync_call("/kernel/ipcbus","Ping",&res))return;
+		if(sync_call("/bus","Ping",&res))return;
 		if(!same_blob(res.value,size,seed))fail("Ping answer differs",0,(long)size);
 	}
 	ipcbus_result_release(cl_bus,&res);
@@ -593,7 +593,7 @@ static void client_oneway(void){
 	char path[32];
 	encode_blob(client_size());
 	if(server<=SERVERS)server_path(path,sizeof(path),server);
-	else snprintf(path,sizeof(path),"/kernel/ipcbus");
+	else snprintf(path,sizeof(path),"/bus");
 	if(ipcbus_call_method_oneway_writer(cl_bus,path,server<=SERVERS?"Echo":"Ping",&cw)<0)expect_error("oneway",errno);
 	else count(oneway,1);
 }
@@ -705,7 +705,7 @@ static void*mtclient_thread(void*arg){
 		if(target<3)server_path(path,sizeof(path),SERVERS);
 		else if(target<5)server_path(path,sizeof(path),below(&t->rng,SERVERS));
 		else{
-			snprintf(path,sizeof(path),"/kernel/ipcbus");
+			snprintf(path,sizeof(path),"/bus");
 			name="Ping";
 		}
 		fill(t->req,size,seed);

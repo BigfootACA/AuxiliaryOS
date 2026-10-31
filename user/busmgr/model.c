@@ -491,7 +491,7 @@ int busmgr_select_object(busmgr_model*model,const char*path,const char*name,int6
 }
 
 static const char*default_path(const busmgr_model*model){
-	for(size_t i=0;i<model->count;i++)if(!strcmp(model->entries[i].path,"/kernel/ipcbus"))
+	for(size_t i=0;i<model->count;i++)if(!strcmp(model->entries[i].path,"/bus"))
 		return model->entries[i].path;
 	return model->count?model->entries[0].path:"/";
 }
@@ -689,7 +689,7 @@ int busmgr_model_init(busmgr_model*model,int bus){
 	if(!model||bus<0){errno=EINVAL;return -1;}
 	memset(model,0,sizeof(*model));
 	model->bus=bus,model->name_watch=model->property_watch=model->channel_watch=-1;
-	model->list_path="/kernel/ipcbus";
+	model->list_path="/bus";
 	model->call_handle=-1;
 	model->name_watch=ipcbus_watch_names(bus,"/",on_name,model);
 	if(model->name_watch<0){

@@ -38,6 +38,7 @@
 #include<unistd.h>
 #include"busctl.h"
 
+#define BUS_PATH "/bus"
 #define KERNEL_PATH "/kernel/ipcbus"
 
 static bool json;
@@ -153,7 +154,7 @@ static entry*listing(const char*prefix,ipcbus_list_cursor*cursor,ipcbus_result*r
 	size_t n;
 	if(!prefix)prefix="/";
 	snprintf(listing_where,sizeof(listing_where),"%s.ListPage prefix=%s after=%s/%s kind=%u",
-		KERNEL_PATH,prefix,cursor->path[0]?cursor->path:"<start>",cursor->name,cursor->kind);
+		BUS_PATH,prefix,cursor->path[0]?cursor->path:"<start>",cursor->name,cursor->kind);
 	*res=(ipcbus_result){.timeout_ms=timeout_ms};
 	ipcbus_view unavailable={0};
 	if(ipcbus_list_page_ex(bus,prefix,cursor,res,&unavailable)<0)return NULL;
@@ -537,7 +538,7 @@ static int do_ping(long count){
 		struct timespec a,b;
 		double ms;
 		clock_gettime(CLOCK_MONOTONIC,&a);
-		if(ipcbus_call_method(bus,KERNEL_PATH,"Ping",NULL,&res)<0)return failed("Ping",errno);
+		if(ipcbus_call_method(bus,BUS_PATH,"Ping",NULL,&res)<0)return failed("Ping",errno);
 		clock_gettime(CLOCK_MONOTONIC,&b);
 		ipcbus_result_release(bus,&res);
 		ms=(double)(b.tv_sec-a.tv_sec)*1e3+(double)(b.tv_nsec-a.tv_nsec)/1e6;

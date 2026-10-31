@@ -611,7 +611,7 @@ int busmgr_selftest(int bus){
 				model->count==page_count,"rejects a cursor that does not advance");
 			page_server_stop(server);
 		}
-		page_bad=0,model->list_path="/kernel/ipcbus",model->paged=0;
+		page_bad=0,model->list_path="/bus",model->paged=0;
 		check(busmgr_refresh(model)==0,"restores the kernel listing");
 	}
 	(void)busmgr_set_filter(model,"Echo");

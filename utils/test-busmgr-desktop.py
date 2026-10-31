@@ -402,7 +402,7 @@ def run_desktop(build, output):
 
         guest.launch("/desktop/session")
         guest.wait_painted("desktop-open")
-        trace = guest.wait_trace(r"build path=/kernel/ipcbus mobile=0")
+        trace = guest.wait_trace(r"build path=/bus mobile=0")
         screen_width, screen_height = guest.width, guest.height
         guest.click(120, 230)
         guest.wait_trace(r"selected path=/desktop/session name= kind=0")
@@ -423,17 +423,17 @@ def run_desktop(build, output):
         guest.launch("ipcbus")
         guest.wait_painted("desktop-methods")
         guest.click(120, 230)
-        guest.wait_trace(r"selected path=/kernel/ipcbus name= kind=0")
+        guest.wait_trace(r"selected path=/bus name= kind=0")
         guest.click(586, 230)
         guest.click(500, 372)
-        trace = guest.wait_trace(r"method path=/kernel/ipcbus name=ListPage")
+        trace = guest.wait_trace(r"method path=/bus name=ListPage")
         screen_width, screen_height = guest.width, guest.height
         check_dialog(trace, "call", screen_width, screen_height)
         guest.screenshot("desktop-call")
         guest.click(290, 226)
         guest.screenshot("desktop-call-none")
         guest.click(733, 513)
-        trace = guest.wait_trace(r"call request=\d+ path=/kernel/ipcbus name=ListPage result=0")
+        trace = guest.wait_trace(r"call request=\d+ path=/bus name=ListPage result=0")
         request = re.search(r"call request=(\d+)", trace)
         assert request, trace
         trace = guest.wait_trace(rf"reply request={request[1]} kind=1 status=0")
@@ -477,17 +477,17 @@ def run_mobile(build, output):
         guest.desktop()
         guest.launch("ipcbus")
         guest.wait_painted("mobile-tree")
-        trace = guest.wait_trace(r"build path=/kernel/ipcbus mobile=1")
+        trace = guest.wait_trace(r"build path=/bus mobile=1")
         screen = re.search(r"screen=\d+,\d+ tree=(\d+),(\d+)", trace)
         assert screen, trace
         tree_width = int(screen[1])
         screen_width, screen_height = guest.width, guest.height
         assert abs(tree_width - screen_width) <= 2, trace
         guest.click(150, 185)
-        guest.wait_trace(r"selected path=/kernel/ipcbus name= kind=0")
+        guest.wait_trace(r"selected path=/bus name= kind=0")
         guest.click(175, 183)
         guest.click(190, 327)
-        trace = guest.wait_trace(r"method path=/kernel/ipcbus name=ListPage")
+        trace = guest.wait_trace(r"method path=/bus name=ListPage")
         width, height = check_dialog(trace, "call", screen_width, screen_height)
         assert width >= screen_width * 80 // 100, trace
         assert height < screen_height, trace
@@ -496,7 +496,7 @@ def run_mobile(build, output):
         guest.wait_trace(r"argument type=0")
         guest.screenshot("mobile-dialog-none")
         guest.click(411, 537)
-        trace = guest.wait_trace(r"call request=\d+ path=/kernel/ipcbus name=ListPage result=0")
+        trace = guest.wait_trace(r"call request=\d+ path=/bus name=ListPage result=0")
         request = re.search(r"call request=(\d+)", trace)
         assert request, trace
         guest.wait_trace(rf"reply request={request[1]} kind=1 status=0")

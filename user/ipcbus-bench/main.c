@@ -326,7 +326,7 @@ static void bench_kernel_ping(void){
 	bus_open(&b,0);
 	for(size_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
 		unsigned iters=100000;
-		report("ipcbus call kernel Ping",sizes[i],iters,time_calls(b.fd,"/kernel/ipcbus","Ping",sizes[i],iters),0);
+		report("ipcbus call bus Ping",sizes[i],iters,time_calls(b.fd,"/bus","Ping",sizes[i],iters),0);
 	}
 	close(b.fd);
 }
