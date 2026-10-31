@@ -59,6 +59,7 @@ static int prepare(struct ath12k_pci*ar,struct ath12k_dp**owner){
 }
 
 static int rx_selftest(void){
+	static uint8_t buffer[2048];
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
 	static struct ath12k_pci ar;
@@ -76,8 +77,9 @@ static int rx_selftest(void){
 	for(unsigned chip=0;chip<2;chip++)for(unsigned format=0;format<4;format++)
 	for(unsigned ip=0;ip<2;ip++)for(unsigned csum=0;csum<4;csum++){
 		const struct ath12k_rx_layout*l=chip?&ath12k_rx_wcn7860:&ath12k_rx_wcn7850;
-		uint8_t buffer[2048]={0};
 		unsigned qos=format&1,offset=format==2?12:format==3?20:qos?32:38,length=96;
+
+		memset(buffer,0,sizeof(buffer));
 		put32(buffer,l->msdu-l->tag_bytes,197U<<1);
 		put32(buffer,l->mpdu-l->tag_bytes,194U<<1);
 		put32(buffer,l->msdu+40,(BIT(12)|BIT(13))<<16);
@@ -298,10 +300,12 @@ static int rx_selftest(void){
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<4;phase++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		const struct ath12k_rx_layout*l=ar.hw->dp->rx_layout;
-		uint8_t buffer[2048]={0},frame[64]={8,2},output[64];
+		uint8_t frame[64]={8,2},output[64];
 		struct ath12k_rx_info info;
 		struct ieee80211_rx_status status;
 		size_t length;
+
+		memset(buffer,0,sizeof(buffer));
 		bool raw=phase&1;
 		memcpy(frame+24,"\xaa\xaa\3\0\0\0\x88\x8e",8);
 		frame[32]=2,frame[33]=3;
