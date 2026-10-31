@@ -8,7 +8,42 @@ ENTRY(efi_post_entry)
 SECTIONS {
 	. = VIRT_KERNEL_START;
 	_kernel_start = .;
-	DECL_SECTION_NORMAL(.setup.head,setuphead)
+	.setup.head : {
+		_setuphead_start = .;
+		x86_efi_head = .;
+		BYTE(0x4d); BYTE(0x5a);
+		. += 58;
+		LONG(0x40);
+		LONG(0x4550); SHORT(0x8664); SHORT(1);
+		LONG(0); LONG(0); LONG(0);
+		SHORT(0xa0); SHORT(0x206);
+		SHORT(0x20b); BYTE(0); BYTE(0);
+		LONG(_pe_code_size); LONG(0); LONG(0);
+		LONG(efi_post_entry - x86_efi_head);
+		LONG(0x1000);
+		QUAD(0x0000000140000000);
+		LONG(0x1000); LONG(0x200);
+		SHORT(0); SHORT(0); SHORT(0); SHORT(1); SHORT(0); SHORT(0);
+		LONG(0);
+		LONG(kernel_size);
+		LONG(0x1000);
+		LONG(0);
+		SHORT(10); SHORT(0);
+		QUAD(0); QUAD(0); QUAD(0); QUAD(0);
+		LONG(0); LONG(6);
+		. += 48;
+		BYTE(0x2e); BYTE(0x6b); BYTE(0x65); BYTE(0x72);
+		BYTE(0x6e); BYTE(0x65); BYTE(0x6c); BYTE(0);
+		LONG(kernel_size - 0x1000);
+		LONG(0x1000);
+		LONG(_pe_code_size);
+		LONG(0x1000);
+		LONG(0); LONG(0);
+		SHORT(0); SHORT(0);
+		LONG(0xe0000060);
+		_setuphead_end = .;
+	}
+	. = ALIGN(0x1000);
 	DECL_SECTION_NORMAL_ALIGN(.setup.data,setupdata,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.setup.code,setupcode,0x1000)
 	DECL_SECTION_ALIGN(.text,text,0x1000,KEEP(*(.text .text.*)))
