@@ -417,10 +417,67 @@ done:
 	return failed?EIO:0;
 }
 
+
+static int qcom_gcc_sdm660_selftest(void){
+	const qcom_gcc_profile_group*group=&qcom_gcc_sdm660_profiles;
+	const qcom_gcc_profile*sdm660=qcom_gcc_find_compatible_profile(group,"qcom,gcc-sdm660");
+	const qcom_gcc_profile*sdm630=qcom_gcc_find_compatible_profile(group,"qcom,gcc-sdm630");
+	const qcom_gcc_clock_desc*usb=NULL;
+	bool names=true,indices=true,usb_reset=false,ufs_reset=false,gdscs=true;
+	unsigned passed=0,failed=0;
+	#define check(cond,message)do{\
+		if(cond)passed++;\
+		else{failed++;log_error("FAIL: %s",message);}\
+	}while(0)
+	check(group->count==2&&sdm660&&sdm630,"resolve the SDM660 and SDM630 GCC profiles");
+	if(!sdm660||!sdm630)goto done;
+	check(sdm660->num_clocks==136&&sdm660->num_parents==71&&
+		sdm660->num_resets==12&&sdm660->num_gdscs==6,
+		"export the SDM660 clock, parent, reset and GDSC counts");
+	for(unsigned i=0;i<sdm660->num_clocks;i++){
+		const qcom_gcc_clock_desc*clock=&sdm660->clocks[i];
+		if(!clock->name)continue;
+		for(unsigned j=0;j<i;j++)
+			if(sdm660->clocks[j].name&&!strcmp(clock->name,sdm660->clocks[j].name))names=false;
+		if(clock->rate_start>sdm660->num_rates||
+		   clock->rate_count>sdm660->num_rates-clock->rate_start||
+		   clock->parent_start>sdm660->num_parents||
+		   clock->parent_count>sdm660->num_parents-clock->parent_start)indices=false;
+		if(!strcmp(clock->name,"gcc_usb30_master_clk"))usb=clock;
+	}
+	check(names,"keep SDM660 GCC clock names unique");
+	check(indices,"keep SDM660 rate and parent ranges inside their tables");
+	check(usb&&usb->parent_count&&usb->parent_start< sdm660->num_parents&&
+		sdm660->parents[usb->parent_start].internal==121,
+		"parent USB3 master on its RCG clock source");
+	for(unsigned i=0;i<sdm660->num_resets;i++){
+		if(sdm660->resets[i].reg==0xf000U)usb_reset=true;
+		if(sdm660->resets[i].reg==0x75000U)ufs_reset=true;
+	}
+	check(usb_reset&&ufs_reset,"expose the USB3 and UFS block resets");
+	for(unsigned i=0;i<sdm660->num_gdscs;i++){
+		const qcom_gcc_gdsc_desc*gdsc=&sdm660->gdscs[i];
+		if(!gdsc->name||(!strcmp(gdsc->name,"usb_30_gdsc")&&gdsc->gdscr!=0xf004U)||
+		   (!strcmp(gdsc->name,"ufs_gdsc")&&gdsc->gdscr!=0x75004U))gdscs=false;
+	}
+	check(gdscs,"describe the USB3 and UFS GDSCs at their mainline offsets");
+	check(sdm660->num_inits==1&&sdm660->inits[0].reg==0x52008U&&
+		sdm660->inits[0].mask==0x200000U,
+		"keep the SDM660 post-probe control initialization");
+	check(!strcmp(sdm660->compatible,"qcom,gcc-sdm660")&&
+		!strcmp(sdm630->compatible,"qcom,gcc-sdm630"),
+		"share the SDM660 clock data with SDM630");
+done:
+	log_info("=== Qualcomm SDM660 GCC self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
 static int qcom_gcc_selftest(void){
+	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
 	int sm8650=qcom_gcc_sm8650_selftest();
-	return dispcc?dispcc:sm8650;
+	return sdm660?sdm660:dispcc?dispcc:sm8650;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_selftest,SELFTEST_DEFAULT);

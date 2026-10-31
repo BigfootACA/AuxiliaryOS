@@ -40,7 +40,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-pcie-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-boot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sm8550-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-clock-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpm-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-rpm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sm8650-boot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-eusb2-selftest.c.o
 ifeq ($(CONFIG_QCOM_EUD),y)

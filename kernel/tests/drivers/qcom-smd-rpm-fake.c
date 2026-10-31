@@ -51,7 +51,12 @@ static int fake_send(struct qcom_smd_rpm *rpm,const void *data,size_t length)
 	size_t count;
 
 	if(!fake||!packet)return EINVAL;
+	fake->calls++;
 	if(fake->error)return fake->error;
+	if(fake->fail_at&&fake->calls==fake->fail_at){
+		fake->fail_at=0;
+		return fake->fail_error;
+	}
 	if(length<FAKE_PAYLOAD_OFFSET)return EINVAL;
 	count=fake_le32(packet+FAKE_HEADER_SIZE+16);
 	if(count>QCOM_SMD_RPM_FAKE_MAX_BYTES)return EMSGSIZE;
@@ -113,6 +118,9 @@ void qcom_smd_rpm_fake_reset(qcom_smd_rpm_fake *fake)
 	if(!fake)return;
 	fake->error=0;
 	fake->count=0;
+	fake->calls=0;
+	fake->fail_at=0;
+	fake->fail_error=0;
 	memset(fake->transfers,0,sizeof(fake->transfers));
 }
 
@@ -124,6 +132,15 @@ struct qcom_smd_rpm *qcom_smd_rpm_fake_handle(qcom_smd_rpm_fake *fake)
 void qcom_smd_rpm_fake_set_error(qcom_smd_rpm_fake *fake,int error)
 {
 	if(fake)fake->error=error;
+}
+
+void qcom_smd_rpm_fake_fail_once(qcom_smd_rpm_fake *fake,
+	unsigned int call,int error)
+{
+	if(!fake)return;
+	fake->calls=0;
+	fake->fail_at=call;
+	fake->fail_error=error;
 }
 
 unsigned int qcom_smd_rpm_fake_count(qcom_smd_rpm_fake *fake)

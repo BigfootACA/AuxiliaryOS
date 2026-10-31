@@ -22,7 +22,7 @@
 
 typedef struct dwc3_qcom_test{
 	fdt tree;
-	uint8_t blob[4096];
+	uint8_t blob[8192];
 	irq_chip chip;
 	irq_domain*domain;
 	device_mem mem[14];
@@ -30,7 +30,7 @@ typedef struct dwc3_qcom_test{
 	device truncated,overflow,twice,twice_child_a,twice_child_b;
 	device no_irq,duplicate,deferred,generic,generic_child;
 	device vendor_min,vendor_min_child;
-	device opt_irq,legacy_nores,legacy_nores_child;
+	device opt_irq,legacy_nores,legacy_nores_child,sdm660;
 	unsigned passed,failed;
 }dwc3_qcom_test;
 
@@ -193,6 +193,10 @@ static int test_fixture(dwc3_qcom_test*test){
 	test_bind(&test->legacy_nores_child,test,fdt_path_offset(test->tree,
 		"/legacy-nores/usb@61000000"),NULL);
 	test->legacy_nores_child.parent=&test->legacy_nores;
+	int sdm660=test_node(test,"sdm660","qcom,sdm660-dwc3\0qcom,dwc3",
+		UINT32_MAX);
+	if(sdm660<0||test_child(test,sdm660,"usb@71000000",15)<0)return EIO;
+	test_bind(&test->sdm660,test,sdm660,&test->mem[9]);
 	return 0;
 }
 
@@ -203,6 +207,10 @@ static void test_parse_cases(dwc3_qcom_test*test){
 	check(test,test->flat.of.node>=0&&
 		!qcom_dwc3_node_classify(test->tree,test->flat.of.node,&kind)&&
 		kind==QCOM_DWC3_NODE_FLAT,"classify a flat root by its complete compatible list");
+	check(test,test->sdm660.of.node>=0&&
+		!qcom_dwc3_node_classify(test->tree,test->sdm660.of.node,&kind)&&
+		kind==QCOM_DWC3_NODE_WRAPPER,
+		"classify the SDM660 wrapper compatible as a wrapper");
 	check(test,!qcom_dwc3_binding_parse(&test->flat,&binding)&&
 		binding.layout==QCOM_DWC3_LAYOUT_FLAT&&
 		binding.core.length==0xfc100U&&
