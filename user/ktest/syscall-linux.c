@@ -15,6 +15,7 @@
 #include<poll.h>
 #include<sys/stat.h>
 #include<sys/ioctl.h>
+#include<sys/prctl.h>
 #include<sys/time.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
@@ -716,9 +717,30 @@ static void process_calls(void){
 		syscall(NR_sched_get_priority_min,0,0,0,0,0,0)==0,
 		"OTHER priority range is zero");
 	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
-		!caps[0].effective&&!caps[0].permitted,"capget returns an empty set");
+		caps[0].effective==0xffffffffU&&caps[0].permitted==0xffffffffU&&
+		!caps[0].inheritable&&!caps[1].effective&&!caps[1].permitted&&
+		!caps[1].inheritable,"capget reports the root capability set");
+	child=fork();
+	if(child==0){
+		struct cap_data keep[2]={{0}};
+
+		keep[0].permitted=keep[0].effective=1U<<13;
+		if(syscall(NR_capset,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(1);
+		if(prctl(PR_SET_KEEPCAPS,1,0,0,0)!=0)_exit(2);
+		if(setuid(12345)!=0)_exit(3);
+		memset(keep,0,sizeof(keep));
+		if(syscall(NR_capget,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(4);
+		_exit(keep[0].permitted==(1U<<13)&&!keep[0].effective?0:5);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"KEEPCAPS retains permitted but not effective after setuid");
+	memset(caps,0,sizeof(caps));
 	check(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0,
 		"capset accepts the empty set");
+	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
+		!caps[0].effective&&!caps[0].permitted&&!caps[1].effective&&
+		!caps[1].permitted,"capget returns the empty set");
 	check(syscall(NR_personality,0xffffffffU,0,0,0,0,0)>=0,
 		"personality query succeeds");
 	check(syscall(NR_getitimer,0,(uintn_t)&it,0,0,0,0)==0,

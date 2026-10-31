@@ -40,6 +40,7 @@ void task_creds_copy(task*child,const task*parent){
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
 	child->cap_permitted=parent->cap_permitted;
 	child->cap_effective=parent->cap_effective;
+	child->cap_inheritable=parent->cap_inheritable;
 	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
@@ -121,22 +122,29 @@ ID_GETTER(getegid,egid)
 /*
  * An id set: a process whose effective ids changed forgets its parent
  * death signal, as on Linux, so the one who set it cannot have it sent to
- * what it became.
+ * what it became.  Capabilities follow a change of the user ids as Linux
+ * has it: nobody left as root loses permitted and effective unless
+ * KEEPCAPS was set, leaving effective root always clears effective, and
+ * entering it makes effective the permitted set again.
  */
-static intn_t ids_set(task*t,uint32_t euid,uint32_t egid,int r){
+static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
+	uint32_t egid,int r){
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
-	// giving up root drops capabilities, unless the caller kept them for this
-	if(!r&&!euid&&t->euid){
-		if(t->keep_caps){
-			t->cap_permitted=UINT64_MAX;
-			t->cap_effective=0;
-		}else t->cap_permitted=t->cap_effective=0;
+	if(r)return -r;
+	if((!uid||!euid||!suid)&&t->uid&&t->euid&&t->suid){
+		if(!t->keep_caps)t->cap_permitted=t->cap_effective=0;
 	}
-	return -r;
+	if(!euid&&t->euid)t->cap_effective=0;
+	if(euid&&!t->euid)t->cap_effective=t->cap_permitted;
+	return 0;
 }
 
-// the effective ids before, kept apart from the call that may change them
-#define SET_IDS(t,call) ({uint32_t _euid=(t)->euid,_egid=(t)->egid;int _r=(call);ids_set((t),_euid,_egid,_r);})
+// the user ids before, kept apart from the call that may change them
+#define SET_IDS(t,call) ({ \
+	uint32_t _uid=(t)->uid,_euid=(t)->euid,_suid=(t)->suid; \
+	uint32_t _egid=(t)->egid;int _r=(call); \
+	ids_set((t),_uid,_euid,_suid,_egid,_r); \
+})
 
 static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();

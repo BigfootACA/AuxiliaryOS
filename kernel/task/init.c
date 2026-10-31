@@ -29,6 +29,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/ns/pid.h>
+#include<kernel/ns/capable.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/vma.h>
@@ -132,6 +133,9 @@ static task*task_alloc(void){
 	t->atomic_depth=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
+	// a fresh task is real and effective root, with the whole modeled set
+	t->cap_permitted=NS_CAP_FULL;
+	t->cap_effective=NS_CAP_FULL;
 	if(unlikely(!(t->fs=fs_context_new(NULL,NULL,TASK_UMASK_DEFAULT)))){
 		free(t);
 		EPRET(ENOMEM);

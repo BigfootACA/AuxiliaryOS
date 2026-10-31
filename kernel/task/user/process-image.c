@@ -3,6 +3,7 @@
 #include"user-private.h"
 #include<kernel/task/exec.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/ns/capable.h>
 
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
 	(void)execve;
@@ -91,11 +92,22 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	}
 	t->suid=t->euid;
 	t->sgid=t->egid;
-	// an image without file capabilities starts unprivileged, as on Linux
-	if(t->euid){
+	/*
+	 * No image has file capabilities, so a new effective root gets the
+	 * whole permitted and effective sets, real root only permitted ones,
+	 * and anyone else starts without capabilities, as on Linux.
+	 */
+	if(!t->euid){
+		t->cap_permitted=NS_CAP_FULL;
+		t->cap_effective=t->cap_permitted;
+	}else if(!t->uid){
+		t->cap_permitted=NS_CAP_FULL;
+		t->cap_effective=0;
+	}else{
 		t->cap_permitted=0;
 		t->cap_effective=0;
 	}
+	t->keep_caps=false;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	return t->euid!=euid||t->egid!=egid;

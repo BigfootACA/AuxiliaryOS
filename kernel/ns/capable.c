@@ -7,7 +7,6 @@
 
 bool task_capable(const task*t,uint32_t cap){
 	if(!t||cap>NS_CAP_LAST)return false;
-	if(!t->euid)return true;
 	return (t->cap_effective&(1ULL<<cap))!=0;
 }
 

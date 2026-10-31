@@ -358,12 +358,13 @@ struct task{
 	gid_t groups[TASK_NGROUPS];
 	/*
 	 * Linux capability sets as far as this kernel implements them: the
-	 * effective and permitted masks of capabilities below 64, and the
-	 * keep-caps flag that lets a root program retain permitted ones while
-	 * it gives up its user id.
+	 * effective, permitted and inheritable masks of capabilities below 64,
+	 * and the keep-caps flag that lets a root program retain permitted ones
+	 * while it gives up its user id.
 	 */
 	uint64_t cap_permitted;
 	uint64_t cap_effective;
+	uint64_t cap_inheritable;
 	bool keep_caps;
 	/* Linux scheduler policy and personality, inherited across fork. */
 	uint32_t sched_policy;

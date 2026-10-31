@@ -13,19 +13,23 @@ struct ns_common;
 struct task;
 
 /* The capabilities this kernel models, numbered as Linux does. */
+#define NS_CAP_SETPCAP   8U
 #define NS_CAP_NET_ADMIN 12U
 #define NS_CAP_NET_RAW   13U
 #define NS_CAP_SYS_ADMIN 21U
 #define NS_CAP_LAST      31U
+/* Every capability this kernel models. */
+#define NS_CAP_FULL ((1ULL<<(NS_CAP_LAST+1))-1)
 
 /*
  * Whether the caller has cap in ns.  A NULL ns means the initial user
  * namespace, which owns namespaces created from the initial context.
- * User namespaces are not implemented, so only initial-namespace root has
- * capabilities; a namespace owned by another user namespace fails closed.
+ * User namespaces are not implemented, so capabilities held in the initial
+ * namespace are what counts; a namespace owned by another user namespace
+ * fails closed.
  */
 extern bool ns_capable(const struct ns_common*ns,uint32_t cap);
-/* Whether t holds cap: root always does, others by effective mask. */
+/* Whether t holds cap in its effective set. */
 extern bool task_capable(const struct task*t,uint32_t cap);
 #ifdef __cplusplus
 }

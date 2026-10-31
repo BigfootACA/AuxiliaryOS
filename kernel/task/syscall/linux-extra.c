@@ -29,6 +29,7 @@
 #include<kernel/task/pidfd.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/ktimer.h>
+#include<kernel/ns/capable.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/mm/page.h>
 #include<kernel/time/timer.h>
@@ -53,7 +54,10 @@
 #define ITIMER_REAL 0
 #define CLONE_ARGS_SIZE_VER0 64
 #define CLONE_ARGS_SIZE_VER2 88
-#define CAP_VERSION 0x20080522U
+#define CAP_VERSION_1 0x19980330U
+#define CAP_VERSION_2 0x20071026U
+#define CAP_VERSION_3 0x20080522U
+#define CAP_VERSION   CAP_VERSION_3
 
 struct clone_args{
 	uint64_t flags;
@@ -280,17 +284,31 @@ static intn_t sys_capget(
 	struct cap_data caps[2]={0};
 	mm_struct*mm=current_mm();
 	task*t=task_current();
+	unsigned int words;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!t)return -EFAULT;
 	if(!header||!data)return -EFAULT;
 	if(mm_copy_from_user(mm,&hdr,header,sizeof(hdr)))return -EFAULT;
-	if(hdr.version!=CAP_VERSION)return -EINVAL;
+	switch(hdr.version){
+		case CAP_VERSION_1:
+		case CAP_VERSION_2:words=1;break;
+		case CAP_VERSION_3:words=2;break;
+		default:
+			hdr.version=CAP_VERSION;
+			if(mm_copy_to_user(mm,header,&hdr.version,sizeof(hdr.version)))
+				return -EFAULT;
+			return -EINVAL;
+	}
+	if(hdr.pid<0)return -EINVAL;
 	if(hdr.pid&&hdr.pid!=(int32_t)t->pid&&hdr.pid!=(int32_t)t->tgid)
 		return -ESRCH;
-	// root implicitly holds everything, as the model does
-	caps[0].effective=t->euid?t->cap_effective:UINT32_MAX;
-	caps[0].permitted=t->euid?t->cap_permitted:UINT32_MAX;
-	if(mm_copy_to_user(mm,data,caps,sizeof(caps)))return -EFAULT;
+	caps[0].effective=(uint32_t)t->cap_effective;
+	caps[0].permitted=(uint32_t)t->cap_permitted;
+	caps[0].inheritable=(uint32_t)t->cap_inheritable;
+	caps[1].effective=(uint32_t)(t->cap_effective>>32);
+	caps[1].permitted=(uint32_t)(t->cap_permitted>>32);
+	caps[1].inheritable=(uint32_t)(t->cap_inheritable>>32);
+	if(mm_copy_to_user(mm,data,caps,words*sizeof(caps[0])))return -EFAULT;
 	return 0;
 }
 
@@ -298,26 +316,42 @@ static intn_t sys_capset(
 	uintn_t header,uintn_t data,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	struct cap_header hdr;
-	struct cap_data caps[2];
+	struct cap_data caps[2]={{0}};
 	mm_struct*mm=current_mm();
 	task*t=task_current();
+	uint64_t effective,permitted,inheritable;
+	unsigned int words;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!t)return -EFAULT;
 	if(!header||!data)return -EFAULT;
 	if(mm_copy_from_user(mm,&hdr,header,sizeof(hdr)))return -EFAULT;
-	if(hdr.version!=CAP_VERSION)return -EINVAL;
-	if(hdr.pid&&hdr.pid!=(int32_t)t->pid&&hdr.pid!=(int32_t)t->tgid)
+	switch(hdr.version){
+		case CAP_VERSION_1:
+		case CAP_VERSION_2:words=1;break;
+		case CAP_VERSION_3:words=2;break;
+		default:
+			hdr.version=CAP_VERSION;
+			if(mm_copy_to_user(mm,header,&hdr.version,sizeof(hdr.version)))
+				return -EFAULT;
+			return -EINVAL;
+	}
+	// a process may only set its own capabilities
+	if(hdr.pid&&hdr.pid!=(int32_t)t->pid)
 		return -EPERM;
-	if(mm_copy_from_user(mm,caps,data,sizeof(caps)))return -EFAULT;
-	if(caps[1].effective||caps[1].permitted||caps[1].inheritable)
-		return -EPERM;
-	if(caps[0].inheritable)return -EPERM;
-	uint64_t permitted=caps[0].permitted,effective=caps[0].effective;
+	if(mm_copy_from_user(mm,caps,data,words*sizeof(caps[0])))return -EFAULT;
+	effective=((uint64_t)caps[1].effective<<32|caps[0].effective)&NS_CAP_FULL;
+	permitted=((uint64_t)caps[1].permitted<<32|caps[0].permitted)&NS_CAP_FULL;
+	inheritable=((uint64_t)caps[1].inheritable<<32|
+		caps[0].inheritable)&NS_CAP_FULL;
+	// raising inheritable needs CAP_SETPCAP; the bounding set is full here
+	if(!(t->cap_effective&(1ULL<<NS_CAP_SETPCAP))&&
+		(inheritable&~(t->cap_inheritable|t->cap_permitted)))return -EPERM;
+	// permitted only narrows, and effective must fit inside the new permitted
+	if(permitted&~t->cap_permitted)return -EPERM;
 	if(effective&~permitted)return -EPERM;
-	// only narrowing is allowed, and root may choose the initial set
-	if(t->euid&&(permitted&~t->cap_permitted))return -EPERM;
 	t->cap_permitted=permitted;
 	t->cap_effective=effective;
+	t->cap_inheritable=inheritable;
 	return 0;
 }
 
