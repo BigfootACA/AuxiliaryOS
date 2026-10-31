@@ -230,6 +230,7 @@ run_case(){
 	case "$name" in
 		gunyah-*)extra="$extra -m 512";;
 		of-api-*)extra="$extra -m 512";;
+		esysmgr)extra="$extra -m 512";;
 	esac
 	case "$args" in
 		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
