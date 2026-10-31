@@ -7,12 +7,11 @@
 #include"scm-state.h"
 #include<errno.h>
 #include<limits.h>
+#include<string.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/of.h>
 #include<kernel/core/panic.h>
 #include<smccc.h>
-
-#define QCOM_SCM_DLOAD_MASK 0x30U
 
 int qcom_scm_find_dload_address(qcom_scm_state*scm){
 	of_phandle_args args;
@@ -29,7 +28,10 @@ int qcom_scm_find_dload_address(qcom_scm_state*scm){
 	return 0;
 }
 
-static int qcom_scm_io_readl_state(qcom_scm_state*scm,uint64_t address,uint32_t*value){
+static int qcom_scm_io_readl_state_with_transport(
+	qcom_scm_state*scm,uint64_t address,uint32_t*value,
+	const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_IO,
 		.cmd=QCOM_SCM_IO_READ,
@@ -40,9 +42,13 @@ static int qcom_scm_io_readl_state(qcom_scm_state*scm,uint64_t address,uint32_t*
 	int r;
 	if(unlikely(!value))return EINVAL;
 	desc.args[0]=address;
-	if((r=qcom_scm_call_state(scm,&desc,&result,true,false))!=0)return r;
+	if((r=qcom_scm_call_state_with_transport(scm,&desc,&result,true,false,transport))!=0)return r;
 	*value=(uint32_t)result.result[0];
 	return 0;
+}
+
+static int qcom_scm_io_readl_state(qcom_scm_state*scm,uint64_t address,uint32_t*value){
+	return qcom_scm_io_readl_state_with_transport(scm,address,value,NULL);
 }
 
 int qcom_scm_io_readl(uint64_t address,uint32_t*value){
@@ -54,7 +60,10 @@ int qcom_scm_io_readl(uint64_t address,uint32_t*value){
 	return r;
 }
 
-static int qcom_scm_io_writel_state(qcom_scm_state*scm,uint64_t address,uint32_t value){
+static int qcom_scm_io_writel_state_with_transport(
+	qcom_scm_state*scm,uint64_t address,uint32_t value,
+	const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_IO,
 		.cmd=QCOM_SCM_IO_WRITE,
@@ -63,7 +72,11 @@ static int qcom_scm_io_writel_state(qcom_scm_state*scm,uint64_t address,uint32_t
 	};
 	desc.args[0]=address;
 	desc.args[1]=value;
-	return qcom_scm_call_state(scm,&desc,NULL,true,false);
+	return qcom_scm_call_state_with_transport(scm,&desc,NULL,true,false,transport);
+}
+
+static int qcom_scm_io_writel_state(qcom_scm_state*scm,uint64_t address,uint32_t value){
+	return qcom_scm_io_writel_state_with_transport(scm,address,value,NULL);
 }
 
 int qcom_scm_io_writel(uint64_t address,uint32_t value){
@@ -75,7 +88,9 @@ int qcom_scm_io_writel(uint64_t address,uint32_t value){
 	return r;
 }
 
-int qcom_scm_set_download_mode_state(qcom_scm_state*scm,bool enable){
+int qcom_scm_set_download_mode_state_with_transport(
+	qcom_scm_state*scm,uint32_t mode,const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_BOOT,
 		.cmd=QCOM_SCM_BOOT_SET_DLOAD_MODE,
@@ -85,32 +100,33 @@ int qcom_scm_set_download_mode_state(qcom_scm_state*scm,bool enable){
 	uint32_t old,value;
 	int r;
 	if(!scm)return EINVAL;
-	if(!scm->dload_service_available){
-		if(enable)r=ENOTSUP;
-		else{
-			log_info("download mode is already disabled without SCM");
-			r=0;
-		}
-		goto out;
-	}
 	if(scm->dload_address){
-		if((r=qcom_scm_io_readl_state(scm,scm->dload_address,&old))!=0)goto out;
-		value=(old&~QCOM_SCM_DLOAD_MASK)|(enable?(1U<<4):0U);
-		r=qcom_scm_io_writel_state(scm,scm->dload_address,value);
+		if((r=qcom_scm_io_readl_state_with_transport(scm,scm->dload_address,&old,transport))!=0)goto out;
+		value=(old&~QCOM_SCM_DLOAD_MASK)|((mode<<4)&QCOM_SCM_DLOAD_MASK);
+		r=qcom_scm_io_writel_state_with_transport(scm,scm->dload_address,value,transport);
 		goto out;
 	}
-	desc.args[0]=enable?(1U<<4):0U;
-	desc.args[1]=0;
-	r=qcom_scm_call_state(scm,&desc,NULL,true,false);
+	if(scm->dload_service_available){
+		desc.args[0]=QCOM_SCM_BOOT_SET_DLOAD_MODE;
+		desc.args[1]=mode?QCOM_SCM_BOOT_SET_DLOAD_MODE:0;
+		r=qcom_scm_call_state_with_transport(scm,&desc,NULL,true,false,transport);
+	}else{
+		if(mode&&scm->dev)dev_error(scm->dev,"No available mechanism for setting download mode\n");
+		r=0;
+	}
 out:
 	return r;
 }
 
-int qcom_scm_set_download_mode(bool enable){
+int qcom_scm_set_download_mode_state(qcom_scm_state*scm,uint32_t mode){
+	return qcom_scm_set_download_mode_state_with_transport(scm,mode,NULL);
+}
+
+int qcom_scm_set_download_mode(uint32_t mode){
 	qcom_scm_state*scm=qcom_scm_state_acquire(true);
 	int r;
 	if(!scm)return EPROBE_DEFER;
-	r=qcom_scm_set_download_mode_state(scm,enable);
+	r=qcom_scm_set_download_mode_state(scm,mode);
 	qcom_scm_state_release(scm);
 	return r;
 }
@@ -152,11 +168,52 @@ int qcom_scm_deassert_ps_hold(void){
 	return qcom_scm_power_call(QCOM_SCM_PWR_DEASSERT_PS_HOLD);
 }
 
+int qcom_scm_parse_download_mode(const char*value,uint32_t*mode){
+	bool enabled;
+	if(unlikely(!value||!*value||!mode))return EINVAL;
+	if(!strcmp(value,"off"))*mode=QCOM_SCM_DLOAD_NODUMP;
+	else if(!strcmp(value,"full"))*mode=QCOM_SCM_DLOAD_FULLDUMP;
+	else if(!strcmp(value,"mini"))*mode=QCOM_SCM_DLOAD_MINIDUMP;
+	else if(!strcmp(value,"full,mini"))*mode=QCOM_SCM_DLOAD_BOTHDUMP;
+	else{
+		switch(value[0]){
+			case 'e':case 'E':case 'y':case 'Y':case 't':case 'T':case '1':
+				enabled=true;
+			break;
+			case 'd':case 'D':case 'n':case 'N':case 'f':case 'F':case '0':
+				enabled=false;
+			break;
+			case 'o':case 'O':
+				if(value[1]=='n'||value[1]=='N')enabled=true;
+				else if(value[1]=='f'||value[1]=='F')enabled=false;
+				else return EINVAL;
+			break;
+			default:return EINVAL;
+		}
+		*mode=enabled?QCOM_SCM_DLOAD_FULLDUMP:QCOM_SCM_DLOAD_NODUMP;
+	}
+	return 0;
+}
+
+void qcom_scm_panic_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport){
+	if(!scm||!qcom_scm_download_mode)return;
+	(void)qcom_scm_set_download_mode_state_with_transport(scm,qcom_scm_download_mode,transport);
+}
+
+void qcom_scm_panic(void*data,unsigned event){
+	(void)event;
+	qcom_scm_panic_state(data,NULL);
+}
+
+void qcom_scm_shutdown_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport){
+	if(!scm)return;
+	(void)qcom_scm_set_download_mode_state_with_transport(scm,QCOM_SCM_DLOAD_NODUMP,transport);
+}
+
 /* Preserve the selected download mode on panic; clear it on orderly reboot. */
 void qcom_scm_reboot(kern_reboot_notify_data*data){
-	(void)data;
 	if(kern_panic_in_progress())return;
-	(void)qcom_scm_set_download_mode(false);
+	qcom_scm_shutdown_state(data?data->data:NULL,NULL);
 }
 
 int qcom_scm_set_remote_state(uint32_t state,uint32_t id){

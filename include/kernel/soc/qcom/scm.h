@@ -111,6 +111,12 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_BOOT_SET_REMOTE_STATE       0x0aU
 #define QCOM_SCM_BOOT_SET_DLOAD_MODE         0x10U
 
+#define QCOM_SCM_DLOAD_MASK                  0x30U
+#define QCOM_SCM_DLOAD_NODUMP                0U
+#define QCOM_SCM_DLOAD_FULLDUMP              1U
+#define QCOM_SCM_DLOAD_MINIDUMP              2U
+#define QCOM_SCM_DLOAD_BOTHDUMP              3U
+
 #define QCOM_SCM_SVC_PWR                     0x09U
 #define QCOM_SCM_PWR_DISABLE_PMIC_ARBITER    0x01U
 #define QCOM_SCM_PWR_DEASSERT_PS_HOLD        0x02U
@@ -192,7 +198,7 @@ extern int qcom_scm_call_atomic(const qcom_scm_desc*desc,qcom_scm_res*res);
 extern bool qcom_scm_is_call_available(uint32_t service,uint32_t command);
 
 extern int qcom_scm_set_remote_state(uint32_t state,uint32_t id);
-extern int qcom_scm_set_download_mode(bool enable);
+extern int qcom_scm_set_download_mode(uint32_t mode);
 extern int qcom_scm_disable_pmic_arbiter(void);
 extern int qcom_scm_deassert_ps_hold(void);
 extern int qcom_scm_io_readl(uint64_t address,uint32_t*value);

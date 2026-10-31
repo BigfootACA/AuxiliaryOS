@@ -66,6 +66,7 @@ typedef struct qcom_scm_state{
 	bool shm_bridge_enabled;
 	bool reset_registered;
 	bool reboot_registered;
+	bool panic_registered;
 	bool dload_service_available;
 }qcom_scm_state;
 
@@ -83,7 +84,15 @@ extern int qcom_scm_call_state_with_transport(
 	qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,
 	bool atomic,bool clocks,const qcom_scm_test_transport*transport
 );
-extern int qcom_scm_set_download_mode_state(qcom_scm_state*scm,bool enable);
+extern uint32_t qcom_scm_download_mode;
+extern int qcom_scm_set_download_mode_state(qcom_scm_state*scm,uint32_t mode);
+extern int qcom_scm_set_download_mode_state_with_transport(
+	qcom_scm_state*scm,uint32_t mode,const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_parse_download_mode(const char*value,uint32_t*mode);
+extern void qcom_scm_panic_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport);
+extern void qcom_scm_panic(void*data,unsigned event);
+extern void qcom_scm_shutdown_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport);
 extern int qcom_scm_call_atomic_early(const qcom_scm_desc*desc,qcom_scm_res*res);
 extern int qcom_scm_result_status(uint64_t result);
 extern int qcom_scm_probe_convention(qcom_scm_state*scm);

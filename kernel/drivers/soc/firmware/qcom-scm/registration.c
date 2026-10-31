@@ -23,27 +23,34 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/core/cmdline.h>
 #include<smccc.h>
 #include<kernel/soc/watchdog.h>
 #include"tzmem.h"
 
-static bool qcom_scm_download_mode=true;
+uint32_t qcom_scm_download_mode=QCOM_SCM_DLOAD_NODUMP;
+
+static void qcom_scm_download_mode_cmdline(cmdline_argument*argument){
+	uint32_t mode;
+	int r;
+	if(unlikely(!argument||!argument->value.str))return;
+	if((r=qcom_scm_parse_download_mode(argument->value.str,&mode))!=0)
+		log_warning("invalid qcom_scm.download_mode value '%s'",argument->value.str);
+	else qcom_scm_download_mode=mode;
+}
 
 REGISTER_EARLY_CMDLINE(qcom_scm_download_mode){
 	.key="qcom_scm.download_mode=",
-	.type=cmd_cb_bool,
-	.target.boolean=&qcom_scm_download_mode,
-	.val_len=sizeof(qcom_scm_download_mode),
+	.type=cmd_cb_str,
+	.callback.func=qcom_scm_download_mode_cmdline,
 };
 
-static void qcom_scm_setup_boot_mode(device*dev,bool sdi_enabled){
+static void qcom_scm_setup_boot_mode(device*dev){
 	int r;
 	dev_info(dev,"download mode %u",qcom_scm_download_mode);
 	if((r=qcom_scm_set_download_mode(qcom_scm_download_mode))!=0)
 		dev_warning(dev,"failed to set download mode %u: %s",qcom_scm_download_mode,strerror(r));
-	if((sdi_enabled||!qcom_scm_download_mode)&&(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
-		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
 }
 
 int qcom_scm_get_clocks(qcom_scm_state*scm){
@@ -135,6 +142,12 @@ static int qcom_scm_cleanup(qcom_scm_state*scm,bool preserve_on_error){
 	if(r)return r;
 	r=qcom_scm_release_tzmem_pool(scm);
 	if(r)return r;
+	if(scm->panic_registered){
+		r=kern_panic_notify_unregister(qcom_scm_panic,scm);
+		if(r&&r!=ENOENT){
+			return r;
+		}else scm->panic_registered=false;
+	}
 	if(scm->reboot_registered){
 		r=kern_reboot_notify_unregister(REBOOT_PRIO_PRE,qcom_scm_reboot,scm);
 		if(r&&r!=ENOENT){
@@ -207,9 +220,16 @@ static int qcom_scm_probe(device*dev){
 	}
 	qcom_scm_state_set_ready(scm,true);
 	scm->dload_service_available=qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE);
+	qcom_scm_setup_boot_mode(dev);
+	if(scm->dload_address){
+		if((r=kern_panic_notify_register(qcom_scm_panic,scm))==0)scm->panic_registered=true;
+		else dev_warning(dev,"failed to register panic notifier: %s",strerror(r));
+	}
+	if(((tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL))||!qcom_scm_download_mode)&&
+		(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
+		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
 	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)scm->reboot_registered=true;
 	else dev_warning(dev,"failed to register reboot notifier: %s",strerror(r));
-	qcom_scm_setup_boot_mode(dev,tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL));
 	dev_info(
 		dev,
 		"Qualcomm SCM%s using %s convention%s",
@@ -233,7 +253,7 @@ static int qcom_scm_remove(device*dev){
 	int register_r,r;
 	if(unlikely(!dev||!(scm=dev->data)))return EINVAL;
 	if(scm->handoff.dev&&(r=device_dma_handoff_unregister(&scm->handoff))!=0)return r;
-	(void)qcom_scm_set_download_mode(false);
+	qcom_scm_shutdown_state(scm,NULL);
 	if(scm->reset_registered){
 		if((r=reset_controller_unregister(&scm->reset))!=0)return r;
 		scm->reset_registered=false;
