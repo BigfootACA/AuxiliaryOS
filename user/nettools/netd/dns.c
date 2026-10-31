@@ -11,6 +11,7 @@
 #include"netd.h"
 
 #define DNS_MAX_LINKS 16U
+#define DNS_SHM_MAX (256U*1024U)
 
 static netd_link*find_link(netd*n,const char*name){
 	netd_link*link;
@@ -44,6 +45,7 @@ static cJSON*add_dns_link(cJSON*links,netd_link*link){
 	cJSON_AddItemToObject(item,"servers",cJSON_CreateArray());
 	cJSON_AddItemToObject(item,"search",cJSON_CreateArray());
 	cJSON_AddItemToObject(item,"route_domains",cJSON_CreateArray());
+	cJSON_AddItemToObject(item,"local_zones",cJSON_CreateArray());
 	cJSON_AddItemToObject(item,"subnets",cJSON_CreateArray());
 	cJSON_AddItemToArray(links,item);
 	return item;
@@ -164,8 +166,7 @@ static int bind_listener_socket(const char*text,uint16_t port,int type){
 		return -errno;
 	if(storage.ss_family==AF_INET6)
 		(void)setsockopt(fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one));
-	if(setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
-	   bind(fd,(struct sockaddr*)&storage,length)<0){
+	if(bind(fd,(struct sockaddr*)&storage,length)<0){
 		r=errno;
 		close(fd);
 		return -r;
@@ -258,7 +259,7 @@ void netd_dns_sockets_close(netd*n){
 }
 
 static void add_domain(cJSON*item,const char*domain){
-	cJSON*domains=cJSON_GetObjectItemCaseSensitive(item,"route_domains");
+	cJSON*domains=cJSON_GetObjectItemCaseSensitive(item,"local_zones");
 	if(!cJSON_IsArray(domains)||!domain||!*domain)return;
 	for(cJSON*value=domains->child;value;value=value->next)
 		if(!strcasecmp(value->valuestring,domain))return;
@@ -307,14 +308,13 @@ static void add_server_listeners(netd*n,cJSON*links,cJSON*listeners){
 		const char*domain=net_json_string(server,"domain",NULL);
 		netd_link*link=find_link(n,net_json_string(server,"interface",NULL));
 		cJSON*record;
-		if(!link||!net_json_bool(server,"enabled",true)||
-		   !net_json_bool(server,"dns_listen",false)||
-		   !numeric_address(address))continue;
+		if(!link||!net_json_bool(server,"enabled",true))continue;
 		record=add_dns_link(links,link);
 		if(!record)continue;
 		add_link_subnets(record,link);
 		add_domain(record,domain);
-		add_listener(listeners,address,link->id);
+		if(net_json_bool(server,"dns_listen",false)&&numeric_address(address))
+			add_listener(listeners,address,link->id);
 	}
 }
 
@@ -353,6 +353,49 @@ static void add_local_record(cJSON*local,const char*name,const char*type,
 	cJSON_AddItemToArray(local,entry);
 }
 
+static bool valid_hostname_label(const char*text){
+	size_t length;
+	if(!text||!(length=strlen(text))||length>63)return false;
+	for(size_t i=0;i<length;i++){
+		unsigned char c=(unsigned char)text[i];
+		bool edge=i==0||i+1==length;
+		if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+		   (c>='0'&&c<='9')||(c=='-'&&!edge)))return false;
+	}
+	return true;
+}
+
+void netd_dns_add_lease_json(cJSON*local,const cJSON*leases,
+	const char*domain,const char*link,uint64_t now){
+	if(!cJSON_IsArray(local)||!cJSON_IsArray(leases)||!domain||!*domain)
+		return;
+	for(const cJSON*lease=leases->child;lease;lease=lease->next){
+		const char*address=net_json_string(lease,"address",NULL);
+		const char*hostname=net_json_string(lease,"hostname",NULL);
+		const char*state=net_json_string(lease,"state","");
+		uint64_t until=(uint64_t)MAX(net_json_i64(lease,"expire_ms",0,0,
+			INT64_MAX),0);
+		char name[256],reverse[64];
+		if(strcmp(state,"bound")||!address||!hostname||!*hostname)continue;
+		if(!valid_hostname_label(hostname))continue;
+		snprintf(name,sizeof(name),"%s.%s",hostname,domain);
+		add_local_record(local,name,"A","address",address,link,until,now);
+		reverse_v4(address,reverse,sizeof(reverse));
+		add_local_record(local,reverse,"PTR","target",name,link,until,now);
+	}
+}
+
+cJSON*netd_dns_bus_json(const void*data,size_t size){
+	cJSON*json=NULL;
+	void*copy;
+	if(!data||!size||size>DNS_SHM_MAX)return NULL;
+	if(!(copy=malloc(size)))return NULL;
+	memcpy(copy,data,size);
+	(void)net_bus_to_json(ipcbus_view_root(copy,size,NULL),&json);
+	free(copy);
+	return json;
+}
+
 static void lease_records(netd*n,const cJSON*server,cJSON*local,
 	uint64_t now){
 	char path[NETD_PATH_MAX];
@@ -363,28 +406,19 @@ static void lease_records(netd*n,const cJSON*server,cJSON*local,
 	ipcbus_shm_ref ref;
 	cJSON*leases=NULL;
 	void*map=NULL;
-	if(!id||!link||!net_json_bool(server,"enabled",true))return;
+	if(!id||!link||!domain||!*domain||
+	   !net_json_bool(server,"enabled",true))return;
 	snprintf(path,sizeof(path),NETD_BUS_PATH"/Dhcp/Servers/%s",id);
 	if(ipcbus_call_method(n->bus,path,"Leases",NULL,&answer)<0)return;
 	if(answer.status<0)goto done;
 	if(!ipcbus_view_shm(ipcbus_view_get(answer.value,"data"),&ref))goto done;
+	if(!ref.size||ref.size>DNS_SHM_MAX)goto done;
 	if(ipcbus_shm_map(&ref,false,&map)<0)goto done;
-	if(net_bus_to_json(ipcbus_view_root(map,ref.size,NULL),&leases))goto done;
-	if(!cJSON_IsArray(leases))goto done;
-	for(cJSON*lease=leases->child;lease;lease=lease->next){
-		const char*address=net_json_string(lease,"address",NULL);
-		const char*hostname=net_json_string(lease,"hostname",NULL);
-		const char*state=net_json_string(lease,"state","");
-		uint64_t until=(uint64_t)MAX(net_json_i64(lease,"expire_ms",0,0,
-			INT64_MAX),0);
-		char name[256],reverse[64];
-		if(strcmp(state,"bound")||!address||!hostname||!*hostname)continue;
-		if(domain&&*domain)snprintf(name,sizeof(name),"%s.%s",hostname,domain);
-		else strlcpy(name,hostname,sizeof(name));
-		add_local_record(local,name,"A","address",address,link->id,until,now);
-		reverse_v4(address,reverse,sizeof(reverse));
-		add_local_record(local,reverse,"PTR","target",name,link->id,until,now);
-	}
+	leases=netd_dns_bus_json(map,ref.size);
+	ipcbus_shm_unmap(&ref,map);
+	map=NULL;
+	if(!leases)goto done;
+	netd_dns_add_lease_json(local,leases,domain,link->id,now);
 done:
 	cJSON_Delete(leases);
 	if(map)ipcbus_shm_unmap(&ref,map);

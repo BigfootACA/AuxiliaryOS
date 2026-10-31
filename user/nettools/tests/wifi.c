@@ -114,13 +114,16 @@ int test_wifi(void){
 		strlcpy(w.link,"l1",sizeof(w.link));
 		strlcpy(w.state,"associated",sizeof(w.state));
 		memcpy(w.ssid,"a\0b",3);w.ssid_len=3;
+		memcpy(w.bssid,"\x02\0\0\0\0\x01",6);w.bssid_len=6;
 		w.authorized=true;w.scanning=true;w.scan_cookie=7;
 		state=netd_wifi_state_json(&n,&w);
 		test_check(&r,state&&!strcmp(net_json_string(state,"ssid_hex",""),
 			"610062")&&net_json_bool(state,"authorized",false)&&
 			net_json_bool(state,"scanning",false)&&
-			net_json_i64(state,"scan_cookie",0,0,INT64_MAX)==7,
-			"publish binary SSID and scan state without credentials");
+			net_json_i64(state,"scan_cookie",0,0,INT64_MAX)==7&&
+			!cJSON_GetObjectItemCaseSensitive(state,"bssid")&&
+			!cJSON_GetObjectItemCaseSensitive(state,"bssid_hex"),
+			"publish binary SSID and scan state without BSSID or credentials");
 		cJSON_Delete(state);
 	}
 	printf("nettools wifi test: %s\n",r.failed?"failed":"passed");

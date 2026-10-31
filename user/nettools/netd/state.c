@@ -24,7 +24,6 @@ static int prepare_dir(const char*path,mode_t mode,uid_t uid,gid_t gid){
 int netd_prepare_state(void){
 	static const char*const dhcp_dirs[]={
 		NETD_STATE_PATH "/dhcp",
-		NETD_STATE_PATH "/dhcp/clients",
 	};
 	int r;
 	if((r=prepare_dir(NETD_STATE_PATH,0711,0,0)))return r;

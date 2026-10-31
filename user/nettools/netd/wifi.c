@@ -139,11 +139,6 @@ cJSON*netd_wifi_state_json(netd*n,netd_wifi*w){
 		free(hex);
 	}
 	cJSON_AddStringToObject(state,"ssid_hex",ssid_hex);
-	if(w->bssid_len==6){
-		char text[18];
-		if(!net_format_mac(w->bssid,6,text,sizeof(text)))
-			cJSON_AddStringToObject(state,"bssid",text);
-	}
 	if(w->frequency>0)
 		cJSON_AddNumberToObject(state,"frequency",(double)w->frequency);
 	if(w->signal_mbm)
@@ -221,7 +216,7 @@ static int wifi_create_objects(netd*n,netd_wifi*w){
 	const struct{const char*name;ipcbus_method_cb callback;
 		uint32_t flags;mode_t mode;int*handle;}methods[]={
 		{"Scan",wifi_method_Scan,0,0500,&w->scan},
-		{"ScanResults",wifi_method_ScanResults,0,0555,&w->scan_results},
+		{"ScanResults",wifi_method_ScanResults,0,0500,&w->scan_results},
 		{"Connect",wifi_method_Connect,0,0500,&w->connect},
 		{"Disconnect",wifi_method_Disconnect,0,0500,&w->disconnect},
 		{"Forget",wifi_method_Forget,0,0500,&w->forget},
@@ -545,9 +540,13 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 	   strcmp(security,"psk-sha256")&&strcmp(security,"sae"))return EOPNOTSUPP;
 	if(!wifi_security(wifi,security))return EOPNOTSUPP;
 	if(strcmp(security,"open")){
-		if((r=netd_secret_load(n,profile->id,type,sizeof(type),credential,
-			sizeof(credential),&credential_len)))return r;
-		if(strcmp(type,"passphrase")&&strcmp(type,"pmk"))return EINVAL;
+		r=netd_secret_load(n,profile->id,type,sizeof(type),credential,
+			sizeof(credential),&credential_len);
+		if(r)goto fail;
+		if(strcmp(type,"passphrase")&&strcmp(type,"pmk")){
+			r=EINVAL;
+			goto fail;
+		}
 	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -565,6 +564,7 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 	}
 	ipcbus_write_map_end(&writer);
 	r=net_bus_call_writer(n->bus,wifi->path,"Connect",&writer,NULL);
+	if(writer.buf)memset(writer.buf,0,writer.len);
 	ipcbus_writer_fini(&writer);
 	memset(credential,0,sizeof(credential));
 	if(!r){
@@ -574,6 +574,9 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 		wifi->last_error[0]=0;
 		wifi_publish_state(n,wifi,"state-changed");
 	}
+	return r;
+fail:
+	memset(credential,0,sizeof(credential));
 	return r;
 }
 
@@ -833,6 +836,7 @@ int netd_wifi_method(netd*n,netd_wifi*w,const char*name,ipcbus_call*call,
 	ipcbus_result answer={0};
 	int r;
 	if(!w||!w->present)return wifi_error(call,ENOENT,"radio");
+	if(!netd_admin(msg))return wifi_error(call,EACCES,"root required");
 	if(!strcmp(name,"ScanResults")){
 		if(ipcbus_call_method(n->bus,w->phy,"ScanResults",NULL,&answer)<0)
 			return wifi_error(call,errno,"scan results");
@@ -844,7 +848,6 @@ int netd_wifi_method(netd*n,netd_wifi*w,const char*name,ipcbus_call*call,
 		ipcbus_result_release(n->bus,&answer);
 		return r;
 	}
-	if(!netd_admin(msg))return wifi_error(call,EACCES,"root required");
 	if(!strcmp(name,"Scan"))return wifi_scan(n,w,call,msg);
 	if(!strcmp(name,"Connect"))return wifi_connect(n,w,call,msg);
 	if(!strcmp(name,"Disconnect"))return wifi_disconnect(n,w,call);

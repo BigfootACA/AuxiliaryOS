@@ -94,20 +94,18 @@ bool netd_lease_valid(const cJSON*lease){
 	return true;
 }
 
-void netd_service_ping_update(netd*n,netd_service*service,const char*name,
-	int error,pid_t pid){
-	bool restarted=!error&&service->available&&service->pid!=pid;
-	if(!strcmp(name,"dhcpd")&&(error||restarted))
-		for(size_t i=0;i<n->nconnections;i++){
-			netd_connection*c=&n->connections[i];
-			if(c->renew_pending)
-				(void)netd_operation_finish(n,c,"failed",
-					error?strerror(error):"dhcpd restarted");
-		}
-	if(error){
+typedef struct service_ping{
+	netd*n;
+	netd_service*service;
+	const char*name;
+}service_ping;
+
+static void service_ping_apply(netd_service*service,const char*name,int r,
+	pid_t pid){
+	if(r){
 		if(service->available)
 			snprintf(service->last_error,sizeof(service->last_error),
-				"%s unavailable: %s",name,strerror(error));
+				"%s unavailable: %s",name,strerror(r));
 		service->available=false;
 		service->ready=false;
 		service->configured=false;
@@ -121,6 +119,47 @@ void netd_service_ping_update(netd*n,netd_service*service,const char*name,
 		service->last_error[0]=0;
 	}
 }
+
+void netd_service_ping_update(netd*n,netd_service*service,const char*name,
+	int error,pid_t pid){
+	bool restarted=!error&&service->available&&service->pid!=pid;
+	if(!strcmp(name,"dhcpd")&&(error||restarted))
+		for(size_t i=0;i<n->nconnections;i++){
+			netd_connection*c=&n->connections[i];
+			if(c->renew_pending)
+				(void)netd_operation_finish(n,c,"failed",
+					error?strerror(error):"dhcpd restarted");
+		}
+	service_ping_apply(service,name,error,pid);
+}
+
+static void service_ping_done(int bus,int async,const ipcbus_message*msg,
+	void*userdata){
+	service_ping*ping=userdata;
+	netd_service*service=ping->service;
+	int64_t pid=0;
+	int r;
+	(void)bus;(void)async;
+	r=msg->error?msg->error:msg->status<0?-msg->status:0;
+	if(!r&&(!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||
+	   pid<=0||pid>INT_MAX))r=EPROTO;
+	service->ping_pending=false;
+	service->ping_due_ms=net_now_ms()+(r?2000U:1000U);
+	netd_service_ping_update(ping->n,service,ping->name,r,
+		r?0:(pid_t)pid);
+	free(ping);
+}
+
+#ifdef CONFIG_SELFTEST
+int netd_test_service_ping(netd*n,const ipcbus_message*msg){
+	service_ping*ping=malloc(sizeof(*ping));
+	if(!ping)return ENOMEM;
+	*ping=(service_ping){.n=n,.service=&n->dhcpd,.name="dhcpd"};
+	service_ping_done(n->bus,0,msg,ping);
+	return 0;
+}
+#endif
+
 int netd_service_refresh(netd*n){
 	static struct{
 		const char*path;
@@ -133,20 +172,22 @@ int netd_service_refresh(netd*n){
 	services[0].service=&n->dhcpd;
 	services[1].service=&n->dnsd;
 	for(size_t i=0;i<ARRAY_SIZE(services);i++){
-		ipcbus_result answer={0};
 		netd_service*service=services[i].service;
-		int64_t pid=0;
-		int r;
-		answer.timeout_ms=1000;
-		r=ipcbus_call_method(n->bus,services[i].path,"Ping",NULL,&answer);
-		if(r<0)r=errno;
-		else if(answer.status<0)r=-answer.status;
-		else if(!ipcbus_view_int(ipcbus_view_get(answer.value,"pid"),&pid)||
-		   pid<=0||pid>INT_MAX)r=EPROTO;
-		else r=0;
-		ipcbus_result_release(n->bus,&answer);
-		netd_service_ping_update(n,service,services[i].name,r,
-			r?0:(pid_t)pid);
+		service_ping*ping;
+		if(service->ping_pending||net_now_ms()<service->ping_due_ms)continue;
+		if(!(ping=malloc(sizeof(*ping))))continue;
+		ping->n=n;
+		ping->service=service;
+		ping->name=services[i].name;
+		service->ping_pending=true;
+		if(ipcbus_call_method_async(n->bus,services[i].path,"Ping",NULL,500,
+		   service_ping_done,ping)<0){
+			int error=errno;
+			service->ping_pending=false;
+			service->ping_due_ms=net_now_ms()+2000U;
+			netd_service_ping_update(n,service,services[i].name,error,0);
+			free(ping);
+		}
 	}
 	return 0;
 }

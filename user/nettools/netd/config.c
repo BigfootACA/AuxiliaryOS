@@ -330,6 +330,8 @@ static int validate_dhcp_server(const cJSON*server){
 	   !valid_bool(server,"authoritative",true)||
 	   !valid_string(server,"router",true,7,15)||
 	   !valid_string(server,"domain",true,1,253)||
+	   (net_json_string(server,"domain",NULL)&&
+	    !valid_domain(net_json_string(server,"domain",NULL)))||
 	   !valid_int(server,"mtu",true,68,65535)||
 	   !valid_bool(server,"dns_listen",true)||!valid_interface(
 	   net_json_string(server,"interface","")))return EINVAL;

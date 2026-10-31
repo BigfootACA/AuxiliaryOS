@@ -141,6 +141,49 @@ static int test_dhcp_failure_renew(const char*kind){
 	return (int)r.failed;
 }
 
+static int test_async_ping_failure(void){
+	static const struct{
+		int error,status,expected;
+	}cases[]={
+		{ETIMEDOUT,0,ETIMEDOUT},
+		{ECANCELED,0,ECANCELED},
+		{0,-EACCES,EACCES},
+	};
+	static netd n;
+	struct test_result r={0};
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		netd_connection*c;
+		ipcbus_result state={0};
+		ipcbus_message msg={.type=IPCBUS_MSG_REPLY,
+			.error=cases[i].error,.status=cases[i].status};
+		char expected[128];
+		if(renew_test_init(&n,&c))return (int)r.failed+1;
+		n.dhcpd.available=true;
+		n.dhcpd.ping_pending=true;
+		int setup=begin_pending_renew(&n,c);
+		uint64_t before=net_now_ms();
+		if(!setup)setup=netd_test_service_ping(&n,&msg);
+		uint64_t after=net_now_ms();
+		snprintf(expected,sizeof(expected),"dhcpd unavailable: %s",
+			strerror(cases[i].expected));
+		test_check(&r,!setup&&!strcmp(n.dhcpd.last_error,expected)&&
+			!n.dhcpd.available&&!n.dhcpd.ping_pending&&
+			n.dhcpd.ping_due_ms>=before+2000&&
+			n.dhcpd.ping_due_ms<=after+2000,
+			"async Ping preserves errno text and retries on the failure cadence");
+		const char*message=NULL;
+		if(!setup&&!ipcbus_read_property(n.bus,c->operation,"State",&state))
+			message=ipcbus_view_string(ipcbus_view_get(
+				ipcbus_view_get(state.value,"error"),"message"),NULL);
+		test_check(&r,!c->renew_pending&&message&&
+			!strcmp(message,strerror(cases[i].expected)),
+			"a failed async Ping publishes the exact renewal error");
+		ipcbus_result_release(n.bus,&state);
+		(void)ipcbus_destroy(n.bus);
+	}
+	return (int)r.failed;
+}
+
 static int test_apply_renew_failure(void){
 	static netd n;
 	struct test_result r={0};
@@ -421,6 +464,7 @@ int test_service(void){
 	failed+=test_event();
 	failed+=test_daemon_renew_failure(false);
 	failed+=test_daemon_renew_failure(true);
+	failed+=test_async_ping_failure();
 	failed+=test_dhcp_failure_renew("expired");
 	failed+=test_dhcp_failure_renew("nak");
 	failed+=test_dhcp_failure_renew("error");

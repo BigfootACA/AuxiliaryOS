@@ -170,6 +170,8 @@ typedef struct netd_service{
 	pid_t pid;
 	uint64_t config_generation;
 	uint64_t config_hash;
+	bool ping_pending;
+	uint64_t ping_due_ms;
 	char last_error[128];
 }netd_service;
 
@@ -316,6 +318,9 @@ extern cJSON*netd_connection_dns(netd*n,netd_connection*connection);
 
 extern int netd_dhcp_configure(netd*n);
 extern int netd_dns_configure(netd*n);
+extern void netd_dns_add_lease_json(cJSON*local,const cJSON*leases,
+	const char*domain,const char*link,uint64_t now);
+extern cJSON*netd_dns_bus_json(const void*data,size_t size);
 extern void netd_dns_sockets_close(netd*n);
 extern int netd_dns_set(netd*n,const cJSON*value,int expected,char*error,
 	size_t size);
@@ -339,6 +344,9 @@ extern int netd_service_poll(netd*n);
 extern int netd_service_refresh(netd*n);
 extern void netd_service_ping_update(netd*n,netd_service*service,
 	const char*name,int error,pid_t pid);
+#ifdef CONFIG_SELFTEST
+extern int netd_test_service_ping(netd*n,const ipcbus_message*msg);
+#endif
 extern int netd_wifi_init(netd*n);
 extern int netd_wifi_poll(netd*n);
 extern netd_wifi*netd_wifi_find(netd*n,const char*id);
