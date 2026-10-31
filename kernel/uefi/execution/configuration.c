@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include<efi/guids/runtime_properties.h>
+#include<efi/guids/memory_attributes.h>
+#include<efi/guids/debug_image_info.h>
 #include<libfdt.h>
 
 static int remove_host_initrd(void*tree){
@@ -22,6 +25,63 @@ static const efi_guid configuration_guids[]={
 };
 
 static const efi_guid acpi_guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
+static const efi_guid rt_properties_guid=EFI_RT_PROPERTIES_TABLE_GUID;
+static const efi_guid memory_attributes_guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
+static const efi_guid debug_image_guid=EFI_DEBUG_IMAGE_INFO_TABLE_GUID;
+
+static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pages){
+	pages[EFI_CONFIG_COPY_RUNTIME_PROPERTIES]=1;
+	efi_status status=efi_allocate_locked(
+		domain,allocate_any_pages,efi_rs_data,pages[EFI_CONFIG_COPY_RUNTIME_PROPERTIES],
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_RUNTIME_PROPERTIES]
+	);
+	if(status!=EFI_SUCCESS)return ENOMEM;
+	efi_rt_properties_table*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_RUNTIME_PROPERTIES]);
+	*table=(efi_rt_properties_table){
+		.version=EFI_RT_PROPERTIES_TABLE_VERSION,
+		.length=sizeof(*table),
+		.runtime_services_supported=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_GET_WAKEUP_TIME|
+			EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
+			EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|EFI_RT_SUPPORTED_RESET_SYSTEM|
+			EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO,
+	};
+	return 0;
+}
+
+static int publish_memory_attributes(efi_domain*domain,uintn_t*copies,size_t*pages){
+	size_t count=0;
+	efi_status status=efi_domain_memory_snapshot(domain,NULL,&count,NULL);
+	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return EIO;
+	size_t bytes=sizeof(efi_memory_attributes_table)+count*sizeof(efi_memory_descriptor);
+	pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
+	status=efi_allocate_locked(
+		domain,allocate_any_pages,efi_acpi_reclaim_memory,pages[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES],
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]
+	);
+	if(status!=EFI_SUCCESS)return ENOMEM;
+	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]);
+	*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
+		.entry_count=count,.descriptor_size=sizeof(efi_memory_descriptor)};
+	efi_memory_descriptor*descriptors=(void*)(table+1);
+	size_t actual=count;
+	status=efi_domain_memory_snapshot(domain,descriptors,&actual,NULL);
+	if(status!=EFI_SUCCESS||actual!=count)return EIO;
+	for(size_t i=0;i<actual;i++)if(descriptors[i].type==efi_rs_code)table->flags=EFI_MEMORY_ATTRIBUTES_FLAGS_RT_FORWARD_CONTROL_FLOW_GUARD;
+	return 0;
+}
+
+static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*pages){
+	pages[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]=1;
+	efi_status status=efi_allocate_locked(
+		domain,allocate_any_pages,efi_bs_data,pages[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO],
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]
+	);
+	if(status!=EFI_SUCCESS)return ENOMEM;
+	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]);
+	*table=(efi_debug_image_info_table_header){.efi_debug_image_info_table=0};
+	domain->debug_image_table=copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO];
+	return 0;
+}
 
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	acpi_snapshot*source=acpi_snapshot_get(NULL);
@@ -81,7 +141,7 @@ int efi_configuration_console(efi_domain*domain,uint64_t*address){
 
 int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages){
 	size_t count=0;
-	efi_configuration_table entries[FIRMWARE_TABLE_FORMAT_COUNT+1]={0};
+	efi_configuration_table entries[FIRMWARE_TABLE_FORMAT_COUNT+4]={0};
 	_Static_assert(ARRAY_SIZE(configuration_guids)==FIRMWARE_TABLE_FORMAT_COUNT,"firmware configuration GUIDs");
 	for(unsigned format=0;format<ARRAY_SIZE(configuration_guids);format++){
 		firmware_table*source=firmware_table_get(format);
@@ -117,6 +177,12 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 	}
 	int error=populate_acpi(domain,copies,pages);
 	if(error)return error;
+	if((error=publish_runtime_properties(domain,copies,pages))||
+		(error=publish_memory_attributes(domain,copies,pages))||
+		(error=publish_debug_image_info(domain,copies,pages)))return error;
+	entries[count++]=(efi_configuration_table){.guid=rt_properties_guid,.table=(void*)copies[EFI_CONFIG_COPY_RUNTIME_PROPERTIES]};
+	entries[count++]=(efi_configuration_table){.guid=memory_attributes_guid,.table=(void*)copies[EFI_CONFIG_COPY_MEMORY_ATTRIBUTES]};
+	entries[count++]=(efi_configuration_table){.guid=debug_image_guid,.table=(void*)copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]};
 	if(copies[EFI_CONFIG_COPY_ACPI_RECLAIM])entries[count++]=(efi_configuration_table){
 		.guid=acpi_guid,
 		.table=(void*)copies[EFI_CONFIG_COPY_ACPI_RECLAIM],

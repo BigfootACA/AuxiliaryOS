@@ -117,5 +117,6 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 		efi_image_detach(record);
 		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EINVAL;
 	}
+	efi_image_debug_publish(domain,record);
 	return 0;
 }

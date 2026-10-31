@@ -206,6 +206,9 @@ struct efi_domain{
 	bool ready_to_boot;
 	uintn_t tables;
 	uintn_t stubs;
+	uintn_t debug_image_table;
+	uintn_t debug_image_entries;
+	size_t debug_image_capacity;
 	size_t configuration_count;
 	efi_guid configuration_guids[16];
 	uintn_t configuration_addresses[16];

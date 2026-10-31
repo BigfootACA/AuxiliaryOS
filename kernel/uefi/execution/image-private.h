@@ -52,6 +52,7 @@ extern efi_image_record*efi_image_callback_pin_locked(efi_image_record*record);
 extern bool efi_image_notifications_ready(const efi_image_record*record);
 extern void efi_image_call_put(efi_image_record*record);
 extern void efi_image_detach(efi_image_record*record);
+extern void efi_image_debug_publish(efi_domain*domain,efi_image_record*record);
 extern int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_image*pe,uintn_t parent,efi_image_record**output);
 extern int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,const void*options,size_t options_size);
 extern int efi_image_file_read(void*context,uint64_t offset,void*buffer,size_t size);

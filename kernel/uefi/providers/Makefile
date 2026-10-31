@@ -22,5 +22,6 @@ include $(TOPDIR)/kernel/uefi/providers/unicode-collation/Makefile
 include $(TOPDIR)/kernel/uefi/providers/mp-services/Makefile
 include $(TOPDIR)/kernel/uefi/providers/wifi/Makefile
 include $(TOPDIR)/kernel/uefi/providers/network/Makefile
+include $(TOPDIR)/kernel/uefi/providers/device-path/Makefile
 $(O)/kernel/uefi/providers/builtin.a: $(target-kernel-uefi-providers)
 target-kernel-uefi += $(O)/kernel/uefi/providers/builtin.a
