@@ -44,7 +44,6 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mmc-sd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-channels-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-fixture.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-dt-selftest.c.o
-target-kernel-tests-drivers += $(O)/kernel/tests/drivers/screen-console-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-work-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-crypto-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-tuning-selftest.c.o

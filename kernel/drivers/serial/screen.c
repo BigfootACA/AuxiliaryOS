@@ -24,8 +24,6 @@
 #include<kernel/core/driver.h>
 #include<kernel/tty/serial.h>
 #include<kernel/core/spinlock.h>
-#include<kernel/task/task.h>
-#include<kernel/task/sync.h>
 #include<kernel/video/color.h>
 #include<kernel/video/area.h>
 #include<kernel/video/font.h>
@@ -36,83 +34,21 @@
 struct screen_vconsole{
 	vconsole con;
 	int putc_fail;
-	spinlock lock;
-	completion ready;
-	task*worker;
-	bool stopping;
-	unsigned head,count;
-	uint8_t pending[32768];
 };
 
-static serial_driver screen_vconsole;
-static bool screen_workers_ready;
-
-static int screen_vconsole_worker(void*arg){
-	struct screen_vconsole*con=arg;
-	uint8_t bytes[64];
-	unsigned count;
-	for(;;){
-		(void)wait_for_completion_handoff(&con->ready);
-		for(;;){
-			uintn_t flags=spinlock_lock_irqsave(&con->lock);
-			if(con->stopping){spinlock_unlock_irqrestore(&con->lock,flags);return 0;}
-			count=MIN(con->count,sizeof(bytes));
-			for(unsigned i=0;i<count;i++)bytes[i]=con->pending[(con->head+i)%sizeof(con->pending)];
-			con->head=(con->head+count)%sizeof(con->pending);
-			con->count-=count;
-			spinlock_unlock_irqrestore(&con->lock,flags);
-			if(!count)break;
-			for(unsigned i=0;i<count;i++)con->putc_fail=vconsole_putchar(&con->con,bytes[i]);
-			task_yield();
-		}
-	}
-}
-
-static int screen_vconsole_start(device*dev){
-	struct screen_vconsole*con=dev->data;
-	int r;
-	con->worker=task_create_kernel_ex("screen-console",screen_vconsole_worker,con,TASK_PRIORITY_DEFAULT,false);
-	if(!con->worker)return errno?:ENOMEM;
-	if((r=task_start(con->worker))!=0){
-		task_free(con->worker);
-		con->worker=NULL;
-	}
-	return r;
-}
-
-static void screen_vconsole_workers_init(void){
-	list_ext*l;
-	screen_workers_ready=true;
-	if((l=list_first_ext(drv_devices)))do{
-		LIST_DATA_DECLARE(dev,l,device*);
-		if(!dev||dev->driver!=&screen_vconsole.driver||dev->status!=DEVICE_STARTED)continue;
-		int r=screen_vconsole_start(dev);
-		if(r)dev_err(dev,"console worker: %s",strerror(r));
-	}while((l=list_next_ext(l)));
-}
-KERNEL_CONSTRUCTOR(screen_vconsole_workers_init);
-
 static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
+	int r;
 	struct screen_vconsole*con;
-	task*current=task_current();
-	uintn_t flags;
-	bool wake;
 	(void)nonblock;
 	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
-	/* Display diagnostics must not feed the console rendering them. */
-	if(current&&current->scope==TASK_KERN&&current->entrypoint==screen_vconsole_worker)return 1;
-	flags=spinlock_lock_irqsave(&con->lock);
-	if(con->stopping||con->count==sizeof(con->pending)){
-		int r=con->stopping?ENODEV:EAGAIN;
-		spinlock_unlock_irqrestore(&con->lock,flags);
-		errno=r;
-		return -r;
+	r=vconsole_putchar(&con->con,c);
+	if(unlikely(r!=0)){
+		int err=r<0?-r:r;
+		con->putc_fail=err;
+		errno=err;
+		return -err;
 	}
-	wake=!con->count;
-	con->pending[(con->head+con->count)%sizeof(con->pending)]=c;
-	con->count++;
-	spinlock_unlock_irqrestore(&con->lock,flags);
-	if(wake)complete(&con->ready);
+	con->putc_fail=0;
 	errno=0;
 	return 1;
 }
@@ -154,15 +90,6 @@ static int screen_vconsole_probe(device*dev){
 		if(scale>1&&(r=vconsole_set_scale(&con->con,scale))!=0)
 			dev_warn(dev,"vconsole scale %u unavailable: %s",scale,strerror(r));
 	}
-	spinlock_init(&con->lock);
-	completion_init(&con->ready,"screen-console");
-	if(screen_workers_ready&&(r=screen_vconsole_start(dev))!=0){
-		display_put_screen(con->con.screen);
-		con->con.screen=NULL;
-		free(con->con.glyph);
-		con->con.glyph=NULL,con->con.glyph_size=0;
-		return r;
-	}
 	dev_info(
 		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,
 		con->con.cols_cnt,con->con.rows_cnt
@@ -174,17 +101,8 @@ static int screen_vconsole_remove(device*dev){
 	struct screen_vconsole*con=dev?dev->data:NULL;
 	int r;
 	if(!con)return EINVAL;
-	/* Stop log producers and the renderer before releasing the screen. */
+	/* The log flush callback draws on the screen released below. */
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
-	uintn_t flags=spinlock_lock_irqsave(&con->lock);
-	con->stopping=true;
-	spinlock_unlock_irqrestore(&con->lock,flags);
-	if(con->worker){
-		complete_all(&con->ready);
-		do{r=task_join(con->worker,NULL);}while(r==EINTR);
-		if(r)return r;
-		con->worker=NULL;
-	}
 	if(con->con.screen){
 		display_put_screen(con->con.screen);
 		con->con.screen=NULL;
