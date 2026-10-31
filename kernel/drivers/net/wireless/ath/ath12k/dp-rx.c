@@ -33,7 +33,10 @@ static int refill(struct ath12k_dp*dp){
 		desc[0]=htole32(p->dma);
 		desc[1]=htole32((p->dma>>32)|(dp->config->rx_rbm<<8)|(p->cookie<<12));
 		if((r=ath12k_packet_publish(dp->rx,p->cookie)))return r;
-		if((r=ath12k_ring_advance(ring)))return r==EAGAIN?EIO:r;
+		if((r=ath12k_ring_advance(ring))){
+			int rollback=ath12k_packet_unpublish(dp->rx,p->cookie);
+			return rollback?:r==EAGAIN?EIO:r;
+		}
 		dp->rx_posted++;
 	}
 }

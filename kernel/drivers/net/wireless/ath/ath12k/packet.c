@@ -109,6 +109,13 @@ int ath12k_packet_publish(struct ath12k_packets*pool,unsigned cookie){
 	return 0;
 }
 
+int ath12k_packet_unpublish(struct ath12k_packets*pool,unsigned cookie){
+	struct ath12k_packet*p=find(pool,cookie);
+	if(!p||p->state!=POSTED)return EBADMSG;
+	p->state=FREE;
+	return 0;
+}
+
 int ath12k_packet_lookup(struct ath12k_packets*pool,unsigned cookie,dma_addr_t address,
 	struct ath12k_packet**packet){
 	struct ath12k_packet*p;

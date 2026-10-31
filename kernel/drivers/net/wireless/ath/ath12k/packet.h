@@ -25,6 +25,8 @@ extern int ath12k_packet_reserve(struct ath12k_packets*pool,struct ath12k_packet
 extern int ath12k_packet_cancel(struct ath12k_packets*pool,unsigned cookie);
 /* Publish ownership before advancing the descriptor ring. */
 extern int ath12k_packet_publish(struct ath12k_packets*pool,unsigned cookie);
+/* Undo publication when the descriptor ring cannot be advanced. */
+extern int ath12k_packet_unpublish(struct ath12k_packets*pool,unsigned cookie);
 extern int ath12k_packet_lookup(struct ath12k_packets*pool,unsigned cookie,dma_addr_t address,
 	struct ath12k_packet**packet);
 extern int ath12k_packet_complete(struct ath12k_packets*pool,unsigned cookie,dma_addr_t address);

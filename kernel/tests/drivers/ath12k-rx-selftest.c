@@ -422,6 +422,28 @@ static int rx_selftest(void){
 		}
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
+	for(unsigned chip=0;chip<2;chip++){
+		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
+		check(!ath12k_dp_alloc(&ar,&dp));
+		check(!ath12k_dp_program(dp,0x17a50040,7,0,1));
+		dp->htt_version=true;
+		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_REFILL];
+		ring->layout.firmware=false;
+		ring->layout.doorbell=0x2000000;
+		check(ath12k_dp_rx_start(dp)==EINVAL&&!dp->rx_posted&&
+			ring->position==ring->layout.words);
+		struct ath12k_packet*p=&dp->rx->packet[0];
+		check(ath12k_packet_lookup(dp->rx,p->cookie,p->dma,&found)==EBADMSG);
+		for(unsigned i=0;i<dp->rx->count;i++){
+			check(!ath12k_packet_reserve(dp->rx,&found));
+			if(found==p)break;
+			check(!ath12k_packet_cancel(dp->rx,found->cookie));
+		}
+		check(found==p);
+		check(!ath12k_packet_cancel(dp->rx,p->cookie));
+		check(!ath12k_dp_free(&dp,true)&&!dp);
+	}
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<16;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;

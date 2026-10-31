@@ -15,7 +15,7 @@ static int packet_selftest(void){
 	pci_dev pdev={.dev=&dev};
 	static struct ath12k_pci ar;
 	struct ath12k_packets*pool=NULL;
-	struct ath12k_packet*packet[8],*found;
+	struct ath12k_packet*packet[8],*found,*unpublished;
 	unsigned old_cookie,checks=0;
 	dma_addr_t old_address;
 	int r=ENOMEM;
@@ -49,6 +49,17 @@ static int packet_selftest(void){
 	check(!ath12k_packet_cancel(pool,packet[0]->cookie));
 	check(ath12k_packet_publish(pool,packet[0]->cookie)==EBADMSG);
 	for(unsigned i=1;i<8;i++)check(!ath12k_packet_complete(pool,packet[i]->cookie,packet[i]->dma));
+	check(!ath12k_packet_reserve(pool,&unpublished));
+	check(!ath12k_packet_publish(pool,unpublished->cookie));
+	check(!ath12k_packet_unpublish(pool,unpublished->cookie));
+	check(ath12k_packet_lookup(pool,unpublished->cookie,unpublished->dma,&found)==EBADMSG);
+	for(unsigned i=0;i<pool->count;i++){
+		check(!ath12k_packet_reserve(pool,&found));
+		if(found==unpublished)break;
+		check(!ath12k_packet_cancel(pool,found->cookie));
+	}
+	check(found==unpublished);
+	check(!ath12k_packet_cancel(pool,found->cookie));
 	check(ath12k_packets_free(&pool,false)==EBUSY&&pool);
 	check(!ath12k_packets_free(&pool,true)&&!pool);
 	log_info("ath12k packet ownership self-test: %u checks passed",checks);
