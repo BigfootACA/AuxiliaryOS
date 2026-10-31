@@ -6,6 +6,7 @@
 #define FRAME_SIZE RISCV_CONTEXT_FRAME_SIZE
 
 .section .text,"ax",@progbits
+.balign 4
 DECL_ASM_FUNC(arch_trap_vector)
 	csrrw sp,sscratch,sp
 	bnez sp,1f
