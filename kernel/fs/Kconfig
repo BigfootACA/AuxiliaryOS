@@ -48,6 +48,7 @@ config VIRTIO_FS
 
 config FUSE_FS
 	bool "FUSE filesystem"
+	select VIRTIO_FS
 	default y if FULL
 	help
 	  Enable FUSE filesystem support, including the /dev/fuse device
