@@ -15,7 +15,9 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/boot.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
 #include"../drivers/base/bus-private.h"
 
 #define SELFTEST_SELECTOR_MAX CMDLINE_VALUE_MAX
@@ -27,10 +29,11 @@ static bool mm_selftest_requested;
 static bool fs_selftest_requested;
 static bool sched_selftest_requested;
 static bool memtest_requested;
+static bool kconf_selftest_requested;
 
 bool selftest_requested(void){
 	return driver_selftest_requested||mm_selftest_requested||fs_selftest_requested||
-		sched_selftest_requested||memtest_requested;
+		sched_selftest_requested||memtest_requested||kconf_selftest_requested;
 }
 
 static void driver_selftest_cmdline(cmdline_argument*argument){
@@ -65,6 +68,13 @@ REGISTER_CMDLINE(sched_selftest){
 	.type=cmd_cb_bool,
 	.target.boolean=&sched_selftest_requested,
 	.val_len=sizeof(sched_selftest_requested),
+};
+
+REGISTER_CMDLINE(kconf_selftest){
+	.key="kconf_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&kconf_selftest_requested,
+	.val_len=sizeof(kconf_selftest_requested),
 };
 
 static void memtest_cmdline(cmdline_argument*argument){
@@ -106,6 +116,7 @@ static bool selftest_command_requested(const char*command){
 	if(!strcmp(command,"fs_selftest"))return fs_selftest_requested;
 	if(!strcmp(command,"sched_selftest"))return sched_selftest_requested;
 	if(!strcmp(command,"memtest"))return memtest_requested;
+	if(!strcmp(command,"kconf_selftest"))return kconf_selftest_requested;
 	return false;
 }
 
@@ -160,9 +171,33 @@ static bool selftest_all_drivers_selected(void){
 		!strcmp(driver_selectors,"1")||!strcmp(driver_selectors,"true");
 }
 
+static bool selftest_entry_selected(const selftest_entry*entry,
+	bool all_drivers,bool have_drivers
+){
+	if(entry->flags&SELFTEST_DRIVER)
+		return have_drivers&&(all_drivers||
+			selftest_selector_has(driver_selectors,entry->selector));
+	return selftest_command_requested(entry->command);
+}
+
+static int selftest_deferred_task(void*arg){
+	bool all_drivers=selftest_all_drivers_selected();
+	bool have_drivers=all_drivers||(driver_selftest_requested&&driver_selectors[0]!=0);
+	(void)arg;
+	while(!kernel_boot_completed())task_msleep(10);
+	FOREACH_INITDATA(INITDATA_SELFTEST,item){
+		const selftest_entry*entry=item.data->value;
+		if(!entry||!(entry->flags&SELFTEST_DEFER))continue;
+		if(selftest_entry_selected(entry,all_drivers,have_drivers))
+			(void)selftest_run_one(entry);
+	}
+	return 0;
+}
+
 static void selftest_run_requested(void){
 	bool all_drivers=selftest_all_drivers_selected();
 	bool have_drivers=all_drivers||(driver_selftest_requested&&driver_selectors[0]!=0);
+	bool deferred=false;
 
 #ifndef CONFIG_FULL_SELFTEST
 	if(have_drivers)log_info("unavailable driver integration selftests skipped: disabled in configuration");
@@ -174,17 +209,23 @@ static void selftest_run_requested(void){
 #ifndef CONFIG_SCHED_SELFTEST
 	if(sched_selftest_requested)log_info("scheduler selftests skipped: disabled in configuration");
 #endif
+#ifndef CONFIG_FULL_SELFTEST
+	if(kconf_selftest_requested)log_info("kconf selftests skipped: disabled in configuration");
+#endif
 	if(have_drivers&&!all_drivers)selftest_warn_unknown(driver_selectors);
 
 	FOREACH_INITDATA(INITDATA_SELFTEST,item){
 		const selftest_entry*entry=item.data->value;
-		bool selected;
 		if(unlikely(!entry||!entry->selector||!entry->command))continue;
-		if(entry->flags&SELFTEST_DRIVER)
-			selected=have_drivers&&(all_drivers||
-				selftest_selector_has(driver_selectors,entry->selector));
-		else selected=selftest_command_requested(entry->command);
-		if(selected)(void)selftest_run_one(entry);
+		if(!selftest_entry_selected(entry,all_drivers,have_drivers))continue;
+		if(entry->flags&SELFTEST_DEFER)deferred=true;
+		else (void)selftest_run_one(entry);
+	}
+	if(deferred){
+		task*worker=task_create_kernel_ex("selftest-deferred",selftest_deferred_task,
+			NULL,TASK_PRIORITY_DEFAULT,true);
+		if(!worker||task_start(worker))
+			log_error("cannot start deferred selftests");
 	}
 }
 
