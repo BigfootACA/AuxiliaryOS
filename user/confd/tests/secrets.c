@@ -122,8 +122,8 @@ static bool peer(uid_t uid,gid_t gid,unsigned test){
 	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
-static bool flood_tags(uid_t uid,gid_t gid,const char*path,unsigned count,
-	unsigned*accepted,int*error){
+static bool flood_tags(uid_t uid,gid_t gid,const char*path,unsigned first,
+	unsigned repeat,unsigned count,unsigned*accepted,int*error){
 	int pipefd[2],status=0;
 	tag_flood result={0};
 	pid_t child;
@@ -140,7 +140,7 @@ static bool flood_tags(uid_t uid,gid_t gid,const char*path,unsigned count,
 		for(unsigned i=0;i<count;i++){
 			char tag[32];
 			bool match=false;
-			snprintf(tag,sizeof(tag),"tag-%u",i);
+			snprintf(tag,sizeof(tag),"tag-%u",first+i/repeat);
 			if(conf_secret_verify(bus,path,tag,"wrong",&match)<0){
 				result.error=errno;break;
 			}
@@ -241,6 +241,10 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	check(conf_secret_verify(bus,"/users/test/password","test",password,&match)<0&&errno==EAGAIN&&!match,
 		"verification rate limit survives new peer connections");
 	static const char*const rate_paths[]={RATE_PATH0,RATE_PATH1,RATE_PATH2,RATE_PATH3,RATE_PATH4};
+	static const char*const evict_paths[]={
+		"/wifi/evict0","/wifi/evict1","/wifi/evict2","/wifi/evict3","/wifi/evict4",
+		"/wifi/evict5","/wifi/evict6","/wifi/evict7","/wifi/evict8",
+	};
 	uid_t flood_reader=1006;
 	bool provisioned=true;
 	for(size_t i=0;i<sizeof(rate_paths)/sizeof(*rate_paths);i++)
@@ -248,27 +252,36 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 			password,strlen(password))==0&&
 			conf_secret_access(bus,rate_paths[i],0,0,0600,&flood_reader,1)==0;
 	check(provisioned,"provision secrets for multi-uid verification limits");
+	bool evict_provisioned=true;
+	for(size_t i=0;i<sizeof(evict_paths)/sizeof(*evict_paths);i++)
+		evict_provisioned=evict_provisioned&&
+			conf_secret_set(bus,evict_paths[i],CONF_SECRET_PASSWORD,
+				password,strlen(password))==0&&
+			conf_secret_access(bus,evict_paths[i],0,0,0644,NULL,0)==0;
+	check(evict_provisioned,"provision secrets for rate-slot eviction tests");
 	unsigned accepted=0;
 	int limit_error=0;
-	bool flooded=flood_tags(1006,1006,RATE_PATH0,64,&accepted,&limit_error);
+	bool flooded=flood_tags(1006,1006,RATE_PATH0,0,CONFD_SECRET_TAG_ATTEMPTS,64,
+		&accepted,&limit_error);
 	if(!flooded||accepted!=CONFD_SECRET_PATH_ATTEMPTS||limit_error!=EAGAIN)
 		printf("confd selftest: tag flood accepted %u error %d\n",accepted,limit_error);
 	check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN,
 		"rotating tags stops at the per-caller path limit");
 	for(unsigned i=0;i<CONFD_SECRET_TAG_ATTEMPTS;i++)
 		(void)conf_secret_verify(bus,RATE_PATH1,"victim","wrong",&match);
-	flooded=flood_tags(1006,1006,RATE_PATH1,64,&accepted,&limit_error);
+	flooded=flood_tags(1006,1006,RATE_PATH1,0,CONFD_SECRET_TAG_ATTEMPTS,64,
+		&accepted,&limit_error);
 	check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN&&
 		conf_secret_verify(bus,RATE_PATH1,"victim","wrong",&match)<0&&errno==EAGAIN,
 		"tag spraying cannot replace another caller's lockout state");
 	for(size_t i=2;i<4;i++){
-		flooded=flood_tags(1006,1006,rate_paths[i],64,
+		flooded=flood_tags(1006,1006,rate_paths[i],0,CONFD_SECRET_TAG_ATTEMPTS,64,
 			&accepted,&limit_error);
-		check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN,
-			i==2?"a caller cannot exceed its own flood share":
-			"a caller's flood share spans multiple secret paths");
+		check(flooded&&accepted==0&&limit_error==EAGAIN,
+			i==2?"a caller's verification slots are bounded":
+			"a caller cannot reset its verification slot cap with another path");
 	}
-	flooded=flood_tags(1006,1006,RATE_PATH4,1,&accepted,&limit_error);
+	flooded=flood_tags(1006,1006,RATE_PATH4,0,1,1,&accepted,&limit_error);
 	check(flooded&&accepted==0&&limit_error==EAGAIN,
 		"the per-caller flood share cannot be reset with a fresh path");
 	bool root_match=false;
@@ -280,6 +293,35 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	int pin=conf_secret_verify(bus,"/desktop/lock-pin","pin","1234",&pin_match);
 	check(pin==0&&pin_match,"PIN verification survives an unprivileged flood");
 	check(conf_secret_delete(bus,"/desktop/lock-pin")==0,"remove the flood-test PIN secret");
+	flooded=flood_tags(1007,1007,evict_paths[0],0,CONFD_SECRET_TAG_ATTEMPTS,
+		64,
+		&accepted,&limit_error);
+	check(flooded&&accepted==CONFD_SECRET_PATH_ATTEMPTS&&limit_error==EAGAIN,
+		"a path reaches its aggregate verification limit");
+	unsigned rotated=0;
+	bool closed=false;
+	for(size_t i=1;i<sizeof(evict_paths)/sizeof(*evict_paths);i++){
+		flooded=flood_tags(1007,1007,evict_paths[i],0,1,1,&accepted,&limit_error);
+		if(!flooded)break;
+		rotated+=accepted;
+		if(limit_error==EAGAIN)closed=true;
+	}
+	check(rotated==4&&closed,"a caller cannot rotate paths to free a locked entry");
+	flooded=flood_tags(1007,1007,evict_paths[0],0,1,1,&accepted,&limit_error);
+	check(flooded&&accepted==0&&limit_error==EAGAIN,
+		"a locked path stays locked after rotating other paths");
+	flooded=flood_tags(1008,1008,evict_paths[0],0,CONFD_SECRET_TAG_ATTEMPTS,
+		CONFD_SECRET_TAG_ATTEMPTS,
+		&accepted,&limit_error);
+	check(flooded&&accepted==CONFD_SECRET_TAG_ATTEMPTS&&!limit_error,
+		"a tag reaches its verification limit");
+	flooded=flood_tags(1008,1008,evict_paths[0],1,1,CONFD_SECRET_UID_SLOTS,
+		&accepted,&limit_error);
+	check(flooded&&accepted==CONFD_SECRET_UID_SLOTS-1&&limit_error==EAGAIN,
+		"a caller cannot rotate tags to free a locked entry");
+	flooded=flood_tags(1008,1008,evict_paths[0],0,1,1,&accepted,&limit_error);
+	check(flooded&&accepted==0&&limit_error==EAGAIN,
+		"a locked tag stays locked after rotating other tags");
 	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
 		"secret store and separate key have private modes");
 	void*file=NULL;

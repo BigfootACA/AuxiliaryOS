@@ -260,17 +260,16 @@ static int password_hash(const char*password,struct crypt_data*hash){
 }
 
 static confd_secret_rate*rate_find(confd_secrets*s,uid_t uid,const char*path,
-	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*oldest_same,
+	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*reuse_slot,
 	unsigned*uid_slots){
 	confd_secret_rate*rate=NULL;
-	*free_slot=CONFD_SECRET_RATES;*oldest_same=CONFD_SECRET_RATES;*uid_slots=0;
+	*free_slot=CONFD_SECRET_RATES;*reuse_slot=CONFD_SECRET_RATES;*uid_slots=0;
 	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
 		confd_secret_rate*item=&s->rates[i];
 		if(item->window&&stamp-item->window>=60)*item=(confd_secret_rate){0};
 		if(item->window&&item->uid==uid){
 			(*uid_slots)++;
-			if(*oldest_same==CONFD_SECRET_RATES||item->window<s->rates[*oldest_same].window)
-				*oldest_same=i;
+			if(!item->attempts&&*reuse_slot==CONFD_SECRET_RATES)*reuse_slot=i;
 		}
 		if(item->window&&item->uid==uid&&!strcmp(item->name,path)&&!strcmp(item->tag,tag))
 			rate=item;
@@ -280,16 +279,15 @@ static confd_secret_rate*rate_find(confd_secrets*s,uid_t uid,const char*path,
 }
 
 static confd_secret_path*path_find(confd_secrets*s,uid_t uid,const char*path,
-	uint64_t stamp,unsigned*free_slot,unsigned*oldest_same,unsigned*uid_slots){
+	uint64_t stamp,unsigned*free_slot,unsigned*reuse_slot,unsigned*uid_slots){
 	confd_secret_path*found=NULL;
-	*free_slot=CONFD_SECRET_PATHS;*oldest_same=CONFD_SECRET_PATHS;*uid_slots=0;
+	*free_slot=CONFD_SECRET_PATHS;*reuse_slot=CONFD_SECRET_PATHS;*uid_slots=0;
 	for(unsigned i=0;i<CONFD_SECRET_PATHS;i++){
 		confd_secret_path*item=&s->paths[i];
 		if(item->window&&stamp-item->window>=60)*item=(confd_secret_path){0};
 		if(item->window&&item->uid==uid){
 			(*uid_slots)++;
-			if(*oldest_same==CONFD_SECRET_PATHS||item->window<s->paths[*oldest_same].window)
-				*oldest_same=i;
+			if(!item->attempts&&*reuse_slot==CONFD_SECRET_PATHS)*reuse_slot=i;
 		}
 		if(item->window&&item->uid==uid&&!strcmp(item->name,path))found=item;
 		if(!item->window)*free_slot=i;
@@ -309,23 +307,25 @@ static confd_secret_flood*flood_find(confd_secrets*s,uid_t uid,bool create){
 	return free;
 }
 
-static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned oldest_same,
+static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
 	unsigned uid_slots,confd_secret_rate**result){
 	unsigned index;
 	if(free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
-	else if(oldest_same!=CONFD_SECRET_RATES)index=oldest_same;
+	else if(reuse_slot!=CONFD_SECRET_RATES)index=reuse_slot;
 	else{errno=EAGAIN;return false;}
 	*result=&s->rates[index];
+	explicit_bzero(*result,sizeof(**result));
 	return true;
 }
 
-static bool path_slot(confd_secrets*s,unsigned free_slot,unsigned oldest_same,
+static bool path_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
 	unsigned uid_slots,confd_secret_path**result){
 	unsigned index;
 	if(free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
-	else if(oldest_same!=CONFD_SECRET_PATHS)index=oldest_same;
+	else if(reuse_slot!=CONFD_SECRET_PATHS)index=reuse_slot;
 	else{errno=EAGAIN;return false;}
 	*result=&s->paths[index];
+	explicit_bzero(*result,sizeof(**result));
 	return true;
 }
 
@@ -333,8 +333,8 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	int outcome){
 	struct timespec now;
 	uint64_t seconds,stamp;
-	unsigned free_rate=CONFD_SECRET_RATES,oldest_rate=CONFD_SECRET_RATES,rate_slots=0;
-	unsigned free_path=CONFD_SECRET_PATHS,oldest_path=CONFD_SECRET_PATHS,path_slots=0;
+	unsigned free_rate=CONFD_SECRET_RATES,reuse_rate=CONFD_SECRET_RATES,rate_slots=0;
+	unsigned free_path=CONFD_SECRET_PATHS,reuse_path=CONFD_SECRET_PATHS,path_slots=0;
 	confd_secret_rate*rate;
 	confd_secret_path*aggregate;
 	confd_secret_flood*flood;
@@ -347,13 +347,13 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	if(s->flood_attempts>=CONFD_SECRET_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
 	flood=flood_find(s,m->uid,false);
 	if(flood&&flood->attempts>=CONFD_SECRET_UID_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
-	rate=rate_find(s,m->uid,path,tag,stamp,&free_rate,&oldest_rate,&rate_slots);
-	aggregate=path_find(s,m->uid,path,stamp,&free_path,&oldest_path,&path_slots);
+	rate=rate_find(s,m->uid,path,tag,stamp,&free_rate,&reuse_rate,&rate_slots);
+	aggregate=path_find(s,m->uid,path,stamp,&free_path,&reuse_path,&path_slots);
 	if(aggregate&&aggregate->attempts>=CONFD_SECRET_PATH_ATTEMPTS){errno=EAGAIN;return -1;}
 	if(rate&&rate->attempts>=CONFD_SECRET_TAG_ATTEMPTS){errno=EAGAIN;return -1;}
 	if(outcome<0)return 0;
-	if(!rate&&!rate_slot(s,free_rate,oldest_rate,rate_slots,&rate))return -1;
-	if(!aggregate&&!path_slot(s,free_path,oldest_path,path_slots,&aggregate))return -1;
+	if(!rate&&!rate_slot(s,free_rate,reuse_rate,rate_slots,&rate))return -1;
+	if(!aggregate&&!path_slot(s,free_path,reuse_path,path_slots,&aggregate))return -1;
 	if(!flood&&!(flood=flood_find(s,m->uid,true))){errno=EAGAIN;return -1;}
 	if(!rate->window){
 		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
