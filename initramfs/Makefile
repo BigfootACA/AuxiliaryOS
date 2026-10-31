@@ -70,6 +70,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
+test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 ifneq ($(tcc-target),)
@@ -174,6 +175,7 @@ ifneq ($(strip $(ADB_KEYS)),)
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@cp --remove-destination $(O)/user/confd-test.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/confd
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
 endif

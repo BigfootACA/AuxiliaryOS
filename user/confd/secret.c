@@ -260,6 +260,17 @@ static int password_hash(const char*password,struct crypt_data*hash){
 	explicit_bzero(random,sizeof(random));explicit_bzero(setting,sizeof(setting));errno=saved;return r;
 }
 
+#ifdef CONFD_SECRET_TEST
+unsigned confd_secret_hash_calls;
+#endif
+
+static char*verify_crypt(const char*password,const char*stored,struct crypt_data*hash){
+#ifdef CONFD_SECRET_TEST
+	confd_secret_hash_calls++;
+#endif
+	return crypt_r(password,stored,hash);
+}
+
 static confd_secret_rate*rate_find(confd_secrets*s,uid_t uid,const char*path,
 	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*reuse_slot,
 	unsigned*uid_slots){
@@ -313,12 +324,21 @@ static confd_secret_flood*flood_find(confd_secrets*s,uid_t uid,bool create){
 	return floods;
 }
 
+static bool rate_available(unsigned free_slot,unsigned reuse_slot,unsigned uid_slots){
+	return (free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS)||
+		reuse_slot!=CONFD_SECRET_RATES;
+}
+
+static bool path_available(unsigned free_slot,unsigned reuse_slot,unsigned uid_slots){
+	return (free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS)||
+		reuse_slot!=CONFD_SECRET_PATHS;
+}
+
 static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
 	unsigned uid_slots,confd_secret_rate**result){
 	unsigned index;
-	if(free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
-	else if(reuse_slot!=CONFD_SECRET_RATES)index=reuse_slot;
-	else{errno=EAGAIN;return false;}
+	if(!rate_available(free_slot,reuse_slot,uid_slots)){errno=EAGAIN;return false;}
+	index=free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS?free_slot:reuse_slot;
 	*result=&s->rates[index];
 	explicit_bzero(*result,sizeof(**result));
 	return true;
@@ -327,9 +347,8 @@ static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
 static bool path_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
 	unsigned uid_slots,confd_secret_path**result){
 	unsigned index;
-	if(free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS)index=free_slot;
-	else if(reuse_slot!=CONFD_SECRET_PATHS)index=reuse_slot;
-	else{errno=EAGAIN;return false;}
+	if(!path_available(free_slot,reuse_slot,uid_slots)){errno=EAGAIN;return false;}
+	index=free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS?free_slot:reuse_slot;
 	*result=&s->paths[index];
 	explicit_bzero(*result,sizeof(**result));
 	return true;
@@ -358,7 +377,13 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	aggregate=path_find(s,m->uid,path,stamp,&free_path,&reuse_path,&path_slots);
 	if(aggregate&&aggregate->attempts>=CONFD_SECRET_PATH_ATTEMPTS){errno=EAGAIN;return -1;}
 	if(rate&&rate->attempts>=CONFD_SECRET_TAG_ATTEMPTS){errno=EAGAIN;return -1;}
-	if(outcome<0)return 0;
+	if(outcome<0){
+		if((!rate&&!rate_available(free_rate,reuse_rate,rate_slots))||
+			(!aggregate&&!path_available(free_path,reuse_path,path_slots))){
+			errno=EAGAIN;return -1;
+		}
+		return 0;
+	}
 	if(!rate&&!rate_slot(s,free_rate,reuse_rate,rate_slots,&rate))return -1;
 	if(!aggregate&&!path_slot(s,free_path,reuse_path,path_slots,&aggregate))return -1;
 	if(!flood&&!(flood=flood_find(s,m->uid,true)))return -1;
@@ -401,7 +426,13 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(!(response=malloc(CONF_SECRET_MAX+32)))return -ENOMEM;
 	ipcbus_writer_init(&w,response,CONF_SECRET_MAX+32);
 	if(!strcmp(method,"Status")){
-		ipcbus_write_int(&w,s->error);r=ipcbus_reply_writer(call,0,&w);goto done;
+#ifdef CONFD_SECRET_TEST
+		if(path&&!strcmp(path,"/hash-calls"))ipcbus_write_int(&w,confd_secret_hash_calls);
+		else ipcbus_write_int(&w,s->error);
+#else
+		ipcbus_write_int(&w,s->error);
+#endif
+		r=ipcbus_reply_writer(call,0,&w);goto done;
 	}
 	if(!strcmp(method,"MigrationPending")){
 		ipcbus_write_bool(&w,s->migration_pending);r=ipcbus_reply_writer(call,0,&w);goto done;
@@ -454,7 +485,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		if(rate(s,m,path,tag,-1)<0)goto done;
 		memcpy(password,candidate,size);memcpy(stored,e.value,e.size);
 		if(e.kind==SECRET_LEGACY_PIN)snprintf(hash.output,sizeof(hash.output),"%08x",crc32(password,size));
-		else if(!hash_valid(stored)||!crypt_r(password,stored,&hash))goto done;
+		else if(!hash_valid(stored)||!verify_crypt(password,stored,&hash))goto done;
 		unsigned difference=0;
 		for(size_t i=0;i<sizeof(stored);i++)difference|=(unsigned char)stored[i]^(unsigned char)hash.output[i];
 		match=!difference;

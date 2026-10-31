@@ -19,6 +19,10 @@ typedef struct confd_secret_method{
 #define CONFD_SECRET_RATES CONFD_SECRET_SLOTS
 #define CONFD_SECRET_PATHS CONFD_SECRET_SLOTS
 
+#ifdef CONFD_SECRET_TEST
+extern unsigned confd_secret_hash_calls;
+#endif
+
 typedef struct confd_secret_rate{
 	uint64_t window;
 	uint32_t uid;

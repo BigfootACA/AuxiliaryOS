@@ -4,6 +4,7 @@
 #include<crypt.h>
 #include<gui/shell-prefs.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<pthread.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -27,6 +28,30 @@ static const char canary[]="confd-secret-canary-7aBz93";
 static const char password[]="confd-password-canary-42";
 static bool available;
 static unsigned notices,monitored;
+
+static bool hash_calls(int bus,unsigned*calls){
+	uint64_t storage[128];
+	ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=3000};
+	int64_t value;
+	bool ok=false;
+	ipcbus_writer_init(&writer,storage,sizeof(storage));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,"/hash-calls");
+	ipcbus_write_map_end(&writer);
+	if(writer.error)goto done;
+	int call=ipcbus_call_method_writer(bus,CONF_SECRET_BUS_PATH,"Status",&writer,&reply);
+	if(call<0)goto done;
+	if(reply.status<0)goto release;
+	if(ipcbus_view_int(reply.value,&value)&&value>=0&&value<=UINT_MAX){
+		*calls=(unsigned)value;ok=true;
+	}
+release:
+	ipcbus_result_release(bus,&reply);
+done:
+	ipcbus_writer_fini(&writer);
+	return ok;
+}
 
 static bool get(int bus,const char*path,const char*wanted){
 	conf_secret_buffer buffer={0};
@@ -323,6 +348,35 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	flooded=flood_tags(1008,1008,evict_paths[0],0,1,1,&accepted,&limit_error);
 	check(flooded&&accepted==0&&limit_error==EAGAIN,
 		"a locked tag stays locked after rotating other tags");
+	struct crypt_data hash_data={0};
+	bool hash_ready=false;
+	if(crypt_r("slow-password","$6$rounds=1000$abcdefgh$",&hash_data)){
+		size_t length=strlen(hash_data.output);
+		hash_ready=conf_secret_set(bus,"/wifi/slow",CONF_SECRET_HASH,
+			hash_data.output,length)==0&&
+			conf_secret_access(bus,"/wifi/slow",0,0,0644,NULL,0)==0;
+	}
+	explicit_bzero(&hash_data,sizeof(hash_data));
+	check(hash_ready,"provision a hash for the slot-exhaustion test");
+	if(hash_ready){
+		unsigned hashes=0;
+		bool counted=hash_calls(bus,&hashes);
+		flooded=flood_tags(1009,1009,"/wifi/slow",0,1,CONFD_SECRET_UID_SLOTS,
+			&accepted,&limit_error);
+		unsigned filled=0;
+		counted=counted&&hash_calls(bus,&filled);
+		check(flooded&&accepted==CONFD_SECRET_UID_SLOTS&&!limit_error&&
+			counted&&filled==hashes+CONFD_SECRET_UID_SLOTS,
+			"a caller fills its verification slots");
+		hashes=filled;
+		flooded=flood_tags(1009,1009,"/wifi/slow",CONFD_SECRET_UID_SLOTS,1,6,
+			&accepted,&limit_error);
+		unsigned probed=0;
+		counted=hash_calls(bus,&probed);
+		check(flooded&&accepted==0&&limit_error==EAGAIN&&
+			counted&&probed==hashes,
+			"a caller without a free slot is rejected before hashing");
+	}
 	bool flood_table_filled=true;
 	for(unsigned i=0;i<32;i++){
 		flooded=flood_tags(2000+i,2000+i,evict_paths[0],0,1,1,
