@@ -455,8 +455,8 @@ void test_shared_write_map_policy(void){
 		check(false,"run mapping policy checks as a real task");
 		goto out;
 	}
-	worker=NULL;
 	join_error=task_join(worker,&worker_code);
+	worker=NULL;
 	policy.result.code=worker_code;
 	if(join_error==0&&worker_code==0&&!policy.result.failure)
 		check(true,"mapping policy checks use real mmap and mprotect");
@@ -472,9 +472,9 @@ void test_shared_write_map_policy(void){
 		check(false,"run a file fault as a real task");
 		goto out;
 	}
-	worker=NULL;
 	policy.result.failure=NULL;
 	join_error=task_join(worker,&worker_code);
+	worker=NULL;
 	policy.result.code=worker_code;
 	if(join_error==0&&worker_code==0&&!policy.result.failure)
 		check(true,"slow file fault completes without sleeping under mm->lock");
