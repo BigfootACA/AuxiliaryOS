@@ -40,10 +40,11 @@ variables, signals, separate stderr and exit status. A connection admits eight
 session channels; MaxSessions bounds authenticated workers. Every login child
 uses the authenticated account's UID, primary GID, supplementary groups from
 `/etc/group`, home directory, login shell and umask 022, with the original
-resource limits. Each channel has its own cgroup below
-the service group. Cleanup sends HUP and CONT, allows a short grace period, then
-uses cgroup.kill and reaps descendants. The native cgroup.signal file signals
-referenced members without recycling process identifiers. The bus exposes `/system/sshd` Sessions
+resource limits. Each channel runs in a scope that esysmgr creates and owns;
+sshd joins the child before dropping privileges. Cleanup sends HUP and CONT,
+allows a short grace period, signals the scope and removes it once empty. Scope
+operations go through `/system/esysmgr/sessions`, so sshd never addresses the
+kernel cgroup interface. The bus exposes `/system/sshd` Sessions
 and a root-only Kill method accepting `{"pid": WORKER_PID}`. Authenticated
 workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-only
 Authenticated method reserves a slot for the calling worker after key/password
