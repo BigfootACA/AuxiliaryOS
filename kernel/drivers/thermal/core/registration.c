@@ -43,12 +43,16 @@ static void thermal_governor_poll(void){
 		if(zone_delay)delay=MIN(delay,zone_delay);
 	}
 	for(cooling=devices;cooling;cooling=cooling->next){
-		if(!cooling->governor_mapped||!cooling->governor_valid||cooling->governor_failed)continue;
 		target=cooling->governor_target;
+		if(cooling->policy_valid)target=MAX(target,cooling->policy_vote);
+		if(!cooling->policy_valid&&(!cooling->governor_mapped||
+		   !cooling->governor_valid))continue;
+		if(cooling->governor_failed)continue;
 		if(target<cooling->governor_current)target=MAX(target,cooling->governor_current-1U);
 		if(target==cooling->governor_current)continue;
 		r=thermal_cooling_set_cur_state(cooling,target);
 		if(r)log_warn("failed to set cooling device %s to state %u: %s",cooling->name,target,strerror(r));
+		else thermal_cooling_bus_changed(cooling);
 	}
 	mutex_unlock(&thermal_governor_lock);
 	if(delay==UINT_MAX)(void)wait_for_completion_handoff(&thermal_changed);
@@ -173,6 +177,8 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 	mutex_init(&cooling->lock,cooling->name);
 	cooling->users=0;
 	cooling->unregistering=false;
+	cooling->policy_vote=0;
+	cooling->policy_valid=false;
 	cooling->registered=true;
 	if(
 		(r=thermal_cooling_get_max_state(cooling,&maximum))!=0||
@@ -192,6 +198,24 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 	thermal_registry_changed_locked();
 	mutex_unlock(&thermal_registry_lock);
 	return 0;
+}
+
+int thermal_cooling_vote(thermal_cooling_device*cooling,unsigned state){
+	unsigned maximum;
+	int r;
+	if(unlikely(!cooling))return EINVAL;
+	if((r=thermal_cooling_get_max_state(cooling,&maximum)))return r;
+	if(state>maximum)return ERANGE;
+	if((r=thermal_lock(&cooling->lock)))return r;
+	if(!cooling->registered||cooling->unregistering)r=ENODEV;
+	else{
+		cooling->policy_vote=state;
+		cooling->policy_valid=true;
+		r=0;
+	}
+	mutex_unlock(&cooling->lock);
+	if(!r)complete(&thermal_changed);
+	return r;
 }
 
 int thermal_cooling_device_unregister(thermal_cooling_device*cooling){

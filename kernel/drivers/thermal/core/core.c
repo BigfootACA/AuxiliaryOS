@@ -427,7 +427,10 @@ failed:
 	zone->retry_delay_ms=0;
 	for(unsigned i=0;i<zone->trip_count;i++){
 		thermal_trip*trip=&zone->trips[i];
+		bool was_tripped=trip->tripped;
 		bool active=thermal_update_trip(trip,temperature,zone->tracks_low);
+		if(active!=was_tripped)
+			thermal_zone_bus_event(zone,i,active,temperature);
 		if(active&&trip->type==THERMAL_TRIP_PASSIVE)passive=true;
 		if(active&&trip->type==THERMAL_TRIP_CRITICAL){
 			if(!trip->critical_reported){

@@ -61,7 +61,7 @@ typedef struct thermal_zone{
 	int node;
 	int sensor_node;
 	unsigned id;
-	struct ipcbus_property*bus_status;
+	void*ipcbus;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	unsigned sysfs_callbacks;
@@ -112,10 +112,13 @@ extern unsigned thermal_update_zone(thermal_zone*zone);
 extern int thermal_zone_sysfs_add(thermal_zone*zone);
 extern int thermal_zone_bus_add(thermal_zone*zone);
 extern void thermal_zone_bus_remove(thermal_zone*zone);
-extern int thermal_zone_bus_status(struct ipcbus_writer*w,
-	const struct ipcbus_kread*read,void*data);
+extern void thermal_zone_bus_event(thermal_zone*zone,unsigned trip,
+	bool rising,int temperature);
 extern int thermal_zone_sysfs_remove(thermal_zone*zone);
 extern int thermal_cooling_sysfs_add(thermal_cooling_device*cooling);
 extern int thermal_cooling_sysfs_remove(thermal_cooling_device*cooling);
+extern int thermal_cooling_bus_add(thermal_cooling_device*cooling);
+extern void thermal_cooling_bus_remove(thermal_cooling_device*cooling);
+extern void thermal_cooling_bus_changed(thermal_cooling_device*cooling);
 
 #endif

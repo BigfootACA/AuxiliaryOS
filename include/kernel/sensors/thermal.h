@@ -67,6 +67,9 @@ struct thermal_cooling_device{
 	void*private;
 	mutex lock;
 	unsigned id;
+	/* Published ipcbus object, owned by the thermal core. */
+	void*ipcbus;
+	unsigned policy_vote;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	unsigned sysfs_callbacks;
@@ -80,6 +83,7 @@ struct thermal_cooling_device{
 	bool governor_mapped;
 	bool governor_valid;
 	bool governor_failed;
+	bool policy_valid;
 };
 
 extern int thermal_device_register(thermal_device*thermal);
@@ -95,5 +99,6 @@ extern int thermal_cooling_device_unregister(thermal_cooling_device*cooling);
 extern int thermal_cooling_get_max_state(thermal_cooling_device*cooling,unsigned*state);
 extern int thermal_cooling_get_cur_state(thermal_cooling_device*cooling,unsigned*state);
 extern int thermal_cooling_set_cur_state(thermal_cooling_device*cooling,unsigned state);
+extern int thermal_cooling_vote(thermal_cooling_device*cooling,unsigned state);
 
 #endif
