@@ -23,7 +23,11 @@ linux_head:
 	b linux_post_entry                   // jump to entry
 	.quad 0                              // text offset
 	.quad kernel_end - linux_head        // image size
-	.quad 0                              // flags
+	/*
+	 * Loaders may refuse an image that leaves the page size unspecified.
+	 * This kernel uses fixed 4K pages, so declare them.
+	 */
+	.quad 0x2                            // flags: little endian, 4K pages
 	.quad 0                              // reserved 2
 	.quad 0                              // reserved 3
 	.quad 0                              // reserved 4

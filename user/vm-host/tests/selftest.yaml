@@ -1,6 +1,7 @@
-name: esysmgr-test
+name: selftest
 type: service
 after: [default]
+wanted-by: [default]
 timeout:
   starting: 120
 service:

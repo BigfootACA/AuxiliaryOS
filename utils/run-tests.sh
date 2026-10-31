@@ -1125,6 +1125,12 @@ run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test"
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'ktest esysmgr: [0-9]+ passed, 0 failed' \
 	"service manager and boot gate regressions pass"
+expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
+	'VM_HOST_IMAGE_PASS' \
+	"the arm64 Image header declares the platform page size"
+expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
+	'vm-host self test: [0-9]+ passed, 0 failed' \
+	"the vm-host layout self test passes"
 
 if group_selected early-userspace;then
 	TESTS=$((TESTS+1))

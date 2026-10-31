@@ -54,12 +54,29 @@ static uint64_t little64(const uint8_t*p){
 	return v;
 }
 
+#define ARM64_IMAGE_FLAG_BE_SHIFT        0U
+#define ARM64_IMAGE_FLAG_PAGE_SHIFT      1U
+#define ARM64_IMAGE_FLAG_PAGE_MASK       0x3U
+#define ARM64_IMAGE_FLAG_PAGE_4K        1U
+#define ARM64_IMAGE_FLAG_PAGE_16K       2U
+#define ARM64_IMAGE_FLAG_PAGE_64K       3U
+
+static uint64_t image_page_size(uint64_t flags){
+	switch((flags>>ARM64_IMAGE_FLAG_PAGE_SHIFT)&ARM64_IMAGE_FLAG_PAGE_MASK){
+	case ARM64_IMAGE_FLAG_PAGE_4K:return UINT64_C(0x1000);
+	case ARM64_IMAGE_FLAG_PAGE_16K:return UINT64_C(0x4000);
+	case ARM64_IMAGE_FLAG_PAGE_64K:return UINT64_C(0x10000);
+	default:return 0;
+	}
+}
+
 static int image_metadata(const char*path,uint64_t*size,uint64_t*text_offset,
-	uint64_t*image_size,uint64_t*entry_offset,char*err,size_t errsize){
+	uint64_t*image_size,uint64_t*entry_offset,uint64_t page_size,
+	char*err,size_t errsize){
 	uint8_t header[64];
 	int fd;
 	ssize_t got;
-	uint64_t flags;
+	uint64_t flags,image_page;
 	*text_offset=0;
 	*image_size=0;
 	*entry_offset=0;
@@ -78,7 +95,9 @@ static int image_metadata(const char*path,uint64_t*size,uint64_t*text_offset,
 	*text_offset=little64(header+8);
 	*image_size=little64(header+16);
 	flags=little64(header+24);
-	if(!*image_size||(flags&2)){
+	image_page=image_page_size(flags);
+	if(!*image_size||(flags&BIT(ARM64_IMAGE_FLAG_BE_SHIFT))||
+	   !image_page||image_page!=page_size){
 		vm_error(err,errsize,"%s: unsupported Image header",path);
 		return -1;
 	}
@@ -183,7 +202,7 @@ int vm_layout_compute(const vm_config*cfg,const vm_platform*p,vm_layout*l,char*e
 	err[0]=0;
 	if(!strcmp(cfg->format,"image")){
 		if(image_metadata(cfg->kernel,&image_file_size,&text_offset,&kernel_image_size,
-			&(uint64_t){0},err,errsize))return -1;
+			&(uint64_t){0},p->page_size,err,errsize))return -1;
 	}else{
 		if(file_size(cfg->kernel,&image_file_size,err,errsize))return -1;
 		if(cfg->kernel_address_set&&(cfg->kernel_address&3)){

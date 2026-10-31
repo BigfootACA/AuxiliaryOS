@@ -68,6 +68,7 @@ endif
 test-programs += nettools-selftest
 ifeq ($(ARCH),arm64)
 	test-programs += virt-vmm
+	test-programs += vm-host-selftest
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\
 	$(addsuffix .yaml,$(kifs-units) $(kifs-test-units))),\
@@ -94,6 +95,7 @@ test-initramfs-deps += $(O)/user/scriptd.stripped.elf
 endif
 test-initramfs-deps += $(script-test-sources)
 test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
+test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
 ifeq ($(ARCH),arm64)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
@@ -218,6 +220,8 @@ endif
 	@cp $(O)/user/scriptd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/scriptd
 	@for app in script script-check script-selftest script-ownership;do ln -sfn scriptd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
+	@cp $(TOPDIR)/user/vm-host/tests/selftest.yaml \
+		$(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/selftest.yaml
 	@cp $(O)/user/libdlopen-plugin.so $(O)/user/libdlopen-tls.so $(TEST_INITRAMFS_DIR)/usr/lib/
 	@cp $(O)/user/libdlopen-bad.so $(TEST_INITRAMFS_DIR)/usr/lib/
 	@cp $(addprefix $(O)/user/,$(dlopen-support-plugins)) \

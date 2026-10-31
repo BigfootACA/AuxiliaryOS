@@ -13,6 +13,35 @@ static vm_config cfg;
 static vm_platform platform;
 static vm_layout layout;
 static uint8_t raw[8192];
+static const uint8_t image_header[64]={
+	0x4d,0x5a,0x40,0xfa,0xff,0x0b,0x00,0x14,
+	0x00,0x00,0x08,0x00,0x00,0x00,0x00,0x00,
+	0x50,0xf4,0x02,0x00,0x00,0x00,0x00,0x00,
+	0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+	0x41,0x52,0x4d,0x64,0x40,0x00,0x00,0x00,
+};
+
+static void little64(uint8_t*p,uint64_t v){
+	for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8*i));
+}
+
+static bool write_image(char*path,uint64_t flags,uint64_t page_size){
+	uint8_t header[64];
+	int fd=mkstemp(path);
+	if(fd<0)return false;
+	memcpy(header,image_header,sizeof(header));
+	little64(header+24,flags);
+	little64(header+16,page_size);
+	if(write(fd,header,sizeof(header))!=sizeof(header)||
+	   write(fd,raw,sizeof(raw))!=sizeof(raw)||close(fd)){
+		unlink(path);
+		return false;
+	}
+	return true;
+}
 
 static void platform_fixture(vm_platform*p){
 	memset(p,0,sizeof(*p));
@@ -190,6 +219,38 @@ static void layout_tests(void){
 	printf("VM_HOST_LAYOUT_PASS\n");
 }
 
+static void image_tests(void){
+	char err[VM_HOST_ERROR_MAX]={0};
+	char kernel[]="/run/vm-host-image-XXXXXX";
+	char json[512];
+	platform_fixture(&platform);
+	if(!check(write_image(kernel,UINT64_C(0x2),0x1000U),
+		"stage a little-endian 4K Image"))return;
+	snprintf(json,sizeof(json),
+		"{\"boot\":{\"kernel\":\"%s\",\"format\":\"image\"},\"memory\":{\"size\":\"64M\"}}",
+		kernel);
+	if(check(load_config(json,&cfg,err,sizeof(err)),"parse an image configuration")){
+		if(!check(!vm_layout_compute(&cfg,&platform,&layout,err,sizeof(err)),
+			"compute a 4K Image layout"))
+			fprintf(stderr,"vm-host self test: %s\n",err);
+		check(layout.image_address==platform.ram_base_default+
+			UINT64_C(0x80000)&&layout.image_size==sizeof(raw)+64U,
+			"the Image header supplies the text offset and image size");
+	}
+	unlink(kernel);
+	strcpy(kernel,"/run/vm-host-image-XXXXXX");
+	if(!check(write_image(kernel,UINT64_C(0x4),0x1000U),
+		"stage a 16K Image"))return;
+	snprintf(json,sizeof(json),
+		"{\"boot\":{\"kernel\":\"%s\",\"format\":\"image\"},\"memory\":{\"size\":\"64M\"}}",
+		kernel);
+	check(load_config(json,&cfg,err,sizeof(err))&&
+		vm_layout_compute(&cfg,&platform,&layout,err,sizeof(err))!=0,
+		"a 16K Image is refused by a 4K platform");
+	unlink(kernel);
+	printf("VM_HOST_IMAGE_PASS\n");
+}
+
 static void dtb_tests(void){
 	char err[VM_HOST_ERROR_MAX]={0};
 	void*dtb=malloc(VM_HOST_DTB_CAPACITY);
@@ -258,6 +319,7 @@ static void dtb_tests(void){
 int vm_host_selftest(void){
 	config_tests();
 	layout_tests();
+	image_tests();
 	dtb_tests();
 	printf("vm-host self test: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
