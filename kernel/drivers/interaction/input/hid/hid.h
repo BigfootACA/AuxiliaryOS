@@ -122,6 +122,7 @@
 typedef struct hid_collection hid_collection;
 typedef struct hid_device hid_device;
 typedef struct hid_field hid_field;
+typedef struct hid_ipcbus_object hid_ipcbus_object;
 typedef struct hid_mt_state hid_mt_state;
 typedef struct hid_report hid_report;
 typedef struct hidraw_device hidraw_device;
@@ -191,11 +192,15 @@ struct hid_device{
 	bool worker_started;
 	bool input_registered;
 	hidraw_device*hidraw;
+	hid_ipcbus_object*ipcbus;
 	hid_mt_state*multitouch;
 };
 
 extern int hid_parse_report(hid_device*hid,const uint8_t*data,size_t length);
 extern void hid_release_reports(hid_device*hid);
+extern input_id hid_get_id(hid_device*hid);
+extern device*hid_get_parent(hid_device*hid);
+extern void*hid_get_drvdata(hid_device*hid);
 extern bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application);
 extern void hidinput_configure_application(input_dev*input,unsigned application);
 extern int hidinput_mt_setup(hid_device*hid,unsigned*application);
@@ -219,5 +224,9 @@ extern int usbhid_raw_request(
 extern int hidraw_connect(hid_device*hid);
 extern void hidraw_disconnect(hid_device*hid);
 extern void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length);
+extern int hid_ipcbus_connect(hid_device*hid);
+extern void hid_ipcbus_disconnect(hid_device*hid);
+extern void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length);
+extern int hid_ipcbus_path(hid_device*hid,char*buffer,size_t size);
 
 #endif

@@ -33,11 +33,13 @@ static int hid_generic_probe(usb_interface*interface,const usb_device_id*id){
 	r=hidinput_connect(hid);
 	if(r&&r!=ENODEV)goto fail;
 	if((r=usbhid_start(hid))!=0)goto fail;
+	if((r=hid_ipcbus_connect(hid))!=0)goto fail;
 	usb_set_intfdata(interface,hid);
 	log_info("%s: generic HID input ready",interface->udev->name);
 	return 0;
 fail:
 	if(hid->worker)(void)usbhid_stop(hid);
+	hid_ipcbus_disconnect(hid);
 	hidinput_disconnect(hid),hidraw_disconnect(hid),usbhid_release(hid),free(hid);
 	return r;
 }
@@ -51,6 +53,7 @@ static void hid_generic_disconnect(usb_interface*interface){
 		return;
 	}
 	usb_set_intfdata(interface,NULL);
+	hid_ipcbus_disconnect(hid);
 	hidinput_disconnect(hid),hidraw_disconnect(hid),usbhid_release(hid),free(hid);
 }
 

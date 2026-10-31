@@ -33,18 +33,29 @@ int hid_add_device(hid_device*hid,const uint8_t*descriptor,size_t len){
 	int r=hid_parse_report(hid,descriptor,len);
 	if(!r)r=hidraw_connect(hid);
 	if(!r)r=hidinput_connect(hid);
-	if(r){hidinput_disconnect(hid);hidraw_disconnect(hid);hid_release_reports(hid);}
+	if(!r)r=hid_ipcbus_connect(hid);
+	if(r){
+		hid_ipcbus_disconnect(hid);
+		hidinput_disconnect(hid);
+		hidraw_disconnect(hid);
+		hid_release_reports(hid);
+	}
 	return r;
 }
 
 void hid_destroy_device(hid_device*hid){
 	if(!hid)return;
-	hidinput_disconnect(hid);hidraw_disconnect(hid);hid_release_reports(hid);free(hid);
+	hid_ipcbus_disconnect(hid);
+	hidinput_disconnect(hid);
+	hidraw_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
 }
 
 int hid_input_report(hid_device*hid,uint8_t*data,size_t len){
 	if(!hid||!hid->input_registered||!data)return ENODEV;
 	hidraw_report_event(hid,data,len);
+	hid_ipcbus_report(hid,data,len);
 	return hidinput_report(hid,data,len);
 }
 
