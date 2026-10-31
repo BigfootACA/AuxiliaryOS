@@ -526,4 +526,5 @@ static int wireless_hwsim_boot(void){
 	log_info("hwsim station %s, test AP aux-hwsim",hw->wiphy->wdev->netdev->name);
 	return 0;
 }
-REGISTER_DRIVER_SELFTEST(wireless_hwsim,"wireless-hwsim","mac80211 hwsim peer fixture",wireless_hwsim_boot,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(wireless_hwsim,"wireless-hwsim","mac80211 hwsim peer fixture",wireless_hwsim_boot,
+	SELFTEST_DEFAULT|SELFTEST_EXPLICIT);

@@ -176,8 +176,8 @@ static bool selftest_entry_selected(const selftest_entry*entry,
 	bool all_drivers,bool have_drivers
 ){
 	if(entry->flags&SELFTEST_DRIVER)
-		return have_drivers&&(all_drivers||
-			selftest_selector_has(driver_selectors,entry->selector));
+		return have_drivers&&(selftest_selector_has(driver_selectors,entry->selector)||
+			(all_drivers&&!(entry->flags&SELFTEST_EXPLICIT)));
 	return selftest_command_requested(entry->command);
 }
 

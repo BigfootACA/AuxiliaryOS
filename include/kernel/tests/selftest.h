@@ -22,6 +22,7 @@ typedef enum selftest_flags{
 	SELFTEST_ALLOW_ENOTSUP = BIT(2),
 	SELFTEST_NO_BUS_FLUSH  = BIT(3),
 	SELFTEST_DEFER         = BIT(4),
+	SELFTEST_EXPLICIT      = BIT(5),
 }selftest_flags;
 
 typedef struct selftest_entry{
