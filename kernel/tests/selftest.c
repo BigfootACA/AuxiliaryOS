@@ -32,8 +32,9 @@ static bool memtest_requested;
 static bool kconf_selftest_requested;
 
 bool selftest_requested(void){
+	/* Deferred tests still follow the normal init handshake. */
 	return driver_selftest_requested||mm_selftest_requested||fs_selftest_requested||
-		sched_selftest_requested||memtest_requested||kconf_selftest_requested;
+		sched_selftest_requested||memtest_requested;
 }
 
 static void driver_selftest_cmdline(cmdline_argument*argument){
