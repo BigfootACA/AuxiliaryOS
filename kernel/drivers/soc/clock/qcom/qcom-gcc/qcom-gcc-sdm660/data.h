@@ -449,4 +449,3 @@ static const qcom_gcc_profile sdm660_profile={"qcom,gcc-sdm660",sdm660_clocks,13
 	NULL,0U,sdm660_inits,ARRAY_SIZE(sdm660_inits),1U};
 
 #endif
-
