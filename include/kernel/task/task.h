@@ -345,6 +345,8 @@ struct task{
 	bool is_idle;
 	// the CPU's lock/irq_save depth while this task is switched out, its switch included
 	unsigned atomic_depth;
+	// explicit irq_save() sections owned by this task while it is switched out
+	unsigned irq_save_depth;
 	// selected by an OOM event; prevents duplicate concurrent selection
 	bool oom_victim;
 	// exit detached mm but has not finished returning its pages yet

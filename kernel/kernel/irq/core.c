@@ -41,12 +41,16 @@ bool spurious_reported;
 
 uintn_t irq_save(void){
 	uintn_t flags=arch_local_irq_save();
+	cpu*current=cpu_get_current();
+	if(current)current->irq_save_depth++;
 	cpu_atomic_enter();
 	return flags;
 }
 
 void irq_restore(uintn_t flags){
+	cpu*current=cpu_get_current();
 	cpu_atomic_exit();
+	if(current&&current->irq_save_depth)current->irq_save_depth--;
 	arch_local_irq_restore(flags);
 }
 

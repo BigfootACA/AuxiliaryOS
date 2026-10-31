@@ -240,6 +240,7 @@ static task*task_alloc(void){
 	t->refs=1;
 	// its first switch in drops the irq_save that switch was taken under
 	t->atomic_depth=1;
+	t->irq_save_depth=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	// a fresh task is real and effective root, with the whole modeled set

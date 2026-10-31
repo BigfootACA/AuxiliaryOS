@@ -27,6 +27,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/cpu.h>
 
@@ -69,12 +71,13 @@ void vwarning(int skip,bool stack,const char*fmt,va_list va){
 }
 
 #if defined(CONFIG_DEBUG_ATOMIC_SLEEP)
-void might_sleep(void){
+__attribute__((noinline)) void might_sleep(void){
 	cpu*c=cpu_get_current();
 	if(!sched_is_enabled())return;
-	if(!c||c->atomic_depth||c->irq_frame){
+	if(!c||c->atomic_depth||c->irq_save_depth||c->irq_frame){
 		__atomic_add_fetch(&might_sleep_warnings,1,__ATOMIC_RELAXED);
 		warning("might_sleep called from atomic context");
+		asm volatile("":::"memory");
 	}
 }
 #else

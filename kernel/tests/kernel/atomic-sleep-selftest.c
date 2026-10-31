@@ -20,6 +20,12 @@ static bool check(bool ok,const char*what){
 	return ok;
 }
 
+static __attribute__((noinline)) int atomic_sleep_mutex_probe(mutex*lock){
+	int result=mutex_lock_uninterruptible_timeout(lock,0);
+	asm volatile("":::"memory");
+	return result;
+}
+
 static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 	spinlock lock=spinlock_initiator;
 	mutex immediate;
@@ -43,6 +49,20 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 	check(might_sleep_warning_count()==warnings+expected,
 		"spinlock diagnostic matches detector configuration");
 	warnings=might_sleep_warning_count();
+	log_info("atomic sleep probe: user-frame-spinlock");
+	task*current=task_current();
+	task_scope scope=current->scope;
+	cpu_context*frame=current->user_frame;
+	flags=spinlock_lock_irqsave(&lock);
+	current->scope=TASK_USER;
+	current->user_frame=&current->ctx;
+	might_sleep();
+	current->user_frame=frame;
+	current->scope=scope;
+	spinlock_unlock_irqrestore(&lock,flags);
+	check(might_sleep_warning_count()==warnings+expected,
+		"a user frame cannot hide a sleeping call under a spinlock");
+	warnings=might_sleep_warning_count();
 	log_info("atomic sleep probe: irq-save");
 	flags=irq_save();
 	might_sleep();
@@ -59,7 +79,7 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 	warnings=might_sleep_warning_count();
 	flags=irq_save();
 	log_info("atomic sleep probe: zero-timeout-mutex");
-	int immediate_result=mutex_lock_uninterruptible_timeout(&immediate,0);
+	int immediate_result=atomic_sleep_mutex_probe(&immediate);
 	irq_restore(flags);
 	check(!immediate_result,"zero-timeout mutex acquires an unlocked mutex");
 	check(might_sleep_warning_count()==warnings+expected,
