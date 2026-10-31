@@ -652,6 +652,14 @@ else
 	say "  ok   esysmgr.elf is dynamically linked; ld.so is static"
 fi
 
+TESTS=$((TESTS+1))
+if ! grep -aqE '/kernel/efi|aux_efi_' "$BUILD_DIR/user/bootmenu.stripped.elf";then
+	say "  ok   bootmenu reaches EFI only through bootmgrd"
+else
+	echo "FAIL: bootmenu accesses the kernel EFI interface directly"
+	FAILURES=$((FAILURES+1))
+fi
+
 # ---------------------------------------------------------------- boots
 say ""
 say "booting..."

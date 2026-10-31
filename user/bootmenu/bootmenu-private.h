@@ -150,6 +150,5 @@ extern void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const b
 extern int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list);
 
 extern int bootmenu_scan(bootmenu_list*list);
-extern int bootmenu_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 
 #endif

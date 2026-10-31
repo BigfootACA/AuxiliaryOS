@@ -7,7 +7,6 @@ target-user-bootmenu-core += $(O)/user/bootmenu/volume.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/scan.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/backend-bls.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/backend-uefi.c.o
-target-user-bootmenu-core += $(O)/user/bootmenu/boot.c.o
 
 target-flags-user-bootmenu += \
 	-DLV_CONF_INCLUDE_SIMPLE \
