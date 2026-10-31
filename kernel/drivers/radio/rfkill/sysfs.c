@@ -39,14 +39,15 @@ static int rfkill_sysfs_render(
 		case RFKILL_SYSFS_NAME:text=file->rfk->name;break;
 		case RFKILL_SYSFS_TYPE:text=rfkill_type_name(file->rfk->type);break;
 		case RFKILL_SYSFS_SOFT:
-			if((r=rfkill_get_blocked(file->rfk,&blocked))!=0)return r;
+			if((r=rfkill_get_soft_blocked(file->rfk,&blocked))!=0)return r;
 			if(!(buffer=malloc(4)))return ENOMEM;
 			memcpy(buffer,blocked?"1\n":"0\n",3);
 			*out=buffer,*length=2;
 			return 0;
 		case RFKILL_SYSFS_HARD:
-			if(!(buffer=malloc(3)))return ENOMEM;
-			memcpy(buffer,"0\n",3);
+			if((r=rfkill_get_hard_blocked(file->rfk,&blocked))!=0)return r;
+			if(!(buffer=malloc(4)))return ENOMEM;
+			memcpy(buffer,blocked?"1\n":"0\n",3);
 			*out=buffer,*length=2;
 			return 0;
 		default:return EINVAL;
@@ -57,7 +58,7 @@ static int rfkill_sysfs_render(
 	goto done;
 number:
 	if(!(buffer=malloc(32)))return ENOMEM;
-	used=snprintf(buffer,32,"%u\n",file->rfk->id);
+	used=snprintf(buffer,32,"%u\n",file->rfk->sysfs_index);
 done:
 	if(used<0){free(buffer);return EIO;}
 	*out=buffer,*length=(size_t)used;
@@ -98,7 +99,8 @@ static rfkill_sysfs_file*rfkill_sysfs_create(
 	rfkill*rfk,enum rfkill_sysfs_kind kind,const char*name,bool writeable
 ){
 	char path[128];
-	int used=snprintf(path,sizeof(path),"/class/rfkill/rfkill%u/%s",rfk->id,name);
+	int used=snprintf(path,sizeof(path),"/class/rfkill/rfkill%u/%s",
+		rfk->sysfs_index,name);
 	rfkill_sysfs_file*file;
 	if(used<0||(size_t)used>=sizeof(path))return NULL;
 	if(!(file=zalloc(sizeof(*file)+(size_t)used+1)))return NULL;
@@ -136,7 +138,7 @@ int rfkill_sysfs_add(rfkill*rfk){
 	int r;
 	if(!rfk)return EINVAL;
 	if(strchr(rfk->name,'/'))return EINVAL;
-	rfk->id=__atomic_fetch_add(&next_id,1,__ATOMIC_RELAXED);
+	rfk->sysfs_index=__atomic_fetch_add(&next_id,1,__ATOMIC_RELAXED);
 	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
 	for(size_t i=0;i<count;i++)
 		if(!(files[i]=rfkill_sysfs_create(

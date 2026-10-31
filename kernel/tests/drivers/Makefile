@@ -15,6 +15,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rtc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-backlight-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-supply-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rfkill-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crng-selftest.c.o

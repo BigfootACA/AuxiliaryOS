@@ -523,7 +523,7 @@ static void rfkill_removal(void){
 	check(held==&rfk,"an rfkill lookup takes a user reference");
 	check(rfkill_unregister(&rfk)==EBUSY,"an rfkill user blocks removal");
 	check(!rfkill_put(&rfk),"releasing an rfkill user reference succeeds");
-	snprintf(path,sizeof(path),"/sys/class/rfkill/rfkill%u/soft",rfk.id);
+	snprintf(path,sizeof(path),"/sys/class/rfkill/rfkill%u/soft",rfk.sysfs_index);
 	if(check(!file_open(NULL,&opened,path,FILE_READ|FILE_WRITE),"open an rfkill attribute before removal")){
 		check(!rfkill_unregister(&rfk),"rfkill removal retires an open attribute");
 		check(old_read_gone(opened)&&old_write_gone(opened),

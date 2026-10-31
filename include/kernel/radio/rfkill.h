@@ -42,11 +42,15 @@ struct rfkill{
 	void*private;
 	mutex lock;
 	unsigned id;
+	unsigned sysfs_index;
 	unsigned users;
+	/* Published ipcbus object, owned by the rfkill core. */
+	void*ipcbus;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
 	rfkill*next;
 	bool blocked;
+	bool hard_blocked;
 	bool registered;
 	bool registering;
 	bool unregistering;
@@ -57,6 +61,7 @@ struct rfkill_info{
 	const char*name;
 	rfkill_type type;
 	bool blocked;
+	bool hard;
 };
 
 extern const char*rfkill_type_name(rfkill_type type);
@@ -64,15 +69,18 @@ extern rfkill_type rfkill_find_type(const char*name);
 extern int rfkill_register(rfkill*rfk);
 extern int rfkill_unregister(rfkill*rfk);
 extern int rfkill_set_block(rfkill*rfk,bool blocked);
+extern int rfkill_set_hard_blocked(rfkill*rfk,bool blocked);
 extern int rfkill_get_blocked(rfkill*rfk,bool*blocked);
+extern int rfkill_get_soft_blocked(rfkill*rfk,bool*blocked);
+extern int rfkill_get_hard_blocked(rfkill*rfk,bool*blocked);
 extern rfkill*rfkill_find_by_name(const char*name);
 extern rfkill*rfkill_find_by_id(unsigned id);
 extern size_t rfkill_snapshot(rfkill_info*items,size_t capacity);
 extern int rfkill_put(rfkill*rfk);
 extern int rfkill_sysfs_add(rfkill*rfk);
 extern int rfkill_sysfs_remove(rfkill*rfk);
-extern void rfkill_ipcbus_added(rfkill*rfk);
-extern void rfkill_ipcbus_removed(rfkill*rfk);
+extern void rfkill_ipcbus_register(rfkill*rfk);
+extern void rfkill_ipcbus_unregister(rfkill*rfk);
 extern void rfkill_ipcbus_changed(rfkill*rfk);
 
 #endif

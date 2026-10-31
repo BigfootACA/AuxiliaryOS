@@ -72,7 +72,7 @@ int rfkill_register(rfkill*rfk){
 	spinlock_unlock(&rfkill_devices_lock);
 	r=mutex_lock(&rfk->lock);
 	if(!r){
-		r=rfk->ops->set_block(rfk,rfk->blocked);
+		r=rfk->ops->set_block(rfk,rfk->blocked||rfk->hard_blocked);
 		mutex_unlock(&rfk->lock);
 	}
 	if(!r&&(r=rfkill_sysfs_add(rfk))!=0){
@@ -93,7 +93,7 @@ int rfkill_register(rfkill*rfk){
 		__atomic_store_n(&rfk->registered,true,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&rfkill_devices_lock);
-	if(!r)rfkill_ipcbus_added(rfk);
+	if(!r)rfkill_ipcbus_register(rfk);
 	return r;
 }
 
@@ -124,7 +124,7 @@ int rfkill_unregister(rfkill*rfk){
 		return r;
 	}
 	if((r=mutex_lock(&rfk->lock))!=0)goto retry;
-	if(rfk->blocked)r=0;
+	if(rfk->blocked||rfk->hard_blocked)r=0;
 	else r=rfk->ops->set_block(rfk,true);
 	if(!r)rfk->blocked=true;
 	mutex_unlock(&rfk->lock);
@@ -135,7 +135,7 @@ int rfkill_unregister(rfkill*rfk){
 	rfk->next=NULL,rfk->unregistering=false;
 	__atomic_store_n(&rfk->registered,false,__ATOMIC_RELEASE);
 	spinlock_unlock(&rfkill_devices_lock);
-	rfkill_ipcbus_removed(rfk);
+	rfkill_ipcbus_unregister(rfk);
 	return 0;
 retry:
 	(void)rfkill_sysfs_add(rfk);
@@ -154,7 +154,7 @@ int rfkill_set_block(rfkill*rfk,bool blocked){
 	else if(rfk->blocked==blocked)r=0;
 	else{
 		bool changed;
-		r=rfk->ops->set_block(rfk,blocked);
+		r=rfk->ops->set_block(rfk,blocked||rfk->hard_blocked);
 		changed=!r&&rfk->blocked!=blocked;
 		if(!r)rfk->blocked=blocked;
 		mutex_unlock(&rfk->lock);
@@ -171,7 +171,47 @@ int rfkill_get_blocked(rfkill*rfk,bool*blocked){
 	if(!__atomic_load_n(&rfk->registered,__ATOMIC_ACQUIRE))return ENODEV;
 	if((r=mutex_lock(&rfk->lock))!=0)return r;
 	if(!rfk->registered||rfk->unregistering)r=ENODEV;
+	else *blocked=rfk->blocked||rfk->hard_blocked,r=0;
+	mutex_unlock(&rfk->lock);
+	return r;
+}
+
+int rfkill_get_soft_blocked(rfkill*rfk,bool*blocked){
+	int r;
+	if(unlikely(!rfk||!blocked))return EINVAL;
+	if(!__atomic_load_n(&rfk->registered,__ATOMIC_ACQUIRE))return ENODEV;
+	if((r=mutex_lock(&rfk->lock))!=0)return r;
+	if(!rfk->registered||rfk->unregistering)r=ENODEV;
 	else *blocked=rfk->blocked,r=0;
+	mutex_unlock(&rfk->lock);
+	return r;
+}
+
+int rfkill_get_hard_blocked(rfkill*rfk,bool*blocked){
+	int r;
+	if(unlikely(!rfk||!blocked))return EINVAL;
+	if(!__atomic_load_n(&rfk->registered,__ATOMIC_ACQUIRE))return ENODEV;
+	if((r=mutex_lock(&rfk->lock))!=0)return r;
+	if(!rfk->registered||rfk->unregistering)r=ENODEV;
+	else *blocked=rfk->hard_blocked,r=0;
+	mutex_unlock(&rfk->lock);
+	return r;
+}
+
+int rfkill_set_hard_blocked(rfkill*rfk,bool blocked){
+	bool changed=false;
+	int r;
+	if(unlikely(!rfk))return EINVAL;
+	if(!__atomic_load_n(&rfk->registered,__ATOMIC_ACQUIRE))return ENODEV;
+	if((r=mutex_lock(&rfk->lock))!=0)return r;
+	if(!rfk->registered||rfk->unregistering)r=ENODEV;
+	else if(rfk->hard_blocked==blocked)r=0;
+	else if((r=rfk->ops->set_block(rfk,rfk->blocked||blocked)))goto out;
+	else rfk->hard_blocked=blocked,changed=true;
+	mutex_unlock(&rfk->lock);
+	if(!r&&changed)rfkill_ipcbus_changed(rfk);
+	return r;
+out:
 	mutex_unlock(&rfk->lock);
 	return r;
 }
@@ -218,7 +258,8 @@ size_t rfkill_snapshot(rfkill_info*items,size_t capacity){
 		}
 		items[count++]=(rfkill_info){
 			.id=rfk->id,.name=rfk->name,.type=rfk->type,
-			.blocked=rfk->blocked
+			.blocked=rfk->blocked||rfk->hard_blocked,
+			.hard=rfk->hard_blocked
 		};
 	}
 	spinlock_unlock(&rfkill_devices_lock);

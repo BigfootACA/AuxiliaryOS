@@ -6,7 +6,7 @@
 #include"../nettools.h"
 #include"netd.h"
 
-#define RFKILL_BUS "/kernel/rfkill"
+#define RFKILL_BUS "/kernel/radio/rfkill"
 #define BLUETOOTH_BUS "/system/bluetooth"
 #define TOOL_ROOT "/kernel/link"
 
@@ -323,50 +323,69 @@ int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
 int netd_method_RfkillList(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	void*data){
 	netd*n=data;
-	ipcbus_result result={0};
-	cJSON*items=NULL,*reply;
-	int r;
+	ipcbus_result list={0};
+	cJSON*reply=NULL,*items;
+	int r=0;
 	(void)msg;(void)data;
-	if(ipcbus_read_property(n->bus,RFKILL_BUS,"Items",&result)<0){
-		if(errno==ENOENT){
-			ipcbus_result_release(n->bus,&result);
-			reply=cJSON_CreateObject();
-			if(!reply)return netd_call_error(call,ENOMEM,"rfkill");
-			cJSON_AddItemToObject(reply,"items",cJSON_CreateArray());
-			r=netd_call_reply(call,reply);
-			cJSON_Delete(reply);
-			return r;
-		}
-		return netd_call_error(call,errno,"rfkill");
-	}
-	if((r=net_bus_to_json(result.value,&items))){
-		ipcbus_result_release(n->bus,&result);
+	if(ipcbus_call_method(n->bus,RFKILL_BUS,"ListPage",NULL,&list)<0){
+		if(errno!=ENOENT)return netd_call_error(call,errno,"rfkill");
+	}else if(list.status<0){
+		r=list.status<0?-list.status:list.status;
+		ipcbus_result_release(n->bus,&list);
 		return netd_call_error(call,r,"rfkill");
 	}
 	reply=cJSON_CreateObject();
-	if(!reply)r=ENOMEM;
-	else{
-		cJSON_AddItemToObject(reply,"items",items);
-		items=NULL;
-		r=netd_call_reply(call,reply);
-		cJSON_Delete(reply);
+	items=cJSON_CreateArray();
+	if(!reply||!items){r=ENOMEM;goto out;}
+	cJSON_AddItemToObject(reply,"items",items);
+	ipcbus_view entries=ipcbus_view_get(list.value,"entries");
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		const char*path=ipcbus_view_string(ipcbus_view_get(
+			ipcbus_view_at(entries,i),"path"),NULL);
+		ipcbus_result info={0},soft={0},hard={0},index={0};
+		const char*name,*type;
+		bool blocked=false,flag=false;
+		int64_t id;
+		cJSON*item;
+		if(!path||ipcbus_read_property(n->bus,path,"Info",&info)<0)
+			continue;
+		name=ipcbus_view_string(ipcbus_view_get(info.value,"name"),NULL);
+		type=ipcbus_view_string(ipcbus_view_get(info.value,"type"),NULL);
+		if(!name||!type||ipcbus_read_property(n->bus,path,"Index", &index)<0||
+		   !ipcbus_view_int(index.value,&id)){
+			ipcbus_result_release(n->bus,&info);
+			ipcbus_result_release(n->bus,&index);
+			continue;
+		}
+		(void)ipcbus_read_property(n->bus,path,"SoftBlocked",&soft);
+		(void)ipcbus_read_property(n->bus,path,"HardBlocked",&hard);
+		(void)ipcbus_view_bool(soft.value,&blocked);
+		(void)ipcbus_view_bool(hard.value,&flag);
+		item=cJSON_CreateObject();
+		if(!item){r=ENOMEM;
+			ipcbus_result_release(n->bus,&info);
+			ipcbus_result_release(n->bus,&index);
+			ipcbus_result_release(n->bus,&soft);
+			ipcbus_result_release(n->bus,&hard);
+			goto out;
+		}
+		cJSON_AddNumberToObject(item,"id",(double)id);
+		cJSON_AddStringToObject(item,"name",name);
+		cJSON_AddStringToObject(item,"type",type);
+		cJSON_AddBoolToObject(item,"soft",blocked);
+		cJSON_AddBoolToObject(item,"hard",flag);
+		cJSON_AddItemToArray(items,item);
+		ipcbus_result_release(n->bus,&info);
+		ipcbus_result_release(n->bus,&index);
+		ipcbus_result_release(n->bus,&soft);
+		ipcbus_result_release(n->bus,&hard);
 	}
-	cJSON_Delete(items);
-	ipcbus_result_release(n->bus,&result);
+	if(!r)r=netd_call_reply(call,reply);
+out:
+	ipcbus_result_release(n->bus,&list);
+	cJSON_Delete(reply);
 	(void)bus;
 	return r?netd_call_error(call,r,"rfkill"):0;
-}
-
-static const char*rfkill_type(ipcbus_view items,int64_t id,const char**name){
-	for(size_t i=0;i<ipcbus_view_count(items);i++){
-		ipcbus_view item=ipcbus_view_at(items,i);
-		int64_t item_id;
-		if(!ipcbus_view_int(ipcbus_view_get(item,"id"),&item_id)||
-		   item_id!=id)continue;
-		if(name)*name=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
-		return ipcbus_view_string(ipcbus_view_get(item,"type"),NULL);
-	}
-	return NULL;
 }
 
 static int bluetooth_block(netd*n,bool blocked,int64_t id,const char*name){
@@ -405,37 +424,62 @@ static int bluetooth_block(netd*n,bool blocked,int64_t id,const char*name){
 int netd_method_SetRfkill(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	void*data){
 	netd*n=data;
-	ipcbus_result result={0};
+	ipcbus_result list={0};
 	int64_t id;
-	bool blocked;
-	const char*type,*name=NULL;
-	int r;
+	bool blocked,found=false;
+	char path[256]={0},type[32]={0},name[64]={0};
+	int r=ENODEV;
 	(void)bus;
 	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||
 	   id>UINT_MAX||!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),
 		&blocked))return netd_call_error(call,EINVAL,"rfkill");
-	if(ipcbus_read_property(n->bus,RFKILL_BUS,"Items",&result)<0)
+	if(ipcbus_call_method(n->bus,RFKILL_BUS,"ListPage",NULL,&list)<0)
 		return netd_call_error(call,errno,"rfkill");
-	type=rfkill_type(result.value,id,&name);
-	ipcbus_result_release(n->bus,&result);
-	if(!type)return netd_call_error(call,ENODEV,"rfkill");
+	if(list.status<0){
+		r=list.status<0?-list.status:list.status;
+		ipcbus_result_release(n->bus,&list);
+		return netd_call_error(call,r,"rfkill");
+	}
+	ipcbus_view entries=ipcbus_view_get(list.value,"entries");
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		const char*object=ipcbus_view_string(ipcbus_view_get(
+			ipcbus_view_at(entries,i),"path"),NULL);
+		ipcbus_result info={0},index={0};
+		const char*candidate_name,*candidate_type;
+		int64_t candidate_id;
+		if(!object||ipcbus_read_property(n->bus,object,"Info",&info)<0)
+			continue;
+		candidate_name=ipcbus_view_string(ipcbus_view_get(info.value,
+			"name"),NULL);
+		candidate_type=ipcbus_view_string(ipcbus_view_get(info.value,
+			"type"),NULL);
+		if(!candidate_name||!candidate_type||
+		   ipcbus_read_property(n->bus,object,"Index",&index)<0||
+		   !ipcbus_view_int(index.value,&candidate_id)||candidate_id!=id){
+			ipcbus_result_release(n->bus,&info);
+			ipcbus_result_release(n->bus,&index);
+			continue;
+		}
+		strlcpy(path,object,sizeof(path));
+		strlcpy(type,candidate_type,sizeof(type));
+		strlcpy(name,candidate_name,sizeof(name));
+		found=true;
+		ipcbus_result_release(n->bus,&info);
+		ipcbus_result_release(n->bus,&index);
+		break;
+	}
+	ipcbus_result_release(n->bus,&list);
+	if(!found)return netd_call_error(call,ENODEV,"rfkill");
 	if(!strcmp(type,"bluetooth")){
 		r=bluetooth_block(n,blocked,id,name);
 	}else{
-		cJSON*args=cJSON_CreateObject();
-		if(!args)return netd_call_error(call,ENOMEM,"rfkill");
-		ipcbus_writer w;
-		ipcbus_writer_init(&w,NULL,0);
-		cJSON_AddNumberToObject(args,"id",(double)id);
-		cJSON_AddBoolToObject(args,"blocked",blocked);
-		net_json_write(&w,args);
-		if(ipcbus_call_method_writer(n->bus,RFKILL_BUS,"SetBlocked",&w,
-			&result)<0)r=errno;
-		else r=result.status<0?-result.status:0;
-		ipcbus_writer_fini(&w);
-		cJSON_Delete(args);
-		ipcbus_result_release(n->bus,&result);
+		ipcbus_value*value=ipcbus_value_bool(blocked);
+		if(!value)return netd_call_error(call,ENOMEM,"rfkill");
+		if(ipcbus_write_property(n->bus,path,"SoftBlocked",value)<0)
+			r=errno;
+		else r=0;
+		ipcbus_value_free(value);
 	}
 	if(r)return netd_call_error(call,r,"rfkill");
 	return operation_result(n,call,NULL,NULL,NULL);

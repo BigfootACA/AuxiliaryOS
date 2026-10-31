@@ -65,7 +65,7 @@ static int collection_list_page(ipcbus_kcall*call,void*priv){
 	size_t len;
 	uint64_t generation;
 	int r=0;
-	if(!request.at)request=(ipcbus_view){0};
+	if(!request.at||ipcbus_view_is_null(request))request=(ipcbus_view){0};
 	if(request.at&&ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if(request.at)for(size_t i=0;i<ipcbus_view_count(request);i++){
 		const char*key=ipcbus_view_key_at(request,i,NULL);
@@ -95,7 +95,7 @@ static int collection_list_page(ipcbus_kcall*call,void*priv){
 			}
 		}
 		if(!start&&c->entries){r=EAGAIN;goto out;}
-	}
+	}else start=c->entries;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
@@ -110,6 +110,7 @@ static int collection_list_page(ipcbus_kcall*call,void*priv){
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"next");
 	collection_write_cursor(&w,row!=NULL,generation,row?row->path:"");
+	ipcbus_write_map_end(&w);
 	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kcall_reply(call,data,len);
 	ipcbus_writer_fini(&w);
