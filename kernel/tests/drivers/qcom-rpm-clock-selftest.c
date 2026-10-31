@@ -58,9 +58,8 @@ static int qcom_rpm_clock_selftest(void){
 	const qcom_rpm_clock_profile*profile=
 		qcom_rpm_clock_find_profile(&qcom_rpm_clock_sdm660_profiles,"qcom,rpmcc-sdm660");
 	check(profile&&profile->num_clocks==28,"provide the SDM660 RPM clock table");
-	check(!strcmp(qcom_rpm_clock_of_match[1].compatible,"qcom,rpmcc")&&
-		qcom_rpm_clock_of_match[1].data==&qcom_rpm_clock_sdm660_profiles,
-		"accept the generic qcom,rpmcc fallback after the SoC compatible");
+	check(!qcom_rpm_clock_of_match[1].compatible,
+		"match the SDM660 RPM clock controller without a generic fallback");
 	if(profile){
 		bool paired=true,critical=true;
 		for(unsigned i=0;i<profile->num_clocks;i++){

@@ -4,7 +4,6 @@
 
 const of_match qcom_rpm_clock_of_match[]={
 	{"qcom,rpmcc-sdm660",&qcom_rpm_clock_sdm660_profiles},
-	{"qcom,rpmcc",&qcom_rpm_clock_sdm660_profiles},
 	{NULL,NULL},
 };
 
