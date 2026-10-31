@@ -64,6 +64,7 @@ int libc_tz_selftest_main(int argc,char**argv);
 int log_viewer_selftest_main(int argc,char**argv);
 int logd_selftest_main(int argc,char**argv);
 int lvgl_benchmark_main(int argc,char**argv);
+int mount_manager_selftest_main(int argc,char**argv);
 int notification_selftest_main(int argc,char**argv);
 int pkgd_selftest_main(int argc,char**argv);
 int portal_overlay_test_main(int argc,char**argv);
@@ -153,6 +154,7 @@ static const multicall_applet applets[]={
 	{"log-viewer-selftest",log_viewer_selftest_main},
 	{"logd-selftest",logd_selftest_main},
 	{"lvgl-benchmark",lvgl_benchmark_main},
+	{"mount-manager-selftest",mount_manager_selftest_main},
 	{"notification-selftest",notification_selftest_main},
 	{"pkgd-selftest",pkgd_selftest_main},
 	{"portal-overlay-test",portal_overlay_test_main},

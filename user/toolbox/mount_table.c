@@ -4,12 +4,58 @@
  */
 
 #include"mount_table.h"
+#include<errno.h>
+#include<fcntl.h>
 #include<limits.h>
+#include<stdlib.h>
+#include<string.h>
+#include<syscall.h>
+#include<sys/stat.h>
+#include<unistd.h>
 
 #define SYS_STATMOUNT 457
 #define SYS_LISTMOUNT 458
 #define STATMOUNT_BUFFER_SIZE 16384
 #define LISTMOUNT_BATCH 128
+
+static char*mount_table_read_all(const char*path){
+	int fd=open(path,O_RDONLY);
+	char*buffer=NULL;
+	size_t capacity=0,used=0;
+	if(fd<0)return NULL;
+	for(;;){
+		ssize_t length;
+		if(used+4097U>capacity){
+			char*next;
+			capacity=capacity?capacity*2U:4096U;
+			if(capacity<used+4097U)capacity=used+4097U;
+			if(!(next=realloc(buffer,capacity))){free(buffer);buffer=NULL;break;}
+			buffer=next;
+		}
+		length=read(fd,buffer+used,capacity-used-1U);
+		if(length<0&&errno==EINTR)continue;
+		if(length<0){free(buffer);buffer=NULL;break;}
+		if(!length)break;
+		used+=(size_t)length;
+	}
+	if(fd!=STDIN_FILENO)(void)close(fd);
+	if(!buffer)return NULL;
+	buffer[used]=0;
+	return buffer;
+}
+
+static bool mount_table_parse_ull(
+	const char*text,unsigned long long*value,int base
+){
+	char*end;
+	unsigned long long parsed;
+	if(!text||*text<'0'||*text>'9')return false;
+	errno=0;
+	parsed=strtoull(text,&end,base);
+	if(errno||*end)return false;
+	if(value)*value=parsed;
+	return true;
+}
 
 static void unescape_mount_field(char*text){
 	char*read=text,*write=text;
@@ -75,7 +121,7 @@ static int append_linux_mount(
 	do token=strsep(&cursor," ");while(token&&strcmp(token,"-"));
 	if(!token||!(type=strsep(&cursor," "))||!(source=strsep(&cursor," ")))return 0;
 	super_options=strsep(&cursor," ");
-	if(!parse_ull(id,&mount_id,10))return 0;
+	if(!mount_table_parse_ull(id,&mount_id,10))return 0;
 	if(*count==*capacity){
 		size_t new_capacity=*capacity?*capacity*2:16;
 		if(new_capacity<*capacity||new_capacity>SIZE_MAX/sizeof(**entries)){
@@ -101,7 +147,7 @@ static int append_linux_mount(
 }
 
 static int linux_mount_table(struct toolbox_mount_info**entries,size_t*count){
-	char*data=read_all("/proc/self/mountinfo",NULL),*line,*next;
+	char*data=mount_table_read_all("/proc/self/mountinfo"),*line,*next;
 	struct toolbox_mount_info*result=NULL;
 	size_t used=0,capacity=0;
 	if(!data)return -1;

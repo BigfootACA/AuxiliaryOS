@@ -1,6 +1,6 @@
 kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
-	terminal settings confmgr bootmenu \
+	terminal mount-manager settings confmgr bootmenu \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl
 ifeq ($(ARCH),arm64)

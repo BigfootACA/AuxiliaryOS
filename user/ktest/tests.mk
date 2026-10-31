@@ -320,6 +320,13 @@ $(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/te
 ktests-aggregates += $(O)/user/ktests/log-viewer-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
+$(O)/user/ktests/mount-manager-selftest.o:  $(O)/user/ktests/obj/user/mount-manager/tests/selftest.c.o $(O)/user/ktests/obj/user/mount-manager/model.c.o $(O)/user/ktests/obj/user/toolbox/mount_table.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(OBJCOPY) --redefine-sym main=mount_manager_selftest_main --keep-global-symbol=mount_manager_selftest_main $@
+ktests-aggregates += $(O)/user/ktests/mount-manager-selftest.o
+
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

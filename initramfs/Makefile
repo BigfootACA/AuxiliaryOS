@@ -48,7 +48,8 @@ test-applets := app-launcher-selftest assistive-selftest \
 	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
-	logd-selftest lvgl-benchmark notification-selftest pkgd-selftest \
+	logd-selftest lvgl-benchmark mount-manager-selftest \
+	notification-selftest pkgd-selftest \
 	portal-overlay-test portal-selftest regedit-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \

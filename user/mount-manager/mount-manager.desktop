@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mounts
+Name[zh_CN]=挂载
+Name[zh_TW]=掛載
+Exec=/kifs/bin/mount-manager
+Icon=mount-manager

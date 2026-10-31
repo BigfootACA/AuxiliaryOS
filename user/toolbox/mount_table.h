@@ -6,7 +6,9 @@
 #ifndef TOOLBOX_MOUNT_TABLE_H
 #define TOOLBOX_MOUNT_TABLE_H
 
-#include"toolbox.h"
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
 #include<sys/mount.h>
 
 #define TOOLBOX_MOUNT_SOURCE_MAX 1024
