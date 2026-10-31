@@ -46,6 +46,7 @@ target-user-libc-so += $(O)/user/libc/main.c.o
 target-user-libc-so += $(O)/user/libc/dlfcn.c.o
 ifneq ($(filter riscv32,$(ARCH)),)
 target-user-libc-so += $(O)/user/libc/riscv32-div64.c.o
+target-user-libc-so += $(O)/user/libc/riscv32-atomic.c.o
 endif
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
