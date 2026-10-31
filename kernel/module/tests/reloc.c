@@ -47,6 +47,9 @@ int main(void){
 	assert(half==0xff00);
 	assert(module_reloc_apply(EM_AARCH64,R_AARCH64_ABS16,&half,0,-1,0)==ERANGE);
 	assert(half==0xff00);
+	word=0xa5a5a5a5;
+	assert(module_reloc_apply(EM_AARCH64,R_AARCH64_ABS32,&word,0,-1,0)==ERANGE);
+	assert(word==0xa5a5a5a5);
 	assert(module_reloc_size(EM_AARCH64,0xffff)==SIZE_MAX);
 	assert(module_reloc_apply(EM_AARCH64,0xffff,&word,0,0,0)==ENOTSUP);
 	puts("module relocations: arm64 and x86_64 values, bounds and rejected writes passed");

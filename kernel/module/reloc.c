@@ -114,12 +114,12 @@ int module_reloc_apply(unsigned machine,unsigned type,void*place,uint64_t symbol
 		case R_AARCH64_PREL32:value=relative;
 			if(!signed_fit(value,32))return ERANGE;
 			break;
-		case R_AARCH64_ABS32:if(value>UINT32_MAX)return ERANGE;break;
+		case R_AARCH64_ABS32:if(value<0||value>UINT32_MAX)return ERANGE;break;
 		case R_AARCH64_PREL16:value=relative;
 			if(!signed_fit(value,16))return ERANGE;
 			/* fall through */
 		case R_AARCH64_ABS16:
-			if(type==R_AARCH64_ABS16&&value>UINT16_MAX)return ERANGE;
+			if(type==R_AARCH64_ABS16&&(value<0||value>UINT16_MAX))return ERANGE;
 			u16=value;memcpy(place,&u16,2);return 0;
 		default:goto instruction;
 	}
