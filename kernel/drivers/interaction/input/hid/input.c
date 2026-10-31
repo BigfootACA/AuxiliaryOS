@@ -263,17 +263,18 @@ static int hidinput_output_event(input_dev*input,unsigned type,unsigned code,int
 
 int hidinput_connect(hid_device*hid){
 	unsigned application=0;
+	input_id id;
 	int r;
 	if(unlikely(!hid))return EINVAL;
-	hid->input=(input_dev){
-		.name=hid->name,
-		.phys=hid->phys,
-		.dev=hid_get_parent(hid),
-		.driver_data=hid,
-		.id=hid_get_id(hid),
-		.kind=INPUT_DEVICE_GENERIC,
-		.output_event=hidinput_output_event,
-	};
+	id=hid_get_id(hid);
+	memzero(&hid->input,sizeof(hid->input));
+	hid->input.name=hid->name;
+	hid->input.phys=hid->phys;
+	hid->input.dev=hid_get_parent(hid);
+	hid->input.driver_data=hid;
+	hid->input.id=id;
+	hid->input.kind=INPUT_DEVICE_GENERIC;
+	hid->input.output_event=hidinput_output_event;
 	r=hidinput_mt_setup(hid,&application);
 	if(r&&r!=ENODEV)return r;
 	for(unsigned type=0;type<3U;type++)for(unsigned id=0;id<HID_MAX_REPORT_IDS;id++){

@@ -146,21 +146,23 @@ static usb_endpoint*usb_hid_pointer_endpoint(usb_interface*interface){
 
 static int usb_hid_pointer_configure(usb_hid_pointer*pointer){
 	usb_device*udev=pointer->interface->udev;
-	int r;
-	pointer->input=(input_dev){
-		.name=pointer->name,
-		.phys=pointer->phys,
-		.dev=udev->bus->hcd->dev,
-		.driver_data=pointer,
-		.id={
-			.bustype=BUS_USB,
-			.vendor=usb_get_le16(&udev->descriptor.idVendor),
-			.product=usb_get_le16(&udev->descriptor.idProduct),
-			.version=usb_get_le16(&udev->descriptor.bcdDevice),
-		},
-		.kind=pointer->kind==USB_HID_QEMU_TABLET?INPUT_DEVICE_TOUCHSCREEN:INPUT_DEVICE_MOUSE,
-		.properties=pointer->kind==USB_HID_QEMU_TABLET?INPUT_PROP_DIRECT:INPUT_PROP_POINTER,
+	input_id id={
+		.bustype=BUS_USB,
+		.vendor=usb_get_le16(&udev->descriptor.idVendor),
+		.product=usb_get_le16(&udev->descriptor.idProduct),
+		.version=usb_get_le16(&udev->descriptor.bcdDevice),
 	};
+	int r;
+	memzero(&pointer->input,sizeof(pointer->input));
+	pointer->input.name=pointer->name;
+	pointer->input.phys=pointer->phys;
+	pointer->input.dev=udev->bus->hcd->dev;
+	pointer->input.driver_data=pointer;
+	pointer->input.id=id;
+	pointer->input.kind=pointer->kind==USB_HID_QEMU_TABLET?
+		INPUT_DEVICE_TOUCHSCREEN:INPUT_DEVICE_MOUSE;
+	pointer->input.properties=pointer->kind==USB_HID_QEMU_TABLET?
+		INPUT_PROP_DIRECT:INPUT_PROP_POINTER;
 	for(unsigned i=0;i<ARRAY_SIZE(usb_hid_pointer_buttons);i++)
 		if((r=input_set_capability(&pointer->input,EV_KEY,usb_hid_pointer_buttons[i]))!=0)return r;
 	if((r=input_set_capability(&pointer->input,EV_REL,REL_WHEEL))!=0)return r;

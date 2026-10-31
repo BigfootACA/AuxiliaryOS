@@ -186,21 +186,21 @@ static usb_endpoint*usb_hid_keyboard_endpoint(usb_interface*interface){
 
 static int usb_hid_keyboard_configure(usb_hid_keyboard*keyboard){
 	usb_device*udev=keyboard->interface->udev;
-	int r;
-	keyboard->input=(input_dev){
-		.name=keyboard->name,
-		.phys=keyboard->phys,
-		.dev=udev->bus->hcd->dev,
-		.driver_data=keyboard,
-		.id={
-			.bustype=BUS_USB,
-			.vendor=usb_get_le16(&udev->descriptor.idVendor),
-			.product=usb_get_le16(&udev->descriptor.idProduct),
-			.version=usb_get_le16(&udev->descriptor.bcdDevice),
-		},
-		.kind=INPUT_DEVICE_KEYBOARD,
-		.output_event=usb_hid_keyboard_output,
+	input_id id={
+		.bustype=BUS_USB,
+		.vendor=usb_get_le16(&udev->descriptor.idVendor),
+		.product=usb_get_le16(&udev->descriptor.idProduct),
+		.version=usb_get_le16(&udev->descriptor.bcdDevice),
 	};
+	int r;
+	memzero(&keyboard->input,sizeof(keyboard->input));
+	keyboard->input.name=keyboard->name;
+	keyboard->input.phys=keyboard->phys;
+	keyboard->input.dev=udev->bus->hcd->dev;
+	keyboard->input.driver_data=keyboard;
+	keyboard->input.id=id;
+	keyboard->input.kind=INPUT_DEVICE_KEYBOARD;
+	keyboard->input.output_event=usb_hid_keyboard_output;
 	for(unsigned i=0;i<ARRAY_SIZE(usb_hid_keyboard_map);i++)
 		if(usb_hid_keyboard_map[i]&&(r=input_set_capability(&keyboard->input,EV_KEY,usb_hid_keyboard_map[i]))!=0)return r;
 	if((r=input_set_capability(&keyboard->input,EV_KEY,KEY_UNKNOWN))!=0)return r;

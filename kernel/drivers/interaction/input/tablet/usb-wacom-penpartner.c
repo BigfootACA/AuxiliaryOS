@@ -165,21 +165,21 @@ static usb_endpoint*penpartner_endpoint(usb_interface*interface){
 
 static int penpartner_configure_input(usb_wacom_penpartner*tablet){
 	usb_device*udev=tablet->interface->udev;
-	int r;
-	tablet->input=(input_dev){
-		.name=tablet->name,
-		.phys=tablet->phys,
-		.dev=udev->bus->hcd->dev,
-		.driver_data=tablet,
-		.id={
-			.bustype=BUS_USB,
-			.vendor=usb_get_le16(&udev->descriptor.idVendor),
-			.product=usb_get_le16(&udev->descriptor.idProduct),
-			.version=usb_get_le16(&udev->descriptor.bcdDevice),
-		},
-		.kind=INPUT_DEVICE_TABLET,
-		.properties=INPUT_PROP_POINTER,
+	input_id id={
+		.bustype=BUS_USB,
+		.vendor=usb_get_le16(&udev->descriptor.idVendor),
+		.product=usb_get_le16(&udev->descriptor.idProduct),
+		.version=usb_get_le16(&udev->descriptor.bcdDevice),
 	};
+	int r;
+	memzero(&tablet->input,sizeof(tablet->input));
+	tablet->input.name=tablet->name;
+	tablet->input.phys=tablet->phys;
+	tablet->input.dev=udev->bus->hcd->dev;
+	tablet->input.driver_data=tablet;
+	tablet->input.id=id;
+	tablet->input.kind=INPUT_DEVICE_TABLET;
+	tablet->input.properties=INPUT_PROP_POINTER;
 	if((r=input_set_capability(&tablet->input,EV_KEY,BTN_TOOL_PEN))!=0)return r;
 	if((r=input_set_capability(&tablet->input,EV_KEY,BTN_TOOL_RUBBER))!=0)return r;
 	if((r=input_set_capability(&tablet->input,EV_KEY,BTN_TOUCH))!=0)return r;
