@@ -148,7 +148,7 @@ static size_t capability(uint8_t*data,unsigned absent,unsigned bad,bool rejected
 	return used;
 }
 
-static int snoc_test(unsigned absent,unsigned bad,bool rejected){
+static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_supported){
 	struct ath_peer p={0};
 	ath10k_snoc s={0};
 	device dev={0};
@@ -192,7 +192,10 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected){
 	CHECK(p.length==sizeof(ind)&&!memcmp(p.request+3,ind+3,sizeof(ind)-3));
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x34);
-	CHECK(!reply(&p));
+	if(host_not_supported){
+		static const uint8_t unsupported[]={2,4,0,1,0,QMI_ERR_NOT_SUPPORTED_V01,0};
+		CHECK(!peer_message(&p,QMI_RESPONSE,p.id,unsupported,sizeof(unsupported)));
+	}else CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x2d);
 	CHECK(!peer_message(&p,QMI_RESPONSE,p.id,msa,sizeof(msa)));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&s.state==ATH10K_SNOC_MSA_PERM);
@@ -487,9 +490,10 @@ static int ath_wlfw_selftest(void){
 	if(!r)r=htc_test();
 	if(!r)r=memory_test();
 	if(!r)r=download_lifetime_test();
-	if(!r)r=snoc_test(0,0,false);
-	if(!r)r=snoc_test(7,0,false);
-	if(!r)r=snoc_test(0,0,true);
+	if(!r)r=snoc_test(0,0,false,false);
+	if(!r)r=snoc_test(7,0,false,false);
+	if(!r)r=snoc_test(0,0,true,false);
+	if(!r)r=snoc_test(0,0,false,true);
 	if(!r)r=ath11k_test(false,0,0,false,true);
 	if(!r)r=ath11k_test(false,0,0,false,false);
 	if(!r)r=ath11k_test(true,7,0,false,false);
@@ -498,8 +502,8 @@ static int ath_wlfw_selftest(void){
 	if(!r)r=ath12k_test(0,0,true,false);
 	if(!r)r=ath12k_test(0,0,false,true);
 	for(unsigned i=1;i<=4&&!r;i<<=1){
-		if(!r)r=snoc_test(i,0,false);
-		if(!r)r=snoc_test(0,i,false);
+		if(!r)r=snoc_test(i,0,false,false);
+		if(!r)r=snoc_test(0,i,false,false);
 		if(!r)r=ath11k_test(true,i,0,false,false);
 		if(!r)r=ath11k_test(true,0,i,false,false);
 		if(!r)r=ath12k_test(i,0,false,false);

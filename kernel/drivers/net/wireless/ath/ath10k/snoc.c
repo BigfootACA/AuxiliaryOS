@@ -288,7 +288,12 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	}
 	qmi_response_type_v01*resp=s->state==ATH10K_SNOC_IND?&s->ind.resp:
 		s->state==ATH10K_SNOC_MSA_INFO?&s->msa.resp:s->state==ATH10K_SNOC_CAP?&s->target.resp:&s->response;
-	if((r=ath_wlfw_result(&s->txn,resp))){if(r==EAGAIN)return r;goto fail;}
+	if(s->state==ATH10K_SNOC_HOST_CAP){
+		r=qmi_txn_result(&s->txn);
+		if(!r&&s->response.result!=QMI_RESULT_SUCCESS_V01&&
+			s->response.error!=QMI_ERR_NOT_SUPPORTED_V01)r=EREMOTEIO;
+	}else r=ath_wlfw_result(&s->txn,resp);
+	if(r){if(r==EAGAIN)return r;goto fail;}
 	switch(s->state){
 		case ATH10K_SNOC_IND:{
 			if(s->ind.status_valid&&(s->ind.status&2))s->fw_ready=true;
