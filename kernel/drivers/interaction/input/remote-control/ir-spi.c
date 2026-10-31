@@ -157,6 +157,8 @@ static int ir_spi_probe(spi_device*spi,const spi_device_id*id){
 		.driver_name="ir-spi",
 		.priv=data,
 		.tx_ir=ir_spi_transmit,
+		.carrier_hz=IR_SPI_DEFAULT_FREQUENCY,
+		.duty_percent=duty,
 		.set_tx_carrier=ir_spi_set_carrier,
 		.set_tx_duty_cycle=ir_spi_set_duty_cycle,
 	};

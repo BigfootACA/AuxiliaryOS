@@ -21,6 +21,7 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/core/irq.h>
 #include<kernel/interaction/input/input.h>
+#include"rc-core.h"
 
 /* Shared with sunxi-cir: bit 30 is pulse, lower bits are microseconds. */
 #define GPIO_IR_RAW_PULSE       BIT(30)
@@ -32,6 +33,7 @@ typedef struct gpio_ir_receiver{
 	device*dev;
 	gpio_desc*gpio;
 	input_dev input;
+	rc_dev rc;
 	task*worker;
 	spinlock lock;
 	unsigned irq;
@@ -77,7 +79,10 @@ static bool gpio_ir_irq(unsigned irq,void*arg){
 	}
 	duration=gpio_ir_ticks_to_us(ir,now-ir->last_tick);
 	if(duration>=ir->timeout_us){
-		if(ir->packet_active)input_sync(&ir->input);
+		if(ir->packet_active){
+			input_sync(&ir->input);
+			rc_rx_timeout(&ir->rc);
+		}
 		ir->packet_active=false;
 		ir->last_tick=now;
 		ir->last_level=!!level;
@@ -88,6 +93,8 @@ static bool gpio_ir_irq(unsigned irq,void*arg){
 		raw=(uint32_t)MIN(duration,(uint64_t)GPIO_IR_DURATION_MAX);
 		if(ir->last_level)raw|=GPIO_IR_RAW_PULSE;
 		input_report_msc(&ir->input,MSC_SCAN,(int)raw);
+		(void)rc_rx_pulse(&ir->rc,raw&GPIO_IR_DURATION_MAX,
+			!!ir->last_level);
 		ir->packet_active=true;
 	}
 	ir->last_tick=now;
@@ -112,6 +119,7 @@ static int gpio_ir_worker(void*arg){
 			duration=gpio_ir_ticks_to_us(ir,now-ir->last_tick);
 			if(duration>=ir->timeout_us){
 				input_sync(&ir->input);
+				rc_rx_timeout(&ir->rc);
 				ir->packet_active=false;
 			}
 		}
@@ -138,6 +146,9 @@ static int gpio_ir_cleanup(gpio_ir_receiver*ir){
 		}while(joined==EINTR);
 		ir->worker=NULL;
 		if(joined)return joined;
+	}
+	if(ir->rc.published){
+		if((r=rc_unregister_device(&ir->rc))!=0)return r;
 	}
 	if(ir->input_registered){
 		if((r=input_unregister_device(&ir->input))!=0)return r;
@@ -183,6 +194,15 @@ static int gpio_ir_probe(device*dev){
 	if((r=input_set_capability(&ir->input,EV_MSC,MSC_SCAN))!=0)goto fail;
 	if((r=input_register_device(&ir->input))!=0)goto fail;
 	ir->input_registered=true;
+	ir->rc=(rc_dev){
+		.dev=dev,
+		.device_name="gpio-ir-receiver",
+		.driver_name="gpio-ir-receiver",
+		.priv=ir,
+		.protocols=RC_PROTOCOL_MASK(RC_PROTO_NEC),
+		.can_receive=true,
+	};
+	if((r=rc_register_device(&ir->rc))!=0)goto fail;
 	if((r=irq_register(ir->irq,gpio_ir_irq,ir,"gpio-ir-receiver"))!=0)
 		goto fail;
 	ir->irq_registered=true;

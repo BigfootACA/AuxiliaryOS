@@ -28,6 +28,7 @@
 #include<kernel/soc/reset.h>
 #include<kernel/core/irq.h>
 #include<kernel/interaction/input/input.h>
+#include"rc-core.h"
 
 #define CIR_CTL 0x00U
 #define CIR_RXCTL 0x10U
@@ -65,6 +66,7 @@ typedef struct sunxi_cir{
 	clk*clock;
 	reset_control*reset;
 	input_dev input;
+	rc_dev rc;
 	unsigned irq;
 	uint32_t sample_us;
 	uint32_t timeout_us;
@@ -110,11 +112,16 @@ static bool sunxi_cir_irq(unsigned irq,void*arg){
 				MSC_SCAN,
 				(int)(duration|((sample&0x80U)?CIR_RAW_PULSE:0))
 			);
+			(void)rc_rx_pulse(&cir->rc,duration,
+				!!(sample&0x80U));
 		}
 	}
 	if(status&CIR_IRQ_OVERFLOW)
 		input_event(&cir->input,EV_SYN,SYN_DROPPED,0);
-	if(status&(CIR_IRQ_PACKET_END|CIR_IRQ_OVERFLOW))input_sync(&cir->input);
+	if(status&(CIR_IRQ_PACKET_END|CIR_IRQ_OVERFLOW)){
+		input_sync(&cir->input);
+		rc_rx_timeout(&cir->rc);
+	}
 	return true;
 }
 
@@ -188,6 +195,9 @@ static int sunxi_cir_cleanup(sunxi_cir*cir){
 		mmio_write32(cir->base+CIR_CTL,0);
 		cir->hardware_enabled=false;
 	}
+	if(cir->rc.published){
+		if((r=rc_unregister_device(&cir->rc))!=0)return r;
+	}
 	if(cir->input_registered){
 		if((r=input_unregister_device(&cir->input))!=0)return r;
 		cir->input_registered=false;
@@ -236,6 +246,15 @@ static int sunxi_cir_probe(device*dev){
 		goto fail;
 	}
 	if((r=clk_set_rate(cir->clock,base_clock))!=0)goto fail;
+	cir->rc=(rc_dev){
+		.dev=dev,
+		.device_name="sunxi-ir",
+		.driver_name="sunxi-cir",
+		.priv=cir,
+		.protocols=RC_PROTOCOL_MASK(RC_PROTO_NEC),
+		.can_receive=true,
+	};
+	if((r=rc_register_device(&cir->rc))!=0)goto fail;
 	cir->input=(input_dev){
 		.name="sunxi-ir",
 		.phys="sunxi-ir/input0",
