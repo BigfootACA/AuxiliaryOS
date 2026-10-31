@@ -214,6 +214,7 @@ run_case(){
 	case "$args" in
 		# a loaded shared build host slows the full ktest boot well past 360 s
 		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
+		*driver_selftest=of-api-conformance*)limit=720;;
 		*driver_selftest*)limit=240;;
 	esac
 	TESTS=$((TESTS+1))
@@ -226,6 +227,7 @@ run_case(){
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	case "$name" in
 		gunyah-*)extra="$extra -m 512";;
+		of-api-*)extra="$extra -m 512";;
 	esac
 	case "$args" in
 		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
@@ -661,6 +663,20 @@ say "booting..."
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
+
+if [ "$QEMU_ACCEL" = kvm ];then
+	queue_case "of-api-smp1" 1 yes "loglevel=6 driver_selftest=of-api-conformance,fdt-scan-bench kernel_only_test"
+	queue_case "of-api-smp4" 4 yes "loglevel=6 driver_selftest=of-api-conformance,fdt-scan-bench kernel_only_test"
+	flush_cases
+	for profile in of-api-smp1 of-api-smp4;do
+		expect_in "$profile" "$LOGDIR/$profile.log" \
+			'of API conformance: [1-9][0-9]* passed, 0 failed' \
+			"both OF blob backends match the generated fixtures"
+		expect_in "$profile" "$LOGDIR/$profile.log" \
+			'index budget=PASS scaling=PASS' \
+			"OF index construction and queries meet their budgets"
+	done
+fi
 
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
