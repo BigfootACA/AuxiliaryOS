@@ -148,7 +148,7 @@ extern uint64_t ipcbus_bus_id(int bus);
 /*
  * What a channel, method or property of ours is, shown by listings; NULL
  * takes it away. A listing of everything under prefix ("/" for all)
- * answers as /kernel/ipcbus List does, released as a call's answer is.
+ * answers as /bus List does, released as a call's answer is.
  */
 extern int ipcbus_describe(int handle,const ipcbus_value*description);
 extern int ipcbus_describe_writer(int handle,ipcbus_writer*w);

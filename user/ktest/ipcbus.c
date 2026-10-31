@@ -539,7 +539,7 @@ static void kernel_method_fds(int bus){
 	check(before==0,"initial descriptor transfers drain before kernel method accounting");
 	v=ipcbus_value_fd(p[0]);
 	fd=-1;
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&!res.handle&&
+	check(!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&!res.status&&!res.handle&&
 		reads_back(fd=ipcbus_view_take_fd(res.value),p,'a'),"a kernel method is passed a descriptor and answers with it");
 	ipcbus_result_release(bus,&res);
 	if(fd>=0)close(fd);
@@ -548,7 +548,7 @@ static void kernel_method_fds(int bus){
 	ipcbus_value_set(v,"fd",ipcbus_value_fd(p[0]));
 	fd=-1;
 	res=(ipcbus_result){0};
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&res.handle&&
+	check(!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&!res.status&&res.handle&&
 		reads_back(fd=ipcbus_view_take_fd(ipcbus_view_get(res.value,"fd")),p,'b'),
 		"a kernel method's answer in the pool brings its descriptor back with the call");
 	ipcbus_result_release(bus,&res);
@@ -557,7 +557,7 @@ static void kernel_method_fds(int bus){
 	v=ipcbus_value_fd(p[0]);
 	done=false;
 	async_fd=-1;
-	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,0,on_done_fd,NULL)>=0&&poll_until(bus,&done,1000)&&
+	check(ipcbus_call_method_async(bus,"/bus","Ping",v,0,on_done_fd,NULL)>=0&&poll_until(bus,&done,1000)&&
 		reads_back(async_fd,p,'c'),"an asynchronous answer from a kernel method brings its descriptor");
 	if(async_fd>=0)close(async_fd);
 	ipcbus_value_free(v);
@@ -567,7 +567,7 @@ static void kernel_method_fds(int bus){
 		for(size_t i=0;i<1024;i++)mem[8192+i]=(uint8_t)(i*5);
 		v=ipcbus_value_shm(mfd,8192+16,1000,false);
 		res=(ipcbus_result){0};
-		mapped=!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&ipcbus_view_shm(res.value,&ref)&&
+		mapped=!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&!res.status&&ipcbus_view_shm(res.value,&ref)&&
 			ref.size==1000&&!ref.writable&&!ipcbus_shm_map(&ref,false,(void**)&at);
 		check(mapped,"shared memory a kernel method answers with is mapped");
 		if(mapped){
@@ -582,7 +582,7 @@ static void kernel_method_fds(int bus){
 	}else check(false,"make shared memory for a kernel method");
 	check(before>=0&&files_in_flight(bus)==before,"and nothing is left in flight once they are answered");
 	v=ipcbus_value_fd(p[0]);
-	check(ipcbus_call_method_oneway(bus,"/kernel/ipcbus","Ping",v)==0&&files_in_flight(bus)==before,
+	check(ipcbus_call_method_oneway(bus,"/bus","Ping",v)==0&&files_in_flight(bus)==before,
 		"a one way call to a kernel method lets its descriptor go");
 	ipcbus_value_free(v);
 	close(p[0]);
@@ -595,18 +595,18 @@ static void test_kernel_method(int bus){
 	ipcbus_value*v=ipcbus_value_string("ping");
 	const void*data=NULL;
 	size_t len=0;
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&is_string(res.value,"ping")&&!res.handle,
+	check(!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&is_string(res.value,"ping")&&!res.handle,
 		"the kernel's Ping answers in the call's own buffer");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(v);
 	for(size_t i=0;i<sizeof(blob);i++)blob[i]=(uint8_t)i;
 	v=ipcbus_value_blob(blob,sizeof(blob));
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.handle&&
+	check(!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&res.handle&&
 		(data=ipcbus_view_blob(res.value,&len))&&len==sizeof(blob)&&!memcmp(data,blob,len),
 		"an answer longer than the call's buffer comes in the pool");
 	ipcbus_result_release(bus,&res);
 	res=(ipcbus_result){0};
-	if(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.handle){
+	if(!ipcbus_call_method(bus,"/bus","Ping",v,&res)&&res.handle){
 		struct ipcbus_call_args a={.path=(uintptr_t)"bad path",.name=(uintptr_t)"Ping",.release=res.handle};
 		struct ipcbus_info before={0},after={0};
 		ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&before);
@@ -620,7 +620,7 @@ static void test_kernel_method(int bus){
 	ipcbus_value_free(v);
 	done=false;
 	v=ipcbus_value_string("async");
-	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,0,on_done,NULL)>=0&&
+	check(ipcbus_call_method_async(bus,"/bus","Ping",v,0,on_done,NULL)>=0&&
 		poll_until(bus,&done,1000)&&!last.error&&!strcmp(last_data,"async"),
 		"an asynchronous call to a kernel method is answered at once");
 	ipcbus_value_free(v);
@@ -1004,7 +1004,7 @@ static void test_oneway(int bus){
 	check(!ipcbus_call_method(bus,PATH,"Counted",NULL,&res)&&res.status==10,
 		"the method sees them in order before a later call, and answering them is harmless");
 	ipcbus_result_release(bus,&res);
-	check(!ipcbus_call_method_oneway(bus,"/kernel/ipcbus","Ping",NULL),"a kernel method takes one too");
+	check(!ipcbus_call_method_oneway(bus,"/bus","Ping",NULL),"a kernel method takes one too");
 	errno=0;
 	check(ipcbus_call_method_oneway(bus,PATH,"Nothing",NULL)<0&&errno==ENOENT,"one to nobody fails");
 	{
@@ -1721,7 +1721,7 @@ static int64_t listed_under(int bus,const char*prefix){
 	ipcbus_value*args=map_of("prefix",ipcbus_value_string(prefix));
 	ipcbus_result res={0};
 	int64_t n=-1;
-	if(!ipcbus_call_method(bus,"/kernel/ipcbus","List",args,&res))n=res.status;
+	if(!ipcbus_call_method(bus,"/bus","List",args,&res))n=res.status;
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
 	return n;
@@ -1753,7 +1753,7 @@ static void test_deep_description(int bus){
 	ipcbus_writer_fini(&w);
 	check(!r,"a channel describes itself sixty-three arrays deep");
 	ipcbus_value*args=map_of("prefix",ipcbus_value_string(PATH "/deep"));
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","List",args,&res)&&res.status==1,"and is listed all the same");
+	check(!ipcbus_call_method(bus,"/bus","List",args,&res)&&res.status==1,"and is listed all the same");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
 	ipcbus_close(ch);
@@ -2141,21 +2141,21 @@ static bool busctl_said_part(const char*part){
 
 static void test_busctl(int bus){
 	static char*stats[]={"busctl","--json","stats",NULL};
-	static char*list[]={"busctl","list","/kernel",NULL};
-	static char*ping[]={"busctl","--json","call","/kernel/ipcbus","Ping",
+	static char*list[]={"busctl","list","/",NULL};
+	static char*ping[]={"busctl","--json","call","/bus","Ping",
 		"{\"a\":[1,2.5,\"x\",true,null],\"b\":{\"$blob\":\"AAEC\"},\"c\":{\"$int\":\"9007199254740993\"}}",NULL};
-	static char*word[]={"busctl","call","/kernel/ipcbus","Ping","hello",NULL};
+	static char*word[]={"busctl","call","/bus","Ping","hello",NULL};
 	static char*nowhere[]={"busctl","call","/ktest/nowhere","X",NULL};
 	static char*bad[]={"busctl","frobnicate",NULL};
 	static char*serve[]={"busctl","serve",PATH "/busctl","Echo","{\"served\":1}",NULL};
 	static char*wait[]={"busctl","--timeout","3000","wait",PATH "/busctl","Echo",NULL};
-	static char*introspect[]={"busctl","introspect","/kernel/ipcbus",NULL};
+	static char*introspect[]={"busctl","introspect","/bus",NULL};
 	ipcbus_result res={0};
 	pid_t server=-1;
 	int64_t served=0;
 	check(!busctl(stats,NULL)&&busctl_said_part("\"entries\":"),"busctl stats says what the kernel holds");
-	check(!busctl(list,NULL)&&busctl_said_part("/kernel/ipcbus/Ping")&&busctl_said_part("kernel"),"busctl list names the kernel's methods");
-	check(!busctl(introspect,NULL)&&busctl_said_part("Stats"),"busctl introspect says what is at a path");
+	check(!busctl(list,NULL)&&busctl_said_part("/bus/Ping")&&busctl_said_part("kernel"),"busctl list names the bus and kernel paths");
+	check(!busctl(introspect,NULL)&&busctl_said_part("ListPage"),"busctl introspect says what is at a path");
 	check(!busctl(ping,NULL)&&busctl_said("{\"status\":0,\"value\":{\"a\":[1,2.5,\"x\",true,null],"
 		"\"b\":{\"$blob\":\"AAEC\"},\"c\":{\"$int\":\"9007199254740993\"}}}\n"),
 		"busctl call sends JSON as a value and prints the answer back as JSON, bytes and large integers too");

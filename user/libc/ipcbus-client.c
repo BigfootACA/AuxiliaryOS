@@ -716,7 +716,7 @@ int ipcbus_list(int bus,const char*prefix,ipcbus_result*result){
 		errno=ENOMEM;
 		return -1;
 	}
-	r=ipcbus_call_method(bus,"/kernel/ipcbus","List",request,result);
+	r=ipcbus_call_method(bus,"/bus","List",request,result);
 	ipcbus_value_free(request);
 	return r;
 }
@@ -1142,7 +1142,7 @@ int ipcbus_read_properties(int bus,const char*path,ipcbus_result*result){
 		errno=ENOMEM;
 		return -1;
 	}
-	r=ipcbus_call_method(bus,"/kernel/ipcbus","Properties",request,result);
+	r=ipcbus_call_method(bus,"/bus","Properties",request,result);
 	ipcbus_value_free(request);
 	return r;
 }

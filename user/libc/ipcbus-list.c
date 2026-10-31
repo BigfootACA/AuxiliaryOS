@@ -25,7 +25,7 @@ int ipcbus_list_page_ex(int bus,const char*prefix,ipcbus_list_cursor*cursor,ipcb
 		ipcbus_write_map_end(&w);
 	}
 	ipcbus_write_map_end(&w);
-	int r=ipcbus_call_method_writer(bus,"/kernel/ipcbus","ListPage",&w,res);
+	int r=ipcbus_call_method_writer(bus,"/bus","ListPage",&w,res);
 	ipcbus_writer_fini(&w);
 	if(r<0||res->status<0||(res->flags&IPCBUS_MSGF_ERROR))return r;
 	ipcbus_view rows=ipcbus_view_get(res->value,"entries"),at=ipcbus_view_get(res->value,"next");

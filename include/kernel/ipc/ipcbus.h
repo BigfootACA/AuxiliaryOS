@@ -136,7 +136,7 @@ extern int ipcbus_kproperty_write(const char*path,const char*name,const void*dat
 
 /*
  * What an object is, in a value of the owner's choosing that
- * /kernel/ipcbus List shows with it; len 0 takes it away.
+ * /bus List shows with it; len 0 takes it away.
  */
 extern int ipcbus_kchannel_describe(ipcbus_kchannel*ch,const void*data,size_t len);
 extern int ipcbus_kmethod_describe(ipcbus_kmethod*m,const void*data,size_t len);

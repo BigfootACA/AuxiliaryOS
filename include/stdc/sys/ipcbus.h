@@ -213,7 +213,7 @@ struct ipcbus_recv_ent{
  * events of every channel under it, or with PROPERTY the CHANGED of every
  * property. NAMES gets an UP when a channel, method or property under it
  * appears and a HANGUP when it goes, from now on: list what is there
- * already with /kernel/ipcbus List. MONITOR gets a copy, without
+ * already with /bus List. MONITOR gets a copy, without
  * descriptors and flagged IPCBUS_MSGF_MONITOR, of every event, call,
  * answer and property change under it, for debugging.
  */
@@ -457,7 +457,7 @@ struct ipcbus_prop_item{
 
 /*
  * The owner's write of several properties at once: all of them take their
- * new values or none does, and a reader of /kernel/ipcbus Properties never
+ * new values or none does, and a reader of /bus Properties never
  * sees some written and not others.
  */
 struct ipcbus_prop_many_args{
@@ -473,7 +473,7 @@ struct ipcbus_prop_many_args{
 /*
  * On a channel, method or property: what it is, in a value of the owner's
  * choosing with no descriptors, up to IPCBUS_PROPERTY_MAX, which
- * /kernel/ipcbus List shows with it; len 0 takes it away.
+ * /bus List shows with it; len 0 takes it away.
  */
 #define IPCBUS_CTL_DESCRIBE 3
 // on a method: 1 when the name is its own, 0 while it waits for it or lost it

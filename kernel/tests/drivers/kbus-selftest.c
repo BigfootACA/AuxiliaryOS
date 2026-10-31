@@ -683,7 +683,7 @@ static int properties(const char*path,void*buf,size_t size,size_t*len){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&n);
-	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/ipcbus","Properties",data,n,buf,size,len,&status,1000);
+	if(!r)r=ipcbus_kconn_call(NULL,"/bus","Properties",data,n,buf,size,len,&status,1000);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:0;
 }
@@ -867,7 +867,7 @@ static int enumeration_worker(void*data){
 	uint64_t*buf=malloc(IPCBUS_LIST_PAGE_BYTES);
 	size_t len;
 	int status=0;
-	t->result=buf?ipcbus_kconn_call(NULL,"/kernel/ipcbus","ListPage",NULL,0,
+	t->result=buf?ipcbus_kconn_call(NULL,"/bus","ListPage",NULL,0,
 		buf,IPCBUS_LIST_PAGE_BYTES,&len,&status,1000):ENOMEM;
 	if(!t->result&&status<0)t->result=-status;
 	free(buf);
@@ -885,7 +885,7 @@ static int list_page_for(const char*prefix){
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,prefix);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/ipcbus","ListPage",data,len,reply,
+	if(!r)r=ipcbus_kconn_call(NULL,"/bus","ListPage",data,len,reply,
 		1024*1024,&reply_len,&status,1000);
 	ipcbus_writer_fini(&w);
 	return r?r:status<0?-status:0;

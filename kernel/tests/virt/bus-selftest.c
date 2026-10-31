@@ -73,7 +73,7 @@ static size_t vm_name_count(ipcbus_kconn*conn){
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,VIRT_BUS_VMS);
 	ipcbus_write_map_end(&w);
 	if(ipcbus_writer_finish(&w,&data,&len)||
-		ipcbus_kconn_call(conn,"/kernel/ipcbus","List",data,len,value_words,
+		ipcbus_kconn_call(conn,"/bus","List",data,len,value_words,
 			VALUE_CAP,&reply_len,&status,1000)||status)len=SIZE_MAX;
 	else len=ipcbus_view_count(ipcbus_view_root(value_words,reply_len,NULL));
 	ipcbus_writer_fini(&w);
