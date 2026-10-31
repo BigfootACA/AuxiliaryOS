@@ -213,13 +213,25 @@ static int pmic_arb_probe(device*dev){
 	if(of_read_u32(&dev->of,"qcom,ee",&value)!=0||value>5U)RET(EINVAL);
 	arb->ee=(uint8_t)value;
 	dev_info(dev,"SPMI arbiter: EE %u channel %u",arb->ee,arb->channel);
-	if(of_is_compatible(&dev->of,"qcom,spmi-pmic-arb")){
-		if((r=pmic_arb_bus_init(arb,&dev->of,0))!=0){
-			if(arb->buses[0].cleanup_pending)arb->bus_count=1;
+	if (of_is_compatible(&dev->of, "qcom,spmi-pmic-arb")) {
+		unsigned int bus_id = 0;
+
+		/* Separate vendor arbiter nodes share registers but not APIDs. */
+		r = of_read_u32(&dev->of, "qcom,bus-id", &value);
+		if (!r)
+			bus_id = value;
+		else if (r != -FDT_ERR_NOTFOUND)
+			RET(EINVAL);
+		if (bus_id >= PMIC_ARB_MAX_BUSES)
+			RET(EINVAL);
+		r = pmic_arb_bus_init(arb, &dev->of, bus_id);
+		if (r) {
+			if (arb->buses[bus_id].cleanup_pending)
+				arb->bus_count = bus_id + 1U;
 			goto fail;
 		}
-		arb->bus_count=1;
-	}else{
+		arb->bus_count = bus_id + 1U;
+	} else {
 		for(node=fdt_first_subnode(tree,dev->of.node);node>=0;node=fdt_next_subnode(tree,node)){
 			const char*name;
 			int length;

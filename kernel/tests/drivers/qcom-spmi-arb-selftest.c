@@ -486,6 +486,43 @@ static int arb_probe_pmic(const driver*drv,fdt*tree,int node){
 	return r;
 }
 
+static int arb_bus_id_test(void)
+{
+	static arb_case f;
+	unsigned int passed = 0, failed = 0;
+	int r;
+
+#define check(c) do { \
+	if (c) \
+		passed++; \
+	else { \
+		failed++; \
+		log_error("FAIL: %s", #c); \
+	} \
+} while (0)
+	r = arb_case_init(&f, PMIC_ARB_V7, 0, 0, 0x100, 0x100);
+	if (r)
+		goto out;
+	f.arb.max_periphs = PMIC_ARB_MAX_PERIPHS_V7;
+	arb_write(f.core, PMIC_ARB_FEATURES, 7);
+	arb_write(f.core, PMIC_ARB_FEATURES + 4, 5);
+	free(f.bus.ppid_to_apid);
+	free(f.bus.apids);
+	f.bus.ppid_to_apid = NULL;
+	f.bus.apids = NULL;
+	f.bus.id = 1;
+	check(pmic_arb_init_mapping(&f.bus) == 0 &&
+	      f.bus.base_apid == 7 && f.bus.apid_count == 5,
+	      "select the APID window of a shared-register second bus");
+	r = failed ? EIO : 0;
+out:
+	arb_case_free(&f);
+#undef check
+	log_info("Qualcomm SPMI arbiter bus ID: %u passed, %u failed",
+		passed, failed);
+	return r;
+}
+
 static int arb_identity_test(void){
 	qcom_pmic_fixture*fixture=NULL;
 	const driver*drv;
@@ -539,6 +576,9 @@ static int qcom_spmi_arb_test(void){
 	if((r=arb_status_test()))return r;
 	if((r=arb_irq_test()))return r;
 	if((r=arb_dual_bus_test()))return r;
+	r = arb_bus_id_test();
+	if (r)
+		return r;
 	if((r=arb_max_apid_test()))return r;
 	if((r=arb_chunk_test()))return r;
 	if((r=arb_identity_test()))return r;
