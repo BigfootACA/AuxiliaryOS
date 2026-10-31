@@ -6,6 +6,9 @@ NUMA locality, and device slots. `OF_BACKEND_BLOB` uses the existing libfdt
 walker. `OF_BACKEND_INDEX` retains the immutable blob and adds topology,
 property-name intern keys, phandle and compatible indices, and device slots.
 The main tree is indexed after memory initialization and before device scanning.
+If index creation fails, boot warns with the error and uses the blob backend.
+Blob device slots are optional under memory pressure; registry lookup remains
+available. Both backends seed any slots with devices registered before MM init.
 
 `of_tree_create()` borrows a validated blob; it never owns or modifies it.
 Callers must keep both the blob and tree alive while using nodes, property
@@ -32,3 +35,9 @@ trees and checks malformed properties and duplicate phandles. The benchmark
 uses a full walk as its timing unit, checks scan and construction budgets, and
 checks construction scaling from 2655 to 5310 nodes. libfdt build assumptions
 remain unchanged.
+
+The early `of.index_fail` boot option injects ENOMEM into main-tree index
+creation once. Run `driver_selftest=of-boot` normally and with this option and
+compare the sorted `boot device:` inventories (ID, DT path, driver and status).
+The selftest also checks node/ID lookup against a registry snapshot, including
+the root registered before backend initialization.

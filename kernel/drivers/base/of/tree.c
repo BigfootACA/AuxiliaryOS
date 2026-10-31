@@ -8,26 +8,41 @@
 #include<kernel/time/timer.h>
 #include<list.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/cmdline.h>
 
 static of_tree*trees,*default_tree;
 static spinlock trees_lock=spinlock_initiator;
+static bool index_fail_test;
+
+REGISTER_EARLY_CMDLINE(of_index_fail){
+	.key="of.index_fail",
+	.type=cmd_cb_bool,
+	.target.boolean=&index_fail_test,
+	.val_len=sizeof(index_fail_test),
+};
 
 of_tree*of_tree_create(fdt blob,of_backend backend){
 	of_tree*tree;
-	if(!blob||fdt_check_header(blob))return NULL;
-	if(backend!=OF_BACKEND_BLOB&&backend!=OF_BACKEND_INDEX)return NULL;
-	if(backend==OF_BACKEND_BLOB&&fdt_check_full(blob,fdt_totalsize(blob)))return NULL;
-	if(!(tree=zalloc(sizeof(*tree))))return NULL;
+	if(!blob||fdt_check_header(blob))EPRET(EINVAL);
+	if(backend!=OF_BACKEND_BLOB&&backend!=OF_BACKEND_INDEX)EPRET(EINVAL);
+	if(backend==OF_BACKEND_BLOB&&fdt_check_full(blob,fdt_totalsize(blob)))EPRET(EINVAL);
+	if(!(tree=zalloc(sizeof(*tree))))EPRET(ENOMEM);
 	tree->blob=blob;tree->ops=&of_blob_ops;
-	if(backend==OF_BACKEND_INDEX&&of_index_build(tree)){
-		free(tree);return NULL;
+	if(backend==OF_BACKEND_INDEX){
+		int r;
+		if(index_fail_test&&blob==fdt_address){index_fail_test=false;r=ENOMEM;}
+		else r=of_index_build(tree);
+		if(r){free(tree);EPRET(r);}
 	}
 	if(backend==OF_BACKEND_BLOB){
 		size_t slots=(size_t)fdt_size_dt_struct(blob)/4+1;
-		if(slots>SIZE_MAX/sizeof(struct device*)){free(tree);return NULL;}
-		size_t size=slots*sizeof(struct device*);
-		if(!(tree->data=zalloc(size))){free(tree);return NULL;}
-		tree->stats.bytes=sizeof(*tree)+size;
+		tree->stats.bytes=sizeof(*tree);
+		if(slots<=SIZE_MAX/sizeof(struct device*)){
+			size_t size=slots*sizeof(struct device*);
+			tree->data=zalloc(size);
+			if(tree->data)tree->stats.bytes+=size;
+		}
+		if(!tree->data)log_warn("blob device slots unavailable; using registry lookup");
 		int offset=0,next;
 		uint32_t tag;
 		while((tag=fdt_next_tag(blob,offset,&next))!=FDT_END){
@@ -62,11 +77,12 @@ of_tree*of_node_tree(of_node*node){
 	of_tree*result=NULL;
 	fdt blob=of_node_get_fdt(node);
 	if(!blob)return NULL;
-	if(default_tree&&default_tree->blob==blob)return default_tree;
+	if(default_tree&&(node->fdt==&fdt_address||node->fdt==&default_tree->blob))return default_tree;
 	spinlock_lock(&trees_lock);
 	for(of_tree*tree=trees;tree;tree=tree->next)
 		if(node->fdt==&tree->blob){result=tree;break;}
 	spinlock_unlock(&trees_lock);
+	if(!result&&default_tree&&default_tree->blob==blob)result=default_tree;
 	return result;
 }
 
@@ -266,15 +282,22 @@ int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out){
 void of_tree_init_default(void){
 	if(default_tree||!fdt_address)return;
 	uint64_t start=timer_read_tick();
+	const char*backend="index";
 	default_tree=of_tree_create(fdt_address,OF_BACKEND_INDEX);
-	if(!default_tree)panic("cannot index firmware device tree");
+	if(!default_tree){
+		int r=errno;
+		log_warn("index creation failed: %s (%d); using blob backend",strerror(r),r);
+		default_tree=of_tree_create(fdt_address,OF_BACKEND_BLOB);
+		if(!default_tree)panic("cannot create firmware device tree: %s (%d)",strerror(errno),errno);
+		backend="blob";
+	}
 	/* The root and early devices were registered before the heap was available. */
 	for(list_ext*entry=list_last_ext(drv_devices);entry;entry=list_prev_ext(entry)){
 		device*dev=entry->data;
 		device**slot=dev?of_node_device_slot(&dev->of):NULL;
 		if(slot){dev->of_hash_next=*slot;*slot=dev;}
 	}
-	log_info("index: %zu nodes, %zu properties, %zu bytes, %llu ticks",
-		default_tree->stats.nodes,default_tree->stats.properties,
+	log_info("%s: %zu nodes, %zu properties, %zu bytes, %llu ticks",
+		backend,default_tree->stats.nodes,default_tree->stats.properties,
 		default_tree->stats.bytes,(unsigned long long)(timer_read_tick()-start));
 }

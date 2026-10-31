@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/tests/selftest.h>
 #include"of-fixture.h"
+#include"../../drivers/base/bus-private.h"
 
 static unsigned passed,failed;
 
@@ -334,6 +335,15 @@ static int conformance(void){
 	of_node invalid={0};
 	check(!of_node_is_valid(&invalid)&&!of_get_property(&invalid,"status",NULL),"invalid handle");
 	check(device_find_by_node(fdt_address,0)==drv_system,"early root device indexed");
+	of_tree*wrapped=of_tree_create(fdt_address,OF_BACKEND_BLOB);
+	check(wrapped!=NULL,"wrap the main blob with the reference backend");
+	if(wrapped){
+		of_node root;
+		check(!of_tree_get_node(wrapped,0,&root)&&of_node_tree(&root)==wrapped,"explicit backend wins over default");
+		struct device**slot=of_node_device_slot(&root);
+		check(slot&&!*slot,"explicit wrapper keeps its own device slots");
+		of_tree_destroy(wrapped);
+	}
 	int r=check_fixture("small");
 	if(!r)r=check_fixture("large");
 	if(!r)r=check_edges();
@@ -342,5 +352,37 @@ static int conformance(void){
 	return r?:failed?EIO:0;
 }
 
+static int boot_inventory(void){
+	size_t count=0;
+	device**devices=device_bus_snapshot(&count);
+	if(!devices)return errno?:ENODEV;
+	unsigned errors=0;
+	for(size_t i=0;i<count;i++){
+		device*dev=devices[i];
+		char path[1024]="-";
+		if(device_find_by_id(dev->id)!=dev)errors++;
+		if(of_node_is_valid(&dev->of)){
+			if(of_node_full_name(&dev->of,path,sizeof(path)))errors++;
+			device*expected=NULL,*placeholder=NULL;
+			for(size_t j=0;j<count;j++){
+				device*candidate=devices[j];
+				if(!candidate->driver||!of_node_equal(&candidate->of,&dev->of))continue;
+				if(!candidate->bus_unmatched){expected=candidate;break;}
+				if(!placeholder)placeholder=candidate;
+			}
+			if(device_find_by_node(of_node_get_fdt(&dev->of),of_node_legacy_offset(&dev->of))!=
+				(expected?:placeholder))errors++;
+		}
+		log_info("boot device: %s %s %s %s",dev->id,path,
+			dev->driver?dev->driver->id:"-",device_bus_status(dev));
+	}
+	if(device_find_by_node(fdt_address,0)!=drv_system)errors++;
+	device_bus_snapshot_put(devices,count);
+	log_info("OF boot inventory: %zu devices, %u failed",count,errors);
+	return errors?EIO:0;
+}
+
 REGISTER_DRIVER_SELFTEST(of_api_conformance,"of-api-conformance",
 	"OF blob/index API conformance",conformance,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(of_boot_inventory,"of-boot",
+	"OF boot device inventory and registry",boot_inventory,SELFTEST_EXPLICIT);

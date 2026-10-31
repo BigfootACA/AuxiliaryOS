@@ -665,16 +665,39 @@ KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
 
 if [ "$QEMU_ACCEL" = kvm ];then
-	queue_case "of-api-smp1" 1 yes "loglevel=6 driver_selftest=of-api-conformance,fdt-scan-bench kernel_only_test"
-	queue_case "of-api-smp4" 4 yes "loglevel=6 driver_selftest=of-api-conformance,fdt-scan-bench kernel_only_test"
+	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-boot,fdt,driver-remove kernel_only_test"
+	queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
+	queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
+	queue_case "of-api-fallback-smp1" 1 yes "loglevel=6 of.index_fail $OF_TESTS"
+	queue_case "of-api-fallback-smp4" 4 yes "loglevel=6 of.index_fail $OF_TESTS"
 	flush_cases
-	for profile in of-api-smp1 of-api-smp4;do
+	for profile in of-api-smp1 of-api-smp4 of-api-fallback-smp1 of-api-fallback-smp4;do
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'of API conformance: [1-9][0-9]* passed, 0 failed' \
 			"both OF blob backends match the generated fixtures"
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'index budget=PASS scaling=PASS' \
 			"OF index construction and queries meet their budgets"
+		expect_in "$profile" "$LOGDIR/$profile.log" \
+			'OF boot inventory: [1-9][0-9]* devices, 0 failed' \
+			"OF device lookups match the boot registry"
+	done
+	for cpus in 1 4;do
+		profile="of-api-fallback-smp$cpus"
+		expect_in "$profile" "$LOGDIR/$profile.log" \
+			'index creation failed: .*; using blob backend' \
+			"injected index failure selects the blob backend"
+		for variant in "of-api-smp$cpus" "$profile";do
+			sed -n 's/^.*boot device: //p' "$LOGDIR/$variant.log"|LC_ALL=C sort >"$LOGDIR/$variant.devices"
+		done
+		TESTS=$((TESTS+1))
+		if [ -s "$LOGDIR/$profile.devices" ]&&diff -u \
+			"$LOGDIR/of-api-smp$cpus.devices" "$LOGDIR/$profile.devices";then
+			say "  ok   OF blob fallback boots the same SMP$cpus devices"
+		else
+			echo "FAIL: OF blob fallback SMP$cpus device inventory differs"
+			FAILURES=$((FAILURES+1))
+		fi
 	done
 fi
 
