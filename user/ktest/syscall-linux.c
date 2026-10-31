@@ -803,7 +803,13 @@ static void process_calls(void){
 	check(r==1&&(rf.bits[(unsigned)pipefd[0]/64]&
 		(1UL<<((unsigned)pipefd[0]%64))),
 		"pselect6_time64 reports the ready read fd");
-	close(pipefd[0]),close(pipefd[1]);
+	close(pipefd[0]);
+	memset(&rf,0,sizeof(rf));
+	rf.bits[(unsigned)pipefd[0]/64]|=1UL<<((unsigned)pipefd[0]%64);
+	r=syscall(NR_pselect6,(uintn_t)pipefd[0]+1,(uintn_t)&rf,0,0,
+		(uintn_t)&timeout,(uintn_t)&sig);
+	check(r==-EBADF,"pselect6 rejects a closed descriptor");
+	close(pipefd[1]);
 
 	check(syscall(NR_prlimit64,0,7,0,(uintn_t)&saved,0,0)==0,
 		"prlimit64 reads a limit");

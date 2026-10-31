@@ -166,12 +166,14 @@ static intn_t sys_pselect6(
 		return -ENOMEM;
 	}
 	for(nfds_t i=0;i<nfds;i++){
-		fds[i].fd=(int)i;
-		if(select_isset(i,&in_read))fds[i].events|=POLLIN;
-		if(select_isset(i,&in_write))fds[i].events|=POLLOUT;
-		if(select_isset(i,&in_except))fds[i].events|=POLLPRI;
+		fds[i].fd=-1;
+		if(select_isset(i,&in_read))fds[i].fd=(int)i,fds[i].events|=POLLIN;
+		if(select_isset(i,&in_write))fds[i].fd=(int)i,fds[i].events|=POLLOUT;
+		if(select_isset(i,&in_except))fds[i].fd=(int)i,fds[i].events|=POLLPRI;
 	}
 	r=poll_run(fds,nfds,&timeout);
+	if(r>=0)for(nfds_t i=0;i<nfds;i++)
+		if(fds[i].fd>=0&&(fds[i].revents&POLLNVAL))r=-EBADF;
 	if(have_sig)poll_restore_mask(saved,changed,r==-EINTR);
 	if(r<0){free(fds);return r;}
 	memzero(&out_read,sizeof(out_read));
