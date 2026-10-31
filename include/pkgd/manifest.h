@@ -1,17 +1,36 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef AUXILIARYOS_PKGD_MANIFEST_H
 #define AUXILIARYOS_PKGD_MANIFEST_H
+#include<gui/desktop-entry.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
 #include<sys/types.h>
 
 #define PKGD_MANIFEST_VERSION 1
+#define PKGD_FRAMEWORK_VERSION 1
 #define PKGD_CONFIG_MAX 16
 #define PKGD_ACTIVITY_MAX 32
+#define PKGD_SERVICE_MAX 16
+#define PKGD_RECEIVER_MAX 32
+#define PKGD_PERMISSION_MAX 64
+#define PKGD_PERMISSION_NAME_MAX 160
 #define PKGD_PATH_MAX 256
 #define PKGD_PATH_DEPTH_MAX 8
 #define PKGD_ACTIVITY_ID_MAX 128
+#define PKGD_COMPONENT_MAX 256
+#define PKGD_LABEL_MAX 128
+#define PKGD_DISPLAY_TYPE_MAX 8
+#define PKGD_RUNTIME_KIND_MAX 16
+#define PKGD_RUNTIME_ENGINE_MAX 32
+#define PKGD_FILTER_ACTION_MAX 160
+#define PKGD_FILTER_CATEGORY_MAX 160
+#define PKGD_FILTER_MIME_MAX 128
+#define PKGD_FILTER_SCHEME_MAX 32
+#define PKGD_FILTER_HOST_MAX 128
+#define PKGD_FILTER_PATH_MAX 256
+#define PKGD_INSTANCE_LIMIT_MIN 1U
+#define PKGD_INSTANCE_LIMIT_MAX 8U
 
 typedef enum pkgd_config_type{
 	PKGD_CONFIG_NONE,
@@ -28,10 +47,77 @@ typedef struct pkgd_config{
 	size_t activity_count;
 }pkgd_config;
 
+typedef struct pkgd_activity{
+	char id[PKGD_ACTIVITY_ID_MAX];
+	bool exported,launcher;
+	char permission[PKGD_ACTIVITY_ID_MAX];
+	char view[PKGD_PATH_MAX],css[PKGD_PATH_MAX],script[PKGD_PATH_MAX];
+	char desktop_entry[PKGD_PATH_MAX];
+	char launch_mode[32];
+	int state_schema;
+	double minimum_width,minimum_height,preferred_width,preferred_height;
+	bool resizable;
+	bool has_compatibility;
+	double compatibility_width,compatibility_height;
+	char compatibility_policy[16];
+	char supported_types[PKGD_DISPLAY_TYPE_MAX][32];
+	size_t supported_type_count;
+	char filters_json[4096];
+}pkgd_activity;
+
+typedef struct pkgd_service_entry{
+	char id[PKGD_ACTIVITY_ID_MAX],entry[PKGD_PATH_MAX];
+	bool exported;
+	char permission[PKGD_ACTIVITY_ID_MAX],activation[16];
+	int idle_ms;
+}pkgd_service_entry;
+
+typedef struct pkgd_receiver{
+	char name[PKGD_ACTIVITY_ID_MAX],script[PKGD_PATH_MAX],entry[PKGD_PATH_MAX];
+	bool exported;
+	char permission[PKGD_ACTIVITY_ID_MAX];
+	int priority;
+	char filters_json[4096];
+}pkgd_receiver;
+
+typedef enum pkgd_memory_class{
+	PKGD_MEMORY_LOW,
+	PKGD_MEMORY_NORMAL,
+	PKGD_MEMORY_HIGH,
+}pkgd_memory_class;
+
+typedef struct pkgd_instance_policy{
+	uint32_t revision;
+	unsigned per_app_limit,system_task_limit;
+	pkgd_memory_class memory_class;
+}pkgd_instance_policy;
+
 typedef struct pkgd_manifest{
-	int version,code;
+	int version,code,minimum_framework;
 	char id[128],name[128],version_text[64],author[128];
 	char description[512],url[512],icon[PKGD_PATH_MAX];
+	char desktop_entry[PKGD_PATH_MAX];
+	char runtime_kind[PKGD_RUNTIME_KIND_MAX];
+	char runtime_engine[PKGD_RUNTIME_ENGINE_MAX];
+	gui_desktop_entry desktop;
+	gui_desktop_entry_name localized_labels[GUI_DESKTOP_ENTRY_NAMES_MAX];
+	size_t localized_label_count;
+	char permission_uses[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
+	char permission_declares[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
+	char permission_bus[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
+	size_t permission_use_count,permission_declare_count,permission_bus_count;
+	bool supports_multiple;
+	bool car_supported;
+	char car_activities[PKGD_ACTIVITY_MAX][PKGD_ACTIVITY_ID_MAX];
+	size_t car_activity_count;
+	char kiosk_entry[PKGD_ACTIVITY_ID_MAX];
+	char kiosk_recovery[PKGD_COMPONENT_MAX];
+	pkgd_activity activities[PKGD_ACTIVITY_MAX];
+	size_t activity_count;
+	pkgd_service_entry services[PKGD_SERVICE_MAX];
+	size_t service_count;
+	pkgd_receiver receivers[PKGD_RECEIVER_MAX];
+	size_t receiver_count;
 	pkgd_config configs[PKGD_CONFIG_MAX];
 	size_t config_count;
 }pkgd_manifest;
@@ -42,4 +128,8 @@ extern int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length);
 extern int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,const char*archive);
 extern int pkgd_manifest_validate_paths(const pkgd_manifest*manifest);
 extern const char*pkgd_config_type_name(pkgd_config_type type);
+extern const char*pkgd_manifest_title(const pkgd_manifest*manifest,const char*locale);
+extern int pkgd_instance_policy_init(
+	pkgd_instance_policy*policy,uint64_t memory_bytes,uint32_t revision
+);
 #endif

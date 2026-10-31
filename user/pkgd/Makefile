@@ -1,4 +1,5 @@
-target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o
+target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o \
+	$(O)/user/gui/desktop-entry.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
 target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \

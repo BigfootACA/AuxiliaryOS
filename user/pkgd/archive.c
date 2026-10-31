@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<strings.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
@@ -105,13 +106,57 @@ static int check_type(zip_uint8_t opsys,zip_uint32_t attributes,bool directory){
 }
 
 static int manifest_check(const pkgd_manifest*manifest,const archive_entries*entries){
-	if(entry_find(entries,manifest->icon,true)<0)return -1;
+	if((manifest->icon[0]&&entry_find(entries,manifest->icon,true)<0)||
+	   (manifest->desktop_entry[0]&&entry_find(entries,manifest->desktop_entry,true)<0))return -1;
+	for(size_t i=0;i<manifest->activity_count;i++){
+		const pkgd_activity*activity=manifest->activities+i;
+		if(entry_find(entries,activity->view,true)<0||
+		   (activity->css[0]&&entry_find(entries,activity->css,true)<0)||
+		   (activity->script[0]&&entry_find(entries,activity->script,true)<0)||
+		   (activity->desktop_entry[0]&&entry_find(entries,activity->desktop_entry,true)<0))return -1;
+	}
+	for(size_t i=0;i<manifest->service_count;i++)
+		if(entry_find(entries,manifest->services[i].entry,true)<0)return -1;
+	for(size_t i=0;i<manifest->receiver_count;i++)
+		if((manifest->receivers[i].script[0]&&entry_find(entries,manifest->receivers[i].script,true)<0)||
+		   (manifest->receivers[i].entry[0]&&entry_find(entries,manifest->receivers[i].entry,true)<0))return -1;
 	for(size_t i=0;i<manifest->config_count;i++){
 		const pkgd_config*config=manifest->configs+i;
 		if(config->entry[0]&&entry_find(entries,config->entry,true)<0)return -1;
 		if(config->type==PKGD_CONFIG_APP)
 			for(size_t j=0;j<config->activity_count;j++)
 				if(entry_find(entries,config->activities[j],true)<0)return -1;
+	}
+	return 0;
+}
+
+static int desktop_read(zip_t*archive,const char*path,gui_desktop_entry*entry){
+	char*data=NULL;size_t length=0;char id[GUI_DESKTOP_ENTRY_ID_MAX];
+	int result=-1;
+	if(!path||gui_desktop_entry_id_from_path(id,sizeof(id),path)<0)return -1;
+	if(manifest_read(archive,path[0]=='/'?path+1:path,&data,&length)<0)return -1;
+	if(length>=GUI_DESKTOP_ENTRY_FILE_MAX){errno=EFBIG;goto done;}
+	if(gui_desktop_entry_parse(entry,data,length,id)<0)goto done;
+	result=0;
+done:
+	free(data);return result;
+}
+
+static int desktop_fallback(pkgd_manifest*manifest){
+	bool fill=!manifest->desktop.name[0];
+	if(fill){
+		if(!manifest->name[0]){errno=ENOMSG;return -1;}
+		fprintf(stderr,"pkgd: %s: desktop entry has no Name, using the manifest label\n",
+			manifest->id);
+		strcpy(manifest->desktop.name,manifest->name);
+		for(size_t i=0;i<manifest->localized_label_count;i++){
+			const gui_desktop_entry_name*label=&manifest->localized_labels[i];bool present=false;
+			for(size_t j=0;j<manifest->desktop.localized_count;j++)
+				if(!strcasecmp(manifest->desktop.localized[j].locale,label->locale))present=true;
+			if(present)continue;
+			if(manifest->desktop.localized_count>=GUI_DESKTOP_ENTRY_NAMES_MAX){errno=E2BIG;return -1;}
+			manifest->desktop.localized[manifest->desktop.localized_count++]=*label;
+		}
 	}
 	return 0;
 }
@@ -160,6 +205,16 @@ int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,c
 	if(entry_find(&entries,"manifest.json",true)==0){
 		if(manifest_read(archive,"manifest.json",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
 		if(pkgd_manifest_parse(manifest,manifest_data,manifest_length)<0)goto done;
+		if(!manifest->desktop_entry[0]||desktop_read(archive,manifest->desktop_entry,&manifest->desktop)<0||
+		   desktop_fallback(manifest)<0)goto done;
+		for(size_t i=0;i<manifest->activity_count;i++)if(manifest->activities[i].desktop_entry[0]){
+			gui_desktop_entry entry={0};
+			if(desktop_read(archive,manifest->activities[i].desktop_entry,&entry)<0)goto done;
+			if(!entry.name[0]){
+				if(!manifest->name[0]){errno=ENOMSG;goto done;}
+				strcpy(entry.name,manifest->name);
+			}
+		}
 	}else{
 		if(entry_find(&entries,"icon-theme.xml",true)<0){errno=EINVAL;goto done;}
 		if(manifest_read(archive,"icon-theme.xml",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}

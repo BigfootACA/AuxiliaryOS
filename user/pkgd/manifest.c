@@ -4,10 +4,39 @@
 #include<mxml.h>
 #include<errno.h>
 #include<limits.h>
+#include<math.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
+
+static bool utf8_valid(const char*text,size_t length){
+	for(size_t at=0;at<length;){
+		unsigned char c=(unsigned char)text[at++];uint32_t code;size_t need;
+		if(!c)return false;
+		if(c<0x80)continue;
+		if(c>=0xc2&&c<=0xdf)code=c&0x1fU,need=1;
+		else if(c>=0xe0&&c<=0xef)code=c&0x0fU,need=2;
+		else if(c>=0xf0&&c<=0xf4)code=c&0x07U,need=3;
+		else return false;
+		if(at+need>length)return false;
+		for(size_t i=0;i<need;i++){
+			unsigned char next=(unsigned char)text[at++];
+			if((next&0xc0U)!=0x80U)return false;
+			code=(code<<6)|(next&0x3fU);
+		}
+		if((need==2&&code<0x800U)||(need==3&&code<0x10000U)||
+		   (code>=0xd800U&&code<=0xdfffU)||code>0x10ffffU)return false;
+	}
+	return true;
+}
+
+static bool escaped_nul(const char*json,size_t length){
+	for(size_t at=0;at+5U<length;at++)
+		if(json[at]=='\\'&&json[at+1]=='u'&&json[at+2]=='0'&&
+		   json[at+3]=='0'&&json[at+4]=='0'&&json[at+5]=='0')return true;
+	return false;
+}
 
 static bool key_allowed(const char*name,const char*const*keys,size_t count){
 	for(size_t i=0;i<count;i++)if(!strcmp(name,keys[i]))return true;
@@ -17,39 +46,58 @@ static bool key_allowed(const char*name,const char*const*keys,size_t count){
 static int object_keys(const cJSON*object,const char*const*keys,size_t count){
 	const cJSON*item;
 	if(!cJSON_IsObject(object)){errno=EINVAL;return -1;}
-	for(item=object->child;item;item=item->next)
-		if(!key_allowed(item->string,keys,count)){errno=EINVAL;return -1;}
+	for(item=object->child;item;item=item->next){
+		if(!item->string||!key_allowed(item->string,keys,count)){errno=EINVAL;return -1;}
+		for(const cJSON*other=object->child;other!=item;other=other->next)
+			if(!strcmp(other->string,item->string)){errno=EEXIST;return -1;}
+	}
 	return 0;
 }
 
-static int array_strings(const cJSON*array,char*out,size_t size,size_t*count){
-	const cJSON*item;size_t used=0;
-	if(!cJSON_IsArray(array)){errno=EINVAL;return -1;}
-	for(item=array->child;item;item=item->next){
-		const char*text;
-		if(used>=PKGD_ACTIVITY_MAX||!cJSON_IsString(item)||
-		   !(text=cJSON_GetStringValue(item))||!text[0]||
-		   strlen(text)>=size||!pkgd_path_valid(text)){errno=EINVAL;return -1;}
-		for(size_t i=0;i<used;i++)if(!strcmp(out+i*size,text)){errno=EEXIST;return -1;}
-		strcpy(out+used*size,text);used++;
-	}
-	*count=used;return 0;
+static int copy_string(char*out,size_t size,const cJSON*value,bool required){
+	const char*text;size_t length;
+	if((!value||cJSON_IsNull(value))&&!required){out[0]=0;return 0;}
+	if(!value||!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))){errno=EINVAL;return -1;}
+	length=strlen(text);
+	if((!length&&required)||length>=size||!utf8_valid(text,length)){errno=EINVAL;return -1;}
+	memcpy(out,text,length+1U);return 0;
 }
 
-static int copy_string(char*out,size_t size,const cJSON*value,bool required){
-	const char*text;
-	if(!value&&!required){out[0]=0;return 0;}
-	if(!value||!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))){errno=EINVAL;return -1;}
-	if((!text[0]&&required)||strlen(text)>=size){errno=EINVAL;return -1;}
-	strcpy(out,text);return 0;
+static int optional_string(char*out,size_t size,const cJSON*object,const char*key,bool required){
+	return copy_string(out,size,cJSON_GetObjectItem(object,key),required);
 }
 
 static bool integer_value(const cJSON*value,int64_t minimum,int64_t maximum,int64_t*out){
 	double number;
 	if(!cJSON_IsNumber(value))return false;
 	number=cJSON_GetNumberValue(value);
-	if(number<(double)minimum||number>(double)maximum||number!=(double)(int64_t)number)return false;
+	if(!isfinite(number)||number<(double)minimum||number>(double)maximum||
+	   number!=(double)(int64_t)number)return false;
 	*out=(int64_t)number;return true;
+}
+
+static bool boolean_value(const cJSON*value,bool*out){
+	if(!cJSON_IsBool(value))return false;
+	*out=cJSON_IsTrue(value);return true;
+}
+
+static bool positive_number(const cJSON*value){
+	double number;
+	if(!cJSON_IsNumber(value))return false;
+	number=cJSON_GetNumberValue(value);
+	return number>0&&number<1000000;
+}
+
+static bool locale_valid(const char*text){
+	size_t length=strlen(text);
+	if(!length||length>=GUI_DESKTOP_ENTRY_LOCALE_MAX)return false;
+	for(size_t i=0;i<length;i++){
+		unsigned char c=(unsigned char)text[i];
+		if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
+		   c=='_'||c=='-'||c=='@'||c=='.')continue;
+		return false;
+	}
+	return true;
 }
 
 bool pkgd_path_valid(const char*path){
@@ -82,52 +130,457 @@ bool pkgd_identifier_valid(const char*text){
 	return true;
 }
 
-static int parse_config(pkgd_config*out,const cJSON*object,const char*id){
-	static const char*const keys[]={"type","entry","launcher","activities"};
-	const cJSON*type,*entry,*launcher,*array;
-	const char*name;
-	size_t index;
+static int parse_string_array(const cJSON*array,char*out,size_t item_size,size_t maximum,size_t*count){
+	const cJSON*item;size_t used=0;
+	if(!cJSON_IsArray(array)){errno=EINVAL;return -1;}
+	for(item=array->child;item;item=item->next){
+		const char*text;
+		if(used>=maximum||!cJSON_IsString(item)||!(text=cJSON_GetStringValue(item))||
+		   !text[0]||strlen(text)>=item_size||!utf8_valid(text,strlen(text))){errno=EINVAL;return -1;}
+		for(size_t i=0;i<used;i++)if(!strcmp(out+i*item_size,text)){errno=EEXIST;return -1;}
+		strcpy(out+used*item_size,text);used++;
+	}
+	*count=used;return 0;
+}
+
+static int parse_localized(const cJSON*object,const char*key,
+	gui_desktop_entry_name*names,size_t maximum,size_t*count
+){
+	const cJSON*localized=cJSON_GetObjectItem(object,key);const cJSON*item;size_t used=0;
+	if(!localized)return 0;
+	if(!cJSON_IsObject(localized)){errno=EINVAL;return -1;}
+	for(item=localized->child;item;item=item->next){
+		const char*text;
+		if(used>=maximum||!item->string||!locale_valid(item->string)||
+		   !cJSON_IsString(item)||!(text=cJSON_GetStringValue(item))||!text[0]||
+		   strlen(text)>=sizeof(names[used].name)||!utf8_valid(text,strlen(text))){errno=EINVAL;return -1;}
+		for(size_t i=0;i<used;i++)if(!strcmp(names[i].locale,item->string)){errno=EEXIST;return -1;}
+		strcpy(names[used].locale,item->string);strcpy(names[used].name,text);used++;
+	}
+	*count=used;return 0;
+}
+
+static bool prefixed_id(const char*id,const char*package){
+	size_t length=strlen(package);
+	return pkgd_identifier_valid(id)&&strlen(id)>length+1U&&
+		!strncmp(id,package,length)&&id[length]=='.';
+}
+
+static bool component_valid(const char*component){
+	const char*slash=strchr(component,'/');
+	char package[PKGD_COMPONENT_MAX],name[PKGD_COMPONENT_MAX];
+	size_t length;
+	if(!slash||slash==component||!slash[1]||strchr(slash+1,'/'))return false;
+	length=(size_t)(slash-component);
+	if(length>=sizeof(package)||strlen(slash+1)>=sizeof(name))return false;
+	memcpy(package,component,length);package[length]=0;strcpy(name,slash+1);
+	return pkgd_identifier_valid(package)&&pkgd_identifier_valid(name);
+}
+
+static bool contains_string(const cJSON*array,const char*value){
+	const cJSON*item;
+	if(!cJSON_IsArray(array))return false;
+	for(item=array->child;item;item=item->next){
+		const char*text=cJSON_GetStringValue(item);
+		if(text&&!strcmp(text,value))return true;
+	}
+	return false;
+}
+
+static int check_string_list(const cJSON*array,size_t maximum,size_t item_size,
+	bool(*valid)(const char*)
+){
+	const cJSON*item;char seen[16][PKGD_FILTER_ACTION_MAX];size_t count=0;
+	if(!cJSON_IsArray(array)){errno=EINVAL;return -1;}
+	for(item=array->child;item;item=item->next){
+		const char*text;
+		if(count>=maximum||count>=sizeof(seen)/sizeof(seen[0])||!cJSON_IsString(item)||
+		   !(text=cJSON_GetStringValue(item))||!text[0]||strlen(text)>=item_size||
+		   !utf8_valid(text,strlen(text))||(valid&&!valid(text))){errno=EINVAL;return -1;}
+		for(size_t i=0;i<count;i++)if(!strcmp(seen[i],text)){errno=EEXIST;return -1;}
+		strcpy(seen[count++],text);
+	}
+	return 0;
+}
+
+static bool display_type_valid(const char*type){
+	static const char*const types[]={
+		"Watch","Phone","Tablet","Desktop","TV","Handheld","Car","Kiosk","E-ink",
+	};
+	for(size_t i=0;i<sizeof(types)/sizeof(types[0]);i++)if(!strcmp(type,types[i]))return true;
+	return false;
+}
+
+static bool filter_mime_valid(const char*text){
+	const char*slash=strchr(text,'/');
+	if(!slash||slash==text||!slash[1]||strchr(slash+1,'/'))return false;
+	for(;*text;text++)if((unsigned char)*text<' '||*text=='\"')return false;
+	return true;
+}
+
+static bool filter_scheme_valid(const char*text){
+	if(!((text[0]>='a'&&text[0]<='z')||(text[0]>='A'&&text[0]<='Z')))return false;
+	for(text++;*text;text++){
+		char c=*text;
+		if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='+'||c=='-'||c=='.')continue;
+		return false;
+	}
+	return true;
+}
+
+static int parse_filter_data(const cJSON*object){
+	static const char*const keys[]={"mime","scheme","host","port","pathPrefix"};
+	const cJSON*value;int64_t port;bool any=false;
 	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
-	if(!(type=cJSON_GetObjectItem(object,"type"))||!cJSON_IsString(type)||
-	   !(name=cJSON_GetStringValue(type))){errno=EINVAL;return -1;}
-	if(!strcmp(name,"app")||!strcmp(name,"application"))out->type=PKGD_CONFIG_APP;
-	else if(!strcmp(name,"icon-theme")||!strcmp(name,"icon"))out->type=PKGD_CONFIG_ICON_THEME;
-	else if(!strcmp(name,"theme"))out->type=PKGD_CONFIG_THEME;
-	else{errno=EINVAL;return -1;}
-	entry=cJSON_GetObjectItem(object,"entry");
-	if(copy_string(out->entry,sizeof(out->entry),entry,out->type!=PKGD_CONFIG_APP)<0)return -1;
-	if(out->entry[0]&&!pkgd_path_valid(out->entry)){errno=EINVAL;return -1;}
-	launcher=cJSON_GetObjectItem(object,"launcher");
-	if(out->type==PKGD_CONFIG_APP){
-		size_t id_length=strlen(id);
-		char expected[PKGD_PATH_MAX];
-		if(copy_string(out->launcher,sizeof(out->launcher),launcher,true)<0||
-		   !pkgd_identifier_valid(out->launcher)||strncmp(out->launcher,id,id_length)||
-		   out->launcher[id_length]!='.'){errno=EINVAL;return -1;}
-		array=cJSON_GetObjectItem(object,"activities");
-		if(array_strings(array,out->activities[0],sizeof(out->activities[0]),&index)<0||
-		   !index){errno=EINVAL;return -1;}
-		out->activity_count=index;
-		if(snprintf(expected,sizeof(expected),"/apps/%s.xml",out->launcher+id_length+1)>=(int)sizeof(expected)){
-			errno=EINVAL;return -1;
+	value=cJSON_GetObjectItem(object,"mime");
+	if(value){const char*text;if(!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))||
+		strlen(text)>=PKGD_FILTER_MIME_MAX||!filter_mime_valid(text)){errno=EINVAL;return -1;}any=true;}
+	value=cJSON_GetObjectItem(object,"scheme");
+	if(value){const char*text;if(!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))||
+		strlen(text)>=PKGD_FILTER_SCHEME_MAX||!filter_scheme_valid(text)){errno=EINVAL;return -1;}any=true;}
+	value=cJSON_GetObjectItem(object,"host");
+	if(value){const char*text;if(!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))||
+		!text[0]||strlen(text)>=PKGD_FILTER_HOST_MAX||!utf8_valid(text,strlen(text))){errno=EINVAL;return -1;}any=true;}
+	value=cJSON_GetObjectItem(object,"port");
+	if(value){if(!integer_value(value,1,65535,&port)){errno=EINVAL;return -1;}any=true;}
+	value=cJSON_GetObjectItem(object,"pathPrefix");
+	if(value){const char*text;if(!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))||
+		text[0]!='/'||strlen(text)>=PKGD_FILTER_PATH_MAX||!utf8_valid(text,strlen(text))){errno=EINVAL;return -1;}any=true;}
+	if(!any){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_filter(const cJSON*object){
+	static const char*const keys[]={"actions","categories","data"};
+	const cJSON*actions=cJSON_GetObjectItem(object,"actions");
+	const cJSON*data=cJSON_GetObjectItem(object,"data");
+	const cJSON*categories;
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||!actions||
+	   check_string_list(actions,8,PKGD_FILTER_ACTION_MAX,pkgd_identifier_valid)<0||
+	   !actions->child){errno=EINVAL;return -1;}
+	categories=cJSON_GetObjectItem(object,"categories");
+	if(categories&&check_string_list(categories,8,PKGD_FILTER_CATEGORY_MAX,pkgd_identifier_valid)<0)return -1;
+	if(data){
+		const cJSON*item;size_t count=0;
+		if(!cJSON_IsArray(data)){errno=EINVAL;return -1;}
+		for(item=data->child;item;item=item->next)
+			if(++count>8||parse_filter_data(item)<0)return -1;
+	}
+	return 0;
+}
+
+static int parse_filters(const cJSON*array,char*saved,size_t size){
+	const cJSON*item;size_t count=0;
+	if(!cJSON_IsArray(array)){errno=EINVAL;return -1;}
+	for(item=array->child;item;item=item->next)
+		if(++count>32||parse_filter(item)<0){errno=count>32?E2BIG:errno;return -1;}
+	if(saved&&size){
+		char*text=cJSON_PrintUnformatted(array);
+		if(!text){errno=ENOMEM;return -1;}
+		if(strlen(text)>=size){free(text);errno=E2BIG;return -1;}
+		strcpy(saved,text);free(text);
+	}
+	return 0;
+}
+
+static int parse_dp(const cJSON*object,double*width,double*height){
+	static const char*const keys[]={"width","height"};
+	const cJSON*value;
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
+	value=cJSON_GetObjectItem(object,"width");
+	if(!positive_number(value)){errno=EINVAL;return -1;}
+	*width=cJSON_GetNumberValue(value);
+	value=cJSON_GetObjectItem(object,"height");
+	if(!positive_number(value)){errno=EINVAL;return -1;}
+	*height=cJSON_GetNumberValue(value);
+	return 0;
+}
+
+static int parse_compatibility(pkgd_activity*activity,const cJSON*object){
+	static const char*const keys[]={"policy","sizeDp"};
+	const cJSON*policy=cJSON_GetObjectItem(object,"policy");
+	const char*name;double width=0,height=0;
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||!cJSON_IsString(policy)||
+	   !(name=cJSON_GetStringValue(policy))){errno=EINVAL;return -1;}
+	if(!strcmp(name,"none")){
+		if(cJSON_GetObjectItem(object,"sizeDp")){errno=EINVAL;return -1;}
+	}else if(!strcmp(name,"letterbox")||!strcmp(name,"scale")){
+		if(parse_dp(cJSON_GetObjectItem(object,"sizeDp"),&width,&height)<0)return -1;
+	}else{errno=EINVAL;return -1;}
+	strcpy(activity->compatibility_policy,name);activity->has_compatibility=true;
+	activity->compatibility_width=width;activity->compatibility_height=height;
+	return 0;
+}
+
+static int parse_window(pkgd_activity*activity,const cJSON*object){
+	static const char*const keys[]={"minimumDp","preferredDp","resizable","supportedTypes","compatibility"};
+	const cJSON*minimum=cJSON_GetObjectItem(object,"minimumDp");
+	const cJSON*preferred=cJSON_GetObjectItem(object,"preferredDp");
+	const cJSON*resizable=cJSON_GetObjectItem(object,"resizable");
+	const cJSON*types=cJSON_GetObjectItem(object,"supportedTypes");
+	const cJSON*compatibility=cJSON_GetObjectItem(object,"compatibility");
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
+	if(minimum&&parse_dp(minimum,&activity->minimum_width,&activity->minimum_height)<0)return -1;
+	if(preferred&&parse_dp(preferred,&activity->preferred_width,&activity->preferred_height)<0)return -1;
+	if(minimum&&preferred&&(activity->minimum_width>activity->preferred_width||
+	   activity->minimum_height>activity->preferred_height)){errno=EINVAL;return -1;}
+	if(resizable&&!boolean_value(resizable,&activity->resizable)){errno=EINVAL;return -1;}
+	if(types){
+		const cJSON*item;
+		if(!cJSON_IsArray(types)){errno=EINVAL;return -1;}
+		for(item=types->child;item;item=item->next){
+			const char*text;
+			if(activity->supported_type_count>=PKGD_DISPLAY_TYPE_MAX||!cJSON_IsString(item)||
+			   !(text=cJSON_GetStringValue(item))||!display_type_valid(text)||
+			   strlen(text)>=sizeof(activity->supported_types[0])){errno=EINVAL;return -1;}
+			for(size_t i=0;i<activity->supported_type_count;i++)
+				if(!strcmp(activity->supported_types[i],text)){errno=EEXIST;return -1;}
+			strcpy(activity->supported_types[activity->supported_type_count++],text);
 		}
-		for(size_t i=0;i<index;i++)if(!strcmp(out->activities[i],expected))return 0;
-		errno=EINVAL;return -1;
+	}
+	if(compatibility&&parse_compatibility(activity,compatibility)<0)return -1;
+	return 0;
+}
+
+static int parse_activity_entry(pkgd_activity*activity,const cJSON*object){
+	static const char*const keys[]={"view","css","script"};
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(activity->view,sizeof(activity->view),object,"view",true)<0||
+	   optional_string(activity->css,sizeof(activity->css),object,"css",false)<0||
+	   optional_string(activity->script,sizeof(activity->script),object,"script",false)<0||
+	   !pkgd_path_valid(activity->view)||
+	   (activity->css[0]&&!pkgd_path_valid(activity->css))||
+	   (activity->script[0]&&!pkgd_path_valid(activity->script))){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_activity(pkgd_activity*activity,const cJSON*object,const char*package){
+	static const char*const keys[]={"id","exported","permission","entry","launchMode",
+		"stateSchema","window","filters","desktopEntry"};
+	const cJSON*value,*entry,*filters;int64_t number;
+	memset(activity,0,sizeof(*activity));
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(activity->id,sizeof(activity->id),object,"id",true)<0||
+	   !prefixed_id(activity->id,package)||
+	   !(value=cJSON_GetObjectItem(object,"exported"))||
+	   !boolean_value(value,&activity->exported)||
+	   optional_string(activity->permission,sizeof(activity->permission),object,"permission",false)<0||
+	   (activity->permission[0]&&!pkgd_identifier_valid(activity->permission))){errno=EINVAL;return -1;}
+	entry=cJSON_GetObjectItem(object,"entry");
+	if(!entry||parse_activity_entry(activity,entry)<0)return -1;
+	value=cJSON_GetObjectItem(object,"launchMode");
+	if(value){
+		const char*text;
+		if(!cJSON_IsString(value)||!(text=cJSON_GetStringValue(value))||
+		   strlen(text)>=sizeof(activity->launch_mode)||
+		   (strcmp(text,"standard")&&strcmp(text,"singleTop")&&strcmp(text,"singleTask"))){errno=EINVAL;return -1;}
+		strcpy(activity->launch_mode,text);
+	}else strcpy(activity->launch_mode,"standard");
+	value=cJSON_GetObjectItem(object,"stateSchema");
+	if(value){if(!integer_value(value,1,INT32_MAX,&number)){errno=EINVAL;return -1;}activity->state_schema=(int)number;}
+	else activity->state_schema=1;
+	value=cJSON_GetObjectItem(object,"window");
+	if(value&&parse_window(activity,value)<0)return -1;
+	filters=cJSON_GetObjectItem(object,"filters");
+	if(filters&&parse_filters(filters,activity->filters_json,sizeof(activity->filters_json))<0)return -1;
+	if(filters)for(const cJSON*item=filters->child;item;item=item->next){
+		const cJSON*actions=cJSON_GetObjectItem(item,"actions");
+		const cJSON*categories=cJSON_GetObjectItem(item,"categories");
+		if(contains_string(actions,"org.auxiliaryos.intent.action.MAIN")&&
+		   contains_string(categories,"org.auxiliaryos.intent.category.LAUNCHER"))activity->launcher=true;
+	}
+	if(optional_string(activity->desktop_entry,sizeof(activity->desktop_entry),object,"desktopEntry",false)<0||
+	   (activity->desktop_entry[0]&&!pkgd_path_valid(activity->desktop_entry))){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_version(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"name","code"};
+	int64_t code;
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(out->version_text,sizeof(out->version_text),object,"name",false)<0||
+	   !integer_value(cJSON_GetObjectItem(object,"code"),1,INT32_MAX,&code)){errno=EINVAL;return -1;}
+	out->code=(int)code;return 0;
+}
+
+static int parse_label(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"default","localized"};
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(out->name,sizeof(out->name),object,"default",true)<0||
+	   parse_localized(object,"localized",out->localized_labels,
+		sizeof(out->localized_labels)/sizeof(out->localized_labels[0]),&out->localized_label_count)<0)
+		{errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_runtime(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"kind","engine"};
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(out->runtime_kind,sizeof(out->runtime_kind),object,"kind",true)<0||
+	   optional_string(out->runtime_engine,sizeof(out->runtime_engine),object,"engine",false)<0)
+		{errno=EINVAL;return -1;}
+	if(!strcmp(out->runtime_kind,"native")){
+		if(out->runtime_engine[0]){errno=EINVAL;return -1;}
+	}else if(!strcmp(out->runtime_kind,"script")){
+		if(!out->runtime_engine[0]){errno=EINVAL;return -1;}
+	}else{errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_instances(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"supportsMultiple"};
+	const cJSON*value=cJSON_GetObjectItem(object,"supportsMultiple");
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   (value&&!boolean_value(value,&out->supports_multiple))){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_shell_policy(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"car","kiosk"};
+	static const char*const car_keys[]={"supported","activities"};
+	static const char*const kiosk_keys[]={"entry","recoveryComponent"};
+	const cJSON*car=cJSON_GetObjectItem(object,"car");
+	const cJSON*kiosk=cJSON_GetObjectItem(object,"kiosk");
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
+	if(car){
+		const cJSON*supported=cJSON_GetObjectItem(car,"supported");
+		const cJSON*activities=cJSON_GetObjectItem(car,"activities");
+		if(object_keys(car,car_keys,sizeof(car_keys)/sizeof(car_keys[0]))<0||
+		   !supported||!boolean_value(supported,&out->car_supported)){errno=EINVAL;return -1;}
+		if(activities){
+			if(parse_string_array(activities,out->car_activities[0],
+				sizeof(out->car_activities[0]),PKGD_ACTIVITY_MAX,&out->car_activity_count)<0)return -1;
+		}else out->car_activity_count=0;
+		if(out->car_supported?!out->car_activity_count:out->car_activity_count){errno=EINVAL;return -1;}
+	}else out->car_supported=false;
+	if(kiosk){
+		if(object_keys(kiosk,kiosk_keys,sizeof(kiosk_keys)/sizeof(kiosk_keys[0]))<0||
+		   optional_string(out->kiosk_entry,sizeof(out->kiosk_entry),kiosk,"entry",true)<0||
+		   optional_string(out->kiosk_recovery,sizeof(out->kiosk_recovery),kiosk,
+			"recoveryComponent",true)<0||!pkgd_identifier_valid(out->kiosk_entry)||
+		   !component_valid(out->kiosk_recovery)){errno=EINVAL;return -1;}
+	}else out->kiosk_entry[0]=out->kiosk_recovery[0]=0;
+	return 0;
+}
+
+static int parse_permissions(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"uses","declares","bus"};
+	const cJSON*uses=cJSON_GetObjectItem(object,"uses");
+	const cJSON*declares=cJSON_GetObjectItem(object,"declares");
+	const cJSON*bus=cJSON_GetObjectItem(object,"bus");
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
+	if(uses&&parse_string_array(uses,out->permission_uses[0],
+		sizeof(out->permission_uses[0]),PKGD_PERMISSION_MAX,&out->permission_use_count)<0)return -1;
+	if(declares&&parse_string_array(declares,out->permission_declares[0],
+		sizeof(out->permission_declares[0]),PKGD_PERMISSION_MAX,&out->permission_declare_count)<0)return -1;
+	if(bus&&parse_string_array(bus,out->permission_bus[0],
+		sizeof(out->permission_bus[0]),PKGD_PERMISSION_MAX,&out->permission_bus_count)<0)return -1;
+	for(size_t i=0;i<out->permission_use_count;i++)
+		if(!pkgd_identifier_valid(out->permission_uses[i])){errno=EINVAL;return -1;}
+	for(size_t i=0;i<out->permission_declare_count;i++)
+		if(!pkgd_identifier_valid(out->permission_declares[i])){errno=EINVAL;return -1;}
+	for(size_t i=0;i<out->permission_bus_count;i++)
+		if(!pkgd_identifier_valid(out->permission_bus[i])){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int parse_service(pkgd_service_entry*service,const cJSON*object,const char*package){
+	static const char*const keys[]={"id","entry","exported","permission","activation","idleMs"};
+	const cJSON*value;int64_t idle;
+	memset(service,0,sizeof(*service));
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(service->id,sizeof(service->id),object,"id",true)<0||
+	   !prefixed_id(service->id,package)||
+	   optional_string(service->entry,sizeof(service->entry),object,"entry",true)<0||
+	   !pkgd_path_valid(service->entry)||
+	   !(value=cJSON_GetObjectItem(object,"exported"))||!boolean_value(value,&service->exported)||
+	   optional_string(service->permission,sizeof(service->permission),object,"permission",false)<0||
+	   (service->permission[0]&&!pkgd_identifier_valid(service->permission))||
+	   optional_string(service->activation,sizeof(service->activation),object,"activation",true)<0||
+	   (strcmp(service->activation,"bound")&&strcmp(service->activation,"explicit"))){errno=EINVAL;return -1;}
+	value=cJSON_GetObjectItem(object,"idleMs");
+	if(value){if(!integer_value(value,0,86400000,&idle)){errno=EINVAL;return -1;}service->idle_ms=(int)idle;}
+	return 0;
+}
+
+static int parse_receiver(pkgd_receiver*receiver,const cJSON*object,const char*package){
+	static const char*const keys[]={"name","script","entry","exported","permission","priority","filters"};
+	const cJSON*value,*filters;int64_t priority;
+	memset(receiver,0,sizeof(*receiver));
+	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(receiver->name,sizeof(receiver->name),object,"name",true)<0||
+	   !prefixed_id(receiver->name,package)||
+	   optional_string(receiver->script,sizeof(receiver->script),object,"script",false)<0||
+	   optional_string(receiver->entry,sizeof(receiver->entry),object,"entry",false)<0||
+	   (!!receiver->script[0]==!!receiver->entry[0])||
+	   (receiver->script[0]&&!pkgd_path_valid(receiver->script))||
+	   (receiver->entry[0]&&!pkgd_path_valid(receiver->entry))||
+	   !(value=cJSON_GetObjectItem(object,"exported"))||!boolean_value(value,&receiver->exported)||
+	   optional_string(receiver->permission,sizeof(receiver->permission),object,"permission",false)<0||
+	   (receiver->permission[0]&&!pkgd_identifier_valid(receiver->permission))){errno=EINVAL;return -1;}
+	value=cJSON_GetObjectItem(object,"priority");
+	if(value){if(!integer_value(value,-1000,1000,&priority)){errno=EINVAL;return -1;}receiver->priority=(int)priority;}
+	filters=cJSON_GetObjectItem(object,"filters");
+	if(!filters||!filters->child||parse_filters(filters,receiver->filters_json,
+	   sizeof(receiver->filters_json))<0){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int derive_config(pkgd_manifest*out){
+	const pkgd_activity*launcher=NULL;
+	if(!out->activity_count)return 0;
+	for(size_t i=0;i<out->activity_count;i++)if(out->activities[i].launcher){launcher=&out->activities[i];break;}
+	if(!launcher)launcher=&out->activities[0];
+	pkgd_config*config=&out->configs[0];
+	config->type=PKGD_CONFIG_APP;
+	strcpy(config->launcher,launcher->id);
+	strcpy(config->entry,launcher->view);
+	config->activity_count=out->activity_count;
+	for(size_t i=0;i<out->activity_count;i++)strcpy(config->activities[i],out->activities[i].view);
+	out->config_count=1;return 0;
+}
+
+static int validate_shell_policy(const pkgd_manifest*out){
+	for(size_t i=0;i<out->car_activity_count;i++){
+		const pkgd_activity*activity=NULL;
+		bool car_type=false;
+		for(size_t j=0;j<out->activity_count;j++)
+			if(!strcmp(out->car_activities[i],out->activities[j].id)){activity=&out->activities[j];break;}
+		if(!activity||!activity->exported){errno=EINVAL;return -1;}
+		for(size_t j=0;j<activity->supported_type_count;j++)
+			if(!strcmp(activity->supported_types[j],"Car"))car_type=true;
+		if(activity->supported_type_count&&!car_type){errno=EINVAL;return -1;}
+	}
+	if(out->kiosk_entry[0]){
+		bool found=false;
+		for(size_t i=0;i<out->activity_count;i++)
+			if(!strcmp(out->kiosk_entry,out->activities[i].id)&&out->activities[i].exported)found=true;
+		if(!found){errno=EINVAL;return -1;}
 	}
 	return 0;
 }
 
 int pkgd_manifest_validate_paths(const pkgd_manifest*manifest){
-	if(!manifest||!pkgd_identifier_valid(manifest->id)||!pkgd_path_valid(manifest->icon)){
-		errno=EINVAL;return -1;
+	if(!manifest||!pkgd_identifier_valid(manifest->id)||
+	   (manifest->icon[0]&&!pkgd_path_valid(manifest->icon))||
+	   (manifest->desktop_entry[0]&&!pkgd_path_valid(manifest->desktop_entry))){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->activity_count;i++){
+		const pkgd_activity*activity=manifest->activities+i;
+		if(!pkgd_path_valid(activity->view)||
+		   (activity->css[0]&&!pkgd_path_valid(activity->css))||
+		   (activity->script[0]&&!pkgd_path_valid(activity->script))||
+		   (activity->desktop_entry[0]&&!pkgd_path_valid(activity->desktop_entry))){errno=EINVAL;return -1;}
 	}
+	for(size_t i=0;i<manifest->service_count;i++)
+		if(!pkgd_path_valid(manifest->services[i].entry)){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->receiver_count;i++)
+		if((manifest->receivers[i].script[0]&&!pkgd_path_valid(manifest->receivers[i].script))||
+		   (manifest->receivers[i].entry[0]&&!pkgd_path_valid(manifest->receivers[i].entry))){errno=EINVAL;return -1;}
 	for(size_t i=0;i<manifest->config_count;i++){
 		const pkgd_config*config=manifest->configs+i;
 		if(config->entry[0]&&!pkgd_path_valid(config->entry)){errno=EINVAL;return -1;}
-		if(config->type==PKGD_CONFIG_APP){
-			for(size_t j=0;j<config->activity_count;j++)
-				if(!pkgd_path_valid(config->activities[j])){errno=EINVAL;return -1;}
-		}
+		for(size_t j=0;j<config->activity_count;j++)
+			if(!pkgd_path_valid(config->activities[j])){errno=EINVAL;return -1;}
 	}
 	return 0;
 }
@@ -141,41 +594,102 @@ const char*pkgd_config_type_name(pkgd_config_type type){
 	}
 }
 
+const char*pkgd_manifest_title(const pkgd_manifest*manifest,const char*locale){
+	const char*title;
+	if(!manifest)return NULL;
+	title=gui_desktop_entry_resolve_name(&manifest->desktop,locale);
+	if(title)return title;
+	return gui_desktop_entry_name_list(manifest->name,manifest->localized_labels,
+		manifest->localized_label_count,locale);
+}
+
 int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
-	static const char*const root_keys[]={"version","info","configs"};
-	static const char*const info_keys[]={"id","name","version","code","author","description","url","icon"};
-	cJSON*root,*info,*configs;
-	int64_t version,code;size_t config_count;
-	if(!out||!json||!length){errno=EINVAL;return -1;}
+	static const char*const root_keys[]={"schema","id","version","minimumFramework",
+		"desktopEntry","label","icon","runtime","instances","shellPolicy","permissions",
+		"activities","services","receivers"};
+	cJSON*root;const cJSON*value,*array;int64_t schema,framework;
+	if(!out||!json||!length||memchr(json,0,length)){errno=EINVAL;return -1;}
 	memset(out,0,sizeof(*out));
+	if(escaped_nul(json,length)){errno=EINVAL;return -1;}
 	root=cJSON_ParseWithLength(json,length);
 	if(!root){errno=EINVAL;return -1;}
-	info=cJSON_GetObjectItem(root,"info"),configs=cJSON_GetObjectItem(root,"configs");
 	if(object_keys(root,root_keys,sizeof(root_keys)/sizeof(root_keys[0]))<0||
-	   object_keys(info,info_keys,sizeof(info_keys)/sizeof(info_keys[0]))<0||
-	   !integer_value(cJSON_GetObjectItem(root,"version"),PKGD_MANIFEST_VERSION,PKGD_MANIFEST_VERSION,&version)||
-	   !integer_value(cJSON_GetObjectItem(info,"code"),1,INT32_MAX,&code)){errno=EINVAL;goto fail;}
-	out->version=(int)version,out->code=(int)code;
-	if(copy_string(out->id,sizeof(out->id),cJSON_GetObjectItem(info,"id"),true)<0||
-	   copy_string(out->name,sizeof(out->name),cJSON_GetObjectItem(info,"name"),false)<0||
-	   copy_string(out->version_text,sizeof(out->version_text),cJSON_GetObjectItem(info,"version"),false)<0||
-	   copy_string(out->author,sizeof(out->author),cJSON_GetObjectItem(info,"author"),false)<0||
-	   copy_string(out->description,sizeof(out->description),cJSON_GetObjectItem(info,"description"),false)<0||
-	   copy_string(out->url,sizeof(out->url),cJSON_GetObjectItem(info,"url"),false)<0||
-	   copy_string(out->icon,sizeof(out->icon),cJSON_GetObjectItem(info,"icon"),true)<0||
-	   !pkgd_identifier_valid(out->id))goto fail;
-	if(!cJSON_IsArray(configs)){errno=EINVAL;goto fail;}
-	config_count=(size_t)cJSON_GetArraySize(configs);
-	if(!config_count||config_count>PKGD_CONFIG_MAX){errno=EINVAL;goto fail;}
-	out->config_count=config_count;
-	for(size_t i=0;i<config_count;i++){
-		if(parse_config(out->configs+i,cJSON_GetArrayItem(configs,(int)i),out->id)<0)goto fail;
-		for(size_t j=0;j<i;j++)if(out->configs[i].type==out->configs[j].type){errno=EEXIST;goto fail;}
+	   !integer_value(cJSON_GetObjectItem(root,"schema"),PKGD_MANIFEST_VERSION,
+		PKGD_MANIFEST_VERSION,&schema)||
+	   optional_string(out->id,sizeof(out->id),root,"id",true)<0||!pkgd_identifier_valid(out->id)||
+	   optional_string(out->desktop_entry,sizeof(out->desktop_entry),root,"desktopEntry",false)<0||
+	   (out->desktop_entry[0]&&!pkgd_path_valid(out->desktop_entry))||
+	   optional_string(out->icon,sizeof(out->icon),root,"icon",false)<0||
+	   (out->icon[0]&&!pkgd_path_valid(out->icon))){errno=EINVAL;goto fail;}
+	value=cJSON_GetObjectItem(root,"version");
+	if(!value||parse_version(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"minimumFramework");
+	if(value){if(!integer_value(value,1,INT32_MAX,&framework)){errno=EINVAL;goto fail;}}
+	else framework=PKGD_FRAMEWORK_VERSION;
+	if(framework>PKGD_FRAMEWORK_VERSION){errno=ENOTSUP;goto fail;}
+	out->minimum_framework=(int)framework;
+	out->version=PKGD_MANIFEST_VERSION;
+	value=cJSON_GetObjectItem(root,"label");
+	if(value&&parse_label(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"runtime");
+	if(value&&parse_runtime(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"instances");
+	if(value&&parse_instances(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"shellPolicy");
+	if(value&&parse_shell_policy(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"permissions");
+	if(value&&parse_permissions(out,value)<0)goto fail;
+	array=cJSON_GetObjectItem(root,"activities");
+	if(array){
+		const cJSON*item;
+		for(item=array->child;item;item=item->next){
+			if(out->activity_count>=PKGD_ACTIVITY_MAX){errno=E2BIG;goto fail;}
+			if(parse_activity(&out->activities[out->activity_count++],item,out->id)<0)goto fail;
+			for(size_t i=0;i+1U<out->activity_count;i++)
+				if(!strcmp(out->activities[i].id,out->activities[out->activity_count-1].id)){errno=EEXIST;goto fail;}
+		}
 	}
-	if(pkgd_manifest_validate_paths(out)<0)goto fail;
+	array=cJSON_GetObjectItem(root,"services");
+	if(array){
+		const cJSON*item;
+		for(item=array->child;item;item=item->next){
+			if(out->service_count>=PKGD_SERVICE_MAX){errno=E2BIG;goto fail;}
+			if(parse_service(&out->services[out->service_count++],item,out->id)<0)goto fail;
+			for(size_t i=0;i+1U<out->service_count;i++)
+				if(!strcmp(out->services[i].id,out->services[out->service_count-1].id)){errno=EEXIST;goto fail;}
+		}
+	}
+	array=cJSON_GetObjectItem(root,"receivers");
+	if(array){
+		const cJSON*item;
+		for(item=array->child;item;item=item->next){
+			if(out->receiver_count>=PKGD_RECEIVER_MAX){errno=E2BIG;goto fail;}
+			if(parse_receiver(&out->receivers[out->receiver_count++],item,out->id)<0)goto fail;
+			for(size_t i=0;i+1U<out->receiver_count;i++)
+				if(!strcmp(out->receivers[i].name,out->receivers[out->receiver_count-1].name)){errno=EEXIST;goto fail;}
+		}
+	}
+	if(validate_shell_policy(out)<0||derive_config(out)<0||
+	   pkgd_manifest_validate_paths(out)<0)goto fail;
 	cJSON_Delete(root);return 0;
 fail:
 	cJSON_Delete(root);memset(out,0,sizeof(*out));return -1;
+}
+
+int pkgd_instance_policy_init(pkgd_instance_policy*policy,uint64_t memory_bytes,uint32_t revision){
+	unsigned limit,system_limit;
+	if(!policy){errno=EINVAL;return -1;}
+	if(memory_bytes<1ULL*1024*1024*1024){
+		policy->memory_class=PKGD_MEMORY_LOW;limit=1;system_limit=8;
+	}else if(memory_bytes<4ULL*1024*1024*1024){
+		policy->memory_class=PKGD_MEMORY_NORMAL;limit=2;system_limit=16;
+	}else{
+		policy->memory_class=PKGD_MEMORY_HIGH;limit=4;system_limit=32;
+	}
+	if(limit<PKGD_INSTANCE_LIMIT_MIN)limit=PKGD_INSTANCE_LIMIT_MIN;
+	if(limit>PKGD_INSTANCE_LIMIT_MAX)limit=PKGD_INSTANCE_LIMIT_MAX;
+	policy->revision=revision;policy->per_app_limit=limit;policy->system_task_limit=system_limit;
+	return 0;
 }
 
 int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,const char*archive){
@@ -203,6 +717,7 @@ int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,con
 	if(strlen(value)>=sizeof(out->name)){mxmlDelete(tree);errno=E2BIG;return -1;}
 	strcpy(out->name,value);
 	out->version=PKGD_MANIFEST_VERSION;out->code=1;out->version_text[0]='1';out->version_text[1]=0;
+	out->minimum_framework=PKGD_FRAMEWORK_VERSION;
 	strcpy(out->icon,"/icon-theme.xml");
 	out->config_count=1;out->configs[0].type=PKGD_CONFIG_ICON_THEME;strcpy(out->configs[0].entry,"/icon-theme.xml");
 	mxmlDelete(tree);return 0;
