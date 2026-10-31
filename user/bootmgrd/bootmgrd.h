@@ -13,6 +13,8 @@
 /* Where the kernel counts block device nodes coming and going. */
 #define BOOTMGRD_DEVICES_PATH "/kernel/devices"
 #define BOOTMGRD_DEVICES_NAME "Blocks"
+/* The group allowed to choose the next image and read boot variables. */
+#define BOOTMGRD_BOOT_GID 900
 
 /* How entries are found and started, and where devices are counted; a test swaps in its own. */
 typedef struct bootmgrd_ops{
@@ -20,17 +22,19 @@ typedef struct bootmgrd_ops{
 	int(*boot)(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 	/* EFI variables as the kernel reports them, and a checked write for the hardware; 0 or -errno. */
 	int(*efi_variables)(int bus,ipcbus_writer*writer);
-	int(*efi_set_variable)(int bus,const ipcbus_message*message,ipcbus_writer*writer);
+	int(*efi_set_variable)(int bus,ipcbus_writer*writer);
+	const char*efi;
 	const char*devices;
 }bootmgrd_ops;
 
 extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
+extern int bootmgrd_efi_runtimes(int bus,ipcbus_writer*writer);
+extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer);
 /* Apply the EFI write policy and serialize exactly what a backend may receive. */
 extern int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer);
-extern int bootmgrd_efi_set_variable(int bus,const ipcbus_message*message,
-	ipcbus_writer*writer);
+extern int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer);
 
 typedef struct bootmgrd{
 	const bootmgrd_ops*ops;
@@ -39,6 +43,9 @@ typedef struct bootmgrd{
 	int entries;
 	int runtimes;
 	int devices_watch;
+	/* The kernel's EFI change channel, and whether runtimes came since. */
+	int runtimes_watch;
+	bool runtimes_dirty;
 	bootmenu_list list;
 	/* Moves each time the published entries change. */
 	uint64_t generation;

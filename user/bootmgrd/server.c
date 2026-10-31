@@ -26,6 +26,7 @@ const bootmgrd_ops bootmgrd_default_ops={
 	.boot=bootmgrd_boot_efi,
 	.efi_variables=bootmgrd_efi_variables,
 	.efi_set_variable=bootmgrd_efi_set_variable,
+	.efi=BOOTMGRD_EFI_PATH,
 	.devices=BOOTMGRD_DEVICES_PATH,
 };
 
@@ -61,19 +62,22 @@ static int bootmgrd_publish(bootmgrd*state){
 		state->bus,state->path,BOOTMGR_ENTRIES,IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	))>=0)state->entries=result,result=0;
 	ipcbus_writer_fini(&writer);
+	if(result>=0&&ipcbus_chmod(state->entries,0444)<0)return -1;
 	return result<0?-1:0;
+}
+
+static int bootmgrd_restrict(int handle,mode_t mode){
+	if(ipcbus_chown(handle,(uid_t)-1,BOOTMGRD_BOOT_GID)<0)return -1;
+	return ipcbus_chmod(handle,mode);
 }
 
 /* The EFI runtimes bootmgrd may use, empty when the boot did not come from EFI. */
 static int bootmgrd_publish_runtimes(bootmgrd*state){
-	ipcbus_result source={0};
 	ipcbus_writer writer;
 	int result;
 	ipcbus_writer_init(&writer,NULL,0);
-	if(ipcbus_read_property(state->bus,BOOTMGRD_EFI_PATH,"Runtimes",&source)==0){
-		ipcbus_write_view(&writer,source.value);
-		ipcbus_result_release(state->bus,&source);
-	}else{
+	if(bootmgrd_efi_runtimes_at(state->bus,state->ops->efi,&writer)<0){
+		ipcbus_writer_reset(&writer);
 		ipcbus_write_array_begin(&writer);
 		ipcbus_write_array_end(&writer);
 	}
@@ -82,8 +86,8 @@ static int bootmgrd_publish_runtimes(bootmgrd*state){
 		state->bus,state->path,"Runtimes",IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	))>=0){
 		state->runtimes=result;
-		result=ipcbus_chmod(state->runtimes,0444);
 	}
+	if(state->runtimes>=0&&!result)result=bootmgrd_restrict(state->runtimes,0440);
 	ipcbus_writer_fini(&writer);
 	return result<0?-1:0;
 }
@@ -134,6 +138,12 @@ static void bootmgrd_on_devices(int bus,int sub,const ipcbus_message*message,voi
 	if(generation!=state->devices_seen)state->rescan=true;
 }
 
+static void bootmgrd_on_efi(int bus,int sub,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	(void)bus,(void)sub,(void)message;
+	state->runtimes_dirty=true;
+}
+
 static int32_t bootmgrd_on_rescan(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	(void)bus,(void)message;
@@ -158,6 +168,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	int fds[2],saved;
 	pid_t pid;
 	(void)bus;
+	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
 	text=ipcbus_view_string(ipcbus_view_get(message->value,"id"),&length);
 	if(!text||!length||length>=sizeof(id))return bootmgrd_reply_error(call,EINVAL);
 	memcpy(id,text,length);
@@ -190,7 +201,8 @@ static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_m
 	bootmgrd*state=userdata;
 	ipcbus_writer writer;
 	int r;
-	(void)bus,(void)message;
+	(void)bus;
+	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
 	if(!state->ops->efi_variables)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	ipcbus_writer_init(&writer,NULL,0);
 	r=state->ops->efi_variables(state->bus,&writer);
@@ -206,10 +218,11 @@ static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbu
 	ipcbus_writer writer;
 	int r;
 	(void)bus;
+	if(message->uid)return bootmgrd_reply_error(call,EACCES);
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	if((r=bootmgrd_efi_check_variable(message,&writer))<0)
 		return bootmgrd_reply_error(call,-r);
-	r=state->ops->efi_set_variable(state->bus,message,&writer);
+	r=state->ops->efi_set_variable(state->bus,&writer);
 	ipcbus_writer_fini(&writer);
 	if(r<0)return bootmgrd_reply_error(call,-r);
 	return 0;
@@ -226,6 +239,8 @@ static void bootmgrd_boot_done(bootmgrd*state){
 	state->child_pipe=-1;
 	while(waitpid(state->child,NULL,0)<0&&errno==EINTR);
 	state->child=0;
+	if(bootmgrd_publish_runtimes(state)<0)
+		aux_log(AUX_LOG_WARN,"bootmgrd","cannot refresh EFI runtimes: %s",strerror(errno));
 	if(result.error)aux_log(AUX_LOG_ERR,"bootmgrd","boot failed: %s",strerror(result.error));
 	else aux_log(AUX_LOG_NOTICE,"bootmgrd","image returned EFI_STATUS 0x%016llx",(unsigned long long)result.status);
 	if(state->boot_call){
@@ -253,23 +268,31 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	memset(state,0,sizeof(*state));
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
-	state->entries=state->devices_watch=state->child_pipe=-1;
+	state->entries=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
 	state->runtimes=-1;
 	state->devices_seen=-1;
 	if((state->bus=ipcbus_create())<0)return -1;
-	/* Starting an image is root's alone; anyone may ask for a scan. */
+	if(ipcbus_set_mode(state->bus,0500)<0)goto fail;
+	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
-		ipcbus_chmod(method,0711)<0||
-		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0||
+		bootmgrd_restrict(method,0710)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"Rescan",bootmgrd_on_rescan,state
+		))<0||
+		ipcbus_chmod(method,0511)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"EfiVariables",bootmgrd_on_efi_variables,state
 		))<0||
-		ipcbus_chmod(method,0555)<0||
+		bootmgrd_restrict(method,0510)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"EfiSetVariable",bootmgrd_on_efi_set_variable,state
 		))<0||
 		ipcbus_chmod(method,0500)<0)goto fail;
 	if(bootmgrd_publish_runtimes(state)<0)goto fail;
+	/* A runtime made or destroyed later changes what the menu may use. */
+	if((state->runtimes_watch=ipcbus_subscribe(
+		state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state
+	))<0)aux_log(AUX_LOG_WARN,"bootmgrd","watch %s Changed: %s",state->ops->efi,strerror(errno));
 	if(bootmgrd_scan(state)<0){
 		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
 		if(state->entries<0&&bootmgrd_publish(state)<0)goto fail;
@@ -298,7 +321,7 @@ void bootmgrd_close(bootmgrd*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
-	state->bus=state->entries=state->runtimes=state->devices_watch=state->child_pipe=-1;
+	state->bus=state->entries=state->runtimes=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
 }
 
 int bootmgrd_step(bootmgrd*state,int timeout_ms){
@@ -311,6 +334,11 @@ int bootmgrd_step(bootmgrd*state,int timeout_ms){
 	/* A signal ends the wait, and the caller sees why. */
 	if(poll(ready,count,timeout_ms)<0)return errno==EINTR?0:-1;
 	if(ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	if(state->runtimes_dirty){
+		state->runtimes_dirty=false;
+		if(bootmgrd_publish_runtimes(state)<0)
+			aux_log(AUX_LOG_WARN,"bootmgrd","cannot refresh EFI runtimes: %s",strerror(errno));
+	}
 	if(count>1&&ready[1].revents)bootmgrd_boot_done(state);
 	if(state->rescan&&state->child<=0&&bootmgrd_scan(state)<0)
 		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));

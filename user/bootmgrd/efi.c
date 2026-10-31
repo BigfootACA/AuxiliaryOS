@@ -8,6 +8,7 @@
 #include<errno.h>
 #include<string.h>
 
+#define EFI_RUNTIMES_PATH "/kernel/efi"
 #define EFI_VARIABLES_PATH "/kernel/efi/variables"
 #define EFI_WRITE_NAME_MAX 256U
 #define EFI_WRITE_DATA_MAX (64U*1024U)
@@ -25,15 +26,21 @@ static bool same(const char*text,size_t length,const char*want){
 	return length==strlen(want)&&!memcmp(text,want,length);
 }
 
-static bool hex_digit(char c){
-	return (c>='0'&&c<='9')||(c>='A'&&c<='F')||(c>='a'&&c<='f');
+static bool upper_hex_digit(char c){
+	return (c>='0'&&c<='9')||(c>='A'&&c<='F');
 }
 
 static bool indexed(const char*name,size_t length,const char*prefix){
 	size_t base=strlen(prefix);
 	if(length!=base+4U||memcmp(name,prefix,base))return false;
-	for(size_t i=base;i<length;i++)if(!hex_digit(name[i]))return false;
+	for(size_t i=base;i<length;i++)if(!upper_hex_digit(name[i]))return false;
 	return true;
+}
+
+static bool boot_name(const char*name,size_t length){
+	return same(name,length,"BootOrder")||same(name,length,"BootCurrent")||
+		same(name,length,"BootNext")||same(name,length,"Timeout")||
+		indexed(name,length,"Boot");
 }
 
 /* What boot management may change: ordered and numbered boot entries, plus its policy. */
@@ -54,6 +61,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	const void*guid_data,*data_bytes=NULL;
 	size_t length,guid_len,data_len=0;
 	int64_t attributes;
+	bool deleting;
 	unsigned seen=0;
 	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	for(size_t i=0;i<ipcbus_view_count(value);i++){
@@ -67,6 +75,8 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(seen!=15U)return -EINVAL;
 	name=ipcbus_view_string(ipcbus_view_get(value,"Name"),&length);
 	if(!name||!length||length>=EFI_WRITE_NAME_MAX)return -EINVAL;
+	if(((length==8U&&!memcmp(name,"Boot",4)&&!indexed(name,length,"Boot"))||
+	    (length==10U&&!memcmp(name,"Driver",6)&&!indexed(name,length,"Driver"))))return -EINVAL;
 	if(!allowed_name(name,length))return -EACCES;
 	guid=ipcbus_view_get(value,"Guid");
 	guid_data=ipcbus_view_blob(guid,&guid_len);
@@ -75,6 +85,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(!ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&attributes)||
 	   attributes<0||(uint64_t)attributes>UINT32_MAX)return -EINVAL;
 	if((uint32_t)attributes&~EFI_VARIABLE_ATTRIBUTES_MASK)return -EINVAL;
+	if((uint32_t)attributes&EFI_VARIABLE_HARDWARE_ERROR_RECORD)return -EACCES;
 	if((uint32_t)attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|
 	   EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))return -EACCES;
 	data=ipcbus_view_get(value,"Data");
@@ -82,7 +93,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 		data_bytes=ipcbus_view_blob(data,&data_len);
 	else if(ipcbus_view_type(data)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	if(data_len>EFI_WRITE_DATA_MAX)return -EINVAL;
-	bool deleting=(!data_len&&!((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))||!attributes;
+	deleting=(!data_len&&!((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))||!attributes;
 	if(((uint32_t)attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&
 	   !((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
@@ -101,8 +112,14 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	return writer->error?-writer->error:0;
 }
 
+/* The menu only needs the boot namespace and never variable payloads. */
 int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
 	ipcbus_result result={0};
+	ipcbus_view source,variables,item;
+	int64_t attributes;
+	const void*guid;
+	const char*name;
+	size_t guid_len,length;
 	int r;
 	if(ipcbus_call_method(bus,EFI_VARIABLES_PATH,"List",NULL,&result)<0)
 		return errno?-errno:-EIO;
@@ -111,15 +128,79 @@ int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
 		ipcbus_result_release(bus,&result);
 		return r;
 	}
-	r=ipcbus_write_view(writer,result.value);
+	source=result.value;
+	variables=ipcbus_view_get(source,"Variables");
+	if(ipcbus_view_type(source)!=IPCBUS_TYPE_MAP||
+	   ipcbus_view_type(variables)!=IPCBUS_TYPE_ARRAY){r=-EPROTO;goto done;}
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Variables");
+	ipcbus_write_array_begin(writer);
+	for(size_t i=0;i<ipcbus_view_count(variables);i++){
+		item=ipcbus_view_at(variables,i);
+		name=ipcbus_view_string(ipcbus_view_get(item,"Name"),&length);
+		guid=ipcbus_view_blob(ipcbus_view_get(item,"Guid"),&guid_len);
+		if(!name||!guid||guid_len!=sizeof(boot_guid)||memcmp(guid,boot_guid,sizeof(boot_guid))||
+		   !boot_name(name,length))continue;
+		if(!ipcbus_view_int(ipcbus_view_get(item,"Attributes"),&attributes))attributes=0;
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"Name");
+		ipcbus_write_string(writer,name);
+		ipcbus_write_key(writer,"Guid");
+		ipcbus_write_blob(writer,guid,guid_len);
+		ipcbus_write_key(writer,"Attributes");
+		ipcbus_write_int(writer,attributes);
+		ipcbus_write_map_end(writer);
+	}
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
+	r=writer->error?-writer->error:0;
+done:
 	ipcbus_result_release(bus,&result);
-	return r<0?-ENOBUFS:0;
+	return r;
 }
 
-int bootmgrd_efi_set_variable(int bus,const ipcbus_message*message,ipcbus_writer*writer){
+/* Runtime addresses stay in bootmgrd; the menu sees only what it can use. */
+int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer){
+	ipcbus_result result={0};
+	ipcbus_view item;
+	int64_t id,generation,state,execution;
+	int r;
+	if(ipcbus_read_property(bus,path,"Runtimes",&result)<0)
+		return errno?-errno:-EIO;
+	if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY){r=-EPROTO;goto done;}
+	r=0;
+	ipcbus_write_array_begin(writer);
+	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
+		item=ipcbus_view_at(result.value,i);
+		if(!ipcbus_view_int(ipcbus_view_get(item,"id"),&id)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"state"),&state)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"execution"),&execution)){r=-EPROTO;break;}
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"id");
+		ipcbus_write_int(writer,id);
+		ipcbus_write_key(writer,"generation");
+		ipcbus_write_int(writer,generation);
+		ipcbus_write_key(writer,"state");
+		ipcbus_write_int(writer,state);
+		ipcbus_write_key(writer,"execution");
+		ipcbus_write_int(writer,execution);
+		ipcbus_write_map_end(writer);
+	}
+	ipcbus_write_array_end(writer);
+	if(!r&&writer->error)r=-writer->error;
+done:
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
+int bootmgrd_efi_runtimes(int bus,ipcbus_writer*writer){
+	return bootmgrd_efi_runtimes_at(bus,EFI_RUNTIMES_PATH,writer);
+}
+
+int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer){
 	ipcbus_result result={0};
 	int r;
-	(void)message;
 	r=ipcbus_call_method_writer(bus,EFI_VARIABLES_PATH,"Set",writer,&result);
 	if(r<0)return errno?-errno:-EIO;
 	if(result.status){

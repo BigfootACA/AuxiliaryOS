@@ -65,6 +65,7 @@ esac
 
 QEMU="${QEMU:-qemu-system-aarch64}"
 READELF="${READELF:-readelf}"
+NM="${NM:-nm}"
 QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
 if [ -z "${QEMU_ACCEL+x}" ];then
 	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
@@ -657,6 +658,14 @@ if ! grep -aqE '/kernel/efi|aux_efi_' "$BUILD_DIR/user/bootmenu.stripped.elf";th
 	say "  ok   bootmenu reaches EFI only through bootmgrd"
 else
 	echo "FAIL: bootmenu accesses the kernel EFI interface directly"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if ! "$NM" -D "$BUILD_DIR/user/libc.so" 2>/dev/null|grep -q ' aux_efi_';then
+	say "  ok   the EFI kernel client is not part of libc"
+else
+	echo "FAIL: libc exports the EFI kernel client"
 	FAILURES=$((FAILURES+1))
 fi
 
@@ -1272,6 +1281,9 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
+run_case "bootmgrd-startup" 1 yes "loglevel=6 rdinit=/bin/bootmgrd-startup-test poweroff_after_test"
+expect_in "bootmgrd-startup" "$LOGDIR/bootmgrd-startup.log" \
+	'bootmgrd startup: passed' "unprivileged startup calls never reach privileged backends"
 # ---------------------------------------------------------------- summary
 say ""
 if [ "$FAILURES" = 0 ];then

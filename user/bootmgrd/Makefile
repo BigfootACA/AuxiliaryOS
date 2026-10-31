@@ -1,6 +1,7 @@
 target-user-bootmgrd-core += $(O)/user/bootmgrd/server.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/efi.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/boot.c.o
+target-user-bootmgrd-core += $(O)/user/efi/client.c.o
 target-user-bootmgrd-core += $(target-user-bootmenu-core)
 
 target-user-bootmgrd += $(O)/user/bootmgrd/main.c.o
@@ -15,3 +16,8 @@ $(O)/user/bootmgrd-selftest.elf: $(target-user-bootmgrd-selftest)
 
 bootmgrd-selftest: $(O)/user/bootmgrd-selftest.elf
 .PHONY: bootmgrd-selftest
+
+target-user-bootmgrd-startup-test += $(O)/user/bootmgrd/tests/startup.c.o
+target-user-bootmgrd-startup-test += $(target-user-bootmgrd-core)
+target-flags-user-bootmgrd-startup-test.elf += -Wl,--wrap=ipcbus_create_method
+$(O)/user/bootmgrd-startup-test.elf: $(target-user-bootmgrd-startup-test)

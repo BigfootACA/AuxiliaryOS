@@ -9,6 +9,7 @@
 
 #define TEST_PATH "/test/bootmgr"
 #define TEST_DEVICES "/test/bootmgr-devices"
+#define TEST_EFI "/test/bootmgr-efi"
 #define TEST_STEPS 50U
 
 static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
@@ -17,10 +18,16 @@ static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 static unsigned failures;
 /* Disks the fake scan finds, one entry each. */
 static unsigned disks;
+static unsigned boot_calls;
 static char set_variable[32];
+static int64_t set_attributes;
+static char set_data[16];
+static size_t set_data_len;
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
+static int runtimes=-1;
+static int efi_changed=-1;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -45,6 +52,7 @@ static int fake_scan(bootmenu_list*list){
 
 /* Runs in the child: disk1 cannot be started, the others return a status. */
 static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	boot_calls++;
 	if(!strcmp(entry->id,"disk1")){
 		errno=EIO;
 		return -1;
@@ -62,13 +70,33 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_array_begin(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"Boot0000");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,"secret",6);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"BootOrder");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,"0000",4);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
 	ipcbus_write_string(writer,"TestVar");
 	ipcbus_write_key(writer,"Guid");
 	ipcbus_write_blob(writer,guid,sizeof(guid));
 	ipcbus_write_key(writer,"Attributes");
 	ipcbus_write_int(writer,7);
 	ipcbus_write_key(writer,"Data");
-	ipcbus_write_blob(writer,"test",4);
+	ipcbus_write_blob(writer,"vendorsecret",12);
 	ipcbus_write_map_end(writer);
 	ipcbus_write_array_end(writer);
 	ipcbus_write_key(writer,"StorageUsed");
@@ -77,11 +105,16 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	return writer->error?-1:0;
 }
 
-static int fake_set_variable(int bus,const ipcbus_message*message,ipcbus_writer*writer){
-	const char*name=ipcbus_view_string(ipcbus_view_get(message->value,"Name"),NULL);
+static int fake_set_variable(int bus,ipcbus_writer*writer){
+	const void*data;
+	ipcbus_view value=ipcbus_view_root(writer->buf,writer->len,NULL);
+	const char*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),NULL);
 	(void)bus;(void)writer;
 	if(!name)return -EINVAL;
 	snprintf(set_variable,sizeof(set_variable),"%s",name);
+	(void)ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&set_attributes);
+	data=ipcbus_view_blob(ipcbus_view_get(value,"Data"),&set_data_len);
+	if(data)memcpy(set_data,data,MIN(set_data_len,sizeof(set_data)));
 	return 0;
 }
 
@@ -90,6 +123,7 @@ static const bootmgrd_ops fake_ops={
 	.boot=fake_boot,
 	.efi_variables=fake_variables,
 	.efi_set_variable=fake_set_variable,
+	.efi=TEST_EFI,
 	.devices=TEST_DEVICES,
 };
 
@@ -104,6 +138,52 @@ static int set_devices(int64_t generation){
 	else result=ipcbus_property_set_writer(devices,&writer);
 	ipcbus_writer_fini(&writer);
 	return result<0?-1:0;
+}
+
+static int set_runtimes(int64_t state){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,2);
+	ipcbus_write_key(&writer,"physical_start");
+	ipcbus_write_int(&writer,0x100000);
+	ipcbus_write_key(&writer,"pages");
+	ipcbus_write_int(&writer,8);
+	ipcbus_write_key(&writer,"free_pages");
+	ipcbus_write_int(&writer,4);
+	ipcbus_write_key(&writer,"memory_generation");
+	ipcbus_write_int(&writer,3);
+	ipcbus_write_key(&writer,"state");
+	ipcbus_write_int(&writer,state);
+	ipcbus_write_key(&writer,"execution");
+	ipcbus_write_int(&writer,1);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_array_end(&writer);
+	if(runtimes<0)result=runtimes=ipcbus_create_property_writer(
+		client,TEST_EFI,"Runtimes",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	else result=ipcbus_property_set_writer(runtimes,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+/* The runtime list bootmgrd shares with the menu, without the kernel's private fields. */
+static bool runtime_summary(int64_t *state,ipcbus_result *result){
+	ipcbus_view item;
+	int64_t id,generation,execution;
+	if(ipcbus_read_property(client,TEST_PATH,"Runtimes",result)<0)return false;
+	if(ipcbus_view_type(result->value)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(result->value)!=1)return false;
+	item=ipcbus_view_at(result->value,0);
+	if(!ipcbus_view_int(ipcbus_view_get(item,"id"),&id)||
+	   !ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation)||
+	   !ipcbus_view_int(ipcbus_view_get(item,"execution"),&execution)||
+	   !ipcbus_view_int(ipcbus_view_get(item,"state"),state))return false;
+	return !ipcbus_view_get(item,"physical_start").at&&!ipcbus_view_get(item,"pages").at&&
+		!ipcbus_view_get(item,"free_pages").at&&!ipcbus_view_get(item,"memory_generation").at;
 }
 
 /* What the daemon publishes now, read as the Boot Menu reads it. */
@@ -129,6 +209,9 @@ typedef struct call_reply{
 	int64_t exit_code;
 	int64_t efi_status;
 	char variable[32];
+	size_t variable_count;
+	bool variable_data;
+	bool vendor_variable;
 }call_reply;
 
 static void on_reply(int bus,int async,const ipcbus_message*message,void*userdata){
@@ -141,6 +224,22 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 	ipcbus_view variables=ipcbus_view_get(message->value,"Variables");
 	const char*name=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(variables,0),"Name"),NULL);
 	if(name)snprintf(reply->variable,sizeof(reply->variable),"%s",name);
+	reply->variable_count=ipcbus_view_count(variables);
+	for(size_t i=0;i<ipcbus_view_count(variables);i++){
+		ipcbus_view item=ipcbus_view_at(variables,i);
+		const char*item_name=ipcbus_view_string(ipcbus_view_get(item,"Name"),NULL);
+		if(ipcbus_view_get(item,"Data").at)reply->variable_data=true;
+		if(item_name&&!strcmp(item_name,"TestVar"))reply->vendor_variable=true;
+	}
+}
+
+static bool drop_to(gid_t gid,bool group_member){
+	gid_t groups[1]={gid};
+	return !setgroups(group_member?1U:0U,groups)&&!setgid(gid)&&!seteuid(65534);
+}
+
+static bool restore_root(void){
+	return !seteuid(0)&&!setgid(0)&&!setgroups(0,NULL);
 }
 
 /* Calls a method of the daemon and runs both ends until it answers. */
@@ -263,6 +362,7 @@ static void test_entries(void){
 
 static void test_boot(void){
 	ipcbus_result result={0};
+	int64_t state=0;
 	uid_t saved;
 	call_reply reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7&&(uint64_t)reply.efi_status==UINT64_C(0x800000000000000e),
@@ -274,18 +374,61 @@ static void test_boot(void){
 	check(reply.done&&reply.status==-ENOENT,"an id nobody found is not found");
 	reply=call("Boot",NULL);
 	check(reply.done&&reply.status==-EINVAL,"Boot needs an id");
-	check(ipcbus_read_property(client,TEST_PATH,"Runtimes",&result)==0&&
-		ipcbus_view_type(result.value)==IPCBUS_TYPE_ARRAY,"bootmgrd publishes EFI runtimes for the menu");
+	check(runtime_summary(&state,&result)&&state==1,
+		"bootmgrd publishes only the EFI runtime fields the menu may use");
+	ipcbus_result_release(client,&result);
+	check(set_runtimes(2)==0,"a runtime changes in the kernel");
+	ipcbus_value*event=ipcbus_value_int(1);
+	check(event&&ipcbus_send_channel(efi_changed,event)==0,"the kernel announces it");
+	ipcbus_value_free(event);
+	for(unsigned step=0;step<TEST_STEPS&&state==1;step++)(void)bootmgrd_step(&server,20);
+	state=0;
+	check(runtime_summary(&state,&result)&&state==2,"and bootmgrd refreshes what it publishes");
 	ipcbus_result_release(client,&result);
 	saved=geteuid();
-	check(!seteuid(65534),"a boot menu can run as an unprivileged user");
+	check(drop_to(BOOTMGRD_BOOT_GID,false),"a process outside the boot group");
+	reply=call("Boot","disk0");
+	check(reply.done&&reply.status==-EACCES,"cannot hand the machine to another OS");
+	check(ipcbus_read_property(client,TEST_PATH,"Runtimes",&result)<0&&errno==EACCES,
+		"nor read where the EFI runtime is in memory");
+	check(!restore_root(),"the test restores its own user");
+	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
 	reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7,
-		"an unprivileged menu starts an entry through bootmgrd");
-	check(!seteuid(saved),"and the test returns to its own user");
+		"starts an entry through bootmgrd without /kernel/efi");
+	check(runtime_summary(&state,&result)&&state==2,"and sees the runtimes it may use");
+	ipcbus_result_release(client,&result);
+	check(!restore_root(),"the test returns to its own user");
+	(void)saved;
+}
+
+static void test_malformed_runtime(void){
+	ipcbus_writer raw,filtered;
+	ipcbus_writer_init(&raw,NULL,0);
+	ipcbus_write_array_begin(&raw);
+	for(unsigned i=0;i<2;i++){
+		ipcbus_write_map_begin(&raw);
+		ipcbus_write_key(&raw,"id");ipcbus_write_int(&raw,i);
+		if(!i){
+			ipcbus_write_key(&raw,"generation");ipcbus_write_int(&raw,1);
+			ipcbus_write_key(&raw,"state");ipcbus_write_int(&raw,1);
+			ipcbus_write_key(&raw,"execution");ipcbus_write_int(&raw,1);
+		}
+		ipcbus_write_map_end(&raw);
+	}
+	ipcbus_write_array_end(&raw);
+	check(!ipcbus_property_set_writer(runtimes,&raw),
+		"publish a malformed runtime after a valid entry");
+	ipcbus_writer_fini(&raw);
+	ipcbus_writer_init(&filtered,NULL,0);
+	check(bootmgrd_efi_runtimes_at(client,TEST_EFI,&filtered)==-EPROTO,
+		"a malformed runtime fails the entire list instead of returning a prefix");
+	ipcbus_writer_fini(&filtered);
+	check(!set_runtimes(1),"restore the runtime fixture");
 }
 
 static void test_efi_api(void){
+	test_malformed_runtime();
 	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
 	static char long_name[257]={"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -298,12 +441,14 @@ static void test_efi_api(void){
 	};
 	call_reply reply=call("EfiVariables",NULL);
 	uid_t saved;
-	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
-		"bootmgrd forwards the EFI variable inventory");
+	check(reply.done&&reply.status==0&&reply.variable_count==2&&!strcmp(reply.variable,"Boot0000")&&
+		!reply.variable_data&&!reply.vendor_variable,
+		"the menu sees boot variables, without vendor data or payloads");
 	set_variable[0]=0;
 	reply=set_efi(&write);
-	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000"),
-		"bootmgrd forwards a valid EFI boot variable write");
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000")&&
+		set_attributes==7&&set_data_len==5&&!memcmp(set_data,"value",5),
+		"bootmgrd forwards the validated EFI boot variable write");
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
@@ -314,6 +459,16 @@ static void test_efi_api(void){
 	write.name=long_name;
 	rejected(&write,-EINVAL,"an oversized variable name is refused");
 	write.name="Boot0001";
+	write.attributes=7;
+	write.name="Boot000a";
+	rejected(&write,-EINVAL,"a lower-case boot variable index is refused");
+	write.name="Driver00ff";
+	rejected(&write,-EINVAL,"a lower-case driver variable index is refused");
+	write.name="Boot0001";
+	write.attributes=EFI_VARIABLE_NON_VOLATILE|EFI_VARIABLE_BOOTSERVICE_ACCESS|
+		EFI_VARIABLE_HARDWARE_ERROR_RECORD;
+	rejected(&write,-EACCES,"hardware error records are refused");
+	write.attributes=7;
 	write.guid_len=15;
 	rejected(&write,-EINVAL,"a malformed GUID is refused");
 	write.guid_len=sizeof(global_guid);
@@ -354,16 +509,27 @@ static void test_efi_api(void){
 	write.extra=false;
 
 	saved=geteuid();
-	check(!seteuid(65534),"a boot menu can read EFI variables as an unprivileged user");
+	check(drop_to(BOOTMGRD_BOOT_GID,false),"a process outside the boot group");
 	reply=call("EfiVariables",NULL);
-	check(reply.done&&reply.status==0&&!strcmp(reply.variable,"TestVar"),
-		"an unprivileged menu reads EFI variables through bootmgrd");
+	check(reply.done&&reply.status==-EACCES,"cannot read the firmware variable database");
+	{
+		ipcbus_result direct={0};
+		int r=ipcbus_call_method(client,"/kernel/efi/variables","List",NULL,&direct);
+		check(r<0&&(errno==EACCES||errno==ENOENT),"and cannot reach it in the kernel itself");
+		if(r>=0)ipcbus_result_release(client,&direct);
+	}
+	check(!restore_root(),"the test restores its own user");
+	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
+	reply=call("EfiVariables",NULL);
+	check(reply.done&&reply.status==0&&reply.variable_count==2&&!reply.variable_data,
+		"reads the boot namespace without the variable payloads");
 	write.name="Boot0001";
 	set_variable[0]=0;
 	reply=set_efi(&write);
 	check(reply.done&&reply.status==-EACCES&&!set_variable[0],
 		"only root may write EFI variables through bootmgrd");
-	check(!seteuid(saved),"and the test returns to its own user");
+	check(!restore_root(),"and the test returns to its own user");
+	(void)saved;
 }
 
 int main(void){
@@ -371,6 +537,9 @@ int main(void){
 		printf("FAIL: open a bus: %s\n",strerror(errno));
 		return 1;
 	}
+	efi_changed=ipcbus_create_channel(client,TEST_EFI,"Changed");
+	if(efi_changed<0)printf("FAIL: create the kernel's EFI channel: %s\n",strerror(errno));
+	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));
 	test_entries();
 	test_boot();
 	test_efi_api();

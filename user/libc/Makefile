@@ -35,7 +35,6 @@ target-user-libc-so += $(O)/user/libc/ipc.c.o
 target-user-libc-so += $(O)/user/libc/ipcbus.c.o
 target-user-libc-so += $(O)/user/libc/ipcbus-client.c.o
 target-user-libc-so += $(O)/user/libc/ipcbus-list.c.o
-target-user-libc-so += $(O)/user/libc/efi.c.o
 target-user-libc-so += $(O)/user/libc/log.c.o
 target-user-libc-so += $(O)/user/libc/system.c.o
 target-user-libc-so += $(O)/user/libc/kexec.c.o
