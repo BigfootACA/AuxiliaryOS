@@ -31,6 +31,7 @@ typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 #define VSOCK_TRANSPORT_SEQ_EOR 2U
 
 struct vsock_transport_ops{
+	const char*name;
 	uint32_t(*get_local_cid)(void);
 	int(*connect)(vsock_transport_endpoint*endpoint);
 	int(*accept)(vsock_transport_endpoint*endpoint);
@@ -54,6 +55,10 @@ extern int vsock_transport_register(const vsock_transport_ops*ops);
 extern int vsock_transport_unregister(const vsock_transport_ops*ops);
 extern int vsock_transport_reset(const vsock_transport_ops*ops,int error);
 extern uint32_t vsock_transport_local_cid(void);
+extern const char*vsock_transport_name(void);
+extern bool vsock_transport_online(void);
+extern uint32_t vsock_transport_max_payload(void);
+extern void vsock_ipcbus_notify(void);
 extern const sockaddr_vm*vsock_transport_local(
 	const vsock_transport_endpoint*endpoint
 );

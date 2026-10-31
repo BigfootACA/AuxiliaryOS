@@ -202,6 +202,7 @@ static int vsock_test_transport_shutdown(
 }
 
 static const vsock_transport_ops vsock_test_transport={
+	.name="test",
 	.get_local_cid=vsock_test_transport_local_cid,
 	.connect=vsock_test_transport_connect,
 	.accept=vsock_test_transport_accept,

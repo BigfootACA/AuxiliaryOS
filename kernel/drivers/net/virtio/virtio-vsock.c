@@ -603,6 +603,7 @@ static bool virtio_vsock_writable(void){
 }
 
 static const vsock_transport_ops virtio_vsock_transport={
+	.name="virtio",
 	.get_local_cid=virtio_vsock_local_cid,
 	.connect=virtio_vsock_connect,
 	.accept=virtio_vsock_accept,

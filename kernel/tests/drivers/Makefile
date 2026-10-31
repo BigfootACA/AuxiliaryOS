@@ -8,6 +8,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-hid-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-fb-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rmtfs-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crng-selftest.c.o

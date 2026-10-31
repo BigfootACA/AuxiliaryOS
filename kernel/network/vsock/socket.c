@@ -514,7 +514,8 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 	vsock_transport_endpoint*endpoint;
 	uint32_t local_cid;
 	if(unlikely(
-		!ops||!ops->get_local_cid||!ops->connect||!ops->send||
+		!ops||!ops->name||!*ops->name||!ops->get_local_cid||
+		!ops->connect||!ops->send||
 		!ops->shutdown||(!ops->reserve!=!ops->release)
 	))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
@@ -534,6 +535,7 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 		spinlock_unlock(&endpoint->lock);
 	}
 	spinlock_unlock(&vsock_transport_lock);
+	vsock_ipcbus_notify();
 	return 0;
 }
 
@@ -579,6 +581,7 @@ int vsock_transport_unregister(const vsock_transport_ops*ops){
 		spinlock_unlock(&endpoint->lock);
 	}
 	spinlock_unlock(&vsock_transport_lock);
+	vsock_ipcbus_notify();
 	while((node=list_queue_pop(&dropped))){
 		container_val(child,node,vsock_transport_endpoint,pending_node);
 		vsock_transport_endpoint_remove(child);
@@ -633,6 +636,7 @@ int vsock_transport_reset(const vsock_transport_ops*ops,int error){
 		spinlock_unlock(&endpoint->lock);
 	}
 	spinlock_unlock(&vsock_transport_lock);
+	vsock_ipcbus_notify();
 	while((node=list_queue_pop(&dropped))){
 		container_val(child,node,vsock_transport_endpoint,pending_node);
 		vsock_transport_endpoint_remove(child);
@@ -1127,6 +1131,30 @@ uint32_t vsock_transport_local_cid(void){
 	if(vsock_transport)cid=vsock_transport->get_local_cid();
 	spinlock_unlock(&vsock_transport_lock);
 	return cid;
+}
+
+const char*vsock_transport_name(void){
+	const char*name=NULL;
+	spinlock_lock(&vsock_transport_lock);
+	if(vsock_transport)name=vsock_transport->name;
+	spinlock_unlock(&vsock_transport_lock);
+	return name;
+}
+
+bool vsock_transport_online(void){
+	bool online;
+	spinlock_lock(&vsock_transport_lock);
+	online=vsock_transport!=NULL;
+	spinlock_unlock(&vsock_transport_lock);
+	return online;
+}
+
+uint32_t vsock_transport_max_payload(void){
+	uint32_t max_payload=0;
+	spinlock_lock(&vsock_transport_lock);
+	if(vsock_transport)max_payload=vsock_transport->max_payload;
+	spinlock_unlock(&vsock_transport_lock);
+	return max_payload;
 }
 
 static int vsock_host_endpoint_register(
