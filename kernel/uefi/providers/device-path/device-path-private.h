@@ -4,4 +4,6 @@
 #define DEVICE_PATH_UTILITIES_METHOD_COUNT 8
 #define DEVICE_PATH_TO_TEXT_METHOD_COUNT 2
 #define DEVICE_PATH_FROM_TEXT_METHOD_COUNT 2
+#include<kernel/firmware/efi-domain.h>
+extern efi_status efi_device_path_call(efi_domain*domain,unsigned method,const uint64_t*args,uintn_t*result);
 #endif

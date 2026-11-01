@@ -16,6 +16,7 @@
 #include<efi/protocols/device_path_from_text.h>
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/providers/provider-private.h"
+#include"../../uefi/providers/device-path/device-path-private.h"
 
 static unsigned passed,failed;
 
@@ -119,7 +120,50 @@ done:
 }
 
 static uintn_t device_path_invoke(efi_domain*domain,efi_provider_type type,unsigned method,uint64_t*arguments){
-	return (uintn_t)efi_provider_invoke(domain,type,method,arguments);
+	return (uintn_t)efi_provider_invoke(domain,type,method,arguments+1);
+}
+
+static void malformed_utilities(efi_domain*domain,uintn_t path_page,uintn_t text_page,uintn_t meta_page){
+	uint8_t*path=(void*)mm_phys_to_virt(path_page);
+	uintn_t*meta=(void*)mm_phys_to_virt(meta_page);
+	const uint8_t malformed[]={1,1,6,0,0,0,0x7f,1,4,0,1,1,2,0};
+	memzero(path,PAGE_SIZE);
+	memcpy(path,malformed,sizeof(malformed));
+	const unsigned methods[]={0,1,2,3,4,5,6,9};
+	for(size_t index=0;index<ARRAY_SIZE(methods);index++){
+		uint64_t args[3]={path_page,0,0};
+		if(methods[index]==5){meta[0]=path_page;meta[1]=123;args[0]=meta_page;args[1]=meta_page+sizeof(uintn_t);}
+		uintn_t result=123;
+		check(efi_device_path_call(domain,methods[index],args,&result)==EFI_INVALID_PARAMETER&&!result,
+			"every full-path utility rejects an invalid node after a valid first instance");
+		if(methods[index]==5)check(meta[0]==path_page&&meta[1]==123,"failed instance validation preserves both output arguments");
+	}
+	const uint8_t file_node[]={4,4,8,0,'a',0,'b',0};
+	memcpy(path,file_node,sizeof(file_node));
+	uint64_t args[3]={path_page,0,0};
+	uintn_t result=123;
+	check(efi_device_path_call(domain,8,args,&result)==EFI_INVALID_PARAMETER&&!result,
+		"node text rejects an unterminated UTF-16 file node");
+	args[0]=0,args[1]=path_page;
+	check(efi_device_path_call(domain,3,args,&result)==EFI_INVALID_PARAMETER&&!result,
+		"AppendDeviceNode rejects malformed single nodes without requiring a path terminator");
+	args[0]=0x7f,args[1]=0xff,args[2]=8;
+	check(efi_device_path_call(domain,7,args,&result)==EFI_INVALID_PARAMETER&&!result,
+		"CreateDeviceNode rejects an oversized end node");
+	char16*text=(void*)mm_phys_to_virt(text_page);
+	const char16 broken[]=L"Pci(0,0),";
+	memcpy(text,broken,sizeof(broken));
+	args[0]=text_page;
+	check(efi_device_path_call(domain,11,args,&result)==EFI_INVALID_PARAMETER&&!result,
+		"text paths reject empty trailing instances");
+	const char16 unknown[]=L"Unsupported(0)";
+	memcpy(text,unknown,sizeof(unknown));
+	check(efi_device_path_call(domain,10,args,&result)==EFI_UNSUPPORTED&&!result,
+		"the bounded text grammar reports unsupported node names internally");
+	check(!efi_provider_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,10,args),
+		"pointer-returning EFI methods expose NULL rather than an integer error pointer");
+	check(efi_device_path_call(domain,12,args,&result)==EFI_UNSUPPORTED&&!result,
+		"unknown internal method IDs use EFI_UNSUPPORTED");
 }
 
 static void device_path_protocols(void){
@@ -232,6 +276,7 @@ static void device_path_protocols(void){
 		!actual[15]&&!memcmp(actual+16,expected_path,sizeof(expected_path)),
 		"DevicePathUtilities appends an instance without overwriting it");
 	if(combined)efi_domain_free_pool(domain,combined);
+	malformed_utilities(domain,path_page,text_page,meta_page);
 done:
 	if(path_page)efi_domain_free_owned(domain,path_page,1);
 	if(text_page)efi_domain_free_owned(domain,text_page,1);

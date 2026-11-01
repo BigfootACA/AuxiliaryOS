@@ -2,6 +2,10 @@
 
 #include"image-contract.h"
 #include<limits.h>
+#include<efi/guids/debug_image_info.h>
+#include<efi/protocols/device_path_utils.h>
+#include<efi/protocols/device_path_to_text.h>
+#include<efi/protocols/device_path_from_text.h>
 
 #ifndef EFI_IMAGE_PARENT_MODE
 #define EFI_IMAGE_PARENT_MODE IMAGE_PARENT_FULL
@@ -56,6 +60,12 @@ void*memset(void*destination,int value,size_t size){
 	return destination;
 }
 
+int memcmp(const void*first,const void*second,size_t size){
+	const uint8_t*left=first,*right=second;
+	for(size_t index=0;index<size;index++)if(left[index]!=right[index])return left[index]-right[index];
+	return 0;
+}
+
 static bool status_is(efi_status actual,efi_status expected){
 	if(actual==expected)return true;
 	actual_status=actual;
@@ -81,6 +91,53 @@ static bool get_loaded(efi_loaded_image_protocol**loaded){
 		valid(*loaded!=NULL,L"missing LoadedImage interface");
 }
 
+static bool debug_image(bool present){
+	const efi_guid guid=EFI_DEBUG_IMAGE_INFO_TABLE_GUID;
+	efi_debug_image_info_table_header*table=NULL;
+	for(uintn_t index=0;index<system_table->entries;index++){
+		const efi_configuration_table*entry=system_table->cfg_table+index;
+		if(!memcmp(&entry->guid,&guid,sizeof(guid)))table=entry->table;
+	}
+	if(!valid(table&&!(table->update_status&EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS),L"debug table update incomplete"))return false;
+	efi_debug_image_info*entries=(void*)table->efi_debug_image_info_table;
+	unsigned matches=0;
+	for(uint32_t index=0;index<table->table_size;index++){
+		efi_debug_image_info_normal*normal=(void*)entries[index].normal_image;
+		if(normal->image_handle!=(uintn_t)current_child)continue;
+		matches++;
+		efi_loaded_image_protocol*loaded=NULL;
+		if(!get_loaded(&loaded)||!valid(normal->image_info_type==EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL&&
+			normal->loaded_image_protocol_instance==(uintn_t)loaded&&(void*)loaded!=current_child,
+			L"debug image interface differs from HandleProtocol"))return false;
+	}
+	return valid(matches==(present?1U:0U)&&(table->update_status&EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED),
+		L"debug table did not reflect image load or exit");
+}
+
+static bool device_path_abi(void){
+	const efi_guid utilities_guid=EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
+	const efi_guid to_text_guid=EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
+	const efi_guid from_text_guid=EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID;
+	efi_device_path_utilities_protocol*utilities=NULL;
+	efi_device_path_to_text_protocol*to_text=NULL;
+	efi_device_path_from_text_protocol*from_text=NULL;
+	if(!status_is(boot->locate_proto(&utilities_guid,NULL,(void**)&utilities),EFI_SUCCESS)||
+		!status_is(boot->locate_proto(&to_text_guid,NULL,(void**)&to_text),EFI_SUCCESS)||
+		!status_is(boot->locate_proto(&from_text_guid,NULL,(void**)&from_text),EFI_SUCCESS))return false;
+	const char16 expected[]=L"PciRoot(0x0)/Pci(0x1f,0x2)/File(\\EFI\\BOOT\\BOOTAA64.EFI)";
+	efi_device_path_protocol*path=from_text->convert_text_to_device_path(expected);
+	if(!valid(path!=NULL,L"native DevicePathFromText ABI"))return false;
+	char16*text=to_text->convert_device_path_to_text(path,false,false);
+	bool same=text&&!memcmp(text,expected,sizeof(expected))&&utilities->get_device_path_size(path)>sizeof(*path)&&
+		!utilities->is_device_path_multi_instance(path);
+	if(text)boot->free_pool(text);
+	boot->free_pool(path);
+	efi_device_path_protocol*node=utilities->create_device_node(1,1,6);
+	if(!valid(same&&node&&node->type==1&&node->sub_type==1&&node->length==6,L"native DevicePath utility ABI"))return false;
+	boot->free_pool(node);
+	return true;
+}
+
 static bool prepare(const image_blob*blob,image_child_mode mode,efi_status desired){
 	contract=(image_contract){
 		.signature=EFI_IMAGE_CONTRACT_SIGNATURE,
@@ -94,6 +151,8 @@ static bool prepare(const image_blob*blob,image_child_mode mode,efi_status desir
 	if(!status_is(boot->load_image(false,parent_handle,NULL,(void*)blob->start,blob_size(blob),&current_child),EFI_SUCCESS))return false;
 	efi_loaded_image_protocol*loaded=NULL;
 	if(!get_loaded(&loaded))return false;
+	if(!debug_image(true))return false;
+	if(!device_path_abi())return false;
 	if(!valid(!loaded->load_options&&!loaded->load_options_size&&!loaded->unload,L"LoadImage initialized patchable fields incorrectly"))
 		return false;
 	loaded->load_options=&contract;
@@ -106,6 +165,7 @@ static bool child_complete(efi_status status,efi_status desired,bool resident){
 		return false;
 	if(!valid(contract.child==current_child,L"entry image handle differs from LoadImage output"))return false;
 	if(!resident){
+		if(!debug_image(false))return false;
 		if(!status_is(boot->unload_image(current_child),EFI_INVALID_PARAMETER))return false;
 		void*interface=NULL;
 		if(!status_is(boot->handle_proto(current_child,&loaded_guid,&interface),EFI_INVALID_PARAMETER))return false;

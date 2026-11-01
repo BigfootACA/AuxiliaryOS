@@ -71,7 +71,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" >"$LOGDIR/build.log" 2>&1
 fi
 cp --reflink=auto "$KERNEL_ELF" "$LOGDIR/kernel.elf"
-boot_commandline='loglevel=6'
+boot_commandline='loglevel=6 usb_gadget_functions=adb'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi

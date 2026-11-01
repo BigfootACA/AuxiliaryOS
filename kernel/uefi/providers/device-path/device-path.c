@@ -8,7 +8,7 @@
 #include<efi/protocols/device_path_from_text.h>
 
 typedef struct device_path_state{uintn_t utilities,to_text,from_text,stubs;}device_path_state;
-typedef struct text_buffer{char16*data;size_t units,capacity;}text_buffer;
+typedef struct text_buffer{char16*data;size_t units,capacity;efi_status error;}text_buffer;
 static const efi_guid utilities_guid=EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
 static const efi_guid to_text_guid=EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
 static const efi_guid from_text_guid=EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID;
@@ -22,29 +22,41 @@ static bool path_size(const uint8_t*path,size_t limit,size_t*length,bool*multipl
 	return true;
 }
 
-static uintn_t allocate_result(efi_domain*domain,const void*data,size_t size){
+static uintn_t allocate_result(efi_domain*domain,const void*data,size_t size,efi_status*status){
 	uintn_t address=0;
-	if(!size||efi_domain_allocate_pool(domain,efi_bs_data,size,&address)!=EFI_SUCCESS)return 0;
-	if(mm_copy_to_user(domain->mm,address,data,size)){efi_domain_free_pool(domain,address);return 0;}
+	if(!size){*status=EFI_INVALID_PARAMETER;return 0;}
+	*status=efi_domain_allocate_pool(domain,efi_bs_data,size,&address);
+	if(*status!=EFI_SUCCESS)return 0;
+	if(mm_copy_to_user(domain->mm,address,data,size)){
+		efi_domain_free_pool(domain,address);
+		*status=EFI_INVALID_PARAMETER;
+		return 0;
+	}
 	return address;
 }
 
-static bool read_path(efi_domain*domain,uintn_t address,uint8_t**path,size_t*size){
+static bool read_path(efi_domain*domain,uintn_t address,uint8_t**path,size_t*size,efi_status*status){
 	*path=NULL;
 	*size=0;
 	if(!address)return true;
-	return efi_protocol_read_path(domain,address,(void**)path,size)==EFI_SUCCESS;
+	efi_status read=efi_protocol_read_path(domain,address,(void**)path,size);
+	if(read!=EFI_SUCCESS)*status=read;
+	return read==EFI_SUCCESS;
 }
 
-static uint8_t*read_node(efi_domain*domain,uintn_t address,size_t*length){
+static uint8_t*read_node(efi_domain*domain,uintn_t address,size_t*length,efi_status*status){
 	efi_device_path_protocol header;
 	if(!address||!efi_provider_user_range(domain->mm,address,sizeof(header),VM_READ)||
 		mm_copy_from_user(domain->mm,&header,address,sizeof(header))||
 		header.length<sizeof(header))return NULL;
 	if(!efi_provider_user_range(domain->mm,address,header.length,VM_READ))return NULL;
 	uint8_t*node=malloc(header.length);
-	if(!node)return NULL;
+	if(!node){*status=EFI_OUT_OF_RESOURCES;return NULL;}
 	if(mm_copy_from_user(domain->mm,node,address,header.length)){
+		free(node);
+		return NULL;
+	}
+	if(efi_path_validate_node(node,header.length)){
 		free(node);
 		return NULL;
 	}
@@ -52,10 +64,11 @@ static uint8_t*read_node(efi_domain*domain,uintn_t address,size_t*length){
 	return node;
 }
 
-static char16*read_text(efi_domain*domain,uintn_t address,size_t*units){
+static char16*read_text(efi_domain*domain,uintn_t address,size_t*units,efi_status*status){
 	size_t maximum=EFI_PATH_MAX_BYTES/sizeof(char16),count=0;
 	char16*buffer=malloc(EFI_PATH_MAX_BYTES);
-	if(!buffer||!address)goto fail;
+	if(!buffer){*status=EFI_OUT_OF_RESOURCES;return NULL;}
+	if(!address)goto fail;
 	if(address>UINTN_MAX-(maximum-1)*sizeof(char16))goto fail;
 	while(count<maximum){
 		char16 value;
@@ -75,11 +88,11 @@ fail:
 static bool text_reserve(text_buffer*b,size_t extra){
 	size_t required=b->units+extra+1;
 	if(required<=b->capacity)return true;
-	if(required>EFI_PATH_MAX_BYTES/sizeof(char16))return false;
+	if(required>EFI_PATH_MAX_BYTES/sizeof(char16)){b->error=EFI_INVALID_PARAMETER;return false;}
 	size_t capacity=MAX(required,b->capacity?b->capacity*2:64);
 	capacity=MIN(capacity,EFI_PATH_MAX_BYTES/sizeof(char16));
 	char16*data=realloc(b->data,capacity*sizeof(*data));
-	if(!data)return false;
+	if(!data){b->error=EFI_OUT_OF_RESOURCES;return false;}
 	b->data=data;
 	b->capacity=capacity;
 	return true;
@@ -149,6 +162,16 @@ static bool node_text(text_buffer*b,const uint8_t*node,size_t length){
 		return text_value(b,L"Pci(0x")&&text_hex(b,device,0)&&text_value(b,L",0x")&&
 			text_hex(b,function,0)&&text_value(b,L")");
 	}
+	if(header.type==2&&header.sub_type==1&&header.length==12){
+		uint32_t hid,uid;
+		memcpy(&hid,node+4,sizeof(hid));
+		memcpy(&uid,node+8,sizeof(uid));
+		if(hid==0x0a0341d0)return text_value(b,L"PciRoot(0x")&&text_hex(b,uid,0)&&text_character(b,L')');
+		return text_value(b,L"Acpi(0x")&&text_hex(b,hid,0)&&text_value(b,L",0x")&&
+			text_hex(b,uid,0)&&text_character(b,L')');
+	}
+	if(header.type==4&&header.sub_type==4)return text_value(b,L"File(")&&
+		text_units(b,(const void*)(node+4),(header.length-6)/sizeof(char16))&&text_character(b,L')');
 	if(!text_value(b,L"Path(")||!text_decimal(b,header.type)||!text_character(b,L',')||
 		!text_decimal(b,header.sub_type))return false;
 	for(size_t i=sizeof(header);i<header.length;i++){
@@ -158,11 +181,11 @@ static bool node_text(text_buffer*b,const uint8_t*node,size_t length){
 	return text_character(b,L')');
 }
 
-static uintn_t path_text(efi_domain*domain,const uint8_t*path,size_t size){
+static uintn_t path_text(efi_domain*domain,const uint8_t*path,size_t size,efi_status*status){
 	text_buffer text={0};
 	uintn_t result=0;
 	size_t offset=0;
-	if(!text_reserve(&text,0))return 0;
+	if(!text_reserve(&text,0)){*status=EFI_OUT_OF_RESOURCES;return 0;}
 	text.data[0]=0;
 	while(offset+sizeof(efi_device_path_protocol)<=size){
 		efi_device_path_protocol header;
@@ -175,8 +198,9 @@ static uintn_t path_text(efi_domain*domain,const uint8_t*path,size_t size){
 			!node_text(&text,path+offset,header.length))goto done;
 		offset+=header.length;
 	}
-	result=allocate_result(domain,text.data,(text.units+1)*sizeof(char16));
+	result=allocate_result(domain,text.data,(text.units+1)*sizeof(char16),status);
 done:
+	if(text.error)*status=text.error;
 	free(text.data);
 	return result;
 }
@@ -227,23 +251,47 @@ static bool parse_number(const char16*text,const char16*end,uint32_t*value){
 	return true;
 }
 
-static uintn_t text_to_node(efi_domain*domain,const char16*text,size_t units){
+static uintn_t text_to_node(efi_domain*domain,const char16*text,size_t units,efi_status*status){
 	const char16*end=text+units;
 	const char16*open=text_find(text,end,L'(');
 	const char16*close=open?text_find(open+1,end,L')'):NULL;
 	if(!open||open==text||!close||close!=end-1)return 0;
 	size_t name_units=open-text;
+	if(text_equal(text,name_units,L"File")){
+		size_t payload=close-open-1;
+		if(payload>(UINT16_MAX-6)/sizeof(char16))return 0;
+		size_t length=6+payload*sizeof(char16);
+		uint8_t*node=calloc(length,1);
+		if(!node){*status=EFI_OUT_OF_RESOURCES;return 0;}
+		efi_device_path_protocol header={4,4,length};
+		memcpy(node,&header,sizeof(header));
+		memcpy(node+4,open+1,payload*sizeof(char16));
+		uintn_t result=allocate_result(domain,node,length,status);
+		free(node);
+		return result;
+	}
+	if(text_equal(text,name_units,L"PciRoot")||text_equal(text,name_units,L"Acpi")){
+		uint32_t hid=0x0a0341d0,uid;
+		const char16*comma=text_find(open+1,close,L',');
+		if(text_equal(text,name_units,L"PciRoot")){
+			if(!parse_number(open+1,close,&uid))return 0;
+		}else if(!comma||!parse_number(open+1,comma,&hid)||!parse_number(comma+1,close,&uid))return 0;
+		uint8_t node[12]={2,1,sizeof(node)};
+		memcpy(node+4,&hid,sizeof(hid));
+		memcpy(node+8,&uid,sizeof(uid));
+		return allocate_result(domain,node,sizeof(node),status);
+	}
 	if(text_equal(text,name_units,L"Pci")){
 		const char16*comma=text_find(open+1,close,L',');
 		uint32_t device,function;
 		if(!comma||!parse_number(open+1,comma,&device)||!parse_number(comma+1,close,&function)||
-			device>UINT8_MAX||function>UINT8_MAX)return 0;
+			device>31||function>7)return 0;
 		uint8_t node[6]={DEVICE_PATH_TYPE_HARDWARE_DEVICE,1,sizeof(node)};
 		node[4]=(uint8_t)function;
 		node[5]=(uint8_t)device;
-		return allocate_result(domain,node,sizeof(node));
+		return allocate_result(domain,node,sizeof(node),status);
 	}
-	if(!text_equal(text,name_units,L"Path"))return 0;
+	if(!text_equal(text,name_units,L"Path")){*status=EFI_UNSUPPORTED;return 0;}
 	const char16*first=text_find(open+1,close,L',');
 	if(!first)return 0;
 	const char16*second=text_find(first+1,close,L',');
@@ -254,7 +302,7 @@ static uintn_t text_to_node(efi_domain*domain,const char16*text,size_t units){
 	if(payload%2||sizeof(efi_device_path_protocol)+payload/2>UINT16_MAX)return 0;
 	size_t length=sizeof(efi_device_path_protocol)+payload/2;
 	uint8_t*node=malloc(length);
-	if(!node)return 0;
+	if(!node){*status=EFI_OUT_OF_RESOURCES;return 0;}
 	efi_device_path_protocol header={
 		.type=(uint8_t)type,.sub_type=(uint8_t)sub_type,.length=(uint16_t)length
 	};
@@ -267,23 +315,24 @@ static uintn_t text_to_node(efi_domain*domain,const char16*text,size_t units){
 		}
 		node[sizeof(header)+i]=(uint8_t)byte;
 	}
-	uintn_t result=allocate_result(domain,node,length);
+	uintn_t result=efi_path_validate_node(node,length)?0:allocate_result(domain,node,length,status);
 	free(node);
 	return result;
 }
 
-static bool bytes_reserve(uint8_t**data,size_t*capacity,size_t required){
+static bool bytes_reserve(uint8_t**data,size_t*capacity,size_t required,efi_status*status){
 	if(required<=*capacity)return true;
 	size_t next=MAX(required,*capacity?*capacity*2:64);
-	if(next>EFI_PATH_MAX_BYTES)return false;
+	if(required>EFI_PATH_MAX_BYTES){*status=EFI_INVALID_PARAMETER;return false;}
+	next=MIN(next,(size_t)EFI_PATH_MAX_BYTES);
 	uint8_t*grown=realloc(*data,next);
-	if(!grown)return false;
+	if(!grown){*status=EFI_OUT_OF_RESOURCES;return false;}
 	*data=grown;
 	*capacity=next;
 	return true;
 }
 
-static uintn_t text_to_path(efi_domain*domain,const char16*text,size_t units){
+static uintn_t text_to_path(efi_domain*domain,const char16*text,size_t units,efi_status*status){
 	uint8_t*data=NULL;
 	size_t total=0,capacity=0;
 	bool have=false,pending_instance=false;
@@ -295,7 +344,7 @@ static uintn_t text_to_path(efi_domain*domain,const char16*text,size_t units){
 			efi_device_path_protocol instance={
 				DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_INSTANCE_END,sizeof(instance)
 			};
-			if(!bytes_reserve(&data,&capacity,total+sizeof(instance)))goto done;
+			if(!bytes_reserve(&data,&capacity,total+sizeof(instance),status))goto done;
 			memcpy(data+total,&instance,sizeof(instance));
 			total+=sizeof(instance);
 			pending_instance=true;
@@ -305,14 +354,15 @@ static uintn_t text_to_path(efi_domain*domain,const char16*text,size_t units){
 		const char16*close=text_find(text+offset,text+units,L')');
 		if(!close)goto done;
 		size_t node_units=close-(text+offset)+1;
-		uintn_t node=text_to_node(domain,text+offset,node_units);
+		uintn_t node=text_to_node(domain,text+offset,node_units,status);
 		if(!node)goto done;
+		*status=EFI_INVALID_PARAMETER;
 		efi_device_path_protocol header;
 		if(mm_copy_from_user(domain->mm,&header,node,sizeof(header))){
 			efi_domain_free_pool(domain,node);
 			goto done;
 		}
-		if(header.length<sizeof(header)||!bytes_reserve(&data,&capacity,total+header.length)){
+		if(header.length<sizeof(header)||!bytes_reserve(&data,&capacity,total+header.length,status)){
 			efi_domain_free_pool(domain,node);
 			goto done;
 		}
@@ -332,42 +382,45 @@ static uintn_t text_to_path(efi_domain*domain,const char16*text,size_t units){
 	}
 	if(!have||pending_instance)goto done;
 	efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
-	if(!bytes_reserve(&data,&capacity,total+sizeof(end)))goto done;
+	if(!bytes_reserve(&data,&capacity,total+sizeof(end),status))goto done;
 	memcpy(data+total,&end,sizeof(end));
 	total+=sizeof(end);
-	result=allocate_result(domain,data,total);
+	size_t validated;
+	if(efi_path_validate(data,total,&validated,NULL)||validated!=total)goto done;
+	result=allocate_result(domain,data,total,status);
 done:
 	free(data);
 	return result;
 }
 
-static uintn_t append_path(efi_domain*domain,const uint8_t*left,size_t left_limit,const uint8_t*right,size_t right_limit){
+static uintn_t append_path(efi_domain*domain,const uint8_t*left,size_t left_limit,const uint8_t*right,size_t right_limit,efi_status*status){
 	size_t left_size,right_size;
 	if(!left){
-		if(right&&path_size(right,right_limit,&right_size,NULL))return allocate_result(domain,right,right_size);
+		if(right&&path_size(right,right_limit,&right_size,NULL))return allocate_result(domain,right,right_size,status);
 		efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
-		return right?0:allocate_result(domain,&end,sizeof(end));
+		return right?0:allocate_result(domain,&end,sizeof(end),status);
 	}
-	if(!right)return path_size(left,left_limit,&left_size,NULL)?allocate_result(domain,left,left_size):0;
+	if(!right)return path_size(left,left_limit,&left_size,NULL)?allocate_result(domain,left,left_size,status):0;
 	if(!path_size(left,left_limit,&left_size,NULL)||!path_size(right,right_limit,&right_size,NULL))return 0;
 	size_t total=left_size+right_size-sizeof(efi_device_path_protocol);
+	if(total>EFI_PATH_MAX_BYTES)return 0;
 	uint8_t*buffer=malloc(total);
-	if(!buffer)return 0;
+	if(!buffer){*status=EFI_OUT_OF_RESOURCES;return 0;}
 	memcpy(buffer,left,left_size-sizeof(efi_device_path_protocol));
 	memcpy(buffer+left_size-sizeof(efi_device_path_protocol),right,right_size);
-	uintn_t result=allocate_result(domain,buffer,total);
+	uintn_t result=allocate_result(domain,buffer,total,status);
 	free(buffer);
 	return result;
 }
 
-static uintn_t append_node(efi_domain*domain,const uint8_t*path,size_t limit,const uint8_t*node,size_t node_size){
+static uintn_t append_node(efi_domain*domain,const uint8_t*path,size_t limit,const uint8_t*node,size_t node_size,efi_status*status){
 	if(!node){
 		if(path){
 			size_t size;
-			return path_size(path,limit,&size,NULL)?allocate_result(domain,path,size):0;
+			return path_size(path,limit,&size,NULL)?allocate_result(domain,path,size,status):0;
 		}
 		efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
-		return allocate_result(domain,&end,sizeof(end));
+		return allocate_result(domain,&end,sizeof(end),status);
 	}
 	efi_device_path_protocol header;
 	if(node_size<sizeof(header))return 0;
@@ -376,8 +429,9 @@ static uintn_t append_node(efi_domain*domain,const uint8_t*path,size_t limit,con
 	size_t path_size_value=0;
 	if(path&&!path_size(path,limit,&path_size_value,NULL))return 0;
 	size_t total=(path?path_size_value:sizeof(efi_device_path_protocol))+node_size;
+	if(total>EFI_PATH_MAX_BYTES)return 0;
 	uint8_t*buffer=malloc(total);
-	if(!buffer)return 0;
+	if(!buffer){*status=EFI_OUT_OF_RESOURCES;return 0;}
 	size_t end=0;
 	if(path){
 		memcpy(buffer,path,path_size_value-sizeof(efi_device_path_protocol));
@@ -388,27 +442,28 @@ static uintn_t append_node(efi_domain*domain,const uint8_t*path,size_t limit,con
 		DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(terminator)
 	};
 	memcpy(buffer+end+node_size,&terminator,sizeof(terminator));
-	uintn_t result=allocate_result(domain,buffer,total);
+	uintn_t result=allocate_result(domain,buffer,total,status);
 	free(buffer);
 	return result;
 }
 
-static uintn_t append_instance(efi_domain*domain,const uint8_t*left,size_t left_limit,const uint8_t*right,size_t right_limit){
+static uintn_t append_instance(efi_domain*domain,const uint8_t*left,size_t left_limit,const uint8_t*right,size_t right_limit,efi_status*status){
 	size_t left_size,right_size;
 	if(!left){
-		return right&&path_size(right,right_limit,&right_size,NULL)?allocate_result(domain,right,right_size):0;
+		return right&&path_size(right,right_limit,&right_size,NULL)?allocate_result(domain,right,right_size,status):0;
 	}
 	if(!right||!path_size(left,left_limit,&left_size,NULL)||!path_size(right,right_limit,&right_size,NULL))return 0;
 	size_t total=left_size+right_size;
+	if(total>EFI_PATH_MAX_BYTES)return 0;
 	uint8_t*buffer=malloc(total);
-	if(!buffer)return 0;
+	if(!buffer){*status=EFI_OUT_OF_RESOURCES;return 0;}
 	memcpy(buffer,left,left_size);
 	efi_device_path_protocol instance={
 		DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_INSTANCE_END,sizeof(instance)
 	};
 	memcpy(buffer+left_size-sizeof(instance),&instance,sizeof(instance));
 	memcpy(buffer+left_size,right,right_size);
-	uintn_t result=allocate_result(domain,buffer,total);
+	uintn_t result=allocate_result(domain,buffer,total,status);
 	free(buffer);
 	return result;
 }
@@ -417,7 +472,7 @@ static bool write_uintn(efi_domain*domain,uintn_t address,uintn_t value){
 	return !mm_copy_to_user(domain->mm,address,&value,sizeof(value));
 }
 
-static uintn_t next_instance(efi_domain*domain,uintn_t instance_address,uintn_t size_address){
+static uintn_t next_instance(efi_domain*domain,uintn_t instance_address,uintn_t size_address,efi_status*status){
 	mm_struct*mm=domain->mm;
 	uintn_t current=0,result=0,size=0,next=0;
 	bool complete=false;
@@ -427,7 +482,7 @@ static uintn_t next_instance(efi_domain*domain,uintn_t instance_address,uintn_t 
 	if(current){
 		uint8_t*path=NULL;
 		size_t path_length=0;
-		if(!read_path(domain,current,&path,&path_length))return 0;
+		if(!read_path(domain,current,&path,&path_length,status))return 0;
 		size_t offset=0;
 		while(offset+sizeof(efi_device_path_protocol)<=path_length){
 			efi_device_path_protocol header;
@@ -443,9 +498,9 @@ static uintn_t next_instance(efi_domain*domain,uintn_t instance_address,uintn_t 
 						DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)
 					};
 					memcpy(copy+offset,&end,sizeof(end));
-					result=allocate_result(domain,copy,size);
+					result=allocate_result(domain,copy,size,status);
 					free(copy);
-				}
+				}else *status=EFI_OUT_OF_RESOURCES;
 				complete=true;
 				break;
 			}
@@ -453,140 +508,158 @@ static uintn_t next_instance(efi_domain*domain,uintn_t instance_address,uintn_t 
 		}
 		free(path);
 		if(!complete)return 0;
+		if(!result)return 0;
 	}
 	if(!write_uintn(domain,size_address,size)||!write_uintn(domain,instance_address,next)){
 		if(result)efi_domain_free_pool(domain,result);
+		*status=EFI_INVALID_PARAMETER;
 		return 0;
 	}
+	*status=EFI_SUCCESS;
 	return result;
 }
 
-static uintn_t utilities_invoke(efi_domain*domain,unsigned method,const uint64_t*args){
+static uintn_t utilities_invoke(efi_domain*domain,unsigned method,const uint64_t*args,efi_status*status){
 	uint8_t*first=NULL,*second=NULL;
 	size_t first_size=0,second_size=0;
 	uintn_t result=0;
 	if(method==0){
-		if(!read_path(domain,args[1],&first,&first_size)||!first)return 0;
+		if(!read_path(domain,args[0],&first,&first_size,status))return 0;
+		*status=EFI_SUCCESS;
 		result=first_size;
 		free(first);
 		return result;
 	}
 	if(method==1){
-		if(!read_path(domain,args[1],&first,&first_size)||!first)return 0;
-		result=allocate_result(domain,first,first_size);
+		if(!read_path(domain,args[0],&first,&first_size,status)||!first)return 0;
+		result=allocate_result(domain,first,first_size,status);
 		free(first);
 		return result;
 	}
 	if(method==2){
-		if(!read_path(domain,args[1],&first,&first_size)||
-			!read_path(domain,args[2],&second,&second_size)){
+		if(!read_path(domain,args[0],&first,&first_size,status)||
+			!read_path(domain,args[1],&second,&second_size,status)){
 			free(first);
 			return 0;
 		}
-		result=append_path(domain,first,first_size,second,second_size);
+		result=append_path(domain,first,first_size,second,second_size,status);
 		free(first);
 		free(second);
 		return result;
 	}
 	if(method==3){
-		if(!read_path(domain,args[1],&first,&first_size))return 0;
-		if(args[2]&&!(second=read_node(domain,args[2],&second_size))){
+		if(!read_path(domain,args[0],&first,&first_size,status))return 0;
+		if(args[1]&&!(second=read_node(domain,args[1],&second_size,status))){
 			free(first);
 			return 0;
 		}
-		result=append_node(domain,first,first_size,second,second_size);
+		result=append_node(domain,first,first_size,second,second_size,status);
 		free(first);
 		free(second);
 		return result;
 	}
 	if(method==4){
-		if(!read_path(domain,args[1],&first,&first_size)||
-			!read_path(domain,args[2],&second,&second_size)){
+		if(!read_path(domain,args[0],&first,&first_size,status)||
+			!read_path(domain,args[1],&second,&second_size,status)){
 			free(first);
 			return 0;
 		}
-		result=append_instance(domain,first,first_size,second,second_size);
+		result=append_instance(domain,first,first_size,second,second_size,status);
 		free(first);
 		free(second);
 		return result;
 	}
-	if(method==5)return next_instance(domain,args[1],args[2]);
+	if(method==5)return next_instance(domain,args[0],args[1],status);
 	if(method==6){
 		bool multiple=false;
-		if(!read_path(domain,args[1],&first,&first_size)||!first)return 0;
-		result=path_size(first,first_size,&first_size,&multiple)&&multiple;
+		if(!read_path(domain,args[0],&first,&first_size,status))return 0;
+		result=first&&path_size(first,first_size,&first_size,&multiple)&&multiple;
+		*status=EFI_SUCCESS;
 		free(first);
 		return result;
 	}
 	if(method==7){
-		uint16_t length=(uint16_t)args[3];
+		uint16_t length=(uint16_t)args[2];
+		if(args[0]>UINT8_MAX||args[1]>UINT8_MAX||args[2]>UINT16_MAX)return 0;
 		if(length<sizeof(efi_device_path_protocol))return 0;
 		uint8_t*node=calloc(length,1);
-		if(!node)return 0;
+		if(!node){*status=EFI_OUT_OF_RESOURCES;return 0;}
 		efi_device_path_protocol header={
-			.type=(uint8_t)args[1],.sub_type=(uint8_t)args[2],.length=length
+			.type=(uint8_t)args[0],.sub_type=(uint8_t)args[1],.length=length
 		};
 		memcpy(node,&header,sizeof(header));
-		result=allocate_result(domain,node,length);
+		result=efi_path_validate_node(node,length)?0:allocate_result(domain,node,length,status);
 		free(node);
 		return result;
 	}
 	return 0;
 }
 
-static uintn_t text_node_output(efi_domain*domain,uintn_t address){
+static uintn_t text_node_output(efi_domain*domain,uintn_t address,efi_status*status){
 	size_t length=0;
-	uint8_t*node=read_node(domain,address,&length);
+	uint8_t*node=read_node(domain,address,&length,status);
 	if(!node)return 0;
 	text_buffer text={0};
 	uintn_t result=0;
 	if(text_reserve(&text,0)&&node_text(&text,node,length))
-		result=allocate_result(domain,text.data,(text.units+1)*sizeof(char16));
+		result=allocate_result(domain,text.data,(text.units+1)*sizeof(char16),status);
+	if(text.error)*status=text.error;
 	free(text.data);
 	free(node);
 	return result;
 }
 
-static uintn_t path_text_output(efi_domain*domain,uintn_t address){
+static uintn_t path_text_output(efi_domain*domain,uintn_t address,efi_status*status){
 	uint8_t*path=NULL;
 	size_t size=0;
-	if(!read_path(domain,address,&path,&size)||!path)return 0;
-	uintn_t result=path_text(domain,path,size);
+	if(!read_path(domain,address,&path,&size,status)||!path)return 0;
+	uintn_t result=path_text(domain,path,size,status);
 	free(path);
 	return result;
 }
 
-static uintn_t text_node_input(efi_domain*domain,uintn_t address){
+static uintn_t text_node_input(efi_domain*domain,uintn_t address,efi_status*status){
 	size_t units=0;
-	char16*text=read_text(domain,address,&units);
+	char16*text=read_text(domain,address,&units,status);
 	if(!text)return 0;
-	uintn_t result=text_to_node(domain,text,units);
+	uintn_t result=text_to_node(domain,text,units,status);
 	free(text);
 	return result;
 }
 
-static uintn_t text_path_input(efi_domain*domain,uintn_t address){
+static uintn_t text_path_input(efi_domain*domain,uintn_t address,efi_status*status){
 	size_t units=0;
-	char16*text=read_text(domain,address,&units);
+	char16*text=read_text(domain,address,&units,status);
 	if(!text)return 0;
-	uintn_t result=text_to_path(domain,text,units);
+	uintn_t result=text_to_path(domain,text,units,status);
 	free(text);
 	return result;
 }
 
 static unsigned provider_argument_count(unsigned method){
-	static const uint8_t counts[]={2,2,3,3,3,3,2,4,4,4,2,2};
+	static const uint8_t counts[]={1,1,2,2,2,2,1,3,3,3,1,1};
 	return method<ARRAY_SIZE(counts)?counts[method]:0;
+}
+
+efi_status efi_device_path_call(efi_domain*domain,unsigned method,const uint64_t*args,uintn_t*result){
+	if(!domain||!args||!result)return EFI_INVALID_PARAMETER;
+	*result=0;
+	if(!provider_argument_count(method))return EFI_UNSUPPORTED;
+	if(!efi_event_live(domain))return EFI_NOT_READY;
+	efi_status status=EFI_INVALID_PARAMETER;
+	if(method<DEVICE_PATH_UTILITIES_METHOD_COUNT)*result=utilities_invoke(domain,method,args,&status);
+	else if(method==8)*result=text_node_output(domain,args[0],&status);
+	else if(method==9)*result=path_text_output(domain,args[0],&status);
+	else if(method==10)*result=text_node_input(domain,args[0],&status);
+	else if(method==11)*result=text_path_input(domain,args[0],&status);
+	return status;
 }
 
 static efi_status provider_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)data;
-	if(method<DEVICE_PATH_UTILITIES_METHOD_COUNT)return (efi_status)utilities_invoke(domain,method,args);
-	if(method==8)return (efi_status)text_node_output(domain,args[1]);
-	if(method==9)return (efi_status)path_text_output(domain,args[1]);
-	if(method==10)return (efi_status)text_node_input(domain,args[1]);
-	if(method==11)return (efi_status)text_path_input(domain,args[1]);
-	return EFI_UNSUPPORTED;
+	uintn_t result=0;
+	(void)efi_device_path_call(domain,method,args,&result);
+	return result;
 }
 
 static void destroy(efi_domain*domain,void*data);

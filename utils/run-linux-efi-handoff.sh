@@ -79,7 +79,7 @@ if [ "$DEVICE_TOPOLOGY" = minimal ];then diagnostics+=(--minimal);fi
 target_level=1
 if [ "$virtualization" = on ];then target_level=2;fi
 diagnostics+=(--target-level "$target_level" --gdb-socket "$LOGDIR/gdb.sock")
-boot_commandline='loglevel=6'
+boot_commandline='loglevel=6 usb_gadget_functions=adb'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi

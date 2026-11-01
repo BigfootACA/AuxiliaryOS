@@ -40,6 +40,28 @@ int efi_utf8_to_utf16(const char*source,char16*destination,size_t capacity,size_
 	return 0;
 }
 
+int efi_path_validate_node(const void*data,size_t size){
+	efi_device_path_protocol node;
+	if(!data||size<sizeof(node))return EINVAL;
+	memcpy(&node,data,sizeof(node));
+	if(node.length!=size||size>UINT16_MAX)return EINVAL;
+	if(node.type==DEVICE_PATH_TYPE_END)return size==sizeof(node)&&
+		(node.sub_type==DEVICE_PATH_SUB_TYPE_END||node.sub_type==DEVICE_PATH_SUB_TYPE_INSTANCE_END)?0:EINVAL;
+	if(!node.type||node.type>5||!node.sub_type)return EINVAL;
+	if(node.type==1&&node.sub_type==1&&size!=6)return EINVAL;
+	if(node.type==2&&node.sub_type==1&&size!=12)return EINVAL;
+	if(node.type==4&&node.sub_type==4){
+		if(size<6||size%2)return EINVAL;
+		for(size_t offset=sizeof(node);offset<size;offset+=sizeof(char16)){
+			char16 value;
+			memcpy(&value,(const uint8_t*)data+offset,sizeof(value));
+			if(!value)return offset+sizeof(value)==size?0:EINVAL;
+		}
+		return EINVAL;
+	}
+	return 0;
+}
+
 int efi_path_validate(const void*path,size_t limit,size_t*size,bool*multiple){
 	const uint8_t*bytes=path;
 	size_t offset=0;
@@ -51,6 +73,7 @@ int efi_path_validate(const void*path,size_t limit,size_t*size,bool*multiple){
 		if(limit-offset<sizeof(node))return EINVAL;
 		memcpy(&node,bytes+offset,sizeof(node));
 		if(node.length<sizeof(node)||node.length>limit-offset)return EINVAL;
+		if(efi_path_validate_node(bytes+offset,node.length))return EINVAL;
 		if(node.type==DEVICE_PATH_TYPE_END){
 			if(node.length!=sizeof(node))return EINVAL;
 			if(node.sub_type==DEVICE_PATH_SUB_TYPE_END){
