@@ -81,8 +81,15 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
 (fixture / "home/tester/.ssh/authorized_keys").chmod(0o600)
 (fixture / "sshd-passwd").write_text(
     "root::0:0:root:/:/bin/sh\ntester::1001:1001:SSH test:/home/tester:/bin/sh\n"
-    "other::1002:1002:Other test:/home/other:/bin/sh\n")
-(fixture / "sshd-group").write_text("tester:x:1001:\nstaff:x:2000:tester\n")
+    "other::1002:1002:Other test:/home/other:/bin/sh\n"
+    # The system service accounts of kernel/fs/kifs/contents.h: this file
+    # replaces it, and the boot's service units name them.
+    "modemd:x:991:991:Modem service:/:/bin/false\n"
+    "dnsd:x:992:992:DNS service:/:/bin/false\n"
+    "dhcpd:x:993:993:DHCP service:/:/bin/false\n")
+(fixture / "sshd-group").write_text(
+    "tester:x:1001:\nstaff:x:2000:tester\n"
+    "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\n")
 (fixture / "etc").mkdir(exist_ok=True)
 shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
 shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
