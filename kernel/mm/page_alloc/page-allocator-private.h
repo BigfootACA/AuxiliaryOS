@@ -43,6 +43,23 @@ typedef struct mm_alloc_request{
 	bool strict;
 }mm_alloc_request_t;
 
+typedef struct mm_page_boot_range{
+	uintn_t base;
+	uintn_t size;
+}mm_page_boot_range;
+
+typedef struct mm_page_boot_plan{
+	uintn_t start_pfn;
+	uintn_t end_pfn;
+	size_t range_count;
+	size_t total_pages;
+	size_t metadata_bytes;
+	size_t mapped_bytes;
+	size_t dense_bytes;
+	size_t dense_mapped_bytes;
+	uintn_t largest_range_bytes;
+}mm_page_boot_plan;
+
 struct page_fault_report{
 	const char*what;
 	uintn_t phys;
@@ -63,6 +80,11 @@ extern uintn_t compact_end_pfn;
 extern struct mm_page_watermarks page_watermarks;
 
 extern void update_watermarks_locked(void);
+extern int mm_page_boot_init(void);
+extern size_t mm_page_boot_metadata_bytes(void);
+extern int mm_page_boot_metadata_plan(
+	const mm_page_boot_range*ranges,size_t count,mm_page_boot_plan*plan
+);
 extern page*mm_pfn_to_page_any(uintn_t pfn);
 struct mm_page_hotplug;
 extern bool mm_page_hotplug_registered(void);

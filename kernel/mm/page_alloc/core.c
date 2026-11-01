@@ -314,39 +314,13 @@ size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
  * image and never reaches this allocator.
  */
 void mm_page_init(void){
-	size_t i,bytes;
-	memory_map item;
-	uintn_t lo=UINTN_MAX,hi=0,base,end,phys,virt;
-	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t bytes;
+	uintn_t dense_bytes;
+	int r;
 	if(unlikely(mem_map))return;
-	for(i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
-		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
-		base=round_up(item.base,PAGE_SIZE);
-		end=round_down(item.base+item.size,PAGE_SIZE);
-		if(base>=end)continue;
-		if(base<lo)lo=base;
-		if(end>hi)hi=end;
-	}
-	PANIC_IF(lo>=hi,"No usable physical memory found");
-	mem_map_start_pfn=lo>>PAGE_SIZE_BITS;
-	mem_map_end_pfn=hi>>PAGE_SIZE_BITS;
-	bytes=(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
-	/*
-	 * mem_map is megabytes for any real amount of RAM, so it cannot come
-	 * out of the early pool. Carve it from physical memory and reserve it.
-	 */
-	phys=mm_early_reserve_phys("mem_map",bytes,PAGE_SIZE);
-	PANIC_IF(phys==0,"Cannot reserve %"FMT_S" bytes for mem_map",bytes);
-	virt=mm_map_kernel_phy_block(phys,round_up(bytes,PAGE_SIZE),MEM_KERNEL,flags);
-	PANIC_IF(virt==0,"Cannot map mem_map: %s",strerr);
-	mem_map=(page*)virt;
-	memzero(mem_map,bytes);
-	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++){
-		page*p=&mem_map[pfn-mem_map_start_pfn];
-		p->pfn=pfn;
-		p->nid=MM_PAGE_NID_NONE;
-		p->zone=MM_PAGE_ZONE_NONE;
-	}
+	PANIC_IF(r=mm_page_boot_init(),"Cannot build page metadata: %s",strerror(r));
+	bytes=mm_page_boot_metadata_bytes();
+	dense_bytes=(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
 	mm_zone_count=(unsigned)numa_max_node()+1U;
 	if(!mm_zone_count)mm_zone_count=1;
 	mm_zones=zalloc(mm_zone_count*sizeof(*mm_zones));
@@ -358,8 +332,8 @@ void mm_page_init(void){
 		spinlock_init(&mm_zones[nid].lock);
 	}
 	log_info(
-		"mem_map covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, %u zones)",
-		mem_map_start_pfn,mem_map_end_pfn,bytes,mm_zone_count
+		"page metadata covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, saved %"FMT_HN" bytes, %u zones)",
+		mem_map_start_pfn,mem_map_end_pfn,bytes,dense_bytes-bytes,mm_zone_count
 	);
 }
 

@@ -1145,7 +1145,7 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
 	"the PMU selftest passes"
 expect_in "mm" "$LOGDIR/debug.log" \
-	'mem_map covers pfn' \
+	'page metadata covers pfn' \
 	"the page allocator builds its frame map"
 expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: exec preserves a blocked pending signal and its info' \

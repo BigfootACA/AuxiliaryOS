@@ -86,9 +86,9 @@ void mm_page_free_block_locked(page*p,unsigned order){
 }
 
 void mm_page_add_range(uintn_t phys,size_t len){
-	uintn_t base,end,pfn;
+	uintn_t base,end,end_pfn,pfn,span_end;
 	unsigned order;
-	size_t added=0;
+	size_t added=0,span;
 	page*p;
 	mm_zone*zone;
 	int nid;
@@ -98,11 +98,15 @@ void mm_page_add_range(uintn_t phys,size_t len){
 	if(unlikely(base>=end))return;
 	if(unlikely(!mem_map))return;
 	flags=spinlock_lock_irqsave(&page_lock);
-	for(pfn=base>>PAGE_SIZE_BITS;pfn<(end>>PAGE_SIZE_BITS);){
-		if(unlikely(!(p=mm_pfn_to_page_any(pfn)))){
-			pfn++;
+	end_pfn=end>>PAGE_SIZE_BITS;
+	for(pfn=base>>PAGE_SIZE_BITS;pfn<end_pfn;){
+		span=mm_pfn_to_page_span_any(pfn,end_pfn-pfn,&p);
+		if(unlikely(!span))break;
+		if(unlikely(!p)){
+			pfn+=span;
 			continue;
 		}
+		span_end=pfn+span;
 		nid=numa_node_for_phys(pfn<<PAGE_SIZE_BITS);
 		if(nid<0||(unsigned)nid>=mm_zone_count)nid=0;
 		zone=&mm_zones[nid];
@@ -115,25 +119,19 @@ void mm_page_add_range(uintn_t phys,size_t len){
 		while(
 			order+1<MAX_ORDER&&
 			(pfn&((UL(1)<<(order+1))-1))==0&&
-			pfn+(UL(1)<<(order+1))<=(end>>PAGE_SIZE_BITS)&&
-			mm_pfn_to_page_any(pfn+(UL(1)<<(order+1))-1)
+			pfn+(UL(1)<<(order+1))<=span_end
 		){
-			bool valid=true;
-			for(size_t index=1;index<(UL(1)<<(order+1));index++){
-				page*item=mm_pfn_to_page_any(pfn+index);
-				if(!item||item->section_id!=p->section_id||
-					numa_node_for_phys((pfn+index)<<PAGE_SIZE_BITS)!=nid){
-					valid=false;
-					break;
-				}
-			}
-			if(!valid)break;
+			int block_nid=numa_node_for_range(
+				pfn<<PAGE_SIZE_BITS,
+				(pfn+(UL(1)<<(order+1)))<<PAGE_SIZE_BITS
+			);
+			if(block_nid<0||(unsigned)block_nid>=mm_zone_count)block_nid=0;
+			if(block_nid!=nid)break;
 			order++;
 		}
 		for(size_t index=0;index<(UL(1)<<order);index++){
-			page*item=mm_pfn_to_page_any(pfn+index);
-			item->nid=(uint16_t)nid;
-			item->zone=0;
+			p[index].nid=(uint16_t)nid;
+			p[index].zone=0;
 		}
 		mm_page_free_block_locked(p,order);
 		free_pages_count+=UL(1)<<order;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Dynamically registered page metadata and whole-range hotplug operations. */
+/* Boot and dynamically registered page metadata extents. */
 
 #define TAG "mm-hotplug"
 #include<defines.h>
@@ -49,9 +49,13 @@ typedef struct mm_page_section{
 }mm_page_section;
 
 static mm_page_section hotplug_sections[MM_HOTPLUG_MAX_RANGES];
+static page*boot_chunks[MM_HOTPLUG_MAX_RANGES];
 static unsigned hotplug_section_count;
 static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
+static size_t boot_metadata_bytes;
+static bool boot_dense_metadata;
+static mm_page_boot_range boot_ranges[MM_HOTPLUG_MAX_RANGES];
 static spinlock hotplug_lock=spinlock_initiator;
 
 /* Sections are never taken back out of the table, so none ever registered means no hotplug page exists. */
@@ -60,6 +64,7 @@ bool mm_page_hotplug_registered(void){
 }
 
 static page*hotplug_page(const mm_page_hotplug*range,size_t index){
+	if(range->chunk_count==1)return *range->chunks+index;
 	return range->chunks[index/MM_HOTPLUG_CHUNK_PAGES]+index%MM_HOTPLUG_CHUNK_PAGES;
 }
 
@@ -71,7 +76,7 @@ static void*hotplug_zalloc(size_t size){
 
 static page*hotplug_lookup_pfn(uintn_t pfn,bool include_transition){
 	unsigned count;
-	if(mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
+	if(boot_dense_metadata&&mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
 		return &mem_map[pfn-mem_map_start_pfn];
 	count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
@@ -97,7 +102,9 @@ size_t mm_page_hotplug_metadata_span(const mm_page_hotplug*range,size_t index,si
 	if(!first)return 0;
 	*first=NULL;
 	if(!range||!limit||index>=range->page_count)return 0;
-	size_t remaining=MM_HOTPLUG_CHUNK_PAGES-index%MM_HOTPLUG_CHUNK_PAGES;
+	size_t remaining=range->chunk_count==1?
+		range->page_count-index:
+		MM_HOTPLUG_CHUNK_PAGES-index%MM_HOTPLUG_CHUNK_PAGES;
 	*first=hotplug_page(range,index);
 	return MIN(limit,MIN(remaining,range->page_count-index));
 }
@@ -107,12 +114,13 @@ size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first){
 	*first=NULL;
 	if(!limit)return 0;
 	if(limit-1>UINTN_MAX-pfn)limit=UINTN_MAX-pfn+1;
-	if(mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn){
+	if(boot_dense_metadata&&mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn){
 		*first=mem_map+(pfn-mem_map_start_pfn);
 		return MIN(limit,mem_map_end_pfn-pfn);
 	}
 	size_t hole=limit;
-	if(mem_map&&pfn<mem_map_start_pfn)hole=MIN(hole,mem_map_start_pfn-pfn);
+	if(boot_dense_metadata&&mem_map&&pfn<mem_map_start_pfn)
+		hole=MIN(hole,mem_map_start_pfn-pfn);
 	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
@@ -148,7 +156,7 @@ static bool hotplug_reserve_section_ids(size_t count,uint32_t*first){
 static bool hotplug_overlaps_locked(uintn_t start,size_t count){
 	uintn_t end=start+count;
 	unsigned sections=hotplug_section_count;
-	if(mem_map&&start<mem_map_end_pfn&&end>mem_map_start_pfn)return true;
+	if(boot_dense_metadata&&mem_map&&start<mem_map_end_pfn&&end>mem_map_start_pfn)return true;
 	for(unsigned i=0;i<sections;i++){
 		mm_page_section*section=&hotplug_sections[i];
 		uintn_t section_end;
@@ -234,6 +242,171 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	__atomic_store_n(&hotplug_section_count,slot+1U,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
 	return &section->range;
+}
+
+static int boot_range_bounds(uintn_t base,uintn_t size,uintn_t*start,uintn_t*end){
+	if(!start||!end)return EINVAL;
+	*start=*end=0;
+	if(!size)return 0;
+	if(size>UINTN_MAX-base||base>UINTN_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
+	*end=round_down(base+size,PAGE_SIZE);
+	*start=round_up(base,PAGE_SIZE);
+	return 0;
+}
+
+int mm_page_boot_metadata_plan(
+	const mm_page_boot_range*ranges,size_t count,mm_page_boot_plan*plan
+){
+	uintn_t base,end,pages,span;
+	size_t page_count;
+	int r;
+	if(!plan||(!ranges&&count))return EINVAL;
+	memzero(plan,sizeof(*plan));
+	plan->start_pfn=UINTN_MAX;
+	for(size_t i=0;i<count;i++){
+		if((r=boot_range_bounds(ranges[i].base,ranges[i].size,&base,&end)))return r;
+		if(base>=end)continue;
+		pages=(end-base)>>PAGE_SIZE_BITS;
+		page_count=(size_t)pages;
+		if((uintn_t)page_count!=pages||page_count>SIZE_MAX-plan->total_pages)return EOVERFLOW;
+		if(plan->range_count==SIZE_MAX)return EOVERFLOW;
+		plan->range_count++;
+		plan->total_pages+=page_count;
+		plan->start_pfn=MIN(plan->start_pfn,base>>PAGE_SIZE_BITS);
+		plan->end_pfn=MAX(plan->end_pfn,end>>PAGE_SIZE_BITS);
+		plan->largest_range_bytes=MAX(plan->largest_range_bytes,end-base);
+	}
+	if(!plan->range_count)return ENODEV;
+	if(plan->total_pages>SIZE_MAX/sizeof(page))return EOVERFLOW;
+	plan->metadata_bytes=plan->total_pages*sizeof(page);
+	if(plan->metadata_bytes>SIZE_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
+	plan->mapped_bytes=round_up(plan->metadata_bytes,PAGE_SIZE);
+	span=plan->end_pfn-plan->start_pfn;
+	if(span>SIZE_MAX/PAGE_SIZE||span>SIZE_MAX/sizeof(page))return EOVERFLOW;
+	plan->dense_bytes=(size_t)span*sizeof(page);
+	if(plan->dense_bytes>SIZE_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
+	plan->dense_mapped_bytes=round_up(plan->dense_bytes,PAGE_SIZE);
+	return 0;
+}
+
+static int boot_metadata_dense(const mm_page_boot_plan*plan){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	uintn_t phys,virt;
+	uintn_t start_pfn=plan->start_pfn,end_pfn=plan->end_pfn;
+	size_t count,bytes=plan->dense_bytes,mapped=plan->dense_mapped_bytes;
+	uint32_t section_id;
+	page*pages;
+	mm_page_section*section=&hotplug_sections[0];
+	if(unlikely(start_pfn>=end_pfn))return ENODEV;
+	count=(size_t)(end_pfn-start_pfn);
+	if(unlikely((uintn_t)count!=end_pfn-start_pfn))return EOVERFLOW;
+	if(unlikely(!hotplug_reserve_section_ids(1,&section_id)))return ENOSPC;
+	phys=mm_early_reserve_phys("page metadata",mapped,PAGE_SIZE);
+	if(unlikely(!phys))return ENOMEM;
+	virt=mm_map_kernel_phy_block(phys,mapped,MEM_KERNEL,flags);
+	if(unlikely(!virt))return ENOMEM;
+	pages=(page*)virt;
+	memzero(pages,bytes);
+	for(size_t i=0;i<count;i++){
+		pages[i].pfn=start_pfn+i;
+		pages[i].section_id=section_id;
+		pages[i].nid=MM_PAGE_NID_NONE;
+		pages[i].zone=MM_PAGE_ZONE_NONE;
+	}
+	boot_chunks[0]=pages;
+	section->range.chunks=&boot_chunks[0];
+	section->range.chunk_count=1;
+	section->range.phys=start_pfn<<PAGE_SIZE_BITS;
+	section->range.len=count*PAGE_SIZE;
+	section->range.page_count=count;
+	section->range.section=0;
+	section->start_pfn=start_pfn;
+	boot_metadata_bytes=bytes;
+	boot_dense_metadata=true;
+	mem_map=pages;
+	mem_map_start_pfn=start_pfn;
+	mem_map_end_pfn=end_pfn;
+	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	__atomic_store_n(&hotplug_section_count,1U,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int boot_metadata_sparse(
+	const mm_page_boot_plan*plan,size_t range_count
+){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	uintn_t base,end,phys,virt;
+	size_t count=0,bytes=plan->metadata_bytes,mapped=plan->mapped_bytes;
+	uint32_t first_section_id;
+	page*pages;
+	for(size_t i=0;i<range_count;i++){
+		int r=boot_range_bounds(boot_ranges[i].base,boot_ranges[i].size,&base,&end);
+		if(unlikely(r))return r;
+		if(base>=end)continue;
+		if(count>=MM_HOTPLUG_MAX_RANGES)return ENOSPC;
+		mm_page_section*section=&hotplug_sections[count];
+		section->start_pfn=base>>PAGE_SIZE_BITS;
+		section->range.phys=base;
+		section->range.len=end-base;
+		section->range.page_count=(end-base)>>PAGE_SIZE_BITS;
+		count++;
+	}
+	if(!count)return ENODEV;
+	if(count!=plan->range_count)return EINVAL;
+	if(unlikely(!hotplug_reserve_section_ids(count,&first_section_id)))return ENOSPC;
+	phys=mm_early_reserve_phys("page metadata",mapped,PAGE_SIZE);
+	if(unlikely(!phys))return ENOMEM;
+	virt=mm_map_kernel_phy_block(phys,mapped,MEM_KERNEL,flags);
+	if(unlikely(!virt))return ENOMEM;
+	pages=(page*)virt;
+	memzero(pages,bytes);
+	size_t offset=0;
+	for(size_t i=0;i<count;i++){
+		mm_page_section*section=&hotplug_sections[i];
+		size_t page_count=section->range.page_count;
+		page*extent=pages+offset;
+		boot_chunks[i]=extent;
+		section->range.chunks=&boot_chunks[i];
+		section->range.chunk_count=1;
+		section->range.section=i;
+		for(size_t n=0;n<page_count;n++){
+			extent[n].pfn=section->start_pfn+n;
+			extent[n].section_id=first_section_id+(uint32_t)i;
+			extent[n].nid=MM_PAGE_NID_NONE;
+			extent[n].zone=MM_PAGE_ZONE_NONE;
+		}
+		offset+=page_count;
+	}
+	boot_metadata_bytes=bytes;
+	boot_dense_metadata=false;
+	mem_map=pages;
+	mem_map_start_pfn=plan->start_pfn;
+	mem_map_end_pfn=plan->end_pfn;
+	for(size_t i=0;i<count;i++)
+		__atomic_store_n(&hotplug_sections[i].state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	__atomic_store_n(&hotplug_section_count,(unsigned)count,__ATOMIC_RELEASE);
+	return 0;
+}
+
+int mm_page_boot_init(void){
+	memory_map item;
+	mm_page_boot_plan plan;
+	size_t count=0;
+	int r;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		if(count>=ARRAYLEN(boot_ranges))return ENOSPC;
+		boot_ranges[count++]=(mm_page_boot_range){.base=item.base,.size=item.size};
+	}
+	if((r=mm_page_boot_metadata_plan(boot_ranges,count,&plan)))return r;
+	r=boot_metadata_sparse(&plan,count);
+	if(!r)return 0;
+	if(r==ENODEV)return r;
+	return boot_metadata_dense(&plan);
+}
+
+size_t mm_page_boot_metadata_bytes(void){
+	return boot_metadata_bytes;
 }
 
 int mm_page_hotplug_online(mm_page_hotplug*range){

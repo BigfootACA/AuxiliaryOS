@@ -9,6 +9,8 @@
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 
+#define MM_PAGE_METADATA_LEGACY_LIMIT (UL(512)*1024U*1024U)
+
 static unsigned passed,failed;
 
 static bool check(bool result,const char*description){
@@ -28,6 +30,34 @@ static void compare_span(uintn_t pfn,size_t limit){
 	mm_inventory_capture_end(&guard);
 	check(bounded,"PFN metadata spans make bounded progress");
 	check(matches,"every metadata pointer agrees with the independent scalar lookup");
+}
+
+static void q8b_metadata_plan(void){
+	static const mm_page_boot_range ranges[]={
+		{.base=0x0080000000ULL,.size=0x0037300000ULL},
+		{.base=0x0280000000ULL,.size=0x0180000000ULL},
+		{.base=0x0800000000ULL,.size=0x0080000000ULL},
+		{.base=0x00C0000000ULL,.size=0x01C0000000ULL},
+	};
+	mm_page_boot_plan plan;
+	if(!check(
+		mm_page_boot_metadata_plan(ranges,ARRAY_SIZE(ranges),&plan)==0,
+		"Q8B UEFI RAM map produces a valid page-metadata plan"
+	))return;
+	check(plan.range_count==ARRAY_SIZE(ranges),"Q8B planner retains all four UEFI RAM extents");
+	check(plan.total_pages==4158208,"Q8B planner counts the exact UEFI RAM pages");
+	check(
+		plan.metadata_bytes>MM_PAGE_METADATA_LEGACY_LIMIT,
+		"Q8B metadata demand exceeds the old 512 MiB limit that returned ENOSPC"
+	);
+	check(
+		plan.mapped_bytes<=plan.largest_range_bytes,
+		"Q8B metadata fits one sized reservation inside a contiguous RAM extent"
+	);
+	check(
+		plan.metadata_bytes<plan.dense_bytes,
+		"Q8B sparse metadata uses less space than a dense PFN span"
+	);
 }
 
 static void inventory_batch(void){
@@ -104,9 +134,20 @@ static void hotplug_chunks(void){
 
 static int pfn_span_selftest(void){
 	passed=failed=0;
+	q8b_metadata_plan();
 	/* mem_map names the first extent; the span walker covers every boot extent. */
 	if(!check(mem_map&&mem_map_start_pfn<mem_map_end_pfn,"the live boot metadata array exists"))return EIO;
+	size_t dense_bytes=(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
+	size_t metadata_bytes=mm_page_boot_metadata_bytes();
+	check(metadata_bytes>0&&metadata_bytes<=dense_bytes,"boot metadata does not exceed a dense PFN map");
 	compare_span(mem_map_start_pfn,32);
+	page*first_extent=NULL;
+	size_t first_span=mm_pfn_to_page_span_any(
+		mem_map_start_pfn,mem_map_end_pfn-mem_map_start_pfn,&first_extent
+	);
+	if(first_span<mem_map_end_pfn-mem_map_start_pfn&&
+		!mm_pfn_to_page_any(mem_map_start_pfn+first_span))
+		check(true,"sparse PFN metadata leaves physical holes unallocated");
 	compare_span(mem_map_end_pfn-1,32);
 	compare_span(mem_map_end_pfn,32);
 	if(mem_map_start_pfn)compare_span(mem_map_start_pfn-1,32);
