@@ -433,7 +433,7 @@ out:
 	free(data);
 }
 
-static void iso_suite(unsigned logical_block,bool joliet){
+static __attribute__((noinline)) void iso_suite(unsigned logical_block,bool joliet){
 	optical_fixture*fixture=zalloc(sizeof(*fixture));
 	optical_test_mount mount={0},other={0};
 	if(!fixture)return;
@@ -727,7 +727,7 @@ out:
 	optical_node_put(root_node);
 }
 
-static void udf_suite(unsigned logical_block){
+static __attribute__((noinline)) void udf_suite(unsigned logical_block){
 	optical_fixture*fixture=zalloc(sizeof(*fixture));
 	optical_test_mount mount={0};
 	file*handle=NULL;
@@ -778,7 +778,7 @@ out:
 	free(fixture);
 }
 
-static void cache_suite(void){
+static __attribute__((noinline)) void cache_suite(void){
 	optical_fixture*fixture=NULL;
 	optical_test_mount mount={0};
 	file*handle=NULL;

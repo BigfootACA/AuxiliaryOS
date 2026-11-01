@@ -53,7 +53,7 @@ static int enlarge_fat12_fixture(fat_test_disk*disk){
 	return blk_write(&disk->disk,4,reserved,sizeof(reserved));
 }
 
-static void allocation_read_suite(fat_kind kind){
+static __attribute__((noinline)) void allocation_read_suite(fat_kind kind){
 	metadata_count_disk*fixture=zalloc(sizeof(*fixture));
 	fat_test_mount mount={0};
 	file*fo=NULL;
@@ -255,7 +255,7 @@ static int fat_boot_labels(fat_test_disk*disk,fat_kind kind){
 	return blk_write(&disk->disk,0,boot,sizeof(boot));
 }
 
-static void fat_suite(fat_kind kind){
+static __attribute__((noinline)) void fat_suite(fat_kind kind){
 	fat_test_disk*disk=zalloc(sizeof(*disk));
 	fat_test_mount mount={0};
 	file*fo=NULL;
@@ -384,7 +384,7 @@ static int ext_image(fat_test_disk*disk,unsigned inode_size){
 	return blk_write(&disk->disk,root_block*2,raw,sizeof(raw));
 }
 
-static void ext_suite(unsigned inode_size){
+static __attribute__((noinline)) void ext_suite(unsigned inode_size){
 	fat_test_disk*disk=zalloc(sizeof(*disk));
 	fat_test_mount mount={0};
 	file*fo=NULL;

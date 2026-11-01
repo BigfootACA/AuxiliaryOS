@@ -58,7 +58,7 @@ static bool payload_matches(const uint8_t*bytes,size_t offset,size_t length){
 	return true;
 }
 
-static void read_suite(fat_kind kind,unsigned sectors_per_cluster){
+static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_per_cluster){
 	counted_read_disk*fixture=zalloc(sizeof(*fixture));
 	fat_test_mount mount={0};
 	file*fo=NULL;
