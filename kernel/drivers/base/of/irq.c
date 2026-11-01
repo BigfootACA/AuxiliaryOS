@@ -52,7 +52,6 @@ int of_irq_get_parent(of_node*node,of_node*parent){
 int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 	const fdt32_t*cell_prop;
 	const fdt32_t*extended;
-	fdt tree;
 	of_node parent;
 	of_phandle_args args;
 	irq_fwspec spec={0};
@@ -60,9 +59,8 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 	int count,len,r;
 	if(irq)*irq=IRQ_SPURIOUS;
 	if(type_out)*type_out=IRQ_TYPE_NONE;
-	if(unlikely(!node||!irq||index<0||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	if(unlikely(fdt_check_header(tree)!=0||!fdt_get_name(tree,node->node,NULL)))return EINVAL;
-	extended=fdt_getprop(tree,node->node,"interrupts-extended",&len);
+	if(unlikely(!irq||index<0||!of_node_is_valid(node)))return EINVAL;
+	extended=of_get_property(node,"interrupts-extended",&len);
 	if(extended){
 		r=of_parse_phandle_with_args(
 			node,"interrupts-extended","#interrupt-cells",index,&args
@@ -75,7 +73,7 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 	}else{
 		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
 		if((r=of_irq_get_parent(node,&parent)))return r;
-		cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&len);
+		cell_prop=of_get_property(&parent,"#interrupt-cells",&len);
 		if(unlikely(!cell_prop||len!=(int)sizeof(*cell_prop)))return EINVAL;
 		cells=fdt32_to_cpu(*cell_prop);
 		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
@@ -90,25 +88,25 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 			if(r<0)return EINVAL;
 		}
 	}
-	spec.fdt=tree,spec.node=parent.node,spec.param_count=cells;
+	spec.fdt=of_node_get_fdt(&parent),spec.node=of_node_legacy_offset(&parent),spec.param_count=cells;
 	return irq_domain_resolve(&spec,irq,type_out);
 }
 
 static int of_irq_resolve_cells(
-	fdt tree,const of_node*parent,const fdt32_t*cells,uint32_t count,
+	of_node*parent,const fdt32_t*cells,uint32_t count,
 	unsigned*irq,irq_type*type
 ){
 	irq_fwspec spec={0};
-	if(unlikely(!tree||!parent||!cells||!count||count>IRQ_FWSPEC_CELLS))return EINVAL;
-	spec.fdt=tree;
-	spec.node=parent->node;
+	if(unlikely(!parent||!cells||!count||count>IRQ_FWSPEC_CELLS))return EINVAL;
+	spec.fdt=of_node_get_fdt(parent);
+	spec.node=of_node_legacy_offset(parent);
 	spec.param_count=count;
 	for(uint32_t index=0;index<count;index++)spec.param[index]=fdt32_to_cpu(cells[index]);
 	return irq_domain_resolve(&spec,irq,type);
 }
 
 static int of_irq_get_standard(
-	of_node*node,fdt tree,unsigned*irqs,irq_type*types,
+	of_node*node,unsigned*irqs,irq_type*types,
 	unsigned capacity,unsigned*count
 ){
 	const fdt32_t*cell_prop,*list;
@@ -117,11 +115,11 @@ static int of_irq_get_standard(
 	unsigned entries,words;
 	int len,r;
 	if((r=of_irq_get_parent(node,&parent))!=0)return r;
-	cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&len);
+	cell_prop=of_get_property(&parent,"#interrupt-cells",&len);
 	if(unlikely(!cell_prop||len!=(int)sizeof(*cell_prop)))return EINVAL;
 	cells=fdt32_to_cpu(*cell_prop);
 	if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
-	list=fdt_getprop(tree,node->node,"interrupts",&len);
+	list=of_get_property(node,"interrupts",&len);
 	if(!list)return len==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
 	if(len<=0||len%(int)sizeof(*list))return EINVAL;
 	words=(unsigned)len/sizeof(*list);
@@ -129,7 +127,7 @@ static int of_irq_get_standard(
 	entries=words/cells;
 	if(entries>capacity)return E2BIG;
 	for(unsigned index=0;index<entries;index++){
-		r=of_irq_resolve_cells(tree,&parent,&list[index*cells],cells,&irqs[index],&types[index]);
+		r=of_irq_resolve_cells(&parent,&list[index*cells],cells,&irqs[index],&types[index]);
 		if(r)return r;
 	}
 	*count=entries;
@@ -137,7 +135,7 @@ static int of_irq_get_standard(
 }
 
 static int of_irq_get_extended(
-	of_node*node,fdt tree,const fdt32_t*list,int len,
+	of_node*node,const fdt32_t*list,int len,
 	unsigned*irqs,irq_type*types,unsigned capacity,unsigned*count
 ){
 	const fdt32_t*cell_prop;
@@ -152,7 +150,7 @@ static int of_irq_get_extended(
 		if(!phandle)return EINVAL;
 		if(phandle!=cached_phandle){
 			if((r=of_find_node_by_phandle(node,phandle,&parent))!=0)return r;
-			cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&prop_len);
+			cell_prop=of_get_property(&parent,"#interrupt-cells",&prop_len);
 			if(unlikely(!cell_prop||prop_len!=(int)sizeof(*cell_prop)))return EINVAL;
 			cells=fdt32_to_cpu(*cell_prop);
 			if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
@@ -160,7 +158,7 @@ static int of_irq_get_extended(
 		}
 		if(words-pos<cells)return EINVAL;
 		if(entries>=capacity)return E2BIG;
-		r=of_irq_resolve_cells(tree,&parent,&list[pos],cells,&irqs[entries],&types[entries]);
+		r=of_irq_resolve_cells(&parent,&list[pos],cells,&irqs[entries],&types[entries]);
 		if(r)return r;
 		pos+=cells;
 		entries++;
@@ -172,13 +170,11 @@ static int of_irq_get_extended(
 
 int of_irq_get_array(of_node*node,unsigned*irqs,irq_type*types,unsigned capacity,unsigned*count){
 	const fdt32_t*extended;
-	fdt tree;
 	int len;
 	if(count)*count=0;
-	if(unlikely(!node||!irqs||!types||!capacity||!count||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	if(unlikely(fdt_check_header(tree)!=0||!fdt_get_name(tree,node->node,NULL)))return EINVAL;
-	extended=fdt_getprop(tree,node->node,"interrupts-extended",&len);
-	if(extended)return of_irq_get_extended(node,tree,extended,len,irqs,types,capacity,count);
+	if(unlikely(!irqs||!types||!capacity||!count||!of_node_is_valid(node)))return EINVAL;
+	extended=of_get_property(node,"interrupts-extended",&len);
+	if(extended)return of_irq_get_extended(node,extended,len,irqs,types,capacity,count);
 	if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-	return of_irq_get_standard(node,tree,irqs,types,capacity,count);
+	return of_irq_get_standard(node,irqs,types,capacity,count);
 }

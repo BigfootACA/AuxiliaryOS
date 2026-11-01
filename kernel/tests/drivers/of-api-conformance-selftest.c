@@ -97,6 +97,9 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 	check(!of_find_node_by_path(&node,expected,&found)&&of_node_equal(&node,&found),"path lookup");
 	char*copy=of_get_name(&node,NULL);
 	check(offset==0?!copy:copy&&!strcmp(copy,fdt_get_name(blob,offset,NULL)),"allocated name");free(copy);
+	const char*name=of_node_name(&node,&length);
+	check(name&&!strcmp(name,fdt_get_name(blob,offset,NULL))&&length==(int)strlen(name),"borrowed name");
+	check(backend==OF_BACKEND_UNFLATTENED?!in_blob(blob,name):name==fdt_get_name(blob,offset,NULL),"name ownership");
 	check(of_is_enabled(&node)==fdt_is_enabled(blob,offset),"enabled");
 	check(of_is_compatible(&node,"test,shape")==!fdt_node_check_compatible(blob,offset,"test,shape"),"compatible");
 	check(of_get_address_cells(&node)==fdt_get_address_cells(blob,offset),"address cells");
@@ -192,6 +195,9 @@ static int check_edges(void){
 	int leaf=fdt_add_subnode(blob,bus,"leaf");
 	fdt32_t reg[]={cpu_to_fdt32(0x20),cpu_to_fdt32(0x40)};
 	fdt_setprop(blob,leaf,"reg",reg,sizeof(reg));
+	fdt_setprop_u32(blob,fdt_node_offset_by_phandle(blob,3),"#interrupt-cells",1);
+	fdt_setprop_u32(blob,fdt_path_offset(blob,"/source"),"interrupt-parent",3);
+	fdt_setprop_u32(blob,fdt_path_offset(blob,"/source"),"interrupts",17);
 	bad=fdt_path_offset(blob,"/edge");
 	void*corrupt=malloc(fdt_totalsize(blob));
 	if(!corrupt){r=ENOMEM;goto done;}
@@ -238,6 +244,20 @@ static int check_edges(void){
 			of_node_legacy_offset(&other)==fdt_node_offset_by_phandle(blob,3),"graph remote");
 		check(!of_graph_get_remote_port_parent(&e,&other)&&
 			of_node_legacy_offset(&other)==fdt_path_offset(blob,"/sink"),"graph remote parent");
+		if(backend==OF_BACKEND_UNFLATTENED){
+			int container=fdt_path_offset(blob,"/source/ports");
+			int controller=fdt_node_offset_by_phandle(blob,3);
+			fdt32_t zero=0,one=cpu_to_fdt32(1);
+			check(!fdt_set_name(blob,container,"xxxxx"),"mutate source graph name");
+			check(!of_graph_get_port_by_id(&node,0,&other)&&of_node_equal(&p,&other),"owned graph traversal");
+			check(!fdt_setprop_inplace(blob,controller,"#interrupt-cells",&zero,sizeof(zero)),"mutate source IRQ cells");
+			unsigned irq,irqs[2],count;
+			irq_type type,types[2];
+			check(of_irq_get(&node,0,&irq,&type)==EPROBE_DEFER,"owned IRQ decoding");
+			check(of_irq_get_array(&node,irqs,types,2,&count)==EPROBE_DEFER&&!count,"owned IRQ array decoding");
+			check(!fdt_setprop_inplace(blob,controller,"#interrupt-cells",&one,sizeof(one)),"restore source IRQ cells");
+			check(!fdt_set_name(blob,container,"ports"),"restore source graph name");
+		}
 		check(!of_find_node_by_path(&root,"/edge",&node),"edge node");
 		check(of_get_address_cells(&node)==-1,"malformed cells");
 		uint32_t nid;

@@ -33,6 +33,7 @@ extern int of_parent_offset(fdt blob,int offset);
 extern bool of_node_is_valid(of_node*node);
 extern bool of_node_equal(const of_node*a,const of_node*b);
 extern uint64_t of_node_hash(const of_node*node);
+extern const char*of_node_name(of_node*node,int*length);
 extern const void*of_get_property(of_node*node,const char*name,int*length);
 extern const char*of_property_string(of_node*node,const char*name,int index,int*length);
 extern int of_next_property(of_node*node,of_prop_iter*iter);

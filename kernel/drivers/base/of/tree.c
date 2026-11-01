@@ -130,6 +130,13 @@ uint64_t of_node_hash(const of_node*node){
 	return ((uint64_t)(uintptr_t)*node->fdt>>3)^((uint64_t)(uint32_t)node->node*0x9e3779b97f4a7c15ULL);
 }
 
+const char*of_node_name(of_node*node,int*length){
+	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
+	uint32_t id=of_tree_id(tree,node);
+	if(!id){if(length)*length=-FDT_ERR_NOTFOUND;return NULL;}
+	return tree->ops->name(tree,id,length);
+}
+
 const void*of_get_property(of_node*node,const char*name,int*length){
 	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
 	uint32_t id=of_tree_id(tree,node);
