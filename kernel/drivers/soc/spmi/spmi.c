@@ -93,7 +93,7 @@ int spmi_controller_unregister(spmi_controller*controller){
 int spmi_device_init(device*dev,spmi_device*out){
 	spmi_controller*controller=NULL;
 	fdt tree;
-	int child,current;
+	int address_node,child,current;
 	uint32_t sid;
 	uint32_t address;
 	if(unlikely(!dev||!out||(tree=device_get_fdt(dev))==NULL||dev->of.node<0))RET(EINVAL);
@@ -107,7 +107,11 @@ int spmi_device_init(device*dev,spmi_device*out){
 	if(!controller)RET(EPROBE_DEFER);
 	if(child==current||fdt_getprop_u32(tree,child,"reg",0,&sid)<0||sid>=SPMI_MAX_SLAVE_ID)RET(EINVAL);
 	if(dev->of.node!=child&&controller->ops->address_owned){
-		if(fdt_getprop_u32(tree,dev->of.node,"reg",0,&address)<0||address>UINT16_MAX)RET(EINVAL);
+		/* PON keys have no reg of their own and use the parent PON address. */
+		for(address_node=dev->of.node;address_node>=0&&address_node!=child;
+			address_node=fdt_parent_offset(tree,address_node))
+			if(fdt_getprop_u32(tree,address_node,"reg",0,&address)>=0)break;
+		if(address_node<0||address_node==child||address>UINT16_MAX)RET(EINVAL);
 		if(!controller->ops->address_owned(controller,(uint8_t)sid,(uint16_t)address))
 			RET(ENODEV);
 	}

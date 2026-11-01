@@ -113,9 +113,9 @@ static int arb_ownership_test(void){
 		size_t write_owned,write_denied,read_denied,enable;
 		uint8_t value=0x3c,read=0;
 		fdt tree=NULL;
-		device owned_dev={0},foreign_dev={0};
+		device nested_dev={0},owned_dev={0},foreign_dev={0};
 		spmi_device spmi={0};
-		int controller,parent,peripheral;
+		int controller,nested,parent,peripheral;
 		if((r=arb_fixture_init(revision))!=0){
 			log_error("revision v%u fixture: %s",(unsigned)revision,strerror(r));
 			failed++;
@@ -146,7 +146,8 @@ static int arb_ownership_test(void){
 		   (parent=fdt_add_subnode(tree,controller,"pmic@0"))<0||
 		   fdt_setprop_u32(tree,parent,"reg",0)||
 		   (peripheral=fdt_add_subnode(tree,parent,"peripheral"))<0||
-		   fdt_setprop_u32(tree,peripheral,"reg",0x40)){
+		   fdt_setprop_u32(tree,peripheral,"reg",0x40)||
+		   (nested=fdt_add_subnode(tree,peripheral,"nested"))<0){
 			check(false);
 			free(f->bus.ppid_to_apid);
 			free(f->bus.apids);
@@ -155,14 +156,19 @@ static int arb_ownership_test(void){
 		f->bus.controller.node=(of_node){.fdt=&tree,.node=controller};
 		check(spmi_controller_register(&f->bus.controller)==0);
 		owned_dev.of=(of_node){.fdt=&tree,.node=peripheral};
+		nested_dev.of=(of_node){.fdt=&tree,.node=nested};
 		foreign_dev.of=(of_node){.fdt=&tree,.node=peripheral};
 		spinlock_init(&owned_dev.lock);
 		spinlock_init(&foreign_dev.lock);
 		r=spmi_device_init(&owned_dev,&spmi);
 		if(r)log_error("owned peripheral init: %s",strerror(r));
 		check(r==0&&spmi.sid==0);
+		r=spmi_device_init(&nested_dev,&spmi);
+		if(r)log_error("nested peripheral init: %s",strerror(r));
+		check(r==0&&spmi.sid==0);
 		check(fdt_setprop_u32(tree,peripheral,"reg",0x140)==0);
 		check(spmi_device_init(&foreign_dev,&spmi)==ENODEV);
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
 		check(spmi_controller_unregister(&f->bus.controller)==0);
 
 		memset(f->wr,0x5a,sizeof(f->wr));
