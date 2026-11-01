@@ -6,6 +6,8 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/task/task.h>
+#include<stdio.h>
 #include<string.h>
 #include<errno.h>
 
@@ -105,6 +107,79 @@ static int empty_read(void*context,uint64_t offset,void*buffer,size_t length,siz
 	(void)context,(void)offset,(void)buffer,(void)length;
 	*done=0;
 	return 0;
+}
+
+typedef struct registration_race{
+	unsigned id;
+	unsigned iterations;
+	int result;
+	char path[96];
+}registration_race;
+
+static int registration_race_worker(void*context){
+	registration_race*race=context;
+	sysfs_attribute attribute={
+		.read=empty_read,
+	};
+	for(unsigned i=0;i<race->iterations;i++){
+		snprintf(race->path,sizeof(race->path),"/kernel/selftest_race_%u_%u",race->id,i);
+		attribute.path=race->path;
+		race->result=sysfs_register_attribute(&attribute);
+		if(race->result)return race->result;
+		race->result=sysfs_unregister_attribute(&attribute);
+		if(race->result)return race->result;
+	}
+	return 0;
+}
+
+static void registration_race_checks(void){
+	registration_race races[4]={0};
+	task*workers[ARRAY_SIZE(races)]={NULL};
+	bool started[ARRAY_SIZE(races)]={false};
+	int code=0;
+	for(size_t i=0;i<ARRAY_SIZE(races);i++){
+		races[i].id=(unsigned)i;
+		races[i].iterations=256;
+		workers[i]=task_create_kernel_ex(
+			"sysfs-registration-race",registration_race_worker,&races[i],
+			TASK_PRIORITY_DEFAULT,false
+		);
+		if(check(workers[i]&&task_start(workers[i])==0,
+			"start a concurrent sysfs registration worker"))
+			started[i]=true;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(workers);i++){
+		if(started[i])
+			check(task_join(workers[i],&code)==0&&!code&&!races[i].result,
+				"concurrent registration and retirement stay consistent");
+		else if(workers[i])
+			task_free(workers[i]);
+	}
+}
+
+static void stale_metadata_checks(void){
+	sysfs_attribute attribute={
+		.path="/kernel/selftest_stale",.read=empty_read,
+	};
+	sysfs_attribute replacement={
+		.path="/kernel/selftest_reused",.read=empty_read,
+	};
+	file*opened=NULL;
+	if(!check(sysfs_register_attribute(&attribute)==0,
+		"publish the metadata lifetime fixture"))return;
+	if(!check(file_open(NULL,&opened,"/sys/kernel/selftest_stale",FILE_READ)==0,
+		"pin an attribute across retirement")){
+		(void)sysfs_unregister_attribute(&attribute);
+		return;
+	}
+	check(sysfs_unregister_attribute(&attribute)==0,
+		"retire the pinned attribute");
+	attribute.path=replacement.path;
+	if(check(sysfs_register_attribute(&replacement)==0,
+		"retired metadata cannot shadow a republished owner"))
+		check(sysfs_unregister_attribute(&replacement)==0,
+			"withdraw the replacement attribute");
+	file_unref(opened);
 }
 
 static void group_checks(void){
@@ -265,6 +340,8 @@ static int selftest(void){
 	parse_checks();
 	writable_checks();
 	group_checks();
+	registration_race_checks();
+	stale_metadata_checks();
 done:
 	if(directory)file_unref(directory);
 	if(alias)file_unref(alias);

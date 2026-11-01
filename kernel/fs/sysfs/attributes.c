@@ -12,7 +12,7 @@
 #include<kernel/task/sync.h>
 
 struct sysfs_attribute_entry{
-	const sysfs_attribute*attribute;
+	sysfs_attribute attribute;
 	struct sysfs_attribute_entry*next;
 	size_t pins;
 	size_t active;
@@ -79,16 +79,17 @@ static bool sysfs_path_below(const char *path, const char *child)
 }
 
 int sysfs_attribute_publish(const sysfs_attribute*attribute){
+	if(!attribute||!attribute->path)return EINVAL;
 	sysfs_attribute_entry*entry=zalloc(sizeof(*entry));
 	if(!entry)return ENOMEM;
-	entry->attribute=attribute;
+	entry->attribute=*attribute;
 	completion_init(&entry->idle,"sysfs-attribute");
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
-		const char *path = at->attribute->path;
+		const char *path = at->attribute.path;
 
-		if (at->attribute == attribute || !strcmp(path, attribute->path)) {
+		if (!strcmp(path, attribute->path)) {
 			error=EEXIST;
 			break;
 		}
@@ -111,10 +112,11 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 	sysfs_attribute_entry*removed=NULL;
 	bool free_now=false,wait=false;
-	if(!attribute)return EINVAL;
+	if(!attribute||!attribute->path)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	sysfs_attribute_entry**at=&attributes;
-	while(*at&&(*at)->attribute!=attribute)at=&(*at)->next;
+	while(*at&&strcmp((*at)->attribute.path,attribute->path))
+		at=&(*at)->next;
 	int error=0;
 	if(!*at)error=ENOENT;
 	else{
@@ -124,7 +126,7 @@ int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 		if(removed->active){
 			removed->reclaiming=true;
 			wait=true;
-		}else if(!removed->active&&!removed->pins)free_now=true;
+		}else if(!removed->pins)free_now=true;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
 	if(wait){
@@ -146,7 +148,7 @@ int sysfs_attribute_hold(sysfs_attribute_entry*entry,const sysfs_attribute**attr
 	else if(entry->active==SIZE_MAX)error=EOVERFLOW;
 	else{
 		entry->active++;
-		*attribute=entry->attribute;
+		*attribute=&entry->attribute;
 		error=0;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
@@ -205,7 +207,7 @@ int sysfs_attribute_acquire(const char*path,sysfs_attribute_entry**out){
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=ENOENT;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
-		if(strcmp(at->attribute->path,path))continue;
+		if(strcmp(at->attribute.path,path))continue;
 		if(at->pins==SIZE_MAX)error=EOVERFLOW;
 		else{
 			at->pins++;
@@ -227,10 +229,6 @@ void sysfs_attribute_release(sysfs_attribute_entry*entry){
 	free_now=entry->retired&&!entry->reclaiming&&!entry->active&&!entry->pins;
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
 	if(free_now)free(entry);
-}
-
-const sysfs_attribute*sysfs_attribute_value(const sysfs_attribute_entry*entry){
-	return entry?entry->attribute:NULL;
 }
 
 /* First path component of @path below @parent, or NULL when not below it. */
@@ -257,7 +255,7 @@ bool sysfs_attribute_directory(const char *path)
 		return false;
 	flags = spinlock_lock_irqsave(&attributes_lock);
 	for (sysfs_attribute_entry *at = attributes; at && !found; at = at->next)
-		found = sysfs_path_below(path, at->attribute->path);
+		found = sysfs_path_below(path, at->attribute.path);
 	spinlock_unlock_irqrestore(&attributes_lock, flags);
 	return found;
 }
@@ -268,7 +266,7 @@ int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size){
 	int error=ENOENT;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
 		size_t length, other_length;
-		const char *child = sysfs_child_name(parent, at->attribute->path, &length);
+		const char *child = sysfs_child_name(parent, at->attribute.path, &length);
 		bool duplicate = false;
 
 		if (!child)
@@ -276,7 +274,7 @@ int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size){
 		/* Several files may share one implicit subdirectory; list it once. */
 		for (sysfs_attribute_entry *before = attributes; before != at && !duplicate;
 		     before = before->next) {
-			const char *other = sysfs_child_name(parent, before->attribute->path,
+			const char *other = sysfs_child_name(parent, before->attribute.path,
 							     &other_length);
 
 			duplicate = other && other_length == length &&
