@@ -97,6 +97,7 @@ int provider_input_test(int argc,char**argv){
 	ipcbus_result reply={0};
 	ipcbus_value*events;
 	ipcbus_view stream,first,last;
+	uint64_t before_cancel=0,after_cancel=0;
 	int status=provider_test_open(&test,"input");
 	(void)argc;(void)argv;
 	if(status>=0)status=provider_test_configure(&test,NULL,&reply);
@@ -164,6 +165,14 @@ int provider_input_test(int argc,char**argv){
 	ipcbus_value_append(events,report_event(EV_SYN,SYN_REPORT,0));
 	status=input_report(&test,500,22,7,"report",events,&reply);
 	provider_test_expect(&test,status==0&&provider_test_int(reply.value,"output",22),"CEC reports follow the leased display focus");
+	provider_test_revision(&reply,&before_cancel);
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
+	status=input_report(&test,550,22,7,"cancel",NULL,&reply);
+	provider_test_revision(&reply,&after_cancel);
+	provider_test_expect(&test,status==0&&before_cancel==after_cancel&&
+		ipcbus_view_count(ipcbus_view_get(reply.value,"events"))==3&&provider_test_int(reply.value,"reports",3),
+		"idle cancellation preserves the last committed input report");
 	ipcbus_result_release(test.bus,&reply);
 	memset(&reply,0,sizeof(reply));
 	status=input_report(&test,600,11,7,"report",two_contacts(),&reply);
