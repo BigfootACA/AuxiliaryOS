@@ -338,8 +338,9 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 			ipcbus_write_map_end(w);
 			break;
 		case PROP_DEFER:{
+			bool diagnostic=probe_errno&&(defer_reason||probe_errno==EPROBE_DEFER);
 			ipcbus_write_map_begin(w);
-			ipcbus_write_key(w,"Step");ipcbus_write_string(w,probe_errno==EPROBE_DEFER?(probe_step?:""):"");
+			ipcbus_write_key(w,"Step");ipcbus_write_string(w,diagnostic?(probe_step?:""):"");
 			ipcbus_write_key(w,"Supplier");
 			link_writer state={.w=w,.deferred=true};
 			if(probe_errno==EPROBE_DEFER){
@@ -364,7 +365,7 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 			}
 			if(!state.written)ipcbus_write_null(w);
 			ipcbus_write_key(w,"Detail");
-			ipcbus_write_string(w,probe_errno==EPROBE_DEFER&&!state.written?
+			ipcbus_write_string(w,diagnostic&&!state.written?
 				(defer_reason?:"supplier not reported by driver"):"");
 			ipcbus_write_map_end(w);
 			break;

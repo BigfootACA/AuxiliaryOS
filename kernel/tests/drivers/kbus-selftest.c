@@ -191,6 +191,16 @@ static void device_tests(void){
 	const char*detail=ipcbus_view_string(ipcbus_view_get(reason,"Detail"),NULL);
 	check(!r&&ipcbus_view_type(ipcbus_view_get(reason,"Supplier"))==IPCBUS_TYPE_NULL&&
 		detail&&!strcmp(detail,"selftest-firmware.bin"),"publish the text dependency through DeferReason");
+	*(int*)firmware->data=ENOENT;
+	check(driver_call_probe(firmware)==ENOENT&&firmware->status==DEVICE_FAILED&&!firmware->absent,
+		"retain a terminal text dependency as a present failed device");
+	device_bus_flush();
+	r=ipcbus_kproperty_get("/kernel/device/kbus-firmware","DeferReason",value,sizeof(value),&len,NULL);
+	reason=ipcbus_view_root(value,r?0:len,NULL);
+	detail=ipcbus_view_string(ipcbus_view_get(reason,"Detail"),NULL);
+	step=ipcbus_view_string(ipcbus_view_get(reason,"Step"),NULL);
+	check(!r&&detail&&!strcmp(detail,"selftest-firmware.bin")&&step&&!strcmp(step,"driver-probe"),
+		"publish a failed probe's retained text and step through DeferReason");
 	*(int*)firmware->data=0;
 	check(!driver_call_probe(firmware),"retry after the text dependency becomes available");
 	r=ipcbus_kproperty_get("/kernel/device/kbus-firmware","DeferReason",value,sizeof(value),&len,NULL);
