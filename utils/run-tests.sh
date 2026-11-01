@@ -1584,6 +1584,10 @@ if group_selected early-userspace;then
 	fi
 fi
 
+run_case "nettools" 1 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
+expect_in "nettools" "$LOGDIR/nettools.log" \
+	'nettools self test done: [0-9]+ suites passed, 0 failed' \
+	"DHCP, DNS, Wi-Fi and secret-store suites pass"
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
 expect_in "httpd" "$LOGDIR/httpd.log" \
