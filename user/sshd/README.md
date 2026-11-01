@@ -38,8 +38,8 @@ ten-second deadline. Each connection permits six failed authentication attempts.
 Session channels support shell, exec, PTY modes, resizing, LANG/LC_ environment
 variables, signals, separate stderr and exit status. A connection admits eight
 session channels; MaxSessions bounds authenticated workers and
-MaxSessionsPerUser (sixteen unless configured) bounds them per account. Every login child
-uses the authenticated account's UID, primary GID, supplementary groups from
+MaxSessionsPerUser (sixteen unless configured) bounds them per account. Every
+login child uses the authenticated account's UID, primary GID, groups from
 `/etc/group`, home directory, login shell and umask 022, with the original
 resource limits. Each channel runs in a scope that esysmgr creates and owns;
 sshd joins the child before dropping privileges. Cleanup sends HUP and CONT,
@@ -53,6 +53,11 @@ and a root-only Kill method accepting `{"pid": WORKER_PID}`. Authenticated
 workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-only
 Authenticated method reserves a slot for the calling worker after key/password
 verification; its caller PID must match a worker owned by the listener.
+
+Standalone sshd has no session scopes. Logout signals the session's process
+group, but processes that detach with `setsid` can remain running. Their owner
+must stop them; use the esysmgr service when logout must clean up descendants.
+`openssh.py --standalone` checks this lifetime boundary.
 
 SFTP supports versions 2 and 3, regular file and directory operations, symbolic links, attributes,
 posix-rename and fsync. Ownership and timestamp changes currently return failure.

@@ -12,6 +12,7 @@
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
+#include<time.h>
 #include<unistd.h>
 #include<ipcbus.h>
 
@@ -97,14 +98,44 @@ out:
 	return empty;
 }
 
-static void group_wait_empty(const sshgroup*g,unsigned timeout_ms){
+typedef struct group_wait{
+	uint64_t scope;
+	bool changed,closed;
+}group_wait;
+
+static void group_changed(int bus,int sub,const ipcbus_message*message,void*data){
+	group_wait*wait=data;
+	int64_t scope;
+	(void)bus;(void)sub;
+	if(message->type==IPCBUS_MSG_HANGUP)wait->closed=true;
+	if(message->type==IPCBUS_MSG_LOST)wait->changed=true;
+	if(message->type==IPCBUS_MSG_EVENT&&
+	   ipcbus_view_int(ipcbus_view_get(message->value,"scope"),&scope)&&
+	   (uint64_t)scope==wait->scope)wait->changed=true;
+}
+
+static bool group_wait_empty(const sshgroup*g,unsigned timeout_ms){
 	uint64_t deadline=group_now()+timeout_ms;
-	if(!g->scoped)return;
-	while(!group_empty(g)){
+	group_wait wait={.scope=g->scope};
+	bool empty=false;
+	int bus;
+	if(!g->scoped)return true;
+	if((bus=ipcbus_create())<0)return false;
+	/* Subscribe before the snapshot so an empty transition cannot be missed. */
+	if(ipcbus_subscribe(bus,SESSIONS_BUS,"Changed",group_changed,&wait)<0)goto out;
+	empty=group_empty(g);
+	while(!empty&&!wait.closed){
 		uint64_t now=group_now();
 		if(now>=deadline)break;
-		usleep(20000);
+		if(ipcbus_poll(bus,(int)(deadline-now))<0&&errno!=EINTR)break;
+		if(wait.changed){
+			wait.changed=false;
+			empty=group_empty(g);
+		}
 	}
+out:
+	ipcbus_destroy(bus);
+	return empty;
 }
 
 static int group_value(ipcbus_value**value){
@@ -197,8 +228,7 @@ void ssh_group_free(sshgroup*g){
 	ipcbus_result result={0};
 	int bus=-1;
 	if(!g||!g->scoped)return;
-	group_wait_empty(g,500);
-	if(group_empty(g)&&!group_value(&args)){
+	if(group_wait_empty(g,500)&&!group_value(&args)){
 		ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
 		(void)group_call(SESSIONS_BUS,"Remove",args,&result,&bus,NULL);
 		ipcbus_value_free(args);

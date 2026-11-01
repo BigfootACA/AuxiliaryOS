@@ -8,11 +8,14 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 #include<sys/socket.h>
+#include<sys/mman.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
 static unsigned checks,failures;
+#define TEST_SESSIONS "/system/esysmgr/sessions"
 
 /* Answers like a service manager that cannot make the scope. */
 static int32_t refuse_scope(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
@@ -60,6 +63,94 @@ static void fail_closed(void){
 	while(waitpid(pid,NULL,0)<0&&errno==EINTR);
 	check(r<0&&error==ENOENT&&!group.scoped,
 		"a service manager that refuses a scope fails the session");
+}
+
+typedef struct scope_fixture{
+	unsigned states;
+	int error;
+	bool removed;
+	uint64_t started;
+}scope_fixture;
+
+static uint64_t test_now(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+
+static int32_t scope_state(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
+	scope_fixture*fixture=data;
+	ipcbus_value*value;
+	int r;
+	(void)bus;(void)message;
+	if(!call)return 0;
+	value=ipcbus_value_map();
+	fixture->states++;
+	if(!fixture->started)fixture->started=test_now();
+	ipcbus_value_set(value,"populated",ipcbus_value_bool(test_now()-fixture->started<150));
+	r=ipcbus_reply(call,0,value);
+	ipcbus_value_free(value);
+	return r;
+}
+
+static int32_t scope_remove(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
+	scope_fixture*fixture=data;
+	(void)bus;(void)call;(void)message;
+	if(!call)return 0;
+	fixture->removed=true;
+	return 0;
+}
+
+static void scope_wait(void){
+	scope_fixture*fixture=mmap(NULL,sizeof(*fixture),PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	sshgroup group={.scope=42,.scoped=true};
+	int fds[2];
+	pid_t pid;
+	char ready=0;
+	if(fixture==MAP_FAILED||pipe2(fds,O_CLOEXEC)<0){
+		check(false,"a scope change fixture");
+		if(fixture!=MAP_FAILED)munmap(fixture,sizeof(*fixture));
+		return;
+	}
+	memset(fixture,0,sizeof(*fixture));
+	pid=fork();
+	if(!pid){
+		int bus=ipcbus_create(),channel;
+		bool sent=false;
+		close(fds[0]);
+		if(bus<0||
+		   ipcbus_create_method(bus,TEST_SESSIONS,"State",scope_state,fixture)<0||
+		   ipcbus_create_method(bus,TEST_SESSIONS,"Remove",scope_remove,fixture)<0||
+		   (channel=ipcbus_create_channel(bus,TEST_SESSIONS,"Changed"))<0||
+		   write(fds[1],&ready,1)!=1){fixture->error=errno;_exit(1);}
+		for(;;){
+			(void)ipcbus_poll(bus,10);
+			if(!sent&&fixture->started&&test_now()-fixture->started>=150){
+				ipcbus_value*value=ipcbus_value_map();
+				ipcbus_value_set(value,"scope",ipcbus_value_int(42));
+				ipcbus_value_set(value,"populated",ipcbus_value_bool(false));
+				(void)ipcbus_send_channel(channel,value);
+				ipcbus_value_free(value);
+				sent=true;
+			}
+		}
+	}
+	close(fds[1]);
+	bool started=pid>0&&read(fds[0],&ready,1)==1;
+	check(started,"the scope State and Changed fixture is ready");
+	if(started)ssh_group_free(&group);
+	close(fds[0]);
+	if(pid>0){
+		(void)kill(pid,SIGKILL);
+		while(waitpid(pid,NULL,0)<0&&errno==EINTR);
+	}
+	if(!fixture->removed||fixture->states>2)
+		printf("scope fixture: %u calls, removed %d, error %d\n",
+			fixture->states,fixture->removed,fixture->error);
+	check(fixture->removed&&fixture->states<=2,
+		"scope cleanup waits for Changed instead of polling State");
+	munmap(fixture,sizeof(*fixture));
 }
 
 static void decode(const char*hex,uint8_t*out,size_t size){
@@ -258,6 +349,7 @@ __attribute__((noinline)) int ssh_selftest(void){
 	check(!ssh_group_proc_service("0::/\n"),"the root cgroup is not a service");
 	check(ssh_group_proc_service(""),"an unreadable cgroup fails closed");
 	fail_closed();
+	scope_wait();
 	{
 		static sshsession users[SSH_WORKERS];
 		memset(users,0,sizeof(users));

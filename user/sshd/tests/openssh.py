@@ -22,11 +22,13 @@ import paramiko
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(os.environ.get("O", ROOT / "build-codex")).resolve()
-if sys.argv[1:] not in ([], ["--service"], ["--large"]):
-    raise SystemExit("usage: openssh.py [--service|--large]")
+if sys.argv[1:] not in ([], ["--service"], ["--large"], ["--standalone"]):
+    raise SystemExit("usage: openssh.py [--service|--large|--standalone]")
 service_mode = sys.argv[1:] == ["--service"]
 large_mode = sys.argv[1:] == ["--large"]
-WORK = OUT / ("sshd-service-tests" if service_mode else "sshd-large-tests" if large_mode else "sshd-tests")
+standalone_mode = sys.argv[1:] == ["--standalone"]
+WORK = OUT / ("sshd-service-tests" if service_mode else "sshd-large-tests" if large_mode
+              else "sshd-standalone-tests" if standalone_mode else "sshd-tests")
 WORK.mkdir(parents=True, exist_ok=True)
 passed = 0
 
@@ -92,6 +94,8 @@ shutil.copyfile(OUT / "user/ktests.stripped.elf", fixture / "ktests")
 shutil.copyfile(ROOT / "user/sshd/tests/askpass.sh", WORK / "askpass")
 (WORK / "askpass").chmod(0o700)
 with (WORK / "root.cpio").open("wb") as archive:
+    if os.environ.get("SSH_TEST_INITRAMFS"):
+        archive.write(Path(os.environ["SSH_TEST_INITRAMFS"]).read_bytes())
     subprocess.run("find . -mindepth 1 | sort | cpio -o --quiet -H newc --owner=0:0",
                    shell=True, cwd=fixture, stdout=archive, check=True)
 with socket.socket() as probe:
@@ -108,7 +112,9 @@ qemu_log = (WORK / "qemu.log").open("wb")
 qemu = subprocess.Popen(machine + [
     "-kernel", str(OUT / "kernel.kern"), "-dtb", str(WORK / "virt.dtb"),
     "-initrd", str(WORK / "root.cpio"), "-append",
-    "loglevel=6" if service_mode else "rdinit=/bin/sh init.core_wait=0",
+    ("loglevel=6" if service_mode else "rdinit=/bin/sh" if standalone_mode
+     else "rdinit=/bin/sh init.core_wait=0")
+    + " usb_gadget_functions=adb",
     "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22",
     "-device", "virtio-net-pci,netdev=net", "-chardev",
     f"socket,id=con,path={console},server=on,wait=off,logfile={WORK / 'serial.log'}",
@@ -200,6 +206,35 @@ def interrupted(number, frame):
 signal.signal(signal.SIGTERM, interrupted)
 try:
     serial = wait_socket(console, qemu)
+    if standalone_mode:
+        time.sleep(3)
+        shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up; "
+              "/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 &")
+        time.sleep(2)
+        check(b"/sessions/" not in ssh("cat /proc/self/cgroup"),
+              "standalone SSH has no esysmgr scope")
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        pids = []
+        try:
+            client.connect("127.0.0.1", port, "root", key_filename=str(WORK / "ed25519"),
+                           look_for_keys=False, allow_agent=False, timeout=10)
+            channel = client.get_transport().open_session()
+            channel.settimeout(10)
+            channel.exec_command("/sshd-session-test tree /standalone-hup")
+            pids = [int(pid) for pid in channel.makefile("rb").readline().split()]
+            check(len(pids) == 3, "standalone session forks detached descendants")
+            client.close()
+            time.sleep(1)
+            ssh(f"kill -0 {pids[0]}", expected=1)
+            check(ssh(f"kill -0 {pids[1]} && kill -0 {pids[2]}") == b"",
+                  "standalone logout leaves detached descendants to their owner")
+        finally:
+            client.close()
+            if len(pids) == 3:
+                ssh(f"kill -KILL {pids[1]} {pids[2]}")
+        print(f"sshd standalone OpenSSH: {passed} checks, 0 failures", flush=True)
+        raise SystemExit(0)
     if service_mode:
         boot = bytearray()
         for _ in range(300):
@@ -225,20 +260,20 @@ try:
         state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
         check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
-        scope = re.search(rb"/sessions/(\d+)", cgroup)
-        if scope:
-            call = "/bin/busctl call /system/esysmgr/sessions State " + shlex.quote(
-                json.dumps({"scope": int(scope.group(1))}))
-            out = ssh(call + " 2>&1; echo RC:$?")
-            check(b"AccessDenied" in out and b"RC:0" not in out,
-                  "a root SSH session cannot manage esysmgr scope state")
-            call = "/bin/busctl call /system/esysmgr/sessions CreateScope " + shlex.quote(
-                json.dumps({"user": 0, "leader": 0}))
-            out = ssh(call + " 2>&1; echo RC:$?")
-            check(b"AccessDenied" in out and b"RC:0" not in out,
-                  "nor make a scope from inside its session")
-        else:
-            check(False, "service SSH session reports its scope id")
+        ssh("cp /sshd-passwd /etc/passwd; cp /sshd-group /etc/group; "
+            "chmod 644 /etc/passwd /etc/group; chown -R 1001:1001 /home/tester")
+        check(ssh("/sshd-session-test credentials", user="tester").splitlines()[0]
+              == b"1001 1001 1001 1001 2 1001 2000", "service SSH runs as uid 1001")
+        for account, uid in (("root", 0), ("tester", 1001)):
+            scope = re.search(rb"/sessions/(\d+)", ssh("cat /proc/self/cgroup", user=account))
+            check(scope is not None, f"{account} service SSH session reports its scope id")
+            for method, args in (("State", {"scope": int(scope[1])}),
+                                 ("Signal", {"scope": int(scope[1]), "signal": 9}),
+                                 ("CreateScope", {"user": uid, "leader": 0})):
+                call = "/bin/busctl call /system/esysmgr/sessions " + method + " "
+                out = ssh(call + shlex.quote(json.dumps(args)) + " 2>&1; echo RC:$?", user=account)
+                check(b"AccessDenied" in out and b"RC:0" not in out,
+                      f"uid {uid} SSH session is denied {method}")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     time.sleep(3)
@@ -357,17 +392,6 @@ try:
     _, stdout, _ = user.exec_command("/sshd-session-test credentials")
     check(stdout.read().splitlines()[0] == b"1001 1001 1001 1001 2 1001 2000",
           "unprivileged confd password login")
-    _, stdout, _ = user.exec_command("cat /proc/self/cgroup")
-    scope = re.search(rb"/sessions/(\d+)", stdout.read())
-    if scope:
-        call = "/bin/busctl call /system/esysmgr/sessions Signal " + shlex.quote(
-            json.dumps({"scope": int(scope.group(1)), "signal": 9})) + " 2>&1; echo RC:$?"
-        _, stdout, stderr = user.exec_command(call)
-        out = stdout.read() + stderr.read()
-        check(b"AccessDenied" in out and b"RC:0" not in out,
-              "an unprivileged SSH session cannot signal esysmgr scopes")
-    else:
-        check(False, "unprivileged SSH session reports its scope id")
     user.close()
     env = dict(os.environ, DISPLAY="sshd-test:0", SSH_ASKPASS=str(WORK / "askpass"),
                SSH_ASKPASS_REQUIRE="force", SSHD_TEST_PASSWORD="ssh-test-password")
