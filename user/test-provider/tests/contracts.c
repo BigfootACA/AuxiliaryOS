@@ -9,6 +9,7 @@
 
 extern int provider_display_test(int argc,char**argv);
 extern int provider_topology_test(int argc,char**argv);
+extern int provider_policy_test(int argc,char**argv);
 
 static int fixture_state(const char*kind,ipcbus_result*state,int*bus){
 	char path[128],unit[64];
@@ -39,10 +40,7 @@ static int contract_check(const char*kind,const char*assertion){
 
 int ff_provider_display_main(int argc,char**argv){return provider_display_test(argc,argv);}
 int ff_provider_topology_main(int argc,char**argv){return provider_topology_test(argc,argv);}
-int ff_provider_policy_main(int argc,char**argv){
-	(void)argc;(void)argv;
-	return contract_check("policy","expected unknown-driving restriction and clamped profile");
-}
+int ff_provider_policy_main(int argc,char**argv){return provider_policy_test(argc,argv);}
 int ff_provider_input_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	return contract_check("input","expected trigger axis and multitouch tracking IDs");
