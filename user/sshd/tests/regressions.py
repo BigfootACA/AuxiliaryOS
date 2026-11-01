@@ -252,6 +252,7 @@ def run(s):
 
     for closing in ("channel", "transport", "exit"):
         c = connect("ssh-test-password", user="tester")
+        pids = set()
         try:
             ch = c.get_transport().open_session()
             marker = "/home/tester/disconnect-" + closing
@@ -266,20 +267,24 @@ def run(s):
                 if re.fullmatch(rb"\d+ \d+ \d+", line):
                     break
             pids = set(int(n) for n in line.split())
+            top = int(line.split()[0])
             check(len(pids) == 3, "detached multigeneration session tree started")
             if closing == "transport":
                 c.close()
             elif closing == "channel":
                 ch.close()
             else:
-                check(wait(ch.exit_status_ready), "shell exit terminates its remaining descendants")
+                check(wait(ch.exit_status_ready), "standalone shell exit reports its status")
             members = " ".join(str(n) for n in pids)
             text = shell(f"sleep 1; cat {marker}; for p in {members}; do "
                          "if kill -0 $p; then echo SURVIVED:$p; else echo GONE:$p; fi; done")
             gone = set(int(n) for n in re.findall(r"(?m)^GONE:(\d+)$", text))
-            check("HUP" in text and gone == pids, closing + " sends HUP and removes every descendant")
+            check("HUP" in text and gone == {top},
+                  closing + " stops its process group and leaves detached descendants")
         finally:
             c.close()
+            if pids:
+                shell("kill -KILL " + " ".join(str(n) for n in pids) + " 2>/dev/null || true")
 
     held = []
     c = connect("ssh-test-password", user="tester")

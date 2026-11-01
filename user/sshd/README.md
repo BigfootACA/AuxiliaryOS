@@ -54,8 +54,9 @@ workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-onl
 Authenticated method reserves a slot for the calling worker after key/password
 verification; its caller PID must match a worker owned by the listener.
 
-Standalone sshd has no session scopes. Logout signals the session's process
-group, but processes that detach with `setsid` can remain running. Their owner
+Standalone sshd has no session scopes. SSH signals target the child process
+group. Logout sends HUP and CONT, waits up to 100 ms, then sends KILL to that
+group. Processes that detach with `setsid` can remain running. Their owner
 must stop them; use the esysmgr service when logout must clean up descendants.
 `openssh.py --standalone` checks this lifetime boundary.
 
@@ -86,5 +87,7 @@ AUX_SLOTS=3 aux-slot sudo -u bigfoot sh -c \
 
 It needs QEMU with KVM, dtc, cpio, OpenSSH clients, and Python Paramiko 4 or
 later. All fixtures, keys, console logs and QEMU artifacts stay below O.
+The default kernel suite gates `--service` and `--standalone`; set
+`SSH_TEST_PYTHON` when Paramiko is installed in a virtual environment.
 Pass `--service` to test login through the default esysmgr service and built-in
 configuration instead of the shell-driven test configuration.

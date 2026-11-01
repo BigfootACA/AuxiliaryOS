@@ -1290,6 +1290,23 @@ run_case "bootmgrd-writer" 1 yes \
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
 
+case ",${RUN_TEST_GROUPS:-all}," in
+*,all,*|*,sshd,*)
+	for mode in service standalone;do
+		TESTS=$((TESTS+1))
+		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+			"${SSH_TEST_PYTHON:-python3}" \
+			"$TOPDIR/user/sshd/tests/openssh.py" "--$mode" >"$LOGDIR/sshd-$mode.log" 2>&1;then
+			say "  ok   sshd-$mode: session signals, ownership and cleanup pass"
+		else
+			echo "FAIL sshd-$mode"
+			tail -30 "$LOGDIR/sshd-$mode.log"
+			FAILURES=$((FAILURES+1))
+		fi
+	done
+	;;
+esac
+
 # ---------------------------------------------------------------- summary
 say ""
 if [ "$FAILURES" = 0 ];then

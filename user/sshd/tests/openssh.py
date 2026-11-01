@@ -103,8 +103,9 @@ with socket.socket() as probe:
     port = probe.getsockname()[1]
 console = WORK / "console"
 console.unlink(missing_ok=True)
-machine = ["qemu-system-aarch64", "-machine", "virt,virtualization=off",
-           "-accel", "kvm", "-cpu", "host", "-smp", "4", "-m", "1024",
+machine = [os.environ.get("QEMU", "qemu-system-aarch64"), "-machine", "virt,virtualization=off",
+           "-accel", os.environ.get("QEMU_ACCEL", "kvm"),
+           "-cpu", os.environ.get("QEMU_CPU", "host"), "-smp", "4", "-m", "1024",
            "-display", "none", "-no-reboot", "-device", "virtio-rng-pci"]
 run(machine + ["-machine", f"dumpdtb={WORK / 'virt.dtb'}"])
 run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(WORK / "virt.dtb"), str(WORK / "virt.dtb")])
@@ -162,11 +163,12 @@ def ssh(command, key="ed25519", extra=(), expected=0, user="root"):
     return p.stdout
 
 
-def connect(password, user="root"):
+def connect(password=None, user="root", key=None):
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        c.connect("127.0.0.1", port, user, password=password, look_for_keys=False,
+        auth = {"key_filename": str(WORK / key)} if key else {"password": password}
+        c.connect("127.0.0.1", port, user, **auth, look_for_keys=False,
                   allow_agent=False, timeout=10, auth_timeout=20)
     except BaseException:
         c.close()
@@ -224,9 +226,22 @@ try:
             channel.exec_command("/sshd-session-test tree /standalone-hup")
             pids = [int(pid) for pid in channel.makefile("rb").readline().split()]
             check(len(pids) == 3, "standalone session forks detached descendants")
+            message = paramiko.Message()
+            message.add_byte(b"\x62")
+            message.add_int(channel.remote_chanid)
+            message.add_string("signal")
+            message.add_boolean(True)
+            message.add_string("HUP")
+            channel._event_pending()
+            client.get_transport()._send_user_message(message)
+            channel._wait_for_event()
+            before = ssh("sleep 1; cat /standalone-hup").count(b"HUP\n")
+            check(before > 0, "standalone SSH signal delivers HUP to the process group")
             client.close()
             time.sleep(1)
             ssh(f"kill -0 {pids[0]}", expected=1)
+            check(ssh("cat /standalone-hup").count(b"HUP\n") > before,
+                  "standalone logout delivers another HUP before KILL")
             check(ssh(f"kill -0 {pids[1]} && kill -0 {pids[2]}") == b"",
                   "standalone logout leaves detached descendants to their owner")
         finally:
@@ -274,6 +289,24 @@ try:
                 out = ssh(call + shlex.quote(json.dumps(args)) + " 2>&1; echo RC:$?", user=account)
                 check(b"AccessDenied" in out and b"RC:0" not in out,
                       f"uid {uid} SSH session is denied {method}")
+        client = connect(user="tester", key="ed25519")
+        pids = []
+        try:
+            channel = client.get_transport().open_session()
+            channel.settimeout(10)
+            channel.exec_command("/sshd-session-test tree /home/tester/scoped-hup")
+            pids = [int(pid) for pid in channel.makefile("rb").readline().split()]
+            check(len(pids) == 3, "service session forks detached descendants")
+            client.close()
+            members = " ".join(str(pid) for pid in pids)
+            out = ssh(f"sleep 1; for p in {members}; do "
+                      "if kill -0 $p; then echo SURVIVED:$p; else echo GONE:$p; fi; done")
+            check(b"SURVIVED:" not in out and out.count(b"GONE:") == 3,
+                  "service logout removes every detached descendant")
+        finally:
+            client.close()
+            if pids:
+                ssh("kill -KILL " + " ".join(str(pid) for pid in pids) + " 2>/dev/null || true")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     time.sleep(3)
