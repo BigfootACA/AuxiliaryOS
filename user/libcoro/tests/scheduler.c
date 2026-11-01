@@ -151,6 +151,28 @@ static int quick(void*arg){(*(unsigned*)arg)++;return 0;}
 static int root(void*arg){
 	(void)arg;
 	coro_scope*s=coro_scope_open(CORO_NEVER);
+	unsigned boundary=0;
+	if(!s)return -errno;
+	coro_options too_small={.name="small stack",
+		.stack_size=CORO_STACK_MIN-1};
+	check(coro_spawn(s,&too_small,quick,NULL,NULL)<0&&errno==EINVAL,
+		"spawn rejects a stack below the minimum");
+	coro_options minimum={.name="minimum stack",.stack_size=CORO_STACK_MIN};
+	check(coro_spawn(s,&minimum,quick,&boundary,NULL)==0,
+		"spawn accepts the minimum stack");
+	coro_options too_large={.name="large stack",
+		.stack_size=CORO_STACK_MAX+1};
+	check(coro_spawn(s,&too_large,quick,NULL,NULL)<0&&errno==EINVAL,
+		"spawn rejects a stack above the maximum");
+	coro_options maximum={.name="maximum stack",.stack_size=CORO_STACK_MAX};
+	check(coro_spawn(s,&maximum,quick,&boundary,NULL)==0,
+		"spawn accepts the maximum stack");
+	for(unsigned i=0;i<100&&boundary<2;i++)
+		if(coro_yield()<0)return -errno;
+	coro_scope_cancel(s);
+	check(coro_scope_join(s)==0&&boundary==2&&coro_scope_close(s)==0,
+		"stack boundary tasks drain");
+	s=coro_scope_open(CORO_NEVER);
 	if(!s)return -errno;
 	for(unsigned i=0;i<10000;i++){
 		if(coro_spawn(s,NULL,sleeper,NULL,NULL)<0)return -errno;

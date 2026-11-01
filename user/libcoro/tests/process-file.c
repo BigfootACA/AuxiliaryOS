@@ -15,6 +15,8 @@
 #include<string.h>
 #include<unistd.h>
 
+#define PROCESS_TEST_ARGS_MAX 16
+
 static char*quick[]={"coro-selftest","--child-exit",NULL};
 static char*slow[]={"coro-selftest","--child-sleep",NULL};
 static unsigned spawned;
@@ -47,6 +49,47 @@ static coro_process_options options(char*const*argv){
 		.input=-1,.output=-1,.error=-1,.deadline=CORO_NEVER};
 }
 
+static unsigned concurrent_finished,concurrent_failed;
+
+static int concurrent_process(void*arg){
+	unsigned index=(uintptr_t)arg;
+	char name[32];
+	char*argv[]={"coro-selftest","--child-exit",name,NULL};
+	snprintf(name,sizeof(name),"worker-%u",index);
+	coro_process*p;
+	coro_process_options opts=options(argv);
+	int status;
+	int error=0;
+	if(coro_process_spawn(&opts,&p)<0)error=errno;
+	else if(coro_process_wait(p,CORO_NEVER,&status)<0)error=errno;
+	else if(!WIFEXITED(status)||WEXITSTATUS(status)!=23)error=EIO;
+	else if(coro_process_close(p)<0)error=errno;
+	if(error){
+		static unsigned reported;
+		if(!reported++)printf("coro process worker %u failed: %s\n",
+			index,strerror(error));
+		concurrent_failed++;
+		return -error;
+	}
+	concurrent_finished++;
+	return 0;
+}
+
+static int concurrent_processes(void){
+	coro_scope*s=coro_scope_open(CORO_NEVER);
+	if(!s)return -errno;
+	for(unsigned i=0;i<128;i++)
+		if(coro_spawn(s,NULL,concurrent_process,(void*)(uintptr_t)i,NULL)<0)
+			return -errno;
+	int r=coro_scope_join(s),error=errno;
+	if(coro_scope_close(s)<0&&!error)error=errno;
+	printf("coro process concurrency: %u/128 finished, %u failed\n",
+		concurrent_finished,concurrent_failed);
+	if(r<0||concurrent_finished!=128||concurrent_failed)
+		return errno=error?:EIO,-1;
+	return 0;
+}
+
 static int cancelled_process(void*arg){
 	(void)arg;
 	coro_process*p;
@@ -58,17 +101,41 @@ static int cancelled_process(void*arg){
 }
 
 static int processes(void){
+	char argument_data[PROCESS_TEST_ARGS_MAX][16];
+	char environment_data[PROCESS_TEST_ARGS_MAX][24];
+	char*arguments[PROCESS_TEST_ARGS_MAX+1]={0};
+	char*environment[PROCESS_TEST_ARGS_MAX+1]={0};
 	coro_process*p[32];
 	coro_process_options opts=options(quick);
+	for(unsigned i=0;i<PROCESS_TEST_ARGS_MAX;i++){
+		snprintf(argument_data[i],sizeof(argument_data[i]),"argument-%u",i);
+		snprintf(environment_data[i],sizeof(environment_data[i]),
+			"CORO_TEST_%u=value",i);
+		arguments[i]=argument_data[i];
+		environment[i]=environment_data[i];
+	}
+	arguments[0]=(char*)"coro-selftest";
+	arguments[1]=(char*)"--child-exit";
+	opts=(coro_process_options){.path="/bin/coro-selftest",
+		.argv=arguments,.envp=environment,.input=-1,.output=-1,.error=-1,
+		.deadline=CORO_NEVER};
+	int status;
+	if(coro_process_spawn(&opts,&p[0])<0||
+	   coro_process_wait(p[0],CORO_NEVER,&status)<0||
+	   !WIFEXITED(status)||WEXITSTATUS(status)!=23||
+	   coro_process_close(p[0])<0){
+		printf("FAIL: process argument/environment boundary: %s\n",
+			strerror(errno));
+		return -EIO;
+	}
+	opts=options(quick);
 	for(unsigned i=0;i<32;i++)if(coro_process_spawn(&opts,&p[i])<0)return -errno;
 	for(unsigned i=0;i<32;i++){
-		int status;
 		if(coro_process_wait(p[i],CORO_NEVER,&status)<0||!WIFEXITED(status)||WEXITSTATUS(status)!=23)return -EIO;
 		if(coro_process_close(p[i])<0)return -errno;
 	}
 	opts=options(slow);
 	if(coro_process_spawn(&opts,&p[0])<0)return -errno;
-	int status;
 	if(coro_process_wait(p[0],coro_now()+10000000,&status)>=0||
 	   errno!=ETIMEDOUT)return -EIO;
 	if(coro_process_close(p[0])<0)return -errno;
@@ -232,6 +299,8 @@ static int root(void*arg){
 	}
 	int r=processes();
 	if(r){printf("coro process stage error %d\n",r);return r;}
+	r=concurrent_processes();
+	if(r){printf("coro process concurrency stage error %d\n",r);return r;}
 	r=background_group();
 	if(r){printf("coro process group stage error %d\n",r);return r;}
 #if !defined(__riscv)
@@ -271,6 +340,10 @@ int coro_process_file_test(void){
 	if(inherited<0)return 1;
 	pthread_t holder;
 	int r=pthread_create(&holder,NULL,thread_holder,NULL);
+	if(r){
+		printf("FAIL: process test thread setup: %s\n",strerror(r));
+		return 1;
+	}
 	while(!r&&!__atomic_load_n(&holder_started,__ATOMIC_ACQUIRE))usleep(1000);
 	if(!r){
 		int refused=coro_run(&config,root,NULL);
@@ -279,8 +352,14 @@ int coro_process_file_test(void){
 		r=pthread_join(holder,NULL);
 		if(refused>=0||refused_error!=ENOTSUP)r=EIO;
 	}
-	if(!r)r=pidfd_identity();
-	if(!r)r=coro_run(&config,root,NULL);
+	if(!r){
+		r=pidfd_identity();
+		if(r)printf("FAIL: pidfd identity check: %s\n",strerror(errno));
+	}
+	if(!r){
+		r=coro_run(&config,root,NULL);
+		if(r)printf("FAIL: process coroutine run: %s\n",strerror(errno));
+	}
 	printf("coro process/file: %s (%d)\n",r?"FAIL":"PASS",r?errno:0);
 	close(inherited);
 	return r!=0;

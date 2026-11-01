@@ -13,12 +13,14 @@
 extern char**environ;
 
 #define PROCESS_ARGS_MAX 16
+#define PROCESS_STRING_MAX ((PROCESS_ARGS_MAX+1)*2)
 #define PROCESS_DATA_MAX 8192
+#define PROCESS_LAUNCHER_RETRY_NS 1000000ULL
 
 typedef struct process_request{
 	uint32_t length;
 	uint16_t path_length;
-	uint16_t lengths[PROCESS_ARGS_MAX*2];
+	uint16_t lengths[PROCESS_STRING_MAX];
 	uint8_t argc,envc;
 	uint8_t input,output,error,controlling_terminal;
 	uint8_t data[PROCESS_DATA_MAX];
@@ -66,6 +68,20 @@ static int send_request(int fd,const process_request*request,const int*fds,
 	message.msg_controllen=header->cmsg_len;
 	memcpy(CMSG_DATA(header),fds,count*sizeof(int));
 	return sendmsg(fd,&message,MSG_DONTWAIT|MSG_NOSIGNAL)<0?-1:0;
+}
+
+static int send_request_wait(int fd,const process_request*request,
+	const int*fds,size_t count,coro_deadline deadline){
+	for(;;){
+		if(deadline!=CORO_NEVER&&coro_now()>=deadline)
+			return __coro_fail(ETIMEDOUT);
+		if(!send_request(fd,request,fds,count))return 0;
+		if(errno==EINTR)continue;
+		if(errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
+		coro_deadline retry=coro_now()+PROCESS_LAUNCHER_RETRY_NS;
+		if(deadline!=CORO_NEVER&&retry>deadline)retry=deadline;
+		if(coro_sleep_until(retry)<0)return -1;
+	}
 }
 
 static void close_received(int*fds,size_t count){
@@ -124,7 +140,7 @@ static int request_strings(const process_request*request,const char**path,
 ){
 	const char*at=(const char*)request->data;
 	const char*end=at+request->length;
-	unsigned count=request->argc+(request->envc?request->envc+1:0);
+	unsigned count=request->argc+request->envc;
 	if(at+request->path_length>=end||at[request->path_length]){errno=EPROTO;return -1;}
 	*path=at,at+=request->path_length+1;
 	for(unsigned i=0;i<count;i++){
@@ -391,12 +407,12 @@ int coro_process_spawn(const coro_process_options*opts,coro_process**out){
 	if(opts->output>=0)fds[count++]=opts->output;
 	if(opts->error>=0)fds[count++]=opts->error;
 	coro_task*current=l->current;
-	current->shield++;
-	int sent=send_request(l->launcher->control,request,fds,count);
-	if(sent<0){int error=errno;current->shield--;close(pair[1]);coro_fd_close(p->event);free(p);free(request);return __coro_fail(error);}
+	int sent=send_request_wait(l->launcher->control,request,fds,count,p->deadline);
+	if(sent<0){int error=errno;close(pair[1]);coro_fd_close(p->event);free(p);free(request);return __coro_fail(error);}
 	close(pair[1]);
 	free(request);
 	process_reply reply;
+	current->shield++;
 	if(receive_packet(p->event,&reply,opts->deadline)<0){
 		int error=errno;current->shield--;coro_fd_close(p->event);free(p);
 		return __coro_fail(error);

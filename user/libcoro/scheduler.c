@@ -274,6 +274,7 @@ int __coro_spawn(coro_scope*s,const coro_options*opts,coro_fn fn,void*arg,uint64
 	coro_task*t;
 	size_t size=opts&&opts->stack_size?opts->stack_size:l->config.stack_size;
 	if(s->closed||s->cancelled)return __coro_fail(ECANCELED);
+	if(size<CORO_STACK_MIN||size>CORO_STACK_MAX)return __coro_fail(EINVAL);
 	if(l->tasks>=l->config.max_tasks||size>l->config.max_stack_bytes-l->stack_bytes){l->rejected_tasks++;return __coro_fail(EAGAIN);}
 	if(l->tasks==l->heap_capacity){
 		size_t cap=l->heap_capacity?l->heap_capacity*2:16;
