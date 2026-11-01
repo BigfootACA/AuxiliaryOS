@@ -278,8 +278,8 @@ static int qcom_iommu_dt_selftest(void){
 	CHECK(!fixture_profile(&sm8750,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&sm8750,"/apps-smmu",&arm_smmu_profile_qcom_500),
 		"mainline SM8750 nodes select the Qualcomm MMU-500 profile");
-	CHECK(!fixture_profile(&downstream,"/kgsl-smmu",&arm_smmu_profile_qsmmuv500)&&
-		!fixture_profile(&downstream,"/apps-smmu",&arm_smmu_profile_qsmmuv500),
+	CHECK(!fixture_profile(&downstream,"/kgsl-smmu@3da0000",&arm_smmu_profile_qsmmuv500)&&
+		!fixture_profile(&downstream,"/apps-smmu@15000000",&arm_smmu_profile_qsmmuv500),
 		"downstream QSMMU nodes retain their distinct profile");
 	CHECK(!fixture_profile(&sc8280xp,"/gpu-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&sc8280xp,"/apps-smmu",&arm_smmu_profile_qcom_500),
@@ -287,13 +287,13 @@ static int qcom_iommu_dt_selftest(void){
 	CHECK(!fixture_profile(&glymur,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&glymur,"/apps-smmu",&arm_smmu_profile_qcom_500),
 		"Glymur SMMU nodes select their sourced profiles");
-	CHECK(!fixture_profile(&kaanapali,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&maili,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&maili,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&hawi,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&hawi,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&milos,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
-		!fixture_profile(&milos,"/adreno-smmu",&arm_smmu_profile_qcom_500),
+	CHECK(!fixture_profile(&kaanapali,"/apps-smmu@15000000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&maili,"/apps-smmu@2e00000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&maili,"/adreno-smmu@3da0000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&hawi,"/apps-smmu@2e00000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&hawi,"/adreno-smmu@3da0000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&milos,"/apps-smmu@15000000",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&milos,"/adreno-smmu@3da0000",&arm_smmu_profile_qcom_500),
 		"Kaanapali, Maili, Hawi and Milos use sourced generic profiles");
 	CHECK(!fixture_compatibles(&sm8750,"/adreno-smmu",sm8750_compatibles,
 		ARRAY_SIZE(sm8750_compatibles))&&
@@ -323,22 +323,25 @@ static int qcom_iommu_dt_selftest(void){
 		const uint32_t maili_map[]={0x1000,0};
 		const uint32_t hawi_map[]={0x1081,0};
 		const uint32_t hawi_legacy[]={0x1001};
-		CHECK(!fixture_pci_map(&downstream,"/pcie0",0,
-			"/apps-smmu",downstream_root,1),
+		CHECK(!fixture_pci_map(&downstream,"/pcie@1c00000",0,
+			"/apps-smmu@15000000",downstream_root,1),
 			"downstream PCI root accepts legacy one-cell SID output");
-		CHECK(!fixture_pci_map(&downstream,"/pcie0",0x100,
-			"/apps-smmu",downstream_endpoint,1),
+		CHECK(!fixture_pci_map(&downstream,"/pcie@1c00000",0x100,
+			"/apps-smmu@15000000",downstream_endpoint,1),
 			"downstream PCI endpoint accepts legacy one-cell SID output");
 		CHECK(!fixture_pci_map(
-			&kaanapali,"/pcie0",0,"/apps-smmu",kaanapali_map,2
+			&kaanapali,"/pcie@1c00000",0,
+			"/apps-smmu@15000000",kaanapali_map,2
 		)&&!fixture_pci_map(
-			&maili,"/pcie0",0,"/apps-smmu",maili_map,2
+			&maili,"/pcie@1c00000",0,
+			"/apps-smmu@2e00000",maili_map,2
 		)&&!fixture_pci_map(
-			&hawi,"/pcie1",0x100,"/apps-smmu",hawi_map,2
+			&hawi,"/pcie@1c18000",0x100,
+			"/apps-smmu@2e00000",hawi_map,2
 		)&&!fixture_bad_pci_map(&hawi,"/pcie0-bad-map",0),
 			"five-cell PCI maps decode both args and reject truncated maps");
 		CHECK(!fixture_pci_map(&hawi,"/pcie0-legacy-map",0x100,
-			"/apps-smmu",hawi_legacy,1),
+			"/apps-smmu@2e00000",hawi_legacy,1),
 			"legacy PCI maps retain a single SID for a two-cell provider");
 	}
 	CHECK(!fixture_stream(&milos,"/geniqup@8c0000",2,0x23,0),
