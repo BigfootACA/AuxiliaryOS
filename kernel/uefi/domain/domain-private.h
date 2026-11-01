@@ -195,11 +195,14 @@ struct efi_domain{
 	size_t aps;
 	bool registered;
 	bool inventoried;
-	/* The last map under efi_map_snapshot_lock, valid while its key is
-	 * current: what the host does with its own pages never changes it. */
+	/*
+	 * The last map under efi_map_snapshot_lock, valid while its externally
+	 * visible key and the host inventory it captured are both current.
+	 */
 	efi_memory_descriptor*map_cache;
 	size_t map_cache_count;
 	uint64_t map_cache_key;
+	uint64_t map_cache_inventory_version;
 	bool ready_to_boot;
 	uintn_t tables;
 	uintn_t stubs;

@@ -246,7 +246,8 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			break;
 		}
 		uint64_t stable=map_key();
-		if(domain->map_cache&&domain->map_cache_key==stable){
+		if(domain->map_cache&&domain->map_cache_key==stable&&
+			mm_inventory_snapshot_valid(domain->map_cache_inventory_version)){
 			/* Scanning every RAM page takes a loader's GetMemoryMap ~100ms. */
 			status=replay(domain,emit,data,count);
 			if(status==EFI_SUCCESS)*key=stable;
@@ -257,6 +258,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			continue;
 		}
 		int captured=efi_map_capture(domain,&ranges);
+		uint64_t inventory_version=guard.version;
 		mm_inventory_capture_end(&guard);
 		/* The key must name exactly the Runtime state this capture saw. */
 		if(!captured&&map_key()!=stable){
@@ -283,6 +285,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			domain->map_cache=builder.kept;
 			domain->map_cache_count=builder.count;
 			domain->map_cache_key=stable;
+			domain->map_cache_inventory_version=inventory_version;
 		}
 		*count=builder.count;
 		*key=stable;
