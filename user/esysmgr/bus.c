@@ -31,6 +31,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 #include<sys/epoll.h>
 #include<ipcbus.h>
 #include"esysmgr.h"
@@ -217,6 +218,17 @@ typedef struct job{
 static const job jobs[]={
 	{"Start",unit_start},{"Stop",unit_stop},{"Restart",unit_restart},{"Reload",unit_reload},
 };
+
+static int32_t on_start_bound(int connection,ipcbus_call*call,const ipcbus_message*msg,void*userdata){
+	const char*name;
+	unit*target;
+	int error;
+	(void)connection;(void)userdata;
+	if(!from_root(call,msg)||!(target=request_unit(call,msg,&name)))return 0;
+	if(ipcbus_view_count(msg->value)!=1)return reply_error(call,EINVAL,"the lease comes from the caller connection");
+	error=service_start_bound(target,msg->bus);
+	return error?reply_error(call,error,strerror(error)):0;
+}
 
 static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	const job*j=ud;
@@ -595,6 +607,83 @@ static char**unit_prefixes(unit*u){
 	return service_bus_prefixes(u->pending?:u);
 }
 
+typedef struct reservation{
+	list node;
+	char*path;
+	char*unit;
+}reservation;
+
+static list_queue reservations=list_queue_initiator;
+static list_queue prepared_reservations=list_queue_initiator;
+
+static reservation*find_reservation(list_queue*queue,const char*path){
+	for(list*node=queue->head;node;node=list_next(node)){
+		reservation*entry=container_of(node,reservation,node);
+		if(!strcmp(entry->path,path))return entry;
+	}
+	return NULL;
+}
+
+static void release_reservation(reservation*entry){
+	uint64_t generation;
+	if(!ipcbus_reserve_path(bus,entry->path,entry->unit,&generation))
+		(void)ipcbus_release_path(bus,entry->path,entry->unit,generation);
+}
+
+static void discard_reservations(list_queue*queue,list_queue*keep){
+	list*node;
+	while((node=list_queue_pop(queue))){
+		reservation*entry=container_of(node,reservation,node);
+		if(!find_reservation(keep,entry->path))release_reservation(entry);
+		free(entry->path);
+		free(entry->unit);
+		free(entry);
+	}
+}
+
+int bus_prepare_reservations(list_queue*staged){
+	int result=0;
+	for(list*node=staged->head;node&&!result;node=list_next(node)){
+		unit*owned=container_of(node,unit,node);
+		char**paths=service_bus_owned(owned);
+		for(size_t index=0;paths&&paths[index];index++){
+			reservation*entry;
+			if(find_reservation(&prepared_reservations,paths[index])){result=EEXIST;break;}
+			if(!(entry=calloc(1,sizeof(*entry)))){result=ENOMEM;break;}
+			entry->path=strdup(paths[index]);
+			entry->unit=strdup(owned->name);
+			if(!entry->path||!entry->unit){
+				free(entry->path);free(entry->unit);free(entry);
+				result=ENOMEM;break;
+			}
+			if(ipcbus_reserve_path(bus,entry->path,entry->unit,NULL)<0){
+				result=errno;
+				free(entry->path);free(entry->unit);free(entry);
+				break;
+			}
+			list_queue_push(&prepared_reservations,&entry->node);
+		}
+	}
+	if(result)discard_reservations(&prepared_reservations,&reservations);
+	return result;
+}
+
+void bus_reserve_units(void){
+	discard_reservations(&reservations,&prepared_reservations);
+	reservations=prepared_reservations;
+	prepared_reservations=(list_queue)list_queue_initiator;
+}
+
+int bus_bind_unit(unit*target,int recipient,uint64_t lease_bus){
+	char**paths=service_bus_owned(target);
+	for(size_t index=0;paths&&paths[index];index++){
+		uint64_t generation;
+		if(ipcbus_reserve_path(bus,paths[index],target->name,&generation)<0)return errno;
+		if(ipcbus_bind_path(bus,paths[index],recipient,lease_bus,generation)<0)return errno;
+	}
+	return 0;
+}
+
 void bus_sync_activators(void){
 	// what is no longer asked for goes, and only that: callers waiting on the rest keep waiting
 	for(list*l=activators.head,*next;l;l=next){
@@ -884,6 +973,7 @@ int bus_init(void){
 	// the kernel refuses these to anyone but root
 	ipcbus_set_mode(bus,0700);
 	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;
+	if((e=method("StartBound",on_start_bound,NULL)))goto fail;
 	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
 		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
 	if((e=sessions_init(bus)))goto fail;

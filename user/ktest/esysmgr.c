@@ -123,6 +123,23 @@ static void test_roles(void)
 	unlink("/run/esysmgr/units/role-probe.yaml");
 	check(!call("DaemonReload", NULL),
 		"a trusted unit with no grants is accepted");
+	if(!access("/kifs/etc/esysmgr/units/test-reservation-conflict.yaml",R_OK)){
+		unlink("/etc/esysmgr/units/test-reservation-conflict.yaml");
+		check(call("DaemonReload",NULL)<0,"a reservation conflict fails before committing a reload");
+		check(call("Get","test-reservation-conflict")<0,"a failed reload does not install its staged units");
+		write_file("/etc/esysmgr/units/test-reservation-conflict.yaml","");
+		check(!call("DaemonReload",NULL),"masking a conflicting reservation restores reload");
+		unlink("/etc/esysmgr/units/test-provider-display.yaml");
+		write_file("/etc/esysmgr/units/test-provider-display.yaml","");
+		check(!call("DaemonReload",NULL),"a reload can remove a reserved unit");
+		unlink("/etc/esysmgr/units/test-reservation-conflict.yaml");
+		check(!call("DaemonReload",NULL),"a removed unit releases its reserved path");
+		write_file("/etc/esysmgr/units/test-reservation-conflict.yaml","");
+		check(!call("DaemonReload",NULL),"remove the replacement reservation unit");
+		unlink("/etc/esysmgr/units/test-provider-display.yaml");
+		symlink("/kifs/etc/esysmgr/units/test-provider-display.yaml","/etc/esysmgr/units/test-provider-display.yaml");
+		check(!call("DaemonReload",NULL),"restore the original immutable reservation unit");
+	}
 	check(reaches("confd","running",3000)&&unit_role("confd")==1,
 		"the test image starts the confd unit with the service role");
 	status = call("Start", "test-role-untrusted");

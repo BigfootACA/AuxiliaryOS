@@ -382,6 +382,11 @@ extern int socket_take_connection(unit*socket);
 extern char**service_bus_prefixes(unit*u);
 // service.c: whose those prefixes are, the account its start action runs as
 extern int service_bus_account(unit*u,uid_t*uid,gid_t*gid);
+extern char**service_bus_owned(unit*target);
+extern int service_start_bound(unit*target,uint64_t lease_bus);
+extern int bus_prepare_reservations(list_queue*staged);
+extern void bus_reserve_units(void);
+extern int bus_bind_unit(unit*target,int recipient,uint64_t lease_bus);
 // service.c: how its main process last ended, 128+N for signal N; -1 before it has
 extern int service_exit_code(unit*u);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none

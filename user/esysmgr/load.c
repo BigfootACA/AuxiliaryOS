@@ -701,11 +701,14 @@ int load_units(char*error,size_t len,bool keep_going){
 			snprintf(error,len,"%s: bus policy: %s; all units discarded",
 				u->name,strerror(r));
 	}
+	if(!r&&(r=bus_prepare_reservations(&ld.units)))
+		snprintf(error,len,"cannot reserve service paths: %s",strerror(r));
 	if(r){
 		discard(&ld);
 		return r;
 	}
 	commit(&ld);
+	bus_reserve_units();
 	unit_dispatch();
 	return 0;
 }

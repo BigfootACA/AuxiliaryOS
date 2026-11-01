@@ -111,6 +111,9 @@ typedef struct service{
 	char**bus_activate;
 	// this service starts processes for users and may make session scopes
 	bool session_scopes;
+	char**bus_own;
+	bool bus_lease;
+	uint64_t lease_bus;
 	svc_action*actions[ST_COUNT];
 
 	// what it is doing
@@ -170,6 +173,7 @@ static void service_free(unit*u){
 	strv_free(s->environ);
 	free(s->workdir);
 	strv_free(s->bus_activate);
+	strv_free(s->bus_own);
 	free(s);
 	u->data=NULL;
 }
@@ -327,6 +331,10 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
 		}else if(!strcmp(key,"session-scopes")){
 			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
+		}else if(!strcmp(key,"bus-own")){
+			if(!(s->bus_own=cfg_strings(v))||!s->bus_own[0])FAIL("%s: bus-own is a nonempty path list",u->name);
+		}else if(!strcmp(key,"bus-lease")){
+			if(!cfg_bool(v,&s->bus_lease))FAIL("%s: bus-lease is true or false",u->name);
 		} else if (!strcmp(key, "security")) {
 			const char *role;
 			char **grants;
@@ -363,6 +371,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		}else FAIL("%s: a service has no %s",u->name,key);
 	}
 	if(!s->actions[ST_START])FAIL("%s: a service needs a start action",u->name);
+	if(s->bus_own&&!s->role_service)FAIL("%s: bus-own requires a trusted service role",u->name);
+	if(s->bus_lease&&(!s->role_service||!s->bus_own))FAIL("%s: bus-lease requires a service-owned path",u->name);
 	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;
 	return 0;
 }
@@ -390,6 +400,21 @@ int service_bus_account(unit*u,uid_t*uid,gid_t*gid){
 	if(a->user&&(e=lookup_user(a->user,uid,&primary,NULL)))return e;
 	if(a->group&&(e=lookup_group(a->group,gid)))return e;
 	return 0;
+}
+
+char**service_bus_owned(unit*target){
+	return target->type==UNIT_SERVICE&&SVC(target)?SVC(target)->bus_own:NULL;
+}
+
+int service_start_bound(unit*target,uint64_t lease_bus){
+	service*state=target->type==UNIT_SERVICE?SVC(target):NULL;
+	int result=EINVAL;
+	if(!state||!state->bus_lease||!lease_bus)return EINVAL;
+	if(!unit_inactive(target)||state->lease_bus)return EBUSY;
+	state->lease_bus=lease_bus;
+	result=unit_start(target);
+	if(result)state->lease_bus=0;
+	return result;
 }
 
 int service_exit_code(unit*u){
@@ -477,6 +502,10 @@ static char**environment(unit*u,service*s,const char*home,const char*user,int nf
 		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",nfds);
 		env=strv_add(env,entry);
 		if(env)env=strv_add(env,"ESYSMGR_LISTEN_FD_START=3");
+	}
+	if(env&&nfds&&s->bus_own){
+		snprintf(entry,sizeof(entry),"ESYSMGR_BUS_FD=%d",3+nfds-1);
+		env=strv_add(env,entry);
 	}
 	if(env&&startup_fd>=0){
 		snprintf(entry,sizeof(entry),"ESYSMGR_STARTUP_FD=%d",startup_fd);
@@ -665,11 +694,23 @@ static int spawn(unit*u,int stage,bool main){
 	service*s=SVC(u);
 	svc_action*a=s->actions[stage];
 	int err[2],ready[2]={-1,-1},*fds=NULL,nfds=0,conn=-1,e=0;
-	int output[2]={-1,-1};
+	int output[2]={-1,-1},publication=-1;
 	pid_t pid=-1;
 	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
 		unit_set_reason(u,"cannot gather its sockets: %s",strerror(e));
 		return e;
+	}
+	if(main&&s->bus_lease){
+		if(!s->lease_bus){e=EACCES;goto out;}
+		if(nfds){e=EINVAL;goto out;}
+	}
+	if(main&&s->bus_own){
+		int*more;
+		if((publication=ipcbus_sys_create(IPCBUS_CLOEXEC,0))<0){e=errno;goto out;}
+		if((e=bus_bind_unit(u,publication,s->lease_bus)))goto out;
+		if(!(more=realloc(fds,(size_t)(nfds+1)*sizeof(*fds)))){e=ENOMEM;goto out;}
+		fds=more;
+		fds[nfds++]=publication;
 	}
 	if(pipe2(err,O_CLOEXEC)<0){
 		e=errno;
@@ -710,6 +751,8 @@ static int spawn(unit*u,int stage,bool main){
 		*keep=err[0];
 	}else close(err[0]);
 	out:
+	if(publication>=0)close(publication);
+	if(main)s->lease_bus=0;
 	if(conn>=0)close(conn);
 	free(fds);
 	if(e){
@@ -1013,6 +1056,7 @@ static void stop_continue(unit*u){
 static void stop_finish(unit*u){
 	service*s=SVC(u);
 	unit_result result=s->outcome?:RES_SUCCESS;
+	s->lease_bus=0;
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_ready(s);
@@ -1198,6 +1242,7 @@ static int service_start(unit*u){
 
 static void service_stop(unit*u){
 	if(!strcmp(u->name,"confd"))config_flush();
+	SVC(u)->lease_bus=0;
 	SVC(u)->stopping=true;
 	stop_continue(u);
 }
