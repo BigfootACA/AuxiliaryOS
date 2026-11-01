@@ -24,7 +24,11 @@ static int probe_check(device*dev){
 		spinlock_lock(&dev->lock);
 		dev->status=DEVICE_FAILED;
 		spinlock_unlock(&dev->lock);
-		dev_err(dev,"unsupported GPU binding: %s; using software rendering",strerror(error));
+		if(error==ENODEV)
+			dev_info(dev,"GPU generation is not supported; using software rendering");
+		else
+			dev_err(dev,"invalid GPU binding: %s; "
+				"using software rendering",strerror(error));
 	}
 	return error;
 }
