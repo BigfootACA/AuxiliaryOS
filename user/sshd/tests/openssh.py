@@ -117,7 +117,8 @@ console = WORK / "console"
 console.unlink(missing_ok=True)
 machine = [os.environ.get("QEMU", "qemu-system-aarch64"), "-machine", "virt,virtualization=off",
            "-accel", os.environ.get("QEMU_ACCEL", "kvm"),
-           "-cpu", os.environ.get("QEMU_CPU", "host"), "-smp", "4", "-m", "1024",
+           "-cpu", os.environ.get("QEMU_CPU", "host"), "-smp",
+           os.environ.get("QEMU_SMP", "4"), "-m", "1024",
            "-display", "none", "-no-reboot", "-device", "virtio-rng-pci"]
 run(machine + ["-machine", f"dumpdtb={WORK / 'virt.dtb'}"])
 run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(WORK / "virt.dtb"), str(WORK / "virt.dtb")])
