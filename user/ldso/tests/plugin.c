@@ -5,8 +5,8 @@ extern int dep_init_count(void);
 extern void dep_set_observer(void(*fn)(int));
 
 static void(*observer)(int);
-static unsigned legacy_init_count,array_init_count;
-static int init_events[3],init_event_count;
+static volatile unsigned int legacy_init_count, array_init_count;
+static volatile int init_events[3], init_event_count;
 
 static void note_init(int event){
 	if(init_event_count<3)init_events[init_event_count++]=event;

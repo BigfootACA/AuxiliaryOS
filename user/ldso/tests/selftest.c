@@ -531,6 +531,8 @@ static void test_relocation_ranges(void){
 		rel[i].r_info=R_X86_64_RELATIVE;
 #elif defined(__aarch64__)
 		rel[i].r_info=R_AARCH64_RELATIVE;
+#elif defined(__riscv)
+		rel[i].r_info = R_RISCV_RELATIVE;
 #else
 		rel[i].r_info=R_ARM_RELATIVE;
 #endif

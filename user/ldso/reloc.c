@@ -464,7 +464,7 @@ static Elf_Addr ldso_find_module_sym(
 
 static int is_copy_reloc(ldso_module*mod,uint32_t type,uint32_t sym){
 	if(type!=LDSO_R_COPY)return 0;
-#if defined(__riscv__)
+#if defined(__riscv)
 	/* RISC-V assigns COPY and GLOB_DAT the same relocation number. */
 	return mod->executable&&sym<mod->sym_count&&
 		mod->symtab[sym].st_shndx!=SHN_UNDEF;
@@ -481,7 +481,7 @@ static int is_tls_reloc(uint32_t type){
 #elif defined(__aarch64__)
 	return type==R_AARCH64_TLS_DTPMOD||type==R_AARCH64_TLS_DTPREL||
 		type==R_AARCH64_TLS_TPREL||type==R_AARCH64_TLSDESC;
-#elif defined(__riscv__)
+#elif defined(__riscv)
 	return type==R_RISCV_TLS_DTPMOD32||type==R_RISCV_TLS_DTPMOD64||
 		type==R_RISCV_TLS_DTPREL32||type==R_RISCV_TLS_DTPREL64||
 		type==R_RISCV_TLS_TPREL32||type==R_RISCV_TLS_TPREL64||

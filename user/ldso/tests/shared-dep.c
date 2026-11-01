@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-static unsigned init_count,fini_count;
+static volatile unsigned int init_count, fini_count;
 static void(*observer)(int);
 
 void shared_dep_set_observer(void(*fn)(int)){
