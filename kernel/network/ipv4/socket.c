@@ -25,6 +25,8 @@
 #include<kernel/net/inet.h>
 #include<kernel/net/ipv4.h>
 #include<kernel/net/socket.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task.h>
 #include<kernel/task/poll.h>
 #include<kernel/time/timer.h>
 #include "ipv4-private.h"
@@ -529,6 +531,10 @@ static int inet_create(socket*sock,int protocol){
 	if(unlikely(!sock))RET(EINVAL);
 	transport=sock->type==SOCK_STREAM||(sock->type==SOCK_DGRAM&&protocol!=IPPROTO_ICMP);
 	if(transport)return inet_transport_socket_create(sock,protocol);
+	if(sock->type==SOCK_RAW||(sock->type==SOCK_DGRAM&&protocol==IPPROTO_ICMP)){
+		if(task_current()&&task_current()->mm&&
+			!task_capable(task_current(),NS_CAP_NET_RAW))RET(EPERM);
+	}
 	if(sock->type==SOCK_DGRAM){
 		if(protocol!=IPPROTO_ICMP)RET(EPROTONOSUPPORT);
 	}else if(sock->type==SOCK_RAW){

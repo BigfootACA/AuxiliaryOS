@@ -23,6 +23,8 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task.h>
 #include "ipv6-private.h"
 
 static int ipv6_inet_route(inet_flow*flow,inet_route*out,bool dont_route){
@@ -108,6 +110,10 @@ static int inet6_create(socket*sock,int protocol){
 	if(unlikely(!sock))RET(EINVAL);
 	if(sock->type==SOCK_STREAM||(sock->type==SOCK_DGRAM&&protocol!=IPPROTO_ICMPV6))
 		return inet_transport_socket_create(sock,protocol);
+	if(sock->type==SOCK_RAW||(sock->type==SOCK_DGRAM&&protocol==IPPROTO_ICMPV6)){
+		if(task_current()&&task_current()->mm&&
+			!task_capable(task_current(),NS_CAP_NET_RAW))RET(EPERM);
+	}
 	if(sock->type==SOCK_DGRAM){
 		if(protocol!=IPPROTO_ICMPV6)RET(EPROTONOSUPPORT);
 	}else if(sock->type==SOCK_RAW){

@@ -17,6 +17,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<sys/stat.h>
+#include<netinet/in.h>
 #include<net/if.h>
 #include<kernel/core/kernel.h>
 #include<kernel/fs/filesystem.h>
@@ -25,6 +26,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/net/socket.h>
 #include<kernel/task/task.h>
+#include<kernel/ns/capable.h>
 
 static spinlock family_lock=spinlock_initiator;
 static socket_family*families;
@@ -443,6 +445,22 @@ int socket_pair_files(
 int socket_bind(socket*sock,const socket_address*address){
 	if(unlikely(!sock||!address||address->length>sizeof(address->data)))RET(EINVAL);
 	if(unlikely(!sock->ops||!sock->ops->bind))RET(EOPNOTSUPP);
+	if(sock->domain==AF_INET&&address->length>=sizeof(struct sockaddr_in)){
+		struct sockaddr_in in;
+		memcpy(&in,address->data,sizeof(in));
+		if(in.sin_port&&ntohs(in.sin_port)<1024&&
+			(!task_current()||task_current()->scope!=TASK_KERN)&&
+			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
+			return EACCES;
+	}
+	if(sock->domain==AF_INET6&&address->length>=sizeof(struct sockaddr_in6)){
+		struct sockaddr_in6 in;
+		memcpy(&in,address->data,sizeof(in));
+		if(in.sin6_port&&ntohs(in.sin6_port)<1024&&
+			(!task_current()||task_current()->scope!=TASK_KERN)&&
+			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
+			return EACCES;
+	}
 	return sock->ops->bind(sock,address);
 }
 

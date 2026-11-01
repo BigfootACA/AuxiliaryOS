@@ -14,6 +14,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/ns/capable.h>
 #include<kernel/time/timer.h>
 #include<kernel/ns/time.h>
 #include"syscall-time-private.h"
@@ -105,6 +106,7 @@ static intn_t sys_clock_settime(
 	task*current=task_current();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((clockid_t)(intn_t)clock!=CLOCK_REALTIME)return -EINVAL;
+	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(unlikely(!source||!current||!(mm=current->mm)))return -EFAULT;
 	if(mm_copy_from_user(mm,&value,source,sizeof(value))!=0)return -EFAULT;
 	return -syscall_time_set(&value);

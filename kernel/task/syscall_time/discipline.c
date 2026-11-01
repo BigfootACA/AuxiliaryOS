@@ -15,6 +15,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/ns/capable.h>
 #include"syscall-time-private.h"
 
 static void import_timex64(
@@ -125,6 +126,7 @@ static intn_t sys_clock_adjtime64(uintn_t clock,uintn_t buffer,uintn_t a2,uintn_
 #if WORD_SIZE==8
 static intn_t sys_adjtimex64(uintn_t buffer,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a5;
+	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	return sys_clock_adjtime64(CLOCK_REALTIME,buffer,a1,a2,a3,a4);
 }
 #endif

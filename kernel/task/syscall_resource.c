@@ -11,6 +11,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/ns/capable.h>
 #include<sys/resource.h>
 
 static task*priority_target(uintn_t who,bool*held){
@@ -49,7 +50,17 @@ static intn_t sys_setpriority(
 	if(which!=PRIO_PROCESS)return -EINVAL;
 	if(nice_value<-20||nice_value>19)return -EINVAL;
 	if(unlikely(!(t=priority_target(who,&held))))return -ESRCH;
-	r=task_set_nice(t,nice_value);
+	if(t!=task_current()&&t->uid!=task_current()->euid&&
+		t->euid!=task_current()->euid&&
+		!task_capable(task_current(),NS_CAP_SYS_NICE))
+		r=EPERM;
+	else{
+		int old_nice;
+		r=task_get_nice(t,&old_nice);
+		if(!r&&nice_value<old_nice&&!task_capable(task_current(),NS_CAP_SYS_NICE))
+			r=EACCES;
+		if(!r)r=task_set_nice(t,nice_value);
+	}
 	if(held)task_put(t);
 	return r==0?0:-r;
 }

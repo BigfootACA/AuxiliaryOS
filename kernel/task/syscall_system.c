@@ -21,6 +21,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/core/reboot.h>
 #include<kernel/core/kexec-linux.h>
+#include<kernel/ns/capable.h>
 #include<sys/reboot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
@@ -70,6 +71,7 @@ static intn_t sys_reboot(
 	int r;
 	mm_struct*mm=system_mm();
 	(void)a4;(void)a5;
+	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	if(!reboot_magic_valid((uint32_t)magic1,(uint32_t)magic2))return -EINVAL;
 	switch((uint32_t)command){
 		case LINUX_REBOOT_CMD_CAD_ON:ctrl_alt_del_reboots=true;return 0;
@@ -171,6 +173,10 @@ static intn_t sys_syslog(
 	int result;
 	(void)a3;(void)a4;(void)a5;
 	if((intn_t)length<0)return -EINVAL;
+	if((int)type!=SYSLOG_ACTION_SIZE_UNREAD&&
+		(int)type!=SYSLOG_ACTION_SIZE_BUFFER&&
+		(int)type!=SYSLOG_ACTION_READ_ALL&&
+		!task_capable(task_current(),NS_CAP_SYSLOG))return -EPERM;
 	switch((int)type){
 		case SYSLOG_ACTION_CLOSE:case SYSLOG_ACTION_OPEN:return 0;
 		case SYSLOG_ACTION_READ:

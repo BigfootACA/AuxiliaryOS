@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/ns/capable.h>
 #include"syscall-time-private.h"
 
 static intn_t sys_gettimeofday64(
@@ -53,6 +54,7 @@ static intn_t sys_settimeofday64(
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!source&&!timezone)return 0;
+	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
 	if(source){
 		if(mm_copy_from_user(mm,&wire,source,sizeof(wire))!=0)return -EFAULT;
