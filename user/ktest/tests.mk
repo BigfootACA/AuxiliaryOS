@@ -329,7 +329,7 @@ $(O)/user/ktests/mount-manager-selftest.o:  $(O)/user/ktests/obj/user/mount-mana
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --redefine-sym main=mount_manager_selftest_main --keep-global-symbol=mount_manager_selftest_main $@
+	@$(call objcopy-applet,mount_manager_selftest_main)
 ktests-aggregates += $(O)/user/ktests/mount-manager-selftest.o
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
