@@ -15,6 +15,8 @@
 #include<kernel/tests/selftest.h>
 #include"of-fixture.h"
 
+#define BENCH_SAMPLES 9
+
 static volatile uint64_t sink;
 
 static uint64_t walk(fdt blob){
@@ -68,18 +70,28 @@ static uint64_t microseconds(uint64_t ticks){
 	return ticks*1000000/timer_read_freq();
 }
 
-static of_tree*build_best(fdt blob,uint64_t*elapsed){
-	of_tree*best=NULL;
-	*elapsed=UINT64_MAX;
-	for(unsigned i=0;i<4;i++){
-		uint64_t start=timer_read_tick();
-		of_tree*tree=of_tree_create(blob,OF_BACKEND_INDEX);
-		uint64_t ticks=timer_read_tick()-start;
-		if(!tree){of_tree_destroy(best);return NULL;}
-		if(ticks<*elapsed){of_tree_destroy(best);best=tree;*elapsed=ticks;}
-		else of_tree_destroy(tree);
+static uint64_t median(uint64_t*samples){
+	for(unsigned i=1;i<BENCH_SAMPLES;i++){
+		uint64_t value=samples[i];
+		unsigned j=i;
+		while(j&&samples[j-1]>value){samples[j]=samples[j-1];j--;}
+		samples[j]=value;
 	}
-	return best;
+	return samples[BENCH_SAMPLES/2];
+}
+
+static of_tree*build_median(fdt blob,uint64_t*elapsed){
+	of_tree*tree=NULL;
+	uint64_t samples[BENCH_SAMPLES];
+	for(unsigned i=0;i<BENCH_SAMPLES;i++){
+		of_tree_destroy(tree);
+		uint64_t start=timer_read_tick();
+		tree=of_tree_create(blob,OF_BACKEND_INDEX);
+		samples[i]=timer_read_tick()-start;
+		if(!tree)return NULL;
+	}
+	*elapsed=median(samples);
+	return tree;
 }
 
 static int bench(void){
@@ -91,11 +103,12 @@ static int bench(void){
 	int r=of_fixture_load("large",&blob);
 	if(r)return r;
 	if((r=of_fixture_load("medium",&medium)))goto done;
-	uint64_t unit=UINT64_MAX;
-	for(unsigned i=0;i<8;i++)unit=MIN(unit,walk(blob));
+	uint64_t samples[BENCH_SAMPLES];
+	for(unsigned i=0;i<BENCH_SAMPLES;i++)samples[i]=walk(blob);
+	uint64_t unit=median(samples);
 	uint64_t half_build,build;
-	half=build_best(medium,&half_build);
-	index=build_best(blob,&build);
+	half=build_median(medium,&half_build);
+	index=build_median(blob,&build);
 	reference=of_tree_create(blob,OF_BACKEND_BLOB);
 	if(!half||!index||!reference){r=ENOMEM;goto done;}
 	of_tree_get_stats(index,&stats);of_tree_get_stats(half,&half_stats);
@@ -125,7 +138,7 @@ static int bench(void){
 	log_info("nodes=%zu props=%zu bytes=%zu steps=%llu half_steps=%llu",
 		stats.nodes,stats.properties,stats.bytes,(unsigned long long)stats.build_steps,
 		(unsigned long long)half_stats.build_steps);
-	log_info("us walk=%llu build=%llu half_build=%llu blob_scan=%llu index_scan=%llu parent=%llu phandle=%llu",
+	log_info("median us walk=%llu build=%llu half_build=%llu blob_scan=%llu index_scan=%llu parent=%llu phandle=%llu",
 		(unsigned long long)microseconds(unit),(unsigned long long)microseconds(build),
 		(unsigned long long)microseconds(half_build),(unsigned long long)microseconds(before),
 		(unsigned long long)microseconds(after),(unsigned long long)microseconds(parents),
