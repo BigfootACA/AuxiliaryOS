@@ -637,7 +637,7 @@ static int list_devices_page(ipcbus_kcall*call,void*data){
 	if((r=list_snapshot(&devices,&count,&generation)))return -r;
 	if(cursor.set&&cursor.generation!=generation){
 		device_bus_snapshot_put(devices,count);
-		return -EAGAIN;
+		return -ESTALE;
 	}
 	if(count>1)sort(devices,count,sizeof(*devices),device_path_order);
 	size_t start=0;
@@ -645,7 +645,7 @@ static int list_devices_page(ipcbus_kcall*call,void*data){
 		for(;start<count;start++)if(!strcmp(devices[start]->id,cursor.after))break;
 		if(start==count||!matches(devices[start],cursor.filter)){
 			device_bus_snapshot_put(devices,count);
-			return -EAGAIN;
+			return -ESTALE;
 		}
 		start++;
 	}
@@ -822,7 +822,8 @@ static int publish_value(device_bus_object*object,unsigned id){
 }
 
 static bool publish_wanted(device_bus_object*object,unsigned id){
-	if(id!=PROP_CONSUMERS||kobject_bus_listening(object->bus,id))return true;
+	if((id!=PROP_CONSUMERS&&id!=PROP_LINKS)||
+	   kobject_bus_listening(object->bus,id))return true;
 	object->pending&=~(1U<<id);
 	if(object->stalled==id+1)object->stalled=0;
 	return false;
@@ -1148,9 +1149,9 @@ static int list_drivers_page(ipcbus_kcall*call,void*data){
 	if(count>1)sort(items,count,sizeof(*items),driver_path_order);
 	uint64_t generation=__atomic_load_n(&driver_generation,__ATOMIC_ACQUIRE);
 	if(cursor.set){
-		if(cursor.generation!=generation){r=EAGAIN;goto done;}
+		if(cursor.generation!=generation){r=ESTALE;goto done;}
 		for(;start<count;start++)if(!strcmp(items[start]->id,cursor.id))break;
-		if(start==count){r=EAGAIN;goto done;}
+		if(start==count){r=ESTALE;goto done;}
 		start++;
 	}
 	ipcbus_writer out,row;

@@ -897,10 +897,10 @@ static void device_identity_tests(void){
 		"unbind preserves identity and clears only the driver link");
 	static char page_path[IPCBUS_PATH_MAX];
 	page_path[0]=0;
-	check(device_page(7,&device_stale,page_path,&(identity_page){0})==EAGAIN,
+	check(device_page(7,&device_stale,page_path,&(identity_page){0})==ESTALE,
 		"a device cursor is rejected after device relations change");
 	page_path[0]=0;
-	check(driver_page(7,&stale,page_path,&(identity_page){0})==EAGAIN,
+	check(driver_page(7,&stale,page_path,&(identity_page){0})==ESTALE,
 		"a driver cursor is rejected after device relations change");
 	probes_before=object_probes;
 	int bind_result=device_operate(child_path,child_instance,"bind",false);
