@@ -3687,12 +3687,61 @@ static void test_memfd(void){
 	close(fd);
 }
 
+static void test_file_mapping_uaccess(void){
+	char path[]="/tmp/file-mapping-uaccess",data[32]={0};
+	char*pattern=malloc(3*PAGE),*mapping=MAP_FAILED;
+	int fd=-1,probe=-1,pair[2]={-1,-1};
+	fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);
+	check(fd>=0&&pattern,"create untouched file mapping backing");
+	if(fd<0||!pattern)goto out;
+	memset(pattern,0x5a,3*PAGE);
+	memcpy(pattern,path,sizeof(path));
+	if(write(fd,pattern,3*PAGE)!=3*PAGE){
+		check(false,"fill untouched file mapping backing");
+		goto out;
+	}
+	mapping=mmap(NULL,3*PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);
+	check(mapping!=MAP_FAILED,"map file pages without touching them");
+	if(mapping==MAP_FAILED)goto out;
+	/* Each syscall reaches a different page before any user load does. */
+	probe=open(mapping,O_RDONLY);
+	check(probe>=0,"open reads a pathname from an untouched file page");
+	check(!memcmp(mapping,pattern,PAGE),"pathname copies preserve file contents");
+	if(pipe(pair)==0){
+		ssize_t sent=write(pair[1],mapping+PAGE,sizeof(data));
+		check(sent==sizeof(data),"write copies an untouched file page");
+		check(sent==sizeof(data)&&read(pair[0],data,sizeof(data))==sizeof(data)&&
+			!memcmp(data,pattern+PAGE,sizeof(data)),
+			"kernel copies read backing bytes before user faults");
+	}else check(false,"create untouched file mapping pipe");
+	check(pread(fd,mapping+2*PAGE+7,1,0)==1,
+		"read writes into an untouched private file page");
+	check(mapping[2*PAGE+7]==path[0]&&
+		!memcmp(mapping+2*PAGE,pattern+2*PAGE,7)&&
+		!memcmp(mapping+2*PAGE+8,pattern+2*PAGE+8,PAGE-8),
+		"partial kernel writes preserve the rest of the file page");
+	check(pread(fd,data,sizeof(data),2*PAGE)==sizeof(data)&&
+		!memcmp(data,pattern+2*PAGE,sizeof(data)),
+		"kernel writes to private pages preserve backing storage");
+	check(lseek(fd,0,SEEK_CUR)==3*PAGE,
+		"file population preserves the backing descriptor offset");
+out:
+	if(mapping!=MAP_FAILED)munmap(mapping,3*PAGE);
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+	if(probe>=0)close(probe);
+	if(fd>=0)close(fd);
+	unlink(path);
+	free(pattern);
+}
+
 static void test_positional_io(void){
 	const char*path="/tmp/positional-io";
 	struct iovec read_vec[2]={{.iov_base=NULL,.iov_len=0}},write_vec[2];
 	char data[16]={0},first[2]={0},second[3]={0};
 	int fd=-1,pipefd[2]={-1,-1},pair[2]={-1,-1};
 
+	test_file_mapping_uaccess();
 	unlink(path);
 	fd=memfd_create("positional-io",0);
 	check(fd>=0,"memfd_create for positional I/O");
