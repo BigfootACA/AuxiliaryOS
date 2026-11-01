@@ -216,6 +216,13 @@ static void test_exit_contract(void){
 				if(pthread_create(&short_threads[i],NULL,short_thread,NULL))_exit(5);
 			for(int i=0;i<SHORT_THREADS;i++)
 				if(pthread_join(short_threads[i],NULL))_exit(6);
+			/*
+			 * The sender sends its first signal before it looks at the
+			 * rounds. Wait for it to land while the exit threads are
+			 * still there, so the stress always runs with a signal seen
+			 * however the threads were scheduled.
+			 */
+			for(int i=0;i<1000&&!signal_seen;i++)usleep(1000);
 			signal_rounds=EXIT_ROUNDS;
 			(void)!pthread_join(sender,NULL);
 			_exit(exit_returned?7:(signal_seen?0:8));
