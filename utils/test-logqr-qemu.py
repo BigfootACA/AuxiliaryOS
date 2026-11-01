@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 from efi_input_qmp import EfiInputQmp
@@ -43,10 +45,13 @@ def make_dtb(qemu, accel, cpu, path):
 
 
 class Guest:
-    def __init__(self, args, work, name, cmdline, devices):
+    def __init__(self, args, work, name, cmdline, devices, console=False):
         self.work = work
         self.work.mkdir(parents=True, exist_ok=True)
         self.serial = self.work / "serial.log"
+        self.console_path = self.work / "serial.sock"
+        self.console = None
+        self.console_reader = None
         self.qmp_path = self.work / "qmp.sock"
         self.process = None
         self.qmp = None
@@ -61,9 +66,17 @@ class Guest:
         command += [
             "-dtb", str(args.dtb), "-kernel", str(args.build / "kernel.kern"),
             "-initrd", str(args.build / "test-initramfs.cpio"),
-            "-append", cmdline, "-serial", "file:" + str(self.serial),
-            "-qmp", f"unix:{self.qmp_path},server=on,wait=off",
+            "-append", cmdline,
         ]
+        if console:
+            command += [
+                "-chardev", f"socket,id=console,path={self.console_path},"
+                            f"server=on,wait=off,logfile={self.serial}",
+                "-serial", "chardev:console",
+            ]
+        else:
+            command += ["-serial", "file:" + str(self.serial)]
+        command += ["-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
         stderr = (self.work / "qemu.log").open("w")
         try:
             self.process = subprocess.Popen(
@@ -73,6 +86,53 @@ class Guest:
         finally:
             stderr.close()
         self.qmp = EfiInputQmp(str(self.qmp_path))
+
+    def attach_console(self):
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.settimeout(0.2)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                connection.connect(str(self.console_path))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= deadline:
+                    connection.close()
+                    raise RuntimeError("serial socket did not become available")
+                time.sleep(0.05)
+        self.console = connection
+        # The log file already has the text; keep the socket empty so QEMU's
+        # blocking serial write never stalls the guest or its main loop.
+        self.console_reader = threading.Thread(
+            target=self._drain_console, args=(connection,), daemon=True)
+        self.console_reader.start()
+
+    @staticmethod
+    def _drain_console(connection):
+        while True:
+            try:
+                if not connection.recv(65536):
+                    return
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+    def console_send(self, text):
+        self.console.sendall(text.encode() + b"\n")
+
+    def console_login(self, timeout=120):
+        self.attach_console()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and "login:" not in read_text(self.serial):
+            time.sleep(0.2)
+        self.console_send("root")
+        self.console_send("")
+        while time.monotonic() < deadline:
+            if re.search(r": / # $", read_text(self.serial), re.MULTILINE):
+                return
+            time.sleep(0.2)
+        raise TimeoutError("kernel shell prompt did not appear")
 
     def wait_text(self, pattern, timeout=60):
         deadline = time.monotonic() + timeout
@@ -101,6 +161,11 @@ class Guest:
         ]})
 
     def close(self):
+        if self.console:
+            try:
+                self.console.close()
+            except OSError:
+                pass
         if self.qmp:
             try:
                 self.qmp.command("quit")
@@ -174,6 +239,18 @@ def differing_area(first, second):
         max(pixel[2] for pixel in pixels),
         max(pixel[0] for pixel in pixels) + 1,
     )
+
+
+def bright_pixels(path, box, threshold=32):
+    """Count pixels above threshold in a PPM rectangle."""
+    data, at, width, height = ppm_geometry(path)
+    left, top, right, bottom = box
+    stride = width * 3
+    bright = 0
+    for y in range(top, min(bottom, height)):
+        row = data[at + y * stride + left * 3:at + y * stride + min(right, width) * 3]
+        bright += sum(1 for value in row if value > threshold)
+    return bright
 
 
 def assert_restored(before, after):
@@ -283,6 +360,70 @@ def run_triple(args, work):
         guest.close()
 
 
+def capture_decode(guest, directory, count=40, interval=0.08):
+    directory.mkdir()
+    for index in range(count):
+        guest.shot(directory / f"{index:03d}.ppm")
+        time.sleep(interval)
+    return decode_info(directory.parent / f"{directory.name}.txt",
+                       sorted(directory.iterdir()))
+
+
+def run_flood(args, work):
+    """Continuous log traffic while the boot logo and screen console are live."""
+    cmdline = "loglevel=7 logqr.auto=2 usb_gadget_functions=adb"
+    guest = Guest(args, work, "flood", cmdline,
+                  ["-device", "ramfb", "-device", "virtio-keyboard-pci"], console=True)
+    try:
+        match, _ = guest.wait_text(
+            r"logqr: (?:beacon started )?session=([0-9a-f]+)", 90)
+        guest.console_login()
+        guest.console_send(
+            'i=0; while :; do echo "<3>lqflood-$i continuous kernel log line" '
+            '>/dev/kmsg; i=$((i+1)); done &'
+        )
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and "lqflood-" not in read_text(guest.serial):
+            time.sleep(0.1)
+        check("lqflood-" in read_text(guest.serial), "log traffic did not start")
+        during = capture_decode(guest, work / "during")
+        (work / "during.json").write_text(json.dumps(during, indent=2) + "\n")
+        check(during["decoded"] > 0, "the console flood hid the QR beacon")
+        # The boot logo gives up on its own deadline; a claimed display must delay it.
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if re.search(r"\[\s*(6[5-9]|[7-9][0-9])\.", read_text(guest.serial)):
+                break
+            time.sleep(0.5)
+        after = capture_decode(guest, work / "after")
+        (work / "after.json").write_text(json.dumps(after, indent=2) + "\n")
+        check(after["ok"], "the console took the screen back under the beacon")
+        # The beacon paints its own frame full screen; console text would land
+        # in the black margin left of the symbol.
+        shots = sorted((work / "after").iterdir())
+        edge = max(bright_pixels(path, (0, 0, 128, 16)) for path in shots)
+        check(edge == 0, f"console text was drawn over the beacon ({edge} lit pixels)")
+        check("no interface took the screen over" not in read_text(guest.serial),
+              "the boot logo handed a claimed display back to the console")
+        check(not re.search(r"logqr: auto entry failed", read_text(guest.serial)),
+              "automatic entry gave up while the console was busy")
+        check(re.search(r"INFO: logqr: beacon started session=" + match[1],
+                        read_text(guest.serial)) is not None,
+              "the sender did not announce the running beacon on the serial line")
+        payload = (work / "after.txt").read_text()
+        check(payload.startswith("Linux version "), "the snapshot is not the kernel log")
+        check("logqr.auto=2" in payload, "the snapshot lost the command line")
+        (work / "result.json").write_text(json.dumps({
+            "session": match[1],
+            "during": {k: during[k] for k in ("images", "decoded", "received")},
+            "after": {k: after[k] for k in ("images", "decoded", "received")},
+        }, indent=2) + "\n")
+        print(f"flood: {during['decoded']}/{during['images']} during, "
+              f"{after['decoded']}/{after['images']} after the logo deadline", flush=True)
+    finally:
+        guest.close()
+
+
 def run_selftest(args, work):
     cmdline = ("loglevel=6 driver_selftest="
                "compress,input,logqr,log-irq-buffer,log-irq-flush,log-irq-owner,"
@@ -295,7 +436,7 @@ def run_selftest(args, work):
         check(guest.process.poll() is not None, "kernel selftest did not exit")
         text = read_text(guest.serial)
         for needle in ("input self test done: 97 passed, 0 failed",
-                       "logqr self test done: 13300 passed, 0 failed",
+                       "logqr self test done: 13305 passed, 0 failed",
                        "Logger buffer IRQ self test passed",
                        "Logger flush IRQ self test passed",
                        "Logger owner IRQ self test passed",
@@ -309,7 +450,7 @@ def run_selftest(args, work):
             "exit": guest.process.poll(),
             "compress": match.group(0),
             "input": "97 passed, 0 failed",
-            "logqr": "13300 passed, 0 failed",
+            "logqr": "13305 passed, 0 failed",
             "log_irq": "all passed",
         }, indent=2) + "\n")
         print("selftest: input, logqr and logger IRQ tests passed", flush=True)
@@ -327,6 +468,7 @@ def main():
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--auto", action="store_true")
     parser.add_argument("--triple", action="store_true")
+    parser.add_argument("--flood", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--guest-timeout", type=int, default=GUEST_TIMEOUT_S)
     args = parser.parse_args()
@@ -334,8 +476,8 @@ def main():
     args.output = args.output.resolve()
     if args.cpu is None:
         args.cpu = "host" if args.accel == "kvm" else "cortex-a710"
-    if not (args.selftest or args.auto or args.triple):
-        args.selftest = args.auto = args.triple = True
+    if not (args.selftest or args.auto or args.triple or args.flood):
+        args.selftest = args.auto = args.triple = args.flood = True
     if args.output.exists():
         if not args.force:
             raise SystemExit(f"{args.output} exists; pass --force to replace it")
@@ -349,6 +491,8 @@ def main():
         run_auto(args, args.output / "auto")
     if args.triple:
         run_triple(args, args.output / "triple")
+    if args.flood:
+        run_flood(args, args.output / "flood")
     print(f"PASS logqr QEMU tests: {args.output}", flush=True)
 
 
