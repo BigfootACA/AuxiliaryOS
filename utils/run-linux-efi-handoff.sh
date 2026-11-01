@@ -83,6 +83,10 @@ boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi
+if [ "${EFI_RUNTIME_PROPERTIES_CHECK:-0}" = 1 ];then
+	boot_commandline+=' efi_trace'
+	diagnostics+=(--runtime-properties)
+fi
 mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/initramfs/efi/Linux.efi"

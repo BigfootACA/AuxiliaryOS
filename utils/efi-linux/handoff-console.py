@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 import time
-from handoff_diagnostics import capture_handoff
+from handoff_diagnostics import capture_handoff, check_runtime_properties
 from handoff_observer import HandoffObserver, capture_failure
 from shell_proof import ShellProof
 
@@ -27,6 +27,7 @@ def run():
     parser.add_argument("--target-level", type=int, choices=(1, 2))
     parser.add_argument("--gdb-socket")
     parser.add_argument("--kernel-elf")
+    parser.add_argument("--runtime-properties", action="store_true", help="Require Linux to honor the runtime properties mask")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -164,6 +165,10 @@ def run():
                             shell_check, condition = shell_checks.pop(0)
                             send(proof.check(shell_check, condition))
                         else:
+                            if args.runtime_properties:
+                                if not args.diagnostics or not args.kernel_elf:
+                                    raise RuntimeError("runtime properties verification needs diagnostics and the matching ELF")
+                                print(check_runtime_properties(args.diagnostics, args.kernel_elf))
                             send("poweroff -f\n")
                             state = "shutdown"
                 if process.poll() is not None and not selector.get_map():
