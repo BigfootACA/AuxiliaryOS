@@ -101,26 +101,21 @@ int qcom_wcn_pmu_target(const of_node *pmu, of_node *target)
 {
 	of_node source = pmu ? *pmu : (of_node) {0};
 	fdt tree = of_node_get_fdt(&source);
-	uint32_t index, root;
+	uint32_t index;
 	int found = -1, r;
-	bool downstream;
 
 	if (!tree || !target || source.node < 0 || fdt_check_header(tree))
 		return EINVAL;
 	if (!enabled(tree, source.node))
 		return ENODEV;
-	downstream = compatible(tree, source.node, "qcom,cnss-peach");
-	if (downstream) {
+	if (compatible(tree, source.node, "qcom,cnss-peach")) {
+		uint32_t root;
+
 		r = read_index(tree, source.node, "qcom,wlan-rc-num", &root);
 		if (r)
 			return r;
-	} else if (!compatible(tree, source.node, "qcom,wcn7850-pmu") &&
-		   !compatible(tree, source.node, "qcom,wcn7860-pmu")) {
-		return ENOENT;
-	}
-	for (int node = fdt_next_node(tree, -1, NULL); node >= 0;
-	     node = fdt_next_node(tree, node, NULL)) {
-		if (downstream) {
+		for (int node = fdt_next_node(tree, -1, NULL); node >= 0;
+		     node = fdt_next_node(tree, node, NULL)) {
 			if (!compatible(tree, node, "qcom,pci-msm") || !enabled(tree, node))
 				continue;
 			r = read_index(tree, node, "cell-index", &index);
@@ -128,13 +123,23 @@ int qcom_wcn_pmu_target(const of_node *pmu, of_node *target)
 				return r;
 			if (index != root)
 				continue;
-		} else if (!wlan(tree, node) || !enabled(tree, node) ||
-			   mainline_pmu(tree, node) != source.node) {
-			continue;
+			if (found >= 0)
+				return EEXIST;
+			found = node;
 		}
-		if (found >= 0)
-			return EEXIST;
-		found = node;
+	} else if (compatible(tree, source.node, "qcom,wcn7850-pmu") ||
+		   compatible(tree, source.node, "qcom,wcn7860-pmu")) {
+		for (int node = fdt_next_node(tree, -1, NULL); node >= 0;
+		     node = fdt_next_node(tree, node, NULL)) {
+			if (!wlan(tree, node) || !enabled(tree, node) ||
+			    mainline_pmu(tree, node) != source.node)
+				continue;
+			if (found >= 0)
+				return EEXIST;
+			found = node;
+		}
+	} else {
+		return ENOENT;
 	}
 	if (found < 0)
 		return ENOENT;
