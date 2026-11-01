@@ -43,6 +43,11 @@ static bool same_read(const ipcbus_kread*a,const ipcbus_kread*b){
 		!memcmp(a->groups,b->groups,sizeof(a->groups[0])*a->ngroups);
 }
 
+static bool reuse_read(const ipcbus_property*found,const ipcbus_kread*wanted){
+	return !__atomic_load_n(&found->per_caller,__ATOMIC_ACQUIRE)||
+		same_read(&found->read_ctx,wanted);
+}
+
 static void property_read_init(void){
 	read_wq=alloc_workqueue("ipcbus-read",0,4);
 	if(!read_wq)log_error("cannot create property reader workers");
@@ -445,7 +450,12 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 	ipcbus_kread wanted;
 	if(given)wanted=*given;
 	else ipcbus_read_current(&wanted,NULL);
-	for(unsigned attempt=0;attempt<3;attempt++){
+	/*
+	 * A getter runs once for everyone waiting, and its result serves them
+	 * unless it was made for another caller. Whoever finds one running
+	 * joins it rather than waiting for it to end and asking again.
+	 */
+	for(unsigned attempt=0;attempt<4;attempt++){
 		int r=0;
 		uint64_t gen;
 		bool used=false;
@@ -458,52 +468,26 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			return ready?0:EAGAIN;
 		}
 		if(!read_wq){spinlock_unlock(&found->read_state);return ENOTSUP;}
-		if(found->reading){
-			gen=found->read_gen;
-			found->read_waiters++;
-			spinlock_unlock(&found->read_state);
-			r=wait_for_completion_timeout(&found->read_done,1000);
-			if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
-			spinlock_lock(&found->read_state);
-			found->read_waiters--;
-			if(!r&&gen==found->read_gen&&same_read(&found->read_ctx,&wanted)){
-				r=found->read_result;
-				if(!r){
-					ipcbus_pvalue_put(*value);
-					*value=ipcbus_pvalue_get(found->read_value);
-					used=true;
-				}
-			}
-			bool report=r==ETIMEDOUT&&found->reading&&
-				__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
-			spinlock_unlock(&found->read_state);
-			if(report)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
-				found->entry->key,found->entry->name,r);
-			if(r)return r;
-			if(used)return 0;
-			continue;
+		/* A result made for another caller never serves this one, and
+		 * whoever finds no read running starts the one it needs. */
+		if(!found->reading){
+			ipcbus_pvalue_put(found->read_value);
+			found->read_value=NULL;
+			found->reading=true;
+			found->read_gen++;
+			found->read_ctx=wanted;
+			found->read_ctx_set=true;
+			completion_reinit(&found->read_done);
+			queue_work(read_wq,&found->read_work);
 		}
-		// the previous result's waiters must see its completion before it is reused
-		if(found->read_waiters){
-			spinlock_unlock(&found->read_state);
-			task_yield();
-			continue;
-		}
-		ipcbus_pvalue_put(found->read_value);
-		found->read_value=NULL;
-		found->reading=true;
-		gen=++found->read_gen;
-		found->read_ctx=wanted;
-		found->read_ctx_set=true;
-		completion_reinit(&found->read_done);
-		queue_work(read_wq,&found->read_work);
+		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);
 		r=wait_for_completion_handoff_timeout(&found->read_done,1000);
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 		spinlock_lock(&found->read_state);
 		found->read_waiters--;
-		if(!r&&gen==found->read_gen&&same_read(&found->read_ctx,&wanted)){
+		if(!r&&gen==found->read_gen&&reuse_read(found,&wanted)){
 			r=found->read_result;
 			if(!r){
 				ipcbus_pvalue_put(*value);
@@ -519,6 +503,8 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		if(r)return r;
 		if(used)return 0;
 	}
+	log_debug("ipcbus: refresh gave up path=%s name=%s bus=%u",found->entry->key,
+		found->entry->name,(unsigned)wanted.bus);
 	return EAGAIN;
 }
 

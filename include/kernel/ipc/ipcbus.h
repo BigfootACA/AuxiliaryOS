@@ -127,6 +127,9 @@ extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flag
 extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
 /* Publish the reader without fetching or announcing an initial value. */
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
+// a value made from the caller context, which no other caller may reuse
+extern void ipcbus_kproperty_set_per_caller(
+	ipcbus_kproperty*prop,bool per_caller);
 extern int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w);
 extern int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len);
 // whether data and len are already the property's current committed value

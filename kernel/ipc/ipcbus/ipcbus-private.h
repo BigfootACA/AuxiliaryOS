@@ -571,6 +571,8 @@ struct ipcbus_property{
 	ipcbus_kproperty_read_fn read;
 	ipcbus_kread read_ctx;
 	bool read_ctx_set;
+	// the getter uses read_ctx, so only that caller may reuse its value
+	bool per_caller;
 	// which worker result read_waiters are waiting on
 	uint64_t read_gen;
 	void*read_priv;

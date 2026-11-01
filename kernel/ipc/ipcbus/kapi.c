@@ -139,6 +139,10 @@ int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,
 	return r?r:ipcbus_property_create_reader(path,name,flags,mode,value,review,read,priv,out);
 }
 
+void ipcbus_kproperty_set_per_caller(ipcbus_kproperty*prop,bool per_caller){
+	if(prop)__atomic_store_n(&prop->per_caller,per_caller,__ATOMIC_RELEASE);
+}
+
 int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w){
 	if(!prop||!w)return EINVAL;
 	spinlock_lock(&prop->entry->lock);

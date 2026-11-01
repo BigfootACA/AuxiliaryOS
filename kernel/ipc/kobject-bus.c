@@ -203,6 +203,7 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 				mode,
 				value,len,p->desc->set?review_property:NULL,p,&p->prop);
 		}
+		if(!r&&p->desc->get_cred)ipcbus_kproperty_set_per_caller(p->prop,true);
 		if(!r)r=ipcbus_kproperty_set_perm(p->prop,0,0,mode,NULL,0);
 		if(!r&&!p->desc->lazy)r=ipcbus_kproperty_set_reader(p->prop,read_property,p);
 		ipcbus_writer_fini(&w);
