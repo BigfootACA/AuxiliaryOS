@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+// ICC-only extract: https://lore.kernel.org/r/20260923-hawi-dt-post-v1-3-e41473b6298b@oss.qualcomm.com
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	gcc: clock-controller@100000 {
+		compatible = "qcom,hawi-gcc";
+		reg = <0 0x00100000 0 0x1f4200>;
+		#clock-cells = <1>;
+	};
+
+	rsc@18900000 {
+		compatible = "qcom,rpmh-rsc";
+		reg = <0 0x18900000 0 0x10000>,
+			<0 0x18910000 0 0x10000>,
+			<0 0x18920000 0 0x10000>;
+		reg-names = "drv-0", "drv-1", "drv-2";
+		apps_bcm_voter: bcm-voter {
+			compatible = "qcom,bcm-voter";
+		};
+		rpmhcc: clock-controller {
+			compatible = "qcom,hawi-rpmh-clk";
+			#clock-cells = <1>;
+		};
+	};
+
+	interconnect-0 {
+		compatible = "qcom,hawi-clk-virt";
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	mc_virt: interconnect-1 {
+		compatible = "qcom,hawi-mc-virt";
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	aggre_noc: interconnect@f00000 {
+		compatible = "qcom,hawi-aggre1-noc";
+		reg = <0 0x00f00000 0 0x54400>;
+		#interconnect-cells = <2>;
+		clocks = <&gcc 2>, <&gcc 11>, <&rpmhcc 12>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	cnoc_main: interconnect@1500000 {
+		compatible = "qcom,hawi-cnoc-main";
+		reg = <0 0x01500000 0 0x20000>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@1680000 {
+		compatible = "qcom,hawi-system-noc";
+		reg = <0 0x01680000 0 0x20080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	pcie_anoc: interconnect@16c0000 {
+		compatible = "qcom,hawi-pcie-anoc";
+		reg = <0 0x016c0000 0 0x12400>;
+		#interconnect-cells = <2>;
+		clocks = <&gcc 0>, <&gcc 10>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@1780000 {
+		compatible = "qcom,hawi-mmss-noc";
+		reg = <0 0x01780000 0 0x5f800>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@3000000 {
+		compatible = "qcom,hawi-stdst-main";
+		reg = <0 0x03000000 0 0x10000>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	config_noc: interconnect@3010000 {
+		compatible = "qcom,hawi-stdst-cfg";
+		reg = <0 0x03010000 0 0xb1000>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@7c00000 {
+		compatible = "qcom,hawi-lpass-lpiaon-noc";
+		reg = <0 0x07c00000 0 0x19080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@7c20000 {
+		compatible = "qcom,hawi-lpass-lpicx-noc";
+		reg = <0 0x07c20000 0 0x46080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@8f40000 {
+		compatible = "qcom,hawi-lpass-ag-noc";
+		reg = <0 0x08f40000 0 0xc080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@260c0000 {
+		compatible = "qcom,hawi-nsp-noc";
+		reg = <0 0x260c0000 0 0x21280>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	gem_noc: interconnect@31100000 {
+		compatible = "qcom,hawi-gem-noc";
+		reg = <0 0x31100000 0 0x160200>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	interconnect@31310000 {
+		compatible = "qcom,hawi-llclpi-noc";
+		reg = <0 0x31310000 0 0x17200>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	crypto {
+		interconnects = <&aggre_noc 4 7 &mc_virt 2 7>;
+	};
+
+	pcie-0 {
+		interconnects = <&pcie_anoc 1 7 &mc_virt 2 7>,
+			<&gem_noc 3 3 &cnoc_main 10 3>;
+		interconnect-names = "pcie-mem", "cpu-pcie";
+	};
+
+	pcie-1 {
+		interconnects = <&pcie_anoc 2 7 &mc_virt 2 7>,
+			<&gem_noc 3 3 &cnoc_main 11 3>;
+		interconnect-names = "pcie-mem", "cpu-pcie";
+	};
+
+	sdhc {
+		interconnects = <&aggre_noc 10 7 &mc_virt 2 7>,
+			<&gem_noc 3 3 &config_noc 27 3>;
+		interconnect-names = "sdhc-ddr", "cpu-sdhc";
+	};
+
+	ufs {
+		interconnects = <&aggre_noc 12 7 &mc_virt 2 7>,
+			<&gem_noc 3 3 &config_noc 30 3>;
+		interconnect-names = "ufs-ddr", "cpu-ufs";
+	};
+
+	usb {
+		interconnects = <&aggre_noc 13 7 &mc_virt 2 7>,
+			<&gem_noc 3 3 &config_noc 31 3>;
+		interconnect-names = "usb-ddr", "apps-usb";
+	};
+};
