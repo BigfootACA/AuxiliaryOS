@@ -186,4 +186,4 @@ int net_parse_u32(const char *text,uint32_t *value,int base){
 	return 1;
 }
 
-void net_reset_getopt(void){optind=1;optreset=1;opterr=0;}
+void net_reset_getopt(void){getopt_reset();opterr=0;}

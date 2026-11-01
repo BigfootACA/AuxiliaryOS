@@ -79,10 +79,12 @@ int dhcpd_store_prepare(void){
 	return 0;
 }
 
-static uint64_t wall_ms(void){
+static int wall_ms(uint64_t*value){
 	struct timespec wall;
-	if(clock_gettime(CLOCK_REALTIME,&wall)<0||wall.tv_sec<0)return 0;
-	return (uint64_t)wall.tv_sec*1000U+(uint64_t)wall.tv_nsec/1000000U;
+	if(clock_gettime(CLOCK_REALTIME,&wall)<0)return errno;
+	if(wall.tv_sec<0)return EINVAL;
+	*value=(uint64_t)wall.tv_sec*1000U+(uint64_t)wall.tv_nsec/1000000U;
+	return 0;
 }
 
 static void format_v4(uint32_t address,char*out,size_t size){
@@ -102,14 +104,15 @@ static int read_v4(const cJSON*json,const char*name,uint32_t*address){
 int dhcp_lease_save(const dhcp_client*c){
 	char file[NETD_PATH_MAX],*text;
 	cJSON*json;
-	uint64_t now=net_now_ms(),wall=wall_ms(),elapsed,duration=0;
+	uint64_t now=net_now_ms(),wall=0,elapsed,acquired_wall,duration=0;
 	size_t length;
 	int r;
 	if(!c->lease_valid||!dhcp_address_usable(c->lease.address_raw,
 	   c->lease.prefix)||!dhcp_address_unicast(c->lease.server_raw))return EINVAL;
-	if(!wall||now<c->lease.acquired_ms)return EINVAL;
+	if(now<c->lease.acquired_ms)return EINVAL;
+	if((r=wall_ms(&wall)))return r;
 	elapsed=now-c->lease.acquired_ms;
-	if(wall<elapsed)return EINVAL;
+	acquired_wall=wall>=elapsed?wall-elapsed:0;
 	if(!c->lease.infinite){
 		if(c->lease.renew_ms<=c->lease.acquired_ms||
 		   c->lease.rebind_ms<=c->lease.renew_ms||
@@ -125,7 +128,7 @@ int dhcp_lease_save(const dhcp_client*c){
 	cJSON_AddStringToObject(json,"server",c->lease.server);
 	cJSON_AddBoolToObject(json,"infinite",c->lease.infinite);
 	cJSON_AddNumberToObject(json,"acquired_wall_ms",
-		(double)(wall-elapsed));
+		(double)acquired_wall);
 	if(!c->lease.infinite){
 		cJSON_AddNumberToObject(json,"duration_ms",(double)duration);
 		cJSON_AddNumberToObject(json,"renew_after_ms",
@@ -171,7 +174,7 @@ int dhcp_lease_restore(dhcp_client*c,const char*buffer,size_t length,
 	}
 	infinite=cJSON_GetObjectItemCaseSensitive(json,"infinite");
 	if(!cJSON_IsBool(infinite)){r=EINVAL;goto out;}
-	acquired=net_json_i64(json,"acquired_wall_ms",-1,1,INT64_MAX);
+	acquired=net_json_i64(json,"acquired_wall_ms",-1,0,INT64_MAX);
 	if(acquired<0||(uint64_t)acquired>wall){r=EINVAL;goto out;}
 	lease->address_raw=address;lease->prefix=(unsigned)prefix;
 	lease->server_raw=server;
@@ -218,10 +221,11 @@ out:
 
 int dhcp_lease_load(dhcp_client*c){
 	char file[NETD_PATH_MAX],*buffer;
-	uint64_t now=net_now_ms(),wall=wall_ms();
+	uint64_t now=net_now_ms(),wall=0;
 	size_t length;
 	int r;
 	if((r=path(file,sizeof(file),c)))return r;
+	if((r=wall_ms(&wall)))return r;
 	if(!(buffer=malloc(65536)))return ENOMEM;
 	if(net_read_regular(file,buffer,65535,&length)<0)r=errno;
 	else r=dhcp_lease_restore(c,buffer,length,wall,now);

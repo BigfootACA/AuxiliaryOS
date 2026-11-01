@@ -36,6 +36,9 @@
 #define TELNET_MAX_CLIENTS 128U
 #define TELNET_STACK_SIZE (96U*1024U)
 #define TELNET_RELAY_STACK_SIZE (48U*1024U)
+#define TELNET_TASKS_PER_SESSION 7U
+#define TELNET_STACK_PER_SESSION \
+	(TELNET_STACK_SIZE+TELNET_RELAY_STACK_SIZE*5+CORO_STACK_DEFAULT)
 
 static int telnet_fail(int error){
 	errno=error;
@@ -590,7 +593,8 @@ static int telnet_listener(const telnetd_options*options){
 			address->ai_protocol);
 		if(fd<0){saved=errno;continue;}
 		(void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
-		if(bind(fd,address->ai_addr,address->ai_addrlen)==0&&listen(fd,16)==0)break;
+		if(bind(fd,address->ai_addr,address->ai_addrlen)==0&&
+		   listen(fd,TELNET_MAX_CLIENTS)==0)break;
 		saved=errno;
 		close(fd),fd=-1;
 	}
@@ -635,6 +639,18 @@ typedef struct telnet_server{
 	const telnetd_options*options;
 }telnet_server;
 
+static int telnet_adopt_listener(telnet_server*server,coro_fd**listener){
+	if(server->listener<0)return telnet_fail(EBADF);
+	if(coro_fd_adopt(server->listener,listener)<0){
+		int error=errno;
+		close(server->listener);
+		server->listener=-1;
+		return telnet_fail(error);
+	}
+	server->listener=-1;
+	return 0;
+}
+
 static int telnet_server_root(void*arg){
 	static const coro_options session_options={
 		.name="telnet session",.stack_size=TELNET_STACK_SIZE,.run_cancelled=1,
@@ -643,9 +659,8 @@ static int telnet_server_root(void*arg){
 	coro_fd*listener=NULL;
 	coro_scope*sessions=coro_scope_open(CORO_NEVER);
 	int result=1;
-	if(!sessions||coro_fd_adopt(server->listener,&listener)<0){
-		close(server->listener);goto done;
-	}
+	if(!sessions)goto done;
+	if(telnet_adopt_listener(server,&listener)<0)goto done;
 	for(;;){
 		telnet_connection*connection=NULL;
 		coro_fd*connected=NULL;
@@ -688,7 +703,10 @@ done:
 		if(coro_scope_join(sessions)<0)result=1;
 		if(coro_scope_close(sessions)<0)result=1;
 	}
-	else if(server->listener>=0)close(server->listener);
+	if(server->listener>=0){
+		close(server->listener);
+		server->listener=-1;
+	}
 	if(listener)coro_fd_close(listener);
 	return result?telnet_fail(errno):0;
 }
@@ -716,6 +734,13 @@ int telnetd_test_listener_cloexec(void){
 	return flags<0?-1:!!(flags&FD_CLOEXEC);
 }
 
+int telnetd_test_listener_cleanup(int listener,int*remaining){
+	telnetd_options options={0};
+	telnet_server server={.listener=listener,.options=&options};
+	int result=telnet_server_root(&server);
+	if(remaining)*remaining=server.listener;
+	return result;
+}
 #endif
 
 static int telnet_inetd_root(void*arg){
@@ -791,9 +816,10 @@ int telnetd_main(int argc,char**argv){
 		return 1;
 	}
 	coro_config config={
-		.poller="epoll",.max_tasks=TELNET_MAX_CLIENTS*6+1,
-		.max_stack_bytes=TELNET_MAX_CLIENTS*(TELNET_STACK_SIZE+
-			TELNET_RELAY_STACK_SIZE*5)+TELNET_STACK_SIZE,
+		.poller="epoll",
+		.max_tasks=TELNET_MAX_CLIENTS*TELNET_TASKS_PER_SESSION+1,
+		.max_stack_bytes=TELNET_MAX_CLIENTS*TELNET_STACK_PER_SESSION+
+			TELNET_STACK_SIZE,
 		.stack_size=TELNET_STACK_SIZE,.processes=true,
 	};
 	if(options.inetd){

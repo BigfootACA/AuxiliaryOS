@@ -50,6 +50,8 @@ static void list(void){
 int main(int argc,char **argv){
 	const char *name=net_basename(argv[0]);
 	const net_applet *applet;
+	char**applet_argv=argv;
+	int applet_argc=argc;
 	if(!strcmp(name,"nettools")){
 		if(argc<2){help();return 1;}
 		if(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){help();return 0;}
@@ -61,10 +63,12 @@ int main(int argc,char **argv){
 			if(!*argv[2]||*end||fd<3||fd>INT_MAX)return 2;
 			return httpd_script_worker_main((int)fd);
 		}
-		name=argv[1],argv++,argc--;
+		name=argv[1];
+		applet_argv=argv+1;
+		applet_argc=argc-1;
 	}
 	applet=find(name);
 	if(!applet){net_error("unknown applet '%s'",name);return 127;}
 	net_program=applet->name;
-	return applet->fn(argc,argv);
+	return applet->fn(applet_argc,applet_argv);
 }
