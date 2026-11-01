@@ -26,7 +26,7 @@ struct pwrseq_device{
 struct pwrseq_desc{
 	struct pwrseq_device*pwrseq;
 	const struct pwrseq_target_data*target;
-	uint32_t required,active;
+	uint32_t required,active,acquired;
 	unsigned users;
 };
 
@@ -158,7 +158,7 @@ int pwrseq_put(struct pwrseq_desc*d){
 	int r;
 	if(!d)return EINVAL;
 	if((r=mutex_lock(&d->pwrseq->lock)))return r;
-	r=d->users||d->active?EBUSY:0;
+	r=d->users||d->acquired?EBUSY:0;
 	mutex_unlock(&d->pwrseq->lock);
 	if(r)return r;
 	if((r=mutex_lock(&providers_lock)))return r;
@@ -173,13 +173,14 @@ static int disable_units(struct pwrseq_desc*d){
 	for(unsigned i=p->count;i;i--){
 		uint32_t bit=1U<<(i-1);
 		struct pwrseq_unit*u=&p->units[i-1];
-		if(!(d->active&bit))continue;
+		if(!(d->acquired&bit))continue;
 		if(u->refs==1&&u->data->disable){
 			int r=u->data->disable(p);
 			if(r)return r;
 		}
 		u->refs--;
 		d->active&=~bit;
+		d->acquired&=~bit;
 	}
 	return 0;
 }
@@ -195,14 +196,16 @@ int pwrseq_enable(struct pwrseq_desc*d){
 		else d->users++;
 		goto done;
 	}
-	if(d->active){r=EBUSY;goto done;}
+	if(d->acquired){r=EBUSY;goto done;}
 	for(unsigned i=0;i<p->count;i++){
 		uint32_t bit=1U<<i;
 		struct pwrseq_unit*u=&p->units[i];
 		if(!(d->required&bit))continue;
 		if(u->refs==UINT_MAX){r=EOVERFLOW;goto rollback;}
+		u->refs++;
+		d->acquired|=bit;
+		if(u->refs==1&&u->data->enable&&(r=u->data->enable(p)))goto rollback;
 		d->active|=bit;
-		if(!u->refs++&&u->data->enable&&(r=u->data->enable(p)))goto rollback;
 	}
 	if(d->target->post_enable&&(r=d->target->post_enable(p)))goto rollback;
 	d->users=1;
@@ -234,7 +237,7 @@ int pwrseq_get_state(struct pwrseq_desc*d){
 	int state,r;
 	if(!d)return -EINVAL;
 	if((r=mutex_lock(&d->pwrseq->lock)))return -r;
-	state=d->users?PWRSEQ_STATE_ON:d->active?PWRSEQ_STATE_UNKNOWN:PWRSEQ_STATE_OFF;
+	state=d->users?PWRSEQ_STATE_ON:d->acquired?PWRSEQ_STATE_UNKNOWN:PWRSEQ_STATE_OFF;
 	mutex_unlock(&d->pwrseq->lock);
 	return state;
 }

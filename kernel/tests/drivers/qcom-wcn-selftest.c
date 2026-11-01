@@ -12,8 +12,10 @@
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>
 #include <kernel/power/regulator.h>
+#include <kernel/power/pwrseq.h>
 #include <kernel/pci/pwrctrl.h>
 #include <kernel/soc/clock.h>
+#include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 #include "../../drivers/pci/pwrctrl/qcom-wcn.h"
 #include "../../drivers/pci/qcom-dw/qcom-dw-pcie.h"
@@ -473,6 +475,22 @@ static int make_tree(struct wcn_test *test)
 	return node < 0 || fdt_setprop_u32(tree, node, "phandle", 200) ? EIO : 0;
 }
 
+static int probe(device *dev)
+{
+	int r;
+	bool failed;
+
+	while ((r = driver_call_probe(dev)) == EBUSY) {
+		spinlock_lock(&dev->lock);
+		failed = !dev->probe_running && dev->status == DEVICE_FAILED;
+		spinlock_unlock(&dev->lock);
+		if (failed)
+			return r;
+		task_yield();
+	}
+	return r == EALREADY ? 0 : r;
+}
+
 static int publish(struct wcn_test *test, const driver *drv, void *data,
 		   const char *path, unsigned int index, device **out)
 {
@@ -486,7 +504,7 @@ static int publish(struct wcn_test *test, const driver *drv, void *data,
 	snprintf(dev->id, sizeof(dev->id), "wcn-test-%u-%u", test->mode, index);
 	dev->of = (of_node) {.fdt = &test->tree, .node = fdt_path_offset(test->tree, path)};
 	r = device_register(drv_system, dev);
-	return r ? r : driver_call_probe(dev);
+	return r ? r : probe(dev);
 }
 
 static int run_mode(enum wcn_test_mode mode)
@@ -539,12 +557,12 @@ static int run_mode(enum wcn_test_mode mode)
 	test->config[3] = 0x11;
 	test->config[10] = 0x80;
 	test->config[11] = 0x02;
+	check(test, pci_register_host_bridge(&test->host) == EPROBE_DEFER &&
+	      !test->reads, "a missing power plan gates PCI enumeration");
 	r = device_register(drv_system, test->host_dev);
 	if (r)
 		return r;
-	check(test, pci_register_host_bridge(&test->host) == EPROBE_DEFER &&
-	      !test->reads, "a missing power plan gates PCI enumeration");
-	r = driver_call_probe(test->host_dev);
+	r = probe(test->host_dev);
 	if (mode == WCN_LATE_SUPPLY) {
 		check(test, r == EPROBE_DEFER && !test->group && !test->reads &&
 		      rails_on(test, false) && !test->value,
@@ -552,7 +570,7 @@ static int run_mode(enum wcn_test_mode mode)
 		r = publish(test, &rail_driver, &test->rails[5], "/rail5", 6, &test->rail_devs[5]);
 		if (r)
 			return r;
-		r = driver_call_probe(test->host_dev);
+		r = probe(test->host_dev);
 	}
 	if (mode == WCN_ENABLE_FAIL) {
 		check(test, !r && test->host_dev->status == DEVICE_STARTED &&
@@ -596,6 +614,169 @@ static int run_mode(enum wcn_test_mode mode)
 	return r ? r : test->failures ? EIO : 0;
 }
 
+struct rollback_test {
+	device parent, consumer;
+	unsigned int on[3], off[3], order[3], count;
+	int fail_on, fail_off;
+	bool fail_post;
+};
+
+static struct rollback_test rollback_fixture;
+
+static int rollback_match(struct pwrseq_device *p, device *consumer)
+{
+	struct rollback_test *t = pwrseq_device_get_drvdata(p);
+
+	return consumer == &t->consumer;
+}
+
+static int rollback_event(struct pwrseq_device *p, unsigned int unit, bool on)
+{
+	struct rollback_test *t = pwrseq_device_get_drvdata(p);
+
+	if (on) {
+		t->on[unit]++;
+		return t->fail_on == (int)unit ? EIO : 0;
+	}
+	if (t->fail_off == (int)unit)
+		return EAGAIN;
+	t->off[unit]++;
+	if (t->count < ARRAY_SIZE(t->order))
+		t->order[t->count++] = unit;
+	return 0;
+}
+
+static int rollback_inputs_on(struct pwrseq_device *p)
+{
+	return rollback_event(p, 0, true);
+}
+
+static int rollback_inputs_off(struct pwrseq_device *p)
+{
+	return rollback_event(p, 0, false);
+}
+
+static int rollback_middle_on(struct pwrseq_device *p)
+{
+	return rollback_event(p, 1, true);
+}
+
+static int rollback_middle_off(struct pwrseq_device *p)
+{
+	return rollback_event(p, 1, false);
+}
+
+static int rollback_last_on(struct pwrseq_device *p)
+{
+	return rollback_event(p, 2, true);
+}
+
+static int rollback_last_off(struct pwrseq_device *p)
+{
+	return rollback_event(p, 2, false);
+}
+
+static int rollback_post(struct pwrseq_device *p)
+{
+	struct rollback_test *t = pwrseq_device_get_drvdata(p);
+
+	return t->fail_post ? EIO : 0;
+}
+
+static int test_rollback(struct wcn_test *test)
+{
+	struct rollback_test *t = &rollback_fixture;
+	const struct pwrseq_unit_data inputs = {.name = "inputs",
+		.enable = rollback_inputs_on, .disable = rollback_inputs_off};
+	const struct pwrseq_unit_data *const middle_deps[] = {&inputs, NULL};
+	const struct pwrseq_unit_data middle = {.name = "middle", .deps = middle_deps,
+		.enable = rollback_middle_on, .disable = rollback_middle_off};
+	const struct pwrseq_unit_data *const last_deps[] = {&middle, NULL};
+	const struct pwrseq_unit_data last = {.name = "last", .deps = last_deps,
+		.enable = rollback_last_on, .disable = rollback_last_off};
+	const struct pwrseq_target_data hold = {.name = "hold", .unit = &inputs};
+	const struct pwrseq_target_data full = {.name = "full", .unit = &last,
+		.post_enable = rollback_post};
+	const struct pwrseq_target_data *const targets[] = {&hold, &full, NULL};
+	const struct pwrseq_config config = {.parent = &t->parent, .drvdata = t,
+		.match = rollback_match, .targets = targets};
+
+	for (unsigned int fault = 0; fault < 4; fault++) {
+		struct pwrseq_device *p;
+		struct pwrseq_desc *shared, *desc;
+		unsigned int first = fault ? 1 : 0, end = fault < 3 ? fault : 2;
+
+		memset(t, 0, sizeof(*t));
+		t->parent.status = DEVICE_STARTED;
+		t->fail_on = fault;
+		t->fail_off = -1;
+		t->fail_post = fault == 3;
+		p = pwrseq_device_register(&config);
+		if (!p)
+			return errno ? errno : ENOMEM;
+		shared = pwrseq_get(&t->consumer, "hold");
+		desc = pwrseq_get(&t->consumer, "full");
+		check(test, shared && desc, "rollback fixture acquires both targets");
+		if (!shared || !desc)
+			goto done;
+		if (fault)
+			check(test, !pwrseq_enable(shared),
+			      "another consumer holds the shared input");
+		check(test, pwrseq_enable(desc) == EIO &&
+		      pwrseq_get_state(desc) == PWRSEQ_STATE_OFF,
+		      "each enable failure returns the descriptor to OFF");
+		check(test, t->count == end - first + 1,
+		      "rollback disables exactly the acquired private units");
+		for (unsigned int i = 0; i < 3; i++)
+			check(test, t->on[i] == (i <= end) &&
+			      t->off[i] == (i >= first && i <= end),
+			      "failed enable preserves shared refs and leaves later units untouched");
+		for (unsigned int i = 0; i < t->count; i++)
+			check(test, t->order[i] == end - i,
+			      "rollback follows reverse dependency order");
+		if (!fault) {
+			t->fail_off = 0;
+			check(test, pwrseq_enable(desc) == EAGAIN &&
+			      pwrseq_get_state(desc) == PWRSEQ_STATE_UNKNOWN &&
+			      pwrseq_put(desc) == EBUSY && pwrseq_enable(desc) == EBUSY,
+			      "failed first-unit cleanup retains ownership before any unit is active");
+			t->fail_off = -1;
+			check(test, !pwrseq_disable(desc) && t->on[0] == t->off[0],
+			      "retry releases the failed unit exactly once");
+		}
+		t->fail_on = -1;
+		t->fail_post = false;
+		for (unsigned int cycle = 0; cycle < 2; cycle++) {
+			unsigned int before = t->on[0];
+
+			check(test, !pwrseq_enable(desc) && t->on[0] == before + !fault,
+			      "retry reacquires private units without changing an existing shared vote");
+			check(test, !pwrseq_disable(desc), "each retry releases its references");
+		}
+		check(test, !pwrseq_disable(shared),
+		      "the original consumer releases its shared vote");
+		for (unsigned int i = 0; i < 3; i++)
+			check(test, t->on[i] == t->off[i],
+			      "every unit refcount returns to its original value");
+done:
+		t->fail_on = t->fail_off = -1;
+		t->fail_post = false;
+		if (desc) {
+			check(test, !pwrseq_disable(desc), "drain the rollback target");
+			check(test, !pwrseq_put(desc), "release the rollback target");
+		}
+		if (shared) {
+			check(test, !pwrseq_disable(shared), "drain the shared target");
+			check(test, !pwrseq_put(shared), "release the shared target");
+		}
+		check(test, !pwrseq_device_unregister(p),
+		      "unregister the drained rollback provider");
+		if (test->failures)
+			return EIO;
+	}
+	return 0;
+}
+
 static int wcn_selftest(void)
 {
 	struct wcn_test *test = &fixtures[WCN_MAINLINE];
@@ -610,6 +791,9 @@ static int wcn_selftest(void)
 	r = fdt_setprop_u32(test->tree, target.node, "vddaon-supply", 0xdead);
 	check(test, !r && qcom_wcn_pmu_for_target(&target, &pmu) == EINVAL,
 	      "dangling AON supplies are rejected");
+	r = test_rollback(test);
+	if (r)
+		return r;
 	test = &fixtures[WCN_DOWNSTREAM];
 	test->downstream = true;
 	r = make_tree(test);
