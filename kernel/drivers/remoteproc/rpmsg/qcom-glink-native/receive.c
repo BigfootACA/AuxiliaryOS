@@ -305,6 +305,20 @@ static int glink_receive_intent_ack(qcom_glink*glink,unsigned rcid,bool granted)
 	return 0;
 }
 
+static bool glink_receive_get(glink_channel*channel){
+	bool allowed;
+	spinlock_lock(&channel->receive_lock);
+	allowed=!channel->endpoint_quiesced;
+	if(allowed)__atomic_add_fetch(&channel->receive_users,1,__ATOMIC_ACQUIRE);
+	spinlock_unlock(&channel->receive_lock);
+	return allowed;
+}
+
+static void glink_receive_put(glink_channel*channel){
+	if(!__atomic_sub_fetch(&channel->receive_users,1,__ATOMIC_RELEASE))
+		wait_queue_wake_all(&channel->receive_drain);
+}
+
 static int glink_receive_signals(qcom_glink*glink,unsigned rcid,uint32_t signals){
 	glink_channel*channel=glink_find_channel_rcid(glink,rcid);
 	rpmsg_flow_callback callback;
@@ -313,6 +327,7 @@ static int glink_receive_signals(qcom_glink*glink,unsigned rcid,uint32_t signals
 	bool enable;
 	glink_rx_advance(glink,sizeof(glink_message));
 	if(!channel)return ENOENT;
+	if(!glink_receive_get(channel))return 0;
 	enable=(signals&(GLINK_NATIVE_DSR|GLINK_NATIVE_CTS))!=0;
 	spinlock_lock(&channel->receive_lock);
 	callback=channel->endpoint.flow_callback;
@@ -320,6 +335,7 @@ static int glink_receive_signals(qcom_glink*glink,unsigned rcid,uint32_t signals
 	private=channel->endpoint.private;
 	spinlock_unlock(&channel->receive_lock);
 	if(callback)(void)callback(rpdev,private,enable);
+	glink_receive_put(channel);
 	return 0;
 }
 
@@ -359,6 +375,7 @@ static int glink_receive_data(qcom_glink*glink,size_t available,unsigned command
 	uint32_t intent_id,chunk,left;
 	size_t packet_length,aligned,total;
 	int result=0;
+	bool held=false;
 	if(available<sizeof(header))return EAGAIN;
 	glink_rx_peek(glink,&header,0,sizeof(header));
 	rcid=glink_le16_to_cpu(header.message.param1);
@@ -378,6 +395,8 @@ static int glink_receive_data(qcom_glink*glink,size_t available,unsigned command
 		result=ENOENT;
 		goto advance;
 	}
+	if(!glink_receive_get(channel))goto advance;
+	held=true;
 	if(glink->intentless){
 		spinlock_lock(&channel->intent_lock);
 		intent=channel->buffer;
@@ -391,13 +410,15 @@ static int glink_receive_data(qcom_glink*glink,size_t available,unsigned command
 			intent=zalloc(sizeof(*intent));
 			if(!intent){
 				spinlock_unlock(&channel->intent_lock);
-				return ENOMEM;
+				result=ENOMEM;
+				goto release;
 			}
 			if(total)intent->data=malloc(total);
 			if(total&&!intent->data){
 				free(intent);
 				spinlock_unlock(&channel->intent_lock);
-				return ENOMEM;
+				intent=NULL,result=ENOMEM;
+				goto release;
 			}
 			intent->size=total;
 			intent->remaining=total;
@@ -466,6 +487,8 @@ static int glink_receive_data(qcom_glink*glink,size_t available,unsigned command
 		}
 	}
 	glink_rx_advance(glink,aligned);
+	release:
+	if(held)glink_receive_put(channel);
 	return result==ENOENT||result==EPROTO||result==ENOSPC?0:result;
 }
 

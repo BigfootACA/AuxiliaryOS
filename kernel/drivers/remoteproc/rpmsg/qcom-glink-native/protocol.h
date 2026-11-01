@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/remoteproc/rpmsg.h>
 #include<kernel/soc/qcom/glink.h>
@@ -103,6 +104,8 @@ struct glink_channel{
 	list*done_intents;
 	glink_intent*buffer;
 	spinlock receive_lock;
+	wait_queue receive_drain;
+	unsigned receive_users;
 	spinlock intent_lock;
 	mutex intent_request_lock;
 	completion open_ack;
@@ -116,6 +119,7 @@ struct glink_channel{
 	of_node channel_node;
 	bool channel_node_valid;
 	bool endpoint_active;
+	bool endpoint_quiesced;
 	bool remote_closing;
 };
 

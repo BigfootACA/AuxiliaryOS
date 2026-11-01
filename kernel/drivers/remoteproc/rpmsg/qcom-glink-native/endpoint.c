@@ -109,12 +109,23 @@ int glink_send_data(glink_channel *channel, const void *data, size_t length,
 	return 0;
 }
 
+static void glink_quiesce_endpoint(rpmsg_endpoint*endpoint){
+	glink_channel*channel=container_of(endpoint,glink_channel,endpoint);
+	spinlock_lock(&channel->receive_lock);
+	channel->endpoint_quiesced=true;
+	spinlock_unlock(&channel->receive_lock);
+	while(__atomic_load_n(&channel->receive_users,__ATOMIC_ACQUIRE))
+		(void)wait_event(&channel->receive_drain,
+			!__atomic_load_n(&channel->receive_users,__ATOMIC_ACQUIRE));
+}
+
 static void glink_destroy_endpoint(rpmsg_endpoint*endpoint){
 	glink_channel*channel;
 	qcom_glink*glink;
 	bool close;
 	if(!endpoint||!(channel=container_of(endpoint,glink_channel,endpoint)))return;
 	glink=channel->glink;
+	glink_quiesce_endpoint(endpoint);
 	spinlock_lock(&channel->receive_lock);
 	endpoint->callback=NULL;
 	endpoint->flow_callback=NULL;
@@ -161,6 +172,7 @@ static int glink_endpoint_get_mtu(rpmsg_endpoint*endpoint,size_t*mtu){
 }
 
 static const rpmsg_endpoint_ops glink_endpoint_ops={
+	.quiesce=glink_quiesce_endpoint,
 	.destroy_ept=glink_destroy_endpoint,
 	.send=glink_endpoint_send,
 	.sendto=glink_endpoint_sendto,
@@ -216,6 +228,7 @@ rpmsg_endpoint*glink_create_endpoint(rpmsg_device*rpdev,rpmsg_rx_callback callba
 		.ops=&glink_endpoint_ops,
 	};
 	channel->endpoint_active=true;
+	channel->endpoint_quiesced=false;
 	spinlock_unlock(&channel->receive_lock);
 	return &channel->endpoint;
 	close:

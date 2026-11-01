@@ -138,6 +138,7 @@ static glink_channel*glink_alloc_channel(qcom_glink*glink,const char*name){
 	channel->next_local_intent=1;
 	strlcpy(channel->name,name,sizeof(channel->name));
 	spinlock_init(&channel->receive_lock);
+	channel->receive_drain=(wait_queue)wait_queue_initiator("glink-rx-drain");
 	spinlock_init(&channel->intent_lock);
 	mutex_init(&channel->intent_request_lock,"glink-intent-request");
 	completion_init(&channel->open_ack,"glink-open-ack");
