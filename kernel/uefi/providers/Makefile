@@ -20,5 +20,6 @@ include $(TOPDIR)/kernel/uefi/providers/metronome/Makefile
 include $(TOPDIR)/kernel/uefi/providers/timer/Makefile
 include $(TOPDIR)/kernel/uefi/providers/unicode-collation/Makefile
 include $(TOPDIR)/kernel/uefi/providers/mp-services/Makefile
+include $(TOPDIR)/kernel/uefi/providers/wifi/Makefile
 $(O)/kernel/uefi/providers/builtin.a: $(target-kernel-uefi-providers)
 target-kernel-uefi += $(O)/kernel/uefi/providers/builtin.a
