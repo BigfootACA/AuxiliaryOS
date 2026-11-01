@@ -113,8 +113,9 @@ if [ -z "${QEMU_CPU+x}" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
+FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
-'Unexpected kernel behavior|FAIL'
+'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
@@ -223,6 +224,23 @@ IFS=$OLDIFS
 TESTS=0
 FAILURES=0
 CASE_REGISTRY=()
+
+TESTS=$((TESTS+1))
+if [ "$(printf 'XFAIL: expected\nFAIL: actual\n'|grep -cE "$FAILURE_LABEL_PATTERN")" = 1 ];then
+	[ "$QUIET" = 1 ]||echo "  ok   failure labels do not match XFAIL annotations"
+else
+	echo "FAIL failure-label matcher treats XFAIL as FAIL"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if python3 "$TOPDIR/utils/atomic-warning-check.py" --self-test >"$LOGDIR/atomic-warning-check.log" 2>&1;then
+	[ "$QUIET" = 1 ]||echo "  ok   atomic warnings match successful probes and stack locations"
+else
+	echo "FAIL atomic warning matcher"
+	cat "$LOGDIR/atomic-warning-check.log"
+	FAILURES=$((FAILURES+1))
+fi
 
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
 
@@ -753,7 +771,7 @@ run_case(){
 	warnings=$(grep -c 'Unexpected kernel behavior' "$log")
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
-	bad_suites=$((bad_suites+$(grep -cE 'FAIL:' "$log")))
+	bad_suites=$((bad_suites+$(grep -cE '(^|[^[:alnum:]_])FAIL:' "$log")))
 	# an empty suite did not exercise anything, even when it reports no failure
 	zero_suites=$(grep -cE \
 		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
@@ -1162,7 +1180,7 @@ run_uefi_case(){
 		"$log")
 	warnings=$(grep -ac 'Unexpected kernel behavior' "$log")
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
-	bad_suites=$((bad_suites+$(grep -acE 'FAIL:' "$log")))
+	bad_suites=$((bad_suites+$(grep -acE "$FAILURE_LABEL_PATTERN" "$log")))
 	zero_suites=$(grep -acE \
 		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
 		"$log")

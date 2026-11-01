@@ -288,7 +288,7 @@ output.write_text(text + 'Powering off\n')
         import json
         result = self.run_runner('dvfs')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('10 checks, 0 failures', result.stdout)
+        self.assertIn('12 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
         for args in boots:
@@ -321,7 +321,7 @@ output.write_text(text + 'Powering off\n')
     def test_real_runner_requires_suite_markers(self):
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('10 checks, 2 failures', result.stdout)
+        self.assertIn('12 checks, 2 failures', result.stdout)
 
     def test_real_runner_rejects_zero_assertions(self):
         result = self.run_runner('kconf', zero_passed=True)
@@ -333,14 +333,14 @@ output.write_text(text + 'Powering off\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   runner-groups:', result.stdout)
         self.assertIn('esysmgr leaves network ownership to netd', result.stdout)
-        self.assertIn('5 checks, 0 failures', result.stdout)
+        self.assertIn('7 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
         self.env['FAKE_RUNNER_GROUPS_FAILURE'] = '1'
         result = self.run_runner('runner-groups')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
-        self.assertIn('5 checks, 1 failures', result.stdout)
+        self.assertIn('7 checks, 1 failures', result.stdout)
 
     def test_real_runner_skips_efi_grub_without_kvm(self):
         for name in ('test-efi-grub-console.py', 'run-efi-grub-compat.py'):
@@ -369,7 +369,7 @@ output.write_text(text + 'Powering off\n')
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('10 checks, 2 failures', result.stdout)
+        self.assertIn('11 checks, 1 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
