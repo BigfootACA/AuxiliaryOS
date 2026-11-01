@@ -96,6 +96,20 @@ static int run_parent_builtin(
 	return status;
 }
 
+static int parent_setpgid(pid_t pid,pid_t pgid){
+	if(setpgid(pid,pgid)==0||errno==EACCES||errno==ESRCH)return 0;
+	return -1;
+}
+
+static int fail_children(const char*operation,const pid_t*children,size_t count){
+	int error=errno;
+
+	sh_terminate_children(children,count);
+	sh_fdprintf(2,"sh: %s: %s\n",operation,strerror(error));
+	errno=error;
+	return 1;
+}
+
 static int run_simple(node*command,bool child){
 	size_t argc,assignments;
 	char**argv=sh_expand_argv(command,&argc,&assignments);
@@ -122,7 +136,7 @@ static int run_simple(node*command,bool child){
 	}
 	pid=fork();
 	if(pid==0){
-		if(sh_interactive&&!sh_in_subshell)setpgid(0,0);
+		if(sh_interactive&&!sh_in_subshell&&setpgid(0,0)<0)_exit(1);
 		sh_in_subshell=true;
 		sh_child_signals();
 		exit(run_simple_child(command,argv,argc,assignments));
@@ -133,8 +147,8 @@ static int run_simple(node*command,bool child){
 	}
 	if(!sh_interactive||sh_in_subshell)status=sh_wait_one(pid);
 	else{
-		setpgid(pid,pid);
-		status=sh_wait_foreground(pid,pid,argv[assignments],&pid,1);
+		if(parent_setpgid(pid,pid)<0)status=fail_children("setpgid",&pid,1);
+		else status=sh_wait_foreground(pid,pid,argv[assignments],&pid,1);
 	}
 	sh_free_argv(argv);
 	return status;
@@ -145,56 +159,56 @@ static int run_pipeline(node*command,bool background){
 	pid_t pgid=grouped?0:getpgrp();
 	pid_t*children=NULL;
 	pid_t pid,last=0;
-	int pipes[2];
+	int pipes[2]={-1,-1};
 	int previous=-1;
 	int status=0;
-	size_t i;
+	size_t i,started=0;
+
 	if(!(children=malloc(
 		command->count*sizeof(*children)
 	)))return 1;
 	for(i=0;i<command->count;i++){
-		if(i+1<command->count&&pipe(pipes)<0){
-			free(children);
-			return 1;
-		}
+		if(i+1<command->count&&pipe(pipes)<0)goto fail;
 		pid=fork();
 		if(pid==0){
 			if(grouped){
 				if(!pgid)pgid=getpid();
-				setpgid(0,pgid);
+				if(setpgid(0,pgid)<0)_exit(1);
 			}
 			sh_in_subshell=true;
 			sh_child_signals();
 			if(previous>=0){
-				dup2(previous,0);
+				if(dup2(previous,0)<0)_exit(1);
 				close(previous);
 			}
 			if(i+1<command->count){
 				close(pipes[0]);
-				dup2(pipes[1],1);
+				if(dup2(pipes[1],1)<0)_exit(1);
 				close(pipes[1]);
 			}
 			exit(sh_execute(command->items[i],true));
 		}
-		if(pid<0){
-			free(children);
-			return 1;
-		}
+		if(pid<0)goto fail;
 		last=pid;
-		children[i]=pid;
+		children[started++]=pid;
 		if(!pgid)pgid=pid;
-		if(grouped)setpgid(pid,pgid);
-		if(previous>=0)close(previous);
+		if(grouped&&parent_setpgid(pid,pgid)<0)goto fail;
+		if(previous>=0){
+			close(previous);
+			previous=-1;
+		}
 		if(i+1<command->count){
 			close(pipes[1]);
+			pipes[1]=-1;
 			previous=pipes[0];
+			pipes[0]=-1;
 		}
 	}
 	if(background){
-		sh_last_background_pid=last;
-		if(!sh_in_subshell)sh_add_job(grouped?pgid:0,last,"pipeline",
-			children,command->count);
+		status=sh_add_job(grouped?pgid:0,last,"pipeline",children,command->count);
 		free(children);
+		if(status<0)return 1;
+		sh_last_background_pid=last;
 		return 0;
 	}
 	if(!grouped){
@@ -208,40 +222,49 @@ static int run_pipeline(node*command,bool background){
 	status=sh_wait_foreground(pgid,last,"pipeline",children,command->count);
 	free(children);
 	return status;
+fail:{
+	int error=errno;
+
+	if(previous>=0)close(previous);
+	if(pipes[0]>=0)close(pipes[0]);
+	if(pipes[1]>=0)close(pipes[1]);
+	errno=error;
+	status=fail_children("pipeline",children,started);
+	free(children);
+	return status;
+}
 }
 
 static int run_background(node*command){
+	bool grouped=sh_interactive&&!sh_in_subshell;
 	pid_t pid;
 	if(command->a&&command->a->type==NODE_PIPE)
 		return run_pipeline(command->a,true);
 	pid=fork();
 	if(pid==0){
-		if(sh_interactive&&!sh_in_subshell)setpgid(0,0);
+		if(grouped&&setpgid(0,0)<0)_exit(1);
 		sh_in_subshell=true;
 		sh_child_signals();
 		exit(sh_execute(command->a,true));
 	}
 	if(pid<0)return 1;
+	if(grouped&&parent_setpgid(pid,pid)<0)return fail_children("setpgid",&pid,1);
+	if(sh_add_job(grouped?pid:0,pid,"background",&pid,1)<0)return 1;
 	sh_last_background_pid=pid;
-	if(!sh_in_subshell){
-		if(sh_interactive)setpgid(pid,pid);
-		sh_add_job(sh_interactive?pid:0,pid,"background",
-			&pid,1);
-	}
 	return 0;
 }
 
 static int run_subshell(node*command){
 	pid_t pid=fork();
 	if(pid==0){
-		if(sh_interactive&&!sh_in_subshell)setpgid(0,0);
+		if(sh_interactive&&!sh_in_subshell&&setpgid(0,0)<0)_exit(1);
 		sh_in_subshell=true;
 		sh_child_signals();
 		exit(sh_execute(command->a,false));
 	}
 	if(pid<0)return 1;
 	if(!sh_interactive||sh_in_subshell)return sh_wait_one(pid);
-	setpgid(pid,pid);
+	if(parent_setpgid(pid,pid)<0)return fail_children("setpgid",&pid,1);
 	return sh_wait_foreground(pid,pid,"subshell",&pid,1);
 }
 

@@ -291,7 +291,7 @@ endif
 $(O)/user/ktests/sh-selftest.o:  $(O)/user/ktests/obj/user/sh/arithmetic.c.o $(O)/user/ktests/obj/user/sh/arguments.c.o $(O)/user/ktests/obj/user/sh/builtin_test.c.o $(O)/user/ktests/obj/user/sh/builtins.c.o $(O)/user/ktests/obj/user/sh/complete.c.o $(O)/user/ktests/obj/user/sh/eval.c.o $(O)/user/ktests/obj/user/sh/execute.c.o $(O)/user/ktests/obj/user/sh/expand.c.o $(O)/user/ktests/obj/user/sh/interactive.c.o $(O)/user/ktests/obj/user/sh/io.c.o $(O)/user/ktests/obj/user/sh/jobs.c.o $(O)/user/ktests/obj/user/sh/lexer.c.o $(O)/user/ktests/obj/user/sh/parser.c.o $(O)/user/ktests/obj/user/sh/parser_list.c.o $(O)/user/ktests/obj/user/sh/redir.c.o $(O)/user/ktests/obj/user/sh/state.c.o $(O)/user/ktests/obj/user/sh/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
-	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(CCLD) -r -nostdlib $(target-flags-user-sh-selftest.elf) -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,sh_selftest_main)
 ktests-aggregates += $(O)/user/ktests/sh-selftest.o
 

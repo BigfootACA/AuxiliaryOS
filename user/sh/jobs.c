@@ -5,19 +5,31 @@
 
 /* Interactive process groups and job table. */
 #include"sh.h"
+#include<limits.h>
 
 #define SH_MAX_JOBS 32
+
+typedef enum job_state{
+	JOB_RUNNING,
+	JOB_STOPPED,
+	JOB_DONE,
+	JOB_ERROR,
+}job_state;
+
+typedef struct job_member{
+	pid_t pid;
+	job_state state;
+	int status;
+}job_member;
 
 typedef struct job{
 	int id;
 	pid_t pgid;
 	pid_t last_pid;
-	pid_t*children;
+	job_member*members;
 	size_t count;
 	int status;
-	int stop_status;
 	char*command;
-	bool stopped;
 }job;
 
 static job jobs[SH_MAX_JOBS];
@@ -37,85 +49,154 @@ static int status_code(int status){
 
 static void remove_job(size_t index){
 	free(jobs[index].command);
-	free(jobs[index].children);
+	free(jobs[index].members);
 	jobs[index]=jobs[--job_count];
 }
 
 static job*find_job(const char*argument){
-	int id=0;
+	long id=0;
+	char*end;
+	job*entry=NULL;
 	int i;
 	if(argument){
 		if(argument[0]=='%')argument++;
-		id=atoi(argument);
+		errno=0;
+		id=strtol(argument,&end,10);
+		if(errno||end==argument||*end||id<=0||id>INT_MAX)return NULL;
 	}
-	for(i=(int)job_count-1;i>=0;i--)
-		if(!id||jobs[i].id==id)return &jobs[i];
-	return NULL;
-}
-
-static bool has_children(job*entry){
-	for(size_t index=0;index<entry->count;index++)
-		if(entry->children[index]>0)return true;
-	return false;
-}
-
-static bool wait_group(job*entry,int options){
-	int current;
-	pid_t pid;
-	while(has_children(entry)){
-		pid=waitpid(-entry->pgid,&current,options);
-		if(pid<0){
-			if(errno==EINTR)continue;
-			if(errno!=ECHILD)entry->status=1;
-			return false;
-		}
-		if(!pid)return true;
-		for(size_t index=0;index<entry->count;index++){
-			if(entry->children[index]!=pid)continue;
-			if(WIFSTOPPED(current)){
-				entry->stopped=true;
-				entry->stop_status=status_code(current);
-				return true;
-			}
-			if(pid==entry->last_pid)entry->status=status_code(current);
-			entry->children[index]=0;
-			break;
-		}
+	for(i=(int)job_count-1;i>=0;i--){
+		if(id&&jobs[i].id==id)return &jobs[i];
+		if(!id&&jobs[i].id>0&&(!entry||jobs[i].id>entry->id))entry=&jobs[i];
 	}
-	return false;
+	return entry;
 }
 
-static bool wait_children(job*entry,int options){
+static job_state member_state(const job*entry){
 	bool live=false;
 
 	for(size_t index=0;index<entry->count;index++){
-		pid_t child=entry->children[index],waited;
-		int status;
+		if(entry->members[index].state==JOB_RUNNING)return JOB_RUNNING;
+		if(entry->members[index].state==JOB_STOPPED)live=true;
+	}
+	return live?JOB_STOPPED:JOB_DONE;
+}
 
-		if(child<=0)continue;
-		do waited=waitpid(child,&status,options);while(waited<0&&errno==EINTR);
-		if(waited>0&&!WIFSTOPPED(status)){
-			if(waited==entry->last_pid)entry->status=status_code(status);
-			entry->children[index]=0;
-		}else if(waited<0&&errno==ECHILD)entry->children[index]=0;
-		else{
-			live=true;
-			if(waited>0&&WIFSTOPPED(status)){
-				entry->stopped=true;
-				entry->stop_status=status_code(status);
+static int job_status(const job*entry){
+	if(member_state(entry)==JOB_STOPPED)
+		for(size_t index=entry->count;index>0;index--)
+			if(entry->members[index-1].state==JOB_STOPPED)
+				return status_code(entry->members[index-1].status);
+	return entry->status;
+}
+
+static job_state poll_job(job*entry){
+	for(size_t index=0;index<entry->count;index++){
+		job_member*member=&entry->members[index];
+
+		while(member->state!=JOB_DONE){
+			pid_t waited;
+			int status;
+			do waited=waitpid(member->pid,&status,
+				WNOHANG|WUNTRACED|WCONTINUED);
+			while(waited<0&&errno==EINTR);
+			if(!waited)break;
+			if(waited<0){
+				if(errno!=ECHILD)return JOB_ERROR;
+				if(member->pid==entry->last_pid)entry->status=127;
+				member->state=JOB_DONE;
+				member->pid=0;
+				break;
+			}
+			member->status=status;
+			if(WIFSTOPPED(status))member->state=JOB_STOPPED;
+			else if(WIFCONTINUED(status))member->state=JOB_RUNNING;
+			else{
+				if(member->pid==entry->last_pid)
+					entry->status=status_code(status);
+				member->state=JOB_DONE;
+				member->pid=0;
 			}
 		}
 	}
-	return live;
+	return member_state(entry);
+}
+
+static void child_changed(int number){
+	(void)number;
+}
+
+static job_state wait_members(job*entry){
+	struct sigaction action={.sa_handler=child_changed,.sa_flags=SA_RESTART};
+	struct sigaction old_action;
+	sigset_t blocked,old_mask,wait_mask;
+	job_state state;
+	int error;
+
+	sigemptyset(&blocked);
+	sigaddset(&blocked,SIGCHLD);
+	if(sigaction(SIGCHLD,&action,&old_action)<0)return JOB_ERROR;
+	if(sigprocmask(SIG_BLOCK,&blocked,&old_mask)<0){
+		error=errno;
+		sigaction(SIGCHLD,&old_action,NULL);
+		errno=error;
+		return JOB_ERROR;
+	}
+	wait_mask=old_mask;
+	sigdelset(&wait_mask,SIGCHLD);
+	while((state=poll_job(entry))==JOB_RUNNING){
+		if(sigsuspend(&wait_mask)<0&&errno!=EINTR){
+			state=JOB_ERROR;
+			break;
+		}
+	}
+	error=errno;
+	sigaction(SIGCHLD,&old_action,NULL);
+	sigprocmask(SIG_SETMASK,&old_mask,NULL);
+	errno=error;
+	return state;
+}
+
+void sh_terminate_children(const pid_t*children,size_t count){
+	int status;
+
+	for(size_t index=0;index<count;index++)
+		if(children[index]>0)kill(children[index],SIGTERM);
+	for(size_t index=0;index<count;index++)
+		if(children[index]>0)kill(children[index],SIGCONT);
+	for(size_t index=0;index<count;index++)
+		if(children[index]>0)
+			while(waitpid(children[index],&status,0)<0&&errno==EINTR);
+}
+
+static void cancel_job(job*entry){
+	int status;
+
+	for(size_t index=0;index<entry->count;index++)
+		if(entry->members[index].pid>0)
+			kill(entry->members[index].pid,SIGTERM);
+	for(size_t index=0;index<entry->count;index++)
+		if(entry->members[index].pid>0)
+			kill(entry->members[index].pid,SIGCONT);
+	for(size_t index=0;index<entry->count;index++){
+		job_member*member=&entry->members[index];
+
+		if(member->pid>0)
+			while(waitpid(member->pid,&status,0)<0&&errno==EINTR);
+		member->pid=0;
+		member->state=JOB_DONE;
+	}
 }
 
 void sh_reap_jobs(void){
 	size_t i=0;
 	while(i<job_count){
-		bool live=jobs[i].pgid?
-			wait_group(&jobs[i],WNOHANG|WUNTRACED):
-			wait_children(&jobs[i],WNOHANG|WUNTRACED);
-		if(!live){
+		job_state state=poll_job(&jobs[i]);
+
+		if(state==JOB_ERROR){
+			sh_fdprintf(2,"sh: cannot wait for job: %s\n",strerror(errno));
+			cancel_job(&jobs[i]);
+		}
+		if(state==JOB_DONE||state==JOB_ERROR){
 			if(sh_interactive)sh_fdprintf(
 				1,"[%d] Done\t%s\n",jobs[i].id,jobs[i].command
 			);
@@ -126,48 +207,103 @@ void sh_reap_jobs(void){
 	}
 }
 
-static void add_job(const job*source,const char*command){
-	job*entry;
-	pid_t*members=NULL;
-	if(job_count>=SH_ARRAY_SIZE(jobs))return;
-	if(source->count){
-		if(!(members=malloc(source->count*sizeof(*members))))return;
-		memcpy(members,source->children,source->count*sizeof(*members));
-	}
-	entry=&jobs[job_count++];
-	*entry=*source;
-	entry->id=next_job++;
-	entry->command=strdup(command?:"command");
-	entry->children=members;
-	if(sh_interactive)sh_fdprintf(1,"[%d] %lld\n",entry->id,(long long)entry->pgid);
+static void announce_job(job*entry){
+	if(!entry->id)entry->id=next_job++;
+	if(sh_interactive&&!sh_in_subshell)
+		sh_fdprintf(1,"[%d] %lld\n",entry->id,(long long)entry->pgid);
 }
 
-void sh_add_job(
+static job*add_job(pid_t pgid,pid_t last_pid,const char*command,
+	const pid_t*children,size_t count){
+	job*entry;
+	job_member*members;
+	char*text;
+
+	if(!children||!count){
+		errno=EINVAL;
+		return NULL;
+	}
+	if(job_count>=SH_ARRAY_SIZE(jobs)){
+		errno=ENOSPC;
+		return NULL;
+	}
+	if(count>SIZE_MAX/sizeof(*members)||!(members=malloc(count*sizeof(*members)))){
+		errno=ENOMEM;
+		return NULL;
+	}
+	if(!(text=strdup(command?:"command"))){
+		int error=errno;
+
+		free(members);
+		errno=error;
+		return NULL;
+	}
+	for(size_t index=0;index<count;index++)
+		members[index]=(job_member){.pid=children[index],.state=JOB_RUNNING};
+	entry=&jobs[job_count];
+	*entry=(job){.pgid=pgid,.last_pid=last_pid,.members=members,
+		.count=count,.command=text};
+	job_count++;
+	return entry;
+}
+
+static int reject_job(const pid_t*children,size_t count){
+	int error=errno;
+
+	sh_fdprintf(2,"sh: cannot record job: %s\n",strerror(error));
+	sh_terminate_children(children,count);
+	errno=error;
+	return -1;
+}
+
+int sh_add_job(
 	pid_t pgid,pid_t last_pid,const char*command,
 	const pid_t*children,size_t count
 ){
-	job entry={.pgid=pgid,.last_pid=last_pid,
-		.children=(pid_t*)children,.count=count};
-	add_job(&entry,command);
+	job*entry=add_job(pgid,last_pid,command,children,count);
+
+	if(!entry)return reject_job(children,count);
+	announce_job(entry);
+	return 0;
 }
 
-static int foreground_job(job*entry){
-	if(sh_interactive)tcsetpgrp(0,entry->pgid);
-	wait_group(entry,WUNTRACED);
-	if(sh_interactive){
+static int resume_job(job*entry){
+	if(kill(-entry->pgid,SIGCONT)<0)return -1;
+	for(size_t index=0;index<entry->count;index++)
+		if(entry->members[index].state==JOB_STOPPED)
+			entry->members[index].state=JOB_RUNNING;
+	return 0;
+}
+
+static int foreground_job(job*entry,bool resume){
+	int status;
+
+	if(sh_interactive&&!sh_in_subshell)tcsetpgrp(0,entry->pgid);
+	if((resume&&resume_job(entry)<0)||wait_members(entry)==JOB_ERROR){
+		sh_fdprintf(2,"sh: cannot wait for job: %s\n",strerror(errno));
+		cancel_job(entry);
+		status=1;
+	}else status=job_status(entry);
+	if(sh_interactive&&!sh_in_subshell){
 		tcsetpgrp(0,sh_pgid);
 		tcsetattr(0,TCSANOW,&sh_termios);
 	}
-	return entry->stopped?entry->stop_status:entry->status;
+	return status;
 }
 
 int sh_wait_foreground(
-	pid_t pgid,pid_t last_pid,const char*command,pid_t*children,size_t count
+	pid_t pgid,pid_t last_pid,const char*command,const pid_t*children,size_t count
 ){
-	job entry={.pgid=pgid,.last_pid=last_pid,.children=children,.count=count};
-	int status=foreground_job(&entry);
+	job*entry=add_job(pgid,last_pid,command,children,count);
+	int status;
 
-	if(entry.stopped)add_job(&entry,command);
+	if(!entry){
+		reject_job(children,count);
+		return 1;
+	}
+	status=foreground_job(entry,false);
+	if(member_state(entry)==JOB_STOPPED)announce_job(entry);
+	else remove_job((size_t)(entry-jobs));
 	return status;
 }
 
@@ -180,6 +316,7 @@ int sh_wait_one(pid_t pid){
 }
 
 void sh_child_signals(void){
+	while(job_count)remove_job(job_count-1);
 	signal(SIGINT,SIG_DFL);
 	signal(SIGQUIT,SIG_DFL);
 	signal(SIGTSTP,SIG_DFL);
@@ -193,41 +330,52 @@ static int builtin_jobs(void){
 	sh_reap_jobs();
 	for(i=0;i<job_count;i++)sh_fdprintf(
 		1,"[%d] %s\t%s\n",jobs[i].id,
-		jobs[i].stopped?"Stopped":"Running",jobs[i].command
+		member_state(&jobs[i])==JOB_STOPPED?"Stopped":"Running",jobs[i].command
 	);
 	return 0;
 }
 
 static int builtin_fg_bg(int argc,char**argv,bool foreground){
 	job*entry;
+	job_state state;
 	int status;
-	if(!sh_interactive){
+	if(!sh_interactive||sh_in_subshell){
 		sh_fdprintf(2,"sh: %s: no job control\n",argv[0]);
 		return 1;
 	}
-	entry=find_job(argc>1?argv[1]:NULL);
+	entry=argc<=2?find_job(argc>1?argv[1]:NULL):NULL;
 	if(!entry){
 		sh_fdprintf(2,"sh: no such job\n");
 		return 1;
 	}
-	if(kill(-entry->pgid,SIGCONT)<0)return 1;
-	entry->stopped=false;
-	if(!foreground)return 0;
-	status=foreground_job(entry);
-	if(!entry->stopped)remove_job((size_t)(entry-jobs));
+	state=poll_job(entry);
+	if(state==JOB_ERROR){
+		sh_fdprintf(2,"sh: cannot wait for job: %s\n",strerror(errno));
+		cancel_job(entry);
+		remove_job((size_t)(entry-jobs));
+		return 1;
+	}
+	if(state==JOB_DONE){
+		remove_job((size_t)(entry-jobs));
+		sh_fdprintf(2,"sh: no such job\n");
+		return 1;
+	}
+	if(!foreground)return resume_job(entry)<0?1:0;
+	status=foreground_job(entry,true);
+	if(member_state(entry)!=JOB_STOPPED)remove_job((size_t)(entry-jobs));
 	return status;
 }
 
 static int wait_job(job*entry){
-	bool stopped;
-	size_t index=(size_t)(entry-jobs);
+	job_state state=wait_members(entry);
 	int status;
 
-	bool live=entry->pgid?wait_group(entry,WUNTRACED):
-		wait_children(entry,WUNTRACED);
-	stopped=live&&entry->stopped;
-	status=stopped?entry->stop_status:entry->status;
-	if(!stopped)remove_job(index);
+	if(state==JOB_ERROR){
+		sh_fdprintf(2,"sh: cannot wait for job: %s\n",strerror(errno));
+		cancel_job(entry);
+		status=1;
+	}else status=job_status(entry);
+	if(state!=JOB_STOPPED)remove_job((size_t)(entry-jobs));
 	return status;
 }
 
@@ -235,19 +383,30 @@ static int builtin_wait(int argc,char**argv){
 	int status=0;
 	int wait_status;
 	pid_t pid,result;
+	long long number;
+	char*end;
 	job*entry;
+	if(argc>2||(argc>1&&argv[1][0]=='-')){
+		sh_fdprintf(2,"sh: wait: expected one PID or %%job\n");
+		return 2;
+	}
 	if(argc>1&&argv[1][0]=='%'){
 		entry=find_job(argv[1]);
 		return entry?wait_job(entry):127;
 	}
 	if(argc==1){
 		while(job_count){
-			status=wait_job(&jobs[job_count-1]);
-			if(job_count&&jobs[job_count-1].stopped)return status;
+			size_t count=job_count;
+
+			status=wait_job(&jobs[count-1]);
+			if(job_count==count)return status;
 		}
 		return status;
 	}
-	pid=(pid_t)atoll(argv[1]);
+	errno=0;
+	number=strtoll(argv[1],&end,10);
+	if(errno||end==argv[1]||*end||number<=0||number>INT_MAX)return 127;
+	pid=(pid_t)number;
 	for(size_t index=0;index<job_count;index++)
 		if(jobs[index].last_pid==pid)return wait_job(&jobs[index]);
 	do result=waitpid(pid,&wait_status,0);while(result<0&&errno==EINTR);

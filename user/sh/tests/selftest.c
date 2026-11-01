@@ -12,6 +12,162 @@ typedef struct script_result{
 static unsigned passed;
 static unsigned failed;
 
+typedef enum fault_case{
+	FAULT_NONE,
+	FAULT_JOB_ALLOC,
+	FAULT_JOB_COMMAND,
+	FAULT_JOB_TABLE,
+	FAULT_PIPE_FORK,
+	FAULT_PIPE_PIPE,
+	FAULT_GROUP_ACCESS,
+	FAULT_GROUP_GONE,
+}fault_case;
+
+static int fail_malloc=-1,fail_fork=-1,fail_pipe=-1;
+static bool fail_strdup,record_children;
+static int fail_group;
+static pid_t started_children[8];
+static size_t started_count;
+
+extern void*__real_malloc(size_t size);
+extern char*__real_strdup(const char*text);
+extern pid_t __real_fork(void);
+extern int __real_pipe(int pipefd[2]);
+extern int __real_setpgid(pid_t pid,pid_t pgid);
+
+void*__wrap_malloc(size_t size){
+	if(fail_malloc==0){
+		fail_malloc=-1;
+		errno=ENOMEM;
+		return NULL;
+	}
+	if(fail_malloc>0)fail_malloc--;
+	return __real_malloc(size);
+}
+
+char*__wrap_strdup(const char*text){
+	if(fail_strdup){
+		fail_strdup=false;
+		errno=ENOMEM;
+		return NULL;
+	}
+	return __real_strdup(text);
+}
+
+pid_t __wrap_fork(void){
+	pid_t pid;
+
+	if(fail_fork==0){
+		fail_fork=-1;
+		errno=EAGAIN;
+		return -1;
+	}
+	if(fail_fork>0)fail_fork--;
+	pid=__real_fork();
+	if(pid>0&&record_children&&started_count<SH_ARRAY_SIZE(started_children))
+		started_children[started_count++]=pid;
+	return pid;
+}
+
+int __wrap_pipe(int pipefd[2]){
+	if(fail_pipe==0){
+		fail_pipe=-1;
+		errno=EMFILE;
+		return -1;
+	}
+	if(fail_pipe>0)fail_pipe--;
+	return __real_pipe(pipefd);
+}
+
+int __wrap_setpgid(pid_t pid,pid_t pgid){
+	if(pid>0&&fail_group){
+		errno=fail_group;
+		fail_group=0;
+		return -1;
+	}
+	return __real_setpgid(pid,pgid);
+}
+
+static bool already_reaped(pid_t pid){
+	int status;
+	pid_t waited=waitpid(pid,&status,WNOHANG);
+	bool reaped=waited<0&&errno==ECHILD;
+
+	if(!waited)sh_terminate_children(&pid,1);
+	return reaped;
+}
+
+static pid_t idle_child(bool stopped){
+	pid_t pid=fork();
+
+	if(!pid){
+		sh_child_signals();
+		if(stopped)raise(SIGSTOP);
+		for(;;)pause();
+	}
+	if(pid>0&&stopped){
+		int status;
+
+		if(waitpid(pid,&status,WUNTRACED)!=pid||!WIFSTOPPED(status)){
+			sh_terminate_children(&pid,1);
+			return -1;
+		}
+	}
+	return pid;
+}
+
+static int job_failure_test(fault_case fault){
+	pid_t children[64],pid;
+	size_t count=0;
+	bool ok=false;
+	char*wait_args[]={"wait",NULL};
+	int result,error;
+
+	if(fault==FAULT_JOB_TABLE){
+		while(count<SH_ARRAY_SIZE(children)){
+			pid=idle_child(false);
+			if(pid<0)break;
+			if(sh_add_job(0,pid,"table test",&pid,1)<0){
+				error=errno;
+				ok=error==ENOSPC&&count>0&&sh_job_count()==count;
+				ok=already_reaped(pid)&&ok;
+				break;
+			}
+			children[count++]=pid;
+		}
+		for(size_t index=0;index<count;index++)kill(children[index],SIGTERM);
+		sh_job_builtin(1,wait_args);
+		return ok&&!sh_job_count()?0:1;
+	}
+	pid=idle_child(fault==FAULT_JOB_COMMAND);
+	if(pid<0)return 1;
+	if(fault==FAULT_JOB_COMMAND){
+		fail_strdup=true;
+		result=sh_wait_foreground(0,pid,"command test",&pid,1);
+	}else{
+		fail_malloc=0;
+		result=sh_add_job(0,pid,"allocation test",&pid,1);
+	}
+	error=errno;
+	ok=result==(fault==FAULT_JOB_COMMAND?1:-1)&&error==ENOMEM&&!sh_job_count();
+	ok=already_reaped(pid)&&ok;
+	if(sh_job_count())sh_job_builtin(1,wait_args);
+	pid=idle_child(false);
+	if(pid<0)return 1;
+	if(sh_add_job(0,pid,"recovery test",&pid,1)<0)return 1;
+	kill(pid,SIGTERM);
+	sh_job_builtin(1,wait_args);
+	return ok&&!sh_job_count()?0:1;
+}
+
+static unsigned int open_fds(void){
+	unsigned int count=0;
+
+	for(int descriptor=0;descriptor<32;descriptor++)
+		if(fcntl(descriptor,F_GETFD)>=0)count++;
+	return count;
+}
+
 static void check(bool condition,const char*name,const script_result*result){
 	if(condition){
 		passed++;
@@ -24,7 +180,7 @@ static void check(bool condition,const char*name,const script_result*result){
 	);
 }
 
-static int run_script(const char*script,script_result*result){
+static int run_script_fault(const char*script,script_result*result,fault_case fault){
 	char buffer[512];
 	int pipefd[2];
 	pid_t pid,waited;
@@ -44,7 +200,27 @@ static int run_script(const char*script,script_result*result){
 		sh_pid=getpid();
 		sh_interactive=false;
 		sh_init_job_control();
-		status=sh_eval(script);
+		if(fault==FAULT_JOB_ALLOC||fault==FAULT_JOB_COMMAND||fault==FAULT_JOB_TABLE)
+			status=job_failure_test(fault);
+		else{
+			unsigned int descriptors=open_fds();
+
+			if(fault==FAULT_PIPE_FORK)fail_fork=1;
+			if(fault==FAULT_PIPE_PIPE)fail_pipe=1;
+			if(fault==FAULT_GROUP_ACCESS||fault==FAULT_GROUP_GONE){
+				sh_interactive=true;
+				fail_group=fault==FAULT_GROUP_ACCESS?EACCES:ESRCH;
+			}
+			record_children=fault==FAULT_PIPE_FORK||fault==FAULT_PIPE_PIPE;
+			status=sh_eval(script);
+			if(record_children){
+				bool clean=status==1&&started_count==1&&open_fds()==descriptors;
+
+				for(size_t child_index=0;child_index<started_count;child_index++)
+					clean=already_reaped(started_children[child_index])&&clean;
+				status=clean?0:1;
+			}
+		}
 		fflush(NULL);
 		_exit(sh_should_exit?sh_exit_status:status);
 	}
@@ -65,6 +241,58 @@ static int run_script(const char*script,script_result*result){
 	if(waited<0)return -1;
 	result->status=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 	return 0;
+}
+
+static int run_script(const char*script,script_result*result){
+	return run_script_fault(script,result,FAULT_NONE);
+}
+
+static void failure_tests(void){
+	static script_result result;
+	const char*names[]={
+		"job member allocation failure cancels and reaps its child",
+		"job command allocation failure cancels and reaps a stopped child",
+		"full job table preserves existing jobs and reaps a rejected child",
+		"partial pipeline fork failure closes descriptors and reaps members",
+		"partial pipeline pipe failure closes descriptors and reaps members",
+		"parent setpgid tolerates EACCES after the child sets its group",
+		"parent setpgid tolerates ESRCH while retaining its child status",
+	};
+	for(fault_case fault=FAULT_JOB_ALLOC;fault<=FAULT_GROUP_GONE;fault++){
+		const char*script=fault>=FAULT_GROUP_ACCESS?"/bin/sh -c 'exit 7'":
+			"sleep 30 | cat | cat";
+		int expected=fault>=FAULT_GROUP_ACCESS?7:0;
+		bool ok=run_script_fault(script,&result,fault)==0;
+
+		check(ok&&result.status==expected,names[fault-FAULT_JOB_ALLOC],&result);
+	}
+}
+
+static void repeated_stop_test(void){
+	int status;
+	pid_t waited,pid=fork();
+	bool ok=false;
+
+	if(!pid){
+		sh_child_signals();
+		raise(SIGSTOP);
+		raise(SIGSTOP);
+		_exit(7);
+	}
+	if(pid<0){
+		check(false,"a new stop supersedes an unreported continuation",NULL);
+		return;
+	}
+	do waited=waitpid(pid,&status,WUNTRACED);while(waited<0&&errno==EINTR);
+	if(waited==pid&&WIFSTOPPED(status)&&kill(pid,SIGCONT)==0){
+		do waited=waitpid(pid,&status,WUNTRACED);while(waited<0&&errno==EINTR);
+		if(waited==pid&&WIFSTOPPED(status)){
+			waited=waitpid(pid,&status,WNOHANG|WCONTINUED);
+			ok=waited==0;
+		}
+	}
+	sh_terminate_children(&pid,1);
+	check(ok,"a new stop supersedes an unreported continuation",NULL);
 }
 
 static void expect_script(
@@ -267,6 +495,7 @@ static void arithmetic_tests(void){
 
 static void process_group_tests(void){
 	char command[256];
+	char expected[32];
 	long group=(long)getpgrp();
 
 	snprintf(command,sizeof(command),"/bin/sh-selftest --check-pgrp %ld",group);
@@ -300,6 +529,11 @@ static void process_group_tests(void){
 		"wait $!; test -f /tmp/sh-bg-wait","",0);
 	expect_script("wait preserves a background pipeline exit status",
 		"true | /bin/sh -c 'exit 7' & wait $!","",7);
+	snprintf(expected,sizeof(expected),"%d 7\n",128+SIGSTOP);
+	expect_script("wait reaches an older stopped job after reaping a newer job",
+		"/bin/sh -c 'kill -STOP $$; exit 7' & first=$!; wait $first; "
+		"true & wait; stopped=$?; kill -CONT $first; wait $first; "
+		"echo \"$stopped $?\"",expected,0);
 	expect_error("noninteractive fg requires job control",
 		"fg",1,"no job control","");
 	expect_error("noninteractive bg requires job control",
@@ -315,6 +549,19 @@ int main(int argc,char**argv){
 	arithmetic_tests();
 	expect_login_shell();
 	process_group_tests();
+	failure_tests();
+	repeated_stop_test();
+	expect_script("a nested subshell waits for its own asynchronous child",
+		"(printf nested & wait)","nested",0);
+	expect_error("wait rejects unsupported options","wait -n",2,"expected one","");
+	expect_script("wait rejects a nonpositive PID","wait 0","",127);
+	expect_script("wait rejects an invalid job id","wait %invalid","",127);
+	expect_error("wait rejects multiple operands","wait 1 2",2,"expected one","");
+	expect_script("wait accepts a numeric job operand",
+		"/bin/sh -c 'exit 7' & wait %1","",7);
+	expect_script("wait reports an already consumed child as unavailable",
+		"true & wait $!; wait $!","",127);
+	expect_error("set does not enable monitor options","set -m",2,"only set --","");
 	printf("sh selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

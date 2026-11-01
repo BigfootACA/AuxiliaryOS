@@ -95,6 +95,10 @@ static int builtin_set(int argc,char**argv){
 	size_t i;
 	if(argc>=2&&!strcmp(argv[1],"--"))
 		return sh_set_positional(argc-2,argv+2)<0?1:0;
+	if(argc>1){
+		sh_fdprintf(2,"sh: set: only set -- is supported\n");
+		return 2;
+	}
 	for(i=0;i<sh_var_count;i++)
 		printf("%s=%s\n",sh_vars[i].name,sh_vars[i].value);
 	return 0;

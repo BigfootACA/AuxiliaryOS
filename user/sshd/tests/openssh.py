@@ -263,6 +263,9 @@ try:
         if not orphan:
             raise AssertionError("background child PID missing: " + text)
         shell("kill -0 " + orphan[1] + " && kill " + orphan[1])
+        text = shell("wait " + orphan[1] + "; echo ADOPTED_STATUS:$?")
+        check(f"\nADOPTED_STATUS:{128 + signal.SIGTERM}\n" in text.replace("\r", ""),
+              "direct wait retains the adopted child's signal status")
         check(True, "console foreground wait excludes adopted background children")
         text = shell("/bin/sh -c 'sleep 1; kill -STOP $$; exit 3' | "
                      "/bin/sh -c 'exit 7'; echo STOPPED:$?")
@@ -271,6 +274,43 @@ try:
         text = shell("fg; echo RESUMED:$?")
         check("\nRESUMED:7\n" in text.replace("\r", ""),
               "resumed pipeline preserves the completed last member status")
+        text = shell("/bin/sh -c 'kill -STOP $$; kill -STOP $$; exit 3' | "
+                     "/bin/sh -c 'sleep 1; echo LAST_DONE; exit 7'; echo FIRST_STOP:$?")
+        clean = text.replace("\r", "")
+        check("\nLAST_DONE\n" in clean
+              and f"\nFIRST_STOP:{128 + signal.SIGSTOP}\n" in clean
+              and clean.index("\nLAST_DONE\n") < clean.index("\nFIRST_STOP:"),
+              "foreground stop waits for the other pipeline member to finish")
+        text = shell("fg; echo SECOND_STOP:$?", timeout=10)
+        check(f"\nSECOND_STOP:{128 + signal.SIGSTOP}\n" in text.replace("\r", ""),
+              "fg preserves a job that immediately stops again")
+        text = shell("bg; wait; echo REPEATED_EXIT:$?", timeout=10)
+        check("\nREPEATED_EXIT:7\n" in text.replace("\r", ""),
+              "bg and wait preserve the completed last status after repeated stops")
+        text = shell("/bin/sh -c 'kill -STOP $$; sleep 1; exit 3' | "
+                     "/bin/sh -c 'kill -STOP $$; kill -STOP $$; exit 7' & echo BG_PID:$!")
+        background = re.search(r"\nBG_PID:(\d+)\n", text.replace("\r", ""))
+        if not background:
+            raise AssertionError("background pipeline PID missing: " + text)
+        text = shell("wait " + background[1] + "; echo BG_STOP1:$?", timeout=10)
+        check(f"\nBG_STOP1:{128 + signal.SIGSTOP}\n" in text.replace("\r", ""),
+              "wait retains a background pipeline whose members stop during startup")
+        text = shell("bg; wait " + background[1] + "; echo BG_STOP2:$?", timeout=10)
+        check(f"\nBG_STOP2:{128 + signal.SIGSTOP}\n" in text.replace("\r", ""),
+              "bg resumes all members and wait handles another stop")
+        text = shell("bg; wait " + background[1] + "; echo BG_EXIT:$?", timeout=10)
+        check("\nBG_EXIT:7\n" in text.replace("\r", ""),
+              "repeated bg and wait return the background pipeline's last status")
+        text = shell("rm -f /tmp/sh-first-exited; "
+                     "/bin/sh -c 'sleep 1; echo FIRST_DONE > /tmp/sh-first-exited; exit 3' | "
+                     "/bin/sh -c 'kill -STOP $$; exit 9'; echo LAST_STOP:$?; "
+                     "cat /tmp/sh-first-exited")
+        check(f"\nLAST_STOP:{128 + signal.SIGSTOP}\n" in text.replace("\r", "")
+              and "\nFIRST_DONE\n" in text.replace("\r", ""),
+              "a stopped last member remains tracked while the first exits")
+        text = shell("fg; echo LAST_EXIT:$?", timeout=10)
+        check("\nLAST_EXIT:9\n" in text.replace("\r", ""),
+              "fg returns the last member's later exit status")
     if standalone_mode:
         shell("/bin/sh /sshd-standalone.sh")
         wait_listener()

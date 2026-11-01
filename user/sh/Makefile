@@ -18,3 +18,5 @@ sh-core := \
 target-user-sh := $(sh-core) $(O)/user/sh/main.c.o
 
 target-user-sh-selftest := $(sh-core) $(O)/user/sh/tests/selftest.c.o
+target-flags-user-sh-selftest.elf += \
+	-Wl,--wrap=malloc,--wrap=strdup,--wrap=fork,--wrap=pipe,--wrap=setpgid
