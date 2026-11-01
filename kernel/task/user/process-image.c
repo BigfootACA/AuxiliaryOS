@@ -57,7 +57,7 @@ static char*flatten_strings(char*const strings[],size_t*length){
  * its descriptors or its signal handlers with another process, or its
  * address space with threads that go on running the old one.
  */
-static bool shares_state(task*t){
+static bool shares_state_locked(task*t){
 	signal_handlers*handlers=t->signals?t->signals->handlers:NULL;
 	bool shared=false;
 	list*l;
@@ -66,12 +66,18 @@ static bool shares_state(task*t){
 	 * thread that ended and was joined holds its references until it is
 	 * reaped, and would make a process alone look shared.
 	 */
-	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(o,l,task,all);
 		if(o==t||o->state==TASK_ZOMBIE||o->state==TASK_DEAD)continue;
 		if(o->tgid==t->tgid||(t->files&&o->files==t->files)||(handlers&&o->signals&&o->signals->handlers==handlers))shared=true;
 	}while(!shared&&(l=list_next(l)));
+	return shared;
+}
+
+static bool shares_state(task*t){
+	bool shared;
+	sched_lock_acquire();
+	shared=shares_state_locked(t);
 	sched_lock_release();
 	return shared;
 }
@@ -84,7 +90,7 @@ static bool shares_state(task*t){
  */
 static bool exec_set_ids(task*t,const exec_image*image){
 	uint32_t euid=t->euid,egid=t->egid;
-	if((image->set_uid||image->set_gid)&&shares_state(t))
+	if((image->set_uid||image->set_gid)&&shares_state_locked(t))
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
 	else{
 		if(image->set_uid)t->euid=image->uid;
