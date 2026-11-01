@@ -327,7 +327,7 @@ static int qcom_pmic_dt_selftest(void){
 		return ENOTSUP;
 	}
 	for(size_t index=0;!file_readdir(directory,index,name,sizeof(name));index++){
-		fdt tree;
+		fdt tree=NULL;
 		size_t length=strlen(name);
 		if(length<5||strcmp(name+length-4,".dtb"))continue;
 		fixtures++;
