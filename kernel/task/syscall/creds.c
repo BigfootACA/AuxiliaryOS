@@ -147,9 +147,14 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 
 // the user ids before, kept apart from the call that may change them
 #define SET_IDS(t,call) ({ \
+	sched_lock_acquire(); \
 	uint32_t _uid=(t)->uid,_euid=(t)->euid,_suid=(t)->suid; \
 	uint32_t _egid=(t)->egid;int _r=(call); \
-	ids_set((t),_uid,_euid,_suid,_egid,_r); \
+	intn_t _result=ids_set((t),_uid,_euid,_suid,_egid,_r); \
+	if(!_r&&((t)->euid!=_euid||(t)->egid!=_egid)) \
+		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
+	sched_lock_release(); \
+	_result; \
 })
 
 static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){

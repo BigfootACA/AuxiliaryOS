@@ -18,6 +18,8 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task-api.h>
 
 static bool privileged(void){
 	task*t=task_current();
@@ -30,25 +32,6 @@ static void task_memory_mask(task*t,nodemask_t*mask){
 	if(t)cgroup_task_mems_allowed(t,mask);
 	numa_memory_mask(&memory);
 	nodemask_and(mask,mask,&memory);
-}
-
-/*
- * PTRACE_MODE_READ_REALCREDS: same thread group, matching real credentials
- * on every id, or CAP_SYS_PTRACE. A nondumpable target needs that capability
- * even when the credentials match. There is no LSM, so the default
- * security_task_movememory() hook permits the move.
- */
-static bool may_read_task(const task*t){
-	const task*current=task_current();
-	if(!current||!t)return false;
-	if(t->tgid==current->tgid)return true;
-	bool creds=current->uid==t->euid&&current->uid==t->suid&&
-		current->uid==t->uid&&current->gid==t->egid&&
-		current->gid==t->sgid&&current->gid==t->gid;
-	if(!creds&&current->euid)return false;
-	if(t->mm&&__atomic_load_n(&t->mm->nondumpable,__ATOMIC_ACQUIRE)&&
-		current->euid)return false;
-	return true;
 }
 
 static int target_mm(pid_t pid,mm_struct**out,nodemask_t*memory){
@@ -64,16 +47,12 @@ static int target_mm(pid_t pid,mm_struct**out,nodemask_t*memory){
 		return *out?0:EINVAL;
 	}
 	if(!(t=task_find_get(pid)))RET(ESRCH);
-	if(!may_read_task(t)){
+	int access=task_ptrace_mm_get(t,TASK_PTRACE_REALCREDS,out);
+	if(access){
 		task_put(t);
-		RET(EPERM);
-	}
-	if(!t->mm){
-		task_put(t);
-		RET(EINVAL);
+		RET(access==EACCES?EPERM:access);
 	}
 	task_memory_mask(t,memory);
-	*out=mm_ref(t->mm);
 	task_put(t);
 	return *out?0:EINVAL;
 }

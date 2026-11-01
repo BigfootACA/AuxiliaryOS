@@ -20,6 +20,8 @@ typedef struct user_start_info{
 	char path[FILE_PATH_MAX];
 	char**argv;
 	char**envp;
+	char*environ;
+	size_t environ_len;
 	char*format;
 	void*context;
 	void(*release_context)(void*);

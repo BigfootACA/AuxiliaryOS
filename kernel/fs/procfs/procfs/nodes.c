@@ -1,6 +1,7 @@
 #include"procfs-private.h"
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/time.h>
+#include<kernel/mm/vma.h>
 
 typedef struct proc_named_node{
 	const char*name;
@@ -39,6 +40,7 @@ static const proc_named_node pid_entries[]={
 	{"cgroup",PROC_PID_CGROUP},
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
+	{"environ",PROC_PID_ENVIRON},
 	{"maps",PROC_PID_MAPS},
 	{"mem",PROC_PID_MEM},
 	{"mountinfo",PROC_PID_MOUNTINFO},
@@ -227,6 +229,14 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 	return fo;
 }
 
+static int bind_proc_task(proc_node*n){
+	task*t;
+	if(n->task)return 0;
+	if(!(t=proc_task_get(n)))return ESRCH;
+	n->task=t;
+	return task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&n->mm);
+}
+
 static int open_named(
 	file*parent,file**out,const char*name,const proc_named_node*entries,
 	size_t count,pid_t pid,pid_namespace*pid_ns
@@ -234,8 +244,30 @@ static int open_named(
 	for(size_t i=0;i<count;i++)if(strcmp(name,entries[i].name)==0){
 		proc_node*n=new_node(entries[i].kind,pid,0,0,0,pid_ns);
 		file*fo;
+		int r;
 		if(unlikely(!n))RET(ENOMEM);
+		if(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_ENVIRON||
+			entries[i].kind==PROC_PID_MEM||entries[i].kind==PROC_PID_REGS){
+			r=bind_proc_task(n);
+			if(r!=0){
+				if(n->mm)mm_unref(n->mm);
+				if(n->task)task_put(n->task);
+				if(n->pid_ns)ns_put(&n->pid_ns->ns);
+				free(n);
+				return r;
+			}
+			r=proc_check_dumpable(n);
+			if(r!=0){
+				if(n->mm)mm_unref(n->mm);
+				if(n->task)task_put(n->task);
+				if(n->pid_ns)ns_put(&n->pid_ns->ns);
+				free(n);
+				return r;
+			}
+		}
 		if(unlikely(!(fo=make_child(parent,name,n)))){
+			if(n->mm)mm_unref(n->mm);
+			if(n->task)task_put(n->task);
 			if(n->pid_ns)ns_put(&n->pid_ns->ns);
 			free(n);
 			RET(ENOMEM);
@@ -345,6 +377,8 @@ static int proc_close(file*fo){
 		proc_node*n=fo->userdata;
 		free(n->text);
 		free(n->pids);
+		if(n->mm)mm_unref(n->mm);
+		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		free(n);
 	}

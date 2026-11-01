@@ -119,7 +119,7 @@ static bool exec_set_ids(task*t,const exec_image*image){
  */
 int user_task_entry(void*arg){
 	int r;
-	char*task_cmdline=NULL;
+	char*task_cmdline=NULL,*old_environ=NULL;
 	size_t task_cmdline_len=0;
 	exec_image image={0};
 	cpu_context context;
@@ -201,12 +201,16 @@ int user_task_entry(void*arg){
 		goto fail;
 	}
 	if((r=exec_task_adopt(t,&image)))goto fail;
-	mm->nondumpable=exec_set_ids(t,&image);
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
+	mm->nondumpable=exec_set_ids(t,&image);
+	old_environ=t->environ;
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
+	t->environ=info->environ,t->environ_len=info->environ_len;
+	info->environ=NULL,info->environ_len=0;
 	sched_lock_release();
 	task_cmdline=NULL;
+	free(old_environ);
 	mm_dump(mm);
 	user_start_info_free(info);
 	/*
@@ -231,8 +235,8 @@ fail:
 
 intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	int r;
-	char*name,*oldname,*cmdline=NULL,*oldcmdline;
-	size_t cmdline_len=0;
+	char*name,*oldname,*cmdline=NULL,*oldcmdline,*environ=NULL,*old_environ=NULL;
+	size_t cmdline_len=0,environ_len=0;
 	const char*base;
 	exec_image image={0};
 	mm_struct*old,*mm=NULL;
@@ -251,6 +255,11 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);
 	if(unlikely(!cmdline)){
+		r=SETERR(errno?:ENOMEM);
+		goto fail;
+	}
+	environ=flatten_strings(envp,&environ_len);
+	if(unlikely(!environ)){
 		r=SETERR(errno?:ENOMEM);
 		goto fail;
 	}
@@ -278,14 +287,16 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	task_nsproxy_install(t,exec_namespaces);
 	exec_namespaces=NULL;
 	// the new image runs with the ids it is given, now that the others are gone
-	mm->nondumpable=exec_set_ids(t,&image);
 	sched_lock_acquire();
+	mm->nondumpable=exec_set_ids(t,&image);
 	old=t->mm;
 	t->mm=mm;
 	oldname=t->name;
 	t->name=name;
 	oldcmdline=t->cmdline;
 	t->cmdline=cmdline,t->cmdline_len=cmdline_len;
+	old_environ=t->environ;
+	t->environ=environ,t->environ_len=environ_len;
 	sched_lock_release();
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
@@ -295,6 +306,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 #endif
 	free(oldname);
 	free(oldcmdline);
+	free(old_environ);
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
 	/* The exec syscall returns into the new image, not to its old caller. */
@@ -315,6 +327,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 fail:
 	nsproxy_put(exec_namespaces);
 	free(cmdline);
+	free(environ);
 	exec_image_discard(&image);
 	return -r;
 }

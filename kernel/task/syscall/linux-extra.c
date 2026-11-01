@@ -18,6 +18,8 @@
 #include<sys/time.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task-api.h>
 #include<context.h>
 #include"../task.h"
 #include<kernel/core/sections.h>
@@ -143,6 +145,33 @@ static bool policy_supported(int policy){
 	return policy==SCHED_OTHER||policy==SCHED_BATCH||policy==SCHED_IDLE;
 }
 
+static int sched_target_permission(task*t,bool raise_priority){
+	task*cur=task_current();
+	if(t==cur||t->uid==cur->euid||t->euid==cur->euid)
+		return raise_priority?
+			(task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM):0;
+	return task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM;
+}
+
+static int sched_policy_permission(task*t,uint32_t old_policy,uint32_t policy,bool raise_priority){
+	task*cur=task_current();
+	if(policy==SCHED_IDLE)return sched_target_permission(t,false);
+	if(old_policy==SCHED_IDLE&&policy!=SCHED_IDLE)
+		return task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM;
+	return sched_target_permission(t,raise_priority);
+}
+
+struct sched_attr{
+	uint32_t size;
+	uint32_t policy;
+	uint64_t flags;
+	int32_t nice;
+	uint32_t priority;
+	uint64_t runtime;
+	uint64_t deadline;
+	uint64_t period;
+};
+
 static intn_t sys_sched_getparam(
 	uintn_t pid,uintn_t param,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
@@ -170,8 +199,9 @@ static intn_t sys_sched_setparam(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(!t)return -ESRCH;
-	if(mm_copy_from_user(mm,&value,param,sizeof(value)))r=EFAULT;
-	else if(value!=0)r=EINVAL;
+	r=sched_target_permission(t,false);
+	if(!r&&mm_copy_from_user(mm,&value,param,sizeof(value)))r=EFAULT;
+	else if(!r&&value!=0)r=EINVAL;
 	if(held)task_put(t);
 	return r?-r:0;
 }
@@ -200,10 +230,47 @@ static intn_t sys_sched_setscheduler(
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(!t)return -ESRCH;
-	if(mm_copy_from_user(mm,&value,param,sizeof(value)))r=EFAULT;
-	else if(!policy_supported((int)policy))r=EPERM;
-	else if(value!=0)r=EINVAL;
-	else t->sched_policy=(uint32_t)policy;
+	r=sched_policy_permission(t,t->sched_policy,policy,false);
+	if(!r&&mm_copy_from_user(mm,&value,param,sizeof(value)))r=EFAULT;
+	else if(!r&&!policy_supported((int)policy))r=EPERM;
+	else if(!r&&value!=0)r=EINVAL;
+	else if(!r)t->sched_policy=(uint32_t)policy;
+	if(held)task_put(t);
+	return r?-r:0;
+}
+
+static intn_t sys_sched_setattr(
+	uintn_t pid,uintn_t attr,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	struct sched_attr value;
+	mm_struct*mm=current_mm();
+	task*t=target_task(pid);
+	bool held=!t||t!=task_current();
+	int r=0;
+	(void)a3;(void)a4;(void)a5;
+	(void)attr;
+	if(flags)return -EINVAL;
+	if(!mm)return -EFAULT;
+	if(!t)return -ESRCH;
+	if(mm_copy_from_user(mm,&value,attr,sizeof(value))!=0)r=EFAULT;
+	else if(!r&&(value.size<48||value.size>sizeof(value)))r=EINVAL;
+	else if(!r&&value.flags)r=EOPNOTSUPP;
+	else if(!r&&!policy_supported((int)value.policy))r=EPERM;
+	else if(!r&&value.policy==SCHED_OTHER&&value.nice<-20) r=EINVAL;
+	else if(!r&&value.policy==SCHED_OTHER&&value.nice>19) r=EINVAL;
+	else if(!r&&(value.priority||(value.policy!=SCHED_OTHER&&value.nice)))
+		r=EINVAL;
+	else if(!r&&(value.runtime||value.deadline||value.period))r=EOPNOTSUPP;
+	else if(!r){
+		int old_nice=0;
+		if(task_get_nice(t,&old_nice))r=EIO;
+		else r=sched_policy_permission(
+			t,t->sched_policy,value.policy,value.nice<old_nice);
+	}
+	if(!r){
+		t->sched_policy=value.policy;
+		if(value.policy==SCHED_OTHER)r=task_set_nice(t,value.nice);
+	}
 	if(held)task_put(t);
 	return r?-r:0;
 }
@@ -552,7 +619,8 @@ static intn_t process_vm_copy(
 	uintn_t remote_iov,uintn_t riovcnt,uintn_t flags,bool write_to_remote
 ){
 	struct iovec*local=NULL,*remote=NULL;
-	mm_struct*local_mm=current_mm(),*remote_mm;
+	mm_struct*local_mm=current_mm(),*remote_mm=NULL;
+	task*target=NULL;
 	char*buf=NULL;
 	size_t li=0,ri=0,loff=0,roff=0,done=0,chunk;
 	intn_t result=0;
@@ -560,7 +628,9 @@ static intn_t process_vm_copy(
 	if(flags)return -EINVAL;
 	if(liovcnt>1024||riovcnt>1024)return -EINVAL;
 	if(!liovcnt||!riovcnt)return 0;
-	if(!(remote_mm=task_mm_get((pid_t)pid)))return -ESRCH;
+	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	int access=task_ptrace_mm_get(target,TASK_PTRACE_REALCREDS,&remote_mm);
+	if(access){result=access==EACCES?-EPERM:-access;goto done;}
 	if(!(local=malloc(liovcnt*sizeof(*local)))||
 		!(remote=malloc(riovcnt*sizeof(*remote)))||
 		!(buf=malloc(PAGE_SIZE))){result=-ENOMEM;goto done;}
@@ -596,8 +666,9 @@ static intn_t process_vm_copy(
 	}
 	result=(intn_t)done;
 done:
+	if(target)task_put(target);
 	free(local);free(remote);free(buf);
-	mm_unref(remote_mm);
+	if(remote_mm)mm_unref(remote_mm);
 	return result;
 }
 
@@ -673,6 +744,7 @@ REGISTER_SYSCALL(sched_getparam,SYS_sched_getparam,"sched_getparam",sys_sched_ge
 REGISTER_SYSCALL(sched_setparam,SYS_sched_setparam,"sched_setparam",sys_sched_setparam);
 REGISTER_SYSCALL(sched_getscheduler,SYS_sched_getscheduler,"sched_getscheduler",sys_sched_getscheduler);
 REGISTER_SYSCALL(sched_setscheduler,SYS_sched_setscheduler,"sched_setscheduler",sys_sched_setscheduler);
+REGISTER_SYSCALL(sched_setattr,SYS_sched_setattr,"sched_setattr",sys_sched_setattr);
 REGISTER_SYSCALL(sched_get_priority_max,SYS_sched_get_priority_max,"sched_get_priority_max",sys_sched_get_priority_max);
 REGISTER_SYSCALL(sched_get_priority_min,SYS_sched_get_priority_min,"sched_get_priority_min",sys_sched_get_priority_min);
 REGISTER_SYSCALL(sched_rr_get_interval,SYS_sched_rr_get_interval,"sched_rr_get_interval",sys_sched_rr_get_interval);

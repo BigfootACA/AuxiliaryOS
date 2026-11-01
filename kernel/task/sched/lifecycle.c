@@ -1011,6 +1011,20 @@ int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed){
 	return r;
 }
 
+int task_environ_copy(task*t,mm_struct*mm,char*out,size_t cap,size_t*needed){
+	size_t length;
+	if(unlikely(!t||!needed||(!out&&cap)))RET(EINVAL);
+	sched_lock_acquire();
+	if(t->mm!=mm){sched_lock_release();RET(EACCES);}
+	length=t->environ_len;
+	if(out&&length&&cap>=length)memcpy(out,t->environ,length);
+	sched_lock_release();
+	*needed=length;
+	if(!out&&cap==0)return 0;
+	if(cap<length)RET(ENOSPC);
+	return 0;
+}
+
 mm_struct*task_mm_reclaim_begin(task*t){
 	mm_struct*mm=NULL;
 	task*cur=task_current();

@@ -25,11 +25,32 @@ static char**copy_strings(char*const strings[]){
 	return copy;
 }
 
+static char*flatten_strings(char*const strings[],size_t*length){
+	size_t total=0,len,at=0;
+	char*out;
+	if(!length)return NULL;
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		if(len>SIZE_MAX-total)return NULL;
+		total+=len;
+	}
+	out=malloc(total?:1);
+	if(!out)return NULL;
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		memcpy(out+at,strings[i],len);
+		at+=len;
+	}
+	*length=total;
+	return out;
+}
+
 void user_start_info_free(user_start_info*info){
 	if(!info)return;
 	exec_image_discard(&info->image);
 	free_strings(info->argv);
 	free_strings(info->envp);
+	free(info->environ);
 	free(info->format);
 	if(info->release_context)info->release_context(info->context);
 	for(size_t i=0;i<ARRAY_SIZE(info->stdio);i++)file_unref(info->stdio[i]);
@@ -70,6 +91,8 @@ static task*user_task_create_args_common(
 	}
 	info->context=context;
 	info->release_context=release_context;
+	info->environ=flatten_strings(envp,&info->environ_len);
+	if(envp&&!info->environ)goto fail;
 	if(format){
 		if(!(info->format=strdup(format)))goto fail;
 		if(task_current()&&task_current()->files){

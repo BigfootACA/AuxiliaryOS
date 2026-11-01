@@ -36,6 +36,7 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 79:return SYS_compat_settimeofday32;
 		case 88:return SYS_reboot;
 		case 103:return SYS_syslog;
+		case 26:return SYS_ptrace;
 		case 118:return SYS_fsync;
 		case 124:return SYS_compat_adjtimex_time32;
 		case 145:return SYS_readv;

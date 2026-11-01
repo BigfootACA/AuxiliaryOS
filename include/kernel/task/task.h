@@ -181,7 +181,9 @@ struct task{
 	char*name;
 	/* NUL-separated argv as exported through /proc/<pid>/cmdline. */
 	char*cmdline;
+	char*environ;
 	size_t cmdline_len;
+	size_t environ_len;
 	void*stack;
 	size_t stack_len;
 	task_scope scope;

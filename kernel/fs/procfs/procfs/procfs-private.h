@@ -91,6 +91,7 @@ typedef enum proc_kind{
 	PROC_PID_REGS,
 	PROC_PID_MAPS,
 	PROC_PID_MEM,
+	PROC_PID_ENVIRON,
 	PROC_PID_CGROUP,
 	PROC_PID_TIMENS_OFFSETS,
 	PROC_PID_NS,
@@ -113,6 +114,8 @@ typedef struct proc_node{
 	pid_t*pids;
 	size_t pid_count;
 	bool pids_built;
+	struct task*task;
+	struct mm_struct*mm;
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;
 	bool ns_for_children;

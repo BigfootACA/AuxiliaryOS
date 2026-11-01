@@ -54,6 +54,7 @@ extern int task_pid_snapshot(
 #if defined(HAVE_task_info_snapshot)
 extern int task_info_get(pid_t pid,task_info_snapshot*out);
 extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
+extern int task_environ_copy(task*t,struct mm_struct*mm,char*out,size_t cap,size_t*needed);
 #endif
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
 /* Debug access: a referenced address space and the last user-mode frame. */
@@ -69,6 +70,12 @@ extern int task_start(task*t);
 extern int task_set_priority(task*t,int priority);
 extern int task_set_nice(task*t,int nice_value);
 extern int task_get_nice(task*t,int*out);
+typedef enum task_ptrace_mode{
+	TASK_PTRACE_REALCREDS,
+	TASK_PTRACE_FSCREDS
+}task_ptrace_mode;
+extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
+extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
 extern uint64_t task_runtime_milliseconds(task*t);
 extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
 extern bool task_is_single_threaded(task*t);

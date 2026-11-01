@@ -62,7 +62,7 @@ intn_t task_clone(
 	uintn_t tls,uintn_t child_tid,uintn_t exit_signal
 ){
 	int r;
-	char*cmdline;
+	char*cmdline,*environ;
 	pid_t pid,tgid,reported;
 	cgroup_forked forked;
 	nsproxy*nsproxy=NULL;
@@ -105,15 +105,24 @@ intn_t task_clone(
 	if(unlikely(!cmdline))return -ENOMEM;
 	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
 	else cmdline[0]=0;
+	environ=malloc(parent->environ_len?:1);
+	if(unlikely(!environ)){
+		free(cmdline);
+		return -ENOMEM;
+	}
+	if(parent->environ_len)memcpy(environ,parent->environ,parent->environ_len);
+	else environ[0]=0;
 	if(flags&CLONE_VM)mm=mm_ref(parent->mm);
 	else mm=mm_clone(parent->mm);
 	if(unlikely(!mm)){
 		free(cmdline);
+		free(environ);
 		return -ENOMEM;
 	}
 	child=task_create_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
 	if(unlikely(!child)){
 		free(cmdline);
+		free(environ);
 		mm_unref(mm);
 		return -ENOMEM;
 	}
@@ -156,7 +165,9 @@ intn_t task_clone(
 	child->mempolicy=mempolicy_ref(parent->mempolicy);
 	cpumask_copy(&child->affinity,&affinity);
 	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
+	child->environ=environ,child->environ_len=parent->environ_len;
 	cmdline=NULL;
+	environ=NULL;
 	child->scope=TASK_USER;
 	child->user_entry=parent->user_entry;
 	child->user_stack=stack?:parent->user_stack;
@@ -250,6 +261,7 @@ intn_t task_clone(
 fail:
 	if(mm)mm_unref(mm);
 	free(cmdline);
+	free(environ);
 	if(child)task_free(child);
 	return r<0?r:-r;
 }

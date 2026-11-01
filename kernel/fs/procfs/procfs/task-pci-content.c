@@ -36,18 +36,16 @@ static int task_mems_text(
 }
 
 int proc_check_dumpable(const proc_node*n){
-	mm_struct*mm;
-	bool deny;
-	pid_t pid;
-	task*t;
-	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS)return 0;
-	if(!(t=proc_task_get(n)))return ESRCH;
-	pid=task_get_pid(t);
-	task_put(t);
-	if(!(mm=task_mm_get(pid)))return ESRCH;
-	deny=__atomic_load_n(&mm->nondumpable,__ATOMIC_RELAXED);
+	mm_struct*mm=NULL;
+	int result;
+	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS&&
+		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
+	if(!n->task)return ESRCH;
+	result=task_ptrace_mm_get(n->task,TASK_PTRACE_FSCREDS,&mm);
+	if(result)return result;
+	result=mm==n->mm?0:EACCES;
 	mm_unref(mm);
-	return deny?EACCES:0;
+	return result;
 }
 
 static int build_task_cmdline(text_buffer*b,task*t){
@@ -107,14 +105,10 @@ static int build_task_registers(text_buffer*b,task*t){
 
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
-	pid_t pid;
-	task*t;
 	size_t done=0;
 	*copied=0;
-	if(!(t=proc_task_get(n)))RET(ESRCH);
-	pid=task_get_pid(t);
-	task_put(t);
-	if(!(mm=task_mm_get(pid)))RET(ESRCH);
+	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
+	mm=n->mm;
 	/* Copy page by page so a readable prefix is returned before a hole. */
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
@@ -141,16 +135,14 @@ typedef struct proc_map_area{
  * a sampled address lies in. The regions are copied, holding their files,
  * under the address space's lock; the paths are looked up after it.
  */
-static int build_task_maps(text_buffer*b,task*t){
+static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	proc_map_area*areas=NULL;
 	size_t count=0,capacity=0;
 	mm_struct*mm;
 	list*l;
 	int r=0;
-	pid_t pid;
 	if(!t)RET(ENOENT);
-	pid=task_get_pid(t);
-	if(!(mm=task_mm_get(pid)))RET(ESRCH);
+	if(!(mm=n->mm)||!mm_ref(mm))RET(ESRCH);
 	for(;;){
 		size_t wanted=0;
 		spinlock_lock(&mm->lock);
@@ -190,6 +182,22 @@ static int build_task_maps(text_buffer*b,task*t){
 	}
 	free(areas);
 	return r;
+}
+
+static int build_task_environment(text_buffer*b,const proc_node*n,task*t){
+	size_t needed=0,actual=0;
+	int r;
+	if(!t||!t->mm)return ENOENT;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		if((r=task_environ_copy(t,n->mm,NULL,0,&needed))!=0)return r;
+		CHKRET(text_reserve(b,needed));
+		r=task_environ_copy(t,n->mm,b->data+b->len,needed,&actual);
+		if(r==ENOSPC)continue;
+		if(unlikely(r!=0))return r;
+		b->len+=actual,b->data[b->len]=0;
+		return 0;
+	}
+	RET(EAGAIN);
 }
 
 static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
@@ -316,7 +324,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			}
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,t);break;
-		case PROC_PID_MAPS:r=build_task_maps(b,t);break;
+		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;
+		case PROC_PID_ENVIRON:r=build_task_environment(b,n,t);break;
 		case PROC_PID_CGROUP:{
 			// cgroup2 alone, as hierarchy 0
 			char path[FILE_PATH_MAX];

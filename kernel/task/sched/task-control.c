@@ -1,7 +1,52 @@
 #include"sched-private.h"
 #include<kernel/soc/cpufreq.h>
 #include<kernel/ns/pid.h>
+#include<kernel/ns/capable.h>
+#include<kernel/mm/vma.h>
 #include"handoff-private.h"
+
+static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
+	const task*caller=task_current();
+	uid_t uid;
+	gid_t gid;
+	if(!target||!caller)return false;
+	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS)
+		return false;
+	if(mode==TASK_PTRACE_FSCREDS){
+		uid=caller->euid;
+		gid=caller->egid;
+	}else{
+		uid=caller->uid;
+		gid=caller->gid;
+	}
+	if(target==caller||target->tgid==caller->tgid)return true;
+	if(target->uid!=uid||target->euid!=uid||target->suid!=uid||
+		target->gid!=gid||target->egid!=gid||target->sgid!=gid)
+		return task_capable(caller,NS_CAP_SYS_PTRACE);
+	if(target->mm&&__atomic_load_n(&target->mm->nondumpable,__ATOMIC_ACQUIRE))
+		return task_capable(caller,NS_CAP_SYS_PTRACE);
+	return true;
+}
+
+bool task_ptrace_may_access(const task*target,task_ptrace_mode mode){
+	bool allowed;
+	sched_lock_acquire();
+	allowed=ptrace_may_access_locked(target,mode);
+	sched_lock_release();
+	return allowed;
+}
+
+int task_ptrace_mm_get(task*target,task_ptrace_mode mode,mm_struct**out){
+	int result=0;
+	if(!target||!out)return EINVAL;
+	*out=NULL;
+	sched_lock_acquire();
+	if(!ptrace_may_access_locked(target,mode))result=EACCES;
+	else if(!target->mm||target->mm_releasing||!(*out=mm_ref(target->mm)))
+		result=ESRCH;
+	sched_lock_release();
+	return result;
+}
 
 void schedule(void){
 	cpu*c;

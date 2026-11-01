@@ -14,10 +14,16 @@ struct task;
 
 /* The capabilities this kernel models, numbered as Linux does. */
 #define NS_CAP_SETPCAP   8U
+#define NS_CAP_NET_BIND_SERVICE 10U
 #define NS_CAP_NET_ADMIN 12U
 #define NS_CAP_NET_RAW   13U
+#define NS_CAP_SYS_PTRACE 19U
 #define NS_CAP_SYS_ADMIN 21U
-#define NS_CAP_LAST      31U
+#define NS_CAP_SYS_NICE  23U
+#define NS_CAP_SYS_BOOT  22U
+#define NS_CAP_SYS_TIME  25U
+#define NS_CAP_SYSLOG    34U
+#define NS_CAP_LAST      40U
 /* Every capability this kernel models. */
 #define NS_CAP_FULL ((1ULL<<(NS_CAP_LAST+1))-1)
 
