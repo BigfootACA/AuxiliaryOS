@@ -257,6 +257,7 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	}
 	if(node->nid!=from.node){r=EBADMSG;goto unlock;}
 	kref_get(&node->ref.ref);
+	r=0;
 	if(type==QRTR_TYPE_DATA){
 		client=idr_find(&qrtr_ports,to.port);
 		if(client)kref_get(&client->ref.ref);
@@ -280,7 +281,8 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	if(type==QRTR_TYPE_DATA&&confirm){
 		qrtr_ctrl_pkt ack={.cmd=htole32(QRTR_TYPE_RESUME_TX),.client={htole32(to.node),htole32(to.port)}};
 		int ack_r=qrtr_node_xmit(node,QRTR_TYPE_RESUME_TX,&to,&from,&ack,sizeof(ack),false);
-		if(!r)r=ack_r;
+		/* DATA is consumed before its flow-control acknowledgement is sent. */
+		if(!r&&!client)r=ack_r;
 	}
 	qrtr_ref_put(&node->ref);
 	return r;
