@@ -71,7 +71,7 @@ static bool qcom_icc_xlate_rejects_all(const qcom_icc_desc*desc){
 	return true;
 }
 
-static void qcom_icc_voter_fixture(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void qcom_icc_voter_fixture(unsigned*passed,unsigned*failed){
 	static const char*const names[]={"hlos","cam_ife_0"};
 	static const qcom_icc_desc desc={.voters=names,.num_voters=ARRAY_SIZE(names)};
 	uint8_t storage[512];
@@ -198,7 +198,7 @@ static qcom_icc_bcm*qcom_icc_test_bcm(const char*name,size_t nodes){
 	return bcm;
 }
 
-static void qcom_icc_aggregate_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void qcom_icc_aggregate_test(unsigned*passed,unsigned*failed){
 	qcom_icc_node*first=qcom_icc_test_node("first",0);
 	qcom_icc_node*second=qcom_icc_test_node("second",0);
 	qcom_icc_node*nodes[]={first,second};
@@ -309,7 +309,7 @@ static void qcom_icc_bcm_test(unsigned*passed,unsigned*failed){
 	free(second);
 }
 
-static void qcom_icc_qos_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void qcom_icc_qos_test(unsigned*passed,unsigned*failed){
 	static const uint32_t offsets[]={0};
 	qcom_icc_qosbox qos={
 		.prio=5,.urg_fwd=true,.prio_fwd_disable=true,
@@ -397,7 +397,7 @@ static bool qcom_icc_test_vote(
 	return false;
 }
 
-static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 	fdt tree=zalloc(4096);
 	uint8_t*registers=zalloc(ICC_TEST_RSC_SIZE);
 	qcom_icc_node*source=qcom_icc_test_node("source",1);
@@ -412,14 +412,17 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 	qcom_icc_provider provider={.desc=&desc};
 	qcom_icc_provider*saved_providers=qcom_providers;
 	qcom_icc_request*saved_requests=qcom_requests;
-	device controller={0},voter_dev={0},provider_dev={0};
+	device*controller=zalloc(sizeof(*controller));
+	device*voter_dev=zalloc(sizeof(*voter_dev));
+	device*provider_dev=zalloc(sizeof(*provider_dev));
 	rpmh_rsc rsc={0};
 	bcm_voter*voter=NULL;
 	icc_endpoint source_endpoint={0},destination_endpoint={0};
 	qcom_icc_request*request;
 	uint64_t paths[2]={0};
 	int r;
-	if(!tree||!registers||!source||!destination||!bcm){
+	if(!tree||!registers||!source||!destination||!bcm||
+		!controller||!voter_dev||!provider_dev){
 		qcom_icc_test_check(passed,failed,false,"allocate provider fixture");
 		goto done;
 	}
@@ -429,22 +432,22 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 		qcom_icc_test_check(passed,failed,false,"build provider fixture DT");
 		goto done;
 	}
-	controller.of=(of_node){.fdt=&tree,.node=0};
-	controller.status=DEVICE_STARTED;
-	voter_dev.of=controller.of;
-	voter_dev.parent=&controller;
-	voter_dev.status=DEVICE_STARTED;
-	provider_dev.of=controller.of;
-	provider_dev.status=DEVICE_STARTED;
-	provider_dev.data=&provider;
+	controller->of=(of_node){.fdt=&tree,.node=0};
+	controller->status=DEVICE_STARTED;
+	voter_dev->of=controller->of;
+	voter_dev->parent=controller;
+	voter_dev->status=DEVICE_STARTED;
+	provider_dev->of=controller->of;
+	provider_dev->status=DEVICE_STARTED;
+	provider_dev->data=&provider;
 	source->link_nodes[0]=destination;
 	bcm->nodes[0]=source;
 	source->bcms[0]=bcm;
 	source->num_bcms=1;
-	provider.dev=&provider_dev;
+	provider.dev=provider_dev;
 	provider.registered=true;
 	provider.provider=(icc_provider){
-		.dev=&provider_dev,.cells=2,.xlate=qcom_icc_xlate,
+		.dev=provider_dev,.cells=2,.xlate=qcom_icc_xlate,
 		.set=qcom_provider_set,.nodes=(void**)desc_nodes,
 		.num_nodes=ARRAY_SIZE(desc_nodes),.data=&provider,
 	};
@@ -460,7 +463,7 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 		qcom_icc_test_check(passed,failed,false,"register the provider fixture");
 		goto restore;
 	}
-	voter=qcom_icc_bcm_voter_get(&voter_dev,NULL);
+	voter=qcom_icc_bcm_voter_get(voter_dev,NULL);
 	if(!voter){
 		qcom_icc_test_check(passed,failed,false,"create the test BCM voter");
 		goto unregister;
@@ -468,6 +471,9 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 	bcm->voter=voter;
 	bcm->users=1;
 	bcm->addr=0x2000;
+	provider.num_voters=1;
+	provider.voters[0]=qcom_icc_bcm_voter_get(voter_dev,NULL);
+	provider.bcm_acquired[0]=true;
 	source_endpoint=(icc_endpoint){
 		.provider=&provider.provider,.node=source,.tag=QCOM_ICC_TAG_ALWAYS,
 	};
@@ -481,7 +487,7 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 	qcom_icc_test_check(passed,failed,
 		r==EPROBE_DEFER&&!qcom_requests&&bcm->dirty,
 		"retain a dirty BCM and drop a request when RPMh is absent");
-	qcom_icc_test_rsc_init(&rsc,&controller,registers);
+	qcom_icc_test_rsc_init(&rsc,controller,registers);
 	if((r=rpmh_register_controller(&rsc))!=0){
 		qcom_icc_test_check(passed,failed,false,"register the fake RPMh controller");
 		goto unregister;
@@ -507,7 +513,7 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==500,
 		"sum active requests in the production provider path");
 	qcom_icc_test_check(passed,failed,
-		qcom_icc_rpmh_remove(&provider_dev)==EBUSY&&provider.registered,
+		qcom_icc_rpmh_remove(provider_dev)==EBUSY&&provider.registered,
 		"refuse to remove a provider with a live request");
 	mmio_write32(registers+rpmh_layout_v3.irq_status,BIT(RPMH_ACTIVE_TCS));
 	qcom_icc_test_check(passed,failed,
@@ -527,7 +533,7 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 			&provider.provider,(icc_path*)&paths[1],&source_endpoint,
 			&destination_endpoint,0,0,true
 		)==0&&!qcom_requests&&
-		qcom_icc_rpmh_remove(&provider_dev)==0&&!provider.registered,
+		qcom_icc_rpmh_remove(provider_dev)==0&&!provider.registered,
 		"remove an idle provider and its request state");
 	(void)rpmh_unregister_controller(&rsc);
 	unregister:
@@ -544,6 +550,9 @@ static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
 		mutex_unlock(&qcom_icc_lock);
 	}
 	done:
+	free(provider_dev);
+	free(voter_dev);
+	free(controller);
 	free(tree);
 	free(registers);
 	free(source);
