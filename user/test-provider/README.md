@@ -51,9 +51,11 @@ filtered sample does not advance it. Injection uses a deterministic monotonic
 | --- | --- | --- |
 | display | `preset`: `phone-watch` or `watch-eink`; exactly two outputs | Bounded geometry, shape and refresh caps; `present` and `tick` distinguish submitted and completed model updates; E-ink requires periodic full refresh. |
 | topology | Initial unknown angle and connected sensor | `angle` (-1 or 0..180), `connected`, `dock`; hysteresis and angle filtering, 200 ms dock debounce, tabletop regions, immediate detach. |
+| policy | Unknown driving state and initial power limits | `driving`, `battery`, `thermal`, `requestedProfile`, `requestedHz`, `connected`; unknown/missing driving restricts policy, power requests are clamped, limits have their own revision. |
 
 Closing the harness Lifetime method or exiting its process revokes the lease.
-Revocation clears active state. A revoked lease cannot configure or inject again.
+Revocation clears active state and makes driving unknown.
+A revoked lease cannot configure or inject again.
 Disconnecting the harness connection also closes the publication connection
 and removes the provider objects.
 The command stops the unit through esysmgr and waits for its objects to vanish.

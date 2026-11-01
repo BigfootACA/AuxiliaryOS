@@ -1,0 +1,13 @@
+name: test-provider-policy
+type: service
+description: Scoped driving and power fixtures
+service:
+  mode: foreground
+  console: log
+  security:
+    role: service
+  bus-own: [/system/desktop-test/ff-provider-policy]
+  bus-lease: true
+  actions:
+    start:
+      execute: [/kifs/bin/test-provider, policy, ff-provider-policy]
