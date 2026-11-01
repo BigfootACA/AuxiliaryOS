@@ -907,6 +907,26 @@ static void test_whoami(void){
 
 static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud);
 
+/*
+ * Whether uid:gid may make a method under prefix, asked from a child of
+ * its own: 0 when it may, the errno it was refused with when it may
+ * not, -1 when the child could not get that far.
+ */
+static int naming_error(const char*prefix,uid_t uid,gid_t gid){
+	pid_t pid=fork();
+	int status=0,e;
+	if(!pid){
+		int b,method;
+		if(setgroups(0,NULL)||setgid(gid)||setuid(uid)||(b=ipcbus_create())<0)_exit(2);
+		method=ipcbus_create_method(b,prefix,"Named",pong,NULL);
+		e=method<0?errno:0;
+		(void)ipcbus_destroy(b);
+		_exit(e>0&&e<128?e:0);
+	}
+	if(pid<0||waitpid(pid,&status,0)<0||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 static void test_activation(void){
 	ipcbus_result res={0};
 	const char*answer;
@@ -925,6 +945,18 @@ static void test_activation(void){
 	if(pid>0)while(waitpid(pid,&status,0)<0&&errno==EINTR);
 	check(pid>0&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"unit loading protects an activation prefix before the first service start");
+	/* A prefix belongs to the account its unit runs as: a stranger may
+	 * not take it, and that account must still be able to serve it. */
+	check(naming_error("/test/activate-account",1001,1001)==EACCES,
+		"a stranger may not name anything under another service's prefix");
+	check(naming_error("/test/activate-account",993,993)==0,
+		"and the account a service runs as may name what it serves");
+	/* Its primary group is shared with other accounts, which the unit
+	 * does not name, so it must not let them in. */
+	check(naming_error("/test/activate-account",1002,993)==EACCES,
+		"an account sharing only the service's primary group may not");
+	check(naming_error("/test/activate-account-group",1003,993)==0,
+		"but a group the service names lets its members in");
 	check(!ipcbus_call_method(bus,"/test/esysmgr","Ping",NULL,&res)&&(answer=ipcbus_view_string(res.value,NULL))&&!strcmp(answer,"pong"),
 		"calling a method nobody serves starts the service that does");
 	ipcbus_result_release(bus,&res);

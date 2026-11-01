@@ -530,11 +530,23 @@ static void activator_free(activator*a){
 	free(a);
 }
 
+/*
+ * A prefix belongs to the service: the account it runs as may make names
+ * there, as it must to serve what it is activated for, and nobody else
+ * may. A unit whose account cannot be resolved keeps the prefix as root's
+ * alone; it cannot start as that account either, so this fails closed.
+ */
 int bus_protect_unit(unit*u){
 	char**prefixes=service_bus_prefixes(u);
-	for(size_t i=0;prefixes&&prefixes[i];i++){
+	uid_t uid=0;
+	gid_t gid=-1;
+	int e;
+	if(!prefixes||!prefixes[0])return 0;
+	if((e=service_bus_account(u,&uid,&gid)))uid=0,gid=-1;
+	for(size_t i=0;prefixes[i];i++){
 		if(bus<0)return ENOTCONN;
-		if(ipcbus_set_policy(bus,prefixes[i],0,-1)<0)return errno;
+		if(ipcbus_set_policy(bus,prefixes[i],uid,(int64_t)gid)<0)
+			return errno;
 	}
 	return 0;
 }

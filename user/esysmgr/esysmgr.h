@@ -377,6 +377,8 @@ extern size_t socket_fds(unit*socket,int*out,size_t cap);
 extern int socket_take_connection(unit*socket);
 // service.c: the prefixes a service is started for when an IPCBUS method under one is called
 extern char**service_bus_prefixes(unit*u);
+// service.c: whose those prefixes are, the account its start action runs as
+extern int service_bus_account(unit*u,uid_t*uid,gid_t*gid);
 // service.c: how its main process last ended, 128+N for signal N; -1 before it has
 extern int service_exit_code(unit*u);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none

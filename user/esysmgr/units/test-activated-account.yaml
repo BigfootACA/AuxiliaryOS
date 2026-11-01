@@ -1,0 +1,11 @@
+name: test-activated-account
+type: service
+description: A service activated for its prefix, run by an account other than root
+service:
+  mode: once
+  bus-activate:
+    - /test/activate-account
+  actions:
+    start:
+      execute: [/bin/sh, -c, "exit 0"]
+      user: "993"

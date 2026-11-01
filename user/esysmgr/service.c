@@ -343,6 +343,27 @@ char**service_bus_prefixes(unit*u){
 	return u->type==UNIT_SERVICE&&SVC(u)?SVC(u)->bus_activate:NULL;
 }
 
+/*
+ * Whose the prefixes are: the account the start action runs as. A unit
+ * that names no user runs as root; one whose account cannot be resolved
+ * runs as no one, which the start itself reports, so its prefixes stay
+ * root's alone rather than opening them to whoever would have run it.
+ * The group is the one the action names: its primary group is shared
+ * with every other account that has it, and a rule over a group lets
+ * all of them in.
+ */
+int service_bus_account(unit*u,uid_t*uid,gid_t*gid){
+	svc_action*a;
+	gid_t primary;
+	int e;
+	*uid=0;
+	*gid=-1;
+	if(u->type!=UNIT_SERVICE||!SVC(u)||!(a=SVC(u)->actions[ST_START]))return 0;
+	if(a->user&&(e=lookup_user(a->user,uid,&primary,NULL)))return e;
+	if(a->group&&(e=lookup_group(a->group,gid)))return e;
+	return 0;
+}
+
 int service_exit_code(unit*u){
 	int status;
 	if(u->type!=UNIT_SERVICE||!SVC(u)||(status=SVC(u)->main_status)<0)return -1;
