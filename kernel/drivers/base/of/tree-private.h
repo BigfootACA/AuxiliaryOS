@@ -9,6 +9,7 @@
 typedef struct of_tree_ops{
 	uint32_t(*lookup)(of_tree*tree,int offset);
 	int(*offset)(of_tree*tree,uint32_t id);
+	uint32_t(*next_node)(of_tree*tree,uint32_t previous);
 	uint32_t(*parent)(of_tree*tree,uint32_t id);
 	uint32_t(*child)(of_tree*tree,uint32_t id);
 	uint32_t(*sibling)(of_tree*tree,uint32_t id);

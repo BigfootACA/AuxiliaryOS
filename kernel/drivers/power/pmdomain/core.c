@@ -135,8 +135,8 @@ int power_domain_provider_register(power_domain_provider*provider){
 	for(i=0;i<provider->num_domains;i++){
 		power_domain*domain=provider->domains[i];
 		if(!domain||!domain->ops||!domain->ops->sync_state)continue;
-		fdt tree=provider->of_node_valid?provider->of_fdt:of_node_get_fdt(&provider->dev->of);
-		of_node node={.fdt=&tree,.node=provider->of_node_valid?provider->of_node:provider->dev->of.node};
+		of_node node={.fdt=provider->of_node_valid?&provider->of_fdt:provider->dev->of.fdt,
+			.node=provider->of_node_valid?provider->of_node:provider->dev->of.node};
 		provider->sync=device_sync_register(provider->dev,&node,"power-domains",
 			provider->num_domains,domain_sync_xlate,domain_sync_state,provider);
 		if(!provider->sync){

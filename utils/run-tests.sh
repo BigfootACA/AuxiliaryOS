@@ -896,7 +896,7 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 
 if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
-	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
+	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
 	OF_BOOT="driver_selftest=of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
 	queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
 	queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"

@@ -202,17 +202,14 @@ int of_get_next_child(of_node*node,const of_node*previous,of_node*out){
 }
 
 int of_get_next_node(of_node*from,const of_node*previous,of_node*out){
-	of_node current,parent;
-	if(!out||!of_node_is_valid(from))return EINVAL;
-	if(!previous)return of_find_node_by_path(from,"/",out);
-	if(!of_node_same_tree(from,previous)||!of_node_is_valid((of_node*)previous))return EINVAL;
-	current=*previous;
-	if(!of_get_next_child(&current,NULL,out))return 0;
-	while(!of_get_parent(&current,&parent)){
-		if(!of_get_next_child(&parent,&current,out))return 0;
-		current=parent;
+	of_tree temporary,*tree=of_tree_resolve(from,&temporary);
+	uint32_t id=0;
+	if(!out||!of_tree_id(tree,from))return EINVAL;
+	if(previous){
+		if(!of_node_same_tree(from,previous))return EINVAL;
+		if(!(id=of_tree_id(tree,(of_node*)previous)))return EINVAL;
 	}
-	return ENOENT;
+	return output_relative(from,tree,tree->ops->next_node(tree,id),out);
 }
 
 static bool child_name(const char*full,const char*name,size_t length){

@@ -30,7 +30,7 @@ extern driver rpmhpd_driver;
 extern void qcom_rpmhpd_test_boot_sync(bool synced);
 extern void qcom_rpmhpd_test_sync_state(void);
 extern void device_sync_test_counts(size_t*builds,size_t*edges,size_t*calls);
-extern void device_sync_test_fail(fdt tree,unsigned stage);
+extern void device_sync_test_fail(of_node*node,unsigned stage);
 extern void device_sync_test_hold(bool hold);
 extern void device_sync_test_probe_complete(bool complete);
 extern void device_sync_state_changed(device *dev);
@@ -475,7 +475,7 @@ static unsigned int pd_sync_lifecycle(void)
 	verify(!driver_call_probe(&second));
 	device_sync_flush();
 	verify(sync_notifications == 2);
-	device_sync_test_fail(tree, 4);
+	device_sync_test_fail(&second.of, 4);
 	device_sync_state_changed(&second);
 	device_sync_flush();
 	verify(sync_notifications == 3);
@@ -737,7 +737,7 @@ static int qcom_rpmhpd_selftest(void)
 	check(!pd_remove(&fixture), "remove the consumer-gated provider");
 	check(!pd_sync_lifecycle(),
 	      "cancel queued and completed epochs, retry and tear down cycle members");
-	device_sync_test_fail(fixture.tree, 5);
+	device_sync_test_fail(&fixture.dev.of, 5);
 	check(pd_probe(&fixture, &pd_test_match) == ENOMEM && !fixture.probed,
 	      "reject provider registration when sync state cannot be allocated");
 	for (unsigned int stage = 1; stage <= 3; stage++) {
@@ -745,7 +745,7 @@ static int qcom_rpmhpd_selftest(void)
 		device_sync_test_probe_complete(false);
 		check(!pd_probe(&fixture, &pd_test_match),
 		      "register a provider before faulted link initialization");
-		device_sync_test_fail(fixture.tree, stage);
+		device_sync_test_fail(&fixture.dev.of, stage);
 		device_sync_enable(true);
 		device_sync_flush();
 		check(!pd_cx.state_synced && !pd_mx.state_synced,

@@ -24,6 +24,11 @@ static int blob_build(of_tree*tree,bool fail){
 	return 0;
 }
 
+static uint32_t blob_next_node(of_tree*tree,uint32_t previous){
+	int offset=fdt_next_node(tree->blob,previous?(int)previous-1:-1,NULL);
+	return offset>=0?(uint32_t)offset+1:0;
+}
+
 static uint32_t blob_lookup(of_tree*tree,int offset){
 	return offset>=0&&fdt_get_name(tree->blob,offset,NULL)?(uint32_t)offset+1:0;
 }
@@ -104,6 +109,7 @@ static void blob_destroy(of_tree*tree){
 }
 
 const of_tree_ops of_blob_ops={
+	.next_node=blob_next_node,
 	.lookup=blob_lookup,.offset=blob_offset,.parent=blob_parent,
 	.child=blob_child,.sibling=blob_sibling,.phandle=blob_phandle,
 	.compatible=blob_compatible,.property=blob_property,

@@ -4,6 +4,8 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<hashmap.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/device-sync.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -23,7 +25,7 @@
 typedef struct sync_slot sync_slot;
 typedef struct sync_dependency sync_dependency;
 typedef struct sync_node{
-	int offset;
+	of_node of;
 	size_t parent,consumers,suppliers,references,component,member;
 	bool enabled,bound,seen;
 	device_sync_provider*providers;
@@ -41,7 +43,7 @@ typedef struct sync_component{
 }sync_component;
 typedef struct sync_graph{
 	struct sync_graph*next;
-	fdt tree;
+	of_node root;
 	sync_node*nodes;
 	uint32_t*indices;
 	size_t index_count;
@@ -69,8 +71,7 @@ struct sync_dependency{
 struct device_sync_provider{
 	device_sync_provider*next,*init_next,*node_next;
 	device*dev;
-	fdt tree;
-	int node;
+	of_node node;
 	const char*property;
 	size_t count;
 	bool bound,fallback;
@@ -83,8 +84,7 @@ struct device_sync_provider{
 };
 typedef struct sync_event{
 	struct sync_event*next;
-	fdt tree;
-	int node;
+	of_node node;
 	bool bound;
 	uint64_t generation,epoch;
 }sync_event;
@@ -99,19 +99,20 @@ static uint64_t generation,epoch;
 static size_t graph_builds,edge_visits,sync_calls;
 static size_t event_count,provider_count,slot_count,dependency_count,graph_count;
 static bool enabled,event_failed,probe_complete,test_hold;
-static fdt fault_tree;
+static of_node fault_node;
 static unsigned fault_stage,fault_skip;
 static void sync_work_fn(work_struct*work);
 static DECLARE_WORK(sync_work,sync_work_fn);
 
-static bool fault(fdt tree,unsigned stage){
-	if(tree!=__atomic_load_n(&fault_tree,__ATOMIC_ACQUIRE))return false;
-	if(stage!=__atomic_load_n(&fault_stage,__ATOMIC_ACQUIRE))return false;
-	if(__atomic_load_n(&fault_skip,__ATOMIC_ACQUIRE)){
-		__atomic_sub_fetch(&fault_skip,1,__ATOMIC_RELEASE);
-		return false;
+static bool fault(of_node*node,unsigned stage){
+	bool failed=false;
+	spinlock_lock(&event_lock);
+	if(stage==fault_stage&&of_node_same_tree(node,&fault_node)){
+		if(fault_skip)fault_skip--;
+		else{fault_stage=0;failed=true;}
 	}
-	return __atomic_compare_exchange_n(&fault_stage,&stage,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+	spinlock_unlock(&event_lock);
+	return failed;
 }
 
 static bool device_bound(device*dev){
@@ -120,14 +121,13 @@ static bool device_bound(device*dev){
 }
 
 void device_sync_state_changed(device*dev){
-	fdt tree=of_node_get_fdt(&dev->of);
-	if(!tree)return;
+	if(!of_node_is_valid(&dev->of))return;
 	spinlock_lock(&event_lock);
 	uint64_t current=epoch;
 	bool active=enabled;
 	spinlock_unlock(&event_lock);
 	if(!active)return;
-	sync_event*event=fault(tree,4)?NULL:malloc(sizeof(*event));
+	sync_event*event=fault(&dev->of,4)?NULL:malloc(sizeof(*event));
 	spinlock_lock(&event_lock);
 	if(!enabled||current!=epoch){
 		spinlock_unlock(&event_lock);
@@ -135,7 +135,7 @@ void device_sync_state_changed(device*dev){
 		return;
 	}
 	if(event&&event_count<SYNC_MAX_EVENTS){
-		*event=(sync_event){.tree=tree,.node=dev->of.node,.bound=device_bound(dev),
+		*event=(sync_event){.node=dev->of,.bound=device_bound(dev),
 			.generation=++generation,.epoch=current};
 		*event_tail=event;
 		event_tail=&event->next;
@@ -147,11 +147,26 @@ void device_sync_state_changed(device*dev){
 	schedule_work(&sync_work);
 }
 
-/* DT structure offsets provide a constant-time node index. */
-static size_t node_index(sync_graph*graph,int offset){
-	if(offset<0||(offset&3)||(size_t)offset/4>=graph->index_count)return NONE;
-	uint32_t entry=graph->indices[(size_t)offset/4];
-	return entry?entry-1:NONE;
+static size_t node_bucket(sync_graph*graph,const of_node*node){
+	uint64_t hash=of_node_hash(node);
+	return hash_bytes(&hash,sizeof(hash))&(graph->index_count-1);
+}
+
+static size_t node_index(sync_graph*graph,const of_node*node){
+	if(!of_node_same_tree(&graph->root,node))return NONE;
+	size_t slot=node_bucket(graph,node);
+	for(size_t i=0;i<graph->index_count;i++,slot=(slot+1)&(graph->index_count-1)){
+		uint32_t entry=graph->indices[slot];
+		if(!entry)return NONE;
+		if(of_node_equal(node,&graph->nodes[entry-1].of))return entry-1;
+	}
+	return NONE;
+}
+
+static void node_insert(sync_graph*graph,size_t index){
+	size_t slot=node_bucket(graph,&graph->nodes[index].of);
+	while(graph->indices[slot])slot=(slot+1)&(graph->index_count-1);
+	graph->indices[slot]=(uint32_t)index+1;
 }
 
 static int grow(sync_graph*graph,void**array,size_t*capacity,size_t count,size_t size,size_t limit){
@@ -159,7 +174,7 @@ static int grow(sync_graph*graph,void**array,size_t*capacity,size_t count,size_t
 	if(count<*capacity)return 0;
 	size_t next=*capacity?*capacity*2:64;
 	if(next>limit)next=limit;
-	if(fault(graph->tree,2))return ENOMEM;
+	if(fault(&graph->root,2))return ENOMEM;
 	void*memory=realloc(*array,next*size);
 	if(!memory)return ENOMEM;
 	*array=memory,*capacity=next;
@@ -172,7 +187,7 @@ static void add_reference(const of_phandle_args*args,const char*property,void*da
 	reference_walk*walk=data;
 	sync_graph*graph=walk->graph;
 	if(graph->error)return;
-	size_t source=node_index(graph,args->node.node);
+	size_t source=node_index(graph,&args->node);
 	if(source==NONE){graph->error=EINVAL;return;}
 	graph->error=grow(graph,(void**)&graph->references,&graph->reference_capacity,
 		graph->reference_count,sizeof(*graph->references),SYNC_MAX_REFERENCES);
@@ -180,7 +195,6 @@ static void add_reference(const of_phandle_args*args,const char*property,void*da
 	sync_reference*ref=&graph->references[graph->reference_count];
 	*ref=(sync_reference){.args=*args,.property=property,.consumer=walk->consumer,
 		.next=graph->nodes[source].references};
-	ref->args.node.fdt=&graph->tree;
 	graph->nodes[source].references=graph->reference_count++;
 	/* References to child resources also constrain their supplier device. */
 	for(size_t supplier=source;supplier!=NONE;supplier=graph->nodes[supplier].parent){
@@ -249,62 +263,88 @@ static void graph_free(sync_graph*graph){
 	free(graph->components);free(graph->queue);free(graph);
 }
 
-static sync_graph*graph_create(fdt tree,int*error){
+/* Bound serialized content independently of backend storage and blob padding. */
+static int node_size(of_node*node,size_t*total){
+	int length;
+	if(!of_node_name(node,&length)||length<0)return EINVAL;
+	size_t bytes=8+(((size_t)length+4)&~(size_t)3);
+	of_prop_iter iter={0};
+	int r;
+	while(!(r=of_next_property(node,&iter))){
+		if(iter.length<0)return EINVAL;
+		size_t size=12+(((size_t)iter.length+3)&~(size_t)3);
+		if(size>SYNC_MAX_STRUCT||bytes>SYNC_MAX_STRUCT-size)return E2BIG;
+		bytes+=size;
+	}
+	if(r!=ENOENT)return EINVAL;
+	if(bytes>SYNC_MAX_STRUCT||*total>SYNC_MAX_STRUCT-bytes)return E2BIG;
+	*total+=bytes;
+	return 0;
+}
+
+static sync_graph*graph_create(of_node*from,int*error){
 	*error=ENOMEM;
-	if(fault(tree,1))return NULL;
+	if(fault(from,1))return NULL;
 	sync_graph*graph=zalloc(sizeof(*graph));
 	if(!graph)return NULL;
-	graph->tree=tree;
+	if(of_find_node_by_path(from,"/",&graph->root)){*error=EINVAL;goto fail;}
 	spinlock_lock(&event_lock);
 	graph->generation=generation;
 	spinlock_unlock(&event_lock);
-	int off=-1;
-	if(fdt_check_header(tree)){*error=EINVAL;goto fail;}
-	if(fdt_totalsize(tree)>4*SYNC_MAX_STRUCT||fdt_size_dt_struct(tree)>SYNC_MAX_STRUCT||
-	   graph_count>=SYNC_MAX_GRAPHS){
+	if(graph_count>=SYNC_MAX_GRAPHS){
 		*error=E2BIG;goto fail;
 	}
-	while((off=fdt_next_node(tree,off,NULL))>=0)
+	of_node current;
+	size_t bytes=4;
+	int r;
+	for(r=of_get_next_node(&graph->root,NULL,&current);!r;r=of_get_next_node(&graph->root,&current,&current)){
 		if(++graph->count>SYNC_MAX_NODES){*error=E2BIG;goto fail;}
-	if(off!=-FDT_ERR_NOTFOUND||!graph->count){*error=EINVAL;goto fail;}
-	graph->index_count=(size_t)fdt_size_dt_struct(tree)/4+1;
+		int size_error=node_size(&current,&bytes);
+		if(size_error){*error=size_error;goto fail;}
+	}
+	if(r!=ENOENT||!graph->count){*error=EINVAL;goto fail;}
+	graph->index_count=2;
+	while(graph->index_count<graph->count*2)graph->index_count*=2;
 	graph->indices=zalloc(graph->index_count*sizeof(*graph->indices));
 	graph->nodes=zalloc(graph->count*sizeof(*graph->nodes));
 	graph->components=zalloc(graph->count*sizeof(*graph->components));
 	graph->queue=malloc(graph->count*sizeof(*graph->queue));
 	if(!graph->nodes||!graph->indices||!graph->components||!graph->queue)goto fail;
-	off=-1;
-	int depth=-1;
+	r=of_get_next_node(&graph->root,NULL,&current);
 	for(size_t i=0;i<graph->count;i++){
 		sync_node*node=&graph->nodes[i];
-		off=fdt_next_node(tree,off,&depth);
-		if(off<0||depth<0||(size_t)depth>=graph->count)goto fail;
-		node->offset=off;
-		node->parent=depth?graph->queue[depth-1]:NONE;
-		graph->queue[depth]=i;
-		graph->indices[(size_t)off/4]=i+1;
-		node->enabled=fdt_is_enabled(tree,off)&&
+		if(r){*error=EINVAL;goto fail;}
+		node->of=current;
+		node_insert(graph,i);
+		of_node parent;
+		int parent_error=of_get_parent(&current,&parent);
+		node->parent=parent_error?NONE:node_index(graph,&parent);
+		if((parent_error&&parent_error!=ENOENT)||(!parent_error&&node->parent==NONE)){
+			*error=EINVAL;goto fail;
+		}
+		node->enabled=of_is_enabled(&current)&&
 			(node->parent==NONE||graph->nodes[node->parent].enabled);
 		node->consumers=node->suppliers=node->references=NONE;
 		/* Disabled subtrees cannot hold a supplier's boot state. */
 		node->bound=!node->enabled;
+		r=of_get_next_node(&graph->root,&current,&current);
 	}
+	if(r!=ENOENT){*error=EINVAL;goto fail;}
 	size_t count;
 	device**snapshot=device_bus_snapshot(&count);
 	if(!snapshot&&errno)goto fail;
 	for(size_t i=0;i<count;i++){
 		device*dev=snapshot[i];
-		if(of_node_get_fdt(&dev->of)!=tree)continue;
-		size_t at=node_index(graph,dev->of.node);
+		size_t at=node_index(graph,&dev->of);
 		if(at!=NONE&&graph->nodes[at].enabled)graph->nodes[at].bound=device_bound(dev);
 	}
 	device_bus_snapshot_put(snapshot,count);
 	size_t budget=SYNC_MAX_EDGES;
 	for(size_t i=0;i<graph->count&&!graph->error;i++){
 		if(!graph->nodes[i].enabled)continue;
-		of_node node={.fdt=&graph->tree,.node=graph->nodes[i].offset};
+		of_node node=graph->nodes[i].of;
 		int length=0;
-		(void)fdt_getprop(tree,node.node,"power-domains",&length);
+		(void)of_get_property(&node,"power-domains",&length);
 		if(length>1024){graph->error=E2BIG;break;}
 		int refs=of_count_phandle_with_args(&node,"power-domains","#power-domain-cells");
 		if(refs<0&&refs!=-ENOENT){graph->error=-refs;break;}
@@ -389,10 +429,10 @@ static void state_reset(void){
 
 static void provider_init(device_sync_provider*provider){
 	sync_graph*graph=provider->graph;
-	size_t source=node_index(graph,provider->node);
+	size_t source=node_index(graph,&provider->node);
 	if(source==NONE){provider_fallback(provider,EINVAL);return;}
 	provider->bound=device_bound(provider->dev);
-	size_t owner=node_index(graph,provider->dev->of.node);
+	size_t owner=node_index(graph,&provider->dev->of);
 	if(owner==NONE){provider_fallback(provider,EINVAL);return;}
 	provider->node_next=graph->nodes[owner].providers;
 	graph->nodes[owner].providers=provider;
@@ -403,7 +443,7 @@ static void provider_init(device_sync_provider*provider){
 		size_t index=provider->xlate(&ref->args,provider->data);
 		if(index>=provider->count)continue;
 		if(dependency_count>=SYNC_MAX_EDGES){provider_fallback(provider,E2BIG);return;}
-		sync_dependency*dep=fault(provider->tree,3)?NULL:malloc(sizeof(*dep));
+		sync_dependency*dep=fault(&provider->node,3)?NULL:malloc(sizeof(*dep));
 		if(!dep){provider_fallback(provider,ENOMEM);return;}
 		dependency_count++;
 		sync_component*component=&graph->components[graph->nodes[ref->consumer].component];
@@ -437,10 +477,10 @@ static void sync_work_fn(work_struct*work){
 		device_sync_provider*p=initializing;
 		initializing=p->init_next,p->init_next=NULL;
 		sync_graph*g;
-		for(g=graphs;g&&g->tree!=p->tree;g=g->next);
+		for(g=graphs;g&&!of_node_same_tree(&g->root,&p->node);g=g->next);
 		if(!g){
 			int error;
-			g=graph_create(p->tree,&error);
+			g=graph_create(&p->dev->of,&error);
 			if(!g){provider_fallback(p,error);continue;}
 			g->next=graphs,graphs=g;
 			propagate(g,0,true);
@@ -452,8 +492,8 @@ static void sync_work_fn(work_struct*work){
 		sync_event*event=batch;
 		batch=event->next;
 		for(sync_graph*g=graphs;g;g=g->next){
-			if(event->epoch!=current||g->tree!=event->tree||event->generation<=g->generation)continue;
-			size_t at=node_index(g,event->node);
+			if(event->epoch!=current||!of_node_same_tree(&g->root,&event->node)||event->generation<=g->generation)continue;
+			size_t at=node_index(g,&event->node);
 			if(at==NONE||!g->nodes[at].enabled)break;
 			for(device_sync_provider*p=g->nodes[at].providers;p;p=p->node_next){
 				if(p->fallback)continue;
@@ -495,11 +535,11 @@ out:
 device_sync_provider*device_sync_register(device*dev,of_node*node,
 	const char*property,size_t count,device_sync_xlate xlate,
 	device_sync_callback sync,void*data){
-	if(!dev||!node||!of_node_get_fdt(node)||!count||!xlate||!sync||!property){errno=EINVAL;return NULL;}
+	if(!dev||!of_node_is_valid(node)||!count||!xlate||!sync||!property){errno=EINVAL;return NULL;}
 	if(count>SYNC_MAX_SLOTS){errno=E2BIG;return NULL;}
-	device_sync_provider*p=fault(of_node_get_fdt(node),5)?NULL:zalloc(sizeof(*p)+count*sizeof(sync_slot));
+	device_sync_provider*p=fault(node,5)?NULL:zalloc(sizeof(*p)+count*sizeof(sync_slot));
 	if(!p){errno=ENOMEM;return NULL;}
-	p->dev=dev,p->tree=of_node_get_fdt(node),p->node=node->node;
+	p->dev=dev;p->node=*node;
 	p->property=property,p->count=count,p->xlate=xlate,p->sync=sync,p->data=data;
 	for(size_t i=0;i<count;i++)p->slots[i]=(sync_slot){.provider=p,.index=i};
 	(void)mutex_lock_uninterruptible(&sync_lock);
@@ -529,7 +569,7 @@ void device_sync_unregister(device_sync_provider*provider){
 		if(*at==provider){*at=provider->init_next;break;}
 	sync_graph*g=provider->graph;
 	if(g){
-		size_t owner=node_index(g,provider->dev->of.node);
+		size_t owner=node_index(g,&provider->dev->of);
 		if(owner!=NONE)for(device_sync_provider**at=&g->nodes[owner].providers;*at;at=&(*at)->node_next)
 			if(*at==provider){*at=provider->node_next;break;}
 	}
@@ -573,11 +613,13 @@ void device_sync_test_counts(size_t*builds,size_t*edges,size_t*calls){
 	mutex_unlock(&sync_lock);
 }
 
-void device_sync_test_fail(fdt tree,unsigned stage){
+void device_sync_test_fail(of_node*node,unsigned stage){
 	(void)mutex_lock_uninterruptible(&sync_lock);
-	__atomic_store_n(&fault_tree,tree,__ATOMIC_RELEASE);
-	__atomic_store_n(&fault_skip,stage==3?1:0,__ATOMIC_RELEASE);
-	__atomic_store_n(&fault_stage,stage,__ATOMIC_RELEASE);
+	spinlock_lock(&event_lock);
+	fault_node=node?*node:(of_node){0};
+	fault_skip=stage==3?1:0;
+	fault_stage=stage;
+	spinlock_unlock(&event_lock);
 	mutex_unlock(&sync_lock);
 }
 

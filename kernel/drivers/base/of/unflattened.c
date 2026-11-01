@@ -89,6 +89,10 @@ static int tree_offset(of_tree*tree,uint32_t id){
 	return id&&id<=tree->stats.nodes?data->nodes[id-1].offset:-FDT_ERR_NOTFOUND;
 }
 
+static uint32_t tree_next_node(of_tree*tree,uint32_t previous){
+	return previous<tree->stats.nodes?previous+1:0;
+}
+
 static uint32_t tree_parent(of_tree*tree,uint32_t id){
 	unflattened_tree*data=tree->data;
 	tree_node*node=data->nodes[id-1].parent;
@@ -216,6 +220,7 @@ static void tree_destroy(of_tree*tree){
 }
 
 static const of_tree_ops unflattened_ops={
+	.next_node=tree_next_node,
 	.lookup=tree_lookup,.offset=tree_offset,.parent=tree_parent,
 	.child=tree_child,.sibling=tree_sibling,.phandle=tree_phandle_find,
 	.compatible=tree_compatible_next,.property=tree_property_get,

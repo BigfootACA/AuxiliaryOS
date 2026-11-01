@@ -100,6 +100,10 @@ static int index_offset(of_tree*tree,uint32_t id){
 	return id&&id<=tree->stats.nodes?index->nodes[id-1].offset:-FDT_ERR_NOTFOUND;
 }
 
+static uint32_t index_next_node(of_tree*tree,uint32_t previous){
+	return previous<tree->stats.nodes?previous+1:0;
+}
+
 static uint32_t index_parent(of_tree*tree,uint32_t id){
 	blob_index*index=tree->data;
 	return index->nodes[id-1].parent;
@@ -216,6 +220,7 @@ static void index_destroy(of_tree*tree){
 }
 
 static const of_tree_ops index_ops={
+	.next_node=index_next_node,
 	.lookup=index_lookup,.offset=index_offset,.parent=index_parent,
 	.child=index_child,.sibling=index_sibling,.phandle=index_phandle_find,
 	.compatible=index_compatible,.property=index_property,
