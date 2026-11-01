@@ -211,7 +211,15 @@ static int firmware_get(const firmware**out,device*dev,const char*name){
 	if(snprintf(path,sizeof(path),strchr(name,'/')?"%s":"qcom/%s",name)>=(int)sizeof(path))return ENAMETOOLONG;
 	error=request_firmware(out,path,dev);
 	if(firmware_missing(error))error=qcom_request_firmware_partitions(out,name,dev);
-	return error==ENODEV?EPROBE_DEFER:error;
+	if(!error)return 0;
+	return adreno_firmware_unavailable(dev,name,error);
+}
+int adreno_firmware_unavailable(device*dev,const char*name,int error){
+	if(!firmware_missing(error)&&error!=EPROBE_DEFER)return error;
+	device_defer_supplier(dev,NULL,name);
+	if(!firmware_storage_available())return EPROBE_DEFER;
+	/* Missing firmware must not make detected hardware appear absent. */
+	return ENOENT;
 }
 
 int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t size){
