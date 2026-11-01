@@ -424,33 +424,34 @@ static const char*skip_time_space(const char*p){
 }
 
 static int parse_time_offset_line(
-	const char**pp,clockid_t*clock,time_offset*out
+	const char**pp,time_offset*out
 ){
 	const char*p=skip_time_space(*pp),*name;
 	char*end;
+	clockid_t clock;
 	size_t len;
-	if(!*p||*p=='\n')RET(EINVAL);
+	if(!*p||*p=='\n')ERET(EINVAL);
 	for(name=p;*p&&*p!=' '&&*p!='\t'&&*p!='\n';p++);
 	len=(size_t)(p-name);
-	if(len==1&&*name=='1')*clock=CLOCK_MONOTONIC;
-	else if(len==1&&*name=='7')*clock=CLOCK_BOOTTIME;
-	else if(len==9&&!memcmp(name,"monotonic",9))*clock=CLOCK_MONOTONIC;
-	else if(len==8&&!memcmp(name,"boottime",8))*clock=CLOCK_BOOTTIME;
-	else RET(EINVAL);
-	if(*p!=' '&&*p!='\t')RET(EINVAL);
+	if(len==1&&*name=='1')clock=CLOCK_MONOTONIC;
+	else if(len==1&&*name=='7')clock=CLOCK_BOOTTIME;
+	else if(len==9&&!memcmp(name,"monotonic",9))clock=CLOCK_MONOTONIC;
+	else if(len==8&&!memcmp(name,"boottime",8))clock=CLOCK_BOOTTIME;
+	else ERET(EINVAL);
+	if(*p!=' '&&*p!='\t')ERET(EINVAL);
 	p=skip_time_space(p);
 	errno=0;
 	out->sec=strtoll(p,&end,10);
-	if(end==p||errno==ERANGE||(*end!=' '&&*end!='\t'))RET(EINVAL);
+	if(end==p||errno==ERANGE||(*end!=' '&&*end!='\t'))ERET(EINVAL);
 	p=skip_time_space(end);
 	errno=0;
 	out->nsec=strtoll(p,&end,10);
-	if(end==p||errno==ERANGE)RET(EINVAL);
+	if(end==p||errno==ERANGE)ERET(EINVAL);
 	p=skip_time_space(end);
 	if(*p=='\n')p++;
-	else if(*p)RET(EINVAL);
+	else if(*p)ERET(EINVAL);
 	*pp=p;
-	return 0;
+	return clock;
 }
 
 static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_t*done){
@@ -460,7 +461,6 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 	task*cur=task_current(),*target;
 	char*text;
 	const char*p;
-	clockid_t clock;
 	int parsed,offsets=0;
 	if(!n||!buffer||!done||count>=PAGE_SIZE)RET(EINVAL);
 	if(!cur||cur->euid)RET(EPERM);
@@ -468,9 +468,15 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 	memcpy(text,buffer,count),text[count]=0;
 	p=text;
 	while(*skip_time_space(p)&&offsets<2){
-		if((parsed=parse_time_offset_line(&p,&clock,&value)))goto out;
-		if(clock==CLOCK_MONOTONIC)monotonic=value,m=&monotonic;
-		else boottime=value,b=&boottime;
+		if((parsed=parse_time_offset_line(&p,&value))<0){
+			parsed=-parsed;
+			goto out;
+		}
+		switch(parsed){
+			case CLOCK_MONOTONIC:monotonic=value,m=&monotonic;break;
+			case CLOCK_BOOTTIME:boottime=value,b=&boottime;break;
+			default:parsed=EINVAL;goto out;
+		}
 		offsets++;
 	}
 	if(!offsets){
