@@ -63,8 +63,6 @@ extern uintn_t compact_end_pfn;
 extern struct mm_page_watermarks page_watermarks;
 
 extern void update_watermarks_locked(void);
-extern int mm_page_boot_init(void);
-extern size_t mm_page_boot_metadata_bytes(void);
 extern page*mm_pfn_to_page_any(uintn_t pfn);
 struct mm_page_hotplug;
 extern bool mm_page_hotplug_registered(void);
