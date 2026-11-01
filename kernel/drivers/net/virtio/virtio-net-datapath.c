@@ -115,7 +115,6 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 	uint32_t used;
 	uintn_t flags;
 	bool handled=false;
-	bool kick=false;
 	flags=spinlock_lock_irqsave(&pair->lock);
 	while((cookie=virtio_queue_get_buf(pair->txq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
@@ -123,14 +122,7 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 		buffer->busy=false;
 		handled=true;
 	}
-	if(handled&&pair->tx_pending_kicks&&!pair->stopping){
-		pair->tx_pending_kicks=0;
-		kick=true;
-	}
 	spinlock_unlock_irqrestore(&pair->lock,flags);
-	/* A completion can race the producer after it stopped polling the
-	 * available ring. Flush the deferred batch before waking transmitters. */
-	if(kick)virtio_queue_kick(pair->txq);
 	if(handled){
 		flags=spinlock_lock_irqsave(&net->lock);
 		if(net->netdev&&net->admin_up&&net->carrier_up&&!net->stopping)
@@ -536,11 +528,9 @@ static int vnet_pair_xmit(
 	vnet_buffer*selected;
 	virtio_net_hdr*header;
 	virtio_sg sg[2];
-	size_t free_count;
 	size_t sg_count;
 	uintn_t flags;
 	bool gso=offload&&offload->gso_type!=NETDEV_GSO_NONE;
-	bool kick=false;
 	int r;
 	(void)vnet_tx_reclaim(pair);
 	flags=spinlock_lock_irqsave(&pair->lock);
@@ -588,16 +578,12 @@ static int vnet_pair_xmit(
 	}
 	r=virtio_queue_add(pair->txq,sg,sg_count,selected);
 	if(!r){
-		flags=spinlock_lock_irqsave(&pair->lock);
-		pair->tx_pending_kicks++;
-		free_count=virtio_queue_num_free(pair->txq);
-		kick=pair->tx_pending_kicks>=VNET_TX_KICK_BATCH||
-			free_count==(size_t)pair->tx_count-sg_count||!free_count;
-		if(kick)pair->tx_pending_kicks=0;
-		spinlock_unlock_irqrestore(&pair->lock,flags);
-		if(kick)virtio_queue_kick(pair->txq);
+		/* The device stops scanning the available ring once it drains
+		 * it, so every chain needs its own notification or it can wait
+		 * for an unrelated transmit. */
+		virtio_queue_kick(pair->txq);
+		return 0;
 	}
-	if(!r)return 0;
 release:
 	flags=spinlock_lock_irqsave(&pair->lock);
 	selected->busy=false;

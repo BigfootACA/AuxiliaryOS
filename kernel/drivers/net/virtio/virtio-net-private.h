@@ -104,7 +104,6 @@
 #define VNET_RSS_CONFIG_MAX (11U+2U*VNET_RSS_TABLE_MAX+VNET_RSS_KEY_MAX)
 #define VNET_CTRL_PAYLOAD_MAX VNET_RSS_CONFIG_MAX
 #define VNET_RX_KICK_BATCH 8U
-#define VNET_TX_KICK_BATCH 8U
 #define VNET_GSO_TX_BUFFERS 2U
 #define VNET_GSO_MAX_SIZE UINT16_MAX
 
@@ -160,7 +159,6 @@ typedef struct vnet_queue_pair{
 	uint16_t tx_scan;
 	uint16_t gso_tx_scan;
 	uint16_t rx_pending_kicks;
-	uint16_t tx_pending_kicks;
 	uint16_t index;
 	wait_queue rx_wait;
 	task*rx_worker;

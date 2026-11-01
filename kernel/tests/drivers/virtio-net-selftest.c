@@ -1604,6 +1604,47 @@ int virtio_net_selftest(void){
 		check(!memcmp(buffer,zero,sizeof(zero))&&!memcmp(ethernet->destination,broadcast,ETH_ALEN)&&!memcmp(ethernet->source,changed_mac,ETH_ALEN));
 		check(vnet_test_complete_tx(tx));
 		vnet_test_raise_irq(test);
+		/* The device stops scanning the available ring once it drains
+		 * it, so every queued chain needs its own notification: a
+		 * deferred kick can leave a frame invisible until an unrelated
+		 * transmit happens to notify the same queue. */
+		{
+			uint32_t notifications_before=0,notifications_after=0;
+			uint32_t available_before=0,available_after=0;
+			for(uint16_t i=0;i<queue_pairs;i++){
+				vnet_test_queue*queue=&test->queue[i*2U+1U];
+				available_before+=vnet_test_avail(queue);
+				notifications_before+=queue->notifications;
+			}
+			check(ethernet_xmit(
+				dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload)
+			)==0);
+			check(ethernet_xmit(
+				dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload)
+			)==0);
+			for(unsigned wait=0;wait<100;wait++){
+				available_after=0;
+				for(uint16_t i=0;i<queue_pairs;i++)
+					available_after+=vnet_test_avail(
+						&test->queue[i*2U+1U]
+					);
+				if(available_after-available_before==2U)break;
+				task_msleep(1);
+			}
+			check(available_after-available_before==2U);
+			for(uint16_t i=0;i<queue_pairs;i++)
+				notifications_after+=
+					test->queue[i*2U+1U].notifications;
+			check(notifications_after-notifications_before==2U);
+			/* Complete both, or the queue-full checks below start with
+			 * two chains still in the rings. */
+			for(uint16_t i=0;i<queue_pairs;i++){
+				vnet_test_queue*queue=&test->queue[i*2U+1U];
+				while(vnet_test_avail(queue)!=queue->device_used_idx)
+					check(vnet_test_complete_tx(queue));
+			}
+			vnet_test_raise_irq(test);
+		}
 		check(vnet_test_checksum_xmit(
 			test,dev,broadcast,ETH_P_IP,ipv4_udp,sizeof(ipv4_udp),queue_pairs,
 			true,ETH_HLEN+20U,6U,0x183eU
