@@ -629,6 +629,42 @@ static void gated_access_checks(void)
 	      dp->event_physical == DP_HPD_PLUG && dp->connected &&
 	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
 	      "acknowledge and queue physical HPD with only CORE register access");
+	fixture->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_READY_FOR_VIDEO |
+		DP_INTR_IDLE_PATTERN_SENT | (DP_STREAM_IRQS << DP_INTR_MASK_SHIFT);
+	qcom_dp_hardware_init(dp);
+	check(!(fixture->ahb[REG_DP_INTR_STATUS2 / 4] &
+		(DP_STREAM_IRQS << DP_INTR_MASK_SHIFT)),
+	      "CORE initialization masks inherited stream IRQs before LINK clocks exist");
+	check((fixture->ahb[REG_DP_INTR_STATUS / 4] &
+		(DP_AUX_IRQS << DP_INTR_MASK_SHIFT)) == (DP_AUX_IRQS << DP_INTR_MASK_SHIFT),
+	      "CORE initialization explicitly enables AUX completion interrupts");
+	fixture->aux[REG_DP_HPD_INT_STATUS / 4] = DP_HPD_STATE_CONNECTED;
+	fixture->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_READY_FOR_VIDEO |
+		DP_INTR_IDLE_PATTERN_SENT;
+	fixture->ahb[REG_DP_INTR_STATUS / 4] = DP_INTR_AUX_XFER_DONE |
+		(DP_AUX_IRQS << DP_INTR_MASK_SHIFT);
+	dp->aux_busy = true;
+	check(qcom_dp_irq(0, dp) && dp->aux_status == DP_INTR_AUX_XFER_DONE,
+	      "AUX completion is delivered alongside masked stream readiness");
+	check(fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
+		(DP_INTR_READY_FOR_VIDEO | DP_INTR_IDLE_PATTERN_SENT),
+	      "the AUX ISR leaves polled stream completion status untouched");
+	fixture->ahb[REG_DP_INTR_STATUS / 4] = DP_AUX_IRQS << DP_INTR_MASK_SHIFT;
+	check(!qcom_dp_irq(0, dp) && fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
+		(DP_INTR_READY_FOR_VIDEO | DP_INTR_IDLE_PATTERN_SENT),
+	      "masked readiness alone neither claims an interrupt nor consumes IDLE");
+	qcom_dp_ack_ahb(dp, REG_DP_INTR_STATUS2, DP_STREAM_IRQS,
+			DP_INTR_IDLE_PATTERN_SENT);
+	check(fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
+		(DP_INTR_IDLE_PATTERN_SENT << DP_INTR_ACK_SHIFT),
+	      "the stream poller acknowledges IDLE without enabling a source IRQ");
+	fixture->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_READY_FOR_VIDEO |
+		(DP_INTR_READY_FOR_VIDEO << DP_INTR_MASK_SHIFT);
+	check(qcom_dp_irq(0, dp) && fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
+		((DP_INTR_READY_FOR_VIDEO << DP_INTR_ACK_SHIFT) |
+		 (DP_INTR_READY_FOR_VIDEO << DP_INTR_MASK_SHIFT)),
+	      "an enabled stream IRQ preserves the other stream masks while acknowledging");
+	dp->aux_busy = false;
 	dp->link_probed = false;
 	check(qcom_dp_events_physical_change(dp, DP_HPD_PLUG),
 	      "a PLUG before sink discovery starts link setup");

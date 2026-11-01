@@ -543,7 +543,9 @@ static inline void qcom_dp_link_write(qcom_dp*dp,unsigned reg,uint32_t value){
 }
 
 static inline void qcom_dp_ack_ahb(qcom_dp*dp,unsigned reg,uint32_t events,uint32_t active){
-	qcom_dp_ahb_write(dp,reg,(active<<DP_INTR_ACK_SHIFT)|(events<<DP_INTR_MASK_SHIFT));
+	uint32_t masks=qcom_dp_ahb_read(dp,reg)&(events<<DP_INTR_MASK_SHIFT);
+
+	qcom_dp_ahb_write(dp,reg,(active<<DP_INTR_ACK_SHIFT)|masks);
 }
 
 #endif

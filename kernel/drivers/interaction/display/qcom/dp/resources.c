@@ -33,7 +33,7 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 	if (trace)
 		dev_info(dp->dev, "dp-irq %u read AHB status2", trace);
 	raw = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS2);
-	stream_irq = raw & DP_STREAM_IRQS;
+	stream_irq = raw & DP_STREAM_IRQS & (raw >> DP_INTR_MASK_SHIFT);
 	if(stream_irq){
 		if (trace)
 			dev_info(dp->dev, "dp-irq %u AHB2 raw=%#x write ack=%#x", trace, raw,
@@ -330,8 +330,10 @@ void qcom_dp_hardware_init(qcom_dp*dp){
 	qcom_dp_ahb_write(dp,REG_DP_SW_RESET,reset&~DP_SW_RESET);
 	qcom_dp_aux_reset(dp);
 	qcom_dp_aux_set_enabled(dp,true);
-	qcom_dp_ack_ahb(dp,REG_DP_INTR_STATUS,DP_AUX_IRQS,0);
-	qcom_dp_ack_ahb(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS,0);
+	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS,
+		(DP_AUX_IRQS<<DP_INTR_MASK_SHIFT)|(DP_AUX_IRQS<<DP_INTR_ACK_SHIFT));
+	/* Stream readiness is polled; its ISR must not consume IDLE completion. */
+	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS<<DP_INTR_ACK_SHIFT);
 	qcom_dp_aux_write(dp,REG_DP_HPD_REFTIMER,DP_HPD_REFTIMER_ENABLE|1000U);
 	qcom_dp_aux_write(dp,REG_DP_HPD_EVENT_TIME_0,DP_HPD_EVENT_TIME_0);
 	qcom_dp_aux_write(dp,REG_DP_HPD_EVENT_TIME_1,DP_HPD_EVENT_TIME_1);
