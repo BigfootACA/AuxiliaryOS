@@ -72,6 +72,35 @@ static int starvation_watchdog(void *arg)
 	return 0;
 }
 
+static void starvation_stop_workers(
+	struct starvation_state *state, task *first, bool first_started,
+	task *second, bool second_started, task *cpu, bool cpu_started,
+	task *watchdog, bool watchdog_started
+)
+{
+	atomic_store_explicit(&state->stop, true, memory_order_release);
+	if (watchdog_started)
+		task_wake(watchdog);
+	wait_queue_wake_all(&state->queues[0]);
+	wait_queue_wake_all(&state->queues[1]);
+	if (first_started)
+		task_join(first, NULL);
+	else if (first)
+		task_free(first);
+	if (second_started)
+		task_join(second, NULL);
+	else if (second)
+		task_free(second);
+	if (cpu_started)
+		task_join(cpu, NULL);
+	else if (cpu)
+		task_free(cpu);
+	if (watchdog_started)
+		task_join(watchdog, NULL);
+	else if (watchdog)
+		task_free(watchdog);
+}
+
 static int starvation_self_test(void)
 {
 	struct starvation_state state = {
@@ -86,6 +115,9 @@ static int starvation_self_test(void)
 	};
 	uint64_t started = timer_read_milliseconds();
 	uint64_t elapsed, cpu_runtime;
+	bool first_started = false, second_started = false;
+	bool cpu_started = false, watchdog_started = false;
+	int error;
 	task *first = task_create_kernel_ex(
 		"starvation-peer", starvation_peer, &peers[0],
 		TASK_PRIORITY_DEFAULT, false
@@ -106,17 +138,37 @@ static int starvation_self_test(void)
 		log_error("FAIL: cannot create starvation workers");
 		return EIO;
 	}
-	if (start_starvation_task(cpu) || start_starvation_task(first) ||
-	    start_starvation_task(second) || start_starvation_task(watchdog)) {
-		log_error("FAIL: cannot start starvation workers");
-		return EIO;
+	error = start_starvation_task(cpu);
+	if (error) {
+		log_error("FAIL: cannot start starvation cpu worker: %d", error);
+		goto fail;
 	}
+	cpu_started = true;
+	error = start_starvation_task(first);
+	if (error) {
+		log_error("FAIL: cannot start first starvation peer: %d", error);
+		goto fail;
+	}
+	first_started = true;
+	error = start_starvation_task(second);
+	if (error) {
+		log_error("FAIL: cannot start second starvation peer: %d", error);
+		goto fail;
+	}
+	second_started = true;
+	error = start_starvation_task(watchdog);
+	if (error) {
+		log_error("FAIL: cannot start starvation watchdog: %d", error);
+		goto fail;
+	}
+	watchdog_started = true;
 	while (!atomic_load_explicit(&state.started[0], memory_order_acquire) ||
 	       !atomic_load_explicit(&state.started[1], memory_order_acquire))
 		task_yield();
 	if (wait_queue_wake_one(&state.queues[0]) != 1) {
 		log_error("FAIL: cannot start starvation workers");
-		return EIO;
+		error = EIO;
+		goto fail;
 	}
 	task_join(watchdog, NULL);
 	elapsed = timer_read_milliseconds() - started;
@@ -134,6 +186,13 @@ static int starvation_self_test(void)
 	}
 	log_info("starvation test passed");
 	return 0;
+
+fail:
+	starvation_stop_workers(
+		&state, first, first_started, second, second_started,
+		cpu, cpu_started, watchdog, watchdog_started
+	);
+	return error ? error : EIO;
 }
 
 REGISTER_SELFTEST(
