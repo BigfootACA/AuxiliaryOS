@@ -3,6 +3,7 @@
 
 #define TAG "qcom-q6v5-mss"
 #include"qcom-q6v5-mss.h"
+#include"../qcom-minidump.h"
 
 static bool mss_legacy_b00(qcom_mss_version version){
 	return version==MSS_MSM8974||version==MSS_MSM8226||version==MSS_MSM8926;
@@ -26,6 +27,7 @@ static int mss_load_mba(remoteproc*rproc,const firmware*fw){
 	size_t size;
 	int r;
 	if(unlikely(!mss||!fw||!fw->data||!fw->size))return EINVAL;
+	mss->dump_ready=false;
 	if(unlikely(mss->mba_booted||mss->reset_released||mss->mba_loaded))
 		return EBUSY;
 	if((r=mss_map_memory_regions(mss))!=0)return r;
@@ -175,6 +177,7 @@ static int mss_load_modem(qcom_mss*mss){
 	else r=0;
 	if(!r){
 		mss->modem_authenticated=true;
+		r=qcom_register_dump_segments(&mss->rproc,fw,mss->mpss_reloc,mss->mpss_size);
 		(void)qcom_pil_info_store("modem",mss->mpss_phys,mss->mpss_size);
 	}
 out:
@@ -213,6 +216,7 @@ int mss_shutdown(qcom_mss*mss){
 			if((r=mss_poll_regmap(mss->halt_map,mss->crypto_clk_off,UINT32_MAX,false,1,Q6SS_CBCR_TIMEOUT_US))!=0&&!first)first=r;
 		}
 		if((r=mss_reset_assert(mss))!=0)return r;
+		mss->dump_ready=true;
 	}
 	mss->mba_booted=false,mss->modem_authenticated=false;
 	mss_disable_clocks(mss->reset_clks,&mss->reset_clks_enabled);
@@ -387,4 +391,6 @@ const remoteproc_ops mss_ops={
 	.stop=mss_stop,
 	.unprepare=mss_unprepare,
 	.holds_resources=mss_holds_resources,
+	.dump_read=mss_dump_read,
+	.coredump=mss_coredump,
 };

@@ -9,6 +9,7 @@
 #define TAG "qcom-q6v5-pas"
 #include "qcom-q6v5-pas.h"
 #include<stdio.h>
+#include"../qcom-minidump.h"
 
 static mutex qcom_pas_boot_lock=mutex_initiator("qcom-pas-boot");
 
@@ -687,6 +688,7 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	const firmware*dtb=NULL;
 	int r;
 	if(unlikely(!pas||!fw))return EINVAL;
+	pas->dump_ready=false;
 	if(unlikely(pas->main_started||pas->dtb_started||pas->resources_on))
 		return EBUSY;
 	if((r=qcom_pas_lock_boot(pas))!=0)return r;
@@ -770,6 +772,8 @@ int qcom_pas_start(remoteproc*rproc){
 		dev_err(pas->dev,"PAS firmware %s segment load failed: %s",pas->firmware_name,strerror(r));
 		goto stop_dtb;
 	}
+	r=qcom_register_dump_segments(rproc,pas->firmware,pas->mem_reloc,pas->mem_size);
+	if(r)goto release_main_metadata;
 	dev_debug(pas->dev, "PAS %u firmware %s loaded",
 		 pas->desc->pas_id, pas->firmware_name);
 	(void)qcom_pil_info_store(pas->desc->sysmon_name?:pas->dev->id,pas->mem_phys,pas->mem_size);

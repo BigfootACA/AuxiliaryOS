@@ -33,7 +33,7 @@ int qcom_pas_stop(remoteproc*rproc){
 		if(r){
 			dev_error(pas->dev,"failed to shut down PAS %u: %s",pas->desc->pas_id,strerror(r));
 			if(!first)first=r;
-		}else pas->main_started=false;
+		}else pas->main_started=false,pas->dump_ready=true;
 	}
 	if(pas->dtb_started){
 		r=qcom_pas_scm_shutdown(pas,pas->desc->dtb_pas_id);
@@ -69,6 +69,8 @@ static const remoteproc_ops qcom_pas_ops={
 	.stop=qcom_pas_stop,
 	.unprepare=qcom_pas_release_metadata,
 	.holds_resources=qcom_pas_holds_resources,
+	.dump_read=qcom_pas_dump_read,
+	.coredump=qcom_pas_coredump,
 };
 
 static void qcom_pas_put_resources(qcom_pas*pas){

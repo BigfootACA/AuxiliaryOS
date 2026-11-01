@@ -151,6 +151,7 @@ typedef struct qcom_pas{
 	int(*test_shutdown)(struct qcom_pas*pas,uint32_t pas_id);
 	size_t(*test_iommu_unmap)(struct qcom_pas*pas,uint64_t physical,size_t size);
 	#endif
+	bool dump_ready;
 }qcom_pas;
 
 /* The hardware steps that stop a remote a previous system left running; tests replace them. */
@@ -180,6 +181,8 @@ extern bool qcom_pas_holds_resources(remoteproc*rproc);
 extern int qcom_pas_load(remoteproc*rproc,const firmware*fw);
 extern int qcom_pas_start(remoteproc*rproc);
 extern int qcom_pas_stop(remoteproc*rproc);
+extern int qcom_pas_dump_read(remoteproc*rproc,uint64_t address,void*out,size_t size);
+extern int qcom_pas_coredump(remoteproc*rproc);
 extern of_match qcom_pas_matches[];
 
 #endif

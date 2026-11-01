@@ -278,6 +278,7 @@ typedef struct qcom_mss{
 	bool reset_released;
 	bool mba_loaded;
 	bool mba_booted;
+	bool dump_ready;
 	bool modem_authenticated;
 	bool q6_initialized;
 	bool rproc_registered;
@@ -331,6 +332,8 @@ extern int mss_reset_deassert(qcom_mss*mss);
 extern int mss_boot_fsm(qcom_mss*mss);
 extern int mss_cleanup_metadata(qcom_mss*mss);
 extern int mss_shutdown(qcom_mss*mss);
+extern int mss_dump_read(remoteproc*rproc,uint64_t address,void*out,size_t size);
+extern int mss_coredump(remoteproc*rproc);
 extern const remoteproc_ops mss_ops;
 
 #endif

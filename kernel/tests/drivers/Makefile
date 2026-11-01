@@ -449,3 +449,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-binding-selfte
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qrtr-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/remoteproc-lifecycle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/remoteproc-coredump-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-minidump-selftest.c.o
