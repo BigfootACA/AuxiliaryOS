@@ -38,6 +38,27 @@ static int start_starvation_task(task *task_handle)
 	return error;
 }
 
+static bool starvation_peers_parked(
+	struct starvation_state *state, uint64_t timeout_ms
+)
+{
+	uint64_t deadline = timer_read_milliseconds() + timeout_ms;
+
+	for (;;) {
+		bool parked;
+
+		sched_lock_acquire();
+		parked = !list_queue_empty(&state->queues[0].waiters) &&
+			 !list_queue_empty(&state->queues[1].waiters);
+		sched_lock_release();
+		if (parked)
+			return true;
+		if (timer_read_milliseconds() >= deadline)
+			return false;
+		task_yield();
+	}
+}
+
 static int starvation_peer(void *arg)
 {
 	struct starvation_peer_arg *peer = arg;
@@ -165,6 +186,11 @@ static int starvation_self_test(void)
 	while (!atomic_load_explicit(&state.started[0], memory_order_acquire) ||
 	       !atomic_load_explicit(&state.started[1], memory_order_acquire))
 		task_yield();
+	if (!starvation_peers_parked(&state, 1000)) {
+		log_error("FAIL: starvation peers did not park");
+		error = EIO;
+		goto fail;
+	}
 	if (wait_queue_wake_one(&state.queues[0]) != 1) {
 		log_error("FAIL: cannot start starvation workers");
 		error = EIO;
