@@ -19,6 +19,10 @@ static const multicall_applet*find(const multicall_applet*applets,const char*nam
 }
 
 static void list(const multicall_applet*applets){
+	for(size_t i=0;applets[i].name;i++)puts(applets[i].name);
+}
+
+static void names(const multicall_applet*applets){
 	size_t i;
 	for(i=0;applets[i].name;i++)
 		printf("%s%s",applets[i].name,applets[i+1].name?" ":"\n");
@@ -30,7 +34,7 @@ static void usage(const char*binary,const multicall_applet*applets){
 	       "       %s --help [APPLET]\n"
 	       "       %s --list\n\n"
 	       "Available applets:\n",binary,binary,binary);
-	list(applets);
+	names(applets);
 }
 
 int multicall_main(const char*binary,const char*fallback,int argc,char**argv,
