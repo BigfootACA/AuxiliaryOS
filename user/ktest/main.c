@@ -5812,7 +5812,16 @@ static void test_signal_kill_stopped(void){
  * what the architecture signal context and its register array are for, and
  * it is the check that catches a frame layout that is subtly wrong.
  */
-#if __SIZEOF_POINTER__==4
+#if defined(__riscv)
+#define SIGNAL_TEST_REG_A "s2"
+#define SIGNAL_TEST_REG_B "s3"
+#define SIGNAL_TEST_REG_C "s4"
+#define SIGNAL_TEST_REG_D "s5"
+#define SIGNAL_TEST_VAL_A 0x11111111UL
+#define SIGNAL_TEST_VAL_B 0x22222222UL
+#define SIGNAL_TEST_VAL_C 0x33333333UL
+#define SIGNAL_TEST_VAL_D 0x44444444UL
+#elif __SIZEOF_POINTER__==4
 #define SIGNAL_TEST_REG_A "r6"
 #define SIGNAL_TEST_REG_B "r8"
 #define SIGNAL_TEST_REG_C "r9"
