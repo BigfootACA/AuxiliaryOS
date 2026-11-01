@@ -120,7 +120,7 @@ int main(void){
 		bool ok=!r&&WIFEXITED(status)&&!WEXITSTATUS(status)&&shared->attempts==64&&
 			!shared->exposed&&!shared->boot&&!shared->set;
 		printf("bootmgrd startup: %s (%s, attempts %u, exposed %u, Boot %u, Set %u)\n",
-			ok?"passed":"FAIL",trial?"permissive":"private",shared->attempts,
+			ok?"passed":"FAIL:",trial?"permissive":"private",shared->attempts,
 			shared->exposed,shared->boot,shared->set);
 		passed&=ok;
 		bootmgrd_close(&server);

@@ -169,6 +169,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	int fds[2],saved;
 	pid_t pid;
 	(void)bus;
+	/* Boot and EfiVariables handler checks ignore supplementary groups. */
 	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
 	text=ipcbus_view_string(ipcbus_view_get(message->value,"id"),&length);
 	if(!text||!length||length>=sizeof(id))return bootmgrd_reply_error(call,EINVAL);

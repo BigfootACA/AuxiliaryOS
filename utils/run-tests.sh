@@ -1283,8 +1283,12 @@ else
 fi
 
 run_case "bootmgrd-startup" 1 yes "loglevel=6 rdinit=/bin/bootmgrd-startup-test poweroff_after_test"
-expect_in "bootmgrd-startup" "$LOGDIR/bootmgrd-startup.log" \
-	'bootmgrd startup: passed' "unprivileged startup calls never reach privileged backends"
+expect_count "bootmgrd-startup" "$LOGDIR/bootmgrd-startup.log" 2 \
+	'bootmgrd startup: passed' "both startup trials keep privileged backends private"
+run_case "bootmgrd-selftest" 1 yes \
+	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test"
+expect_in "bootmgrd-selftest" "$LOGDIR/bootmgrd-selftest.log" \
+	'bootmgrd selftest: all checks passed' "runtime validation and EFI permissions pass"
 run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
