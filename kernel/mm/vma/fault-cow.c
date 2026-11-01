@@ -17,6 +17,8 @@ typedef struct file_fault_read{
 	uintn_t start;
 	uintn_t end;
 	uintn_t offset;
+	uint32_t prot;
+	uint32_t flags;
 	page*page;
 	size_t got;
 	bool prepared;
@@ -60,6 +62,8 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 			free_page(read->page);
 			read->page=NULL;
 		}
+		/* A file page without its prepared read would be published empty. */
+		if(unlikely(!swapped&&a->backing))RET(EFAULT);
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
@@ -109,6 +113,8 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 	read->start=a->start;
 	read->end=a->end;
 	read->offset=(uintn_t)(a->offset+(off_t)(va-a->start));
+	read->prot=a->prot;
+	read->flags=a->flags;
 	read->prepared=true;
 	return 0;
 }
@@ -141,8 +147,27 @@ static void file_fault_read_put(file_fault_read*read){
 static bool file_fault_read_match(file_fault_read*read,vm_area*a,uintn_t addr){
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	return read&&read->prepared&&read->start==a->start&&read->end==a->end&&
-		read->backing==a->backing&&
+		read->backing==a->backing&&read->prot==a->prot&&
+		read->flags==a->flags&&
 		read->offset==(uintn_t)(a->offset+(off_t)(va-a->start));
+}
+
+static bool file_mapping_supported(file*backing){
+	if(!backing)return false;
+	if(backing->ops)return backing->ops->map!=NULL;
+	return backing->fs&&backing->fs->drv&&backing->fs->drv->fs_map;
+}
+
+/*
+ * A file that cannot provide a directly mapped page has to be read into
+ * memory first. That covers private mappings and read-only shared mappings;
+ * writable shared mappings without writeback are refused when mapped.
+ */
+static bool file_fault_read_needed(vm_area*a,bool swapped){
+	if(!a||!a->backing||swapped)return false;
+	if(!has_bit(a->flags,VM_SHARED))return true;
+	if(has_bit(a->prot,VM_WRITE))return false;
+	return !file_mapping_supported(a->backing);
 }
 
 static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_fault_read*read){
@@ -172,7 +197,7 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||current!=a))r=EINVAL;
-	else if(current->backing&&!has_bit(current->flags,VM_SHARED)){
+	else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
 		if(file_fault_read_prepare(current->backing,current,va,&read))r=ENOMEM;
 		else r=EAGAIN;
 	}else r=populate_page_locked(mm,current,va,NULL);
@@ -215,7 +240,7 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
-	file=a&&a->backing&&!has_bit(a->flags,VM_SHARED);
+	file=file_fault_read_needed(a,false);
 	/* Only a file-backed populate needs the permissions checked here. */
 	if(!a||(file&&(a->prot&permissions)!=permissions)){
 		spinlock_unlock(&mm->lock);
@@ -265,6 +290,15 @@ void*user_page_kaddr_locked(
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
 	if(!a)return NULL;
+	/*
+	 * A private file page has to be filled by its sleepable fault path. If
+	 * the mapping changed between that fault and this locked access, fail
+	 * instead of installing an unread zero page.
+	 */
+	if(file_fault_read_needed(a,mm_swap_contains(mm,va))){
+		errno=EAGAIN;
+		return NULL;
+	}
 	int error=populate_page_locked(mm,a,va,NULL);
 	if(error)EPRET(error);
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
@@ -284,7 +318,8 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
-		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		k=a&&(!a->backing||has_bit(a->prot,VM_WRITE))?
+			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
 			RET(EFAULT);
@@ -309,7 +344,8 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
-		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		k=a&&(!a->backing||has_bit(a->prot,VM_WRITE))?
+			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
 			RET(EFAULT);
@@ -469,8 +505,8 @@ bool mm_user_fault(fault_info*fi){
 		// a write to a region that is not writable is a real access violation
 		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
 		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
-		if(fi->kind==FAULT_TRANSLATION&&a->backing&&
-			!has_bit(a->flags,VM_SHARED)&&!mm_swap_contains(mm,fi->addr)&&
+		if(fi->kind==FAULT_TRANSLATION&&
+			file_fault_read_needed(a,mm_swap_contains(mm,fi->addr))&&
 			!read.prepared){
 			if(file_fault_read_prepare(a->backing,a,fi->addr,&read)){
 				r=ENOMEM;
