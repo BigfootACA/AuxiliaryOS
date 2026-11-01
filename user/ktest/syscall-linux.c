@@ -718,7 +718,7 @@ static void process_calls(void){
 		"OTHER priority range is zero");
 	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
 		caps[0].effective==0xffffffffU&&caps[0].permitted==0xffffffffU&&
-		!caps[0].inheritable&&!caps[1].effective&&!caps[1].permitted&&
+		!caps[0].inheritable&&caps[1].effective==0x1ffU&&caps[1].permitted==0x1ffU&&
 		!caps[1].inheritable,"capget reports the root capability set");
 	child=fork();
 	if(child==0){
