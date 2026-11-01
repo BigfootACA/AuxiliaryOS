@@ -196,6 +196,10 @@ efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages)
 	return status;
 }
 
+efi_status efi_release_owned_locked(efi_domain*domain,uintn_t address,size_t pages){
+	return release_locked(domain,address,pages,EFI_ALLOCATION_OWNED);
+}
+
 efi_status efi_domain_free_pool(efi_domain*domain,uintn_t address){
 	efi_status status=EFI_INVALID_PARAMETER;
 	if(!domain)return EFI_INVALID_PARAMETER;

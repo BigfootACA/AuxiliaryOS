@@ -56,8 +56,22 @@ static void configuration_tables(efi_domain*domain){
 			rt=true;
 		}else if(!memcmp(&tables->configuration[i].guid,&memory_guid,sizeof(memory_guid))){
 			efi_memory_attributes_table value={0};
-			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
-				value.version==EFI_MEMORY_ATTRIBUTES_TABLE_VERSION&&value.descriptor_size==sizeof(efi_memory_descriptor),"publish memory attributes table");
+			bool copied=!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value));
+			check(copied&&value.version==EFI_MEMORY_ATTRIBUTES_TABLE_VERSION&&
+				value.descriptor_size==sizeof(efi_memory_descriptor),"publish memory attributes table");
+			if(copied&&value.entry_count&&value.entry_count<=domain->pages){
+				size_t bytes=value.entry_count*sizeof(efi_memory_descriptor);
+				efi_memory_descriptor*descriptors=malloc(bytes);
+				bool valid=descriptors&&!mm_copy_from_user(
+					domain->mm,descriptors,(uintn_t)tables->configuration[i].table+sizeof(value),bytes
+				);
+				for(size_t j=0;valid&&j<value.entry_count;j++)valid=
+					(descriptors[j].type==efi_rs_code||descriptors[j].type==efi_rs_data)&&
+					(descriptors[j].attribute&EFI_MEMORY_RUNTIME)&&
+					!(descriptors[j].attribute&~(EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME));
+				check(valid,"memory attributes describe only runtime code and data");
+				free(descriptors);
+			}else check(false,"memory attributes include runtime descriptors");
 			memory=true;
 		}else if(!memcmp(&tables->configuration[i].guid,&debug_guid,sizeof(debug_guid))){
 			efi_debug_image_info_table_header value={0};

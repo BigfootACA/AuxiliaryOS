@@ -248,5 +248,6 @@ extern efi_status efi_allocate_locked(
 	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,
 	efi_allocation_source source,uint32_t prot,uintn_t*address
 );
+extern efi_status efi_release_owned_locked(efi_domain*domain,uintn_t address,size_t pages);
 
 #endif

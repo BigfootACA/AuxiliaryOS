@@ -15,15 +15,17 @@
 #include<efi/protocols/device_path_to_text.h>
 #include<efi/protocols/device_path_from_text.h>
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/providers/provider-private.h"
 
 static unsigned passed,failed;
 
-static void check(bool success,const char*description){
+static bool check(bool success,const char*description){
 	if(success)passed++;
 	else{
 		failed++;
 		log_error("FAIL: %s",description);
 	}
+	return success;
 }
 
 static void paths(void){
@@ -116,6 +118,10 @@ done:
 	}
 }
 
+static uintn_t device_path_invoke(efi_domain*domain,efi_provider_type type,unsigned method,uint64_t*arguments){
+	return (uintn_t)efi_provider_invoke(domain,type,method,arguments);
+}
+
 static void device_path_protocols(void){
 	const efi_guid utilities_guid=EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
 	const efi_guid to_text_guid=EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
@@ -125,10 +131,111 @@ static void device_path_protocols(void){
 	check(domain&&created==0,"prepare device path Runtime");
 	if(!domain||created)goto done;
 	uintn_t utilities=0,to_text=0,from_text=0;
+	uintn_t path_page=0,text_page=0,meta_page=0;
+	uint64_t arguments[4]={0};
+	uint8_t actual[64];
+	const uint8_t expected_path[]={
+		1,1,6,0,0x02,0x1f,
+		1,1,6,0,0x00,0x00,
+		0x7f,0xff,4,0
+	};
+	const char16 expected_text[]=L"Pci(0x1f,0x2)/Pci(0x0,0x0)";
 	check(efi_protocol_first(domain,&utilities_guid,&utilities)==EFI_SUCCESS&&utilities,"publish DevicePathUtilities");
 	check(efi_protocol_first(domain,&to_text_guid,&to_text)==EFI_SUCCESS&&to_text,"publish DevicePathToText");
 	check(efi_protocol_first(domain,&from_text_guid,&from_text)==EFI_SUCCESS&&from_text,"publish DevicePathFromText");
+	if(!check(
+		!efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&path_page)&&
+		!efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&text_page)&&
+		!efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&meta_page),
+		"allocate device path argument pages"
+	))goto done;
+	uint8_t*path=(void*)mm_phys_to_virt(path_page);
+	char16*text=(void*)mm_phys_to_virt(text_page);
+	uintn_t*meta=(void*)mm_phys_to_virt(meta_page);
+	memcpy(path,expected_path,sizeof(expected_path));
+	arguments[0]=utilities;
+	arguments[1]=path_page;
+	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,0,arguments)==sizeof(expected_path),
+		"DevicePathUtilities reports a complete path size");
+	uintn_t duplicate=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,1,arguments);
+	check(duplicate&&!mm_copy_from_user(domain->mm,actual,duplicate,sizeof(expected_path))&&
+		!memcmp(actual,expected_path,sizeof(expected_path)),"DevicePathUtilities duplicates a path");
+	if(duplicate)efi_domain_free_pool(domain,duplicate);
+	arguments[0]=to_text;
+	arguments[1]=path_page;
+	arguments[2]=0;
+	arguments[3]=0;
+	uintn_t text_address=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,9,arguments);
+	check(text_address&&!mm_copy_from_user(domain->mm,actual,text_address,sizeof(expected_text))&&
+		!memcmp(actual,expected_text,sizeof(expected_text)),"DevicePathToText emits a Pci path");
+	if(text_address)efi_domain_free_pool(domain,text_address);
+	memcpy(text,expected_text,sizeof(expected_text));
+	arguments[0]=from_text;
+	arguments[1]=text_page;
+	uintn_t rebuilt=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,11,arguments);
+	check(rebuilt&&!mm_copy_from_user(domain->mm,actual,rebuilt,sizeof(expected_path))&&
+		!memcmp(actual,expected_path,sizeof(expected_path)),"DevicePathFromText parses a Pci path");
+	if(rebuilt)efi_domain_free_pool(domain,rebuilt);
+	const uint8_t multi_path[]={
+		1,1,6,0,0x02,0x1f,
+		0x7f,1,4,0,
+		1,1,6,0,0x00,0x00,
+		0x7f,0xff,4,0
+	};
+	memcpy(path,multi_path,sizeof(multi_path));
+	meta[0]=path_page;
+	meta[1]=~(uintn_t)0;
+	arguments[0]=utilities;
+	arguments[1]=meta_page;
+	arguments[2]=meta_page+sizeof(uintn_t);
+	uintn_t instance=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,5,arguments);
+	const uint8_t first_instance[]={1,1,6,0,0x02,0x1f,0x7f,0xff,4,0};
+	check(instance&&meta[1]==sizeof(first_instance)&&meta[0]==path_page+sizeof(first_instance)&&
+		!mm_copy_from_user(domain->mm,actual,instance,sizeof(first_instance))&&
+		!memcmp(actual,first_instance,sizeof(first_instance)),"DevicePathUtilities returns the first instance");
+	if(instance)efi_domain_free_pool(domain,instance);
+	instance=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,5,arguments);
+	const uint8_t second_instance[]={1,1,6,0,0x00,0x00,0x7f,0xff,4,0};
+	check(instance&&meta[1]==sizeof(second_instance)&&meta[0]==0&&
+		!mm_copy_from_user(domain->mm,actual,instance,sizeof(second_instance))&&
+		!memcmp(actual,second_instance,sizeof(second_instance)),"DevicePathUtilities advances to the next instance");
+	if(instance)efi_domain_free_pool(domain,instance);
+	arguments[0]=utilities;
+	arguments[1]=path_page;
+	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,6,arguments)==true,
+		"DevicePathUtilities detects a multi-instance path");
+	memcpy(path,expected_path,sizeof(expected_path));
+	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,6,arguments)==false,
+		"DevicePathUtilities accepts a single-instance path");
+	arguments[1]=DEVICE_PATH_TYPE_HARDWARE_DEVICE;
+	arguments[2]=1;
+	arguments[3]=6;
+	uintn_t node=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,7,arguments);
+	check(node&&!mm_copy_from_user(domain->mm,actual,node,6)&&actual[0]==1&&actual[1]==1&&
+		actual[2]==6&&actual[3]==0&&!actual[4]&&!actual[5],"DevicePathUtilities creates a zeroed node");
+	arguments[1]=0;
+	arguments[2]=node;
+	uintn_t appended=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,3,arguments);
+	const uint8_t node_path[]={1,1,6,0,0,0,0x7f,0xff,4,0};
+	check(appended&&!mm_copy_from_user(domain->mm,actual,appended,sizeof(node_path))&&
+		!memcmp(actual,node_path,sizeof(node_path)),"DevicePathUtilities appends a node to a null path");
+	if(appended)efi_domain_free_pool(domain,appended);
+	if(node)efi_domain_free_pool(domain,node);
+	memcpy(path,expected_path,sizeof(expected_path));
+	memcpy(path+sizeof(expected_path),expected_path,sizeof(expected_path));
+	arguments[0]=utilities;
+	arguments[1]=path_page;
+	arguments[2]=path_page+sizeof(expected_path);
+	uintn_t combined=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,4,arguments);
+	check(combined&&!mm_copy_from_user(domain->mm,actual,combined,sizeof(expected_path)*2)&&
+		!memcmp(actual,expected_path,12)&&actual[12]==0x7f&&actual[13]==1&&actual[14]==4&&
+		!actual[15]&&!memcmp(actual+16,expected_path,sizeof(expected_path)),
+		"DevicePathUtilities appends an instance without overwriting it");
+	if(combined)efi_domain_free_pool(domain,combined);
 done:
+	if(path_page)efi_domain_free_owned(domain,path_page,1);
+	if(text_page)efi_domain_free_owned(domain,text_page,1);
+	if(meta_page)efi_domain_free_owned(domain,meta_page,1);
 	if(domain){
 		(void)efi_domain_destroy(domain);
 		efi_domain_unref(domain);
