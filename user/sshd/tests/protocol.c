@@ -45,12 +45,16 @@ static void fail_closed(void){
 	}
 	if(!pid){
 		int bus;
+		int method;
 		close(fds[0]);
-		if((bus=ipcbus_create())<0||
-		   ipcbus_create_method(
-			bus,"/system/esysmgr/sessions","CreateScope",refuse_scope,NULL
-		   )<0||write(fds[1],&ready,1)!=1)_exit(1);
-		for(;;)(void)ipcbus_poll(bus,1000);
+		bus = ipcbus_create();
+		method = ipcbus_create_method(
+			bus, "/system/esysmgr/sessions", "CreateScope",
+			refuse_scope, NULL);
+		if (bus < 0 || method < 0 || write(fds[1], "r", 1) != 1)
+			_exit(1);
+		for (;;)
+			(void)ipcbus_poll(bus, 1000);
 	}
 	check(true,"a service manager to refuse a scope");
 	close(fds[1]);
