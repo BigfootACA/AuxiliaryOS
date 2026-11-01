@@ -7,6 +7,7 @@ target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/channel.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/method.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/property.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/policy.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/path.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/perm.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/fdpass.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/shm.c.o

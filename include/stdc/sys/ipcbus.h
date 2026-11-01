@@ -490,6 +490,23 @@ struct ipcbus_prop_many_args{
  * entries is kept as the mode alone.
  */
 #define IPCBUS_CTL_SET_PERM 7
+#define IPCBUS_CTL_PATH_RESERVE 8
+#define IPCBUS_CTL_PATH_BIND 9
+#define IPCBUS_CTL_PATH_RELEASE 10
+
+struct ipcbus_path_reserve_args{
+	uint64_t path;
+	uint64_t unit;
+	uint64_t generation;
+};
+
+struct ipcbus_path_bind_args{
+	uint64_t path;
+	uint64_t lease_bus;
+	uint64_t generation;
+	int32_t recipient;
+	uint32_t reserved;
+};
 
 // ipcbus_perm_args.flags: what IPCBUS_CTL_SET_PERM changes
 #define IPCBUS_PERM_OWNER 0x1U
@@ -537,7 +554,7 @@ struct ipcbus_info{
 	uint32_t calls;
 	// this bus's id, never reused while the system runs, which its messages carry
 	uint64_t bus;
-	uint64_t reserved;
+	uint64_t lease_bus;
 };
 
 #ifdef USER

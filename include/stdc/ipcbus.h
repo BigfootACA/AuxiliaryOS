@@ -127,6 +127,7 @@ typedef int32_t(*ipcbus_property_cb)(int bus,int prop,ipcbus_call*call,const ipc
 
 extern int ipcbus_create(void);
 extern int ipcbus_create_ex(uint32_t flags,uint32_t pool_size);
+extern int ipcbus_import(int fd);
 /*
  * Asynchronous calls not answered yet end with ECANCELED, their callbacks
  * run, before it returns; EBUSY from inside any callback of the bus.
@@ -172,6 +173,9 @@ extern int ipcbus_list_page_ex(int bus,const char*prefix,ipcbus_list_cursor*curs
  */
 extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
 extern int ipcbus_remove_policy(int bus,const char*prefix);
+extern int ipcbus_reserve_path(int bus,const char*path,const char*unit,uint64_t*generation);
+extern int ipcbus_release_path(int bus,const char*path,const char*unit,uint64_t generation);
+extern int ipcbus_bind_path(int bus,const char*path,int recipient,uint64_t lease_bus,uint64_t generation);
 /*
  * The permission bits, 0777 at most, of the channels, methods and
  * properties made on bus from now on, -1 for the kernel's default 0777.

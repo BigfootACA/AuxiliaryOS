@@ -439,6 +439,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 	*out=NULL;
 	key_strengthen();
 	ncut=path_cuts(path,plen,cut);
+	if(kind==IPCBUS_KIND_PATH)ncut--;
 	for(;;){
 		size_t missing=0;
 		bool short_of=false;
@@ -512,7 +513,8 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		e->refs=1;
 		e->hash=hash;
 		hashmap_add(&names,&e->hnode,hash);
-		order_add(e);
+		if(kind==IPCBUS_KIND_PATH)path_nodes++;
+		else order_add(e);
 		hang_locked(e,up);
 		spinlock_unlock(&ipcbus_ns_lock);
 		break;

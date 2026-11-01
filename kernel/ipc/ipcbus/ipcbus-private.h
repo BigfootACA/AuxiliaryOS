@@ -263,6 +263,7 @@ struct ipcbus_conn{
 	unsigned refs;
 	// never reused while the system runs
 	uint64_t id;
+	uint64_t lease_bus;
 	bool closed;
 	bool kernel;
 	bool fair_calls;
@@ -278,7 +279,25 @@ struct ipcbus_conn{
 	unsigned ncalls;
 	// kernel code told when it closes, ipcbus_kwatch, under lock
 	list_queue watches;
+	list_queue anchors;
+	list_queue reservations;
+	list_queue leases;
+	list registry_node;
+	bool registered;
 };
+
+typedef struct ipcbus_path_security{
+	char unit[64];
+	uint64_t generation;
+	uint64_t owner_generation;
+	ipcbus_entry*entry;
+	ipcbus_conn*manager;
+	list manager_node;
+	ipcbus_conn*owner;
+	list owner_node;
+	ipcbus_conn*lease;
+	list lease_node;
+}ipcbus_path_security;
 
 /*
  * Kernel code waiting for a bus to close, as a compositor holding what a
@@ -351,6 +370,7 @@ struct ipcbus_entry{
 	ipcbus_entry*dir;
 	list inode;
 	list_queue below;
+	ipcbus_path_security*security;
 	const char*name;
 	size_t keylen;
 	// "path\0name\0", a path's node having no name
@@ -1002,6 +1022,14 @@ extern bool ipcbus_policy_allows(const char*path);
 extern bool ipcbus_kernel_name(const char*path);
 // the current caller's authority for a property value read on its behalf
 extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
+extern int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint64_t*generation);
+extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint64_t generation);
+extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);
+extern int ipcbus_path_claim(ipcbus_conn*connection,const char*path);
+extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path);
+extern void ipcbus_path_disconnect(ipcbus_conn*connection);
+extern void ipcbus_path_register(ipcbus_conn*connection);
+extern void ipcbus_path_unregister(ipcbus_conn*connection);
 extern bool ipcbus_policy_may_monitor(const char*prefix);
 // whether the current task may keep what outlives it under path: root, or whom the rule over it lets in
 extern bool ipcbus_policy_owns(const char*path);

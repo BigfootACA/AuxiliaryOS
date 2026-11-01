@@ -79,9 +79,13 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->rq=wait_queue_initiator("ipcbus-recv");
 	conn->queue=list_queue_initiator;
 	conn->watches=list_queue_initiator;
+	conn->anchors=list_queue_initiator;
+	conn->reservations=list_queue_initiator;
+	conn->leases=list_queue_initiator;
 	conn->refs=1;
 	conn->id=__atomic_add_fetch(&last_id,1,__ATOMIC_RELAXED);
 	conn->kernel=kernel;
+	ipcbus_path_register(conn);
 	__atomic_add_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 	return conn;
 }
@@ -93,6 +97,7 @@ ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn){
 
 void ipcbus_conn_put(ipcbus_conn*conn){
 	if(!conn||__atomic_sub_fetch(&conn->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_path_unregister(conn);
 	// what a kernel connection was given and never released still holds descriptors
 	for(uint32_t i=0;i<conn->pool.ndesc;i++){
 		ipcbus_desc*d=&conn->pool.desc[i];
@@ -402,6 +407,7 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 	conn->calls.count=0;
 	conn->ncalls=0;
 	spinlock_unlock(&conn->lock);
+	ipcbus_path_disconnect(conn);
 	wait_queue_wake(&conn->rq);
 	ipcbus_conn_flush(conn,&trash);
 	while((l=list_queue_pop(&calls)))
@@ -600,6 +606,7 @@ int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info){
 	info->queued=(uint32_t)conn->queue.count;
 	info->calls=conn->ncalls;
 	info->bus=conn->id;
+	info->lease_bus=__atomic_load_n(&conn->lease_bus,__ATOMIC_ACQUIRE);
 	spinlock_unlock(&conn->lock);
 	return 0;
 }

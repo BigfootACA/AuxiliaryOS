@@ -401,12 +401,11 @@ static int from_tree(ipcbus_lib*lib,const ipcbus_value*v,payload*p){
 	return from_writer(&lib->scratch,p);
 }
 
-int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
+static int import_bus(int fd){
 	struct ipcbus_info info;
 	ipcbus_lib*lib;
 	void*pool;
-	int fd,err;
-	if((fd=ipcbus_sys_create(flags,pool_size))<0)return -1;
+	int err;
 	if(ipcbus_sys_ctl(fd,IPCBUS_CTL_INFO,&info)<0)goto fail;
 	pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,fd,0);
 	if(pool==MAP_FAILED)goto fail;
@@ -433,6 +432,16 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	close(fd);
 	errno=err;
 	return -1;
+}
+
+int ipcbus_import(int fd){
+	int owned=fcntl(fd,F_DUPFD_CLOEXEC,0);
+	return owned<0?-1:import_bus(owned);
+}
+
+int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
+	int fd=ipcbus_sys_create(flags,pool_size);
+	return fd<0?-1:import_bus(fd);
 }
 
 int ipcbus_create(void){
@@ -702,6 +711,26 @@ static int policy_call(int bus,const char*prefix,bool remove,uid_t uid,int64_t g
 
 int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid){
 	return policy_call(bus,prefix,false,uid,gid);
+}
+
+int ipcbus_reserve_path(int bus,const char*path,const char*unit,uint64_t*generation){
+	struct ipcbus_path_reserve_args args={
+		.path=(uint64_t)(uintptr_t)path,.unit=(uint64_t)(uintptr_t)unit,
+	};
+	int result=ipcbus_sys_ctl(bus,IPCBUS_CTL_PATH_RESERVE,&args);
+	if(!result&&generation)*generation=args.generation;
+	return result;
+}
+
+int ipcbus_release_path(int bus,const char*path,const char*unit,uint64_t generation){
+	struct ipcbus_path_reserve_args args={.path=(uint64_t)(uintptr_t)path,
+		.unit=(uint64_t)(uintptr_t)unit,.generation=generation};
+	return ipcbus_sys_ctl(bus,IPCBUS_CTL_PATH_RELEASE,&args);
+}
+
+int ipcbus_bind_path(int bus,const char*path,int recipient,uint64_t lease_bus,uint64_t generation){
+	struct ipcbus_path_bind_args args={.path=(uint64_t)(uintptr_t)path,.lease_bus=lease_bus,.recipient=recipient,.generation=generation};
+	return ipcbus_sys_ctl(bus,IPCBUS_CTL_PATH_BIND,&args);
 }
 
 int ipcbus_remove_policy(int bus,const char*prefix){

@@ -200,6 +200,13 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)&&!ipcbus_policy_may_monitor(path))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	if(kind!=REG_SUBSCRIBE)r=ipcbus_path_claim(conn,path);
+	else if(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)r=ipcbus_path_observe(conn,path);
+	else r=0;
+	if(r){
+		file_unref(bus);
+		return -r;
+	}
 	fd_slot slot;
 	if((r=slot_get(&slot))){
 		file_unref(bus);
@@ -299,6 +306,10 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!ipcbus_policy_allows(path))return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	if((r=ipcbus_path_claim(conn,path))){
+		file_unref(bus);
+		return -r;
+	}
 	/*
 	 * Its descriptor first: a persistent property whose descriptor then
 	 * failed would be closed as its owner's going, and left behind, made
@@ -1080,6 +1091,36 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
 	if(op==IPCBUS_CTL_GET_PERM||op==IPCBUS_CTL_SET_PERM)return -perm_ctl(mm,(int)(intn_t)fd,op,uarg);
+	if(op==IPCBUS_CTL_PATH_RESERVE||op==IPCBUS_CTL_PATH_RELEASE){
+		struct ipcbus_path_reserve_args args;
+		char path[IPCBUS_PATH_MAX],unit[64];
+		if((r=mm_copy_from_user(mm,&args,uarg,sizeof(args))))return -r;
+		if((r=ipcbus_copy_path(mm,(uintn_t)args.path,path)))return -r;
+		if((r=mm_copy_str_from_user(mm,unit,(uintn_t)args.unit,sizeof(unit))))return -r;
+		if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
+		if(op==IPCBUS_CTL_PATH_RELEASE)r=ipcbus_path_release(conn,path,unit,args.generation);
+		else{
+			r=ipcbus_path_reserve(conn,path,unit,&args.generation);
+			if(!r)r=mm_copy_to_user(mm,uarg,&args,sizeof(args));
+		}
+		file_unref(bus);
+		return -r;
+	}
+	if(op==IPCBUS_CTL_PATH_BIND){
+		struct ipcbus_path_bind_args args;
+		char path[IPCBUS_PATH_MAX];
+		ipcbus_conn*recipient;
+		file*target;
+		if((r=mm_copy_from_user(mm,&args,uarg,sizeof(args))))return -r;
+		if(args.reserved)return -EINVAL;
+		if((r=ipcbus_copy_path(mm,(uintn_t)args.path,path)))return -r;
+		if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
+		if(!(target=bus_get(args.recipient,&recipient,&r))){file_unref(bus);return -r;}
+		r=ipcbus_path_bind(conn,recipient,path,args.lease_bus,args.generation);
+		file_unref(target);
+		file_unref(bus);
+		return -r;
+	}
 	if(op==IPCBUS_CTL_ACTIVATE_FAILED){
 		char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 		struct ipcbus_activate_failed f;
