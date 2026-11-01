@@ -280,7 +280,7 @@ static void test_cpuset_targets(unsigned nodes){
 	intn_t moved;
 	if(nodes<2)return;
 	allowed_nodes(mask);
-	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(1ULL<<(nid%64))){
 		if(!seen++)node0=nid;
 		else{node1=nid;break;}
 	}
@@ -322,8 +322,8 @@ static void test_cpuset_targets(unsigned nodes){
 			setresuid(2000,2000,2000))_exit(1);
 		r[0]=(int)move_pages_pid(target,&page,1,&at_node0,&resident,0);
 		r[1]=(int)move_pages_pid(target,&page,1,&at_node1,&resident,0);
-		old[node0/64]=UL(1)<<(node0%64);
-		new[node1/64]=UL(1)<<(node1%64);
+		old[node0/64]=1ULL<<(node0%64);
+		new[node1/64]=1ULL<<(node1%64);
 		r[2]=(int)migrate_pages_pid(target,old,new,256);
 		if(write(ready[1],r,sizeof(r))!=sizeof(r))_exit(2);
 		_exit(0);
@@ -369,7 +369,7 @@ static int cpuset_alloc_member(const char*group,unsigned node,unsigned cpu){
 	unsigned char*base;
 	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
 	if(write_file(path,"0"))return 1;
-	affinity[cpu/64]=UL(1)<<(cpu%64);
+	affinity[cpu/64]=1ULL<<(cpu%64);
 	if(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(affinity),(uintn_t)affinity,
 		0,0,0))return 2;
 	base=mmap(NULL,16*PAGE_SIZE,PROT_READ|PROT_WRITE,
@@ -393,7 +393,7 @@ static void test_cpuset_allocation(unsigned nodes){
 	pid_t child;
 	if(nodes<2)return;
 	allowed_nodes(mask);
-	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(1ULL<<(nid%64))){
 		if(!seen++)node0=nid;
 		else{node1=nid;break;}
 	}
@@ -431,9 +431,9 @@ static int cpuset_mems_allowed_member(const char*group,unsigned node){
 	if(write_file(path,"0"))return 1;
 	if(get_policy(&mode,mask,256,1,MPOL_F_MEMS_ALLOWED))return 2;
 	if(mode!=MPOL_DEFAULT)return 3;
-	if(!(mask[node/64]&(UL(1)<<(node%64))))return 4;
+	if(!(mask[node/64]&(1ULL<<(node%64))))return 4;
 	for(unsigned nid=0;nid<256;nid++)if(nid!=node&&
-		(mask[nid/64]&(UL(1)<<(nid%64))))return 5;
+		(mask[nid/64]&(1ULL<<(nid%64))))return 5;
 	return 0;
 }
 
@@ -445,7 +445,7 @@ static void test_cpuset_mems_allowed(unsigned nodes){
 	pid_t child;
 	if(nodes<2)return;
 	allowed_nodes(mask);
-	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(UL(1)<<(nid%64))){
+	for(unsigned nid=0;nid<256;nid++)if(mask[nid/64]&(1ULL<<(nid%64))){
 		if(seen++){node1=nid;break;}
 	}
 	rmdir(GROUP_C);
@@ -524,11 +524,11 @@ static void test_affinity(unsigned nodes){
 	got=syscall(SYS_SCHED_GETAFFINITY,0,sizeof(saved),(uintn_t)saved,0,0,0);
 	check(got>0&&!(got%sizeof(uint64_t)),
 		"sched_getaffinity returns the kernel CPU mask size");
-	while(cpu<256&&!(saved[cpu/64]&(UL(1)<<(cpu%64))))cpu++;
+	while(cpu<256&&!(saved[cpu/64]&(1ULL<<(cpu%64))))cpu++;
 	check(cpu<256,"the affinity mask is nonempty");
 	check(syscall(SYS_GETCPU,(uintn_t)&cpu,(uintn_t)&node,0,0,0,0)==0&&
 		cpu<256&&(nodes==1?node==0:node<256),"getcpu reports a valid CPU and node");
-	one[cpu/64]=UL(1)<<(cpu%64);
+	one[cpu/64]=1ULL<<(cpu%64);
 	check(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(one),(uintn_t)one,0,0,0)==0,
 		"sched_setaffinity accepts one online CPU");
 	memset(mask,0,sizeof(mask));
@@ -564,7 +564,7 @@ static void test_masks(void){
 		"an unreadable input mask reports EFAULT");
 	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,32770)==-EINVAL,
 		"an input mask larger than the bitmap page is rejected");
-	mask[0]=UL(1)<<63;
+	mask[0]=1ULL<<63;
 	check(set_policy(MPOL_BIND,mask,64)==-EINVAL,
 		"a set bit outside the bounded mask is rejected");
 	mask[0]=0;
@@ -597,29 +597,29 @@ static void test_node_mask_bounds(void){
 		"maxnode zero is one past the exclusive bitmap bound");
 	check(set_policy(MPOL_PREFERRED,(uint64_t*)1,1)==0,
 		"maxnode one leaves an empty mask without touching user memory");
-	mask[0]=UL(1)<<61;
+	mask[0]=1ULL<<61;
 	check(set_policy(MPOL_PREFERRED,mask,63)==0,
 		"maxnode 63 includes node 61");
-	mask[0]=UL(1)<<62;
+	mask[0]=1ULL<<62;
 	check(set_policy(MPOL_PREFERRED,mask,63)==0,
 		"maxnode 63 truncates node 62 from the last word");
 	check(set_policy(MPOL_PREFERRED,mask,64)==0,
 		"maxnode 64 includes node 62");
 	check(set_policy(MPOL_PREFERRED,mask,65)==0,
 		"maxnode 65 includes node 62");
-	mask[0]=UL(1)<<63;
+	mask[0]=1ULL<<63;
 	check(set_policy(MPOL_PREFERRED,mask,64)==0,
 		"maxnode 64 truncates node 63 from the last word");
 	check(set_policy(MPOL_PREFERRED,mask,65)==0,
 		"maxnode 65 includes node 63");
 	memset(mask,0,sizeof(mask));
-	mask[3]=UL(1)<<63;
+	mask[3]=1ULL<<63;
 	check(set_policy(MPOL_PREFERRED,mask,256)==0,
 		"maxnode 256 truncates node 255 from the last word");
 	check(set_policy(MPOL_PREFERRED,mask,257)==0,
 		"maxnode 257 includes node 255");
 	memset(mask,0,sizeof(mask));
-	mask[46]=UL(1)<<56;
+	mask[46]=1ULL<<56;
 	check(set_policy(MPOL_PREFERRED,mask,4096)==-EINVAL,
 		"a bit above the supported node range is rejected");
 	check(set_policy(MPOL_PREFERRED,mask,3001)==-EINVAL,
@@ -674,13 +674,13 @@ static void test_get_mempolicy_flags(unsigned nodes){
 	int value=-1,resident=-1;
 	if(!nodes)return;
 	allowed_nodes(allowed);
-	for(unsigned nid=0;nid<256;nid++)if(allowed[nid/64]&(UL(1)<<(nid%64))){
+	for(unsigned nid=0;nid<256;nid++)if(allowed[nid/64]&(1ULL<<(nid%64))){
 		if(!seen)node0=nid;
 		else if(seen==1)node1=nid;
 		seen++;
 		limit=nid+1;
 	}
-	one[node0/64]=UL(1)<<(node0%64);
+	one[node0/64]=1ULL<<(node0%64);
 	p=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
 		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	if(p==MAP_FAILED){
@@ -740,8 +740,8 @@ static void test_get_mempolicy_flags(unsigned nodes){
 		"get_mempolicy rejects a mask below the node-id bound");
 	if(nodes>1){
 		uint64_t both[4]={0};
-		both[node0/64]|=UL(1)<<(node0%64);
-		both[node1/64]|=UL(1)<<(node1%64);
+		both[node0/64]|=1ULL<<(node0%64);
+		both[node1/64]|=1ULL<<(node1%64);
 		check(set_policy(MPOL_PREFERRED,both,64)==0,
 			"set a preferred policy with two allowed nodes");
 		memset(got,0,sizeof(got));
@@ -953,13 +953,13 @@ static void test_move_pages(unsigned nodes){
 		"move_pages queries the nodes after migration");
 	for(unsigned i=0;i<4;i++)check(status[i]==target[i],"residency reflects migrated pages");
 
-	addresses[2]=(void*)(UL(1)<<40);
+	addresses[2]=(void*)(1ULL<<40);
 	for(unsigned i=0;i<4;i++)target[i]=opposite_node((unsigned)status[i]);
 	check(move_pages(addresses,4,target,status,MPOL_MF_MOVE)==0,
 		"an unmapped page is a per-page status rather than a fatal error");
 	check(status[2]==-ENOENT,"the unmapped page reports ENOENT");
 
-	mask[0]=UL(1)<<target[0];
+	mask[0]=1ULL<<target[0];
 	check(bind_policy(p,4*PAGE_SIZE,MPOL_BIND,mask,64,MPOL_MF_MOVE|MPOL_MF_STRICT)==0,
 		"mbind MOVE migrates the range to its new policy");
 	for(unsigned i=0;i<4;i++){
@@ -1145,8 +1145,8 @@ static void test_migrate_pages_syscall(unsigned nodes){
 		goto done;
 	}
 	target=opposite_node((unsigned)node);
-	old[0]=UL(1)<<node;
-	new[0]=UL(1)<<target;
+	old[0]=1ULL<<node;
+	new[0]=1ULL<<target;
 	check(migrate_pages(old,new)>=0,"migrate_pages maps one source set to one target set");
 	check(get_policy(&node,NULL,0,(uintn_t)p,MPOL_F_ADDR|MPOL_F_NODE)==0&&node==target,
 		"migrate_pages moved pages from the old node set");
