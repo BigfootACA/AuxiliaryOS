@@ -12,6 +12,7 @@
 struct qmi_handle{
 	qrtr_client*client;
 	qrtr_service service;
+	uint32_t lookup_id,lookup_version,lookup_instance,lookup_node;
 	struct sk_buff_head rx;
 	qmi_txn*pending;
 	qmi_indication_fn indication;
@@ -101,19 +102,37 @@ static int qmi_find_service(uint32_t id,uint32_t version,uint32_t instance,uint3
 	return matches==1?0:matches?EADDRINUSE:ENOENT;
 }
 
-int qmi_connect_service(qmi_handle*qmi,uint32_t id,uint32_t version,uint32_t instance,uint32_t node){
+static int qmi_select_service(qmi_handle*qmi,uint32_t id,uint32_t version,uint32_t instance,uint32_t node){
 	qrtr_service service;
 	int r;
-	if(!qmi||!id||!version)return EINVAL;
-	if(qmi->connected||qmi->pending)return EBUSY;
-	r = qmi_find_service(id, QMI_SERVICE_VERSION_MAJOR(version), instance, node,
-			     &service);
-	if (r)
-		return r;
+	if(!qmi||!id)return EINVAL;
+	if((r=qmi_find_service(id,version?QMI_SERVICE_VERSION_MAJOR(version):0,
+		instance,node,&service)))return r;
 	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
 	qmi->service=service;
 	qmi->connected=true;
 	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);
+	return 0;
+}
+
+int qmi_connect_service(qmi_handle*qmi,uint32_t id,uint32_t version,uint32_t instance,uint32_t node){
+	if(!qmi||!id)return EINVAL;
+	if(qmi->connected||qmi->pending||qmi->lookup_id)return EBUSY;
+	return qmi_select_service(qmi,id,version,instance,node);
+}
+
+int qmi_add_lookup(qmi_handle*qmi,uint32_t id,uint32_t version,uint32_t instance,uint32_t node){
+	if(!qmi||!id)return EINVAL;
+	if(qmi->connected||qmi->pending)return EBUSY;
+	qmi->lookup_id=id,qmi->lookup_version=version;
+	qmi->lookup_instance=instance,qmi->lookup_node=node;
+	return 0;
+}
+
+int qmi_get_service(qmi_handle*qmi,qrtr_service*out){
+	if(!qmi||!out)return EINVAL;
+	if(!qmi->connected)return ENOTCONN;
+	*out=qmi->service;
 	return 0;
 }
 
@@ -159,10 +178,21 @@ int qmi_handle_poll(qmi_handle*qmi,uint64_t now){
 	qrtr_service service;
 	struct sk_buff*skb;
 	int r;
-	if(!qmi||!qmi->connected)return ENOTCONN;
-	r=qmi_find_service(qmi->service.service,qmi->service.version,qmi->service.instance,
+	if(!qmi)return EINVAL;
+	if(!qmi->connected){
+		if(!qmi->lookup_id)return ENOTCONN;
+		return qmi_select_service(qmi,qmi->lookup_id,qmi->lookup_version,
+			qmi->lookup_instance,qmi->lookup_node);
+	}
+	if(qmi->lookup_id)
+		r=qmi_find_service(qmi->lookup_id,qmi->lookup_version,qmi->lookup_instance,
+			qmi->lookup_node,&service);
+	else r=qmi_find_service(qmi->service.service,qmi->service.version,qmi->service.instance,
 		qmi->service.address.node,&service);
-	if(r||service.address.port!=qmi->service.address.port){qmi_disconnect(qmi,ENETRESET);return ENETRESET;}
+	if(r||service.generation!=qmi->service.generation){
+		qmi_disconnect(qmi,ENETRESET);
+		return ENETRESET;
+	}
 	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
 	r=qmi->rx_error;
 	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);

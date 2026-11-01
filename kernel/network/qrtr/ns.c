@@ -2,6 +2,8 @@
 
 #include"qrtr.h"
 
+static uint64_t qrtr_server_generation;
+
 void qrtr_ns_remove(qrtr_node*node){
 	while(node->servers){
 		qrtr_server*server=node->servers;
@@ -49,12 +51,17 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 		if(server){*at=server->next;free(server);node->num_servers--;}
 		return 0;
 	}
+	if(server&&server->service.service==service.service&&
+	   server->service.version==service.version&&server->service.instance==service.instance)
+		return 0;
+	if(qrtr_server_generation==UINT64_MAX)return ENOSPC;
 	if(!server){
 		if(node->num_servers>=QRTR_MAX_SERVERS)return ENOSPC;
 		if(!(server=zalloc(sizeof(*server))))return ENOMEM;
 		*at=server;
 		node->num_servers++;
 	}
+	service.generation=++qrtr_server_generation;
 	server->service=service;
 	return 0;
 }

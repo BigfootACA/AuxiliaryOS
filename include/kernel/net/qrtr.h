@@ -24,6 +24,7 @@ typedef struct qrtr_address{
 typedef struct qrtr_service{
 	uint32_t service,version,instance;
 	qrtr_address address;
+	uint64_t generation;
 }qrtr_service;
 
 typedef struct qrtr_ctrl_pkt{

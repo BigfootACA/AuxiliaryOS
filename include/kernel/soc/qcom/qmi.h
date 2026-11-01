@@ -92,8 +92,12 @@ typedef void(*qmi_indication_fn)(void*priv,unsigned msg_id,const void*data,size_
  * storage and transactions live until completion or cancellation. */
 extern int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indication,void*priv);
 extern void qmi_handle_release(qmi_handle*qmi);
-/* node == QRTR_NODE_BCAST accepts a unique service on any node. */
+/* Zero version/instance are wildcards; a selection must be unique.
+ * node == QRTR_NODE_BCAST accepts a unique service on any node. */
 extern int qmi_connect_service(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance,uint32_t node);
+/* Retain one lookup and discover/reconnect from poll, including late arrivals. */
+extern int qmi_add_lookup(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance,uint32_t node);
+extern int qmi_get_service(qmi_handle*qmi,qrtr_service*out);
 extern int qmi_txn_init(qmi_handle*qmi,qmi_txn*txn,const qmi_elem_info*ei,void*response);
 /* QRTR backpressure queues the request for poll, bounded by timeout_ms. */
 extern int qmi_send_request(qmi_handle*qmi,qmi_txn*txn,unsigned msg_id,size_t max_len,

@@ -22,10 +22,15 @@ static const qmi_elem_info response_ei[]={
 	{.data_type=QMI_EOTI},
 };
 
-static int qmi_peer_control(qmi_peer*p,unsigned type){
-	uint32_t packet[]={1,type,17,QRTR_PORT_CTRL,0,20,QRTR_LOCAL_NODE,QRTR_PORT_CTRL,type,0x45,0x101,17,42};
+static int qmi_peer_service(qmi_peer*p,unsigned type,unsigned version,unsigned instance,unsigned port){
+	uint32_t packet[]={1,type,17,QRTR_PORT_CTRL,0,20,QRTR_LOCAL_NODE,QRTR_PORT_CTRL,
+		type,0x45,version|(instance<<8),17,port};
 	for(unsigned i=0;i<ARRAY_SIZE(packet);i++)packet[i]=htole32(packet[i]);
 	return qrtr_endpoint_post(&p->ep,packet,sizeof(packet));
+}
+
+static int qmi_peer_control(qmi_peer*p,unsigned type){
+	return qmi_peer_service(p,type,1,1,42);
 }
 
 static int qmi_peer_xmit(qrtr_endpoint*ep,struct sk_buff*skb){
@@ -76,6 +81,7 @@ static int qmi_handle_selftest(void){
 	qmi_handle*qmi=NULL;
 	qmi_txn first={0},second={0};
 	qmi_response_type_v01 a={1,1},b={1,1};
+	qrtr_service selected;
 	int r;
 	p.ep=(qrtr_endpoint){.xmit=qmi_peer_xmit,.priv=&p};
 	if((r=qrtr_endpoint_register(&p.ep,17)))return r;
@@ -177,6 +183,58 @@ static int qmi_handle_selftest(void){
 	qmi_handle_release(qmi);
 	qmi=NULL;
 	CHECK(qmi_txn_result(&first)==ENOTCONN);
+	CHECK(!qmi_peer_control(&p,QRTR_TYPE_DEL_SERVER));
+	CHECK(!qmi_handle_init(&qmi,7000,qmi_peer_indication,&p));
+	CHECK(!qmi_add_lookup(qmi,0x45,0,0,QRTR_NODE_BCAST));
+	CHECK(qmi_handle_poll(qmi,0)==ENOENT);
+	CHECK(qmi_get_service(qmi,&selected)==ENOTCONN);
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,2,7,42));
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,3,8,43));
+	CHECK(qmi_handle_poll(qmi,0)==EADDRINUSE);
+	CHECK(!qmi_add_lookup(qmi,0x45,0,7,17));
+	CHECK(!qmi_handle_poll(qmi,0));
+	CHECK(!qmi_get_service(qmi,&selected)&&selected.version==2&&selected.instance==7);
+	CHECK(qmi_add_lookup(qmi,0x45,0,0,17)==EBUSY);
+	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+	CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000));
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,2,7,42));
+	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds()));
+	CHECK(qmi_txn_result(&first)==EAGAIN);
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_DEL_SERVER,2,7,42));
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,2,7,42));
+	CHECK(!qmi_peer_reply(&p,42,QMI_RESPONSE,first.id,0x24,true));
+	CHECK(qmi_handle_poll(qmi,timer_read_milliseconds())==ENETRESET);
+	CHECK(qmi_txn_result(&first)==ENETRESET);
+	CHECK(!qmi_handle_poll(qmi,0));
+	CHECK(!qmi_txn_init(qmi,&second,response_ei,&b));
+	CHECK(second.id>first.id);
+	CHECK(!qmi_send_request(qmi,&second,0x24,0,NULL,NULL,1000));
+	CHECK(!qmi_peer_reply(&p,42,QMI_RESPONSE,first.id,0x24,true));
+	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds()));
+	CHECK(qmi_txn_result(&second)==EAGAIN);
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_DEL_SERVER,2,7,42));
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,4,7,44));
+	CHECK(qmi_handle_poll(qmi,0)==ENETRESET);
+	CHECK(qmi_txn_result(&second)==ENETRESET);
+	CHECK(!qmi_handle_poll(qmi,0));
+	CHECK(!qmi_get_service(qmi,&selected)&&selected.version==4&&selected.address.port==44);
+	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+	CHECK(!qmi_peer_control(&p,QRTR_TYPE_BYE));
+	CHECK(qmi_handle_poll(qmi,0)==ENETRESET&&qmi_txn_result(&first)==ENETRESET);
+	CHECK(qmi_handle_poll(qmi,0)==ENOENT);
+	CHECK(!qmi_peer_service(&p,QRTR_TYPE_NEW_SERVER,4,7,44));
+	CHECK(!qmi_handle_poll(qmi,0));
+	for(unsigned index=first.id;index<UINT16_MAX;index++){
+		CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+		qmi_txn_cancel(&first);
+	}
+	CHECK(first.id==UINT16_MAX);
+	CHECK(qmi_txn_init(qmi,&first,response_ei,&a)==ENOSPC);
+	qmi_handle_release(qmi);
+	qmi=NULL;
+	CHECK(!qmi_handle_init(&qmi,7000,NULL,NULL));
+	CHECK(!qmi_connect_service(qmi,0x45,0,7,17));
+	CHECK(!qmi_get_service(qmi,&selected)&&selected.version==4);
 	r=0;
 out:
 	qmi_handle_release(qmi);
