@@ -87,6 +87,15 @@ static const driver fixture_driver={
 	.data_size=sizeof(int),.probe=probe,.remove=remove_device,
 };
 
+static int text_defer_probe(device*dev){
+	if(*(int*)dev->data)device_defer_supplier(dev,NULL,"selftest-firmware.bin");
+	return *(int*)dev->data;
+}
+static const driver text_defer_driver={
+	.id="kbus-text-defer",.type=DRIVER_GENERIC,
+	.data_size=sizeof(int),.probe=text_defer_probe,
+};
+
 static device*make_device_driver(device*parent,const driver*drv,const char*id,int result,const of_node*node){
 	device*dev=device_create_by_driver(drv);
 	if(!dev)return NULL;
@@ -137,7 +146,9 @@ static void device_tests(void){
 	device*child=parent?make_device(parent,"kbus-deferred",0):NULL;
 	device*absent=make_device(drv_system,"kbus-absent",ENODEV);
 	device*below=absent?make_device(absent,"kbus-below-absent",0):NULL;
-	if(!check(parent&&bad&&child&&absent&&below,"register independent failed and deferred fixtures"))goto done;
+	device*firmware=make_device_driver(drv_system,&text_defer_driver,
+		"kbus-firmware",EPROBE_DEFER,NULL);
+	if(!check(parent&&bad&&child&&absent&&below&&firmware,"register independent failed and deferred fixtures"))goto done;
 	check(driver_call_probe(bad)==EIO,"probe failure is retained");
 	check(driver_call_probe(child)==EPROBE_DEFER,"an unstarted parent defers its child");
 	check(!parent->absent&&child->status==DEVICE_DEFERRED&&
@@ -174,6 +185,17 @@ static void device_tests(void){
 	reason=ipcbus_view_root(value,r?0:len,NULL);
 	const char*supplier=ipcbus_view_string(ipcbus_view_get(ipcbus_view_get(reason,"Supplier"),"Id"),NULL);
 	check(!r&&supplier&&!strcmp(supplier,parent->id),"DeferReason names the exact parent supplier");
+	check(driver_call_probe(firmware)==EPROBE_DEFER,"defer on a dependency without an OF node");
+	r=ipcbus_kproperty_get("/kernel/device/kbus-firmware","DeferReason",value,sizeof(value),&len,NULL);
+	reason=ipcbus_view_root(value,r?0:len,NULL);
+	const char*detail=ipcbus_view_string(ipcbus_view_get(reason,"Detail"),NULL);
+	check(!r&&ipcbus_view_type(ipcbus_view_get(reason,"Supplier"))==IPCBUS_TYPE_NULL&&
+		detail&&!strcmp(detail,"selftest-firmware.bin"),"publish the text dependency through DeferReason");
+	*(int*)firmware->data=0;
+	check(!driver_call_probe(firmware),"retry after the text dependency becomes available");
+	r=ipcbus_kproperty_get("/kernel/device/kbus-firmware","DeferReason",value,sizeof(value),&len,NULL);
+	detail=ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(value,r?0:len,NULL),"Detail"),NULL);
+	check(!r&&detail&&!*detail,"clear the text dependency after successful probe");
 	check(!driver_call_probe(parent)&&!driver_call_probe(child),"suppliers becoming ready allow deferred retry");
 	uint64_t resources_before=0,resources_after=0;
 	ipcbus_kproperty_get("/kernel/device/kbus-deferred","Resources",value,sizeof(value),&len,&resources_before);
@@ -202,6 +224,7 @@ static void device_tests(void){
 	r=ipcbus_kproperty_get("/kernel/device/kbus-deferred","Name",value,sizeof(value),&len,NULL);
 	check(r==ENOENT,"unregister removes all device properties");
 done:
+	free_device(firmware);
 	free_device(below);free_device(child);free_device(absent);
 	free_device(bad);free_device(parent);
 }

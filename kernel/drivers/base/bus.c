@@ -364,7 +364,8 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 			}
 			if(!state.written)ipcbus_write_null(w);
 			ipcbus_write_key(w,"Detail");
-			ipcbus_write_string(w,probe_errno==EPROBE_DEFER&&!state.written?"supplier not reported by driver":"");
+			ipcbus_write_string(w,probe_errno==EPROBE_DEFER&&!state.written?
+				(defer_reason?:"supplier not reported by driver"):"");
 			ipcbus_write_map_end(w);
 			break;
 		}
