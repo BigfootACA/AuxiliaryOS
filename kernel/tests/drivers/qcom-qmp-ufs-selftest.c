@@ -585,6 +585,47 @@ static int qcom_qmp_ufs_selftest(void){
 	)==driver&&base_match&&pineapple_match&&base_match->data==pineapple_match->data,
 		"bind the downstream UFS PHY alias to the SM8650 configuration");
 	{
+		of_match*upstream=NULL,*downstream=NULL;
+		const struct qmp_phy_cfg*sm8550;
+		check(driver_find_by_compatible("qcom,sm8550-qmp-ufs-phy",
+			sizeof("qcom,sm8550-qmp-ufs-phy")-1,&upstream)==driver&&
+			driver_find_by_compatible("qcom,ufs-phy-qmp-v4-kalama",
+			sizeof("qcom,ufs-phy-qmp-v4-kalama")-1,&downstream)==driver&&
+			upstream&&downstream&&upstream->data==downstream->data&&
+			base_match&&upstream->data!=base_match->data,
+			"bind both SM8550 layouts to their own PHY data");
+		sm8550=downstream?downstream->data:NULL;
+		check(qmp_ufs_cfg_supported(sm8550)&&sm8550->lanes==2&&
+			sm8550->max_supported_gear==UFS_HS_G5&&sm8550->offsets&&sm8550->offsets->rx2==0x1a00&&
+			sm8550->tbls_hs_overlay[0].max_gear==UFS_HS_G4&&
+			sm8550->tbls_hs_overlay[1].max_gear==UFS_HS_G5,
+			"keep SM8550 two-lane v6 programming and both gear overlays");
+		fdt kalama_tree=malloc(4096);
+		int kalama_node=-1;
+		if(kalama_tree&&!fdt_create_empty_tree(kalama_tree,4096))
+			kalama_node=fdt_add_subnode(kalama_tree,0,"ufs-phy");
+		check(kalama_node>=0&&sm8550,"create SM8550 PHY resource fixture");
+		if(kalama_node>=0&&sm8550){
+			static device_mem resource;
+			static device dev;
+			static qcom_qmp_ufs span;
+			resource=(device_mem){.base=(uintptr_t)registers,.real=0x1d80000,.length=0x1934};
+			dev=(device){.of={.fdt=&kalama_tree,.node=kalama_node},.res=&resource};
+			span=(qcom_qmp_ufs){.cfg=sm8550,.dev=&dev};
+			check(!qmp_ufs_find_provider_node(&span)&&!qmp_ufs_parse_resources(&span)&&
+				span.rx2.base==(uint8_t*)registers+0x1a00&&
+				qmp_ufs_range_valid(&span.rx2,QSERDES_UFS_V6_RX_MODE_RATE_0_1_B0)&&
+				qmp_ufs_range_valid(&span.rx2,0x208),
+				"reach lane 2 within the pages mapped for a short downstream window");
+			resource.length=0x2000;
+			check(!qmp_ufs_parse_resources(&span)&&span.serdes.length==0x2000&&
+				qmp_ufs_range_valid(&span.rx2,0x1fc),"accept the complete mainline PHY window");
+			resource.length=0x800;
+			check(qmp_ufs_parse_resources(&span)==ERANGE,
+				"reject a PHY register span beyond the mapped pages");
+		}
+		free(kalama_tree);
+
 		of_match*eliza_match=NULL,*niobe_match=NULL;
 		const struct qmp_phy_cfg*sm8650=base_match?base_match->data:NULL,*eliza;
 		check(driver&&driver_find_by_compatible(

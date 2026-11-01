@@ -112,6 +112,7 @@ struct qmp_phy_cfg{
 	int lanes;
 	const struct qmp_ufs_offsets*offsets;
 	uint32_t max_supported_gear;
+	size_t min_resource_size;
 	const struct qmp_phy_cfg_tbls tbls;
 	const struct qmp_phy_cfg_tbls tbls_hs_b;
 	const struct qmp_phy_cfg_tbls tbls_hs_overlay[NUM_OVERLAY];

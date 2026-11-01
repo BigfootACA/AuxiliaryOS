@@ -293,11 +293,14 @@ static const struct qmp_phy_cfg sm8475_ufsphy_cfg = {
 	.regs   = ufsphy_v6_regs_layout,
 };
 
+#define QMP_UFS_SM8550_MIN_RESOURCE_SIZE 0x2000U
+
 static const struct qmp_phy_cfg sm8550_ufsphy_cfg = {
 	.lanes   = 2,
 
 	.offsets  = &qmp_ufs_offsets_v6,
 	.max_supported_gear = UFS_HS_G5,
+	.min_resource_size = QMP_UFS_SM8550_MIN_RESOURCE_SIZE,
 
 	.tbls = {
 		.serdes  = sm8550_ufsphy_serdes,

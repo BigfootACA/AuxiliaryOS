@@ -10,17 +10,19 @@ bool qmp_ufs_range_valid(const qmp_ufs_block*block,unsigned offset){
 		block->length-offset>=sizeof(uint32_t);
 }
 
-static int qmp_ufs_expand_downstream_v3_resource(qcom_qmp_ufs*qmp,device_mem*resource,size_t*length){
-	size_t page_offset,span,mapped;
-	if(!of_is_compatible(&qmp->dev->of,"qcom,ufs-phy-qmp-v3")||*length>=QMP_UFS_V3_DOWNSTREAM_LENGTH)return 0;
+static int qmp_ufs_expand_resource(qcom_qmp_ufs*qmp,device_mem*resource,size_t*length){
+	size_t page_offset,span,mapped,required=qmp->legacy?0:qmp->cfg->min_resource_size;
+	if(of_is_compatible(&qmp->dev->of,"qcom,ufs-phy-qmp-v3"))required=QMP_UFS_V3_DOWNSTREAM_LENGTH;
+	if(*length>=required)return 0;
+	/* Some downstream windows omit registers in the final mapped page. */
 	page_offset=(size_t)(resource->real&(PAGE_SIZE-1U));
 	if(*length>SIZE_MAX-page_offset)return ERANGE;
 	span=page_offset+*length;
 	if(span>SIZE_MAX-(PAGE_SIZE-1U))return ERANGE;
 	mapped=round_up(span,PAGE_SIZE)-page_offset;
-	if(mapped<QMP_UFS_V3_DOWNSTREAM_LENGTH)return ERANGE;
-	*length=QMP_UFS_V3_DOWNSTREAM_LENGTH;
-	dev_verbose(qmp->dev,"accept downstream QMP v3 PHY window through 0x%zx",*length);
+	if(mapped<required)return ERANGE;
+	*length=required;
+	dev_verbose(qmp->dev,"accept mapped QMP UFS PHY window through 0x%zx",*length);
 	return 0;
 }
 
@@ -337,7 +339,7 @@ int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp){
 	int r;
 	if(unlikely(!resource||resource->length>SIZE_MAX||resource->base>(uint64_t)(uintptr_t)-1))return EINVAL;
 	base=(uint8_t*)(uintptr_t)resource->base,length=(size_t)resource->length;
-	if((r=qmp_ufs_expand_downstream_v3_resource(qmp,resource,&length))!=0)return r;
+	if((r=qmp_ufs_expand_resource(qmp,resource,&length))!=0)return r;
 	if(qmp->legacy){
 		qmp->serdes=(qmp_ufs_block){.base=base,.length=length};
 		if((r=qmp_ufs_map_legacy(qmp,0,&qmp->tx))!=0)return r;
