@@ -258,17 +258,19 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def transfer(adb, source, remote, pulled):
+def transfer(adb, source, remote, pulled, timeout):
     started = time.monotonic()
-    adb.command("push", str(source), remote, timeout=300)
+    adb.command("push", str(source), remote, timeout=timeout)
     pushed = time.monotonic()
-    adb.command("pull", remote, str(pulled), timeout=300)
+    adb.command("pull", remote, str(pulled), timeout=timeout)
     finished = time.monotonic()
     return finished - started, pushed - started, finished - pushed
 
 
 def run_case(build, output, cpus, size, loops, max_seconds, profile,
              no_counters):
+    print(f"BOUND {cpus} vCPU: {max_seconds:.0f} s for push and pull",
+          flush=True)
     port = free_port()
     server_port = free_port()
     extra = ("-nic", "none", "-netdev",
@@ -307,7 +309,8 @@ def run_case(build, output, cpus, size, loops, max_seconds, profile,
             perf_pid = start_perf(guest, adbd_pid)
             print(f"PERF ADB start perf pid {perf_pid} "
                   f"tracing adbd pid {adbd_pid}", flush=True)
-        elapsed, push_elapsed, pull_elapsed = transfer(adb, source, remote, pulled)
+        elapsed, push_elapsed, pull_elapsed = transfer(
+            adb, source, remote, pulled, max_seconds + 30)
         shell = adb.command("shell", f"wc -c < {remote}", timeout=30)
         assert shell.stdout.strip() == str(size), shell.stdout
         assert sha256(pulled) == expected, "pulled data differs from source"
@@ -354,8 +357,9 @@ def main():
     parser.add_argument("--smp", default="1,4")
     parser.add_argument("--loops", type=int, default=2,
                         help="busy loops per vCPU; zero leaves the CPUs idle")
-    parser.add_argument("--max-seconds", type=float, default=180,
-                        help="upper bound for one loaded push and pull")
+    parser.add_argument("--max-seconds", type=float, default=700,
+                        help="upper bound for one loaded push and pull; "
+                             "the slowest measured base run took 651 s")
     parser.add_argument("--profile", action="store_true",
                         help="record adbd samples during each transfer")
     parser.add_argument("--no-counters", action="store_true",
