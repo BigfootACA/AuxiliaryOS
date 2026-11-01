@@ -157,6 +157,19 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 	check(r==ref_error&&count==ref_count,"IRQ array decode");
 }
 
+typedef struct owned_reference{
+	of_node target;
+	unsigned count;
+	bool wrong;
+}owned_reference;
+
+static void check_owned_reference(const of_phandle_args*args,const char*property,void*data){
+	owned_reference*reference=data;
+	if(strcmp(property,"test-supply"))return;
+	reference->count++;
+	if(!of_node_equal(&reference->target,&args->node))reference->wrong=true;
+}
+
 static int check_edges(void){
 	fdt blob=malloc(16384);
 	if(!blob)return ENOMEM;
@@ -198,6 +211,7 @@ static int check_edges(void){
 	fdt_setprop_u32(blob,fdt_node_offset_by_phandle(blob,3),"#interrupt-cells",1);
 	fdt_setprop_u32(blob,fdt_path_offset(blob,"/source"),"interrupt-parent",3);
 	fdt_setprop_u32(blob,fdt_path_offset(blob,"/source"),"interrupts",17);
+	fdt_setprop_u32(blob,fdt_path_offset(blob,"/source"),"test-supply",3);
 	bad=fdt_path_offset(blob,"/edge");
 	void*corrupt=malloc(fdt_totalsize(blob));
 	if(!corrupt){r=ENOMEM;goto done;}
@@ -257,6 +271,18 @@ static int check_edges(void){
 			check(of_irq_get_array(&node,irqs,types,2,&count)==EPROBE_DEFER&&!count,"owned IRQ array decoding");
 			check(!fdt_setprop_inplace(blob,controller,"#interrupt-cells",&one,sizeof(one)),"restore source IRQ cells");
 			check(!fdt_set_name(blob,container,"ports"),"restore source graph name");
+			const struct fdt_property*binding=fdt_get_property(blob,fdt_path_offset(blob,"/source"),"test-supply",NULL);
+			char*name=binding?(char*)fdt_string(blob,fdt32_to_cpu(binding->nameoff)):NULL;
+			check(name!=NULL,"source supplier property name");
+			if(name){
+				char saved=name[5];
+				name[5]='x';
+				owned_reference reference={0};
+				check(!of_find_node_by_phandle(&node,3,&reference.target),"owned supplier target");
+				device_for_each_reference(&node,check_owned_reference,&reference);
+				check(reference.count==1&&!reference.wrong,"owned supplier property iteration");
+				name[5]=saved;
+			}
 		}
 		check(!of_find_node_by_path(&root,"/edge",&node),"edge node");
 		check(of_get_address_cells(&node)==-1,"malformed cells");

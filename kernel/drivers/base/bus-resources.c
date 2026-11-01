@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of-tree.h>
 #include"bus-private.h"
 
 typedef struct supplier_snapshot{device**devices;size_t count;}supplier_snapshot;
@@ -23,10 +24,11 @@ static enum supplier_reference_kind supplier_reference_kind(const char*name){
 
 static device*find_supplier(of_node*node,void*data){
 	supplier_snapshot*s=data;
-	fdt tree=of_node_get_fdt(node);
-	if(!tree)return NULL;
-	for(int off=node->node;off>=0;off=fdt_parent_offset(tree,off))
-		for(size_t i=0;i<s->count;i++)if(of_node_get_fdt(&s->devices[i]->of)==tree&&s->devices[i]->of.node==off)return s->devices[i];
+	if(!of_node_is_valid(node))return NULL;
+	of_node current=*node;
+	do{
+		for(size_t i=0;i<s->count;i++)if(of_node_equal(&s->devices[i]->of,&current))return s->devices[i];
+	}while(!of_get_parent(&current,&current));
 	return NULL;
 }
 
@@ -47,11 +49,10 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 		{"pwms","#pwm-cells"},{"io-channels","#io-channel-cells"},
 		{"interrupts-extended","#interrupt-cells"},
 	};
-	fdt tree=of_node_get_fdt(node);
-	if(!tree)return ENODEV;
+	if(!of_node_is_valid(node))return ENODEV;
 	for(unsigned i=0;i<ARRAY_SIZE(refs);i++){
 		int length=0;
-		if(budget&&!fdt_getprop(tree,node->node,refs[i].list,&length))continue;
+		if(budget&&!of_get_property(node,refs[i].list,&length))continue;
 		for(int n=0;;n++){
 			of_phandle_args args;
 			int r=reference_budget(budget,n,length);
@@ -62,7 +63,7 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 			if(unique)for(int old=0;old<n;old++){
 				of_phandle_args previous;
 				if(of_parse_phandle_with_args(node,refs[i].list,refs[i].cells,old,&previous))break;
-				if(previous.node.node==args.node.node&&of_node_get_fdt(&previous.node)==of_node_get_fdt(&args.node)){
+				if(of_node_equal(&previous.node,&args.node)){
 					duplicate=true;
 					break;
 				}
@@ -70,11 +71,11 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 			if(!duplicate)fn(&args,refs[i].list,data);
 		}
 	}
-	int off;
-	fdt_for_each_property_offset(off,tree,node->node){
-		int len;
-		const char*name;
-		const void*value=fdt_getprop_by_offset(tree,off,&name,&len);
+	of_prop_iter iter={0};
+	while(!of_next_property(node,&iter)){
+		int len=iter.length;
+		const char*name=iter.name;
+		const void*value=iter.value;
 		if(!value||!name)continue;
 		size_t n=strlen(name);
 		bool gpio=!strcmp(name,"gpios")||(n>6&&!strcmp(name+n-6,"-gpios"));
@@ -103,7 +104,7 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 	}
 	of_node parent;
 	int len;
-	const fdt32_t*irqs=fdt_getprop(tree,node->node,"interrupts",&len);
+	const fdt32_t*irqs=of_get_property(node,"interrupts",&len);
 	uint32_t cells;
 	if(!of_read_bool(node,"interrupts-extended")&&irqs&&len>0&&
 	   !of_irq_get_parent(node,&parent)&&!of_read_u32(&parent,"#interrupt-cells",&cells)&&
@@ -150,11 +151,12 @@ void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplie
 
 static device*match_supplier(of_node*node,void*data){
 	device*target=data;
-	fdt tree=of_node_get_fdt(node);
-	if(!tree||tree!=of_node_get_fdt(&target->of))return NULL;
+	if(!of_node_same_tree(node,&target->of))return NULL;
 	/* A reference may name a child of the supplier device's node. */
-	for(int off=node->node;off>=0;off=fdt_parent_offset(tree,off))
-		if(target->of.node==off)return target;
+	of_node current=*node;
+	do{
+		if(of_node_equal(&target->of,&current))return target;
+	}while(!of_get_parent(&current,&current));
 	return NULL;
 }
 
@@ -164,20 +166,18 @@ static void found_supplier(device*consumer,device*supplier,of_node*node,const ch
 }
 
 bool device_bus_has_supplier(device*consumer,device*supplier){
-	fdt tree;
 	int len;
 	const fdt32_t*phandle;
-	if(!consumer||!supplier||of_node_get_fdt(&consumer->of)!=of_node_get_fdt(&supplier->of))return false;
-	tree=of_node_get_fdt(&supplier->of);
-	if(!tree)return false;
-	phandle=fdt_getprop(tree,supplier->of.node,"phandle",&len);
-	if(!phandle||len!=4)phandle=fdt_getprop(tree,supplier->of.node,"linux,phandle",&len);
+	if(!consumer||!supplier||!of_node_same_tree(&consumer->of,&supplier->of))return false;
+	phandle=of_get_property(&supplier->of,"phandle",&len);
+	if(!phandle||len!=4)phandle=of_get_property(&supplier->of,"linux,phandle",&len);
 	if(phandle&&len==4){
 		uint32_t target=fdt32_to_cpu(*phandle);
-		int off;
-		fdt_for_each_property_offset(off,tree,consumer->of.node){
-			const char*name;
-			const fdt32_t*value=fdt_getprop_by_offset(tree,off,&name,&len);
+		of_prop_iter iter={0};
+		while(!of_next_property(&consumer->of,&iter)){
+			const char*name=iter.name;
+			const fdt32_t*value=iter.value;
+			len=iter.length;
 			if(!value||!name)continue;
 			enum supplier_reference_kind kind=supplier_reference_kind(name);
 			if(!kind)continue;
@@ -193,8 +193,7 @@ bool device_bus_has_supplier(device*consumer,device*supplier){
 
 static void write_irq(ipcbus_writer*w,of_node*parent,const fdt32_t*cells,unsigned count){
 	char path[512];
-	fdt tree=of_node_get_fdt(parent);
-	if(!tree||fdt_get_path(tree,parent->node,path,sizeof(path)))path[0]=0;
+	if(of_node_full_name(parent,path,sizeof(path)))path[0]=0;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"Controller");ipcbus_write_string(w,path);
 	ipcbus_write_key(w,"Cells");ipcbus_write_array_begin(w);
@@ -206,7 +205,7 @@ static void write_irq(ipcbus_writer*w,of_node*parent,const fdt32_t*cells,unsigne
 static void write_mmio(ipcbus_writer*w,device*dev,uint64_t address,uint64_t size,bool declared){
 	uint64_t base=address;
 	int r=0;
-	if((declared||!dev->features.physical_resources)&&of_node_get_fdt(&dev->of))r=of_translate_address(&dev->of,&base);
+	if((declared||!dev->features.physical_resources)&&of_node_is_valid(&dev->of))r=of_translate_address(&dev->of,&base);
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"Base");
 	if(r)ipcbus_write_null(w);else ipcbus_write_int(w,base);
@@ -235,10 +234,9 @@ int device_bus_resources(ipcbus_writer*w,device*dev){
 	ipcbus_write_array_end(w);
 	ipcbus_write_key(w,"IRQs");ipcbus_write_array_begin(w);
 	/* of_irq_get() creates mappings; inspection only decodes firmware cells. */
-	fdt tree=of_node_get_fdt(&dev->of);
-	if(tree){
+	if(of_node_is_valid(&dev->of)){
 		int len;
-		const fdt32_t*extended=fdt_getprop(tree,dev->of.node,"interrupts-extended",&len);
+		const fdt32_t*extended=of_get_property(&dev->of,"interrupts-extended",&len);
 		if(extended){
 			for(int i=0;i<256;i++){
 				of_phandle_args args;
@@ -250,7 +248,7 @@ int device_bus_resources(ipcbus_writer*w,device*dev){
 		}else{
 			of_node parent;
 			uint32_t count;
-			const fdt32_t*cells=fdt_getprop(tree,dev->of.node,"interrupts",&len);
+			const fdt32_t*cells=of_get_property(&dev->of,"interrupts",&len);
 			if(cells&&!of_irq_get_parent(&dev->of,&parent)&&!of_read_u32(&parent,"#interrupt-cells",&count)&&count&&count<=IRQ_FWSPEC_CELLS)
 				for(unsigned i=0;i+count<=(unsigned)len/4;i+=count)write_irq(w,&parent,cells+i,count);
 		}

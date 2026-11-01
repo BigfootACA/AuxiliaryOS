@@ -8,6 +8,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/mfd.h>
@@ -17,17 +18,12 @@
 #include<kernel/tests/selftest.h>
 
 typedef struct mfd_fixture{
-	fdt tree;
+	of_tree*tree;
 	void*buffer;
 	device*parent;
 	device*existing;
-	int parent_node;
-	int name_node;
-	int compat_node;
-	int existing_node;
-	int unwind_good_node;
-	int unwind_fail_node;
-	int parent_remove_node;
+	of_node parent_node,name_node,compat_node,existing_node;
+	of_node unwind_good_node,unwind_fail_node,parent_remove_node;
 }mfd_fixture;
 
 static unsigned mfd_child_probes;
@@ -125,35 +121,38 @@ static void mfd_test_free_device(device*dev){
 	free(dev);
 }
 
-static int mfd_test_tree(mfd_fixture*f){
-	int root;
+static int mfd_test_tree(mfd_fixture*f,of_backend backend){
 	f->buffer=zalloc(8192);
 	if(!f->buffer)return ENOMEM;
-	f->tree=f->buffer;
-	if(fdt_create_empty_tree(f->tree,8192))return EINVAL;
-	root=fdt_path_offset(f->tree,"/");
-	f->parent_node=mfd_test_add_node(f->tree,root,"mfd-parent",NULL);
-	if(f->parent_node<0)return EINVAL;
-	f->name_node=mfd_test_add_node(f->tree,f->parent_node,"name-child@0",NULL);
-	f->compat_node=mfd_test_add_node(f->tree,f->parent_node,"compat-child@1","test,mfd-compatible");
-	f->existing_node=mfd_test_add_node(f->tree,f->parent_node,"existing-child@2",NULL);
-	f->unwind_good_node=mfd_test_add_node(f->tree,f->parent_node,"unwind-good@3",NULL);
-	f->unwind_fail_node=mfd_test_add_node(f->tree,f->parent_node,"unwind-fail@4",NULL);
-	f->parent_remove_node=mfd_test_add_node(f->tree,f->parent_node,"parent-remove@5",NULL);
-	if(f->name_node<0||f->compat_node<0||f->existing_node<0||
-		f->unwind_good_node<0||f->unwind_fail_node<0||f->parent_remove_node<0)return EINVAL;
-	f->parent_node=fdt_path_offset(f->tree,"/mfd-parent");
-	f->name_node=fdt_path_offset(f->tree,"/mfd-parent/name-child@0");
-	f->compat_node=fdt_path_offset(f->tree,"/mfd-parent/compat-child@1");
-	f->existing_node=fdt_path_offset(f->tree,"/mfd-parent/existing-child@2");
-	f->unwind_good_node=fdt_path_offset(f->tree,"/mfd-parent/unwind-good@3");
-	f->unwind_fail_node=fdt_path_offset(f->tree,"/mfd-parent/unwind-fail@4");
-	f->parent_remove_node=fdt_path_offset(f->tree,"/mfd-parent/parent-remove@5");
-	return f->parent_node<0||f->name_node<0||f->compat_node<0||f->existing_node<0||
-		f->unwind_good_node<0||f->unwind_fail_node<0||f->parent_remove_node<0?EINVAL:0;
+	fdt blob=f->buffer;
+	if(fdt_create_empty_tree(blob,8192))return EINVAL;
+	int parent=mfd_test_add_node(blob,0,"mfd-parent",NULL);
+	if(parent<0||mfd_test_add_node(blob,parent,"name-child@0",NULL)<0||
+	   mfd_test_add_node(blob,parent,"compat-child@1","test,mfd-compatible")<0||
+	   mfd_test_add_node(blob,parent,"existing-child@2",NULL)<0||
+	   mfd_test_add_node(blob,parent,"unwind-good@3",NULL)<0||
+	   mfd_test_add_node(blob,parent,"unwind-fail@4",NULL)<0||
+	   mfd_test_add_node(blob,parent,"parent-remove@5",NULL)<0)return EINVAL;
+	if(!(f->tree=of_tree_create(blob,backend)))return errno?:ENOMEM;
+	of_node root;
+	if(of_tree_get_root(f->tree,&root)||of_get_child_by_name(&root,"mfd-parent",&f->parent_node)||
+	   of_get_child_by_name(&f->parent_node,"name-child@0",&f->name_node)||
+	   of_get_child_by_name(&f->parent_node,"compat-child@1",&f->compat_node)||
+	   of_get_child_by_name(&f->parent_node,"existing-child@2",&f->existing_node)||
+	   of_get_child_by_name(&f->parent_node,"unwind-good@3",&f->unwind_good_node)||
+	   of_get_child_by_name(&f->parent_node,"unwind-fail@4",&f->unwind_fail_node)||
+	   of_get_child_by_name(&f->parent_node,"parent-remove@5",&f->parent_remove_node))return EINVAL;
+	if(backend==OF_BACKEND_UNFLATTENED){
+		int name=fdt_path_offset(blob,"/mfd-parent/name-child@0");
+		int compat=fdt_path_offset(blob,"/mfd-parent/compat-child@1");
+		char*value=(char*)fdt_getprop(blob,compat,"compatible",NULL);
+		if(name<0||!value||fdt_set_name(blob,name,"xxxx-child@0"))return EINVAL;
+		*value='x';
+	}
+	return 0;
 }
 
-static int mfd_selftest(void){
+static int mfd_backend_selftest(of_backend backend){
 	mfd_fixture*f=zalloc(sizeof(*f));
 	device*child;
 	unsigned failed=0;
@@ -163,43 +162,41 @@ static int mfd_selftest(void){
 	mfd_child_probes=0;
 	mfd_child_removes=0;
 	mfd_probe_lock_held=false;
-	if((r=mfd_test_tree(f))!=0)goto out;
+	if((r=mfd_test_tree(f,backend))!=0)goto out;
 	f->parent=mfd_test_device(&mfd_parent_driver,"mfd-selftest-parent-device");
 	if(!f->parent){r=ENOMEM;goto out;}
-	of_node parent_of={.fdt=&f->tree,.node=f->parent_node};
-	if((r=device_fill_of_node_with_parent(f->parent,&parent_of,0))!=0)goto out;
+	if((r=device_fill_of_node(f->parent,&f->parent_node))!=0)goto out;
 	if((r=device_register(drv_system,f->parent))!=0)goto out;
 	f->existing=mfd_test_device(&mfd_child_driver,"mfd-selftest-existing-device");
 	if(!f->existing){r=ENOMEM;goto out;}
-	of_node existing_of={.fdt=&f->tree,.node=f->existing_node};
-	if((r=device_fill_of_node_with_parent(f->existing,&existing_of,f->parent_node))!=0)goto out;
+	if((r=device_fill_of_node(f->existing,&f->existing_node))!=0)goto out;
 	if((r=device_register(f->parent,f->existing))!=0)goto out;
 	check(driver_call_probe(f->parent)==0,"parent probe adds MFD children");
 	check(!mfd_probe_lock_held,"MFD registration from probe does not hold the parent lock");
-	child=device_find_by_node(f->tree,f->name_node);
+	child=device_find_by_of_node(&f->name_node);
 	check(child&&child->driver==&mfd_child_driver&&child->parent==f->parent,"node-name match creates a child device");
 	check(child&&child->status==DEVICE_STOPPED&&mfd_child_probes==0,"MFD children wait for the normal probe pass");
-	child=device_find_by_node(f->tree,f->compat_node);
+	child=device_find_by_of_node(&f->compat_node);
 	check(child&&child->driver==&mfd_child_driver&&child->parent==f->parent,"compatible match creates a child device");
 	check(child&&child->of.match==&mfd_child_matches[0],"compatible child keeps its driver match data");
-	check(device_find_by_node(f->tree,f->existing_node)==f->existing,"existing child node is not duplicated");
+	check(device_find_by_of_node(&f->existing_node)==f->existing,"existing child node is not duplicated");
 	check(list_count((list*)f->parent->children)==3,"overlapping compatible and name cells create each node once");
 	check(!mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))&&
 		list_count((list*)f->parent->children)==3,"repeated registration preserves the existing children");
-	if((child=device_find_by_node(f->tree,f->name_node)))check(driver_call_probe(child)==0,"registered MFD child uses the normal probe entry point");
+	if((child=device_find_by_of_node(&f->name_node)))check(driver_call_probe(child)==0,"registered MFD child uses the normal probe entry point");
 	mfd_remove_fail=true;
 	check(mfd_remove_devices(f->parent)==EBUSY,"failed child teardown retains MFD ownership");
 	check(!mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))&&
 		list_count((list*)f->parent->children)<=3,"retry cannot duplicate an unpublished child retained after failure");
 	mfd_remove_fail=false;
 	check(mfd_remove_devices(f->parent)==0,"MFD children remove before their parent");
-	check(!device_find_by_node(f->tree,f->name_node)&&!device_find_by_node(f->tree,f->compat_node),"MFD removal unregisters created children");
-	check(device_find_by_node(f->tree,f->existing_node)==f->existing,"MFD removal leaves an existing child intact");
+	check(!device_find_by_of_node(&f->name_node)&&!device_find_by_of_node(&f->compat_node),"MFD removal unregisters created children");
+	check(device_find_by_of_node(&f->existing_node)==f->existing,"MFD removal leaves an existing child intact");
 	check(mfd_child_removes==2,"failed child removal is retried once");
 	check(mfd_add_devices(f->parent,mfd_unwind_cells,ARRAY_SIZE(mfd_unwind_cells))==ENOENT,"missing child driver fails the MFD transaction");
-	check(!device_find_by_node(f->tree,f->unwind_good_node),"MFD add failure unwinds earlier children");
+	check(!device_find_by_of_node(&f->unwind_good_node),"MFD add failure unwinds earlier children");
 	check(mfd_add_devices(f->parent,mfd_unwind_cells,ARRAY_SIZE(mfd_unwind_cells))==ENOENT&&
-		!device_find_by_node(f->tree,f->unwind_good_node),"partial add failure remains idempotent on retry");
+		!device_find_by_of_node(&f->unwind_good_node),"partial add failure remains idempotent on retry");
 	check(!mfd_remove_begin(f->parent),"reserve parent teardown before child cleanup");
 	check(mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))==EBUSY,
 		"parent teardown excludes child registration before unpublication");
@@ -211,13 +208,14 @@ static int mfd_selftest(void){
 	check(mfd_remove_add==ENODEV,"parent remove callback cannot add children after unpublication");
 	check(mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))==ENODEV,
 		"unregistered parents cannot acquire new MFD children");
-	check(!device_find_by_node(f->tree,f->parent_remove_node),"parent teardown unregisters its MFD children");
+	check(!device_find_by_of_node(&f->parent_remove_node),"parent teardown unregisters its MFD children");
 	r=0;
 out:
 	if(f->parent&&f->existing&&f->existing->parent)(void)device_unregister(f->existing);
 	mfd_test_free_device(f->existing);
 	if(f->parent&&f->parent->parent)(void)device_unregister(f->parent);
 	mfd_test_free_device(f->parent);
+	of_tree_destroy(f->tree);
 	free(f->buffer);
 	free(f);
 	#undef check
@@ -225,6 +223,14 @@ out:
 	if(failed)log_error("MFD self test: %u failed",failed);
 	else log_info("MFD self test passed");
 	return failed?EIO:0;
+}
+
+static int mfd_selftest(void){
+	for(of_backend backend=OF_BACKEND_BLOB;backend<=OF_BACKEND_UNFLATTENED;backend++){
+		int r=mfd_backend_selftest(backend);
+		if(r)return r;
+	}
+	return 0;
 }
 
 REGISTER_DRIVER_SELFTEST(mfd,"mfd","MFD child device framework",mfd_selftest,SELFTEST_DEFAULT);

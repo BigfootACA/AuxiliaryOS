@@ -7,6 +7,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/mfd.h>
 #include<kernel/core/spinlock.h>
@@ -51,22 +52,22 @@ static void mfd_end(mfd_operation*operation){
 	spinlock_unlock(&mfd_lock);
 }
 
-static bool mfd_node_matches(fdt tree,int node,const mfd_cell*cell){
+static bool mfd_node_matches(of_node*node,const mfd_cell*cell){
 	const char*name;
 	const char*unit;
 	int length;
-	if(cell->of_compatible&&fdt_node_check_compatible(tree,node,cell->of_compatible)==0)return true;
+	if(cell->of_compatible&&of_is_compatible(node,cell->of_compatible))return true;
 	if(!cell->of_name)return false;
-	if(!(name=fdt_get_name(tree,node,&length)))return false;
+	if(!(name=of_node_name(node,&length)))return false;
 	if((unit=memchr(name,'@',(size_t)length)))length=(int)(unit-name);
 	return strlen(cell->of_name)==(size_t)length&&!memcmp(name,cell->of_name,(size_t)length);
 }
 
-static of_match*mfd_find_match(const driver*drv,fdt tree,int node){
+static of_match*mfd_find_match(const driver*drv,of_node*node){
 	of_match*match;
 	if(!drv->of)return NULL;
 	for(match=drv->of;match->compatible;match++)
-		if(fdt_stringlist_search(tree,node,"compatible",match->compatible)>=0)return match;
+		if(of_is_compatible(node,match->compatible))return match;
 	return NULL;
 }
 
@@ -88,7 +89,7 @@ static int mfd_unregister(mfd_device*entry){
 	return 0;
 }
 
-static int mfd_add_node(device*parent,fdt tree,int node,const char*driver_id,mfd_device**created){
+static int mfd_add_node(device*parent,of_node*node,const char*driver_id,mfd_device**created){
 	const driver*drv;
 	mfd_device*entry;
 	device*child;
@@ -97,22 +98,19 @@ static int mfd_add_node(device*parent,fdt tree,int node,const char*driver_id,mfd
 	bool owned=false;
 	spinlock_lock(&mfd_lock);
 	for(entry=mfd_devices;entry;entry=entry->next)
-		if(entry->parent==parent&&entry->child->of.node==node){owned=true;break;}
+		if(entry->parent==parent&&of_node_equal(&entry->child->of,node)){owned=true;break;}
 	spinlock_unlock(&mfd_lock);
 	if(owned)return 0;
-	if(device_find_by_node(tree,node))return 0;
+	if(device_find_by_of_node(node))return 0;
 	if(!(drv=driver_find_by_id(driver_id)))return ENOENT;
 	if(!(entry=zalloc(sizeof(*entry))))return ENOMEM;
 	if(!(child=device_create_by_driver(drv))){
 		free(entry);
 		return errno?:ENOMEM;
 	}
-	of=(of_node){
-		.match=mfd_find_match(drv,tree,node),
-		.fdt=parent->of.fdt,
-		.node=node,
-	};
-	if((r=device_fill_of_node_with_parent(child,&of,parent->of.node))!=0)goto fail;
+	of=*node;
+	of.match=mfd_find_match(drv,node);
+	if((r=device_fill_of_node(child,&of))!=0)goto fail;
 	if((r=device_register(parent,child))!=0)goto fail;
 	entry->parent=parent;
 	entry->child=child;
@@ -145,9 +143,9 @@ static int mfd_unwind(mfd_device*created,int error){
 int mfd_add_devices(device*parent,const mfd_cell*cells,int count){
 	mfd_device*created=NULL;
 	mfd_operation operation;
-	fdt tree;
-	int child,r=0;
-	if(!parent||count<0||(count&&!cells)||!(tree=of_node_get_fdt(&parent->of)))return EINVAL;
+	of_node child;
+	int r=0;
+	if(!parent||count<0||(count&&!cells)||!of_node_is_valid(&parent->of))return EINVAL;
 	if(!device_bus_get(parent))return ENODEV;
 	if(!mfd_begin(&operation,parent,true)){device_bus_put(parent);return EBUSY;}
 	for(int i=0;i<count;i++){
@@ -156,11 +154,11 @@ int mfd_add_devices(device*parent,const mfd_cell*cells,int count){
 			goto fail;
 		}
 	}
-	fdt_for_each_subnode(child,tree,parent->of.node){
-		if(!fdt_is_enabled(tree,child))continue;
+	for(int next=of_get_next_child(&parent->of,NULL,&child);!next;next=of_get_next_child(&parent->of,&child,&child)){
+		if(!of_is_enabled(&child))continue;
 		for(int i=0;i<count;i++){
-			if(!mfd_node_matches(tree,child,&cells[i]))continue;
-			if((r=mfd_add_node(parent,tree,child,cells[i].driver_id,&created))!=0)goto fail;
+			if(!mfd_node_matches(&child,&cells[i]))continue;
+			if((r=mfd_add_node(parent,&child,cells[i].driver_id,&created))!=0)goto fail;
 			break;
 		}
 	}
