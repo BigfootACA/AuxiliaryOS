@@ -244,7 +244,7 @@ static void high_test(void){
 		check(mapping!=MAP_FAILED&&!memcmp(mapping,data,9000),"FUSE private mappings read the complete binary payload");
 		if(mapping!=MAP_FAILED)munmap(mapping,9000);
 		mapping=mmap(NULL,9000,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
-		check(mapping==MAP_FAILED&&errno==ENOTSUP,"FUSE shared writable mappings require writeback support");
+		check(mapping==MAP_FAILED&&errno==ENODEV,"FUSE shared writable mappings require writeback support");
 		if(mapping!=MAP_FAILED)munmap(mapping,9000);
 		check(fsync(fd)==0,"FUSE FSYNC completes");
 		check(umount(MOUNT)==-1&&errno==EBUSY,"busy FUSE unmount returns EBUSY while a child is open");
