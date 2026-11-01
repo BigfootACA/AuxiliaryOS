@@ -307,8 +307,8 @@ run_case(){
 	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
 	[ "$QUIET" = 1 ]||grep -hoE \
-		'(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|'\
-		'kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' \
+		-e '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed' \
+		-e 'kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' \
 		"$log"|sed 's/^/         /'
 	return 0
 }
