@@ -49,10 +49,14 @@ struct fw_node_map{
 	int nid;
 };
 
-static bool range_less(const numa_range_t*left,const numa_range_t*right){
+typedef typeof(*((numa_builder_t*)0)->memory) numa_memory_affinity_t;
+
+static bool range_less(
+	const numa_memory_affinity_t*left,const numa_memory_affinity_t*right
+){
 	if(left->start!=right->start)return left->start<right->start;
 	if(left->end!=right->end)return left->end<right->end;
-	return left->nid<right->nid;
+	return left->fw_nid<right->fw_nid;
 }
 
 static int range_compare(const void*left,const void*right){
