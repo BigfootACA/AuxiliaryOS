@@ -893,6 +893,16 @@ else
 	cat "$LOGDIR/kconfig-host.log"
 	FAILURES=$((FAILURES+1))
 fi
+
+TESTS=$((TESTS+1))
+if python3 "$TOPDIR/utils/test-dtb-compatibles.py" \
+	>"$LOGDIR/dtb-compatibles.log" 2>&1;then
+	say "  ok   DTB coverage checks skip unavailable and helper nodes"
+else
+	echo "FAIL dtb-compatibles"
+	cat "$LOGDIR/dtb-compatibles.log"
+	FAILURES=$((FAILURES+1))
+fi
 # ---------------------------------------------------------------- boots
 say ""
 say "booting..."

@@ -3,6 +3,7 @@
 """Check DTB compatibles against the drivers enabled by a kernel config."""
 import argparse
 import concurrent.futures
+import os
 import pathlib
 import re
 import struct
@@ -65,8 +66,9 @@ def file_compatible_index(item):
 
 def driver_compatible_index(root):
     index = {}
-    files = [(root, path) for path in source_files(root)]
-    with concurrent.futures.ProcessPoolExecutor() as pool:
+    files = [(root, path) for folder in ('kernel/drivers', 'kernel/arch')
+             for path in source_files(root / folder)]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
         for file, values in pool.map(file_compatible_index, files, chunksize=32):
             for value in values:
                 index.setdefault(value, set()).add(file)
@@ -213,28 +215,24 @@ def device_compatibles(root):
     return values, disabled
 
 
-def enabled_symbols(path):
-    symbols = set()
-    for line in pathlib.Path(path).read_text().splitlines():
-        match = re.match(r'CONFIG_([A-Z0-9_]+)=(?:y|m)$', line)
-        if match:
-            symbols.add(match.group(1))
-    return symbols
-
-
-def make_source_symbols(root, files):
-    symbols = {}
-    for path in root.rglob('Makefile'):
-        if not any(str(file).startswith(str(path.parent.relative_to(root)) + '/')
-                   for file in files):
-            continue
-        text = path.read_text(errors='replace')
-        for match in re.finditer(r'CONFIG_([A-Z0-9_]+)', text):
-            folder = path.parent.relative_to(root)
-            for file in files:
-                if str(file).startswith(str(folder) + '/'):
-                    symbols.setdefault(match.group(1), set()).add(file)
-    return symbols
+def linked_sources(build, tree, archiver):
+    result = subprocess.run([archiver, 't', str(build / 'kernel.a')],
+                            text=True, capture_output=True, check=True)
+    sources = set()
+    for member in result.stdout.splitlines():
+        object_path = pathlib.Path(member)
+        if not object_path.is_absolute():
+            object_path = build / object_path
+        sources.add(pathlib.Path(str(object_path.relative_to(build))[:-2]))
+        dependency = object_path.with_suffix('.d')
+        if dependency.is_file():
+            for name in dependency.read_text().replace('\\\n', ' ').split()[1:]:
+                path = pathlib.Path(name)
+                try:
+                    sources.add(path.relative_to(tree) if path.is_absolute() else path)
+                except ValueError:
+                    continue
+    return sources
 
 
 def main():
@@ -246,16 +244,26 @@ def main():
                         help='source tree used to expand DTS includes')
     parser.add_argument('--tree', type=pathlib.Path,
                         default=pathlib.Path(__file__).resolve().parents[1])
+    parser.add_argument('--build-dir', type=pathlib.Path,
+                        help='matching O= build containing kernel.a (default: config directory)')
+    parser.add_argument('--ar', default='ar', help='archiver used to list kernel.a')
     args = parser.parse_args()
+    args.tree = args.tree.resolve()
+    build = (args.build_dir or args.config.parent).resolve()
+    if not (build / 'kernel.a').is_file():
+        parser.error('build kernel.a first and pass its O= directory with --build-dir')
+    if args.config.read_bytes() != (build / '.config').read_bytes():
+        parser.error('config must match the build .config')
     source_tree = args.dts_tree or args.tree
-    index = driver_compatible_index(args.tree / 'kernel' / 'drivers')
-    make_symbols = make_source_symbols(args.tree, set().union(*index.values()))
-    enabled = enabled_symbols(args.config)
+    index = driver_compatible_index(args.tree)
+    linked = linked_sources(build, args.tree, args.ar)
     seen = set()
     source_count = 0
     disabled_count = 0
     missing = []
     for input_path in args.inputs:
+        if not input_path.exists():
+            parser.error(f'device-tree input does not exist: {input_path}')
         paths = [input_path] if input_path.is_file() else sorted(input_path.rglob('*'))
         for path in paths:
             if not path.is_file() or path.suffix not in SOURCE_SUFFIXES | {'.dtb'}:
@@ -267,26 +275,28 @@ def main():
                 print(f'{path}: cannot decode: {error}', file=sys.stderr)
                 return 1
             disabled_count += disabled
-            for value in values:
+            for value in sorted(values):
                 value = normalized_compatible(value)
                 if value in seen:
                     continue
                 seen.add(value)
                 files = index.get(value, set())
                 if not files:
+                    print(f'UNMATCHED {value}')
                     continue
-                symbols = set()
-                for file in files:
-                    symbols.update(make_symbols.get(str(file), set()))
-                symbols = {symbol for symbol in symbols if not symbol.endswith('_SELFTEST')}
-                if symbols and not (symbols & enabled):
-                    missing.append((value, sorted(symbols), sorted(files)))
+                if not (files & linked):
+                    missing.append((value, sorted(files)))
+                else:
+                    print(f'ENABLED {value}: files={",".join(map(str, sorted(files & linked)))}')
     print(f'checked {source_count} sources')
     print(f'compatibles: {len(seen)}')
     print(f'driver-backed compatibles: {sum(value in index for value in seen)}')
+    print(f'unmatched compatibles: {sum(value not in index for value in seen)}')
     print(f'disabled nodes: {disabled_count}')
-    for value, symbols, files in sorted(missing):
-        print(f'MISSING {value}: symbols={",".join(symbols)} files={",".join(files)}')
+    for value, files in sorted(missing):
+        print(f'MISSING {value}: files={",".join(map(str, files))}')
+    if not source_count:
+        parser.error('no device-tree inputs found')
     return 1 if missing else 0
 
 
