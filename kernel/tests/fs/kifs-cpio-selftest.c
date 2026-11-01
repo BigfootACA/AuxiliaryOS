@@ -161,6 +161,26 @@ static int malformed_archive(void){
 	return 0;
 }
 
+static int verified_boot_tail(void){
+	static image image;
+	kifs_cpio*cpio=NULL;
+	size_t end;
+	int r;
+	if((r=build_full(&image)))return r;
+	end=image.len;
+	if(end+36U>IMAGE_CAPACITY)return EIO;
+	memcpy(image.data+end,"AVB0",4);
+	memzero(image.data+end+4,32);
+	if((r=kifs_cpio_create(image.data,end+36U,"/userspace",&cpio)))return r;
+	if(kifs_cpio_count(cpio)!=6||!kifs_cpio_lookup(cpio,"/bin/tool"))r=EIO;
+	kifs_cpio_destroy(cpio);
+	if(r)return r;
+	memcpy(image.data+end,"tail",4);
+	if(kifs_cpio_create(image.data,end+36U,"/userspace",&cpio)!=EBADMSG)
+		return EIO;
+	return 0;
+}
+
 static int unsafe_and_unsupported(void){
 	static const char data[]="x\n";
 	static image image;
@@ -185,6 +205,7 @@ static int kifs_cpio_selftest(void){
 	if((r=full_archive()))return r;
 	if((r=selected_root()))return r;
 	if((r=malformed_archive()))return r;
+	if((r=verified_boot_tail()))return r;
 	if((r=unsafe_and_unsupported()))return r;
 	log_info("kifs cpio source self test passed");
 	return 0;

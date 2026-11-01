@@ -157,6 +157,12 @@ static int scan_archive(const void*image,size_t size,kifs_cpio*cpio,
 		if(!align_size(data_off,format->align,&data_off)||
 			data_off>size||header.filesize>size-data_off)RET(EBADMSG);
 		if(format->trailer(name)){
+			/*
+			 * Firmware may report an initrd extent that also holds the
+			 * verified-boot footer; a valid ramdisk ends before AVB0.
+			 */
+			if(size-data_off>=4U&&!memcmp(data+data_off,"AVB0",4U))
+				return 0;
 			for(size_t i=data_off;i<size;i++)
 				if(data[i])RET(EBADMSG);
 			return 0;
