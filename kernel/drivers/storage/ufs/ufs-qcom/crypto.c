@@ -52,7 +52,7 @@ int qcom_ufs_crypto_evict(
 		(void)mutex_lock_uninterruptible(&q->host->lock);
 		/* Refuse before consuming anything while the hardware is busy or wedged. */
 		if(!q->readonly_bound||q->readonly_evict_error||q->mcq_inflight||q->readonly_pending||
-			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
+			(qcom_ufs_has_legacy(q,q->capabilities)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
 			mutex_unlock(&q->host->lock);return EBUSY;
 		}
 		/* The metadata slot or a bound FBE slot, each evicted once after it was

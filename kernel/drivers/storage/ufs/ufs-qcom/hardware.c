@@ -28,6 +28,11 @@ int qcom_ufs_detect_hardware(qcom_ufs*q){
 	q->hw_version=qcom_ufs_read(q,QCOM_UFS_HW_VERSION);
 	major=qcom_ufs_hw_major(q);
 	if(major<2U||major>7U)return ENODEV;
+	/* SM8550/SM8650 report legacy doorbells as removed despite using them. */
+	if(major==5U||major==6U)q->quirks|=QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP;
+	if((q->quirks&QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP)&&(q->capabilities&UFS_CAP_LEGACY_REMOVED))
+		dev_info(q->dev,"using legacy UFS doorbells despite capability %#x (controller %#x)",
+			q->capabilities,q->hw_version);
 	/* v2 controllers report an unusable UFSHCI version register. */
 	if(major==2U){
 		q->quirks|=QCOM_UFS_QUIRK_BROKEN_HCI_VERSION;

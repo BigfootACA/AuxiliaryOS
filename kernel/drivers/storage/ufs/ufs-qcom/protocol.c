@@ -73,7 +73,7 @@ int qcom_ufs_setup_lists(qcom_ufs*q){
 		if(!r)return 0;
 		if(r!=ENOTSUP)return r;
 	}
-	if (q->capabilities & UFS_CAP_LEGACY_REMOVED)
+	if (!qcom_ufs_has_legacy(q,q->capabilities))
 		return ENOTSUP;
 	if(unlikely(q->length<UFS_REG_UTMRL_RUN_STOP+sizeof(uint32_t)))return ERANGE;
 	if (q->capabilities & UFS_CAP_MCQ) {
@@ -170,7 +170,7 @@ static uint32_t qcom_ufs_doorbell(qcom_ufs *q)
 {
 	if (q->mcq_enabled)
 		return qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_SQD, sizeof(uint32_t));
-	if (!(q->capabilities & UFS_CAP_LEGACY_REMOVED))
+	if (qcom_ufs_has_legacy(q,q->capabilities))
 		return qcom_ufs_read(q, UFS_REG_UTRL_DOORBELL);
 	return 0;
 }
@@ -247,7 +247,7 @@ static int qcom_ufs_issue(
 	if (q->mcq_inflight)
 		return EBUSY;
 	if(!q->mcq_enabled){
-		if(q->capabilities&UFS_CAP_LEGACY_REMOVED)return ENOTSUP;
+		if(!qcom_ufs_has_legacy(q,q->capabilities))return ENOTSUP;
 		if(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0))return EBUSY;
 	}
 	if((r=qcom_ufs_prepare_utrd(q,command_type,direction,length,keyslot,dun))!=0)return r;
@@ -675,7 +675,7 @@ int qcom_ufs_quiesce(qcom_ufs*q){
 		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CONFIG, UFS_MCQ_REG_SQATTR, 0);
 		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CONFIG, UFS_MCQ_REG_CQATTR, 0);
 	}
-	if (!(capabilities & UFS_CAP_LEGACY_REMOVED)) {
+	if (qcom_ufs_has_legacy(q,capabilities)) {
 		if (qcom_ufs_read(q, UFS_REG_UTRL_DOORBELL) & BIT(0)) {
 			qcom_ufs_write(q, UFS_REG_UTRL_CLEAR, ~(uint32_t)BIT(0));
 			r = qcom_ufs_wait(q, UFS_REG_UTRL_DOORBELL, BIT(0), 0, 1000);
@@ -983,7 +983,8 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	if(r){
 		qcom_ufs_readonly_complete_locked(q,cmd,r);
 		if(cmd->crypt_key&&!q->mcq_inflight&&
-			((q->capabilities&UFS_CAP_LEGACY_REMOVED)||!qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))
+			(!qcom_ufs_has_legacy(q,q->capabilities)||
+			 !qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))
 			explicit_bzero(q->bounce,cmd->data_len);
 		if(cmd->device->lun!=0xc4&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
 			cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10)

@@ -384,6 +384,13 @@ static int ufs_qcom_protocol_selftest(void){
 	q.capabilities = UFS_CAP_LEGACY_REMOVED;
 	check(qcom_ufs_setup_lists(&q) == ENOTSUP,
 	      "reject legacy request lists when single doorbell support is removed");
+	q.quirks=QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP;
+	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,
+		UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
+	check(!qcom_ufs_setup_lists(&q)&&!q.mcq_enabled&&
+	      qcom_ufs_read(&q,UFS_REG_UTRL_RUN_STOP)==1U,
+	      "start legacy lists despite the broken removed capability");
+	q.quirks=0;
 	q.capabilities = 0;
 	memzero(ufs_test_registers,sizeof(ufs_test_registers));
 	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
@@ -747,10 +754,25 @@ static int ufs_qcom_protocol_selftest(void){
 		fdt_delprop(ufs_test_tree,0,"limit-gear-rate");
 
 		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x50000000U);
+		mmio_write32(hw.base+UFS_REG_CAPABILITIES,UFS_CAP_LEGACY_REMOVED);
 		mmio_write32(hw.base+QCOM_UFS_PARAM0,5U<<4);
 		check(!qcom_ufs_detect_hardware(&hw)&&
 		      !qcom_ufs_set_gear_limits(&hw)&&hw.gear==5&&hw.rate==1,
 		      "a v5 HS-G5 link is restricted to Rate-A");
+		check(qcom_ufs_has_legacy(&hw,hw.capabilities)&&
+		      hw.capabilities==UFS_CAP_LEGACY_REMOVED,
+		      "v5 keeps the raw capability while enabling legacy doorbells");
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x60000000U);
+		check(!qcom_ufs_detect_hardware(&hw)&&qcom_ufs_has_legacy(&hw,hw.capabilities),
+		      "v6 also ignores the broken legacy doorbell capability");
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x70000000U);
+		check(!qcom_ufs_detect_hardware(&hw)&&!qcom_ufs_has_legacy(&hw,hw.capabilities),
+		      "v7 honors the removed legacy doorbell capability");
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x40000000U);
+		check(!qcom_ufs_detect_hardware(&hw)&&!qcom_ufs_has_legacy(&hw,hw.capabilities),
+		      "v4 does not inherit the later capability quirk");
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x50000000U);
+		check(!qcom_ufs_detect_hardware(&hw),"restore the v5 gear policy fixture");
 		fdt_setprop_string(ufs_test_tree,0,"limit-gear-rate","rate-b");
 		check(!qcom_ufs_set_gear_limits(&hw)&&hw.rate==1,
 		      "limit-gear-rate cannot lift the v5 HS-G5 Rate-A limit");

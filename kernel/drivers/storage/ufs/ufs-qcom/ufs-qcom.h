@@ -136,6 +136,7 @@ static inline bool qcom_ufs_hci_window_valid(size_t length){
 #define QCOM_UFS_QUIRK_BROKEN_HCI_VERSION  BIT(0)
 #define QCOM_UFS_QUIRK_REINIT_MAX_GEAR     BIT(1)
 #define QCOM_UFS_QUIRK_TX_EQ_EXTENDED      BIT(2)
+#define QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP    BIT(3)
 
 #define UFS_PA_LOCAL_TX_LCC_ENABLE       0x155eU
 #define UFS_PA_ACTIVE_TX_LANES           0x1560U
@@ -537,6 +538,10 @@ extern int qcom_ufs_update(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t val
 extern const blk_crypto_ll_ops qcom_ufs_crypto_ops;
 extern int qcom_ufs_crypto_init(qcom_ufs*q);
 extern int qcom_ufs_detect_hardware(qcom_ufs*q);
+static inline bool qcom_ufs_has_legacy(qcom_ufs*q,uint32_t capabilities){
+	return !(capabilities&UFS_CAP_LEGACY_REMOVED)||
+		(q->quirks&QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP);
+}
 extern unsigned qcom_ufs_hs_gear(qcom_ufs*q);
 extern int qcom_ufs_set_gear_limits(qcom_ufs*q);
 extern unsigned qcom_ufs_phy_gear(qcom_ufs*q);
