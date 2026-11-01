@@ -731,6 +731,21 @@ static void diagnostic_race_test(void){
 	r->nodes[1]=(of_node){.fdt=&trees[1],.node=fdt_path_offset(trees[1],"/consumer")};
 	if(!check(!device_register(drv_system,dev),"register alternating deferred suppliers")){free(dev->data);free(dev);return;}
 	device_bus_flush();
+	static uint64_t buf[2048];
+	size_t len;
+	/* Retries can clear the completed reason before every racing read. */
+	check(driver_call_probe(dev)==EPROBE_DEFER,"complete a diagnostic probe before retrying");
+	int error=ipcbus_kproperty_get("/kernel/device/kbus-diagnostic","DeferReason",buf,sizeof(buf),&len,NULL);
+	ipcbus_view reason=ipcbus_view_root(buf,error?0:len,NULL);
+	check(!error&&valid_defer(reason)&&
+		ipcbus_view_type(ipcbus_view_get(reason,"Supplier"))==IPCBUS_TYPE_MAP,
+		"completed deferred probe reports its supplier");
+	error=properties("/kernel/device/kbus-diagnostic",buf,sizeof(buf),&len);
+	reason=ipcbus_view_get(ipcbus_view_root(buf,error?0:len,NULL),"DeferReason");
+	check(!error&&valid_defer(reason)&&
+		ipcbus_view_type(ipcbus_view_get(reason,"Supplier"))==IPCBUS_TYPE_MAP,
+		"completed deferred probe reports its supplier in Properties");
+	unsigned probes=r->probes;
 	task*worker=task_create_kernel_ex("kbus-defer-retry",diagnostic_worker,dev,TASK_PRIORITY_DEFAULT,false);
 	if(!check(worker&&!task_start(worker),"start concurrent deferred retries")){
 		if(worker)task_free(worker);
@@ -739,8 +754,6 @@ static void diagnostic_race_test(void){
 	unsigned reads=0,bulk=0,errors=0,deferred=0;
 	unsigned read_errors=0,read_invalid=0,bulk_errors=0,bulk_invalid=0;
 	int first_read_error=0,first_bulk_error=0;
-	static uint64_t buf[2048];
-	size_t len;
 	for(unsigned i=0;i<200;i++){
 		int error=ipcbus_kproperty_get("/kernel/device/kbus-diagnostic","DeferReason",buf,sizeof(buf),&len,NULL);
 		if(error){
@@ -765,13 +778,13 @@ static void diagnostic_race_test(void){
 		task_msleep(1);
 	}
 	__atomic_store_n(&r->stop,true,__ATOMIC_RELEASE);
-	check(!task_join(worker,NULL)&&r->probes>1&&!r->errors,"repeated deferred probes complete concurrently");
-	if(!reads||!bulk||!deferred||errors)log_warning(
+	check(!task_join(worker,NULL)&&r->probes-probes>1&&!r->errors,"repeated deferred probes complete concurrently");
+	if(!reads||!bulk||errors)log_warning(
 		"diagnostic race: reads=%u bulk=%u deferred=%u errors=%u "
 		"read_errors=%u (first=%d) read_invalid=%u bulk_errors=%u (first=%d) "
 		"bulk_invalid=%u probes=%u",reads,bulk,deferred,errors,
 		read_errors,first_read_error,read_invalid,bulk_errors,first_bulk_error,bulk_invalid,r->probes);
-	check(reads&&bulk&&deferred&&!errors,"DeferReason and Properties decode coherent local diagnostic snapshots");
+	check(reads&&bulk&&!errors,"DeferReason and Properties decode coherent local diagnostic snapshots");
 	free_device(dev);
 }
 
