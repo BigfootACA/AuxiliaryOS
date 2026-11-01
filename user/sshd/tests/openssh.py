@@ -137,6 +137,21 @@ serial = None
 counter = 0
 
 
+def wait_shell_prompt(timeout=90):
+    data = bytearray()
+    limit = time.monotonic() + timeout
+    while time.monotonic() < limit:
+        if not select.select([serial], [], [], 1)[0]:
+            continue
+        chunk = serial.recv(65536)
+        if not chunk:
+            raise RuntimeError("console disconnected before the shell prompt")
+        data.extend(chunk)
+        if re.search(rb"(?:^|[\r\n])[^\r\n]+: / # $", data):
+            return
+    raise TimeoutError("guest shell prompt not ready\n" + data.decode(errors="replace"))
+
+
 def shell(command, timeout=90):
     global counter
     counter += 1
@@ -241,8 +256,22 @@ def interrupted(number, frame):
 signal.signal(signal.SIGTERM, interrupted)
 try:
     serial = wait_socket(console, qemu)
+    if not service_mode:
+        wait_shell_prompt()
+        text = shell("/bin/sh -c 'sleep 30 & echo ORPHAN_PID:$!'", timeout=10)
+        orphan = re.search(r"\nORPHAN_PID:(\d+)\n", text.replace("\r", ""))
+        if not orphan:
+            raise AssertionError("background child PID missing: " + text)
+        shell("kill -0 " + orphan[1] + " && kill " + orphan[1])
+        check(True, "console foreground wait excludes adopted background children")
+        text = shell("/bin/sh -c 'sleep 1; kill -STOP $$; exit 3' | "
+                     "/bin/sh -c 'exit 7'; echo STOPPED:$?")
+        check(f"\nSTOPPED:{128 + signal.SIGSTOP}\n" in text.replace("\r", ""),
+              "console returns control when a pipeline member stops")
+        text = shell("fg; echo RESUMED:$?")
+        check("\nRESUMED:7\n" in text.replace("\r", ""),
+              "resumed pipeline preserves the completed last member status")
     if standalone_mode:
-        time.sleep(3)
         shell("/bin/sh /sshd-standalone.sh")
         wait_listener()
         check(b"/sessions/" not in ssh("cat /proc/self/cgroup"),
@@ -358,7 +387,6 @@ try:
                 ssh("kill -KILL " + " ".join(str(pid) for pid in pids) + " 2>/dev/null || true")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
-    time.sleep(3)
     sources = (ROOT / "user/sshd").glob("*.c")
     check(all(b"/kernel/cgroup" not in source.read_bytes() for source in sources),
           "sshd does not address the kernel cgroup interface")

@@ -265,10 +265,56 @@ static void arithmetic_tests(void){
 	);
 }
 
-int main(void){
+static void process_group_tests(void){
+	char command[256];
+	long group=(long)getpgrp();
+
+	snprintf(command,sizeof(command),"/bin/sh-selftest --check-pgrp %ld",group);
+	expect_script("foreground command stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),"/bin/sh-selftest --check-pgrp %ld | cat",group);
+	expect_script("foreground pipeline stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),"(/bin/sh-selftest --check-pgrp %ld)",group);
+	expect_script("foreground subshell stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),
+		"/bin/sh -c '/bin/sh-selftest --check-pgrp %ld'",group);
+	expect_script("command string keeps the inherited process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),
+		"/bin/sh-selftest --check-pgrp %ld & wait",group);
+	expect_script("background command stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),
+		"printf x | /bin/sh-selftest --check-pgrp %ld & wait",group);
+	expect_script("background pipeline stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	snprintf(command,sizeof(command),
+		"(/bin/sh-selftest --check-pgrp %ld) & wait",group);
+	expect_script("background subshell stays in the shell process group",
+		command,"GROUP_OK\n",0);
+	expect_script("wait for a background pipeline includes every child",
+		"rm -f /tmp/sh-bg-wait; "
+		"(sleep 1; printf READY > /tmp/sh-bg-wait) | true & "
+		"wait $!; test -f /tmp/sh-bg-wait","",0);
+	expect_script("wait preserves a background pipeline exit status",
+		"true | /bin/sh -c 'exit 7' & wait $!","",7);
+	expect_error("noninteractive fg requires job control",
+		"fg",1,"no job control","");
+	expect_error("noninteractive bg requires job control",
+		"bg",1,"no job control","");
+}
+
+int main(int argc,char**argv){
+	if(argc==3&&!strcmp(argv[1],"--check-pgrp")){
+		if(getpgrp()!=strtol(argv[2],NULL,10))return 1;
+		puts("GROUP_OK");return 0;
+	}
 	break_continue_tests();
 	arithmetic_tests();
 	expect_login_shell();
+	process_group_tests();
 	printf("sh selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

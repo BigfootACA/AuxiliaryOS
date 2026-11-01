@@ -66,7 +66,7 @@ int sh_main(int argc,char**argv){
 	int index=1;
 	sh_init_vars(argv[0]);
 	sh_pid=getpid();
-	sh_interactive=isatty(0);
+	sh_interactive=argc==1&&isatty(0);
 	sh_init_job_control();
 	run_login_profile(argv[0]);
 	if(index<argc&&!strcmp(argv[index],"-c"))

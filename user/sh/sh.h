@@ -198,8 +198,10 @@ bool sh_job_builtin_name(const char*name);
 int sh_job_builtin(int argc,char**argv);
 
 void sh_reap_jobs(void);
-void sh_add_job(pid_t pgid,pid_t last_pid,const char*command,bool stopped);
-int sh_wait_foreground(pid_t pgid,pid_t last_pid,const char*command);
+void sh_add_job(pid_t pgid,pid_t last_pid,const char*command,
+	const pid_t*children,size_t count);
+int sh_wait_foreground(pid_t pgid,pid_t last_pid,const char*command,
+	pid_t*children,size_t count);
 int sh_wait_one(pid_t pid);
 void sh_child_signals(void);
 

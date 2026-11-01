@@ -174,12 +174,24 @@ def run(s):
             old_request(channel, m)
 
         t._channel_handler_table[98] = request
-        ch = t.open_session()
-        ch.exec_command("/sshd-session-test hold /home/tester/signal-hup")
-        child = int(ch.makefile("rb").readline())
-        message(t, 98, ch.remote_chanid, "signal", False, "TERM")
-        check(wait(ch.exit_status_ready) and "TERM" in signals and ch.recv_exit_status() == -1,
-              "signal reaches actual command and reports exit-signal")
+        for command in ("/sshd-session-test hold /home/tester/signal-hup",
+                        "/sshd-session-test hold /home/tester/signal-hup | cat",
+                        "(/sshd-session-test hold /home/tester/signal-hup)",
+                        "/sshd-session-test hold /home/tester/signal-hup & wait",
+                        "/sshd-session-test hold /home/tester/signal-hup | cat & wait"):
+            signals.clear()
+            ch = t.open_session()
+            ch.settimeout(5)
+            ch.exec_command(command)
+            stream = ch.makefile("rb")
+            for _ in range(4):
+                line = stream.readline().strip()
+                if line.isdigit():
+                    break
+            child = int(line)
+            message(t, 98, ch.remote_chanid, "signal", False, "TERM")
+            check(wait(ch.exit_status_ready) and "TERM" in signals and ch.recv_exit_status() == -1,
+                  "signal reaches actual command and reports exit-signal: " + command)
         ch = t.open_session(window_size=0)
         ch.exec_command("printf Z")
         time.sleep(.3)
