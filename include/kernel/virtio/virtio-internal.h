@@ -110,4 +110,11 @@ static inline struct virtio_split_queue*virtio_split(virtio_queue*vq){
 	return vq?(struct virtio_split_queue*)vq->priv:NULL;
 }
 
+/*
+ * The PCI transport's per-queue notify cache, from pci.c: set up queues
+ * over a RAM notify region and notify them concurrently. 0, or EIO after
+ * logging what failed.
+ */
+extern int virtio_pci_notify_selftest(void);
+
 #endif

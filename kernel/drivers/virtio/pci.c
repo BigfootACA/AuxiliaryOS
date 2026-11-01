@@ -17,10 +17,13 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/pci/pci.h>
+#include<kernel/task/task-api.h>
 #include<kernel/virtio/virtio.h>
+#include<kernel/virtio/virtio-internal.h>
 #include<platform.h>
 
 #define PCI_CAP_ID_VNDR             0x09
@@ -52,6 +55,9 @@
 #define COMMON_QDEVICE              0x30
 #define COMMON_SIZE                 0x38
 
+/* Queues with a cached notify address: notify runs for every frame. */
+#define VP_NOTIFY_CACHE             64
+
 struct virtio_pci_region{
 	uint8_t*base;
 	uint32_t length;
@@ -60,6 +66,12 @@ struct virtio_pci_region{
 struct virtio_pci{
 	pci_dev*pdev;
 	virtio_device vdev;
+	/* COMMON_QSELECT selects the queue for every following common
+	 * configuration read, so the select and the read must not interleave. */
+	spinlock common_lock;
+	/* Each queue's notify address, read once when it is set up, so a
+	 * notification writes its own address without the common lock. */
+	uint8_t*notify_addr[VP_NOTIFY_CACHE];
 	struct virtio_pci_region common;
 	struct virtio_pci_region notify;
 	struct virtio_pci_region isr;
@@ -187,8 +199,27 @@ static int vp_set_features(virtio_device*vdev,uint64_t features){
 
 static uint16_t vp_get_queue_size(virtio_device*vdev,uint16_t index){
 	struct virtio_pci*vp=vdev->priv;
+	uintn_t flags;
+	uint16_t size;
+	flags=spinlock_lock_irqsave(&vp->common_lock);
 	mmio_write16(vp->common.base+COMMON_QSELECT,index);
-	return mmio_read16(vp->common.base+COMMON_QSIZE);
+	size=mmio_read16(vp->common.base+COMMON_QSIZE);
+	spinlock_unlock_irqrestore(&vp->common_lock,flags);
+	return size;
+}
+
+/*
+ * Where a queue is notified, from the offset the device reports for it.
+ * A region that does not cover the offset has no address.
+ */
+static uint8_t*vp_notify_address(struct virtio_pci*vp,uint16_t offset){
+	uint64_t address=(uint64_t)offset*vp->notify_multiplier;
+	if(address>vp->notify.length||2>vp->notify.length-address)return NULL;
+	return vp->notify.base+address;
+}
+
+static void vp_cache_notify(struct virtio_pci*vp,uint16_t index,uint16_t offset){
+	if(index<VP_NOTIFY_CACHE)vp->notify_addr[index]=vp_notify_address(vp,offset);
 }
 
 static int vp_setup_queue(
@@ -196,16 +227,28 @@ static int vp_setup_queue(
 	dma_addr_t desc,dma_addr_t avail,dma_addr_t used
 ){
 	struct virtio_pci*vp=vdev->priv;
-	uint16_t maximum;
+	uint16_t maximum,notify_offset;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&vp->common_lock);
 	mmio_write16(vp->common.base+COMMON_QSELECT,index);
 	maximum=mmio_read16(vp->common.base+COMMON_QSIZE);
-	if(!maximum||!size||size>maximum)RET(EINVAL);
-	if(mmio_read16(vp->common.base+COMMON_QENABLE))RET(EBUSY);
+	if(!maximum||!size||size>maximum){
+		spinlock_unlock_irqrestore(&vp->common_lock,flags);
+		RET(EINVAL);
+	}
+	if(mmio_read16(vp->common.base+COMMON_QENABLE)){
+		spinlock_unlock_irqrestore(&vp->common_lock,flags);
+		RET(EBUSY);
+	}
 	if(vp->msix){
 		/* All queue interrupts share the single vector allocated above. */
 		mmio_write16(vp->common.base+COMMON_QMSIX,0);
-		if(mmio_read16(vp->common.base+COMMON_QMSIX)==0xffff)RET(EIO);
+		if(mmio_read16(vp->common.base+COMMON_QMSIX)==0xffff){
+			spinlock_unlock_irqrestore(&vp->common_lock,flags);
+			RET(EIO);
+		}
 	}
+	notify_offset=mmio_read16(vp->common.base+COMMON_QNOFF);
 	mmio_write16(vp->common.base+COMMON_QSIZE,size);
 	mmio_write32(vp->common.base+COMMON_QDESC,(uint32_t)desc);
 	mmio_write32(vp->common.base+COMMON_QDESC+4,(uint32_t)(desc>>32));
@@ -214,29 +257,137 @@ static int vp_setup_queue(
 	mmio_write32(vp->common.base+COMMON_QDEVICE,(uint32_t)used);
 	mmio_write32(vp->common.base+COMMON_QDEVICE+4,(uint32_t)(used>>32));
 	mmio_write16(vp->common.base+COMMON_QENABLE,1);
+	vp_cache_notify(vp,index,notify_offset);
+	spinlock_unlock_irqrestore(&vp->common_lock,flags);
 	return 0;
 }
 
 static void vp_del_queue(virtio_device*vdev,uint16_t index){
 	struct virtio_pci*vp=vdev->priv;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&vp->common_lock);
 	mmio_write16(vp->common.base+COMMON_QSELECT,index);
 	mmio_write16(vp->common.base+COMMON_QENABLE,0);
+	if(index<VP_NOTIFY_CACHE)vp->notify_addr[index]=NULL;
+	spinlock_unlock_irqrestore(&vp->common_lock,flags);
 }
 
 static void vp_notify_queue(virtio_device*vdev,uint16_t index){
 	struct virtio_pci*vp=vdev->priv;
+	uint8_t*address=index<VP_NOTIFY_CACHE?vp->notify_addr[index]:NULL;
+	if(likely(address)){
+		mmio_write16(address,index);
+		return;
+	}
+	/* A queue set up outside the cache, or one the notify region does
+	 * not cover: read the offset now rather than lose the notification. */
 	uint16_t offset;
-	uint64_t address;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&vp->common_lock);
 	mmio_write16(vp->common.base+COMMON_QSELECT,index);
 	offset=mmio_read16(vp->common.base+COMMON_QNOFF);
-	address=(uint64_t)offset*vp->notify_multiplier;
-	if(address>vp->notify.length||2>vp->notify.length-address)return;
-	mmio_write16(vp->notify.base+address,index);
+	spinlock_unlock_irqrestore(&vp->common_lock,flags);
+	if((address=vp_notify_address(vp,offset)))mmio_write16(address,index);
+}
+
+typedef struct vp_notify_work{
+	virtio_device*vdev;
+	uint16_t index;
+}vp_notify_work;
+
+static int vp_notify_worker(void*context){
+	vp_notify_work*work=context;
+	for(unsigned i=0;i<2000;i++)vp_notify_queue(work->vdev,work->index);
+	return 0;
+}
+
+/*
+ * The notify cache, checked without a device: queues set up over a RAM
+ * notify region are notified from several tasks at once, and the common
+ * region is absent until the fallback check, so a notification that still
+ * read COMMON_QNOFF would fault rather than pass.
+ */
+int virtio_pci_notify_selftest(void){
+	enum{WORKERS=4,QUEUES=8,BYTES=QUEUES*4};
+	static const uint16_t offsets[QUEUES]={0,1,2,3,4,5,6,7};
+	struct virtio_pci vp;
+	virtio_device vdev;
+	vp_notify_work work[WORKERS];
+	task*threads[WORKERS]={0};
+	uint8_t region[BYTES];
+	uint16_t common[COMMON_SIZE/2];
+	bool live[WORKERS]={0};
+	unsigned started=0;
+	int failed=0;
+	#define vp_check(c,...) do{ \
+		if(!(c)){ \
+			failed++; \
+			log_error("FAIL: %s",#c); \
+			log_error(__VA_ARGS__); \
+		} \
+	}while(0)
+	memzero(&vp,sizeof(vp));
+	memzero(&vdev,sizeof(vdev));
+	memzero(region,sizeof(region));
+	memzero(common,sizeof(common));
+	spinlock_init(&vp.common_lock);
+	vp.notify.base=region,vp.notify.length=sizeof(region),vp.notify_multiplier=4;
+	vdev.priv=&vp;
+	for(uint16_t i=0;i<QUEUES;i++)vp_cache_notify(&vp,i,offsets[i]);
+	for(uint16_t i=0;i<QUEUES;i++)vp_check(
+		vp.notify_addr[i]==region+i*4,
+		"queue %u address %p",i,vp.notify_addr[i]
+	);
+	/* An offset the region does not cover has no address. */
+	vp_cache_notify(&vp,(uint16_t)(QUEUES-1),UINT16_MAX);
+	vp_check(!vp.notify_addr[QUEUES-1],"an uncovered offset has no address");
+	vp_cache_notify(&vp,(uint16_t)(QUEUES-1),offsets[QUEUES-1]);
+	for(unsigned i=0;i<WORKERS;i++){
+		work[i]=(vp_notify_work){.vdev=&vdev,.index=(uint16_t)i};
+		threads[i]=task_create_kernel_ex(
+			"vp-notify",vp_notify_worker,&work[i],
+			TASK_PRIORITY_DEFAULT,false
+		);
+		if(threads[i]&&!task_start(threads[i]))live[i]=true,started++;
+	}
+	vp_check(started==WORKERS,"started %u of %d notify workers",started,WORKERS);
+	for(unsigned i=0;i<WORKERS;i++){
+		int code=-1;
+		if(!threads[i])continue;
+		if(!live[i]){
+			task_free(threads[i]);
+			continue;
+		}
+		if(task_join(threads[i],&code)||code){
+			failed++;
+			log_error("FAIL: notify worker %u ended %d",i,code);
+		}
+	}
+	for(uint16_t i=0;i<WORKERS;i++)vp_check(
+		*(uint16_t*)(region+i*4)==i,
+		"queue %u was notified as %u",i,*(uint16_t*)(region+i*4)
+	);
+	/* Outside the cache a notification reads its offset and still lands. */
+	common[COMMON_QNOFF/2]=3;
+	vp.common.base=(uint8_t*)common,vp.common.length=sizeof(common);
+	vp_notify_queue(&vdev,VP_NOTIFY_CACHE+1U);
+	vp_check(
+		*(uint16_t*)(region+12)==VP_NOTIFY_CACHE+1U,
+		"an uncached queue notified as %u",*(uint16_t*)(region+12)
+	);
+	#undef vp_check
+	return failed?EIO:0;
 }
 
 static void vp_reset(virtio_device*vdev){
+	struct virtio_pci*vp=vdev->priv;
+	uintn_t flags;
 	vp_set_status(vdev,0);
 	(void)vp_get_status(vdev);
+	/* The reset disabled every queue: their addresses are stale. */
+	flags=spinlock_lock_irqsave(&vp->common_lock);
+	memzero(vp->notify_addr,sizeof(vp->notify_addr));
+	spinlock_unlock_irqrestore(&vp->common_lock,flags);
 }
 
 static int vp_read_config(
@@ -318,6 +469,7 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	CHKRET(vp_device_type(pdev,&type));
 	if(unlikely(!(vp=zalloc(sizeof(*vp)))))RET(ENOMEM);
 	vp->pdev=pdev,vp->irq=-1;
+	spinlock_init(&vp->common_lock);
 	if((r=pci_enable_device(pdev))!=0)goto fail;
 	pci_set_master(pdev);
 	{

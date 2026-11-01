@@ -230,6 +230,7 @@ static int virtio_selftest(void){
 	check(!virtio_interrupt_begin(&t.vdev));
 	check(virtio_net_selftest()==0);
 	check(virtio_pci_transport_selftest()==0);
+	check(virtio_pci_notify_selftest()==0);
 	if(failed)log_error("VirtIO self-test: %d failures",failed);
 	else log_info("VirtIO self-test: all checks passed");
 	#undef check
