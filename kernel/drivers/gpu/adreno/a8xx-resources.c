@@ -114,7 +114,7 @@ static int resources(adreno_platform*gpu){
 		.offset=binding->gmu_regs.address-binding->gpu_regs.address,.size=binding->gmu_regs.size};
 	cfg->mmio_count=3U,cfg->chipid=cfg->info->gmu_chipid;
 	cfg->gbif_halt_clear=BIT(3);
-	cfg->gbif=adreno_a830_gbif,cfg->gbif_count=ARRAY_SIZE(adreno_a830_gbif);
+	cfg->gbif=adreno_gen8_gbif,cfg->gbif_count=ARRAY_SIZE(adreno_gen8_gbif);
 	gpu->boot_hub_khz=150000U;
 	gpu->clock_count=binding->downstream?ARRAY_SIZE(downstream):ARRAY_SIZE(names);
 	for(unsigned i=0;i<gpu->clock_count;i++){

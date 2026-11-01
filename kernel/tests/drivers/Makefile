@@ -61,6 +61,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dispcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tcsr-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-clock-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sm8850-resource-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-config-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-deferred-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-dt-selftest.c.o

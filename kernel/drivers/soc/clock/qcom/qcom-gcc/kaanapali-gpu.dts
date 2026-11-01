@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include"qcom-gcc-data.h"
+/ {
+	/* Qualcomm gpucc-canoe.c and qcom,gpucc-canoe.h. */
+	gpucc {
+		compatible = "qcom,canoe-gpucc";
+		num_banks = <1>;
+		/* Internal clock ID, hardware mux selector, DT input index. */
+		parents = <
+			0xffffffff 0 0  19 1 0xffffffff  20 2 0xffffffff
+			19 3 0xffffffff  0xffffffff 5 1  0xffffffff 6 2
+			17 0 0xffffffff  10 0 0xffffffff  15 0 0xffffffff
+			19 0 0xffffffff  0xffffffff 0 0xffffffff
+		>;
+		parent-names = "", "", "", "", "", "", "", "", "", "", "gcc_gpu_gemnoc_gfx_clk";
+		/* Hz, selector, twice the predivider minus one, M, N. */
+		rates = <
+			19200000 0 1 0 0  200000000 2 1 0 0
+			300000000 2 1 0 0  475000000 2 1 0 0
+			575000000 2 1 0 0  700000000 2 1 0 0
+			725000000 2 1 0 0  750000000 2 1 0 0
+			100000000 6 5 0 0  120000000 6 4 0 0
+			150000000 6 3 0 0  200000000 5 5 0 0
+			300000000 5 3 0 0  400000000 5 2 0 0
+		>;
+		dividers = <1 2>;
+		/* Bank, register, bit, mask, assertion delay, present. */
+		reset-registers = <
+			0 0x93a0 0 0 0 1  0 0x907c 0 0 0 1
+			0 0x93e4 0 0 0 1  0 0x9470 0 0 0 1
+			0 0x9314 0 0 0 1  0 0x905c 0 0 0 1
+			0 0x9000 0 0 0 1
+		>;
+		/* Bank, register, mask, value. */
+		inits = <0 0x93a4 1 1  0 0x9008 1 1  0 0x93e8 1 1  0 0x9004 1 1  0 0x90cc 1 1>;
+		supply-names = "vdd_cx", "vdd_mx";
+		supplies = <193 193>;
+		clocks {
+			ahb { id = <0>; label = "gpu_cc_ahb_clk"; type = <QCOM_CLK_BRANCH>; flags = <QCOM_CLK_RATE_PARENT>;
+				offset = <0x90bc>; mask = <1>; halt_reg = <0x90bc>; halt_check = <2>;
+				branch_mode = <2>; parent_start = <6>; parent_count = <1>; };
+			cx-accu { id = <2>; label = "gpu_cc_cx_accu_shift_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x9104>; mask = <1>; halt_reg = <0x9104>; halt_check = <128>; branch_mode = <2>; };
+			cx-gmu { id = <3>; label = "gpu_cc_cx_gmu_clk"; type = <QCOM_CLK_BRANCH>; flags = <(QCOM_CLK_NO_DISABLE | QCOM_CLK_RATE_PARENT)>;
+				offset = <0x90d4>; mask = <1>; halt_reg = <0x90d4>; halt_check = <128>;
+				branch_mode = <2>; parent_start = <7>; parent_count = <1>; };
+			cxo { id = <5>; label = "gpu_cc_cxo_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x90e4>; mask = <1>; halt_reg = <0x90e4>; branch_mode = <2>; };
+			demet { id = <6>; label = "gpu_cc_demet_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x9010>; mask = <1>; halt_reg = <0x9010>; halt_check = <128>; branch_mode = <2>; };
+			dpm { id = <7>; label = "gpu_cc_dpm_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x9108>; mask = <1>; halt_reg = <0x9108>; branch_mode = <2>; };
+			measure { id = <9>; label = "gpu_cc_freq_measure_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x900c>; mask = <1>; halt_reg = <0x900c>; branch_mode = <2>; };
+			gmu-src { id = <10>; label = "gpu_cc_gmu_clk_src"; type = <QCOM_CLK_RCG2>; flags = <(QCOM_CLK_RATE_PARENT | QCOM_CLK_RCG_SHARED)>;
+				offset = <0x9318>; width = <5>; rate_count = <8>; parent_count = <6>; };
+			smmu { id = <11>; label = "gpu_cc_gpu_smmu_vote_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x7000>; mask = <1>; halt_reg = <0x7000>; halt_check = <128>; branch_mode = <2>; };
+			gx-accu { id = <12>; label = "gpu_cc_gx_accu_shift_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x9070>; mask = <1>; halt_reg = <0x9070>; halt_check = <128>; branch_mode = <2>; };
+			gx-gmu { id = <13>; label = "gpu_cc_gx_gmu_clk"; type = <QCOM_CLK_BRANCH>; flags = <QCOM_CLK_RATE_PARENT>;
+				offset = <0x9060>; mask = <1>; halt_reg = <0x9060>;
+				branch_mode = <2>; parent_start = <7>; parent_count = <1>; };
+			hub-aon { id = <14>; label = "gpu_cc_hub_aon_clk"; type = <QCOM_CLK_BRANCH>; flags = <(QCOM_CLK_NO_DISABLE | QCOM_CLK_RATE_PARENT)>;
+				offset = <0x93ec>; mask = <1>; halt_reg = <0x93ec>; halt_check = <128>;
+				branch_mode = <2>; parent_start = <8>; parent_count = <1>; };
+			hub-src { id = <15>; label = "gpu_cc_hub_clk_src"; type = <QCOM_CLK_RCG2>; flags = <(QCOM_CLK_RATE_PARENT | QCOM_CLK_RCG_SHARED)>;
+				offset = <0x93f0>; width = <5>; rate_start = <8>; rate_count = <6>; parent_count = <6>; };
+			hub-cx { id = <16>; label = "gpu_cc_hub_cx_int_clk"; type = <QCOM_CLK_BRANCH>; flags = <(QCOM_CLK_NO_DISABLE | QCOM_CLK_RATE_PARENT)>;
+				offset = <0x90e8>; mask = <1>; halt_reg = <0x90e8>; halt_check = <128>;
+				branch_mode = <2>; parent_start = <8>; parent_count = <1>; };
+			hub-div { id = <17>; label = "gpu_cc_hub_div_clk_src"; type = <QCOM_CLK_DIV_RO>; flags = <QCOM_CLK_RATE_PARENT>;
+				offset = <0x9430>; width = <4>; parent_start = <8>; parent_count = <1>; };
+			memnoc { id = <18>; label = "gpu_cc_memnoc_gfx_clk"; type = <QCOM_CLK_BRANCH>;
+				offset = <0x90ec>; mask = <1>; halt_reg = <0x90ec>; halt_check = <128>;
+				branch_mode = <2>; parent_start = <10>; parent_count = <1>; };
+			pll0 { id = <19>; label = "gpu_cc_pll0"; type = <QCOM_CLK_PLL>; shift = <QCOM_PLL_TYPE_TAYCAN_ELU>; width = <16>; parent_count = <1>; };
+			pll0-even { id = <20>; label = "gpu_cc_pll0_out_even"; type = <QCOM_CLK_PLL_POSTDIV>; flags = <QCOM_CLK_RATE_PARENT>;
+				offset = <0x18>; shift = <10>; width = <4>; rate_count = <1>; parent_start = <9>; parent_count = <1>; };
+		};
+		domains {
+			cx { id = <0>; label = "gpu_cc_cx_gdsc"; gdscr = <0x9080>; hw_ctrl = <0x9094>;
+					flags = <(QCOM_GDSC_VOTABLE | QCOM_GDSC_RETAIN_FF)>; pwrsts = <5>;
+					en_rest_wait = <2>; en_few_wait = <2>; clk_dis_wait = <8>; supply = "vdd_cx"; };
+			smmu { id = <1>; label = "gpu_cc_cx_smmu_gdsc"; gdscr = <0x9080>; hw_ctrl = <0x9094>;
+				flags = <(QCOM_GDSC_VOTABLE | QCOM_GDSC_RETAIN_FF)>; pwrsts = <5>; parent = <0>; dummy_on = <1>; };
+			gmu { id = <2>; label = "gpu_cc_cx_gmu_gdsc"; gdscr = <0x9080>; hw_ctrl = <0x9094>;
+				flags = <(QCOM_GDSC_VOTABLE | QCOM_GDSC_RETAIN_FF)>; pwrsts = <5>; parent = <0>; dummy_on = <1>; };
+		};
+		plls {
+			pll0 { id = <0>; type = <QCOM_PLL_TYPE_TAYCAN_ELU>; l = <0x31>; alpha = <0x7aaa>;
+				config_ctl = <0x25c400e7>; config_ctl_hi = <0x0a8062e0>; config_ctl_hi1 = <0xf51dea20>;
+				user_ctl = <0x408>; user_ctl_hi = <2>; };
+		};
+	};
+	gx {
+		compatible = "qcom,canoe-gx_clkctl";
+		num_banks = <1>;
+		domains {
+			gx { id = <0>; label = "gx_clkctl_gx_gdsc"; gdscr = <0>; flags = <(QCOM_GDSC_POLL_CFG | QCOM_GDSC_RETAIN_FF)>; pwrsts = <5>;
+				en_rest_wait = <2>; en_few_wait = <2>; clk_dis_wait = <15>; dummy_on = <1>; supply = "vdd_gfx"; };
+		};
+	};
+};

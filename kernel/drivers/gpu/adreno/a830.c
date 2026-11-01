@@ -2,11 +2,6 @@
 #include"exec.h"
 #include<kernel/core/sections.h>
 extern const uint8_t _binary_a830_dtb_start[];
-const adreno_reg adreno_a830_gbif[6]={
-	{0x3c03U,0x71e20U},{0x3c04U,0x71e20U},
-	{0x3c05U,0x71e20U},{0x3c06U,0x71e20U},
-	{AD_GBIF_CONFIG,0x20023000U},{AD_GMU_QOS,0x33U},
-};
 
 static const adreno_binding_info binding={
 	.gmu="qcom,adreno-gmu-830.1",.downstream_gmu="qcom,gen8-gmu",
