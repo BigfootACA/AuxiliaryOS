@@ -85,31 +85,30 @@ static intn_t sys_set_mempolicy(
 	return 0;
 }
 
-static int mempolicy_page_node(mm_struct*mm,uintn_t address,unsigned*node){
+static int mempolicy_page_node(mm_struct*mm,uintn_t address){
 	uint8_t level=0;
 	vm_area*a;
 	table_desc*d;
-	if(!mm)RET(EINVAL);
+	if(!mm)ERET(EINVAL);
 	spinlock_lock(&mm->lock);
 	if(!(a=mm_find_area_locked(mm,address))){
 		spinlock_unlock(&mm->lock);
-		RET(EFAULT);
+		ERET(EFAULT);
 	}
 	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 	spinlock_unlock(&mm->lock);
 	if(!d||!d->valid||level!=3){
-		if(mm_populate_user(mm,address))RET(EFAULT);
+		if(mm_populate_user(mm,address))ERET(EFAULT);
 		spinlock_lock(&mm->lock);
 		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 		spinlock_unlock(&mm->lock);
 	}
-	if(!d||!d->valid||level!=3)RET(EFAULT);
+	if(!d||!d->valid||level!=3)ERET(EFAULT);
 	page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
-	if(p){*node=p->nid;return 0;}
+	if(p)return (int)p->nid;
 	int nid=numa_node_for_phys(ADDR_FROM_PAGE(d->page));
-	if(nid==NUMA_NO_NODE)RET(ENOENT);
-	*node=(unsigned)nid;
-	return 0;
+	if(nid==NUMA_NO_NODE)ERET(ENOENT);
+	return nid;
 }
 
 static intn_t sys_get_mempolicy(
@@ -120,7 +119,6 @@ static intn_t sys_get_mempolicy(
 	nodemask_t nodes;
 	mempolicy_t*policy=NULL;
 	mm_struct*mm=task_current()?task_current()->mm:NULL;
-	unsigned node;
 	(void)a5;
 	if(flags&~(MPOL_F_NODE|MPOL_F_ADDR|MPOL_F_MEMS_ALLOWED))return -EINVAL;
 	if((flags&MPOL_F_MEMS_ALLOWED)&&(flags&(MPOL_F_NODE|MPOL_F_ADDR)))
@@ -140,8 +138,8 @@ static intn_t sys_get_mempolicy(
 	}else if(flags&MPOL_F_ADDR){
 		if((result=mempolicy_vma_get(mm,addr,&policy)))return -result;
 		if(flags&MPOL_F_NODE){
-			if((result=mempolicy_page_node(mm,addr,&node)))return -result;
-			value=(int)node;
+			if((result=mempolicy_page_node(mm,addr))<0)return result;
+			value=result;
 		}else{
 			value=policy?
 				(int)(policy->mode|(policy->flags&MPOL_USER_NODEMASK_FLAGS)):
