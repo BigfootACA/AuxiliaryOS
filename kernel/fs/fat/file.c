@@ -31,7 +31,7 @@ static int next_cluster(fat_super*sb,uint32_t current,uint32_t*next){
 
 /* Each table entry is a disk read: continue from the node's cursor rather
  * than walking the chain from its start on every call. */
-static int seek_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
+static int seek_cluster(fat_node*node,uint32_t ordinal){
 	fat_super*sb=node->sb;
 	if(node->read_start!=node->start||!node->read_cluster||ordinal<node->read_index||node->read_chains!=sb->chains){
 		node->read_start=node->start;
@@ -50,7 +50,6 @@ static int seek_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
 		node->read_cluster=next;
 		node->read_index++;
 	}
-	*cluster=node->read_cluster;
 	return 0;
 }
 
@@ -78,7 +77,8 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 		goto out;
 	}
 	ordinal=(uint32_t)(off/bytes);
-	if(unlikely((r=seek_cluster(node,ordinal,&cluster))!=0))goto out;
+	if(unlikely((r=seek_cluster(node,ordinal))!=0))goto out;
+	cluster=node->read_cluster;
 	while(left){
 		/* One disk read spans physically contiguous clusters. */
 		size_t count=MIN(left,bytes-(off%bytes));
