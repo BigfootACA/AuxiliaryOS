@@ -116,6 +116,15 @@ static unit*find_built(const char*name){
 	return NULL;
 }
 
+unit*unit_lookup_stale(const char*name){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		if(strcmp(u->name,name))continue;
+		return u;
+	}
+	return NULL;
+}
+
 static bool link_add(unit*u,int kind,int dir,unit*other){
 	if(u->links[kind][dir].n==u->links[kind][dir].cap){
 		size_t cap=u->links[kind][dir].cap?u->links[kind][dir].cap*2:4;

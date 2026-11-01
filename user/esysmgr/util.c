@@ -230,12 +230,15 @@ int write_text(const char*path,const char*text){
 }
 
 struct linux_dirent64{
-	uint64_t ino;
-	int64_t off;
+	unsigned long long ino;
+	long long off;
 	unsigned short reclen;
 	unsigned char type;
 	char name[];
 };
+
+_Static_assert(offsetof(struct linux_dirent64,name)==19,
+	"Linux getdents64 name offset mismatch");
 
 static int compare_names(const void*a,const void*b){
 	return strcmp(*(char*const*)a,*(char*const*)b);
@@ -246,7 +249,9 @@ char**list_dir(const char*path){
 	char**v;
 	size_t count=0,cap=16;
 	ssize_t n=0;
-	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC),e=0;
+	int fd, e=0;
+	errno=0;
+	fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
 	if(fd<0)return NULL;
 	if(!(v=calloc(cap+1,sizeof(*v)))){
 		close(fd);
@@ -257,7 +262,8 @@ char**list_dir(const char*path){
 	while(!e&&(n=getdents64(fd,buf,sizeof(buf)))>0)for(ssize_t off=0;off<n&&!e;){
 		struct linux_dirent64*d=(void*)(buf+off);
 		off+=d->reclen;
-		if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
+		if(!d->reclen||off>n||d->reclen>256+sizeof(*d)+8){e=EIO;break;}
+		if(!d->name[0]||!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
 		if(count==cap){
 			char**grown=realloc(v,(cap*2+1)*sizeof(*v));
 			if(!grown){

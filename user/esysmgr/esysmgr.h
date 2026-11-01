@@ -335,6 +335,8 @@ extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t
 extern void unit_index_invalidate(void);
 // new forms put in place leave the index be while held, the holder making it dirty after
 extern void unit_index_hold(bool hold);
+// the pre-reload index, for replacing definitions one by one
+extern unit*unit_lookup_stale(const char*name);
 // a unit changed status: to whoever listens
 extern void (*unit_on_change)(unit*u);
 

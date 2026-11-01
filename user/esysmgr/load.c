@@ -300,7 +300,8 @@ static int parse_install(unit*u,const cfg*c,loading*ld){
 		if(!slot)FAIL("%s: install %s is neither wanted-by nor require-by",u->name,c->keys[i]);
 		if(!(*slot=cfg_strings(c->items[i])))FAIL("%s: install %s is a list of units",u->name,c->keys[i]);
 		// each a folder enable makes and links into: a name, never a path
-		for(size_t j=0;(*slot)[j];j++)if(!name_ok((*slot)[j]))FAIL("%s: install %s names %s, which is not a unit name",u->name,c->keys[i],(*slot)[j]);
+		for(size_t j=0;(*slot)[j];j++)if(!name_ok((*slot)[j]))
+			FAIL("%s: install %s names %s, which is not a unit name",u->name,c->keys[i],(*slot)[j]);
 	}
 	return 0;
 	fail:return EINVAL;
@@ -554,13 +555,14 @@ static void discard(loading*ld){
 // the staged units become the live ones
 static void commit(loading*ld){
 	list*l;
+	list_queue staged=ld->units;
 	for(l=units.head;l;l=list_next(l))container_of(l,unit,node)->loaded=false;
 	free_deps(&deps,NULL);
 	deps=ld->deps;
 	ld->deps=(list_queue)list_queue_initiator;
 	unit_index_hold(true);
-	while((l=list_queue_pop(&ld->units))){
-		unit*fresh=container_of(l,unit,node),*u=unit_find(fresh->name);
+	while((l=list_queue_pop(&staged))){
+		unit*fresh=container_of(l,unit,node),*u=unit_lookup_stale(fresh->name);
 		// down, or waiting to start with nothing begun: what it would start as may change now
 		bool idle;
 		if(!u){
@@ -591,6 +593,7 @@ static void commit(loading*ld){
 		 */
 		if(idle)unit_apply_pending(u);
 	}
+	ld->units=(list_queue)list_queue_initiator;
 	// gone from the files: at once if down, a restart due given up, else when it goes down
 	for(l=units.head;l;){
 		unit*u=container_of(l,unit,node);

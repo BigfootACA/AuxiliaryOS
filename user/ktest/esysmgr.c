@@ -655,51 +655,68 @@ static __attribute__((noinline)) void test_session_name(void){
 	check(!call("DaemonReload",NULL),"the unit files load again once it is gone");
 }
 
+static bool session_leader_group(pid_t child,const char*group){
+	static char proc[64],cg[256],want[256];
+	int fd;
+	bool ok;
+
+	if(!group)return false;
+	proc[0]=cg[0]=want[0]=0;
+	snprintf(proc,sizeof(proc),"/proc/%d/cgroup",(int)child);
+	if((fd=open(proc,O_RDONLY))>=0){
+		ssize_t n=read(fd,cg,sizeof(cg)-1);
+		close(fd);
+		if(n>0)cg[n]=0;
+	}
+	ok=!strncmp(group,"/sys/fs/cgroup/esysmgr/",strlen("/sys/fs/cgroup/esysmgr/"));
+	if(ok)snprintf(want,sizeof(want),"/esysmgr%s",group+strlen("/sys/fs/cgroup/esysmgr"));
+	return ok&&strstr(cg,want);
+}
+
 static void test_sessions(void){
 	ipcbus_value*args=ipcbus_value_map();
-	ipcbus_result res={0};
-	char proc[64],cg[256]={0},want[256];
+	ipcbus_result*res=calloc(1,sizeof(*res));
 	const char*group=NULL;
 	int64_t scope=0;
 	uint64_t tasks=0;
 	bool populated=false,ok;
-	pid_t child=fork();
-	int fd,r;
+	pid_t child;
+	int r;
+	if(!res){
+		ipcbus_value_free(args);
+		return;
+	}
+	child=fork();
 	if(child==0)for(;;)pause();
 	check(child>0,"a process for a session scope");
-	if(child<0)return;
+	if(child<0){
+		free(res);
+		return;
+	}
 	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
-	r=session_call("CreateScope",args,&res);
-	group=r?NULL:ipcbus_view_string(ipcbus_view_get(res.value,"group"),NULL);
-	check(!r&&group&&ipcbus_view_int(ipcbus_view_get(res.value,"scope"),&scope)&&scope>0,
+	r=session_call("CreateScope",args,res);
+	group=r?NULL:ipcbus_view_string(ipcbus_view_get(res->value,"group"),NULL);
+	check(!r&&group&&ipcbus_view_int(ipcbus_view_get(res->value,"scope"),&scope)&&scope>0,
 		"a session scope is made for a user and its leader");
-	if(group){
-		snprintf(proc,sizeof(proc),"/proc/%d/cgroup",(int)child);
-		if((fd=open(proc,O_RDONLY))>=0){
-			ssize_t n=read(fd,cg,sizeof(cg)-1);
-			close(fd);
-			if(n>0)cg[n]=0;
-		}
-		ok=!strncmp(group,"/sys/fs/cgroup/esysmgr/",strlen("/sys/fs/cgroup/esysmgr/"));
-		if(ok)snprintf(want,sizeof(want),"/esysmgr%s",group+strlen("/sys/fs/cgroup/esysmgr"));
-		check(ok&&strstr(cg,want),"the leader is in the session's control group");
-	}
+	if(group)check(session_leader_group(child,group),
+		"the leader is in the session's control group");
 	if(!r){
 		session_state((uint64_t)scope,&ok,&populated,&tasks);
 		check(ok&&populated&&tasks,"the scope reports its leader");
 	}
-	if(!r)ipcbus_result_release(bus,&res);
+	if(!r)ipcbus_result_release(bus,res);
 	kill(child,SIGKILL);
 	while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	if(!r){
 		ipcbus_value_free(args);
 		args=ipcbus_value_map();
 		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
-		check(!session_call("Remove",args,&res),"an empty session scope is removed");
-		ipcbus_result_release(bus,&res);
+		check(!session_call("Remove",args,res),"an empty session scope is removed");
+		ipcbus_result_release(bus,res);
 	}
 	ipcbus_value_free(args);
+	free(res);
 	test_session_access();
 	test_session_quota();
 	test_session_owner_death();
@@ -1040,6 +1057,23 @@ static void test_restart_takes_reload(void){
 	reaches("test-edited","stopped",3000);
 	unlink("/run/esysmgr/units/test-edited.yaml");
 	check(!call("DaemonReload",NULL)&&call("Start","test-edited")<0,"and is gone once its file is");
+}
+
+static void test_unit_directory_loading(void){
+	static const char parent[]="name: test-load-parent\ntype: group\n";
+	static const char child[]="name: test-load-child\ntype: group\nwanted-by: [test-load-parent]\n";
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	write_file("/run/esysmgr/units/test-load-parent.yaml",parent);
+	write_file("/run/esysmgr/units/test-load-child.yaml",child);
+	check(!call("DaemonReload",NULL)&&call("Start","test-load-parent")==0&&
+		reaches("test-load-child","started",2000)&&reaches("test-load-parent","started",1000),
+		"directory unit files and wanted-by links load together");
+	call("Stop","test-load-parent");
+	reaches("test-load-child","stopped",2000);
+	unlink("/run/esysmgr/units/test-load-parent.yaml");
+	unlink("/run/esysmgr/units/test-load-child.yaml");
+	check(!call("DaemonReload",NULL)&&call("Start","test-load-parent")<0,"and their directory definitions go");
 }
 
 static void test_second_review(void){
@@ -1479,6 +1513,7 @@ void test_esysmgr(void){
 	test_whoami();
 	test_activation();
 	test_restart_and_reload();
+	test_unit_directory_loading();
 	test_stopping();
 	test_restart_takes_reload();
 	test_cycle();

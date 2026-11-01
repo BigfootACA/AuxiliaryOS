@@ -305,6 +305,9 @@ extern void test_syscall_linux(void);
 extern void test_cgroup(void);
 extern void test_namespace(void);
 extern void test_numa(void);
+extern void test_security_p0_priv(void);
+extern void test_security_p0_ptrace(void);
+extern void test_security_p0_net(void);
 extern void test_esysmgr(void);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);
@@ -11947,6 +11950,9 @@ int main(int argc,char**argv){
 			const char*name;
 			void(*run)(void);
 		}groups[]={
+			{"security-p0",test_security_p0_priv},
+			{"security-p0-ptrace",test_security_p0_ptrace},
+			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
 			{"fuse",test_fuse},
@@ -12125,6 +12131,9 @@ int main(int argc,char**argv){
 	test_signal_kill_stopped();
 	test_threads();
 	test_creds();
+	test_security_p0_priv();
+	test_security_p0_ptrace();
+	test_security_p0_net();
 	test_fsperm();
 	test_procctl();
 	test_cgroup();
