@@ -156,8 +156,9 @@ static size_t packet_hostname(uint8_t*packet,size_t capacity,size_t length,
 	packet[length+1+name_length]=255;
 	write_be16(packet+2,(uint16_t)total);
 	write_be16(packet+IPV4_HEADER+4,(uint16_t)(total-IPV4_HEADER));
-	write_be16(packet+IPV4_HEADER+10,0);
-	write_be16(packet+IPV4_HEADER+10,checksum(packet,IPV4_HEADER));
+	write_be16(packet+IPV4_HEADER+6,0);
+	write_be16(packet+10,0);
+	write_be16(packet+10,checksum(packet,IPV4_HEADER));
 	return total;
 }
 
@@ -436,8 +437,8 @@ static int test_request_rate_and_store(void){
 	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
 	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
 	s->running=true;
-	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,0,
-		0,0);
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,
+		address,0,0);
 	(void)dhcp_server_handle(&d,s,packet,length,0,UINT32_MAX,now);
 	for(unsigned i=0;i<4;i++)dhcp_server_poll(&d,s,now+250*(i+1));
 	length=request_packet(packet,sizeof(packet),2,client,DHCP_REQUEST,
@@ -476,12 +477,13 @@ static int test_hostname_option(void){
 	dhcp_server_lease*lease;
 	size_t length,total;
 	struct test_result r={0};
+	uint32_t address=parse_v4("192.168.50.11");
 	s=setup(&d);
 	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
 	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
 	s->running=true;
-	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,0,
-		0,0);
+	length=request_packet(packet,sizeof(packet),1,client,DHCP_DISCOVER,
+		address,0,0);
 	total=packet_hostname(packet,sizeof(packet),length,"www.example.com");
 	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
 	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));
@@ -492,8 +494,8 @@ static int test_hostname_option(void){
 	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
 	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
 	s->running=true;
-	length=request_packet(packet,sizeof(packet),2,client,DHCP_DISCOVER,0,
-		0,0);
+	length=request_packet(packet,sizeof(packet),2,client,DHCP_DISCOVER,
+		address,0,0);
 	total=packet_hostname(packet,sizeof(packet),length,"-edge-");
 	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
 	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));
@@ -504,8 +506,8 @@ static int test_hostname_option(void){
 	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
 	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
 	s->running=true;
-	length=request_packet(packet,sizeof(packet),3,client,DHCP_DISCOVER,0,
-		0,0);
+	length=request_packet(packet,sizeof(packet),3,client,DHCP_DISCOVER,
+		address,0,0);
 	total=packet_hostname(packet,sizeof(packet),length,"good-name");
 	(void)dhcp_server_handle(&d,s,packet,total,0,UINT32_MAX,1000);
 	lease=dhcp_server_lease_find(s,parse_v4("192.168.50.11"));

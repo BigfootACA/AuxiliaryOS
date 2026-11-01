@@ -1048,7 +1048,7 @@ static int test_privileges(void){
 	struct test_result r={0};
 	struct stat st;
 	const char*target="/tmp/netd-store-target";
-	const char*clients="/var/lib/netd/dhcp/clients";
+	const char*clients="/var/lib/netd/dhcp";
 	pid_t pid;
 	int status=0;
 	if(geteuid())return 0;
@@ -1060,6 +1060,7 @@ static int test_privileges(void){
 		st.st_uid==NETD_DHCP_UID&&st.st_gid==NETD_DHCP_GID&&
 		(st.st_mode&0777)==0700,
 		"keep the parent root-owned and hand only the tree to the daemon");
+	(void)rmdir("/var/lib/netd/dhcp/clients");
 	(void)rmdir(clients);
 	(void)unlink(clients);
 	(void)rmdir(target);

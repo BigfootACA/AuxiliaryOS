@@ -80,18 +80,25 @@ static int bind_ipv4(const char*address,uint16_t port,int type,uint16_t*port_out
 }
 
 static int loopback_alias(const char*address,bool add){
-	struct ifreq ifr;
-	struct sockaddr_in*local=(struct sockaddr_in*)&ifr.ifr_addr;
+	struct aux_ifaddrreq request={0};
+	struct sockaddr_in value={.sin_family=AF_INET};
 	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0),r;
 	if(fd<0)return errno;
-	memset(&ifr,0,sizeof(ifr));
-	strlcpy(ifr.ifr_name,"lo:0",sizeof(ifr.ifr_name));
-	local->sin_family=AF_INET;
-	if(inet_pton(AF_INET,address,&local->sin_addr)!=1){
+	strlcpy(request.ifar_name,"lo",sizeof(request.ifar_name));
+	if(inet_pton(AF_INET,address,&value.sin_addr)!=1){
 		close(fd);
 		return EINVAL;
 	}
-	r=ioctl(fd,add?SIOCSIFADDR:SIOCDIFADDR,&ifr);
+	memcpy(&request.ifar_addr,&value,sizeof(value));
+	if(add){
+		inet_pton(AF_INET,"255.0.0.0",&value.sin_addr);
+		memcpy(&request.ifar_netmask,&value,sizeof(value));
+		inet_pton(AF_INET,"127.255.255.255",&value.sin_addr);
+		memcpy(&request.ifar_broadaddr,&value,sizeof(value));
+		inet_pton(AF_INET,address,&value.sin_addr);
+		memcpy(&request.ifar_addr,&value,sizeof(value));
+	}
+	r=ioctl(fd,add?AUX_SIOCAIFADDR:AUX_SIOCDIFADDR,&request);
 	r=r<0?errno:0;
 	close(fd);
 	return r;
@@ -412,6 +419,8 @@ done:
 static __attribute__((noinline)) int test_tcp_frame_bounds(void){
 	static dnsd d;
 	uint8_t frame[4];
+	uint8_t byte;
+	ssize_t got;
 	int listener,client,r=1,error;
 	struct test_result tests={0};
 	error=loopback_alias("203.0.113.1",true);
@@ -431,11 +440,8 @@ static __attribute__((noinline)) int test_tcp_frame_bounds(void){
 		if(d.ntcp&&d.tcp[0].used)
 			(void)dnsd_listener_data(&d,d.tcp[0].fd,POLLIN,net_now_ms());
 		(void)dnsd_listener_poll(&d,net_now_ms());
-		if(d.ntcp&&d.tcp[0].used){
-			uint8_t byte;
-			ssize_t got=read(client,&byte,1);
-			if(!got||(got<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK))r=0;
-		}
+		got=read(client,&byte,1);
+		if(!got||(got<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK))r=0;
 		if(r)usleep(10000);
 	}
 	test_check(&tests,r==0,"close a TCP client whose DNS frame exceeds the bound");
@@ -454,8 +460,12 @@ static int test_nonblocking_query(void){
 	static dnsd d;
 	dnsd_job*job=NULL;
 	uint64_t started;
-	int result=EPROTO,r;
+	int result=EPROTO,r,error;
+	bool used=false;
 	struct test_result tests={0};
+	error=loopback_alias("203.0.113.1",true);
+	test_check(&tests,!error,"give the blackhole test a routable upstream");
+	if(error)return 1;
 	memset(&d,0,sizeof(d));
 	d.local=cJSON_CreateArray();
 	d.hosts=cJSON_CreateArray();
@@ -463,8 +473,8 @@ static int test_nonblocking_query(void){
 	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
 	d.links[0].servers[0].family=AF_INET;
 	d.links[0].servers[0].port=53;
-	inet_pton(AF_INET,"192.0.2.53",d.links[0].servers[0].address);
-	strlcpy(d.links[0].servers[0].text,"192.0.2.53",
+	inet_pton(AF_INET,"203.0.113.1",d.links[0].servers[0].address);
+	strlcpy(d.links[0].servers[0].text,"203.0.113.1",
 		sizeof(d.links[0].servers[0].text));
 	d.links[0].nservers=1;
 	d.links[0].default_route=true;
@@ -496,10 +506,12 @@ static int test_nonblocking_query(void){
 	dnsd_job_cancel(&d,job);
 	r=dnsd_query_start(&d,&(dnsd_request){.name="x",.type=DNS_TYPE_A,
 		.class_=3,.uid=1000},query_done,&result,NULL);
-	test_check(&tests,d.inflight==0&&r==EINVAL&&!d.jobs,
+	for(size_t i=0;d.jobs&&i<DNSD_MAX_INFLIGHT;i++)if(d.jobs[i].used)used=true;
+	test_check(&tests,d.inflight==0&&r==EINVAL&&!used,
 		"reject a non-IN class before allocating a query job");
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
+	(void)loopback_alias("203.0.113.1",false);
 	return (int)tests.failed;
 }
 

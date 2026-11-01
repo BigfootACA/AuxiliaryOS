@@ -133,7 +133,6 @@ static int test_tcp_bounds(void){
 }
 
 static int test_negative_soa(void){
-	static const char qname[]="a.test";
 	uint8_t packet[128];
 	uint32_t ttl=0;
 	bool negative=false;
@@ -141,9 +140,9 @@ static int test_negative_soa(void){
 	struct test_result r={0};
 	memset(packet,0,sizeof(packet));
 	packet[2]=0x81;packet[3]=0x83;
-	packet[5]=1;packet[7]=1;
-	packet[at++]=(uint8_t)(sizeof(qname)-1);
-	memcpy(packet+at,qname,sizeof(qname)-1);at+=sizeof(qname)-1;
+	packet[5]=1;packet[9]=1;
+	packet[at++]=1;packet[at++]='a';
+	packet[at++]=4;memcpy(packet+at,"test",4);at+=4;
 	packet[at++]=0;
 	packet[at++]=0;packet[at++]=6;
 	packet[at++]=0;packet[at++]=1;
