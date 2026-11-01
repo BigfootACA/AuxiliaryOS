@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<fcntl.h>
 #include<limits.h>
+#include<stdlib.h>
 #include<sys/stat.h>
+#include<time.h>
 #include<unistd.h>
 #include"../shared/network.h"
 #include"tests.h"
@@ -88,6 +90,23 @@ static int test_string_lists(void){
 	return (int)r.failed;
 }
 
+static int test_numbers(void){
+	struct test_result r={0};
+	struct timespec wall,monotonic;
+	char*end=NULL;
+	double first=strtod("  -12.5e1tail",&end);
+	test_check(&r,first==-125.0&&end&&!strcmp(end,"tail"),
+		"parse a signed decimal exponent without long double");
+	double second=strtod("0.125",&end);
+	test_check(&r,second==0.125,"parse a decimal fraction without long double");
+	test_check(&r,!clock_gettime(CLOCK_REALTIME,&wall)&&wall.tv_nsec>=0&&
+		wall.tv_nsec<1000000000L,"read the realtime clock without an RTC");
+	test_check(&r,!clock_gettime(CLOCK_MONOTONIC,&monotonic)&&
+		monotonic.tv_nsec>=0&&monotonic.tv_nsec<1000000000L,
+		"read the monotonic clock");
+	return (int)r.failed;
+}
+
 static int test_files(void){
 	char directory[128],path[160],link[160],text[32];
 	uint8_t mac[6];
@@ -125,6 +144,7 @@ int test_values(void){
 	failed+=test_bus_json();
 	failed+=test_string_lists();
 	failed+=test_files();
+	failed+=test_numbers();
 	printf("nettools values test: %s\n",failed?"failed":"passed");
 	return failed;
 }

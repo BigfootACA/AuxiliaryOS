@@ -616,9 +616,9 @@ static int test_lease_store(void){
 		"\"server\":\"192.0.2.1\",\"infinite\":false,"
 		"\"acquired_wall_ms\":%llu,\"duration_ms\":1000,"
 		"\"renew_after_ms\":500,\"rebind_after_ms\":875}",
-		(unsigned long long)(wall_now-5000));
+		0ULL);
 	base_client(&stored);strlcpy(stored.link,c.link,sizeof(stored.link));
-	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+	test_check(&r,dhcp_lease_restore(&stored,json,strlen(json),5000,
 		1000)==ESTALE,"reject an expired persisted lease");
 	snprintf(json,sizeof(json),"{\"version\":2,\"link\":\"other\","
 		"\"address\":\"192.0.2.10\",\"prefix\":24,"
@@ -631,8 +631,8 @@ static int test_lease_store(void){
 		"\"server\":\"192.0.2.1\",\"infinite\":false,"
 		"\"acquired_wall_ms\":%llu,\"duration_ms\":1000000,"
 		"\"renew_after_ms\":500000,\"rebind_after_ms\":875000}",
-		(unsigned long long)(wall_now-500000));
-	test_check(&r,!dhcp_lease_restore(&stored,json,strlen(json),wall_now,
+		500000ULL);
+	test_check(&r,!dhcp_lease_restore(&stored,json,strlen(json),1000000,
 		1000)&&stored.lease.renew_ms==1000&&
 		stored.lease.rebind_ms==376000&&stored.lease.expire_ms==501000,
 		"preserve the remaining lease lifetime across restart");
@@ -999,7 +999,13 @@ static int test_privileges(void){
 		c.lease.renew_ms=c.lease.acquired_ms+5000;
 		c.lease.rebind_ms=c.lease.acquired_ms+7000;
 		c.lease.expire_ms=c.lease.acquired_ms+9000;
-		if(dhcp_lease_save(&c))_exit(16);
+		{
+			int saved=dhcp_lease_save(&c);
+			if(saved){
+				printf("dhcp lease save error: %d\n",saved);
+				_exit(16);
+			}
+		}
 		if(stat("/var/lib/netd/dhcp/clients",&st)<0||
 		   st.st_uid!=NETD_DHCP_UID||st.st_gid!=NETD_DHCP_GID||
 		   (st.st_mode&0777)!=0700)_exit(19);
@@ -1009,9 +1015,12 @@ static int test_privileges(void){
 		if(dhcp_lease_clear(&c))_exit(18);
 		_exit(0);
 	}
-	if(pid>0&&waitpid(pid,&status,0)==pid)
+	if(pid>0&&waitpid(pid,&status,0)==pid){
+		if(!WIFEXITED(status)||WEXITSTATUS(status))
+			printf("dhcp privilege child status: 0x%x\n",status);
 		test_check(&r,WIFEXITED(status)&&WEXITSTATUS(status)==0,
 			"drop to the DHCP uid with only raw packet access");
+	}
 	return (int)r.failed;
 }
 

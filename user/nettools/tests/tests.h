@@ -28,6 +28,7 @@ extern int test_dhcp_worker(void);
 extern int test_cli(void);
 extern int test_applet(void);
 extern int test_telnetd(void);
+extern int telnetd_test_listener_cleanup(int listener,int*remaining);
 extern int telnetd_test_listener_cloexec(void);
 extern int telnetd_test_master_cleanup(int master,int source,int*replacement,int*remaining);
 

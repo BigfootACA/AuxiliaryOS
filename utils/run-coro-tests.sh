@@ -13,7 +13,6 @@ if [ "$mode" = pack ];then
 		marker=${4:-nettools self test done:}
 	elif [ "$program" = tcp-mass-stress ];then
 		marker=${4:-tcp-mass-stress: 512 mutual TCP streams passed}
-		image=nettools
 		init=/bin/tcp-mass-stress
 	else
 		marker=${4:-coro context: PASS}
@@ -25,8 +24,10 @@ if [ "$mode" = pack ];then
 	if [ "$program" = nettools-selftest ]||[ "$program" = tcp-mass-stress ];then
 		[ "$init" = /bin/nettools ]||cp "$build/user/nettools.elf" \
 			"$out/root/bin/nettools"
-		ln -s nettools "$out/root/bin/iperf3"
-		ln -s nettools "$out/root/bin/telnetd"
+		for applet in arp arping bluetoothctl bluetoothd dhcpd ftpget \
+			ftpput ifconfig iperf3 ip iw nc netcat netctl netd netstat \
+			nslookup ntpd ping pscan rfkill route sshd telnet telnetd tftp \
+			wget whois;do ln -s nettools "$out/root/bin/$applet";done
 		cp "$build/user/coro-selftest.elf" "$out/root/bin/coro-selftest-child"
 	fi
 	printf '%s\n' "$marker" >"$out/expected-marker"

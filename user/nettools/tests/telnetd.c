@@ -9,8 +9,18 @@
 #include<unistd.h>
 #include"tests.h"
 
-#define TELNET_TEST_CLIENTS 64
+#define TELNET_TEST_CLIENTS 128
 #define TELNET_RECONNECT_ATTEMPTS 1000
+#define TELNET_MARKER_ATTEMPTS 5000
+
+typedef struct telnet_marker{
+	int fd;
+	char text[24];
+	size_t length,matched;
+	bool done,failed;
+}telnet_marker;
+
+static struct test_result *listener_result;
 
 static int master_cleanup_root(void*arg){
 	struct test_result*r=arg;
@@ -49,28 +59,108 @@ static int connect_client(uint16_t port){
 	return fd;
 }
 
-static int await_text(int fd,const char*text){
-	size_t matched=0,length=strlen(text);
-	for(unsigned attempts=0;attempts<200;attempts++){
-		struct pollfd event={.fd=fd,.events=POLLIN};
-		int r=poll(&event,1,10);
-		if(r<0&&errno==EINTR)continue;
-		if(r<=0)continue;
-		char bytes[128];
-		ssize_t got=recv(fd,bytes,sizeof(bytes),0);
-		if(got<=0){return -1;}
-		for(ssize_t i=0;i<got;i++){
-			if(bytes[i]==text[matched]){
-				if(++matched==length)return 0;
-			}else matched=bytes[i]==text[0]?1:0;
-		}
+static int connect_retry(uint16_t port){
+	for(unsigned i=0;i<TELNET_RECONNECT_ATTEMPTS;i++){
+		int fd=connect_client(port);
+		if(fd>=0)return fd;
+		usleep(10000);
 	}
 	return -1;
 }
 
-static int client_ready(int fd){
-	if(send(fd,"TELNET-READY",12,MSG_NOSIGNAL)!=12)return -1;
-	return await_text(fd,"TELNET-READY");
+static int send_marker(int fd,const char*text,size_t length){
+	size_t done=0;
+	while(done<length){
+		ssize_t sent=send(fd,text+done,length-done,MSG_NOSIGNAL);
+		if(sent<0&&errno==EINTR)continue;
+		if(sent<=0)return -1;
+		done+=(size_t)sent;
+	}
+	return 0;
+}
+
+static int clients_ready(int*clients,unsigned count,unsigned generation,
+	const char*description,struct test_result*r){
+	telnet_marker*markers=calloc(TELNET_TEST_CLIENTS,sizeof(*markers));
+	unsigned remaining=count;
+	if(!markers)return -1;
+	for(unsigned i=0;i<count;i++){
+		markers[i].fd=clients[i];
+		snprintf(markers[i].text,sizeof(markers[i].text),
+			"TELNET-%u-%03u\r\n",generation,i);
+		markers[i].length=strlen(markers[i].text);
+		if(send_marker(clients[i],markers[i].text,markers[i].length)<0)
+			markers[i].failed=true,remaining--;
+	}
+	for(unsigned attempt=0;attempt<TELNET_MARKER_ATTEMPTS&&remaining;attempt++){
+		struct pollfd events[TELNET_TEST_CLIENTS];
+		unsigned active=0;
+		for(unsigned i=0;i<count;i++){
+			if(markers[i].done||markers[i].failed)continue;
+			events[active++]=(struct pollfd){.fd=markers[i].fd,.events=POLLIN};
+		}
+		int ready=poll(events,active,10);
+		if(ready<0&&errno==EINTR){attempt--;continue;}
+		if(ready<=0)continue;
+		for(unsigned n=0;n<active;n++){
+			if(!(events[n].revents&(POLLIN|POLLHUP|POLLERR)))continue;
+			char bytes[128];
+			ssize_t got=recv(events[n].fd,bytes,sizeof(bytes),0);
+			if(got<=0){
+				for(unsigned i=0;i<count;i++)if(markers[i].fd==events[n].fd&&
+				   !markers[i].done&&!markers[i].failed){
+					markers[i].failed=true;remaining--;
+				}
+				continue;
+			}
+			for(unsigned i=0;i<count;i++){
+				telnet_marker*m=&markers[i];
+				if(m->fd!=events[n].fd||m->done||m->failed)continue;
+				for(ssize_t at=0;at<got;at++){
+					if(bytes[at]==m->text[m->matched]){
+						if(++m->matched==m->length){
+							m->done=true;remaining--;break;
+						}
+					}else m->matched=bytes[at]==m->text[0]?1:0;
+				}
+			}
+		}
+	}
+	test_check(r,remaining==0,description);
+	free(markers);
+	return remaining?-1:0;
+}
+
+static int listener_cleanup_root(void*arg){
+	coro_scope*scopes[64]={0};
+	unsigned count=0;
+	int pair[2],remaining=-1,result;
+	(void)arg;
+	/* Exhaust this task's scope slots so telnet_server_root cannot admit sessions. */
+	while(count<sizeof(scopes)/sizeof(scopes[0])){
+		scopes[count]=coro_scope_open(CORO_NEVER);
+		if(!scopes[count])break;
+		count++;
+	}
+	if(count!=sizeof(scopes)/sizeof(scopes[0])||errno!=EAGAIN)return -errno;
+	if(pipe2(pair,O_CLOEXEC)<0)return -errno;
+	result=telnetd_test_listener_cleanup(pair[0],&remaining);
+	bool closed=fcntl(pair[0],F_GETFD)<0&&errno==EBADF;
+	close(pair[1]);
+	test_check(listener_result,result<0&&remaining==-1&&closed,
+		"failed session scope closes its listener exactly once");
+	for(unsigned i=0;i<count;i++)
+		if(coro_scope_close(scopes[i])<0)return -errno;
+	coro_fd*owned=NULL;
+	if(pipe2(pair,O_CLOEXEC)<0||coro_fd_adopt(pair[0],&owned)<0)return -errno;
+	result=telnetd_test_listener_cleanup(pair[0],&remaining);
+	closed=fcntl(pair[0],F_GETFD)<0&&errno==EBADF;
+	close(pair[1]);
+	test_check(listener_result,result<0&&remaining==-1&&closed,
+		"failed listener adoption leaves one teardown owner");
+	int detached;
+	if(coro_fd_detach(owned,&detached)<0)return -errno;
+	return 0;
 }
 
 int test_telnetd(void){
@@ -80,10 +170,16 @@ int test_telnetd(void){
 		"run pty adoption failure ownership test");
 	test_check(&r,telnetd_test_listener_cloexec()==1,
 		"telnet listener is close-on-exec before launcher startup");
+	coro_config cleanup_config={.max_tasks=8,
+		.max_stack_bytes=8*CORO_STACK_DEFAULT,.stack_size=CORO_STACK_DEFAULT};
+	listener_result=&r;
+	int cleanup=coro_run(&cleanup_config,listener_cleanup_root,NULL);
+	test_check(&r,cleanup==0,"run telnet listener ownership tests");
 	int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,IPPROTO_TCP);
 	struct sockaddr_in address={.sin_family=AF_INET,
 		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},.sin_port=htons(29999)};
-	int clients[TELNET_TEST_CLIENTS],status=0,connected=0,ready=0,listening=0;
+	int clients[TELNET_TEST_CLIENTS],status=0,listening=0;
+	for(unsigned i=0;i<TELNET_TEST_CLIENTS;i++)clients[i]=-1;
 	if(fd<0||bind(fd,(struct sockaddr*)&address,sizeof(address))<0){
 		if(fd>=0)close(fd);
 		return 1;
@@ -107,30 +203,30 @@ int test_telnetd(void){
 	}
 	test_check(&r,listening,"start the test telnetd instance");
 	for(unsigned i=0;i<TELNET_TEST_CLIENTS;i++){
-		clients[connected]=connect_client(ntohs(address.sin_port));
-		if(clients[connected]<0)break;
-		connected++;
+		clients[i]=connect_retry(ntohs(address.sin_port));
+		if(clients[i]<0)break;
 	}
+	unsigned connected=0;
+	for(unsigned i=0;i<TELNET_TEST_CLIENTS;i++)if(clients[i]>=0)connected++;
 	test_check(&r,connected==TELNET_TEST_CLIENTS,
-		"telnetd accepts many simultaneous clients");
-	for(int i=0;i<connected;i++){
-		if(client_ready(clients[i])==0)ready++;
-	}
-	test_check(&r,ready==TELNET_TEST_CLIENTS,
-		"each accepted client reaches an isolated login session");
-	for(int i=0;i<connected;i++)close(clients[i]);
+		"telnetd reaches its 128-session admission limit");
+	clients_ready(clients,connected,1,
+		"all 128 login sessions make concurrent progress",&r);
+	for(unsigned i=0;i<TELNET_TEST_CLIENTS;i++)close(clients[i]);
 	fd=-1;
 	int replacement_ready=0;
 	for(unsigned i=0;i<TELNET_RECONNECT_ATTEMPTS&&fd<0;i++){
 		usleep(10000);
 		fd=connect_client(ntohs(address.sin_port));
 		if(fd>=0){
-			replacement_ready=client_ready(fd)==0;
+			int probe[1]={fd};
+			replacement_ready=clients_ready(probe,1,2,
+				"probe replacement session",&(struct test_result){0})==0;
 			if(!replacement_ready)close(fd),fd=-1;
 		}
 	}
 	test_check(&r,fd>=0&&replacement_ready,
-		"abrupt disconnects leave telnetd accepting clients");
+		"abrupt disconnect replacement reports progress");
 	if(fd>=0)close(fd);
 	kill(child,SIGTERM);
 	while(waitpid(child,&status,0)<0&&errno==EINTR);
