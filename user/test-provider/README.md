@@ -52,9 +52,17 @@ filtered sample does not advance it. Injection uses a deterministic monotonic
 | display | `preset`: `phone-watch` or `watch-eink`; exactly two outputs | Bounded geometry, shape and refresh caps; `present` and `tick` distinguish submitted and completed model updates; E-ink requires periodic full refresh. |
 | topology | Initial unknown angle and connected sensor | `angle` (-1 or 0..180), `connected`, `dock`; hysteresis and angle filtering, 200 ms dock debounce, tabletop regions, immediate detach. |
 | policy | Unknown driving state and initial power limits | `driving`, `battery`, `thermal`, `requestedProfile`, `requestedHz`, `connected`; unknown/missing driving restricts policy, power requests are clamped, limits have their own revision. |
+| input | A leased seat and outputs; all touch slots unassigned | Numeric evdev events, trigger axes, hats/buttons, CEC focus, slots and unique tracking IDs, terminal SYN_REPORT, focus/lease cancellation. |
+
+Input mutation enters through `/desktop/wm/test-ff-provider-input/Inject`.
+This test endpoint accepts the same authenticated lease and emits the input
+contract's validated reports; it exposes no kernel method proxy. It is a
+fixture adapter for the explicitly selected test session. It does not claim
+production window routing, gesture policy or compositor acceptance.
 
 Closing the harness Lifetime method or exiting its process revokes the lease.
-Revocation clears active state and makes driving unknown.
+Revocation clears active state, makes driving unknown, and emits cancellation
+for active touch slots and held controls once.
 A revoked lease cannot configure or inject again.
 Disconnecting the harness connection also closes the publication connection
 and removes the provider objects.

@@ -1,0 +1,15 @@
+name: test-provider-input
+type: service
+description: Scoped controller and touch fixtures
+service:
+  mode: foreground
+  console: log
+  security:
+    role: service
+  bus-own:
+    - /system/desktop-test/ff-provider-input
+    - /desktop/wm/test-ff-provider-input
+  bus-lease: true
+  actions:
+    start:
+      execute: [/kifs/bin/test-provider, input, ff-provider-input]

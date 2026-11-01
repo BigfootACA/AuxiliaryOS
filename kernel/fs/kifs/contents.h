@@ -24,6 +24,7 @@ KIFS_BIN(test_provider,test-provider)
 KIFS_UNIT(unit_test_provider_display,test-provider-display)
 KIFS_UNIT(unit_test_provider_topology,test-provider-topology)
 KIFS_UNIT(unit_test_provider_policy,test-provider-policy)
+KIFS_UNIT(unit_test_provider_input,test-provider-input)
 KIFS_MASKED_FILE(unit_test_reservation_conflict,"/etc/esysmgr/units/test-reservation-conflict.yaml",UNITDIR,/test-reservation-conflict.yaml,0444)
 #endif
 KIFS_APP(esysctl,esysmgr)
