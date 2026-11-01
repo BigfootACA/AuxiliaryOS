@@ -8,6 +8,7 @@
 #include"handoff-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/nsproxy.h>
 
 size_t task_thread_count(pid_t tgid){
 	list*l;
@@ -273,6 +274,20 @@ static noreturn void task_exit_common(int code,int sig){
 			!task_group_alive_locked(t))zap=true;
 		sched_lock_release();
 		if(zap)task_zap_pid_namespace(t,ns);
+	}
+	/*
+	 * Namespaces belong to the process, not to its waitable zombie: release
+	 * them here so a task reference held by an observer cannot delay mount
+	 * teardown after the parent has waited for this task.
+	 */
+	{
+		nsproxy*proxy;
+		spinlock_lock(&t->context_lock);
+		proxy=t->nsproxy;
+		t->nsproxy=NULL;
+		t->context_generation++;
+		spinlock_unlock(&t->context_lock);
+		nsproxy_put(proxy);
 	}
 	sched_lock_acquire();
 	/* An exiting task must never leave a stale run/wait queue link behind. */
