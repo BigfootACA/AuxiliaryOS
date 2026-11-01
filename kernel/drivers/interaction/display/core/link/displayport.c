@@ -9,6 +9,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<kernel/core/kernel.h>
 #include<kernel/interaction/display/display.h>
 
 static spinlock dp_aux_lock=spinlock_initiator;
@@ -49,6 +50,21 @@ int display_dp_aux_transfer(display_dp_aux*aux,uint8_t request,uint32_t address,
 	return aux->ops->transfer(aux,request,address,buffer,size);
 }
 
+static int dp_dpcd_access(
+	display_dp_aux*aux,uint8_t request,uint32_t address,void*buffer,size_t size
+){
+	int r=0,first=0;
+
+	for(unsigned int retry=0;retry<32;retry++){
+		if(r&&r!=-ETIMEDOUT)usleep(500);
+		r=display_dp_aux_transfer(aux,request,address,buffer,size);
+		if(r==(int)size)return 0;
+		if(r>=0)r=-EPROTO;
+		if(!first)first=r;
+	}
+	return first;
+}
+
 int display_dp_dpcd_read(display_dp_aux*aux,uint32_t address,void*buffer,size_t size){
 	uint8_t*at=buffer;
 	size_t chunk;
@@ -56,9 +72,8 @@ int display_dp_dpcd_read(display_dp_aux*aux,uint32_t address,void*buffer,size_t 
 	if(unlikely(!buffer&&size))RET(EINVAL);
 	while(size){
 		chunk=MIN(size,(size_t)16);
-		r=display_dp_aux_transfer(aux,DISPLAY_DP_AUX_NATIVE_READ,address,at,chunk);
+		r=dp_dpcd_access(aux,DISPLAY_DP_AUX_NATIVE_READ,address,at,chunk);
 		if(r<0)return r;
-		if((size_t)r!=chunk)RET(EIO);
 		address+=(uint32_t)chunk,at+=chunk,size-=chunk;
 	}
 	return 0;
@@ -71,9 +86,8 @@ int display_dp_dpcd_write(display_dp_aux*aux,uint32_t address,const void*buffer,
 	if(unlikely(!buffer&&size))RET(EINVAL);
 	while(size){
 		chunk=MIN(size,(size_t)16);
-		r=display_dp_aux_transfer(aux,DISPLAY_DP_AUX_NATIVE_WRITE,address,(void*)at,chunk);
+		r=dp_dpcd_access(aux,DISPLAY_DP_AUX_NATIVE_WRITE,address,(void*)at,chunk);
 		if(r<0)return r;
-		if((size_t)r!=chunk)RET(EIO);
 		address+=(uint32_t)chunk,at+=chunk,size-=chunk;
 	}
 	return 0;

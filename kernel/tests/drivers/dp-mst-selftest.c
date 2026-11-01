@@ -27,6 +27,7 @@ struct mst_fixture {
 	unsigned int allocations;
 	unsigned int removals;
 	unsigned int table_writes;
+	unsigned int service_timeouts,reply_timeouts,ack_timeouts;
 	uint8_t sequence;
 	uint8_t local_slots;
 	bool enabled;
@@ -190,6 +191,14 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 	int error;
 
 	if (request == DISPLAY_DP_AUX_NATIVE_READ) {
+		if (address == 0x2003 && fixture->service_timeouts) {
+			fixture->service_timeouts--;
+			return -ETIMEDOUT;
+		}
+		if (address == 0x1400 && fixture->reply_timeouts) {
+			fixture->reply_timeouts--;
+			return -ETIMEDOUT;
+		}
 		if (address == 0x21 && length == 1)
 			data[0] = 1;
 		else if (address == 0x2003 && length == 1)
@@ -226,6 +235,10 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 		fixture->table_writes++;
 		fixture->local_slots = data[0] ? data[2] : 0;
 	} else if (address == 0x2003 && length == 1 && data[0] == 0x10) {
+		if (fixture->ack_timeouts) {
+			fixture->ack_timeouts--;
+			return -ETIMEDOUT;
+		}
 		fixture->response_offset += fixture->chunk_payload;
 		if (fixture->response_offset < fixture->response_size) {
 			error = fixture_chunk(fixture);
@@ -1013,9 +1026,15 @@ static int mst_selftest(void)
 	check(!display_dp_mst_payload_prepare(&fixture->mst, &payload) &&
 	      payload.local && !payload.remote && fixture->local_slots == 14,
 	      "stage local timeslots before ACT and remote allocation");
+	fixture->service_timeouts = 1;
+	fixture->reply_timeouts = 1;
+	fixture->ack_timeouts = 1;
 	check(!display_dp_mst_payload_complete(&fixture->mst, &payload) &&
 	      payload.remote && fixture->allocations == 1,
 	      "finish payload allocation only after ACT handled and branch ACK");
+	check(!fixture->service_timeouts && !fixture->reply_timeouts &&
+	      !fixture->ack_timeouts && !fixture->removals && payload.local && payload.remote,
+	      "native AUX recovery keeps one MST allocation without rollback or resending sideband");
 	check(!display_dp_mst_payload_release(&fixture->mst, &payload) &&
 	      !payload.local && !payload.remote && !fixture->local_slots &&
 	      !fixture->mst.slots_used && !fixture->mst.vcpi_used,

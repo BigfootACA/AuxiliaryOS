@@ -100,7 +100,7 @@ retry:
 	__atomic_store_n(&dp->aux_busy,false,__ATOMIC_RELEASE);
 	qcom_dp_aux_write(dp,REG_DP_AUX_TRANS_CTRL,qcom_dp_aux_read(dp,REG_DP_AUX_TRANS_CTRL)&~DP_AUX_TRANS_GO);
 	if(!r)r=qcom_dp_aux_status_error(status,native);
-	if(r==EAGAIN&&retries++<7U){
+	if(r==EAGAIN&&!native&&retries++<7U){
 		usleep(400);
 		goto retry;
 	}
