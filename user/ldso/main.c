@@ -121,6 +121,7 @@ int ldso_main(void*sp_arg){
 	main_mod=&ldso_mods[0];
 	ldso_memset(main_mod,0,sizeof(*main_mod));
 	main_mod->used=true;
+	main_mod->executable=true;
 	main_mod->order=ldso_order_next();
 	ldso_strlcpy(main_mod->name_buf,ldso_program,sizeof(main_mod->name_buf));
 	main_mod->name=main_mod->name_buf;

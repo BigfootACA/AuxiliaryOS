@@ -139,6 +139,7 @@ typedef struct ldso_module{
 	unsigned constructed:1;
 	unsigned destroyed:1;
 	unsigned nodelete:1;
+	unsigned executable:1;
 	bool relocated;
 }ldso_module;
 

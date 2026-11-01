@@ -419,7 +419,8 @@ Elf_Addr ldso_find_sym(const char*name,ldso_module**owner){
 }
 
 static int lookup_for(
-	ldso_module*mod,const char*name,ldso_module**owner,Elf_Sym**symbol
+	ldso_module*mod,const char*name,const ldso_module*skip,
+	ldso_module**owner,Elf_Sym**symbol
 ){
 	uintn_t exported=ldso_find_export(name);
 	if(exported){
@@ -428,25 +429,49 @@ static int lookup_for(
 	}
 	for(size_t i=0;i<mod->scope_count;i++){
 		ldso_module*candidate=mod->scope[i];
-		if(!candidate||!candidate->used)continue;
+		if(candidate==skip||!candidate||!candidate->used)continue;
 		if(ldso_lookup_module(candidate,name,symbol)){
 			if(owner)*owner=candidate;
 			return 1;
 		}
 	}
-	if(!mod->scope_count)return ldso_lookup_global(name,owner,symbol);
+	if(!mod->scope_count){
+		unsigned long long after=0;
+		ldso_module*candidate;
+		while((candidate=ldso_global_next(&after))){
+			if(candidate==skip||!candidate->used)continue;
+			if(ldso_lookup_module(candidate,name,symbol)){
+				if(owner)*owner=candidate;
+				return 1;
+			}
+		}
+	}
 	return 0;
 }
 
-static Elf_Addr ldso_find_module_sym(ldso_module*mod,uint32_t sym,const char*name){
+static Elf_Addr ldso_find_module_sym(
+	ldso_module*mod,uint32_t sym,const char*name,bool copy
+){
 	ldso_module*owner=NULL;
 	Elf_Sym*symbol=NULL;
 	Elf_Addr value;
 	if(!mod||sym>=mod->sym_count||!name)return 0;
 	value=ldso_find_export(name);
-	if(!value&&lookup_for(mod,name,&owner,&symbol))
+	if(!value&&lookup_for(mod,name,copy?mod:NULL,&owner,&symbol))
 		value=owner->base+(Elf_Addr)symbol->st_value;
 	return value;
+}
+
+static int is_copy_reloc(ldso_module*mod,uint32_t type,uint32_t sym){
+	if(type!=LDSO_R_COPY)return 0;
+#if defined(__riscv__)
+	/* RISC-V assigns COPY and GLOB_DAT the same relocation number. */
+	return mod->executable&&sym<mod->sym_count&&
+		mod->symtab[sym].st_shndx!=SHN_UNDEF;
+#else
+	(void)mod;(void)sym;
+	return 1;
+#endif
 }
 
 static int is_tls_reloc(uint32_t type){
@@ -474,6 +499,8 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 	for(i=0;i<count;i++){
 		uint32_t type=ELF_R_TYPE(rela[i].r_info);
 		uint32_t sym=ELF_R_SYM(rela[i].r_info);
+		int copy=is_copy_reloc(mod,type,sym);
+		size_t width=sizeof(Elf_Addr);
 		uintn_t where_address;
 		Elf_Addr*where;
 		Elf_Addr value=0;
@@ -498,10 +525,19 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 			);
 			return -1;
 		}
+		if(copy){
+			if(!sym||sym>=mod->sym_count){
+				ldso_error_set(LDSO_ERR_SYMBOL,"invalid symbol index in ",
+					mod->name,NULL);
+				return -1;
+			}
+			width=(size_t)mod->symtab[sym].st_size;
+			if(!width)return -1;
+		}
 		where_address=mod->base+(uintn_t)rela[i].r_offset;
 		if((where_address<writable_start||where_address>writable_end||
-			sizeof(Elf_Addr)>writable_end-where_address)&&
-			!writable_range(mod,where_address,sizeof(Elf_Addr),
+			width>writable_end-where_address)&&
+			!writable_range(mod,where_address,width,
 				&writable_start,&writable_end)){
 			ldso_error_set(
 				LDSO_ERR_RELOC,"relocation outside writable segment in ",
@@ -526,13 +562,21 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 				return -1;
 			}
 			/* The relocation already named the symbol. */
-			value=ldso_find_module_sym(mod,sym,name);
+			value=ldso_find_module_sym(mod,sym,name,copy);
 			if(!value&&ELF_ST_BIND(mod->symtab[sym].st_info)!=STB_WEAK){
 				ldso_error_set(LDSO_ERR_SYMBOL,
 					"undefined symbol: ",name,NULL
 				);
 				return -1;
 			}
+		}
+		if(copy){
+			if(!value){
+				ldso_error_set(LDSO_ERR_SYMBOL,"undefined symbol: ",name,NULL);
+				return -1;
+			}
+			ldso_memcpy(where,(const void*)(uintptr_t)value,width);
+			continue;
 		}
 		switch(type){
 		case LDSO_R_RELATIVE:

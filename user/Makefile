@@ -122,14 +122,13 @@ ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 user-dyn-ldflags += -rdynamic
 endif
 
-# Nothing interposes a library's own symbols, so -Bsymbolic binds them at link
-# time and leaves ld.so only the references that cross into another library.
+# Bind functions locally while keeping data preemptible for copy relocations.
 user-so-ldflags := \
 	-shared -fPIC \
 	-Wl,-shared \
 	-Wl,-Bdynamic \
 	-Wl,--hash-style=sysv \
-	-Wl,-Bsymbolic \
+	-Wl,-Bsymbolic-functions \
 	-Wl,--no-undefined
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 user-so-ldflags += -fno-lto

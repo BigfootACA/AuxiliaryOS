@@ -11,4 +11,5 @@
 #else
 #define LDSO_R_ABS R_RISCV_32
 #endif
+#define LDSO_R_COPY R_RISCV_COPY
 #endif

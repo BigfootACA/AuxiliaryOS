@@ -18,6 +18,7 @@ struct option{
 #define required_argument 1
 #define optional_argument 2
 
+extern void getopt_reset(void);
 extern int getopt_long(
 	int argc,char*const argv[],const char*optstring,
 	const struct option*longopts,int*longindex

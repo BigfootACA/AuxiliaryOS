@@ -26,6 +26,13 @@ static void option_message(const char*program,const char*message,
 	write(STDERR_FILENO,"\n",1);
 }
 
+void getopt_reset(void){
+	optarg=NULL;
+	optreset=0;
+	optpos=0;
+	optind=1;
+}
+
 static void reset_if_requested(void){
 	if(optind&& !optreset)return;
 	optreset=0;
