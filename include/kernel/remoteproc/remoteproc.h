@@ -25,6 +25,11 @@ typedef struct firmware firmware;
 typedef struct remoteproc remoteproc;
 typedef struct remoteproc_ops remoteproc_ops;
 typedef struct remoteproc_subdev remoteproc_subdev;
+typedef struct remoteproc_dump_segment remoteproc_dump_segment;
+typedef struct remoteproc_dump_snapshot remoteproc_dump_snapshot;
+typedef int(*remoteproc_dump_reader)(
+	remoteproc*rproc,uint64_t address,size_t offset,void*out,size_t size,void*private
+);
 struct ipcbus_property;
 typedef struct remoteproc_sysfs remoteproc_sysfs;
 
@@ -67,6 +72,8 @@ struct remoteproc_ops{
 	int(*stop)(remoteproc*rproc);
 	void(*unprepare)(remoteproc*rproc);
 	bool(*holds_resources)(remoteproc*rproc);
+	int(*dump_read)(remoteproc*rproc,uint64_t address,void*out,size_t size);
+	int(*coredump)(remoteproc*rproc);
 };
 
 struct remoteproc_subdev{
@@ -127,6 +134,15 @@ struct remoteproc{
 	/* The ipcbus object, of which the sysfs attributes are one view. */
 	struct ipcbus_property*bus_name;
 	struct ipcbus_property*bus_state;
+	spinlock dump_lock;
+	remoteproc_dump_segment*dump_segments;
+	remoteproc_dump_snapshot*dump_snapshot;
+	size_t dump_limit;
+	uint64_t dump_entry;
+	unsigned dump_elf_class;
+	uint16_t dump_machine;
+	bool dump_sections;
+	int dump_error;
 };
 
 extern int remoteproc_init(
@@ -167,6 +183,23 @@ extern int remoteproc_add_subdev(
 );
 extern int remoteproc_remove_subdev(
 	remoteproc*rproc,remoteproc_subdev*subdevice
+);
+extern int remoteproc_coredump_set_elf_info(
+	remoteproc*rproc,unsigned elf_class,uint16_t machine,uint64_t entry,bool sections
+);
+extern int remoteproc_coredump_add_custom_segment(
+	remoteproc*rproc,uint64_t address,size_t size,const char*name,
+	remoteproc_dump_reader read,void*private
+);
+extern int remoteproc_coredump_add_segment(remoteproc*rproc,uint64_t address,size_t size);
+extern int remoteproc_coredump_capture(remoteproc*rproc);
+extern void remoteproc_coredump_clear_segments(remoteproc*rproc);
+extern void remoteproc_coredump_cleanup(remoteproc*rproc);
+extern remoteproc_dump_snapshot*remoteproc_dump_get(remoteproc*rproc);
+extern void remoteproc_dump_put(remoteproc_dump_snapshot*snapshot);
+extern size_t remoteproc_dump_size(const remoteproc_dump_snapshot*snapshot);
+extern int remoteproc_dump_read(
+	const remoteproc_dump_snapshot*snapshot,uint64_t offset,void*out,size_t size,size_t*done
 );
 
 #endif

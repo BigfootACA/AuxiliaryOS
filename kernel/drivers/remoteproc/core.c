@@ -656,6 +656,7 @@ int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc
 	rproc->auto_boot=auto_boot,rproc->state=REMOTEPROC_OFFLINE;
 	mutex_init(&rproc->operation_lock,"remoteproc-operation");
 	spinlock_init(&rproc->state_lock);
+	spinlock_init(&rproc->dump_lock);
 	completion_init(&rproc->firmware_cancel,"remoteproc-firmware-cancel");
 	return 0;
 }
@@ -801,6 +802,11 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		return r;
 	}
 	rproc->started=false;
+	if(rproc->stop_crashed&&rproc->ops->coredump){
+		rproc->dump_error=rproc->ops->coredump(rproc);
+		if(rproc->dump_error)dev_warn(rproc->dev,"remoteproc %s dump failed: %s",
+			rproc->name,strerror(rproc->dump_error));
+	}
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	rproc->prepared=false;
@@ -1029,6 +1035,7 @@ int remoteproc_unregister(remoteproc*rproc){
 	if(!r){
 		remoteproc_sysfs_unregister(rproc);
 		remoteproc_bus_unregister(rproc);
+		remoteproc_coredump_cleanup(rproc);
 		free(rproc->firmware_override);
 		rproc->firmware_override=NULL;
 	}

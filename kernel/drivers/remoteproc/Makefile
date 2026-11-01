@@ -1,4 +1,5 @@
 target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/core.c.o
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/coredump.c.o
 ifeq ($(CONFIG_QCOM_SOC),y)
 target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-glink.c.o
 target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-smd.c.o
