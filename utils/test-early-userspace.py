@@ -114,8 +114,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 for unit_name in ('core', 'kernel-boot', 'base', 'default'):
                     start = len(data)
                     request = json.dumps({'name': unit_name}, separators=(',', ':'))
-                    send(f"busctl --json call /system/esysmgr Get '{request}'")
-                    send(f"printf 'EARLY_{unit_name}_DONE\\n'")
+                    send(f"busctl --json call /system/esysmgr Get '{request}'; "
+                         f"printf 'EARLY_%s_DONE\\n' {unit_name}")
                     receive(f'EARLY_{unit_name}_DONE'.encode())
                     reply = KERNEL_LOG.sub(b'', data[start:])
                     replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
