@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<endian.h>
+#include<limits.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
@@ -26,8 +27,10 @@ typedef struct qrtr_rpmsg_peer{
 	rpmsg_device rpdev;
 	rpmsg_endpoint endpoint;
 	mutex receive_lock;
-	completion entered,release,unregistering;
+	completion entered,release,unregistering,hello;
 	unsigned sends,destroys,quiesces,received;
+	unsigned hellos,hello_failures;
+	uint32_t hello_destination;
 	qrtr_address last_source;
 	uint8_t last_message[32];
 	size_t last_length;
@@ -123,6 +126,12 @@ static int peer_send(rpmsg_endpoint*endpoint,const void*data,size_t length){
 	peer->sends++;
 	if(peer->blocked)return EAGAIN;
 	if(length<32||read32(bytes)!=1)return EINVAL;
+	if(read32(bytes+4)==QRTR_TYPE_HELLO){
+		peer->hellos++;
+		peer->hello_destination=read32(bytes+24);
+		if(peer->hello_failures){peer->hello_failures--;return EAGAIN;}
+		complete(&peer->hello);
+	}
 	if(read32(bytes+4)==QRTR_TYPE_DATA&&peer->answer_qmi&&length>=40){
 		const uint8_t*request=bytes+32;
 		uint8_t response[14]={QMI_RESPONSE};
@@ -175,6 +184,8 @@ static int peer_init(qrtr_rpmsg_peer*peer){
 	completion_init(&peer->entered,"qrtr-consumer-entered");
 	completion_init(&peer->release,"qrtr-consumer-release");
 	completion_init(&peer->unregistering,"qrtr-unregistering");
+	completion_init(&peer->hello,"qrtr-hello");
+	peer->hello_failures=1;
 	peer->rpdev=(rpmsg_device){
 		.parent=&peer->parent,.src=RPMSG_ADDR_ANY,.dst=RPMSG_ADDR_ANY,
 		.ops=&peer_device_ops,.transport_private=peer,
@@ -304,6 +315,9 @@ static int qcom_qrtr_selftest(void){
 		"the IPCRTR consumer binds the channel"))goto out;
 	check(peer->rpdev.transport_private==peer&&peer->endpoint.private==&peer->rpdev,
 		"QRTR preserves the transport and callback private conventions");
+	check(!wait_for_completion_timeout(&peer->hello,1000)&&peer->hellos==2&&
+		peer->hello_destination==QRTR_NODE_BCAST,
+		"the bridge initiates HELLO and retries initial transport backpressure");
 	check(!peer_server(peer,false,QRTR_TYPE_NEW_SERVER),
 		"a v1 control packet announces the QMI service");
 	check(!qrtr_lookup(TEST_SERVICE,1,1,&service,&count)&&count==1&&
@@ -341,6 +355,8 @@ static int qcom_qrtr_selftest(void){
 		"disconnect removes the remote service");
 	if(check(!rpmsg_device_register(&peer->rpdev)&&peer->rpdev.driver_private,
 		"the IPCRTR channel reconnects with fresh consumer context")){
+		check(!wait_for_completion_timeout(&peer->hello,1000),
+			"reconnecting the IPCRTR channel restarts the HELLO handshake");
 		check(!peer_server(peer,true,QRTR_TYPE_NEW_SERVER),
 			"a v3 control packet republishes the service after reconnect");
 		count=1;
@@ -348,6 +364,18 @@ static int qcom_qrtr_selftest(void){
 			"lookup finds the reconnected service");
 		check(!peer_server(peer,false,QRTR_TYPE_DEL_SERVER),
 			"the remote peer can delete its service");
+	}
+	if(peer->rpdev.registered)(void)rpmsg_device_unregister(&peer->rpdev);
+	peer->hello_failures=UINT_MAX;
+	peer->hellos=0;
+	completion_init(&peer->hello,"qrtr-hello-bounded-retry");
+	if(check(!rpmsg_device_register(&peer->rpdev)&&peer->rpdev.driver_private,
+		"the IPCRTR channel starts another HELLO attempt")){
+		task_msleep(400);
+		unsigned attempts=peer->hellos;
+		task_msleep(200);
+		check(attempts==3U&&peer->hellos==attempts,
+			"persistent HELLO errors stop after bounded retries without periodic wakeups");
 	}
 out:
 	if(peer->rpdev.registered)(void)rpmsg_device_unregister(&peer->rpdev);
