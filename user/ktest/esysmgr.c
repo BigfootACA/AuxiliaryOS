@@ -429,13 +429,39 @@ static void test_session_optin(void){
 	(void)call("Stop","test-sleep");
 }
 
+static void on_scope_empty(int handle,int sub,const ipcbus_message*message,void*data){
+	int64_t id;
+	bool populated=true;
+	(void)handle;(void)sub;
+	if(message->type==IPCBUS_MSG_EVENT&&
+	   ipcbus_view_int(ipcbus_view_get(message->value,"scope"),&id)&&
+	   ipcbus_view_bool(ipcbus_view_get(message->value,"populated"),&populated)&&!populated)
+		*(int64_t*)data=id;
+}
+
 static void test_session_leader(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320];
+	char ready;
 	pid_t child;
-	int64_t scope=0;
-	int status=0;
+	int64_t scope=0,empty=0;
+	int status=0,sub=-1,fds[2];
+	child=fork();
+	if(!child)_exit(0);
+	if(child>0){
+		siginfo_t info={0};
+		while(waitid(P_PID,child,&info,WEXITED|WNOWAIT)<0&&errno==EINTR);
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(child));
+		memset(&res,0,sizeof(res));
+		status=session_call("CreateScope",args,&res);
+		check(status==-ESRCH,"an exited unreaped leader reports ESRCH");
+		ipcbus_value_free(args);
+		ipcbus_result_release(bus,&res);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
 	child=fork();
 	if(!child){
 		if(setgid(65534)||setuid(65534))_exit(2);
@@ -456,11 +482,21 @@ static void test_session_leader(void){
 	check(!call("Start","test-sleep")&&reaches("test-sleep","running",2000),
 		"another service for a foreign leader");
 	get_field("test-sleep","cgroup",group,sizeof(group));
+	if(pipe(fds)<0){
+		check(false,"a pipe for the foreign leader");
+		return;
+	}
 	child=fork();
 	if(!child){
+		close(fds[0]);
 		if(!group[0]||!move_to_group(group,getpid()))_exit(2);
+		if(write(fds[1],"1",1)!=1)_exit(2);
+		close(fds[1]);
 		for(;;)pause();
 	}
+	close(fds[1]);
+	check(child>0&&read(fds[0],&ready,1)==1,"the foreign leader joined its service");
+	close(fds[0]);
 	args=ipcbus_value_map();
 	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
@@ -474,6 +510,8 @@ static void test_session_leader(void){
 	}
 	(void)call("Stop","test-sleep");
 
+	sub=ipcbus_subscribe(bus,MGR "/sessions","Changed",on_scope_empty,&empty);
+	check(sub>=0,"session scope state has a Changed signal");
 	child=fork();
 	if(!child)for(;;)pause();
 	args=ipcbus_value_map();
@@ -495,6 +533,10 @@ static void test_session_leader(void){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
+	for(uint64_t until=now_ms()+1000;sub>=0&&empty!=scope&&now_ms()<until;)
+		(void)ipcbus_poll(bus,20);
+	check(scope>0&&empty==scope,"Changed announces that the scope became empty");
+	if(sub>=0)ipcbus_close(sub);
 	if(scope>0){
 		args=ipcbus_value_map();
 		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));

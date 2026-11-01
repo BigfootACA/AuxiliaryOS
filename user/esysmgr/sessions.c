@@ -46,6 +46,22 @@ static list_queue scopes=list_queue_initiator;
 static uint64_t next_scope=1;
 static size_t scope_count;
 static mgr_timer reap_timer;
+static int changed=-1;
+
+static void scope_changed(void*data){
+	session_scope*scope=data;
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"scope");
+	ipcbus_write_int(&writer,(int64_t)scope->id);
+	ipcbus_write_key(&writer,"populated");
+	ipcbus_write_bool(&writer,cgroup_populated(scope->cg));
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_send_channel_writer(changed,&writer)<0)
+		mgr_log(LOG_WARN,"cannot announce session state: %s",strerror(errno));
+	ipcbus_writer_fini(&writer);
+}
 
 static int32_t reply_error(ipcbus_call*call,int error,const char*message){
 	const char*name=error==EINVAL?ERROR_PREFIX "InvalidArguments":
@@ -228,7 +244,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(leader){
 		/* The pidfd pins the task the status and the cgroup are read for. */
 		if((leader_pidfd=scope_pidfd((pid_t)leader))<0||scope_task_gone(leader_pidfd)){
-			error=errno?errno:ESRCH;
+			error=leader_pidfd<0?errno:ESRCH;
 			close(owner_pidfd);
 			if(leader_pidfd>=0)close(leader_pidfd);
 			return reply_error(call,error,"the leader is not running");
@@ -279,7 +295,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	scope->leader_pidfd=leader_pidfd;
 	snprintf(scope->service,sizeof(scope->service),"%s",service);
 	snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
-	if(!(scope->cg=cgroup_open(name,&error,NULL,NULL))){
+	if(!(scope->cg=cgroup_open(name,&error,scope_changed,scope))){
 		if(!error)error=ENOMEM;
 		free(scope);
 		close(owner_pidfd);
@@ -295,6 +311,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	}
 	list_queue_push(&scopes,&scope->node);
 	scope_count++;
+	if(scope->leader)scope_changed(scope);
 	if((r=write_scope(call,scope))<0)scope_close(scope);
 	return r;
 }
@@ -314,6 +331,7 @@ static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*da
 	   strcmp(target_service,service))
 		return reply_error(call,EACCES,"the process belongs to another service");
 	if((error=cgroup_join(scope->cg,(pid_t)pid)))return reply_error(call,error,NULL);
+	scope_changed(scope);
 	return 0;
 }
 
@@ -377,6 +395,8 @@ int sessions_init(int bus){
 		{"State",on_state},
 		{"Remove",on_remove},
 	};
+	if((changed=ipcbus_create_channel(bus,ESYSMGR_SESSIONS_PATH,"Changed"))<0||
+	   ipcbus_chmod(changed,0400)<0)return errno;
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		if(ipcbus_create_method(bus,ESYSMGR_SESSIONS_PATH,methods[i].name,
 		   methods[i].callback,NULL)<0){
