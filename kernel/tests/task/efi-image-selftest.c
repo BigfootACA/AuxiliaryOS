@@ -4,6 +4,7 @@
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/providers/provider-private.h"
 #include<kernel/tests/selftest.h>
+#include<efi/guids/debug_image_info.h>
 
 static unsigned passed,failed;
 
@@ -22,6 +23,43 @@ static int load_fixture(efi_domain*domain,file*f,const pe_image*pe,efi_image_rec
 	int r=efi_image_materialize(domain,&reader,pe,0,record);
 	if(!r)r=efi_image_publish(*record,NULL,0,NULL,0);
 	return r;
+}
+
+static void debug_table_tests(file*source,const pe_image*pe){
+	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
+	efi_image_record*records[4]={0};
+	if(!domain)return;
+	if(efi_execution_tables_create(domain))goto done;
+	for(size_t index=0;index<3;index++)if(load_fixture(domain,source,pe,&records[index]))goto done;
+	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
+	check(table->table_size==3&&(table->update_status&EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED)&&
+		!(table->update_status&EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS),"three loaded images publish completed debug records");
+	efi_image_detach(records[1]);
+	efi_image_unref(records[1]);
+	records[1]=NULL;
+	check(table->table_size==2,"unloading a middle image removes its debug record");
+	if(load_fixture(domain,source,pe,&records[3]))goto done;
+	efi_debug_image_info*entries=(void*)mm_phys_to_virt(table->efi_debug_image_info_table);
+	bool valid=table->table_size==3;
+	for(size_t index=0;valid&&index<table->table_size;index++){
+		efi_debug_image_info_normal*normal=(void*)mm_phys_to_virt(entries[index].normal_image);
+		uintn_t interface=0;
+		valid=normal->image_info_type==EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL&&
+			efi_protocol_lookup(domain,normal->image_handle,&gEfiLoadedImageProtocolGuid,&interface)==EFI_SUCCESS&&
+			interface==normal->loaded_image_protocol_instance&&interface!=normal->image_handle;
+		for(size_t prior=0;valid&&prior<index;prior++)valid=entries[prior].normal_image!=entries[index].normal_image;
+	}
+	check(valid,"load after middle removal keeps unique records and exact HandleProtocol interfaces");
+done:
+	for(size_t index=0;index<ARRAY_SIZE(records);index++)if(records[index])
+		efi_image_detach(records[index]),efi_image_unref(records[index]);
+	if(domain->debug_image_table){
+		efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
+		check(!table->table_size&&!(table->update_status&EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS),
+			"image cleanup leaves no stale debug records or update-in-progress flag");
+	}
+	efi_domain_destroy(domain);
+	efi_domain_unref(domain);
 }
 
 typedef struct image_map_check{
@@ -257,6 +295,7 @@ static int efi_image_selftest(void){
 	if(!r)r=pe_image_parse(&reader,&pe);
 	check(!r,"parse the real native child image for ownership regressions");
 	if(!r){
+		debug_table_tests(f,&pe);
 		lifecycle_tests(f,&pe);
 		notification_lifetime_tests(f,&pe);
 		allocation_failure_tests(f,&pe);

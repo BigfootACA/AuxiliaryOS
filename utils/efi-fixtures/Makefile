@@ -241,7 +241,7 @@ efi-mmu-handoff-stems := mmu-handoff mmu-handoff-off mmu-hvc-handoff mmu-hvc-han
 	framebuffer-handoff framebuffer-handoff-off framebuffer-switch-handoff framebuffer-switch-handoff-off
 efi-mmu-handoff-objects := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .c.o,$(efi-mmu-handoff-stems)))
 efi-mmu-handoff-images := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,$(efi-mmu-handoff-stems)))
-$(efi-mmu-handoff-objects): $(TOPDIR)/utils/efi-fixtures/mmu-clock.h
+$(efi-mmu-handoff-objects): $(TOPDIR)/utils/efi-fixtures/mmu-clock.h $(TOPDIR)/utils/efi-fixtures/mmu-p0.h
 $(efi-mmu-handoff-images): $(O)/utils/efi-fixtures/mmu-clock.c.o
 
 $(O)/utils/efi-fixtures/mmu-clock.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-clock.c $(TOPDIR)/utils/efi-fixtures/mmu-clock.h

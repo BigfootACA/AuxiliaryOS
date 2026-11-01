@@ -74,6 +74,8 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 	status=efi_domain_protect_owned(domain,domain->stubs,1,efi_rs_code,VM_READ|VM_WRITE|VM_EXEC);
 	if(status!=EFI_SUCCESS)goto fail;
 	binding->stubs_prepared=true;
+	status=efi_configuration_refresh_memory_attributes(domain);
+	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_domain_attachment_install(domain,&binding->attachment);
 	if(status!=EFI_SUCCESS)goto fail;
 	goto done;

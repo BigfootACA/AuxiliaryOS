@@ -2,12 +2,13 @@
 
 #include"domain-private.h"
 #include"memory-arena.h"
+#include"memory-region.h"
 
 static void page_description(const efi_page_record*record,efi_memory_type*type,uint64_t*attributes){
 	*attributes=EFI_MEMORY_WB;
 	*type=record->source==EFI_ALLOCATION_FREE?efi_conventional_memory:record->type;
 	if(record->source==EFI_ALLOCATION_FREE)return;
-	uint32_t prot=record->source==EFI_ALLOCATION_IMAGE?efi_allocation_prot(record->type):record->prot;
+	uint32_t prot=record->prot;
 	if(!(prot&VM_EXEC))*attributes|=EFI_MEMORY_XP;
 	if(!(prot&VM_WRITE))*attributes|=EFI_MEMORY_RO;
 	if(!(prot&VM_READ))*attributes|=EFI_MEMORY_RP;
@@ -60,6 +61,27 @@ static efi_status snapshot_locked(efi_domain*domain,efi_memory_descriptor*map,si
 		snapshot_arena(&view,map,capacity,&required);
 	}
 	if(!emitted)snapshot_arena(&primary,map,capacity,&required);
+	for(list*node=list_first(domain->regions);node;node=list_next(node)){
+		container_val(region,node,efi_memory_region,node);
+		efi_page_record record={.source=EFI_ALLOCATION_OWNED,.type=region->type,.prot=region->prot};
+		efi_memory_type type;
+		uint64_t attributes;
+		page_description(&record,&type,&attributes);
+		if(map&&required<capacity)map[required]=(efi_memory_descriptor){
+			.type=type,.physical_start.uintn=mm_pinned_phys(region->memory),
+			.pages=mm_pinned_size(region->memory)/PAGE_SIZE,.attribute=attributes,
+		};
+		required++;
+	}
+	if(map&&required<=capacity)for(size_t index=1;index<required;index++){
+		efi_memory_descriptor value=map[index];
+		size_t position=index;
+		while(position&&map[position-1].physical_start.uintn>value.physical_start.uintn){
+			map[position]=map[position-1];
+			position--;
+		}
+		map[position]=value;
+	}
 	*count=required;
 	if(generation)*generation=domain->memory_generation;
 	if(!map||capacity<required)status=EFI_BUFFER_TOO_SMALL;

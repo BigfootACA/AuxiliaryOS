@@ -87,6 +87,27 @@ void efi_image_call_put(efi_image_record*record){
 	efi_image_unref(record);
 }
 
+static void debug_images_update_locked(efi_domain*domain){
+	if(!domain->debug_image_table)return;
+	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
+	__atomic_fetch_or(&table->update_status,EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS,__ATOMIC_SEQ_CST);
+	efi_debug_image_info*entries=(void*)mm_phys_to_virt(domain->debug_image_entries);
+	efi_debug_image_info_normal*records=(void*)mm_phys_to_virt(domain->debug_image_records);
+	size_t count=0;
+	for(list*node=list_first(domain->loaded_images);node&&count<domain->debug_image_capacity;node=list_next(node)){
+		container_val(image,node,efi_image_record,node);
+		records[count]=(efi_debug_image_info_normal){.image_info_type=EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL,
+			.loaded_image_protocol_instance=image->loaded_interface,.image_handle=image->metadata};
+		entries[count].normal_image=domain->debug_image_records+count*sizeof(*records);
+		count++;
+	}
+	memzero(records+count,(domain->debug_image_capacity-count)*sizeof(*records));
+	memzero(entries+count,(domain->debug_image_capacity-count)*sizeof(*entries));
+	table->table_size=count;
+	table->efi_debug_image_info_table=domain->debug_image_entries;
+	__atomic_store_n(&table->update_status,EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED,__ATOMIC_RELEASE);
+}
+
 void efi_image_detach(efi_image_record*record){
 	if(!record)return;
 	efi_domain*domain=record->domain;
@@ -97,29 +118,11 @@ void efi_image_detach(efi_image_record*record){
 		record->registered=false;
 		domain->image_count--;
 		removed=true;
+		debug_images_update_locked(domain);
 	}
 	efi_image_state_set(record,EFI_IMAGE_DEAD);
 	mutex_unlock(&domain->lock);
 	if(!removed)return;
-	if(domain->debug_image_table){
-		mutex_lock_uninterruptible(&domain->lock);
-		efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
-		table->update_status|=EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
-		efi_debug_image_info*entries=table->efi_debug_image_info_table
-			?(void*)mm_phys_to_virt(table->efi_debug_image_info_table):NULL;
-		bool found=false;
-		for(size_t i=0;entries&&i<table->table_size;i++){
-			efi_debug_image_info_normal*normal=(void*)mm_phys_to_virt(entries[i].normal_image);
-			if(normal->image_handle!=record->metadata)continue;
-			for(size_t j=i+1;j<table->table_size;j++)entries[j-1]=entries[j];
-			table->table_size--;
-			found=true;
-			break;
-		}
-		if(found)table->update_status|=EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED;
-		table->update_status&=~EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
-		mutex_unlock(&domain->lock);
-	}
 	efi_providers_image_remove(domain,record);
 	efi_events_remove_image(domain,record->metadata);
 	efi_protocol_remove_handle(domain,record->metadata);
@@ -129,19 +132,7 @@ void efi_image_detach(efi_image_record*record){
 void efi_image_debug_publish(efi_domain*domain,efi_image_record*record){
 	if(!domain||!record||!domain->debug_image_table)return;
 	mutex_lock_uninterruptible(&domain->lock);
-	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
-	table->update_status|=EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
-	if(domain->debug_image_entries&&table->table_size<domain->debug_image_capacity){
-		uintn_t normal_address=domain->debug_image_records+table->table_size*sizeof(efi_debug_image_info_normal);
-		efi_debug_image_info_normal*normal=(void*)mm_phys_to_virt(normal_address);
-		*normal=(efi_debug_image_info_normal){.image_info_type=EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL,
-			.loaded_image_protocol_instance=record->metadata,.image_handle=record->metadata};
-		efi_debug_image_info*entries=(void*)mm_phys_to_virt(domain->debug_image_entries);
-		entries[table->table_size].normal_image=normal_address;
-		table->table_size++;
-		table->update_status|=EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED;
-	}
-	table->update_status&=~EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
+	debug_images_update_locked(domain);
 	mutex_unlock(&domain->lock);
 }
 

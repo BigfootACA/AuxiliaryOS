@@ -106,6 +106,8 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	efi_clock_counter source=level==KEXEC_LEVEL_EL2?EFI_CLOCK_PHYSICAL_COUNTER:EFI_CLOCK_VIRTUAL_COUNTER;
 	status=efi_retained_refresh(binding->runtime,domain,source);
 	if(status!=EFI_SUCCESS)goto done;
+	status=efi_configuration_refresh_memory_attributes(domain);
+	if(status!=EFI_SUCCESS)goto done;
 	state->memory_count=0;
 	binding->map_overflow=false;
 	size_t count=0;

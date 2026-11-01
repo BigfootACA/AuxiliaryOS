@@ -43,7 +43,7 @@ static efi_status claim_call(efi_execution*image,efi_image_record*record,efi_ima
 	}else if(record->state!=EFI_IMAGE_RESIDENT||record->calls)status=EFI_ACCESS_DENIED;
 	else{
 		efi_loaded_image_protocol loaded;
-		if(mm_copy_from_user(domain->mm,&loaded,record->metadata,sizeof(loaded)))status=EFI_INVALID_PARAMETER;
+		if(mm_copy_from_user(domain->mm,&loaded,record->loaded_interface,sizeof(loaded)))status=EFI_INVALID_PARAMETER;
 		else if(!loaded.unload)status=EFI_UNSUPPORTED;
 		else if(!efi_guest_address_valid(domain->mm,(uintn_t)loaded.unload))status=EFI_INVALID_PARAMETER;
 		else{

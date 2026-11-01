@@ -12,12 +12,13 @@
 
 static unsigned passed,failed;
 
-static void check(bool success,const char*description){
+static bool check(bool success,const char*description){
 	if(success)passed++;
 	else{
 		failed++;
 		log_error("FAIL: %s",description);
 	}
+	return success;
 }
 
 static efi_status efiapi table_stall(uintn_t usec){
@@ -47,10 +48,9 @@ static void configuration_tables(efi_domain*domain){
 			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP|
 				EFI_RT_SUPPORTED_CONVERT_POINTER|EFI_RT_SUPPORTED_RESET_SYSTEM|
 				EFI_RT_SUPPORTED_UPDATE_CAPSULE|EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES))&&
-				value.runtime_services_supported==(EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_SET_TIME|
-					EFI_RT_SUPPORTED_GET_WAKEUP_TIME|EFI_RT_SUPPORTED_SET_WAKEUP_TIME|
+				value.runtime_services_supported==(EFI_RT_SUPPORTED_GET_TIME|
 					EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
-					EFI_RT_SUPPORTED_SET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
+					EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
 					EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO),
 				"advertise only callable runtime services");
 			rt=true;
@@ -144,6 +144,61 @@ static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
 	return 0;
 }
 
+static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
+	const efi_guid guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
+	uintn_t allocation=0,foreign=0,growth=0;
+	if(!check(efi_domain_allocate_owned(domain,efi_rs_data,3,VM_READ|VM_WRITE,&allocation)==EFI_SUCCESS,
+		"allocate new runtime descriptors after table publication"))return;
+	check(efi_domain_protect_owned(domain,allocation+PAGE_SIZE,1,efi_rs_data,VM_READ)==EFI_SUCCESS,
+		"split a runtime descriptor by page protection");
+	check(efi_domain_allocate_owned(other,efi_rs_code,1,VM_READ|VM_EXEC,&foreign)==EFI_SUCCESS,
+		"change a separate Runtime memory generation");
+	check(efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&
+		domain->memory_attributes_generation==domain->memory_generation,
+		"refresh attributes against one locked stable generation");
+	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(config_address(domain,&guid));
+	size_t count=domain->pages+64;
+	efi_memory_descriptor*map=calloc(count,sizeof(*map));
+	uint64_t generation;
+	if(!check(map&&efi_domain_memory_snapshot(domain,map,&count,&generation)==EFI_SUCCESS,
+		"snapshot the generation used by memory attributes")){free(map);goto done;}
+	size_t matched=0;
+	uintn_t last=0;
+	bool valid=table->descriptor_size==sizeof(*map)&&table->entry_count<=count;
+	for(size_t index=0;valid&&index<count;index++){
+		if(map[index].type!=efi_rs_code&&map[index].type!=efi_rs_data)continue;
+		if(matched>=table->entry_count){valid=false;break;}
+		efi_memory_descriptor descriptor;
+		memcpy(&descriptor,(uint8_t*)(table+1)+matched*table->descriptor_size,sizeof(descriptor));
+		valid=descriptor.type==map[index].type&&descriptor.physical_start.uintn==map[index].physical_start.uintn&&
+			descriptor.pages==map[index].pages&&descriptor.pages&&!(descriptor.physical_start.uintn%PAGE_SIZE)&&
+			descriptor.physical_start.uintn>=last&&descriptor.pages<=(UINTN_MAX-descriptor.physical_start.uintn)/PAGE_SIZE&&
+			descriptor.attribute==(map[index].attribute&(EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME));
+		last=descriptor.physical_start.uintn+descriptor.pages*PAGE_SIZE;
+		matched++;
+	}
+	check(valid&&matched==table->entry_count&&generation==domain->memory_attributes_generation,
+		"descriptor stride count physical ranges and protection match the stable snapshot exactly");
+	uint64_t before=domain->memory_generation;
+	check(efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&domain->memory_generation==before,
+		"refresh without map changes neither allocates nor invalidates GetMemoryMap keys");
+	free(map);
+	size_t previous_pages=domain->memory_attributes_pages;
+	if(check(efi_domain_allocate_owned(domain,efi_rs_data,160,VM_READ|VM_WRITE,&growth)==EFI_SUCCESS,
+		"create enough runtime protection boundaries to outgrow one attributes page")){
+		bool protected=true;
+		for(size_t index=0;index<160;index+=2)if(efi_domain_protect_owned(
+			domain,growth+index*PAGE_SIZE,1,efi_rs_data,VM_READ)!=EFI_SUCCESS)protected=false;
+		check(protected&&efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&
+			domain->memory_attributes_pages>previous_pages&&domain->memory_attributes_generation==domain->memory_generation,
+			"bounded regeneration grows descriptor capacity and publishes the new stable generation");
+	}
+done:
+	if(growth)efi_domain_free_owned(domain,growth,160);
+	if(foreign)efi_domain_free_owned(other,foreign,1);
+	efi_domain_free_owned(domain,allocation,3);
+}
+
 static int read_acpi(void*context,uint64_t address,void*buffer,size_t size){
 	efi_domain*domain=context;
 	if(address>UINTN_MAX-size)return EOVERFLOW;
@@ -198,6 +253,7 @@ static int efi_configuration_selftest(void){
 	);
 	check(efi_check_st(&first->system)&&efi_check_st(&second->system),"system table CRCs include populated configuration entries");
 	configuration_tables(a);
+	memory_attributes_tests(a,b);
 	fdt_a=config_address(a,&fdt_guid),fdt_b=config_address(b,&fdt_guid);
 	check(fdt_a&&fdt_b&&fdt_a!=fdt_b,"every Runtime receives an independent FDT copy");
 	if(fdt_a&&fdt_b){

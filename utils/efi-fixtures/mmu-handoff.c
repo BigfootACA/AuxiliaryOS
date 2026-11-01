@@ -4,6 +4,7 @@
 #include<efi/protocols/loaded_image.h>
 #include<efi/protocols/graphics_output.h>
 #include"mmu-clock.h"
+#include"mmu-p0.h"
 #if defined(EFI_HANDOFF_HVC)
 #include"mmu-hvc.h"
 static volatile unsigned exit_notifications;
@@ -487,6 +488,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		uart("FAIL: EFI retained RS with saved firmware MMU\r\n");
 		return EFI_DEVICE_ERROR;
 	}
+	if(!p0_after_exit(system,map,size,stride)){
+		uart("FAIL: EFI P0 retained tables or advertised runtime services\r\n");
+		return EFI_DEVICE_ERROR;
+	}
+	uart("EFI_P0_RUNTIME_PASS: reserved identity tables and advertised services after EBS\r\n");
 	if(level==HANDOFF_EL2)uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL2 saved TTBR0 and retained RS\r\n");
 	else uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS\r\n");
 	if(level==HANDOFF_EL2){

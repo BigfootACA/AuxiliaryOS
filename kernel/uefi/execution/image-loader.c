@@ -54,9 +54,10 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 	cache_inv_ins((void*)mm_phys_to_virt(record->base),pe->size);
 	status=efi_domain_allocate_owned(domain,data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&record->stack);
 	if(status!=EFI_SUCCESS)return ENOMEM;
-	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&record->metadata);
+	status=efi_domain_allocate_owned(domain,efi_rs_data,1,VM_READ|VM_WRITE,&record->metadata);
 	if(status!=EFI_SUCCESS)return ENOMEM;
-	efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->metadata);
+	record->loaded_interface=record->metadata+sizeof(uintn_t);
+	efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->loaded_interface);
 	loaded->revision=EFI_LOADED_IMAGE_PROTOCOL_REVISION1;
 	loaded->parent_handle=(efi_handle)parent;
 	loaded->system_table=(void*)domain->tables;
@@ -70,14 +71,14 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 
 int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,const void*options,size_t options_size){
 	efi_domain*domain=record->domain;
-	efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->metadata);
+	efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->loaded_interface);
 	if(path_size>EFI_PATH_MAX_BYTES||options_size>UINT32_MAX||options_size>EFI_PATH_MAX_BYTES)return E2BIG;
 	if(record->path_prefix>path_size)return EINVAL;
 	if((path_size&&!path)||(options_size&&!options))return EINVAL;
 	size_t options_offset=round_up(path_size,sizeof(char16));
 	record->detail_pages=round_up(options_offset+options_size,PAGE_SIZE)/PAGE_SIZE;
 	if(record->detail_pages){
-		efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,record->detail_pages,VM_READ|VM_WRITE,&record->details);
+		efi_status status=efi_domain_allocate_owned(domain,efi_rs_data,record->detail_pages,VM_READ|VM_WRITE,&record->details);
 		if(status!=EFI_SUCCESS)return ENOMEM;
 	}
 	if(path_size){
@@ -91,7 +92,7 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 		loaded->load_options_size=options_size;
 	}
 	efi_protocol_binding pairs[]={
-		{gEfiLoadedImageProtocolGuid,record->metadata},
+		{gEfiLoadedImageProtocolGuid,record->loaded_interface},
 		{gEfiLoadedImageDevicePathProtocolGuid,path_size?record->details:0},
 		{gEfiDevicePathProtocolGuid,record->details},
 		{gEfiHiiPackageListProtocolGuid,record->hii_resource},

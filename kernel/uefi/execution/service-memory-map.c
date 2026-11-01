@@ -33,6 +33,8 @@ efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args){
 	status=efi_execution_retained_prepare(image->domain);
 	if(status!=EFI_SUCCESS)return status;
 #endif
+	status=efi_configuration_refresh_memory_attributes(image->domain);
+	if(status!=EFI_SUCCESS)return status;
 	user_map_output output={.mm=mm,.address=args[1],.capacity=size/stride};
 	status=efi_domain_walk_memory_map(image->domain,user_emit,&output,&count,&key);
 	if(status!=EFI_SUCCESS)return status;

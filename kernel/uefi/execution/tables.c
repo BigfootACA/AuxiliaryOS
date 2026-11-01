@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include<efi/guids/debug_image_info.h>
 #include"../providers/provider-private.h"
 #if defined(__aarch64__)
 #include"arm64/cpu-state.h"
@@ -94,7 +95,19 @@ int efi_execution_tables_create(efi_domain*domain){
 done:
 	mutex_unlock(&domain->lock);
 	if(r){
-		for(size_t i=0;i<ARRAY_SIZE(copies);i++)if(copies[i])efi_domain_free_owned(domain,copies[i],pages[i]);
+		for(size_t i=0;i<ARRAY_SIZE(copies);i++)if(copies[i]&&i!=EFI_CONFIG_COPY_MEMORY_ATTRIBUTES)
+			efi_domain_free_owned(domain,copies[i],pages[i]);
+		if(domain->memory_attributes_table)efi_domain_free_owned(domain,domain->memory_attributes_table,domain->memory_attributes_pages);
+		if(domain->debug_image_entries)efi_domain_free_owned(domain,domain->debug_image_entries,1);
+		if(domain->debug_image_records)efi_domain_free_owned(domain,domain->debug_image_records,
+			round_up(domain->debug_image_capacity*sizeof(efi_debug_image_info_normal),PAGE_SIZE)/PAGE_SIZE);
+		domain->memory_attributes_table=0;
+		domain->memory_attributes_pages=0;
+		domain->memory_attributes_generation=0;
+		domain->debug_image_table=0;
+		domain->debug_image_entries=0;
+		domain->debug_image_records=0;
+		domain->debug_image_capacity=0;
 		if(code)efi_domain_free_owned(domain,code,1);
 		if(data)efi_domain_free_owned(domain,data,1);
 	}
