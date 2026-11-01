@@ -371,6 +371,14 @@ int ktest_boot(void){
 	}
 	wait_network(!strncmp(mode,"--network-",10));
 	if(!strcmp(mode,"--test")){
+		if(arg&&!strncmp(arg,"applet:",7)){
+			char path[128];
+			const char*name=arg+7;
+			char*const argv[]={path,NULL};
+			if(!*name||strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789-")!=strlen(name)||
+				snprintf(path,sizeof(path),"/bin/%s",name)>=(int)sizeof(path))return 2;
+			return run(path,argv);
+		}
 		if(arg&&!strcmp(arg,"gui-uncached")){
 			char*const argv[]={"/bin/gui-gfx2d-selftest","--uncached",NULL};
 			return run(argv[0],argv);
