@@ -14,6 +14,7 @@
  *                              or {event: a global struct window_event}
  *
  * /kernel/window Outputs lists the outputs: [{index, path}, ...].
+ * OutputsChanged invalidates that list after output publication or removal.
  *
  * Every status is 0 or a negative errno. A client belongs to the bus that
  * opened it, which alone may name it, and goes when that bus closes.
@@ -359,7 +360,20 @@ void window_bus_unregister(window_device*windowdev){
 	windowdev->method_bindings=NULL;
 }
 
+static ipcbus_kchannel*window_outputs_changed;
+
+void window_bus_outputs_changed(void){
+	if(window_outputs_changed)(void)ipcbus_kchannel_send(window_outputs_changed,NULL,0);
+}
+
 int window_bus_init(void){
 	ipcbus_kmethod*method;
-	return ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	int r=ipcbus_kchannel_create(WINDOW_BUS_ROOT,"OutputsChanged",&window_outputs_changed);
+	if(r)return r;
+	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	if(r){
+		ipcbus_kchannel_destroy(window_outputs_changed);
+		window_outputs_changed=NULL;
+	}
+	return r;
 }

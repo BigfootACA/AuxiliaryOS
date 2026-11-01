@@ -120,6 +120,7 @@ struct desktop_session{
 	char supervisor_pid[24];
 	size_t service_count;
 	size_t service_capacity;
+	size_t display_count;
 	uint64_t stop_deadline;
 	int stop_signal;
 	int result;
@@ -144,6 +145,10 @@ extern int desktop_session_discover_displays(
 	desktop_session_options*options,
 	const desktop_session_output_ops*ops,void*opaque
 );
+extern int desktop_session_refresh_displays(
+	desktop_session_options*options,
+	const desktop_session_output_ops*ops,void*opaque
+);
 
 extern int desktop_session_init(
 	desktop_session*session,const desktop_session_options*options,
@@ -152,6 +157,7 @@ extern int desktop_session_init(
 );
 extern void desktop_session_destroy(desktop_session*session);
 extern int desktop_session_start(desktop_session*session);
+extern int desktop_session_update_displays(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);

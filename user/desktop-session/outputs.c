@@ -111,14 +111,13 @@ static void session_clear_displays(desktop_session_options*options){
 	options->display_capacity=0;
 }
 
-int desktop_session_discover_displays(
+int desktop_session_refresh_displays(
 	desktop_session_options*options,
 	const desktop_session_output_ops*ops,void*opaque
 ){
 	unsigned outputs[DESKTOP_SESSION_OUTPUT_MAX];
 	int count,saved=0;
 	if(!options){errno=EINVAL;return -1;}
-	if(options->display_count)return session_validate_input_displays(options);
 	if(!ops)ops=&session_bus_output_ops;
 	if(!ops->list){errno=EINVAL;return -1;}
 	if((count=ops->list(opaque,outputs,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
@@ -131,6 +130,18 @@ int desktop_session_discover_displays(
 		if(written<0||(size_t)written>=sizeof(text))saved=EOVERFLOW;
 		else if(desktop_session_display_add(options,text,outputs[index])<0&&errno!=EEXIST)saved=errno;
 	}
+	if(saved){errno=saved;return -1;}
+	return 0;
+}
+
+int desktop_session_discover_displays(
+	desktop_session_options*options,
+	const desktop_session_output_ops*ops,void*opaque
+){
+	int saved=0;
+	if(!options){errno=EINVAL;return -1;}
+	if(options->display_count)return session_validate_input_displays(options);
+	if(desktop_session_refresh_displays(options,ops,opaque)<0)saved=errno;
 	if(!saved&&!options->display_count)saved=ENODEV;
 	if(!saved){
 		session_sort_displays(options);

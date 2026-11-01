@@ -477,6 +477,7 @@ static int window_device_attach(device*display){
 	if((r=window_device_registry_publish(windowdev))!=0)goto fail_seat;
 	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
 	if((r=window_bus_register(windowdev))!=0)goto fail_registered;
+	window_bus_outputs_changed();
 	dev_info(display,"serving windows at %s",windowdev->path);
 	return 0;
 	fail_registered:
@@ -516,6 +517,7 @@ static int window_device_detach(device*display){
 	if(windowdev->registered){
 		window_device_registry_disable(windowdev);
 		window_input_remove_output(windowdev);
+		window_bus_outputs_changed();
 	}
 	compositor=windowdev->compositor;
 	seat=windowdev->seat;

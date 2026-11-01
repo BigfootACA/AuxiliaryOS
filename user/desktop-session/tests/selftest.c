@@ -483,6 +483,38 @@ static void test_argv_and_optional_service(void){
 	stop_session();
 }
 
+static void test_late_display(void){
+	pid_t primary;
+	size_t services;
+	unsigned spawns;
+	check(start_session(false,false,false)==0,"late output fixture starts its session");
+	primary=session.services[0].pid;
+	services=session.service_count;
+	spawns=mock.spawn_count;
+	check(desktop_session_display_add(&options,"1",1)==0&&
+		desktop_session_update_displays(&session)==0&&
+		desktop_session_step(&session)==0&&session.service_count==services+3&&
+		mock.spawn_count==spawns+3&&session.services[0].pid==primary&&
+		!strcmp(mock.arguments[spawns][0],"/bin/window-manager")&&
+		!strcmp(mock.arguments[spawns][2],"1")&&
+		!strcmp(mock.arguments[spawns][4],"/desktop/wm/1")&&
+		!strcmp(mock.arguments[spawns+2][0],"/bin/desktop-shell"),
+		"a late output starts its manager, assistive and shell without restarting shared services");
+	check(desktop_session_update_displays(&session)==0&&
+		desktop_session_step(&session)==0&&mock.spawn_count==spawns+3,
+		"replayed output notifications do not start duplicate services");
+	for(unsigned id=8;id<12;id++){
+		char text[16];
+		(void)snprintf(text,sizeof(text),"%u",id);
+		check(desktop_session_display_add(&options,text,id)==0&&
+			desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0,
+			"late outputs grow display and service storage while children are running");
+	}
+	check(session.services[0].pid==primary&&session.display_count==options.display_count,
+		"growing the service list preserves the original children");
+	stop_session();
+}
+
 static void test_image_daemon(void){
 	char*with[]={(char*)"desktop-session",(char*)"--display","0",NULL};
 	char*without[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--no-image-daemon",NULL};
@@ -633,6 +665,7 @@ int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
 	test_argv_and_optional_service();
+	test_late_display();
 	test_image_daemon();
 	test_bootmenu();
 	test_restart_limit();

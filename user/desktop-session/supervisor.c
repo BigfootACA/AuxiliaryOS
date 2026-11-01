@@ -325,6 +325,43 @@ void desktop_session_destroy(desktop_session*session){
 	memset(session,0,sizeof(*session));
 }
 
+int desktop_session_update_displays(desktop_session*session){
+	const desktop_session_options*options;
+	desktop_session_service*services;
+	size_t capacity,per_display,shared,previous;
+	if(!session||!(options=session->options)||session->stopping||
+		options->display_count<session->display_count){errno=EINVAL;return -1;}
+	per_display=2U+(options->no_assistive?0U:1U);
+	shared=(options->no_notifications?0U:1U)+(options->no_images?0U:1U)+(options->bootmenu?1U:0U);
+	if(options->display_count>(SIZE_MAX-shared)/per_display){errno=EOVERFLOW;return -1;}
+	capacity=options->display_count*per_display+shared;
+	if(capacity>SIZE_MAX/sizeof(*services)){errno=EOVERFLOW;return -1;}
+	if(capacity>session->service_capacity){
+		if(!(services=realloc(session->services,capacity*sizeof(*services))))return -1;
+		session->services=services,session->service_capacity=capacity;
+	}
+	previous=session->service_count;
+	for(size_t index=session->display_count;index<options->display_count;index++){
+		if(session_add_service(
+			session,DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,index,
+			"window-manager","/bin/desktopd"
+		)<0)goto fail;
+		if(!options->no_assistive&&session_add_service(
+			session,DESKTOP_SESSION_SERVICE_ASSISTIVE,index,
+			"assistive","/bin/desktopd"
+		)<0)goto fail;
+		if(session_add_service(
+			session,DESKTOP_SESSION_SERVICE_SHELL,index,
+			"desktop-shell","/bin/desktopd"
+		)<0)goto fail;
+	}
+	session->display_count=options->display_count;
+	return 0;
+fail:
+	session->service_count=previous;
+	return -1;
+}
+
 int desktop_session_init(
 	desktop_session*session,const desktop_session_options*options,
 	const desktop_session_process_ops*process,
@@ -388,6 +425,7 @@ int desktop_session_init(
 			"desktop-shell","/bin/desktopd"
 		)<0)goto fail;
 	}
+	session->display_count=displays;
 	return 0;
 fail:
 	saved=errno;

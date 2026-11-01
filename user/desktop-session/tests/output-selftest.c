@@ -53,6 +53,15 @@ unsigned desktop_session_output_selftest(void){
 		options.displays[1].id==7&&!strcmp(options.displays[1].text,"7")&&
 		options.displays[2].id==49&&!strcmp(options.displays[2].text,"49")&&mock.list_count==1,
 		"session discovery deduplicates and sorts the outputs the kernel lists, skipping reserved indices");
+	mock=(session_output_mock){.outputs=(const unsigned[]){1,7,49,2,63},.count=5};
+	output_check(desktop_session_refresh_displays(&options,&mock_outputs,&mock)==0&&
+		options.display_count==5&&options.displays[0].id==2&&
+		options.displays[1].id==7&&options.displays[2].id==49&&
+		options.displays[3].id==1&&options.displays[4].id==63,
+		"late discovery appends new outputs without reordering running services");
+	output_check(desktop_session_refresh_displays(&options,&mock_outputs,&mock)==0&&
+		options.display_count==5&&mock.list_count==2,
+		"repeated output invalidations do not duplicate displays");
 	reset_options(&options);
 	output_check(desktop_session_display_add(&options,"023",23)==0,
 		"explicit discovery bypass fixture allocates its display");

@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/task/sync.h>
+
+static display_device hotplug_display;
+static mutex hotplug_lock;
+
+static int hotplug_flush(device*dev,const area*dirty){
+	(void)dev,(void)dirty;
+	return 0;
+}
+
+static const display_ops hotplug_ops={.flush=hotplug_flush};
+static display_driver hotplug_driver={
+	.driver={.id="window-output-hotplug-test",.type=DRIVER_DISPLAY},
+	.ops=&hotplug_ops,
+};
+static device hotplug_device={
+	.id="window-output-hotplug-test",
+	.driver=&hotplug_driver.driver,
+	.data=&hotplug_display,
+	.status=DEVICE_STARTED,
+};
+
+/* Explicit integration fixture: publish a real software output on demand. */
+static int hotplug_add(ipcbus_kcall*call,void*opaque){
+	static const display_mode mode={
+		.width=640,.height=480,.stride=2560,
+		.buffer_length=1228800,.format=FORMAT_BGRA8888,
+	};
+	void*pixels;
+	int r;
+	(void)call,(void)opaque;
+	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
+	if(hotplug_display.registered)r=EALREADY;
+	else if(!(pixels=zalloc(mode.buffer_length)))r=ENOMEM;
+	else{
+		r=display_device_init(&hotplug_display,&hotplug_device,pixels,
+			mode.buffer_length,&mode,1,0);
+		if(r)free(pixels);
+	}
+	mutex_unlock(&hotplug_lock);
+	return -r;
+}
+
+static int window_output_hotplug_selftest(void){
+	ipcbus_kmethod*method;
+	int r;
+	mutex_init(&hotplug_lock,"window-output-hotplug-test");
+	spinlock_init(&hotplug_device.lock);
+	spinlock_init(&hotplug_device.tx_lock);
+	r=ipcbus_kmethod_create("/test/window-output","Add",hotplug_add,NULL,&method);
+	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(window_output_hotplug,"window-output-hotplug",
+	"Late desktop output fixture",window_output_hotplug_selftest,SELFTEST_EXPLICIT);

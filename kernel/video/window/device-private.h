@@ -294,6 +294,7 @@ extern int window_method_accessibility_action(window_request*request);
 extern int window_bus_register(window_device*windowdev);
 extern void window_bus_unregister(window_device*windowdev);
 extern int window_bus_init(void);
+extern void window_bus_outputs_changed(void);
 
 /* --------------------------------------------------------------- manager */
 extern int window_device_manager_snapshot_event(

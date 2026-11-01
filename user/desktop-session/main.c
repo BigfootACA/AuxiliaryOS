@@ -152,6 +152,13 @@ static int desktop_session_bus_open(void){
 
 static int desktop_session_main_bus=-1;
 static bool desktop_session_images_up;
+static bool desktop_session_outputs_pending;
+
+static void desktop_session_outputs_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)watch,(void)userdata;
+	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_EVENT||
+		message->type==IPCBUS_MSG_LOST)desktop_session_outputs_pending=true;
+}
 
 /* imaged's methods came on the bus: the wait ends, and what waited for it starts. */
 static void desktop_session_images_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
@@ -198,6 +205,7 @@ int desktop_session_main(int argc,char**argv){
 	static desktop_session_options options;
 	static desktop_session session;
 	int parsed,result,bus;
+	bool automatic;
 	desktop_session_options_init(&options);
 	parsed=desktop_session_options_parse(argc,argv,&options);
 	if(parsed>0){
@@ -211,11 +219,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
-	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
-		aux_log(AUX_LOG_ERR,"desktop-session","discover displays: %s",strerror(errno));
-		desktop_session_options_destroy(&options);
-		return 1;
-	}
+	automatic=!options.display_count;
 	options.supervisor_pid=getpid();
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||
@@ -230,11 +234,26 @@ int desktop_session_main(int argc,char**argv){
 	else if(ipcbus_watch_method(bus,IMAGED_BUS_PATH,"Icon",desktop_session_images_watch,NULL)<0)
 		aux_log(AUX_LOG_WARN,"desktop-session","watch imaged: %s",strerror(errno));
 	desktop_session_main_bus=bus;
+	/* Subscribe before the snapshot so publication during discovery is replayed. */
+	if(automatic&&(bus<0||ipcbus_subscribe(bus,"/kernel/window","OutputsChanged",
+		desktop_session_outputs_watch,NULL)<0)){
+		aux_log(AUX_LOG_ERR,"desktop-session","watch outputs: %s",strerror(errno));
+		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
+	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
+		aux_log(AUX_LOG_ERR,"desktop-session","discover displays: %s",strerror(errno));
+		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
 	)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
+		if(bus>=0)(void)ipcbus_destroy(bus);
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
@@ -242,6 +261,7 @@ int desktop_session_main(int argc,char**argv){
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
+		if(bus>=0)(void)ipcbus_destroy(bus);
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
@@ -254,6 +274,15 @@ int desktop_session_main(int argc,char**argv){
 		if(desktop_session_menu_continued){
 			desktop_session_continue_menu(&session);
 			desktop_session_menu_continued=0;
+		}
+		if(!session.stopping&&desktop_session_outputs_pending){
+			desktop_session_outputs_pending=false;
+			if(desktop_session_refresh_displays(&options,NULL,NULL)<0||
+				desktop_session_update_displays(&session)<0){
+				aux_log(AUX_LOG_ERR,"desktop-session","update outputs: %s",strerror(errno));
+				desktop_session_request_stop(&session,SIGTERM);
+				break;
+			}
 		}
 		if(desktop_session_step(&session)<0){
 			aux_log(AUX_LOG_ERR,"desktop-session","supervise: %s",strerror(errno));
