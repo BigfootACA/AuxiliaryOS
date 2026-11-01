@@ -151,9 +151,19 @@ static void kernel_init_root(void){
 
 static bool core_ready;
 static bool boot_completed;
+static uint64_t boot_completed_ms;
+static wait_queue boot_wait=wait_queue_initiator("boot-complete");
 
 bool kernel_boot_completed(void){
 	return __atomic_load_n(&boot_completed,__ATOMIC_ACQUIRE);
+}
+
+uint64_t kernel_boot_completed_ms(void){
+	return __atomic_load_n(&boot_completed_ms,__ATOMIC_ACQUIRE);
+}
+
+int kernel_boot_wait_completed(uint64_t timeout_ms){
+	return wait_event_timeout(&boot_wait,kernel_boot_completed(),timeout_ms);
 }
 static wait_queue core_wait=wait_queue_initiator("core-ready");
 
@@ -249,7 +259,9 @@ static int kernel_init_task(void*arg){
 	PANIC_IF(tty_populate()!=0,"populate tty devices failed: %s",strerr);
 	initdata_run_probe_init();
 	kernel_boot_state("completed");
+	__atomic_store_n(&boot_completed_ms,timer_read_milliseconds(),__ATOMIC_RELEASE);
 	__atomic_store_n(&boot_completed,true,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&boot_wait);
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();

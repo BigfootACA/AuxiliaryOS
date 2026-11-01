@@ -155,6 +155,29 @@ CRC passes.
 Session id, received blocks, frame rate and missing indices are shown beside
 the symbol by the sender's display code; they are not part of the QR payload.
 
+## Sender display ownership
+
+The beacon draws on its own opaque layer, above the console's plane.  While it
+is up the sender takes the output exclusively: the kernel screen console and
+the boot logo stop writing to that framebuffer, so a stream of new kernel log
+lines cannot draw over the symbol.  The log keeps going to the kernel ring and
+to the serial console; nothing is filtered and the log level is unchanged.
+Releasing the beacon gives the console the screen back.
+
+The sender prints one info line when the beacon starts and one when it stops,
+with the session id, the rendered frame count and the source block count.  A
+board with only a serial console can therefore confirm that a transfer is up.
+
+## Automatic entry
+
+`logqr.auto=<seconds>` arms automatic entry once.  The beacon starts five
+seconds after the kernel reports that boot completed, but never later than the
+configured number of seconds, which is an upper bound rather than a delay.  A
+boot that never completes therefore still shows the beacon at the cap.  Entry
+retries while the display is busy, so a console that is redrawing does not stop
+it.  Entry needs a display only: no USB or input device is required, and a
+triple POWER press remains the manual way in and out where input exists.
+
 ## Limits
 
 - `block_size` 1 .. 715 for version 25-M; 700 is recommended.

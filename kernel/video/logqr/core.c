@@ -238,3 +238,9 @@ bool logqr_power_event(logqr_power_state*state,uint64_t now_ms,bool pressed,
 	}
 	return *consume;
 }
+
+uint64_t logqr_auto_deadline(uint64_t cap_ms,uint64_t boot_completed_ms){
+	if(boot_completed_ms==UINT64_MAX)return cap_ms;
+	if(boot_completed_ms>UINT64_MAX-LOGQR_AUTO_DELAY_MS)return cap_ms;
+	return MIN(boot_completed_ms+LOGQR_AUTO_DELAY_MS,cap_ms);
+}

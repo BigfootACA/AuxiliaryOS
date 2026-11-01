@@ -299,7 +299,20 @@ static void check_power_events(void){
 	check(!logqr_power_event(&state,2100,true,false,&consume,&toggle),
 		"a press inside the restarted window is counted");
 	check(logqr_power_event(&state,2200,true,false,&consume,&toggle)&&toggle,
-		"three presses inside the restarted window enter");
+			"three presses inside the restarted window enter");
+}
+
+static void check_auto_deadline(void){
+	check(logqr_auto_deadline(60000U,3800U)==8800U,
+		"automatic entry follows boot completion by the fixed delay");
+	check(logqr_auto_deadline(60000U,UINT64_MAX)==60000U,
+		"automatic entry still fires at the cap without a completed boot");
+	check(logqr_auto_deadline(60000U,57000U)==60000U,
+		"the cap wins over a completion too late for the delay");
+	check(logqr_auto_deadline(6000U,3800U)==6000U,
+		"the cap bounds a completion that leaves no room for the delay");
+	check(logqr_auto_deadline(60000U,UINT64_MAX-1U)==60000U,
+		"a completion near the end of time cannot wrap the deadline");
 }
 
 static int logqr_selftest(void){
@@ -316,6 +329,7 @@ static int logqr_selftest(void){
 	check_selection();
 	check_base64url();
 	check_power_events();
+	check_auto_deadline();
 	build_payload(payload);
 	if((r=logqr_stream_build(payload,sizeof(payload),0x8750c0de,&stream))){
 		log_error("build stream: %s",strerror(r));

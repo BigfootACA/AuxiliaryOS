@@ -6,7 +6,8 @@ follow `FORMAT.md`.
 
 ## Contents
 
-- `FORMAT.md` - binary frame, zlib stream, XOR fountain, QR settings.
+- `FORMAT.md` - binary frame, zlib stream, XOR fountain, QR settings, and
+  what the kernel sender guarantees about display ownership and auto entry.
 - `web/` - the reader page; runs standalone in a browser and is embedded
   unchanged in the Android wrapper.
 - `test/` - reference encoder, PNG decoder test and fake-camera browser test.

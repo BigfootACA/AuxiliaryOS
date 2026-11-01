@@ -11,6 +11,7 @@
 #define LOGQR_HEADER_SIZE 32U
 #define LOGQR_QR_VERSION 25
 #define LOGQR_DEGREE_MAX 7U
+#define LOGQR_AUTO_DELAY_MS 5000U
 
 typedef struct logqr_stream{
 	uint8_t*compressed;
@@ -42,5 +43,11 @@ size_t logqr_base64url_encode(const uint8_t*source,size_t length,char*out);
 bool logqr_power_event(logqr_power_state*state,uint64_t now_ms,bool pressed,
 	bool active,bool*consume,bool*toggle);
 int logqr_snapshot_build(void**payload,size_t*length);
+/*
+ * When automatic entry fires: a fixed delay after the kernel finishes boot,
+ * but never later than the cap (the boot may never complete). Pass UINT64_MAX
+ * for a boot that has not completed.
+ */
+uint64_t logqr_auto_deadline(uint64_t cap_ms,uint64_t boot_completed_ms);
 
 #endif

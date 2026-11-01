@@ -10,6 +10,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/device-snapshot.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
@@ -56,6 +57,7 @@ typedef struct logqr_session{
 	font*text_font;
 	logqr_stream stream;
 	uint16_t next_frame;
+	uint64_t frames;
 }logqr_session;
 
 typedef struct logqr_state{
@@ -228,7 +230,9 @@ static int render_frame(void){
 	position.y+=16U;
 	(void)screen_draw_ascii_string(session.screen,&position,session.text_font,
 		"triple POWER exits");
-	return screen_flush(session.screen);
+	if((r=screen_flush(session.screen)))return r;
+	session.frames++;
+	return 0;
 }
 
 static int enter_mode(void){
@@ -277,6 +281,8 @@ static int enter_mode(void){
 	log_debug("logqr: session=%08x payload=%zu compressed=%zu crc=%08x k=%u r=%u",
 		session.stream.session_id,payload_size,session.stream.compressed_size,
 		session.stream.total_crc32,session.stream.source_count,session.stream.parity_count);
+	log_info("logqr: beacon started session=%08x k=%u r=%u",
+		session.stream.session_id,session.stream.source_count,session.stream.parity_count);
 	return 0;
 fail:
 	{
@@ -288,9 +294,10 @@ fail:
 
 static int exit_mode(void){
 	uint32_t id=session.stream.session_id;
+	uint64_t frames=session.frames;
 	int r=session_clear();
 	if(r)return r;
-	log_debug("logqr: session=%08x exit",id);
+	log_info("logqr: beacon stopped session=%08x frames=%"FMT_U64,id,frames);
 	return 0;
 }
 
@@ -301,7 +308,7 @@ static void schedule_logqr_work(uint64_t delay){
 static void logqr_work_fn(work_struct*item){
 	bool toggle,active,claimed,automatic=false;
 	uintn_t flags;
-	uint64_t now;
+	uint64_t now,deadline;
 	int r=0;
 	(void)item;
 	now=now_ms();
@@ -310,6 +317,7 @@ static void logqr_work_fn(work_struct*item){
 	state.toggle_pending=false;
 	active=state.active;
 	claimed=state.claimed;
+	deadline=auto_deadline_ms;
 	spinlock_unlock_irqrestore(&state.lock,flags);
 	if(!active&&session.layer){
 		(void)mutex_lock_uninterruptible(&session_lock);
@@ -335,7 +343,7 @@ static void logqr_work_fn(work_struct*item){
 		spinlock_unlock_irqrestore(&state.lock,flags);
 		return;
 	}
-	if(!active&&(toggle||(!claimed&&auto_seconds&&!auto_finished&&now>=auto_deadline_ms))){
+	if(!active&&(toggle||(!claimed&&auto_seconds&&!auto_finished&&now>=deadline))){
 		automatic=!toggle;
 		if(!toggle){
 			flags=spinlock_lock_irqsave(&state.lock);
@@ -376,10 +384,8 @@ static void logqr_work_fn(work_struct*item){
 		r=render_frame();
 		mutex_unlock(&session_lock);
 		schedule_logqr_work(r==EBUSY?LOGQR_BUSY_MS:LOGQR_FRAME_MS);
-	}else if(auto_seconds&&!auto_finished&&now<auto_deadline_ms){
-		schedule_logqr_work(MIN(auto_deadline_ms-now,LOGQR_RETRY_MS));
-	}else if(auto_seconds&&!auto_finished){
-		schedule_logqr_work(LOGQR_RETRY_MS);
+	}else if(auto_seconds&&!auto_finished&&now<deadline){
+		schedule_logqr_work(deadline-now);
 	}
 }
 
@@ -421,14 +427,45 @@ static input_handler logqr_input={
 	.event=logqr_event,
 };
 
+/*
+ * Automatic entry waits for the kernel to finish booting, then holds for a
+ * fixed delay; the configured seconds are only an upper bound, so a boot that
+ * never completes still shows the beacon.
+ */
+static int logqr_auto_thread(void*data){
+	uint64_t cap=(uint64_t)auto_seconds*1000U;
+	uint64_t completed=UINT64_MAX,deadline;
+	(void)data;
+	if(kernel_boot_completed()||
+		(kernel_boot_wait_completed(cap)==0&&kernel_boot_completed()))
+		completed=kernel_boot_completed_ms();
+	deadline=logqr_auto_deadline(cap,completed);
+	{
+		uintn_t flags=spinlock_lock_irqsave(&state.lock);
+		auto_deadline_ms=deadline;
+		spinlock_unlock_irqrestore(&state.lock,flags);
+	}
+	log_info("logqr: auto entry at %"FMT_U64" ms (boot completed %"FMT_U64" ms, cap %"FMT_U64" ms)",
+		deadline,completed==UINT64_MAX?0U:completed,cap);
+	schedule_logqr_work(deadline>now_ms()?deadline-now_ms():0);
+	return 0;
+}
+
 static void logqr_init(void){
+	task*thread;
 	int r;
 	if(initialized)return;
 	initialized=true;
 	INIT_DELAYED_WORK(&work,logqr_work_fn);
 	if(auto_seconds){
-		auto_deadline_ms=(uint64_t)auto_seconds*1000U;
-		schedule_logqr_work(auto_deadline_ms?auto_deadline_ms:0);
+		thread=task_create_kernel_ex("logqr-timer",logqr_auto_thread,NULL,
+			TASK_PRIORITY_DEFAULT,true);
+		if(!thread||(r=task_start(thread))){
+			log_warn("logqr: auto entry timer unavailable: %s",
+				thread?strerror(r):strerr);
+			auto_deadline_ms=(uint64_t)auto_seconds*1000U;
+			schedule_logqr_work(auto_deadline_ms);
+		}
 	}
 	if(!selftest_requested()&&(r=input_register_handler(&logqr_input))){
 		/* Boards without input still get the beacon; only manual entry is lost. */

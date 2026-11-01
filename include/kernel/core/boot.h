@@ -1,5 +1,6 @@
 #ifndef _KERNEL_BOOT_H
 #define _KERNEL_BOOT_H
+#include<stdint.h>
 #include<stdbool.h>
 #include<kernel/core/fdt.h>
 #ifdef __cplusplus
@@ -10,6 +11,10 @@ extern void kernel_check_fdt(void);
 extern void kernel_fdt_import_cmdline(fdt tree);
 extern void kernel_main(void);
 extern bool kernel_boot_completed(void);
+/* Milliseconds from boot to the "completed" state, 0 before it is reached. */
+extern uint64_t kernel_boot_completed_ms(void);
+/* Sleep until boot completes or timeout expires: 0 when it completed, ETIMEDOUT otherwise. */
+extern int kernel_boot_wait_completed(uint64_t timeout_ms);
 extern void boot_serial_init(void);
 extern void boot_serial_report_probe_failure(struct device*dev,int error);
 extern void arch_boot_serial_handoff(void);
