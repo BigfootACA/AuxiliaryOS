@@ -254,7 +254,7 @@ static void session_state(uint64_t scope,bool*want,bool*populated,uint64_t*tasks
 	ipcbus_value_free(args);
 }
 
-static void test_session_access(void){
+static __attribute__((noinline)) void test_session_access(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
 	int status;
@@ -296,7 +296,7 @@ static void test_session_access(void){
 		"a root process outside a service cannot make a scope");
 }
 
-static void test_session_quota(void){
+static __attribute__((noinline)) void test_session_quota(void){
 	ipcbus_result res;
 	int64_t scopes[9];
 	size_t count=0;
@@ -328,7 +328,7 @@ static void test_session_quota(void){
 	while(count)remove_scope(scopes[--count]);
 }
 
-static void test_session_owner_death(void){
+static __attribute__((noinline)) void test_session_owner_death(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320]={0},text[320];
@@ -371,7 +371,7 @@ static void test_session_owner_death(void){
 	check(gone,"a scope is removed when its owner exits");
 }
 
-static void test_session_cross_owner(void){
+static __attribute__((noinline)) void test_session_cross_owner(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
 	char group[320];
@@ -405,7 +405,7 @@ static void test_session_cross_owner(void){
 	remove_scope(scope);
 }
 
-static void test_session_optin(void){
+static __attribute__((noinline)) void test_session_optin(void){
 	ipcbus_value*args;
 	char group[320];
 	pid_t child;
@@ -439,7 +439,7 @@ static void on_scope_empty(int handle,int sub,const ipcbus_message*message,void*
 		*(int64_t*)data=id;
 }
 
-static void test_session_leader(void){
+static __attribute__((noinline)) void test_session_leader(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320];
@@ -547,7 +547,7 @@ static void test_session_leader(void){
 	}
 }
 
-static void test_session_wide_service(void){
+static __attribute__((noinline)) void test_session_wide_service(void){
 	static pid_t fillers[300];
 	ipcbus_value*args;
 	char group[320];
@@ -589,7 +589,7 @@ static void test_session_wide_service(void){
  * exits here while another process keeps the service running, and is not
  * reaped yet, so its pid stays taken until the scope has gone.
  */
-static void test_session_owner_not_service(void){
+static __attribute__((noinline)) void test_session_owner_not_service(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
 	char group[320]={0},service_group[320];
@@ -643,7 +643,7 @@ static void test_session_owner_not_service(void){
 	if(owner>0)while(waitpid(owner,NULL,0)<0&&errno==EINTR);
 }
 
-static void test_session_name(void){
+static __attribute__((noinline)) void test_session_name(void){
 	static const char unit[]="name: sessions\ntype: service\nservice:\n  mode: once\n"
 		"  actions:\n    start:\n      execute: [/bin/true]\n";
 	mkdir("/run/esysmgr",0755);
