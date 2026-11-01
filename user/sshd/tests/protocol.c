@@ -31,7 +31,7 @@ static void check(bool ok,const char*name){
 
 static void fail_closed(void){
 	sshgroup group={0};
-	char ready;
+	char ready=0;
 	int fds[2],r=-1,error=EIO;
 	pid_t pid;
 	if(pipe2(fds,O_CLOEXEC)<0){
