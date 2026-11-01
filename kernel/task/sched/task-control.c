@@ -430,6 +430,7 @@ void task_stop_current(int sig){
 	sched_lock_acquire();
 	t->stop_signal=sig;
 	t->stop_reported=false;
+	t->continued_unreported=false;
 	t->state=TASK_STOPPED;
 	sched_lock_release();
 	if((parent=task_find_get(t->ppid))){
