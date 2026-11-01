@@ -679,7 +679,8 @@ int load_units(char*error,size_t len,bool keep_going){
 	for(list*l=ld.units.head;!r&&l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		if((r=bus_protect_unit(u)))
-			snprintf(error,len,"%s: bus policy: %s",u->name,strerror(r));
+			snprintf(error,len,"%s: bus policy: %s; all units discarded",
+				u->name,strerror(r));
 	}
 	if(r){
 		discard(&ld);

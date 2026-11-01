@@ -44,6 +44,12 @@ uses the usual unit syntax; `infinity` disables the warning. Dependents
 should declare `requires: [NAME]`. A missing property or a lost publisher
 keeps them waiting; a replacement publisher can still satisfy the watch.
 
+Unit loading installs every bus policy before committing any units. A policy
+failure discards the entire pending load, including units without bus names,
+even at boot when invalid unit files may otherwise be skipped. This fails
+closed: no service starts with an unprotected bus namespace. Boot enters the
+emergency shell; a failed reload keeps the previously loaded units.
+
 Product programs, libraries and base configuration are linked into the
 kernel under `/kifs/bin`, `/kifs/lib` and `/kifs/etc`. Writable root directories
 contain links preserving `/usr/bin`, `/usr/lib`, `/bin`, `/lib` and `/etc`.
