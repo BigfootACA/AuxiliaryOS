@@ -1,0 +1,13 @@
+name: test-provider-topology
+type: service
+description: Scoped posture and dock fixtures
+service:
+  mode: foreground
+  console: log
+  security:
+    role: service
+  bus-own: [/system/desktop-test/ff-provider-topology]
+  bus-lease: true
+  actions:
+    start:
+      execute: [/kifs/bin/test-provider, topology, ff-provider-topology]

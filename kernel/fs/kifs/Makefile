@@ -15,7 +15,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 kifs-test-programs := role-probe
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
-kifs-units += test-provider-display
+kifs-units += test-provider-display test-provider-topology
 kifs-units += test-reservation-conflict
 target-flags-kernel-fs-kifs += -DKIFS_TEST_PROVIDERS
 endif

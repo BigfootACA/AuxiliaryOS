@@ -50,6 +50,7 @@ filtered sample does not advance it. Injection uses a deterministic monotonic
 | Kind | Configure | Inject and state |
 | --- | --- | --- |
 | display | `preset`: `phone-watch` or `watch-eink`; exactly two outputs | Bounded geometry, shape and refresh caps; `present` and `tick` distinguish submitted and completed model updates; E-ink requires periodic full refresh. |
+| topology | Initial unknown angle and connected sensor | `angle` (-1 or 0..180), `connected`, `dock`; hysteresis and angle filtering, 200 ms dock debounce, tabletop regions, immediate detach. |
 
 Closing the harness Lifetime method or exiting its process revokes the lease.
 Revocation clears active state. A revoked lease cannot configure or inject again.
