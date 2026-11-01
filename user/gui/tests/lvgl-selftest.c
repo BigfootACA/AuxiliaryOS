@@ -307,6 +307,57 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	aux_lv_window_destroy(window);
 }
 
+static __attribute__((noinline)) void test_accessibility_containers(void){
+	struct aux_lv_window_create options={
+		.width=320,
+		.height=400,
+		.title="Details",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+	const struct window_accessibility_node*group_node,*list_node,*node;
+	aux_lv_window*window;
+	lv_obj_t*screen,*group,*list,*button;
+
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"a window with nested information is created");
+	if(!window)return;
+	screen=aux_lv_window_screen(window);
+	group=lv_obj_create(screen);
+	lv_obj_remove_flag(group,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_size(group,280,300);
+	lv_obj_set_flex_flow(group,LV_FLEX_FLOW_COLUMN);
+	(void)aux_lv_set_accessible_name(group,"Summary");
+	lv_label_set_text(lv_label_create(group),"Network status");
+	list=lv_obj_create(group);
+	lv_obj_set_size(list,240,180);
+	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
+	(void)aux_lv_set_accessible_name(list,"Connections");
+	lv_label_set_text(lv_label_create(list),"Connected to eth0");
+	button=lv_button_create(list);
+	lv_label_set_text(lv_label_create(button),"Disconnect");
+	lv_obj_update_layout(screen);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(aux_lv_window_present(window)==0,"nested information is presented");
+	group_node=published_node("Summary",GUI_ACCESSIBILITY_ROLE_GROUP);
+	list_node=published_node("Connections",GUI_ACCESSIBILITY_ROLE_LIST);
+	check(group_node&&list_node&&list_node->parent_id==group_node->id,
+		"structural containers retain their hierarchy");
+	node=published_node("Network status",GUI_ACCESSIBILITY_ROLE_LABEL);
+	check(node&&group_node&&node->parent_id==group_node->id,
+		"a group publishes its informational labels");
+	node=published_node("Connected to eth0",GUI_ACCESSIBILITY_ROLE_LABEL);
+	check(node&&list_node&&node->parent_id==list_node->id,
+		"a scrollable list publishes its informational labels");
+	check(published_node("Disconnect",GUI_ACCESSIBILITY_ROLE_BUTTON)&&
+		!published_node("Disconnect",GUI_ACCESSIBILITY_ROLE_LABEL),
+		"a button still consumes its label as its accessible name");
+	aux_lv_window_destroy(window);
+}
+
 static void observe_window_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
@@ -1352,6 +1403,7 @@ int main(int argc,char**argv){
 	test_transparent_window();
 	test_modal_transient_window();
 	test_accessibility_bridge();
+	test_accessibility_containers();
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_direct_frame();

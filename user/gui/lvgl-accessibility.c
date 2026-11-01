@@ -422,7 +422,11 @@ static void aux_lv_accessibility_walk(
 			accessibility->objects[accessibility->tree.count]=child;
 			accessibility->rows[accessibility->tree.count]=-1;
 			accessibility->nodes[accessibility->tree.count++]=node;
-			if(node.role!=GUI_ACCESSIBILITY_ROLE_LABEL)control=true;
+			if(node.role!=GUI_ACCESSIBILITY_ROLE_LABEL&&
+				node.role!=GUI_ACCESSIBILITY_ROLE_GROUP&&
+				node.role!=GUI_ACCESSIBILITY_ROLE_LIST&&
+				node.role!=GUI_ACCESSIBILITY_ROLE_DIALOG&&
+				node.role!=GUI_ACCESSIBILITY_ROLE_MENU)control=true;
 			child_parent=node.id;
 			if(lv_obj_has_class(child,&lv_table_class))aux_lv_accessibility_table(accessibility,child,&shown);
 		}
