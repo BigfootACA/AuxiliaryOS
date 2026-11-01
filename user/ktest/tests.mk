@@ -8,6 +8,7 @@ objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --keep-global-symbol=$(1) $@
 
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/contracts.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/client.c.o
 
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
