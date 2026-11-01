@@ -617,6 +617,20 @@ static int qcom_qmp_ufs_selftest(void){
 				qmp_ufs_range_valid(&span.rx2,QSERDES_UFS_V6_RX_MODE_RATE_0_1_B0)&&
 				qmp_ufs_range_valid(&span.rx2,0x208),
 				"reach lane 2 within the pages mapped for a short downstream window");
+			phy lane={.private=&span};
+			for(unsigned int gear=UFS_HS_G4;gear<=UFS_HS_G5;gear++){
+				for(unsigned int rate=0;rate<2;rate++){
+					memset(registers,0,sizeof(registers));
+					mmio_write32(span.pcs.base+
+						sm8550->regs[QPHY_PCS_READY_STATUS],PCS_READY);
+					int r=qmp_ufs_phy_ops.set_mode(&lane,
+						rate?PHY_MODE_UFS_HS_B:PHY_MODE_UFS_HS_A,gear);
+					if(!r)r=qmp_ufs_phy_ops.power_on(&lane);
+					check(!r&&span.powered,
+						"replay SM8550 tables for both gears and HS rates");
+					qmp_ufs_phy_ops.power_off(&lane);
+				}
+			}
 			resource.length=0x2000;
 			check(!qmp_ufs_parse_resources(&span)&&span.serdes.length==0x2000&&
 				qmp_ufs_range_valid(&span.rx2,0x1fc),"accept the complete mainline PHY window");
