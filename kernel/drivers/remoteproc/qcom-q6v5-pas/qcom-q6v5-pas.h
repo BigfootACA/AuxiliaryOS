@@ -3,6 +3,7 @@
 #define KERNEL_DRIVERS_REMOTEPROC_QCOM_Q6V5_PAS_H
 
 #include<defines.h>
+#include"../qcom-ssr.h"
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -84,6 +85,7 @@ typedef struct qcom_pas{
 	remoteproc rproc;
 	qcom_rproc_glink glink;
 	qcom_rproc_smd smd;
+	qcom_rproc_ssr ssr;
 	qcom_q6v5 q6v5;
 	qcom_scm_pas_context pas_context;
 	qcom_scm_pas_context dtb_context;

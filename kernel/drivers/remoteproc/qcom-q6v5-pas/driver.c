@@ -20,7 +20,7 @@ int qcom_pas_stop(remoteproc*rproc){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	int first=0,r;
 	if(unlikely(!pas))return EINVAL;
-	if(pas->q6_initialized){
+	if(pas->main_started&&pas->q6_initialized&&!rproc->stop_crashed){
 		r=qcom_q6v5_request_stop(&pas->q6v5,QCOM_PAS_STOP_TIMEOUT_MS);
 		if(r){
 			dev_error(pas->dev,"remote processor stop handshake failed: %s",strerror(r));
@@ -229,6 +229,8 @@ static int qcom_pas_probe(device*dev){
 	))!=0)goto fail;
 	step="SMD edge";
 	if((r=qcom_smd_remoteproc_init(&pas->rproc,&pas->smd))!=0)goto fail;
+	step="SSR notifications";
+	if((r=qcom_ssr_remoteproc_init(&pas->rproc,&pas->ssr,desc->ssr_name))!=0)goto fail;
 	if(!desc->no_q6v5){
 		step="Q6 interrupts and states";
 		r=qcom_q6v5_init(&pas->q6v5,dev,&pas->rproc,desc->crash_reason_smem,desc->load_state,qcom_pas_handover);
@@ -254,6 +256,7 @@ fail:
 		if(cleanup)return cleanup;
 		pas->rproc_registered=false;
 	}
+	if((cleanup=qcom_ssr_remoteproc_deinit(&pas->rproc,&pas->ssr))!=0)return cleanup;
 	if((cleanup=qcom_smd_remoteproc_deinit(&pas->rproc,&pas->smd))!=0)return cleanup;
 	if((cleanup=qcom_glink_remoteproc_deinit(&pas->rproc,&pas->glink))!=0)return cleanup;
 	if(pas->q6_initialized){
@@ -282,6 +285,7 @@ static int qcom_pas_remove(device*dev){
 	if(pas->main_started||pas->dtb_started||pas->resources_on||
 	   pas->previous_main_pending||pas->previous_dtb_pending)
 		if((r=qcom_pas_stop(&pas->rproc))!=0)return r;
+	if((r=qcom_ssr_remoteproc_deinit(&pas->rproc,&pas->ssr))!=0)return r;
 	if((r=qcom_smd_remoteproc_deinit(&pas->rproc,&pas->smd))!=0)return r;
 	if((r=qcom_glink_remoteproc_deinit(&pas->rproc,&pas->glink))!=0)return r;
 	if(pas->q6_initialized){

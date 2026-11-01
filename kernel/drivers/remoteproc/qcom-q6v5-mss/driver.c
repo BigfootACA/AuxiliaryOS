@@ -119,6 +119,8 @@ static int mss_probe(device*dev){
 	))!=0)goto fail;
 	device_trace_probe(dev,"mss-smd");
 	if((r=qcom_smd_remoteproc_init(&mss->rproc,&mss->smd))!=0)goto fail;
+	device_trace_probe(dev,"mss-ssr");
+	if((r=qcom_ssr_remoteproc_init(&mss->rproc,&mss->ssr,"mpss"))!=0)goto fail;
 	device_trace_probe(dev,"mss-q6v5-irqs");
 	if((r=qcom_q6v5_init(&mss->q6v5,dev,&mss->rproc,MSS_CRASH_REASON_SMEM,"modem",mss_handover))!=0)goto fail;
 	mss->q6_initialized=true;
@@ -134,6 +136,7 @@ fail:
 		mss->rproc_registered=mss->rproc.registered;
 		if(cleanup&&mss->rproc_registered)return cleanup;
 	}
+	if((cleanup=qcom_ssr_remoteproc_deinit(&mss->rproc,&mss->ssr))!=0)return cleanup;
 	if((cleanup=qcom_smd_remoteproc_deinit(&mss->rproc,&mss->smd))!=0)return cleanup;
 	if((cleanup=qcom_glink_remoteproc_deinit(&mss->rproc,&mss->glink))!=0)return cleanup;
 	if(mss->q6_initialized){
@@ -161,6 +164,7 @@ static int mss_remove(device*dev){
 	}
 	if(mss->mba_loaded||mss->mba_booted||mss->modem_authenticated||mss->reset_released||mss->q6v5.prepared)
 		if((r=mss_shutdown(mss))!=0)return r;
+	if((r=qcom_ssr_remoteproc_deinit(&mss->rproc,&mss->ssr))!=0)return r;
 	if((r=qcom_smd_remoteproc_deinit(&mss->rproc,&mss->smd))!=0)return r;
 	if((r=qcom_glink_remoteproc_deinit(&mss->rproc,&mss->glink))!=0)return r;
 	if(mss->q6_initialized){

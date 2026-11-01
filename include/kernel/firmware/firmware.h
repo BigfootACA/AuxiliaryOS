@@ -17,6 +17,8 @@
 
 typedef struct device device;
 typedef struct file file;
+typedef struct completion completion;
+typedef bool(*firmware_available_fn)(bool storage,void*private);
 
 typedef struct firmware{
 	const uint8_t*data;
@@ -67,5 +69,9 @@ extern int firmware_root_wait(void);
 extern void firmware_storage_ready(void);
 extern bool firmware_storage_available(void);
 extern int firmware_storage_wait(void);
+/* Wait for root or storage readiness while allowing one owner to cancel. */
+extern int firmware_wait_cancelable(
+	bool storage,completion*cancel,firmware_available_fn available,void*private
+);
 
 #endif

@@ -63,6 +63,44 @@ int firmware_storage_wait(void){
 	return wait_for_completion(&firmware_storage);
 }
 
+static bool firmware_completion_ready(completion*c){
+	uintn_t flags;
+	bool ready;
+	if(!c)return false;
+	flags=spinlock_lock_irqsave(&c->lock);
+	ready=c->all||c->done!=0;
+	spinlock_unlock_irqrestore(&c->lock,flags);
+	return ready;
+}
+
+int firmware_wait_cancelable(
+	bool storage,completion*cancel,firmware_available_fn available,void*private
+){
+	completion*ready=storage?&firmware_storage:&firmware_root;
+	wait_queue*queues[2];
+	wait_queue_entry entries[ARRAY_SIZE(queues)];
+	if(!cancel)return storage?firmware_storage_wait():firmware_root_wait();
+	queues[0]=&ready->wait,queues[1]=&cancel->wait;
+	for(;;){
+		if(available?available(storage,private):
+			(storage?firmware_storage_available():firmware_root_available()))return 0;
+		if(firmware_completion_ready(cancel))return ECANCELED;
+		int r=wait_queue_prepare_many(entries,queues,ARRAY_SIZE(queues),0,false);
+		if(r)return r;
+		if(available?available(storage,private):
+			(storage?firmware_storage_available():firmware_root_available())){
+			wait_queue_cancel_prepared();
+			return 0;
+		}
+		if(firmware_completion_ready(cancel)){
+			wait_queue_cancel_prepared();
+			return ECANCELED;
+		}
+		r=wait_queue_sleep_prepared();
+		if(r)return r;
+	}
+}
+
 REGISTER_CMDLINE(firmware_class_path){
 	.key="firmware_class.path=",
 	.type=cmd_cb_str,

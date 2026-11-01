@@ -344,7 +344,7 @@ static int mss_stop(remoteproc*rproc){
 	qcom_mss*mss=rproc?rproc->private:NULL;
 	int first=0,r;
 	if(unlikely(!mss))return EINVAL;
-	if(mss->mba_booted||mss->modem_authenticated){
+	if((mss->mba_booted||mss->modem_authenticated)&&!rproc->stop_crashed){
 		r=qcom_q6v5_request_stop(&mss->q6v5,MSS_STOP_TIMEOUT_MS);
 		if(r)first=r;
 	}

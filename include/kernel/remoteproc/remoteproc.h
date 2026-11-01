@@ -60,6 +60,8 @@ typedef enum remoteproc_sysfs_store{
 struct remoteproc_ops{
 	/* Optional partition lookup after the default firmware directories. */
 	int(*request_firmware)(remoteproc*rproc,const firmware**fw,const char*name);
+	/* Optional hardware preparation before subdevices and the main start. */
+	int(*prepare)(remoteproc*rproc);
 	int(*load)(remoteproc*rproc,const firmware*fw);
 	int(*start)(remoteproc*rproc);
 	int(*stop)(remoteproc*rproc);
@@ -69,10 +71,12 @@ struct remoteproc_ops{
 
 struct remoteproc_subdev{
 	list node;
+	int(*prepare)(remoteproc_subdev*subdevice);
 	int(*start)(remoteproc_subdev*subdevice);
 	int(*stop)(remoteproc_subdev*subdevice,bool crashed);
 	void(*unprepare)(remoteproc_subdev*subdevice);
 	bool added;
+	bool prepared;
 	bool started;
 };
 
@@ -99,6 +103,8 @@ struct remoteproc{
 	spinlock state_lock;
 	/* The automatic boot runs in a detached task; unregister waits for this. */
 	completion autoboot_done;
+	/* Wakes an autoboot waiter when unregister cancels firmware discovery. */
+	completion firmware_cancel;
 	bool autoboot_pending;
 	remoteproc_state state;
 	remoteproc_crash_type last_crash;
@@ -107,6 +113,9 @@ struct remoteproc{
 	bool auto_boot;
 	bool recovery_disabled;
 	remoteproc_coredump coredump;
+	bool prepared;
+	bool started;
+	bool stop_crashed;
 	bool registered;
 	bool removing;
 	list*subdevices;
@@ -136,6 +145,7 @@ extern int remoteproc_request_firmware(remoteproc*rproc,const firmware**fw,const
 extern int remoteproc_unregister(remoteproc*rproc);
 extern int remoteproc_boot(remoteproc*rproc);
 extern int remoteproc_shutdown(remoteproc*rproc);
+extern int remoteproc_recover(remoteproc*rproc);
 extern remoteproc_state remoteproc_get_state(remoteproc*rproc);
 extern void remoteproc_report_crash(
 	remoteproc*rproc,remoteproc_crash_type type
@@ -147,6 +157,9 @@ extern void remoteproc_test_set_sysfs_store_hook(
 );
 extern void remoteproc_test_set_autoboot_hook(
 	void(*hook)(remoteproc*rproc,void*arg),void*arg
+);
+extern void remoteproc_test_set_firmware_wait_hook(
+	bool(*hook)(remoteproc*rproc,bool storage,void*arg),void*arg
 );
 #endif
 extern int remoteproc_add_subdev(

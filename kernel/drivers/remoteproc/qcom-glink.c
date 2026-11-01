@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/soc/qcom/glink.h>
+#include"qcom-ssr.h"
 
 static qcom_rproc_glink*glink_from_subdev(remoteproc_subdev*subdevice){
 	return container_of(subdevice,qcom_rproc_glink,subdev);
@@ -65,6 +66,7 @@ static void qcom_glink_subdev_unprepare(remoteproc_subdev*subdevice){
 	qcom_rproc_glink*glink=glink_from_subdev(subdevice);
 	uint32_t remote_pid=glink->remote_pid;
 	int r;
+	qcom_glink_ssr_notify(glink->ssr_name);
 	if(glink->edge){
 		r=qcom_glink_smem_unregister(glink->edge);
 		if(r){
@@ -200,11 +202,11 @@ int qcom_glink_remoteproc_init(
 int qcom_glink_remoteproc_deinit(remoteproc*rproc,qcom_rproc_glink*subdevice){
 	int r;
 	if(unlikely(!rproc||!subdevice))return EINVAL;
+	if(subdevice->subdev.added&&(r=remoteproc_remove_subdev(rproc,&subdevice->subdev))!=0)return r;
 	if(subdevice->edge){
 		if((r=qcom_glink_smem_unregister(subdevice->edge))!=0)return r;
 		subdevice->edge=NULL;
 	}
-	if(subdevice->subdev.added&&(r=remoteproc_remove_subdev(rproc,&subdevice->subdev))!=0)return r;
 	free(subdevice->node);
 	memzero(subdevice,sizeof(*subdevice));
 	return 0;

@@ -3,6 +3,7 @@
 #define KERNEL_DRIVERS_REMOTEPROC_QCOM_Q6V5_MSS_H
 
 #include<defines.h>
+#include"../qcom-ssr.h"
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -202,6 +203,7 @@ typedef struct qcom_mss{
 	remoteproc rproc;
 	qcom_rproc_glink glink;
 	qcom_rproc_smd smd;
+	qcom_rproc_ssr ssr;
 	qcom_q6v5 q6v5;
 	uint8_t*qdsp6;
 	size_t qdsp6_size;

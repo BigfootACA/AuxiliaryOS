@@ -34,6 +34,8 @@ static void(*remoteproc_sysfs_store_hook)(remoteproc*,remoteproc_sysfs_store,voi
 static void*remoteproc_sysfs_store_hook_arg;
 static void(*remoteproc_autoboot_hook)(remoteproc*,void*);
 static void*remoteproc_autoboot_hook_arg;
+static bool(*remoteproc_firmware_wait_hook)(remoteproc*,bool,void*);
+static void*remoteproc_firmware_wait_hook_arg;
 #endif
 
 static void publish(remoteproc*rproc){
@@ -367,6 +369,10 @@ void remoteproc_test_set_autoboot_hook(void(*hook)(remoteproc*,void*),void*arg){
 	remoteproc_autoboot_hook=hook;
 	remoteproc_autoboot_hook_arg=arg;
 }
+void remoteproc_test_set_firmware_wait_hook(bool(*hook)(remoteproc*,bool,void*),void*arg){
+	remoteproc_firmware_wait_hook=hook;
+	remoteproc_firmware_wait_hook_arg=arg;
+}
 #endif
 
 static int remoteproc_sysfs_size_name(void*context,size_t*size){
@@ -525,14 +531,15 @@ static void remoteproc_set_result(remoteproc*rproc,remoteproc_state state,int er
 
 int remoteproc_add_subdev(remoteproc*rproc,remoteproc_subdev*subdevice){
 	int r;
-	if(unlikely(!rproc||!subdevice||(!subdevice->start&&!subdevice->stop)))
+	if(unlikely(!rproc||!subdevice||(!subdevice->prepare&&!subdevice->start&&
+		!subdevice->stop&&!subdevice->unprepare)))
 		return EINVAL;
 	if(subdevice->added)return EEXIST;
 	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE)return EBUSY;
 	subdevice->node=(list){NULL,NULL};
 	if((r=list_obj_add(&rproc->subdevices,&subdevice->node))!=0)
 		return errno?:ENOMEM;
-	subdevice->added=true,subdevice->started=false;
+	subdevice->added=true,subdevice->prepared=false,subdevice->started=false;
 	return 0;
 }
 
@@ -541,7 +548,8 @@ int remoteproc_remove_subdev(remoteproc*rproc,remoteproc_subdev*subdevice){
 	if(unlikely(!rproc||!subdevice))return EINVAL;
 	if(!subdevice->added)return ENOENT;
 	state=remoteproc_get_state(rproc);
-	if(subdevice->started||(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED))
+	if(subdevice->prepared||subdevice->started||
+	   (state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED))
 		return EBUSY;
 	if(list_obj_strip(&rproc->subdevices,&subdevice->node)!=0)
 		return errno?:ENOENT;
@@ -573,6 +581,17 @@ static int remoteproc_start_subdevices(remoteproc*rproc){
 	return 0;
 }
 
+static int remoteproc_prepare_subdevices(remoteproc*rproc){
+	int result;
+	for(list*entry=rproc->subdevices;entry;entry=entry->next){
+		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		if(subdevice->prepare&&(result=subdevice->prepare(subdevice))!=0)
+			return result;
+		subdevice->prepared=true;
+	}
+	return 0;
+}
+
 static void remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
 	list*entry=list_last(rproc->subdevices);
 	for(;entry;entry=entry->prev){
@@ -593,7 +612,9 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 	list*entry=list_last(rproc->subdevices);
 	for(;entry;entry=entry->prev){
 		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		if(!subdevice->prepared)continue;
 		if(subdevice->unprepare)subdevice->unprepare(subdevice);
+		subdevice->prepared=false;
 	}
 }
 
@@ -635,6 +656,7 @@ int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc
 	rproc->auto_boot=auto_boot,rproc->state=REMOTEPROC_OFFLINE;
 	mutex_init(&rproc->operation_lock,"remoteproc-operation");
 	spinlock_init(&rproc->state_lock);
+	completion_init(&rproc->firmware_cancel,"remoteproc-firmware-cancel");
 	return 0;
 }
 
@@ -645,7 +667,8 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	if(reported)*reported=false;
 	if(unlikely(!rproc))return EINVAL;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
-	if(unlikely(!rproc->registered||rproc->removing)){
+	if(unlikely(!rproc->registered||
+		__atomic_load_n(&rproc->removing,__ATOMIC_ACQUIRE))){
 		r=ENODEV;
 		goto out;
 	}
@@ -675,6 +698,9 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		if(reported)*reported=true;
 		goto failed;
 	}
+	rproc->stop_crashed=false;
+	if(rproc->ops->prepare&&(r=rproc->ops->prepare(rproc))!=0)goto failed;
+	rproc->prepared=true;
 	device_trace_probe(rproc->dev,"remoteproc-load");
 	if((r=rproc->ops->load(rproc,fw))!=0){
 		dev_error(
@@ -685,6 +711,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		if(reported)*reported=true;
 		goto failed;
 	}
+	if((r=remoteproc_prepare_subdevices(rproc))!=0)goto failed;
 	device_trace_probe(rproc->dev,"remoteproc-start");
 	if((r=rproc->ops->start(rproc))!=0){
 		dev_error(
@@ -695,6 +722,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		if(reported)*reported=true;
 		goto failed;
 	}
+	rproc->started=true;
 	device_trace_probe(rproc->dev,"remoteproc-subdevices");
 	if((r=remoteproc_start_subdevices(rproc))!=0){
 		int cleanup=rproc->ops->stop(rproc);
@@ -720,6 +748,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	if (r) {
 		(void)remoteproc_stop_subdevices(rproc, true);
 		(void)rproc->ops->stop(rproc);
+		rproc->started=false;
 		goto failed;
 	}
 	release_firmware(fw);
@@ -729,6 +758,7 @@ failed:
 	device_trace_probe(rproc->dev,"remoteproc-unprepare");
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
+	rproc->prepared=false,rproc->started=false;
 	remoteproc_set_result(rproc,REMOTEPROC_FAILED,r);
 	release_firmware(fw);
 out:
@@ -756,8 +786,9 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		return EBUSY;
 	}
 	if(--rproc->power)return 0;
+	rproc->stop_crashed=state==REMOTEPROC_CRASHED;
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
-	remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED);
+	remoteproc_stop_subdevices(rproc,rproc->stop_crashed);
 	if((r=rproc->ops->stop(rproc))!=0)
 		dev_error(
 			rproc->dev,
@@ -769,8 +800,10 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		remoteproc_set_result(rproc,state,r);
 		return r;
 	}
+	rproc->started=false;
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
+	rproc->prepared=false;
 	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,0);
 	return 0;
 }
@@ -798,6 +831,23 @@ static int remoteproc_failed_handoff_locked(remoteproc*rproc){
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	dev_info(rproc->dev,"remote processor %s released failed boot resources for the handoff",rproc->name);
 	return 0;
+}
+
+int remoteproc_recover(remoteproc*rproc){
+	remoteproc_state state;
+	remoteproc*held;
+	int result;
+	if(unlikely(!rproc))return EINVAL;
+	held=remoteproc_get_by_device(rproc->dev);
+	if(held!=rproc){
+		if(held)remoteproc_put(held);
+		return ENODEV;
+	}
+	state=remoteproc_get_state(rproc);
+	if(state!=REMOTEPROC_CRASHED)result=EINVAL;
+	else if(!(result=remoteproc_shutdown(rproc)))result=remoteproc_boot(rproc);
+	remoteproc_put(held);
+	return result;
 }
 
 static int remoteproc_handoff_offline(device_handoff_offline*hook){
@@ -832,15 +882,37 @@ static int remoteproc_handoff_online(device_handoff_offline*hook){
 	return remoteproc_boot(rproc);
 }
 
+static bool remoteproc_firmware_available(remoteproc*rproc,bool storage){
+#ifdef CONFIG_FULL_SELFTEST
+	if(remoteproc_firmware_wait_hook)
+		return remoteproc_firmware_wait_hook(rproc,storage,remoteproc_firmware_wait_hook_arg);
+#else
+	(void)rproc;
+#endif
+	return storage?firmware_storage_available():firmware_root_available();
+}
+
+static bool remoteproc_firmware_wait_available(bool storage,void*private){
+	return remoteproc_firmware_available(private,storage);
+}
+
+static int remoteproc_wait_firmware(remoteproc*rproc,bool storage){
+	if(remoteproc_firmware_available(rproc,storage))return 0;
+	if(__atomic_load_n(&rproc->removing,__ATOMIC_ACQUIRE))return ECANCELED;
+	return firmware_wait_cancelable(
+		storage,&rproc->firmware_cancel,remoteproc_firmware_wait_available,rproc
+	);
+}
+
 static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
 	bool reported=false;
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
-	int r=firmware_root_wait();
+	int r=remoteproc_wait_firmware(rproc,false);
 	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	if(r==EPROBE_DEFER&&!reported){
 		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
-		r=firmware_storage_wait();
+		r=remoteproc_wait_firmware(rproc,true);
 		if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	}
 	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
@@ -895,7 +967,9 @@ int remoteproc_register(remoteproc*rproc){
 		remoteproc_bus_unregister(rproc);
 		return r;
 	}
-	rproc->registered=true,rproc->removing=false;
+	rproc->registered=true;
+	__atomic_store_n(&rproc->removing,false,__ATOMIC_RELEASE);
+	completion_reinit(&rproc->firmware_cancel);
 	if(!rproc->auto_boot){publish(rproc);return 0;}
 	completion_init(&rproc->autoboot_done,"remoteproc-autoboot");
 	/* Detached, so a finished boot leaves no zombie behind. */
@@ -923,9 +997,16 @@ fail:
 int remoteproc_unregister(remoteproc*rproc){
 	int r=0,join_result;
 	if(unlikely(!rproc))return EINVAL;
-	if(!rproc->registered)return ENOENT;
 	if((r=unpublish(rproc)))return r;
-	rproc->removing=true,rproc->registered=false;
+	__atomic_store_n(&rproc->removing,true,__ATOMIC_RELEASE);
+	complete_all(&rproc->firmware_cancel);
+	if((r=mutex_lock(&rproc->operation_lock))!=0){
+		__atomic_store_n(&rproc->removing,false,__ATOMIC_RELEASE);
+		publish(rproc);
+		return r;
+	}
+	rproc->registered=false;
+	mutex_unlock(&rproc->operation_lock);
 	if(rproc->autoboot_pending){
 		rproc->autoboot_pending=false;
 		do{
@@ -953,7 +1034,10 @@ int remoteproc_unregister(remoteproc*rproc){
 	}
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
-	rproc->removing=false;
+	if(r)dev_error(rproc->dev,
+		"remoteproc %s unregister retained resources in state %s",
+		rproc->name,remoteproc_state_name(remoteproc_get_state(rproc)));
+	__atomic_store_n(&rproc->removing,false,__ATOMIC_RELEASE);
 	if(r)publish(rproc);
 	return r;
 }

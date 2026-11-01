@@ -66,12 +66,12 @@ int qcom_smd_remoteproc_init(remoteproc*rproc,qcom_rproc_smd*subdevice){
 int qcom_smd_remoteproc_deinit(remoteproc*rproc,qcom_rproc_smd*subdevice){
 	int r;
 	if(unlikely(!rproc||!subdevice))return EINVAL;
+	if(subdevice->subdev.added&&
+	   (r=remoteproc_remove_subdev(rproc,&subdevice->subdev))!=0)return r;
 	if(subdevice->edge){
 		if((r=qcom_smd_unregister_edge(subdevice->edge))!=0)return r;
 		subdevice->edge=NULL;
 	}
-	if(subdevice->subdev.added&&
-	   (r=remoteproc_remove_subdev(rproc,&subdevice->subdev))!=0)return r;
 	free(subdevice->node);
 	memzero(subdevice,sizeof(*subdevice));
 	return 0;
