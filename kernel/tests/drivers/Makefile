@@ -446,3 +446,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-boot-memory-selfte
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-binding-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qrtr-selftest.c.o
