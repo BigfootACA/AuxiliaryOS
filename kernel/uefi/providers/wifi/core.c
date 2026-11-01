@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wifi-private.h"
+#include<kernel/core/log.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task-api.h>
 
-static efi_wifi_station*find_station(efi_wifi_state*state,uintn_t interface){
+static efi_wifi_station*find_station_locked(efi_wifi_state*state,uintn_t interface){
 	for(list*l=list_first(state->stations);l;l=list_next(l)){
 		container_val(station,l,efi_wifi_station,node);
+		if(station->removed)continue;
 		if(station->wifi2==interface||station->supplicant==interface||station->adapter==interface||
 			station->binding==interface)return station;
 		for(list*c=list_first(station->children);c;c=list_next(c)){
@@ -23,17 +27,30 @@ static unsigned wifi_argument_count(unsigned method){
 static efi_status invoke_wifi(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	efi_wifi_state*state=data;
 	if(method>=EFI_WIFI_METHOD_COUNT||!args[0]||args[0]>UINTN_MAX)return EFI_INVALID_PARAMETER;
-	if(state->stopping)return EFI_ABORTED;
-	efi_wifi_station*station=find_station(state,args[0]);
+	if(method==EFI_WIFI_GET_NETWORKS||method==EFI_WIFI_CONNECT_NETWORK||method==EFI_WIFI_DISCONNECT_NETWORK||
+		method==EFI_WIFI_SUPPLICANT_SET){
+		if(!state->owner||!task_capable(state->owner,NS_CAP_NET_ADMIN))return EFI_ACCESS_DENIED;
+	}
+	mutex_lock_uninterruptible(&state->lock);
+	if(state->stopping){
+		mutex_unlock(&state->lock);
+		return EFI_ABORTED;
+	}
+	efi_wifi_station*station=find_station_locked(state,args[0]);
+	if(station)station->refs++;
+	mutex_unlock(&state->lock);
 	if(!station)return EFI_INVALID_PARAMETER;
-	if(method==EFI_WIFI_GET_NETWORKS)return efi_wifi_get_networks(domain,state,station,args[1]);
-	if(method==EFI_WIFI_CONNECT_NETWORK)return efi_wifi_connect_network(domain,state,station,args[1]);
-	if(method==EFI_WIFI_DISCONNECT_NETWORK)return efi_wifi_disconnect_network(domain,state,station,args[1]);
-	if(method<=EFI_WIFI_SUPPLICANT_GET)return efi_wifi_supplicant_call(domain,state,station,(efi_wifi_method)method,args);
-	if(method<=EFI_WIFI_ADAPTER_TYPES)return efi_wifi_adapter_call(domain,state,station,(efi_wifi_method)method,args);
-	if(method==EFI_WIFI_SUPPLICANT_CREATE_CHILD)return efi_wifi_create_child(domain,station,args[1]);
-	if(method==EFI_WIFI_SUPPLICANT_DESTROY_CHILD)return efi_wifi_destroy_child(domain,station,args[1]);
-	return EFI_UNSUPPORTED;
+	efi_status status=EFI_UNSUPPORTED;
+	if(args[1]>UINTN_MAX&&method<=EFI_WIFI_DISCONNECT_NETWORK)status=EFI_INVALID_PARAMETER;
+	else if(method==EFI_WIFI_GET_NETWORKS)status=efi_wifi_get_networks(domain,state,station,args[1]);
+	else if(method==EFI_WIFI_CONNECT_NETWORK)status=efi_wifi_connect_network(domain,state,station,args[1]);
+	else if(method==EFI_WIFI_DISCONNECT_NETWORK)status=efi_wifi_disconnect_network(domain,state,station,args[1]);
+	else if(method<=EFI_WIFI_SUPPLICANT_GET)status=efi_wifi_supplicant_call(domain,state,station,(efi_wifi_method)method,args);
+	else if(method<=EFI_WIFI_ADAPTER_TYPES)status=efi_wifi_adapter_call(domain,state,station,(efi_wifi_method)method,args);
+	else if(method==EFI_WIFI_SUPPLICANT_CREATE_CHILD)status=efi_wifi_create_child(domain,station,args[1]);
+	else if(method==EFI_WIFI_SUPPLICANT_DESTROY_CHILD)status=efi_wifi_destroy_child(domain,station,args[1]);
+	efi_wifi_station_put(station);
+	return status;
 }
 
 static int create_wifi(efi_domain*domain,void**output){
@@ -41,7 +58,20 @@ static int create_wifi(efi_domain*domain,void**output){
 	if(!state)return ENOMEM;
 	state->domain=domain;
 	mutex_init(&state->lock,"efi-wifi");
+	mutex_init(&state->discovery_lock,"efi-wifi-discovery");
+	task*current=task_current();
+	if(current&&current->mm)state->owner=task_get(current);
 	*output=state;
+	return 0;
+}
+
+static int foreground_wifi(efi_domain*domain,void*data){
+	(void)domain;
+	efi_wifi_state*state=data;
+	mutex_lock_uninterruptible(&state->lock);
+	task*current=task_current();
+	if(!state->owner&&current&&current->mm)state->owner=task_get(current);
+	mutex_unlock(&state->lock);
 	return 0;
 }
 
@@ -55,10 +85,10 @@ void efi_wifi_quiesce(efi_domain*domain,void*data){
 	(void)domain;
 	efi_wifi_state*state=data;
 	mutex_lock_uninterruptible(&state->lock);
-	state->stopping=true;
+	__atomic_store_n(&state->stopping,true,__ATOMIC_RELEASE);
 	for(list*l=list_first(state->operations);l;l=list_next(l)){
 		container_val(operation,l,efi_wifi_operation,node);
-		operation->cancelled=true;
+		__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
 	}
 	mutex_unlock(&state->lock);
 	for(;;){
@@ -70,10 +100,31 @@ void efi_wifi_quiesce(efi_domain*domain,void*data){
 	}
 }
 
+void efi_wifi_image_remove(efi_domain*domain,void*data,struct efi_image_record*image){
+	(void)domain;
+	efi_wifi_state*state=data;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->operations);l;l=list_next(l)){
+		container_val(operation,l,efi_wifi_operation,node);
+		bool owned=false;
+		if(operation->event){
+			spinlock_lock(&domain->event_lock);
+			owned=operation->event->image_record==image;
+			spinlock_unlock(&domain->event_lock);
+		}
+		if(owned){
+			log_info("wifi: cancelling operation for removed image");
+			__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+		}
+	}
+	mutex_unlock(&state->lock);
+}
+
 static void destroy_wifi(efi_domain*domain,void*data){
 	efi_wifi_state*state=data;
 	efi_wifi_quiesce(domain,state);
 	efi_wifi_destroy_stations(domain,state);
+	if(state->owner)task_put(state->owner);
 	free(state);
 }
 
@@ -82,6 +133,8 @@ static const efi_provider_ops wifi_provider={
 	.create=create_wifi,
 	.refresh=refresh_wifi,
 	.quiesce=efi_wifi_quiesce,
+	.image_remove=efi_wifi_image_remove,
+	.foreground=foreground_wifi,
 	.destroy=destroy_wifi,
 	.argument_count=wifi_argument_count,
 	.invoke=invoke_wifi,

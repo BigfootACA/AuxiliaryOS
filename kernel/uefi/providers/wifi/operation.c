@@ -23,6 +23,63 @@ typedef struct operation_result{
 	efi_80211_connect_network_result_code result;
 }operation_result;
 
+void efi_wifi_operation_scrub(efi_wifi_operation*operation){
+	if(operation)crypto_memzero(operation,sizeof(*operation));
+}
+
+static void drop_operation(efi_domain*domain,efi_wifi_operation*operation);
+
+bool efi_wifi_operation_cancelled(efi_wifi_operation*operation){
+	if(__atomic_load_n(&operation->cancelled,__ATOMIC_ACQUIRE))return true;
+	efi_wifi_state*state=operation->station->state;
+	if(__atomic_load_n(&state->stopping,__ATOMIC_ACQUIRE)){
+		log_info("wifi: operation %u token %llx cancelled by Runtime teardown",
+			(unsigned)operation->kind,(unsigned long long)operation->token);
+		__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+		return true;
+	}
+	if(__atomic_load_n(&operation->station->removed,__ATOMIC_ACQUIRE)){
+		log_info("wifi: operation %u token %llx cancelled by station removal",
+			(unsigned)operation->kind,(unsigned long long)operation->token);
+		__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+		return true;
+	}
+	if(!mm_user_pages_valid(operation->token_pages)){
+		log_info("wifi: operation %u token %llx cancelled by token invalidation",
+			(unsigned)operation->kind,(unsigned long long)operation->token);
+		__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+		return true;
+	}
+	if(operation->has_event){
+		spinlock_lock(&state->domain->event_lock);
+		bool closed=operation->event->closed;
+		spinlock_unlock(&state->domain->event_lock);
+		if(closed){
+			log_info("wifi: operation %u token %llx cancelled by event close",
+				(unsigned)operation->kind,(unsigned long long)operation->token);
+			__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool token_pin_range(
+	efi_domain*domain,uintn_t token,size_t size,mm_user_pages**pages,size_t*offset
+){
+	if(!token||!size||token<VIRT_USER_START||size>VIRT_USER_END||token>VIRT_USER_END-size)return false;
+	uintn_t end=token+size;
+	if(end>UINTN_MAX-(PAGE_SIZE-1))return false;
+	uintn_t start=round_down(token,PAGE_SIZE),rounded_end=round_up(end,PAGE_SIZE);
+	if(rounded_end<=start||rounded_end>VIRT_USER_END||
+		!efi_provider_user_range(domain->mm,token,size,VM_READ|VM_WRITE)||
+		!efi_provider_user_range(domain->mm,start,rounded_end-start,VM_READ|VM_WRITE))return false;
+	*pages=mm_user_pages_pin(domain->mm,start,rounded_end-start,MM_PIN_READ|MM_PIN_WRITE);
+	if(!*pages)return false;
+	*offset=token-start;
+	return true;
+}
+
 static int station_call(ipcbus_kconn*bus,const char*path,const char*method,ipcbus_writer*w,uint64_t*reply,size_t cap,size_t*len){
 	const void*data=NULL;
 	uint64_t local[16];
@@ -45,7 +102,7 @@ static bool event_wait(
 	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	*was_second=false;
 	for(;;){
-		if(operation->cancelled||operation->station->state->stopping)return false;
+		if(efi_wifi_operation_cancelled(operation))return false;
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)return false;
 		struct ipcbus_recv_ent ents[8];
@@ -137,17 +194,18 @@ static size_t network_bytes(const struct scan_net*net){
 }
 
 static efi_status build_networks(efi_domain*domain,efi_wifi_station*station,efi_80211_get_networks_result**result){
-	static uint64_t reply[128];
+	uint64_t*reply=zalloc(128*sizeof(*reply));
 	ipcbus_khandle handles[1]={{0}};
 	size_t handle_count=0,reply_len=0;
-	int status=0;
-	int r=ipcbus_kconn_call_handles(
-		station->bus,station->path,"ScanResults",NULL,0,NULL,0,reply,sizeof(reply),&reply_len,&status,2000,
-		handles,ARRAY_SIZE(handles),&handle_count
-	);
+	int status=0,r;
 	shmem_kmapping*mapping=NULL;
 	void*address=NULL;
 	efi_status outcome=EFI_DEVICE_ERROR;
+	if(!reply)return EFI_OUT_OF_RESOURCES;
+	r=ipcbus_kconn_call_handles(
+		station->bus,station->path,"ScanResults",NULL,0,NULL,0,reply,128*sizeof(*reply),&reply_len,&status,2000,
+		handles,ARRAY_SIZE(handles),&handle_count
+	);
 	if(r||status<0||handle_count!=1||
 		shmem_kmap(handles[0].file,handles[0].offset,handles[0].size,false,&mapping,&address))goto out;
 	ipcbus_view list=ipcbus_view_root(address,handles[0].size,NULL);
@@ -213,14 +271,32 @@ static efi_status build_networks(efi_domain*domain,efi_wifi_station*station,efi_
 out:
 	if(mapping)shmem_kunmap(mapping);
 	if(handles[0].file)file_unref(handles[0].file);
+	free(reply);
 	return outcome;
 }
 
-static void write_token(efi_wifi_operation*operation,operation_result result){
+static bool write_pinned_token_locked(efi_wifi_operation*operation,size_t offset,const void*data,size_t size){
+	if(offset>operation->token_size||size>operation->token_size-offset||
+		!mm_user_pages_allows_write(operation->token_pages))return false;
+	size_t absolute=operation->token_offset+offset;
+	const uint8_t*source=data;
+	while(size){
+		size_t index=absolute/PAGE_SIZE,page_offset=absolute%PAGE_SIZE;
+		size_t bytes=MIN(size,PAGE_SIZE-page_offset);
+		uintn_t physical=mm_user_pages_phys(operation->token_pages,index);
+		if(physical==UINTN_MAX||!mm_user_pages_page_writable(operation->token_pages,index))return false;
+		memcpy((uint8_t*)mm_phys_to_virt(physical)+page_offset,source,bytes);
+		absolute+=bytes;
+		source+=bytes;
+		size-=bytes;
+	}
+	return true;
+}
+
+static bool write_token(efi_wifi_operation*operation,operation_result result){
 	efi_domain*domain=operation->station->state->domain;
-	uintn_t token=operation->token;
-	switch(operation->kind){
-	case EFI_WIFI_OPERATION_SCAN:{
+	bool wrote=false;
+	if(operation->kind==EFI_WIFI_OPERATION_SCAN){
 		efi_80211_get_networks_result*networks=NULL;
 		efi_status status=result.status;
 		if(!status){
@@ -228,51 +304,101 @@ static void write_token(efi_wifi_operation*operation,operation_result result){
 			if(status)log_warn("wifi: ScanResults failed: 0x%llx",(unsigned long long)status);
 		}
 		if(!status&&!networks)status=EFI_NOT_FOUND;
-		if(networks){
-			uintn_t address=token+offsetof(efi_80211_get_networks_token,result);
-			(void)mm_copy_to_user(domain->mm,address,&networks,sizeof(networks));
+		operation->result=(uintn_t)networks;
+		uintn_t address=status?0:(uintn_t)networks;
+		bool result_written=false,status_written=false;
+		spinlock_lock(&domain->mm->lock);
+		if(mm_user_pages_valid(operation->token_pages)){
+			result_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_get_networks_token,result),&address,sizeof(address)
+			);
+			if(!result_written)status=EFI_INVALID_PARAMETER;
+			status_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_get_networks_token,status),&status,sizeof(status)
+			);
 		}
-		uintn_t address=token+offsetof(efi_80211_get_networks_token,status);
-		(void)mm_copy_to_user(domain->mm,address,&status,sizeof(status));
-		break;
-	}
-	case EFI_WIFI_OPERATION_CONNECT:{
+		spinlock_unlock(&domain->mm->lock);
+		wrote=result_written&&status_written;
+		if(wrote&&!status)operation->result=0;
+		else if(result_written&&networks){
+			uintn_t empty=0;
+			spinlock_lock(&domain->mm->lock);
+			if(mm_user_pages_valid(operation->token_pages))
+				(void)write_pinned_token_locked(
+					operation,offsetof(efi_80211_get_networks_token,result),&empty,sizeof(empty)
+				);
+			spinlock_unlock(&domain->mm->lock);
+		}
+	}else if(operation->kind==EFI_WIFI_OPERATION_CONNECT){
 		efi_80211_connect_network_result_code code=result.result;
-		uintn_t address=token+offsetof(efi_80211_connect_network_token,result_code);
-		(void)mm_copy_to_user(domain->mm,address,&code,sizeof(code));
-		address=token+offsetof(efi_80211_connect_network_token,status);
-		(void)mm_copy_to_user(domain->mm,address,&result.status,sizeof(result.status));
-		break;
+		efi_status status=result.status;
+		bool code_written=false,status_written=false;
+		spinlock_lock(&domain->mm->lock);
+		if(mm_user_pages_valid(operation->token_pages)){
+			code_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_connect_network_token,result_code),&code,sizeof(code)
+			);
+			if(!code_written)status=EFI_INVALID_PARAMETER;
+			status_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_connect_network_token,status),&status,sizeof(status)
+			);
+		}
+		spinlock_unlock(&domain->mm->lock);
+		wrote=code_written&&status_written;
+	}else{
+		spinlock_lock(&domain->mm->lock);
+		if(mm_user_pages_valid(operation->token_pages))
+			wrote=write_pinned_token_locked(
+				operation,offsetof(efi_80211_disconnect_network_token,status),&result.status,sizeof(result.status)
+			);
+		spinlock_unlock(&domain->mm->lock);
 	}
-	case EFI_WIFI_OPERATION_DISCONNECT:{
-		uintn_t address=token+offsetof(efi_80211_disconnect_network_token,status);
-		(void)mm_copy_to_user(domain->mm,address,&result.status,sizeof(result.status));
-		break;
+	if(operation->result){
+		if(efi_domain_free_pool(domain,operation->result)!=EFI_SUCCESS)
+			log_error("wifi: unable to release an unpublished scan result");
+		operation->result=0;
 	}
-	}
+	return wrote;
 }
 
 static void finish_operation(efi_wifi_operation*operation,operation_result result){
 	efi_wifi_state*state=operation->station->state;
 	efi_domain*domain=state->domain;
-	mutex_lock_uninterruptible(&state->lock);
-	list_obj_strip(&state->operations,&operation->node);
-	state->operation_count--;
-	operation->station->busy=false;
-	mutex_unlock(&state->lock);
-	write_token(operation,result);
+	efi_wifi_station*station=operation->station;
+	if(efi_wifi_operation_cancelled(operation))result.status=EFI_ABORTED;
+	if(!write_token(operation,result))log_warn("wifi: unable to publish operation completion token");
 	if(operation->has_event){
 		(void)efi_event_signal_pin(domain,operation->event);
-		efi_event_release(domain,operation->event);
 	}
-	crypto_memzero(operation->credential,sizeof(operation->credential));
+	if(operation->token_pages){
+		mm_user_pages_unref(operation->token_pages);
+		operation->token_pages=NULL;
+	}
+	mutex_lock_uninterruptible(&state->lock);
+	list_obj_strip(&state->operations,&operation->node);
+	station->busy=false;
+	mutex_unlock(&state->lock);
+	if(operation->has_event){
+		efi_event_release(domain,operation->event);
+		operation->event=NULL;
+		operation->has_event=false;
+	}
+	efi_wifi_station_put(station);
+	efi_wifi_operation_scrub(operation);
 	free(operation);
+	mutex_lock_uninterruptible(&state->lock);
+	state->operation_count--;
+	mutex_unlock(&state->lock);
 	efi_domain_unref(domain);
 }
 
 static void drop_operation(efi_domain*domain,efi_wifi_operation*operation){
 	if(operation->has_event)efi_event_release(domain,operation->event);
-	crypto_memzero(operation->credential,sizeof(operation->credential));
+	if(operation->token_pages)mm_user_pages_unref(operation->token_pages);
+	if(operation->result&&efi_domain_free_pool(domain,operation->result)!=EFI_SUCCESS)
+		log_error("wifi: unable to release a scan result");
+	if(operation->station)efi_wifi_station_put(operation->station);
+	efi_wifi_operation_scrub(operation);
 	free(operation);
 }
 
@@ -281,7 +407,7 @@ static int operation_worker(void*data){
 	efi_wifi_station*station=operation->station;
 	operation_result result={.status=EFI_SUCCESS,.result=connect_success};
 	int status=0;
-	if(operation->cancelled||station->state->stopping){
+	if(efi_wifi_operation_cancelled(operation)){
 		result.status=EFI_ABORTED;
 		goto done;
 	}
@@ -305,7 +431,7 @@ static int operation_worker(void*data){
 			bool second=false;
 			if(!event_wait(operation,"ScanDone",NULL,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second)){
 				log_warn("wifi: ScanDone wait failed");
-				result.status=operation->cancelled?EFI_ABORTED:EFI_TIMEOUT;
+				result.status=efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
 			}else if(event){
 				log_warn("wifi: ScanDone status %d",event);
 				result.status=EFI_DEVICE_ERROR;
@@ -336,7 +462,7 @@ static int operation_worker(void*data){
 		bool failed=false;
 		if(!event_wait(operation,"Connected","ConnectFailed",operation->timeout_ms,&event,&failed)){
 			log_warn("wifi: connect wait failed");
-			result.result=operation->cancelled?connect_failed_reason_unspecified:connect_failure_timeout;
+			result.result=efi_wifi_operation_cancelled(operation)?connect_failed_reason_unspecified:connect_failure_timeout;
 			goto done;
 		}
 		result.result=failed?connect_failed_reason_unspecified:connect_success;
@@ -347,7 +473,7 @@ static int operation_worker(void*data){
 			int event=0;
 			bool second=false;
 			if(!event_wait(operation,"Disconnected",NULL,EFI_WIFI_DISCONNECT_TIMEOUT_MS,&event,&second)&&
-				!operation->cancelled&&!station->state->stopping){
+					!efi_wifi_operation_cancelled(operation)){
 				log_warn("wifi: Disconnected wait failed");
 				result.status=EFI_TIMEOUT;
 			}
@@ -357,7 +483,7 @@ done:
 	if(!result.status&&operation->kind==EFI_WIFI_OPERATION_CONNECT&&
 		result.result!=connect_success&&result.result!=connect_failure_timeout)
 		result.status=EFI_SUCCESS;
-	if(operation->cancelled||station->state->stopping)result.status=EFI_ABORTED;
+	if(efi_wifi_operation_cancelled(operation))result.status=EFI_ABORTED;
 	finish_operation(operation,result);
 	return 0;
 }
@@ -365,16 +491,17 @@ done:
 static efi_status enqueue(
 	efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,efi_wifi_operation*operation,efi_wifi_operation_kind kind
 ){
-	operation->station=station;
 	operation->kind=kind;
 	operation->timeout_ms=EFI_WIFI_DEFAULT_CONNECT_TIMEOUT_MS;
 	mutex_lock_uninterruptible(&state->lock);
-	if(state->stopping||station->busy){
+	if(state->stopping||station->removed||station->busy){
 		mutex_unlock(&state->lock);
-		efi_status status=state->stopping?EFI_ABORTED:EFI_ACCESS_DENIED;
+		efi_status status=state->stopping?EFI_ABORTED:station->removed?EFI_NOT_FOUND:EFI_ACCESS_DENIED;
 		drop_operation(domain,operation);
 		return status;
 	}
+	station->refs++;
+	operation->station=station;
 	station->busy=true;
 	list_obj_add(&state->operations,&operation->node);
 	state->operation_count++;
@@ -385,51 +512,61 @@ static efi_status enqueue(
 		if(worker)task_free(worker);
 		mutex_lock_uninterruptible(&state->lock);
 		list_obj_strip(&state->operations,&operation->node);
-		state->operation_count--;
 		station->busy=false;
 		mutex_unlock(&state->lock);
-		efi_domain_unref(domain);
 		drop_operation(domain,operation);
+		mutex_lock_uninterruptible(&state->lock);
+		state->operation_count--;
+		mutex_unlock(&state->lock);
+		efi_domain_unref(domain);
 		return EFI_OUT_OF_RESOURCES;
 	}
 	return EFI_SUCCESS;
 }
 
-static efi_wifi_operation*new_operation(efi_domain*domain,uintn_t token){
+static efi_wifi_operation*new_operation(efi_domain*domain,uintn_t token,size_t token_size){
 	efi_wifi_operation*operation=zalloc(sizeof(*operation));
 	if(!operation)return NULL;
 	operation->token=token;
+	operation->token_size=token_size;
+	if(!token_pin_range(domain,token,token_size,&operation->token_pages,&operation->token_offset)){
+		drop_operation(domain,operation);
+		return NULL;
+	}
 	uintn_t event=0;
 	if(!token||mm_copy_from_user(domain->mm,&event,token,sizeof(event))){
-		free(operation);
+		drop_operation(domain,operation);
 		return NULL;
 	}
 	if(event){
 		if(efi_event_pin(domain,event,&operation->event)!=EFI_SUCCESS){
-			if(operation->event)efi_event_release(domain,operation->event);
-			free(operation);
-			return NULL;
-		}
-		if(!(operation->event->type&EVT_NOTIFY_SIGNAL)){
-			efi_event_release(domain,operation->event);
-			free(operation);
+			drop_operation(domain,operation);
 			return NULL;
 		}
 		operation->has_event=true;
+		if(!(operation->event->type&EVT_NOTIFY_SIGNAL)){
+			drop_operation(domain,operation);
+			return NULL;
+		}
 	}
 	return operation;
 }
 
 efi_status efi_wifi_get_networks(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token){
-	efi_wifi_operation*operation=new_operation(domain,token);
+	efi_wifi_operation*operation=new_operation(domain,token,sizeof(efi_80211_get_networks_token));
 	if(!operation)return EFI_INVALID_PARAMETER;
 	uintn_t data=0;
-	(void)mm_copy_from_user(
+	if(mm_copy_from_user(
 		domain->mm,&data,token+offsetof(efi_80211_get_networks_token,data),sizeof(data)
-	);
+	)){
+		drop_operation(domain,operation);
+		return EFI_INVALID_PARAMETER;
+	}
 	if(data){
 		uint32_t count=0;
-		if(mm_copy_from_user(domain->mm,&count,(uintn_t)data+offsetof(efi_80211_get_networks_data,num_of_ssid),sizeof(count))){
+		uintn_t header=offsetof(efi_80211_get_networks_data,ssid_list);
+		if(!efi_provider_user_range(domain->mm,data,header,VM_READ)||
+			mm_copy_from_user(domain->mm,&count,data+offsetof(efi_80211_get_networks_data,num_of_ssid),sizeof(count))){
 			drop_operation(domain,operation);
 			return EFI_INVALID_PARAMETER;
 		}
@@ -437,9 +574,14 @@ efi_status efi_wifi_get_networks(efi_domain*domain,efi_wifi_state*state,efi_wifi
 			drop_operation(domain,operation);
 			return EFI_INVALID_PARAMETER;
 		}
+		size_t bytes=header+(size_t)count*sizeof(efi_80211_ssid);
+		if(!efi_provider_user_range(domain->mm,data,bytes,VM_READ)){
+			drop_operation(domain,operation);
+			return EFI_INVALID_PARAMETER;
+		}
 		for(unsigned i=0;i<count;i++){
 			efi_80211_ssid ssid;
-			uintn_t address=(uintn_t)data+offsetof(efi_80211_get_networks_data,ssid_list)+i*sizeof(ssid);
+			uintn_t address=data+header+i*sizeof(ssid);
 			if(mm_copy_from_user(domain->mm,&ssid,address,sizeof(ssid))||ssid.ssid_len>32){
 				drop_operation(domain,operation);
 				return EFI_INVALID_PARAMETER;
@@ -459,46 +601,76 @@ static bool set_security(char*security,size_t size,const char*name){
 	return true;
 }
 
-static bool network_security(
+static efi_status read_suite_list(
+	efi_domain*domain,uintn_t address,size_t list_offset,efi_80211_suite_selector*suites,size_t*count
+){
+	*count=0;
+	if(!address)return EFI_SUCCESS;
+	uint16_t entries=0;
+	if(!efi_provider_user_range(domain->mm,address,sizeof(entries),VM_READ)||
+		mm_copy_from_user(domain->mm,&entries,address,sizeof(entries))||
+		!entries||entries>EFI_WIFI_SUITE_LIMIT)return EFI_INVALID_PARAMETER;
+	size_t bytes=list_offset+(size_t)entries*sizeof(*suites);
+	if(!efi_provider_user_range(domain->mm,address,bytes,VM_READ)||
+		mm_copy_from_user(domain->mm,suites,address+list_offset,(size_t)entries*sizeof(*suites)))
+		return EFI_INVALID_PARAMETER;
+	*count=entries;
+	return EFI_SUCCESS;
+}
+
+static efi_status network_security(
 	efi_domain*domain,const efi_80211_network*network,char*security,size_t size,uint8_t*ssid,size_t*ssid_len
 ){
-	if(network->ssid.ssid_len>32||!network->ssid.ssid_len)return false;
+	efi_80211_suite_selector akm[EFI_WIFI_SUITE_LIMIT],cipher[EFI_WIFI_SUITE_LIMIT];
+	size_t akm_count=0,cipher_count=0;
+	efi_status status;
+	if(network->ssid.ssid_len>32||!network->ssid.ssid_len)return EFI_INVALID_PARAMETER;
+	if((status=read_suite_list(
+		domain,(uintn_t)network->akm_suite,offsetof(efi_80211_akm_suite_selector,akm_suite_list),akm,&akm_count
+	))!=EFI_SUCCESS)return status;
+	if((status=read_suite_list(
+		domain,(uintn_t)network->cipher_suite,offsetof(efi_80211_cipher_suite_selector,cipher_suite_list),
+		cipher,&cipher_count
+	))!=EFI_SUCCESS)return status;
 	memcpy(ssid,network->ssid.ssid,network->ssid.ssid_len);
 	*ssid_len=network->ssid.ssid_len;
-	if(!set_security(security,size,"open"))return false;
-	if(!network->akm_suite)return true;
-	uint16_t count=0;
-	if(mm_copy_from_user(domain->mm,&count,(uintn_t)network->akm_suite,sizeof(count)))return false;
-	if(count>16)return false;
-	for(unsigned i=0;i<count;i++){
-		efi_80211_suite_selector suite;
-		uintn_t address=(uintn_t)network->akm_suite+offsetof(efi_80211_akm_suite_selector,akm_suite_list)+
-			i*sizeof(suite);
-		if(mm_copy_from_user(domain->mm,&suite,address,sizeof(suite)))return false;
-		if(suite.oui[0]||suite.oui[1]!=0x0f||suite.oui[2]!=0xac)continue;
-		if(suite.suite_type==1)return false;
-		if(suite.suite_type==2||suite.suite_type==4)return set_security(security,size,"psk");
-		if(suite.suite_type==6)return set_security(security,size,"psk-sha256");
-		if(suite.suite_type==8||suite.suite_type==9)return set_security(security,size,"sae");
+	if(!set_security(security,size,"open"))return EFI_UNSUPPORTED;
+	if(!network->akm_suite)return EFI_SUCCESS;
+	for(size_t i=0;i<akm_count;i++){
+		if(akm[i].oui[0]||akm[i].oui[1]!=0x0f||akm[i].oui[2]!=0xac)continue;
+		if(akm[i].suite_type==2||akm[i].suite_type==4)return set_security(security,size,"psk")?EFI_SUCCESS:EFI_UNSUPPORTED;
+		if(akm[i].suite_type==6)return set_security(security,size,"psk-sha256")?EFI_SUCCESS:EFI_UNSUPPORTED;
+		if(akm[i].suite_type==8||akm[i].suite_type==9)return set_security(security,size,"sae")?EFI_SUCCESS:EFI_UNSUPPORTED;
 	}
-	return false;
+	(void)cipher_count;
+	return EFI_UNSUPPORTED;
 }
 
 efi_status efi_wifi_connect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token){
 	efi_80211_connect_network_data data;
-	efi_80211_connect_network_data*data_address=NULL;
+	uintn_t data_address=0,network_address=0;
 	efi_80211_network network;
-	if(!token||mm_copy_from_user(
+	efi_wifi_operation*operation=new_operation(domain,token,sizeof(efi_80211_connect_network_token));
+	if(!operation)return EFI_INVALID_PARAMETER;
+	if(mm_copy_from_user(
 		domain->mm,&data_address,token+offsetof(efi_80211_connect_network_token,data),sizeof(data_address)
-	)||!data_address||mm_copy_from_user(domain->mm,&data,(uintn_t)data_address,sizeof(data))||
-		!data.network||mm_copy_from_user(domain->mm,&network,(uintn_t)data.network,sizeof(network))){
+	)||!data_address||!efi_provider_user_range(domain->mm,data_address,sizeof(data),VM_READ)||
+		mm_copy_from_user(domain->mm,&data,data_address,sizeof(data))||!data.network){
+		drop_operation(domain,operation);
 		return EFI_INVALID_PARAMETER;
 	}
-	efi_wifi_operation*operation=new_operation(domain,token);
-	if(!operation)return EFI_INVALID_PARAMETER;
-	if(!network_security(domain,&network,operation->security,sizeof(operation->security),operation->ssid,&operation->ssid_len)){
+	network_address=(uintn_t)data.network;
+	if(!efi_provider_user_range(domain->mm,network_address,sizeof(network),VM_READ)||
+		mm_copy_from_user(domain->mm,&network,network_address,sizeof(network))){
 		drop_operation(domain,operation);
-		return EFI_UNSUPPORTED;
+		return EFI_INVALID_PARAMETER;
+	}
+	efi_status network_status=network_security(
+		domain,&network,operation->security,sizeof(operation->security),operation->ssid,&operation->ssid_len
+	);
+	if(network_status!=EFI_SUCCESS){
+		drop_operation(domain,operation);
+		return network_status;
 	}
 	if(strcmp(operation->security,"open")){
 		mutex_lock_uninterruptible(&state->lock);
@@ -515,13 +687,13 @@ efi_status efi_wifi_connect_network(efi_domain*domain,efi_wifi_state*state,efi_w
 			return EFI_INVALID_PARAMETER;
 		}
 	}
-	operation->timeout_ms=data.failure_timeout?data.failure_timeout*1000:EFI_WIFI_DEFAULT_CONNECT_TIMEOUT_MS;
-	if(operation->timeout_ms>60000)operation->timeout_ms=60000;
+	operation->timeout_ms=!data.failure_timeout?EFI_WIFI_DEFAULT_CONNECT_TIMEOUT_MS:
+		data.failure_timeout>=60?60000:data.failure_timeout*1000;
 	return enqueue(domain,state,station,operation,EFI_WIFI_OPERATION_CONNECT);
 }
 
 efi_status efi_wifi_disconnect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token){
-	efi_wifi_operation*operation=new_operation(domain,token);
+	efi_wifi_operation*operation=new_operation(domain,token,sizeof(efi_80211_disconnect_network_token));
 	if(!operation)return EFI_INVALID_PARAMETER;
 	return enqueue(domain,state,station,operation,EFI_WIFI_OPERATION_DISCONNECT);
 }

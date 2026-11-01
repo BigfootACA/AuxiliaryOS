@@ -9,6 +9,7 @@
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/mm/user-pages.h>
 #include<kernel/task/task.h>
 #include<kernel/crypt/crypto.h>
 #include<efi/protocols/wifi2.h>
@@ -24,6 +25,7 @@
 #define EFI_WIFI_POLL_MS 100U
 #define EFI_WIFI_MEDIA_TYPE_WIRELESS 2U
 #define EFI_WIFI_NETWORK_LIMIT 48U
+#define EFI_WIFI_SUITE_LIMIT 16U
 
 typedef enum efi_wifi_method{
 	EFI_WIFI_GET_NETWORKS,
@@ -62,7 +64,11 @@ typedef struct efi_wifi_operation{
 	list node;
 	efi_wifi_station*station;
 	efi_domain_event*event;
+	mm_user_pages*token_pages;
 	uintn_t token;
+	uintn_t result;
+	size_t token_offset;
+	size_t token_size;
 	bool has_event;
 	efi_wifi_operation_kind kind;
 	/* Scan hidden SSIDs. */
@@ -97,6 +103,11 @@ struct efi_wifi_station{
 	uintn_t supplicant;
 	uintn_t adapter;
 	uintn_t binding;
+	unsigned refs;
+	uint64_t seen_generation;
+	uint64_t missing_generation;
+	unsigned missing_count;
+	bool removed;
 	ipcbus_kconn*bus;
 	ipcbus_ksub*events;
 	efi_wifi_credential credential;
@@ -106,15 +117,25 @@ struct efi_wifi_station{
 
 struct efi_wifi_state{
 	efi_domain*domain;
+	task*owner;
 	mutex lock;
+	mutex discovery_lock;
 	list*stations;
 	list*operations;
 	unsigned operation_count;
+	uint64_t discovery_generation;
+	uint64_t netdev_generation;
+	unsigned discovery_retries;
 	bool stopping;
 };
 
 extern int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state);
 extern void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state);
+extern void efi_wifi_station_put(efi_wifi_station*station);
+extern void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station);
+extern void efi_wifi_credential_clear(efi_wifi_station*station);
+extern void efi_wifi_operation_scrub(efi_wifi_operation*operation);
+extern bool efi_wifi_operation_cancelled(efi_wifi_operation*operation);
 extern efi_status efi_wifi_get_networks(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);
 extern efi_status efi_wifi_connect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);
 extern efi_status efi_wifi_disconnect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);
@@ -130,5 +151,6 @@ extern efi_status efi_wifi_link_state(efi_domain*domain,efi_wifi_station*station
 extern efi_status efi_wifi_media_state(efi_domain*domain,efi_wifi_station*station,efi_status*media);
 extern efi_status efi_wifi_media_type(efi_domain*domain,efi_wifi_station*station,uint8_t*type);
 extern void efi_wifi_quiesce(efi_domain*domain,void*data);
+extern void efi_wifi_image_remove(efi_domain*domain,void*data,struct efi_image_record*image);
 
 #endif

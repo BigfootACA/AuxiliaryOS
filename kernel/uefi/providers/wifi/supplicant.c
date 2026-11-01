@@ -16,12 +16,12 @@ static efi_status get_suites(
 	size_t needed=count*sizeof(*suites);
 	if(!data_address||size<needed){
 		size=needed;
-		(void)copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size));
+		if(copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size)))return EFI_INVALID_PARAMETER;
 		return EFI_BUFFER_TOO_SMALL;
 	}
 	if(copy_to_user(domain,(uintn_t)data_address,suites,needed))return EFI_INVALID_PARAMETER;
 	size=needed;
-	(void)copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size));
+	if(copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size)))return EFI_INVALID_PARAMETER;
 	return EFI_SUCCESS;
 }
 
@@ -30,6 +30,14 @@ static efi_status supplicant_set(
 	uint64_t data,uint64_t size
 ){
 	if(type>efi_supplicant_80211_pmk||!size||size>EFI_WIFI_PASSPHRASE_LIMIT)return EFI_INVALID_PARAMETER;
+	if(data>UINTN_MAX||!efi_provider_user_range(domain->mm,(uintn_t)data,size,VM_READ))return EFI_INVALID_PARAMETER;
+	uint8_t passphrase[EFI_WIFI_PASSPHRASE_LIMIT];
+	memzero(passphrase,sizeof(passphrase));
+	if(type==efi_supplicant_80211_psk_password&&
+		mm_copy_from_user(domain->mm,passphrase,(uintn_t)data,size)){
+		crypto_memzero(passphrase,sizeof(passphrase));
+		return EFI_INVALID_PARAMETER;
+	}
 	mutex_lock_uninterruptible(&state->lock);
 	efi_status status=EFI_SUCCESS;
 	switch(type){
@@ -42,9 +50,9 @@ static efi_status supplicant_set(
 		}
 		break;
 	case efi_supplicant_80211_psk_password:
-		if(mm_copy_from_user(domain->mm,station->credential.passphrase,(uintn_t)data,size))
-			status=EFI_INVALID_PARAMETER;
-		else station->credential.passphrase_len=size;
+		crypto_memzero(station->credential.passphrase,sizeof(station->credential.passphrase));
+		memcpy(station->credential.passphrase,passphrase,size);
+		station->credential.passphrase_len=size;
 		break;
 	case efi_supplicant_80211_target_ssid_mac:
 		if(size!=sizeof(station->credential.bssid)||
@@ -61,6 +69,7 @@ static efi_status supplicant_set(
 		break;
 	}
 	mutex_unlock(&state->lock);
+	crypto_memzero(passphrase,sizeof(passphrase));
 	return status;
 }
 
@@ -78,7 +87,8 @@ static efi_status supplicant_get(
 	if(type==efi_supplicant_80211_supported_software_cipher_suites||
 		type==efi_supplicant_80211_supported_hardware_cipher_suites)
 		return get_suites(domain,buffer,size_address,cipher,ARRAY_SIZE(cipher));
-	if(type!=efi_supplicant_state&&type!=efi_supplicant_80211_link_state)return EFI_UNSUPPORTED;
+	if(type==efi_supplicant_state)return EFI_UNSUPPORTED;
+	if(type!=efi_supplicant_80211_link_state)return EFI_UNSUPPORTED;
 	efi_80211_link_state link;
 	efi_status status=efi_wifi_link_state(domain,station,&link);
 	if(status!=EFI_SUCCESS)return status;
@@ -89,7 +99,7 @@ static efi_status supplicant_get(
 	uint8_t value=(uint8_t)link;
 	if(!buffer||copy_to_user(domain,(uintn_t)buffer,&value,sizeof(value)))return EFI_INVALID_PARAMETER;
 	size=sizeof(value);
-	(void)copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size));
+	if(copy_to_user(domain,(uintn_t)size_address,&size,sizeof(size)))return EFI_INVALID_PARAMETER;
 	(void)state;
 	return EFI_SUCCESS;
 }

@@ -1,7 +1,25 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wifi-private.h"
+#include"../discovery.h"
 #include<errno.h>
+#include<kernel/core/log.h>
+#include<kernel/net/event.h>
+
+static uint64_t wifi_netdev_generation;
+
+static void wifi_netdev_event(const netdev_event*event){
+	if(event->type==NETDEV_EVENT_ADD||event->type==NETDEV_EVENT_REMOVE){
+		__atomic_add_fetch(&wifi_netdev_generation,1,__ATOMIC_RELEASE);
+		efi_provider_discovery_changed();
+	}
+}
+
+static netdev_event_observer wifi_netdev_observer={
+	.name="efi-wifi",
+	.event=wifi_netdev_event,
+};
+REGISTER_NETDEV_EVENT_OBSERVER(efi_wifi,wifi_netdev_observer);
 
 static int station_call(ipcbus_kconn*bus,const char*path,const char*method,ipcbus_writer*w,uint64_t*reply,size_t cap,size_t*len){
 	const void*data=NULL;
@@ -78,15 +96,68 @@ static int write_protocols(efi_domain*domain,efi_wifi_station*station){
 static efi_wifi_station*find_path(efi_wifi_state*state,const char*path){
 	for(list*l=list_first(state->stations);l;l=list_next(l)){
 		container_val(station,l,efi_wifi_station,node);
-		if(!strcmp(station->path,path))return station;
+		if(!station->removed&&!strcmp(station->path,path))return station;
 	}
 	return NULL;
 }
 
-static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path){
+void efi_wifi_credential_clear(efi_wifi_station*station){
+	if(station)crypto_memzero(&station->credential,sizeof(station->credential));
+}
+
+static void destroy_station(efi_domain*domain,efi_wifi_station*station){
+	while(station->children){
+		container_val(child,list_first(station->children),efi_wifi_child,node);
+		list_obj_strip(&station->children,&child->node);
+		efi_protocol_remove_handle(domain,child->handle);
+		(void)efi_domain_free_owned(domain,child->backing,1);
+		crypto_memzero(child,sizeof(*child));
+		free(child);
+	}
+	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
+	if(station->bus)(void)station_call(station->bus,station->path,"Release",NULL,NULL,0,NULL);
+	if(station->events)ipcbus_ksub_destroy(station->events);
+	if(station->bus)ipcbus_kconn_destroy(station->bus);
+	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
+	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
+	efi_wifi_credential_clear(station);
+	crypto_memzero(station,sizeof(*station));
+	free(station);
+}
+
+void efi_wifi_station_put(efi_wifi_station*station){
+	if(!station)return;
+	efi_wifi_state*state=station->state;
+	mutex_lock_uninterruptible(&state->lock);
+	bool destroy=--station->refs==0;
+	mutex_unlock(&state->lock);
+	if(destroy)destroy_station(state->domain,station);
+}
+
+static void cancel_station_locked(efi_wifi_state*state,efi_wifi_station*station){
+	__atomic_store_n(&station->removed,true,__ATOMIC_RELEASE);
+	for(list*l=list_first(state->operations);l;l=list_next(l)){
+		container_val(operation,l,efi_wifi_operation,node);
+		if(operation->station==station){
+			log_info("wifi: cancelling operation for removed station %s",station->path);
+			__atomic_store_n(&operation->cancelled,true,__ATOMIC_RELEASE);
+		}
+	}
+}
+
+void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station){
+	if(!state||!station)return;
+	mutex_lock_uninterruptible(&state->lock);
+	cancel_station_locked(state,station);
+	mutex_unlock(&state->lock);
+}
+
+static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,uint64_t generation){
 	efi_wifi_station*station=zalloc(sizeof(*station));
 	if(!station)return ENOMEM;
 	station->state=state;
+	station->refs=1;
+	station->seen_generation=generation;
 	station->children=NULL;
 	strncpy(station->path,path,sizeof(station->path)-1);
 	bool claimed=false;
@@ -100,28 +171,44 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path)
 	r=write_protocols(domain,station);
 	if(r)goto release;
 	mutex_lock_uninterruptible(&state->lock);
+	if(state->stopping||find_path(state,path)){
+		mutex_unlock(&state->lock);
+		r=ECANCELED;
+		goto release;
+	}
 	list_obj_add(&state->stations,&station->node);
 	mutex_unlock(&state->lock);
 	return 0;
 release:
 	if(claimed)(void)station_call(station->bus,path,"Release",NULL,NULL,0,NULL);
 fail:
+	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
 	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
 	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
+	efi_wifi_credential_clear(station);
+	crypto_memzero(station,sizeof(*station));
 	free(station);
 	return r?:EIO;
 }
 
 int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
-	static uint64_t reply[2048];
+	uint64_t*reply;
+	uint64_t netdev_generation,latest_netdev_generation;
 	ipcbus_writer w;
 	ipcbus_kconn*bus=NULL;
 	const void*data=NULL;
 	size_t length=0,reply_len=0;
+	bool found=false,station_failed=false,retry_discovery=false;
 	int r=ipcbus_kconn_create(65536,&bus);
 	if(r)return r;
+	reply=zalloc(2048*sizeof(*reply));
+	if(!reply){
+		ipcbus_kconn_destroy(bus);
+		return ENOMEM;
+	}
+	mutex_lock_uninterruptible(&state->discovery_lock);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"prefix");
@@ -129,8 +216,25 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	ipcbus_write_map_end(&w);
 	if((r=ipcbus_writer_finish(&w,&data,&length)))goto out;
 	int status=0;
-	if((r=ipcbus_kconn_call(bus,"/bus","List",data,length,reply,sizeof(reply),&reply_len,&status,1000)))goto out;
+	if((r=ipcbus_kconn_call(bus,"/bus","List",data,length,reply,2048*sizeof(*reply),&reply_len,&status,1000)))goto out;
 	if(status<0){r=-status;goto out;}
+	netdev_generation=__atomic_load_n(&wifi_netdev_generation,__ATOMIC_ACQUIRE);
+	mutex_lock_uninterruptible(&state->lock);
+	if(state->netdev_generation!=netdev_generation){
+		state->netdev_generation=netdev_generation;
+		state->discovery_retries=0;
+	}
+	uint64_t generation=++state->discovery_generation;
+	if(!generation){
+		generation=state->discovery_generation=1;
+		for(list*l=list_first(state->stations);l;l=list_next(l)){
+			container_val(station,l,efi_wifi_station,node);
+			station->seen_generation=0;
+			station->missing_generation=0;
+			station->missing_count=0;
+		}
+	}
+	mutex_unlock(&state->lock);
 	ipcbus_view root=ipcbus_view_root(reply,reply_len,NULL);
 	for(size_t i=0;i<ipcbus_view_count(root);i++){
 		ipcbus_view row=ipcbus_view_at(root,i);
@@ -141,38 +245,81 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 		if(!ipcbus_view_int(ipcbus_view_get(row,"kind"),&kind)||kind!=IPCBUS_OBJ_PROPERTY)continue;
 		char parent[64];
 		if(!parse_station_path(path,parent,sizeof(parent)))continue;
+		found=true;
 		mutex_lock_uninterruptible(&state->lock);
-		bool known=find_path(state,parent)!=NULL;
+		efi_wifi_station*existing=find_path(state,parent);
+		if(existing){
+			existing->seen_generation=generation;
+			existing->missing_count=0;
+		}
 		mutex_unlock(&state->lock);
-		if(known)continue;
-		(void)start_station(domain,state,parent);
+		if(existing)continue;
+		int start=start_station(domain,state,parent,generation);
+		if(start&&start!=ECANCELED){
+			log_warn("wifi: station discovery %s failed: %s",parent,strerror(start));
+			station_failed=true;
+		}
 	}
-	r=0;
+	for(;;){
+		mutex_lock_uninterruptible(&state->lock);
+		efi_wifi_station*removed=NULL;
+		bool retry=false;
+		for(list*l=list_first(state->stations);l;l=list_next(l)){
+			container_val(station,l,efi_wifi_station,node);
+			if(station->seen_generation==generation){
+				station->missing_generation=0;
+				station->missing_count=0;
+				continue;
+			}
+			if(station->missing_generation==generation)continue;
+			station->missing_generation=generation;
+			if(!station->missing_count++){
+				retry=true;
+				continue;
+			}
+			removed=station;
+			cancel_station_locked(state,station);
+			list_obj_strip(&state->stations,&station->node);
+			break;
+		}
+		mutex_unlock(&state->lock);
+		if(retry)efi_provider_discovery_schedule(domain);
+		if(!removed)break;
+		efi_wifi_station_put(removed);
+	}
+	latest_netdev_generation=__atomic_load_n(&wifi_netdev_generation,__ATOMIC_ACQUIRE);
+	mutex_lock_uninterruptible(&state->lock);
+	if(state->netdev_generation!=latest_netdev_generation){
+		state->netdev_generation=latest_netdev_generation;
+		state->discovery_retries=0;
+	}
+	if((station_failed||(!found&&!state->stations))&&state->discovery_retries<3){
+		state->discovery_retries++;
+		retry_discovery=true;
+	}else if(found&&!station_failed)state->discovery_retries=0;
+	mutex_unlock(&state->lock);
+	r=retry_discovery?EAGAIN:0;
 out:
 	ipcbus_writer_fini(&w);
 	ipcbus_kconn_destroy(bus);
+	free(reply);
+	mutex_unlock(&state->discovery_lock);
 	return r;
 }
 
 void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state){
-	while(state->stations){
-		container_val(station,list_first(state->stations),efi_wifi_station,node);
-		list_obj_strip(&state->stations,&station->node);
-		while(station->children){
-			container_val(child,list_first(station->children),efi_wifi_child,node);
-			list_obj_strip(&station->children,&child->node);
-			efi_protocol_remove_handle(domain,child->handle);
-			efi_domain_free_owned(domain,child->backing,1);
-			free(child);
+	(void)domain;
+	for(;;){
+		mutex_lock_uninterruptible(&state->lock);
+		efi_wifi_station*station=state->stations?
+			container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+		if(station){
+			cancel_station_locked(state,station);
+			list_obj_strip(&state->stations,&station->node);
 		}
-		efi_protocol_remove_handle(domain,station->handle);
-		(void)station_call(station->bus,station->path,"Release",NULL,NULL,0,NULL);
-		if(station->events)ipcbus_ksub_destroy(station->events);
-		if(station->bus)ipcbus_kconn_destroy(station->bus);
-		if(station->backing)efi_domain_free_owned(domain,station->backing,1);
-		if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
-		crypto_memzero(&station->credential,sizeof(station->credential));
-		free(station);
+		mutex_unlock(&state->lock);
+		if(!station)break;
+		efi_wifi_station_put(station);
 	}
 	state->stations=NULL;
 }
