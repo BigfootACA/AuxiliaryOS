@@ -199,8 +199,11 @@ int ssh_group_signal(sshgroup*g,int sig){
 	int bus=-1,r=-1;
 	if(!g){errno=EINVAL;return -1;}
 	if(!g->scoped){
+		int r;
 		if(g->pgid<=0){errno=ESRCH;return -1;}
-		return kill(-g->pgid,sig);
+		r=kill(-g->pgid,sig);
+		if(r<0&&errno==ESRCH)g->pgid=0;
+		return r;
 	}
 	if(group_value(&args))return -1;
 	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
@@ -217,7 +220,7 @@ void ssh_group_stop(sshgroup*g){
 	(void)ssh_group_signal(g,SIGCONT);
 	if(g->scoped)(void)group_wait_empty(g,100);
 	else for(unsigned i=0;g->pgid>0&&i<10;i++){
-		if(kill(-g->pgid,0)<0&&errno==ESRCH)break;
+		if(kill(-g->pgid,0)<0&&errno==ESRCH){g->pgid=0;return;}
 		usleep(10000);
 	}
 	(void)ssh_group_signal(g,SIGKILL);

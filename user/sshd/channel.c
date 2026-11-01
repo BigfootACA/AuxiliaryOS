@@ -378,11 +378,20 @@ int ssh_channels(sshconn*c){
 			c->out.seq>UINT32_MAX-4096||c->in.seq>UINT32_MAX-4096){if(ssh_kex(c,NULL))break;}
 		bool failed=false;
 		pid_t child;int status;
-		while((child=waitpid(-1,&status,WNOHANG))>0)for(unsigned i=0;i<SSH_CHANNELS;i++){
-			channel*h=&channels[i];
-			if(h->used&&!h->reaped&&h->child==child){
-				h->status=status;h->reaped=true;h->child=0;ssh_group_stop(&h->group);break;
+		siginfo_t info;
+		while(!waitid(P_ALL,0,&info,WEXITED|WNOHANG|WNOWAIT)&&info.si_pid>0){
+			channel*owner=NULL;
+			for(unsigned i=0;i<SSH_CHANNELS;i++){
+				channel*h=&channels[i];
+				if(h->used&&!h->reaped&&h->child==info.si_pid){owner=h;break;}
 			}
+			if(owner){
+				/* Pin the leader's id while stopping its group. */
+				ssh_group_stop(&owner->group);owner->group.pgid=0;
+			}
+			do child=waitpid(info.si_pid,&status,0);while(child<0&&errno==EINTR);
+			if(owner&&child==info.si_pid)
+				owner->status=status,owner->reaped=true,owner->child=0;
 		}
 		for(unsigned i=0;i<SSH_CHANNELS;i++){
 			channel*h=&channels[i];
