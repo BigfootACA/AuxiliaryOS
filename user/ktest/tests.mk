@@ -12,6 +12,7 @@ ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/client.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/display.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/topology.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/policy.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/input.c.o
 
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)

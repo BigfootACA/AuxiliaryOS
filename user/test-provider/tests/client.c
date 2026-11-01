@@ -16,7 +16,7 @@ static uint64_t monotonic_ms(void){
 static void property_event(int bus,int sub,const ipcbus_message*message,void*userdata){
 	struct provider_test*test=userdata;
 	(void)bus;(void)sub;
-	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_CHANGED)test->ready=true;
+	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_CHANGED){test->ready=true;test->gone=false;}
 	if(message->type==IPCBUS_MSG_CHANGED)test->changes++;
 	if(message->type==IPCBUS_MSG_HANGUP)test->gone=true;
 }
@@ -125,15 +125,32 @@ int provider_test_open(struct provider_test*test,const char*kind){
 	return valid?0:-1;
 }
 
+static bool manager_stopped(struct provider_test*test){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={0};
+	bool stopped=false;
+	if(!args)return false;
+	ipcbus_value_set(args,"name",ipcbus_value_string(test->unit));
+	if(ipcbus_call_method(test->bus,"/system/esysmgr","Get",args,&reply)>=0&&reply.status>=0)
+		stopped=provider_test_text(reply.value,"status","stopped");
+	ipcbus_result_release(test->bus,&reply);
+	ipcbus_value_free(args);
+	return stopped;
+}
+
 int provider_test_close(struct provider_test*test){
 	uint64_t deadline;
 	if(test->bus>=0){
+		bool stopped=false;
 		int status=manager_call(test,"Stop");
 		provider_test_expect(test,status>=0,"provider unit stops");
 		deadline=monotonic_ms()+3000;
-		while(test->ready&&!test->gone&&monotonic_ms()<deadline)
+		do{
 			if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)break;
+			stopped=manager_stopped(test);
+		}while((!stopped||(test->ready&&!test->gone))&&monotonic_ms()<deadline);
 		if(test->ready)provider_test_expect(test,test->gone,"provider objects are removed after unit stop");
+		provider_test_expect(test,stopped,"the provider process is reaped before the next lease starts");
 		ipcbus_destroy(test->bus);
 		test->bus=-1;
 	}
