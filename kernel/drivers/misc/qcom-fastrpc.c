@@ -1929,7 +1929,7 @@ fail:
 
 static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 {
-	fastrpc_channel *channel;
+	fastrpc_channel *channel = NULL;
 	uint64_t flags;
 
 	if (!rpdev)
