@@ -90,6 +90,6 @@ extern void acpi_interpreter_region_free(struct acpi_interpreter_region*region);
 extern int acpi_interpreter_initialize_expected_snapshot(
 	acpi_snapshot*snapshot,acpi_table_provenance expected
 );
-int acpi_interpreter_terminate(void);
+extern int acpi_interpreter_terminate(void);
 
 #endif

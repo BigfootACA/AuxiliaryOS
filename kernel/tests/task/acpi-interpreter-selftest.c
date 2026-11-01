@@ -2,6 +2,9 @@
 
 #define TAG "acpi-interpreter-test"
 #include"../../firmware/acpi/acpi-private.h"
+#include"../../firmware/acpi/input/private.h"
+#include"../../drivers/base/bus-private.h"
+#include<acpi.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-input.h>
@@ -17,8 +20,16 @@
 
 extern const uint8_t acpi_aml_fixture[];
 extern const size_t acpi_aml_fixture_size;
-extern void*AcpiOsMapMemory(uint64_t where,size_t length);
-extern void AcpiOsUnmapMemory(void*logical,size_t length);
+extern int selftest_acpi_namespace_clear(void);
+extern bool boot_interpreter_ready(void) __asm__("acpi_interpreter_ready");
+extern int boot_interpreter_initialize(acpi_snapshot*snapshot)
+	__asm__("acpi_interpreter_initialize_snapshot");
+extern int boot_interpreter_terminate(void) __asm__("acpi_interpreter_terminate");
+extern int boot_interpreter_evaluate(const char*path,uint64_t*value)
+	__asm__("acpi_interpreter_evaluate_integer");
+extern ACPI_PHYSICAL_ADDRESS boot_root_pointer(void) __asm__("AcpiOsGetRootPointer");
+extern ACPI_STATUS boot_get_handle(ACPI_HANDLE parent,ACPI_STRING path,ACPI_HANDLE*handle)
+	__asm__("AcpiGetHandle");
 
 struct fixture{
 	uint8_t bytes[FIXTURE_SIZE];
@@ -95,7 +106,7 @@ static int fixture_read(void*context,uint64_t address,void*buffer,size_t size){
 	return 0;
 }
 
-static int interpreter_selftest(void){
+static int interpreter_fixture(void){
 	uint8_t region[16]={0};
 	uint64_t value,array[3]={0};
 	enum acpi_property_type kind;
@@ -107,10 +118,9 @@ static int interpreter_selftest(void){
 	acpi_snapshot*snapshot;
 	device*tst0,*tst4,*tst5;
 	uint8_t*mapped;
-	passed=failed=0;
 	if(acpi_interpreter_ready()){
-		log_info("ACPI interpreter already active; fixture test skipped");
-		return 0;
+		check(false,"the isolated interpreter is available");
+		return EBUSY;
 	}
 	if(!(fixture=malloc(sizeof(*fixture)))){
 		check(false,"allocate interpreter fixture");
@@ -129,8 +139,10 @@ static int interpreter_selftest(void){
 	snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,fixture_read,fixture);
 	check(snapshot!=NULL,"capture a controlled DSDT fixture");
 	if(snapshot){
-		check(!acpi_interpreter_initialize_snapshot(snapshot),
+		int error=acpi_interpreter_initialize_snapshot(snapshot);
+		check(!error,
 			"initialize ACPICA from the validated snapshot");
+		if(error)goto done;
 		check(acpi_interpreter_ready(),"publish interpreter readiness after object initialization");
 		check(!acpi_interpreter_evaluate_integer("\\TST0.VAL0",&value)&&value==0x1234,
 			"evaluate an integer AML method");
@@ -183,9 +195,59 @@ static int interpreter_selftest(void){
 			!strcmp(dependency,"\\TST0"),"decode an ACPI _DEP reference");
 		check(!acpi_interpreter_evaluate_integer("\\TST0.INCT",&value)&&value==1,
 			"keep _INI side effects single across namespace enumeration");
-		acpi_snapshot_unref(snapshot);
 	}
+done:
+	device_bus_flush();
+	check(!selftest_acpi_namespace_clear(),"remove fixture namespace devices");
+	if(acpi_interpreter_ready())
+		check(!acpi_interpreter_terminate(),"release the isolated interpreter");
+	acpi_snapshot_unref(snapshot);
 	free(fixture);
+	return failed?EIO:0;
+}
+
+static int interpreter_selftest(void){
+	bool ready=boot_interpreter_ready();
+	uint64_t root=boot_root_pointer(),value=0;
+	unsigned before;
+	int error;
+	passed=failed=0;
+	before=passed;
+	error=interpreter_fixture();
+	log_info("ACPI fixture with saved boot state: %u passed, %u failed",passed-before,failed);
+	check(!error&&passed-before>=28,"run every fixture check with the saved boot state");
+	check(boot_interpreter_ready()==ready&&boot_root_pointer()==root,
+		"preserve the boot interpreter and root pointer");
+	if(!ready){
+		struct fixture*fixture=malloc(sizeof(*fixture));
+		uint8_t region[16]={0x5a};
+		acpi_snapshot*snapshot=NULL;
+		if(fixture&&!fixture_build(fixture,mm_virt_to_phys((uintn_t)region)))
+			snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,fixture_read,fixture);
+		error=snapshot?boot_interpreter_initialize(snapshot):ENOMEM;
+		check(!error,"initialize the independent boot interpreter");
+		if(!error){
+			uint64_t active_root=boot_root_pointer();
+			ACPI_HANDLE handle=NULL,restored=NULL;
+			check(ACPI_SUCCESS(boot_get_handle(NULL,"\\TST0",&handle)),
+				"save the active boot namespace handle");
+			before=passed;
+			error=interpreter_fixture();
+			log_info("ACPI fixture after boot initialization: %u passed, %u failed",passed-before,failed);
+			check(!error&&passed-before>=28,"run every fixture check after boot ACPI");
+			check(boot_interpreter_ready()&&boot_root_pointer()==active_root,
+				"preserve the active boot root pointer");
+			check(!boot_interpreter_evaluate("\\TST0.INCT",&value)&&value==1,
+				"preserve the boot namespace and AML side effects");
+			check(ACPI_SUCCESS(boot_get_handle(NULL,"\\TST0",&restored))&&handle==restored,
+				"preserve the identity of the boot namespace handle");
+			check(!boot_interpreter_terminate(),"release the test-owned boot interpreter");
+		}
+		acpi_snapshot_unref(snapshot);
+		free(fixture);
+	}
+	check(boot_interpreter_ready()==ready&&boot_root_pointer()==root,
+		"restore the original boot interpreter state");
 	log_info("ACPI interpreter self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

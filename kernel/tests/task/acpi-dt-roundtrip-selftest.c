@@ -378,10 +378,6 @@ static int acpi_dt_roundtrip_selftest(void){
 	passed=failed=0;
 	if(boot_info.source!=BOOT_SOURCE_DT||boot_info.dt_kind!=BOOT_DT_HARDWARE)
 		return ENODEV;
-	if(acpi_interpreter_ready()){
-		log_info("ACPI interpreter already active; DT round trip skipped");
-		return 0;
-	}
 	const acpi_description_context context={
 		.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=1,.major=6,.minor=6,
 	};
@@ -411,6 +407,8 @@ static int acpi_dt_roundtrip_selftest(void){
 	check(!scan.bad_hid,"every generated namespace device has an evaluable _HID");
 	check(!scan.bad_status,"every generated namespace _STA/_UID/_CID/_CRS is well formed");
 done:
+	if(acpi_interpreter_ready())
+		check(!acpi_interpreter_terminate(),"release the isolated generated interpreter");
 	acpi_snapshot_unref(snapshot);
 	acpi_description_destroy(builder);
 	log_info("ACPI DT round-trip self test done: %u passed, %u failed",passed,failed);

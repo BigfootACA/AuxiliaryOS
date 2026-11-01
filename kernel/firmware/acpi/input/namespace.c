@@ -24,6 +24,9 @@ struct namespace_scan{
 };
 
 static bool namespace_ready;
+#ifdef ACPI_TEST_INSTANCE
+static struct namespace_device*test_devices;
+#endif
 
 static void acpi_device_free(acpi_device*acpi){
 	if(!acpi)return;
@@ -572,8 +575,13 @@ int acpi_namespace_scan(void){
 		namespace_walk,NULL,&scan,NULL);
 	while(scan.devices){
 		struct namespace_device*next=scan.devices->next;
+#ifdef ACPI_TEST_INSTANCE
+		scan.devices->next=test_devices;
+		test_devices=scan.devices;
+#else
 		if(!scan.devices->dev)acpi_device_free(scan.devices->acpi);
 		free(scan.devices);
+#endif
 		scan.devices=next;
 	}
 	if(ACPI_FAILURE(status))return namespace_error(status);
@@ -586,3 +594,18 @@ int acpi_namespace_scan(void){
 bool acpi_namespace_ready(void){
 	return __atomic_load_n(&namespace_ready,__ATOMIC_ACQUIRE);
 }
+
+#ifdef ACPI_TEST_INSTANCE
+int acpi_namespace_clear(void){
+	while(test_devices){
+		struct namespace_device*item=test_devices;
+		int error=device_unregister(item->dev);
+		if(error)return error;
+		test_devices=item->next;
+		device_discard(item->dev,item->acpi);
+		free(item);
+	}
+	namespace_ready=false;
+	return 0;
+}
+#endif

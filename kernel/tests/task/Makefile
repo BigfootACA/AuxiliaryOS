@@ -2,6 +2,7 @@ include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/efi-input-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/efi-firmware-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/acpi-generation-selftest/Makefile
+include $(TOPDIR)/kernel/tests/task/acpi-instance.mk
 target-kernel-tests-task += $(O)/kernel/tests/task/display-dp-events-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/workqueue-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/irq-thread-selftest.c.o
