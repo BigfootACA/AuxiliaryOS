@@ -19,6 +19,8 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/exec.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/irq.h>
 #include<platform.h>
@@ -463,6 +465,33 @@ static int sched_self_test(void){
 		}else{
 			if(ta)task_free(ta);
 			if(tb)task_free(tb);
+		}
+	}
+
+	/*
+	 * init is given PID 1 after allocation, so every number that names its
+	 * process group and session has to follow it. A stale namespace number
+	 * leaves an interactive shell unable to take the terminal back.
+	 */
+	{
+		char*init_argv[]={"sh",NULL};
+		char*init_envp[]={"PATH=/bin",NULL};
+		task*init=user_task_create_init_args(
+			"init-identity","/bin/sh",init_argv,init_envp
+		);
+		check(init!=NULL,"create the userspace init task");
+		if(init){
+			check(init->pid==1&&init->tgid==1&&
+				init->pgid==1&&init->sid==1,
+				"init has the scheduler identity of PID 1");
+			check(init->pid_numbers[0].nr==1&&
+				init->tgid_numbers[0].nr==1,
+				"init has the initial PID namespace number 1");
+			check(init->ns_ppid==0&&init->ns_pgid==1&&
+				init->ns_sid==1,
+				"init leads process group and session 1");
+			check(user_task_discard(init)==0,
+				"discard the unstarted init task");
 		}
 	}
 

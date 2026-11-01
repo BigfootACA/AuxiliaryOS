@@ -104,6 +104,11 @@ static task*user_task_create_args_common(
 		t->ppid=0;
 		t->pgid=1;
 		t->sid=1;
+		t->pid_numbers[0].nr=1;
+		t->tgid_numbers[0].nr=1;
+		t->ns_ppid=0;
+		t->ns_pgid=1;
+		t->ns_sid=1;
 	}
 	return t;
 fail:
