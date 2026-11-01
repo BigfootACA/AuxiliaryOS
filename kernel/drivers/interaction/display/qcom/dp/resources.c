@@ -43,6 +43,9 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 	}
 	if (trace)
 		dev_info(dp->dev, "dp-irq %u AHB2 raw=%#x acked=%#x", trace, raw, stream_irq);
+	if (trace && dp->ahb.length >= REG_DP_INTR_STATUS5 + sizeof(uint32_t))
+		dev_info(dp->dev, "dp-irq %u MST VCPF raw=%#x", trace,
+			 qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5));
 	if (trace)
 		dev_info(dp->dev, "dp-irq %u read AUX HPD status", trace);
 	hpd=qcom_dp_aux_read(dp,REG_DP_HPD_INT_STATUS);
@@ -334,6 +337,12 @@ void qcom_dp_hardware_init(qcom_dp*dp){
 		(DP_AUX_IRQS<<DP_INTR_MASK_SHIFT)|(DP_AUX_IRQS<<DP_INTR_ACK_SHIFT));
 	/* Stream readiness is polled; its ISR must not consume IDLE completion. */
 	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS<<DP_INTR_ACK_SHIFT);
+	if(dp->ahb.length>=REG_DP_INTR_STATUS5+sizeof(uint32_t)){
+		if(dp->diagnostics)
+			dev_info(dp->dev,"DP inherited MST VCPF status %#x",
+				qcom_dp_ahb_read(dp,REG_DP_INTR_STATUS5));
+		qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS5,DP_MST_VCPF_IRQS<<DP_INTR_ACK_SHIFT);
+	}
 	qcom_dp_aux_write(dp,REG_DP_HPD_REFTIMER,DP_HPD_REFTIMER_ENABLE|1000U);
 	qcom_dp_aux_write(dp,REG_DP_HPD_EVENT_TIME_0,DP_HPD_EVENT_TIME_0);
 	qcom_dp_aux_write(dp,REG_DP_HPD_EVENT_TIME_1,DP_HPD_EVENT_TIME_1);

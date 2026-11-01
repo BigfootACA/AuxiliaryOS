@@ -568,7 +568,7 @@ static void gated_access_checks(void)
 {
 	struct gated_fixture {
 		qcom_dp dp;
-		uint32_t ahb[DP_AHB_MIN_SIZE / 4];
+		uint32_t ahb[0x40 / 4];
 		uint32_t aux[DP_AUX_MIN_SIZE / 4];
 		uint32_t link[DP_LINK_MIN_SIZE / 4];
 		uint32_t p0[DP_P0_MIN_SIZE / 4];
@@ -631,16 +631,28 @@ static void gated_access_checks(void)
 	      "acknowledge and queue physical HPD with only CORE register access");
 	fixture->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_READY_FOR_VIDEO |
 		DP_INTR_IDLE_PATTERN_SENT | (DP_STREAM_IRQS << DP_INTR_MASK_SHIFT);
+	fixture->ahb[REG_DP_INTR_STATUS5 / 4] = DP_MST_VCPF_IRQS |
+		(DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT);
+	dp->ahb.length = DP_AHB_MIN_SIZE;
+	qcom_dp_hardware_init(dp);
+	check(fixture->ahb[REG_DP_INTR_STATUS5 / 4] ==
+		(DP_MST_VCPF_IRQS | (DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT)),
+	      "a legacy AHB bank never accesses the absent VCPF register");
+	dp->ahb.length = sizeof(fixture->ahb);
 	qcom_dp_hardware_init(dp);
 	check(!(fixture->ahb[REG_DP_INTR_STATUS2 / 4] &
 		(DP_STREAM_IRQS << DP_INTR_MASK_SHIFT)),
 	      "CORE initialization masks inherited stream IRQs before LINK clocks exist");
+	check(fixture->ahb[REG_DP_INTR_STATUS5 / 4] ==
+		(DP_MST_VCPF_IRQS << DP_INTR_ACK_SHIFT),
+	      "CORE initialization masks and acknowledges inherited polled MST VCPF sources");
 	check((fixture->ahb[REG_DP_INTR_STATUS / 4] &
 		(DP_AUX_IRQS << DP_INTR_MASK_SHIFT)) == (DP_AUX_IRQS << DP_INTR_MASK_SHIFT),
 	      "CORE initialization explicitly enables AUX completion interrupts");
 	fixture->aux[REG_DP_HPD_INT_STATUS / 4] = DP_HPD_STATE_CONNECTED;
 	fixture->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_READY_FOR_VIDEO |
 		DP_INTR_IDLE_PATTERN_SENT;
+	fixture->ahb[REG_DP_INTR_STATUS5 / 4] = DP_MST_VCPF_IRQS;
 	fixture->ahb[REG_DP_INTR_STATUS / 4] = DP_INTR_AUX_XFER_DONE |
 		(DP_AUX_IRQS << DP_INTR_MASK_SHIFT);
 	dp->aux_busy = true;
@@ -649,6 +661,8 @@ static void gated_access_checks(void)
 	check(fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
 		(DP_INTR_READY_FOR_VIDEO | DP_INTR_IDLE_PATTERN_SENT),
 	      "the AUX ISR leaves polled stream completion status untouched");
+	check(fixture->ahb[REG_DP_INTR_STATUS5 / 4] == DP_MST_VCPF_IRQS,
+	      "the AUX ISR leaves polled VCPF completion status untouched");
 	fixture->ahb[REG_DP_INTR_STATUS / 4] = DP_AUX_IRQS << DP_INTR_MASK_SHIFT;
 	check(!qcom_dp_irq(0, dp) && fixture->ahb[REG_DP_INTR_STATUS2 / 4] ==
 		(DP_INTR_READY_FOR_VIDEO | DP_INTR_IDLE_PATTERN_SENT),
