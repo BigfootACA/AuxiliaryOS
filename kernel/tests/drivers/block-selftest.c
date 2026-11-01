@@ -87,13 +87,20 @@ static void block_test_nvme_identity(void){
 }
 
 static void block_test_identity_lifetime(void){
-	gendisk parent={0},child={.parent=&parent};
-	check(blk_disk_identity_get(&parent)!=NULL,"allocate a whole-disk identity");
-	child.identity=parent.identity;
-	blk_disk_identity_put(&child);
-	check(parent.identity!=NULL,"keep a parent identity owned by its shared partitions");
-	blk_disk_identity_put(&parent);
-	check(parent.identity==NULL,"release an unpublished whole-disk identity");
+	gendisk*parent=zalloc(sizeof(*parent)),*child=zalloc(sizeof(*child));
+	if(!parent||!child){
+		check(false,"allocate disk identity lifetime fixtures");
+		free(child),free(parent);
+		return;
+	}
+	child->parent=parent;
+	check(blk_disk_identity_get(parent)!=NULL,"allocate a whole-disk identity");
+	child->identity=parent->identity;
+	blk_disk_identity_put(child);
+	check(parent->identity!=NULL,"keep a parent identity owned by its shared partitions");
+	blk_disk_identity_put(parent);
+	check(parent->identity==NULL,"release an unpublished whole-disk identity");
+	free(child),free(parent);
 }
 
 static __attribute__((noinline)) void block_test_partition_formats(void){
