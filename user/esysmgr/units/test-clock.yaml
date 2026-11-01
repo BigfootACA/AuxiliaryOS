@@ -1,0 +1,14 @@
+# QEMU's PL031 starts at the Unix epoch on hosts that do not seed it.
+name: test-clock
+type: service
+description: Give test boots a current platform clock
+wanted-by:
+  - ktest
+  - esysmgr-test
+before:
+  - ktest-run
+service:
+  mode: once
+  actions:
+    start:
+      command: /usr/bin/date -s @1793512000
