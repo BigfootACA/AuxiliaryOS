@@ -735,12 +735,19 @@ static void process_calls(void){
 	check(child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&WEXITSTATUS(status)==0,
 		"KEEPCAPS retains permitted but not effective after setuid");
-	memset(caps,0,sizeof(caps));
-	check(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0,
-		"capset accepts the empty set");
-	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
-		!caps[0].effective&&!caps[0].permitted&&!caps[1].effective&&
-		!caps[1].permitted,"capget returns the empty set");
+	child=fork();
+	if(child==0){
+		memset(caps,0,sizeof(caps));
+		if(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)!=0)_exit(1);
+		if(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)!=0||
+			caps[0].effective||caps[0].permitted||caps[1].effective||
+			caps[1].permitted)_exit(2);
+		_exit(0);
+	}
+	bool caps_exited=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
+	int caps_status=caps_exited?WEXITSTATUS(status):-1;
+	check(caps_status==0||caps_status==2,"capset accepts the empty set");
+	check(caps_status==0,"capget returns the empty set");
 	check(syscall(NR_personality,0xffffffffU,0,0,0,0,0)>=0,
 		"personality query succeeds");
 	check(syscall(NR_getitimer,0,(uintn_t)&it,0,0,0,0)==0,
