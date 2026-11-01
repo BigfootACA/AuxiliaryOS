@@ -132,7 +132,7 @@ static pid_t nobody_child_ids(
 		close(ready[0]);
 		close(go[1]);
 		if(setresuid(ruid,euid,suid))_exit(1);
-		if(nondumpable&&prctl(PR_SET_DUMPABLE,0,0,0,0))_exit(2);
+		if(prctl(PR_SET_DUMPABLE,nondumpable?0UL:1UL,0UL,0UL,0UL))_exit(2);
 		char byte=0;
 		if(write(ready[1],&byte,1)!=1)_exit(3);
 		if(read(go[0],&byte,1)!=1)_exit(4);
@@ -217,7 +217,9 @@ static void test_move_pages_permissions(void){
 		return;
 	}
 	check(move_as(0,target,0)==0,"root may move another process's pages");
-	check(move_as(2000,target,0)==0,"matching real credentials may move a process's pages");
+	intn_t result=move_as(2000,target,0);
+	if(result)printf("move_pages matching credentials returned %ld, expected 0\n",(long)result);
+	check(result==0,"matching real credentials may query a dumpable target");
 	check(move_as(2001,target,0)==-EPERM,"different credentials are denied with EPERM");
 	check(move_as(2000,target,MPOL_MF_MOVE_ALL)==-EPERM,
 		"MPOL_MF_MOVE_ALL requires CAP_SYS_NICE");
