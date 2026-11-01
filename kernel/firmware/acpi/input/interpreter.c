@@ -64,6 +64,25 @@ bool acpi_interpreter_ready(void){
 	return __atomic_load_n(&interpreter_started,__ATOMIC_ACQUIRE);
 }
 
+int acpi_interpreter_terminate(void)
+{
+	spinlock_lock(&interpreter_lock);
+	if (!interpreter_snapshot) {
+		spinlock_unlock(&interpreter_lock);
+		return -ENOENT;
+	}
+	__atomic_store_n(&interpreter_started, false, __ATOMIC_RELEASE);
+	spinlock_unlock(&interpreter_lock);
+	AcpiTerminate();
+	AcpiOsSetRootPointer(0);
+	spinlock_lock(&interpreter_lock);
+	acpi_snapshot_unref(interpreter_snapshot);
+	interpreter_snapshot = NULL;
+	interpreter_release_pages();
+	spinlock_unlock(&interpreter_lock);
+	return 0;
+}
+
 int acpi_interpreter_initialize(void){
 	acpi_snapshot*snapshot=acpi_snapshot_get(NULL);
 	if(!snapshot)return ENOENT;
