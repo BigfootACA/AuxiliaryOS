@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/stat.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
@@ -68,6 +69,24 @@ static bool dump_denied(const char*path,off_t address){
 	return r<0&&saved==EACCES;
 }
 
+static bool dump_guarded(void){
+	uint64_t memory=0;
+	pid_t target=getpid(),child=fork();
+	int status=0;
+	if(!child){
+		struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+		struct __user_cap_data_struct caps[2]={{0}};
+		char path[64];
+		if(capset(&header,caps))_exit(1);
+		snprintf(path,sizeof(path),"/proc/%d/mem",(int)target);
+		if(!dump_denied(path,(off_t)(uintptr_t)&memory))_exit(2);
+		snprintf(path,sizeof(path),"/proc/%d/regs",(int)target);
+		_exit(dump_denied(path,0)?0:3);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 typedef struct dump_test{
 	int input;
 	bool ok;
@@ -87,9 +106,8 @@ static void*fork_dump_test(void*userdata){
 	if(read(t->input,&go,1)!=1)return NULL;
 	child=fork();
 	if(!child){
-		uint64_t memory=0;
 		_exit(prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0&&
-			dump_denied("/proc/self/mem",(off_t)(uintptr_t)&memory)?0:1);
+			dump_guarded()?0:1);
 	}
 	t->ok=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 	return NULL;
@@ -197,9 +215,8 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	struct stat st;
 	bool match=false;
 	check(conf_secret_status(bus,&error)==0&&error==ENOKEY,"secret namespace starts explicitly locked");
-	uint64_t memory=0;
 	bool hidden=prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0&&
-		dump_denied("/proc/self/mem",(off_t)(uintptr_t)&memory)&&dump_denied("/proc/self/regs",0);
+		dump_guarded();
 	check(hidden,"secret helpers prevent process memory and register dumps");
 	check(fork_dump_inherited(bus),"fork from an existing thread inherits the process dump restriction");
 	mkdir(SECRET_DIR,0700);unlink(SECRET_FILE);unlink(SECRET_KEY);
