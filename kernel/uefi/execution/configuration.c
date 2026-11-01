@@ -98,10 +98,30 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]
 	);
 	if(status!=EFI_SUCCESS)return ENOMEM;
+	if(!domain->debug_image_entries){
+		status=efi_allocate_locked(
+			domain,allocate_any_pages,efi_bs_data,1,EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,
+			&domain->debug_image_entries
+		);
+		if(status!=EFI_SUCCESS)return ENOMEM;
+	}
+	size_t entries=PAGE_SIZE/sizeof(efi_debug_image_info);
+	size_t records_pages=round_up(entries*sizeof(efi_debug_image_info_normal),PAGE_SIZE)/PAGE_SIZE;
+	if(!domain->debug_image_records){
+		status=efi_allocate_locked(
+			domain,allocate_any_pages,efi_bs_data,records_pages,EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,
+			&domain->debug_image_records
+		);
+		if(status!=EFI_SUCCESS){
+			(void)efi_release_owned_locked(domain,domain->debug_image_entries,1);
+			domain->debug_image_entries=0;
+			return ENOMEM;
+		}
+	}
 	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO]);
-	*table=(efi_debug_image_info_table_header){.efi_debug_image_info_table=0};
+	*table=(efi_debug_image_info_table_header){.efi_debug_image_info_table=domain->debug_image_entries};
 	domain->debug_image_table=copies[EFI_CONFIG_COPY_DEBUG_IMAGE_INFO];
-	domain->debug_image_capacity=PAGE_SIZE/sizeof(efi_debug_image_info_normal);
+	domain->debug_image_capacity=entries;
 	return 0;
 }
 

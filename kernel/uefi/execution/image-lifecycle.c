@@ -131,18 +131,7 @@ void efi_image_debug_publish(efi_domain*domain,efi_image_record*record){
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_debug_image_info_table_header*table=(void*)mm_phys_to_virt(domain->debug_image_table);
 	table->update_status|=EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
-	if(table->table_size<domain->debug_image_capacity){
-		if(!domain->debug_image_entries&&
-			efi_allocate_locked(
-				domain,allocate_any_pages,efi_bs_data,1,EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,
-				&domain->debug_image_entries
-			)!=EFI_SUCCESS)goto done;
-		if(!domain->debug_image_records&&
-			efi_allocate_locked(
-				domain,allocate_any_pages,efi_bs_data,1,EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,
-				&domain->debug_image_records
-			)!=EFI_SUCCESS)goto done;
-		if(!table->efi_debug_image_info_table)table->efi_debug_image_info_table=domain->debug_image_entries;
+	if(domain->debug_image_entries&&table->table_size<domain->debug_image_capacity){
 		uintn_t normal_address=domain->debug_image_records+table->table_size*sizeof(efi_debug_image_info_normal);
 		efi_debug_image_info_normal*normal=(void*)mm_phys_to_virt(normal_address);
 		*normal=(efi_debug_image_info_normal){.image_info_type=EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL,
@@ -152,7 +141,6 @@ void efi_image_debug_publish(efi_domain*domain,efi_image_record*record){
 		table->table_size++;
 		table->update_status|=EFI_DEBUG_IMAGE_INFO_TABLE_MODIFIED;
 	}
-done:
 	table->update_status&=~EFI_DEBUG_IMAGE_INFO_UPDATE_IN_PROGRESS;
 	mutex_unlock(&domain->lock);
 }
