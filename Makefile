@@ -1,6 +1,6 @@
 O             ?= $(PWD)
 override O     := $(abspath $(O))
-override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$<" ];};then :;else ln -sfn "$<" "$@";fi
+override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$(abspath $<)" ];};then :;else ln -sfn "$(abspath $<)" "$@";fi
 TOPDIR         = $(PWD)
 ARCH          ?= arm64
 OPTIMIZE      ?= 2
