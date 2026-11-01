@@ -48,7 +48,8 @@ static bool child_ok(pid_t child){
 
 static bool process_vm_init(void){
 	int value=0;
-	struct iovec local={&value,sizeof(value)},remote=local;
+	struct iovec local={&value,sizeof(value)};
+	struct iovec remote={(void*)(uintptr_t)1,sizeof(value)};
 	if(setresuid(1003,1003,1003)||!caps_only(0))return false;
 	return expect_result("process_vm_writev pid 1",syscall(SYS_process_vm_writev,
 		1,&local,1,&remote,1,0),-EPERM);
