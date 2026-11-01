@@ -160,6 +160,11 @@ static bool path_depth_ok(const char*path){
 	return true;
 }
 
+typedef struct zipfs_parent_result{
+	zipfs_node*node;
+	int error;
+}zipfs_parent_result;
+
 static int child_insert(zipfs_node*parent,zipfs_node*child){
 	zipfs_node**slot=&parent->children;
 	for(;*slot;slot=&(*slot)->next){
@@ -172,7 +177,7 @@ static int child_insert(zipfs_node*parent,zipfs_node*child){
 	return 0;
 }
 
-static int index_parents(zipfs_state*state,const char*path,zipfs_node**out){
+static zipfs_parent_result index_parents(zipfs_state*state,const char*path){
 	zipfs_node*parent=state->root;
 	const char*start=path,*slash;
 	char name[FILE_NAME_MAX];
@@ -180,23 +185,28 @@ static int index_parents(zipfs_state*state,const char*path,zipfs_node**out){
 		size_t length=(size_t)(slash-start);
 		zipfs_node*child;
 		int r;
-		if(unlikely(!length||length>=sizeof(name)))RET(EINVAL);
+		if(unlikely(!length||length>=sizeof(name)))
+			return (zipfs_parent_result){.error=SETERR(EINVAL)};
 		memcpy(name,start,length),name[length]=0;
 		if(!(child=zipfs_child(parent,name))){
 			char component[FILE_PATH_MAX];
 			size_t prefix=(size_t)(slash-path);
-			if(unlikely(prefix>=sizeof(component)))RET(ENAMETOOLONG);
-			if(state->strict&&child_case(parent,name))RET(EINVAL);
+			if(unlikely(prefix>=sizeof(component)))
+				return (zipfs_parent_result){.error=SETERR(ENAMETOOLONG)};
+			if(state->strict&&child_case(parent,name))
+				return (zipfs_parent_result){.error=SETERR(EINVAL)};
 			memcpy(component,path,prefix),component[prefix]=0;
-			if(unlikely(!(child=node_new(state,parent,component,FILE_FOLDER))))RET(ENOMEM);
+			if(unlikely(!(child=node_new(state,parent,component,FILE_FOLDER))))
+				return (zipfs_parent_result){.error=SETERR(ENOMEM)};
 			child->mode=0555,child->mtime=0;
-			if(unlikely((r=child_insert(parent,child))!=0))RET(r);
-		}else if(child->type!=FILE_FOLDER)RET(EINVAL);
+			if(unlikely((r=child_insert(parent,child))!=0))
+				return (zipfs_parent_result){.error=SETERR(r)};
+		}else if(child->type!=FILE_FOLDER)
+			return (zipfs_parent_result){.error=SETERR(EINVAL)};
 		parent=child;
 		start=slash+1;
 	}
-	*out=parent;
-	return 0;
+	return (zipfs_parent_result){.node=parent};
 }
 
 static int index_entry(
@@ -204,6 +214,7 @@ static int index_entry(
 ){
 	zipfs_node*parent,*node;
 	zipfs_node**slot;
+	zipfs_parent_result parent_result;
 	zip_uint8_t opsys=0;
 	zip_uint32_t attributes=0;
 	zip_uint32_t unix_mode=0;
@@ -248,7 +259,9 @@ static int index_entry(
 		mode=unix_mode?unix_mode&0777:0444;
 		mode&=~(mode_t)0222;
 	}
-	if(unlikely((r=index_parents(state,path,&parent))!=0))return r;
+	parent_result=index_parents(state,path);
+	if(unlikely(parent_result.error))return parent_result.error;
+	parent=parent_result.node;
 	base=strrchr(path,'/');
 	base=base?base+1:path;
 	slot=&parent->children;
