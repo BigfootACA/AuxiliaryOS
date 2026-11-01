@@ -407,13 +407,11 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	request=begin?timer_read_tick()-at:0;
 	if(r)goto fail;
 	if((r=nvt_enable_supplies(ts))!=0)goto fail;
-	ts->input=(input_dev){
-		.name=ts->variant==NVT_VARIANT_NT36536?"Novatek NT36536 Touchscreen":"Novatek NT36532 Touchscreen",
-		.phys="input/ts",
-		.dev=&ts->dev,
-		.id={.bustype=BUS_SPI},
-		.kind=INPUT_DEVICE_TOUCHSCREEN,
-	};
+	ts->input.name=ts->variant==NVT_VARIANT_NT36536?"Novatek NT36536 Touchscreen":"Novatek NT36532 Touchscreen";
+	ts->input.phys="input/ts";
+	ts->input.dev=&ts->dev;
+	ts->input.id.bustype=BUS_SPI;
+	ts->input.kind=INPUT_DEVICE_TOUCHSCREEN;
 	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,
 		ts->variant==NVT_VARIANT_NT36536?1:NVT_PRESSURE_MAX,0,0,0))!=0)goto fail;
 	if(ts->variant==NVT_VARIANT_NT36536)r=nvt36_properties(ts);
