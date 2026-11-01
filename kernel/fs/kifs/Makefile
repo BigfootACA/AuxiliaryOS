@@ -13,11 +13,18 @@ kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-s
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop
 kifs-test-programs := role-probe
+ifeq ($(TEST_PROVIDERS),1)
+kifs-programs += test-provider
+kifs-units += test-provider-display
+kifs-units += test-reservation-conflict
+target-flags-kernel-fs-kifs += -DKIFS_TEST_PROVIDERS
+endif
 kifs-options-stamp := $(O)/.kifs-options
 kifs-manifest := $(O)/kifs.manifest
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
-	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' > $@.new
+	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
+		'TEST_PROVIDERS=$(TEST_PROVIDERS)' > $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 ifneq ($(strip $(ADB_KEYS)),)
 kifs-adb-keys := $(O)/kifs-adb-keys

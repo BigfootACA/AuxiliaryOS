@@ -5,7 +5,7 @@ ADB_KEYS ?=
 TEST_BUSYBOX ?=
 TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
-initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES)
+initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
@@ -72,6 +72,8 @@ endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\
 	$(addsuffix .yaml,$(kifs-units) $(kifs-test-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
+test-units := $(filter-out $(wildcard $(TOPDIR)/user/esysmgr/units/test-provider-*.yaml) \
+	$(TOPDIR)/user/esysmgr/units/test-reservation-conflict.yaml,$(test-units))
 ifneq ($(CONFIG_MODULES),y)
 test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-units))
 endif
@@ -141,6 +143,10 @@ endif
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/mime/packages
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/httpd/api $(INITRAMFS_DIR)/usr/share/httpd/www
+ifeq ($(TEST_PROVIDERS),1)
+	@mkdir -p $(INITRAMFS_DIR)/etc/esysmgr/units
+	@: > $(INITRAMFS_DIR)/etc/esysmgr/units/test-reservation-conflict.yaml
+endif
 ifneq ($(strip $(ADB_KEYS)),)
 	@mkdir -m 0700 -p "$(INITRAMFS_DIR)/etc/adb"
 	@install -m 0600 "$(ADB_KEYS)" "$(INITRAMFS_DIR)/etc/adb/adb_keys"

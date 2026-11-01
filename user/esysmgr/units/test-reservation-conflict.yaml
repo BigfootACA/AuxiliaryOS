@@ -1,0 +1,10 @@
+name: test-reservation-conflict
+type: service
+service:
+  mode: once
+  security:
+    role: service
+  bus-own: [/system/desktop-test]
+  actions:
+    start:
+      execute: [/bin/true]

@@ -19,6 +19,11 @@ KIFS_DIR("/etc/confd")
 KIFS_DIR("/etc/ssl")
 KIFS_DIR("/etc/ssl/certs")
 KIFS_BIN(esysmgr,esysmgr)
+#ifdef KIFS_TEST_PROVIDERS
+KIFS_BIN(test_provider,test-provider)
+KIFS_UNIT(unit_test_provider_display,test-provider-display)
+KIFS_MASKED_FILE(unit_test_reservation_conflict,"/etc/esysmgr/units/test-reservation-conflict.yaml",UNITDIR,/test-reservation-conflict.yaml,0444)
+#endif
 KIFS_APP(esysctl,esysmgr)
 KIFS_BIN(busmgr,busmgr)
 KIFS_BIN(scriptd,scriptd)

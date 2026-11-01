@@ -3,6 +3,7 @@
 #define KERNEL_FS_KIFS_SOURCE_H
 
 #include<stddef.h>
+#include<stdbool.h>
 #include<stdint.h>
 #include<kernel/fs/filesystem.h>
 
@@ -13,6 +14,7 @@ typedef struct kifs_node{
 	const uint64_t*len;
 	size_t size;
 	mode_t mode;
+	bool root_mask;
 }kifs_node;
 
 static inline size_t kifs_node_size(const kifs_node*node){

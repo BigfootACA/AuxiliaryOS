@@ -11,6 +11,7 @@
 #define KIFS_TEXT(id,path,text) \
 	static const char fs_kifs_##id##_data[]=text; \
 	static const uint64_t fs_kifs_##id##_len=sizeof(text)-1;
+#define KIFS_MASKED_FILE(id,path,dir,file,mode) KIFS_FILE(id,path,dir,file,mode)
 #define KIFS_DIR(path)
 #define KIFS_LINK(path,target)
 #include"contents.h"
@@ -18,23 +19,27 @@
 #include"contents-test.h"
 #endif
 #undef KIFS_FILE
+#undef KIFS_MASKED_FILE
 #undef KIFS_TEXT
 #undef KIFS_DIR
 #undef KIFS_LINK
 
 #ifdef CONFIG_KIFS_BUILTIN
 #define KIFS_FILE(id,path,dir,file,mode) \
-	{path,FILE_NORMAL,fs_kifs_##id##_data,&fs_kifs_##id##_len,0,mode},
-#define KIFS_DIR(path) {path,FILE_FOLDER,NULL,NULL,0,0555},
+	{path,FILE_NORMAL,fs_kifs_##id##_data,&fs_kifs_##id##_len,0,mode,false},
+#define KIFS_MASKED_FILE(id,path,dir,file,mode) \
+	{path,FILE_NORMAL,fs_kifs_##id##_data,&fs_kifs_##id##_len,0,mode,true},
+#define KIFS_DIR(path) {path,FILE_FOLDER,NULL,NULL,0,0555,false},
 #define KIFS_LINK(path,target) \
-	{path,FILE_SYMLINK,target,NULL,sizeof(target)-1,0777},
+	{path,FILE_SYMLINK,target,NULL,sizeof(target)-1,0777,false},
 #else
 #define KIFS_FILE(id,path,dir,file,mode)
+#define KIFS_MASKED_FILE(id,path,dir,file,mode)
 #define KIFS_DIR(path)
 #define KIFS_LINK(path,target)
 #endif
 #define KIFS_TEXT(id,path,text) \
-	{path,FILE_NORMAL,fs_kifs_##id##_data,NULL,sizeof(text)-1,0444},
+	{path,FILE_NORMAL,fs_kifs_##id##_data,NULL,sizeof(text)-1,0444,false},
 static const kifs_node builtin_nodes[]={
 #include"contents.h"
 #ifdef KIFS_TEST_CONTENTS
@@ -42,6 +47,7 @@ static const kifs_node builtin_nodes[]={
 #endif
 };
 #undef KIFS_FILE
+#undef KIFS_MASKED_FILE
 #undef KIFS_TEXT
 #undef KIFS_DIR
 #undef KIFS_LINK

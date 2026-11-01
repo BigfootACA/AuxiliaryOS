@@ -8,6 +8,7 @@
 #define KIFS_FILE(id,path,dir,file,mode) \
 	path "\tF\t" KIFS_PATH(dir,file) "\t" KIFS_STR(mode) "\n"
 #define KIFS_DIR(path) path "\tD\t\t0555\n"
+#define KIFS_MASKED_FILE(id,path,dir,file,mode) KIFS_FILE(id,path,dir,file,mode)
 #define KIFS_LINK(path,target) path "\tL\t" target "\t0777\n"
 #define KIFS_TEXT(id,path,text)
 #include"contents.h"
