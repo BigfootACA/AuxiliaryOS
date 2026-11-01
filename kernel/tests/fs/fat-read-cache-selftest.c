@@ -60,25 +60,24 @@ static bool payload_matches(const uint8_t*bytes,size_t offset,size_t length){
 
 static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_per_cluster){
 	counted_read_disk*fixture=zalloc(sizeof(*fixture));
-	fat_test_mount mount={0};
+	fat_test_mount*mount=zalloc(sizeof(*mount));
 	file*fo=NULL;
 	uint8_t*buffer=NULL,*sector=malloc(BLOCK_SECTOR_SIZE);
-	if(!fixture||!sector)goto out;
-	memzero(sector,BLOCK_SECTOR_SIZE);
+	if(!fixture||!mount||!check(sector!=NULL,"allocate counted read sector buffer"))goto out;
 	if(!check(!fat_test_disk_init(&fixture->backing,kind),"initialize counted FAT read storage"))goto out;
 	if(sectors_per_cluster>1){
-		int r=blk_read(&fixture->backing.disk,0,sector,sizeof(sector));
+		int r=blk_read(&fixture->backing.disk,0,sector,BLOCK_SECTOR_SIZE);
 		if(!check(!r,"read the fixture BPB before increasing its cluster size"))goto out;
 		uint32_t first_data=32+2*fat_get_le32(sector+36);
 		uint32_t total=first_data+((uint32_t)fixture->backing.disk.capacity-first_data)*sectors_per_cluster;
 		sector[13]=(uint8_t)sectors_per_cluster;
 		fat_put_le32(sector+32,total);
 		fixture->backing.disk.capacity=total;
-		if(!r)r=blk_write(&fixture->backing.disk,0,sector,sizeof(sector));
+		if(!r)r=blk_write(&fixture->backing.disk,0,sector,BLOCK_SECTOR_SIZE);
 		if(!check(!r,"prepare a valid FAT32 volume with4KiB clusters"))goto out;
 	}
-	if(!check(!fat_test_mount_open(&fixture->backing,&mount),"mount counted read fixture"))goto out;
-	if(!check(!fat_test_create(mount.root,"stream.bin",&fo),"create counted read file"))goto out;
+	if(!check(!fat_test_mount_open(&fixture->backing,mount),"mount counted read fixture"))goto out;
+	if(!check(!fat_test_create(mount->root,"stream.bin",&fo),"create counted read file"))goto out;
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo);
 	uint32_t first=kind==FAT_KIND_12?341:kind==FAT_KIND_16?2047:1021;
@@ -89,8 +88,8 @@ static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_
 		uint32_t cluster=physical_cluster(first,i),next=i+1==READ_TEST_CLUSTERS?eoc:physical_cluster(first,i+1);
 		r=fat_entry_set(sb,cluster,next);
 		for(unsigned part=0;part<sectors_per_cluster&&!r;part++){
-			for(size_t byte=0;byte<sizeof(sector);byte++)sector[byte]=payload_byte((size_t)i*cluster_bytes+part*BLOCK_SECTOR_SIZE+byte);
-			r=fat_raw_write(sb,fat_cluster_offset(sb,cluster)+part*BLOCK_SECTOR_SIZE,sector,sizeof(sector));
+			for(size_t byte=0;byte<BLOCK_SECTOR_SIZE;byte++)sector[byte]=payload_byte((size_t)i*cluster_bytes+part*BLOCK_SECTOR_SIZE+byte);
+			r=fat_raw_write(sb,fat_cluster_offset(sb,cluster)+part*BLOCK_SECTOR_SIZE,sector,BLOCK_SECTOR_SIZE);
 		}
 	}
 	node->start=first,node->size=READ_TEST_CLUSTERS*cluster_bytes;
@@ -146,11 +145,12 @@ static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_
 out:
 	if(fixture&&fixture->backend)fixture->backing.disk.ops=fixture->backend;
 	if(fo)file_unref(fo);
-	if(mount.fs)fat_test_mount_close(&mount);
+	if(mount&&mount->fs)fat_test_mount_close(mount);
 	if(fixture)fat_test_disk_destroy(&fixture->backing);
 	free(buffer);
-	free(fixture);
 	free(sector);
+	free(mount);
+	free(fixture);
 }
 
 static int fat_read_cache_selftest(void){

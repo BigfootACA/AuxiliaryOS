@@ -7,8 +7,7 @@
 #include"../../../fs/erofs/erofs.h"
 #include"../../../fs/ntfs/ntfs.h"
 #include"../../../fs/udf/udf.h"
-#include"../../../fs/erofs/erofs.h"
-#include<kernel/fs/perm.h>
+#include<kernel/tests/fixture-alloc.h>
 
 static unsigned passed,failed;
 
@@ -433,10 +432,13 @@ out:
 	free(data);
 }
 
-static __attribute__((noinline)) void iso_suite(unsigned logical_block,bool joliet){
-	optical_fixture*fixture=zalloc(sizeof(*fixture));
-	optical_test_mount*mount=zalloc(sizeof(*mount)),*other=zalloc(sizeof(*other));
+static __attribute__((noinline)) int iso_suite(unsigned logical_block,bool joliet,unsigned fail_after){
+	optical_fixture*fixture=fixture_alloc(sizeof(*fixture),&fail_after);
+	optical_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
+	optical_test_mount*other=fixture_alloc(sizeof(*other),&fail_after);
+	int r=ENOMEM;
 	if(!fixture||!mount||!other)goto out;
+	r=0;
 	if(!check(!optical_fixture_init(fixture,logical_block),"initialize an ISO9660 block fixture"))goto out;
 	optical_test_iso(fixture,joliet);
 	bool matched=false;
@@ -474,6 +476,7 @@ out:
 	free(other);
 	free(mount);
 	free(fixture);
+	return r;
 }
 
 static void iso_test_ce4(uint8_t*data,uint32_t first,uint32_t second,
@@ -729,11 +732,13 @@ out:
 	optical_node_put(root_node);
 }
 
-static __attribute__((noinline)) void udf_suite(unsigned logical_block){
-	optical_fixture*fixture=zalloc(sizeof(*fixture));
-	optical_test_mount*mount=zalloc(sizeof(*mount));
+static __attribute__((noinline)) int udf_suite(unsigned logical_block,unsigned fail_after){
+	optical_fixture*fixture=fixture_alloc(sizeof(*fixture),&fail_after);
+	optical_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
 	file*handle=NULL;
+	int r=ENOMEM;
 	if(!fixture||!mount)goto out;
+	r=0;
 	if(!check(!optical_fixture_init(fixture,logical_block),"initialize a UDF block fixture"))goto out;
 	optical_test_udf(fixture);
 	bool matched=false;
@@ -779,16 +784,18 @@ out:
 	if(fixture)optical_fixture_destroy(fixture);
 	free(mount);
 	free(fixture);
+	return r;
 }
 
-static __attribute__((noinline)) void cache_suite(void){
-	optical_fixture*fixture=NULL;
-	optical_test_mount mount={0};
+static __attribute__((noinline)) int cache_suite(unsigned fail_after){
+	optical_fixture*fixture=fixture_alloc(sizeof(*fixture),&fail_after);
+	optical_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
 	file*handle=NULL;
-	uint8_t*data=malloc(2048);
-	if(!check(data!=NULL,"allocate a small-read cache verification buffer"))return;
-	fixture=zalloc(sizeof(*fixture));
-	if(!fixture||!check(!optical_fixture_init(fixture,2048),"initialize a native-sector cache fixture"))goto out;
+	uint8_t*data=fixture_alloc(2048,&fail_after);
+	int r=ENOMEM;
+	if(!fixture||!mount||!data)goto out;
+	r=0;
+	if(!check(!optical_fixture_init(fixture,2048),"initialize a native-sector cache fixture"))goto out;
 	optical_test_iso(fixture,false);
 	const unsigned size=64U*1024U+4096;
 	uint8_t*directory=fixture->data+20*2048;
@@ -796,8 +803,8 @@ static __attribute__((noinline)) void cache_suite(void){
 	size_t second=first+directory[first];
 	optical_test_le32(directory+second+10,size-2048);
 	for(unsigned i=0;i<size-2048;i++)fixture->data[25*2048+i]=optical_test_pattern(2048+i);
-	if(!check(!optical_test_mount_open(fixture,"iso9660",&mount),"mount the multi-extent streaming cache fixture"))goto out;
-	if(!check(!file_lookup(mount.root,&handle,"normal.bin",FILE_READ),"open a streaming file through the VFS"))goto out;
+	if(!check(!optical_test_mount_open(fixture,"iso9660",mount),"mount the multi-extent streaming cache fixture"))goto out;
+	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open a streaming file through the VFS"))goto out;
 	unsigned before=fixture->reads;
 	bool valid=true;
 	for(unsigned offset=0;offset<size;offset+=2048){
@@ -807,16 +814,18 @@ static __attribute__((noinline)) void cache_suite(void){
 	check(valid,"small sequential reads preserve bytes across cache and physical extent boundaries");
 	check(fixture->reads-before<=4,"small streaming reads are combined into bounded block transfers");
 	file_unref(handle),handle=NULL;
-	if(!check(!file_lookup(mount.root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
+	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
 	fixture->fail_after=31*2048;
 	check(!file_pread(handle,4096,data,2048)&&payload(data,4096,2048,false),"failed read-ahead does not hide a readable requested prefix");
 	check(file_pread(handle,20*2048,data,2048)==EIO,"a requested unreadable sector still returns the real backend error");
 out:
 	file_unref(handle);
-	optical_test_mount_close(&mount);
+	if(mount)optical_test_mount_close(mount);
 	if(fixture)optical_fixture_destroy(fixture);
-	free(fixture);
 	free(data);
+	free(mount);
+	free(fixture);
+	return r;
 }
 
 static int erofs_name_result(const uint8_t*name,size_t length,bool embedded_nul){
@@ -854,6 +863,13 @@ static void erofs_dirent_suite(void){
 
 static int run(void){
 	passed=failed=0;
+	for(unsigned fail_after=1;fail_after<=3;fail_after++){
+		check(iso_suite(512,false,fail_after)==ENOMEM,"ISO partial allocation cleans up with ENOMEM");
+		check(cache_suite(fail_after)==ENOMEM,"optical cache partial allocation cleans up with ENOMEM");
+		if(fail_after<=2)check(udf_suite(512,fail_after)==ENOMEM,"UDF partial allocation cleans up with ENOMEM");
+	}
+	check(!iso_suite(512,false,0),"allocate ISO fixtures");
+	check(!iso_suite(2048,true,0),"allocate Joliet fixtures");
 	iso_extent_bound_suite();
 	iso_joliet_name_suite();
 	iso_rock_name_suite();
@@ -863,8 +879,6 @@ static int run(void){
 	exfat_dot_suite();
 	exfat_identity_suite();
 	udf_malformed_suite();
-	iso_suite(512,false);
-	iso_suite(2048,true);
 	iso_malformed_suite();
 	parser_malformed_suite();
 	exfat_checksum_suite();
@@ -872,9 +886,9 @@ static int run(void){
 	erofs_malformed_suite();
 	optical_cycle_suite();
 	optical_budget_suite();
-	udf_suite(512);
-	udf_suite(2048);
-	cache_suite();
+	check(!udf_suite(512,0),"allocate UDF fixtures");
+	check(!udf_suite(2048,0),"allocate native-sector UDF fixtures");
+	check(!cache_suite(0),"allocate optical cache fixtures");
 	erofs_dirent_suite();
 	char name[16];
 	const uint8_t invalid[]={16,0xd8,0x00};

@@ -7,6 +7,7 @@
 #define TAG "file-metadata-selftest"
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
+#include<kernel/tests/fixture-alloc.h>
 
 static unsigned passed,failed;
 
@@ -39,30 +40,38 @@ static int metadata_count_submit(gendisk*disk,bio*request){
 static const block_device_operations metadata_count_ops={.submit=metadata_count_submit};
 
 static int enlarge_fat12_fixture(fat_test_disk*disk){
-	uint8_t boot[BLOCK_SECTOR_SIZE],reserved[BLOCK_SECTOR_SIZE];
-	int r=blk_read(&disk->disk,0,boot,sizeof(boot));
-	if(r)return r;
-	if((r=blk_read(&disk->disk,1,reserved,sizeof(reserved))))return r;
+	uint8_t*boot=malloc(BLOCK_SECTOR_SIZE),*reserved=malloc(BLOCK_SECTOR_SIZE);
+	int r=ENOMEM;
+	if(!boot||!reserved)goto out;
+	r=blk_read(&disk->disk,0,boot,BLOCK_SECTOR_SIZE);
+	if(r)goto out;
+	if((r=blk_read(&disk->disk,1,reserved,BLOCK_SECTOR_SIZE)))goto out;
 	/* 4069 data clusters retain FAT12 while entry2730 straddles4KiB. */
 	disk->disk.capacity=4096;
 	fat_put_le16(boot+19,4096);
 	fat_put_le16(boot+22,12);
-	if((r=blk_write(&disk->disk,0,boot,sizeof(boot))))return r;
-	if((r=blk_write(&disk->disk,13,reserved,sizeof(reserved))))return r;
-	memzero(reserved,sizeof(reserved));
-	return blk_write(&disk->disk,4,reserved,sizeof(reserved));
+	if((r=blk_write(&disk->disk,0,boot,BLOCK_SECTOR_SIZE)))goto out;
+	if((r=blk_write(&disk->disk,13,reserved,BLOCK_SECTOR_SIZE)))goto out;
+	memzero(reserved,BLOCK_SECTOR_SIZE);
+	r=blk_write(&disk->disk,4,reserved,BLOCK_SECTOR_SIZE);
+out:
+	free(reserved);
+	free(boot);
+	return r;
 }
 
-static __attribute__((noinline)) void allocation_read_suite(fat_kind kind){
-	metadata_count_disk*fixture=zalloc(sizeof(*fixture));
-	fat_test_mount mount={0};
+static __attribute__((noinline)) int allocation_read_suite(fat_kind kind,unsigned fail_after){
+	metadata_count_disk*fixture=fixture_alloc(sizeof(*fixture),&fail_after);
+	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
 	file*fo=NULL;
-	file_metadata metadata;
-	if(!fixture)return;
+	file_metadata*metadata=fixture_alloc(sizeof(*metadata),&fail_after);
+	int allocation_error=ENOMEM;
+	if(!fixture||!mount||!metadata)goto out;
+	allocation_error=0;
 	if(!check(!fat_test_disk_init(&fixture->backing,kind),"initialize allocation read-count fixture"))goto out;
 	if(kind==FAT_KIND_12&&!check(!enlarge_fat12_fixture(&fixture->backing),"prepare FAT12 entry crossing the read-window boundary"))goto out;
-	if(!check(!fat_test_mount_open(&fixture->backing,&mount),"mount allocation read-count fixture"))goto out;
-	if(!check(!fat_test_create(mount.root,"chain.bin",&fo),"create allocation-chain metadata fixture"))goto out;
+	if(!check(!fat_test_mount_open(&fixture->backing,mount),"mount allocation read-count fixture"))goto out;
+	if(!check(!fat_test_create(mount->root,"chain.bin",&fo),"create allocation-chain metadata fixture"))goto out;
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=node->sb;
 	uint32_t first=kind==FAT_KIND_12?2730:kind==FAT_KIND_16?2047:3;
@@ -77,7 +86,7 @@ static __attribute__((noinline)) void allocation_read_suite(fat_kind kind){
 	if(!check(!r,"prepare chain spanning FAT sectors and read windows"))goto out;
 	fixture->backend=fixture->backing.disk.ops;
 	fixture->backing.disk.ops=&metadata_count_ops;
-	check(!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)count*sb->bytes_per_sector,
+	check(!fat_file_get_metadata(fo,metadata)&&metadata->allocated_size==(uint64_t)count*sb->bytes_per_sector,
 		"batched metadata preserves exact physical allocation and packed FAT entries");
 	check(fixture->reads<=3,"long allocation query uses at most three block reads including the directory entry");
 	mutex_lock(&sb->lock);
@@ -86,22 +95,25 @@ static __attribute__((noinline)) void allocation_read_suite(fat_kind kind){
 	if(!r)r=fat_dir_update(node);
 	mutex_unlock(&sb->lock);
 	fixture->reads=0;
-	check(!r&&!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector,
+	check(!r&&!fat_file_get_metadata(fo,metadata)&&metadata->allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector,
 		"a later metadata query observes chain changes instead of stale cached entries");
 	check(fixture->reads<=3,"updated chain keeps bounded block read count");
 	fixture->fail_read=true;
-	check(fat_file_get_metadata(fo,&metadata)==EIO&&metadata.allocated_size==0,"table read failures propagate without fabricated allocation");
+	check(fat_file_get_metadata(fo,metadata)==EIO&&metadata->allocated_size==0,"table read failures propagate without fabricated allocation");
 	fixture->fail_read=false;
 	mutex_lock(&sb->lock);
 	r=fat_entry_set(sb,first+count/2-1,first);
 	mutex_unlock(&sb->lock);
-	check(!r&&fat_file_get_metadata(fo,&metadata)==ELOOP,"batched traversal still rejects cyclic allocation chains");
+	check(!r&&fat_file_get_metadata(fo,metadata)==ELOOP,"batched traversal still rejects cyclic allocation chains");
 out:
-	if(fixture->backend)fixture->backing.disk.ops=fixture->backend;
+	if(fixture&&fixture->backend)fixture->backing.disk.ops=fixture->backend;
 	if(fo)file_unref(fo);
-	if(mount.fs)fat_test_mount_close(&mount);
-	fat_test_disk_destroy(&fixture->backing);
+	if(mount&&mount->fs)fat_test_mount_close(mount);
+	if(fixture)fat_test_disk_destroy(&fixture->backing);
+	free(metadata);
+	free(mount);
 	free(fixture);
+	return allocation_error;
 }
 
 static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
@@ -129,6 +141,7 @@ static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
 }
 
 static void mount_close(fat_test_mount*mount){
+	if(!mount)return;
 	if(mount->root)file_unref(mount->root);
 	if(mount->fs)filesystem_unref(mount->fs);
 	memzero(mount,sizeof(*mount));
@@ -240,93 +253,110 @@ out:
 }
 
 static int fat_boot_labels(fat_test_disk*disk,fat_kind kind){
-	uint8_t boot[BLOCK_SECTOR_SIZE];
-	int r=blk_read(&disk->disk,0,boot,sizeof(boot));
-	if(r)return r;
+	uint8_t*boot=malloc(BLOCK_SECTOR_SIZE);
+	int r=ENOMEM;
+	if(!boot)goto out;
+	r=blk_read(&disk->disk,0,boot,BLOCK_SECTOR_SIZE);
+	if(r)goto out;
 	if(kind==FAT_KIND_32){
 		boot[66]=0x29;
 		memcpy(boot+71,"NO NAME    ",11);
 		fat_put_le16(boot+50,6);
-		if((r=blk_write(&disk->disk,6,boot,sizeof(boot))))return r;
+		if((r=blk_write(&disk->disk,6,boot,BLOCK_SECTOR_SIZE)))goto out;
 	}else{
 		boot[38]=0x29;
 		memcpy(boot+43,"NO NAME    ",11);
 	}
-	return blk_write(&disk->disk,0,boot,sizeof(boot));
+	r=blk_write(&disk->disk,0,boot,BLOCK_SECTOR_SIZE);
+out:
+	free(boot);
+	return r;
 }
 
-static __attribute__((noinline)) void fat_suite(fat_kind kind){
-	fat_test_disk*disk=zalloc(sizeof(*disk));
-	fat_test_mount mount={0};
+static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after){
+	fat_test_disk*disk=fixture_alloc(sizeof(*disk),&fail_after);
+	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
 	file*fo=NULL;
-	file_metadata expected=metadata_request(true),actual,invalid;
-	char*label=malloc(32),*name=malloc(FILE_NAME_MAX),*boot=malloc(BLOCK_SECTOR_SIZE);
+	file_metadata*expected=fixture_alloc(sizeof(*expected),&fail_after);
+	file_metadata*actual=fixture_alloc(sizeof(*actual),&fail_after);
+	file_metadata*invalid=fixture_alloc(sizeof(*invalid),&fail_after);
+	char*label=fixture_alloc(32,&fail_after);
+	char*name=fixture_alloc(FILE_NAME_MAX,&fail_after);
+	char*boot=fixture_alloc(BLOCK_SECTOR_SIZE,&fail_after);
 	unsigned offset=kind==FAT_KIND_32?71:43;
-	if(!disk||!label||!name||!boot)goto out;
+	int allocation_error=ENOMEM;
+	if(!disk||!mount||!expected||!actual||!invalid||!label||!name||!boot)goto out;
+	allocation_error=0;
+	*expected=metadata_request(true);
 	memzero(label,32);
 	memzero(name,FILE_NAME_MAX);
 	memzero(boot,BLOCK_SECTOR_SIZE);
 	if(!check(fat_test_disk_init(disk,kind)==0&&fat_boot_labels(disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
-	if(!check(mount_open(&fat_driver,&disk->disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
-	if(!check(file_create(mount.root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
+	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"mount isolated FAT metadata image"))goto out;
+	if(!check(file_create(mount->root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
 	check(file_pwrite(fo,2*BLOCK_SECTOR_SIZE+13,"x",1)==0,"allocate FAT data chain across three clusters");
 	check(
-		file_get_metadata(fo,&actual)==0&&actual.allocated_size==3*BLOCK_SECTOR_SIZE&&actual.fields&FILE_METADATA_ALLOCATION,
+		file_get_metadata(fo,actual)==0&&actual->allocated_size==3*BLOCK_SECTOR_SIZE&&actual->fields&FILE_METADATA_ALLOCATION,
 		"FAT physical size counts every cluster in the allocated chain"
 	);
-	check(file_set_metadata(fo,&expected)==0,"set FAT attributes and representable timestamps");
+	check(file_set_metadata(fo,expected)==0,"set FAT attributes and representable timestamps");
 	invalid_requests(fo);
-	invalid=metadata_request(false);
-	invalid.birth=315532799;
-	expect_unchanged(fo,&invalid,EOVERFLOW,"pre-1980 FAT creation time rejects the complete update");
-	invalid=metadata_request(false);
-	invalid.times.modify=4354819200LL;
-	expect_unchanged(fo,&invalid,EOVERFLOW,"post-2107 FAT modification time rejects the complete update");
-	invalid=metadata_request(false);
-	invalid.mode=0644;
-	expect_unchanged(fo,&invalid,ENOTSUP,"FAT cannot pretend to persist independent POSIX permission bits");
-	check(filesystem_set_label(mount.fs,"META VOLUME")==0,"persist FAT volume label");
-	check(filesystem_set_label(mount.fs,"label too long")==ENAMETOOLONG,"oversize FAT labels are rejected");
-	check(filesystem_set_label(mount.fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
-	check(filesystem_set_label(mount.fs,"\xc3\xa9")==ENOTSUP,"unsupported FAT label encoding is explicitly rejected");
-	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
+	*invalid=metadata_request(false);
+	invalid->birth=315532799;
+	expect_unchanged(fo,invalid,EOVERFLOW,"pre-1980 FAT creation time rejects the complete update");
+	*invalid=metadata_request(false);
+	invalid->times.modify=4354819200LL;
+	expect_unchanged(fo,invalid,EOVERFLOW,"post-2107 FAT modification time rejects the complete update");
+	*invalid=metadata_request(false);
+	invalid->mode=0644;
+	expect_unchanged(fo,invalid,ENOTSUP,"FAT cannot pretend to persist independent POSIX permission bits");
+	check(filesystem_set_label(mount->fs,"META VOLUME")==0,"persist FAT volume label");
+	check(filesystem_set_label(mount->fs,"label too long")==ENAMETOOLONG,"oversize FAT labels are rejected");
+	check(filesystem_set_label(mount->fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
+	check(filesystem_set_label(mount->fs,"\xc3\xa9")==ENOTSUP,"unsupported FAT label encoding is explicitly rejected");
+	check(filesystem_get_label(mount->fs,label,32)==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
 	check(
-		file_readdir(mount.root,0,name,FILE_NAME_MAX)==0&&!strcmp(name,"META.TXT")&&file_readdir(mount.root,1,name,FILE_NAME_MAX)==ENOENT,
+		file_readdir(mount->root,0,name,FILE_NAME_MAX)==0&&!strcmp(name,"META.TXT")&&file_readdir(mount->root,1,name,FILE_NAME_MAX)==ENOENT,
 		"FAT volume-label entry never appears in directory enumeration"
 	);
-	check(blk_read(&disk->disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
+	check(blk_read(&disk->disk,0,boot,BLOCK_SECTOR_SIZE)==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
 	if(kind==FAT_KIND_32)
-		check(blk_read(&disk->disk,6,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
+		check(blk_read(&disk->disk,6,boot,BLOCK_SECTOR_SIZE)==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
 	file_unref(fo);
 	fo=NULL;
-	mount_close(&mount);
-	if(!check(mount_open(&fat_driver,&disk->disk,&mount)==0,"remount persisted FAT metadata image"))goto out;
-	if(!check(file_lookup(mount.root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
+	mount_close(mount);
+	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"remount persisted FAT metadata image"))goto out;
+	if(!check(file_lookup(mount->root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
 	check(
-		file_get_metadata(fo,&actual)==0&&actual.fields==FILE_METADATA_ALL&&actual.mode==0444&&actual.attributes==expected.attributes&&
-		actual.allocated_size==3*BLOCK_SECTOR_SIZE&&
-		actual.times.access==1709164800&&actual.times.access_nsec==0&&actual.times.modify==1709294402&&actual.times.modify_nsec==0&&
-		actual.birth==expected.birth&&actual.birth_nsec==340000000,
+		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0444&&actual->attributes==expected->attributes&&
+		actual->allocated_size==3*BLOCK_SECTOR_SIZE&&
+		actual->times.access==1709164800&&actual->times.access_nsec==0&&actual->times.modify==1709294402&&actual->times.modify_nsec==0&&
+		actual->birth==expected->birth&&actual->birth_nsec==340000000,
 		"FAT remount preserves attributes and DOS date/timestamp granularity"
 	);
-	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"META VOLUME"),"FAT label survives remount");
-	mount.fs->mount_flags|=MS_RDONLY;
-	invalid=metadata_request(false);
-	expect_unchanged(fo,&invalid,EROFS,"read-only FAT mount refuses metadata changes");
-	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only FAT mount refuses label changes");
-	mount.fs->mount_flags&=~MS_RDONLY;
+	check(filesystem_get_label(mount->fs,label,32)==0&&!strcmp(label,"META VOLUME"),"FAT label survives remount");
+	mount->fs->mount_flags|=MS_RDONLY;
+	*invalid=metadata_request(false);
+	expect_unchanged(fo,invalid,EROFS,"read-only FAT mount refuses metadata changes");
+	check(filesystem_set_label(mount->fs,"blocked")==EROFS,"read-only FAT mount refuses label changes");
+	mount->fs->mount_flags&=~MS_RDONLY;
 	check(
-		filesystem_set_label(mount.fs,"")==0&&filesystem_get_label(mount.fs,label,32)==0&&!label[0],
+		filesystem_set_label(mount->fs,"")==0&&filesystem_get_label(mount->fs,label,32)==0&&!label[0],
 		"clear FAT label without exposing label as a file"
 	);
 out:
 	if(fo)file_unref(fo);
-	mount_close(&mount);
+	if(mount)mount_close(mount);
 	fat_test_disk_destroy(disk);
-	free(disk);
 	free(boot);
 	free(name);
 	free(label);
+	free(invalid);
+	free(actual);
+	free(expected);
+	free(mount);
+	free(disk);
+	return allocation_error;
 }
 
 static int ext_image(fat_test_disk*disk,unsigned inode_size){
@@ -394,84 +424,100 @@ out:
 	return r;
 }
 
-static __attribute__((noinline)) void ext_suite(unsigned inode_size){
-	fat_test_disk*disk=zalloc(sizeof(*disk));
-	fat_test_mount mount={0};
+static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail_after){
+	fat_test_disk*disk=fixture_alloc(sizeof(*disk),&fail_after);
+	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
 	file*fo=NULL;
-	file_metadata expected=metadata_request(true),actual,invalid;
-	char*label=malloc(32);
+	file_metadata*expected=fixture_alloc(sizeof(*expected),&fail_after);
+	file_metadata*actual=fixture_alloc(sizeof(*actual),&fail_after);
+	file_metadata*invalid=fixture_alloc(sizeof(*invalid),&fail_after);
+	char*label=fixture_alloc(32,&fail_after);
 	bool extended=inode_size>128;
-	if(!disk||!label)goto out;
-	expected.attributes=FILE_ATTRIBUTE_READ_ONLY;
+	int allocation_error=ENOMEM;
+	if(!disk||!mount||!expected||!actual||!invalid||!label)goto out;
+	allocation_error=0;
+	*expected=metadata_request(true);
+	expected->attributes=FILE_ATTRIBUTE_READ_ONLY;
 	memzero(label,32);
-	if(!extended)expected.fields&=~FILE_METADATA_BIRTH;
+	if(!extended)expected->fields&=~FILE_METADATA_BIRTH;
 	if(!check(ext_image(disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
-	if(!check(mount_open(&ext4_driver,&disk->disk,&mount)==0,"mount isolated ext metadata image"))goto out;
-	if(!check(file_create(mount.root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount)==0,"mount isolated ext metadata image"))goto out;
+	if(!check(file_create(mount->root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
 	check(file_pwrite(fo,7*1024+13,"x",1)==0,"create sparse ext metadata fixture");
 	check(
-		file_get_metadata(fo,&actual)==0&&actual.allocated_size==1024&&actual.fields&FILE_METADATA_ALLOCATION,
+		file_get_metadata(fo,actual)==0&&actual->allocated_size==1024&&actual->fields&FILE_METADATA_ALLOCATION,
 		"ext physical size reads allocated i_blocks rather than sparse logical size"
 	);
-	check(file_set_metadata(fo,&expected)==0,"persist ext mode and independent timestamps");
-	invalid=metadata_request(false);
-	invalid.fields=FILE_METADATA_MODE|FILE_METADATA_ATTRIBUTES;
-	invalid.attributes=FILE_ATTRIBUTE_HIDDEN;
-	expect_unchanged(fo,&invalid,ENOTSUP,"unsupported ext DOS attributes fail without changing permissions");
-	invalid=metadata_request(false);
-	invalid.fields=FILE_METADATA_MODE|FILE_METADATA_MODIFY;
-	invalid.times.modify=extended?15032385536LL:(int64_t)INT32_MAX+1;
-	expect_unchanged(fo,&invalid,EOVERFLOW,"ext timestamp overflow rejects the complete update");
+	check(file_set_metadata(fo,expected)==0,"persist ext mode and independent timestamps");
+	*invalid=metadata_request(false);
+	invalid->fields=FILE_METADATA_MODE|FILE_METADATA_ATTRIBUTES;
+	invalid->attributes=FILE_ATTRIBUTE_HIDDEN;
+	expect_unchanged(fo,invalid,ENOTSUP,"unsupported ext DOS attributes fail without changing permissions");
+	*invalid=metadata_request(false);
+	invalid->fields=FILE_METADATA_MODE|FILE_METADATA_MODIFY;
+	invalid->times.modify=extended?15032385536LL:(int64_t)INT32_MAX+1;
+	expect_unchanged(fo,invalid,EOVERFLOW,"ext timestamp overflow rejects the complete update");
 	if(!extended){
-		invalid=metadata_request(false);
-		invalid.fields=FILE_METADATA_MODE|FILE_METADATA_BIRTH;
-		expect_unchanged(fo,&invalid,ENOTSUP,"128-byte ext inode cannot pretend to persist a birth timestamp");
+		*invalid=metadata_request(false);
+		invalid->fields=FILE_METADATA_MODE|FILE_METADATA_BIRTH;
+		expect_unchanged(fo,invalid,ENOTSUP,"128-byte ext inode cannot pretend to persist a birth timestamp");
 	}else{
-		expected.times.modify=4354819199LL;
-		check(file_set_metadata(fo,&expected)==0,"extended ext timestamp stores post-2038 epoch bits");
+		expected->times.modify=4354819199LL;
+		check(file_set_metadata(fo,expected)==0,"extended ext timestamp stores post-2038 epoch bits");
 	}
-	check(filesystem_set_label(mount.fs,"ext metadata")==0,"persist ext volume label");
-	check(filesystem_set_label(mount.fs,"0123456789abcdefg")==ENAMETOOLONG,"oversize ext labels are rejected");
+	check(filesystem_set_label(mount->fs,"ext metadata")==0,"persist ext volume label");
+	check(filesystem_set_label(mount->fs,"0123456789abcdefg")==ENAMETOOLONG,"oversize ext labels are rejected");
 	file_unref(fo);
 	fo=NULL;
-	mount_close(&mount);
-	if(!check(mount_open(&ext4_driver,&disk->disk,&mount)==0,"remount ext metadata image"))goto out;
-	if(!check(file_lookup(mount.root,&fo,"metadata",FILE_READ)==0,"reopen ext metadata inode after remount"))goto out;
+	mount_close(mount);
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount)==0,"remount ext metadata image"))goto out;
+	if(!check(file_lookup(mount->root,&fo,"metadata",FILE_READ)==0,"reopen ext metadata inode after remount"))goto out;
 	check(
-		file_get_metadata(fo,&actual)==0&&actual.mode==0444&&actual.attributes==FILE_ATTRIBUTE_READ_ONLY&&
-		actual.allocated_size==1024&&
-		actual.times.access==expected.times.access&&actual.times.modify==expected.times.modify&&
-		actual.times.access_nsec==(extended?expected.times.access_nsec:0)&&
-		actual.times.modify_nsec==(extended?expected.times.modify_nsec:0)&&
-		!!(actual.fields&FILE_METADATA_BIRTH)==extended&&
-		(!extended||(actual.birth==expected.birth&&actual.birth_nsec==expected.birth_nsec)),
+		file_get_metadata(fo,actual)==0&&actual->mode==0444&&actual->attributes==FILE_ATTRIBUTE_READ_ONLY&&
+		actual->allocated_size==1024&&
+		actual->times.access==expected->times.access&&actual->times.modify==expected->times.modify&&
+		actual->times.access_nsec==(extended?expected->times.access_nsec:0)&&
+		actual->times.modify_nsec==(extended?expected->times.modify_nsec:0)&&
+		!!(actual->fields&FILE_METADATA_BIRTH)==extended&&
+		(!extended||(actual->birth==expected->birth&&actual->birth_nsec==expected->birth_nsec)),
 		"ext remount preserves mode, supported epoch/nanosecond fields and genuine birth time"
 	);
-	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"ext metadata"),"ext volume label survives remount");
-	mount.fs->mount_flags|=MS_RDONLY;
-	invalid=expected;
-	expect_unchanged(fo,&invalid,EROFS,"read-only ext mount refuses metadata updates");
-	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only ext mount refuses label updates");
-	mount.fs->mount_flags&=~MS_RDONLY;
+	check(filesystem_get_label(mount->fs,label,32)==0&&!strcmp(label,"ext metadata"),"ext volume label survives remount");
+	mount->fs->mount_flags|=MS_RDONLY;
+	*invalid=*expected;
+	expect_unchanged(fo,invalid,EROFS,"read-only ext mount refuses metadata updates");
+	check(filesystem_set_label(mount->fs,"blocked")==EROFS,"read-only ext mount refuses label updates");
+	mount->fs->mount_flags&=~MS_RDONLY;
 out:
 	if(fo)file_unref(fo);
-	mount_close(&mount);
+	if(mount)mount_close(mount);
 	fat_test_disk_destroy(disk);
-	free(disk);
 	free(label);
+	free(invalid);
+	free(actual);
+	free(expected);
+	free(mount);
+	free(disk);
+	return allocation_error;
 }
 
 static int metadata_selftest(void){
 	passed=failed=0;
+	for(unsigned fail_after=1;fail_after<=8;fail_after++){
+		check(fat_suite(FAT_KIND_12,fail_after)==ENOMEM,"FAT metadata partial allocation reports ENOMEM");
+		if(fail_after<=6)check(ext_suite(128,fail_after)==ENOMEM,"ext metadata partial allocation reports ENOMEM");
+		if(fail_after<=3)check(allocation_read_suite(FAT_KIND_12,fail_after)==ENOMEM,
+			"read-count metadata partial allocation reports ENOMEM");
+	}
 	tmpfs_suite();
-	fat_suite(FAT_KIND_12);
-	fat_suite(FAT_KIND_16);
-	fat_suite(FAT_KIND_32);
-	allocation_read_suite(FAT_KIND_12);
-	allocation_read_suite(FAT_KIND_16);
-	allocation_read_suite(FAT_KIND_32);
-	ext_suite(128);
-	ext_suite(256);
+	check(!fat_suite(FAT_KIND_12,0),"allocate FAT12 metadata fixture");
+	check(!fat_suite(FAT_KIND_16,0),"allocate FAT16 metadata fixture");
+	check(!fat_suite(FAT_KIND_32,0),"allocate FAT32 metadata fixture");
+	check(!allocation_read_suite(FAT_KIND_12,0),"allocate FAT12 read-count fixture");
+	check(!allocation_read_suite(FAT_KIND_16,0),"allocate FAT16 read-count fixture");
+	check(!allocation_read_suite(FAT_KIND_32,0),"allocate FAT32 read-count fixture");
+	check(!ext_suite(128,0),"allocate ext metadata fixture");
+	check(!ext_suite(256,0),"allocate extended ext metadata fixture");
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

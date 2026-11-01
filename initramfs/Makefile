@@ -114,6 +114,7 @@ test-initramfs-deps += $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf
 test-initramfs-deps += $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh
 test-initramfs-deps += $(shell find $(TOPDIR)/tests/extpkg/fixtures/hello-world -type f 2>/dev/null)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/tzdata/Test/*)
+test-initramfs-deps += $(O)/user/fsbench-init.stripped.elf
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/apphost.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
@@ -139,7 +140,6 @@ endif
 test-initramfs-deps += $(script-test-sources)
 test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
 test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
-test-initramfs-deps += $(TOPDIR)/utils/fsbench-init.sh
 ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
@@ -279,12 +279,10 @@ endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/coro-selftest.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/coro-selftest-child
+	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
 		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
-	@cp $(TOPDIR)/utils/fsbench-init.sh \
-		$(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
-	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
 	@cp $(linux-static-sync-file) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-sync-file
