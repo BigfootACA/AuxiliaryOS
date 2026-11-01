@@ -85,7 +85,7 @@ static void segments(uint64_t destination){
 	check(kexec_load(0,KEXEC_SEGMENT_MAX+1,NULL,0)==-1&&errno==EINVAL,"segment count is checked before user pointer access");
 	check(kexec_load(0,0,(void*)1,KEXEC_ARCH_ARM)==-1&&errno==EINVAL,"foreign architecture flags cannot unload a native image");
 	check(kexec_load(0,1,NULL,0)==-1&&errno==EFAULT,"a missing segment array is a user memory fault");
-	check(kexec_load(0,0,NULL,1UL<<63)==-1&&errno==EINVAL,"unknown native flags are rejected");
+	check(kexec_load(0,0,NULL,1UL<<(sizeof(unsigned long)*8U-1U))==-1&&errno==EINVAL,"unknown native flags are rejected");
 	check(kexec_load(destination,1,&segment,KEXEC_ARCH_AARCH64)==0&&loaded(),"native segment layout loads a raw ARM64 entry");
 	memset(bytes,0xa6,sizeof(bytes));
 	struct kexec_segment invalid=segment;
@@ -116,7 +116,7 @@ static void files(void){
 	initial=open(initrd_path,O_RDONLY|O_CLOEXEC);
 	bad_image=open(bad_path,O_RDONLY|O_CLOEXEC);
 	if(!check(kernel>=0&&initial>=0&&bad_image>=0,"open regular loading descriptors"))goto done;
-	check(kexec_file_load(-1,-1,(unsigned long)-1,(void*)1,1UL<<63)==-1&&errno==EINVAL,"file flags are validated before descriptors and commandline");
+	check(kexec_file_load(-1,-1,(unsigned long)-1,(void*)1,1UL<<(sizeof(unsigned long)*8U-1U))==-1&&errno==EINVAL,"file flags are validated before descriptors and commandline");
 	check(kexec_file_load(-1,-1,(unsigned long)-1,(void*)1,KEXEC_FILE_UNLOAD)==0&&!loaded(),"file unload ignores descriptors, length and commandline");
 	check(kexec_file_load(-1,-1,0,NULL,KEXEC_FILE_NO_INITRAMFS)==-1&&errno==EBADF,"invalid kernel descriptor returns EBADF");
 	check(kexec_file_load(kernel,-1,0,NULL,0)==-1&&errno==EBADF,"an initrd descriptor is required unless explicitly suppressed");
