@@ -9,6 +9,11 @@
 
 static mutex rpmh_downstream_providers_lock=mutex_initiator("rpmh-arc-sync");
 static rpmh_downstream_data*rpmh_downstream_providers;
+static bool rpmh_downstream_fail_supply_alloc;
+
+void rpmh_downstream_test_fail_supply_alloc(bool fail){
+	__atomic_store_n(&rpmh_downstream_fail_supply_alloc,fail,__ATOMIC_RELAXED);
+}
 
 typedef enum rpmh_downstream_hw_type{
 	RPMH_DOWNSTREAM_HW_UNKNOWN,
@@ -113,14 +118,33 @@ static int rpmh_downstream_parse_levels(rpmh_downstream_data*data){
 	return data->level_count?0:EINVAL;
 }
 
-static char*rpmh_downstream_supply_name(rpmh_downstream_data*data,const char*name){
-	char property[128],*supply;
-	int length;
+static int rpmh_downstream_supply_name(
+	rpmh_downstream_data*data,of_node*node,const char*name,char**supply,of_node**source
+){
+	char property[128];
+	int length,count;
+	size_t name_length;
+	*supply=NULL;
+	*source=node;
 	length=snprintf(property,sizeof(property),"%s-parent-supply",name);
-	if(length<0||length>=(int)sizeof(property)||of_count_u32(&data->dev->of,property)<0)return NULL;
-	if(unlikely(!(supply=zalloc(strlen(name)+8U))))return NULL;
-	snprintf(supply,strlen(name)+8U,"%s-parent",name);
-	return supply;
+	if(length<0||length>=(int)sizeof(property))return 0;
+	count=of_count_u32(node,property);
+	if(count==-FDT_ERR_NOTFOUND&&node!=&data->dev->of){
+		*source=&data->dev->of;
+		count=of_count_u32(*source,property);
+	}
+	if(count<0)return 0;
+	if(__atomic_exchange_n(&rpmh_downstream_fail_supply_alloc,false,__ATOMIC_RELAXED))return ENOMEM;
+	name_length=strlen(name);
+	if(name_length>SIZE_MAX-8U)return EOVERFLOW;
+	if(unlikely(!(*supply=zalloc(name_length+8U))))return ENOMEM;
+	length=snprintf(*supply,name_length+8U,"%s-parent",name);
+	if(length<0||length>=(int)(name_length+8U)){
+		free(*supply);
+		*supply=NULL;
+		return ENAMETOOLONG;
+	}
+	return 0;
 }
 
 static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
@@ -163,6 +187,7 @@ static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
 static int rpmh_downstream_register_rail(rpmh_downstream_data*data,of_node*node){
 	rpmh_downstream_rail*rail;
 	regulator_config config;
+	of_node*supply_node;
 	uint32_t min=0,max=0,set;
 	int r;
 	if(data->count>=RPMH_REGULATOR_MAX_RAILS)return E2BIG;
@@ -176,7 +201,8 @@ static int rpmh_downstream_register_rail(rpmh_downstream_data*data,of_node*node)
 		goto fail;
 	}
 	rail->set=set&RPMH_DOWNSTREAM_SET_ALL;
-	rail->supply_name=rpmh_downstream_supply_name(data,rail->name);
+	if((r=rpmh_downstream_supply_name(data,node,rail->name,
+		&rail->supply_name,&supply_node))!=0)goto fail;
 	(void)of_read_u32(node,"regulator-min-microvolt",&min);
 	(void)of_read_u32(node,"regulator-max-microvolt",&max);
 	rail->desc=(regulator_desc){
@@ -195,7 +221,7 @@ static int rpmh_downstream_register_rail(rpmh_downstream_data*data,of_node*node)
 	memzero(&config,sizeof(config));
 	config.dev=data->dev;
 	config.of_node=node;
-	config.supply_of_node=&data->dev->of;
+	config.supply_of_node=supply_node;
 	config.driver_data=rail;
 	data->count++;
 	if(!(rail->rdev=regulator_register(&rail->desc,&config))){

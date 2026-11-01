@@ -37,6 +37,7 @@
 
 extern driver rpmh_regulator_driver;
 extern driver rpmh_downstream_driver;
+extern void rpmh_downstream_test_fail_supply_alloc(bool fail);
 extern bool qcom_rpmh_regulator_test_last_wait(void);
 extern unsigned qcom_rpmh_regulator_test_writes(void);
 extern void qcom_rpmh_regulator_test_reset(void);
@@ -1131,6 +1132,118 @@ static int down_pmic7_review(unsigned int *passed, unsigned int *failed)
 	return r;
 }
 
+static int down_supply_fixture(down_test_fixture *fixture, device *consumer)
+{
+	int node, first, child, parent;
+	node = down_parent(fixture->tree, "chain", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "pmic7-ldo");
+	first = node < 0 ? -1 : down_child(fixture->tree, node,
+		"first", "first-rail", 3, 1000000);
+	child = node < 0 ? -1 : down_child(fixture->tree, node, "child", "gfx-voter", 3, 900000);
+	if (first < 0 || fdt_setprop_u32(fixture->tree, first, "phandle", 3) ||
+	    child < 0 || fdt_setprop_u32(fixture->tree, child, "phandle", 2) ||
+	    fdt_setprop_u32(fixture->tree, child, "gfx-voter-parent-supply", 1))
+		return EINVAL;
+	parent = down_child(fixture->tree, node, "parent", "gfx-parent", 3, 1200000);
+	if (parent < 0 || fdt_setprop_u32(fixture->tree, parent, "phandle", 1))
+		return EINVAL;
+	node = fdt_add_subnode(fixture->tree, 0, "consumer");
+	if (node < 0 || fdt_setprop_u32(fixture->tree, node, "vdd-supply", 2) ||
+	    fdt_setprop_u32(fixture->tree, node, "first-rail-supply", 3))
+		return EINVAL;
+	consumer->of = (of_node){.fdt = &fixture->tree,
+		.node = fdt_path_offset(fixture->tree, "/consumer")};
+	return 0;
+}
+
+static int down_supply_review(unsigned int *passed, unsigned int *failed)
+{
+	static down_test_fixture fixture;
+	device consumer = {0};
+	regulator *supply = NULL;
+	char long_name[120];
+	int r;
+
+#define check(condition, what) do { \
+	if (condition) (*passed)++; \
+	else { (*failed)++; log_error("FAIL: %s", what); } \
+} while (0)
+	r = down_review_init(&fixture, NULL, 0);
+	check(!r, "initialize a long parent-supply property fixture");
+	if (r)
+		return r;
+	if (!r) {
+		int node = down_parent(fixture.tree, "long", "qcom,rpmh-vrm-regulator",
+						"vrm1", "pmic7-ldo");
+		char property[160];
+		memset(long_name, 'a', sizeof(long_name) - 1U);
+		long_name[sizeof(long_name) - 1U] = '\0';
+		int child = node < 0 ? -1 : down_child(fixture.tree, node, "rail",
+							    long_name, 3, 900000);
+		int parent = node < 0 ? -1 : down_child(fixture.tree, node, "parent",
+							       "long-parent", 3, 1200000);
+		int property_length = snprintf(property, sizeof(property),
+			"%s-parent-supply", long_name);
+		check(child >= 0 && parent >= 0 && property_length > 127 &&
+			!fdt_setprop_u32(fixture.tree, child, "phandle", 2) &&
+			!fdt_setprop_u32(fixture.tree, parent, "phandle", 1) &&
+			!fdt_setprop_u32(fixture.tree, child, property, 1),
+			"describe an overlong parent-supply property name");
+		if (child >= 0) {
+			r = down_probe(&fixture, node);
+			rpmh_downstream_data *data = fixture.dev.data;
+			bool no_supply = !r && data;
+			for (unsigned int i = 0; data && i < data->count; i++)
+				if (data->rails[i].supply_name) no_supply = false;
+			check(no_supply,
+			      "omit an overlong parent-supply property without failing the probe");
+		} else r = EINVAL;
+		check(!down_review_cleanup(&fixture), "clean the overlong parent-supply fixture");
+	}
+	r = down_review_init(&fixture, NULL, 0);
+	check(!r, "initialize a child-node parent-supply fixture");
+	if (r)
+		return r;
+	if (!r)
+		r = down_supply_fixture(&fixture, &consumer);
+	check(!r, "build the child-node parent-supply fixture");
+	if (r)
+		goto out;
+	rpmh_downstream_test_fail_supply_alloc(true);
+	r = down_probe(&fixture, fdt_path_offset(fixture.tree, "/chain"));
+	check(r == ENOMEM, "roll back the parent supply when its name allocation fails");
+	check(!regulator_get_optional(&consumer, "first-rail"),
+		"unregister earlier rails when a later parent-supply allocation fails");
+	check(!down_review_cleanup(&fixture), "clean the failed parent-supply registration");
+	r = down_review_init(&fixture, NULL, 0);
+	if (!r)
+		r = down_supply_fixture(&fixture, &consumer);
+	check(!r, "rebuild the child-node parent-supply fixture after allocation failure");
+	if (r)
+		goto out;
+	r = down_probe(&fixture, fdt_path_offset(fixture.tree, "/chain"));
+	check(!r, "probe regulators with a parent phandle on the voter child");
+	if (r)
+		goto out;
+	supply = regulator_get(&consumer, "vdd");
+	check(supply != NULL, "resolve the GX-style voter supply");
+	if (supply) {
+		check(!regulator_enable(supply), "enable the voter and its parent");
+		rpmh_downstream_data *data = fixture.dev.data;
+		unsigned enabled = 0;
+		for (unsigned int i = 0; i < data->count; i++)
+			enabled += data->rails[i].enabled;
+		check(enabled == 2, "retain both physical rail votes through the child-node supply");
+		check(!regulator_disable(supply), "release the voter and parent together");
+		check(!regulator_put_checked(supply), "release the voter handle");
+	}
+out:
+	check(!r, "build the child-node parent-supply description");
+	check(!down_review_cleanup(&fixture), "remove the child-node supply chain and restore fixtures");
+#undef check
+	return r;
+}
+
 static int qcom_rpmh_regulator_selftest(void)
 {
 	static reg_test_fixture fixture;
@@ -1341,6 +1454,7 @@ done:
 	r = reg_downstream_test(&passed, &failed);
 	r = down_arc16_review(&passed, &failed);
 	r = down_pmic7_review(&passed, &failed);
+	r = down_supply_review(&passed, &failed);
 	log_info("Qualcomm RPMh regulator self test: %u passed, %u failed",
 		 passed, failed);
 #undef check
