@@ -192,7 +192,7 @@ static int add_fixture_display(
 		value->displays=displays,value->display_capacity=capacity;
 	}
 	if(strlen(text)>=sizeof(value->displays[0].text)){errno=ENAMETOOLONG;return -1;}
-	value->displays[value->display_count]=(desktop_session_display){.id=id};
+	value->displays[value->display_count]=(desktop_session_display){.id=id,.present=true};
 	strcpy(value->displays[value->display_count].text,text);
 	value->display_count++;
 	return 0;
@@ -515,6 +515,71 @@ static void test_late_display(void){
 	stop_session();
 }
 
+static int removal_outputs(void*opaque,unsigned*outputs,size_t capacity){
+	unsigned count=*(unsigned*)opaque;
+	for(unsigned index=0;index<count&&index<capacity;index++)outputs[index]=index;
+	return (int)count;
+}
+
+static void test_output_removal(void){
+	const desktop_session_output_ops listing={.list=removal_outputs};
+	unsigned count=2,signals;
+	pid_t primary,images,notifications;
+	reset_options(&options);
+	options.no_images=false;
+	mock_reset();
+	check(desktop_session_display_add(&options,"0",0)==0&&
+		desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==5,
+		"removal fixture starts a healthy desktop and shared services");
+	images=session.services[0].pid;
+	primary=session.services[1].pid;
+	notifications=session.services[2].pid;
+	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
+		desktop_session_update_displays(&session)==0,"late output is discovered before spawn");
+	count=1;
+	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.spawn_count==5&&!session.services[5].enabled,
+		"removing an output before open prevents its children from starting");
+	for(unsigned attempt=0;attempt<4;attempt++){
+		mock.now+=1000;
+		check(desktop_session_step(&session)==0&&!session.stopping&&mock.spawn_count==5,
+			"an absent output cannot spend restart budget or stop healthy desktops");
+	}
+	count=2;
+	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.spawn_count==8&&options.display_count==2&&session.services[5].running,
+		"readding an output reactivates its stable service slots");
+	signals=mock.signal_count;
+	count=1;
+	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
+		desktop_session_update_displays(&session)==0&&mock.signal_count==signals+3,
+		"removal terminates only the output's three process groups");
+	count=2;
+	check(desktop_session_refresh_displays(&options,&listing,&count)==0&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.spawn_count==8,"readd waits for retiring children to exit");
+	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==8&&
+		desktop_session_step(&session)==0&&mock.spawn_count==11&&
+		!session.stopping&&!session.services[5].restart_count,
+		"retirement kills stalled children and reaps them before fresh starts");
+	check(session.services[0].pid==images&&session.services[1].pid==primary&&
+		session.services[2].pid==notifications,"healthy manager and shared children keep their PIDs");
+	for(unsigned index=signals;index<mock.signal_count;index++)
+		check(mock.signal_pids[index]!=primary&&mock.signal_pids[index]!=images&&
+			mock.signal_pids[index]!=notifications,"retirement never signals healthy or shared groups");
+	primary=session.services[5].pid;
+	options.displays[0].present=false;
+	check(desktop_session_update_displays(&session)==0&&
+		session.services[2].retired&&session.services[5].pid==primary&&
+		session.services[0].pid==images&&!session.services[0].retired&&!session.stopping,
+		"losing the primary retires its bound notification service and preserves other outputs and imaged");
+	stop_session();
+}
+
 static void test_image_daemon(void){
 	char*with[]={(char*)"desktop-session",(char*)"--display","0",NULL};
 	char*without[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--no-image-daemon",NULL};
@@ -666,6 +731,7 @@ int main(void){
 	failures+=desktop_session_output_selftest();
 	test_argv_and_optional_service();
 	test_late_display();
+	test_output_removal();
 	test_image_daemon();
 	test_bootmenu();
 	test_restart_limit();

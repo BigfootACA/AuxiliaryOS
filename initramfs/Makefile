@@ -28,6 +28,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests confctl display-refresh-test ff-focus-buttons
 test-programs += console-scrollback-input
+test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-applets := app-launcher-selftest assistive-selftest \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-secret-selftest \

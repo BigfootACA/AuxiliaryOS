@@ -76,7 +76,7 @@ int desktop_session_display_add(
 		if(!(displays=realloc(options->displays,capacity*sizeof(*displays))))return -1;
 		options->displays=displays,options->display_capacity=capacity;
 	}
-	options->displays[options->display_count]=(desktop_session_display){.id=display};
+	options->displays[options->display_count]=(desktop_session_display){.id=display,.present=true};
 	memcpy(options->displays[options->display_count].text,text,length+1U);
 	options->display_count++;
 	return 0;
@@ -122,6 +122,7 @@ int desktop_session_refresh_displays(
 	if(!ops->list){errno=EINVAL;return -1;}
 	if((count=ops->list(opaque,outputs,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
 	if((size_t)count>DESKTOP_SESSION_OUTPUT_MAX)count=DESKTOP_SESSION_OUTPUT_MAX;
+	for(size_t index=0;index<options->display_count;index++)options->displays[index].present=false;
 	for(int index=0;index<count&&!saved;index++){
 		char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 		int written;
@@ -129,6 +130,8 @@ int desktop_session_refresh_displays(
 		written=snprintf(text,sizeof(text),"%u",outputs[index]);
 		if(written<0||(size_t)written>=sizeof(text))saved=EOVERFLOW;
 		else if(desktop_session_display_add(options,text,outputs[index])<0&&errno!=EEXIST)saved=errno;
+		for(size_t slot=0;slot<options->display_count;slot++)
+			if(options->displays[slot].id==outputs[index])options->displays[slot].present=true;
 	}
 	if(saved){errno=saved;return -1;}
 	return 0;

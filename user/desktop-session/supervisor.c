@@ -272,6 +272,39 @@ static bool session_has_pending_shell(const desktop_session*session){
 	return false;
 }
 
+static int session_output_presence(desktop_session*session,uint64_t now){
+	for(size_t index=0;index<session->service_count;index++){
+		desktop_session_service*service=&session->services[index];
+		if(service->id==DESKTOP_SESSION_SERVICE_IMAGES)continue;
+		if(!session->options->displays[service->display_index].present&&!service->retired){
+			service->retired=true,service->enabled=false;
+			service->retire_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
+				UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
+			if(service->running&&session->process->signal_group(
+				session->backend_opaque,service->pid,SIGTERM
+			)<0&&errno!=ESRCH)return -1;
+		}
+		if(!service->retired)continue;
+		if(service->running){
+			if(service->retire_deadline&&now>=service->retire_deadline){
+				if(session->process->signal_group(
+					session->backend_opaque,service->pid,SIGKILL
+				)<0&&errno!=ESRCH)return -1;
+				service->retire_deadline=0;
+			}
+			continue;
+		}
+		if(session->options->displays[service->display_index].present){
+			service->retired=false;
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)continue;
+			service->enabled=true,service->failed=false;
+			service->restart_count=0,service->restart_window_start=0;
+			service->next_restart=0,service->retire_deadline=0;
+		}
+	}
+	return 0;
+}
+
 static int session_add_service(
 	desktop_session*session,enum desktop_session_service_id id,
 	size_t display_index,const char*name,const char*path
@@ -329,8 +362,10 @@ int desktop_session_update_displays(desktop_session*session){
 	const desktop_session_options*options;
 	desktop_session_service*services;
 	size_t capacity,per_display,shared,previous;
+	uint64_t now;
 	if(!session||!(options=session->options)||session->stopping||
 		options->display_count<session->display_count){errno=EINVAL;return -1;}
+	if(session_now(session,&now)<0)return -1;
 	per_display=2U+(options->no_assistive?0U:1U);
 	shared=(options->no_notifications?0U:1U)+(options->no_images?0U:1U)+(options->bootmenu?1U:0U);
 	if(options->display_count>(SIZE_MAX-shared)/per_display){errno=EOVERFLOW;return -1;}
@@ -356,7 +391,7 @@ int desktop_session_update_displays(desktop_session*session){
 		)<0)goto fail;
 	}
 	session->display_count=options->display_count;
-	return 0;
+	return session_output_presence(session,now);
 fail:
 	session->service_count=previous;
 	return -1;
@@ -439,6 +474,7 @@ int desktop_session_start(desktop_session*session){
 	if(!session||!session->options||session->started){errno=EINVAL;return -1;}
 	if(session_now(session,&now)<0)return -1;
 	session->started=true;
+	if(session_output_presence(session,now)<0)return -1;
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(!service->enabled||session_service_held(session,service,now))continue;
@@ -472,6 +508,7 @@ int desktop_session_reap(desktop_session*session){
 			if(session->process->signal_group(
 				session->backend_opaque,leader,SIGKILL
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
+			if(service->retired)continue;
 			/* Whatever the menu's fate, the desktop comes next; it is not shown twice. */
 			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
 				service->enabled=false;
@@ -513,6 +550,7 @@ int desktop_session_step(desktop_session*session){
 	if(!session||!session->started){errno=EINVAL;return -1;}
 	if(desktop_session_reap(session)<0)return -1;
 	if(session_now(session,&now)<0)return -1;
+	if(!session->stopping&&session_output_presence(session,now)<0)return -1;
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;
 	if(session->stopping&&!session_has_children(session))session->finished=true;
 	return 0;
@@ -579,7 +617,7 @@ int desktop_session_shutdown(desktop_session*session){
 			if(service){
 				service->running=false,service->pid=0,service->last_status=status;
 				if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&
-					session->options->once&&session->result==0)
+					!service->retired&&session->options->once&&session->result==0)
 					session->result=session_status_code(status);
 			}
 		}

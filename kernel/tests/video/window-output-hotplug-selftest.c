@@ -10,6 +10,7 @@
 
 static display_device hotplug_display;
 static mutex hotplug_lock;
+static void*hotplug_pixels;
 
 static int hotplug_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
@@ -44,19 +45,36 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 		r=display_device_init(&hotplug_display,&hotplug_device,pixels,
 			mode.buffer_length,&mode,1,0);
 		if(r)free(pixels);
+		else hotplug_pixels=pixels;
 	}
 	mutex_unlock(&hotplug_lock);
 	return -r;
 }
 
+static int hotplug_remove(ipcbus_kcall*call,void*opaque){
+	int r;
+	(void)call,(void)opaque;
+	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
+	r=display_device_unregister(&hotplug_display);
+	if(!r){free(hotplug_pixels);hotplug_pixels=NULL;}
+	mutex_unlock(&hotplug_lock);
+	return -r;
+}
+
 static int window_output_hotplug_selftest(void){
-	ipcbus_kmethod*method;
+	ipcbus_kmethod*add=NULL,*remove=NULL;
 	int r;
 	mutex_init(&hotplug_lock,"window-output-hotplug-test");
 	spinlock_init(&hotplug_device.lock);
 	spinlock_init(&hotplug_device.tx_lock);
-	r=ipcbus_kmethod_create("/test/window-output","Add",hotplug_add,NULL,&method);
-	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	r=ipcbus_kmethod_create("/test/window-output","Add",hotplug_add,NULL,&add);
+	if(!r)r=ipcbus_kmethod_set_perm(add,0,0,0700,NULL,0);
+	if(!r)r=ipcbus_kmethod_create("/test/window-output","Remove",hotplug_remove,NULL,&remove);
+	if(!r)r=ipcbus_kmethod_set_perm(remove,0,0,0700,NULL,0);
+	if(r){
+		if(remove)ipcbus_kmethod_destroy(remove);
+		if(add)ipcbus_kmethod_destroy(add);
+	}
 	return r;
 }
 

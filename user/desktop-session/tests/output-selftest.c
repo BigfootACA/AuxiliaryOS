@@ -62,6 +62,15 @@ unsigned desktop_session_output_selftest(void){
 	output_check(desktop_session_refresh_displays(&options,&mock_outputs,&mock)==0&&
 		options.display_count==5&&mock.list_count==2,
 		"repeated output invalidations do not duplicate displays");
+	mock=(session_output_mock){.outputs=single,.count=1};
+	output_check(desktop_session_refresh_displays(&options,&mock_outputs,&mock)==0&&
+		options.display_count==5&&!options.displays[0].present&&
+		options.displays[2].present&&!options.displays[4].present,
+		"removal marks absent outputs without moving existing slots");
+	mock=(session_output_mock){.error=EIO};
+	output_check(desktop_session_refresh_displays(&options,&mock_outputs,&mock)<0&&
+		options.displays[2].present&&!options.displays[0].present,
+		"a failed snapshot does not change output presence");
 	reset_options(&options);
 	output_check(desktop_session_display_add(&options,"023",23)==0,
 		"explicit discovery bypass fixture allocates its display");

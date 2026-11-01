@@ -43,6 +43,7 @@ enum desktop_session_service_id{
 struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	unsigned id;
+	bool present;
 };
 
 struct desktop_session_input{
@@ -102,6 +103,7 @@ struct desktop_session_service{
 	uint64_t spawned_at;
 	uint64_t restart_window_start;
 	uint64_t next_restart;
+	uint64_t retire_deadline;
 	unsigned restart_count;
 	int last_status;
 	bool enabled;
@@ -109,6 +111,7 @@ struct desktop_session_service{
 	bool failed;
 	/* It has served once: what waits for it goes ahead from then on. */
 	bool ready;
+	bool retired;
 };
 
 struct desktop_session{
