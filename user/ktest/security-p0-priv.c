@@ -6,6 +6,7 @@
 #include<sys/resource.h>
 #include<sys/reboot.h>
 #include<sys/klog.h>
+#include<sys/prctl.h>
 #include<sys/time.h>
 #include<sys/wait.h>
 #include<sys/timex.h>
@@ -23,6 +24,7 @@
 #define SYS_sched_setscheduler 119
 #define SYS_sched_setattr 274
 #define SYS_capset 91
+#define SYS_capget 90
 #define REBOOT_CAD_OFF 0
 #define CAP_VERSION 0x20080522U
 #define SCHED_OTHER 0
@@ -51,6 +53,35 @@ static bool drop_capabilities(uint32_t bits){
 	caps[0].permitted=bits;
 	caps[0].effective=bits;
 	return syscall(SYS_capset,&header,caps,0,0,0,0)==0;
+}
+
+static bool get_capabilities(uint64_t*effective,uint64_t*permitted){
+	struct{uint32_t version;int32_t pid;}header={CAP_VERSION,0};
+	struct{uint32_t effective,permitted,inheritable;}caps[2]={{0}};
+	long result=syscall(SYS_capget,&header,caps,0,0,0,0);
+	if(result)return false;
+	*effective=caps[0].effective|((uint64_t)caps[1].effective<<32);
+	*permitted=caps[0].permitted|((uint64_t)caps[1].permitted<<32);
+	return true;
+}
+
+static bool uid_capabilities(unsigned which){
+	uint64_t effective,permitted,original;
+	if(!get_capabilities(&effective,&original)||!effective||!original)return false;
+	if(which&&prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))return false;
+	if(!which){
+		if(setresuid(1001,1001,1001))return false;
+	}else if(which==1){
+		if(setuid(1001))return false;
+	}else{
+		if(setresuid(1001,1001,1002))return false;
+		if(prctl(PR_SET_KEEPCAPS,0UL,0UL,0UL,0UL))return false;
+		if(setresuid(1002,1002,1002))return false;
+	}
+	if(!get_capabilities(&effective,&permitted))return false;
+	fprintf(stderr,"security-p0: UID transition=%u effective=%#llx permitted=%#llx\n",
+		which,(unsigned long long)effective,(unsigned long long)permitted);
+	return effective==0&&permitted==(which?original:0);
 }
 
 static bool root_without_caps_denied(void){
@@ -206,10 +237,14 @@ static bool privileged_call(unsigned which){
 	struct timeval tv={0};
 	struct timex timex={0};
 	if(which>=7&&which<=9)return targeted_privileged_call(which);
-	if(which==10)
-		return setresuid(1000,1000,1000)==0&&
-			syscall(SYS_syslog,SYSLOG_ACTION_SIZE_BUFFER,0,0,0,0,0)>0&&
-			syscall(SYS_syslog,SYSLOG_ACTION_SIZE_UNREAD,0,0,0,0,0)>=0;
+	if(which==10){
+		long buffer,unread;
+		if(setresuid(1000,1000,1000))return false;
+		buffer=syscall(SYS_syslog,SYSLOG_ACTION_SIZE_BUFFER,0,0,0,0,0);
+		unread=syscall(SYS_syslog,SYSLOG_ACTION_SIZE_UNREAD,0,0,0,0,0);
+		fprintf(stderr,"security-p0: syslog size buffer=%ld unread=%ld\n",buffer,unread);
+		return buffer>0&&unread>=0;
+	}
 	if(setresuid(1000,1000,1000))return false;
 	if(!which)return expect_posix_eperm(reboot(REBOOT_CAD_OFF));
 	if(which==1)return expect_eperm_result(syscall(SYS_kexec_load,0,0,0,0,0,0));
@@ -228,6 +263,17 @@ static bool privileged_call(unsigned which){
 }
 
 void test_security_p0_priv(void){
+	static const char*uid_names[]={
+		"setresuid to all nonroot clears permitted and effective capabilities",
+		"setuid with keep_caps retains permitted and clears effective capabilities",
+		"nonroot to nonroot retains permitted capabilities without keep_caps"
+	};
+	for(unsigned which=0;which<3;which++){
+		int status=0;
+		pid_t child=fork();
+		if(child==0)_exit(uid_capabilities(which)?0:120);
+		check(child>0&&waitpid(child,&status,0)==child&&status==0,uid_names[which]);
+	}
 	check(root_without_caps_denied(),
 		"root without effective capabilities is unprivileged");
 	check(root_target_permission(),
