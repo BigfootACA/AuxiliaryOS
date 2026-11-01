@@ -111,9 +111,9 @@ int coro_altstack_test(void){
 	struct sigaction action={.sa_sigaction=handler,.sa_flags=SA_SIGINFO|SA_ONSTACK|SA_NODEFER},previous;
 	if(__coro_stack_create(&stack,SIGSTKSZ)<0)return 1;
 	alternate=(stack_t){.ss_sp=stack.base,.ss_size=stack.size};
-	if(syscall(132,(uintptr_t)&alternate,(uintptr_t)&old,0,0,0,0)<0)return 1;
+	if(sigaltstack(&alternate,&old)<0)return 1;
 	stack_t queried;
-	if(syscall(132,0,(uintptr_t)&queried,0,0,0,0)<0||queried.ss_sp!=alternate.ss_sp||
+	if(sigaltstack(NULL,&queried)<0||queried.ss_sp!=alternate.ss_sp||
 		queried.ss_size!=alternate.ss_size||queried.ss_flags)failed=1;
 	stack_t mode=alternate;
 	mode.ss_flags=SS_ONSTACK;

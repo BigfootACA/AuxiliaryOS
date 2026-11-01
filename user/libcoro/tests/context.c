@@ -8,6 +8,7 @@
 #include<unistd.h>
 #include<string.h>
 #include<sys/wait.h>
+#include<syscall.h>
 #include<signal.h>
 #include"../context.h"
 
@@ -180,6 +181,16 @@ int main(int argc,char**argv){
 	failed|=coro_bus_sync_test();
 	failed|=coro_process_file_test();
 	failed|=coro_http_test();
+	if(
+#if defined(__x86_64__)
+		syscall(244,0,0,0,0,0,0)!=-ENOSYS
+#else
+		0
+#endif
+	){
+		printf("FAIL: unknown native syscall aliased an internal id\n");
+		failed=1;
+	}
 	printf("coro context: %s (%u switches)\n",failed?"FAIL":"PASS",switches);
 	return failed;
 }
