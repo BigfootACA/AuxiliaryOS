@@ -38,6 +38,13 @@ typedef struct qcom_gcc_bank {
 
 typedef struct qcom_gcc_data qcom_gcc_data;
 
+typedef struct qcom_gcc_loaded_profile{
+	qcom_gcc_profile profile;
+	qcom_gcc_supply*supplies;
+	unsigned num_supplies;
+	void*tree;
+}qcom_gcc_loaded_profile;
+
 typedef struct qcom_gcc_clock {
 	clk_hw hw;
 	qcom_gcc_data *owner;
@@ -112,6 +119,7 @@ typedef struct qcom_gcc_regulator{
 struct qcom_gcc_data {
 	device *dev;
 	const qcom_gcc_profile *profile;
+	qcom_gcc_loaded_profile*owned_profile;
 	const qcom_gcc_profile_group *match_data;
 	const qcom_gcc_binding *binding;
 	qcom_gcc_bank *banks;
@@ -160,6 +168,8 @@ typedef struct qcom_pll_layout {
 } qcom_pll_layout;
 
 extern const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group*group,const char*compatible);
+extern int qcom_gcc_profile_load(const void*tree,size_t size,const char*compatible,qcom_gcc_loaded_profile**result);
+extern void qcom_gcc_profile_free(qcom_gcc_loaded_profile*loaded);
 extern const qcom_gcc_profile*qcom_gcc_find_compatible_profile(const qcom_gcc_profile_group*group,const char*compatible);
 extern bool qcom_pll_has_opmode(const qcom_pll_layout*layout);
 extern clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count);

@@ -316,6 +316,8 @@ typedef struct qcom_gcc_profile_group{
 	/* Voted only while the clocks register and their roots park, as Linux holds a controller's domains there. */
 	const qcom_gcc_supply*registration_supplies;
 	unsigned num_registration_supplies;
+	const uint8_t*const dtb_begin;
+	const uint8_t*const dtb_end;
 }qcom_gcc_profile_group;
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;

@@ -78,7 +78,13 @@ static int qcom_gcc_probe(device*dev){
 	memset(data,0,sizeof(*data));
 	for(unsigned i=0;i<group->num_bindings;i++)
 		if(strcmp(group->bindings[i].compatible,dev->of.match->compatible)==0)data->binding=&group->bindings[i];
-	profile=data->binding?data->binding->profile:qcom_gcc_find_compatible_profile(group,dev->of.match->compatible);
+	if(group->dtb_begin){
+		if((uintptr_t)group->dtb_end<=(uintptr_t)group->dtb_begin)return EINVAL;
+		r=qcom_gcc_profile_load(group->dtb_begin,(uintptr_t)group->dtb_end-(uintptr_t)group->dtb_begin,
+			dev->of.match->compatible,&data->owned_profile);
+		if(r)return r;
+		profile=&data->owned_profile->profile;
+	}else profile=data->binding?data->binding->profile:qcom_gcc_find_compatible_profile(group,dev->of.match->compatible);
 	if(unlikely(!profile))RET(ENODEV);
 	data->dev=dev;
 	data->profile=profile;
@@ -113,11 +119,13 @@ static int qcom_gcc_probe(device*dev){
 		resource=resource->next;
 	}
 	if((r=qcom_gcc_validate(data))!=0)goto fail;
-	if(group->num_supplies){
-		data->supplies=zalloc(sizeof(*data->supplies)*group->num_supplies);
+	unsigned num_supplies=data->owned_profile?data->owned_profile->num_supplies:group->num_supplies;
+	const qcom_gcc_supply*supplies=data->owned_profile?data->owned_profile->supplies:group->supplies;
+	if(num_supplies){
+		data->supplies=zalloc(sizeof(*data->supplies)*num_supplies);
 		if(!data->supplies)goto no_memory;
-		for(unsigned i=0;i<group->num_supplies;i++){
-			const qcom_gcc_supply*desc=&group->supplies[i];
+		for(unsigned i=0;i<num_supplies;i++){
+			const qcom_gcc_supply*desc=&supplies[i];
 			regulator*supply=regulator_get_optional(dev,desc->name);
 			if(!supply){
 				r=errno;

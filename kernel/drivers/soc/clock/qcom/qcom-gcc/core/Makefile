@@ -1,4 +1,5 @@
 target-kernel-drivers-soc-clock-qcom-qcom-gcc-core += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/core/core.c.o
+target-kernel-drivers-soc-clock-qcom-qcom-gcc-core += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/core/profile-data.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc-core += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/core/rcg-pixel.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc-core += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/core/rate-pll.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc-core += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/core/pll-clock-ops.c.o

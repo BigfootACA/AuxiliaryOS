@@ -329,6 +329,11 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 	free(data->banks);
 	free(data->supplies);
 	data->binding_domain_slots=NULL;
+	if(data->owned_profile){
+		qcom_gcc_profile_free(data->owned_profile);
+		data->owned_profile=NULL;
+		data->profile=NULL;
+	}
 	data->domain_slots=NULL;
 	data->domains=NULL;
 	data->registered_hws=NULL;
