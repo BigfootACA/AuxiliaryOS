@@ -19,7 +19,6 @@ target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/rtc.c.o
 required-symbols += x86_efi_head
 target-flags-kernel += -fPIE
 target-flags-kernel += -fno-omit-frame-pointer
-target-flags-libc += -fPIE
 $(O)/kernel/arch/x86_64/builtin.a: $(target-kernel-arch-x86_64)
 target-kernel-arch += $(O)/kernel/arch/x86_64/builtin.a
 default-ccflags += -m64 -mno-red-zone -mstack-protector-guard=global
