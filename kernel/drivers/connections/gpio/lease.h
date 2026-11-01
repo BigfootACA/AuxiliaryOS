@@ -23,6 +23,8 @@ struct gpio_lease_line{
 struct gpio_lease{
 	gpio_chip*chip;
 	unsigned count;
+	/* Its lines are releasable by the ipcbus provider teardown. */
+	bool bus_session;
 	struct gpio_lease_line lines[GPIO_V2_LINES_MAX];
 };
 
@@ -32,7 +34,8 @@ typedef void(*gpio_lease_edge_fn)(void*priv,unsigned index,bool rising,
 extern int gpio_lease_validate_flags(uint64_t flags);
 extern int gpio_lease_claim(struct gpio_lease*lease,gpio_chip*chip,
 	const uint32_t*offsets,unsigned count,const char*consumer,
-	const uint64_t*flags,uint64_t values,const uint32_t*debounce);
+	const uint64_t*flags,uint64_t values,const uint32_t*debounce,
+	bool bus_session);
 extern void gpio_lease_release(struct gpio_lease*lease);
 extern int gpio_lease_apply(struct gpio_lease*lease,const uint64_t*flags,
 	uint64_t values,const uint32_t*debounce);

@@ -455,7 +455,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 	 * unless it was made for another caller. Whoever finds one running
 	 * joins it rather than waiting for it to end and asking again.
 	 */
-	for(unsigned attempt=0;attempt<4;attempt++){
+	for(unsigned attempt=0;attempt<4;){
 		int r=0;
 		uint64_t gen;
 		bool used=false;
@@ -471,6 +471,14 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		/* A result made for another caller never serves this one, and
 		 * whoever finds no read running starts the one it needs. */
 		if(!found->reading){
+			/* Waiters of the last result must see it first: starting a
+			 * new read now would take its generation away from them. */
+			if(found->read_waiters){
+				spinlock_unlock(&found->read_state);
+				task_yield();
+				continue;
+			}
+			attempt++;
 			ipcbus_pvalue_put(found->read_value);
 			found->read_value=NULL;
 			found->reading=true;
@@ -479,7 +487,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			found->read_ctx_set=true;
 			completion_reinit(&found->read_done);
 			queue_work(read_wq,&found->read_work);
-		}
+		}else attempt++;
 		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);

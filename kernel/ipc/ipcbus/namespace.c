@@ -565,6 +565,17 @@ size_t ipcbus_entry_count(void){
 	return count;
 }
 
+// names at or under prefix, path nodes aside
+size_t ipcbus_entry_count_prefix(const char*prefix){
+	ipcbus_entry*entry;
+	size_t count=0,plen=strlen(prefix);
+	spinlock_lock(&ipcbus_ns_lock);
+	for(entry=order_after(prefix,"",0);entry&&ipcbus_path_under(entry,prefix,plen);entry=order_next(entry))
+		if(entry->kind!=IPCBUS_KIND_PATH)count++;
+	spinlock_unlock(&ipcbus_ns_lock);
+	return count;
+}
+
 int ipcbus_error_check(const void*data,size_t len){
 	ipcbus_view root=ipcbus_view_root(data,len,NULL),message;
 	size_t namelen=0;

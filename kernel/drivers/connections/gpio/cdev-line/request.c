@@ -83,7 +83,7 @@ static int gpio_request_build(
 		}
 	}
 	if((r=gpio_lease_claim(&request->lease,chip,offsets,count,consumer,
-	   flags,values,debounce)))goto fail;
+	   flags,values,debounce,false)))goto fail;
 	if(kind!=GPIO_REQUEST_V1_HANDLE){
 		worker=task_create_kernel_ex("gpio-event",gpio_event_worker,request,TASK_PRIORITY_DEFAULT,false);
 		if(unlikely(!worker)){

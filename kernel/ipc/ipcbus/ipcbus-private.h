@@ -823,6 +823,7 @@ static inline uint32_t ipcbus_value_weight(const ipcbus_pvalue*v){
 }
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
+extern size_t ipcbus_entry_count_prefix(const char*prefix);
 extern int ipcbus_namespace_prepare(const char*prefix);
 extern int ipcbus_namespace_list(const char*prefix,ipcbus_writer*w);
 extern bool ipcbus_entry_listening(ipcbus_entry*entry);

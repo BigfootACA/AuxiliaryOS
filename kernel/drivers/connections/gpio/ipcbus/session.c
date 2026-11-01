@@ -629,7 +629,7 @@ int gpio_bus_session_request(ipcbus_kcall*call,struct gpio_bus*bus){
 	session->debounce_us=config.debounce_us;
 	session->generation=1;
 	if((r=gpio_lease_claim(&session->lease,bus->chip,offsets,count,
-	   consumer,flags,config.values,debounce))){
+	   consumer,flags,config.values,debounce,true))){
 		free(session);
 		return -r;
 	}

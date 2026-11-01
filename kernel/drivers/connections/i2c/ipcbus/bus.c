@@ -508,11 +508,11 @@ int i2c_bus_add_adapter(i2c_adapter*adapter){
 	int r=0;
 	if(!adapter)return EINVAL;
 	if((r=i2c_bus_root()))return r;
-	id=adapter->dev?adapter->dev->id:adapter->name;
+	id=adapter->dev&&adapter->dev->id[0]?adapter->dev->id:adapter->name;
 	if(!(bus=zalloc(sizeof(*bus))))return ENOMEM;
 	bus->adapter=adapter;
-	if(kobject_bus_path(bus->path,sizeof(bus->path),I2C_BUS_PATH,id)){
-		free(bus);return ENAMETOOLONG;
+	if((r=kobject_bus_path(bus->path,sizeof(bus->path),I2C_BUS_PATH,id))){
+		free(bus);return r;
 	}
 	mutex_lock_uninterruptible(&i2c_bus_lock);
 	for(struct i2c_bus*other=i2c_buses;other;other=other->next)
@@ -520,8 +520,8 @@ int i2c_bus_add_adapter(i2c_adapter*adapter){
 			char unique[80];
 			snprintf(unique,sizeof(unique),"%s-%d",id,adapter->nr);
 			mutex_unlock(&i2c_bus_lock);
-			if(kobject_bus_path(bus->path,sizeof(bus->path),I2C_BUS_PATH,
-			   unique)){free(bus);return ENAMETOOLONG;}
+			if((r=kobject_bus_path(bus->path,sizeof(bus->path),
+			   I2C_BUS_PATH,unique))){free(bus);return r;}
 			goto path_done;
 		}
 	mutex_unlock(&i2c_bus_lock);

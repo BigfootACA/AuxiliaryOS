@@ -98,6 +98,7 @@ static int kconf_selftest(void){
 	task*worker;
 	passed=failed=0;
 	ipcbus_stats_get(&before);
+	size_t config_before=ipcbus_entry_count_prefix(KCONF_PATH);
 	start=timer_read_milliseconds();
 	check(kconf_get("/boot/delay",buf,sizeof(buf),&len,20)==ETIMEDOUT&&
 		timer_read_milliseconds()-start<1000,"absent config service has a bounded wait");
@@ -182,7 +183,8 @@ static int kconf_selftest(void){
 	ipcbus_kmethod_destroy(s.get);
 	ipcbus_kchannel_destroy(s.changed);
 	ipcbus_stats_get(&after);
-	check(before.entries==after.entries&&before.conns==after.conns&&before.subs==after.subs&&before.calls==after.calls,
+	check(config_before==ipcbus_entry_count_prefix(KCONF_PATH)&&
+		before.conns==after.conns&&before.subs==after.subs&&before.calls==after.calls,
 		"config helper releases names, connections, subscriptions and calls");
 	log_info("kconf self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

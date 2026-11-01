@@ -43,7 +43,7 @@ int gpio_lease_validate_flags(uint64_t flags){
 
 static int gpio_lease_line_claim(struct gpio_lease_line*line,gpio_chip*chip,
 	unsigned offset,const char*consumer,uint64_t flags,bool value,
-	uint32_t debounce){
+	uint32_t debounce,bool bus_session){
 	struct gpio_line_snapshot snapshot;
 	int r;
 	if(!(line->desc=gpio_to_desc(chip,offset,gpio_flags_to_internal(flags))))
@@ -64,7 +64,7 @@ static int gpio_lease_line_claim(struct gpio_lease_line*line,gpio_chip*chip,
 	line->last=!!r;
 	/* A line requested as is keeps the direction it already has. */
 	line->output=snapshot.direction==GPIO_DIRECTION_OUTPUT;
-	gpio_line_bus_hold(chip,offset,true);
+	if(bus_session)gpio_line_bus_hold(chip,offset,true);
 	return 0;
 fail:
 	gpiod_put(line->desc);
@@ -74,7 +74,8 @@ fail:
 
 int gpio_lease_claim(struct gpio_lease*lease,gpio_chip*chip,
 	const uint32_t*offsets,unsigned count,const char*consumer,
-	const uint64_t*flags,uint64_t values,const uint32_t*debounce){
+	const uint64_t*flags,uint64_t values,const uint32_t*debounce,
+	bool bus_session){
 	struct gpio_line_snapshot snapshot;
 	unsigned i;
 	int r;
@@ -82,6 +83,8 @@ int gpio_lease_claim(struct gpio_lease*lease,gpio_chip*chip,
 		return EINVAL;
 	memzero(lease,sizeof(*lease));
 	if(!count||count>GPIO_V2_LINES_MAX)return EINVAL;
+	/* A provider not ready to hand out lines says so before it says busy. */
+	if(!gpiochip_is_ready(chip))return EPROBE_DEFER;
 	for(i=0;i<count;i++){
 		if(offsets[i]>=chip->ngpio)return EINVAL;
 		if((r=gpio_lease_validate_flags(flags[i])))return r;
@@ -90,9 +93,10 @@ int gpio_lease_claim(struct gpio_lease*lease,gpio_chip*chip,
 		if(snapshot.requested)return EBUSY;
 	}
 	lease->chip=chip;
+	lease->bus_session=bus_session;
 	for(i=0;i<count;i++){
 		r=gpio_lease_line_claim(&lease->lines[i],chip,offsets[i],consumer,
-			flags[i],!!(values&(1ULL<<i)),debounce[i]);
+			flags[i],!!(values&(1ULL<<i)),debounce[i],bus_session);
 		if(r)goto fail;
 		lease->count=i+1;
 		gpio_line_changed(chip,offsets[i],GPIO_NOTIFY_REQUESTED);
@@ -110,12 +114,14 @@ void gpio_lease_release(struct gpio_lease*lease){
 		if(lease->lines[i].desc){
 			unsigned offset=gpiod_get_offset(lease->lines[i].desc);
 			gpiod_put(lease->lines[i].desc);
-			gpio_line_bus_hold(lease->chip,offset,false);
+			if(lease->bus_session)
+				gpio_line_bus_hold(lease->chip,offset,false);
 		}
 		lease->lines[i].desc=NULL;
 	}
 	lease->count=0;
 	lease->chip=NULL;
+	lease->bus_session=false;
 }
 
 int gpio_lease_apply(struct gpio_lease*lease,const uint64_t*flags,
