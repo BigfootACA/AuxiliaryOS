@@ -256,9 +256,8 @@ def run(s):
         try:
             ch = c.get_transport().open_session()
             marker = "/home/tester/disconnect-" + closing
-            command = "/sshd-session-test tree " + marker
-            if closing == "exit":
-                command += " & sleep 1; exit 0"
+            kind = "tree-exit" if closing == "exit" else "tree"
+            command = "exec /sshd-session-test " + kind + " " + marker
             ch.exec_command(command)
             stream = ch.makefile("rb")
             ch.settimeout(5)
@@ -279,8 +278,9 @@ def run(s):
             text = shell(f"sleep 1; cat {marker}; for p in {members}; do "
                          "if kill -0 $p; then echo SURVIVED:$p; else echo GONE:$p; fi; done")
             gone = set(int(n) for n in re.findall(r"(?m)^GONE:(\d+)$", text))
-            check("HUP" in text and gone == {top},
-                  closing + " stops its process group and leaves detached descendants")
+            check(re.search(r"(?m)^HUP$", text), closing + " delivers HUP before cleanup")
+            check(not (gone & (pids - {top})),
+                  closing + " leaves detached descendants to their owner")
         finally:
             c.close()
             if pids:

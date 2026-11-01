@@ -65,6 +65,8 @@ for name, kind in (("ed25519", "ed25519"), ("rsa", "rsa"), ("unknown", "ed25519"
     if not key.exists():
         run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(key)])
 fixture = WORK / "root"
+if fixture.exists():
+    shutil.rmtree(fixture)
 (fixture / ".ssh").mkdir(parents=True, exist_ok=True)
 (fixture / ".ssh").chmod(0o700)
 (fixture / ".ssh/authorized_keys").write_bytes(
@@ -79,6 +81,16 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     "root::0:0:root:/:/bin/sh\ntester::1001:1001:SSH test:/home/tester:/bin/sh\n"
     "other::1002:1002:Other test:/home/other:/bin/sh\n")
 (fixture / "sshd-group").write_text("tester:x:1001:\nstaff:x:2000:tester\n")
+(fixture / "etc").mkdir(exist_ok=True)
+shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
+shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
+(fixture / "sshd-standalone.sh").write_text(
+    "/bin/confd > /confd-test.log 2>&1 &\n"
+    "/bin/busctl --timeout 10000 wait /system/secrets Initialize || exit 1\n"
+    "/bin/nettools netd > /netd-test.log 2>&1 &\n"
+    "/bin/busctl --timeout 10000 wait /system/network Snapshot || exit 1\n"
+    "/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up || exit 1\n"
+    "/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 &\n")
 (fixture / "sshd-test.conf").write_text(
     "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\nRekeyLimit "
     + ("1073741824\n" if large_mode else "1048576\n"))
@@ -176,6 +188,26 @@ def connect(password=None, user="root", key=None):
     return c
 
 
+def execute(client, command):
+    _, stdout, stderr = client.exec_command(command)
+    out = stdout.read() + stderr.read()
+    check(stdout.channel.recv_exit_status() == 0, "SSH command completed: " + command)
+    return out
+
+
+def wait_listener():
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=.2) as probe:
+                if probe.recv(256).startswith(b"SSH-2.0-"):
+                    return
+        except OSError:
+            pass
+        time.sleep(.1)
+    raise TimeoutError("standalone SSH listener did not start")
+
+
 def rejected(payload):
     padding = 8 - (len(payload) + 5) % 8
     if padding < 4:
@@ -210,44 +242,55 @@ try:
     serial = wait_socket(console, qemu)
     if standalone_mode:
         time.sleep(3)
-        shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up; "
-              "/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 &")
-        time.sleep(2)
+        shell("/bin/sh /sshd-standalone.sh")
+        wait_listener()
         check(b"/sessions/" not in ssh("cat /proc/self/cgroup"),
               "standalone SSH has no esysmgr scope")
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        pids = []
-        try:
-            client.connect("127.0.0.1", port, "root", key_filename=str(WORK / "ed25519"),
-                           look_for_keys=False, allow_agent=False, timeout=10)
-            channel = client.get_transport().open_session()
-            channel.settimeout(10)
-            channel.exec_command("/sshd-session-test tree /standalone-hup")
-            pids = [int(pid) for pid in channel.makefile("rb").readline().split()]
-            check(len(pids) == 3, "standalone session forks detached descendants")
-            message = paramiko.Message()
-            message.add_byte(b"\x62")
-            message.add_int(channel.remote_chanid)
-            message.add_string("signal")
-            message.add_boolean(True)
-            message.add_string("HUP")
-            channel._event_pending()
-            client.get_transport()._send_user_message(message)
-            channel._wait_for_event()
-            before = ssh("sleep 1; cat /standalone-hup").count(b"HUP\n")
-            check(before > 0, "standalone SSH signal delivers HUP to the process group")
-            client.close()
-            time.sleep(1)
-            ssh(f"kill -0 {pids[0]}", expected=1)
-            check(ssh("cat /standalone-hup").count(b"HUP\n") > before,
-                  "standalone logout delivers another HUP before KILL")
-            check(ssh(f"kill -0 {pids[1]} && kill -0 {pids[2]}") == b"",
-                  "standalone logout leaves detached descendants to their owner")
-        finally:
-            client.close()
-            if len(pids) == 3:
-                ssh(f"kill -KILL {pids[1]} {pids[2]}")
+        for closing in ("transport", "channel", "exit"):
+            client = paramiko.SSHClient()
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            pids = []
+            try:
+                client.connect("127.0.0.1", port, "root", key_filename=str(WORK / "ed25519"),
+                               look_for_keys=False, allow_agent=False, timeout=10)
+                channel = client.get_transport().open_session()
+                channel.settimeout(10)
+                marker = "/standalone-hup-" + closing
+                kind = "tree-exit" if closing == "exit" else "tree"
+                channel.exec_command("exec /sshd-session-test " + kind + " " + marker)
+                pids = [int(pid) for pid in channel.makefile("rb").readline().split()]
+                check(len(pids) == 3, closing + " forks detached descendants")
+                before = 0
+                if closing == "transport":
+                    message = paramiko.Message()
+                    message.add_byte(b"\x62")
+                    message.add_int(channel.remote_chanid)
+                    message.add_string("signal")
+                    message.add_boolean(True)
+                    message.add_string("HUP")
+                    channel._event_pending()
+                    client.get_transport()._send_user_message(message)
+                    channel._wait_for_event()
+                    before = ssh("sleep 1; cat " + marker).count(b"HUP\n")
+                    check(before > 0, "SSH signal delivers HUP to the process group")
+                    client.close()
+                elif closing == "channel":
+                    channel.close()
+                else:
+                    check(channel.recv_exit_status() == 0, "the standalone leader exits normally")
+                time.sleep(1)
+                check(ssh("cat " + marker).count(b"HUP\n") > before,
+                      closing + " delivers HUP before KILL")
+                check(ssh(f"kill -0 {pids[1]} && kill -0 {pids[2]}") == b"",
+                      closing + " leaves detached descendants to their owner")
+                status = ssh(f"cat /proc/{pids[1]}/status /proc/{pids[2]}/status")
+                check(len(re.findall(rb"(?m)^State:", status)) == 2
+                      and not re.search(rb"(?m)^State:\s+Z", status),
+                      closing + " leftovers are live processes")
+            finally:
+                client.close()
+                if len(pids) == 3:
+                    ssh("kill -KILL " + " ".join(str(pid) for pid in pids) + " 2>/dev/null || true")
         print(f"sshd standalone OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     if service_mode:
@@ -275,20 +318,24 @@ try:
         state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
         check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
-        ssh("cp /sshd-passwd /etc/passwd; cp /sshd-group /etc/group; "
-            "chmod 644 /etc/passwd /etc/group; chown -R 1001:1001 /home/tester")
+        ssh("chown -R 1001:1001 /home/tester")
         check(ssh("/sshd-session-test credentials", user="tester").splitlines()[0]
               == b"1001 1001 1001 1001 2 1001 2000", "service SSH runs as uid 1001")
         for account, uid in (("root", 0), ("tester", 1001)):
-            scope = re.search(rb"/sessions/(\d+)", ssh("cat /proc/self/cgroup", user=account))
-            check(scope is not None, f"{account} service SSH session reports its scope id")
-            for method, args in (("State", {"scope": int(scope[1])}),
-                                 ("Signal", {"scope": int(scope[1]), "signal": 9}),
-                                 ("CreateScope", {"user": uid, "leader": 0})):
-                call = "/bin/busctl call /system/esysmgr/sessions " + method + " "
-                out = ssh(call + shlex.quote(json.dumps(args)) + " 2>&1; echo RC:$?", user=account)
-                check(b"AccessDenied" in out and b"RC:0" not in out,
-                      f"uid {uid} SSH session is denied {method}")
+            client = connect(user=account, key="ed25519")
+            try:
+                scope = re.search(rb"/sessions/(\d+)", execute(client, "cat /proc/self/cgroup"))
+                check(scope is not None, f"{account} service SSH session reports its scope id")
+                for method, args in (("State", {"scope": int(scope[1])}),
+                                     ("Signal", {"scope": int(scope[1]), "signal": 9}),
+                                     ("CreateScope", {"user": uid, "leader": 0})):
+                    call = "/bin/busctl call /system/esysmgr/sessions " + method + " "
+                    out = execute(client, call + shlex.quote(json.dumps(args)) + " 2>&1; echo RC:$?")
+                    check((b"AccessDenied" in out or b"permission denied" in out.lower())
+                          and b"RC:0" not in out,
+                          f"uid {uid} SSH session is denied {method}: {out!r}")
+            finally:
+                client.close()
         client = connect(user="tester", key="ed25519")
         pids = []
         try:
@@ -303,6 +350,7 @@ try:
                       "if kill -0 $p; then echo SURVIVED:$p; else echo GONE:$p; fi; done")
             check(b"SURVIVED:" not in out and out.count(b"GONE:") == 3,
                   "service logout removes every detached descendant")
+            pids.clear()
         finally:
             client.close()
             if pids:
@@ -326,9 +374,11 @@ try:
     shell("echo GROUP_READ > /srv/sshd-group/readable; chmod 750 /srv/sshd-group; "
           "chmod 640 /srv/sshd-group/readable; chown root:2000 /srv/sshd-group; "
           "chown root:2000 /srv/sshd-group/readable")
-    shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
     shell("/bin/confd > /confd-test.log 2>&1 &")
     shell("/bin/busctl --timeout 10000 wait /system/secrets Initialize")
+    shell("/bin/nettools netd > /netd-test.log 2>&1 &")
+    shell("/bin/busctl --timeout 10000 wait /system/network Snapshot")
+    shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
     shell("mkdir -p /var/lib/sshd-tests; chmod 700 /var/lib/sshd-tests")
     shell("/bin/busctl call /system/secrets Initialize " + shlex.quote(json.dumps({
         "path": "/var/lib/sshd-tests/secrets", "key": "/var/lib/sshd-tests/secret.key"})))

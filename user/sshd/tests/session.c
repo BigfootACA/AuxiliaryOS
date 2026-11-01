@@ -45,9 +45,16 @@ int main(int argc,char**argv){
 		while((n=read(0,data,sizeof(data)))>0)total+=n;
 		printf("%llu\n",total);return n<0?1:0;
 	}
-	if(argc==3&&(!strcmp(argv[1],"hold")||!strcmp(argv[1],"tree"))){
+	if(argc==3&&(!strcmp(argv[1],"hold")||!strcmp(argv[1],"tree")||
+		!strcmp(argv[1],"tree-exit"))){
 		marker=open(argv[2],O_WRONLY|O_CREAT|O_APPEND,0600);
 		if(marker<0||signal(SIGHUP,hup)==SIG_ERR)return 1;
+		/* Leave a group member alive when its leader exits. */
+		if(!strcmp(argv[1],"tree-exit")){
+			pid_t child=fork();
+			if(child<0)return 1;
+			if(child){sleep(1);return 0;}
+		}
 		if(!strcmp(argv[1],"hold")){printf("%d\n",getpid());fflush(stdout);}
 		else{
 			pid_t top=getpid(),middle=fork();
@@ -58,6 +65,7 @@ int main(int argc,char**argv){
 				pid_t leaf=fork();
 				if(leaf<0)return 1;
 				if(!leaf){printf("%d %d %d\n",top,middle,getpid());fflush(stdout);}
+				close(0);close(1);close(2);
 			}
 		}
 		for(;;)pause();
