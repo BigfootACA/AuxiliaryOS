@@ -573,10 +573,17 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject encrypted RPMB startup sense");
 	command.crypt_keyslot=NULL,command.data=NULL;
 	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject a missing startup data buffer");
+	static device rpmb_dev={.id="ufs-rpmb-test"};
 	static scsi_host host={.template=&ufs_test_rpmb_template,.registered=true,.online=true};
 	host.hostdata=&q;
 	mutex_init(&host.lock,"ufs-rpmb-test");
-	q.host=&host,q.online=true;
+	memzero(ufs_test_descriptors,sizeof(ufs_test_descriptors));
+	q.dev=&rpmb_dev,q.host=&host,q.online=true;
+	q.bounce=ufs_test_bounce,q.bounce_dma=0x200000U;
+	q.utrd=(qcom_ufs_utrd*)ufs_test_descriptors;
+	q.request=ufs_test_descriptors+QCOM_UFS_UCD_OFFSET;
+	q.response=q.request+QCOM_UFS_RESPONSE_OFFSET;
+	q.prd=(qcom_ufs_prd*)(q.request+QCOM_UFS_PRDT_OFFSET);
 	memzero(ufs_test_rpmb_frame,sizeof(ufs_test_rpmb_frame));
 	ufs_test_rpmb_frame[511]=3;
 	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EROFS&&
