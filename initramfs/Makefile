@@ -26,7 +26,7 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := ktests confctl display-refresh-test ff-focus-buttons esysmgr
+test-programs := ktests confctl display-refresh-test ff-focus-buttons
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
@@ -70,7 +70,6 @@ test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-unit
 endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
 	$(O)/kernel/tests/task/smbios-external.dtb \
-	$(O)/user/ldso.elf $(O)/user/libc.so \
 	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
@@ -175,7 +174,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@[ ! -d $(TEST_INITRAMFS_DIR) ]||chmod -R u+w $(TEST_INITRAMFS_DIR)
 	@rm -rf $(TEST_INITRAMFS_DIR)
-	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/lib $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
+	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
@@ -193,8 +192,6 @@ ifneq ($(strip $(ADB_KEYS)),)
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
-	@cp $(O)/user/ldso.elf $(TEST_INITRAMFS_DIR)/lib/ld.so
-	@cp $(O)/user/libc.so $(TEST_INITRAMFS_DIR)/lib/libc.so
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
 		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
