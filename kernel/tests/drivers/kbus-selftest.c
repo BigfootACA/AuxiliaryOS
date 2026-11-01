@@ -737,23 +737,40 @@ static void diagnostic_race_test(void){
 		free_device(dev);return;
 	}
 	unsigned reads=0,bulk=0,errors=0,deferred=0;
+	unsigned read_errors=0,read_invalid=0,bulk_errors=0,bulk_invalid=0;
+	int first_read_error=0,first_bulk_error=0;
 	static uint64_t buf[2048];
 	size_t len;
 	for(unsigned i=0;i<200;i++){
 		int error=ipcbus_kproperty_get("/kernel/device/kbus-diagnostic","DeferReason",buf,sizeof(buf),&len,NULL);
-		if(error||!valid_defer(ipcbus_view_root(buf,error?0:len,NULL)))errors++;
-		else reads++;
+		if(error){
+			errors++;
+			if(!read_errors++)first_read_error=error;
+		}else if(!valid_defer(ipcbus_view_root(buf,len,NULL))){
+			errors++;
+			read_invalid++;
+		}else reads++;
 		const char*step=error?NULL:ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(buf,len,NULL),"Step"),NULL);
 		if(step&&*step)deferred++;
 		error=properties("/kernel/device/kbus-diagnostic",buf,sizeof(buf),&len);
 		if(error!=EBUSY){
-			if(error||!valid_defer(ipcbus_view_get(ipcbus_view_root(buf,error?0:len,NULL),"DeferReason")))errors++;
-			else bulk++;
+			if(error){
+				errors++;
+				if(!bulk_errors++)first_bulk_error=error;
+			}else if(!valid_defer(ipcbus_view_get(ipcbus_view_root(buf,len,NULL),"DeferReason"))){
+				errors++;
+				bulk_invalid++;
+			}else bulk++;
 		}
 		task_msleep(1);
 	}
 	__atomic_store_n(&r->stop,true,__ATOMIC_RELEASE);
 	check(!task_join(worker,NULL)&&r->probes>1&&!r->errors,"repeated deferred probes complete concurrently");
+	if(!reads||!bulk||!deferred||errors)log_warning(
+		"diagnostic race: reads=%u bulk=%u deferred=%u errors=%u "
+		"read_errors=%u (first=%d) read_invalid=%u bulk_errors=%u (first=%d) "
+		"bulk_invalid=%u probes=%u",reads,bulk,deferred,errors,
+		read_errors,first_read_error,read_invalid,bulk_errors,first_bulk_error,bulk_invalid,r->probes);
 	check(reads&&bulk&&deferred&&!errors,"DeferReason and Properties decode coherent local diagnostic snapshots");
 	free_device(dev);
 }
