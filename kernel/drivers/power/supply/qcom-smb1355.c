@@ -224,24 +224,25 @@ static int smb1355_init(smb1355*chip){
 static int smb1355_configure(smb1355*chip){
 	power_supply_battery_info*info=NULL;
 	unsigned fcc,icl;
+	bool usb_input=chip->usb_input;
 	int r;
 	r=smb1355_limit(&chip->dev->of,"qcom,fcc-max-ua",SMB1355_FAST_CHARGE_CURRENT_STEP_UA,
 		SMB1355_FAST_CHARGE_CURRENT_STEP_UA*255U,&fcc);
 	if(r==EINVAL)return 0;
 	if(r)return r;
-	if(chip->usb_input){
+	if(usb_input){
 		r=smb1355_limit(&chip->dev->of,"qcom,usb-icl-ua",SMB1355_USBIN_CURRENT_LIMIT_MIN_UA,
 			SMB1355_USBIN_CURRENT_LIMIT_MIN_UA+SMB1355_USBIN_CURRENT_LIMIT_STEP_UA*255U,&icl);
 		if(r==EINVAL)return 0;
 		if(r)return r;
-	}
+	}else icl=0;
 	if((r=power_supply_get_battery_info(chip->psy,&info))!=0)return 0;
 	if(info->constant_charge_voltage_max_uv<SMB1355_CHGR_BATTOV_MIN_UV){
 		power_supply_put_battery_info(chip->psy,info);
 		return 0;
 	}
 	chip->fcc_max=fcc;
-	chip->icl_max=chip->usb_input?icl:0;
+	chip->icl_max=icl;
 	chip->fv_max=(unsigned)info->constant_charge_voltage_max_uv;
 	power_supply_put_battery_info(chip->psy,info);
 	if(chip->fv_max<SMB1355_CHGR_BATTOV_MIN_UV)return ERANGE;
