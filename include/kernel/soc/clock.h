@@ -89,6 +89,7 @@ struct clk{
 	clk*next;
 	unsigned int prepare_count;
 	unsigned int enable_count;
+	bool enable_failed;
 };
 
 typedef clk_hw*(*clk_provider_xlate)(clk_provider*provider,const uint32_t*args,unsigned count);

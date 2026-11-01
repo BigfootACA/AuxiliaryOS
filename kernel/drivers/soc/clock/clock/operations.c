@@ -176,6 +176,11 @@ int clk_enable(clk*clock){
 	if (!r) {
 		spinlock_lock(&clock_lock);
 		clock->enable_count++;
+		clock->enable_failed=false;
+		spinlock_unlock(&clock_lock);
+	}else{
+		spinlock_lock(&clock_lock);
+		clock->enable_failed=true;
 		spinlock_unlock(&clock_lock);
 	}
 	return r;
@@ -187,6 +192,7 @@ void clk_disable(clk*clock){
 	spinlock_lock(&clock_lock);
 	if (clock->enable_count)
 		clock->enable_count--;
+	clock->enable_failed=false;
 	spinlock_unlock(&clock_lock);
 }
 int clk_prepare_enable(clk*clock){
@@ -241,17 +247,19 @@ static int hw_disable_checked(clk_hw*hw){
 
 int clk_disable_unprepare_checked(clk*clock){
 	int r;
-	bool owned,prepared;
+	bool owned,failed,prepared;
 	if(!clock||!clock->hw)return EINVAL;
 	spinlock_lock(&clock_lock);
 	owned=clock->enable_count!=0;
+	failed=clock->enable_failed;
 	prepared=clock->prepare_count!=0;
 	spinlock_unlock(&clock_lock);
-	if(!owned)return 0;
+	if(!owned&&!failed)return 0;
 	r=hw_disable_checked(clock->hw);
 	if(r)return r;
 	spinlock_lock(&clock_lock);
 	if(clock->enable_count)clock->enable_count--;
+	clock->enable_failed=false;
 	spinlock_unlock(&clock_lock);
 	if(prepared)clk_unprepare(clock);
 	return 0;
