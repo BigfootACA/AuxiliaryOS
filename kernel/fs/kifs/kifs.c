@@ -2,7 +2,7 @@
  * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Read only files linked into the kernel, with writable root aliases.
+ * Read only files from a selected source, with writable root aliases.
  */
 #define TAG "kifs"
 #include<errno.h>
@@ -15,50 +15,51 @@
 #include<kernel/core/initdata.h>
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
+#include"kifs-source.h"
 
-#define KIFS_FILE(id,path,dir,file,mode) \
-	extern const char fs_kifs_##id##_data[]; \
-	extern const uint64_t fs_kifs_##id##_len;
-#define KIFS_TEXT(id,path,text) \
-	static const char fs_kifs_##id##_data[]=text; \
-	static const uint64_t fs_kifs_##id##_len=sizeof(text)-1;
-#define KIFS_DIR(path)
-#define KIFS_LINK(path,target)
-#include"contents.h"
-#undef KIFS_FILE
-#undef KIFS_TEXT
-#undef KIFS_DIR
-#undef KIFS_LINK
-
-typedef struct kifs_node{
-	const char*path;
-	file_type type;
-	const void*data;
-	const uint64_t*len;
-	mode_t mode;
-}kifs_node;
-
-#define KIFS_FILE(id,path,dir,file,mode) \
-	{path,FILE_NORMAL,fs_kifs_##id##_data,&fs_kifs_##id##_len,mode},
-#define KIFS_TEXT(id,path,text) KIFS_FILE(id,path,,,0444)
-#define KIFS_DIR(path) {path,FILE_FOLDER,NULL,NULL,0555},
-#define KIFS_LINK(path,target) {path,FILE_SYMLINK,target,&(const uint64_t){sizeof(target)-1},0777},
-static const kifs_node kifs_nodes[]={
-#include"contents.h"
-};
-#undef KIFS_FILE
-#undef KIFS_TEXT
-#undef KIFS_DIR
-#undef KIFS_LINK
+static const kifs_source*primary;
+static const kifs_source*fallback;
 
 static size_t node_size(const kifs_node*n){
-	return n&&n->len?(size_t)*n->len:0;
+	return kifs_node_size(n);
 }
 
 static const kifs_node*node_by_path(const char*path){
-	for(size_t i=0;i<ARRAYLEN(kifs_nodes);i++)
-		if(!strcmp(kifs_nodes[i].path,path))return &kifs_nodes[i];
+	const kifs_node*node;
+	if(primary&&(node=primary->lookup(path)))return node;
+	if(fallback&&(node=fallback->lookup(path)))return node;
 	return NULL;
+}
+
+static const kifs_node*node_at(size_t index){
+	size_t count=primary?primary->count():0;
+	if(index<count)return primary->at(index);
+	if(!fallback)return NULL;
+	return fallback->at(index-count);
+}
+
+static size_t nodes_count(void){
+	return (primary?primary->count():0)+(fallback?fallback->count():0);
+}
+
+static size_t nodes_bytes(void){
+	return (primary?primary->bytes():0)+(fallback?fallback->bytes():0);
+}
+
+static bool node_seen_before(size_t index,const char*path){
+	for(size_t i=0;i<index;i++){
+		const kifs_node*node=node_at(i);
+		if(node&&!strcmp(node->path,path))return true;
+	}
+	return false;
+}
+
+static uint64_t node_ino(const kifs_node*want){
+	for(size_t i=0;i<nodes_count();i++){
+		const kifs_node*node=node_at(i);
+		if(node==want)return i+1;
+	}
+	return 0;
 }
 
 static bool is_direct_child(const char*folder,const char*child){
@@ -77,7 +78,7 @@ static int kifs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(!(node=node_by_path(path)))RET(ENOENT);
 	if(!(fo=file_new_child(parent,name,node->type)))RET(ENOMEM);
 	fo->mode=node->mode;
-	fo->ino=(uint64_t)(node-kifs_nodes)+1;
+	fo->ino=node_ino(node);
 	fo->userdata=(void*)node;
 	*out=fo;
 	return 0;
@@ -124,10 +125,11 @@ static int kifs_readdir(file*fo,size_t index,char*name,size_t len){
 	size_t n=0;
 	if(!node||!name)RET(EINVAL);
 	if(node->type!=FILE_FOLDER)RET(ENOTDIR);
-	for(size_t i=0;i<ARRAYLEN(kifs_nodes);i++){
-		const char*child=kifs_nodes[i].path;
-		if(!is_direct_child(node->path,child)||n++!=index)continue;
-		if(strlcpy(name,strrchr(child,'/')+1,len)>=len)RET(ENAMETOOLONG);
+	for(size_t i=0;i<nodes_count();i++){
+		const kifs_node*child=node_at(i);
+		if(!child||node_seen_before(i,child->path)||
+			!is_direct_child(node->path,child->path)||n++!=index)continue;
+		if(strlcpy(name,strrchr(child->path,'/')+1,len)>=len)RET(ENAMETOOLONG);
 		return 0;
 	}
 	RET(ENOENT);
@@ -148,12 +150,12 @@ static int kifs_statfs(filesystem*fs,struct statfs*st){
 	size_t bytes=0;
 	(void)fs;
 	if(!st)RET(EINVAL);
-	for(size_t i=0;i<ARRAYLEN(kifs_nodes);i++)bytes+=node_size(&kifs_nodes[i]);
+	bytes=nodes_bytes();
 	st->f_type=0x42494746;
 	st->f_bsize=PAGE_SIZE;
 	st->f_frsize=PAGE_SIZE;
 	st->f_blocks=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
-	st->f_files=ARRAYLEN(kifs_nodes);
+	st->f_files=nodes_count();
 	st->f_namelen=FILE_NAME_MAX-1;
 	st->f_flags=ST_RDONLY;
 	return 0;
@@ -162,9 +164,9 @@ static int kifs_statfs(filesystem*fs,struct statfs*st){
 static int kifs_mount(filesystem*fs,file*root){
 	(void)fs;
 	if(!root)RET(EINVAL);
-	root->userdata=(void*)&kifs_nodes[0];
-	root->mode=kifs_nodes[0].mode;
-	root->ino=1;
+	if(!(root->userdata=(void*)node_by_path("/")))return ENOENT;
+	root->mode=((const kifs_node*)root->userdata)->mode;
+	root->ino=node_ino(root->userdata);
 	return 0;
 }
 
@@ -211,15 +213,34 @@ static int root_alias(file*root,const kifs_node*node){
 int kifs_init(void){
 	static const char*const dirs[]={"kifs","usr","dev","proc","sys","run","tmp","var"};
 	file*root=filesystem_get_root(),*mount=NULL,*run=NULL;
+	const kifs_node*node;
 	int r;
 	if(!root)RET(ENOENT);
+#ifdef CONFIG_KIFS_BUILTIN
+	primary=&kifs_source_builtin;
+#else
+	primary=&kifs_source_cpio;
+	fallback=&kifs_source_builtin;
+	if(primary->init&&(r=primary->init()))return r;
+#endif
+	if(!(node=node_by_path("/"))){
+		log_error("the selected source has no root directory");
+		RET(ENOENT);
+	}
 	CHKRET(filesystem_mount(root,"tmpfs","rootfs",NULL,NULL));
 	for(size_t i=0;i<ARRAYLEN(dirs);i++)CHKRET(file_mkdir(root,NULL,dirs[i],!strcmp(dirs[i],"tmp")?01777:0755));
 	CHKRET(file_open(root,&mount,"kifs",FILE_READ));
 	r=filesystem_mount_ex(mount,"kifs","kifs",NULL,MS_RDONLY,NULL,NULL);
 	file_unref(mount);
 	if(r)return r;
-	for(size_t i=1;i<ARRAYLEN(kifs_nodes);i++)CHKRET(root_alias(root,&kifs_nodes[i]));
+	for(size_t i=1;i<nodes_count();i++){
+		if(!(node=node_at(i))||node_seen_before(i,node->path))continue;
+		if((r=root_alias(root,node))){
+			log_error("cannot create the root alias for %s: %s",
+				node->path,strerror(r));
+			return r;
+		}
+	}
 	CHKRET(file_symlink(root,NULL,"bin","usr/bin"));
 	CHKRET(file_symlink(root,NULL,"sbin","usr/bin"));
 	CHKRET(file_symlink(root,NULL,"lib","usr/lib"));

@@ -6,6 +6,7 @@
 	.incbin "\dir\file"
 .endm
 
+#ifdef CONFIG_KIFS_BUILTIN
 #define KIFS_FILE(id,path,dir,file,mode) \
 	.balign 0x1000; \
 	DECL_ASM_VAR(fs_kifs_##id##_data); \
@@ -14,6 +15,9 @@
 	.set fs_kifs_##id##_size,(. - fs_kifs_##id##_data); \
 	.balign 8; \
 	DECL_ASM_VAR64(fs_kifs_##id##_len,fs_kifs_##id##_size);
+#else
+#define KIFS_FILE(id,path,dir,file,mode)
+#endif
 #define KIFS_DIR(path)
 #define KIFS_LINK(path,target)
 #define KIFS_TEXT(id,path,text)

@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Preprocess contents.h into a tab-separated userspace image manifest. */
+
+#define KIFS_STR_I(value) #value
+#define KIFS_STR(value) KIFS_STR_I(value)
+#define KIFS_PATH(dir,file) KIFS_STR(dir) KIFS_STR(file)
+
+#define KIFS_FILE(id,path,dir,file,mode) \
+	path "\tF\t" KIFS_PATH(dir,file) "\t" KIFS_STR(mode) "\n"
+#define KIFS_DIR(path) path "\tD\t\t0555\n"
+#define KIFS_LINK(path,target) path "\tL\t" target "\t0777\n"
+#define KIFS_TEXT(id,path,text)
+#include"contents.h"

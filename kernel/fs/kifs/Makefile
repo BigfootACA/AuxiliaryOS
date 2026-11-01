@@ -10,6 +10,7 @@ kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libmi
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry httpd
 kifs-options-stamp := $(O)/.kifs-options
+kifs-manifest := $(O)/kifs.manifest
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' > $@.new
@@ -21,14 +22,16 @@ $(kifs-adb-keys): $(ADB_KEYS) $(TOPDIR)/utils/validate-adb-keys.py $(kifs-option
 	@install -m 0600 "$(ADB_KEYS)" "$@"
 target-flags-kernel-fs-kifs += -DKIFS_ADB_KEYS
 endif
-$(O)/kernel/fs/kifs/kifs.c.o $(O)/kernel/fs/kifs/builtin.S.o: $(kifs-options-stamp)
+$(O)/kernel/fs/kifs/kifs.c.o $(O)/kernel/fs/kifs/builtin.S.o \
+	$(O)/kernel/fs/kifs/kifs-source-builtin.c.o \
+	$(O)/kernel/fs/kifs/kifs-source-cpio.c.o: $(kifs-options-stamp)
 ifeq ($(CONFIG_FUSE_FS),y)
 kifs-libraries += libfuse3
 endif
 ifeq ($(CONFIG_MODULES),y)
 kifs-units += modules
 endif
-$(O)/kernel/fs/kifs/builtin.S.o: \
+kifs-user-files := \
 	$(kifs-adb-keys) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
@@ -37,8 +40,30 @@ $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf
+$(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
+target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-builtin.c.o
+target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-cpio.c.o
 $(O)/kernel/fs/kifs/builtin.a: $(target-kernel-fs-kifs)
 target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
+
+kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
+	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifneq ($(strip $(ADB_KEYS)),)
+kifs-manifest-flags += -DKIFS_ADB_KEYS
+endif
+$(kifs-manifest): $(TOPDIR)/kernel/fs/kifs/contents.h \
+		$(TOPDIR)/kernel/fs/kifs/kifs-manifest.h $(kifs-options-stamp)
+	@mkdir -p $(@D)
+	@echo "  CPP     $$(realpath --relative-to=$(O) $@)"
+	@$(CPP) -P $(default-incs) $(default-ccflags) $(kifs-manifest-flags) \
+		-x c -include $(TOPDIR)/kernel/fs/kifs/kifs-manifest.h \
+		/dev/null -o $@
+
+ifeq ($(CONFIG_KIFS_BUILTIN),y)
+kifs-userspace-deps :=
+else
+kifs-userspace-deps := $(kifs-manifest) $(kifs-user-files)
+endif

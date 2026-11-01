@@ -59,4 +59,13 @@ config ZIP_FS
 	bool "Read-only ZIP filesystem"
 	default y if FULL
 
+config KIFS_BUILTIN
+	bool "Link the kifs userspace tree into the kernel"
+	default y
+	help
+	  Link programs, libraries, units and configuration files into the
+	  kernel image. Disable this to load the same tree from /userspace
+	  in the boot ramdisk named by kifs.root=. Inline configuration text
+	  remains built in either way.
+
 endmenu
