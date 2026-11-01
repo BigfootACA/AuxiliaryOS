@@ -53,8 +53,8 @@ static intn_t sys_settimeofday64(
 	task*current=task_current();
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
-	if(!source&&!timezone)return 0;
 	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
+	if(!source&&!timezone)return 0;
 	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
 	if(source){
 		if(mm_copy_from_user(mm,&wire,source,sizeof(wire))!=0)return -EFAULT;

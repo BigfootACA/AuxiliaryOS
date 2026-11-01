@@ -106,6 +106,12 @@ static int export_timex32(
 	return 0;
 }
 
+static int time_adjust_checked(time_discipline_request*request){
+	if(request->modes&&request->modes!=ADJ_OFFSET_SS_READ&&
+		!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
+	return syscall_time_adjust(request);
+}
+
 static intn_t sys_clock_adjtime64(uintn_t clock,uintn_t buffer,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	kernel_timex64 wire;
@@ -117,7 +123,7 @@ static intn_t sys_clock_adjtime64(uintn_t clock,uintn_t buffer,uintn_t a2,uintn_
 	if(unlikely(!buffer||!current||!(mm=current->mm)))return -EFAULT;
 	if(mm_copy_from_user(mm,&wire,buffer,sizeof(wire))!=0)return -EFAULT;
 	import_timex64(&request,&wire);
-	if((r=syscall_time_adjust(&request))<0)return r;
+	if((r=time_adjust_checked(&request))<0)return r;
 	export_timex64(&wire,&request);
 	if(mm_copy_to_user(mm,buffer,&wire,sizeof(wire))!=0)return -EFAULT;
 	return r;
@@ -126,7 +132,6 @@ static intn_t sys_clock_adjtime64(uintn_t clock,uintn_t buffer,uintn_t a2,uintn_
 #if WORD_SIZE==8
 static intn_t sys_adjtimex64(uintn_t buffer,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a5;
-	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	return sys_clock_adjtime64(CLOCK_REALTIME,buffer,a1,a2,a3,a4);
 }
 #endif
@@ -142,7 +147,7 @@ static intn_t sys_clock_adjtime32(uintn_t clock,uintn_t buffer,uintn_t a2,uintn_
 	if(unlikely(!buffer||!current||!(mm=current->mm)))return -EFAULT;
 	if(mm_copy_from_user(mm,&wire,buffer,sizeof(wire))!=0)return -EFAULT;
 	import_timex32(&request,&wire);
-	if((r=syscall_time_adjust(&request))<0)return r;
+	if((r=time_adjust_checked(&request))<0)return r;
 	if(export_timex32(&wire,&request)!=0)return -EOVERFLOW;
 	if(mm_copy_to_user(mm,buffer,&wire,sizeof(wire))!=0)return -EFAULT;
 	return r;

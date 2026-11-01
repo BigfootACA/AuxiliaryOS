@@ -88,8 +88,10 @@ static bool root_without_caps_denied(void){
 	int status;
 	pid_t child=fork();
 	if(child==0){
+		struct timex timex={.modes=ADJ_OFFSET};
 		if(!drop_capabilities(0))_exit(120);
 		_exit((expect_posix_eperm(reboot(REBOOT_CAD_OFF))&&
+			expect_posix_eperm(clock_adjtime(CLOCK_REALTIME,&timex))&&
 			expect_eperm_result(syscall(SYS_syslog,SYSLOG_ACTION_READ_CLEAR,
 				1,1,0,0,0)))?0:121);
 	}
@@ -246,6 +248,16 @@ static bool privileged_call(unsigned which){
 		return buffer>0&&unread>=0;
 	}
 	if(setresuid(1000,1000,1000))return false;
+	if(which==11){
+		timex.modes=ADJ_OFFSET;
+		return expect_posix_eperm(clock_adjtime(CLOCK_REALTIME,&timex));
+	}
+	if(which==12){
+		if(adjtimex(&timex)<0||clock_adjtime(CLOCK_REALTIME,&timex)<0)return false;
+		timex.modes=ADJ_OFFSET_SS_READ;
+		return adjtimex(&timex)>=0&&clock_adjtime(CLOCK_REALTIME,&timex)>=0;
+	}
+	if(which==13)return expect_posix_eperm(settimeofday(NULL,NULL));
 	if(!which)return expect_posix_eperm(reboot(REBOOT_CAD_OFF));
 	if(which==1)return expect_eperm_result(syscall(SYS_kexec_load,0,0,0,0,0,0));
 	if(which==2)return expect_eperm_result(syscall(SYS_kexec_file_load,-1,-1,0,0,0,0));
@@ -286,7 +298,8 @@ void test_security_p0_priv(void){
 	static const char*names[]={
 		"reboot","kexec_load","kexec_file_load","settimeofday","clock_settime",
 		"adjtimex","syslog read-clear","setpriority","sched_setscheduler",
-		"sched_setattr","syslog sizes"
+		"sched_setattr","syslog sizes","clock_adjtime modification",
+		"unprivileged time discipline queries","settimeofday null arguments"
 	};
 	for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
 		int status;
