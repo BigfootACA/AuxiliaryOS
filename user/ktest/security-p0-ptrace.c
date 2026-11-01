@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
 #include<fcntl.h>
 #include<stdbool.h>

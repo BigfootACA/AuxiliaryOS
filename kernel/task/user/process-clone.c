@@ -129,6 +129,7 @@ intn_t task_clone(
 	if((r=nsproxy_clone(parent->nsproxy,flags,&nsproxy))!=0){
 		task_free(child);
 		free(cmdline);
+		free(environ);
 		mm_unref(mm);
 		return -r;
 	}
@@ -136,6 +137,7 @@ intn_t task_clone(
 	if((r=task_pid_ns_assign(child,parent,flags))!=0){
 		task_free(child);
 		free(cmdline);
+		free(environ);
 		mm_unref(mm);
 		return -r;
 	}

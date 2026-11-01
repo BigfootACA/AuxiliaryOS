@@ -18,8 +18,6 @@
 #include<sys/time.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
-#include<kernel/ns/capable.h>
-#include<kernel/task/task-api.h>
 #include<context.h>
 #include"../task.h"
 #include<kernel/core/sections.h>
@@ -244,13 +242,14 @@ static intn_t sys_sched_setattr(
 ){
 	struct sched_attr value;
 	mm_struct*mm=current_mm();
-	task*t=target_task(pid);
-	bool held=!t||t!=task_current();
+	task*t;
+	bool held;
 	int r=0;
 	(void)a3;(void)a4;(void)a5;
-	(void)attr;
 	if(flags)return -EINVAL;
 	if(!mm)return -EFAULT;
+	t=target_task(pid);
+	held=!t||t!=task_current();
 	if(!t)return -ESRCH;
 	if(mm_copy_from_user(mm,&value,attr,sizeof(value))!=0)r=EFAULT;
 	else if(!r&&(value.size<48||value.size>sizeof(value)))r=EINVAL;
