@@ -8,13 +8,13 @@
 #include<string.h>
 #include<unistd.h>
 
-#define WIRELESS_ROOT "/kernel/wireless"
-#define CPUFREQ_ROOT "/kernel/cpufreq"
-#define DEVFREQ_ROOT "/kernel/devfreq"
+#define WIRELESS_ROOT SETTINGS_KERNEL_ROOT "/wireless"
+#define CPUFREQ_ROOT SETTINGS_KERNEL_ROOT "/cpufreq"
+#define DEVFREQ_ROOT SETTINGS_KERNEL_ROOT "/devfreq"
 #define BOOTMGR_PATH "/system/bootmgr"
 #define BOOTMGR_ENTRIES "Entries"
 #define SMBIOS_PATH "/kernel/firmware/smbios"
-#define DEVICES_PATH "/kernel/devices"
+#define DEVICES_PATH SETTINGS_KERNEL_ROOT "/devices"
 #define DEVICES_BLOCKS "Blocks"
 
 static settings_services services;

@@ -8,6 +8,10 @@
 #include<stdint.h>
 #include<ipcbus.h>
 
+#ifndef SETTINGS_KERNEL_ROOT
+#define SETTINGS_KERNEL_ROOT "/kernel"
+#endif
+
 #define SETTINGS_WIFI_MAX 32U
 #define SETTINGS_WIFI_PATH_MAX 96U
 #define SETTINGS_WIFI_SSID_MAX 32U

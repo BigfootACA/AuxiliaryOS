@@ -159,7 +159,7 @@ static int mock_connect_owner(int ready_fd,int result_fd){
 	int bus=-1,method=-1,result=1;
 	char ready='1';
 	if((bus=ipcbus_create())<0||
-		(method=ipcbus_create_method(bus,"/kernel/wireless/wlan0","Connect",
+		(method=ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",
 			mock_connect,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
 	for(unsigned wait=0;wait<100U&&connect_capture_count<CONNECT_CAPTURE_MAX;wait++)
 		if(ipcbus_poll(bus,100)<0)goto done;
@@ -238,16 +238,16 @@ static void mock_services_open(void){
 	ipcbus_value_set(state,"error",ipcbus_value_int(0));
 	ipcbus_value_set(state,"bssid",ipcbus_value_blob(bssid,sizeof(bssid)));
 	services_mock_state.wireless_state=mock_property(
-		bus,"/kernel/wireless/wlan0","State",state
+		bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","State",state
 	);
 	services_mock_state.governor=mock_property_string(
-		bus,"/kernel/cpufreq/policy0","Governor","performance"
+		bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","Governor","performance"
 	);
-	(void)mock_property_string(bus,"/kernel/cpufreq/policy0","AvailableGovernors",
+	(void)mock_property_string(bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","AvailableGovernors",
 		"performance powersave schedutil");
-	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","MinFreq",500000000);
-	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","MaxFreq",2400000000);
-	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","CurFreq",1800000000);
+	(void)mock_property_int(bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","MinFreq",500000000);
+	(void)mock_property_int(bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","MaxFreq",2400000000);
+	(void)mock_property_int(bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","CurFreq",1800000000);
 	services_mock_state.log_level=mock_property_int(bus,"/system/log","Level",4);
 	(void)mock_property_int(bus,"/system/log","ConsoleLevel",4);
 	(void)mock_property_int(bus,"/system/log","Capacity",128);
@@ -264,16 +264,16 @@ static void mock_services_open(void){
 	ipcbus_value_append(array,entry);
 	ipcbus_value_set(entries,"entries",array);
 	services_mock_state.boot_entries=mock_property(bus,"/system/bootmgr","Entries",entries);
-	(void)mock_property_int(bus,"/kernel/devices","Blocks",7);
+	(void)mock_property_int(bus,SETTINGS_KERNEL_ROOT "/devices","Blocks",7);
 }
 
 static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
-	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Scan",mock_wifi_scan,NULL);
-	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
-	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Connect",mock_wifi_connect,NULL);
-	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Scan",mock_wifi_scan,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",mock_wifi_connect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
 }
@@ -519,7 +519,7 @@ static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
-		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,"/kernel/wireless/wlan0"
+		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_KERNEL_ROOT "/wireless/wlan0"
 	};
 	static const char*const names[]={"Status","MigrationPending","Connect"};
 	ipcbus_method_cb callbacks[]={mock_secret_status,mock_secret_migration,mock_owner_connect};
