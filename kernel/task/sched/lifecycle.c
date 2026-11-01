@@ -1102,17 +1102,3 @@ mm_struct*task_mm_get(pid_t pid){
 	task_put(t);
 	return mm;
 }
-
-int task_user_frame_copy(pid_t pid,cpu_context*out){
-	task*t=task_find_get(pid);
-	int r=ENODATA;
-	if(!t)return ENOENT;
-	sched_lock_acquire();
-	if(t->scope==TASK_USER&&t->user_frame&&t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD){
-		*out=*t->user_frame;
-		r=0;
-	}
-	sched_lock_release();
-	task_put(t);
-	return r;
-}

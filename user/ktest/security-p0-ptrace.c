@@ -115,6 +115,7 @@ static bool proc_probe(const char*name,bool self){
 		name)>=(int)sizeof(path))return false;
 	if(self){
 		if(prctl(PR_SET_DUMPABLE,0,0UL,0UL,0UL))return false;
+		if(!caps_only(0))return false;
 	}else if(setresuid(1002,1002,1002)||!caps_only(0))return false;
 	fd=open(path,O_RDONLY);
 	if(!self){
@@ -183,6 +184,9 @@ void test_security_p0_ptrace(void){
 	child=fork();
 	if(child==0)_exit(proc_probe("maps",true)?0:120);
 	check(child_ok(child),"nondumpable self maps remain readable");
+	child=fork();
+	if(child==0)_exit(proc_probe("regs",true)?0:120);
+	check(child_ok(child),"nondumpable self registers remain readable without capabilities");
 	child=fork();
 	if(child==0)_exit(proc_mem_same_uid()?0:120);
 	check(child_ok(child),"proc mem checks nondumpability at open and inherited fd read");

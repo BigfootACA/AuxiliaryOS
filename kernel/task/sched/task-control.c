@@ -48,6 +48,21 @@ int task_ptrace_mm_get(task*target,task_ptrace_mode mode,mm_struct**out){
 	return result;
 }
 
+int task_ptrace_frame_copy(task*target,mm_struct*mm,cpu_context*out){
+	int result=ENODATA;
+	if(!target||!mm||!out)return EINVAL;
+	sched_lock_acquire();
+	if(!ptrace_may_access_locked(target,TASK_PTRACE_FSCREDS)||target->mm!=mm)
+		result=EACCES;
+	else if(target->scope==TASK_USER&&target->user_frame&&
+		target->state!=TASK_ZOMBIE&&target->state!=TASK_DEAD){
+		*out=*target->user_frame;
+		result=0;
+	}
+	sched_lock_release();
+	return result;
+}
+
 void schedule(void){
 	cpu*c;
 	sched_cpu*sc;

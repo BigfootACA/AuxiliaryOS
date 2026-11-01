@@ -80,14 +80,12 @@ static char task_state_char(task_state state){
 }
 
 /* The registers saved when the task last entered the kernel from user mode. */
-static int build_task_registers(text_buffer*b,task*t){
+static int build_task_registers(text_buffer*b,const proc_node*n,task*t){
 	cpu_context ctx;
-	pid_t pid;
 	// written only for the contexts this build knows
 	(void)b;
 	if(!t)RET(ENOENT);
-	pid=task_get_pid(t);
-	CHKRET(task_user_frame_copy(pid,&ctx));
+	CHKRET(task_ptrace_frame_copy(t,n->mm,&ctx));
 #if defined(HAVE_cpu_context_aarch64)
 	if(ctx.arch==ARCH_ARM64){
 		const cpu_context_aarch64*cpu=&ctx.arm64;
@@ -323,7 +321,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				mems_hex,mems_list);
 			}
 			break;
-		case PROC_PID_REGS:r=build_task_registers(b,t);break;
+		case PROC_PID_REGS:r=build_task_registers(b,n,t);break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;
 		case PROC_PID_ENVIRON:r=build_task_environment(b,n,t);break;
 		case PROC_PID_CGROUP:{
