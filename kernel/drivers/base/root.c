@@ -17,6 +17,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -30,10 +31,8 @@ device*device_init_model(void){
 	dev=device_create_by_driver(&system);
 	if(unlikely(!dev))EXPRET(ENOMEM);
 	drv_system=dev;
-	dev->of.fdt=&fdt_address;
-	dev->of.node=fdt_path_offset(fdt_address,"/");
+	if(of_get_root(&dev->of))EXPRET(ENODEV);
 	strncpy(dev->id,system.id,sizeof(dev->id)-1);
-	if(unlikely(dev->of.node<0))EXPRET(ENODEV);
 	dev->status=DEVICE_STARTED;
 	if(device_register(NULL,dev)!=0)EXPRET(ENOMEM);
 	return dev;

@@ -348,7 +348,19 @@ static int check_fixture(const char*name){
 		of_tree_get_stats(trees[backend],&actual);
 		check(actual.nodes==stats.nodes&&actual.properties==stats.properties,"backend counts");
 		of_node root,node,provider;
-		check(!of_tree_get_node(trees[backend],0,&root),"root");
+		check(!of_tree_get_root(trees[backend],&root),"root");
+		int walk_offset=-1,walk_depth=-1;
+		int next;
+		size_t walked=0;
+		for(next=of_get_next_node(&root,NULL,&node);!next;next=of_get_next_node(&root,&node,&node)){
+			walk_offset=fdt_next_node(blob,walk_offset,&walk_depth);
+			check(walk_depth>=0&&of_node_legacy_offset(&node)==walk_offset,"all-node traversal order");
+			walked++;
+		}
+		check(next==ENOENT&&walked==stats.nodes,"all-node traversal ends");
+		of_node foreign;
+		check(!of_tree_get_root(trees[(backend+1)%BACKEND_COUNT],&foreign)&&
+			!of_node_same_tree(&root,&foreign)&&of_get_next_node(&root,&foreign,&node)==EINVAL,"traversal rejects foreign tree");
 		check(of_tree_get_node(trees[backend],offset,&node)==ENOENT,"end sentinel rejected");
 		int previous=-1;
 		for(int error=of_find_compatible_node(&root,NULL,"test,shape",&node);!error;
@@ -401,6 +413,8 @@ static int conformance(void){
 	of_node invalid={0};
 	check(!of_node_is_valid(&invalid)&&!of_get_property(&invalid,"status",NULL),"invalid handle");
 	check(device_find_by_node(fdt_address,0)==drv_system,"early root device indexed");
+	of_node main_root;
+	check(!of_get_root(&main_root)&&device_find_by_of_node(&main_root)==drv_system,"opaque early root lookup");
 	of_tree*wrapped=of_tree_create(fdt_address,OF_BACKEND_BLOB);
 	check(wrapped!=NULL,"wrap the main blob with the reference backend");
 	if(wrapped){
@@ -438,6 +452,7 @@ static int boot_inventory(void){
 			}
 			if(device_find_by_node(of_node_get_fdt(&dev->of),of_node_legacy_offset(&dev->of))!=
 				(expected?:placeholder))errors++;
+			if(device_find_by_of_node(&dev->of)!=(expected?:placeholder))errors++;
 		}
 		log_info("boot device: %s %s %s %s",dev->id,path,
 			dev->driver?dev->driver->id:"-",device_bus_status(dev));

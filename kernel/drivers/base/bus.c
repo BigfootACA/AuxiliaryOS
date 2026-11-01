@@ -118,9 +118,8 @@ static void device_bus_emit(device*dev,const char*action,bool notify){
 		char path[256],compat[256];
 		const char*env[1];
 		size_t nenv=0;
-		fdt tree=of_node_get_fdt(&dev->of);
 		int len;
-		const char*s=tree?fdt_stringlist_get(tree,dev->of.node,"compatible",0,&len):NULL;
+		const char*s=of_property_string(&dev->of,"compatible",0,&len);
 		if(s){snprintf(compat,sizeof(compat),"MODALIAS=of:%s",s);env[nenv++]=compat;}
 		if(!kobject_bus_path(path,sizeof(path),"/kernel/device",dev->id))
 			(void)kernel_uevent(action,path,"device",dev->id,dev->bus_unbound?"":dev->driver->id,env,nenv);
@@ -140,9 +139,19 @@ void device_bus_event(device*dev,const char*action){
 
 static void write_of_path(ipcbus_writer*w,of_node*node){
 	char path[512];
-	fdt tree=of_node_get_fdt(node);
-	if(!tree||of_node_full_name(node,path,sizeof(path)))path[0]=0;
+	if(of_node_full_name(node,path,sizeof(path)))path[0]=0;
 	ipcbus_write_string(w,path);
+}
+
+static device*find_supplier(device**devices,size_t count,of_node*node){
+	of_node current=*node;
+	do{
+		device*supplier=NULL;
+		for(size_t i=0;i<count;i++)
+			if(of_node_equal(&devices[i]->of,&current))supplier=devices[i];
+		if(supplier)return supplier;
+	}while(!of_get_parent(&current,&current));
+	return NULL;
 }
 
 typedef struct link_writer{
@@ -229,11 +238,9 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 					state.deferred=false;
 					write_supplier(dev,parent,&node,"parent",&state);
 					state.written=true;
-				}else if(defer_reason&&of_node_get_fdt(&defer_node)){
+				}else if(defer_reason&&of_node_is_valid(&defer_node)){
 					device*supplier=NULL;
-					fdt tree=of_node_get_fdt(&defer_node);
-					for(int off=defer_node.node;off>=0&&!supplier;off=of_parent_offset(tree,off))
-						for(size_t i=0;i<count;i++)if(of_node_get_fdt(&devices[i]->of)==tree&&devices[i]->of.node==off)supplier=devices[i];
+					supplier=find_supplier(devices,count,&defer_node);
 					state.deferred=false;
 					write_supplier(dev,supplier,&defer_node,defer_reason,&state);
 					state.written=true;
@@ -273,10 +280,9 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 		case PROP_OF:write_of_path(w,&dev->of);break;
 		case PROP_COMPATIBLE:{
 			ipcbus_write_array_begin(w);
-			fdt tree=of_node_get_fdt(&dev->of);
-			if(tree)for(int i=0;;i++){
+			for(int i=0;;i++){
 				int len;
-				const char*s=fdt_stringlist_get(tree,dev->of.node,"compatible",i,&len);
+				const char*s=of_property_string(&dev->of,"compatible",i,&len);
 				if(!s)break;
 				ipcbus_write_stringn(w,s,len);
 			}

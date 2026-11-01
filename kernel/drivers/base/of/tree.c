@@ -112,6 +112,18 @@ int of_tree_get_node(of_tree*tree,int offset,of_node*out){
 	return of_tree_output(tree,tree?tree->ops->lookup(tree,offset):0,out);
 }
 
+int of_tree_get_root(of_tree*tree,of_node*out){
+	return of_tree_get_node(tree,0,out);
+}
+
+int of_get_root(of_node*out){
+	of_node root={.fdt=&fdt_address,.node=0};
+	if(!out)return EINVAL;
+	if(!of_node_is_valid(&root))return ENODEV;
+	*out=root;
+	return 0;
+}
+
 int of_node_legacy_offset(of_node*node){
 	return of_node_is_valid(node)?node->node:-FDT_ERR_NOTFOUND;
 }
@@ -123,6 +135,14 @@ bool of_node_is_valid(of_node*node){
 
 bool of_node_equal(const of_node*a,const of_node*b){
 	return a&&b&&a->fdt&&b->fdt&&*a->fdt==*b->fdt&&a->node==b->node;
+}
+
+bool of_node_same_tree(const of_node*a,const of_node*b){
+	if(!a||!b)return false;
+	of_tree*left=of_node_tree((of_node*)a),*right=of_node_tree((of_node*)b);
+	if(left&&right)return left==right;
+	fdt blob=of_node_get_fdt((of_node*)a);
+	return blob&&blob==of_node_get_fdt((of_node*)b);
 }
 
 uint64_t of_node_hash(const of_node*node){
@@ -179,6 +199,20 @@ int of_get_next_child(of_node*node,const of_node*previous,of_node*out){
 		child=tree->ops->sibling(tree,child);
 	}else child=tree->ops->child(tree,id);
 	return output_relative(node,tree,child,out);
+}
+
+int of_get_next_node(of_node*from,const of_node*previous,of_node*out){
+	of_node current,parent;
+	if(!out||!of_node_is_valid(from))return EINVAL;
+	if(!previous)return of_find_node_by_path(from,"/",out);
+	if(!of_node_same_tree(from,previous)||!of_node_is_valid((of_node*)previous))return EINVAL;
+	current=*previous;
+	if(!of_get_next_child(&current,NULL,out))return 0;
+	while(!of_get_parent(&current,&parent)){
+		if(!of_get_next_child(&parent,&current,out))return 0;
+		current=parent;
+	}
+	return ENOENT;
 }
 
 static bool child_name(const char*full,const char*name,size_t length){

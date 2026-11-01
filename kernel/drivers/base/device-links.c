@@ -43,11 +43,12 @@ void device_links_del(device*dev){
 
 static device*resolve(of_node*node,void*data){
 	(void)data;
-	fdt tree=of_node_get_fdt(node);
-	if(!tree)return NULL;
-	for(int off=node->node;off>=0;off=of_parent_offset(tree,off))
+	if(!of_node_is_valid(node))return NULL;
+	of_node current=*node;
+	do{
 		for(device*p=devices;p;p=p->link_next)
-			if(of_node_get_fdt(&p->of)==tree&&p->of.node==off)return p;
+			if(of_node_equal(&p->of,&current))return p;
+	}while(!of_get_parent(&current,&current));
 	return NULL;
 }
 

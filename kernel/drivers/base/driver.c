@@ -49,8 +49,7 @@ typedef struct driver_match_index{
 typedef struct driver_scan_node{
 	list node;
 	device*dev;
-	fdt tree;
-	int offset;
+	of_node of;
 	uint64_t hash;
 }driver_scan_node;
 
@@ -69,15 +68,9 @@ static char trace_probe_driver[64];
 static unsigned driver_scan_test_failure;
 #endif
 
-static uint64_t driver_node_hash(fdt tree,int offset){
-	uint64_t key[2]={(uintptr_t)tree,(uint32_t)offset};
-	return hash_bytes(key,sizeof(key));
-}
-
 static bool driver_scan_index_add(driver_scan_index*index,device*dev){
 	driver_scan_node*entry;
-	fdt tree;
-	if(!index||!dev||!dev->driver||!(tree=of_node_get_fdt(&dev->of))||dev->of.node<0)
+	if(!index||!dev||!dev->driver||!of_node_get_fdt(&dev->of)||dev->of.node<0)
 		return true;
 #ifdef CONFIG_FULL_SELFTEST
 	if(driver_scan_test_failure==DRIVER_SCAN_FAIL_ADD){
@@ -86,24 +79,23 @@ static bool driver_scan_index_add(driver_scan_index*index,device*dev){
 #endif
 	if(!index->nodes.buckets||!(entry=zalloc(sizeof(*entry))))return false;
 	entry->dev=dev;
-	entry->tree=tree;
-	entry->offset=dev->of.node;
-	entry->hash=driver_node_hash(tree,entry->offset);
+	entry->of=dev->of;
+	entry->hash=of_node_hash(&entry->of);
 	hashmap_add(&index->nodes,&entry->node,entry->hash);
 	return true;
 }
 
-static device*driver_scan_find(driver_scan_index*index,fdt tree,int offset){
+static device*driver_scan_find(driver_scan_index*index,of_node*of){
 	device*placeholder=NULL;
-	if(!index->nodes.buckets)return device_find_by_node(tree,offset);
-	uint64_t hash=driver_node_hash(tree,offset);
+	if(!index->nodes.buckets)return device_find_by_of_node(of);
+	uint64_t hash=of_node_hash(of);
 	for(list*l=hashmap_bucket(&index->nodes,hash);l;l=list_next(l)){
 		container_val(entry,l,driver_scan_node,node);
-		if(entry->tree!=tree||entry->offset!=offset)continue;
+		if(!of_node_equal(&entry->of,of))continue;
 		if(!entry->dev->bus_unmatched)return entry->dev;
 		if(!placeholder)placeholder=entry->dev;
 	}
-	if(index->fallback)return device_find_by_node(tree,offset);
+	if(index->fallback)return device_find_by_of_node(of);
 	return placeholder;
 }
 
@@ -153,8 +145,9 @@ void driver_scan_test_resume(void){
 device*driver_scan_test_find(fdt tree,int offset){
 	driver_scan_index index;
 	device*found;
+	of_node of={.fdt=&tree,.node=offset};
 	driver_scan_index_init(&index);
-	found=driver_scan_find(&index,tree,offset);
+	found=driver_scan_find(&index,&of);
 	driver_scan_index_free(&index);
 	return found;
 }
@@ -245,41 +238,40 @@ static const driver*driver_find_by_compatible_linear(const char*comp,int len,of_
 	return NULL;
 }
 
-static void scan_driver(
-	driver_scan_index*index,device*parent,fdt*fdt,int off,int parent_node
-){
-	int r;
+static void scan_driver(driver_scan_index*index,device*parent,of_node*node){
+	of_node child;
 	device*dev=NULL;
 	of_match*match=NULL;
 	const driver*drv=NULL;
 	if(!parent)parent=drv_system;
-	if(!fdt_is_enabled(*fdt,off))return;
-	if((dev=driver_scan_find(index,*fdt,off))){if(!dev->bus_unmatched)parent=dev;}
-	else if((drv=driver_find_by_node(*fdt,off,&match))||fdt_getprop(*fdt,off,"compatible",NULL)){
+	if(!of_is_enabled(node))return;
+	if((dev=driver_scan_find(index,node))){if(!dev->bus_unmatched)parent=dev;}
+	else if((drv=driver_find_by_of_node(node,&match))||of_get_property(node,"compatible",NULL)){
 		bool unmatched=!drv;
 		if(unmatched)drv=&unbound_driver;
 		if(unlikely(!(dev=device_create_by_driver(drv))))
 			EDONE(log_warn("create device failed: %s",strerr));
 		dev->bus_unmatched=dev->bus_unbound=unmatched;
-		of_node node={.fdt=fdt,.node=off,.match=match};
-		if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
+		node->match=match;
+		if(unlikely(device_fill_of_node(dev,node)!=0))
 			EDONE(log_warn("fill of node failed: %s",strerr));
 		if(unlikely(device_register(parent,dev)!=0))
 			EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
 		if(!driver_scan_index_add(index,dev))index->fallback=true;
 		if(!unmatched)parent=dev;
 	}
-	if((r=fdt_first_subnode(*fdt,off))>=0)do{
-		scan_driver(index,parent,fdt,r,off);
-	}while((r=fdt_next_subnode(*fdt,r))>=0);
+	for(int r=of_get_next_child(node,NULL,&child);!r;
+		r=of_get_next_child(node,&child,&child))
+		scan_driver(index,parent,&child);
 	done:;
 }
 
 void driver_scan_all(void){
 	driver_scan_index index;
-	int root=fdt_path_offset(fdt_address,"/");
+	of_node root;
+	if(of_get_root(&root))return;
 	driver_scan_index_init(&index);
-	scan_driver(&index,drv_system,&fdt_address,root,-1);
+	scan_driver(&index,drv_system,&root);
 	driver_scan_index_free(&index);
 }
 
@@ -325,21 +317,25 @@ const driver*driver_find_by_acpi_id(const char*hid,of_match**match){
 }
 
 const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
+	of_node node={.fdt=&fdt,.node=off};
+	return driver_find_by_of_node(&node,match);
+}
+
+const driver*driver_find_by_of_node(of_node*node,of_match**match){
 	int i,r,cnt;
 	const char*comp;
 	const driver*driver;
 	of_match*found;
-	of_node node={.fdt=&fdt,.node=off};
-	if(!of_is_enabled(&node))return NULL;
-	r=of_count_string(&node,"compatible");
+	if(!of_is_enabled(node))return NULL;
+	r=of_count_string(node,"compatible");
 	if(unlikely(r<=0))return NULL;
 	for(i=0,cnt=r;i<cnt;i++){
 		if(!(comp=of_property_string(
-			&node,"compatible",i,&r
+			node,"compatible",i,&r
 		))||r<=0)continue;
 		found=NULL;
 		driver=driver_find_by_compatible(comp,r,&found);
-		if(driver&&(!driver->of_check||driver->of_check(fdt,off,found))){
+		if(driver&&(!driver->of_check||driver->of_check(of_node_get_fdt(node),of_node_legacy_offset(node),found))){
 			if(match)*match=found;
 			return driver;
 		}
@@ -411,9 +407,7 @@ static int driver_call_probe_unlocked(device*dev,bool*admitted){
 		 * hardware topology rather than the FDT traversal order. */
 		r=of_irq_get_parent(&dev->of,&parent);
 		if(unlikely(r!=0))RET(r==ENOENT?ENODEV:r);
-		provider=device_find_owner_by_node(
-			of_node_get_fdt(&parent),parent.node
-		);
+		provider=device_find_owner_by_of_node(&parent);
 		if(unlikely(!provider||!provider->driver||provider->driver->type!=DRIVER_INTC||provider->status!=DEVICE_STARTED||!irq_is_ready())){
 			device_defer_supplier(dev,&parent,"interrupt-parent");
 			RET(EPROBE_DEFER);
@@ -564,8 +558,7 @@ int driver_call_probe(device*dev){
 	spinlock_unlock(&dev->lock);
 	if(trace_probe(dev)){
 		char path[160]="";
-		fdt tree=of_node_get_fdt(&supplier);
-		if(tree&&of_node_full_name(&supplier,path,sizeof(path)))path[0]=0;
+		if(of_node_full_name(&supplier,path,sizeof(path)))path[0]=0;
 		dev_info(dev,"probe result %d at %s, supplier %s %s",
 			error,step?:"",reason?:"",path);
 	}

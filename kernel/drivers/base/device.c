@@ -74,7 +74,7 @@ static void device_index_remove(device*dev){
 static bool device_parent_name(device*parent,device*dev,char*name,size_t length){
 	int written;
 	size_t prefix;
-	if(unlikely(!parent||!dev||!name||length<=DEVICE_ID_HASH_WIDTH+2U||!parent->id[0]||!of_node_get_fdt(&dev->of)))return false;
+	if(unlikely(!parent||!dev||!name||length<=DEVICE_ID_HASH_WIDTH+2U||!parent->id[0]||!of_node_is_valid(&dev->of)))return false;
 	written=snprintf(name,length,"%s@%s",dev->id,parent->id);
 	if(written>0&&(size_t)written<length)return true;
 	prefix=length-DEVICE_ID_HASH_WIDTH-2U;
@@ -85,10 +85,9 @@ static bool device_parent_name(device*parent,device*dev,char*name,size_t length)
 /* Siblings below one device can share a name in different subnodes: their node paths still differ. */
 static bool device_path_name(device*dev,char*name,size_t length){
 	char path[256];
-	fdt tree=of_node_get_fdt(&dev->of);
 	size_t prefix;
 	int written;
-	if(unlikely(!tree||length<=DEVICE_ID_HASH_WIDTH+2U||of_node_full_name(&dev->of,path,sizeof(path))!=0))return false;
+	if(unlikely(length<=DEVICE_ID_HASH_WIDTH+2U||of_node_full_name(&dev->of,path,sizeof(path))!=0))return false;
 	prefix=length-DEVICE_ID_HASH_WIDTH-2U;
 	written=snprintf(name,length,"%.*s@%016"FMT_H64,(int)prefix,dev->id,hash_string(path));
 	return written>0&&(size_t)written<length;
@@ -212,9 +211,9 @@ static void device_numa_sysfs_unregister(device*dev){
 int device_fill_of_node_locked(device*dev,of_node*node){
 	size_t i;
 	uint64_t base=0,len=0;
-	if(unlikely(!dev||!dev->driver||!of_node_get_fdt(node)))RET(EINVAL);
+	if(unlikely(!dev||!dev->driver||!of_node_is_valid(node)))RET(EINVAL);
 	memcpy(&dev->of,node,sizeof(of_node));
-	dev->numa_nid=numa_of_node_nid(of_node_get_fdt(node),node->node);
+	dev->numa_nid=of_node_to_nid(node);
 	if(!dev->id[0])device_fill_name(dev);
 	if(dev->driver->features.mmio)
 		for(i=0;of_get_reg(node,i,&base,&len);i++)
@@ -231,12 +230,12 @@ int device_fill_of_node_physical_locked(device *dev, of_node *node)
 	uint64_t base, length;
 	int r, count;
 
-	if (!dev || !dev->driver || !of_node_get_fdt(node))
+	if (!dev || !dev->driver || !of_node_is_valid(node))
 		return SETERR(EINVAL);
 	if (dev->res)
 		return SETERR(EBUSY);
 	memcpy(&dev->of, node, sizeof(*node));
-	dev->numa_nid=numa_of_node_nid(of_node_get_fdt(node),node->node);
+	dev->numa_nid=of_node_to_nid(node);
 	if (!dev->id[0])
 		device_fill_name(dev);
 	dev->features.physical_resources = true;
@@ -267,22 +266,8 @@ spinlock_lock_func(
 )
 
 int device_fill_of_node_with_parent_locked(device*dev,of_node*node,int parent_node){
-	size_t i;
-	uint64_t base=0,len=0;
-	fdt tree;
-	if(
-		unlikely(
-			!dev||!dev->driver||parent_node<0||
-			(tree=of_node_get_fdt(node))==NULL
-		)
-	)RET(EINVAL);
-	memcpy(&dev->of,node,sizeof(of_node));
-	dev->numa_nid=numa_of_node_nid(tree,node->node);
-	if(!dev->id[0])device_fill_name(dev);
-	if(dev->driver->features.mmio)
-		for(i=0;of_get_reg(node,(int)i,&base,&len);i++)
-			device_mem_add_locked(dev,base,len);
-	RET(0);
+	if(parent_node<0)RET(EINVAL);
+	return device_fill_of_node_locked(dev,node);
 }
 spinlock_lock_func(
 	device_fill_of_node_with_parent,int,
@@ -618,12 +603,11 @@ spinlock_lock_func(
 	(id),&devs_lock,id&&*id,PSETERR(EINVAL)
 )
 
-static device*device_find_node_locked(fdt fdt,int node,bool placeholders){
+static device*device_find_node_locked(of_node*node,bool placeholders){
 	list_ext*l;
 	device*placeholder=NULL;
-	if(unlikely(!fdt||node<0))EPRET(EINVAL);
-	of_node of={.fdt=&fdt,.node=node};
-	device**slot=of_node_device_slot(&of);
+	if(unlikely(!of_node_is_valid(node)))EPRET(EINVAL);
+	device**slot=of_node_device_slot(node);
 	if(slot){
 		for(device*dev=*slot;dev;dev=dev->of_hash_next){
 			if(!dev->driver)continue;
@@ -636,8 +620,7 @@ static device*device_find_node_locked(fdt fdt,int node,bool placeholders){
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(unlikely(!dev||!dev->driver))continue;
-		if(unlikely(fdt!=device_get_fdt_locked(dev)))continue;
-		if(node!=dev->of.node)continue;
+		if(!of_node_equal(node,&dev->of))continue;
 		if(!dev->bus_unmatched)return dev;
 		if(placeholders&&!placeholder)placeholder=dev;
 	}while((l=list_next_ext(l)));
@@ -646,19 +629,37 @@ static device*device_find_node_locked(fdt fdt,int node,bool placeholders){
 }
 
 device*device_find_by_node_locked(fdt fdt,int node){
-	return device_find_node_locked(fdt,node,true);
+	of_node of={.fdt=&fdt,.node=node};
+	return device_find_node_locked(&of,true);
 }
 spinlock_lock_func(
 	device_find_by_node,device*,(fdt fdt,int node),
 	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
 )
 
+device*device_find_by_of_node_locked(of_node*node){
+	return device_find_node_locked(node,true);
+}
+spinlock_lock_func(
+	device_find_by_of_node,device*,(of_node*node),
+	(node),&devs_lock,node,PSETERR(EINVAL)
+)
+
 static device*device_find_owner_by_node_locked(fdt fdt,int node){
-	return device_find_node_locked(fdt,node,false);
+	of_node of={.fdt=&fdt,.node=node};
+	return device_find_node_locked(&of,false);
 }
 spinlock_lock_func(
 	device_find_owner_by_node,device*,(fdt fdt,int node),
 	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
+)
+
+static device*device_find_owner_by_of_node_locked(of_node*node){
+	return device_find_node_locked(node,false);
+}
+spinlock_lock_func(
+	device_find_owner_by_of_node,device*,(of_node*node),
+	(node),&devs_lock,node,PSETERR(EINVAL)
 )
 
 static bool probe_with_parents(device*dev);
@@ -672,7 +673,7 @@ static void probe_provider_children(device*provider,unsigned depth){
 	spinlock_lock(&provider->lock);
 	for(list_ext*entry=list_first_ext(provider->children);entry&&count<ARRAY_SIZE(pending);entry=list_next_ext(entry)){
 		device*child=entry->data;
-		if(child&&child->driver&&!child->of.fdt&&(child->status==DEVICE_STOPPED||child->status==DEVICE_DEFERRED))
+		if(child&&child->driver&&!of_node_is_valid(&child->of)&&(child->status==DEVICE_STOPPED||child->status==DEVICE_DEFERRED))
 			pending[count++]=child;
 	}
 	spinlock_unlock(&provider->lock);
@@ -684,20 +685,23 @@ static void probe_provider_children(device*provider,unsigned depth){
 
 static void probe_supplier_list(device*dev,unsigned depth,const char*list,const char*cells_name,bool clocks_only){
 	const fdt32_t*cells;
-	fdt tree;
 	int length;
-	if(!(tree=of_node_get_fdt(&dev->of))||!(cells=fdt_getprop(tree,dev->of.node,list,&length)))return;
+	if(!(cells=of_get_property(&dev->of,list,&length))||length%(int)sizeof(*cells))return;
 	for(int index=0;index<length/(int)sizeof(*cells);){
 		const fdt32_t*count;
 		device*provider;
-		int node;
-		if(of_find_node_offset_by_phandle(tree,fdt32_to_cpu(cells[index]),&node))return;
-		count=fdt_getprop(tree,node,cells_name,NULL);
-		index+=1+(count?(int)fdt32_to_cpu(*count):0);
+		of_node node;
+		int count_length;
+		if(of_find_node_by_phandle(&dev->of,fdt32_to_cpu(cells[index]),&node))return;
+		count=of_get_property(&node,cells_name,&count_length);
+		if(count&&count_length!=(int)sizeof(*count))return;
+		uint32_t arguments=count?fdt32_to_cpu(*count):0;
+		if(arguments>length/(int)sizeof(*cells)-index-1)return;
+		index+=1+(int)arguments;
 		/* A provider sub-node, such as one PSCI domain, belongs to its parent's device. */
-		provider=device_find_owner_by_node(tree,node);
-		for(int up=0;!provider&&!clocks_only&&up<3&&(node=of_parent_offset(tree,node))>=0;up++)
-			provider=device_find_owner_by_node(tree,node);
+		provider=device_find_owner_by_of_node(&node);
+		for(int up=0;!provider&&!clocks_only&&up<3&&!of_get_parent(&node,&node);up++)
+			provider=device_find_owner_by_of_node(&node);
 		if(!provider||provider==dev||!provider->driver)continue;
 		if(clocks_only&&provider->driver->type!=DRIVER_CLOCK)continue;
 		if(provider->status==DEVICE_STARTED&&!clocks_only)probe_provider_children(provider,depth);

@@ -31,13 +31,16 @@ static int inherited_nid(fdt tree,int node,uint32_t*nid){
 int numa_of_node_nid(const void*tree,int node){
 	fdt fdt_tree=(fdt)tree;
 	of_node of={.fdt=&fdt_tree,.node=node};
+	if(!fdt_tree||node<0||fdt_check_header(fdt_tree))return NUMA_NO_NODE;
+	return of_node_to_nid(&of);
+}
+
+int of_node_to_nid(of_node*node){
 	uint32_t nid=0;
 	numa_topology_t*topology=numa_topology_get();
 	int result=NUMA_NO_NODE;
-	if(!fdt_tree||node<0||fdt_check_header(fdt_tree))return NUMA_NO_NODE;
 	if(!topology||!topology->enabled||topology->source==NUMA_SOURCE_UMA)goto out;
-	if(of_get_numa_id(&of,&nid)||nid>=NUMA_MAX_NODES)
-		goto out;
+	if(of_get_numa_id(node,&nid)||nid>=NUMA_MAX_NODES)goto out;
 	numa_node_t info;
 	if(numa_node_get((int)nid,&info)||!info.possible)goto out;
 	result=(int)nid;
