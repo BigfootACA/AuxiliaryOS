@@ -215,11 +215,12 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
-	if(!a||(a->prot&permissions)!=permissions){
+	file=a&&a->backing&&!has_bit(a->flags,VM_SHARED);
+	/* Only a file-backed populate needs the permissions checked here. */
+	if(!a||(file&&(a->prot&permissions)!=permissions)){
 		spinlock_unlock(&mm->lock);
 		RET(EFAULT);
 	}
-	file=a->backing&&!has_bit(a->flags,VM_SHARED);
 	spinlock_unlock(&mm->lock);
 	return file?mm_populate_user(mm,addr):0;
 }
