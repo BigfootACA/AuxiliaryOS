@@ -678,13 +678,43 @@ out:
 		scsi_host_free(reused);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static void scsi_test_invalid_scan(
+	unsigned int *passed,unsigned int *failed
+){
+	static scsi_host invalid_host={.max_id=2,.max_lun=1};
+	static const struct{
+		scsi_host*host;
+		unsigned target,lun;
+	}cases[]={
+		{NULL,0,0},{&invalid_host,2,0},{&invalid_host,0,1},
+	};
+	scsi_device*device=(scsi_device*)(uintptr_t)1;
+	unsigned before=scsi_test_scan_state_allocations(),allocations=0;
+	bool ok=true;
+
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		int r=scsi_scan_target(cases[i].host,cases[i].target,
+			cases[i].lun,&device);
+		allocations=scsi_test_scan_state_allocations()-before;
+		if(r!=EINVAL||device)ok=false;
+		if(allocations)ok=false;
+	}
+	if(ok)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: reject invalid scans without allocating state");
+	}
+}
+#endif
+
 static int scsi_selftest(void){
 	static bool ran;
 	static int result;
 	scsi_host*h;
 	scsi_device*d,*absent,*boot=NULL;
 	gendisk*partition=NULL;
-	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE],cdb[6]={0};
+	static uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE],cdb[6];
 	uint64_t blocks;
 	uint32_t size;
 	unsigned passed=0,failed=0;
@@ -903,6 +933,9 @@ static int scsi_selftest(void){
 	scsi_test_vpd(&passed, &failed);
 	scsi_test_serial(&passed, &failed);
 	scsi_test_host_number(&passed, &failed);
+#ifdef CONFIG_FULL_SELFTEST
+	scsi_test_invalid_scan(&passed,&failed);
+#endif
 done:
 	if(h){
 		(void)scsi_remove_host(h);

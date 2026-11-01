@@ -25,5 +25,8 @@ extern int scsi_execute_crypt_flags(
 extern void scsi_put_be16(void*value,uint16_t data);
 extern void scsi_put_be32(void*value,uint32_t data);
 extern void scsi_put_be64(void*value,uint64_t data);
+#ifdef CONFIG_FULL_SELFTEST
+extern unsigned scsi_test_scan_state_allocations(void);
+#endif
 
 #endif

@@ -24,6 +24,14 @@
 #define SCSI_SENSE_KEY_NOT_READY 0x02U
 #define SCSI_SENSE_KEY_UNIT_ATTENTION 0x06U
 
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned scsi_scan_state_allocations;
+
+unsigned scsi_test_scan_state_allocations(void){
+	return __atomic_load_n(&scsi_scan_state_allocations,__ATOMIC_RELAXED);
+}
+#endif
+
 static bool scsi_scan_decode_sense(const uint8_t*sense,unsigned*key,unsigned*asc){
 	unsigned response=sense[0]&0x7fU;
 	if(response==0x70U||response==0x71U){
@@ -91,74 +99,117 @@ static void scsi_disk_update_policy(scsi_device*d,bool write_protected,bool know
 	blk_disk_notify_policy_change(disk);
 }
 
-int scsi_scan_target(scsi_host*h,unsigned target,unsigned lun,scsi_device**out){
-	uint8_t inquiry[36];
-	scsi_device probe={.host=h,.target=target,.lun=lun,.online=true},*d;
+typedef struct scsi_scan_target_state{
+	scsi_host*host;
+	unsigned target,lun;
+	scsi_device**out;
+	scsi_device probe,*device;
+	uint8_t*inquiry;
 	uint64_t capacity;
 	uint32_t sector_size;
+	bool write_protected,known;
+	int r;
+}scsi_scan_target_state;
+
+static void scsi_scan_target_done(scsi_scan_target_state*state){
+	mutex_unlock(&state->host->scan_lock);
+	free(state->inquiry);
+}
+
+static void scsi_scan_target_fail(scsi_scan_target_state*state){
+	free(state->device);
+	state->device=NULL;
+}
+
+static int scsi_scan_target_do(scsi_scan_target_state*state){
+	scsi_device*d;
+	state->r=mutex_lock(&state->host->scan_lock);
+	if(state->r){
+		free(state->inquiry);
+		state->inquiry=NULL;
+		return state->r;
+	}
+	if(!state->host->registered||!state->host->online){state->r=ENODEV;goto done;}
+	d=scsi_device_lookup_locked(state->host,state->target,state->lun);
+	if(d){
+		state->r=state->out&&!(*state->out=scsi_device_get(d))?ENODEV:0;
+		goto done;
+	}
+	memzero(state->inquiry,36);
+	state->r=scsi_inquiry(&state->probe,state->inquiry,36);
+	if(state->r)goto done;
+	if((state->inquiry[0]&0xe0)==0x60||
+		(state->inquiry[0]&0x1f)==SCSI_TYPE_NO_DEVICE){state->r=ENODEV;goto done;}
+	state->device=zalloc(sizeof(*state->device));
+	if(!state->device){state->r=ENOMEM;goto done;}
+	d=state->device,d->host=state->host,d->target=state->target,d->lun=state->lun;
+	d->online=true,d->users=1;
+	d->boot_lun=state->host->allow_boot_luns&&state->lun>=SCSI_WLUN_BOOT_FIRST&&
+		state->lun<=SCSI_WLUN_BOOT_LAST;
+	spinlock_init(&d->ref_lock);
+	d->type=state->inquiry[0]&0x1f,d->removable=!!(state->inquiry[1]&0x80);
+	inquiry_string(d->vendor,sizeof(d->vendor),state->inquiry+8,8);
+	inquiry_string(d->model,sizeof(d->model),state->inquiry+16,16);
+	inquiry_string(d->revision,sizeof(d->revision),state->inquiry+32,4);
+	if(d->type==SCSI_TYPE_DISK||d->type==SCSI_TYPE_ROM){
+		state->r=scsi_scan_test_unit_ready(d);
+		if(state->r)goto fail;
+		state->r=scsi_read_capacity(d,&state->capacity,&state->sector_size);
+		if(state->r)goto fail;
+		if(!state->capacity||state->sector_size<BLOCK_SECTOR_SIZE||
+			state->sector_size%BLOCK_SECTOR_SIZE||
+			state->capacity>UINT64_MAX/(state->sector_size/BLOCK_SECTOR_SIZE)){
+			state->r=EOVERFLOW;goto fail;
+		}
+		d->logical_blocks=state->capacity,d->sector_size=state->sector_size;
+		state->known=true;
+		if(d->boot_lun)state->write_protected=true;
+		else if(scsi_mode_sense_write_protected(d,&state->write_protected))
+			state->write_protected=true,state->known=false;
+		/* Discard is never issued under a read-only host, so do not probe for it. */
+		if(d->type==SCSI_TYPE_DISK&&!(state->host->readonly_policy&&
+			state->host->readonly_policy->enabled))
+			(void)scsi_probe_discard(d);
+		state->r=state->host->template->prepare_device?
+			state->host->template->prepare_device(d):0;
+		if(state->r)state->write_protected=true,state->known=false;
+		if(d->ufs_write_protected)state->write_protected=true;
+		if(d->ufs_info_valid)state->known=true;
+		d->write_protected=state->write_protected;
+		d->write_protected_known=state->known;
+		if(unlikely((state->r=scsi_disk_add(d))!=0))goto fail;
+	}
+	d->next=state->host->devices,state->host->devices=d,state->host->device_count++;
+	if(state->out)*state->out=scsi_device_get(d);
+	log_info("scsi%u:%u:%u: %s %s %s type %u",state->host->host_no,state->target,
+		state->lun,d->vendor,d->model,d->revision,d->type);
+	state->r=0;
+	goto done;
+fail:
+	scsi_scan_target_fail(state);
+done:
+	scsi_scan_target_done(state);
+	return state->r;
+}
+
+int scsi_scan_target(scsi_host*h,unsigned target,unsigned lun,scsi_device**out){
+	scsi_scan_target_state*state;
 	int r;
 	if(out)*out=NULL;
 	if(unlikely(!h||target>=h->max_id||!scsi_lun_allowed(h,lun)))RET(EINVAL);
-	if(unlikely((r=mutex_lock(&h->scan_lock))!=0))return r;
-	if(unlikely(!h->registered||!h->online)){
-		r=ENODEV;
-		goto done;
-	}
-	if((d=scsi_device_lookup_locked(h,target,lun))){
-		if(out&&unlikely(!(*out=scsi_device_get(d))))r=ENODEV;
-		else r=0;
-		goto done;
-	}
-	memzero(inquiry,sizeof(inquiry));
-	if(unlikely((r=scsi_inquiry(&probe,inquiry,sizeof(inquiry)))!=0))goto done;
-	if((inquiry[0]&0xe0)==0x60||(inquiry[0]&0x1f)==SCSI_TYPE_NO_DEVICE){
-		r=ENODEV;
-		goto done;
-	}
-	if(unlikely(!(d=zalloc(sizeof(*d))))){
-		r=ENOMEM;
-		goto done;
-	}
-	d->host=h,d->target=target,d->lun=lun,d->online=true,d->users=1;
-	d->boot_lun=h->allow_boot_luns&&lun>=SCSI_WLUN_BOOT_FIRST&&
-		lun<=SCSI_WLUN_BOOT_LAST;
-	spinlock_init(&d->ref_lock);
-	d->type=inquiry[0]&0x1f,d->removable=!!(inquiry[1]&0x80);
-	inquiry_string(d->vendor,sizeof(d->vendor),inquiry+8,8);
-	inquiry_string(d->model,sizeof(d->model),inquiry+16,16);
-	inquiry_string(d->revision,sizeof(d->revision),inquiry+32,4);
-	if(d->type==SCSI_TYPE_DISK||d->type==SCSI_TYPE_ROM){
-		bool write_protected;
-		if(unlikely((r=scsi_scan_test_unit_ready(d))!=0))goto fail;
-		if(unlikely((r=scsi_read_capacity(d,&capacity,&sector_size))!=0))goto fail;
-		if(unlikely(!capacity||sector_size<BLOCK_SECTOR_SIZE||sector_size%BLOCK_SECTOR_SIZE||capacity>UINT64_MAX/(sector_size/BLOCK_SECTOR_SIZE))){
-			r=EOVERFLOW;
-			goto fail;
-		}
-		d->logical_blocks=capacity,d->sector_size=sector_size;
-		bool known=true;
-		if(d->boot_lun)write_protected=true;
-		else if(scsi_mode_sense_write_protected(d,&write_protected))
-			write_protected=true,known=false;
-		/* Discard is never issued under a read-only host, so do not probe for it. */
-		if(d->type==SCSI_TYPE_DISK&&!(h->readonly_policy&&h->readonly_policy->enabled))
-			(void)scsi_probe_discard(d);
-		r=h->template->prepare_device?h->template->prepare_device(d):0;
-		if(r)write_protected=true,known=false;
-		if(d->ufs_write_protected)write_protected=true;
-		if(d->ufs_info_valid)known=true;
-		d->write_protected=write_protected,d->write_protected_known=known;
-		if(unlikely((r=scsi_disk_add(d))!=0))goto fail;
-	}
-	d->next=h->devices,h->devices=d,h->device_count++;
-	if(out)*out=scsi_device_get(d);
-	log_info("scsi%u:%u:%u: %s %s %s type %u",h->host_no,target,lun,d->vendor,d->model,d->revision,d->type);
-	r=0;
-	goto done;
-fail:
-	free(d);
-	done:
-	mutex_unlock(&h->scan_lock);
+	state=malloc(sizeof(*state));
+	if(unlikely(!state))RET(ENOMEM);
+#ifdef CONFIG_FULL_SELFTEST
+	__atomic_add_fetch(&scsi_scan_state_allocations,1,__ATOMIC_RELAXED);
+#endif
+	memzero(state,sizeof(*state));
+	state->host=h,state->target=target,state->lun=lun,state->out=out;
+	state->probe.host=h,state->probe.target=target,state->probe.lun=lun;
+	state->probe.online=true;
+	state->inquiry=malloc(36);
+	if(!state->inquiry){free(state);return ENOMEM;}
+	r=scsi_scan_target_do(state);
+	free(state);
 	return r;
 }
 
