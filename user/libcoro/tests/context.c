@@ -22,6 +22,7 @@ extern int coro_scheduler_test(void);
 extern int coro_bus_sync_test(void);
 extern int coro_process_file_test(void);
 extern int coro_http_test(void);
+extern int coro_native_abi_test(void);
 
 static int telnet_login_helper(void){
 	for(int fd=3;fd<1024;fd++)if(fcntl(fd,F_GETFD)>=0){
@@ -117,6 +118,7 @@ static void error_entry(void*arg){
 int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--http-test"))return coro_http_test();
 	if(argc>1&&!strcmp(argv[1],"--process-test"))return coro_process_file_test();
+	if(argc>1&&!strcmp(argv[1],"--native-test"))return coro_native_abi_test();
 	if(argc>1&&!strcmp(argv[1],"--fatal-test"))return fatal_test();
 	if(getenv("CORO_TELNET_LOGIN"))return telnet_login_helper();
 	if(argc>1&&!strcmp(argv[1],"--altstack-default")){
@@ -152,6 +154,7 @@ int main(int argc,char**argv){
 	}
 	__coro_context_init(&child,&stack,entry,&stack);
 	int failed=0;
+	failed|=coro_native_abi_test();
 	if(fatal_test()){
 		printf("FAIL: runtime fatal handler did not preserve SIGSEGV\n");
 		failed=1;

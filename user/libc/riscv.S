@@ -16,8 +16,18 @@ syscall:
 .globl __clone
 .type __clone,@function
 __clone:
+	mv t0,a0
+	mv t1,a3
+	mv a0,a2
+	mv a2,a4
+	mv a3,a6
+	mv a4,a5
 	li a7,220
 	ecall
+	bnez a0,1f
+	mv a0,t1
+	jr t0
+1:
 	ret
 .size __clone,.-__clone
 .globl __set_thread_pointer

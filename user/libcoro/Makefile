@@ -19,6 +19,7 @@ target-flags-user-libcoro.so += -Wl,-soname,libcoro.so
 target-user += $(O)/user/libcoro.stripped.so
 
 target-user-coro-selftest += $(O)/user/libcoro/tests/context.c.o
+target-user-coro-selftest += $(O)/user/libcoro/tests/native-abi.c.o
 target-user-coro-selftest += $(O)/user/libcoro/tests/altstack.c.o
 target-user-coro-selftest += $(O)/user/libcoro/tests/scheduler.c.o
 target-user-coro-selftest += $(O)/user/libcoro/tests/bus-sync.c.o

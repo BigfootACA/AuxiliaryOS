@@ -24,7 +24,7 @@ typedef enum memory_order{
 }memory_order;
 
 #define ATOMIC_VAR_INIT(_v) (_v)
-#define atomic_init(_p,_v) __atomic_store_n((_p),(_v),__ATOMIC_RELAXED)
+#define atomic_init(_p,_v) __atomic_store_n(__atomic_ptr(_p),(_v),__ATOMIC_RELAXED)
 
 typedef _Atomic _Bool atomic_bool;
 typedef _Atomic char atomic_char;
@@ -61,19 +61,21 @@ typedef _Atomic ptrdiff_t atomic_ptrdiff_t;
 
 #define atomic_thread_fence(_o) __atomic_thread_fence((_o))
 #define atomic_signal_fence(_o) __atomic_signal_fence((_o))
-#define atomic_is_lock_free(_p) __atomic_is_lock_free(sizeof(*(_p)),(_p))
-#define atomic_store_explicit(_p,_v,_o) __atomic_store_n((_p),(_v),(_o))
-#define atomic_load_explicit(_p,_o) __atomic_load_n((_p),(_o))
-#define atomic_exchange_explicit(_p,_v,_o) __atomic_exchange_n((_p),(_v),(_o))
+/* Clang rejects atomic-qualified pointers in the typed __atomic builtins. */
+#define __atomic_ptr(_p) ((__typeof_unqual__(*(_p))*)(_p))
+#define atomic_is_lock_free(_p) __atomic_is_lock_free(sizeof(*(_p)),__atomic_ptr(_p))
+#define atomic_store_explicit(_p,_v,_o) __atomic_store_n(__atomic_ptr(_p),(_v),(_o))
+#define atomic_load_explicit(_p,_o) __atomic_load_n(__atomic_ptr(_p),(_o))
+#define atomic_exchange_explicit(_p,_v,_o) __atomic_exchange_n(__atomic_ptr(_p),(_v),(_o))
 #define atomic_compare_exchange_strong_explicit(_p,_e,_d,_s,_f) \
-	__atomic_compare_exchange_n((_p),(_e),(_d),false,(_s),(_f))
+	__atomic_compare_exchange_n(__atomic_ptr(_p),(_e),(_d),false,(_s),(_f))
 #define atomic_compare_exchange_weak_explicit(_p,_e,_d,_s,_f) \
-	__atomic_compare_exchange_n((_p),(_e),(_d),true,(_s),(_f))
-#define atomic_fetch_add_explicit(_p,_v,_o) __atomic_fetch_add((_p),(_v),(_o))
-#define atomic_fetch_sub_explicit(_p,_v,_o) __atomic_fetch_sub((_p),(_v),(_o))
-#define atomic_fetch_or_explicit(_p,_v,_o) __atomic_fetch_or((_p),(_v),(_o))
-#define atomic_fetch_xor_explicit(_p,_v,_o) __atomic_fetch_xor((_p),(_v),(_o))
-#define atomic_fetch_and_explicit(_p,_v,_o) __atomic_fetch_and((_p),(_v),(_o))
+	__atomic_compare_exchange_n(__atomic_ptr(_p),(_e),(_d),true,(_s),(_f))
+#define atomic_fetch_add_explicit(_p,_v,_o) __atomic_fetch_add(__atomic_ptr(_p),(_v),(_o))
+#define atomic_fetch_sub_explicit(_p,_v,_o) __atomic_fetch_sub(__atomic_ptr(_p),(_v),(_o))
+#define atomic_fetch_or_explicit(_p,_v,_o) __atomic_fetch_or(__atomic_ptr(_p),(_v),(_o))
+#define atomic_fetch_xor_explicit(_p,_v,_o) __atomic_fetch_xor(__atomic_ptr(_p),(_v),(_o))
+#define atomic_fetch_and_explicit(_p,_v,_o) __atomic_fetch_and(__atomic_ptr(_p),(_v),(_o))
 
 #define atomic_store(_p,_v) atomic_store_explicit((_p),(_v),memory_order_seq_cst)
 #define atomic_load(_p) atomic_load_explicit((_p),memory_order_seq_cst)
@@ -91,8 +93,8 @@ typedef _Atomic ptrdiff_t atomic_ptrdiff_t;
 typedef struct atomic_flag{ _Atomic unsigned char value; }atomic_flag;
 #define ATOMIC_FLAG_INIT {0}
 #define atomic_flag_test_and_set_explicit(_p,_o) \
-	__atomic_test_and_set(&(_p)->value,(_o))
-#define atomic_flag_clear_explicit(_p,_o) __atomic_clear(&(_p)->value,(_o))
+	__atomic_test_and_set(__atomic_ptr(&(_p)->value),(_o))
+#define atomic_flag_clear_explicit(_p,_o) __atomic_clear(__atomic_ptr(&(_p)->value),(_o))
 #define atomic_flag_test_and_set(_p) \
 	atomic_flag_test_and_set_explicit((_p),memory_order_seq_cst)
 #define atomic_flag_clear(_p) \

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"frame-x86_64.h"
-/* mov $139,%eax; syscall; ud2 -- the kernel's asm-generic syscall numbers. */
-const uint8_t signal_sigtramp[9]={0xb8,139,0,0,0,0x0f,0x05,0x0f,0x0b};
+/* mov $15,%eax; syscall; ud2 -- __NR_rt_sigreturn on x86_64. */
+const uint8_t signal_sigtramp[9]={0xb8,15,0,0,0,0x0f,0x05,0x0f,0x0b};
 
 #define GPRS(OP) \
 	OP(r8) OP(r9) OP(r10) OP(r11) OP(r12) OP(r13) OP(r14) OP(r15) \

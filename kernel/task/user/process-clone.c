@@ -156,6 +156,9 @@ intn_t task_clone(
 	// this is what makes fork return 0 in the child and a pid in the parent
 	user_context_set_fork_result(saved);
 	user_context_set_stack(saved,stack);
+#if defined(HAVE_cpu_context_riscv)
+	if(flags&CLONE_SETTLS)saved->riscv.gregs[4]=tls;
+#endif
 	child->arg=saved;
 	child->mm=mm;
 	mm=NULL;

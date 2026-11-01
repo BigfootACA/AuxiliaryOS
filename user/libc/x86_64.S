@@ -4,7 +4,7 @@
 
 .section .text,"ax",@progbits
 
-/* AuxiliaryOS keeps the asm-generic syscall numbers on every architecture. */
+/* Linux x86_64 syscall register ABI. */
 DECL_ASM_FUNC(syscall)
 	mov %rdi,%rax
 	mov %rsi,%rdi
@@ -24,9 +24,9 @@ DECL_ASM_FUNC(__clone)
 	mov %rcx,8(%rsi)
 	mov %rdx,%rdi
 	mov %r8,%rdx
-	mov %r9,%r10
-	mov 8(%rsp),%r8
-	mov $220,%eax
+	mov %r9,%r8
+	mov 8(%rsp),%r10
+	mov $56,%eax
 	syscall
 	test %rax,%rax
 	jnz 1f
@@ -34,7 +34,7 @@ DECL_ASM_FUNC(__clone)
 	pop %rdi
 	call *%rax
 	mov %eax,%edi
-	mov $93,%eax
+	mov $60,%eax
 	syscall
 	ud2
 1:	ret

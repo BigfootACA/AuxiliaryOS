@@ -166,7 +166,8 @@ static int realtime_ensure(void){
 	frequency=timer_read_freq();
 	if(!frequency)RET(ENODEV);
 	result=rtc_read_time(&initial);
-	if(result)return result;
+	if(result==ENODEV)initial=(timespec){0};
+	else if(result)return result;
 	if(initial.tv_nsec<0||initial.tv_nsec>=INT64_C(1000000000))RET(EINVAL);
 	tick=timer_read_tick();
 	spinlock_lock(&realtime_lock);

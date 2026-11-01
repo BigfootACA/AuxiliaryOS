@@ -22,7 +22,7 @@ int coro_supported(void){
 	return -1;
 #elif defined(__x86_64__)
 	unsigned long status=0;
-	long r=syscall(244,0x5005,(uintptr_t)&status,0,0,0,0);
+	long r=syscall(158,0x5005,(uintptr_t)&status,0,0,0,0);
 	if((r==0&&(status&1))||(r<0&&r!=-EINVAL&&r!=-ENOSYS)){
 		errno=ENOTSUP;
 		return -1;

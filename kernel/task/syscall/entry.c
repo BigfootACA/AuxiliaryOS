@@ -7,13 +7,16 @@
 #include<reference/esr.h>
 #endif
 #include<context.h>
+#if defined(HAVE_cpu_context_x86_64)
+#include<tls.h>
+#endif
 #include"../task.h"
 #include<platform.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 
 #if defined(HAVE_cpu_context_x86_64)
-static uintn_t x86_64_syscall_number(uintn_t nr){
+static long x86_64_syscall_number(uintn_t nr){
 	switch(nr){
 		case 0:return SYS_read;
 		case 1:return SYS_write;
@@ -26,6 +29,7 @@ static uintn_t x86_64_syscall_number(uintn_t nr){
 		case 12:return SYS_brk;
 		case 13:return SYS_rt_sigaction;
 		case 14:return SYS_rt_sigprocmask;
+		case 15:return SYS_rt_sigreturn;
 		case 16:return SYS_ioctl;
 		case 17:return SYS_pread64;
 		case 18:return SYS_pwrite64;
@@ -102,6 +106,7 @@ static uintn_t x86_64_syscall_number(uintn_t nr){
 		case 141:return SYS_setpriority;
 		case 155:return SYS_pivot_root;
 		case 157:return SYS_prctl;
+		case 158:return SYS_arch_prctl;
 		case 159:return SYS_adjtimex;
 		case 161:return SYS_chroot;
 		case 162:return SYS_sync;
@@ -168,8 +173,11 @@ static uintn_t x86_64_syscall_number(uintn_t nr){
 		case 308:return SYS_setns;
 		case 318:return SYS_getrandom;
 		case 319:return SYS_memfd_create;
+		case 424:return SYS_pidfd_send_signal;
+		case 434:return SYS_pidfd_open;
 		case 436:return SYS_close_range;
-		default:return nr;
+		case 438:return SYS_pidfd_getfd;
+		default:return -ENOSYS;
 	}
 }
 #endif
@@ -304,7 +312,22 @@ bool syscall_handle(cpu_context*ctx){
 			syscall_dispatch(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5));
 	}
 #elif defined(HAVE_cpu_context_x86_64)
-	cpu->rax=(uint64_t)syscall_dispatch(x86_64_syscall_number(cpu->rax),cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
+	{
+		long nr=x86_64_syscall_number(cpu->rax);
+		intn_t result;
+		uint64_t args[]={cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,
+			cpu->r8,cpu->r9};
+		if(cpu->rax==56){
+			args[3]=cpu->r8;
+			args[4]=cpu->r10;
+		}
+		if(nr>=0)result=syscall_dispatch((uintn_t)nr,args[0],args[1],
+			args[2],args[3],args[4],args[5]);
+		else if(cpu->rax>=65536)result=syscall_dispatch((uintn_t)cpu->rax,
+			args[0],args[1],args[2],args[3],args[4],args[5]);
+		else result=-ENOSYS;
+		cpu->rax=(uint64_t)result;
+	}
 #elif defined(HAVE_cpu_context_riscv)
 	cpu->gregs[10]=(uintn_t)syscall_dispatch(cpu->gregs[17],cpu->gregs[10],
 		cpu->gregs[11],cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],

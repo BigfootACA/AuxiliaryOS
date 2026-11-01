@@ -94,17 +94,76 @@ long double strtold(const char*restrict text,char**restrict end){
 	return result;
 }
 
+static double scale10d(double value,int exponent){
+	unsigned magnitude;
+	double factor=10.0;
+	if(exponent<0)magnitude=(unsigned)(-(exponent+1))+1U;
+	else magnitude=(unsigned)exponent;
+	while(magnitude){
+		if(magnitude&1U)value=exponent<0?value/factor:value*factor;
+		magnitude>>=1;
+		if(magnitude)factor*=factor;
+	}
+	return value;
+}
+
 double strtod(const char*restrict text,char**restrict end){
-	long double value=strtold(text,end);
-	double result=(double)value;
-	if((value>DBL_MAX||value<-DBL_MAX)||(result==0.0&&value!=0.0L))errno=ERANGE;
+	const char*start=text,*at,*special_end,*exponent_start;
+	double value=0.0,fraction=0.1,result;
+	int negative=0,exponent=0,exponent_negative=0,digits=0;
+	if(!text){errno=EINVAL;if(end)*end=NULL;return 0.0;}
+	while(isspace((unsigned char)*text))text++;
+	at=text;
+	if(*at=='+'||*at=='-')negative=*at++=='-';
+	if(keyword(at,"infinity",&special_end)||keyword(at,"inf",&special_end)){
+		if(end)*end=(char*)special_end;
+		return negative?-INFINITY:INFINITY;
+	}
+	if(keyword(at,"nan",&special_end)){
+		at=special_end;
+		if(*at=='('){
+			const char*close=strchr(at+1,')');
+			if(close)at=close+1;
+		}
+		if(end)*end=(char*)at;
+		return negative?-NAN:NAN;
+	}
+	while(isdigit((unsigned char)*at)){
+		value=value*10.0+(double)(*at++-'0');
+		digits=1;
+	}
+	if(*at=='.'){
+		at++;
+		while(isdigit((unsigned char)*at)){
+			value+=(double)(*at++-'0')*fraction;
+			fraction*=0.1;
+			digits=1;
+		}
+	}
+	if(!digits){if(end)*end=(char*)start;return 0.0;}
+	if(*at=='e'||*at=='E'){
+		exponent_start=at++;
+		if(*at=='+'||*at=='-')exponent_negative=*at++=='-';
+		if(!isdigit((unsigned char)*at))at=exponent_start;
+		else{
+			while(isdigit((unsigned char)*at)){
+				if(exponent<10000)exponent=exponent*10+(*at-'0');
+				at++;
+			}
+			if(exponent_negative)exponent=-exponent;
+		}
+	}
+	result=scale10d(value,exponent);
+	if(negative)result=-result;
+	if(isinf(result)||(result==0.0&&value!=0.0))errno=ERANGE;
+	if(end)*end=(char*)at;
 	return result;
 }
 
 float strtof(const char*restrict text,char**restrict end){
-	long double value=strtold(text,end);
+	double value=strtod(text,end);
 	float result=(float)value;
-	if((value>FLT_MAX||value<-FLT_MAX)||(result==0.0F&&value!=0.0L))errno=ERANGE;
+	if((value>FLT_MAX||value<-FLT_MAX)||(result==0.0F&&value!=0.0))errno=ERANGE;
 	return result;
 }
 

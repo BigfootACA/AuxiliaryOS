@@ -2,8 +2,14 @@
 #include<errno.h>
 #include<syscall.h>
 
+#if defined(__x86_64__)
+#define SYS_sigaltstack 131
+#else
+#define SYS_sigaltstack 132
+#endif
+
 int sigaltstack(const stack_t*stack,stack_t*old){
-	long r=syscall(132,(uintptr_t)stack,(uintptr_t)old,0,0,0,0);
+	long r=syscall(SYS_sigaltstack,(uintptr_t)stack,(uintptr_t)old,0,0,0,0);
 	if(r<0){errno=(int)-r;return -1;}
 	return 0;
 }
