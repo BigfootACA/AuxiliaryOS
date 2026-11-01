@@ -109,7 +109,12 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(ipcbus_view_type(data)==IPCBUS_TYPE_NULL)ipcbus_write_null(writer);
 	else ipcbus_write_blob(writer,data_bytes,data_len);
 	ipcbus_write_map_end(writer);
-	return writer->error?-writer->error:0;
+	if(writer->error){
+		int r=-writer->error;
+		ipcbus_writer_fini(writer);
+		return r;
+	}
+	return 0;
 }
 
 /* The menu only needs the boot namespace and never variable payloads. */

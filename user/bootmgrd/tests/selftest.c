@@ -364,6 +364,14 @@ static void test_entries(void){
 	disks=1;
 	check(set_devices(1)==0,"the test counts its own devices");
 	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,"the daemon serves once its first scan is done");
+	{
+		ipcbus_result result={0};
+		check(drop_to(BOOTMGRD_BOOT_GID,false),"an unprivileged process at startup");
+		check(ipcbus_read_property(client,TEST_PATH,"Runtimes",&result)<0&&errno==EACCES,
+			"the initial runtime summary already has the boot group permission");
+		ipcbus_result_release(client,&result);
+		check(restore_root(),"restore root after checking the initial permission");
+	}
 	check(read_entries(&list,&generation)==0&&generation==1&&list.count==1,"the first scan is published");
 	if(list.count==1)check(
 		!strcmp(list.entries[0].id,"disk0")&&!strcmp(list.entries[0].title,"Disk 0")&&
@@ -560,6 +568,44 @@ static void test_efi_api(void){
 	(void)saved;
 }
 
+static int32_t hijack(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
+	(void)bus;(void)call;(void)message;(void)data;
+	return 0;
+}
+
+static void test_namespace(void){
+	int method,error;
+	bootmgrd_close(&server);
+	check(drop_to(BOOTMGRD_BOOT_GID,false),"an unprivileged process during a restart");
+	method=ipcbus_create_method(client,TEST_PATH,"Boot",hijack,NULL);
+	error=errno;
+	check(method<0&&error==EACCES,"cannot replace the privileged Boot method");
+	if(method>=0)ipcbus_close(method);
+	method=ipcbus_create_method(client,TEST_PATH,"EfiVariables",hijack,NULL);
+	error=errno;
+	check(method<0&&error==EACCES,"cannot replace the EFI variable view");
+	if(method>=0)ipcbus_close(method);
+	check(restore_root(),"restore root after the restart boundary");
+}
+
+static void test_missing_watch(void){
+	int64_t state=0;
+	ipcbus_result result={0};
+	ipcbus_close(efi_changed);
+	check(set_runtimes(3)==0,"the kernel changes before Changed exists");
+	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,"start without Changed");
+	ipcbus_close(server.runtimes_watch);
+	server.runtimes_watch=-1;
+	check(set_runtimes(4)==0,"the kernel changes without a subscription");
+	(void)bootmgrd_step(&server,0);
+	check(runtime_summary(&state,&result)&&state==4,
+		"a missing Changed subscription still refreshes runtimes");
+	ipcbus_result_release(client,&result);
+	efi_changed=ipcbus_create_channel(client,TEST_EFI,"Changed");
+	(void)bootmgrd_step(&server,0);
+	check(server.runtimes_watch>=0,"bootmgrd retries the Changed subscription");
+}
+
 int main(void){
 	boot_calls=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
 	if(boot_calls==MAP_FAILED){
@@ -576,6 +622,8 @@ int main(void){
 	test_entries();
 	test_boot();
 	test_efi_api();
+	test_namespace();
+	test_missing_watch();
 	bootmgrd_close(&server);
 	(void)ipcbus_destroy(client);
 	if(failures){

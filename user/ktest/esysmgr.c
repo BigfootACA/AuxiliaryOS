@@ -863,9 +863,26 @@ static void test_whoami(void){
 	call("Stop","test-whoami");
 }
 
+static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud);
+
 static void test_activation(void){
 	ipcbus_result res={0};
 	const char*answer;
+	int status=0;
+	check(field_is("test-activated","status","stopped"),
+		"the activated service has never started");
+	pid_t pid=fork();
+	if(!pid){
+		int b,method,error;
+		if(setgroups(0,NULL)||setgid(1001)||setuid(1001)||(b=ipcbus_create())<0)_exit(2);
+		method=ipcbus_create_method(b,"/test/esysmgr","Hijack",pong,NULL);
+		error=errno;
+		(void)ipcbus_destroy(b);
+		_exit(method<0&&error==EACCES?0:1);
+	}
+	if(pid>0)while(waitpid(pid,&status,0)<0&&errno==EINTR);
+	check(pid>0&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"unit loading protects an activation prefix before the first service start");
 	check(!ipcbus_call_method(bus,"/test/esysmgr","Ping",NULL,&res)&&(answer=ipcbus_view_string(res.value,NULL))&&!strcmp(answer,"pong"),
 		"calling a method nobody serves starts the service that does");
 	ipcbus_result_release(bus,&res);

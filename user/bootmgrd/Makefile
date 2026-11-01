@@ -21,3 +21,8 @@ target-user-bootmgrd-startup-test += $(O)/user/bootmgrd/tests/startup.c.o
 target-user-bootmgrd-startup-test += $(target-user-bootmgrd-core)
 target-flags-user-bootmgrd-startup-test.elf += -Wl,--wrap=ipcbus_create_method
 $(O)/user/bootmgrd-startup-test.elf: $(target-user-bootmgrd-startup-test)
+
+target-user-bootmgrd-efi-error-test += $(O)/user/bootmgrd/tests/writer-error.c.o
+target-user-bootmgrd-efi-error-test += $(O)/user/bootmgrd/efi.c.o
+target-flags-user-bootmgrd-efi-error-test.elf += -Wl,--wrap=ipcbus_write_map_end
+$(O)/user/bootmgrd-efi-error-test.elf: $(target-user-bootmgrd-efi-error-test)

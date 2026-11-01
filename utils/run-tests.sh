@@ -1285,6 +1285,11 @@ fi
 run_case "bootmgrd-startup" 1 yes "loglevel=6 rdinit=/bin/bootmgrd-startup-test poweroff_after_test"
 expect_in "bootmgrd-startup" "$LOGDIR/bootmgrd-startup.log" \
 	'bootmgrd startup: passed' "unprivileged startup calls never reach privileged backends"
+run_case "bootmgrd-writer" 1 yes \
+	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
+expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
+	'EFI writer error: passed' "EFI serialization failure releases the writer"
+
 # ---------------------------------------------------------------- summary
 say ""
 if [ "$FAILURES" = 0 ];then

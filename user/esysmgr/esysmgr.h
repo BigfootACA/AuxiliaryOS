@@ -412,6 +412,7 @@ extern const char*shutdown_kind_name(shutdown_kind kind);
 extern int bus_init(void);
 extern void bus_unit_changed(unit*u);
 extern int bus_add_activator(unit*u,const char*prefix);
+extern int bus_protect_unit(unit*u);
 extern void bus_remove_activators(unit*u);
 // after a load: every service's bus-activate prefixes, and no others, have an activator
 extern void bus_sync_activators(void);

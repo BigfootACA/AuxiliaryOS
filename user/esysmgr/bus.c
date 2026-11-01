@@ -530,6 +530,15 @@ static void activator_free(activator*a){
 	free(a);
 }
 
+int bus_protect_unit(unit*u){
+	char**prefixes=service_bus_prefixes(u);
+	for(size_t i=0;prefixes&&prefixes[i];i++){
+		if(bus<0)return ENOTCONN;
+		if(ipcbus_set_policy(bus,prefixes[i],0,-1)<0)return errno;
+	}
+	return 0;
+}
+
 int bus_add_activator(unit*u,const char*prefix){
 	activator*a;
 	int e;

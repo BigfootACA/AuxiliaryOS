@@ -86,6 +86,7 @@ static int bootmgrd_publish_runtimes(bootmgrd*state){
 		state->bus,state->path,"Runtimes",IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	))>=0){
 		state->runtimes=result;
+		result=0;
 	}
 	if(state->runtimes>=0&&!result)result=bootmgrd_restrict(state->runtimes,0440);
 	ipcbus_writer_fini(&writer);
@@ -281,6 +282,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	state->devices_seen=-1;
 	if((state->bus=ipcbus_create())<0)return -1;
 	if(ipcbus_set_mode(state->bus,0500)<0)goto fail;
+	if(ipcbus_set_policy(state->bus,state->path,0,-1)<0)goto fail;
 	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
 		bootmgrd_restrict(method,0710)<0||
@@ -296,11 +298,11 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 			state->bus,state->path,"EfiSetVariable",bootmgrd_on_efi_set_variable,state
 		))<0||
 		ipcbus_chmod(method,0500)<0)goto fail;
-	if(bootmgrd_publish_runtimes(state)<0)goto fail;
 	/* A runtime made or destroyed later changes what the menu may use. */
 	if((state->runtimes_watch=ipcbus_subscribe(
 		state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state
 	))<0)aux_log(AUX_LOG_WARN,"bootmgrd","watch %s Changed: %s",state->ops->efi,strerror(errno));
+	if(bootmgrd_publish_runtimes(state)<0)goto fail;
 	if(bootmgrd_scan(state)<0){
 		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
 		if(state->entries<0&&bootmgrd_publish(state)<0)goto fail;
@@ -339,9 +341,16 @@ int bootmgrd_step(bootmgrd*state,int timeout_ms){
 	ready[0]=(struct pollfd){.fd=state->bus,.events=POLLIN};
 	if(state->child_pipe>=0)ready[count++]=(struct pollfd){.fd=state->child_pipe,.events=POLLIN};
 	if(state->rescan&&state->child<=0)timeout_ms=0;
+	if(state->runtimes_watch<0&&(timeout_ms<0||timeout_ms>1000))timeout_ms=1000;
 	/* A signal ends the wait, and the caller sees why. */
 	if(poll(ready,count,timeout_ms)<0)return errno==EINTR?0:-1;
 	if(ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	if(state->runtimes_watch<0){
+		state->runtimes_watch=ipcbus_subscribe(
+			state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state
+		);
+		state->runtimes_dirty=true;
+	}
 	if(state->runtimes_dirty){
 		state->runtimes_dirty=false;
 		if(bootmgrd_publish_runtimes(state)<0)

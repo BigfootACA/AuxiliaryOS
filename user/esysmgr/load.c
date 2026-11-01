@@ -676,6 +676,11 @@ int load_units(char*error,size_t len,bool keep_going){
 	for(size_t i=0;!r&&i<sizeof(unit_dirs)/sizeof(*unit_dirs);i++)r=load_dir(&ld,unit_dirs[i]);
 	if(!r)r=networks_after_netdevs(&ld);
 	if(!r)r=core_order(&ld);
+	for(list*l=ld.units.head;!r&&l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		if((r=bus_protect_unit(u)))
+			snprintf(error,len,"%s: bus policy: %s",u->name,strerror(r));
+	}
 	if(r){
 		discard(&ld);
 		return r;
