@@ -612,7 +612,7 @@ static void test_kcall_files(void){
 }
 
 /* Descriptors this task's table has free, taken to see and then back. */
-static size_t free_slots(void){
+static __attribute__((noinline)) size_t free_slots(void){
 	int32_t probe[FD_MAX];
 	size_t n=0;
 	while(n<FD_MAX){
