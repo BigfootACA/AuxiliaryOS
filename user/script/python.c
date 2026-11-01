@@ -141,7 +141,7 @@ static void python_release(script_callback*c){ free(c); }
 static mp_obj_t python_output(size_t n,const mp_obj_t*argv,FILE*out){
 	script_value args[SCRIPT_ARGS]={0};
 	nlr_buf_t nlr;
-	int error=0;
+	volatile int error=0;
 	if(n>SCRIPT_ARGS)mp_raise_OSError(E2BIG);
 	if(nlr_push(&nlr)){
 		for(size_t i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
