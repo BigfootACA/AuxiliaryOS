@@ -96,6 +96,38 @@ out:
 	return good;
 }
 
+static bool gen7_paint_packets(void){
+	const adreno_info*chip=adreno_info_lookup(0x43050a01U);
+	if(!chip||!chip->backend)return false;
+	gfx_bo surface={.size=4096U,.width=16U,.height=16U,.stride=128U,
+		.format=FORMAT_BGRA8888,.writable=true};
+	gfx2d_op op={.dst=&surface,.cmd={.op=GFX2D_FILL,.to={1,1,4,3},
+		.argb=0xff123456U,.alpha=255U}};
+	adreno_paint_addresses addresses={.destination=0x200000U,.command=0x210000U,
+		.scratch=0x220000U,.isa=chip->backend->paint_isa,.lpac=chip->has_lpac};
+	uint32_t*words=malloc(ADRENO_PAINT_WORDS*sizeof(*words));
+	unsigned count=0,at=0;
+	bool good=false,dispatch=false,thread=false;
+	surface.cpu=zalloc(surface.size);
+	if(!surface.cpu||!words||adreno_paint_emit(&op,0x230000U,&addresses,words,ADRENO_PAINT_WORDS,&count))goto out;
+	while(at<count){
+		uint32_t header=words[at++];
+		unsigned length=(header>>28)==4U?header&0x7fU:header&0x3fffU;
+		if(length>count-at)goto out;
+		if((header>>28)==4U){
+			unsigned reg=(header>>8)&0x7ffffU;
+			if(reg==0xa9d4U&&length==7U)dispatch=true;
+			if(reg==0xb990U)goto out;
+		}else if((header>>28)==7U){
+			if(((header>>16)&0x7fU)==AD_CP_THREAD&&length==1U&&words[at]==(BIT(27)|1U))thread=true;
+		}else goto out;
+		at+=length;
+	}
+	good=dispatch&&thread&&chip->backend->paint_isa==7U;
+out:
+	free(surface.cpu),free(words);
+	return good;
+}
 static int adreno_backend_selftest(void){
 	backend_model*m=zalloc(sizeof(*m));
 	adreno_exec_config cfg={.info=&info,.ops=&ops,.context=m,.mmio_count=1U,
@@ -118,6 +150,7 @@ static int adreno_backend_selftest(void){
 		"legacy GMU catalog emits Gen6 paint registers without newer thread packets");
 	check(gen6_paint_packets(0x06090000U),
 		"block GMU catalog emits Gen6 LPAC mirrors and invalidates cached pipeline changes");
+	check(gen7_paint_packets(),"A740 catalog selects Gen7 paint on BR with Gen7 dispatch registers");
 	cfg.mmio[0]=(adreno_mmio){.base=(void*)m->regs,.size=sizeof(m->regs)};
 	cfg.ring=(adreno_mem){.cpu=zalloc(32768U),.size=32768U,.iova=0x100000U,.cpu_coherent=true};
 	cfg.memstore=(adreno_mem){.cpu=zalloc(4096U),.size=4096U,.iova=0x110000U,.cpu_coherent=true};

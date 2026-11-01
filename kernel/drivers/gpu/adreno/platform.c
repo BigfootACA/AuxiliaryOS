@@ -8,7 +8,6 @@
 #include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/tests/selftest.h>
-#include<kernel/soc/dma.h>
 
 static char zap_override[128];
 static adreno_platform*active_gpu;
@@ -35,7 +34,7 @@ static int probe_check(device*dev){
 	if(!error&&!gmu){
 		char missing[192];
 		error=adreno_firmware_check(dev,binding.info,missing,sizeof(missing));
-		if(error==ENOENT||error==ENXIO){
+		if(error==ENOENT){
 			spinlock_lock(&dev->lock);
 			dev->status=DEVICE_FAILED;
 			spinlock_unlock(&dev->lock);
@@ -203,6 +202,9 @@ static int gpu_remove(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
 	int error;
 	if(!gpu)return EINVAL;
+	bool keep_zap=dev->probe_running;
+	char zap_name[sizeof(gpu->zap_name)];
+	if(keep_zap)memcpy(zap_name,gpu->zap_name,sizeof(zap_name));
 	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	if(gpu->handoff.registered&&(error=device_handoff_unregister(&gpu->handoff)))return error;
 	if(gpu->initialized){
@@ -216,6 +218,7 @@ static int gpu_remove(device*dev){
 	if(gpu->gmu)gpu->gmu->consumer=NULL;
 	if(active_gpu==gpu)active_gpu=NULL;
 	memzero(gpu,sizeof(*gpu));
+	if(keep_zap)memcpy(gpu->zap_name,zap_name,sizeof(zap_name));
 	return 0;
 }
 static int gpu_probe(device*dev){
@@ -227,9 +230,7 @@ static int gpu_probe(device*dev){
 	if(active_gpu)return EBUSY;
 	if((error=adreno_dt_parse(&dev->of,&binding)))return error;
 	gmu=device_find_by_node(of_node_get_fdt(&binding.gmu),binding.gmu.node);
-	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))
-		return adreno_resource_error(dev,"GMU",
-			fdt_get_name(of_node_get_fdt(&binding.gmu),binding.gmu.node,NULL),EPROBE_DEFER);
+	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))return EPROBE_DEFER;
 	memzero(gpu,sizeof(*gpu));
 	gpu->dev=dev,gpu->gmu=gmu->data;
 	gpu->binding=binding;
@@ -237,7 +238,6 @@ static int gpu_probe(device*dev){
 	gpu->gmu->consumer=dev;
 	gpu->config.ops=&native_ops,gpu->config.context=gpu,gpu->config.info=binding.info;
 	gpu->config.checkpoints=cmdline_lookup("adreno_checkpoints")>=0;
-	gpu->config.hwcg=binding.info->hwcg_data!=NULL;
 	char fixed[16],*end;
 	if(cmdline_get_value(fixed,sizeof(fixed),"adreno_opp")){
 		unsigned long value=strtoul(fixed,&end,10);
@@ -281,7 +281,9 @@ static int gpu_probe(device*dev){
 	dev_info(dev,"Adreno %#x GMU and CP started; pixels validated=%u paint validated=%u",
 		binding.info->chipid,gpu->exec.pixel_validated,gpu->paint_validated);
 	return 0;
-	fail_resources: if(error!=EPROBE_DEFER)dev_err(dev,"resources: %s",strerror(error));goto fail;
+	fail_resources:
+		if(error!=EPROBE_DEFER)dev_err(dev,"resources: %s",strerror(error));
+		goto fail;
 	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;
 	fail_irqs: dev_err(dev,"irq setup: %s",strerror(error));goto fail;
 	fail_start: dev_err(dev,"exec start: %s",strerror(error));goto fail;
@@ -290,7 +292,8 @@ static int gpu_probe(device*dev){
 fail:
 	{
 		if(error!=EPROBE_DEFER)
-			dev_err(dev,"validation/probe failed: %s; using software rendering",strerror(error));
+			dev_err(dev,"validation/probe failed: %s; using software rendering",
+				strerror(error));
 		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
 		bool started=gpu->initialized;
 		int cleanup=gpu_remove(dev);
@@ -317,12 +320,14 @@ static const of_match gpu_match[]={
 	{"qcom,adreno-630.1",NULL},{"qcom,adreno-630.2",NULL},
 	{"qcom,adreno-690.0",NULL},
 	{"qcom,adreno-44050001",NULL},{"qcom,adreno-gpu-gen8-0-1",NULL},
+	{"qcom,adreno-44050a01",NULL},{"qcom,adreno-gpu-gen8-2-1",NULL},
 	{"qcom,kgsl-3d0",NULL},{NULL,NULL},
 };
 static const of_match gmu_match[]={
 	{"qcom,adreno-gmu",NULL},{"qcom,gmu",NULL},{"qcom,gpu-gmu",NULL},
 	{"qcom,adreno-gmu-690.0",NULL},
-	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",NULL},{NULL,NULL},
+	{"qcom,adreno-gmu-830.1",NULL},{"qcom,adreno-gmu-840.1",NULL},
+	{"qcom,gen7-gmu",NULL},{"qcom,gen8-gmu",NULL},{NULL,NULL},
 };
 static driver gpu_driver={
 	.id="adreno",.name="Qualcomm Adreno GPU",.type=DRIVER_GENERIC,.data_size=sizeof(adreno_platform),
@@ -338,6 +343,13 @@ static driver gmu_driver={
 };
 REGISTER_DRIVER(gpu_driver);
 REGISTER_DRIVER(gmu_driver);
+
+static void retry_firmware(void){
+	device*dev=device_find_by_driver_id(gpu_driver.id);
+	if(dev&&dev->driver==&gpu_driver&&dev->status==DEVICE_DEFERRED)
+		(void)driver_call_probe(dev);
+}
+REGISTER_PROBE_INIT(retry_firmware);
 
 static int hardware_selftest(void){
 	adreno_platform*gpu=active_gpu;

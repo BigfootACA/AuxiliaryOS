@@ -11,7 +11,8 @@ typedef struct model{
 	uint32_t*regs,*pdc;
 	unsigned power,writes,bad,commands,boot_commands,ack_mode,secure_calls,cp_starts;
 	unsigned zap_loads,zap_kept,zap_stops,blits,halts,resets,wakes;
-	bool reject_secure,allow_release,stall_halt,stall_oob;
+	bool reject_secure,allow_release,stall_halt,stall_oob,rsc_hidden;
+	bool gen7;
 	uint64_t time;
 }model;
 static unsigned passed,failed;
@@ -25,8 +26,9 @@ static int power(void*context,bool on){
 	m->power=on;
 	if(on){
 		m->regs[AD_CP_RPTR]=0U;
-		const unsigned status[]={0x346U,0x3eeU,0x496U,0x53eU};
-		for(unsigned i=0;i<ARRAY_SIZE(status);i++)m->regs[m->cfg.rscc+status[i]]=1U;
+		const adreno_block_layout*layout=m->cfg.info->block;
+		for(unsigned i=0;i<layout->tcs_count;i++)
+			m->regs[m->cfg.rscc+0x346U+i*0xa8U+layout->tcs_offset]=1U;
 	}
 	return 0;
 }
@@ -64,16 +66,24 @@ static void hfi(model*m){
 		m->bad++;return;
 	}
 	id=request[0]&255U;
-	const unsigned ids[]={4U,3U,14U,10U,30U},sizes[]={59U,160U,2U,1U,4U};
+	const unsigned ids[]={4U,3U,11U,14U,10U,30U},sizes[]={59U,160U,4U,2U,1U,4U};
+	if(!m->gen7&&m->boot_commands==2U)m->boot_commands++;
 	if(m->boot_commands<ARRAY_SIZE(ids)){
 		unsigned index=m->boot_commands++;
 		if(id!=ids[index]||count!=sizes[index])m->bad++;
 		if(id==4U){
-			if(request[1]!=3U||request[2]!=3U||request[4]!=UINT32_MAX||
-				request[7]!=UINT32_MAX||request[8]!=270000U||
-				request[10]!=UINT32_MAX||request[11]!=690000U||
-				request[53]!=1U||request[54]!=200000U||request[56]!=500000U)m->bad++;
-			for(unsigned i=12U;i<51U;i++)if(request[i])m->bad++;
+			if(request[1]!=m->cfg.gx_count||request[2]!=m->cfg.cx_count)m->bad++;
+			for(unsigned i=0;i<16U;i++){
+				bool used=i<m->cfg.gx_count;
+				if(request[3U+3U*i]!=(used?m->cfg.gx[i].vote:0U)||
+					request[4U+3U*i]!=(used?UINT32_MAX:0U)||
+					request[5U+3U*i]!=(used?m->cfg.gx[i].khz:0U))m->bad++;
+			}
+			for(unsigned i=0;i<4U;i++){
+				bool used=i<m->cfg.cx_count;
+				if(request[51U+2U*i]!=(used?m->cfg.cx[i].vote:0U)||
+					request[52U+2U*i]!=(used?m->cfg.cx[i].khz:0U))m->bad++;
+			}
 		}
 		if(id==3U&&(request[1]!=1U||request[2]!=1U||request[3]!=3U||request[4]!=1U||
 			request[5]!=1U||request[6]!=0x5003cU||request[12]!=0x40000000U||
@@ -81,6 +91,7 @@ static void hfi(model*m){
 			request[26]!=0x500acU||request[32]!=0x40000000U||
 			request[33]!=0x40000000U||request[34]!=0x40000000U))m->bad++;
 		if(id==14U&&request[1])m->bad++;
+		if(id==11U&&(request[1]!=9U||request[2]||request[3]))m->bad++;
 	}else if(id!=30U&&id!=33U)m->bad++;
 	if(id==30U&&(count!=4U||request[1]!=1U||request[2]<1U||request[2]>2U||request[3]))m->bad++;
 	if(id==33U&&(count!=3U||request[1]||request[2]||m->regs[0x1f840U]))m->bad++;
@@ -109,13 +120,15 @@ static void ring(model*m,uint32_t target){
 		}else if(type!=7U){m->bad++;break;}
 		if(type==7U&&op==0x21U)m->bad++;
 		if(type==7U&&op==AD_CP_BLIT){
-			if(m->regs[0x8e04U]!=0x100000U||m->regs[0x8e07U]!=0x40000000U||
+			if((!m->gen7&&m->regs[0x8e04U]!=0x100000U)||m->regs[0x8e07U]!=m->cfg.info->ccu_cntl||
 				m->regs[0x8c19U]!=1U)m->bad++;
+			if(m->gen7&&(m->regs[0xa9bfU]!=(0x30U<<3|15U<<12)||m->regs[0xacc0U]))m->bad++;
 			m->blits++;
 		}
 		if(type==7U&&op==AD_CP_EVENT&&count==4U){
 			uint64_t address=words[(ptr+1U)%size]|((uint64_t)words[(ptr+2U)%size]<<32);
-			if(address==m->cfg.memstore.iova&&words[ptr]==(4U|BIT(31))){
+			uint32_t event=m->gen7?AD_EVENT_CACHE_CLEAN|BIT(27)|BIT(31):4U|BIT(31);
+			if(address==m->cfg.memstore.iova&&words[ptr]==event){
 				*(uint32_t*)m->cfg.memstore.cpu=words[(ptr+3U)%size];
 				m->regs[0x201U]|=BIT(20);
 			}else if(address!=m->cfg.memstore.iova+16U||
@@ -129,14 +142,23 @@ static void ring(model*m,uint32_t target){
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
 	m->writes++;
+	const adreno_block_layout*layout=m->cfg.info->block;
+	if(layout){
+		if(reg==m->cfg.rscc+0x12U&&value==layout->hidden)m->rsc_hidden=true;
+		else if(!m->rsc_hidden&&(reg==m->cfg.rscc+0x11U||reg==m->cfg.rscc+0x100U||
+			reg==m->cfg.rscc+8U||reg==m->cfg.rscc+9U||reg==m->cfg.rscc+0xaU||
+			reg==m->cfg.rscc+layout->sequence))m->bad++;
+	}
 	if(reg==A6_CP_SQE_CNTL&&value==1U)m->cp_starts++;
 	if(reg==AD_GMU_RESET&&!value){
 		if(m->regs[AD_GMU_ITCM]!=0x11223344U||m->regs[AD_GMU_DTCM+0xff8U]!=0x20010005U||
-			*(uint32_t*)m->cfg.icache.cpu!=0x55667788U||m->regs[0x1f982U]!=0x06090000U||
-			m->regs[AD_GMU_FENCE_RANGE]!=(BIT(31)|(0xaU<<18)|0xa0U)||
-			m->regs[m->cfg.rscc+0x180U]!=0xeaaae5a0U||
-			m->regs[m->cfg.rscc+0x184U]!=0x0020edadU||m->pdc[0x1140U]!=0x80000001U||
-			m->regs[0x1f8c0U]!=0x9c40400U)m->bad++;
+			*(uint32_t*)m->cfg.icache.cpu!=0x55667788U||m->regs[layout->chipid]!=m->cfg.chipid||
+			m->regs[AD_GMU_FENCE_RANGE]!=layout->fence||m->regs[layout->retention]!=1U||
+			m->regs[m->cfg.rscc+layout->sequence]!=0xeaaae5a0U||
+			m->regs[m->cfg.rscc+layout->sequence+4U]!=0x0020edadU||
+			m->regs[m->cfg.rscc+0x12U]!=layout->hidden||m->pdc[0x1140U]!=0x80000001U||
+			m->regs[0x1f8c0U]!=0x9c40400U||!m->rsc_hidden)m->bad++;
+		m->rsc_hidden=false;
 		m->regs[AD_GMU_INIT_RESULT]=0x100U;m->boot_commands=0U;
 	}
 	if(reg==AD_GMU_HFI_INIT)m->regs[AD_GMU_HFI_STATUS]=value;
@@ -243,7 +265,7 @@ out:
 	free(data);
 	return error;
 }
-static int adreno_a690_selftest(void){
+static int block_selftest(bool gen7){
 	static const uint32_t firmware[]={
 		0U,4U,0U,0U,0x11223344U,
 		0x10007fe0U,4U,0U,0U,0x20010005U,
@@ -254,51 +276,83 @@ static int adreno_a690_selftest(void){
 	int error=0;
 	passed=failed=0;
 	if(!m)return ENOMEM;
-	bindings();
+	m->gen7=gen7;
+	if(!gen7)bindings();
 	#define REQUIRE(c,s) do{if(!check(c,s))goto out;}while(0)
 	REQUIRE(!external(),"parse optional unmodified A690 runtime DT fixture");
 	m->regs=vmalloc(0x100000U);m->pdc=zalloc(0x10000U);
 	REQUIRE(m->regs&&m->pdc,"allocate A690 register windows");memzero(m->regs,0x100000U);
-	const adreno_info*info=adreno_info_lookup(0x06090000U);
-	REQUIRE(info&&info->family==ADRENO_6XX_GEN4&&info->hfi_version==2U&&
+	const adreno_info*info=adreno_info_lookup(gen7?0x43050a01U:0x06090000U);
+	if(gen7){
+		REQUIRE(info&&info->family==ADRENO_7XX_GEN2&&info->backend==&adreno_gen7_backend&&
+			info->gmu_chipid==0x07020100U&&info->backend->paint_isa==7U&&
+			!strcmp(info->firmware[ADRENO_FW_GMU],"gmu_gen70200.bin")&&
+			!strcmp(info->firmware[ADRENO_FW_SQE],"a740_sqe.fw"),"select A740 catalog and Gen7 ISA");
+	}else REQUIRE(info&&info->family==ADRENO_6XX_GEN4&&info->hfi_version==2U&&
 		!info->zap_resume&&info->apriv&&info->backend==&adreno_gen6_block_backend&&
 		!strcmp(info->firmware[ADRENO_FW_GMU],"a660_gmu.bin")&&
 		!strcmp(info->firmware[ADRENO_FW_SQE],"a660_sqe.fw"),"select A690 catalog and retained PAS policy");
-	check(adreno_info_match("qcom,adreno-690.0")==info&&
+	check(adreno_info_match(info->compatible)==info&&
 		!adreno_info_match("qcom,adreno-999.0")&&!adreno_info_match(NULL),
 		"resolve compatible strings through catalog data and reject unlisted hardware");
 	m->cfg=(adreno_exec_config){.info=info,.ops=&ops,.context=m,.firmware=firmware,
 		.firmware_size=sizeof(firmware),.mmio_count=2U,
 		.mmio={{.base=(void*)m->regs,.size=0x100000U},
 			{.base=(void*)m->pdc,.offset=0x7590000U,.size=0x10000U}},
-		.rscc=0x38000U,.pdc=0x1d64000U,.emulated=true,.chipid=0x06090000U,.zap=true,
+		.rscc=0x38000U,.pdc=0x1d64000U,.emulated=true,.chipid=info->gmu_chipid,.zap=true,
 		.gx_count=3U,.cx_count=3U,.gx={{0},{1U,0U,270000U},{2U,0U,690000U}},
-		.cx={{0},{1U,0U,200000U},{2U,0U,500000U}},.bw_table=info->bw_table,.bw_words=160U,
+		.cx={{0},{1U,0U,200000U},{2U,0U,500000U}},
+		.bw_table=adreno_info_lookup(0x06090000U)->bw_table,.bw_words=160U,
 		.gbif=info->gbif,.gbif_count=info->gbif_count};
 	REQUIRE(!memory(&m->cfg.hfi,16384U,0x61000000U)&&
 		!memory(&m->cfg.icache,0xffc000U,0x4000U)&&!memory(&m->cfg.dummy,16384U,0x60000000U)&&
 		!memory(&m->cfg.debug,7U*4096U,0x60400000U)&&!memory(&m->cfg.log,16384U,0x61010000U)&&
 		!memory(&m->cfg.sqe,4096U,0x1000000U)&&!memory(&m->cfg.ring,32768U,UINT64_C(0x100100000))&&
 		!memory(&m->cfg.memstore,4096U,UINT64_C(0x100110000)),"allocate block GMU aliases and 64-bit GPU buffers");
+	if(gen7)REQUIRE(!memory(&m->cfg.pwrup,8192U,UINT64_C(0x100120000)),"allocate Gen7 CP power-up list");
 	m->cfg.firmware_size--;
 	check(adreno_exec_init(&m->exec,&m->cfg)==EBADMSG&&!m->writes&&!m->power,
 		"prevalidate malformed block firmware before power or MMIO");
 	m->cfg.firmware_size++;
-	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate A690 block backend without AQE or Gen8 shaders");
-	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==5U&&m->cp_starts==1U&&
-		m->secure_calls==1U&&m->zap_loads==1U,"start Gen6 block firmware and HFI v2 before secure aperture and CP");
-	check(m->regs[0x87fU]==(BIT(31)|0x11c00U)&&!m->regs[0x872U]&&
-		m->regs[0x844U]==0x6eU&&m->regs[AD_CP_RB_CNTL]==0x20cU&&
-		m->regs[0x804U]==0x110008U&&m->regs[0x805U]==1U&&!m->regs[0xe0bU],
-		"program APRIV and RPTR shadow with infinite protection span in slot 47");
-	check(m->regs[0x8e08U]==0x816U&&m->regs[0xb604U]==6U&&m->regs[0xae02U]==0x26U&&
-		m->regs[0xe01U]==0x600000U&&m->regs[0x534U]==1U,"program sourced UBWC4 and highest bank bit 16");
-	check(m->regs[0x23b09U]==0x20200U&&m->regs[0x23b0aU]==0x10111U&&
-		m->regs[0x23b0bU]==0x5555U&&m->regs[0xaeU]==0x8aa8aa82U&&m->regs[0x1a880U]&1U,
-		"load A690 HWCG while protecting SP clock programming");
-	check(m->regs[0x8c2U]==0x02000140U&&m->regs[0xb34U]==0x20U&&
-		m->regs[0xb609U]==0x3fe05ff4U&&m->regs[0xb60cU]==0x3f0243f0U,
-		"initialize expanded ROQ, LPAC FIFO and Linux bicubic filter coefficients");
+	if(gen7){
+		m->cfg.gx_count=16U;
+		m->cfg.cx_count=4U;
+		for(unsigned i=0;i<m->cfg.gx_count;i++)
+			m->cfg.gx[i]=(adreno_level){.vote=0x300U+i,.khz=i*50000U};
+		for(unsigned i=0;i<m->cfg.cx_count;i++)
+			m->cfg.cx[i]=(adreno_level){.vote=0x500U+i,.khz=i*200000U};
+		m->cfg.gx_count++;
+		check(adreno_exec_init(&m->exec,&m->cfg)==EINVAL&&!m->writes&&!m->power,
+			"reject excess GX levels before power or HFI writes");
+		m->cfg.gx_count--,m->cfg.cx_count++;
+		check(adreno_exec_init(&m->exec,&m->cfg)==EINVAL&&!m->writes&&!m->power,
+			"reject excess CX levels before power or HFI writes");
+		m->cfg.cx_count--;
+	}
+	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate block backend without AQE or Gen8 shaders");
+	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==(gen7?6U:5U)&&m->cp_starts==1U&&
+		m->secure_calls==1U&&m->zap_loads==1U,"start block firmware and HFI v2 before secure aperture and CP");
+	if(gen7){
+		check(m->regs[0x87fU]==(BIT(31)|0x1f8c0U)&&!m->regs[0x87dU]&&!m->regs[0x87eU]&&
+			m->regs[0x844U]==0x6fU&&m->regs[0xa98U]==0x11000cU&&m->regs[0xa99U]==1U&&
+			m->regs[0xe0bU]==0x1000000U&&m->regs[0xe0dU]==0x12fffffU&&
+			((uint32_t*)m->cfg.pwrup.cpu)[3]==16U<<8,"program Gen7 shadow, GMEM and CP restore list");
+		check(m->regs[AD_GMU_CGC_MODE]==0x20202U&&!m->regs[0xaeU],
+			"initialize Gen7 GMU clock gating with GX gating disabled");
+	}else{
+		check(m->regs[0x87fU]==(BIT(31)|0x11c00U)&&!m->regs[0x872U]&&
+			m->regs[0x844U]==0x6eU&&m->regs[AD_CP_RB_CNTL]==0x20cU&&
+			m->regs[0x804U]==0x110008U&&m->regs[0x805U]==1U&&!m->regs[0xe0bU],
+			"program APRIV and RPTR shadow with infinite protection span in slot 47");
+		check(m->regs[0x8e08U]==0x816U&&m->regs[0xb604U]==6U&&m->regs[0xae02U]==0x26U&&
+			m->regs[0xe01U]==0x600000U&&m->regs[0x534U]==1U,"program sourced UBWC4 and highest bank bit 16");
+		check(m->regs[0x23b09U]==0x20200U&&m->regs[0x23b0aU]==0x10111U&&
+			m->regs[0x23b0bU]==0x5555U&&m->regs[0xaeU]==0x8aa8aa82U&&m->regs[0x1a880U]&1U,
+			"load A690 HWCG while protecting SP clock programming");
+		check(m->regs[0x8c2U]==0x02000140U&&m->regs[0xb34U]==0x20U&&
+			m->regs[0xb609U]==0x3fe05ff4U&&m->regs[0xb60cU]==0x3f0243f0U,
+			"initialize expanded ROQ, LPAC FIFO and Linux bicubic filter coefficients");
+	}
 	REQUIRE(!adreno_exec_nop(&m->exec,&sequence)&&!adreno_exec_wait(&m->exec,sequence,10U)&&
 		sequence==1U&&!m->bad,"retire CACHE_FLUSH_TS fence above 4 GiB");
 	adreno_2d_op op={.opcode=ADRENO_2D_FILL,.dw=4U,.dh=3U,.argb=0xff123456U,
@@ -347,11 +401,14 @@ static int adreno_a690_selftest(void){
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.icache,&m->cfg.dummy,&m->cfg.debug,&m->cfg.log,
-		&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};
+		&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore,&m->cfg.pwrup};
 	for(unsigned i=0;i<ARRAY_SIZE(mem);i++)free(mem[i]->cpu);
 	if(m->regs)vfree(m->regs);
 	free(m->pdc);free(m);
-	log_info("Adreno A690 self test: %u passed, %u failed",passed,failed);
+	log_info("Adreno %s self test: %u passed, %u failed",gen7?"A740":"A690",passed,failed);
 	return error?:failed?EIO:0;
 }
+static int adreno_a690_selftest(void){return block_selftest(false);}
+static int adreno_a740_selftest(void){return block_selftest(true);}
 REGISTER_DRIVER_SELFTEST(adreno_a690,"adreno-a690","Adreno A690 block execution",adreno_a690_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(adreno_a740,"adreno-a740","Adreno A740 block execution",adreno_a740_selftest,SELFTEST_DEFAULT);

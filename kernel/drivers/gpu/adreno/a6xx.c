@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
-#include<kernel/core/kernel.h>
 
 static int validate(const adreno_exec_config*cfg){
 	bool legacy=cfg->info->gmu==ADRENO_GMU_LEGACY;
@@ -18,7 +17,6 @@ static int validate(const adreno_exec_config*cfg){
 	if(!adreno_memory_valid(&cfg->sqe,4U,4096U,legacy)||
 		!adreno_memory_valid(&cfg->ring,32768U,4096U,legacy)||
 		!adreno_memory_valid(&cfg->memstore,4096U,4096U,legacy))return ERANGE;
-	if(cfg->hwcg)return legacy?adreno_gen6_hwcg_validate(cfg->info->hwcg_data):ENOTSUP;
 	return legacy?0:adreno_block_memory_valid(cfg);
 }
 bool adreno_gen6_sqe_has_whereami(const void*data,size_t size){
@@ -151,7 +149,6 @@ static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	used+=event(words+used,0x18U);
 	used+=event(words+used,0x31U);
 	words[used++]=adreno_pkt7(AD_CP_WAIT_IDLE,0U);
-	/* A register read stops CP prefetch from crossing the submit boundary. */
 	words[used++]=adreno_pkt7(0x3eU,3U);
 	words[used++]=0x982U|(2U<<18)|BIT(30);
 	words[used++]=scratch+8U,words[used++]=(scratch+8U)>>32;
@@ -174,7 +171,7 @@ static void capture_fault(adreno_exec*exec,uint32_t status){
 			exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=0x909U,.value=value};
 	}
 }
-static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS,AD_GMU_FENCE_STATUS};
+static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS};
 static int hwcg(adreno_exec*exec){
 	const adreno_info*info=exec->config->info;
 	uint32_t value;
@@ -197,7 +194,7 @@ const adreno_backend adreno_gen6_block_backend={
 	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.begin=begin,.fence=fence,.hwcg=hwcg,
 	.write_wptr=write_wptr,
-	.gmu_start=adreno_gen6_block_gmu_start,.gmu_stop=adreno_gen6_block_gmu_stop,
+	.gmu_start=adreno_block_gmu_start,.gmu_stop=adreno_block_gmu_stop,
 	.oob=adreno_block_oob,.active=adreno_block_active,.gmu_irq=adreno_gen6_gmu_irq,
 	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
 };

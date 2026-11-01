@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
 
-typedef struct emitter{uint32_t words[256];unsigned count;}emitter;
+typedef struct emitter{uint32_t words[256];unsigned count;bool gen7;}emitter;
 static void word(emitter*out,uint32_t value){out->words[out->count++]=value;}
 static void reg(emitter*out,uint32_t offset,uint32_t value){
 	word(out,adreno_pkt4(offset,1U));word(out,value);
@@ -17,6 +17,13 @@ static void timestamp(emitter*out,unsigned value,uint64_t address){
 	word(out,(uint32_t)address);word(out,(uint32_t)(address>>32));word(out,0U);
 }
 static void flush(emitter*out,uint64_t scratch,bool invalidate){
+	if(out->gen7){
+		event(out,0x21U);event(out,0x20U);
+		if(invalidate){event(out,0x19U);event(out,0x18U);event(out,0x33U);}
+		event(out,1U);event(out,0x35U);event(out,1U);
+		word(out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
+		return;
+	}
 	timestamp(out,0x1dU,scratch);timestamp(out,0x1cU,scratch);timestamp(out,4U,scratch);
 	if(invalidate){event(out,0x19U);event(out,0x18U);event(out,0x31U);}
 	word(out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
@@ -25,6 +32,7 @@ static void setup(emitter*out,uint64_t scratch,uint32_t ccu){
 	flush(out,scratch,true);
 	word(out,adreno_pkt7(0x65U,1U));word(out,12U);
 	reg(out,0x8e07U,ccu);
+	if(out->gen7)reg(out,0x88e5U,0U);
 }
 static void checkpoint(emitter*out,adreno_exec*exec,uint32_t value){
 	if(!exec->config->checkpoints)return;
@@ -43,6 +51,8 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 	emitter out={0};
 	int error;
 	if(!exec||!exec->config||!op||!words||!count)return EINVAL;
+	out.gen7=exec->config->info->family>=ADRENO_7XX_GEN1;
+	if(out.gen7){word(&out,adreno_pkt7(AD_CP_THREAD,1U));word(&out,BIT(27)|1U);}
 	*count=0;
 	if((error=adreno_2d_validate(op)))return error;
 	bool fill=op->opcode==ADRENO_2D_FILL;
@@ -55,7 +65,7 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 	setup(&out,exec->config->memstore.iova+16U,exec->config->info->ccu_cntl);
 	reg(&out,0x8c00U,control);
 	reg(&out,0x8c01U,0U);
-	reg(&out,0xacc0U,(format<<3)|(15U<<12));
+	reg(&out,out.gen7?0xa9bfU:0xacc0U,(format<<3)|(15U<<12));
 	reg(&out,0x8400U,control);
 	reg64(&out,0x8c18U,op->dst.iova);
 	reg(&out,0x8c1aU,op->dst.stride>>6);
@@ -67,11 +77,12 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 		reg(&out,0x8c2fU,op->argb>>24);
 	}else{
 		uint32_t source=op->src.format==ADRENO_2D_RGBA8888?0x30U:0xeU;
-		reg(&out,0xb4c0U,source|BIT(20)|BIT(22));
-		reg(&out,0xb4c1U,op->src.width|(op->src.height<<15));
-		reg64(&out,0xb4c2U,op->src.iova);
-		reg(&out,0xb4c4U,op->src.stride<<3);
-		reg64(&out,0xb4caU,0U),reg(&out,0xb4ccU,0U);
+		uint32_t base=out.gen7?0xb2c0U:0xb4c0U;
+		reg(&out,base,source|BIT(20)|BIT(22));
+		reg(&out,base+1U,op->src.width|(op->src.height<<15));
+		reg64(&out,base+2U,op->src.iova);
+		reg(&out,base+4U,op->src.stride<<3);
+		reg64(&out,base+10U,0U),reg(&out,base+12U,0U);
 		reg(&out,0x8401U,op->sx<<8);
 		reg(&out,0x8402U,(op->sx+op->sw-1U)<<8);
 		reg(&out,0x8403U,op->sy<<8);

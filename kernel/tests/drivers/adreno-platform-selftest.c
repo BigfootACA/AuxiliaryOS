@@ -508,14 +508,14 @@ fail:
 }
 
 static void mainline_binding_tests(void){
-	fdt tree=malloc(4096U);
+	fdt tree=malloc(16384U);
 	int node,error;
 	check(tree!=NULL,"allocate mainline binding fixture");
 	if(!tree)return;
 	#define F(call) do{if((error=(call))<0)goto fail;}while(0)
 	#define C(name,...) do{const uint32_t data[]={__VA_ARGS__};F(cells(tree,node,name,data,ARRAY_SIZE(data)));}while(0)
 	#define S(name,value) F(fdt_setprop(tree,node,name,value,sizeof(value)))
-	F(fdt_create_empty_tree(tree,4096U));node=0;
+	F(fdt_create_empty_tree(tree,16384U));node=0;
 	C("#address-cells",2U);C("#size-cells",2U);
 	F(node=fdt_add_subnode(tree,0,"opp-table"));C("phandle",8U);
 	F(node=fdt_add_subnode(tree,node,"opp-500000000"));
@@ -529,6 +529,37 @@ static void mainline_binding_tests(void){
 	C("reg",0U,0x3d00000U,0U,0x40000U);S("reg-names","kgsl_3d0_reg_memory");
 	C("operating-points-v2",8U);C("iommus",5U,0U,0U,5U,1U,0U);
 	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu@3d00000")};
+	const char*gpu_specific[]={"qcom,adreno-630.1","qcom,adreno-630.2",
+		"qcom,adreno-690.0","qcom,adreno-44050001","qcom,adreno-gpu-gen8-0-1",
+		"qcom,adreno-44050a01","qcom,adreno-gpu-gen8-2-1"};
+	const char*gpu_bare_nodes[]={"gpu-bare-6301","gpu-bare-6302","gpu-bare-690",
+		"gpu-bare-830","gpu-bare-gen8-0-1","gpu-bare-840","gpu-bare-gen8-2-1"};
+	const char*gmu_specific[]={"qcom,adreno-gmu-690.0","qcom,adreno-gmu-830.1",
+		"qcom,adreno-gmu-840.1"};
+	const char*gmu_bare_nodes[]={"gmu-bare-690","gmu-bare-830","gmu-bare-840"};
+	for(unsigned i=0;i<ARRAY_SIZE(gpu_specific);i++){
+		const driver*matched;
+		F(node=fdt_add_subnode(tree,0,gpu_bare_nodes[i]));
+		F(fdt_setprop_string(tree,node,"compatible",gpu_specific[i]));
+		matched=driver_find_by_node(tree,node,NULL);
+		check(matched&&!strcmp(matched->id,"adreno"),
+			"platform matches every bare chip-specific GPU compatible");
+		F(fdt_del_node(tree,node));
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(gmu_specific);i++){
+		const driver*matched;
+		F(node=fdt_add_subnode(tree,0,gmu_bare_nodes[i]));
+		F(fdt_setprop_string(tree,node,"compatible",gmu_specific[i]));
+		matched=driver_find_by_node(tree,node,NULL);
+		check(matched&&!strcmp(matched->id,"adreno-gmu"),
+			"platform matches every bare chip-specific GMU compatible");
+		F(fdt_del_node(tree,node));
+	}
+	F(node=fdt_path_offset(tree,"/gmu@3d37000"));
+	S("compatible","qcom,adreno-gmu-830.1\0qcom,adreno-gmu");
+	F(node=fdt_path_offset(tree,"/gpu@3d00000"));
+	S("compatible","qcom,adreno-44050001\0qcom,adreno");
+	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
 	adreno_dt_binding binding;
 	check(!adreno_dt_parse(&gpu,&binding)&&!binding.downstream&&binding.rscc.address==0x3d50000U&&
 		binding.rscc.size==0x1000U,"mainline DT retains its GMU-contained RSCC window with 64-bit reg cells");
@@ -721,6 +752,55 @@ static void paint_format_tests(void)
 	src.format = FORMAT_BGR565;
 	check(!adreno_paint_check(&op),
 		"allow BGR565 conversion through its unpack shader");
+	}
+
+static int missing_firmware_probe(device*dev){
+	adreno_platform*gpu=dev->data;
+	gpu->dev=dev;
+	return adreno_firmware_get(gpu,0U,dev->id);
+}
+static const driver missing_firmware_driver={
+	.id="adreno-firmware-test",.name="Adreno missing firmware test",
+	.type=DRIVER_GENERIC,.data_size=sizeof(adreno_platform),.probe=missing_firmware_probe,
+};
+static void firmware_tests(void){
+	static const char missing_gmu[]="adreno-selftest-absent-gmu.bin";
+	static const char missing_sqe[]="adreno-selftest-absent-sqe.fw";
+	static adreno_platform gpu;
+	static device dev;
+	dev=(device){.probe_running=true};
+	gpu=(adreno_platform){.dev=&dev};
+	int error=adreno_firmware_get(&gpu,0U,missing_gmu);
+	check(firmware_missing(error)&&
+		!gpu.fw[0]&&dev.defer_reason==missing_gmu,
+		"fail the missing GMU firmware after storage settles");
+	error=adreno_firmware_get(&gpu,1U,missing_sqe);
+	check(firmware_missing(error)&&
+		!gpu.fw[1]&&dev.defer_reason==missing_sqe,
+		"fail the missing SQE firmware after storage settles");
+	memzero(&gpu,sizeof(gpu));
+	check(dev.defer_reason&&!strcmp(dev.defer_reason,missing_sqe),
+		"retain the firmware name after probe state is cleared");
+	const char*names[]={missing_gmu,missing_sqe,"adreno-selftest-absent-zap.mdt"};
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		device*consumer=device_create_by_driver(&missing_firmware_driver);
+		if(!consumer){check(false,"allocate missing-firmware consumer");continue;}
+		strlcpy(consumer->id,names[i],sizeof(consumer->id));
+		error=device_register(drv_system,consumer);
+		check(!error,"register missing-firmware consumer");
+		if(!error){
+			error=driver_call_probe(consumer);
+			check(firmware_missing(error)&&consumer->status==DEVICE_FAILED&&
+				consumer->probe_errno==error,
+				"retain an explicit firmware-missing probe failure");
+			check(consumer->defer_reason&&!strcmp(consumer->defer_reason,names[i]),
+				"retain the missing filename in the failed device reason");
+			if(device_unregister(consumer)){
+				check(false,"unregister missing-firmware consumer");continue;
+			}
+		}
+		free(consumer->data);free(consumer);
+	}
 }
 
 /* A probe whose cleanup powered the GPU off marks GPU and GMU DMA-stopped; nothing else does. */
@@ -771,6 +851,7 @@ static void handoff_stop_tests(void){
 }
 static int adreno_platform_selftest(void){
 	passed=failed=0;
+	firmware_tests();
 	adreno_level rates[]={{.khz=600000U},{.dependency=UINT32_MAX},
 		{.khz=500000U},{.khz=0U},{.khz=200000U}};
 	uint32_t khz=123U;

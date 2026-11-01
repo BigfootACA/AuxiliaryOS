@@ -17,8 +17,6 @@ extern const adreno_backend adreno_gen6_block_backend;
 extern const adreno_platform_ops adreno_gen6_platform_ops;
 extern int adreno_gen6_gmu_start(adreno_exec*exec);
 extern int adreno_gen6_gmu_stop(adreno_exec*exec,bool force);
-extern int adreno_gen6_block_gmu_start(adreno_exec*exec);
-extern int adreno_gen6_block_gmu_stop(adreno_exec*exec,bool force);
 extern int adreno_gen6_oob(adreno_exec*exec,bool on);
 extern int adreno_gen6_active(adreno_exec*exec,bool active);
 extern int adreno_gen6_hwcg_validate(const adreno_hwcg_data*data);

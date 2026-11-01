@@ -5,14 +5,15 @@
 #include<kernel/mm/mmio.h>
 #include<kernel/mm/page.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
+#include<kernel/soc/qcom/smem.h>
 #include<libfdt.h>
 
 static int cx_power(adreno_platform*gpu,bool on){
-	if(gpu->binding.legacy)return on?regulator_enable(gpu->cx_reg):regulator_disable(gpu->cx_reg);
+	if(gpu->cx_reg)return on?regulator_enable(gpu->cx_reg):regulator_disable(gpu->cx_reg);
 	return on?power_domain_power_on(gpu->cx):power_domain_power_off(gpu->cx);
 }
 static int gx_power(adreno_platform*gpu,bool on){
-	if(gpu->binding.legacy)return on?regulator_enable(gpu->gx_reg):regulator_disable(gpu->gx_reg);
+	if(gpu->gx_reg)return on?regulator_enable(gpu->gx_reg):regulator_disable(gpu->gx_reg);
 	return on?power_domain_power_on(gpu->gx):power_domain_power_off(gpu->gx);
 }
 
@@ -51,14 +52,14 @@ static int resources(adreno_platform*gpu){
 	const char*names[]={"gmu","cxo","axi","memnoc","ahb","hub","smmu_vote"};
 	const char*downstream[]={"gmu_clk","cxo_clk","axi_clk","memnoc_clk","ahb_clk","hub_clk","smmu_vote_clk"};
 	bool block=cfg->info->gmu==ADRENO_GMU_BLOCK;
+	bool gen7=cfg->info->family>=ADRENO_7XX_GEN1;
 	adreno_dt_level gx[15],cx[3];
-	const iommu_domain*domain;
-	uint64_t low_start,low_end;
 	unsigned ng,nc;
+	uint32_t soc=0;
 	int error;
 	if((error=map(gpu,gpu->dev,&b->gpu_regs,0U))||
 		(error=map(gpu,gmu,&b->gmu_regs,1U))||
-		(error=map(gpu,gmu,&b->rscc,2U))||
+		(error=map(gpu,b->downstream&&cfg->info->binding->downstream_rscc?gpu->dev:gmu,&b->rscc,2U))||
 		(error=map(gpu,gmu,&b->pdc,3U)))return error;
 	if(!block&&(error=map(gpu,gmu,&b->pdc_seq,4U)))return error;
 	cfg->mmio_count=block?4U:5U,cfg->chipid=cfg->info->gmu_chipid;
@@ -66,47 +67,47 @@ static int resources(adreno_platform*gpu){
 	if(!block)cfg->pdc_seq=cfg->mmio[4].offset/4U;
 	cfg->gbif=cfg->info->gbif,cfg->gbif_count=cfg->info->gbif_count;
 	gpu->clock_count=block?ARRAY_SIZE(names):4U;
+	/* Downstream lists six clocks; GPUCC retains DEMET independently. */
+	if(gen7&&b->downstream)gpu->clock_count=6U;
 	for(unsigned i=0;i<gpu->clock_count;i++){
-		const char*name=b->downstream?downstream[i]:names[i];
+		const char*name=gen7&&i==6U?"demet":b->downstream?downstream[i]:names[i];
 		gpu->clocks[i]=clk_get(gmu,name);
-		if(!gpu->clocks[i])return adreno_resource_error(gmu,"clock",name,errno?:EPROBE_DEFER);
+		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
 	}
-	if(b->legacy){
+	if(b->legacy||(gen7&&b->downstream)){
 		uint32_t master,slave;
-		gpu->cx_reg=regulator_get(gmu,"vddcx");
-		if(!gpu->cx_reg)return adreno_resource_error(gmu,"regulator","vddcx",errno?:EPROBE_DEFER);
-		gpu->gx_reg=regulator_get(gmu,"vdd");
-		if(!gpu->gx_reg)return adreno_resource_error(gmu,"regulator","vdd",errno?:EPROBE_DEFER);
-		if((error=adreno_dt_legacy_bus(&gpu->dev->of,&master,&slave)))return error;
-		gpu->bus=qcom_icc_get_legacy(gpu->dev,master,slave,"gpu-memory");
+		gpu->cx_reg=regulator_get(gmu,"vddcx"),gpu->gx_reg=regulator_get(gmu,"vdd");
+		if(!gpu->cx_reg||!gpu->gx_reg)return errno?:EPROBE_DEFER;
+		if(b->legacy){
+			if((error=adreno_dt_legacy_bus(&gpu->dev->of,&master,&slave)))return error;
+			gpu->bus=qcom_icc_get_legacy(gpu->dev,master,slave,"gpu-memory");
+		}else gpu->bus=icc_get(gpu->dev,"gpu_icc_path");
 	}else{
-		gpu->cx=power_domain_get(gmu,"cx");
-		if(!gpu->cx)return adreno_resource_error(gmu,"power domain","cx",errno?:EPROBE_DEFER);
-		gpu->gx=power_domain_get(gmu,"gx");
-		if(!gpu->gx)return adreno_resource_error(gmu,"power domain","gx",errno?:EPROBE_DEFER);
+		gpu->cx=power_domain_get(gmu,"cx"),gpu->gx=power_domain_get(gmu,"gx");
+		if(!gpu->cx||!gpu->gx)return errno?:EPROBE_DEFER;
 		gpu->bus=icc_get(gpu->dev,b->downstream?"gpu_icc_path":"gfx-mem");
 	}
-	if(!gpu->bus)return adreno_resource_error(gpu->dev,"interconnect",
-		b->legacy?"gpu-memory":b->downstream?"gpu_icc_path":"gfx-mem",errno?:EPROBE_DEFER);
+	if(!gpu->bus)return errno?:EPROBE_DEFER;
 	if(b->legacy){
 		if((error=adreno_dt_legacy_levels(&gpu->dev->of,true,cfg->info->legacy_gx,gx,ARRAY_SIZE(gx),&ng))||
-			(error=adreno_dt_legacy_levels(&gmu->of,false,cfg->info->legacy_cx,cx,ARRAY_SIZE(cx),&nc)))
-			return adreno_resource_error(gpu->dev,"OPP","legacy GX/CX",error);
-	}else if((error=adreno_dt_levels(&gpu->dev->of,true,0U,0U,gx,ARRAY_SIZE(gx),&ng))||
-		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc)))
-		return adreno_resource_error(gpu->dev,"OPP","GX/CX",error);
-	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng)))
-		return adreno_resource_error(gpu->dev,"OPP","GX ARC votes",error);
-	if((error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))
-		return adreno_resource_error(gmu,"OPP","CX ARC votes",error);
-	gpu->boot_gmu_khz=200000U;
+			(error=adreno_dt_legacy_levels(&gmu->of,false,cfg->info->legacy_cx,cx,ARRAY_SIZE(cx),&nc)))return error;
+	}else{
+		if(gen7&&b->downstream&&(error=qcom_smem_get_soc_code(&soc)))return error;
+		if((error=adreno_dt_levels(&gpu->dev->of,true,0U,soc,gx,ARRAY_SIZE(gx),&ng))||
+		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc)))return error;
+	}
+	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng))||
+		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))return error;
+	if((error=adreno_gmu_boot_rate(cfg->cx,cfg->cx_count,&gpu->boot_gmu_khz)))return error;
 	if(block)gpu->boot_hub_khz=200000U;
 	for(unsigned i=0;i<ng;i++)gpu->boot_bw=MAX(gpu->boot_bw,gx[i].bandwidth);
-	bandwidth(gpu);
+	if(gen7){
+		if((error=adreno_bus_table(gpu,gx,ng)))return error;
+	}else bandwidth(gpu);
 	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))||
 		(error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))||
 		(error=adreno_zap_resources(gpu)))return error;
-	cfg->zap=gpu->zap_name!=NULL||gpu->zap_remote!=NULL;
+	cfg->zap=gpu->zap_name[0]||gpu->zap_remote!=NULL;
 	if((!block&&(!gpu->fw[0]->size||gpu->fw[0]->size>32768U||(gpu->fw[0]->size&3U)))||
 		gpu->fw[1]->size<=4U||(gpu->fw[1]->size&3U)||gpu->fw[1]->size>SIZE_MAX-4096U)return EBADMSG;
 	if((error=dma_set_mask_and_coherent(gpu->dev,block?UINT64_MAX:UINT32_MAX))||
@@ -116,11 +117,12 @@ static int resources(adreno_platform*gpu){
 		(error=iommu_reserve_iova_device(gpu->dev,cfg->info->gmem_base,cfg->info->gmem)))
 		return adreno_resource_error(gpu->dev,"DMA","GMEM IOVA reservation",error);
 	if(cfg->info->iova_reserved_low){
-		domain=iommu_device_domain(gpu->dev);
+		const iommu_domain*domain=iommu_device_domain(gpu->dev);
 		if(!domain)return adreno_resource_error(gpu->dev,"DMA","IOVA domain",ENODEV);
 		if(domain->aperture_start<cfg->info->iova_reserved_low){
-			low_start=round_up(domain->aperture_start,PAGE_SIZE);
-			low_end=round_down(MIN(domain->aperture_end,(uint64_t)cfg->info->iova_reserved_low-1U)+1U,PAGE_SIZE);
+			uint64_t low_start=round_up(domain->aperture_start,PAGE_SIZE);
+			uint64_t low_end=round_down(MIN(domain->aperture_end,
+				(uint64_t)cfg->info->iova_reserved_low-1U)+1U,PAGE_SIZE);
 			if(low_end>low_start&&
 				(error=iommu_reserve_iova_device(gpu->dev,low_start,low_end-low_start)))
 				return adreno_resource_error(gpu->dev,"DMA","low IOVA reservation",error);
@@ -144,6 +146,7 @@ static int resources(adreno_platform*gpu){
 	}
 	ALLOC(gpu->dev,ring,32768U,0U,0U);
 	ALLOC(gpu->dev,memstore,4096U,0U,0U);
+	if(gen7)ALLOC(gpu->dev,pwrup,8192U,0U,0U);
 	ALLOC(gpu->dev,sqe,round_up(gpu->fw[1]->size-4U,4096U),0x1000000U,IOMMU_READ);
 	#undef ALLOC
 	if(cfg->info->backend->paint){
@@ -178,7 +181,7 @@ static int power(void*context,bool on){
 	if(on){
 		if((error=cx_power(gpu,true)))return error;
 		gpu->cx_on=true;
-		if(!gpu->binding.legacy){
+		if(!gpu->gx_reg){
 			if((error=gx_power(gpu,true)))goto unwind;
 			gpu->gx_on=true;
 		}
@@ -250,7 +253,7 @@ static int reset(void*context){
 	uint32_t value;
 	int error=adreno_read(&gpu->exec,A6_GMU_POWER,&value);
 	if(error||value&BIT(6))return error;
-	if(gpu->binding.legacy){
+	if(gpu->gx_reg){
 		if(!gpu->gx_on){
 			if((error=gx_power(gpu,true)))return error;
 			gpu->gx_on=true;

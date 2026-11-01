@@ -39,6 +39,10 @@ typedef struct adreno_binding_info{
 	bool downstream_rscc,separate_rscc,pdc,pdc_in_aop;
 }adreno_binding_info;
 typedef struct adreno_freq_level{uint32_t khz,level;}adreno_freq_level;
+typedef struct adreno_block_layout{
+	uint32_t retention,chipid,log,fence,sequence,hidden;
+	unsigned tcs_offset,tcs_count;
+}adreno_block_layout;
 typedef struct adreno_legacy_opp{
 	const char*compatible,*property;
 	const adreno_freq_level*levels;
@@ -108,11 +112,15 @@ typedef struct adreno_info{
 	const char*firmware[ADRENO_FW_COUNT];
 	const adreno_backend*backend;
 	const adreno_binding_info*binding;
+	const adreno_block_layout*block;
 }adreno_info;
 
 extern const adreno_info*adreno_info_lookup(uint32_t chipid);
 extern const adreno_info*adreno_info_match(const char*compatible);
 extern const adreno_backend adreno_gen8_backend;
+extern const adreno_backend adreno_gen7_backend;
+extern int adreno_block_gmu_start(adreno_exec*exec);
+extern int adreno_block_gmu_stop(adreno_exec*exec,bool force);
 extern const adreno_platform_ops adreno_gen8_platform_ops;
 extern const adreno_gfx2d_ops adreno_shared_gfx2d_ops;
 extern bool adreno_memory_valid(const adreno_mem*mem,size_t minimum,unsigned alignment,bool address32);

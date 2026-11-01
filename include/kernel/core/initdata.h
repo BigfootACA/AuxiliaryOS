@@ -86,6 +86,7 @@ enum initdata_type{
 	INITDATA_TPM_OBSERVER       = 0x10000045,
 	INITDATA_VDISK_FORMAT       = 0x10000046,
 	INITDATA_DM_TARGET          = 0x10000047,
+	INITDATA_ADRENO_GPU         = 0x10000048,
 	INITDATA_TYPE_MAX          = UINTN_MAX >> 1,
 };
 #define HAVE_initdata_type

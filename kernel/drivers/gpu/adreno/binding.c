@@ -64,10 +64,10 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 	if((error=region(node,"kgsl_3d0_reg_memory",&binding.gpu_regs))||
 		(error=region(&binding.gmu,binding.legacy?"kgsl_gmu_reg":"gmu",&binding.gmu_regs)))return error;
 	if(binding.gpu_regs.size<layout->gpu_size||binding.gmu_regs.size<layout->gmu_size)return ERANGE;
-	if(layout->separate_rscc){
-		if((error=region(&binding.gmu,"rscc",&binding.rscc)))return error;
-	}else if(binding.downstream&&layout->downstream_rscc){
+	if(binding.downstream&&layout->downstream_rscc){
 		if((error=region(node,"rscc",&binding.rscc)))return error;
+	}else if(layout->separate_rscc){
+		if((error=region(&binding.gmu,"rscc",&binding.rscc)))return error;
 	}else{
 		binding.rscc=(adreno_dt_region){binding.gmu_regs.address+layout->rscc_offset,0x1000U};
 	}
@@ -290,6 +290,7 @@ int adreno_dt_levels(of_node*node,bool gx,uint32_t speed_bin,uint32_t soc_code,
 	bool downstream;
 	if(!node||!levels||!count||!capacity)return EINVAL;
 	downstream=of_is_compatible(node,gx?"qcom,kgsl-3d0":"qcom,gen8-gmu")||
+		(!gx&&of_is_compatible(node,"qcom,gen7-gmu"))||
 		(!gx&&of_is_compatible(node,"qcom,gmu"))||
 		(gx&&of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1"));
 	*count=0;

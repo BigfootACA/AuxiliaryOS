@@ -21,6 +21,11 @@ static const adreno_binding_info gen8_binding={
 	.gmu="qcom,adreno-gmu-830.1",.downstream_gmu="qcom,gen8-gmu",
 	.gpu_size=0x40000U,.gmu_size=0x68000U,.rscc_offset=0x19000U,.downstream_rscc=true,
 };
+static const adreno_block_layout a690_block={
+	.retention=0x1f9ccU,.chipid=0x1f982U,.log=0x1f900U,
+	.fence=BIT(31)|(0xaU<<18)|0xa0U,.sequence=0x180U,.hidden=0x80000000U,
+	.tcs_count=4U,
+};
 static const adreno_info catalog[]={
 	{
 		.compatible="qcom,adreno-630.1",.chipid=0x06030001U,.gmu_chipid=0x06030100U,
@@ -63,6 +68,7 @@ static const adreno_info catalog[]={
 		.firmware={[ADRENO_FW_GMU]="a660_gmu.bin",[ADRENO_FW_SQE]="a660_sqe.fw",
 			[ADRENO_FW_ZAP]="a690_zap.mdt"},
 		.backend=&adreno_gen6_block_backend,.binding=&gen6_block_binding,
+		.block=&a690_block,
 	},
 	{
 		.compatible="qcom,adreno-44050001",.chipid=0x44050001U,.gmu_chipid=0x8000100U,
@@ -79,12 +85,20 @@ static const adreno_info catalog[]={
 };
 
 const adreno_info*adreno_info_lookup(uint32_t chipid){
+	FOREACH_INITDATA(INITDATA_ADRENO_GPU,item){
+		const adreno_info*info=item.data->value;
+		if(info->chipid==chipid)return info;
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(catalog);i++)
 		if(catalog[i].chipid==chipid)return &catalog[i];
 	return NULL;
 }
 const adreno_info*adreno_info_match(const char*compatible){
 	if(!compatible)return NULL;
+	FOREACH_INITDATA(INITDATA_ADRENO_GPU,item){
+		const adreno_info*info=item.data->value;
+		if(!strcmp(info->compatible,compatible))return info;
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(catalog);i++)
 		if(!strcmp(catalog[i].compatible,compatible))return &catalog[i];
 	return NULL;

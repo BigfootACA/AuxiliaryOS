@@ -17,7 +17,7 @@ static uint16_t le16(const uint8_t*bytes){return bytes[0]|((uint16_t)bytes[1]<<8
 static uint32_t le32(const uint8_t*bytes){
 	return bytes[0]|((uint32_t)bytes[1]<<8)|((uint32_t)bytes[2]<<16)|((uint32_t)bytes[3]<<24);
 }
-static int bus_table(adreno_platform*gpu,const adreno_dt_level*table,unsigned entries){
+int adreno_bus_table(adreno_platform*gpu,const adreno_dt_level*table,unsigned entries){
 	static const struct{const char*name;unsigned width;bool fixed;}bcms[]={
 		{"SH0",16U,false},{"MC0",4U,false},{"ACV",0U,true},
 	};
@@ -138,12 +138,12 @@ static int resources(adreno_platform*gpu){
 	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,true,gx,ng))||
 		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,true,cx,nc)))return error;
 	if((error=adreno_gmu_boot_rate(cfg->cx,cfg->cx_count,&gpu->boot_gmu_khz)))return error;
-	if((error=bus_table(gpu,gx,ng))!=0)return error;
+	if((error=adreno_bus_table(gpu,gx,ng))!=0)return error;
 	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,2U,cfg->info->firmware[ADRENO_FW_AQE]))!=0)return error;
 	if((error=adreno_zap_resources(gpu))!=0)return error;
-	cfg->zap=gpu->zap_name!=NULL;
+	cfg->zap=gpu->zap_name[0];
 	/* Firmware uses fixed GMU aliases; backing pages need not be DMA32. */
 	if((error=dma_set_mask_and_coherent(gpu->dev,UINT64_MAX))||
 		(error=dma_set_mask_and_coherent(gmu,UINT64_MAX)))return error;
