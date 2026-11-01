@@ -275,11 +275,12 @@ void test_display_frame_unplug(void){
 		task*workers[2]={0};
 		frame_race race[2]={0};
 		display_record record;
-		uint64_t reply[256];
+		uint64_t*reply=NULL;
 		size_t length=0;
 		int status=0,r;
 		bool registered=false;
 		if(!f){check(false,"allocate hot-unplug race output");break;}
+		if(!(reply=malloc(256*sizeof(*reply)))){r=ENOMEM;goto cleanup;}
 		f->dev=(device){.driver=&display_test_driver.driver,.data=&f->display};
 		f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
 			.format=FORMAT_BGRA8888,.refresh_millihz=60000};
@@ -291,7 +292,7 @@ void test_display_frame_unplug(void){
 		if(!r)r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn);
 		/* The subscription pins the connection until both racing users join. */
 		if(!r)r=ipcbus_kconn_subscribe(conn,race[0].path,"events",1,&sub);
-		if(!r)r=frame_test_call(conn,race[0].path,"Open",0,0,reply,sizeof(reply),&length,&status);
+		if(!r)r=frame_test_call(conn,race[0].path,"Open",0,0,reply,256*sizeof(*reply),&length,&status);
 		int64_t client=0,generation=0;
 		ipcbus_view value=ipcbus_view_root(reply,length,NULL);
 		if(!r&&(status||!ipcbus_view_int(ipcbus_view_get(value,"client"),&client)||
@@ -299,7 +300,7 @@ void test_display_frame_unplug(void){
 		if(r)goto cleanup;
 		race[0].conn=conn,race[0].client=(uint64_t)client,race[0].generation=(uint64_t)generation;
 		r=frame_test_call(conn,race[0].path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
-			reply,sizeof(reply),&length,&status);
+			reply,256*sizeof(*reply),&length,&status);
 		if(r||status){r=r?:EIO;goto cleanup;}
 		display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
 		display_frame_done(&f->dev,display_frame_now_ns(),0);
@@ -327,6 +328,7 @@ cleanup:
 		else check(false,"hot-unplug drains request close bus-loss and open racers");
 		memset(f,0xa5,sizeof(*f));
 		free(f);
+		free(reply);
 	}
 	check(completed==24,"repeated hot-unplug drains every client and callback before freeing output");
 }
