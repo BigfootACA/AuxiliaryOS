@@ -46,6 +46,19 @@ static void q8b_metadata_plan(void){
 	))return;
 	check(plan.range_count==ARRAY_SIZE(ranges),"Q8B planner retains all four UEFI RAM extents");
 	check(plan.total_pages==4158208,"Q8B planner counts the exact UEFI RAM pages");
+	check(sizeof(page)==136,"Q8B planner uses the measured 136-byte page structure");
+	check(
+		plan.metadata_bytes==565516288,
+		"Q8B sparse metadata demand matches the exact UEFI-map size"
+	);
+	check(
+		plan.mapped_bytes==565518336,
+		"Q8B sparse metadata reservation matches its page-aligned size"
+	);
+	check(
+		plan.dense_bytes==1140850688,
+		"Q8B dense PFN metadata matches the exact map-span size"
+	);
 	check(
 		plan.metadata_bytes>MM_PAGE_METADATA_LEGACY_LIMIT,
 		"Q8B metadata demand exceeds the old 512 MiB limit that returned ENOSPC"
@@ -57,6 +70,10 @@ static void q8b_metadata_plan(void){
 	check(
 		plan.metadata_bytes<plan.dense_bytes,
 		"Q8B sparse metadata uses less space than a dense PFN span"
+	);
+	check(
+		plan.dense_bytes-plan.metadata_bytes==575334400,
+		"Q8B sparse metadata saves the exact dense-map byte difference"
 	);
 }
 
