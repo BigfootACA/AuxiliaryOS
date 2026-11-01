@@ -905,6 +905,7 @@ static int mp_create(efi_domain*domain,void**output){
 	state->domain=domain;
 	state->lock=(spinlock)spinlock_initiator;
 	state->wait=(wait_queue)wait_queue_initiator("efi-mp");
+	efi_status status=EFI_DEVICE_ERROR;
 	cpu*current=cpu_get_current();
 	size_t count=0;
 	for(size_t i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
@@ -913,7 +914,7 @@ static int mp_create(efi_domain*domain,void**output){
 	}
 	if(!count)goto fail;
 	state->processors=zalloc(count*sizeof(*state->processors));
-	if(!state->processors)goto fail;
+	if(!state->processors){status=EFI_OUT_OF_RESOURCES;goto fail;}
 	size_t at=0,bsp=0;
 	for(size_t i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*processor=cpus_virt_map[i];
@@ -930,7 +931,7 @@ static int mp_create(efi_domain*domain,void**output){
 	state->count=count;
 	state->enabled=count;
 	state->bsp=bsp;
-	efi_status status=efi_provider_stubs_create(
+	status=efi_provider_stubs_create(
 		domain,EFI_PROVIDER_MP_SERVICES,EFI_MP_METHOD_COUNT,&state->stubs
 	);
 	if(status==EFI_SUCCESS)status=efi_domain_allocate_owned(
