@@ -62,6 +62,9 @@ target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
 
 kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
 	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifeq ($(TEST_PROVIDERS),1)
+kifs-manifest-flags += -DKIFS_TEST_PROVIDERS
+endif
 ifeq ($(TEST_FIXTURES),1)
 kifs-manifest-flags += -DKIFS_TEST_CONTENTS
 endif

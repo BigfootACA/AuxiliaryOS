@@ -12,6 +12,7 @@ typedef enum user_initdata_type{
 	USER_INITDATA_SCRIPT_API,
 	USER_INITDATA_HTTPD_API,
 	USER_INITDATA_CORO_POLLER,
+	USER_INITDATA_TEST_PROVIDER,
 }user_initdata_type;
 
 typedef struct user_initdata_item{
