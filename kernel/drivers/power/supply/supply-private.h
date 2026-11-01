@@ -30,5 +30,7 @@ extern const size_t power_supply_usb_type_text_count;
 extern void power_supply_ipcbus_register(power_supply*psy);
 extern void power_supply_ipcbus_unregister(power_supply*psy);
 extern void power_supply_ipcbus_changed(power_supply*psy);
+extern void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),
+	void*priv);
 
 #endif

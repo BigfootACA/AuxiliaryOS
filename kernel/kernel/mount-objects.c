@@ -12,10 +12,11 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/ns/mnt.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 
 #define MOUNTS_PATH "/kernel/mounts"
-#define MOUNTS_INSTANCE FILESYSTEM_MOUNT_NS_INITIAL
 
 enum{
 	MOUNTS_PROP_SCHEMA_VERSION,MOUNTS_PROP_CAPABILITIES,
@@ -29,9 +30,21 @@ enum{
 typedef struct mount_ns_view{
 	kobject_bus*bus;
 	uint64_t id,instance;
+	struct mount_ns_view*next;
 }mount_ns_view;
 
-static mount_ns_view mount_ns_initial;
+static mount_ns_view*mount_ns_views;
+static mutex mount_ns_views_lock=mutex_initiator("mount-objects");
+static kobject_bus*mounts_root_bus;
+static bool mount_objects_ready;
+
+static mount_ns_view*mount_ns_view_find_locked(uint64_t id){
+	for(mount_ns_view*view=mount_ns_views;view;view=view->next)
+		if(view->id==id)return view;
+	return NULL;
+}
+
+static void mount_objects_sync(void);
 
 static int mount_ns_records(
 	uint64_t id,filesystem_mount_record**out,size_t*count
@@ -174,9 +187,14 @@ static int mount_ns_property_read(
 	ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id
 ){
 	mount_ns_view*ns=data;
+	int r;
 	switch(id){
-		case MOUNT_NS_PROP_INSTANCE:return mount_ns_write_instance(w,ns);
-		case MOUNT_NS_PROP_GENERATION:return mount_ns_write_generation(w,ns);
+		case MOUNT_NS_PROP_INSTANCE:
+			if((r=mount_ns_caller(read,ns->id)))return r;
+			return mount_ns_write_instance(w,ns);
+		case MOUNT_NS_PROP_GENERATION:
+			if((r=mount_ns_caller(read,ns->id)))return r;
+			return mount_ns_write_generation(w,ns);
 		case MOUNT_NS_PROP_ENTRIES:return mount_ns_write_entries_property(w,read,ns);
 		case MOUNT_NS_PROP_CAPABILITIES:mount_ns_write_capabilities(w);return 0;
 		default:return EINVAL;
@@ -209,14 +227,14 @@ static int mount_ns_snapshot(ipcbus_kcall*call,void*data){
 	if(!property)return -EINVAL;
 	if(strcmp(property,"Entries"))return -ENOENT;
 	if(have<0)return have;
-	uint64_t generation=filesystem_mount_namespace_generation(ns->id);
-	if(have&&wanted!=generation)return -EAGAIN;
 	ipcbus_kread read={0};
 	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
 	ipcbus_kcall_creds(call,&read.uid,&read.gid);
 	read.kernel=!read.pid;
 	int r=mount_ns_caller(&read,ns->id);
 	if(r)return -r;
+	uint64_t generation=filesystem_mount_namespace_generation(ns->id);
+	if(have&&wanted!=generation)return -EAGAIN;
 	filesystem_mount_record*rows=NULL;
 	size_t count=0;
 	if((r=mount_ns_records(ns->id,&rows,&count))!=0)return -r;
@@ -281,6 +299,7 @@ static int mounts_property_read(ipcbus_writer*w,void*data,unsigned id){
 
 static int mounts_reply_namespace(ipcbus_kcall*call,uint64_t id){
 	char name[32],path[IPCBUS_PATH_MAX];
+	mount_objects_sync();
 	uint64_t instance=filesystem_mount_namespace_instance(id);
 	if(!instance)return -ENODEV;
 	snprintf(name,sizeof(name),"%llu",(unsigned long long)id);
@@ -350,37 +369,78 @@ static const kobject_bus_desc mounts_desc={
 	.methods=mounts_methods,.nmethods=ARRAY_SIZE(mounts_methods),
 };
 
+static int mount_ns_view_register_locked(uint64_t id){
+	mount_ns_view*view;
+	char name[32],path[IPCBUS_PATH_MAX];
+	uint64_t instance=filesystem_mount_namespace_instance(id);
+	int r;
+	if(!instance)return ENODEV;
+	if(!(view=zalloc(sizeof(*view))))return ENOMEM;
+	view->id=id;
+	view->instance=instance;
+	snprintf(name,sizeof(name),"%llu",(unsigned long long)id);
+	if((r=kobject_bus_path(path,sizeof(path),MOUNTS_PATH,name))||
+	   (r=kobject_bus_register(path,&mount_ns_desc,view,&view->bus))){
+		free(view);
+		return r;
+	}
+	view->next=mount_ns_views;
+	mount_ns_views=view;
+	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_INSTANCE);
+	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_GENERATION);
+	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_ENTRIES);
+	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_CAPABILITIES);
+	return 0;
+}
+
+static void mount_objects_sync(void){
+	mnt_namespace**list=NULL;
+	size_t count=0;
+	if(!mount_objects_ready)return;
+	if(mnt_ns_snapshot(&list,&count))return;
+	mutex_lock_uninterruptible(&mount_ns_views_lock);
+	for(size_t i=0;i<count;i++){
+		mnt_namespace*ns=list[i];
+		uint64_t id=ns->ns.instance;
+		mount_ns_view*view=mount_ns_view_find_locked(id);
+		if(!view){
+			int r=mount_ns_view_register_locked(id);
+			if(r)log_warn("mount objects: namespace %llu: %s",
+				(unsigned long long)id,strerror(r));
+		}else{
+			(void)kobject_bus_update(view->bus,
+				MOUNT_NS_PROP_GENERATION);
+			(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_ENTRIES);
+		}
+	}
+	for(mount_ns_view**pp=&mount_ns_views;*pp;){
+		mount_ns_view*view=*pp;
+		bool live=false;
+		for(size_t i=0;i<count;i++)
+			if(list[i]->ns.instance==view->id){live=true;break;}
+		if(live){pp=&view->next;continue;}
+		*pp=view->next;
+		kobject_bus_unregister(view->bus);
+		free(view);
+	}
+	mutex_unlock(&mount_ns_views_lock);
+	for(size_t i=0;i<count;i++)ns_put(&list[i]->ns);
+	free(list);
+}
+
 static void mount_objects_changed(void){
-	if(!mount_ns_initial.bus)return;
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_GENERATION);
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_ENTRIES);
+	mount_objects_sync();
 }
 REGISTER_MOUNT_OBSERVER(mount_objects_changed);
 
 static void mount_objects_init(void){
-	char name[32],path[IPCBUS_PATH_MAX];
-	kobject_bus*root=NULL;
-	mount_ns_initial.id=MOUNTS_INSTANCE;
-	mount_ns_initial.instance=filesystem_mount_namespace_instance(MOUNTS_INSTANCE);
-	if(!mount_ns_initial.instance){
-		log_error("mount objects: initial namespace has no identity");
+	if(kobject_bus_register(MOUNTS_PATH,&mounts_desc,NULL,&mounts_root_bus)){
+		log_error("mount objects: cannot register root");
 		return;
 	}
-	snprintf(name,sizeof(name),"%llu",(unsigned long long)mount_ns_initial.id);
-	int r=kobject_bus_path(path,sizeof(path),MOUNTS_PATH,name);
-	if(!r)r=kobject_bus_register(path,&mount_ns_desc,&mount_ns_initial,&mount_ns_initial.bus);
-	if(!r)r=kobject_bus_register(MOUNTS_PATH,&mounts_desc,NULL,&root);
-	if(r){
-		log_error("mount objects: %s",strerror(r));
-		kobject_bus_unregister(mount_ns_initial.bus);
-		mount_ns_initial.bus=NULL;
-		return;
-	}
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_INSTANCE);
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_GENERATION);
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_ENTRIES);
-	(void)kobject_bus_update(mount_ns_initial.bus,MOUNT_NS_PROP_CAPABILITIES);
-	(void)kobject_bus_update(root,MOUNTS_PROP_SCHEMA_VERSION);
-	(void)kobject_bus_update(root,MOUNTS_PROP_CAPABILITIES);
+	mount_objects_ready=true;
+	(void)kobject_bus_update(mounts_root_bus,MOUNTS_PROP_SCHEMA_VERSION);
+	(void)kobject_bus_update(mounts_root_bus,MOUNTS_PROP_CAPABILITIES);
+	mount_objects_sync();
 }
 REGISTER_TASK_INIT(mount_objects_init);

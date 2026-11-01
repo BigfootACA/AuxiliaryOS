@@ -8,6 +8,8 @@
 
 /* Changes only when a mount becomes visible or is successfully detached. */
 extern uint64_t filesystem_mount_generation(void);
+/* Publish a namespace creation or teardown to the same observers. */
+extern void filesystem_mount_notify_change(void);
 
 /* Observers run after successful publication/detachment, outside VFS locks. */
 typedef void(*filesystem_mount_observer)(void);

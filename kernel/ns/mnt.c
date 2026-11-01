@@ -12,6 +12,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/mnt.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/mount-generation.h>
 #include"../task/task.h"
 #undef TAG
 #define TAG "ns"
@@ -61,6 +62,7 @@ static void mnt_release(ns_common*common){
 	spinlock_unlock(&all_lock);
 	filesystem_mount_namespace_release(ns);
 	if(ns->root)file_unref(ns->root);
+	filesystem_mount_notify_change();
 	free(ns);
 }
 

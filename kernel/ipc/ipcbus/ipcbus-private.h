@@ -926,7 +926,7 @@ extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus
 extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 // taking over an orphan takes being its owning user, or root, else EACCES
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
-extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out);
+extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out);
 extern int ipcbus_property_refresh(ipcbus_property*prop,ipcbus_pvalue**value,const ipcbus_kread*read);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 // the owner's handle closed: a persistent property is orphaned, any other destroyed
@@ -965,7 +965,7 @@ extern int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus
 
 // method.c
 // flags are IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE, for a bus's method
-extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
 // whether a method has its name, rather than waiting for it or having lost it
 extern bool ipcbus_method_owns(ipcbus_method*m);
 // one in no namespace, for e, which only whoever holds it can call

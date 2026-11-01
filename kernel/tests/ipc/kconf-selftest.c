@@ -155,7 +155,7 @@ static int kconf_selftest(void){
 	s.get=NULL;
 	server=ipcbus_conn_new(0,true,&r);
 	if(check(server!=NULL,"create a queued config service")){
-		r=ipcbus_method_create(server,NULL,KCONF_PATH,"Get",0,0,IPCBUS_MODE_DEFAULT,NULL,NULL,&silent);
+		r=ipcbus_method_create(server,NULL,KCONF_PATH,"Get",0,0,IPCBUS_MODE_DEFAULT,0,NULL,NULL,&silent);
 		if(check(!r,"publish a queued Get")){
 			check(kconf_get("/boot/delay",buf,sizeof(buf),&len,20)==ETIMEDOUT,"an unanswered Get times out");
 			worker=task_create_kernel_ex(

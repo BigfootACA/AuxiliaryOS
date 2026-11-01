@@ -48,6 +48,7 @@ struct rfk_index{
 
 static mutex rfk_lock=mutex_initiator("rfkill-ipcbus");
 static mutex rfk_index_lock=mutex_initiator("rfkill-ipcbus-index");
+static spinlock rfk_publish_lock=spinlock_initiator;
 static ipcbus_collection rfk_root;
 static struct rfk_index*rfk_indexes;
 static bool rfk_root_ready;
@@ -87,16 +88,21 @@ static void rfk_index_release(device*dev){
 
 static struct rfk_object*rfk_get(rfkill*rfk){
 	struct rfk_object*object;
+	uintn_t flags;
 	if(!rfk)return NULL;
+	flags=spinlock_lock_irqsave(&rfk_publish_lock);
 	object=__atomic_load_n(&rfk->ipcbus,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	if(!object)goto out;
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
-		return NULL;
+		object=NULL;
+		goto out;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+out:
+	spinlock_unlock_irqrestore(&rfk_publish_lock,flags);
 	return object;
 }
 
@@ -289,14 +295,20 @@ fail_index:
 void rfkill_ipcbus_unregister(rfkill*rfk){
 	struct rfk_object*object;
 	device*dev;
+	uintn_t flags;
 	if(!rfk)return;
 	dev=rfk->dev;
 	rfk->ipcbus_path[0]=0;
+	flags=spinlock_lock_irqsave(&rfk_publish_lock);
 	object=__atomic_exchange_n(&rfk->ipcbus,NULL,__ATOMIC_ACQ_REL);
-	if(!object)return;
+	if(!object){
+		spinlock_unlock_irqrestore(&rfk_publish_lock,flags);
+		return;
+	}
 	spinlock_lock(&object->ref_lock);
 	object->removed=true;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&rfk_publish_lock,flags);
 	ipcbus_collection_remove(&rfk_root,object->path);
 	(void)cancel_work_sync(&object->changed_work);
 	spinlock_lock(&object->ref_lock);

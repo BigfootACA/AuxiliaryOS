@@ -37,6 +37,7 @@ struct reg_index{
 
 static mutex reg_lock=mutex_initiator("regulator-ipcbus");
 static mutex reg_index_lock=mutex_initiator("regulator-ipcbus-index");
+static spinlock reg_publish_lock=spinlock_initiator;
 static ipcbus_collection reg_root;
 static struct reg_index*reg_indexes;
 static bool reg_root_ready;
@@ -76,16 +77,21 @@ static void reg_index_release(device*dev){
 
 static struct reg_object*reg_get(regulator_dev*rdev){
 	struct reg_object*object;
+	uintn_t flags;
 	if(!rdev)return NULL;
+	flags=spinlock_lock_irqsave(&reg_publish_lock);
 	object=__atomic_load_n(&rdev->ipcbus,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	if(!object)goto out;
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
-		return NULL;
+		object=NULL;
+		goto out;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+out:
+	spinlock_unlock_irqrestore(&reg_publish_lock,flags);
 	return object;
 }
 
@@ -261,13 +267,19 @@ fail_index:
 void regulator_ipcbus_unregister(regulator_dev*rdev){
 	struct reg_object*object;
 	device*dev;
+	uintn_t flags;
 	if(!rdev)return;
 	dev=rdev->dev;
+	flags=spinlock_lock_irqsave(&reg_publish_lock);
 	object=__atomic_exchange_n(&rdev->ipcbus,NULL,__ATOMIC_ACQ_REL);
-	if(!object)return;
+	if(!object){
+		spinlock_unlock_irqrestore(&reg_publish_lock,flags);
+		return;
+	}
 	spinlock_lock(&object->ref_lock);
 	object->removed=true;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&reg_publish_lock,flags);
 	ipcbus_collection_remove(&reg_root,object->path);
 	spinlock_lock(&object->ref_lock);
 	while(object->refs>1)

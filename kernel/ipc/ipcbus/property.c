@@ -175,7 +175,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
@@ -213,6 +213,7 @@ static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	prop->value_ready=!read;
 	if(conn)ipcbus_sender_current(&prop->owner,conn);
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
+	prop->perm.owner_bus=owner_bus;
 	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))||
@@ -299,11 +300,11 @@ static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 }
 
 int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
-	return property_create(conn,bus,path,name,cookie,flags,mode,value,fn,NULL,priv,out);
+	return property_create(conn,bus,path,name,cookie,flags,mode,0,value,fn,NULL,priv,out);
 }
 
-int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
-	return property_create(NULL,NULL,path,name,0,flags,mode,value,fn,read,priv,out);
+int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+	return property_create(NULL,NULL,path,name,0,flags,mode,owner_bus,value,fn,read,priv,out);
 }
 
 void ipcbus_property_destroy(ipcbus_property*prop){

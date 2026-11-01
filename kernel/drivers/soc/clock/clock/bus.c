@@ -30,6 +30,25 @@ static spinlock clk_bus_publish_lock = spinlock_initiator;
 static ipcbus_collection clk_bus_collection;
 static bool clk_bus_ready;
 
+unsigned int clk_bus_test_refs(clk_hw *hw)
+{
+	struct clk_bus_object *object;
+	unsigned int refs = 0;
+	uintn_t flags;
+
+	if (!hw)
+		return 0;
+	flags = spinlock_lock_irqsave(&clk_bus_publish_lock);
+	object = __atomic_load_n(&hw->ipcbus, __ATOMIC_ACQUIRE);
+	if (object) {
+		spinlock_lock(&object->lock);
+		refs = object->refs;
+		spinlock_unlock(&object->lock);
+	}
+	spinlock_unlock_irqrestore(&clk_bus_publish_lock, flags);
+	return refs;
+}
+
 static struct clk_bus_object *clk_bus_object(clk_hw *hw)
 {
 	struct clk_bus_object *object;
@@ -73,10 +92,13 @@ static void clk_bus_put(struct clk_bus_object *object)
 static int clk_bus_info_read(ipcbus_writer *w, const ipcbus_kread *read,
 	void *priv)
 {
-	struct clk_bus_object *object = priv;
-	clk_hw *hw = object->hw;
+	clk_hw *hw = priv;
+	struct clk_bus_object *object = clk_bus_object(hw);
 	clk_provider *provider = hw->provider;
+	int r;
 
+	if (!object)
+		return ENODEV;
 	(void)read;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w, "name");
@@ -96,14 +118,16 @@ static int clk_bus_info_read(ipcbus_writer *w, const ipcbus_kread *read,
 	ipcbus_write_key(w, "critical");
 	ipcbus_write_bool(w, hw->flags & CLK_IS_CRITICAL);
 	ipcbus_write_map_end(w);
-	return w->error;
+	r = w->error;
+	clk_bus_put(object);
+	return r;
 }
 
 static int clk_bus_state_read(ipcbus_writer *w, const ipcbus_kread *read,
 	void *priv)
 {
-	struct clk_bus_object *object = priv;
-	clk_hw *hw = object->hw;
+	clk_hw *hw = priv;
+	struct clk_bus_object *object = clk_bus_object(hw);
 	clk_hw *parent;
 	unsigned int enable_count, prepare_count;
 	uint64_t generation;
@@ -111,6 +135,8 @@ static int clk_bus_state_read(ipcbus_writer *w, const ipcbus_kread *read,
 	bool enabled, stable = false;
 	int r;
 
+	if (!object)
+		return ENODEV;
 	(void)read;
 	for (unsigned int attempt = 0; attempt < 16; attempt++) {
 		spinlock_lock(&clock_lock);
@@ -131,8 +157,10 @@ static int clk_bus_state_read(ipcbus_writer *w, const ipcbus_kread *read,
 		if (stable)
 			break;
 	}
-	if (!stable)
+	if (!stable) {
+		clk_bus_put(object);
 		return EAGAIN;
+	}
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w, "rate_hz");
 	ipcbus_write_int(w, MIN(rate, (uint64_t)INT64_MAX));
@@ -148,7 +176,9 @@ static int clk_bus_state_read(ipcbus_writer *w, const ipcbus_kread *read,
 	else
 		ipcbus_write_null(w);
 	ipcbus_write_map_end(w);
-	return w->error;
+	r = w->error;
+	clk_bus_put(object);
+	return r;
 }
 
 static void clk_bus_members_destroy(struct clk_bus_object *object)

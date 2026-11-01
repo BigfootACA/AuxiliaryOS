@@ -15,6 +15,8 @@
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
+extern unsigned int clk_bus_test_refs(clk_hw*hw);
+
 static unsigned passed,failed;
 static uint8_t property_value[8192];
 static uint64_t test_rate=24000000;
@@ -113,6 +115,7 @@ struct clock_state_race{
 	volatile bool blocked;
 	completion entered;
 	completion release;
+	unsigned int refs;
 };
 
 struct clock_state_read{
@@ -124,6 +127,13 @@ struct clock_state_read{
 	int64_t prepare_count;
 	const char*parent;
 	bool enabled;
+};
+
+struct clock_provider_remove{
+	clk_provider*provider;
+	completion started;
+	completion done;
+	int result;
 };
 
 static uint64_t state_race_recalc_rate(clk_hw*hw,uint64_t parent_rate){
@@ -171,6 +181,7 @@ static int state_race_is_enabled(clk_hw*hw){
 	struct clock_state_race*state=hw->private;
 	if(__atomic_load_n(&state->block,__ATOMIC_ACQUIRE)&&
 	   !__atomic_exchange_n(&state->blocked,true,__ATOMIC_ACQ_REL)){
+		state->refs=clk_bus_test_refs(hw);
 		complete(&state->entered);
 		(void)wait_for_completion_timeout(&state->release,5000);
 	}
@@ -205,6 +216,14 @@ static int state_read_worker(void*context){
 		read->result=EBADMSG;
 	else if(!ipcbus_view_is_null(parent))
 		read->parent=ipcbus_view_string(parent,NULL);
+	return 0;
+}
+
+static int provider_remove_worker(void*context){
+	struct clock_provider_remove*remove=context;
+	complete(&remove->started);
+	remove->result=clk_provider_unregister(remove->provider);
+	complete(&remove->done);
 	return 0;
 }
 
@@ -353,6 +372,73 @@ out:
 	free(tree);
 }
 
+static __attribute__((noinline)) void clock_getter_lifetime_test(void){
+	fdt tree=NULL;
+	struct clock_state_race state={.rate=12000000};
+	device dev={.id="clock-getter-lifetime",.status=DEVICE_STARTED};
+	clk_provider provider={0};
+	struct clock_state_read read={0};
+	struct clock_provider_remove remove={.provider=&provider};
+	task*reader=NULL,*remover=NULL;
+	char base[160],path[192];
+	bool provider_registered=false,reader_started=false,remover_started=false;
+	int code=0;
+	state.hw=(clk_hw){.name="clock-getter-lifetime-hw",
+		.ops=&state_race_ops,.private=&state};
+	state.slots[0]=&state.hw;
+	state.block=true;
+	completion_init(&state.entered,"clock-getter-entered");
+	completion_init(&state.release,"clock-getter-release");
+	completion_init(&remove.started,"clock-remove-started");
+	completion_init(&remove.done,"clock-remove-done");
+	if(!check(create_clock_provider_tree(&tree,&dev,state.slots,1,&provider,
+	   "clock-getter-lifetime-provider"),
+	   "create the getter lifetime provider tree"))goto out;
+	if(!check(!clk_hw_register(&state.hw),"register the getter lifetime clock"))
+		goto out;
+	if(!check(!clk_provider_register(&provider),
+	   "register the getter lifetime provider"))goto out;
+	provider_registered=true;
+	if(!check(!kobject_bus_path(base,sizeof(base),"/kernel/soc/clock",dev.id)&&
+	   snprintf(path,sizeof(path),"%s/clock0",base)<(int)sizeof(path),
+	   "format the getter lifetime clock path"))goto out;
+	read.path=path;
+	reader=task_create_kernel_ex("clock-getter-read",state_read_worker,&read,
+		TASK_PRIORITY_DEFAULT,false);
+	reader_started=reader&&!task_start(reader);
+	if(!check(reader_started&&!wait_for_completion_timeout(&state.entered,1000),
+	   "hold a clock getter before the provider reference"))goto out;
+	check(state.refs==2,"a clock getter holds an object reference");
+	remover=task_create_kernel_ex("clock-provider-remove",
+		provider_remove_worker,&remove,TASK_PRIORITY_DEFAULT,false);
+	remover_started=remover&&!task_start(remover);
+	if(!check(remover_started,"start clock provider removal"))goto out;
+	(void)wait_for_completion(&remove.started);
+	check(wait_for_completion_timeout(&remove.done,100)!=0,
+		"provider removal waits for an in-flight clock getter");
+	complete_all(&state.release);
+	if(reader_started)(void)task_join(reader,&code);
+	reader=NULL,reader_started=false;
+	if(remover_started)(void)task_join(remover,NULL);
+	remover=NULL,remover_started=false;
+	check(!remove.result,"provider removal returns successfully");
+	if(!check(!code&&(!read.result||read.result==ENODEV||
+	   read.result==ENOENT),
+	   "the drained getter observes removal without a stale object"))
+		log_error("getter task result %d, property result %d",code,
+			read.result);
+	provider_registered=false;
+out:
+	complete_all(&state.release);
+	if(reader_started)(void)task_join(reader,NULL);
+	else if(reader)task_free(reader);
+	if(remover_started)(void)task_join(remover,NULL);
+	else if(remover)task_free(remover);
+	if(provider_registered)(void)clk_provider_unregister(&provider);
+	(void)clk_hw_unregister(&state.hw);
+	free(tree);
+}
+
 static int clock_bus_test(void){
 	fdt tree=NULL;
 	clk_hw*parent_hw;
@@ -469,6 +555,7 @@ static int clock_bus_test(void){
 		"provider removal withdraws every clock object");
 	clock_state_snapshot_test();
 	clock_publish_rollback_test();
+	clock_getter_lifetime_test();
 	r=failed?EIO:0;
 out:
 	if(subscription)ipcbus_ksub_destroy(subscription);

@@ -26,6 +26,8 @@
 #include<kernel/storage/mtd.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/nsproxy.h>
+#include<kernel/ns/pid.h>
 #include<kernel/usb/usb.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../firmware/acpi/object-private.h"
@@ -40,6 +42,8 @@
 #include"../../kernel/log/log-private.h"
 #include"../../fs/procfs/procfs/procfs-private.h"
 #include"usb-selftest/usb-selftest-private.h"
+extern void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv);
+extern void task_objects_test_set_cmdline_hook(void(*hook)(void*),void*priv);
 #undef passed
 #undef failed
 #undef check
@@ -1366,6 +1370,10 @@ static void mount_object_tests(void){
 	int64_t schema=0,instance=0,generation=0,count=0;
 	size_t used=0;
 	task*self=task_current();
+	uint64_t current_ns=filesystem_mount_namespace_current();
+	check(current_ns&&snprintf(path,sizeof(path),"/kernel/mounts/%llu",
+		(unsigned long long)current_ns)>0,
+		"format the caller's mount namespace path");
 	check(!object_property("/kernel/mounts","SchemaVersion",&view)&&
 		ipcbus_view_int(view,&schema)&&schema==1,
 		"mount root publishes schema version 1");
@@ -1381,8 +1389,8 @@ static void mount_object_tests(void){
 	ipcbus_writer_fini(&w);
 	ipcbus_view self_reply=ipcbus_view_root(reply,reply_len,NULL);
 	check(ipcbus_view_int(ipcbus_view_get(self_reply,"instance"),&instance)&&
-		instance==FILESYSTEM_MOUNT_NS_INITIAL&&
-		view_is_string(ipcbus_view_get(self_reply,"path"),"/kernel/mounts/1"),
+		instance==(int64_t)current_ns&&
+		view_is_string(ipcbus_view_get(self_reply,"path"),path),
 		"the initial mount namespace has a real identity");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -1394,9 +1402,9 @@ static void mount_object_tests(void){
 		"ForTask resolves a task instance");
 	ipcbus_writer_fini(&w);
 	self_reply=ipcbus_view_root(reply,reply_len,NULL);
-	check(view_is_string(ipcbus_view_get(self_reply,"path"),"/kernel/mounts/1")&&
+	check(view_is_string(ipcbus_view_get(self_reply,"path"),path)&&
 		ipcbus_view_int(ipcbus_view_get(self_reply,"instance"),&instance)&&
-		instance==FILESYSTEM_MOUNT_NS_INITIAL,
+		instance==(int64_t)current_ns,
 		"ForTask selects the caller's mount namespace");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -1416,7 +1424,7 @@ static void mount_object_tests(void){
 		mount_method_status("ForTask",data,len,1234)==EACCES,
 		"ForTask requires TaskRead of the selected task");
 	ipcbus_writer_fini(&w);
-	check(!object_property("/kernel/mounts/1","Entries",&view)&&
+	check(!object_property(path,"Entries",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"generation"),&generation)&&
 		ipcbus_view_int(ipcbus_view_get(view,"count"),&count)&&count>0,
 		"mount Entries is a generation and count summary");
@@ -1426,7 +1434,7 @@ static void mount_object_tests(void){
 	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
 	ipcbus_write_map_end(&w);
 	check(!ipcbus_writer_finish(&w,&data,&len)&&
-		!call("/kernel/mounts/1","Snapshot",data,len),
+		!call(path,"Snapshot",data,len),
 		"Snapshot returns the pinned mount list");
 	ipcbus_writer_fini(&w);
 	ipcbus_view entries=ipcbus_view_root(reply,reply_len,NULL);
@@ -1434,13 +1442,13 @@ static void mount_object_tests(void){
 		"Snapshot count matches the Entries summary");
 	filesystem_mount_record*records=NULL;
 	size_t written=0,total=0;
-	check(!filesystem_mount_namespace_snapshot(FILESYSTEM_MOUNT_NS_INITIAL,
+	check(!filesystem_mount_namespace_snapshot(current_ns,
 		NULL,0,&written,&total)&&total==(size_t)count,
 		"mount snapshot and the bus summary describe the same table");
 	if(total&&total<=SIZE_MAX/sizeof(*records)){
 		records=malloc(total*sizeof(*records));
 		if(records&&!filesystem_mount_namespace_snapshot(
-			FILESYSTEM_MOUNT_NS_INITIAL,records,total,&written,&total
+			current_ns,records,total,&written,&total
 		)){
 			bool same=true;
 			for(size_t i=0;i<written&&i<ipcbus_view_count(entries);i++){
@@ -1476,7 +1484,7 @@ static void mount_object_tests(void){
 	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation+1);
 	ipcbus_write_map_end(&w);
 	check(!ipcbus_writer_finish(&w,&data,&len)&&
-		call("/kernel/mounts/1","Snapshot",data,len)==EAGAIN,
+		call(path,"Snapshot",data,len)==EAGAIN,
 		"Snapshot rejects a different generation");
 	ipcbus_writer_fini(&w);
 	text_buffer text={0};
@@ -1519,14 +1527,334 @@ static int task_method_status(
 	return status<0?-status:0;
 }
 
+static int task_method_identity(const char*path,const char*name,
+	const void*request,size_t request_len,uint32_t uid,pid_t pid,
+	uint64_t bus,size_t*out_len){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid,.bus=bus};
+	int32_t status=0;
+	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	kc.who.uid=uid;
+	kc.who.bus=bus;
+	kc.who.pid=kc.who.tgid=pid;
+	int r=ipcbus_call_lookup(path,name,&cred,&m);
+	if(!r){
+		r=kmethod_invoke(m,&kc,&status);
+		ipcbus_method_put(m);
+	}
+	if(!r&&out_len){*out_len=kc.reply_len;reply_len=kc.reply_len;}
+	return r?:status<0?-status:0;
+}
+
+static int property_read_as(const char*path,const char*name,
+	const ipcbus_kread*read,ipcbus_view*out,size_t out_size){
+	ipcbus_property*prop=NULL;
+	ipcbus_pvalue*value=NULL;
+	perm_cred cred={.uid=read->uid,.gid=read->gid,.bus=read->bus};
+	int r=ipcbus_property_lookup(path,name,&cred,PERM_READ,&prop,NULL);
+	if(r)return r;
+	r=ipcbus_property_refresh(prop,&value,read);
+	if(!r&&value&&value->len<=out_size){
+		memcpy(system_value,value->data,value->len);
+		*out=ipcbus_view_root(system_value,value->len,NULL);
+	}else if(!r)r=EMSGSIZE;
+	if(value)ipcbus_pvalue_put(value);
+	ipcbus_property_put(prop);
+	return r;
+}
+
+typedef struct task_mm_hook_ctx{
+	task*t;
+	mm_struct*mm;
+}task_mm_hook_ctx;
+
+static void task_mm_swap_hook(void*priv){
+	task_mm_hook_ctx*ctx=priv;
+	if(!ctx||!ctx->t||!ctx->mm)return;
+	sched_lock_acquire();
+	ctx->t->mm=ctx->mm;
+	sched_lock_release();
+}
+
+typedef struct task_cmdline_hook_ctx{
+	task*t;
+}task_cmdline_hook_ctx;
+
+static void task_cmdline_swap_hook(void*priv){
+	task_cmdline_hook_ctx*ctx=priv;
+	char*next=malloc(6);
+	char*old;
+	if(!ctx||!ctx->t||!next)return;
+	memcpy(next,"after",6);
+	sched_lock_acquire();
+	old=ctx->t->cmdline;
+	ctx->t->cmdline=next;
+	ctx->t->cmdline_len=5;
+	sched_lock_release();
+	free(old);
+}
+
+static int task_views_wake(void){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=call("/kernel/task","Self",data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+typedef struct namespace_hold{
+	completion release;
+}namespace_hold;
+
+static int namespace_idle_task(void*priv){
+	namespace_hold*hold=priv;
+	wait_for_completion(&hold->release);
+	return 0;
+}
+
+static void namespace_hold_stop(task*t,namespace_hold*hold){
+	if(!t)return;
+	complete_all(&hold->release);
+	task_join(t,NULL);
+}
+
+static void task_namespace_view_tests(task*self){
+	task*child=NULL;
+	nsproxy*base=NULL,*fresh=NULL;
+	namespace_hold hold;
+	char child_path[64],host_path[64];
+	ipcbus_kread read={0};
+	ipcbus_view view={0};
+	int64_t count=0,pid=0;
+	bool started=false;
+	int r;
+	completion_init(&hold.release,"ipcbus-pidns-hold");
+	child=task_create_kernel_ex("ipcbus-pidns",namespace_idle_task,&hold,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!check(child!=NULL,"create a child PID namespace task"))return;
+	base=task_nsproxy_get(child);
+	if(!check(base!=NULL,"take the child namespace bundle"))goto out;
+	if(!check(!nsproxy_clone(base,CLONE_NEWPID,&fresh),
+	   "create a child PID namespace"))goto out;
+	nsproxy_put(base);
+	base=fresh;
+	fresh=NULL;
+	if(!check(!task_nsproxy_install(child,base),
+	   "install the child PID namespace"))goto out;
+	base=NULL;
+	if(!check(!task_pid_ns_assign(child,self,0),
+	   "assign namespace-relative PIDs to the child"))goto out;
+	if(!check(!task_start(child),"start the child PID namespace task"))
+		goto out;
+	started=true;
+	(void)task_views_wake();
+	snprintf(child_path,sizeof(child_path),"/kernel/task/%d",(int)child->pid);
+	snprintf(host_path,sizeof(host_path),"/kernel/task/%d",(int)self->pid);
+	read=(ipcbus_kread){.uid=0,.pid=child->pid,.tgid=child->tgid};
+	check(!property_read_as("/kernel/task","Count",&read,&view,
+		sizeof(system_value))&&ipcbus_view_int(view,&count)&&count==1,
+		"task Count follows the caller's PID namespace");
+	r=task_method_identity("/kernel/task","ListPage",NULL,0,0,
+		child->pid,0,&reply_len);
+	ipcbus_view list=ipcbus_view_root(reply,reply_len,NULL);
+	ipcbus_view list_entries=ipcbus_view_get(list,"entries");
+	check(!r&&ipcbus_view_count(list_entries)==1&&
+		ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(list_entries,0),
+		"path"),NULL)!=NULL,
+		"task ListPage only lists tasks visible in that namespace");
+	check(!property_read_as(child_path,"Identity",&read,&view,
+		sizeof(system_value))&&
+		ipcbus_view_int(ipcbus_view_get(view,"pid"),&pid)&&
+		pid==(int64_t)task_pid_nr(child,pid_ns_active(child)),
+		"task Identity reports the caller's namespace-relative PID");
+	check(property_read_as(host_path,"Identity",&read,&view,
+		sizeof(system_value))==ESRCH,
+		"a direct host task path is not readable from a child namespace");
+out:
+	if(fresh)nsproxy_put(fresh);
+	if(base)nsproxy_put(base);
+	if(started)namespace_hold_stop(child,&hold);
+	else if(child)task_free(child);
+	if(started)(void)task_views_wake();
+}
+
+static task*mount_namespace_task(const char*name,uint64_t*id,
+	namespace_hold*hold){
+	task*child=task_create_kernel_ex(name,namespace_idle_task,hold,
+		TASK_PRIORITY_DEFAULT,false);
+	nsproxy*base=NULL,*fresh=NULL;
+	if(!child)return NULL;
+	base=task_nsproxy_get(child);
+	if(!base||nsproxy_clone(base,CLONE_NEWNS,&fresh)||
+	   task_nsproxy_install(child,fresh)){
+		if(base)nsproxy_put(base);
+		if(fresh)nsproxy_put(fresh);
+		task_free(child);
+		return NULL;
+	}
+	fresh=NULL;
+	nsproxy_put(base);
+	if(task_start(child)){
+		task_free(child);
+		return NULL;
+	}
+	if(filesystem_mount_namespace_of_task(child->pid,child->start_ns,id)){
+		namespace_hold_stop(child,hold);
+		return NULL;
+	}
+	return child;
+}
+
+static int mount_namespace_mount(task*owner,const char*name){
+	task*self=task_current();
+	nsproxy*base=task_nsproxy_get(self),*target=task_nsproxy_get(owner);
+	file*dir=NULL;
+	int r=EINVAL;
+	if(base&&target&&!task_nsproxy_install(self,target)){
+		target=NULL;
+		if(!(r=file_open(NULL,&dir,"/usr/lib",FILE_READ)))
+			r=filesystem_mount(dir,"tmpfs",name,NULL,NULL);
+	}
+	if(dir)file_unref(dir);
+	if(target)nsproxy_put(target);
+	if(base)task_nsproxy_install(self,base);
+	return r;
+}
+
+static bool mount_snapshot_has_source(ipcbus_view entries,const char*path,
+	const char*source){
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view row=ipcbus_view_at(entries,i);
+		const char*mountpoint=ipcbus_view_string(
+			ipcbus_view_get(row,"mountpoint"),NULL);
+		const char*row_source=ipcbus_view_string(
+			ipcbus_view_get(row,"source"),NULL);
+		if(mountpoint&&row_source&&!strcmp(mountpoint,path)&&
+		   !strcmp(row_source,source))return true;
+	}
+	return false;
+}
+
+static void mount_namespace_view_tests(void){
+	task*self=task_current(),*a=NULL,*b=NULL;
+	namespace_hold hold_a,hold_b;
+	uint64_t id_a=0,id_b=0;
+	char path_a[64],path_b[64];
+	ipcbus_kread read_a={.uid=0},read_b={.uid=0};
+	ipcbus_view view={0};
+	int64_t entries_a=0,entries_b=0,generation_a=0,generation_b=0;
+	int r;
+	completion_init(&hold_a.release,"ipcbus-mount-a-hold");
+	completion_init(&hold_b.release,"ipcbus-mount-b-hold");
+	a=mount_namespace_task("ipcbus-mount-a",&id_a,&hold_a);
+	b=mount_namespace_task("ipcbus-mount-b",&id_b,&hold_b);
+	if(!check(a&&b&&id_a&&id_b&&id_a!=id_b,
+	   "create two distinct mount namespace tasks"))goto out;
+	read_a.pid=read_a.tgid=a->pid;
+	read_b.pid=read_b.tgid=b->pid;
+	snprintf(path_a,sizeof(path_a),"/kernel/mounts/%llu",
+		(unsigned long long)id_a);
+	snprintf(path_b,sizeof(path_b),"/kernel/mounts/%llu",
+		(unsigned long long)id_b);
+	if(!check(!property_read_as(path_a,"Entries",&read_a,&view,
+	   sizeof(system_value))&&ipcbus_view_int(
+	   ipcbus_view_get(view,"count"),&entries_a)&&
+	   !property_read_as(path_b,"Entries",&read_b,&view,
+	   sizeof(system_value))&&ipcbus_view_int(
+	   ipcbus_view_get(view,"count"),&entries_b),
+	   "read each namespace through its own caller"))goto out;
+	check(entries_a==entries_b,
+		"cloned mount namespaces start with the same tree");
+	check(!mount_namespace_mount(a,"ipcbus-ns-a"),
+		"mount a private filesystem in the first namespace");
+	check(!property_read_as(path_a,"Entries",&read_a,&view,
+		sizeof(system_value))&&ipcbus_view_int(
+		ipcbus_view_get(view,"count"),&generation_a)&&
+		generation_a==entries_a+1,
+		"the first namespace sees its own new mount");
+	check(!property_read_as(path_b,"Entries",&read_b,&view,
+		sizeof(system_value))&&ipcbus_view_int(
+		ipcbus_view_get(view,"count"),&generation_b)&&
+		generation_b==entries_b,
+		"a sibling namespace keeps its independent mount tree");
+	check(property_read_as(path_a,"Entries",&read_b,&view,
+		sizeof(system_value))==EACCES&&
+		property_read_as(path_b,"Entries",&read_a,&view,
+		sizeof(system_value))==EACCES&&
+		property_read_as(path_a,"Generation",&read_b,&view,
+		sizeof(system_value))==EACCES,
+		"a namespace object rejects a caller from another tree");
+	ipcbus_writer w;
+	const void*data;
+	size_t len=0,reply_length=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=task_method_identity(path_a,"Snapshot",data,len,0,a->pid,0,
+		&reply_length);
+	check(!r&&ipcbus_view_count(ipcbus_view_root(reply,reply_length,NULL))==
+		(size_t)generation_a,
+		"Snapshot reads the namespace named by the object");
+	r=task_method_identity(path_b,"Snapshot",data,len,0,a->pid,0,
+		&reply_length);
+	check(r==EACCES,
+		"Snapshot refuses a caller from another mount namespace");
+	ipcbus_writer_fini(&w);
+	(void)generation_b;
+	if(!check(!property_read_as(path_b,"Generation",&read_b,&view,
+	   sizeof(system_value))&&ipcbus_view_int(view,&generation_b),
+	   "read the second namespace generation"))goto out;
+	check(!mount_namespace_mount(b,"ipcbus-ns-b")&&
+		!property_read_as(path_b,"Generation",&read_b,&view,
+		sizeof(system_value))&&ipcbus_view_int(view,&generation_a)&&
+		generation_a>generation_b,
+		"Changed publishes a mount change in the affected namespace");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Entries");
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=task_method_identity(path_a,"Snapshot",data,len,0,a->pid,0,
+		&reply_length);
+	check(!r&&mount_snapshot_has_source(
+		ipcbus_view_root(reply,reply_length,NULL),"/usr/lib","ipcbus-ns-a"),
+		"the first namespace retains its own mount after the sibling changes");
+	if(!r)r=task_method_identity(path_b,"Snapshot",data,len,0,b->pid,0,
+		&reply_length);
+	check(!r&&mount_snapshot_has_source(
+		ipcbus_view_root(reply,reply_length,NULL),"/usr/lib","ipcbus-ns-b"),
+		"the second namespace reads its replacement mount");
+	ipcbus_writer_fini(&w);
+	namespace_hold_stop(a,&hold_a);a=NULL;
+	namespace_hold_stop(b,&hold_b);b=NULL;
+	check(property_read_as(path_a,"Entries",&read_a,&view,
+		sizeof(system_value))==ENOENT&&
+		property_read_as(path_b,"Entries",&read_b,&view,
+		sizeof(system_value))==ENOENT,
+		"namespace teardown removes both mount objects");
+	(void)self;
+out:
+	if(a)namespace_hold_stop(a,&hold_a);
+	if(b)namespace_hold_stop(b,&hold_b);
+}
+
 static void task_object_tests(void){
 	task*self=task_current();
-	char path[64],value[128],saved[64];
+	char path[64],value[128],saved[64],mount_path[64];
 	int64_t count=0,generation=0,instance=0,start=0,nice=0,priority=0;
 	ipcbus_view view={0};
 	check(self!=NULL,"task objects need a current task");
 	if(!self)return;
 	snprintf(path,sizeof(path),"/kernel/task/%d",(int)self->pid);
+	snprintf(mount_path,sizeof(mount_path),"/kernel/mounts/%llu",
+		(unsigned long long)filesystem_mount_namespace_current());
 	check(!object_property("/kernel/task","Count",&view)&&
 		ipcbus_view_int(view,&count)&&count>0,
 		"task root Count covers visible tasks");
@@ -1617,17 +1945,24 @@ static void task_object_tests(void){
 		ipcbus_view_int(ipcbus_view_get(view,"vsize_bytes"),&count)&&count>=0,
 		"task Accounting reports measured memory sizes");
 	check(!object_property(path,"Mounts",&view)&&
-		view_is_string(ipcbus_view_get(view,"path"),"/kernel/mounts/1"),
+		view_is_string(ipcbus_view_get(view,"path"),mount_path),
 		"task Mounts references the shared namespace object");
-	mm_struct*probe=mm_new();
+	mm_struct*probe=mm_new(),*privileged=NULL;
 	mm_struct*saved_mm=self->mm;
-	uintn_t address=0;
+	uintn_t address=0,secret_address=0;
 	if(check(probe!=NULL,"prepare a task address space probe")){
 		check(!mm_map_area_unmapped(probe,0x10000000,PAGE_SIZE,
 			VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0,&address)&&
 			address&&
 			!mm_write_user(probe,address,"0123456789abcdef",16),
 			"map and fill a probe page");
+		privileged=mm_new();
+		check(privileged&&
+			!mm_map_area_unmapped(privileged,0x20000000,PAGE_SIZE,
+			VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0,
+			&secret_address)&&secret_address&&
+			!mm_write_user(privileged,secret_address,"privileged",10),
+			"map and fill the replacement address space");
 		sched_lock_acquire();
 		self->mm=probe;
 		sched_lock_release();
@@ -1680,10 +2015,69 @@ static void task_object_tests(void){
 			task_method_status(path,"ReadMemory",data,len,1234)==EACCES,
 			"task ReadMemory denies a different uid");
 		ipcbus_writer_fini(&w);
+		if(privileged){
+			uid_t saved_uid=self->uid,saved_euid=self->euid,
+				saved_suid=self->suid;
+			task_mm_hook_ctx hook={.t=self,.mm=privileged};
+			sched_lock_acquire();
+			self->uid=self->euid=self->suid=1234;
+			sched_lock_release();
+			__atomic_store_n(&privileged->nondumpable,true,
+				__ATOMIC_RELEASE);
+			task_objects_test_set_mm_hook(task_mm_swap_hook,&hook);
+			ipcbus_writer_init(&w,NULL,0);
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"start_ns");
+			ipcbus_write_int(&w,task_start_ns(self));
+			ipcbus_write_key(&w,"address");
+			ipcbus_write_blob(&w,&secret_address,
+				sizeof(secret_address));
+			ipcbus_write_key(&w,"length");ipcbus_write_int(&w,8);
+			ipcbus_write_map_end(&w);
+			check(!ipcbus_writer_finish(&w,&data,&len)&&
+				task_method_identity(path,"ReadMemory",data,len,1234,
+				self->pid,0,NULL)==EACCES,
+				"ReadMemory rechecks the mm it actually holds");
+			ipcbus_writer_fini(&w);
+			task_objects_test_set_mm_hook(NULL,NULL);
+			sched_lock_acquire();
+			self->mm=saved_mm;
+			self->uid=saved_uid,self->euid=saved_euid;
+			self->suid=saved_suid;
+			sched_lock_release();
+		}
+		{
+			char*old_cmdline,*before=malloc(7);
+			size_t old_len;
+			task_cmdline_hook_ctx hook={.t=self};
+			if(before)memcpy(before,"before",7);
+			sched_lock_acquire();
+			old_cmdline=self->cmdline,old_len=self->cmdline_len;
+			self->cmdline=before,self->cmdline_len=6;
+			sched_lock_release();
+			task_objects_test_set_cmdline_hook(task_cmdline_swap_hook,&hook);
+			ipcbus_kread read={.uid=1234,.pid=self->pid,
+				.tgid=self->tgid};
+			size_t cmd_line_len=0;
+			const void*cmd_line=NULL;
+			check(before&&
+				!property_read_as(path,"CommandLine",&read,&view,
+				sizeof(system_value))&&
+				(cmd_line=ipcbus_view_blob(view,&cmd_line_len))&&
+				cmd_line_len==6&&!memcmp(cmd_line,"before",6),
+				"CommandLine serializes an owned copy across replacement");
+			task_objects_test_set_cmdline_hook(NULL,NULL);
+			sched_lock_acquire();
+			before=self->cmdline;
+			self->cmdline=old_cmdline,self->cmdline_len=old_len;
+			sched_lock_release();
+			free(before);
+		}
 		sched_lock_acquire();
 		self->mm=saved_mm;
 		sched_lock_release();
 	}
+	if(privileged)mm_unref(privileged);
 	if(probe)mm_unref(probe);
 	size_t register_len=0;
 	check(ipcbus_kproperty_get(path,"Registers",system_value,sizeof(system_value),
@@ -1727,6 +2121,7 @@ static void task_object_tests(void){
 		task_method_status(path,"Signal",data,len,0)==ESTALE,
 		"task methods reject a stale start identity instead of PID reuse");
 	ipcbus_writer_fini(&w);
+	task_namespace_view_tests(self);
 }
 
 static ipcbus_view log_read_page(int64_t after,int64_t limit,size_t*len){
@@ -2560,6 +2955,7 @@ static int ipcbus_device_selftest(void){
 	system_object_tests();
 	boot_object_tests();
 	mount_object_tests();
+	mount_namespace_view_tests();
 	task_object_tests();
 	log_object_tests();
 	firmware_fdt_object_tests();
@@ -3207,7 +3603,7 @@ static void i2c_object_tests(void){
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
-	int64_t number;
+	int64_t number,instance=0;
 	int r;
 	ipcbus_kconn*conn=NULL;
 	i2c_client*client=NULL;
@@ -3219,8 +3615,12 @@ static void i2c_object_tests(void){
 			number==I2C_RDWR_IOCTL_MAX_MSGS,
 			"I2C Info reports the message limit");
 	}else check(false,"read synthetic I2C Info");
+	check(!object_property(path,"Instance",&view)&&
+		ipcbus_view_int(view,&instance)&&instance>0,
+		"I2C Instance identifies this provider lifetime");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
@@ -3251,8 +3651,38 @@ static void i2c_object_tests(void){
 	check(i2c_object_write_len==2&&i2c_object_write[0]=='a'&&
 		i2c_object_write[1]=='b',
 		"I2C Transfer passes write bytes to the adapter");
+	unsigned calls=i2c_object_calls;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance+1);
+	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,"x",1);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==ESTALE&&i2c_object_calls==calls,
+		"I2C Transfer rejects a stale adapter instance before hardware");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance+1);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
+	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+	ipcbus_write_key(&w,"command");ipcbus_write_int(&w,0x10);
+	ipcbus_write_key(&w,"protocol");ipcbus_write_string(&w,"byte-data");
+	ipcbus_write_map_end(&w);
+	r=w.error||ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=i2c_object_call(path,"Smbus",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	check(r==ESTALE&&i2c_object_calls==calls,
+		"I2C Smbus rejects a stale adapter instance before hardware");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
 	ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
 	ipcbus_write_key(&w,"command");ipcbus_write_int(&w,0x10);
@@ -3267,6 +3697,7 @@ static void i2c_object_tests(void){
 		"I2C Smbus returns a data blob");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
@@ -3293,6 +3724,7 @@ static void i2c_object_tests(void){
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"retries");ipcbus_write_int(&w,2);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
@@ -3310,6 +3742,7 @@ static void i2c_object_tests(void){
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"retries");ipcbus_write_int(&w,1);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
@@ -3327,6 +3760,7 @@ static void i2c_object_tests(void){
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x50);
@@ -3342,6 +3776,7 @@ static void i2c_object_tests(void){
 	check(r==EOPNOTSUPP,"I2C Transfer refuses an unsupported protocol flag");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x2a0);
@@ -3357,6 +3792,7 @@ static void i2c_object_tests(void){
 	check(!r,"I2C Transfer accepts a 10-bit address when supported");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x80);
@@ -3373,6 +3809,7 @@ static void i2c_object_tests(void){
 	check(client!=NULL,"register an I2C client on the synthetic adapter");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
 	ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x52);
@@ -3455,6 +3892,27 @@ static int loop_object_call(const char*path,const char*name,
 	int r=ipcbus_kconn_call_files(NULL,path,name,request,request_len,files,
 		nfiles,reply,sizeof(reply),out_len,&status,2000);
 	if(out_len)reply_len=*out_len;
+	return r?:status<0?-status:0;
+}
+
+static int loop_object_call_bus(const char*path,const char*name,
+	const void*request,size_t request_len,uint32_t uid,uint64_t bus,
+	size_t*out_len){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid,.bus=bus};
+	task*t=task_current();
+	int32_t status=0;
+	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	kc.who.uid=uid;
+	kc.who.bus=bus;
+	if(t)kc.who.pid=kc.who.tgid=t->pid;
+	int r=ipcbus_call_lookup(path,name,&cred,&m);
+	if(!r){
+		r=kmethod_invoke(m,&kc,&status);
+		ipcbus_method_put(m);
+	}
+	if(!r&&out_len){*out_len=kc.reply_len;reply_len=kc.reply_len;}
 	return r?:status<0?-status:0;
 }
 
@@ -3872,7 +4330,7 @@ static void ipcbus_mtd_object_tests(void){
 	const void*flags;
 	mtd_info*mtd=NULL,*read_only=NULL;
 	char name[64],ro_name[64],path[128],ro_path[128],part[64],dev[128];
-	char session[256],ro_session[256];
+	char session[256],ro_session[256],owned_session[256];
 	int64_t count0,count,number,instance;
 	bool flag;
 	size_t len,flags_len;
@@ -3925,6 +4383,40 @@ static void ipcbus_mtd_object_tests(void){
 	check(!loop_object_get(path,"Partitions",&root)&&
 		ipcbus_view_int(ipcbus_view_get(root,"count"),&number)&&number==0,
 		"a fresh MTD has no partitions");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call_bus(path,"Open",data,len,1000,42,&len)==EACCES,
+		"an unprivileged uid cannot open a raw MTD session");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call_bus(path,"Open",data,len,0,42,&len),
+		"root opens a raw MTD session on its own bus");
+	root=ipcbus_view_root(reply,reply_len,NULL);
+	session_path=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+	check(session_path&&strlcpy(owned_session,session_path,
+		sizeof(owned_session))<sizeof(owned_session),
+		"the owner-bus MTD session has a path");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset_bytes");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call_bus(owned_session,"Read",data,len,0,43,&len)==EACCES,
+		"another bus cannot use an MTD session even with the same uid");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call_bus(owned_session,"Close",data,len,0,43,&len)==EACCES&&
+		loop_object_call_bus(owned_session,"Close",data,len,0,42,&len)==0,
+		"only the opening bus can close its MTD session");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,true);
@@ -4378,13 +4870,35 @@ static int usb_object_session(const char*path,char*out,size_t size){
 	return 0;
 }
 
+static int usb_object_session_bus(const char*path,uint64_t bus,
+	char*out,size_t size){
+	ipcbus_writer w;
+	const void*data;
+	size_t len=0;
+	const char*created;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"interface");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	if((r=loop_object_finish(&w,&data,&len)))return r;
+	if((r=loop_object_call_bus(path,"ClaimInterface",data,len,0,bus,&len)))
+		return r;
+	created=ipcbus_view_string(ipcbus_view_get(
+		ipcbus_view_root(reply,reply_len,NULL),"path"),NULL);
+	if(!created)return EBADMSG;
+	return strlcpy(out,created,size)>=size?ENAMETOOLONG:0;
+}
+
 static void ipcbus_usb_object_tests(void){
 	usb_test_state state;
 	usb_device*udev=NULL;
 	char path[256]={0},session[256]={0},second[256]={0};
 	ipcbus_view root,info,state_view,interfaces;
 	const uint8_t*blob=NULL;
-	size_t blob_length=0,data_length=0;
+	size_t blob_length=0,data_length=0,len=0,reply_length=0;
+	ipcbus_writer w;
+	const void*data;
 	int64_t number,status;
 	bool flag,snapshot_ok=false;
 	int r;
@@ -4521,6 +5035,36 @@ static void ipcbus_usb_object_tests(void){
 		"USB Transfer follows the current alternate endpoint set");
 	check(!usb_object_empty_call(session,"Close"),
 		"Close releases the interface session claim");
+	r=usb_object_session_bus(path,42,session,sizeof(session));
+	if(!check(!r,"ClaimInterface records the opening bus"))goto out;
+	check(!usb_object_alt_call(session,1),
+		"select the alternate for the bus-owned session");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"endpoint");ipcbus_write_int(&w,0x83);
+	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,8);
+	ipcbus_write_key(&w,"timeout_ms");ipcbus_write_int(&w,1000);
+	ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call_bus(session,"Transfer",data,len,0,43,
+		&reply_length)==EACCES,
+		"a different bus cannot transfer on a claimed USB session");
+	check(!loop_object_call_bus(session,"Transfer",data,len,0,42,
+		&reply_length)&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,reply_len,NULL),
+		"actual_length"),&number)&&number==3,
+		"the claiming bus keeps its USB session authority");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		loop_object_call_bus(session,"Close",data,len,0,43,&len)==EACCES,
+		"a different bus cannot close another bus's USB session");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+	check(!loop_object_finish(&w,&data,&len)&&
+		!loop_object_call_bus(session,"Close",data,len,0,42,&len),
+		"the claiming bus closes its own USB session");
+	session[0]=0;
 	check(usb_object_disconnect_claim(path,0,"only",NULL,NULL,0)==EINVAL,
 		"DisconnectClaim requires a filter for only/except modes");
 	r=usb_object_disconnect_claim(path,0,"only","ipcbus-usb-test",

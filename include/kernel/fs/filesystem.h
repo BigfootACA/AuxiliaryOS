@@ -36,6 +36,7 @@ typedef struct file_times file_times;
 typedef struct file_metadata file_metadata;
 typedef struct file_read_guard file_read_guard;
 typedef struct file_perm file_perm;
+typedef struct mnt_namespace mnt_namespace;
 struct file_access_entry;
 struct perm_acl;
 struct perm_cred;
@@ -488,9 +489,6 @@ extern int filesystem_mount_snapshot(
 	filesystem_mount_record*out,size_t cap,size_t*written,size_t*total
 );
 
-/* The initial mount namespace every task sees until mount namespaces exist. */
-#define FILESYSTEM_MOUNT_NS_INITIAL 1
-
 /* kernel/fs/core/mount-view.c: the caller's mount namespace. */
 extern uint64_t filesystem_mount_namespace_current(void);
 /* The namespace of a task instance, 0 when it does not exist. */
@@ -500,6 +498,11 @@ extern int filesystem_mount_namespace_of_task(
 /* A namespace's lifetime identity and current generation, 0 when unknown. */
 extern uint64_t filesystem_mount_namespace_instance(uint64_t id);
 extern uint64_t filesystem_mount_namespace_generation(uint64_t id);
+/* One namespace's coherent mount snapshot; ns must be held by the caller. */
+extern int filesystem_mount_snapshot_ns(
+	mnt_namespace*ns,filesystem_mount_record*out,size_t cap,
+	size_t*written,size_t*total
+);
 /* One namespace's coherent mount snapshot. */
 extern int filesystem_mount_namespace_snapshot(
 	uint64_t id,filesystem_mount_record*out,size_t cap,

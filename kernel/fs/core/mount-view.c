@@ -2,35 +2,64 @@
 
 #include"fs.h"
 #include<kernel/fs/mount-generation.h>
+#include<kernel/ns/mnt.h>
+#include<kernel/ns/nsproxy.h>
 #include<kernel/task/task-api.h>
 
-/*
- * One mount namespace exists until the namespace model arrives. Everything
- * that renders mounts asks this file for the caller's namespace, so the
- * ipcbus objects and the proc views change together with that model.
- */
+static mnt_namespace*mount_ns_lookup(uint64_t id){
+	mnt_namespace**list=NULL;
+	mnt_namespace*found=NULL;
+	size_t count=0;
+	if(!id||mnt_ns_snapshot(&list,&count))return NULL;
+	for(size_t i=0;i<count;i++){
+		mnt_namespace*ns=list[i];
+		if(!found&&ns->ns.instance==id)found=ns;
+		else ns_put(&ns->ns);
+	}
+	free(list);
+	return found;
+}
 
 uint64_t filesystem_mount_namespace_current(void){
-	return FILESYSTEM_MOUNT_NS_INITIAL;
+	mnt_namespace*ns=mnt_ns_current();
+	uint64_t id;
+	if(!ns)return 0;
+	id=ns->ns.instance;
+	ns_put(&ns->ns);
+	return id;
 }
 
 int filesystem_mount_namespace_of_task(
 	pid_t pid,uint64_t start_ns,uint64_t*id
 ){
+	nsproxy*proxy;
+	mnt_namespace*ns;
 	task*t;
 	if(unlikely(!id||pid<=0||!start_ns))RET(EINVAL);
 	if(!(t=task_find_start(pid,start_ns)))RET(ESRCH);
+	proxy=task_nsproxy_get(t);
 	task_put(t);
-	*id=FILESYSTEM_MOUNT_NS_INITIAL;
+	if(!proxy||!proxy->ns[NS_MNT]){
+		nsproxy_put(proxy);
+		RET(ENOENT);
+	}
+	ns=container_of(proxy->ns[NS_MNT],mnt_namespace,ns);
+	*id=ns->ns.instance;
+	nsproxy_put(proxy);
 	return 0;
 }
 
 uint64_t filesystem_mount_namespace_instance(uint64_t id){
-	return id==FILESYSTEM_MOUNT_NS_INITIAL?id:0;
+	mnt_namespace*ns=mount_ns_lookup(id);
+	if(!ns)return 0;
+	ns_put(&ns->ns);
+	return id;
 }
 
 uint64_t filesystem_mount_namespace_generation(uint64_t id){
-	if(id!=FILESYSTEM_MOUNT_NS_INITIAL)return 0;
+	mnt_namespace*ns=mount_ns_lookup(id);
+	if(!ns)return 0;
+	ns_put(&ns->ns);
 	return filesystem_mount_generation();
 }
 
@@ -38,8 +67,12 @@ int filesystem_mount_namespace_snapshot(
 	uint64_t id,filesystem_mount_record*out,size_t cap,
 	size_t*written,size_t*total
 ){
-	if(id!=FILESYSTEM_MOUNT_NS_INITIAL)RET(ENODEV);
-	return filesystem_mount_snapshot(out,cap,written,total);
+	mnt_namespace*ns=mount_ns_lookup(id);
+	int r;
+	if(!ns)RET(ENODEV);
+	r=filesystem_mount_snapshot_ns(ns,out,cap,written,total);
+	ns_put(&ns->ns);
+	return r;
 }
 
 static const struct{

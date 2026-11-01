@@ -93,7 +93,7 @@ bool ipcbus_method_owns(ipcbus_method*m){
 	return owns;
 }
 
-int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
@@ -122,6 +122,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	// a kernel connection's are root's, as zeroed
 	if(conn&&!conn->kernel)perm_cred_current(&m->cred);
 	ipcbus_perm_init(&m->perm,conn?&m->owner:NULL,mode);
+	m->perm.owner_bus=owner_bus;
 	spinlock_lock(&e->lock);
 	if(e->m){
 		ipcbus_method*old=e->m;

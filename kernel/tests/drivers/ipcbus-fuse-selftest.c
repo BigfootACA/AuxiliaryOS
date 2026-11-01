@@ -9,8 +9,11 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include"../../fs/fuse/fuse-private.h"
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 static unsigned passed,failed;
 static uint64_t reply[8192];
@@ -30,6 +33,31 @@ static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
 		sizeof(reply),out_len,&status,2000);
 	if(out_len)reply_len=*out_len;
+	return r?:status<0?-status:0;
+}
+
+static int call_as(const char*path,const char*name,const void*request,
+	size_t request_len,uint32_t uid,size_t*out_len){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid};
+	int32_t status=0;
+	task*t=task_current();
+	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
+		.cap=sizeof(reply),.cred=&cred};
+	kc.who.uid=uid;
+	if(t)kc.who.pid=kc.who.tgid=t->pid;
+	int r=ipcbus_call_lookup(path,name,&cred,&m);
+	if(!r){
+		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		if(kc.stage==IPCBUS_REPLY_STAGED)
+			ipcbus_kcall_reply_discard(&kc);
+		if(kc.reply_nfiles){
+			ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
+			kc.reply_nfiles=0;
+		}
+		ipcbus_method_put(m);
+	}
+	if(!r&&out_len){*out_len=kc.reply_len;reply_len=kc.reply_len;}
 	return r?:status<0?-status:0;
 }
 
@@ -199,6 +227,43 @@ static int fuse_selftest(void){
 		"closing /dev/fuse withdraws the connection object");
 	check(abort_connection(conn,path)==ENOENT,
 		"a closed connection cannot be aborted");
+	{
+		file*owned=NULL;
+		fuse_connection_info owned_info={0};
+		char owned_path[160];
+		const void*data;
+		size_t length;
+		uid_t saved_uid=task_current()->uid;
+		ipcbus_writer w;
+		sched_lock_acquire();
+		task_current()->uid=4321;
+		sched_lock_release();
+		int opened=file_open(NULL,&owned,"/dev/fuse",
+			FILE_READ|FILE_WRITE);
+		sched_lock_acquire();
+		task_current()->uid=saved_uid;
+		sched_lock_release();
+		if(check(!opened&&fuse_connection_inventory(&owned_info,1)&&
+		   owned_info.owner_uid==4321,
+		   "open a FUSE connection owned by an ordinary uid")){
+			snprintf(owned_path,sizeof(owned_path),
+				"/kernel/fs/fuse/%llu",
+				(unsigned long long)owned_info.id);
+			ipcbus_writer_init(&w,NULL,0);
+			ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+			length=w.error;
+			if(!length)length=ipcbus_writer_finish(&w,&data,
+				&length);
+			if(!length)check(call_as(owned_path,"Abort",data,length,
+				9999,&length)==EACCES,
+				"an unrelated uid cannot abort an ordinary user's connection");
+			if(!length)check(call_as(owned_path,"Abort",data,length,
+				4321,&length)==0,
+				"the non-root connection owner can execute Abort");
+			ipcbus_writer_fini(&w);
+		}
+		if(owned)file_unref(owned);
+	}
 out:
 	if(sys)file_unref(sys);
 	if(dev)file_unref(dev);

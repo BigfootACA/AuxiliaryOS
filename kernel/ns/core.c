@@ -19,6 +19,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/fs/mount-generation.h>
 #include<kernel/ns/namespace.h>
 
 static namespace_type*types[NS_INDEX_MAX];
@@ -149,6 +150,7 @@ int ns_create(uint8_t index,ns_common*parent,ns_common**out){
 		else free(ns);
 		RET(ENOSPC);
 	}
+	if(index==NS_MNT)filesystem_mount_notify_change();
 	*out=ns;
 	return 0;
 }

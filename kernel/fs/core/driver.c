@@ -155,6 +155,13 @@ static void notify_mount_change(void){
 	}
 }
 
+void filesystem_mount_notify_change(void){
+	spinlock_lock(&mount_lock);
+	mount_generation++;
+	spinlock_unlock(&mount_lock);
+	notify_mount_change();
+}
+
 static mount_entry*mount_lookup_locked(mnt_namespace*ns,const char*path){
 	list*l;
 	if(ns&&(l=list_first(ns->mounts)))do{

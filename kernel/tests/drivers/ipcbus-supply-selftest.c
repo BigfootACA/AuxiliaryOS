@@ -12,7 +12,15 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/power/power_supply.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
+#include<platform.h>
+
+extern void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),
+	void*priv);
 
 static unsigned passed,failed;
 static uint8_t property_value[16384];
@@ -182,6 +190,52 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*temp,bool*online){
 	return EAGAIN;
 }
 
+typedef struct supply_get_race{
+	completion entered;
+}supply_get_race;
+
+static void supply_get_pause_hook(void*priv){
+	supply_get_race*race=priv;
+	uint64_t end=timer_read_milliseconds()+50;
+	complete(&race->entered);
+	while(timer_read_milliseconds()<end)cpu_relax();
+}
+
+typedef struct supply_changed_race{
+	power_supply*psy;
+	completion done;
+}supply_changed_race;
+
+static int supply_changed_worker(void*priv){
+	supply_changed_race*race=priv;
+	power_supply_changed(race->psy);
+	complete(&race->done);
+	return 0;
+}
+
+typedef struct supply_remove_race{
+	power_supply*psy;
+	completion started,done;
+	int result;
+}supply_remove_race;
+
+static bool supply_smp_online(void){
+	size_t online=0;
+	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		cpu*processor=__atomic_load_n(&cpus_virt_map[i],__ATOMIC_ACQUIRE);
+		if(processor&&processor->status==CPU_RUNNING)online++;
+	}
+	return online>1;
+}
+
+static int supply_remove_worker(void*priv){
+	supply_remove_race*race=priv;
+	complete(&race->started);
+	race->result=power_supply_unregister(race->psy);
+	complete(&race->done);
+	return 0;
+}
+
 static int supply_selftest(void){
 	struct mock_supply mock={
 		.status=POWER_SUPPLY_STATUS_CHARGING,
@@ -341,7 +395,46 @@ static int supply_selftest(void){
 		"Values rejects multi-key batches without driver commit");
 	ipcbus_writer_fini(&w);
 	check(mock.temp==390,"a rejected batch changes nothing");
-	check(!power_supply_unregister(psy),"unregister the synthetic supply");
+	if(supply_smp_online()){
+		supply_get_race get_race;
+		supply_changed_race changed={.psy=psy};
+		supply_remove_race removal={.psy=psy};
+		completion_init(&get_race.entered,"supply-get-entered");
+		completion_init(&changed.done,"supply-changed-done");
+		completion_init(&removal.started,"supply-remove-started");
+		completion_init(&removal.done,"supply-remove-done");
+		power_supply_ipcbus_test_set_get_hook(supply_get_pause_hook,
+			&get_race);
+		task*notifier=task_create_kernel_ex("supply-changed",
+			supply_changed_worker,&changed,TASK_PRIORITY_DEFAULT,false);
+		bool notifier_started=notifier&&!task_start(notifier);
+		check(notifier_started&&
+			!wait_for_completion_timeout(&get_race.entered,1000),
+			"hold a supply notifier between publication and its reference");
+		task*remover=task_create_kernel_ex("supply-remove",
+			supply_remove_worker,&removal,TASK_PRIORITY_DEFAULT,false);
+		bool remover_started=remover&&!task_start(remover);
+		if(remover_started)wait_for_completion(&removal.started);
+		check(remover_started&&
+			wait_for_completion_timeout(&removal.done,5)!=0,
+			"removal cannot free an object before lookup takes a reference");
+		check(!get(path,"Values",&value),
+			"the held lookup keeps the published object readable");
+		if(notifier_started)task_join(notifier,NULL);
+		else if(notifier)task_free(notifier);
+		if(remover_started)task_join(remover,NULL);
+		else if(remover)task_free(remover);
+		power_supply_ipcbus_test_set_get_hook(NULL,NULL);
+		check(remover_started&&!removal.result&&
+			!wait_for_completion_timeout(&changed.done,1000),
+			"removal drains the referenced notifier before freeing");
+		psy=NULL;
+	}else{
+		check(!power_supply_unregister(psy),
+			"unregister the synthetic supply on a uniprocessor");
+		psy=NULL;
+	}
+
 	psy=NULL;
 	check(get(path,"Info",&value)==ENOENT,
 		"unregistering withdraws the supply object");

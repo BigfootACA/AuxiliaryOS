@@ -33,6 +33,7 @@ struct usb_session{
 	char path[256];
 	char device_path[256];
 	uint32_t instance;
+	uint64_t owner_bus;
 	usb_device*udev;
 	uint8_t interface;
 	uint8_t alternate;
@@ -705,15 +706,16 @@ static int usb_session_objects_methods_create(struct usb_session*session);
 
 static int usb_session_objects_create(struct usb_session*session){
 	int r;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Device",
-	   IPCBUS_PROP_READONLY,0444,NULL,usb_session_device_read,session,
-	   &session->device_prop)))return r;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"State",
-	   IPCBUS_PROP_READONLY,0444,NULL,usb_session_state_read,session,
-	   &session->state_prop)))return r;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Capabilities",
-	   IPCBUS_PROP_READONLY,0444,NULL,usb_session_capabilities_read,session,
-	   &session->capabilities_prop)))return r;
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Device",
+	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
+	   usb_session_device_read,session,&session->device_prop)))return r;
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"State",
+	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
+	   usb_session_state_read,session,&session->state_prop)))return r;
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Capabilities",
+	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
+	   usb_session_capabilities_read,session,&session->capabilities_prop)))
+		return r;
 	return usb_session_objects_methods_create(session);
 }
 
@@ -765,6 +767,7 @@ static int usb_session_create(struct usb_object*object,ipcbus_kcall*call,
 		goto fail;
 	}
 	session->interface=(uint8_t)number;
+	session->owner_bus=ipcbus_kcall_bus(call);
 	strlcpy(session->device_path,object->path,sizeof(session->device_path));
 	session->instance=++usb_session_serial;
 	if(!session->instance)session->instance=++usb_session_serial;
@@ -1192,20 +1195,23 @@ static int usb_session_close_call(ipcbus_kcall*call,void*priv){
 
 static int usb_session_objects_methods_create(struct usb_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetAlternate",0,0555,
-	   usb_session_set_alternate_call,session,&session->set_alternate)))
-		return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Control",0,0555,
-	   usb_session_control_call,session,&session->control)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Transfer",0,0555,
-	   usb_session_transfer_call,session,&session->transfer)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"ClearHalt",0,0555,
-	   usb_session_clear_halt_call,session,&session->clear_halt)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"ResetEndpoint",0,0555,
-	   usb_session_reset_endpoint_call,session,&session->reset_endpoint)))
-		return r;
-	return ipcbus_kmethod_create_mode(session->path,"Close",0,0555,
-		usb_session_close_call,session,&session->close);
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetAlternate",0,
+	   0555,session->owner_bus,usb_session_set_alternate_call,session,
+	   &session->set_alternate)))return r;
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Control",0,0555,
+	   session->owner_bus,usb_session_control_call,session,
+	   &session->control)))return r;
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Transfer",0,0555,
+	   session->owner_bus,usb_session_transfer_call,session,
+	   &session->transfer)))return r;
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"ClearHalt",0,0555,
+	   session->owner_bus,usb_session_clear_halt_call,session,
+	   &session->clear_halt)))return r;
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"ResetEndpoint",0,
+	   0555,session->owner_bus,usb_session_reset_endpoint_call,session,
+	   &session->reset_endpoint)))return r;
+	return ipcbus_kmethod_create_mode_bus(session->path,"Close",0,0555,
+		session->owner_bus,usb_session_close_call,session,&session->close);
 }
 
 static int usb_object_instance_read(ipcbus_writer*w,const ipcbus_kread*read,

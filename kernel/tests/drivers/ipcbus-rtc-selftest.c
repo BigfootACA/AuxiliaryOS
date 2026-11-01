@@ -9,13 +9,18 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/rtc.h>
+
+extern void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
 static uint8_t reply[2048];
 static uint8_t request_data[256];
+static int64_t rtc_instance;
 
 static bool check(bool good,const char*message){
 	if(good)passed++;
@@ -58,6 +63,7 @@ static int set_time(ipcbus_kconn*conn,const char*path,int64_t sec){
 	int r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,rtc_instance);
 	ipcbus_write_key(&w,"unix_sec");ipcbus_write_int(&w,sec);
 	ipcbus_write_map_end(&w);
 	if((r=finish(&w,&data,&length)))return r;
@@ -72,6 +78,7 @@ static int set_alarm(ipcbus_kconn*conn,const char*path,int64_t enabled,
 	int r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,rtc_instance);
 	ipcbus_write_key(&w,"enabled");ipcbus_write_int(&w,enabled);
 	if(with_time){ipcbus_write_key(&w,"unix_sec");ipcbus_write_int(&w,sec);}
 	ipcbus_write_map_end(&w);
@@ -121,6 +128,35 @@ static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
 	return EAGAIN;
 }
 
+typedef struct rtc_publish_race{
+	completion entered,release;
+}rtc_publish_race;
+
+static void rtc_publish_pause_hook(void*priv){
+	rtc_publish_race*race=priv;
+	complete(&race->entered);
+	wait_for_completion(&race->release);
+}
+
+typedef struct rtc_worker{
+	device*dev;
+	completion done;
+}rtc_worker;
+
+static int rtc_notify_worker(void*priv){
+	rtc_worker*worker=priv;
+	rtc_ipcbus_alarm_notify(worker->dev);
+	complete(&worker->done);
+	return 0;
+}
+
+static int rtc_remove_worker(void*priv){
+	rtc_worker*worker=priv;
+	rtc_ipcbus_unregister(worker->dev);
+	complete(&worker->done);
+	return 0;
+}
+
 static int rtc_selftest(void){
 	device*dev=rtc_device_get();
 	ipcbus_kconn*conn=NULL;
@@ -135,11 +171,15 @@ static int rtc_selftest(void){
 		check(false,"format the RTC object path");
 		goto out;
 	}
+	ipcbus_view instance_view;
 	if(!check(!get(path,"Info",&value),"read RTC Info"))goto out;
 	check(ipcbus_view_type(value)==IPCBUS_TYPE_MAP&&
 		ipcbus_view_get(value,"name").at,"Info reports a name");
 	check(ipcbus_view_bool(ipcbus_view_get(value,"has_alarm"),
 		&flag)&&flag,"Info reports alarm support");
+	if(!check(!get(path,"Instance",&instance_view)&&
+	   ipcbus_view_int(instance_view,&rtc_instance)&&rtc_instance>0,
+	   "Instance identifies this RTC provider lifetime"))goto out;
 	if(!check(!get(path,"Time",&value),"read RTC Time"))goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&epoch)&&
 		ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
@@ -170,6 +210,54 @@ static int rtc_selftest(void){
 	rtc_ipcbus_alarm_notify(dev);
 	check(!recv_alarm(conn,&number,&flag),
 		"an alarm delivery publishes a private event");
+	{
+		rtc_publish_race race;
+		rtc_worker notify={.dev=dev},remove={.dev=dev};
+		completion_init(&race.entered,"rtc-publish-entered");
+		completion_init(&race.release,"rtc-publish-release");
+		completion_init(&notify.done,"rtc-notify-done");
+		completion_init(&remove.done,"rtc-remove-done");
+		if(subscription){
+			ipcbus_ksub_destroy(subscription);
+			subscription=NULL;
+		}
+		rtc_ipcbus_test_set_publish_hook(rtc_publish_pause_hook,&race);
+		task*notifier=task_create_kernel_ex("rtc-notify",
+			rtc_notify_worker,&notify,TASK_PRIORITY_DEFAULT,false);
+		bool notifier_started=notifier&&!task_start(notifier);
+		check(notifier_started&&
+			!wait_for_completion_timeout(&race.entered,1000),
+			"hold an RTC notifier before its channel publication");
+		task*remover=task_create_kernel_ex("rtc-remove",
+			rtc_remove_worker,&remove,TASK_PRIORITY_DEFAULT,false);
+		bool remover_started=remover&&!task_start(remover);
+		check(remover_started&&
+			wait_for_completion_timeout(&remove.done,5)!=0,
+			"RTC unregister waits for the held notifier");
+		if(notifier_started)complete_all(&race.release);
+		if(notifier_started)task_join(notifier,NULL);
+		else if(notifier)task_free(notifier);
+		if(remover_started)task_join(remover,NULL);
+		else if(remover)task_free(remover);
+		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
+		check(notifier_started&&remover_started&&
+			!wait_for_completion_timeout(&remove.done,1000)&&
+			!wait_for_completion_timeout(&notify.done,1000),
+			"RTC unregister drains the notifier before freeing channels");
+		check(get(path,"Instance",&value)==ENOENT,
+			"RTC unregister withdraws the old provider object");
+		rtc_ipcbus_register(dev);
+		int64_t replacement=0;
+		if(!check(!get(path,"Instance",&value)&&
+		   ipcbus_view_int(value,&replacement)&&replacement>rtc_instance,
+		   "RTC rebind publishes a new provider instance"))goto out;
+		check(set_time(conn,path,epoch)==ESTALE&&
+			set_alarm(conn,path,0,epoch,true)==ESTALE,
+			"RTC actions reject the rebind-stale instance");
+		rtc_instance=replacement;
+		check(!set_time(conn,path,epoch),
+			"RTC actions accept the replacement instance");
+	}
 	log_info("IPCBUS RTC self test done: %u passed, %u failed",passed,failed);
 out:
 	if(subscription)ipcbus_ksub_destroy(subscription);

@@ -28,10 +28,12 @@ struct rtc_object{
 	spinlock ref_lock;
 	wait_queue refs_wait;
 	unsigned refs;
+	uint64_t instance;
 	uint64_t generation;
 	uint64_t sequence;
 	char path[RTC_PATH_MAX];
 	ipcbus_kproperty*device_prop;
+	ipcbus_kproperty*instance_prop;
 	ipcbus_kproperty*info;
 	ipcbus_kproperty*time_prop;
 	ipcbus_kproperty*alarm_prop;
@@ -44,20 +46,34 @@ struct rtc_object{
 };
 
 static mutex rtc_ipcbus_lock=mutex_initiator("rtc-ipcbus");
+static spinlock rtc_publish_lock=spinlock_initiator;
 static ipcbus_collection rtc_root;
 static struct rtc_object*rtc_object;
 static bool rtc_root_ready;
+static uint64_t rtc_serial;
+static void(*rtc_publish_test_hook)(void*);
+static void*rtc_publish_test_priv;
+
+void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv){
+	rtc_publish_test_hook=hook;
+	rtc_publish_test_priv=priv;
+}
 
 static struct rtc_object*rtc_object_get(void){
-	struct rtc_object*object=__atomic_load_n(&rtc_object,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	struct rtc_object*object;
+	uintn_t flags=spinlock_lock_irqsave(&rtc_publish_lock);
+	object=__atomic_load_n(&rtc_object,__ATOMIC_ACQUIRE);
+	if(!object)goto out;
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
-		return NULL;
+		object=NULL;
+		goto out;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+out:
+	spinlock_unlock_irqrestore(&rtc_publish_lock,flags);
 	return object;
 }
 
@@ -87,6 +103,13 @@ static int rtc_device_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	if(!object->dev||kobject_bus_path(path,sizeof(path),
 	   "/kernel/device",object->dev->id))return ENODATA;
 	return ipcbus_write_string(w,path);
+}
+
+static int rtc_instance_read(ipcbus_writer*w,const ipcbus_kread*read,
+	void*priv){
+	struct rtc_object*object=priv;
+	(void)read;
+	return ipcbus_write_int(w,object->instance);
 }
 
 static int rtc_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
@@ -176,6 +199,7 @@ static void rtc_publish(struct rtc_object*object,const struct rtc_event*event){
 	for(slot=0;slot<2;slot++){
 		channel=slot?object->alarms:object->changed;
 		if(!channel)continue;
+		if(rtc_publish_test_hook)rtc_publish_test_hook(rtc_publish_test_priv);
 		ipcbus_writer_init(&w,NULL,0);
 		ipcbus_write_map_begin(&w);
 		ipcbus_write_key(&w,"sequence");
@@ -236,6 +260,14 @@ static bool rtc_keys_only(ipcbus_view request,const char*const*keys,
 	return true;
 }
 
+static int rtc_check_instance(ipcbus_view request,struct rtc_object*object){
+	int64_t instance;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"instance"),&instance))
+		return -EINVAL;
+	if(instance<=0||(uint64_t)instance!=object->instance)return -ESTALE;
+	return 0;
+}
+
 static int rtc_reply_empty(ipcbus_kcall*call){
 	ipcbus_writer w;
 	const void*data;
@@ -251,7 +283,7 @@ static int rtc_reply_empty(ipcbus_kcall*call){
 }
 
 static int rtc_set_time_call(ipcbus_kcall*call,void*priv){
-	static const char*const keys[]={"unix_sec","nsec"};
+	static const char*const keys[]={"instance","unix_sec","nsec"};
 	struct rtc_object*object=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_view value;
@@ -260,6 +292,7 @@ static int rtc_set_time_call(ipcbus_kcall*call,void*priv){
 	int64_t sec,nsec=0;
 	int r=0;
 	if(!rtc_keys_only(request,keys,ARRAY_SIZE(keys)))return -EINVAL;
+	if((r=rtc_check_instance(request,object)))return r;
 	value=ipcbus_view_get(request,"unix_sec");
 	if(!ipcbus_view_int(value,&sec))return -EINVAL;
 	value=ipcbus_view_get(request,"nsec");
@@ -278,7 +311,7 @@ static int rtc_set_time_call(ipcbus_kcall*call,void*priv){
 }
 
 static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
-	static const char*const keys[]={"enabled","unix_sec"};
+	static const char*const keys[]={"instance","enabled","unix_sec"};
 	struct rtc_object*object=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_view value;
@@ -288,6 +321,7 @@ static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
 	bool have_time;
 	int r;
 	if(!rtc_keys_only(request,keys,ARRAY_SIZE(keys)))return -EINVAL;
+	if((r=rtc_check_instance(request,object)))return r;
 	value=ipcbus_view_get(request,"enabled");
 	if(!ipcbus_view_int(value,&enabled)||(enabled!=0&&enabled!=1))
 		return -EINVAL;
@@ -307,9 +341,12 @@ static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
 	return rtc_reply_empty(call);
 }
 
-static void rtc_members_destroy(struct rtc_object*object){
+static void rtc_methods_destroy(struct rtc_object*object){
 	ipcbus_kmethod_destroy(object->set_alarm);object->set_alarm=NULL;
 	ipcbus_kmethod_destroy(object->set_time);object->set_time=NULL;
+}
+
+static void rtc_channels_destroy(struct rtc_object*object){
 	ipcbus_kchannel_destroy(object->alarms);object->alarms=NULL;
 	ipcbus_kchannel_destroy(object->changed);object->changed=NULL;
 	ipcbus_kproperty_destroy(object->capabilities);
@@ -317,7 +354,14 @@ static void rtc_members_destroy(struct rtc_object*object){
 	ipcbus_kproperty_destroy(object->alarm_prop);object->alarm_prop=NULL;
 	ipcbus_kproperty_destroy(object->time_prop);object->time_prop=NULL;
 	ipcbus_kproperty_destroy(object->info);object->info=NULL;
+	ipcbus_kproperty_destroy(object->instance_prop);
+	object->instance_prop=NULL;
 	ipcbus_kproperty_destroy(object->device_prop);object->device_prop=NULL;
+}
+
+static void rtc_members_destroy(struct rtc_object*object){
+	rtc_methods_destroy(object);
+	rtc_channels_destroy(object);
 }
 
 static int rtc_root_prepare(void){
@@ -333,12 +377,15 @@ static int rtc_root_prepare(void){
 
 void rtc_ipcbus_register(device*dev){
 	struct rtc_object*object=NULL;
+	uintn_t flags;
 	int r=0;
 	if(!dev)return;
 	if((r=rtc_root_prepare()))goto fail;
 	if(!(object=zalloc(sizeof(*object)))){r=ENOMEM;goto fail;}
 	object->dev=dev;
 	object->refs=1;
+	object->instance=++rtc_serial;
+	if(!object->instance)object->instance=++rtc_serial;
 	object->generation=1;
 	spinlock_init(&object->ref_lock);
 	object->refs_wait=wait_queue_initiator("rtc-ipcbus-refs");
@@ -347,6 +394,9 @@ void rtc_ipcbus_register(device*dev){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Device",
 		IPCBUS_PROP_READONLY,0444,NULL,rtc_device_read,object,
 		&object->device_prop);
+	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Instance",
+		IPCBUS_PROP_READONLY,0444,NULL,rtc_instance_read,object,
+		&object->instance_prop);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Info",
 		IPCBUS_PROP_READONLY,0444,NULL,rtc_info_read,object,
 		&object->info);
@@ -368,8 +418,11 @@ void rtc_ipcbus_register(device*dev){
 	if(!r)r=ipcbus_kmethod_create_mode(object->path,"SetAlarm",0,0600,
 		rtc_set_alarm_call,object,&object->set_alarm);
 	if(r)goto fail;
-	if((r=ipcbus_collection_add(&rtc_root,object->path,1)))goto fail;
+	if((r=ipcbus_collection_add(&rtc_root,object->path,
+	   (uint32_t)MIN(object->instance,(uint64_t)UINT32_MAX))))goto fail;
+	flags=spinlock_lock_irqsave(&rtc_publish_lock);
 	__atomic_store_n(&rtc_object,object,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&rtc_publish_lock,flags);
 	return;
 fail:
 	if(object){
@@ -383,19 +436,27 @@ fail:
 
 void rtc_ipcbus_unregister(device*dev){
 	struct rtc_object*object;
+	uintn_t flags;
 	if(!dev)return;
+	flags=spinlock_lock_irqsave(&rtc_publish_lock);
 	object=__atomic_exchange_n(&rtc_object,NULL,__ATOMIC_ACQ_REL);
-	if(!object||object->dev!=dev)return;
+	if(!object||object->dev!=dev){
+		if(object)__atomic_store_n(&rtc_object,object,__ATOMIC_RELEASE);
+		spinlock_unlock_irqrestore(&rtc_publish_lock,flags);
+		return;
+	}
 	spinlock_lock(&object->ref_lock);
 	object->removed=true;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&rtc_publish_lock,flags);
 	ipcbus_collection_remove(&rtc_root,object->path);
-	rtc_members_destroy(object);
+	rtc_methods_destroy(object);
 	spinlock_lock(&object->ref_lock);
 	while(object->refs>1)
 		(void)wait_queue_wait_guarded_uninterruptible(&object->refs_wait,
 			&object->ref_lock);
 	spinlock_unlock(&object->ref_lock);
+	rtc_channels_destroy(object);
 	rtc_object_put(object);
 }
 

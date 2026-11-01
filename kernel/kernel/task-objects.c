@@ -13,6 +13,8 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/pid.h>
+#include<kernel/ns/nsproxy.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
@@ -35,10 +37,6 @@ enum{
 	TASK_PROP_REGISTERS,TASK_PROP_GENERATION,TASK_PROP_CAPABILITIES,
 };
 
-enum task_access{
-	TASK_ACCESS_BASIC,TASK_ACCESS_READ,TASK_ACCESS_DEBUG,
-};
-
 typedef struct task_view{
 	kobject_bus*bus;
 	pid_t pid;
@@ -55,8 +53,54 @@ static kobject_bus*task_root;
 static ipcbus_kchannel*task_events;
 static uint64_t task_root_generation=1;
 static bool task_objects_ready;
+static void(*task_mm_test_hook)(void*);
+static void*task_mm_test_priv;
+static void(*task_cmdline_test_hook)(void*);
+static void*task_cmdline_test_priv;
+
+void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv){
+	task_mm_test_hook=hook;
+	task_mm_test_priv=priv;
+}
+
+void task_objects_test_set_cmdline_hook(void(*hook)(void*),void*priv){
+	task_cmdline_test_hook=hook;
+	task_cmdline_test_priv=priv;
+}
 
 static void task_views_sync(void);
+
+/* The caller's PID namespace, borrowed when it is the initial one. */
+static int task_read_namespace(
+	const ipcbus_kread*read,pid_namespace**out
+){
+	pid_namespace*ns=NULL;
+	nsproxy*proxy=NULL;
+	task*caller;
+	if(unlikely(!out))return EINVAL;
+	*out=NULL;
+	if(!read||read->kernel){
+		*out=pid_ns_initial();
+		return 0;
+	}
+	if(!read->pid)return EINVAL;
+	if(!(caller=task_find_get(read->pid)))return ESRCH;
+	proxy=task_nsproxy_get(caller);
+	task_put(caller);
+	if(proxy&&proxy->ns[NS_PID])
+		ns=container_of(ns_get(proxy->ns[NS_PID]),pid_namespace,ns);
+	nsproxy_put(proxy);
+	*out=ns?:pid_ns_initial();
+	return 0;
+}
+
+static void task_namespace_put(pid_namespace*ns){
+	if(ns&&ns!=pid_ns_initial())ns_put(&ns->ns);
+}
+
+static bool task_visible_in(task*t,pid_namespace*ns){
+	return t&&ns&&task_pid_nr(t,ns)!=0;
+}
 
 /* Under sched_lock: a task's names end with its exit, zombie or being gone. */
 static bool task_gone(task*t){
@@ -81,33 +125,79 @@ static const char*task_state_string(task_state state){
 	}
 }
 
-static bool task_dumpable(task*t){
-	bool dumpable=false;
+/*
+ * The address space authorized for this read. The reference pins the mm
+ * that was checked, so an exec between the check and the copy cannot swap
+ * in a different, more privileged address space.
+ */
+static mm_struct*task_access_mm(const ipcbus_kread*read,task*t,int*r){
+	mm_struct*mm;
+	bool current,may,dumpable,privileged;
+	if(r)*r=0;
+	if(!(mm=task_mm_ref(t)))return NULL;
+	privileged=!read||read->kernel||!read->uid;
 	sched_lock_acquire();
-	if(t->mm)dumpable=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);
+	current=t->mm==mm;
+	may=privileged||task_may_read(t,read->uid);
+	dumpable=privileged||!__atomic_load_n(&mm->nondumpable,
+		__ATOMIC_RELAXED);
 	sched_lock_release();
-	return dumpable;
+	if(!current||!may||!dumpable){
+		mm_unref(mm);
+		if(r)*r=current?EACCES:ESTALE;
+		return NULL;
+	}
+	return mm;
 }
 
-static int task_access(const ipcbus_kread*read,task*t,enum task_access need){
-	if(!read||read->kernel||!read->uid)return 0;
-	if(need==TASK_ACCESS_BASIC)return 0;
-	if(!task_may_read(t,read->uid))return EACCES;
-	if(need!=TASK_ACCESS_BASIC&&!task_dumpable(t))return EACCES;
-	return 0;
+static bool task_mm_current(task*t,mm_struct*mm){
+	bool current;
+	if(!t||!mm)return false;
+	sched_lock_acquire();
+	current=t->mm==mm;
+	sched_lock_release();
+	return current;
 }
 
-static task*task_view_get(task_view*view){
-	return task_find_start(view->pid,view->start_ns);
+static task*task_view_get(task_view*view,pid_namespace*ns){
+	task*t=task_find_start(view->pid,view->start_ns);
+	if(!t)return NULL;
+	if(!task_visible_in(t,ns)){
+		task_put(t);
+		return NULL;
+	}
+	return t;
 }
 
-static void task_write_identity(ipcbus_writer*w,task*t){
+static void task_write_identity(ipcbus_writer*w,task*t,pid_namespace*ns){
 	pid_t pid,tgid,ppid,sid,pgid;
 	uint64_t start,instance;
 	sched_lock_acquire();
-	pid=t->pid,tgid=t->tgid,ppid=t->ppid,sid=t->sid,pgid=t->pgid;
+	pid=(pid_t)task_pid_nr(t,ns),tgid=(pid_t)task_tgid_nr(t,ns);
+	ppid=t->ppid,sid=t->sid,pgid=t->pgid;
 	start=t->start_ns,instance=t->instance;
 	sched_lock_release();
+	if(ppid>0){
+		task*parent=task_find_get(ppid);
+		if(parent){
+			ppid=(pid_t)task_pid_nr(parent,ns);
+			task_put(parent);
+		}else ppid=0;
+	}
+	if(sid>0){
+		task*leader=task_find_get(sid);
+		if(leader){
+			sid=(pid_t)task_pid_nr(leader,ns);
+			task_put(leader);
+		}else sid=0;
+	}
+	if(pgid>0){
+		task*leader=task_find_get(pgid);
+		if(leader){
+			pgid=(pid_t)task_pid_nr(leader,ns);
+			task_put(leader);
+		}else pgid=0;
+	}
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"pid");ipcbus_write_int(w,pid);
 	ipcbus_write_key(w,"tgid");ipcbus_write_int(w,tgid);
@@ -127,14 +217,32 @@ static int task_write_comm(ipcbus_writer*w,task*t){
 	return ipcbus_write_string(w,name);
 }
 
+static int task_cmdline_snapshot(task*t,char**out,size_t*len){
+	size_t needed=0,got=0;
+	char*buffer=NULL;
+	int r;
+	if(unlikely(!t||!out||!len))return EINVAL;
+	*out=NULL,*len=0;
+	if((r=task_cmdline_copy(t->pid,NULL,0,&needed)))return r;
+	if(needed>TASK_COMMAND_LINE_MAX)return EMSGSIZE;
+	if(!(buffer=malloc(needed?:1)))return ENOMEM;
+	if((r=task_cmdline_copy(t->pid,buffer,needed,&got))){
+		free(buffer);
+		return r;
+	}
+	if(task_cmdline_test_hook)task_cmdline_test_hook(task_cmdline_test_priv);
+	*out=buffer,*len=got;
+	return 0;
+}
+
 static int task_write_command_line(ipcbus_writer*w,task*t){
-	const char*data;
-	size_t len;
-	sched_lock_acquire();
-	data=t->cmdline,len=t->cmdline_len;
-	sched_lock_release();
-	if(len>TASK_COMMAND_LINE_MAX)return EMSGSIZE;
-	return ipcbus_write_blob(w,data,len);
+	char*data=NULL;
+	size_t len=0;
+	int r=task_cmdline_snapshot(t,&data,&len);
+	if(r)return r;
+	r=ipcbus_write_blob(w,data,len);
+	free(data);
+	return r;
 }
 
 static int task_write_command_line_info(ipcbus_writer*w,task*t){
@@ -255,11 +363,16 @@ static void task_write_map_row(ipcbus_writer*w,const task_map_record*record){
 	ipcbus_write_map_end(w);
 }
 
-static int task_write_maps(ipcbus_writer*w,task*t){
+static int task_write_maps(ipcbus_writer*w,task*t,const ipcbus_kread*read){
 	task_map_record*rows=NULL;
 	size_t count=0;
 	uint64_t generation=0;
-	int r=task_maps_snapshot(t,&rows,&count,&generation);
+	int r=0;
+	mm_struct*mm=task_access_mm(read,t,&r);
+	if(!mm)return r?:ESRCH;
+	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
+	if(!r&&!task_mm_current(t,mm))r=ESTALE;
+	mm_unref(mm);
 	if(r)return r;
 	ipcbus_writer measure;
 	const void*data;
@@ -350,35 +463,41 @@ static int task_property_read(
 	ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id
 ){
 	task_view*view=data;
-	task*t=task_view_get(view);
-	if(!t)return ESRCH;
+	pid_namespace*ns=NULL;
+	task*t;
 	int r=0;
+	if((r=task_read_namespace(read,&ns)))return r;
+	t=task_view_get(view,ns);
+	if(!t){r=ESRCH;goto out;}
 	switch(id){
-		case TASK_PROP_IDENTITY:task_write_identity(w,t);break;
+		case TASK_PROP_IDENTITY:task_write_identity(w,t,ns);break;
 		case TASK_PROP_COMM:r=task_write_comm(w,t);break;
 		case TASK_PROP_COMMAND_LINE:r=task_write_command_line(w,t);break;
 		case TASK_PROP_COMMAND_LINE_INFO:r=task_write_command_line_info(w,t);break;
 		case TASK_PROP_CREDENTIALS:task_write_credentials(w,t);break;
 		case TASK_PROP_STATE:task_write_state(w,t);break;
 		case TASK_PROP_ACCOUNTING:task_write_accounting(w,t);break;
-		case TASK_PROP_MAPS:
-			if(!(r=task_access(read,t,TASK_ACCESS_READ)))r=task_write_maps(w,t);
-			break;
+		case TASK_PROP_MAPS:r=task_write_maps(w,t,read);break;
 		case TASK_PROP_MOUNTS:r=task_write_mounts(w,t);break;
 		case TASK_PROP_REGISTERS:{
 			task_state state;
-			if((r=task_access(read,t,TASK_ACCESS_DEBUG)))break;
+			mm_struct*mm;
 			sched_lock_acquire();
 			state=t->state;
 			sched_lock_release();
-			if(state!=TASK_STOPPED)r=EBUSY;
-			else r=task_write_registers(w,t);
+			if(state!=TASK_STOPPED){r=EBUSY;break;}
+			if(!(mm=task_access_mm(read,t,&r))){r=r?:ESRCH;break;}
+			r=task_write_registers(w,t);
+			if(!r&&!task_mm_current(t,mm))r=ESTALE;
+			mm_unref(mm);
 		}break;
 		case TASK_PROP_GENERATION:ipcbus_write_int(w,task_generation(t));break;
 		case TASK_PROP_CAPABILITIES:task_write_capabilities(w);break;
 		default:r=EINVAL;
 	}
 	task_put(t);
+out:
+	task_namespace_put(ns);
 	return r;
 }
 
@@ -406,9 +525,11 @@ static int task_request_start(ipcbus_view request,uint64_t*start){
 	return 0;
 }
 
-static int task_method_target(task_view*view,uint64_t start,task**out){
+static int task_method_target(
+	task_view*view,uint64_t start,pid_namespace*ns,task**out
+){
 	if(start!=view->start_ns)return -ESTALE;
-	task*t=task_view_get(view);
+	task*t=task_view_get(view,ns);
 	if(!t)return -ESRCH;
 	*out=t;
 	return 0;
@@ -434,19 +555,28 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 		if(!key||(strcmp(key,"property")&&strcmp(key,"generation")&&strcmp(key,"start_ns")))
 			return -EINVAL;
 	}
-	task*t=NULL;
-	int r=task_method_target(view,start,&t);
-	if(r)return r;
 	ipcbus_kread read={0};
 	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
 	ipcbus_kcall_creds(call,&read.uid,&read.gid);
 	read.kernel=!read.pid;
+	read.bus=ipcbus_kcall_bus(call);
+	pid_namespace*ns=NULL;
+	int r=task_read_namespace(&read,&ns);
+	if(r)return -r;
+	task*t=NULL;
+	r=task_method_target(view,start,ns,&t);
+	if(r){task_namespace_put(ns);return r;}
+	task_namespace_put(ns);
 	if(!strcmp(property,"Maps")){
-		if((r=task_access(&read,t,TASK_ACCESS_READ)))goto out;
+		mm_struct*mm=task_access_mm(&read,t,&r);
+		if(!mm){r=r?:ESRCH;goto out;}
 		uint64_t generation;
 		task_map_record*rows=NULL;
 		size_t count=0;
-		if((r=task_maps_snapshot(t,&rows,&count,&generation)))goto out;
+		r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
+		if(!r&&!task_mm_current(t,mm))r=ESTALE;
+		mm_unref(mm);
+		if(r)goto out;
 		if(have&&wanted!=generation){free(rows);r=EAGAIN;goto out;}
 		ipcbus_writer w;
 		ipcbus_writer_init(&w,NULL,0);
@@ -457,31 +587,33 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 		r=kobject_bus_reply(call,&w);
 		ipcbus_writer_fini(&w);
 	}else if(!strcmp(property,"CommandLine")){
-		const char*bytes;
-		size_t len;
-		sched_lock_acquire();
-		bytes=t->cmdline,len=t->cmdline_len;
-		sched_lock_release();
-		if(len>TASK_COMMAND_LINE_MAX)r=EMSGSIZE;
-		else{
+		char*bytes=NULL;
+		size_t len=0;
+		if(!(r=task_cmdline_snapshot(t,&bytes,&len))){
 			ipcbus_writer w;
 			ipcbus_writer_init(&w,NULL,0);
 			ipcbus_write_blob(&w,bytes,len);
 			r=kobject_bus_reply(call,&w);
 			ipcbus_writer_fini(&w);
 		}
+		free(bytes);
 	}else if(!strcmp(property,"Registers")){
+		mm_struct*mm;
 		task_state state;
-		if((r=task_access(&read,t,TASK_ACCESS_DEBUG)))goto out;
 		sched_lock_acquire();
 		state=t->state;
 		sched_lock_release();
 		if(state!=TASK_STOPPED)r=EBUSY;
+		else if(!(mm=task_access_mm(&read,t,&r)))r=r?:ESRCH;
 		else{
 			ipcbus_writer w;
 			ipcbus_writer_init(&w,NULL,0);
-			if(!(r=task_write_registers(&w,t)))r=kobject_bus_reply(call,&w);
+			if(!(r=task_write_registers(&w,t))){
+				if(task_mm_current(t,mm))r=kobject_bus_reply(call,&w);
+				else r=ESTALE;
+			}
 			ipcbus_writer_fini(&w);
+			mm_unref(mm);
 		}
 	}else r=ENOENT;
 out:
@@ -508,16 +640,20 @@ static int task_read_memory_method(ipcbus_kcall*call,void*data){
 		if(!key||(strcmp(key,"start_ns")&&strcmp(key,"address")&&strcmp(key,"length")))
 			return -EINVAL;
 	}
-	task*t=NULL;
-	int r=task_method_target(view,start,&t);
-	if(r)return r;
 	ipcbus_kread read={0};
 	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
 	ipcbus_kcall_creds(call,&read.uid,&read.gid);
 	read.kernel=!read.pid;
-	if((r=task_access(&read,t,TASK_ACCESS_READ)))goto out;
-	mm_struct*mm=task_mm_ref(t);
-	if(!mm){r=ESRCH;goto out;}
+	pid_namespace*ns=NULL;
+	int r=task_read_namespace(&read,&ns);
+	if(r)return -r;
+	task*t=NULL;
+	r=task_method_target(view,start,ns,&t);
+	task_namespace_put(ns);
+	if(r)return r;
+	if(task_mm_test_hook)task_mm_test_hook(task_mm_test_priv);
+	mm_struct*mm=task_access_mm(&read,t,&r);
+	if(!mm){r=r?:ESRCH;goto out;}
 	uint8_t*buffer=malloc((size_t)length?:1);
 	if(!buffer){mm_unref(mm);r=ENOMEM;goto out;}
 	size_t done=0;
@@ -527,7 +663,9 @@ static int task_read_memory_method(ipcbus_kcall*call,void*data){
 		if(mm_copy_from_user(mm,buffer+done,at,chunk))break;
 		done+=chunk;
 	}
+	if(!task_mm_current(t,mm))r=ESTALE;
 	mm_unref(mm);
+	if(r){free(buffer);goto out;}
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -556,11 +694,16 @@ static int task_signal_method(ipcbus_kcall*call,void*data){
 		const char*key=ipcbus_view_key_at(request,i,NULL);
 		if(!key||(strcmp(key,"start_ns")&&strcmp(key,"signal")))return -EINVAL;
 	}
-	task*t=NULL;
-	int r=task_method_target(view,start,&t);
-	if(r)return r;
 	pid_t sender_pid;
 	ipcbus_kcall_sender(call,&sender_pid,NULL,NULL);
+	ipcbus_kread read={.pid=sender_pid,.kernel=!sender_pid};
+	pid_namespace*ns=NULL;
+	int r=task_read_namespace(&read,&ns);
+	if(r)return -r;
+	task*t=NULL;
+	r=task_method_target(view,start,ns,&t);
+	task_namespace_put(ns);
+	if(r)return r;
 	task*sender=sender_pid>0?task_find_get(sender_pid):task_get(task_current());
 	bool allowed=sender&&signal_may_send(sender,t,(int)signal);
 	task_put(sender);
@@ -621,8 +764,15 @@ static const kobject_bus_desc task_desc={
 	.methods=task_methods,.nmethods=ARRAY_SIZE(task_methods),
 };
 
-static int task_root_write_count(ipcbus_writer*w){
-	return ipcbus_write_int(w,__atomic_load_n(&task_views_published,__ATOMIC_ACQUIRE));
+static int task_root_write_count(ipcbus_writer*w,const ipcbus_kread*read){
+	pid_namespace*ns=NULL;
+	size_t written=0,total=0;
+	int r=task_read_namespace(read,&ns);
+	if(r)return r;
+	r=task_pid_ns_snapshot(ns,NULL,0,&written,&total);
+	task_namespace_put(ns);
+	if(r)return r;
+	return ipcbus_write_int(w,total);
 }
 
 static int task_root_write_generation(ipcbus_writer*w){
@@ -652,29 +802,28 @@ static void task_root_write_capabilities(ipcbus_writer*w){
 static int task_root_property_read(
 	ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id
 ){
-	(void)read;
 	(void)data;
 	switch(id){
-		case TASK_ROOT_PROP_COUNT:return task_root_write_count(w);
+		case TASK_ROOT_PROP_COUNT:return task_root_write_count(w,read);
 		case TASK_ROOT_PROP_GENERATION:return task_root_write_generation(w);
 		case TASK_ROOT_PROP_CAPABILITIES:task_root_write_capabilities(w);return 0;
 		default:return EINVAL;
 	}
 }
 
-static int task_root_snapshot(pid_t**out,size_t*count){
+static int task_root_snapshot(pid_namespace*ns,pid_t**out,size_t*count){
 	pid_t*rows=NULL;
 	size_t initial=0,written=0,total=0;
 	if(unlikely(!out||!count))RET(EINVAL);
 	*out=NULL,*count=0;
 	for(unsigned attempt=0;attempt<4;attempt++){
-		CHKRET(task_pid_snapshot(NULL,0,&written,&initial));
+		CHKRET(task_pid_ns_snapshot(ns,NULL,0,&written,&initial));
 		if(initial>SIZE_MAX/sizeof(*rows))RET(EOVERFLOW);
 		if(initial){
 			rows=malloc(initial*sizeof(*rows));
 			if(!rows)RET(ENOMEM);
 		}
-		CHKRET(task_pid_snapshot(rows,initial,&written,&total));
+		CHKRET(task_pid_ns_snapshot(ns,rows,initial,&written,&total));
 		if(total<=initial)break;
 		free(rows),rows=NULL;
 	}
@@ -725,10 +874,17 @@ static int task_root_list_page(ipcbus_kcall*call,void*data){
 		}
 	}
 	task_views_sync();
+	ipcbus_kread read={0};
+	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
+	ipcbus_kcall_creds(call,&read.uid,&read.gid);
+	read.kernel=!read.pid;
+	pid_namespace*ns=NULL;
+	int r=task_read_namespace(&read,&ns);
+	if(r)return -r;
 	pid_t*pids=NULL;
 	size_t count=0;
-	int r=task_root_snapshot(&pids,&count);
-	if(r)return -r;
+	r=task_root_snapshot(ns,&pids,&count);
+	if(r){task_namespace_put(ns);return -r;}
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -739,7 +895,7 @@ static int task_root_list_page(ipcbus_kcall*call,void*data){
 	while(start<count&&pids[start]<=after)start++;
 	size_t i=start;
 	for(;i<count&&written<limit;i++){
-		task*t=task_find_get(pids[i]);
+		task*t=task_find_ns_get(ns,(uint32_t)pids[i],false);
 		if(!t||task_gone(t)){task_put(t);continue;}
 		char name[16],path[IPCBUS_PATH_MAX];
 		snprintf(name,sizeof(name),"%d",(int)t->pid);
@@ -749,7 +905,7 @@ static int task_root_list_page(ipcbus_kcall*call,void*data){
 			ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,t->instance);
 			ipcbus_write_map_end(&w);
 			written++;
-			last=t->pid;
+			last=pids[i];
 		}
 		task_put(t);
 	}
@@ -765,6 +921,7 @@ static int task_root_list_page(ipcbus_kcall*call,void*data){
 	}else ipcbus_write_null(&w);
 	ipcbus_write_map_end(&w);
 	free(pids);
+	task_namespace_put(ns);
 	r=kobject_bus_reply(call,&w);
 	ipcbus_writer_fini(&w);
 	return r?-r:0;
@@ -874,7 +1031,8 @@ static void task_views_sync(void){
 	if(!task_objects_ready)return;
 	mutex_lock_uninterruptible(&task_views_lock);
 	task_views_reap_locked();
-	if(!(r=task_root_snapshot(&pids,&count)))for(size_t i=0;i<count;i++){
+	if(!(r=task_root_snapshot(pid_ns_initial(),&pids,&count)))
+	for(size_t i=0;i<count;i++){
 		task*t=task_find_get(pids[i]);
 		if(!t||t->is_idle){task_put(t);continue;}
 		if(task_gone(t)){task_put(t);continue;}

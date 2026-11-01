@@ -97,6 +97,8 @@ extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
 extern bool ipcbus_kproperty_listening(ipcbus_kproperty*prop);
 extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 extern int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+// created bound to owner_bus before the name appears
+extern int ipcbus_kmethod_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
 // to the subscriptions of the bus of that id only
@@ -127,6 +129,8 @@ extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flag
 extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
 /* Publish the reader without fetching or announcing an initial value. */
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
+// created bound to owner_bus before the name appears
+extern int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // a value made from the caller context, which no other caller may reuse
 extern void ipcbus_kproperty_set_per_caller(
 	ipcbus_kproperty*prop,bool per_caller);

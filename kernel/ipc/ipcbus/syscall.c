@@ -220,7 +220,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		default:{
 			ipcbus_method*m;
 			// a name taken over from another is taken for good: the descriptor is had before
-			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,perm,NULL,NULL,&m)))
+			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,perm,0,NULL,NULL,&m)))
 				fd=slot_publish(&slot,&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
 		}break;
 	}

@@ -41,21 +41,27 @@ struct bl_object{
 };
 
 static mutex bl_lock=mutex_initiator("backlight-ipcbus");
+static spinlock bl_publish_lock=spinlock_initiator;
 static ipcbus_collection bl_root;
 static bool bl_root_ready;
 
 static struct bl_object*bl_get(backlight_device*backlight){
 	struct bl_object*object;
+	uintn_t flags;
 	if(!backlight)return NULL;
+	flags=spinlock_lock_irqsave(&bl_publish_lock);
 	object=__atomic_load_n(&backlight->ipcbus,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	if(!object)goto out;
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
-		return NULL;
+		object=NULL;
+		goto out;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+out:
+	spinlock_unlock_irqrestore(&bl_publish_lock,flags);
 	return object;
 }
 
@@ -247,12 +253,18 @@ fail:
 
 void backlight_ipcbus_unregister(backlight_device*backlight){
 	struct bl_object*object;
+	uintn_t flags;
 	if(!backlight)return;
+	flags=spinlock_lock_irqsave(&bl_publish_lock);
 	object=__atomic_exchange_n(&backlight->ipcbus,NULL,__ATOMIC_ACQ_REL);
-	if(!object)return;
+	if(!object){
+		spinlock_unlock_irqrestore(&bl_publish_lock,flags);
+		return;
+	}
 	spinlock_lock(&object->ref_lock);
 	object->removed=true;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&bl_publish_lock,flags);
 	ipcbus_collection_remove(&bl_root,object->path);
 	spinlock_lock(&object->ref_lock);
 	while(object->refs>1)

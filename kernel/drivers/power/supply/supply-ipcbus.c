@@ -40,21 +40,35 @@ struct ps_object{
 };
 
 static mutex ps_lock=mutex_initiator("power-supply-ipcbus");
+static spinlock ps_publish_lock=spinlock_initiator;
 static ipcbus_collection ps_root;
 static bool ps_root_ready;
+static void(*ps_get_test_hook)(void*);
+static void*ps_get_test_priv;
+
+void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),void*priv){
+	ps_get_test_hook=hook;
+	ps_get_test_priv=priv;
+}
 
 static struct ps_object*ps_get(power_supply*psy){
 	struct ps_object*object;
+	uintn_t flags;
 	if(!psy)return NULL;
+	flags=spinlock_lock_irqsave(&ps_publish_lock);
 	object=__atomic_load_n(&psy->ipcbus,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	if(!object)goto out;
+	if(ps_get_test_hook)ps_get_test_hook(ps_get_test_priv);
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
-		return NULL;
+		object=NULL;
+		goto out;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+out:
+	spinlock_unlock_irqrestore(&ps_publish_lock,flags);
 	return object;
 }
 
@@ -494,12 +508,18 @@ fail:
 
 void power_supply_ipcbus_unregister(power_supply*psy){
 	struct ps_object*object;
+	uintn_t flags;
 	if(!psy)return;
+	flags=spinlock_lock_irqsave(&ps_publish_lock);
 	object=__atomic_exchange_n(&psy->ipcbus,NULL,__ATOMIC_ACQ_REL);
-	if(!object)return;
+	if(!object){
+		spinlock_unlock_irqrestore(&ps_publish_lock,flags);
+		return;
+	}
 	spinlock_lock(&object->ref_lock);
 	object->removed=true;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&ps_publish_lock,flags);
 	ipcbus_collection_remove(&ps_root,object->path);
 	(void)cancel_work_sync(&object->changed_work);
 	spinlock_lock(&object->ref_lock);

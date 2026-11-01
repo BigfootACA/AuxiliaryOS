@@ -224,7 +224,7 @@ static int i2c_bus_client_busy(i2c_adapter*adapter,uint16_t address,bool ten){
 static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 	struct i2c_bus*bus=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
-	static const char*const keys[]={"messages","timeout_ms","retries"};
+	static const char*const keys[]={"instance","messages","timeout_ms","retries"};
 	static const char*const msg_keys[]={"address","ten_bit","read",
 		"flags","data","length"};
 	ipcbus_view messages,msg;
@@ -240,6 +240,8 @@ static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 	if(bus->removed)return -ENODEV;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=i2c_bus_keys(request,keys,ARRAY_SIZE(keys))))return -r;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"instance"),&value)||
+	   value<=0||(uint64_t)value!=bus->instance)return -ESTALE;
 	if(ipcbus_view_get(request,"timeout_ms").at){
 		if((r=i2c_bus_int(request,"timeout_ms",0,600000,&value)))return -r;
 		policy.timeout_ms=(unsigned)value;
@@ -341,15 +343,15 @@ static int i2c_bus_protocol(const char*name,uint32_t*size,bool*uses_data){
 static int i2c_bus_smbus(ipcbus_kcall*call,void*priv){
 	struct i2c_bus*bus=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
-	static const char*const keys[]={"address","ten_bit","read","command",
-		"protocol","pec","data"};
+	static const char*const keys[]={"instance","address","ten_bit","read",
+		"command","protocol","pec","data"};
 	union i2c_smbus_data smbus;
 	const char*protocol;
 	const void*blob=NULL;
 	size_t blob_len=0,out_len=0;
 	uint32_t size;
 	bool ten=false,read=false,pec=false,uses_data;
-	int64_t address,command;
+	int64_t address,command,instance;
 	uint16_t flags=0;
 	int r;
 	ipcbus_writer w;
@@ -358,6 +360,8 @@ static int i2c_bus_smbus(ipcbus_kcall*call,void*priv){
 	if(bus->removed)return -ENODEV;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=i2c_bus_keys(request,keys,ARRAY_SIZE(keys))))return -r;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"instance"),&instance)||
+	   instance<=0||(uint64_t)instance!=bus->instance)return -ESTALE;
 	if((r=i2c_bus_int(request,"address",0,0x3ff,&address)))return -r;
 	if((r=i2c_bus_int(request,"command",0,UINT8_MAX,&command)))return -r;
 	if(ipcbus_view_get(request,"ten_bit").at&&

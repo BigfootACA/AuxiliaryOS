@@ -42,6 +42,7 @@ struct fuse_object{
 };
 
 static mutex fuse_root_lock=mutex_initiator("fuse-ipcbus-root");
+static spinlock fuse_publish_lock=spinlock_initiator;
 static ipcbus_collection fuse_root;
 static bool fuse_root_ready;
 
@@ -58,16 +59,20 @@ static int fuse_root_prepare(void){
 
 static struct fuse_object*fuse_object_get(void**slot){
 	struct fuse_object*object;
+	uintn_t flags;
 	if(!slot)return NULL;
+	flags=spinlock_lock_irqsave(&fuse_publish_lock);
 	object=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
-	if(!object)return NULL;
+	if(!object){spinlock_unlock_irqrestore(&fuse_publish_lock,flags);return NULL;}
 	spinlock_lock(&object->ref_lock);
 	if(object->removed){
 		spinlock_unlock(&object->ref_lock);
+		spinlock_unlock_irqrestore(&fuse_publish_lock,flags);
 		return NULL;
 	}
 	object->refs++;
 	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&fuse_publish_lock,flags);
 	return object;
 }
 
@@ -249,7 +254,7 @@ void fuse_ipcbus_connection_add(void**slot,uint64_t id,
 		ipcbus_kproperty_set_perm(object->state,object->owner_uid,0,0400,NULL,0);
 		ipcbus_kproperty_set_perm(object->limits,object->owner_uid,0,0600,NULL,0);
 		ipcbus_kchannel_set_perm(object->changed,object->owner_uid,0,0400,NULL,0);
-		ipcbus_kmethod_set_perm(object->abort,object->owner_uid,0,0600,NULL,0);
+		ipcbus_kmethod_set_perm(object->abort,object->owner_uid,0,0700,NULL,0);
 	}
 	if((r=ipcbus_collection_add(&fuse_root,object->path,
 	   (uint32_t)MIN(object->id,(uint64_t)UINT32_MAX))))goto fail;
@@ -272,12 +277,15 @@ fail:
 
 void fuse_ipcbus_connection_remove(void**slot){
 	struct fuse_object*object;
+	uintn_t flags;
 	if(!slot)return;
+	flags=spinlock_lock_irqsave(&fuse_publish_lock);
 	object=__atomic_exchange_n(slot,NULL,__ATOMIC_ACQ_REL);
-	if(!object)return;
-	spinlock_lock(&object->lock);
+	if(!object){spinlock_unlock_irqrestore(&fuse_publish_lock,flags);return;}
+	spinlock_lock(&object->ref_lock);
 	object->removed=true;
-	spinlock_unlock(&object->lock);
+	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&fuse_publish_lock,flags);
 	ipcbus_collection_remove(&fuse_root,object->path);
 	fuse_object_wait(object);
 	ipcbus_kmethod_destroy(object->abort);object->abort=NULL;
