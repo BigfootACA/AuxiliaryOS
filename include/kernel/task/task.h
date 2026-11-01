@@ -345,6 +345,8 @@ struct task{
 	bool is_idle;
 	// the CPU's lock/irq_save depth while this task is switched out, its switch included
 	unsigned atomic_depth;
+	// the CPU's held spinlock depth while this task is switched out
+	unsigned spinlock_depth;
 	// explicit irq_save() sections owned by this task while it is switched out
 	unsigned irq_save_depth;
 	// selected by an OOM event; prevents duplicate concurrent selection

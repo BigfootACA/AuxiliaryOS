@@ -28,7 +28,6 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
 #include<kernel/core/irq.h>
-#include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/cpu.h>
 

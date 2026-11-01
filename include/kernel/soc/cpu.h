@@ -78,6 +78,8 @@ struct cpu{
 	struct cpu_context*irq_frame;
 	/* Spinlocks and irq_save() sections open on this CPU: nonzero means the code here must not block. */
 	unsigned atomic_depth;
+	/* Spinlocks held by the current task. */
+	unsigned spinlock_depth;
 	/* Explicit irq_save() sections open on this CPU. */
 	unsigned irq_save_depth;
 	/* Published NUMA node for lock-free scheduler placement. */

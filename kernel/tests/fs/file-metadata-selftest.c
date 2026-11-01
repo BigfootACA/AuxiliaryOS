@@ -260,10 +260,12 @@ static __attribute__((noinline)) void fat_suite(fat_kind kind){
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	file_metadata expected=metadata_request(true),actual,invalid;
-	char label[32],name[FILE_NAME_MAX];
-	uint8_t boot[BLOCK_SECTOR_SIZE];
+	char*label=malloc(32),*name=malloc(FILE_NAME_MAX),*boot=malloc(BLOCK_SECTOR_SIZE);
 	unsigned offset=kind==FAT_KIND_32?71:43;
-	if(!disk)return;
+	if(!disk||!label||!name||!boot)goto out;
+	memzero(label,32);
+	memzero(name,FILE_NAME_MAX);
+	memzero(boot,BLOCK_SECTOR_SIZE);
 	if(!check(fat_test_disk_init(disk,kind)==0&&fat_boot_labels(disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
 	if(!check(mount_open(&fat_driver,&disk->disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
 	if(!check(file_create(mount.root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
@@ -287,9 +289,9 @@ static __attribute__((noinline)) void fat_suite(fat_kind kind){
 	check(filesystem_set_label(mount.fs,"label too long")==ENAMETOOLONG,"oversize FAT labels are rejected");
 	check(filesystem_set_label(mount.fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
 	check(filesystem_set_label(mount.fs,"\xc3\xa9")==ENOTSUP,"unsupported FAT label encoding is explicitly rejected");
-	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
+	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
 	check(
-		file_readdir(mount.root,0,name,sizeof(name))==0&&!strcmp(name,"META.TXT")&&file_readdir(mount.root,1,name,sizeof(name))==ENOENT,
+		file_readdir(mount.root,0,name,FILE_NAME_MAX)==0&&!strcmp(name,"META.TXT")&&file_readdir(mount.root,1,name,FILE_NAME_MAX)==ENOENT,
 		"FAT volume-label entry never appears in directory enumeration"
 	);
 	check(blk_read(&disk->disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
@@ -307,14 +309,14 @@ static __attribute__((noinline)) void fat_suite(fat_kind kind){
 		actual.birth==expected.birth&&actual.birth_nsec==340000000,
 		"FAT remount preserves attributes and DOS date/timestamp granularity"
 	);
-	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"META VOLUME"),"FAT label survives remount");
+	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"META VOLUME"),"FAT label survives remount");
 	mount.fs->mount_flags|=MS_RDONLY;
 	invalid=metadata_request(false);
 	expect_unchanged(fo,&invalid,EROFS,"read-only FAT mount refuses metadata changes");
 	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only FAT mount refuses label changes");
 	mount.fs->mount_flags&=~MS_RDONLY;
 	check(
-		filesystem_set_label(mount.fs,"")==0&&filesystem_get_label(mount.fs,label,sizeof(label))==0&&!label[0],
+		filesystem_set_label(mount.fs,"")==0&&filesystem_get_label(mount.fs,label,32)==0&&!label[0],
 		"clear FAT label without exposing label as a file"
 	);
 out:
@@ -322,17 +324,22 @@ out:
 	mount_close(&mount);
 	fat_test_disk_destroy(disk);
 	free(disk);
+	free(boot);
+	free(name);
+	free(label);
 }
 
 static int ext_image(fat_test_disk*disk,unsigned inode_size){
-	uint8_t raw[1024];
-	unsigned inode_blocks=32*inode_size/sizeof(raw),root_block=5+inode_blocks,i;
-	int r;
-	if((r=fat_test_disk_init(disk,FAT_KIND_12)))return r;
+	uint8_t*raw=malloc(1024);
+	unsigned inode_blocks=32*inode_size/1024,root_block=5+inode_blocks,i;
+	int r=ENOMEM;
+	if(!raw)return r;
+	memzero(raw,1024);
+	if((r=fat_test_disk_init(disk,FAT_KIND_12)))goto out;
 	fat_test_disk_destroy(disk);
 	disk->disk.capacity=128;
 	strlcpy(disk->disk.name,"ext-metadata-test",sizeof(disk->disk.name));
-	memzero(raw,sizeof(raw));
+	memzero(raw,1024);
 	ext_put_le32(raw,32);
 	ext_put_le32(raw+4,64);
 	ext_put_le32(raw+12,63-root_block);
@@ -346,42 +353,45 @@ static int ext_image(fat_test_disk*disk,unsigned inode_size){
 	ext_put_le32(raw+84,11);
 	ext_put_le16(raw+88,(uint16_t)inode_size);
 	ext_put_le32(raw+96,EXT_INCOMPAT_FILETYPE);
-	if((r=blk_write(&disk->disk,2,raw,sizeof(raw))))return r;
-	memzero(raw,sizeof(raw));
+	if((r=blk_write(&disk->disk,2,raw,1024)))goto out;
+	memzero(raw,1024);
 	ext_put_le32(raw,3);
 	ext_put_le32(raw+4,4);
 	ext_put_le32(raw+8,5);
 	ext_put_le16(raw+12,(uint16_t)(63-root_block));
 	ext_put_le16(raw+14,22);
 	ext_put_le16(raw+16,1);
-	if((r=blk_write(&disk->disk,4,raw,sizeof(raw))))return r;
-	memzero(raw,sizeof(raw));
+	if((r=blk_write(&disk->disk,4,raw,1024)))goto out;
+	memzero(raw,1024);
 	for(i=0;i<root_block;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
 	for(i=63;i<1024U*8;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
-	if((r=blk_write(&disk->disk,6,raw,sizeof(raw))))return r;
-	memset(raw,0xff,sizeof(raw));
+	if((r=blk_write(&disk->disk,6,raw,1024)))goto out;
+	memset(raw,0xff,1024);
 	for(i=10;i<32;i++)raw[i>>3]&=(uint8_t)~(1U<<(i&7));
-	if((r=blk_write(&disk->disk,8,raw,sizeof(raw))))return r;
-	memzero(raw,sizeof(raw));
+	if((r=blk_write(&disk->disk,8,raw,1024)))goto out;
+	memzero(raw,1024);
 	ext_put_le16(raw+inode_size,S_IFDIR|0755);
-	ext_put_le32(raw+inode_size+4,sizeof(raw));
+	ext_put_le32(raw+inode_size+4,1024);
 	ext_put_le16(raw+inode_size+26,2);
 	ext_put_le32(raw+inode_size+28,2);
 	ext_put_le32(raw+inode_size+40,root_block);
 	if(inode_size>128)ext_put_le16(raw+inode_size+128,32);
-	if((r=blk_write(&disk->disk,10,raw,sizeof(raw))))return r;
-	memzero(raw,sizeof(raw));
+	if((r=blk_write(&disk->disk,10,raw,1024)))goto out;
+	memzero(raw,1024);
 	ext_put_le32(raw,EXT_ROOT_INO);
 	ext_put_le16(raw+4,12);
 	raw[6]=1;
 	raw[7]=EXT_FT_DIR;
 	raw[8]='.';
 	ext_put_le32(raw+12,EXT_ROOT_INO);
-	ext_put_le16(raw+16,sizeof(raw)-12);
+	ext_put_le16(raw+16,1024-12);
 	raw[18]=2;
 	raw[19]=EXT_FT_DIR;
 	raw[20]=raw[21]='.';
-	return blk_write(&disk->disk,root_block*2,raw,sizeof(raw));
+	r=blk_write(&disk->disk,root_block*2,raw,1024);
+out:
+	free(raw);
+	return r;
 }
 
 static __attribute__((noinline)) void ext_suite(unsigned inode_size){
@@ -389,10 +399,11 @@ static __attribute__((noinline)) void ext_suite(unsigned inode_size){
 	fat_test_mount mount={0};
 	file*fo=NULL;
 	file_metadata expected=metadata_request(true),actual,invalid;
-	char label[32];
+	char*label=malloc(32);
 	bool extended=inode_size>128;
-	if(!disk)return;
+	if(!disk||!label)goto out;
 	expected.attributes=FILE_ATTRIBUTE_READ_ONLY;
+	memzero(label,32);
 	if(!extended)expected.fields&=~FILE_METADATA_BIRTH;
 	if(!check(ext_image(disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
 	if(!check(mount_open(&ext4_driver,&disk->disk,&mount)==0,"mount isolated ext metadata image"))goto out;
@@ -436,7 +447,7 @@ static __attribute__((noinline)) void ext_suite(unsigned inode_size){
 		(!extended||(actual.birth==expected.birth&&actual.birth_nsec==expected.birth_nsec)),
 		"ext remount preserves mode, supported epoch/nanosecond fields and genuine birth time"
 	);
-	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"ext metadata"),"ext volume label survives remount");
+	check(filesystem_get_label(mount.fs,label,32)==0&&!strcmp(label,"ext metadata"),"ext volume label survives remount");
 	mount.fs->mount_flags|=MS_RDONLY;
 	invalid=expected;
 	expect_unchanged(fo,&invalid,EROFS,"read-only ext mount refuses metadata updates");
@@ -447,6 +458,7 @@ out:
 	mount_close(&mount);
 	fat_test_disk_destroy(disk);
 	free(disk);
+	free(label);
 }
 
 static int metadata_selftest(void){
@@ -463,5 +475,4 @@ static int metadata_selftest(void){
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
-
 REGISTER_DRIVER_SELFTEST(file_metadata,"file-metadata","persistent VFS metadata",metadata_selftest,SELFTEST_DEFAULT);

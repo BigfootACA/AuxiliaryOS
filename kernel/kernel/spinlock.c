@@ -43,7 +43,10 @@ int spinlock_trylock(spinlock*s){
 	mem_barrier();
 	int r=arch_spin_trylock(s);
 	mem_barrier();
-	if(!r)cpu_atomic_enter();
+	if(!r){
+		cpu_atomic_enter();
+		if(cpu_get_current())cpu_get_current()->spinlock_depth++;
+	}
 	return r;
 }
 
@@ -59,6 +62,8 @@ int spinlock_trylock(spinlock*s){
  */
 void spinlock_unlock(spinlock*s){
 	if(!lock_enabled)return;
+	cpu*c=cpu_get_current();
+	if(c&&c->spinlock_depth)c->spinlock_depth--;
 	cpu_atomic_exit();
 #if defined(__aarch64__)
 	arch_spin_unlock(s);
@@ -81,6 +86,7 @@ void spinlock_lock(spinlock*s){
 	mem_barrier();
 #endif
 	cpu_atomic_enter();
+	if(cpu_get_current())cpu_get_current()->spinlock_depth++;
 }
 
 /*

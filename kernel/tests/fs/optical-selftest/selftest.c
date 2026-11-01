@@ -435,8 +435,8 @@ out:
 
 static __attribute__((noinline)) void iso_suite(unsigned logical_block,bool joliet){
 	optical_fixture*fixture=zalloc(sizeof(*fixture));
-	optical_test_mount mount={0},other={0};
-	if(!fixture)return;
+	optical_test_mount*mount=zalloc(sizeof(*mount)),*other=zalloc(sizeof(*other));
+	if(!fixture||!mount||!other)goto out;
 	if(!check(!optical_fixture_init(fixture,logical_block),"initialize an ISO9660 block fixture"))goto out;
 	optical_test_iso(fixture,joliet);
 	bool matched=false;
@@ -445,9 +445,9 @@ static __attribute__((noinline)) void iso_suite(unsigned logical_block,bool joli
 	check(driver&&driver->fs_probe&&!driver->fs_probe(&fixture->disk,&matched)&&matched,"identify ISO media before opening a filesystem");
 	check(!blk_raw_write_protected(&fixture->disk),"ISO identification does not acquire a temporary readonly claim");
 	fixture->disk.read_only=true;
-	if(!check(!optical_test_mount_open(fixture,"iso9660",&mount),"mount externally laid-out ISO9660 descriptors"))goto out;
+	if(!check(!optical_test_mount_open(fixture,"iso9660",mount),"mount externally laid-out ISO9660 descriptors"))goto out;
 	const char*name=joliet?"\xe6\xb5\x8b\xe8\xaf\x95.bin":"normal.bin";
-	mounted_suite(fixture,&mount,name,2048+173,false,!joliet);
+	mounted_suite(fixture,mount,name,2048+173,false,!joliet);
 	char entry[FILE_NAME_MAX];
 	check(!file_readdir(mount.root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
 	file_dirent_info info;
@@ -461,16 +461,18 @@ static __attribute__((noinline)) void iso_suite(unsigned logical_block,bool joli
 	check(!optical_test_mount_open(fixture,"iso9660",&other),"concurrent readonly mounts share the medium claim");
 	optical_test_mount_close(&other);
 	check(blk_claimed(&fixture->disk),"releasing one mount preserves the other claim");
-	optical_test_mount_close(&mount);
+	optical_test_mount_close(mount);
 	check(!blk_claimed(&fixture->disk),"the last ISO mount releases the shared claim");
 	fixture->data[16*2048+156]=1;
-	check(optical_test_mount_open(fixture,"iso9660",&mount)==EIO,"reject an undersized root directory record");
-	optical_test_mount_close(&mount);
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO,"reject an undersized root directory record");
+	optical_test_mount_close(mount);
 	check(!blk_claimed(&fixture->disk),"a rejected ISO descriptor does not leak its media claim");
 out:
-	optical_test_mount_close(&other);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(fixture);
+	if(other)optical_test_mount_close(other);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(other);
+	free(mount);
 	free(fixture);
 }
 
@@ -729,9 +731,9 @@ out:
 
 static __attribute__((noinline)) void udf_suite(unsigned logical_block){
 	optical_fixture*fixture=zalloc(sizeof(*fixture));
-	optical_test_mount mount={0};
+	optical_test_mount*mount=zalloc(sizeof(*mount));
 	file*handle=NULL;
-	if(!fixture)return;
+	if(!fixture||!mount)goto out;
 	if(!check(!optical_fixture_init(fixture,logical_block),"initialize a UDF block fixture"))goto out;
 	optical_test_udf(fixture);
 	bool matched=false;
@@ -740,41 +742,42 @@ static __attribute__((noinline)) void udf_suite(unsigned logical_block){
 	check(driver&&driver->fs_probe&&!driver->fs_probe(&fixture->disk,&matched)&&matched,"identify UDF media without mounting it");
 	check(!blk_raw_write_protected(&fixture->disk),"UDF identification leaves raw-write policy unchanged");
 	fixture->disk.read_only=true;
-	if(!check(!optical_test_mount_open(fixture,"udf",&mount),"mount CRC-protected UDF descriptors and a physical partition map"))goto out;
-	mounted_suite(fixture,&mount,"\xe6\xb5\x8b\xe8\xaf\x95.bin",5000,true,true);
+	if(!check(!optical_test_mount_open(fixture,"udf",mount),"mount CRC-protected UDF descriptors and a physical partition map"))goto out;
+	mounted_suite(fixture,mount,"\xe6\xb5\x8b\xe8\xaf\x95.bin",5000,true,true);
 	char text[32];
 	size_t done=0;
-	if(check(!file_lookup(mount.root,&handle,"Inline.txt",FILE_READ),"lookup an embedded UDF file")){
+	if(check(!file_lookup(mount->root,&handle,"Inline.txt",FILE_READ),"lookup an embedded UDF file")){
 		check(!file_read(handle,text,sizeof(text),&done)&&done==5&&!memcmp(text,"hello",5),"read inline allocation data without an extent");
 		file_unref(handle),handle=NULL;
 	}
-	if(check(!file_lookup(mount.root,&handle,"link",FILE_READ|FILE_NOFOLLOW),"lookup a UDF symlink without following it")){
+	if(check(!file_lookup(mount->root,&handle,"link",FILE_READ|FILE_NOFOLLOW),"lookup a UDF symlink without following it")){
 		check(!file_readlink(handle,text,sizeof(text),&done)&&done==10&&!memcmp(text,"Inline.txt",10),"decode ECMA path components in a UDF symlink");
 		file_unref(handle),handle=NULL;
 	}
-	check(!file_open(mount.root,&handle,"link",FILE_READ)&&handle->type==FILE_NORMAL,"VFS follows an optical symlink to its target");
+	check(!file_open(mount->root,&handle,"link",FILE_READ)&&handle->type==FILE_NORMAL,"VFS follows an optical symlink to its target");
 	file_unref(handle),handle=NULL;
 	uint8_t*continuation=fixture->data+(300+6)*2048;
 	optical_test_le32(continuation+24,0xc0000000U|2048);
 	optical_test_le32(continuation+28,6);
 	optical_test_udf_tag(continuation,258,6,32);
-	check(file_lookup(mount.root,&handle,"\xe6\xb5\x8b\xe8\xaf\x95.bin",FILE_READ)==ELOOP,"cyclic UDF allocation continuation is rejected");
+	check(file_lookup(mount->root,&handle,"\xe6\xb5\x8b\xe8\xaf\x95.bin",FILE_READ)==ELOOP,"cyclic UDF allocation continuation is rejected");
 	file_unref(handle),handle=NULL;
-	optical_test_mount_close(&mount);
+	optical_test_mount_close(mount);
 	optical_test_udf(fixture);
 	fixture->data[301*2048+56]^=1;
-	check(optical_test_mount_open(fixture,"udf",&mount)==EIO,"a corrupt file-entry CRC cannot publish a root");
-	optical_test_mount_close(&mount);
+	check(optical_test_mount_open(fixture,"udf",mount)==EIO,"a corrupt file-entry CRC cannot publish a root");
+	optical_test_mount_close(mount);
 	check(!blk_claimed(&fixture->disk),"UDF mount failure releases the shared claim");
 	optical_test_udf(fixture);
 	uint8_t*logical=fixture->data+258*2048;
 	logical[440]=2;
 	optical_test_udf_tag(logical,6,258,446);
-	check(optical_test_mount_open(fixture,"udf",&mount)==ENOTSUP,"unsupported UDF partition maps fail explicitly");
+	check(optical_test_mount_open(fixture,"udf",mount)==ENOTSUP,"unsupported UDF partition maps fail explicitly");
 out:
 	file_unref(handle);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(fixture);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
 	free(fixture);
 }
 

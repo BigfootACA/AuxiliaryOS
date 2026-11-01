@@ -145,7 +145,8 @@ bool sched_can_block(void){
 	cpu*c;
 	if(!sched_is_enabled()||!timer_is_initialized())return false;
 	if(!(t=task_current())||t->is_idle)return false;
-	return (c=cpu_get_current())!=NULL&&!c->irq_frame&&!c->atomic_depth;
+	return (c=cpu_get_current())!=NULL&&!c->irq_frame&&
+		!c->atomic_depth&&!c->spinlock_depth;
 }
 
 size_t sched_runnable_count(void){

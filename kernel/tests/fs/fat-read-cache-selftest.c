@@ -62,9 +62,9 @@ static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_
 	counted_read_disk*fixture=zalloc(sizeof(*fixture));
 	fat_test_mount mount={0};
 	file*fo=NULL;
-	uint8_t*buffer=NULL;
-	uint8_t sector[BLOCK_SECTOR_SIZE];
-	if(!fixture)goto out;
+	uint8_t*buffer=NULL,*sector=malloc(BLOCK_SECTOR_SIZE);
+	if(!fixture||!sector)goto out;
+	memzero(sector,BLOCK_SECTOR_SIZE);
 	if(!check(!fat_test_disk_init(&fixture->backing,kind),"initialize counted FAT read storage"))goto out;
 	if(sectors_per_cluster>1){
 		int r=blk_read(&fixture->backing.disk,0,sector,sizeof(sector));
@@ -150,6 +150,7 @@ out:
 	if(fixture)fat_test_disk_destroy(&fixture->backing);
 	free(buffer);
 	free(fixture);
+	free(sector);
 }
 
 static int fat_read_cache_selftest(void){
@@ -161,5 +162,4 @@ static int fat_read_cache_selftest(void){
 	log_info("FAT read cache self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
-
 REGISTER_DRIVER_SELFTEST(fat_read_cache,"fat-read-cache","immutable FAT chain and transfer batching",fat_read_cache_selftest,SELFTEST_DEFAULT);
