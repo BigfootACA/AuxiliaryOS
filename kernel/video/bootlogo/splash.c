@@ -108,6 +108,8 @@ typedef struct bootlogo_splash{
 	bool retry_frame;
 	bool frame_started;
 	bool frame_completed;
+	/* A console owner drew over the logo, so the hand-off must not blank the screen. */
+	bool console_deferred;
 }bootlogo_splash;
 
 static bootlogo_splash splash;
@@ -703,7 +705,7 @@ static void splash_finish_locked(bool console){
 	splash.state=BOOTLOGO_DONE;
 	splash_release_overlays_locked();
 	/* An interface that took over has drawn its own screen already; the console gets a black one. */
-	if(console&&splash.display&&(scr=display_get_screen(splash.display))){
+	if(console&&!splash.console_deferred&&splash.display&&(scr=display_get_screen(splash.display))){
 		if(screen_fill_screen(scr,bootlogo_color(0xFF000000U))==0)(void)screen_flush(scr);
 		display_put_screen(scr);
 	}
@@ -714,6 +716,11 @@ static void splash_finish_locked(bool console){
 	free(splash.frame);
 	splash.frame=NULL,splash.frame_capacity=0;
 	if(console)splash_restore_consoles();
+}
+
+/* A console owner keeps the logo off the output and postpones the hand-off. */
+static bool splash_console_claimed_locked(void){
+	return splash.display&&display_console_claim_owner(splash.display);
 }
 
 /* From turning to the reveal: the logo first slows to rest upright. */
@@ -747,14 +754,20 @@ static int bootlogo_thread(void*unused){
 			splash.deadline_ms=now+BOOTLOGO_TIMEOUT_MS;
 		}
 		if(now>=splash.deadline_ms){
-			log_info("no interface took the screen over; it goes back to the console");
-			splash_finish_locked(true);
-			splash_lock_drop();
-			break;
+			if(splash_console_claimed_locked()){
+				splash.console_deferred=true;
+				splash.deadline_ms=now+BOOTLOGO_FRAME_MS;
+			}else{
+				log_info("no interface took the screen over; it goes back to the console");
+				splash_finish_locked(true);
+				splash_lock_drop();
+				break;
+			}
 		}
 		/* No screen to draw on: time still moves the logo along, so a caller waiting on it returns. */
 		changed=splash_advance_locked(now);
-		if(splash.display&&splash.display->status==DEVICE_STARTED&&
+		if(!splash_console_claimed_locked()&&splash.display&&
+			splash.display->status==DEVICE_STARTED&&
 			(changed||!splash.drawn||splash.retry_frame)){
 			int r;
 			if(!splash.frame_started){

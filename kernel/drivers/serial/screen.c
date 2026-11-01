@@ -67,6 +67,7 @@ struct screen_vconsole{
 	bool scrolled;
 	bool redraw_pending;
 	bool first_requested;
+	bool console_hidden;
 };
 
 static void screen_vconsole_scroll_work(work_struct*work);
@@ -168,9 +169,16 @@ static void screen_vconsole_scroll_work(work_struct*work){
 		return;
 	}
 	if(!active){
-		screen_vconsole_scroll_reset_locked(con);
+		/* A hidden console comes back through its next line, so keep its state. */
+		if(!con->console_hidden)screen_vconsole_scroll_reset_locked(con);
 		spinlock_unlock_irqrestore(&con->scroll_lock,flags);
 		return;
+	}
+	if(con->console_hidden){
+		con->console_hidden=false;
+		con->scrolled=false;
+		con->redraw_pending=true;
+		con->scroll_generation++;
 	}
 	if(con->volume_up&&con->volume_down){
 		con->first_requested=true;
@@ -236,14 +244,26 @@ schedule:
 static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct screen_vconsole*con;
-	bool live=true,queue=false;
+	bool live=true,queue=false,hidden;
 	uintn_t flags;
 	(void)nonblock;
 	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
+	hidden=con->display&&!display_console_available(con->display);
 	flags=spinlock_lock_irqsave(&con->scroll_lock);
 	if(con->scroll_ready){
 		vconsole_scrollback_putc(&con->scroll,c);
-		if(con->scrolled){
+		if(hidden){
+			con->console_hidden=true;
+			con->scrolled=false;
+			con->scroll_generation++;
+			live=false;
+		}else if(con->console_hidden){
+			con->console_hidden=false;
+			con->scrolled=false;
+			con->redraw_pending=true;
+			con->scroll_generation++;
+			live=false,queue=true;
+		}else if(con->scrolled){
 			live=false;
 			if(c=='\n'){
 				con->scrolled=false;

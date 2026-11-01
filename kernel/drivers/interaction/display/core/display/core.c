@@ -1286,6 +1286,7 @@ int display_device_unregister(display_device*display){
 		display->registered=false;
 		display->unregistering=false;
 		display->dev=NULL;
+		display->console_owner=NULL;
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
@@ -1355,7 +1356,7 @@ bool display_console_available(device*dev){
 	if(!display)return false;
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(display->registered&&!display->unregistering){
-		available=true;
+		available=!display->console_owner;
 		for(display_layer*layer=display->layers;layer;layer=layer->next){
 			/* INT32_MIN is the console's background plane. */
 			if(!layer->registered||layer->state.z==INT32_MIN||layer->state.overlay)continue;
@@ -1366,6 +1367,43 @@ bool display_console_available(device*dev){
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	return available;
+}
+
+const void*display_console_claim_owner(device*dev){
+	display_device*display=display_from_device(dev);
+	const void*owner=NULL;
+	uintn_t flags;
+	if(!display)return NULL;
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(display->registered&&!display->unregistering)owner=display->console_owner;
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return owner;
+}
+
+int display_console_claim(device*dev,const void*owner){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!display||!owner))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(unlikely(!display->registered||display->unregistering))r=ENODEV;
+	else if(unlikely(display->console_owner&&display->console_owner!=owner))r=EBUSY;
+	else display->console_owner=owner;
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return r;
+}
+
+int display_console_release(device*dev,const void*owner){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!owner))RET(EINVAL);
+	if(!display)RET(ENODEV);
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(display->console_owner==owner)display->console_owner=NULL;
+	else if(display->console_owner)r=EPERM;
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return r;
 }
 
 void display_put_screen(screen*scr){

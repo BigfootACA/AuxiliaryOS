@@ -35,7 +35,7 @@
 #define LOGQR_QUIET_ZONE 4U
 #define LOGQR_TEXT_HEIGHT 52U
 #define LOGQR_RELEASE_RETRIES 100U
-#define LOGQR_AUTO_ATTEMPTS 20U
+#define LOGQR_AUTO_ATTEMPTS 240U
 
 typedef struct logqr_session{
 	device*display;
@@ -96,6 +96,14 @@ static int session_clear(void){
 		display_put_screen(session.screen);
 		session.screen=NULL;
 	}
+	/*
+	 * Give the console back first: its plane sits below the beacon's own
+	 * layer, and a layer that refuses to leave must not suspend it forever.
+	 */
+	if(session.display&&(r=display_console_release(session.display,&session))&&
+		r!=ENODEV)
+		return r;
+	r=0;
 	if(session.layer){
 		for(unsigned attempt=0;attempt<LOGQR_RELEASE_RETRIES;attempt++){
 			r=display_layer_destroy_owned(session.layer,&session);
@@ -237,11 +245,15 @@ static int enter_mode(void){
 	int r;
 	memzero(&session,sizeof(session));
 	if(!(session.display=find_display(&info)))return ENODEV;
-	if((r=session_layout(&info)))return r;
-	if((r=logqr_snapshot_build(&payload,&payload_size)))return r;
+	if((r=display_console_claim(session.display,&session))){
+		session.display=NULL;
+		return r;
+	}
+	if((r=session_layout(&info)))goto fail;
+	if((r=logqr_snapshot_build(&payload,&payload_size)))goto fail;
 	r=logqr_stream_build(payload,payload_size,id,&session.stream);
 	free(payload);
-	if(r)return r;
+	if(r)goto fail;
 	if(!(session.buffer=malloc(info.stride*info.height))){r=ENOMEM;goto fail;}
 	session.buffer_size=info.stride*info.height;
 	if(!(session.qr_image=malloc(session.qr_bytes))){r=ENOMEM;goto fail;}
@@ -344,9 +356,14 @@ static void logqr_work_fn(work_struct*item){
 		spinlock_unlock_irqrestore(&state.lock,flags);
 		if(r){
 			if(toggle)log_warn("logqr: enter failed: %s",strerror(r));
-			else if(automatic&&++auto_attempts>=LOGQR_AUTO_ATTEMPTS){
-				auto_finished=true;
-				log_warn("logqr: auto entry failed: %s",strerror(r));
+			else if(automatic){
+				/* A busy console can refuse the layer for a while; keep trying. */
+				if(++auto_attempts<LOGQR_AUTO_ATTEMPTS)
+					log_debug("logqr: auto entry pending: %s",strerror(r));
+				else{
+					auto_finished=true;
+					log_warn("logqr: auto entry failed: %s",strerror(r));
+				}
 			}
 			schedule_logqr_work(LOGQR_RETRY_MS);
 			return;
@@ -413,7 +430,10 @@ static void logqr_init(void){
 		auto_deadline_ms=(uint64_t)auto_seconds*1000U;
 		schedule_logqr_work(auto_deadline_ms?auto_deadline_ms:0);
 	}
-	if(!selftest_requested()&&(r=input_register_handler(&logqr_input)))
-		log_warn("logqr: input handler unavailable: %s",strerror(r));
+	if(!selftest_requested()&&(r=input_register_handler(&logqr_input))){
+		/* Boards without input still get the beacon; only manual entry is lost. */
+		if(r==ENODEV)log_debug("logqr: no input device for manual entry");
+		else log_warn("logqr: input handler unavailable: %s",strerror(r));
+	}
 }
 REGISTER_TASK_INIT(logqr_init);

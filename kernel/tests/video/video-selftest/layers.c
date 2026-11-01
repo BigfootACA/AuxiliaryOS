@@ -280,6 +280,23 @@ void test_display_primary_scanout(void){
 			display_refresh(&dev)==0&&display_console_available(&dev),
 		"removing the final overlay restores direct primary scanout"
 	);
+	{
+		int other=0;
+		check(
+			display_console_claim(&dev,&test)==0&&
+				display_console_claim_owner(&dev)==&test&&
+				!display_console_available(&dev)&&
+				display_console_claim(&dev,&other)==EBUSY,
+			"a console claim keeps every other owner and the console off the output"
+		);
+		check(
+			display_console_release(&dev,&other)==EPERM&&
+				display_console_release(&dev,&test)==0&&
+				display_console_claim_owner(&dev)==NULL&&
+				display_console_available(&dev),
+			"only the console claim's owner can release it"
+		);
+	}
 	check(test.storage_changes>=3,"primary storage transitions notify mapped clients");
 	display_put_screen(primary_screen);
 	primary_screen=NULL;

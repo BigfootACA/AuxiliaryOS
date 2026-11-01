@@ -216,6 +216,8 @@ struct display_device{
 	bool layers_managed;
 	bool composing;
 	bool overlay_refreshing;
+	/* A console owner such as a full-screen capture keeps every console writer off the output. */
+	const void*console_owner;
 	/* Overlays such as the cursor stay off: the primary screen's owner draws the whole picture for now. */
 	bool overlays_held;
 };
@@ -250,6 +252,12 @@ extern screen*display_get_screen(device*dev);
 extern void display_put_screen(screen*scr);
 /* True while no visible application layer covers the kernel console. */
 extern bool display_console_available(device*dev);
+/* Take the console output exclusively; fails with EBUSY while another owner holds it. */
+extern int display_console_claim(device*dev,const void*owner);
+/* Give the console output back; the owner token must match the claim. */
+extern int display_console_release(device*dev,const void*owner);
+/* The current claim owner, or NULL when the console output is unclaimed. */
+extern const void*display_console_claim_owner(device*dev);
 extern size_t display_mode_count(device*dev);
 extern int display_mode_get(device*dev,size_t index,display_mode*mode);
 extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
