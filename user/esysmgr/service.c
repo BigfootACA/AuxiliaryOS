@@ -160,6 +160,8 @@ enum {
 	FAIL_CAPABILITIES,
 	FAIL_SECUREBITS,
 	FAIL_NO_NEW_PRIVS,
+	FAIL_UID_IDENTITY,
+	FAIL_GID_IDENTITY,
 };
 
 /* A non-root unit may not regain privileges through root or set-id exec. */
@@ -305,7 +307,9 @@ static const struct{
 	{"sys_ptrace",19},{"sys_pacct",20},{"sys_admin",21},{"sys_boot",22},
 	{"sys_nice",23},{"sys_resource",24},{"sys_time",25},
 	{"sys_tty_config",26},{"mknod",27},{"lease",28},{"audit_write",29},
-	{"audit_control",30},{"setfcap",31},
+	{"audit_control",30},{"setfcap",31},{"mac_override",32},
+	{"mac_admin",33},{"audit_read",37},{"perfmon",38},{"bpf",39},
+	{"checkpoint_restore",40},
 };
 
 static int parse_capabilities(unit*u,service*s,const cfg*c,char*error,
@@ -391,6 +395,10 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 				s->test_fail = FAIL_SECUREBITS;
 			else if (step && !strcmp(step, "no-new-privileges"))
 				s->test_fail = FAIL_NO_NEW_PRIVS;
+			else if (step && !strcmp(step, "uid-identity"))
+				s->test_fail = FAIL_UID_IDENTITY;
+			else if (step && !strcmp(step, "gid-identity"))
+				s->test_fail = FAIL_GID_IDENTITY;
 			else
 				FAIL("%s: unknown test-fail step", u->name);
 		} else if (!strcmp(key, "capabilities")) {
@@ -692,8 +700,8 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	char procs[600],*home=NULL;
 	char**env;
 	const char*user=a->user;
-	uid_t uid=0;
-	gid_t gid=0,groups[32];
+	uid_t uid=0,ruid,euid,suid;
+	gid_t gid=0,groups[32],rgid,egid,sgid;
 	size_t ngroups=0;
 	sigset_t none;
 	bool nonroot;
@@ -710,6 +718,14 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	if(user&&(e=lookup_user(user,&uid,&gid,&home)))goto fail;
 	if(a->group&&(e=lookup_group(a->group,&gid)))goto fail;
 	nonroot = user && uid != 0;
+	if(nonroot&&s->has_no_new_privs&&!s->no_new_privs){
+		e=EPERM;
+		goto fail;
+	}
+	if(!nonroot&&s->has_capabilities&&s->capabilities){
+		e=EPERM;
+		goto fail;
+	}
 	/*
 	 * The descriptors it is given, at 3 and on, the startup pipe after
 	 * them: what is to be kept moves above all of those places first, so
@@ -824,6 +840,25 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 			e = errno;
 			goto fail;
 		}
+	}
+	if(s->test_fail==FAIL_UID_IDENTITY)uid++;
+	if(s->test_fail==FAIL_GID_IDENTITY)gid++;
+	if(getresuid(&ruid,&euid,&suid)<0||getresgid(&rgid,&egid,&sgid)<0){
+		e=errno;
+		goto fail;
+	}
+	if(ruid!=uid||euid!=uid||suid!=uid||rgid!=gid||egid!=gid||sgid!=gid||
+	   nonroot!=(euid!=0)){
+		e=EPERM;
+		goto fail;
+	}
+	if(nonroot&&s->has_no_new_privs&&!s->no_new_privs){
+		e=EPERM;
+		goto fail;
+	}
+	if(!nonroot&&s->has_capabilities&&s->capabilities){
+		e=EPERM;
+		goto fail;
 	}
 	exec_path(a->argv,env);
 	e=errno;

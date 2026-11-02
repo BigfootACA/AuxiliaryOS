@@ -1871,14 +1871,15 @@ static void test_service_parse_identity(void){
 static void write_failure_unit(const char *name, const char *setting)
 {
 	char path[160], text[640];
+	const char *dir = strstr(name, "-identity") ? "/tmp" : "/run";
 
 	snprintf(path, sizeof(path), "/run/esysmgr/units/%s.yaml", name);
 	snprintf(text, sizeof(text),
 		 "name: %s\ntype: service\nservice:\n  mode: once\n  %s\n"
 		 "  actions:\n    start:\n"
-		 "      execute: [/bin/sh, -c, \"touch /run/%s-ran\"]\n"
+		 "      execute: [/bin/sh, -c, \"touch %s/%s-ran\"]\n"
 		 "      user: \"1000\"\n      group: \"1000\"\n",
-		 name, setting, name);
+		 name, setting, dir, name);
 	write_file(path, text);
 }
 
@@ -1886,12 +1887,17 @@ static void expect_start_failure(const char *name)
 {
 	char path[96];
 
-	snprintf(path, sizeof(path), "/run/%s-ran", name);
+	snprintf(path, sizeof(path), "%s/%s-ran",
+		 strstr(name, "-identity") ? "/tmp" : "/run", name);
 	unlink(path);
 	check(!call("Start", name) && reaches(name, "stopped", 3000) &&
 		  field_is(name, "result", "failed") &&
 		  field_has(name, "reason", "Operation not permitted") &&
 		  access(path, F_OK) != 0,
+	      !strcmp(name,"test-fail-uid-identity")?
+	      "L4: mismatched user IDs prevent exec":
+	      !strcmp(name,"test-fail-gid-identity")?
+	      "L4: mismatched group IDs prevent exec":
 	      "a unit whose privilege setup is refused never runs");
 }
 
@@ -1907,6 +1913,8 @@ static void test_privilege_failures(void)
 	    "test-fail-caps",
 	    "test-fail-securebits",
 	    "test-fail-nnp",
+	    "test-fail-uid-identity",
+	    "test-fail-gid-identity",
 	};
 
 	mkdir("/run/esysmgr", 0755);
@@ -1915,6 +1923,8 @@ static void test_privilege_failures(void)
 	write_failure_unit(names[1], "test-fail: capabilities");
 	write_failure_unit(names[2], "test-fail: securebits");
 	write_failure_unit(names[3], "test-fail: no-new-privileges");
+	write_failure_unit(names[4], "test-fail: uid-identity");
+	write_failure_unit(names[5], "test-fail: gid-identity");
 	check(!call("DaemonReload", NULL), "the privilege failure units load");
 	check(drop_bounding(25) == 0,
 	      "the manager can narrow its bounding set for a test");
