@@ -362,16 +362,11 @@ page*find_buddy(page*p,unsigned order){
  */
 #define PAGE_POISON 0x6B
 
-/*
- * Only the first slice of a block is stamped. Filling and checking whole
- * blocks means touching every byte of memory twice per allocation, which at
- * boot is the entire machine and takes minutes under emulation. The head is
- * where a stale pointer or a memset lands first, so it catches what matters
- * for a fraction of the cost.
- */
-#define PAGE_POISON_LEN 256
-
 static bool page_poison_enabled=false;
+
+bool page_poison_is_enabled(void){
+	return page_poison_enabled;
+}
 
 REGISTER_EARLY_CMDLINE(page_poison){
 	.key="page_poison",
@@ -389,7 +384,7 @@ REGISTER_EARLY_CMDLINE(page_poison){
 void page_poison_fill(page*p,unsigned order){
 	size_t len=(size_t)PAGE_SIZE<<order;
 	if(likely(!page_poison_enabled))return;
-	memset(page_to_virt(p),PAGE_POISON,MIN(len,PAGE_POISON_LEN));
+	memset(page_to_virt(p),PAGE_POISON,len);
 }
 
 bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
@@ -397,7 +392,6 @@ bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
 	const unsigned char*v;
 	if(likely(!page_poison_enabled))return true;
 	v=page_to_virt(p);
-	len=MIN(len,PAGE_POISON_LEN);
 	for(i=0;i<len;i++){
 		if(likely(v[i]==PAGE_POISON))continue;
 		r->what="written while it was free";

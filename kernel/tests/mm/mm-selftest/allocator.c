@@ -159,6 +159,14 @@ static bool test_free_count_consistent(void)
 	return count == free_pages_count;
 }
 
+static bool test_page_poison_block(page*p,unsigned order,bool isolated){
+	if(!isolated)return false;
+	if(!page_poison_is_enabled())return true;
+	const uint8_t*data=page_to_virt(p);
+	for(size_t i=0;i<((size_t)PAGE_SIZE<<order);i++)if(data[i]!=0x6b)return false;
+	return true;
+}
+
 /* Keep the owned test block unavailable to unrelated allocations after free. */
 bool test_block_isolate(page *block, unsigned int order)
 {
@@ -225,6 +233,8 @@ void test_pages(void){
 	page*p,*q;
 	unsigned order;
 	bool isolated, released, conserved = true;
+	check(!test_page_poison_block((page*)UINTPTR_MAX,0,false),
+		"failed isolation skips free-page poison reads");
 	// an invalid order must be refused rather than wrapping the free lists
 	check(alloc_pages(MAX_ORDER)==NULL,"alloc_pages(MAX_ORDER) rejected");
 	if(!(p=alloc_page())){
@@ -240,6 +250,7 @@ void test_pages(void){
 	check(((uintn_t)page_to_virt(p)%PAGE_SIZE)==0,"a page is page aligned");
 	memset(page_to_virt(p),0x5A,PAGE_SIZE);
 	free_page(p);
+	check(test_page_poison_block(p,0,isolated),"page poison covers the whole page");
 	conserved = isolated && test_block_returned(p, 0);
 	if (isolated) {
 		released = test_block_release(p, 0);
@@ -261,6 +272,7 @@ void test_pages(void){
 		// the whole block has to be writable, not just the first page
 		memset(page_to_virt(q),0xA5,PAGE_SIZE<<order);
 		free_pages(q,order);
+		check(test_page_poison_block(q,order,isolated),"page poison covers the whole block");
 		conserved = conserved && isolated && test_block_returned(q, order);
 		if (isolated) {
 			released = test_block_release(q, order);

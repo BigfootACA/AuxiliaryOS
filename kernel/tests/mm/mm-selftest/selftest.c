@@ -10,6 +10,11 @@ static int mm_self_test(void){
 		log_info("memory management fault sleep self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
 		return failed?EIO:0;
 	}
+	if(cmdline_lookup("mm_page_poison_only")>=0){
+		test_pages();
+		log_info("page poison isolation self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
+		return failed?EIO:0;
+	}
 	log_info("=== memory management self test start ===");
 	// one buffer per conversion, readable_float() returns its argument
 	log_info(
