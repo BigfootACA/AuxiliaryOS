@@ -325,8 +325,11 @@ static phy *phy_resolve_args(device *consumer, const of_phandle_args *args)
 		}
 	}
 	spinlock_unlock(&phy_lock);
-	if (r)
+	if (r) {
+		if (r == EPROBE_DEFER)
+			device_defer_supplier(consumer, &args->node, "phy");
 		EPRET(r);
+	}
 	r = mutex_lock_uninterruptible(&provider->lock);
 	if (r) {
 		phy_unpin(provider, NULL);

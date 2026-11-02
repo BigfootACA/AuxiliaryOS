@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of-tree.h>
 #include <kernel/soc/phy.h>
 #include <kernel/tests/selftest.h>
 
@@ -153,8 +154,15 @@ static void test_owner(struct phy_fixture *fixture)
 	unsigned int options = 1;
 
 	errno = 0;
+	spinlock_init(&fixture->consumer.lock);
+	fixture->consumer.probe_running = true;
 	check(!phy_get(&fixture->consumer, NULL) && errno == EPROBE_DEFER,
 	      "an external consumer waits while its provider owner is probing");
+	check(of_node_equal(&fixture->consumer.defer_node, &fixture->owner.of) &&
+	      fixture->consumer.defer_reason &&
+	      !strcmp(fixture->consumer.defer_reason, "phy"),
+	      "a deferred consumer identifies its PHY supplier");
+	fixture->consumer.probe_running = false;
 	check(!phy_init(lane) && lane->init_count == 1 && !lane->get_count,
 	      "a registered canonical owner may initialize during probe");
 	check(fixture->callback_unregister == EBUSY && fixture->provider.registered,
@@ -172,6 +180,28 @@ static void test_owner(struct phy_fixture *fixture)
 	check(!phy_power_off_checked(lane) && !phy_exit_checked(lane) &&
 	      !lane->power_count && !lane->init_count,
 	      "canonical cleanup balances the active lane");
+}
+
+static void test_missing_provider(struct phy_fixture *fixture)
+{
+	char path[64];
+
+	check(!phy_provider_unregister(&fixture->provider),
+	      "remove the provider before its consumer probes");
+	fixture->consumer.defer_node = (of_node) {0};
+	fixture->consumer.defer_reason = NULL;
+	fixture->consumer.probe_running = true;
+	errno = 0;
+	check(!phy_get(&fixture->consumer, NULL) && errno == EPROBE_DEFER,
+	      "a consumer defers when the referenced provider is absent");
+	check(of_node_equal(&fixture->consumer.defer_node, &fixture->owner.of) &&
+	      !of_node_full_name(&fixture->consumer.defer_node, path, sizeof(path)) &&
+	      !strcmp(path, "/provider") && fixture->consumer.defer_reason &&
+	      !strcmp(fixture->consumer.defer_reason, "phy"),
+	      "an absent PHY is reported by its exact firmware path");
+	fixture->consumer.probe_running = false;
+	check(!phy_provider_register(&fixture->provider),
+	      "restore the provider for the lifetime tests");
 }
 
 static void test_references(struct phy_fixture *fixture)
@@ -262,6 +292,7 @@ static int phy_selftest(void)
 		return r;
 	}
 	lane = &fixture->lane;
+	test_missing_provider(fixture);
 	test_owner(fixture);
 	test_references(fixture);
 	test_pending(fixture);
