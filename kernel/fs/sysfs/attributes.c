@@ -13,6 +13,7 @@
 
 struct sysfs_attribute_entry{
 	sysfs_attribute attribute;
+	const sysfs_attribute*owner;
 	struct sysfs_attribute_entry*next;
 	size_t pins;
 	size_t active;
@@ -23,6 +24,27 @@ struct sysfs_attribute_entry{
 
 static spinlock attributes_lock=spinlock_initiator;
 static sysfs_attribute_entry*attributes;
+static sysfs_attribute_publish_test_hook publish_test_hook;
+static void*publish_test_context;
+static sysfs_attribute_unregister_test_hook unregister_test_hook;
+static void*unregister_test_context;
+static sysfs_attribute_hold_test_hook hold_test_hook;
+static void*hold_test_context;
+
+void sysfs_attribute_set_publish_test_hook(sysfs_attribute_publish_test_hook hook,void*context){
+	publish_test_hook=hook;
+	publish_test_context=context;
+}
+
+void sysfs_attribute_set_unregister_test_hook(sysfs_attribute_unregister_test_hook hook,void*context){
+	unregister_test_hook=hook;
+	unregister_test_context=context;
+}
+
+void sysfs_attribute_set_hold_test_hook(sysfs_attribute_hold_test_hook hook,void*context){
+	hold_test_hook=hook;
+	hold_test_context=context;
+}
 
 static int sysfs_parse_number(
 	const void*buffer,size_t size,uint64_t limit,bool signed_number,
@@ -83,8 +105,10 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	sysfs_attribute_entry*entry=zalloc(sizeof(*entry));
 	if(!entry)return ENOMEM;
 	entry->attribute=*attribute;
+	entry->owner=attribute;
 	completion_init(&entry->idle,"sysfs-attribute");
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
+	if(publish_test_hook)publish_test_hook(publish_test_context);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
 		const char *path = at->attribute.path;
@@ -115,7 +139,7 @@ int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 	if(!attribute||!attribute->path)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	sysfs_attribute_entry**at=&attributes;
-	while(*at&&strcmp((*at)->attribute.path,attribute->path))
+	while(*at&&(*at)->owner!=attribute)
 		at=&(*at)->next;
 	int error=0;
 	if(!*at)error=ENOENT;
@@ -129,6 +153,7 @@ int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 		}else if(!removed->pins)free_now=true;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
+	if(removed&&unregister_test_hook)unregister_test_hook(unregister_test_context);
 	if(wait){
 		(void)wait_for_completion_uninterruptible(&removed->idle);
 		flags=spinlock_lock_irqsave(&attributes_lock);
@@ -152,6 +177,7 @@ int sysfs_attribute_hold(sysfs_attribute_entry*entry,const sysfs_attribute**attr
 		error=0;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
+	if(!error&&hold_test_hook)hold_test_hook(hold_test_context);
 	return error;
 }
 

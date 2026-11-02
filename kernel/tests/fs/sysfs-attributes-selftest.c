@@ -7,6 +7,8 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include"../../fs/sysfs/sysfs-private.h"
 #include<stdio.h>
 #include<string.h>
 #include<errno.h>
@@ -109,6 +111,78 @@ static int empty_read(void*context,uint64_t offset,void*buffer,size_t length,siz
 	return 0;
 }
 
+typedef struct publish_barrier{
+	completion publish_entered;
+	completion publish_release;
+	completion retire_entered;
+	completion retire_release;
+	bool publish_hook;
+	bool retire_hook;
+}publish_barrier;
+
+static void publish_barrier_enter(void*context){
+	publish_barrier*barrier=context;
+	if(!__atomic_exchange_n(&barrier->publish_hook,true,__ATOMIC_ACQ_REL)) {
+		complete(&barrier->publish_entered);
+		(void)wait_for_completion(&barrier->publish_release);
+	}
+}
+
+static void retire_barrier_enter(void*context){
+	publish_barrier*barrier=context;
+	if(!__atomic_exchange_n(&barrier->retire_hook,true,__ATOMIC_ACQ_REL)) {
+		complete(&barrier->retire_entered);
+		(void)wait_for_completion(&barrier->retire_release);
+	}
+}
+
+static void init_publish_barrier(publish_barrier*barrier){
+	*barrier=(publish_barrier){0};
+	completion_init(&barrier->publish_entered,"publish-entered");
+	completion_init(&barrier->publish_release,"publish-release");
+	completion_init(&barrier->retire_entered,"retire-entered");
+	completion_init(&barrier->retire_release,"retire-release");
+}
+
+static void release_publish_barrier(publish_barrier*barrier){
+	complete_all(&barrier->publish_release);
+	complete_all(&barrier->retire_release);
+}
+
+typedef struct copy_context{
+	const char*value;
+	completion entered;
+	completion release;
+	completion hold_entered;
+	completion hold_release;
+	bool hold_waiting;
+}copy_context;
+
+static int copy_read(void*context,uint64_t offset,void*buffer,size_t length,size_t*done){
+	copy_context*copy=context;
+	(void)offset;
+	size_t size=MIN(length,strlen(copy->value));
+	memcpy(buffer,copy->value,size);
+	*done=size;
+	return 0;
+}
+
+static void init_copy_context(copy_context*copy,const char*value){
+	*copy=(copy_context){.value=value};
+	completion_init(&copy->entered,"copy-entered");
+	completion_init(&copy->release,"copy-release");
+	completion_init(&copy->hold_entered,"copy-hold-entered");
+	completion_init(&copy->hold_release,"copy-hold-release");
+}
+
+static void copy_hold(void*context){
+	copy_context*copy=context;
+	if(!__atomic_exchange_n(&copy->hold_waiting,true,__ATOMIC_ACQ_REL)){
+		complete(&copy->hold_entered);
+		(void)wait_for_completion(&copy->hold_release);
+	}
+}
+
 typedef struct registration_race{
 	unsigned id;
 	unsigned iterations;
@@ -157,29 +231,170 @@ static void registration_race_checks(void){
 	}
 }
 
-static void stale_metadata_checks(void){
-	sysfs_attribute attribute={
-		.path="/kernel/selftest_stale",.read=empty_read,
+typedef struct publish_operation{
+	sysfs_attribute*attribute;
+	int result;
+}publish_operation;
+
+static int publish_worker(void*context){
+	publish_operation*operation=context;
+	operation->result=sysfs_register_attribute(operation->attribute);
+	return operation->result;
+}
+
+typedef struct retire_operation{
+	sysfs_attribute*attribute;
+	int result;
+}retire_operation;
+
+static int retire_worker(void*context){
+	retire_operation*operation=context;
+	operation->result=sysfs_unregister_attribute(operation->attribute);
+	return operation->result;
+}
+
+static void publish_retire_overlap_checks(void){
+	publish_barrier barrier={0};
+	sysfs_attribute original={
+		.path="/kernel/selftest_publish_overlap",.read=empty_read,
 	};
 	sysfs_attribute replacement={
-		.path="/kernel/selftest_reused",.read=empty_read,
+		.path="/kernel/selftest_publish_overlap",.read=empty_read,
 	};
-	file*opened=NULL;
-	if(!check(sysfs_register_attribute(&attribute)==0,
-		"publish the metadata lifetime fixture"))return;
-	if(!check(file_open(NULL,&opened,"/sys/kernel/selftest_stale",FILE_READ)==0,
-		"pin an attribute across retirement")){
-		(void)sysfs_unregister_attribute(&attribute);
-		return;
+	publish_operation publish={.attribute=&replacement};
+	retire_operation retire={.attribute=&original};
+	task*publish_task=NULL,*retire_task=NULL;
+	bool publish_started=false,retire_started=false;
+	int publish_code=0,retire_code=0,identity_error;
+	init_publish_barrier(&barrier);
+	if(!check(!sysfs_register_attribute(&original),"publish the first owner"))goto done;
+	sysfs_attribute_set_unregister_test_hook(retire_barrier_enter,&barrier);
+	retire_task=task_create_kernel_ex(
+		"sysfs-retire-barrier",retire_worker,&retire,TASK_PRIORITY_DEFAULT,false
+	);
+	retire_started=check(retire_task&&task_start(retire_task)==0,
+			     "start the deterministic retirement worker");
+	if(retire_started)
+		check(!wait_for_completion_timeout(&barrier.retire_entered,1000),
+		      "retirement reaches the deterministic unlink barrier");
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+	sysfs_attribute_set_publish_test_hook(publish_barrier_enter,&barrier);
+	publish_task=task_create_kernel_ex(
+		"sysfs-publish-barrier",publish_worker,&publish,TASK_PRIORITY_DEFAULT,false
+	);
+	publish_started=check(publish_task&&task_start(publish_task)==0,
+			      "start the deterministic publish worker");
+	if(publish_started)
+		check(!wait_for_completion_timeout(&barrier.publish_entered,1000),
+		      "publish reaches its registry traversal barrier");
+	complete(&barrier.retire_release);
+	if(retire_started)
+		check(!task_join(retire_task,&retire_code)&&!retire_code&&!retire.result,
+		      "retirement completes while publish is paused");
+	if(publish_started)
+		complete(&barrier.publish_release);
+	if(publish_started)
+		check(!task_join(publish_task,&publish_code)&&!publish_code&&!publish.result,
+		      "publish completes after retirement freed the stale entry");
+	identity_error=sysfs_unregister_attribute(&original);
+	check(identity_error==ENOENT,
+	      "a stale handle cannot retire a replacement at the same path");
+	check(!sysfs_unregister_attribute(&replacement),
+	      "the registered descriptor retires its own replacement");
+done:
+	release_publish_barrier(&barrier);
+	if(publish_task&&!publish_started)task_free(publish_task);
+	if(retire_task&&!retire_started)task_free(retire_task);
+	if(publish_started&&!publish.result)
+		(void)sysfs_unregister_attribute(&replacement);
+	if(retire_started&&!retire.result)
+		(void)sysfs_unregister_attribute(&original);
+	sysfs_attribute_set_publish_test_hook(NULL,NULL);
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+}
+
+typedef struct callback_operation{
+	file*opened;
+	int result;
+	char value[16];
+	size_t copied;
+}callback_operation;
+
+static int callback_worker(void*context){
+	callback_operation*operation=context;
+	operation->result=file_read(
+		operation->opened,operation->value,sizeof(operation->value),&operation->copied
+	);
+	return operation->result;
+}
+
+static void stale_metadata_checks(void){
+	publish_barrier barrier={0};
+	copy_context old_context,new_context;
+	init_copy_context(&old_context,"old-copy");
+	init_copy_context(&new_context,"new-copy");
+	sysfs_attribute attribute={
+		.path="/kernel/selftest_stale",.context=&old_context,.read=copy_read,
+	};
+	sysfs_attribute replacement={
+		.path="/kernel/selftest_stale",.context=&new_context,.read=copy_read,
+	};
+	file*opened=NULL,*replacement_file=NULL;
+	bool registered=false,replacement_registered=false;
+	callback_operation callback={0};
+	task*reader=NULL;
+	bool reader_started=false,reader_joined=false;
+	int reader_code=0;
+	char buffer[16];
+	size_t copied=0;
+	init_publish_barrier(&barrier);
+	if(!check(!sysfs_register_attribute(&attribute),"publish the metadata lifetime fixture"))goto done;
+	registered=true;
+	if(!check(!file_open(NULL,&opened,"/sys/kernel/selftest_stale",FILE_READ),
+		  "pin an attribute across retirement"))goto done;
+	sysfs_attribute_set_hold_test_hook(copy_hold,&old_context);
+	callback.opened=opened;
+	reader=task_create_kernel_ex(
+		"sysfs-callback-barrier",callback_worker,&callback,TASK_PRIORITY_DEFAULT,false
+	);
+	reader_started=check(reader&&task_start(reader)==0,
+			     "start an in-flight callback worker");
+	if(reader_started)
+		check(!wait_for_completion_timeout(&old_context.hold_entered,1000),
+		      "in-flight callback reaches its deterministic hold barrier");
+	complete(&old_context.hold_release);
+	check(!sysfs_unregister_attribute(&attribute),"retire the pinned attribute");
+	registered=false;
+	if(reader_started)
+		check(!task_join(reader,&reader_code)&&!reader_code&&!callback.result,
+		      "in-flight callback completes after retirement"),reader_joined=true;
+	sysfs_attribute_set_hold_test_hook(NULL,NULL);
+	check(callback.copied==strlen("old-copy")&&!memcmp(callback.value,"old-copy",callback.copied),
+	      "the in-flight callback sees the old copied metadata");
+	attribute.context=&new_context;
+	check(!sysfs_register_attribute(&replacement),
+	      "retired metadata cannot shadow a republished owner");
+	replacement_registered=true;
+	if(check(file_open(NULL,&replacement_file,"/sys/kernel/selftest_stale",FILE_READ)==0,
+		  "open the replacement attribute at the reused path")){
+		check(!file_read(replacement_file,buffer,sizeof(buffer),&copied)&&
+		      copied==strlen("new-copy")&&!memcmp(buffer,"new-copy",copied),
+		      "a re-registered attribute sees the new owner's metadata");
+		file_unref(replacement_file),replacement_file=NULL;
 	}
-	check(sysfs_unregister_attribute(&attribute)==0,
-		"retire the pinned attribute");
-	attribute.path=replacement.path;
-	if(check(sysfs_register_attribute(&replacement)==0,
-		"retired metadata cannot shadow a republished owner"))
-		check(sysfs_unregister_attribute(&replacement)==0,
-			"withdraw the replacement attribute");
-	file_unref(opened);
+done:
+	complete_all(&old_context.hold_release);
+	if(reader_started&&!reader_joined)
+		check(!task_join(reader,&reader_code)&&!reader_code,
+		      "callback worker is cleaned up");
+	else if(reader)task_free(reader);
+	if(opened)file_unref(opened);
+	if(replacement_file)file_unref(replacement_file);
+	if(registered)(void)sysfs_unregister_attribute(&attribute);
+	if(replacement_registered)(void)sysfs_unregister_attribute(&replacement);
+	sysfs_attribute_set_hold_test_hook(NULL,NULL);
+	sysfs_attribute_set_publish_test_hook(NULL,NULL);
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
 }
 
 static void group_checks(void){
@@ -341,6 +556,7 @@ static int selftest(void){
 	writable_checks();
 	group_checks();
 	registration_race_checks();
+	publish_retire_overlap_checks();
 	stale_metadata_checks();
 done:
 	if(directory)file_unref(directory);

@@ -16,11 +16,14 @@ typedef struct sysfs_attribute{
 	int(*write)(void*context,const void*buffer,size_t size);
 }sysfs_attribute;
 
-/* Attributes beneath existing sysfs directories. Descriptor/path and context
- * stay alive until unregister returns; retirement then fences open files and
- * waits for callbacks already running before the context may be released.
- * Later reads and writes on those files fail with ENODEV. Callbacks run outside
- * registry locks and synchronize their own state. */
+/* Attributes beneath existing sysfs directories. The descriptor pointer is the
+ * publication identity: unregister retires only the publication registered by
+ * that pointer. A stale descriptor cannot retire a later publication at the
+ * same path; unregister returns ENOENT for it. Descriptor/path and context stay
+ * alive until unregister returns; retirement then fences open files and waits
+ * for callbacks already running before the context may be released. Later reads
+ * and writes on those files fail with ENODEV. Callbacks run outside registry
+ * locks and synchronize their own state. */
 extern int sysfs_register_attribute(const sysfs_attribute*attribute);
 extern int sysfs_unregister_attribute(const sysfs_attribute*attribute);
 extern int sysfs_register_attributes(
