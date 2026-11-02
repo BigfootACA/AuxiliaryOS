@@ -540,6 +540,34 @@ static void process_group_tests(void){
 		"bg",1,"no job control","");
 }
 
+static void multiple_wait_tests(void){
+	expect_script("wait consumes multiple PIDs and returns the last status",
+		"/bin/sh -c 'exit 3' & first=$!; /bin/sh -c 'exit 7' & second=$!; "
+		"wait $first $second; status=$?; wait $first; echo \"$status $?\"",
+		"7 127\n",0);
+	expect_script("wait follows operand order rather than launch order",
+		"/bin/sh -c 'exit 3' & first=$!; /bin/sh -c 'exit 7' & second=$!; "
+		"wait $second $first","",3);
+	expect_script("wait accepts multiple numeric jobs",
+		"/bin/sh -c 'exit 3' & /bin/sh -c 'exit 7' & wait %1 %2","",7);
+	expect_script("wait mixes job and PID operands",
+		"/bin/sh -c 'exit 3' & /bin/sh -c 'exit 7' & wait %1 $!","",7);
+	expect_script("wait proceeds after an unknown PID",
+		"/bin/sh -c 'exit 7' & wait 2147483647 $!","",7);
+	expect_script("wait returns 127 when its last PID is unknown",
+		"true & first=$!; wait $first 2147483647; status=$?; "
+		"wait $first; echo \"$status $?\"","127 127\n",0);
+	expect_script("wait proceeds after an unknown job",
+		"/bin/sh -c 'exit 7' & wait %missing %1","",7);
+	expect_script("wait reports a repeated consumed operand as unknown",
+		"true & wait $! $!","",127);
+	expect_script("multiple wait operands include every pipeline member",
+		"rm -f /tmp/sh-multi-wait; "
+		"(sleep 1; printf READY > /tmp/sh-multi-wait) | true & first=$!; "
+		"/bin/sh -c 'exit 7' & wait $first %2; status=$?; "
+		"test -f /tmp/sh-multi-wait && echo \"$status\"","7\n",0);
+}
+
 int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--check-pgrp")){
 		if(getpgrp()!=strtol(argv[2],NULL,10))return 1;
@@ -549,14 +577,14 @@ int main(int argc,char**argv){
 	arithmetic_tests();
 	expect_login_shell();
 	process_group_tests();
+	multiple_wait_tests();
 	failure_tests();
 	repeated_stop_test();
 	expect_script("a nested subshell waits for its own asynchronous child",
 		"(printf nested & wait)","nested",0);
-	expect_error("wait rejects unsupported options","wait -n",2,"expected one","");
+	expect_error("wait rejects unsupported options","wait -n",2,"expected PID","");
 	expect_script("wait rejects a nonpositive PID","wait 0","",127);
 	expect_script("wait rejects an invalid job id","wait %invalid","",127);
-	expect_error("wait rejects multiple operands","wait 1 2",2,"expected one","");
 	expect_script("wait accepts a numeric job operand",
 		"/bin/sh -c 'exit 7' & wait %1","",7);
 	expect_script("wait reports an already consumed child as unavailable",

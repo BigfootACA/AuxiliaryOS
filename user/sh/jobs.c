@@ -379,20 +379,33 @@ static int wait_job(job*entry){
 	return status;
 }
 
-static int builtin_wait(int argc,char**argv){
-	int status=0;
+static int wait_operand(const char*argument){
 	int wait_status;
 	pid_t pid,result;
 	long long number;
 	char*end;
 	job*entry;
-	if(argc>2||(argc>1&&argv[1][0]=='-')){
-		sh_fdprintf(2,"sh: wait: expected one PID or %%job\n");
-		return 2;
-	}
-	if(argc>1&&argv[1][0]=='%'){
-		entry=find_job(argv[1]);
+
+	if(argument[0]=='%'){
+		entry=find_job(argument);
 		return entry?wait_job(entry):127;
+	}
+	errno=0;
+	number=strtoll(argument,&end,10);
+	if(errno||end==argument||*end||number<=0||number>INT_MAX)return 127;
+	pid=(pid_t)number;
+	for(size_t index=0;index<job_count;index++)
+		if(jobs[index].last_pid==pid)return wait_job(&jobs[index]);
+	do result=waitpid(pid,&wait_status,0);while(result<0&&errno==EINTR);
+	return result<0?127:status_code(wait_status);
+}
+
+static int builtin_wait(int argc,char**argv){
+	int status=0;
+
+	for(int index=1;index<argc;index++)if(argv[index][0]=='-'){
+		sh_fdprintf(2,"sh: wait: expected PID or %%job\n");
+		return 2;
 	}
 	if(argc==1){
 		while(job_count){
@@ -403,14 +416,8 @@ static int builtin_wait(int argc,char**argv){
 		}
 		return status;
 	}
-	errno=0;
-	number=strtoll(argv[1],&end,10);
-	if(errno||end==argv[1]||*end||number<=0||number>INT_MAX)return 127;
-	pid=(pid_t)number;
-	for(size_t index=0;index<job_count;index++)
-		if(jobs[index].last_pid==pid)return wait_job(&jobs[index]);
-	do result=waitpid(pid,&wait_status,0);while(result<0&&errno==EINTR);
-	return result<0?127:status_code(wait_status);
+	for(int index=1;index<argc;index++)status=wait_operand(argv[index]);
+	return status;
 }
 
 bool sh_job_builtin_name(const char*name){

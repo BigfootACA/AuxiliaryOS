@@ -14,8 +14,11 @@ Each original child is tracked as running, stopped or completed. A job is
 stopped when every remaining member is stopped. A pipeline's exit status is
 the status of its last command, including across repeated stop/resume cycles.
 
-`wait` supports no operand, one positive child PID, or one `%number` job
-operand. `$!` is the last PID of the most recently launched asynchronous job;
+`wait` supports no operand or several positive child PIDs and `%number` job
+operands, including a mixture of both. It processes operands in order and
+returns the status of the last operand. An unknown operand contributes 127
+and does not prevent later operands from being waited for.
+`$!` is the last PID of the most recently launched asynchronous job;
 waiting for that PID waits for every original pipeline member. A fully
 stopped job returns `128 + stop signal` and remains available for `fg`, `bg`
 or another `wait`. With no operand, `wait` processes recorded jobs and returns
@@ -26,9 +29,12 @@ adopted children's wait statuses.
 
 Completed background jobs are removed when the interactive prompt or `jobs`
 reaps them. The shell does not cache completed job status indefinitely.
-An unavailable PID or job returns 127. `wait -n`, multiple wait operands,
-nonpositive PIDs, and symbolic job operands such as `%+` are unsupported.
-Unsupported options or multiple operands return 2; invalid IDs return 127.
+An unavailable PID or job returns 127, including a repeated operand whose
+status was already consumed. Nonpositive PIDs and symbolic job operands such
+as `%+` are unsupported. There are no wait options; unsupported options
+return 2. `wait -n` is a Bash extension and is not implemented. Kernel
+WSTOPPED/WCONTINUED/WNOWAIT flags belong to the waitid/wait4 syscall ABI;
+they are not shell wait options.
 
 There is no `set -m`/`set +m` monitor toggle or `trap` builtin. The shell does
 not provide shell-level TERM/HUP trap delivery or automatic HUP/CONT cleanup
