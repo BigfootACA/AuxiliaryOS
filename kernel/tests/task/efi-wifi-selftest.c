@@ -3,6 +3,7 @@
 #define TAG "efi-wifi-test"
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/domain/event-private.h"
+#include"../../uefi/protocols/protocol-private.h"
 #include"../../uefi/providers/wifi/wifi-private.h"
 #include"../network/wireless-peer.h"
 #include<kernel/tests/selftest.h>
@@ -859,11 +860,145 @@ static bool child_method_removal_lifetime(void){
 		race.status==EFI_SUCCESS&&race.observed_backing==backing&&freed==EFI_NOT_FOUND;
 }
 
-static bool finish_readonly_token_page(efi_wifi_operation_kind kind){
+typedef struct wifi_child_fixture{
+	efi_wifi_state*state;
+	efi_wifi_station*station;
+	efi_wifi_child*child;
+	uintn_t handle;
+	uintn_t interface;
+	uintn_t backing;
+}wifi_child_fixture;
+
+static efi_status capture_child_interface(uintn_t interface,void*context){
+	*(uintn_t*)context=interface;
+	return EFI_SUCCESS;
+}
+
+static bool create_test_child(wifi_child_fixture*fixture){
+	fixture->state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	fixture->station=fixture->state&&fixture->state->stations?
+		container_of(list_first(fixture->state->stations),efi_wifi_station,node):NULL;
+	uintn_t binding=0;
+	if(!fixture->station||efi_protocol_lookup(
+		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
+	)||!binding)return false;
+	uint64_t args[2]={binding,scratch+OFF_DATA+0x400};
+	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,args)!=EFI_SUCCESS)return false;
+	fixture->handle=*(uintn_t*)at(OFF_DATA+0x400);
+	if(!fixture->handle||efi_protocol_lookup(
+		domain,fixture->handle,&gEfiSupplicantProtocolGuid,&fixture->interface
+	)||!fixture->interface){
+		if(fixture->handle)(void)efi_wifi_destroy_child(
+			domain,fixture->station,fixture->handle
+		);
+		return false;
+	}
+	mutex_lock_uninterruptible(&fixture->state->lock);
+	for(list*l=list_first(fixture->station->children);l;l=list_next(l)){
+		container_val(child,l,efi_wifi_child,node);
+		if(child->handle!=fixture->handle)continue;
+		fixture->child=child;
+		fixture->backing=child->backing;
+		break;
+	}
+	mutex_unlock(&fixture->state->lock);
+	if(fixture->child)return true;
+	(void)efi_wifi_destroy_child(domain,fixture->station,fixture->handle);
+	return false;
+}
+
+static bool child_uninstall_failure_retains_owner(void){
+	wifi_child_fixture fixture={0};
+	uintn_t opened=0;
+	if(!create_test_child(&fixture))return false;
+	if(efi_protocol_open(
+		domain,fixture.handle,&gEfiSupplicantProtocolGuid,
+		fixture.station->handle,fixture.handle,
+		EFI_PROTOCOL_OPEN_DRIVER,capture_child_interface,&opened
+	)!=EFI_SUCCESS||opened!=fixture.interface){
+		(void)efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+		return false;
+	}
+	efi_status removed=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+	efi_status retained=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	uintn_t interface=0;
+	efi_status lookup=efi_protocol_lookup(
+		domain,fixture.handle,&gEfiSupplicantProtocolGuid,&interface
+	);
+	efi_status closed=efi_protocol_close(
+		domain,fixture.handle,&gEfiSupplicantProtocolGuid,
+		fixture.station->handle,fixture.handle
+	);
+	efi_status retried=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+	efi_status freed=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	return removed==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&lookup==EFI_SUCCESS&&
+		interface==fixture.interface&&closed==EFI_SUCCESS&&retried==EFI_SUCCESS&&
+		freed==EFI_NOT_FOUND;
+}
+
+static bool child_uninstall_allocation_failure_retains_owner(void){
+	wifi_child_fixture fixture={0};
+	efi_domain_info before,failed,after;
+	if(efi_domain_query(domain,&before)||!create_test_child(&fixture))return false;
+	efi_protocol_test_fail_next_uninstall_allocation(domain);
+	efi_status removed=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+	efi_status retained=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	uintn_t interface=0;
+	efi_status lookup=efi_protocol_lookup(
+		domain,fixture.handle,&gEfiSupplicantProtocolGuid,&interface
+	);
+	if(removed!=EFI_OUT_OF_RESOURCES||retained!=EFI_SUCCESS||lookup!=EFI_SUCCESS||
+		interface!=fixture.interface||efi_domain_query(domain,&failed)){
+		if(lookup==EFI_SUCCESS)(void)efi_wifi_destroy_child(
+			domain,fixture.station,fixture.handle
+		);
+		return false;
+	}
+	if(efi_wifi_destroy_child(domain,fixture.station,fixture.handle)!=EFI_SUCCESS||
+		efi_domain_query(domain,&after))return false;
+	return before.free_pages>=2&&failed.free_pages==before.free_pages-2&&
+		after.free_pages==before.free_pages&&
+		efi_domain_protect_owned(
+			domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+		)==EFI_NOT_FOUND&&
+		efi_wifi_destroy_child(domain,fixture.station,fixture.handle)==EFI_NOT_FOUND&&
+		!efi_domain_query(domain,&failed)&&failed.free_pages==before.free_pages;
+}
+
+typedef struct wifi_token_observation{
+	efi_wifi_operation_kind kind;
+	uintn_t address;
+	efi_status status;
+	uintn_t result;
+	bool observed;
+}wifi_token_observation;
+
+static void observe_token_publication(void*data){
+	wifi_token_observation*observation=data;
+	if(observation->kind==EFI_WIFI_OPERATION_SCAN){
+		efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(observation->address);
+		observation->status=token->status;
+		observation->result=(uintn_t)token->result;
+	}else{
+		efi_80211_connect_network_token*token=(void*)mm_phys_to_virt(observation->address);
+		observation->status=token->status;
+		observation->result=token->result_code;
+	}
+	observation->observed=true;
+}
+
+static bool finish_unwritable_token_page(efi_wifi_operation_kind kind,bool status_page){
 	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
 	efi_wifi_station*station=state&&state->stations?
 		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
 	uintn_t pages=0,event=make_event();
+	uintn_t readonly_page=0;
 	mm_user_pages*pinned=NULL;
 	efi_wifi_operation*operation=NULL;
 	bool readonly=false,registered=false;
@@ -871,10 +1006,20 @@ static bool finish_readonly_token_page(efi_wifi_operation_kind kind){
 		efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&pages)!=EFI_SUCCESS)goto done;
 	size_t token_size=kind==EFI_WIFI_OPERATION_SCAN?
 		sizeof(efi_80211_get_networks_token):sizeof(efi_80211_connect_network_token);
+	size_t status_offset=kind==EFI_WIFI_OPERATION_SCAN?
+		offsetof(efi_80211_get_networks_token,status):
+		offsetof(efi_80211_connect_network_token,status);
 	size_t result_offset=kind==EFI_WIFI_OPERATION_SCAN?
 			offsetof(efi_80211_get_networks_token,result):
 			offsetof(efi_80211_connect_network_token,result_code);
-	uintn_t token_address=pages+PAGE_SIZE-result_offset;
+	uintn_t token_address;
+	if(status_page){
+		token_address=pages+PAGE_SIZE-sizeof(efi_status)-status_offset;
+		readonly_page=pages;
+	}else{
+		token_address=pages+PAGE_SIZE-result_offset;
+		readonly_page=pages+PAGE_SIZE;
+	}
 	if(kind==EFI_WIFI_OPERATION_SCAN){
 		efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(token_address);
 		memzero(token,sizeof(*token));
@@ -888,7 +1033,9 @@ static bool finish_readonly_token_page(efi_wifi_operation_kind kind){
 		token->status=EFI_NOT_READY;
 		token->result_code=(efi_80211_connect_network_result_code)99;
 	}
-	if(efi_domain_protect_owned(domain,pages+PAGE_SIZE,1,efi_bs_data,VM_READ)!=EFI_SUCCESS)goto done;
+	if(efi_domain_protect_owned(
+		domain,readonly_page,1,efi_bs_data,VM_READ
+	)!=EFI_SUCCESS)goto done;
 	readonly=true;
 	pinned=mm_user_pages_pin_sparse(domain->mm,pages,2*PAGE_SIZE,MM_PIN_READ|MM_PIN_WRITE);
 	operation=zalloc(sizeof(*operation));
@@ -912,19 +1059,28 @@ static bool finish_readonly_token_page(efi_wifi_operation_kind kind){
 	mutex_unlock(&state->lock);
 	if(!registered)goto done;
 	efi_domain_ref(domain);
+	wifi_token_observation observation={.kind=kind,.address=token_address};
+	efi_wifi_test_set_token_publish_hook(observe_token_publication,&observation);
 	efi_wifi_test_finish_operation(operation,EFI_SUCCESS,connect_success);
+	efi_wifi_test_set_token_publish_hook(NULL,NULL);
 	operation=NULL;
-	bool failed_status,failed_result;
+	bool status_unchanged,result_unchanged;
 	if(kind==EFI_WIFI_OPERATION_SCAN){
 		efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(token_address);
-		failed_status=token->status==EFI_INVALID_PARAMETER;
-		failed_result=(uintn_t)token->result==UINTN_MAX;
+		status_unchanged=token->status==(status_page?EFI_NOT_READY:EFI_INVALID_PARAMETER);
+		result_unchanged=(uintn_t)token->result==UINTN_MAX;
 	}else{
 		efi_80211_connect_network_token*token=(void*)mm_phys_to_virt(token_address);
-		failed_status=token->status==EFI_INVALID_PARAMETER;
-		failed_result=token->result_code==(efi_80211_connect_network_result_code)99;
+		status_unchanged=token->status==(status_page?EFI_NOT_READY:EFI_INVALID_PARAMETER);
+		result_unchanged=token->result_code==(efi_80211_connect_network_result_code)99;
 	}
-	registered=failed_status&&failed_result&&!signaled(event);
+	bool observed=status_page?
+		observation.observed&&observation.status==EFI_NOT_READY&&
+		observation.result!=(kind==EFI_WIFI_OPERATION_SCAN?UINTN_MAX:99):
+		observation.observed&&observation.status==EFI_NOT_READY&&
+		observation.result==(kind==EFI_WIFI_OPERATION_SCAN?UINTN_MAX:99);
+	registered=observed&&!signaled(event)&&status_unchanged&&
+		(status_page?!result_unchanged:result_unchanged);
 done:
 	if(operation){
 		if(operation->event)efi_event_release(domain,operation->event);
@@ -933,16 +1089,18 @@ done:
 	}
 	if(pinned)mm_user_pages_unref(pinned);
 	if(readonly)(void)efi_domain_protect_owned(
-		domain,pages+PAGE_SIZE,1,efi_bs_data,VM_READ|VM_WRITE
+		domain,readonly_page,1,efi_bs_data,VM_READ|VM_WRITE
 	);
 	if(event)(void)efi_event_close(domain,event);
 	if(pages)(void)efi_domain_free_owned(domain,pages,2);
 	return registered;
 }
 
-static bool completion_rejects_unwritable_second_page(void){
-	return finish_readonly_token_page(EFI_WIFI_OPERATION_SCAN)&&
-		finish_readonly_token_page(EFI_WIFI_OPERATION_CONNECT);
+static bool completion_rejects_unwritable_token_fields(void){
+	return finish_unwritable_token_page(EFI_WIFI_OPERATION_SCAN,false)&&
+		finish_unwritable_token_page(EFI_WIFI_OPERATION_CONNECT,false)&&
+		finish_unwritable_token_page(EFI_WIFI_OPERATION_SCAN,true)&&
+		finish_unwritable_token_page(EFI_WIFI_OPERATION_CONNECT,true);
 }
 
 static bool connect_network(unsigned akm_type,unsigned timeout,bool expect_success,efi_80211_connect_network_result_code*code){
@@ -1066,6 +1224,14 @@ static int wifi_selftest(void){
 	if(!check(supplicant_lists(),"Supplicant exports the supported WPA2 and WPA3 AKM suites"))goto out;
 	if(!check(supplicant_binding(),"Supplicant service binding creates and destroys a child"))goto out;
 	check(
+		child_uninstall_failure_retains_owner(),
+		"busy child uninstall preserves its owner and permits a later retry"
+	);
+	check(
+		child_uninstall_allocation_failure_retains_owner(),
+		"uninstall allocation failure releases child and handle pages exactly once"
+	);
+	check(
 		child_method_removal_lifetime(),
 		"a running Supplicant child method retains its backing through removal"
 	);
@@ -1075,8 +1241,8 @@ static int wifi_selftest(void){
 		get_networks(false),"scan reports an open hwsim network and signals its token event"
 	))goto out;
 	check(
-		completion_rejects_unwritable_second_page(),
-		"scan and connect completion reject an unwritable second token page without signaling"
+		completion_rejects_unwritable_token_fields(),
+		"scan and connect publish results before status without signaling partial tokens"
 	);
 	if(!check(connect_network(0,10,true,NULL),"open network connect completes"))goto out;
 	if(!check(link_is(ieee80211_authenticated_associated),"link state reports an authorized association"))goto out;

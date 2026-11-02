@@ -340,6 +340,19 @@ out:
 	return outcome;
 }
 
+static void(*token_publish_hook)(void*);
+static void*token_publish_hook_data;
+
+void efi_wifi_test_set_token_publish_hook(void(*hook)(void*),void*data){
+	__atomic_store_n(&token_publish_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&token_publish_hook,hook,__ATOMIC_RELEASE);
+}
+
+static void token_publish_notify(void){
+	void(*hook)(void*context)=__atomic_load_n(&token_publish_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(__atomic_load_n(&token_publish_hook_data,__ATOMIC_RELAXED));
+}
+
 static bool token_range_writable_locked(efi_wifi_operation*operation,size_t offset,size_t size){
 	if(offset>operation->token_size||size>operation->token_size-offset||
 		!mm_user_pages_allows_write(operation->token_pages))return false;
@@ -387,62 +400,46 @@ static bool write_token(efi_wifi_operation*operation,operation_result result){
 		if(!status&&!networks)status=EFI_NOT_FOUND;
 		operation->result=(uintn_t)networks;
 		uintn_t address=status?0:(uintn_t)networks;
-		bool result_written=false,status_written=false;
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages)){
-			bool writable=token_range_writable_locked(
-				operation,offsetof(efi_80211_get_networks_token,status),sizeof(status)
-			)&&token_range_writable_locked(
-				operation,offsetof(efi_80211_get_networks_token,result),sizeof(address)
+			bool result_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_get_networks_token,result),
+				&address,sizeof(address)
 			);
-			if(!writable)status=EFI_INVALID_PARAMETER;
-			status_written=write_pinned_token_locked(
-				operation,offsetof(efi_80211_get_networks_token,status),&status,sizeof(status)
+			if(!result_written)status=EFI_INVALID_PARAMETER;
+			token_publish_notify();
+			if(result_written)wrote=write_pinned_token_locked(
+				operation,offsetof(efi_80211_get_networks_token,status),
+				&status,sizeof(status)
 			);
-			if(status_written&&writable){
-				result_written=write_pinned_token_locked(
-					operation,offsetof(efi_80211_get_networks_token,result),&address,sizeof(address)
-				);
-				if(!result_written){
-					status=EFI_INVALID_PARAMETER;
-					(void)write_pinned_token_locked(
-						operation,offsetof(efi_80211_get_networks_token,status),&status,sizeof(status)
-					);
-				}
-			}
+			else (void)write_pinned_token_locked(
+				operation,offsetof(efi_80211_get_networks_token,status),
+				&status,sizeof(status)
+			);
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=status_written&&result_written;
-		if(result_written&&status_written&&!status)operation->result=0;
+		if(wrote&&!status)operation->result=0;
 	}else if(operation->kind==EFI_WIFI_OPERATION_CONNECT){
 		efi_80211_connect_network_result_code code=result.result;
 		efi_status status=result.status;
-		bool code_written=false,status_written=false;
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages)){
-			bool writable=token_range_writable_locked(
-				operation,offsetof(efi_80211_connect_network_token,status),sizeof(status)
-			)&&token_range_writable_locked(
-				operation,offsetof(efi_80211_connect_network_token,result_code),sizeof(code)
+			bool code_written=write_pinned_token_locked(
+				operation,offsetof(efi_80211_connect_network_token,result_code),
+				&code,sizeof(code)
 			);
-			if(!writable)status=EFI_INVALID_PARAMETER;
-			status_written=write_pinned_token_locked(
-				operation,offsetof(efi_80211_connect_network_token,status),&status,sizeof(status)
+			if(!code_written)status=EFI_INVALID_PARAMETER;
+			token_publish_notify();
+			if(code_written)wrote=write_pinned_token_locked(
+				operation,offsetof(efi_80211_connect_network_token,status),
+				&status,sizeof(status)
 			);
-			if(status_written&&writable){
-				code_written=write_pinned_token_locked(
-					operation,offsetof(efi_80211_connect_network_token,result_code),&code,sizeof(code)
-				);
-				if(!code_written){
-					status=EFI_INVALID_PARAMETER;
-					(void)write_pinned_token_locked(
-						operation,offsetof(efi_80211_connect_network_token,status),&status,sizeof(status)
-					);
-				}
-			}
+			else (void)write_pinned_token_locked(
+				operation,offsetof(efi_80211_connect_network_token,status),
+				&status,sizeof(status)
+			);
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=status_written&&code_written;
 	}else{
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages))

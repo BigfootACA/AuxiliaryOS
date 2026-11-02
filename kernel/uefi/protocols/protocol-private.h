@@ -53,5 +53,6 @@ extern void efi_protocol_open_clear_locked(efi_domain*domain,efi_protocol_entry*
 extern bool efi_protocol_open_busy_locked(efi_protocol_entry*entry);
 extern void efi_protocol_drop_opens_locked(efi_domain*domain,uintn_t handle);
 extern void efi_protocol_observers_notify(efi_domain*domain,const efi_guid*guid);
+extern void efi_protocol_test_fail_next_uninstall_allocation(efi_domain*domain);
 
 #endif
