@@ -284,15 +284,20 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				r=text_printf(b,"%s%u",i?"\t":"\t",(unsigned)info.groups[i]);
 			if(!r)r=text_printf(b,"\nVmRSS:\t%"FMT_U64" kB\n",
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
-			if(!r)r=text_printf(
-				b,"CapInh:\t%016llx\nCapPrm:\t%016llx\n"
-				"CapEff:\t%016llx\nCapBnd:\t%016llx\n"
-				"CapAmb:\t%016llx\n",
-				(unsigned long long)info.cap_inheritable,
-				(unsigned long long)info.cap_permitted,
-				(unsigned long long)info.cap_effective,
-				(unsigned long long)NS_CAP_FULL,
-				(unsigned long long)info.cap_ambient);
+			if (!r)
+				r = text_printf(
+				    b,
+				    "CapInh:\t%016llx\nCapPrm:\t%016llx\n"
+				    "CapEff:\t%016llx\nCapBnd:\t%016llx\n"
+				    "CapAmb:\t%016llx\n",
+				    (unsigned long long)info.cap_inheritable,
+				    (unsigned long long)info.cap_permitted,
+				    (unsigned long long)info.cap_effective,
+				    (unsigned long long)info.cap_bounding,
+				    (unsigned long long)info.cap_ambient);
+			if (!r)
+				r = text_printf(b, "NoNewPrivs:\t%d\n",
+						info.no_new_privs ? 1 : 0);
 			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
 			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
 			if(!r){

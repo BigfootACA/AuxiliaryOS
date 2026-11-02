@@ -10,6 +10,10 @@
 #define PR_GET_KEEPCAPS         7
 #define PR_SET_NAME            15
 #define PR_GET_NAME            16
+#define PR_CAPBSET_READ 23
+#define PR_CAPBSET_DROP 24
+#define PR_SET_SECUREBITS 28
+#define PR_GET_SECUREBITS 27
 #define PR_SET_CHILD_SUBREAPER 36
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
@@ -27,6 +31,15 @@
 #define PR_CAP_AMBIENT_CLEAR_ALL 4
 #define PR_SVE_SET_VL          50
 #define PR_SVE_GET_VL          51
+
+#define SECBIT_NOROOT (1U << 0)
+#define SECBIT_NOROOT_LOCKED (1U << 1)
+#define SECBIT_NO_SETUID_FIXUP (1U << 2)
+#define SECBIT_NO_SETUID_FIXUP_LOCKED (1U << 3)
+#define SECBIT_KEEP_CAPS (1U << 4)
+#define SECBIT_KEEP_CAPS_LOCKED (1U << 5)
+#define SECBIT_NO_CAP_AMBIENT_RAISE (1U << 6)
+#define SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED (1U << 7)
 
 #ifdef USER
 extern int prctl(int option,...);

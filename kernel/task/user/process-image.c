@@ -131,6 +131,10 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	bool set_id=false;
 	if((image->set_uid||image->set_gid)&&shares_state_locked(t))
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
+	else if ((image->set_uid || image->set_gid) && t->no_new_privs)
+		log_info("task %" FMT_64
+			 ": %s cannot gain privileges, set-id ignored",
+			 (int64_t)t->pid, t->name ?: "?");
 	else{
 		if(image->set_uid)t->euid=image->uid;
 		if(image->set_gid)t->egid=image->gid;
@@ -140,25 +144,19 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	t->suid=t->euid;
 	t->sgid=t->egid;
 	/*
-	 * No image has file capabilities.  Ambient capabilities are what a
-	 * service manager hands a program that runs as its own user, so they
-	 * become permitted and effective here; otherwise a new effective root
-	 * gets the whole sets, real root only permitted ones, and anyone else
-	 * starts without capabilities, as on Linux.
+	 * No image has file capabilities. Root combines the bounding and
+	 * inheritable sets with ambient; other users carry only ambient.
 	 */
-	if(!t->euid){
-		t->cap_permitted=NS_CAP_FULL;
-		t->cap_effective=t->cap_permitted;
-	}else if(t->cap_ambient){
-		t->cap_permitted=t->cap_ambient;
-		t->cap_effective=t->cap_permitted;
-	}else if(!t->uid){
-		t->cap_permitted=NS_CAP_FULL;
-		t->cap_effective=0;
-	}else{
-		t->cap_permitted=0;
-		t->cap_effective=0;
+	if (!(t->securebits & SECBIT_NOROOT) && (!t->uid || !t->euid)) {
+		t->cap_permitted = t->cap_bounding | t->cap_inheritable |
+				   t->cap_ambient;
+		t->cap_effective = !t->euid ? t->cap_permitted : t->cap_ambient;
+	} else {
+		t->cap_permitted = t->cap_ambient;
+		t->cap_effective = t->cap_ambient;
 	}
+	t->cap_ambient &= t->cap_permitted & t->cap_inheritable;
+	t->securebits &= ~SECBIT_KEEP_CAPS;
 	t->keep_caps=false;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;

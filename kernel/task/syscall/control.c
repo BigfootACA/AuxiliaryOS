@@ -35,6 +35,10 @@
 #define PR_GET_KEEPCAPS         7
 #define PR_SET_NAME            15
 #define PR_GET_NAME            16
+#define PR_CAPBSET_READ 23
+#define PR_CAPBSET_DROP 24
+#define PR_SET_SECUREBITS 28
+#define PR_GET_SECUREBITS 27
 #define PR_SET_CHILD_SUBREAPER 36
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
@@ -180,14 +184,59 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			else r=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);
 			return r;
 		case PR_SET_KEEPCAPS:
-			// only root, or a holder giving the flag up, may change it
-			if(a1>1||a2||a3||a4)return -EINVAL;
-			if(a1&&t->euid)return -EPERM;
+			if (a1 > 1 || a2 || a3 || a4)
+				return -EINVAL;
+			if (t->securebits & SECBIT_KEEP_CAPS_LOCKED)
+				return -EPERM;
+			if (a1)
+				t->securebits |= SECBIT_KEEP_CAPS;
+			else
+				t->securebits &= ~SECBIT_KEEP_CAPS;
 			t->keep_caps=a1!=0;
 			return 0;
 		case PR_GET_KEEPCAPS:
 			if(a1||a2||a3||a4)return -EINVAL;
 			return t->keep_caps;
+		case PR_CAPBSET_READ:
+			if (a1 > NS_CAP_LAST || a2 || a3 || a4)
+				return -EINVAL;
+			return (t->cap_bounding & (1ULL << a1)) != 0;
+		case PR_CAPBSET_DROP:
+			if (a1 > NS_CAP_LAST || a2 || a3 || a4)
+				return -EINVAL;
+			if (!(t->cap_effective & (1ULL << NS_CAP_SETPCAP)))
+				return -EPERM;
+			t->cap_bounding &= ~(1ULL << a1);
+			return 0;
+		case PR_SET_SECUREBITS:
+			if (a2 || a3 || a4 || (a1 & ~SECURE_ALL_BITS))
+				return -EINVAL;
+			if (!(t->cap_effective & (1ULL << NS_CAP_SETPCAP)))
+				return -EPERM;
+			if ((a1 & t->securebits & SECURE_ALL_LOCKS) !=
+			    (t->securebits & SECURE_ALL_LOCKS))
+				return -EPERM;
+			if (((a1 ^ t->securebits) & SECBIT_NOROOT) &&
+			    (t->securebits & SECBIT_NOROOT_LOCKED))
+				return -EPERM;
+			if (((a1 ^ t->securebits) & SECBIT_NO_SETUID_FIXUP) &&
+			    (t->securebits & SECBIT_NO_SETUID_FIXUP_LOCKED))
+				return -EPERM;
+			if (((a1 ^ t->securebits) &
+			     SECBIT_NO_CAP_AMBIENT_RAISE) &&
+			    (t->securebits &
+			     SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED))
+				return -EPERM;
+			if (((a1 ^ t->securebits) & SECBIT_KEEP_CAPS) &&
+			    (t->securebits & SECBIT_KEEP_CAPS_LOCKED))
+				return -EPERM;
+			t->securebits = (uint32_t)a1;
+			t->keep_caps = (t->securebits & SECBIT_KEEP_CAPS) != 0;
+			return 0;
+		case PR_GET_SECUREBITS:
+			if (a1 || a2 || a3 || a4)
+				return -EINVAL;
+			return (intn_t)t->securebits;
 		case PR_SET_NAME:return set_name(t,a1);
 		case PR_GET_NAME:return get_name(t,a1);
 		case PR_SET_CHILD_SUBREAPER:
@@ -223,6 +272,10 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			if(a1==PR_CAP_AMBIENT_IS_SET)
 				return (t->cap_ambient&bit)!=0;
 			if(a1==PR_CAP_AMBIENT_RAISE){
+				if (t->securebits & SECBIT_NO_CAP_AMBIENT_RAISE)
+					return -EPERM;
+				if (!t->euid || t->euid != t->uid)
+					return -EPERM;
 				if(!(t->cap_permitted&bit)||!(t->cap_inheritable&bit))
 					return -EPERM;
 				t->cap_ambient|=bit;

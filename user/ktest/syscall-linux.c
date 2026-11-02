@@ -25,6 +25,7 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<termios.h>
+#include<sys/capability.h>
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -892,19 +893,28 @@ static void process_calls(void){
 	check(child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&WEXITSTATUS(status)==0,
 		"KEEPCAPS retains permitted but not effective after setuid");
-	child=fork();
-	if(child==0){
-		memset(caps,0,sizeof(caps));
-		if(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)!=0)_exit(1);
-		if(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)!=0||
-			caps[0].effective||caps[0].permitted||caps[1].effective||
-			caps[1].permitted)_exit(2);
+	check(prctl(PR_CAPBSET_READ, 13, 0, 0, 0) == 1,
+	      "the bounding set contains net_raw at first");
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) != 0)
+			_exit(1);
+		if (prctl(PR_CAPBSET_READ, 13, 0, 0, 0) != 0)
+			_exit(2);
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) != 0)
+			_exit(3);
 		_exit(0);
 	}
-	bool caps_exited=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
-	int caps_status=caps_exited?WEXITSTATUS(status):-1;
-	check(caps_status==0||caps_status==2,"capset accepts the empty set");
-	check(caps_status==0,"capget returns the empty set");
+	check(child > 0 && waitpid(child, &status, 0) == child &&
+		  WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+		  prctl(PR_CAPBSET_READ, 13, 0, 0, 0) == 1,
+	      "PR_CAPBSET_DROP lowers only the caller's bounding set");
+	memset(caps,0,sizeof(caps));
+	check(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0,
+		"capset accepts the empty set");
+	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
+		!caps[0].effective&&!caps[0].permitted&&!caps[1].effective&&
+		!caps[1].permitted,"capget returns the empty set");
 	check(syscall(NR_personality,0xffffffffU,0,0,0,0,0)>=0,
 		"personality query succeeds");
 	check(syscall(NR_getitimer,0,(uintn_t)&it,0,0,0,0)==0,
@@ -1372,6 +1382,250 @@ static void syscall_linux_url_entry_calls(void){
 	}
 }
 
+static bool child_ok(pid_t child)
+{
+	int status = 0;
+
+	return child > 0 && waitpid(child, &status, 0) == child &&
+	       WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void cap_exec_sets_calls(void)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}};
+	char *const envp[] = {NULL};
+	char *const root[] = {"/bin/ktest", "--cap-exec-sets-probe",
+		"1ffffffffff", "1ffffffffff", "6000", "1ffffffbfff", "2000", NULL};
+	char *const real_root[] = {"/bin/ktest", "--cap-exec-sets-probe",
+		"1ffffffffff", "2000", "6000", "1ffffffbfff", "2000", NULL};
+	char *const nonroot[] = {"/bin/ktest", "--cap-exec-sets-probe",
+		"2000", "2000", "6000", "1ffffffffff", "2000", NULL};
+	pid_t child;
+
+	for (unsigned int mode = 0; mode < 3; mode++) {
+		child = fork();
+		if (child == 0) {
+			char *const *argv = mode == 0 ? root : mode == 1 ? real_root : nonroot;
+
+			if (mode == 2 && prctl(PR_SET_SECUREBITS,
+				SECBIT_NOROOT | SECBIT_NO_SETUID_FIXUP, 0, 0, 0) < 0)
+				_exit(1);
+			if (capget(&ch, caps) < 0)
+				_exit(2);
+			caps[0].inheritable = (1U << 13) | (1U << 14);
+			if (mode == 2) {
+				caps[0].permitted = caps[0].effective = 1U << 13;
+				caps[1].permitted = caps[1].effective = 0;
+			}
+			if (capset(&ch, caps) < 0 ||
+			    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
+				_exit(3);
+			if (mode != 2 && prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
+				_exit(4);
+			if (mode == 1 && seteuid(12345) < 0)
+				_exit(5);
+			if (mode == 2 && setresuid(12345, 12345, 12345) < 0)
+				_exit(6);
+			execve(argv[0], argv, envp);
+			_exit(7);
+		}
+		check(child_ok(child), mode == 0 ?
+		      "L1: root exec combines bounding, inheritable and ambient sets" :
+		      mode == 1 ? "L1: real root exec keeps ambient effective capabilities" :
+		      "L2: non-root exec preserves inheritable outside permitted");
+	}
+}
+
+static void cap_bounding_calls(void)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}}, none[2] = {{0}};
+	char *const argv[] = {"/bin/ktest", "--cap-bounding-probe", NULL};
+	char *const envp[] = {NULL};
+	pid_t child, grandchild;
+	int status = 0;
+
+	check(prctl(PR_CAPBSET_READ, 13, 0, 0, 0) == 1,
+	      "the bounding set starts with net_raw");
+	check(PR_GET_SECUREBITS == 27 && prctl(27, 0, 0, 0, 0) == 0,
+	      "Linux option 27 reads the initial securebits");
+	check(prctl(PR_CAPBSET_READ, 32, 0, 0, 0) == -1 && errno == EINVAL,
+	      "PR_CAPBSET_READ rejects an unknown capability");
+	check(prctl(PR_CAPBSET_DROP, 32, 0, 0, 0) == -1 && errno == EINVAL,
+	      "PR_CAPBSET_DROP rejects an unknown capability");
+	child = fork();
+	if (child == 0) {
+		struct __user_cap_data_struct current[2] = {{0}};
+
+		if (capget(&ch, current) < 0)
+			_exit(1);
+		current[0].effective = 0;
+		current[1].effective = 0;
+		if (capset(&ch, current) < 0)
+			_exit(2);
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) != -1 || errno != EPERM)
+			_exit(3);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "PR_CAPBSET_DROP without CAP_SETPCAP fails with EPERM");
+
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
+			_exit(1);
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
+			_exit(2);
+		grandchild = fork();
+		if (grandchild == 0) {
+			execve(argv[0], argv, envp);
+			_exit(3);
+		}
+		if (grandchild < 0 ||
+		    waitpid(grandchild, &status, 0) != grandchild ||
+		    !WIFEXITED(status) || WEXITSTATUS(status))
+			_exit(4);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "a dropped capability stays dropped through fork and exec");
+	check(prctl(PR_CAPBSET_READ, 13, 0, 0, 0) == 1,
+	      "a child's bound leaves its parent's unchanged");
+
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
+			_exit(1);
+		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0)
+			_exit(2);
+		if (capset(&ch, none) < 0)
+			_exit(3);
+		if (setresuid(12345, 12345, 12345) < 0)
+			_exit(4);
+		if (capget(&ch, caps) < 0)
+			_exit(5);
+		if (caps[0].permitted || caps[0].effective ||
+		    caps[0].inheritable)
+			_exit(6);
+		caps[0].permitted = caps[0].effective = 1U << 13;
+		if (capset(&ch, caps) != -1 || errno != EPERM)
+			_exit(7);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "KEEPCAPS and setresuid cannot restore a dropped capability");
+
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
+			_exit(1);
+		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0)
+			_exit(2);
+		if (capset(&ch, none) < 0)
+			_exit(3);
+		if (setuid(12345) < 0)
+			_exit(4);
+		if (capget(&ch, caps) < 0)
+			_exit(5);
+		if (caps[0].permitted || caps[0].effective)
+			_exit(6);
+		caps[0].permitted = caps[0].effective = 1U << 13;
+		if (capset(&ch, caps) != -1 || errno != EPERM)
+			_exit(7);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "KEEPCAPS and setuid cannot restore a dropped capability");
+
+	child = fork();
+	if (child == 0) {
+		if (setresuid(12345, 12345, 12345) < 0)
+			_exit(1);
+		if (capget(&ch, caps) < 0)
+			_exit(2);
+		if (caps[0].permitted || caps[0].effective)
+			_exit(3);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "setresuid without KEEPCAPS leaves no permitted capability");
+
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) != 0)
+			_exit(1);
+		if (prctl(PR_SET_SECUREBITS,
+			  SECBIT_NOROOT | SECBIT_NOROOT_LOCKED, 0, 0, 0) < 0)
+			_exit(2);
+		if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) !=
+		    (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED))
+			_exit(3);
+		if (prctl(PR_SET_SECUREBITS, 0, 0, 0, 0) != -1 ||
+		    errno != EPERM)
+			_exit(4);
+		if (prctl(PR_SET_SECUREBITS, 0x100, 0, 0, 0) != -1 ||
+		    errno != EINVAL)
+			_exit(5);
+		grandchild = fork();
+		if (grandchild == 0) {
+			if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) !=
+			    (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED))
+				_exit(6);
+			_exit(0);
+		}
+		if (grandchild < 0 ||
+		    waitpid(grandchild, &status, 0) != grandchild ||
+		    !WIFEXITED(status) || WEXITSTATUS(status))
+			_exit(7);
+		_exit(0);
+	}
+	check(child_ok(child), "securebits are inherited and locked once set");
+
+	child = fork();
+	if (child == 0) {
+		if (prctl(PR_SET_SECUREBITS,
+			  SECBIT_KEEP_CAPS | SECBIT_KEEP_CAPS_LOCKED, 0, 0,
+			  0) < 0)
+			_exit(1);
+		if (prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0) != -1 || errno != EPERM)
+			_exit(2);
+		_exit(0);
+	}
+	check(child_ok(child), "a locked KEEP_CAPS cannot be cleared");
+
+	child = fork();
+	if (child == 0) {
+		caps[0].permitted = caps[0].effective = (1U << 13) | (1U << 8);
+		caps[0].inheritable = 1U << 13;
+		caps[1].permitted = caps[1].effective = caps[1].inheritable = 0;
+		if (capset(&ch, caps) < 0)
+			_exit(1);
+		if (prctl(PR_SET_SECUREBITS, SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+			  SECBIT_NO_SETUID_FIXUP |
+			  SECBIT_NO_SETUID_FIXUP_LOCKED, 0, 0, 0) < 0)
+			_exit(2);
+		if (setresuid(12345, 12345, 12345) < 0)
+			_exit(3);
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
+			_exit(4);
+		if (prctl(PR_SET_SECUREBITS,
+			  SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+			  SECBIT_NO_SETUID_FIXUP |
+			  SECBIT_NO_SETUID_FIXUP_LOCKED |
+			  SECBIT_NO_CAP_AMBIENT_RAISE, 0, 0, 0) < 0)
+			_exit(5);
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0)
+			_exit(6);
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) != -1 ||
+		    errno != EPERM)
+			_exit(7);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "NO_CAP_AMBIENT_RAISE stops a non-root process raising ambient");
+}
+
 void test_syscall_linux(void){
 	mkdir(DIR_,0755);
 	static_linux_binary();
@@ -1394,6 +1648,8 @@ void test_syscall_linux(void){
 		"the root survives the file calls");
 	mm_calls();
 	data_movement_calls();
+	cap_bounding_calls();
+	cap_exec_sets_calls();
 	process_calls();
 	check(access("/",F_OK)==0&&access("/lib/ld.so",F_OK)==0,
 		"the root survives the process calls");

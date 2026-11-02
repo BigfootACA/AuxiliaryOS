@@ -1203,7 +1203,10 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->cap_inheritable=t->cap_inheritable;
 		out->cap_permitted=t->cap_permitted;
 		out->cap_effective=t->cap_effective;
+		out->cap_bounding = t->cap_bounding;
 		out->cap_ambient=t->cap_ambient;
+		out->securebits = t->securebits;
+		out->no_new_privs = t->no_new_privs;
 		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
 		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
 		out->aux_role = t->aux_role;

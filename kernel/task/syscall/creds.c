@@ -15,16 +15,17 @@
  * effective and saved ids to its owner or group. Each task also has the
  * umask its new files lose bits to.
  */
-#include<defines.h>
-#include<stdint.h>
-#include<stdbool.h>
-#include<errno.h>
-#include<string.h>
-#include"../task.h"
-#include<kernel/core/sections.h>
-#include<kernel/core/initdata.h>
-#include<kernel/task/syscall.h>
-#include<kernel/mm/vma.h>
+#include "../task.h"
+#include <defines.h>
+#include <errno.h>
+#include <kernel/core/initdata.h>
+#include <kernel/core/sections.h>
+#include <kernel/mm/vma.h>
+#include <kernel/ns/capable.h>
+#include <kernel/task/syscall.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
 // what -1 means for each id: leave it as it is
 #define KEEP ((uint32_t)-1)
@@ -41,6 +42,9 @@ void task_creds_copy(task*child,const task*parent){
 	child->cap_permitted=parent->cap_permitted;
 	child->cap_effective=parent->cap_effective;
 	child->cap_inheritable=parent->cap_inheritable;
+	child->cap_bounding=parent->cap_bounding;
+	child->cap_ambient=parent->cap_ambient;
+	child->securebits=parent->securebits;
 	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
 	child->aux_role = parent->aux_role;
@@ -141,16 +145,15 @@ ID_GETTER(getegid,egid)
 /*
  * An id set: a process whose effective ids changed forgets its parent
  * death signal, as on Linux, so the one who set it cannot have it sent to
- * what it became.  Capabilities follow a change of the user ids as Linux
- * has it: nobody left as root loses permitted and effective unless
- * KEEPCAPS was set, leaving effective root always clears effective, and
- * entering it makes effective the permitted set again.
+ * what it became.  Nobody left as root loses permitted and effective
+ * unless KEEPCAPS or NO_SETUID_FIXUP is set; leaving effective root
+ * always clears effective, and entering it makes effective the permitted
+ * set again.  Ambient is cleared by any effective id change.
  */
-static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
-	uint32_t egid,int r){
-	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
+static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
+	uint32_t old_suid,uint32_t old_egid,int r){
+	if(t->euid!=old_euid||t->egid!=old_egid)t->pdeath_signal=0;
 	if(r)return -r;
-	if(t->euid!=euid||t->egid!=egid)t->cap_ambient=0;
 	if(t->uid&&t->euid&&t->suid){
 		if(t->aux_role==AUX_ROLE_ADMIN)
 			task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);
@@ -158,14 +161,17 @@ static intn_t ids_set(task*t,uint32_t uid,uint32_t euid,uint32_t suid,
 			t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
 	}
-	if((!uid||!euid||!suid)&&t->uid&&t->euid&&t->suid){
+	if(t->euid!=old_euid||t->egid!=old_egid)t->cap_ambient=0;
+	if(t->securebits&SECBIT_NO_SETUID_FIXUP)return 0;
+	if((!old_uid||!old_euid||!old_suid)&&t->uid&&t->euid&&t->suid){
 		if(!t->keep_caps){
 			t->cap_permitted=0;
 			t->cap_effective=0;
 		}
+		t->cap_ambient=0;
 	}
-	if(t->euid&&!euid)t->cap_effective=0;
-	if(euid&&!t->euid)t->cap_effective=t->cap_permitted;
+	if(t->euid&&!old_euid)t->cap_effective=0;
+	if(!t->euid&&old_euid)t->cap_effective=t->cap_permitted;
 	return 0;
 }
 

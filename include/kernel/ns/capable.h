@@ -30,6 +30,24 @@ struct task;
 /* Every capability this kernel models. */
 #define NS_CAP_FULL ((1ULL<<(NS_CAP_LAST+1))-1)
 
+/* Linux securebits, with the lock that freezes each setting. */
+#define SECBIT_NOROOT (1U << 0)
+#define SECBIT_NOROOT_LOCKED (1U << 1)
+#define SECBIT_NO_SETUID_FIXUP (1U << 2)
+#define SECBIT_NO_SETUID_FIXUP_LOCKED (1U << 3)
+#define SECBIT_KEEP_CAPS (1U << 4)
+#define SECBIT_KEEP_CAPS_LOCKED (1U << 5)
+#define SECBIT_NO_CAP_AMBIENT_RAISE (1U << 6)
+#define SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED (1U << 7)
+#define SECURE_ALL_BITS                                                        \
+	(SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP |       \
+	 SECBIT_NO_SETUID_FIXUP_LOCKED | SECBIT_KEEP_CAPS |                    \
+	 SECBIT_KEEP_CAPS_LOCKED | SECBIT_NO_CAP_AMBIENT_RAISE |               \
+	 SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED)
+#define SECURE_ALL_LOCKS                                                       \
+	(SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP_LOCKED |                \
+	 SECBIT_KEEP_CAPS_LOCKED | SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED)
+
 /*
  * Whether the caller has cap in ns.  A NULL ns means the initial user
  * namespace, which owns namespaces created from the initial context.

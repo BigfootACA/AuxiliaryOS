@@ -32,6 +32,7 @@
 #include<sys/wait.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
+#include<sys/capability.h>
 #include<sys/shm.h>
 #include<termios.h>
 #include<pty.h>
@@ -12125,6 +12126,52 @@ static int secure_probe(void){
 	return 2;
 }
 
+static int cap_bounding_probe(void)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}};
+
+	if (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1)
+		return 1;
+	if (prctl(PR_CAPBSET_READ, 13, 0, 0, 0) != 0)
+		return 2;
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, 13, 0, 0) != 0)
+		return 3;
+	if (capget(&ch, caps) < 0)
+		return 4;
+	if (caps[0].permitted & (1U << 13) || caps[0].effective & (1U << 13))
+		return 5;
+	return 0;
+}
+
+static int cap_exec_sets_probe(char **argv)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}};
+	uint64_t actual[5];
+
+	if (capget(&ch, caps) < 0)
+		return 1;
+	actual[0] = (uint64_t)caps[1].permitted << 32 | caps[0].permitted;
+	actual[1] = (uint64_t)caps[1].effective << 32 | caps[0].effective;
+	actual[2] = (uint64_t)caps[1].inheritable << 32 | caps[0].inheritable;
+	actual[3] = 0;
+	actual[4] = 0;
+	for (unsigned int cap = 0; cap <= 40; cap++) {
+		if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) == 1)
+			actual[3] |= 1ULL << cap;
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, cap, 0, 0) == 1)
+			actual[4] |= 1ULL << cap;
+	}
+	for (size_t i = 0; i < sizeof(actual) / sizeof(*actual); i++)
+		if (actual[i] != strtoull(argv[i + 2], NULL, 16)) {
+			printf("cap exec field %zu: %llx, expected %s\n", i,
+			       (unsigned long long)actual[i], argv[i + 2]);
+			return (int)i + 2;
+		}
+	return 0;
+}
+
 int main(int argc,char**argv){
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
 	extern int ktest_exec_clear_tid_parent(void);
@@ -12167,6 +12214,10 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();
+	if (argc == 2 && !strcmp(argv[1], "--cap-bounding-probe"))
+		return cap_bounding_probe();
+	if (argc == 7 && !strcmp(argv[1], "--cap-exec-sets-probe"))
+		return cap_exec_sets_probe(argv);
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-listeners"))return esysmgr_listeners();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){

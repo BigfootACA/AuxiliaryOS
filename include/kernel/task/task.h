@@ -103,7 +103,10 @@ struct task_info_snapshot{
 	uint64_t cap_inheritable;
 	uint64_t cap_permitted;
 	uint64_t cap_effective;
+	uint64_t cap_bounding;
 	uint64_t cap_ambient;
+	uint32_t securebits;
+	bool no_new_privs;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	char name[64];
@@ -415,9 +418,14 @@ struct task{
 	uint64_t cap_permitted;
 	uint64_t cap_effective;
 	uint64_t cap_inheritable;
+	/* Capabilities an exec may give the task; only lowered, never raised.
+	 */
+	uint64_t cap_bounding;
 	/* Capabilities raised into every program this task execs. */
 	uint64_t cap_ambient;
 	bool keep_caps;
+	/* Linux securebits: root and set-id fixups, and their locks. */
+	uint32_t securebits;
 	/* Linux scheduler policy and personality, inherited across fork. */
 	uint32_t sched_policy;
 	uint32_t personality;
