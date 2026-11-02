@@ -14,6 +14,8 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
@@ -87,6 +89,12 @@ static uint32_t rpm_le32(uint32_t value){
 }
 
 static bool rpm_owner_match(device*child,device*owner){
+	fdt tree=of_node_get_fdt(&child->of);
+	if(tree&&tree==of_node_get_fdt(&owner->of)&&owner->of.node>=0){
+		for(int node=child->of.node;node>=0;node=fdt_parent_offset(tree,node))
+			if(node==owner->of.node)return true;
+		return false;
+	}
 	for(device*dev=child;dev;dev=dev->parent)
 		if(dev==owner)return true;
 	return false;

@@ -9,6 +9,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -245,6 +246,44 @@ static void rpm_test_addressing(void){
 	errno=0;
 	check(!qcom_smd_rpm_get(&first.child)&&errno==ENODEV,
 		"a destroyed provider stops resolving its children");
+}
+
+static void rpm_test_of_addressing(void){
+	static rpm_test_fixture first,second;
+	uint8_t blob[1024];
+	fdt tree=blob;
+	struct qcom_smd_rpm*rpm;
+	int node;
+	check(!fdt_create_empty_tree(tree,sizeof(blob)),"create the RPM topology");
+	node=fdt_add_subnode(tree,0,"rpm-a");
+	check(node>=0&&fdt_add_subnode(tree,node,"regulators")>=0,
+		"create the first RPM resource subtree");
+	node=fdt_add_subnode(tree,0,"rpm-b");
+	check(node>=0&&fdt_add_subnode(tree,node,"regulators")>=0,
+		"create a separate RPM resource subtree");
+	check(!rpm_test_create(&first,"rpm-test-of-a")&&
+		!rpm_test_create(&second,"rpm-test-of-b"),"create both OF transports");
+	first.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-a")};
+	second.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-b")};
+	first.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-a/regulators")};
+	second.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-b/regulators")};
+	first.child.parent=second.child.parent=&first.unrelated;
+	rpm=qcom_smd_rpm_get(&first.child);
+	check(rpm&&rpm==first.rpm,"resolve an RPM child whose device parent skips the channel");
+	qcom_smd_rpm_put(rpm);
+	rpm=qcom_smd_rpm_get(&second.child);
+	check(rpm&&rpm==second.rpm,"isolate sibling channels under the same device parent");
+	qcom_smd_rpm_put(rpm);
+	first.child.parent=&second.provider;
+	rpm=qcom_smd_rpm_get(&first.child);
+	check(rpm&&rpm==first.rpm,"OF ancestry takes precedence over an unrelated device parent");
+	qcom_smd_rpm_put(rpm);
+	qcom_smd_rpm_destroy(first.rpm);
+	errno=0;
+	rpm=qcom_smd_rpm_get(&first.child);
+	check(!rpm&&errno==ENODEV,"a missing OF transport never resolves a sibling channel");
+	qcom_smd_rpm_put(rpm);
+	qcom_smd_rpm_destroy(second.rpm);
 }
 
 static void rpm_test_wire(void){
@@ -612,6 +651,7 @@ static void rpm_test_fake(void){
 
 static int qcom_smd_rpm_selftest(void){
 	rpm_test_addressing();
+	rpm_test_of_addressing();
 	rpm_test_wire();
 	rpm_test_timeouts();
 	rpm_test_errors();
