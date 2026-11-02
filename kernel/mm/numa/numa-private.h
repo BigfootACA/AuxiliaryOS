@@ -59,7 +59,8 @@ extern int numa_builder_generic(
 	numa_builder_t*builder,uint16_t segment,uint16_t bdf,uint32_t fw_nid
 );
 extern int numa_builder_unaffiliated(numa_builder_t*builder,uint64_t bytes);
-extern numa_topology_t*numa_builder_finish(numa_builder_t*builder);
+/* Consumes the builder, clearing *builder whether or not it succeeds. */
+extern numa_topology_t*numa_builder_finish(numa_builder_t**builder);
 extern void numa_builder_abort(numa_builder_t*builder);
 extern numa_topology_t*numa_topology_uma(void);
 extern int numa_topology_validate(const numa_topology_t*topology);

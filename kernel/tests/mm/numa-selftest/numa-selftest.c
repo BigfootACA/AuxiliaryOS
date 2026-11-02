@@ -96,7 +96,7 @@ static void test_sparse_and_distance(void){
 	check(!numa_builder_cpu(builder,8,0,true),"record a second CPU affinity");
 	for(uint32_t from=0;from<6;from++)for(uint32_t to=0;to<6;to++)if(from!=to)
 		numa_builder_distance(builder,from,to,(uint8_t)(from==0?20:40));
-	numa_topology_t*topology=numa_builder_finish(builder);
+	numa_topology_t*topology=numa_builder_finish(&builder);
 	check(topology&&topology->enabled&&topology->max_nid==5,
 		"sparse device-tree node IDs stay sparse");
 	check(topology&&nodemask_weight(&topology->possible)==2&&
@@ -129,13 +129,14 @@ static void test_rejection(void){
 	if(!builder)return;
 	numa_builder_memory(builder,0,base,base+2U*PAGE_SIZE,NUMA_RANGE_AFFINITY);
 	numa_builder_memory(builder,1,base+PAGE_SIZE,base+2U*PAGE_SIZE,NUMA_RANGE_AFFINITY);
-	check(!numa_builder_finish(builder),"overlapping different-node affinity is rejected");
+	check(!numa_builder_finish(&builder),"overlapping different-node affinity is rejected");
+	check(!builder,"a rejected builder is cleared");
 	builder=numa_builder_begin(NUMA_SOURCE_OF,true);
 	if(!builder)return;
 	numa_builder_memory(builder,0,base,base+PAGE_SIZE,NUMA_RANGE_AFFINITY);
 	numa_builder_cpu(builder,9,1,true);
 	numa_builder_distance(builder,0,1,NUMA_DIST_LOCAL);
-	numa_topology_t*topology=numa_builder_finish(builder);
+	numa_topology_t*topology=numa_builder_finish(&builder);
 	check(topology&&topology->distance[0*2U+1]==NUMA_DIST_REMOTE,
 		"invalid distance falls back without losing memory");
 	numa_topology_put(topology);
@@ -376,8 +377,7 @@ static void test_node_id_bounds(void){
 		fixture_cpu(tree,"cpu@0",0,0)>=0,
 		"add the highest valid device-tree node id");
 	check(!numa_of_discover_tree(tree,&builder),"discover the highest valid DT id");
-	topology=numa_builder_finish(builder);
-	builder=NULL;
+	topology=numa_builder_finish(&builder);
 	check(topology&&topology->nr_nodes==NUMA_MAX_NODES&&
 		topology->max_nid==(int)NUMA_MAX_NODES-1&&
 		nodemask_test(&topology->possible,NUMA_MAX_NODES-1U),
@@ -398,8 +398,7 @@ static void test_node_id_bounds(void){
 	check(builder&&!numa_srat_parse(srat,srat_size,NULL,0,builder)&&
 		builder->nr_memory==2,
 		"SRAT accepts sparse firmware node ids at the node-id limit");
-	topology=numa_builder_finish(builder);
-	builder=NULL;
+	topology=numa_builder_finish(&builder);
 	check(topology&&topology->nr_nodes==2&&topology->max_nid==1&&
 		topology->nodes[0].pxm==NUMA_MAX_NODES-1U&&
 		topology->nodes[1].pxm==NUMA_MAX_NODES,
@@ -581,7 +580,8 @@ static void test_locality(void){
 	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
 	check(builder&&!numa_srat_parse(srat,srat_size,NULL,0,builder),
 		"parse a generic initiator and sparse PXMs");
-	topology=numa_builder_finish(builder);
+	topology=numa_builder_finish(&builder);
+	check(!builder,"a finished builder is cleared");
 	check(topology&&topology->nr_nodes==2&&
 		topology->nodes[0].pxm==2&&topology->nodes[1].pxm==9,
 		"sparse PXMs map to compact node IDs");

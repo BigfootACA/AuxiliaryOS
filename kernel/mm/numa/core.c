@@ -481,7 +481,10 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 	const char*stage="allocation";
 	numa_topology_t*topology=zalloc(sizeof(*topology));
 	int error=0;
-	if(!topology)return ENOMEM;
+	if(!topology){
+		numa_builder_abort(builder);
+		return ENOMEM;
+	}
 	topology->refs=1;
 	topology->enabled=builder->enabled;
 	topology->source=builder->source;
@@ -575,9 +578,11 @@ fail:
 	return error;
 }
 
-numa_topology_t*numa_builder_finish(numa_builder_t*builder){
+numa_topology_t*numa_builder_finish(numa_builder_t**out){
 	numa_topology_t*topology=NULL;
-	if(!builder)return NULL;
+	if(!out||!*out)return NULL;
+	numa_builder_t*builder=*out;
+	*out=NULL;
 	int error=finish_builder(builder,&topology);
 	if(error)EPRET(error);
 	return topology;
@@ -598,7 +603,7 @@ numa_topology_t*numa_topology_uma(void){
 			return NULL;
 		}
 	}
-	return numa_builder_finish(builder);
+	return numa_builder_finish(&builder);
 }
 
 int numa_topology_validate(const numa_topology_t*topology){
@@ -979,7 +984,7 @@ void numa_early_init(void){
 					numa_builder_abort(builder);
 					break;
 				}
-				topology=numa_builder_finish(builder);
+				topology=numa_builder_finish(&builder);
 				if(!topology)
 					log_warn(
 						"NUMA source %s produced invalid topology",
