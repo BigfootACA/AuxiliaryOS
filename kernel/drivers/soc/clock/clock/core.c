@@ -92,6 +92,13 @@ int clk_hw_register(clk_hw*hw){
 		mutex_unlock(&clock_registration_lock);
 		RET(EEXIST);
 	}
+	hw->transition_pending=false;
+	hw->transition_enable=false;
+	hw->transition_disable_pending=false;
+	hw->transition_unprepare_pending=false;
+	hw->transition_disable_warned=false;
+	hw->transition_unprepare_warned=false;
+	hw->transition_owner=NULL;
 	spinlock_unlock(&clock_lock);
 	if((r=clk_sysfs_add(hw))!=0){
 		mutex_unlock(&clock_registration_lock);
@@ -137,7 +144,7 @@ int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count){
 		}
 		for(handle=handles;handle;handle=handle->next)
 			if(handle->hw==hw)break;
-		if (handle || hw->prepare_count || hw->enable_count ||
+		if (handle || hw->prepare_count || hw->enable_count || hw->transition_pending ||
 		    clk_hw_boot_protected(hw)) {
 			r=EBUSY;
 			break;

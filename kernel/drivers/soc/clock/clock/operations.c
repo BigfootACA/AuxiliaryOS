@@ -1,7 +1,46 @@
 #include"clock-core.h"
+#include<kernel/task/task-api.h>
 
-static void hw_unprepare(clk_hw*hw);
-static void hw_disable(clk_hw*hw);
+static bool hw_unprepare(clk_hw*hw,clk*clock);
+static bool hw_disable(clk_hw*hw,clk*clock);
+
+static void hw_transition_begin_locked(clk_hw*hw,task*owner,bool enable){
+	hw->transition_pending=true;
+	hw->transition_enable=enable;
+	hw->transition_disable_pending=false;
+	hw->transition_unprepare_pending=false;
+	hw->transition_owner=owner;
+}
+
+static void hw_transition_end_locked(clk_hw*hw){
+	hw->transition_pending=false;
+	hw->transition_enable=false;
+	hw->transition_disable_pending=false;
+	hw->transition_unprepare_pending=false;
+	hw->transition_owner=NULL;
+}
+
+static bool hw_transition_warn_locked(bool*warned){
+	if(*warned)return false;
+	*warned=true;
+	return true;
+}
+
+/* A provider may sleep or reenter the clock API during a first/last transition. */
+static int hw_transition_wait(clk_hw*hw){
+	task*current=task_current();
+	for(;;){
+		task*owner;
+		bool pending;
+		spinlock_lock(&clock_lock);
+		pending=hw->transition_pending;
+		owner=hw->transition_owner;
+		spinlock_unlock(&clock_lock);
+		if(!pending)return 0;
+		if(!current||owner==current||!sched_can_block())return EBUSY;
+		task_yield_if_safe();
+	}
+}
 
 int clk_set_defaults_node(device*dev,of_node*node,bool clk_supplier){
 	clk_parent_assignment*parents=NULL;
@@ -56,45 +95,115 @@ int clk_set_defaults(device*dev,bool clk_supplier){
 	return clk_set_defaults_node(dev,&dev->of,clk_supplier);
 }
 
-static int hw_prepare(clk_hw*hw){
+static int hw_prepare(clk_hw*hw,clk*clock){
 	int r=0;
 	clk_hw*parent;
+	task*current;
 	bool first;
 	if(unlikely(!hw))return EINVAL;
-	spinlock_lock(&clock_lock);
-	first=hw->prepare_count++==0;
-	spinlock_unlock(&clock_lock);
+	current=task_current();
+	for(;;){
+		if((r=hw_transition_wait(hw))!=0)return r;
+		spinlock_lock(&clock_lock);
+		if(hw->transition_pending){
+			spinlock_unlock(&clock_lock);
+			continue;
+		}
+		first=hw->prepare_count++==0;
+		if(clock)clock->prepare_count++;
+		if(first)hw_transition_begin_locked(hw,current,false);
+		spinlock_unlock(&clock_lock);
+		break;
+	}
 	if(!first)return 0;
 	parent=hw_parent(hw);
 	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
 		r = EPROBE_DEFER;
-		goto fail;
+		goto out;
 	}
-	if(parent&&(r=hw_prepare(parent))!=0)goto fail;
+	if(parent&&(r=hw_prepare(parent,NULL))!=0)goto out;
 	if(hw->ops&&hw->ops->prepare&&(r=hw->ops->prepare(hw))!=0){
-		if(parent)hw_unprepare(parent);
-		goto fail;
+		if(parent)hw_unprepare(parent,NULL);
+		goto out;
 	}
-	return 0;
-fail:
+	out:
 	spinlock_lock(&clock_lock);
-	hw->prepare_count--;
+	if(r&&hw->prepare_count)hw->prepare_count--;
+	if(r&&clock&&clock->prepare_count)clock->prepare_count--;
+	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
 	return r;
 }
 
-static void hw_unprepare(clk_hw*hw){
+static bool hw_unprepare(clk_hw*hw,clk*clock){
 	clk_hw*parent;
-	bool last=false;
-	if(!hw)return;
-	spinlock_lock(&clock_lock);
-	if(hw->prepare_count)last=--hw->prepare_count==0;
-	spinlock_unlock(&clock_lock);
-	if(!last)return;
+	task*current;
+	bool can_block,warn;
+	if(!hw)return true;
+	current=task_current();
+	for(;;){
+		can_block=sched_can_block();
+		spinlock_lock(&clock_lock);
+		if(clock&&!clock->prepare_count){
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		if(!hw->prepare_count){
+			if(clock&&clock->prepare_count)clock->prepare_count--;
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		if(hw->transition_pending){
+			if(!can_block&&hw->transition_enable&&hw->transition_owner!=current){
+				if(hw->prepare_count>1){
+					hw->prepare_count--;
+					if(clock)clock->prepare_count--;
+					spinlock_unlock(&clock_lock);
+					return true;
+				}
+				if(hw->prepare_count==1&&hw->transition_disable_pending){
+					hw->transition_unprepare_pending=true;
+					if(clock)clock->prepare_count--;
+					spinlock_unlock(&clock_lock);
+					return true;
+				}
+			}
+			if(hw->transition_owner==current){
+				warn=hw_transition_warn_locked(&hw->transition_unprepare_warned);
+				spinlock_unlock(&clock_lock);
+				if(warn)log_warn("clock %s unprepare refused during transition",hw->name?:"<unnamed>");
+				return false;
+			}
+			if(!can_block){
+				warn=hw_transition_warn_locked(&hw->transition_unprepare_warned);
+				spinlock_unlock(&clock_lock);
+				if(warn)log_warn("clock %s unprepare refused during transition",hw->name?:"<unnamed>");
+				return false;
+			}
+			spinlock_unlock(&clock_lock);
+			task_yield_if_safe();
+			continue;
+		}
+		if(hw->prepare_count>1){
+			hw->prepare_count--;
+			if(clock)clock->prepare_count--;
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		hw_transition_begin_locked(hw,current,false);
+		if(clock)clock->prepare_count--;
+		spinlock_unlock(&clock_lock);
+		break;
+	}
 	if (!clk_hw_boot_protected(hw) && hw->ops && hw->ops->unprepare)
 		hw->ops->unprepare(hw);
 	parent=hw_parent(hw);
-	if(parent)hw_unprepare(parent);
+	if(parent)(void)hw_unprepare(parent,NULL);
+	spinlock_lock(&clock_lock);
+	if(hw->prepare_count)hw->prepare_count--;
+	hw_transition_end_locked(hw);
+	spinlock_unlock(&clock_lock);
+	return true;
 }
 
 int clk_prepare(clk*clock){
@@ -105,63 +214,148 @@ int clk_prepare(clk*clock){
 	r = clk_boot_handoff_ready(clock->hw);
 	if (r)
 		return r;
-	r = hw_prepare(clock->hw);
-	if (!r) {
-		spinlock_lock(&clock_lock);
-		clock->prepare_count++;
-		spinlock_unlock(&clock_lock);
-	}
-	return r;
+	return hw_prepare(clock->hw,clock);
 }
 void clk_unprepare(clk*clock){
 	if (!clock)
 		return;
-	hw_unprepare(clock->hw);
-	spinlock_lock(&clock_lock);
-	if (clock->prepare_count)
-		clock->prepare_count--;
-	spinlock_unlock(&clock_lock);
+	(void)hw_unprepare(clock->hw,clock);
 }
 
-static int hw_enable(clk_hw*hw){
+static int hw_enable(clk_hw*hw,clk*clock){
 	int r=0;
 	clk_hw*parent;
-	bool first;
+	task*current;
+	bool first,parent_enabled=false,disable=false,unprepare=false;
 	if(unlikely(!hw))return EINVAL;
-	spinlock_lock(&clock_lock);
-	first=hw->enable_count++==0;
-	spinlock_unlock(&clock_lock);
+	current=task_current();
+	for(;;){
+		if((r=hw_transition_wait(hw))!=0)return r;
+		spinlock_lock(&clock_lock);
+		if(hw->transition_pending){
+			spinlock_unlock(&clock_lock);
+			continue;
+		}
+		first=hw->enable_count++==0;
+		if(clock)clock->enable_count++;
+		if(first){
+			hw_transition_begin_locked(hw,current,true);
+		}
+		spinlock_unlock(&clock_lock);
+		break;
+	}
 	if(!first)return 0;
 	parent=hw_parent(hw);
 	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
 		r = EPROBE_DEFER;
-		goto fail;
+		goto out;
 	}
-	if(parent&&(r=hw_enable(parent))!=0)goto fail;
+	if(parent&&(r=hw_enable(parent,NULL))!=0)goto out;
+	parent_enabled=parent!=NULL;
 	if(hw->ops&&hw->ops->enable&&(r=hw->ops->enable(hw))!=0){
-		if(parent)hw_disable(parent);
-		goto fail;
+		if(parent_enabled){
+			hw_disable(parent,NULL);
+			parent_enabled=false;
+		}
+		goto out;
 	}
-	return 0;
-fail:
+	out:
+	/* Drain a last-reference release before waking transition waiters. */
 	spinlock_lock(&clock_lock);
-	hw->enable_count--;
+	if(r&&hw->enable_count)hw->enable_count--;
+	if(r&&clock&&clock->enable_count)clock->enable_count--;
+	disable=!r&&hw->transition_disable_pending;
+	unprepare=hw->transition_unprepare_pending;
+	if(disable&&hw->enable_count)hw->enable_count--;
+	if(unprepare&&hw->prepare_count)hw->prepare_count--;
+	hw->transition_disable_pending=false;
+	hw->transition_unprepare_pending=false;
+	if(disable||unprepare)hw->transition_enable=false;
+	else hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
-	return r;
+	if(disable){
+		if(!clk_hw_boot_protected(hw)&&hw->ops&&hw->ops->disable)
+			hw->ops->disable(hw);
+		if(parent_enabled){
+			hw_disable(parent,NULL);
+			parent_enabled=false;
+		}
+	}
+	if(unprepare){
+		if(!clk_hw_boot_protected(hw)&&hw->ops&&hw->ops->unprepare)
+			hw->ops->unprepare(hw);
+		if(parent)hw_unprepare(parent,NULL);
+	}
+	if(disable||unprepare){
+		spinlock_lock(&clock_lock);
+		hw_transition_end_locked(hw);
+		spinlock_unlock(&clock_lock);
+	}
+	return !r&&disable?ECANCELED:r;
 }
 
-static void hw_disable(clk_hw*hw){
+static bool hw_disable(clk_hw*hw,clk*clock){
 	clk_hw*parent;
-	bool last=false;
-	if(!hw)return;
-	spinlock_lock(&clock_lock);
-	if(hw->enable_count)last=--hw->enable_count==0;
-	spinlock_unlock(&clock_lock);
-	if(!last)return;
+	task*current;
+	bool can_block,warn;
+	if(!hw)return true;
+	current=task_current();
+	for(;;){
+		can_block=sched_can_block();
+		spinlock_lock(&clock_lock);
+		if(clock&&!clock->enable_count){
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		if(!hw->enable_count){
+			if(clock&&clock->enable_count)clock->enable_count--;
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		if(hw->transition_pending){
+			if(!can_block&&hw->transition_enable&&
+			   hw->enable_count==1&&hw->transition_owner!=current){
+				hw->transition_disable_pending=true;
+				if(clock)clock->enable_count--;
+				spinlock_unlock(&clock_lock);
+				return true;
+			}
+			if(hw->transition_owner==current){
+				warn=hw_transition_warn_locked(&hw->transition_disable_warned);
+				spinlock_unlock(&clock_lock);
+				if(warn)log_warn("clock %s disable refused during transition",hw->name?:"<unnamed>");
+				return false;
+			}
+			if(!can_block){
+				warn=hw_transition_warn_locked(&hw->transition_disable_warned);
+				spinlock_unlock(&clock_lock);
+				if(warn)log_warn("clock %s disable refused during transition",hw->name?:"<unnamed>");
+				return false;
+			}
+			spinlock_unlock(&clock_lock);
+			task_yield_if_safe();
+			continue;
+		}
+		if(hw->enable_count>1){
+			hw->enable_count--;
+			if(clock)clock->enable_count--;
+			spinlock_unlock(&clock_lock);
+			return true;
+		}
+		hw_transition_begin_locked(hw,current,false);
+		if(clock)clock->enable_count--;
+		spinlock_unlock(&clock_lock);
+		break;
+	}
 	if (!clk_hw_boot_protected(hw) && hw->ops && hw->ops->disable)
 		hw->ops->disable(hw);
 	parent=hw_parent(hw);
-	if(parent)hw_disable(parent);
+	if(parent)(void)hw_disable(parent,NULL);
+	spinlock_lock(&clock_lock);
+	if(hw->enable_count)hw->enable_count--;
+	hw_transition_end_locked(hw);
+	spinlock_unlock(&clock_lock);
+	return true;
 }
 
 int clk_enable(clk*clock){
@@ -172,13 +366,12 @@ int clk_enable(clk*clock){
 	r = clk_boot_handoff_ready(clock->hw);
 	if (r)
 		return r;
-	r = hw_enable(clock->hw);
-	if (!r) {
+	r = hw_enable(clock->hw,clock);
+	if(!r||r==ECANCELED){
 		spinlock_lock(&clock_lock);
-		clock->enable_count++;
 		clock->enable_failed=false;
 		spinlock_unlock(&clock_lock);
-	}else{
+	}else if(r!=EBUSY){
 		spinlock_lock(&clock_lock);
 		clock->enable_failed=true;
 		spinlock_unlock(&clock_lock);
@@ -188,10 +381,8 @@ int clk_enable(clk*clock){
 void clk_disable(clk*clock){
 	if (!clock)
 		return;
-	hw_disable(clock->hw);
+	if(!hw_disable(clock->hw,clock))return;
 	spinlock_lock(&clock_lock);
-	if (clock->enable_count)
-		clock->enable_count--;
 	clock->enable_failed=false;
 	spinlock_unlock(&clock_lock);
 }
@@ -202,45 +393,54 @@ int clk_prepare_enable(clk*clock){
 	return r;
 }
 void clk_disable_unprepare(clk*clock){
-	clk_disable(clock);
-	clk_unprepare(clock);
+	if(!clock||!hw_disable(clock->hw,clock))return;
+	spinlock_lock(&clock_lock);
+	clock->enable_failed=false;
+	spinlock_unlock(&clock_lock);
+	(void)hw_unprepare(clock->hw,clock);
 }
 
-static int hw_disable_checked_locked(clk_hw*hw){
+static int hw_disable_checked_transition(clk_hw*hw){
 	unsigned count;
-	int r;
+	task*current;
+	int r=0;
 	if(!hw)return 0;
-	count=hw->enable_count;
-	if(count>1)hw->enable_count--;
-	if(count>1)return 0;
+	current=task_current();
+	for(;;){
+		if((r=hw_transition_wait(hw))!=0)return r;
+		spinlock_lock(&clock_lock);
+		if(hw->transition_pending){
+			spinlock_unlock(&clock_lock);
+			continue;
+		}
+		count=hw->enable_count;
+		if(count>1){
+			hw->enable_count--;
+			spinlock_unlock(&clock_lock);
+			return 0;
+		}
+		hw_transition_begin_locked(hw,current,false);
+		spinlock_unlock(&clock_lock);
+		break;
+	}
 	if(!count){
 		bool quiet=true;
-		if(!hw->ops||!hw->ops->disable_checked||!hw->ops->is_quiesced)return 0;
+		if(!hw->ops||!hw->ops->disable_checked||!hw->ops->is_quiesced)goto out;
 		r=hw->ops->is_quiesced(hw,&quiet);
-		if(r||quiet)return r;
-		return hw->ops->disable_checked(hw);
+		if(r||quiet)goto out;
+		r=hw->ops->disable_checked(hw);
+		goto out;
 	}
 	if(!clk_hw_boot_protected(hw)&&hw->ops){
 		if(hw->ops->disable_checked){
-			if((r=hw->ops->disable_checked(hw)))return r;
+			if((r=hw->ops->disable_checked(hw))!=0)goto out;
 		}else if(hw->ops->disable)hw->ops->disable(hw);
 	}
-	if((r=hw_disable_checked_locked(hw_parent(hw))))return r;
-	hw->enable_count--;
-	return 0;
-}
-
-static int hw_disable_checked(clk_hw*hw){
-	int r;
-	if(!hw)return 0;
-	/*
-	 * Keep the last-reference decision and the hardware transition in one
-	 * critical section. An enable between them would increment the count
-	 * without calling the enable op, and the pending disable would then
-	 * switch off the newly enabled consumer.
-	 */
+	r=hw_disable_checked_transition(hw_parent(hw));
+out:
 	spinlock_lock(&clock_lock);
-	r=hw_disable_checked_locked(hw);
+	if(!r&&count==1&&hw->enable_count)hw->enable_count--;
+	hw_transition_end_locked(hw);
 	spinlock_unlock(&clock_lock);
 	return r;
 }
@@ -255,7 +455,7 @@ int clk_disable_unprepare_checked(clk*clock){
 	prepared=clock->prepare_count!=0;
 	spinlock_unlock(&clock_lock);
 	if(!owned&&!failed)return 0;
-	r=hw_disable_checked(clock->hw);
+	r=hw_disable_checked_transition(clock->hw);
 	if(r)return r;
 	spinlock_lock(&clock_lock);
 	if(clock->enable_count)clock->enable_count--;
@@ -426,6 +626,7 @@ int clk_set_parent(clk*clock,clk_hw*parent){
 	int r;
 	int unresolved = 0;
 	unsigned i;
+	task*current;
 	clk_hw*hw,*old;
 	bool prepared,enabled;
 	if(unlikely(!clock||!(hw=clock->hw)||!parent))RET(EINVAL);
@@ -450,25 +651,39 @@ int clk_set_parent(clk*clock,clk_hw*parent){
 	if (i == hw->num_parents)
 		return unresolved ? unresolved : EINVAL;
 	if((r=hw_parent_cycle(hw,parent))!=0)return r;
-	old=hw_parent(hw);
-	if(old==parent)return 0;
+	current=task_current();
 	spinlock_lock(&clock_lock);
+	if(hw->transition_pending){
+		spinlock_unlock(&clock_lock);
+		return EBUSY;
+	}
+	hw_transition_begin_locked(hw,current,false);
 	prepared=hw->prepare_count!=0;
 	enabled=hw->enable_count!=0;
 	spinlock_unlock(&clock_lock);
-	if(prepared&&(r=hw_prepare(parent))!=0)return r;
-	if(enabled&&(r=hw_enable(parent))!=0){
-		if(prepared)hw_unprepare(parent);
-		return r;
+	old=hw_parent(hw);
+	if(old==parent){
+		r=0;
+		goto out;
+	}
+	if(prepared&&(r=hw_prepare(parent,NULL))!=0)goto out;
+	if(enabled&&(r=hw_enable(parent,NULL))!=0){
+		if(prepared)hw_unprepare(parent,NULL);
+		goto out;
 	}
 	if((r=hw->ops->set_parent(hw,i))!=0){
-		if(enabled)hw_disable(parent);
-		if(prepared)hw_unprepare(parent);
-		return r;
+		if(enabled)hw_disable(parent,NULL);
+		if(prepared)hw_unprepare(parent,NULL);
+		goto out;
 	}
-	if(enabled&&old)hw_disable(old);
-	if(prepared&&old)hw_unprepare(old);
-	return 0;
+	if(enabled&&old)hw_disable(old,NULL);
+	if(prepared&&old)hw_unprepare(old,NULL);
+	r=0;
+out:
+	spinlock_lock(&clock_lock);
+	hw_transition_end_locked(hw);
+	spinlock_unlock(&clock_lock);
+	return r;
 }
 
 void*clk_get_private(clk*clock){

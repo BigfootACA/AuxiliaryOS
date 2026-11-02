@@ -75,6 +75,13 @@ struct clk_hw{
 	unsigned int prepare_count;
 	unsigned int enable_count;
 	unsigned int boot_handoff_count;
+	bool transition_pending;
+	bool transition_enable;
+	bool transition_disable_pending;
+	bool transition_unprepare_pending;
+	bool transition_disable_warned;
+	bool transition_unprepare_warned;
+	void*transition_owner; /* task that owns the transition */
 	clk_provider*provider;
 	struct sysfs_attribute**sysfs_files;
 	size_t sysfs_count;

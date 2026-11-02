@@ -28,6 +28,8 @@
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
+extern spinlock clock_lock;
+
 typedef struct clock_test_rate{
 	clk_hw hw;
 	uint64_t rate;
@@ -84,13 +86,96 @@ static const clk_ops clock_test_shared_ops={
 	.disable_checked=clock_test_shared_disable_checked,
 };
 
+typedef struct clock_test_callback{
+	clk_hw hw,nested_hw;
+	clk nested;
+	clk*outer;
+	bool lock_available,reentry_preserved;
+	unsigned disables,enables,nested_disables;
+}clock_test_callback;
+
+static int clock_test_callback_nested_enable(clk_hw*hw){
+	clock_test_callback*state=hw->private;
+	state->enables++;
+	return 0;
+}
+
+static void clock_test_callback_nested_disable(clk_hw*hw){
+	clock_test_callback*state=hw->private;
+	state->nested_disables++;
+}
+
+static const clk_ops clock_test_callback_nested_ops={
+	.enable=clock_test_callback_nested_enable,
+	.disable=clock_test_callback_nested_disable,
+};
+
+static int clock_test_callback_quiesced(clk_hw*hw,bool*quiesced){
+	(void)hw;
+	*quiesced=false;
+	return 0;
+}
+
+static int clock_test_callback_disable_checked(clk_hw*hw){
+	clock_test_callback*state=hw->private;
+	int r;
+	if(spinlock_trylock(&clock_lock))return EBUSY;
+	spinlock_unlock(&clock_lock);
+	state->lock_available=true;
+	clk_disable_unprepare(state->outer);
+	state->reentry_preserved=state->outer->enable_count==1&&
+		state->outer->prepare_count==1;
+	if((r=clk_prepare_enable(&state->nested))!=0)return r;
+	clk_disable_unprepare(&state->nested);
+	state->disables++;
+	return 0;
+}
+
+static const clk_ops clock_test_callback_ops={
+	.is_quiesced=clock_test_callback_quiesced,
+	.disable_checked=clock_test_callback_disable_checked,
+};
+
+static int clock_checked_disable_callback(void){
+	clock_test_callback state={
+		.hw={.name="test-checked-callback",.ops=&clock_test_callback_ops},
+		.nested_hw={.name="test-checked-callback-parent",.ops=&clock_test_callback_nested_ops},
+	};
+	clk clock={.hw=&state.hw};
+	int failed=0;
+#define check_callback(c) do{ \
+	if(!(c)){ \
+		failed++; \
+		log_error("failed: %s",#c); \
+	} \
+}while(0)
+	state.hw.private=&state;
+	state.nested_hw.private=&state;
+	state.nested=(clk){.hw=&state.nested_hw};
+	state.outer=&clock;
+	check_callback(clk_prepare_enable(&clock)==0);
+	check_callback(clk_disable_unprepare_checked(&clock)==0);
+	check_callback(state.lock_available&&state.reentry_preserved&&state.disables==1);
+	check_callback(state.enables==1&&state.nested_disables==1);
+	check_callback(!clock.hw->prepare_count&&!clock.hw->enable_count&&
+		!clock.prepare_count&&!clock.enable_count);
+	check_callback(!state.nested_hw.prepare_count&&!state.nested_hw.enable_count&&
+		!state.nested.prepare_count&&!state.nested.enable_count);
+	if(clock.enable_count)clk_disable_unprepare(&clock);
+#undef check_callback
+	return failed;
+}
+
 typedef struct clock_test_race{
 	clk_hw hw;
 	bool enabled;
 	bool block;
+	bool block_enable;
 	volatile bool gate;
 	volatile bool started;
-	volatile bool done;
+	volatile bool attempted;
+	volatile bool enable_gate;
+	volatile bool enable_started;
 	unsigned enables;
 	unsigned disables;
 	int enable_result;
@@ -103,6 +188,12 @@ typedef struct clock_test_race_worker{
 
 static int clock_test_race_enable(clk_hw*hw){
 	clock_test_race*state=hw->private;
+	if(state->block_enable){
+		uint64_t end=timer_read_milliseconds()+2000;
+		__atomic_store_n(&state->enable_started,true,__ATOMIC_RELEASE);
+		while(!__atomic_load_n(&state->enable_gate,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<end)task_msleep(1);
+	}
 	state->enables++;
 	state->enabled=true;
 	return 0;
@@ -119,7 +210,7 @@ static int clock_test_race_disable(clk_hw*hw){
 	if(state->block){
 		uint64_t end=timer_read_milliseconds()+500;
 		__atomic_store_n(&state->gate,true,__ATOMIC_RELEASE);
-		while(!__atomic_load_n(&state->done,__ATOMIC_ACQUIRE)&&
+		while(!__atomic_load_n(&state->attempted,__ATOMIC_ACQUIRE)&&
 			timer_read_milliseconds()<end)cpu_relax();
 	}
 	state->disables++;
@@ -127,8 +218,15 @@ static int clock_test_race_disable(clk_hw*hw){
 	return 0;
 }
 
+static void clock_test_race_disable_plain(clk_hw*hw){
+	clock_test_race*state=hw->private;
+	state->disables++;
+	state->enabled=false;
+}
+
 static const clk_ops clock_test_race_ops={
 	.enable=clock_test_race_enable,
+	.disable=clock_test_race_disable_plain,
 	.is_quiesced=clock_test_race_quiesced,
 	.disable_checked=clock_test_race_disable,
 };
@@ -138,9 +236,116 @@ static int clock_test_race_enable_worker(void*context){
 	clock_test_race*state=worker->state;
 	__atomic_store_n(&state->started,true,__ATOMIC_RELEASE);
 	while(!__atomic_load_n(&state->gate,__ATOMIC_ACQUIRE))task_msleep(1);
+	__atomic_store_n(&state->attempted,true,__ATOMIC_RELEASE);
 	state->enable_result=clk_enable(worker->handle);
-	__atomic_store_n(&state->done,true,__ATOMIC_RELEASE);
 	return 0;
+}
+
+static int clock_test_race_prepare_enable_worker(void*context){
+	clock_test_race_worker*worker=context;
+	worker->state->enable_result=clk_prepare_enable(worker->handle);
+	return 0;
+}
+
+static int clock_nonblocking_disable_race(void){
+	clock_test_race state={
+		.hw={.name="test-nonblocking-disable",.ops=&clock_test_race_ops},
+		.block_enable=true,
+	};
+	clk clock={.hw=&state.hw};
+	clock_test_race_worker worker_state={.state=&state,.handle=&clock};
+	spinlock context_lock=spinlock_initiator;
+	task*worker=NULL;
+	bool worker_started=false;
+	int failed=0,code=-1;
+#define check_deferred(c) do{ \
+	if(!(c)){ \
+		failed++; \
+		log_error("failed: %s",#c); \
+	} \
+}while(0)
+	state.hw.private=&state;
+	worker=task_create_kernel_ex(
+		"clock-disable-race",clock_test_race_prepare_enable_worker,&worker_state,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	worker_started=worker&&task_start(worker)==0;
+	check_deferred(worker_started);
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	check_deferred(__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE));
+	if(worker_started){
+		spinlock_lock(&context_lock);
+		check_deferred(!sched_can_block());
+		clk_disable_unprepare(&clock);
+		spinlock_unlock(&context_lock);
+	}
+	__atomic_store_n(&state.enable_gate,true,__ATOMIC_RELEASE);
+	if(worker_started)check_deferred(task_join(worker,&code)==0&&!code);
+	check_deferred(state.enable_result==ECANCELED);
+	check_deferred(!state.enabled&&state.enables==1&&state.disables==1);
+	check_deferred(!state.hw.enable_count&&!state.hw.prepare_count&&
+		!clock.enable_count&&!clock.prepare_count);
+#undef check_deferred
+	return failed;
+}
+
+static int clock_nonblocking_enable_race(void){
+	clock_test_race state={
+		.hw={.name="test-nonblocking-enable",.ops=&clock_test_race_ops},
+		.block_enable=true,
+	};
+	clk first={.hw=&state.hw},second={.hw=&state.hw};
+	clock_test_race_worker worker_state={.state=&state,.handle=&first};
+	spinlock context_lock=spinlock_initiator;
+	task*worker=NULL;
+	bool worker_started=false;
+	unsigned hw_prepare,hw_enable,first_prepare,first_enable,second_prepare,second_enable;
+	int failed=0,code=-1,enable_result=0;
+#define check_atomic_enable(c) do{ \
+	if(!(c)){ \
+		failed++; \
+		log_error("failed: %s",#c); \
+	} \
+}while(0)
+	state.hw.private=&state;
+	worker=task_create_kernel_ex(
+		"clock-enable-race",clock_test_race_prepare_enable_worker,&worker_state,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	worker_started=worker&&task_start(worker)==0;
+	check_atomic_enable(worker_started);
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	check_atomic_enable(__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE));
+	if(worker_started){
+		hw_prepare=state.hw.prepare_count;
+		hw_enable=state.hw.enable_count;
+		first_prepare=first.prepare_count;
+		first_enable=first.enable_count;
+		second_prepare=second.prepare_count;
+		second_enable=second.enable_count;
+		spinlock_lock(&context_lock);
+		check_atomic_enable(!sched_can_block());
+		enable_result=clk_enable(&second);
+		spinlock_unlock(&context_lock);
+		check_atomic_enable(enable_result==EBUSY);
+		check_atomic_enable(state.hw.prepare_count==hw_prepare&&
+			state.hw.enable_count==hw_enable&&first.prepare_count==first_prepare&&
+			first.enable_count==first_enable&&second.prepare_count==second_prepare&&
+			second.enable_count==second_enable&&!second.enable_failed);
+	}
+	__atomic_store_n(&state.enable_gate,true,__ATOMIC_RELEASE);
+	if(worker_started)check_atomic_enable(task_join(worker,&code)==0&&!code);
+	check_atomic_enable(state.enable_result==0&&state.enabled);
+	check_atomic_enable(state.hw.enable_count==1&&state.hw.prepare_count==1&&
+		first.enable_count==1&&first.prepare_count==1&&
+		!second.enable_count&&!second.prepare_count);
+	clk_disable_unprepare(&first);
+	check_atomic_enable(!state.enabled&&!state.hw.enable_count&&!state.hw.prepare_count&&
+		!first.enable_count&&!first.prepare_count);
+#undef check_atomic_enable
+	return failed;
 }
 
 static int clock_checked_disable_race(void){
@@ -280,7 +485,10 @@ static int clock_late_parent_selftest(void)
 
 static void clock_selftest(void){
 	int failed = clock_late_parent_selftest();
+	failed += clock_checked_disable_callback();
 	failed += clock_checked_disable_race();
+	failed += clock_nonblocking_disable_race();
+	failed += clock_nonblocking_enable_race();
 	uint32_t gate_reg=0,divider_reg=0,mux_reg=0,child_mux_reg=0;
 	clk_fixed_rate root,slow;
 	clk_fixed_factor factor;

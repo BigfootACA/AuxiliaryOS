@@ -145,10 +145,9 @@ static int clock_handoff_selftest(void)
 	check(!clk_prepare_enable(test->handle));
 	borrowed = (clk){ .hw = &test->leaf };
 	clk_disable_unprepare(&borrowed);
-	check(clk_boot_handoff_complete(&test->consumer) == EBUSY);
-	check(clk_set_rate(test->handle, 6000000) == EBUSY);
-	clk_disable_unprepare(test->handle);
-	check(!clk_prepare_enable(test->handle));
+	check(test->leaf.enable_count == 1 && test->leaf.prepare_count == 1);
+	check(test->handle->enable_count == 1 && test->handle->prepare_count == 1);
+	check(!borrowed.enable_count && !borrowed.prepare_count);
 	check(!clk_boot_handoff_complete(&test->consumer));
 	check(!clk_set_rate(test->handle, 6000000));
 	clk_disable_unprepare(test->handle);
