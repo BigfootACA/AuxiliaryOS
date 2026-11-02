@@ -20,11 +20,13 @@
 #include<kernel/task/sync.h>
 #include<platform.h>
 #include"qcom-glink-rpm.h"
+#include"qcom-glink-native/protocol.h"
 
 #define RPM_TOC_SIZE 256U
 #define RPM_TOC_MAGIC 0x67727430U
 #define RPM_TX_FIFO 0x61703272U
 #define RPM_RX_FIFO 0x72326170U
+#define RPM_TX_RESERVE 16U
 
 typedef struct glink_rpm{
 	device*dev;
@@ -80,21 +82,32 @@ static void rpm_rx_advance(qcom_glink_pipe*native,size_t count){
 	mmio_write32(pipe->tail,(uint32_t)((tail+count)%native->length));
 }
 
-static size_t rpm_tx_avail(qcom_glink_pipe*native){
+static bool rpm_tx_reserve(qcom_glink_pipe*native,uint32_t*head,uint32_t*tail,
+	size_t*available){
 	glink_rpm_pipe*pipe=container_of(native,glink_rpm_pipe,native);
-	uint32_t head,tail;
-	if(!rpm_positions(pipe,&head,&tail))return 0;
-	return tail<=head?native->length-head+tail:tail-head;
+	uint32_t h,t;
+	size_t space;
+	if(!rpm_positions(pipe,&h,&t))return false;
+	space=t<=h?native->length-h+t:t-h;
+	if(head)*head=h;
+	if(tail)*tail=t;
+	if(available)*available=space>=RPM_TX_RESERVE?space-RPM_TX_RESERVE:0;
+	return true;
 }
 
-static void rpm_tx_write(qcom_glink_pipe*native,const void*header,size_t hlen,const void*data,size_t dlen){
+static size_t rpm_tx_avail(qcom_glink_pipe*native){
+	size_t available;
+	return rpm_tx_reserve(native,NULL,NULL,&available)?available:0;
+}
+
+static int rpm_tx_write_frame(qcom_glink_pipe*native,const void*header,size_t hlen,const void*data,size_t dlen,bool privileged){
 	glink_rpm_pipe*pipe=container_of(native,glink_rpm_pipe,native);
 	uint32_t head,tail,value;
 	size_t total,aligned,available;
-	if((hlen&3U)||hlen>SIZE_MAX-7U||dlen>SIZE_MAX-hlen-7U||!rpm_positions(pipe,&head,&tail))return;
+	if((hlen&3U)||hlen>SIZE_MAX-7U||dlen>SIZE_MAX-hlen-7U||
+	   !rpm_tx_reserve(native,&head,&tail,&available))return EINVAL;
 	total=hlen+dlen,aligned=round_up(total,8U);
-	available=rpm_tx_avail(native);
-	if(total>native->length-8U||available<8U||aligned>available-8U)return;
+	if(total>native->length-8U||(aligned>available&&!privileged))return ENOSPC;
 	for(size_t index=0;index<aligned;index+=sizeof(value)){
 		value=0;
 		if(index<hlen)memcpy(&value,(const uint8_t*)header+index,sizeof(value));
@@ -104,6 +117,18 @@ static void rpm_tx_write(qcom_glink_pipe*native,const void*header,size_t hlen,co
 	}
 	mem_barrier();
 	mmio_write32(pipe->head,head);
+	return 0;
+}
+
+static void rpm_tx_write(qcom_glink_pipe*native,const void*header,size_t hlen,const void*data,size_t dlen){
+	(void)rpm_tx_write_frame(native,header,hlen,data,dlen,false);
+}
+
+static int rpm_tx_write_notify(qcom_glink_pipe*native){
+	glink_message message={
+		.command=glink_cpu_to_le16(GLINK_CMD_READ_NOTIF),
+	};
+	return rpm_tx_write_frame(native,&message,sizeof(message),NULL,0U,true);
 }
 
 int qcom_glink_rpm_parse_toc(void*memory,size_t size,glink_rpm_pipe*rx,glink_rpm_pipe*tx){
@@ -136,6 +161,7 @@ int qcom_glink_rpm_parse_toc(void*memory,size_t size,glink_rpm_pipe*rx,glink_rpm
 	rx->native.advance=rpm_rx_advance;
 	tx->native.avail=rpm_tx_avail;
 	tx->native.write=rpm_tx_write;
+	tx->native.write_notify=rpm_tx_write_notify;
 	return 0;
 }
 

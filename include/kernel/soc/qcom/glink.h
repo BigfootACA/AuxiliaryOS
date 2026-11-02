@@ -29,6 +29,7 @@ struct qcom_glink_pipe{
 		qcom_glink_pipe*pipe,const void*header,size_t header_length,
 		const void*data,size_t data_length
 	);
+	int(*write_notify)(qcom_glink_pipe*pipe);
 	void(*kick)(qcom_glink_pipe*pipe);
 };
 

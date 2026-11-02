@@ -30,11 +30,8 @@ void glink_tx_kick(qcom_glink*glink){
 }
 
 static int glink_send_read_notify(qcom_glink*glink){
-	glink_message message={
-		.command=glink_cpu_to_le16(GLINK_CMD_READ_NOTIF),
-	};
-	if(glink->tx_pipe->length<sizeof(message))return ENOSPC;
-	glink_tx_write(glink,&message,sizeof(message),NULL,0);
+	if(!glink->tx_pipe->write_notify)return ENOSPC;
+	if(glink->tx_pipe->write_notify(glink->tx_pipe))return ENOSPC;
 	glink_tx_kick(glink);
 	return 0;
 }

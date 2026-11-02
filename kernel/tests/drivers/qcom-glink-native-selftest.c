@@ -111,6 +111,12 @@ static void glink_test_write(qcom_glink_pipe *pipe, const void *header,
 				  total - header_length - data_length);
 }
 
+static int glink_test_write_notify(qcom_glink_pipe *pipe)
+{
+	(void)pipe;
+	return 0;
+}
+
 static void glink_test_kick(qcom_glink_pipe *pipe)
 {
 	struct glink_test_pipe *test = container_of(pipe, struct glink_test_pipe,
@@ -234,6 +240,7 @@ static int qcom_glink_native_selftest(void)
 	glink_test_pipe_init(&tx);
 	glink_test_pipe_init(&rx);
 	tx.pipe.avail = glink_test_tx_avail;
+	tx.pipe.write_notify = glink_test_write_notify;
 	glink.rx_pipe = &rx.pipe;
 	glink.tx_pipe = &tx.pipe;
 	mutex_init(&glink.tx_lock, "glink-test-tx");
