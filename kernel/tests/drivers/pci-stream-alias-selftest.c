@@ -106,6 +106,21 @@ static int alias_tree(alias_fixture*t,bool masked){
 	return 0;
 }
 
+/* Exercise the shared coherent ledger; streaming maps reserve separate IOVAs. */
+static dma_addr_t alias_shared_map(device*dev,void*cpu,size_t size,dma_direction dir){
+	uintn_t physical=mm_virt_to_phys((uintn_t)cpu);
+	int r=dma_iommu_map_range(dev,physical,size);
+
+	(void)dir;
+	if(r){SETERR(r);return UINT64_MAX;}
+	return physical;
+}
+
+static void alias_shared_unmap(device*dev,dma_addr_t dma,size_t size,dma_direction dir){
+	(void)dir;
+	dma_iommu_unmap_range(dev,dma,size);
+}
+
 static int alias_dma_share(alias_fixture *t, device *a, device *b,
 			   bool reverse, bool same_buffer)
 {
@@ -122,13 +137,13 @@ static int alias_dma_share(alias_fixture *t, device *a, device *b,
 	page = round_down(physical, PAGE_SIZE);
 	check(t, physical != UINTN_MAX, "translate alias DMA backing page");
 
-	dma_a = dma_map_single(a, (uint8_t *)cpu + offset_a, 128,
+	dma_a = alias_shared_map(a, (uint8_t *)cpu + offset_a, 128,
 			       DMA_TO_DEVICE);
 	check(t, dma_a != UINT64_MAX &&
 		iommu_iova_to_phys_device(a, dma_a) == physical + offset_a,
 		"map first alias DMA range");
 	mapped_a = true;
-	dma_b = dma_map_single(b, (uint8_t *)cpu + offset_b, 128,
+	dma_b = alias_shared_map(b, (uint8_t *)cpu + offset_b, 128,
 			       DMA_BIDIRECTIONAL);
 	check(t, dma_b != UINT64_MAX &&
 		iommu_iova_to_phys_device(b, dma_b) == physical + offset_b,
@@ -141,33 +156,33 @@ static int alias_dma_share(alias_fixture *t, device *a, device *b,
 		"both aliases translate every live page owner");
 
 	if (reverse) {
-		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+		alias_shared_unmap(b, dma_b, 128, DMA_BIDIRECTIONAL);
 		mapped_b = false;
 		check(t, dma_device_has_mappings(a) &&
 			!dma_device_has_mappings(b) &&
 			iommu_iova_to_phys_device(a, dma_a + 17) ==
 			page + offset_a + 17,
 			"reverse unmap preserves the first alias translation");
-		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+		alias_shared_unmap(a, dma_a, 128, DMA_TO_DEVICE);
 		mapped_a = false;
 	} else {
-		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+		alias_shared_unmap(a, dma_a, 128, DMA_TO_DEVICE);
 		mapped_a = false;
 		check(t, !dma_device_has_mappings(a) &&
 			dma_device_has_mappings(b) &&
 			iommu_iova_to_phys_device(b, dma_b + 17) ==
 			page + offset_b + 17,
 			"forward unmap preserves the second alias translation");
-		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+		alias_shared_unmap(b, dma_b, 128, DMA_BIDIRECTIONAL);
 		mapped_b = false;
 	}
 	check(t, iommu_iova_to_phys_device(a, dma_a) == UINT64_MAX,
 		"last alias unmap retires the shared translation");
 out:
 	if (mapped_a)
-		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+		alias_shared_unmap(a, dma_a, 128, DMA_TO_DEVICE);
 	if (mapped_b)
-		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+		alias_shared_unmap(b, dma_b, 128, DMA_BIDIRECTIONAL);
 	if (cpu)
 		mm_mem_free(cpu);
 	return r;
@@ -200,7 +215,7 @@ static void alias_map_pause(device*dev,dma_iommu_test_event event,void*data){
 
 static int alias_map_worker(void*data){
 	alias_map_race*race=data;
-	race->dma=dma_map_single(race->dev,(uint8_t*)race->cpu+race->offset,
+	race->dma=alias_shared_map(race->dev,(uint8_t*)race->cpu+race->offset,
 		128,race->direction);
 	race->map_result=race->dma==UINT64_MAX?(errno?:EIO):0;
 	return 0;
@@ -226,7 +241,7 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 	physical=mm_virt_to_phys((uintn_t)race.cpu);
 	page=round_down(physical,PAGE_SIZE);
 	check(t,physical!=UINTN_MAX,"translate detach race DMA page");
-	dma_a=dma_map_single(a,(uint8_t*)race.cpu+0x40,128,DMA_TO_DEVICE);
+	dma_a=alias_shared_map(a,(uint8_t*)race.cpu+0x40,128,DMA_TO_DEVICE);
 	check(t,dma_a!=UINT64_MAX&&iommu_iova_to_phys_device(a,dma_a)==physical+0x40,
 		"map live peer before detach race");
 	mapped_a=true;
@@ -256,10 +271,10 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 		dma_device_has_mappings(a)&&dma_device_has_mappings(b)&&
 		iommu_iova_to_phys_device(a,race.dma+17)==page+0x180+17,
 		"detach waits for an in-flight peer publication");
-	dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
+	alias_shared_unmap(b,race.dma,128,DMA_BIDIRECTIONAL);
 	race.map_result=EIO;
 	race.dma=UINT64_MAX;
-	dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	alias_shared_unmap(a,dma_a,128,DMA_TO_DEVICE);
 	mapped_a=false;
 out:
 	dma_iommu_test_set_hook(NULL,NULL);
@@ -267,8 +282,8 @@ out:
 	if(mapper)(void)task_join(mapper,NULL);
 	if(detacher)(void)task_join(detacher,NULL);
 	if(race.map_result==0&&race.dma!=UINT64_MAX)
-		dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
-	if(mapped_a)dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+		alias_shared_unmap(b,race.dma,128,DMA_BIDIRECTIONAL);
+	if(mapped_a)alias_shared_unmap(a,dma_a,128,DMA_TO_DEVICE);
 	if(race.cpu)mm_mem_free(race.cpu);
 	return r;
 }
@@ -310,7 +325,7 @@ static int alias_reservation_remap_detach(alias_fixture*t,device*a){
 	physical=mm_virt_to_phys((uintn_t)race.cpu);
 	check(t,physical!=UINTN_MAX,"translate reservation-ordering DMA page");
 	t->remap_calls=0,t->remap_live=true,t->remap_fail=false;
-	race.initial_dma=dma_map_single(a,race.cpu,128,DMA_TO_DEVICE);
+	race.initial_dma=alias_shared_map(a,race.cpu,128,DMA_TO_DEVICE);
 	check(t,race.initial_dma!=UINT64_MAX&&
 		iommu_iova_to_phys_device(a,race.initial_dma)==physical,
 		"publish a live shared translation before reservation ordering");
@@ -321,7 +336,7 @@ static int alias_reservation_remap_detach(alias_fixture*t,device*a){
 	check(t,iommu_detach_device(b)==EBUSY,
 		"a published reservation rejects detach");
 	t->remap_fail=true;
-	race.dma=dma_map_single(b,race.cpu,128,DMA_BIDIRECTIONAL);
+	race.dma=alias_shared_map(b,race.cpu,128,DMA_BIDIRECTIONAL);
 	check(t,race.dma==UINT64_MAX&&errno==EIO&&t->remap_calls==1&&t->remap_live,
 		"failed shared remap preserves the live peer and reservation");
 	t->remap_fail=false;
@@ -356,7 +371,7 @@ static int alias_reservation_remap_detach(alias_fixture*t,device*a){
 	check(t,race.detach_result==0,"detach succeeds after reservation release");
 	check(t,iommu_iova_to_phys_device(a,race.initial_dma)==physical,
 		"peer translation survives failed remap and reservation detach");
-	dma_unmap_single(a,race.initial_dma,128,DMA_TO_DEVICE);
+	alias_shared_unmap(a,race.initial_dma,128,DMA_TO_DEVICE);
 	live=false;
 out:
 	t->remap_fail=false;
@@ -365,8 +380,8 @@ out:
 	if(releaser)(void)task_join(releaser,NULL);
 	if(detacher)(void)task_join(detacher,NULL);
 	dma_iommu_unreserve(race.reservation);
-	if(race.dma!=UINT64_MAX)dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
-	if(live)dma_unmap_single(a,race.initial_dma,128,DMA_TO_DEVICE);
+	if(race.dma!=UINT64_MAX)alias_shared_unmap(b,race.dma,128,DMA_BIDIRECTIONAL);
+	if(live)alias_shared_unmap(a,race.initial_dma,128,DMA_TO_DEVICE);
 	if(attached&&iommu_detach_device(b))r=EIO;
 	if(registered&&device_unregister(b))r=EIO;
 	if(race.cpu)mm_mem_free(race.cpu);
@@ -399,34 +414,34 @@ static int alias_dma_remap(alias_fixture*t,device*a){
 	page=round_down(physical,PAGE_SIZE);
 	check(t,physical!=UINTN_MAX,"translate attribute remap page");
 	t->remap_calls=0,t->remap_live=true,t->remap_fail=false;
-	dma_a=dma_map_single(a,(uint8_t*)cpu+0x40,128,DMA_TO_DEVICE);
+	dma_a=alias_shared_map(a,(uint8_t*)cpu+0x40,128,DMA_TO_DEVICE);
 	check(t,dma_a!=UINT64_MAX&&iommu_iova_to_phys_device(a,dma_a)==physical+0x40,
 		"map noncoherent first peer");
 	mapped_a=true;
 	t->remap_fail=true;
-	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
+	dma_b=alias_shared_map(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
 	check(t,dma_b==UINT64_MAX&&!dma_device_has_mappings(b)&&
 		t->remap_calls==1&&t->remap_live&&
 		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
 		"failed union remap preserves the live translation");
 	t->remap_fail=false;
-	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
+	dma_b=alias_shared_map(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
 	check(t,dma_b!=UINT64_MAX&&iommu_iova_to_phys_device(b,dma_b)==physical+0x180&&
 		t->remap_calls==2&&t->remap_live&&
 		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
 		"cached peer joins without removing the live translation");
 	mapped_b=true;
-	dma_unmap_single(b,dma_b,128,DMA_BIDIRECTIONAL);
+	alias_shared_unmap(b,dma_b,128,DMA_BIDIRECTIONAL);
 	mapped_b=false;
 	check(t,t->remap_calls==3&&t->remap_live&&
 		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
 		"cached peer leaves without removing the live translation");
-	dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	alias_shared_unmap(a,dma_a,128,DMA_TO_DEVICE);
 	mapped_a=false;
 out:
 	t->remap_fail=false;
-	if(mapped_b)dma_unmap_single(b,dma_b,128,DMA_BIDIRECTIONAL);
-	if(mapped_a)dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	if(mapped_b)alias_shared_unmap(b,dma_b,128,DMA_BIDIRECTIONAL);
+	if(mapped_a)alias_shared_unmap(a,dma_a,128,DMA_TO_DEVICE);
 	if(attached_b&&iommu_detach_device(b))r=EIO;
 	if(registered_b&&device_unregister(b))r=EIO;
 	if(cpu)mm_mem_free(cpu);

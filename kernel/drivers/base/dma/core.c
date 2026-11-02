@@ -1037,7 +1037,7 @@ static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 	return true;
 }
 
-static int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size){
+int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size){
 	uint64_t start,last,iova,mapped_end;
 	size_t mapped_size;
 	unsigned prot=IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC;
@@ -1066,7 +1066,7 @@ static int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size){
 	return r;
 }
 
-static void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size){
+void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size){
 	uint64_t start,last;
 	size_t mapped_size;
 	if(!iommu_device_is_attached(dev)||iommu_device_dma_direct(dev)||!size||iova>UINT64_MAX-(size-1))return;
