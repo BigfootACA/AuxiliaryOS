@@ -36,6 +36,7 @@ target-kernel-tests += $(O)/kernel/tests/task/fd-flags-selftest.c.o
 ifneq ($(filter $(ARCH),arm arm64),)
 target-kernel-tests += $(O)/kernel/tests/kernel/arm-smccc-selftest.c.o
 endif
+target-kernel-tests += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
 ifeq ($(ARCH),riscv64)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-task-irq-selftest.c.o

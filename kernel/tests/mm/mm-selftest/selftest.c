@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "mm-selftest-private.h"
+#include<kernel/core/cmdline.h>
 
 static int mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
-	log_debug("=== memory management self test start ===");
+	if(cmdline_lookup("mm_fault_sleep_only")>=0){
+		test_user_fault_sleep_context();
+		log_info("memory management fault sleep self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
+		return failed?EIO:0;
+	}
+	log_info("=== memory management self test start ===");
 	// one buffer per conversion, readable_float() returns its argument
 	log_info(
 		"heap %s total, %s in use",
