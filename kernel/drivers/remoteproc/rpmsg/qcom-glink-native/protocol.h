@@ -210,6 +210,7 @@ extern int glink_queue(
 extern glink_deferred*glink_dequeue(qcom_glink*glink);
 extern int glink_register_channel_device(glink_channel*channel);
 extern int glink_unregister_channel_device(glink_channel*channel);
+extern void glink_match_channel_node(glink_channel*channel);
 extern void glink_free_intent(glink_intent*intent);
 extern void glink_clear_intents(glink_channel*channel);
 extern int glink_receive_version(qcom_glink*glink,unsigned version,uint32_t features);

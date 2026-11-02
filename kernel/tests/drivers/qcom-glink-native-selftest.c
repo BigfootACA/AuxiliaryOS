@@ -10,6 +10,8 @@
 #include <kernel/tests/selftest.h>
 #include "../../drivers/remoteproc/rpmsg/qcom-glink-native/protocol.h"
 
+extern int qcom_glink_rpm_selftest(void);
+
 static const uint8_t glink_test_zeroes[8];
 
 struct glink_test_pipe {
@@ -371,6 +373,7 @@ static int qcom_glink_native_selftest(void)
 		check(false, "start a simultaneous intent requester");
 	}
 
+	check(!qcom_glink_rpm_selftest(), "RPM message RAM transport and firmware bindings");
 	log_info("QCOM GLINK native self test: %u passed, %u failed", passed,
 		 failed);
 	glink_clear_intents(channel);

@@ -311,6 +311,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdm845-gpucc-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sc8280xp-gpucc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/remoteproc-reference-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-glink-native-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-glink-rpm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mfd-selftest.c.o

@@ -376,7 +376,7 @@ static bool glink_channel_property_matches(fdt tree, int node,
 	return false;
 }
 
-static void glink_match_channel_node(glink_channel*channel){
+void glink_match_channel_node(glink_channel*channel){
 	qcom_glink*glink=channel->glink;
 	fdt tree=glink->node?of_node_get_fdt(glink->node):NULL;
 	int child;
@@ -392,6 +392,17 @@ static void glink_match_channel_node(glink_channel*channel){
 			.fdt=glink->node->fdt,
 			.node=child,
 		};
+		channel->channel_node_valid=true;
+		return;
+	}
+	int parent=fdt_parent_offset(tree,glink->node->node);
+	if(parent<0)return;
+	fdt_for_each_subnode(child,tree,parent){
+		if(!fdt_is_enabled(tree,child)||
+			!glink_channel_property_matches(tree,child,"qcom,glink-edge",glink->label))continue;
+		if(!glink_channel_property_matches(tree,child,"rpm-channel-name",channel->name)&&
+			!glink_channel_property_matches(tree,child,"qcom,glink-channels",channel->name))continue;
+		channel->channel_node=(of_node){.fdt=glink->node->fdt,.node=child};
 		channel->channel_node_valid=true;
 		return;
 	}

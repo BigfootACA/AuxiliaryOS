@@ -19,11 +19,20 @@
 #include<kernel/core/initdata.h>
 #include<kernel/remoteproc/rpmsg.h>
 #include<kernel/soc/qcom/smd-rpm.h>
+#include<kernel/task/workqueue.h>
 #include"smd-rpm.h"
+
+static void rpm_retry_consumers(work_struct*work){
+	(void)work;
+	device_probe_all();
+}
+
+static DECLARE_WORK(rpm_probe_work,rpm_retry_consumers);
 
 /* The whole remote RPM request channel carries these resources. */
 static const char*const rpm_compatibles[]={
 	"qcom,glink-smd-rpm",
+	"qcom,rpm-glink",
 	"qcom,smd-rpm",
 	"qcom,rpm-apq8084",
 	"qcom,rpm-ipq6018",
@@ -81,6 +90,7 @@ static int qcom_smd_rpm_probe(rpmsg_device*rpdev){
 	if(!rpdev->endpoint)return ENODEV;
 	rpm=qcom_smd_rpm_create(owner,&rpm_transport_ops,rpdev->endpoint);
 	if(!rpm)return ENOMEM;
+	(void)queue_work(system_wq,&rpm_probe_work);
 	return 0;
 }
 
