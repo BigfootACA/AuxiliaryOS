@@ -10,6 +10,8 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<pthread.h>
+#include<sched.h>
+#include<signal.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -186,6 +188,27 @@ static int run_probe_shared(void){
 	}
 	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return 254;
 	return WEXITSTATUS(status);
+}
+
+extern int __clone(int(*entry)(void*),void*stack,int flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid);
+
+static int fs_exec_child(void*arg){
+	(void)arg;
+	char*argv[]={DIR_ "/probe",(char*)probe_mode,NULL},*envp[]={NULL};
+	execve(argv[0],argv,envp);
+	return 255;
+}
+
+static int run_probe_shared_fs(void){
+	void*stack=malloc(65536);
+	int status=0;
+	if(!stack)return 254;
+	pid_t pid=__clone(fs_exec_child,(char*)stack+65536,CLONE_FS|SIGCHLD,
+		NULL,NULL,NULL,NULL);
+	bool ok=pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status);
+	free(stack);
+	return ok?WEXITSTATUS(status):254;
 }
 
 static void rm_rf(const char*path){
@@ -381,6 +404,16 @@ void test_fsperm(void){
 	check(as(OTHER,OTHER,run_probe_shared)==0,"nor when its caller shares its state, the bit not honoured then");
 	probe_mode="--euid-probe";
 	check(as(OTHER,OTHER,run_probe_shared)==(OTHER&0xFF),"which runs it as its caller");
+	check(as(OTHER,OTHER,run_probe_shared_fs)==(OTHER&0xFF),
+		"CLONE_FS prevents set-id elevation while a filesystem context is shared");
+	probe_mode="--secure-probe";
+	check(as(OTHER,OTHER,run_probe_shared_fs)==0,"CLONE_FS suppresses secure exec credentials");
+	probe_mode="--dumpable-probe";
+	check(chmod(DIR_ "/probe",0111)==0&&as(OTHER,OTHER,run_probe)==1,
+		"an executable its caller cannot read is nondumpable");
+	probe_mode="--euid-probe";
+	check(as(OTHER,OTHER,run_probe)==(OTHER&0xFF),"execute-only image keeps caller credentials");
+	check(chmod(DIR_ "/probe",04755)==0,"restore the set-id executable fixture");
 	check(chown(DIR_ "/probe",OTHER,(gid_t)-1)==0&&!(mode_of(DIR_ "/probe")&S_ISUID),"giving it away takes the bit away");
 	check(chown(DIR_ "/probe",OWNER,SHARED_GROUP)==0&&chmod(DIR_ "/probe",04775)==0,"a set-user-id program its group may write");
 	check_as(OTHER,writes_program,"written by one of the group, it runs as its owner no more");

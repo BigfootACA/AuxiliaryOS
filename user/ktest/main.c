@@ -11857,6 +11857,9 @@ static int secure_probe(void){
 }
 
 int main(int argc,char**argv){
+	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
+	if(argc==4&&!strcmp(argv[1],"--security-p0-exec-probe"))
+		return ktest_security_p0_exec_probe(argv[2],argv[3]);
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();

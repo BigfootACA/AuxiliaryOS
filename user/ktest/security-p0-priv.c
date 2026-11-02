@@ -67,6 +67,12 @@ static bool get_capabilities(uint64_t*effective,uint64_t*permitted){
 static bool uid_capabilities(unsigned which){
 	uint64_t effective,permitted,original;
 	if(!get_capabilities(&effective,&original)||!effective||!original)return false;
+	if(which==3){
+		if(seteuid(1000)||!get_capabilities(&effective,&permitted)||effective||
+			permitted!=original||seteuid(0)||!get_capabilities(&effective,&permitted))
+			return false;
+		return effective==original&&permitted==original;
+	}
 	if(which&&prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))return false;
 	if(!which){
 		if(setresuid(1001,1001,1001))return false;
@@ -244,7 +250,7 @@ static bool privileged_call(unsigned which){
 		buffer=syscall(SYS_syslog,SYSLOG_ACTION_SIZE_BUFFER,0,0,0,0,0);
 		unread=syscall(SYS_syslog,SYSLOG_ACTION_SIZE_UNREAD,0,0,0,0,0);
 		fprintf(stderr,"security-p0: syslog size buffer=%ld unread=%ld\n",buffer,unread);
-		return buffer>0&&unread>=0;
+		return buffer>0&&expect_eperm(unread);
 	}
 	if(setresuid(1000,1000,1000))return false;
 	if(which==11){
@@ -277,9 +283,10 @@ void test_security_p0_priv(void){
 	static const char*uid_names[]={
 		"setresuid to all nonroot clears permitted and effective capabilities",
 		"setuid with keep_caps retains permitted and clears effective capabilities",
-		"nonroot to nonroot retains permitted capabilities without keep_caps"
+		"nonroot to nonroot retains permitted capabilities without keep_caps",
+		"restoring effective root restores effective capabilities from permitted"
 	};
-	for(unsigned which=0;which<3;which++){
+	for(unsigned which=0;which<4;which++){
 		int status=0;
 		pid_t child=fork();
 		if(child==0)_exit(uid_capabilities(which)?0:120);

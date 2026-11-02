@@ -159,10 +159,40 @@ static void elf_tests(void){
 	}else check(false,"open init for reference checks");
 }
 
+static bool premature_mm;
+
+static int unpublished_attach(exec_binding*binding,task*owner){
+	(void)binding;
+	premature_mm=owner->mm!=NULL;
+	return EAGAIN;
+}
+
+static void unpublished_release(exec_binding*binding,task*owner){
+	(void)binding;
+	(void)owner;
+}
+
+static void publication_tests(void){
+	const exec_binding_ops ops={.attach=unpublished_attach,.release=unpublished_release};
+	exec_binding binding={.ops=&ops};
+	exec_image image={.mm=mm_new(),.entry=0x10000,.stack=0x20000,
+		.binding=&binding,.set_uid=true,.uid=1000};
+	if(!image.mm){check(false,"allocate the initial exec publication fixture");return;}
+	task*child=user_task_create_image("exec-publication-probe",&image);
+	premature_mm=true;
+	int error=child?task_start(child):ENOMEM,status=0;
+	if(!error)error=task_join(child,&status);
+	else if(child)user_task_discard(child);
+	check(!error&&status==EAGAIN&&!premature_mm,
+		"initial exec does not publish its mm before installing final credentials");
+	exec_image_discard(&image);
+}
+
 static int exec_selftest(void){
 	passed=failed=0;
 	lifecycle_tests();
 	file_access_tests();
+	publication_tests();
 	elf_tests();
 	log_info("exec self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

@@ -3,6 +3,9 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<limits.h>
 #include<stdc/syscall.h>
 #include<sys/wait.h>
 #include<sys/uio.h>
@@ -14,12 +17,15 @@
 #define SYS_capset 91
 #define CAP_VERSION 0x20080522U
 #define CAP_SYS_PTRACE 19
+#define CAP_NET_ADMIN 12
+#define SYS_perf_event_open 241
 #define PTRACE_ATTACH 16
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 
-enum target_kind{MATCHING_IDS,MIXED_UIDS,MIXED_GIDS,NONDUMPABLE,PTRACE_CAP};
+enum target_kind{MATCHING_IDS,MIXED_UIDS,MIXED_GIDS,NONDUMPABLE,PTRACE_CAP,
+	CAP_TARGET,ROOT_NO_CAPS,PERMITTED_MATCH};
 
 static bool caps_only(uint32_t bits){
 	struct{uint32_t version;int32_t pid;}header={CAP_VERSION,0};
@@ -45,11 +51,11 @@ static bool child_ok(pid_t child){
 	return false;
 }
 
-static bool process_vm_init(void){
+static bool process_vm_init(bool root){
 	int value=0;
 	struct iovec local={&value,sizeof(value)};
 	struct iovec remote={(void*)(uintptr_t)1,sizeof(value)};
-	if(setresuid(1003,1003,1003)||!caps_only(0))return false;
+	if((!root&&setresuid(1003,1003,1003))||!caps_only(0))return false;
 	return expect_result("process_vm_writev pid 1",syscall(SYS_process_vm_writev,
 		1,&local,1,&remote,1,0),-EPERM);
 }
@@ -59,7 +65,7 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 	int local_value=0x5678,ready[2],stop[2];
 	struct iovec local={&local_value,sizeof(local_value)};
 	struct iovec remote={(void*)&remote_value,sizeof(remote_value)};
-	bool allowed=kind==MATCHING_IDS||kind==PTRACE_CAP,ok=true;
+	bool allowed=kind==MATCHING_IDS||kind==PTRACE_CAP||kind==PERMITTED_MATCH,ok=true;
 	char byte;
 	pid_t child;
 	long result;
@@ -68,8 +74,12 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 	child=fork();
 	if(child==0){
 		close(ready[0]);close(stop[1]);
-		if(setresgid(1001,kind==MIXED_GIDS?0:1001,1001)||
-			setresuid(1001,kind==MIXED_UIDS?0:1001,1001))_exit(120);
+		if((kind==CAP_TARGET||kind==PERMITTED_MATCH)&&
+			prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))_exit(119);
+		if(kind!=ROOT_NO_CAPS&&(setresgid(1001,kind==MIXED_GIDS?0:1001,1001)||
+			setresuid(1001,kind==MIXED_UIDS?0:1001,1001)))_exit(120);
+		if((kind==CAP_TARGET||kind==PERMITTED_MATCH)&&!caps_only(1U<<CAP_NET_ADMIN))
+			_exit(119);
 		if(prctl(PR_SET_DUMPABLE,kind==NONDUMPABLE||kind==PTRACE_CAP?0:1,
 			0UL,0UL,0UL))_exit(121);
 		if(write(ready[1],"x",1)!=1)_exit(122);
@@ -84,6 +94,15 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 	close(ready[0]);
 	if(result!=1){close(stop[1]);child_ok(child);return false;}
 	if(kind==PTRACE_CAP)ok=caps_only(1U<<CAP_SYS_PTRACE);
+	else if(kind==ROOT_NO_CAPS)ok=caps_only(0);
+	else if(kind==PERMITTED_MATCH){
+		struct{uint32_t version;int32_t pid;}header={CAP_VERSION,0};
+		struct{uint32_t effective,permitted,inheritable;}caps[2]={
+			{0,1U<<CAP_NET_ADMIN,0}};
+		ok=prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL)==0&&
+			setresgid(1001,1001,1001)==0&&setresuid(1001,1001,1001)==0&&
+			syscall(SYS_capset,&header,caps,0,0,0,0)==0;
+	}
 	else ok=setresgid(1001,1001,1001)==0&&
 		setresuid(1001,1001,1001)==0&&caps_only(0);
 	if(ok){
@@ -94,6 +113,14 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 			allowed?(long)sizeof(int):-(long)EPERM);
 		ok=expect_result("process_vm target",result,allowed?(long)sizeof(int):-EPERM);
 		if(ok&&!to_remote&&allowed)ok=local_value==0x1234;
+		if(kind==CAP_TARGET||kind==ROOT_NO_CAPS||kind==PERMITTED_MATCH){
+			char path[64];
+			snprintf(path,sizeof(path),"/proc/%d/mem",(int)child);
+			int fd=open(path,O_RDONLY),error=errno;
+			if(fd>=0)close(fd);
+			if(!expect_result("capability subset proc mem",fd<0?-error:0,-EACCES))
+				ok=false;
+		}
 	}
 	if(write(stop[1],"x",1)!=1)ok=false;
 	close(stop[1]);
@@ -160,13 +187,86 @@ static bool ptrace_probe(void){
 		syscall(SYS_ptrace,PTRACE_ATTACH,1,0,0,0,0),-EPERM);
 }
 
-void test_security_p0_ptrace(void){
+static bool process_vm_overflow(bool write_remote,bool remote_overflow,bool aggregate){
+	int value=0x1234,source=0x5678;
+	struct iovec local[2]={{&source,sizeof(source)},{(void*)1,(size_t)SSIZE_MAX}};
+	struct iovec remote[2]={{&value,sizeof(value)},{(void*)1,(size_t)SSIZE_MAX}};
+	unsigned count=aggregate?2:1;
+	if(!aggregate)(remote_overflow?remote:local)[0].iov_len=(size_t)SSIZE_MAX+1;
+	long result=syscall(write_remote?SYS_process_vm_writev:SYS_process_vm_readv,
+		getpid(),local,remote_overflow?1:count,remote,remote_overflow?count:1,0);
+	return expect_result("process_vm oversized total",result,-EINVAL)&&
+		value==0x1234&&source==0x5678;
+}
+
+static bool perf_probe(void){
+	struct{uint32_t type,size;uint64_t config,period,sample,read_format,flags;
+		uint32_t wakeup,bp_type;uint64_t bp_addr;}attr={.size=64,.flags=1};
+	if(setresuid(1002,1002,1002)||!caps_only(0))return false;
+	long result=syscall(SYS_perf_event_open,&attr,1,-1,-1,0,0);
+	if(result>=0)close((int)result);
+	return expect_result("perf event pid 1",result,-EACCES);
+}
+
+int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
+	int ready=atoi(ready_arg),stop=atoi(stop_arg);
+	char byte;
+	if(write(ready,"x",1)!=1)return 120;
+	return read(stop,&byte,1)==1?0:121;
+}
+
+static bool proc_exec_probe(const char*node){
+	int ready[2],stop[2],fd=-1,fresh=-1;
+	char byte,path[64],buffer[256];
+	bool ok=false;
+	if(pipe(ready))return false;
+	if(pipe(stop)){close(ready[0]);close(ready[1]);return false;}
 	pid_t child=fork();
-	if(child==0)_exit(process_vm_init()?0:120);
-	check(child_ok(child),"process_vm_writev cannot write pid 1");
+	if(child==0){
+		char ready_arg[16],stop_arg[16];
+		close(ready[0]);close(stop[1]);
+		snprintf(ready_arg,sizeof(ready_arg),"%d",ready[1]);
+		snprintf(stop_arg,sizeof(stop_arg),"%d",stop[0]);
+		char*args[]={"/bin/ktest","--security-p0-exec-probe",ready_arg,stop_arg,NULL};
+		char*env[]={"SECURITY_P0_EXEC=new",NULL};
+		if(write(ready[1],"x",1)!=1||read(stop[0],&byte,1)!=1)_exit(120);
+		execve(args[0],args,env);
+		_exit(121);
+	}
+	close(ready[1]);close(stop[0]);
+	if(child<0){close(ready[0]);close(stop[1]);return false;}
+	if(read(ready[0],&byte,1)!=1)goto done;
+	snprintf(path,sizeof(path),"/proc/%d/%s",(int)child,node);
+	fd=open(path,O_RDONLY);
+	if(fd<0||read(fd,buffer,sizeof(buffer))<0||lseek(fd,0,SEEK_SET)<0)goto done;
+	if(write(stop[1],"x",1)!=1||read(ready[0],&byte,1)!=1)goto done;
+	ssize_t result=read(fd,buffer,sizeof(buffer));
+	int error=errno;
+	if(!expect_result("proc descriptor after exec",result<0?-error:0,-EACCES))goto done;
+	fresh=open(path,O_RDONLY);
+	if(fresh<0||(result=read(fresh,buffer,sizeof(buffer)))<=0)goto done;
+	ok=strcmp(node,"environ")||
+		(result==sizeof("SECURITY_P0_EXEC=new")&&!memcmp(buffer,"SECURITY_P0_EXEC=new",result));
+done:
+	if(fd>=0)close(fd);
+	if(fresh>=0)close(fresh);
+	write(stop[1],"x",1);
+	close(stop[1]);close(ready[0]);
+	return child_ok(child)&&ok;
+}
+
+void test_security_p0_ptrace(void){
+	pid_t child;
+	for(unsigned root=0;root<2;root++){
+		child=fork();
+		if(child==0)_exit(process_vm_init(root)?0:120);
+		check(child_ok(child),root?"root without caps cannot write pid 1":
+			"nonroot cannot write pid 1");
+	}
 	static const char*names[]={"matching credentials","mixed UIDs","mixed GIDs",
-		"nondumpable target","CAP_SYS_PTRACE override"};
-	for(unsigned kind=0;kind<=PTRACE_CAP;kind++)for(unsigned write=0;write<2;write++){
+		"nondumpable target","CAP_SYS_PTRACE override","target retained capabilities",
+		"root target with empty caller caps","permitted versus effective capabilities"};
+	for(unsigned kind=0;kind<=PERMITTED_MATCH;kind++)for(unsigned write=0;write<2;write++){
 		char name[112];
 		snprintf(name,sizeof(name),"process_vm_%s checks %s and permits self access",
 			write?"writev":"readv",names[kind]);
@@ -174,8 +274,8 @@ void test_security_p0_ptrace(void){
 		if(child==0)_exit(target_probe(write,kind)?0:120);
 		check(child_ok(child),name);
 	}
-	static const char*nodes[]={"maps","environ","mem"};
-	for(unsigned node=0;node<3;node++){
+	static const char*nodes[]={"maps","environ","mem","regs","numa_maps"};
+	for(unsigned node=0;node<sizeof(nodes)/sizeof(*nodes);node++){
 		child=fork();
 		if(child==0)_exit(proc_probe(nodes[node],false)?0:120);
 		check(child_ok(child),nodes[node]);
@@ -192,4 +292,14 @@ void test_security_p0_ptrace(void){
 	child=fork();
 	if(child==0)_exit(ptrace_probe()?0:120);
 	check(child_ok(child),"ptrace attach to pid 1 requires access");
+	child=fork();
+	if(child==0)_exit(perf_probe()?0:120);
+	check(child_ok(child),"perf event target requires ptrace access");
+	for(unsigned write_remote=0;write_remote<2;write_remote++)
+		for(unsigned remote=0;remote<2;remote++)for(unsigned aggregate=0;aggregate<2;aggregate++)
+			check(process_vm_overflow(write_remote,remote,aggregate),
+				"process_vm rejects individual and summed overflow before copying");
+	static const char*exec_nodes[]={"regs","environ","numa_maps"};
+	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++)
+		check(proc_exec_probe(exec_nodes[node]),"proc snapshots reject reads after target exec");
 }
