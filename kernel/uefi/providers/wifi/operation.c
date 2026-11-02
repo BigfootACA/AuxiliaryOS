@@ -340,16 +340,32 @@ out:
 	return outcome;
 }
 
-static bool write_pinned_token_locked(efi_wifi_operation*operation,size_t offset,const void*data,size_t size){
+static bool token_range_writable_locked(efi_wifi_operation*operation,size_t offset,size_t size){
 	if(offset>operation->token_size||size>operation->token_size-offset||
 		!mm_user_pages_allows_write(operation->token_pages))return false;
+	size_t absolute=operation->token_offset+offset;
+	size_t remaining=size;
+	while(remaining){
+		size_t index=absolute/PAGE_SIZE,page_offset=absolute%PAGE_SIZE;
+		size_t bytes=MIN(remaining,PAGE_SIZE-page_offset);
+		if(mm_user_pages_phys(operation->token_pages,index)==UINTN_MAX||
+			!mm_user_pages_page_writable(operation->token_pages,index))return false;
+		absolute+=bytes;
+		remaining-=bytes;
+	}
+	return true;
+}
+
+static bool write_pinned_token_locked(
+	efi_wifi_operation*operation,size_t offset,const void*data,size_t size
+){
+	if(!token_range_writable_locked(operation,offset,size))return false;
 	size_t absolute=operation->token_offset+offset;
 	const uint8_t*source=data;
 	while(size){
 		size_t index=absolute/PAGE_SIZE,page_offset=absolute%PAGE_SIZE;
 		size_t bytes=MIN(size,PAGE_SIZE-page_offset);
 		uintn_t physical=mm_user_pages_phys(operation->token_pages,index);
-		if(physical==UINTN_MAX||!mm_user_pages_page_writable(operation->token_pages,index))return false;
 		memcpy((uint8_t*)mm_phys_to_virt(physical)+page_offset,source,bytes);
 		absolute+=bytes;
 		source+=bytes;
@@ -374,42 +390,59 @@ static bool write_token(efi_wifi_operation*operation,operation_result result){
 		bool result_written=false,status_written=false;
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages)){
-			result_written=write_pinned_token_locked(
-				operation,offsetof(efi_80211_get_networks_token,result),&address,sizeof(address)
+			bool writable=token_range_writable_locked(
+				operation,offsetof(efi_80211_get_networks_token,status),sizeof(status)
+			)&&token_range_writable_locked(
+				operation,offsetof(efi_80211_get_networks_token,result),sizeof(address)
 			);
-			if(!result_written)status=EFI_INVALID_PARAMETER;
+			if(!writable)status=EFI_INVALID_PARAMETER;
 			status_written=write_pinned_token_locked(
 				operation,offsetof(efi_80211_get_networks_token,status),&status,sizeof(status)
 			);
+			if(status_written&&writable){
+				result_written=write_pinned_token_locked(
+					operation,offsetof(efi_80211_get_networks_token,result),&address,sizeof(address)
+				);
+				if(!result_written){
+					status=EFI_INVALID_PARAMETER;
+					(void)write_pinned_token_locked(
+						operation,offsetof(efi_80211_get_networks_token,status),&status,sizeof(status)
+					);
+				}
+			}
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=status_written;
+		wrote=status_written&&result_written;
 		if(result_written&&status_written&&!status)operation->result=0;
-		else if(result_written&&networks){
-			uintn_t empty=0;
-			spinlock_lock(&domain->mm->lock);
-			if(mm_user_pages_valid(operation->token_pages))
-				(void)write_pinned_token_locked(
-					operation,offsetof(efi_80211_get_networks_token,result),&empty,sizeof(empty)
-				);
-			spinlock_unlock(&domain->mm->lock);
-		}
 	}else if(operation->kind==EFI_WIFI_OPERATION_CONNECT){
 		efi_80211_connect_network_result_code code=result.result;
 		efi_status status=result.status;
 		bool code_written=false,status_written=false;
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages)){
-			code_written=write_pinned_token_locked(
-				operation,offsetof(efi_80211_connect_network_token,result_code),&code,sizeof(code)
+			bool writable=token_range_writable_locked(
+				operation,offsetof(efi_80211_connect_network_token,status),sizeof(status)
+			)&&token_range_writable_locked(
+				operation,offsetof(efi_80211_connect_network_token,result_code),sizeof(code)
 			);
-			if(!code_written)status=EFI_INVALID_PARAMETER;
+			if(!writable)status=EFI_INVALID_PARAMETER;
 			status_written=write_pinned_token_locked(
 				operation,offsetof(efi_80211_connect_network_token,status),&status,sizeof(status)
 			);
+			if(status_written&&writable){
+				code_written=write_pinned_token_locked(
+					operation,offsetof(efi_80211_connect_network_token,result_code),&code,sizeof(code)
+				);
+				if(!code_written){
+					status=EFI_INVALID_PARAMETER;
+					(void)write_pinned_token_locked(
+						operation,offsetof(efi_80211_connect_network_token,status),&status,sizeof(status)
+					);
+				}
+			}
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=status_written;
+		wrote=status_written&&code_written;
 	}else{
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages))
@@ -456,6 +489,12 @@ static void finish_operation(efi_wifi_operation*operation,operation_result resul
 	state->operation_count--;
 	mutex_unlock(&state->lock);
 	efi_domain_unref(domain);
+}
+
+void efi_wifi_test_finish_operation(
+	efi_wifi_operation*operation,efi_status status,efi_80211_connect_network_result_code result
+){
+	finish_operation(operation,(operation_result){.status=status,.result=result});
 }
 
 static void drop_operation(efi_domain*domain,efi_wifi_operation*operation){

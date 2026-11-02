@@ -104,6 +104,7 @@ typedef struct efi_wifi_child{
 	uintn_t handle;
 	uintn_t supplicant;
 	uintn_t backing;
+	unsigned refs;
 }efi_wifi_child;
 
 struct efi_wifi_station{
@@ -146,6 +147,7 @@ struct efi_wifi_state{
 extern int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state);
 extern void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state);
 extern void efi_wifi_station_put(efi_wifi_station*station);
+extern void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child);
 extern void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station);
 extern void efi_wifi_credential_clear(efi_wifi_station*station);
 extern void efi_wifi_operation_scrub(efi_wifi_operation*operation);
@@ -164,6 +166,10 @@ extern efi_status efi_wifi_adapter_call(
 );
 extern efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint64_t output);
 extern efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uint64_t handle);
+extern void efi_wifi_test_set_child_call_hook(void(*hook)(void*),void*data);
+extern void efi_wifi_test_finish_operation(
+	efi_wifi_operation*operation,efi_status status,efi_80211_connect_network_result_code result
+);
 extern efi_status efi_wifi_link_state(efi_domain*domain,efi_wifi_station*station,efi_80211_link_state*state);
 extern efi_status efi_wifi_media_state(efi_domain*domain,efi_wifi_station*station,efi_status*media);
 extern efi_status efi_wifi_media_type(efi_domain*domain,efi_wifi_station*station,uint8_t*type);

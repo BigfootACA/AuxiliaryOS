@@ -113,9 +113,7 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		container_val(child,list_first(station->children),efi_wifi_child,node);
 		list_obj_strip(&station->children,&child->node);
 		efi_protocol_remove_handle(domain,child->handle);
-		(void)efi_domain_free_owned(domain,child->backing,1);
-		crypto_memzero(child,sizeof(*child));
-		free(child);
+		efi_wifi_child_put(domain,station->state,child);
 	}
 	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
 	if(station->bus)(void)station_call(station->bus,station->path,"Release",NULL,NULL,0,NULL);
@@ -135,6 +133,18 @@ void efi_wifi_station_put(efi_wifi_station*station){
 	bool destroy=--station->refs==0;
 	mutex_unlock(&state->lock);
 	if(destroy)destroy_station(state->domain,station);
+}
+
+void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child){
+	if(!child)return;
+	mutex_lock_uninterruptible(&state->lock);
+	bool destroy=--child->refs==0;
+	mutex_unlock(&state->lock);
+	if(destroy){
+		(void)efi_domain_free_owned(domain,child->backing,1);
+		crypto_memzero(child,sizeof(*child));
+		free(child);
+	}
 }
 
 static void cancel_station_locked(efi_wifi_state*state,efi_wifi_station*station){
@@ -403,6 +413,7 @@ efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint
 		return EFI_INVALID_PARAMETER;
 	efi_wifi_child*child=zalloc(sizeof(*child));
 	if(!child)return EFI_OUT_OF_RESOURCES;
+	child->refs=1;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&child->backing);
 	if(status!=EFI_SUCCESS)goto fail;
 	child->supplicant=child->backing;
@@ -456,8 +467,7 @@ efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uin
 		);
 		list_obj_strip(&station->children,&child->node);
 		mutex_unlock(&state->lock);
-		efi_domain_free_owned(domain,child->backing,1);
-		free(child);
+		efi_wifi_child_put(domain,state,child);
 		return EFI_SUCCESS;
 	}
 	mutex_unlock(&state->lock);

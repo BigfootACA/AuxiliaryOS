@@ -5,7 +5,10 @@
 #include<kernel/ns/capable.h>
 #include<kernel/task/task-api.h>
 
-static efi_wifi_station*find_station_locked(efi_wifi_state*state,uintn_t interface){
+static efi_wifi_station*find_station_locked(
+	efi_wifi_state*state,uintn_t interface,efi_wifi_child**found_child
+){
+	if(found_child)*found_child=NULL;
 	for(list*l=list_first(state->stations);l;l=list_next(l)){
 		container_val(station,l,efi_wifi_station,node);
 		if(station->removed)continue;
@@ -13,10 +16,21 @@ static efi_wifi_station*find_station_locked(efi_wifi_state*state,uintn_t interfa
 			station->binding==interface)return station;
 		for(list*c=list_first(station->children);c;c=list_next(c)){
 			container_val(child,c,efi_wifi_child,node);
-			if(child->supplicant==interface)return station;
+			if(child->supplicant==interface){
+				if(found_child)*found_child=child;
+				return station;
+			}
 		}
 	}
 	return NULL;
+}
+
+static void(*child_call_hook)(void*);
+static void*child_call_hook_data;
+
+void efi_wifi_test_set_child_call_hook(void(*hook)(void*),void*data){
+	__atomic_store_n(&child_call_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&child_call_hook,hook,__ATOMIC_RELEASE);
 }
 
 static unsigned wifi_argument_count(unsigned method){
@@ -36,10 +50,18 @@ static efi_status invoke_wifi(efi_domain*domain,void*data,unsigned method,const 
 		mutex_unlock(&state->lock);
 		return EFI_ABORTED;
 	}
-	efi_wifi_station*station=find_station_locked(state,args[0]);
-	if(station)station->refs++;
+	efi_wifi_child*child=NULL;
+	efi_wifi_station*station=find_station_locked(state,args[0],&child);
+	if(station){
+		station->refs++;
+		if(child)child->refs++;
+	}
 	mutex_unlock(&state->lock);
 	if(!station)return EFI_INVALID_PARAMETER;
+	if(child){
+		void(*hook)(void*)=__atomic_load_n(&child_call_hook,__ATOMIC_ACQUIRE);
+		if(hook)hook(__atomic_load_n(&child_call_hook_data,__ATOMIC_RELAXED));
+	}
 	efi_status status=EFI_UNSUPPORTED;
 	if(args[1]>UINTN_MAX&&method<=EFI_WIFI_DISCONNECT_NETWORK)status=EFI_INVALID_PARAMETER;
 	else if(method==EFI_WIFI_GET_NETWORKS)status=efi_wifi_get_networks(domain,state,station,args[1]);
@@ -49,6 +71,7 @@ static efi_status invoke_wifi(efi_domain*domain,void*data,unsigned method,const 
 	else if(method<=EFI_WIFI_ADAPTER_TYPES)status=efi_wifi_adapter_call(domain,state,station,(efi_wifi_method)method,args);
 	else if(method==EFI_WIFI_SUPPLICANT_CREATE_CHILD)status=efi_wifi_create_child(domain,station,args[1]);
 	else if(method==EFI_WIFI_SUPPLICANT_DESTROY_CHILD)status=efi_wifi_destroy_child(domain,station,args[1]);
+	efi_wifi_child_put(domain,state,child);
 	efi_wifi_station_put(station);
 	return status;
 }

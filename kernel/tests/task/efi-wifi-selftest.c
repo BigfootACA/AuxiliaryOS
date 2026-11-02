@@ -165,14 +165,24 @@ static bool supplicant_typed_sizes(void){
 	return station&&!memcmp(station->credential.bssid,address.addr,sizeof(address.addr));
 }
 
-static bool zero_length_ssid_ie_is_valid(void){
-	static const uint8_t ies[]={
+static bool zero_length_information_elements_are_valid(void){
+	static const uint8_t beginning[]={
 		0,0,48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0,
+	};
+	static const uint8_t middle[]={
+		1,1,0,0,0,48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0,
+	};
+	static const uint8_t end[]={
+		48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0,0,0,
 	};
 	efi_wifi_scan_security security;
 	return efi_wifi_parse_scan_ies(
-		ies,sizeof(ies),&security
+		beginning,sizeof(beginning),&security
 	)==EFI_WIFI_SCAN_IE_SUPPORTED&&
+		security.akm_count==1&&security.akm[0]==2&&security.cipher_count==1&&security.cipher[0]==4&&
+		efi_wifi_parse_scan_ies(middle,sizeof(middle),&security)==EFI_WIFI_SCAN_IE_SUPPORTED&&
+		security.akm_count==1&&security.akm[0]==2&&security.cipher_count==1&&security.cipher[0]==4&&
+		efi_wifi_parse_scan_ies(end,sizeof(end),&security)==EFI_WIFI_SCAN_IE_SUPPORTED&&
 		security.akm_count==1&&security.akm[0]==2&&security.cipher_count==1&&security.cipher[0]==4;
 }
 
@@ -759,6 +769,182 @@ static bool child_removal_race(void){
 	return success;
 }
 
+typedef struct wifi_child_method_race{
+	efi_wifi_child*child_object;
+	uintn_t interface;
+	bool entered;
+	bool release;
+	uintn_t observed_backing;
+	efi_status status;
+}wifi_child_method_race;
+
+static void block_wifi_child_method(void*data){
+	wifi_child_method_race*race=data;
+	__atomic_store_n(&race->entered,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&race->release,__ATOMIC_ACQUIRE))task_yield();
+	race->observed_backing=race->child_object->backing;
+}
+
+static int wifi_child_method_worker(void*data){
+	wifi_child_method_race*race=data;
+	uintn_t size=64;
+	memcpy((void*)mm_phys_to_virt(scratch+OFF_DATA+0x340),&size,sizeof(size));
+	uint64_t args[4]={race->interface,efi_supplicant_80211_supported_akm_suites,
+		scratch+OFF_DATA+0x300,scratch+OFF_DATA+0x340};
+	race->status=invoke(EFI_WIFI_SUPPLICANT_GET,args);
+	return race->status==EFI_SUCCESS?0:EIO;
+}
+
+static bool child_method_removal_lifetime(void){
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_wifi_station*station=state&&state->stations?
+		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+	uintn_t binding=0,handle=0,interface=0,backing=0;
+	if(!station||efi_protocol_lookup(
+		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
+	)||!binding)return false;
+	uint64_t create_args[2]={binding,scratch+OFF_DATA+0x400};
+	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,create_args)!=EFI_SUCCESS)return false;
+	handle=*(uintn_t*)at(OFF_DATA+0x400);
+	if(!handle||efi_protocol_lookup(domain,handle,&gEfiSupplicantProtocolGuid,&interface)||!interface){
+		if(handle)(void)efi_wifi_destroy_child(domain,station,handle);
+		return false;
+	}
+	efi_wifi_child*child=NULL;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(station->children);l;l=list_next(l)){
+		container_val(candidate,l,efi_wifi_child,node);
+		if(candidate->handle==handle){
+			child=candidate;
+			backing=child->backing;
+			break;
+		}
+	}
+	mutex_unlock(&state->lock);
+	if(!child){
+		(void)efi_wifi_destroy_child(domain,station,handle);
+		return false;
+	}
+	wifi_child_method_race race={.child_object=child,.interface=interface};
+	efi_wifi_test_set_child_call_hook(block_wifi_child_method,&race);
+	task*worker=task_create_kernel_ex(
+		"efi-wifi-child-call",wifi_child_method_worker,&race,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker){
+		efi_wifi_test_set_child_call_hook(NULL,NULL);
+		(void)efi_wifi_destroy_child(domain,station,handle);
+		return false;
+	}
+	if(task_start(worker)){
+		task_free(worker);
+		efi_wifi_test_set_child_call_hook(NULL,NULL);
+		(void)efi_wifi_destroy_child(domain,station,handle);
+		return false;
+	}
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	while(!__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_yield();
+	bool entered=__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE);
+	efi_status removed=entered?efi_wifi_destroy_child(domain,station,handle):EFI_ABORTED;
+	efi_status retained=entered?efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	):EFI_ABORTED;
+	__atomic_store_n(&race.release,true,__ATOMIC_RELEASE);
+	int worker_code=0;
+	int worker_join=task_join(worker,&worker_code);
+	efi_wifi_test_set_child_call_hook(NULL,NULL);
+	efi_status freed=efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE);
+	if(removed!=EFI_SUCCESS)(void)efi_wifi_destroy_child(domain,station,handle);
+	return entered&&removed==EFI_SUCCESS&&retained==EFI_SUCCESS&&!worker_join&&!worker_code&&
+		race.status==EFI_SUCCESS&&race.observed_backing==backing&&freed==EFI_NOT_FOUND;
+}
+
+static bool finish_readonly_token_page(efi_wifi_operation_kind kind){
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_wifi_station*station=state&&state->stations?
+		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+	uintn_t pages=0,event=make_event();
+	mm_user_pages*pinned=NULL;
+	efi_wifi_operation*operation=NULL;
+	bool readonly=false,registered=false;
+	if(!state||!station||!event||!wait_idle(state,5000)||
+		efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&pages)!=EFI_SUCCESS)goto done;
+	size_t token_size=kind==EFI_WIFI_OPERATION_SCAN?
+		sizeof(efi_80211_get_networks_token):sizeof(efi_80211_connect_network_token);
+	size_t result_offset=kind==EFI_WIFI_OPERATION_SCAN?
+			offsetof(efi_80211_get_networks_token,result):
+			offsetof(efi_80211_connect_network_token,result_code);
+	uintn_t token_address=pages+PAGE_SIZE-result_offset;
+	if(kind==EFI_WIFI_OPERATION_SCAN){
+		efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(token_address);
+		memzero(token,sizeof(*token));
+		token->event=(efi_event)event;
+		token->status=EFI_NOT_READY;
+		token->result=(void*)UINTN_MAX;
+	}else{
+		efi_80211_connect_network_token*token=(void*)mm_phys_to_virt(token_address);
+		memzero(token,sizeof(*token));
+		token->event=(efi_event)event;
+		token->status=EFI_NOT_READY;
+		token->result_code=(efi_80211_connect_network_result_code)99;
+	}
+	if(efi_domain_protect_owned(domain,pages+PAGE_SIZE,1,efi_bs_data,VM_READ)!=EFI_SUCCESS)goto done;
+	readonly=true;
+	pinned=mm_user_pages_pin_sparse(domain->mm,pages,2*PAGE_SIZE,MM_PIN_READ|MM_PIN_WRITE);
+	operation=zalloc(sizeof(*operation));
+	if(!pinned||!operation||efi_event_pin(domain,event,&operation->event)!=EFI_SUCCESS)goto done;
+	operation->station=station;
+	operation->has_event=true;
+	operation->token_pages=pinned;
+	pinned=NULL;
+	operation->token=token_address;
+	operation->token_offset=token_address-pages;
+	operation->token_size=token_size;
+	operation->kind=kind;
+	mutex_lock_uninterruptible(&state->lock);
+	if(!state->stopping&&!station->removed&&!station->busy&&!state->operation_count){
+		station->refs++;
+		station->busy=true;
+		list_obj_add(&state->operations,&operation->node);
+		state->operation_count++;
+		registered=true;
+	}
+	mutex_unlock(&state->lock);
+	if(!registered)goto done;
+	efi_domain_ref(domain);
+	efi_wifi_test_finish_operation(operation,EFI_SUCCESS,connect_success);
+	operation=NULL;
+	bool failed_status,failed_result;
+	if(kind==EFI_WIFI_OPERATION_SCAN){
+		efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(token_address);
+		failed_status=token->status==EFI_INVALID_PARAMETER;
+		failed_result=(uintn_t)token->result==UINTN_MAX;
+	}else{
+		efi_80211_connect_network_token*token=(void*)mm_phys_to_virt(token_address);
+		failed_status=token->status==EFI_INVALID_PARAMETER;
+		failed_result=token->result_code==(efi_80211_connect_network_result_code)99;
+	}
+	registered=failed_status&&failed_result&&!signaled(event);
+done:
+	if(operation){
+		if(operation->event)efi_event_release(domain,operation->event);
+		if(operation->token_pages)mm_user_pages_unref(operation->token_pages);
+		free(operation);
+	}
+	if(pinned)mm_user_pages_unref(pinned);
+	if(readonly)(void)efi_domain_protect_owned(
+		domain,pages+PAGE_SIZE,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	if(event)(void)efi_event_close(domain,event);
+	if(pages)(void)efi_domain_free_owned(domain,pages,2);
+	return registered;
+}
+
+static bool completion_rejects_unwritable_second_page(void){
+	return finish_readonly_token_page(EFI_WIFI_OPERATION_SCAN)&&
+		finish_readonly_token_page(EFI_WIFI_OPERATION_CONNECT);
+}
+
 static bool connect_network(unsigned akm_type,unsigned timeout,bool expect_success,efi_80211_connect_network_result_code*code){
 	efi_80211_network*network=at(OFF_NETWORK);
 	efi_80211_akm_suite_selector*suites=at(OFF_AKM);
@@ -852,7 +1038,10 @@ static int wifi_selftest(void){
 		supplicant_typed_sizes(),
 		"Supplicant SetData enforces typed sizes and rejects ignored settings"
 	);
-	check(zero_length_ssid_ie_is_valid(),"a zero-length hidden-SSID IE does not stop RSN parsing");
+	check(
+		zero_length_information_elements_are_valid(),
+		"zero-length information elements at every stream position are accepted"
+	);
 	check(truncated_information_element_rejected(),"truncated information elements are malformed");
 	check(oversized_rsn_counts_rejected(),"oversized RSN suite counts are rejected");
 	check(unsupported_rsn_is_not_open(),"unsupported RSN security is distinct from an open network");
@@ -876,11 +1065,19 @@ static int wifi_selftest(void){
 	check(invalid_ranges&4,"GetNetworks rejects a truncated variable-length SSID list");
 	if(!check(supplicant_lists(),"Supplicant exports the supported WPA2 and WPA3 AKM suites"))goto out;
 	if(!check(supplicant_binding(),"Supplicant service binding creates and destroys a child"))goto out;
+	check(
+		child_method_removal_lifetime(),
+		"a running Supplicant child method retains its backing through removal"
+	);
 	if(!check(media_type(),"AdapterInformation reports wireless media type"))goto out;
 	if(!check(media_state(EFI_NO_MEDIA),"AdapterInformation starts with no media"))goto out;
 	if(!check(
 		get_networks(false),"scan reports an open hwsim network and signals its token event"
 	))goto out;
+	check(
+		completion_rejects_unwritable_second_page(),
+		"scan and connect completion reject an unwritable second token page without signaling"
+	);
 	if(!check(connect_network(0,10,true,NULL),"open network connect completes"))goto out;
 	if(!check(link_is(ieee80211_authenticated_associated),"link state reports an authorized association"))goto out;
 	if(!check(disconnect_network(),"open network disconnect completes"))goto out;
