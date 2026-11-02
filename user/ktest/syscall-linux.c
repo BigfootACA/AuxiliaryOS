@@ -1460,6 +1460,26 @@ static void cap_bounding_calls(void)
 
 		if (capget(&ch, current) < 0)
 			_exit(1);
+		if (prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
+			_exit(2);
+		current[0].effective = 0;
+		current[1].effective = 0;
+		current[0].permitted = 1U << 13;
+		current[0].inheritable = 1U << 13;
+		if (capset(&ch, current) < 0)
+			_exit(3);
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
+			_exit(4);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "capset allows a permitted capability in inheritable without SETPCAP");
+	child = fork();
+	if (child == 0) {
+		struct __user_cap_data_struct current[2] = {{0}};
+
+		if (capget(&ch, current) < 0)
+			_exit(1);
 		current[0].effective = 0;
 		current[1].effective = 0;
 		if (capset(&ch, current) < 0)
@@ -1470,6 +1490,44 @@ static void cap_bounding_calls(void)
 	}
 	check(child_ok(child),
 	      "PR_CAPBSET_DROP without CAP_SETPCAP fails with EPERM");
+
+	child = fork();
+	if (child == 0) {
+		struct __user_cap_data_struct current[2] = {{0}};
+
+		if (capget(&ch, current) < 0)
+			_exit(1);
+		current[0].effective = 0;
+		current[1].effective = 0;
+		current[0].permitted = 1U << 13;
+		current[0].inheritable = 1U << 13;
+		if (capset(&ch, current) < 0)
+			_exit(2);
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
+			_exit(3);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "a permitted capability may be made inheritable without SETPCAP");
+
+	child = fork();
+	if (child == 0) {
+		struct __user_cap_data_struct current[2] = {{0}};
+
+		if (capget(&ch, current) < 0)
+			_exit(1);
+		if (prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
+			_exit(2);
+		current[0].inheritable = 1U << 13;
+		if (capset(&ch, current) != -1 || errno != EPERM)
+			_exit(3);
+		current[0].inheritable = 1U << 14;
+		if (capset(&ch, current) != -1 || errno != EPERM)
+			_exit(4);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "capset rejects inheritable outside permitted/inheritable or bounding");
 
 	child = fork();
 	if (child == 0) {
