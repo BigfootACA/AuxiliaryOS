@@ -441,26 +441,121 @@ const iommu_ops smmu_ops={
 	.report_faults=smmu_report_faults,
 };
 
-static void smmu_release_irqs(arm_smmu_hw*hw){
-	smmu_fault_stop(hw);
-	while(hw->irq_count){
-		unsigned irq=hw->irqs[--hw->irq_count];
-		irq_disable(irq);
+static int smmu_request_irq(arm_smmu_hw*hw,unsigned irq,irq_type type,uint16_t owner){
+	int r;
+	for(unsigned index=0;index<hw->irq_count;index++)if(hw->irqs[index]==irq){
+		if(hw->irq_owner[index]==owner)return 0;
+		break;
+	}
+	if(hw->irq_count>=SMMU_MAX_IRQS)return E2BIG;
+	for(unsigned index=0;index<hw->irq_count;index++)if(hw->irqs[index]==irq){
+		unsigned slot=hw->irq_count++;
+		hw->irqs[slot]=irq;
+		hw->irq_owner[slot]=owner;
+		hw->irq_claims[slot]=0U;
+		return 0;
+	}
+	if((r=irq_register_exclusive(irq,smmu_fault_irq,hw,"arm-smmu")))
+		return r==EEXIST||r==EBUSY?EBUSY:r;
+	if((r=irq_set_type(irq,type))){
 		(void)irq_unregister_handler(irq,smmu_fault_irq,hw);
+		return r;
+	}
+	unsigned index=hw->irq_count++;
+	hw->irqs[index]=irq;
+	hw->irq_owner[index]=owner;
+	hw->irq_claims[index]=0U;
+	irq_enable(irq);
+	return 0;
+}
+
+bool smmu_context_irq_owned(arm_smmu_hw*hw,unsigned context){
+	if(!hw||context>=SMMU_MAX_CONTEXTS)return false;
+	for(unsigned index=0;index<hw->irq_count;index++)
+		if(hw->irq_owner[index]==(uint16_t)context&&!hw->irq_claims[index])return true;
+	return false;
+}
+
+void smmu_release_context_irq(arm_smmu_hw*hw,unsigned context){
+	if(!hw||context>=SMMU_MAX_CONTEXTS)return;
+	unsigned index=0;
+	while(index<hw->irq_count){
+		unsigned irq,last;
+		if(hw->irq_owner[index]!=(uint16_t)context){
+			index++;
+			continue;
+		}
+		irq=hw->irqs[index];
+		last=--hw->irq_count;
+		hw->irqs[index]=hw->irqs[last];
+		hw->irq_owner[index]=hw->irq_owner[last];
+		hw->irq_claims[index]=hw->irq_claims[last];
+		hw->irqs[last]=0U;
+		hw->irq_owner[last]=SMMU_IRQ_GLOBAL;
+		hw->irq_claims[last]=0U;
+		unsigned other=0;
+		for(;other<hw->irq_count;other++)if(hw->irqs[other]==irq)break;
+		if(other==hw->irq_count){
+			irq_disable(irq);
+			(void)irq_unregister_handler(irq,smmu_fault_irq,hw);
+		}
 	}
 }
 
-static int smmu_setup_irqs(arm_smmu_hw*hw){
+void smmu_release_irqs(arm_smmu_hw*hw){
+	smmu_fault_stop(hw);
+	for(unsigned index=0;index<hw->irq_count;index++){
+		unsigned other=0;
+		for(;other<index;other++)if(hw->irqs[other]==hw->irqs[index])break;
+		if(other<index)continue;
+		irq_disable(hw->irqs[index]);
+		(void)irq_unregister_handler(hw->irqs[index],smmu_fault_irq,hw);
+	}
+	memzero(hw->irq_claims,sizeof(hw->irq_claims));
+	hw->irq_count=0;
+}
+
+int smmu_request_context_irq(arm_smmu_hw*hw,unsigned context){
+	irq_type type;
+	unsigned index,irq;
+	int r;
+	if(!hw||context>=hw->num_context_banks)return EINVAL;
+	if(context>=SMMU_MAX_CONTEXTS)return E2BIG;
+	if(hw->context_firmware[context/32U]&BIT(context%32U))return EBUSY;
+	if(!hw->context_irqs)return 0;
+	if(hw->context_irq_base>=hw->irq_dt_count||
+	   context>=hw->irq_dt_count-hw->context_irq_base)return ERANGE;
+	index=hw->context_irq_base+context;
+	if(index>INT_MAX)return EOVERFLOW;
+	if((r=of_irq_get(&hw->dev->of,(int)index,&irq,&type)))return r;
+	return smmu_request_irq(hw,irq,type,(uint16_t)context);
+}
+
+int smmu_setup_irqs(arm_smmu_hw*hw){
+	unsigned irqs[SMMU_MAX_IRQS];
 	irq_type types[SMMU_MAX_IRQS];
-	unsigned count;
+	unsigned count,registered;
+	uint32_t global;
 	int r;
 	if(!hw->fault_queue)return EPROBE_DEFER;
-	if((r=of_irq_get_array(&hw->dev->of,hw->irqs,types,SMMU_MAX_IRQS,&count))!=0)return r;
-	for(unsigned index=0;index<count;index++){
-		if((r=irq_register(hw->irqs[index],smmu_fault_irq,hw,"arm-smmu"))!=0)return r;
-		hw->irq_count++;
-		if((r=irq_set_type(hw->irqs[index],types[index]))!=0)return r;
-		irq_enable(hw->irqs[index]);
+	if((r=of_irq_get_array(&hw->dev->of,irqs,types,SMMU_MAX_IRQS,&count)))return r;
+	r=of_read_u32(&hw->dev->of,"#global-interrupts",&global);
+	if(!r){
+		if(global>SMMU_MAX_IRQS||hw->num_context_banks>SMMU_MAX_CONTEXTS)
+			return E2BIG;
+		if(hw->num_context_banks>SMMU_MAX_IRQS-global)return E2BIG;
+		if(global>count||hw->num_context_banks>count-global)return EINVAL;
+		hw->context_irq_base=global;
+		hw->context_irqs=true;
+		registered=global;
+	}else if(r==ENOENT)registered=count;
+	else return r;
+	hw->irq_dt_count=count;
+	for(unsigned index=0;index<registered;index++){
+		if((r=smmu_request_irq(hw,irqs[index],types[index],SMMU_IRQ_GLOBAL))){
+			smmu_release_irqs(hw);
+			return r;
+		}
 	}
 	return 0;
 }

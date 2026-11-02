@@ -383,6 +383,7 @@ void smmu_domain_free(iommu_domain*core){
 		mutex_unlock(&hw->lock);
 		return;
 	}
+	smmu_release_context_irq(hw,domain->context_bank);
 	if(domain->owns_context)hw->context_owned[domain->context_bank]=false;
 	if(hw->shared_domain==domain)hw->shared_domain=NULL;
 	mutex_unlock(&hw->lock);
@@ -412,9 +413,15 @@ int smmu_program_context(arm_smmu_domain*domain){
 	uint32_t cb=smmu_context_base(hw,domain->context_bank);
 	uint32_t actual_cbar,actual_sctlr,sctlr,tcr,actlr,stall=0;
 	uint64_t ttbr;
+	bool had_irq=false;
+	int error;
 	if(domain->context_bank>=hw->num_context_banks)return ENOSPC;
 	if(!domain->table.root)return EINVAL;
 	if(smmu_check(hw,cb+SMMU_CB_TLBSTATUS,sizeof(uint32_t))!=0)return ERANGE;
+	if(!domain->handoff_context){
+		had_irq=smmu_context_irq_owned(hw,domain->context_bank);
+		if((error=smmu_request_context_irq(hw,domain->context_bank)))return error;
+	}
 	if(domain->handoff_context)stall=smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG;
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
@@ -453,15 +460,21 @@ int smmu_program_context(arm_smmu_domain*domain){
 			hw->dev,"context %u essential register readback failed in %s mode: CBAR %#x SCTLR %#x",
 			domain->context_bank,domain->core.dma_direct?"stage-1-bypass":"translated",actual_cbar,actual_sctlr
 		);
-		return EIO;
+		error=EIO;
+		goto out;
 	}
 	dev_info(hw->dev,"context %u SCTLR %#x fault mode %s",domain->context_bank,
 		actual_sctlr,actual_sctlr&SMMU_SCTLR_CFCFG?"stall":"terminate");
 	if(domain->core.dma_direct){
 		dev_verbose(hw->dev,"stage-1 bypass context %u programmed with complete translation registers",domain->context_bank);
-		return smmu_global_flush(hw);
+		error=smmu_global_flush(hw);
+		goto out;
 	}
-	return smmu_context_flush(domain);
+	error=smmu_context_flush(domain);
+out:
+	if(error&&!domain->handoff_context&&!had_irq)
+		smmu_release_context_irq(hw,domain->context_bank);
+	return error;
 }
 
 static bool smmu_streams_overlap(uint16_t first_id,uint16_t first_mask,uint16_t second_id,uint16_t second_mask){
@@ -543,6 +556,10 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 		if (stream->firmware) {
 			stream->saved_s2cr = s2cr;
 			stream->context_bank = (uint8_t)(s2cr & SMMU_S2CR_CBNDX_MASK);
+			if (stream->context_bank < hw->num_context_banks &&
+			    stream->context_bank < SMMU_MAX_CONTEXTS)
+				hw->context_firmware[stream->context_bank/32U] |=
+					BIT(stream->context_bank%32U);
 			if (!(s2cr & SMMU_S2CR_TYPE_MASK) &&
 			    stream->context_bank < hw->num_context_banks)
 				hw->context_owned[stream->context_bank] = true;

@@ -156,6 +156,7 @@
 
 #define SMMU_MAX_IRQS             256U
 #define SMMU_MAX_CONTEXTS         256U
+#define SMMU_IRQ_GLOBAL           0xffffU
 #define SMMU_MAIR                 ARM_LPAE_MAIR
 #define SMMU_QCOM_ACTLR_SHAREABLE (BIT(30)|BIT(29)|BIT(28))
 
@@ -291,8 +292,14 @@ struct arm_smmu_hw{
 	clk**clocks;
 	unsigned clock_count;
 	unsigned irqs[SMMU_MAX_IRQS];
+	uint16_t irq_owner[SMMU_MAX_IRQS];
+	uint8_t irq_claims[SMMU_MAX_IRQS];
 	unsigned irq_count;
+	unsigned context_irq_base;
+	unsigned irq_dt_count;
+	bool context_irqs;
 	bool context_owned[SMMU_MAX_CONTEXTS];
+	uint32_t context_firmware[(SMMU_MAX_CONTEXTS+31U)/32U];
 	/* Streams given an untranslated context at handoff, and how many of them coherent. */
 	unsigned handoff_streams;
 	unsigned handoff_coherent;
@@ -315,6 +322,11 @@ struct arm_smmu_hw{
 };
 
 extern void smmu_fault_init(arm_smmu_hw*hw);
+extern int smmu_setup_irqs(arm_smmu_hw*hw);
+extern int smmu_request_context_irq(arm_smmu_hw*hw,unsigned context);
+extern bool smmu_context_irq_owned(arm_smmu_hw*hw,unsigned context);
+extern void smmu_release_context_irq(arm_smmu_hw*hw,unsigned context);
+extern void smmu_release_irqs(arm_smmu_hw*hw);
 extern void smmu_fault_stop(arm_smmu_hw*hw);
 extern bool smmu_fault_irq(unsigned irq,void*arg);
 
