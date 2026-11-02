@@ -23,6 +23,9 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/soc/clock.h>
+#include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
 
@@ -69,6 +72,8 @@
 #define UART_CR_TX_ENABLE                0x0004
 #define UART_CR_RX_DISABLE               0x0002
 #define UART_CR_RX_ENABLE                0x0001
+#define UART_TX_TIMEOUT_MS               10U
+#define UART_TX_POLL_LIMIT               1000000U
 
 #define ADR_REG(port,name) (port->io.ptr+(port->uartdm?name##_DM:name))
 
@@ -80,29 +85,48 @@ struct uartdm_port{
 		uintn_t base;
 		void*ptr;
 	}io;
+	clk*core;
+	clk*iface;
 	bool uartdm;
-	bool skip_init;
-	bool mem32;
+	bool resources_on;
+	bool tx_started;
+	bool broken;
 };
 
 static int uartdm_tx_wait(device*dev,bool nonblock){
 	struct uartdm_port*port;
-	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))RET(EINVAL);
-	while(!(mmio_read32(ADR_REG(port,UART_SR))&UART_SR_TX_READY)){
+	uint64_t frequency,start,timeout;
+	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
+	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)||!port->io.ptr)RET(ENODEV);
+	if(__atomic_load_n(&port->broken,__ATOMIC_ACQUIRE))RET(EIO);
+	if(!port->tx_started){
+		mmio_write32(ADR_REG(port,UART_CR),UART_CR_TX_ENABLE);
+		port->tx_started=true;
+	}
+	frequency=timer_is_initialized()?timer_read_freq():0;
+	start=frequency?timer_read_tick():0;
+	timeout=MAX(1U,frequency/1000U*UART_TX_TIMEOUT_MS);
+	for(unsigned poll=0;poll<UART_TX_POLL_LIMIT;poll++){
+		uint32_t status=mmio_read32(ADR_REG(port,UART_SR));
+		if((status&UART_SR_TX_READY)&&(!port->uartdm||
+		   (status&UART_SR_TX_EMPTY)||
+		   (mmio_read32(ADR_REG(port,UART_ISR))&UART_ISR_TX_READY))){
+			if(port->uartdm)
+				mmio_write32(ADR_REG(port,UART_CR),UART_CR_CMD_RESET_TX_READY);
+			RET(0);
+		}
 		if(nonblock)RET(EAGAIN);
+		if(frequency&&timer_read_tick()-start>=timeout)break;
 		cpu_relax();
 	}
-	while(!(mmio_read32(ADR_REG(port,UART_ISR))&UART_ISR_TX_READY)){
-		if(nonblock)RET(EAGAIN);
-		cpu_relax();
-	}
-	mmio_write32(ADR_REG(port,UART_CR),UART_CR_CMD_RESET_TX_READY);
-	RET(0);
+	__atomic_store_n(&port->broken,true,__ATOMIC_RELEASE);
+	RET(ETIMEDOUT);
 }
 
 static int uartdm_rx_wait(device*dev,bool nonblock){
 	struct uartdm_port*port;
-	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))RET(EINVAL);
+	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
+	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)||!port->io.ptr)RET(ENODEV);
 	while(!(mmio_read32(ADR_REG(port,UART_SR))&UART_SR_RX_READY)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
@@ -115,7 +139,10 @@ static int uartdm_putc(device*dev,bool nonblock,uint8_t c){
 	struct uartdm_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
 	if(unlikely((r=uartdm_tx_wait(dev,nonblock))!=0))return -r;
-	if(port->uartdm)mmio_write32(port->io.ptr+UART_NCF_TX_DM,1);
+	if(port->uartdm){
+		mmio_write32(port->io.ptr+UART_NCF_TX_DM,1);
+		(void)mmio_read32(port->io.ptr+UART_NCF_TX_DM);
+	}
 	mmio_write32(ADR_REG(port,UART_TF),c);
 	errno=0;
 	return 1;
@@ -131,8 +158,28 @@ static int uartdm_getc(device*dev,bool nonblock,uint8_t*c){
 	ERET(ENOTSUP);
 }
 
+static int uartdm_release_resources(device*dev){
+	struct uartdm_port*port=dev->data;
+	int error;
+	spinlock_lock(&dev->tx_lock);
+	__atomic_store_n(&port->resources_on,false,__ATOMIC_RELEASE);
+	spinlock_unlock(&dev->tx_lock);
+	if(port->iface){
+		if((error=clk_disable_unprepare_checked(port->iface)))return error;
+		clk_put(port->iface);
+		port->iface=NULL;
+	}
+	if(port->core){
+		if((error=clk_disable_unprepare_checked(port->core)))return error;
+		clk_put(port->core);
+		port->core=NULL;
+	}
+	return 0;
+}
+
 static int uartdm_probe(device*dev){
 	struct uartdm_port*port;
+	int error,cleanup;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<0x100))RET(ERANGE);
@@ -141,6 +188,19 @@ static int uartdm_probe(device*dev){
 		port->uartdm=true;
 	else if(dev->of.match->data!=&uart_msm_uart)
 		RET(EINVAL);
+	if(!(port->core=clk_get(dev,"core")))return errno?:ENODEV;
+	if(port->uartdm&&!(port->iface=clk_get(dev,"iface"))){
+		error=errno?:ENODEV;
+		goto fail;
+	}
+	if((error=clk_prepare_enable(port->core)))goto fail;
+	if(port->iface){
+		if((error=clk_prepare_enable(port->iface)))goto fail;
+	}
+	if((error=pinctrl_apply_default(dev)))goto fail;
+	port->tx_started=false;
+	__atomic_store_n(&port->broken,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&port->resources_on,true,__ATOMIC_RELEASE);
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_H64" (0x%"FMT_HN")",
@@ -148,6 +208,12 @@ static int uartdm_probe(device*dev){
 		dev->res->real,port->io.base
 	);
 	return 0;
+	fail:
+	if((cleanup=uartdm_release_resources(dev))){
+		dev->remove_pending=true;
+		return cleanup;
+	}
+	return error;
 }
 
 static of_match msm_uartdm_of_match[]={
@@ -166,6 +232,7 @@ static serial_driver msm_uartdm={
 		.name      = "Qualcomm MSM UART DM serial driver",
 		.type      = DRIVER_SERIAL,
 		.probe     = uartdm_probe,
+		.remove    = uartdm_release_resources,
 		.data_size = sizeof(struct uartdm_port),
 		.of        = msm_uartdm_of_match,
 		.features  = {

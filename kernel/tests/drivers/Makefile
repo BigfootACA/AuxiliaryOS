@@ -287,6 +287,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pwrseq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serial-onlcr-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serial-console-selftest.c.o
+ifeq ($(CONFIG_SERIAL_QCOM),y)
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/msm-uartdm-selftest.c.o
+endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-firmware-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
