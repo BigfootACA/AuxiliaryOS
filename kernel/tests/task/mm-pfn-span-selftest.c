@@ -77,6 +77,52 @@ static void q8b_metadata_plan(void){
 	);
 }
 
+static void q8b_runtime_metadata_plan(void){
+	static const mm_page_boot_range ranges[]={
+		{.base=0x000080c00000ULL,.size=0x000001b00000ULL},
+		{.base=0x000085200000ULL,.size=0x000000900000ULL},
+		{.base=0x000086700000ULL,.size=0x000000500000ULL},
+		{.base=0x00008bf02000ULL,.size=0x0000006fe000ULL},
+		{.base=0x00008cd00000ULL,.size=0x0000128d0000ULL},
+		{.base=0x00009f600000ULL,.size=0x00000f500000ULL},
+		{.base=0x0000c8600000ULL,.size=0x000022200000ULL},
+		{.base=0x0000eaa00000ULL,.size=0x00001027f000ULL},
+		{.base=0x0000fad40000ULL,.size=0x000004d36000ULL},
+		{.base=0x0000ffffe000ULL,.size=0x000000292000ULL},
+		{.base=0x000100320000ULL,.size=0x0002ffce0000ULL},
+		{.base=0x000800000000ULL,.size=0x000078500000ULL},
+		{.base=0x00087bc72000ULL,.size=0x00000008e000ULL},
+		{.base=0x00087bd33000ULL,.size=0x0000042cd000ULL},
+	};
+	mm_page_boot_plan plan;
+	if(!check(
+		mm_page_boot_metadata_plan(ranges,ARRAY_SIZE(ranges),&plan)==0,
+		"Q8B normalized runtime memory map produces a valid metadata plan"
+	))return;
+	check(plan.range_count==14,"Q8B runtime planner retains the exact fourteen RAM extents");
+	check(plan.total_pages==4032336,"Q8B runtime planner counts the exact pages");
+	check(
+		plan.metadata_bytes==548397696,
+		"Q8B runtime metadata demand matches the fourteen-range map"
+	);
+	check(
+		plan.metadata_bytes>MM_PAGE_METADATA_LEGACY_LIMIT,
+		"Q8B runtime metadata exceeds the old 512 MiB cap that returned ENOSPC"
+	);
+	check(
+		plan.mapped_bytes<=plan.largest_range_bytes,
+		"Q8B runtime metadata fits one contiguous RAM extent"
+	);
+	check(
+		plan.dense_bytes==1140432896,
+		"Q8B runtime dense metadata matches the exact PFN span"
+	);
+	check(
+		plan.dense_bytes-plan.metadata_bytes==592035200,
+		"Q8B runtime sparse metadata saves the exact dense-map difference"
+	);
+}
+
 static void inventory_batch(void){
 	page*allocated=alloc_pages_flags(3,0);
 	if(!check(allocated!=NULL,"allocate a stable multi-page physical classification fixture"))return;
@@ -152,6 +198,7 @@ static void hotplug_chunks(void){
 static int pfn_span_selftest(void){
 	passed=failed=0;
 	q8b_metadata_plan();
+	q8b_runtime_metadata_plan();
 	/* mem_map names the first extent; the span walker covers every boot extent. */
 	if(!check(mem_map&&mem_map_start_pfn<mem_map_end_pfn,"the live boot metadata array exists"))return EIO;
 	size_t dense_bytes=(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
