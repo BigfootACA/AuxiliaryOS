@@ -15,6 +15,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
+#include<kernel/net/event.h>
 #include<kernel/net/inet.h>
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
@@ -152,8 +153,32 @@ void ipv6_device_cleanup(net_device*dev){
 	}
 }
 
-static void ipv6_init(void){
+static void ipv6_loopback_add(net_device*dev){
 	static const struct in6_addr loopback=IN6ADDR_LOOPBACK_INIT;
+	int r;
+	if(!dev)return;
+	r=ipv6_address_add(dev,&loopback,128,
+		IPV6_ADDRESS_F_PERMANENT|IPV6_ADDRESS_F_AUTOCONF);
+	if(r&&r!=EEXIST)log_warn("configure IPv6 loopback failed: %s",strerror(r));
+}
+
+static void ipv6_device_added(const netdev_event*event){
+	net_device_info info;
+	net_device*dev;
+	if(!event||event->type!=NETDEV_EVENT_ADD||!event->dev)return;
+	if(netdev_get_info(event->dev,&info)||!(info.flags&NETDEV_F_LOOPBACK))return;
+	if(!(dev=netdev_get(event->dev)))return;
+	ipv6_loopback_add(dev);
+	netdev_put(dev);
+}
+
+static netdev_event_observer ipv6_loopback_observer={
+	.name="ipv6-loopback",
+	.event=ipv6_device_added,
+};
+REGISTER_NETDEV_EVENT_OBSERVER(ipv6_loopback,ipv6_loopback_observer);
+
+static void ipv6_init(void){
 	net_device*lo;
 	int r;
 	r=inet_network_register(&ipv6_inet_ops);
@@ -163,8 +188,7 @@ static void ipv6_init(void){
 	r=net_packet_handler_register(&ipv6_packet_handler);
 	if(r&&r!=EEXIST)log_warn("register IPv6 packet handler failed: %s",strerror(r));
 	if((lo=netdev_get_loopback())){
-		r=ipv6_address_add(lo,&loopback,128,IPV6_ADDRESS_F_PERMANENT|IPV6_ADDRESS_F_AUTOCONF);
-		if(r&&r!=EEXIST)log_warn("configure IPv6 loopback failed: %s",strerror(r));
+		ipv6_loopback_add(lo);
 		netdev_put(lo);
 	}
 	(void)schedule_delayed_work(&ipv6_maintenance_work,IPV6_MAINTENANCE_MS);
