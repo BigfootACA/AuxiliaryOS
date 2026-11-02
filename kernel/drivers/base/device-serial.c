@@ -30,6 +30,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/tty/serial.h>
+#include<kernel/tty/tty.h>
 #include <kernel/soc/clock.h>
 #include<kernel/core/boot-info.h>
 #include<kernel/firmware/acpi-input.h>
@@ -202,89 +203,76 @@ int boot_serial_find_ramoops(fdt tree,int root,int*offset){
 	return 0;
 }
 
-static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char*path,size_t len){
-	struct serial_match match={.node.off=-1};
-	char spec[256],name[512];
+static int serial_path_node(fdt tree,const char*selection){
+	char path[256];
 	const char*resolved;
-	char*options;
-	if(unlikely(!path||!*path||len<=0))return false;
-	memzero(spec,sizeof(spec));
-	strncpy(spec,path,MIN(sizeof(spec)-1,len));
-	/* stdout-path appends line settings after the node path or alias. */
-	if((options=strchr(spec,':')))*options=0;
-	if(unlikely(!spec[0]))return false;
-	resolved=spec;
-	if(spec[0]!='/'){
-		if(!(resolved=fdt_get_alias(fdt_address,spec))){
-			r_log_warn(false,"resolve %s %s failed",tag,spec);
-			return false;
-		}
-		snprintf(name,sizeof(name),"%s (%s)",spec,resolved);
-	}else strlcpy(name,spec,sizeof(name));
-	len=strlen(resolved);
-	if(unlikely(len==0))return false;
-	log_info("use %s %s",tag,name);
-	match.path.path=resolved,match.path.len=len;
-	if(scan_serial_driver(lst,&fdt_address,root,-1,&match))return true;
-	if(boot_serial_ramoops_path(resolved)){
-		int node;
-		if(!boot_serial_find_ramoops(&fdt_address,root,&node)){
-			char found[256];
-			match.path.path=NULL,match.path.len=0;
-			match.node.off=node;
-			if(!fdt_get_path(fdt_address,node,found,sizeof(found))&&
-			   scan_serial_driver(lst,&fdt_address,root,-1,&match)){
-				log_info("use ramoops %s for %s",found,name);
-				return true;
-			}
-		}
-	}
-	r_log_warn(false,"%s %s not found",tag,name);
-	return true;
+	if(!tree||!selection||!*selection)return -1;
+	if(strlcpy(path,selection,sizeof(path))>=sizeof(path))return -1;
+	path[strcspn(path,":,")]=0;
+	resolved=path[0]=='/'?path:fdt_get_alias(tree,path);
+	return resolved?fdt_path_offset(tree,resolved):-1;
 }
 
-static bool do_scan_serial_stdout_path(list_ext**lst,int root){
-	char name[512];
+int boot_serial_find_console(fdt tree,const char*selection,const char*early,int*node){
+	int chosen,length;
 	const char*path;
-	bool success=false;
-	int chosen,len=0,i;
-	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
-	for(i=0;i<fdt_stringlist_count(fdt_address,chosen,"stdout-path");i++){
-		memzero(name,sizeof(name));
-		path=fdt_stringlist_get(fdt_address,chosen,"stdout-path",i,&len);
-		if(!path||len<=0||!*path)continue;
-		if(do_scan_serial_path(lst,root,"stdout-path",path,len))success=true;
+	if(!tree||!node)return EINVAL;
+	*node=-1;
+	if(selection&&*selection){
+		*node=serial_path_node(tree,selection);
+		if(*node<0&&boot_serial_ramoops_path(selection))
+			return boot_serial_find_ramoops(tree,0,node);
+		return *node<0?ENOENT:0;
 	}
-	return success;
+	if((chosen=fdt_path_offset(tree,"/chosen"))>=0&&
+	   (path=fdt_stringlist_get(tree,chosen,"stdout-path",0,&length))){
+		*node=serial_path_node(tree,path);
+		return *node<0?ENOENT:0;
+	}
+	if(early&&*early){
+		char spec[256],*cursor,*end,*next;
+		unsigned long long address=0;
+		if(strlcpy(spec,early,sizeof(spec))>=sizeof(spec))return EINVAL;
+		cursor=strchr(spec,',');
+		while(cursor&&*++cursor){
+			next=strchr(cursor,',');
+			if(next)*next=0;
+			errno=0;
+			address=strtoull(cursor,&end,0);
+			if(!errno&&end!=cursor&&!*end)break;
+			cursor=next;
+		}
+		if(!cursor||!*cursor)return EINVAL;
+		int offset=-1;
+		while((offset=fdt_next_node(tree,offset,NULL))>=0)
+			if(fdt_is_enabled(tree,offset)&&match_driver_address(
+				&tree,offset,fdt_parent_offset(tree,offset),(uint64_t)address)){
+				*node=offset;
+				return 0;
+			}
+		return ENOENT;
+	}
+	*node=serial_path_node(tree,"serial0");
+	return *node<0?ENOENT:0;
 }
 
-static bool do_scan_serial_earlycon(list_ext**lst,int root){
-	struct serial_match match={.node.off=-1};
-	char spec[sizeof(earlycon)],*cursor,*end,*next;
-	unsigned long long address;
-	if(!earlycon[0])return false;
-	strlcpy(spec,earlycon,sizeof(spec));
-	if(!(cursor=strchr(spec,','))||!*++cursor){
-		log_warn("invalid earlycon specification %s",earlycon);
-		return true;
+bool boot_serial_console_selected(device*dev){
+	char console[256];
+	fdt tree;
+	int node;
+	bool known,selected;
+	if(!dev||!dev->driver||dev->driver->type!=DRIVER_SERIAL||!dev->features.logger)
+		return false;
+	if(!bootserial[0]&&cmdline_get_value(console,sizeof(console),"console")){
+		console[strcspn(console,",")]=0;
+		selected=tty_console_backend_selected(console,dev,&known);
+		if(known)return selected;
+		if((tree=of_node_get_fdt(&dev->of))&&(node=serial_path_node(tree,console))>=0)
+			return node==dev->of.node;
 	}
-	while(cursor&&*cursor){
-		next=strchr(cursor,',');
-		if(next)*next=0;
-		errno=0,end=NULL,address=strtoull(cursor,&end,0);
-		if(!errno&&end!=cursor&&!*end)break;
-		cursor=next?next+1:NULL;
-	}
-	if(!cursor||!*cursor){
-		log_warn("earlycon %s does not contain an address",earlycon);
-		return true;
-	}
-	match.address.base=(uint64_t)address;
-	match.address.valid=true;
-	log_info("use earlycon address 0x%"FMT_H64,match.address.base);
-	if(!scan_serial_driver(lst,&fdt_address,root,-1,&match))
-		log_warn("earlycon device at 0x%"FMT_H64" not found",match.address.base);
-	return true;
+	if(dev->features.early)return true;
+	if(!(tree=of_node_get_fdt(&dev->of)))return false;
+	return !boot_serial_find_console(tree,bootserial,earlycon,&node)&&node==dev->of.node;
 }
 
 /*
@@ -320,7 +308,9 @@ static bool do_scan_firmware_displays(list_ext**lst){
 }
 
 static bool do_scan_serial(list_ext**lst){
-	int root;
+	struct serial_match match={.node.off=-1};
+	char console[256];
+	int root,error;
 	if(boot_info.source==BOOT_SOURCE_ACPI){
 		device*dev=acpi_serial_device();
 		if(!dev)return false;
@@ -333,10 +323,14 @@ static bool do_scan_serial(list_ext**lst){
 		if(tree&&scan_serial_driver(lst,tree,0,-1,NULL))return true;
 	}
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
-	if(do_scan_serial_path(lst,root,"bootserial",bootserial,strlen(bootserial)))return true;
-	if(do_scan_serial_stdout_path(lst,root))return true;
-	if(do_scan_serial_earlycon(lst,root))return true;
-	return scan_serial_driver(lst,&fdt_address,root,-1,NULL);
+	if(!bootserial[0]&&cmdline_get_value(console,sizeof(console),"console")){
+		match.node.off=serial_path_node(fdt_address,console);
+	}
+	if(match.node.off<0){
+		error=boot_serial_find_console(fdt_address,bootserial,earlycon,&match.node.off);
+		if(error)return false;
+	}
+	return scan_serial_driver(lst,&fdt_address,root,-1,&match)!=NULL;
 }
 
 void boot_serial_report_probe_failure(device*dev,int error){

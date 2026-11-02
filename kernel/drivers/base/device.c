@@ -31,6 +31,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/mfd.h>
 #include<kernel/mm/numa.h>
 #include<kernel/core/device-handoff.h>
@@ -746,7 +747,7 @@ static bool probe_one(device*dev){
 	}
 	log_verbose("probe complete %s (%s)",dev->id,dev->driver->id);
 	if(dev->driver->type==DRIVER_SERIAL){
-		if(dev->features.logger)
+		if(boot_serial_console_selected(dev))
 			serial_logger_register_locked(dev,LOG_ALL);
 	}
 	return true;

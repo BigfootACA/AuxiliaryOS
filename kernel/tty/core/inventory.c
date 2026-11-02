@@ -16,6 +16,24 @@ static list*tty_endpoints;
 static mutex inventory_mutex=mutex_initiator("tty-inventory");
 static uint64_t next_endpoint_id=1,next_backend_id=1,inventory_generation;
 
+bool tty_console_backend_selected(const char*name,device*backend,bool*known){
+	bool selected=false;
+	if(!name||!backend||!known)return false;
+	*known=false;
+	spinlock_lock(&tty_ports_lock);
+	for(list*entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(!endpoint->published||strcmp(endpoint->name,name))continue;
+		spinlock_lock(&endpoint->port->lock);
+		*known=true;
+		selected=endpoint->port->backend==backend;
+		spinlock_unlock(&endpoint->port->lock);
+		break;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return selected;
+}
+
 static void notify_inventory(uint64_t generation){
 	FOREACH_INITDATA(INITDATA_TTY_OBSERVER,item){
 		tty_inventory_observer observer=(tty_inventory_observer)item.data->value;

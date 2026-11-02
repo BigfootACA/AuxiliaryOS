@@ -17,6 +17,8 @@ extern uint64_t kernel_boot_completed_ms(void);
 extern int kernel_boot_wait_completed(uint64_t timeout_ms);
 extern void boot_serial_init(void);
 extern void boot_serial_report_probe_failure(struct device*dev,int error);
+extern bool boot_serial_console_selected(struct device*dev);
+extern int boot_serial_find_console(fdt tree,const char*selection,const char*earlycon,int*node);
 extern void arch_boot_serial_handoff(void);
 /* An absent boot serial path that names ramoops falls back to its DT record. */
 extern bool boot_serial_ramoops_path(const char*path);

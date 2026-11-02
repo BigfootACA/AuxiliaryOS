@@ -18,6 +18,8 @@
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/boot.h>
+#include<kernel/core/of.h>
 #include<kernel/tty/serial.h>
 #include<kernel/tty/serdev.h>
 #include<kernel/tty/tty.h>
@@ -60,6 +62,26 @@ static tty_class*tty_find_class(
 	return NULL;
 }
 
+static int tty_attach_console_logger(device*backend){
+	char bootserial[256]={0},earlycon[256]={0};
+	int error,node;
+	(void)cmdline_get_value(bootserial,sizeof(bootserial),"bootserial");
+	(void)cmdline_get_value(earlycon,sizeof(earlycon),"earlycon");
+	for(list_ext*entry=list_first_ext(drv_devices);entry;entry=list_next_ext(entry)){
+		device*previous=LIST_DATA(entry,device*);
+		fdt tree;
+		if(previous==backend||!previous->driver||previous->driver->type!=DRIVER_SERIAL||
+		   !previous->features.logger)continue;
+		tree=of_node_get_fdt(&previous->of);
+		if(!previous->features.early&&(!tree||
+		   boot_serial_find_console(tree,bootserial,earlycon,&node)||node!=previous->of.node))
+			continue;
+		error=serial_logger_unregister(previous);
+		if(error&&error!=ENOENT)return error;
+	}
+	return serial_logger_register(backend,LOG_ALL);
+}
+
 static int tty_register_backend(
 	device*backend,tty_class*classes,size_t*class_count,size_t class_max,
 	unsigned*registered,const char*requested,device**selected
@@ -92,20 +114,29 @@ static int tty_register_backend(
 		class->count=0;
 	}
 	for(i=0;i<meta->count;i++){
+		bool existing_console;
 		index=class->next_index++;
 		snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
+		existing_console=boot_serial_console_selected(backend);
 		if(unlikely((r=tty_register_port(
 			name,meta->major,meta->minor+class->count,backend
 		))!=0))RET(r);
 		class->count++;
 		(*registered)++;
-		if(!strcmp(name,requested))*selected=backend;
+		if(!strcmp(name,requested)){
+			*selected=backend;
+			if(backend->features.logger&&!existing_console&&
+			   (r=tty_attach_console_logger(backend))!=0)
+				RET(r);
+		}
 	}
 	return 0;
 }
 
 void tty_console_requested(char*requested,size_t size){
+	char bootserial[256];
 	memzero(requested,size);
+	if(cmdline_get_value(bootserial,sizeof(bootserial),"bootserial")&&bootserial[0])return;
 	if(cmdline_get_value(requested,size,"console")){
 		char*options=strchr(requested,',');
 		if(options)*options=0;
