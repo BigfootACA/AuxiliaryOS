@@ -11,6 +11,7 @@ typedef struct qcom_scm_dload_fixture{
 	uint64_t calls[8][8];
 	uint32_t tcsr;
 	unsigned count;
+	int sdi_error;
 }qcom_scm_dload_fixture;
 
 static unsigned passed,failed;
@@ -35,6 +36,11 @@ static void qcom_scm_dload_smc(void*context,const uint64_t args[8],uint64_t resu
 		result[1]=fixture->tcsr;
 	else if(args[0]==qcom_scm_dload_smc_id(QCOM_SCM_SVC_IO,QCOM_SCM_IO_WRITE))
 		fixture->tcsr=(uint32_t)args[3];
+	else if((args[0]&0xffffU)==QCOM_SCM_SMC_FNID(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SDI_CONFIG)){
+		result[0]=args[0]==qcom_scm_dload_smc_id(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SDI_CONFIG)?
+			(uint64_t)(int64_t)fixture->sdi_error:(uint64_t)(int64_t)QCOM_SCM_ERROR;
+		result[1]=1;
+	}
 }
 
 static void qcom_scm_dload_fixture_reset(qcom_scm_dload_fixture*fixture,uint32_t tcsr){
@@ -192,6 +198,16 @@ static int qcom_scm_dload_selftest(void){
 	(void)qcom_scm_dload_fallback_tests();
 	(void)qcom_scm_dload_absent_tests();
 	(void)qcom_scm_dload_notifier_tests();
+	qcom_scm_state scm={.convention=QCOM_SCM_CONVENTION_ARM_64};
+	qcom_scm_dload_fixture fixture={0};
+	qcom_scm_dload_fixture_reset(&fixture,0);
+	check(!qcom_scm_disable_sdi_state_with_transport(&scm,&fixture.transport)&&
+		fixture.count==1&&fixture.calls[0][1]==QCOM_SCM_ARGS(2)&&
+		fixture.calls[0][2]==1&&fixture.calls[0][3]==0,
+		"disable secure watchdog debug through the atomic SDI firmware ABI");
+	fixture.sdi_error=QCOM_SCM_ERROR;
+	check(qcom_scm_disable_sdi_state_with_transport(&scm,&fixture.transport)==EIO,
+		"propagate a rejected SDI disable request");
 	log_info("Qualcomm SCM download mode self test: %u passed, %u failed",
 		passed,failed);
 	return failed?EIO:0;
