@@ -442,14 +442,18 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			FAIL("%s: a service has no %s", u->name, key);
 	}
 	if(!s->actions[ST_START])FAIL("%s: a service needs a start action",u->name);
-	if(s->has_capabilities&&s->capabilities)
-		for(int st=0;st<ST_COUNT;st++){
-			const char*user;
-			if(!s->actions[st])continue;
-			user=s->actions[st]->user;
-			if(user&&strcmp(user,"root")&&strcmp(user,"0"))continue;
+	for(int st=0;st<ST_COUNT;st++){
+		svc_action*a=s->actions[st];
+		uid_t uid=0,r;
+		bool root;
+		if(!a)continue;
+		if(a->user&&(r=lookup_user(a->user,&uid,NULL,NULL)))FAIL("%s: %s",u->name,strerror(r));
+		root=!a->user||!uid;
+		if(!root&&s->has_no_new_privs&&!s->no_new_privs)
+			FAIL("%s: no-new-privileges must be true for a non-root unit",u->name);
+		if(s->has_capabilities&&s->capabilities&&root)
 			FAIL("%s: capabilities need a non-root user",u->name);
-		}
+	}
 	if(s->bus_own&&!s->role_service)FAIL("%s: bus-own requires a trusted service role",u->name);
 	if(s->bus_lease&&(!s->role_service||!s->bus_own))FAIL("%s: bus-lease requires a service-owned path",u->name);
 	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;

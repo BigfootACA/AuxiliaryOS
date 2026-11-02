@@ -1220,6 +1220,10 @@ static void test_unit_directory_loading(void){
 
 static void test_second_review(void){
 	struct stat st;
+	const char *const invalid =
+	    "name: test-minus-one\ntype: service\n"
+	    "service:\n  mode: once\n  actions:\n"
+	    "    start:\n      command: /bin/true\n      user: \"-1\"\n";
 	unlink("/run/test-ticked");
 	check(!call("Start","test-ticker")&&reaches("test-ticker","running",1000),"a timer that goes off again and again");
 	test_wait_while(file_size("/run/test-ticked")<6)sleep_ms(50);
@@ -1227,9 +1231,12 @@ static void test_second_review(void){
 	call("Stop","test-ticker");
 	call("Stop","test-ticked");
 	check(!stat("/tmp",&st)&&(st.st_mode&07777)==01777,"/tmp is everyone's, sticky");
-	check(!call("Start","test-minus-one")&&reaches("test-minus-one","stopped",3000)&&field_is("test-minus-one","result","failed")&&
-		field_has("test-minus-one","reason","Invalid argument"),
-		"user -1 is no user, rather than one that leaves it root");
+	write_file("/run/esysmgr/units/test-minus-one.yaml", invalid);
+	check(call("DaemonReload",NULL)<0,
+		"user -1 is no user and is refused when the unit loads");
+	unlink("/run/esysmgr/units/test-minus-one.yaml");
+	check(!call("DaemonReload",NULL),
+		"the unit files load again after the invalid identity is gone");
 }
 
 // what init has resident, in kB, from its status; -1 when that cannot be read
@@ -1815,6 +1822,52 @@ static void test_capability_user(void){
 	check(!call("DaemonReload",NULL),"drop the refused capability unit");
 }
 
+static void test_service_parse_identity(void){
+	static const char unit[] =
+	    "name: test-parse-nnp\ntype: service\nservice:\n"
+	    "  mode: once\n  no-new-privileges: false\n  actions:\n"
+	    "    start:\n      command: /bin/true\n      user: \"1000\"\n"
+	    "      group: \"1000\"\n";
+	static const char alias[] =
+	    "name: test-parse-alias-root\ntype: service\nservice:\n"
+	    "  mode: once\n  capabilities: [net_raw]\n  actions:\n"
+	    "    start:\n      command: /bin/true\n      user: \"root-alias\"\n";
+	static const char alias_entry[] =
+	    "root-alias:x:0:0:root alias:/root:/bin/sh\n";
+	char *saved;
+
+	mkdir("/run/esysmgr", 0755);
+	mkdir("/run/esysmgr/units", 0755);
+	write_file("/run/esysmgr/units/test-parse-nnp.yaml", unit);
+	check(call("DaemonReload", NULL) < 0,
+	      "a non-root unit cannot disable no-new-privileges");
+	unlink("/run/esysmgr/units/test-parse-nnp.yaml");
+	check(!call("DaemonReload", NULL), "drop the invalid non-root unit");
+
+	saved = read_file("/etc/passwd");
+	if (saved) {
+		char *alias_passwd = malloc(strlen(saved)+strlen(alias_entry)+1);
+		if (alias_passwd) {
+			strcpy(alias_passwd, saved);
+			strcat(alias_passwd, alias_entry);
+			write_file("/etc/passwd", alias_passwd);
+			write_file("/run/esysmgr/units/test-parse-alias-root.yaml", alias);
+			check(call("DaemonReload", NULL) < 0,
+			      "capabilities follow the resolved uid, not a literal name");
+			unlink("/run/esysmgr/units/test-parse-alias-root.yaml");
+			check(!call("DaemonReload", NULL),
+			      "drop the alias-root unit");
+		}
+		free(alias_passwd);
+		unlink("/run/esysmgr/units/test-parse-alias-root.yaml");
+	}
+	if (saved) {
+		write_file("/etc/passwd", saved);
+		free(saved);
+	}
+	check(!call("DaemonReload", NULL), "restore the unit files after identity checks");
+}
+
 static void write_failure_unit(const char *name, const char *setting)
 {
 	char path[160], text[640];
@@ -1907,6 +1960,7 @@ void test_esysmgr(void){
 	test_second_review();
 	test_third_review();
 	test_capability_user();
+	test_service_parse_identity();
 	test_privilege_failures();
 	test_mounts();
 	test_timer_times();
