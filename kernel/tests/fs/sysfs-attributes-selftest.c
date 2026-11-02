@@ -387,7 +387,7 @@ done:
 	if(reader_started&&!reader_joined)
 		check(!task_join(reader,&reader_code)&&!reader_code,
 		      "callback worker is cleaned up");
-	else if(reader)task_free(reader);
+	else if(reader&&!reader_started)task_free(reader);
 	if(opened)file_unref(opened);
 	if(replacement_file)file_unref(replacement_file);
 	if(registered)(void)sysfs_unregister_attribute(&attribute);
