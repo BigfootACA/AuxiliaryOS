@@ -33,6 +33,15 @@ extern int __clone(
 );
 
 #define IPC_KEY 0x4e534354
+#if defined(__x86_64__)
+#define SYS_SCHED_SETAFFINITY 203
+#define SYS_SCHED_GETAFFINITY 204
+#define SYS_GETCPU 309
+#else
+#define SYS_SCHED_SETAFFINITY 122
+#define SYS_SCHED_GETAFFINITY 123
+#define SYS_GETCPU 168
+#endif
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
@@ -270,6 +279,176 @@ static void test_waitid(void){
 		"waitid: __WCLONE is accepted");
 	check(waitid(P_PID,parent,&si,WEXITED)==-1&&errno==ECHILD,
 		"waitid: a non-child is ECHILD");
+}
+
+static bool wait_transition_read(int fd,char expected){
+	char value;
+
+	return read(fd,&value,1)==1&&value==expected;
+}
+
+static bool wait_transition_pin(int cpu){
+	cpu_set_t mask;
+	unsigned int current=CPU_SETSIZE;
+
+	CPU_ZERO(&mask);
+	CPU_SET(cpu,&mask);
+	return syscall(SYS_SCHED_SETAFFINITY,0,sizeof(mask),(uintn_t)&mask,0,0,0)==0&&
+		syscall(SYS_GETCPU,(uintn_t)&current,0,0,0,0,0)==0&&current==(unsigned int)cpu;
+}
+
+static bool wait_transition_event(
+	pid_t pid,int options,int code,int signal,const char*what
+){
+	siginfo_t info;
+	bool ok;
+
+	memset(&info,0x7f,sizeof(info));
+	ok=waitid(P_PID,pid,&info,options)==0;
+	if(code)ok=ok&&info.si_signo==SIGCHLD&&info.si_pid==pid&&
+		info.si_uid==getuid()&&info.si_code==code&&info.si_status==signal;
+	else ok=ok&&!info.si_signo&&!info.si_pid&&!info.si_code&&!info.si_status;
+	check(ok,what);
+	return ok;
+}
+
+static bool wait_transition_command(int fd,char command){
+	bool ok=write_pipe(fd,command);
+
+	check(ok,"wait status: send the next child command");
+	return ok;
+}
+
+static bool wait_transition_resume(pid_t pid,int fd){
+	bool ok=kill(pid,SIGCONT)==0&&wait_transition_read(fd,'c');
+
+	check(ok,"wait status: child acknowledges its continuation");
+	return ok;
+}
+
+static void wait_transition_sequence(int child_cpu){
+	int command[2],ready[2],status;
+	int events=WSTOPPED|WCONTINUED;
+	pid_t pid,result;
+	bool ok;
+
+	if(pipe(command)){
+		check(false,"wait status: create command pipe");
+		return;
+	}
+	if(pipe(ready)){
+		close(command[0]);close(command[1]);
+		check(false,"wait status: create acknowledgment pipe");
+		return;
+	}
+	pid=fork();
+	if(pid==0){
+		close(command[1]);close(ready[0]);
+		if(!wait_transition_pin(child_cpu)||!write_pipe(ready[1],'r'))_exit(1);
+		for(unsigned int cycle=0;cycle<3;cycle++){
+			if(!wait_transition_read(command[0],'s'))_exit(2);
+			if(raise(SIGSTOP)||!write_pipe(ready[1],'c'))_exit(3);
+		}
+		_exit(wait_transition_read(command[0],'x')?23:4);
+	}
+	close(command[0]);close(ready[1]);
+	ok=pid>0&&wait_transition_read(ready[0],'r');
+	check(ok,"wait status: child pinned and ready");
+	if(!ok)goto cleanup;
+	if(!wait_transition_command(command[1],'s'))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_STOPPED,SIGSTOP,
+		"waitid: combined WNOWAIT reports the first stop"))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_STOPPED,SIGSTOP,
+		"waitid: WNOWAIT preserves the first stop"))goto cleanup;
+	result=waitpid(pid,&status,WUNTRACED|WCONTINUED|WNOHANG);
+	ok=result==pid&&WIFSTOPPED(status)&&WSTOPSIG(status)==SIGSTOP;
+	check(ok,"wait4: consumes a stop peeked by waitid");
+	if(!ok)goto cleanup;
+	if(!wait_transition_event(pid,events|WNOHANG,0,0,
+		"waitid: wait4 consumed the stop exactly once"))goto cleanup;
+	if(!wait_transition_resume(pid,ready[0]))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_CONTINUED,SIGCONT,
+		"waitid: combined WNOWAIT reports a normal continuation"))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_CONTINUED,SIGCONT,
+		"waitid: WNOWAIT preserves a normal continuation"))goto cleanup;
+	result=waitpid(pid,&status,WCONTINUED|WNOHANG);
+	ok=result==pid&&WIFCONTINUED(status);
+	check(ok,"wait4: consumes a continuation peeked by waitid");
+	if(!ok)goto cleanup;
+	if(!wait_transition_event(pid,events|WNOHANG,0,0,
+		"waitid: wait4 consumed the continuation exactly once"))goto cleanup;
+	if(!wait_transition_command(command[1],'s'))goto cleanup;
+	if(!wait_transition_event(pid,events,CLD_STOPPED,SIGSTOP,
+		"waitid: consumes the second stop"))goto cleanup;
+	check(waitpid(pid,&status,WUNTRACED|WNOHANG)==0,
+		"wait4: waitid consumed the second stop exactly once");
+	if(!wait_transition_resume(pid,ready[0]))goto cleanup;
+	if(!wait_transition_event(pid,WCONTINUED|WNOWAIT,CLD_CONTINUED,SIGCONT,
+		"waitid: leave an old continuation unconsumed"))goto cleanup;
+	if(!wait_transition_command(command[1],'s'))goto cleanup;
+	if(!wait_transition_event(pid,WSTOPPED|WNOWAIT,CLD_STOPPED,SIGSTOP,
+		"waitid: synchronize the fresh stop without consuming it"))goto cleanup;
+	if(!wait_transition_event(pid,WCONTINUED|WNOWAIT|WNOHANG,0,0,
+		"waitid: fresh stop discards the older continuation"))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_STOPPED,SIGSTOP,
+		"waitid: fresh stop supersedes the old continuation"))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_STOPPED,SIGSTOP,
+		"waitid: fresh stop remains consumable after repeated peeks"))goto cleanup;
+	if(!wait_transition_event(pid,events,CLD_STOPPED,SIGSTOP,
+		"waitid: consume the fresh stop after WNOWAIT"))goto cleanup;
+	ok=waitpid(pid,&status,WUNTRACED|WCONTINUED|WNOHANG)==0;
+	check(ok,"wait4: no stale continuation after the fresh stop");
+	if(!ok)goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT|WNOHANG,0,0,
+		"waitid: no stale continuation after consuming the fresh stop"))goto cleanup;
+	if(!wait_transition_resume(pid,ready[0]))goto cleanup;
+	if(!wait_transition_event(pid,events|WNOWAIT,CLD_CONTINUED,SIGCONT,
+		"waitid: fresh continuation has the correct siginfo"))goto cleanup;
+	if(!wait_transition_event(pid,events,CLD_CONTINUED,SIGCONT,
+		"waitid: consume the fresh continuation after WNOWAIT"))goto cleanup;
+	check(waitpid(pid,&status,WCONTINUED|WNOHANG)==0,
+		"wait4: waitid consumed the fresh continuation exactly once");
+	if(!wait_transition_event(pid,events|WNOHANG,0,0,
+		"waitid: normal continuation is reported exactly once"))goto cleanup;
+	if(!wait_transition_command(command[1],'x'))goto cleanup;
+	result=waitpid(pid,&status,0);
+	check(result==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==23,
+		"wait4: transition child exits and is reaped");
+	if(result==pid)pid=0;
+cleanup:
+	if(pid>0){
+		kill(pid,SIGKILL);
+		while(waitpid(pid,&status,0)<0&&errno==EINTR);
+	}
+	close(command[1]);close(ready[0]);
+}
+
+static void test_waitid_transitions(void){
+	cpu_set_t saved={0};
+	int primary=-1,secondary=-1;
+	bool ok=syscall(SYS_SCHED_GETAFFINITY,0,sizeof(saved),(uintn_t)&saved,0,0,0)>0;
+
+	check(ok,"wait status: read the parent CPU affinity");
+	if(!ok)return;
+	for(int cpu=0;cpu<CPU_SETSIZE;cpu++)if(CPU_ISSET(cpu,&saved)){
+		if(primary<0)primary=cpu;
+		else{secondary=cpu;break;}
+	}
+	check(primary>=0,"wait status: select an allowed CPU");
+	if(primary<0)return;
+	ok=wait_transition_pin(primary);
+	check(ok,"wait status: pin the parent CPU");
+	if(ok){
+		printf("ktest: wait status same CPU %d\n",primary);
+		wait_transition_sequence(primary);
+		if(secondary>=0){
+			printf("ktest: wait status cross CPU parent %d child %d\n",
+				primary,secondary);
+			wait_transition_sequence(secondary);
+		}
+	}
+	check(syscall(SYS_SCHED_SETAFFINITY,0,sizeof(saved),(uintn_t)&saved,0,0,0)==0,
+		"wait status: restore the parent CPU affinity");
 }
 
 static void test_nsfs(void){
@@ -1077,6 +1256,7 @@ void test_namespace(void){
 	test_ipc_isolation();
 	test_pidfd();
 	test_waitid();
+	test_waitid_transitions();
 	test_nsfs();
 	test_setns();
 	test_unsupported_namespaces();
