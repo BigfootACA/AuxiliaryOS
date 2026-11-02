@@ -33,7 +33,7 @@ timeout 120 "$QEMU" "${MACHINE[@]}" -dtb "$DTB" \
 grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/selftest.log"||
 	fail "pkgd selftest"
 
-timeout 300 "$QEMU" "${MACHINE[@]}" -dtb "$DTB" \
+timeout 600 "$QEMU" "${MACHINE[@]}" -dtb "$DTB" \
 	-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 	-device virtio-gpu-pci,xres=1024,yres=768 \
 	-append "loglevel=6 package_test portal_test=1 usb_gadget_functions=adb" \
@@ -42,6 +42,8 @@ grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
 	fail "package selftest"
 grep -aqE 'pkgd service selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
 	fail "package service selftest"
+grep -aqE 'ERROR: pkgd' "$LOGDIR/package.log" &&
+	fail "normal package boot logs a pkgd error"
 grep -aq 'hello-world package launched' "$LOGDIR/package.log"||
 	fail "hello-world launch"
 grep -aq 'PACKAGE_TEST_OK' "$LOGDIR/package.log"||

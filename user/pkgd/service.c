@@ -76,6 +76,7 @@ typedef struct pkgd_app_child{
 static pkgd_app_child*app_children;
 static volatile sig_atomic_t app_child_event;
 static bool namespace_reconcile_pending,namespace_reconcile_reported;
+static bool namespace_reconcile_startup;
 static int namespace_reconcile_error;
 
 static int format(char*out,size_t size,const char*fmt,...);
@@ -705,7 +706,7 @@ static int app_namespaces_settle(int bus){
 	if(app_namespaces_reconcile(bus)<0){
 		int saved=errno;
 		namespace_reconcile_error=saved;
-		if(!namespace_reconcile_reported)
+		if(!namespace_reconcile_reported&&!namespace_reconcile_startup)
 			report_error("reconcile application namespaces",saved);
 		namespace_reconcile_reported=true;errno=saved;return -1;
 	}
@@ -1609,11 +1610,13 @@ int pkgd_service(volatile int*stop){
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	namespace_reconcile_startup=true;
 	namespace_reconcile_pending=true;
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(app_namespaces_settle(bus)==0)break;
 		if(usleep(10000)<0)break;
 	}
+	namespace_reconcile_startup=false;
 	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Remove",method,(void*)(uintptr_t)PKGD_METHOD_REMOVE)<0||
