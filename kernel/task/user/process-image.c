@@ -116,7 +116,7 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	t->keep_caps=false;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
-	return image->nondumpable||t->euid!=euid||t->egid!=egid;
+	return image->nondumpable||image->mm->nondumpable||t->euid!=euid||t->egid!=egid;
 }
 
 /*

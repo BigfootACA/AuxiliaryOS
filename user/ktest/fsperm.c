@@ -8,6 +8,7 @@
  */
 #include<defines.h>
 #include<errno.h>
+#include<elf.h>
 #include<fcntl.h>
 #include<pthread.h>
 #include<sched.h>
@@ -242,6 +243,41 @@ static bool copy_file(const char*from,const char*to,mode_t mode){
 	return ok&&n==0;
 }
 
+static bool replace_interpreter(const char*replacement,char*original,size_t capacity){
+#if __SIZEOF_POINTER__==8
+	Elf64_Ehdr header;
+	Elf64_Phdr program;
+#else
+	Elf32_Ehdr header;
+	Elf32_Phdr program;
+#endif
+	struct stat status;
+	int fd=open(DIR_ "/probe",O_RDWR);
+	bool ok=false;
+	if(fd<0)return false;
+	if(fstat(fd,&status)||pread(fd,&header,sizeof(header),0)!=sizeof(header)||
+		memcmp(header.e_ident,ELFMAG,SELFMAG)||header.e_phentsize!=sizeof(program))
+		goto done;
+	for(unsigned index=0;index<header.e_phnum;index++){
+		off_t offset=(off_t)header.e_phoff+(off_t)index*sizeof(program);
+		if(pread(fd,&program,sizeof(program),offset)!=sizeof(program))break;
+		if(program.p_type!=PT_INTERP)continue;
+		if(!program.p_filesz||program.p_filesz>=capacity||
+			pread(fd,original,program.p_filesz,program.p_offset)!=program.p_filesz)
+			break;
+		original[program.p_filesz]=0;
+		if(!memchr(original,0,program.p_filesz))break;
+		program.p_offset=status.st_size;
+		program.p_filesz=strlen(replacement)+1;
+		ok=pwrite(fd,replacement,program.p_filesz,program.p_offset)==program.p_filesz&&
+			pwrite(fd,&program,sizeof(program),offset)==sizeof(program);
+		break;
+	}
+done:
+	close(fd);
+	return ok;
+}
+
 // a member of the group writes a set-user-id program it may write: it runs as nobody else after
 static int writes_program(void){
 	int fd=open(DIR_ "/probe",O_WRONLY|O_APPEND);
@@ -423,6 +459,16 @@ void test_fsperm(void){
 	check(exec_drops_saved()==0,"a program run after root was put aside cannot take it back");
 	check(chmod(DIR_ "/probe",0644)==0&&as(OTHER,OTHER,run_probe)==255,"and nobody runs what nobody may execute");
 	test_tools();
+	char interpreter[256];
+	bool prepared=copy_file("/bin/ktest",DIR_ "/probe",0755)&&
+		chmod(DIR_ "/probe",0755)==0&&
+		replace_interpreter(DIR_ "/ldso",interpreter,sizeof(interpreter))&&
+		copy_file(interpreter,DIR_ "/ldso",0755);
+	check(prepared,"prepare a readable executable with a private ELF interpreter");
+	probe_mode="--dumpable-probe";
+	check(prepared&&as(OTHER,OTHER,run_probe)==0,"a readable ELF interpreter permits dumpability");
+	check(prepared&&chmod(DIR_ "/ldso",0111)==0&&as(OTHER,OTHER,run_probe)==1,
+		"an unreadable ELF interpreter makes its executable nondumpable");
 	umask(old);
 	rm_rf(DIR_);
 }

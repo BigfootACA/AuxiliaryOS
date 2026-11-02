@@ -36,6 +36,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/task.h>
+#include<kernel/task/perm.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/elf_load.h>
 #include<kernel/crypt/hwrng.h>
@@ -345,6 +346,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 			log_warn("cannot open interpreter %s: %s",interp_path,strerror(r));
 			goto done;
 		}
+		if(file_permission(interp,PERM_READ))mm->nondumpable=true;
 		if(unlikely((r=file_get_size(interp,&ifile_size))!=0))goto done;
 		if(unlikely((r=file_pread(interp,0,&ieh,sizeof(ieh)))!=0))goto done;
 		if(unlikely((r=check_header(&ieh))!=0))goto done;
