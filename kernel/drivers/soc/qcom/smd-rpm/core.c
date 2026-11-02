@@ -88,12 +88,31 @@ static uint32_t rpm_le32(uint32_t value){
 #endif
 }
 
+static bool rpm_service_node(fdt tree,int node){
+	return fdt_stringlist_search(tree,node,"qcom,smd-channels","rpm_requests")>=0||
+		fdt_stringlist_search(tree,node,"qcom,glink-channels","rpm_requests")>=0||
+		(fdt_stringlist_search(tree,node,"rpm-channel-name","rpm_requests")>=0&&
+		fdt_stringlist_search(tree,node,"qcom,glink-edge","rpm")>=0);
+}
+
 static bool rpm_owner_match(device*child,device*owner){
 	fdt tree=of_node_get_fdt(&child->of);
 	if(tree&&tree==of_node_get_fdt(&owner->of)&&owner->of.node>=0){
-		for(int node=child->of.node;node>=0;node=fdt_parent_offset(tree,node))
+		for(int node=child->of.node;node>=0;node=fdt_parent_offset(tree,node)){
 			if(node==owner->of.node)return true;
-		return false;
+			if(rpm_service_node(tree,node))return false;
+		}
+		if(!rpm_service_node(tree,owner->of.node))return false;
+		for(int node=fdt_next_node(tree,-1,NULL);node>=0;node=fdt_next_node(tree,node,NULL)){
+			if(node==owner->of.node||!rpm_service_node(tree,node))continue;
+			int ancestor=node;
+			for(;ancestor>=0;ancestor=fdt_parent_offset(tree,ancestor)){
+				of_node candidate={.fdt=&tree,.node=ancestor};
+				if(!of_is_enabled(&candidate))break;
+			}
+			if(ancestor<0)return false;
+		}
+		return true;
 	}
 	for(device*dev=child;dev;dev=dev->parent)
 		if(dev==owner)return true;

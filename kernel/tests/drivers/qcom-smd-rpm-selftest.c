@@ -649,9 +649,72 @@ static void rpm_test_fake(void){
 		"the shared transport unregisters its provider");
 }
 
+static int rpm_test_service(fdt tree,int node,unsigned binding){
+	if(binding==0U)return fdt_setprop_string(tree,node,"qcom,smd-channels","rpm_requests");
+	if(binding==1U)return fdt_setprop_string(tree,node,"qcom,glink-channels","rpm_requests");
+	if(fdt_setprop_string(tree,node,"rpm-channel-name","rpm_requests"))return EIO;
+	return fdt_setprop_string(tree,node,"qcom,glink-edge","rpm");
+}
+
+static void rpm_test_default_service(void){
+	static rpm_test_fixture fixture;
+	fdt tree=malloc(2048);
+	struct qcom_smd_rpm*rpm;
+	int node;
+	check(tree,"allocate the default RPM service tree");
+	if(!tree)return;
+	for(unsigned binding=0;binding<3U;binding++){
+		if(fdt_create_empty_tree(tree,2048)||
+			(node=fdt_add_subnode(tree,0,"requests"))<0||
+			rpm_test_service(tree,node,binding)||
+			fdt_add_subnode(tree,node,"regulators")<0||
+			fdt_add_subnode(tree,0,"client")<0){
+			check(false,"create a default RPM service binding");
+			break;
+		}
+		check(!rpm_test_create(&fixture,"rpm-test-default"),"publish a default RPM service");
+		if(!fixture.rpm)break;
+		fixture.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/requests")};
+		fixture.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/client")};
+		fixture.child.parent=&fixture.unrelated;
+		rpm=qcom_smd_rpm_get(&fixture.child);
+		check(rpm==fixture.rpm,"resolve a client outside the sole RPM request subtree");
+		qcom_smd_rpm_put(rpm);
+		node=fdt_add_subnode(tree,0,"second");
+		if(node<0||rpm_test_service(tree,node,binding)||fdt_add_subnode(tree,node,"regulators")<0){
+			check(false,"create a second unpublished RPM service");
+			qcom_smd_rpm_destroy(fixture.rpm);
+			break;
+		}
+		fixture.provider.of.node=fdt_path_offset(tree,"/requests");
+		fixture.child.of.node=fdt_path_offset(tree,"/client");
+		rpm=qcom_smd_rpm_get(&fixture.child);
+		check(!rpm&&errno==ENODEV,"refuse an ambiguous default even before the second service probes");
+		qcom_smd_rpm_put(rpm);
+		fixture.child.of.node=fdt_path_offset(tree,"/requests/regulators");
+		rpm=qcom_smd_rpm_get(&fixture.child);
+		check(rpm==fixture.rpm,"explicit firmware descendants retain their owner");
+		qcom_smd_rpm_put(rpm);
+		fixture.child.of.node=fdt_path_offset(tree,"/second/regulators");
+		rpm=qcom_smd_rpm_get(&fixture.child);
+		check(!rpm&&errno==ENODEV,"never redirect an unavailable request subtree to the default service");
+		qcom_smd_rpm_put(rpm);
+		check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/second"),"status","disabled"),"disable the second RPM service");
+		fixture.provider.of.node=fdt_path_offset(tree,"/requests");
+		fixture.child.of.node=fdt_path_offset(tree,"/client");
+		rpm=qcom_smd_rpm_get(&fixture.child);
+		check(rpm==fixture.rpm,"disabled services do not make default ownership ambiguous");
+		qcom_smd_rpm_put(rpm);
+		qcom_smd_rpm_destroy(fixture.rpm);
+		fixture.rpm=NULL;
+	}
+	free(tree);
+}
+
 static int qcom_smd_rpm_selftest(void){
 	rpm_test_addressing();
 	rpm_test_of_addressing();
+	rpm_test_default_service();
 	rpm_test_wire();
 	rpm_test_timeouts();
 	rpm_test_errors();
