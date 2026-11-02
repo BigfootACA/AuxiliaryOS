@@ -40,6 +40,8 @@ static void qcom_scm_dload_smc(void*context,const uint64_t args[8],uint64_t resu
 		result[0]=args[0]==qcom_scm_dload_smc_id(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SDI_CONFIG)?
 			(uint64_t)(int64_t)fixture->sdi_error:(uint64_t)(int64_t)QCOM_SCM_ERROR;
 		result[1]=1;
+	}else if((args[0]&0xff00U)==QCOM_SCM_SVC_PWR<<8){
+		result[1]=0xfeedU;
 	}
 }
 
@@ -183,7 +185,9 @@ static bool qcom_scm_dload_notifier_tests(void){
 	}
 	qcom_scm_dload_fixture_reset(&fixture,0x8000003fU);
 	qcom_scm_shutdown_state(&scm,&fixture.transport);
-	if(fixture.count!=2U||fixture.tcsr!=0x8000000fU){
+	if(fixture.count!=3U||fixture.tcsr!=0x8000000fU||
+		fixture.calls[2][0]!=qcom_scm_dload_smc_id(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SDI_CONFIG)||
+		fixture.calls[2][2]!=1U||fixture.calls[2][3]!=0U){
 		log_error("shutdown did not clear both dump bits: count %u tcsr %#x",fixture.count,fixture.tcsr);
 		success=false;
 	}
@@ -208,6 +212,11 @@ static int qcom_scm_dload_selftest(void){
 	fixture.sdi_error=QCOM_SCM_ERROR;
 	check(qcom_scm_disable_sdi_state_with_transport(&scm,&fixture.transport)==EIO,
 		"propagate a rejected SDI disable request");
+	qcom_scm_dload_fixture_reset(&fixture,0);
+	check(!qcom_scm_power_call_state_with_transport(&scm,QCOM_SCM_PWR_DISABLE_PMIC_ARBITER,&fixture.transport)&&
+		fixture.count==1&&fixture.calls[0][0]==qcom_scm_dload_smc_id(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DISABLE_PMIC_ARBITER)&&
+		fixture.calls[0][1]==QCOM_SCM_ARGS(1)&&!fixture.calls[0][2],
+		"atomic PMIC arbiter shutdown uses transport status without a result payload");
 	log_info("Qualcomm SCM download mode self test: %u passed, %u failed",
 		passed,failed);
 	return failed?EIO:0;

@@ -50,10 +50,21 @@ static void msm_pshold_reboot(kern_reboot_notify_data*data){
 		default:return;
 	}
 	dev_info(pshold->dev,"request reboot or power off");
-	(void)qcom_scm_disable_pmic_arbiter();
+	bool arbiter_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DISABLE_PMIC_ARBITER);
+	bool pshold_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DEASSERT_PS_HOLD);
+	if(arbiter_scm){
+		dev_info(pshold->dev,"halt PMIC arbiter through firmware");
+		int r=qcom_scm_disable_pmic_arbiter();
+		dev_info(pshold->dev,"PMIC arbiter halt returned %d",r);
+	}
 	if(pshold->tcsr)mmio_write32(pshold->tcsr,0);
 	mem_barrier();
-	(void)qcom_scm_deassert_ps_hold();
+	if(pshold_scm){
+		dev_info(pshold->dev,"deassert PS_HOLD through firmware");
+		int r=qcom_scm_deassert_ps_hold();
+		dev_info(pshold->dev,"PS_HOLD firmware returned %d",r);
+	}
+	dev_info(pshold->dev,"deassert PS_HOLD register");
 	mmio_write32(pshold->io,0);
 	mem_barrier();
 	sleep(10);

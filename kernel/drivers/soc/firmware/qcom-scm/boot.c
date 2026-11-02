@@ -151,7 +151,7 @@ int qcom_scm_disable_sdi(void){
 	return result;
 }
 
-static int qcom_scm_power_call(uint32_t command){
+int qcom_scm_power_call_state_with_transport(qcom_scm_state*scm,uint32_t command,const qcom_scm_test_transport*transport){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_PWR,
 		.cmd=command,
@@ -159,11 +159,15 @@ static int qcom_scm_power_call(uint32_t command){
 		.args={0},
 		.owner=ARM_SMCCC_OWNER_SIP,
 	};
-	qcom_scm_res result={0};
-	int r;
-	r=qcom_scm_call_atomic(&desc,&result);
-	if(r)return r;
-	return qcom_scm_result_status(result.result[0]);
+	return qcom_scm_call_state_with_transport(scm,&desc,NULL,true,false,transport);
+}
+
+static int qcom_scm_power_call(uint32_t command){
+	qcom_scm_state*scm=qcom_scm_state_acquire(true);
+	if(!scm)return EPROBE_DEFER;
+	int r=qcom_scm_power_call_state_with_transport(scm,command,NULL);
+	qcom_scm_state_release(scm);
+	return r;
 }
 
 int qcom_scm_disable_pmic_arbiter(void){
@@ -214,6 +218,8 @@ void qcom_scm_panic(void*data,unsigned event){
 void qcom_scm_shutdown_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport){
 	if(!scm)return;
 	(void)qcom_scm_set_download_mode_state_with_transport(scm,QCOM_SCM_DLOAD_NODUMP,transport);
+	int r=qcom_scm_disable_sdi_state_with_transport(scm,transport);
+	if(scm->dev)dev_info(scm->dev,"restart SDI disable result %d",r);
 }
 
 /* Preserve the selected download mode on panic; clear it on orderly reboot. */

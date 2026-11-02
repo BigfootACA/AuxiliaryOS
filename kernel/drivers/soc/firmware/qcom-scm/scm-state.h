@@ -113,6 +113,7 @@ extern void qcom_scm_put_clocks(qcom_scm_state*scm);
 extern int qcom_scm_find_dload_address(qcom_scm_state*scm);
 extern int qcom_scm_disable_sdi(void);
 extern int qcom_scm_disable_sdi_state_with_transport(qcom_scm_state*scm,const qcom_scm_test_transport*transport);
+extern int qcom_scm_power_call_state_with_transport(qcom_scm_state*scm,uint32_t command,const qcom_scm_test_transport*transport);
 extern int qcom_scm_disable_pmic_arbiter(void);
 extern int qcom_scm_deassert_ps_hold(void);
 extern void qcom_scm_reboot(kern_reboot_notify_data*data);
