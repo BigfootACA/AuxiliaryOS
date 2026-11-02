@@ -720,11 +720,14 @@ static int qcom_mdss_probe(device*dev){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
-		/* Retain the downstream boot level until scanout has its own OPP vote. */
-		int voltage=regulator_get_voltage(mdss->core_supply);
-		if(voltage<=0){r=voltage?:EINVAL;goto fail;}
-		r=regulator_set_voltage(mdss->core_supply,voltage,INT_MAX);
-		if(r)goto fail;
+		/* Only supplies with voltage selectors support level voting. */
+		if(regulator_count_voltages(mdss->core_supply)>0){
+			int voltage=regulator_get_voltage(mdss->core_supply);
+
+			if(voltage<=0){r=voltage?:EINVAL;goto fail;}
+			r=regulator_set_voltage(mdss->core_supply,voltage,INT_MAX);
+			if(r)goto fail;
+		}
 		if((r=regulator_enable(mdss->core_supply))!=0)goto fail;
 		mdss->core_supply_enabled=true;
 	}

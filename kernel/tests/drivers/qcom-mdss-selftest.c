@@ -11,6 +11,7 @@
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/power/power_domain.h>
+#include <kernel/power/regulator.h>
 #include <kernel/tests/selftest.h>
 
 #define MDSS_TEST_PARENT 77U
@@ -34,6 +35,8 @@ struct mdss_fixture {
 	struct mdss_child child[2];
 	unsigned int parent, child_irq[2], masks, eois;
 	bool probed;
+	regulator_dev *supply;
+	unsigned int enables, disables, voltage_reads, voltage_writes, first_selector;
 	fdt tree;
 	uint32_t storage[1024];
 	uint32_t regs[0x200 / sizeof(uint32_t)];
@@ -140,6 +143,12 @@ static int fixture_cleanup(struct mdss_fixture *fixture)
 
 	if (error)
 		return error;
+	if (fixture->supply) {
+		error = regulator_unregister(fixture->supply);
+		if (error)
+			return error;
+		fixture->supply = NULL;
+	}
 	if (fixture->root) {
 		error = irq_domain_dispose_mappings(fixture->root);
 		if (!error)
@@ -149,6 +158,103 @@ static int fixture_cleanup(struct mdss_fixture *fixture)
 		fixture->root = NULL;
 	}
 	return 0;
+}
+
+static int supply_enable(regulator_dev *rdev)
+{
+	struct mdss_fixture *fixture = regulator_get_drvdata(rdev);
+
+	fixture->enables++;
+	return 0;
+}
+
+static int supply_disable(regulator_dev *rdev)
+{
+	struct mdss_fixture *fixture = regulator_get_drvdata(rdev);
+
+	fixture->disables++;
+	return 0;
+}
+
+static int supply_voltage_get(regulator_dev *rdev)
+{
+	struct mdss_fixture *fixture = regulator_get_drvdata(rdev);
+
+	fixture->voltage_reads++;
+	return 1;
+}
+
+static int supply_voltage_set(regulator_dev *rdev, unsigned int selector)
+{
+	struct mdss_fixture *fixture = regulator_get_drvdata(rdev);
+
+	if (!fixture->voltage_writes++)
+		fixture->first_selector = selector;
+	return selector < 2 ? 0 : EINVAL;
+}
+
+static int mdss_supply_case(bool voltage_controlled)
+{
+	static const regulator_ops switch_ops = {
+		.enable = supply_enable, .disable = supply_disable,
+	};
+	static const regulator_ops ops = {
+		.enable = supply_enable, .disable = supply_disable,
+		.get_voltage_sel = supply_voltage_get,
+		.set_voltage_sel = supply_voltage_set,
+	};
+	regulator_desc desc = {
+		.name = "mdss-test-supply", .ops = voltage_controlled ? &ops : &switch_ops,
+		.n_voltages = voltage_controlled ? 2 : 0,
+		.min_uV = 600000, .uV_step = 100000,
+	};
+	struct mdss_fixture *fixture = zalloc(sizeof(*fixture));
+	regulator_config config;
+	int error = EIO, cleanup;
+
+	if (!fixture)
+		return ENOMEM;
+	memcpy(fixture->dev.id, "mdss-supply-fixture", sizeof("mdss-supply-fixture"));
+	if (fixture_tree(fixture, "qcom,sde-kms") ||
+	    fdt_setprop_u32(fixture->tree, fixture->dev.of.node, "sde-vdd-supply", 0x200))
+		goto out;
+	fixture->driver = driver_find_by_compatible("qcom,sde-kms", strlen("qcom,sde-kms"),
+						  &fixture->dev.of.match);
+	if (!fixture->driver)
+		goto out;
+	fixture->dev.data = zalloc(fixture->driver->data_size);
+	if (!fixture->dev.data)
+		goto out;
+	config = (regulator_config) {
+		.dev = &fixture->dev, .of_node = &fixture->dev.of, .driver_data = fixture,
+	};
+	fixture->supply = regulator_register(&desc, &config);
+	if (!fixture->supply)
+		goto out;
+	/* Stop after supply setup at the deliberately truncated DPU aperture. */
+	fixture->resource = (device_mem) {
+		.base = (uintptr_t)fixture->regs, .length = sizeof(fixture->regs),
+	};
+	fixture->dev.res = &fixture->resource;
+	if (!check(fixture->driver->probe(&fixture->dev) == ERANGE,
+		   "reach DPU validation after setting up the core supply"))
+		goto out;
+	check(fixture->enables == 1 && fixture->disables == 1,
+	      "enable the supply and balance it on probe failure");
+	check(voltage_controlled ? fixture->voltage_reads && fixture->voltage_writes &&
+	      fixture->first_selector == 1 :
+	      !fixture->voltage_reads && !fixture->voltage_writes,
+	      "retain the boot voltage only on supplies with selectors");
+	error = 0;
+out:
+	cleanup = fixture_cleanup(fixture);
+	if (cleanup) {
+		retained = fixture;
+		return cleanup;
+	}
+	free(fixture->dev.data);
+	free(fixture);
+	return error;
 }
 
 static int mdss_cascade_case(const char *compatible)
@@ -275,6 +381,10 @@ static int qcom_mdss_selftest(void)
 	error = mdss_cascade_case("qcom,sm8750-mdss");
 	if (!error)
 		error = mdss_cascade_case("qcom,mdss");
+	if (!error)
+		error = mdss_supply_case(false);
+	if (!error)
+		error = mdss_supply_case(true);
 	log_info("MDSS cascade self test done: %u passed, %u failed", passed, failed);
 	return error ?: (failed ? EIO : 0);
 }
