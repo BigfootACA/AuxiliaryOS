@@ -637,6 +637,14 @@ static intn_t process_vm_copy(
 		mm_copy_from_user(local_mm,remote,remote_iov,riovcnt*sizeof(*remote))){
 		result=-EFAULT;goto done;
 	}
+	for(size_t index=0,total=0;index<liovcnt;index++){
+		if(local[index].iov_len>(size_t)SSIZE_MAX-total){result=-EINVAL;goto done;}
+		total+=local[index].iov_len;
+	}
+	for(size_t index=0,total=0;index<riovcnt;index++){
+		if(remote[index].iov_len>(size_t)SSIZE_MAX-total){result=-EINVAL;goto done;}
+		total+=remote[index].iov_len;
+	}
 	while(li<liovcnt&&ri<riovcnt){
 		size_t lrem=local[li].iov_len-loff;
 		size_t rrem=remote[ri].iov_len-roff;
@@ -661,7 +669,6 @@ static intn_t process_vm_copy(
 			}
 		}
 		done+=chunk,loff+=chunk,roff+=chunk;
-		if(done>SSIZE_MAX){result=-EINVAL;goto done;}
 	}
 	result=(intn_t)done;
 done:
