@@ -7,22 +7,16 @@
 #include<sys/stat.h>
 #include<sys/types.h>
 #include<unistd.h>
+#include<ipcbus.h>
 
 int fsbench_main(int argc,char**argv);
 
-static char*value(const char*name,const char*fallback){
-	static char line[8192];
-	FILE*file=fopen("/proc/cmdline","r");
+static char*value(const char*line,const char*name,const char*fallback){
 	char*key,*end;
 	size_t length;
-	if(!file)return fallback?strdup(fallback):NULL;
-	if(!fgets(line,sizeof(line),file)){
-		fclose(file);
-		return fallback?strdup(fallback):NULL;
-	}
-	fclose(file);
-	line[strcspn(line,"\r\n")]=0;
-	key=line;
+	char*copy=strdup(line);
+	if(!copy)return NULL;
+	key=copy;
 	length=strlen(name);
 	while(key&&*key){
 		while(*key==' ')key++;
@@ -30,11 +24,12 @@ static char*value(const char*name,const char*fallback){
 		if(end)*end=0;
 		if(!strncmp(key,name,length)&&key[length]=='='){
 			char*result=strdup(key+length+1);
-			if(result)return result;
-			break;
+			free(copy);
+			return result;
 		}
 		key=end?end+1:NULL;
 	}
+	free(copy);
 	return fallback?strdup(fallback):NULL;
 }
 
@@ -59,10 +54,20 @@ static int run(const char*filesystem,const char*drive,const char*mountpoint,cons
 }
 
 int main(void){
-	char*filesystem=value("fsbench_fs","unknown");
-	char*drive=value("fsbench_drive","/dev/vda1");
-	char*mountpoint=value("fsbench_mount","/mnt");
-	char*offset=value("fsbench_offset",NULL);
+	ipcbus_result reply={0};
+	int bus=ipcbus_create();
+	if(bus<0)return 1;
+	if(ipcbus_read_property(bus,"/kernel/boot","CommandLine",&reply)<0){
+		ipcbus_destroy(bus);
+		return 1;
+	}
+	const char*line=ipcbus_view_string(reply.value,NULL);
+	char*filesystem=line?value(line,"fsbench_fs","unknown"):NULL;
+	char*drive=line?value(line,"fsbench_drive","/dev/vda1"):NULL;
+	char*mountpoint=line?value(line,"fsbench_mount","/mnt"):NULL;
+	char*offset=line?value(line,"fsbench_offset",NULL):NULL;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_destroy(bus);
 	int status=filesystem&&drive&&mountpoint?
 		run(filesystem,drive,mountpoint,offset):1;
 	free(filesystem);free(drive);free(mountpoint);free(offset);
