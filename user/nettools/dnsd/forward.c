@@ -21,9 +21,12 @@ static uint16_t query_id(void){
 	return id;
 }
 
+#ifdef DNSD_TEST
 static int test_socket_error;
 static size_t test_socket_allocations;
+#endif
 
+#ifdef DNSD_TEST
 void dnsd_test_set_socket_error(int error){
 	test_socket_error=error;
 }
@@ -31,8 +34,10 @@ void dnsd_test_set_socket_error(int error){
 size_t dnsd_test_socket_allocations(void){
 	return test_socket_allocations;
 }
+#endif
 
 static int test_socket(int family,int type,int protocol){
+#ifdef DNSD_TEST
 	int error=test_socket_error;
 
 	if(error){
@@ -40,6 +45,7 @@ static int test_socket(int family,int type,int protocol){
 		errno=error;
 		return -1;
 	}
+#endif
 	return socket(family,type,protocol);
 }
 
@@ -221,7 +227,9 @@ static int exchange_udp(const uint8_t*query,size_t query_length,
 	int fd=-1,error,waited;
 	if((error=endpoint(server,link,&target,&target_length)))return error;
 	if(!(buffer=malloc(DNSD_PACKET_MAX)))return ENOMEM;
+#ifdef DNSD_TEST
 	test_socket_allocations++;
+#endif
 	if((fd=test_socket(target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|
 	   SOCK_NONBLOCK,0))<0){error=errno;goto done;}
 	if((error=bind_device(fd,link)))goto done;
@@ -256,7 +264,9 @@ static int exchange_udp(const uint8_t*query,size_t query_length,
 	out[3]&=~(uint8_t)0x20;
 	*length=(size_t)got;
 done:
+#ifdef DNSD_TEST
 	test_socket_allocations--;
+#endif
 	if(fd>=0)close(fd);
 	free(buffer);
 	return error;

@@ -34,7 +34,7 @@ target-user-nettools-selftest += $(O)/user/nettools/dnsd/wire.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/cache.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/local.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/scope.c.o
-target-user-nettools-selftest += $(O)/user/nettools/dnsd/forward.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/forward-test.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/query.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/server.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
@@ -61,6 +61,15 @@ target-flags-user-nettools-tests += -I$(TOPDIR)/user/nettools \
 	-I$(TOPDIR)/user/nettools/netctl \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/cjson/upstream
+$(O)/user/nettools/dnsd/forward-test.c.o: $(TOPDIR)/user/nettools/dnsd/forward.c
+	@mkdir -p $(@D)
+	@[ -x $(O)/utils/print-folder ]
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) \
+		$${FLAGS} -DDNSD_TEST -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/user/nettools-selftest.elf: $(target-user-nettools-selftest)
 target-user += $(O)/user/nettools-selftest.stripped.elf

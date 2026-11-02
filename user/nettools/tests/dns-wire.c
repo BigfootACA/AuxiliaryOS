@@ -216,6 +216,8 @@ static int test_truncate(void){
 		read_u16(packet+4)==1&&read_u16(packet+6)==0&&
 		read_u16(packet+8)==0&&read_u16(packet+10)==0,
 		"truncate an oversized response to its question with TC");
+	test_check(&r,dns_wire_truncate(packet,10,512,&out_length)==EBADMSG,
+		"reject truncation of a response without a complete question");
 	return (int)r.failed;
 }
 

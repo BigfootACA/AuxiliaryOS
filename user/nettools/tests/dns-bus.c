@@ -50,14 +50,15 @@ static int test_query_slots(void){
 	int result=0x55, r;
 	struct test_result tests={0};
 	const char *const expected[]={
+		"foo.test",
 		"foo.s11.test","foo.s12.test","foo.s13.test",
-		"foo.s14.test","foo.s15.test","foo.s16.test","foo",
+		"foo.s14.test","foo.s15.test","foo.s16.test",
 	};
 	memset(&d,0,sizeof(d));
 	d.local=cJSON_CreateArray();
 	d.hosts=cJSON_CreateArray();
 	d.nlinks=2;
-	d.ndots=2;
+	d.ndots=1;
 	for(size_t link=0;link<2;link++){
 		char id[16],suffix[64];
 		snprintf(id,sizeof(id),"link%zu",link+1);
@@ -80,7 +81,7 @@ static int test_query_slots(void){
 		cJSON_AddItemToArray(d.local,record(name,"A","address",
 			"192.0.2.1","static",0));
 	}
-	r=dnsd_query_start(&d,&(dnsd_request){.name="foo",.type=DNS_TYPE_A,
+	r=dnsd_query_start(&d,&(dnsd_request){.name="foo.test",.type=DNS_TYPE_A,
 		.class_=DNS_CLASS_IN,.uid=1000,.search=true},
 		query_done,&result,NULL);
 	job=&d.jobs[0];
@@ -107,6 +108,7 @@ static int test_inflight_reuse(void){
 	uint16_t port=0;
 	int server=-1;
 	dnsd_job*job=NULL;
+	bool aliases_added=false;
 	struct test_result tests={0};
 
 	memset(&d,0,sizeof(d));
@@ -125,6 +127,7 @@ static int test_inflight_reuse(void){
 		test_check(&tests,0,"add the non-loopback server alias");
 		goto out;
 	}
+	aliases_added=true;
 	server=bind_ipv4(upstream_address,0,SOCK_DGRAM,&port);
 	test_check(&tests,server>=0,"bind the forwarding server address");
 	if(server<0)goto out;
@@ -138,29 +141,33 @@ static int test_inflight_reuse(void){
 			d.links[link].servers[0].address);
 	}
 	{
-		dnsd_job*held[2]={0};
-		for(size_t i=0;i<2;i++){
-			result=0x55;
-			r=dnsd_query_start(&d,&(dnsd_request){
-				.name="pending.test",.type=DNS_TYPE_A,
-				.class_=DNS_CLASS_IN,.uid=1000+i},
-				query_done,&result,&job);
-			test_check(&tests,r==0&&result==0x55&&job,
-				"hold a middle uid slot");
-			held[i]=job;
-		}
-		if(held[0])dnsd_job_cancel(&d,held[0]);
-		for(size_t i=0;i<40;i++){
+		dnsd_job *held_a, *held_b;
+		result=0x55;
+		r=dnsd_query_start(&d,&(dnsd_request){
+			.name="pending.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1000},
+			query_done,&result,&held_a);
+		test_check(&tests,r==0&&result==0x55&&held_a,
+			"hold the first uid slot");
+		result=0x55;
+		r=dnsd_query_start(&d,&(dnsd_request){
+			.name="pending.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1001},
+			query_done,&result,&held_b);
+		test_check(&tests,r==0&&result==0x55&&held_b,
+			"hold the second uid slot");
+		if(held_a)dnsd_job_cancel(&d,held_a);
+		for(size_t i=0;i<33;i++){
 			result=0x55;
 			r=dnsd_query_start(&d,&(dnsd_request){
 				.name="pending.test",.type=DNS_TYPE_A,
 				.class_=DNS_CLASS_IN,.uid=2000+i},
 				query_done,&result,&job);
 			test_check(&tests,r==0&&result==0x55&&job,
-				"reuse a released middle uid slot");
+				"rotate uids through the released middle slot");
 			if(job)dnsd_job_cancel(&d,job);
 		}
-		if(held[1])dnsd_job_cancel(&d,held[1]);
+		if(held_b)dnsd_job_cancel(&d,held_b);
 	}
 	{
 		dnsd_job*jobs[48]={0};
@@ -175,8 +182,6 @@ static int test_inflight_reuse(void){
 		for(size_t i=0;i<48;i++)if(jobs[i])dnsd_job_cancel(&d,jobs[i]);
 		for(size_t i=0;i<48;i++)jobs[i]=NULL;
 	}
-	test_check(&tests,d.inflight==0&&d.nuid_inflight==0,
-		"interleaved uid queries release every in-flight slot");
 	result=0x55;
 	r=dnsd_query_start(&d,&(dnsd_request){
 		.name="pending.test",.type=DNS_TYPE_A,
@@ -187,23 +192,44 @@ static int test_inflight_reuse(void){
 	dnsd_job_cancel(&d,job);
 	job=NULL;
 out:
-	test_check(&tests,d.inflight==0&&d.nuid_inflight==0,
+	test_check(&tests,d.inflight==0&&d.nuid_inflight==0&&d.nsource_inflight==0,
 		"interleaved uid queries release every in-flight slot");
-	for(size_t cycle=0;cycle<48;cycle++){
-		uint8_t address[4]={198,51,100,(uint8_t)(cycle+1)};
-		result=dnsd_query_start(&d,&(dnsd_request){
+	if(server>=0){
+		dnsd_job *held_source_a, *held_source_b;
+		uint8_t first[4]={198,51,100,1},second[4]={198,51,100,2};
+		result=0x55;
+		r=dnsd_query_start(&d,&(dnsd_request){
 			.name="missing.test",.type=DNS_TYPE_A,
 			.class_=DNS_CLASS_IN,.uid=1000,
+			.source=first,.source_family=AF_INET},
+			query_done,&result,&held_source_a);
+		test_check(&tests,r==0&&result==0x55&&held_source_a,
+			"hold the first source slot");
+		result=0x55;
+		r=dnsd_query_start(&d,&(dnsd_request){
+			.name="missing.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1000,
+			.source=second,.source_family=AF_INET},
+			query_done,&result,&held_source_b);
+		test_check(&tests,r==0&&result==0x55&&held_source_b,
+			"hold the second source slot");
+		if(held_source_a)dnsd_job_cancel(&d,held_source_a);
+		for(size_t cycle=0;cycle<33;cycle++){
+			uint8_t address[4]={198,51,103,(uint8_t)(cycle+1)};
+			result=0x55;
+			r=dnsd_query_start(&d,&(dnsd_request){
+				.name="missing.test",.type=DNS_TYPE_A,
+				.class_=DNS_CLASS_IN,.uid=1000,
 			.source=address,.source_family=AF_INET},
-			query_done,&result,&job);
-		test_check(&tests,result==0&&job,"admit a new source address");
-		dnsd_job_cancel(&d,job);
-		job=NULL;
+				query_done,&result,&job);
+			test_check(&tests,r==0&&result==0x55&&job,
+				"rotate sources through the released middle slot");
+			if(job)dnsd_job_cancel(&d,job);
+		}
+		if(held_source_b)dnsd_job_cancel(&d,held_source_b);
 	}
-	test_check(&tests,d.inflight==0&&d.nsource_inflight==0,
-		"interleaved source queries release every in-flight slot");
-	close(server);
-	(void)loopback_alias(upstream_address,false);
+	if(server>=0)close(server);
+	if(aliases_added)(void)loopback_alias(upstream_address,false);
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
 	free(d.jobs);

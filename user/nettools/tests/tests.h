@@ -12,7 +12,10 @@ struct test_result{
 };
 
 static inline void test_check(struct test_result*r,bool ok,const char*name){
-	if(ok)r->passed++;
+	if(ok){
+		r->passed++;
+		printf("PASS: %s\n",name);
+	}
 	else{
 		r->failed++;
 		printf("FAIL: %s\n",name);
