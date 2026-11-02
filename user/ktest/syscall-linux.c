@@ -1473,6 +1473,20 @@ static void cap_bounding_calls(void)
 
 	child = fork();
 	if (child == 0) {
+		struct __user_cap_data_struct proposed[2] = {{0}};
+
+		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
+			_exit(1);
+		proposed[0].inheritable = 1U << 13;
+		if (capset(&ch, proposed) != -1 || errno != EPERM)
+			_exit(2);
+		_exit(0);
+	}
+	check(child_ok(child),
+	      "capset cannot add an inheritable capability outside the bound");
+
+	child = fork();
+	if (child == 0) {
 		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
 			_exit(1);
 		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)

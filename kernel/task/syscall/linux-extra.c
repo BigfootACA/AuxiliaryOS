@@ -412,9 +412,9 @@ static intn_t sys_capset(
 	permitted=((uint64_t)caps[1].permitted<<32|caps[0].permitted)&NS_CAP_FULL;
 	inheritable=((uint64_t)caps[1].inheritable<<32|
 		caps[0].inheritable)&NS_CAP_FULL;
-	// raising inheritable needs CAP_SETPCAP
+	if(inheritable&~(t->cap_inheritable|t->cap_bounding))return -EPERM;
 	if(!(t->cap_effective&(1ULL<<NS_CAP_SETPCAP))&&
-		(inheritable&~(t->cap_inheritable|t->cap_permitted)))return -EPERM;
+		(inheritable&~t->cap_inheritable))return -EPERM;
 	// permitted only narrows, and effective must fit inside the new permitted
 	if(permitted&~t->cap_permitted)return -EPERM;
 	if(effective&~permitted)return -EPERM;
