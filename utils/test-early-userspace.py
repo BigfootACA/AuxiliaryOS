@@ -77,7 +77,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
             send(tests +
                  "mkdir -p /lib/firmware && printf firmware > /lib/firmware/early-test && "
-                 "printf 'EARLY_%s_OK\\n' SHELL")
+                 "printf 'EARLY_SHELL_OK\\n'")
             receive(b'EARLY_SHELL_OK')
             if not degraded:
                 send('busctl get /kernel/boot State')
