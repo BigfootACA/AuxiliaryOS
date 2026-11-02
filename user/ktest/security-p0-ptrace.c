@@ -203,7 +203,7 @@ static bool perf_probe(void){
 	struct{uint32_t type,size;uint64_t config,period,sample,read_format,flags;
 		uint32_t wakeup,bp_type;uint64_t bp_addr;}attr={.size=64,.flags=1};
 	if(setresuid(1002,1002,1002)||!caps_only(0))return false;
-	long result=syscall(SYS_perf_event_open,&attr,1,-1,-1,0,0);
+	long result=syscall(SYS_perf_event_open,&attr,1,(uintn_t)-1,(uintn_t)-1,0,0);
 	if(result>=0)close((int)result);
 	return expect_result("perf event pid 1",result,-EACCES);
 }
