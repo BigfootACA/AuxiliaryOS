@@ -523,7 +523,7 @@ int driver_retry_clock_defaults(device*dev){
 	if(r)return r;
 	if(!dev){device_handoff_mutation_end();return EINVAL;}
 	spinlock_lock(&dev->lock);
-	if(!dev->clocks_deferred||dev->status!=DEVICE_STARTED||dev->unregistering){
+	if(!dev->clocks_deferred||dev->status!=DEVICE_STARTED||dev->unregistering||dev->remove_pending){
 		spinlock_unlock(&dev->lock);
 		device_handoff_mutation_end();
 		return 0;

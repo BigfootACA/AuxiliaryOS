@@ -251,6 +251,10 @@ static int early_clock_defaults_selftest(void){
 		}
 		if(result||state->probes!=1U||!dev->clocks_deferred||rate!=6000000U)goto out;
 		if(driver_retry_clock_defaults(dev)!=EPROBE_DEFER||!dev->clocks_deferred)goto out;
+		dev->remove_pending=true;
+		int retained=driver_retry_clock_defaults(dev);
+		dev->remove_pending=false;
+		if(retained||!dev->clocks_deferred||rate!=6000000U)goto out;
 		if(clk_hw_register(&hw))goto out;
 		hw_registered=true;
 		if(clk_provider_register(&provider))goto out;
