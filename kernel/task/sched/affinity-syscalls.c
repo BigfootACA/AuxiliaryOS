@@ -21,8 +21,11 @@ static int target_task(pid_t pid,task**out){
 	if(!out)return EINVAL;
 	*out=pid?task_find_get(pid):task_get(current);
 	if(!*out)return ESRCH;
-	if((*out)->euid!=current->euid&&current->euid)
+	if((*out)->euid!=current->euid&&current->euid){
+		task_put(*out);
+		*out=NULL;
 		return EPERM;
+	}
 	return 0;
 }
 
