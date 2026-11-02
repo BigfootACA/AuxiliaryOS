@@ -6104,6 +6104,10 @@ static void test_ext_filesystems(void){
 			check(direct==-EINVAL,"ext4 rejects unsupported direct I/O");
 			if(direct>=0)close(direct);
 			unsigned char*mapped;
+			int bus=ktool_ipcbus_open();
+			int64_t warnings_before=-1,warnings_after=-1;
+			check(bus>=0&&!ktool_ipcbus_read_int(bus,"/kernel/mm","AtomicSleepWarnings",&warnings_before),
+				"read the atomic sleep diagnostic through ipcbus");
 			mapped=(unsigned char*)syscall(
 				SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,
 				(uintn_t)fd,0
@@ -6111,10 +6115,17 @@ static void test_ext_filesystems(void){
 			if((intn_t)mapped<0||!mapped){
 				check(false,"map the ext4 fixture for the known file-fault warning");
 			}else{
-				printf("XFAIL: map ext4 file and touch (expected to WARN until P4.1)\n");
-				(void)mapped[0];
+				unsigned char observed=*(volatile unsigned char*)mapped;
+				check(observed==(unsigned char)fixture[0],"real ext4 mapping fault returns the fixture byte");
+				check(bus>=0&&!ktool_ipcbus_read_int(bus,"/kernel/mm","AtomicSleepWarnings",&warnings_after)&&
+					warnings_before>=0&&warnings_after==warnings_before,
+					"ext4 private file fault reads after dropping the mm lock without warning");
 				syscall(SYS_MUNMAP,(uintn_t)mapped,PAGE,0,0,0,0,0);
 			}
+			if(bus>=0)ktool_ipcbus_close(bus);
+			close(fd);
+		}else if(fd>=0){
+			close(fd);
 		}
 		if(fd>=0)close(fd);
 
