@@ -1013,12 +1013,15 @@ int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed){
 
 int task_environ_copy(task*t,mm_struct*mm,char*out,size_t cap,size_t*needed){
 	size_t length;
+	task_environment*env;
 	if(unlikely(!t||!needed||(!out&&cap)))RET(EINVAL);
 	sched_lock_acquire();
 	if(t->mm!=mm){sched_lock_release();RET(EACCES);}
-	length=t->environ_len;
-	if(out&&length&&cap>=length)memcpy(out,t->environ,length);
+	env=task_environment_get(t->environ);
 	sched_lock_release();
+	length=env?env->length:0;
+	if(out&&length&&cap>=length)memcpy(out,env->data,length);
+	task_environment_put(env);
 	*needed=length;
 	if(!out&&cap==0)return 0;
 	if(cap<length)RET(ENOSPC);

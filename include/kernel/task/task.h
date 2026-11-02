@@ -18,6 +18,7 @@
 #include<context.h>
 #include<kernel/task/context.h>
 #include<kernel/task/ktimer.h>
+#include<kernel/task/environment.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/nodemask.h>
 #include<list.h>
@@ -181,9 +182,8 @@ struct task{
 	char*name;
 	/* NUL-separated argv as exported through /proc/<pid>/cmdline. */
 	char*cmdline;
-	char*environ;
+	task_environment*environ;
 	size_t cmdline_len;
-	size_t environ_len;
 	void*stack;
 	size_t stack_len;
 	task_scope scope;

@@ -81,6 +81,7 @@ struct exec_image{
 	uintn_t args[8];
 	uintn_t return_address;
 	exec_binding*binding;
+	bool nondumpable;
 	// a set-user-id or set-group-id file: the ids the process runs with
 	bool set_uid,set_gid;
 	uid_t uid;

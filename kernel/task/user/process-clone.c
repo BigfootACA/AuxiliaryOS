@@ -62,7 +62,8 @@ intn_t task_clone(
 	uintn_t tls,uintn_t child_tid,uintn_t exit_signal
 ){
 	int r;
-	char*cmdline,*environ;
+	char*cmdline;
+	task_environment*environ;
 	pid_t pid,tgid,reported;
 	cgroup_forked forked;
 	nsproxy*nsproxy=NULL;
@@ -105,31 +106,25 @@ intn_t task_clone(
 	if(unlikely(!cmdline))return -ENOMEM;
 	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
 	else cmdline[0]=0;
-	environ=malloc(parent->environ_len?:1);
-	if(unlikely(!environ)){
-		free(cmdline);
-		return -ENOMEM;
-	}
-	if(parent->environ_len)memcpy(environ,parent->environ,parent->environ_len);
-	else environ[0]=0;
+	environ=task_environment_get(parent->environ);
 	if(flags&CLONE_VM)mm=mm_ref(parent->mm);
 	else mm=mm_clone(parent->mm);
 	if(unlikely(!mm)){
 		free(cmdline);
-		free(environ);
+		task_environment_put(environ);
 		return -ENOMEM;
 	}
 	child=task_create_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
 	if(unlikely(!child)){
 		free(cmdline);
-		free(environ);
+		task_environment_put(environ);
 		mm_unref(mm);
 		return -ENOMEM;
 	}
 	if((r=nsproxy_clone(parent->nsproxy,flags,&nsproxy))!=0){
 		task_free(child);
 		free(cmdline);
-		free(environ);
+		task_environment_put(environ);
 		mm_unref(mm);
 		return -r;
 	}
@@ -137,7 +132,7 @@ intn_t task_clone(
 	if((r=task_pid_ns_assign(child,parent,flags))!=0){
 		task_free(child);
 		free(cmdline);
-		free(environ);
+		task_environment_put(environ);
 		mm_unref(mm);
 		return -r;
 	}
@@ -167,7 +162,7 @@ intn_t task_clone(
 	child->mempolicy=mempolicy_ref(parent->mempolicy);
 	cpumask_copy(&child->affinity,&affinity);
 	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
-	child->environ=environ,child->environ_len=parent->environ_len;
+	child->environ=environ;
 	cmdline=NULL;
 	environ=NULL;
 	child->scope=TASK_USER;
@@ -263,7 +258,7 @@ intn_t task_clone(
 fail:
 	if(mm)mm_unref(mm);
 	free(cmdline);
-	free(environ);
+	task_environment_put(environ);
 	if(child)task_free(child);
 	return r<0?r:-r;
 }

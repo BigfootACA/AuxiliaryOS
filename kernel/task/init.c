@@ -220,9 +220,9 @@ static void task_destroy(task*t){
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	if(t->cmdline)free(t->cmdline);
-	if(t->environ)free(t->environ);
+	task_environment_put(t->environ);
 	t->stack=NULL,t->name=NULL,t->cmdline=NULL,t->cmdline_len=0;
-	t->environ=NULL,t->environ_len=0;
+	t->environ=NULL;
 	t->state=TASK_DEAD;
 	free(t);
 }

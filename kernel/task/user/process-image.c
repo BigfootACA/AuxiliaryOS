@@ -69,7 +69,7 @@ static bool shares_state_locked(task*t){
 	if((l=list_first(sched_tasks)))do{
 		container_val(o,l,task,all);
 		if(o==t||o->state==TASK_ZOMBIE||o->state==TASK_DEAD)continue;
-		if(o->tgid==t->tgid||(t->files&&o->files==t->files)||(handlers&&o->signals&&o->signals->handlers==handlers))shared=true;
+		if(o->tgid==t->tgid||(t->fs&&o->fs==t->fs)||(t->files&&o->files==t->files)||(handlers&&o->signals&&o->signals->handlers==handlers))shared=true;
 	}while(!shared&&(l=list_next(l)));
 	return shared;
 }
@@ -116,7 +116,7 @@ static bool exec_set_ids(task*t,const exec_image*image){
 	t->keep_caps=false;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
-	return t->euid!=euid||t->egid!=egid;
+	return image->nondumpable||t->euid!=euid||t->egid!=egid;
 }
 
 /*
@@ -125,7 +125,8 @@ static bool exec_set_ids(task*t,const exec_image*image){
  */
 int user_task_entry(void*arg){
 	int r;
-	char*task_cmdline=NULL,*old_environ=NULL;
+	char*task_cmdline=NULL;
+	task_environment*old_environ=NULL;
 	size_t task_cmdline_len=0;
 	exec_image image={0};
 	cpu_context context;
@@ -164,7 +165,6 @@ int user_task_entry(void*arg){
 		log_error("cannot place the signal page: %s",strerror(r));
 		goto fail;
 	}
-	t->mm=mm;
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
 	t->user_tls=0;
@@ -210,13 +210,14 @@ int user_task_entry(void*arg){
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
+	t->mm=mm;
 	old_environ=t->environ;
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
-	t->environ=info->environ,t->environ_len=info->environ_len;
-	info->environ=NULL,info->environ_len=0;
+	t->environ=info->environ;
+	info->environ=NULL;
 	sched_lock_release();
 	task_cmdline=NULL;
-	free(old_environ);
+	task_environment_put(old_environ);
 	mm_dump(mm);
 	user_start_info_free(info);
 	/*
@@ -241,8 +242,9 @@ fail:
 
 intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	int r;
-	char*name,*oldname,*cmdline=NULL,*oldcmdline,*environ=NULL,*old_environ=NULL;
-	size_t cmdline_len=0,environ_len=0;
+	char*name,*oldname,*cmdline=NULL,*oldcmdline;
+	task_environment*environ=NULL,*old_environ=NULL;
+	size_t cmdline_len=0;
 	const char*base;
 	exec_image image={0};
 	mm_struct*old,*mm=NULL;
@@ -264,7 +266,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		r=SETERR(errno?:ENOMEM);
 		goto fail;
 	}
-	environ=flatten_strings(envp,&environ_len);
+	environ=task_environment_new(envp);
 	if(unlikely(!environ)){
 		r=SETERR(errno?:ENOMEM);
 		goto fail;
@@ -302,7 +304,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	oldcmdline=t->cmdline;
 	t->cmdline=cmdline,t->cmdline_len=cmdline_len;
 	old_environ=t->environ;
-	t->environ=environ,t->environ_len=environ_len;
+	t->environ=environ;
 	sched_lock_release();
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
@@ -312,7 +314,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 #endif
 	free(oldname);
 	free(oldcmdline);
-	free(old_environ);
+	task_environment_put(old_environ);
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
 	/* The exec syscall returns into the new image, not to its old caller. */
@@ -333,7 +335,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 fail:
 	nsproxy_put(exec_namespaces);
 	free(cmdline);
-	free(environ);
+	task_environment_put(environ);
 	exec_image_discard(&image);
 	return -r;
 }

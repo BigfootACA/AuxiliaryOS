@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/perm.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/vma.h>
 
@@ -142,6 +143,7 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	exec_loader*loader;
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
+	image->nondumpable=file_permission(f,PERM_READ)!=0;
 	// settled first: what the image is told of the ids it runs with, AT_SECURE among them, goes by them
 	if(!request->no_set_id)exec_image_set_ids(f,image);
 	if(request->format){
