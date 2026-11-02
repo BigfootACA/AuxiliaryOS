@@ -261,8 +261,11 @@ char**list_dir(const char*path){
 	// names added with room made twice as large each time
 	while(!e&&(n=getdents64(fd,buf,sizeof(buf)))>0)for(ssize_t off=0;off<n&&!e;){
 		struct linux_dirent64*d=(void*)(buf+off);
+		size_t header=offsetof(struct linux_dirent64,name);
+		if((size_t)(n-off)<header+1){e=EIO;break;}
+		if(d->reclen<header+1||d->reclen>n-off||d->reclen>256+sizeof(*d)+8||
+			!memchr(d->name,0,d->reclen-header)){e=EIO;break;}
 		off+=d->reclen;
-		if(!d->reclen||off>n||d->reclen>256+sizeof(*d)+8){e=EIO;break;}
 		if(!d->name[0]||!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
 		if(count==cap){
 			char**grown=realloc(v,(cap*2+1)*sizeof(*v));
