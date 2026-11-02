@@ -18,6 +18,13 @@ typedef struct qcom_gcc_parent_fixture{
 
 static const clk_ops qcom_gcc_test_parent_ops={0};
 
+static bool qcom_prng_log(log_level level,const char*text,size_t length,void*data){
+	unsigned*warnings=data;
+	(void)length;
+	if(level==LOG_WARNING&&strstr(text,"gcc_prng_ahb_clk failed to halt"))(*warnings)++;
+	return true;
+}
+
 static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
 	static const char names[]="bi_tcxo\0pcie_0_pipe_clk\0sleep_clk\0"
 		"ufs_phy_rx_symbol_0_clk\0ufs_phy_rx_symbol_1_clk\0"
@@ -476,9 +483,17 @@ static int qcom_gcc_sdm660_selftest(void){
 		clk_hw hw={.name=desc->name,.private=&clock,.ops=qcom_clock_ops(desc->type)};
 		if(!regs)check(false,"allocate the PRNG shared-vote fixture");
 		else{
+			unsigned warnings=0;
+			log_backend*backend=log_register_flush_cb_no_replay(
+				"gcc-prng-model",LOG_WARNING,qcom_prng_log,&warnings);
 			regs[desc->reg/sizeof(uint32_t)]=desc->mask;
-			check(!hw.ops->disable_checked(&hw)&&!(regs[desc->reg/sizeof(uint32_t)]&desc->mask),
-				"release a PRNG clock vote while another voter keeps its branch running");
+			if(!backend)check(false,"capture the PRNG branch disable result");
+			else{
+				hw.ops->disable(&hw);
+				check(!log_unregister_flush_cb(backend)&&!warnings&&
+					!(regs[desc->reg/sizeof(uint32_t)]&desc->mask),
+					"release a PRNG clock vote while another voter keeps its branch running");
+			}
 			free(regs);
 		}
 	}
