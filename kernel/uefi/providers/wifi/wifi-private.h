@@ -51,6 +51,20 @@ typedef struct efi_wifi_credential{
 	size_t passphrase_len;
 }efi_wifi_credential;
 
+typedef struct efi_wifi_scan_security{
+	uint8_t akm[8];
+	uint8_t akm_count;
+	uint8_t cipher[4];
+	uint8_t cipher_count;
+}efi_wifi_scan_security;
+
+typedef enum efi_wifi_scan_ie_status{
+	EFI_WIFI_SCAN_IE_OPEN,
+	EFI_WIFI_SCAN_IE_SUPPORTED,
+	EFI_WIFI_SCAN_IE_UNSUPPORTED,
+	EFI_WIFI_SCAN_IE_MALFORMED,
+}efi_wifi_scan_ie_status;
+
 typedef enum efi_wifi_operation_kind{
 	EFI_WIFI_OPERATION_SCAN,
 	EFI_WIFI_OPERATION_CONNECT,
@@ -136,6 +150,9 @@ extern void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*statio
 extern void efi_wifi_credential_clear(efi_wifi_station*station);
 extern void efi_wifi_operation_scrub(efi_wifi_operation*operation);
 extern bool efi_wifi_operation_cancelled(efi_wifi_operation*operation);
+extern efi_wifi_scan_ie_status efi_wifi_parse_scan_ies(
+	const uint8_t*ies,size_t length,efi_wifi_scan_security*security
+);
 extern efi_status efi_wifi_get_networks(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);
 extern efi_status efi_wifi_connect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);
 extern efi_status efi_wifi_disconnect_network(efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,uintn_t token);

@@ -379,6 +379,7 @@ observe_guest(){
 run_case(){
 	local name="$1" cpus="$2" commandline="$3"
 	local checks="${4:-foundation}"
+	commandline="$commandline usb_gadget_functions=adb"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid=''
 	local qmp="$LOGDIR/$name-qmp.sock" pidfile="$LOGDIR/$name.pid"
@@ -984,7 +985,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$LOGDIR/efi-initramfs.cpio" "$esp/initramfs.cpio"
-	printf 'loglevel=%s driver_selftest=%s kernel_only_test\n' "$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
+	printf 'loglevel=%s driver_selftest=%s kernel_only_test usb_gadget_functions=adb\n' "$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
 	machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci

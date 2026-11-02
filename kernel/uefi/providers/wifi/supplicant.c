@@ -29,7 +29,28 @@ static efi_status supplicant_set(
 	efi_domain*domain,efi_wifi_state*state,efi_wifi_station*station,efi_supplicant_data_type type,
 	uint64_t data,uint64_t size
 ){
-	if(type>efi_supplicant_80211_pmk||!size||size>EFI_WIFI_PASSPHRASE_LIMIT)return EFI_INVALID_PARAMETER;
+	if(type>efi_supplicant_80211_pmk)return EFI_INVALID_PARAMETER;
+	size_t expected=0;
+	switch(type){
+	case efi_supplicant_80211_akm_suite:
+	case efi_supplicant_80211_group_data_cipher_suite:
+	case efi_supplicant_80211_pairwise_cipher_suite:
+		expected=sizeof(efi_80211_suite_selector);
+		break;
+	case efi_supplicant_80211_station_mac:
+	case efi_supplicant_80211_target_ssid_mac:
+		expected=sizeof(efi_80211_mac_address);
+		break;
+	case efi_supplicant_80211_target_ssid_name:
+		if(!size||size>32)return EFI_INVALID_PARAMETER;
+		break;
+	case efi_supplicant_80211_psk_password:
+		if(!size||size>EFI_WIFI_PASSPHRASE_LIMIT)return EFI_INVALID_PARAMETER;
+		break;
+	default:
+		break;
+	}
+	if((expected&&size!=expected)||!size||size>EFI_WIFI_PASSPHRASE_LIMIT)return EFI_INVALID_PARAMETER;
 	if(data>UINTN_MAX||!efi_provider_user_range(domain->mm,(uintn_t)data,size,VM_READ))return EFI_INVALID_PARAMETER;
 	uint8_t passphrase[EFI_WIFI_PASSPHRASE_LIMIT];
 	memzero(passphrase,sizeof(passphrase));
@@ -63,6 +84,7 @@ static efi_status supplicant_set(
 	case efi_supplicant_80211_akm_suite:
 	case efi_supplicant_80211_group_data_cipher_suite:
 	case efi_supplicant_80211_pairwise_cipher_suite:
+		status=EFI_UNSUPPORTED;
 		break;
 	default:
 		status=EFI_UNSUPPORTED;

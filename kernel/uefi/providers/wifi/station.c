@@ -46,8 +46,7 @@ static bool parse_station_path(const char*path,char*out,size_t size){
 	return true;
 }
 
-static int write_protocols(efi_domain*domain,efi_wifi_station*station){
-	efi_wifi_state*state=station->state;
+static int prepare_protocols(efi_domain*domain,efi_wifi_station*station){
 	if(efi_provider_stubs_create(domain,EFI_PROVIDER_WIFI,EFI_WIFI_METHOD_COUNT,&station->stubs)!=EFI_SUCCESS)return ENOMEM;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&station->backing);
 	if(status!=EFI_SUCCESS)return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
@@ -79,7 +78,12 @@ static int write_protocols(efi_domain*domain,efi_wifi_station*station){
 	memcpy((void*)mm_phys_to_virt(station->supplicant),&supplicant,sizeof(supplicant));
 	memcpy((void*)mm_phys_to_virt(station->adapter),&adapter,sizeof(adapter));
 	memcpy((void*)mm_phys_to_virt(station->binding),&binding,sizeof(binding));
+	return 0;
+}
+
+static int publish_protocols(efi_domain*domain,efi_wifi_station*station){
 	uintn_t handle=station->backing;
+	efi_status status;
 	const efi_protocol_binding protocols[]={
 		{gEfiWiFi2ProtocolGuid,station->wifi2},
 		{gEfiSupplicantProtocolGuid,station->supplicant},
@@ -89,7 +93,6 @@ static int write_protocols(efi_domain*domain,efi_wifi_station*station){
 	status=efi_protocol_install_many(domain,&handle,protocols,ARRAY_SIZE(protocols),false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS)return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 	station->handle=handle;
-	(void)state;
 	return 0;
 }
 
@@ -168,12 +171,17 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,
 	claimed=true;
 	r=ipcbus_kconn_subscribe(station->bus,path,"Events",1,&station->events);
 	if(r)goto release;
-	r=write_protocols(domain,station);
+	r=prepare_protocols(domain,station);
 	if(r)goto release;
 	mutex_lock_uninterruptible(&state->lock);
 	if(state->stopping||find_path(state,path)){
 		mutex_unlock(&state->lock);
 		r=ECANCELED;
+		goto release;
+	}
+	r=publish_protocols(domain,station);
+	if(r){
+		mutex_unlock(&state->lock);
 		goto release;
 	}
 	list_obj_add(&state->stations,&station->node);
@@ -201,7 +209,12 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	const void*data=NULL;
 	size_t length=0,reply_len=0;
 	bool found=false,station_failed=false,retry_discovery=false;
-	int r=ipcbus_kconn_create(65536,&bus);
+	int r;
+	mutex_lock_uninterruptible(&state->lock);
+	bool stopping=state->stopping;
+	mutex_unlock(&state->lock);
+	if(stopping)return ECANCELED;
+	r=ipcbus_kconn_create(65536,&bus);
 	if(r)return r;
 	reply=zalloc(2048*sizeof(*reply));
 	if(!reply){
@@ -220,6 +233,11 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	if(status<0){r=-status;goto out;}
 	netdev_generation=__atomic_load_n(&wifi_netdev_generation,__ATOMIC_ACQUIRE);
 	mutex_lock_uninterruptible(&state->lock);
+	if(state->stopping){
+		mutex_unlock(&state->lock);
+		r=ECANCELED;
+		goto out;
+	}
 	if(state->netdev_generation!=netdev_generation){
 		state->netdev_generation=netdev_generation;
 		state->discovery_retries=0;
@@ -293,10 +311,10 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 		state->netdev_generation=latest_netdev_generation;
 		state->discovery_retries=0;
 	}
-	if((station_failed||(!found&&!state->stations))&&state->discovery_retries<3){
+	if(!state->stopping&&(station_failed||(!found&&!state->stations))&&state->discovery_retries<3){
 		state->discovery_retries++;
 		retry_discovery=true;
-	}else if(found&&!station_failed)state->discovery_retries=0;
+	}else if(!state->stopping&&found&&!station_failed)state->discovery_retries=0;
 	mutex_unlock(&state->lock);
 	r=retry_discovery?EAGAIN:0;
 out:
@@ -321,7 +339,9 @@ void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state){
 		if(!station)break;
 		efi_wifi_station_put(station);
 	}
+	mutex_lock_uninterruptible(&state->lock);
 	state->stations=NULL;
+	mutex_unlock(&state->lock);
 }
 
 static efi_status read_state(efi_domain*domain,efi_wifi_station*station,ipcbus_view*state_view,uint8_t*storage,size_t size){
@@ -395,14 +415,23 @@ efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint
 	memcpy((void*)mm_phys_to_virt(child->supplicant),&supplicant,sizeof(supplicant));
 	child_output emit={domain,output};
 	uintn_t handle=0;
+	efi_wifi_state*state=station->state;
+	mutex_lock_uninterruptible(&state->lock);
+	if(state->stopping||station->removed){
+		status=state->stopping?EFI_ABORTED:EFI_NOT_FOUND;
+		mutex_unlock(&state->lock);
+		goto fail;
+	}
 	status=efi_protocol_install_child(
 		domain,station->handle,&gEfiSupplicantServiceBindingProtocolGuid,station->handle,
 		&handle,&gEfiSupplicantProtocolGuid,child->supplicant,emit_child,&emit
 	);
-	if(status!=EFI_SUCCESS)goto fail;
-	child->handle=handle;
-	list_obj_add(&station->children,&child->node);
-	return EFI_SUCCESS;
+	if(status==EFI_SUCCESS){
+		child->handle=handle;
+		list_obj_add(&station->children,&child->node);
+	}
+	mutex_unlock(&state->lock);
+	if(status==EFI_SUCCESS)return EFI_SUCCESS;
 fail:
 	if(child->backing)efi_domain_free_owned(domain,child->backing,1);
 	free(child);
@@ -411,19 +440,26 @@ fail:
 
 efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uint64_t handle){
 	if(!handle||handle>UINTN_MAX)return EFI_INVALID_PARAMETER;
+	efi_wifi_state*state=station->state;
+	mutex_lock_uninterruptible(&state->lock);
 	for(list*l=list_first(station->children);l;l=list_next(l)){
 		container_val(child,l,efi_wifi_child,node);
 		if(child->handle!=(uintn_t)handle)continue;
 		efi_protocol_binding binding={gEfiSupplicantProtocolGuid,child->supplicant};
 		efi_status status=efi_protocol_uninstall_many(domain,child->handle,&binding,1);
-		if(status!=EFI_SUCCESS)return status;
+		if(status!=EFI_SUCCESS){
+			mutex_unlock(&state->lock);
+			return status;
+		}
 		(void)efi_protocol_close(
 			domain,station->handle,&gEfiSupplicantServiceBindingProtocolGuid,station->handle,child->handle
 		);
 		list_obj_strip(&station->children,&child->node);
+		mutex_unlock(&state->lock);
 		efi_domain_free_owned(domain,child->backing,1);
 		free(child);
 		return EFI_SUCCESS;
 	}
+	mutex_unlock(&state->lock);
 	return EFI_NOT_FOUND;
 }

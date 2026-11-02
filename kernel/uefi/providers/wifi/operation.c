@@ -133,38 +133,87 @@ static bool event_wait(
 	}
 }
 
-static const uint8_t*find_ie(const uint8_t*ies,size_t length,uint8_t id,size_t*size){
-	for(size_t offset=0;offset+2<=length;offset+=ies[offset+1]+2){
-		if(ies[offset+1]>length-offset-2)break;
+typedef enum scan_ie_search_status{
+	SCAN_IE_NOT_FOUND,
+	SCAN_IE_FOUND,
+	SCAN_IE_MALFORMED,
+}scan_ie_search_status;
+
+static scan_ie_search_status find_ie(const uint8_t*ies,size_t length,uint8_t id,const uint8_t**value,size_t*size){
+	bool found=false;
+	if(length&&!ies)return SCAN_IE_MALFORMED;
+	for(size_t offset=0;offset<length;){
+		if(length-offset<2)return SCAN_IE_MALFORMED;
+		size_t element_size=ies[offset+1];
+		if(element_size>length-offset-2)return SCAN_IE_MALFORMED;
 		if(ies[offset]==id){
-			*size=ies[offset+1];
-			return ies+offset+2;
+			if(found)return SCAN_IE_MALFORMED;
+			*value=ies+offset+2;
+			*size=element_size;
+			found=true;
 		}
+		offset+=element_size+2;
 	}
-	return NULL;
+	return found?SCAN_IE_FOUND:SCAN_IE_NOT_FOUND;
 }
 
-static bool parse_rsn(const uint8_t*rsn,size_t length,struct scan_net*net){
-	if(length<8||rsn[0]||rsn[1])return false;
-	const uint8_t*end=rsn+length;
-	const uint8_t*p=rsn+2;
-	if(p+4>end)return false;
-	p+=4;
-	if(p+2>end)return false;
-	unsigned count=(unsigned)p[0]|((unsigned)p[1]<<8);
-	p+=2;
-	if(!count||count>(size_t)(end-p)/4)return false;
-	for(unsigned i=0;i<count&&net->cipher_count<ARRAY_SIZE(net->cipher);i++,p+=4)
-		if(p[0]==0&&p[1]==0x0f&&p[2]==0xac)net->cipher[net->cipher_count++]=p[3];
-	if(p+2>end)return false;
-	count=(unsigned)p[0]|((unsigned)p[1]<<8);
-	p+=2;
-	if(!count||count>(size_t)(end-p)/4)return false;
-	for(unsigned i=0;i<count&&net->akm_count<ARRAY_SIZE(net->akm);i++,p+=4){
-		if(p[0]||p[1]!=0x0f||p[2]!=0xac)continue;
-		if(p[3]==2||p[3]==4||p[3]==6||p[3]==8||p[3]==9)net->akm[net->akm_count++]=p[3];
+static efi_wifi_scan_ie_status parse_rsn(const uint8_t*rsn,size_t length,efi_wifi_scan_security*security){
+	efi_wifi_scan_security parsed={0};
+	if(length<8)return EFI_WIFI_SCAN_IE_MALFORMED;
+	if(rsn[0]!=1||rsn[1])return EFI_WIFI_SCAN_IE_UNSUPPORTED;
+	size_t offset=2+4;
+	if(length-offset<2)return EFI_WIFI_SCAN_IE_MALFORMED;
+	unsigned count=(unsigned)rsn[offset]|((unsigned)rsn[offset+1]<<8);
+	offset+=2;
+	if(!count||count>(length-offset)/4)return EFI_WIFI_SCAN_IE_MALFORMED;
+	for(unsigned i=0;i<count;i++,offset+=4)
+		if(rsn[offset]==0&&rsn[offset+1]==0x0f&&rsn[offset+2]==0xac&&
+			rsn[offset+3]==4&&
+			parsed.cipher_count<ARRAY_SIZE(parsed.cipher))
+			parsed.cipher[parsed.cipher_count++]=rsn[offset+3];
+	if(length-offset<2)return EFI_WIFI_SCAN_IE_MALFORMED;
+	count=(unsigned)rsn[offset]|((unsigned)rsn[offset+1]<<8);
+	offset+=2;
+	if(!count||count>(length-offset)/4)return EFI_WIFI_SCAN_IE_MALFORMED;
+	for(unsigned i=0;i<count;i++,offset+=4){
+		if(rsn[offset]||rsn[offset+1]!=0x0f||rsn[offset+2]!=0xac)continue;
+		uint8_t type=rsn[offset+3];
+		if(type==2||type==4||type==6||type==8||type==9){
+			if(parsed.akm_count<ARRAY_SIZE(parsed.akm))parsed.akm[parsed.akm_count++]=type;
+		}
 	}
-	return net->akm_count!=0&&net->cipher_count!=0;
+	if(offset<length){
+		if(length-offset<2)return EFI_WIFI_SCAN_IE_MALFORMED;
+		offset+=2;
+		if(offset<length){
+			if(length-offset<2)return EFI_WIFI_SCAN_IE_MALFORMED;
+			count=(unsigned)rsn[offset]|((unsigned)rsn[offset+1]<<8);
+			offset+=2;
+			if(count>(length-offset)/16)return EFI_WIFI_SCAN_IE_MALFORMED;
+			offset+=(size_t)count*16;
+			if(offset<length){
+				if(length-offset!=4)return EFI_WIFI_SCAN_IE_MALFORMED;
+				offset+=4;
+			}
+		}
+	}
+	if(offset!=length)return EFI_WIFI_SCAN_IE_MALFORMED;
+	if(!parsed.akm_count||!parsed.cipher_count)return EFI_WIFI_SCAN_IE_UNSUPPORTED;
+	*security=parsed;
+	return EFI_WIFI_SCAN_IE_SUPPORTED;
+}
+
+efi_wifi_scan_ie_status efi_wifi_parse_scan_ies(
+	const uint8_t*ies,size_t length,efi_wifi_scan_security*security
+){
+	if(!security)return EFI_WIFI_SCAN_IE_MALFORMED;
+	memzero(security,sizeof(*security));
+	const uint8_t*rsn=NULL;
+	size_t rsn_length=0;
+	scan_ie_search_status search=find_ie(ies,length,48,&rsn,&rsn_length);
+	if(search==SCAN_IE_MALFORMED)return EFI_WIFI_SCAN_IE_MALFORMED;
+	if(search==SCAN_IE_NOT_FOUND)return EFI_WIFI_SCAN_IE_OPEN;
+	return parse_rsn(rsn,rsn_length,security);
 }
 
 static bool scan_network(ipcbus_view bss,struct scan_net*net){
@@ -181,9 +230,21 @@ static bool scan_network(ipcbus_view bss,struct scan_net*net){
 	(void)ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&net->signal);
 	if(ipcbus_view_int(ipcbus_view_get(bss,"capability"),&capability))net->capability=(uint16_t)capability;
 	const uint8_t*ies=ipcbus_view_blob(ipcbus_view_get(bss,"ies"),&length);
-	size_t rsn_length=0;
-	const uint8_t*rsn=ies?find_ie(ies,length,48,&rsn_length):NULL;
-	return !rsn||parse_rsn(rsn,rsn_length,net);
+	efi_wifi_scan_security security;
+	efi_wifi_scan_ie_status ie_status=efi_wifi_parse_scan_ies(ies,length,&security);
+	if(ie_status==EFI_WIFI_SCAN_IE_MALFORMED){
+		log_warn("wifi: skipping BSS with malformed information elements");
+		return false;
+	}
+	if(ie_status==EFI_WIFI_SCAN_IE_UNSUPPORTED){
+		log_warn("wifi: skipping secured BSS with unsupported RSN security");
+		return false;
+	}
+	memcpy(net->akm,security.akm,sizeof(net->akm));
+	net->akm_count=security.akm_count;
+	memcpy(net->cipher,security.cipher,sizeof(net->cipher));
+	net->cipher_count=security.cipher_count;
+	return true;
 }
 
 static size_t network_bytes(const struct scan_net*net){
@@ -318,8 +379,8 @@ static bool write_token(efi_wifi_operation*operation,operation_result result){
 			);
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=result_written&&status_written;
-		if(wrote&&!status)operation->result=0;
+		wrote=status_written;
+		if(result_written&&status_written&&!status)operation->result=0;
 		else if(result_written&&networks){
 			uintn_t empty=0;
 			spinlock_lock(&domain->mm->lock);
@@ -344,7 +405,7 @@ static bool write_token(efi_wifi_operation*operation,operation_result result){
 			);
 		}
 		spinlock_unlock(&domain->mm->lock);
-		wrote=code_written&&status_written;
+		wrote=status_written;
 	}else{
 		spinlock_lock(&domain->mm->lock);
 		if(mm_user_pages_valid(operation->token_pages))
@@ -366,8 +427,9 @@ static void finish_operation(efi_wifi_operation*operation,operation_result resul
 	efi_domain*domain=state->domain;
 	efi_wifi_station*station=operation->station;
 	if(efi_wifi_operation_cancelled(operation))result.status=EFI_ABORTED;
-	if(!write_token(operation,result))log_warn("wifi: unable to publish operation completion token");
-	if(operation->has_event){
+	bool status_written=write_token(operation,result);
+	if(!status_written)log_warn("wifi: unable to publish operation completion token");
+	if(operation->has_event&&status_written){
 		(void)efi_event_signal_pin(domain,operation->event);
 	}
 	if(operation->token_pages){
