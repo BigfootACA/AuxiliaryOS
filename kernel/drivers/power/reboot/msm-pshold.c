@@ -35,7 +35,7 @@ static const struct{
 typedef struct msm_pshold{
 	device*dev;
 	void*io;
-	void*tcsr;
+	uint64_t tcsr;
 	uint64_t priority;
 	bool notifier_registered;
 }msm_pshold;
@@ -52,12 +52,15 @@ static void msm_pshold_reboot(kern_reboot_notify_data*data){
 	dev_info(pshold->dev,"request reboot or power off");
 	bool arbiter_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DISABLE_PMIC_ARBITER);
 	bool pshold_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DEASSERT_PS_HOLD);
+	if(pshold->tcsr){
+		int r=qcom_scm_io_writel(pshold->tcsr,0);
+		dev_info(pshold->dev,"firmware download state clear returned %d",r);
+	}
 	if(arbiter_scm){
 		dev_info(pshold->dev,"halt PMIC arbiter through firmware");
 		int r=qcom_scm_disable_pmic_arbiter();
 		dev_info(pshold->dev,"PMIC arbiter halt returned %d",r);
 	}
-	if(pshold->tcsr)mmio_write32(pshold->tcsr,0);
 	mem_barrier();
 	if(pshold_scm){
 		dev_info(pshold->dev,"deassert PS_HOLD through firmware");
@@ -88,7 +91,7 @@ static int msm_pshold_probe(device*dev){
 		}
 	if(dev->res->next){
 		if(dev->res->next->length<sizeof(uint32_t))return ERANGE;
-		pshold->tcsr=(void*)(uintptr_t)dev->res->next->base;
+		pshold->tcsr=dev->res->next->real;
 	}
 	if((r=kern_reboot_notify_register(pshold->priority,msm_pshold_reboot,pshold))!=0)return r;
 	pshold->notifier_registered=true;
