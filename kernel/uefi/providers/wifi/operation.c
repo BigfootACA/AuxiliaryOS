@@ -139,7 +139,9 @@ typedef enum scan_ie_search_status{
 	SCAN_IE_MALFORMED,
 }scan_ie_search_status;
 
-static scan_ie_search_status find_ie(const uint8_t*ies,size_t length,uint8_t id,const uint8_t**value,size_t*size){
+static scan_ie_search_status find_ie(
+	const uint8_t*ies,size_t length,uint8_t id,const uint8_t**value,size_t*size
+){
 	bool found=false;
 	if(length&&!ies)return SCAN_IE_MALFORMED;
 	for(size_t offset=0;offset<length;){
@@ -157,7 +159,9 @@ static scan_ie_search_status find_ie(const uint8_t*ies,size_t length,uint8_t id,
 	return found?SCAN_IE_FOUND:SCAN_IE_NOT_FOUND;
 }
 
-static efi_wifi_scan_ie_status parse_rsn(const uint8_t*rsn,size_t length,efi_wifi_scan_security*security){
+static efi_wifi_scan_ie_status parse_rsn(
+	const uint8_t*rsn,size_t length,efi_wifi_scan_security*security
+){
 	efi_wifi_scan_security parsed={0};
 	if(length<8)return EFI_WIFI_SCAN_IE_MALFORMED;
 	if(rsn[0]!=1||rsn[1])return EFI_WIFI_SCAN_IE_UNSUPPORTED;
