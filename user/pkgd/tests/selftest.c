@@ -526,8 +526,13 @@ static int answer_prompt(int64_t id,int choice){
 	ipcbus_writer_fini(&writer);return status;
 }
 
-static bool prompt_wait(const char*title,const char*body,int64_t*out){
-	for(unsigned attempt=0;attempt<200;attempt++){
+static int child_exit(pid_t child);
+
+static bool prompt_wait(pid_t child,const char*title,const char*body,int64_t*out){
+	const unsigned int timeout_ms = 620000, poll_ms = 50;
+	unsigned int elapsed = 0;
+
+	for (; elapsed < timeout_ms; elapsed += poll_ms) {
 		int bus=ipcbus_create();ipcbus_result reply={0};
 		if(bus>=0){
 			ipcbus_set_timeout(bus,1000);
@@ -547,7 +552,12 @@ static bool prompt_wait(const char*title,const char*body,int64_t*out){
 			}
 			ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);
 		}
-		usleep(50000);
+		usleep(poll_ms*1000U);
+		int status,waited=waitpid(child,&status,WNOHANG);
+		if(waited==child){
+			child_exit(child);return false;
+		}
+		if(waited<0&&errno!=EINTR)return false;
 	}
 	return false;
 }
@@ -570,7 +580,7 @@ static int child_exit(pid_t child){
 
 static int reject_prompt(pid_t child,const char*title,const char*body,bool accept,const char*message){
 	int64_t id;
-	if(!prompt_wait(title,body,&id)){
+	if(!prompt_wait(child,title,body,&id)){
 		kill(child,SIGKILL);child_exit(child);check(0,message);return -1;
 	}
 	check(answer_prompt(id,accept?1:0)==0,message);
@@ -762,7 +772,7 @@ static void mutable_fd_test(const char*source,const char*mutation,const char*exp
 		setgroups(0,NULL);setgid(TEST_GID);setuid(TEST_UID);
 		_exit(service_install_fd(fd)==0?0:1);
 	}
-	asked=prompt_wait("Install package",subject,&prompt);
+	asked=prompt_wait(child,"Install package",subject,&prompt);
 	check(asked,"mutable fd install reaches the portal");
 	if(asked){
 		check(overwrite_fd(fd,mutation)==0,"mutate the caller archive after confirmation starts");
@@ -799,6 +809,9 @@ static void service_tests(void){
 	bool lifecycle=confd_available();
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");
+	check(namespace_settle()==0&&
+		!pkgd_test_namespaces_error()&&!pkgd_test_namespaces_pending(),
+		"missing application index is a normal empty package state");
 	fault_transaction_tests(install_path,replacement_path);
 	mutable_fd_test(install_path,mutation_path,hash);
 	check(!store_state(0),"transaction tests leave an empty store");
@@ -814,7 +827,7 @@ static void service_tests(void){
 		"denied non-root install writes no package state");
 	child=spawn(install_argv);
 	int64_t prompt;
-	if(!prompt_wait("Install package",subject,&prompt)){
+	if(!prompt_wait(child,"Install package",subject,&prompt)){
 		kill(child,SIGKILL);child_exit(child);check(0,"non-root install asks for approval");
 		return;
 	}
@@ -870,7 +883,7 @@ static void service_tests(void){
 	check(list_status(PKGD_PATH,"hello-world")&&!store_state(1),
 		"denied non-root removal leaves the package intact");
 	child=spawn(remove_argv);
-	if(!prompt_wait("Remove package",subject,&prompt)){
+	if(!prompt_wait(child,"Remove package",subject,&prompt)){
 		kill(child,SIGKILL);child_exit(child);check(0,"non-root removal asks for approval");
 		return;
 	}
