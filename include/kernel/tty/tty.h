@@ -14,6 +14,7 @@
 #include<kernel/core/driver.h>
 extern int tty_init(void);
 extern int tty_populate(void);
+extern int tty_populate_backend(device*backend);
 extern bool tty_is_initialized(void);
 extern bool tty_console_backend_selected(const char*name,device*backend,bool*known);
 extern int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend);

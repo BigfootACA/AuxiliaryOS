@@ -147,6 +147,16 @@ device*tty_console_choose(device*selected,device*boot,device*physical,device*fir
 	return selected?:boot?:physical?:first;
 }
 
+int tty_populate_backend(device*backend){
+	unsigned registered=0;
+	device*selected=NULL;
+	char requested[64]={0};
+	if(!serial_output(backend))return ENODEV;
+	tty_console_requested(requested,sizeof(requested));
+	return tty_register_backend(backend,classes,&class_count,ARRAYLEN(classes),
+		&registered,requested,&selected);
+}
+
 int tty_populate(void){
 	int r;
 	unsigned registered=0;

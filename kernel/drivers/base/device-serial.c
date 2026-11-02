@@ -219,6 +219,11 @@ int boot_serial_find_console(fdt tree,const char*selection,const char*early,int*
 	if(!tree||!node)return EINVAL;
 	*node=-1;
 	if(selection&&*selection){
+		FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
+			boot_serial_source source=(boot_serial_source)item.data->value;
+			fdt*selected=source?source(selection):NULL;
+			if(selected&&*selected!=tree)return ENOENT;
+		}
 		*node=serial_path_node(tree,selection);
 		if(*node<0&&boot_serial_ramoops_path(selection))
 			return boot_serial_find_ramoops(tree,0,node);
@@ -320,7 +325,7 @@ static bool do_scan_serial(list_ext**lst){
 	FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
 		boot_serial_source source=(boot_serial_source)item.data->value;
 		fdt*tree=source?source(bootserial):NULL;
-		if(tree&&scan_serial_driver(lst,tree,0,-1,NULL))return true;
+		if(tree)return scan_serial_driver(lst,tree,0,-1,NULL)!=NULL;
 	}
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
 	if(!bootserial[0]&&cmdline_get_value(console,sizeof(console),"console")){

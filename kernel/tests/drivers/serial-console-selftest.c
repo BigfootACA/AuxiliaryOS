@@ -3,6 +3,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/cmdline.h>
@@ -10,8 +11,16 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tty/serial.h>
 #include<kernel/tty/tty.h>
+#include<kernel/tty/tty-stream.h>
 
 static unsigned passed,failed;
+static fdt source_tree;
+
+static fdt*console_source(const char*selection){
+	return source_tree&&selection&&!strcmp(selection,"serial-test")?&source_tree:NULL;
+}
+
+REGISTER_BOOT_SERIAL_SOURCE(serial_console_model,console_source);
 
 static void check(bool success,const char*description){
 	if(success)passed++;
@@ -36,6 +45,16 @@ static const serial_driver console_model={
 	.write=console_write,
 };
 
+static void remove_fixture(device*dev,bool registered){
+	if(!dev)return;
+	if(registered&&device_unregister(dev)){
+		check(false,"unregister the isolated console fixture");return;
+	}
+	device_mem_free_all(dev);
+	free(dev->data);
+	free(dev);
+}
+
 static void test_selection(fdt tree){
 	int node=-1;
 	int chosen=fdt_path_offset(tree,"/chosen");
@@ -59,18 +78,45 @@ static void test_selection(fdt tree){
 		"serial0 remains the fallback when no earlycon address is specified");
 	check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/chosen"),"stdout-path","serial-test:115200n8"),
 		"restore stdout-path for device-probe tests");
+	fdt other=malloc(4096);
+	if(!other){check(false,"allocate a second console tree");return;}
+	memcpy(other,tree,4096);
+	source_tree=tree;
+	check(!boot_serial_find_console(tree,"serial-test",NULL,&node)&&
+		node==fdt_path_offset(tree,"/serial-primary"),
+		"an explicit boot source selects its own console");
+	check(boot_serial_find_console(other,"serial-test",NULL,&node)==ENOENT,
+		"a boot source suppresses a matching console in another tree");
+	source_tree=NULL;
+	free(other);
 }
 
 static int serial_console_selftest(void){
 	static char saved[8192];
 	fdt tree=calloc(1,4096);
 	serial_driver auxiliary=console_model;
+	serial_driver unrelated=console_model;
+	device*dormant=NULL;
+	device*parent=NULL;
+	size_t tty_before=0,tty_after=0,written=0;
 	device*ports[2]={0};
 	bool registered[2]={0};
 	bool handoff=false;
 	int nodes[2],aliases,chosen,reserved,node;
 	passed=failed=0;
 	cmdline_copy(saved,sizeof(saved));
+	check(!tty_inventory_snapshot(NULL,0,&written,&tty_before),"snapshot the initial TTY inventory");
+	unrelated.tty=(serial_tty){.name_prefix="ttyIsolationProbe",.major=241,.count=1};
+	dormant=device_create_by_driver(&unrelated.driver);
+	if(dormant)strlcpy(dormant->id,"serial-isolation-dormant",sizeof(dormant->id));
+	if(!dormant||device_register(drv_system,dormant)){
+		check(false,"register an unrelated dormant serial device");goto done;
+	}
+	parent=device_create_by_driver(&console_model.driver);
+	if(parent)strlcpy(parent->id,"serial-console-fixture",sizeof(parent->id));
+	if(!parent||device_register(drv_system,parent)||driver_call_probe(parent)){
+		check(false,"start the isolated serial fixture parent");goto done;
+	}
 	if(!tree){check(false,"allocate console fixture");goto done;}
 	if(fdt_create_empty_tree(tree,4096)||
 	   fdt_setprop_u32(tree,0,"#address-cells",1)||
@@ -103,12 +149,13 @@ static int serial_console_selftest(void){
 		of_node node={.fdt=&tree,.node=nodes[index]};
 		ports[index]=device_create_by_driver(index?&auxiliary.driver:&console_model.driver);
 		if(!ports[index]||device_fill_of_node(ports[index],&node)||
-		   device_register(drv_system,ports[index])){
+		   device_register(parent,ports[index])){
 			check(false,"register model UARTs");goto done;
 		}
 		registered[index]=true;
 	}
-	(void)device_probe_all();
+	(void)device_probe_subtree(parent);
+	check(dormant->status==DEVICE_STOPPED,"console fixtures leave unrelated devices unprobed");
 	check(ports[0]->status==DEVICE_STARTED&&ports[1]->status==DEVICE_STARTED,
 		"both console and ordinary serial ports probe");
 	check(log_unregister_flush_cb_by_name(ports[1]->id)==ENOENT,
@@ -120,7 +167,7 @@ static int serial_console_selftest(void){
 		"an unresolved TTY console name preserves the stdout fallback");
 	check(!serial_logger_register(ports[0],LOG_ALL),"restore the fallback logger before handoff");
 	handoff=true;
-	check(!tty_populate(),"publish the explicitly requested TTY console");
+	check(!tty_populate_backend(ports[1]),"publish only the requested fixture TTY console");
 	check(!boot_serial_console_selected(ports[0])&&boot_serial_console_selected(ports[1]),
 		"a resolved TTY console replaces the stdout selection");
 	check(log_unregister_flush_cb_by_name(ports[0]->id)==ENOENT,
@@ -131,18 +178,17 @@ done:
 	cmdline_set(saved,0);
 	for(unsigned index=0;index<2;index++)if(ports[index]){
 		(void)log_unregister_flush_cb_by_name(ports[index]->id);
-		if(registered[index])(void)device_unregister(ports[index]);
-		else{
-			device_mem_free_all(ports[index]);
-			free(ports[index]->data);
-			free(ports[index]);
-		}
+		remove_fixture(ports[index],registered[index]);
 	}
 	if(handoff)for(list_ext*entry=list_first_ext(drv_devices);entry;entry=list_next_ext(entry)){
 		device*dev=LIST_DATA(entry,device*);
 		if(dev->status==DEVICE_STARTED&&boot_serial_console_selected(dev))
 			(void)serial_logger_register(dev,LOG_ALL);
 	}
+	check(!tty_inventory_snapshot(NULL,0,&written,&tty_after)&&tty_before==tty_after,
+		"console fixtures leave no extra TTY endpoints behind");
+	remove_fixture(dormant,dormant&&dormant->bus_registered);
+	remove_fixture(parent,parent&&parent->bus_registered);
 	free(tree);
 	log_info("Serial console selection self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
