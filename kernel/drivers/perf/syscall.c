@@ -368,6 +368,10 @@ static intn_t sys_perf_event_open(
 	if(pid==0)target=task_get(task_current());
 	else target=task_find_get((pid_t)pid);
 	if(!target)return -ESRCH;
+	if(!task_ptrace_may_access(target,TASK_PTRACE_REALCREDS)){
+		task_put(target);
+		return -EACCES;
+	}
 	if(target->scope!=TASK_USER){
 		task_put(target);
 		return -EINVAL;

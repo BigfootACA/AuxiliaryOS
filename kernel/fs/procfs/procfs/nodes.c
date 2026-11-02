@@ -246,7 +246,7 @@ static int open_named(
 		file*fo;
 		int r;
 		if(unlikely(!n))RET(ENOMEM);
-		if(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_ENVIRON||
+		if(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_NUMA_MAPS||entries[i].kind==PROC_PID_ENVIRON||
 			entries[i].kind==PROC_PID_MEM||entries[i].kind==PROC_PID_REGS){
 			r=bind_proc_task(n);
 			if(r!=0){

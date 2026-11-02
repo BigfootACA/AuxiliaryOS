@@ -39,7 +39,7 @@ int proc_check_dumpable(const proc_node*n){
 	mm_struct*mm=NULL;
 	int result;
 	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS&&
-		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
+		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_NUMA_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
 	if(!n->task)return ESRCH;
 	result=task_ptrace_mm_get(n->task,TASK_PTRACE_FSCREDS,&mm);
 	if(result)return result;

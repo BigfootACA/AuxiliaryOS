@@ -41,8 +41,8 @@ static void numa_policy_text(char*buffer,size_t size,mempolicy_t*policy){
 	}
 }
 
-static int snapshot_mm(pid_t pid,mm_struct**out,proc_numa_area**areas,size_t*count){
-	mm_struct*mm=task_mm_get(pid);
+static int snapshot_mm(const proc_node*n,mm_struct**out,proc_numa_area**areas,size_t*count){
+	mm_struct*mm=n->mm?mm_ref(n->mm):NULL;
 	if(!mm)RET(ESRCH);
 	size_t capacity=0,used=0;
 	proc_numa_area*items=NULL;
@@ -78,15 +78,14 @@ static int snapshot_mm(pid_t pid,mm_struct**out,proc_numa_area**areas,size_t*cou
 	return 0;
 }
 
-int build_task_numa_maps(text_buffer*b,pid_t pid){
+int build_task_numa_maps(text_buffer*b,const proc_node*n){
 	mm_struct*mm=NULL;
 	proc_numa_area*areas=NULL;
 	size_t count=0;
-	int r=snapshot_mm(pid,&mm,&areas,&count);
+	int r=snapshot_mm(n,&mm,&areas,&count);
 	if(r)return r;
-	task*t=task_find_get(pid);
+	task*t=n->task;
 	mempolicy_t*task_policy=t?mempolicy_task_ref(t):NULL;
-	if(t)task_put(t);
 	for(size_t i=0;i<count&&!r;i++){
 		proc_numa_area*area=&areas[i];
 		mempolicy_t*policy=area->policy?:task_policy;

@@ -25,6 +25,9 @@ static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
 		return task_capable(caller,NS_CAP_SYS_PTRACE);
 	if(target->mm&&__atomic_load_n(&target->mm->nondumpable,__ATOMIC_ACQUIRE))
 		return task_capable(caller,NS_CAP_SYS_PTRACE);
+	uint64_t caps=mode==TASK_PTRACE_FSCREDS?caller->cap_effective:caller->cap_permitted;
+	if(target->cap_permitted&~caps)
+		return task_capable(caller,NS_CAP_SYS_PTRACE);
 	return true;
 }
 
