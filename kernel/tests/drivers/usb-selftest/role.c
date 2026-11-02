@@ -3,6 +3,7 @@
 #include"usb-selftest-private.h"
 #include"../../../drivers/usb/dwc3/dwc3-host/dwc3-host.h"
 #include<libfdt.h>
+#include<kernel/core/of-tree.h>
 
 typedef struct usb_role_test_state{
 	usb_role role;
@@ -86,6 +87,44 @@ static int usb_role_test_build_fdt(fdt tree,size_t size,int*provider_node,int*wr
 	return 0;
 }
 
+static void usb_role_test_deferred(device*wrapper,device*child){
+	const driver*drv=driver_find_by_id("dwc3-host");
+	fdt tree=device_get_fdt(child);
+	char path[128];
+	uint8_t*regs=zalloc(DWC3_GHWPARAMS0+sizeof(uint32_t));
+	device_mem memory={.base=(uintptr_t)regs,.length=DWC3_GHWPARAMS0+sizeof(uint32_t)};
+	void*data=drv?zalloc(drv->data_size):NULL;
+
+	check(drv&&regs&&data,"allocate a RAM-backed DWC3 deferred probe");
+	if(!drv||!regs||!data)goto out;
+	/* Keep the extcon wrapper without unrelated Qualcomm clock/IRQ setup. */
+	if(fdt_setprop_string(tree,wrapper->of.node,"compatible","simple-bus")){
+		check(false,"isolate the connector lookup from wrapper hardware");
+		goto out;
+	}
+	child->of.node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	child->res=&memory;
+	child->data=data;
+	spinlock_init(&child->lock);
+	child->probe_running=true;
+	check(drv->probe(child)==EPROBE_DEFER,"DWC3 defers until its wrapper extcon is registered");
+	child->probe_running=false;
+	check(child->defer_reason&&!strcmp(child->defer_reason,"extcon")&&
+		!of_node_full_name(&child->defer_node,path,sizeof(path))&&
+		!strcmp(path,"/qcom,usb-pdphy@1700"),
+		"DWC3 reports the exact wrapper extcon supplier path");
+	check(!((dwc3_host*)data)->resources_ready&&!child->remove_pending,
+		"a deferred connector releases the controller resources");
+	check(!fdt_setprop_string(tree,wrapper->of.node,"compatible","qcom,dwc-usb3-msm"),
+		"restore the Qualcomm wrapper binding");
+	child->of.node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+out:
+	child->res=NULL;
+	child->data=NULL;
+	free(data);
+	free(regs);
+}
+
 void test_usb_role_binding(void){
 	usb_role_test_state state={.role=USB_ROLE_NONE,.orientation=1};
 	usb_role_switch_desc desc={
@@ -118,6 +157,7 @@ void test_usb_role_binding(void){
 	provider.of=(of_node){.fdt=&holder,.node=provider_node};
 	wrapper.of=(of_node){.fdt=&holder,.node=wrapper_node};
 	child.of=(of_node){.fdt=&holder,.node=dwc3_node};
+	usb_role_test_deferred(&wrapper,&child);
 	provider_switch=usb_role_switch_register(&provider,&desc);
 	check(provider_switch!=NULL,"register the QPNP PD PHY role provider");
 	if(!provider_switch)goto out;

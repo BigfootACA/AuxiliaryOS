@@ -273,6 +273,14 @@ static int dwc3_host_probe(device*dev){
 		host->connector_switch=usb_role_switch_get(connector_dev);
 		if(!host->connector_switch){
 			r=errno?:EPROBE_DEFER;
+			if(r==EPROBE_DEFER){
+				of_phandle_args source;
+
+				if(!of_parse_phandle_with_fixed_args(
+					&connector_dev->of,"extcon",0,0,&source
+				))
+					device_defer_supplier(dev,&source.node,"extcon");
+			}
 			goto fail;
 		}
 		errno=0;
