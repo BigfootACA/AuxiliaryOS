@@ -67,7 +67,7 @@ static int qcom_pil_info_selftest(void){
 		"write the relocation address and size little endian in the translated window");
 	check(!qcom_pil_info_store("modem",0x987654321ULL,0x4567)&&memory[0x960]==0,
 		"update an existing entry without consuming another slot");
-	check(qcom_pil_info_store("oversize",0,(size_t)UINT32_MAX+1U)==EOVERFLOW,
+	if(SIZE_MAX>UINT32_MAX)check(qcom_pil_info_store("oversize",0,(size_t)UINT32_MAX+1U)==EOVERFLOW,
 		"reject sizes not representable in firmware metadata");
 out:
 	if(started)check(!driver->remove(dev),"remove the PIL mapping and active table");
