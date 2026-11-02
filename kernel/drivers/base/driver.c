@@ -417,8 +417,15 @@ irq_ready:
 	dev_verbose(dev,"probe irq prerequisites ready");
 	probe_step(dev,"clock-defaults");
 	if((r=clk_set_defaults(dev,false))!=0){
-		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
-		return r;
+		if(dev->features.early&&r==EPROBE_DEFER){
+			dev->clocks_deferred=true;
+			dev_info(dev,"clock defaults deferred, keeping firmware state");
+		}else{
+			dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+			return r;
+		}
+	}else{
+		dev->clocks_deferred=false;
 	}
 	dev_verbose(dev,"probe clock defaults ready");
 	device_retranslate_locked(dev);
@@ -511,6 +518,32 @@ irq_ready:
 	return r;
 }
 
+int driver_retry_clock_defaults(device*dev){
+	int r=device_handoff_mutation_begin();
+	if(r)return r;
+	if(!dev){device_handoff_mutation_end();return EINVAL;}
+	spinlock_lock(&dev->lock);
+	if(!dev->clocks_deferred||dev->status!=DEVICE_STARTED||dev->unregistering){
+		spinlock_unlock(&dev->lock);
+		device_handoff_mutation_end();
+		return 0;
+	}
+	if(dev->probe_running||dev->remove_running){
+		spinlock_unlock(&dev->lock);
+		device_handoff_mutation_end();
+		return EBUSY;
+	}
+	dev->probe_running=true;
+	spinlock_unlock(&dev->lock);
+	r=clk_set_defaults(dev,false);
+	spinlock_lock(&dev->lock);
+	if(r!=EPROBE_DEFER)dev->clocks_deferred=false;
+	dev->probe_running=false;
+	spinlock_unlock(&dev->lock);
+	device_handoff_mutation_end();
+	return r;
+}
+
 int driver_call_probe(device*dev){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	int error=device_handoff_mutation_begin();
@@ -583,6 +616,7 @@ static int driver_remove_complete(device*dev,device_status status,int result){
 		dev->remove_pending=false;
 		dev->remove_detach_only = false;
 		dev->unregistering=false;
+		dev->clocks_deferred=false;
 	}
 	__atomic_store_n(&dev->status,status,__ATOMIC_RELEASE);
 	dev->remove_running=false;

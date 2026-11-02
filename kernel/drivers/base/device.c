@@ -783,6 +783,8 @@ static void device_report_not_started(void){
 		/* A deferred device is still waiting for a supplier, not a fault worth a line. */
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
+		if(dev&&dev->status==DEVICE_STARTED&&dev->clocks_deferred)
+			dev_info(dev,"clock defaults still deferred, firmware state was kept");
 		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
@@ -841,6 +843,13 @@ size_t device_probe_all_locked(void){
 			if(probe_one(dev))cont=true,cnt++;
 		}
 		attach_deferred_domains(devices,total);
+		for(size_t i=0;i<total;i++){
+			device*dev=devices[i];
+			if(!dev||!dev->clocks_deferred)continue;
+			int r=driver_retry_clock_defaults(dev);
+			if(r&&r!=EPROBE_DEFER&&r!=EBUSY)
+				dev_warn(dev,"deferred clock defaults failed: %s",strerror(r));
+		}
 		/* Bus clients deferred on what this pass brought up (storage, suppliers). */
 		if((bound=retry_deferred_buses()))cont=true,cnt+=bound;
 	}while(cont);

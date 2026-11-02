@@ -3,6 +3,7 @@
 #define TAG "fdt-test"
 #include<defines.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/clock.h>
 #include<assert.h>
 #include<errno.h>
 #include<stdint.h>
@@ -186,6 +187,91 @@ out:
 	driver_lifecycle_dispose(owner);
 	driver_lifecycle_dispose(placeholder);
 	return r;
+}
+
+static uint64_t early_clock_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)parent_rate;
+	return *(uint64_t*)hw->private;
+}
+
+static int early_clock_set_rate(clk_hw*hw,uint64_t rate,uint64_t parent_rate){
+	(void)parent_rate;
+	*(uint64_t*)hw->private=rate;
+	return 0;
+}
+
+static const clk_ops early_clock_ops={.recalc_rate=early_clock_rate,.set_rate=early_clock_set_rate};
+
+static const driver early_clock_supplier_driver={
+	.id="driver-selftest-clocks-supplier",
+	.type=DRIVER_GENERIC,
+};
+
+static int early_clock_defaults_selftest(void){
+	uint64_t storage[256];
+	fdt tree=storage;
+	fdt32_t spec[]={cpu_to_fdt32(1U),0U};
+	device*dev=NULL;
+	device*supplier=NULL;
+	uint64_t rate=6000000U;
+	clk_hw hw={.name="driver-selftest-assigned",.ops=&early_clock_ops,.private=&rate};
+	clk_hw*slot=&hw;
+	clk_provider provider={.clocks=&slot,.num_clocks=1,.clock_cells=1};
+	bool hw_registered=false;
+	int node,error=EIO;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EIO;
+	node=fdt_add_subnode(tree,0,"clock");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",1U)||
+		fdt_setprop_u32(tree,node,"#clock-cells",1U))return EIO;
+	node=fdt_add_subnode(tree,0,"consumer");
+	if(node<0||fdt_setprop(tree,node,"assigned-clocks",spec,sizeof(spec))||
+		fdt_setprop_u32(tree,node,"assigned-clock-rates",24000000U))return EIO;
+	supplier=device_create_by_driver(&early_clock_supplier_driver);
+	if(!supplier)return ENOMEM;
+	strlcpy(supplier->id,"driver-selftest-clocks-supplier",sizeof(supplier->id));
+	supplier->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock")};
+	if(device_register(drv_system,supplier)||driver_call_probe(supplier))goto out;
+	provider.dev=supplier;
+	provider.of_node_valid=true;
+	provider.of_fdt=tree;
+	provider.of_node=supplier->of.node;
+	for(unsigned early=0;early<2U;early++){
+		dev=driver_lifecycle_device("driver-selftest-clocks");
+		if(!dev)goto out;
+		dev->features.early=early;
+		dev->of=(of_node){.fdt=&tree,.node=node};
+		if(device_register(drv_system,dev))goto out;
+		int result=driver_call_probe(dev);
+		driver_lifecycle_state*state=dev->data;
+		if(!early){
+			if(result!=EPROBE_DEFER||state->probes)goto out;
+			driver_lifecycle_dispose(dev);
+			dev=NULL;
+			continue;
+		}
+		if(result||state->probes!=1U||!dev->clocks_deferred||rate!=6000000U)goto out;
+		if(driver_retry_clock_defaults(dev)!=EPROBE_DEFER||!dev->clocks_deferred)goto out;
+		if(clk_hw_register(&hw))goto out;
+		hw_registered=true;
+		if(clk_provider_register(&provider))goto out;
+		if(driver_retry_clock_defaults(dev)||dev->clocks_deferred||state->probes!=1U||rate!=24000000U)goto out;
+		if(driver_retry_clock_defaults(dev))goto out;
+	}
+	error=0;
+out:
+	if(provider.registered)(void)clk_provider_unregister(&provider);
+	if(hw_registered)(void)clk_hw_unregister(&hw);
+	driver_lifecycle_dispose(dev);
+	if(supplier){
+		if(supplier->parent||supplier->unregistering)(void)device_unregister(supplier);
+		if(!(supplier->parent||supplier->unregistering)){
+			device_mem_free_all(supplier);
+			free(supplier->data);
+			free(supplier);
+		}
+	}
+	if(error)log_error("early clock defaults self-test failed");
+	return error;
 }
 
 static int manual_power_selftest(void){
@@ -381,7 +467,7 @@ static int fdt_selftest(void){
 	)
 		goto bad;
 	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
-	   driver_scan_fallback_selftest()!=0)return EIO;
+	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
 bad:

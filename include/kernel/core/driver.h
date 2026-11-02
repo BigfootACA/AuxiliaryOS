@@ -214,6 +214,7 @@ struct device{
 	bool dma_stopped;
 	/* An early device started before its power-domain providers existed. */
 	bool domains_deferred;
+	bool clocks_deferred;
 	/* Its driver found the hardware not fitted (probe returned ENODEV). */
 	bool absent;
 	bool probe_running;
@@ -272,6 +273,7 @@ extern size_t device_probe_type(driver_type type);
 extern size_t device_probe_type_locked(driver_type type);
 #endif
 extern int driver_call_probe(device*dev);
+extern int driver_retry_clock_defaults(device*dev);
 extern int driver_call_probe_locked(device*dev);
 extern int driver_call_remove(device*dev);
 extern device*device_find_by_type(driver_type type);
