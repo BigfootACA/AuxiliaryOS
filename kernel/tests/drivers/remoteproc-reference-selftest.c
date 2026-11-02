@@ -4,6 +4,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
@@ -25,18 +26,21 @@ static bool sysfs_text(const char*path,const char*expected){
 	return match;
 }
 
-static bool bus_text(const char*name,const char*expected){
+static bool bus_text_at(const char*path,const char*name,const char*expected){
 	uint64_t value[64];
 	size_t length=0;
 	const char*text;
 	int r;
-	r=ipcbus_kproperty_get("/kernel/remoteproc/remoteproc-reference-test",
-		name,value,sizeof(value),&length,NULL);
+	r=ipcbus_kproperty_get(path,name,value,sizeof(value),&length,NULL);
 	if(r)return false;
 	text=ipcbus_view_string(ipcbus_view_root(value,length,NULL),NULL);
 	if(text&&!strcmp(text,expected))return true;
 	log_error("ipcbus %s contains '%s' instead of '%s'",name,text?text:"",expected);
 	return false;
+}
+
+static bool bus_text(const char*name,const char*expected){
+	return bus_text_at("/kernel/remoteproc/remoteproc-reference-test",name,expected);
 }
 
 static int remoteproc_reference_selftest(void){
@@ -84,6 +88,56 @@ static int remoteproc_reference_selftest(void){
 	      "unregister removes the processor's ipcbus view");
 	check(!remoteproc_register(&rproc)&&!remoteproc_unregister(&rproc),"republish and remove the same processor cleanly");
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
+	error=remoteproc_init(&rproc,&dev,"qcom,remoteproc@1000",&ops,"unused.mdt",NULL,false);
+	if(!error)error=remoteproc_register(&rproc);
+	check(!error,"register a processor whose DT identity contains punctuation");
+	if(!error){
+		check(bus_text_at("/kernel/remoteproc/qcom_2cremoteproc_401000",
+			"Name","qcom,remoteproc@1000"),
+			"encode the bus path while retaining the processor name");
+		check(bus_text_at("/kernel/remoteproc/qcom_2cremoteproc_401000",
+			"State","offline"),"publish the punctuation-named processor state");
+		check(!remoteproc_unregister(&rproc),
+			"remove a processor with an encoded bus identity");
+		check(ipcbus_kproperty_get("/kernel/remoteproc/qcom_2cremoteproc_401000","State",
+			value,sizeof(value),&length,NULL)==ENOENT,
+			"remove the encoded property on unregister");
+	}
+	if(rproc.registered)(void)remoteproc_unregister(&rproc);
+	{
+		remoteproc alias;
+		device alias_dev={0};
+		char path[128],escaped[128],literal[128];
+
+		check(!kobject_bus_path(path,sizeof(path),"/kernel/remoteproc","a@1")&&
+			!strcmp(path,"/kernel/remoteproc/a_401"),
+			"encode an at sign with its exact byte value");
+		check(!kobject_bus_path(escaped,sizeof(escaped),"/kernel/remoteproc","a_401")&&
+			!strcmp(escaped,"/kernel/remoteproc/a_5f401")&&strcmp(path,escaped),
+			"an encoded-looking literal cannot alias an encoded name");
+		check(!kobject_bus_path(literal,sizeof(literal),"/kernel/remoteproc","a_2b1")&&
+			!strcmp(literal,"/kernel/remoteproc/a_5f2b1")&&strcmp(path,literal),
+			"retain uniqueness for a different escaped-looking alias");
+		error=remoteproc_init(&rproc,&dev,"a@1",&ops,"unused.mdt",NULL,false);
+		if(!error)error=remoteproc_register(&rproc);
+		check(!error,"publish an at-sign processor identity");
+		if(!error){
+			error=remoteproc_init(&alias,&alias_dev,"a_401",&ops,
+				"unused.mdt",NULL,false);
+			if(!error)error=remoteproc_register(&alias);
+			check(!error,"publish the escaped-looking identity simultaneously");
+			check(bus_text_at(path,"Name","a@1"),"retain the exact raw at-sign Name");
+			if(!error){
+				check(bus_text_at(escaped,"Name","a_401"),
+					"retain the literal alias Name");
+				check(!remoteproc_unregister(&alias),
+					"remove the literal alias independently");
+			}
+			check(bus_text_at(path,"Name","a@1"),
+				"alias removal retains the other processor");
+			check(!remoteproc_unregister(&rproc),"remove the at-sign identity");
+		}
+	}
 	log_info("Remoteproc reference self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

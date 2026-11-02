@@ -22,6 +22,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
@@ -112,10 +113,9 @@ static void remoteproc_bus_unregister(remoteproc*rproc){
 
 static int remoteproc_bus_register(remoteproc*rproc){
 	char path[FILE_PATH_MAX];
-	int used,r;
+	int r;
 	if(!rproc||!rproc->name||strchr(rproc->name,'/'))return EINVAL;
-	used=snprintf(path,sizeof(path),"/kernel/remoteproc/%s",rproc->name);
-	if(used<0||(size_t)used>=sizeof(path))return ENAMETOOLONG;
+	if((r=kobject_bus_path(path,sizeof(path),"/kernel/remoteproc",rproc->name)))return r;
 	r=ipcbus_kproperty_create_lazy(path,"Name",IPCBUS_PROP_READONLY,
 		0777U,NULL,remoteproc_bus_read_name,rproc,&rproc->bus_name);
 	if(r)return r;
