@@ -173,8 +173,7 @@ static intn_t sys_syslog(
 	int result;
 	(void)a3;(void)a4;(void)a5;
 	if((intn_t)length<0)return -EINVAL;
-	if((int)type!=SYSLOG_ACTION_SIZE_UNREAD&&
-		(int)type!=SYSLOG_ACTION_SIZE_BUFFER&&
+	if((int)type!=SYSLOG_ACTION_SIZE_BUFFER&&
 		(int)type!=SYSLOG_ACTION_READ_ALL&&
 		!task_capable(task_current(),NS_CAP_SYSLOG))return -EPERM;
 	switch((int)type){
