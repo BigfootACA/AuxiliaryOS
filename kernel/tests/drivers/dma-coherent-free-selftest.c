@@ -56,6 +56,7 @@ struct coherent_test {
 	bool failed_cleanup_reentry;
 	bool scattered;
 	bool race;
+	bool windowed, mixed, truncated;
 };
 
 struct coherent_private {
@@ -341,14 +342,25 @@ static int coherent_fixture(struct coherent_test *test)
 	fdt32_t spec[] = {cpu_to_fdt32(1), cpu_to_fdt32(7),
 			 cpu_to_fdt32(2), cpu_to_fdt32(7)};
 	device *dev;
-	int r, node;
+	const char *consumer_path = test->windowed ? "/usb/consumer" : "/consumer";
+	int r, node, consumer_parent = 0;
 
 	test->tree = test->storage;
 	r = fdt_create_empty_tree(test->tree, sizeof(test->storage));
 	if (r)
 		return EINVAL;
-	if (fdt_add_subnode(test->tree, 0, "provider") < 0 ||
-	    fdt_add_subnode(test->tree, 0, "consumer") < 0)
+	if (fdt_setprop_u32(test->tree, 0, "#address-cells", 1) ||
+	    fdt_setprop_u32(test->tree, 0, "#size-cells", 1) ||
+	    fdt_add_subnode(test->tree, 0, "provider") < 0)
+		return EINVAL;
+	if (test->windowed) {
+		consumer_parent = fdt_add_subnode(test->tree, 0, "usb");
+		if (consumer_parent < 0 ||
+		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells", 2) ||
+		    fdt_setprop_u32(test->tree, consumer_parent, "#size-cells", 2))
+			return EINVAL;
+	}
+	if (fdt_add_subnode(test->tree, consumer_parent, "consumer") < 0)
 		return EINVAL;
 	if (test->peer) {
 		if (fdt_add_subnode(test->tree, 0, "provider-peer") < 0)
@@ -362,15 +374,31 @@ static int coherent_fixture(struct coherent_test *test)
 	if (fdt_setprop_u32(test->tree, node, "phandle", 1) ||
 	    fdt_setprop_u32(test->tree, node, "#iommu-cells", 1))
 		return EINVAL;
-	node = fdt_path_offset(test->tree, "/consumer");
+	node = fdt_path_offset(test->tree, consumer_path);
 	if (fdt_setprop(test->tree, node, "iommus", spec,
 			test->peer ? sizeof(spec) : 2 * sizeof(*spec)) ||
 	    (!test->uncached && fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
 		return EINVAL;
-	if (test->scattered) {
+	if (test->scattered || test->windowed) {
 		fdt32_t reserved[] = { cpu_to_fdt32(2), 0, cpu_to_fdt32(0x60000) };
+		fdt32_t wide[] = {
+			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(0x10000),
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(0x20000),
+			cpu_to_fdt32(UINT32_MAX), cpu_to_fdt32(0xfffe0000),
+		};
+		fdt32_t mixed[] = {
+			cpu_to_fdt32(1), cpu_to_fdt32(0x1000), cpu_to_fdt32(PAGE_SIZE),
+			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(0x10000),
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(0x20000),
+			cpu_to_fdt32(UINT32_MAX), cpu_to_fdt32(0xfffe0000),
+		};
+		const fdt32_t *property = test->mixed ? mixed : test->windowed ? wide : reserved;
+		size_t length = test->mixed ? sizeof(mixed) :
+			test->windowed ? sizeof(wide) : sizeof(reserved);
 		int region, parent;
 
+		if (test->truncated)
+			length -= sizeof(*property);
 		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
 		    fdt_setprop_u32(test->tree, node, "memory-region", 3))
 			return EINVAL;
@@ -380,11 +408,11 @@ static int coherent_fixture(struct coherent_test *test)
 			return EINVAL;
 		region = fdt_add_subnode(test->tree, parent, "dma-window");
 		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
-		    fdt_setprop(test->tree, region, "iommu-addresses", reserved, sizeof(reserved)))
+		    fdt_setprop(test->tree, region, "iommu-addresses", property, length))
 			return EINVAL;
 	}
 	test->provider_node = fdt_path_offset(test->tree, "/provider");
-	test->consumer_node = fdt_path_offset(test->tree, "/consumer");
+	test->consumer_node = fdt_path_offset(test->tree, consumer_path);
 	r = coherent_start_provider(test);
 	if (r)
 		return r;
@@ -707,6 +735,9 @@ static int coherent_run(unsigned int mode)
 	test->uncached = mode == 6 || mode == 8;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
+	test->windowed = mode >= 11 && mode <= 13;
+	test->mixed = mode == 12;
+	test->truncated = mode == 13;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
 		if (!test->peer)
@@ -721,6 +752,36 @@ static int coherent_run(unsigned int mode)
 		iommu_device_is_attached(dev) && test->attaches == 1 && test->allocs == 1,
 		"actual generic lifecycle attached one positive-count RAM domain");
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX), "consumer DMA masks accepted");
+	if (test->windowed) {
+		uint64_t physical;
+
+		test->domain->core.aperture_start = 0x10000;
+		test->domain->core.aperture_end = 0x1ffff;
+		test->size = PAGE_SIZE;
+		require(test, !dma_set_mask_and_coherent(dev, UINT32_MAX),
+			"nested consumer has a 32-bit coherent mask");
+		if (test->truncated) {
+			uint64_t next;
+
+			require(test, iommu_find_iova_device(dev, 0x10000, 0x1ffff,
+				PAGE_SIZE, &next) == EINVAL && !test->maps,
+				"truncated consumer reservation fails before mapping");
+			r = 0;
+			goto out;
+		}
+		test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+		require(test, test->cpu && test->dma != UINT64_MAX,
+			"coherent fallback decodes reservation cells from the nested consumer bus");
+		require(test, test->dma >= 0x10000 && test->dma <= 0x20000 - test->size,
+			"coherent fallback stays inside the consumer reservation window");
+		physical = iommu_iova_to_phys_device(dev, test->dma);
+		require(test, physical != UINT64_MAX && physical != test->dma,
+			"controller IOVA resolves to the distinct backing page");
+		require(test, physical == mm_virt_to_phys((uintptr_t)test->cpu),
+			"CPU buffer and controller IOVA resolve to the same page");
+		r = 0;
+		goto out;
+	}
 	if (test->scattered) {
 		r = noncontiguous_case(test);
 		goto out;
@@ -921,7 +982,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 10; mode++) {
+	for (unsigned int mode = 0; mode <= 13; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

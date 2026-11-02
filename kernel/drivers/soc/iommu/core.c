@@ -453,6 +453,37 @@ static uint64_t read_cells(const fdt32_t*cells,int count){
 	return value;
 }
 
+static int iommu_address_read(
+	fdt tree,const fdt32_t**cursor,const fdt32_t*end,
+	uint32_t*owner,uint64_t*address,uint64_t*size
+){
+	const fdt32_t*prop=*cursor;
+	int node,parent,ac,sc,stride;
+
+	if(prop>=end)return EINVAL;
+	*owner=fdt32_to_cpu(*prop);
+	node=fdt_node_offset_by_phandle(tree,*owner);
+	if(node<0)return EINVAL;
+	parent=fdt_parent_offset(tree,node);
+	if(parent<0)return EINVAL;
+	ac=fdt_address_cells(tree,parent);
+	sc=fdt_size_cells(tree,parent);
+	if(ac<1||ac>2||sc<1||sc>2)return EINVAL;
+	stride=1+ac+sc;
+	if(end-prop<stride)return EINVAL;
+	*address=read_cells(prop+1,ac);
+	*size=read_cells(prop+1+ac,sc);
+	*cursor=prop+stride;
+	return 0;
+}
+
+static int iommu_address_invalid(device*consumer,of_node*region){
+	const char*name=fdt_get_name(of_node_get_fdt(region),region->node,NULL);
+
+	dev_error(consumer,"invalid iommu-addresses in %s",name?name:"<unknown>");
+	return EINVAL;
+}
+
 /*
  * As Linux of_iommu_get_resv_regions(): a memory-region whose
  * iommu-addresses names this consumer at its own physical address is a
@@ -470,26 +501,24 @@ static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_d
 	if(!(self=fdt_get_phandle(tree,consumer->of.node)))return 0;
 	if((regions=of_count_u32(&consumer->of,"memory-region"))<=0)return 0;
 	for(int index=0;index<regions;index++){
-		const fdt32_t*prop;
+		const fdt32_t*prop,*end;
 		uint64_t base,size;
-		int parent,address_cells,size_cells,stride,len;
+		int len;
 		fdt region;
 		if(of_parse_phandle_with_fixed_args(&consumer->of,"memory-region",0,index,&args)!=0)continue;
 		region=of_node_get_fdt(&args.node);
 		if(!region||!(prop=fdt_getprop(region,args.node.node,"iommu-addresses",&len)))continue;
-		/* Without a physical range the region only reserves IOVA, which IOVA == PA already does. */
+		/* A region without physical backing only reserves IOVA. */
 		if(!of_get_reg(&args.node,0,&base,&size))continue;
-		if((parent=fdt_parent_offset(region,args.node.node))<0)return EINVAL;
-		address_cells=fdt_address_cells(region,parent);
-		size_cells=fdt_size_cells(region,parent);
-		if(address_cells<1||address_cells>2||size_cells<1||size_cells>2)return EINVAL;
-		stride=1+address_cells+size_cells;
-		if(len<=0||len%(stride*(int)sizeof(*prop)))return EINVAL;
-		for(int off=0;off<len/(int)sizeof(*prop);off+=stride){
-			uint64_t iova=read_cells(&prop[off+1],address_cells);
-			uint64_t length=read_cells(&prop[off+1+address_cells],size_cells);
-			int r;
-			if(fdt32_to_cpu(prop[off])!=self||!length)continue;
+		if(len<=0||len%(int)sizeof(*prop))return iommu_address_invalid(consumer,&args.node);
+		end=prop+len/sizeof(*prop);
+		while(prop<end){
+			uint64_t iova,length;
+			uint32_t owner;
+			int r=iommu_address_read(region,&prop,end,&owner,&iova,&length);
+
+			if(r)return iommu_address_invalid(consumer,&args.node);
+			if(owner!=self||!length)continue;
 			if(iova!=base||length>size||(iova&(PAGE_SIZE-1))){
 				dev_warn(consumer,"IOMMU region %#"FMT_H64"+%#"FMT_H64" is not a direct mapping, ignored",iova,length);
 				continue;
@@ -544,28 +573,26 @@ static int consumer_reserved_iova_next(device*consumer,uint64_t start,size_t siz
 	if(!tree||!(self=fdt_get_phandle(tree,consumer->of.node)))return 0;
 	regions=of_count_u32(&consumer->of,"memory-region");
 	for(int i=0;i<regions;i++){
-		const fdt32_t*prop;
+		const fdt32_t*prop,*end;
 		fdt region;
-		int parent,ac,sc,stride,len;
+		int len;
 
 		if(of_parse_phandle_with_fixed_args(&consumer->of,"memory-region",0,i,&args))
 			continue;
 		region=of_node_get_fdt(&args.node);
 		if(!region||!(prop=fdt_getprop(region,args.node.node,"iommu-addresses",&len)))
 			continue;
-		parent=fdt_parent_offset(region,args.node.node);
-		if(parent<0)return EINVAL;
-		ac=fdt_address_cells(region,parent);
-		sc=fdt_size_cells(region,parent);
-		if(ac<1||ac>2||sc<1||sc>2)return EINVAL;
-		stride=1+ac+sc;
-		if(len<=0||len%(stride*(int)sizeof(*prop)))return EINVAL;
-		for(int off=0;off<len/(int)sizeof(*prop);off+=stride){
-			uint64_t base=read_cells(prop+off+1,ac);
-			uint64_t length=read_cells(prop+off+1+ac,sc),last;
+		if(len<=0||len%(int)sizeof(*prop))return iommu_address_invalid(consumer,&args.node);
+		end=prop+len/sizeof(*prop);
+		while(prop<end){
+			uint64_t base,length,last;
+			uint32_t owner;
+			int r=iommu_address_read(region,&prop,end,&owner,&base,&length);
 
-			if(fdt32_to_cpu(prop[off])!=self||!length)continue;
-			if(base>UINT64_MAX-(length-1))return EINVAL;
+			if(r)return iommu_address_invalid(consumer,&args.node);
+			if(owner!=self||!length)continue;
+			if(base>UINT64_MAX-(length-1))
+				return iommu_address_invalid(consumer,&args.node);
 			last=base+length-1;
 			if(base<=start+size-1&&last>=start){
 				if(last==UINT64_MAX)return ENOSPC;
