@@ -315,6 +315,11 @@ static bool truncated_scan_token_rejected(void){
 	return status==EFI_INVALID_PARAMETER&&!remap;
 }
 
+static bool misaligned_scan_token_rejected(void){
+	uint64_t args[2]={wifi,scratch+OFF_TOKEN+1};
+	return invoke(EFI_WIFI_GET_NETWORKS,args)==EFI_INVALID_PARAMETER;
+}
+
 static unsigned variable_ranges_rejected(void){
 	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
 	efi_wifi_station*station=state&&state->stations?
@@ -974,8 +979,12 @@ static bool child_uninstall_allocation_failure_retains_owner(void){
 typedef struct wifi_token_observation{
 	efi_wifi_operation_kind kind;
 	uintn_t address;
+	efi_domain*domain;
+	uintn_t status_page;
 	efi_status status;
 	uintn_t result;
+	efi_status protection_status;
+	bool protect_status;
 	bool observed;
 }wifi_token_observation;
 
@@ -990,6 +999,9 @@ static void observe_token_publication(void*data){
 		observation->status=token->status;
 		observation->result=token->result_code;
 	}
+	if(observation->protect_status)observation->protection_status=efi_domain_protect_owned(
+		observation->domain,observation->status_page,1,efi_bs_data,VM_READ
+	);
 	observation->observed=true;
 }
 
@@ -1101,6 +1113,82 @@ static bool completion_rejects_unwritable_token_fields(void){
 		finish_unwritable_token_page(EFI_WIFI_OPERATION_CONNECT,false)&&
 		finish_unwritable_token_page(EFI_WIFI_OPERATION_SCAN,true)&&
 		finish_unwritable_token_page(EFI_WIFI_OPERATION_CONNECT,true);
+}
+
+static bool scan_status_failure_preserves_result(void){
+	static wifi_token_observation observation;
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_wifi_station*station=state&&state->stations?
+		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+	uintn_t pages=0,event=0,published=0;
+	bool hook=false,started=false,idle=true,status_readonly=false,closed=false,success=false;
+	if(!state||!station||!wait_idle(state,5000)||efi_domain_allocate_owned(
+		domain,efi_bs_data,2,VM_READ|VM_WRITE,&pages
+	)!=EFI_SUCCESS)return false;
+	if(!(event=make_event()))goto out;
+	uintn_t token_address=pages+PAGE_SIZE-sizeof(efi_status)-
+		offsetof(efi_80211_get_networks_token,status);
+	efi_80211_get_networks_token*token=(void*)mm_phys_to_virt(token_address);
+	memzero(token,sizeof(*token));
+	token->event=(efi_event)event;
+	token->status=EFI_NOT_READY;
+	observation=(wifi_token_observation){
+		.kind=EFI_WIFI_OPERATION_SCAN,
+		.address=token_address,
+		.domain=domain,
+		.status_page=pages,
+		.protect_status=true,
+	};
+	efi_wifi_test_set_token_publish_hook(observe_token_publication,&observation);
+	hook=true;
+	uint64_t args[2]={wifi,token_address};
+	if(invoke(EFI_WIFI_GET_NETWORKS,args)!=EFI_SUCCESS)goto out;
+	started=true;
+	idle=wait_idle(state,20000);
+	if(!idle){
+		(void)efi_event_close(domain,event);
+		closed=true;
+		idle=wait_idle(state,15000);
+	}
+	if(!idle)goto out;
+	if(hook){
+		efi_wifi_test_set_token_publish_hook(NULL,NULL);
+		hook=false;
+	}
+	status_readonly=observation.protection_status==EFI_SUCCESS;
+	if(!observation.observed||!status_readonly||
+		efi_domain_protect_owned(domain,pages,1,efi_bs_data,VM_READ|VM_WRITE)!=EFI_SUCCESS)goto out;
+	status_readonly=false;
+	published=(uintn_t)token->result;
+	size_t extent=0;
+	if(token->status!=EFI_NOT_READY||signaled(event)||!published||
+		observation.status!=EFI_NOT_READY||observation.result!=published||
+		efi_domain_pool_extent(domain,published,&extent)!=EFI_SUCCESS||!extent)goto out;
+	efi_80211_get_networks_result*result=(void*)mm_phys_to_virt(published);
+	bool found=false;
+	for(unsigned i=0;i<result->num_of_network_desc;i++){
+		efi_80211_ssid*ssid=&result->network_desc[i].network.ssid;
+		if(ssid->ssid_len==9&&!memcmp(ssid->ssid,"aux-hwsim",9))found=true;
+	}
+	if(!found||efi_domain_free_pool(domain,published)!=EFI_SUCCESS)goto out;
+	token->result=NULL;
+	published=0;
+	success=true;
+out:
+	if(hook)efi_wifi_test_set_token_publish_hook(NULL,NULL);
+	if(started&&!idle){
+		if(!closed)(void)efi_event_close(domain,event);
+		closed=true;
+		idle=wait_idle(state,15000);
+	}
+	if(!idle)return false;
+	if(status_readonly)(void)efi_domain_protect_owned(
+		domain,pages,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	if(published)(void)efi_domain_free_pool(domain,published);
+	if(event&&!closed)(void)efi_event_close(domain,event);
+	if(pages)(void)efi_domain_free_owned(domain,pages,2);
+	return success;
 }
 
 static bool connect_network(unsigned akm_type,unsigned timeout,bool expect_success,efi_80211_connect_network_result_code*code){
@@ -1217,6 +1305,7 @@ static int wifi_selftest(void){
 		truncated_scan_token_rejected(),
 		"GetNetworks rejects a token whose writable extent crosses an unmapped page"
 	);
+	check(misaligned_scan_token_rejected(),"GetNetworks rejects a token without EFI status alignment");
 	unsigned invalid_ranges=variable_ranges_rejected();
 	check(invalid_ranges&1,"ConnectNetwork rejects an AKM list that crosses an unmapped page");
 	check(invalid_ranges&2,"ConnectNetwork rejects a cipher list that crosses an unmapped page");
@@ -1244,6 +1333,10 @@ static int wifi_selftest(void){
 		completion_rejects_unwritable_token_fields(),
 		"scan and connect publish results before status without signaling partial tokens"
 	);
+	if(!check(
+		scan_status_failure_preserves_result(),
+		"an unwritable Status leaves the real scan result valid and unsignaled"
+	))goto out;
 	if(!check(connect_network(0,10,true,NULL),"open network connect completes"))goto out;
 	if(!check(link_is(ieee80211_authenticated_associated),"link state reports an authorized association"))goto out;
 	if(!check(disconnect_network(),"open network disconnect completes"))goto out;

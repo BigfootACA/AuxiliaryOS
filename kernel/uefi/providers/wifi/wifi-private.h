@@ -167,7 +167,9 @@ extern efi_status efi_wifi_adapter_call(
 extern efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint64_t output);
 extern efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uint64_t handle);
 extern void efi_wifi_test_set_child_call_hook(void(*hook)(void*),void*data);
+#ifdef CONFIG_FULL_SELFTEST
 extern void efi_wifi_test_set_token_publish_hook(void(*hook)(void*),void*data);
+#endif
 extern void efi_wifi_test_finish_operation(
 	efi_wifi_operation*operation,efi_status status,efi_80211_connect_network_result_code result
 );

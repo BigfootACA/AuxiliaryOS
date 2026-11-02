@@ -118,6 +118,7 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 	efi_protocol_entry**entries=NULL;
 	efi_status status=EFI_SUCCESS;
 	bool owned=false;
+	/* Allocate before the lock and lookup so failure cannot follow a match. */
 	if(count&&!(entries=uninstall_entries_alloc(
 		domain,count*sizeof(*entries)
 	)))return EFI_OUT_OF_RESOURCES;
