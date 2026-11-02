@@ -261,10 +261,17 @@ static int of_hwspin_lock_get_id_args(const of_phandle_args*args){
 	return lock?hwspin_lock_to_id(lock):bank?-EINVAL:-EPROBE_DEFER;
 }
 
+static int of_hwspin_lock_resolve(of_node*node,const of_phandle_args*args){
+	int r=of_hwspin_lock_get_id_args(args);
+	if(r==-EPROBE_DEFER)
+		device_defer_supplier(device_find_by_node(of_node_get_fdt(node),node->node),&args->node,"hwlocks");
+	return r;
+}
+
 int of_hwspin_lock_get_id(of_node*node,int index){
 	of_phandle_args args;
 	int r=of_parse_phandle_with_args(node,"hwlocks","#hwlock-cells",index,&args);
-	return r?(r>0?-r:r):of_hwspin_lock_get_id_args(&args);
+	return r?(r>0?-r:r):of_hwspin_lock_resolve(node,&args);
 }
 
 int of_hwspin_lock_get_id_by_name(of_node*node,const char*name){
@@ -272,7 +279,7 @@ int of_hwspin_lock_get_id_by_name(of_node*node,const char*name){
 	int r;
 	if(unlikely(!name||!name[0]))return -EINVAL;
 	r=of_parse_phandle_with_args_by_name(node,"hwlocks","#hwlock-cells","hwlock-names",name,&args);
-	return r?(r>0?-r:r):of_hwspin_lock_get_id_args(&args);
+	return r?(r>0?-r:r):of_hwspin_lock_resolve(node,&args);
 }
 
 int of_hwspin_lock_get_id_byname(of_node*node,const char*name){

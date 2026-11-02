@@ -45,6 +45,8 @@ static int hwspinlock_selftest(void){
 	struct mock_hwspinlock mock[2]={{0}};
 	hwspinlock_device*bank=NULL,*overlap=NULL;
 	device provider={0};
+	const driver consumer_driver={.id="hwspinlock-selftest-consumer"};
+	device*consumer=NULL;
 	hwspinlock*lock=NULL;
 	uintn_t irq_flags,outer_flags;
 	int root,provider_node,consumer_node,failed=0,r;
@@ -68,16 +70,29 @@ static int hwspinlock_selftest(void){
 	}
 	root=fdt_path_offset(tree,"/");
 	provider_node=fdt_add_subnode(tree,root,"hwlock@1000");
+	if(provider_node<0||fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
+		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0){failed++;goto out;}
 	consumer_node=fdt_add_subnode(tree,root,"consumer");
 	if(
-		provider_node<0||consumer_node<0||fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
-		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0||fdt_setprop(tree,consumer_node,"hwlocks",spec,sizeof(spec))<0||
+		consumer_node<0||fdt_setprop(tree,consumer_node,"hwlocks",spec,sizeof(spec))<0||
 		fdt_setprop_string(tree,consumer_node,"hwlock-names","test")<0
 	){
 		failed++;goto out;
 	}
+	provider_node=fdt_path_offset(tree,"/hwlock@1000");
+	consumer_node=fdt_path_offset(tree,"/consumer");
 	provider.of=(of_node){.fdt=&holder,.node=provider_node};
 	provider.status=DEVICE_STARTED;
+	consumer=device_create_by_driver(&consumer_driver);
+	if(!consumer){failed++;goto out;}
+	strlcpy(consumer->id,"hwspinlock-selftest-consumer",sizeof(consumer->id));
+	consumer->of=(of_node){.fdt=&holder,.node=consumer_node};
+	if(device_register(drv_system,consumer)){failed++;goto out;}
+	consumer->probe_running=true;
+	check(of_hwspin_lock_get_id(&consumer->of,0)==-EPROBE_DEFER);
+	check(consumer->defer_reason&&!strcmp(consumer->defer_reason,"hwlocks")&&
+		consumer->defer_node.node==provider_node);
+	consumer->probe_running=false;
 	r=hwspin_lock_register(bank,&provider,&mock_ops,TEST_BASE_ID,ARRAYLEN(mock));
 	check(r==0);
 	if(r)goto out;
@@ -116,6 +131,11 @@ static int hwspinlock_selftest(void){
 		overlap_registered=false;
 	}
 	out:
+	if(consumer){
+		consumer->probe_running=false;
+		if(consumer->parent)(void)device_unregister(consumer);
+		free(consumer);
+	}
 	if(lock&&spinlock_locked(&lock->lock))hwspin_unlock(lock);
 	if(lock)hwspin_lock_free(lock);
 	if(registered)hwspin_lock_unregister(bank);
