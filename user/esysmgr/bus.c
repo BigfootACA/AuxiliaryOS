@@ -33,6 +33,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/epoll.h>
+#include<sys/prctl.h>
 #include<ipcbus.h>
 #include"esysmgr.h"
 
@@ -218,6 +219,19 @@ typedef struct job{
 static const job jobs[]={
 	{"Start",unit_start},{"Stop",unit_stop},{"Restart",unit_restart},{"Reload",unit_reload},
 };
+
+/* A test boot narrows the manager's bounding set to exercise refused units. */
+static int32_t on_test_drop_bounding(int b,ipcbus_call*call,
+	const ipcbus_message*msg,void*ud){
+	int64_t cap;
+	(void)b;(void)ud;
+	if(!from_root(call,msg))return 0;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"capability"),&cap)||
+	   cap<0||cap>31)return reply_error(call,EINVAL,"capability is 0 to 31");
+	if(prctl(PR_CAPBSET_DROP,(unsigned long)cap,0,0,0)<0)
+		return reply_error(call,errno,NULL);
+	return 0;
+}
 
 static int32_t on_start_bound(int connection,ipcbus_call*call,const ipcbus_message*msg,void*userdata){
 	const char*name;
@@ -976,6 +990,10 @@ int bus_init(void){
 	if((e=method("StartBound",on_start_bound,NULL)))goto fail;
 	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
 		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
+	if(test_boot||test_mode){
+		e=method("TestDropBounding",on_test_drop_bounding,NULL);
+		if(e)goto fail;
+	}
 	if((e=sessions_init(bus)))goto fail;
 	if(!watch_fd(bus,EPOLLIN,on_bus,NULL)){
 		e=ENOMEM;

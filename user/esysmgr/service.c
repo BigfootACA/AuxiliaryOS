@@ -11,7 +11,7 @@
  *     environs: {NAME: value}
  *     working-directory: /path              its user's home otherwise
  *     umask: 022
- *     no-new-privileges: bool
+ *     no-new-privileges: bool                 true for non-root unless said otherwise
  *     capabilities: [net_raw, ...]          carried through exec and kept
  *     limits: {nofile: N | [soft, hard], core: ..., ...}
  *     session-scopes: bool                 may make scopes for user processes
@@ -105,6 +105,7 @@ typedef struct service{
 	bool has_umask;
 	mode_t umask;
 	bool no_new_privs;
+	bool has_no_new_privs;
 	uint64_t capabilities;
 	bool has_capabilities;
 	struct{
@@ -112,6 +113,7 @@ typedef struct service{
 		struct rlimit limit;
 	}limits[LIMITS_MAX];
 	size_t nlimits;
+	int test_fail;
 	char**bus_activate;
 	// this service starts processes for users and may make session scopes
 	bool session_scopes;
@@ -152,6 +154,18 @@ typedef struct service{
 	pid_t*told;
 	size_t ntold,told_cap;
 }service;
+
+enum {
+	FAIL_NONE,
+	FAIL_CAPABILITIES,
+	FAIL_SECUREBITS,
+	FAIL_NO_NEW_PRIVS,
+};
+
+/* A non-root unit may not regain privileges through root or set-id exec. */
+#define SERVICE_SECUREBITS                                                     \
+	(SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP |       \
+	 SECBIT_NO_SETUID_FIXUP_LOCKED)
 
 #define SVC(u) ((service*)(u)->data)
 
@@ -366,13 +380,26 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			s->has_umask=true;
 		}else if(!strcmp(key,"no-new-privileges")){
 			if(!cfg_bool(v,&s->no_new_privs))FAIL("%s: no-new-privileges is true or false",u->name);
-		}else if(!strcmp(key,"capabilities")){
+			s->has_no_new_privs = true;
+		} else if (!strcmp(key, "test-fail") &&
+			   (test_boot || test_mode)) {
+			const char *step = cfg_str(v);
+
+			if (step && !strcmp(step, "capabilities"))
+				s->test_fail = FAIL_CAPABILITIES;
+			else if (step && !strcmp(step, "securebits"))
+				s->test_fail = FAIL_SECUREBITS;
+			else if (step && !strcmp(step, "no-new-privileges"))
+				s->test_fail = FAIL_NO_NEW_PRIVS;
+			else
+				FAIL("%s: unknown test-fail step", u->name);
+		} else if (!strcmp(key, "capabilities")) {
 			if((r=parse_capabilities(u,s,v,error,len)))return r;
-		}else if(!strcmp(key,"limits")){
+		} else if (!strcmp(key, "limits")) {
 			if((r=parse_limits(u,s,v,error,len)))return r;
-		}else if(!strcmp(key,"bus-activate")){
+		} else if (!strcmp(key, "bus-activate")) {
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
-		}else if(!strcmp(key,"session-scopes")){
+		} else if (!strcmp(key, "session-scopes")) {
 			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
 		}else if(!strcmp(key,"bus-own")){
 			if(!(s->bus_own=cfg_strings(v))||!s->bus_own[0])FAIL("%s: bus-own is a nonempty path list",u->name);
@@ -411,7 +438,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 				if(st==ST_COUNT)FAIL("%s: there is no action %s",u->name,v->keys[j]);
 				if((r=parse_action(u,v->items[j],&s->actions[st],error,len)))return r;
 			}
-		}else FAIL("%s: a service has no %s",u->name,key);
+		} else
+			FAIL("%s: a service has no %s", u->name, key);
 	}
 	if(!s->actions[ST_START])FAIL("%s: a service needs a start action",u->name);
 	if(s->has_capabilities&&s->capabilities)
@@ -578,22 +606,80 @@ static void exec_path(char*const argv[],char*const envp[]){
 	}
 }
 
-static int apply_capabilities(service*s){
+static int apply_no_new_privs(service *s, bool nonroot)
+{
+	if (s->test_fail == FAIL_NO_NEW_PRIVS)
+		return -EPERM;
+	if (!(s->has_no_new_privs ? s->no_new_privs : nonroot))
+		return 0;
+	return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ? -errno : 0;
+}
+
+static int apply_securebits(service *s)
+{
+	if (s->test_fail == FAIL_SECUREBITS)
+		return -EPERM;
+	return prctl(PR_SET_SECUREBITS, SERVICE_SECUREBITS, 0, 0, 0) < 0 ? -errno
+									: 0;
+}
+
+/*
+ * Only the capabilities a unit declares may survive exec.  The bounding
+ * set is lowered while the manager's child is still root, and a request
+ * for anything already outside it fails before the program runs.
+ */
+static int prepare_capabilities(service *s)
+{
+	uint64_t capabilities = s->capabilities;
+	size_t count = sizeof(capability_names) / sizeof(*capability_names);
+
+	if (s->test_fail == FAIL_CAPABILITIES)
+		return -EPERM;
+	for (size_t i = 0; i < count; i++) {
+		unsigned int cap = capability_names[i].number;
+		int r;
+
+		if (capabilities & (1ULL << cap)) {
+			r = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
+			if (r < 0)
+				return -errno;
+			if (!r)
+				return -EPERM;
+		}
+	}
+	for (size_t i = 0; i < count; i++) {
+		unsigned int cap = capability_names[i].number;
+
+		if (!(capabilities & (1ULL << cap)) &&
+		    prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) < 0)
+			return -errno;
+	}
+	return 0;
+}
+
+static int apply_capabilities(uint64_t capabilities)
+{
 	struct __user_cap_header_struct header={
 		.version=_LINUX_CAPABILITY_VERSION_3,
 		.pid=0,
 	};
 	struct __user_cap_data_struct caps[2]={{0}};
-	caps[0].permitted=(uint32_t)s->capabilities;
-	caps[0].effective=(uint32_t)s->capabilities;
-	caps[0].inheritable=(uint32_t)s->capabilities;
-	caps[1].permitted=(uint32_t)(s->capabilities>>32);
-	caps[1].effective=(uint32_t)(s->capabilities>>32);
-	caps[1].inheritable=(uint32_t)(s->capabilities>>32);
-	if(capset(&header,caps)<0)return errno;
-	for(unsigned cap=0;cap<64;cap++)if(s->capabilities&(1ULL<<cap))
-		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,cap,0,0)<0)
-			return errno;
+	caps[0].permitted = (uint32_t)capabilities;
+	caps[0].effective = (uint32_t)capabilities;
+	caps[0].inheritable = (uint32_t)capabilities;
+	caps[1].permitted = (uint32_t)(capabilities >> 32);
+	caps[1].effective = (uint32_t)(capabilities >> 32);
+	caps[1].inheritable = (uint32_t)(capabilities >> 32);
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0)
+		return -errno;
+	if (capset(&header, caps) < 0)
+		return -errno;
+	for (unsigned int cap = 0; cap < 64; cap++) {
+		if (!(capabilities & (1ULL << cap)))
+			continue;
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0) < 0)
+			return -errno;
+	}
 	return 0;
 }
 
@@ -606,6 +692,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	gid_t gid=0,groups[32];
 	size_t ngroups=0;
 	sigset_t none;
+	bool nonroot;
 	int fd,e=0;
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK,&none,NULL);
@@ -618,6 +705,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	setsid();
 	if(user&&(e=lookup_user(user,&uid,&gid,&home)))goto fail;
 	if(a->group&&(e=lookup_group(a->group,&gid)))goto fail;
+	nonroot = user && uid != 0;
 	/*
 	 * The descriptors it is given, at 3 and on, the startup pipe after
 	 * them: what is to be kept moves above all of those places first, so
@@ -680,17 +768,32 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		e=errno;
 		goto fail;
 	}
-	if(s->no_new_privs&&prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0){
-		e=errno;
+	e = apply_no_new_privs(s, nonroot);
+	if (e) {
+		e = -e;
 		goto fail;
+	}
+	if (nonroot) {
+		e = apply_securebits(s);
+		if (e) {
+			e = -e;
+			goto fail;
+		}
 	}
 	if(chdir(s->workdir?:home?:"/")<0&&chdir("/")<0){
 		e=errno;
 		goto fail;
 	}
+	if (nonroot) {
+		e = prepare_capabilities(s);
+		if (e) {
+			e = -e;
+			goto fail;
+		}
+	}
 	if(user||a->group){
-		if(s->has_capabilities&&s->capabilities&&
-		   prctl(PR_SET_KEEPCAPS,1,0,0,0)<0){
+		if (nonroot && s->capabilities &&
+		    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0) {
 			e=errno;
 			goto fail;
 		}
@@ -700,7 +803,13 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 			goto fail;
 		}
 	}
-	if(s->has_capabilities&&(e=apply_capabilities(s)))goto fail;
+	if (nonroot) {
+		e = apply_capabilities(s->capabilities);
+		if (e) {
+			e = -e;
+			goto fail;
+		}
+	}
 	if(!(env=environment(u,s,home,user,nfds,startup_fd))){
 		e=ENOMEM;
 		goto fail;

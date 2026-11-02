@@ -45,7 +45,7 @@ static const char*const ktest_modes[]={
 	"--network-stress-test","--network-peer-server","--network-peer-client",
 	"--desktop-smoke","--desktop-pressure","--package-test",
 };
-static bool ktest_boot;
+bool test_boot;
 
 // what a group that ends the system ends it as, when there is no such group to start
 static shutdown_kind ending_of(const char*name){
@@ -109,7 +109,8 @@ static void test_failed(const char*why){
 static void boot_completed(mgr_timer*t){
 	(void)t;
 	reload();
-	if(ktest_boot)start_group("ktest");
+	if (test_boot)
+		start_group("ktest");
 	else{
 		bus_sync_activators();
 		start_group("default");
@@ -131,7 +132,8 @@ static void on_change(unit*u){
 		timer_arm_in(&boot,0);
 	}
 	// a test boot ends with its test, and esysmgr with the test's status
-	if(ktest_boot&&!ended&&!strcmp(u->name,"ktest-run")&&(u->status==STAT_STARTED||u->status==STAT_STOPPED)){
+	if (test_boot && !ended && !strcmp(u->name, "ktest-run") &&
+	    (u->status == STAT_STARTED || u->status == STAT_STOPPED)) {
 		int code=service_exit_code(u);
 		ended=true;
 		printf("esysmgr: the test ended with %d\n",code);
@@ -272,12 +274,20 @@ int esysmgr_applet_main(int argc,char**argv){
 	}
 	if(argc>1){
 		static char mode_env[64],arg_env[160];
-		for(size_t i=0;i<sizeof(ktest_modes)/sizeof(*ktest_modes)&&!ktest_boot;i++)if(!strcmp(argv[1],ktest_modes[i])){
-			ktest_boot=true;
-			snprintf(mode_env,sizeof(mode_env),"KTEST_MODE=%s",argv[1]);
-			snprintf(arg_env,sizeof(arg_env),"KTEST_ARG=%s",argc>2&&argv[2]?argv[2]:"");
-			env[3]=mode_env,env[4]=arg_env;
-		}
+		for (size_t i = 0;
+		     i < sizeof(ktest_modes) / sizeof(*ktest_modes) &&
+		     !test_boot;
+		     i++)
+			if (!strcmp(argv[1], ktest_modes[i])) {
+				test_boot = true;
+				snprintf(mode_env, sizeof(mode_env),
+					 "KTEST_MODE=%s", argv[1]);
+				snprintf(arg_env, sizeof(arg_env),
+					 "KTEST_ARG=%s",
+					 argc > 2 && argv[2] ? argv[2] : "");
+				env[3] = mode_env;
+				env[4] = arg_env;
+			}
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
 	base_environ=env;
@@ -295,16 +305,17 @@ int esysmgr_applet_main(int argc,char**argv){
 	if(load_units(error,sizeof(error),true)){
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
 		if(test_mode)test_failed("no units");
-		else if(ktest_boot)shutdown_exit(1);
+		else if (test_boot)
+			shutdown_exit(1);
 		else emergency();
-	}else if(ktest_boot){
+	} else if (test_boot) {
 		mgr_log(LOG_NOTICE,"started, %zu units, for the test %s",units.count,argv[1]);
 		/* A root that ships no test units has nothing to run, not a failure. */
 		if(!unit_find("ktest-run")){
 			printf("esysmgr: no ktest-run unit to run %s\n",argv[1]);
 			shutdown_exit(0);
 		}else start_group("kernel-boot");
-	}else{
+	} else {
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
 		start_group("kernel-boot");
 	}

@@ -181,6 +181,22 @@ static int call(const char*method,const char*name){
 	return r;
 }
 
+static int drop_bounding(int cap)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result res = {0};
+	int r;
+
+	ipcbus_value_set(args, "capability", ipcbus_value_int(cap));
+	r = ipcbus_call_method(bus, MGR, "TestDropBounding", args, &res);
+	ipcbus_value_free(args);
+	if (r < 0)
+		return -errno;
+	r = res.status;
+	ipcbus_result_release(bus, &res);
+	return r;
+}
+
 // a field of Get's answer as text, "" when it has none
 static void get_field(const char*name,const char*field,char*out,size_t len){
 	ipcbus_value*args=ipcbus_value_map();
@@ -1042,8 +1058,11 @@ static void test_conditions(void){
 
 static void test_whoami(void){
 	check(!call("Start","test-whoami")&&reaches("test-whoami","started",3000),
-		"a service runs as its user and group, where and with what it is told");
+		"a service starts as its user and group");
 	call("Stop","test-whoami");
+	check(reaches("test-whoami", "stopped", 3000) &&
+		field_is("test-whoami", "result", "success"),
+		"it ran with the user, group and privilege state it was told");
 }
 
 static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud);
@@ -1471,6 +1490,23 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len){
  * in them drops privileges itself. dnsd binds no privileged port either:
  * its loopback sockets come from dnsd-socket.
  */
+static bool masks_are(pid_t pid, unsigned long long want)
+{
+	static const char *const names[] = {"CapInh", "CapPrm", "CapEff",
+					    "CapBnd", "CapAmb"};
+	char value[64];
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		if (!status_field(pid, names[i], value, sizeof(value)) ||
+		    strtoull(value, NULL, 16) != want) {
+			printf("  %s is %s, not %016llx\n", names[i],
+			       value[0] ? value : "-", want);
+			return false;
+		}
+	}
+	return true;
+}
+
 static void test_service_accounts(void){
 	static const struct{
 		const char*unit;
@@ -1484,25 +1520,26 @@ static void test_service_accounts(void){
 	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
 		const char*unit=units[i].unit;
 		char state[32];
-		char uid[64]="",caps[64]="",want[64];
+		char uid[64] = "", gid[64] = "", nnp[64] = "", want[64];
 		pid_t pid;
-		bool started,uid_ok,caps_ok;
+		bool started, ids_ok, caps_ok;
 		get_field(unit,"status",state,sizeof(state));
 		if(strcmp(state,"running"))call("Start",unit);
 		started=reaches(unit,"running",2000);
 		pid=started?main_pid(unit):0;
-		uid_ok=status_field(pid,"Uid",uid,sizeof(uid))&&
-			strtoul(uid,NULL,10)==units[i].uid;
-		caps_ok=status_field(pid,"CapEff",caps,sizeof(caps))&&
-			strtoull(caps,NULL,16)==units[i].caps;
+		ids_ok = status_field(pid, "Uid", uid, sizeof(uid)) &&
+			 status_field(pid, "Gid", gid, sizeof(gid)) &&
+			 status_field(pid, "NoNewPrivs", nnp, sizeof(nnp)) &&
+			 strtoul(uid, NULL, 10) == units[i].uid &&
+			 strtoul(gid, NULL, 10) == units[i].uid &&
+			 strtoul(nnp, NULL, 10) == 1;
+		caps_ok = masks_are(pid, units[i].caps);
 		snprintf(want,sizeof(want),"%u",units[i].uid);
-		if(!uid_ok)printf("  %s runs as uid %s, not %s\n",unit,
-			uid[0]?uid:"-",want);
-		snprintf(want,sizeof(want),"%016llx",units[i].caps);
-		if(!caps_ok)printf("  %s has CapEff %s, not %s\n",unit,
-			caps[0]?caps:"-",want);
-		check(started&&uid_ok&&caps_ok,
-			"the manager gives each network service its account, and only dhcpd a capability");
+		if (!ids_ok)
+			printf("  %s runs as uid/gid %s/%s, not %s\n", unit,
+			       uid[0] ? uid : "-", gid[0] ? gid : "-", want);
+		check(started && ids_ok && caps_ok,
+		      "each network service has exactly its declared capability sets");
 	}
 	check(count_pids("netd")==1,
 		"netd runs no children: the services are units of their own");
@@ -1743,11 +1780,13 @@ static void test_gate(void){
 }
 
 static void test_capability_user(void){
-	static const char unit[]="name: test-capability-user\ntype: service\n"
-		"service:\n  mode: foreground\n  capabilities: [net_raw]\n"
-		"  actions:\n    start:\n      command: /bin/sleep 5\n"
-		"      user: \"1000\"\n      group: \"1000\"\n";
-	char uid[64]="",caps[64]="";
+	static const char unit[] =
+	    "name: test-capability-user\ntype: service\n"
+	    "service:\n  mode: foreground\n"
+	    "  capabilities: [net_raw, net_bind_service]\n"
+	    "  actions:\n    start:\n      command: /bin/sleep 5\n"
+	    "      user: \"1000\"\n      group: \"1000\"\n";
+	char uid[64] = "";
 	pid_t pid;
 	mkdir("/run/esysmgr",0755);
 	mkdir("/run/esysmgr/units",0755);
@@ -1756,11 +1795,10 @@ static void test_capability_user(void){
 		reaches("test-capability-user","running",3000),
 		"capabilities with a non-root start user do not require other actions");
 	pid=main_pid("test-capability-user");
-	check(pid>0&&status_field(pid,"Uid",uid,sizeof(uid))&&
-		strtoul(uid,NULL,10)==1000U&&
-		status_field(pid,"CapEff",caps,sizeof(caps))&&
-		strtoull(caps,NULL,16)==(1ULL<<13),
-		"and the unit runs as that user with the capability applied");
+	check(pid > 0 && status_field(pid, "Uid", uid, sizeof(uid)) &&
+		  strtoul(uid, NULL, 10) == 1000U &&
+		  masks_are(pid, (1ULL << 13) | (1ULL << 10)),
+	      "and the unit runs as that user with exactly the declared sets");
 	check(!call("Stop","test-capability-user")&&
 		reaches("test-capability-user","stopped",3000),
 		"it stops when asked");
@@ -1775,6 +1813,68 @@ static void test_capability_user(void){
 		"and the refused unit cannot start");
 	unlink("/run/esysmgr/units/test-capability-root.yaml");
 	check(!call("DaemonReload",NULL),"drop the refused capability unit");
+}
+
+static void write_failure_unit(const char *name, const char *setting)
+{
+	char path[160], text[640];
+
+	snprintf(path, sizeof(path), "/run/esysmgr/units/%s.yaml", name);
+	snprintf(text, sizeof(text),
+		 "name: %s\ntype: service\nservice:\n  mode: once\n  %s\n"
+		 "  actions:\n    start:\n"
+		 "      execute: [/bin/sh, -c, \"touch /run/%s-ran\"]\n"
+		 "      user: \"1000\"\n      group: \"1000\"\n",
+		 name, setting, name);
+	write_file(path, text);
+}
+
+static void expect_start_failure(const char *name)
+{
+	char path[96];
+
+	snprintf(path, sizeof(path), "/run/%s-ran", name);
+	unlink(path);
+	check(!call("Start", name) && reaches(name, "stopped", 3000) &&
+		  field_is(name, "result", "failed") &&
+		  field_has(name, "reason", "Operation not permitted") &&
+		  access(path, F_OK) != 0,
+	      "a unit whose privilege setup is refused never runs");
+}
+
+/*
+ * A test boot may narrow the manager's own bounding set and ask for a
+ * step to fail, so every capability-related failure path is shown to
+ * stop the child before exec rather than running it with less.
+ */
+static void test_privilege_failures(void)
+{
+	static const char *const names[] = {
+	    "test-cap-outside",
+	    "test-fail-caps",
+	    "test-fail-securebits",
+	    "test-fail-nnp",
+	};
+
+	mkdir("/run/esysmgr", 0755);
+	mkdir("/run/esysmgr/units", 0755);
+	write_failure_unit(names[0], "capabilities: [sys_time]");
+	write_failure_unit(names[1], "test-fail: capabilities");
+	write_failure_unit(names[2], "test-fail: securebits");
+	write_failure_unit(names[3], "test-fail: no-new-privileges");
+	check(!call("DaemonReload", NULL), "the privilege failure units load");
+	check(drop_bounding(25) == 0,
+	      "the manager can narrow its bounding set for a test");
+	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+		expect_start_failure(names[i]);
+	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		char path[160];
+
+		snprintf(path, sizeof(path), "/run/esysmgr/units/%s.yaml",
+			 names[i]);
+		unlink(path);
+	}
+	check(!call("DaemonReload", NULL), "drop the privilege failure units");
 }
 
 void test_esysmgr(void){
@@ -1807,6 +1907,7 @@ void test_esysmgr(void){
 	test_second_review();
 	test_third_review();
 	test_capability_user();
+	test_privilege_failures();
 	test_mounts();
 	test_timer_times();
 	test_networks();
@@ -1873,6 +1974,18 @@ int esysmgr_whoami(void){
 	   caps[0].effective!=(1U<<CAP_NET_RAW)||
 	   caps[0].inheritable!=(1U<<CAP_NET_RAW)||
 	   caps[1].permitted||caps[1].effective||caps[1].inheritable)return 10;
+	if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) !=
+	    (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP |
+	     SECBIT_NO_SETUID_FIXUP_LOCKED))
+		return 11;
+	if (prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 1)
+		return 12;
+	if (prctl(PR_CAPBSET_READ, CAP_NET_ADMIN, 0, 0, 0) != 0)
+		return 13;
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 1)
+		return 14;
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_ADMIN, 0, 0) != 0)
+		return 15;
 	return 0;
 }
 

@@ -465,6 +465,8 @@ extern void config_unit_changed(unit*u);
 extern void config_flush(void);
 extern bool config_hold_mount(const char*path);
 extern bool test_mode;
+/* A kernel test boot: the manager may take test-only unit settings. */
+extern bool test_boot;
 // when esysmgr started, in monotonic milliseconds
 extern uint64_t started_ms;
 extern char**base_environ;
