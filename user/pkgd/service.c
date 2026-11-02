@@ -76,6 +76,7 @@ typedef struct pkgd_app_child{
 static pkgd_app_child*app_children;
 static volatile sig_atomic_t app_child_event;
 static bool namespace_reconcile_pending,namespace_reconcile_reported;
+static int namespace_reconcile_error;
 
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
@@ -668,9 +669,12 @@ static int record_path(const pkgd_record*record,const char*suffix,char*path,size
 
 static int app_namespaces_reconcile(int bus){
 	pkgd_record*records=NULL;ipcbus_value*list=NULL;
-	size_t count=0;int result=-1,failure;
+	size_t count=0;int result=-1,failure=0;
 	if(bus<0){errno=EINVAL;return -1;}
-	if(index_load(&records,&count)<0)goto done;
+	if(index_load(&records,&count)<0){
+		if(errno==ENOENT){errno=0;result=0;goto done;}
+		goto done;
+	}
 	for(size_t i=0;i<count;i++){
 		pkgd_record*record=records+i;
 		if(!record_app(record))continue;
@@ -690,7 +694,7 @@ static int app_namespaces_reconcile(int bus){
 	}
 	result=0;
 done:
-	failure=errno;
+	failure=result<0?errno:0;
 	ipcbus_value_free(list);free(records);
 	if(result<0)errno=failure;
 	return result;
@@ -700,11 +704,13 @@ static int app_namespaces_settle(int bus){
 	if(!namespace_reconcile_pending)return 0;
 	if(app_namespaces_reconcile(bus)<0){
 		int saved=errno;
+		namespace_reconcile_error=saved;
 		if(!namespace_reconcile_reported)
 			report_error("reconcile application namespaces",saved);
 		namespace_reconcile_reported=true;errno=saved;return -1;
 	}
 	namespace_reconcile_pending=namespace_reconcile_reported=false;
+	namespace_reconcile_error=0;
 	return 0;
 }
 
@@ -1126,10 +1132,10 @@ static int confirm(int bus,const char*action,const char*subject){
 	ipcbus_write_key(&writer,"body");ipcbus_write_string(&writer,subject);
 	ipcbus_write_key(&writer,"choices");ipcbus_write_array_begin(&writer);
 	ipcbus_write_string(&writer,"Cancel");ipcbus_write_string(&writer,"Allow");ipcbus_write_array_end(&writer);
-	ipcbus_write_key(&writer,"timeout");ipcbus_write_int(&writer,60000);
+	ipcbus_write_key(&writer,"timeout");ipcbus_write_int(&writer,120000);
 	ipcbus_write_key(&writer,"remember");ipcbus_write_bool(&writer,false);ipcbus_write_map_end(&writer);
 	int result=ipcbus_call_method_writer(bus,"/system/portal","Request",&writer,&reply);ipcbus_writer_fini(&writer);
-	if(result<0){ipcbus_result_release(bus,&reply);return -1;}
+	if(result<0||reply.status<0){errno=result<0?errno:-reply.status;ipcbus_result_release(bus,&reply);return -1;}
 	int64_t choice=-1;(void)ipcbus_view_int(ipcbus_view_get(reply.value,"choice"),&choice);
 	ipcbus_result_release(bus,&reply);
 	if(choice!=1){errno=EPERM;return -1;}
@@ -1361,7 +1367,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	const pkgd_activity*selected=NULL;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
-	char*args[7];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1};pid_t child;
+	char*args[8];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
@@ -1383,7 +1389,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	   format(uid_text,sizeof(uid_text),"%u",(unsigned)uid)<0||
 	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
 	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
-	args[4]=uid_text;args[5]=gid_text;args[6]=NULL;
+	args[4]=(char*)record->manifest.id;args[5]=uid_text;args[6]=gid_text;args[7]=NULL;
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
 	if(pipe(ready)<0)goto done;
 	child=fork();
@@ -1544,6 +1550,7 @@ int pkgd_test_namespaces_settle(int bus){
 	return app_namespaces_settle(bus);
 }
 int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
+int pkgd_test_namespaces_error(void){return namespace_reconcile_error;}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
 int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
@@ -1603,7 +1610,10 @@ int pkgd_service(volatile int*stop){
 	if((bus=ipcbus_create())<0)return -1;
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
 	namespace_reconcile_pending=true;
-	(void)app_namespaces_settle(bus);
+	for(unsigned attempt=0;attempt<100;attempt++){
+		if(app_namespaces_settle(bus)==0)break;
+		if(usleep(10000)<0)break;
+	}
 	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Remove",method,(void*)(uintptr_t)PKGD_METHOD_REMOVE)<0||
