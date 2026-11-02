@@ -225,8 +225,8 @@ int dnsd_query(dnsd*d,const char*name,uint16_t type,uint16_t class_,
 	if(absolute_first&&candidate_count<ARRAY_SIZE(candidates))
 		strlcpy(candidates[candidate_count++],absolute,DNSD_NAME_MAX);
 	if(search&&!trailing){
-		size_t search_capacity=ARRAY_SIZE(candidates)-candidate_count-
-			(absolute_first?0:1);
+		size_t search_capacity=ARRAY_SIZE(candidates)-candidate_count;
+		if(!absolute_first)search_capacity--;
 		if(link)
 			for(size_t i=0;i<link->nsearch;i++)
 				search_add(candidates,search_capacity,&candidate_count,

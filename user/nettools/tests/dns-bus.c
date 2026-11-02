@@ -137,16 +137,43 @@ static int test_inflight_reuse(void){
 		inet_pton(AF_INET,upstream_address,
 			d.links[link].servers[0].address);
 	}
-	for(size_t cycle=0;cycle<48;cycle++){
-		result=0x55;
-		r=dnsd_query_start(&d,&(dnsd_request){
-			.name="pending.test",.type=DNS_TYPE_A,
-			.class_=DNS_CLASS_IN,.uid=1000+cycle},
-			query_done,&result,&job);
-		test_check(&tests,r==0&&result==0x55&&job,
-			"admit an in-flight query for a new uid");
-		dnsd_job_cancel(&d,job);
-		job=NULL;
+	{
+		dnsd_job*held[2]={0};
+		for(size_t i=0;i<2;i++){
+			result=0x55;
+			r=dnsd_query_start(&d,&(dnsd_request){
+				.name="pending.test",.type=DNS_TYPE_A,
+				.class_=DNS_CLASS_IN,.uid=1000+i},
+				query_done,&result,&job);
+			test_check(&tests,r==0&&result==0x55&&job,
+				"hold a middle uid slot");
+			held[i]=job;
+		}
+		if(held[0])dnsd_job_cancel(&d,held[0]);
+		for(size_t i=0;i<40;i++){
+			result=0x55;
+			r=dnsd_query_start(&d,&(dnsd_request){
+				.name="pending.test",.type=DNS_TYPE_A,
+				.class_=DNS_CLASS_IN,.uid=2000+i},
+				query_done,&result,&job);
+			test_check(&tests,r==0&&result==0x55&&job,
+				"reuse a released middle uid slot");
+			if(job)dnsd_job_cancel(&d,job);
+		}
+		if(held[1])dnsd_job_cancel(&d,held[1]);
+	}
+	{
+		dnsd_job*jobs[48]={0};
+		for(size_t i=0;i<48;i++){
+			result=0x55;
+			r=dnsd_query_start(&d,&(dnsd_request){
+				.name="pending.test",.type=DNS_TYPE_A,
+				.class_=DNS_CLASS_IN,.uid=1000+i},
+				query_done,&result,&job);
+			if(r==0&&job)jobs[i]=job;
+		}
+		for(size_t i=0;i<48;i++)if(jobs[i])dnsd_job_cancel(&d,jobs[i]);
+		for(size_t i=0;i<48;i++)jobs[i]=NULL;
 	}
 	test_check(&tests,d.inflight==0&&d.nuid_inflight==0,
 		"interleaved uid queries release every in-flight slot");
