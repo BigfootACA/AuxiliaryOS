@@ -72,6 +72,7 @@ typedef struct numa_node{
 	bool online;
 	bool has_cpu;
 	bool has_memory;
+	/* Discovered CPUs, including CPUs that did not come online. */
 	cpumask_t cpus;
 	uint64_t managed_bytes;
 	uint64_t reserved_bytes;

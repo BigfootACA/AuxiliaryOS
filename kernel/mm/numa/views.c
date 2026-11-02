@@ -23,6 +23,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 #include"numa-private.h"
+#include"views-private.h"
 
 enum numa_view_kind{
 	NUMA_VIEW_STATE,
@@ -40,13 +41,11 @@ typedef struct numa_view_node{
 	kobject_bus*bus;
 }numa_view_node;
 
-typedef struct numa_sysfs_view{
-	sysfs_attribute attribute;
-	char path[128];
-	unsigned kind;
-	int nid;
-	unsigned cpu;
-}numa_sysfs_view;
+typedef struct numa_sysfs_builder{
+	numa_sysfs_view*views;
+	size_t capacity;
+	size_t count;
+}numa_sysfs_builder;
 
 static mutex view_lock=mutex_initiator("numa-views");
 static kobject_bus*root_bus;
@@ -541,27 +540,29 @@ static int sysfs_read(
 }
 
 static int sysfs_add(
-	unsigned kind,int nid,const char*path
+	numa_sysfs_builder*builder,unsigned kind,int nid,const char*path
 ){
-	numa_sysfs_view*view=&sysfs_views[sysfs_count];
+	if(!builder->views){
+		builder->count++;
+		return 0;
+	}
+	if(builder->count>=builder->capacity)return EOVERFLOW;
+	numa_sysfs_view*view=&builder->views[builder->count];
 	view->kind=kind;
 	view->nid=nid;
-	view->cpu=0;
 	if(strlcpy(view->path,path,sizeof(view->path))>=sizeof(view->path))
 		return ENAMETOOLONG;
 	view->attribute=(sysfs_attribute){
 		.path=view->path,.mode=0444,.context=view,.read=sysfs_read,
 	};
-	int r=sysfs_register_attribute(&view->attribute);
-	if(!r)sysfs_count++;
-	return r;
+	builder->count++;
+	return 0;
 }
 
-static int register_sysfs(const numa_topology_t*t){
-	size_t capacity=5U+node_count*6U+
-		(size_t)cpumask_weight(&t->online_cpus)*2U;
-	sysfs_views=calloc(capacity,sizeof(*sysfs_views));
-	if(!sysfs_views)return ENOMEM;
+int numa_sysfs_build(
+	const numa_topology_t*t,numa_sysfs_view*views,size_t capacity,size_t*count
+){
+	numa_sysfs_builder builder={.views=views,.capacity=capacity};
 	static const char*names[]={
 		"possible","online","has_cpu","has_memory","has_normal_memory",
 	};
@@ -569,34 +570,49 @@ static int register_sysfs(const numa_topology_t*t){
 	for(unsigned i=0;i<ARRAY_SIZE(names)&&!r;i++){
 		char path[64];
 		snprintf(path,sizeof(path),"/devices/system/node/%s",names[i]);
-		r=sysfs_add(i,0,path);
+		r=sysfs_add(&builder,i,0,path);
 	}
-	for(size_t i=0;i<node_count&&!r;i++){
+	for(size_t i=0;i<t->nr_nodes&&!r;i++){
 		char base[64],path[128];
-		int nid=nodes[i].nid;
+		int nid=t->nodes[i].nid;
 		snprintf(base,sizeof(base),"/devices/system/node/node%d",nid);
 		snprintf(path,sizeof(path),"%s/cpulist",base);
-		if((r=sysfs_add(5,nid,path)))break;
+		if((r=sysfs_add(&builder,5,nid,path)))break;
 		snprintf(path,sizeof(path),"%s/cpumap",base);
-		if((r=sysfs_add(6,nid,path)))break;
+		if((r=sysfs_add(&builder,6,nid,path)))break;
 		snprintf(path,sizeof(path),"%s/distance",base);
-		if((r=sysfs_add(7,nid,path)))break;
+		if((r=sysfs_add(&builder,7,nid,path)))break;
 		snprintf(path,sizeof(path),"%s/meminfo",base);
-		if((r=sysfs_add(8,nid,path)))break;
+		if((r=sysfs_add(&builder,8,nid,path)))break;
 		snprintf(path,sizeof(path),"%s/numastat",base);
-		if((r=sysfs_add(9,nid,path)))break;
+		if((r=sysfs_add(&builder,9,nid,path)))break;
 		snprintf(path,sizeof(path),"%s/vmstat",base);
-		if((r=sysfs_add(10,nid,path)))break;
+		if((r=sysfs_add(&builder,10,nid,path)))break;
 		for(unsigned cpu=0;cpu<CPUMASK_MAX_CPUS&&!r;cpu++){
 			if(!cpumask_test(&t->nodes[nid].cpus,cpu))continue;
 			snprintf(path,sizeof(path),"%s/cpu%u/node%d",base,cpu,nid);
-			if((r=sysfs_add(11,nid,path)))break;
+			if((r=sysfs_add(&builder,11,nid,path)))break;
 			snprintf(path,sizeof(path),"/devices/system/cpu/cpu%u/node%d",cpu,nid);
-			r=sysfs_add(11,nid,path);
+			r=sysfs_add(&builder,11,nid,path);
 		}
 	}
-	if(r)while(sysfs_count)
-		(void)sysfs_unregister_attribute(&sysfs_views[--sysfs_count].attribute);
+	*count=builder.count;
+	return r;
+}
+
+static int register_sysfs(const numa_topology_t*t){
+	size_t capacity=0,count=0;
+	int r=numa_sysfs_build(t,NULL,0,&capacity);
+	if(r)return r;
+	sysfs_views=calloc(capacity,sizeof(*sysfs_views));
+	if(!sysfs_views)return ENOMEM;
+	r=numa_sysfs_build(t,sysfs_views,capacity,&count);
+	if(r)return r;
+	while(sysfs_count<count){
+		r=sysfs_register_attribute(&sysfs_views[sysfs_count].attribute);
+		if(r)break;
+		sysfs_count++;
+	}
 	return r;
 }
 
