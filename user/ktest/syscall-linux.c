@@ -1437,6 +1437,38 @@ static void cap_exec_sets_calls(void)
 	}
 }
 
+static void cap_inherited_bound_calls(void)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}};
+	pid_t child;
+
+	for (unsigned int privileged = 0; privileged < 2; privileged++) {
+		child = fork();
+		if (child == 0) {
+			if (capget(&ch, caps) < 0)
+				_exit(1);
+			caps[0].inheritable = 1U << 14;
+			if (capset(&ch, caps) < 0 || prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
+				_exit(2);
+			if (!privileged)
+				caps[0].effective = caps[1].effective = 0;
+			if (capset(&ch, caps) < 0)
+				_exit(3);
+			caps[0].inheritable = 0;
+			if (capset(&ch, caps) < 0)
+				_exit(4);
+			caps[0].inheritable = 1U << 14;
+			if (capset(&ch, caps) != -1 || errno != EPERM)
+				_exit(5);
+			_exit(0);
+		}
+		check(child_ok(child), privileged ?
+		      "L3: SETPCAP preserves an inherited bit outside bounding" :
+		      "L3: capset preserves an inherited bit outside bounding");
+	}
+}
+
 static void cap_bounding_calls(void)
 {
 	struct __user_cap_header_struct ch = {0x20080522, 0};
@@ -1722,6 +1754,7 @@ void test_syscall_linux(void){
 	data_movement_calls();
 	cap_bounding_calls();
 	cap_exec_sets_calls();
+	cap_inherited_bound_calls();
 	process_calls();
 	check(access("/",F_OK)==0&&access("/lib/ld.so",F_OK)==0,
 		"the root survives the process calls");
