@@ -147,6 +147,141 @@ static int gpio_populate_error_test(pmic_gpio_state*state){
 	return failed?EIO:0;
 }
 
+typedef struct gpio_owned_fixture{
+	qcom_pmic_fixture pmic;
+	unsigned owned;
+}gpio_owned_fixture;
+
+static bool gpio_test_owned(spmi_controller*controller,uint8_t sid,uint16_t address){
+	gpio_owned_fixture*f=controller->private;
+	unsigned page=address/0x100U;
+	return !sid&&page>=1&&page<=GPIO_TEST_PINS&&(f->owned&BIT(page-1));
+}
+
+static int gpio_test_irq_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+){
+	(void)domain;
+	if(!spec||!hwirq||!type||spec->param_count!=4)return EINVAL;
+	*hwirq=spec->param[1]*8+spec->param[2];
+	*type=(irq_type)spec->param[3];
+	return *hwirq<2048?0:ERANGE;
+}
+
+static int gpio_test_dispose(pmic_gpio_state*state){
+	int r;
+	if(state->gpio.registered&&(r=gpiochip_remove(&state->gpio))!=0)return r;
+	if(state->pctldev){
+		if((r=pinctrl_unregister(state->pctldev))!=0)return r;
+		state->pctldev=NULL;
+	}
+	if(state->domain){
+		if((r=irq_domain_dispose_mappings(state->domain))!=0)return r;
+		if((r=irq_domain_remove(state->domain))!=0)return r;
+		state->domain=NULL;
+	}
+	free(state->pins),state->pins=NULL;
+	free(state->pads),state->pads=NULL;
+	return 0;
+}
+
+static int gpio_ownership_test(const driver*drv){
+	static irq_chip chip={.name="pmic-gpio-test-intc"};
+	static const irq_domain_ops domain_ops={.translate=gpio_test_irq_translate};
+	gpio_owned_fixture*f=zalloc(sizeof(*f));
+	fdt tree=zalloc(8192);
+	device*dev=NULL;
+	pmic_gpio_state*state=NULL;
+	irq_domain*parent=NULL;
+	spmi_controller_ops ops;
+	spmi_device rejected;
+	of_match*match=NULL;
+	unsigned passed=0,failed=0,offset,flags;
+	int bus,node,pmic,r=EIO;
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	if(!f||!tree||fdt_create_empty_tree(tree,8192))goto out;
+	if((bus=fdt_add_subnode(tree,0,"spmi"))<0||
+		fdt_setprop_u32(tree,bus,"phandle",1)||
+		fdt_setprop_u32(tree,bus,"#interrupt-cells",4)||
+		fdt_setprop(tree,bus,"interrupt-controller",NULL,0)||
+		fdt_setprop_u32(tree,bus,"#address-cells",1)||
+		fdt_setprop_u32(tree,bus,"#size-cells",0)||
+		(pmic=fdt_add_subnode(tree,bus,"pmic"))<0||fdt_setprop_u32(tree,pmic,"reg",0)||
+		fdt_setprop_u32(tree,pmic,"#address-cells",1)||
+		fdt_setprop_u32(tree,pmic,"#size-cells",0)||
+		(node=fdt_add_subnode(tree,pmic,"gpio"))<0||
+		fdt_setprop_string(tree,node,"compatible","qcom,pmg1110-gpio")||
+		fdt_setprop_u32(tree,node,"reg",0x100)||
+		fdt_setprop_u32(tree,node,"interrupt-parent",1))goto out;
+	bus=fdt_path_offset(tree,"/spmi");
+	if(qcom_pmic_fixture_init(&f->pmic,tree,bus,"pmic-gpio-owned"))goto out;
+	ops=*f->pmic.controller.ops;
+	ops.address_owned=gpio_test_owned;
+	f->pmic.controller.ops=&ops;
+	f->owned=BIT(GPIO_TEST_PINS-1);
+	if(qcom_pmic_fixture_register(&f->pmic)||
+		gpio_test_page(&f->pmic,0x400,PMIC_GPIO_SUBTYPE_GPIO_4CH))goto out;
+	parent=irq_domain_create("pmic-gpio-test-intc",tree,bus,2048,&chip,&domain_ops,NULL,NULL,0);
+	if(!parent)goto out;
+	node=fdt_path_offset(tree,"/spmi/pmic/gpio");
+	if(driver_find_by_node(tree,node,&match)!=drv||!match)goto out;
+	if(!(dev=device_create_by_driver(drv)))goto out;
+	of_node of={.fdt=&tree,.node=node,.match=match};
+	if(device_fill_of_node(dev,&of))goto out;
+	strcpy(dev->id,"pmic-gpio-owned");
+	if(device_register(drv_system,dev))goto out;
+	state=dev->data;
+	qcom_pmic_fixture_clear_events(&f->pmic);
+	check(spmi_device_init(dev,&rejected)==ENODEV);
+	check(!f->pmic.event_count);
+	r=drv->probe(dev);
+	check(!r);
+	if(r)goto out;
+	check(state->reserved==BIT(GPIO_TEST_PINS-1)-1);
+	check(state->gpio.registered&&state->pads[GPIO_TEST_PINS-1].enabled);
+	size_t before=f->pmic.event_count;
+	const uint32_t first[]={1,0},last[]={GPIO_TEST_PINS,0};
+	check(pmic_gpio_of_xlate(&state->gpio,first,2,&offset,&flags)==EBUSY);
+	check(pmic_gpio_of_xlate(&state->gpio,last,2,&offset,&flags)==0&&offset==GPIO_TEST_PINS-1);
+	check(state->gpio.ops->request(&state->gpio,0)==EBUSY);
+	check(state->gpio.ops->direction_output(&state->gpio,0,true)==EBUSY);
+	check(state->gpio.ops->get(&state->gpio,0)==EBUSY);
+	check(state->gpio.ops->set(&state->gpio,0,true)==EBUSY);
+	check(f->pmic.event_count==before);
+	check(state->gpio.ops->request(&state->gpio,GPIO_TEST_PINS-1)==0);
+	check(state->gpio.ops->direction_output(&state->gpio,GPIO_TEST_PINS-1,true)==0);
+	for(size_t i=0;i<f->pmic.event_count;i++)
+		check((f->pmic.events[i].address&0xff00)==0x400);
+	r=gpio_test_dispose(state);
+	check(!r);
+	if(r)goto out;
+	f->owned=0;
+	qcom_pmic_fixture_clear_events(&f->pmic);
+	check(drv->probe(dev)==ENODEV&&!f->pmic.event_count&&!state->gpio.registered);
+	r=failed?EIO:0;
+out:
+	if(state){
+		int cleanup=gpio_test_dispose(state);
+		if(cleanup)return cleanup;
+	}
+	if(dev){
+		if(dev->parent){
+			int cleanup=device_unregister(dev);
+			if(cleanup)return cleanup;
+		}
+		device_mem_free_all(dev);
+		free(dev->data);
+		free(dev);
+	}
+	if(parent&&irq_domain_remove(parent))r=EIO;
+	if(f&&f->pmic.registered)qcom_pmic_fixture_unregister(&f->pmic);
+	free(f);
+	free(tree);
+	#undef check
+	log_info("Qualcomm PMIC GPIO ownership: %u passed, %u failed",passed,failed);
+	return r;
+}
+
 static int qcom_pmic_gpio_test(void){
 	qcom_pmic_fixture*fixture=NULL;
 	pmic_gpio_state state;
@@ -166,7 +301,8 @@ static int qcom_pmic_gpio_test(void){
 	r=0;
 	if((r=gpio_xlate_test(&state)))goto out;
 	if((r=gpio_direction_test(&state)))goto out;
-	r=gpio_populate_error_test(&state);
+	if((r=gpio_populate_error_test(&state)))goto out;
+	r=gpio_ownership_test(drv);
 out:
 	if(fixture&&fixture->registered)qcom_pmic_fixture_unregister(fixture);
 	free(fixture);

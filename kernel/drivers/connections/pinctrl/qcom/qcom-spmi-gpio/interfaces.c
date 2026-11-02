@@ -76,6 +76,7 @@ static int pmic_gpio_apply_dt_pin(pmic_gpio_state*state,unsigned pin,const pmic_
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!state||!config||pin>=state->npins))return EINVAL;
+	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock);
 	next=state->pads[pin],next.enabled=true;
 	if((r=pmic_gpio_function_encode(&next,config->function,&next.function))!=0)goto done;
@@ -205,6 +206,7 @@ static int pmic_gpio_get_direction(gpio_chip*chip,unsigned pin){
 	int direction;
 	uintn_t flags;
 	if(unlikely(!state||pin>=state->npins))return EINVAL;
+	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock),pad=&state->pads[pin];
 	if(!pad->enabled||pad->analog_pass||(!pad->input_enabled&&!pad->output_enabled))direction=EINVAL;
 	else direction=pad->input_enabled?GPIO_DIRECTION_INPUT:GPIO_DIRECTION_OUTPUT;
@@ -217,6 +219,7 @@ int pmic_gpio_set_direction(pmic_gpio_state*state,unsigned pin,bool input,bool v
 	uintn_t flags;
 	int r;
 	if(unlikely(!state||pin>=state->npins))return EINVAL;
+	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock);
 	next=state->pads[pin],next.enabled=true,next.analog_pass=false;
 	next.input_enabled=input,next.output_enabled=!input;
@@ -243,6 +246,7 @@ static int pmic_gpio_get(gpio_chip*chip,unsigned pin){
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!state||pin>=state->npins))return EINVAL;
+	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock),pad=&state->pads[pin];
 	if(!pad->enabled)r=EINVAL;
 	else if(pad->input_enabled){
@@ -260,6 +264,7 @@ static int pmic_gpio_set(gpio_chip*chip,unsigned pin,bool value){
 	uintn_t flags;
 	int r;
 	if(unlikely(!state||pin>=state->npins))return EINVAL;
+	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock);
 	next=state->pads[pin],next.out_value=value;
 	if((r=pmic_gpio_commit(state,&next))==0)state->pads[pin]=next;
@@ -344,6 +349,7 @@ static int pmic_gpio_irq_map(irq_domain*domain,irq_data*data){
 	unsigned parent_irq;
 	int r;
 	if(unlikely(!state||!data||data->hwirq>=state->npins||!state->parent_domain))return EINVAL;
+	if(state->reserved&BIT(data->hwirq))return EBUSY;
 	spec.fdt=state->parent_domain->fdt,spec.node=state->parent_domain->node;
 	spec.param_count=4;
 	spec.param[0]=state->spmi.sid;
@@ -382,12 +388,12 @@ int pmic_gpio_probe(device*dev){
 	pmic_gpio_state*state;
 	of_node parent;
 	uint32_t base;
+	unsigned owned=0;
 	int r;
 	if(unlikely(!dev||!(state=dev->data)))return EINVAL;
 	memzero(state,sizeof(*state)),state->dev=dev;
 	if((r=pmic_gpio_parse_layout(dev,&state->npins,&state->reserved))!=0)return r;
 	spinlock_init(&state->lock);
-	if((r=spmi_device_init(dev,&state->spmi))!=0)return r;
 	if(of_read_u32(&dev->of,"reg",&base)!=0)return EINVAL;
 	if(base>UINT16_MAX||(base&0xffU)||base+(state->npins-1U)*PMIC_GPIO_ADDRESS_RANGE+PMIC_GPIO_REG_LV_MV_ANA_PASS_THRU_SEL>UINT16_MAX)return EINVAL;
 	state->base=(uint16_t)base,state->pid_base=(uint8_t)(base>>8);
@@ -401,11 +407,16 @@ int pmic_gpio_probe(device*dev){
 		state->pads[i].base=(uint16_t)(base+i*PMIC_GPIO_ADDRESS_RANGE);
 		state->pins[i]=(pinctrl_pin_desc){.number=i,.name=pmic_gpio_groups[i]};
 		if(state->reserved&BIT(i))continue;
+		r=spmi_device_init_at(dev,&state->spmi,state->pads[i].base);
+		if(r==ENODEV){state->reserved|=BIT(i);continue;}
+		if(r)goto fail;
 		if((r=pmic_gpio_populate(state,&state->pads[i]))!=0){
 			dev_err(dev,"invalid PMIC GPIO%u peripheral at %#x",i+1,state->pads[i].base);
 			goto fail;
 		}
+		owned++;
 	}
+	if(!owned){r=ENODEV;goto fail;}
 	if((r=of_irq_get_parent(&dev->of,&parent))!=0)goto fail;
 	state->parent_domain=irq_domain_find(of_node_get_fdt(&parent),parent.node);
 	if(!state->parent_domain){
