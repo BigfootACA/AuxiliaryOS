@@ -467,6 +467,21 @@ static int qcom_gcc_sdm660_selftest(void){
 	check(sdm660->num_clocks==136&&sdm660->num_parents==71&&
 		sdm660->num_resets==12&&sdm660->num_gdscs==6,
 		"export the SDM660 clock, parent, reset and GDSC counts");
+	{
+		const qcom_gcc_clock_desc*desc=&sdm660->clocks[71];
+		uint32_t*regs=calloc(1,0x53000);
+		qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=0x53000};
+		qcom_gcc_data data={.banks=&bank,.num_banks=1};
+		qcom_gcc_clock clock={.owner=&data,.desc=desc};
+		clk_hw hw={.name=desc->name,.private=&clock,.ops=qcom_clock_ops(desc->type)};
+		if(!regs)check(false,"allocate the PRNG shared-vote fixture");
+		else{
+			regs[desc->reg/sizeof(uint32_t)]=desc->mask;
+			check(!hw.ops->disable_checked(&hw)&&!(regs[desc->reg/sizeof(uint32_t)]&desc->mask),
+				"release a PRNG clock vote while another voter keeps its branch running");
+			free(regs);
+		}
+	}
 	for(unsigned i=0;i<sdm660->num_clocks;i++){
 		const qcom_gcc_clock_desc*clock=&sdm660->clocks[i];
 		if(!clock->name)continue;
