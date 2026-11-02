@@ -649,21 +649,13 @@ static int prepare_capabilities(service *s)
 		return -EPERM;
 	for (size_t i = 0; i < count; i++) {
 		unsigned int cap = capability_names[i].number;
-		int r;
+		uint64_t mask = 1ULL << cap;
 
-		if (capabilities & (1ULL << cap)) {
-			r = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
-			if (r < 0)
-				return -errno;
-			if (!r)
-				return -EPERM;
-		}
-	}
-	for (size_t i = 0; i < count; i++) {
-		unsigned int cap = capability_names[i].number;
-
-		if (!(capabilities & (1ULL << cap)) &&
-		    prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) < 0)
+		if (capabilities & mask)
+			continue;
+		if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) < 0)
+			return -errno;
+		if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) < 0)
 			return -errno;
 	}
 	return 0;

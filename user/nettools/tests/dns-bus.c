@@ -50,9 +50,9 @@ static int test_query_slots(void){
 	int result=0x55, r;
 	struct test_result tests={0};
 	const char *const expected[]={
-		"foo.test",
 		"foo.s11.test","foo.s12.test","foo.s13.test",
 		"foo.s14.test","foo.s15.test","foo.s16.test",
+		"foo.test",
 	};
 	memset(&d,0,sizeof(d));
 	d.local=cJSON_CreateArray();

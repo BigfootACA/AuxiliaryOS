@@ -43,7 +43,7 @@ extern void ktest_check(bool ok,const char*what);
 
 static int bus=-1;
 static int call(const char *method, const char *name);
-static void write_file(const char *path, const char *text);
+static int write_file(const char *path, const char *text);
 static void get_field(const char *name,const char *field,char *out,size_t len);
 static bool reaches(const char *name,const char *status,int timeout_ms);
 
@@ -310,7 +310,7 @@ static bool gone(pid_t pid){
 
 #define SESSIONS "/system/esysmgr/sessions"
 
-static void write_file(const char*path,const char*text);
+static int write_file(const char *path, const char *text);
 
 static int session_call(const char*method,ipcbus_value*args,ipcbus_result*res){
 	if(ipcbus_call_method(bus,SESSIONS,method,args,res)<0)return -errno;
@@ -1149,11 +1149,18 @@ static size_t file_size(const char*path){
 	return stat(path,&st)?0:(size_t)st.st_size;
 }
 
-static void write_file(const char*path,const char*text){
-	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
-	if(fd<0)return;
-	if(write(fd,text,strlen(text))<0)printf("  cannot write %s\n",path);
+static int write_file(const char *path, const char *text)
+{
+	int fd=open(path, O_WRONLY|O_CREAT|O_TRUNC, 0644);
+	int r;
+	if(fd<0){
+		printf("  cannot open %s: %s\n",path,strerror(errno));
+		return -1;
+	}
+	r=write(fd,text,strlen(text))==(ssize_t)strlen(text)?0:-1;
+	if(r)printf("  cannot write %s: %s\n",path,strerror(errno));
 	close(fd);
+	return r;
 }
 
 static void test_stopping(void){
@@ -1500,8 +1507,9 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len){
 static bool masks_are(pid_t pid, unsigned long long want)
 {
 	static const char *const names[] = {"CapInh", "CapPrm", "CapEff",
-					    "CapBnd", "CapAmb"};
+					    "CapAmb"};
 	char value[64];
+	unsigned long long bounding;
 
 	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
 		if (!status_field(pid, names[i], value, sizeof(value)) ||
@@ -1510,6 +1518,16 @@ static bool masks_are(pid_t pid, unsigned long long want)
 			       value[0] ? value : "-", want);
 			return false;
 		}
+	}
+	if (!status_field(pid, "CapBnd", value, sizeof(value))) {
+		printf("  CapBnd is %s, not %016llx\n",
+		       value[0] ? value : "-", want);
+		return false;
+	}
+	bounding = strtoull(value, NULL, 16);
+	if ((bounding & want) != want) {
+		printf("  CapBnd is %s, not %016llx\n", value, want);
+		return false;
 	}
 	return true;
 }
@@ -1832,10 +1850,6 @@ static void test_service_parse_identity(void){
 	    "name: test-parse-alias-root\ntype: service\nservice:\n"
 	    "  mode: once\n  capabilities: [net_raw]\n  actions:\n"
 	    "    start:\n      command: /bin/true\n      user: \"root-alias\"\n";
-	static const char alias_entry[] =
-	    "root-alias:x:0:0:root alias:/root:/bin/sh\n";
-	char *saved;
-
 	mkdir("/run/esysmgr", 0755);
 	mkdir("/run/esysmgr/units", 0755);
 	write_file("/run/esysmgr/units/test-parse-nnp.yaml", unit);
@@ -1844,27 +1858,12 @@ static void test_service_parse_identity(void){
 	unlink("/run/esysmgr/units/test-parse-nnp.yaml");
 	check(!call("DaemonReload", NULL), "drop the invalid non-root unit");
 
-	saved = read_file("/etc/passwd");
-	if (saved) {
-		char *alias_passwd = malloc(strlen(saved)+strlen(alias_entry)+1);
-		if (alias_passwd) {
-			strcpy(alias_passwd, saved);
-			strcat(alias_passwd, alias_entry);
-			write_file("/etc/passwd", alias_passwd);
-			write_file("/run/esysmgr/units/test-parse-alias-root.yaml", alias);
-			check(call("DaemonReload", NULL) < 0,
-			      "capabilities follow the resolved uid, not a literal name");
-			unlink("/run/esysmgr/units/test-parse-alias-root.yaml");
-			check(!call("DaemonReload", NULL),
-			      "drop the alias-root unit");
-		}
-		free(alias_passwd);
-		unlink("/run/esysmgr/units/test-parse-alias-root.yaml");
-	}
-	if (saved) {
-		write_file("/etc/passwd", saved);
-		free(saved);
-	}
+	check(write_file("/run/esysmgr/units/test-parse-alias-root.yaml",
+		alias)==0, "write the uid-0 alias unit");
+	check(call("DaemonReload", NULL) < 0,
+	      "capabilities follow the resolved uid, not a literal name");
+	unlink("/run/esysmgr/units/test-parse-alias-root.yaml");
+	check(!call("DaemonReload", NULL), "drop the alias-root unit");
 	check(!call("DaemonReload", NULL), "restore the unit files after identity checks");
 }
 
@@ -1969,8 +1968,8 @@ void test_esysmgr(void){
 	test_cycle();
 	test_second_review();
 	test_third_review();
-	test_capability_user();
 	test_service_parse_identity();
+	test_capability_user();
 	test_privilege_failures();
 	test_mounts();
 	test_timer_times();

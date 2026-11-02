@@ -226,7 +226,6 @@ int dnsd_query(dnsd*d,const char*name,uint16_t type,uint16_t class_,
 		strlcpy(candidates[candidate_count++],absolute,DNSD_NAME_MAX);
 	if(search&&!trailing){
 		size_t search_capacity=ARRAY_SIZE(candidates);
-		if(!absolute_first)search_capacity--;
 		if(link)
 			for(size_t i=0;i<link->nsearch;i++)
 				search_add(candidates,search_capacity,&candidate_count,
@@ -656,7 +655,6 @@ int dnsd_query_start(dnsd*d,const dnsd_request*request,
 		strlcpy(job->candidates[job->ncandidates++],absolute,DNSD_NAME_MAX);
 	if(request->search&&!trailing){
 		size_t search_capacity=ARRAY_SIZE(job->candidates);
-		if(!absolute_first)search_capacity--;
 		dnsd_link*link=find_link(d,request->link);
 		if(link)for(size_t i=0;i<link->nsearch;i++)
 			search_add(job->candidates,search_capacity,

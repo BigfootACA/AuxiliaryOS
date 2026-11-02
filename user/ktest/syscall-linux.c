@@ -1482,9 +1482,9 @@ static void cap_bounding_calls(void)
 	      "the bounding set starts with net_raw");
 	check(PR_GET_SECUREBITS == 27 && prctl(27, 0, 0, 0, 0) == 0,
 	      "Linux option 27 reads the initial securebits");
-	check(prctl(PR_CAPBSET_READ, 32, 0, 0, 0) == -1 && errno == EINVAL,
+	check(prctl(PR_CAPBSET_READ, 41, 0, 0, 0) == -1 && errno == EINVAL,
 	      "PR_CAPBSET_READ rejects an unknown capability");
-	check(prctl(PR_CAPBSET_DROP, 32, 0, 0, 0) == -1 && errno == EINVAL,
+	check(prctl(PR_CAPBSET_DROP, 41, 0, 0, 0) == -1 && errno == EINVAL,
 	      "PR_CAPBSET_DROP rejects an unknown capability");
 	child = fork();
 	if (child == 0) {
@@ -1492,8 +1492,6 @@ static void cap_bounding_calls(void)
 
 		if (capget(&ch, current) < 0)
 			_exit(1);
-		if (prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
-			_exit(2);
 		current[0].effective = 0;
 		current[1].effective = 0;
 		current[0].permitted = 1U << 13;
@@ -1556,6 +1554,9 @@ static void cap_bounding_calls(void)
 		current[0].inheritable = 1U << 14;
 		if (capset(&ch, current) != -1 || errno != EPERM)
 			_exit(4);
+		current[0].inheritable = 1U << 15;
+		if (capset(&ch, current) != -1 || errno != EPERM)
+			_exit(5);
 		_exit(0);
 	}
 	check(child_ok(child),
