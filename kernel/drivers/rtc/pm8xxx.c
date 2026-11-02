@@ -470,6 +470,7 @@ static int pm8xxx_parse_qpnp_binding(pm8xxx_rtc*rtc,of_node*alarm_node){
 	fdt_for_each_subnode(child,tree,rtc->dev->of.node){
 		if(!fdt_is_enabled(tree,child))continue;
 		if(fdt_getprop_u32(tree,child,"reg",0,&base)<0||base>UINT16_MAX-QPNP_RTC_READ)return EINVAL;
+		if((r=spmi_device_init_at(rtc->dev,&rtc->spmi,(uint16_t)base))!=0)return r;
 		if((r=pm8xxx_read(rtc,(uint16_t)(base+QPNP_PERPH_SUBTYPE),&subtype,1))!=0)return r;
 		switch(subtype){
 			case QPNP_RTC_SUBTYPE:
@@ -512,11 +513,11 @@ static int pm8xxx_probe(device*dev){
 	rtc->dev=dev;
 	spinlock_init(&rtc->hw_lock);
 	mutex_init(&rtc->op_lock,"pm8xxx-rtc");
-	if((r=spmi_device_init(dev,&rtc->spmi))!=0)return r;
 	tree=device_get_fdt(dev);
 	if(qpnp_binding){
 		if((r=pm8xxx_parse_qpnp_binding(rtc,&alarm_node))!=0)return r;
 	}else{
+		if((r=spmi_device_init(dev,&rtc->spmi))!=0)return r;
 		rtc->allow_set_time=tree&&fdt_getprop(tree,dev->of.node,"allow-set-time",&len)!=NULL;
 		rtc->has_alarm=!(tree&&fdt_getprop(tree,dev->of.node,"qcom,no-alarm",&len)!=NULL);
 	}

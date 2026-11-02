@@ -92,6 +92,8 @@ extern int spmi_controller_register(spmi_controller*controller);
 extern int spmi_controller_unregister(spmi_controller*controller);
 extern spmi_controller*spmi_controller_find(fdt tree,int node);
 extern int spmi_device_init(device*dev,spmi_device*out);
+/* Composite drivers resolve each peripheral from their resources or match data. */
+extern int spmi_device_init_at(device*dev,spmi_device*out,uint16_t address);
 
 extern int spmi_command(spmi_device*dev,uint8_t opcode);
 extern int spmi_read(spmi_device*dev,uint16_t address,void*buffer,size_t length);

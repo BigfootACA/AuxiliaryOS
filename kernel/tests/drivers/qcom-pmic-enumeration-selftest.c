@@ -13,6 +13,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/soc/qcom/pmic.h>
+#include<kernel/power/power_supply.h>
 #include<kernel/tests/selftest.h>
 #include"qcom-pmic-fixture.h"
 
@@ -275,12 +276,95 @@ out:
 	return r;
 }
 
+typedef struct enum_fg_fixture{
+	qcom_pmic_fixture pmic;
+	uint16_t unowned;
+}enum_fg_fixture;
+
+static bool enum_fg_owned(spmi_controller*controller,uint8_t sid,uint16_t address){
+	enum_fg_fixture*f=controller->private;
+	(void)sid;
+	return (address&0xff00)!=f->unowned;
+}
+
+static int enum_fg_test(void){
+	enum_fg_fixture*f=zalloc(sizeof(*f));
+	fdt tree=zalloc(8192);
+	device*pmic=NULL,*gauge=NULL;
+	const driver*pmic_driver=driver_find_by_id("qcom-spmi-pmic");
+	const driver*fg_driver=driver_find_by_id("qcom-fg");
+	spmi_controller_ops ops;
+	power_supply*psy=NULL;
+	union power_supply_propval value;
+	unsigned passed=0,failed=0;
+	bool started=false;
+	int bus,node,parent,r=EIO;
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	if(!f||!tree||!pmic_driver||!fg_driver||fdt_create_empty_tree(tree,8192))goto out;
+	if((bus=fdt_add_subnode(tree,0,"spmi"))<0||
+		(parent=enum_add_node(tree,bus,"pmic","qcom,spmi-pmic",2))<0||
+		(node=fdt_add_subnode(tree,parent,"fg"))<0||
+		fdt_setprop_string(tree,node,"compatible","qcom,fg-gen3"))goto out;
+	parent=fdt_path_offset(tree,"/spmi/pmic/fg");
+	if((node=fdt_add_subnode(tree,parent,"soc"))<0||
+		fdt_setprop_u32(tree,node,"reg",0x4000))goto out;
+	parent=fdt_path_offset(tree,"/spmi/pmic/fg");
+	if((node=fdt_add_subnode(tree,parent,"batt"))<0||
+		fdt_setprop_u32(tree,node,"reg",0x4100))goto out;
+	bus=fdt_path_offset(tree,"/spmi");
+	if(qcom_pmic_fixture_init(&f->pmic,tree,bus,"pmic-enum-fg"))goto out;
+	ops=*f->pmic.controller.ops;
+	ops.address_owned=enum_fg_owned;
+	f->pmic.controller.ops=&ops;
+	if(qcom_pmic_fixture_register(&f->pmic)||
+		enum_revision_page(&f->pmic,2,PMI8998_SUBTYPE,2,0,0))goto out;
+	const uint8_t soc=0x10,batt=0x11,capacity[]={128,128};
+	if(qcom_pmic_fixture_fill(&f->pmic,2,0x4005,&soc,1)||
+		qcom_pmic_fixture_fill(&f->pmic,2,0x4105,&batt,1)||
+		qcom_pmic_fixture_fill(&f->pmic,2,0x4009,capacity,sizeof(capacity)))goto out;
+	parent=fdt_path_offset(tree,"/spmi/pmic");
+	node=fdt_path_offset(tree,"/spmi/pmic/fg");
+	if(!(pmic=enum_device(&tree,parent,pmic_driver,"pmic-fg-parent"))||
+		driver_call_probe(pmic)||
+		!(gauge=enum_device(&tree,node,fg_driver,"pmic-fg-test")))goto out;
+	for(unsigned i=0;i<2;i++){
+		f->unowned=0x4000+i*0x100;
+		qcom_pmic_fixture_clear_events(&f->pmic);
+		check(fg_driver->probe(gauge)==ENODEV);
+		bool accessed=false;
+		for(size_t j=0;j<f->pmic.event_count;j++)
+			if((f->pmic.events[j].address&0xff00)==f->unowned)accessed=true;
+		check(!accessed);
+	}
+	f->unowned=0;
+	r=fg_driver->probe(gauge);
+	check(!r);
+	if(r)goto out;
+	started=true;
+	psy=power_supply_get_by_node(&gauge->of);
+	check(psy&&power_supply_get_property(psy,POWER_SUPPLY_PROP_CAPACITY,&value)==0&&
+		value.intval==50);
+	r=failed?EIO:0;
+out:
+	if(psy)power_supply_put(psy);
+	if(started&&fg_driver->remove(gauge))r=EIO;
+	enum_dispose(gauge);
+	enum_dispose(pmic);
+	if(f&&f->pmic.registered)qcom_pmic_fixture_unregister(&f->pmic);
+	free(f);
+	free(tree);
+	#undef check
+	log_info("Qualcomm composite fuel gauge: %u passed, %u failed",passed,failed);
+	return r;
+}
+
 static int qcom_pmic_enumeration_test(void){
 	int r;
 	if((r=enum_pair_test()))return r;
 	if((r=enum_dual_bus_test()))return r;
 	if((r=enum_debug_test()))return r;
 	if((r=enum_generic_test()))return r;
+	if((r=enum_fg_test()))return r;
 	return 0;
 }
 

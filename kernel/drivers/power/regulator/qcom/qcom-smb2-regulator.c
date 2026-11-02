@@ -178,7 +178,8 @@ static int qcom_smb2_probe(device*dev){
 	rail->node=dev->of;
 	rail->type=qcom_smb2_child_type(dev);
 	if(rail->type==QCOM_SMB2_RAIL_NONE)return ENODEV;
-	if((r=spmi_device_init(dev,&rail->spmi))!=0)return r;
+	if((r=spmi_device_init_at(dev,&rail->spmi,
+		rail->type==QCOM_SMB2_RAIL_VBUS?SMB2_OTG_CMD:SMB2_TYPEC_SOFTWARE_CTRL))!=0)return r;
 	if((r=qcom_smb2_select_software_control(rail))!=0)goto fail;
 	rail->desc=(regulator_desc){
 		.name=rail->type==QCOM_SMB2_RAIL_VBUS?"qcom,smb2-vbus":"qcom,smb2-vconn",

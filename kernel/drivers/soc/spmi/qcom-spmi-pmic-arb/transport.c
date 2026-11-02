@@ -393,8 +393,7 @@ static bool pmic_arb_controller_address_owned(
 	uint16_t ppid,apid;
 	if(unlikely(!arb||sid>=SPMI_MAX_SLAVE_ID))return false;
 	ppid=(uint16_t)(((uint16_t)sid<<8)|(address>>8));
-	/* Keep probing legacy platforms whose controller has no ownership map. */
-	if(pmic_arb_ppid_to_apid(bus,ppid,&apid)!=0)return true;
+	if(pmic_arb_ppid_to_apid(bus,ppid,&apid)!=0)return false;
 	if(unlikely(apid>=arb->max_periphs||!bus->apids[apid].valid))return false;
 	return (bus->apids[apid].write_ee&7U)==(arb->ee&7U);
 }

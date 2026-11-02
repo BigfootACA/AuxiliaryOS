@@ -584,7 +584,6 @@ static int smb2_probe(device*dev){
 		(r=smb2_dt_limit(&dev->of,"qcom,usb-icl-ua",25000,SMB_CURRENT_MAX_UA,&chip->icl_max))!=0||
 		(r=smb2_dt_limit(&dev->of,"qcom,fv-max-uv",3487500,4500000,&chip->fv_max))!=0)return r;
 	chip->target_ua=MIN(chip->fcc_max,1000000U);
-	if((r=spmi_device_init(dev,&chip->spmi))!=0)return r;
 	r=of_read_u32_index(&dev->of,"reg",0,&base);
 	if(r==-FDT_ERR_NOTFOUND&&of_is_compatible(&dev->of,"qcom,qpnp-smb2")){
 		fdt tree=device_get_fdt(dev);
@@ -599,6 +598,7 @@ static int smb2_probe(device*dev){
 	else if(r)return EINVAL;
 	if(base>UINT16_MAX-SMB_STAT_CFG)return EINVAL;
 	chip->base=(uint16_t)base;
+	if((r=spmi_device_init_at(dev,&chip->spmi,chip->base))!=0)return r;
 	chip->usb_current=adc_get(dev,"usbin_i");
 	if(!chip->usb_current)return errno?:EPROBE_DEFER;
 	chip->usb_voltage=adc_get(dev,"usbin_v");

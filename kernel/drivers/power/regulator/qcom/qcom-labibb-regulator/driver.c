@@ -328,8 +328,9 @@ static int labibb_probe(device*dev){
 	mutex_init(&chip->io_lock,"qcom-labibb-io");
 	spinlock_init(&chip->event_lock);
 	chip->event_wait=(wait_queue)wait_queue_initiator("qcom-labibb-event");
-	if((r=spmi_device_init(dev,&chip->spmi))!=0)goto fail;
 	if((r=labibb_find_nodes(chip))!=0)goto fail;
+	for(unsigned int i=0;i<LABIBB_RAIL_COUNT;i++)
+		if((r=spmi_device_init_at(dev,&chip->spmi,chip->rails[i].base))!=0)goto fail;
 	if((r=labibb_register_regulators(chip))!=0)goto fail;
 	if((r=labibb_start_worker(chip))!=0)goto fail;
 	if((r=labibb_register_irqs(chip))!=0)goto fail;

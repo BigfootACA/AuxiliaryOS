@@ -15,12 +15,19 @@ typedef struct led_fixture{
 	i2c_adapter adapter;
 	i2c_client client;
 	lm3644 flash;
-	unsigned fault;
+	unsigned fault,unowned,reads,writes;
 }led_fixture;
+
+static bool led_spmi_owned(spmi_controller*c,uint8_t sid,uint16_t addr){
+	led_fixture*f=c->private;
+	(void)sid;
+	return (addr&0xff00)!=f->unowned;
+}
 
 static int led_spmi_read(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,uint8_t*buf,size_t len){
 	led_fixture*f=c->private;
 	(void)op;(void)sid;
+	f->reads++;
 	if(addr+len>sizeof(f->regs))return ERANGE;
 	memcpy(buf,f->regs+addr,len);
 	return 0;
@@ -29,6 +36,7 @@ static int led_spmi_read(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,
 static int led_spmi_write(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,const uint8_t*buf,size_t len){
 	led_fixture*f=c->private;
 	(void)op;(void)sid;
+	f->writes++;
 	if(addr==f->fault)return EIO;
 	if(addr+len>sizeof(f->regs))return ERANGE;
 	memcpy(f->regs+addr,buf,len);
@@ -117,18 +125,24 @@ static int led_fixture_dt(led_fixture*f){
 }
 
 static int pmic_led_test(void){
-	static const spmi_controller_ops spmi_ops={.read=led_spmi_read,.write=led_spmi_write};
+	static const spmi_controller_ops spmi_ops={
+		.read=led_spmi_read,.write=led_spmi_write,.address_owned=led_spmi_owned,
+	};
 	static const i2c_algorithm i2c_ops={.master_xfer=led_i2c_xfer,.functionality=led_i2c_functions};
-	static const lpg_desc desc={.lut_base=0xb000,.lut_size=9,.num_channels=3};
-	static const driver provider_driver={.id="led-test-pwm",.name="LED test PWM",.type=DRIVER_GENERIC};
+	static const lpg_channel_data channels[]={{.base=0xb300},{.base=0xb400},{.base=0xb500}};
+	static const lpg_desc desc={
+		.lut_base=0xb000,.lut_size=9,.triled_base=0xd000,.num_channels=3,.channels=channels,
+	};
+	static const of_match pwm_match={.compatible="qcom,pmi8998-lpg",.data=&desc};
 	const driver*drv=driver_find_by_id("qcom-qpnp-rgb");
+	const driver*pwm_driver=driver_find_by_id("qcom-lpg");
 	led_fixture*f=zalloc(sizeof(*f));
 	unsigned passed=0,failed=0,fault;
 	int r=ENOMEM;
-	bool probed=false,provider=false,active;
+	bool probed=false,provider=false,pwm_probed=false,active;
 	if(!f)return r;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
-	if(!drv||(r=led_fixture_dt(f))!=0)goto out;
+	if(!drv||!pwm_driver||(r=led_fixture_dt(f))!=0)goto out;
 	check(lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/qcom,pwm")));
 	check(!lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/led@1")));
 	check(!lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/qcom,pwm-bad")));
@@ -151,17 +165,23 @@ static int pmic_led_test(void){
 	check(!flash_driver->remove(&f->spmiflashdev));
 	free(f->spmiflashdev.data);f->spmiflashdev.data=NULL;
 	f->pwmdev.data=&f->lpg;
-	f->pwmdev.driver=&provider_driver;
+	f->pwmdev.driver=pwm_driver;
+	f->pwmdev.of.match=(of_match*)&pwm_match;
 	f->pwmdev.status=DEVICE_STARTED;
 	strcpy(f->pwmdev.id,"led-test-pwm");
 	if((r=device_register(drv_system,&f->pwmdev))!=0)goto out;
 	provider=true;
-	f->lpg.dev=&f->pwmdev;f->lpg.desc=&desc;
-	mutex_init(&f->lpg.lock,"led-test");
-	if((r=spmi_device_init(&f->pwmdev,&f->lpg.spmi))!=0)goto out;
-	for(unsigned i=0;i<3;i++)f->lpg.channels[i]=(lpg_channel){.lpg=&f->lpg,.base=0xb300+i*0x100,.subtype=LPG_SUBTYPE_LPG_LITE};
-	f->lpg.chip=(pwm_chip){.name="led-test",.dev=&f->pwmdev,.npwm=3,.pwms=f->lpg.pwms,.ops=&lpg_pwm_ops,.of_cells=2};
-	if((r=pwmchip_add(&f->lpg.chip))!=0)goto out;
+	for(unsigned i=0;i<5;i++){
+		f->unowned=i<3?channels[i].base:i==3?desc.lut_base:desc.triled_base;
+		f->reads=f->writes=0;
+		check(pwm_driver->probe(&f->pwmdev)==ENODEV&&!f->reads&&!f->writes);
+	}
+	f->unowned=0;
+	for(unsigned i=0;i<3;i++)f->regs[channels[i].base+LPG_SUBTYPE_REG]=LPG_SUBTYPE_LPG_LITE;
+	r=pwm_driver->probe(&f->pwmdev);
+	check(!r);
+	if(r)goto out;
+	pwm_probed=true;
 	f->rgbdev.data=zalloc(drv->data_size);
 	if(!f->rgbdev.data){r=ENOMEM;goto out;}
 	r=drv->probe(&f->rgbdev);
@@ -234,7 +254,7 @@ out:
 	if(f->client.registered)check(!i2c_unregister_client(&f->client));
 	if(f->adapter.registered)check(!i2c_del_adapter(&f->adapter));
 	if(probed)check(!drv->remove(&f->rgbdev));
-	if(f->lpg.chip.registered)check(!pwmchip_remove(&f->lpg.chip));
+	if(pwm_probed)check(!pwm_driver->remove(&f->pwmdev));
 	if(provider)check(!device_unregister(&f->pwmdev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
 	free(f->spmiflashdev.data);free(f->rgbdev.data);free(f);

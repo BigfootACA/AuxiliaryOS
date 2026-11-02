@@ -262,7 +262,6 @@ static int add_qpnp(const char*name,uint16_t base,uint16_t alarm_base,
 	int node,parent;
 	snprintf(path,sizeof(path),"/spmi@0/pmic@0/%s",name);
 	if((node=add_node("/spmi@0/pmic@0",name,"qcom,qpnp-rtc"))<0||
-		add_reg(node,base,0,false)||
 		fdt_setprop_u32(tree,node,"#address-cells",1)||
 		fdt_setprop_u32(tree,node,"#size-cells",0))return node;
 	if(writable&&fdt_setprop_u32(tree,node,"qcom,qpnp-rtc-write",1))return -1;

@@ -602,7 +602,6 @@ int qcom_spmi_regulator_core_probe(device*dev){
 	memzero(data,sizeof(*data));
 	data->dev=dev;
 	data->table=table;
-	if((r=spmi_device_init(dev,&data->spmi)))return r;
 	if(!(tree=of_node_get_fdt(&dev->of)))RET(ENODEV);
 	fdt_for_each_subnode(node,tree,dev->of.node){
 		of_node child=dev->of;
@@ -625,9 +624,13 @@ int qcom_spmi_regulator_core_probe(device*dev){
 			goto fail;
 		}
 		vreg->dev=dev;
-		vreg->spmi=data->spmi;
 		vreg->name=rail->name;
 		vreg->base=rail->base;
+		if((r=spmi_device_init_at(dev,&vreg->spmi,vreg->base))!=0){
+			spmi_regulator_destroy(vreg);
+			if(r==ENODEV)continue;
+			goto fail;
+		}
 		spmi_regulator_io_init(vreg);
 		r=spmi_regulator_match(vreg,rail->force_type);
 		if(r){
@@ -695,7 +698,6 @@ int qcom_spmi_regulator_core_remove(device*dev){
 		data->rails[--data->count]=NULL;
 		spmi_regulator_destroy(vreg);
 	}
-	memzero(&data->spmi,sizeof(data->spmi));
 	data->table=NULL;
 	return 0;
 }

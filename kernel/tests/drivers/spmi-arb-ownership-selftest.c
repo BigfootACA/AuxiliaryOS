@@ -88,16 +88,17 @@ static int arb_fixture_init(enum pmic_arb_revision revision){
 	f->bus.controller.ops=&pmic_arb_controller_ops;
 	f->domain.host_data=&f->bus;
 	f->core[PMIC_ARB_FEATURES/4]=4;
-	for(uint16_t apid=0;apid<2;apid++){
-		uint16_t ppid=apid;
+	for(uint16_t apid=0;apid<3;apid++){
+		uint16_t ppid=apid==2?0x17:apid;
+		uint32_t owner=apid==1?1:0;
 		uint8_t*map=(uint8_t*)(pmic_arb_is_v8(revision)?f->apid_map:f->core);
 		uint16_t shift=pmic_arb_is_v8(revision)?0:8;
 		arb_write(map,arb_map_offset(revision,apid),(uint32_t)ppid<<shift|irq_owner);
 		if(pmic_arb_is_v8(revision))
-			arb_write((uint8_t*)f->apid_owner,4U*apid,apid);
+			arb_write((uint8_t*)f->apid_owner,4U*apid,owner);
 		else if(revision==PMIC_ARB_V7)
-			arb_write((uint8_t*)f->cnfg,4U*apid,apid);
-		else arb_write((uint8_t*)f->cnfg,0x700U+4U*apid,apid);
+			arb_write((uint8_t*)f->cnfg,4U*apid,owner);
+		else arb_write((uint8_t*)f->cnfg,0x700U+4U*apid,owner);
 	}
 	return pmic_arb_init_mapping(&f->bus);
 }
@@ -113,9 +114,9 @@ static int arb_ownership_test(void){
 		size_t write_owned,write_denied,read_denied,enable;
 		uint8_t value=0x3c,read=0;
 		fdt tree=NULL;
-		device nested_dev={0},owned_dev={0},foreign_dev={0};
+		device nested_dev={0},owned_dev={0},foreign_dev={0},composite_dev={0};
 		spmi_device spmi={0};
-		int controller,nested,parent,peripheral;
+		int controller,nested,parent,peripheral,composite,leaf;
 		if((r=arb_fixture_init(revision))!=0){
 			log_error("revision v%u fixture: %s",(unsigned)revision,strerror(r));
 			failed++;
@@ -145,6 +146,26 @@ static int arb_ownership_test(void){
 		   (controller=fdt_add_subnode(tree,0,"spmi@0"))<0||
 		   (parent=fdt_add_subnode(tree,controller,"pmic@0"))<0||
 		   fdt_setprop_u32(tree,parent,"reg",0)||
+		   fdt_setprop_u32(tree,parent,"#address-cells",1)||
+		   fdt_setprop_u32(tree,parent,"#size-cells",0)||
+		   (composite=fdt_add_subnode(tree,parent,"sized"))<0||
+		   fdt_setprop_u32(tree,composite,"#address-cells",1)||
+		   fdt_setprop_u32(tree,composite,"#size-cells",1)||
+		   fdt_add_subnode(tree,composite,"peripheral")<0||
+		   (composite=fdt_add_subnode(tree,parent,"multi-address"))<0||
+		   fdt_setprop_u32(tree,composite,"#address-cells",2)||
+		   fdt_setprop_u32(tree,composite,"#size-cells",0)||
+		   fdt_add_subnode(tree,composite,"peripheral")<0||
+		   (composite=fdt_add_subnode(tree,parent,"composite"))<0||
+		   (leaf=fdt_add_subnode(tree,composite,"unresolved"))<0||
+		   (leaf=fdt_add_subnode(tree,composite,"unmapped@240"))<0||
+		   fdt_setprop_u32(tree,leaf,"reg",0x240)||
+		   (leaf=fdt_add_subnode(tree,composite,"foreign@140"))<0||
+		   fdt_setprop_u32(tree,leaf,"reg",0x140)||
+		   fdt_add_subnode(tree,leaf,"nested")<0||
+		   (leaf=fdt_add_subnode(tree,composite,"owned@40"))<0||
+		   fdt_setprop_u32(tree,leaf,"reg",0x40)||
+		   fdt_add_subnode(tree,leaf,"nested")<0||
 		   (peripheral=fdt_add_subnode(tree,parent,"peripheral"))<0||
 		   fdt_setprop_u32(tree,peripheral,"reg",0x40)||
 		   (nested=fdt_add_subnode(tree,peripheral,"nested"))<0){
@@ -169,6 +190,58 @@ static int arb_ownership_test(void){
 		check(fdt_setprop_u32(tree,peripheral,"reg",0x140)==0);
 		check(spmi_device_init(&foreign_dev,&spmi)==ENODEV);
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		check(fdt_delprop(tree,peripheral,"reg")==0);
+		check(spmi_device_init(&owned_dev,&spmi)==ENODEV);
+		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/peripheral/nested");
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		check(fdt_setprop(tree,peripheral,"reg",NULL,0)==0);
+		check(spmi_device_init(&owned_dev,&spmi)==EINVAL);
+		fdt32_t cells[]={cpu_to_fdt32(0x40),cpu_to_fdt32(0x100)};
+
+		check(fdt_setprop(tree,peripheral,"reg",cells,sizeof(cells))==0);
+		check(spmi_device_init(&owned_dev,&spmi)==0);
+		check(fdt_setprop(tree,peripheral,"reg",cells,3)==0);
+		check(spmi_device_init(&owned_dev,&spmi)==EINVAL);
+		check(fdt_setprop_u32(tree,peripheral,"reg",0x10000)==0);
+		check(spmi_device_init(&owned_dev,&spmi)==EINVAL);
+		composite_dev.of=(of_node){.fdt=&tree,
+			.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite")};
+		check(spmi_device_init(&composite_dev,&spmi)==ENODEV);
+		check(spmi_device_init_at(&composite_dev,&spmi,0x140)==ENODEV);
+		check(spmi_device_init_at(&composite_dev,&spmi,0x240)==ENODEV);
+		check(!spmi_device_init_at(&composite_dev,&spmi,0x40)&&spmi.sid==0);
+		size_t read_owned=arb_read_offset(revision,0);
+
+		*(uint32_t*)((uint8_t*)f->rd+read_owned+PMIC_ARB_STATUS)=PMIC_ARB_STATUS_DONE;
+		*(uint32_t*)((uint8_t*)f->rd+read_owned+PMIC_ARB_RDATA0)=0xa5;
+		check(!spmi_read(&spmi,0x40,&read,1)&&read==0xa5);
+		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/foreign@140");
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		nested_dev.of.node=fdt_path_offset(tree,
+			"/spmi@0/pmic@0/composite/foreign@140/nested");
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/unmapped@240");
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/unresolved");
+		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
+		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/owned@40/nested");
+		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
+		leaf=fdt_path_offset(tree,"/spmi@0/pmic@0/multi-address/peripheral");
+		fdt32_t vendor_cells[]={cpu_to_fdt32(0x1700),cpu_to_fdt32(0x100)};
+
+		check(fdt_setprop(tree,leaf,"reg",vendor_cells,sizeof(vendor_cells))==0);
+		nested_dev.of.node=leaf;
+		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
+		leaf=fdt_path_offset(tree,"/spmi@0/pmic@0/sized/peripheral");
+		check(fdt_setprop(tree,leaf,"reg",cells,sizeof(cells))==0);
+		nested_dev.of.node=leaf;
+		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
+		check(fdt_setprop_u32(tree,leaf,"reg",0x40)==0);
+		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
+		fdt32_t tuples[]={cpu_to_fdt32(0x40),cpu_to_fdt32(0x100),
+			cpu_to_fdt32(0x140),cpu_to_fdt32(0x100)};
+		check(fdt_setprop(tree,leaf,"reg",tuples,sizeof(tuples))==0);
+		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
 		check(spmi_controller_unregister(&f->bus.controller)==0);
 
 		memset(f->wr,0x5a,sizeof(f->wr));

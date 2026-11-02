@@ -126,7 +126,6 @@ static int fg_probe(device*dev){
 	uint8_t subtype;
 	int r;
 	chip->dev=dev;
-	if((r=spmi_device_init(dev,&chip->spmi))!=0)return r;
 	if(!(pmic=qcom_pmic_get(dev)))return errno?:EPROBE_DEFER;
 	if(pmic->subtype!=PMI8998_SUBTYPE&&pmic->subtype!=PM660_SUBTYPE)return ENODEV;
 	if(of_is_compatible(&dev->of,"qcom,fg-gen3")){
@@ -136,11 +135,13 @@ static int fg_probe(device*dev){
 			of_node node={.fdt=dev->of.fdt,.node=child};
 			if(!of_is_enabled(&node))continue;
 			if(of_read_u32_index(&node,"reg",0,&base)||base>0xff00)return EINVAL;
+			if((r=spmi_device_init_at(dev,&chip->spmi,(uint16_t)base))!=0)return r;
 			if((r=spmi_read(&chip->spmi,base+5,&subtype,1))!=0)return r;
 			if(subtype==0x10){chip->soc=base;soc=node;}
 			else if(subtype==0x11){chip->batt=base;batt=node;}
 		}
 	}else{
+		if((r=spmi_device_init(dev,&chip->spmi))!=0)return r;
 		if(of_read_u32_index(&dev->of,"reg",0,&base)||base>0xfe00)return EINVAL;
 		chip->soc=base;
 		chip->batt=base+0x100;

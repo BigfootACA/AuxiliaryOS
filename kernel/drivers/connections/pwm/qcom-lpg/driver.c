@@ -317,7 +317,12 @@ static int lpg_probe(device*dev){
 		lpg->desc=&lpg->single_desc;
 	}
 	mutex_init(&lpg->lock,"qcom-lpg");
-	if((r=spmi_device_init(dev,&lpg->spmi))!=0)return r;
+	for(unsigned i=0;i<lpg->desc->num_channels;i++)
+		if((r=spmi_device_init_at(dev,&lpg->spmi,lpg->desc->channels[i].base))!=0)return r;
+	if(lpg->desc->lut_base&&
+		(r=spmi_device_init_at(dev,&lpg->spmi,lpg->desc->lut_base))!=0)return r;
+	if(lpg->desc->triled_base&&
+		(r=spmi_device_init_at(dev,&lpg->spmi,lpg->desc->triled_base))!=0)return r;
 	lpg_make_name(lpg,lpg->chip_name,sizeof(lpg->chip_name),lpg->single_channel.base);
 	if(
 		(r=lpg_init_channels(lpg))!=0||(r=lpg_parse_dtest(lpg))!=0||

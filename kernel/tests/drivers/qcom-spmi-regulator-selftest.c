@@ -728,6 +728,8 @@ struct spmi_test_ctrl{
 	int fail_sid;
 	unsigned reads;
 	unsigned writes;
+	uint16_t unowned_base;
+	unsigned unowned_reads;
 };
 
 static int spmi_test_ctrl_fail(struct spmi_test_ctrl*fake,uint8_t sid){
@@ -757,6 +759,10 @@ static int spmi_test_ctrl_read(
 	struct spmi_test_ctrl*fake=(struct spmi_test_ctrl*)controller;
 	int r;
 	(void)opcode;
+	if(fake->unowned_base&&(address&0xff00U)==fake->unowned_base){
+		fake->unowned_reads++;
+		return EPERM;
+	}
 	if(fake->fail_read)return EIO;
 	if((r=spmi_test_ctrl_fail(fake,sid)))return r;
 	for(size_t i=0;i<length;i++){
@@ -787,9 +793,16 @@ static int spmi_test_ctrl_write(
 	return 0;
 }
 
+static bool spmi_test_ctrl_owned(spmi_controller*controller,uint8_t sid,uint16_t address){
+	struct spmi_test_ctrl*fake=(struct spmi_test_ctrl*)controller;
+	(void)sid;
+	return !fake->unowned_base||(address&0xff00U)!=fake->unowned_base;
+}
+
 static const spmi_controller_ops spmi_test_ctrl_ops={
 	.read=spmi_test_ctrl_read,
 	.write=spmi_test_ctrl_write,
+	.address_owned=spmi_test_ctrl_owned,
 };
 
 static void spmi_test_ctrl_set(
@@ -1039,8 +1052,8 @@ static void spmi_test_probe_ops(void){
 	if(r)goto out;
 	data=dev.data;
 	check(data->count==3,"register only enabled and supported rails");
-	check(data->spmi.sid==4,"the SPMI device uses the PMIC slave id");
 	vreg=spmi_test_rail(data,"s1");
+	check(vreg&&vreg->spmi.sid==4,"the peripheral client uses the PMIC slave id");
 	check(vreg&&vreg->base==0x1400&&
 	      vreg->logical_type==SPMI_REGULATOR_LOGICAL_TYPE_SMPS&&
 	      vreg->n_voltages==159&&vreg->desc.ops,
@@ -1391,6 +1404,31 @@ static void spmi_test_probe_policies(void){
 		check(qcom_spmi_regulator_core_remove(&dev)==0,
 			"remove the partially supported provider");
 	}else check(false,"register the unsupported-rail controller");
+	spmi_test_fixture_destroy(&fixture);
+	memset(&dev,0,sizeof(dev));
+
+	if(spmi_test_fixture_init(&fixture)){
+		check(false,"rebuild the mixed ownership fixture");
+		return;
+	}
+	r=spmi_test_fixture_add_pmic(&fixture,8,"qcom,pm8916-regulators",&dev,&regs);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"s1","owned-s1",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l3","foreign-l3",true);
+	check(!r,"add owned and foreign rails below one addressless provider");
+	if(!r&&!spmi_test_fixture_controller(&fixture,&fake)){
+		fake.unowned_base=0x4200;
+		spmi_test_ctrl_version(&fake,8,0x1400,0,
+			SPMI_REGULATOR_TYPE_BUCK,SPMI_REGULATOR_SUBTYPE_GP_CTL);
+		spmi_test_ctrl_version(&fake,8,0x4200,0,
+			SPMI_REGULATOR_TYPE_LDO,SPMI_REGULATOR_SUBTYPE_N600);
+		r=qcom_spmi_regulator_core_probe(&dev);
+		data=dev.data;
+		check(!r&&data->count==1&&spmi_test_rail(data,"s1"),
+			"keep the owned rail when a sibling belongs to another EE");
+		check(!spmi_test_rail(data,"l3")&&!fake.unowned_reads,
+			"reject the foreign rail before any register access");
+		check(!qcom_spmi_regulator_core_remove(&dev),"remove the owned rail provider");
+	}else check(false,"register the mixed ownership controller");
 	spmi_test_fixture_destroy(&fixture);
 }
 

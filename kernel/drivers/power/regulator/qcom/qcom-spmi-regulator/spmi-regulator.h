@@ -348,7 +348,6 @@ struct spmi_regulator_table{
 
 typedef struct spmi_regulator_data{
 	device*dev;
-	spmi_device spmi;
 	const struct spmi_regulator_table*table;
 	size_t count;
 	struct spmi_regulator*rails[SPMI_REG_MAX_RAILS];
