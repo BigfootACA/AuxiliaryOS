@@ -526,3 +526,14 @@ void mm_page_dump(void){
 		total,total_pages_count,readable_float(buff,total*PAGE_SIZE)
 	);
 }
+
+bool mm_physical_managed(uint64_t address,size_t size){
+	if(!size||address%PAGE_SIZE||address>UINT64_MAX-size)return false;
+	size=round_up(size,PAGE_SIZE);
+	if(address>UINT64_MAX-size)return false;
+	for(size_t offset=0;offset<size;offset+=PAGE_SIZE){
+		page*target=mm_pfn_to_page((address+offset)>>PAGE_SIZE_BITS);
+		if(!target||!(target->properties&PAGE_PROP_MANAGED))return false;
+	}
+	return true;
+}

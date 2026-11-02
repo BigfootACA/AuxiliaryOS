@@ -17,6 +17,8 @@
 
 extern const uint8_t acpi_aml_fixture[];
 extern const size_t acpi_aml_fixture_size;
+extern void*AcpiOsMapMemory(uint64_t where,size_t length);
+extern void AcpiOsUnmapMemory(void*logical,size_t length);
 
 struct fixture{
 	uint8_t bytes[FIXTURE_SIZE];
@@ -104,6 +106,7 @@ static int interpreter_selftest(void){
 	struct fixture*fixture;
 	acpi_snapshot*snapshot;
 	device*tst0,*tst4,*tst5;
+	uint8_t*mapped;
 	passed=failed=0;
 	if(acpi_interpreter_ready()){
 		log_info("ACPI interpreter already active; fixture test skipped");
@@ -114,6 +117,13 @@ static int interpreter_selftest(void){
 		return ENOMEM;
 	}
 	region[0]=0x5a;
+	mapped=AcpiOsMapMemory(mm_virt_to_phys((uintn_t)region),sizeof(region));
+	check(mapped&&!memcmp(mapped,region,sizeof(region)),
+		"read managed RAM through the ACPI mapping consistently");
+	if(mapped)mapped[1]=0xa5;
+	check(!mapped||region[1]==0xa5,
+		"write managed RAM through the ACPI mapping consistently");
+	AcpiOsUnmapMemory(mapped,sizeof(region));
 	check(!fixture_build(fixture,mm_virt_to_phys((uintn_t)region)),
 		"build a valid AML fixture");
 	snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,fixture_read,fixture);

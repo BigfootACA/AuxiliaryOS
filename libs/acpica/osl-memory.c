@@ -58,10 +58,11 @@ void*AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS where,ACPI_SIZE length){
 		return logical;
 	}
 	spinlock_unlock(&mapping_lock);
-	/* AML tables contain naturally unaligned 64-bit fields; Device memory
-	 * faults on those accesses, so map ACPI objects as normal non-cached
-	 * firmware memory instead. */
-	mapped=vmap_phys((uintn_t)start,(size_t)(end-start),MEM_FIRMWARE,
+	/* AML tables contain naturally unaligned 64-bit fields. Managed RAM
+	 * must also share the linear map's write-back attributes; firmware
+	 * and MMIO remain non-cached. */
+	mapped=vmap_phys((uintn_t)start,(size_t)(end-start),
+		mm_physical_managed(start,end-start)?MEM_KERNEL:MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RW});
 	if(!mapped)return NULL;
 	entry=zalloc(sizeof(*entry));

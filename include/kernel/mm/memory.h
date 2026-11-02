@@ -151,6 +151,7 @@ extern void*mm_mem_alloc_align(size_t align,size_t size);
 extern void*mm_mem_alloc_align_below(size_t align,size_t size,uintn_t max_phys);
 extern void*mm_mem_realloc(void*buffer,size_t size);
 extern void*mm_mem_alloc_pages(size_t pages);
+extern bool mm_physical_managed(uint64_t address,size_t size);
 extern size_t mm_get_phy_map_count(void);
 extern size_t mm_get_heap_size(void);
 extern size_t mm_get_heap_usage(void);
