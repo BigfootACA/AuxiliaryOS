@@ -77,7 +77,9 @@ typedef struct geni_spi{
 	dma_addr_t rx_dma;
 	dma_cookie_t tx_cookie;
 	dma_cookie_t rx_cookie;
-	void*dummy_tx;
+	void*gpi_tx;
+	void*gpi_rx;
+	size_t gpi_length;
 	unsigned irq;
 	irq_type irq_type;
 	unsigned tx_fifo_depth;
@@ -123,6 +125,9 @@ extern uint64_t geni_spi_timeout_ms(spi_transfer*transfer,uint32_t speed);
 extern int geni_spi_wait_poll(geni_spi*d,uint64_t timeout);
 extern void geni_spi_abort(geni_spi*d);
 extern device*geni_spi_dma_device(geni_spi*d);
+extern int geni_spi_gpi_alloc_buffers(geni_spi*d,spi_transfer*transfer);
+extern int geni_spi_gpi_free_buffers(geni_spi*d);
+extern int geni_spi_gpi_recover(geni_spi*d);
 extern void geni_spi_unmap_internal(geni_spi*d,int result);
 extern const spi_controller_ops geni_spi_ops;
 

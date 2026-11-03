@@ -387,6 +387,25 @@ bool dma_coherent_is_cpu_coherent(device*dev,const void*cpu){
 	return dma_coherent_cpu_range(dev,cpu,1);
 }
 
+int dma_sync_coherent(device*dev,const void*cpu,dma_addr_t dma,size_t size){
+	dma_coherent_mapping*mapping;
+	uintn_t flags;
+	bool owned=false;
+	if(!dev||!cpu||!size)return EINVAL;
+	flags=spinlock_lock_irqsave(&dma_coherent_lock);
+	for(mapping=dma_coherent_mappings;mapping;mapping=mapping->next)
+		if(mapping->dev==dev&&mapping->cpu_coherent&&
+			range_contains((uintn_t)mapping->cpu,mapping->size,(uintn_t)cpu,size)&&
+			range_contains(mapping->dma,mapping->size,dma,size)){
+			owned=true;
+			break;
+		}
+	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
+	if(!owned)return EXDEV;
+	mem_barrier();
+	return 0;
+}
+
 static bool dma_coherent_dma_range(device *dev, dma_addr_t dma, size_t size)
 {
 	dma_coherent_mapping *m;

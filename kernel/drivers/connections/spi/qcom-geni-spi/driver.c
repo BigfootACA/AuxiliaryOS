@@ -19,8 +19,10 @@ static int geni_spi_setup_gpi(geni_spi*d){
 	return 0;
 }
 
-static void geni_spi_release_probe(geni_spi*d){
-	if(d->controller.registered)(void)spi_unregister_controller(&d->controller);
+static int geni_spi_release_probe(geni_spi*d){
+	int r;
+	if(d->controller.registered&&(r=spi_unregister_controller(&d->controller))!=0)return r;
+	if((r=geni_spi_gpi_recover(d))!=0)return r;
 	if(d->irq_claimed){
 		if(d->irq_armed)irq_disable(d->irq);
 		(void)irq_unregister_handler(d->irq,geni_spi_irq_handler,d);
@@ -39,6 +41,7 @@ static void geni_spi_release_probe(geni_spi*d){
 		d->resources_on=false;
 	}
 	geni_se_resources_put(&d->se);
+	return 0;
 }
 
 static int geni_spi_probe(device*dev){
@@ -49,7 +52,7 @@ static int geni_spi_probe(device*dev){
 	irq_type type;
 	bool force_gpi,fifo_disabled;
 	uint64_t minimum;
-	int r;
+	int r,cleanup;
 	if(
 		!dev||!(d=dev->data)||!dev->res||dev->res->next||
 		dev->res->length<SE_DMA_GENERAL_CFG+4U
@@ -153,15 +156,17 @@ static int geni_spi_probe(device*dev){
 	);
 	return 0;
 fail:
-	geni_spi_release_probe(d);
+	if((cleanup=geni_spi_release_probe(d))!=0){
+		dev->remove_pending=true;
+		return cleanup;
+	}
 	return r;
 }
 
 static int geni_spi_remove(device*dev){
 	geni_spi*d;
 	if(unlikely(!dev||!(d=dev->data)))return EINVAL;
-	geni_spi_release_probe(d);
-	return 0;
+	return geni_spi_release_probe(d);
 }
 
 #endif

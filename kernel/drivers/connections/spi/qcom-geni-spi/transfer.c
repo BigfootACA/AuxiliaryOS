@@ -121,6 +121,59 @@ static void geni_spi_gpi_callback(void*arg){
 	if(d)complete(&d->complete);
 }
 
+int geni_spi_gpi_free_buffers(geni_spi*d){
+	device*owner=geni_spi_dma_device(d);
+	int r;
+	if(d->gpi_tx){
+		r=dma_free_coherent_checked(owner,d->gpi_length,d->gpi_tx,d->tx_dma);
+		if(r)return r;
+		d->gpi_tx=NULL,d->tx_dma=UINT64_MAX;
+	}
+	if(d->gpi_rx){
+		r=dma_free_coherent_checked(owner,d->gpi_length,d->gpi_rx,d->rx_dma);
+		if(r)return r;
+		d->gpi_rx=NULL,d->rx_dma=UINT64_MAX;
+	}
+	d->gpi_length=0;
+	return 0;
+}
+
+int geni_spi_gpi_recover(geni_spi*d){
+	int tx,rx=0;
+	if(!d->gpi_tx&&!d->gpi_rx)return 0;
+	tx=dmaengine_terminate_all(d->tx_channel);
+	if(d->rx_channel&&!qcom_gpi_channels_paired(d->tx_channel,d->rx_channel))
+		rx=dmaengine_terminate_all(d->rx_channel);
+	if(tx||rx)return tx?:rx;
+	return geni_spi_gpi_free_buffers(d);
+}
+
+int geni_spi_gpi_alloc_buffers(geni_spi*d,spi_transfer*transfer){
+	device*owner=geni_spi_dma_device(d);
+	int r;
+	if(!owner)return ENODEV;
+	if(!transfer||!transfer->len)return EINVAL;
+	if(d->gpi_tx||d->gpi_rx)return EBUSY;
+	d->gpi_tx=dma_alloc_coherent(owner,transfer->len,&d->tx_dma);
+	if(!d->gpi_tx)return errno?:ENOMEM;
+	d->gpi_length=transfer->len;
+	if(transfer->tx_buf)memcpy(d->gpi_tx,transfer->tx_buf,transfer->len);
+	if(transfer->rx_buf){
+		d->gpi_rx=dma_alloc_coherent(owner,transfer->len,&d->rx_dma);
+		if(!d->gpi_rx){
+			r=errno?:ENOMEM;
+			int cleanup=geni_spi_gpi_free_buffers(d);
+			return cleanup?:r;
+		}
+	}
+	if((r=dma_sync_coherent(owner,d->gpi_tx,d->tx_dma,transfer->len))!=0||
+		(d->gpi_rx&&(r=dma_sync_coherent(owner,d->gpi_rx,d->rx_dma,transfer->len))!=0)){
+		int cleanup=geni_spi_gpi_free_buffers(d);
+		return cleanup?:r;
+	}
+	return 0;
+}
+
 static int geni_spi_transfer_gpi(
 	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,uint32_t speed
 ){
@@ -129,19 +182,21 @@ static int geni_spi_transfer_gpi(
 	dma_async_tx_descriptor*tx_desc=NULL,*rx_desc=NULL;
 	dma_sg tx_sg={0},rx_sg={0};
 	dma_status status=DMA_TX_UNKNOWN;
-	dma_addr_t tx_dma=UINT64_MAX,rx_dma=UINT64_MAX;
 	dma_cookie_t tx_cookie=DMA_COOKIE_INVALID,rx_cookie=DMA_COOKIE_INVALID;
 	device*dma_dev=geni_spi_dma_device(d);
 	size_t words=geni_spi_word_count(transfer,bits);
 	unsigned index,divider;
-	void*dummy=NULL;
+	bool retain=false;
 	const char*stage="clock configuration";
 	int r;
 	if(!sched_can_block())return EAGAIN;
 	if(!dma_dev)return ENODEV;
 	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
+	if((r=geni_spi_gpi_recover(d))!=0)return r;
 	r=geni_spi_clock_config(d,speed,&index,&divider);
 	if(r)goto out;
+	stage="payload allocation";
+	if((r=geni_spi_gpi_alloc_buffers(d,transfer))!=0)goto out;
 	peripheral.set_config=true;
 	peripheral.loopback_en=!!(spi->mode&SPI_LOOP);
 	peripheral.clock_pol_high=!!(spi->mode&SPI_CPOL);
@@ -159,17 +214,10 @@ static int geni_spi_transfer_gpi(
 	config.peripheral_config=&peripheral;
 	config.peripheral_size=sizeof(peripheral);
 	if(transfer->rx_buf){
-		stage="RX mapping";
-		rx_dma=dma_map_single(dma_dev,transfer->rx_buf,transfer->len,DMA_FROM_DEVICE);
-		if(rx_dma==UINT64_MAX){
-			geni_spi_map_failed(d,transfer->len,DMA_FROM_DEVICE);
-			r=EIO;
-			goto out;
-		}
 		config.direction=DMA_DEV_TO_MEM;
 		stage="RX configuration";
 		if((r=dmaengine_slave_config(d->rx_channel,&config))!=0)goto out;
-		rx_sg=(dma_sg){.addr=rx_dma,.len=transfer->len};
+		rx_sg=(dma_sg){.addr=d->rx_dma,.len=transfer->len};
 		stage="RX preparation";
 		rx_desc=dmaengine_prep_slave_sg(
 			d->rx_channel,&rx_sg,1,DMA_DEV_TO_MEM,
@@ -180,32 +228,16 @@ static int geni_spi_transfer_gpi(
 			goto out;
 		}
 	}
-	if(transfer->tx_buf)dummy=(void*)transfer->tx_buf;
-	else{
-		stage="TX buffer allocation";
-		dummy=zalloc(transfer->len);
-		if(!dummy){
-			r=ENOMEM;
-			goto out;
-		}
-	}
-	stage="TX mapping";
-	tx_dma=dma_map_single(dma_dev,dummy,transfer->len,DMA_TO_DEVICE);
-	if(tx_dma==UINT64_MAX){
-		geni_spi_map_failed(d,transfer->len,DMA_TO_DEVICE);
-		r=EIO;
-		goto out;
-	}
 	if(geni_spi_dma_trace&&d->dma_traces++<8U)
 		dev_info(d->dev,"GPI DMA %s TX PA %#llx IOVA %#llx RX PA %#llx IOVA %#llx bytes %zu",
-			dma_dev->id,(unsigned long long)mm_virt_to_phys((uintn_t)dummy),
-			(unsigned long long)tx_dma,
-			(unsigned long long)(transfer->rx_buf?mm_virt_to_phys((uintn_t)transfer->rx_buf):UINTN_MAX),
-			(unsigned long long)rx_dma,transfer->len);
+			dma_dev->id,(unsigned long long)mm_virt_to_phys((uintn_t)d->gpi_tx),
+			(unsigned long long)d->tx_dma,
+			(unsigned long long)(d->gpi_rx?mm_virt_to_phys((uintn_t)d->gpi_rx):UINTN_MAX),
+			(unsigned long long)d->rx_dma,transfer->len);
 	config.direction=DMA_MEM_TO_DEV;
 	stage="TX configuration";
 	if((r=dmaengine_slave_config(d->tx_channel,&config))!=0)goto out;
-	tx_sg=(dma_sg){.addr=tx_dma,.len=transfer->len};
+	tx_sg=(dma_sg){.addr=d->tx_dma,.len=transfer->len};
 	stage="TX preparation";
 	tx_desc=dmaengine_prep_slave_sg(
 		d->tx_channel,&tx_sg,1,DMA_MEM_TO_DEV,
@@ -243,8 +275,9 @@ static int geni_spi_transfer_gpi(
 	}
 stop:
 	if(r){
-		(void)dmaengine_terminate_all(d->tx_channel);
-		if(d->rx_channel)(void)dmaengine_terminate_all(d->rx_channel);
+		int stopped=geni_spi_gpi_recover(d);
+		retain=stopped!=0;
+		if(retain)dev_error(d->dev,"GPI DMA cleanup failed (%d), retaining payload buffers",stopped);
 	}
 out:
 	if(r)dev_warn(d->dev,"GPI SPI %s failed: %s (CS %u, %u Hz, %u bits, %zu bytes, status %u, TX/RX %llu/%llu)",
@@ -255,9 +288,13 @@ out:
 		(void)dmaengine_desc_free(tx_desc);
 	if(rx_desc&&rx_cookie==DMA_COOKIE_INVALID)
 		(void)dmaengine_desc_free(rx_desc);
-	if(tx_dma!=UINT64_MAX)dma_unmap_single(dma_dev,tx_dma,transfer->len,DMA_TO_DEVICE);
-	if(rx_dma!=UINT64_MAX)dma_unmap_single(dma_dev,rx_dma,transfer->len,DMA_FROM_DEVICE);
-	if(dummy&&dummy!=transfer->tx_buf)free(dummy);
+	if(!retain){
+		if(!r&&transfer->rx_buf)r=dma_sync_coherent(
+			dma_dev,d->gpi_rx,d->rx_dma,transfer->len);
+		if(!r&&transfer->rx_buf)memcpy(transfer->rx_buf,d->gpi_rx,transfer->len);
+		int cleanup=geni_spi_gpi_free_buffers(d);
+		if(cleanup)r=cleanup;
+	}
 	return r;
 }
 

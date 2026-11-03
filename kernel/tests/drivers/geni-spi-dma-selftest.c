@@ -8,6 +8,7 @@
 #include<kernel/soc/iommu.h>
 
 static unsigned passed,failed;
+static bool block_unmap;
 
 static void check(bool good,const char*message){
 	if(good)passed++;
@@ -57,7 +58,7 @@ static int geni_dma_map(iommu_domain*domain,uint64_t iova,uint64_t physical,size
 
 static size_t geni_dma_unmap(iommu_domain*domain,uint64_t iova,size_t size){
 	geni_dma_domain*d=domain->private;
-	if(size!=PAGE_SIZE)return 0;
+	if(block_unmap||size!=PAGE_SIZE)return 0;
 	for(unsigned i=0;i<ARRAYLEN(d->pages);i++)if(d->pages[i].iova==iova){
 		memzero(&d->pages[i],sizeof(d->pages[i]));
 		return size;
@@ -86,6 +87,9 @@ static const driver geni_dma_driver={
 	.probe=geni_dma_probe,.remove=geni_dma_remove,
 };
 
+static int geni_dma_stop(dma_chan*chan){return *(int*)chan->private;}
+static const dma_device_ops geni_dma_engine_ops={.terminate_all=geni_dma_stop};
+
 static void geni_spi_dma_binding(const char*compatible,bool se_data){
 	fdt tree=zalloc(1024);
 	of_match*match=NULL;
@@ -108,8 +112,11 @@ static int geni_i2c_dma_stream_test(void){
 	void*ring=NULL;
 	geni_i2c i2c={.gpi_mode=true};
 	geni_wrapper wrapper={0};
-	dma_device engine={0};
-	dma_chan tx={.device=&engine};
+	int tx_stop=0,rx_stop=0;
+	dma_device engine={.ops=&geni_dma_engine_ops};
+	dma_chan tx={.device=&engine,.private=&tx_stop};
+	dma_chan rx={.device=&engine,.private=&rx_stop};
+	geni_spi spi={.gpi_mode=true,.gpi_se_data=true,.tx_channel=&tx,.rx_channel=&rx};
 	int r=ENOMEM;
 	if(!f)return r;
 	f->tree=zalloc(4096);
@@ -145,8 +152,8 @@ static int geni_i2c_dma_stream_test(void){
 	}
 	wrapper.dev=f->devices[1];engine.dev=f->devices[2];
 	f->se.parent=wrapper.dev;
-	i2c.dev=&f->se;i2c.se.dev=&f->se;i2c.se.wrapper=&wrapper;i2c.tx_channel=&tx;
-	geni_spi spi={.gpi_mode=true,.gpi_se_data=true,.se=i2c.se,.tx_channel=&tx};
+	i2c.dev=&f->se;i2c.se.dev=&f->se;i2c.se.wrapper=&wrapper;i2c.tx_channel=&tx;i2c.rx_channel=&rx;
+	spi.se=i2c.se;
 	ring=dma_alloc_coherent(engine.dev,PAGE_SIZE,&ring_dma);
 	if(!ring){r=ENOMEM;goto out;}
 	check(ring_dma>=0x100000&&ring_dma<0x200000,
@@ -154,26 +161,62 @@ static int geni_i2c_dma_stream_test(void){
 	for(unsigned read=0;read<2;read++){
 		if((r=geni_i2c_gpi_alloc_buffer(&i2c,16,read)))goto out;
 		uint64_t physical=mm_virt_to_phys((uintptr_t)i2c.gpi_buffer);
+		check(i2c.gpi_address>=0x40000000&&i2c.gpi_address<0x40100000,
+			"I2C payload allocation obeys the SE aperture");
 		check(iommu_iova_to_phys_device(wrapper.dev,i2c.gpi_address)==physical,
 			"I2C GPI payload is reachable through the SE stream");
 		check(iommu_iova_to_phys_device(engine.dev,i2c.gpi_address)==UINT64_MAX,
 			"I2C payload does not alias the GPI descriptor domain");
-		dma_unmap_single(geni_i2c_dma_device(&i2c),i2c.gpi_address,16,
-			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-		dma_addr_t spi_dma=dma_map_single(geni_spi_dma_device(&spi),i2c.gpi_buffer,16,
-			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-		check(spi_dma!=UINT64_MAX&&
-			iommu_iova_to_phys_device(wrapper.dev,spi_dma)==physical&&
-			iommu_iova_to_phys_device(engine.dev,spi_dma)==UINT64_MAX,
-			"downstream SPI payload uses the SE domain in both directions");
-		if(spi_dma!=UINT64_MAX)dma_unmap_single(geni_spi_dma_device(&spi),spi_dma,16,
-			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-		mm_mem_free(i2c.gpi_buffer);i2c.gpi_buffer=NULL;
+		check(!dma_sync_coherent(wrapper.dev,i2c.gpi_buffer,i2c.gpi_address,16),
+			"I2C payload uses the owned coherent ownership contract");
+		void*i2c_buffer=i2c.gpi_buffer;
+		dma_addr_t i2c_address=i2c.gpi_address;
+		block_unmap=true;
+		check(geni_i2c_gpi_recover(&i2c)==EIO&&i2c.gpi_buffer==i2c_buffer&&
+			i2c.gpi_address==i2c_address&&i2c.gpi_length==16,
+			"I2C retains its coherent handle when IOMMU retirement fails");
+		check(!i2c.gpi_recovering,
+			"I2C clears the recovery latch after IOMMU retirement fails");
+		check(geni_i2c_gpi_alloc_buffer(&i2c,16,read)==EBUSY,
+			"I2C cannot overwrite a retained coherent allocation");
+		block_unmap=false;
+		if((r=geni_i2c_gpi_recover(&i2c)))goto out;
+		uint8_t payload[16];
+		memset(payload,0x5a,sizeof(payload));
+		spi_transfer transfer={.len=sizeof(payload),.tx_buf=read?NULL:payload,.rx_buf=read?payload:NULL};
+		if((r=geni_spi_gpi_alloc_buffers(&spi,&transfer)))goto out;
+		check(!memcmp(spi.gpi_tx,read?(uint8_t[16]){0}:payload,sizeof(payload)),
+			"SPI owns a TX copy or zeroed dummy clocks for RX");
+		check(!dma_sync_coherent(wrapper.dev,spi.gpi_tx,spi.tx_dma,sizeof(payload))&&
+			(!spi.gpi_rx||!dma_sync_coherent(wrapper.dev,spi.gpi_rx,spi.rx_dma,sizeof(payload))),
+			"SPI payloads use the owned coherent ownership contract");
+		void*buffer=read?spi.gpi_rx:spi.gpi_tx;
+		dma_addr_t address=read?spi.rx_dma:spi.tx_dma;
+		check(address>=0x40000000&&address<0x40100000&&
+			iommu_iova_to_phys_device(wrapper.dev,address)==mm_virt_to_phys((uintptr_t)buffer)&&
+			iommu_iova_to_phys_device(engine.dev,address)==UINT64_MAX,
+			"SPI payload uses its SE aperture in both directions");
+		tx_stop=EIO;
+		check(geni_spi_gpi_recover(&spi)==EIO&&(read?spi.gpi_rx:spi.gpi_tx)==buffer,
+			"SPI retains its payload when TX cannot stop");
+		tx_stop=0;rx_stop=EIO;
+		check(geni_spi_gpi_recover(&spi)==EIO&&(read?spi.gpi_rx:spi.gpi_tx)==buffer,
+			"SPI retains its payload when RX cannot stop");
+		rx_stop=0;block_unmap=true;
+		check(geni_spi_gpi_recover(&spi)==EIO&&spi.gpi_tx&&spi.gpi_length==sizeof(payload)&&
+			iommu_iova_to_phys_device(wrapper.dev,address)==mm_virt_to_phys((uintptr_t)buffer),
+			"SPI retains its coherent handle when IOMMU retirement fails");
+		block_unmap=false;
+		check(!geni_spi_gpi_recover(&spi)&&!spi.gpi_tx&&!spi.gpi_rx&&!spi.gpi_length,
+			"SPI recovery retires both owned buffers after DMA stops");
 	}
 	check(iommu_iova_to_phys_device(engine.dev,ring_dma)==mm_virt_to_phys((uintptr_t)ring),
 		"payload retirement preserves the live GPI ring mapping");
 	r=0;
 out:
+	block_unmap=false;tx_stop=rx_stop=0;
+	if(i2c.gpi_buffer){int cleanup=geni_i2c_gpi_recover(&i2c);if(cleanup)return cleanup;}
+	if(spi.gpi_tx||spi.gpi_rx){int cleanup=geni_spi_gpi_recover(&spi);if(cleanup)return cleanup;}
 	if(ring)dma_free_coherent(engine.dev,PAGE_SIZE,ring,ring_dma);
 	for(unsigned i=3;i>1;i--)if(f->devices[i-1]){
 		int cleanup=device_unregister(f->devices[i-1]);

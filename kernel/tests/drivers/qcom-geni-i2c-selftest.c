@@ -85,7 +85,7 @@ static int qcom_geni_i2c_selftest(void){
 	provider.dma_mask=0xffff;
 	if(geni_i2c_gpi_alloc_buffer(&i2c,16,false)!=0)return ENOMEM;
 	void*buffer=i2c.gpi_buffer;
-	check(i2c.gpi_address<=UINT32_MAX-15U,"streaming allocation obeys the SE wrapper's mask");
+	check(i2c.gpi_address<=UINT32_MAX-15U,"coherent allocation obeys the SE wrapper's mask");
 	check(!((uintptr_t)buffer&(PAGE_SIZE-1U)),"DMA read cache lines cannot overlap another heap object");
 	memset(buffer,0x5a,16);
 	check(geni_i2c_gpi_recover(&i2c)==EIO&&i2c.gpi_buffer&&

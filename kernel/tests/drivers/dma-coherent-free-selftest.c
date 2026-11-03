@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <platform.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/mm/memory.h>
@@ -56,7 +57,7 @@ struct coherent_test {
 	bool failed_cleanup_reentry;
 	bool scattered;
 	bool race;
-	bool windowed, mixed, truncated;
+	bool windowed, mixed, truncated, payload_ownership;
 };
 
 struct coherent_private {
@@ -528,6 +529,71 @@ out:
 	return r;
 }
 
+static int coherent_payload_ownership(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	void *plain = NULL, *backing;
+	dma_addr_t streaming = UINT64_MAX;
+	uint64_t physical;
+	bool intact;
+	int r = EIO;
+
+	test->size = PAGE_SIZE;
+	require(test, !dma_is_coherent(dev),
+		"payload ownership fixture uses a noncoherent consumer");
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma != UINT64_MAX &&
+		      dma_is_coherent_allocation(dev, test->dma, test->size),
+		"coherent payload allocation is owned by the payload stream");
+	require(test, dma_coherent_is_cpu_coherent(dev, test->cpu),
+		"noncoherent payload allocation returns a CPU-coherent view");
+	require(test, !dma_sync_coherent(dev, test->cpu, test->dma, test->size),
+		"owned coherent payload accepts its coherent ownership barrier");
+	physical = iommu_iova_to_phys_device(dev, test->dma);
+	backing = physical == UINT64_MAX ? NULL : (void *)mm_phys_to_virt(physical);
+	require(test, backing && backing != test->cpu,
+		"coherent payload has a distinct cached backing view");
+	memset(test->cpu, 0x5a, test->size);
+	cache_inv_data(backing, test->size);
+	intact = true;
+	for (size_t i = 0; i < test->size; i++)
+		if (((const uint8_t *)backing)[i] != 0x5a) {
+			intact = false;
+			break;
+		}
+	require(test, intact, "CPU writes reach backing without a streaming sync");
+	memset(backing, 0xa5, test->size);
+	cache_wb_data(backing, test->size);
+	mem_barrier();
+	intact = true;
+	for (size_t i = 0; i < test->size; i++)
+		if (((volatile uint8_t *)test->cpu)[i] != 0xa5) {
+			intact = false;
+			break;
+		}
+	require(test, intact,
+		"device-side backing writes reach CPU without a streaming sync");
+	plain = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+	require(test, plain, "reserve a plain buffer for a streaming mapping");
+	streaming = dma_map_single(dev, plain, test->size, DMA_BIDIRECTIONAL);
+	require(test, streaming != UINT64_MAX &&
+		      dma_sync_coherent(dev, plain, streaming, test->size) == EXDEV,
+		"coherent ownership rejects streaming mappings");
+	r = 0;
+out:
+	if (streaming != UINT64_MAX && plain)
+		dma_unmap_single(dev, streaming, test->size, DMA_BIDIRECTIONAL);
+	mm_mem_free(plain);
+	if (test->cpu) {
+		int cleanup = dma_free_coherent_checked(dev, test->size,
+							test->cpu, test->dma);
+		if (cleanup && !r)
+			r = cleanup;
+		test->cpu = NULL;
+	}
+	return r;
+}
+
 struct dma_race {
 	device dev;
 	void *cpu;
@@ -732,12 +798,13 @@ static int coherent_run(unsigned int mode)
 		return ENOMEM;
 	test->next = coherent_tests;
 	coherent_tests = test;
-	test->uncached = mode == 6 || mode == 8;
+	test->uncached = mode == 6 || mode == 8 || mode == 14;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
 	test->windowed = mode >= 11 && mode <= 13;
 	test->mixed = mode == 12;
 	test->truncated = mode == 13;
+	test->payload_ownership = mode == 14;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
 		if (!test->peer)
@@ -780,6 +847,10 @@ static int coherent_run(unsigned int mode)
 		require(test, physical == mm_virt_to_phys((uintptr_t)test->cpu),
 			"CPU buffer and controller IOVA resolve to the same page");
 		r = 0;
+		goto out;
+	}
+	if (test->payload_ownership) {
+		r = coherent_payload_ownership(test);
 		goto out;
 	}
 	if (test->scattered) {
@@ -982,7 +1053,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 13; mode++) {
+	for (unsigned int mode = 0; mode <= 14; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

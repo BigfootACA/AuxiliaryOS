@@ -71,17 +71,18 @@ static int geni_i2c_gpi_stop(geni_i2c*d){
 	return tx?:rx;
 }
 
-static void geni_i2c_gpi_free_buffer(geni_i2c*d){
-	geni_i2c_gpi_step(d,"buffer unmap begin",0);
-	dma_unmap_single(geni_i2c_dma_device(d),d->gpi_address,d->gpi_length,
-		d->gpi_read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-	geni_i2c_gpi_step(d,"buffer unmap returned",0);
+static int geni_i2c_gpi_free_buffer(geni_i2c*d){
+	int r;
 	geni_i2c_gpi_step(d,"buffer free begin",0);
-	mm_mem_free(d->gpi_buffer);
+	r=dma_free_coherent_checked(geni_i2c_dma_device(d),d->gpi_length,
+		d->gpi_buffer,d->gpi_address);
+	if(r)return r;
 	geni_i2c_gpi_step(d,"buffer free returned",0);
 	d->gpi_buffer=NULL;
 	d->gpi_length=0;
+	d->gpi_address=UINT64_MAX;
 	geni_i2c_gpi_step(d,"buffer cleared",0);
+	return 0;
 }
 
 int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read){
@@ -91,17 +92,10 @@ int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read){
 	bool translated=iommu_device_is_attached(owner)&&!iommu_device_dma_direct(owner);
 	int r=0;
 	if(!length||length>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
-	d->gpi_buffer=translated?mm_mem_alloc_align(PAGE_SIZE,round_up(length,PAGE_SIZE)):
-		mm_mem_alloc_align_below(PAGE_SIZE,round_up(length,PAGE_SIZE),(uintn_t)mask);
-	if(!d->gpi_buffer)return ENOMEM;
+	if(d->gpi_buffer)return EBUSY;
+	d->gpi_buffer=dma_alloc_coherent(owner,length,&d->gpi_address);
+	if(!d->gpi_buffer)return errno?:ENOMEM;
 	d->gpi_length=length,d->gpi_read=read;
-	d->gpi_address=dma_map_single(owner,d->gpi_buffer,length,
-		read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-	if(d->gpi_address==UINT64_MAX){
-		mm_mem_free(d->gpi_buffer);
-		d->gpi_buffer=NULL;
-		return EIO;
-	}
 	/* Check the DMA owner's page table before hardware can consume the TRE. */
 	if(d->gpi_diag&&translated)for(size_t offset=0;offset<length;offset+=PAGE_SIZE){
 		uint64_t physical=mm_virt_to_phys((uintptr_t)d->gpi_buffer+offset);
@@ -120,8 +114,8 @@ int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read){
 		if(size>0)geni_i2c_probe_trace(line);
 	}
 	if(r){
-		geni_i2c_gpi_free_buffer(d);
-		return r;
+		int cleanup=geni_i2c_gpi_free_buffer(d);
+		return cleanup?:r;
 	}
 	return 0;
 }
@@ -131,11 +125,10 @@ int geni_i2c_gpi_recover(geni_i2c*d){
 	if(!d->gpi_buffer)return 0;
 	__atomic_store_n(&d->gpi_recovering,true,__ATOMIC_RELEASE);
 	geni_i2c_gpi_step(d,"retained buffer recovery begin",0);
-	if((r=geni_i2c_gpi_stop(d))!=0)return r;
-	geni_i2c_gpi_free_buffer(d);
-	geni_i2c_gpi_step(d,"retained buffer recovery returned",0);
+	if((r=geni_i2c_gpi_stop(d))==0)r=geni_i2c_gpi_free_buffer(d);
+	geni_i2c_gpi_step(d,"retained buffer recovery returned",r);
 	__atomic_store_n(&d->gpi_recovering,false,__ATOMIC_RELEASE);
-	return 0;
+	return r;
 }
 
 int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie){
@@ -196,7 +189,7 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	if((r=geni_i2c_gpi_alloc_buffer(d,msg->len,read))!=0)return r;
 	mapped=d->gpi_address;
 	if(!read)memcpy(d->gpi_buffer,msg->buf,msg->len);
-	dma_sync_single_for_device(dma_dev,mapped,msg->len,read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+	if((r=dma_sync_coherent(dma_dev,d->gpi_buffer,mapped,msg->len))!=0)goto out;
 	if(read){
 		peripheral.set_config=false,peripheral.op=I2C_READ;
 		config.direction=DMA_DEV_TO_MEM;
@@ -299,15 +292,17 @@ out:
 	}
 	if(!retain){
 		geni_i2c_gpi_step(d,"buffer sync CPU begin",read);
-		dma_sync_single_for_cpu(dma_dev,mapped,msg->len,read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-		geni_i2c_gpi_step(d,"buffer sync CPU returned",0);
+		int sync=dma_sync_coherent(dma_dev,d->gpi_buffer,mapped,msg->len);
+		geni_i2c_gpi_step(d,"buffer sync CPU returned",sync);
+		if(sync&&!r)r=sync;
 		if(!r&&read){
 			geni_i2c_gpi_step(d,"RX copy begin",0);
 			memcpy(msg->buf,d->gpi_buffer,msg->len);
 			geni_i2c_gpi_step(d,"RX copy returned",0);
 		}
-		geni_i2c_gpi_free_buffer(d);
-		if(r&&d->gpi_diag)dev_info(d->dev,"GPI recovery completed and DMA buffer released");
+		int cleanup=geni_i2c_gpi_free_buffer(d);
+		if(cleanup)r=cleanup;
+		if(r&&!cleanup&&d->gpi_diag)dev_info(d->dev,"GPI recovery completed and DMA buffer released");
 	}
 	geni_i2c_gpi_step(d,"transfer cleanup returned",r);
 	__atomic_store_n(&d->gpi_recovering,false,__ATOMIC_RELEASE);
