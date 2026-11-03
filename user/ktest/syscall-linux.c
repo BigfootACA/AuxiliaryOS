@@ -1548,15 +1548,17 @@ static void cap_bounding_calls(void)
 			_exit(1);
 		if (prctl(PR_CAPBSET_DROP, 14, 0, 0, 0) < 0)
 			_exit(2);
+		if (prctl(PR_CAPBSET_DROP, 15, 0, 0, 0) < 0)
+			_exit(3);
 		current[0].inheritable = 1U << 13;
 		if (capset(&ch, current) != -1 || errno != EPERM)
-			_exit(3);
+			_exit(4);
 		current[0].inheritable = 1U << 14;
 		if (capset(&ch, current) != -1 || errno != EPERM)
-			_exit(4);
+			_exit(5);
 		current[0].inheritable = 1U << 15;
 		if (capset(&ch, current) != -1 || errno != EPERM)
-			_exit(5);
+			_exit(6);
 		_exit(0);
 	}
 	check(child_ok(child),
