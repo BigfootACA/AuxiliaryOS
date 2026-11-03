@@ -319,8 +319,9 @@ static void geni_i2c_reset_dma(geni_i2c*d,bool read){
 }
 
 device*geni_i2c_dma_device(geni_i2c*d){
-	if(d->gpi_mode)
-		return d->tx_channel&&d->tx_channel->device?d->tx_channel->device->dev:NULL;
+	if(d->gpi_mode&&(!d->tx_channel||!d->tx_channel->device||
+		!d->tx_channel->device->dev))return NULL;
+	/* The SE accesses I2C data through its wrapper stream. */
 	return geni_se_dma_device(&d->se);
 }
 

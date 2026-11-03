@@ -5,12 +5,161 @@
 #undef TAG
 #define TAG "geni-spi-dma-test"
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/iommu.h>
 
 static unsigned passed,failed;
 
 static void check(bool good,const char*message){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",message);}
+}
+
+typedef struct geni_dma_domain{
+	iommu_domain core;
+	struct{uint64_t iova,physical;}pages[4];
+}geni_dma_domain;
+
+typedef struct geni_dma_fixture{
+	fdt tree;
+	iommu_provider provider;
+	device*devices[3];
+	device se;
+}geni_dma_fixture;
+
+static iommu_domain*geni_dma_domain_alloc(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int count){
+	geni_dma_domain*d=zalloc(sizeof(*d));
+	(void)provider;(void)consumer;(void)specs;(void)count;
+	if(!d)return NULL;
+	d->core.private=d;
+	d->core.aperture_end=UINT64_MAX;
+	return &d->core;
+}
+
+static void geni_dma_domain_free(iommu_domain*domain){free(domain->private);}
+static int geni_dma_attach(iommu_domain*domain,device*dev,const iommu_fwspec*spec,unsigned count){
+	(void)domain;(void)dev;
+	return count==1&&spec->args_count==1?0:EINVAL;
+}
+static int geni_dma_detach(iommu_domain*domain,device*dev){(void)domain;(void)dev;return 0;}
+
+static int geni_dma_map(iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,unsigned prot){
+	geni_dma_domain*d=domain->private;
+	(void)prot;
+	if(size!=PAGE_SIZE)return EINVAL;
+	for(unsigned i=0;i<ARRAYLEN(d->pages);i++)if(d->pages[i].iova==iova)return EEXIST;
+	for(unsigned i=0;i<ARRAYLEN(d->pages);i++)if(!d->pages[i].iova){
+		d->pages[i]=(typeof(d->pages[i])){iova,physical};
+		return 0;
+	}
+	return ENOSPC;
+}
+
+static size_t geni_dma_unmap(iommu_domain*domain,uint64_t iova,size_t size){
+	geni_dma_domain*d=domain->private;
+	if(size!=PAGE_SIZE)return 0;
+	for(unsigned i=0;i<ARRAYLEN(d->pages);i++)if(d->pages[i].iova==iova){
+		memzero(&d->pages[i],sizeof(d->pages[i]));
+		return size;
+	}
+	return 0;
+}
+
+static uint64_t geni_dma_translate(iommu_domain*domain,uint64_t iova){
+	geni_dma_domain*d=domain->private;
+	for(unsigned i=0;i<ARRAYLEN(d->pages);i++)if(d->pages[i].iova&&
+		iova>=d->pages[i].iova&&iova-d->pages[i].iova<PAGE_SIZE)
+		return d->pages[i].physical+iova-d->pages[i].iova;
+	return UINT64_MAX;
+}
+
+static const iommu_ops geni_dma_ops={
+	.domain_alloc=geni_dma_domain_alloc,.domain_free=geni_dma_domain_free,
+	.attach_dev=geni_dma_attach,.detach_dev=geni_dma_detach,
+	.map=geni_dma_map,.unmap=geni_dma_unmap,.iova_to_phys=geni_dma_translate,
+};
+
+static int geni_dma_probe(device*dev){return iommu_attach_device(dev);}
+static int geni_dma_remove(device*dev){return iommu_detach_device(dev);}
+static const driver geni_dma_driver={
+	.id="geni-dma-fixture",.name="GENI DMA stream fixture",.type=DRIVER_GENERIC,
+	.probe=geni_dma_probe,.remove=geni_dma_remove,
+};
+
+static int geni_i2c_dma_stream_test(void){
+	static unsigned serial;
+	/* Device tombstones retain the fixture's OF storage. */
+	geni_dma_fixture*f=zalloc(sizeof(*f));
+	dma_addr_t ring_dma=UINT64_MAX;
+	void*ring=NULL;
+	geni_i2c i2c={.gpi_mode=true};
+	geni_wrapper wrapper={0};
+	dma_device engine={0};
+	dma_chan tx={.device=&engine};
+	int r=ENOMEM;
+	if(!f)return r;
+	f->tree=zalloc(4096);
+	if(!f->tree)return r;
+	if(fdt_create_empty_tree(f->tree,4096))return EINVAL;
+	for(unsigned i=0;i<3;i++){
+		char name[24];
+		snprintf(name,sizeof(name),"stream-%u",i);
+		int node=fdt_add_subnode(f->tree,0,name);
+		if(node<0)return EINVAL;
+		if(!i){
+			if(fdt_setprop_u32(f->tree,node,"phandle",1)||
+				fdt_setprop_u32(f->tree,node,"#iommu-cells",1))return EINVAL;
+		}else{
+			fdt32_t spec[]={cpu_to_fdt32(1),cpu_to_fdt32(i)};
+			fdt32_t geometry[]={cpu_to_fdt32(i==1?0x40000000:0x100000),cpu_to_fdt32(0x100000)};
+			if(fdt_setprop(f->tree,node,"iommus",spec,sizeof(spec))||
+				fdt_setprop(f->tree,node,"qcom,iommu-geometry",geometry,sizeof(geometry)))return EINVAL;
+		}
+	}
+	for(unsigned i=0;i<3;i++){
+		char path[24];
+		snprintf(path,sizeof(path),"/stream-%u",i);
+		device*dev=f->devices[i]=device_create_by_driver(&geni_dma_driver);
+		if(!dev)goto out;
+		snprintf(dev->id,sizeof(dev->id),"geni-dma-stream-%u",serial++);
+		dev->of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,path)};
+		if((r=device_register(drv_system,dev))||(r=driver_call_probe(dev)))goto out;
+		if(!i){
+			f->provider=(iommu_provider){.dev=dev,.ops=&geni_dma_ops,.iommu_cells=1};
+			if((r=iommu_provider_register(&f->provider)))goto out;
+		}
+	}
+	wrapper.dev=f->devices[1];engine.dev=f->devices[2];
+	f->se.parent=wrapper.dev;
+	i2c.dev=&f->se;i2c.se.dev=&f->se;i2c.se.wrapper=&wrapper;i2c.tx_channel=&tx;
+	ring=dma_alloc_coherent(engine.dev,PAGE_SIZE,&ring_dma);
+	if(!ring){r=ENOMEM;goto out;}
+	check(ring_dma>=0x100000&&ring_dma<0x200000,
+		"GPI descriptor ring uses the provider aperture");
+	for(unsigned read=0;read<2;read++){
+		if((r=geni_i2c_gpi_alloc_buffer(&i2c,16,read)))goto out;
+		uint64_t physical=mm_virt_to_phys((uintptr_t)i2c.gpi_buffer);
+		check(i2c.gpi_address>=0x40000000&&i2c.gpi_address<0x40100000&&
+			iommu_iova_to_phys_device(wrapper.dev,i2c.gpi_address)==physical,
+			"I2C GPI payload is reachable through the SE stream aperture");
+		check(iommu_iova_to_phys_device(engine.dev,i2c.gpi_address)==UINT64_MAX,
+			"I2C payload does not alias the GPI descriptor domain");
+		dma_unmap_single(geni_i2c_dma_device(&i2c),i2c.gpi_address,16,
+			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+		mm_mem_free(i2c.gpi_buffer);i2c.gpi_buffer=NULL;
+	}
+	check(iommu_iova_to_phys_device(engine.dev,ring_dma)==mm_virt_to_phys((uintptr_t)ring),
+		"payload retirement preserves the live GPI ring mapping");
+	r=0;
+out:
+	if(ring)dma_free_coherent(engine.dev,PAGE_SIZE,ring,ring_dma);
+	for(unsigned i=3;i>1;i--)if(f->devices[i-1]){
+		int cleanup=device_unregister(f->devices[i-1]);
+		if(cleanup)return cleanup;
+	}
+	if(f->provider.registered){int cleanup=iommu_provider_unregister(&f->provider);if(cleanup)return cleanup;}
+	if(f->devices[0]){int cleanup=device_unregister(f->devices[0]);if(cleanup)return cleanup;}
+	return r;
 }
 
 static int geni_spi_dma_selftest(void){
@@ -42,9 +191,11 @@ static int geni_spi_dma_selftest(void){
 	check(geni_i2c_dma_device(&i2c)==&wrapper_dev,"I2C SE DMA keeps its wrapper");
 	engine.dev=&engine_dev;
 	i2c.gpi_mode=true;
-	check(geni_i2c_dma_device(&i2c)==&engine_dev,"I2C GPI uses the same provider rule");
+	check(geni_i2c_dma_device(&i2c)==&wrapper_dev,"I2C GPI payload uses its SE wrapper stream");
 	i2c.tx_channel=NULL;
 	check(!geni_i2c_dma_device(&i2c),"I2C GPI cannot silently select direct DMA");
+	int r=geni_i2c_dma_stream_test();
+	check(!r,"distinct I2C payload and GPI descriptor domains clean up");
 	log_info("GENI SPI DMA self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -73,19 +73,19 @@ static int qcom_geni_i2c_selftest(void){
 	}
 	check(geni_i2c_dma_device(&i2c)==&wrapper,"SE DMA uses its wrapper stream");
 	i2c.gpi_mode=true;
-	check(geni_i2c_dma_device(&i2c)==&provider,"GPI data uses its DMAengine provider stream");
+	check(geni_i2c_dma_device(&i2c)==&wrapper,"GPI I2C data uses its SE wrapper stream");
 	se.parent=NULL;
-	check(geni_i2c_dma_device(&i2c)==&provider,"GPI data does not depend on DT nesting");
+	check(geni_i2c_dma_device(&i2c)==&wrapper,"the explicit SE wrapper survives different DT nesting");
 	i2c.gpi_mode=false;
 	i2c.se.wrapper=NULL;
 	check(geni_i2c_dma_device(&i2c)==&se,"standalone SE DMA preserves its own stream");
 	i2c.gpi_mode=true;
 	i2c.se.wrapper=&wrapper_data;
-	wrapper.dma_mask=0xffff;
-	provider.dma_mask=UINT32_MAX;
+	wrapper.dma_mask=UINT32_MAX;
+	provider.dma_mask=0xffff;
 	if(geni_i2c_gpi_alloc_buffer(&i2c,16,false)!=0)return ENOMEM;
 	void*buffer=i2c.gpi_buffer;
-	check(i2c.gpi_address<=UINT32_MAX-15U,"streaming allocation obeys the DMAengine provider's mask");
+	check(i2c.gpi_address<=UINT32_MAX-15U,"streaming allocation obeys the SE wrapper's mask");
 	check(!((uintptr_t)buffer&(PAGE_SIZE-1U)),"DMA read cache lines cannot overlap another heap object");
 	memset(buffer,0x5a,16);
 	check(geni_i2c_gpi_recover(&i2c)==EIO&&i2c.gpi_buffer&&
