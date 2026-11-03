@@ -50,9 +50,9 @@ static int test_query_slots(void){
 	int result=0x55, r;
 	struct test_result tests={0};
 	const char *const expected[]={
-		"foo.s11.test","foo.s12.test","foo.s13.test",
-		"foo.s14.test","foo.s15.test","foo.s16.test",
 		"foo.test",
+		"foo.test.s11.test","foo.test.s12.test","foo.test.s13.test",
+		"foo.test.s14.test","foo.test.s15.test","foo.test.s16.test",
 	};
 	memset(&d,0,sizeof(d));
 	d.local=cJSON_CreateArray();
@@ -77,7 +77,7 @@ static int test_query_slots(void){
 	if(!d.jobs){cJSON_Delete(d.local);cJSON_Delete(d.hosts);return 1;}
 	for(size_t link=0;link<2;link++)for(size_t i=0;i<6;i++){
 		char name[80];
-		snprintf(name,sizeof(name),"foo.s%zu%zu.test",link+1,i+1);
+		snprintf(name,sizeof(name),"foo.test.s%zu%zu",link+1,i+1);
 		cJSON_AddItemToArray(d.local,record(name,"A","address",
 			"192.0.2.1","static",0));
 	}
