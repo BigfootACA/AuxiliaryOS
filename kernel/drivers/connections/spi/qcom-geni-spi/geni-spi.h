@@ -104,6 +104,7 @@ typedef struct geni_spi{
 	bool irq_claimed;
 	bool irq_armed;
 	bool gpi_mode;
+	bool gpi_se_data;
 }geni_spi;
 
 extern uint32_t geni_spi_read(geni_spi*d,unsigned reg);

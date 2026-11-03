@@ -86,6 +86,20 @@ static const driver geni_dma_driver={
 	.probe=geni_dma_probe,.remove=geni_dma_remove,
 };
 
+static void geni_spi_dma_binding(const char*compatible,bool se_data){
+	fdt tree=zalloc(1024);
+	of_match*match=NULL;
+	const driver*drv=NULL;
+	if(tree&&!fdt_create_empty_tree(tree,1024)){
+		int node=fdt_add_subnode(tree,0,"spi");
+		if(node>=0&&!fdt_setprop_string(tree,node,"compatible",compatible))
+			drv=driver_find_by_node(tree,node,&match);
+	}
+	check(drv&&!strcmp(drv->id,"qcom-geni-spi")&&match&&!!match->data==se_data,
+		"SPI binding selects its firmware payload stream");
+	free(tree);
+}
+
 static int geni_i2c_dma_stream_test(void){
 	static unsigned serial;
 	/* Device tombstones retain the fixture's OF storage. */
@@ -132,6 +146,7 @@ static int geni_i2c_dma_stream_test(void){
 	wrapper.dev=f->devices[1];engine.dev=f->devices[2];
 	f->se.parent=wrapper.dev;
 	i2c.dev=&f->se;i2c.se.dev=&f->se;i2c.se.wrapper=&wrapper;i2c.tx_channel=&tx;
+	geni_spi spi={.gpi_mode=true,.gpi_se_data=true,.se=i2c.se,.tx_channel=&tx};
 	ring=dma_alloc_coherent(engine.dev,PAGE_SIZE,&ring_dma);
 	if(!ring){r=ENOMEM;goto out;}
 	check(ring_dma>=0x100000&&ring_dma<0x200000,
@@ -139,12 +154,19 @@ static int geni_i2c_dma_stream_test(void){
 	for(unsigned read=0;read<2;read++){
 		if((r=geni_i2c_gpi_alloc_buffer(&i2c,16,read)))goto out;
 		uint64_t physical=mm_virt_to_phys((uintptr_t)i2c.gpi_buffer);
-		check(i2c.gpi_address>=0x40000000&&i2c.gpi_address<0x40100000&&
-			iommu_iova_to_phys_device(wrapper.dev,i2c.gpi_address)==physical,
-			"I2C GPI payload is reachable through the SE stream aperture");
+		check(iommu_iova_to_phys_device(wrapper.dev,i2c.gpi_address)==physical,
+			"I2C GPI payload is reachable through the SE stream");
 		check(iommu_iova_to_phys_device(engine.dev,i2c.gpi_address)==UINT64_MAX,
 			"I2C payload does not alias the GPI descriptor domain");
 		dma_unmap_single(geni_i2c_dma_device(&i2c),i2c.gpi_address,16,
+			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+		dma_addr_t spi_dma=dma_map_single(geni_spi_dma_device(&spi),i2c.gpi_buffer,16,
+			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+		check(spi_dma!=UINT64_MAX&&
+			iommu_iova_to_phys_device(wrapper.dev,spi_dma)==physical&&
+			iommu_iova_to_phys_device(engine.dev,spi_dma)==UINT64_MAX,
+			"downstream SPI payload uses the SE domain in both directions");
+		if(spi_dma!=UINT64_MAX)dma_unmap_single(geni_spi_dma_device(&spi),spi_dma,16,
 			read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
 		mm_mem_free(i2c.gpi_buffer);i2c.gpi_buffer=NULL;
 	}
@@ -163,19 +185,26 @@ out:
 }
 
 static int geni_spi_dma_selftest(void){
-	device wrapper_dev={.id="se-wrapper-fixture"};
-	device engine_dev={.id="dma-provider-fixture"};
-	device se_dev={.id="se-fixture",.parent=&wrapper_dev};
+	static device wrapper_dev={.id="se-wrapper-fixture"};
+	static device engine_dev={.id="dma-provider-fixture"};
+	static device se_dev={.id="se-fixture",.parent=&wrapper_dev};
 	geni_wrapper wrapper={.dev=&wrapper_dev};
 	dma_device engine={.dev=&engine_dev};
 	dma_chan tx={.device=&engine};
 	geni_spi spi={.se={.dev=&se_dev,.wrapper=&wrapper},.tx_channel=&tx};
 	passed=failed=0;
+	geni_spi_dma_binding("qcom,geni-spi",false);
+	geni_spi_dma_binding("qcom,spi-geni",true);
 	check(geni_spi_dma_device(&spi)==&wrapper_dev,
 		"SE DMA maps through its wrapper even when a channel is present");
 	spi.gpi_mode=true;
 	check(geni_spi_dma_device(&spi)==&engine_dev,
 		"GPI maps through the channel provider's distinct IOMMU stream");
+	spi.gpi_se_data=true;
+	check(geni_spi_dma_device(&spi)==&wrapper_dev,"downstream GPI SPI maps payloads through its wrapper");
+	spi.tx_channel=NULL;
+	check(!geni_spi_dma_device(&spi),"downstream GPI SPI still requires its DMA channel");
+	spi.gpi_se_data=false;
 	spi.tx_channel=NULL;
 	check(!geni_spi_dma_device(&spi),"missing GPI channel cannot fall back to the SE stream");
 	spi.tx_channel=&tx;

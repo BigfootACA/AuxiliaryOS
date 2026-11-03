@@ -56,6 +56,7 @@ static int geni_spi_probe(device*dev){
 	)return ENODEV;
 	memzero(d,sizeof(*d));
 	d->dev=dev,d->irq=IRQ_SPURIOUS,d->tx_dma=d->rx_dma=UINT64_MAX;
+	d->gpi_se_data=dev->of.match&&dev->of.match->data;
 	d->last_mode=UINT32_MAX,d->last_cs=UINT8_MAX;
 	d->se=(geni_se){
 		.dev=dev,
@@ -166,7 +167,8 @@ static int geni_spi_remove(device*dev){
 #endif
 static const of_match geni_spi_of_match[]={
 	{"qcom,geni-spi",NULL},
-	{"qcom,spi-geni",NULL},
+	/* Downstream firmware transfers payloads through the SE stream. */
+	{"qcom,spi-geni",(void*)1},
 	{NULL,NULL},
 };
 
