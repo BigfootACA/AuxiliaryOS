@@ -274,8 +274,6 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			if(a1==PR_CAP_AMBIENT_RAISE){
 				if (t->securebits & SECBIT_NO_CAP_AMBIENT_RAISE)
 					return -EPERM;
-				if (!t->euid || t->euid != t->uid)
-					return -EPERM;
 				if(!(t->cap_permitted&bit)||!(t->cap_inheritable&bit))
 					return -EPERM;
 				t->cap_ambient|=bit;

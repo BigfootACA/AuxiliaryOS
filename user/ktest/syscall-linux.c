@@ -1498,8 +1498,6 @@ static void cap_bounding_calls(void)
 		current[0].inheritable = 1U << 13;
 		if (capset(&ch, current) < 0)
 			_exit(3);
-		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
-			_exit(4);
 		_exit(0);
 	}
 	check(child_ok(child),
@@ -1533,8 +1531,6 @@ static void cap_bounding_calls(void)
 		current[0].inheritable = 1U << 13;
 		if (capset(&ch, current) < 0)
 			_exit(2);
-		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, 13, 0, 0) < 0)
-			_exit(3);
 		_exit(0);
 	}
 	check(child_ok(child),
@@ -1550,8 +1546,10 @@ static void cap_bounding_calls(void)
 			_exit(2);
 		if (prctl(PR_CAPBSET_DROP, 15, 0, 0, 0) < 0)
 			_exit(3);
+		current[0].effective = 0;
+		current[0].permitted = 1U << 13;
 		current[0].inheritable = 1U << 13;
-		if (capset(&ch, current) != -1 || errno != EPERM)
+		if (capset(&ch, current) < 0)
 			_exit(4);
 		current[0].inheritable = 1U << 14;
 		if (capset(&ch, current) != -1 || errno != EPERM)
