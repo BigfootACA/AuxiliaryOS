@@ -217,6 +217,23 @@ static void ramoops_linux_reader_test(void){
 		"Linux recovers the most recent bytes after the real writer wraps");
 }
 
+static void ramoops_replay_format_test(void){
+	static const uint8_t raw[]={'A',0,'B',0x1b,'\\','Z'};
+	char text[64],short_text[12];
+	size_t length=ramoops_replay_format(raw,sizeof(raw),text,sizeof(text));
+	check(length==strlen("A\\x00B\\x1B\\x5CZ")&&
+		!strcmp(text,"A\\x00B\\x1B\\x5CZ"),
+		"previous-console replay escapes NUL, terminal controls and backslashes");
+	size_t short_length=ramoops_replay_format(raw,sizeof(raw),short_text,
+		sizeof(short_text));
+	if(short_length>=sizeof(short_text)||!short_text[0]||
+	   !strchr(short_text,'~')){
+		log_error("short replay formatter output: %s (%zu bytes)",
+			short_text,short_length);
+		check(false,"a replay line truncated by its output buffer remains visibly marked");
+	}else check(true,"a replay line truncated by its output buffer remains visibly marked");
+}
+
 static void ramoops_resource_test(void){
 	uint64_t storage[256],physical,total;
 	fdt tree=storage;
@@ -331,6 +348,7 @@ static int ramoops_selftest(void){
 	passed=failed=0;
 	ramoops_layout_test();
 	ramoops_linux_reader_test();
+	ramoops_replay_format_test();
 	ramoops_resource_test();
 	ramoops_ram_map_test();
 	ramoops_boot_gate_test();

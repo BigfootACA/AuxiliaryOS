@@ -47,6 +47,9 @@ extern void ramoops_test_reset(void);
 extern int ramoops_console_layout(struct device*dev,size_t total,size_t*offset,size_t*zone_size);
 extern int ramoops_resolve_region(struct device*dev,uint64_t*physical,uint64_t*total);
 extern void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,const char*text,size_t length);
+extern size_t ramoops_replay_format(
+	const uint8_t*line,size_t length,char*text,size_t capacity
+);
 
 static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapping*out){
 	if(!out||mem_type>2U)return EINVAL;

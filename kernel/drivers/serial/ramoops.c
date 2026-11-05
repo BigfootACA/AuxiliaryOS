@@ -15,6 +15,8 @@
 #include<limits.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
@@ -123,6 +125,79 @@ static bool ramoops_buffer_valid(struct ramoops_port*port){
 	return size<=port->capacity&&start<=size&&start<port->capacity;
 }
 
+/*
+ * The buffer survives a reboot, so its content belongs to the previous
+ * boot until this one starts logging. Print the tail before the first
+ * write, from a copy: logging would overwrite the bytes being printed.
+ */
+#define RAMOOPS_REPLAY_BYTES 4096U
+#define RAMOOPS_REPLAY_LINE 200U
+#define RAMOOPS_REPLAY_TEXT (RAMOOPS_REPLAY_LINE*4U+16U)
+
+size_t ramoops_replay_format(
+	const uint8_t*line,size_t length,char*text,size_t capacity
+){
+	static const char hex[]="0123456789ABCDEF";
+	static const char marker[]="...[truncated]";
+	size_t input=0,output=0,limit=MIN(length,RAMOOPS_REPLAY_LINE);
+	size_t marker_size=sizeof(marker)-1U;
+	bool truncated=length>limit;
+	if(!line||!text||capacity<2U)return 0;
+	while(input<limit){
+		uint8_t ch=line[input];
+		size_t needed=(ch>=0x20U&&ch<=0x7eU&&ch!='\\')?1U:4U;
+		if(output+needed+(truncated?marker_size:0U)>=capacity)break;
+		if(needed==1U)text[output++]=(char)ch;
+		else{
+			text[output++]='\\',text[output++]='x';
+			text[output++]=hex[ch>>4],text[output++]=hex[ch&0xfU];
+		}
+		input++;
+	}
+	if(input<length)truncated=true;
+	if(truncated){
+		if(marker_size<capacity){
+			if(output+marker_size>=capacity)
+				output=capacity-marker_size-1U;
+			memcpy(text+output,marker,marker_size),output+=marker_size;
+		}else{
+			output=0,text[output++]='~';
+		}
+	}
+	text[output]=0;
+	return output;
+}
+
+static void ramoops_replay_previous(struct ramoops_port*port){
+	uint32_t start,size;
+	size_t capacity,total,begin,printed=0;
+	char text[RAMOOPS_REPLAY_TEXT],*saved,*line,*end;
+	if(!port||!port->buf||!ramoops_buffer_valid(port))return;
+	capacity=port->capacity;
+	start=__atomic_load_n(&port->buf->start,__ATOMIC_ACQUIRE);
+	size=__atomic_load_n(&port->buf->size,__ATOMIC_ACQUIRE);
+	if(!size)return;
+	total=size>RAMOOPS_REPLAY_BYTES?RAMOOPS_REPLAY_BYTES:size;
+	if(!total||!(saved=zalloc(total+1U)))return;
+	begin=((size_t)start+capacity-total)%capacity;
+	for(size_t i=0;i<total;i++)saved[i]=(char)port->buf->data[(begin+i)%capacity];
+	log_info("ramoops: replaying %zu bytes of the previous boot",total);
+	line=saved;
+	end=saved+total;
+	while(line<end&&printed<64U){
+		size_t span;
+		char*split=memchr(line,'\n',(size_t)(end-line));
+		span=split?(size_t)(split-line):(size_t)(end-line);
+		if(span){
+			(void)ramoops_replay_format((const uint8_t*)line,span,text,sizeof(text));
+			log_info("prev: %s",text);
+		}
+		printed++;
+		line=split?split+1:end;
+	}
+	free(saved);
+}
+
 void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,const char*text,size_t length){
 	uint32_t start=buffer->start,size=buffer->size;
 	for(size_t i=0;i<length;i++){
@@ -226,6 +301,7 @@ static int ramoops_probe(device*dev){
 	port->capacity=zone_size-sizeof(*port->buf);
 	spinlock_init(&port->lock);
 	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
+	ramoops_replay_previous(port);
 	ramoops_trace_add(port);
 	dev_info(
 		dev,"RAM Oops console 0x%"FMT_HN" bytes at 0x%"FMT_H64" (0x%"FMT_HN"), mem-type %"FMT_U32,
