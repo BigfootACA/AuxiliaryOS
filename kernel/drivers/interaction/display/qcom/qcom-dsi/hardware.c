@@ -89,7 +89,6 @@ static int dsi_set_one_clock(qcom_dsi*d,const char*name,uint64_t rate){
 int dsi_set_clock_rates(qcom_dsi *d)
 {
 	uint64_t byte_intf=d->phy_timing.byte_intf_clk_div_2?d->byte_rate/2U:d->byte_rate;
-	uint64_t src_rate=d->pixel_rate*dsi_format_bpp(d->format)/8U;
 	CHKRET(dsi_set_one_clock(d,"byte",d->byte_rate));
 	CHKRET(dsi_set_one_clock(d,"byte_clk",d->byte_rate));
 	CHKRET(dsi_set_one_clock(d,"byte_clk_rcg",d->byte_rate));
@@ -100,7 +99,7 @@ int dsi_set_clock_rates(qcom_dsi *d)
 	CHKRET(dsi_set_one_clock(d,"pixel_clk",d->pixel_rate));
 	CHKRET(dsi_set_one_clock(d,"pixel_clk_rcg",d->pixel_rate));
 	CHKRET(dsi_set_one_clock(d,"src_pixel_clk",d->pixel_rate));
-	CHKRET(dsi_set_one_clock(d,"src",src_rate));
+	CHKRET(dsi_set_one_clock(d,"src",d->src_rate));
 	CHKRET(dsi_set_one_clock(d,"core",d->esc_rate));
 	CHKRET(dsi_set_one_clock(d,"esc",d->esc_rate));
 	CHKRET(dsi_set_one_clock(d,"esc_clk",d->esc_rate));

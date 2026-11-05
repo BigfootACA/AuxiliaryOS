@@ -283,7 +283,10 @@ typedef struct qcom_dsi{
 	uint64_t bit_rate;
 	uint64_t byte_rate;
 	uint64_t pixel_rate;
+	uint64_t src_rate;
 	uint64_t esc_rate;
+	uint32_t downstream_transfer_time_us;
+	uint32_t downstream_refresh_rate;
 	unsigned clock_count;
 	unsigned clocks_enabled;
 	unsigned supply_count;

@@ -13,6 +13,7 @@ static int dsi_mode_valid(qcom_dsi*d,const display_timing*mode){
 	uint64_t old_bit;
 	uint64_t old_byte;
 	uint64_t old_pixel;
+	uint64_t old_src;
 	int r;
 	if(
 		unlikely(
@@ -24,10 +25,12 @@ static int dsi_mode_valid(qcom_dsi*d,const display_timing*mode){
 	old_bit=d->bit_rate;
 	old_byte=d->byte_rate;
 	old_pixel=d->pixel_rate;
+	old_src=d->src_rate;
 	r=dsi_calculate_rates(d,mode);
 	d->bit_rate=old_bit;
 	d->byte_rate=old_byte;
 	d->pixel_rate=old_pixel;
+	d->src_rate=old_src;
 	return r;
 }
 

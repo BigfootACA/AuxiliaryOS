@@ -118,6 +118,7 @@ static void width_configure(struct width_fixture *f, unsigned int bpc, bool vide
 	d->is_6g = true;
 	d->hw_version = DSI_6G_VERSION_2_5;
 	d->downstream = d->bonded = d->cphy = false;
+	d->downstream_transfer_time_us = d->downstream_refresh_rate = 0;
 	d->downstream_slices_per_packet = 1;
 	d->downstream_wr_mem_start = 0x2c;
 	d->downstream_wr_mem_continue = 0x3c;
@@ -243,6 +244,76 @@ static void width_matrix(struct width_fixture *f)
 			check(rates, message);
 		}
 	}
+}
+
+static void width_command_transfer(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	display_dsc_config malformed;
+
+	width_configure(f, 10, false);
+	d->downstream = true;
+	d->downstream_transfer_time_us = 6235;
+	d->downstream_refresh_rate = 90;
+	d->timing = (display_timing) {
+		.clock_khz = 392284,
+		.hdisplay = 1116, .hsync_start = 1416, .hsync_end = 1420, .htotal = 1708,
+		.vdisplay = 2480, .vsync_start = 2520, .vsync_end = 2524, .vtotal = 2552,
+	};
+	f->dsc = (display_dsc_config) {
+		.slice_width = 558, .slice_height = 20, .slice_count = 2,
+		.slice_chunk_size = 698, .bits_per_component = 10, .bits_per_pixel = 160,
+	};
+	check(width_request_rates(f, 186810214, 140107662, 1120861296,
+				  560430642, 140107662),
+	      "command transfer budget uses the vendor 24bpp destination clock ratio");
+	d->timing.htotal += 100;
+	d->timing.vtotal += 100;
+	d->timing.clock_khz += 10000;
+	check(width_request_rates(f, 186810214, 140107662, 1120861296,
+				  560430642, 140107662),
+	      "command transfer clocks exclude video blanking");
+	d->encoder.private = d;
+	d->src_rate = 123;
+	check(!qcom_dsi_encoder_ops.mode_valid(&d->encoder, &d->timing) && d->src_rate == 123,
+	      "mode validation preserves the programmed source rate");
+	d->downstream_transfer_time_us = 12000;
+	check(dsi_calculate_rates(d, &d->timing) == ERANGE,
+	      "reject a command transfer budget longer than the frame period");
+	d->downstream_transfer_time_us = 6235;
+	d->timing.vdisplay = 10000;
+	check(width_request_rates(f, 753266992, 564950246, 4519601968,
+				  2259800976, 564950246),
+	      "accept a large valid command mode below the lane rate ceiling");
+	d->timing.vdisplay = 2480;
+	malformed = f->dsc;
+	malformed.slice_width = UINT16_MAX;
+	malformed.bits_per_pixel = UINT16_MAX;
+	malformed.slice_count = UINT8_MAX;
+	f->dsc = malformed;
+	d->timing.vdisplay = UINT32_MAX;
+	check(dsi_calculate_rates(d, &d->timing) == EOVERFLOW,
+	      "reject a compressed line total that overflows the vertical product");
+	malformed.slice_count = 1;
+	f->dsc = malformed;
+	check(dsi_calculate_rates(d, &d->timing) == EOVERFLOW,
+	      "reject a compressed line total that overflows the refresh product");
+	malformed.bits_per_pixel = 10;
+	f->dsc = malformed;
+	check(dsi_calculate_rates(d, &d->timing) == EOVERFLOW,
+	      "reject a compressed line total that overflows the frame product");
+	d->timing.vdisplay = 200000;
+	d->downstream_transfer_time_us = 1;
+	malformed.bits_per_pixel = UINT16_MAX;
+	f->dsc = malformed;
+	check(dsi_calculate_rates(d, &d->timing) == EOVERFLOW,
+	      "reject a lane rate whose transfer margin multiplication overflows");
+	d->downstream_transfer_time_us = 6235;
+	d->timing.vdisplay = 2480;
+	f->dsc = (display_dsc_config) {
+		.slice_width = 558, .slice_height = 20, .slice_count = 2,
+		.slice_chunk_size = 698, .bits_per_component = 10, .bits_per_pixel = 160,
+	};
 }
 
 static void width_transitions(struct width_fixture *f)
@@ -398,6 +469,7 @@ static int qcom_dsi_width_selftest(void)
 	r = width_clocks_init(f);
 	if (!r) {
 		width_matrix(f);
+		width_command_transfer(f);
 		width_transitions(f);
 		width_clock_mode(f);
 		width_bonded(f);

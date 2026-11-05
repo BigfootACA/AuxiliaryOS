@@ -252,6 +252,7 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	uint32_t width,height,hfront,hback,hsync,vfront,vback,vsync,refresh;
 	uint64_t clock;
 	int timings,node;
+	int r;
 	if(unlikely(!tree||!timing_node))return ENODEV;
 	if((timings=fdt_subnode_offset(tree,panel->node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
 	if((node=fdt_first_subnode(tree,timings))<0)return ENOENT;
@@ -266,6 +267,10 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	READ_TIMING("qcom,mdss-dsi-v-pulse-width",vsync);
 	READ_TIMING("qcom,mdss-dsi-panel-framerate",refresh);
 #undef READ_TIMING
+	d->downstream_transfer_time_us=0;
+	if((r=dsi_read_optional_u32(&(of_node){.fdt=panel->fdt,.node=node},
+		"qcom,mdss-mdp-transfer-time-us",&d->downstream_transfer_time_us))!=0)return r;
+	d->downstream_refresh_rate=refresh;
 	d->downstream_mode=(display_timing){
 		.hdisplay=width,
 		.hsync_start=width+hfront,
