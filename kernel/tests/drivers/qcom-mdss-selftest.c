@@ -13,8 +13,10 @@
 #include <kernel/power/power_domain.h>
 #include <kernel/power/regulator.h>
 #include <kernel/tests/selftest.h>
+#include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
+#include "../../drivers/interaction/display/qcom/dpu/internal.h"
 
-#define MDSS_TEST_PARENT 77U
+#define MDSS_TEST_PARENT 115U
 #define MDSS_TEST_STATUS (0x10U / sizeof(uint32_t))
 
 struct mdss_fixture;
@@ -40,6 +42,10 @@ struct mdss_fixture {
 	fdt tree;
 	uint32_t storage[1024];
 	uint32_t regs[0x200 / sizeof(uint32_t)];
+	qcom_dpu *dpu;
+	display_pipeline pipeline;
+	unsigned int dpu_irq;
+	bool dpu_registered;
 };
 
 static struct mdss_fixture *retained;
@@ -71,6 +77,20 @@ static void parent_eoi(irq_data *data, uint64_t token)
 	fixture->eois++;
 }
 
+static int parent_translate(irq_domain *domain, const irq_fwspec *spec,
+			    uint64_t *hwirq, irq_type *type)
+{
+	(void)domain;
+	if (spec->param_count != 3 || spec->param[0] || spec->param[1] != 83 ||
+	    spec->param[2] != IRQ_TYPE_LEVEL_HIGH)
+		return EINVAL;
+	*hwirq = spec->param[1] + 32;
+	*type = spec->param[2];
+	return 0;
+}
+
+static const irq_domain_ops parent_ops = { .translate = parent_translate };
+
 static bool child_irq(unsigned int irq, void *private)
 {
 	struct mdss_child *child = private;
@@ -89,24 +109,31 @@ static bool child_irq(unsigned int irq, void *private)
 static int fixture_tree(struct mdss_fixture *fixture, const char *compatible)
 {
 	fdt tree = fixture->storage;
+	const fdt32_t interrupts[] = {cpu_to_fdt32(0), cpu_to_fdt32(83), cpu_to_fdt32(4)};
 	int node;
 
 	if (fdt_create_empty_tree(tree, sizeof(fixture->storage)) ||
 	    fdt_add_subnode(tree, 0, "display-controller") < 0)
 		return EIO;
 	node = fdt_add_subnode(tree, 0, "interrupt-controller");
-	if (node < 0 || fdt_setprop_u32(tree, node, "#interrupt-cells", 1) ||
+	if (node < 0 || fdt_setprop_u32(tree, node, "#interrupt-cells", 3) ||
 	    fdt_setprop_u32(tree, node, "phandle", 0x100))
 		return EIO;
 	node = fdt_path_offset(tree, "/display-controller");
 	if (node < 0 || fdt_setprop_string(tree, node, "compatible", compatible) ||
 	    fdt_setprop_u32(tree, node, "interrupt-parent", 0x100) ||
-	    fdt_setprop_u32(tree, node, "interrupts", MDSS_TEST_PARENT) ||
+	    fdt_setprop(tree, node, "interrupts", interrupts, sizeof(interrupts)) ||
+	    fdt_setprop_u32(tree, node, "#interrupt-cells", 1) ||
+	    fdt_setprop(tree, node, "interrupt-controller", NULL, 0) ||
 	    fdt_setprop_u32(tree, node, "#power-domain-cells", 0) ||
 	    fdt_setprop_u32(tree, node, "phandle", 0x200))
 		return EIO;
 	node = fdt_add_subnode(tree, node, "rotator");
 	if (node < 0 || fdt_setprop_u32(tree, node, "power-domains", 0x200))
+		return EIO;
+	node = fdt_add_subnode(tree, fdt_path_offset(tree, "/display-controller"), "dpu");
+	if (node < 0 || fdt_setprop_u32(tree, node, "interrupt-parent", 0x200) ||
+	    fdt_setprop_u32(tree, node, "interrupts", 0))
 		return EIO;
 	fixture->tree = tree;
 	fixture->dev.of.fdt = &fixture->tree;
@@ -118,6 +145,24 @@ static int fixture_stop(struct mdss_fixture *fixture)
 {
 	int error;
 
+	if (fixture->dpu_registered) {
+		error = irq_unregister_handler(fixture->dpu_irq, dpu_irq_handler, fixture->dpu);
+		if (error)
+			return error;
+		fixture->dpu_registered = false;
+	}
+	if (fixture->dpu) {
+		qcom_dpu_pipe *pipe = &fixture->dpu->pipes[0];
+
+		if (pipe->mode_on || pipe->frame_pending)
+			return EBUSY;
+		error = dpu_scanout_release(pipe);
+		if (error)
+			return error;
+		free(fixture->dpu->base);
+		free(fixture->dpu);
+		fixture->dpu = NULL;
+	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(fixture->child); i++) {
 		if (!fixture->child[i].registered)
 			continue;
@@ -135,6 +180,160 @@ static int fixture_stop(struct mdss_fixture *fixture)
 		fixture->dev.remove_pending = false;
 	}
 	return 0;
+}
+
+/* A command panel responds to an armed CTL kick with TE, then DMA done. */
+static bool panel_event(struct mdss_fixture *fixture, bool done)
+{
+	qcom_dpu *dpu = fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	uint32_t ctl = dpu->variant->ctl[0], intf = dpu->variant->intf[1];
+	struct dpu_irq source = done ? dpu_frame_irq(pipe) : dpu_vblank_irq(pipe);
+	const struct dpu_irq_regs *bank = dpu_irq_bank(dpu, source.bank);
+	bool handled;
+
+	if (!dpu_read(dpu, ctl + CTL_START) || !dpu_read(dpu, intf + INTF_TE_ENABLE) ||
+	    !bank || !(dpu_read(dpu, bank->enable) & BIT(source.bit)))
+		return false;
+	dpu_write(dpu, bank->clear, 0);
+	if (done) {
+		dpu_block_write(dpu, ctl, CTL_FLUSH, 0);
+		dpu_block_write(dpu, ctl, CTL_START, 0);
+	}
+	dpu_write(dpu, bank->status, BIT(source.bit));
+	fixture->regs[MDSS_TEST_STATUS] = BIT(0);
+	handled = irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT);
+	/* RAM registers require the model to implement the handler's W1C writes. */
+	if (dpu_read(dpu, bank->clear) & BIT(source.bit)) {
+		dpu_write(dpu, bank->status, 0);
+		dpu_write(dpu, bank->clear, 0);
+		fixture->regs[MDSS_TEST_STATUS] = 0;
+	}
+	return handled;
+}
+
+static int command_panel_case(struct mdss_fixture *fixture)
+{
+	const display_timing mode = {
+		.clock_khz = 1000, .hdisplay = 8, .hsync_start = 10, .hsync_end = 12,
+		.htotal = 14, .vdisplay = 4, .vsync_start = 5, .vsync_end = 6, .vtotal = 8,
+	};
+	uint32_t pixels[32] = {0};
+	display_layer_view layer = {
+		.info = {
+			.state = { .visible = true, .opacity = 255 },
+			.width = 8, .height = 4, .stride = 32, .buffer_size = sizeof(pixels),
+			.format = FORMAT_BGRA8888,
+		},
+		.buffer = pixels,
+	};
+	device consumer = { .of = { .fdt = &fixture->tree } };
+	qcom_dpu *dpu;
+	qcom_dpu_pipe *pipe;
+	irq_type type;
+	int r;
+
+#define require_panel(condition, message) do { \
+	if (!check(condition, message)) \
+		return EIO; \
+} while (0)
+	dpu = fixture->dpu = zalloc(sizeof(*dpu));
+	if (!dpu)
+		return ENOMEM;
+	dpu->variant = &dpu_v9_0_sm8550;
+	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
+	if (!dpu->base)
+		return ENOMEM;
+	dpu->dev = &fixture->dev;
+	dpu->vsync_rate = 19200000;
+	spinlock_init(&dpu->irq_lock);
+	fixture->pipeline.initialized = true;
+	pipe = &dpu->pipes[0];
+	pipe->dpu = dpu;
+	pipe->bound = true;
+	pipe->intf_id = 1;
+	pipe->active_dma = UINT64_MAX;
+	pipe->crtc.private = pipe;
+	pipe->crtc.pipeline = &fixture->pipeline;
+	pipe->plane.private = pipe;
+	pipe->commit_nonblocking = true;
+	completion_init(&pipe->frame_done, "mdss-command-frame");
+	consumer.of.node = fdt_path_offset(fixture->tree, "/display-controller/dpu");
+	r = of_irq_get(&consumer.of, 0, &fixture->dpu_irq, &type);
+	require_panel(!r && type == IRQ_TYPE_LEVEL_HIGH &&
+		irq_get_data(fixture->parent)->hwirq == MDSS_TEST_PARENT &&
+		irq_get_data(fixture->parent)->type == IRQ_TYPE_LEVEL_HIGH &&
+		irq_get_data(fixture->dpu_irq)->hwirq == 0,
+		"vendor SPI 83 level-high route resolves through MDSS child zero");
+	r = irq_register(fixture->dpu_irq, dpu_irq_handler, dpu, "mdss-command-dpu");
+	if (r)
+		return r;
+	fixture->dpu_registered = true;
+	irq_enable(fixture->dpu_irq);
+	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
+	if (!r)
+		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	require_panel(!r, "SM8550 catalog enables a native command panel with interface TE");
+	for (unsigned int frame = 0; frame < 2; frame++) {
+		uint64_t events = pipe->frame_events, vblank = pipe->crtc.vblank_count;
+		unsigned int kicks = pipe->command_kicks;
+
+		pixels[0]++;
+		r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &mode, &layer, 1);
+		if (!r)
+			r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+		require_panel(!r && pipe->frame_pending && pipe->command_kicks == kicks + 1,
+			"native framebuffer update submits a fresh command CTL kick");
+		require_panel(panel_event(fixture, false) && pipe->frame_pending &&
+			pipe->frame_events == events && pipe->crtc.vblank_count == vblank + 1,
+			"panel TE crosses MDSS and reports vblank while DMA remains pending");
+		irq_disable(fixture->dpu_irq);
+		require_panel(!panel_event(fixture, true) && pipe->frame_pending &&
+			pipe->frame_events == events,
+			"masked MDSS child cannot complete an otherwise finished panel transfer");
+		irq_enable(fixture->dpu_irq);
+		r = !irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT);
+		require_panel(!r &&
+			!wait_for_completion_timeout(&pipe->frame_done, 500) &&
+			pipe->frame_events == events + 1 && !pipe->frame_pending,
+			"MDSS unmask delivers pingpong done and completes the real frame waiter");
+		dpu_write(dpu, dpu_irq_bank(dpu, dpu_frame_irq(pipe).bank)->status, 0);
+		dpu_write(dpu, dpu_irq_bank(dpu, dpu_frame_irq(pipe).bank)->clear, 0);
+		fixture->regs[MDSS_TEST_STATUS] = 0;
+		require_panel(!dpu_crtc_ops.atomic_flush(&pipe->crtc) && pipe->active_slot,
+			"completed command scanout accepts the next console update");
+	}
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	require_panel(r == ETIMEDOUT && pipe->stop_pending && panel_event(fixture, true),
+		"checked stop retains ownership until its own command completion");
+	require_panel(!dpu_crtc_ops.atomic_disable_checked(&pipe->crtc) &&
+		!dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc),
+		"panel stop completion permits coherent scanout retirement");
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 2,
+		.bits_per_component = 8, .line_buf_depth = 9, .bits_per_pixel = 128,
+		.pic_width = 1440, .pic_height = 2560, .slice_width = 360,
+		.slice_height = 16, .slice_count = 2, .slice_chunk_size = 360,
+		.initial_xmit_delay = 512, .convert_rgb = true,
+	};
+	pipe->dsc_configured = true;
+	{
+		const display_timing compressed = {
+			.clock_khz = 245822, .hdisplay = 1440, .hsync_start = 1540,
+			.hsync_end = 1556, .htotal = 1588, .vdisplay = 2560,
+			.vsync_start = 2570, .vsync_end = 2572, .vtotal = 2580,
+		};
+
+		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &compressed);
+		require_panel(!r && dpu_read(dpu, 0x69000 + PP_DSC_MODE) == 1 &&
+			(dpu_read(dpu, 0x35000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) ==
+			(BIT(0) | BIT(12)),
+			"SM8550 compression uses its DSC engine and matching interface pixel bus");
+	}
+	require_panel(!dpu_crtc_ops.atomic_disable_checked(&pipe->crtc),
+		"retire the idle compressed panel configuration");
+	return 0;
+#undef require_panel
 }
 
 static int fixture_cleanup(struct mdss_fixture *fixture)
@@ -288,7 +487,7 @@ static int mdss_cascade_case(const char *compatible)
 	};
 	node = fdt_path_offset(fixture->tree, "/interrupt-controller");
 	fixture->root = irq_domain_create("mdss-test-parent", fixture->tree, node, 128,
-					  &fixture->root_chip, NULL, fixture, NULL, 0);
+					  &fixture->root_chip, &parent_ops, fixture, NULL, 0);
 	require(fixture->root, "register a private parent interrupt domain");
 	require(!fixture->driver->probe(&fixture->dev), "probe MDSS against RAM registers");
 	fixture->probed = true;
@@ -350,6 +549,7 @@ static int mdss_cascade_case(const char *compatible)
 		"leave a masked child undispatched and report only the parent miss");
 	fixture->regs[MDSS_TEST_STATUS] = 0;
 	irq_enable(fixture->child_irq[0]);
+	require(!command_panel_case(fixture), "complete command panel frames through native MDSS");
 	before = fixture->masks;
 	require(!fixture_stop(fixture) && fixture->masks == before + 1 &&
 		!irq_domain_find(fixture->tree, fixture->dev.of.node),

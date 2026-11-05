@@ -390,6 +390,7 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 		bool done;
 		uintn_t flags = spinlock_lock_irqsave(&dpu->irq_lock);
 		bool ready = dpu_retire_frame_locked(pipe, &done);
+		uint64_t now;
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 		if (done)
 			display_crtc_handle_frame_done(&pipe->crtc);
@@ -402,7 +403,8 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 			}
 			return dpu_complete_firmware(pipe);
 		}
-		if (timer_read_milliseconds() >= deadline) {
+		now = timer_read_milliseconds();
+		if (now >= deadline) {
 			unsigned int index = (unsigned int)(pipe - dpu->pipes);
 			uint64_t count = ++pipe->frame_timeouts;
 
@@ -433,7 +435,7 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 					 pipe->frame_required, count);
 			return ETIMEDOUT;
 		}
-		(void)wait_for_completion_timeout(&pipe->frame_done, 1);
+		(void)wait_for_completion_timeout(&pipe->frame_done, deadline - now);
 	}
 }
 

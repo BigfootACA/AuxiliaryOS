@@ -49,6 +49,10 @@ extern const struct dpu_irq_regs dpu_irq_banks_legacy[DPU_IRQ_BANK_COUNT];
 extern const struct dpu_irq_regs dpu_irq_banks_intf[DPU_IRQ_BANK_COUNT];
 extern const struct dpu_irq dpu_pp_done_legacy[4];
 extern const struct dpu_irq dpu_pp_rdptr_legacy[4];
+extern const struct dpu_irq dpu_pp_done_intf[6];
+extern const struct dpu_irq dpu_intf_vsync[4];
+extern const struct dpu_irq dpu_intf_underrun[4];
+extern const struct dpu_irq dpu_intf_rdptr[4];
 extern const qcom_dpu_variant dpu_v9_2_x1e80100;
 extern const of_match qcom_dpu_of_match[];
 

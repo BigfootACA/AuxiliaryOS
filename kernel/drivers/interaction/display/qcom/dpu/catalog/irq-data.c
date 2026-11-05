@@ -26,3 +26,24 @@ const struct dpu_irq dpu_pp_rdptr_legacy[4] = {
 	{DPU_IRQ_TOP0, 14},
 	{DPU_IRQ_TOP0, 15},
 };
+
+const struct dpu_irq dpu_pp_done_intf[6] = {
+	{DPU_IRQ_TOP0, 8}, {DPU_IRQ_TOP0, 9},
+	{DPU_IRQ_TOP0, 10}, {DPU_IRQ_TOP0, 11},
+	{DPU_IRQ_TOP2, 30}, {DPU_IRQ_TOP2, 31},
+};
+
+const struct dpu_irq dpu_intf_vsync[4] = {
+	{DPU_IRQ_TOP0, 25}, {DPU_IRQ_TOP0, 27},
+	{DPU_IRQ_TOP0, 29}, {DPU_IRQ_TOP0, 31},
+};
+
+const struct dpu_irq dpu_intf_underrun[4] = {
+	{DPU_IRQ_TOP0, 24}, {DPU_IRQ_TOP0, 26},
+	{DPU_IRQ_TOP0, 28}, {DPU_IRQ_TOP0, 30},
+};
+
+const struct dpu_irq dpu_intf_rdptr[4] = {
+	{DPU_IRQ_NONE, 0}, {DPU_IRQ_INTF1_TE, 2},
+	{DPU_IRQ_INTF2_TE, 2}, {DPU_IRQ_NONE, 0},
+};
