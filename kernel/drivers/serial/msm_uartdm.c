@@ -28,6 +28,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
+#include"msm-uartdm.h"
 
 #define UART_CR         0x0010
 #define UART_CR_DM      0x00A8
@@ -78,8 +79,18 @@
 #define ADR_REG(port,name) (port->io.ptr+(port->uartdm?name##_DM:name))
 
 static const char*uart_msm_uart="Qualcomm MSM UART";
-static const char*uart_msm_uartdm="Qualcomm MSM UART DM";
 
+static const uartdm_layout uartdm_layout_v1={
+	.name="Qualcomm MSM UART DM",
+	.tx_fifo=UART_TF_DM,.rx_fifo=UART_RF_DM,
+	.status=UART_SR_DM,.interrupt=UART_ISR_DM,.tx_count=UART_NCF_TX_DM,
+};
+
+static const uartdm_layout uartdm_layout_v14={
+	.name="Qualcomm MSM UART DM v1.4",
+	.tx_fifo=UART_TF_DM,.rx_fifo=UART_RF_DM,
+	.status=UART_SR_DM,.interrupt=UART_ISR_DM,.tx_count=UART_NCF_TX_DM,
+};
 struct uartdm_port{
 	union{
 		uintn_t base;
@@ -88,6 +99,7 @@ struct uartdm_port{
 	clk*core;
 	clk*iface;
 	bool uartdm;
+	const uartdm_layout*layout;
 	bool resources_on;
 	bool tx_started;
 	bool broken;
@@ -107,10 +119,11 @@ static int uartdm_tx_wait(device*dev,bool nonblock){
 	start=frequency?timer_read_tick():0;
 	timeout=MAX(1U,frequency/1000U*UART_TX_TIMEOUT_MS);
 	for(unsigned poll=0;poll<UART_TX_POLL_LIMIT;poll++){
-		uint32_t status=mmio_read32(ADR_REG(port,UART_SR));
+		uint32_t status=mmio_read32(port->uartdm?
+			port->io.ptr+port->layout->status:ADR_REG(port,UART_SR));
 		if((status&UART_SR_TX_READY)&&(!port->uartdm||
 		   (status&UART_SR_TX_EMPTY)||
-		   (mmio_read32(ADR_REG(port,UART_ISR))&UART_ISR_TX_READY))){
+		   (mmio_read32(port->io.ptr+port->layout->interrupt)&UART_ISR_TX_READY))){
 			if(port->uartdm)
 				mmio_write32(ADR_REG(port,UART_CR),UART_CR_CMD_RESET_TX_READY);
 			RET(0);
@@ -127,7 +140,8 @@ static int uartdm_rx_wait(device*dev,bool nonblock){
 	struct uartdm_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)||!port->io.ptr)RET(ENODEV);
-	while(!(mmio_read32(ADR_REG(port,UART_SR))&UART_SR_RX_READY)){
+	while(!(mmio_read32(port->uartdm?
+	   port->io.ptr+port->layout->status:ADR_REG(port,UART_SR))&UART_SR_RX_READY)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
 	}
@@ -140,10 +154,10 @@ static int uartdm_putc(device*dev,bool nonblock,uint8_t c){
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
 	if(unlikely((r=uartdm_tx_wait(dev,nonblock))!=0))return -r;
 	if(port->uartdm){
-		mmio_write32(port->io.ptr+UART_NCF_TX_DM,1);
-		(void)mmio_read32(port->io.ptr+UART_NCF_TX_DM);
-	}
-	mmio_write32(ADR_REG(port,UART_TF),c);
+		mmio_write32(port->io.ptr+port->layout->tx_count,1);
+		(void)mmio_read32(port->io.ptr+port->layout->tx_count);
+		mmio_write32(port->io.ptr+port->layout->tx_fifo,c);
+	}else mmio_write32(ADR_REG(port,UART_TF),c);
 	errno=0;
 	return 1;
 }
@@ -180,13 +194,18 @@ static int uartdm_release_resources(device*dev){
 static int uartdm_probe(device*dev){
 	struct uartdm_port*port;
 	int error,cleanup;
+	const char*name;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<0x100))RET(ERANGE);
 	port->io.base=dev->res->base;
-	if(dev->of.match->data==&uart_msm_uartdm)
+	if(dev->of.match->data==&uart_msm_uart)
+		name=uart_msm_uart;
+	else if(dev->of.match->data){
 		port->uartdm=true;
-	else if(dev->of.match->data!=&uart_msm_uart)
+		port->layout=dev->of.match->data;
+		name=port->layout->name;
+	}else
 		RET(EINVAL);
 	if(!(port->core=clk_get(dev,"core")))return errno?:ENODEV;
 	if(port->uartdm&&!(port->iface=clk_get(dev,"iface"))){
@@ -204,7 +223,7 @@ static int uartdm_probe(device*dev){
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_H64" (0x%"FMT_HN")",
-		*(const char**)dev->of.match->data,
+		name,
 		dev->res->real,port->io.base
 	);
 	return 0;
@@ -217,11 +236,11 @@ static int uartdm_probe(device*dev){
 }
 
 static of_match msm_uartdm_of_match[]={
-	{"qcom,msm-uartdm-v1.4",&uart_msm_uartdm},
-	{"qcom,msm-uartdm-v1.3",&uart_msm_uartdm},
-	{"qcom,msm-uartdm-v1.2",&uart_msm_uartdm},
-	{"qcom,msm-uartdm-v1.1",&uart_msm_uartdm},
-	{"qcom,msm-uartdm",&uart_msm_uartdm},
+	{"qcom,msm-uartdm-v1.4",&uartdm_layout_v14},
+	{"qcom,msm-uartdm-v1.3",&uartdm_layout_v1},
+	{"qcom,msm-uartdm-v1.2",&uartdm_layout_v1},
+	{"qcom,msm-uartdm-v1.1",&uartdm_layout_v1},
+	{"qcom,msm-uartdm",&uartdm_layout_v1},
 	{"qcom,msm-uart",&uart_msm_uart},
 	{NULL,NULL},
 };

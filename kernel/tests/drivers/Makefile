@@ -349,6 +349,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-splash-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-storage-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-binding-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-uartdm-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mmc-emmc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/of-api-conformance-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/of-index-bench-selftest.c.o
