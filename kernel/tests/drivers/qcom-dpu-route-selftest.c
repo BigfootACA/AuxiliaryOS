@@ -78,9 +78,27 @@ static int run_route(const qcom_dpu_variant *variant, bool shared)
 
 static int route_selftest(void)
 {
+	const qcom_dpu_variant *variants[] = { &dpu_v12_0_sm8750, &dpu_v9_0_sm8550 };
 	int r;
 
 	passed = failed = 0;
+	check(!dpu_firmware_preserve_mask(NULL, BIT(0), 0),
+	      "unknown video routes do not bypass the cold path");
+	check(dpu_firmware_preserve_mask(NULL, BIT(0), BIT(1)) == (BIT(0) | BIT(1)),
+	      "command-panel ownership survives without a DPU child catalog");
+	for (unsigned int i = 0; i < ARRAY_SIZE(variants); i++) {
+		check(!dpu_firmware_preserve_mask(variants[i], BIT(0), 0),
+		      "DP firmware routes reset before native resource allocation");
+		check(!dpu_firmware_preserve_mask(variants[i], BIT(0) | BIT(3), 0),
+		      "multiple firmware DP outputs still take the cold path");
+		check(dpu_firmware_preserve_mask(variants[i], BIT(1), 0) == BIT(1),
+		      "a live DSI panel keeps its firmware state");
+		check(dpu_firmware_preserve_mask(variants[i], BIT(0) | BIT(1), 0) ==
+		      (BIT(0) | BIT(1)),
+		      "mixed video outputs retain the live panel's shared MDSS state");
+		check(dpu_firmware_preserve_mask(variants[i], BIT(0), BIT(1)) == (BIT(0) | BIT(1)),
+		      "a command panel also protects the shared DP firmware route");
+	}
 	r = run_route(&dpu_v12_0_sm8750, false);
 	if (!r)
 		r = run_route(&dpu_v12_0_sm8750, true);

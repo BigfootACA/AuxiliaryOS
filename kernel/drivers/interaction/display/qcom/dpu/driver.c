@@ -848,25 +848,41 @@ int qcom_dpu_destroy_embedded(qcom_dpu*dpu){
 
 static driver qcom_dpu_driver;
 
+uint32_t dpu_firmware_preserve_mask(const qcom_dpu_variant *variant, uint32_t running,
+				    uint32_t panels)
+{
+	if (panels)
+		return running | panels;
+	if (!variant)
+		return 0;
+	/* DP can retrain after reset; live DSI panels need their firmware state. */
+	for (unsigned int i = 0; i < variant->intf_count; i++)
+		if ((running & BIT(i)) && variant->intf_type[i] == DPU_INTF_DSI)
+			return running;
+	return 0;
+}
+
 /*
- * As qcdxkm's dsMain_DetectActiveHW(): the interfaces whose timing engine the
- * firmware left running in a DPU below this MDSS, read before the MDSS
- * decides on its reset. The caller holds the MDSS clocks.
+ * Read the live interfaces before MDSS decides on its reset. Only panel
+ * state requires preservation; DP starts with clean CTL/mixer ownership.
+ * The caller holds the MDSS clocks.
  */
 uint32_t qcom_dpu_firmware_scanout(device *mdss_dev)
 {
-	const qcom_dpu_variant *variant;
+	const qcom_dpu_variant *variant = NULL;
 	const driver *drv;
 	of_match *match;
 	device_mem *mdp;
 	device *dev;
 	uint8_t *base;
 	uint32_t running = 0;
+	uint32_t panels = display_firmware_framebuffers_retired() ? 0 :
+			  qcom_dsi_firmware_scanout(mdss_dev);
 	fdt tree;
 	int node;
 
 	if (!mdss_dev || !(tree = of_node_get_fdt(&mdss_dev->of)))
-		return 0;
+		return panels;
 	fdt_for_each_subnode(node, tree, mdss_dev->of.node) {
 		match = NULL;
 		drv = driver_find_by_node(tree, node, &match);
@@ -884,7 +900,7 @@ uint32_t qcom_dpu_firmware_scanout(device *mdss_dev)
 				running |= BIT(i);
 		break;
 	}
-	return running;
+	return dpu_firmware_preserve_mask(variant, running, panels);
 }
 
 /* The same for a DPU described by its MDSS node, as downstream SDE does. */
@@ -892,9 +908,11 @@ uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t 
 {
 	const qcom_dpu_variant *variant = dpu_variant_by_version(hw_version);
 	uint32_t running = 0, frames;
+	uint32_t panels = display_firmware_framebuffers_retired() ? 0 :
+			  qcom_dsi_firmware_scanout(dev);
 
 	if (!variant || !base || length < variant->maximum_offset)
-		return 0;
+		return panels;
 	for (unsigned int i = 0; i < variant->intf_count; i++) {
 		if (!variant->intf[i] || !(mmio_read32((uint8_t *)base + variant->intf[i] + INTF_TIMING_ENGINE_EN) & 1U))
 			continue;
@@ -902,7 +920,7 @@ uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t 
 		frames = mmio_read32((uint8_t *)base + variant->intf[i] + INTF_FRAME_COUNT);
 		dev_info(dev, "firmware left INTF_%u running, frame %u", i, frames);
 	}
-	return running;
+	return dpu_firmware_preserve_mask(variant, running, panels);
 }
 
 static int qcom_dpu_probe(device*dev){
