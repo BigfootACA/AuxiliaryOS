@@ -284,8 +284,9 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 	return true;
 }
 
-static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe)
+static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 {
+	*done = false;
 	if (!pipe->frame_pending)
 		return true;
 	if (!dpu_frame_latched(pipe))
@@ -310,8 +311,7 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe)
 	pipe->source_retired = 0;
 	pipe->source_flush = dpu_sources_flush(pipe, pipe->source_mask);
 	pipe->frame_pending = false;
-	if (!pipe->stop_pending)
-		display_crtc_handle_frame_done(&pipe->crtc);
+	*done = !pipe->stop_pending;
 	return true;
 }
 
@@ -387,9 +387,12 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 	uint64_t deadline = timer_read_milliseconds() + DPU_COMMIT_TIMEOUT_MS;
 
 	for (;;) {
+		bool done;
 		uintn_t flags = spinlock_lock_irqsave(&dpu->irq_lock);
-		bool ready = dpu_retire_frame_locked(pipe);
+		bool ready = dpu_retire_frame_locked(pipe, &done);
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+		if (done)
+			display_crtc_handle_frame_done(&pipe->crtc);
 		if (ready) {
 			if (!pipe->frame_logged && !pipe->firmware_adopted &&
 			    !pipe->stop_pending && pipe->active_slot && dpu_native_source_valid(pipe)) {
@@ -447,13 +450,15 @@ static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
 static int dpu_commit_ready(qcom_dpu_pipe *pipe)
 {
 	uintn_t flags;
-	bool ready;
+	bool ready, done;
 
 	if (!pipe->commit_nonblocking)
 		return dpu_wait_for_frame(pipe);
 	flags = spinlock_lock_irqsave(&pipe->dpu->irq_lock);
-	ready = dpu_retire_frame_locked(pipe);
+	ready = dpu_retire_frame_locked(pipe, &done);
 	spinlock_unlock_irqrestore(&pipe->dpu->irq_lock, flags);
+	if (done)
+		display_crtc_handle_frame_done(&pipe->crtc);
 	return ready ? dpu_complete_firmware(pipe) : EAGAIN;
 }
 
@@ -1699,6 +1704,8 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 	qcom_dpu *dpu = arg;
 	uint32_t status[DPU_IRQ_BANK_COUNT] = { 0 };
 	uint64_t underruns[QCOM_DPU_MAX_PIPES] = { 0 };
+	display_frame_source ticks[QCOM_DPU_MAX_PIPES] = { DISPLAY_FRAME_NONE };
+	bool done[QCOM_DPU_MAX_PIPES] = { false };
 	uintn_t flags;
 	unsigned int trace;
 	bool handled = false;
@@ -1758,20 +1765,26 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 				complete(&owner->frame_done);
 		}
 		if (dpu_irq_valid(dpu, vblank) && (status[vblank.bank] & BIT(vblank.bit)) &&
-		    !pipe->split_owner) {
-			if (pipe->video_mode)
-				display_crtc_handle_vblank(&pipe->crtc);
-			else
-				display_crtc_handle_te(&pipe->crtc);
-		}
+		    !pipe->split_owner)
+			ticks[i] = pipe->video_mode ? DISPLAY_FRAME_VBLANK : DISPLAY_FRAME_TE;
 	}
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 
 		if (pipe->bound && pipe->mode_on && !pipe->split_owner)
-			(void)dpu_retire_frame_locked(pipe);
+			(void)dpu_retire_frame_locked(pipe, &done[i]);
 	}
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	/* Frame notifications take the pipeline lock, which precedes irq_lock. */
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		if (ticks[i] == DISPLAY_FRAME_VBLANK)
+			display_crtc_handle_vblank(&dpu->pipes[i].crtc);
+		else if (ticks[i] == DISPLAY_FRAME_TE)
+			display_crtc_handle_te(&dpu->pipes[i].crtc);
+	}
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
+		if (done[i])
+			display_crtc_handle_frame_done(&dpu->pipes[i].crtc);
 	/* Underruns can repeat every frame; report counts at powers of two. */
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
 		if (underruns[i] && !(underruns[i] & (underruns[i] - 1)))

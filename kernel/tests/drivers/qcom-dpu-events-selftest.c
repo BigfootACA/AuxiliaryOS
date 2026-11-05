@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "dpu-events-test"
+#include "../../drivers/interaction/display/qcom/dpu/internal.h"
+#include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
+#include <kernel/soc/cpu.h>
+#include <kernel/task/handoff.h>
+#include <kernel/task/task-api.h>
+#include <kernel/tests/selftest.h>
+#include <stdlib.h>
+#include <platform.h>
+
+struct dpu_events_fixture {
+	qcom_dpu dpu;
+	qcom_dpu_variant variant;
+	display_pipeline pipeline;
+	device dev;
+	completion start;
+	bool handled;
+};
+
+static int dpu_events_worker(void *arg)
+{
+	struct dpu_events_fixture *fixture = arg;
+
+	wait_for_completion(&fixture->start);
+	fixture->handled = dpu_irq_handler(0, &fixture->dpu);
+	return 0;
+}
+
+static int dpu_events_variant(const qcom_dpu_variant *variant,
+			     unsigned int intf, unsigned int remote)
+{
+	struct dpu_events_fixture *fixture = zalloc(sizeof(*fixture));
+	qcom_dpu_pipe *pipe;
+	size_t size = MAX((size_t)variant->maximum_offset + 4, (size_t)0x81000);
+	int result = 0;
+
+	if (!fixture)
+		return ENOMEM;
+	fixture->dpu.base = zalloc(size);
+	if (!fixture->dpu.base) {
+		free(fixture);
+		return ENOMEM;
+	}
+	fixture->variant = *variant;
+	fixture->variant.pipe_count = 1;
+	fixture->dpu.variant = &fixture->variant;
+	fixture->dpu.dev = &fixture->dev;
+	spinlock_init(&fixture->dpu.irq_lock);
+	spinlock_init(&fixture->pipeline.lock);
+	fixture->pipeline.initialized = true;
+	pipe = &fixture->dpu.pipes[0];
+	pipe->dpu = &fixture->dpu;
+	pipe->bound = pipe->mode_on = true;
+	pipe->intf_id = intf;
+	pipe->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->crtc.pipeline = &fixture->pipeline;
+	completion_init(&pipe->frame_done, "dpu-events-frame");
+	for (unsigned int event = 0; event < 3; event++) {
+		const struct dpu_irq_regs *regs;
+		struct dpu_irq source;
+		task *worker;
+		uint64_t deadline;
+		uintn_t flags;
+		bool observed = false, released = false;
+		int r, worker_result;
+
+		memzero(fixture->dpu.base, size);
+		pipe->video_mode = event == 1;
+		pipe->frame_pending = event == 2;
+		pipe->frame_required = 1;
+		pipe->frame_events = 0;
+		pipe->crtc.vblank_count = 0;
+		fixture->handled = false;
+		completion_init(&fixture->start, "dpu-events-start");
+		source = event == 2 ? dpu_frame_irq(pipe) : dpu_vblank_irq(pipe);
+		regs = dpu_irq_bank(&fixture->dpu, source.bank);
+		if (!regs || !dpu_irq_valid(&fixture->dpu, source)) {
+			result = EINVAL;
+			break;
+		}
+		dpu_write(&fixture->dpu, regs->status, BIT(source.bit));
+		dpu_write(&fixture->dpu, regs->enable, BIT(source.bit));
+		worker = task_create_kernel_ex("dpu-events-irq", dpu_events_worker,
+					       fixture, TASK_PRIORITY_DEFAULT, false);
+		if (!worker) {
+			result = ENOMEM;
+			break;
+		}
+		r = task_bind_cpu(worker, (int)remote);
+		if (!r)
+			r = task_start(worker);
+		if (r) {
+			task_free(worker);
+			result = r;
+			break;
+		}
+		flags = spinlock_lock_irqsave(&fixture->pipeline.lock);
+		complete(&fixture->start);
+		deadline = timer_read_milliseconds() + 100;
+		while (timer_read_milliseconds() < deadline) {
+			if (dpu_read(&fixture->dpu, regs->clear) & BIT(source.bit))
+				observed = true;
+			if (observed && !spinlock_trylock(&fixture->dpu.irq_lock)) {
+				spinlock_unlock(&fixture->dpu.irq_lock);
+				released = true;
+				break;
+			}
+			cpu_relax();
+		}
+		/* Release the pipeline even on failure so the old path can finish. */
+		spinlock_unlock_irqrestore(&fixture->pipeline.lock, flags);
+		r = task_join(worker, &worker_result);
+		if (r || worker_result || !observed || !released || !fixture->handled ||
+		    pipe->frame_pending || pipe->crtc.vblank_count != (event != 2)) {
+			log_error("FAIL: %s event %u holds IRQ lock across frame notification",
+				  variant->name, event);
+			result = r ?: EIO;
+			break;
+		}
+	}
+	free(fixture->dpu.base);
+	free(fixture);
+	return result;
+}
+
+static int dpu_events_selftest(void)
+{
+	task *current = task_current();
+	unsigned int local = cpu_get_current()->index;
+	int saved, remote = -1, r, restored;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cpus_virt_map); i++)
+		if (i != local && cpus_virt_map[i] && cpus_virt_map[i]->status == CPU_RUNNING) {
+			remote = (int)i;
+			break;
+		}
+	if (remote < 0) {
+		log_info("DPU frame lock self-test: skipped (one CPU)");
+		return 0;
+	}
+	r = task_get_cpu_binding(current, &saved);
+	if (r)
+		return r;
+	r = task_bind_cpu(current, (int)local);
+	if (r)
+		return r;
+	r = dpu_events_variant(&dpu_v4_0_sdm845, 2, (unsigned int)remote);
+	if (!r)
+		r = dpu_events_variant(&dpu_v12_0_sm8750, 1, (unsigned int)remote);
+	restored = task_bind_cpu(current, saved);
+	if (!r)
+		r = restored;
+	if (!r)
+		log_info("DPU frame lock self-test: six event checks passed");
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dpu_events, "qcom-dpu-events",
+	"DPU frame notification lock order", dpu_events_selftest, SELFTEST_DEFAULT);
