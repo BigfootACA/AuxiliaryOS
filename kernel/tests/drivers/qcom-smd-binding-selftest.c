@@ -501,6 +501,36 @@ static int fake_binding_cases(of_node*rpm_node){
 	return 0;
 }
 
+static void smd_name_only_case(smd_binding_fixture*fixture){
+	uint8_t info[TEST_INFO_SIZE]={0},tx[128]={0},rx[128]={0};
+	fake_rpmsg_case client={0};
+	qcom_smd_channel*channel;
+	rpmsg_driver consumer={
+		.name="smd-name-only",.probe=fake_name_probe,
+		.remove=fake_remove,.callback=fake_callback,
+	};
+	test_write_le32(info+sizeof(smd_channel_info_word),QCOM_SMD_CHANNEL_OPENED);
+	fake_current=&client;
+	if(!check(!rpmsg_driver_register(&consumer),"register an SMD name-only consumer"))
+		goto out;
+	channel=qcom_smd_channel_create(fixture->rpm.edge,"smd-name-only",
+		info,sizeof(info),true,tx,rx,sizeof(tx));
+	if(!check(channel!=NULL,"create an SMD channel without a DT child"))goto unregister;
+	if(check(!qcom_smd_device_create(channel),"publish the SMD channel without a DT child")){
+		flush_edge(&fixture->rpm);
+		check(client.name_probes==1&&channel->rpdev&&!channel->rpdev->of,
+			"the name-only consumer binds with no OF node");
+		check(!qcom_smd_device_destroy(container_of(channel->rpdev,qcom_smd_device,rpdev)),
+			"remove the SMD name-only device");
+		check(client.removes==1,"the SMD name-only client is removed once");
+	}
+	check(!qcom_smd_channel_destroy(channel),"release the SMD name-only channel");
+unregister:
+	(void)rpmsg_driver_unregister(&consumer);
+out:
+	fake_current=NULL;
+}
+
 static int driver_match_cases(fdt tree,of_node*rpm_edge){
 	uint8_t buffer[1024];
 	fdt small=buffer;
@@ -664,6 +694,7 @@ static int smd_binding_cases(fdt tree,size_t size){
 		check(qcom_smd_info_get(wcnss_channel,false,SMD_INFO_TAIL)==total,
 			"receiving a complete packet advances the remote tail");
 		smd_unbind_case(f,rpm_channel);
+		smd_name_only_case(f);
 		r=0;
 	}
 	if(wcnss_edge){

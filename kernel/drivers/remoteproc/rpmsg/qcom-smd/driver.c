@@ -119,16 +119,19 @@ int qcom_smd_device_create(qcom_smd_channel*channel){
 	int r;
 	if(unlikely(!channel||!channel->edge))return EINVAL;
 	if(channel->rpdev)return EEXIST;
-	if(smd_child_channel(channel->edge,channel->name,&node))return ENOENT;
+	r=smd_child_channel(channel->edge,channel->name,&node);
+	if(r&&r!=ENOENT)return r;
 	if(!(qsdev=zalloc(sizeof(*qsdev))))return ENOMEM;
 	qsdev->edge=channel->edge,qsdev->channel=channel;
 	rpdev=&qsdev->rpdev;
 	rpdev->parent=channel->edge->dev;
-	if(!(rpdev->of=malloc(sizeof(*rpdev->of)))){
-		free(qsdev);
-		return ENOMEM;
+	if(!r){
+		if(!(rpdev->of=malloc(sizeof(*rpdev->of)))){
+			free(qsdev);
+			return ENOMEM;
+		}
+		*rpdev->of=node;
 	}
-	*rpdev->of=node;
 	rpdev->ops=&qcom_smd_device_ops;
 	rpdev->src=RPMSG_ADDR_ANY,rpdev->dst=RPMSG_ADDR_ANY;
 	strlcpy(rpdev->id.name,channel->name,sizeof(rpdev->id.name));
