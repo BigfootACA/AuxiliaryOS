@@ -18,8 +18,35 @@
 #include<kernel/core/initdata.h>
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
+#include"spin-table.h"
+
+int spin_table_release(const spin_table_release_ops*ops,uintn_t entry){
+	if(unlikely(!ops||!ops->write||!ops->sync||!ops->wake))return EINVAL;
+	ops->write(ops->context,entry);
+	ops->sync(ops->context);
+	/* Every CPU waits in wfe until an event is broadcast. */
+	ops->wake(ops->context);
+	return 0;
+}
+
+static void spin_table_write(void*context,uintn_t entry){
+	mmio_writen(context,entry);
+}
+
+static void spin_table_sync(void*context){
+	cache_inv_data(context,sizeof(uintn_t));
+	mem_barrier();
+}
+
+static void spin_table_wake(void*context){
+	(void)context;
+	cpu_send();
+}
 
 static int spin_table_cpu_ops_on(cpu*c){
+	const spin_table_release_ops ops={
+		.write=spin_table_write,.sync=spin_table_sync,.wake=spin_table_wake,
+	};
 	int r;
 	uintn_t addr=0,entry,virt;
 	memory_map_flags flags={.num=MEM_FLAG_RW};
@@ -31,10 +58,9 @@ static int spin_table_cpu_ops_on(cpu*c){
 	if(unlikely(entry==UINTN_MAX))RET(ENOEXEC);
 	virt=mm_map_kernel_phy_mem(addr,sizeof(entry),MEM_MMIO,flags);
 	if(unlikely(virt==0))RET(EFAULT);
-	mmio_writen((void*)virt,entry);
-	cache_inv_data((void*)virt,sizeof(entry));
-	mem_barrier();
-	return 0;
+	spin_table_release_ops local=ops;
+	local.context=(void*)virt;
+	return spin_table_release(&local,entry);
 }
 
 REGISTER_CPU_OPS(spin_table){
