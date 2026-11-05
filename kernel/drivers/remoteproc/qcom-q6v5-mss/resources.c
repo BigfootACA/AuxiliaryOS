@@ -241,11 +241,15 @@ int mss_init_resets(qcom_mss*mss){
 		if(unlikely(!resource||!resource->base||resource->length<sizeof(uint32_t)))return ENODEV;
 		mss->downstream_restart=(uint8_t*)(uintptr_t)resource->base;
 		resource=mss_named_resource(mss->dev,"pdc_sync",6);
-		if(resource&&resource->base&&resource->length>=sizeof(uint32_t))
+		if(resource){
+			if(!resource->base||resource->length<sizeof(uint32_t))return ENODEV;
 			mss->downstream_pdc_sync=(uint8_t*)(uintptr_t)resource->base;
+		}
 		resource=mss_named_resource(mss->dev,"alt_reset",7);
-		if(resource&&resource->base&&resource->length>=sizeof(uint32_t))
+		if(resource){
+			if(!resource->base||resource->length<sizeof(uint32_t))return ENODEV;
 			mss->downstream_alt_reset=(uint8_t*)(uintptr_t)resource->base;
+		}
 		if(mss->downstream_pdc_sync&&of_read_u32(&mss->dev->of,"qcom,mss_pdc_offset",&mss->downstream_pdc_offset))return EINVAL;
 		if(mss->downstream_pdc_offset>=32U)return ERANGE;
 		return 0;
