@@ -311,7 +311,9 @@ static int ci_role_monitor(void*arg){
 	int err;
 	while(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)){
 		err=ci_role_poll(r);
-		if(!err&&r->phy_deferred)err=ci_role_retry_phy(r);
+		/* A missing extcon supplier must not hide the child PHY retry. */
+		if(r->phy_deferred&&(!err||err==EPROBE_DEFER||err==ENODEV))
+			err=ci_role_retry_phy(r);
 		if(err&&err!=EPROBE_DEFER&&err!=ENODEV&&err!=EINTR&&
 			!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))
 			dev_warn(r->dev,"role update failed: %s",strerror(err));
