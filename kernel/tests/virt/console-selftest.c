@@ -6,6 +6,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/console.h>
 #include<kernel/ipc/ipcbus.h>
+#include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
@@ -264,12 +265,11 @@ static void stop_test(ipcbus_kconn*conn){
 
 static int console_selftest(void){
 	ipcbus_kconn*conn=NULL;
-	size_t len=0;
-	int prepared;
-	/* Run standalone: nothing else has prepared the platform root. */
-	prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",reply_words,
-		sizeof(reply_words),&len,NULL);
-	if(prepared)return prepared;
+	int error;
+
+	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
+	if (error)
+		return error == ENOTSUP ? ENODEV : error;
 	if(!check(!ipcbus_kconn_create(64*1024,&conn),"create a kernel connection"))
 		return ENOMEM;
 	validation_test(conn);

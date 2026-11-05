@@ -5,6 +5,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/platform.h>
 #include<kernel/ipc/ipcbus.h>
+#include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/mm/shmem.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -25,14 +26,6 @@ static bool check(bool ok,const char*message){
 	if(ok)passed++;
 	else failed++,log_error("FAIL: %s",message);
 	return ok;
-}
-
-/* Run standalone: nothing else has prepared the platform root for us. A
- * platform without a virtualisation engine has nothing to offer here. */
-static int prepare_platform(void){
-	size_t len=0;
-	return ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
-		sizeof(value_words),&len,NULL);
 }
 
 static int build_create(ipcbus_writer*w,int64_t version,const char*name,int64_t generation){
@@ -526,8 +519,11 @@ out:
 static int bus_selftest(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
-	int prepared=prepare_platform();
-	if(prepared)return prepared;
+	int error;
+
+	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
+	if (error)
+		return error == ENOTSUP ? ENODEV : error;
 	platform_validate_test();
 	ipcbus_writer w;
 	ipcbus_view v;

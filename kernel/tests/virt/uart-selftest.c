@@ -6,6 +6,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/device.h>
 #include<kernel/ipc/ipcbus.h>
+#include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/pipe.h>
 #include<kernel/tests/selftest.h>
@@ -39,7 +40,6 @@
 static unsigned passed,failed;
 static uint64_t request_words[128];
 static uint64_t reply_words[256];
-static uint64_t value_words[512];
 static size_t last_reply_len;
 
 static bool check(bool ok,const char*message){
@@ -448,10 +448,11 @@ out:
 }
 
 static int selftest(void){
-	size_t len=0;
-	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
-		sizeof(value_words),&len,NULL);
-	if(prepared)return prepared;
+	int error;
+
+	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
+	if (error)
+		return error == ENOTSUP ? ENODEV : error;
 	pl011_test();
 	ns16550_test();
 	virt_bus_test_flush();

@@ -6,6 +6,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/device.h>
 #include<kernel/ipc/ipcbus.h>
+#include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/mm/shmem.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -610,11 +611,11 @@ out:
 }
 
 static int selftest(void){
-	/* Run standalone: nothing else has prepared the platform root. */
-	size_t len=0;
-	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
-		sizeof(value_words),&len,NULL);
-	if(prepared)return prepared;
+	int error;
+
+	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
+	if (error)
+		return error == ENOTSUP ? ENODEV : error;
 	registry_test();
 	failure_test();
 	irq_test();
