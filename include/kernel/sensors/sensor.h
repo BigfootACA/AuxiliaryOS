@@ -114,7 +114,7 @@ struct sensor_ops{
 
 struct sensor_device{
 	const char*name;
-	device*dev;
+	struct device*dev;
 	const struct sensor_ops*ops;
 	const struct sensor_channel_spec*channels;
 	unsigned int nchannels;
