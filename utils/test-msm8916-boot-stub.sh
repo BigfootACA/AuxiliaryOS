@@ -92,8 +92,8 @@ if [ -n "$INITRAMFS" ];then
 	cpio -it <"$INITRAMFS" >/dev/null 2>&1||{ echo "invalid initramfs" >&2;exit 2; }
 	start=$((0x82000000))
 	end=$((start + $(stat -c %s "$INITRAMFS")))
-	fdtput -t x "$OUT/base.dtb" /chosen linux,initrd-start "$start"
-	fdtput -t x "$OUT/base.dtb" /chosen linux,initrd-end "$end"
+	fdtput -t x "$OUT/base.dtb" /chosen linux,initrd-start "$(printf '0x%x' "$start")"
+	fdtput -t x "$OUT/base.dtb" /chosen linux,initrd-end "$(printf '0x%x' "$end")"
 fi
 
 if [ -n "$EVIDENCE" ];then
