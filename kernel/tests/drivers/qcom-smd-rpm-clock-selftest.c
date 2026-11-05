@@ -59,13 +59,19 @@ static bool rpm_clock_profile_test(const driver*drv){
 	dev.parent=&fake.provider;
 	phase="invalid profile cleanup";
 	profile.count=0;
-	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline)goto out;
+	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline||
+	   !qcom_smd_rpm_test_claim_invariant())goto out;
 	profile.count=1,desc.peer=43;
-	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline)goto out;
+	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline||
+	   !qcom_smd_rpm_test_claim_invariant())goto out;
 	desc.peer=-1;
+	qcom_smd_rpm_test_fail_claim_alloc(fake.rpm);
+	if(drv->probe(&dev)!=ENOMEM||qcom_smd_rpm_test_claim_count()!=baseline||
+	   !qcom_smd_rpm_test_claim_invariant())goto out;
 	phase="profile probe";
 	if(drv->probe(&dev))goto out;
 	probed=true;
+	if(!qcom_smd_rpm_test_claim_invariant())goto out;
 	phase="handoff and scaling";
 	if(qcom_smd_rpm_fake_count(&fake)!=2||
 	   qcom_smd_rpm_test_claim_count()!=baseline+2U)goto out;
@@ -92,7 +98,9 @@ out:
 	if(prepared)clk_disable_unprepare(clock);
 	clk_put(clock);
 	if(probed&&(r=drv->remove(&dev)))success=false;
+	if(!qcom_smd_rpm_test_claim_invariant())success=false;
 	qcom_smd_rpm_fake_cleanup(&fake);
+	if(!qcom_smd_rpm_test_claim_invariant())success=false;
 	free(dev.data);
 	if(!success)log_error("RPM clock profile self test failed during %s",phase);
 	return success&&qcom_smd_rpm_test_claim_count()==baseline;

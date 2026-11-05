@@ -436,6 +436,7 @@ static int smd_test_probe(smd_test_fixture*fixture){
 	if(fixture->provider_node<0)return -fixture->provider_node;
 	fixture->provider_dev.of.node=fixture->provider_node;
 	int r=qcom_smd_regulator_core_probe(&fixture->provider_dev);
+	check(qcom_smd_rpm_test_claim_invariant(),"every probe or rollback keeps owned claims linked");
 	if(!r)fixture->probed=true;
 	return r;
 }
@@ -443,6 +444,7 @@ static int smd_test_probe(smd_test_fixture*fixture){
 static void smd_test_cleanup(smd_test_fixture*fixture,unsigned int index){
 	if(fixture->probed){
 		int r=qcom_smd_regulator_core_remove(&fixture->provider_dev);
+		check(qcom_smd_rpm_test_claim_invariant(),"provider removal keeps the claim list consistent");
 		if(r)log_error("remove RPM-SMD regulator provider failed: %s",
 			strerror(r));
 		fixture->probed=false;
@@ -455,6 +457,7 @@ static void smd_test_cleanup(smd_test_fixture*fixture,unsigned int index){
 	fixture->provider_dev.data=NULL;
 	if(index<SMD_TEST_RPM_COUNT)
 		qcom_smd_rpm_fake_cleanup(&smd_test_rpm[index]);
+	check(qcom_smd_rpm_test_claim_invariant(),"transport destruction leaves no unlinked claim nodes");
 	memset(fixture,0,sizeof(*fixture));
 }
 
@@ -778,7 +781,8 @@ static void smd_test_retained_rollback(void){
 	if(rail)rail->rdev->use_count=0;
 	regulator_put(rail);
 	check(!qcom_smd_regulator_core_remove(&fixture->provider_dev)&&
-		!data->count&&!data->rpm,"remove retained state after the test rail is quiescent");
+		!data->count&&!data->rpm&&qcom_smd_rpm_test_claim_invariant(),
+		"remove retained state after the test rail is quiescent");
 out:
 	smd_test_cleanup(fixture,0);
 	check(qcom_smd_rpm_test_claim_count()==baseline,

@@ -247,6 +247,26 @@ unsigned qcom_smd_rpm_test_claim_count(void){
 	return __atomic_load_n(&rpm_claim_count,__ATOMIC_RELAXED);
 }
 
+/* Call at quiescent test boundaries, after pending allocations/frees finish. */
+bool qcom_smd_rpm_test_claim_invariant(void){
+	unsigned count=0,allocated;
+	bool valid=true;
+	spinlock_lock(&rpm_lock);
+	spinlock_lock(&rpm_claim_lock);
+	allocated=qcom_smd_rpm_test_claim_count();
+	for(rpm_claim*claim=rpm_claims;claim;claim=claim->next){
+		struct qcom_smd_rpm*rpm;
+		for(rpm=rpms;rpm&&rpm!=claim->rpm;rpm=rpm->next);
+		if(!claim->owner||!rpm||++count>allocated){
+			valid=false;
+			break;
+		}
+	}
+	spinlock_unlock(&rpm_claim_lock);
+	spinlock_unlock(&rpm_lock);
+	return valid&&count==allocated;
+}
+
 void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm){
 	if(rpm)__atomic_store_n(&rpm->fail_claim_alloc,true,__ATOMIC_RELAXED);
 }

@@ -22,6 +22,7 @@ void qcom_smd_rpm_test_set_regulator_read_only(struct qcom_smd_rpm*rpm,bool enab
 uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm);
 unsigned qcom_smd_rpm_test_live_count(void);
 unsigned qcom_smd_rpm_test_claim_count(void);
+bool qcom_smd_rpm_test_claim_invariant(void);
 void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm);
 
 /*
