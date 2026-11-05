@@ -96,6 +96,10 @@
 #include<stdbool.h>
 #include<stdint.h>
 
+/* Host-mode requirements decoded from ID_AA64MMFR4_EL1 and MMFR1_EL1. */
+#define ARM64_HYP_HOST_E2H0     (1U<<0)
+#define ARM64_HYP_HOST_VHE      (1U<<1)
+
 typedef struct hyp_call_data hyp_call_data;
 typedef struct hyp_context hyp_context;
 typedef struct hyp_info hyp_info;
@@ -203,5 +207,6 @@ extern uint64_t hyp_get_last_context(hyp_context*context);
  */
 extern int hyp_call_jump(uint64_t target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
 extern int hyp_call_jump_virt(uint64_t virt_target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
+extern uint64_t arm64_hyp_host_flags(uint64_t mmfr4,uint64_t mmfr1);
 #endif
 #endif

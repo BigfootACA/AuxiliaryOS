@@ -36,9 +36,15 @@
 	orr x0, x0, #HCR_API
 	orr x0, x0, #HCR_ATA
 	mrs x1, S3_0_C0_C7_4             /* ID_AA64MMFR4_EL1 */
-	sbfx x1, x1, #24, #4
-	cmp x1, #0
-	b.lt .Lhyp_force_e2h
+	mrs x2, id_aa64mmfr1_el1
+	push4(x0,x1,x2,x30)
+	mov x0, x1
+	mov x1, x2
+	bl arm64_hyp_host_flags
+	mov x3, x0
+	pop4(x0,x1,x2,x30)
+	tbnz x3, #0, .Lhyp_force_e2h
+	tbnz x3, #1, .Lhyp_vhe_candidate
 
 	/* Detect older VHE-only implementations through EL1/EL2 register aliasing. */
 	msr hcr_el2, x0
@@ -51,26 +57,20 @@
 	mrs x1, far_el1
 	cmp x1, #2
 	b.ne .Lhyp_hcr_done
-.Lhyp_force_e2h:
-	orr x0, x0, #HCR_E2H
-	msr hcr_el2, x0
-.Lhyp_hcr_done:
-	tbnz x0, #34, .Lhyp_vhe_checked
-	mrs x1, id_aa64mmfr1_el1
-	ubfx x1, x1, #8, #4
-	cmp x1, #1
-	b.ne .Lhyp_vhe_checked
+	b .Lhyp_force_e2h
+.Lhyp_vhe_candidate:
 #ifdef CONFIG_SELFTEST
 	push2(x0,x30)
 	bl arm64_vhe_test_disabled
 	mov x1, x0
 	pop2(x0,x30)
-	cbnz x1, .Lhyp_vhe_checked
+	cbnz x1, .Lhyp_hcr_done
 #endif
+	/* Absent E2H0 implies VHE and makes E2H RES1; initialise it. */
+.Lhyp_force_e2h:
 	orr x0, x0, #HCR_E2H
-.Lhyp_vhe_checked:
-	tbz x0, #34, .Lhyp_host_selected
 	orr x0, x0, #HCR_TGE
+.Lhyp_hcr_done:
 .Lhyp_host_selected:
 	msr hcr_el2, x0
 	isb
