@@ -7,11 +7,13 @@
 #include<syscall.h>
 #include<sys/resource.h>
 
-#define SYS_setpriority 140
-#define SYS_getpriority 141
 #if defined(__x86_64__)
+#define SYS_setpriority 141
+#define SYS_getpriority 140
 #define SYS_getrusage 98
 #else
+#define SYS_setpriority 140
+#define SYS_getpriority 141
 #define SYS_getrusage 165
 #endif
 

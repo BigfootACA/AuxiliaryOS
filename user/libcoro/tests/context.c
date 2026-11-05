@@ -10,6 +10,7 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<signal.h>
+#include<sys/resource.h>
 #include"../context.h"
 
 static coro_context caller,child;
@@ -158,6 +159,13 @@ int main(int argc,char**argv){
 	failed|=coro_native_abi_test();
 	if(fatal_test()){
 		printf("FAIL: runtime fatal handler did not preserve SIGSEGV\n");
+		failed=1;
+	}
+	int priority=getpriority(PRIO_PROCESS,0);
+	if(errno||priority< -20||priority>19||
+		setpriority(PRIO_PROCESS,0,priority)||
+		getpriority(PRIO_PROCESS,0)!=priority||errno){
+		printf("FAIL: native priority syscalls preserve the current priority\n");
 		failed=1;
 	}
 	for(unsigned i=0;i<100000;i++){
