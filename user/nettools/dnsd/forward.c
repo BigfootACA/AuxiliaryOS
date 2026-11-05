@@ -21,6 +21,28 @@ static uint16_t query_id(void){
 	return id;
 }
 
+static int test_socket_error;
+static size_t test_socket_allocations;
+
+void dnsd_test_set_socket_error(int error){
+	test_socket_error=error;
+}
+
+size_t dnsd_test_socket_allocations(void){
+	return test_socket_allocations;
+}
+
+static int test_socket(int family,int type,int protocol){
+	int error=test_socket_error;
+
+	if(error){
+		test_socket_error=0;
+		errno=error;
+		return -1;
+	}
+	return socket(family,type,protocol);
+}
+
 static int bind_device(int fd,const dnsd_link*link){
 	if(!link->interface[0])return 0;
 	if(setsockopt(fd,SOL_SOCKET,SO_BINDTODEVICE,link->interface,
@@ -145,8 +167,8 @@ static int exchange_tcp(const uint8_t*query,size_t query_length,
 	size_t packet_length;
 	int fd=-1,error;
 	if((error=endpoint(server,link,&target,&target_length)))return error;
-	if((fd=socket(target.ss_family,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,
-	   0))<0)return errno;
+	if((fd=test_socket(target.ss_family,SOCK_STREAM|SOCK_CLOEXEC|
+	   SOCK_NONBLOCK,0))<0)return errno;
 	if((error=bind_device(fd,link)))goto done;
 	if(connect(fd,(struct sockaddr*)&target,target_length)<0){
 		int waited;
@@ -199,8 +221,9 @@ static int exchange_udp(const uint8_t*query,size_t query_length,
 	int fd=-1,error,waited;
 	if((error=endpoint(server,link,&target,&target_length)))return error;
 	if(!(buffer=malloc(DNSD_PACKET_MAX)))return ENOMEM;
-	if((fd=socket(target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,
-	   0))<0)return errno;
+	test_socket_allocations++;
+	if((fd=test_socket(target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|
+	   SOCK_NONBLOCK,0))<0){error=errno;goto done;}
 	if((error=bind_device(fd,link)))goto done;
 	if(sendto(fd,query,query_length,0,(struct sockaddr*)&target,
 	   target_length)<0){error=errno;goto done;}
@@ -233,6 +256,7 @@ static int exchange_udp(const uint8_t*query,size_t query_length,
 	out[3]&=~(uint8_t)0x20;
 	*length=(size_t)got;
 done:
+	test_socket_allocations--;
 	if(fd>=0)close(fd);
 	free(buffer);
 	return error;
@@ -316,7 +340,7 @@ int dnsd_forward_udp_start(dnsd_job*job,uint64_t now){
 	if((error=build_query(job)))return error;
 	if((error=endpoint(server,&job->link,&job->target,
 	   &job->target_length)))return -error;
-	if((fd=socket(job->target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|
+	if((fd=test_socket(job->target.ss_family,SOCK_DGRAM|SOCK_CLOEXEC|
 	   SOCK_NONBLOCK,0))<0)return -errno;
 	if((error=bind_device(fd,&job->link)))goto fail;
 	if(connect(fd,(struct sockaddr*)&job->target,job->target_length)<0){

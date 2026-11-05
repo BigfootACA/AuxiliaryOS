@@ -37,19 +37,24 @@ static uint16_t random_id(void){
 
 static int inflight_acquire(dnsd*d,uid_t uid){
 	unsigned limit=uid==0?DNSD_MAX_INFLIGHT_ROOT:DNSD_MAX_INFLIGHT_UID;
-	dnsd_uid_inflight*entry=NULL;
+	dnsd_uid_inflight*entry=NULL,*free_entry=NULL;
 	if(d->inflight>=DNSD_MAX_INFLIGHT)return EAGAIN;
-	for(size_t i=0;i<d->nuid_inflight;i++)
+	for(size_t i=0;i<ARRAY_SIZE(d->uid_inflight);i++)
 		if(d->uid_inflight[i].used&&d->uid_inflight[i].uid==uid){
 			entry=&d->uid_inflight[i];
 			break;
-		}
-	if(!entry&&d->nuid_inflight<ARRAY_SIZE(d->uid_inflight)){
-		entry=&d->uid_inflight[d->nuid_inflight++];
+	}else if(!free_entry&&!d->uid_inflight[i].used)
+		free_entry=&d->uid_inflight[i];
+	if(!entry){
+		if(!free_entry)return EAGAIN;
+		entry=free_entry;
 		entry->used=true;
 		entry->uid=uid;
 		entry->count=0;
 	}
+	d->nuid_inflight=ARRAY_SIZE(d->uid_inflight);
+	while(d->nuid_inflight&&!d->uid_inflight[d->nuid_inflight-1].used)
+		d->nuid_inflight--;
 	if(!entry||entry->count>=limit)return EAGAIN;
 	entry->count++;
 	d->inflight++;
@@ -57,7 +62,7 @@ static int inflight_acquire(dnsd*d,uid_t uid){
 }
 
 static void inflight_release(dnsd*d,uid_t uid){
-	for(size_t i=0;i<d->nuid_inflight;i++){
+	for(size_t i=0;i<ARRAY_SIZE(d->uid_inflight);i++){
 		dnsd_uid_inflight*entry=&d->uid_inflight[i];
 		if(!entry->used||entry->uid!=uid||!entry->count)continue;
 		entry->count--;
@@ -220,13 +225,15 @@ int dnsd_query(dnsd*d,const char*name,uint16_t type,uint16_t class_,
 	if(absolute_first&&candidate_count<ARRAY_SIZE(candidates))
 		strlcpy(candidates[candidate_count++],absolute,DNSD_NAME_MAX);
 	if(search&&!trailing){
+		size_t search_capacity=ARRAY_SIZE(candidates)-candidate_count-
+			(absolute_first?0:1);
 		if(link)
 			for(size_t i=0;i<link->nsearch;i++)
-				search_add(candidates,ARRAY_SIZE(candidates),&candidate_count,
+				search_add(candidates,search_capacity,&candidate_count,
 					absolute,link->search[i]);
 		for(size_t i=0;i<d->nlinks;i++)
 			for(size_t j=0;j<d->links[i].nsearch;j++)
-				search_add(candidates,ARRAY_SIZE(candidates),&candidate_count,
+				search_add(candidates,search_capacity,&candidate_count,
 					absolute,d->links[i].search[j]);
 	}
 	if(!absolute_first&&candidate_count<ARRAY_SIZE(candidates))
@@ -384,25 +391,30 @@ fail:
 	return NULL;
 }
 
-#define DNSD_SOURCE_LIMIT 8U
-
 static int source_acquire(dnsd*d,int family,const uint8_t*source){
 	size_t size=family==AF_INET?4:family==AF_INET6?16:0;
-	dnsd_source_inflight*entry=NULL;
+	dnsd_source_inflight*entry=NULL,*free_entry=NULL;
 	if(!size||!source||d->inflight>=DNSD_MAX_INFLIGHT)return EAGAIN;
-	for(size_t i=0;i<d->nsource_inflight;i++){
+	for(size_t i=0;i<ARRAY_SIZE(d->source_inflight);i++){
 		entry=&d->source_inflight[i];
 		if(entry->used&&entry->family==family&&
 		   !memcmp(entry->address,source,size))break;
 		entry=NULL;
+		if(!free_entry&&!d->source_inflight[i].used)
+			free_entry=&d->source_inflight[i];
 	}
-	if(!entry&&d->nsource_inflight<ARRAY_SIZE(d->source_inflight)){
-		entry=&d->source_inflight[d->nsource_inflight++];
+	if(!entry){
+		if(!free_entry)return EAGAIN;
+		entry=free_entry;
 		entry->used=true;
 		entry->family=family;
 		memcpy(entry->address,source,size);
 		entry->count=0;
 	}
+	d->nsource_inflight=ARRAY_SIZE(d->source_inflight);
+	while(d->nsource_inflight&&!
+	      d->source_inflight[d->nsource_inflight-1].used)
+		d->nsource_inflight--;
 	if(!entry||entry->count>=DNSD_SOURCE_LIMIT)return EAGAIN;
 	entry->count++;
 	d->inflight++;
@@ -411,7 +423,7 @@ static int source_acquire(dnsd*d,int family,const uint8_t*source){
 
 static void source_release(dnsd*d,int family,const uint8_t*source){
 	size_t size=family==AF_INET?4:family==AF_INET6?16:0;
-	for(size_t i=0;i<d->nsource_inflight;i++){
+	for(size_t i=0;i<ARRAY_SIZE(d->source_inflight);i++){
 		dnsd_source_inflight*entry=&d->source_inflight[i];
 		if(!entry->used||entry->family!=family||
 		   memcmp(entry->address,source,size))continue;
@@ -604,6 +616,9 @@ int dnsd_query_start(dnsd*d,const dnsd_request*request,
 	strlcpy(absolute,request->name,sizeof(absolute));
 	if(trailing)absolute[name_length-1]=0;
 	if(!absolute[0]||strlen(absolute)>253)return EINVAL;
+	if(request->link&&strlen(request->link)>=NETD_ID_MAX)return EINVAL;
+	if(request->source&&!job_bytes_source(request->source_family))
+		return EINVAL;
 	if(!d->jobs&&!(d->jobs=calloc(DNSD_MAX_INFLIGHT,sizeof(*d->jobs))))
 		return ENOMEM;
 	for(size_t i=0;i<DNSD_MAX_INFLIGHT;i++)if(!d->jobs[i].used){
@@ -623,13 +638,11 @@ int dnsd_query_start(dnsd*d,const dnsd_request*request,
 	job->question.type=request->type;
 	job->question.class_=request->class_;
 	if(request->link){
-		if(strlen(request->link)>=sizeof(job->link_id))return EINVAL;
 		strlcpy(job->link_id,request->link,sizeof(job->link_id));
 		job->fixed_link=true;
 	}
 	if(request->source){
 		int size=job_bytes_source(request->source_family);
-		if(!size)return EINVAL;
 		job->has_source=true;
 		job->source_family=request->source_family;
 		memcpy(job->source_address,request->source,(size_t)size);
@@ -639,19 +652,23 @@ int dnsd_query_start(dnsd*d,const dnsd_request*request,
 	for(const char*at=absolute;*at;at++)
 		if(*at=='.'&&at[1])total++;
 	absolute_first=trailing||total>=(d->ndots?:1);
-	if(absolute_first)
+	if(absolute_first&&job->ncandidates<ARRAY_SIZE(job->candidates))
 		strlcpy(job->candidates[job->ncandidates++],absolute,DNSD_NAME_MAX);
 	if(request->search&&!trailing){
+		size_t search_capacity=ARRAY_SIZE(job->candidates)-
+			job->ncandidates-(absolute_first?0:1);
+		if(search_capacity>ARRAY_SIZE(job->candidates))
+			search_capacity=ARRAY_SIZE(job->candidates);
 		dnsd_link*link=find_link(d,request->link);
 		if(link)for(size_t i=0;i<link->nsearch;i++)
-			search_add(job->candidates,ARRAY_SIZE(job->candidates),
+			search_add(job->candidates,search_capacity,
 				&job->ncandidates,absolute,link->search[i]);
 		for(size_t i=0;i<d->nlinks;i++)
 			for(size_t j=0;j<d->links[i].nsearch;j++)
-				search_add(job->candidates,ARRAY_SIZE(job->candidates),
+				search_add(job->candidates,search_capacity,
 					&job->ncandidates,absolute,d->links[i].search[j]);
 	}
-	if(!absolute_first)
+	if(!absolute_first&&job->ncandidates<ARRAY_SIZE(job->candidates))
 		strlcpy(job->candidates[job->ncandidates++],absolute,DNSD_NAME_MAX);
 	if(!job->ncandidates){
 		job_release(d,job);

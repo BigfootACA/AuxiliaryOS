@@ -34,6 +34,253 @@ static void query_done(dnsd*d,dnsd_job*job,int result,void*data){
 	*answer=result;
 }
 
+static int bind_ipv4(const char*address,uint16_t port,int type,uint16_t*port_out);
+static int loopback_alias(const char*address,bool add);
+
+static int test_lease_copy(void);
+static int test_nonblocking_query(void);
+static int test_forwarded_answer(void);
+static int test_tcp_frame_bounds(void);
+static int test_spoofed_answers(void);
+static int test_udp_limits(void);
+
+static int test_query_slots(void){
+	static dnsd d;
+	dnsd_job*job;
+	int result=0x55, r;
+	struct test_result tests={0};
+	const char *const expected[]={
+		"foo.s11.test","foo.s12.test","foo.s13.test",
+		"foo.s14.test","foo.s15.test","foo.s16.test","foo",
+	};
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=2;
+	d.ndots=2;
+	for(size_t link=0;link<2;link++){
+		char id[16],suffix[64];
+		snprintf(id,sizeof(id),"link%zu",link+1);
+		strlcpy(d.links[link].id,id,sizeof(d.links[link].id));
+		d.links[link].scope=link+1;
+		d.links[link].nsearch=6;
+		for(size_t i=0;i<6;i++){
+			snprintf(suffix,sizeof(suffix),"s%zu%zu.test",
+				link+1,i+1);
+			strlcpy(d.links[link].search[i],suffix,
+				sizeof(d.links[link].search[i]));
+		}
+	}
+	d.jobs=calloc(DNSD_MAX_INFLIGHT,sizeof(*d.jobs));
+	test_check(&tests,d.jobs,"allocate query jobs for the candidate test");
+	if(!d.jobs){cJSON_Delete(d.local);cJSON_Delete(d.hosts);return 1;}
+	for(size_t link=0;link<2;link++)for(size_t i=0;i<6;i++){
+		char name[80];
+		snprintf(name,sizeof(name),"foo.s%zu%zu.test",link+1,i+1);
+		cJSON_AddItemToArray(d.local,record(name,"A","address",
+			"192.0.2.1","static",0));
+	}
+	r=dnsd_query_start(&d,&(dnsd_request){.name="foo",.type=DNS_TYPE_A,
+		.class_=DNS_CLASS_IN,.uid=1000,.search=true},
+		query_done,&result,NULL);
+	job=&d.jobs[0];
+	test_check(&tests,r==0&&result==0&&job->used==false,
+		"answer the first bounded search candidate locally");
+	test_check(&tests,job->ncandidates==ARRAY_SIZE(expected),
+		"the bounded search candidate count is exact");
+	for(size_t i=0;i<ARRAY_SIZE(expected);i++)
+		test_check(&tests,!strcmp(job->candidates[i],expected[i]),
+			"search candidates follow link and suffix order");
+	test_check(&tests,d.inflight==0,"the local answer releases its uid slot");
+	dnsd_job_close_all(&d);
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	free(d.jobs);
+	return (int)tests.failed;
+}
+
+static int test_inflight_reuse(void){
+	static dnsd d;
+	static const char upstream_address[]="198.51.100.1";
+	int result=0;
+	int r;
+	uint16_t port=0;
+	int server=-1;
+	dnsd_job*job=NULL;
+	struct test_result tests={0};
+
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=2;
+	d.ndots=2;
+	d.timeout_ms=100;
+	d.attempts=2;
+	for(size_t link=0;link<2;link++){
+		d.links[link].scope=link+1;
+		d.links[link].nservers=1;
+		d.links[link].default_route=true;
+	}
+	if(loopback_alias(upstream_address,true)){
+		test_check(&tests,0,"add the non-loopback server alias");
+		goto out;
+	}
+	server=bind_ipv4(upstream_address,0,SOCK_DGRAM,&port);
+	test_check(&tests,server>=0,"bind the forwarding server address");
+	if(server<0)goto out;
+	d.links[0].servers[0].family=AF_INET;
+	d.links[0].servers[0].port=port;
+	inet_pton(AF_INET,upstream_address,d.links[0].servers[0].address);
+	for(size_t link=1;link<d.nlinks;link++){
+		d.links[link].servers[0].family=AF_INET;
+		d.links[link].servers[0].port=port;
+		inet_pton(AF_INET,upstream_address,
+			d.links[link].servers[0].address);
+	}
+	for(size_t cycle=0;cycle<48;cycle++){
+		result=0x55;
+		r=dnsd_query_start(&d,&(dnsd_request){
+			.name="pending.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1000+cycle},
+			query_done,&result,&job);
+		test_check(&tests,r==0&&result==0x55&&job,
+			"admit an in-flight query for a new uid");
+		dnsd_job_cancel(&d,job);
+		job=NULL;
+	}
+	test_check(&tests,d.inflight==0&&d.nuid_inflight==0,
+		"interleaved uid queries release every in-flight slot");
+	result=0x55;
+	r=dnsd_query_start(&d,&(dnsd_request){
+		.name="pending.test",.type=DNS_TYPE_A,
+		.class_=DNS_CLASS_IN,.uid=1000},
+		query_done,&result,&job);
+	test_check(&tests,r==0&&result==0x55&&job,
+		"a uid can be admitted after its slot was reused");
+	dnsd_job_cancel(&d,job);
+	job=NULL;
+out:
+	test_check(&tests,d.inflight==0&&d.nuid_inflight==0,
+		"interleaved uid queries release every in-flight slot");
+	for(size_t cycle=0;cycle<48;cycle++){
+		uint8_t address[4]={198,51,100,(uint8_t)(cycle+1)};
+		result=dnsd_query_start(&d,&(dnsd_request){
+			.name="missing.test",.type=DNS_TYPE_A,
+			.class_=DNS_CLASS_IN,.uid=1000,
+			.source=address,.source_family=AF_INET},
+			query_done,&result,&job);
+		test_check(&tests,result==0&&job,"admit a new source address");
+		dnsd_job_cancel(&d,job);
+		job=NULL;
+	}
+	test_check(&tests,d.inflight==0&&d.nsource_inflight==0,
+		"interleaved source queries release every in-flight slot");
+	close(server);
+	(void)loopback_alias(upstream_address,false);
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	free(d.jobs);
+	{
+		char link[NETD_ID_MAX+1];
+		uint8_t address[4]={198,51,104,1};
+		struct test_result malformed={0};
+
+		memset(link,'x',sizeof(link)-1);
+		link[sizeof(link)-1]=0;
+		memset(&d,0,sizeof(d));
+		d.local=cJSON_CreateArray();
+		d.hosts=cJSON_CreateArray();
+		d.jobs=calloc(DNSD_MAX_INFLIGHT,sizeof(*d.jobs));
+		d.nlinks=1;
+		strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
+		d.links[0].default_route=true;
+		d.links[0].nservers=1;
+		d.links[0].servers[0].family=AF_INET;
+		d.links[0].servers[0].port=53;
+		inet_pton(AF_INET,"198.51.100.1",
+			d.links[0].servers[0].address);
+		d.timeout_ms=5000;
+		d.attempts=1;
+		test_check(&malformed,!loopback_alias("198.51.100.1",true),
+			"route the malformed-query forwarder");
+		test_check(&malformed,d.local&&d.hosts&&d.jobs,
+			"allocate malformed source query fixtures");
+		if(d.jobs){
+			for(size_t cycle=0;cycle<DNSD_SOURCE_LIMIT;cycle++){
+				result=0x55;
+				r=dnsd_query_start(&d,&(dnsd_request){
+					.name="pending.test",.type=DNS_TYPE_A,
+					.class_=DNS_CLASS_IN,.uid=1000,.link=link,
+					.source=address,.source_family=AF_INET},
+					query_done,&result,&job);
+				test_check(&malformed,r==EINVAL&&result==0x55,
+					"reject an overlong link after source validation");
+			}
+			test_check(&malformed,d.inflight==0&&
+				d.nsource_inflight==0,
+				"malformed queries release every source slot");
+			result=0x55;
+			r=dnsd_query_start(&d,&(dnsd_request){
+				.name="pending.test",.type=DNS_TYPE_A,
+				.class_=DNS_CLASS_IN,.uid=1000,.link="l1",
+				.source=address,.source_family=AF_INET},
+				query_done,&result,&job);
+			test_check(&malformed,r==0&&result==0x55&&job,
+				"accept a valid query after malformed requests");
+			if(job)dnsd_job_cancel(&d,job);
+			test_check(&malformed,d.inflight==0&&
+				d.nsource_inflight==0,
+				"the valid query releases its source slot");
+		}
+		cJSON_Delete(d.local);
+		cJSON_Delete(d.hosts);
+		free(d.jobs);
+		(void)loopback_alias("198.51.100.1",false);
+		tests.failed+=malformed.failed;
+	}
+	return (int)tests.failed;
+}
+
+static int test_udp_socket_failure(void){
+	static dnsd d;
+	static const char upstream_address[]="198.51.100.1";
+	static uint8_t query[512],answer[512];
+	size_t query_length=0,answer_length=0;
+	uint32_t ttl=0;
+	struct test_result tests={0};
+
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=1;
+	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
+	d.links[0].servers[0].family=AF_INET;
+	d.links[0].servers[0].port=53;
+	inet_pton(AF_INET,upstream_address,d.links[0].servers[0].address);
+	d.links[0].nservers=1;
+	d.links[0].default_route=true;
+	d.attempts=1;
+	test_check(&tests,dns_wire_query("missing.test",DNS_TYPE_A,
+		DNS_CLASS_IN,0x1234,query,sizeof(query),&query_length)==0,
+		"build a forwarding query");
+	dnsd_test_set_socket_error(ENOMEM);
+	test_check(&tests,dnsd_forward(&d,&d.links[0],"missing.test",
+		DNS_TYPE_A,DNS_CLASS_IN,answer,sizeof(answer),&answer_length,
+		&ttl,net_now_ms())==ENOMEM&&
+		dnsd_test_socket_allocations()==0,
+		"release the UDP buffer when socket creation fails");
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	return (int)tests.failed;
+}
+
+__attribute__((noinline)) static int run_dns_bus_tests(void){
+	return test_query_slots()+test_inflight_reuse()+
+		test_udp_socket_failure()+test_lease_copy()+
+		test_nonblocking_query()+test_forwarded_answer()+
+		test_tcp_frame_bounds()+test_spoofed_answers()+test_udp_limits();
+}
+
 static int test_lease_copy(void){
 	static uint8_t buffer[8192];
 	static const size_t too_large=256U*1024U+1U;
@@ -458,12 +705,13 @@ done:
 
 static int test_nonblocking_query(void){
 	static dnsd d;
+	static const char upstream_address[]="203.0.113.1";
 	dnsd_job*job=NULL;
 	uint64_t started;
 	int result=EPROTO,r,error;
 	bool used=false;
 	struct test_result tests={0};
-	error=loopback_alias("203.0.113.1",true);
+	error=loopback_alias(upstream_address,true);
 	test_check(&tests,!error,"give the blackhole test a routable upstream");
 	if(error)return 1;
 	memset(&d,0,sizeof(d));
@@ -473,8 +721,8 @@ static int test_nonblocking_query(void){
 	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
 	d.links[0].servers[0].family=AF_INET;
 	d.links[0].servers[0].port=53;
-	inet_pton(AF_INET,"203.0.113.1",d.links[0].servers[0].address);
-	strlcpy(d.links[0].servers[0].text,"203.0.113.1",
+	inet_pton(AF_INET,upstream_address,d.links[0].servers[0].address);
+	strlcpy(d.links[0].servers[0].text,upstream_address,
 		sizeof(d.links[0].servers[0].text));
 	d.links[0].nservers=1;
 	d.links[0].default_route=true;
@@ -504,14 +752,16 @@ static int test_nonblocking_query(void){
 		cJSON_Delete(local);
 	}
 	dnsd_job_cancel(&d,job);
+	result=0x55;
 	r=dnsd_query_start(&d,&(dnsd_request){.name="x",.type=DNS_TYPE_A,
 		.class_=3,.uid=1000},query_done,&result,NULL);
+	dnsd_job_close_all(&d);
 	for(size_t i=0;d.jobs&&i<DNSD_MAX_INFLIGHT;i++)if(d.jobs[i].used)used=true;
 	test_check(&tests,d.inflight==0&&r==EINVAL&&!used,
 		"reject a non-IN class before allocating a query job");
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
-	(void)loopback_alias("203.0.113.1",false);
+	(void)loopback_alias(upstream_address,false);
 	return (int)tests.failed;
 }
 
@@ -614,7 +864,5 @@ int test_dns_bus(void){
 		"a local zone owns names below it");
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
-	return (int)(r.failed+test_lease_copy()+test_nonblocking_query()+
-		test_forwarded_answer()+test_spoofed_answers()+test_udp_limits()+
-		test_tcp_frame_bounds());
+	return (int)(r.failed+run_dns_bus_tests());
 }

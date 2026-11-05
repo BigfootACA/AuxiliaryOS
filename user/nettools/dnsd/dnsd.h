@@ -29,6 +29,7 @@
 #define DNSD_MAX_INFLIGHT 256U
 #define DNSD_MAX_INFLIGHT_UID 32U
 #define DNSD_MAX_INFLIGHT_ROOT 64U
+#define DNSD_SOURCE_LIMIT 8U
 #define DNSD_HOSTS_LIMIT 65536U
 #define DNSD_JOB_TOTAL_MS 10000U
 
@@ -369,6 +370,8 @@ extern int dnsd_listener_data(dnsd*d,int fd,short revents,uint64_t now);
 extern void dnsd_listener_close(dnsd*d);
 extern int dnsd_forward_validate(const dnsd_server*server,char*error,
 	size_t size);
+extern void dnsd_test_set_socket_error(int error);
+extern size_t dnsd_test_socket_allocations(void);
 extern int dnsd_main(int argc,char**argv);
 
 #endif
