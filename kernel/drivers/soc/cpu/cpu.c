@@ -23,6 +23,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/mm/cache.h>
@@ -37,6 +38,17 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
+
+static uint32_t max_boot_cpus=UINT32_MAX;
+
+REGISTER_EARLY_CMDLINE(maxcpus){
+	.key="maxcpus=",
+	.type=cmd_cb_unsigned,
+	.target.uint32=&max_boot_cpus,
+	.val_len=sizeof(max_boot_cpus),
+	.max.uint32=UINT32_MAX,
+};
+
 #if defined(__aarch64__)
 #include<cpu-identity.h>
 #include<secondary.h>
@@ -384,6 +396,7 @@ int cpus_start_all(void){
 	))RET(ENOTSUP);
 	r=cpus_pre_init(&count,&tostart);
 	if(unlikely(r!=0))WARN_RET(r,"CPUs pre init failed: %s",strerror(r));
+	tostart=MIN(tostart,max_boot_cpus?max_boot_cpus-1U:0U);
 	if(count<=0||tostart<=0)RET(0);
 	log_info(
 		"starting %"FMT_S"/%"FMT_S" secondary cpus...",

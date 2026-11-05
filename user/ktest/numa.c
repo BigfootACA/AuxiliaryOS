@@ -495,7 +495,7 @@ static ssize_t read_text(const char*path,char*buffer,size_t size){
 }
 
 static void test_views(unsigned nodes){
-	static char text[8192];
+	static char text[8192],cpus[8192];
 	check(read_text("/sys/devices/system/node/possible",text,sizeof(text))>0&&
 		strchr(text,'0'),"the sysfs possible-node list is available");
 	check(read_text("/sys/devices/system/node/online",text,sizeof(text))>0&&
@@ -506,6 +506,33 @@ static void test_views(unsigned nodes){
 	check(read_text("/sys/devices/system/node/node0/cpu0/node0",text,
 		sizeof(text))>0&&strcmp(text,"0\n")==0,
 		"sysfs links a CPU back to its node");
+	for(unsigned node=0;node<nodes;node++){
+		char path[128],expected[32];
+		snprintf(path,sizeof(path),"/sys/devices/system/node/node%u/cpulist",node);
+		if(read_text(path,cpus,sizeof(cpus))<=0){
+			check(false,"read the node CPU membership list");
+			continue;
+		}
+		snprintf(expected,sizeof(expected),"%u\n",node);
+		char*next=cpus;
+		while(*next>='0'&&*next<='9'){
+			unsigned first=strtoul(next,&next,10),last=first;
+			if(*next=='-')last=strtoul(next+1,&next,10);
+			for(unsigned cpu=first;cpu<=last;cpu++){
+				snprintf(path,sizeof(path),
+					"/sys/devices/system/node/node%u/cpu%u/node%u",
+					node,cpu,node);
+				check(read_text(path,text,sizeof(text))>0&&!strcmp(text,expected),
+					"node views retain every possible CPU including offline CPUs");
+				snprintf(path,sizeof(path),
+					"/sys/devices/system/cpu/cpu%u/node%u",cpu,node);
+				check(read_text(path,text,sizeof(text))>0&&!strcmp(text,expected),
+					"CPU views retain node membership while offline");
+			}
+			if(*next!=',')break;
+			next++;
+		}
+	}
 	check(read_text("/proc/self/status",text,sizeof(text))>0&&
 		strstr(text,"Mems_allowed:\t")&&strstr(text,"Mems_allowed_list:\t"),
 		"proc status reports the effective memory nodes");

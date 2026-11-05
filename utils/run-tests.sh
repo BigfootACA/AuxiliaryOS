@@ -89,7 +89,7 @@ VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hiv
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
-VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose"
+VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net nettools"
 
 validate_group_registry(){
@@ -1582,6 +1582,18 @@ if group_selected sshd;then
 			FAILURES=$((FAILURES+1))
 		fi
 	done
+fi
+
+if group_selected maxcpus;then
+TESTS=$((TESTS+1))
+if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-maxcpus.py" \
+	>"$LOGDIR/maxcpus.log" 2>&1;then
+	say "  ok   maxcpus: initial bring-up respects zero, one and multiple CPU limits"
+else
+	echo "FAIL maxcpus: initial CPU bring-up limit"
+	FAILURES=$((FAILURES+1))
+fi
 fi
 
 # ---------------------------------------------------------------- summary
