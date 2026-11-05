@@ -780,12 +780,11 @@ static void device_report_not_started(void){
 	devices=device_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
-		/* A deferred device is still waiting for a supplier, not a fault worth a line. */
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
 		if(dev&&dev->status==DEVICE_STARTED&&dev->clocks_deferred)
 			dev_info(dev,"clock defaults still deferred, firmware state was kept");
-		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
+		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
