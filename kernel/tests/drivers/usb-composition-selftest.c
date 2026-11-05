@@ -11,6 +11,7 @@
 #include<kernel/usb/usb-composite.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
+#include<kernel/task/wait-event.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include"../../drivers/usb/gadget/adb/adb.h"
@@ -41,6 +42,7 @@ typedef struct composition_model{
 	usb_ep_ops bulk_ops;
 	usb_ep*fail_queue;
 	unsigned queue_failures;
+	unsigned int reject_queues;
 	uint32_t registers[(DWC3_DEPCMD(MODEL_EPS)+4)/4];
 	uint32_t events[DWC3_EVENT_BUFFER_SIZE/4],cache[DWC3_EVENT_BUFFER_SIZE/4];
 	dwc3_trb ep0[2],rings[MODEL_EPS][DWC3_TRB_COUNT];
@@ -145,8 +147,8 @@ static usb_request*model_allocate(usb_ep*ep){
 static int model_queue(usb_ep*ep,usb_request*request){
 	dwc3_gadget*g=ep->gadget->controller_data;
 	composition_model*m=container_of(g,composition_model,controller);
-	if(m->fail_queue==ep){
-		m->fail_queue=NULL;
+	if (m->fail_queue == ep && m->reject_queues) {
+		m->reject_queues--;
 		m->queue_failures++;
 		return EAGAIN;
 	}
@@ -657,7 +659,8 @@ static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_
 	return !remaining&&model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
 }
 
-static void test_adb_cnxn(composition_model*m){
+static void test_adb_cnxn(composition_model *m, unsigned int rejections)
+{
 	static const char banner[]="host::features=shell_v2,cmd";
 	usb_function*f=model_function(m,"adb");
 	adb_state*state=f?f->private:NULL;
@@ -681,6 +684,7 @@ static void test_adb_cnxn(composition_model*m){
 		.magic=usb_cpu_to_le32(ADB_COMMAND_CNXN^UINT32_MAX),
 	};
 	m->fail_queue=f->endpoints[0];
+	m->reject_queues = rejections;
 	unsigned queue_failures=m->queue_failures;
 	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),&message,sizeof(message)),
 		"the CNXN header completes as its own OUT transfer");
@@ -689,8 +693,9 @@ static void test_adb_cnxn(composition_model*m){
 		request->request.length == MIN(ADB_RX_CHUNK_SIZE,
 			ADB_RX_BUFFER_SIZE - sizeof(adb_message)),
 		"the ADB receive path immediately requeues the CNXN payload");
-	check(request&&m->queue_failures==queue_failures+1&&f->endpoints[0]->enabled,
-		"recover a rejected OUT queue without waiting for another host transfer");
+	check(request && m->queue_failures == queue_failures + rejections &&
+		!m->reject_queues && !state->rx_error && f->endpoints[0]->enabled,
+		"recover every consecutive OUT rejection without another host transfer");
 	if(!request)return;
 	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),banner,length),
 		"the CNXN payload completes as a second OUT transfer");
@@ -708,6 +713,40 @@ static void test_adb_cnxn(composition_model*m){
 		"the CNXN reply payload follows its header");
 	if(request)(void)finish_transfer(m,dwc3_ep_from_usb(f->endpoints[1]),NULL,
 		request->request.length);
+}
+
+static void test_adb_queue_exhaustion(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	unsigned int before = m->queue_failures;
+	int r, result = 0;
+
+	if (!state || !wait_transfer(m, dwc3_ep_from_usb(f->endpoints[0]))) {
+		check(false, "prepare ADB terminal queue rejection");
+		return;
+	}
+	m->fail_queue = f->endpoints[0];
+	m->reject_queues = 32;
+	check(finish_transfer(m, dwc3_ep_from_usb(f->endpoints[0]), NULL, 0),
+	      "complete OUT before persistent queue rejection");
+	r = wait_event_timeout(&state->changed,
+		__atomic_load_n(&state->rx_error, __ATOMIC_ACQUIRE), 2000);
+	check(!r && state->rx_error == EAGAIN && !state->out_pending &&
+	      !state->out_request->queued &&
+	      m->queue_failures - before == ADB_RX_RECOVERY_LIMIT + 1,
+	      "exhausted recovery wakes waiters once with the terminal queue error");
+	if (!r) {
+		r = task_join(state->daemon, &result);
+		if (!r)
+			state->daemon = NULL;
+		check(!r && result == EAGAIN,
+		      "receiver exits with the queue error instead of awaiting a lost completion");
+		check(adb_queue_message(state, ADB_COMMAND_CNXN, 0, 0, NULL, 0) == ESHUTDOWN,
+		      "transmit waiters fail after terminal receive recovery");
+	}
+	m->reject_queues = 0;
+	m->fail_queue = NULL;
 }
 
 static bool bot_submit(composition_model*m,usb_function*f,const uint8_t*cdb,unsigned cdb_length,uint32_t host){
@@ -1279,7 +1318,10 @@ static int composition_selftest(void){
 	test_request_timestamp();
 	test_counter_teardown();
 	check(enumerate(m,1),"enumerate ADB through native DWC3 SETUP and status events");
-	test_adb_cnxn(m);
+	test_adb_cnxn(m, 1);
+	test_adb_cnxn(m, 2);
+	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
+	test_adb_queue_exhaustion(m);
 	usb_ctrlrequest feature={.bRequest=USB_REQ_SET_FEATURE,.wValue=usb_cpu_to_le16(USB_DEVICE_U1_ENABLE)};
 	check(model_control(m,feature,NULL,0,NULL),"enable SuperSpeed U1 before switching");
 	feature.wValue=usb_cpu_to_le16(USB_DEVICE_U2_ENABLE);

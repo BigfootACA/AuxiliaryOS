@@ -23,6 +23,7 @@
 #define ADB_RSA_SIGNATURE_SIZE 256U
 #define ADB_AUTH_SIGNATURE_MAX 16U
 #define ADB_AUTH_TIMEOUT_MS 60000U
+#define ADB_RX_RECOVERY_LIMIT 8U
 
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
@@ -132,6 +133,7 @@ struct adb_state {
 	uint64_t wake_latency_ms;
 	uint64_t wake_max_latency_ms;
 	bool queue_error;
+	int rx_error;
 	ipcbus_kproperty*counters_property;
 };
 

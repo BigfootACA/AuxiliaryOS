@@ -447,32 +447,49 @@ static void adb_process_rx(adb_state *state)
 static int adb_rearm_out(adb_state *state)
 {
 	usb_ep *ep = state->function->endpoints[0];
+	enum { RX_SUBMIT, RX_RESTORE, RX_FAILED } phase = RX_SUBMIT;
+	unsigned int recoveries = 0;
+	uintn_t flags;
 	int r;
 
 	if ((r = mutex_lock(&state->rx_lock)))
 		return r;
-	r = adb_queue_out(state);
-
-	if (!r) {
-		state->queue_error = false;
+	r = state->rx_error;
+	if (r)
 		goto out;
+	while (phase != RX_FAILED) {
+		if (!state->configured) {
+			r = ESHUTDOWN;
+			break;
+		}
+		switch (phase) {
+		case RX_SUBMIT:
+			r = adb_queue_out(state);
+			if (!r)
+				goto out;
+			if (!recoveries)
+				log_warn("ADB receive queue failed: %s", strerror(r));
+			phase = recoveries < ADB_RX_RECOVERY_LIMIT ? RX_RESTORE : RX_FAILED;
+			break;
+		case RX_RESTORE:
+			/* Rejection has no callback; a checked reset permits a new submission. */
+			r = usb_ep_disable(ep);
+			if (!r && state->configured)
+				r = usb_ep_enable(ep, &state->out_descriptor, NULL);
+			recoveries++;
+			phase = r ? RX_FAILED : RX_SUBMIT;
+			break;
+		case RX_FAILED:
+			break;
+		}
 	}
-	if (!state->configured || state->queue_error)
-		goto out;
-	state->queue_error = true;
-	log_warn("ADB receive queue failed: %s (queued %u allocated %u)",
-		 strerror(r), state->out_request->queued,
-		 state->out_request->allocated);
-	/* A rejected request has no completion to wait for: restore an idle OUT. */
-	if ((r = usb_ep_disable(ep)) || !state->configured) {
-		r = r ?: ESHUTDOWN;
-		goto out;
-	}
-	if ((r = usb_ep_enable(ep, &state->out_descriptor, NULL)))
-		goto out;
-	r = adb_queue_out(state);
-	if (!r)
-		state->queue_error = false;
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	state->transport_error = true;
+	__atomic_store_n(&state->rx_error, r, __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	log_warn("ADB receive stopped after %u recoveries: %s", recoveries, strerror(r));
+	wait_queue_wake_all(&state->changed);
+	complete(&state->rx_ready);
 out:
 	mutex_unlock(&state->rx_lock);
 	return r;
@@ -484,7 +501,9 @@ static int adb_daemon(void *argument)
 	int r = 0;
 
 	while (state->configured) {
-		(void)wait_for_completion_handoff(&state->rx_ready);
+		r = wait_for_completion_handoff(&state->rx_ready);
+		if (r)
+			break;
 		if (!state->configured)
 			break;
 		if (state->out_completed_ms) {
@@ -531,7 +550,9 @@ static int adb_daemon(void *argument)
 			state->token_valid = false;
 			(void)adb_protocol_authorized(state);
 		}
-		(void)adb_rearm_out(state);
+		r = adb_rearm_out(state);
+		if (r)
+			break;
 	}
 	adb_protocol_reset(state);
 	return r;
@@ -634,6 +655,7 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	state->wake_latency_ms = 0;
 	state->wake_max_latency_ms = 0;
 	state->queue_error = false;
+	state->rx_error = 0;
 	state->configured = true;
 	(void)adb_counters_publish(state);
 	state->daemon = task_create_kernel_ex("adbd", adb_daemon, state,
@@ -648,10 +670,7 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 		state->daemon = NULL;
 		goto fail_start;
 	}
-	if ((r = mutex_lock(&state->rx_lock)))
-		goto fail_start;
-	r = adb_queue_out(state);
-	mutex_unlock(&state->rx_lock);
+	r = adb_rearm_out(state);
 	if (r) {
 fail_start:
 		adb_trace(state, "config-fail", r, 0);
