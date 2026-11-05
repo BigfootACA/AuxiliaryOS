@@ -61,7 +61,7 @@ def run():
         send(
             f"efi run --runtime {runtime} /efi/Linux.efi "
             "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
-            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr "
+            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr usb_gadget_functions=adb "
             f"acpi={'off' if args.mode == 'dt' else 'force'}\n"
         )
         state = "handoff"
