@@ -16,6 +16,7 @@
 #define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
 #define DESKTOP_SESSION_POLL_MS 50U
 #define DESKTOP_SESSION_STOP_GRACE_MS 1000U
+#define DESKTOP_SESSION_BOOTMENU_APP "/usr/share/auxiliaryos/apps/bootmenu.desktop"
 /* How long the rest wait for imaged to serve before starting without it. */
 #define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
 
@@ -165,6 +166,7 @@ extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
 extern void desktop_session_continue_menu(desktop_session *session);
+extern void desktop_session_check_bootmenu(desktop_session_options*options,const char*path);
 extern int desktop_session_shutdown(desktop_session*session);
 extern bool desktop_session_running(const desktop_session*session);
 

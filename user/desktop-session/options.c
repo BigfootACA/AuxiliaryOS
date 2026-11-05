@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
 #include<limits.h>
@@ -11,6 +12,13 @@
 #include<unistd.h>
 
 #define DESKTOP_SESSION_INPUT_INITIAL_CAPACITY 8U
+
+void desktop_session_check_bootmenu(desktop_session_options*options,const char*path){
+	if(!options->bootmenu||!access(path,R_OK))return;
+	aux_log(AUX_LOG_ERR,"desktop-session","boot menu app %s unavailable: %s; starting desktop",
+		path,strerror(errno));
+	options->bootmenu=false;
+}
 
 static int session_copy(char*destination,size_t capacity,const char*source){
 	size_t length;

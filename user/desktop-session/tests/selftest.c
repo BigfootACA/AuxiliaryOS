@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 #include<sys/window.h>
 #include<sys/wait.h>
 
@@ -623,6 +624,32 @@ static void test_image_daemon(void){
 	stop_session();
 }
 
+static void test_bootmenu_resources(void){
+	char path[]="/tmp/desktop-session-menu-XXXXXX";
+	int descriptor=mkstemp(path);
+	check(descriptor>=0,"create readable boot menu app fixture");
+	if(descriptor<0)return;
+	close(descriptor);
+	reset_options(&options);
+	options.bootmenu=true;
+	desktop_session_check_bootmenu(&options,path);
+	check(options.bootmenu,"a readable boot menu app preserves menu startup");
+	check(!unlink(path),"remove boot menu app fixture");
+	desktop_session_check_bootmenu(&options,path);
+	check(!options.bootmenu,"a missing boot menu app selects the desktop");
+	desktop_session_check_bootmenu(&options,path);
+	check(!options.bootmenu,"the missing app is handled only once");
+	options.no_images=true,options.no_notifications=true,options.no_assistive=true;
+	check(!add_fixture_display(&options,"0",0),"allocate fallback display");
+	mock_reset();
+	check(!desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)&&
+		!desktop_session_start(&session)&&mock.spawn_count==2&&
+		!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
+		!strcmp(mock.arguments[1][0],"/bin/desktop-shell"),
+		"missing boot menu resources start the manager and shell immediately");
+	stop_session();
+}
+
 static void test_bootmenu(void){
 	char*argv[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--bootmenu",NULL};
 	pid_t menu;
@@ -734,6 +761,7 @@ int main(void){
 	test_output_removal();
 	test_image_daemon();
 	test_bootmenu();
+	test_bootmenu_resources();
 	test_restart_limit();
 	test_signals_and_once();
 	desktop_session_destroy(&session);

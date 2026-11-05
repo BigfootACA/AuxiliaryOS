@@ -219,6 +219,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
+	desktop_session_check_bootmenu(&options,DESKTOP_SESSION_BOOTMENU_APP);
 	automatic=!options.display_count;
 	options.supervisor_pid=getpid();
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
