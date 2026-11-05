@@ -27,6 +27,8 @@ void arm_write_daif(uintn_t s){
 }
 void arm_disable_irq(void){asm volatile("csrc sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
 void arm_enable_irq(void){asm volatile("csrs sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
+void cpu_disable_interrupt(void){arm_disable_irq();}
+void cpu_enable_interrupt(void){arm_enable_irq();}
 void arm_enable_exceptions(void){asm volatile("csrs sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
 void arm_disable_exceptions(void){asm volatile("csrc sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
 static uintn_t tpidr_kernel[ARRAYLEN(cpus_virt_map)];
