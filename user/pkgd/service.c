@@ -17,6 +17,8 @@
 #include<sys/mman.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<poll.h>
+#include<time.h>
 #include<unistd.h>
 
 #define PKGD_INDEX_MAX (4U*1024U*1024U)
@@ -78,6 +80,24 @@ static volatile sig_atomic_t app_child_event;
 static bool namespace_reconcile_pending,namespace_reconcile_reported;
 static bool namespace_reconcile_startup;
 static int namespace_reconcile_error;
+static int admitted;
+static volatile int*service_stop;
+static int service_bus=-1;
+static uint64_t active_call;
+static bool request_canceled;
+
+static bool admit(void){
+	if(__atomic_exchange_n(&admitted,1,__ATOMIC_ACQUIRE)){errno=EBUSY;return false;}
+	return true;
+}
+
+static void release(void){__atomic_store_n(&admitted,0,__ATOMIC_RELEASE);}
+
+static bool request_alive(void){
+	if(service_bus>=0)(void)ipcbus_poll(service_bus,0);
+	if(request_canceled||(service_stop&&*service_stop)){errno=ECANCELED;return false;}
+	return true;
+}
 
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
@@ -126,16 +146,13 @@ static void app_child_track(pid_t pid,uid_t uid){
 
 static void app_children_reap(int bus){
 	pkgd_app_child**at;
-	pid_t pid;
-	while((pid=waitpid(-1,NULL,WNOHANG))>0){
-		for(at=&app_children;*at;){
-			pkgd_app_child*child=*at;
-			if(child->pid!=pid){at=&child->next;continue;}
-			if(conf_namespace_unregister_client(bus,child->pid,child->uid)<0&&
-			   errno!=ENOENT&&errno!=ECONNREFUSED)
-				report_error("unregister application process",errno);
-			*at=child->next;free(child);break;
-		}
+	for(at=&app_children;*at;){
+		pkgd_app_child*child=*at;pid_t pid=waitpid(child->pid,NULL,WNOHANG);
+		if(!pid||(pid<0&&errno!=ECHILD)){at=&child->next;continue;}
+		if(conf_namespace_unregister_client(bus,child->pid,child->uid)<0&&
+		   errno!=ENOENT&&errno!=ECONNREFUSED)
+			report_error("unregister application process",errno);
+		*at=child->next;free(child);
 	}
 	app_child_event=0;
 }
@@ -196,35 +213,20 @@ static int read_small_file(const char*path,void**data,size_t*length,size_t limit
 	close(fd);((char*)buffer)[used]=0;*data=buffer;*length=used;return 0;
 }
 
-static int snapshot_fd(int fd,void**data,size_t*length,int*snapshot){
-	struct stat st;void*buffer;size_t used=0;int copy=-1;
+static int snapshot_fd(int fd,void**data,size_t*length){
+	struct stat st;void*buffer;size_t used=0;
 	STAGE("snapshot-stat");
 	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<22||
 	   (uint64_t)st.st_size>PKGD_ARCHIVE_MAX){errno=EINVAL;return -1;}
 	if(!(buffer=malloc((size_t)st.st_size)))return -1;
-	STAGE("snapshot-memfd");
-	if((copy=memfd_create("pkgd-archive",MFD_CLOEXEC|MFD_ALLOW_SEALING))<0||
-	   ftruncate(copy,st.st_size)<0)goto fail;
 	STAGE("snapshot-copy");
 	while(used<(size_t)st.st_size){
 		ssize_t got=pread(fd,(char*)buffer+used,(size_t)st.st_size-used,(off_t)used);
 		if(got<=0)goto fail;
-		if(write_all(copy,(char*)buffer+used,(size_t)got)<0)goto fail;
 		used+=(size_t)got;
 	}
-	STAGE("snapshot-seal");
-	if(fcntl(copy,F_ADD_SEALS,F_SEAL_SEAL|F_SEAL_SHRINK|F_SEAL_GROW)<0)goto fail;
-	STAGE("snapshot-read");
-	if(lseek(copy,0,SEEK_SET)<0)goto fail;
-	used=0;
-	while(used<(size_t)st.st_size){
-		ssize_t got=read(copy,(char*)buffer+used,(size_t)st.st_size-used);
-		if(got<=0){errno=EIO;goto fail;}
-		used+=(size_t)got;
-	}
-	*data=buffer;*length=used;*snapshot=copy;return 0;
+	*data=buffer;*length=used;return 0;
 fail:
-	if(copy>=0)close(copy);
 	free(buffer);return -1;
 }
 
@@ -1124,43 +1126,67 @@ static const pkgd_config*record_app(const pkgd_record*record){
 	return NULL;
 }
 
-static int confirm(int bus,const char*action,const char*subject){
-	ipcbus_writer writer;ipcbus_result reply={0};
+typedef struct prompt_result{bool done;int error;int64_t choice;}prompt_result;
+
+static void prompt_done(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	prompt_result*result=opaque;(void)bus;(void)handle;
+	result->done=true;result->error=msg->error?msg->error:msg->status<0?-msg->status:0;
+	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"choice"),&result->choice);
+}
+
+static int confirm_at(int bus,const char*path,const char*action,const char*subject,unsigned timeout){
+	ipcbus_writer writer;prompt_result reply={.choice=-1};int prompt;
 	if(bus<0){errno=EINVAL;return -1;}
+	if((prompt=ipcbus_create())<0)return -1;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"kind");ipcbus_write_string(&writer,"confirmation");
 	ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,action);
 	ipcbus_write_key(&writer,"body");ipcbus_write_string(&writer,subject);
 	ipcbus_write_key(&writer,"choices");ipcbus_write_array_begin(&writer);
 	ipcbus_write_string(&writer,"Cancel");ipcbus_write_string(&writer,"Allow");ipcbus_write_array_end(&writer);
-	ipcbus_write_key(&writer,"timeout");ipcbus_write_int(&writer,120000);
+	ipcbus_write_key(&writer,"timeout");ipcbus_write_int(&writer,timeout);
 	ipcbus_write_key(&writer,"remember");ipcbus_write_bool(&writer,false);ipcbus_write_map_end(&writer);
-	int result=ipcbus_call_method_writer(bus,"/system/portal","Request",&writer,&reply);ipcbus_writer_fini(&writer);
-	if(result<0||reply.status<0){errno=result<0?errno:-reply.status;ipcbus_result_release(bus,&reply);return -1;}
-	int64_t choice=-1;(void)ipcbus_view_int(ipcbus_view_get(reply.value,"choice"),&choice);
-	ipcbus_result_release(bus,&reply);
-	if(choice!=1){errno=EPERM;return -1;}
+	int result=ipcbus_call_method_async_writer(prompt,path,"Request",&writer,(int)timeout+1000,prompt_done,&reply);
+	ipcbus_writer_fini(&writer);
+	if(result<0){int saved=errno;ipcbus_destroy(prompt);errno=saved;return -1;}
+	while(!reply.done&&!request_canceled&&!(service_stop&&*service_stop)){
+		if(service_bus>=0)(void)ipcbus_poll(service_bus,0);
+		if(ipcbus_poll(prompt,50)<0&&errno!=EINTR){reply.error=errno;break;}
+	}
+	int saved=reply.error?reply.error:request_canceled||(service_stop&&*service_stop)?ECANCELED:
+		!reply.done||reply.choice!=1?EPERM:0;
+	ipcbus_destroy(prompt);
+	if(saved){errno=saved;return -1;}
 	return 0;
+}
+
+static int confirm(int bus,const char*action,const char*subject){
+	return confirm_at(bus,"/system/portal",action,subject,PKGD_PROMPT_TIMEOUT);
 }
 
 static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	pkgd_record*records=NULL,*record=calloc(1,sizeof(*record)),*existing=NULL;
 	size_t count=0,next_count,replace=0;
-	void*data=NULL;size_t length=0;int dirfd=-1,snapshot=-1,result=-1,failure=0;
+	void*data=NULL;size_t length=0;int dirfd=-1,result=-1,failure=0;
 	bool begun=false,replacing=false;
 	char stage_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX],old_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];
 	char old_root[PKGD_ROOT_MAX]={0};
 	char*json=NULL;char*descriptor=NULL;
 	pkgd_transaction transaction={0};
+	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
 	if(!record){errno=ENOMEM;goto done;}
 	STAGE("snapshot");
-	if(snapshot_fd(fd,&data,&length,&snapshot)<0)goto done;
+	if(snapshot_fd(fd,&data,&length)<0)goto done;
 	STAGE("validate");
 	if(pkgd_archive_validate(data,length,&record->manifest,record->hash)<0)goto done;
+	STAGE("authenticate");
+	if(pkgd_archive_authenticate(bus,data,length)<0)goto done;
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
 	if(record_find(records,count,record->manifest.id,&existing)==0){
+		if(uid&&existing->owner!=uid){errno=EACCES;goto done;}
+		if(existing->owner!=uid){record->owner=existing->owner;record->group=existing->group;}
 		if(existing->manifest.code>record->manifest.code){errno=EINVAL;goto done;}
 		if(existing->manifest.code==record->manifest.code){errno=EEXIST;goto done;}
 		replacing=true;replace=(size_t)(existing-records);
@@ -1179,6 +1205,9 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 		if(confirm(bus,"Install package",subject)<0)goto done;
 	}
 	STAGE("stage");
+	if(!request_alive())goto done;
+	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	if(pkgd_archive_authenticate(bus,data,length)<0)goto done;
 	if(store_ready()<0||transient_name(transaction.stage,sizeof(transaction.stage),".stage-")<0)
 		goto done;
 	transaction.kind=PKGD_TRANSACTION_INSTALL;
@@ -1231,7 +1260,6 @@ done:
 			report_error("recover package install",errno);
 	}
 	if(dirfd>=0)close(dirfd);
-	if(snapshot>=0)close(snapshot);
 	free(descriptor);free(json);free(data);free(record);free(records);
 	if(result<0)errno=failure;
 	return result;
@@ -1242,14 +1270,18 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	char root_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];int result=-1,failure=0;
 	bool begun=false;
 	pkgd_transaction transaction={0};
+	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
+	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	if(uid){
 		char subject[256];
 		if(format(subject,sizeof(subject),"%s\nsha256 %s",id,record->hash)<0||
-		   confirm(bus,"Remove package",subject)<0){errno=EPERM;goto done;}
+		   confirm(bus,"Remove package",subject)<0)goto done;
 	}
 	if(store_ready()<0||transient_name(transaction.trash,sizeof(transaction.trash),".trash-")<0)
 		goto done;
+	if(!request_alive())goto done;
+	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
 	transaction.kind=PKGD_TRANSACTION_REMOVE;
 	strcpy(transaction.root,record->root);
 	strcpy(transaction.old_root,record->root);
@@ -1283,6 +1315,27 @@ typedef struct launch_child{
 static launch_child children[PKGD_MAX];
 static size_t child_count;
 
+static uint64_t now_ms(void){
+	struct timespec time;
+	if(clock_gettime(CLOCK_MONOTONIC,&time)<0)return 0;
+	return (uint64_t)time.tv_sec*1000+(uint64_t)time.tv_nsec/1000000;
+}
+
+static int child_stop(pid_t pid,bool force){
+	uint64_t deadline=now_ms()+(force?1000:2000);bool killed=force;
+	if(kill(pid,force?SIGKILL:SIGTERM)<0&&errno!=ESRCH)return -1;
+	for(;;){
+		pid_t result=waitpid(pid,NULL,WNOHANG);
+		if(result==pid||(result<0&&errno==ECHILD))return 0;
+		if(result<0&&errno!=EINTR)return -1;
+		if(now_ms()>=deadline){
+			if(killed){errno=ETIMEDOUT;return -1;}
+			(void)kill(pid,SIGKILL);killed=true;deadline=now_ms()+1000;
+		}
+		(void)poll(NULL,0,10);
+	}
+}
+
 static void launch_reap(void){
 	for(size_t i=0;i<child_count;){
 		int status;
@@ -1301,7 +1354,7 @@ static int package_stop(const char*id,bool force){
 	launch_reap();
 	for(size_t i=0;i<child_count;){
 		if(strcmp(children[i].id,id)){i++;continue;}
-		(void)kill(children[i].pid,force?SIGKILL:SIGTERM);
+		if(child_stop(children[i].pid,force)<0)return -1;
 		children[i]=children[--child_count];
 	}
 	return 0;
@@ -1315,8 +1368,10 @@ typedef struct clear_dirent{
 	char name[];
 }clear_dirent;
 
-static int clear_tree(int dir,const char*name){
+static int clear_tree(int dir,const char*name,unsigned depth,unsigned*remaining){
 	struct stat st;
+	if(depth>PKGD_PATH_DEPTH_MAX||!*remaining){errno=EFBIG;return -1;}
+	(*remaining)--;
 	if(fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)<0)return errno==ENOENT?0:-1;
 	if(S_ISDIR(st.st_mode)){
 		char entries[512];
@@ -1338,12 +1393,13 @@ static int clear_tree(int dir,const char*name){
 				offset+=entry->record_length;
 				if(entry->name[0]=='.'&&(!entry->name[1]||
 				   (entry->name[1]=='.'&&!entry->name[2])))continue;
-				if(clear_tree(fd,entry->name)<0){result=-1;break;}
+				if(clear_tree(fd,entry->name,depth+1,remaining)<0){result=-1;break;}
 			}
 			if(result<0)break;
 		}
 		close(fd);
 		if(result<0)return -1;
+		return unlinkat(dir,name,AT_REMOVEDIR);
 	}
 	return unlinkat(dir,name,0);
 }
@@ -1354,10 +1410,11 @@ static int package_clear(const char*id){
 		free(records);return -1;
 	}
 	free(records);
-	(void)package_stop(id,true);
+	if(package_stop(id,true)<0)return -1;
 	int dir=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(dir<0)return errno==ENOENT?0:-1;
-	int result=clear_tree(dir,id);
+	unsigned remaining=PKGD_ENTRY_COUNT_MAX;
+	int result=clear_tree(dir,id,0,&remaining);
 	close(dir);
 	return result;
 }
@@ -1372,6 +1429,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
+	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
+	uid=record->owner;gid=record->group;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
 	for(size_t i=0;i<record->manifest.activity_count;i++)
@@ -1383,6 +1442,15 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(rootfd<0)goto done;
 	struct stat st;
 	if(fstat(rootfd,&st)<0||st.st_uid!=0){errno=EACCES;goto done;}
+	int archivefd=openat(rootfd,"archive.zip",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+	void*data=NULL;size_t length=0;char hash[65];
+	pkgd_manifest*verified=calloc(1,sizeof(*verified));
+	int authentic=archivefd>=0&&verified&&snapshot_fd(archivefd,&data,&length)==0&&
+		pkgd_archive_validate(data,length,verified,hash)==0&&!strcmp(hash,record->hash)&&
+		pkgd_archive_authenticate(bus,data,length)==0;
+	if(archivefd>=0)close(archivefd);
+	free(data);free(verified);
+	if(!authentic){errno=EKEYREJECTED;goto done;}
 	zipfd=openat(rootfd,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(zipfd<0)goto done;
 	if(fcntl(zipfd,F_SETFD,0)<0)goto done;
@@ -1399,6 +1467,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		char byte;
 		close(ready[1]);
 		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)_exit(127);
+		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
+		if(poll(&waiting,1,15000)<=0)_exit(127);
 		if(read(ready[0],&byte,1)!=1)_exit(127);
 		execv(args[0],args);_exit(127);
 	}
@@ -1408,9 +1478,10 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
 		children[child_count++].pid=child;
 		app_child_event=0;
-	}else if(errno!=ENOENT&&errno!=ECONNREFUSED)
-		report_error("register application process",errno);
-	if(write(ready[1],"x",1)!=1){kill(child,SIGKILL);goto done;}
+	}else{
+		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
+	}
+	if(write(ready[1],"x",1)!=1){(void)child_stop(child,true);goto done;}
 	close(ready[1]);ready[1]=-1;
 	result=0;
 done:
@@ -1421,10 +1492,11 @@ done:
 	free(records);return result;
 }
 
-static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t count,bool apps){
+static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t count,bool apps,uid_t uid){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);ipcbus_write_array_begin(&writer);
 	for(size_t i=0;i<count;i++){
 		const pkgd_record*record=records+i;
+		if(uid&&record->owner!=uid)continue;
 		const pkgd_config*app=record_app(record);
 		if(apps&&(!app||!record->registered))continue;
 		ipcbus_write_map_begin(&writer);
@@ -1457,15 +1529,16 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 	return result<0?-errno:0;
 }
 
-static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL;char id[PKGD_ACTIVITY_ID_MAX],activity[PKGD_ACTIVITY_ID_MAX];
 	size_t count=0;int32_t result=-ENOSYS;enum pkgd_method operation=(enum pkgd_method)(uintptr_t)opaque;
 	if(!call||!msg)return -EINVAL;
 	if(operation==PKGD_METHOD_LIST){
-		result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,false);
+		result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,false,msg->uid);
 		goto done;
 	}
 	if(operation==PKGD_METHOD_INSTALL){
+		if(!pkgd_installer(bus,msg->uid))return -EACCES;
 		int fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"fd"));
 		if(fd<0)return -EINVAL;
 		result=install_fd(bus,msg->uid,msg->gid,fd)<0?-errno:0;close(fd);
@@ -1486,18 +1559,24 @@ static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opa
 		(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"force"),&force);
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   !pkgd_identifier_valid(id))return -EINVAL;
-		return package_stop(id,force)<0?-errno:0;
+		pkgd_record*record=NULL;
+		if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){result=-errno;goto done;}
+		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_stop(id,force)<0?-errno:0;
+		goto done;
 	}
 	if(operation==PKGD_METHOD_CLEAR){
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   !pkgd_identifier_valid(id))return -EINVAL;
-		return package_clear(id)<0?-errno:0;
+		pkgd_record*record=NULL;
+		if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){result=-errno;goto done;}
+		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_clear(id)<0?-errno:0;
+		goto done;
 	}
 done:
 	free(records);return result;
 }
 
-static int32_t apps_register(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+static int32_t apps_register_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL,*record=NULL;char id[PKGD_ACTIVITY_ID_MAX],descriptor[PKGD_PATH_MAX],expected[PKGD_PATH_MAX];
 	size_t count=0;int32_t result=0;(void)bus;(void)call;(void)opaque;
 	if(msg->uid)return -EPERM;
@@ -1518,13 +1597,13 @@ done:
 	free(records);return result;
 }
 
-static int32_t apps_list(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+static int32_t apps_list_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL;size_t count=0;int32_t result;(void)bus;(void)msg;(void)opaque;
-	result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,true);
+	result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,true,msg->uid);
 	free(records);return result;
 }
 
-static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+static int32_t apps_unregister_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL,*record=NULL;char id[PKGD_ACTIVITY_ID_MAX];size_t count=0;int32_t result=0;
 	(void)bus;(void)call;(void)opaque;
 	if(msg->uid)return -EPERM;
@@ -1542,10 +1621,61 @@ done:
 	free(records);return result;
 }
 
+static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque,ipcbus_method_cb handler){
+	if(!admit())return -EBUSY;
+	active_call=ipcbus_call_id(call);request_canceled=false;
+	int32_t result=handler(bus,call,msg,opaque);
+	active_call=0;release();return result;
+}
+
+static void canceled(int bus,int method,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)method;(void)opaque;
+	if(active_call&&active_call==msg->call_id)request_canceled=true;
+}
+
+static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	return dispatch(bus,call,msg,opaque,method_locked);
+}
+
+static int mutation_method(int bus,const char*name,pkgd_method operation){
+	int handle=ipcbus_create_method_ex(bus,PKGD_PATH,name,IPCBUS_REG_CANCEL,method,(void*)(uintptr_t)operation);
+	return handle<0?-1:ipcbus_method_on_cancel(handle,canceled);
+}
+
+static int32_t apps_register(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	return dispatch(bus,call,msg,opaque,apps_register_locked);
+}
+
+static int32_t apps_list(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	return dispatch(bus,call,msg,opaque,apps_list_locked);
+}
+
+static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	return dispatch(bus,call,msg,opaque,apps_unregister_locked);
+}
+
 #ifdef PKGD_TEST
-int pkgd_test_install(int fd){return install_fd(-1,0,0,fd);}
-int pkgd_test_remove(const char*id){return remove_id(-1,0,id);}
-int pkgd_test_recover(void){return transaction_recover();}
+int pkgd_test_admit(void){return admit()?0:-1;}
+void pkgd_test_release(void){release();}
+int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
+int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
+int pkgd_test_install(int fd){
+	if(!admit())return -1;
+	int bus=ipcbus_create(),result=bus<0?-1:install_fd(bus,0,0,fd),saved=errno;
+	if(bus>=0)ipcbus_destroy(bus);
+	release();errno=saved;return result;
+}
+int pkgd_test_remove(const char*id){
+	if(!admit())return -1;
+	int bus=ipcbus_create(),result=bus<0?-1:remove_id(bus,0,id),saved=errno;
+	if(bus>=0)ipcbus_destroy(bus);
+	release();errno=saved;return result;
+}
+int pkgd_test_recover(void){
+	if(!admit())return -1;
+	int result=transaction_recover(),saved=errno;
+	release();errno=saved;return result;
+}
 int pkgd_test_namespaces_settle(int bus){
 	namespace_reconcile_pending=true;
 	return app_namespaces_settle(bus);
@@ -1553,6 +1683,7 @@ int pkgd_test_namespaces_settle(int bus){
 int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
 int pkgd_test_namespaces_error(void){return namespace_reconcile_error;}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
+int pkgd_test_startup(void){int stop=1;return pkgd_service(&stop);}
 int pkgd_test_entry(const char*id,int64_t*code,char hash[65]){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){
@@ -1581,6 +1712,7 @@ static int publish_policy(int bus){
 	uint64_t memory=memory_total_bytes();
 	pkgd_instance_policy policy;ipcbus_value*version=ipcbus_value_int(PKGD_FRAMEWORK_VERSION);
 	ipcbus_writer writer;const char*class_name;int result=-1;
+	if(FAULT(PKGD_FAULT_STARTUP_CLAIM)){errno=EBUSY;goto done;}
 	if(!version||pkgd_instance_policy_init(&policy,memory,1)<0)goto done;
 	if(ipcbus_create_property(bus,PKGD_PATH,"FrameworkVersion",IPCBUS_PROP_READONLY,version,NULL,NULL)<0)goto done;
 	switch(policy.memory_class){
@@ -1605,11 +1737,16 @@ done:
 int pkgd_service(volatile int*stop){
 	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
-	if(transaction_recover()<0)return -1;
+	service_stop=stop;
+	if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return -1;
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
+	if(ipcbus_set_policy(bus,PKGD_PATH,0,-1)<0||ipcbus_set_policy(bus,PKGD_APPS_PATH,0,-1)<0||
+	   ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
+	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
 	namespace_reconcile_startup=true;
 	namespace_reconcile_pending=true;
 	for(unsigned attempt=0;attempt<100;attempt++){
@@ -1617,9 +1754,9 @@ int pkgd_service(volatile int*stop){
 		if(usleep(10000)<0)break;
 	}
 	namespace_reconcile_startup=false;
-	if(ipcbus_create_method(bus,PKGD_PATH,"Install",method,(void*)(uintptr_t)PKGD_METHOD_INSTALL)<0||
+	if(mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
-	   ipcbus_create_method(bus,PKGD_PATH,"Remove",method,(void*)(uintptr_t)PKGD_METHOD_REMOVE)<0||
+	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
@@ -1628,11 +1765,19 @@ int pkgd_service(volatile int*stop){
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Unregister",apps_unregister,NULL)<0){
 		ipcbus_destroy(bus);return -1;
 	}
+	service_bus=bus;
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
-		if(app_child_event||app_children)app_children_reap(bus);
-		if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
+		if(admit()){
+			if(app_child_event||app_children)app_children_reap(bus);
+			if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
+			release();
+		}
 		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
 	}
-	ipcbus_destroy(bus);return 0;
+	launch_reap();
+	for(size_t i=0;i<child_count;i++)(void)kill(children[i].pid,SIGTERM);
+	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
+	child_count=0;app_children_reap(bus);
+	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;return 0;
 }

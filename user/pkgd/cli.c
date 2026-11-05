@@ -10,7 +10,7 @@
 #include<unistd.h>
 
 static int call_mutation(const char*method,const char*key,const char*value){
-	int bus=ipcbus_create(),result=1;ipcbus_writer writer;ipcbus_result reply={0};
+	int bus=ipcbus_create(),result=1;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0){perror("pkg");return 1;}
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,key);ipcbus_write_string(&writer,value);ipcbus_write_map_end(&writer);
@@ -23,7 +23,7 @@ static int call_mutation(const char*method,const char*key,const char*value){
 
 static int install(const char*path){
 	struct stat st;int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC),bus=-1,result=1;
-	ipcbus_writer writer;ipcbus_result reply={0};
+	ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(fd<0||fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<22||
 	   (uint64_t)st.st_size>PKGD_ARCHIVE_MAX){perror("pkg install");if(fd>=0)close(fd);return 1;}
 	if((bus=ipcbus_create())<0){perror("pkg install");close(fd);return 1;}

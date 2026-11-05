@@ -1,6 +1,7 @@
 name: pkgd
 type: service
-description: Untrusted extension package management
+description: Signed extension package management
+requires: [confd]
 require-by: [core]
 restart:
   mode: always

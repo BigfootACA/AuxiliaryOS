@@ -1,4 +1,4 @@
-target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o \
+target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o \
 	$(O)/user/gui/desktop-entry.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
@@ -8,6 +8,7 @@ target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \
 target-flags-user-pkgd += -fno-lto $(stack-unlimited)
 target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
+$(O)/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o: $(TOPDIR)/user/pkgd/service.c
 target-flags-user-pkg += $(target-flags-user-pkgd)
 target-user-pkgd += $(O)/user/pkgd/main.c.o $(O)/user/pkgd/dispatch.c.o
 target-user-pkgd += $(O)/user/pkgd/cli.c.o $(O)/user/pkgd/android.c.o

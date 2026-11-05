@@ -87,6 +87,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(fdt-shape-dtbs)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
+test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
@@ -200,7 +201,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
-	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@cp $(filter %.zip %.pem,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power
 	@mkdir -p $(TEST_INITRAMFS_DIR)/fdt-shape
 	@cp $(fdt-shape-dtbs) $(TEST_INITRAMFS_DIR)/fdt-shape/

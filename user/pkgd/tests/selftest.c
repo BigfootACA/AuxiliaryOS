@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
+#include<pthread.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -12,6 +13,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<time.h>
 #include<unistd.h>
 
 #define TEST_UID 1001U
@@ -45,6 +47,29 @@ typedef struct selftest_dirent{
 
 static unsigned checks,failures;
 static void check(int ok,const char*message){checks++;if(!ok){failures++;printf("FAIL: %s\n",message);}}
+
+static int security_set(const char*path,const ipcbus_value*value){
+	int bus=ipcbus_create(),result=bus<0?-1:conf_set(bus,PKGD_SECURITY_NS,path,value);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
+static int authenticate_fixture(const char*name);
+
+static bool security_setup(void){
+	char pem[2048];int fd=open("/tests/extpkg/fixtures/signer.pem",O_RDONLY|O_CLOEXEC);
+	ssize_t length=fd<0?-1:read(fd,pem,sizeof(pem)-1);
+	if(fd>=0)close(fd);
+	if(length<=0)return false;
+	pem[length]=0;ipcbus_value*key=ipcbus_value_string(pem),*allowed=ipcbus_value_bool(true);
+	int bus=ipcbus_create();
+	bool result=bus>=0&&pkgd_security_init(bus)==0&&key&&allowed&&
+		conf_set(bus,PKGD_SECURITY_NS,"/keys/selftest",key)==0&&
+		conf_set(bus,PKGD_SECURITY_NS,"/installers/1001",allowed)==0;
+	ipcbus_value_free(key);ipcbus_value_free(allowed);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
 
 static bool confd_available(void){
 	int bus=ipcbus_create();ipcbus_value*info=NULL;
@@ -98,6 +123,33 @@ static const char*fixture(const char*name){
 	if(!access(name,R_OK))return name;
 	snprintf(path,sizeof(paths[0]),"/tests/extpkg/fixtures/%s",name);
 	return path;
+}
+
+static int authenticate_fixture(const char*name){
+	struct stat st;void*data=NULL;int fd=open(fixture(name),O_RDONLY|O_CLOEXEC),bus=-1,result=-1;
+	if(fd<0||fstat(fd,&st)<0||st.st_size<=0||st.st_size>PKGD_ARCHIVE_MAX)goto done;
+	if(!(data=malloc((size_t)st.st_size))||read(fd,data,(size_t)st.st_size)!=st.st_size)goto done;
+	if((bus=ipcbus_create())>=0)result=pkgd_archive_authenticate(bus,data,(size_t)st.st_size);
+done:
+	free(data);if(fd>=0)close(fd);if(bus>=0)ipcbus_destroy(bus);return result;
+}
+
+static void authenticity_tests(void){
+	check(authenticate_fixture("hello-world.zip")==0,"trusted signature authenticates manifest and content");
+	check(authenticate_fixture("unsigned.zip")<0,"unsigned package is rejected by default");
+	check(authenticate_fixture("tampered-manifest.zip")<0,"changed manifest with a valid ZIP CRC is rejected");
+	check(authenticate_fixture("tampered-content.zip")<0,"changed executable content with a valid ZIP CRC is rejected");
+	check(authenticate_fixture("wrong-key.zip")<0,"signature made by another valid P-256 key is rejected");
+	ipcbus_value*invalid=ipcbus_value_string("untrusted"),*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
+	check(invalid&&security_set("/keys/selftest",invalid)==0&&authenticate_fixture("hello-world.zip")<0,
+		"untrusted public key fails closed");
+	check(security_setup(),"restore the trusted public key");
+	check(allowed&&security_set("/developer",allowed)==0&&authenticate_fixture("unsigned.zip")==0,
+		"explicit root developer policy permits unsigned packages");
+	check(authenticate_fixture("tampered-content.zip")<0,"developer policy still rejects invalid signatures");
+	check(denied&&security_set("/developer",denied)==0&&authenticate_fixture("unsigned.zip")<0,
+		"disabling developer policy rejects unsigned packages immediately");
+	ipcbus_value_free(invalid);ipcbus_value_free(allowed);ipcbus_value_free(denied);
 }
 
 static void rejects_manifest(const char*message,const char*json){
@@ -439,7 +491,7 @@ static void direct_zipfs_tests(void){
 }
 
 static int call_status(const char*path,const char*name,ipcbus_writer*writer){
-	int bus=ipcbus_create(),status;ipcbus_result reply={0};
+	int bus=ipcbus_create(),status;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0)return -errno;
 	int result=ipcbus_call_method_writer(bus,path,name,writer,&reply);
 	status=result<0?-errno:reply.status;
@@ -599,12 +651,146 @@ static int child_apps_call(const char*name,const char*id,const char*descriptor){
 }
 
 static int service_install_fd(int fd){
-	int bus=ipcbus_create(),result=-1;ipcbus_writer writer;ipcbus_result reply={0};
+	int bus=ipcbus_create(),result=-1;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0)return -1;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);ipcbus_write_map_end(&writer);
 	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)>=0&&reply.status>=0)result=0;
 	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);return result;
+}
+
+static int package_status(const char*method,const char*id){
+	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+	ipcbus_write_map_end(&writer);int result=call_status(PKGD_PATH,method,&writer);
+	ipcbus_writer_fini(&writer);return result;
+}
+
+static void authorization_tests(const char*source,bool installed){
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(1002)<0||setuid(1002)<0)_exit(1);
+		ipcbus_value*value=ipcbus_value_bool(true);
+		bool ok=value&&security_set("/developer",value)<0&&security_set("/installers/1002",value)<0;
+		ipcbus_value_free(value);
+		int fd=open(source,O_RDONLY|O_CLOEXEC);
+		ok=ok&&fd>=0&&service_install_fd(fd)<0;
+		if(fd>=0)close(fd);
+		ok=ok&&package_status("Remove","hello-world")==-EACCES;
+		if(installed)ok=ok&&launch_status("hello-world","hello-world.main")==-EACCES&&
+			package_status("Stop","hello-world")==-EACCES&&
+			package_status("Clear","hello-world")==-EACCES&&
+			!list_status(PKGD_PATH,"hello-world")&&!enumerate_status("hello-world");
+		_exit(ok?0:1);
+	}
+	check(child>0&&child_exit(child)==0,installed?
+		"another user cannot launch, stop, clear, remove, enumerate or change policy":
+		"unprivileged caller cannot grant itself trust or install without a role");
+}
+
+typedef struct concurrent_call{int fd,result,error;bool remove;}concurrent_call;
+
+static void*concurrent_mutation(void*opaque){
+	concurrent_call*call=opaque;
+	call->result=call->remove?pkgd_test_remove("hello-world"):pkgd_test_install(call->fd);
+	call->error=errno;return NULL;
+}
+
+static void admission_tests(const char*source){
+	int fd=open(source,O_RDONLY|O_CLOEXEC);pthread_t install,remove;
+	concurrent_call first={.fd=fd},second={.remove=true};
+	check(fd>=0&&pkgd_test_admit()==0,"hold the shared index transaction admission");
+	int a=pthread_create(&install,NULL,concurrent_mutation,&first);
+	int b=pthread_create(&remove,NULL,concurrent_mutation,&second);
+	if(!a)pthread_join(install,NULL);
+	if(!b)pthread_join(remove,NULL);
+	pkgd_test_release();if(fd>=0)close(fd);
+	check(!a&&!b&&first.result<0&&second.result<0&&first.error==EBUSY&&second.error==EBUSY,
+		"concurrent install and remove cannot enter an active transaction");
+	check(pkgd_test_admit()==0,"transaction admission is reusable after contention");
+	pkgd_test_release();
+}
+
+static int32_t stalled_prompt(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)call;(void)msg;(void)opaque;return -EIO;
+}
+
+static void timeout_tests(void){
+	struct timespec start,end;int provider=ipcbus_create(),caller=ipcbus_create();
+	int method=provider<0?-1:ipcbus_create_method(provider,"/tests/pkgd-stall","Request",stalled_prompt,NULL);
+	clock_gettime(CLOCK_MONOTONIC,&start);errno=0;
+	int result=caller<0?-1:pkgd_test_confirm(caller),saved=errno;
+	clock_gettime(CLOCK_MONOTONIC,&end);
+	check(method>=0&&result<0&&saved==ETIMEDOUT&&end.tv_sec-start.tv_sec<5,
+		"a portal that never polls cannot hold a prompt past the IPC deadline");
+	if(caller>=0)ipcbus_destroy(caller);
+	if(provider>=0)ipcbus_destroy(provider);
+	int stalled[2];
+	check(pipe(stalled)==0,"create a stalled archive source");
+	check(service_install_fd(stalled[0])<0,"a stalled pipe is rejected before archive input is read");
+	close(stalled[0]);close(stalled[1]);
+	int ready[2];
+	if(pipe(ready)<0){check(0,"create teardown readiness pipe");return;}
+	pid_t child=fork();
+	if(!child){
+		close(ready[0]);signal(SIGTERM,SIG_IGN);(void)write(ready[1],"x",1);
+		for(;;)pause();
+	}
+	close(ready[1]);char byte;
+	check(child>0&&read(ready[0],&byte,1)==1,"start an application that ignores TERM");
+	close(ready[0]);clock_gettime(CLOCK_MONOTONIC,&start);
+	result=child>0?pkgd_test_stop_child(child):-1;
+	clock_gettime(CLOCK_MONOTONIC,&end);
+	check(!result&&end.tv_sec-start.tv_sec<5&&waitpid(child,NULL,WNOHANG)<0&&errno==ECHILD,
+		"application teardown escalates to KILL and reaps within its deadline");
+}
+
+static void concurrent_service_test(const char*source,const char*hash){
+	char subject[256];int fd=open(source,O_RDONLY|O_CLOEXEC);int64_t prompt;
+	snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash);
+	pid_t installer=fork();
+	if(!installer){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(service_install_fd(fd)<0?1:0);
+	}
+	if(fd>=0)close(fd);
+	if(installer<0||!prompt_wait(installer,"Install package",subject,&prompt)){
+		if(installer>0){kill(installer,SIGKILL);child_exit(installer);}
+		check(0,"concurrent install reaches its prompt");return;
+	}
+	pid_t remover=fork();
+	if(!remover){int status=package_status("Remove","hello-world");_exit(!status?0:status==-EBUSY?2:1);}
+	check(answer_prompt(prompt,1)==0,"approve the competing install");
+	int installed=child_exit(installer),removed=remover>0?child_exit(remover):-1;
+	check(!installed&&(removed==0||removed==2),"concurrent service mutations commit or report busy");
+	if(removed==2)check(package_status("Remove","hello-world")==0,"retry the contended removal");
+	check(!store_state(0)&&!pkgd_test_pending(),"competing calls leave no index or journal residue");
+}
+
+static void cancellation_test(const char*source,const char*hash){
+	char subject[256];int64_t prompt;int fd=open(source,O_RDONLY|O_CLOEXEC);
+	snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash);
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(service_install_fd(fd)<0?1:0);
+	}
+	if(fd>=0)close(fd);
+	bool asked=child>0&&prompt_wait(child,"Install package",subject,&prompt);
+	check(asked,"canceled install reaches the approval prompt");
+	if(child>0){kill(child,SIGKILL);child_exit(child);}
+	bool cleared=false;int bus=ipcbus_create();
+	for(unsigned i=0;bus>=0&&i<100;i++){
+		ipcbus_result reply={.timeout_ms=1000};
+		if(ipcbus_call_method(bus,"/system/portal","TestInspect",NULL,&reply)==0&&
+		   reply.status>=0&&!ipcbus_view_count(reply.value))cleared=true;
+		ipcbus_result_release(bus,&reply);
+		if(cleared)break;
+		usleep(10000);
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	check(asked&&cleared&&!store_state(0)&&package_status("Stop","hello-world")==-ENOENT,
+		"disconnect cancels its prompt, releases admission and writes no package state");
 }
 
 static int prepare_package(const char*path){
@@ -807,12 +993,27 @@ static void service_tests(void){
 	}
 	free(manifest);
 	bool lifecycle=confd_available();
+	check(security_setup(),"provision isolated root-controlled package trust policy");
+	authenticity_tests();
+	authorization_tests(install_path,false);
+	admission_tests(install_path);
+	timeout_tests();
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");
 	check(namespace_settle()==0&&
 		!pkgd_test_namespaces_error()&&!pkgd_test_namespaces_pending(),
 		"missing application index is a normal empty package state");
+	static const char*const untrusted[]={"unsigned.zip","tampered-manifest.zip","tampered-content.zip","wrong-key.zip"};
+	for(size_t i=0;i<sizeof(untrusted)/sizeof(untrusted[0]);i++){
+		int fd=open(fixture(untrusted[i]),O_RDONLY|O_CLOEXEC);
+		check(fd>=0&&service_install_fd(fd)<0&&!store_state(0)&&!pkgd_test_pending(),
+			"unauthenticated install writes no package or journal files");
+		if(fd>=0)close(fd);
+	}
 	fault_transaction_tests(install_path,replacement_path);
+	check(namespace_settle()==0,"reconcile namespaces after transaction recovery tests");
+	concurrent_service_test(install_path,hash);
+	cancellation_test(install_path,hash);
 	mutable_fd_test(install_path,mutation_path,hash);
 	check(!store_state(0),"transaction tests leave an empty store");
 	check(child_exit(spawn(bad_argv))!=0,"privileged service rejects an unsafe archive");
@@ -834,6 +1035,7 @@ static void service_tests(void){
 	check(!store_state(0),"non-root install writes nothing before approval");
 	check(answer_prompt(prompt,1)==0,"non-root install approval is accepted");
 	check(child_exit(child)==0,"approved non-root install succeeds");
+	authorization_tests(install_path,true);
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
 	if(lifecycle)check(namespace_exists("app/hello-world"),

@@ -17,6 +17,13 @@
 #define PKGD_EXPANDED_MAX (64U*1024U*1024U)
 #define PKGD_ENTRY_COUNT_MAX 4096U
 #define PKGD_MANIFEST_MAX (1024U*1024U)
+#define PKGD_SECURITY_NS "security/pkgd"
+#define PKGD_CALL_TIMEOUT 150000
+#define PKGD_PROMPT_TIMEOUT 120000
+_Static_assert(PKGD_CALL_TIMEOUT>PKGD_PROMPT_TIMEOUT+16000,
+	"pkgd calls must outlast the approval prompt and archive snapshot");
+#define PKGD_APP_UID_BASE 100000U
+#define PKGD_APP_UID_END 200000U
 
 #ifdef PKGD_TEST
 enum pkgd_fault{
@@ -44,6 +51,7 @@ enum pkgd_fault{
 	PKGD_FAULT_RECOVER_TRASH_REMOVE,
 	PKGD_FAULT_RECOVER_INDEX,
 	PKGD_FAULT_RECOVER_FINISH,
+	PKGD_FAULT_STARTUP_CLAIM,
 };
 
 extern void pkgd_test_fault(unsigned mask);
@@ -56,9 +64,17 @@ extern int pkgd_test_namespaces_settle(int bus);
 extern int pkgd_test_namespaces_pending(void);
 extern int pkgd_test_namespaces_error(void);
 extern int pkgd_test_pending(void);
+extern int pkgd_test_startup(void);
+extern int pkgd_test_admit(void);
+extern void pkgd_test_release(void);
+extern int pkgd_test_confirm(int bus);
+extern int pkgd_test_stop_child(pid_t pid);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
+extern int pkgd_security_init(int bus);
+extern bool pkgd_installer(int bus,uid_t uid);
+extern int pkgd_archive_authenticate(int bus,const void*data,size_t length);
 extern int pkgd_service(volatile int*stop);
 #endif

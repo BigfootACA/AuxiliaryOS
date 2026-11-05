@@ -64,7 +64,8 @@ static int package_path(const char*id){
 }
 
 static int mutation(const char*method,const char*id,bool force){
-	int bus=ipcbus_create(),result=1;ipcbus_writer writer;ipcbus_result reply={0};
+	int bus=ipcbus_create(),result=1;ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0)return pm_error("package service",0,errno);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");
@@ -84,7 +85,7 @@ done:
 
 static int install_package(const char*path){
 	int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC),bus=-1,result=1;
-	ipcbus_writer writer;ipcbus_result reply={0};
+	ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(fd<0){fprintf(stderr,"Failure [%s]\n",strerror(errno));return 1;}
 	if((bus=ipcbus_create())<0)goto done;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
