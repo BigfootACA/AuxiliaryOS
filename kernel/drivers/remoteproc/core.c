@@ -371,9 +371,8 @@ int remoteproc_boot(remoteproc*rproc){
 			goto out;
 		}
 		dev_error(
-			rproc->dev,
-			"remoteproc %s firmware request failed: %s",
-			rproc->name,strerror(r)
+			rproc->dev,"remoteproc %s missing firmware %s: %s",
+			rproc->name,rproc->firmware_name,strerror(r)
 		);
 		goto failed;
 	}
@@ -403,7 +402,20 @@ int remoteproc_boot(remoteproc*rproc){
 			);
 		goto failed;
 	}
-	remoteproc_set_result(rproc,REMOTEPROC_RUNNING,0);
+	uintn_t flags = spinlock_lock_irqsave(&rproc->state_lock);
+
+	if (rproc->state == REMOTEPROC_LOADING) {
+		rproc->state = REMOTEPROC_RUNNING;
+		rproc->last_error = 0;
+	} else {
+		r = EIO;
+	}
+	spinlock_unlock_irqrestore(&rproc->state_lock, flags);
+	if (r) {
+		(void)remoteproc_stop_subdevices(rproc, true);
+		(void)rproc->ops->stop(rproc);
+		goto failed;
+	}
 	release_firmware(fw);
 	mutex_unlock(&rproc->operation_lock);
 	return 0;
@@ -579,7 +591,11 @@ void remoteproc_report_crash(remoteproc*rproc,remoteproc_crash_type type){
 	flags=spinlock_lock_irqsave(&rproc->state_lock);
 	if(rproc->crash_count<UINT_MAX)rproc->crash_count++;
 	rproc->last_crash=type;
-	if(rproc->state==REMOTEPROC_RUNNING)rproc->state=REMOTEPROC_CRASHED;
+	if (rproc->state == REMOTEPROC_RUNNING ||
+	    rproc->state == REMOTEPROC_LOADING) {
+		rproc->state = REMOTEPROC_CRASHED;
+		rproc->last_error = EIO;
+	}
 	spinlock_unlock_irqrestore(&rproc->state_lock,flags);
 	dev_error(rproc->dev,"remote processor %s reported %s",rproc->name,remoteproc_crash_name(type));
 }

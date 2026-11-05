@@ -12,6 +12,13 @@ static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 
 static int noop(remoteproc*rproc){(void)rproc;return 0;}
 static const remoteproc_ops ops={.load=load,.start=noop,.stop=noop};
 
+static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
+	bool*seen=data;
+	static const char diagnostic[]="remoteproc remoteproc-reference-test missing firmware unused.mdt:";
+	if(level==LOG_ERROR&&memmem(text,len,diagnostic,sizeof(diagnostic)-1U))*seen=true;
+	return true;
+}
+
 static bool sysfs_text(const char*path,const char*expected){
 	file*fo=NULL;
 	char buffer[64];
@@ -48,6 +55,8 @@ static int remoteproc_reference_selftest(void){
 	remoteproc rproc,*first=NULL,*second=NULL;
 	uint64_t value[64];
 	size_t length=0;
+	bool firmware_error=false;
+	log_backend*backend=NULL;
 	unsigned passed=0,failed=0;
 	int error=0;
 	#define check(c,s) do{if(c)passed++;else{failed++;log_error("FAIL: %s",s);}}while(0)
@@ -65,7 +74,13 @@ static int remoteproc_reference_selftest(void){
 			 "offline\n"),
 	      "an unstarted processor reports the offline state");
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
-	check(remoteproc_boot(&rproc)==ENOENT,"a missing firmware is not silently accepted");
+	backend=log_register_flush_cb_no_replay(
+		"remoteproc-firmware-error",LOG_ERROR,capture_firmware_error,&firmware_error);
+	check(backend!=NULL,"capture the missing firmware diagnostic");
+	error=backend?remoteproc_boot(&rproc):EIO;
+	if(backend)log_unregister_flush_cb(backend),backend=NULL;
+	check(error==ENOENT,"a missing firmware is not silently accepted");
+	check(firmware_error,"the missing firmware error names the requested image");
 	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/state",
 			 "failed\n"),
 	      "a missing firmware leaves the explicit failed state");
