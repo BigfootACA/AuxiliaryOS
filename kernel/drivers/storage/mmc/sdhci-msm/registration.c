@@ -175,6 +175,7 @@ static int qcom_probe(device *dev)
 	uint32_t version;
 	uint16_t host_version;
 	bool pending;
+	const char*stage="mapping";
 	int r;
 	if(!dev||!(sdhci=dev->data)||!dev->of.match||!dev->res)return ENODEV;
 	memzero(sdhci,sizeof(*sdhci));
@@ -186,16 +187,22 @@ static int qcom_probe(device *dev)
 	if((r=qcom_sdhci_map_resources(dev,sdhci)))goto fail;
 	spinlock_init(&sdhci->lock);
 	spinlock_init(&sdhci->pwr_lock);
+	stage="reset";
 	if((r=qcom_sdhci_get_reset(sdhci)))goto fail;
+	stage="clocks";
 	if((r=qcom_sdhci_get_clocks(sdhci)))goto fail;
+	stage="OPP and interconnects";
 	if((r=qcom_sdhci_power_init(sdhci)))goto fail;
+	stage="pin control";
 	if((r=pinctrl_apply_default(dev)))goto fail;
+	stage="supplies and card GPIOs";
 	if(
 		(r=qcom_sdhci_optional_regulator(dev,"vmmc",&sdhci->vmmc))||
 		(r=qcom_sdhci_optional_regulator(dev,"vqmmc",&sdhci->vqmmc))||
 		(r=qcom_sdhci_optional_gpio(dev,"cd",&sdhci->cd_gpio))||
 		(r=qcom_sdhci_optional_gpio(dev,"wp",&sdhci->wp_gpio))
 	)goto fail;
+	stage="controller setup";
 	sdhci->non_removable=qcom_sdhci_dt_bool(dev,"non-removable");
 	sdhci->broken_cd=qcom_sdhci_dt_bool(dev,"broken-cd");
 	sdhci->disable_wp=qcom_sdhci_dt_bool(dev,"disable-wp");
@@ -316,7 +323,8 @@ static int qcom_probe(device *dev)
 	if(r&&r!=ENOMEDIUM&&r!=ENOTSUP)
 		dev_warn(dev,"card discovery failed: %s",strerror(r));
 	return 0;
-	fail:
+fail:
+	if(r!=EPROBE_DEFER)dev_err(dev,"%s failed: %s",stage,strerror(r));
 	qcom_sdhci_release(sdhci);
 	return r;
 }
