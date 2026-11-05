@@ -89,6 +89,10 @@ extern int qcom_scm_set_download_mode_state(qcom_scm_state*scm,uint32_t mode);
 extern int qcom_scm_set_download_mode_state_with_transport(
 	qcom_scm_state*scm,uint32_t mode,const qcom_scm_test_transport*transport
 );
+extern int qcom_scm_set_boot_addr_state_with_transport(
+	qcom_scm_state*scm,uint64_t entry,uint32_t cpu_mask,uint32_t flags,
+	const qcom_scm_test_transport*transport
+);
 extern int qcom_scm_parse_download_mode(const char*value,uint32_t*mode);
 extern void qcom_scm_panic_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport);
 extern void qcom_scm_panic(void*data,unsigned event);

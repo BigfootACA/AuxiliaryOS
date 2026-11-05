@@ -11,7 +11,11 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/of.h>
 #include<kernel/core/panic.h>
+#include<kernel/soc/cpu.h>
 #include<smccc.h>
+
+#define QCOM_SCM_COLD_BOOT_BITS {0U,BIT(0),BIT(3),BIT(5)}
+#define QCOM_SCM_WARM_BOOT_BITS {BIT(2),BIT(1),BIT(4),BIT(6)}
 
 int qcom_scm_find_dload_address(qcom_scm_state*scm){
 	of_phandle_args args;
@@ -129,6 +133,89 @@ int qcom_scm_set_download_mode(uint32_t mode){
 	r=qcom_scm_set_download_mode_state(scm,mode);
 	qcom_scm_state_release(scm);
 	return r;
+}
+
+static int qcom_scm_set_boot_addr_mc_state_with_transport(
+	qcom_scm_state*scm,uint64_t entry,uint32_t flags,
+	const qcom_scm_test_transport*transport
+){
+	qcom_scm_desc desc={
+		.svc=QCOM_SCM_SVC_BOOT,
+		.cmd=QCOM_SCM_BOOT_SET_ADDR_MC,
+		.arginfo=QCOM_SCM_ARGS(6),
+		.owner=ARM_SMCCC_OWNER_SIP,
+	};
+	if(unlikely(!scm))return EINVAL;
+	if(scm->convention==QCOM_SCM_CONVENTION_LEGACY)return EOPNOTSUPP;
+	desc.args[0]=entry;
+	/* Apply the address to every CPU at every affinity level. */
+	desc.args[1]=UINT64_MAX;
+	desc.args[2]=UINT64_MAX;
+	desc.args[3]=UINT64_MAX;
+	desc.args[4]=UINT64_MAX;
+	desc.args[5]=flags;
+	return qcom_scm_call_state_with_transport(scm,&desc,NULL,false,true,transport);
+}
+
+static int qcom_scm_set_boot_addr_call_state_with_transport(
+	qcom_scm_state*scm,uint64_t entry,uint32_t cpu_mask,uint32_t flags,
+	const qcom_scm_test_transport*transport
+){
+	static const uint8_t cold_bits[QCOM_SCM_BOOT_MAX_CPUS]=QCOM_SCM_COLD_BOOT_BITS;
+	static const uint8_t warm_bits[QCOM_SCM_BOOT_MAX_CPUS]=QCOM_SCM_WARM_BOOT_BITS;
+	const uint8_t*bits=flags==QCOM_SCM_BOOT_MC_FLAG_COLDBOOT?cold_bits:warm_bits;
+	qcom_scm_desc desc={
+		.svc=QCOM_SCM_SVC_BOOT,
+		.cmd=QCOM_SCM_BOOT_SET_ADDR,
+		.arginfo=QCOM_SCM_ARGS(2),
+		.owner=ARM_SMCCC_OWNER_SIP,
+	};
+	uint32_t cpu_flags=0;
+	int r;
+	if(unlikely(!scm))return EINVAL;
+	if(unlikely(cpu_mask&~(BIT(QCOM_SCM_BOOT_MAX_CPUS)-1U)))return EINVAL;
+	for(unsigned cpu=0;cpu<QCOM_SCM_BOOT_MAX_CPUS;cpu++)
+		if(cpu_mask&BIT(cpu))cpu_flags|=bits[cpu];
+	desc.args[0]=cpu_flags;
+	desc.args[1]=entry;
+	r=qcom_scm_set_boot_addr_mc_state_with_transport(scm,entry,flags,transport);
+	if(!r)return 0;
+	if(r!=ENOTSUP&&r!=EOPNOTSUPP)return r;
+	return qcom_scm_call_state_with_transport(scm,&desc,NULL,true,false,transport);
+}
+
+int qcom_scm_set_boot_addr_state_with_transport(
+	qcom_scm_state*scm,uint64_t entry,uint32_t cpu_mask,uint32_t flags,
+	const qcom_scm_test_transport*transport
+){
+	if(unlikely(!scm||(flags!=QCOM_SCM_BOOT_MC_FLAG_COLDBOOT&&
+	   flags!=QCOM_SCM_BOOT_MC_FLAG_WARMBOOT)))return EINVAL;
+	return qcom_scm_set_boot_addr_call_state_with_transport(scm,entry,cpu_mask,flags,transport);
+}
+
+static uint32_t qcom_scm_boot_cpu_mask(void){
+	uint32_t mask=0;
+	for(size_t cpu=0;cpu<ARRAYLEN(cpus_virt_map)&&cpu<QCOM_SCM_BOOT_MAX_CPUS;cpu++)
+		if(cpus_virt_map[cpu])mask|=BIT(cpu);
+	return mask;
+}
+
+static int qcom_scm_set_boot_addr(uint64_t entry,uint32_t flags){
+	qcom_scm_state*scm=qcom_scm_state_acquire(true);
+	int r;
+	if(!scm)return EPROBE_DEFER;
+	r=qcom_scm_set_boot_addr_state_with_transport(scm,entry,
+		qcom_scm_boot_cpu_mask(),flags,NULL);
+	qcom_scm_state_release(scm);
+	return r;
+}
+
+int qcom_scm_set_cold_boot_addr(uint64_t entry){
+	return qcom_scm_set_boot_addr(entry,QCOM_SCM_BOOT_MC_FLAG_COLDBOOT);
+}
+
+int qcom_scm_set_warm_boot_addr(uint64_t entry){
+	return qcom_scm_set_boot_addr(entry,QCOM_SCM_BOOT_MC_FLAG_WARMBOOT);
 }
 
 int qcom_scm_disable_sdi_state_with_transport(qcom_scm_state*scm,const qcom_scm_test_transport*transport){

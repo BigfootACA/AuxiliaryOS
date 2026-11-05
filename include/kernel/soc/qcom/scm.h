@@ -108,9 +108,15 @@ typedef struct qcom_scm_pas_context{
 	((((service)&0x3fU)<<10)|((command)&0x3ffU))
 
 #define QCOM_SCM_SVC_BOOT                    0x01U
+#define QCOM_SCM_BOOT_SET_ADDR               0x01U
 #define QCOM_SCM_BOOT_SDI_CONFIG             0x09U
 #define QCOM_SCM_BOOT_SET_REMOTE_STATE       0x0aU
 #define QCOM_SCM_BOOT_SET_DLOAD_MODE         0x10U
+#define QCOM_SCM_BOOT_SET_ADDR_MC            0x11U
+
+#define QCOM_SCM_BOOT_MAX_CPUS               4U
+#define QCOM_SCM_BOOT_MC_FLAG_COLDBOOT       BIT(1)
+#define QCOM_SCM_BOOT_MC_FLAG_WARMBOOT       BIT(2)
 
 #define QCOM_SCM_DLOAD_MASK                  0x30U
 #define QCOM_SCM_DLOAD_NODUMP                0U
@@ -202,6 +208,8 @@ extern bool qcom_scm_is_call_available(uint32_t service,uint32_t command);
 
 extern int qcom_scm_set_remote_state(uint32_t state,uint32_t id);
 extern int qcom_scm_set_download_mode(uint32_t mode);
+extern int qcom_scm_set_cold_boot_addr(uint64_t entry);
+extern int qcom_scm_set_warm_boot_addr(uint64_t entry);
 extern int qcom_scm_disable_pmic_arbiter(void);
 extern int qcom_scm_deassert_ps_hold(void);
 extern int qcom_scm_io_readl(uint64_t address,uint32_t*value);
