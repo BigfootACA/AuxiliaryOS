@@ -61,7 +61,12 @@ static int smd_edge_signal(qcom_smd_edge*edge){
 }
 
 int qcom_smd_edge_notify(qcom_smd_edge*edge){
+	uintn_t flags;
 	if(unlikely(!edge))return EINVAL;
+	flags=spinlock_lock_irqsave(&edge->lock);
+	for(qcom_smd_channel*channel=edge->channels;channel;channel=channel->next)
+		qcom_smd_channel_irq(channel);
+	spinlock_unlock_irqrestore(&edge->lock,flags);
 	schedule_work(&edge->work);
 	return 0;
 }
@@ -70,11 +75,12 @@ qcom_smd_channel*qcom_smd_find_channel(
 	qcom_smd_edge*edge,const char*name
 ){
 	qcom_smd_channel*channel;
+	uintn_t flags;
 	if(unlikely(!edge||!name))return NULL;
-	spinlock_lock(&edge->lock);
+	flags=spinlock_lock_irqsave(&edge->lock);
 	for(channel=edge->channels;channel;channel=channel->next)
 		if(strcmp(channel->name,name)==0)break;
-	spinlock_unlock(&edge->lock);
+	spinlock_unlock_irqrestore(&edge->lock,flags);
 	return channel;
 }
 
@@ -241,7 +247,7 @@ static void smd_edge_work(work_struct*work){
 static bool smd_edge_irq(unsigned irq,void*private){
 	qcom_smd_edge*edge=private;
 	(void)irq;
-	schedule_work(&edge->work);
+	(void)qcom_smd_edge_notify(edge);
 	return true;
 }
 

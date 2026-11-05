@@ -157,6 +157,7 @@ extern qcom_smd_edge*qcom_smd_register_edge_ops(
 	device*parent,of_node*node,const qcom_smd_smem_ops*ops
 );
 extern int qcom_smd_edge_notify(qcom_smd_edge*edge);
+extern void qcom_smd_channel_irq(qcom_smd_channel*channel);
 extern int qcom_smd_device_create(qcom_smd_channel*channel);
 extern int qcom_smd_device_destroy(qcom_smd_device*device);
 extern const rpmsg_device_ops qcom_smd_device_ops;

@@ -163,6 +163,67 @@ static task*start_task(const char*name,int(*fn)(void*),void*private){
 	return t;
 }
 
+typedef struct smd_handshake_peer{
+	qcom_smd_channel*channel;
+	bool irq;
+}smd_handshake_peer;
+
+static void handshake_work(work_struct*work){
+	(void)work;
+}
+
+static int handshake_peer(void*private){
+	smd_handshake_peer*peer=private;
+	qcom_smd_channel*channel=peer->channel;
+	for(unsigned phase=0;phase<(peer->irq?2U:1U);phase++){
+		qcom_smd_channel_state state=phase?QCOM_SMD_CHANNEL_OPENED:QCOM_SMD_CHANNEL_OPENING;
+		int error=wait_event_timeout(&channel->state_event,
+			qcom_smd_info_get(channel,true,SMD_INFO_STATE)==state,1000);
+		if(error)return error;
+		qcom_smd_info_set(channel,false,SMD_INFO_STATE,state);
+		if(peer->irq)qcom_smd_edge_notify(channel->edge);
+		else schedule_work(&channel->edge->work);
+	}
+	return 0;
+}
+
+static int smd_irq_handshake_cases(void){
+	for(unsigned mode=0;mode<2;mode++){
+		smd_fixture fixture={0};
+		qcom_smd_edge edge={0};
+		qcom_smd_channel*channel;
+		smd_handshake_peer job={.irq=mode!=0};
+		task*peer;
+		int result,code=0;
+		spinlock_init(&edge.lock);
+		INIT_WORK(&edge.work,handshake_work);
+		channel=qcom_smd_channel_create(&edge,"irq-open",fixture.info,
+			sizeof(smd_channel_info_word_pair),true,fixture.tx,fixture.rx,TEST_FIFO_SIZE);
+		if(!check(channel!=NULL,"allocate an IRQ-driven SMD handshake"))return ENOMEM;
+		job.channel=channel;
+		peer=start_task("smd-irq-peer",handshake_peer,&job);
+		if(!check(peer!=NULL,"start a peer that only signals the SMD IRQ")){
+			qcom_smd_channel_destroy(channel);
+			return ENOMEM;
+		}
+		result=qcom_smd_channel_open(channel,1000);
+		check(result==(job.irq?0:ETIMEDOUT),job.irq?
+			"IRQ state changes complete open without edge work refreshing them":
+			"queue-only notification times out without resetting the kernel");
+		check(!task_join(peer,&code)&&!code,"the IRQ handshake peer finishes");
+		if(job.irq)check(
+			qcom_smd_channel_get_state(channel,true)==QCOM_SMD_CHANNEL_OPENED&&
+			qcom_smd_channel_get_state(channel,false)==QCOM_SMD_CHANNEL_OPENED,
+			"both sides reach OPENED using IRQ notifications");
+		else check(qcom_smd_channel_get_state(channel,false)==QCOM_SMD_CHANNEL_CLOSED,
+			"queue-only timeout closes the local channel");
+		log_info("SMD opening control: %s result %d",job.irq?"IRQ refresh":"queue only",result);
+		cancel_work_sync(&edge.work);
+		check(!qcom_smd_channel_destroy(channel),"destroy the IRQ handshake channel");
+	}
+	return 0;
+}
+
 static int smd_ring_cases(void){
 	smd_fixture fixture;
 	qcom_smd_channel*channel;
@@ -413,6 +474,7 @@ static int smd_lifecycle_cases(void){
 }
 
 static int qcom_smd_selftest(void){
+	smd_irq_handshake_cases();
 	smd_ring_cases();
 	smd_flow_cases();
 	smd_lifecycle_cases();
