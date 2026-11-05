@@ -59,7 +59,7 @@ for limit, online in ((0, 1), (1, 1), (2, 2), (16, 8)):
                "-kernel", str(out / "kernel.kern"),
                "-initrd", str(out / "test-initramfs.cpio"),
                "-append", f"loglevel=6 usb_gadget_functions=adb maxcpus={limit} "
-                          "ktest_only=numa poweroff_after_test"]
+                          "driver_selftest=dvfs ktest_only=numa poweroff_after_test"]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             timeout=180, check=False)
     data = result.stdout
@@ -68,6 +68,7 @@ for limit, online in ((0, 1), (1, 1), (2, 2), (16, 8)):
     assert b"kernel boot completed" in data and b"tests finished, powering off" in data
     assert b"PANIC" not in data and b"Unhandled CPU Exception" not in data
     assert re.search(rb"ktest: [0-9]+ passed, 0 failed", data), limit
+    assert re.search(rb"DVFS self test done: [0-9]+ passed, 0 failed", data), limit
     assert len(re.findall(rb"Booting secondary CPU", data)) == online - 1, limit
     if online > 1:
         assert f"started {online - 1}/{online - 1} secondary cpus".encode() in data

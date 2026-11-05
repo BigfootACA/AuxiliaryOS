@@ -29,7 +29,7 @@ static struct fixture{
 	cpufreq_domain*domain;
 	devfreq*df;
 	thermal_device sensor;
-	unsigned index,sets,df_sets,fail_next,gets,fail_get;
+	unsigned index,sets,df_sets,fail_next,gets,fail_get,max_index;
 	uint64_t df_rate,load;
 	int temp[2];
 	bool bad_context,fail_restart;
@@ -65,6 +65,7 @@ static int cpu_set(cpufreq_domain*d,unsigned index){
 	callback_context();
 	if(test.fail_next){test.fail_next--;return EIO;}
 	test.index=index;test.sets++;
+	test.max_index=MAX(test.max_index,index);
 	return 0;
 }
 
@@ -677,6 +678,85 @@ static void boost_tests(void){
 	test.domain=NULL;
 }
 
+static void firmware_limit_tests(void){
+	static uint64_t storage[1024];
+	static fdt tree;
+	static cpu cpus[2];
+	static cpu*members[]={&cpus[0],&cpus[1]};
+	static device dev;
+	cpufreq_domain*domain;
+	tree=storage;
+	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create CPU limit fixture"))return;
+	for(unsigned i=0;i<2;i++){
+		char name[16];
+		snprintf(name,sizeof(name),"cpu%u",i);
+		int node=fdt_add_subnode(tree,0,name);
+		if(node<0||fdt_setprop_u32(tree,node,"max-frequency-khz",i?250000:450000)){
+			check(false,"write per-CPU firmware frequency ceilings");
+			return;
+		}
+	}
+	for(unsigned i=0;i<2;i++){
+		char path[16];
+		snprintf(path,sizeof(path),"/cpu%u",i);
+		cpus[i].of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
+	}
+	dev.of=(of_node){.fdt=&tree,.node=0};
+	cpufreq_domain_config config={.name="dvfs-firmware-test",.dev=&dev,
+		.cpus=members,.cpu_count=2,.opps=opps,.opp_count=ARRAY_SIZE(opps),
+		.ops=&mock_cpu_ops};
+	test.index=2;test.max_index=0;
+	domain=cpufreq_domain_register(&config);
+	if(!check(domain!=NULL,"register CPU domain with firmware ceilings"))return;
+	check(test.index==1,"clamp the inherited hardware rate before publishing a policy");
+	check(!cpufreq_set_governor(domain,"performance")&&test.index==1&&test.max_index<=1,
+		"the strictest CPU ceiling applies before the first governor transition");
+	check(!cpufreq_set_limits(domain,LOW,HIGH)&&test.index==1,
+		"user policy cannot exceed a firmware ceiling between operating points");
+	check(!cpufreq_domain_set_hw_limit(domain,LOW)&&test.index==0,
+		"a hardware limit can further reduce the firmware ceiling");
+	check(!cpufreq_domain_set_hw_limit(domain,0)&&test.index==1,
+		"releasing another limit preserves the firmware ceiling");
+	check(!cpufreq_domain_unregister(domain),"remove firmware limit domain");
+	int node=fdt_path_offset(tree,"/cpu0");
+	check(!fdt_setprop_u32(tree,node,"max-frequency-khz",50000),"write a ceiling below all OPPs");
+	test.index=2;
+	unsigned sets=test.sets;
+	domain=cpufreq_domain_register(&config);
+	check(!domain&&errno==ERANGE&&test.index==2&&test.sets==sets&&!cpufreq_cpu_get_domain(members[0]),
+		"reject ceilings below every OPP without changing hardware or publishing a policy");
+	if(domain)(void)cpufreq_domain_unregister(domain);
+	node=fdt_path_offset(tree,"/cpu0");
+	check(!fdt_setprop_u32(tree,node,"max-frequency-khz",LOW/1000),"write a ceiling equal to the lowest OPP");
+	domain=cpufreq_domain_register(&config);
+	cpufreq_policy policy;
+	check(domain&&!cpufreq_policy_get(domain,&policy)&&policy.min==LOW&&policy.max==LOW&&test.index==0,
+		"an exact ceiling leaves one usable OPP and clamps before publication");
+	if(domain)(void)cpufreq_domain_unregister(domain);
+	cpufreq_opp boost_opps[ARRAY_SIZE(opps)];
+	memcpy(boost_opps,opps,sizeof(boost_opps));
+	boost_opps[0].boost=true;
+	config.opps=boost_opps;
+	test.index=2;sets=test.sets;
+	domain=cpufreq_domain_register(&config);
+	check(!domain&&errno==ERANGE&&test.index==2&&test.sets==sets&&!cpufreq_cpu_get_domain(members[0]),
+		"a ceiling with only a disabled boost OPP leaves the device untouched");
+	if(domain)(void)cpufreq_domain_unregister(domain);
+	config.opps=opps;
+	for(unsigned i=0;i<ARRAY_SIZE(cpus);i++){
+		char path[16];
+		snprintf(path,sizeof(path),"/cpu%u",i);
+		check(!fdt_delprop(tree,fdt_path_offset(tree,path),"max-frequency-khz"),"remove the firmware ceiling");
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(cpus);i++)
+		cpus[i].of.node=fdt_path_offset(tree,i?"/cpu1":"/cpu0");
+	test.index=2;
+	domain=cpufreq_domain_register(&config);
+	check(domain&&!cpufreq_policy_get(domain,&policy)&&policy.min==LOW&&policy.max==HIGH&&test.index==2,
+		"an absent ceiling preserves the complete OPP range and the inherited rate");
+	if(domain)(void)cpufreq_domain_unregister(domain);
+}
+
 static int dvfs_selftest(void){
 	char cpu_path[64],df_path[64];
 	unsigned id=0;
@@ -698,6 +778,7 @@ static int dvfs_selftest(void){
 	task_msleep(40);
 	init_failure_tests(id+1);
 	boost_tests();
+	firmware_limit_tests();
 	if(check(!setup(true),"register providers for downstream thermal-zone placement")){
 		check(!cpufreq_set_governor(test.domain,"performance"),"prepare downstream CPU policy");
 		thermal_tests();

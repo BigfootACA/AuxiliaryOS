@@ -12,6 +12,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
+#include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
@@ -24,6 +25,29 @@
 
 static spinlock cpufreq_lock=spinlock_initiator;
 static cpufreq_domain*cpufreq_domains;
+
+static int cpufreq_firmware_limit(cpufreq_domain*domain){
+	uint64_t maximum=UINT64_MAX;
+	for(size_t i=0;i<domain->cpu_count;i++){
+		of_node*node=&domain->cpus[i]->of;
+		uint32_t khz;
+		int r=of_read_u32(node,"max-frequency-khz",&khz);
+		if(r==-FDT_ERR_NOTFOUND)continue;
+		if(r||of_count_u32(node,"max-frequency-khz")!=1||!khz)return EINVAL;
+		maximum=MIN(maximum,(uint64_t)khz*1000U);
+	}
+	for(size_t i=domain->opp_count;i>0;i--){
+		if(domain->opps[i-1].frequency_hz>maximum)continue;
+		/* Keep the ceiling independent of the current boost setting. */
+		for(size_t usable=i;usable>0;usable--){
+			if(domain->opps[usable-1].boost&&!domain->boost_enabled)continue;
+			domain->firmware_limit=i-1;
+			return 0;
+		}
+		break;
+	}
+	return ERANGE;
+}
 
 static int cpufreq_copy_opps(cpufreq_domain*domain,const cpufreq_domain_config*config){
 	if(config->opp_count>SIZE_MAX/sizeof(*domain->opps))return EOVERFLOW;
@@ -99,12 +123,15 @@ int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t target){
 	size_t old;
 	bool scale_up;
 	int r,rollback;
-	if(unlikely(target>=domain->opp_count))return ERANGE;
+	if(unlikely(target>=domain->opp_count||domain->firmware_limit>=domain->opp_count))return ERANGE;
 	size_t requested=target;
-	target=MIN(target,domain->hw_limit);
+	target=MIN(target,MIN(domain->hw_limit,domain->firmware_limit));
 	if(domain->cooling)for(size_t i=0;i<domain->cpu_count;i++)
 		target=MIN(target,domain->opp_count-1-domain->cooling[i].state);
-	while(target&&domain->opps[target].boost&&!domain->boost_enabled)target--;
+	while(domain->opps[target].boost&&!domain->boost_enabled){
+		if(!target)return ERANGE;
+		target--;
+	}
 	opp=&domain->opps[target];
 	if((r=domain->ops->get_driver_index(domain,&old_driver))!=0)return r;
 	old=cpufreq_driver_opp(domain,old_driver);
@@ -199,6 +226,7 @@ cpufreq_domain*cpufreq_domain_register(const cpufreq_domain_config*config){
 	}
 	domain->cpu_count=config->cpu_count;
 	if((r=cpufreq_copy_opps(domain,config))!=0)goto fail;
+	if((r=cpufreq_firmware_limit(domain))!=0)goto fail;
 	domain->hw_limit=domain->opp_count-1;
 	memzero(&domain->consumer,sizeof(domain->consumer));
 	strlcpy(domain->consumer.id,domain->name,sizeof(domain->consumer.id));
@@ -228,6 +256,8 @@ cpufreq_domain*cpufreq_domain_register(const cpufreq_domain_config*config){
 	domain->current_driver_index=driver_index;
 	domain->current_opp=current;
 	domain->requested_opp=current;
+	if(current>domain->firmware_limit&&
+		(r=cpufreq_set_opp_locked(domain,domain->firmware_limit))!=0)goto fail;
 	irq_flags=spinlock_lock_irqsave(&cpufreq_lock);
 	for(other=cpufreq_domains;other;other=other->next)
 		for(size_t i=0;i<config->cpu_count;i++)

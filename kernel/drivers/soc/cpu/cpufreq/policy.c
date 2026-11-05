@@ -50,7 +50,9 @@ static int target(cpufreq_policy*p,uint64_t freq){
 
 int cpufreq_policy_recompute(cpufreq_domain*d){
 	cpufreq_policy*p=&d->policy;
-	uint64_t lo=0,hi=0,cap=UINT64_MAX;
+	uint64_t lo=0,hi=0,cap;
+	if(d->firmware_limit>=d->opp_count)return ERANGE;
+	cap=d->opps[d->firmware_limit].frequency_hz;
 	for(size_t i=0;i<d->cpu_count&&d->cooling;i++){
 		unsigned state=d->cooling[i].state;
 		cap=MIN(cap,d->opps[d->opp_count-1-state].frequency_hz);

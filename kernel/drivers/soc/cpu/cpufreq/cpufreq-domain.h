@@ -49,6 +49,7 @@ struct cpufreq_domain{
 	size_t current_opp;
 	size_t requested_opp;
 	size_t hw_limit;
+	size_t firmware_limit;
 	unsigned current_driver_index;
 	const cpufreq_domain_ops*ops;
 	void*driver_data;
