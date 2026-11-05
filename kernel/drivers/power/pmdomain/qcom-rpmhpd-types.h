@@ -21,6 +21,7 @@
 #include<kernel/power/power_domain.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include"qcom-rpmhpd.h"
+#include"qcom-rpmhpd-bus.h"
 
 #define RPMH_ARC_MAX_LEVELS 32U
 #define RPMHPD_MAX_DOMAINS  32U
@@ -40,6 +41,9 @@ struct rpmhpd{
 	const char*res_name;
 	uint32_t addr;
 	bool state_synced;
+	ipcbus_kproperty*bus_votes;
+	rpmhpd_vote votes[RPMHPD_VOTE_HISTORY];
+	unsigned vote_count,next_vote;
 };
 
 struct rpmhpd_desc{

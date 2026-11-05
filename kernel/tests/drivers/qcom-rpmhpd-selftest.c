@@ -288,6 +288,38 @@ static const of_match *pd_find_match(const char *compatible)
 	return NULL;
 }
 
+static bool pd_bus_votes(bool present)
+{
+	void *reply = malloc(8192);
+	size_t length;
+	bool enabled = true, high = false, valid;
+	int64_t active = -1;
+	int r;
+
+	if (!reply)
+		return false;
+	r = ipcbus_kproperty_get("/kernel/power/rpmhpd/rpmhpd-selftest/cx",
+		"Votes", reply, 8192, &length, NULL);
+	if (!present) {
+		free(reply);
+		return r == ENOENT;
+	}
+	ipcbus_view status = ipcbus_view_root(reply, r ? 0 : length, NULL);
+	ipcbus_view history = ipcbus_view_get(status, "History");
+	for (size_t i = 0; i < ipcbus_view_count(history); i++) {
+		int64_t level;
+		if (ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(history, i),
+			"ActiveLevel"), &level) && level == 128)
+			high = true;
+	}
+	valid = !r && high &&
+		ipcbus_view_bool(ipcbus_view_get(status, "Enabled"), &enabled) &&
+		!enabled && ipcbus_view_int(ipcbus_view_get(status, "ActiveLevel"),
+			&active) && active == 0;
+	free(reply);
+	return valid;
+}
+
 static int pd_client_probe(device *dev)
 {
 	pd_test_consumer *consumer = dev->data;
@@ -628,8 +660,11 @@ static int qcom_rpmhpd_selftest(void)
 	check(!pd_cx_ao.pd.ops->power_off(&pd_cx_ao.pd) &&
 	      !pd_cx.pd.ops->power_off(&pd_cx.pd),
 	      "power off both peer domains");
+	check(pd_bus_votes(true),
+	      "published cached votes retain startup levels and the final release");
 	check(pd_remove(&fixture) == 0,
 	      "remove the probed power-domain provider");
+	check(pd_bus_votes(false), "retire vote properties with the provider");
 
 	qcom_rpmhpd_test_boot_sync(false);
 	check(!pd_probe(&fixture, &pd_test_match) &&

@@ -23,6 +23,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/soc/qcom/rpmh.h>
+#include<kernel/time/timer.h>
 #include"qcom-rpmhpd-types.h"
 
 #include"qcom-rpmhpd-resources.h"
@@ -40,6 +41,22 @@ typedef struct rpmhpd_provider_data{
 }rpmhpd_provider_data;
 
 static spinlock rpmhpd_lock=spinlock_initiator;
+
+void qcom_rpmhpd_read_status(struct rpmhpd*pd,rpmhpd_status*status){
+	spinlock_lock(&rpmhpd_lock);
+	memzero(status,sizeof(*status));
+	status->name=pd->pd.name,status->resource=pd->res_name;
+	status->enabled=pd->enabled,status->synced=pd->state_synced;
+	status->requested_corner=pd->enabled?pd->corner:0;
+	status->active_corner=pd->active_corner;
+	status->requested_level=pd->level[status->requested_corner];
+	status->active_level=pd->level[status->active_corner];
+	status->count=pd->vote_count;
+	unsigned first=(pd->next_vote+RPMHPD_VOTE_HISTORY-pd->vote_count)%RPMHPD_VOTE_HISTORY;
+	for(unsigned i=0;i<status->count;i++)
+		status->history[i]=pd->votes[(first+i)%RPMHPD_VOTE_HISTORY];
+	spinlock_unlock(&rpmhpd_lock);
+}
 
 static unsigned rpmhpd_max(unsigned first,unsigned second){
 	return first>second?first:second;
@@ -78,6 +95,14 @@ static int rpmhpd_aggregate_corner(struct rpmhpd*pd,unsigned corner){
 	active=rpmhpd_max(this_active,peer_active);
 	if((r=rpmhpd_send_corner(pd,QCOM_RPMH_ACTIVE_ONLY_STATE,active,active>pd->active_corner))!=0)return r;
 	pd->active_corner=active;
+	pd->votes[pd->next_vote]=(rpmhpd_vote){
+		.time_ms=timer_read_milliseconds(),
+		.requested_corner=corner,.active_corner=active,
+		.requested_level=pd->level[corner],.active_level=pd->level[active],
+		.synced=pd->state_synced,
+	};
+	pd->next_vote=(pd->next_vote+1U)%RPMHPD_VOTE_HISTORY;
+	if(pd->vote_count<RPMHPD_VOTE_HISTORY)pd->vote_count++;
 	if(peer){
 		peer->active_corner=active;
 		if((r=rpmhpd_send_corner(pd,QCOM_RPMH_WAKE_ONLY_STATE,active,false))!=0)return r;
@@ -187,6 +212,7 @@ static void rpmhpd_reset_domains(rpmhpd_provider_data*data){
 	for(unsigned id=0;id<desc->num_pds;id++){
 		struct rpmhpd*pd=desc->rpmhpds[id];
 		if(!pd)continue;
+		qcom_rpmhpd_bus_unregister(pd);
 		pd->dev=NULL;
 		pd->addr=0;
 		pd->corner=0;
@@ -195,6 +221,8 @@ static void rpmhpd_reset_domains(rpmhpd_provider_data*data){
 		pd->level_count=0;
 		pd->enabled=false;
 		pd->state_synced=false;
+		pd->vote_count=pd->next_vote=0;
+		memzero(pd->votes,sizeof(pd->votes));
 		memzero(pd->level,sizeof(pd->level));
 		pd->pd.provider=NULL;
 		pd->pd.parent=NULL;
@@ -261,6 +289,7 @@ static int rpmhpd_probe(device*dev){
 		}
 		if((r=rpmhpd_update_level_mapping(pd))!=0)goto fail;
 		data->domains[id]=&pd->pd;
+		if((r=qcom_rpmhpd_bus_register(dev,pd))!=0)goto fail;
 	}
 	for(unsigned id=0;id<desc->num_pds;id++){
 		struct rpmhpd*pd=desc->rpmhpds[id];

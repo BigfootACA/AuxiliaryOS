@@ -2,7 +2,7 @@ include $(if $(CONFIG_QCOM_RPMPD),$(TOPDIR)/kernel/drivers/power/pmdomain/qcom-r
 include $(if $(CONFIG_ROCKCHIP_PM_DOMAINS),$(TOPDIR)/kernel/drivers/power/pmdomain/rockchip-power-domain/Makefile)
 target-kernel-drivers-power-pmdomain += $(O)/kernel/drivers/power/pmdomain/core.c.o
 obj-y :=
-obj-$(CONFIG_QCOM_RPMHPD) += qcom-rpmhpd.c.o
+obj-$(CONFIG_QCOM_RPMHPD) += qcom-rpmhpd.c.o qcom-rpmhpd-bus.c.o
 obj-$(CONFIG_QCOM_RPMPD) += qcom-rpmpd/builtin.a
 obj-$(CONFIG_ROCKCHIP_PM_DOMAINS) += rockchip-power-domain/builtin.a
 obj-$(CONFIG_SUN50I_PPU) += sun50i-h6-prcm-ppu.c.o
