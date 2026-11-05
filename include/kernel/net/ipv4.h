@@ -118,6 +118,7 @@ extern int ipv4_arp_snapshot(
 	ipv4_arp_info*out,size_t capacity,size_t*written,size_t*total
 );
 extern void ipv4_arp_flush_device(net_device*dev);
+extern int ipv4_arp_request(net_device*dev,uint32_t source,uint32_t target);
 extern int ipv4_arp_resolve(
 	net_device*dev,uint32_t source,uint32_t address,
 	uint8_t hardware[6],bool nonblock

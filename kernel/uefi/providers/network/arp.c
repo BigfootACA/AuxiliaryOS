@@ -3,6 +3,7 @@
 #include"network-private.h"
 #include<net/route.h>
 #include<netinet/in.h>
+#include<kernel/time/timer.h>
 
 static efi_status arp_read(efi_domain*domain,void*data,uintn_t address,size_t size){
 	if(!address||!efi_provider_user_range(domain->mm,address,size,VM_READ))
@@ -28,6 +29,13 @@ static void arp_pending_clear(efi_domain*domain,efi_net_child*child,bool signal)
 	child->arp_pending_address=0;
 	child->arp_hardware_address=0;
 	child->arp_pending=false;
+	child->arp_attempts=0;
+	child->arp_retry_at=0;
+}
+
+static uint64_t arp_retry_deadline(efi_net_child*child){
+	uint64_t delay=child->arp_config.retry_timeout;
+	return timer_read_milliseconds()+(delay?(delay+9999)/10000:500);
 }
 
 static bool arp_entry_matches(
@@ -196,6 +204,7 @@ static efi_status arp_request(efi_domain*domain,efi_net_child*child,const uint64
 	if(!efi_net_capable(child->nic->state,NS_CAP_NET_RAW))return EFI_ACCESS_DENIED;
 	if(!child->configured)return EFI_NOT_STARTED;
 	if(!args[1]||!args[3])return EFI_INVALID_PARAMETER;
+	if(!efi_provider_user_range(domain->mm,args[3],ETH_ALEN,VM_WRITE))return EFI_INVALID_PARAMETER;
 	uint32_t target;
 	efi_status status=arp_read(domain,&target,args[1],sizeof(target));
 	if(status!=EFI_SUCCESS)return status;
@@ -207,7 +216,10 @@ static efi_status arp_request(efi_domain*domain,efi_net_child*child,const uint64
 		return child->arp_pending_address==target?EFI_NOT_READY:EFI_ACCESS_DENIED;
 	if(!args[2]){
 		int r=ipv4_arp_resolve(child->nic->dev,child->station_address,target,hardware,true);
-		if(r==EAGAIN)return EFI_NOT_READY;
+		if(r==EAGAIN){
+			r=ipv4_arp_request(child->nic->dev,child->station_address,target);
+			return r?efi_net_errno(r):EFI_NOT_READY;
+		}
 		if(r)return efi_net_errno(r);
 		return arp_write(domain,args[3],hardware,sizeof(hardware));
 	}
@@ -216,11 +228,17 @@ static efi_status arp_request(efi_domain*domain,efi_net_child*child,const uint64
 	if(status!=EFI_SUCCESS)return status;
 	int r=ipv4_arp_resolve(child->nic->dev,child->station_address,target,hardware,true);
 	if(!r){
-		(void)efi_event_signal_pin(domain,event);
+		status=arp_write(domain,args[3],hardware,sizeof(hardware));
+		if(status==EFI_SUCCESS)status=efi_event_signal_pin(domain,event);
 		efi_event_release(domain,event);
-		return arp_write(domain,args[3],hardware,sizeof(hardware));
+		return status;
 	}
 	if(r!=EAGAIN){
+		efi_event_release(domain,event);
+		return efi_net_errno(r);
+	}
+	r=ipv4_arp_request(child->nic->dev,child->station_address,target);
+	if(r){
 		efi_event_release(domain,event);
 		return efi_net_errno(r);
 	}
@@ -229,6 +247,9 @@ static efi_status arp_request(efi_domain*domain,efi_net_child*child,const uint64
 	child->arp_hardware_address=args[3];
 	child->arp_event=event;
 	child->arp_event_handle=args[2];
+	child->arp_attempts=1;
+	child->arp_retry_at=arp_retry_deadline(child);
+	efi_net_wake(child->nic->state);
 	return EFI_NOT_READY;
 }
 
@@ -249,12 +270,34 @@ static efi_status arp_cancel(efi_domain*domain,efi_net_child*child,const uint64_
 }
 
 void efi_net_arp_pump(efi_net_child*child){
-	if(!child->arp_pending||!child->arp_event)return;
+	if(!child->arp_pending)return;
 	efi_domain*domain=child->nic->state->domain;
+	spinlock_lock(&domain->event_lock);
+	bool valid=efi_event_live(domain)&&child->arp_event&&!child->arp_event->closed;
+	spinlock_unlock(&domain->event_lock);
+	if(!valid||!efi_provider_user_range(domain->mm,child->arp_hardware_address,ETH_ALEN,VM_WRITE)){
+		arp_pending_clear(domain,child,false);
+		return;
+	}
 	uint8_t hardware[ETH_ALEN];
-	if(ipv4_arp_lookup(child->nic->dev,child->arp_pending_address,hardware,NULL))return;
-	if(!arp_write(domain,child->arp_hardware_address,hardware,sizeof(hardware)))
-		arp_pending_clear(domain,child,true);
+	int error=ipv4_arp_lookup(child->nic->dev,child->arp_pending_address,hardware,NULL);
+	if(error){
+		uint64_t now=timer_read_milliseconds();
+		if(error==ENXIO&&now<child->arp_retry_at)return;
+		uint32_t retries=child->arp_config.retry_count?:3;
+		if(error==ENXIO&&child->arp_attempts<retries){
+			error=ipv4_arp_request(child->nic->dev,child->station_address,child->arp_pending_address);
+			if(!error){
+				child->arp_attempts++;
+				child->arp_retry_at=arp_retry_deadline(child);
+				return;
+			}
+		}
+		/* EFI ARP reports asynchronous resolution failure with a zero MAC. */
+		memzero(hardware,sizeof(hardware));
+	}
+	efi_status status=arp_write(domain,child->arp_hardware_address,hardware,sizeof(hardware));
+	arp_pending_clear(domain,child,status==EFI_SUCCESS);
 }
 
 efi_status efi_net_arp(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args){

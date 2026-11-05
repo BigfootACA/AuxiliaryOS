@@ -80,7 +80,7 @@ static bool arp_protocol_address_valid(uint32_t address){
 		!IN_MULTICAST(ntohl(address));
 }
 
-static int arp_send_request(net_device*dev,uint32_t source,uint32_t target){
+int ipv4_arp_request(net_device*dev,uint32_t source,uint32_t target){
 	static const uint8_t broadcast[ETH_ALEN]={
 		0xff,0xff,0xff,0xff,0xff,0xff,
 	};
@@ -262,7 +262,7 @@ int ipv4_arp_queue_packet(net_device*dev,uint32_t source,uint32_t address,const 
 	arp_resolution_free(allocated);
 	if(arp_cache_lookup(dev,address,hardware,NULL)==0)arp_pending_flush(dev,address);
 	else if(first){
-		(void)arp_send_request(dev,source,address);
+		(void)ipv4_arp_request(dev,source,address);
 		// asked again, or given up on, from now on until it is answered
 		(void)schedule_delayed_work(&arp_retry_work,ARP_REQUEST_WAIT_MS);
 	}
@@ -330,7 +330,7 @@ static void arp_retry(work_struct*work){
 		arp_resolution_free(resolution);
 	}
 	for(size_t i=0;i<count;i++){
-		(void)arp_send_request(requests[i].dev,requests[i].source,requests[i].address);
+		(void)ipv4_arp_request(requests[i].dev,requests[i].source,requests[i].address);
 		netdev_put(requests[i].dev);
 	}
 	if(more)(void)schedule_delayed_work(&arp_retry_work,ARP_REQUEST_WAIT_MS);
@@ -347,7 +347,7 @@ int ipv4_arp_resolve(net_device*dev,uint32_t source,uint32_t address,uint8_t har
 	if(info.flags&NETDEV_F_NOARP)RET(EHOSTUNREACH);
 	if(nonblock)RET(EAGAIN);
 	for(unsigned retry=0;retry<ARP_REQUEST_RETRIES;retry++){
-		CHKRET(arp_send_request(dev,source,address));
+		CHKRET(ipv4_arp_request(dev,source,address));
 		for(unsigned wait=0;wait<ARP_REQUEST_WAIT_MS/10;wait++){
 			task_msleep(10);
 			if(arp_cache_lookup(dev,address,hardware,NULL)==0)return 0;

@@ -836,7 +836,7 @@ bool efi_net_process(efi_net_state*state){
 				efi_net_request_retry(&child->tx_queue)||
 				efi_net_request_retry(&child->connect_queue)||
 				efi_net_request_retry(&child->accept_queue)||
-				efi_net_request_retry(&child->close_queue))retry=true;
+				efi_net_request_retry(&child->close_queue)||child->arp_pending)retry=true;
 		}
 	}
 	mutex_unlock(&state->lock);

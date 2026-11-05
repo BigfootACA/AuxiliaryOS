@@ -211,6 +211,8 @@ typedef struct efi_net_child{
 	uintn_t arp_event_handle;
 	efi_domain_event*arp_event;
 	bool arp_pending;
+	uint32_t arp_attempts;
+	uint64_t arp_retry_at;
 #ifdef CONFIG_SELFTEST
 	unsigned test_rx_failure;
 #endif

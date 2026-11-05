@@ -14,6 +14,7 @@ typedef struct net_fixture{
 	net_device*dev;
 	uintn_t memory,event;
 	unsigned sent;
+	int xmit_error;
 	unsigned route_target;
 	bool route_changed;
 	uint8_t*route_buffer;
@@ -32,7 +33,7 @@ static int test_xmit(net_device*dev,const void*data,size_t length){
 	(void)data;(void)length;
 	net_fixture*f=dev->private;
 	f->sent++;
-	return 0;
+	return f->xmit_error;
 }
 
 static void fixture_free(net_fixture*f){
@@ -66,6 +67,7 @@ static net_fixture*fixture_new(efi_net_child_kind kind){
 	f->dev->addr_len=ETH_ALEN;
 	f->dev->mtu=1500;
 	if(netdev_register(f->dev))goto fail;
+	if(netdev_set_up(f->dev,true))goto fail;
 	f->domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!f->domain)goto fail;
 	f->state.domain=f->domain;
@@ -420,7 +422,95 @@ static void test_arp_retry(void){
 		!memcmp((void*)mm_phys_to_virt(f->memory+528),hardware,ETH_ALEN),
 		"ARP-only reply completes and signals the accepted request");
 	(void)ipv4_arp_delete(f->dev,*target);
+	*target=htonl(0x0a000264);
+	f->child->arp_config.retry_count=1;
+	f->child->arp_config.retry_timeout=10000;
+	check(efi_net_arp(f->domain,f->child,EFI_NET_ARP_REQUEST,args)==EFI_NOT_READY,
+		"accept unresolved ARP timeout request");
+	task_msleep(20);
+	(void)efi_net_process(&f->state);
+	check(!f->child->arp_pending&&!efi_event_check(f->domain,f->event)&&
+		!memcmp((void*)mm_phys_to_virt(f->memory+528),(uint8_t[ETH_ALEN]){0},ETH_ALEN),
+		"unanswered ARP signals completion with a zero hardware address");
 	list_obj_strip(&f->state.nics,&f->nic.node);
+	fixture_free(f);
+}
+
+static void test_arp_invalid_completion(void){
+	for(unsigned trial=0;trial<5;trial++){
+		net_fixture*f=fixture_new(EFI_NET_CHILD_ARP);
+		if(!check(f!=NULL,"construct ARP invalid completion fixture"))return;
+		uint32_t*target=(void*)mm_phys_to_virt(f->memory+512);
+		*target=htonl(0x0a000270+trial);
+		uint8_t*output=(void*)mm_phys_to_virt(f->memory+528);
+		memset(output,0xa5,ETH_ALEN);
+		uint64_t args[]={f->child->backing,f->memory+512,f->event,f->memory+528};
+		check(efi_net_arp(f->domain,f->child,EFI_NET_ARP_REQUEST,args)==EFI_NOT_READY,
+			"accept ARP request before completion failure");
+		list_obj_add(&f->state.nics,&f->nic.node);
+		efi_domain_event*pin=f->child->arp_event;
+		spinlock_lock(&f->domain->event_lock);
+		pin->refs++;
+		spinlock_unlock(&f->domain->event_lock);
+		unsigned sent=f->sent;
+		if(trial==0){
+			check(efi_event_close(f->domain,f->event)==EFI_SUCCESS,"close an accepted ARP event");
+			f->event=0;
+		}else if(trial==1)f->child->arp_hardware_address=1;
+		else if(trial==2){
+			check(!netdev_set_flags(f->dev,NETDEV_F_NOARP,NETDEV_F_NOARP),
+				"disable ARP after accepting a request");
+			f->child->arp_retry_at=0;
+		}else if(trial==3){
+			spinlock_lock(&f->domain->event_lock);
+			pin->closed=true;
+			spinlock_unlock(&f->domain->event_lock);
+		}else{
+			const uint8_t hardware[]={2,3,4,5,6,7};
+			check(!ipv4_arp_set(f->dev,*target,hardware,0),"learn ARP reply before failed output write");
+			f->child->arp_hardware_address=1;
+		}
+		check(!efi_net_process(&f->state)&&!f->child->arp_pending&&!f->child->arp_event&&
+			!f->child->arp_event_handle&&!f->child->arp_hardware_address&&!f->child->arp_attempts&&
+			!f->child->arp_retry_at,"unusable ARP completion clears pending state and stops worker retry");
+		check(f->sent==sent,"unusable ARP completion sends no more requests");
+		check(trial==2||!memcmp(output,(uint8_t[ETH_ALEN]){0xa5,0xa5,0xa5,0xa5,0xa5,0xa5},ETH_ALEN),
+			"invalid ARP output or event leaves caller hardware bytes unchanged");
+		spinlock_lock(&f->domain->event_lock);
+		unsigned refs=pin->refs;
+		spinlock_unlock(&f->domain->event_lock);
+		check(refs==(trial==0?1U:2U),"failed ARP completion releases its event pin exactly once");
+		efi_event_release(f->domain,pin);
+		list_obj_strip(&f->state.nics,&f->nic.node);
+		fixture_free(f);
+	}
+}
+
+static void test_arp_request_errors(void){
+	net_fixture*f=fixture_new(EFI_NET_CHILD_ARP);
+	if(!check(f!=NULL,"construct ARP request error fixture"))return;
+	spinlock_lock(&f->dev->lock);
+	f->dev->tx_queue_len=0;
+	spinlock_unlock(&f->dev->lock);
+	uint32_t*target=(void*)mm_phys_to_virt(f->memory+512);
+	*target=htonl(0x0a000278);
+	uint8_t*output=(void*)mm_phys_to_virt(f->memory+528);
+	memset(output,0xa5,ETH_ALEN);
+	uint64_t args[]={f->child->backing,f->memory+512,f->event,f->memory+528};
+	f->xmit_error=EIO;
+	check(efi_net_arp(f->domain,f->child,EFI_NET_ARP_REQUEST,args)==EFI_DEVICE_ERROR&&
+		!f->child->arp_pending&&!f->child->arp_event&&efi_event_check(f->domain,f->event)==EFI_NOT_READY,
+		"initial ARP send failure returns an error without accepting or signaling work");
+	(void)efi_net_arp(f->domain,f->child,EFI_NET_ARP_CANCEL,(uint64_t[]){f->child->backing,0,0});
+	(void)efi_event_check(f->domain,f->event);
+	args[2]=0;
+	check(efi_net_arp(f->domain,f->child,EFI_NET_ARP_REQUEST,args)==EFI_DEVICE_ERROR,
+		"synchronous ARP send failure returns its error");
+	f->xmit_error=0;
+	unsigned sent=f->sent;
+	check(efi_net_arp(f->domain,f->child,EFI_NET_ARP_REQUEST,args)==EFI_NOT_READY&&f->sent>sent&&
+		!f->child->arp_pending&&!memcmp(output,(uint8_t[ETH_ALEN]){0xa5,0xa5,0xa5,0xa5,0xa5,0xa5},ETH_ALEN),
+		"ARP without an event sends a request and reports not ready without publishing hardware bytes");
 	fixture_free(f);
 }
 
@@ -433,6 +523,8 @@ static int net_regression(void){
 	test_route_lifetime();
 	test_udp_rx_failure();
 	test_arp_retry();
+	test_arp_invalid_completion();
+	test_arp_request_errors();
 	log_info("EFI network regression self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
