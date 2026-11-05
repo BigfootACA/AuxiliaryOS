@@ -401,6 +401,7 @@ static void test_acpi_discovery(void){
 	numa_builder_abort(builder);
 	builder=NULL;
 	free(srat);
+	srat = NULL;
 
 	slit=acpi_fixture("SLIT",48);
 	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
