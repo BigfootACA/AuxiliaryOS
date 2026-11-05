@@ -43,9 +43,10 @@ typedef struct link_priv{
 	link_kind kind;
 	// veth: the other end, held, under link_peer_lock
 	net_device*peer;
-	// vlan: the interface it is tagged on, held, and its id
+	// vlan: the interface it is tagged on, held, its id and priority
 	net_device*lower;
 	uint16_t vid;
+	uint8_t priority;
 	// what its kind keeps besides, link_alloc's extra bytes
 	uint64_t own[];
 }link_priv;
@@ -75,6 +76,9 @@ extern int link_vlan_attach(net_device*dev,net_device*lower,uint16_t vid);
 extern void link_vlan_detach(net_device*dev);
 // what a vlan is tagged on, held, NULL when that has gone
 extern net_device*link_vlan_lower(net_device*dev);
+// the tag's priority code point, 0-7
+extern uint8_t link_vlan_priority(net_device*dev);
+extern void link_vlan_set_priority(net_device*dev,uint8_t priority);
 
 // port.c: whether dev is a master, which cannot be a port
 extern bool link_is_master(net_device*dev);

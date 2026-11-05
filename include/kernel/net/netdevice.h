@@ -301,6 +301,16 @@ extern int netdev_vlan_rx_add_vid(
 extern int netdev_vlan_rx_kill_vid(
 	net_device*dev,uint16_t protocol,uint16_t vid
 );
+extern bool netdev_vlan_configured(net_device*dev,uint16_t vid);
+extern int netdev_vlan_create(
+	net_device*lower,const char*name,uint16_t vid,uint8_t priority
+);
+extern int netdev_vlan_remove(const char*name);
+extern int netdev_vlan_set_priority(const char*name,uint8_t priority);
+extern int netdev_vlan_set_priority_for(
+	net_device*lower,uint16_t vid,uint8_t priority
+);
+extern uint16_t netdev_vlan_id(net_device*dev);
 extern int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta);
 extern int netdev_set_address(net_device*dev,const void*address,size_t length);
 extern int netdev_get_info(net_device*dev,net_device_info*info);

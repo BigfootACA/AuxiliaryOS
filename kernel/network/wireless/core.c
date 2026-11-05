@@ -112,3 +112,15 @@ const struct ieee80211_channel*ieee80211_get_channel(struct wiphy*p,uint32_t fre
 		if(p->channels[i].center_freq==freq)return &p->channels[i];
 	return NULL;
 }
+
+bool cfg80211_netdev_is_wireless(net_device*netdev){
+	bool wireless=false;
+	if(!netdev)return false;
+	mutex_lock_uninterruptible(&cfg80211_mutex);
+	for(struct wiphy*p=wiphys;p;p=p->next)if(p->wdev&&p->wdev->netdev==netdev){
+		wireless=true;
+		break;
+	}
+	mutex_unlock(&cfg80211_mutex);
+	return wireless;
+}

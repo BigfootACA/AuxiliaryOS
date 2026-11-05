@@ -146,6 +146,7 @@ extern bool cfg80211_valid_ies(const uint8_t*ies,size_t len);
 extern int cfg80211_inform_bss(struct wiphy*wiphy,uint32_t freq,int32_t signal,const uint8_t*bssid,uint16_t capability,uint16_t interval,const uint8_t*ies,size_t len);
 extern struct cfg80211_bss*cfg80211_get_bss(struct wiphy*wiphy,const uint8_t*bssid,uint32_t freq);
 extern void cfg80211_scan_done(struct wiphy*wiphy,uint64_t cookie,bool aborted);
+extern bool cfg80211_netdev_is_wireless(net_device*netdev);
 extern void cfg80211_rx_auth(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status,bool complete);
 extern void cfg80211_rx_assoc_resp(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status);
 extern void cfg80211_disconnected(struct wireless_dev*wdev,uint16_t reason);

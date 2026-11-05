@@ -33,6 +33,15 @@ net_device*ethernet_vlan_device(net_device*lower,uint16_t vid){
 	return dev;
 }
 
+bool netdev_vlan_configured(net_device*lower,uint16_t vid){
+	bool found=false;
+	if(!vlans)return false;
+	spinlock_lock(&vlan_lock);
+	for(vlan_entry*e=vlans;e&&!found;e=e->next)found=e->lower==lower&&e->vid==vid;
+	spinlock_unlock(&vlan_lock);
+	return found;
+}
+
 static net_device*lower_of(net_device*dev);
 
 int link_vlan_attach(net_device*dev,net_device*lower,uint16_t vid){
@@ -111,6 +120,14 @@ static net_device*lower_of(net_device*dev){
 
 net_device*link_vlan_lower(net_device*dev){
 	return lower_of(dev);
+}
+
+uint8_t link_vlan_priority(net_device*dev){
+	return link_of(dev)->priority;
+}
+
+void link_vlan_set_priority(net_device*dev,uint8_t priority){
+	if(priority<=7)link_of(dev)->priority=priority;
 }
 
 /*
@@ -212,6 +229,7 @@ static int vlan_stop(net_device*dev){
 // the frame with its tag, after the two addresses, out on the interface below
 static int vlan_xmit(net_device*dev,const void*frame,size_t length){
 	uint16_t vid=link_of(dev)->vid;
+	uint8_t priority=link_of(dev)->priority;
 	net_device*lower;
 	uint8_t*tagged;
 	int r;
@@ -224,7 +242,7 @@ static int vlan_xmit(net_device*dev,const void*frame,size_t length){
 	memcpy(tagged,frame,2*ETH_ALEN);
 	tagged[12]=ETH_P_8021Q>>8;
 	tagged[13]=ETH_P_8021Q&0xff;
-	tagged[14]=(uint8_t)((vid>>8)&0x0f);
+	tagged[14]=(uint8_t)(((priority&7)<<5)|((vid>>8)&0x0f));
 	tagged[15]=(uint8_t)(vid&0xff);
 	memcpy(tagged+2*ETH_ALEN+VLAN_HLEN,(const uint8_t*)frame+2*ETH_ALEN,length-2*ETH_ALEN);
 	// handed on within this send, as a veth's or a bridge's is: as deep as links may go

@@ -286,6 +286,85 @@ static int create(ipcbus_view request){
 	return 0;
 }
 
+static made*find_link_locked(const char*name){
+	for(made*m=links;m;m=m->next)if(!strcmp(m->dev->name,name))return m;
+	return NULL;
+}
+
+int netdev_vlan_create(net_device*lower,const char*name,uint16_t vid,uint8_t priority){
+	net_device*dev=NULL;
+	int r;
+	if(!lower||!name||!vid||vid>4094||priority>7)return EINVAL;
+	if((r=mutex_lock(&links_lock)))return r;
+	if((r=name_check(name)))goto out;
+	if(nlinks>=LINKS_MAX){
+		r=ENOSPC;
+		goto out;
+	}
+	if(!(dev=link_alloc(LINK_VLAN,name,&link_vlan_ops,0))){
+		r=errno?:ENOMEM;
+		goto out;
+	}
+	if((r=link_vlan_attach(dev,lower,vid)))goto out;
+	link_vlan_set_priority(dev,priority);
+	if(!still_there(lower))r=ENODEV;
+	else r=keep_locked(dev);
+	if(r){
+		link_vlan_detach(dev);
+		netdev_put(dev);
+	}
+out:
+	mutex_unlock(&links_lock);
+	return r;
+}
+
+int netdev_vlan_remove(const char*name){
+	made*m;
+	int r;
+	if(!name)return EINVAL;
+	if((r=mutex_lock(&links_lock)))return r;
+	if(!(m=find_link_locked(name))||link_of(m->dev)->kind!=LINK_VLAN)r=ENOENT;
+	else r=unlink_locked(name);
+	mutex_unlock(&links_lock);
+	return r;
+}
+
+int netdev_vlan_set_priority_for(net_device*lower,uint16_t vid,uint8_t priority){
+	made*m;
+	int r;
+	if(!lower||!vid||vid>4094||priority>7)return EINVAL;
+	if((r=mutex_lock(&links_lock)))return r;
+	r=ENOENT;
+	for(m=links;m;m=m->next){
+		if(link_of(m->dev)->kind!=LINK_VLAN||link_of(m->dev)->lower!=lower||
+			link_of(m->dev)->vid!=vid)continue;
+		link_vlan_set_priority(m->dev,priority);
+		r=0;
+		break;
+	}
+	mutex_unlock(&links_lock);
+	return r;
+}
+
+int netdev_vlan_set_priority(const char*name,uint8_t priority){
+	made*m;
+	int r;
+	if(!name||priority>7)return EINVAL;
+	if((r=mutex_lock(&links_lock)))return r;
+	if(!(m=find_link_locked(name))||link_of(m->dev)->kind!=LINK_VLAN)r=ENOENT;
+	else{
+		link_vlan_set_priority(m->dev,priority);
+		r=0;
+	}
+	mutex_unlock(&links_lock);
+	return r;
+}
+
+uint16_t netdev_vlan_id(net_device*dev){
+	if(!dev||link_of(dev)->kind!=LINK_VLAN)return 0;
+	return link_of(dev)->vid;
+}
+
 static ipcbus_view request_map(ipcbus_kcall*call){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	return ipcbus_view_type(request)==IPCBUS_TYPE_MAP?request:(ipcbus_view){0};
