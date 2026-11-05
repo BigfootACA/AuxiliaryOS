@@ -21,6 +21,7 @@ struct vote_fixture{
 	unsigned count;
 	int fail_domain;
 	bool wrong_order;
+	bool probe_unpowered;
 };
 
 static void event(struct vote_fixture*f,char value){
@@ -121,6 +122,43 @@ static int handover(struct vote_fixture*f){
 	return wait_for_completion_timeout(&f->pas.q6v5.handover_done,2000);
 }
 
+static int probe_resources(device*dev){
+	struct vote_fixture*f=dev->data;
+	int r;
+	f->probe_unpowered=!f->domains[0].use_count&&!f->domains[1].use_count;
+	if((r=qcom_q6v5_prepare(&f->pas.q6v5)))return r;
+	return qcom_pas_enable_resources(&f->pas);
+}
+
+static int remove_resources(device*dev){
+	struct vote_fixture*f=dev->data;
+	int r=qcom_q6v5_unprepare(&f->pas.q6v5);
+	qcom_pas_disable_resources(&f->pas);
+	return r;
+}
+
+static int probe_lifetime(struct vote_fixture*f){
+	const driver*pas=driver_find_by_id("qcom-q6v5-pas");
+	driver probing;
+	int r,cleanup;
+	if(!pas)return ENODEV;
+	probing=*pas;
+	probing.probe=probe_resources,probing.remove=remove_resources;
+	probing.features.irq=false;
+	probing.data_size=0;
+	f->consumer.driver=&probing,f->consumer.data=f;
+	strlcpy(f->consumer.id,"pas-probe-votes",sizeof(f->consumer.id));
+	if((r=device_register(drv_system,&f->consumer)))return r;
+	r=driver_call_probe(&f->consumer);
+	if(!r)r=handover(f);
+	if(!r&&(!f->probe_unpowered||f->domains[0].use_count||
+		f->domains[1].use_count||f->domains[0].powered||
+		f->domains[1].powered||f->level[0]||f->level[1]||f->peak))r=EIO;
+	cleanup=device_unregister(&f->consumer);
+	f->consumer.driver=NULL,f->consumer.data=NULL;
+	return r?:cleanup;
+}
+
 static int qcom_pas_votes_selftest(void){
 	struct vote_fixture*f=zalloc(sizeof(*f));
 	unsigned passed=0,failed=0;
@@ -163,6 +201,9 @@ static int qcom_pas_votes_selftest(void){
 		"failed enable clears performance before power rollback");
 	check(!qcom_q6v5_unprepare(&f->pas.q6v5)&&!f->peak,
 		"startup rollback releases the bandwidth vote");
+	f->fail_domain=-1;
+	check(!probe_lifetime(f),
+		"PAS probe leaves no automatic domain references after handover");
 out:
 	qcom_q6v5_deinit(&f->pas.q6v5);
 	qcom_pas_disable_resources(&f->pas);

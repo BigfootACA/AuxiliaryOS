@@ -289,7 +289,7 @@ static driver qcom_pas_driver={
 	.name="Qualcomm PAS remote processor",
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(qcom_pas),
-	.features={.irq=true},
+	.features={.irq=true,.manual_power=true},
 	.probe=qcom_pas_probe,
 	.remove=qcom_pas_remove,
 	.of=qcom_pas_matches,
