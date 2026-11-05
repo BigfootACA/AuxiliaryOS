@@ -305,7 +305,10 @@ static efi_status udp4_rx_try(efi_domain*domain,efi_net_child*child){
 	size_t total=offset+read;
 	uintn_t pool=0,signal=0;
 	efi_status status=efi_net_rx_alloc(domain,child,total,&pool,&signal);
-	if(status!=EFI_SUCCESS)return status;
+	if(status!=EFI_SUCCESS){
+		efi_net_request_complete(domain,request,status);
+		return EFI_SUCCESS;
+	}
 	efi_udp4_receive_data*rx=(void*)mm_phys_to_virt(pool);
 	memzero(rx,total);
 	rx->recycle_signal=(void*)signal;
@@ -321,6 +324,7 @@ static efi_status udp4_rx_try(efi_domain*domain,efi_net_child*child){
 	status=udp4_write(domain,
 		request->token+offsetof(efi_udp4_completion_token,packet),
 		&pool,sizeof(pool));
+	if(status!=EFI_SUCCESS)efi_net_rx_discard(domain,child,pool);
 	efi_net_request_complete(domain,request,status);
 	return EFI_SUCCESS;
 }
