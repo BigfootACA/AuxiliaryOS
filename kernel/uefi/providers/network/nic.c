@@ -323,6 +323,27 @@ void efi_net_config_cleanup(efi_domain*domain,efi_net_nic*nic){
 	nic->gateway_count=0;
 }
 
+efi_status efi_net_route_change(efi_net_child*child,const ipv4_route_info*route,bool remove){
+	efi_ip4_route_table entry;
+	memcpy(entry.subnet_address.Addr,&route->destination,4);
+	memcpy(entry.subnet_mask.Addr,&route->netmask,4);
+	memcpy(entry.gateway_address.Addr,&route->gateway,4);
+	size_t index=0;
+	while(index<child->route_count&&memcmp(&child->route[index],&entry,sizeof(entry)))index++;
+	if(!remove&&index==child->route_count&&child->route_count==ARRAY_SIZE(child->route))
+		return EFI_OUT_OF_RESOURCES;
+	int r;
+	if(remove)r=ipv4_route_delete_owned(route,child->backing);
+	else r=ipv4_route_add_owned(route,child->backing);
+	if(r)return efi_net_errno(r);
+	if(remove&&index<child->route_count){
+		child->route_count--;
+		memmove(&child->route[index],&child->route[index+1],
+			(child->route_count-index)*sizeof(entry));
+	}else if(!remove&&index==child->route_count)child->route[child->route_count++]=entry;
+	return EFI_SUCCESS;
+}
+
 static void child_routes_clear(efi_net_child*child){
 	for(size_t i=0;i<child->route_count;i++){
 		ipv4_route_info route={

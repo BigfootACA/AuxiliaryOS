@@ -387,6 +387,7 @@ extern efi_status efi_net_route_snapshot(
 	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity,size_t*written,size_t*total
 );
 extern efi_status efi_net_route_pool(efi_domain*domain,efi_net_nic*nic,uintn_t*pool,size_t*count);
+extern efi_status efi_net_route_change(efi_net_child*child,const ipv4_route_info*route,bool remove);
 
 static inline uintn_t efi_net_stub(efi_net_state*state,unsigned method){
 	return state->stubs+(uintn_t)method*EFI_PROVIDER_STUB_SIZE;

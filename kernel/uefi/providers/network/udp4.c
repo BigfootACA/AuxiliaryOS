@@ -370,15 +370,7 @@ static efi_status udp4_routes_change(efi_domain*domain,efi_net_child*child,const
 		.flags=RTF_UP,
 	};
 	if(route.gateway)route.flags|=RTF_GATEWAY;
-	int r=args[1]?ipv4_route_delete_owned(&route,child->backing):ipv4_route_add_owned(&route,child->backing);
-	if(r)return efi_net_errno(r);
-	if(!args[1]&&child->route_count<ARRAY_SIZE(child->route))
-		child->route[child->route_count++]=(efi_ip4_route_table){
-			.subnet_address=subnet,
-			.subnet_mask=mask,
-			.gateway_address=gateway,
-		};
-	return EFI_SUCCESS;
+	return efi_net_route_change(child,&route,args[1]!=0);
 }
 
 efi_status efi_net_udp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args){
