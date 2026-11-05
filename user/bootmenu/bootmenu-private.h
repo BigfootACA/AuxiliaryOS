@@ -25,6 +25,9 @@
 #if defined(__aarch64__)
 #define BOOTMENU_EFI_ARCH "aa64"
 #define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTAA64.EFI"
+#elif defined(__arm__)
+#define BOOTMENU_EFI_ARCH "arm"
+#define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTARM.EFI"
 #elif defined(__x86_64__)
 #define BOOTMENU_EFI_ARCH "x64"
 #define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTX64.EFI"
