@@ -20,7 +20,7 @@
 #include<kernel/soc/qcom/smd-rpm.h>
 #include<kernel/task/sync.h>
 #include"../../../qcom/smd-rpm/smd-rpm.h"
-#include"qcom-smd-rpm-clock.h"
+#include"profile-msm8916.h"
 
 typedef struct qcom_rpm_clock qcom_rpm_clock;
 typedef struct qcom_rpm_clock_data qcom_rpm_clock_data;
@@ -87,6 +87,7 @@ static int qcom_rpm_clock_handoff(qcom_rpm_clock*clock){
 	uint32_t value;
 	int r;
 	if(unlikely(!clock||!clock->desc))return EINVAL;
+	/* Respect the profile's firmware handoff list. */
 	if(clock->desc->no_handoff)return 0;
 	value=clock->desc->branch?1U:(uint32_t)INT_MAX;
 	if((r=qcom_rpm_clock_send(clock,QCOM_SMD_RPM_ACTIVE_STATE,value))!=0)
@@ -247,15 +248,17 @@ static int qcom_rpm_clock_release(qcom_rpm_clock_data*data){
 
 static int qcom_rpm_clock_probe(device*dev){
 	qcom_rpm_clock_data*data;
+	const qcom_rpm_clock_profile*profile;
 	unsigned i;
 	int r;
-	if(unlikely(!dev||!(data=dev->data)))return EINVAL;
+	if(unlikely(!dev||!(data=dev->data)||!dev->of.match||
+	   !(profile=dev->of.match->data)||!profile->clocks||!profile->count))return EINVAL;
 	memzero(data,sizeof(*data));
 	data->dev=dev;
 	mutex_init(&data->lock,"qcom-rpm-clk");
 	if(!(data->rpm=qcom_smd_rpm_get(dev)))
 		return errno==ENODEV?EPROBE_DEFER:errno?:EPROBE_DEFER;
-	data->count=QCOM_RPM_CLOCK_COUNT;
+	data->count=profile->count;
 	data->clocks=zalloc(sizeof(*data->clocks)*data->count);
 	if(!data->clocks){
 		r=ENOMEM;
@@ -263,11 +266,11 @@ static int qcom_rpm_clock_probe(device*dev){
 	}
 	for(i=0;i<data->count;i++){
 		qcom_rpm_clock*clock=&data->clocks[i];
-		if(qcom_rpm_msm8916_clocks[i].clock_id>data->max_id)
-			data->max_id=qcom_rpm_msm8916_clocks[i].clock_id;
+		if(profile->clocks[i].clock_id>data->max_id)
+			data->max_id=profile->clocks[i].clock_id;
 		clock->data=data;
 		clock->index=i;
-		clock->desc=&qcom_rpm_msm8916_clocks[i];
+		clock->desc=&profile->clocks[i];
 		clock->rate=clock->desc->rate;
 		clock->enabled=clock->desc->critical;
 		clock->hw=(clk_hw){
@@ -328,7 +331,7 @@ static int qcom_rpm_clock_remove(device*dev){
 }
 
 static of_match qcom_rpm_clock_of_match[]={
-	{"qcom,rpmcc-msm8916",NULL},
+	{"qcom,rpmcc-msm8916",&qcom_rpm_msm8916_profile},
 	{NULL,NULL},
 };
 

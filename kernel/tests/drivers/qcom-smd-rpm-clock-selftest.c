@@ -5,14 +5,97 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
-#include"../../drivers/soc/clock/qcom/qcom-smd-rpm-clock/qcom-smd-rpm-clock.h"
+#include<kernel/soc/clock.h>
+#include"../../drivers/soc/clock/qcom/qcom-smd-rpm-clock/profile-msm8916.h"
+#include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
+#include"qcom-smd-rpm-fake.h"
+#include<libfdt.h>
 #include<dt-bindings/clock/qcom,rpmcc.h>
 #include<kernel/tests/selftest.h>
 
 static const qcom_rpm_clock_desc*rpm_clock(unsigned id){
-	for(size_t i=0;i<QCOM_RPM_CLOCK_COUNT;i++)
+	for(size_t i=0;i<qcom_rpm_msm8916_profile.count;i++)
 		if(qcom_rpm_msm8916_clocks[i].clock_id==id)return &qcom_rpm_msm8916_clocks[i];
 	return NULL;
+}
+
+static uint32_t rpm_clock_value(const qcom_smd_rpm_fake_transfer*transfer){
+	uint32_t value=0;
+	if(transfer&&transfer->count==12)
+		for(unsigned index=0;index<4;index++)value|=(uint32_t)transfer->data[8+index]<<(8U*index);
+	return value;
+}
+
+static bool rpm_clock_profile_test(const driver*drv){
+	static qcom_smd_rpm_fake fake;
+	static uint8_t blob[1024];
+	qcom_rpm_clock_desc desc={
+		.name="rpm-clock-profile-selftest",.clock_id=42,
+		.resource_type=RPM_CLK_RES_BUS,.resource_id=99,.rate=12000000,
+		.key=RPM_CLK_KEY_RATE,.peer=-1,.no_handoff=true,
+	};
+	qcom_rpm_clock_profile profile={.clocks=&desc,.count=1};
+	of_match match={.compatible="qcom,rpmcc-selftest",.data=&profile};
+	fdt tree=blob;
+	device dev={.status=DEVICE_STARTED},consumer={.status=DEVICE_STARTED};
+	uint32_t clocks[]={cpu_to_fdt32(1),cpu_to_fdt32(42)};
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
+	const qcom_smd_rpm_fake_transfer*transfer;
+	clk*clock=NULL;
+	const char*phase="fixture setup";
+	bool probed=false,prepared=false,success=false;
+	int node,r;
+	if(!drv||!((dev.data=zalloc(drv->data_size))))return false;
+	if(fdt_create_empty_tree(tree,sizeof(blob)))goto out;
+	node=fdt_add_subnode(tree,0,"clock-controller");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||
+	   fdt_setprop_u32(tree,node,"#clock-cells",1))goto out;
+	node=fdt_add_subnode(tree,0,"clock-consumer");
+	if(node<0||fdt_setprop(tree,node,"clocks",clocks,sizeof(clocks))||
+	   fdt_setprop_string(tree,node,"clock-names","test"))goto out;
+	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-controller"),.match=&match};
+	consumer.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-consumer")};
+	if(qcom_smd_rpm_fake_init(&fake,"rpm-clock-profile-selftest"))goto out;
+	dev.parent=&fake.provider;
+	phase="invalid profile cleanup";
+	profile.count=0;
+	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline)goto out;
+	profile.count=1,desc.peer=43;
+	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline)goto out;
+	desc.peer=-1;
+	phase="profile probe";
+	if(drv->probe(&dev))goto out;
+	probed=true;
+	phase="handoff and scaling";
+	if(qcom_smd_rpm_fake_count(&fake)!=2||
+	   qcom_smd_rpm_test_claim_count()!=baseline+2U)goto out;
+	for(unsigned index=0;index<2;index++){
+		transfer=qcom_smd_rpm_fake_get(&fake,index);
+		if(!transfer||transfer->resource_type!=RPM_CLK_RES_MISC||
+		   transfer->resource_id!=2||rpm_clock_value(transfer)!=1||
+		   transfer->state!=(index?QCOM_SMD_RPM_ACTIVE_STATE:QCOM_SMD_RPM_SLEEP_STATE))goto out;
+	}
+	phase="sparse clock lookup";
+	if(!(clock=clk_get(&consumer,"test"))||clk_get_rate(clock)!=12000000)goto out;
+	phase="clock prepare";
+	if(clk_prepare_enable(clock))goto out;
+	prepared=true;
+	transfer=qcom_smd_rpm_fake_get(&fake,2);
+	if(qcom_smd_rpm_fake_count(&fake)!=4||!transfer||
+	   transfer->resource_type!=RPM_CLK_RES_BUS||transfer->resource_id!=99||
+	   rpm_clock_value(transfer)!=12000)goto out;
+	phase="clock rate change";
+	if(clk_set_rate(clock,12345000)||clk_get_rate(clock)!=12345000)goto out;
+	if(rpm_clock_value(qcom_smd_rpm_fake_get(&fake,4))!=12345)goto out;
+	success=true;
+out:
+	if(prepared)clk_disable_unprepare(clock);
+	clk_put(clock);
+	if(probed&&(r=drv->remove(&dev)))success=false;
+	qcom_smd_rpm_fake_cleanup(&fake);
+	free(dev.data);
+	if(!success)log_error("RPM clock profile self test failed during %s",phase);
+	return success&&qcom_smd_rpm_test_claim_count()==baseline;
 }
 
 static int qcom_smd_rpm_clock_selftest(void){
@@ -32,9 +115,9 @@ static int qcom_smd_rpm_clock_selftest(void){
 		if(c){passed++;log_debug("pass: %s",w);} \
 		else{failed++;log_error("FAIL: %s",w);} \
 	}while(0)
-	check(QCOM_RPM_CLOCK_COUNT==ARRAY_SIZE(ids),"cover the MSM8916 RPM clock ids");
+	check(qcom_rpm_msm8916_profile.count==ARRAY_SIZE(ids),"cover the MSM8916 RPM clock ids");
 	for(size_t i=0;i<ARRAY_SIZE(ids);i++)
-		check(i<QCOM_RPM_CLOCK_COUNT&&
+		check(i<qcom_rpm_msm8916_profile.count&&
 			qcom_rpm_msm8916_clocks[i].clock_id==ids[i],
 			"keep the RPM clock ids in binding order");
 	xo=rpm_clock(RPM_SMD_XO_CLK_SRC);
@@ -65,7 +148,7 @@ static int qcom_smd_rpm_clock_selftest(void){
 	check(pin&&pin->branch&&pin->resource_type==RPM_CLK_RES_BUF_A&&
 		pin->resource_id==1&&pin->key==RPM_CLK_KEY_PIN,
 		"map the BB pin-control buffer");
-	for(size_t i=0;i<QCOM_RPM_CLOCK_COUNT;i++){
+	for(size_t i=0;i<qcom_rpm_msm8916_profile.count;i++){
 		const qcom_rpm_clock_desc*clock=&qcom_rpm_msm8916_clocks[i];
 		check(clock->name&&*clock->name,"name every RPM clock");
 		if(clock->peer>=0){
@@ -79,14 +162,17 @@ static int qcom_smd_rpm_clock_selftest(void){
 		qcom_rpm_clock_khz(1000U)==1U&&
 		qcom_rpm_clock_khz(0U)==0U,
 		"convert RPM rates from Hz to kHz");
+	of_match*match=NULL;
 	const driver*drv=driver_find_by_compatible(
-		"qcom,rpmcc-msm8916",sizeof("qcom,rpmcc-msm8916")-1,NULL
+		"qcom,rpmcc-msm8916",sizeof("qcom,rpmcc-msm8916")-1,&match
 	);
-	device dev={0};
+	device dev={.of.match=match};
 	if(drv)dev.data=zalloc(drv->data_size);
 	check(drv&&dev.data&&drv->probe(&dev)==EPROBE_DEFER,
 		"defer the clock probe until its asynchronous RPM transport exists");
 	free(dev.data);
+	check(rpm_clock_profile_test(drv),
+		"select sparse profile IDs, preserve boot votes, and release claims on failure/removal");
 	log_info("=== Qualcomm MSM8916 RPM clock self test: %u passed, %u failed ===",
 		passed,failed);
 	#undef check
