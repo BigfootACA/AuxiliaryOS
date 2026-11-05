@@ -29,22 +29,36 @@ static uint32_t rpm_clock_value(const qcom_smd_rpm_fake_transfer*transfer){
 static bool rpm_clock_profile_test(const driver*drv){
 	static qcom_smd_rpm_fake fake;
 	static uint8_t blob[1024];
-	qcom_rpm_clock_desc desc={
-		.name="rpm-clock-profile-selftest",.clock_id=42,
-		.resource_type=RPM_CLK_RES_BUS,.resource_id=99,.rate=12000000,
-		.key=RPM_CLK_KEY_RATE,.peer=-1,.no_handoff=true,
+	qcom_rpm_clock_desc descs[]={
+		{
+			.name="rpm-clock-profile-selftest",.clock_id=42,
+			.resource_type=RPM_CLK_RES_BUS,.resource_id=99,.rate=12000000,
+			.key=RPM_CLK_KEY_RATE,.peer=-1,
+		},
+		{
+			.name="rpm-clock-xo-selftest",.clock_id=43,
+			.resource_type=RPM_CLK_RES_MISC,.resource_id=0,.rate=19200000,
+			.key=RPM_CLK_KEY_ENABLE,.peer=-1,.branch=true,
+			.no_handoff=true,.critical=true,
+		},
 	};
-	qcom_rpm_clock_profile profile={.clocks=&desc,.count=1};
+	qcom_rpm_clock_profile profile={.clocks=descs,.count=ARRAY_SIZE(descs)};
 	of_match match={.compatible="qcom,rpmcc-selftest",.data=&profile};
 	fdt tree=blob;
-	device dev={.status=DEVICE_STARTED},consumer={.status=DEVICE_STARTED};
-	uint32_t clocks[]={cpu_to_fdt32(1),cpu_to_fdt32(42)};
+	static device dev,consumer;
+	uint32_t clocks[]={
+		cpu_to_fdt32(1),cpu_to_fdt32(42),cpu_to_fdt32(1),cpu_to_fdt32(43),
+	};
+	static const char clock_names[]="test\0xo";
 	unsigned baseline=qcom_smd_rpm_test_claim_count();
 	const qcom_smd_rpm_fake_transfer*transfer;
-	clk*clock=NULL;
+	clk*clock=NULL,*xo=NULL;
 	const char*phase="fixture setup";
-	bool probed=false,prepared=false,success=false;
+	bool registered=false,probed=false,prepared=false,xo_prepared=false,success=false;
 	int node,r;
+	dev=(device){.status=DEVICE_STOPPED,.driver=(driver*)drv};
+	consumer=(device){.status=DEVICE_STARTED};
+	strlcpy(dev.id,"rpm-clock-profile-selftest",sizeof(dev.id));
 	if(!drv||!((dev.data=zalloc(drv->data_size))))return false;
 	if(fdt_create_empty_tree(tree,sizeof(blob)))goto out;
 	node=fdt_add_subnode(tree,0,"clock-controller");
@@ -52,52 +66,73 @@ static bool rpm_clock_profile_test(const driver*drv){
 	   fdt_setprop_u32(tree,node,"#clock-cells",1))goto out;
 	node=fdt_add_subnode(tree,0,"clock-consumer");
 	if(node<0||fdt_setprop(tree,node,"clocks",clocks,sizeof(clocks))||
-	   fdt_setprop_string(tree,node,"clock-names","test"))goto out;
+	   fdt_setprop(tree,node,"clock-names",clock_names,sizeof(clock_names)))goto out;
 	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-controller"),.match=&match};
 	consumer.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-consumer")};
 	if(qcom_smd_rpm_fake_init(&fake,"rpm-clock-profile-selftest"))goto out;
-	dev.parent=&fake.provider;
+	if(device_register(&fake.provider,&dev))goto out;
+	registered=true;
 	phase="invalid profile cleanup";
 	profile.count=0;
 	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline||
 	   !qcom_smd_rpm_test_claim_invariant())goto out;
-	profile.count=1,desc.peer=43;
+	profile.count=ARRAY_SIZE(descs),descs[0].peer=44;
 	if(drv->probe(&dev)!=EINVAL||qcom_smd_rpm_test_claim_count()!=baseline||
 	   !qcom_smd_rpm_test_claim_invariant())goto out;
-	desc.peer=-1;
+	descs[0].peer=-1;
 	qcom_smd_rpm_test_fail_claim_alloc(fake.rpm);
 	if(drv->probe(&dev)!=ENOMEM||qcom_smd_rpm_test_claim_count()!=baseline||
 	   !qcom_smd_rpm_test_claim_invariant())goto out;
 	phase="profile probe";
 	if(drv->probe(&dev))goto out;
 	probed=true;
+	dev.status=DEVICE_STARTED;
 	if(!qcom_smd_rpm_test_claim_invariant())goto out;
 	phase="handoff and scaling";
-	if(qcom_smd_rpm_fake_count(&fake)!=2||
-	   qcom_smd_rpm_test_claim_count()!=baseline+2U)goto out;
+	if(qcom_smd_rpm_fake_count(&fake)!=4||
+	   qcom_smd_rpm_test_claim_count()!=baseline+3U)goto out;
 	for(unsigned index=0;index<2;index++){
+		transfer=qcom_smd_rpm_fake_get(&fake,index);
+		if(!transfer||transfer->resource_type!=RPM_CLK_RES_BUS||
+		   transfer->resource_id!=99||rpm_clock_value(transfer)!=(uint32_t)INT_MAX||
+		   transfer->state!=(index?QCOM_SMD_RPM_SLEEP_STATE:QCOM_SMD_RPM_ACTIVE_STATE))goto out;
+	}
+	for(unsigned index=2;index<4;index++){
 		transfer=qcom_smd_rpm_fake_get(&fake,index);
 		if(!transfer||transfer->resource_type!=RPM_CLK_RES_MISC||
 		   transfer->resource_id!=2||rpm_clock_value(transfer)!=1||
-		   transfer->state!=(index?QCOM_SMD_RPM_ACTIVE_STATE:QCOM_SMD_RPM_SLEEP_STATE))goto out;
+		   transfer->state!=(index==2?QCOM_SMD_RPM_SLEEP_STATE:QCOM_SMD_RPM_ACTIVE_STATE))goto out;
 	}
 	phase="sparse clock lookup";
 	if(!(clock=clk_get(&consumer,"test"))||clk_get_rate(clock)!=12000000)goto out;
+	if(!(xo=clk_get(&consumer,"xo"))||clk_get_rate(xo)!=19200000)goto out;
+	phase="critical XO prepare";
+	if(clk_prepare_enable(xo))goto out;
+	xo_prepared=true;
+	if(qcom_smd_rpm_fake_count(&fake)!=4)goto out;
+	clk_disable_unprepare(xo);
+	xo_prepared=false;
+	if(qcom_smd_rpm_fake_count(&fake)!=4)goto out;
 	phase="clock prepare";
 	if(clk_prepare_enable(clock))goto out;
 	prepared=true;
-	transfer=qcom_smd_rpm_fake_get(&fake,2);
-	if(qcom_smd_rpm_fake_count(&fake)!=4||!transfer||
+	transfer=qcom_smd_rpm_fake_get(&fake,4);
+	if(qcom_smd_rpm_fake_count(&fake)!=6||!transfer||
 	   transfer->resource_type!=RPM_CLK_RES_BUS||transfer->resource_id!=99||
 	   rpm_clock_value(transfer)!=12000)goto out;
 	phase="clock rate change";
 	if(clk_set_rate(clock,12345000)||clk_get_rate(clock)!=12345000)goto out;
-	if(rpm_clock_value(qcom_smd_rpm_fake_get(&fake,4))!=12345)goto out;
+	if(qcom_smd_rpm_fake_count(&fake)!=8||
+	   rpm_clock_value(qcom_smd_rpm_fake_get(&fake,6))!=12345)goto out;
 	success=true;
 out:
 	if(prepared)clk_disable_unprepare(clock);
+	if(xo_prepared)clk_disable_unprepare(xo);
 	clk_put(clock);
+	clk_put(xo);
 	if(probed&&(r=drv->remove(&dev)))success=false;
+	dev.status=DEVICE_STOPPED;
+	if(registered&&device_unregister(&dev))success=false;
 	if(!qcom_smd_rpm_test_claim_invariant())success=false;
 	qcom_smd_rpm_fake_cleanup(&fake);
 	if(!qcom_smd_rpm_test_claim_invariant())success=false;
