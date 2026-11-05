@@ -294,6 +294,17 @@ static void test_resources(sdhci_binding_test *test)
 	}
 
 	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+			       "mmc@d000");
+	if (node >= 0) {
+		static const char *const vendor[] = { "qcom,sdhci-msm" };
+
+		set_strings(test, node, "compatible", vendor, 1);
+		variant = variant_of(test, node, &match);
+		check(test, variant && variant->offsets && !variant->mci_removed,
+		      "the vendor compatible resolves to the v4 register layout");
+	}
+
+	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
 			       "mmc@b000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", sdm845, 2);

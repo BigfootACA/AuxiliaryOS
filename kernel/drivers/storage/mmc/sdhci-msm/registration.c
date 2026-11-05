@@ -374,6 +374,7 @@ int qcom_sdhci_remove(device *dev)
 #endif
 static of_match qcom_sdhci_of_match[]={
 	OF_MATCH("qcom,sdhci-msm-v4",&qcom_v4_variant),
+	OF_MATCH("qcom,sdhci-msm",&qcom_v4_variant),
 	OF_MATCH("qcom,apq8084-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,ipq4019-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,ipq8074-sdhci",&qcom_v4_variant),
