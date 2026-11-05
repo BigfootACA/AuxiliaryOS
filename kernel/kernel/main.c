@@ -366,6 +366,7 @@ void kernel_main(void){
 	// init system memory and mmu
 	mm_init();
 	of_tree_init_default();
+	if(!acpi_available())boot_serial_attach_ramoops();
 	// boot serial sources that needed the live physical map
 	boot_serial_init_late();
 

@@ -354,68 +354,114 @@ void boot_serial_report_probe_failure(device*dev,int error){
 			driver?driver->id:"unknown",strerror(error));
 }
 
-static void boot_serial_probe(list_ext**lst){
+static bool boot_serial_start_device(device*d){
 	int r;
+	if(unlikely(!d||!d->driver))return false;
+	d->features.early=true;
+	boot_serial_attach_parent(d);
+	if(!d->parent){
+		r=errno?:ENODEV;
+		log_warn("register device %s failed: %s",d->id,strerror(r));
+		return false;
+	}
+	// one that fails, a serial port or a firmware display, leaves the others to come up
+	if(unlikely((r=driver_call_probe(d))!=0)){
+		boot_serial_report_probe_failure(d,r);
+		return false;
+	}
+	if(d->driver->type==DRIVER_SERIAL){
+		if(!d->driver->features.early)return false;
+		if(!d->driver->features.logger)return false;
+		(void)serial_print(d,"\r\n");
+		if(likely(serial_logger_register(d,LOG_ALL)==0)){
+			arch_boot_serial_handoff();
+			r = clk_boot_handoff_register(d);
+			if (r) {
+				(void)serial_logger_unregister(d);
+				log_warn("boot clock handoff registration failed: %s",
+					 strerror(r));
+				return false;
+			}
+			log_info(
+				"initialized boot serial driver %s (%s)",
+				d->id,d->driver->name
+			);
+			return true;
+		}else log_warn("register logger failed: %s",strerr);
+	}else if(d->driver->type==DRIVER_DISPLAY){
+		if(!d->driver->features.early)return false;
+		if(!d->driver->features.console)return false;
+		r = clk_boot_handoff_register(d);
+		if (r) {
+			log_warn("boot clock handoff registration failed: %s", strerror(r));
+			return false;
+		}
+		log_info(
+			"use screen %s (%s) as boot console backend",
+			d->id,d->driver->name
+		);
+		return true;
+	}
+	return false;
+}
+
+static bool boot_serial_probe(list_ext**lst){
 	list_ext*l,*n;
 	bool success=false;
 	if(likely((l=list_first_ext(*lst))))do{
 		n=list_next_ext(l);
 		LIST_DATA_DECLARE(d,l,device*);
-		if(unlikely(!d||!d->driver))continue;
-		d->features.early=true;
-		boot_serial_attach_parent(d);
-		if(!d->parent){
-			r=errno?:ENODEV;
-			log_warn("register device %s failed: %s",d->id,strerror(r));
-			continue;
-		}
-		// one that fails, a serial port or a firmware display, leaves the others to come up
-		if(unlikely((r=driver_call_probe(d))!=0)){
-			boot_serial_report_probe_failure(d,r);
-			continue;
-		}
-		if(d->driver->type==DRIVER_SERIAL){
-			if(!d->driver->features.early)continue;
-			if(!d->driver->features.logger)continue;
-			(void)serial_print(d,"\r\n");
-			if(likely(serial_logger_register(d,LOG_ALL)==0)){
-				arch_boot_serial_handoff();
-				r = clk_boot_handoff_register(d);
-				if (r) {
-					(void)serial_logger_unregister(d);
-					log_warn("boot clock handoff registration failed: %s",
-						 strerror(r));
-					continue;
-				}
-				log_info(
-					"initialized boot serial driver %s (%s)",
-					d->id,d->driver->name
-				);
-				success=true;
-			}else log_warn("register logger failed: %s",strerr);
-		}else if(d->driver->type==DRIVER_DISPLAY){
-			if(!d->driver->features.early)continue;
-			if(!d->driver->features.console)continue;
-			r = clk_boot_handoff_register(d);
-			if (r) {
-				log_warn("boot clock handoff registration failed: %s", strerror(r));
-				continue;
-			}
-			log_info(
-				"use screen %s (%s) as boot console backend",
-				d->id,d->driver->name
-			);
-			success=true;
-		}else continue;
+		if(boot_serial_start_device(d))success=true;
 	}while((l=n));
 	if(!success)log_warn("no any boot serial initialized");
+	return success;
+}
+
+/*
+ * The log ring still holds everything printed before the MMU was up, so
+ * replay it once the ramoops mapping exists to keep the full boot log in
+ * the persistent buffer rather than only the part after device probing.
+ */
+static void boot_serial_replay_log(void){
+	char buffer[256];
+	size_t length;
+	uint64_t cursor=0;
+	while(!log_read(&cursor,buffer,sizeof(buffer),&length)&&length)
+		if(!ramoops_write_atomic(buffer,length))break;
+}
+
+/*
+ * A ramoops console needs the MMU to map its region, so it is attached
+ * right after mm_init() rather than with the other boot consoles. At that
+ * point it still comes up well before device probing, and the boot log
+ * replay covers everything printed before it.
+ */
+void boot_serial_attach_ramoops(void){
+	struct serial_match match={.node.off=-1};
+	list_ext*lst=NULL;
+	device*d;
+	int root,node;
+	if(boot_info.source==BOOT_SOURCE_ACPI)return;
+	if((root=fdt_path_offset(fdt_address,"/"))<0)return;
+	if(boot_serial_find_ramoops(fdt_address,root,&node))return;
+	if((d=device_find_by_node(fdt_address,node))&&d->status==DEVICE_STARTED){
+		boot_serial_replay_log();
+		return;
+	}
+	if(!d){
+		match.node.off=node;
+		if(!(d=scan_serial_driver(&lst,&fdt_address,root,-1,&match)))goto out;
+	}
+	if(boot_serial_start_device(d))boot_serial_replay_log();
+	out:
+	list_free_all((list*)lst,NULL);
 }
 
 void boot_serial_init(void){
 	list_ext*lst=NULL;
 	bool serial=do_scan_serial(&lst);
 	if(!do_scan_firmware_displays(&lst)&&!serial)goto done;
-	boot_serial_probe(&lst);
+	(void)boot_serial_probe(&lst);
 done:
 	list_free_all((list*)lst,NULL);
 }
@@ -424,7 +470,7 @@ done:
  * mm_init(); probe them once more without rescanning unrelated firmware. */
 void boot_serial_init_late(void){
 	list_ext*lst=NULL;
-	if(scan_serial_sources(&lst))boot_serial_probe(&lst);
+	if(scan_serial_sources(&lst))(void)boot_serial_probe(&lst);
 	list_free_all((list*)lst,NULL);
 }
 
