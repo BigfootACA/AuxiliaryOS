@@ -4032,6 +4032,8 @@ static void ipcbus_loop_object_tests(void){
 	size_t len;
 	int r;
 
+	third[0] = 0;
+	instance_third = 0;
 	for(size_t i=0;i<sizeof(pattern);i++)pattern[i]=(uint8_t)(i*7u+3u);
 	r=shmem_file_create("loop-object-backing",sizeof(pattern),
 		FILE_READ|FILE_WRITE,&backing);

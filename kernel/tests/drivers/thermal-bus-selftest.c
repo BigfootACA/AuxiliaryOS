@@ -175,6 +175,7 @@ static int thermal_bus_test(void){
 	int64_t number;
 	int node,r;
 	bool published=false,cooling_published=false,writable;
+	r = 0;
 	passed=failed=reads=0;
 	tree=zalloc(4096);
 	if(!tree){failed++;log_error("FAIL: allocate thermal test tree");return ENOMEM;}
