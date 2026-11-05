@@ -17,6 +17,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/usb/usb.h>
+#include"extcon-usb-gpio.h"
 
 typedef struct extcon_usb_gpio{
 	device*dev;
@@ -30,11 +31,9 @@ static usb_role extcon_usb_gpio_role(usb_role_switch*sw){
 	int id,vbus;
 	if(unlikely(!usb))return USB_ROLE_NONE;
 	id=usb->id?gpiod_get_value(usb->id):1;
-	vbus=usb->vbus?gpiod_get_value(usb->vbus):id;
-	if(id<0||id>1||vbus<0||vbus>1)return USB_ROLE_NONE;
-	if(!id)return USB_ROLE_HOST;
-	if(vbus)return USB_ROLE_DEVICE;
-	return USB_ROLE_NONE;
+	vbus=usb->vbus?gpiod_get_value(usb->vbus):0;
+	return extcon_usb_gpio_resolve_role(usb->id!=NULL,id,
+		usb->vbus!=NULL,vbus);
 }
 
 static int extcon_usb_gpio_set(usb_role_switch*sw,usb_role role){
