@@ -165,7 +165,7 @@ static int ns16550_line_configuration(struct ns16550_port*port,const serial_conf
 
 static bool ns16550_configuration_busy(struct ns16550_port*port){
 	uint32_t lsr=ns16550_read(port,NS16550_LSR);
-	return !serial_ring_empty(&port->tx)||!(lsr&NS16550_LSR_TEMT)||(lsr&NS16550_LSR_DR);
+	return !(lsr&NS16550_LSR_TEMT)||(lsr&NS16550_LSR_DR)||!serial_ring_empty(&port->tx);
 }
 
 static int ns16550_configuration_restore(struct ns16550_port*port,uint32_t lcr,uint32_t divisor){
