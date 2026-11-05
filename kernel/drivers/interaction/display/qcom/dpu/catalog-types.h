@@ -70,6 +70,12 @@ enum dpu_te_location {
 	DPU_TE_INTF,
 };
 
+struct dpu_dsc_latency{
+	uint8_t max_bpc;
+	uint8_t pipeline;
+	uint16_t output_width;
+};
+
 typedef struct qcom_dpu_variant{
 	const char*name;
 	uint32_t ctl[QCOM_DPU_MAX_PIPES];
@@ -96,6 +102,7 @@ typedef struct qcom_dpu_variant{
 	uint32_t dsc_base;
 	uint32_t dsc_stride;
 	uint8_t dsc_count;
+	struct dpu_dsc_latency dsc_latency;
 	uint8_t core_major;
 	uint8_t core_minor;
 	uint8_t pipe_count;

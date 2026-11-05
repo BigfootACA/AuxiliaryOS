@@ -58,6 +58,45 @@ static void dpu_selftest_check(bool condition,const char*message,int*passed,int*
 	}
 }
 
+struct dpu_overflow_test {
+	unsigned int calls;
+	unsigned int fail_call;
+	bool add;
+	bool mul;
+	uint64_t left;
+	uint64_t right;
+};
+
+static struct dpu_overflow_test dpu_overflow_state;
+
+static bool dpu_test_add_overflow(uint64_t left, uint64_t right,
+				  uint64_t *result)
+{
+	struct dpu_overflow_test *state = &dpu_overflow_state;
+
+	state->calls++;
+	if (state->add && state->calls == state->fail_call) {
+		state->left = left;
+		state->right = right;
+		return __builtin_add_overflow(UINT64_MAX, 1U, result);
+	}
+	return __builtin_add_overflow(left, right, result);
+}
+
+static bool dpu_test_mul_overflow(uint64_t left, uint64_t right,
+				  uint64_t *result)
+{
+	struct dpu_overflow_test *state = &dpu_overflow_state;
+
+	state->calls++;
+	if (state->mul && state->calls == state->fail_call) {
+		state->left = left;
+		state->right = right;
+		return __builtin_mul_overflow(UINT64_MAX, 2U, result);
+	}
+	return __builtin_mul_overflow(left, right, result);
+}
+
 static void dpu_graph_selftest(int *passed, int *failed)
 {
 	static const struct {
@@ -117,6 +156,7 @@ static void dpu_modern_dsc_selftest(uint8_t *registers, int *passed, int *failed
 {
 	qcom_dpu *dpu = zalloc(sizeof(*dpu));
 	qcom_dpu_pipe *pipe, *peer;
+	qcom_dpu_pipe malformed_pipe;
 	uint32_t config;
 
 	if (!dpu) {
@@ -170,6 +210,173 @@ static void dpu_modern_dsc_selftest(uint8_t *registers, int *passed, int *failed
 	config = dpu_read(dpu, 0x80130);
 	dpu_selftest_check((config & BIT(22)) && (config >> 10 & 0x3ff) == 256,
 			   "modern native 422 doubles hardware bits per pixel", passed, failed);
+	dpu->variant = &dpu_v9_0_sm8550;
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major=1,.dsc_version_minor=1,.bits_per_component=10,
+		.bits_per_pixel=160,.pic_width=1116,.pic_height=2480,
+		.slice_width=558,.slice_height=20,.slice_count=2,.slice_chunk_size=698,
+		.initial_xmit_delay=410,.line_buf_depth=11,.convert_rgb=true,
+	};
+	pipe->dsc_video = false;
+	peer->dsc = pipe->dsc;
+	peer->dsc_video = false;
+	dpu_dsc_enable(pipe);
+	dpu_dsc_enable(peer);
+	dpu_selftest_check((dpu_read(dpu,0x80100)&0xffU)==3U&&
+			   (dpu_read(dpu,0x80200)&0xffU)==3U,
+			   "merged 10bpp encoders account for pipeline and output latency",passed,failed);
+	dpu_selftest_check(dpu_read(dpu,0x80100)>>18==2399U,
+			   "RGB encoder keeps its full output buffer",passed,failed);
+	pipe->split_peer = NULL;
+	peer->split_owner = NULL;
+	pipe->single_intf_split = false;
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 1,
+		.bits_per_component = 10, .bits_per_pixel = 160,
+		.pic_width = 1200, .pic_height = 2480,
+		.slice_width = 300, .slice_height = 20, .slice_count = 4,
+		.slice_chunk_size = 230, .initial_xmit_delay = 410,
+		.line_buf_depth = 11, .convert_rgb = true,
+	};
+	pipe->dsc_video = false;
+	dpu->variant = &dpu_v9_0_sm8550;
+	dpu_selftest_check(dpu_dsc_initial_lines(pipe, &pipe->dsc) == 7U,
+			   "DSC latency preserves the ordered output buffer formula",
+			   passed, failed);
+	pipe->dsc.initial_xmit_delay = 745;
+	dpu_selftest_check(dpu_dsc_initial_lines(pipe, &pipe->dsc) == 8U,
+			   "DSC latency boundary keeps the ordered output buffer",
+			   passed, failed);
+	dpu->variant = &dpu_v10_0_sm8650;
+	malformed_pipe = *pipe;
+	malformed_pipe.dpu = dpu;
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = UINT8_MAX,
+		.bits_per_pixel = UINT16_MAX,
+		.pic_width = UINT16_MAX,
+		.slice_width = UINT16_MAX,
+		.slice_count = UINT8_MAX,
+		.slice_chunk_size = UINT16_MAX,
+		.initial_xmit_delay = 410,
+	};
+	dpu_overflow_state = (struct dpu_overflow_test){ .mul = true, .fail_call = 1 };
+	dpu_dsc_test_set_overflow_hooks(dpu_test_add_overflow,
+					dpu_test_mul_overflow);
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX &&
+			   dpu_overflow_state.calls == 1 &&
+			   dpu_overflow_state.left == 92U &&
+			   dpu_overflow_state.right == 3U,
+			   "reject a genuinely overflowing DSC latency multiplication",
+			   passed, failed);
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = UINT8_MAX,
+		.bits_per_pixel = UINT16_MAX,
+		.pic_width = UINT16_MAX,
+		.slice_width = UINT16_MAX,
+		.slice_count = UINT8_MAX,
+		.slice_chunk_size = 698,
+		.initial_xmit_delay = UINT16_MAX,
+	};
+	dpu_overflow_state = (struct dpu_overflow_test){ .add = true, .fail_call = 2 };
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX &&
+			   dpu_overflow_state.calls == 2 &&
+			   dpu_overflow_state.left == 276U &&
+			   dpu_overflow_state.right == UINT16_MAX,
+			   "reject a genuinely overflowing DSC latency addition",
+			   passed, failed);
+	dpu->variant = &dpu_v9_0_sm8550;
+	malformed_pipe = *pipe;
+	malformed_pipe.dpu = dpu;
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = 10,
+		.bits_per_pixel = 160,
+		.pic_width = 1200,
+		.slice_width = 300,
+		.slice_count = 4,
+		.slice_chunk_size = 230,
+		.initial_xmit_delay = 410,
+	};
+	malformed_pipe.dsc.slice_width = 0;
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX,
+			   "reject zero slice width in the SM8550 latency branch",
+			   passed, failed);
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = 10,
+		.bits_per_pixel = 0,
+		.pic_width = 1200,
+		.slice_width = 300,
+		.slice_count = 4,
+		.slice_chunk_size = 230,
+		.initial_xmit_delay = 410,
+	};
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX,
+			   "reject zero bits per pixel in the SM8550 latency branch",
+			   passed, failed);
+	qcom_dpu_variant zero_output_variant = dpu_v9_0_sm8550;
+
+	zero_output_variant.dsc_latency.output_width = 0;
+	dpu->variant = &zero_output_variant;
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = 10,
+		.bits_per_pixel = 160,
+		.pic_width = 1200,
+		.slice_width = 300,
+		.slice_count = 4,
+		.slice_chunk_size = 230,
+		.initial_xmit_delay = 410,
+	};
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX,
+			   "reject zero output width in the SM8550 latency branch",
+			   passed, failed);
+	dpu->variant = &dpu_v9_0_sm8550;
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = 10,
+		.bits_per_pixel = 160,
+		.pic_width = 1200,
+		.slice_width = 300,
+		.slice_count = 1,
+		.slice_chunk_size = 230,
+		.initial_xmit_delay = 410,
+	};
+	malformed_pipe.single_intf_split = true;
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX,
+			   "reject one slice with SM8550 multiplexing",
+			   passed, failed);
+	malformed_pipe.single_intf_split = false;
+	dpu_overflow_state = (struct dpu_overflow_test){ .add = true, .fail_call = 12 };
+	dpu_dsc_test_set_overflow_hooks(dpu_test_add_overflow,
+					dpu_test_mul_overflow);
+	malformed_pipe.dsc = (display_dsc_config) {
+		.bits_per_component = 10,
+		.bits_per_pixel = 160,
+		.pic_width = 1200,
+		.slice_width = 300,
+		.slice_count = 4,
+		.slice_chunk_size = 230,
+		.initial_xmit_delay = 410,
+	};
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX &&
+			   dpu_overflow_state.calls == 12 &&
+			   dpu_overflow_state.left == 576U &&
+			   dpu_overflow_state.right == 48U,
+			   "reject checked SM8550 latency addition overflow",
+			   passed, failed);
+	dpu_overflow_state = (struct dpu_overflow_test){ .mul = true, .fail_call = 11 };
+	dpu_selftest_check(dpu_dsc_initial_lines(&malformed_pipe,
+						 &malformed_pipe.dsc) == UINT_MAX &&
+			   dpu_overflow_state.calls == 11 &&
+			   dpu_overflow_state.left == 64U &&
+			   dpu_overflow_state.right == 9U,
+			   "reject checked SM8550 latency multiplication overflow",
+			   passed, failed);
+	dpu_dsc_test_set_overflow_hooks(NULL, NULL);
 	dpu_dsc_disable(peer);
 	dpu_dsc_disable(pipe);
 	free(dpu);

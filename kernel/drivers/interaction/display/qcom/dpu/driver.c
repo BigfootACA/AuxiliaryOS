@@ -330,7 +330,7 @@ static int dpu_dsc_config_valid(const display_dsc_config*c){
 	invalid|=(c->bits_per_component!=8U&&c->bits_per_component!=10U&&c->bits_per_component!=12U)||c->line_buf_depth>15U;
 	invalid|=(c->slice_count!=1U&&c->slice_count!=2U&&c->slice_count!=4U)||(c->native_422&&c->native_420);
 	invalid|=((c->native_422||c->native_420)&&c->dsc_version_minor<2U)||c->first_line_bpg_offset>31U||c->second_line_bpg_offset>31U;
-	invalid|=c->flatness_min_qp>31U||c->flatness_max_qp>31U||c->scale_decrement_interval>0x7ffU||dpu_dsc_initial_lines(c)>0xffU;
+	invalid|=c->flatness_min_qp>31U||c->flatness_max_qp>31U||c->scale_decrement_interval>0x7ffU;
 	if(unlikely(invalid))return EINVAL;
 	for(unsigned i=0;i<DISPLAY_DSC_NUM_BUF_RANGES-1U;i++)
 		if(c->rc_buf_thresh[i]>0xffU)return ERANGE;
@@ -481,6 +481,10 @@ int qcom_dpu_configure_output_dsc(
 		unavailable=dpu_dsc_id(pipe->split_peer)>=dpu->variant->dsc_count||!dpu->variant->pingpong[(unsigned)(pipe->split_peer-dpu->pipes)];
 	if(unavailable){
 		r=ENOTSUP;
+		goto out;
+	}
+	if(dpu_dsc_initial_lines(pipe,config)>0xffU){
+		r=EINVAL;
 		goto out;
 	}
 	memcpy(&pipe->dsc,config,sizeof(pipe->dsc));

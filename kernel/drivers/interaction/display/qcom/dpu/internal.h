@@ -370,7 +370,10 @@ extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t val
 extern uint32_t dpu_size(uint32_t width,uint32_t height);
 extern unsigned dpu_dsc_id(qcom_dpu_pipe*pipe);
 extern unsigned int dpu_pipe_ctl_index(const qcom_dpu_pipe *pipe);
-extern unsigned dpu_dsc_initial_lines(const display_dsc_config*config);
+extern unsigned dpu_dsc_initial_lines(const qcom_dpu_pipe*pipe,const display_dsc_config*config);
+extern void dpu_dsc_test_set_overflow_hooks(
+	bool (*add_overflow)(uint64_t, uint64_t, uint64_t *),
+	bool (*mul_overflow)(uint64_t, uint64_t, uint64_t *));
 extern int dpu_intf_for_graph_port(
 	const qcom_dpu_variant *variant, qcom_dpu_intf_type type,
 	unsigned int port, unsigned int stream, uint32_t *intf_id

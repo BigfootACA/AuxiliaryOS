@@ -225,6 +225,7 @@ const qcom_dpu_variant dpu_v9_0_sm8550={
 	.dsc_base = 0x80000,
 	.dsc_stride = 0x1000,
 	.dsc_count = 4,
+	.dsc_latency = {.max_bpc=10,.pipeline=28,.output_width=64},
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
 	.intf_ports = (const uint8_t[]){2, 0, 1, 2},

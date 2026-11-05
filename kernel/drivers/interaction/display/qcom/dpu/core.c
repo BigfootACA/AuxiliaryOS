@@ -6,6 +6,35 @@
 
 #include"internal.h"
 
+static bool (*dpu_dsc_test_add_overflow)(uint64_t, uint64_t, uint64_t *);
+static bool (*dpu_dsc_test_mul_overflow)(uint64_t, uint64_t, uint64_t *);
+
+void dpu_dsc_test_set_overflow_hooks(
+	bool (*add_overflow)(uint64_t, uint64_t, uint64_t *),
+	bool (*mul_overflow)(uint64_t, uint64_t, uint64_t *))
+{
+	dpu_dsc_test_add_overflow = add_overflow;
+	dpu_dsc_test_mul_overflow = mul_overflow;
+}
+
+static bool dpu_dsc_add_overflow(uint64_t left, uint64_t right,
+				 uint64_t *result)
+{
+	if (dpu_dsc_test_add_overflow &&
+	    dpu_dsc_test_add_overflow(left, right, result))
+		return true;
+	return __builtin_add_overflow(left, right, result);
+}
+
+static bool dpu_dsc_mul_overflow(uint64_t left, uint64_t right,
+				 uint64_t *result)
+{
+	if (dpu_dsc_test_mul_overflow &&
+	    dpu_dsc_test_mul_overflow(left, right, result))
+		return true;
+	return __builtin_mul_overflow(left, right, result);
+}
+
 #define DSC_LEGACY_COMMON_MODE            0x000U
 #define DSC_LEGACY_ENC                    0x004U
 #define DSC_LEGACY_PICTURE                0x008U
@@ -133,27 +162,104 @@ static uint32_t dpu_dsc_pack_ranges(const display_dsc_config*c,unsigned first,un
 	return value;
 }
 
-static unsigned dpu_dsc_initial_lines_for_width(const display_dsc_config*c,unsigned input_width){
-	unsigned ssm=c->bits_per_component<10U?84U:92U;
-	unsigned soft_slices=c->slice_count;
-	uint64_t pixels=(uint64_t)ssm*3U+c->initial_xmit_delay+47U;
-	if(input_width&&c->slice_width&&input_width%c->slice_width==0)
-		soft_slices=input_width/c->slice_width;
-	if(soft_slices>1U)pixels+=(uint64_t)ssm*3U;
-	return (unsigned)((pixels+c->slice_width-1U)/c->slice_width);
-}
-
-unsigned dpu_dsc_initial_lines(const display_dsc_config*c){
-	if(!c||!c->slice_width)return 0;
-	return dpu_dsc_initial_lines_for_width(c,c->pic_width);
-}
-
-static unsigned dpu_dsc_pipe_initial_lines(const qcom_dpu_pipe*pipe){
-	unsigned input_width;
-	if(!pipe)return 0;
-	input_width=pipe->dsc.pic_width;
+unsigned dpu_dsc_initial_lines(const qcom_dpu_pipe*pipe,const display_dsc_config*c){
+	const struct dpu_dsc_latency*latency;
+	unsigned int input_width;
+	uint64_t active,mux,max_mux,max_se,input,output,obuf,bpp,base,chunk,extra,width;
+	uint64_t output_bits;
+	uint64_t value;
+	bool split,multiplex;
+	if (!pipe || !pipe->dpu || !c || !c->slice_width)
+		return UINT_MAX;
+	input_width=c->pic_width;
 	if(pipe->split_peer||pipe->split_owner)input_width/=2U;
-	return dpu_dsc_initial_lines_for_width(&pipe->dsc,input_width);
+	latency = &pipe->dpu->variant->dsc_latency;
+	if (!latency->output_width && !latency->max_bpc) {
+		unsigned int ssm = c->bits_per_component < 10U ? 84U : 92U;
+		unsigned int soft_slices = c->slice_count;
+		uint64_t pixels;
+
+		if (dpu_dsc_mul_overflow((uint64_t)ssm, 3U, &value))
+			return UINT_MAX;
+		if (dpu_dsc_add_overflow(value, c->initial_xmit_delay,
+					 &pixels) ||
+		    dpu_dsc_add_overflow(pixels, 47U, &pixels))
+			return UINT_MAX;
+		if (input_width && c->slice_width &&
+		    input_width%c->slice_width == 0)
+			soft_slices = input_width/c->slice_width;
+		if (soft_slices > 1U) {
+			if (dpu_dsc_add_overflow(pixels, value, &pixels))
+				return UINT_MAX;
+		}
+		if (dpu_dsc_add_overflow(pixels, c->slice_width-1U,
+					 &value))
+			return UINT_MAX;
+		value /= c->slice_width;
+		return value > UINT_MAX ? UINT_MAX : (unsigned int)value;
+	}
+	split=pipe->split_peer||pipe->split_owner;
+	multiplex=pipe->single_intf_split;
+	active = c->slice_count/(multiplex ? 2U : 1U);
+	width = c->slice_width/(c->native_422 ? 2U : 1U);
+	if (!active || !width)
+		return UINT_MAX;
+	max_mux = latency->max_bpc >= 12U ? 64U : 48U;
+	if (dpu_dsc_add_overflow((uint64_t)latency->max_bpc, 1U,
+				 &value) ||
+	    dpu_dsc_mul_overflow(value, 4U, &max_se))
+		return UINT_MAX;
+	mux = c->bits_per_component >= 12U ? 64U : 48U;
+	if (dpu_dsc_add_overflow(max_se, max_mux, &value) ||
+	    dpu_dsc_add_overflow(value, 1U, &value) ||
+	    dpu_dsc_mul_overflow(value, 3U, &value) ||
+	    dpu_dsc_mul_overflow(value, active, &value) ||
+	    dpu_dsc_add_overflow(value, latency->pipeline, &input))
+		return UINT_MAX;
+	output = latency->output_width;
+	if (dpu_dsc_mul_overflow(max_mux,
+				 (uint64_t)(c->native_420 ||
+					    c->native_422 ? 2U : 1U),
+				 &value))
+		return UINT_MAX;
+	if (output < value && dpu_dsc_mul_overflow(output, 2U, &output))
+		return UINT_MAX;
+	if (dpu_dsc_mul_overflow((uint64_t)c->bits_per_pixel,
+				 (uint64_t)(c->native_422 ? 2U : 1U), &bpp))
+		return UINT_MAX;
+	if (dpu_dsc_mul_overflow(output, 16U, &output_bits))
+		return UINT_MAX;
+	if (!bpp || !output_bits || bpp >= output_bits)
+		return UINT_MAX;
+	if (dpu_dsc_mul_overflow(output, 9U, &value) ||
+	    dpu_dsc_add_overflow(value, mux, &value) ||
+	    dpu_dsc_mul_overflow(value, 16U, &value) ||
+	    dpu_dsc_add_overflow(value, bpp-1U, &value) ||
+	    dpu_dsc_add_overflow(value/bpp, 1U, &obuf))
+		return UINT_MAX;
+	if (dpu_dsc_add_overflow((uint64_t)c->initial_xmit_delay, input,
+				 &value) ||
+	    dpu_dsc_add_overflow(value, obuf, &base))
+		return UINT_MAX;
+	if (dpu_dsc_mul_overflow((uint64_t)c->slice_chunk_size, 8U,
+				 &chunk))
+		return UINT_MAX;
+	if ((split && multiplex) || active > 1U)
+		extra = chunk;
+	else {
+		if (dpu_dsc_mul_overflow(output_bits-bpp, chunk, &value))
+			return UINT_MAX;
+		extra = value/output_bits;
+	}
+	if (dpu_dsc_mul_overflow(extra, 16U, &value) ||
+	    dpu_dsc_add_overflow(value, bpp-1U, &value))
+		return UINT_MAX;
+	extra = value/bpp;
+	if (dpu_dsc_add_overflow(base, extra, &value) ||
+	    dpu_dsc_add_overflow(value, width-1U, &value))
+		return UINT_MAX;
+	value /= width;
+	return value > UINT_MAX ? UINT_MAX : (unsigned int)value;
 }
 
 static void dpu_dsc_enable_legacy(qcom_dpu_pipe*pipe){
@@ -164,7 +270,7 @@ static void dpu_dsc_enable_legacy(qcom_dpu_pipe*pipe){
 	uint32_t base=dpu_dsc_legacy_base(pipe);
 	uint32_t pp=v->pingpong[index];
 	uint32_t mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
-	uint32_t initial_lines=dpu_dsc_pipe_initial_lines(pipe);
+	uint32_t initial_lines=dpu_dsc_initial_lines(pipe,c);
 	uint32_t last_group=3U-(c->slice_width%3U);
 	uint32_t value;
 	if(pipe->split_peer||pipe->split_owner)mode|=DSC_MODE_SPLIT_PANEL;
@@ -244,7 +350,7 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 		mode |= DSC_MODE_MULTIPLEX;
 		active_slices /= 2;
 	}
-	initial_lines=dpu_dsc_pipe_initial_lines(pipe);
+	initial_lines=dpu_dsc_initial_lines(pipe,c);
 	maximum = 2400U / active_slices;
 	if (v->dsc_native_42x)
 		maximum /= 2;
