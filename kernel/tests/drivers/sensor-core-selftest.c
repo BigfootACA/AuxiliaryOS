@@ -95,6 +95,9 @@ static void test_registration_validation(void)
 		 .scale = {1, 1}},
 	};
 	const struct sensor_ops *ops;
+	const struct sensor_channel_spec valid={
+		.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_PROCESSED,.scale={1,1},
+	};
 
 	if (sensor_sim_init(&sim, channels, 1) ||
 	    sensor_sim_dt_init(&dt, &sim, false) ||
@@ -111,25 +114,25 @@ static void test_registration_validation(void)
 	check(!sensor_device_register(&sim.sensor),
 	      "accept raw and processed channel flags with scaling");
 	sensor_sim_unregister(&sim);
-	sim.channels[0].scale.num = 1;
-	sim.channels[0].scale.den = 1;
-	sim.channels[0].offset = 0;
-	sim.channels[0].flags = SENSOR_CH_PROCESSED;
+	sim.channels[0]=valid;
 	sim.channels[0].scale.num = 2;
 	check_invalid_registration(&sim, "reject non-unit processed scaling");
-	sim.channels[0].scale.num = 1;
+	sim.channels[0]=valid;
 	sim.channels[0].offset = 1;
 	check_invalid_registration(&sim, "reject processed channel offsets");
+	sim.channels[0]=valid;
 	sim.channels[0].scale.num = 0;
 	check_invalid_registration(&sim, "reject zero scale numerators");
-	sim.channels[0].scale.num = 1;
+	sim.channels[0]=valid;
 	sim.channels[0].scale.den = 0;
 	check_invalid_registration(&sim, "reject zero scale denominators");
-	sim.channels[0].scale.den = 1;
-	sim.channels[0].offset = 0;
+	sim.channels[0]=valid;
+	missing_ops=*ops;
+	missing_ops.read=NULL;
 	sim.sensor.ops = &missing_ops;
 	check_invalid_registration(&sim, "reject processed-only providers without read operations");
-	sim.channels[0].flags = SENSOR_CH_OUTPUT;
+	sim.channels[0]=valid;
+	sim.channels[0].flags |= SENSOR_CH_OUTPUT;
 	sim.sensor.ops = ops;
 	missing_ops = *ops;
 	missing_ops.write = NULL;
@@ -252,6 +255,12 @@ static void test_combined_raw_processed(void)
 	      "combined channels retain the provider raw sample");
 	check(sensor_channel_read(channel, &micro) == 0 && micro == 4,
 	      "combined channels expose transformed micro-SI");
+	sim.raw[0]=INT64_MAX;
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
+		"combined scaling saturates above INT64_MAX");
+	sim.raw[0]=INT64_MIN;
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MIN,
+		"combined scaling saturates below INT64_MIN");
 	sim.channels[0].offset=INT64_MIN;
 	sim.channels[0].scale.num=INT64_MIN;
 	sim.channels[0].scale.den=1;
@@ -748,17 +757,17 @@ static int sensor_core_selftest(void)
 	channel = sensor_channel_get_index(&consumer, 0);
 	check(channel, "acquire a sensor channel");
 		check(channel && sensor_channel_read(channel, &micro) == 0 && micro == 5,
-		      "apply raw offset and rational scale");
+		      "RAW-only channels return untransformed samples");
 	check(channel && sensor_channel_read_raw(channel, &raw) == 0 && raw == 5,
 	      "retain raw samples");
 	sim.raw[0] = INT64_MAX;
 	check(channel && sensor_channel_read(channel, &micro) == 0 &&
 	      micro == INT64_MAX,
-	      "saturate scaled results at the positive int64 boundary");
+	      "RAW-only channels retain the positive int64 boundary");
 	sim.raw[0] = INT64_MIN;
 	check(channel && sensor_channel_read(channel, &micro) == 0 &&
 	      micro == INT64_MIN,
-	      "saturate scaled results at the negative int64 boundary");
+	      "RAW-only channels retain the negative int64 boundary");
 	sim.raw[0] = 5;
 	sensor_channel_put(channel);
 	channel = sensor_channel_get_index(&consumer, 1);
