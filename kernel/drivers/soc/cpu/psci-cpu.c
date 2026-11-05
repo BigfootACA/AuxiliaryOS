@@ -24,6 +24,7 @@
 #endif
 #include"../firmware/psci/psci-firmware.h"
 
+#if defined(__aarch64__)
 typedef struct psci_powerdown_snapshot{
 	arm_call_method method;
 	uint32_t off_function;
@@ -49,22 +50,18 @@ static int psci_snapshot_is_off(const cpu_powerdown*request,bool*off){
 }
 
 static int psci_snapshot_power_off(const cpu_powerdown*request){
-#if defined(__aarch64__)
 	psci_powerdown_snapshot snapshot;
 	memcpy(&snapshot,request->data,sizeof(snapshot));
 	int64_t result=arm64_cpu_power_off(snapshot.method,snapshot.off_function);
 	int32_t status=(int32_t)result;
 	return status?psci_ret_to_errno(status,EIO):EIO;
-#else
-	(void)request;
-	return ENOTSUP;
-#endif
 }
 
 static const cpu_powerdown_ops psci_powerdown_ops={
 	.power_off=psci_snapshot_power_off,
 	.is_off=psci_snapshot_is_off,
 };
+#endif
 
 static int psci_cpu_prepare_powerdown(cpu*c,cpu_powerdown*request){
 	device*dev=device_find_by_driver_id("arm-psci");
