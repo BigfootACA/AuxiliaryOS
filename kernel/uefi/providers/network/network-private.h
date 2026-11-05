@@ -137,7 +137,6 @@ typedef struct efi_net_request{
 	bool active;
 	bool retry;
 	int error;
-	efi_status (*remove_hook)(struct efi_net_request*,efi_status);
 }efi_net_request;
 
 typedef struct efi_net_request_queue{
@@ -316,6 +315,7 @@ extern efi_status efi_net_tcp4(efi_domain*domain,efi_net_child*child,unsigned me
 extern efi_status efi_net_arp(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_vlan(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern void efi_net_vlan_cleanup(efi_net_nic*nic);
+extern bool efi_net_vlan_owned(efi_net_nic*nic,uint16_t vlan_id);
 extern efi_status efi_net_create_child(efi_domain*domain,efi_net_nic*nic,efi_net_child_kind kind,uint64_t address);
 extern efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t handle);
 extern efi_status efi_net_protocol(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
@@ -331,7 +331,15 @@ extern void efi_net_arp_pump(efi_net_child*child);
 extern efi_net_request*efi_net_request_head(efi_net_request_queue*queue);
 extern bool efi_net_request_pending(efi_net_request_queue*queue);
 extern void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_status status);
-extern efi_status efi_net_test_remove_nic(efi_domain*domain,efi_net_state*state);
+extern efi_status efi_net_test_abort_pending(
+	efi_domain*domain,efi_net_request_queue*queue
+);
+extern efi_status efi_net_test_remove_nic(
+	efi_domain*domain,efi_net_state*state
+);
+extern efi_status efi_net_test_route_snapshot(
+	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity
+);
 extern void efi_net_request_abort_all(efi_domain*domain,efi_net_request_queue*queue,efi_status status);
 extern efi_status efi_net_request_begin(
 	efi_domain*domain,efi_net_request_queue*queue,efi_net_request_kind kind,

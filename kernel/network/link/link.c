@@ -361,7 +361,7 @@ int netdev_vlan_set_priority(const char*name,uint8_t priority){
 }
 
 uint16_t netdev_vlan_id(net_device*dev){
-	if(!dev||link_of(dev)->kind!=LINK_VLAN)return 0;
+	if(!dev||dev->ops!=&link_vlan_ops)return 0;
 	return link_of(dev)->vid;
 }
 

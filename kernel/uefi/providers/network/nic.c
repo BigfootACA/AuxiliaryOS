@@ -165,7 +165,6 @@ void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_stat
 	request->queue=NULL;
 	request->active=false;
 	if(token)(void)mm_copy_to_user(domain->mm,token+sizeof(efi_event),&status,sizeof(status));
-	if(request->remove_hook)status=request->remove_hook(request,status);
 	free(request->scratch);
 	request->scratch=NULL;
 	free(request);
@@ -324,7 +323,8 @@ static void child_routes_clear(efi_net_child*child){
 
 size_t efi_net_route_list(efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity){
 	size_t written=0,total=0,count=0;
-	if(ipv4_route_snapshot(NULL,0,&written,&total)||!total)return 0;
+	if(ipv4_route_snapshot(NULL,0,&written,&total))return 0;
+	if(!total)return 0;
 	ipv4_route_info*routes=malloc(total*sizeof(*routes));
 	if(!routes)return 0;
 	if(ipv4_route_snapshot(routes,total,&written,&total)){
@@ -344,6 +344,14 @@ size_t efi_net_route_list(efi_net_nic*nic,efi_ip4_route_table*out,size_t capacit
 	return count;
 }
 
+efi_status efi_net_test_route_snapshot(
+	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity
+){
+	if(!nic||!out||!capacity)return EFI_INVALID_PARAMETER;
+	size_t count=efi_net_route_list(nic,out,capacity);
+	return count?EFI_SUCCESS:EFI_DEVICE_ERROR;
+}
+
 static void child_abort(efi_domain*domain,efi_net_child*child){
 	efi_net_request_abort_all(domain,&child->rx_queue,EFI_ABORTED);
 	efi_net_request_abort_all(domain,&child->tx_queue,EFI_ABORTED);
@@ -359,12 +367,17 @@ static void child_abort(efi_domain*domain,efi_net_child*child){
 	}
 }
 
-static efi_status remove_hook(efi_net_request*request,efi_status status){
-	(void)request;
-	return status;
+efi_status efi_net_test_abort_pending(
+	efi_domain*domain,efi_net_request_queue*queue
+){
+	if(!domain||!queue)return EFI_INVALID_PARAMETER;
+	efi_net_request_abort_all(domain,queue,EFI_ABORTED);
+	return EFI_SUCCESS;
 }
 
-efi_status efi_net_test_remove_nic(efi_domain*domain,efi_net_state*state){
+efi_status efi_net_test_remove_nic(
+	efi_domain*domain,efi_net_state*state
+){
 	if(!domain||!state||state->quiescing)return EFI_NOT_STARTED;
 	mutex_lock_uninterruptible(&state->lock);
 	state->removed=true;
@@ -373,14 +386,6 @@ efi_status efi_net_test_remove_nic(efi_domain*domain,efi_net_state*state){
 		uintn_t flags=spinlock_lock_irqsave(&state->nic_lock);
 		list_obj_strip(&state->nics,&nic->node);
 		spinlock_unlock_irqrestore(&state->nic_lock,flags);
-		for(list*l=list_first(nic->children);l;l=list_next(l)){
-			container_val(child,l,efi_net_child,node);
-			efi_net_request*queues[]={
-				efi_net_request_head(&child->rx_queue),efi_net_request_head(&child->tx_queue),
-			};
-			for(size_t i=0;i<ARRAY_SIZE(queues);i++)
-				if(queues[i])queues[i]->remove_hook=remove_hook;
-		}
 		efi_net_nic_destroy(domain,state,nic);
 	}
 	mutex_unlock(&state->lock);
@@ -468,11 +473,12 @@ void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 
 static void fill_mode(efi_net_nic*nic,const net_device_info*info){
 	efi_simple_network_mode*mode=&nic->mode;
+	size_t max_packet_size=info->mtu?info->mtu:1500;
 	memzero(mode,sizeof(*mode));
 	mode->state=efi_simple_network_stopped;
 	mode->hw_addr_size=ETH_ALEN;
 	mode->media_header_size=EFI_NET_ETH_HEADER;
-	mode->max_packet_size=info->mtu+EFI_NET_ETH_HEADER;
+	mode->max_packet_size=max_packet_size+EFI_NET_ETH_HEADER;
 	mode->receive_filter_mask=EFI_SIMPLE_NETWORK_RECEIVE_UNICAST|
 		EFI_SIMPLE_NETWORK_RECEIVE_MULTICAST|EFI_SIMPLE_NETWORK_RECEIVE_BROADCAST|
 		EFI_SIMPLE_NETWORK_RECEIVE_PROMISCUOUS|EFI_SIMPLE_NETWORK_RECEIVE_PROMISCUOUS_MULTICAST;
@@ -519,11 +525,11 @@ int efi_net_nic_create(
 	strlcpy(nic->name,info->name,sizeof(nic->name));
 	nic->wireless=cfg80211_netdev_is_wireless(dev);
 	spinlock_init(&nic->rx_lock);
-	nic->rx_slots=calloc(EFI_NET_RX_SLOTS,sizeof(*nic->rx_slots));
-	if(!nic->rx_slots)goto fail;
 	fill_mode(nic,info);
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&nic->backing);
 	if(status!=EFI_SUCCESS)goto fail;
+	nic->rx_slots=calloc(EFI_NET_RX_SLOTS,sizeof(*nic->rx_slots));
+	if(!nic->rx_slots)goto fail;
 	status=efi_event_create(domain,0,0,0,0,&nic->wait_handle);
 	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_event_pin(domain,nic->wait_handle,&nic->wait_event);
@@ -625,10 +631,11 @@ int efi_net_nic_update(efi_net_nic*nic,const net_device_info*info){
 	strlcpy(nic->name,info->name,sizeof(nic->name));
 	memcpy(nic->mac,info->dev_addr,ETH_ALEN);
 	memcpy(nic->mode.cur_addr.Addr,info->dev_addr,ETH_ALEN);
-	nic->mode.max_packet_size=info->mtu+EFI_NET_ETH_HEADER;
+	size_t max_packet_size=info->mtu?info->mtu:1500;
+	nic->mode.max_packet_size=max_packet_size+EFI_NET_ETH_HEADER;
 	efi_net_nic_pool*pool=(void*)mm_phys_to_virt(nic->backing);
 	memcpy(pool->mode.cur_addr.Addr,info->dev_addr,ETH_ALEN);
-	pool->mode.max_packet_size=info->mtu+EFI_NET_ETH_HEADER;
+	pool->mode.max_packet_size=max_packet_size+EFI_NET_ETH_HEADER;
 	return 0;
 }
 

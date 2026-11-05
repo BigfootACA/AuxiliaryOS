@@ -122,15 +122,20 @@ static efi_status ip4_mode(efi_domain*domain,efi_net_child*child,const uint64_t*
 	mode->route_count=(uint32_t)count;
 	if(count&&routes){
 		mode->route_table=(void*)routes;
-		size_t actual=efi_net_route_list(child->nic,mode->route_table,count);
+		size_t actual=efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count);
 		if(!actual){
 			(void)efi_domain_free_pool(domain,routes);
 			return EFI_DEVICE_ERROR;
 		}
 		mode->route_count=(uint32_t)actual;
 	}
-	if(args[1]&&ip4_write(domain,args[1],mode,sizeof(*mode))!=EFI_SUCCESS)
-		goto invalid;
+	if(args[1]&&ip4_write(domain,args[1],mode,sizeof(*mode))!=EFI_SUCCESS)goto invalid;
+	if(routes&&args[1]){
+		status=ip4_write(domain,args[1]+offsetof(efi_ip4_mode_data,route_table),
+			&routes,sizeof(routes));
+		if(status!=EFI_SUCCESS)goto invalid;
+		routes=0;
+	}
 	if(args[2]){
 		efi_managed_network_config_data mnp={
 			.protocol_type_filter=0xffff,

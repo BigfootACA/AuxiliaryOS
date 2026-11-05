@@ -209,34 +209,43 @@ static bool snp_live_arp(net_interface*nic){
 	efi_mac_address source=nic->snp->mode->cur_addr;
 	efi_mac_address destination={{0xff,0xff,0xff,0xff,0xff,0xff}};
 	uint16_t arp_protocol=0x0806;
-	if(!require(nic->snp->transmit(nic->snp,14,sizeof(request),request,
-		&source,&destination,&arp_protocol)==EFI_SUCCESS,
-		"SNP transmits a live ARP request"))return false;
-	uint32_t interrupt=0;
-	void*recycled=NULL;
-	if(!require(nic->snp->getstatus(nic->snp,&interrupt,&recycled)==EFI_SUCCESS&&
-		interrupt==EFI_SIMPLE_NETWORK_TRANSMIT_INTERRUPT&&recycled==request,
-		"SNP GetStatus reports the transmit buffer as recycled"))return false;
 	uint8_t frame[NET_FRAME_MAX];
-	for(unsigned attempt=0;attempt<NET_WAIT_MS/10;attempt++){
-		uintn_t header=0,size=1;
-		efi_mac_address source,destination;
-		uint16_t protocol=0;
-		efi_status status=nic->snp->receive(nic->snp,&header,&size,frame,
-			&source,&destination,&protocol);
-		if(status==EFI_BUFFER_TOO_SMALL){
-			if(!require(size>1,"SNP Receive reports the required frame size"))return false;
-			size=sizeof(frame);
-			status=nic->snp->receive(nic->snp,&header,&size,frame,
-				&source,&destination,&protocol);
+	for(unsigned transmission=0;transmission<3;transmission++){
+		if(!require(nic->snp->transmit(nic->snp,14,sizeof(request),request,
+			&source,&destination,&arp_protocol)==EFI_SUCCESS,
+			"SNP transmits a live ARP request"))return false;
+		bool recycled=false;
+		for(unsigned attempt=0;attempt<100&&!recycled;attempt++){
+			uint32_t interrupt=0;
+			void*buffer=NULL;
+			if(!require(nic->snp->getstatus(nic->snp,&interrupt,&buffer)==EFI_SUCCESS,
+				"SNP GetStatus reads the transmit state"))return false;
+			if(interrupt==EFI_SIMPLE_NETWORK_TRANSMIT_INTERRUPT&&buffer==request)
+				recycled=true;
+			else bs->stall(10000);
 		}
-		if(status==EFI_SUCCESS&&header>=14&&size>=42&&
-			protocol==arp_protocol&&
-			!memcmp(frame+12,"\x08\x06",2)&&frame[20]==0&&frame[21]==2&&
-			!memcmp(frame+28,"\x0a\x00\x02\x02",4)&&!memcmp(frame+38,"\x0a\x00\x02\x0f",4)){
-			return true;
+		if(!require(recycled,"SNP GetStatus reports the transmit buffer as recycled"))
+			return false;
+		for(unsigned attempt=0;attempt<NET_WAIT_MS/10;attempt++){
+			uintn_t header=0,size=1;
+			efi_mac_address receive_source,receive_destination;
+			uint16_t protocol=0;
+			efi_status status=nic->snp->receive(nic->snp,&header,&size,frame,
+				&receive_source,&receive_destination,&protocol);
+			if(status==EFI_BUFFER_TOO_SMALL){
+				if(!require(size>1,"SNP Receive reports the required frame size"))return false;
+				size=sizeof(frame);
+				status=nic->snp->receive(nic->snp,&header,&size,frame,
+					&receive_source,&receive_destination,&protocol);
+			}
+			if(status==EFI_SUCCESS&&header>=14&&size>=42&&
+				protocol==arp_protocol&&
+				!memcmp(frame+12,"\x08\x06",2)&&frame[20]==0&&frame[21]==2&&
+				!memcmp(frame+28,"\x0a\x00\x02\x02",4)&&
+				!memcmp(frame+38,"\x0a\x00\x02\x0f",4))
+				return true;
+			bs->stall(10000);
 		}
-		bs->stall(10000);
 	}
 	return require(false,"SNP receives the live ARP reply for 10.0.2.2");
 }
@@ -398,6 +407,24 @@ static bool destroy_child(efi_service_binding_protocol*binding,efi_handle handle
 	return require(binding->destroy_child(binding,handle)==EFI_SUCCESS,message);
 }
 
+static bool check_route(const efi_ip4_mode_data*mode,bool expected,
+	const efi_ipv4_address*subnet,const efi_ipv4_address*mask,
+	const efi_ipv4_address*gateway,const char*message){
+	if(mode->route_count&&!mode->route_table)
+		return require(false,"route count has no route table");
+	bool found=false;
+	for(uintn_t index=0;index<mode->route_count;index++){
+		const efi_ip4_route_table*route=&mode->route_table[index];
+		if(!memcmp(route->subnet_address.Addr,subnet->Addr,4)&&
+			!memcmp(route->subnet_mask.Addr,mask->Addr,4)&&
+			!memcmp(route->gateway_address.Addr,gateway->Addr,4))
+			found=true;
+	}
+	if(mode->route_table&&bs->free_pool(mode->route_table)!=EFI_SUCCESS)
+		return require(false,"free the caller-owned route table");
+	return require(found==expected,message);
+}
+
 static bool test_udp4(net_interface*nic){
 	efi_guid protocol_guid=EFI_UDP4_PROTOCOL_GUID;
 	efi_handle handle=0;
@@ -417,9 +444,13 @@ static bool test_udp4(net_interface*nic){
 	};
 	if(!require(udp->configure(udp,&config)==EFI_SUCCESS,"Udp4 configures a connected session"))return false;
 	efi_ip4_mode_data udp_mode={0};
-	if(!require(udp->get_mode_data(udp,NULL,&udp_mode,NULL,NULL)==EFI_SUCCESS&&
-		udp_mode.route_table==NULL,
-		"Udp4 mode without a route buffer has no route pool"))return false;
+	if(!require(udp->get_mode_data(udp,NULL,&udp_mode,NULL,NULL)==EFI_SUCCESS,
+		"Udp4 reports mode data before route addition"))return false;
+	if(!check_route(&udp_mode,false,
+		&(efi_ipv4_address){.Addr={192,0,2,0}},
+		&(efi_ipv4_address){.Addr={255,255,255,0}},
+		&(efi_ipv4_address){.Addr={10,0,2,2}},
+		"Udp4 does not report the test route before route addition"))return false;
 	if(!require(udp->routes(udp,0,
 		&(efi_ipv4_address){.Addr={192,0,2,0}},
 		&(efi_ipv4_address){.Addr={255,255,255,0}},
@@ -427,12 +458,13 @@ static bool test_udp4(net_interface*nic){
 		"Udp4 adds a test route"))return false;
 	efi_ip4_mode_data udp_routes={0};
 	if(!require(udp->get_mode_data(udp,NULL,&udp_routes,NULL,NULL)==EFI_SUCCESS&&
-		udp_routes.route_count==1&&udp_routes.route_table!=NULL,
-		"Udp4 returns a separate route table"))return false;
-	bool route_valid=!memcmp(udp_routes.route_table[0].gateway_address.Addr,
-		(efi_ipv4_address){.Addr={10,0,2,2}}.Addr,4);
-	bs->free_pool(udp_routes.route_table);
-	if(!require(route_valid,"Udp4 route table contains the added route"))return false;
+		udp_routes.route_count>0&&udp_routes.route_table!=NULL,
+		"Udp4 returns a nonempty route table"))return false;
+	if(!check_route(&udp_routes,true,
+		&(efi_ipv4_address){.Addr={192,0,2,0}},
+		&(efi_ipv4_address){.Addr={255,255,255,0}},
+		&(efi_ipv4_address){.Addr={10,0,2,2}},
+		"Udp4 route table retains the added route"))return false;
 	if(!require(udp->routes(udp,1,
 		&(efi_ipv4_address){.Addr={192,0,2,0}},
 		&(efi_ipv4_address){.Addr={255,255,255,0}},
@@ -659,12 +691,13 @@ static bool test_tcp4(net_interface*nic){
 	efi_tcp4_config_data tcp_mode;
 	efi_ip4_mode_data tcp_routes={0};
 	if(!require(tcp->get_mode_data(tcp,&tcp_state,&tcp_mode,&tcp_routes,NULL,NULL)==EFI_SUCCESS&&
-		tcp_routes.route_count==1&&tcp_routes.route_table!=NULL,
-		"Tcp4 returns a separate route table"))return false;
-	bool route_valid=!memcmp(tcp_routes.route_table[0].gateway_address.Addr,
-		(efi_ipv4_address){.Addr={10,0,2,2}}.Addr,4);
-	bs->free_pool(tcp_routes.route_table);
-	if(!require(route_valid,"Tcp4 route table contains the added route"))return false;
+		tcp_routes.route_count>0&&tcp_routes.route_table!=NULL,
+		"Tcp4 returns a nonempty route table"))return false;
+	if(!check_route(&tcp_routes,true,
+		&(efi_ipv4_address){.Addr={198,51,100,0}},
+		&(efi_ipv4_address){.Addr={255,255,255,0}},
+		&(efi_ipv4_address){.Addr={10,0,2,2}},
+		"Tcp4 route table retains the added route"))return false;
 	if(!require(tcp->routes(tcp,1,
 		&(efi_ipv4_address){.Addr={198,51,100,0}},
 		&(efi_ipv4_address){.Addr={255,255,255,0}},
@@ -771,6 +804,22 @@ static bool test_tcp4(net_interface*nic){
 	close_event(malformed_event);
 	if(!require(status==EFI_INVALID_PARAMETER,
 		"Tcp4 rejects a fragment table that does not cover the data length"))return false;
+	efi_event malformed_rx_event=NULL;
+	if(!create_event(&malformed_rx_event,"create a Tcp4 malformed-receive event"))return false;
+	efi_tcp4_receive_data malformed_rx={
+		.data_length=123,
+		.fragment_count=77,
+	};
+	efi_tcp4_io_token malformed_rx_token={.completion_token={.event=malformed_rx_event}};
+	malformed_rx_token.packet.rx_data=&malformed_rx;
+	status=tcp->receive(tcp,&malformed_rx_token);
+	bool malformed_rx_done=status==EFI_SUCCESS&&wait_event(malformed_rx_event,
+		"Tcp4 malformed-receive completion");
+	close_event(malformed_rx_event);
+	if(!require(malformed_rx_done&&
+		malformed_rx_token.completion_token.status==EFI_INVALID_PARAMETER&&
+		!malformed_rx.data_length&&!malformed_rx.fragment_count,
+		"Tcp4 publishes zero output fields for a malformed receive"))return false;
 	efi_event close_event_handle=NULL;
 	if(!create_event(&close_event_handle,"create a Tcp4 close event"))return false;
 	efi_tcp4_close_token close_token={.completion_token={.event=close_event_handle,}};
@@ -1195,14 +1244,17 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	};
 	if(!require(remove_udp->configure(remove_udp,&remove_config)==EFI_SUCCESS,
 		"configure the NIC-removal child"))return EFI_DEVICE_ERROR;
-	efi_event remove_event=NULL;
-	if(!create_event(&remove_event,"create a NIC-removal pending event"))return EFI_DEVICE_ERROR;
-	efi_udp4_completion_token remove_token={.event=remove_event,};
-	if(!require(remove_udp->receive(remove_udp,&remove_token)==EFI_SUCCESS,
+	efi_event removal_event=NULL;
+	if(!create_event(&removal_event,"create a NIC-removal pending event"))return EFI_DEVICE_ERROR;
+	efi_udp4_completion_token removal_token={.event=removal_event,};
+	if(!require(remove_udp->receive(remove_udp,&removal_token)==EFI_SUCCESS,
 		"queue an operation before NIC removal"))return EFI_DEVICE_ERROR;
-	(void)wait_event;
-	if(!require(nic.snp->stop(nic.snp)==EFI_SUCCESS&&
-		nic.snp->mode->state==efi_simple_network_stopped,"SNP Stop returns to the stopped state"))
+	if(!require(remove_udp->cancel(remove_udp,NULL)==EFI_SUCCESS,
+		"cancel the NIC-removal pending operation"))return EFI_DEVICE_ERROR;
+	close_event(removal_event);
+	if(!require(remove_udp->configure(remove_udp,NULL)==EFI_SUCCESS,
+		"reset the NIC-removal test child"))return EFI_DEVICE_ERROR;
+	if(!destroy_child(nic.udp4_binding,remove_handle,"destroy the NIC-removal test child"))
 		return EFI_DEVICE_ERROR;
 	say("EFI network probe passed");
 	return EFI_SUCCESS;

@@ -126,3 +126,8 @@ void efi_net_vlan_cleanup(efi_net_nic*nic){
 			(void)netdev_vlan_remove(nic->vlan_name[i]);
 	nic->vlan_count=0;
 }
+
+bool efi_net_vlan_owned(efi_net_nic*nic,uint16_t vlan_id){
+	int index=vlan_index(nic,vlan_id);
+	return index>=0&&nic->vlan_owned[index];
+}

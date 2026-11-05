@@ -140,7 +140,7 @@ static efi_status udp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	ip4->route_count=(uint32_t)count;
 	if(count&&routes){
 		ip4->route_table=(void*)routes;
-		size_t actual=efi_net_route_list(child->nic,ip4->route_table,count);
+		size_t actual=efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count);
 		if(!actual){
 			status=EFI_DEVICE_ERROR;
 			goto done;
@@ -150,6 +150,12 @@ static efi_status udp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	if(args[1]&&(status=udp4_write(domain,args[1],&child->udp4_config,sizeof(child->udp4_config)))!=EFI_SUCCESS)
 		goto done;
 	if(args[2]&&(status=udp4_write(domain,args[2],ip4,sizeof(*ip4)))!=EFI_SUCCESS)goto done;
+	if(routes&&args[2]){
+		status=udp4_write(domain,args[2]+offsetof(efi_ip4_mode_data,route_table),
+			&routes,sizeof(routes));
+		if(status!=EFI_SUCCESS)goto done;
+		routes=0;
+	}
 	if(args[3]){
 		efi_managed_network_config_data mnp={
 			.protocol_type_filter=0xffff,

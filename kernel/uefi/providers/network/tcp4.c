@@ -148,7 +148,7 @@ static efi_status tcp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	ip4->route_count=(uint32_t)count;
 	if(count&&routes){
 		ip4->route_table=(void*)routes;
-		if(!efi_net_route_list(child->nic,ip4->route_table,count)){
+		if(!efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count)){
 			status=EFI_DEVICE_ERROR;
 			goto done;
 		}
@@ -158,6 +158,12 @@ static efi_status tcp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	if(args[2]&&(status=tcp4_write(domain,args[2],&child->tcp4_config,
 		sizeof(child->tcp4_config)))!=EFI_SUCCESS)goto done;
 	if(args[3]&&(status=tcp4_write(domain,args[3],ip4,sizeof(*ip4)))!=EFI_SUCCESS)goto done;
+	if(routes&&args[3]){
+		status=tcp4_write(domain,args[3]+offsetof(efi_ip4_mode_data,route_table),
+			&routes,sizeof(routes));
+		if(status!=EFI_SUCCESS)goto done;
+		routes=0;
+	}
 	if(args[4]){
 		efi_managed_network_config_data mnp={
 			.protocol_type_filter=0xffff,
@@ -394,13 +400,17 @@ static efi_status tcp4_transmit(efi_domain*domain,efi_net_child*child,const uint
 static void tcp4_rx_result(efi_domain*domain,efi_net_request*request,efi_status status,
 	uint32_t length,uint32_t count){
 	uint8_t urgent=0;
+	efi_status output=EFI_SUCCESS;
 	if(tcp4_write(domain,request->data+offsetof(efi_tcp4_receive_data,urgent_flag),
-		&urgent,sizeof(urgent))==EFI_SUCCESS)
-		if(tcp4_write(domain,request->data+offsetof(efi_tcp4_receive_data,data_length),
-			&length,sizeof(length))==EFI_SUCCESS)
-			if(tcp4_write(domain,request->data+offsetof(efi_tcp4_receive_data,fragment_count),
-				&count,sizeof(count))!=EFI_SUCCESS)
-				status=EFI_INVALID_PARAMETER;
+		&urgent,sizeof(urgent))!=EFI_SUCCESS)
+		output=EFI_INVALID_PARAMETER;
+	if(tcp4_write(domain,request->data+offsetof(efi_tcp4_receive_data,data_length),
+		&length,sizeof(length))!=EFI_SUCCESS)
+		output=EFI_INVALID_PARAMETER;
+	if(tcp4_write(domain,request->data+offsetof(efi_tcp4_receive_data,fragment_count),
+		&count,sizeof(count))!=EFI_SUCCESS)
+		output=EFI_INVALID_PARAMETER;
+	if(output!=EFI_SUCCESS)status=output;
 	efi_net_request_complete(domain,request,status);
 }
 

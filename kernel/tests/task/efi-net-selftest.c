@@ -4,6 +4,9 @@
 #include"../../uefi/providers/network/network-private.h"
 #include"../../uefi/execution/execution-private.h"
 #include<kernel/core/driver.h>
+#include<kernel/net/ipv4.h>
+#include<stdint.h>
+#include<netinet/in.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
 #include<stdio.h>
@@ -14,20 +17,6 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
-}
-
-static void destroy_domain(efi_domain*domain){
-	if(!domain)return;
-	check(!efi_domain_destroy(domain),"destroy the network Runtime address space");
-	efi_domain_info info;
-	check(
-		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
-		"network protocols return every owned physical page"
-	);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
-	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"network discovery leaves no Runtime lifetime pin");
-	efi_domain_unref(domain);
 }
 
 static bool network_device_present(void){
@@ -87,6 +76,22 @@ static bool wait_for_owner(efi_net_state*state){
 	return state->owner!=NULL;
 }
 
+static void destroy_domain(efi_domain*domain){
+	if(!domain)return;
+	check(!efi_domain_destroy(domain),"destroy the network Runtime address space");
+	efi_domain_info info;
+	check(
+		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
+		"network protocols return every owned physical page"
+	);
+	uint64_t deadline=timer_read_milliseconds()+3000;
+	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)
+		task_msleep(1);
+	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,
+		"network discovery leaves no Runtime lifetime pin");
+	efi_domain_unref(domain);
+}
+
 static int test_nic_xmit(net_device*,const void*,size_t){
 	return 0;
 }
@@ -103,10 +108,141 @@ static void test_nic_removal(void){
 		netdev_put(dev);
 		return;
 	}
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	if(!check(domain!=NULL,"create a removal-test EFI domain"))goto unregister;
+	if(!check(!efi_execution_tables_create(domain),"prepare removal-test EFI tables")){
+		goto unregister;
+	}
 	efi_net_state state={0};
-	if(check(efi_net_test_remove_nic(NULL,&state)==EFI_SUCCESS&&state.removed,
-		"EFI NIC removal aborts pending provider state"))state.removed=true;
+	state.domain=domain;
+	state.lock=mutex_initiator("efi-net-removal-test");
+	state.nic_lock=(spinlock)spinlock_initiator;
+	efi_net_request_queue queue={.state=&state};
+	uintn_t token=0;
+	efi_event token_event=0;
+	if(!check(!efi_domain_allocate_pool(domain,efi_bs_data,
+		sizeof(efi_event)+sizeof(efi_status),&token),
+		"allocate a removal completion token"))goto unregister;
+	memset((void*)mm_phys_to_virt(token),0,sizeof(efi_event)+sizeof(efi_status));
+	if(!check(!mm_copy_to_user(domain->mm,token,&token_event,sizeof(token_event)),
+		"initialize a guest-mapped removal completion token")){
+		goto unregister;
+	}
+	if(check(efi_net_test_abort_pending(domain,&queue)==EFI_SUCCESS&&
+			!efi_net_request_pending(&queue),
+			"NIC removal aborts the pending provider operation")&&
+		check(efi_net_test_remove_nic(domain,&state)==EFI_SUCCESS&&state.removed,
+			"EFI NIC removal marks the provider state removed"))state.removed=true;
+unregister:
+	if(domain){
+		if(token)check(!efi_domain_free_pool(domain,token),
+			"release the removal completion token");
+		check(!efi_domain_destroy(domain),"destroy the removal-test EFI domain");
+		efi_domain_unref(domain);
+	}
 	check(netdev_unregister(dev)==0,"unregister the removable EFI network test NIC");
+	netdev_put(dev);
+}
+
+static void test_route_snapshot(void){
+	static const net_device_ops ops={
+		.start_xmit=test_nic_xmit,
+	};
+	net_device*dev=netdev_alloc(0,"efirt0",&ops);
+	if(!check(dev!=NULL,"create a route-snapshot EFI network device"))return;
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=6;
+	if(!check(netdev_register(dev)==0,"register the route-snapshot EFI network device")){
+		netdev_put(dev);
+		return;
+	}
+	bool address_added=false;
+	if(!check(!ipv4_address_claim(dev,htonl(0x0a000201U),htonl(0xffffff00U),
+		htonl(0x0a0002ffU),123),
+		"add an address owned by the route-snapshot test"))goto unregister;
+	address_added=true;
+	efi_ip4_route_table entry={0};
+	efi_net_nic nic={
+		.dev=dev,
+		.ifindex=dev->ifindex,
+	};
+	if(check(efi_net_test_route_snapshot(&nic,&entry,1)==EFI_SUCCESS,
+		"route snapshot copies the owned route")){
+		uint32_t subnet=htonl(0x0a000201U&0xffffff00U);
+		uint32_t mask=htonl(0xffffff00U);
+		check(!memcmp(entry.subnet_address.Addr,&subnet,4)&&
+			!memcmp(entry.subnet_mask.Addr,&mask,4)&&
+			!memcmp(entry.gateway_address.Addr,(uint32_t[]){0},4),
+			"route snapshot preserves route contents");
+	}
+unregister:
+	if(address_added)check(!ipv4_address_delete_owned(dev,htonl(0x0a000201U),123),
+		"remove the address owned by the route-snapshot test");
+	check(netdev_unregister(dev)==0,"unregister the route-snapshot EFI network device");
+	netdev_put(dev);
+}
+
+static void test_nonowned_vlan(void){
+	static const net_device_ops ops={
+		.start_xmit=test_nic_xmit,
+	};
+	net_device*dev=netdev_alloc(0,"efivl0",&ops);
+	if(!check(dev!=NULL,"create a VLAN-test EFI network device"))return;
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=6;
+	if(!check(netdev_register(dev)==0,"register the VLAN-test EFI network device")){
+		netdev_put(dev);
+		return;
+	}
+	if(!check(netdev_vlan_create(dev,"efivl27",27,5)==0,
+		"create a non-owned VLAN interface for the ownership test")){
+		netdev_unregister(dev);
+		netdev_put(dev);
+		return;
+	}
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	if(!check(domain!=NULL,"create a VLAN-test EFI domain")){
+		netdev_unregister(dev);
+		netdev_put(dev);
+		return;
+	}
+	if(!check(!efi_execution_tables_create(domain),"prepare VLAN-test EFI tables")){
+		efi_domain_unref(domain);
+		netdev_unregister(dev);
+		netdev_put(dev);
+		return;
+	}
+	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	state->owner=task_get(task_current());
+	uintn_t interface=0;
+	if(!check(!efi_domain_allocate_pool(domain,efi_bs_data,
+		sizeof(efi_net_nic_pool),&interface),
+		"allocate a VLAN-test EFI interface"))goto done;
+	efi_net_nic nic={
+		.state=state,
+		.dev=dev,
+		.ifindex=dev->ifindex,
+		.vlan_interface=interface+offsetof(efi_net_nic_pool,vlan),
+		.vlan_id={27},
+		.vlan_priority={5},
+		.vlan_count=1,
+	};
+	uint64_t args[]={0,27,3};
+	args[0]=nic.vlan_interface;
+	if(check(efi_net_vlan(domain,&nic,EFI_NET_VLAN_SET,args)==EFI_SUCCESS,
+		"VLAN configuration accepts a pre-existing non-owned interface")&&
+		check(!efi_net_vlan_owned(&nic,27),
+			"VLAN configuration does not take ownership of a non-owned interface")){
+		args[0]=nic.vlan_interface;
+		check(efi_net_vlan(domain,&nic,EFI_NET_VLAN_REMOVE,args)==EFI_SUCCESS,
+			"VLAN removal does not destroy a non-owned interface");
+	}
+done:
+	if(state->owner)task_put(state->owner);
+	check(!efi_domain_destroy(domain),"destroy the VLAN-test EFI domain");
+	efi_domain_unref(domain);
+	netdev_unregister(dev);
+	(void)netdev_vlan_remove("efivl27");
 	netdev_put(dev);
 }
 
@@ -116,7 +252,6 @@ static void native_test(bool restricted){
 	if(!check(!efi_execution_tables_create(domain),"prepare the network protocol tables"))goto done;
 	if(!check(wait_for_nics(domain),"publish a SimpleNetwork NIC for a kernel netdevice"))goto done;
 	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
-	log_info("EFI network native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char udp_port[8],tcp_port[8];
 	if(!check(network_ports(udp_port,tcp_port),"read the network echo ports"))goto done;
 	char*argv[]={"/efi/net-probe.efi",udp_port,tcp_port,restricted?"restricted":NULL,NULL};
@@ -156,9 +291,16 @@ static int net_selftest(void){
 		return ENODEV;
 	}
 	passed=failed=0;
-	test_nic_removal();
+	log_info("EFI network test phase: native fixture");
 	native_test(false);
+	log_info("EFI network test phase: restricted native fixture");
 	native_test(true);
+	log_info("EFI network test phase: NIC removal");
+	test_nic_removal();
+	log_info("EFI network test phase: route snapshot");
+	test_route_snapshot();
+	log_info("EFI network test phase: non-owned VLAN");
+	test_nonowned_vlan();
 	log_info("EFI network self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
