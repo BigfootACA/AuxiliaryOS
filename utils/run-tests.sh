@@ -89,6 +89,47 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose"
 
+validate_group_registry(){
+	local name base group found
+	while IFS= read -r name;do
+		case "$name" in
+			'$@'|'$profile')continue;;
+		esac
+		case "$name" in
+			*'(){')continue;;
+		esac
+		base="${name%%\$*}"
+		case "$base" in
+			memtestdbg)base=memtest;;
+		esac
+		found=0
+		for group in $VALID_GROUPS;do
+			if [ "$base" = "$group" ];then
+				found=1
+				break
+			fi
+			case "$name" in
+				"$group")found=1;break;;
+				"$group"-*)found=1;break;;
+			esac
+		done
+		if [ "$found" = 0 ];then
+			echo "test case '$name' has no entry in VALID_GROUPS" >&2
+			exit 2
+		fi
+	done < <(awk '
+		/^[[:space:]]*(run_case|queue_case|expect_in|expect_count)/ ||
+		/^[[:space:]]*run_uefi_case[[:space:]]+"/ {
+			line=$0
+			sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+"/, "", line)
+			sub(/".*$/, "", line)
+			print line
+		}
+	' "$0")
+}
+
+validate_group_registry
+
 RUN_GROUP_LIST=()
 OLDIFS=$IFS
 IFS=', '
@@ -103,8 +144,47 @@ IFS=$OLDIFS
 
 TESTS=0
 FAILURES=0
+CASE_REGISTRY=()
 
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
+
+register_case(){
+	local name="$1" group case_group
+	case "$name" in
+		''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
+	esac
+	CASE_REGISTRY+=("$name")
+	case "$name" in
+		all-smp1|initrd|bare|user|socket|init|drivers|fat|ext) case_group=all-smp1;;
+		exec|fd|signal|pipe|mmap|mm|logger) case_group=all-smp1;;
+		all-smp4|sched|serial) case_group=all-smp4;;
+		*) case_group="$name";;
+	esac
+	case "$name" in
+		memtestdbg) case_group=memtest;;
+		uefi-smp4) case_group=uefi;;
+		gunyah-rpc-smp4|gunyah-backend-smp4) case_group=gunyah;;
+		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
+	esac
+	for group in "${RUN_GROUP_LIST[@]}";do
+		if [ "$group" = all ];then
+			continue
+		fi
+		if [ "$case_group" = "$group" ];then
+			return
+		fi
+		case "$name" in
+			"$group"-*)return;;
+		esac
+	done
+	for group in $VALID_GROUPS;do
+		case "$name" in
+			"$group"|"$group"-*)return;;
+		esac
+	done
+	echo "test case '$name' has no entry in VALID_GROUPS" >&2
+	exit 2
+}
 
 group_selected(){
 	local name="$1" group
@@ -260,6 +340,7 @@ boot_qemu(){
 
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
+	register_case "$name"
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
 	local boot_args machine=("${MACHINE[@]}")
@@ -425,6 +506,8 @@ run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
 	local args="loglevel=6 panic=1 panic_early_test"
 	local boot_args
+	register_case "early-panic"
+	group_runs_case "early-panic"||return 0
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL early-panic: cannot build a device tree"
@@ -454,6 +537,8 @@ run_reboot_no_action_case(){
 	local log="$LOGDIR/reboot-no-action.log" dtb="$LOGDIR/dtb-reboot-no-action.dtb"
 	local args="loglevel=6 reboot_no_action_test kernel_only_test"
 	local boot_args
+	register_case "reboot-no-action"
+	group_runs_case "reboot-no-action"||return 0
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL reboot-no-action: cannot build a device tree"
@@ -500,6 +585,7 @@ flush_cases(){
 
 queue_case(){
 	local name="$1" result
+	register_case "$name"
 	group_runs_case "$name"||return 0
 	if [ "$JOBS" = 1 ];then
 		run_case "$@"
@@ -516,6 +602,7 @@ queue_case(){
 # expressed as a self test counter.
 expect_in(){
 	local name="$1" log="$2" pattern="$3" what="$4"
+	register_case "$name"
 	group_runs_case "$name"||return 0
 	log=$(expected_log "$name" "$log")
 	TESTS=$((TESTS+1))
@@ -529,6 +616,7 @@ expect_in(){
 
 expect_count(){
 	local name="$1" log="$2" expected="$3" pattern="$4" what="$5" count
+	register_case "$name"
 	group_runs_case "$name"||return 0
 	log=$(expected_log "$name" "$log")
 	TESTS=$((TESTS+1))
@@ -556,6 +644,7 @@ UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
 run_uefi_case(){
 	local name="$1" args="$2" cpus="${3:-1}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
+	register_case "$name"
 	group_selected "$name"||return 0
 	TESTS=$((TESTS+1))
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
@@ -641,44 +730,54 @@ else
 fi
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
-run_backtrace_case
+if group_selected backtrace;then
+	run_backtrace_case
+	register_case "backtrace"
+fi
 if [ "$BACKTRACE_ONLY" = 1 ];then
 	echo "$TESTS checks, $FAILURES failures"
 	[ "$FAILURES" = 0 ]
 	exit $?
 fi
 
-DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
-if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
-	DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
-	[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
-elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
-	"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
-	echo "FAIL: driver selftest fixtures"
-	tail -30 "$LOGDIR/driver-initramfs.log"
-	exit 1
+if group_selected driver;then
+	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
+	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
+		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
+		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
+	elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
+		"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
+		echo "FAIL: driver selftest fixtures"
+		tail -30 "$LOGDIR/driver-initramfs.log"
+		exit 1
+	fi
 fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
 # it only after a successful build so compile failures stay on the fast path.
-if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
-	>"$LOGDIR/ext-image.log" 2>&1;then
-	echo "FAIL: create ext regression disk"
-	tail -30 "$LOGDIR/ext-image.log"
-	exit 1
-fi
-if [ -n "${ROFS_TEST_DISK:-}" ];then
-	if ! (cd "$(dirname "$ROFS_TEST_DISK")"&&sha256sum -c "$(basename "$ROFS_TEST_DISK").sha256")||
-	! cp --reflink=auto "$ROFS_TEST_DISK" "$ROFS_DISK";then
-		echo "FAIL: copy verified read-only filesystem regression disk"
+if group_selected ext;then
+	if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
+		>"$LOGDIR/ext-image.log" 2>&1;then
+		echo "FAIL: create ext regression disk"
+		tail -30 "$LOGDIR/ext-image.log"
 		exit 1
 	fi
-	(cd "$LOGDIR"&&sha256sum rofs-regression.img >rofs-regression.img.sha256)
-elif ! "$TOPDIR/utils/rofs-test-image.sh" create "$ROFS_DISK" \
-	>"$LOGDIR/rofs-image.log" 2>&1;then
-	echo "FAIL: create read-only filesystem regression disk"
-	tail -30 "$LOGDIR/rofs-image.log"
-	exit 1
+fi
+if group_selected rofs;then
+	if [ -n "${ROFS_TEST_DISK:-}" ];then
+		if ! (cd "$(dirname "$ROFS_TEST_DISK")"&&
+			sha256sum -c "$(basename "$ROFS_TEST_DISK").sha256")||
+		! cp --reflink=auto "$ROFS_TEST_DISK" "$ROFS_DISK";then
+			echo "FAIL: copy verified read-only filesystem regression disk"
+			exit 1
+		fi
+		(cd "$LOGDIR"&&sha256sum rofs-regression.img >rofs-regression.img.sha256)
+	elif ! "$TOPDIR/utils/rofs-test-image.sh" create "$ROFS_DISK" \
+		>"$LOGDIR/rofs-image.log" 2>&1;then
+		echo "FAIL: create read-only filesystem regression disk"
+		tail -30 "$LOGDIR/rofs-image.log"
+		exit 1
+	fi
 fi
 
 if group_selected initramfs;then
@@ -848,8 +947,12 @@ run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot ker
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
 	'panic self-test: all [1-9][0-9]* checks passed' \
 	'the panic delay and reset fallbacks work before timers exist'
-run_early_panic_case
-run_reboot_no_action_case
+if group_selected "early-panic";then
+	run_early_panic_case
+fi
+if group_selected "reboot-no-action";then
+	run_reboot_no_action_case
+fi
 
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.
