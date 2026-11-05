@@ -12,6 +12,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/qcom/smd-rpm.h>
 #include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
@@ -748,6 +749,98 @@ out:
 	qcom_smd_rpm_destroy(second.rpm);
 }
 
+static void rpm_test_claim_alloc_failure(void){
+	static rpm_test_fixture fixture;
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
+	bool clean=true;
+	check(!rpm_test_create(&fixture,"rpm-test-alloc"),"create the claim allocation fixture");
+	if(!fixture.rpm)return;
+	for(uint32_t id=0;id<128;id++){
+		qcom_smd_rpm_test_fail_claim_alloc(fixture.rpm);
+		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)!=ENOMEM||
+		   qcom_smd_rpm_test_claim_count()!=baseline+id)clean=false;
+		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)||
+		   qcom_smd_rpm_test_claim_count()!=baseline+id+1U)clean=false;
+	}
+	check(clean,"allocation failures preserve existing claims and permit retry without leaks");
+	qcom_smd_rpm_destroy(fixture.rpm);
+	check(qcom_smd_rpm_test_claim_count()==baseline,
+		"destroy frees every outstanding node after allocation-failure stress");
+}
+
+typedef struct rpm_claim_call{
+	struct qcom_smd_rpm*rpm;
+	completion checked,take,owned,release;
+	bool conflicts,claimed;
+}rpm_claim_call;
+
+static int rpm_test_claim_worker(void*data){
+	rpm_claim_call*call=data;
+	call->conflicts=call->claimed=true;
+	for(uint32_t id=0;id<128;id++){
+		if(qcom_smd_rpm_claim_key(call->rpm,1,0x100+id,1,call))call->conflicts=false;
+		qcom_smd_rpm_release_key(call->rpm,1,0x100+id,1,call);
+		task_yield();
+	}
+	for(uint32_t id=0;id<8;id++){
+		if(qcom_smd_rpm_claim_key(call->rpm,1,id,1,call)!=EEXIST)call->conflicts=false;
+		qcom_smd_rpm_release_key(call->rpm,1,id,1,call);
+	}
+	complete(&call->checked);
+	wait_for_completion(&call->take);
+	for(uint32_t id=0;id<8;id++)
+		if(qcom_smd_rpm_claim_key(call->rpm,1,id,1,call))call->claimed=false;
+	complete(&call->owned);
+	wait_for_completion(&call->release);
+	qcom_smd_rpm_release_owner(call->rpm,call);
+	return 0;
+}
+
+static void rpm_test_claim_concurrent(void){
+	static rpm_test_fixture fixture;
+	rpm_claim_call call={0};
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
+	task*worker;
+	bool conflicts=true;
+	int result=-1;
+	check(!rpm_test_create(&fixture,"rpm-test-concurrent"),"create the concurrent claim fixture");
+	if(!fixture.rpm)return;
+	call.rpm=fixture.rpm;
+	completion_init(&call.checked,"rpm-claims-checked");
+	completion_init(&call.take,"rpm-claims-take");
+	completion_init(&call.owned,"rpm-claims-owned");
+	completion_init(&call.release,"rpm-claims-release");
+	for(uint32_t id=0;id<8;id++)
+		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture))conflicts=false;
+	worker=task_create_kernel_ex("rpm-claim",rpm_test_claim_worker,&call,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		check(false,"start the concurrent claim task");
+		goto out;
+	}
+	for(uint32_t id=0;id<128;id++){
+		if(qcom_smd_rpm_claim_key(fixture.rpm,1,0x200+id,1,&fixture))conflicts=false;
+		qcom_smd_rpm_release_key(fixture.rpm,1,0x200+id,1,&fixture);
+		task_yield();
+	}
+	wait_for_completion(&call.checked);
+	check(conflicts&&call.conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U,
+		"concurrent conflicts and wrong-owner releases retain the original nodes");
+	qcom_smd_rpm_release_owner(fixture.rpm,&fixture);
+	complete(&call.take);
+	wait_for_completion(&call.owned);
+	for(uint32_t id=0;id<8;id++)
+		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)!=EEXIST)conflicts=false;
+	check(call.claimed&&conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U,
+		"serialized ownership handoff rejects the old owner without allocating extra nodes");
+	complete(&call.release);
+	check(!task_join(worker,&result)&&!result&&qcom_smd_rpm_test_claim_count()==baseline,
+		"concurrent owner release frees all handed-off nodes");
+out:
+	qcom_smd_rpm_destroy(fixture.rpm);
+	check(qcom_smd_rpm_test_claim_count()==baseline,"concurrent fixture teardown leaves no claims");
+}
+
 static void rpm_test_regulator_read_only(void){
 	rpm_test_fixture fixture;
 	const uint32_t types[]={
@@ -782,6 +875,7 @@ static void rpm_test_regulator_read_only(void){
 }
 
 static int qcom_smd_rpm_selftest(void){
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
 	rpm_test_addressing();
 	rpm_test_of_addressing();
 	rpm_test_default_service();
@@ -792,7 +886,11 @@ static int qcom_smd_rpm_selftest(void){
 	rpm_test_destroy_held();
 	rpm_test_fake();
 	rpm_test_claim_capacity();
+	rpm_test_claim_alloc_failure();
+	rpm_test_claim_concurrent();
 	rpm_test_regulator_read_only();
+	check(qcom_smd_rpm_test_claim_count()==baseline,
+		"all RPM transport destruction paths release their claim allocations");
 	log_info("Qualcomm RPM-SMD self test: %u passed, %u failed",
 		rpm_test_passed,rpm_test_failed);
 	return rpm_test_failed?EIO:0;

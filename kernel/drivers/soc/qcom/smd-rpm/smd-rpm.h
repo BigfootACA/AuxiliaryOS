@@ -21,11 +21,15 @@ void qcom_smd_rpm_test_set_timeout(struct qcom_smd_rpm*rpm,uint64_t timeout_ms);
 void qcom_smd_rpm_test_set_regulator_read_only(struct qcom_smd_rpm*rpm,bool enabled);
 uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm);
 unsigned qcom_smd_rpm_test_live_count(void);
+unsigned qcom_smd_rpm_test_claim_count(void);
+void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm);
 
 /*
  * One RPM parameter (resource type, id and KVP key) has a single owner.
  * Independent voters on the same parameter would overwrite each other, so a
  * provider must claim every parameter it writes and fail on a conflict.
+ * Kernel providers create keys from DT resources; callers must not expose
+ * arbitrary claim creation to untrusted input. Release claims on probe unwind.
  */
 int qcom_smd_rpm_claim_key(
 	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner

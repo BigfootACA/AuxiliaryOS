@@ -65,6 +65,7 @@ struct qcom_smd_rpm{
 	unsigned refs;
 	bool online;
 	bool regulator_read_only;
+	bool fail_claim_alloc;
 	struct qcom_smd_rpm*next;
 };
 
@@ -114,6 +115,13 @@ typedef struct rpm_claim{
 
 static spinlock rpm_claim_lock=spinlock_initiator;
 static rpm_claim*rpm_claims;
+static unsigned rpm_claim_count;
+
+static void rpm_claim_free(rpm_claim*claim){
+	if(!claim)return;
+	free(claim);
+	__atomic_sub_fetch(&rpm_claim_count,1,__ATOMIC_RELAXED);
+}
 
 static void rpm_release_claims(struct qcom_smd_rpm*rpm,void*owner){
 	rpm_claim*released=NULL;
@@ -132,7 +140,7 @@ static void rpm_release_claims(struct qcom_smd_rpm*rpm,void*owner){
 	while(released){
 		rpm_claim*claim=released;
 		released=claim->next;
-		free(claim);
+		rpm_claim_free(claim);
 	}
 }
 
@@ -233,6 +241,14 @@ unsigned qcom_smd_rpm_test_live_count(void){
 	count=rpm_live_count;
 	spinlock_unlock(&rpm_lock);
 	return count;
+}
+
+unsigned qcom_smd_rpm_test_claim_count(void){
+	return __atomic_load_n(&rpm_claim_count,__ATOMIC_RELAXED);
+}
+
+void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm){
+	if(rpm)__atomic_store_n(&rpm->fail_claim_alloc,true,__ATOMIC_RELAXED);
 }
 
 void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm){
@@ -420,6 +436,7 @@ void qcom_smd_rpm_put(struct qcom_smd_rpm*rpm){
 	if(release)free(rpm);
 }
 
+/* Kernel providers claim DT resource keys, so the DT bounds this set, not user input. */
 int qcom_smd_rpm_claim_key(
 	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner
 ){
@@ -427,11 +444,13 @@ int qcom_smd_rpm_claim_key(
 	int r=0;
 
 	if(unlikely(!rpm||!owner))RET(EINVAL);
+	if(__atomic_exchange_n(&rpm->fail_claim_alloc,false,__ATOMIC_RELAXED))RET(ENOMEM);
 	if(!(new_claim=zalloc(sizeof(*new_claim))))RET(ENOMEM);
+	__atomic_add_fetch(&rpm_claim_count,1,__ATOMIC_RELAXED);
 	spinlock_lock(&rpm_lock);
 	if(!rpm->online){
 		spinlock_unlock(&rpm_lock);
-		free(new_claim);
+		rpm_claim_free(new_claim);
 		return ENODEV;
 	}
 	spinlock_lock(&rpm_claim_lock);
@@ -450,7 +469,7 @@ int qcom_smd_rpm_claim_key(
 out:
 	spinlock_unlock(&rpm_claim_lock);
 	spinlock_unlock(&rpm_lock);
-	free(new_claim);
+	rpm_claim_free(new_claim);
 	if(r==EEXIST)log_error(
 		"RPM resource %08x/%u key %08x is already owned",
 		type,id,key
@@ -473,7 +492,7 @@ void qcom_smd_rpm_release_key(
 		break;
 	}
 	spinlock_unlock(&rpm_claim_lock);
-	free(released);
+	rpm_claim_free(released);
 }
 
 void qcom_smd_rpm_release_owner(struct qcom_smd_rpm*rpm,void*owner){

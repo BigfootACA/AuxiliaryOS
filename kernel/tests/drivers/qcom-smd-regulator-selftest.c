@@ -756,6 +756,7 @@ static void smd_test_dirty_rollback(void){
 
 static void smd_test_retained_rollback(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
 	regulator*rail=NULL;
 	smd_regulator_data*data;
 	int r=smd_test_init(fixture);
@@ -780,6 +781,26 @@ static void smd_test_retained_rollback(void){
 		!data->count&&!data->rpm,"remove retained state after the test rail is quiescent");
 out:
 	smd_test_cleanup(fixture,0);
+	check(qcom_smd_rpm_test_claim_count()==baseline,
+		"retained rollback and final removal release every claim node");
+}
+
+static void smd_test_claim_alloc_failure(void){
+	smd_test_fixture*fixture=&smd_test_fixture_b;
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
+	int r=smd_test_init(fixture);
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_add_rail(fixture,"l7","vdd-l7");
+	check(!r,"build the claim allocation failure probe");
+	if(!r){
+		qcom_smd_rpm_test_fail_claim_alloc(smd_test_rpm[0].rpm);
+		check(smd_test_probe(fixture)==ENOMEM&&qcom_smd_rpm_test_claim_count()==baseline,
+			"failed claim allocation unwinds the regulator probe without leaked nodes");
+		check(!smd_test_probe(fixture),"retry the regulator probe after allocation failure");
+	}
+	smd_test_cleanup(fixture,0);
+	check(qcom_smd_rpm_test_claim_count()==baseline,
+		"successful retry and removal release all probe claims");
 }
 
 static void smd_test_failures(void){
@@ -1445,17 +1466,21 @@ voters_out:
 	smd_ds_cleanup(&fixture);
 }
 static int qcom_smd_regulator_selftest(void){
+	unsigned baseline=qcom_smd_rpm_test_claim_count();
 	smd_test_tables();
 	smd_test_behavior();
 	smd_test_autostart();
 	smd_test_dirty_rollback();
 	smd_test_retained_rollback();
+	smd_test_claim_alloc_failure();
 	smd_test_failures();
 	smd_test_pm8998();
 	smd_test_pm660();
 	smd_test_downstream();
 	smd_test_downstream_defaults();
 	smd_test_downstream_errors();
+	check(qcom_smd_rpm_test_claim_count()==baseline,
+		"all probe failure, rollback and destroy paths leave no claim allocations");
 	log_info("Qualcomm RPM-SMD regulator self test: %u passed, %u failed",
 		smd_test_passed,smd_test_failed);
 	return smd_test_failed?EIO:0;
