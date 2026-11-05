@@ -358,3 +358,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/of-index-bench-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/of-sync-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-remoteproc-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smem-state-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-selftest.c.o
