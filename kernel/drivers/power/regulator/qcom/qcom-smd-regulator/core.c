@@ -238,22 +238,19 @@ static int smd_regulator_claim(struct qcom_smd_regulator*vreg){
 	return 0;
 }
 
-static void smd_regulator_rollback(smd_regulator_data*data){
+static int smd_regulator_rollback(smd_regulator_data*data){
 	while(data->count){
 		struct qcom_smd_regulator*vreg=data->rails[data->count-1];
 		if(vreg&&vreg->rdev){
 			int r=regulator_unregister(vreg->rdev);
-			if(r){
-				log_error("rollback unregister %s failed: %s",
-					vreg->desc.name,strerror(r));
-				break;
-			}
+			if(r)return r;
 			vreg->rdev=NULL;
 		}
 		if(data->rpm&&vreg)qcom_smd_rpm_release_owner(data->rpm,vreg);
 		data->rails[--data->count]=NULL;
 		smd_regulator_destroy(vreg);
 	}
+	return 0;
 }
 
 int qcom_smd_regulator_core_probe(device*dev){
@@ -356,6 +353,7 @@ int qcom_smd_regulator_core_probe(device*dev){
 		config.supply_of_node=&dev->of;
 		config.driver_data=vreg;
 		if((r=smd_regulator_claim(vreg))){
+			qcom_smd_rpm_release_owner(rpm,vreg);
 			smd_regulator_destroy(vreg);
 			goto fail;
 		}
@@ -374,7 +372,11 @@ int qcom_smd_regulator_core_probe(device*dev){
 	dev_info(dev,"registered %zu Qualcomm RPM-SMD regulators",data->count);
 	return 0;
 fail:
-	smd_regulator_rollback(data);
+	int cleanup=smd_regulator_rollback(data);
+	if(cleanup){
+		dev->remove_pending=true;
+		return cleanup;
+	}
 	qcom_smd_rpm_put(data->rpm);
 	data->rpm=NULL;
 	return r;

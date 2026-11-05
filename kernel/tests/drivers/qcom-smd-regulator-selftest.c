@@ -754,6 +754,34 @@ static void smd_test_dirty_rollback(void){
 	smd_test_cleanup(fixture,0);
 }
 
+static void smd_test_retained_rollback(void){
+	smd_test_fixture*fixture=&smd_test_fixture_b;
+	regulator*rail=NULL;
+	smd_regulator_data*data;
+	int r=smd_test_init(fixture);
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_add_rail(fixture,"bogus","vdd-bogus");
+	if(!r)r=smd_test_add_rail(fixture,"l7","vdd-l7");
+	if(!r)r=smd_test_set_node_prop(fixture,"/regulators/l7",
+		"regulator-always-on",0,true);
+	check(!r,"build an always-on rail before an invalid child in probe order");
+	if(r)goto out;
+	r=smd_test_probe(fixture);
+	data=fixture->provider_dev.data;
+	check(r==EBUSY&&fixture->provider_dev.remove_pending&&data->count==1&&
+		data->rpm==smd_test_rpm[0].rpm,
+		"retain rail data and the RPM handle when rollback cannot unpublish it");
+	rail=regulator_get(&fixture->consumer_dev,"vdd-l7");
+	check(rail&&regulator_is_enabled(rail)==1,
+		"a retained rail still has live driver state and transport");
+	if(rail)rail->rdev->use_count=0;
+	regulator_put(rail);
+	check(!qcom_smd_regulator_core_remove(&fixture->provider_dev)&&
+		!data->count&&!data->rpm,"remove retained state after the test rail is quiescent");
+out:
+	smd_test_cleanup(fixture,0);
+}
+
 static void smd_test_failures(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
 	regulator *l1=NULL;
@@ -1421,6 +1449,7 @@ static int qcom_smd_regulator_selftest(void){
 	smd_test_behavior();
 	smd_test_autostart();
 	smd_test_dirty_rollback();
+	smd_test_retained_rollback();
 	smd_test_failures();
 	smd_test_pm8998();
 	smd_test_pm660();
