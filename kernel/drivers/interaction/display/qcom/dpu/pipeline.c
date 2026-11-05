@@ -1163,6 +1163,36 @@ static int dpu_bind_pingpong(qcom_dpu_pipe *pipe, bool enable)
 	return 0;
 }
 
+static void dpu_retire_firmware_route(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *variant = dpu->variant;
+	unsigned int owner = dpu_pipe_ctl_index(pipe);
+	uint32_t mask = BIT(pipe->intf_id);
+
+	if (variant->core_major < 5)
+		return;
+	for (unsigned int i = 0; i < variant->pipe_count; i++) {
+		uint32_t ctl = variant->ctl[i];
+		uint32_t active = dpu_read(dpu, ctl + CTL_INTF_ACTIVE);
+
+		if (i == owner || !(active & mask))
+			continue;
+		/* Only the native CTL may feed the interface after the mux moves. */
+		active &= ~mask;
+		dpu_block_write(dpu, ctl, CTL_INTF_ACTIVE, active);
+		dpu_block_write(dpu, ctl, CTL_INTF_MASTER,
+				dpu_read(dpu, ctl + CTL_INTF_MASTER) & ~mask);
+		if (active)
+			continue;
+		dpu_block_write(dpu, ctl, CTL_FETCH_PIPE_ACTIVE, 0);
+		if (variant->core_major >= 12) {
+			dpu_block_write(dpu, ctl, CTL_PIPE_ACTIVE, 0);
+			dpu_block_write(dpu, ctl, CTL_LAYER_ACTIVE, 0);
+		}
+	}
+}
+
 /*
  * With adopt, the firmware's interface timing and compression keep running
  * untouched: the panel decodes the stream with the parameters the firmware
@@ -1179,6 +1209,8 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 	int r;
 
 	if (program_interface) {
+		if (adopt)
+			dpu_retire_firmware_route(pipe);
 		r = dpu_bind_pingpong(pipe, true);
 		if (r)
 			return r;
