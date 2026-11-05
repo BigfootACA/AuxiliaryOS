@@ -38,6 +38,9 @@ typedef struct composition_model{
 	device dev;
 	usb_gadget_ops ops;
 	usb_ep_ops ep0_ops;
+	usb_ep_ops bulk_ops;
+	usb_ep*fail_queue;
+	unsigned queue_failures;
 	uint32_t registers[(DWC3_DEPCMD(MODEL_EPS)+4)/4];
 	uint32_t events[DWC3_EVENT_BUFFER_SIZE/4],cache[DWC3_EVENT_BUFFER_SIZE/4];
 	dwc3_trb ep0[2],rings[MODEL_EPS][DWC3_TRB_COUNT];
@@ -139,6 +142,17 @@ static usb_request*model_allocate(usb_ep*ep){
 	return dwc3_ep_alloc_request_op(ep);
 }
 
+static int model_queue(usb_ep*ep,usb_request*request){
+	dwc3_gadget*g=ep->gadget->controller_data;
+	composition_model*m=container_of(g,composition_model,controller);
+	if(m->fail_queue==ep){
+		m->fail_queue=NULL;
+		m->queue_failures++;
+		return EAGAIN;
+	}
+	return dwc3_ep_ops.queue(ep,request);
+}
+
 static void model_init(composition_model*m){
 	dwc3_gadget*g=&m->controller;
 	usb_ep*previous=NULL;
@@ -158,6 +172,7 @@ static void model_init(composition_model*m){
 	completion_init(&g->event_ready,"usb-model-worker");
 	m->ops=dwc3_gadget_ops;m->ops.pullup=model_pullup;
 	m->ep0_ops=dwc3_ep0_ops;m->ep0_ops.alloc_request=model_allocate;
+	m->bulk_ops=dwc3_ep_ops;m->bulk_ops.queue=model_queue;
 	g->gadget=(usb_gadget){.name="usb-composition-model",.ops=&m->ops,
 		.max_speed=USB_SPEED_SUPER,.controller_data=g};
 	m->registers[DWC3_DSTS/4]=DWC3_DSTS_DEVCTRLHLT|DWC3_DSTS_SUPERSPEED;
@@ -167,7 +182,7 @@ static void model_init(composition_model*m){
 		ep->gadget=g;ep->physical=i;ep->direction_in=i&1U;
 		snprintf(ep->name,sizeof(ep->name),"ep%u%s",i/2,ep->direction_in?"in":"out");
 		ep->ep=(usb_ep){.name=ep->name,.gadget=&g->gadget,
-			.ops=i<2?&m->ep0_ops:&dwc3_ep_ops,
+			.ops=i<2?&m->ep0_ops:&m->bulk_ops,
 			.address=(uint8_t)((i/2)|(i&1U?USB_DIR_IN:0)),.maxpacket_limit=1024,.max_streams=16,
 			.caps={.type_control=i<2,.type_bulk=i>=2,.type_int=i>=2,
 				.dir_in=i<2||ep->direction_in,.dir_out=i<2||!ep->direction_in}};
@@ -665,6 +680,8 @@ static void test_adb_cnxn(composition_model*m){
 		.data_checksum=usb_cpu_to_le32(checksum),
 		.magic=usb_cpu_to_le32(ADB_COMMAND_CNXN^UINT32_MAX),
 	};
+	m->fail_queue=f->endpoints[0];
+	unsigned queue_failures=m->queue_failures;
 	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),&message,sizeof(message)),
 		"the CNXN header completes as its own OUT transfer");
 	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
@@ -672,6 +689,8 @@ static void test_adb_cnxn(composition_model*m){
 		request->request.length == MIN(ADB_RX_CHUNK_SIZE,
 			ADB_RX_BUFFER_SIZE - sizeof(adb_message)),
 		"the ADB receive path immediately requeues the CNXN payload");
+	check(request&&m->queue_failures==queue_failures+1&&f->endpoints[0]->enabled,
+		"recover a rejected OUT queue without waiting for another host transfer");
 	if(!request)return;
 	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),banner,length),
 		"the CNXN payload completes as a second OUT transfer");

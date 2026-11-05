@@ -79,6 +79,7 @@ struct adb_state {
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
 	spinlock tx_lock;
+	mutex rx_lock;
 	wait_queue changed;
 	completion rx_ready;
 	task *daemon;

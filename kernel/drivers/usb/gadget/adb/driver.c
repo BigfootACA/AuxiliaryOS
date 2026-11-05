@@ -444,10 +444,44 @@ static void adb_process_rx(adb_state *state)
 	}
 }
 
+static int adb_rearm_out(adb_state *state)
+{
+	usb_ep *ep = state->function->endpoints[0];
+	int r;
+
+	if ((r = mutex_lock(&state->rx_lock)))
+		return r;
+	r = adb_queue_out(state);
+
+	if (!r) {
+		state->queue_error = false;
+		goto out;
+	}
+	if (!state->configured || state->queue_error)
+		goto out;
+	state->queue_error = true;
+	log_warn("ADB receive queue failed: %s (queued %u allocated %u)",
+		 strerror(r), state->out_request->queued,
+		 state->out_request->allocated);
+	/* A rejected request has no completion to wait for: restore an idle OUT. */
+	if ((r = usb_ep_disable(ep)) || !state->configured) {
+		r = r ?: ESHUTDOWN;
+		goto out;
+	}
+	if ((r = usb_ep_enable(ep, &state->out_descriptor, NULL)))
+		goto out;
+	r = adb_queue_out(state);
+	if (!r)
+		state->queue_error = false;
+out:
+	mutex_unlock(&state->rx_lock);
+	return r;
+}
+
 static int adb_daemon(void *argument)
 {
 	adb_state *state = argument;
-	int r;
+	int r = 0;
 
 	while (state->configured) {
 		(void)wait_for_completion_handoff(&state->rx_ready);
@@ -497,22 +531,10 @@ static int adb_daemon(void *argument)
 			state->token_valid = false;
 			(void)adb_protocol_authorized(state);
 		}
-		r = adb_queue_out(state);
-		if (r) {
-			if (!state->configured)
-				break;
-			if (!state->queue_error) {
-				state->queue_error = true;
-				log_warn(
-					"ADB receive queue failed: %s (queued %u allocated %u)",
-					strerror(r), state->out_request->queued,
-					state->out_request->allocated);
-			}
-			usleep(10000);
-		} else state->queue_error = false;
+		(void)adb_rearm_out(state);
 	}
 	adb_protocol_reset(state);
-	return 0;
+	return r;
 }
 
 static void adb_prepare_endpoints(adb_state *state, usb_speed speed)
@@ -542,12 +564,15 @@ static int adb_disable(adb_state *state)
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->configured = false;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if ((r = mutex_lock(&state->rx_lock)))
+		return r;
 	r = usb_ep_disable(state->function->endpoints[1]);
 	if (r)
 		first = r;
 	r = usb_ep_disable(state->function->endpoints[0]);
 	if (r && !first)
 		first = r;
+	mutex_unlock(&state->rx_lock);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	if (!first) {
 		state->tx_head = 0;
@@ -623,7 +648,10 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 		state->daemon = NULL;
 		goto fail_start;
 	}
+	if ((r = mutex_lock(&state->rx_lock)))
+		goto fail_start;
 	r = adb_queue_out(state);
+	mutex_unlock(&state->rx_lock);
 	if (r) {
 fail_start:
 		adb_trace(state, "config-fail", r, 0);
@@ -647,6 +675,7 @@ static int adb_bind(usb_function *function)
 	state->function = function;
 	state->next_local_id = 1;
 	spinlock_init(&state->tx_lock);
+	mutex_init(&state->rx_lock, "adbd-rx-control");
 	state->changed = (wait_queue)wait_queue_initiator("adbd");
 	completion_init(&state->rx_ready, "adbd-rx");
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
