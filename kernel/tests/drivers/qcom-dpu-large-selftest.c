@@ -66,9 +66,9 @@ static bool check(bool ok, const char *message)
 	return ok;
 }
 
-static iommu_domain *large_domain_alloc(iommu_provider *provider, device *consumer,
-				      const iommu_fwspec *specs,
-				      unsigned int count)
+static iommu_domain *large_domain_alloc(
+	iommu_provider *provider, device *consumer,const iommu_fwspec *specs,unsigned int count
+)
 {
 	struct large_fixture *f = provider->private;
 
@@ -378,8 +378,12 @@ static bool large_frame(struct large_fixture *f, bool visible)
 static int large_handoff(struct large_fixture *f)
 {
 	qcom_dpu_pipe *pipe = &f->dpu.pipes[0];
-	unsigned int slot = pipe->active_slot;
-	int r;
+	unsigned int slot;
+	int r = dpu_crtc_ops.atomic_wait(&pipe->crtc);
+
+	if (r)
+		return r;
+	slot = pipe->active_slot;
 
 	f->retained_pixels = mm_mem_alloc_align_below(PAGE_SIZE, f->mode.buffer_length, UINT32_MAX);
 	if (!f->retained_pixels)
