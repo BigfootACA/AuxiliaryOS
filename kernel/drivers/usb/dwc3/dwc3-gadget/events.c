@@ -481,16 +481,18 @@ static int dwc3_event_worker(void *argument)
 			break;
 		for (;;) {
 			dwc3_request *done = NULL, *tail = NULL;
-				bool restart = false, captured = false, ready;
-				uintn_t flags;
+			bool captured = false, ready;
+			uintn_t flags;
 
-				if(dwc3_worker_recover(g))continue;
-				flags = spinlock_lock_irqsave(&g->event_lock);
+			if (dwc3_worker_recover(g))
+				continue;
+			flags = spinlock_lock_irqsave(&g->event_lock);
 			ready = __atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE);
 			spinlock_unlock_irqrestore(&g->event_lock, flags);
-				if (ready)
-					dwc3_process_events(g);
-				if(dwc3_worker_recover(g))continue;
+			if (ready)
+				dwc3_process_events(g);
+			if (dwc3_worker_recover(g))
+				continue;
 			if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
 				return 0;
 			flags = spinlock_lock_irqsave(&g->event_lock);
@@ -500,10 +502,8 @@ static int dwc3_event_worker(void *argument)
 			}
 			__atomic_store_n(&g->event_pending, false, __ATOMIC_RELEASE);
 			spinlock_lock(&g->lock);
-			for (unsigned int i = 2; i < g->num_eps; i++)
-				restart |= g->eps[i].restart_pending;
-			/* Drain events queued before synchronous End Transfer settled. */
-			if (restart)
+			/* Drain events that arrived while processing the captured batch. */
+			if (!g->stopping)
 				captured = dwc3_capture_events_locked(g);
 			if (!captured && !__atomic_load_n(&g->event_fault, __ATOMIC_ACQUIRE)) {
 				for (unsigned int i = 2; i < g->num_eps; i++) {
@@ -517,8 +517,11 @@ static int dwc3_event_worker(void *argument)
 						dwc3_kick_pending_locked(ep, &done, &tail);
 				}
 				if (!g->stopping &&
-				    !__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
+				    !__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE)) {
 					dwc3_unmask_event_interrupt(g);
+					/* A pending event may not produce another IRQ edge. */
+					captured = dwc3_capture_events_locked(g);
+				}
 			}
 			spinlock_unlock(&g->lock);
 			spinlock_unlock_irqrestore(&g->event_lock, flags);

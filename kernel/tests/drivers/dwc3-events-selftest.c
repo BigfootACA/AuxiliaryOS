@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/* Delayed IRQ capture uses RAM registers and the real event worker. */
+/* Late events use RAM registers and the real event worker. */
 #define TAG "dwc3-events-test"
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include <kernel/tests/selftest.h>
@@ -14,10 +14,35 @@ struct event_fixture {
 	uint32_t cache[DWC3_EVENT_BUFFER_SIZE / 4];
 	fdt tree;
 	uint8_t tree_data[1024];
+	unsigned int acknowledged;
+	bool after_ack;
+	bool after_unmask;
 };
 
 static struct event_fixture *retained;
 static unsigned int passed, failed;
+
+static void event_write(dwc3_gadget *g, unsigned int offset, uint32_t value)
+{
+	struct event_fixture *fixture = container_of(g, struct event_fixture, gadget);
+	uint32_t *count = &fixture->registers[DWC3_GEVNTCOUNT(0) / 4];
+
+	if (offset == DWC3_GEVNTCOUNT(0)) {
+		*count -= MIN(*count, value);
+		fixture->acknowledged += value;
+		if (fixture->after_ack) {
+			fixture->after_ack = false;
+			*count += 4;
+		}
+		return;
+	}
+	mmio_write32(g->base + offset, value);
+	if (offset == DWC3_GEVNTSIZ(0) && !(value & DWC3_GEVNTSIZ_INTMASK) &&
+	    fixture->after_unmask) {
+		fixture->after_unmask = false;
+		*count += 4;
+	}
+}
 
 static void check(bool good, const char *message)
 {
@@ -173,22 +198,25 @@ static int dwc3_events_selftest(void)
 	spinlock_init(&g->lock);
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-event-test");
-	fixture->buffer[0] = fixture->buffer[1] = 1;
+	g->write_reg = event_write;
+	fixture->buffer[0] = fixture->buffer[1] = fixture->buffer[2] = 1;
+	fixture->after_ack = fixture->after_unmask = true;
+	fixture->registers[DWC3_GEVNTCOUNT(0) / 4] = 4;
+	check(dwc3_irq_handler(0, g), "capture the first event with the native IRQ callback");
 	r = dwc3_start_event_worker(g);
 	check(!r, "start the native DWC3 event worker");
 	if (r)
 		goto out;
-	/* RAM retains the count write, emulating events awaiting a later IRQ. */
-	dwc3_writel(g, DWC3_GEVNTCOUNT(0), 4);
-	check(dwc3_irq_handler(0, g), "capture the first event with the native IRQ callback");
-	check(wait_for_position(g, 4),
-	      "finish the captured batch and wait with a new hardware count still pending");
-	check(dwc3_irq_handler(0, g), "deliver the delayed second event capture");
-	check(wait_for_position(g, 8), "consume the second cache only after IRQ publication");
+	check(wait_for_position(g, 12),
+	      "drain events arriving after acknowledgement and unmask without another IRQ");
 	r = dwc3_stop_event_worker(g);
 	check(!r && !g->event_worker, "stop and join the waiting native worker");
-	check(g->event_pos == 8 && !g->event_count && !g->event_pending,
-	      "two captured events retire once without an uncaptured cache pass");
+	if (!r) {
+		check(!fixture->registers[DWC3_GEVNTCOUNT(0) / 4] && fixture->acknowledged == 12,
+		      "acknowledge each late event exactly once");
+		check(g->event_pos == 12 && !g->event_count && !g->event_pending,
+		      "retire all three events without an uncaptured cache pass");
+	}
 	if (!r)
 		r = setup_payload(fixture);
 out:
