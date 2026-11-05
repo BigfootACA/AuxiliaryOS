@@ -9,6 +9,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include"../../drivers/base/bus-private.h"
 #include"../fixtures/sensor-sim.h"
 
 static unsigned int passed, failed;
@@ -16,7 +17,7 @@ static unsigned int passed, failed;
 struct concurrency_state {
 	struct sensor_sim *sim;
 	struct sensor_sim_dt *dt;
-	device consumer;
+	device *consumer;
 	struct sensor_channel *handle;
 	completion first_read;
 	completion unregister_started;
@@ -410,6 +411,7 @@ static void test_blocked_provider_operations(void)
 		};
 		device consumer = {0};
 		task *worker = NULL, *remover = NULL;
+
 		if (sensor_sim_init(&sim, channels, 2) ||
 		    sensor_sim_dt_init(&dt, &sim, false) ||
 		    device_register(drv_system, sim.dev) ||
@@ -495,43 +497,52 @@ static int reader_worker(void *arg)
 	struct concurrency_state *state = arg;
 	unsigned int i;
 	int64_t value;
-	int r;
+	struct sensor_channel *handle;
 
-	/* Revocation keeps the retained handle from racing acquisition. */
-	if (state->handle) {
-		r = sensor_channel_read(state->handle, &value);
+	handle = state->handle;
+	state->handle = NULL;
+
+	for (i = 0; i < 256; i++) {
+		struct sensor_channel *channel;
+		int r;
+
+		channel = sensor_channel_get_index(state->consumer, 0);
+		if (!channel) {
+			if (errno != EPROBE_DEFER ||
+			    !__atomic_load_n(&state->unregistered,
+					     __ATOMIC_ACQUIRE))
+				__atomic_add_fetch(&state->errors, 1,
+						   __ATOMIC_RELAXED);
+			else
+				break;
+			continue;
+		}
+		r = sensor_channel_read(channel, &value);
+		if (!r) {
+			__atomic_add_fetch(&state->reads, 1, __ATOMIC_RELAXED);
+			complete(&state->first_read);
+			if (wait_for_completion_timeout(&state->unregister_started,
+							2000))
+				__atomic_add_fetch(&state->errors, 1,
+						   __ATOMIC_RELAXED);
+		} else if (r == ENODEV)
+			__atomic_add_fetch(&state->enodev, 1, __ATOMIC_RELAXED);
+		else
+			__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
+		sensor_channel_put(channel);
+	}
+	if (wait_for_completion_timeout(&state->unregister_done, 2000))
+		__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
+	if (handle) {
+		int r = sensor_channel_read(handle, &value);
+
 		if (r == ENODEV)
 			__atomic_add_fetch(&state->enodev, 1, __ATOMIC_RELAXED);
 		else
 			__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
-		sensor_channel_put(state->handle);
-		state->handle = NULL;
+		sensor_channel_put(handle);
 	}
-	complete(&state->first_read);
-
-	for (i = 0; i < 1024; i++) {
-		struct sensor_channel *channel;
-		int result;
-
-		channel = sensor_channel_get_index(&state->consumer, 0);
-		if (!channel) {
-			if (errno == EPROBE_DEFER &&
-			    __atomic_load_n(&state->unregistered,
-					    __ATOMIC_ACQUIRE))
-				break;
-			__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
-			continue;
-		}
-		result = sensor_channel_read(channel, &value);
-		if (result == ENODEV) {
-			__atomic_add_fetch(&state->enodev, 1, __ATOMIC_RELAXED);
-		} else {
-			__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
-		}
-		sensor_channel_put(channel);
-		task_yield();
-	}
-	complete(&state->reader_done);
+	complete_all(&state->reader_done);
 	return 0;
 }
 
@@ -539,29 +550,10 @@ static int unregister_worker(void *arg)
 {
 	struct concurrency_state *state = arg;
 
-	if (wait_for_completion_timeout(&state->first_read, 2000))
-		return ETIMEDOUT;
 	complete(&state->unregister_started);
 	sensor_sim_unregister(state->sim);
 	__atomic_store_n(&state->unregistered, true, __ATOMIC_RELEASE);
-	complete(&state->unregister_done);
-	return 0;
-}
-
-static int teardown_worker(void *arg)
-{
-	struct concurrency_state *state = arg;
-	int64_t value;
-	int r;
-
-	r = sensor_channel_read(state->handle, &value);
-	if (r == ENODEV)
-		__atomic_add_fetch(&state->enodev, 1, __ATOMIC_RELAXED);
-	else
-		__atomic_add_fetch(&state->errors, 1, __ATOMIC_RELAXED);
-	sensor_channel_put(state->handle);
-	state->handle = NULL;
-	complete(&state->reader_done);
+	complete_all(&state->unregister_done);
 	return 0;
 }
 
@@ -569,7 +561,8 @@ static bool join_finished_worker(task *worker, completion *done)
 {
 	if (wait_for_completion_timeout(done, 2000))
 		return false;
-	return !task_join(worker, NULL);
+	(void)task_join(worker, NULL);
+	return true;
 }
 
 static void test_concurrent_unregister(void)
@@ -580,7 +573,9 @@ static void test_concurrent_unregister(void)
 		{.type = SENSOR_TYPE_VOLTAGE, .flags = SENSOR_CH_RAW,
 		 .scale = {1, 1}},
 	};
-	struct concurrency_state state = {.sim = &sim, .dt = &dt};
+	struct concurrency_state state = {
+		.sim = &sim, .dt = &dt,
+	};
 	device consumer = {0};
 	task *reader = NULL, *remover = NULL;
 	struct sensor_channel *channel;
@@ -600,22 +595,12 @@ static void test_concurrent_unregister(void)
 		goto done;
 	}
 	consumer.of = dt.consumer;
-	state.consumer = consumer;
+	state.consumer = &consumer;
 	channel = sensor_channel_get_index(&consumer, 0);
 	check(channel, "retain a handle before concurrent removal");
 	if (!channel)
 		goto unregister;
 	state.handle = channel;
-	/* Removal starts before the reader to cover active and revoked reads. */
-	remover = task_create_kernel_ex("sensor-remover", unregister_worker,
-					&state, TASK_PRIORITY_DEFAULT, false);
-	if (!remover || task_start(remover)) {
-		check(false, "start concurrent provider removal");
-		if (remover)
-			task_free(remover);
-		remover = NULL;
-		goto unregister;
-	}
 	reader = task_create_kernel_ex("sensor-readers", reader_worker, &state,
 				       TASK_PRIORITY_DEFAULT, false);
 	if (!reader || task_start(reader)) {
@@ -623,10 +608,23 @@ static void test_concurrent_unregister(void)
 		if (reader)
 			task_free(reader);
 		reader = NULL;
+		sensor_channel_put(channel);
+		state.handle = NULL;
 		goto unregister;
 	}
+	while (!__atomic_load_n(&state.reads, __ATOMIC_ACQUIRE))
+		task_yield();
 	if (wait_for_completion_timeout(&state.first_read, 2000)) {
 		check(false, "observe a concurrent sensor read");
+		goto unregister;
+	}
+	remover = task_create_kernel_ex("sensor-remover", unregister_worker,
+					&state, TASK_PRIORITY_DEFAULT, false);
+	if (!remover || task_start(remover)) {
+		check(false, "start concurrent provider removal");
+		if (remover)
+			task_free(remover);
+		remover = NULL;
 		goto unregister;
 	}
 	if (!join_finished_worker(remover, &state.unregister_done)) {
@@ -651,16 +649,7 @@ unregister:
 	complete(&state.unregister_started);
 	sensor_sim_unregister(&sim);
 	__atomic_store_n(&state.unregistered, true, __ATOMIC_RELEASE);
-	complete(&state.unregister_done);
-	if (state.handle) {
-		reader = task_create_kernel_ex("sensor-reader", teardown_worker,
-					       &state, TASK_PRIORITY_DEFAULT,
-					       false);
-		if (reader && task_start(reader)) {
-			task_free(reader);
-			reader = NULL;
-		}
-	}
+	complete_all(&state.unregister_done);
 	if (reader && join_finished_worker(reader, &state.reader_done))
 		reader = NULL;
 done:

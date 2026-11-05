@@ -407,7 +407,7 @@ int sensor_channel_read_scaled(struct sensor_channel *channel, int exp10,
 {
 	int64_t micro;
 	int shift;
-	int128_t scaled;
+	int128_t wide;
 	int r;
 
 	if (!channel || !value)
@@ -418,16 +418,19 @@ int sensor_channel_read_scaled(struct sensor_channel *channel, int exp10,
 	if (r)
 		return r;
 	shift = -exp10 - 6;
-	scaled = micro;
 	if (shift > 0) {
-		while (shift--)
-			scaled *= 10;
+		wide = micro;
+		while (shift--) {
+			if (__builtin_mul_overflow(wide, 10, &wide))
+				return ERANGE;
+		}
 	} else {
+		wide = micro;
 		while (shift++)
-			scaled /= 10;
+			wide /= 10;
 	}
-	if (scaled < INT_MIN || scaled > INT_MAX)
+	if (wide < INT_MIN || wide > INT_MAX)
 		return ERANGE;
-	*value = (int)scaled;
+	*value = (int)wide;
 	return 0;
 }

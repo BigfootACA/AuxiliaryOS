@@ -9,6 +9,8 @@ include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
 include $(TOPDIR)/kernel/tests/firmware/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/fixtures/sensor-sim.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
 ifeq ($(ARCH),riscv64)
