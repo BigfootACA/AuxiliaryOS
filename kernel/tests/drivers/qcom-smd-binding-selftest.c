@@ -36,8 +36,8 @@ typedef struct smd_mock_edge{
 	unsigned signals;
 	bool word;
 	uint8_t alloc[TEST_ALLOC_BYTES];
-	uint8_t info[TEST_INFO_SIZE];
-	uint8_t fifo[TEST_FIFO_SIZE];
+	_Alignas(uint32_t) uint8_t info[TEST_INFO_SIZE];
+	_Alignas(uint32_t) uint8_t fifo[TEST_FIFO_SIZE];
 }smd_mock_edge;
 
 typedef struct smd_mock_client{

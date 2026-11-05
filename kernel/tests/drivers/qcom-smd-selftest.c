@@ -224,6 +224,47 @@ static int smd_irq_handshake_cases(void){
 	return 0;
 }
 
+static int smd_word_copy_cases(void){
+	smd_fixture fixture;
+	qcom_smd_channel*channel;
+	uint32_t input_storage[4]={0},output_storage[4]={0};
+	uint8_t*input=(void*)input_storage,*output=(void*)output_storage;
+	void*saved;
+	for(size_t index=0;index<13;index++)input[index]=(uint8_t)index;
+	channel=fixture_open(&fixture,true);
+	if(!check(channel!=NULL,
+		"open a word-access FIFO fixture"))return EIO;
+	qcom_smd_info_set(channel,true,SMD_INFO_HEAD,TEST_FIFO_SIZE-4U);
+	qcom_smd_fifo_write_tx(channel,input+1,8);
+	check(!memcmp(fixture.tx+TEST_FIFO_SIZE-4U,input+1,4)&&
+		!memcmp(fixture.tx,input+5,4)&&
+		qcom_smd_info_get(channel,true,SMD_INFO_HEAD)==4,
+		"word FIFO writes wrap with an unaligned CPU source");
+	memcpy(fixture.rx+TEST_FIFO_SIZE-4U,input+1,4);
+	memcpy(fixture.rx,input+5,4);
+	qcom_smd_info_set(channel,false,SMD_INFO_TAIL,TEST_FIFO_SIZE-4U);
+	qcom_smd_info_set(channel,false,SMD_INFO_HEAD,4);
+	qcom_smd_fifo_peek(channel,output+1,0,8);
+	check(!memcmp(output+1,input+1,8)&&qcom_smd_fifo_rx_avail(channel)==8,
+		"word FIFO reads wrap into an unaligned CPU destination");
+	qcom_smd_info_set(channel,true,SMD_INFO_HEAD,2);
+	check(!qcom_smd_fifo_tx_avail(channel),
+		"word FIFO rejects an unaligned remote-visible head");
+	qcom_smd_info_set(channel,false,SMD_INFO_TAIL,2);
+	check(!qcom_smd_fifo_rx_avail(channel),
+		"word FIFO rejects an unaligned remote-visible tail");
+	saved=channel->info;
+	channel->info=(uint8_t*)saved+1;
+	check(qcom_smd_info_validate(channel)==EINVAL,"SMD metadata requires aligned word fields");
+	channel->info=saved;
+	saved=channel->tx_fifo;
+	channel->tx_fifo=(uint8_t*)saved+1;
+	check(qcom_smd_info_validate(channel)==EINVAL,"word SMD requires an aligned FIFO mapping");
+	channel->tx_fifo=saved;
+	check(!qcom_smd_channel_destroy(channel),"destroy the word-access FIFO fixture");
+	return 0;
+}
+
 static int smd_ring_cases(void){
 	smd_fixture fixture;
 	qcom_smd_channel*channel;
@@ -475,6 +516,7 @@ static int smd_lifecycle_cases(void){
 
 static int qcom_smd_selftest(void){
 	smd_irq_handshake_cases();
+	smd_word_copy_cases();
 	smd_ring_cases();
 	smd_flow_cases();
 	smd_lifecycle_cases();
