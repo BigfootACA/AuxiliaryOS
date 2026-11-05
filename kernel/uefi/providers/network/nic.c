@@ -184,8 +184,9 @@ void efi_net_request_abort_all(efi_domain*domain,efi_net_request_queue*queue,efi
 
 efi_status efi_net_request_begin(
 	efi_domain*domain,efi_net_request_queue*queue,efi_net_request_kind kind,
-	uintn_t token,uintn_t data,uintn_t buffer,size_t length
+	uintn_t token,uintn_t data,uintn_t buffer,size_t length,efi_net_request**created
 ){
+	if(created)*created=NULL;
 	if(!queue||!token)return EFI_INVALID_PARAMETER;
 	if(!efi_provider_user_range(domain->mm,token,sizeof(efi_event)+sizeof(efi_status),VM_READ|VM_WRITE))
 		return EFI_INVALID_PARAMETER;
@@ -211,6 +212,7 @@ efi_status efi_net_request_begin(
 	request->event_handle=handle;
 	request->queue=queue;
 	list_obj_add(&queue->pending,&request->node);
+	if(created)*created=request;
 	efi_net_wake(queue->state);
 	return EFI_SUCCESS;
 }

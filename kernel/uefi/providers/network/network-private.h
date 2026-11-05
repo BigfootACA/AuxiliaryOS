@@ -353,7 +353,7 @@ extern efi_status efi_net_test_route_snapshot(
 extern void efi_net_request_abort_all(efi_domain*domain,efi_net_request_queue*queue,efi_status status);
 extern efi_status efi_net_request_begin(
 	efi_domain*domain,efi_net_request_queue*queue,efi_net_request_kind kind,
-	uintn_t token,uintn_t data,uintn_t buffer,size_t length
+	uintn_t token,uintn_t data,uintn_t buffer,size_t length,efi_net_request**created
 );
 extern bool efi_net_request_retry(efi_net_request_queue*queue);
 extern efi_status efi_net_rx_alloc(

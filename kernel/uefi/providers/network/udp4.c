@@ -257,13 +257,13 @@ static efi_status udp4_transmit(efi_domain*domain,efi_net_child*child,const uint
 		free(buffer);
 		return EFI_INVALID_PARAMETER;
 	}
+	efi_net_request*request=NULL;
 	status=efi_net_request_begin(domain,&child->tx_queue,EFI_NET_REQUEST_TRANSMIT,
-		args[1],(uintn_t)token.packet.tx_data,0,tx.data_length);
+		args[1],(uintn_t)token.packet.tx_data,0,tx.data_length,&request);
 	if(status!=EFI_SUCCESS){
 		free(buffer);
 		return status;
 	}
-	efi_net_request*request=efi_net_request_head(&child->tx_queue);
 	request->scratch=buffer;
 	request->scratch_length=tx.data_length;
 	request->address=destination;
@@ -340,7 +340,7 @@ static efi_status udp4_receive(efi_domain*domain,efi_net_child*child,const uint6
 	if(udp4_read(domain,&token,args[1],sizeof(token))!=EFI_SUCCESS||!token.event)
 		return EFI_INVALID_PARAMETER;
 	efi_status status=efi_net_request_begin(domain,&child->rx_queue,EFI_NET_REQUEST_RECEIVE,
-		args[1],0,0,0);
+		args[1],0,0,0,NULL);
 	if(status!=EFI_SUCCESS)return status;
 	status=udp4_rx_try(domain,child);
 	return status==EFI_NOT_READY?EFI_SUCCESS:status;
