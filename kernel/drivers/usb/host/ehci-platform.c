@@ -64,7 +64,7 @@ static int ehci_platform_probe(device*dev){
 		of_is_compatible(&dev->of,"aspeed,ast2600-ehci")||of_is_compatible(&dev->of,"aspeed,ast2700-ehci");
 	r=ehci_controller_init(
 		ehci,dev,NULL,(void*)(uintn_t)dev->res->base,(size_t)dev->res->length,dev->id,
-		big_regs,big_desc,has_tt,is_aspeed,NULL
+		big_regs,big_desc,has_tt,is_aspeed,NULL,NULL
 	);
 	if(r!=0){
 		ehci->resources = platform->pending_resources;

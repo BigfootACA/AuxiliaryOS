@@ -118,6 +118,12 @@ typedef struct ehci_device_state{
 	uint16_t toggle[2];
 }ehci_device_state;
 
+typedef struct ehci_io{
+	uint32_t(*read32)(void*context,volatile void*address);
+	void(*write32)(void*context,volatile void*address,uint32_t value);
+	void*context;
+}ehci_io;
+
 typedef struct ehci_controller{
 	usb_hcd hcd;
 	device*dev;
@@ -125,6 +131,7 @@ typedef struct ehci_controller{
 	uint8_t*base;
 	uint8_t*op;
 	size_t length;
+	ehci_io io;
 	int(*reset_done)(struct ehci_controller*ehci);
 	uint32_t hcs_params;
 	uint32_t hcc_params;
@@ -163,7 +170,7 @@ typedef struct ehci_controller{
 extern int ehci_controller_init(
 	ehci_controller*ehci,device*dev,pci_dev*pdev,void*base,size_t length,const char*name,
 	bool big_endian_mmio,bool big_endian_desc,bool has_tt,bool is_aspeed,
-	int(*reset_done)(ehci_controller*ehci)
+	int(*reset_done)(ehci_controller*ehci),const ehci_io*io
 );
 extern int ehci_controller_destroy(ehci_controller*ehci);
 extern int ehci_scan_ports(ehci_controller*ehci);

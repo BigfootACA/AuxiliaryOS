@@ -115,8 +115,12 @@ int ci_host_probe(device*dev,ci_hdrc*ci){
 static int ci_host_reset_done(ehci_controller*ehci){
 	ci_host*h=(ci_host*)((uint8_t*)ehci - offsetof(ci_host,ehci));
 	int r;
-	if(h->ci->reset_done&&(r=h->ci->reset_done(h->ci)))return r;
-	return ci_core_host_config(h->ci);
+	if(h->ci->reset_done&&(r=h->ci->reset_done(h->ci)))goto fail;
+	if((r=ci_core_host_config(h->ci)))goto fail;
+	return 0;
+fail:
+	ci_host_phy_stop(h->ci);
+	return r;
 }
 
 int ci_host_start(ci_hdrc*ci){
@@ -124,6 +128,7 @@ int ci_host_start(ci_hdrc*ci){
 	volatile uint8_t*base;
 	size_t length;
 	const char*name;
+	ehci_io io;
 	int r;
 	if(unlikely(!h||!ci->dev||!ci->base))RET(EINVAL);
 	if(h->active)return 0;
@@ -132,9 +137,10 @@ int ci_host_start(ci_hdrc*ci){
 	length=ci->base_length-CI_CAP_OFFSET;
 	name=ci->dev->id[0]?ci->dev->id:"chipidea-host";
 	if((r=ci_host_phy_prepare(ci)))return r;
+	io=(ehci_io){.read32=ci->read32,.write32=ci->write32,.context=ci->io_context};
 	if((r=ehci_controller_init(
 		&h->ehci,ci->dev,NULL,(void*)base,length,name,
-		false,false,true,false,ci_host_reset_done
+		false,false,true,false,ci_host_reset_done,&io
 	)))goto fail;
 	h->active=true;
 	return 0;

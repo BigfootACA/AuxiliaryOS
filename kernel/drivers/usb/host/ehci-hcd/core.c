@@ -12,15 +12,21 @@ static uint32_t ehci_swap32(bool swap,uint32_t value){
 }
 
 uint32_t ehci_readl(ehci_controller*ehci,unsigned offset){
-	return ehci_swap32(ehci->big_endian_mmio,mmio_read32(ehci->op+offset));
+	uint32_t value=ehci->io.read32?
+		ehci->io.read32(ehci->io.context,ehci->op+offset):mmio_read32(ehci->op+offset);
+	return ehci_swap32(ehci->big_endian_mmio,value);
 }
 
 void ehci_writel(ehci_controller*ehci,unsigned offset,uint32_t value){
-	mmio_write32(ehci->op+offset,ehci_swap32(ehci->big_endian_mmio,value));
+	value=ehci_swap32(ehci->big_endian_mmio,value);
+	if(ehci->io.write32)ehci->io.write32(ehci->io.context,ehci->op+offset,value);
+	else mmio_write32(ehci->op+offset,value);
 }
 
 uint32_t ehci_cap_readl(ehci_controller*ehci,unsigned offset){
-	return ehci_swap32(ehci->big_endian_mmio,mmio_read32(ehci->base+offset));
+	uint32_t value=ehci->io.read32?
+		ehci->io.read32(ehci->io.context,ehci->base+offset):mmio_read32(ehci->base+offset);
+	return ehci_swap32(ehci->big_endian_mmio,value);
 }
 
 uint32_t ehci_cpu_to_hc(ehci_controller*ehci,uint32_t value){

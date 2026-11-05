@@ -15,11 +15,13 @@
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/core/irq.h>
 #include<kernel/soc/reset.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/usb/ulpi.h>
 #include"../../drivers/usb/chipidea/ci.h"
 #include"../../drivers/usb/chipidea/udc.h"
+#include"../../drivers/usb/host/ehci.h"
 
 typedef struct ulpi_mock{
 	uint8_t registers[256];
@@ -131,8 +133,10 @@ typedef struct ci_io_mock{
 	uint32_t viewport;
 	bool stuck_wakeup,stuck_run;
 	bool require_power,powered;
+	bool host,reject_host;
 	unsigned unpowered_accesses;
 	unsigned viewport_writes;
+	unsigned sequence,reset_at,init_at,power_at,ulpi_at,ahb_at,host_at,mode_at,run_at;
 }ci_io_mock;
 
 static uint32_t ci_io_read(void*context,volatile void*address){
@@ -147,6 +151,13 @@ static void ci_io_write(void*context,volatile void*address,uint32_t value){
 	ci_io_mock*mock=context;
 	size_t offset=(const uint8_t*)address-mock->memory;
 	if(offset+4U>mock->length)return;
+	if(offset==0x140U+CI_OP_PORTSC||offset==0x140U+CI_OP_DEVLC){
+		if(mock->require_power&&!mock->powered){
+			mock->unpowered_accesses++;
+			return;
+		}
+		mock->ulpi_at=++mock->sequence;
+	}
 	if(offset==0x170U){
 		uint8_t reg=(uint8_t)(value>>16);
 		mock->viewport_writes++;
@@ -167,11 +178,28 @@ static void ci_io_write(void*context,volatile void*address,uint32_t value){
 		return;
 	}
 	if(offset==0x140U&&(value&CI_USBCMD_RST)){
+		mock->reset_at=++mock->sequence;
 		value&=~CI_USBCMD_RST;
 		mock->ulpi[0x04]=0x55;
 		mock->ulpi[0x96]=0;
 		*(uint32_t*)(mock->memory+0x140U+CI_OP_PORTSC)=0;
 		*(uint32_t*)(mock->memory+0xa0U)=0;
+		*(uint32_t*)(mock->memory+0x1a8U)=0;
+	}
+	if(mock->host&&offset==0x144U){
+		*(uint32_t*)(mock->memory+offset)&=~(value&0x3fU);
+		return;
+	}
+	if(mock->host&&offset==0x140U){
+		if(value&EHCI_CMD_RUN){
+			mock->run_at=++mock->sequence;
+			*(uint32_t*)(mock->memory+0x144U)&=~EHCI_STS_HALTED;
+		}else *(uint32_t*)(mock->memory+0x144U)|=EHCI_STS_HALTED;
+	}
+	if(offset==0xa0U)mock->ahb_at=++mock->sequence;
+	if(offset==0x1a8U&&(value&CI_USBMODE_CM)==CI_USBMODE_CM_HC){
+		mock->host_at=++mock->sequence;
+		if(mock->reject_host)return;
 	}
 	if(offset==0x1a8U&&(value&CI_USBMODE_CM)!=CI_USBMODE_CM_IDLE&&
 	   (*(uint32_t*)(mock->memory+0xa0U)&BIT(7))&&
@@ -309,7 +337,9 @@ typedef struct ci_phy_mock{
 
 static int ci_phy_init(phy*lane){
 	ci_phy_mock*state=lane->private;
+	ci_io_mock*mock=state->ci->io_context;
 	if(state->init_error)return state->init_error;
+	mock->init_at=++mock->sequence;
 	state->inits++;
 	return 0;
 }
@@ -321,8 +351,10 @@ static void ci_phy_exit(phy*lane){
 
 static int ci_phy_mode(phy*lane,phy_mode mode,unsigned submode){
 	ci_phy_mock*state=lane->private;
+	ci_io_mock*mock=state->ci->io_context;
 	(void)submode;
 	state->modes++;
+	mock->mode_at=++mock->sequence;
 	if(state->mode_error)return state->mode_error;
 	state->mode_register=ci_io_read(state->ci->io_context,state->ci->op+CI_OP_USBMODE);
 	return ci_ulpi_write(state->ci,0x96,mode==PHY_MODE_USB_DEVICE?3:0);
@@ -334,6 +366,7 @@ static int ci_phy_power_on(phy*lane){
 	if(state->power_error)return state->power_error;
 	state->powers++;
 	state->power_ons++;
+	mock->power_at=++mock->sequence;
 	mock->powered=true;
 	return 0;
 }
@@ -357,17 +390,21 @@ static void test_reset_config(void){
 	static device dev;
 	static phy lane;
 	static phy_provider provider;
-	uint8_t blob[1024];
+	uint8_t blob[2048];
 	fdt tree=blob;
 	ci_io_mock mock;
+	irq_chip chip={.name="ci-ehci-test"};
+	irq_domain*domain;
+	fdt32_t irq_cells[]={cpu_to_fdt32(2),cpu_to_fdt32(3)};
 	ci_hdrc ci={.dev=&dev,.base=(uint8_t*)memory,.base_length=0x200,
 		.vendor=(uint8_t*)memory+0x200,.vendor_length=0x200,
 		.read32=ci_io_read,.write32=ci_io_write,.io_context=&mock};
 	ci_phy_mock state={.ci=&ci};
 	phy*lanes[]={&lane};
-	int node,phy_node;
+	int node,phy_node,intc;
 	memzero(memory,sizeof(memory));
-	dev=(device){.status=DEVICE_STARTED};
+	dev=(device){.status=DEVICE_STARTED,.dma_mask=UINT32_MAX,
+		.coherent_dma_mask=UINT32_MAX};
 	node=ulpi_test_tree(tree,blob,sizeof(blob));
 	check(node>=0,"create the controller reset topology");
 	node=fdt_path_offset(tree,"/usb@1000");
@@ -401,7 +438,9 @@ static void test_reset_config(void){
 		state.inits==state.exits,"balance initialization on reset-time power failure");
 	state.power_error=0;
 	check(!ci_core_device_mode(&ci)&&state.modes==1&&state.powers==1&&
-		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_DC&&mock.ulpi[0x96]==3,
+		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_DC&&mock.ulpi[0x96]==3&&
+		mock.reset_at<mock.init_at&&mock.init_at<mock.power_at&&
+		mock.power_at<mock.ulpi_at&&!mock.unpowered_accesses,
 		"reset initializes and powers a cold PHY before selecting device mode");
 	check((memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
 		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI&&
@@ -424,6 +463,54 @@ static void test_reset_config(void){
 	state.mode_error=0;
 	check(!ci_core_device_mode(&ci)&&state.power_ons==3&&lane.init_count==1&&
 		lane.power_count==1,"reset after controller stop reacquires exactly one PHY vote");
+	ci_host_phy_stop(&ci);
+	intc=fdt_add_subnode(tree,0,"intc");
+	check(intc>=0&&!fdt_setprop_u32(tree,intc,"#interrupt-cells",1)&&
+		!fdt_setprop_u32(tree,intc,"phandle",2),"describe the mock EHCI interrupt domain");
+	node=fdt_path_offset(tree,"/usb@1000");
+	check(!fdt_setprop(tree,node,"interrupts-extended",irq_cells,sizeof(irq_cells)),
+		"connect the real EHCI path to the mock interrupt");
+	dev.of.node=node;
+	lane.of_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy");
+	intc=fdt_path_offset(tree,"/intc");
+	domain=irq_domain_create("ci-ehci-test",tree,intc,8,&chip,NULL,NULL,NULL,0);
+	check(domain!=NULL,"create the mock EHCI interrupt domain");
+	if(domain){
+		memory[CI_CAP_OFFSET/4]=0x01000040;
+		memory[(CI_CAP_OFFSET+4U)/4]=1;
+		memory[0x144/4]=EHCI_STS_HALTED;
+		mock.host=true;
+		ci.op_length=CI_OP_MIN_LENGTH;
+		check(ci_host_start(&ci)==ERANGE&&!lane.init_count&&!lane.power_count&&
+			state.inits==state.exits&&state.power_ons==state.power_offs&&!mock.run_at,
+			"EHCI platform reset failure releases the newly acquired PHY votes");
+		ci.op_length=ci.base_length-0x140U;
+		mock.reject_host=true;
+		check(ci_host_start(&ci)==ENODEV&&!lane.init_count&&!lane.power_count&&
+			state.inits==state.exits&&state.power_ons==state.power_offs&&!mock.run_at,
+			"EHCI host-mode configuration failure releases both PHY votes");
+		mock.reject_host=false;
+		state.mode_error=EIO;
+		check(ci_host_start(&ci)==EIO&&!lane.init_count&&!lane.power_count&&
+			state.inits==state.exits&&state.power_ons==state.power_offs&&!mock.run_at,
+			"EHCI PHY host-mode failure balances initialization and power");
+		state.mode_error=0;
+		for(unsigned cycle=0;cycle<2;cycle++){
+			check(!ci_host_start(&ci)&&lane.init_count==1&&lane.power_count==1&&
+				mock.reset_at<mock.init_at&&mock.init_at<mock.power_at&&
+				mock.power_at<mock.ulpi_at&&mock.ulpi_at<mock.ahb_at&&
+				mock.ahb_at<mock.host_at&&mock.host_at<mock.mode_at&&
+				mock.mode_at<mock.run_at&&
+				(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_HC&&
+				!mock.ulpi[0x96]&&!(mock.ulpi[0x04]&0x18)&&!mock.unpowered_accesses,
+				"real EHCI reset restores the powered PHY and host mode before RUN");
+			check(!ci_host_stop(&ci)&&!lane.init_count&&!lane.power_count&&
+				state.inits==state.exits&&state.power_ons==state.power_offs,
+				"EHCI stop balances cold and repeated reset PHY votes");
+		}
+		check(!irq_domain_dispose_mappings(domain)&&!irq_domain_remove(domain),
+			"release the mock EHCI interrupt domain");
+	}
 	check(!ci_host_remove(&dev,&ci)&&!state.powers&&!lane.init_count&&
 		!lane.power_count&&state.inits==state.exits&&state.power_ons==state.power_offs&&
 		!mock.unpowered_accesses&&!phy_provider_unregister(&provider),

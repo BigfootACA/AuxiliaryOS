@@ -5,7 +5,7 @@ int ehci_controller_init(
 	ehci_controller*ehci,device*dev,pci_dev*pdev,
 	void*base,size_t length,const char*name,bool big_endian_mmio,
 	bool big_endian_desc,bool has_tt,bool is_aspeed,
-	int(*reset_done)(ehci_controller*ehci)
+	int(*reset_done)(ehci_controller*ehci),const ehci_io*io
 ){
 	uint32_t capbase;
 	unsigned irq_flags;
@@ -15,6 +15,10 @@ int ehci_controller_init(
 	memzero(ehci,sizeof(*ehci));
 	ehci->dma_quiesced=true;
 	if(unlikely(!base||length<0x48||!name||!name[0]))RET(EINVAL);
+	if(io){
+		if(!io->read32||!io->write32)RET(EINVAL);
+		ehci->io=*io;
+	}
 	ehci->dev=dev;
 	ehci->pdev=pdev;
 	ehci->base=base;

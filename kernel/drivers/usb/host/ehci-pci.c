@@ -155,7 +155,7 @@ static int ehci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	length=(size_t)pci_resource_len(pdev,0);
 	base=pci_iomap(pdev,0);
 	if((r=ehci_pci_handoff(pdev,base,length,big_endian_mmio))!=0)goto disable;
-	r=ehci_controller_init(ehci,dma_dev,pdev,base,length,"ehci-pci",big_endian_mmio,false,false,false,NULL);
+	r=ehci_controller_init(ehci,dma_dev,pdev,base,length,"ehci-pci",big_endian_mmio,false,false,false,NULL,NULL);
 	if(r!=0)goto disable;
 	ehci->pci_enabled=true;
 	pci_set_drvdata(pdev,ehci);
