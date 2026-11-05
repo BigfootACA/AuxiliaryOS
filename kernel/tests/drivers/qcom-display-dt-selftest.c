@@ -118,7 +118,8 @@ static int qcom_display_dt_selftest(void)
 		      d.downstream_controller_index == 0 &&
 		      d.downstream_intf_id == 1,
 	      "select the primary display on DSI interface 1");
-	check(d.mode_flags == 0 && d.format == MIPI_DSI_FMT_RGB101010 &&
+	check(d.mode_flags == MIPI_DSI_CLOCK_NON_CONTINUOUS &&
+		      d.format == MIPI_DSI_FMT_RGB101010 &&
 		      d.lanes == 4 && !d.cphy && !d.bonded && d.channel == 0,
 	      "decode a four-lane 10-bit command-mode link");
 	check(d.downstream_mode.hdisplay == 1116 &&

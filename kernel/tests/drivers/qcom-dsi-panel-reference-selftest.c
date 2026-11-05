@@ -182,7 +182,8 @@ static int reference_selftest(void)
 		check(d->downstream_active == c->active &&
 		      d->downstream_controller_index == 0 && d->downstream_intf_id == 1,
 		      "panel fallback preserves wrapper activation and controller selection");
-		check(!r && d->format == MIPI_DSI_FMT_RGB888 && !d->mode_flags &&
+		check(!r && d->format == MIPI_DSI_FMT_RGB888 &&
+		      d->mode_flags == MIPI_DSI_CLOCK_NON_CONTINUOUS &&
 		      d->downstream_mode.hdisplay == 1440 && d->downstream_mode.vdisplay == 2560 &&
 		      d->downstream_mode.htotal == 1700 && d->downstream_mode.vtotal == 2800 &&
 		      d->downstream_mode.clock_khz == 285600,
