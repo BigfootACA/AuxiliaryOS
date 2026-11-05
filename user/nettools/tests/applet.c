@@ -16,6 +16,7 @@ static int capture(char*const argv[],char*out,size_t size){
 	int pipefd[2],status=0;
 	pid_t pid;
 	size_t used=0;
+	bool truncated=false;
 	if(pipe(pipefd)<0)return -1;
 	pid=fork();
 	if(pid<0){
@@ -30,18 +31,23 @@ static int capture(char*const argv[],char*out,size_t size){
 		_exit(127);
 	}
 	close(pipefd[1]);
-	while(used+1<size){
-		ssize_t got=read(pipefd[0],out+used,size-used-1);
+	for(;;){
+		char discard[512];
+		size_t available=size-used-1;
+		ssize_t got=read(pipefd[0],available?out+used:discard,
+			available?:sizeof(discard));
 		if(got<0){
 			if(errno==EINTR)continue;
 			break;
 		}
 		if(!got)break;
-		used+=(size_t)got;
+		if(available)used+=(size_t)got;
+		else truncated=true;
 	}
 	out[used]=0;
 	close(pipefd[0]);
 	while(waitpid(pid,&status,0)<0&&errno==EINTR);
+	if(truncated)return -1;
 	return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 
@@ -91,7 +97,7 @@ static int test_manifest(void){
 }
 
 static int test_invocation(const char*name,bool compare){
-	static char direct[64],direct_out[4096],multi_out[4096];
+	static char direct[64],direct_out[OUTPUT_MAX],multi_out[OUTPUT_MAX];
 	char*argv_direct[]={direct,"--help",NULL};
 	char*argv_multi[]={"/bin/nettools",(char*)name,"--help",NULL};
 	int a,b;
@@ -99,7 +105,7 @@ static int test_invocation(const char*name,bool compare){
 	a=capture(argv_direct,direct_out,sizeof(direct_out));
 	if(!compare)return a>=0;
 	b=capture(argv_multi,multi_out,sizeof(multi_out));
-	return a==b&&!strcmp(direct_out,multi_out);
+	return a>=0&&a==b&&!strcmp(direct_out,multi_out);
 }
 
 int test_applet(void){
