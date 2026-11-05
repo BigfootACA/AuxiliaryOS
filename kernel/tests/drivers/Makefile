@@ -29,6 +29,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-ipcbus-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gic-its-table-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-msm8916-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-rpm-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-config-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-deferred-selftest.c.o
