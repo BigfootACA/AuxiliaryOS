@@ -1,4 +1,4 @@
-target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o \
+target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o $(O)/user/pkgd/snapshot.c.o \
 	$(O)/user/gui/desktop-entry.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
@@ -16,7 +16,7 @@ target-user-pkgd += $(O)/user/pkgd/launch.c.o $(O)/user/multicall.c.o
 target-user-pkgd += $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a
 target-user-pkgd += $(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libscript.so
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
-target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o \
+target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o $(O)/user/pkgd/tests/snapshot.c.o \
 	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \
 	$(O)/user/libcjson.so $(O)/user/libconf.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
 target-user-pkgd-core += $(pkgd-mxml-objects)

@@ -42,4 +42,11 @@ a second instance cannot touch the journal. Existing journal rollback covers
 installation failures. Prompts expire after 120 seconds, transport waits after
 121 seconds, and closing the requester cancels the outstanding prompt. Service
 shutdown also cancels a pending prompt. Configuration calls retain libconf's
-bounded timeouts; archive inputs must be regular files and are size-limited.
+bounded timeouts. Archive descriptors are read by an execed helper with a
+15-second deadline, including stat and read of regular files backed by an
+unresponsive userspace filesystem. The daemon receives bytes only in memory.
+Helpers inherit no daemon bus descriptors. Failed helpers are killed and
+reaped without a blocking wait. Up to four readers may await kernel cleanup
+if a backing filesystem keeps an I/O request uninterruptible; subsequent
+snapshot requests return EBUSY until they can be reaped. This bounds helper
+resources; it does not impose deadlines on trusted-store filesystem operations.

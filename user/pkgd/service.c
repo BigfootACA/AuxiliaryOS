@@ -214,20 +214,7 @@ static int read_small_file(const char*path,void**data,size_t*length,size_t limit
 }
 
 static int snapshot_fd(int fd,void**data,size_t*length){
-	struct stat st;void*buffer;size_t used=0;
-	STAGE("snapshot-stat");
-	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<22||
-	   (uint64_t)st.st_size>PKGD_ARCHIVE_MAX){errno=EINVAL;return -1;}
-	if(!(buffer=malloc((size_t)st.st_size)))return -1;
-	STAGE("snapshot-copy");
-	while(used<(size_t)st.st_size){
-		ssize_t got=pread(fd,(char*)buffer+used,(size_t)st.st_size-used,(off_t)used);
-		if(got<=0)goto fail;
-		used+=(size_t)got;
-	}
-	*data=buffer;*length=used;return 0;
-fail:
-	free(buffer);return -1;
+	return pkgd_snapshot(fd,data,length,15000,request_alive);
 }
 
 static bool hash_valid(const char*hash){
@@ -1768,6 +1755,7 @@ int pkgd_service(volatile int*stop){
 	service_bus=bus;
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
+		pkgd_snapshot_reap(false);
 		if(admit()){
 			if(app_child_event||app_children)app_children_reap(bus);
 			if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
@@ -1776,6 +1764,7 @@ int pkgd_service(volatile int*stop){
 		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
 	}
 	launch_reap();
+	pkgd_snapshot_reap(true);
 	for(size_t i=0;i<child_count;i++)(void)kill(children[i].pid,SIGTERM);
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);

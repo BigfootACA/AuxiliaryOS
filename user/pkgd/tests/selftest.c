@@ -651,12 +651,13 @@ static int child_apps_call(const char*name,const char*id,const char*descriptor){
 }
 
 static int service_install_fd(int fd){
-	int bus=ipcbus_create(),result=-1;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	int bus=ipcbus_create(),result=-1,saved=0;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0)return -1;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);ipcbus_write_map_end(&writer);
-	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)>=0&&reply.status>=0)result=0;
-	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);return result;
+	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)<0)saved=errno;
+	else if(reply.status<0)saved=-reply.status;else result=0;
+	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);errno=saved;return result;
 }
 
 static int package_status(const char*method,const char*id){
@@ -998,6 +999,8 @@ static void service_tests(void){
 	authorization_tests(install_path,false);
 	admission_tests(install_path);
 	timeout_tests();
+	check(pkgd_test_stalled_file(service_install_fd)==0&&package_status("Stop","hello-world")==-ENOENT,
+		"a stalled regular file times out and leaves the daemon responsive");
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");
 	check(namespace_settle()==0&&
