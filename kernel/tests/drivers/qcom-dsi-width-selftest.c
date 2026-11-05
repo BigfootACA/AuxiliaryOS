@@ -284,6 +284,28 @@ static void width_transitions(struct width_fixture *f)
 	      "the PHY byte interface divider does not halve the byte or pixel requests");
 }
 
+static void width_clock_mode(struct width_fixture *fixture)
+{
+	qcom_dsi *host = &fixture->host;
+
+	for (unsigned int binding = 0; binding < 2; binding++) {
+		width_configure(fixture, 10, false);
+		host->downstream = binding != 0;
+		dsi_write(host, DSI_LANE_CTRL, DSI_LANE_HS_REQ_SEL_PHY);
+		dsi_reprogram_controller(host);
+		check(dsi_read(host, DSI_LANE_CTRL) == DSI_LANE_FORCE_HS,
+		      "continuous command clocks force HS and select the PHY request for both bindings");
+		host->mode_flags |= MIPI_DSI_CLOCK_NON_CONTINUOUS;
+		dsi_reprogram_controller(host);
+		check(!dsi_read(host, DSI_LANE_CTRL),
+		      "noncontinuous command clocks clear a previous forced HS request");
+		host->mode_flags &= ~MIPI_DSI_CLOCK_NON_CONTINUOUS;
+		dsi_reprogram_controller(host);
+		check(dsi_read(host, DSI_LANE_CTRL) == DSI_LANE_FORCE_HS,
+		      "restoring continuous command clocks reinstates the forced HS request");
+	}
+}
+
 static void width_bonded(struct width_fixture *f)
 {
 	qcom_dsi *d = &f->host;
@@ -377,6 +399,7 @@ static int qcom_dsi_width_selftest(void)
 	if (!r) {
 		width_matrix(f);
 		width_transitions(f);
+		width_clock_mode(f);
 		width_bonded(f);
 		width_piano(f);
 	}

@@ -347,9 +347,7 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	value|=(DSI_CTRL_LANE0<<d->lanes)-DSI_CTRL_LANE0;
 	if(!(d->mode_flags&MIPI_DSI_MODE_VIDEO))value|=DSI_CTRL_COMMAND_MODE;
 	dsi_write(d,DSI_LANE_SWAP_CTRL,d->lane_swap);
-	if(d->downstream)
-		force_clock_lane_hs=dsi_property_present(&d->downstream_panel,"qcom,mdss-dsi-force-clock-lane-hs");
-	else force_clock_lane_hs=!(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS);
+	force_clock_lane_hs = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS);
 	if(force_clock_lane_hs)
 		dsi_write(d,DSI_LANE_CTRL,(dsi_read(d,DSI_LANE_CTRL)&~DSI_LANE_HS_REQ_SEL_PHY)|DSI_LANE_FORCE_HS);
 	else dsi_write(d,DSI_LANE_CTRL,0);
