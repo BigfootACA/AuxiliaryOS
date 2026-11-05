@@ -27,7 +27,7 @@
 static unsigned passed,failed;
 static efi_domain*domain;
 static uintn_t scratch;
-static uintn_t wifi,supplicant,adapter;
+static uintn_t wifi_controller,wifi,supplicant,adapter;
 static struct wireless_peer*efi_wifi_peer;
 
 static bool check(bool success,const char*description){
@@ -110,11 +110,18 @@ static efi_status invoke(efi_wifi_method method,uint64_t*args){
 static bool wait_wifi_protocols(void){
 	uint64_t deadline=timer_read_milliseconds()+15000;
 	do{
-		wifi=supplicant=adapter=0;
-		bool ready=!efi_protocol_first(domain,&gEfiWiFi2ProtocolGuid,&wifi)&&wifi&&
-			!efi_protocol_first(domain,&gEfiSupplicantProtocolGuid,&supplicant)&&supplicant&&
-			!efi_protocol_first(domain,&gEfiAdapterInformationProtocolGuid,&adapter)&&adapter;
-		if(ready)return true;
+		efi_protocol_view view;
+
+		wifi_controller=wifi=supplicant=adapter=0;
+		if(!efi_protocol_view_first(domain,&gEfiWiFi2ProtocolGuid,&view)&&view.interface){
+			wifi_controller=view.handle;wifi=view.interface;
+			bool ready=!efi_protocol_lookup(
+				domain,wifi_controller,&gEfiSupplicantProtocolGuid,&supplicant
+			)&&supplicant&&!efi_protocol_lookup(
+				domain,wifi_controller,&gEfiAdapterInformationProtocolGuid,&adapter
+			)&&adapter;
+			if(ready)return true;
+		}
 		task_yield();
 	}while(timer_read_milliseconds()<deadline);
 	return false;
@@ -635,7 +642,9 @@ static bool supplicant_lists(void){
 
 static bool supplicant_binding(void){
 	uintn_t binding=0,child=0;
-	if(efi_protocol_lookup(domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding)||!binding)return false;
+	if(efi_protocol_lookup(
+		domain,wifi_controller,&gEfiSupplicantServiceBindingProtocolGuid,&binding
+	)||!binding)return false;
 	uint64_t args[2]={binding,scratch+OFF_DATA+0x400};
 	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,args))return false;
 	child=*(uintn_t*)at(OFF_DATA+0x400);
@@ -1267,11 +1276,15 @@ static int wifi_selftest(void){
 	check(supplicant,"the same controller exposes the credential-only EFI Supplicant");
 	check(adapter,"the station exposes AdapterInformation for wireless link state");
 	if(!wifi||!supplicant||!adapter)goto out;
-	uintn_t handles[1];
+	uintn_t interface;
 	check(
-		efi_protocol_handles(domain,&gEfiWiFi2ProtocolGuid,handles,1)==1&&handles[0]==wifi&&
-		efi_protocol_handles(domain,&gEfiSupplicantProtocolGuid,handles,1)==1&&handles[0]==wifi&&
-		efi_protocol_handles(domain,&gEfiAdapterInformationProtocolGuid,handles,1)==1&&handles[0]==wifi,
+		!efi_protocol_lookup(
+			domain,wifi_controller,&gEfiWiFi2ProtocolGuid,&interface
+		)&&interface==wifi&&!efi_protocol_lookup(
+			domain,wifi_controller,&gEfiSupplicantProtocolGuid,&interface
+		)&&interface==supplicant&&!efi_protocol_lookup(
+			domain,wifi_controller,&gEfiAdapterInformationProtocolGuid,&interface
+		)&&interface==adapter,
 		"WiFi2 Supplicant and AdapterInformation share one controller handle"
 	);
 	if(!check(
