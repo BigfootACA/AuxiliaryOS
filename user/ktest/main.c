@@ -5549,12 +5549,18 @@ struct dirent64{
 	char d_name[];
 };
 
+static bool dirent64_valid(const struct dirent64*d,size_t length){
+	size_t name=offsetof(struct dirent64,d_name);
+	return length>name&&d->d_reclen>name&&d->d_reclen<=length&&
+		memchr(d->d_name,0,d->d_reclen-name);
+}
+
 static void test_getdents(void){
 	intn_t fd,n;
 	char buff[1024];
 	size_t off;
 	int count=0;
-	bool found=false;
+	bool found=false,records_ok=true;
 	// leave something behind for the listing to find
 	if((fd=do_open("/dirtest.txt",O_RDWR|O_CREAT))<0){
 		printf("  skip: no writable root on this boot\n");
@@ -5566,15 +5572,23 @@ static void test_getdents(void){
 		check(false,"open the root directory");
 		return;
 	}
-	n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0);
-	check(n>0,"getdents64 returns records");
-	for(off=0;n>0&&off<(size_t)n;){
-		struct dirent64*d=(struct dirent64*)(buff+off);
-		if(d->d_reclen==0)break;
-		if(strcmp(d->d_name,"dirtest.txt")==0)found=true;
-		count++;
-		off+=d->d_reclen;
+	for(;;){
+		n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0);
+		if(n<=0)break;
+		for(off=0;off<(size_t)n;){
+			struct dirent64*d=(struct dirent64*)(buff+off);
+			if(!dirent64_valid(d,(size_t)n-off)){
+				records_ok=false;
+				break;
+			}
+			if(strcmp(d->d_name,"dirtest.txt")==0)found=true;
+			count++;
+			off+=d->d_reclen;
+		}
+		if(!records_ok)break;
 	}
+	check(records_ok,"every directory record is bounded and terminated");
+	check(n==0,"getdents64 runs out of records");
 	check(count>0,"the records walk cleanly to the end");
 	check(found,"the file we made is in the listing");
 	// the cursor advanced, so a second call returns what is left, then nothing
@@ -5601,13 +5615,17 @@ static void test_getdents(void){
 	if(fd>=0){
 		char pid_name[32],pid_path[64];
 		bool found_self=false,found_pid=false,found_zero=false,inode_ok=false;
+		bool records_ok=true;
 		struct stat pid_stat;
 		snprintf(pid_name,sizeof(pid_name),"%d",(int)getpid());
 		snprintf(pid_path,sizeof(pid_path),"/proc/%s",pid_name);
-		while((n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0))>0)
+		while((n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0))>0){
 			for(off=0;off<(size_t)n;){
 				struct dirent64*d=(struct dirent64*)(buff+off);
-				if(!d->d_reclen)break;
+				if(!dirent64_valid(d,(size_t)n-off)){
+					records_ok=false;
+					break;
+				}
 				if(!strcmp(d->d_name,"self"))found_self=true;
 				if(!strcmp(d->d_name,"0"))found_zero=true;
 				if(!strcmp(d->d_name,pid_name)){
@@ -5617,7 +5635,9 @@ static void test_getdents(void){
 				}
 				off+=d->d_reclen;
 			}
-		check(n==0&&found_self&&found_pid&&!found_zero,
+			if(!records_ok)break;
+		}
+		check(n==0&&records_ok&&found_self&&found_pid&&!found_zero,
 			"procfs readdir snapshots self and non-idle process IDs");
 		check(inode_ok,"getdents64 exports the proc child inode");
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
