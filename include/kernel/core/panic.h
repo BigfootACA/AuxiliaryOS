@@ -15,6 +15,7 @@ extern int kern_panic_notify_unregister(kern_panic_notify func,void*data);
 extern void kern_panic_notify_all(unsigned event);
 /* True from the moment any CPU enters panic; it never clears. */
 extern bool kern_panic_in_progress(void);
+extern void kern_panic_stop_peer(void);
 
 /* Raw counter fallback for a panic before any clocksource is registered. */
 extern bool arch_panic_counter_get(uint64_t*frequency);

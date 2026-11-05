@@ -59,8 +59,7 @@ weak_func bool arch_reset_fallback(void){
 #define PANIC_REBOOT_DEFAULT 10
 
 cpu_context last_crash;
-bool panic_happen=false;
-static uintn_t panic_cpu=UINTN_MAX;
+uintn_t panic_cpu=UINTN_MAX;
 volatile bool panic_stop=false;
 char panic_reason[PAGE_SIZE]={0};
 static int panic_reboot=PANIC_REBOOT_DEFAULT;
@@ -69,7 +68,7 @@ static char panic_reboot_reason[CMDLINE_VALUE_MAX];
 static bool stack_chk_panic=true;
 
 bool kern_panic_in_progress(void){
-	return __atomic_load_n(&panic_happen,__ATOMIC_ACQUIRE);
+	return __atomic_load_n(&panic_cpu,__ATOMIC_ACQUIRE)!=UINTN_MAX;
 }
 
 typedef struct panic_notifier panic_notifier;
@@ -206,11 +205,7 @@ bool kernel_panic_wait_counter(
 static noreturn void panic_do_reboot(void){
 	size_t length=strnlen(panic_reboot_reason,sizeof(panic_reboot_reason));
 	int r;
-	/*
-	 * panic_stop stays clear: once it is set every spin_lock() and every
-	 * interrupt freezes its CPU, and the log and the reboot notifiers
-	 * below still take locks.
-	 */
+	/* panic_stop also freezes this CPU's locks; peers are already halted. */
 	if(kernel_panic_delay_requested(panic_reboot))
 		panic_delay((unsigned)panic_reboot);
 	if(length)r=kern_reboot_with(REBOOT_REBOOT_WARM,panic_reboot_reason,length);
@@ -247,15 +242,17 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 }
 
 noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va){
-	uintn_t self=cpu_get_number();
+	uintn_t self,owner=UINTN_MAX;
+	cpu_disable_interrupt();
+	self=cpu_get_number();
 	/* The first CPU prints diagnostics; recursive entries stop immediately. */
-	if(likely(!__atomic_exchange_n(&panic_happen,true,__ATOMIC_ACQ_REL))){
-		__atomic_store_n(&panic_cpu,self,__ATOMIC_RELEASE);
+	if(likely(__atomic_compare_exchange_n(&panic_cpu,&owner,self,false,
+		__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))){
+		kernel_panic_stop_peers();
 		kern_panic_notify_all(KERN_PANIC_EVENT_PANICKED);
 		panic_internal(skip+1,stack,fmt,va);
 	}
-	/* Other CPUs run on through the reboot delay and fault once the kernel stops; panic_stop would freeze that reboot. */
-	if(__atomic_load_n(&panic_cpu,__ATOMIC_ACQUIRE)!=self)cpu_freeze();
+	if(owner!=self)kernel_panic_stop_this_cpu();
 	arch_set_boot_status(BOOT_STATUS_REC_PANIC);
 	panic_freeze_all();
 }

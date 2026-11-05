@@ -15,6 +15,7 @@
 #include<stdbool.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/panic.h>
 #include<kernel/task/context.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
@@ -268,6 +269,8 @@ void irq_handle(cpu_context*ctx){
 	uint64_t token,hwirq;
 	cpu*current;
 	cpu_context*outer;
+	if(unlikely(kern_panic_in_progress()))
+		kern_panic_stop_peer();
 	if(unlikely(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)))cpu_freeze();
 	if(unlikely(!primary_chip||!primary_chip->ack)){
 		arch_local_irq_disable();

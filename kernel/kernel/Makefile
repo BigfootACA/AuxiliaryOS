@@ -13,6 +13,7 @@ target-kernel-kernel += $(O)/kernel/kernel/main.c.o
 target-kernel-kernel += $(O)/kernel/kernel/test.c.o
 target-kernel-kernel += $(O)/kernel/kernel/mmio.c.o
 target-kernel-kernel += $(O)/kernel/kernel/panic.c.o
+target-kernel-kernel += $(O)/kernel/kernel/panic-smp.c.o
 target-kernel-kernel += $(O)/kernel/kernel/reboot.c.o
 target-kernel-kernel += $(O)/kernel/kernel/board-serial.c.o
 target-kernel-kernel += $(O)/kernel/kernel/cmdline.c.o

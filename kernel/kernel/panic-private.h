@@ -6,6 +6,9 @@
 
 typedef uint64_t(*panic_counter_read)(void);
 
+extern uintn_t panic_cpu;
+extern void kernel_panic_stop_peers(void);
+extern void kernel_panic_stop_this_cpu(void);
 extern bool kernel_panic_reboot_requested(int seconds);
 extern bool kernel_panic_delay_requested(int seconds);
 extern uint64_t kernel_panic_wait_cycles(unsigned seconds,uint64_t frequency);

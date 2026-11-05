@@ -17,6 +17,7 @@
 #include<time.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/time/timer.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/clockevent.h>
@@ -178,6 +179,8 @@ static bool clockevent_irq(unsigned irq,void*arg){
 }
 
 bool clockevent_handle_irq(void){
+	if(unlikely(kern_panic_in_progress()))
+		kern_panic_stop_peer();
 	clockevent_device*event=clockevent_get_current();
 	if(!event||!event->registered)return false;
 	irq_account_local();

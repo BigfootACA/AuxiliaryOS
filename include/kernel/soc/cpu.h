@@ -9,6 +9,8 @@
 #define CPU_STATUS_RUNNING  0x03
 #define CPU_STATUS_FAILED   0x04
 #define CPU_STATUS_SUSPEND  0x05
+/* The IPI API addresses one 64-bit logical CPU mask. */
+#define CPU_MAX_COUNT 64U
 #if !defined(_ASM_FILE)
 typedef struct cpu cpu;
 typedef struct cpu_ops cpu_ops;

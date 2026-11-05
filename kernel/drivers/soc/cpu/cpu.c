@@ -149,6 +149,8 @@ cpu*cpus_alloc_cpu(uintn_t cpu_id){
 			EPRET(EALREADY);
 	}
 	if(index==SIZE_MAX)EPRET(ENOSPC);
+	PANIC_IF(index>=CPU_MAX_COUNT,
+		"CPU count exceeds %u-bit IPI mask",CPU_MAX_COUNT);
 	if(!(c=zalloc(sizeof(cpu))))EPRET(ENOMEM);
 	c->index=index;
 	c->cpu_id=cpu_id;
