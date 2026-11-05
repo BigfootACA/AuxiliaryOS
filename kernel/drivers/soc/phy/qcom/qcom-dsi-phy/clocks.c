@@ -182,6 +182,10 @@ int dsi_phy_register_clocks(qcom_dsi_phy*d){
 		d->clock_provider.of_fdt=of_node_get_fdt(&provider_node);
 		d->clock_provider.of_node=provider_node.node;
 		d->clock_provider.of_node_valid=true;
+	} else if (d->dev && of_node_get_fdt(&d->dev->of)) {
+		d->clock_provider.of_fdt = of_node_get_fdt(&d->dev->of);
+		d->clock_provider.of_node = d->dev->of.node;
+		d->clock_provider.of_node_valid = true;
 	}
 	if((r=clk_provider_register(&d->clock_provider))!=0)goto fail;
 	d->clock_provider_registered=true;
