@@ -573,6 +573,21 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if (r)
 		return r;
 	d->downstream_panel_valid=true;
+	if(dsi_property_present(&d->downstream_panel,"qcom,dsi-ctrl-num")){
+		int count=of_count_u32(&d->downstream_panel,"qcom,dsi-ctrl-num");
+		bool found=false;
+		if(count<1||count>2||of_read_u32(&d->dev->of,"cell-index",&cell))
+			return EINVAL;
+		for(int i=0;i<count;i++){
+			uint32_t id;
+			if(of_read_u32_index(&d->downstream_panel,"qcom,dsi-ctrl-num",i,&id)||id>1)
+				return EINVAL;
+			if(id==cell)
+				found=true;
+		}
+		if(!found)
+			return ENODEV;
+	}
 	if((r=dsi_downstream_parse_link(d))!=0)return r;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;
@@ -604,6 +619,15 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_commands(d),"commands");
 #undef DSI_DOWNSTREAM_STEP
 	return 0;
+}
+
+bool dsi_downstream_panel_owner(qcom_dsi*d){
+	uint32_t first,cell;
+	if(!d||!d->downstream||!d->downstream_active)
+		return false;
+	if(!of_read_u32_index(&d->downstream_panel,"qcom,dsi-ctrl-num",0,&first))
+		return !of_read_u32(&d->dev->of,"cell-index",&cell)&&first==cell;
+	return d->downstream_controller_index==0;
 }
 
 /*

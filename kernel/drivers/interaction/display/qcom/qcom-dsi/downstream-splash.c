@@ -16,6 +16,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/of.h>
 #include"../qcom-display.h"
+#include"qcom-dsi-host.h"
 
 #define SPLASH_LABEL "cont_splash_region"
 #define SPLASH_SELECTION "msm_drm.dsi_display0="
@@ -178,7 +179,7 @@ static fdt*splash_source(void){
 	uint64_t base,size;
 	uint32_t width=0,height=0,stride;
 	fdt64_t reg[2];
-	int panel,node;
+	int panel,node,r;
 	if(!tree||!splash_region(tree,&base,&size))return NULL;
 	if((panel=splash_selected_panel(tree,cmdline_get()))<0&&(panel=splash_default_panel(tree))<0)return NULL;
 	if(!splash_panel_size(tree,panel,&width,&height))return NULL;
@@ -200,6 +201,11 @@ static fdt*splash_source(void){
 		"splash %ux%u at %#"FMT_H64" from %s",width,height,base,fdt_get_name(tree,panel,NULL)?:"?"
 	);
 	splash_fdt=splash_tree;
+	r=dsi_splash_clock_init(&(of_node){.fdt=&fdt_address,.node=panel},cmdline_get(),&splash_fdt);
+	if(r){
+		log_warn("splash clock handoff unavailable: %s",strerror(r));
+		return NULL;
+	}
 	return &splash_fdt;
 }
 

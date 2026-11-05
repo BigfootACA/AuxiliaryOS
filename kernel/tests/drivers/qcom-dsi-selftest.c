@@ -206,7 +206,12 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	int soc,node,timing,r;
 	if((r=qcom_dsi_build_downstream_tree(tree,size,controller))!=0)return r;
 	soc=fdt_path_offset(tree,"/soc");
-	if((node=fdt_add_subnode(tree,soc,"controller-peer"))<0||fdt_setprop_u32(tree,node,"phandle",0x105)<0)return EIO;
+	node=fdt_add_subnode(tree,soc,"controller-peer");
+	if(node<0||
+	   fdt_setprop_string(tree,node,"compatible","qcom,dsi-ctrl-hw-v2.2")<0||
+	   fdt_setprop_u32(tree,node,"phandle",0x105)<0||
+	   fdt_setprop_u32(tree,node,"cell-index",0)<0)
+		return EIO;
 	if((node=fdt_add_subnode(tree,soc,"phy-peer"))<0||fdt_setprop_u32(tree,node,"phandle",0x106)<0)return EIO;
 	node=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
 	if(fdt_setprop(tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers))<0||
@@ -474,6 +479,82 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		d->downstream_mode.hdisplay==1904&&d->downstream_mode.vdisplay==3040&&
 		d->downstream_mode.clock_khz==915552&&d->format==MIPI_DSI_FMT_RGB101010,
 		"join two RGB101010 video links into the full display timing");
+	check(dsi_downstream_panel_owner(d),"assign panel resources to the first bonded controller");
+	dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
+	r=dsi_downstream_resolve(d);
+	check(!r&&d->downstream_controller_index==1&&!dsi_downstream_panel_owner(d),
+		"do not reacquire shared panel resources on the second controller");
+	{
+		const fdt32_t single[]={cpu_to_fdt32(1),cpu_to_fdt32(1),cpu_to_fdt32(1)};
+		const fdt32_t dual[]={cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(2)};
+		int panel=fdt_path_offset(tree,"/soc/panel");
+		if(panel<0||fdt_setprop_u32(tree,panel,"qcom,dsi-ctrl-num",1)<0){
+			r=EIO;
+			goto out;
+		}
+		dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
+		check(dsi_downstream_resolve(d)==ENODEV,"skip a controller absent from the selected panel list");
+		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		if(timing<0||fdt_setprop(tree,timing,"qcom,display-topology",single,sizeof(single))<0){
+			r=EIO;
+			goto out;
+		}
+		memzero(d,sizeof(*d));
+		d->dev=&dev;
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(!dsi_downstream_resolve(d)&&!d->bonded&&d->downstream_interfaces==1&&
+		      dsi_downstream_panel_owner(d),"assign single-interface panel resources by the panel controller list");
+		{
+			of_phandle_args*specs=NULL;
+			unsigned count=0;
+			fdt32_t clock[]={cpu_to_fdt32(0x120),cpu_to_fdt32(42)};
+			int node=fdt_path_offset(tree,"/soc");
+			node=fdt_add_subnode(tree,node,"test-clock");
+			if(node<0||
+			   fdt_setprop_u32(tree,node,"phandle",0x120)<0||
+			   fdt_setprop_u32(tree,node,"#clock-cells",1)<0){
+				r=EIO;
+				goto out;
+			}
+			node=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
+			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
+				r=EIO;
+				goto out;
+			}
+			clock[1]=cpu_to_fdt32(43);
+			node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
+				r=EIO;
+				goto out;
+			}
+			clock[1]=cpu_to_fdt32(44);
+			node=fdt_path_offset(tree,"/soc/controller-peer");
+			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
+				r=EIO;
+				goto out;
+			}
+			of_node source={.fdt=&holder,.node=fdt_path_offset(tree,"/soc/panel")};
+			r=dsi_splash_clock_specs(&source,NULL,&specs,&count);
+			check(!r&&count==2&&specs&&specs[0].args[0]==42&&specs[1].args[0]==43,
+				"retain original display clocks and only the panel's selected controller clocks");
+			free(specs);
+		}
+		panel=fdt_path_offset(tree,"/soc/panel");
+		if(fdt_delprop(tree,panel,"qcom,dsi-ctrl-num")<0){
+			r=EIO;
+			goto out;
+		}
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		if(timing<0||fdt_setprop(tree,timing,"qcom,display-topology",dual,sizeof(dual))<0){
+			r=EIO;
+			goto out;
+		}
+	}
+	memzero(d,sizeof(*d));
+	d->dev=&dev;
+	controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	dev.of.node=controller;
+	r=dsi_downstream_resolve(d);
 	check(!r&&d->dsc&&d->dsc->dsc_version_minor==2&&d->dsc->slice_chunk_size==476&&
 		d->dsc->first_line_bpg_offset==13&&d->dsc->rc_range_params[0].range_max_qp==8&&
 		d->downstream_slices_per_packet==2,

@@ -190,8 +190,8 @@ static int dsi_get_panel_supplies(qcom_dsi*d){
 	const char*name;
 	fdt tree;
 	int node,length,r;
-	/* The bonded master drives the panel for both links. */
-	if(!d->downstream||!d->downstream_active||(d->bonded&&!d->bond_master))return 0;
+	if(!dsi_downstream_panel_owner(d))
+		return 0;
 	/* The panel's supply entries name every rail it needs. */
 	if(!of_parse_phandle_with_fixed_args(&d->downstream_panel,"qcom,panel-supply-entries",0,0,&args)&&
 	   (tree=of_node_get_fdt(&args.node))){
@@ -232,7 +232,8 @@ static int dsi_get_panel_gpio(qcom_dsi*d,const char*id,const char*label,gpio_des
 
 static int dsi_get_panel_gpios(qcom_dsi*d){
 	int r;
-	if(!d->downstream||!d->downstream_active||(d->bonded&&!d->bond_master))return 0;
+	if(!dsi_downstream_panel_owner(d))
+		return 0;
 	if((r=dsi_get_panel_gpio(d,"qcom,platform-reset","qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
 	return dsi_get_panel_gpio(d,"qcom,panel-mode","qcom-dsi-panel-mode",&d->panel_mode_gpio);
 }

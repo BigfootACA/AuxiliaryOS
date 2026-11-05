@@ -178,7 +178,8 @@ static int qcom_dsi_probe(device *dev)
 	if ((d->bond_master || d->sync_dual) && !d->bonded)
 		return EINVAL;
 	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0){
-		dev_err(dev,"cannot resolve the downstream display: %s",strerror(r));
+		if(r!=ENODEV)
+			dev_err(dev,"cannot resolve the downstream display: %s",strerror(r));
 		return r;
 	}
 	spinlock_init(&d->irq_lock);
