@@ -305,14 +305,15 @@ int netdev_vlan_create(net_device*lower,const char*name,uint16_t vid,uint8_t pri
 		r=errno?:ENOMEM;
 		goto out;
 	}
-	if((r=link_vlan_attach(dev,lower,vid)))goto out;
+	if((r=link_vlan_attach(dev,lower,vid)))goto release;
 	link_vlan_set_priority(dev,priority);
 	if(!still_there(lower))r=ENODEV;
 	else r=keep_locked(dev);
 	if(r){
 		link_vlan_detach(dev);
-		netdev_put(dev);
-	}
+	}else goto out;
+release:
+	netdev_put(dev);
 out:
 	mutex_unlock(&links_lock);
 	return r;
