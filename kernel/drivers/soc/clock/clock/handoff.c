@@ -64,7 +64,7 @@ int clk_boot_handoff_register(device *consumer)
 	/* ACPI-only devices have no OF node and therefore no OF clock list. */
 	if (!consumer->of.fdt || consumer->of.node < 0)
 		return 0;
-	count = of_count_phandle_with_args(&consumer->of, "clocks", "#clock-cells");
+	count = clk_get_count(consumer);
 	if (count == -ENOENT || !count)
 		return 0;
 	if (count < 0)
@@ -80,8 +80,7 @@ int clk_boot_handoff_register(device *consumer)
 	entry->consumer = consumer;
 	entry->count = (unsigned int)count;
 	for (int i = 0; i < count; i++) {
-		r = of_parse_phandle_with_args(&consumer->of, "clocks", "#clock-cells",
-					     i, &entry->specs[i]);
+		r = clk_get_args(&consumer->of, NULL, (unsigned int)i, &entry->specs[i]);
 		if (r) {
 			clk_boot_consumer_free(entry);
 			return r;

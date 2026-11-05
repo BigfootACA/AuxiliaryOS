@@ -59,6 +59,23 @@ static const clk_ops handoff_test_leaf_ops = {
 	.set_rate = handoff_test_set_rate,
 };
 
+static int handoff_binding_count(of_node *node)
+{
+	return of_is_compatible(node, "test,clock-handoff") ? 1 : -ENOENT;
+}
+
+static int handoff_binding_resolve(of_node *node, const char *name, unsigned int index,
+				   of_phandle_args *args)
+{
+	if (name || index)
+		return ENOENT;
+	return of_parse_phandle_with_args(node, "test,clocks", "#clock-cells", 0, args);
+}
+
+static struct clk_firmware_binding handoff_binding = {
+	.count = handoff_binding_count, .resolve = handoff_binding_resolve,
+};
+
 static int clock_handoff_selftest(void)
 {
 	struct clock_handoff_test *test;
@@ -88,7 +105,11 @@ static int clock_handoff_selftest(void)
 	check(!fdt_setprop_u32(test->tree, supplier, "phandle", 1));
 	consumer = fdt_add_subnode(test->tree, 0, "console");
 	check(consumer >= 0);
-	check(!fdt_setprop(test->tree, consumer, "clocks", spec, sizeof(spec)));
+	check(!fdt_setprop(test->tree, consumer, "test,clocks", spec, sizeof(spec)));
+	check(!fdt_setprop_string(test->tree, consumer, "compatible", "test,clock-handoff"));
+	r = clk_firmware_binding_register(&handoff_binding);
+	check(!r || r == EEXIST);
+	r = EIO;
 	supplier = fdt_path_offset(test->tree, "/clock-provider");
 	consumer = fdt_path_offset(test->tree, "/console");
 	check(supplier >= 0 && consumer >= 0);

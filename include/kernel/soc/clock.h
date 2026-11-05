@@ -172,6 +172,7 @@ extern clk*clk_get(device*consumer,const char*id);
 extern clk*clk_get_by_name(device*consumer,const char*name);
 extern clk*clk_get_index(device*consumer,unsigned index);
 extern int clk_get_count(device*consumer);
+extern int clk_get_args(of_node*node,const char*name,unsigned index,of_phandle_args*args);
 extern clk*clk_get_optional(device*consumer,const char*id);
 extern clk*clk_get_from_node(device*consumer,of_node*node,const char*id);
 extern clk*clk_get_index_from_node(device*consumer,of_node*node,unsigned index);

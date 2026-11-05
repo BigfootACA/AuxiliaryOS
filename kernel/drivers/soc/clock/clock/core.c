@@ -387,21 +387,33 @@ static int clk_get_from_args(device*consumer,const of_phandle_args*args,bool all
 	return 0;
 }
 
-static clk*clk_get_internal(device*consumer,of_node*node,const char*id,unsigned index,bool optional){
+int clk_get_args(of_node*node,const char*id,unsigned index,of_phandle_args*args){
 	int r;
-	clk*clock=NULL;
-	of_phandle_args args;
 	fdt tree;
-	if(unlikely(!consumer||!node))EPRET(EINVAL);
+	if(!node||!args)
+		return EINVAL;
 	tree=of_node_get_fdt(node);
-	if(id)r=of_parse_phandle_with_args_by_name(node,"clocks","#clock-cells","clock-names",id,&args);
-	else r=of_parse_phandle_with_args(node,"clocks","#clock-cells",(int)index,&args);
+	if(id)
+		r=of_parse_phandle_with_args_by_name(node,"clocks","#clock-cells","clock-names",id,args);
+	else
+		r=of_parse_phandle_with_args(node,"clocks","#clock-cells",(int)index,args);
 	if(tree&&!fdt_getprop(tree,node->node,"clocks",NULL)){
 		struct clk_firmware_binding*binding=NULL;
 		int count=firmware_binding(node,&binding);
 		if(count<0)r=-count;
-		else if(binding)r=binding->resolve(node,id,index,&args);
+		else if(binding)
+			r=binding->resolve(node,id,index,args);
 	}
+	return r;
+}
+
+static clk*clk_get_internal(device*consumer,of_node*node,const char*id,unsigned index,bool optional){
+	clk*clock=NULL;
+	of_phandle_args args;
+	int r;
+	if(unlikely(!consumer||!node))
+		EPRET(EINVAL);
+	r=clk_get_args(node,id,index,&args);
 	if(r){
 		if(optional&&(r==ENOENT||r==ENODEV)){
 			errno=0;
