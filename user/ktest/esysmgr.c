@@ -1525,7 +1525,7 @@ static bool masks_are(pid_t pid, unsigned long long want)
 		return false;
 	}
 	bounding = strtoull(value, NULL, 16);
-	if ((bounding & want) != want) {
+	if (bounding != want) {
 		printf("  CapBnd is %s, not %016llx\n", value, want);
 		return false;
 	}

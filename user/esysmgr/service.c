@@ -643,18 +643,23 @@ static int apply_securebits(service *s)
 static int prepare_capabilities(service *s)
 {
 	uint64_t capabilities = s->capabilities;
-	size_t count = sizeof(capability_names) / sizeof(*capability_names);
 
 	if (s->test_fail == FAIL_CAPABILITIES)
 		return -EPERM;
-	for (size_t i = 0; i < count; i++) {
-		unsigned int cap = capability_names[i].number;
+	for (unsigned int cap = 0; cap < 64; cap++) {
 		uint64_t mask = 1ULL << cap;
+		int present = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
 
-		if (capabilities & mask)
-			continue;
-		if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) < 0)
+		if (present < 0) {
+			if (errno == EINVAL && !(capabilities >> cap))
+				return 0;
 			return -errno;
+		}
+		if (capabilities & mask) {
+			if (!present)
+				return -EPERM;
+			continue;
+		}
 		if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) < 0)
 			return -errno;
 	}
