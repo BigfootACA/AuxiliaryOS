@@ -89,7 +89,8 @@ int __coro_suspend(enum coro_wait wait,coro_deadline deadline){
 	if(!t)return __coro_fail(EINVAL);
 	int error=l->cleaning||t->state!=CORO_RUNNING?EINVAL:
 		t->cancelled&&!t->shield?ECANCELED:
-		deadline!=CORO_NEVER&&deadline<=coro_now()?ETIMEDOUT:0;
+		wait!=CORO_WAIT_TIMER&&deadline!=CORO_NEVER&&
+		deadline<=coro_now()?ETIMEDOUT:0;
 	if(error){__coro_unlink(t,error);return __coro_fail(error);}
 	if(deadline!=CORO_NEVER){
 		t->deadline=deadline;

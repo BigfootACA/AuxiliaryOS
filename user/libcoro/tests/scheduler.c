@@ -150,6 +150,8 @@ static int quick(void*arg){(*(unsigned*)arg)++;return 0;}
 
 static int root(void*arg){
 	(void)arg;
+	check(__coro_suspend(CORO_WAIT_TIMER,coro_now()-1)==0,
+		"elapsed timer completes without a timeout error");
 	coro_scope*s=coro_scope_open(CORO_NEVER);
 	unsigned boundary=0;
 	if(!s)return -errno;
