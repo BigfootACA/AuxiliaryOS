@@ -999,6 +999,16 @@ else
 fi
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
+TESTS=$((TESTS+1))
+if "$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR" \
+		>"$LOGDIR/network-ownership.log" 2>&1;then
+	say "  ok   esysmgr leaves network ownership to netd"
+else
+	echo "FAIL: esysmgr still owns network configuration"
+	cat "$LOGDIR/network-ownership.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 if group_selected backtrace;then
 	run_backtrace_case
 	register_case "backtrace"

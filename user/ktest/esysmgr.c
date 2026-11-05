@@ -1421,6 +1421,46 @@ static int netd_unprivileged(void){
 	return ok?0:3;
 }
 
+// netd alone configures interfaces; the manager no longer has network units
+static void test_netd_ownership(void){
+	static const char netdev[]=
+		"name: test-removed-netdev\n"
+		"type: netdev\n"
+		"netdev:\n"
+		"  name: tnremoved0\n"
+		"  kind: dummy\n";
+	static const char network[]=
+		"name: test-removed-network\n"
+		"type: network\n"
+		"network:\n"
+		"  interface: eth0\n";
+	int status=0;
+	pid_t pid;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	check(reaches("netd","running",2000)&&has_address("eth0","10.0.2.15"),
+		"netd owns the default wired interface and holds its DHCP lease");
+	pid=fork();
+	if(!pid)_exit(netd_unprivileged());
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"netd keeps snapshots and configuration root-only");
+	write_file("/run/esysmgr/units/test-removed-netdev.yaml",netdev);
+	write_file("/run/esysmgr/units/test-removed-network.yaml",network);
+	check(call("DaemonReload",NULL)<0,
+		"esysmgr rejects netdev and network unit types");
+	check(call("Start","test-removed-netdev")<0&&
+		call("Start","test-removed-network")<0&&
+		!if_nametoindex("tnremoved0"),
+		"neither legacy unit type can start or create a link");
+	call("Stop","test-removed-netdev");
+	call("Stop","test-removed-network");
+	unlink("/run/esysmgr/units/test-removed-netdev.yaml");
+	unlink("/run/esysmgr/units/test-removed-network.yaml");
+	check(!call("DaemonReload",NULL),"the manager reloads without legacy units");
+	check(field_is("netd","status","running")&&has_address("eth0","10.0.2.15"),
+		"and netd keeps the boot lease");
+}
+
 static bool dns_names(bool server,bool search){
 	ipcbus_result res={0};
 	bool found_server=false,found_search=false;
@@ -1973,6 +2013,7 @@ void test_esysmgr(void){
 	test_privilege_failures();
 	test_mounts();
 	test_timer_times();
+	test_netd_ownership();
 	test_networks();
 	test_netdevs();
 	test_reload_leak();
