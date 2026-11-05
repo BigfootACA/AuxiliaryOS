@@ -107,17 +107,17 @@ static int efi_network_selftest(void){
 		ports[i].function=i+2;
 		ports[i].path.type=END_DEVICE_PATH_TYPE;
 		ports[i].mode.hw_addr_size=6,ports[i].mode.if_type=1;
-		memcpy(ports[i].mode.cur_addr.addr,expected,sizeof(expected));
-		ports[i].mode.cur_addr.addr[5]+=i;
+		memcpy(ports[i].mode.cur_addr.Addr,expected,sizeof(expected));
+		ports[i].mode.cur_addr.Addr[5]+=i;
 		ports[i].snp.mode=&ports[i].mode;
 		ports[i].pci.get_location=location;
 		handles[i]=(efi_handle)&ports[i].snp;
 	}
-	ports[2].mode.cur_addr.addr[0]=1;
+	ports[2].mode.cur_addr.Addr[0]=1;
 	uefi_loader_save_network(&st);
 	check(boot_info.pci_mac_count==2&&freed==1,
 		"SNP child resolves through its PCI parent; invalid MAC is skipped");
-	memzero(ports[0].mode.cur_addr.addr,sizeof(ports[0].mode.cur_addr.addr));
+	memzero(ports[0].mode.cur_addr.Addr,sizeof(ports[0].mode.cur_addr.Addr));
 	check(!ethernet_boot_address(&pci,address)&&!memcmp(address,expected,6),
 		"copied identity survives firmware protocol memory destruction");
 	pci.devfn++;
