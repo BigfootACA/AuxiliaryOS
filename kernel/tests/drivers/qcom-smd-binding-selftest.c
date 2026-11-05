@@ -49,6 +49,10 @@ typedef struct smd_mock_client{
 	uint8_t data[64];
 	rpmsg_endpoint*endpoint;
 	bool private_at_remove;
+	completion entered,release,unbinding;
+	bool block_callback;
+	bool context_after_callback;
+	bool unbound;
 }smd_mock_client;
 
 typedef struct smd_binding_fixture{
@@ -264,6 +268,11 @@ static int mock_client_callback(
 	client->callbacks++;
 	client->length=length;
 	if(data&&length<=sizeof(client->data))memcpy(client->data,data,length);
+	if(client->block_callback){
+		complete(&client->entered);
+		(void)wait_for_completion_uninterruptible(&client->release);
+		client->context_after_callback=rpdev->driver_private==client;
+	}
 	return 0;
 }
 
@@ -333,6 +342,62 @@ static const of_match wcnss_of_matches[]={
 
 static void flush_edge(smd_mock_edge*mock){
 	if(mock&&mock->edge)flush_work(&mock->edge->work);
+}
+
+static int smd_unbind_worker(void*argument){
+	smd_binding_fixture*fixture=argument;
+	smd_mock_client*client=&fixture->rpm_client;
+	int result;
+	complete(&client->unbinding);
+	result=rpmsg_driver_unregister(&fixture->rpm_driver);
+	__atomic_store_n(&client->unbound,true,__ATOMIC_RELEASE);
+	return result;
+}
+
+static void smd_unbind_case(smd_binding_fixture*fixture,qcom_smd_channel*channel){
+	smd_mock_client*client=&fixture->rpm_client;
+	task*worker=NULL;
+	uint8_t header[QCOM_SMD_PACKET_HEADER_LEN]={0};
+	uint32_t payload=0x12345678U;
+	int code=-1,result;
+	completion_init(&client->entered,"smd-client-entered");
+	completion_init(&client->release,"smd-client-release");
+	completion_init(&client->unbinding,"smd-client-unbinding");
+	client->block_callback=true;
+	test_write_le32(header,sizeof(payload));
+	memcpy(channel->rx_fifo,header,sizeof(header));
+	memcpy(channel->rx_fifo+sizeof(header),&payload,sizeof(payload));
+	qcom_smd_info_set(channel,false,SMD_INFO_HEAD,sizeof(header)+sizeof(payload));
+	(void)qcom_smd_edge_notify(fixture->rpm.edge);
+	if(check(!wait_for_completion_timeout(&client->entered,1000),
+		"an SMD consumer holds an active packet callback")){
+		worker=task_create_kernel_ex("smd-client-unbind",smd_unbind_worker,
+			fixture,TASK_PRIORITY_DEFAULT,false);
+		result=worker?task_start(worker):ENOMEM;
+		if(check(!result,"start SMD client unbind during RX")){
+			check(!wait_for_completion_timeout(&client->unbinding,1000),
+				"the SMD unbind worker starts");
+			task_msleep(10);
+			check(!client->removes&&!__atomic_load_n(&client->unbound,__ATOMIC_ACQUIRE),
+				"SMD remove waits for the active callback before freeing context");
+		}else{
+			if(worker)task_free(worker);
+			worker=NULL;
+		}
+	}
+	complete(&client->release);
+	flush_edge(&fixture->rpm);
+	if(worker){
+		check(!task_join(worker,&code)&&!code,"SMD unbind completes after callback drain");
+		check(client->context_after_callback&&client->removes==1,
+			"the callback retains its context until it returns");
+		check(channel->rpdev&&!channel->rpdev->driver_private&&!channel->rpdev->endpoint,
+			"SMD unbind leaves a reusable channel without consumer state");
+		client->block_callback=false;
+		check(!rpmsg_driver_register(&fixture->rpm_driver)&&client->probes==2,
+			"the same SMD channel binds a replacement consumer");
+	}
+	client->block_callback=false;
 }
 
 static int fake_binding_cases(of_node*rpm_node){
@@ -598,6 +663,7 @@ static int smd_binding_cases(fdt tree,size_t size){
 			"the WCNSS client receives the exact packet payload");
 		check(qcom_smd_info_get(wcnss_channel,false,SMD_INFO_TAIL)==total,
 			"receiving a complete packet advances the remote tail");
+		smd_unbind_case(f,rpm_channel);
 		r=0;
 	}
 	if(wcnss_edge){
@@ -609,7 +675,7 @@ static int smd_binding_cases(fdt tree,size_t size){
 	if(rpm_edge){
 		check(!qcom_smd_unregister_edge(rpm_edge),
 			"remove the remaining RPM edge reference");
-		check(rpm_client->removes==1&&rpm_client->private_at_remove,
+		check(rpm_client->removes==rpm_client->probes&&rpm_client->private_at_remove,
 			"the RPM client is removed with its private context set");
 	}
 	(void)rpmsg_driver_unregister(&f->wcnss_driver);

@@ -100,9 +100,13 @@ static int smd_child_channel(
 static int smd_rx(
 	qcom_smd_channel*channel,const void*data,size_t length,void*private
 ){
-	qcom_smd_endpoint*endpoint=private;
-	(void)channel;
-	if(!endpoint||!endpoint->callback)return EINVAL;
+	qcom_smd_device*qsdev;
+	qcom_smd_endpoint*endpoint;
+	(void)private;
+	if(!channel->rpdev)return 0;
+	qsdev=container_of(channel->rpdev,qcom_smd_device,rpdev);
+	endpoint=qsdev->endpoint;
+	if(!endpoint||!endpoint->callback)return 0;
 	return endpoint->callback(
 		endpoint->ept.rpdev,data,length,endpoint->private,RPMSG_ADDR_ANY
 	);
@@ -142,7 +146,9 @@ int qcom_smd_device_destroy(qcom_smd_device*device){
 	int r;
 	if(unlikely(!device))return EINVAL;
 	if((r=rpmsg_device_unregister(&device->rpdev))!=0)return r;
+	(void)mutex_lock_uninterruptible(&device->channel->rx_lock);
 	device->channel->rpdev=NULL;
+	mutex_unlock(&device->channel->rx_lock);
 	free(device->rpdev.of);
 	free(device);
 	return 0;
@@ -175,10 +181,7 @@ static void smd_state_worker(qcom_smd_edge*edge){
 				channel->name,strerror(r));
 		}
 		if(channel->rpdev){
-			qcom_smd_device*qsdev=container_of(
-				channel->rpdev,qcom_smd_device,rpdev
-			);
-			if(qsdev->endpoint)(void)qcom_smd_channel_rx(channel,smd_rx,qsdev->endpoint);
+			(void)qcom_smd_channel_rx(channel,smd_rx,NULL);
 		}
 	}
 }

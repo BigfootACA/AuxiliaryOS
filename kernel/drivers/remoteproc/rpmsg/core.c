@@ -64,6 +64,8 @@ static void rpmsg_channel_from_device(const rpmsg_device*rpdev,rpmsg_channel_inf
 }
 
 static void rpmsg_unbind_device(rpmsg_device*rpdev,rpmsg_driver*driver){
+	if(rpdev->endpoint&&rpdev->endpoint->ops&&rpdev->endpoint->ops->quiesce)
+		rpdev->endpoint->ops->quiesce(rpdev->endpoint);
 	if(driver&&driver->remove)driver->remove(rpdev);
 	if(rpdev->announce&&rpdev->ops&&rpdev->ops->announce_destroy)(void)rpdev->ops->announce_destroy(rpdev);
 	if(rpdev->endpoint)rpmsg_destroy_ept(rpdev->endpoint);

@@ -39,6 +39,7 @@ typedef int(*rpmsg_rx_callback)(
 typedef int(*rpmsg_flow_callback)(rpmsg_device*rpdev,void*private,bool enable);
 
 struct rpmsg_endpoint_ops{
+	void(*quiesce)(rpmsg_endpoint*endpoint);
 	void(*destroy_ept)(rpmsg_endpoint*endpoint);
 	int(*send)(rpmsg_endpoint*endpoint,const void*data,size_t length);
 	int(*sendto)(

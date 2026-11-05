@@ -7,6 +7,7 @@
 #define SMD_OPEN_TIMEOUT_MS 1000U
 
 static void qcom_smd_destroy_ept(rpmsg_endpoint*ept);
+static void qcom_smd_quiesce_ept(rpmsg_endpoint*ept);
 static int qcom_smd_send(rpmsg_endpoint*ept,const void*data,size_t length);
 static int qcom_smd_sendto(
 	rpmsg_endpoint*ept,const void*data,size_t length,uint32_t destination
@@ -17,6 +18,7 @@ static int qcom_smd_trysendto(
 );
 
 static const rpmsg_endpoint_ops qcom_smd_endpoint_ops={
+	.quiesce=qcom_smd_quiesce_ept,
 	.destroy_ept=qcom_smd_destroy_ept,
 	.send=qcom_smd_send,
 	.sendto=qcom_smd_sendto,
@@ -52,14 +54,16 @@ static rpmsg_endpoint*qcom_smd_create_ept(
 		SETERR(r);
 		return NULL;
 	}
-	if((r=qcom_smd_channel_rx(smd,qcom_smd_endpoint_rx,endpoint))!=0){
-		qcom_smd_channel_close(smd);
-		qsdev->endpoint=NULL;
-		free(endpoint);
-		SETERR(r);
-		return NULL;
-	}
 	return &endpoint->ept;
+}
+
+static void qcom_smd_quiesce_ept(rpmsg_endpoint*ept){
+	qcom_smd_endpoint*endpoint=container_of(ept,qcom_smd_endpoint,ept);
+	qcom_smd_device*qsdev=container_of(ept->rpdev,qcom_smd_device,rpdev);
+	(void)mutex_lock_uninterruptible(&endpoint->channel->rx_lock);
+	endpoint->callback=NULL;
+	if(qsdev->endpoint==endpoint)qsdev->endpoint=NULL;
+	mutex_unlock(&endpoint->channel->rx_lock);
 }
 
 static void qcom_smd_destroy_ept(rpmsg_endpoint*ept){
@@ -67,14 +71,13 @@ static void qcom_smd_destroy_ept(rpmsg_endpoint*ept){
 	qcom_smd_device*qsdev;
 	if(unlikely(!ept))return;
 	endpoint=container_of(ept,qcom_smd_endpoint,ept);
+	qcom_smd_quiesce_ept(ept);
 	if(endpoint->channel){
 		qcom_smd_channel_close(endpoint->channel);
 		if(ept->rpdev){
 			qsdev=container_of(ept->rpdev,qcom_smd_device,rpdev);
 			if(qsdev->endpoint==endpoint)qsdev->endpoint=NULL;
 		}
-		if(endpoint->channel->rpdev==ept->rpdev)
-			endpoint->channel->rpdev=NULL;
 	}
 	free(endpoint);
 }
