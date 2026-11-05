@@ -465,20 +465,27 @@ static void test_blocked_provider_operations(void)
 					blocked_read_operation, &state,
 					TASK_PRIORITY_DEFAULT, false);
 		}
-		if (!worker || task_start(worker))
+		if (!worker || task_start(worker)) {
+			if(worker)task_free(worker);
+			worker=NULL;
 			goto fail;
+		}
 		if (wait_for_completion_timeout(&state.entered, 2000))
 			goto fail;
 		remover = task_create_kernel_ex("sensor-operation-remover",
 						blocked_unregister_worker, &state,
 						TASK_PRIORITY_DEFAULT, false);
-		if (!remover || task_start(remover))
+		if (!remover || task_start(remover)) {
+			if(remover)task_free(remover);
+			remover=NULL;
 			goto fail;
+		}
 		if (wait_for_completion_timeout(&state.unregister_started, 2000))
 			goto fail;
 		complete(&state.release);
-		if (join_finished_worker(remover, &state.unregister_done) &&
-		    join_finished_worker(worker, &state.done))
+		bool removed=join_finished_worker(remover,&state.unregister_done);
+		bool worked=join_finished_worker(worker,&state.done);
+		if (removed && worked)
 			check(!state.result, "blocked provider operation completes");
 		else
 			check(false, "blocked provider operation joins");
@@ -496,6 +503,7 @@ static void test_blocked_provider_operations(void)
 		goto done;
 fail:
 		check(false, "deterministic provider removal blocks in callback");
+		complete_all(&state.release);
 done:
 		if (worker)
 			task_join(worker, NULL);
@@ -574,10 +582,9 @@ static int unregister_worker(void *arg)
 
 static bool join_finished_worker(task *worker, completion *done)
 {
-	if (wait_for_completion_timeout(done, 2000))
-		return false;
+	bool timely=!wait_for_completion_timeout(done,2000);
 	(void)task_join(worker, NULL);
-	return true;
+	return timely;
 }
 
 typedef struct delayed_join_state{
@@ -673,14 +680,10 @@ static void test_concurrent_unregister(void)
 	}
 	if (!join_finished_worker(remover, &state.unregister_done)) {
 		check(false, "provider removal joins within the test timeout");
-		if (reader)
-			join_finished_worker(reader, &state.reader_done);
-		return;
 	}
 	remover = NULL;
 	if (!join_finished_worker(reader, &state.reader_done)) {
 		check(false, "concurrent readers join within the test timeout");
-		return;
 	}
 	reader = NULL;
 	check(state.reads && state.enodev && !state.errors,
@@ -694,8 +697,10 @@ unregister:
 	sensor_sim_unregister(&sim);
 	__atomic_store_n(&state.unregistered, true, __ATOMIC_RELEASE);
 	complete_all(&state.unregister_done);
-	if (reader && join_finished_worker(reader, &state.reader_done))
-		reader = NULL;
+	if (reader) {
+		check(join_finished_worker(reader,&state.reader_done),"join readers after setup failure");
+		reader=NULL;
+	}
 done:
 	if (reader)
 		task_join(reader, NULL);
