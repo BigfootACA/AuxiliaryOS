@@ -26,6 +26,6 @@ struct efi_vlan_config_protocol{
 	efi_vlan_config_remove remove;
 };
 
-_Static_assert(sizeof(efi_vlan_config_protocol)==24,"EFI VLAN config protocol ABI");
+_Static_assert(sizeof(efi_vlan_config_protocol)==3*sizeof(void*),"EFI VLAN config protocol ABI");
 extern const efi_guid gEfiVlanConfigProtocolGuid;
 #endif

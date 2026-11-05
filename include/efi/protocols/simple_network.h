@@ -170,6 +170,9 @@ struct efi_simple_network_protocol{
 _Static_assert(sizeof(efi_network_statistics)==208,"EFI network statistics ABI");
 _Static_assert(sizeof(efi_simple_network_mode)==656,"EFI simple network mode ABI");
 _Static_assert(offsetof(efi_simple_network_mode,if_type)==648,"EFI simple network mode type offset");
-_Static_assert(sizeof(efi_simple_network_protocol)==128,"EFI simple network protocol ABI");
+_Static_assert(offsetof(efi_simple_network_protocol,mode)==sizeof(uint64_t)+14*sizeof(void*),"EFI simple network mode pointer offset");
+_Static_assert(sizeof(efi_simple_network_protocol)==
+	(sizeof(uint64_t)+15*sizeof(void*)+_Alignof(uint64_t)-1)/_Alignof(uint64_t)*_Alignof(uint64_t),
+	"EFI simple network protocol ABI");
 extern const efi_guid gEfiSimpleNetworkProtocolGuid;
 #endif //EFI_WRAPPER_SIMPLE_NETWORK_H

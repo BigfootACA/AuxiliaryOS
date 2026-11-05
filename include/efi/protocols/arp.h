@@ -60,8 +60,12 @@ struct efi_arp_protocol{
 };
 
 _Static_assert(sizeof(efi_arp_find_data)==12,"EFI ARP find data ABI");
+#if __SIZEOF_POINTER__ == 8
 _Static_assert(sizeof(efi_arp_config_data)==32,"EFI ARP config ABI");
-_Static_assert(sizeof(efi_arp_protocol)==56,"EFI ARP protocol ABI");
+#else
+_Static_assert(sizeof(efi_arp_config_data)==20,"EFI ARP config ABI");
+#endif
+_Static_assert(sizeof(efi_arp_protocol)==7*sizeof(void*),"EFI ARP protocol ABI");
 extern const efi_guid gEfiArpServiceBindingProtocolGuid;
 extern const efi_guid gEfiArpProtocolGuid;
 #endif

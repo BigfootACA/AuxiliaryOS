@@ -62,7 +62,11 @@ struct efi_ip4_config2_protocol{
 	efi_ip4_config2_unregister_notify unregister_data_notify;
 };
 
+#if __SIZEOF_POINTER__ == 8
 _Static_assert(sizeof(efi_ip4_config2_interface_info)==128,"EFI IP4 config2 interface ABI");
-_Static_assert(sizeof(efi_ip4_config2_protocol)==32,"EFI IP4 config2 protocol ABI");
+#else
+_Static_assert(sizeof(efi_ip4_config2_interface_info)==120,"EFI IP4 config2 interface ABI");
+#endif
+_Static_assert(sizeof(efi_ip4_config2_protocol)==4*sizeof(void*),"EFI IP4 config2 protocol ABI");
 extern const efi_guid gEfiIp4Config2ProtocolGuid;
 #endif
