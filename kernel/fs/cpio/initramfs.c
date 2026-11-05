@@ -26,6 +26,7 @@
 #include<libfdt.h>
 #include<compress.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
@@ -35,6 +36,50 @@
 #include"cpio-private.h"
 
 #define INITRAMFS_IO_SIZE 16384U
+
+static size_t initrd_expected_size;
+static char initrd_expected_magic[33];
+static bool initrd_unpack=true;
+
+REGISTER_EARLY_CMDLINE(initrd_unpack){
+	.key="initrd_unpack=",.type=cmd_cb_bool,
+	.target.boolean=&initrd_unpack,.val_len=sizeof(initrd_unpack),
+};
+
+REGISTER_EARLY_CMDLINE(initrd_expected_size){
+	.key="initrd_expected_size=",.type=cmd_cb_unsigned,
+	.target.ptr=&initrd_expected_size,.val_len=sizeof(initrd_expected_size),
+};
+
+REGISTER_EARLY_CMDLINE(initrd_expected_magic){
+	.key="initrd_expected_magic=",.type=cmd_cb_str,
+	.target.ptr=initrd_expected_magic,.val_len=sizeof(initrd_expected_magic),
+};
+
+static int initramfs_hex_digit(char c){
+	if(c>='0'&&c<='9')return c-'0';
+	if(c>='a'&&c<='f')return c-'a'+10;
+	if(c>='A'&&c<='F')return c-'A'+10;
+	return -1;
+}
+
+int initramfs_validate(const void*image,size_t size,size_t expected_size,const char*magic){
+	const uint8_t*data=image;
+	size_t length=magic?strlen(magic):0;
+	if(expected_size&&size!=expected_size)return ESTALE;
+	if(!data||!size)return EINVAL;
+	if(length>32||(length&1U))return EINVAL;
+	if(length/2>size)return ESTALE;
+	for(size_t i=0;i<length;i+=2){
+		int high=initramfs_hex_digit(magic[i]),low=initramfs_hex_digit(magic[i+1]);
+		if(high<0||low<0)return EINVAL;
+		if(data[i/2]!=(uint8_t)((high<<4)|low))return ESTALE;
+	}
+	while(size&&!*data)data++,size--;
+	if(!size)return EBADMSG;
+	if(!cpio_variant_find(data,size)&&!compressor_get_by_format(data,MIN(size,64U)))return EBADMSG;
+	return 0;
+}
 
 static void magic_string(char*out,size_t size,const uint8_t*data,size_t len){
 	static const char hex[]="0123456789abcdef";
@@ -178,34 +223,83 @@ int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
 	return r;
 }
 
+static int initramfs_map_range(void*phys,size_t size,size_t limit,const void**image){
+	memory_map_flags flags={.num=MEM_FLAG_READABLE};
+	uintn_t virt;
+	int r;
+	if((r=mm_check_boot_initrd((uintn_t)phys,size))){
+		log_error("reject linux,initrd physical range at 0x%"FMT_HN", %zu bytes: %s",
+			(uintn_t)phys,size,strerror(r));
+		return r;
+	}
+	virt=mm_map_kernel_phy_mem((uintn_t)phys,MIN(size,limit),MEM_KERNEL,flags);
+	if(unlikely(!virt)){
+		r=errno?:ENOMEM;
+		log_error("cannot map the initrd: %s",strerror(r));
+		return r;
+	}
+	*image=(void*)virt;
+	return 0;
+}
+
+int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload){
+	const void*data;
+	int r;
+	if(initrd_expected_size&&(size<initrd_expected_size||
+	   size-initrd_expected_size>32767U+20U+3U)){
+		log_error("reject stale linux,initrd bounds: %zu bytes, boot payload expects %zu plus bootconfig",
+			size,initrd_expected_size);
+		return ESTALE;
+	}
+	if((r=initramfs_map_range(phys,size,size,&data)))return r;
+	if((r=initramfs_payload_size(data,size,payload))!=0){
+		log_error("reject initrd with invalid bootconfig: %s",strerror(r));
+		return r;
+	}
+	if((r=initramfs_validate(data,*payload,initrd_expected_size,initrd_expected_magic))!=0){
+		log_error("reject initrd at 0x%"FMT_HN": payload size/magic validation failed: %s",
+			(uintn_t)phys,strerror(r));
+		return r;
+	}
+	*image=data;
+	return 0;
+}
+
 bool initramfs_load(void){
 	int r;
 	void*phys=NULL;
-	uintn_t virt;
-	size_t size=0,count=0;
+	const void*image;
+	size_t size=0,count=0,payload;
 	char buff[32];
 	file*root;
-	memory_map_flags flags={.num=MEM_FLAG_READABLE};
 	if(unlikely(!fdt_address))return false;
 	if(!fdt_get_initrd(fdt_address,&phys,&size)){
 		log_debug("no initrd in the device tree");
 		return false;
 	}
 	if(unlikely(!phys||size==0))return false;
+	if(!initrd_unpack){
+		const char*layout;
+		size_t probe=MIN(size,64U);
+		if(initramfs_map_range(phys,size,probe,&image))return false;
+		const cpio_variant*variant=cpio_variant_find(image,probe);
+		compressor*codec=compressor_get_by_format(image,probe);
+		layout=variant?variant->name:codec?compressor_name(codec):"unrecognized";
+		log_info("foreign bootloader initrd: %zu bytes at 0x%"FMT_HN", first segment %s; skipping overlay",
+			size,(uintn_t)phys,layout);
+		return false;
+	}
 	log_info(
 		"initrd at 0x%"FMT_HN" size %s (%"FMT_S" bytes)",
 		(uintn_t)phys,readable_float(buff,size),size
 	);
-	virt=mm_map_kernel_phy_mem((uintn_t)phys,size,MEM_KERNEL,flags);
-	if(unlikely(virt==0)){
-		log_error("cannot map the initrd: %s",strerr);
+	if(initramfs_map_payload(phys,size,&image,&payload))
 		return false;
-	}
 	if(unlikely(!(root=filesystem_get_root()))){
 		log_error("no filesystem root to mount on");
 		return false;
 	}
-	if(unlikely((r=initramfs_extract(root,(void*)virt,size,&count))!=0)){
+	if(unlikely((r=initramfs_extract(root,image,payload,&count))!=0)){
 		log_error("cannot unpack the initrd: %s",strerror(r));
 		return false;
 	}

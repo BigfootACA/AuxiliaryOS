@@ -391,7 +391,7 @@ bool fdt_get_initrd(fdt fdt,void**initrd,size_t*size){
 	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-start",&start))return false;
 	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-end",&end))return false;
 	// an initrd runs from start to end, so start has to be below end
-	if(unlikely(start>=end))return false;
+	if(unlikely(start>=end||end>UINTPTR_MAX||end-start>SIZE_MAX))return false;
 	if(initrd)*initrd=(void*)(uintptr_t)start;
 	if(size)*size=(size_t)(end-start);
 	return true;

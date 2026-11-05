@@ -39,6 +39,7 @@
 #include<libfdt.h>
 #include<list.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/fdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
@@ -488,6 +489,45 @@ static void mm_add_devices(void){
 	}while((l=list_next_ext(l)));
 }
 
+static uintn_t boot_initrd_base;
+static size_t boot_initrd_size;
+
+static void mm_reserve_boot_initrd(void){
+	void*address;
+	size_t size;
+	uintn_t base;
+	uint64_t end,at;
+	memory_map item;
+	int r;
+	if(!fdt_get_initrd(fdt_address,&address,&size))return;
+	base=(uintn_t)address;
+	if((r=mm_fdt_check_initrd_range(fdt_address,base,size)))goto reject;
+	end=round_up((uint64_t)base+size,PAGE_SIZE);
+	for(at=round_down(base,PAGE_SIZE);at<end;at=item.base+item.size){
+		if(!mm_lookup_phy_map_item(&item,at)){r=ERANGE;goto reject;}
+		/* The map already contains kernel, FDT, firmware and device ranges. */
+		if(item.type!=MEM_AVAILABLE||!item.flags.bits.readable){r=EACCES;goto reject;}
+	}
+	r=mm_add_phy_mem_simple("initramfs",MEM_KERNEL,base,size,MEM_FLAG_READABLE);
+	if(r)goto reject;
+	boot_initrd_base=base,boot_initrd_size=size;
+	return;
+reject:
+	log_error("reject linux,initrd physical range at 0x%"FMT_HN", %zu bytes: %s",
+		base,size,strerror(r));
+}
+
+int mm_check_boot_initrd(uintn_t base,size_t size){
+	memory_map item;
+	if(!base||!size)return EINVAL;
+	if(size>UINTN_MAX-base||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base)return ERANGE;
+	if(base!=boot_initrd_base||size!=boot_initrd_size)return EACCES;
+	if(!mm_lookup_phy_map_item(&item,base)||item.type!=MEM_KERNEL||
+	   strcmp(item.name,"initramfs")||!item.flags.bits.readable||
+	   (uint64_t)base+size>item.base+item.size)return EACCES;
+	return 0;
+}
+
 void mm_phy_init(void){
 	if(mem_map_initialized)return;
 	mm_scan_memory_fdt();
@@ -504,6 +544,7 @@ void mm_phy_init(void){
 	);
 	mm_add_devices();
 	mm_add_phy_mem_range_simple("nullptr",MEM_RESERVED,0,PAGE_SIZE,0);
+	mm_reserve_boot_initrd();
 	mm_fdt_alloc_reserved_memory();
 	mm_print_phy_map();
 	PANIC_IF(

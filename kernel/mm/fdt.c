@@ -41,25 +41,72 @@ static void mm_fdt_add_avail_mem(fdt fdt){
 	}
 }
 
-static void mm_fdt_add_initrd_mem(fdt fdt){
-	void*base=NULL;
-	size_t size=0;
-	if(!fdt_get_initrd(fdt,&base,&size))return;
-	if(unlikely(!base||size<=0))return;
-	mm_add_phy_mem_ptr_simple(
-		"initramfs",MEM_KERNEL,base,size,
-		MEM_FLAG_READABLE
-	);
+static bool mm_fdt_initrd_overlap(uint64_t start,uint64_t end,uint64_t base,uint64_t size){
+	return size&&base<end&&(base>=start||size>start-base);
+}
+
+static bool mm_fdt_is_initrd_reservation(uint64_t start,uint64_t end,uint64_t base,uint64_t size){
+	uint64_t low,high;
+	if(!size||start>=end||end>UINT64_MAX-(PAGE_SIZE-1))return false;
+	low=round_down(start,PAGE_SIZE);
+	high=round_up(end,PAGE_SIZE);
+	return base>=low&&base<high&&size<=high-base;
+}
+
+int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
+	uint64_t base,len,end,at;
+	int parent,node,count;
+	bool has_ram,initrd_reserved=false;
+	if(!start||!size)return EINVAL;
+	if(size>UINTN_MAX-start||start>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-start)return ERANGE;
+	if(!tree||fdt_check_header(tree))return EINVAL;
+	end=(uint64_t)start+size;
+	if(end>UINTN_MAX-(PAGE_SIZE-1))return ERANGE;
+
+	/* Check raw bank ends as the physical map rounds its entries to pages. */
+	has_ram=false;
+	for(int i=0;fdt_get_memory(tree,i,&base,&len);i++)
+		if(len>0){has_ram=true;break;}
+	for(at=start;has_ram&&at<end;){
+		uint64_t next=at;
+		for(int i=0;fdt_get_memory(tree,i,&base,&len);i++)
+			if(len>0&&base<=at&&len<=UINT64_MAX-base&&base+len>next)next=base+len;
+		if(next==at)return ERANGE;
+		at=next;
+	}
+	/* Transport-only EFI trees may have no banks; the live map is still required. */
+	count=fdt_num_mem_rsv(tree);
+	if(count<0)return EINVAL;
+	for(int i=0;i<count;i++){
+		if(fdt_get_mem_rsv(tree,i,&base,&len)<0)return EINVAL;
+		if(!mm_fdt_initrd_overlap(start,end,base,len))continue;
+		if(!mm_fdt_is_initrd_reservation(start,end,base,len)||initrd_reserved)return EACCES;
+		initrd_reserved=true;
+	}
+	parent=fdt_path_offset(tree,"/reserved-memory");
+	if(parent>=0)fdt_for_each_subnode(node,tree,parent)
+		for(int i=0;fdt_get_reserved_reg(tree,node,i,&base,&len);i++)
+			if(mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
+	return 0;
 }
 
 static void mm_fdt_add_fdt_reserved(fdt fdt){
 	int ret;
-	uint64_t addr,size;
+	uint64_t addr,size,initrd_start=0,initrd_end=0;
+	void*initrd=NULL;
+	size_t initrd_size=0;
+	bool has_initrd=fdt_get_initrd(fdt,&initrd,&initrd_size);
 	memory_map item;
+	if(has_initrd){
+		initrd_start=(uintptr_t)initrd;
+		initrd_end=initrd_start+initrd_size;
+	}
 	for(int i=0;i<fdt_num_mem_rsv(fdt);i++){
 		addr=0,size=0;
 		if(fdt_get_mem_rsv(fdt,i,&addr,&size)<0)continue;
 		if(unlikely(size==0))continue;
+		/* The initrd is reserved explicitly after the FDT memory map is built. */
+		if(has_initrd&&mm_fdt_is_initrd_reservation(initrd_start,initrd_end,addr,size))continue;
 		if(
 			mm_lookup_phy_map_item(&item,addr)&&
 			(item.type==MEM_MMIO||item.type==MEM_KERNEL)&&
@@ -171,7 +218,6 @@ void mm_fdt_alloc_reserved_memory(void){
 }
 
 static void mm_fdt_add_reserved_mem(fdt fdt){
-	mm_fdt_add_initrd_mem(fdt);
 	mm_fdt_add_fdt_reserved(fdt);
 	mm_fdt_add_reserved_region(fdt);
 }

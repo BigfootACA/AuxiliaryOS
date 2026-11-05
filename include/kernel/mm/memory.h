@@ -120,6 +120,7 @@ extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
 #if defined(HAVE_size_t)
 // true when any live physical-map entry overlaps [base,base+len)
 extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
+extern int mm_check_boot_initrd(uintn_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
@@ -164,6 +165,9 @@ extern int mm_add_phy_mem(memory_map*item);
 extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
 #endif
 extern void mm_scan_memory_fdt(void);
+#if defined(HAVE_fdt)&&defined(HAVE_uintn_t)&&defined(HAVE_size_t)
+extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
+#endif
 extern void mm_fdt_alloc_reserved_memory(void);
 extern void mm_scan_memory_uefi(void);
 extern void mm_heap_init(void);

@@ -316,9 +316,8 @@ static bool initialized;
 
 static int cpio_source_init(void){
 	void*phys=NULL;
-	uintn_t virt;
-	size_t size=0;
-	memory_map_flags flags={.num=MEM_FLAG_READABLE};
+	const void*image;
+	size_t size=0,payload;
 	int r;
 	if(active)return 0;
 	if(initialized)return active_error;
@@ -327,12 +326,9 @@ static int cpio_source_init(void){
 		log_error("no ramdisk is available for the userspace source");
 		return active_error=ENODEV;
 	}
-	virt=mm_map_kernel_phy_mem((uintn_t)phys,size,MEM_KERNEL,flags);
-	if(!virt){
-		log_error("cannot map the userspace ramdisk: %s",strerr);
-		return active_error=ENOMEM;
-	}
-	if((r=kifs_cpio_create((void*)virt,size,kifs_root,&active))){
+	if((r=initramfs_map_payload(phys,size,&image,&payload)))
+		return active_error=r;
+	if((r=kifs_cpio_create(image,payload,kifs_root,&active))){
 		log_error("cannot use ramdisk root %s: %s",kifs_root,strerror(r));
 		return active_error=r;
 	}

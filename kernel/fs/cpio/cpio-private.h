@@ -45,6 +45,9 @@ extern const cpio_format cpio_ascii_format;
 
 extern int cpio_variant_register(const cpio_variant*variant);
 extern const cpio_variant*cpio_variant_find(const void*image,size_t size);
+extern int initramfs_validate(const void*image,size_t size,size_t expected_size,const char*magic);
+extern int initramfs_payload_size(const void*image,size_t size,size_t*payload);
+extern int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload);
 
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_CPIO_VARIANT(_variant) \

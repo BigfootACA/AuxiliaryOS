@@ -12,7 +12,12 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/sections.h>
+#include<kernel/mm/memory.h>
+#include<libfdt.h>
 #include"../fixtures/initramfs-vectors.h"
+#include"../../fs/cpio/cpio-private.h"
 
 #define IMAGE_CAPACITY 16384U
 
@@ -200,8 +205,135 @@ static int truncated_segment(void){
 	return r==EBADMSG?0:EIO;
 }
 
+static int physical_ranges(void){
+	void*tree=malloc(4096);
+	void*empty_tree=NULL;
+	const uintn_t physical=0x40000000;
+	void*address;
+	size_t size;
+	unsigned passed=0,failed=0;
+	int chosen,memory,empty_memory,reserved,node,r=EIO;
+	fdt64_t range[]={cpu_to_fdt64(physical),cpu_to_fdt64(PAGE_SIZE)};
+	if(!tree)return ENOMEM;
+	if(fdt_create_empty_tree(tree,4096)||
+	   fdt_setprop_u32(tree,0,"#address-cells",2)||
+	   fdt_setprop_u32(tree,0,"#size-cells",2))goto out;
+	if((memory=fdt_add_subnode(tree,0,"memory"))<0||
+	   fdt_setprop_string(tree,memory,"device_type","memory"))goto out;
+	if(fdt_setprop(tree,memory,"reg",range,sizeof(range)))goto out;
+	#define check(test,message) do{if(test)passed++;else{failed++;log_error("FAIL: %s",message);}}while(0)
+	check(!mm_fdt_check_initrd_range(tree,physical,PAGE_SIZE),
+		"accept a payload ending exactly at the end of its RAM bank");
+	check(mm_fdt_check_initrd_range(tree,physical,0)==EINVAL,
+		"reject a zero-size physical extent");
+	check(mm_check_boot_initrd(physical,0)==EINVAL,
+		"the live mapping gate also rejects zero size");
+	check(mm_fdt_check_initrd_range(tree,0,PAGE_SIZE)==EINVAL,
+		"reject a null physical start");
+	check(mm_fdt_check_initrd_range(tree,UINTN_MAX-PAGE_SIZE+1,2*PAGE_SIZE)==ERANGE,
+		"reject wrapping physical extents before mapping");
+	check(mm_check_boot_initrd(UINTN_MAX-PAGE_SIZE+1,2*PAGE_SIZE)==ERANGE,
+		"the live mapping gate also rejects wrapping extents");
+	check(mm_check_boot_initrd((uintn_t)image_phy_start,64)==EACCES,
+		"the kernel image is never admitted as an initrd");
+	if((chosen=fdt_add_subnode(tree,0,"chosen"))<0||
+	   fdt_setprop_u64(tree,chosen,"linux,initrd-start",physical)||
+	   fdt_setprop_u64(tree,chosen,"linux,initrd-end",physical+PAGE_SIZE+1))goto out;
+	check(fdt_get_initrd(tree,&address,&size)&&
+		mm_fdt_check_initrd_range(tree,(uintn_t)address,size)==ERANGE,
+		"reject a payload extending one byte past RAM");
+	empty_tree=malloc(4096);
+	if(!empty_tree)goto out;
+	fdt64_t empty_bank[]={cpu_to_fdt64(physical),cpu_to_fdt64(0)};
+	if(fdt_create_empty_tree(empty_tree,4096)||
+	   fdt_setprop_u32(empty_tree,0,"#address-cells",2)||
+	   fdt_setprop_u32(empty_tree,0,"#size-cells",2)||
+	   (empty_memory=fdt_add_subnode(empty_tree,0,"memory"))<0||
+	   fdt_setprop_string(empty_tree,empty_memory,"device_type","memory")||
+	   fdt_setprop(empty_tree,empty_memory,"reg",empty_bank,sizeof(empty_bank)))goto out;
+	uint64_t empty_base=0,empty_len=0;
+	check(fdt_get_memory(empty_tree,0,&empty_base,&empty_len)&&empty_len==0,
+		"build a FDT with one zero-length RAM bank");
+	check(!mm_fdt_check_initrd_range(empty_tree,physical+2*PAGE_SIZE,PAGE_SIZE),
+		"ignore an empty memory bank when checking an EFI transport tree");
+	free(empty_tree);
+	empty_tree=NULL;
+	if(fdt_setprop_u64(tree,chosen,"linux,initrd-end",physical))goto out;
+	check(!fdt_get_initrd(tree,&address,&size),"reject identical DT start and end");
+	if(fdt_setprop_u64(tree,chosen,"linux,initrd-start",UINT64_MAX-PAGE_SIZE+1)||
+	   fdt_setprop_u64(tree,chosen,"linux,initrd-end",PAGE_SIZE))goto out;
+	check(!fdt_get_initrd(tree,&address,&size),"reject a wrapped DT end");
+	if(fdt_get_initrd(fdt_address,&address,&size)){
+		check(!mm_check_boot_initrd((uintn_t)address,size),
+			"the real boot initrd keeps its admitted physical extent");
+		check(mm_check_boot_initrd((uintn_t)address,size+1)==EACCES,
+			"mapping cannot extend the admitted boot extent");
+	}
+	if((reserved=fdt_add_subnode(tree,0,"reserved-memory"))<0||
+	   fdt_setprop_u32(tree,reserved,"#address-cells",2)||
+	   fdt_setprop_u32(tree,reserved,"#size-cells",2)||
+	   fdt_setprop_empty(tree,reserved,"ranges")||
+	   (node=fdt_add_subnode(tree,reserved,"firmware"))<0||
+	   fdt_setprop_empty(tree,node,"no-map")||
+	   fdt_setprop(tree,node,"reg",range,sizeof(range)))goto out;
+	check(mm_fdt_check_initrd_range(tree,physical,1)==EACCES,
+		"reject no-map reserved RAM before reading it");
+	if(fdt_del_node(tree,fdt_path_offset(tree,"/reserved-memory")))goto out;
+	if(fdt_add_mem_rsv(tree,physical,PAGE_SIZE))goto out;
+	check(!mm_fdt_check_initrd_range(tree,physical,PAGE_SIZE),
+		"accept the firmware reservation covering the exact initrd range");
+	if(fdt_del_mem_rsv(tree,0)||
+	   fdt_add_mem_rsv(tree,physical,PAGE_SIZE))goto out;
+	check(!mm_fdt_check_initrd_range(tree,physical+64,PAGE_SIZE-128),
+		"accept the page-rounded firmware reservation for an unaligned initrd");
+	if(fdt_del_mem_rsv(tree,0))goto out;
+	uint64_t boundary=physical+PAGE_SIZE-1;
+	if(fdt_add_mem_rsv(tree,boundary,1)||fdt_add_mem_rsv(tree,boundary,2))goto out;
+	check(mm_fdt_check_initrd_range(tree,boundary,1)==EACCES,
+		"reject another reservation partially overlapping an initrd self-reservation");
+	if(fdt_del_mem_rsv(tree,0)||fdt_del_mem_rsv(tree,0))goto out;
+	memory=fdt_path_offset(tree,"/memory");
+	/* Adjacent banks are valid; a gap between them is not. */
+	fdt64_t banks[]={cpu_to_fdt64(physical),cpu_to_fdt64(PAGE_SIZE),
+		cpu_to_fdt64(physical+PAGE_SIZE),cpu_to_fdt64(PAGE_SIZE)};
+	if(fdt_setprop(tree,memory,"reg",banks,sizeof(banks)))goto out;
+	check(!mm_fdt_check_initrd_range(tree,physical,PAGE_SIZE+1),
+		"accept contiguous RAM banks");
+	banks[2]=cpu_to_fdt64(physical+2*PAGE_SIZE);
+	if(fdt_setprop(tree,memory,"reg",banks,sizeof(banks)))goto out;
+	check(mm_fdt_check_initrd_range(tree,physical,2*PAGE_SIZE+1)==ERANGE,
+		"reject a hole between RAM banks");
+	r=failed?EIO:0;
+	log_info("initramfs physical range self test: %u passed, %u failed",passed,failed);
+	#undef check
+out:
+	free(empty_tree);
+	free(tree);
+	return r;
+}
+
 static int initramfs_selftest(void){
 	int r;
+	uint8_t bootconfig[32]={'0','7','0','7','0','1','x',1,0,0,0,'x',0,0,0,
+		'#','B','O','O','T','C','O','N','F','I','G','\n'};
+	size_t payload;
+	if((r=physical_ranges()))return r;
+	for(size_t pad=0;pad<4;pad++)
+		if(initramfs_payload_size(bootconfig,27+pad,&payload)||payload!=6)return EIO;
+	bootconfig[11]++;
+	if(initramfs_payload_size(bootconfig,27,&payload)!=EBADMSG)return EIO;
+	bootconfig[11]--;
+	bootconfig[7]=255;
+	if(initramfs_payload_size(bootconfig,27,&payload)!=EBADMSG)return EIO;
+	if(initramfs_payload_size(initramfs_one,INITRAMFS_ONE_SIZE,&payload)||payload!=INITRAMFS_ONE_SIZE)return EIO;
+	if(initramfs_validate(initramfs_one,INITRAMFS_ONE_SIZE,INITRAMFS_ONE_SIZE,"303730373031"))return EIO;
+	if(initramfs_validate(initramfs_one,INITRAMFS_ONE_SIZE,INITRAMFS_ONE_SIZE+1,"303730373031")!=ESTALE)return EIO;
+	if(initramfs_validate(initramfs_lz4_legacy_one,INITRAMFS_LZ4_LEGACY_ONE_SIZE,0,"303730373031")!=ESTALE)return EIO;
+	if(initramfs_validate(initramfs_lz4_legacy_one,INITRAMFS_LZ4_LEGACY_ONE_SIZE,0,NULL))return EIO;
+	if(initramfs_validate("AVB0",4,0,NULL)!=EBADMSG)return EIO;
+	if(initramfs_validate(initramfs_one,INITRAMFS_ONE_SIZE,0,"xyz")!=EINVAL)return EIO;
+	if(initramfs_validate(NULL,SIZE_MAX,INITRAMFS_ONE_SIZE,NULL)!=ESTALE)return EIO;
+	log_info("initramfs self test: payload size/magic validation passed");
 	if((r=mixed_codecs()))return r;
 	if((r=plain_concatenation()))return r;
 	if((r=legacy_followed_by_gzip()))return r;
