@@ -21,8 +21,8 @@ target-kernel-firmware-acpi-input += $(O)/kernel/firmware/acpi/input/tables/mcfg
 ifeq ($(ARCH),arm64)
 target-kernel-firmware-acpi-input += $(O)/kernel/firmware/acpi/input/arch/arm64/madt.c.o
 target-kernel-firmware-acpi-input += $(O)/kernel/firmware/acpi/input/arch/arm64/platform.c.o
-else ifneq ($(filter riscv64 riscv32,$(ARCH)),)
-target-kernel-firmware-acpi-input += $(O)/kernel/firmware/acpi/input/arch/riscv/platform.c.o
+else ifneq ($(filter arm riscv64 riscv32,$(ARCH)),)
+target-kernel-firmware-acpi-input += $(O)/kernel/firmware/acpi/input/arch/fallback.c.o
 endif
 $(O)/kernel/firmware/acpi/input/builtin.a: $(target-kernel-firmware-acpi-input)
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/input/builtin.a
