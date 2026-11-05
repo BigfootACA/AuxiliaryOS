@@ -1368,6 +1368,9 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	dpu_irq_clear(dpu, masks);
 	dpu_irq_update(dpu, masks, true);
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	/* Other MDSS children retire their firmware IRQs before modesetting. */
+	if (dpu->irq_registered)
+		irq_enable(dpu->irq);
 	return 0;
 fail_primary:
 	dpu_disable_pipe(pipe, true);

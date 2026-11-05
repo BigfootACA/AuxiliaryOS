@@ -120,6 +120,24 @@ void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT])
 	}
 }
 
+/* Retire the firmware interrupt that owns the line before our handler exists. */
+void dpu_irq_handoff_from_firmware(qcom_dpu *dpu)
+{
+	bool raised = dpu_read(dpu, DPU_TOP_INTR_STATUS) != 0;
+
+	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
+		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
+
+		if (!regs)
+			continue;
+		if (dpu_read(dpu, regs->status) & dpu_read(dpu, regs->enable))
+			raised = true;
+		dpu_write(dpu, regs->enable, 0);
+		dpu_write(dpu, regs->clear, UINT32_MAX);
+	}
+	dpu->irq_consumed = raised;
+}
+
 /* Whether a masked interrupt is raised and enabled, so it drives the line. */
 bool dpu_irq_raised(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT])
 {

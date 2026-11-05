@@ -814,7 +814,6 @@ static int qcom_mdss_probe(device*dev){
 		);
 		if(r)goto fail;
 		mdss->embedded_dpu=true;
-		irq_enable(parent_irq);
 	}
 	if(!of_read_u32(&dev->of,"#power-domain-cells",&domain_cells)){
 		mdss->pm_domain=(power_domain){

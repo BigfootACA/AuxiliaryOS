@@ -413,6 +413,7 @@ extern struct dpu_irq dpu_vblank_irq(qcom_dpu_pipe *pipe);
 extern struct dpu_irq dpu_underrun_irq(qcom_dpu_pipe *pipe);
 extern int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only,
 			   uint32_t masks[DPU_IRQ_BANK_COUNT]);
+extern void dpu_irq_handoff_from_firmware(qcom_dpu *dpu);
 extern void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern bool dpu_irq_raised(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT], bool enable);

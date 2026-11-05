@@ -773,11 +773,10 @@ static int dpu_start(
 		if((r=display_crtc_register(pipeline,&pipe->crtc))!=0)goto fail;
 		pipe->crtc_registered=true;
 	}
-	dpu_write(dpu,DPU_TOP_INTR_EN,0),dpu_write(dpu,DPU_TOP_INTR_CLEAR,UINT32_MAX);
+	dpu_irq_handoff_from_firmware(dpu);
 	if((r=irq_register(irq,dpu_irq_handler,dpu,"qcom-dpu"))!=0)goto fail;
 	dpu->irq=irq,dpu->irq_registered=true;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	irq_enable(irq);
 	/* The DMA owner is attached to its IOMMU by now and has no other participant. */
 	r = device_dma_handoff_register(&dpu->handoff, dpu_dma_device(dpu), dpu_dma_handoff_stop);
 	if (r)

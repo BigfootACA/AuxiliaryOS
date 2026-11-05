@@ -163,6 +163,8 @@ static int qcom_dp_probe(device*dev){
 	dp->irq=irq;
 	dp->irq_registered=true;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(irq,type))!=0&&r!=ENOTSUP)goto fail;
+	irq_enable(irq);
+	dp->irq_enabled=true;
 	dp->aux=(display_dp_aux){
 		.dev=dev,
 		.name="qcom-dp-aux",
@@ -239,8 +241,6 @@ static int qcom_dp_probe(device*dev){
 	r = qcom_dp_events_start(dp);
 	if (r)
 		goto fail;
-	irq_enable(irq);
-	dp->irq_enabled=true;
 	stage = "DMA handoff";
 	if((r=device_dma_handoff_register(&dp->handoff,dev,qcom_dp_handoff_stop))!=0)goto fail;
 	dp->dma_handoff_registered=true;

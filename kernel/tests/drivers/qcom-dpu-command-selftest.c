@@ -130,6 +130,33 @@ static void inject_irq(struct command_fixture *fixture, uint32_t top0, uint32_t 
 	dpu_write(dpu, 0x36804, 0);
 }
 
+static void irq_handoff_test(struct command_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	const struct dpu_irq_regs *bank = dpu_irq_bank(dpu, DPU_IRQ_TOP2);
+
+	dpu_write(dpu, DPU_TOP_INTR_STATUS, BIT(0));
+	dpu_irq_handoff_from_firmware(dpu);
+	/* RAM needs explicit W1C emulation for the top status register. */
+	dpu_write(dpu, DPU_TOP_INTR_STATUS, 0);
+	check(!dpu_read(dpu, DPU_TOP_INTR_STATUS) &&
+	      !dpu_read(dpu, DPU_TOP_INTR_EN) && dpu->irq_consumed &&
+	      dpu_irq_handler(0, dpu) && !dpu->irq_consumed &&
+	      !dpu_irq_handler(0, dpu),
+	      "firmware top status is retired and claims exactly one in-flight child IRQ");
+	dpu_irq_handoff_from_firmware(dpu);
+	check(!dpu->irq_consumed && !dpu_irq_handler(0, dpu),
+	      "an empty pre-handler state does not fabricate an interrupt");
+	dpu_write(dpu, bank->enable, BIT(30));
+	dpu_write(dpu, bank->status, BIT(30));
+	dpu_irq_handoff_from_firmware(dpu);
+	check(dpu->irq_consumed && !dpu_read(dpu, bank->enable) &&
+	      dpu_read(dpu, bank->clear) == UINT32_MAX,
+	      "retire firmware interrupts from later banks before unmasking the cascade");
+	dpu_write(dpu, bank->status, 0);
+	dpu->irq_consumed = false;
+}
+
 static void acknowledge(struct command_fixture *fixture, bool start)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -491,6 +518,7 @@ static int qcom_dpu_command_selftest(void)
 	pipe->intf_id = 1;
 	dpu->pipes[5].intf_id = 2;
 	passed = failed = 0;
+	irq_handoff_test(fixture);
 	legacy_source_tests(fixture);
 	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
 	if (!r)
