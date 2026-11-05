@@ -124,6 +124,11 @@ static int qcom_flash_enable_locked(qcom_flash_led*led,uint32_t requested,bool f
 	uint8_t channels=qcom_flash_led_mask(led);
 	unsigned fault;
 	int r;
+	for(unsigned index=0;index<flash->count;index++){
+		qcom_flash_led*other=&flash->leds[index];
+		if(other!=led&&other->current_ua&&(qcom_flash_led_mask(other)&channels))
+			return requested?EBUSY:0;
+	}
 	if(flash->total_current_ua>=led->current_ua)
 		flash->total_current_ua-=led->current_ua;
 	else flash->total_current_ua=0;
@@ -356,7 +361,8 @@ static int qcom_flash_parse_params(qcom_flash_led*led){
 			return r;
 		if(!value||value>flash->registers.channels)return ERANGE;
 		led->sources[i]=(uint8_t)(value-1U);
-		if(flash->used_channels&BIT(led->sources[i]))return EEXIST;
+		for(int prior=0;prior<i;prior++)
+			if(led->sources[prior]==led->sources[i])return EEXIST;
 		flash->used_channels|=BIT(led->sources[i]);
 	}
 	if((r=of_read_u32(&led->node,"led-max-microamp",&value))!=0||!value)

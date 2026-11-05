@@ -130,6 +130,56 @@ static int led_fixture_dt(led_fixture*f){
 	return 0;
 }
 
+static bool led_test_shared_sources(led_fixture*f,const driver*drv){
+	const fdt32_t sources[]={cpu_to_fdt32(1),cpu_to_fdt32(2),cpu_to_fdt32(3),cpu_to_fdt32(4)};
+	const fdt32_t duplicate[]={cpu_to_fdt32(1),cpu_to_fdt32(1)};
+	qcom_flash_controller*flash=f->spmiflashdev.data;
+	qcom_flash_led*single=NULL,*group=NULL;
+	bool probed=false,valid=false;
+	int node,child,result;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->dt)))return false;
+	node=fdt_add_subnode(f->tree,0,"pmic");
+	if(node<0||fdt_setprop_u32(f->tree,node,"reg",2))return false;
+	node=fdt_add_subnode(f->tree,node,"flash");
+	if(node<0||fdt_setprop_u32(f->tree,node,"reg",0xee00))return false;
+	for(unsigned index=0;index<2;index++){
+		node=fdt_path_offset(f->tree,"/pmic/flash");
+		child=fdt_add_subnode(f->tree,node,index?"led-group":"led-single");
+		if(child<0||fdt_setprop(f->tree,child,"led-sources",sources,index?sizeof(sources):sizeof(sources[0]))||
+			fdt_setprop_string(f->tree,child,"label",index?"shared-flash-group":"shared-flash-single")||
+			fdt_setprop_u32(f->tree,child,"led-max-microamp",500000)||
+			fdt_setprop_u32(f->tree,child,"flash-max-microamp",2000000)||
+			fdt_setprop_u32(f->tree,child,"flash-max-timeout-us",1280000))return false;
+	}
+	f->spmiflashdev.of.node=fdt_path_offset(f->tree,"/pmic/flash");
+	if(drv->probe(&f->spmiflashdev))return false;
+	probed=true;
+	for(unsigned index=0;index<flash->count;index++){
+		if(flash->leds[index].source_count==1)single=&flash->leds[index];
+		if(flash->leds[index].source_count==4)group=&flash->leds[index];
+	}
+	if(!single||!group)goto out;
+	valid=!led_set_brightness(&single->led,255);
+	valid&=led_set_brightness(&group->led,255)==EBUSY;
+	valid&=flash->enabled_channels==1&&flash->total_current_ua==500000;
+	valid&=!led_set_brightness(&group->led,0)&&flash->enabled_channels==1;
+	valid&=!led_set_brightness(&single->led,0);
+	valid&=!led_set_brightness(&group->led,255)&&flash->enabled_channels==15;
+	valid&=led_set_brightness(&single->led,255)==EBUSY;
+	valid&=!led_set_brightness(&group->led,0)&&!flash->enabled_channels&&!flash->total_current_ua;
+	result=drv->remove(&f->spmiflashdev);
+	if(result)return false;
+	probed=false;
+	child=fdt_path_offset(f->tree,"/pmic/flash/led-group");
+	if(child<0||fdt_setprop(f->tree,child,"led-sources",duplicate,sizeof(duplicate)))return false;
+	result=drv->probe(&f->spmiflashdev);
+	probed=!result;
+	valid&=result==EEXIST;
+out:
+	if(probed&&drv->remove(&f->spmiflashdev))valid=false;
+	return valid;
+}
+
 static int pmic_led_test(void){
 	static const spmi_controller_ops spmi_ops={
 		.read=led_spmi_read,.write=led_spmi_write,.address_owned=led_spmi_owned,
@@ -170,6 +220,8 @@ static int pmic_led_test(void){
 	check(spmi_flash->count==4&&spmi_flash->used_channels==15);
 	check(spmi_flash->leds[0].torch_max_ua==500000&&spmi_flash->leds[0].flash_max_ua==1000000);
 	check(!flash_driver->remove(&f->spmiflashdev));
+	check(led_test_shared_sources(f,flash_driver));
+	if((r=led_fixture_dt(f))!=0)goto out;
 	free(f->spmiflashdev.data);f->spmiflashdev.data=NULL;
 	f->pwmdev.data=&f->lpg;
 	f->pwmdev.driver=pwm_driver;
