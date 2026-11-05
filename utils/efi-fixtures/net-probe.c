@@ -1235,7 +1235,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_udp4_protocol*remove_udp=NULL;
 	efi_guid remove_guid=EFI_UDP4_PROTOCOL_GUID;
 	if(!create_child(nic.udp4_binding,&remove_guid,
-		&remove_handle,(void**)&remove_udp,"create a NIC-removal child"))
+		&remove_handle,(void**)&remove_udp,"create a cancellation child"))
 		return EFI_DEVICE_ERROR;
 	efi_udp4_config_data remove_config={
 		.station_port=0,
@@ -1243,18 +1243,18 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.remote_port=NET_UDP_PORT,
 	};
 	if(!require(remove_udp->configure(remove_udp,&remove_config)==EFI_SUCCESS,
-		"configure the NIC-removal child"))return EFI_DEVICE_ERROR;
+		"configure the cancellation child"))return EFI_DEVICE_ERROR;
 	efi_event removal_event=NULL;
-	if(!create_event(&removal_event,"create a NIC-removal pending event"))return EFI_DEVICE_ERROR;
+	if(!create_event(&removal_event,"create a cancellation pending event"))return EFI_DEVICE_ERROR;
 	efi_udp4_completion_token removal_token={.event=removal_event,};
 	if(!require(remove_udp->receive(remove_udp,&removal_token)==EFI_SUCCESS,
-		"queue an operation before NIC removal"))return EFI_DEVICE_ERROR;
+		"queue an operation before cancellation"))return EFI_DEVICE_ERROR;
 	if(!require(remove_udp->cancel(remove_udp,NULL)==EFI_SUCCESS,
-		"cancel the NIC-removal pending operation"))return EFI_DEVICE_ERROR;
+		"cancel the pending operation"))return EFI_DEVICE_ERROR;
 	close_event(removal_event);
 	if(!require(remove_udp->configure(remove_udp,NULL)==EFI_SUCCESS,
-		"reset the NIC-removal test child"))return EFI_DEVICE_ERROR;
-	if(!destroy_child(nic.udp4_binding,remove_handle,"destroy the NIC-removal test child"))
+		"reset the cancellation test child"))return EFI_DEVICE_ERROR;
+	if(!destroy_child(nic.udp4_binding,remove_handle,"destroy the cancellation test child"))
 		return EFI_DEVICE_ERROR;
 	say("EFI network probe passed");
 	return EFI_SUCCESS;

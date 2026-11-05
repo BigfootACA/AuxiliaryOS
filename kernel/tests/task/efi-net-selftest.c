@@ -3,6 +3,7 @@
 #define TAG "efi-net-test"
 #include"../../uefi/providers/network/network-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"../../network/link/link-private.h"
 #include<kernel/core/driver.h>
 #include<kernel/net/ipv4.h>
 #include<stdint.h>
@@ -221,11 +222,16 @@ static int test_nic_xmit(net_device*,const void*,size_t){
 	return 0;
 }
 
-static void test_nic_removal(void){
+static void test_nic_removal(bool fail_tables){
 	static const net_device_ops ops={
 		.start_xmit=test_nic_xmit,
 	};
 	net_device*dev=netdev_alloc(0,"efirm0",&ops);
+	efi_domain*domain=NULL;
+	efi_net_state*state=NULL;
+	efi_net_child*held=NULL;
+	uintn_t token=0,event=0;
+	bool removed=false;
 	if(!check(dev!=NULL,"create a removable EFI network test NIC"))return;
 	dev->type=ARPHRD_ETHER;
 	dev->addr_len=6;
@@ -233,39 +239,64 @@ static void test_nic_removal(void){
 		netdev_put(dev);
 		return;
 	}
-	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain!=NULL,"create a removal-test EFI domain"))goto unregister;
-	if(!check(!efi_execution_tables_create(domain),"prepare removal-test EFI tables")){
+	int tables=fail_tables?ENOMEM:efi_execution_tables_create(domain);
+	if(fail_tables){
+		check(tables==ENOMEM,"inject table creation failure before token allocation");
 		goto unregister;
 	}
-	efi_net_state state={0};
-	state.domain=domain;
-	state.lock=mutex_initiator("efi-net-removal-test");
-	state.nic_lock=(spinlock)spinlock_initiator;
-	efi_net_request_queue queue={.state=&state};
-	uintn_t token=0;
-	efi_event token_event=0;
+	if(!check(!tables,"prepare removal-test EFI tables"))goto unregister;
+	if(!check(!efi_providers_refresh(domain),"discover the removable NIC in the real provider"))goto unregister;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	efi_net_nic*nic=NULL;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(candidate,l,efi_net_nic,node);
+		if(candidate->ifindex==dev->ifindex){nic=candidate;break;}
+	}
+	mutex_unlock(&state->lock);
+	if(!check(nic!=NULL,"real provider contains the removable NIC"))goto unregister;
 	if(!check(!efi_domain_allocate_pool(domain,efi_bs_data,
-		sizeof(efi_event)+sizeof(efi_status),&token),
+		sizeof(efi_udp4_completion_token),&token),
 		"allocate a removal completion token"))goto unregister;
-	memset((void*)mm_phys_to_virt(token),0,sizeof(efi_event)+sizeof(efi_status));
-	if(!check(!mm_copy_to_user(domain->mm,token,&token_event,sizeof(token_event)),
-		"initialize a guest-mapped removal completion token")){
-		goto unregister;
-	}
-	if(check(efi_net_test_abort_pending(domain,&queue)==EFI_SUCCESS&&
-			!efi_net_request_pending(&queue),
-			"NIC removal aborts the pending provider operation")&&
-		check(efi_net_test_remove_nic(domain,&state)==EFI_SUCCESS&&state.removed,
-			"EFI NIC removal marks the provider state removed"))state.removed=true;
+	memset((void*)mm_phys_to_virt(token),0,sizeof(efi_udp4_completion_token));
+	if(!check(!efi_net_create_child(domain,nic,EFI_NET_CHILD_UDP4,token),
+		"create an actual provider child for removal"))goto unregister;
+	efi_net_child*child=container_of(list_first(nic->children),efi_net_child,node);
+	uintn_t backing=child->backing;
+	held=efi_net_child_get(state,backing);
+	if(!check(held!=NULL,"retain the pending child during NIC removal"))goto unregister;
+	if(!check(!efi_event_create(domain,0,0,0,0,&event),"create removal completion event"))goto unregister;
+	efi_udp4_completion_token*completion=(void*)mm_phys_to_virt(token);
+	*completion=(efi_udp4_completion_token){.event=(void*)event,.status=EFI_NOT_READY};
+	mutex_lock_uninterruptible(&state->lock);
+	efi_status status=efi_net_request_begin(domain,&held->rx_queue,
+		EFI_NET_REQUEST_RECEIVE,token,0,0,0,NULL);
+	bool pending=efi_net_request_pending(&held->rx_queue);
+	mutex_unlock(&state->lock);
+	if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;
+	removed=!netdev_unregister(dev);
+	check(removed,"unregister the real pending NIC");
+	check(!efi_providers_refresh(domain),"refresh the provider after netdev removal");
+	check(completion->status==EFI_ABORTED&&!efi_net_request_pending(&held->rx_queue)&&
+		!efi_event_check(domain,event),"real NIC removal aborts and signals its pending token");
+	efi_net_child*stale=efi_net_child_get(state,backing);
+	check(!stale,"removed NIC child interfaces are stale");
+	if(stale)efi_net_child_put(domain,state,stale);
+	efi_net_child_put(domain,state,held);
+	held=NULL;
+	check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)!=EFI_SUCCESS,
+		"removal releases child backing after its last pin");
 unregister:
 	if(domain){
+		if(held)efi_net_child_put(domain,state,held);
+		if(event)(void)efi_event_close(domain,event);
 		if(token)check(!efi_domain_free_pool(domain,token),
 			"release the removal completion token");
-		check(!efi_domain_destroy(domain),"destroy the removal-test EFI domain");
-		efi_domain_unref(domain);
+		destroy_domain(domain);
 	}
-	check(netdev_unregister(dev)==0,"unregister the removable EFI network test NIC");
+	if(!removed)check(!netdev_unregister(dev),"unregister the removable EFI network test NIC");
 	netdev_put(dev);
 }
 
@@ -372,6 +403,10 @@ static void test_nonowned_vlan(void){
 		args[0]=nic.vlan_interface;
 		check(efi_net_vlan(domain,&nic,EFI_NET_VLAN_REMOVE,args)==EFI_SUCCESS,
 			"VLAN removal does not destroy a non-owned interface");
+		net_device*existing=netdev_get_by_name("efivl27");
+		check(existing&&netdev_vlan_configured(dev,27)&&link_vlan_priority(existing)==3,
+			"non-owned VLAN remains registered with the configured priority");
+		if(existing)netdev_put(existing);
 	}
 done:
 	check(!efi_domain_destroy(domain),"destroy the VLAN-test EFI domain");
@@ -440,7 +475,8 @@ static int net_selftest(void){
 	log_info("EFI network test phase: restricted native fixture");
 	native_test(true);
 	log_info("EFI network test phase: NIC removal");
-	test_nic_removal();
+	test_nic_removal(true);
+	test_nic_removal(false);
 	log_info("EFI network test phase: child method lifetime");
 	test_child_method_removal_lifetime();
 	log_info("EFI network test phase: route snapshot");

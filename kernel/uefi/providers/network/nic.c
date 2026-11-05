@@ -471,14 +471,6 @@ static void child_abort(efi_domain*domain,efi_net_child*child){
 	}
 }
 
-efi_status efi_net_test_abort_pending(
-	efi_domain*domain,efi_net_request_queue*queue
-){
-	if(!domain||!queue)return EFI_INVALID_PARAMETER;
-	efi_net_request_abort_all(domain,queue,EFI_ABORTED);
-	return EFI_SUCCESS;
-}
-
 void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child){
 	if(!child)return;
 	efi_net_nic*nic=child->nic;
@@ -497,23 +489,6 @@ void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child
 		free(child);
 	}
 	efi_net_nic_put(domain,state,nic);
-}
-
-efi_status efi_net_test_remove_nic(
-	efi_domain*domain,efi_net_state*state
-){
-	if(!domain||!state||state->quiescing)return EFI_NOT_STARTED;
-	mutex_lock_uninterruptible(&state->lock);
-	state->removed=true;
-	while(state->nics){
-		container_val(nic,list_first(state->nics),efi_net_nic,node);
-		uintn_t flags=spinlock_lock_irqsave(&state->nic_lock);
-		list_obj_strip(&state->nics,&nic->node);
-		spinlock_unlock_irqrestore(&state->nic_lock,flags);
-		efi_net_nic_destroy(domain,state,nic);
-	}
-	mutex_unlock(&state->lock);
-	return EFI_SUCCESS;
 }
 
 bool efi_net_capable(efi_net_state*state,uint32_t capability){

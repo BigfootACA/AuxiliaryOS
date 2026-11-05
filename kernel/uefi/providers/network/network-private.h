@@ -349,12 +349,6 @@ extern void efi_net_arp_pump(efi_net_child*child);
 extern efi_net_request*efi_net_request_head(efi_net_request_queue*queue);
 extern bool efi_net_request_pending(efi_net_request_queue*queue);
 extern void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_status status);
-extern efi_status efi_net_test_abort_pending(
-	efi_domain*domain,efi_net_request_queue*queue
-);
-extern efi_status efi_net_test_remove_nic(
-	efi_domain*domain,efi_net_state*state
-);
 extern efi_status efi_net_test_route_snapshot(
 	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity
 );
