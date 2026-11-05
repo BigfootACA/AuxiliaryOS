@@ -45,22 +45,26 @@ static int ci_host_phy_get(ci_hdrc*ci,phy**out){
 	return r;
 }
 
-int ci_host_phy_start(ci_hdrc*ci,phy_mode mode){
+int ci_host_phy_prepare(ci_hdrc*ci){
+	phy*lane=NULL;
+	return ci_host_phy_get(ci,&lane);
+}
+
+int ci_host_phy_power_on(ci_hdrc*ci){
 	ci_host*h=ci?ci->host:NULL;
 	phy*lane=NULL;
 	int r;
 	if(unlikely(!h))RET(EINVAL);
 	if((r=ci_host_phy_get(ci,&lane)))return r;
 	if(!lane)return 0;
-	/* ULPI register access needs the PHY's reference clock, so power it first. */
-	if(h->phy_powered)return phy_set_mode(lane,mode,0);
+	if(h->phy_powered)return 0;
 	if((r=phy_init(lane)))return r;
 	if((r=phy_power_on(lane))){
 		phy_exit(lane);
 		return r;
 	}
 	h->phy_powered=true;
-	return phy_set_mode(lane,mode,0);
+	return 0;
 }
 
 void ci_host_phy_stop(ci_hdrc*ci){
@@ -108,6 +112,13 @@ int ci_host_probe(device*dev,ci_hdrc*ci){
 	return 0;
 }
 
+static int ci_host_reset_done(ehci_controller*ehci){
+	ci_host*h=(ci_host*)((uint8_t*)ehci - offsetof(ci_host,ehci));
+	int r;
+	if(h->ci->reset_done&&(r=h->ci->reset_done(h->ci)))return r;
+	return ci_core_host_config(h->ci);
+}
+
 int ci_host_start(ci_hdrc*ci){
 	ci_host*h=ci?ci->host:NULL;
 	volatile uint8_t*base;
@@ -120,13 +131,10 @@ int ci_host_start(ci_hdrc*ci){
 	base=ci->base+CI_CAP_OFFSET;
 	length=ci->base_length-CI_CAP_OFFSET;
 	name=ci->dev->id[0]?ci->dev->id:"chipidea-host";
-	r=ci_host_phy_start(ci,PHY_MODE_USB_HOST);
-	/* A child ULPI PHY may still be probing; EHCI can start without it. */
-	if(r&&r!=EPROBE_DEFER&&r!=ENODEV)return r;
-	if((r=ci_core_host_mode(ci)))goto fail;
+	if((r=ci_host_phy_prepare(ci)))return r;
 	if((r=ehci_controller_init(
 		&h->ehci,ci->dev,NULL,(void*)base,length,name,
-		false,false,true,false
+		false,false,true,false,ci_host_reset_done
 	)))goto fail;
 	h->active=true;
 	return 0;
@@ -139,7 +147,10 @@ int ci_host_stop(ci_hdrc*ci){
 	ci_host*h=ci?ci->host:NULL;
 	int r;
 	if(unlikely(!h))RET(EINVAL);
-	if(!h->active)return 0;
+	if(!h->active){
+		ci_host_phy_stop(ci);
+		return 0;
+	}
 	if((r=ehci_controller_destroy(&h->ehci)))return r;
 	h->active=false;
 	ci_host_phy_stop(ci);

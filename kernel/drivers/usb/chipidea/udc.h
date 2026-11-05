@@ -178,6 +178,7 @@ extern int ci_core_hw_ep_count(ci_hdrc*ci,unsigned*count);
 extern int ci_core_controller_reset(ci_hdrc*ci);
 extern int ci_core_device_mode(ci_hdrc*ci);
 extern int ci_core_host_mode(ci_hdrc*ci);
+extern int ci_core_host_config(ci_hdrc*ci);
 extern int ci_core_device_reset(ci_hdrc*ci);
 
 extern int ci_udc_control_setup(ci_gadget*g);

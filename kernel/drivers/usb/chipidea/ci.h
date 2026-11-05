@@ -178,7 +178,8 @@ extern int ci_host_remove(device*dev,ci_hdrc*ci);
 extern int ci_host_start(ci_hdrc*ci);
 extern int ci_host_stop(ci_hdrc*ci);
 extern int ci_host_vbus(ci_hdrc*ci,bool on);
-extern int ci_host_phy_start(ci_hdrc*ci,phy_mode mode);
+extern int ci_host_phy_prepare(ci_hdrc*ci);
+extern int ci_host_phy_power_on(ci_hdrc*ci);
 extern int ci_host_phy_set_mode(ci_hdrc*ci,phy_mode mode);
 extern void ci_host_phy_stop(ci_hdrc*ci);
 

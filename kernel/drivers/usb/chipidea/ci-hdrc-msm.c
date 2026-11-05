@@ -121,6 +121,7 @@ static const reset_controller_ops ci_hdrc_msm_reset_ops={
 int ci_hdrc_msm_reset_config(ci_hdrc*ci){
 	int r=ci_hw_phymode_ulpi(ci);
 	if(r)return r;
+	if((r=ci_host_phy_power_on(ci)))return r;
 	if(device_trace_probe_enabled(ci->dev))device_trace_probe_printf(ci->dev,
 		"ULPI after controller reset: function=%#x power=%#x misc=%#x",
 		ci_ulpi_read(ci,0x04),ci_ulpi_read(ci,0x88),ci_ulpi_read(ci,0x96));

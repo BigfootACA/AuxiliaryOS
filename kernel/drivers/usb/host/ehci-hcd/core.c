@@ -121,6 +121,7 @@ int ehci_start(usb_hcd*hcd){
 	if((r=ehci_halt(ehci))!=0)return r;
 	ehci_writel(ehci,EHCI_OP_COMMAND,EHCI_CMD_RESET);
 	if((r=ehci_wait(ehci,EHCI_OP_COMMAND,EHCI_CMD_RESET,0,100))!=0)return r;
+	if(ehci->reset_done&&(r=ehci->reset_done(ehci)))return r;
 	if(ehci->quark&&ehci->op+0x88U<=ehci->base+ehci->length)
 		ehci_writel(ehci,0x84U,0x007f007fU);
 	ehci_init_schedules(ehci);

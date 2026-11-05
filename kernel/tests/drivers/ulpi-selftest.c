@@ -130,6 +130,8 @@ typedef struct ci_io_mock{
 	uint8_t ulpi[256];
 	uint32_t viewport;
 	bool stuck_wakeup,stuck_run;
+	bool require_power,powered;
+	unsigned unpowered_accesses;
 	unsigned viewport_writes;
 }ci_io_mock;
 
@@ -148,6 +150,11 @@ static void ci_io_write(void*context,volatile void*address,uint32_t value){
 	if(offset==0x170U){
 		uint8_t reg=(uint8_t)(value>>16);
 		mock->viewport_writes++;
+		if(mock->require_power&&!mock->powered){
+			mock->unpowered_accesses++;
+			mock->viewport=CI_ULPI_WAKEUP|CI_ULPI_RUN;
+			return;
+		}
 		if(value&CI_ULPI_WAKEUP)
 			mock->viewport=mock->stuck_wakeup?CI_ULPI_WAKEUP:0;
 		if(value&CI_ULPI_RUN){
@@ -295,35 +302,58 @@ static void test_por_and_ahb(void){
 
 typedef struct ci_phy_mock{
 	ci_hdrc*ci;
-	unsigned modes,powers;
+	unsigned modes,powers,inits,exits,power_ons,power_offs;
+	int init_error,power_error,mode_error;
 	uint32_t mode_register;
 }ci_phy_mock;
+
+static int ci_phy_init(phy*lane){
+	ci_phy_mock*state=lane->private;
+	if(state->init_error)return state->init_error;
+	state->inits++;
+	return 0;
+}
+
+static void ci_phy_exit(phy*lane){
+	ci_phy_mock*state=lane->private;
+	state->exits++;
+}
 
 static int ci_phy_mode(phy*lane,phy_mode mode,unsigned submode){
 	ci_phy_mock*state=lane->private;
 	(void)submode;
 	state->modes++;
+	if(state->mode_error)return state->mode_error;
 	state->mode_register=ci_io_read(state->ci->io_context,state->ci->op+CI_OP_USBMODE);
 	return ci_ulpi_write(state->ci,0x96,mode==PHY_MODE_USB_DEVICE?3:0);
 }
 
 static int ci_phy_power_on(phy*lane){
 	ci_phy_mock*state=lane->private;
+	ci_io_mock*mock=state->ci->io_context;
+	if(state->power_error)return state->power_error;
 	state->powers++;
+	state->power_ons++;
+	mock->powered=true;
 	return 0;
 }
 
 static void ci_phy_power_off(phy*lane){
 	ci_phy_mock*state=lane->private;
+	ci_io_mock*mock=state->ci->io_context;
 	state->powers--;
+	state->power_offs++;
+	mock->powered=false;
 }
 
 static const phy_ops ci_phy_ops={
+	.init=ci_phy_init,.exit=ci_phy_exit,
 	.set_mode=ci_phy_mode,.power_on=ci_phy_power_on,.power_off=ci_phy_power_off,
 };
 
 static void test_reset_config(void){
 	static uint32_t memory[0x100];
+	static ci_gadget gadget;
 	static device dev;
 	static phy lane;
 	static phy_provider provider;
@@ -352,36 +382,52 @@ static void test_reset_config(void){
 	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb@1000")};
 	ci_io_init(&mock,(uint8_t*)memory,sizeof(memory));
 	memory[CI_CAP_OFFSET/4]=0x40;
-	check(!ci_hdrc_map(&ci)&&!ci_hdrc_msm_reset_config(&ci),
-		"configure ULPI and external VBUS before controller reset");
-	check(!ci_core_device_mode(&ci)&&!(memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
-		!(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)&&
-		(mock.ulpi[0x04]&0x18)==0x10,
-		"controller reset loses the initial PHY mode and session override");
-	ci.reset_done=ci_hdrc_msm_reset_config;
-	check(!ci_core_device_mode(&ci)&&
-		(memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
-		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI&&
-		(memory[0xa0/4]&CI_MSM_HS_PHY_SESS_VLD_CTRL_EN)&&
-		!(mock.ulpi[0x04]&0x18),
-		"restore PHY mode and both session-valid controls after reset");
-	check(!ci_core_host_mode(&ci)&&
-		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI,
-		"restore the PHY mode on subsequent role resets too");
+	check(!ci_hdrc_map(&ci)&&!ci_host_probe(&dev,&ci),"map the controller and PHY lifecycle");
+	mock.require_power=true;
+	check(ci_ulpi_read(&ci,4)==ETIMEDOUT&&mock.unpowered_accesses==1,
+		"the viewport rejects ULPI access while the PHY is unpowered");
+	mock.unpowered_accesses=0;
 	lane=(phy){.dev=&dev,.ops=&ci_phy_ops,.private=&state,
 		.of_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy"),.of_node_valid=true};
 	provider=(phy_provider){.dev=&dev,.phys=lanes,.count=1,.cells=0};
-	check(!phy_provider_register(&provider)&&!ci_host_probe(&dev,&ci)&&
-		!ci_host_phy_start(&ci,PHY_MODE_USB_DEVICE),"start the PHY before UDC publication");
-	check(!ci_core_device_mode(&ci)&&state.modes==2&&state.powers==1&&
+	check(!phy_provider_register(&provider)&&!ci_host_phy_prepare(&ci)&&
+		!state.inits&&!state.powers,"resolve the provider without powering the PHY");
+	ci.reset_done=ci_hdrc_msm_reset_config;
+	state.init_error=EIO;
+	check(ci_core_device_mode(&ci)==EIO&&!state.powers&&!lane.init_count,
+		"propagate reset-time PHY initialization failure");
+	state.init_error=0,state.power_error=EIO;
+	check(ci_core_device_mode(&ci)==EIO&&!state.powers&&!lane.init_count&&
+		state.inits==state.exits,"balance initialization on reset-time power failure");
+	state.power_error=0;
+	check(!ci_core_device_mode(&ci)&&state.modes==1&&state.powers==1&&
 		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_DC&&mock.ulpi[0x96]==3,
-		"restore external PHY VBUS after selecting device mode without an extra power vote");
-	check(!ci_core_host_mode(&ci)&&state.modes==3&&state.powers==1&&
+		"reset initializes and powers a cold PHY before selecting device mode");
+	check((memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
+		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI&&
+		(memory[0xa0/4]&CI_MSM_HS_PHY_SESS_VLD_CTRL_EN)&&!(mock.ulpi[0x04]&0x18),
+		"restore PHY mode and both session-valid controls with normal signalling");
+	check(!ci_core_host_mode(&ci)&&state.modes==2&&state.powers==1&&
 		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_HC&&mock.ulpi[0x96]==0,
 		"reconfigure the PHY after selecting host mode too");
-	ci_host_phy_stop(&ci);
-	check(!ci_host_remove(&dev,&ci)&&!state.powers&&!phy_provider_unregister(&provider),
-		"release the PHY power and provider references after repeated resets");
+	memzero(&gadget,sizeof(gadget));
+	gadget.ci=&ci;
+	gadget.gadget.controller_data=&gadget;
+	check(!ci_gadget_ops.udc_stop(&gadget.gadget)&&!state.powers&&
+		!lane.init_count&&!lane.power_count&&state.inits==state.exits&&
+		state.power_ons==state.power_offs,"controller stop releases both PHY votes");
+	gadget.registered=true;
+	state.mode_error=EIO;
+	check(ci_gadget_ops.udc_start(&gadget.gadget,NULL)==EIO&&!state.powers&&
+		!lane.init_count&&!lane.power_count&&state.inits==state.exits,
+		"failed device-mode restoration cleans up reset-time PHY votes");
+	state.mode_error=0;
+	check(!ci_core_device_mode(&ci)&&state.power_ons==3&&lane.init_count==1&&
+		lane.power_count==1,"reset after controller stop reacquires exactly one PHY vote");
+	check(!ci_host_remove(&dev,&ci)&&!state.powers&&!lane.init_count&&
+		!lane.power_count&&state.inits==state.exits&&state.power_ons==state.power_offs&&
+		!mock.unpowered_accesses&&!phy_provider_unregister(&provider),
+		"remove balances repeated reset/stop cycles without unpowered ULPI accesses");
 }
 
 static void test_child_failure(void){

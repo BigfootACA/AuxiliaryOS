@@ -35,11 +35,11 @@ static int ci_role_default_start_device(void*context){
 	ci_hdrc*ci=context;
 	int r;
 	if(!ci)return EINVAL;
-	r=ci_host_phy_start(ci,PHY_MODE_USB_DEVICE);
+	r=ci_host_phy_prepare(ci);
 	/*
 	 * The PHY is a child of this controller and cannot probe before it, so
 	 * the first start runs ahead of the PHY provider. Publish the UDC only
-	 * after the PHY is up, as Linux would have done by deferring this probe.
+	 * after its provider exists; the reset callback powers it before ULPI I/O.
 	 */
 	if(r==EPROBE_DEFER||r==ENODEV){
 		if(!ci->role||!ci->role->phy_deferred)
@@ -47,17 +47,20 @@ static int ci_role_default_start_device(void*context){
 		if(ci->role)ci->role->phy_deferred=true;
 		return EPROBE_DEFER;
 	}
-	if(r)dev_warn(ci->dev,"device PHY start failed: %s",strerror(r));
-	else if(ci->role)ci->role->phy_deferred=false;
+	if(r)return r;
+	if(ci->role)ci->role->phy_deferred=false;
 	if(ci->gadget)return 0;
-	if((r=ci_gadget_register(ci->dev,ci)))return r;
+	if((r=ci_gadget_register(ci->dev,ci))){
+		ci_host_phy_stop(ci);
+		return r;
+	}
 	return 0;
 }
 
 /*
  * The device PHY probed after the role was started. Start the device role
- * again now that its child provider exists; that powers the PHY and publishes
- * the UDC only once both are ready.
+ * again now that its child provider exists, allowing UDC publication and its
+ * reset callback to initialize and power the PHY.
  */
 int ci_role_retry_phy(ci_role*r){
 	int err;

@@ -125,6 +125,7 @@ typedef struct ehci_controller{
 	uint8_t*base;
 	uint8_t*op;
 	size_t length;
+	int(*reset_done)(struct ehci_controller*ehci);
 	uint32_t hcs_params;
 	uint32_t hcc_params;
 	uint16_t version;
@@ -161,7 +162,8 @@ typedef struct ehci_controller{
 
 extern int ehci_controller_init(
 	ehci_controller*ehci,device*dev,pci_dev*pdev,void*base,size_t length,const char*name,
-	bool big_endian_mmio,bool big_endian_desc,bool has_tt,bool is_aspeed
+	bool big_endian_mmio,bool big_endian_desc,bool has_tt,bool is_aspeed,
+	int(*reset_done)(ehci_controller*ehci)
 );
 extern int ehci_controller_destroy(ehci_controller*ehci);
 extern int ehci_scan_ports(ehci_controller*ehci);

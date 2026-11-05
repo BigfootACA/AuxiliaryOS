@@ -4,7 +4,8 @@
 int ehci_controller_init(
 	ehci_controller*ehci,device*dev,pci_dev*pdev,
 	void*base,size_t length,const char*name,bool big_endian_mmio,
-	bool big_endian_desc,bool has_tt,bool is_aspeed
+	bool big_endian_desc,bool has_tt,bool is_aspeed,
+	int(*reset_done)(ehci_controller*ehci)
 ){
 	uint32_t capbase;
 	unsigned irq_flags;
@@ -22,6 +23,7 @@ int ehci_controller_init(
 	ehci->big_endian_desc=big_endian_desc;
 	ehci->has_tt=has_tt;
 	ehci->is_aspeed=is_aspeed;
+	ehci->reset_done=reset_done;
 	capbase=ehci_cap_readl(ehci,EHCI_CAP_LENGTH);
 	if(capbase==UINT32_MAX)RET(ENODEV);
 	caplength=capbase&0xffU;

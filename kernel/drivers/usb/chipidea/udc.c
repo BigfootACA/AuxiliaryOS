@@ -55,6 +55,7 @@ static int ci_gadget_stop_hardware(ci_gadget*g){
 	spinlock_lock(&g->gadget.state_lock);
 	g->gadget.speed=USB_SPEED_UNKNOWN;
 	spinlock_unlock(&g->gadget.state_lock);
+	ci_host_phy_stop(g->ci);
 	return r;
 }
 
@@ -221,14 +222,17 @@ static int ci_gadget_udc_start(usb_gadget*gadget,usb_gadget_driver*driver){
 	int r;
 	(void)driver;
 	if(unlikely(!g||!g->registered))RET(ENODEV);
-	if((r=ci_core_device_mode(g->ci)))return r;
-	if((r=ci_udc_activate(g,true)))return r;
+	if((r=ci_core_device_mode(g->ci)))goto fail;
+	if((r=ci_udc_activate(g,true)))goto fail;
 	g->active=true;
 	ci_gadget_configure_ep0(g);
 	ci_udc_control_reset(g,false);
-	if(ci_udc_write_reg(g,CI_OP_USBINTR,CI_IRQ_MASK))return EIO;
+	if((r=ci_udc_write_reg(g,CI_OP_USBINTR,CI_IRQ_MASK)))goto fail;
 	if(g->irq_registered)irq_enable(g->ci->irq);
 	return 0;
+fail:
+	ci_gadget_stop_hardware(g);
+	return r;
 }
 
 static int ci_gadget_udc_stop(usb_gadget*gadget){
