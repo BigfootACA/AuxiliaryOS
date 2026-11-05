@@ -110,8 +110,20 @@ bool uefi_loader_parse_image(
 		}
 		free(ret);
 	}
-	status=bs->handle_proto(li->device_handle,&gEfiSimpleFileSystemProtocolGuid,(void**)&fs);
-	if(unlikely(efi_error(status)))log_warn("open kernel device fs failed: %s",efi_strerr);
+	fs = NULL;
+	/* Network loaders may supply no device handle or filesystem protocol. */
+	if (li->device_handle) {
+		status = bs->handle_proto(
+			li->device_handle, &gEfiSimpleFileSystemProtocolGuid,
+			(void **)&fs
+		);
+		if (unlikely(efi_error(status))) {
+			fs = NULL;
+			if (status != efi_unsupported && status != efi_not_found)
+				log_warn("open kernel device fs failed: %s",
+					 efi_strerr);
+		}
+	}
 	/*
 	 * Firmware booting \EFI\BOOT\BOOTAA64.EFI as the removable media default
 	 * passes no load options at all, and there is nowhere to type any. A
