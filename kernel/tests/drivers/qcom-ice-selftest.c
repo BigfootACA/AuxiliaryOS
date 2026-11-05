@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"../../drivers/soc/qcom/ice/qcom-ice.h"
 #include<kernel/tests/selftest.h>
+#include<libfdt.h>
 
 static int qcom_ice_selftest(void){
 	qcom_ice ice={.provider=true,.ready=true,.hardware_supported=true};
 	uint32_t*registers=zalloc(QCOM_ICE_REG_ADVANCED_CONTROL+sizeof(*registers));
 	unsigned passed=0,failed=0;
+	uint8_t tree[1024];
+	fdt holder=tree;
+	device consumer={0};
+	int node,host;
 	if(!registers)return ENOMEM;
 	#define check(c,w) do{ \
 		if(c){ \
@@ -16,6 +21,27 @@ static int qcom_ice_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
+	if(fdt_create_empty_tree(tree,sizeof(tree))||
+		(node=fdt_add_subnode(tree,0,"crypto"))<0||
+		fdt_setprop_u32(tree,node,"phandle",1)||
+		(host=fdt_add_subnode(tree,0,"storage"))<0||
+		fdt_setprop_u32(tree,host,"qcom,ice",1)){
+		free(registers);
+		return EIO;
+	}
+	consumer.of=(of_node){.fdt=&holder,.node=host};
+	errno=0;
+	check(!qcom_ice_get(&consumer)&&errno==EPROBE_DEFER,
+		"enabled ICE waits for its provider");
+	node=fdt_path_offset(tree,"/crypto");
+	if(fdt_setprop_string(tree,node,"status","disabled")){
+		free(registers);
+		return EIO;
+	}
+	consumer.of.node=fdt_path_offset(tree,"/storage");
+	errno=0;
+	check(!qcom_ice_get(&consumer)&&errno==ENOENT,
+		"disabled optional ICE does not defer storage discovery");
 	spinlock_init(&ice.lock);
 	ice.base=(uint8_t*)registers;
 	ice.length=QCOM_ICE_REG_ADVANCED_CONTROL+sizeof(*registers);
