@@ -361,12 +361,17 @@ int timeout_main(int argc,char**argv){
 		pid_t target=foreground?command:-command;
 		close(notice[0]);
 		if(timeout_sleep(duration)<0)timeout_watchdog_error(notice[1],target);
-		/* The parent can reap the command and stop us as soon as we signal it. */
-		if(verbose)error_msg("sending signal %d to command '%s'",sig,argv[index]);
+		/*
+		 * The parent may kill this watchdog as soon as the command dies, so
+		 * record the timeout before delivering the signal that kills it.
+		 */
 		event='T';
 		(void)full_write(notice[1],&event,1);
+		if(verbose)error_msg("sending signal %d to command '%s'",sig,argv[index]);
 		if(kill(target,sig)<0){
 			if(errno!=ESRCH)timeout_watchdog_error(notice[1],target);
+			event='N';
+			(void)full_write(notice[1],&event,1);
 			exit(errno==ESRCH?0:125);
 		}
 		if(kill_after>0.0){
