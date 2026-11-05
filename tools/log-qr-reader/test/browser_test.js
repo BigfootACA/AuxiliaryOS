@@ -124,11 +124,73 @@ async function main() {
 			await sleep(100);
 		}
 		assert(ready, 'page loaded: ' + target.url + '\n' + logs.join('\n'));
+
+		const paused = await evaluate(`(() => {
+			const button = document.getElementById('btn-pause');
+			button.click();
+			return {
+				pressed: button.getAttribute('aria-pressed'),
+				label: button.getAttribute('aria-label'),
+				dimmed: document.getElementById('scan').classList.contains('paused'),
+				status: document.getElementById('status-text').textContent,
+				videoPaused: document.getElementById('camera').paused,
+			};
+		})()`);
+		assert.strictEqual(paused.pressed, 'true', 'pause button reflects the paused state');
+		assert.strictEqual(paused.label, 'Resume', 'pause button offers resume while paused');
+		assert(paused.dimmed, 'paused scan view is dimmed');
+		assert.strictEqual(paused.status, 'Paused', 'status reports the paused state');
+		assert(paused.videoPaused, 'pause stops the camera preview');
+		const resumed = await evaluate(`(() => {
+			const button = document.getElementById('btn-pause');
+			button.click();
+			return {
+				pressed: button.getAttribute('aria-pressed'),
+				dimmed: document.getElementById('scan').classList.contains('paused'),
+				status: document.getElementById('status-text').textContent,
+			};
+		})()`);
+		assert.strictEqual(resumed.pressed, 'false', 'resume clears the paused state');
+		assert(!resumed.dimmed && resumed.status !== 'Paused', 'resume restores the scan view');
+
+		const focus = await evaluate(`(() => {
+			window.ui.setFocusAvailable(true);
+			let detail = null;
+			window.addEventListener('ui:focus', (e) => { detail = e.detail; }, { once: true });
+			document.getElementById('scan').dispatchEvent(new MouseEvent('click', {
+				bubbles: true, clientX: innerWidth / 2, clientY: innerHeight / 2,
+			}));
+			const ring = document.getElementById('focus-ring');
+			return { hidden: ring.hidden, left: ring.style.left, top: ring.style.top, detail };
+		})()`);
+		assert(!focus.hidden, 'tap focus shows the focus ring');
+		assert(focus.detail && focus.detail.x > 0 && focus.detail.x < 1 && focus.detail.y > 0 && focus.detail.y < 1,
+			'tap focus reports viewport fractions: ' + JSON.stringify(focus.detail));
+
+		await evaluate(`(() => {
+			Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+			document.dispatchEvent(new Event('visibilitychange'));
+		})()`);
+		assert(await evaluate("document.getElementById('camera').srcObject === null"),
+			'backgrounding releases the camera');
+		await evaluate(`(() => {
+			delete document.hidden;
+			document.dispatchEvent(new Event('visibilitychange'));
+		})()`);
+		let recovered = false;
+		for (let i = 0; i < 100 && !recovered; i++) {
+			await sleep(100);
+			recovered = await evaluate("!!document.getElementById('camera').srcObject");
+		}
+		assert(recovered, 'returning to the foreground reopens the camera');
+
 		for (let i = 0; i < 180; i++) {
 			await sleep(500);
 			state = await evaluate(`(() => ({
 				status: document.getElementById('status-text').textContent,
-				done: !document.getElementById('result').hidden,
+				done: !document.getElementById('btn-open').disabled,
+				left: !document.getElementById('result').hidden,
+				percent: document.getElementById('percent').textContent,
 				session: document.getElementById('session-id').textContent,
 				stats: document.getElementById('stats-line').textContent,
 				bytes: document.getElementById('log').textContent.length,
@@ -138,6 +200,18 @@ async function main() {
 			if (state.done) { done = true; break; }
 		}
 		assert(done, 'page completed; last state ' + JSON.stringify(state) + '\n' + logs.join('\n'));
+		assert(!state.left, 'completion stays on the scan view until the user opens the log');
+		assert.strictEqual(state.percent, '100%', 'progress is 100% exactly at completion');
+		await evaluate("document.getElementById('btn-open').click()");
+		const scroll = await evaluate(`(() => {
+			const body = document.querySelector('.result-body');
+			const before = body.scrollTop;
+			body.scrollTop = body.scrollHeight;
+			return { visible: !document.getElementById('result').hidden, can: body.scrollHeight > body.clientHeight,
+				moved: body.scrollTop > before };
+		})()`);
+		assert(scroll.visible, 'result view opens from the button');
+		assert(scroll.can && scroll.moved, 'result view scrolls: ' + JSON.stringify(scroll));
 		const text = await evaluate("document.getElementById('log').textContent");
 		assert(text.includes(payload.toString('utf8').trim().split('\n').pop()),
 			'decoded log contains the last payload line');

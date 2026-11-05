@@ -5,6 +5,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.WindowManager;
@@ -41,6 +43,7 @@ public class MainActivity extends Activity {
 			.build();
 
 		webView = new WebView(this);
+		webView.setBackgroundColor(Color.BLACK);
 		WebSettings settings = webView.getSettings();
 		settings.setJavaScriptEnabled(true);
 		settings.setDomStorageEnabled(true);
@@ -56,6 +59,12 @@ public class MainActivity extends Activity {
 			}
 		});
 		webView.setWebChromeClient(new WebChromeClient() {
+			// WebView draws a grey play button for <video> until frames arrive; show nothing instead.
+			@Override
+			public Bitmap getDefaultVideoPoster() {
+				return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+			}
+
 			@Override
 			public void onPermissionRequest(final PermissionRequest request) {
 				runOnUiThread(() -> {
@@ -136,6 +145,18 @@ public class MainActivity extends Activity {
 			}
 		}
 		pendingSave = null;
+	}
+
+	@Override
+	protected void onPause() {
+		if (webView != null) webView.onPause();
+		super.onPause();
+	}
+
+	@Override
+	protected void onResume() {
+		super.onResume();
+		if (webView != null) webView.onResume();
 	}
 
 	@Override

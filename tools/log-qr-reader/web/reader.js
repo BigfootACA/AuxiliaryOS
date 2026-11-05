@@ -198,6 +198,7 @@
 			this.direct = new Set();
 			this.parity = new Map();
 			this.recovered = new Set();
+			this.basis = new Map();
 			this.accepted = 0;
 			this.rejected = 0;
 			this.badCrc = 0;
@@ -225,19 +226,49 @@
 			if (!this._merge(h)) return { status: 'conflict' };
 			const index = h.blockIndex;
 			if (index < h.sourceCount) {
-				if (this.blocks.has(index)) return { status: 'duplicate', complete: this.complete() };
+				if (this.direct.has(index)) return { status: 'duplicate', complete: this.complete() };
 				this.blocks.set(index, frame.data);
 				this.direct.add(index);
 				this.recovered.delete(index);
 				this.accepted++;
+				const innovative = this._addEquation([index]);
 				this._trySolve();
-				return { status: 'accepted', kind: 'source', complete: this.complete() };
+				return { status: 'accepted', kind: 'source', innovative, complete: this.complete() };
 			}
 			if (this.parity.has(index)) return { status: 'duplicate', complete: this.complete() };
 			this.parity.set(index, frame.data);
 			this.accepted++;
+			const innovative = this._addEquation(
+				selectBlocks(h.sessionId, index - h.sourceCount, h.sourceCount, h.degree));
 			this._trySolve();
-			return { status: 'accepted', kind: 'parity', complete: this.complete() };
+			return { status: 'accepted', kind: 'parity', innovative, complete: this.complete() };
+		}
+
+		// Incremental GF(2) elimination over the source blocks: rank() counts the independent
+		// blocks received so far, so it is exactly sourceCount when reassembly becomes possible.
+		_addEquation(sources) {
+			const words = (this.header.sourceCount + 31) >>> 5;
+			const v = new Uint32Array(words);
+			for (const b of sources) v[b >>> 5] ^= 1 << (b & 31);
+			for (;;) {
+				let pivot = -1;
+				for (let w = 0; w < words; w++) {
+					if (!v[w]) continue;
+					pivot = (w << 5) + (31 - Math.clz32(v[w] & -v[w]));
+					break;
+				}
+				if (pivot < 0) return false;
+				const row = this.basis.get(pivot);
+				if (!row) {
+					this.basis.set(pivot, v);
+					return true;
+				}
+				for (let w = 0; w < words; w++) v[w] ^= row[w];
+			}
+		}
+
+		rank() {
+			return this.basis.size;
 		}
 
 		missing() {
@@ -256,6 +287,7 @@
 			const missing = this.missing();
 			if (!missing.length) return true;
 			if (this.parity.size < missing.length) return false;
+			if (this.rank() === this.header.sourceCount) return this._solve(missing);
 			if (this.parity.size < missing.length + PARITY_OVERHEAD &&
 				this.parity.size - this.lastAttempt < 2 && this.lastAttempt)
 				return false;
@@ -331,12 +363,13 @@
 
 		progress() {
 			const h = this.header;
-			if (!h) return { received: 0, total: 0, needed: 0, missing: [], recovered: [], parity: 0 };
+			if (!h) return { received: 0, rank: 0, total: 0, needed: 0, missing: [], recovered: [], parity: 0 };
 			const missing = this.missing();
 			const recovered = [];
 			for (const i of this.recovered) if (this.blocks.has(i) && !this.direct.has(i)) recovered.push(i);
 			return {
 				received: h.sourceCount - missing.length,
+				rank: this.complete() ? h.sourceCount : this.rank(),
 				total: h.blockCount,
 				needed: h.sourceCount,
 				missing,
@@ -373,7 +406,10 @@
 		const ui = window.ui;
 		const canvas = document.createElement('canvas');
 		const ctx = canvas.getContext('2d', { willReadFrequently: true });
+		// Keep the element invisible until real frames play, so WebView never shows its placeholder poster.
+		video.addEventListener('playing', () => video.classList.add('live'));
 		let stream = null, track = null, detector = null, detectorBroken = false, detectorMisses = 0;
+		let caps = {}, focusTimer = 0;
 		let assembler = new SessionAssembler();
 		let paused = false, scanning = false, raf = 0, lastScan = 0;
 		let frames = 0, fps = 0, completed = false, currentId = null;
@@ -408,6 +444,7 @@
 			ui.setSession(label(assembler.header.sessionId));
 			ui.setProgress({
 				received: p.received,
+				rank: p.rank,
 				total: p.total,
 				needed: p.needed,
 				fps,
@@ -456,7 +493,6 @@
 				const result = await assembler.finalize();
 				ui.setProgress(Object.assign(assembler.progress(), { fps, missing: [], recovered: [] }));
 				ui.complete({ text: result.text, meta: result.meta });
-				stopCamera();
 			} catch (e) {
 				completed = false;
 				scanning = !!stream;
@@ -526,11 +562,19 @@
 			video.muted = true;
 			try { await video.play(); } catch (e) { /* frames may still arrive */ }
 			track = stream.getVideoTracks()[0] || null;
-			let caps = {};
+			if (track) track.addEventListener('ended', () => {
+				if (track && track.readyState === 'ended') {
+					stopCamera();
+					if (!document.hidden && ui.scanVisible()) startCamera();
+				}
+			});
+			if (paused) video.pause();
 			try { caps = track && track.getCapabilities ? track.getCapabilities() : {}; } catch (e) { caps = {}; }
 			ui.setTorchAvailable(!!(caps && caps.torch));
-			scanning = true;
-			status('scanning');
+			ui.setFocusAvailable(supportsFocus());
+			continuousFocus();
+			scanning = !completed;
+			if (scanning) status('scanning');
 			raf = requestAnimationFrame(scan);
 			return true;
 		}
@@ -538,10 +582,51 @@
 		function stopCamera() {
 			scanning = false;
 			cancelAnimationFrame(raf);
+			clearTimeout(focusTimer);
 			if (stream) for (const t of stream.getTracks()) t.stop();
 			stream = null;
 			track = null;
+			caps = {};
+			video.classList.remove('live');
 			video.srcObject = null;
+		}
+
+		const has = (key, value) => Array.isArray(caps[key]) && caps[key].includes(value);
+		const supportsFocus = () => has('focusMode', 'continuous') || has('focusMode', 'single-shot') || 'pointsOfInterest' in caps;
+
+		function applyCamera(settings) {
+			if (!track || !track.applyConstraints) return Promise.resolve(false);
+			return track.applyConstraints({ advanced: [settings] }).then(() => true, () => false);
+		}
+
+		function continuousFocus() {
+			const settings = {};
+			if (has('focusMode', 'continuous')) settings.focusMode = 'continuous';
+			if (has('exposureMode', 'continuous')) settings.exposureMode = 'continuous';
+			if (Object.keys(settings).length) applyCamera(settings);
+		}
+
+		// x/y are fractions of the visible preview; the video is drawn with object-fit: cover, so map them
+		// back onto the sensor frame before handing them to the camera as a point of interest.
+		function focusAt(x, y) {
+			if (!track || !video.videoWidth) return;
+			const vw = video.videoWidth, vh = video.videoHeight;
+			const cw = video.clientWidth || vw, ch = video.clientHeight || vh;
+			const scale = Math.max(cw / vw, ch / vh);
+			const px = Math.min(1, Math.max(0, ((x * cw - (cw - vw * scale) / 2) / scale) / vw));
+			const py = Math.min(1, Math.max(0, ((y * ch - (ch - vh * scale) / 2) / scale) / vh));
+			const settings = {};
+			if ('pointsOfInterest' in caps) settings.pointsOfInterest = [{ x: px, y: py }];
+			if (has('focusMode', 'single-shot')) settings.focusMode = 'single-shot';
+			else if (has('focusMode', 'continuous')) settings.focusMode = 'continuous';
+			if (has('exposureMode', 'single-shot')) settings.exposureMode = 'single-shot';
+			if (!Object.keys(settings).length) return;
+			clearTimeout(focusTimer);
+			applyCamera(settings).then((ok) => {
+				if (!ok) return;
+				// Hold the tapped focus briefly, then let continuous autofocus follow the board again.
+				if (settings.focusMode === 'single-shot') focusTimer = setTimeout(continuousFocus, 3000);
+			});
 		}
 
 		function reset() {
@@ -552,8 +637,9 @@
 			fps = 0;
 			frameTimes.length = 0;
 			ui.setSession(null);
-			ui.setProgress({ received: 0, total: 0, needed: 0, fps: 0, missing: [], recovered: [] });
-			if (!stream) startCamera();
+			ui.setProgress({ received: 0, rank: 0, total: 0, needed: 0, fps: 0, missing: [], recovered: [] });
+			if (stream) scanning = true;
+			else startCamera();
 			status('waiting');
 		}
 
@@ -586,10 +672,25 @@
 
 		window.addEventListener('ui:pause', (e) => {
 			paused = !!(e.detail && e.detail.paused);
-			if (!paused) status('scanning');
+			if (paused) {
+				video.pause();
+			} else {
+				video.play().catch(() => {});
+				if (!completed) status(assembler.header ? 'scanning' : 'waiting');
+			}
+		});
+		// Android takes the camera away while the app is in the background and the old track
+		// stays frozen, so release it when hidden and open a fresh stream when visible again.
+		document.addEventListener('visibilitychange', () => {
+			if (document.hidden) stopCamera();
+			else if (ui.scanVisible() && !stream) startCamera();
 		});
 		window.addEventListener('ui:reset', reset);
 		window.addEventListener('ui:torch', (e) => setTorch(e.detail && e.detail.on));
+		window.addEventListener('ui:focus', (e) => e.detail && focusAt(e.detail.x, e.detail.y));
+		// The camera is only needed while the scan view is on screen.
+		window.addEventListener('ui:open', stopCamera);
+		window.addEventListener('ui:back', () => { if (!stream) startCamera(); });
 		window.addEventListener('ui:save', (e) => saveText(e.detail && e.detail.text));
 		window.addEventListener('ui:share', (e) => shareText(e.detail && e.detail.text));
 		window.addEventListener('ui:lang', () => {

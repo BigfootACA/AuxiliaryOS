@@ -171,6 +171,31 @@ function allIndices() {
 		console.log('PASS full set');
 	}
 
+	// Progress is the decoder rank: duplicates never move it, each frame moves it by at most one,
+	// and it reaches sourceCount exactly when the assembler completes (no jump from half to done).
+	for (let seed = 1; seed <= 8; seed++) {
+		let x = seed * 2654435761 >>> 0;
+		const order = [];
+		for (let n = 0; n < manifest.block_count * 3; n++) {
+			x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+			order.push(x % manifest.block_count);
+		}
+		const asm = new LogQR.SessionAssembler();
+		let last = 0;
+		for (const index of order) {
+			const r = asm.addFrame(decoded.get(index).frame);
+			const p = asm.progress();
+			if (r.status === 'duplicate') assert.strictEqual(p.rank, last, 'duplicate frame moved progress');
+			assert(p.rank >= last && p.rank <= last + 1, 'rank step ' + last + ' -> ' + p.rank);
+			assert.strictEqual(asm.complete(), p.rank === manifest.source_count, 'complete exactly at full rank');
+			last = p.rank;
+			if (asm.complete()) break;
+		}
+		assert(asm.complete(), 'random order completes, seed ' + seed);
+		assert.strictEqual((await asm.finalize()).text, payload.toString('utf8'));
+	}
+	console.log('PASS progress follows rank and completes exactly at 100%');
+
 	for (const mod of [3, 4, 5]) {
 		const drop = new Set();
 		for (let i = 0; i < manifest.source_count; i++) if (i % mod === 0) drop.add(i);

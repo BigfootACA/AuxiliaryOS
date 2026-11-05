@@ -3,15 +3,16 @@
 //
 // reader -> ui:
 //   ui.setSession(id | null)
-//   ui.setProgress({ received, total, needed, fps, missing: [indices], recovered: [indices] })
+//   ui.setProgress({ received, rank, total, needed, fps, missing: [indices], recovered: [indices] })
 //   ui.setStatus(key | text, vars)   // key from STRINGS (e.g. 'scanning'), otherwise shown verbatim
-//   ui.setTorchAvailable(bool)
+//   ui.setTorchAvailable(bool), ui.setFocusAvailable(bool)
+//   ui.paused(), ui.scanVisible()
 //   ui.complete({ text, meta: [[labelKey | label, value], ...] })   // reassembly verified
 //   ui.snackbar(key | text, vars)
 //   ui.t(key, vars) -> localized string, ui.lang() -> 'zh-Hans' | 'zh-Hant' | 'en'
 // ui -> reader (CustomEvent on window):
 //   "ui:pause" {detail:{paused}}, "ui:reset", "ui:torch" {detail:{on}}, "ui:save" {detail:{text}}, "ui:share" {detail:{text}}
-//   "ui:lang" {detail:{lang}}
+//   "ui:lang" {detail:{lang}}, "ui:focus" {detail:{x, y}} (fractions of the viewport), "ui:open", "ui:back"
 (function () {
 	'use strict';
 	const STRINGS = {
@@ -50,7 +51,7 @@
 
 	const $ = (id) => document.getElementById(id);
 	const state = {
-		total: 0, text: '', meta: [], filter: 'all', query: '', lang: 'en',
+		total: 0, text: '', meta: [], filter: 'all', query: '', lang: 'en', done: false, focus: false, ringTimer: 0,
 		status: ['waiting'], progress: { received: 0, total: 0, needed: 0, fps: 0, missing: [] },
 	};
 	const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
@@ -123,44 +124,65 @@
 		state.total = total;
 	}
 
+	// Progress is the decoder's rank: the number of independent blocks received out of the
+	// sourceCount needed. It grows by at most one per frame and reaches 100% exactly when the
+	// log can be reassembled.
+	const rankOf = (p) => Math.min(p.needed || 0, p.rank ?? p.received ?? 0);
+
 	function renderStats() {
 		const p = state.progress;
-		const need = p.needed || p.total || 0;
 		$('stats-line').textContent = t('stats', {
-			received: p.received || 0, needed: need, fps: (p.fps || 0).toFixed(1), missing: (p.missing || []).length,
+			received: rankOf(p), needed: p.needed || 0, fps: (p.fps || 0).toFixed(1),
+			missing: Math.max(0, (p.needed || 0) - rankOf(p)),
 		});
 	}
 
 	function setProgress(p) {
 		state.progress = p;
-		const total = p.total || 0;
-		if (total !== state.total) buildMap(total);
-		const need = p.needed || total;
-		const pct = need ? Math.min(100, Math.floor((p.received / need) * 100)) : 0;
+		const need = p.needed || 0;
+		if (need !== state.total) buildMap(need);
+		const rank = rankOf(p);
+		const pct = need ? Math.min(100, Math.floor((rank / need) * 100)) : 0;
 		$('ring').style.setProperty('--p', pct);
 		$('percent').textContent = pct + '%';
 		renderStats();
+		// One cell per needed block: blocks read directly, blocks solved from parity, and further
+		// independent parity equations that still wait to be solved.
 		const missing = new Set(p.missing || []);
 		const recovered = new Set(p.recovered || []);
 		const cells = $('block-map').children;
-		for (let i = 0; i < cells.length; i++)
-			cells[i].className = missing.has(i) ? '' : recovered.has(i) ? 'recovered' : 'ok';
-		if (p.received) $('hint').hidden = true;
+		let pending = Math.max(0, rank - (need - missing.size));
+		for (let i = 0; i < cells.length; i++) {
+			if (!missing.has(i)) cells[i].className = recovered.has(i) ? 'recovered' : 'ok';
+			else if (pending > 0) { cells[i].className = 'pending'; pending--; }
+			else cells[i].className = '';
+		}
+		if (rank) $('hint').hidden = true;
 	}
 
-	function renderStatus() { $('status-text').textContent = t(state.status[0], state.status[1]); }
+	const isPaused = () => $('btn-pause').getAttribute('aria-pressed') === 'true';
+
+	function renderStatus() {
+		// While paused the pause state wins over whatever the reader reports.
+		$('status-text').textContent = isPaused() && !state.done ? t('paused') : t(state.status[0], state.status[1]);
+	}
 	function setStatus(key, vars) { state.status = [key, vars]; renderStatus(); }
 
 	function setTorchAvailable(ok) { $('btn-torch').hidden = !ok; }
+	function setFocusAvailable(ok) { state.focus = !!ok; }
 
+	// Completion does not leave the scan view on its own; the user opens the log when ready.
 	function complete(result) {
 		state.text = result.text || '';
 		state.meta = result.meta || [];
+		state.done = true;
 		setStatus('done');
+		$('scan').classList.add('done');
 		$('btn-open').disabled = false;
+		$('btn-open').focus();
+		if (navigator.vibrate) navigator.vibrate(60);
 		renderMeta();
 		renderLog();
-		showResult(true);
 	}
 
 	function renderMeta() {
@@ -249,11 +271,25 @@
 	document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLangMenu(); });
 
 	$('btn-pause').addEventListener('click', (e) => {
-		const paused = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+		const paused = !isPaused();
 		e.currentTarget.setAttribute('aria-pressed', String(paused));
 		e.currentTarget.setAttribute('aria-label', t(paused ? 'resume' : 'pause'));
-		setStatus(paused ? 'paused' : 'scanning');
+		$('scan').classList.toggle('paused', paused);
+		renderStatus();
 		emit('ui:pause', { paused });
+	});
+	// Tap on the preview (not on the controls) to focus there.
+	$('scan').addEventListener('click', (e) => {
+		if (!state.focus || e.target.closest('button, .sheet, .top-bar, .menu')) return;
+		const ring = $('focus-ring');
+		ring.hidden = true;
+		ring.style.left = e.clientX + 'px';
+		ring.style.top = e.clientY + 'px';
+		void ring.offsetWidth;
+		ring.hidden = false;
+		clearTimeout(state.ringTimer);
+		state.ringTimer = setTimeout(() => { ring.hidden = true; }, 1500);
+		emit('ui:focus', { x: e.clientX / innerWidth, y: e.clientY / innerHeight });
 	});
 	$('btn-torch').addEventListener('click', (e) => {
 		const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
@@ -261,16 +297,18 @@
 		emit('ui:torch', { on });
 	});
 	$('btn-reset').addEventListener('click', () => {
+		state.done = false;
+		$('scan').classList.remove('done');
 		setSession(null);
 		buildMap(0);
-		setProgress({ received: 0, total: 0 });
+		setProgress({ received: 0, rank: 0, total: 0, needed: 0 });
 		$('btn-open').disabled = true;
 		$('hint').hidden = false;
 		setStatus('waiting');
 		emit('ui:reset');
 	});
-	$('btn-open').addEventListener('click', () => showResult(true));
-	$('btn-back').addEventListener('click', () => showResult(false));
+	$('btn-open').addEventListener('click', () => { showResult(true); emit('ui:open'); });
+	$('btn-back').addEventListener('click', () => { showResult(false); emit('ui:back'); });
 	$('btn-copy').addEventListener('click', async () => {
 		try { await navigator.clipboard.writeText(state.text); snackbar('copied'); }
 		catch { snackbar('copyFailed'); }
@@ -289,5 +327,8 @@
 	renderStatus();
 	renderStats();
 
-	window.ui = { setSession, setProgress, setStatus, setTorchAvailable, complete, snackbar, t, lang: () => state.lang, setLang };
+	window.ui = {
+		setSession, setProgress, setStatus, setTorchAvailable, setFocusAvailable, complete, snackbar, t,
+		lang: () => state.lang, setLang, paused: isPaused, scanVisible: () => !$('scan').hidden,
+	};
 })();
