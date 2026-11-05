@@ -45,6 +45,7 @@ typedef struct qcom_usb_hs_phy{
 	phy_provider provider;
 	phy_mode mode;
 	bool external_vbus;
+	bool vbus_assumed;
 	bool mode_valid;
 	bool ref_enabled;
 	bool sleep_enabled;

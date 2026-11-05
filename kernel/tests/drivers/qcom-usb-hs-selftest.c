@@ -320,8 +320,8 @@ static void test_mode_and_power(void){
 	clk_hw sleep_hw={.name="usb-hs-test-sleep",.ops=&hs_clk_ops,.private=&sleep_state};
 	clk ref={.hw=&ref_hw},sleep={.hw=&sleep_hw};
 	reset_controller reset_controller={.dev=&reset_dev,.ops=&hs_reset_ops,
-		.count=1,.private=&reset_state};
-	reset_control*reset=NULL;
+		.count=2,.private=&reset_state};
+	reset_control*reset=NULL,*block_reset=NULL;
 	regulator_dev*low_dev=NULL,*high_dev=NULL;
 	regulator*low=NULL,*high=NULL;
 	qcom_usb_hs_phy phy={0};
@@ -336,7 +336,9 @@ static void test_mode_and_power(void){
 	}
 	check(!reset_controller_register(&reset_controller),"register power reset provider");
 	reset=reset_control_get_from_provider(&reset_consumer,&reset_dev,0);
+	block_reset=reset_control_get_from_provider(&reset_consumer,&reset_dev,1);
 	phy.por_reset=reset;
+	phy.phy_reset=block_reset;
 	check(hs_regs_register(&reg_dev,"usb-hs-test-v1p8","usb-hs-test-v3p3",
 		&low_state,&high_state,&low_dev,&high_dev,&low,&high),
 		"register both PHY supplies");
@@ -349,17 +351,21 @@ static void test_mode_and_power(void){
 		(mock.registers[QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A)]&
 			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL),
 		"program external device VBUS mode");
+	check((mock.registers[QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A)]&
+			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT)&&phy.vbus_assumed,
+		"report VBUS valid without an extcon provider");
 	check(qcom_usb_hs_set_mode(&phy.lane,PHY_MODE_USB_HOST,0)==0&&
 		(mock.registers[QCOM_USB_HS_ULPI_CLR(QCOM_USB_HS_ULPI_MISC_A)]&
-			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL),
-		"program external host VBUS mode");
+			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL)&&
+		!phy.vbus_assumed,
+		"program external host VBUS mode and drop the assumed VBUS");
 	check(qcom_usb_hs_set_mode(&phy.lane,PHY_MODE_USB_DEVICE,0)==0&&
 		qcom_usb_hs_power_on(&phy.lane)==0&&
 		ref_state.enables==1&&sleep_state.enables==1&&low_state.enables==1&&
-		high_state.enables==1&&reset_state.resets==1&&
+		high_state.enables==1&&reset_state.resets==2&&
 		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC]==0x44&&
 		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+1]==0x6b,
-		"power on clocks, rails, init sequence and POR reset");
+		"power on clocks, rails, init sequence and both resets");
 	qcom_usb_hs_power_off(&phy.lane);
 	check(ref_state.disables==1&&sleep_state.disables==1&&
 		low_state.disables==1&&high_state.disables==1&&
@@ -368,7 +374,9 @@ static void test_mode_and_power(void){
 	hs_regs_release(low,high,low_dev,high_dev);
 	phy.v1p8=phy.v3p3=NULL;
 	if(reset)reset_control_put(reset);
+	if(block_reset)reset_control_put(block_reset);
 	phy.por_reset=NULL;
+	phy.phy_reset=NULL;
 	(void)reset_controller_unregister(&reset_controller);
 	free(phy.init_seq);
 	hs_unbind_transport(&phy,&controller);
