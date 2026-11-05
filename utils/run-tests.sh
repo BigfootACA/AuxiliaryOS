@@ -179,6 +179,7 @@ register_case(){
 	done
 	for group in $VALID_GROUPS;do
 		case "$name" in
+			memtestdbg) [ "$group" = memtest ]&&return;;
 			"$group"|"$group"-*)return;;
 		esac
 	done
