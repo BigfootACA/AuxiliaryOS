@@ -250,25 +250,33 @@ static int qcom_usb_hs_probe(device*dev){
 	if((r=qcom_usb_hs_parse_init_seq(dev,phy)))goto fail;
 	if(!(phy->ulpi=ulpi_get(dev))){
 		r=errno?:EPROBE_DEFER;
+		dev_warn(dev,"no ULPI transport yet, deferring: %s",strerror(r));
 		goto fail;
 	}
 	if(!(phy->ref_clk=clk_get(dev,"ref"))){
 		r=errno?:EPROBE_DEFER;
+		dev_warn(dev,"no ref clock yet, deferring: %s",strerror(r));
 		goto fail;
 	}
 	if(!(phy->sleep_clk=clk_get(dev,"sleep"))){
 		r=errno?:EPROBE_DEFER;
+		dev_warn(dev,"no sleep clock yet, deferring: %s",strerror(r));
 		goto fail;
 	}
 	if(!(phy->v1p8=regulator_get(dev,"v1p8"))){
 		r=errno?:EPROBE_DEFER;
+		dev_warn(dev,"no v1p8 supply yet, deferring: %s",strerror(r));
 		goto fail;
 	}
 	if(!(phy->v3p3=regulator_get(dev,"v3p3"))){
 		r=errno?:EPROBE_DEFER;
+		dev_warn(dev,"no v3p3 supply yet, deferring: %s",strerror(r));
 		goto fail;
 	}
-	if((r=qcom_usb_hs_get_resets(dev,phy)))goto fail;
+	if((r=qcom_usb_hs_get_resets(dev,phy))){
+		dev_warn(dev,"no PHY resets yet, deferring: %s",strerror(r));
+		goto fail;
+	}
 	tree=of_node_get_fdt(&dev->of);
 	if(tree&&fdt_getprop(tree,dev->of.node,"extcon",&length))phy->external_vbus=true;
 	phy->lane=(struct phy){
