@@ -237,6 +237,18 @@ static void width_matrix(struct width_fixture *f)
 			snprintf(message, sizeof(message), "%s binding %u controller width bits",
 				 c->name, binding);
 			check(enable, message);
+			snprintf(message, sizeof(message), "%s binding %u uses byte-packed compressed output",
+				 c->name, binding);
+			check(c->video ? ((dsi_read(d, DSI_VID_CFG0) >> 4) & 7U) == 3U :
+			      (dsi_read(d, DSI_CMD_CFG0) & 0xfU) == 8U, message);
+			if (!c->video) {
+				check(dsi_firmware_mode_valid(d, &d->timing),
+				      "adopt the byte-packed compressed command format");
+				dsi_write(d, DSI_CMD_CFG0, 9);
+				check(!dsi_firmware_mode_valid(d, &d->timing),
+				      "reject source-depth packing for a compressed command stream");
+				dsi_write(d, DSI_CMD_CFG0, 8);
+			}
 			if (c->video)
 				width_check_video_handoff(f);
 			snprintf(message, sizeof(message), "%s binding %u native clock requests",
@@ -353,6 +365,8 @@ static void width_transitions(struct width_fixture *f)
 	d->dsc = NULL;
 	dsi_reprogram_controller(d);
 	width_check_video_handoff(f);
+	check(((dsi_read(d, DSI_VID_CFG0) >> 4) & 7U) == 4U,
+	      "uncompressed 10bpc video retains RGB101010 packing");
 	check(!(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN) &&
 		!dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL) &&
 		dsi_read(d, DSI_ACTIVE_H) == ((2112U << 16) | 192U) &&

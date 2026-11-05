@@ -483,6 +483,61 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		check(qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge)==0&&transfer.count==4,
 			"subsequent flushes preserve brightness");
 		check(dsi_downstream_panel_disable(d)==0&&dsi_downstream_backlight_release(d)==0,"release delayed backlight");
+		check(fdt_delprop(tree,panel,"qcom,bl-update-flag")==0&&
+			fdt_delprop(tree,panel,"qcom,mdss-dsi-bl-dcs-type-ss")==0&&
+			fdt_setprop(tree,panel,"qcom,mdss-dsi-bl-inverted-dbv",NULL,0)==0&&
+			fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bl-max-level",3515)==0&&
+			fdt_setprop_u32(tree,panel,"qcom,mdss-brightness-max-level",4095)==0,
+			"describe an inverted DBV backlight with a scaled 12-bit range");
+		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
+		check(!dsi_downstream_backlight_init(d)&&!backlight_set_brightness(&d->backlight,2047),
+			"register and cache inverted DBV brightness");
+		transfer.count=0;
+		check(!dsi_downstream_panel_enable(d)&&transfer.count==4&&
+			transfer.first[3]==0x51&&transfer.second[3]==0x06&&transfer.third[3]==0xdd,
+			"send scaled inverted DBV brightness high byte first");
+		check(!dsi_downstream_panel_disable(d)&&!dsi_downstream_backlight_release(d),
+			"release inverted DBV backlight");
+		check(!fdt_delprop(tree,panel,"qcom,mdss-dsi-bl-inverted-dbv"),
+			"describe ordinary DCS brightness byte order");
+		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
+		check(!dsi_downstream_backlight_init(d)&&!backlight_set_brightness(&d->backlight,2047),
+			"register and cache ordinary DCS brightness");
+		transfer.count=0;
+		check(!dsi_downstream_panel_enable(d)&&transfer.count==4&&
+			transfer.first[3]==0x51&&transfer.second[3]==0xdd&&transfer.third[3]==0x06,
+			"preserve ordinary DCS brightness low byte first");
+		check(!dsi_downstream_panel_disable(d)&&!dsi_downstream_backlight_release(d),
+			"release ordinary DCS backlight");
+	}
+	{
+		uint8_t pps[128];
+		int panel=fdt_path_offset(tree,"/soc/panel");
+		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+
+		check(!fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bpp",30)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1116)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",2480)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-slice-width",558)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-slice-height",20)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-bit-per-component",10)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-mdp-transfer-time-us",6235)&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-bit-per-pixel",10),
+			"describe a 10bpc 10bpp DSC command panel");
+		memzero(d,sizeof(*d));
+		d->dev=&dev;
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		r=dsi_downstream_resolve(d);
+		check(!r&&d->dsc&&d->dsc->initial_offset==5632&&d->dsc->initial_scale_value==25&&
+			d->dsc->scale_decrement_interval==10&&d->dsc->scale_increment_interval==446,
+			"derive 10bpp scaling from the selected rate-control fullness");
+		check(!r&&d->downstream_transfer_time_us==6235&&d->downstream_refresh_rate==60,
+			"retain the command transfer budget and exact panel refresh rate");
+		check(!r&&d->dsc&&!display_dsc_pack_pps(d->dsc,pps)&&pps[21]==25&&pps[25]==10&&
+			pps[14]==2&&pps[15]==0xba&&pps[18]==1&&pps[19]==0xe0,
+			"encode decoder scale, chunk and delay fields for the 10bpp PPS");
 	}
 	if((r=qcom_dsi_build_cphy_tree(tree,8192,&controller))!=0)goto out;
 	memzero(d,sizeof(*d));

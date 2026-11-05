@@ -298,13 +298,14 @@ static void dsi_program_timing(qcom_dsi*d,const display_timing*m){
 
 static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	bool force_clock_lane_hs;
+	uint32_t format=d->dsc?MIPI_DSI_FMT_RGB888:d->format;
 	uint32_t value;
 	uint32_t traffic;
 	dsi_soft_reset(d);
 	dsi_program_timing(d,m);
 	if(d->mode_flags&MIPI_DSI_MODE_VIDEO){
 		traffic=(d->mode_flags&MIPI_DSI_MODE_VIDEO_BURST)?2U:(d->mode_flags&MIPI_DSI_MODE_VIDEO_SYNC_PULSE)?0U:1U;
-		value=(d->channel&3U)|(dsi_video_format(d->format)<<4)|(traffic<<8)|BIT(12)|BIT(15);
+		value=(d->channel&3U)|(dsi_video_format(format)<<4)|(traffic<<8)|BIT(12)|BIT(15);
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_HSE)value|=DSI_VID_PULSE_MODE_HSA_HE;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HFP)value|=DSI_VID_HFP_POWER_STOP;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HBP)value|=DSI_VID_HBP_POWER_STOP;
@@ -314,7 +315,7 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 		dsi_write(d,DSI_VID_CFG0,value);
 		dsi_write(d,DSI_VID_CFG1,0);
 	}else{
-		dsi_write(d,DSI_CMD_CFG0,dsi_command_format(d->format));
+		dsi_write(d,DSI_CMD_CFG0,dsi_command_format(format));
 		value=d->downstream?((uint32_t)d->downstream_wr_mem_continue<<8)|d->downstream_wr_mem_start:0x3c2cU;
 		if(!d->downstream||d->downstream_insert_dcs_command)value|=BIT(16);
 		dsi_write(d,DSI_CMD_CFG1,value);
@@ -535,7 +536,7 @@ bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode)
 	       dsi_firmware_value_valid(d, "command stream total", dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL),
 		(mode->vdisplay << 16) | width) &&
 	       dsi_firmware_value_valid(d, "command format", dsi_read(d, DSI_CMD_CFG0) & 0xfU,
-		dsi_command_format(d->format));
+		dsi_command_format(d->dsc ? MIPI_DSI_FMT_RGB888 : d->format));
 }
 
 static void dsi_dump_firmware(qcom_dsi *d, const display_timing *mode)

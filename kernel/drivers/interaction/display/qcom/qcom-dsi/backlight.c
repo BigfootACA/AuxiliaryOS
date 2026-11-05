@@ -69,7 +69,8 @@ int dsi_downstream_backlight_init(qcom_dsi*d){
 		d->bl_work_initialized=true;
 	}
 	type=of_read_string(node,"qcom,mdss-dsi-bl-pmic-control-type",NULL);
-	d->bl_big_endian=dsi_property_present(node,"qcom,mdss-dsi-bl-dcs-type-ss");
+	d->bl_big_endian=dsi_property_present(node,"qcom,mdss-dsi-bl-dcs-type-ss")||
+		dsi_property_present(node,"qcom,mdss-dsi-bl-inverted-dbv");
 	d->bl_dcs=(type&&!strcmp(type,"bl_ctrl_dcs"))||(!type&&d->bl_big_endian);
 	if(!d->bl_dcs&&(!type||strcmp(type,"bl_ctrl_wled"))){
 		free(type);

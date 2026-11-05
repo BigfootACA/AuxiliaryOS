@@ -424,6 +424,7 @@ static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
 	c->flatness_min_qp=rc->flatness_min;
 	c->flatness_max_qp=rc->flatness_max;
 	c->initial_offset=rc->initial_offset;
+	c->initial_scale_value=8U*c->rc_model_size/(c->rc_model_size-c->initial_offset);
 	c->initial_xmit_delay=rc->initial_xmit_delay;
 	c->first_line_bpg_offset=scr?15U:12U;
 	if(c->dsc_version_minor==2U){
@@ -453,7 +454,6 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 		.rc_tgt_offset_low=3,
 		.rc_edge_factor=6,
 		.rc_model_size=8192,
-		.initial_scale_value=32,
 		.mux_word_size=48,
 		.pic_width=(uint16_t)d->downstream_mode.hdisplay,
 		.pic_height=(uint16_t)d->downstream_mode.vdisplay,
