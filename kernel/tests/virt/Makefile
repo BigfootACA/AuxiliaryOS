@@ -27,6 +27,7 @@ target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-native-fixture.S.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-core-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/vhe-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/vhe-policy-selftest.c.o
+target-kernel-tests-virt += $(O)/kernel/tests/virt/vhe-fdt-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-user-memory-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/identity-memory-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/bus-selftest.c.o

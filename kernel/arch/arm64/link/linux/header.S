@@ -154,6 +154,10 @@ DECL_ASM_FUNC(linux_post_entry)
 	// save dtb ptr
 	adr x5, fdt_phy_address
 	str x0, [x5]
+	// arm64 boot protocol bounds the dtb at 2 MiB
+	mov x5, #0x200000
+	adr x6, fdt_phy_size
+	str x5, [x6]
 
 	// image must in physical address range
 	mov x20, #BOOT_STATUS_BAD_KERNEL

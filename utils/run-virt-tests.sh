@@ -61,7 +61,7 @@ run_case(){
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
 	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested,virt-nv-at'
-	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context,virt-nv-lower,virt-vhe-policy,virt-vhe kernel_only_test'
+	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context,virt-nv-lower,virt-vhe-policy,virt-vhe-fdt,virt-vhe kernel_only_test'
 	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
 	if [ "$name" = monitor-nv-tcg ];then commandline+=' virt_at_external_abort_test=1';fi
 	commandline+=' usb_gadget_functions=adb'
@@ -122,6 +122,7 @@ run_case(){
 	grep -aEq 'Virtual GIC self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 CPU model self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'VHE host policy self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'VHE FDT bounds self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'user page pin self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ "$virtualization" = on ];then

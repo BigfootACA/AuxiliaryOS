@@ -33,6 +33,7 @@
 
 .section .setup.data,"aw",@progbits
 DECL_ASM_VAR64(fdt_phy_address,0)
+DECL_ASM_VAR64(fdt_phy_size,0)
 DECL_ASM_VAR64(fdt_virt_address,0)
 DECL_ASM_VAR64(image_phy_start,0)
 DECL_ASM_VAR64(image_virt_start,0)

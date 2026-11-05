@@ -21,6 +21,9 @@
 
 extern const efi_guid gFdtTableGuid;
 #define FDT_SIZE SIZE_2MB
+#if defined(__aarch64__)
+extern uint64_t fdt_phy_size;
+#endif
 
 static const efi_guid acpi_20_guid=
 	{0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81}};
@@ -298,6 +301,9 @@ bool uefi_loader_proc_fdt(efi_system_table*st){
 	fdt=mem.ptr;
 	log_info("Device tree blob: 0x%"FMT_HN,(uintn_t)fdt);
 	fdt_phy_address=fdt;
+#if defined(__aarch64__)
+	fdt_phy_size=FDT_SIZE;
+#endif
 	return true;
 	done:
 	st->boot_services->free_pages(mem,FDT_SIZE/PAGE_SIZE);

@@ -208,5 +208,8 @@ extern uint64_t hyp_get_last_context(hyp_context*context);
 extern int hyp_call_jump(uint64_t target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
 extern int hyp_call_jump_virt(uint64_t virt_target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
 extern uint64_t arm64_hyp_host_flags(uint64_t mmfr4,uint64_t mmfr1);
+#ifdef CONFIG_SELFTEST
+extern bool arm64_vhe_fdt_disabled(const volatile uint8_t*fdt,uint64_t trusted_size);
+#endif
 #endif
 #endif
