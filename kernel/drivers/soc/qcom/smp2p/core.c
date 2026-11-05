@@ -297,6 +297,22 @@ int smp2p_irq_set_type(irq_data*data,irq_type type){
 	return 0;
 }
 
+int smp2p_irq_get_irqchip_state(
+	irq_data*data,irqchip_irq_state which,bool*state
+){
+	smp2p_entry*entry=data?data->chip_data:NULL;
+	uint32_t value;
+	uintn_t flags;
+	if(unlikely(!entry||!state||which!=IRQCHIP_STATE_LINE_LEVEL||data->hwirq>=32U))
+		return EINVAL;
+	if(!entry->value)return ENODEV;
+	flags=spinlock_lock_irqsave(&entry->lock);
+	value=smp2p_read_le32(entry->value);
+	spinlock_unlock_irqrestore(&entry->lock,flags);
+	*state=!!(value&(uint32_t)BIT(data->hwirq));
+	return 0;
+}
+
 static int smp2p_irq_translate(
 	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
 ){

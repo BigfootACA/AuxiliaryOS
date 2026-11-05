@@ -99,6 +99,9 @@ extern int smsm_create_inbound(qcom_smsm*smsm,smsm_entry*entry,const of_node*nod
 extern int smsm_unregister_parent(smsm_entry*entry);
 extern int smsm_remove_domain(smsm_entry*entry);
 extern int smsm_restore_inbound(smsm_entry*entry);
+extern int smsm_irq_get_irqchip_state(
+	irq_data*data,irqchip_irq_state which,bool*state
+);
 extern void smsm_clear_subscription(smsm_entry*entry);
 
 #endif

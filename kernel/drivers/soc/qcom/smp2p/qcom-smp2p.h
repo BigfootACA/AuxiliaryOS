@@ -136,6 +136,9 @@ extern bool smp2p_parent_irq(unsigned irq,void*argument);
 extern void smp2p_irq_enable(irq_data*data);
 extern void smp2p_irq_disable(irq_data*data);
 extern int smp2p_irq_set_type(irq_data*data,irq_type type);
+extern int smp2p_irq_get_irqchip_state(
+	irq_data*data,irqchip_irq_state which,bool*state
+);
 extern const irq_domain_ops smp2p_irq_domain_ops;
 extern int smp2p_update_entry(smp2p_entry*entry,uint32_t mask,uint32_t value);
 

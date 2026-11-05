@@ -73,6 +73,19 @@ static int smsm_irq_set_type(irq_data*data,irq_type type){
 	return 0;
 }
 
+int smsm_irq_get_irqchip_state(
+	irq_data*data,irqchip_irq_state which,bool*state
+){
+	smsm_entry*entry=data?data->chip_data:NULL;
+	uint32_t value;
+	if(unlikely(!entry||!state||which!=IRQCHIP_STATE_LINE_LEVEL||data->hwirq>=SMSM_STATE_BITS))
+		return EINVAL;
+	if(!entry->remote_state)return ENODEV;
+	value=smsm_read_le32(entry->remote_state);
+	*state=!!(value&(uint32_t)BIT(data->hwirq));
+	return 0;
+}
+
 static int smsm_irq_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
 	(void)domain;
 	if(unlikely(!spec||!hwirq||!type||spec->param_count!=2||spec->param[0]>=SMSM_STATE_BITS))return EINVAL;
@@ -119,6 +132,7 @@ int smsm_create_inbound(qcom_smsm*smsm,smsm_entry*entry,const of_node*node){
 		.enable=smsm_irq_enable,
 		.disable=smsm_irq_disable,
 		.set_type=smsm_irq_set_type,
+		.get_state=smsm_irq_get_irqchip_state,
 	};
 	entry->domain=irq_domain_create(entry->label,smsm->tree,entry->of_node,SMSM_STATE_BITS,&entry->irqchip,&smsm_irq_domain_ops,entry,NULL,0);
 	if(!entry->domain)return errno?:ENOMEM;

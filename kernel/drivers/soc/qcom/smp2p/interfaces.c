@@ -100,6 +100,7 @@ static int smp2p_create_inbound(
 		.enable=smp2p_irq_enable,
 		.disable=smp2p_irq_disable,
 		.set_type=smp2p_irq_set_type,
+		.get_state=smp2p_irq_get_irqchip_state,
 	};
 	entry->domain=irq_domain_create(entry->label,tree,entry->of_node,32U,&entry->irqchip,&smp2p_irq_domain_ops,entry,NULL,0);
 	if(!entry->domain)return errno?:ENOMEM;
