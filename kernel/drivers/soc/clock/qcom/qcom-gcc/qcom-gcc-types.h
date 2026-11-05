@@ -130,6 +130,7 @@ enum qcom_gcc_clock_type{
 	QCOM_CLK_FIXED_DIV,
 	QCOM_CLK_PLL,
 	QCOM_CLK_PLL_POSTDIV,
+	QCOM_CLK_PLL_LN,
 };
 
 typedef struct qcom_gcc_rate{
@@ -310,6 +311,7 @@ typedef struct qcom_gcc_profile_group{
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm660_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_msm8916_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm845_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm845_gpu_legacy_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;

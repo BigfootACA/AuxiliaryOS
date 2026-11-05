@@ -152,7 +152,7 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 		const qcom_gcc_clock_desc*desc=&profile->clocks[id];
 		unsigned end;
 		if(!desc->name)continue;
-		if(desc->bank>=profile->num_banks||desc->type>QCOM_CLK_PLL_POSTDIV)return EINVAL;
+		if(desc->bank>=profile->num_banks||desc->type>QCOM_CLK_PLL_LN)return EINVAL;
 		if(
 			desc->flags&~(QCOM_CLK_NO_DISABLE|QCOM_CLK_RATE_PARENT|QCOM_CLK_DFS|QCOM_CLK_RCG_SHARED|
 			QCOM_CLK_RCG_NO_INIT_PARK|QCOM_CLK_PLL_FIXED|QCOM_CLK_RCG_FLOOR|QCOM_CLK_PLL_RESET)
@@ -212,6 +212,11 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 			if(qcom_pll_has_opmode(layout)&&
 			   (r=qcom_gcc_check_reg(data,desc->bank,desc->reg+layout->opmode))!=0)return r;
 			if(desc->vote_reg&&(r=qcom_gcc_check_reg(data,desc->bank,desc->vote_reg))!=0)return r;
+		}else if(desc->type==QCOM_CLK_PLL_LN){
+			if(desc->shift>=32U||(r=qcom_gcc_check_reg(data,desc->bank,desc->reg))!=0)return r;
+			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+0x04U))!=0)return r;
+			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+0x08U))!=0)return r;
+			if((r=qcom_gcc_check_reg(data,desc->bank,desc->reg+0x0cU))!=0)return r;
 		}else if(desc->type==QCOM_CLK_PLL_POSTDIV){
 			end=(unsigned)desc->rate_start+desc->rate_count;
 			if(end>profile->num_dividers||desc->width>31U||desc->shift>31U)return EINVAL;

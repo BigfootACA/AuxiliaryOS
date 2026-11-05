@@ -239,6 +239,7 @@ static const of_match qcom_gcc_of_match[]={
 	{"qcom,gcc-sdm660",&qcom_gcc_sdm660_profiles},
 	{"qcom,gcc-sdm630",&qcom_gcc_sdm660_profiles},
 	{"qcom,gcc-sdm670",&qcom_gcc_sdm670_profiles},
+	{"qcom,gcc-msm8916",&qcom_gcc_msm8916_profiles},
 	{"qcom,gcc-sdm845",&qcom_gcc_sdm845_profiles},
 	{"qcom,gcc-sdm845-v2",&qcom_gcc_sdm845_profiles},
 	{"qcom,gcc-sdm845-v2.1",&qcom_gcc_sdm845_profiles},

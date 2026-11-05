@@ -367,6 +367,83 @@ static unsigned int qcom_single_parent_get(clk_hw *hw)
 	return 0;
 }
 
+/*
+ * The classic clk_pll used by older SoCs keeps no alpha value: the output is
+ * parent * (L + M / N), with the lock bit described by the descriptor's
+ * shift. Rates are programmed by the bootloader and are not changed here.
+ */
+#define QCOM_PLL_LN_L_MASK  0x3ffU
+#define QCOM_PLL_LN_MN_MASK 0x7ffffU
+
+static int qcom_pll_ln_is_enabled(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	uint32_t mode;
+	int r;
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&mode))!=0)return r;
+	return !!(mode&QCOM_PLL_OUTCTRL);
+}
+
+static int qcom_pll_ln_enable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	const qcom_gcc_clock_desc*desc;
+	uint32_t mask,mode;
+	int r;
+	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL))return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
+	mask=QCOM_PLL_OUTCTRL|QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL;
+	if((mode&mask)==mask||(mode&QCOM_PLL_VOTE_FSM_ENA))return 0;
+	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_BYPASSNL,QCOM_PLL_BYPASSNL))!=0)return r;
+	usleep(10);
+	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N,QCOM_PLL_RESET_N))!=0)return r;
+	usleep(50);
+	return qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_OUTCTRL,QCOM_PLL_OUTCTRL);
+}
+
+static void qcom_pll_ln_disable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	const qcom_gcc_clock_desc*desc;
+	uint32_t mask,mode;
+	if(!clock||!clock->owner||(desc=clock->desc)==NULL)return;
+	if((desc->flags&QCOM_CLK_NO_DISABLE))return;
+	if(qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode)!=0)return;
+	if(mode&QCOM_PLL_VOTE_FSM_ENA)return;
+	mask=QCOM_PLL_OUTCTRL|QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL;
+	if(qcom_gcc_update(clock->owner,desc->bank,desc->reg,mask,0)!=0)
+		dev_warn(clock->owner->dev,"%s failed to disable PLL",desc->name);
+}
+
+static uint64_t qcom_pll_ln_recalc_rate(clk_hw*hw,uint64_t parent_rate){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	const qcom_gcc_clock_desc*desc;
+	uint32_t l,m,n;
+	uint64_t rate;
+	if(!clock||!clock->owner||(desc=clock->desc)==NULL)return 0;
+	if(!parent_rate)parent_rate=QCOM_PLL_PARENT_RATE;
+	if(qcom_gcc_read(clock->owner,desc->bank,desc->reg+0x04U,&l)!=0)return 0;
+	if(qcom_gcc_read(clock->owner,desc->bank,desc->reg+0x08U,&m)!=0)return 0;
+	if(qcom_gcc_read(clock->owner,desc->bank,desc->reg+0x0cU,&n)!=0)return 0;
+	l&=QCOM_PLL_LN_L_MASK;
+	m&=QCOM_PLL_LN_MN_MASK;
+	n&=QCOM_PLL_LN_MN_MASK;
+	rate=parent_rate*l;
+	if(n)rate+=parent_rate*m/n;
+	return rate;
+}
+
+static int64_t qcom_pll_ln_round_rate(clk_hw*hw,uint64_t wanted,uint64_t*parent_rate){
+	uint64_t current;
+	(void)wanted;
+	if(!parent_rate)return -EINVAL;
+	if(!(current=qcom_pll_ln_recalc_rate(hw,*parent_rate)))return -ERANGE;
+	return current>INT64_MAX?-ERANGE:(int64_t)current;
+}
+
+static int qcom_pll_ln_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
+	(void)hw;(void)wanted;(void)parent_rate;
+	return ENOTSUP;
+}
+
 static const clk_ops qcom_firmware_ops = {
 	.recalc_rate = qcom_parent_rate,
 	.get_parent = qcom_single_parent_get,
@@ -490,6 +567,15 @@ static const clk_ops qcom_postdiv_ops={
 	.round_rate=qcom_postdiv_round_rate,
 	.set_rate=qcom_postdiv_set_rate,
 };
+static const clk_ops qcom_pll_ln_ops={
+	.get_parent = qcom_single_parent_get,
+	.enable=qcom_pll_ln_enable,
+	.disable=qcom_pll_ln_disable,
+	.is_enabled=qcom_pll_ln_is_enabled,
+	.recalc_rate=qcom_pll_ln_recalc_rate,
+	.round_rate=qcom_pll_ln_round_rate,
+	.set_rate=qcom_pll_ln_set_rate,
+};
 
 const clk_ops*qcom_clock_ops(uint8_t type){
 	switch(type){
@@ -507,6 +593,7 @@ const clk_ops*qcom_clock_ops(uint8_t type){
 		case QCOM_CLK_FIXED_DIV:return &qcom_fixed_div_ops;
 		case QCOM_CLK_PLL:return &qcom_pll_ops;
 		case QCOM_CLK_PLL_POSTDIV:return &qcom_postdiv_ops;
+		case QCOM_CLK_PLL_LN:return &qcom_pll_ln_ops;
 		default:return &qcom_firmware_ops;
 	}
 }
