@@ -216,6 +216,6 @@ static const uint16_t sc7280_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_profile={"qcom,gcc-sc7280",sc7280_clocks,185U,sc7280_parents,201U,sc7280_rates,ARRAY_SIZE(sc7280_rates),
 	sc7280_dividers,ARRAY_SIZE(sc7280_dividers),sc7280_resets,16U,sc7280_gdscs,10U,sc7280_gdsc_cxcs,0U,sc7280_gdsc_resets,0U,
-	NULL,0U,sc7280_inits,9U,1U};
+	NULL,0U,sc7280_inits,9U,1U,false};
 
 #endif

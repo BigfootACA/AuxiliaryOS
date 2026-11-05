@@ -79,6 +79,6 @@ static const qcom_gcc_gdsc_desc sun_gpu_gdscs[3]={
 };
 static const qcom_gcc_profile sun_gpu_profile={"qcom,sun-gpucc",sun_gpu_clocks,28U,sun_gpu_parents,ARRAY_SIZE(sun_gpu_parents),
 	sun_gpu_rates,ARRAY_SIZE(sun_gpu_rates),sun_gpu_dividers,ARRAY_SIZE(sun_gpu_dividers),sun_gpu_resets,7U,sun_gpu_gdscs,3U,
-	NULL,0U,NULL,0U,sun_gpu_pll_configs,ARRAY_SIZE(sun_gpu_pll_configs),sun_gpu_inits,ARRAY_SIZE(sun_gpu_inits),1U};
+	NULL,0U,NULL,0U,sun_gpu_pll_configs,ARRAY_SIZE(sun_gpu_pll_configs),sun_gpu_inits,ARRAY_SIZE(sun_gpu_inits),1U,false};
 
 #endif

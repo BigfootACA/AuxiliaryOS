@@ -102,7 +102,7 @@ static const uint16_t sc8280xp_disp1_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_disp1_profile={
 	"qcom,sc8280xp-dispcc1",sc8280xp_disp1_clocks,79U,sc8280xp_disp1_parents,171U,sc8280xp_disp1_rates,ARRAY_SIZE(sc8280xp_disp1_rates),
 	sc8280xp_disp1_dividers,ARRAY_SIZE(sc8280xp_disp1_dividers),sc8280xp_disp1_resets,2U,sc8280xp_disp1_gdscs,2U,sc8280xp_disp1_gdsc_cxcs,0U,
-	sc8280xp_disp1_gdsc_resets,0U,sc8280xp_disp1_pll_configs,3U,sc8280xp_disp1_inits,1U,1U
+	sc8280xp_disp1_gdsc_resets,0U,sc8280xp_disp1_pll_configs,3U,sc8280xp_disp1_inits,1U,1U,false
 };
 
 static const qcom_gcc_rate sc8280xp_lpass_audio_rates[]={
@@ -132,7 +132,7 @@ static const uint16_t sc8280xp_lpass_audio_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_lpass_audio_profile={
 	"qcom,sc8280xp-lpassaudiocc",sc8280xp_lpass_audio_clocks,0U,sc8280xp_lpass_audio_parents,0U,sc8280xp_lpass_audio_rates,
 	ARRAY_SIZE(sc8280xp_lpass_audio_rates),sc8280xp_lpass_audio_dividers,ARRAY_SIZE(sc8280xp_lpass_audio_dividers),sc8280xp_lpass_audio_resets,3U,
-	sc8280xp_lpass_audio_gdscs,0U,sc8280xp_lpass_audio_gdsc_cxcs,0U,sc8280xp_lpass_audio_gdsc_resets,0U,NULL,0U,NULL,0U,1U
+	sc8280xp_lpass_audio_gdscs,0U,sc8280xp_lpass_audio_gdsc_cxcs,0U,sc8280xp_lpass_audio_gdsc_resets,0U,NULL,0U,NULL,0U,1U,false
 };
 
 static const qcom_gcc_rate sc8280xp_lpass_rates[]={
@@ -160,6 +160,6 @@ static const uint16_t sc8280xp_lpass_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_lpass_profile={
 	"qcom,sc8280xp-lpasscc",sc8280xp_lpass_clocks,0U,sc8280xp_lpass_parents,0U,sc8280xp_lpass_rates,ARRAY_SIZE(sc8280xp_lpass_rates),
 	sc8280xp_lpass_dividers,ARRAY_SIZE(sc8280xp_lpass_dividers),sc8280xp_lpass_resets,1U,sc8280xp_lpass_gdscs,0U,sc8280xp_lpass_gdsc_cxcs,0U,
-	sc8280xp_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,1U
+	sc8280xp_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,1U,false
 };
 #endif

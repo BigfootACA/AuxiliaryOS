@@ -470,6 +470,6 @@ static const uint16_t sm8250_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8250_profile={"qcom,gcc-sm8250",sm8250_clocks,200U,sm8250_parents,203U,sm8250_rates,ARRAY_SIZE(sm8250_rates),
 	sm8250_dividers,ARRAY_SIZE(sm8250_dividers),sm8250_resets,45U,sm8250_gdscs,11U,sm8250_gdsc_cxcs,0U,sm8250_gdsc_resets,0U,
-	NULL,0U,sm8250_inits,8U,1U};
+	NULL,0U,sm8250_inits,8U,1U,false};
 
 #endif

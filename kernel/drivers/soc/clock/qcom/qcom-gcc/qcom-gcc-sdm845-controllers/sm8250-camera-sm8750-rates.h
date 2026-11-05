@@ -139,7 +139,7 @@ static const uint16_t sm8250_cam_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8250_cam_profile={"qcom,sm8250-camcc",sm8250_cam_clocks,111U,sm8250_cam_parents,205U,sm8250_cam_rates,
 	ARRAY_SIZE(sm8250_cam_rates),sm8250_cam_dividers,ARRAY_SIZE(sm8250_cam_dividers),sm8250_cam_resets,6U,sm8250_cam_gdscs,6U,
-	sm8250_cam_gdsc_cxcs,0U,sm8250_cam_gdsc_resets,0U,sm8250_cam_pll_configs,5U,NULL,0U,1U};
+	sm8250_cam_gdsc_cxcs,0U,sm8250_cam_gdsc_resets,0U,sm8250_cam_pll_configs,5U,NULL,0U,1U,false};
 
 static const qcom_gcc_rate sm8750_cam_rates[]={
 	{19200000U,0U,1U,0U,0U},

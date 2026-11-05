@@ -308,6 +308,14 @@ int qcom_gcc_initialize(qcom_gcc_data*data){
 	int r;
 	for(unsigned index=0;index<profile->num_inits;index++){
 		const qcom_gcc_reg_init*init=&profile->inits[index];
+		if(!profile->hold_boot_handoff){
+			if((r=qcom_gcc_update(data,init->bank,init->reg,init->mask,init->value))!=0)return r;
+			continue;
+		}
+		uint32_t current;
+		/* Never rewrite a register the bootloader already configured. */
+		if((r=qcom_gcc_read(data,init->bank,init->reg,&current))!=0)return r;
+		if((current&init->mask)==(init->value&init->mask))continue;
 		if((r=qcom_gcc_update(data,init->bank,init->reg,init->mask,init->value))!=0)return r;
 	}
 	return 0;

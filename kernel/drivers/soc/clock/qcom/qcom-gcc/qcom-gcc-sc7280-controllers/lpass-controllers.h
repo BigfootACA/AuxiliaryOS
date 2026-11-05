@@ -35,7 +35,7 @@ static const uint16_t sc7280_lpass_audio_gdsc_resets[]={
 static const qcom_gcc_profile sc7280_lpass_audio_profile={"qcom,sc7280-lpassaudiocc",sc7280_lpass_audio_clocks,16U,
 	sc7280_lpass_audio_parents,25U,sc7280_lpass_audio_rates,ARRAY_SIZE(sc7280_lpass_audio_rates),sc7280_lpass_audio_dividers,
 	ARRAY_SIZE(sc7280_lpass_audio_dividers),sc7280_lpass_audio_resets,3U,sc7280_lpass_audio_gdscs,0U,sc7280_lpass_audio_gdsc_cxcs,0U,
-	sc7280_lpass_audio_gdsc_resets,0U,sc7280_lpass_audio_pll_configs,1U,sc7280_lpass_audio_inits,2U,2U};
+	sc7280_lpass_audio_gdsc_resets,0U,sc7280_lpass_audio_pll_configs,1U,sc7280_lpass_audio_inits,2U,2U,false};
 
 static const qcom_gcc_rate qcm6490_lpass_audio_rates[]={
 	{0},
@@ -64,7 +64,7 @@ static const uint16_t qcm6490_lpass_audio_gdsc_resets[]={
 static const qcom_gcc_profile qcm6490_lpass_audio_profile={"qcom,qcm6490-lpassaudiocc",qcm6490_lpass_audio_clocks,0U,
 	qcm6490_lpass_audio_parents,0U,qcm6490_lpass_audio_rates,ARRAY_SIZE(qcm6490_lpass_audio_rates),qcm6490_lpass_audio_dividers,
 	ARRAY_SIZE(qcm6490_lpass_audio_dividers),qcm6490_lpass_audio_resets,3U,qcm6490_lpass_audio_gdscs,0U,qcm6490_lpass_audio_gdsc_cxcs,0U,
-	qcm6490_lpass_audio_gdsc_resets,0U,NULL,0U,NULL,0U,2U};
+	qcm6490_lpass_audio_gdsc_resets,0U,NULL,0U,NULL,0U,2U,false};
 
 static const qcom_gcc_rate sc7280_lpass_aon_rates[]={
 	{38400000U,4U,15U,0U,0U},
@@ -124,7 +124,7 @@ static const uint16_t sc7280_lpass_aon_gdsc_resets[]={
 static const qcom_gcc_profile sc7280_lpass_aon_profile={"qcom,sc7280-lpassaoncc",sc7280_lpass_aon_clocks,11U,sc7280_lpass_aon_parents,14U,
 	sc7280_lpass_aon_rates,ARRAY_SIZE(sc7280_lpass_aon_rates),sc7280_lpass_aon_dividers,ARRAY_SIZE(sc7280_lpass_aon_dividers),
 	sc7280_lpass_aon_resets,0U,sc7280_lpass_aon_gdscs,1U,sc7280_lpass_aon_gdsc_cxcs,0U,sc7280_lpass_aon_gdsc_resets,0U,
-	sc7280_lpass_aon_pll_configs,1U,NULL,0U,1U};
+	sc7280_lpass_aon_pll_configs,1U,NULL,0U,1U,false};
 
 static const qcom_gcc_rate sc7280_lpass_core_rates[]={
 	{19200000U,0U,1U,0U,0U},
@@ -231,7 +231,7 @@ static const uint16_t sc7280_lpass_core_gdsc_resets[]={
 static const qcom_gcc_profile sc7280_lpass_core_profile={"qcom,sc7280-lpasscorecc",sc7280_lpass_core_clocks,14U,
 	sc7280_lpass_core_parents,19U,sc7280_lpass_core_rates,ARRAY_SIZE(sc7280_lpass_core_rates),sc7280_lpass_core_dividers,
 	ARRAY_SIZE(sc7280_lpass_core_dividers),sc7280_lpass_core_resets,0U,sc7280_lpass_core_gdscs,0U,sc7280_lpass_core_gdsc_cxcs,0U,
-	sc7280_lpass_core_gdsc_resets,0U,sc7280_lpass_core_pll_configs,1U,NULL,0U,1U};
+	sc7280_lpass_core_gdsc_resets,0U,sc7280_lpass_core_pll_configs,1U,NULL,0U,1U,false};
 
 static const qcom_gcc_rate sc7280_lpass_hm_rates[]={
 	{0},
@@ -257,5 +257,5 @@ static const uint16_t sc7280_lpass_hm_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_lpass_hm_profile={"qcom,sc7280-lpasshm",sc7280_lpass_hm_clocks,0U,sc7280_lpass_hm_parents,0U,
 	sc7280_lpass_hm_rates,ARRAY_SIZE(sc7280_lpass_hm_rates),sc7280_lpass_hm_dividers,ARRAY_SIZE(sc7280_lpass_hm_dividers),
-	sc7280_lpass_hm_resets,0U,sc7280_lpass_hm_gdscs,1U,sc7280_lpass_hm_gdsc_cxcs,0U,sc7280_lpass_hm_gdsc_resets,0U,NULL,0U,NULL,0U,1U};
+	sc7280_lpass_hm_resets,0U,sc7280_lpass_hm_gdscs,1U,sc7280_lpass_hm_gdsc_cxcs,0U,sc7280_lpass_hm_gdsc_resets,0U,NULL,0U,NULL,0U,1U,false};
 #endif

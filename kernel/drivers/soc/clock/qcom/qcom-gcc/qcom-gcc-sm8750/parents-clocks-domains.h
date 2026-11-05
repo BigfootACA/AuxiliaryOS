@@ -448,7 +448,7 @@ static const uint16_t sm8750_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8750_profile={"qcom,sm8750-gcc",sm8750_clocks,170U,sm8750_parents,206U,sm8750_rates,ARRAY_SIZE(sm8750_rates),
 	sm8750_dividers,ARRAY_SIZE(sm8750_dividers),sm8750_resets,34U,sm8750_gdscs,6U,sm8750_gdsc_cxcs,0U,sm8750_gdsc_resets,0U,
-	NULL,0U,sm8750_inits,13U,1U};
+	NULL,0U,sm8750_inits,13U,1U,false};
 
 static const char*const sm8750_downstream_inputs[]={
 	"bi_tcxo",NULL,"sleep_clk","pcie_0_pipe_clk","ufs_phy_rx_symbol_0_clk","ufs_phy_rx_symbol_1_clk",

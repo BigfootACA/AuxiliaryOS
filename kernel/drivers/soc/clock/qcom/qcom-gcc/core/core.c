@@ -356,14 +356,23 @@ int qcom_branch_enable(clk_hw*hw){
 	int r;
 	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
 	if(clock->desc->type==QCOM_CLK_PHY_MUX)
-		return qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,0);
-	if((r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,clock->desc->mask)))return r;
-	return qcom_branch_wait(clock,true);
+		r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,0);
+	else{
+		r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,clock->desc->mask);
+		/* The consumer owns the vote even if the halt poll later times out. */
+		if(!r)clock->handoff_hold=false;
+		if(!r)r=qcom_branch_wait(clock,true);
+		return r;
+	}
+	if(!r)clock->handoff_hold=false;
+	return r;
 }
 
 void qcom_branch_disable(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	if(!clock||!clock->owner||!clock->desc||(clock->desc->flags&QCOM_CLK_NO_DISABLE))return;
+	/* Keep whatever the bootloader left running until a consumer owns it. */
+	if(clock->handoff_hold)return;
 	if(clock->desc->type==QCOM_CLK_PHY_MUX)
 		(void)qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,2U);
 	else{
@@ -563,6 +572,28 @@ static int qcom_rcg_park(qcom_gcc_clock*clock){
 	return r;
 }
 
+/* Snapshot boot state only for profiles that explicitly retain the handoff. */
+int qcom_gcc_handoff_hold(qcom_gcc_data*data){
+	if(unlikely(!data||!data->profile))return EINVAL;
+	if(!data->profile->hold_boot_handoff)return 0;
+	if(unlikely(!data->clocks))return EINVAL;
+	for(unsigned id=0;id<data->profile->num_clocks;id++){
+		qcom_gcc_clock*clock=&data->clocks[id];
+		int enabled;
+		if(!clock->desc||!clock->desc->name||!clock->hw.ops||!clock->hw.ops->is_enabled)continue;
+		enabled=clock->hw.ops->is_enabled(&clock->hw);
+		/* A clock whose state cannot be read is left to its consumer. */
+		if(enabled<0){
+			dev_warn(data->dev,"%s handoff state unreadable: %s",
+				clock->desc->name,strerror(enabled));
+			clock->handoff_hold=false;
+			continue;
+		}
+		clock->handoff_hold=enabled==1;
+	}
+	return 0;
+}
+
 int qcom_rcg_initialize(qcom_gcc_clock*clock){
 	const qcom_gcc_clock_desc*desc;
 	uint32_t value;
@@ -605,18 +636,28 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 int qcom_rcg_enable(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	int r;
-	if (clk_hw_boot_protected(hw))
+	if (clk_hw_boot_protected(hw)) {
+		if(clock)clock->handoff_hold=false;
 		return 0;
-	if(!qcom_rcg_shared(clock))return 0;
+	}
+	/* The first consumer to enable a boot clock takes over its vote. */
+	if(!qcom_rcg_shared(clock)){
+		clock->handoff_hold=false;
+		return 0;
+	}
 	if(unlikely(!clock->parked_valid))return EINVAL;
-	if((r=qcom_rcg_commit_cfg(clock,clock->parked_cfg,true))==0)
+	if((r=qcom_rcg_commit_cfg(clock,clock->parked_cfg,true))==0){
 		clock->parked=false;
+		clock->handoff_hold=false;
+	}
 	return r;
 }
 
 void qcom_rcg_disable(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	int r;
+	/* Never re-parent or gate a boot clock no consumer has taken over. */
+	if(clock&&clock->handoff_hold)return;
 	if(!qcom_rcg_shared(clock))return;
 	if((r=qcom_rcg_park(clock))!=0)
 		dev_warn(clock->owner->dev,"%s failed to park: %s",clock->desc->name,strerror(r));

@@ -75,7 +75,7 @@ static const uint16_t sc7280_gpu_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_gpu_profile={"qcom,sc7280-gpucc",sc7280_gpu_clocks,20U,sc7280_gpu_parents,19U,sc7280_gpu_rates,
 	ARRAY_SIZE(sc7280_gpu_rates),sc7280_gpu_dividers,ARRAY_SIZE(sc7280_gpu_dividers),sc7280_gpu_resets,0U,sc7280_gpu_gdscs,2U,
-	sc7280_gpu_gdsc_cxcs,0U,sc7280_gpu_gdsc_resets,0U,sc7280_gpu_pll_configs,1U,sc7280_gpu_inits,3U,1U};
+	sc7280_gpu_gdsc_cxcs,0U,sc7280_gpu_gdsc_resets,0U,sc7280_gpu_pll_configs,1U,sc7280_gpu_inits,3U,1U,false};
 static const qcom_gcc_rate sc7280_video_rates[]={
 	{133333333U,3U,5U,0U,0U},
 	{240000000U,3U,3U,0U,0U},
@@ -126,7 +126,7 @@ static const uint16_t sc7280_video_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_video_profile={"qcom,sc7280-videocc",sc7280_video_clocks,10U,sc7280_video_parents,8U,sc7280_video_rates,
 	ARRAY_SIZE(sc7280_video_rates),sc7280_video_dividers,ARRAY_SIZE(sc7280_video_dividers),sc7280_video_resets,0U,sc7280_video_gdscs,2U,
-	sc7280_video_gdsc_cxcs,0U,sc7280_video_gdsc_resets,0U,sc7280_video_pll_configs,1U,NULL,0U,1U};
+	sc7280_video_gdsc_cxcs,0U,sc7280_video_gdsc_resets,0U,sc7280_video_pll_configs,1U,NULL,0U,1U,false};
 static const qcom_gcc_rate sc7280_cam_rates[]={
 	{19200000U,0U,1U,0U,0U},
 	{100000000U,3U,7U,0U,0U},

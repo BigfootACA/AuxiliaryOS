@@ -78,7 +78,7 @@ static const uint16_t sc8280xp_gpu_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_gpu_profile={
 	"qcom,sc8280xp-gpucc",sc8280xp_gpu_clocks,20U,sc8280xp_gpu_parents,19U,sc8280xp_gpu_rates,ARRAY_SIZE(sc8280xp_gpu_rates),
 	sc8280xp_gpu_dividers,ARRAY_SIZE(sc8280xp_gpu_dividers),sc8280xp_gpu_resets,0U,sc8280xp_gpu_gdscs,2U,sc8280xp_gpu_gdsc_cxcs,0U,
-	sc8280xp_gpu_gdsc_resets,0U,sc8280xp_gpu_pll_configs,2U,sc8280xp_gpu_inits,2U,1U
+	sc8280xp_gpu_gdsc_resets,0U,sc8280xp_gpu_pll_configs,2U,sc8280xp_gpu_inits,2U,1U,false
 };
 
 static const qcom_gcc_rate sm8350_video_rates[]={
@@ -168,7 +168,7 @@ static const uint16_t sm8350_video_gdsc_resets[]={
 static const qcom_gcc_profile sm8350_video_profile={
 	"qcom,sm8350-videocc",sm8350_video_clocks,17U,sm8350_video_parents,19U,sm8350_video_rates,ARRAY_SIZE(sm8350_video_rates),
 	sm8350_video_dividers,ARRAY_SIZE(sm8350_video_dividers),sm8350_video_resets,7U,sm8350_video_gdscs,4U,sm8350_video_gdsc_cxcs,0U,
-	sm8350_video_gdsc_resets,0U,sm8350_video_pll_configs,2U,sm8350_video_inits,2U,1U
+	sm8350_video_gdsc_resets,0U,sm8350_video_pll_configs,2U,sm8350_video_inits,2U,1U,false
 };
 
 static const qcom_gcc_rate sc8280xp_video_rates[]={
@@ -262,7 +262,7 @@ static const uint16_t sc8280xp_video_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_video_profile={
 	"qcom,sc8280xp-videocc",sc8280xp_video_clocks,17U,sc8280xp_video_parents,19U,sc8280xp_video_rates,ARRAY_SIZE(sc8280xp_video_rates),
 	sc8280xp_video_dividers,ARRAY_SIZE(sc8280xp_video_dividers),sc8280xp_video_resets,7U,sc8280xp_video_gdscs,4U,sc8280xp_video_gdsc_cxcs,0U,
-	sc8280xp_video_gdsc_resets,0U,sc8280xp_video_pll_configs,2U,sc8280xp_video_inits,2U,1U
+	sc8280xp_video_gdsc_resets,0U,sc8280xp_video_pll_configs,2U,sc8280xp_video_inits,2U,1U,false
 };
 
 static const qcom_gcc_rate sc8280xp_cam_rates[]={

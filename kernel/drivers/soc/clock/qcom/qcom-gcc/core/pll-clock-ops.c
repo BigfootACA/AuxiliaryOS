@@ -107,6 +107,8 @@ static void qcom_pll_disable(clk_hw*hw){
 		!clock||!clock->owner||(desc=clock->desc)==NULL||(desc->flags&QCOM_CLK_NO_DISABLE)||
 		!(layout=qcom_pll_layout_for(desc->shift))
 	)return;
+	/* Keep a boot PLL running until a consumer owns it. */
+	if(clock->handoff_hold)return;
 	(void)layout;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)goto done;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->user,&user))!=0)goto done;
@@ -397,7 +399,9 @@ static int qcom_pll_ln_enable(clk_hw*hw){
 	usleep(10);
 	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N,QCOM_PLL_RESET_N))!=0)return r;
 	usleep(50);
-	return qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_OUTCTRL,QCOM_PLL_OUTCTRL);
+	if((r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_OUTCTRL,QCOM_PLL_OUTCTRL))!=0)return r;
+	clock->handoff_hold=false;
+	return 0;
 }
 
 static void qcom_pll_ln_disable(clk_hw*hw){
@@ -406,6 +410,8 @@ static void qcom_pll_ln_disable(clk_hw*hw){
 	uint32_t mask,mode;
 	if(!clock||!clock->owner||(desc=clock->desc)==NULL)return;
 	if((desc->flags&QCOM_CLK_NO_DISABLE))return;
+	/* Keep a boot PLL running until a consumer owns it. */
+	if(clock->handoff_hold)return;
 	if(qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode)!=0)return;
 	if(mode&QCOM_PLL_VOTE_FSM_ENA)return;
 	mask=QCOM_PLL_OUTCTRL|QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL;

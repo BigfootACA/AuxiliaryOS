@@ -118,6 +118,10 @@ static int qcom_gcc_probe(device*dev){
 		r = clk_provider_boot_handoff(&data->clock_provider);
 		if (r)
 			goto fail;
+		/* Only profiles that opt in snapshot and retain the firmware state. */
+		if (profile->hold_boot_handoff &&
+		    (r = qcom_gcc_handoff_hold(data)) != 0)
+			goto fail;
 	}
 	qcom_gcc_probe_trace(data,"keepalive",NULL);
 	r = qcom_gcc_initialize(data);

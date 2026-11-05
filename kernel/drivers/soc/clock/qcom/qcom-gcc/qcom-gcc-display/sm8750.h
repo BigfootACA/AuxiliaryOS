@@ -331,7 +331,7 @@ static const uint16_t sm8750_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8750_disp_profile={"qcom,sm8750-dispcc",sm8750_disp_clocks,90U,sm8750_disp_parents,160U,sm8750_disp_rates,
 	ARRAY_SIZE(sm8750_disp_rates),sm8750_disp_dividers,ARRAY_SIZE(sm8750_disp_dividers),sm8750_disp_resets,3U,sm8750_disp_gdscs,2U,
-	sm8750_disp_gdsc_cxcs,0U,sm8750_disp_gdsc_resets,0U,sm8750_disp_pll_configs,3U,sm8750_disp_inits,5U,1U};
+	sm8750_disp_gdsc_cxcs,0U,sm8750_disp_gdsc_resets,0U,sm8750_disp_pll_configs,3U,sm8750_disp_inits,5U,1U,false};
 
 /* The downstream binding keeps the clock numbers; the DSI PHYs publish their PLL outputs by name. */
 static const char*const sm8750_disp_downstream_inputs[]={

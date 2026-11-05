@@ -455,7 +455,7 @@ static const uint16_t sc8280xp_cam_gdsc_resets[]={
 static const qcom_gcc_profile sc8280xp_cam_profile={
 	"qcom,sc8280xp-camcc",sc8280xp_cam_clocks,134U,sc8280xp_cam_parents,274U,sc8280xp_cam_rates,ARRAY_SIZE(sc8280xp_cam_rates),
 	sc8280xp_cam_dividers,ARRAY_SIZE(sc8280xp_cam_dividers),sc8280xp_cam_resets,21U,sc8280xp_cam_gdscs,8U,sc8280xp_cam_gdsc_cxcs,0U,
-	sc8280xp_cam_gdsc_resets,0U,sc8280xp_cam_pll_configs,8U,sc8280xp_cam_inits,1U,1U
+	sc8280xp_cam_gdsc_resets,0U,sc8280xp_cam_pll_configs,8U,sc8280xp_cam_inits,1U,1U,false
 };
 
 #endif

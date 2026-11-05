@@ -227,7 +227,7 @@ static const uint16_t sm8250_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8250_disp_profile={"qcom,sm8250-dispcc",sm8250_disp_clocks,58U,sm8250_disp_parents,111U,sm8250_disp_rates,
 	ARRAY_SIZE(sm8250_disp_rates),sm8250_disp_dividers,ARRAY_SIZE(sm8250_disp_dividers),sm8250_disp_resets,2U,sm8250_disp_gdscs,1U,
-	sm8250_disp_gdsc_cxcs,0U,sm8250_disp_gdsc_resets,0U,sm8250_disp_pll_configs,2U,sm8250_disp_inits,2U,1U};
+	sm8250_disp_gdsc_cxcs,0U,sm8250_disp_gdsc_resets,0U,sm8250_disp_pll_configs,2U,sm8250_disp_inits,2U,1U,false};
 
 static const qcom_gcc_rate sm8350_disp_rates[]={
 	{19200000U,0U,1U,0U,0U},
@@ -446,6 +446,6 @@ static const uint16_t sm8350_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8350_disp_profile={"qcom,sm8350-dispcc",sm8350_disp_clocks,58U,sm8350_disp_parents,107U,sm8350_disp_rates,
 	ARRAY_SIZE(sm8350_disp_rates),sm8350_disp_dividers,ARRAY_SIZE(sm8350_disp_dividers),sm8350_disp_resets,2U,sm8350_disp_gdscs,1U,
-	sm8350_disp_gdsc_cxcs,0U,sm8350_disp_gdsc_resets,0U,sm8350_disp_pll_configs,2U,sm8350_disp_inits,2U,1U};
+	sm8350_disp_gdsc_cxcs,0U,sm8350_disp_gdsc_resets,0U,sm8350_disp_pll_configs,2U,sm8350_disp_inits,2U,1U,false};
 
 #endif

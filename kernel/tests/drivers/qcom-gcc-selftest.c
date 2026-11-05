@@ -173,6 +173,28 @@ static bool qcom_gcc_taycan_regression_test(void){
 	return rate==403200000ULL;
 }
 
+static bool qcom_gcc_gdsc_handoff_test(void){
+	static const qcom_gcc_gdsc_desc desc={
+		.name="gcc-handoff-test",.pwrsts=QCOM_GDSC_PWRSTS_ON,
+	};
+	static const qcom_gcc_profile profile={.hold_boot_handoff=true};
+	uint32_t regs[4]={0};
+	qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=sizeof(regs)};
+	qcom_gcc_data data={.profile=&profile,.banks=&bank,.num_banks=1};
+	qcom_gcc_domain gdsc={
+		.owner=&data,.desc=&desc,.configured=true,.handoff_hold=true,
+	};
+	int r;
+	gdsc.domain.private=&gdsc;
+	r=qcom_gdsc_ops.power_on(&gdsc.domain);
+	if(r||gdsc.handoff_hold){
+		log_error("FAIL: successful GDSC power-on retained the boot handoff hold");
+		return false;
+	}
+	log_debug("pass: successful GDSC power-on clears the boot handoff hold");
+	return true;
+}
+
 static int qcom_gcc_sdm845_dispcc_selftest(void){
 	static const unsigned expected[41]={
 		0,1,2,3,4,5,6,7,
@@ -537,6 +559,7 @@ done:
 }
 
 static int qcom_gcc_selftest(void){
+	if(!qcom_gcc_gdsc_handoff_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
 	int sm8650=qcom_gcc_sm8650_selftest();

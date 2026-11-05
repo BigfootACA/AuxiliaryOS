@@ -129,7 +129,7 @@ static const uint16_t sc7280_cam_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_cam_profile={"qcom,sc7280-camcc",sc7280_cam_clocks,108U,sc7280_cam_parents,222U,sc7280_cam_rates,
 	ARRAY_SIZE(sc7280_cam_rates),sc7280_cam_dividers,ARRAY_SIZE(sc7280_cam_dividers),sc7280_cam_resets,0U,sc7280_cam_gdscs,6U,
-	sc7280_cam_gdsc_cxcs,0U,sc7280_cam_gdsc_resets,0U,sc7280_cam_pll_configs,7U,NULL,0U,1U};
+	sc7280_cam_gdsc_cxcs,0U,sc7280_cam_gdsc_resets,0U,sc7280_cam_pll_configs,7U,NULL,0U,1U,false};
 
 static const qcom_gcc_rate sc7280_disp_rates[]={
 	{19200000U,0U,1U,0U,0U},
@@ -277,7 +277,7 @@ static const uint16_t sc7280_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_disp_profile={"qcom,sc7280-dispcc",sc7280_disp_clocks,40U,sc7280_disp_parents,59U,sc7280_disp_rates,
 	ARRAY_SIZE(sc7280_disp_rates),sc7280_disp_dividers,ARRAY_SIZE(sc7280_disp_dividers),sc7280_disp_resets,2U,sc7280_disp_gdscs,1U,
-	sc7280_disp_gdsc_cxcs,0U,sc7280_disp_gdsc_resets,0U,sc7280_disp_pll_configs,1U,sc7280_disp_inits,1U,1U};
+	sc7280_disp_gdsc_cxcs,0U,sc7280_disp_gdsc_resets,0U,sc7280_disp_pll_configs,1U,sc7280_disp_inits,1U,1U,false};
 
 static const qcom_gcc_rate sc7280_lpass_rates[]={
 	{0},
@@ -306,7 +306,7 @@ static const uint16_t sc7280_lpass_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc7280_lpass_profile={"qcom,sc7280-lpasscc",sc7280_lpass_clocks,6U,sc7280_lpass_parents,0U,sc7280_lpass_rates,
 	ARRAY_SIZE(sc7280_lpass_rates),sc7280_lpass_dividers,ARRAY_SIZE(sc7280_lpass_dividers),sc7280_lpass_resets,0U,sc7280_lpass_gdscs,0U,
-	sc7280_lpass_gdsc_cxcs,0U,sc7280_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,2U};
+	sc7280_lpass_gdsc_cxcs,0U,sc7280_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,2U,false};
 
 static const qcom_gcc_rate sc7280_lpass_audio_rates[]={
 	{256000U,5U,29U,1U,32U},

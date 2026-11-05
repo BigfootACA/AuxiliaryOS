@@ -55,6 +55,8 @@ typedef struct qcom_gcc_clock {
 	bool parked;
 	bool dfs_enabled;
 	bool pll_configured;
+	/* Left running by the bootloader; cleared when a consumer takes it over. */
+	bool handoff_hold;
 } qcom_gcc_clock;
 
 typedef struct qcom_gcc_domain {
@@ -64,6 +66,7 @@ typedef struct qcom_gcc_domain {
 	regulator *supply;
 	bool supply_enabled;
 	bool configured;
+	bool handoff_hold;
 } qcom_gcc_domain;
 
 typedef struct qcom_gcc_regulator{
@@ -119,6 +122,7 @@ extern bool qcom_pll_has_opmode(const qcom_pll_layout*layout);
 extern clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern uint32_t qcom_mask(unsigned width);
 extern int qcom_gcc_check_reg(qcom_gcc_data *data, uint8_t bank, uint32_t reg);
+extern int qcom_gcc_handoff_hold(qcom_gcc_data *data);
 extern int qcom_gcc_read(qcom_gcc_data *data, uint8_t bank, uint32_t reg,uint32_t *value);
 extern int qcom_gcc_write(qcom_gcc_data *data, uint8_t bank, uint32_t reg,uint32_t value);
 extern int qcom_gcc_update(qcom_gcc_data *data, uint8_t bank, uint32_t reg,uint32_t mask, uint32_t value);

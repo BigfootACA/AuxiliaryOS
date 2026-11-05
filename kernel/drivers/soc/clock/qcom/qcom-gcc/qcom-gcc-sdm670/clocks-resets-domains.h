@@ -194,6 +194,6 @@ static const uint16_t sdm670_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm670_profile={"qcom,gcc-sdm670",sdm670_clocks,193U,sdm670_parents,169U,sdm670_rates,ARRAY_SIZE(sdm670_rates),
 	sdm670_dividers,ARRAY_SIZE(sdm670_dividers),sdm670_resets,26U,sdm670_gdscs,13U,sdm670_gdsc_cxcs,0U,sdm670_gdsc_resets,0U,
-	NULL,0U,sdm670_inits,2U,1U};
+	NULL,0U,sdm670_inits,2U,1U,false};
 
 #endif

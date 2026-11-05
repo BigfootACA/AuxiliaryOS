@@ -44,7 +44,7 @@ static const uint16_t sdm845_gpu_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_gpu_profile={"qcom,sdm845-gpucc",sdm845_gpu_clocks,4U,sdm845_gpu_parents,6U,sdm845_gpu_rates,
 	ARRAY_SIZE(sdm845_gpu_rates),sdm845_gpu_dividers,ARRAY_SIZE(sdm845_gpu_dividers),sdm845_gpu_resets,0U,sdm845_gpu_gdscs,2U,
-	sdm845_gpu_gdsc_cxcs,0U,sdm845_gpu_gdsc_resets,0U,sdm845_gpu_pll_configs,1U,sdm845_gpu_inits,1U,1U};
+	sdm845_gpu_gdsc_cxcs,0U,sdm845_gpu_gdsc_resets,0U,sdm845_gpu_pll_configs,1U,sdm845_gpu_inits,1U,1U,false};
 
 static const qcom_gcc_rate sdm845_video_rates[]={
 	{100000000U,1U,7U,0U,0U},
@@ -105,7 +105,7 @@ static const uint16_t sdm845_video_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_video_profile={"qcom,sdm845-videocc",sdm845_video_clocks,13U,sdm845_video_parents,8U,sdm845_video_rates,
 	ARRAY_SIZE(sdm845_video_rates),sdm845_video_dividers,ARRAY_SIZE(sdm845_video_dividers),sdm845_video_resets,0U,sdm845_video_gdscs,3U,
-	sdm845_video_gdsc_cxcs,6U,sdm845_video_gdsc_resets,0U,sdm845_video_pll_configs,1U,NULL,0U,1U};
+	sdm845_video_gdsc_cxcs,6U,sdm845_video_gdsc_resets,0U,sdm845_video_pll_configs,1U,NULL,0U,1U,false};
 
 static const qcom_gcc_rate sdm845_cam_rates[]={
 	{19200000U,0U,1U,0U,0U},

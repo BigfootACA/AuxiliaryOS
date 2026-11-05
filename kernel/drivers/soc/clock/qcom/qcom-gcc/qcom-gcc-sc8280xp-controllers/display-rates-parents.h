@@ -283,7 +283,7 @@ static const uint16_t sc8280xp_disp0_gdsc_resets[]={
 };
 static const qcom_gcc_profile sc8280xp_disp0_profile={"qcom,sc8280xp-dispcc0",sc8280xp_disp0_clocks,79U,sc8280xp_disp0_parents,171U,
 	sc8280xp_disp0_rates,ARRAY_SIZE(sc8280xp_disp0_rates),sc8280xp_disp0_dividers,ARRAY_SIZE(sc8280xp_disp0_dividers),sc8280xp_disp0_resets,2U,
-	sc8280xp_disp0_gdscs,2U,sc8280xp_disp0_gdsc_cxcs,0U,sc8280xp_disp0_gdsc_resets,0U,sc8280xp_disp0_pll_configs,3U,sc8280xp_disp0_inits,1U,1U};
+	sc8280xp_disp0_gdscs,2U,sc8280xp_disp0_gdsc_cxcs,0U,sc8280xp_disp0_gdsc_resets,0U,sc8280xp_disp0_pll_configs,3U,sc8280xp_disp0_inits,1U,1U,false};
 
 static const qcom_gcc_rate sc8280xp_disp1_rates[]={
 	{19200000U,0U,1U,0U,0U},

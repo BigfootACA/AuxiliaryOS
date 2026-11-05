@@ -76,6 +76,12 @@ static int qcom_gdsc_wait(qcom_gcc_domain*gdsc,bool on){
 	return ETIMEDOUT;
 }
 
+static int qcom_gdsc_claim_boot_handoff(qcom_gcc_domain*gdsc,int result){
+	if(!result&&gdsc->owner->profile&&gdsc->owner->profile->hold_boot_handoff)
+		gdsc->handoff_hold=false;
+	return result;
+}
+
 static int qcom_gdsc_hwctrl(qcom_gcc_domain*gdsc,bool enable){
 	return qcom_gcc_update(gdsc->owner,gdsc->desc->bank,gdsc->desc->gdscr,QCOM_GDSC_HW_CONTROL,enable?QCOM_GDSC_HW_CONTROL:0);
 }
@@ -331,15 +337,20 @@ static int qcom_gdsc_power_on(power_domain*domain){
 	bool reset_pulsed=false,retain_set=false;
 	int on,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
-	if(desc->dummy_on)return qcom_gdsc_supply_enable(gdsc);
+	if(desc->dummy_on)
+		return qcom_gdsc_claim_boot_handoff(gdsc,qcom_gdsc_supply_enable(gdsc));
 	on=qcom_gdsc_status(gdsc,true);
 	if(on<0)return -on;
-	if(on)return qcom_gdsc_hold(gdsc);
+	if(on){
+		/* A consumer now owns the domain the bootloader left on. */
+		return qcom_gdsc_claim_boot_handoff(gdsc,qcom_gdsc_hold(gdsc));
+	}
 	if(!gdsc->configured&&(r=qcom_gdsc_configure(gdsc))!=0)return r;
-	if(desc->pwrsts==QCOM_GDSC_PWRSTS_ON)return qcom_gdsc_resets(gdsc,false);
+	if(desc->pwrsts==QCOM_GDSC_PWRSTS_ON)
+		return qcom_gdsc_claim_boot_handoff(gdsc,qcom_gdsc_resets(gdsc,false));
 	on=qcom_gdsc_status(gdsc,true);
 	if(on<0)return -on;
-	if(on)return qcom_gdsc_hold(gdsc);
+	if(on)return qcom_gdsc_claim_boot_handoff(gdsc,qcom_gdsc_hold(gdsc));
 	if((r=qcom_gcc_read(gdsc->owner,desc->bank,desc->gdscr,&gdscr_before))!=0)return r;
 	if(desc->flags&QCOM_GDSC_SW_RESET){
 		if((r=qcom_gdsc_resets(gdsc,true))!=0)return r;
@@ -367,7 +378,7 @@ static int qcom_gdsc_power_on(power_domain*domain){
 		hwctrl_on=true;
 		usleep(1);
 	}
-	return 0;
+	return qcom_gdsc_claim_boot_handoff(gdsc,0);
 rollback:
 	if(hwctrl_on)(void)qcom_gdsc_hwctrl(gdsc,false);
 	if(retain_set)(void)qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,QCOM_GDSC_RETAIN_FF_ENABLE,gdscr_before);
@@ -386,6 +397,8 @@ static int qcom_gdsc_power_off(power_domain*domain){
 	int cleanup,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
 	if(desc->flags&QCOM_GDSC_ALWAYS_ON)return 0;
+	/* Keep a domain the bootloader left on until a consumer powers it. */
+	if(gdsc->owner->profile->hold_boot_handoff&&gdsc->handoff_hold)return 0;
 	if(desc->dummy_on)return qcom_gdsc_supply_disable(gdsc);
 	if(desc->pwrsts==QCOM_GDSC_PWRSTS_ON)return qcom_gdsc_resets(gdsc,true);
 	if(desc->flags&QCOM_GDSC_HW_CTRL){
@@ -475,6 +488,11 @@ int qcom_gdsc_initialize(qcom_gcc_domain*gdsc){
 	on=qcom_gdsc_status(gdsc,true);
 	if(on<0)return -on;
 	gdsc->domain.powered=on!=0;
+	/* Only opted-in profiles retain domains that firmware left powered. */
+	if(gdsc->owner->profile->hold_boot_handoff&&on){
+		gdsc->handoff_hold=true;
+		return 0;
+	}
 	if(!(gdsc->desc->flags&QCOM_GDSC_ALWAYS_ON))return 0;
 	if((r=qcom_gdsc_power_on(&gdsc->domain))!=0)return r;
 	gdsc->domain.powered=true;

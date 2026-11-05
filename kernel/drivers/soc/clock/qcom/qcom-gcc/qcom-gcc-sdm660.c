@@ -8,7 +8,7 @@ static const qcom_gcc_profile sdm630_profile={
 	sdm660_rates,ARRAY_SIZE(sdm660_rates),sdm660_dividers,
 	ARRAY_SIZE(sdm660_dividers),sdm660_resets,ARRAY_SIZE(sdm660_resets),
 	sdm660_gdscs,ARRAY_SIZE(sdm660_gdscs),sdm660_gdsc_cxcs,0U,
-	sdm660_gdsc_resets,0U,NULL,0U,sdm660_inits,ARRAY_SIZE(sdm660_inits),1U,
+	sdm660_gdsc_resets,0U,NULL,0U,sdm660_inits,ARRAY_SIZE(sdm660_inits),1U,false,
 };
 
 static const qcom_gcc_profile*const profiles[]={

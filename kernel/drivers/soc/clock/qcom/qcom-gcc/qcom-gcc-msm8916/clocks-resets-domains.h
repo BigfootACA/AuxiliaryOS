@@ -564,7 +564,8 @@ static const qcom_gcc_gdsc_desc msm8916_gdscs[6]={
 static const qcom_gcc_profile msm8916_profile={
 	"qcom,gcc-msm8916",msm8916_clocks,161U,msm8916_parents,113U,
 	msm8916_rates,ARRAY_SIZE(msm8916_rates),NULL,0U,msm8916_resets,90U,msm8916_gdscs,6U,
-	NULL,0U,NULL,0U,NULL,0U,NULL,0U,1U
+	NULL,0U,NULL,0U,NULL,0U,NULL,0U,1U,
+	.hold_boot_handoff=true,
 };
 
 #endif

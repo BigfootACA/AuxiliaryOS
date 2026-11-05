@@ -368,6 +368,6 @@ static const qcom_gcc_reg_init sm8650_inits[]={
 
 static const qcom_gcc_profile sm8650_profile={"qcom,sm8650-gcc",sm8650_clocks,194U,sm8650_parents,ARRAY_SIZE(sm8650_parents),sm8650_rates,ARRAY_SIZE(sm8650_rates),
 	sm8650_dividers,ARRAY_SIZE(sm8650_dividers),sm8650_resets,ARRAY_SIZE(sm8650_resets),sm8650_gdscs,ARRAY_SIZE(sm8650_gdscs),
-	sm8650_gdsc_cxcs,0U,sm8650_gdsc_resets,0U,NULL,0U,sm8650_inits,ARRAY_SIZE(sm8650_inits),1U};
+	sm8650_gdsc_cxcs,0U,sm8650_gdsc_resets,0U,NULL,0U,sm8650_inits,ARRAY_SIZE(sm8650_inits),1U,false};
 
 #endif

@@ -260,6 +260,8 @@ typedef struct qcom_gcc_profile{
 	const qcom_gcc_reg_init*inits;
 	unsigned num_inits;
 	unsigned num_banks;
+	/* Preserve firmware state until a consumer claims clocks and domains. */
+	bool hold_boot_handoff;
 }qcom_gcc_profile;
 
 /*

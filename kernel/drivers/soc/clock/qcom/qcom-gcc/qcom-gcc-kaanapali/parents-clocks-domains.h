@@ -457,7 +457,7 @@ static const qcom_gcc_profile kaanapali_profile={"qcom,kaanapali-gcc",kaanapali_
 	182U,kaanapali_parents,218U,kaanapali_rates,ARRAY_SIZE(kaanapali_rates),
 	kaanapali_dividers,ARRAY_SIZE(kaanapali_dividers),kaanapali_resets,ARRAY_SIZE(kaanapali_resets),
 	kaanapali_gdscs,ARRAY_SIZE(kaanapali_gdscs),NULL,0U,NULL,0U,
-	NULL,0U,kaanapali_inits,ARRAY_SIZE(kaanapali_inits),1U};
+	NULL,0U,kaanapali_inits,ARRAY_SIZE(kaanapali_inits),1U,false};
 
 /* Indexed by the mainline DT clock input enum; downstream has no separate XO_AO. */
 static const char*const kaanapali_downstream_inputs[]={

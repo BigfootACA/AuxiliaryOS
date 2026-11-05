@@ -153,7 +153,7 @@ static const uint16_t sm8750_cam_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8750_cam_profile={"qcom,sm8750-camcc",sm8750_cam_clocks,122U,sm8750_cam_parents,228U,sm8750_cam_rates,
 	ARRAY_SIZE(sm8750_cam_rates),sm8750_cam_dividers,ARRAY_SIZE(sm8750_cam_dividers),sm8750_cam_resets,8U,sm8750_cam_gdscs,6U,
-	sm8750_cam_gdsc_cxcs,0U,sm8750_cam_gdsc_resets,0U,sm8750_cam_pll_configs,7U,sm8750_cam_inits,4U,1U};
+	sm8750_cam_gdsc_cxcs,0U,sm8750_cam_gdsc_resets,0U,sm8750_cam_pll_configs,7U,sm8750_cam_inits,4U,1U,false};
 
 /* The downstream binding keeps the clock and reset numbers and only orders its inputs differently. */
 static const char*const sm8750_cam_downstream_inputs[]={"iface","bi_tcxo","bi_tcxo_ao","sleep_clk"};
@@ -286,7 +286,7 @@ static const uint16_t sm8750_cambistmclk_gdsc_resets[]={
 static const qcom_gcc_profile sm8750_cambistmclk_profile={"qcom,sm8750-cambistmclkcc",sm8750_cambistmclk_clocks,19U,
 	sm8750_cambistmclk_parents,34U,sm8750_cambistmclk_rates,ARRAY_SIZE(sm8750_cambistmclk_rates),sm8750_cambistmclk_dividers,
 	ARRAY_SIZE(sm8750_cambistmclk_dividers),sm8750_cambistmclk_resets,0U,sm8750_cambistmclk_gdscs,0U,sm8750_cambistmclk_gdsc_cxcs,0U,
-	sm8750_cambistmclk_gdsc_resets,0U,sm8750_cambistmclk_pll_configs,1U,sm8750_cambistmclk_inits,1U,1U};
+	sm8750_cambistmclk_gdsc_resets,0U,sm8750_cambistmclk_pll_configs,1U,sm8750_cambistmclk_inits,1U,1U,false};
 
 static const qcom_gcc_rate sdm845_disp_rates[]={
 	{19200000U,0U,1U,0U,0U},
@@ -436,7 +436,7 @@ static const uint16_t sdm845_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_disp_profile={"qcom,sdm845-dispcc",sdm845_disp_clocks,39U,sdm845_disp_parents,62U,sdm845_disp_rates,
 	ARRAY_SIZE(sdm845_disp_rates),sdm845_disp_dividers,ARRAY_SIZE(sdm845_disp_dividers),sdm845_disp_resets,1U,sdm845_disp_gdscs,1U,
-	sdm845_disp_gdsc_cxcs,0U,sdm845_disp_gdsc_resets,0U,sdm845_disp_pll_configs,1U,sdm845_disp_inits,1U,1U};
+	sdm845_disp_gdsc_cxcs,0U,sdm845_disp_gdsc_resets,0U,sdm845_disp_pll_configs,1U,sdm845_disp_inits,1U,1U,false};
 
 static const qcom_gcc_rate sdm845_lpass_rates[]={
 	{0},
@@ -466,6 +466,6 @@ static const uint16_t sdm845_lpass_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_lpass_profile={"qcom,sdm845-lpasscc",sdm845_lpass_clocks,5U,sdm845_lpass_parents,0U,sdm845_lpass_rates,
 	ARRAY_SIZE(sdm845_lpass_rates),sdm845_lpass_dividers,ARRAY_SIZE(sdm845_lpass_dividers),sdm845_lpass_resets,0U,sdm845_lpass_gdscs,0U,
-	sdm845_lpass_gdsc_cxcs,0U,sdm845_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,2U};
+	sdm845_lpass_gdsc_cxcs,0U,sdm845_lpass_gdsc_resets,0U,NULL,0U,NULL,0U,2U,false};
 
 #endif

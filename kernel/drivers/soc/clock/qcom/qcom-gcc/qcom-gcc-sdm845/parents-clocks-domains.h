@@ -465,6 +465,6 @@ static const uint16_t sdm845_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_profile={"qcom,gcc-sdm845",sdm845_clocks,202U,sdm845_parents,211U,sdm845_rates,ARRAY_SIZE(sdm845_rates),
 	sdm845_dividers,ARRAY_SIZE(sdm845_dividers),sdm845_resets,26U,sdm845_gdscs,13U,sdm845_gdsc_cxcs,0U,sdm845_gdsc_resets,0U,
-	NULL,0U,sdm845_inits,2U,1U};
+	NULL,0U,sdm845_inits,2U,1U,false};
 
 #endif

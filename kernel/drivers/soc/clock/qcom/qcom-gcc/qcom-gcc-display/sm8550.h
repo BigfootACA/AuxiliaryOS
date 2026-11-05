@@ -292,7 +292,7 @@ static const uint16_t sm8550_disp_gdsc_resets[]={
 };
 static const qcom_gcc_profile sm8550_disp_profile={"qcom,sm8550-dispcc",sm8550_disp_clocks,81U,sm8550_disp_parents,143U,sm8550_disp_rates,
 	ARRAY_SIZE(sm8550_disp_rates),sm8550_disp_dividers,ARRAY_SIZE(sm8550_disp_dividers),sm8550_disp_resets,3U,sm8550_disp_gdscs,2U,
-	sm8550_disp_gdsc_cxcs,0U,sm8550_disp_gdsc_resets,0U,sm8550_disp_pll_configs,2U,sm8550_disp_inits,2U,1U};
+	sm8550_disp_gdsc_cxcs,0U,sm8550_disp_gdsc_resets,0U,sm8550_disp_pll_configs,2U,sm8550_disp_inits,2U,1U,false};
 
 static const char*const sm8550_disp_downstream_inputs[]={
 	"bi_tcxo","bi_tcxo_ao","iface","sleep_clk",
