@@ -66,10 +66,14 @@ static bool check(bool ok, const char *message)
 	return ok;
 }
 
-static iommu_domain *large_domain_alloc(iommu_provider *provider, device *consumer)
+static iommu_domain *large_domain_alloc(iommu_provider *provider, device *consumer,
+				      const iommu_fwspec *specs,
+				      unsigned int count)
 {
 	struct large_fixture *f = provider->private;
 
+	(void)specs;
+	(void)count;
 	if (f->domain_live || consumer != &f->dev)
 		return NULL;
 	if (arm_lpae_pgtable_init(&f->table, provider->dev, 32, UINT64_C(0x0000ffffffffffff)))

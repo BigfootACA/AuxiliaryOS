@@ -122,12 +122,14 @@ int rk_iommu_lock(rk_iommu_hw*hw){
 	return r;
 }
 
-iommu_domain*rk_domain_alloc(iommu_provider*provider,device*consumer){
+iommu_domain*rk_domain_alloc(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int count){
 	rk_iommu_hw*hw=provider?provider->private:NULL;
 	rk_iommu_domain*domain;
 	dma_addr_t dma;
 	int r;
 	(void)consumer;
+	(void)specs;(void)count;
 	if(unlikely(!hw))EPRET(EINVAL);
 	if(unlikely((r=rk_iommu_lock(hw))!=0))EPRET(r);
 	if((domain=hw->shared_domain)){

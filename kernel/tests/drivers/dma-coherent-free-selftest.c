@@ -84,11 +84,15 @@ static bool coherent_check(struct coherent_test *test, bool passed, const char *
 	} \
 } while (0)
 
-static iommu_domain *coherent_domain_alloc(iommu_provider *provider, device *consumer)
+static iommu_domain *coherent_domain_alloc(iommu_provider *provider, device *consumer,
+					 const iommu_fwspec *specs,
+					 unsigned int count)
 {
 	struct coherent_test *test = provider->private;
 	struct coherent_domain *domain;
 
+	(void)specs;
+	(void)count;
 	if (!coherent_check(test, provider->dev == test->provider_dev &&
 			    provider->dev->status == DEVICE_STARTED,
 			    "actual registered provider reached STARTED"))

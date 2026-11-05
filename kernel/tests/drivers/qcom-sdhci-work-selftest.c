@@ -16,8 +16,10 @@ typedef struct sdhci_test_dma{
 	bool atomic,fail_map;
 }sdhci_test_dma;
 
-static iommu_domain*sdhci_test_domain(iommu_provider*provider,device*consumer){
+static iommu_domain*sdhci_test_domain(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int count){
 	sdhci_test_dma*test=provider->private;
+	(void)specs;(void)count;
 	if(consumer!=&test->consumer)return NULL;
 	test->domain.private=test,test->domain.aperture_end=UINT64_MAX;
 	return &test->domain;
@@ -153,16 +155,6 @@ static void sdhci_cqe_test_write(cqhci_host*h,unsigned offset,uint32_t value){
 	mmio_write32(h->base+offset,value);
 }
 
-/*
- * Preparation can queue completion before returning. A queue flush only
- * waits for work queued before the call, so drain the chained completion.
- */
-static void qcom_sdhci_test_flush(qcom_sdhci *sdhci)
-{
-	flush_workqueue(sdhci->request_wq);
-	flush_work(&sdhci->complete_work);
-}
-
 static int qcom_sdhci_work_selftest(void){
 	qcom_sdhci *sdhci=zalloc(sizeof(*sdhci));
 	uint8_t *regs=zalloc(0x1000);
@@ -214,7 +206,7 @@ static int qcom_sdhci_work_selftest(void){
 		request.data=&invalid;
 		r=qcom_sdhci_request(&sdhci->host,&request);
 		check(!r,"accept asynchronous validation of request data");
-		qcom_sdhci_test_flush(sdhci);
+		flush_workqueue(sdhci->request_wq);
 		check(done.calls==2&&!done.atomic&&command.error==EINVAL&&!sdhci->request,
 			"a preparation error completes once in thread context");
 		check(!sdhci_test_dma_init(dma),"attach a recording IOMMU to the DMA test device");

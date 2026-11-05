@@ -27,10 +27,14 @@ static struct stmmac_test *stmmac_test_for(stmmac_priv *priv)
 }
 
 static iommu_domain *stmmac_test_domain(iommu_provider *provider,
-					device *consumer)
+					device *consumer,
+					const iommu_fwspec *specs,
+					unsigned int count)
 {
 	struct stmmac_test *test = provider->private;
 
+	(void)specs;
+	(void)count;
 	if (consumer != test->dma_dev ||
 	    test->provider_dev->status != DEVICE_STARTED)
 		return NULL;

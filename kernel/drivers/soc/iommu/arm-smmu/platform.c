@@ -42,6 +42,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 		return ENOMEM;
 	}
 	attachment->consumer=consumer;
+	attachment->domain=core;
 	attachment->count=count;
 	if(unlikely((r=smmu_lock(hw))!=0))goto fail;
 	if(!domain->core.dma_direct&&domain->shared&&hw->shared_domain!=domain){

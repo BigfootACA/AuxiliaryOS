@@ -65,11 +65,15 @@ void tc_stack_write(struct tc_stack_test *test, unsigned int function,
 		mmio_write32(address, value);
 }
 
-static iommu_domain *tc_stack_domain_alloc(iommu_provider *provider, device *consumer)
+static iommu_domain *tc_stack_domain_alloc(iommu_provider *provider, device *consumer,
+					const iommu_fwspec *specs,
+					unsigned int count)
 {
 	struct tc_stack_test *test = provider->private;
 	struct tc_stack_domain *ram;
 
+	(void)specs;
+	(void)count;
 	if (!tc_stack_check(test, provider->dev == test->provider_dev &&
 			    provider->dev->status == DEVICE_STARTED,
 			    "native domain allocation requires actual provider STARTED"))

@@ -105,7 +105,8 @@ extern const rk_iommu_variant rk_iommu_v2;
 extern uint32_t rk_iommu_read(rk_iommu_hw *hw, unsigned index, unsigned reg);
 extern void rk_iommu_write(rk_iommu_hw *hw, unsigned index, unsigned reg, uint32_t value);
 extern int rk_iommu_lock(rk_iommu_hw *hw);
-extern iommu_domain *rk_domain_alloc(iommu_provider *provider, device *consumer);
+extern iommu_domain *rk_domain_alloc(iommu_provider *provider, device *consumer,
+	const iommu_fwspec *specs, unsigned int count);
 extern void rk_domain_free(iommu_domain *core);
 extern int rk_disable(rk_iommu_hw *hw);
 extern int rk_attach(iommu_domain *core, device *consumer,const iommu_fwspec *specs, unsigned count);

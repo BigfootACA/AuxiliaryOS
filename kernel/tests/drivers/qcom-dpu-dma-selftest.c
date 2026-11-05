@@ -45,13 +45,16 @@ static bool check(bool good, const char *message)
 	return good;
 }
 
-static iommu_domain *domain_alloc(iommu_provider *provider, device *consumer)
+static iommu_domain *domain_alloc(iommu_provider *provider, device *consumer,
+				const iommu_fwspec *specs, unsigned int count)
 {
 	struct dma_fixture *fixture = provider->private;
 	struct dma_domain *domain = consumer == fixture->context_dev ?
 		&fixture->domains[2] : consumer == &fixture->parent ?
 		&fixture->domains[0] : &fixture->domains[1];
 
+	(void)specs;
+	(void)count;
 	if (domain->allocated ||
 	    (consumer != &fixture->parent && consumer != &fixture->child &&
 	     consumer != fixture->context_dev))

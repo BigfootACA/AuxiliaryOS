@@ -212,6 +212,7 @@ typedef struct arm_smmu_stream{
 typedef struct arm_smmu_attachment arm_smmu_attachment;
 struct arm_smmu_attachment{
 	device*consumer;
+	iommu_domain*domain;
 	unsigned*slots;
 	unsigned count;
 	arm_smmu_attachment*next;
@@ -351,7 +352,8 @@ int smmu_context_flush(arm_smmu_domain *domain);
 extern void smmu_flush_all(iommu_domain*core);
 extern int smmu_lock(arm_smmu_hw*hw);
 extern const iommu_ops smmu_ops;
-extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer);
+extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int count);
 extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
 extern int smmu_program_context(arm_smmu_domain*domain);

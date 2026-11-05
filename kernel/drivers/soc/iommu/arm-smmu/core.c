@@ -285,7 +285,8 @@ static bool smmu_adreno_gpu(device*consumer){
 		of_is_compatible(&consumer->of,"qcom,kgsl-3d0"));
 }
 
-iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer){
+iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int spec_count){
 	arm_smmu_hw*hw=provider?provider->private:NULL;
 	arm_smmu_domain*domain;
 	unsigned context_bank,iova_bits,first,count;
@@ -294,6 +295,36 @@ iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer){
 	if(unlikely(!hw))EPRET(EINVAL);
 	if(unlikely((r=smmu_lock(hw))!=0))EPRET(r);
 	direct=smmu_consumer_dma_direct(consumer);
+	/* Requesters with the same translated stream cannot be isolated. */
+	if(!direct&&consumer&&consumer->dma_requester_valid&&
+		!(consumer->driver&&consumer->driver->features.private_iommu)){
+		domain=NULL;
+		for(arm_smmu_attachment*a=hw->attachments;a;a=a->next){
+			if(!a->domain||!a->consumer->dma_requester_valid||a->domain->dma_direct||
+				(a->consumer->driver&&a->consumer->driver->features.private_iommu))continue;
+			for(unsigned int i=0;i<spec_count;i++)
+				for(unsigned int j=0;j<a->count;j++){
+				arm_smmu_stream*stream=&hw->streams[a->slots[j]];
+				uint32_t mask=specs[i].args_count>1U?specs[i].args[1]:0;
+				if(!specs[i].args_count||stream->id!=(specs[i].args[0]&~mask)||
+					stream->mask!=mask)continue;
+				if(domain&&domain!=a->domain->private){
+					mutex_unlock(&hw->lock);
+					EPRET(EBUSY);
+				}
+				domain=a->domain->private;
+			}
+		}
+		if(domain){
+			if(domain->allocation_refs==UINT_MAX){
+				mutex_unlock(&hw->lock);
+				EPRET(EOVERFLOW);
+			}
+			domain->allocation_refs++;
+			mutex_unlock(&hw->lock);
+			return &domain->core;
+		}
+	}
 	shared=!direct&&!smmu_consumer_private_domain(consumer)&&!smmu_qcom_private_context(hw,consumer);
 	first=hw->num_s2_context_banks,count=hw->num_context_banks;
 	gpu=smmu_is_adreno(hw)&&smmu_adreno_gpu(consumer);

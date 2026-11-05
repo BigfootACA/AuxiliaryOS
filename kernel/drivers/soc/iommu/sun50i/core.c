@@ -169,7 +169,7 @@ void sun50i_disable(sun50i_iommu_hw*hw){
 }
 
 iommu_domain*sun50i_domain_alloc(
-	iommu_provider*provider,device*consumer
+	iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int count
 ){
 	sun50i_iommu_hw*hw=provider?provider->private:NULL;
 	sun50i_iommu_domain*domain;
@@ -177,6 +177,7 @@ iommu_domain*sun50i_domain_alloc(
 	uintptr_t offset;
 	int r;
 	(void)consumer;
+	(void)specs;(void)count;
 	if(unlikely(!hw))EPRET(EINVAL);
 	if(unlikely((r=sun50i_lock(hw))!=0))EPRET(r);
 	if((domain=hw->shared_domain)){

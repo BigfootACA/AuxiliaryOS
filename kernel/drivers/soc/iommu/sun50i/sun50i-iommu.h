@@ -122,7 +122,8 @@ struct sun50i_iommu_hw {
 extern uint32_t sun50i_read(sun50i_iommu_hw *hw, unsigned reg);
 extern void sun50i_write(sun50i_iommu_hw *hw, unsigned reg, uint32_t value);
 extern void sun50i_disable(sun50i_iommu_hw *hw);
-extern iommu_domain *sun50i_domain_alloc(iommu_provider *provider, device *consumer);
+extern iommu_domain *sun50i_domain_alloc(iommu_provider *provider, device *consumer,
+	const iommu_fwspec *specs, unsigned int count);
 extern void sun50i_domain_free(iommu_domain *core);
 extern int sun50i_attach(iommu_domain *core, device *consumer,const iommu_fwspec *specs, unsigned count);
 extern int sun50i_detach(iommu_domain *core, device *consumer);

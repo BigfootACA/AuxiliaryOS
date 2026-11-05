@@ -157,7 +157,7 @@ static bool viommu_domain_used_locked(
 }
 
 static iommu_domain*viommu_domain_alloc(
-	iommu_provider*provider,device*consumer
+	iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int count
 ){
 	virtio_iommu_device*device=provider?provider->private:NULL;
 	virtio_iommu_domain*domain;
@@ -165,6 +165,7 @@ static iommu_domain*viommu_domain_alloc(
 	uint32_t id;
 	bool found=false;
 	(void)consumer;
+	(void)specs;(void)count;
 	if(unlikely(!device))return NULL;
 	if(!(domain=zalloc(sizeof(*domain))))return NULL;
 	start=MAX((uint64_t)device->first_domain,1U);

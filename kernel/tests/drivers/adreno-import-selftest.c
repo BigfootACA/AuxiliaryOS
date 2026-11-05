@@ -17,8 +17,10 @@ typedef struct import_model{
 	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps,translations;
 }import_model;
 
-static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer){
+static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer,
+	const iommu_fwspec*specs,unsigned int count){
 	import_model*m=provider->private;
+	(void)specs;(void)count;
 	if(consumer!=&m->consumer)return NULL;
 	m->domain.private=m,m->domain.aperture_end=UINT32_MAX;
 	return &m->domain;

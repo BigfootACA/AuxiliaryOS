@@ -47,7 +47,8 @@ typedef struct iommu_resv_region{
 }iommu_resv_region;
 
 struct iommu_ops{
-	iommu_domain*(*domain_alloc)(iommu_provider*provider,device*consumer);
+	iommu_domain*(*domain_alloc)(iommu_provider*provider,device*consumer,
+		const iommu_fwspec*specs,unsigned int count);
 	void(*domain_free)(iommu_domain*domain);
 	int(*attach_dev)(
 		iommu_domain*domain,device*consumer,

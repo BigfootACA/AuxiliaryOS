@@ -432,10 +432,10 @@ static int private_domains(void){
 	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
 	iommu_provider provider={.private=hw};
-	a=smmu_domain_alloc(&provider,&consumer);
-	b=smmu_domain_alloc(&provider,&consumer);
-	shared=smmu_domain_alloc(&provider,&owner);
-	other=smmu_domain_alloc(&provider,&owner);
+	a=smmu_domain_alloc(&provider,&consumer,NULL,0);
+	b=smmu_domain_alloc(&provider,&consumer,NULL,0);
+	shared=smmu_domain_alloc(&provider,&owner,NULL,0);
+	other=smmu_domain_alloc(&provider,&owner,NULL,0);
 	if(!a||!b||!shared||shared!=other||a==b||a==shared||b==shared)goto out;
 	arm_smmu_domain*da=a->private,*db=b->private;
 	if(da->context_bank==db->context_bank||da->shared||db->shared)goto out;
@@ -481,10 +481,10 @@ static int adreno_context_banks(void){
 	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
 	iommu_provider provider={.private=hw};
-	a=smmu_domain_alloc(&provider,&gmu);
-	b=smmu_domain_alloc(&provider,&gpu);
-	c=smmu_domain_alloc(&provider,&gmu);
-	d=smmu_domain_alloc(&provider,&gpu);
+	a=smmu_domain_alloc(&provider,&gmu,NULL,0);
+	b=smmu_domain_alloc(&provider,&gpu,NULL,0);
+	c=smmu_domain_alloc(&provider,&gmu,NULL,0);
+	d=smmu_domain_alloc(&provider,&gpu,NULL,0);
 	if(!a||!b||!c||d||((arm_smmu_domain*)b->private)->context_bank!=(0U)||
 		((arm_smmu_domain*)a->private)->context_bank!=(1U)||
 		((arm_smmu_domain*)c->private)->context_bank!=(2U))goto out;
@@ -520,9 +520,9 @@ static int display_domains(void){
 	hw->dev=&test->owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
 	iommu_provider provider={.private=hw};
-	a=smmu_domain_alloc(&provider,&test->unsecure);
-	b=smmu_domain_alloc(&provider,&test->secure);
-	shared=smmu_domain_alloc(&provider,&test->owner);
+	a=smmu_domain_alloc(&provider,&test->unsecure,NULL,0);
+	b=smmu_domain_alloc(&provider,&test->secure,NULL,0);
+	shared=smmu_domain_alloc(&provider,&test->owner,NULL,0);
 	if(!a||!b||!shared||a==b||a==shared||b==shared)goto out;
 	arm_smmu_domain*da=a->private,*db=b->private;
 	if(da->shared||db->shared||da->context_bank==db->context_bank||
@@ -609,7 +609,7 @@ static __attribute__((noinline)) int qcom_context_policy(void){
 		if(fdt_setprop_string(tree,test->consumer.of.node,"compatible",clients[i].compatible))goto out;
 		actlr_nodes(test,&tree);
 		if(!smmu_qcom_private_context(hw,&test->consumer))goto out;
-		if(!(core=smmu_domain_alloc(&provider,&test->consumer)))goto out;
+		if(!(core=smmu_domain_alloc(&provider,&test->consumer,NULL,0)))goto out;
 		domain=core->private;
 		uint32_t cb=smmu_context_base(hw,domain->context_bank);
 		unsigned other_bank=domain->context_bank^1U;
@@ -626,8 +626,8 @@ static __attribute__((noinline)) int qcom_context_policy(void){
 	actlr_nodes(test,&tree);
 	test->consumer.driver=NULL;
 	if(smmu_qcom_parse_actlr(hw))goto out;
-	core=smmu_domain_alloc(&provider,&test->consumer);
-	other=smmu_domain_alloc(&provider,&test->consumer);
+	core=smmu_domain_alloc(&provider,&test->consumer,NULL,0);
+	other=smmu_domain_alloc(&provider,&test->consumer,NULL,0);
 	if(!core||!other||core==other)goto out;
 	domain=core->private;
 	if(domain->shared||((arm_smmu_domain*)other->private)->shared)goto out;
@@ -691,8 +691,11 @@ static int attach_before_tbu(void){
 	arm_smmu_domain*domain;
 	iommu_fwspec spec={.args_count=1U,.args={0x1405U}};
 	iommu_domain*core=NULL;
+	iommu_domain*group=NULL,*isolated=NULL;
+	device alias={.dma_requester_valid=true},separate={.dma_requester_valid=true};
+	iommu_fwspec distinct={.args_count=1U,.args={0x1406U}};
 	fdt32_t range[]={cpu_to_fdt32(0x1400U),cpu_to_fdt32(0x400U)};
-	bool attached=false;
+	bool attached=false,group_attached=false;
 	int node,error=EIO;
 	if(!test)return ENOMEM;
 	fdt tree=test->tree;
@@ -711,11 +714,26 @@ static int attach_before_tbu(void){
 		.iova_bits=39U,.pa_mask=UINT64_C(0x0000ffffffffffff),.configured=true};
 	mutex_init(&hw->lock,"smmu-attach-test");
 	iommu_provider provider={.private=hw,.ops=&smmu_ops};
-	if(!(core=smmu_ops.domain_alloc(&provider,&test->consumer)))goto out;
+	test->consumer.dma_requester_valid=true;
+	if(!(core=smmu_ops.domain_alloc(&provider,&test->consumer,&spec,1U)))goto out;
 	if(smmu_ops.attach_dev(core,&test->consumer,&spec,1U))goto out;
 	attached=true;
 	if(!stream.refs||!hw->context_active[stream.context_bank])goto out;
 	domain=core->private;
+	group=smmu_ops.domain_alloc(&provider,&alias,&spec,1U);
+	if(group!=core||domain->allocation_refs!=2U)goto out;
+	if(smmu_ops.attach_dev(group,&alias,&spec,1U))goto out;
+	group_attached=true;
+	if(stream.refs!=2U||domain->attach_refs!=2U)goto out;
+	isolated=smmu_ops.domain_alloc(&provider,&separate,&distinct,1U);
+	if(!isolated||isolated==core)goto out;
+	smmu_ops.domain_free(isolated);
+	isolated=NULL;
+	if(smmu_ops.detach_dev(group,&alias))goto out;
+	group_attached=false;
+	smmu_ops.domain_free(group);
+	group=NULL;
+	if(stream.refs!=1U||domain->attach_refs!=1U||domain->allocation_refs!=1U)goto out;
 	if(smmu_ops.map(core,0x4000U,0x100000U,2U*PAGE_SIZE,
 		IOMMU_READ|IOMMU_WRITE)||
 		arm_lpae_unmap(&domain->table,0x4000U,PAGE_SIZE)!=PAGE_SIZE)goto out;
@@ -731,6 +749,9 @@ static int attach_before_tbu(void){
 	if(stream.refs||hw->attachments||hw->context_active[stream.context_bank])goto out;
 	error=0;
 out:
+	if(group_attached)(void)smmu_ops.detach_dev(group,&alias);
+	if(group)smmu_ops.domain_free(group);
+	if(isolated)smmu_ops.domain_free(isolated);
 	if(attached)(void)smmu_ops.detach_dev(core,&test->consumer);
 	if(core)smmu_ops.domain_free(core);
 	free(test);

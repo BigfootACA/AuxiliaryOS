@@ -560,7 +560,7 @@ static int qcom_iommu_test_domain(void){
 	if(qcom_iommu_context_slot_add(&hw,&apps)||
 		qcom_iommu_context_slot_add(&hw,&gpu))goto out;
 	stage=2;
-	core=qcom_iommu_ops.domain_alloc(&hw.provider,&consumer);
+	core=qcom_iommu_ops.domain_alloc(&hw.provider,&consumer,NULL,0);
 	if(!core)goto out;
 	core->provider=&hw.provider;
 	domain=core->private;
@@ -650,7 +650,7 @@ static int qcom_iommu_test_domain(void){
 		apps.references!=1U)goto out;
 	shared_attached=false;
 	stage=22;
-	other=qcom_iommu_ops.domain_alloc(&hw.provider,&collision);
+	other=qcom_iommu_ops.domain_alloc(&hw.provider,&collision,NULL,0);
 	if(!other)goto out;
 	other->provider=&hw.provider;
 	stage=23;

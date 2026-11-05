@@ -117,11 +117,12 @@ static int qcom_iommu_domain_sync_locked(qcom_iommu_domain*domain){
 }
 
 static iommu_domain*qcom_iommu_domain_alloc(
-	iommu_provider*provider,device*consumer
+	iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int count
 ){
 	qcom_iommu_hw*hw=provider?provider->private:NULL;
 	qcom_iommu_domain*domain;
 	int r;
+	(void)specs;(void)count;
 	if(!hw||!hw->dev||!consumer||!hw->contexts_ready){errno=EPROBE_DEFER;return NULL;}
 	if(!(domain=zalloc(sizeof(*domain)))){errno=ENOMEM;return NULL;}
 	domain->hw=hw;

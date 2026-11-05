@@ -101,11 +101,15 @@ static bool pci_iommu_check(struct pci_iommu_test *test, bool passed,
 	} \
 } while (0)
 
-static iommu_domain *pci_iommu_domain_alloc(iommu_provider *provider, device *consumer)
+static iommu_domain *pci_iommu_domain_alloc(iommu_provider *provider, device *consumer,
+					 const iommu_fwspec *specs,
+					 unsigned int count)
 {
 	struct pci_iommu_test *test = provider->private;
 	struct pci_iommu_domain *ram;
 
+	(void)specs;
+	(void)count;
 	if (!pci_iommu_check(test, provider->dev == test->provider_dev &&
 			    provider->dev->status == DEVICE_STARTED,
 			    "domain allocation needs a started provider"))

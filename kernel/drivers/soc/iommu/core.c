@@ -638,7 +638,7 @@ static int attach_provider_group(
 		attachment->specs[n++]=parsed[i].spec;
 		parsed[i].used=true;
 	}
-	domain=provider->ops->domain_alloc(provider,consumer);
+	domain=provider->ops->domain_alloc(provider,consumer,attachment->specs,n);
 	if(!domain){
 		r=errno?:ENOMEM;
 		goto fail;
