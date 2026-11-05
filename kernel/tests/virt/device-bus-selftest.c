@@ -72,7 +72,8 @@ static int testdev_create(const virt_device_open*open,virt_device**out){
 }
 
 static void testdev_destroy(virt_device*dev){
-	free(dev->private);
+	/* The model is embedded in the object that device cleanup frees. */
+	(void)dev;
 }
 
 static int testdev_mmio(virt_device*dev,virt_mmio_access*access){
