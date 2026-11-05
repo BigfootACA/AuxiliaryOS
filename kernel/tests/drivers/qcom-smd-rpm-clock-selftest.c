@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<defines.h>
 #include<errno.h>
+#include<stdlib.h>
+#include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/driver.h>
 #include"../../drivers/soc/clock/qcom/qcom-smd-rpm-clock/qcom-smd-rpm-clock.h"
 #include<dt-bindings/clock/qcom,rpmcc.h>
 #include<kernel/tests/selftest.h>
@@ -76,6 +79,14 @@ static int qcom_smd_rpm_clock_selftest(void){
 		qcom_rpm_clock_khz(1000U)==1U&&
 		qcom_rpm_clock_khz(0U)==0U,
 		"convert RPM rates from Hz to kHz");
+	const driver*drv=driver_find_by_compatible(
+		"qcom,rpmcc-msm8916",sizeof("qcom,rpmcc-msm8916")-1,NULL
+	);
+	device dev={0};
+	if(drv)dev.data=zalloc(drv->data_size);
+	check(drv&&dev.data&&drv->probe(&dev)==EPROBE_DEFER,
+		"defer the clock probe until its asynchronous RPM transport exists");
+	free(dev.data);
 	log_info("=== Qualcomm MSM8916 RPM clock self test: %u passed, %u failed ===",
 		passed,failed);
 	#undef check

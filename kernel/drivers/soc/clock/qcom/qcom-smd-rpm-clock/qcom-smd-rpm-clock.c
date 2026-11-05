@@ -253,7 +253,8 @@ static int qcom_rpm_clock_probe(device*dev){
 	memzero(data,sizeof(*data));
 	data->dev=dev;
 	mutex_init(&data->lock,"qcom-rpm-clk");
-	if(!(data->rpm=qcom_smd_rpm_get(dev)))return errno?:EPROBE_DEFER;
+	if(!(data->rpm=qcom_smd_rpm_get(dev)))
+		return errno==ENODEV?EPROBE_DEFER:errno?:EPROBE_DEFER;
 	data->count=QCOM_RPM_CLOCK_COUNT;
 	data->clocks=zalloc(sizeof(*data->clocks)*data->count);
 	if(!data->clocks){
