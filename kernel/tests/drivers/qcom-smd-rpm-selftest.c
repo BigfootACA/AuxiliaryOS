@@ -722,6 +722,32 @@ static void rpm_test_default_service(void){
 	free(tree);
 }
 
+static void rpm_test_claim_capacity(void){
+	static rpm_test_fixture first,second;
+	bool first_ok=true,second_ok=true,reused=true;
+	check(!rpm_test_create(&first,"rpm-test-claims-a")&&
+		!rpm_test_create(&second,"rpm-test-claims-b"),"create claim-capacity transports");
+	if(!first.rpm||!second.rpm)goto out;
+	for(uint32_t id=0;id<128;id++){
+		if(qcom_smd_rpm_claim_key(first.rpm,0x616f646cU,id,1,&first))first_ok=false;
+		if(qcom_smd_rpm_claim_key(second.rpm,0x616f646cU,id,1,&second))second_ok=false;
+	}
+	check(first_ok&&second_ok,"claims scale beyond 64 keys across independent transports");
+	check(!qcom_smd_rpm_claim_key(first.rpm,0x616f646cU,127,1,&first),
+		"reclaiming an owned key is idempotent");
+	qcom_smd_rpm_release_key(first.rpm,0x616f646cU,127,1,&first);
+	check(!qcom_smd_rpm_claim_key(first.rpm,0x616f646cU,127,1,&second),
+		"release one key without exhausting or dropping other claims");
+	qcom_smd_rpm_release_owner(first.rpm,&first);
+	qcom_smd_rpm_release_owner(first.rpm,&second);
+	for(uint32_t id=0;id<128;id++)
+		if(qcom_smd_rpm_claim_key(first.rpm,0x616f646cU,id,1,&second))reused=false;
+	check(reused,"released owner keys can all be acquired by a new owner");
+out:
+	qcom_smd_rpm_destroy(first.rpm);
+	qcom_smd_rpm_destroy(second.rpm);
+}
+
 static void rpm_test_regulator_read_only(void){
 	rpm_test_fixture fixture;
 	const uint32_t types[]={
@@ -765,6 +791,7 @@ static int qcom_smd_rpm_selftest(void){
 	rpm_test_isolation();
 	rpm_test_destroy_held();
 	rpm_test_fake();
+	rpm_test_claim_capacity();
 	rpm_test_regulator_read_only();
 	log_info("Qualcomm RPM-SMD self test: %u passed, %u failed",
 		rpm_test_passed,rpm_test_failed);
