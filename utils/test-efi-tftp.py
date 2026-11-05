@@ -109,6 +109,7 @@ try:
         assert proc.returncode == 0
     assert b"found fdt from config tables" in full
     assert b"loaded initrd from Linux EFI LoadFile2" in full
+    assert b"open kernel device fs failed" not in full
     assert b"PANIC" not in full and b"Unhandled CPU Exception" not in full
     packets = pcap.read_bytes()
     for name in ["kernel.efi", "slot.dtb", "payload-initramfs.cpio"]:
