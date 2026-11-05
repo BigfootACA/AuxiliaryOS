@@ -312,8 +312,8 @@ static int command_panel_case(struct mdss_fixture *fixture)
 	pipe->dsc = (display_dsc_config) {
 		.dsc_version_major = 1, .dsc_version_minor = 2,
 		.bits_per_component = 8, .line_buf_depth = 9, .bits_per_pixel = 128,
-		.pic_width = 1440, .pic_height = 2560, .slice_width = 360,
-		.slice_height = 16, .slice_count = 2, .slice_chunk_size = 360,
+		.pic_width = 1440, .pic_height = 2560, .slice_width = 720,
+		.slice_height = 16, .slice_count = 2, .slice_chunk_size = 720,
 		.initial_xmit_delay = 512, .convert_rgb = true,
 	};
 	pipe->dsc_configured = true;
