@@ -99,6 +99,7 @@ int mmc_send_op_cond(mmc_host*host,uint32_t ocr,uint32_t*rocr){
 	if(unlikely(!host))return EINVAL;
 	for(;;){
 		cmd.resp[0]=0,cmd.error=0;
+		/* No initial CMD1 reply means no medium; EIO/ENXIO remain host errors. */
 		if((r=mmc_send_cmd(host,&cmd,NULL)))
 			return r==ETIMEDOUT&&!responded?ENOMEDIUM:r;
 		responded=true;
