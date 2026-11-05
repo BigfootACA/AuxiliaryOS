@@ -77,6 +77,20 @@ int ci_hdrc_msm_por_reset(reset_controller*controller,uint32_t id){
 	return 0;
 }
 
+/*
+ * Boards that report VBUS through an extcon or a role switch have no
+ * session-valid signal from the PHY; without this the controller stays
+ * idle and never drives D+ even though the gadget is bound.
+ */
+static bool ci_hdrc_msm_session_valid_ctl(ci_hdrc*ci){
+	fdt tree;
+	int length;
+	if(!ci||!ci->dev)return false;
+	if(!(tree=of_node_get_fdt(&ci->dev->of)))return false;
+	if(fdt_getprop(tree,ci->dev->of.node,"extcon",&length))return true;
+	return fdt_getprop(tree,ci->dev->of.node,"usb-role-switch",&length)!=NULL;
+}
+
 int ci_hdrc_msm_ahb_config(ci_hdrc*ci){
 	uint32_t value;
 	if(unlikely(!ci||!ci->vendor||!ci->read32||!ci->write32))RET(EINVAL);
@@ -86,8 +100,17 @@ int ci_hdrc_msm_ahb_config(ci_hdrc*ci){
 	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG,
 		value&~CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS);
 	value=ci_hdrc_rd(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG_2);
-	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG_2,
-		value&~CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX);
+	value&=~CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX;
+	if(ci_hdrc_msm_session_valid_ctl(ci)){
+		value|=CI_MSM_HS_PHY_SESS_VLD_CTRL_EN;
+		if(ci->op&&ci->op_length>=CI_OP_USBCMD+sizeof(uint32_t)){
+			uint32_t cmd=ci_hdrc_rd(ci,ci->op+CI_OP_USBCMD);
+			ci_hdrc_wr(ci,ci->op+CI_OP_USBCMD,
+				cmd|CI_USBCMD_HSPHY_SESS_VLD_CTRL);
+		}
+		dev_info(ci->dev,"session-valid control forced on for VBUS extcon");
+	}
+	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG_2,value);
 	return 0;
 }
 

@@ -15,7 +15,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
 #include<kernel/task/task.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/usb/usb.h>
 #include"ci.h"
@@ -33,9 +36,97 @@ static int ci_role_default_start_device(void*context){
 	int r;
 	if(!ci)return EINVAL;
 	r=ci_host_phy_start(ci,PHY_MODE_USB_DEVICE);
-	if(r&&r!=EPROBE_DEFER&&r!=ENODEV)
-		dev_warn(ci->dev,"device PHY start failed: %s",strerror(r));
-	return ci_gadget_register(ci->dev,ci);
+	/*
+	 * The PHY is a child of this controller and cannot probe before it, so
+	 * the first start runs ahead of the PHY provider. Publish the UDC only
+	 * after the PHY is up, as Linux would have done by deferring this probe.
+	 */
+	if(r==EPROBE_DEFER||r==ENODEV){
+		if(ci->role)ci->role->phy_deferred=true;
+		dev_info(ci->dev,"device PHY not registered yet, deferring the gadget");
+		return EPROBE_DEFER;
+	}
+	if(r)dev_warn(ci->dev,"device PHY start failed: %s",strerror(r));
+	else if(ci->role)ci->role->phy_deferred=false;
+	if(ci->gadget)return 0;
+	if((r=ci_gadget_register(ci->dev,ci)))return r;
+	return 0;
+}
+
+/*
+ * The device PHY probed after the role was started. Start the device role
+ * again now that its child provider exists; that powers the PHY and publishes
+ * the UDC only once both are ready.
+ */
+int ci_role_retry_phy(ci_role*r){
+	int err;
+	if(unlikely(!r||!r->ops||!r->ops->start_device))RET(EINVAL);
+	if((err=mutex_lock_uninterruptible(&r->lock)))return err;
+	if(!r->phy_deferred||r->stopping||r->active!=USB_ROLE_DEVICE){
+		mutex_unlock(&r->lock);
+		return 0;
+	}
+	err=r->ops->start_device(r->context);
+	if(err==EPROBE_DEFER||err==ENODEV){
+		mutex_unlock(&r->lock);
+		return 0;
+	}
+	if(err)dev_warn(r->dev,"device PHY retry failed: %s",strerror(err));
+	else{
+		r->phy_deferred=false;
+		dev_info(r->dev,"device PHY ready, gadget started");
+	}
+	mutex_unlock(&r->lock);
+	return err;
+}
+
+/*
+ * Roles without a monitor task (dr_mode=peripheral) still need the retry,
+ * so run it from the device probing passes too.
+ */
+#define CI_ROLE_RETRY_MAX 8U
+
+static ci_role*ci_roles;
+static spinlock ci_roles_lock;
+static bool ci_roles_lock_ready;
+
+static void ci_role_register(ci_role*r){
+	if(!ci_roles_lock_ready){
+		spinlock_init(&ci_roles_lock);
+		ci_roles_lock_ready=true;
+	}
+	spinlock_lock(&ci_roles_lock);
+	r->next=ci_roles;
+	ci_roles=r;
+	spinlock_unlock(&ci_roles_lock);
+}
+
+static void ci_role_unregister(ci_role*r){
+	if(!ci_roles_lock_ready)return;
+	spinlock_lock(&ci_roles_lock);
+	for(ci_role**at=&ci_roles;*at;at=&(*at)->next)
+		if(*at==r){
+			*at=r->next;
+			break;
+		}
+	r->next=NULL;
+	spinlock_unlock(&ci_roles_lock);
+}
+
+size_t ci_role_retry_phy_all(void){
+	ci_role*pending[CI_ROLE_RETRY_MAX];
+	size_t count=0,progress=0;
+	int r;
+	if(!ci_roles_lock_ready)return 0;
+	spinlock_lock(&ci_roles_lock);
+	for(ci_role*r=ci_roles;r&&count<CI_ROLE_RETRY_MAX;r=r->next)
+		if(r->phy_deferred)pending[count++]=r;
+	spinlock_unlock(&ci_roles_lock);
+	for(size_t i=0;i<count;i++){
+		r=ci_role_retry_phy(pending[i]);
+		if(!r&&!pending[i]->phy_deferred)progress++;
+	}
+	return progress;
 }
 
 static int ci_role_default_stop_device(void*context){
@@ -135,8 +226,14 @@ static int ci_role_start_locked(ci_role*r,usb_role role){
 	}
 	if(role==USB_ROLE_DEVICE){
 		if((err=r->ops->start_device(r->context))){
-			(void)r->ops->stop_device(r->context);
-			return err;
+			if(err!=EPROBE_DEFER){
+				(void)r->ops->stop_device(r->context);
+				return err;
+			}
+			/*
+			 * A child PHY may still be probing. Keep the role selected and let
+			 * ci_role_retry_phy() finish the hardware start.
+			 */
 		}
 		r->active=USB_ROLE_DEVICE;
 		return 0;
@@ -214,6 +311,7 @@ static int ci_role_monitor(void*arg){
 	int err;
 	while(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)){
 		err=ci_role_poll(r);
+		if(!err&&r->phy_deferred)err=ci_role_retry_phy(r);
 		if(err&&err!=EPROBE_DEFER&&err!=ENODEV&&err!=EINTR&&
 			!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))
 			dev_warn(r->dev,"role update failed: %s",strerror(err));
@@ -311,14 +409,25 @@ int ci_role_probe(device*dev,ci_hdrc*ci){
 		if(!err&&r->connector)initial=usb_role_switch_get_role(r->connector);
 		else if(err&&err!=EPROBE_DEFER&&err!=ENODEV)goto fail;
 	}
+	ci_role_register(r);
 	if((err=ci_role_apply(r,initial)))goto fail;
 	if(dynamic&&!legacy&&(err=ci_role_register_provider(r)))goto fail;
 	if(dynamic&&(err=ci_role_start_monitor(r)))goto fail;
 	return 0;
 fail:
+	ci_role_unregister(r);
 	(void)ci_role_shutdown(r);
 	return err;
 }
+
+/*
+ * The device PHY lives below the controller, so a controller probe always
+ * runs before it. Pick the pending role up again on every device pass.
+ */
+static size_t ci_role_phy_retry(void){
+	return ci_role_retry_phy_all();
+}
+REGISTER_DEFERRED_RETRY(ci_role_phy,ci_role_phy_retry);
 
 int ci_role_remove(device*dev,ci_hdrc*ci){
 	ci_role*r=ci?ci->role:NULL;
@@ -326,6 +435,7 @@ int ci_role_remove(device*dev,ci_hdrc*ci){
 	(void)dev;
 	if(!r)return 0;
 	err=ci_role_shutdown(r);
+	ci_role_unregister(r);
 	if((cleanup=ci_role_stop_monitor(r))&&!err)err=cleanup;
 	ci_role_unregister_provider(r);
 	if(r->connector){

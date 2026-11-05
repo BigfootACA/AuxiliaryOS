@@ -26,6 +26,7 @@ struct role_case {
 	int fail_host;
 	int fail_device;
 	int fail_vbus;
+	bool defer_device;
 	bool host_up;
 	bool device_up;
 	bool vbus_on;
@@ -78,6 +79,11 @@ static int case_start_device(void *context)
 	struct role_case *c = context;
 
 	event(c, EV_DEV_START);
+	if (c->defer_device) {
+		c->defer_device = false;
+		c->role.phy_deferred = true;
+		return EPROBE_DEFER;
+	}
 	if (c->fail_device)
 		return c->fail_device;
 	c->device_up = true;
@@ -416,6 +422,30 @@ out:
 	free(storage);
 }
 
+static void deferred_phy_case(void)
+{
+	static const unsigned int device_start[] = {EV_DEV_START};
+	struct role_case c;
+
+	case_number++;
+	case_init(&c, NULL);
+	c.defer_device = true;
+	check(ci_role_apply(&c.role, USB_ROLE_DEVICE) == 0 &&
+	      ci_role_active(&c.role) == USB_ROLE_DEVICE &&
+	      !c.device_up && c.role.phy_deferred,
+	      "keep the device role while its child PHY is deferred");
+	expect_events(&c, "deferred device start ordering", device_start,
+		      ARRAY_SIZE(device_start));
+	check(ci_role_retry_phy(&c.role) == 0 && c.device_up &&
+	      !c.role.phy_deferred,
+	      "start the gadget once the child PHY has probed");
+	expect_events(&c, "retried device start ordering", device_start,
+		      ARRAY_SIZE(device_start));
+	check(ci_role_retry_phy(&c.role) == 0 && c.event_count == 0 &&
+	      c.device_up,
+	      "leave a started gadget alone on later retries");
+}
+
 static void failed_host_case(void)
 {
 	static const unsigned int from_none[] = {
@@ -564,6 +594,7 @@ static int chipidea_role_selftest(void)
 	idempotent_case();
 	initial_role_case();
 	late_provider_case();
+	deferred_phy_case();
 	failed_host_case();
 	failed_device_case();
 	vbus_failure_case();

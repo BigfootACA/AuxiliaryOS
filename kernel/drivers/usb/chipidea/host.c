@@ -52,18 +52,15 @@ int ci_host_phy_start(ci_hdrc*ci,phy_mode mode){
 	if(unlikely(!h))RET(EINVAL);
 	if((r=ci_host_phy_get(ci,&lane)))return r;
 	if(!lane)return 0;
-	if(h->phy_powered){
-		if((r=phy_set_mode(lane,mode,0)))return r;
-		return 0;
-	}
-	if((r=phy_set_mode(lane,mode,0)))return r;
+	/* ULPI register access needs the PHY's reference clock, so power it first. */
+	if(h->phy_powered)return phy_set_mode(lane,mode,0);
 	if((r=phy_init(lane)))return r;
 	if((r=phy_power_on(lane))){
 		phy_exit(lane);
 		return r;
 	}
 	h->phy_powered=true;
-	return 0;
+	return phy_set_mode(lane,mode,0);
 }
 
 void ci_host_phy_stop(ci_hdrc*ci){

@@ -38,6 +38,7 @@
 #define CI_USBCMD_RST BIT(1)
 #define CI_USBCMD_SUTW BIT(13)
 #define CI_USBCMD_ATDTW BIT(14)
+#define CI_USBCMD_HSPHY_SESS_VLD_CTRL BIT(25)
 #define CI_USBSTS_UI BIT(0)
 #define CI_USBSTS_UEI BIT(1)
 #define CI_USBSTS_PCI BIT(2)
@@ -88,6 +89,8 @@
 #define CI_MSM_HS_PHY_POR_ASSERT (1U<<0)
 #define CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS (1U<<4)
 #define CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX (1U<<19)
+/* Ask the PHY to ignore session-valid when the board reports VBUS by other means. */
+#define CI_MSM_HS_PHY_SESS_VLD_CTRL_EN (1U<<7)
 #define CI_MSM_HS_PHY_MIN_LENGTH 0x00a4U
 
 typedef uint32_t(*ci_read32_fn)(void*context,volatile void*address);
@@ -116,8 +119,11 @@ struct ci_role{
 	wait_queue wait;
 	mutex lock;
 	usb_role active;
+	ci_role*next;
 	bool vbus;
 	bool stopping;
+	/* The device PHY was still probing; bring it up once it registers. */
+	bool phy_deferred;
 	bool dynamic;
 	bool legacy_extcon;
 };
@@ -180,6 +186,8 @@ extern usb_role ci_role_active(ci_role*r);
 extern int ci_role_attach_connector(ci_role*r);
 extern int ci_role_follow_connector(ci_role*r);
 extern int ci_role_poll(ci_role*r);
+extern int ci_role_retry_phy(ci_role*r);
+extern size_t ci_role_retry_phy_all(void);
 extern int ci_role_start_monitor(ci_role*r);
 extern int ci_role_stop_monitor(ci_role*r);
 extern int ci_role_register_provider(ci_role*r);
