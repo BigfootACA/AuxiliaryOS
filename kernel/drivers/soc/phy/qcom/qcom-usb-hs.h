@@ -36,7 +36,6 @@ typedef struct qcom_usb_hs_phy{
 	clk*sleep_clk;
 	regulator*v1p8;
 	regulator*v3p3;
-	reset_control*phy_reset;
 	reset_control*por_reset;
 	qcom_usb_hs_seq*init_seq;
 	unsigned init_seq_count;

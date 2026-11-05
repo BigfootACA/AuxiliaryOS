@@ -225,35 +225,34 @@ static void test_reset_names(void){
 	controller.of_node_valid=true;
 	check(!reset_controller_register(&controller),"register a reset provider");
 	rr=qcom_usb_hs_get_resets(&consumer,&phy);
-	check(rr==0&&phy.phy_reset&&phy.por_reset,
-		"resolve named phy and por resets");
-	check(!reset_control_reset(phy.phy_reset)&&
-		!reset_control_reset(phy.por_reset)&&state.resets==2,
-		"use both reset-provider IDs");
+	check(rr==0&&phy.por_reset,"resolve only the named POR reset");
+	check(!reset_control_reset(phy.por_reset)&&state.resets==1,
+		"use only the POR reset-provider ID");
 	reset_control_put(phy.por_reset);
-	reset_control_put(phy.phy_reset);
-	phy.por_reset=phy.phy_reset=NULL;
+	phy.por_reset=NULL;
 	check(!fdt_delprop(tree,phy_node,"reset-names")&&
 		!hs_node_offsets(tree,&phy_node,&provider_node),
 		"remove reset names");
 	consumer.of.node=phy_node;
 	controller.of_node=provider_node;
 	check(qcom_usb_hs_get_resets(&consumer,&phy)==0&&
-		phy.phy_reset&&phy.por_reset,
-		"fall back to reset indices without reset names");
-	reset_control_put(phy.por_reset);
-	reset_control_put(phy.phy_reset);
-	phy.por_reset=phy.phy_reset=NULL;
+		!phy.por_reset,"do not substitute an unnamed GCC reset for POR");
 	check(!fdt_setprop(tree,phy_node,"resets",one,sizeof(one))&&
 		!hs_node_offsets(tree,&phy_node,&provider_node),
 		"truncate the reset list");
 	consumer.of.node=phy_node;
 	controller.of_node=provider_node;
 	check(qcom_usb_hs_get_resets(&consumer,&phy)==0&&
-		phy.phy_reset&&!phy.por_reset,
+		!phy.por_reset,
 		"keep an absent POR reset optional");
-	reset_control_put(phy.phy_reset);
-	(void)reset_controller_unregister(&controller);
+	check(!fdt_setprop_string(tree,phy_node,"reset-names","por")&&
+		!hs_node_offsets(tree,&phy_node,&provider_node),
+		"restore reset names for an unavailable POR provider");
+	consumer.of.node=phy_node;
+	controller.of_node=provider_node;
+	check(!reset_controller_unregister(&controller),"withdraw the POR provider");
+	check(qcom_usb_hs_get_resets(&consumer,&phy)==EPROBE_DEFER&&!phy.por_reset,
+		"defer a named POR reset whose provider is unavailable");
 }
 
 static bool hs_regs_register(
@@ -321,24 +320,24 @@ static void test_mode_and_power(void){
 	clk ref={.hw=&ref_hw},sleep={.hw=&sleep_hw};
 	reset_controller reset_controller={.dev=&reset_dev,.ops=&hs_reset_ops,
 		.count=2,.private=&reset_state};
-	reset_control*reset=NULL,*block_reset=NULL;
+	reset_control*reset=NULL;
 	regulator_dev*low_dev=NULL,*high_dev=NULL;
 	regulator*low=NULL,*high=NULL;
 	qcom_usb_hs_phy phy={0};
 	hs_bind_transport(&phy,&controller,&mock);
 	phy.ref_clk=&ref;
 	phy.sleep_clk=&sleep;
-	phy.init_seq=zalloc(2*sizeof(*phy.init_seq));
-	if(phy.init_seq)phy.init_seq_count=2;
+	phy.init_seq=zalloc(4*sizeof(*phy.init_seq));
+	if(phy.init_seq)phy.init_seq_count=4;
 	if(phy.init_seq){
-		phy.init_seq[0]=(qcom_usb_hs_seq){.address=0,.value=0x44};
-		phy.init_seq[1]=(qcom_usb_hs_seq){.address=1,.value=0x6b};
+		phy.init_seq[0]=(qcom_usb_hs_seq){.address=1,.value=0x6b};
+		phy.init_seq[1]=(qcom_usb_hs_seq){.address=2,.value=0x24};
+		phy.init_seq[2]=(qcom_usb_hs_seq){.address=0,.value=0x44};
+		phy.init_seq[3]=(qcom_usb_hs_seq){.address=3,.value=0x13};
 	}
 	check(!reset_controller_register(&reset_controller),"register power reset provider");
 	reset=reset_control_get_from_provider(&reset_consumer,&reset_dev,0);
-	block_reset=reset_control_get_from_provider(&reset_consumer,&reset_dev,1);
 	phy.por_reset=reset;
-	phy.phy_reset=block_reset;
 	check(hs_regs_register(&reg_dev,"usb-hs-test-v1p8","usb-hs-test-v3p3",
 		&low_state,&high_state,&low_dev,&high_dev,&low,&high),
 		"register both PHY supplies");
@@ -362,10 +361,14 @@ static void test_mode_and_power(void){
 	check(qcom_usb_hs_set_mode(&phy.lane,PHY_MODE_USB_DEVICE,0)==0&&
 		qcom_usb_hs_power_on(&phy.lane)==0&&
 		ref_state.enables==1&&sleep_state.enables==1&&low_state.enables==1&&
-		high_state.enables==1&&reset_state.resets==2&&
-		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC]==0x44&&
-		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+1]==0x6b,
-		"power on clocks, rails, init sequence and both resets");
+		high_state.enables==1&&reset_state.resets==1&&
+		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+1]==0x6b&&
+		mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+2]==0x24,
+		"power on clocks, rails, init sequence and POR reset");
+	check(!mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC]&&
+		!mock.registers[QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+3]&&
+		!(mock.registers[0x04]&0x18),
+		"stop vendor writes at the zero address and preserve normal OpMode");
 	qcom_usb_hs_power_off(&phy.lane);
 	check(ref_state.disables==1&&sleep_state.disables==1&&
 		low_state.disables==1&&high_state.disables==1&&
@@ -374,9 +377,7 @@ static void test_mode_and_power(void){
 	hs_regs_release(low,high,low_dev,high_dev);
 	phy.v1p8=phy.v3p3=NULL;
 	if(reset)reset_control_put(reset);
-	if(block_reset)reset_control_put(block_reset);
 	phy.por_reset=NULL;
-	phy.phy_reset=NULL;
 	(void)reset_controller_unregister(&reset_controller);
 	free(phy.init_seq);
 	hs_unbind_transport(&phy,&controller);

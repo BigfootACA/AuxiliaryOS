@@ -129,35 +129,11 @@ int qcom_usb_hs_parse_init_seq(device*dev,qcom_usb_hs_phy*phy){
 	return 0;
 }
 
-static reset_control*qcom_usb_hs_get_reset(
-	device*dev,const char*name,unsigned index,bool optional
-){
-	reset_control*control=reset_control_get(dev,name);
-	if(!control&&(errno==ENOENT||errno==ENODEV)){
-		errno=0;
-		control=reset_control_get_index(dev,index);
-	}
-	if(control)return control;
-	if(optional&&(errno==ENOENT||errno==ENODEV||errno==ERANGE)){
-		errno=0;
-		return NULL;
-	}
-	return NULL;
-}
-
 int qcom_usb_hs_get_resets(device*dev,qcom_usb_hs_phy*phy){
-	reset_control*phy_reset,*por_reset;
 	if(unlikely(!dev||!phy))RET(EINVAL);
-	phy_reset=qcom_usb_hs_get_reset(dev,"phy",0,false);
-	if(!phy_reset)return errno?:ENOENT;
-	por_reset=qcom_usb_hs_get_reset(dev,"por",1,true);
-	if(!por_reset&&errno){
-		reset_control_put(phy_reset);
-		return errno;
-	}
-	phy->phy_reset=phy_reset;
-	phy->por_reset=por_reset;
-	return 0;
+	errno=0;
+	phy->por_reset=reset_control_get_optional(dev,"por");
+	return phy->por_reset?0:errno;
 }
 
 static void qcom_usb_hs_disable_regulators(qcom_usb_hs_phy*phy){
@@ -198,18 +174,20 @@ int qcom_usb_hs_power_on(phy*lane){
 	if((r=regulator_set_load(phy->v3p3,50000))&&r!=ENOTSUP)goto fail;
 	if((r=regulator_enable(phy->v3p3)))goto fail;
 	phy->v3p3_enabled=true;
+	if(device_trace_probe_enabled(phy->dev))device_trace_probe_printf(phy->dev,
+		"ULPI before init sequence: function=%#x",ulpi_read(phy->ulpi,0x04));
 	for(unsigned i=0;i<phy->init_seq_count;i++){
 		qcom_usb_hs_seq*entry=&phy->init_seq[i];
+		if(!entry->address)break;
+		device_trace_probe_printf(phy->dev,"ULPI init write: address=%#x value=%#x",
+			QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+entry->address,entry->value);
 		if((r=ulpi_write(phy->ulpi,
 			QCOM_USB_HS_ULPI_EXT_VENDOR_SPECIFIC+entry->address,
 			entry->value)))goto fail;
 	}
-	/*
-	 * Linux pulses the PHY block reset here, after the ULPI vendor
-	 * registers are written, and leaves the controller POR alone.
-	 */
-	if(phy->phy_reset&&(r=reset_control_reset(phy->phy_reset)))goto fail;
 	if(phy->por_reset&&(r=reset_control_reset(phy->por_reset)))goto fail;
+	if(device_trace_probe_enabled(phy->dev))device_trace_probe_printf(phy->dev,
+		"ULPI after PHY POR: function=%#x",ulpi_read(phy->ulpi,0x04));
 	if(phy->mode_valid&&(r=qcom_usb_hs_set_mode(lane,phy->mode,0)))goto fail;
 	return 0;
 fail:
@@ -239,8 +217,6 @@ static void qcom_usb_hs_put_resources(qcom_usb_hs_phy*phy){
 	}
 	reset_control_put(phy->por_reset);
 	phy->por_reset=NULL;
-	reset_control_put(phy->phy_reset);
-	phy->phy_reset=NULL;
 	regulator_put(phy->v3p3);
 	phy->v3p3=NULL;
 	regulator_put(phy->v1p8);
@@ -256,6 +232,12 @@ static void qcom_usb_hs_put_resources(qcom_usb_hs_phy*phy){
 	phy->init_seq_count=0;
 }
 
+static void qcom_usb_hs_resource_error(device*dev,const char*resource,int error){
+	if(error==EPROBE_DEFER)
+		device_trace_probe_printf(dev,"waiting for %s",resource);
+	else dev_warn(dev,"failed to get %s: %s",resource,strerror(error));
+}
+
 static int qcom_usb_hs_probe(device*dev){
 	qcom_usb_hs_phy*phy;
 	fdt tree;
@@ -266,31 +248,31 @@ static int qcom_usb_hs_probe(device*dev){
 	if((r=qcom_usb_hs_parse_init_seq(dev,phy)))goto fail;
 	if(!(phy->ulpi=ulpi_get(dev))){
 		r=errno?:EPROBE_DEFER;
-		dev_warn(dev,"no ULPI transport yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"ULPI transport",r);
 		goto fail;
 	}
 	if(!(phy->ref_clk=clk_get(dev,"ref"))){
 		r=errno?:EPROBE_DEFER;
-		dev_warn(dev,"no ref clock yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"ref clock",r);
 		goto fail;
 	}
 	if(!(phy->sleep_clk=clk_get(dev,"sleep"))){
 		r=errno?:EPROBE_DEFER;
-		dev_warn(dev,"no sleep clock yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"sleep clock",r);
 		goto fail;
 	}
 	if(!(phy->v1p8=regulator_get(dev,"v1p8"))){
 		r=errno?:EPROBE_DEFER;
-		dev_warn(dev,"no v1p8 supply yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"v1p8 supply",r);
 		goto fail;
 	}
 	if(!(phy->v3p3=regulator_get(dev,"v3p3"))){
 		r=errno?:EPROBE_DEFER;
-		dev_warn(dev,"no v3p3 supply yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"v3p3 supply",r);
 		goto fail;
 	}
 	if((r=qcom_usb_hs_get_resets(dev,phy))){
-		dev_warn(dev,"no PHY resets yet, deferring: %s",strerror(r));
+		qcom_usb_hs_resource_error(dev,"PHY resets",r);
 		goto fail;
 	}
 	tree=of_node_get_fdt(&dev->of);

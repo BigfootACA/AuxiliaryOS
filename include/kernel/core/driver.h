@@ -306,6 +306,7 @@ extern void device_defer_supplier(device*dev,const of_node*node,const char*reaso
 #endif
 extern device*device_create_by_driver(const driver*drv);
 extern void device_trace_probe(device*dev,const char*step);
+extern bool device_trace_probe_enabled(device*dev);
 #if defined(cdecl_attr_printf)
 extern void device_trace_probe_printf(device*dev,const char*fmt,...) cdecl_attr_printf(2,3);
 #endif

@@ -178,6 +178,10 @@ void device_trace_probe(device*dev,const char*step){
 	if(step&&trace_probe(dev))dev_info(dev,"probe stage: %s",step);
 }
 
+bool device_trace_probe_enabled(device*dev){
+	return trace_probe(dev);
+}
+
 void device_trace_probe_printf(device*dev,const char*fmt,...){
 	va_list arguments;
 	if(!fmt||!trace_probe(dev))return;
