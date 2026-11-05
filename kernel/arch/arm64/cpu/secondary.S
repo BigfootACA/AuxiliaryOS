@@ -28,6 +28,7 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	/* Reset cache/MMU state before consulting shared startup memory. */
 	mov x19, x0
 	bl setup_secondary_cpu
+.Lsecondary_wait_for_target:
 	adrp x0, arm64_secondary_boot
 	add x0, x0, #:lo12:arm64_secondary_boot
 	ldr x1, [x0, #SECONDARY_CPU_ID]
@@ -36,8 +37,10 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	and x2, x19, x2
 	cmp x1, x2
 	b.eq .Lsecondary_cpu_found_phys
-	b cpu_freeze
+	wfe
+	b .Lsecondary_wait_for_target
 .Lsecondary_cpu_found_phys:
+	dmb sy
 	mov x19, x0
 	bl secondary_setup_stack
 	bl arm_el3_to_el2
