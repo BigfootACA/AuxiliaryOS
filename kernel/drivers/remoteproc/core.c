@@ -592,7 +592,7 @@ void remoteproc_report_crash(remoteproc*rproc,remoteproc_crash_type type){
 	if(rproc->crash_count<UINT_MAX)rproc->crash_count++;
 	rproc->last_crash=type;
 	if (rproc->state == REMOTEPROC_RUNNING ||
-	    rproc->state == REMOTEPROC_LOADING) {
+		rproc->state == REMOTEPROC_LOADING) {
 		rproc->state = REMOTEPROC_CRASHED;
 		rproc->last_error = EIO;
 	}

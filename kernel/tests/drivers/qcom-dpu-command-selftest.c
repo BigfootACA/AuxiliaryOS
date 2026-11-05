@@ -139,20 +139,26 @@ static void irq_handoff_test(struct command_fixture *fixture)
 	dpu_irq_handoff_from_firmware(dpu);
 	/* RAM needs explicit W1C emulation for the top status register. */
 	dpu_write(dpu, DPU_TOP_INTR_STATUS, 0);
-	check(!dpu_read(dpu, DPU_TOP_INTR_STATUS) &&
-	      !dpu_read(dpu, DPU_TOP_INTR_EN) && dpu->irq_consumed &&
-	      dpu_irq_handler(0, dpu) && !dpu->irq_consumed &&
-	      !dpu_irq_handler(0, dpu),
-	      "firmware top status is retired and claims exactly one in-flight child IRQ");
+	check(
+		!dpu_read(dpu, DPU_TOP_INTR_STATUS) &&
+		!dpu_read(dpu, DPU_TOP_INTR_EN) && dpu->irq_consumed &&
+		dpu_irq_handler(0, dpu) && !dpu->irq_consumed &&
+		!dpu_irq_handler(0, dpu),
+		"firmware top status is retired and claims exactly one in-flight child IRQ"
+	);
 	dpu_irq_handoff_from_firmware(dpu);
-	check(!dpu->irq_consumed && !dpu_irq_handler(0, dpu),
-	      "an empty pre-handler state does not fabricate an interrupt");
+	check(
+		!dpu->irq_consumed && !dpu_irq_handler(0, dpu),
+		"an empty pre-handler state does not fabricate an interrupt"
+	);
 	dpu_write(dpu, bank->enable, BIT(30));
 	dpu_write(dpu, bank->status, BIT(30));
 	dpu_irq_handoff_from_firmware(dpu);
-	check(dpu->irq_consumed && !dpu_read(dpu, bank->enable) &&
-	      dpu_read(dpu, bank->clear) == UINT32_MAX,
-	      "retire firmware interrupts from later banks before unmasking the cascade");
+	check(
+		dpu->irq_consumed && !dpu_read(dpu, bank->enable) &&
+		dpu_read(dpu, bank->clear) == UINT32_MAX,
+		"retire firmware interrupts from later banks before unmasking the cascade"
+	);
 	dpu_write(dpu, bank->status, 0);
 	dpu->irq_consumed = false;
 }
