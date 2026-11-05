@@ -160,8 +160,7 @@ static int smmuv3_program_context(smmuv3_domain*domain){
 	return 0;
 }
 
-static iommu_domain*smmuv3_domain_alloc(iommu_provider*provider,device*consumer,
-	const iommu_fwspec*specs,unsigned int count){
+static iommu_domain*smmuv3_domain_alloc(iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int count){
 	smmuv3_hw*hw=provider?provider->private:NULL;
 	smmuv3_domain*domain;
 	int r;

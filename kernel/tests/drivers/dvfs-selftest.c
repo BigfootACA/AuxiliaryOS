@@ -702,9 +702,15 @@ static void firmware_limit_tests(void){
 		cpus[i].of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
 	}
 	dev.of=(of_node){.fdt=&tree,.node=0};
-	cpufreq_domain_config config={.name="dvfs-firmware-test",.dev=&dev,
-		.cpus=members,.cpu_count=2,.opps=opps,.opp_count=ARRAY_SIZE(opps),
-		.ops=&mock_cpu_ops};
+	cpufreq_domain_config config={
+		.name="dvfs-firmware-test",
+		.dev=&dev,
+		.cpus=members,
+		.cpu_count=2,
+		.opps=opps,
+		.opp_count=ARRAY_SIZE(opps),
+		.ops=&mock_cpu_ops,
+	};
 	test.index=2;test.max_index=0;
 	domain=cpufreq_domain_register(&config);
 	if(!check(domain!=NULL,"register CPU domain with firmware ceilings"))return;

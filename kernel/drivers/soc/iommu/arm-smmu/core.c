@@ -285,8 +285,7 @@ static bool smmu_adreno_gpu(device*consumer){
 		of_is_compatible(&consumer->of,"qcom,kgsl-3d0"));
 }
 
-iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,
-	const iommu_fwspec*specs,unsigned int spec_count){
+iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int spec_count){
 	arm_smmu_hw*hw=provider?provider->private:NULL;
 	arm_smmu_domain*domain;
 	unsigned context_bank,iova_bits,first,count;

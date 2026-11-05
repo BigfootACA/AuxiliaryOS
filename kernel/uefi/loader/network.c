@@ -10,8 +10,9 @@ void uefi_loader_save_network(efi_system_table*st){
 	efi_handle*handles=NULL;
 	uintn_t count=0;
 	boot_info.pci_mac_count=0;
-	if(efi_error(bs->locate_handle_buffer(search_by_protocol,
-		&gEfiSimpleNetworkProtocolGuid,NULL,&count,&handles)))return;
+	if(efi_error(bs->locate_handle_buffer(
+		search_by_protocol,&gEfiSimpleNetworkProtocolGuid,NULL,&count,&handles
+	)))return;
 	if(!handles)return;
 	for(uintn_t i=0;i<count;i++){
 		efi_simple_network_protocol*snp=NULL;
@@ -19,14 +20,15 @@ void uefi_loader_save_network(efi_system_table*st){
 		efi_device_path_protocol*path=NULL;
 		efi_handle parent=NULL;
 		uintn_t segment,bus,device,function;
-		if(efi_error(bs->handle_proto(handles[i],&gEfiSimpleNetworkProtocolGuid,
-			(void**)&snp))||!snp||!snp->mode)continue;
+		if(efi_error(bs->handle_proto(
+			handles[i],&gEfiSimpleNetworkProtocolGuid,(void**)&snp
+		))||!snp||!snp->mode)continue;
 		if(snp->mode->hw_addr_size!=6||snp->mode->if_type!=1||
 			!ethernet_address_valid(snp->mode->cur_addr.Addr))continue;
-		if(efi_error(bs->handle_proto(handles[i],&gEfiDevicePathProtocolGuid,
-			(void**)&path))||!path)continue;
-		if(efi_error(bs->locate_device_path(&gEfiPciIoProtocolGuid,&path,&parent))||
-			!parent)continue;
+		if(efi_error(bs->handle_proto(
+			handles[i],&gEfiDevicePathProtocolGuid,(void**)&path
+		))||!path)continue;
+		if(efi_error(bs->locate_device_path(&gEfiPciIoProtocolGuid,&path,&parent))||!parent)continue;
 		/* A remaining hardware node belongs to a child, not this PCI function. */
 		if(!path||path->type==HARDWARE_DEVICE_PATH)continue;
 		if(efi_error(bs->handle_proto(parent,&gEfiPciIoProtocolGuid,(void**)&pci))||

@@ -1585,15 +1585,14 @@ if group_selected sshd;then
 fi
 
 if group_selected maxcpus;then
-TESTS=$((TESTS+1))
-if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
-	python3 "$TOPDIR/utils/test-maxcpus.py" \
-	>"$LOGDIR/maxcpus.log" 2>&1;then
-	say "  ok   maxcpus: initial bring-up respects zero, one and multiple CPU limits"
-else
-	echo "FAIL maxcpus: initial CPU bring-up limit"
-	FAILURES=$((FAILURES+1))
-fi
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-maxcpus.py" >"$LOGDIR/maxcpus.log" 2>&1;then
+		say "  ok   maxcpus: initial bring-up respects zero, one and multiple CPU limits"
+	else
+		echo "FAIL maxcpus: initial CPU bring-up limit"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 # ---------------------------------------------------------------- summary

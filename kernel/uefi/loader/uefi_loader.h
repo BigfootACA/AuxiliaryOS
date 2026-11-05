@@ -36,6 +36,7 @@ extern void uefi_loader_draw_logo(efi_system_table*st);
 extern bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map);
 extern efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs);
 extern void uefi_loader_stop_pci(efi_system_table*st);
+extern void uefi_loader_save_network(efi_system_table*st);
 // log every configuration table the firmware published, by name where known
 extern void uefi_loader_dump_cfg_tables(efi_system_table*st);
 extern efi_file_protocol*uefi_loader_get_root(void);
