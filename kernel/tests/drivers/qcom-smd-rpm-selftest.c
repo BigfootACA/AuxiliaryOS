@@ -15,6 +15,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/qcom/smd-rpm.h>
 #include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
+#include"../../drivers/power/pmdomain/qcom-rpmpd/rpmpd.h"
 #include"qcom-smd-rpm-fake.h"
 
 #define RPM_TEST_SERVICE_TYPE 0x00716572U
@@ -721,6 +722,39 @@ static void rpm_test_default_service(void){
 	free(tree);
 }
 
+static void rpm_test_regulator_read_only(void){
+	rpm_test_fixture fixture;
+	const uint32_t types[]={
+		0x61706d73U,0x62706d73U,0x65706d73U,
+		0x616f646cU,0x626f646cU,0x656f646cU,
+		0x00617376U,0x62626f62U,0x78637772U,
+		0x786d7772U,0x636c7772U,0x6d6c7772U,
+		RPMPD_RWSC,RPMPD_RWSM,RPMPD_RWGX,
+	};
+	uint8_t payload[12];
+	check(rpm_test_create(&fixture,"rpm-test-read-only")==0,
+		"create the read-only rail fixture");
+	if(!fixture.rpm)return;
+	fixture.ack=RPM_TEST_ACK_SUCCESS;
+	qcom_smd_rpm_test_set_regulator_read_only(fixture.rpm,true);
+	rpm_test_put32(payload,0x6e726f63U);
+	rpm_test_put32(payload+4,4);
+	rpm_test_put32(payload+8,0);
+	for(size_t index=0;index<ARRAY_SIZE(types);index++)
+		for(int state=QCOM_SMD_RPM_ACTIVE_STATE;state<=QCOM_SMD_RPM_SLEEP_STATE;state++)
+			check(qcom_rpm_smd_write(fixture.rpm,state,types[index],3,
+			      payload,sizeof(payload))==EROFS&&!fixture.sends,
+				"read-only mode blocks active and sleep rail votes before transport");
+	check(qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+	      0x326b6c63U,0,payload,sizeof(payload))==0&&fixture.sends==1,
+		"read-only rails leave RPM clock traffic enabled");
+	qcom_smd_rpm_test_set_regulator_read_only(fixture.rpm,false);
+	check(qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+	      types[0],1,payload,sizeof(payload))==0&&fixture.sends==2,
+		"normal mode still forwards rail votes");
+	qcom_smd_rpm_destroy(fixture.rpm);
+}
+
 static int qcom_smd_rpm_selftest(void){
 	rpm_test_addressing();
 	rpm_test_of_addressing();
@@ -731,6 +765,7 @@ static int qcom_smd_rpm_selftest(void){
 	rpm_test_isolation();
 	rpm_test_destroy_held();
 	rpm_test_fake();
+	rpm_test_regulator_read_only();
 	log_info("Qualcomm RPM-SMD self test: %u passed, %u failed",
 		rpm_test_passed,rpm_test_failed);
 	return rpm_test_failed?EIO:0;

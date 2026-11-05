@@ -18,6 +18,7 @@ void qcom_smd_rpm_destroy(struct qcom_smd_rpm*rpm);
 void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm);
 void qcom_smd_rpm_test_receive(struct qcom_smd_rpm*rpm,const void*data,size_t length);
 void qcom_smd_rpm_test_set_timeout(struct qcom_smd_rpm*rpm,uint64_t timeout_ms);
+void qcom_smd_rpm_test_set_regulator_read_only(struct qcom_smd_rpm*rpm,bool enabled);
 uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm);
 unsigned qcom_smd_rpm_test_live_count(void);
 

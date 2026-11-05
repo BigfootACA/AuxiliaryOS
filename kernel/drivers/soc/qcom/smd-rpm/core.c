@@ -17,9 +17,12 @@
 #include<libfdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/soc/qcom/smd-rpm.h>
+#include"../../../power/regulator/qcom/qcom-smd-regulator/smd-regulator.h"
+#include"../../../power/pmdomain/qcom-rpmpd/rpmpd.h"
 #include"smd-rpm.h"
 
 #define RPM_REQUEST_TIMEOUT_MS 5000U
@@ -28,6 +31,8 @@
 #define RPM_MSG_TYPE_ERR 0x00727265U
 #define RPM_MSG_TYPE_MSG_ID 0x2367736dU
 #define RPM_ALIGN(value) (((size_t)(value)+3U)&~(size_t)3U)
+#define RPM_RESOURCE_SMPE 0x65706d73U
+#define RPM_RESOURCE_LDOE 0x656f646cU
 
 typedef struct __attribute__((packed)) qcom_rpm_header{
 	uint32_t service_type;
@@ -59,6 +64,7 @@ struct qcom_smd_rpm{
 	uint64_t timeout_ms;
 	unsigned refs;
 	bool online;
+	bool regulator_read_only;
 	struct qcom_smd_rpm*next;
 };
 
@@ -66,6 +72,36 @@ static spinlock rpm_lock=spinlock_initiator;
 static struct qcom_smd_rpm*rpms;
 static unsigned rpm_live_count;
 static uint32_t rpm_next_msg_id=1;
+static bool rpm_regulator_read_only;
+
+REGISTER_EARLY_CMDLINE(rpm_regulator_read_only){
+	.key="qcom_smd_rpm.regulator_read_only=",
+	.type=cmd_cb_bool,
+	.target.boolean=&rpm_regulator_read_only,
+	.val_len=sizeof(rpm_regulator_read_only),
+};
+
+static bool rpm_regulator_resource(uint32_t type){
+	switch(type){
+		case SMD_REG_RESOURCE_SMPA:
+		case SMD_REG_RESOURCE_SMPB:
+		case RPM_RESOURCE_SMPE:
+		case SMD_REG_RESOURCE_LDOA:
+		case SMD_REG_RESOURCE_LDOB:
+		case RPM_RESOURCE_LDOE:
+		case SMD_REG_RESOURCE_VSA:
+		case SMD_REG_RESOURCE_BOBB:
+		case SMD_REG_RESOURCE_RWCX:
+		case SMD_REG_RESOURCE_RWMX:
+		case SMD_REG_RESOURCE_RWLC:
+		case SMD_REG_RESOURCE_RWLM:
+		case RPMPD_RWSC:
+		case RPMPD_RWSM:
+		case RPMPD_RWGX:
+			return true;
+		default:return false;
+	}
+}
 
 #define RPM_MAX_CLAIMS 256U
 
@@ -132,6 +168,9 @@ struct qcom_smd_rpm *qcom_smd_rpm_create(
 	rpm->timeout_ms=RPM_REQUEST_TIMEOUT_MS;
 	rpm->refs=1;
 	rpm->online=true;
+	rpm->regulator_read_only=rpm_regulator_read_only;
+	if(rpm->regulator_read_only)
+		dev_warn(owner,"RPM regulator writes blocked by command line");
 	mutex_init(&rpm->lock,"qcom-smd-rpm");
 	completion_init(&rpm->ack,"qcom-smd-rpm-ack");
 	spinlock_lock(&rpm_lock);
@@ -185,6 +224,10 @@ void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm){
 
 void qcom_smd_rpm_test_set_timeout(struct qcom_smd_rpm*rpm,uint64_t timeout_ms){
 	if(rpm&&timeout_ms)rpm->timeout_ms=timeout_ms;
+}
+
+void qcom_smd_rpm_test_set_regulator_read_only(struct qcom_smd_rpm*rpm,bool enabled){
+	if(rpm)rpm->regulator_read_only=enabled;
 }
 
 uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm){
@@ -273,6 +316,7 @@ int qcom_rpm_smd_write(
 		return EINVAL;
 	/* SMD packets to the RPM may not exceed 256 bytes. */
 	if(size>=RPM_MAX_PACKET)return EMSGSIZE;
+	if(rpm->regulator_read_only&&rpm_regulator_resource(resource_type))return EROFS;
 	spinlock_lock(&rpm_lock);
 	rpm->refs++;
 	spinlock_unlock(&rpm_lock);

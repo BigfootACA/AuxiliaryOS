@@ -269,6 +269,7 @@ static int cpus_pre_init(size_t*count,size_t*tostart){
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
 		if(!c||c==current)continue;
+		if(c->index>=max_boot_cpus)continue;
 		if(c->status==CPU_INVALID)continue;
 		if(count)(*count)++;
 		WARN_IF(
@@ -381,6 +382,7 @@ static int cpus_do_start_all(size_t count,size_t*started){
 		c=cpus_virt_map[i];
 		if(attempted>=count)break;
 		if(!c||c==current)continue;
+		if(c->index>=max_boot_cpus)continue;
 		if(c->status!=CPU_STOPPED)continue;
 		if(unlikely(!c->ops[0]))continue;
 		attempted++;
@@ -402,6 +404,8 @@ static int cpus_do_start_all(size_t count,size_t*started){
 int cpus_start_all(void){
 	int r;
 	size_t count=0,tostart=0,started=0;
+	if(max_boot_cpus!=UINT32_MAX)
+		log_info("secondary CPU startup limited to %u CPUs",max_boot_cpus);
 	if(WARN_WITH(
 		!timer_is_initialized(),
 		"Can not start all cpu when timer doese not initialized"
