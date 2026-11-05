@@ -57,7 +57,8 @@ typedef struct emmc_test{
 	unsigned read_blocks;
 	bool stop_seen;
 	bool powered,power_off_seen;
-	int fail_opcode;
+	int fail_opcode,fail_error;
+	unsigned fail_after;
 	bool cond_timeout,switch_error;
 	bool bad_wide_readback;
 	bool tuning_fail;
@@ -97,8 +98,9 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 	mmc_command*cmd=request->cmd;
 	if(t->count<EMMC_TEST_OPCODES)t->opcodes[t->count++]=cmd->opcode;
 	memzero(cmd->resp,sizeof(cmd->resp));
-	if(t->fail_opcode&&cmd->opcode==t->fail_opcode){
-		cmd->error=EIO;
+	if(t->fail_opcode&&cmd->opcode==t->fail_opcode&&
+	   (!t->fail_after||t->cond_calls>=t->fail_after)){
+		cmd->error=t->fail_error?:EIO;
 		request->done(request);
 		return 0;
 	}
@@ -345,6 +347,28 @@ static void emmc_test_cond_timeout(emmc_test*t){
 	check(!t->host.card&&t->power_off_seen&&!t->powered,
 	      "a CMD1 timeout powers the card off and drops the reference");
 	(void)mmc_remove_host(&t->host);
+}
+
+static void emmc_test_empty_slot(emmc_test*t){
+	mmc_card*card;
+	for(unsigned replies=0;replies<2;replies++){
+		emmc_test_setup(t);
+		t->fail_opcode=1;
+		t->fail_error=ETIMEDOUT;
+		t->fail_after=replies;
+		t->cond_ready_after=2;
+		check(!mmc_add_host(&t->host),"register a bounded no-response host");
+		card=mmc_alloc_card(&t->host);
+		check(card!=NULL,"allocate the no-response probe card");
+		if(card){
+			check(mmc_mmc_identify(card)==(replies?ETIMEDOUT:ENOMEDIUM),
+			      "distinguish an empty slot from a responding card that times out");
+			mmc_free_card(card);
+		}
+		check(t->cond_calls==replies&&!t->powered&&!t->host.card,
+		      "stop discovery at the first transport timeout and power off");
+		(void)mmc_remove_host(&t->host);
+	}
 }
 
 static void emmc_test_ext_csd_errors(emmc_test*t){
@@ -890,6 +914,7 @@ static int mmc_emmc_selftest(void){
 	(void)mmc_remove_host(&test->host);
 	emmc_test_legacy(test);
 	emmc_test_cond_timeout(test);
+	emmc_test_empty_slot(test);
 	emmc_test_ext_csd_errors(test);
 	emmc_test_switch(test);
 	emmc_test_block(test);

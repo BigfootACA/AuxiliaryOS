@@ -94,11 +94,14 @@ int mmc_send_op_cond(mmc_host*host,uint32_t ocr,uint32_t*rocr){
 	uint64_t deadline=timer_is_initialized()?
 		timer_read_milliseconds()+MMC_OP_COND_TIMEOUT_MS:0;
 	unsigned spins=MMC_OP_COND_SPINS;
+	bool responded=false;
 	int r;
 	if(unlikely(!host))return EINVAL;
 	for(;;){
 		cmd.resp[0]=0,cmd.error=0;
-		if((r=mmc_send_cmd(host,&cmd,NULL)))return r;
+		if((r=mmc_send_cmd(host,&cmd,NULL)))
+			return r==ETIMEDOUT&&!responded?ENOMEDIUM:r;
+		responded=true;
 		if(cmd.resp[0]&MMC_OCR_CARD_BUSY)break;
 		/* eMMC spec 6.4.3 wants CMD1 resent while the card is idle. */
 		if((deadline&&timer_read_milliseconds()>=deadline)||
