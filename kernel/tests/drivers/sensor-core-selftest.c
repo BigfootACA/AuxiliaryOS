@@ -116,6 +116,15 @@ static void test_registration_validation(void){
 	sim.channels[0]=valid;
 	sim.channels[0].scale.den=0;
 	check_invalid_registration(&sim,"reject zero scale denominators");
+	for(unsigned flags=0;flags<3;flags++)for(unsigned zero=0;zero<2;zero++){
+		sim.channels[0]=valid;
+		sim.channels[0].flags=flags==0?SENSOR_CH_RAW:
+			flags==1?SENSOR_CH_PROCESSED:SENSOR_CH_RAW|SENSOR_CH_PROCESSED;
+		sim.channels[0].offset=INT64_MIN;
+		if(zero)sim.channels[0].scale.den=0;
+		else sim.channels[0].scale.num=0;
+		check_invalid_registration(&sim,"reject zero scales with minimum offset on every channel kind");
+	}
 	sim.channels[0]=valid;
 	missing_ops=*ops;
 	missing_ops.read=NULL;
@@ -141,6 +150,11 @@ static void test_conversion_bounds(void){
 		{1,3,0},{1,0,0},{1,-3,0},
 		{1000000,3,0},{1000000,0,1},{1000000,-3,1000},
 		{-1000000,-3,-1000},
+		{INT_MAX,-6,INT_MAX},{INT_MIN,-6,INT_MIN},
+		{(int64_t)INT_MAX*10+9,-5,INT_MAX},
+		{(int64_t)INT_MIN*10-9,-5,INT_MIN},
+		{INT_MAX/10,-7,(INT_MAX/10)*10},
+		{INT_MIN/10,-7,(INT_MIN/10)*10},
 	};
 	struct sensor_sim sim={0};
 	struct sensor_sim_dt dt={0};
@@ -179,7 +193,9 @@ static void test_conversion_bounds(void){
 		check(!sensor_channel_read_scaled(channel,exp10,&value)&&value==0,"zero scales across accepted exponents");
 	}
 	sim.raw[0]=INT64_MAX;
+	value=123;
 	check(sensor_channel_read_scaled(channel,-27,&value)==ERANGE,"reject positive overflow at the smallest exponent");
+	check(value==123,"overflow leaves the scaled output unchanged");
 	check(sensor_channel_read_scaled(channel,-7,&value)==ERANGE,"reject positive overflow near int32 scaling");
 	sim.raw[0]=INT64_MIN;
 	check(sensor_channel_read_scaled(channel,-27,&value)==ERANGE,"reject negative overflow at the smallest exponent");
@@ -244,6 +260,45 @@ static void test_combined_raw_processed(void){
 	sim.raw[0]=INT64_MIN;
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"maximum unsigned denominator preserves positive overflow saturation");
+	static const struct{
+		int64_t value,offset,numerator;
+		uint32_t denominator;
+		int64_t expected;
+	}bounds[]={
+		{INT64_MAX,1,1,2,4611686018427387904LL},
+		{INT64_MIN,-1,1,2,-4611686018427387904LL},
+		{INT64_MIN,INT64_MIN,1,UINT32_MAX,-4294967297LL},
+		{INT64_MIN,INT64_MIN,-1,UINT32_MAX,4294967297LL},
+		{INT64_MAX,INT64_MAX,1,UINT32_MAX,4294967296LL},
+		{INT64_MAX,0,2,3,6148914691236517204LL},
+		{INT64_MIN,0,2,3,-6148914691236517205LL},
+		{INT64_MIN,INT64_MAX,INT64_MIN,UINT32_MAX,2147483648LL},
+		{INT64_MAX,INT64_MIN,1,2,0},
+		{INT64_MIN,INT64_MAX,-1,2,0},
+		{INT64_MIN,0,1,1,INT64_MIN},
+		{INT64_MIN,0,-1,1,INT64_MAX},
+		{INT64_MAX,INT64_MAX,INT64_MIN,UINT32_MAX,INT64_MIN},
+		{UINT32_MAX-1,0,UINT32_MAX,UINT32_MAX,UINT32_MAX-1},
+		{UINT32_MAX-2,0,UINT32_MAX,UINT32_MAX-1,UINT32_MAX-2},
+		{UINT32_MAX-1,0,INT64_MAX,UINT32_MAX,9223372034707292158LL},
+		{UINT32_MAX-1,0,INT64_MIN,UINT32_MAX,-9223372034707292159LL},
+		{INT64_MAX,INT64_MIN,INT64_MAX,UINT32_MAX,-2147483648LL},
+		{INT64_MIN,INT64_MIN,1,2,INT64_MIN},
+		{INT64_MAX,INT64_MAX,1,2,INT64_MAX},
+		{INT64_MIN,INT64_MIN,-1,2,INT64_MAX},
+		{0,INT64_MIN,1,UINT32_MAX,-2147483648LL},
+		{INT64_MAX,INT64_MIN,UINT32_MAX,UINT32_MAX,-1},
+		{INT64_MAX,0,UINT32_MAX-1,UINT32_MAX,9223372034707292158LL},
+		{INT64_MIN,0,UINT32_MAX-1,UINT32_MAX,-9223372034707292159LL},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(bounds);i++){
+		sim.raw[0]=bounds[i].value;
+		sim.channels[0].offset=bounds[i].offset;
+		sim.channels[0].scale.num=bounds[i].numerator;
+		sim.channels[0].scale.den=bounds[i].denominator;
+		check(!sensor_channel_read(channel,&micro)&&micro==bounds[i].expected,
+			"portable conversion preserves wide sums products signs truncation and saturation");
+	}
 	sensor_channel_put(channel);
 done:
 	sensor_sim_destroy(&sim,&dt);

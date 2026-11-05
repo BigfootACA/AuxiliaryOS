@@ -281,6 +281,45 @@ void sensor_channel_put(struct sensor_channel*channel){
 	free(channel);
 }
 
+static uint64_t sensor_magnitude(int64_t value){
+	return value<0?0-(uint64_t)value:(uint64_t)value;
+}
+
+static int64_t sensor_convert(int64_t value,const struct sensor_channel_spec*spec){
+	uint64_t left=sensor_magnitude(value),right=sensor_magnitude(spec->offset),sum;
+	bool negative=value<0,carry=false;
+	if(negative==(spec->offset<0))carry=__builtin_add_overflow(left,right,&sum);
+	else if(left<right){
+		sum=right-left;
+		negative=!negative;
+	}else sum=left-right;
+	negative^=spec->scale.num<0;
+	uint64_t numerator=sensor_magnitude(spec->scale.num),denominator=spec->scale.den;
+	uint64_t limit=negative?(1ULL<<63):INT64_MAX,whole,remainder;
+	int64_t saturated=negative?INT64_MIN:INT64_MAX;
+	if(carry){
+		/* Only INT64_MIN + INT64_MIN has magnitude 2^64. */
+		if(denominator==1)return saturated;
+		whole=UINT64_MAX/denominator;
+		remainder=UINT64_MAX%denominator+1;
+		if(remainder==denominator){whole++;remainder=0;}
+	}else{
+		whole=sum/denominator;
+		remainder=sum%denominator;
+	}
+	if(whole>limit/numerator)return saturated;
+	uint64_t result,fraction,product;
+	if(__builtin_mul_overflow(whole,numerator,&result))return saturated;
+	/* r < d <= UINT32_MAX; the fraction is floor(r*n/d) < n <= 2^63. */
+	if(__builtin_mul_overflow(remainder,numerator/denominator,&fraction)||
+		__builtin_mul_overflow(remainder,numerator%denominator,&product)||
+		__builtin_add_overflow(fraction,product/denominator,&fraction))return saturated;
+	if(fraction>limit-result)return saturated;
+	result+=fraction;
+	if(!negative)return (int64_t)result;
+	return result==(1ULL<<63)?INT64_MIN:-(int64_t)result;
+}
+
 static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
 	sensor_core*core;
 	const struct sensor_channel_spec*spec;
@@ -306,20 +345,8 @@ static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_
 	if(r)
 		goto done;
 	if(spec->flags&SENSOR_CH_PROCESSED){
-		int128_t sum=(int128_t)value+spec->offset,wide;
-		int128_t rounded;
-
-		if(__builtin_mul_overflow(sum,(int128_t)spec->scale.num,&wide))
-			rounded=((sum<0)^(spec->scale.num<0))?INT64_MIN:INT64_MAX;
-		else
-			rounded=wide/(int128_t)spec->scale.den;
-
-		if(rounded<INT64_MIN)
-			rounded=INT64_MIN;
-		if(rounded>INT64_MAX)
-			rounded=INT64_MAX;
 		*raw=value;
-		*micro=(int64_t)rounded;
+		*micro=sensor_convert(value,spec);
 	}else{
 		*raw=value;
 		*micro=value;
@@ -378,7 +405,7 @@ int sensor_channel_write(struct sensor_channel*channel,int64_t value){
 int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value){
 	int64_t micro;
 	int shift;
-	int128_t wide;
+	int64_t wide;
 	int r;
 
 	if(!channel||!value)
