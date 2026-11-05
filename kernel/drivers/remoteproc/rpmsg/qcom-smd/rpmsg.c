@@ -48,12 +48,16 @@ static rpmsg_endpoint*qcom_smd_create_ept(
 	endpoint->ept.address=RPMSG_ADDR_ANY;
 	endpoint->ept.ops=&qcom_smd_endpoint_ops;
 	qsdev->endpoint=endpoint;
+	qcom_smd_trace(smd,"endpoint open begin");
 	if((r=qcom_smd_channel_open(smd,SMD_OPEN_TIMEOUT_MS))!=0){
+		device_trace_probe_printf(qsdev->edge->dev,
+			"SMD %s: endpoint open failed %d",smd->name,r);
 		qsdev->endpoint=NULL;
 		free(endpoint);
 		SETERR(r);
 		return NULL;
 	}
+	qcom_smd_trace(smd,"endpoint open complete");
 	return &endpoint->ept;
 }
 

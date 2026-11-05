@@ -168,6 +168,7 @@ static void smd_state_worker(qcom_smd_edge*edge){
 	for(channel=edge->channels;channel;channel=channel->next){
 		qcom_smd_channel_state remote;
 		if(channel->removing)continue;
+		qcom_smd_trace(channel,"state worker refresh");
 		if(qcom_smd_channel_refresh(channel)){
 			dev_warn(edge->dev,"invalid remote state for SMD channel %s",
 				channel->name);
@@ -185,12 +186,17 @@ static void smd_state_worker(qcom_smd_edge*edge){
 		if(!channel->rpdev&&(remote==QCOM_SMD_CHANNEL_OPENING||
 			remote==QCOM_SMD_CHANNEL_OPENED||
 			strcmp(channel->name,"rpm_requests")==0)){
+			qcom_smd_trace(channel,"publish RPMsg begin");
 			int r=qcom_smd_device_create(channel);
+			device_trace_probe_printf(edge->dev,
+				"SMD %s: publish RPMsg result %d",channel->name,r);
 			if(r&&r!=ENOENT)dev_warn(edge->dev,"failed to publish SMD channel %s: %s",
 				channel->name,strerror(r));
 		}
 		if(channel->rpdev){
+			qcom_smd_trace(channel,"receive begin");
 			(void)qcom_smd_channel_rx(channel,smd_rx,NULL);
+			qcom_smd_trace(channel,"receive end");
 		}
 	}
 }
@@ -227,6 +233,9 @@ static void smd_scan_channels(qcom_smd_edge*edge){
 			if(fifo_size<2U*(QCOM_SMD_PACKET_HEADER_LEN+2U)||(fifo_size&1U))continue;
 			fifo_size/=2U;
 			if(fifo_size&(fifo_size-1U))continue;
+			device_trace_probe_printf(edge->dev,
+				"SMD %s: edge=%u cid=%u info=%zu fifo=%zu create begin",
+				name,edge->edge_id,cid,info_size,fifo_size);
 			channel=qcom_smd_channel_create(edge,name,info,info_size,
 				info_size==2U*sizeof(smd_channel_info_word),fifo,
 				(uint8_t*)fifo+fifo_size,fifo_size);
@@ -241,7 +250,9 @@ static void smd_edge_work(work_struct*work){
 	qcom_smd_edge*edge=container_of(work,qcom_smd_edge,work);
 	if(__atomic_load_n(&edge->removing,__ATOMIC_ACQUIRE))return;
 	smd_scan_channels(edge);
+	device_trace_probe(edge->dev,"smd-scan-complete");
 	smd_state_worker(edge);
+	device_trace_probe(edge->dev,"smd-state-work-complete");
 }
 
 static bool smd_edge_irq(unsigned irq,void*private){

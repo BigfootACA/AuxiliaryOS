@@ -29,6 +29,13 @@ static qcom_smd_channel_state smd_get_state(qcom_smd_channel*channel,bool remote
 	return state;
 }
 
+void qcom_smd_trace(qcom_smd_channel*channel,const char*step){
+	if(channel&&channel->edge&&channel->edge->dev)
+		device_trace_probe_printf(channel->edge->dev,
+			"SMD %s: %s local=%u remote=%u",channel->name,step,
+			smd_get_state(channel,false),smd_get_state(channel,true));
+}
+
 static bool smd_get_user(qcom_smd_channel*channel){
 	bool ok=false;
 	if(unlikely(!channel))return false;
@@ -67,7 +74,9 @@ static void smd_set_local_state_locked(
 	channel->state=state;
 	spinlock_unlock(&channel->state_lock);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	qcom_smd_trace(channel,"state notify begin");
 	smd_signal(channel);
+	qcom_smd_trace(channel,"state notify end");
 	wait_queue_wake_all(&channel->state_event);
 	wait_queue_wake_all(&channel->blockread_event);
 }
@@ -89,7 +98,9 @@ static void smd_reset_locked(qcom_smd_channel*channel){
 	channel->packet_size=0;
 	spinlock_unlock(&channel->state_lock);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	qcom_smd_trace(channel,"reset notify begin");
 	smd_signal(channel);
+	qcom_smd_trace(channel,"reset notify end");
 	wait_queue_wake_all(&channel->state_event);
 	wait_queue_wake_all(&channel->blockread_event);
 }
@@ -244,15 +255,20 @@ int qcom_smd_channel_open(qcom_smd_channel*channel,uint64_t timeout_ms){
 	int r;
 	if(!smd_get_user(channel))return ENODEV;
 	if(!timeout_ms)timeout_ms=SMD_OPEN_TIMEOUT_MS;
+	qcom_smd_trace(channel,"open refresh");
 	if((r=smd_refresh_remote(channel)))goto out;
 	mutex_lock(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENING);
 	mutex_unlock(&channel->tx_lock);
+	qcom_smd_trace(channel,"wait for remote opening");
 	if((r=smd_wait_remote(channel,true,timeout_ms)))goto close;
+	qcom_smd_trace(channel,"remote opening observed");
 	mutex_lock(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENED);
 	mutex_unlock(&channel->tx_lock);
+	qcom_smd_trace(channel,"wait for remote opened");
 	if((r=smd_wait_remote(channel,false,timeout_ms)))goto close;
+	qcom_smd_trace(channel,"open complete");
 	goto out;
 close:
 	mutex_lock(&channel->tx_lock);

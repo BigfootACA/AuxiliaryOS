@@ -309,6 +309,7 @@ int qcom_rpm_smd_write(
 	uint8_t packet[RPM_MAX_PACKET];
 	size_t size=sizeof(*hdr)+sizeof(*req)+count;
 	uint32_t msg_id;
+	uint32_t key=0,value=0;
 	int r;
 
 	if(unlikely(!rpm||(!buf&&count)))return EINVAL;
@@ -347,7 +348,16 @@ int qcom_rpm_smd_write(
 	req->id=rpm_le32(resource_id);
 	req->data_len=rpm_le32((uint32_t)count);
 	if(count)memcpy(packet+sizeof(*hdr)+sizeof(*req),buf,count);
+	if(count>=3U*sizeof(uint32_t)){
+		memcpy(&key,buf,sizeof(key));
+		memcpy(&value,(const uint8_t*)buf+2U*sizeof(uint32_t),sizeof(value));
+	}
+	device_trace_probe_printf(rpm->owner,
+		"RPM request %u: type=%#x id=%u state=%d bytes=%zu key=%#x value=%u send begin",
+		msg_id,resource_type,resource_id,state,count,rpm_le32(key),rpm_le32(value));
 	if((r=rpm->ops->send(rpm,packet,size))==0){
+		device_trace_probe_printf(rpm->owner,
+			"RPM request %u: send complete, waiting for ACK",msg_id);
 		r=wait_for_completion_timeout(&rpm->ack,rpm->timeout_ms);
 		if(!r){
 			spinlock_lock(&rpm->ack.lock);
@@ -355,6 +365,7 @@ int qcom_rpm_smd_write(
 			spinlock_unlock(&rpm->ack.lock);
 		}
 	}
+	device_trace_probe_printf(rpm->owner,"RPM request %u: result %d",msg_id,r);
 	spinlock_lock(&rpm->ack.lock);
 	rpm->pending_msg_id=0;
 	spinlock_unlock(&rpm->ack.lock);

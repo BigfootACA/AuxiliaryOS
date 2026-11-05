@@ -14,6 +14,7 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<stddef.h>
+#include<stdarg.h>
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
@@ -175,6 +176,14 @@ static bool trace_probe(device*dev){
 
 void device_trace_probe(device*dev,const char*step){
 	if(step&&trace_probe(dev))dev_info(dev,"probe stage: %s",step);
+}
+
+void device_trace_probe_printf(device*dev,const char*fmt,...){
+	va_list arguments;
+	if(!fmt||!trace_probe(dev))return;
+	va_start(arguments,fmt);
+	dev_vprintf(dev,LOG_INFO,fmt,arguments);
+	va_end(arguments);
 }
 
 void device_defer_supplier(device*dev,const of_node*node,const char*reason){

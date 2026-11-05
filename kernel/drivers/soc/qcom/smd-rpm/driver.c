@@ -88,8 +88,10 @@ static int qcom_smd_rpm_probe(rpmsg_device*rpdev){
 		owner=rpdev->parent;
 	if(!owner)return ENODEV;
 	if(!rpdev->endpoint)return ENODEV;
+	device_trace_probe(owner,"RPM transport create begin");
 	rpm=qcom_smd_rpm_create(owner,&rpm_transport_ops,rpdev->endpoint);
 	if(!rpm)return ENOMEM;
+	device_trace_probe(owner,"RPM transport ready");
 	(void)queue_work(system_wq,&rpm_probe_work);
 	return 0;
 }

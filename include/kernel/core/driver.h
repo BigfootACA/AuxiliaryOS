@@ -306,6 +306,9 @@ extern void device_defer_supplier(device*dev,const of_node*node,const char*reaso
 #endif
 extern device*device_create_by_driver(const driver*drv);
 extern void device_trace_probe(device*dev,const char*step);
+#if defined(cdecl_attr_printf)
+extern void device_trace_probe_printf(device*dev,const char*fmt,...) cdecl_attr_printf(2,3);
+#endif
 extern int device_register_locked(device*parent,device*dev);
 extern int device_register(device*parent,device*dev);
 /* Unpublish and stop a device. The allocation remains caller-owned because
