@@ -128,29 +128,37 @@ const char*bcd_guid_name(const bcd_guid*guid){
 	return entry?entry->name:NULL;
 }
 
+static bool bcd_element_class_match(
+	const bcd_element_class_desc*element_class,uint32_t object,bool specific
+){
+	if((element_class->objects[0]!=0)!=specific)return false;
+	if(!specific)return true;
+	for(size_t index=0;index<4;index++)
+		if(element_class->objects[index]==object)return true;
+	return false;
+}
+
 const bcd_element_type_entry*bcd_element_type_for_object(uint32_t object,const char*name){
 	const bcd_element_type_entry*alias=bcd_element_type_find_name(name);
 	if(!alias)return NULL;
-	for(size_t table=0;table<element_class_count;table++){
-		bool allowed=!element_classes[table]->objects[0];
-		for(size_t index=0;index<4;index++)
-			if(element_classes[table]->objects[index]==object)allowed=true;
-		if(!allowed)continue;
-		for(const bcd_element_type_entry*entry=element_classes[table]->entries;entry->name;entry++)
-			if(!strcasecmp(alias->name,entry->name))return entry;
-	}
+	for(size_t pass=0;pass<2;pass++)
+		for(size_t table=0;table<element_class_count;table++){
+			if(!bcd_element_class_match(element_classes[table],object,pass==0))
+				continue;
+			for(const bcd_element_type_entry*entry=element_classes[table]->entries;entry->name;entry++)
+				if(!strcasecmp(alias->name,entry->name))return entry;
+		}
 	return NULL;
 }
 
 const bcd_element_type_entry*bcd_element_type_for_value(uint32_t object,uint32_t type){
-	for(size_t table=0;table<element_class_count;table++){
-		bool allowed=!element_classes[table]->objects[0];
-		for(size_t index=0;index<4;index++)
-			if(element_classes[table]->objects[index]==object)allowed=true;
-		if(!allowed)continue;
-		for(const bcd_element_type_entry*entry=element_classes[table]->entries;entry->name;entry++)
-			if(entry->type==type)return entry;
-	}
+	for(size_t pass=0;pass<2;pass++)
+		for(size_t table=0;table<element_class_count;table++){
+			if(!bcd_element_class_match(element_classes[table],object,pass==0))
+				continue;
+			for(const bcd_element_type_entry*entry=element_classes[table]->entries;entry->name;entry++)
+				if(entry->type==type)return entry;
+		}
 	return NULL;
 }
 

@@ -391,11 +391,14 @@ static void test_review_regressions(void){
 	second=make_loader(store,SECOND_GUID,0x10200003,"Review second");
 	check(manager&&loader&&second,"create the review object set");
 	if(!manager||!loader||!second){bcd_store_close(store);return;}
-	check(bcd_object_element_type_parse(manager,"EmsEnabled",&type)&&type==0x16000020&&
-		bcd_object_element_type_parse(loader,"EmsEnabled",&type)&&type==0x260000b0&&
-		bcd_object_element_type_parse(manager,"AllowPrereleaseSignatures",&type)&&type==0x16000049&&
-		bcd_object_element_type_parse(loader,"AllowPrereleaseSignatures",&type)&&type==0x26000027,
-		"element names resolve using each object's application type");
+	check(bcd_object_element_type_parse(manager,"EmsEnabled",&type)&&type==0x16000020,
+		"wildcard element names remain available to other objects");
+	check(bcd_object_element_type_parse(loader,"EmsEnabled",&type)&&type==0x260000b0,
+		"object-specific element names win over wildcard names");
+	check(bcd_object_element_type_parse(manager,"AllowPrereleaseSignatures",&type)&&type==0x16000049,
+		"wildcard boolean names remain available to other objects");
+	check(bcd_object_element_type_parse(loader,"AllowPrereleaseSignatures",&type)&&type==0x26000027,
+		"object-specific boolean names win over wildcard names");
 	check(bcd_store_set_default(store,loader)==0&&
 		!bcd_store_object(store,"{current}")&&errno==ENOTSUP,
 		"offline current is never silently mapped to the default object");
