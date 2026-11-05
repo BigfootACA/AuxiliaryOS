@@ -75,6 +75,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-handoff-selftes
 include $(TOPDIR)/kernel/tests/drivers/display-endpoint-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-display-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-panel-reference-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-selftest.c.o
@@ -168,6 +169,11 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ulpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-usb-hs-selftest.c.o
+qcom_display_dt_fixtures := sm8550-downstream
+qcom_display_dt_fixture_objects := \
+	$(addprefix $(O)/kernel/tests/drivers/qcom-display-fixtures/,$(addsuffix .dtb.o,\
+	$(qcom_display_dt_fixtures)))
+target-kernel-tests-drivers += $(qcom_display_dt_fixture_objects)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o

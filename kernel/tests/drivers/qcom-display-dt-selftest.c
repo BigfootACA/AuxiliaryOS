@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-display-dt-test"
+#include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include "../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
+#include <kernel/tests/selftest.h>
+#include <libfdt.h>
+
+extern const unsigned char _binary_sm8550_downstream_dtb_start[];
+extern const unsigned char _binary_sm8550_downstream_dtb_end[];
+
+static bool match_driver(fdt tree, int node, const char *id,
+			 const char *compatible)
+{
+	of_match *match = NULL;
+	const driver *driver = driver_find_by_node(tree, node, &match);
+
+	return driver && match && !strcmp(driver->id, id) &&
+	       !strcmp(match->compatible, compatible);
+}
+
+static bool phy_resources(fdt tree, int node)
+{
+	device_mem resource[] = {
+		{.base = 0xae95000, .length = 0xa00},
+		{.base = 0xae95500, .length = 0x400},
+		{.base = 0xae94200, .length = 0xa0},
+	};
+	device dev = {.of = {.fdt = &tree, .node = node}, .res = resource};
+	qcom_dsi_phy phy = {.dev = &dev};
+	of_match *match = NULL;
+	const driver *driver;
+
+	resource[0].next = &resource[1];
+	resource[1].next = &resource[2];
+	driver = driver_find_by_node(tree, node, &match);
+	if (!driver || !match || !match->data)
+		return false;
+	phy.variant = match->data;
+	return !dsi_phy_map_resources(&phy) &&
+	       phy.base == (uint8_t *)0xae95000 &&
+	       phy.lane_base == (uint8_t *)0xae95200 &&
+	       phy.pll_base == (uint8_t *)0xae95500 &&
+	       phy.base_length == 0xa00 && phy.lane_length == 0x800 &&
+	       phy.pll_length == 0x400 &&
+	       phy.variant->quirks == DSI_PHY_QUIRK_V5_2;
+}
+
+static int qcom_display_dt_selftest(void)
+{
+	char selection[96];
+	const unsigned char *start = _binary_sm8550_downstream_dtb_start;
+	const unsigned char *end = _binary_sm8550_downstream_dtb_end;
+	qcom_dsi_supply_config supply = {0};
+	qcom_dsi d = {0};
+	device dev = {0}, mdss_dev = {0};
+	display_timing mode = {0};
+	of_phandle_args *specs = NULL;
+	unsigned int count = 0, passed = 0, failed = 0;
+	fdt tree;
+	int ctrl0, ctrl1, display, mdss, panel, phy0, phy1, r;
+	uint32_t width_mm = 0, height_mm = 0;
+	bool good;
+#define check(_condition, _message)                                            \
+	do {                                                                   \
+		if (_condition) {                                              \
+			passed++;                                              \
+		} else {                                                       \
+			failed++;                                              \
+			log_error("FAIL: %s", _message);                       \
+		}                                                              \
+	} while (0)
+	if (!start || !end || end <= start) {
+		log_error("display fixture has invalid bounds");
+		return EINVAL;
+	}
+	snprintf(selection, sizeof(selection), "msm_drm.dsi_display0=%s:",
+		 "qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
+	tree = (void *)start;
+	if (fdt_check_header(tree)) {
+		log_error("display fixture is not a valid FDT");
+		return EINVAL;
+	}
+	ctrl0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl0@ae94000");
+	ctrl1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	display = fdt_path_offset(tree, "/soc/qcom,dsi-display-primary");
+	mdss = fdt_path_offset(tree, "/soc/qcom,mdss_mdp@ae00000");
+	panel = fdt_path_offset(
+		tree, "/soc/qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
+	phy0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_phy0@ae95500");
+	phy1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_phy1@ae97500");
+	good = ctrl0 >= 0 && ctrl1 >= 0 && display >= 0 && mdss >= 0 &&
+	       panel >= 0 && phy0 >= 0 && phy1 >= 0;
+	check(good, "find every downstream display node");
+	if (!good)
+		goto out;
+	check(match_driver(tree, mdss, "qcom-mdss", "qcom,sde-kms"),
+	      "match the downstream MDSS binding");
+	check(match_driver(tree, ctrl0, "qcom-dsi", "qcom,dsi-ctrl-hw-v2.7") &&
+		      match_driver(tree, ctrl1, "qcom-dsi",
+				   "qcom,dsi-ctrl-hw-v2.7"),
+	      "match both downstream DSI 2.7 controllers");
+	check(match_driver(tree, phy0, "qcom-dsi-phy", "qcom,dsi-phy-v5.2") &&
+		      match_driver(tree, phy1, "qcom-dsi-phy",
+				   "qcom,dsi-phy-v5.2"),
+	      "match both downstream DSI V5.2 PHYs");
+	check(phy_resources(tree, phy0) && phy_resources(tree, phy1),
+	      "map the embedded lane and PLL windows of both PHYs");
+	snprintf(dev.id, sizeof(dev.id), "%s", "display-dt-test");
+	dev.of.fdt = &tree;
+	dev.of.node = ctrl0;
+	d.dev = &dev;
+	r = dsi_downstream_resolve(&d);
+	check(!r && d.downstream && d.downstream_active &&
+		      d.downstream_panel_valid,
+	      "resolve the active downstream command panel");
+	check(d.downstream_display.node == display &&
+		      d.downstream_panel.node == panel &&
+		      d.downstream_controller_index == 0 &&
+		      d.downstream_intf_id == 1,
+	      "select the primary display on DSI interface 1");
+	check(d.mode_flags == 0 && d.format == MIPI_DSI_FMT_RGB101010 &&
+		      d.lanes == 4 && !d.cphy && !d.bonded && d.channel == 0,
+	      "decode a four-lane 10-bit command-mode link");
+	check(d.downstream_mode.hdisplay == 1116 &&
+		      d.downstream_mode.vdisplay == 2480 &&
+		      d.downstream_mode.hsync_start == 1142 &&
+		      d.downstream_mode.hsync_end == 1150 &&
+		      d.downstream_mode.htotal == 1226 &&
+		      d.downstream_mode.vsync_start == 2536 &&
+		      d.downstream_mode.vsync_end == 2544 &&
+		      d.downstream_mode.vtotal == 2552 &&
+		      d.downstream_mode.clock_khz == 375450,
+	      "decode the 1116x2480 120 Hz panel timing");
+	check(d.downstream_dsc_valid && d.dsc == &d.downstream_dsc &&
+		      d.dsc->dsc_version_major == 1 &&
+		      d.dsc->dsc_version_minor == 2 &&
+		      d.dsc->bits_per_component == 10 &&
+		      d.dsc->bits_per_pixel == 0xa0 &&
+		      d.dsc->pic_width == 1116 && d.dsc->pic_height == 2480 &&
+		      d.dsc->slice_width == 558 && d.dsc->slice_height == 20 &&
+		      d.dsc->slice_count == 2 && d.dsc->block_pred_enable &&
+		      d.downstream_slices_per_packet == 2,
+	      "decode the panel DSC 1.2 configuration");
+	check(d.downstream_mixers == 2 && d.downstream_dsc_count == 2 &&
+		      d.downstream_interfaces == 1 &&
+		      d.downstream_topology_index == 0,
+	      "decode the two-mixer compressed command topology");
+	check(d.downstream_te_external && d.dma_trigger == DSI_TRIG_DMA_SW &&
+		      d.downstream_insert_dcs_command &&
+		      d.downstream_wr_mem_start == 0x2c &&
+		      d.downstream_wr_mem_continue == 0x3c,
+	      "decode external TE and software-triggered command DMA");
+	check(d.phy_timing.dphy_timing_valid && d.phy_timing.clk_pre_valid &&
+		      d.phy_timing.clk_post_valid &&
+		      d.phy_timing.dphy_timing[0] == 0x00 &&
+		      d.phy_timing.dphy_timing[1] == 0x2b &&
+		      d.phy_timing.clk_pre == 0x23 &&
+		      d.phy_timing.clk_post == 0x10,
+	      "decode the downstream D-PHY timing bytes");
+	check(d.downstream_on_command_count == 8 &&
+		      d.downstream_off_command_count == 2,
+	      "validate the panel command streams");
+	r = dsi_downstream_panel_supply_config(&d, "vci", &supply);
+	check(!r && supply.present && supply.have_voltage &&
+		      supply.min_uv == 3000000 && supply.max_uv == 3000000 &&
+		      supply.enable_load == 10000,
+	      "decode the panel VCI rail");
+	r = dsi_downstream_panel_supply_config(&d, "vddio", &supply);
+	check(!r && supply.present && supply.min_uv == 1800000 &&
+		      supply.max_uv == 1800000 &&
+		      supply.enable_load == 200000 &&
+		      supply.disable_load == 80 && supply.post_on_ms == 20,
+	      "decode the panel I/O rail and stabilization delay");
+	dsi_downstream_physical_size(&d, &width_mm, &height_mm);
+	check(width_mm == 71 && height_mm == 157,
+	      "decode the panel physical size");
+	r = dsi_downstream_get_modes(&d, &mode, 1);
+	check(r == 1 && mode.hdisplay == 1116 && mode.vdisplay == 2480 &&
+		      (mode.flags & DISPLAY_TIMING_PREFERRED),
+	      "publish the panel mode to the display core");
+	r = dsi_calculate_rates(&d, &d.downstream_mode);
+	check(!r && d.pixel_rate == 147913826 && d.byte_rate == 138669212 &&
+		      d.bit_rate == 1109353696,
+	      "calculate the compressed command-link rates");
+	mdss_dev.of.fdt = &tree;
+	mdss_dev.of.node = mdss;
+	check(qcom_dsi_firmware_scanout_selected(&mdss_dev, selection) ==
+		      BIT(1),
+	      "retain the bootloader splash on the selected DSI interface");
+	{
+		of_node source = {.fdt = &tree, .node = panel};
+
+		r = dsi_splash_clock_specs(&source, selection, &specs, &count);
+	}
+	check(!r && count == 19 && specs && specs[0].node.node == phy0 &&
+		      specs[0].args[0] == 0 && specs[1].args[0] == 1 &&
+		      specs[2].node.node == phy1 && specs[2].args[0] == 2 &&
+		      specs[3].args[0] == 3 && specs[4].args[0] == 0x3d,
+	      "retain selected display clocks without duplicate providers");
+out:
+	free(specs);
+	log_info("=== Qualcomm display DT self test: %u passed, %u failed ===",
+		 passed, failed);
+	return failed ? EIO : 0;
+#undef check
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_display_dt, "qcom-display-dt",
+			 "Qualcomm downstream display DT fixture",
+			 qcom_display_dt_selftest, SELFTEST_DEFAULT);

@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Reduced from the downstream SM8550 display binding.  Keep only the nodes
+ * and properties consumed by the native MDSS, DSI and splash handoff.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		splash@b8000000 {
+			label = "cont_splash_region";
+			reg = <0 0xb8000000 0 0x2b00000>;
+		};
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		intc: interrupt-controller@17100000 {
+			reg = <0x17100000 0x100000>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			compatible = "arm,gic-v3";
+		};
+
+		tlmm: pinctrl@f100000 {
+			reg = <0xf100000 0x100000>;
+			#gpio-cells = <2>;
+			gpio-controller;
+			compatible = "qcom,sm8550-tlmm";
+		};
+
+		gcc: clock-controller@100000 {
+			reg = <0x100000 0x1000>;
+			#clock-cells = <1>;
+			compatible = "qcom,sm8550-gcc";
+		};
+
+		dispcc: clock-controller@af00000 {
+			reg = <0xaf00000 0x1000>;
+			#clock-cells = <1>;
+			compatible = "qcom,sm8550-dispcc";
+		};
+
+		xo: clock-controller {
+			#clock-cells = <0>;
+			compatible = "fixed-clock";
+			clock-frequency = <19200000>;
+		};
+
+		vreg: regulator {
+			compatible = "regulator-fixed";
+			regulator-always-on;
+		};
+
+		mdss: qcom,mdss_mdp@ae00000 {
+			compatible = "qcom,sde-kms";
+			reg = <0xae00000 0x84000>, <0xaeb0000 0x2008>,
+			      <0xaeac000 0x800>, <0x400000 0x1000>;
+			reg-names = "mdp_phys", "vbif_phys", "regdma_phys", "ipcc_reg";
+			interrupt-parent = <&intc>;
+			interrupts = <0 0x53 4>;
+			#interrupt-cells = <1>;
+			interrupt-controller;
+			clock-names = "gcc_iface", "gcc_bus", "iface_clk",
+				      "branch_clk", "core_clk", "vsync_clk", "lut_clk";
+			clocks = <&gcc 0x0f>, <&gcc 0x10>, <&dispcc 0x02>,
+				 <&dispcc 0x3d>, <&dispcc 0x3e>, <&dispcc 0x49>,
+				 <&dispcc 0x40>;
+			mmcx-supply = <&vreg>;
+			connectors = <&dsi_display>;
+			qcom,sde-off = <0x1000>;
+			qcom,sde-len = <0x488>;
+			qcom,sde-ctl-off = <0x16000 0x17000 0x18000 0x19000 0x1a000 0x1b000>;
+			qcom,sde-ctl-size = <0x290>;
+			qcom,sde-mixer-off = <0x45000 0x46000 0x47000 0x48000>;
+			qcom,sde-mixer-size = <0x400>;
+			qcom,sde-intf-off = <0x35000 0x36000 0x37000 0x38000>;
+			qcom,sde-intf-size = <0x300>;
+			qcom,sde-intf-type = "dp", "dsi", "dsi", "dp";
+			qcom,sde-intf-tear-irq-off = <0 0x36800 0x37800 0>;
+		};
+
+		dsi_ctrl0: qcom,mdss_dsi_ctrl0@ae94000 {
+			compatible = "qcom,dsi-ctrl-hw-v2.7";
+			reg = <0xae94000 0x1000>, <0xaf0f000 0x04>,
+			      <0xae36000 0x300>;
+			reg-names = "dsi_ctrl", "disp_cc_base", "mdp_intf_base";
+			interrupt-parent = <&mdss>;
+			interrupts = <4 0>;
+			cell-index = <0>;
+			label = "dsi-ctrl-0";
+			clock-names = "byte_clk", "byte_clk_rcg", "byte_intf_clk",
+				      "pixel_clk", "pixel_clk_rcg", "esc_clk", "xo";
+			clocks = <&dispcc 0x04>, <&dispcc 0x05>, <&dispcc 0x07>,
+				 <&dispcc 0x42>, <&dispcc 0x43>, <&dispcc 0x38>,
+				 <&xo>;
+			vdda-1p2-supply = <&vreg>;
+			frame-threshold-time-us = <0x320>;
+			qcom,split-link-supported;
+		};
+
+		dsi_ctrl1: qcom,mdss_dsi_ctrl1@ae96000 {
+			compatible = "qcom,dsi-ctrl-hw-v2.7";
+			reg = <0xae96000 0x1000>, <0xaf0f000 0x04>,
+			      <0xae37000 0x300>;
+			reg-names = "dsi_ctrl", "disp_cc_base", "mdp_intf_base";
+			interrupt-parent = <&mdss>;
+			interrupts = <5 0>;
+			cell-index = <1>;
+			label = "dsi-ctrl-1";
+			clock-names = "byte_clk", "byte_clk_rcg", "byte_intf_clk",
+				      "pixel_clk", "pixel_clk_rcg", "esc_clk", "xo";
+			clocks = <&dispcc 0x08>, <&dispcc 0x09>, <&dispcc 0x0b>,
+				 <&dispcc 0x44>, <&dispcc 0x45>, <&dispcc 0x3a>,
+				 <&xo>;
+			vdda-1p2-supply = <&vreg>;
+			frame-threshold-time-us = <0x320>;
+			qcom,split-link-supported;
+		};
+
+		dsi_phy0: qcom,mdss_dsi_phy0@ae95500 {
+			compatible = "qcom,dsi-phy-v5.2";
+			reg = <0xae95000 0xa00>, <0xae95500 0x400>,
+			      <0xae94200 0xa0>;
+			reg-names = "dsi_phy", "pll_base", "dyn_refresh_base";
+			#clock-cells = <1>;
+			cell-index = <0>;
+			label = "dsi-phy-0";
+			pll-label = "dsi_pll_4nm";
+			vdda-0p9-supply = <&vreg>;
+			qcom,dsi-pll-ssc-mode = "down-spread";
+			qcom,dsi-pll-ssc-en;
+			qcom,panel-allow-phy-poweroff;
+			qcom,platform-regulator-settings = [1d 1d 1d 1d 1d];
+			qcom,platform-lane-config = <0xa0a 0xa0a 0xa0a 0xa0a 0x8a8a>;
+			qcom,platform-strength-ctrl = [55 03 55 03 55 03 55 03 55 00];
+		};
+
+		dsi_phy1: qcom,mdss_dsi_phy1@ae97500 {
+			compatible = "qcom,dsi-phy-v5.2";
+			reg = <0xae97000 0xa00>, <0xae97500 0x400>,
+			      <0xae96200 0xa0>;
+			reg-names = "dsi_phy", "pll_base", "dyn_refresh_base";
+			#clock-cells = <1>;
+			cell-index = <1>;
+			label = "dsi-phy-1";
+			pll-label = "dsi_pll_4nm";
+			vdda-0p9-supply = <&vreg>;
+			qcom,dsi-pll-ssc-mode = "down-spread";
+			qcom,dsi-pll-ssc-en;
+			qcom,panel-allow-phy-poweroff;
+			qcom,platform-regulator-settings = [1d 1d 1d 1d 1d];
+			qcom,platform-lane-config = <0xa0a 0xa0a 0xa0a 0xa0a 0x8a8a>;
+			qcom,platform-strength-ctrl = [55 03 55 03 55 03 55 03 55 00];
+		};
+
+		dsi_display: qcom,dsi-display-primary {
+			compatible = "qcom,dsi-display";
+			label = "primary";
+			qcom,dsi-display-active;
+			qcom,mdp = <&mdss>;
+			qcom,dsi-ctrl = <&dsi_ctrl0 &dsi_ctrl1>;
+			qcom,dsi-phy = <&dsi_phy0 &dsi_phy1>;
+			qcom,dsi-default-panel = <&rm692h0>;
+			qcom,panel-te-source = <0>;
+			qcom,platform-te-gpio = <&tlmm 0x56 0>;
+			clock-names = "pll_byte_clk0", "pll_dsi_clk0",
+				      "pll_byte_clk1", "pll_dsi_clk1", "mdp_core_clk";
+			clocks = <&dsi_phy0 0>, <&dsi_phy0 1>, <&dsi_phy1 2>,
+				 <&dsi_phy1 3>, <&dispcc 0x3d>;
+		};
+
+		rm692h0: qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd {
+			qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
+			qcom,mdss-pan-physical-width-dimension = <0x47>;
+			qcom,mdss-pan-physical-height-dimension = <0x9d>;
+			qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+			qcom,panel-dvdd-1p2-gpio = <&tlmm 0x57 0>;
+			qcom,platform-reset-gpio = <&tlmm 0x85 0>;
+			qcom,platform-te-gpio = <&tlmm 0x56 0>;
+			qcom,panel-supply-entries = <&panel_supplies>;
+			qcom,mdss-dsi-bl-inverted-dbv;
+			qcom,mdss-brightness-max-level = <0xfff>;
+			qcom,mdss-dsi-bl-max-level = <0xdbb>;
+			qcom,mdss-dsi-bl-min-level = <0x01>;
+			qcom,mdss-dsi-te-using-te-pin;
+			qcom,mdss-dsi-te-check-enable;
+			qcom,mdss-dsi-te-dcs-command = <0x01>;
+			qcom,mdss-dsi-te-pin-select = <0x01>;
+			qcom,mdss-dsi-reset-sequence = <0x01 0x0a 0x00 0x0a 0x01 0x28>;
+			qcom,mdss-dsi-mdp-trigger = "none";
+			qcom,mdss-dsi-dma-trigger = "trigger_sw";
+			qcom,mdss-dsi-tx-eot-append;
+			qcom,mdss-dsi-lp11-init;
+			qcom,mdss-dsi-lane-3-state;
+			qcom,mdss-dsi-lane-2-state;
+			qcom,mdss-dsi-lane-1-state;
+			qcom,mdss-dsi-lane-0-state;
+			qcom,mdss-dsi-bllp-power-mode;
+			qcom,mdss-dsi-bllp-eof-power-mode;
+			qcom,mdss-dsi-lane-map = "lane_map_0123";
+			qcom,mdss-dsi-traffic-mode = "burst_mode";
+			qcom,dsi-phy-num = <0>;
+			qcom,dsi-ctrl-num = <0>;
+			qcom,mdss-dsi-border-color = <0>;
+			qcom,mdss-dsi-underflow-color = <0xff>;
+			qcom,mdss-dsi-color-order = "rgb_swap_rgb";
+			qcom,mdss-dsi-bpp = <0x1e>;
+			qcom,mdss-dsi-stream = <0>;
+			qcom,mdss-dsi-virtual-channel-id = <0>;
+			qcom,mdss-dsi-panel-physical-type = "oled";
+			qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
+			qcom,mdss-dsi-panel-name =
+				"dsi rm692h0 1116 2480 amoled command dphy panel";
+
+			qcom,mdss-dsi-display-timings {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				timing@0 {
+					reg = <0>;
+					qcom,default-topology-index = <0>;
+					qcom,display-topology = <2 2 1>;
+					qcom,mdss-dsi-panel-phy-timings =
+						[00 2b 0b 0b 1c 27 0b 0c 0b 02 04 00 23 10];
+					qcom,mdss-dsc-version = <0x12>;
+					qcom,mdss-dsc-block-prediction-enable;
+					qcom,mdss-dsc-bit-per-pixel = <0x0a>;
+					qcom,mdss-dsc-bit-per-component = <0x0a>;
+					qcom,mdss-dsc-slice-per-pkt = <0x02>;
+					qcom,mdss-dsc-slice-width = <0x22e>;
+					qcom,mdss-dsc-slice-height = <0x14>;
+					qcom,compression-mode = "dsc";
+					qcom,mdss-dsi-off-command-state = "dsi_lp_mode";
+					qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
+					qcom,mdss-dsi-off-command =
+						<0x5010000 0x64000128 0x5010000 0x14000110>;
+					qcom,mdss-dsi-on-command = [
+						39 01 00 00 00 00 02 fe 40
+						39 01 00 00 00 00 02 bd 05
+						15 01 00 00 00 00 02 fe 00
+						15 01 00 00 00 00 02 fa 01
+						15 01 00 00 00 00 02 53 20
+						39 01 00 00 00 00 03 51 00 ff
+						05 01 00 00 64 00 02 11 00
+						05 01 00 00 14 00 02 29 00
+					];
+					qcom,mdss-dsi-panel-framerate = <0x78>;
+					qcom,mdss-dsi-v-bottom-border = <0>;
+					qcom,mdss-dsi-v-top-border = <0>;
+					qcom,mdss-dsi-h-right-border = <0>;
+					qcom,mdss-dsi-h-left-border = <0>;
+					qcom,mdss-dsi-h-sync-pulse = <0>;
+					qcom,mdss-dsi-v-pulse-width = <0x08>;
+					qcom,mdss-dsi-v-front-porch = <0x38>;
+					qcom,mdss-dsi-v-back-porch = <0x08>;
+					qcom,mdss-dsi-h-sync-skew = <0>;
+					qcom,mdss-dsi-h-pulse-width = <0x08>;
+					qcom,mdss-dsi-h-back-porch = <0x4c>;
+					qcom,mdss-dsi-h-front-porch = <0x1a>;
+					qcom,mdss-dsi-panel-height = <0x9b0>;
+					qcom,mdss-dsi-panel-width = <0x45c>;
+				};
+			};
+		};
+
+		panel_supplies: dsi_panel_pwr_supply {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			qcom,panel-supply-entry@0 {
+				reg = <0>;
+				qcom,supply-name = "vddio";
+				qcom,supply-min-voltage = <0x1b7740>;
+				qcom,supply-max-voltage = <0x1b7740>;
+				qcom,supply-enable-load = <0x30d40>;
+				qcom,supply-disable-load = <0x50>;
+				qcom,supply-post-on-sleep = <0x14>;
+			};
+
+			qcom,panel-supply-entry@1 {
+				reg = <1>;
+				qcom,supply-name = "vdd";
+				qcom,supply-min-voltage = <0x124f80>;
+				qcom,supply-max-voltage = <0x124f80>;
+				qcom,supply-enable-load = <0x48ff8>;
+				qcom,supply-disable-load = <0>;
+				qcom,supply-post-on-sleep = <0>;
+			};
+
+			qcom,panel-supply-entry@2 {
+				reg = <2>;
+				qcom,supply-name = "vci";
+				qcom,supply-min-voltage = <0x2dc6c0>;
+				qcom,supply-max-voltage = <0x2dc6c0>;
+				qcom,supply-enable-load = <0x2710>;
+				qcom,supply-disable-load = <0>;
+				qcom,supply-post-on-sleep = <0>;
+			};
+		};
+	};
+};
