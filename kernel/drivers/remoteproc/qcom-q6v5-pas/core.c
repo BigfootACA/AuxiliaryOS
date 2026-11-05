@@ -277,17 +277,17 @@ static int qcom_pas_enable_power_domains(qcom_pas*pas){
 fail:
 	while(enabled){
 		power_domain_handle*pd=pas->proxy_pds[--enabled];
-		(void)power_domain_power_off(pd);
 		(void)power_domain_set_performance_state(pd,0);
+		(void)power_domain_power_off(pd);
 	}
 	return r;
 }
 
 static void qcom_pas_disable_power_domains(qcom_pas*pas){
-	for(unsigned index=pas->proxy_pd_count;index>0;index--){
-		power_domain_handle*pd=pas->proxy_pds[index-1U];
-		(void)power_domain_power_off(pd);
+	for(unsigned index=0;index<pas->proxy_pd_count;index++){
+		power_domain_handle*pd=pas->proxy_pds[index];
 		(void)power_domain_set_performance_state(pd,0);
+		(void)power_domain_power_off(pd);
 	}
 }
 
@@ -335,7 +335,7 @@ fail:
 	return r;
 }
 
-static int qcom_pas_enable_resources(qcom_pas*pas){
+int qcom_pas_enable_resources(qcom_pas*pas){
 	int r;
 	if((r=qcom_pas_enable_power_domains(pas))!=0)return r;
 	if(pas->legacy_binding){

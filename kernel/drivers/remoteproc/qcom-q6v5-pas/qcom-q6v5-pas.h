@@ -135,6 +135,7 @@ extern int qcom_pas_assign_memory(qcom_pas*pas);
 extern int qcom_pas_get_clocks(qcom_pas*pas);
 extern int qcom_pas_get_regulators(qcom_pas*pas);
 extern int qcom_pas_get_power_domains(qcom_pas*pas);
+extern int qcom_pas_enable_resources(qcom_pas*pas);
 extern void qcom_pas_disable_resources(qcom_pas*pas);
 extern void qcom_pas_handover(qcom_q6v5*q6);
 extern void qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped);

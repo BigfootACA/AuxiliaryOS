@@ -54,6 +54,8 @@ static int q6v5_handover_worker(void*argument){
 		if(__atomic_load_n(&q6->handover_stopping,__ATOMIC_ACQUIRE))break;
 		dev_info(q6->dev, "Q6 handover worker begin");
 		if(q6->handover)q6->handover(q6);
+		if(q6->path&&(r=icc_set_bw(q6->path,0,0))!=0)
+			dev_error(q6->dev,"Q6 handover bandwidth release failed: %s",strerror(r));
 		__atomic_store_n(&q6->handover_finished,true,__ATOMIC_RELEASE);
 		complete_all(&q6->handover_done);
 		dev_info(q6->dev, "Q6 handover worker complete");
