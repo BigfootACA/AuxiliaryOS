@@ -1,6 +1,7 @@
 include $(TOPDIR)/kernel/drivers/usb/core/Makefile
 include $(if $(CONFIG_USB_GADGET),$(TOPDIR)/kernel/drivers/usb/gadget/Makefile)
 include $(TOPDIR)/kernel/drivers/usb/hub/Makefile
+include $(TOPDIR)/kernel/drivers/usb/extcon/Makefile
 include $(TOPDIR)/kernel/drivers/usb/typec/Makefile
 include $(if $(CONFIG_USB_ULPI),$(TOPDIR)/kernel/drivers/usb/ulpi/Makefile)
 include $(if $(CONFIG_USB_CHIPIDEA),$(TOPDIR)/kernel/drivers/usb/chipidea/Makefile)
