@@ -73,6 +73,10 @@
 #define RMB_MBA_MSS_STATUS                 0x40U
 #define RMB_MBA_ALT_RESET                  0x44U
 
+#define MSS_RMB_LEGACY_SIZE (RMB_PMI_CODE_LENGTH_REG+sizeof(uint32_t))
+#define MSS_RMB_FSM_SIZE (RMB_MBA_MSS_STATUS+sizeof(uint32_t))
+#define MSS_RMB_ALT_RESET_SIZE (RMB_MBA_ALT_RESET+sizeof(uint32_t))
+
 #define RMB_PBL_SUCCESS                    0x01
 #define RMB_MBA_XPU_UNLOCKED               0x01
 #define RMB_MBA_XPU_UNLOCKED_SCRIBBLED     0x02
@@ -172,6 +176,7 @@ typedef struct qcom_mss_desc{
 	const char*const*active_clocks;
 	const char*const*proxy_pds;
 	qcom_mss_version version;
+	size_t rmb_size;
 	bool need_mem_protection;
 	bool need_pas_mem_setup;
 	bool has_alt_reset;

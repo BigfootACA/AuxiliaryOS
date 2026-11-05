@@ -32,15 +32,23 @@ device_mem*mss_named_resource(device*dev,const char*name,unsigned fallback){
 	return NULL;
 }
 
+static bool mss_window_fits(const uint8_t*base,size_t size,size_t needed){
+	size_t padding;
+	if(!size)return false;
+	if(size>=needed)return true;
+	/* MMIO mappings cover the complete pages containing the resource. */
+	padding=(PAGE_SIZE-(((uintptr_t)base+size)&(PAGE_SIZE-1U)))&(PAGE_SIZE-1U);
+	return needed-size<=padding;
+}
+
 int mss_validate_mmio(qcom_mss*mss){
 	size_t qdsp6_min,rmb_min;
-	if(unlikely(!mss->qdsp6||!mss->rmb))return ENODEV;
-	if(mss->desc->downstream){
+	if(unlikely(!mss->desc||!mss->qdsp6||!mss->rmb))return ENODEV;
+	if(mss->desc->downstream&&mss->desc->version==MSS_SDM845)
+		qdsp6_min=QDSP6SS_BOOT_CMD+sizeof(uint32_t);
+	else if(mss->desc->downstream)
 		qdsp6_min=QDSP6SS_PWR_CTL_REG+sizeof(uint32_t);
-		rmb_min=RMB_PMI_CODE_LENGTH_REG+sizeof(uint32_t);
-		return mss->qdsp6_size>=qdsp6_min&&mss->rmb_size>=rmb_min?0:ERANGE;
-	}
-	switch(mss->desc->version){
+	else switch(mss->desc->version){
 		case MSS_SDM845:
 		case MSS_SC7180:
 		case MSS_SC7280:qdsp6_min=QDSP6SS_BOOT_CMD+sizeof(uint32_t);break;
@@ -55,12 +63,10 @@ int mss_validate_mmio(qcom_mss*mss){
 		case MSS_SDM660:qdsp6_min=QDSP6SS_STRAP_ACC+sizeof(uint32_t);break;
 		default:qdsp6_min=QDSP6SS_MEM_PWR_CTL+sizeof(uint32_t);break;
 	}
-	rmb_min=RMB_PMI_CODE_LENGTH_REG+sizeof(uint32_t);
-	if(mss->desc->has_alt_reset)rmb_min=RMB_MBA_ALT_RESET+sizeof(uint32_t);
-	else if(mss->desc->version==MSS_SDM845||mss->desc->version==MSS_SC7180||
-		mss->desc->version==MSS_SC7280)
-		rmb_min=RMB_MBA_MSS_STATUS+sizeof(uint32_t);
-	return mss->qdsp6_size>=qdsp6_min&&mss->rmb_size>=rmb_min?0:ERANGE;
+	rmb_min=mss->desc->rmb_size;
+	if(!rmb_min)return EINVAL;
+	return mss_window_fits(mss->qdsp6,mss->qdsp6_size,qdsp6_min)&&
+		mss_window_fits(mss->rmb,mss->rmb_size,rmb_min)?0:ERANGE;
 }
 
 uint32_t mss_qdsp_read(qcom_mss*mss,uint32_t offset){

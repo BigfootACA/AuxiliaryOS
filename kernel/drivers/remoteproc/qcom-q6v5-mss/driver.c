@@ -236,6 +236,7 @@ static const qcom_mss_desc sc7180_mss={
 	.active_clocks=clocks_mnoc_nav,
 	.proxy_pds=pds_cx_mx_mss,
 	.version=MSS_SC7180,
+	.rmb_size=MSS_RMB_FSM_SIZE,
 	.need_mem_protection=true,
 	.has_mba_logs=true,
 	.has_spare_reg=true,
@@ -246,6 +247,7 @@ static const qcom_mss_desc sc7280_mss={
 	.active_clocks=clocks_iface_offline_snoc,
 	.proxy_pds=pds_cx_mss,
 	.version=MSS_SC7280,
+	.rmb_size=MSS_RMB_FSM_SIZE,
 	.need_mem_protection=true,
 	.has_mba_logs=true,
 	.has_qaccept_regs=true,
@@ -258,6 +260,7 @@ static const qcom_mss_desc sdm660_mss={
 	.active_clocks=clocks_iface_bus_gpll_mnoc_snoc,
 	.proxy_pds=pds_cx_mx,
 	.version=MSS_SDM660,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_mem_protection=true,
 };
 static const qcom_mss_desc sdm845_mss={
@@ -267,6 +270,7 @@ static const qcom_mss_desc sdm845_mss={
 	.active_clocks=clocks_bus_mem_gpll_mnoc,
 	.proxy_pds=pds_cx_mx_mss,
 	.version=MSS_SDM845,
+	.rmb_size=MSS_RMB_ALT_RESET_SIZE,
 	.need_mem_protection=true,
 	.has_alt_reset=true,
 };
@@ -278,6 +282,8 @@ static const qcom_mss_desc sdm845_downstream_mss={
 	.reset_clocks=clocks_downstream_reset,
 	.active_clocks=clocks_downstream_active,
 	.version=MSS_SDM845,
+	/* Downstream reset registers have separate MMIO resources. */
+	.rmb_size=MSS_RMB_FSM_SIZE,
 	.need_mem_protection=true,
 	.has_alt_reset=true,
 	.downstream=true,
@@ -288,6 +294,7 @@ static const qcom_mss_desc msm8998_mss={
 	.active_clocks=clocks_iface_bus_gpll_mnoc_snoc,
 	.proxy_pds=pds_cx_mx,
 	.version=MSS_MSM8998,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_mem_protection=true,
 };
 static const qcom_mss_desc msm8996_mss={
@@ -297,6 +304,7 @@ static const qcom_mss_desc msm8996_mss={
 	.active_clocks=clocks_iface_bus_mem_gpll_snoc_mnoc,
 	.proxy_pds=pds_mx_cx,
 	.version=MSS_MSM8996,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_mem_protection=true,
 };
 static const qcom_mss_desc mdm9607_mss={
@@ -306,6 +314,7 @@ static const qcom_mss_desc mdm9607_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_mx_cx,
 	.version=MSS_MDM9607,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 static const qcom_mss_desc msm8909_mss={
 	.mba_firmware="mba.mbn",
@@ -314,6 +323,7 @@ static const qcom_mss_desc msm8909_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_mx_cx,
 	.version=MSS_MSM8909,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 static const qcom_mss_desc msm8916_mss={
 	.mba_firmware="mba.mbn",
@@ -323,6 +333,7 @@ static const qcom_mss_desc msm8916_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_mx_cx,
 	.version=MSS_MSM8916,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 static const qcom_mss_desc msm8917_mss={
 	.mba_firmware="mba.mbn",
@@ -332,6 +343,7 @@ static const qcom_mss_desc msm8917_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx_mx,
 	.version=MSS_MSM8917,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 static const qcom_mss_desc msm8937_mss={
 	.mba_firmware="mba.mbn",
@@ -341,6 +353,7 @@ static const qcom_mss_desc msm8937_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx_mx,
 	.version=MSS_MSM8937,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_pas_mem_setup=true,
 };
 static const qcom_mss_desc msm8940_mss={
@@ -351,6 +364,7 @@ static const qcom_mss_desc msm8940_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx_mx,
 	.version=MSS_MSM8940,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_pas_mem_setup=true,
 };
 static const qcom_mss_desc msm8953_mss={
@@ -360,6 +374,7 @@ static const qcom_mss_desc msm8953_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx_mx_mss,
 	.version=MSS_MSM8953,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.need_pas_mem_setup=true,
 };
 static const qcom_mss_desc msm8974_mss={
@@ -371,6 +386,7 @@ static const qcom_mss_desc msm8974_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx,
 	.version=MSS_MSM8974,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 static const qcom_mss_desc msm8226_mss={
 	.mba_firmware="mba.b00",
@@ -379,6 +395,7 @@ static const qcom_mss_desc msm8226_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx,
 	.version=MSS_MSM8226,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 	.has_ext_bhs_reg=true,
 };
 static const qcom_mss_desc msm8926_mss={
@@ -389,6 +406,7 @@ static const qcom_mss_desc msm8926_mss={
 	.active_clocks=clocks_iface_bus_mem,
 	.proxy_pds=pds_cx,
 	.version=MSS_MSM8926,
+	.rmb_size=MSS_RMB_LEGACY_SIZE,
 };
 
 static of_match mss_matches[]={
