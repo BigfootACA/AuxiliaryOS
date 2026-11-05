@@ -18,7 +18,8 @@ REGISTER_CMDLINE(adreno_zap){
 
 static int probe_check(device*dev){
 	adreno_dt_binding binding;
-	int error=!strcmp(dev->driver->id,"adreno-gmu")?
+	bool gmu=!strcmp(dev->driver->id,"adreno-gmu");
+	int error=gmu?
 		adreno_dt_gmu_check(&dev->of):adreno_dt_parse(&dev->of,&binding);
 	if(error){
 		spinlock_lock(&dev->lock);
@@ -29,6 +30,16 @@ static int probe_check(device*dev){
 		else
 			dev_err(dev,"invalid GPU binding: %s; "
 				"using software rendering",strerror(error));
+	}
+	if(!error&&!gmu){
+		char missing[192];
+		error=adreno_firmware_check(dev,binding.info,missing,sizeof(missing));
+		if(error==ENOENT){
+			spinlock_lock(&dev->lock);
+			dev->status=DEVICE_FAILED;
+			spinlock_unlock(&dev->lock);
+			dev_info(dev,"firmware missing: %s",missing);
+		}
 	}
 	return error;
 }

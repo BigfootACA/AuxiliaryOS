@@ -259,8 +259,11 @@ static void binding_tests(void){
 		check(drv&&match&&!strcmp(drv->id,i?"adreno-gmu":"adreno"),"match downstream GPU and GMU bindings");
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);
-		check(drv&&drv->probe_check&&!drv->probe_check(&dev),
-			"supported downstream bindings are admitted without command-line switches");
+		int r=drv&&drv->probe_check?drv->probe_check(&dev):ENODEV;
+		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT)),
+			"supported downstream bindings require firmware but no command-line switch");
+		check(r!=ENOENT||dev.status==DEVICE_FAILED,
+			"missing downstream GPU firmware leaves a terminal failed device");
 	}
 	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,paths[0])};
 	adreno_dt_binding binding;
@@ -354,8 +357,11 @@ static void mainline_binding_tests(void){
 		const driver*drv=driver_find_by_node(tree,offset,NULL);
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);
-		check(drv&&drv->probe_check&&!drv->probe_check(&dev),
-			"supported mainline GPU and GMU bindings are admitted by default");
+		int r=drv&&drv->probe_check?drv->probe_check(&dev):ENODEV;
+		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT)),
+			"supported mainline bindings require firmware but no command-line switch");
+		check(r!=ENOENT||dev.status==DEVICE_FAILED,
+			"missing mainline GPU firmware leaves a terminal failed device");
 	}
 	F(node=fdt_path_offset(tree,paths[0]));S("compatible","qcom,adreno-740.1\0qcom,adreno");
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){

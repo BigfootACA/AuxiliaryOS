@@ -126,13 +126,37 @@ int adreno_native_zap(void*context,bool on){
 	return error;
 }
 
-int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){
+static int firmware_get(const firmware**out,device*dev,const char*name){
 	char path[160];
 	int error;
 	if(snprintf(path,sizeof(path),strchr(name,'/')?"%s":"qcom/%s",name)>=(int)sizeof(path))return ENAMETOOLONG;
-	error=request_firmware(&gpu->fw[index],path,gpu->dev);
-	if(firmware_missing(error))error=request_firmware_in(&gpu->fw[index],QCOM_FIRMWARE_PARTITION_DIR,name,gpu->dev);
-	return firmware_missing(error)?EPROBE_DEFER:error;
+	error=request_firmware(out,path,dev);
+	if(firmware_missing(error))error=request_firmware_in(out,QCOM_FIRMWARE_PARTITION_DIR,name,dev);
+	return error==ENXIO||error==ENODEV?EPROBE_DEFER:error;
+}
+
+int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t size){
+	int result=0;
+	if(!size)return EINVAL;
+	missing[0]=0;
+	if(!firmware_root_available())return EPROBE_DEFER;
+	for(unsigned i=ADRENO_FW_GMU;i<=ADRENO_FW_AQE;i++){
+		const firmware*fw=NULL;
+		const char*name=info->firmware[i];
+		if(!name)continue;
+		int r=firmware_get(&fw,dev,name);
+		release_firmware(fw);
+		if(r==ENOENT||r==ENOTDIR){
+			if(missing[0])strlcat(missing,", ",size);
+			strlcat(missing,name,size);
+			result=ENOENT;
+		}else if(r)return r;
+	}
+	return result;
+}
+
+int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){
+	return firmware_get(&gpu->fw[index],gpu->dev,name);
 }
 int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,uint64_t fixed,unsigned prot){
 	adreno_allocation*allocation;
