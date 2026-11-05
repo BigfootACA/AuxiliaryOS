@@ -13,19 +13,8 @@
 #include<kernel/core/log.h>
 #include<kernel/power/regulator.h>
 #include<kernel/soc/phy.h>
-#include"../host/ehci.h"
-#include"ci.h"
+#include"host.h"
 #include"udc.h"
-
-struct ci_host{
-	ci_hdrc*ci;
-	ehci_controller ehci;
-	phy*lane;
-	regulator*vbus;
-	bool phy_powered;
-	bool vbus_on;
-	bool active;
-};
 
 static int ci_host_phy_get(ci_hdrc*ci,phy**out){
 	ci_host*h=ci?ci->host:NULL;

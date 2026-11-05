@@ -21,7 +21,7 @@
 #include<kernel/usb/ulpi.h>
 #include"../../drivers/usb/chipidea/ci.h"
 #include"../../drivers/usb/chipidea/udc.h"
-#include"../../drivers/usb/host/ehci.h"
+#include"../../drivers/usb/chipidea/host.h"
 
 typedef struct ulpi_mock{
 	uint8_t registers[256];
@@ -496,7 +496,8 @@ static void test_reset_config(void){
 			"EHCI PHY host-mode failure balances initialization and power");
 		state.mode_error=0;
 		for(unsigned cycle=0;cycle<2;cycle++){
-			check(!ci_host_start(&ci)&&lane.init_count==1&&lane.power_count==1&&
+			int started=ci_host_start(&ci);
+			check(!started&&lane.init_count==1&&lane.power_count==1&&
 				mock.reset_at<mock.init_at&&mock.init_at<mock.power_at&&
 				mock.power_at<mock.ulpi_at&&mock.ulpi_at<mock.ahb_at&&
 				mock.ahb_at<mock.host_at&&mock.host_at<mock.mode_at&&
@@ -504,6 +505,29 @@ static void test_reset_config(void){
 				(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_HC&&
 				!mock.ulpi[0x96]&&!(mock.ulpi[0x04]&0x18)&&!mock.unpowered_accesses,
 				"real EHCI reset restores the powered PHY and host mode before RUN");
+			if(started)break;
+			usb_hcd*hcd=&ci.host->ehci.hcd;
+			int locked=usb_hcd_scan_lock(hcd);
+			check(!locked,"serialize EHCI restart against the root-port poller");
+			if(!locked){
+				hcd->ops->stop(hcd);
+				ci.op_length=CI_OP_MIN_LENGTH;
+				check(hcd->ops->start(hcd)==ERANGE&&!lane.init_count&&!lane.power_count&&
+					state.inits==state.exits&&state.power_ons==state.power_offs,
+					"EHCI restart callback failure unwinds votes without host-start cleanup");
+				ci.op_length=ci.base_length-0x140U;
+				mock.reject_host=true;
+				check(hcd->ops->start(hcd)==ENODEV&&!lane.init_count&&!lane.power_count&&
+					state.inits==state.exits&&state.power_ons==state.power_offs,
+					"EHCI restart host-mode error unwinds newly acquired votes");
+				mock.reject_host=false;
+				check(!hcd->ops->start(hcd)&&lane.init_count==1&&lane.power_count==1&&
+					mock.reset_at<mock.init_at&&mock.init_at<mock.power_at&&
+					mock.power_at<mock.ulpi_at&&mock.ulpi_at<mock.ahb_at&&
+					mock.ahb_at<mock.host_at&&mock.host_at<mock.mode_at&&
+					mock.mode_at<mock.run_at,"EHCI restart retries the complete reset sequence");
+				usb_hcd_scan_unlock(hcd);
+			}
 			check(!ci_host_stop(&ci)&&!lane.init_count&&!lane.power_count&&
 				state.inits==state.exits&&state.power_ons==state.power_offs,
 				"EHCI stop balances cold and repeated reset PHY votes");
