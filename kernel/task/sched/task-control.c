@@ -598,6 +598,11 @@ void task_sleep_interruptible(void){
 		sched_lock_release();
 		return;
 	}
+	if(sched_handoff_requested_locked(t)){
+		sched_lock_release();
+		sched_handoff_checkpoint();
+		return;
+	}
 	/*
 	* A short deadline rather than an indefinite block. Nothing here can
 	* lose a wake up that way, and a task that somehow misses its signal
@@ -606,7 +611,12 @@ void task_sleep_interruptible(void){
 	t->wake_at=timer_read_milliseconds()+10;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
+	t->handoff_waitable=true;
 	sched_timed_add_locked(t);
 	sched_lock_release();
 	schedule();
+	sched_lock_acquire();
+	t->handoff_waitable=false;
+	sched_lock_release();
+	sched_handoff_checkpoint();
 }

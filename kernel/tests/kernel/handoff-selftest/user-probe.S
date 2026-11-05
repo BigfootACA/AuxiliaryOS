@@ -23,3 +23,23 @@ DECL_ASM_FUNC(handoff_user_probe_start)
 END_ASM_FUNC(handoff_user_probe_start)
 DECL_ASM_VAR(handoff_user_probe_end)
 END_ASM_VAR(handoff_user_probe_end)
+
+.balign 16
+DECL_ASM_FUNC(handoff_sigsuspend_probe_start)
+	add x9, x0, #4
+	mov w2, #1
+	stlr w2, [x9]
+	add x0, x0, #8
+	mov x1, #8
+	mov x8, #HANDOFF_PROBE_SYS_SIGSUSPEND
+	svc #0
+	mov w2, #2
+	stlr w2, [x9]
+	mov x0, #0
+	mov x8, #HANDOFF_PROBE_SYS_EXIT
+	svc #0
+.Lsigsuspend_returned:
+	b .Lsigsuspend_returned
+END_ASM_FUNC(handoff_sigsuspend_probe_start)
+DECL_ASM_VAR(handoff_sigsuspend_probe_end)
+END_ASM_VAR(handoff_sigsuspend_probe_end)

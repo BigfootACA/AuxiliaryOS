@@ -61,7 +61,7 @@ static int user_worker(void*context){
 #endif
 }
 
-bool handoff_user_start(handoff_user*user){
+bool handoff_user_start_probe(handoff_user*user,const uint8_t*probe,size_t code_size){
 	*user=(handoff_user){0};
 #if defined(HAVE_cpu_context_aarch64)
 	user->memory=mm_pinned_alloc(1);
@@ -71,7 +71,6 @@ bool handoff_user_start(handoff_user*user){
 		goto fail;
 	}
 	uintn_t base=mm_pinned_phys(user->memory);
-	size_t code_size=handoff_user_probe_end-handoff_user_probe_start;
 	if(
 		code_size>PAGE_SIZE||mm_map_pinned(mm,base,user->memory,0,PAGE_SIZE,VM_READ|VM_EXEC)||
 		mm_map_pinned(mm,base+PAGE_SIZE,user->memory,PAGE_SIZE,PAGE_SIZE,VM_READ|VM_WRITE)
@@ -79,7 +78,7 @@ bool handoff_user_start(handoff_user*user){
 		mm_unref(mm);
 		goto fail;
 	}
-	memcpy(mm_pinned_data(user->memory),handoff_user_probe_start,code_size);
+	memcpy(mm_pinned_data(user->memory),probe,code_size);
 	cache_inv_ins(mm_pinned_data(user->memory),code_size);
 	user->thread=task_create_kernel_ex("handoff-el0",user_worker,user,TASK_PRIORITY_DEFAULT,false);
 	if(!user->thread){
@@ -101,8 +100,19 @@ fail:
 	user->memory=NULL;
 #else
 	(void)user_worker;
+	(void)probe;
+	(void)code_size;
 #endif
 	return false;
+}
+
+bool handoff_user_start(handoff_user*user){
+#if defined(HAVE_cpu_context_aarch64)
+	return handoff_user_start_probe(user,handoff_user_probe_start,handoff_user_probe_end-handoff_user_probe_start);
+#else
+	*user=(handoff_user){0};
+	return false;
+#endif
 }
 
 void handoff_user_stop(handoff_user*user){
