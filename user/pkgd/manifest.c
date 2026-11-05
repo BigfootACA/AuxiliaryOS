@@ -122,6 +122,7 @@ bool pkgd_path_valid(const char*path){
 bool pkgd_identifier_valid(const char*text){
 	size_t length;
 	if(!text||!(length=strlen(text))||length>=PKGD_ACTIVITY_ID_MAX)return false;
+	if(!strcmp(text,".")||!strcmp(text,".."))return false;
 	for(size_t i=0;i<length;i++){
 		unsigned char c=(unsigned char)text[i];
 		if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-')continue;

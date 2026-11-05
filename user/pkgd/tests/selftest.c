@@ -997,6 +997,8 @@ static void service_tests(void){
 	check(security_setup(),"provision isolated root-controlled package trust policy");
 	authenticity_tests();
 	authorization_tests(install_path,false);
+	check(package_status("Clear",".")==-EINVAL&&package_status("Clear","..")==-EINVAL,
+		"clear rejects directory component identifiers before lookup");
 	admission_tests(install_path);
 	timeout_tests();
 	check(pkgd_test_stalled_file(service_install_fd)==0&&package_status("Stop","hello-world")==-ENOENT,
