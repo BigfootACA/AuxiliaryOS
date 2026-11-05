@@ -19,6 +19,15 @@ CPU = os.environ.get('QEMU_CPU', 'host' if ACCEL == 'kvm' else 'cortex-a710')
 KERNEL_LOG = re.compile(rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n')
 
 
+def parse_registry(payload):
+    try:
+        registry = json.loads(payload)
+        return registry['value']
+    except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError) as error:
+        raise RuntimeError('base application registry command '
+                           f'returned invalid JSON: {error}') from error
+
+
 def boot(directory, cpus, archive, degraded=False, real_config=False):
     name = 'core-timeout' if degraded else 'kconf-real' if real_config else f'{"resources" if archive else "bare"}-smp{cpus}'
     dtb = directory / f'{name}.dtb'
@@ -95,6 +104,21 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'EARLY_FAILED_CHILD_9', since=start)
             if b'EARLY_BAD_SUCCESS' in KERNEL_LOG.sub(b'', data[start:]):
                 raise RuntimeError('failed child incorrectly ran the success branch')
+            if not degraded:
+                checks = (
+                    "test -x /usr/bin/bootmenu",
+                    "test -s /usr/share/auxiliaryos/apps/bootmenu.desktop && "
+                    "test ! -L /usr/share/auxiliaryos/apps/bootmenu.desktop",
+                    "test -s /usr/share/auxiliaryos/apps/terminal.desktop",
+                    "test -s /usr/share/icons/auxiliaryos/auxiliaryos-logo.svg && "
+                    "test -s /usr/share/icons/auxiliaryos/application.svg",
+                    "test ! -e /usr/share/auxiliaryos/apps/touch-test.desktop && "
+                    "test ! -e /usr/share/auxiliaryos/apps/screen-test.desktop && "
+                    "test ! -e /usr/share/auxiliaryos/apps/lvgl-benchmark.desktop",
+                )
+                for index, command in enumerate(checks):
+                    send(command + f" && printf 'EARLY_FILES_%s_OK\\n' {index}")
+                    receive(f'EARLY_FILES_{index}_OK'.encode())
             tests = ("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
             send(tests +
@@ -146,6 +170,26 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     units[unit_name] = json.loads(replies[-1])['value']
                     if units[unit_name]['status'] != 'started':
                         raise RuntimeError(f'{unit_name}: unit has not started')
+                start = len(data)
+                send("printf 'EARLY_APPS_%s\\n' BEGIN; "
+                     "busctl --json get /system/applications Applications; "
+                     "printf 'EARLY_APPS_EXIT_%s\\n' $?; printf 'EARLY_APPS_%s\\n' END")
+                receive(b'EARLY_APPS_END')
+                reply = KERNEL_LOG.sub(b'', data[start:])
+                listing = re.search(rb'EARLY_APPS_BEGIN\r?\n(.*?)EARLY_APPS_EXIT_(\d+)\r?\nEARLY_APPS_END',
+                                    reply, re.S)
+                if not listing or listing.group(2) != b'0':
+                    raise RuntimeError(f'{name}: base application registry command failed')
+                applications = parse_registry(listing.group(1))
+                if not isinstance(applications, list) or not all(
+                        isinstance(application, dict) and isinstance(application.get('id'), str)
+                        for application in applications):
+                    raise RuntimeError(f'{name}: base application registry command '
+                                       'returned invalid entries')
+                identifiers = {application['id'] for application in applications}
+                if (not {'bootmenu', 'terminal', 'calculator', 'settings', 'system-monitor'} <= identifiers or
+                        {'touch-test', 'screen-test', 'lvgl-benchmark'} & identifiers):
+                    raise RuntimeError(f'{name}: base application registry has incorrect entries')
             if degraded:
                 guest.terminate()
                 guest.wait(timeout=10)
@@ -206,5 +250,15 @@ def main():
     boot(directory, 1, False, real_config=True)
 
 
+def test_registry_rejects_invalid_utf8():
+    try:
+        parse_registry(b'\xff')
+    except RuntimeError as error:
+        assert isinstance(error.__cause__, UnicodeDecodeError)
+        return
+    raise AssertionError('non-UTF-8 registry payload must be rejected')
+
+
 if __name__ == '__main__':
+    test_registry_rejects_invalid_utf8()
     main()
