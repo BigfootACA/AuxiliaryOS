@@ -256,7 +256,9 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 		lane_write(d,o+0x08,lane==4?0x8a:0x0a);
 		lane_write(d,o+0x18,tx[lane]);
 	}
-	if(d->config.continuous_clock)phy_write(d,0xa4,phy_read(d,0xa4)|BIT(5)|BIT(6));
+	uint32_t clock_lane=phy_read(d,0xa4)&~(BIT(5)|BIT(6));
+	if(d->config.continuous_clock)clock_lane|=BIT(5)|BIT(6);
+	phy_write(d,0xa4,clock_lane);
 	return 0;
 }
 

@@ -316,6 +316,22 @@ static void width_command_transfer(struct width_fixture *f)
 	};
 }
 
+static void width_clock_lane(struct width_fixture *f)
+{
+	qcom_dsi *host = &f->host;
+
+	width_configure(f, 10, false);
+	host->mode_flags |= MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi_write(host, DSI_LANE_CTRL, DSI_LANE_FORCE_HS);
+	dsi_reprogram_controller(host);
+	check(!(dsi_read(host, DSI_LANE_CTRL) & DSI_LANE_FORCE_HS),
+	      "burst clocking clears inherited controller forced-HS state");
+	host->mode_flags &= ~MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi_reprogram_controller(host);
+	check(dsi_read(host, DSI_LANE_CTRL) & DSI_LANE_FORCE_HS,
+	      "continuous clocking forces the controller clock lane into HS");
+}
+
 static void width_transitions(struct width_fixture *f)
 {
 	qcom_dsi *d = &f->host;
@@ -470,6 +486,7 @@ static int qcom_dsi_width_selftest(void)
 	if (!r) {
 		width_matrix(f);
 		width_command_transfer(f);
+		width_clock_lane(f);
 		width_transitions(f);
 		width_clock_mode(f);
 		width_bonded(f);

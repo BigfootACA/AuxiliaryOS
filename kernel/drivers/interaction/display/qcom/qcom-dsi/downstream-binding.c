@@ -606,6 +606,8 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if(panel_type&&!strcmp(panel_type,"dsi_cmd_mode"))d->mode_flags=0;
 	else d->mode_flags=MIPI_DSI_MODE_VIDEO;
 	free(panel_type);
+	if(!dsi_property_present(&d->downstream_panel,"qcom,mdss-dsi-force-clock-lane-hs"))
+		d->mode_flags|=MIPI_DSI_CLOCK_NON_CONTINUOUS;
 #define DSI_DOWNSTREAM_STEP(_call,_what) do{ \
 	if((r=(_call))!=0){ \
 		dev_err(d->dev,"downstream panel %s: %s",_what,strerror(r)); \

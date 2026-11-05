@@ -327,7 +327,23 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(r==0,"parse downstream DSI topology");
 	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
 	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
-	check(d->downstream_panel_valid&&d->mode_flags==0&&d->format==MIPI_DSI_FMT_RGB888,"parse command-mode RGB888 panel");
+	check(d->downstream_panel_valid&&d->mode_flags==MIPI_DSI_CLOCK_NON_CONTINUOUS&&
+		d->format==MIPI_DSI_FMT_RGB888,"parse command-mode RGB888 panel with a burst clock lane");
+	{
+		int panel=fdt_path_offset(tree,"/soc/panel");
+
+		check(!fdt_setprop(tree,panel,"qcom,mdss-dsi-force-clock-lane-hs",NULL,0),
+			"request a forced HS clock lane");
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(!dsi_downstream_resolve(d)&&!(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS),
+			"honor the downstream forced-HS clock property");
+		panel=fdt_path_offset(tree,"/soc/panel");
+		check(!fdt_delprop(tree,panel,"qcom,mdss-dsi-force-clock-lane-hs"),
+			"restore the default clock-lane policy");
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(!dsi_downstream_resolve(d)&&(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS),
+			"an absent forced-HS property restores burst clocking");
+	}
 	check(d->downstream_te_external,"parse the default external TE pin selection");
 	check(
 		d->downstream_mode.hdisplay==1440&&d->downstream_mode.vdisplay==2560&&d->downstream_mode.htotal==1588&&

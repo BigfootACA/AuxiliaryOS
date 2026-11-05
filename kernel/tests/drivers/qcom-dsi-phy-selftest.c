@@ -26,6 +26,28 @@ static bool qcom_dsi_phy_test_v52_resources(bool downstream){
 		d.variant->quirks==DSI_PHY_QUIRK_V5_2;
 }
 
+static bool qcom_dsi_phy_test_clock_lane(bool continuous){
+	const qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,.quirks=DSI_PHY_QUIRK_V5_2,
+	};
+	uint32_t*registers=calloc(1,0x600);
+	if(!registers)return false;
+	device dev={.id="dsi-phy-clock-lane-test"};
+	qcom_dsi_phy state={
+		.dev=&dev,.variant=&variant,.base=(uint8_t*)registers,
+		.lane_base=(uint8_t*)registers+0x200,.base_length=0x200,.lane_length=0x400,
+		.bit_rate=1120861296,.config={.continuous_clock=continuous},
+	};
+	bool good;
+
+	registers[0x140/4]=BIT(0);
+	registers[0xa4/4]=BIT(1)|(continuous?0:BIT(5)|BIT(6));
+	good=!dsi_phy_program_hardware(&state)&&
+		registers[0xa4/4]==(BIT(1)|(continuous?BIT(5)|BIT(6):0));
+	free(registers);
+	return good;
+}
+
 static bool qcom_dsi_phy_test_clock_ids(bool downstream,unsigned id){
 	uint32_t storage[256];
 	fdt tree=storage;
@@ -277,6 +299,8 @@ static int qcom_dsi_phy_clock_selftest(void){
 	if(unlikely(!storage))return ENOMEM;
 	check(qcom_dsi_phy_test_v52_resources(false),"map separate mainline V5.2 PHY, lane and PLL windows");
 	check(qcom_dsi_phy_test_v52_resources(true),"map downstream V5.2 embedded lanes and PLL window");
+	check(qcom_dsi_phy_test_clock_lane(false),"clear inherited PHY forced-HS bits for burst clocking");
+	check(qcom_dsi_phy_test_clock_lane(true),"set PHY forced-HS bits only for continuous clocking");
 	check(qcom_dsi_phy_test_clock_ids(false,0),"resolve mainline PHY0 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids(false,1),"resolve mainline PHY1 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids(true,0),"resolve downstream PHY0 clock IDs 0 and 1");
