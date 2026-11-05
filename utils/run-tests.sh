@@ -80,10 +80,75 @@ fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
+VALID_GROUPS="all arm64 dvfs gunyah panic early-panic reboot-no-action"
+VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
+VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
+VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
+VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
+VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose"
+
+RUN_GROUP_LIST=()
+OLDIFS=$IFS
+IFS=', '
+for RUN_GROUP in ${RUN_TEST_GROUPS:-all};do
+	IFS=$OLDIFS
+	case " $VALID_GROUPS " in
+		*" $RUN_GROUP "*) RUN_GROUP_LIST+=("$RUN_GROUP");;
+		*) echo "unknown test group: $RUN_GROUP; valid groups: $VALID_GROUPS" >&2; exit 2;;
+	esac
+done
+IFS=$OLDIFS
+
 TESTS=0
 FAILURES=0
 
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
+
+group_selected(){
+	local name="$1" group
+	for group in "${RUN_GROUP_LIST[@]}";do
+		case "$group" in
+			all) return 0;;
+			"$name") return 0;;
+		esac
+	done
+	return 1
+}
+
+group_runs_case(){
+	local name="$1"
+	if group_selected "$name";then
+		return 0
+	fi
+	case "$name" in
+		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
+		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
+		memtestdbg)group_runs_case memtest;;
+		uefi-smp4)group_runs_case uefi;;
+		*)return 1;;
+	esac
+}
+
+expected_log(){
+	local name="$1" log="$2" base
+case "$name" in
+		all-smp1|initrd|bare|user|socket|init|drivers|fat|ext)
+			base=all-smp1;;
+		exec|fd|signal|pipe|mmap|mm|logger)
+			base=all-smp1;;
+		all-smp4|sched|serial)
+			base=all-smp4;;
+		*)
+			printf '%s\n' "$log"
+			return;;
+	esac
+	case "$log" in
+		*plain.log|*debug.log|*verbose.log) log="$LOGDIR/$base.log";;
+	esac
+	printf '%s\n' "$log"
+}
 
 # Every boot may select only the adb gadget function. Drop older
 # selections so a case list cannot add a second or stale one.
@@ -195,10 +260,7 @@ boot_qemu(){
 
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,"${name%%-*}",*) ;;
-		*)return 0;;
-	esac
+	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override=""
@@ -363,10 +425,6 @@ run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
 	local args="loglevel=6 panic=1 panic_early_test"
 	local boot_args
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,early-panic,*) ;;
-		*)return 0;;
-	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL early-panic: cannot build a device tree"
@@ -396,10 +454,6 @@ run_reboot_no_action_case(){
 	local log="$LOGDIR/reboot-no-action.log" dtb="$LOGDIR/dtb-reboot-no-action.dtb"
 	local args="loglevel=6 reboot_no_action_test kernel_only_test"
 	local boot_args
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,reboot-no-action,*) ;;
-		*)return 0;;
-	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL reboot-no-action: cannot build a device tree"
@@ -446,6 +500,7 @@ flush_cases(){
 
 queue_case(){
 	local name="$1" result
+	group_runs_case "$name"||return 0
 	if [ "$JOBS" = 1 ];then
 		run_case "$@"
 		return
@@ -461,10 +516,8 @@ queue_case(){
 # expressed as a self test counter.
 expect_in(){
 	local name="$1" log="$2" pattern="$3" what="$4"
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,"${name%%-*}",*) ;;
-		*)return 0;;
-	esac
+	group_runs_case "$name"||return 0
+	log=$(expected_log "$name" "$log")
 	TESTS=$((TESTS+1))
 	if grep -qE "$pattern" "$log";then
 		say "  ok   $name: $what"
@@ -476,10 +529,8 @@ expect_in(){
 
 expect_count(){
 	local name="$1" log="$2" expected="$3" pattern="$4" what="$5" count
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,"${name%%-*}",*) ;;
-		*)return 0;;
-	esac
+	group_runs_case "$name"||return 0
+	log=$(expected_log "$name" "$log")
 	TESTS=$((TESTS+1))
 	count=$(grep -cE "$pattern" "$log")
 	if [ "$count" = "$expected" ];then
@@ -505,10 +556,7 @@ UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
 run_uefi_case(){
 	local name="$1" args="$2" cpus="${3:-1}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
-	case ",${RUN_TEST_GROUPS:-all}," in
-		*,all,*|*,"${name%%-*}",*) ;;
-		*)return 0;;
-	esac
+	group_selected "$name"||return 0
 	TESTS=$((TESTS+1))
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
 		say "  skip $name: no uefi firmware installed"
@@ -604,8 +652,8 @@ DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 	DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 	[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
-elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
-	>"$LOGDIR/driver-initramfs.log" 2>&1;then
+elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
+	"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
 	echo "FAIL: driver selftest fixtures"
 	tail -30 "$LOGDIR/driver-initramfs.log"
 	exit 1
@@ -633,41 +681,49 @@ elif ! "$TOPDIR/utils/rofs-test-image.sh" create "$ROFS_DISK" \
 	exit 1
 fi
 
-# the archive has to be a real newc cpio, not just something we produced
-TESTS=$((TESTS+1))
-if cpio -itv <"$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
-	say "  ok   initramfs is a readable cpio archive"
-else
-	echo "FAIL: initramfs is not a readable cpio archive"
-	FAILURES=$((FAILURES+1))
+if group_selected initramfs;then
+	# the archive has to be a real newc cpio, not just something we produced
+	TESTS=$((TESTS+1))
+	if cpio -itv <"$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
+		say "  ok   initramfs is a readable cpio archive"
+	else
+		echo "FAIL: initramfs is not a readable cpio archive"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
-# Apps are dynamically linked; the interpreter itself must stay static.
-TESTS=$((TESTS+1))
-if ! "$READELF" -l "$BUILD_DIR/user/esysmgr.elf" 2>/dev/null|grep -q INTERP;then
-	echo "FAIL: esysmgr.elf is missing PT_INTERP (expected /lib/ld.so)"
-	FAILURES=$((FAILURES+1))
-elif "$READELF" -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
-	echo "FAIL: ldso.elf must not request an interpreter"
-	FAILURES=$((FAILURES+1))
-else
-	say "  ok   esysmgr.elf is dynamically linked; ld.so is static"
+if group_selected esysmgr;then
+	# Apps are dynamically linked; the interpreter itself must stay static.
+	TESTS=$((TESTS+1))
+	if ! "$READELF" -l "$BUILD_DIR/user/esysmgr.elf" 2>/dev/null|grep -q INTERP;then
+		echo "FAIL: esysmgr.elf is missing PT_INTERP (expected /lib/ld.so)"
+		FAILURES=$((FAILURES+1))
+	elif "$READELF" -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
+		echo "FAIL: ldso.elf must not request an interpreter"
+		FAILURES=$((FAILURES+1))
+	else
+		say "  ok   esysmgr.elf is dynamically linked; ld.so is static"
+	fi
 fi
 
-TESTS=$((TESTS+1))
-if ! grep -aqE '/kernel/efi|aux_efi_' "$BUILD_DIR/user/bootmenu.stripped.elf";then
-	say "  ok   bootmenu reaches EFI only through bootmgrd"
-else
-	echo "FAIL: bootmenu accesses the kernel EFI interface directly"
-	FAILURES=$((FAILURES+1))
+if group_selected bootmgrd;then
+	TESTS=$((TESTS+1))
+	if ! grep -aqE '/kernel/efi|aux_efi_' "$BUILD_DIR/user/bootmenu.stripped.elf";then
+		say "  ok   bootmenu reaches EFI only through bootmgrd"
+	else
+		echo "FAIL: bootmenu accesses the kernel EFI interface directly"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
-TESTS=$((TESTS+1))
-if ! "$NM" -D "$BUILD_DIR/user/libc.so" 2>/dev/null|grep -q ' aux_efi_';then
-	say "  ok   the EFI kernel client is not part of libc"
-else
-	echo "FAIL: libc exports the EFI kernel client"
-	FAILURES=$((FAILURES+1))
+if group_selected bootmgrd;then
+	TESTS=$((TESTS+1))
+	if ! "$NM" -D "$BUILD_DIR/user/libc.so" 2>/dev/null|grep -q ' aux_efi_';then
+		say "  ok   the EFI kernel client is not part of libc"
+	else
+		echo "FAIL: libc exports the EFI kernel client"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 # ---------------------------------------------------------------- boots
@@ -681,14 +737,15 @@ say "booting..."
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
 
-if [ "$QEMU_ACCEL" = kvm ];then
+if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-boot,fdt,driver-remove kernel_only_test"
 	queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
 	queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
 	queue_case "of-api-fallback-smp1" 1 yes "loglevel=6 of.index_fail $OF_TESTS"
 	queue_case "of-api-fallback-smp4" 4 yes "loglevel=6 of.index_fail $OF_TESTS"
 	flush_cases
-	for profile in of-api-smp1 of-api-smp4 of-api-fallback-smp1 of-api-fallback-smp4;do
+	PROFILES=("of-api-smp1" "of-api-smp4" "of-api-fallback-smp1" "of-api-fallback-smp4")
+	for profile in "${PROFILES[@]}";do
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'of API conformance: [1-9][0-9]* passed, 0 failed' \
 			"both OF blob backends match the generated fixtures"
@@ -699,7 +756,9 @@ if [ "$QEMU_ACCEL" = kvm ];then
 			'OF boot inventory: [1-9][0-9]* devices, 0 failed' \
 			"OF device lookups match the boot registry"
 	done
-	for cpus in 1 4;do
+	for profile in "${PROFILES[@]}";do
+		[[ "$profile" == of-api-fallback-smp* ]]||continue
+		cpus=${profile##*smp}
 		profile="of-api-fallback-smp$cpus"
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'index creation failed: .*; using blob backend' \
@@ -802,10 +861,12 @@ PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools,ktools-sysfs,ktools-errors,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-perm,ktools-brightness,ktools-ipcbus,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-blkid,toolbox-copy,toolbox-system,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}toolbox-help,toolbox-grep"
-run_case "product-programs" 1 yes "$PRODUCT_PROGRAMS"
-expect_in "product-programs" "$LOGDIR/product-programs.log" \
-	'ktest: [0-9]+ passed, 0 failed' \
-	"product command links, copying and multicall dispatch work through kifs"
+if group_selected product;then
+	run_case "product-programs" 1 yes "$PRODUCT_PROGRAMS"
+	expect_in "product-programs" "$LOGDIR/product-programs.log" \
+		'ktest: [0-9]+ passed, 0 failed' \
+		"product command links, copying and multicall dispatch work through kifs"
+fi
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 expect_in "fileio" "$LOGDIR/fileio.log" \
@@ -873,9 +934,8 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'ktest esysmgr: [0-9]+ passed, 0 failed' \
 	"service manager and boot gate regressions pass"
 
-TESTS=$((TESTS+1))
-case ",${RUN_TEST_GROUPS:-all}," in
-*,all,*|*,early-userspace,*)
+if group_selected early-userspace;then
+	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
 		say "  ok   bare and resource boots reach core and a working shell"
@@ -884,9 +944,7 @@ case ",${RUN_TEST_GROUPS:-all}," in
 		cat "$LOGDIR/early-userspace.log"
 		FAILURES=$((FAILURES+1))
 	fi
-	;;
-*) TESTS=$((TESTS-1));;
-esac
+fi
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
@@ -989,7 +1047,9 @@ queue_case "memtestdbg" 1 yes "loglevel=6 memtest kernel_only_test"
 flush_cases
 
 TESTS=$((TESTS+1))
-if "$TOPDIR/utils/ext-test-image.sh" verify "$EXT_DISK" \
+if ! group_selected ext;then
+	TESTS=$((TESTS-1))
+elif "$TOPDIR/utils/ext-test-image.sh" verify "$EXT_DISK" \
 	>"$LOGDIR/ext-fsck.log" 2>&1;then
 	say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
 else
@@ -999,7 +1059,9 @@ else
 fi
 
 TESTS=$((TESTS+1))
-if "$TOPDIR/utils/rofs-test-image.sh" verify "$ROFS_DISK" \
+if ! group_selected rofs;then
+	TESTS=$((TESTS-1))
+elif "$TOPDIR/utils/rofs-test-image.sh" verify "$ROFS_DISK" \
 	>"$LOGDIR/rofs-fsck.log" 2>&1;then
 	say "  ok   read-only filesystem images are unchanged and pass fsck"
 else
@@ -1008,12 +1070,22 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
-# The full run supplies userspace behaviour while the short SMP run supplies
-# debug and verbose kernel diagnostics without tracing every userspace syscall.
-[ -f "$LOGDIR/all-smp1.log" ]||{ echo "FAIL: missing full-suite behavior log";exit 1; }
-cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
-cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
-cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
+if group_selected all||group_selected plain||group_selected debug||group_selected verbose;then
+	# The full run supplies userspace behaviour while the short SMP run supplies
+	# debug and verbose kernel diagnostics without tracing every userspace syscall.
+	if group_selected all||group_selected plain||group_selected debug;then
+		if [ ! -f "$LOGDIR/all-smp1.log" ];then
+			echo "FAIL: missing full-suite behavior log"
+			exit 1
+		fi
+		cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
+		cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
+	fi
+	if group_selected all||group_selected verbose;then
+		[ -f "$LOGDIR/all-smp4.log" ]||{ echo "FAIL: missing verbose behavior log";exit 1; }
+		cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
+	fi
+fi
 
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
@@ -1272,7 +1344,9 @@ if [ -f "$LOGDIR/uefi-smp4.log" ];then
 fi
 
 TESTS=$((TESTS+1))
-if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+if ! group_selected poweroff;then
+	TESTS=$((TESTS-1))
+elif QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 	python3 "$TOPDIR/utils/test-poweroff-desktop.py" --build "$BUILD_DIR" \
 	--output "$LOGDIR/poweroff-desktop" --timeout 15 \
 	>"$LOGDIR/poweroff-desktop.log" 2>&1;then
@@ -1294,8 +1368,7 @@ run_case "bootmgrd-writer" 1 yes \
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
 
-case ",${RUN_TEST_GROUPS:-all}," in
-*,all,*|*,sshd,*)
+if group_selected sshd;then
 	for mode in service standalone;do
 		TESTS=$((TESTS+1))
 		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
@@ -1308,8 +1381,7 @@ case ",${RUN_TEST_GROUPS:-all}," in
 			FAILURES=$((FAILURES+1))
 		fi
 	done
-	;;
-esac
+fi
 
 # ---------------------------------------------------------------- summary
 say ""
