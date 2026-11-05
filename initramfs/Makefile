@@ -92,6 +92,11 @@ test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
+qcom-remoteproc-fixtures := $(addprefix $(O)/qcom-remoteproc-fixtures/,msm8916.dtb sdm660.dtb sm8750.dtb glymur.dtb)
+QCOM_RPROC_DTS ?= /mnt/linux-mainline
+qcom-remoteproc-dts := $(wildcard $(QCOM_RPROC_DTS)/arch/arm64/boot/dts/qcom/*.dts \
+	$(QCOM_RPROC_DTS)/arch/arm64/boot/dts/qcom/*.dtsi)
+test-initramfs-deps += $(qcom-remoteproc-fixtures)
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 ifneq ($(tcc-target),)
@@ -202,6 +207,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
+	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc
 	@cp $(filter %.zip %.pem,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power
 	@mkdir -p $(TEST_INITRAMFS_DIR)/fdt-shape
@@ -210,6 +216,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 		name=$$(basename $$source .dts); \
 		dtc -I dts -O dtb -o $(TEST_INITRAMFS_DIR)/qcom-power/$$name.dtb $$source || exit; \
 	done
+	@cp $(qcom-remoteproc-fixtures) $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
@@ -266,6 +273,14 @@ $(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
 	@python3 $(TOPDIR)/utils/build-concat-initramfs.py $@ $< \
 		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h
 	@ls -l $@
+
+$(O)/qcom-remoteproc-fixtures/.stamp: $(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(qcom-remoteproc-dts)
+	@mkdir -p $(@D)
+	@$(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(@D) $(QCOM_RPROC_DTS)
+	@touch $@
+
+$(qcom-remoteproc-fixtures): $(O)/qcom-remoteproc-fixtures/.stamp
+	@:
 
 initramfs: $(O)/initramfs.cpio
 test-initramfs.cpio: $(O)/test-initramfs.cpio

@@ -374,6 +374,7 @@ compile_commands.json: $(O)/compile_commands.json
 	$(LINK_OUTPUT)
 
 clean:
+	@rm -f $(O)/qcom-remoteproc-fixtures/.stamp
 	@find $(O) -type f -name '*.gz' -delete
 	@find $(O) -type f -name '*.xz' -delete
 	@find $(O) -type f -name '*.lz4' -delete
