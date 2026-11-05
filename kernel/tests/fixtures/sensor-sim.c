@@ -164,15 +164,21 @@ int sensor_sim_dt_init(struct sensor_sim_dt *fixture,
 	if (fdt_create_empty_tree(fixture->tree, 4096) != 0)
 		goto fail;
 	provider = fdt_add_subnode(fixture->tree, 0, "sensor-provider");
-	consumer = fdt_add_subnode(fixture->tree, 0, "sensor-consumer");
-	if (provider < 0 || consumer < 0 ||
+	if (provider < 0 ||
 	    fdt_setprop_u32(fixture->tree, provider, "phandle", 1) ||
 	    fdt_setprop_u32(fixture->tree, provider, "#io-channel-cells",
-			    zero_cells ? 0 : 1) ||
+			    zero_cells ? 0 : 1))
+		goto fail;
+	consumer = fdt_add_subnode(fixture->tree, 0, "sensor-consumer");
+	if (consumer < 0 ||
 	    fdt_setprop_string(fixture->tree, consumer, "io-channel-names",
 			       zero_cells ? "default" : "test") ||
 	    fdt_setprop(fixture->tree, consumer, "io-channels", channel_data,
 			channel_size))
+		goto fail;
+	provider=fdt_path_offset(fixture->tree,"/sensor-provider");
+	consumer=fdt_path_offset(fixture->tree,"/sensor-consumer");
+	if(provider<0||consumer<0||provider==consumer)
 		goto fail;
 	fixture->provider = (of_node) {
 		.fdt = fixture->tree_slot, .node = provider
