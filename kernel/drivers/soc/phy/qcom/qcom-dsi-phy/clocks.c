@@ -163,6 +163,13 @@ int dsi_phy_register_clocks(qcom_dsi_phy*d){
 		provider_hws=d->provider_hws;
 		provider_count=DSI_PHY_DOWNSTREAM_CLOCK_COUNT;
 		explicit_provider=true;
+	}else if(d->variant->global_clock_ids){
+		unsigned base=d->id*DSI_PHY_CLOCK_COUNT;
+		if(base>ARRAY_SIZE(d->provider_hws)-DSI_PHY_CLOCK_COUNT){r=EINVAL;goto fail;}
+		memzero(d->provider_hws,sizeof(d->provider_hws));
+		for(unsigned i=0;i<DSI_PHY_CLOCK_COUNT;i++)d->provider_hws[base+i]=d->clock_hws[i];
+		provider_hws=d->provider_hws;
+		provider_count=base+DSI_PHY_CLOCK_COUNT;
 	}
 	d->clock_provider=(clk_provider){
 		.dev=d->dev,

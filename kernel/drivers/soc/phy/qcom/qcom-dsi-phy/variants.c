@@ -289,6 +289,7 @@ static const qcom_dsi_phy_variant phy_4nm_v52_downstream={
 	.quirks=DSI_PHY_QUIRK_V5_2,
 	.supports_cphy=true,
 	.iface_clk_optional=true,
+	.global_clock_ids=true,
 };
 
 static const qcom_dsi_phy_variant phy_3nm_v72_downstream={
