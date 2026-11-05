@@ -2,11 +2,15 @@ EDK2_DIR ?= /home/bigfoot/code/edk2
 EFI_GENFW ?= $(EDK2_DIR)/BaseTools/Source/C/bin/GenFw
 efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
-	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
+	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 -Wall -Wextra -Werror
 
 include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
 include $(TOPDIR)/utils/efi-fixtures/te/Makefile
 include $(TOPDIR)/utils/efi-fixtures/timer/Makefile
+
+$(O)/utils/efi-fixtures/net-probe.c.o: $(TOPDIR)/utils/efi-fixtures/net-probe.c $(TOPDIR)/include/efi/protocols/simple_network.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
 
 $(O)/utils/efi-fixtures/metronome-probe.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
 	@mkdir -p $(@D)

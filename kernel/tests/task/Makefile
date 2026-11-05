@@ -94,6 +94,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-lifecycle-selft
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-console-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-serial-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rng-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-net-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-input-selftest.c.o
 target-kernel-tests-task += $(target-kernel-tests-task-efi-input-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-display-selftest.c.o

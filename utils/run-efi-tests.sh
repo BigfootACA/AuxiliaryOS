@@ -50,6 +50,32 @@ mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-tests.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
+network_echo_started=0
+start_network_echo(){
+	[ "$network_echo_started" = 1 ]&&return 0
+	local log="$LOGDIR/network-echo.log"
+	python3 utils/network-echo-server.py --tcp-port 0 --udp-port 0 >"$log" 2>&1 &
+	local pid=$!
+	qemu_test_register_child "$pid"
+	for _ in $(seq 1 100);do
+		grep -aq 'network echo server ready' "$log"&&break
+		kill -0 "$pid" 2>/dev/null||break
+		sleep 0.05
+	done
+	if ! grep -aq 'network echo server ready' "$log";then
+		tail -n 20 "$log" >&2
+		echo 'FAIL: network echo server did not start' >&2
+		exit 1
+	fi
+	read -r NET_TCP_PORT NET_UDP_PORT < <(
+		awk '/network echo server ports/ {print $5, $6; exit}' "$log"
+	)
+	if [ -z "$NET_TCP_PORT" ]||[ -z "$NET_UDP_PORT" ];then
+		echo 'FAIL: network echo server did not report its ports' >&2
+		exit 1
+	fi
+	network_echo_started=1
+}
 fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior'
 fatal_pattern+='|firmware memory map changed across the boot handoff'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
@@ -76,6 +102,7 @@ summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI RNG self test done:'
 summary_pattern+='|EFI WiFi self test done:'
+summary_pattern+='|EFI network self test done:'
 summary_pattern+='|Crypto hash self test done:|EFI service binding self test done:|EFI Hash2 self test done:'
 summary_pattern+='|Pinned protection self test done:|EFI memory attribute self test done:'
 summary_pattern+='|Pinned views self test done:'
@@ -152,6 +179,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_D
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/net-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-probe.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-ro-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-nx-fault.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-rp-fault.efi")
@@ -246,6 +274,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{rng-probe,rng-absent}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/net-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/net-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/hash2-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/"memory-attribute-{probe,ro-fault,nx-fault,rp-fault}.efi "$LOGDIR/initramfs/efi/"
@@ -326,6 +356,9 @@ chmod 755 "$LOGDIR/initramfs/efi/ifr-variable-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
+start_network_echo
+printf '%s %s\n' "$NET_UDP_PORT" "$NET_TCP_PORT" >"$LOGDIR/initramfs/efi/net-ports"
+chmod 755 "$LOGDIR/initramfs/efi/net-ports"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
 debug_guest(){
@@ -401,6 +434,10 @@ run_case(){
 	machine+=(-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device "$DISPLAY_DEVICE")
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
+	if [ "$checks" = foundation ]||[ "$checks" = net ];then
+		start_network_echo
+		machine+=(-netdev user,id=efi-net -device virtio-net-pci,netdev=efi-net,mac=52:54:00:12:34:56)
+	fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
@@ -556,6 +593,13 @@ run_case(){
 		grep -aE 'EFI WiFi self test done:' "$log"
 		return
 	fi
+	if [ "$checks" = net ];then
+		grep -aEq 'EFI network self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI network probe passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI network (probe passed|self test done:)' "$log"
+		return
+	fi
 	if [ "$checks" = atomic ];then
 		grep -aEq 'ARM64 atomic instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
@@ -639,6 +683,8 @@ run_case(){
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RNG self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI network self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI network probe passed' "$log"
 	grep -aEq 'Crypto hash self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI service binding self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI Hash2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -786,6 +832,7 @@ selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
 selectors+=',efi-rng'
+selectors+=',efi-net'
 selectors+=',crypto-hash,efi-service-binding,efi-hash2'
 selectors+=',pinned-protection,pinned-views,efi-memory-attribute'
 selectors+=',input,input-stream,evdev,efi-input'
@@ -924,6 +971,11 @@ if [ "${EFI_RNG_ONLY:-0}" = 1 ];then
 	run_case rng-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-rng kernel_only_test" rng
 	exit
 fi
+if [ "${EFI_NET_ONLY:-0}" = 1 ];then
+	run_case net-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-net kernel_only_test" net
+	run_case net-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-net kernel_only_test" net
+	exit
+fi
 if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
 	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
 	run_case cpu-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
@@ -989,7 +1041,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		"$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
 	machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
-		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
+		-smp 1 -m 512M -display none -monitor none -no-reboot -nic none -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device "$DISPLAY_DEVICE"
 		-drive "if=pflash,format=raw,unit=0,file=$UEFI_CODE,readonly=on"

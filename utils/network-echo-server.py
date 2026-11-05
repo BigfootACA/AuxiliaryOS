@@ -97,15 +97,15 @@ def port_number(value: str) -> int:
         port = int(value)
     except ValueError as error:
         raise argparse.ArgumentTypeError("must be an integer") from error
-    if not 1 <= port <= 65535:
-        raise argparse.ArgumentTypeError("must be in the range 1..65535")
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("must be in the range 0..65535")
     return port
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tcp-port", type=port_number, required=True)
-    parser.add_argument("--udp-port", type=port_number, required=True)
+    parser.add_argument("--tcp-port", type=port_number, default=0)
+    parser.add_argument("--udp-port", type=port_number, default=0)
     args = parser.parse_args()
     stopping = threading.Event()
     signal.signal(signal.SIGINT, lambda _signum, _frame: stopping.set())
@@ -115,7 +115,6 @@ def main() -> int:
     try:
         tcp_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         udp_server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        tcp_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         tcp_server.bind(("127.0.0.1", args.tcp_port))
         udp_server.bind(("127.0.0.1", args.udp_port))
         tcp_server.listen(16)
@@ -143,6 +142,8 @@ def main() -> int:
     ]
     for thread in threads:
         thread.start()
+    print(f"network echo server ports {tcp_server.getsockname()[1]} "
+          f"{udp_server.getsockname()[1]}", flush=True)
     print("network echo server ready", flush=True)
     for thread in threads:
         thread.join()
