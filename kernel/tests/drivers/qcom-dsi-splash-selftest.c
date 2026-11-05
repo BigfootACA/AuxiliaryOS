@@ -105,6 +105,12 @@ static int splash_selftest(void){
 	check(splash_interfaces(f)==BIT(1),"accept legacy sibling controllers without an MDP reference");
 	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers)));
 	check(splash_interfaces(f)==(BIT(1)|BIT(2)),"retain both controllers of a bonded firmware panel");
+	SET("/soc/panel", "qcom,dsi-ctrl-num",
+	    fdt_setprop_u32(f->tree, node, "qcom,dsi-ctrl-num", 0));
+	check(splash_interfaces(f) == BIT(1),
+	      "retain only the controller selected by the panel");
+	SET("/soc/panel", "qcom,dsi-ctrl-num",
+	    fdt_delprop(f->tree, node, "qcom,dsi-ctrl-num"));
 	SET("/soc/display","qcom,dsi-default-panel",fdt_setprop_u32(f->tree,node,"qcom,dsi-default-panel",2));
 	SET("/soc/display","qcom,dsi-panel",fdt_delprop(f->tree,node,"qcom,dsi-panel"));
 	check(splash_interfaces(f)==(BIT(1)|BIT(2)),"accept the downstream default panel reference");

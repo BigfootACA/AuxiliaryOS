@@ -116,6 +116,24 @@ static bool splash_panel_size(fdt tree,int panel,uint32_t*width,uint32_t*height)
 	return true;
 }
 
+static bool splash_panel_controller(fdt tree, int panel, uint32_t cell)
+{
+	const fdt32_t *controllers;
+	int length;
+
+	controllers = fdt_getprop(tree, panel, "qcom,dsi-ctrl-num", &length);
+	if (!controllers)
+		return true;
+	if (length < (int)sizeof(*controllers) ||
+	    length > 2 * (int)sizeof(*controllers) ||
+	    length % sizeof(*controllers))
+		return false;
+	for (int i = 0; i < length / (int)sizeof(*controllers); i++)
+		if (fdt32_to_cpu(controllers[i]) == cell)
+			return true;
+	return false;
+}
+
 uint32_t qcom_dsi_firmware_scanout_selected(device*dev,const char*cmdline){
 	static const char*const properties[]={"qcom,dsi-panel","qcom,dsi-default-panel"};
 	fdt tree=dev?of_node_get_fdt(&dev->of):NULL;
@@ -159,10 +177,15 @@ uint32_t qcom_dsi_firmware_scanout_selected(device*dev,const char*cmdline){
 		   length%sizeof(*references))continue;
 		for(unsigned i=0;i<(unsigned)length/sizeof(*references);i++){
 			int controller=fdt_node_offset_by_phandle(tree,fdt32_to_cpu(references[i]));
-			if(controller<0||!fdt_is_enabled(tree,controller)||
-			   !splash_u32(tree,controller,"cell-index",&cell)||cell>1U||
-			   (interfaces&BIT(cell+1U))){interfaces=0;break;}
-			interfaces|=BIT(cell+1U);
+			if (controller < 0 || !fdt_is_enabled(tree, controller) ||
+			    !splash_u32(tree, controller, "cell-index", &cell) ||
+			    cell > 1U)
+				return 0;
+			if (!splash_panel_controller(tree, panel, cell))
+				continue;
+			if (interfaces & BIT(cell + 1U))
+				return 0;
+			interfaces |= BIT(cell + 1U);
 		}
 		if(!interfaces||(mask&interfaces))return 0;
 		mask|=interfaces;
