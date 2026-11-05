@@ -111,7 +111,9 @@ static int mss_resolve_region(of_node*consumer,unsigned index,uint64_t*physical,
 	int r;
 	if(unlikely(!consumer||!physical||!size))return EINVAL;
 	if((r=of_parse_phandle_with_fixed_args(consumer,"memory-region",0,(int)index,&args))!=0)return r;
-	if((r=of_address_to_resource(&args.node,0,&base,&length))!=0)return r;
+	r=of_address_to_resource(&args.node,0,&base,&length);
+	if(r&&!(r==ENOENT&&fdt_get_reserved_reg(
+		of_node_get_fdt(&args.node),args.node.node,0,&base,&length)))return r;
 	if(unlikely(!length||base>UINT64_MAX-length||base>UINTN_MAX||length>SIZE_MAX||(base&(PAGE_SIZE-1U))||(length&(PAGE_SIZE-1U))))
 		return ERANGE;
 	*physical=base,*size=(size_t)length;

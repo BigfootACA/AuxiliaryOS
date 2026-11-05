@@ -55,7 +55,11 @@ int mss_validate_mmio(qcom_mss*mss){
 		case MSS_SDM660:qdsp6_min=QDSP6SS_STRAP_ACC+sizeof(uint32_t);break;
 		default:qdsp6_min=QDSP6SS_MEM_PWR_CTL+sizeof(uint32_t);break;
 	}
-	rmb_min=(mss->desc->has_alt_reset?RMB_MBA_ALT_RESET:RMB_MBA_MSS_STATUS)+sizeof(uint32_t);
+	rmb_min=RMB_PMI_CODE_LENGTH_REG+sizeof(uint32_t);
+	if(mss->desc->has_alt_reset)rmb_min=RMB_MBA_ALT_RESET+sizeof(uint32_t);
+	else if(mss->desc->version==MSS_SDM845||mss->desc->version==MSS_SC7180||
+		mss->desc->version==MSS_SC7280)
+		rmb_min=RMB_MBA_MSS_STATUS+sizeof(uint32_t);
 	return mss->qdsp6_size>=qdsp6_min&&mss->rmb_size>=rmb_min?0:ERANGE;
 }
 
