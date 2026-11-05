@@ -126,6 +126,20 @@ static void test_ip4_layout(void){
 			check(rx->data_length==payload&&rx->options_length==options&&
 				!memcmp((uint8_t*)rx+offset,packet,total),
 				"IPv4 zero short and cross-page payloads preserve their bytes");
+			size_t extent=0;
+			check(!efi_domain_pool_extent(f->domain,pool,&extent)&&offset+total<=extent,
+				"IPv4 payload end remains inside its allocated pages");
+			uintn_t adjacent=pool+extent;
+			efi_status reserved=efi_domain_allocate_pages(f->domain,allocate_address,efi_bs_data,1,&adjacent);
+			if(check(reserved==EFI_SUCCESS,"reserve an adjacent IPv4 receive canary page")){
+				memset((void*)mm_phys_to_virt(adjacent),0xa5,PAGE_SIZE);
+				memcpy((uint8_t*)rx+offset,packet,total);
+				bool intact=true;
+				for(size_t i=0;i<PAGE_SIZE;i++)
+					if(((uint8_t*)mm_phys_to_virt(adjacent))[i]!=0xa5)intact=false;
+				check(intact,"IPv4 receive copy preserves the adjacent allocation canary");
+				(void)efi_domain_free_pages(f->domain,adjacent,1);
+			}
 		}
 		efi_net_rx_clear(f->domain,f->child);
 		if(!layout)break;
@@ -375,7 +389,11 @@ static void test_route_lifetime(void){
 }
 
 static int datagram_recv(socket*sock,socket_message*message,size_t*received){
-	(void)sock;
+	if(sock->private){
+		net_fixture*f=sock->private;
+		uintn_t token=f->memory;
+		(void)efi_domain_protect_owned(f->domain,token,1,efi_bs_data,VM_READ);
+	}
 	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(7),.sin_addr.s_addr=htonl(0x0a000202)};
 	memcpy(message->name.data,&address,sizeof(address));
 	message->name.length=sizeof(address);
@@ -401,6 +419,28 @@ static void test_udp_rx_failure(void){
 		check(!f->child->rx_buffers,"failed UDP receive leaves no unpublished pool");
 		fixture_free(f);
 	}
+	net_fixture*f=fixture_new(EFI_NET_CHILD_UDP4);
+	if(!check(f!=NULL,"construct UDP unpublished output fixture"))return;
+	uintn_t original=f->memory,token=0;
+	if(!check(!efi_domain_allocate_owned(f->domain,efi_bs_data,1,VM_READ|VM_WRITE,&token),
+		"allocate a token with independently mutable permissions")){
+		fixture_free(f);
+		return;
+	}
+	f->memory=token;
+	socket sock={.lock=spinlock_initiator,.ops=&ops,.private=f};
+	f->child->sock=&sock;
+	efi_udp4_completion_token*completion=(void*)mm_phys_to_virt(token);
+	*completion=(efi_udp4_completion_token){.event=(void*)f->event,.status=EFI_NOT_READY};
+	size_t before=f->domain->free_pages;
+	uint64_t args[]={f->child->backing,token};
+	efi_status status=efi_net_udp4(f->domain,f->child,EFI_NET_UDP4_RECEIVE,args);
+	check(status==EFI_SUCCESS&&!efi_net_request_pending(&f->child->rx_queue)&&
+		!f->child->rx_buffers&&f->domain->free_pages==before&&!efi_event_check(f->domain,f->event),
+		"failed UDP output discards its unpublished receive pool and event");
+	(void)efi_domain_free_owned(f->domain,token,1);
+	f->memory=original;
+	fixture_free(f);
 }
 
 static void test_arp_retry(void){
