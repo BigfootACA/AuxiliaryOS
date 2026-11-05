@@ -79,6 +79,8 @@ if [ -z "${QEMU_CPU+x}" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
+FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
+'Unexpected kernel behavior|FAIL'
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 VALID_GROUPS="all arm64 dvfs gunyah panic early-panic reboot-no-action"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
@@ -420,13 +422,14 @@ run_case(){
 		return 1
 	fi
 
-	local problems suites bad_suites
-	# Fatal faults and exhausted page-table sources fail the run outright.
-	# Keep the kernel warning itself: reaching it means forward progress was
-	# already lost, and this gate makes that regression visible in CI.
+	local problems suites bad_suites warnings
+	# Fatal faults, kernel warnings and exhausted page-table sources fail the
+	# run outright. A warning means a kernel invariant was broken even when the
+	# boot found enough remaining state to continue.
 	problems=$(grep -cE \
 		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
 		"$log")
+	warnings=$(grep -c 'Unexpected kernel behavior' "$log")
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE 'FAIL:' "$log")))
@@ -435,10 +438,10 @@ run_case(){
 	bad_suites=$((bad_suites+$(grep -cE 'memory test done: .*, [1-9][0-9]* bad words' "$log")))
 	suites=$(grep -c 'self test done' "$log")
 
-	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||[ "$warnings" != 0 ];then
 		echo "FAIL $name (smp=$cpus initrd=$initrd)"
-		grep -E 'PANIC|Unhandled CPU Exception|Alloc mmu table failed|FAIL' \
-			"$log"|head -10|sed 's/^/      /'
+		grep -E "$FAILURE_PATTERN" "$log"|
+			head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -696,16 +699,17 @@ run_uefi_case(){
 		return
 	fi
 
-	local problems bad_suites
+	local problems bad_suites warnings
 	problems=$(grep -acE \
 		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
 		"$log")
+	warnings=$(grep -ac 'Unexpected kernel behavior' "$log")
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -acE 'FAIL:' "$log")))
-	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||[ "$warnings" != 0 ];then
 		echo "FAIL $name (uefi)"
-		grep -aE 'PANIC|Unhandled CPU Exception|Alloc mmu table failed|FAIL' \
-			"$log"|head -10|sed 's/^/      /'
+		grep -aE "$FAILURE_PATTERN" "$log"|
+			head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
 		return
 	fi
