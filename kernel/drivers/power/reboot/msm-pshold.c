@@ -49,7 +49,9 @@ static void msm_pshold_reboot(kern_reboot_notify_data*data){
 		case REBOOT_POWER_OFF:break;
 		default:return;
 	}
-	dev_info(pshold->dev,"request reboot or power off");
+	dev_info(pshold->dev,"request %s via PS_HOLD",
+		data->mode==REBOOT_REBOOT_WARM?"warm reset":
+		data->mode==REBOOT_REBOOT_COLD?"cold reset":"power off");
 	bool arbiter_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DISABLE_PMIC_ARBITER);
 	bool pshold_scm=qcom_scm_is_call_available(QCOM_SCM_SVC_PWR,QCOM_SCM_PWR_DEASSERT_PS_HOLD);
 	if(pshold->tcsr){

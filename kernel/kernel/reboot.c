@@ -123,7 +123,8 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	unsigned flags=kern_reboot_watchdog_flags(mode,kern_reboot_watchdog_expired(),panicking);
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
-	reboot_trace("begin",0,NULL);
+	reboot_trace(mode==REBOOT_REBOOT_WARM?"warm reset begin":
+		mode==REBOOT_REBOOT_COLD?"cold reset begin":"shutdown begin",0,NULL);
 	if(!panicking){
 		switch(mode){
 			case REBOOT_REBOOT_COLD:

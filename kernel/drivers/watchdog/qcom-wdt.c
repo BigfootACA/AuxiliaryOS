@@ -208,7 +208,10 @@ static int qcom_wdt_diagnostic(void*arg){
 	char line[128];
 	int length=snprintf(line,sizeof(line),"WARN: watchdog %s: %u bark events, last CPU %u\n",
 		wdt->dev->id,count,__atomic_load_n(&wdt->bark_cpu,__ATOMIC_RELAXED));
-	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+	if(length>0){
+		(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+		log_print(LOG_WARNING,line);
+	}
 	qcom_wdt_dump_cpus();
 	return 0;
 }

@@ -61,6 +61,7 @@ bool arch_reset_fallback(void){
 	const char*method=panic_psci_method();
 	arm_smccc_res result;
 	if(!method)return false;
+	log_emerg("request PSCI SYSTEM_RESET via %s",method);
 	if(!strcmp(method,"hvc"))arm_smccc_hvc(
 		PSCI_0_2_FN_SYSTEM_RESET,0,0,0,0,0,0,0,&result
 	);
