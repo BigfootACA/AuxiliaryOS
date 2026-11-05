@@ -130,7 +130,9 @@ int qcom_pcie_release(qcom_pcie *pcie)
 		}
 	}
 	for (unsigned int i = pcie->reset_count; i; i--) {
-		if (!pcie->reset_touched[i - 1U] || pcie->reset_asserted[i - 1U] ||
+		/* Some controllers need AUX clocks before their next reset pulse. */
+		if (!pcie->cfg->assert_resets_on_release ||
+		    !pcie->reset_touched[i - 1U] || pcie->reset_asserted[i - 1U] ||
 		    !pcie->resets[i - 1U])
 			continue;
 		r = reset_control_assert(pcie->resets[i - 1U]);
@@ -401,17 +403,20 @@ static int qcom_dw_pcie_remove(device*dev){
 	return qcom_pcie_release(pcie);
 }
 
-static const qcom_pcie_cfg qcom_cfg_1_0_0={.ip=QCOM_PCIE_1_0_0};
+static const qcom_pcie_cfg qcom_cfg_1_0_0={.ip=QCOM_PCIE_1_0_0,.assert_resets_on_release=true};
 static const qcom_pcie_cfg qcom_cfg_1_9_0={.ip=QCOM_PCIE_1_9_0,.config_sid=true};
 static const qcom_pcie_cfg qcom_cfg_1_9_0_ecam={.ip=QCOM_PCIE_1_9_0,.override_no_snoop=true,.config_sid=true,.ecam_window=true};
 static const qcom_pcie_cfg qcom_cfg_1_21_0={.ip=QCOM_PCIE_1_21_0,.no_l0s=true,.override_no_snoop=true};
 static const qcom_pcie_cfg qcom_cfg_1_34_0={.ip=QCOM_PCIE_1_34_0,.no_l0s=true,.override_no_snoop=true,.config_sid=true};
-static const qcom_pcie_cfg qcom_cfg_2_1_0={.ip=QCOM_PCIE_2_1_0};
+static const qcom_pcie_cfg qcom_cfg_2_1_0={.ip=QCOM_PCIE_2_1_0,.assert_resets_on_release=true};
 static const qcom_pcie_cfg qcom_cfg_2_3_2={.ip=QCOM_PCIE_2_3_2,.no_l0s=true};
 static const qcom_pcie_cfg qcom_cfg_2_3_3={.ip=QCOM_PCIE_2_3_3};
-static const qcom_pcie_cfg qcom_cfg_2_4_0={.ip=QCOM_PCIE_2_4_0};
+static const qcom_pcie_cfg qcom_cfg_2_4_0={.ip=QCOM_PCIE_2_4_0,.assert_resets_on_release=true};
 static const qcom_pcie_cfg qcom_cfg_2_7_0={.ip=QCOM_PCIE_2_7_0};
-static const qcom_pcie_cfg qcom_cfg_downstream={.ip=QCOM_PCIE_2_7_0,.downstream_binding=true,.config_sid=true};
+static const qcom_pcie_cfg qcom_cfg_downstream={
+	.ip=QCOM_PCIE_2_7_0,.downstream_binding=true,.config_sid=true,
+	.assert_resets_on_release=true,
+};
 static const qcom_pcie_cfg qcom_cfg_2_9_0={.ip=QCOM_PCIE_2_9_0};
 static const qcom_pcie_cfg qcom_cfg_firmware={.ip=QCOM_PCIE_FIRMWARE,.firmware_managed=true};
 

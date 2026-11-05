@@ -12,6 +12,7 @@ typedef struct qcom_ops_fake_clk{
 	clk*handle;
 	unsigned prepared,unprepared,enabled,disabled;
 	int fail_enable;
+	const bool*reset_asserted;
 }qcom_ops_fake_clk;
 
 typedef struct qcom_ops_fake_reset{
@@ -67,6 +68,7 @@ static void qcom_ops_clk_unprepare(clk_hw*hw){
 static int qcom_ops_clk_enable(clk_hw*hw){
 	qcom_ops_fake_clk*fake=hw->private;
 	if(fake->fail_enable)return EIO;
+	if(fake->reset_asserted&&*fake->reset_asserted)return EBUSY;
 	fake->enabled++;
 	return 0;
 }
@@ -144,6 +146,8 @@ static int qcom_ops_fixture_init(qcom_ops_fixture*f,qcom_pcie_ip ip){
 		"qcom-pcie-test-vdda","qcom-pcie-test-vddpe","qcom-pcie-test-vddref",
 	};
 	f->cfg=(qcom_pcie_cfg){.ip=ip};
+	f->cfg.assert_resets_on_release=ip==QCOM_PCIE_1_0_0||
+		ip==QCOM_PCIE_2_1_0||ip==QCOM_PCIE_2_4_0;
 	f->pcie=zalloc(sizeof(*f->pcie));
 	if(!f->pcie)return ENOMEM;
 	strlcpy(f->dev.id,"qcom-pcie-ops-test",sizeof(f->dev.id));
@@ -233,7 +237,19 @@ static void qcom_pcie_ops_case(const qcom_ops_case*c,unsigned*passed,unsigned*fa
 	check(qcom_pcie_release(f.pcie)==0,"release unwinds the resources");
 	check(!f.pcie->resources_enabled,"clears the enabled resources state");
 	check(!f.clocks[0].hw.enable_count&&!f.clocks[0].hw.prepare_count,"unwinds every clock reference");
-	if(c->expect_deasserts)check(f.reset.asserted,"returns resets to the asserted state");
+	if(c->expect_deasserts)check(f.reset.asserted==f.cfg.assert_resets_on_release,
+		"release reset state matches the controller profile");
+	if(c->ip==QCOM_PCIE_1_21_0){
+		clk phy_clock={.hw=&f.clocks[0].hw};
+
+		f.clocks[0].reset_asserted=&f.reset.asserted;
+		check(clk_prepare_enable(&phy_clock)==0,
+			"PHY AUX clock can start before controller reinitialization");
+		check(clk_disable_unprepare_checked(&phy_clock)==0,
+			"releases the PHY clock reference");
+		check(!phy_clock.hw->prepare_count&&!phy_clock.hw->enable_count,
+			"retry leaves balanced clock references");
+	}
 	for(unsigned i=0;i<c->supplies;i++)check(!f.regs[i].enabled,"disables the described supply");
 	qcom_ops_fixture_release(&f);
 	#undef check
@@ -301,7 +317,7 @@ static void qcom_pcie_ops_release_error(unsigned*passed,unsigned*failed){
 		"keeps unwinding after a regulator disable failure");
 	check(!f.clocks[0].hw.enable_count&&!f.clocks[0].hw.prepare_count,
 		"still releases clocks after a regulator failure");
-	check(f.reset.asserted,"still returns resets to the asserted state");
+	check(!f.reset.asserted,"keeps the reset released after a regulator failure");
 	check(f.pcie->clock_count==0&&f.pcie->supply_count==0,
 		"releases every resource reference after the failure");
 	qcom_ops_fixture_release(&f);

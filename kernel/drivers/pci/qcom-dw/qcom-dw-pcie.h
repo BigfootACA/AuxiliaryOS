@@ -239,6 +239,7 @@ typedef struct qcom_pcie_cfg{
 	bool config_sid;
 	bool firmware_managed;
 	bool downstream_binding;
+	bool assert_resets_on_release;
 	/* Builds the boot firmware's ECAM layout so the next OS can enumerate. */
 	bool ecam_window;
 }qcom_pcie_cfg;
