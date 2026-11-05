@@ -73,6 +73,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 receive(b'kconf real self test done: 3 passed, 0 failed')
             if degraded:
                 receive(b'kernel boot completed')
+            send("ls / && printf 'EARLY_LS_%s\\n' OK")
+            receive(b'EARLY_LS_OK')
             tests = ("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
             send(tests +
