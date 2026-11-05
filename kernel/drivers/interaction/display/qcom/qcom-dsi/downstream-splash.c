@@ -52,9 +52,9 @@ static bool splash_region(fdt tree,uint64_t*base,uint64_t*size){
 }
 
 /* The bootloader names the panel it lit by node name, as downstream Linux looks it up. */
-static int splash_selected_panel(fdt tree){
+static int splash_selected_panel(fdt tree,const char*cmdline){
 	static const char*const properties[]={"qcom,dsi-panel","qcom,dsi-default-panel"};
-	const char*cmdline=cmdline_get(),*name,*end,*label;
+	const char*name,*end,*label;
 	const fdt32_t*phandle;
 	int node,length;
 	if(!cmdline||!(name=strstr(cmdline,SPLASH_SELECTION)))return -FDT_ERR_NOTFOUND;
@@ -115,7 +115,7 @@ static bool splash_panel_size(fdt tree,int panel,uint32_t*width,uint32_t*height)
 	return true;
 }
 
-uint32_t qcom_dsi_firmware_scanout(device*dev){
+uint32_t qcom_dsi_firmware_scanout_selected(device*dev,const char*cmdline){
 	static const char*const properties[]={"qcom,dsi-panel","qcom,dsi-default-panel"};
 	fdt tree=dev?of_node_get_fdt(&dev->of):NULL;
 	const fdt32_t*references;
@@ -125,7 +125,7 @@ uint32_t qcom_dsi_firmware_scanout(device*dev){
 	int panel,display,length;
 	bool selected;
 	if(!tree||!splash_region(tree,&base,&size)||!base||base>UINT64_MAX-size)return 0;
-	panel=splash_selected_panel(tree);
+	panel=splash_selected_panel(tree,cmdline);
 	selected=panel>=0;
 	if(panel<0)panel=splash_default_panel(tree);
 	if(panel<0||!fdt_is_enabled(tree,panel)||!splash_panel_size(tree,panel,&width,&height)||
@@ -134,11 +134,13 @@ uint32_t qcom_dsi_firmware_scanout(device*dev){
 	if(!type||length!=sizeof("dsi_cmd_mode")||memcmp(type,"dsi_cmd_mode",sizeof("dsi_cmd_mode")))return 0;
 	for(display=fdt_node_offset_by_compatible(tree,-1,"qcom,dsi-display");display>=0;
 	    display=fdt_node_offset_by_compatible(tree,display,"qcom,dsi-display")){
-		bool matches=false;
+		const char*selection=cmdline?strstr(cmdline,SPLASH_SELECTION):NULL;
+		bool matches=selected&&selection&&dsi_downstream_boot_panel_for(
+			tree,display,selection+strlen(SPLASH_SELECTION))==panel;
 		uint32_t interfaces=0;
 		if(!fdt_is_enabled(tree,display))continue;
 		if(!selected&&!fdt_getprop(tree,display,"qcom,dsi-display-active",NULL))continue;
-		for(unsigned i=0;i<ARRAY_SIZE(properties);i++){
+		for(unsigned i=0;!matches&&i<ARRAY_SIZE(properties);i++){
 			references=fdt_getprop(tree,display,properties[i],&length);
 			if(!references)continue;
 			matches=length==sizeof(*references)&&
@@ -167,6 +169,10 @@ uint32_t qcom_dsi_firmware_scanout(device*dev){
 	return mask;
 }
 
+uint32_t qcom_dsi_firmware_scanout(device*dev){
+	return qcom_dsi_firmware_scanout_selected(dev,cmdline_get());
+}
+
 static fdt*splash_source(void){
 	fdt tree=fdt_address;
 	uint64_t base,size;
@@ -174,7 +180,7 @@ static fdt*splash_source(void){
 	fdt64_t reg[2];
 	int panel,node;
 	if(!tree||!splash_region(tree,&base,&size))return NULL;
-	if((panel=splash_selected_panel(tree))<0&&(panel=splash_default_panel(tree))<0)return NULL;
+	if((panel=splash_selected_panel(tree,cmdline_get()))<0&&(panel=splash_default_panel(tree))<0)return NULL;
 	if(!splash_panel_size(tree,panel,&width,&height))return NULL;
 	stride=width*SPLASH_BYTES_PER_PIXEL;
 	if((uint64_t)stride*height>size){

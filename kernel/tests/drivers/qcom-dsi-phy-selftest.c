@@ -5,6 +5,27 @@
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
 
+static bool qcom_dsi_phy_test_v52_resources(bool downstream){
+	uint32_t storage[128];
+	fdt tree=storage;
+	device dev={0};
+	device_mem pll={.base=0x100500,.length=0x400};
+	device_mem lane={.base=0x100200,.length=0x300,.next=&pll};
+	device_mem base={.base=0x100000,.length=downstream?0xa00:0x200,.next=downstream?&pll:&lane};
+	qcom_dsi_phy d={.dev=&dev};
+	of_match*match=NULL;
+	const char*names=downstream?"dsi_phy\0pll_base\0":"dsi_phy\0dsi_phy_lane\0dsi_pll\0";
+	if(fdt_create_empty_tree(tree,sizeof(storage))||
+	   fdt_setprop_string(tree,0,"compatible",downstream?"qcom,dsi-phy-v5.2":"qcom,sm8550-dsi-phy-4nm")||
+	   fdt_setprop(tree,0,"reg-names",names,downstream?17:29))return false;
+	dev.of=(of_node){.fdt=&tree,.node=0};
+	dev.res=&base;
+	if(!driver_find_by_node(tree,0,&match)||!match||!(d.variant=match->data))return false;
+	return !dsi_phy_map_resources(&d)&&d.base==(uint8_t*)0x100000&&
+		d.lane_base==(uint8_t*)0x100200&&d.pll_base==(uint8_t*)0x100500&&
+		d.variant->quirks==DSI_PHY_QUIRK_V5_2;
+}
+
 static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*consumer_node){
 	const fdt32_t clocks[]={cpu_to_fdt32(0x100),cpu_to_fdt32(16),cpu_to_fdt32(0x100),cpu_to_fdt32(19)};
 	int root;
@@ -214,6 +235,8 @@ static int qcom_dsi_phy_clock_selftest(void){
 		} \
 	}while(0)
 	if(unlikely(!storage))return ENOMEM;
+	check(qcom_dsi_phy_test_v52_resources(false),"map separate mainline V5.2 PHY, lane and PLL windows");
+	check(qcom_dsi_phy_test_v52_resources(true),"map downstream V5.2 embedded lanes and PLL window");
 	if((r=qcom_dsi_phy_build_clock_tree(tree,4096,&phy_node,&consumer_node))!=0)goto out;
 	provider_dev.of=(of_node){.fdt=&holder,.node=phy_node};
 	consumer.of=(of_node){.fdt=&holder,.node=consumer_node};

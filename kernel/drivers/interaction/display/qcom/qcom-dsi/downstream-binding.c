@@ -34,21 +34,25 @@ static size_t dsi_downstream_selection_length(void){
 }
 
 /* Later downstream names the boot panel by its node below qcom,mdp, for the "primary" display. */
-static int dsi_downstream_boot_panel(fdt tree,int display){
+int dsi_downstream_boot_panel_for(fdt tree,int display,const char*selection){
 	const fdt32_t*mdp;
 	const char*label,*name;
-	size_t length=dsi_downstream_selection_length();
+	size_t length=selection?strcspn(selection,": "):0;
 	int property_length,parent,node;
-	if(!dsi_display_selection[0])return -FDT_ERR_NOTFOUND;
+	if(!length)return -FDT_ERR_NOTFOUND;
 	label=fdt_getprop(tree,display,"label",&property_length);
 	if(label&&(property_length<=0||label[property_length-1]||strcmp(label,"primary")))return -FDT_ERR_NOTFOUND;
 	if(!(mdp=fdt_getprop(tree,display,"qcom,mdp",&property_length))||property_length<(int)sizeof(*mdp))return -FDT_ERR_NOTFOUND;
 	if((parent=fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*mdp)))<0)return parent;
 	fdt_for_each_subnode(node,tree,parent){
 		name=fdt_get_name(tree,node,&property_length);
-		if(name&&(size_t)property_length==length&&!memcmp(name,dsi_display_selection,length))return node;
+		if(name&&(size_t)property_length==length&&!memcmp(name,selection,length))return node;
 	}
 	return -FDT_ERR_NOTFOUND;
+}
+
+static int dsi_downstream_boot_panel(fdt tree,int display){
+	return dsi_downstream_boot_panel_for(tree,display,dsi_display_selection);
 }
 
 static bool dsi_downstream_display_selected(fdt tree,int node){

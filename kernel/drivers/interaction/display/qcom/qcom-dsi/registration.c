@@ -446,6 +446,7 @@ static const qcom_dsi_variant dsi_downstream={.name="Qualcomm downstream MDSS",.
 /* Linux matches the generic fallbacks; aliases keep standalone DT matching. */
 static const of_match qcom_dsi_of_match[]={
 	{"qcom,dsi-ctrl-hw-v2.2",&dsi_downstream},
+	{"qcom,dsi-ctrl-hw-v2.7",&dsi_downstream},
 	{"qcom,dsi-ctrl-hw-v2.9",&dsi_downstream},
 	{"qcom,dsi-ctrl-hw-v2.10",&dsi_downstream},
 	{"qcom,mdss-dsi-ctrl",&dsi_generic},

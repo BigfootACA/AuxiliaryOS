@@ -21,6 +21,8 @@ struct clk;
 
 extern unsigned int qcom_display_irq_trace_begin(unsigned int *count);
 extern uint32_t qcom_dsi_firmware_scanout(device*dev);
+extern uint32_t qcom_dsi_firmware_scanout_selected(device*dev,const char*cmdline);
+extern int dsi_downstream_boot_panel_for(fdt tree,int display,const char*selection);
 
 typedef struct qcom_dsi_phy_timing{
 	uint8_t clk_pre;

@@ -79,6 +79,28 @@ static int splash_selftest(void){
 }while(0)
 	RESET();
 	check(splash_interfaces(f)==BIT(1),"retain a command panel without a video timing engine");
+	SET("/soc/display","label",fdt_setprop_string(f->tree,node,"label","primary"));
+	node=fdt_path_offset(f->tree,"/soc/mdss");
+	node=fdt_add_subnode(f->tree,node,"override-panel");
+	if(node<0||fdt_setprop_u32(f->tree,node,"phandle",6)||
+	   fdt_setprop_string(f->tree,node,"qcom,mdss-dsi-panel-type","dsi_cmd_mode")){
+		r=EIO;goto out;
+	}
+	node=fdt_add_subnode(f->tree,node,"qcom,mdss-dsi-display-timings");
+	if(node<0||(node=fdt_add_subnode(f->tree,node,"timing@0"))<0||
+	   fdt_setprop_u32(f->tree,node,"qcom,mdss-dsi-panel-width",1080)||
+	   fdt_setprop_u32(f->tree,node,"qcom,mdss-dsi-panel-height",2248)){
+		r=EIO;goto out;
+	}
+	(void)splash_interfaces(f);
+	check(qcom_dsi_firmware_scanout_selected(&f->mdss,
+	      "msm_drm.dsi_display0=override-panel:config0:")==BIT(1),
+		"retain the boot panel override even when the default phandle names another panel");
+	SET("/soc/display","label",fdt_setprop_string(f->tree,node,"label","secondary"));
+	(void)splash_interfaces(f);
+	check(!qcom_dsi_firmware_scanout_selected(&f->mdss,
+	      "msm_drm.dsi_display0=override-panel:"),"do not apply a primary override to a secondary display");
+	RESET();
 	SET("/soc/display","qcom,mdp",fdt_delprop(f->tree,node,"qcom,mdp"));
 	check(splash_interfaces(f)==BIT(1),"accept legacy sibling controllers without an MDP reference");
 	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers)));
