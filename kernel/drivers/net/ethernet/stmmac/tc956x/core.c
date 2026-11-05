@@ -72,7 +72,9 @@ int tc956x_teardown(stmmac_priv*priv){
 	return error;
 }
 
-int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*supplied){
+int tc956x_mac_address(struct tc956x_mac *mac, device *dev, pci_dev *pci,
+		       uint8_t *address, bool *supplied)
+{
 	nvmem_cell*cell;
 	fdt tree=of_node_get_fdt(&mac->firmware);
 	const uint8_t*value;
@@ -87,6 +89,11 @@ int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*sup
 			return 0;
 		}
 	}
+	r=ethernet_boot_address(pci,address);
+	if(r!=ENOENT){
+		*supplied=!r;
+		return r;
+	}
 	if(!of_read_bool(&mac->firmware,"nvmem-cells"))return 0;
 	cell=of_nvmem_cell_get(&mac->firmware,"mac-address");
 	if(!cell)return errno?errno:ENODEV;
@@ -99,7 +106,7 @@ int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*sup
 			address[0],address[1],address[2],address[3],address[4],address[5]);
 		mac->mac_cell_logged=true;
 	}
-	if(!ethernet_address_valid(address)){
+	if (!ethernet_address_valid(address)) {
 		if(!ethernet_address_valid(mac->fallback_mac)){
 			ethernet_random_address(mac->fallback_mac);
 			dev_warn(dev,"invalid nvmem MAC; using random locally administered MAC "
@@ -146,7 +153,14 @@ static int tc956x_mac_probe(device*dev){
 	int speed=mac->interface==PHY_INTERFACE_MODE_USXGMII?SPEED_10000:
 		mac->interface==PHY_INTERFACE_MODE_2500BASEX?SPEED_2500:SPEED_1000;
 	if((r=tc956x_mac_select(mac->interface,speed,&select,&rate))!=0)goto fail;
-	if((r=tc956x_mac_address(mac,dev,address,&supplied))!=0)goto fail;
+	r = pci_function_child_for_callback(dev, &tc956x_mac_driver,
+					  PCI_FUNCTION_MAC, &child);
+	if (r)
+		goto fail;
+	pci = pci_function_pci_device(pci_function_child_parent(child));
+	r = tc956x_mac_address(mac, dev, pci, address, &supplied);
+	if (r)
+		goto fail;
 	void*port=NULL;
 	r=tc956x_sfr_window(mac->lease.function,mac->res->emac_offset,TC956X_PORT_SIZE,&port);
 	if(r)goto fail;
@@ -168,9 +182,6 @@ static int tc956x_mac_probe(device*dev){
 			IRQ_TYPE_LEVEL_HIGH,&resources.irqs[i].irq);
 		if(r)goto fail;
 	}
-	r=pci_function_child_for_callback(dev,&tc956x_mac_driver,PCI_FUNCTION_MAC,&child);
-	if(r)goto fail;
-	pci=pci_function_pci_device(pci_function_child_parent(child));
 	resources.physical=pci->resource[4].cpu_addr+mac->res->emac_offset;
 	mac->plat=(stmmac_platform_data){
 		.ops=&stmmac_dwxgmac2_ops,.setup=tc956x_setup,.teardown=tc956x_teardown,

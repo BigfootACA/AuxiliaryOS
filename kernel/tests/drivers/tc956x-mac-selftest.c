@@ -5,6 +5,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/device-snapshot.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/storage/eeprom.h>
 #include<linux/mii.h>
 
@@ -175,6 +176,10 @@ static int tc_cell_test(struct tc_mac_test*t){
 		{0x01,0x23,0x45,0x67,0x89,0xab},{0x00,0x1b,0x21,0x34,0x56,0x78},
 	};
 	struct tc_cell_test*f=zalloc(sizeof(*f));
+	pci_domain domain={.number=9};
+	pci_bus bus={.domain=&domain,.number=5};
+	pci_dev pci={.bus=&bus};
+	unsigned count=boot_info.pci_mac_count;
 	const fdt32_t reference=cpu_to_fdt32(0x7f002001);
 	fdt32_t reg[]={cpu_to_fdt32(0x9e),cpu_to_fdt32(ETH_ALEN)};
 	of_node firmware;
@@ -182,6 +187,7 @@ static int tc_cell_test(struct tc_mac_test*t){
 	bool supplied;
 	int node,layout,cell,consumer,r=EIO,cleanup;
 	if(!f)return ENOMEM;
+	boot_info.pci_mac_count=0;
 	f->tree=f->storage;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))goto out;
 	node=fdt_add_subnode(f->tree,0,"eeprom");
@@ -209,7 +215,8 @@ static int tc_cell_test(struct tc_mac_test*t){
 		snprintf(f->dev.id,sizeof(f->dev.id),"tc956x-mac-cell-%u",i);
 		memset(f->bytes,0x9b,sizeof(f->bytes));
 		memcpy(f->bytes+0x9e,cells[i],ETH_ALEN);
-		r=tc956x_mac_address(&f->mac,&f->dev,address,&supplied);
+		r = tc956x_mac_address(&f->mac, &f->dev, &pci, address,
+					 &supplied);
 		tc_check(t,!r&&supplied&&f->offset==0x9e&&f->length==ETH_ALEN&&f->mac.mac_cell_logged,
 			"real nvmem lookup reads and reports the six-byte cell at the DT offset");
 		if(r)goto out;
@@ -223,37 +230,130 @@ static int tc_cell_test(struct tc_mac_test*t){
 				"blank or multicast EEPROM MAC selects a random locally administered unicast");
 		memcpy(first,address,ETH_ALEN);
 		memzero(&f->mac.priv,sizeof(f->mac.priv));
-		r=tc956x_mac_address(&f->mac,&f->dev,address,&supplied);
+		r = tc956x_mac_address(&f->mac, &f->dev, &pci, address,
+					 &supplied);
 		tc_check(t,!r&&supplied&&!memcmp(first,address,ETH_ALEN)&&f->mac.mac_cell_logged,
 			"probe retry retains the selected MAC and the once-only diagnostic state");
 		if(r)goto out;
 	}
+	{
+		struct boot_info saved=boot_info;
+		boot_info.pci_mac_count=1;
+		boot_info.pci_macs[0]=(struct boot_pci_mac){
+			.segment=9,.bus=5,.address={2,3,4,5,6,7},
+		};
+		memset(f->bytes+0x9e,0xff,ETH_ALEN);
+		memzero(&f->mac,sizeof(f->mac));f->mac.firmware=firmware;
+		r=tc956x_mac_address(&f->mac,&f->dev,&pci,address,&supplied);
+		tc_check(t,!r&&supplied&&!memcmp(address,boot_info.pci_macs[0].address,ETH_ALEN)&&
+			!ethernet_address_valid(f->mac.fallback_mac),
+			"blank EEPROM uses exact firmware identity without generating a random address");
+		boot_info.pci_mac_count=BOOT_PCI_MAC_MAX+1;
+		tc_check(t,tc956x_mac_address(&f->mac,&f->dev,&pci,address,&supplied)==EINVAL&&
+			!supplied&&!ethernet_address_valid(f->mac.fallback_mac),"blank EEPROM does not hide a corrupt snapshot");
+		memcpy(f->bytes+0x9e,cells[3],ETH_ALEN);
+		unsigned reads=f->reads;
+		tc_check(t,tc956x_mac_address(&f->mac,&f->dev,&pci,address,&supplied)==EINVAL&&!supplied&&f->reads==reads,
+			"a valid EEPROM cannot mask an invalid firmware snapshot");
+		boot_info.pci_mac_count=1;
+		tc_check(t,!tc956x_mac_address(&f->mac,&f->dev,&pci,address,&supplied)&&supplied&&f->reads==reads&&
+			!memcmp(address,boot_info.pci_macs[0].address,ETH_ALEN),"a valid snapshot takes precedence over EEPROM");
+		boot_info=saved;
+		if(r)goto out;
+	}
 	memzero(&f->mac,sizeof(f->mac));f->mac.firmware=firmware;
 	f->read_error=EIO;
-	tc_check(t,tc956x_mac_address(&f->mac,&f->dev,address,&supplied)==EIO&&
-		!supplied&&!f->mac.mac_cell_logged&&!ethernet_address_valid(f->mac.fallback_mac),
-		"EEPROM transport errors propagate without inventing blank cell contents");
+	tc_check(t, tc956x_mac_address(&f->mac, &f->dev, &pci, address,
+					    &supplied) == EIO &&
+		    !supplied && !f->mac.mac_cell_logged &&
+		    !ethernet_address_valid(f->mac.fallback_mac),
+		 "EEPROM transport errors do not invent blank data");
 	f->read_error=0;
 	cell=fdt_node_offset_by_phandle(f->tree,0x7f002001);
 	reg[1]=cpu_to_fdt32(5);
 	if(fdt_setprop(f->tree,cell,"reg",reg,sizeof(reg))){r=EIO;goto out;}
 	unsigned reads=f->reads;
-	tc_check(t,tc956x_mac_address(&f->mac,&f->dev,address,&supplied)==EINVAL&&f->reads==reads,
-		"malformed cell length fails before any EEPROM read");
+	tc_check(t, tc956x_mac_address(&f->mac, &f->dev, &pci, address,
+					    &supplied) == EINVAL &&
+		    f->reads == reads,
+		 "malformed cell length fails before any EEPROM read");
 	reg[1]=cpu_to_fdt32(ETH_ALEN);
 	if(fdt_setprop(f->tree,cell,"reg",reg,sizeof(reg))){r=EIO;goto out;}
 	if((r=eeprom_unregister_device(&f->eeprom))!=0)goto out;
-	tc_check(t,tc956x_mac_address(&f->mac,&f->dev,address,&supplied)==EPROBE_DEFER&&
-		!supplied&&!ethernet_address_valid(f->mac.fallback_mac),
-		"an unavailable nvmem provider still defers instead of generating a MAC");
+	tc_check(t, tc956x_mac_address(&f->mac, &f->dev, &pci, address,
+					    &supplied) == EPROBE_DEFER && !supplied &&
+		    !ethernet_address_valid(f->mac.fallback_mac),
+		 "a missing nvmem provider defers instead of generating a MAC");
 	r=0;
 out:
+	boot_info.pci_mac_count=count;
 	if(f->eeprom.registered){
 		cleanup=eeprom_unregister_device(&f->eeprom);
 		if(cleanup)return cleanup;
 	}
 	free(f);
 	return r;
+}
+
+static void tc_uefi_mac_test(struct tc_mac_test *t)
+{
+	static const uint8_t expected[ETH_ALEN] = {
+		0x02, 0x54, 0x43, 0xb5, 0x95, 0x68
+	};
+	struct boot_info saved=boot_info;
+	pci_domain domain={.number=17};
+	pci_bus bus={.domain=&domain,.number=5};
+	pci_dev pci={.bus=&bus,.devfn=(6<<3)|1};
+	uint8_t address[ETH_ALEN] = {0};
+	uint64_t storage[32];
+	fdt tree=storage;
+	bool supplied;
+	int r=fdt_create_empty_tree(tree,sizeof(storage));
+	tc_check(t,!r,"create MAC fixture without EEPROM");
+	if(r)return;
+	t->mac.firmware=(of_node){.fdt=&tree,.node=0};
+	boot_info.pci_mac_count=1;
+	boot_info.pci_macs[0]=(struct boot_pci_mac){.segment=17,.bus=5,.devfn=pci.devfn};
+	memcpy(boot_info.pci_macs[0].address,expected,ETH_ALEN);
+	tc_check(t, !ethernet_boot_address(&pci,address) &&
+		    !memcmp(address, expected, ETH_ALEN),
+		 "boot snapshot supplies the exact PCI function MAC");
+	pci.devfn++;
+	tc_check(t,ethernet_boot_address(&pci,address)==ENOENT,
+		"another function cannot borrow the firmware MAC");
+	pci.devfn--,domain.number++;
+	tc_check(t,ethernet_boot_address(&pci,address)==ENOENT,
+		"another segment cannot borrow the firmware MAC");
+	domain.number--;
+	boot_info.pci_mac_count=2;
+	boot_info.pci_macs[1]=boot_info.pci_macs[0];
+	tc_check(t,!ethernet_boot_address(&pci,address),"duplicate identical SNPs agree");
+	boot_info.pci_macs[1].address[5]++;
+	tc_check(t,ethernet_boot_address(&pci,address)==EEXIST,
+		"ambiguous multiport firmware identity is rejected");
+	tc_check(t,tc956x_mac_address(&t->mac,&t->dev,&pci,address,&supplied)==EEXIST&&!supplied,
+		"conflicting firmware MACs cannot fall back without EEPROM");
+	boot_info.pci_mac_count=BOOT_PCI_MAC_MAX+1;
+	tc_check(t,tc956x_mac_address(&t->mac,&t->dev,&pci,address,&supplied)==EINVAL&&!supplied,
+		"oversized firmware MAC table cannot fall back");
+	boot_info.pci_mac_count=1;
+	pci.bus=NULL;
+	tc_check(t,tc956x_mac_address(&t->mac,&t->dev,&pci,address,&supplied)==EINVAL&&!supplied,
+		"missing PCI parent cannot fall back");
+	pci.bus=&bus;
+	static const uint8_t invalid[][ETH_ALEN]={
+		{0},{1,2,3,4,5,6},{0xff,0xff,0xff,0xff,0xff,0xff},
+	};
+	for(unsigned i=0;i<ARRAYLEN(invalid);i++){
+		memcpy(boot_info.pci_macs[0].address,invalid[i],ETH_ALEN);
+		tc_check(t,tc956x_mac_address(&t->mac,&t->dev,&pci,address,&supplied)==EINVAL&&!supplied,
+			"zero, multicast and broadcast firmware addresses cannot fall back");
+	}
+	boot_info.pci_mac_count=0;
+	tc_check(t,!tc956x_mac_address(&t->mac,&t->dev,&pci,address,&supplied)&&!supplied,
+		"only an absent firmware address allows normal fallback");
+	t->mac.firmware=(of_node){0};
+	boot_info=saved;
 }
 
 static void tc_codec_test(struct tc_mac_test*t){
@@ -489,6 +589,7 @@ static int tc956x_mac_selftest(void){
 	bus->write_c45=tc_write_c45;
 	if((r=tc_cell_test(t))!=0)goto out;
 	tc_codec_test(t);
+	tc_uefi_mac_test(t);
 	tc_pcs_test(t,bus);
 	if((r=tc_teardown_test(t))!=0)goto out;
 	if((r=tc_teardown_error_test(t))!=0)goto out;

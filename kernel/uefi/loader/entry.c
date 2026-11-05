@@ -106,6 +106,8 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	log_info("prepare platform for jump to kernel");
 	/* ConOut may submit PCI DMA (VirtIO GOP); drain it before disabling bus mastering. */
 	log_unregister_flush_cb_by_name("uefi-stdout");
+	void uefi_loader_save_network(efi_system_table*st);
+	uefi_loader_save_network(st);
 	uefi_loader_stop_pci(st);
 	s=preserve_memory_map(st->boot_services,map);
 	PANIC_IF(efi_error(s),"Preserve UEFI memory map failed: %s",efi_status_to_string(s));

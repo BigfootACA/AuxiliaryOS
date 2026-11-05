@@ -39,6 +39,7 @@ extern int tc956x_port_link(stmmac_priv*priv,int speed);
 extern int tc956x_pcs_config(struct tc956x_mac*mac,phy_interface_t interface);
 extern int tc956x_setup(stmmac_priv*priv);
 extern int tc956x_teardown(stmmac_priv*priv);
-extern int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*supplied);
+int tc956x_mac_address(struct tc956x_mac *mac, device *dev, pci_dev *pci,
+		       uint8_t *address, bool *supplied);
 
 #endif

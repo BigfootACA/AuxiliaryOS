@@ -22,6 +22,8 @@
 #include<kernel/net/gro.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
+#include<kernel/core/boot-info.h>
+#include<kernel/pci/pci.h>
 
 bool ethernet_address_broadcast(const uint8_t address[6]){
 	static const uint8_t broadcast[ETH_ALEN]={
@@ -34,6 +36,23 @@ bool ethernet_address_valid(const uint8_t address[6]){
 	static const uint8_t zero[ETH_ALEN]={0};
 	if(!address||!memcmp(address,zero,sizeof(zero)))return false;
 	return !(address[0]&1)&&!ethernet_address_broadcast(address);
+}
+
+int ethernet_boot_address(const pci_dev*pci,uint8_t address[6]){
+	const struct boot_pci_mac*found=NULL;
+	if(!pci||!pci->bus||!pci->bus->domain||!address)return EINVAL;
+	if(boot_info.pci_mac_count>BOOT_PCI_MAC_MAX)return EINVAL;
+	for(unsigned int i=0;i<boot_info.pci_mac_count;i++){
+		const struct boot_pci_mac*entry=&boot_info.pci_macs[i];
+		if(entry->segment!=pci->bus->domain->number||
+			entry->bus!=pci->bus->number||entry->devfn!=pci->devfn)continue;
+		if(!ethernet_address_valid(entry->address))return EINVAL;
+		if(found&&memcmp(found->address,entry->address,ETH_ALEN))return EEXIST;
+		found=entry;
+	}
+	if(!found)return ENOENT;
+	memcpy(address,found->address,ETH_ALEN);
+	return 0;
 }
 
 void ethernet_random_address(uint8_t address[6]){

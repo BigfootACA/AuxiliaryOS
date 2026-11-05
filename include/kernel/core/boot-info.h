@@ -7,7 +7,15 @@
 #include<stddef.h>
 #include<stdint.h>
 
-#define BOOT_INFO_VERSION 2U
+#define BOOT_INFO_VERSION 3U
+#define BOOT_PCI_MAC_MAX 16U
+
+struct boot_pci_mac{
+	uint16_t segment;
+	uint8_t bus;
+	uint8_t devfn;
+	uint8_t address[6];
+};
 
 enum boot_firmware_source{
 	BOOT_SOURCE_NONE,
@@ -78,6 +86,8 @@ struct boot_info{
 	uint32_t memory_descriptor_version;
 	uint64_t boot_cpu_id;
 	struct boot_framebuffer_info framebuffer;
+	uint32_t pci_mac_count;
+	struct boot_pci_mac pci_macs[BOOT_PCI_MAC_MAX];
 };
 
 extern struct boot_info boot_info;
