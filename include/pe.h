@@ -347,7 +347,7 @@ typedef struct pe_opt_header_pe32{
 	uint32_t image_size;
 	uint32_t headers_size;
 	uint32_t checksum;
-	pe_subsystem subsystem:16;
+	uint16_t subsystem;
 	uint16_t dll_flags;
 	uint32_t stack_reserve_size;
 	uint32_t stack_commit_size;
@@ -372,7 +372,7 @@ typedef struct pe_opt_header_pe64{
 	uint32_t image_size;
 	uint32_t headers_size;
 	uint32_t checksum;
-	pe_subsystem subsystem:16;
+	uint16_t subsystem;
 	uint16_t dll_flags;
 	uint64_t stack_reserve_size;
 	uint64_t stack_commit_size;

@@ -19,6 +19,12 @@ default-ccflags += -mcpu=cortex-a7
 default-ccflags += -marm
 default-ccflags += -mfloat-abi=soft
 default-ccflags += -mfpu=vfpv4
+# UEFI and shared kernel/userspace structures require int-sized enums.
+default-ccflags += -fno-short-enums
+# Soft-float libgcc helpers exchange only numbers, despite their enum tag.
+ifeq ($(cc-family),gcc)
+CCLD += -Wl,--no-enum-size-warning
+endif
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=32
 default-ccflags += -fPIC

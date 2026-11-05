@@ -157,6 +157,8 @@ typedef struct efi_dxe_services{
 	efi_set_mem_space_caps  set_mem_space_caps;
 }efi_dxe_services;
 static_assert(sizeof(efi_gcd_mem_type)==4,"PI GCD enum ABI");
+static_assert(sizeof(efi_gcd_io_type)==4,"PI GCD IO enum ABI");
+static_assert(sizeof(efi_gcd_alloc_type)==4,"PI GCD allocation enum ABI");
 static_assert(offsetof(efi_gcd_mem_space_desc,type)==32,"PI memory descriptor ABI");
 static_assert(offsetof(efi_gcd_io_space_desc,type)==16,"PI IO descriptor ABI");
 static_assert(sizeof(efi_dxe_services)==sizeof(efi_table_header)+18*sizeof(void*),"PI DXE Services ABI");
