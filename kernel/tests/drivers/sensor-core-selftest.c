@@ -24,7 +24,7 @@ struct concurrency_state {
 	completion unregister_started;
 	completion unregister_done;
 	completion reader_done;
-	bool unregistered;
+	bool revoking;
 	unsigned int reads;
 	unsigned int enodev;
 	unsigned int errors;
@@ -541,7 +541,7 @@ static int reader_worker(void *arg)
 		channel = sensor_channel_get_index(state->consumer, 0);
 		if (!channel) {
 			if (errno != EPROBE_DEFER ||
-			    !__atomic_load_n(&state->unregistered,
+			    !__atomic_load_n(&state->revoking,
 					     __ATOMIC_ACQUIRE))
 				__atomic_add_fetch(&state->errors, 1,
 						   __ATOMIC_RELAXED);
@@ -582,9 +582,9 @@ static int unregister_worker(void *arg)
 {
 	struct concurrency_state *state = arg;
 
-	complete(&state->unregister_started);
+	__atomic_store_n(&state->revoking,true,__ATOMIC_RELEASE);
+	complete_all(&state->unregister_started);
 	sensor_sim_unregister(state->sim);
-	__atomic_store_n(&state->unregistered, true, __ATOMIC_RELEASE);
 	complete_all(&state->unregister_done);
 	return 0;
 }
@@ -672,8 +672,6 @@ static void test_concurrent_unregister(void)
 		state.handle = NULL;
 		goto unregister;
 	}
-	while (!__atomic_load_n(&state.reads, __ATOMIC_ACQUIRE))
-		task_yield();
 	if (wait_for_completion_timeout(&state.first_read, 2000)) {
 		check(false, "observe a concurrent sensor read");
 		goto unregister;
@@ -702,9 +700,9 @@ static void test_concurrent_unregister(void)
 	      "new consumers cannot acquire a revoked provider");
 	return;
 unregister:
-	complete(&state.unregister_started);
+	__atomic_store_n(&state.revoking,true,__ATOMIC_RELEASE);
+	complete_all(&state.unregister_started);
 	sensor_sim_unregister(&sim);
-	__atomic_store_n(&state.unregistered, true, __ATOMIC_RELEASE);
 	complete_all(&state.unregister_done);
 	if (reader) {
 		check(join_finished_worker(reader,&state.reader_done),"join readers after setup failure");
