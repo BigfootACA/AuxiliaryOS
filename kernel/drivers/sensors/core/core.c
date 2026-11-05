@@ -1,440 +1,407 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include <defines.h>
-#include <errno.h>
-#include <limits.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include <libfdt.h>
-#include <kernel/core/fdt.h>
-#include <kernel/core/of.h>
-#include <kernel/core/spinlock.h>
-#include <kernel/core/driver.h>
-#include <kernel/task/task.h>
-#include <kernel/sensors/sensor.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/task.h>
+#include<kernel/sensors/sensor.h>
 
-struct sensor_channel {
-	struct sensor_device *sensor;
-	struct sensor_core *core;
-	struct device *consumer;
+struct sensor_channel{
+	struct sensor_device*sensor;
+	struct sensor_core*core;
+	struct device*consumer;
 	unsigned int index;
 	unsigned int refs;
 };
 
-typedef struct sensor_core {
-	struct sensor_device *next;
+typedef struct sensor_core{
+	struct sensor_device*next;
 	bool registered;
 	bool unregistering;
 	unsigned int users;
 	unsigned int calls;
-} sensor_core;
+}sensor_core;
 
-static spinlock sensor_lock = spinlock_initiator;
-static struct sensor_device *sensor_devices;
+static spinlock sensor_lock=spinlock_initiator;
+static struct sensor_device*sensor_devices;
 
-static bool sensor_valid(const struct sensor_device *sensor)
-{
+static bool sensor_valid(const struct sensor_device*sensor){
 	unsigned int i;
 
-	if (!sensor || !sensor->name || !*sensor->name || !sensor->dev ||
-	    !sensor->ops || !sensor->channels || !sensor->nchannels)
+	if(
+		!sensor||!sensor->name||!*sensor->name||!sensor->dev||
+		!sensor->ops||!sensor->channels||!sensor->nchannels
+	)
 		return false;
-	if (sensor->nchannels > UINT16_MAX)
+	if(sensor->nchannels>UINT16_MAX)
 		return false;
-	for (i = 0; i < sensor->nchannels; i++) {
-		const struct sensor_channel_spec *channel = &sensor->channels[i];
+	for(i=0;i<sensor->nchannels;i++){
+		const struct sensor_channel_spec*channel=&sensor->channels[i];
 
-		if (!(channel->flags & (SENSOR_CH_RAW | SENSOR_CH_PROCESSED)))
+		if(!(channel->flags&(SENSOR_CH_RAW|SENSOR_CH_PROCESSED)))
 			return false;
-		if (!channel->scale.num || !channel->scale.den)
+		if(!channel->scale.num||!channel->scale.den)
 			return false;
-		if (!sensor->ops->read)
+		if(!sensor->ops->read)
 			return false;
-		if ((channel->flags & SENSOR_CH_PROCESSED) &&
-		    !(channel->flags & SENSOR_CH_RAW) &&
-		    (channel->scale.num != 1 || channel->scale.den != 1 ||
-		     channel->offset))
+		if(
+			(channel->flags&SENSOR_CH_PROCESSED)&&!(channel->flags&SENSOR_CH_RAW)&&
+			(channel->scale.num!=1||channel->scale.den!=1||channel->offset)
+		)
 			return false;
-		if ((channel->flags & SENSOR_CH_OUTPUT) && !sensor->ops->write)
+		if((channel->flags&SENSOR_CH_OUTPUT)&&!sensor->ops->write)
 			return false;
 	}
 	return true;
 }
 
-static sensor_core *sensor_core_get(sensor_core *core)
-{
-	__atomic_add_fetch(&core->users, 1, __ATOMIC_ACQ_REL);
+static sensor_core*sensor_core_get(sensor_core*core){
+	__atomic_add_fetch(&core->users,1,__ATOMIC_ACQ_REL);
 	return core;
 }
 
-static void sensor_core_put(sensor_core *core)
-{
-	unsigned int old = __atomic_fetch_sub(&core->users, 1, __ATOMIC_RELEASE);
+static void sensor_core_put(sensor_core*core){
+	unsigned int old=__atomic_fetch_sub(&core->users,1,__ATOMIC_RELEASE);
 
-	if (old == 1)
+	if(old==1)
 		free(core);
 }
 
-int sensor_device_register(struct sensor_device *sensor)
-{
-	struct sensor_device *it;
-	sensor_core *core;
+int sensor_device_register(struct sensor_device*sensor){
+	struct sensor_device*it;
+	sensor_core*core;
 
-	if (!sensor_valid(sensor))
+	if(!sensor_valid(sensor))
 		return EINVAL;
-	core = zalloc(sizeof(*core));
-	if (!core)
+	core=zalloc(sizeof(*core));
+	if(!core)
 		return ENOMEM;
-	core->users = 1;
+	core->users=1;
 	spinlock_lock(&sensor_lock);
-	for (it = sensor_devices; it; it = ((sensor_core *)it->core)->next)
-		if (it == sensor || it->dev == sensor->dev ||
-		    !strcmp(it->name, sensor->name))
+	for(it=sensor_devices;it;it=((sensor_core*)it->core)->next)
+		if(it==sensor||it->dev==sensor->dev||!strcmp(it->name,sensor->name))
 			break;
-	if (it) {
+	if(it){
 		spinlock_unlock(&sensor_lock);
 		free(core);
 		return EEXIST;
 	}
-	sensor->core = core;
-	core->next = sensor_devices;
-	sensor_devices = sensor;
-	core->registered = true;
+	sensor->core=core;
+	core->next=sensor_devices;
+	sensor_devices=sensor;
+	core->registered=true;
 	spinlock_unlock(&sensor_lock);
 	return 0;
 }
 
-void sensor_device_unregister(struct sensor_device *sensor)
-{
-	sensor_core *core;
-	struct sensor_device **at;
+void sensor_device_unregister(struct sensor_device*sensor){
+	sensor_core*core;
+	struct sensor_device**at;
 
-	if (!sensor || !sensor->core)
+	if(!sensor||!sensor->core)
 		return;
-	core = sensor->core;
+	core=sensor->core;
 	spinlock_lock(&sensor_lock);
-	for (at = &sensor_devices; *at && *at != sensor;
-	     at = &((sensor_core *)(*at)->core)->next)
+	for(at=&sensor_devices;*at&&*at!=sensor;at=&((sensor_core*)(*at)->core)->next)
 		;
-	if (*at)
-		*at = core->next;
-	core->registered = false;
-	core->unregistering = true;
+	if(*at)
+		*at=core->next;
+	core->registered=false;
+	core->unregistering=true;
 	spinlock_unlock(&sensor_lock);
-	while (__atomic_load_n(&core->calls, __ATOMIC_ACQUIRE))
+	while(__atomic_load_n(&core->calls,__ATOMIC_ACQUIRE))
 		task_msleep(1);
-	sensor->core = NULL;
+	sensor->core=NULL;
 	sensor_core_put(core);
 }
 
-static sensor_core *sensor_find(struct device *provider,
-				const of_phandle_args *args,
-				struct sensor_device **sensor_out,
-				unsigned int *index_out)
-{
-	sensor_core *core = NULL;
-	struct sensor_device *sensor;
-	unsigned int index = 0;
+static sensor_core*sensor_find(
+	struct device*provider,const of_phandle_args*args,
+	struct sensor_device**sensor_out,unsigned int*index_out
+){
+	sensor_core*core=NULL;
+	struct sensor_device*sensor;
+	unsigned int index=0;
 
-	if (!provider || !args || !sensor_out || !index_out)
+	if(!provider||!args||!sensor_out||!index_out)
 		EPRET(EINVAL);
 	spinlock_lock(&sensor_lock);
-	for (sensor = sensor_devices; sensor;
-	     sensor = ((sensor_core *)sensor->core)->next) {
-		core = sensor->core;
-		if (core->registered && !core->unregistering &&
-		    sensor->dev == provider) {
-			__atomic_fetch_add(&core->calls, 1, __ATOMIC_ACQ_REL);
+	for(sensor=sensor_devices;sensor;sensor=((sensor_core*)sensor->core)->next){
+		core=sensor->core;
+		if(core->registered&&!core->unregistering&&sensor->dev==provider){
+			__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
 			sensor_core_get(core);
 			break;
 		}
-		core = NULL;
+		core=NULL;
 	}
 	spinlock_unlock(&sensor_lock);
-	if (!core)
+	if(!core)
 		EPRET(EPROBE_DEFER);
-	if (args->args_count) {
-		int r = 0;
+	if(args->args_count){
+		int r=0;
 		unsigned int candidate;
 
-		if (sensor->ops->of_xlate)
-			r = sensor->ops->of_xlate(sensor, args, &index);
+		if(sensor->ops->of_xlate)
+			r=sensor->ops->of_xlate(sensor,args,&index);
 		else
-			index = args->args[0];
-		if (r) {
-			__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+			index=args->args[0];
+		if(r){
+			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 			sensor_core_put(core);
 			EPRET(r);
 		}
-		candidate = index;
-		if (candidate > INT_MAX || candidate >= sensor->nchannels) {
-			__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+		candidate=index;
+		if(candidate>INT_MAX||candidate>=sensor->nchannels){
+			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 			sensor_core_put(core);
 			EPRET(ERANGE);
 		}
-	} else {
-		if (sensor->ops->of_xlate) {
-			int r = sensor->ops->of_xlate(sensor, args, &index);
+	}else{
+		if(sensor->ops->of_xlate){
+			int r=sensor->ops->of_xlate(sensor,args,&index);
 
-			if (r) {
-				__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+			if(r){
+				__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 				sensor_core_put(core);
 				EPRET(r);
 			}
 		}
-		if (index >= sensor->nchannels) {
-			__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+		if(index>=sensor->nchannels){
+			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 			sensor_core_put(core);
 			EPRET(ERANGE);
 		}
 	}
-	__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
-	*sensor_out = sensor;
-	*index_out = index;
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+	*sensor_out=sensor;
+	*index_out=index;
 	return core;
 }
 
-static struct sensor_channel *sensor_acquire(struct device *consumer,
-					     struct device *provider,
-					     const of_phandle_args *args)
-{
-	struct sensor_channel *channel;
-	struct sensor_device *sensor;
+static struct sensor_channel*sensor_acquire(
+	struct device*consumer,struct device*provider,const of_phandle_args*args
+){
+	struct sensor_channel*channel;
+	struct sensor_device*sensor;
 	unsigned int index;
-	sensor_core *core;
+	sensor_core*core;
 
-	core = sensor_find(provider, args, &sensor, &index);
-	if (!core)
+	core=sensor_find(provider,args,&sensor,&index);
+	if(!core)
 		return NULL;
-	channel = zalloc(sizeof(*channel));
-	if (!channel) {
+	channel=zalloc(sizeof(*channel));
+	if(!channel){
 		sensor_core_put(core);
 		return NULL;
 	}
-	channel->sensor = sensor;
-	channel->core = core;
-	channel->consumer = consumer;
-	channel->index = index;
-	channel->refs = 1;
+	channel->sensor=sensor;
+	channel->core=core;
+	channel->consumer=consumer;
+	channel->index=index;
+	channel->refs=1;
 	return channel;
 }
 
-static struct sensor_channel *sensor_acquire_args(
-	struct device *consumer, const of_phandle_args *args)
-{
-	struct device *provider;
+static struct sensor_channel*sensor_acquire_args(struct device*consumer,const of_phandle_args*args){
+	struct device*provider;
 	of_node node;
 	int error;
 
-	if (!consumer || !args)
+	if(!consumer||!args)
 		EPRET(EINVAL);
-	node = args->node;
-	provider = device_find_by_node(of_node_get_fdt(&node), node.node);
-	if (!provider) {
-		error = errno;
-		EPRET(error == EAGAIN ? EPROBE_DEFER :
-		      error ? error : EPROBE_DEFER);
+	node=args->node;
+	provider=device_find_by_node(of_node_get_fdt(&node),node.node);
+	if(!provider){
+		error=errno;
+		EPRET(error==EAGAIN?EPROBE_DEFER:error?error:EPROBE_DEFER);
 	}
-	return sensor_acquire(consumer, provider, args);
+	return sensor_acquire(consumer,provider,args);
 }
 
-struct sensor_channel *sensor_channel_get_index(struct device *consumer,
-						unsigned int index)
-{
+struct sensor_channel*sensor_channel_get_index(struct device*consumer,unsigned int index){
 	of_phandle_args args;
 	int error;
 
-	if (!consumer || index > INT_MAX)
+	if(!consumer||index>INT_MAX)
 		EPRET(EINVAL);
-	error = of_parse_phandle_with_args(&consumer->of, "io-channels",
-					   "#io-channel-cells", (int)index,
-					   &args);
-	if (error)
+	error=of_parse_phandle_with_args(&consumer->of,"io-channels","#io-channel-cells",(int)index,&args);
+	if(error)
 		EPRET(error);
-	return sensor_acquire_args(consumer, &args);
+	return sensor_acquire_args(consumer,&args);
 }
 
-struct sensor_channel *sensor_channel_get_args(struct device *consumer,
-						const of_phandle_args *args)
-{
-	if (!consumer || !args)
+struct sensor_channel*sensor_channel_get_args(struct device*consumer,const of_phandle_args*args){
+	if(!consumer||!args)
 		EPRET(EINVAL);
-	return sensor_acquire_args(consumer, args);
+	return sensor_acquire_args(consumer,args);
 }
 
-struct sensor_channel *sensor_channel_get_prop(struct device *consumer,
-					       const char *property,
-					       unsigned int channel)
-{
+struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*property,unsigned int channel){
 	of_phandle_args args;
 	int error;
 
-	if (!consumer || !property || !*property)
+	if(!consumer||!property||!*property)
 		EPRET(EINVAL);
-	error = of_parse_phandle_with_fixed_args(&consumer->of, property, 0,
-						 0, &args);
-	if (error)
+	error=of_parse_phandle_with_fixed_args(&consumer->of,property,0,0,&args);
+	if(error)
 		EPRET(error);
-	if (args.args_count >= OF_MAX_PHANDLE_ARGS)
+	if(args.args_count>=OF_MAX_PHANDLE_ARGS)
 		EPRET(EOVERFLOW);
-	args.args[args.args_count++] = channel;
-	return sensor_acquire_args(consumer, &args);
+	args.args[args.args_count++]=channel;
+	return sensor_acquire_args(consumer,&args);
 }
 
-struct sensor_channel *sensor_channel_get(struct device *consumer,
-					  const char *name)
-{
+struct sensor_channel*sensor_channel_get(struct device*consumer,const char*name){
 	fdt tree;
 	int index;
 
-	if (!consumer || !name || !*name)
+	if(!consumer||!name||!*name)
 		EPRET(EINVAL);
-	tree = of_node_get_fdt(&consumer->of);
-	if (!tree)
+	tree=of_node_get_fdt(&consumer->of);
+	if(!tree)
 		EPRET(ENODEV);
-	index = fdt_stringlist_search(tree, consumer->of.node,
-				      "io-channel-names", name);
-	if (index < 0)
+	index=fdt_stringlist_search(tree,consumer->of.node,"io-channel-names",name);
+	if(index<0)
 		EPRET(ENOENT);
-	return sensor_channel_get_index(consumer, (unsigned int)index);
+	return sensor_channel_get_index(consumer,(unsigned int)index);
 }
 
-void sensor_channel_put(struct sensor_channel *channel)
-{
-	if (!channel)
+void sensor_channel_put(struct sensor_channel*channel){
+	if(!channel)
 		return;
 	sensor_core_put(channel->core);
 	free(channel);
 }
 
-static int sensor_read_internal(struct sensor_channel *channel, int64_t *raw,
-				int64_t *micro)
-{
-	sensor_core *core;
-	const struct sensor_channel_spec *spec;
-	int64_t value = 0;
+static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
+	sensor_core*core;
+	const struct sensor_channel_spec*spec;
+	int64_t value=0;
 	int r;
 
-	if (!channel || !channel->sensor || !raw || !micro)
+	if(!channel||!channel->sensor||!raw||!micro)
 		return EINVAL;
-	core = channel->core;
+	core=channel->core;
 	spinlock_lock(&sensor_lock);
-	if (!core->registered || core->unregistering) {
+	if(!core->registered||core->unregistering){
 		spinlock_unlock(&sensor_lock);
 		return ENODEV;
 	}
-	__atomic_fetch_add(&core->calls, 1, __ATOMIC_ACQ_REL);
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
 	spinlock_unlock(&sensor_lock);
-	if (channel->index >= channel->sensor->nchannels) {
-		__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	if(channel->index>=channel->sensor->nchannels){
+		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 		return EINVAL;
 	}
-	spec = &channel->sensor->channels[channel->index];
-	r = channel->sensor->ops->read(channel->sensor, channel->index, &value);
-	if (r)
+	spec=&channel->sensor->channels[channel->index];
+	r=channel->sensor->ops->read(channel->sensor,channel->index,&value);
+	if(r)
 		goto done;
-	if (spec->flags & SENSOR_CH_PROCESSED) {
-		int128_t sum = (int128_t)value + spec->offset, wide;
+	if(spec->flags&SENSOR_CH_PROCESSED){
+		int128_t sum=(int128_t)value+spec->offset,wide;
 		int128_t rounded;
 
-		if (__builtin_mul_overflow(sum, (int128_t)spec->scale.num, &wide))
-			rounded = ((sum < 0) ^ (spec->scale.num < 0)) ? INT64_MIN : INT64_MAX;
+		if(__builtin_mul_overflow(sum,(int128_t)spec->scale.num,&wide))
+			rounded=((sum<0)^(spec->scale.num<0))?INT64_MIN:INT64_MAX;
 		else
-			rounded = wide / (int128_t)spec->scale.den;
+			rounded=wide/(int128_t)spec->scale.den;
 
-		if (rounded < INT64_MIN)
-			rounded = INT64_MIN;
-		if (rounded > INT64_MAX)
-			rounded = INT64_MAX;
-		*raw = value;
-		*micro = (int64_t)rounded;
-	} else {
-		*raw = value;
-		*micro = value;
+		if(rounded<INT64_MIN)
+			rounded=INT64_MIN;
+		if(rounded>INT64_MAX)
+			rounded=INT64_MAX;
+		*raw=value;
+		*micro=(int64_t)rounded;
+	}else{
+		*raw=value;
+		*micro=value;
 	}
-	r = 0;
+	r=0;
 done:
-	__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 	return r;
 }
 
-int sensor_channel_read(struct sensor_channel *channel, int64_t *micro)
-{
+int sensor_channel_read(struct sensor_channel*channel,int64_t*micro){
 	int64_t raw;
 
-	return sensor_read_internal(channel, &raw, micro);
+	return sensor_read_internal(channel,&raw,micro);
 }
 
-int sensor_channel_read_raw(struct sensor_channel *channel, int64_t *raw)
-{
+int sensor_channel_read_raw(struct sensor_channel*channel,int64_t*raw){
 	int64_t micro;
 
-	return sensor_read_internal(channel, raw, &micro);
+	return sensor_read_internal(channel,raw,&micro);
 }
 
-int sensor_channel_write(struct sensor_channel *channel, int64_t value)
-{
-	sensor_core *core;
-	const struct sensor_channel_spec *spec;
+int sensor_channel_write(struct sensor_channel*channel,int64_t value){
+	sensor_core*core;
+	const struct sensor_channel_spec*spec;
 	int r;
 
-	if (!channel || !channel->sensor)
+	if(!channel||!channel->sensor)
 		return EINVAL;
-	core = channel->core;
+	core=channel->core;
 	spinlock_lock(&sensor_lock);
-	if (!core->registered || core->unregistering) {
+	if(!core->registered||core->unregistering){
 		spinlock_unlock(&sensor_lock);
 		return ENODEV;
 	}
-	__atomic_fetch_add(&core->calls, 1, __ATOMIC_ACQ_REL);
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
 	spinlock_unlock(&sensor_lock);
-	if (channel->index >= channel->sensor->nchannels) {
-		__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	if(channel->index>=channel->sensor->nchannels){
+		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 		return EINVAL;
 	}
-	spec = &channel->sensor->channels[channel->index];
-	if (!(spec->flags & SENSOR_CH_OUTPUT)) {
-		__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	spec=&channel->sensor->channels[channel->index];
+	if(!(spec->flags&SENSOR_CH_OUTPUT)){
+		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 		return EINVAL;
 	}
-	if (!channel->sensor->ops->write) {
-		__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	if(!channel->sensor->ops->write){
+		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 		return EINVAL;
 	}
-	r = channel->sensor->ops->write(channel->sensor, channel->index, value);
-	__atomic_fetch_sub(&core->calls, 1, __ATOMIC_ACQ_REL);
+	r=channel->sensor->ops->write(channel->sensor,channel->index,value);
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 	return r;
 }
 
-int sensor_channel_read_scaled(struct sensor_channel *channel, int exp10,
-			       int *value)
-{
+int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value){
 	int64_t micro;
 	int shift;
 	int128_t wide;
 	int r;
 
-	if (!channel || !value)
+	if(!channel||!value)
 		return EINVAL;
-	if (exp10 > 3 || exp10 < -27)
+	if(exp10>3||exp10<-27)
 		return ERANGE;
-	r = sensor_channel_read(channel, &micro);
-	if (r)
+	r=sensor_channel_read(channel,&micro);
+	if(r)
 		return r;
-	shift = -exp10 - 6;
-	if (shift > 0) {
-		wide = micro;
-		while (shift--) {
-			if (__builtin_mul_overflow(wide, 10, &wide))
+	shift=-exp10-6;
+	if(shift>0){
+		wide=micro;
+		while(shift--){
+			if(__builtin_mul_overflow(wide,10,&wide))
 				return ERANGE;
 		}
-	} else {
-		wide = micro;
-		while (shift++)
-			wide /= 10;
+	}else{
+		wide=micro;
+		while(shift++)
+			wide/=10;
 	}
-	if (wide < INT_MIN || wide > INT_MAX)
+	if(wide<INT_MIN||wide>INT_MAX)
 		return ERANGE;
-	*value = (int)wide;
+	*value=(int)wide;
 	return 0;
 }

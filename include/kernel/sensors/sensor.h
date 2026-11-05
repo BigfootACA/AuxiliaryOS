@@ -12,7 +12,7 @@ struct device;
 struct sensor_device;
 struct sensor_channel;
 
-enum sensor_class {
+enum sensor_class{
 	SENSOR_CLASS_THERMAL,
 	SENSOR_CLASS_POWER,
 	SENSOR_CLASS_ENVIRONMENT,
@@ -22,7 +22,7 @@ enum sensor_class {
 	SENSOR_CLASS_BIOMETRIC,
 };
 
-enum sensor_type {
+enum sensor_type{
 	SENSOR_TYPE_VOLTAGE,
 	SENSOR_TYPE_TEMPERATURE,
 	SENSOR_TYPE_CURRENT,
@@ -55,7 +55,7 @@ enum sensor_type {
 	SENSOR_TYPE_CAPACITANCE,
 };
 
-enum sensor_modifier {
+enum sensor_modifier{
 	SENSOR_MODIFIER_NONE,
 	SENSOR_MODIFIER_AXIS_X,
 	SENSOR_MODIFIER_AXIS_Y,
@@ -72,24 +72,24 @@ enum sensor_modifier {
 };
 
 enum{
-	SENSOR_CH_RAW = BIT(0),
-	SENSOR_CH_PROCESSED = BIT(1),
-	SENSOR_CH_OUTPUT = BIT(2),
-	SENSOR_CH_STREAM = BIT(3),
-	SENSOR_CH_THRESHOLD = BIT(4),
-	SENSOR_CH_AMBIENT = BIT(5),
-	SENSOR_CH_WAKEUP = BIT(6),
-	SENSOR_CH_CALIBRATED = BIT(7),
-	SENSOR_CH_ACCUMULATING = BIT(8),
-	SENSOR_CH_EVENT_ONLY = BIT(9),
+	SENSOR_CH_RAW=BIT(0),
+	SENSOR_CH_PROCESSED=BIT(1),
+	SENSOR_CH_OUTPUT=BIT(2),
+	SENSOR_CH_STREAM=BIT(3),
+	SENSOR_CH_THRESHOLD=BIT(4),
+	SENSOR_CH_AMBIENT=BIT(5),
+	SENSOR_CH_WAKEUP=BIT(6),
+	SENSOR_CH_CALIBRATED=BIT(7),
+	SENSOR_CH_ACCUMULATING=BIT(8),
+	SENSOR_CH_EVENT_ONLY=BIT(9),
 };
 
-struct sensor_scale {
+struct sensor_scale{
 	int64_t num;
 	uint32_t den;
 };
 
-struct sensor_channel_spec {
+struct sensor_channel_spec{
 	enum sensor_type type;
 	enum sensor_modifier modifier;
 	uint16_t index;
@@ -97,51 +97,45 @@ struct sensor_channel_spec {
 	uint32_t flags;
 	struct sensor_scale scale;
 	int64_t offset;
-	int64_t min, max;
+	int64_t min,max;
 	int64_t resolution;
-	uint8_t storage_bits, real_bits, shift;
-	bool big_endian, is_signed;
-	const char *label;
+	uint8_t storage_bits,real_bits,shift;
+	bool big_endian,is_signed;
+	const char*label;
 	uint32_t address;
 };
 
-struct sensor_ops {
-	int (*read)(struct sensor_device *s, unsigned int channel, int64_t *value);
-	int (*write)(struct sensor_device *s, unsigned int channel, int64_t value);
-	int (*of_xlate)(struct sensor_device *s, const of_phandle_args *args,
-			unsigned int *channel);
-	int (*configure)(struct sensor_device *s, uint64_t period_ns);
+struct sensor_ops{
+	int(*read)(struct sensor_device*s,unsigned int channel,int64_t*value);
+	int(*write)(struct sensor_device*s,unsigned int channel,int64_t value);
+	int(*of_xlate)(struct sensor_device*s,const of_phandle_args*args,unsigned int*channel);
+	int(*configure)(struct sensor_device*s,uint64_t period_ns);
 };
 
-struct sensor_device {
-	const char *name;
-	device *dev;
-	const struct sensor_ops *ops;
-	const struct sensor_channel_spec *channels;
+struct sensor_device{
+	const char*name;
+	device*dev;
+	const struct sensor_ops*ops;
+	const struct sensor_channel_spec*channels;
 	unsigned int nchannels;
 	enum sensor_class class;
-	void *private;
-	void *core;
+	void*private;
+	void*core;
 };
 
-int sensor_device_register(struct sensor_device *sensor);
-void sensor_device_unregister(struct sensor_device *sensor);
-struct sensor_channel *sensor_channel_get(struct device *consumer, const char *name);
-struct sensor_channel *sensor_channel_get_index(struct device *consumer,
-						unsigned int index);
-struct sensor_channel *sensor_channel_get_args(struct device *consumer,
-						const of_phandle_args *args);
-struct sensor_channel *sensor_channel_get_prop(struct device *consumer,
-					       const char *property,
-					       unsigned int channel);
-void sensor_channel_put(struct sensor_channel *channel);
-int sensor_channel_read(struct sensor_channel *channel, int64_t *micro);
+extern int sensor_device_register(struct sensor_device*sensor);
+extern void sensor_device_unregister(struct sensor_device*sensor);
+extern struct sensor_channel*sensor_channel_get(struct device*consumer,const char*name);
+extern struct sensor_channel*sensor_channel_get_index(struct device*consumer,unsigned int index);
+extern struct sensor_channel*sensor_channel_get_args(struct device*consumer,const of_phandle_args*args);
+extern struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*property,unsigned int channel);
+extern void sensor_channel_put(struct sensor_channel*channel);
+extern int sensor_channel_read(struct sensor_channel*channel,int64_t*micro);
 /* Combined channels return the raw sample here and transformed micro-SI from
  * read(); standalone raw channels expose the provider value from both. */
-int sensor_channel_read_raw(struct sensor_channel *channel, int64_t *raw);
-int sensor_channel_write(struct sensor_channel *channel, int64_t value);
+extern int sensor_channel_read_raw(struct sensor_channel*channel,int64_t*raw);
+extern int sensor_channel_write(struct sensor_channel*channel,int64_t value);
 /* Conversion truncates toward zero, matching integer division. */
-int sensor_channel_read_scaled(struct sensor_channel *channel, int exp10,
-			       int *value);
+extern int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value);
 
 #endif
