@@ -6,7 +6,7 @@
 struct mailbox_fixture{
 	qmp target,handle;
 	device dev;
-	completion entered,release;
+	completion entered,release,notified;
 	unsigned notifications;
 	bool block;
 	char message[QMP_MSG_LEN];
@@ -35,13 +35,14 @@ static void tx_done(mbox_client*client,void*message,int status){
 	(void)message;
 	(void)status;
 	__atomic_add_fetch(&fixture->notifications,1,__ATOMIC_RELEASE);
+	complete(&fixture->notified);
 }
 
 static bool wait_notifications(struct mailbox_fixture*fixture,unsigned count){
 	uint64_t deadline=timer_read_milliseconds()+1000;
 	while(__atomic_load_n(&fixture->notifications,__ATOMIC_ACQUIRE)<count){
-		if(timer_read_milliseconds()>=deadline)return false;
-		task_msleep(1);
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline||wait_for_completion_timeout(&fixture->notified,deadline-now))return false;
 	}
 	return true;
 }
@@ -61,6 +62,7 @@ static int selftest(void){
 	spinlock_init(&fixture->target.state_lock);
 	completion_init(&fixture->entered,"qmp-mailbox-enter");
 	completion_init(&fixture->release,"qmp-mailbox-release");
+	completion_init(&fixture->notified,"qmp-mailbox-notified");
 	r=qmp_mailbox_register(&fixture->handle,&fixture->target,2,fake_send);
 	check(!r,"register a forwarding mailbox over an existing QMP transport");
 	if(r)goto out;
