@@ -749,6 +749,63 @@ static void test_adb_queue_exhaustion(composition_model *m)
 	m->fail_queue = NULL;
 }
 
+static void test_adb_initial_rejection(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	unsigned int before = m->queue_failures;
+	int r;
+
+	if (!state) {
+		check(false, "prepare ADB initial queue rejection");
+		return;
+	}
+	m->fail_queue = f->endpoints[0];
+	m->reject_queues = 2;
+	r = f->driver->set_configuration(f, 1);
+	check(!r && !state->rx_error && m->queue_failures == before + 2 &&
+	      wait_transfer(m, dwc3_ep_from_usb(f->endpoints[0])),
+	      "initial OUT submission also recovers two consecutive rejections");
+	before = m->queue_failures;
+	m->reject_queues = 32;
+	r = f->driver->set_configuration(f, 1);
+	check(r == EAGAIN && !state->configured && !state->daemon &&
+	      !state->out_pending && !f->endpoints[0]->enabled &&
+	      m->queue_failures - before == ADB_RX_RECOVERY_LIMIT + 1,
+	      "initial recovery exhaustion returns its error and joins the notified receiver");
+	m->reject_queues = 0;
+	m->fail_queue = NULL;
+	check(!f->driver->set_configuration(f, 1),
+	      "configuration resets terminal receive failure for a new connection");
+}
+
+static void test_adb_error_before_wake(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	int r, result = 0;
+	uintn_t flags;
+
+	if (!state || !state->daemon ||
+	    !wait_transfer(m, dwc3_ep_from_usb(f->endpoints[0]))) {
+		check(false, "prepare ADB receiver with a published initial error");
+		return;
+	}
+	/* Publish the terminal state before its notification can run the daemon. */
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	state->transport_error = true;
+	__atomic_store_n(&state->rx_error, EAGAIN, __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	complete(&state->rx_ready);
+	r = task_join(state->daemon, &result);
+	if (!r)
+		state->daemon = NULL;
+	check(!r && result == EAGAIN && state->transport_error && !state->resync,
+	      "receiver preserves a preexisting error without resetting the connection");
+	check(!f->driver->set_configuration(f, 1),
+	      "reconfigure after an error published before the receiver wake");
+}
+
 static bool bot_submit(composition_model*m,usb_function*f,const uint8_t*cdb,unsigned cdb_length,uint32_t host){
 	uint8_t cbw[31]={0};
 	dwc3_ep*ep=dwc3_ep_from_usb(f->endpoints[1]);
@@ -1322,6 +1379,8 @@ static int composition_selftest(void){
 	test_adb_cnxn(m, 2);
 	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
 	test_adb_queue_exhaustion(m);
+	test_adb_initial_rejection(m);
+	test_adb_error_before_wake(m);
 	usb_ctrlrequest feature={.bRequest=USB_REQ_SET_FEATURE,.wValue=usb_cpu_to_le16(USB_DEVICE_U1_ENABLE)};
 	check(model_control(m,feature,NULL,0,NULL),"enable SuperSpeed U1 before switching");
 	feature.wValue=usb_cpu_to_le16(USB_DEVICE_U2_ENABLE);

@@ -506,6 +506,9 @@ static int adb_daemon(void *argument)
 			break;
 		if (!state->configured)
 			break;
+		r = __atomic_load_n(&state->rx_error, __ATOMIC_ACQUIRE);
+		if (r)
+			break;
 		if (state->out_completed_ms) {
 			uint64_t latency=timer_read_milliseconds()-
 				state->out_completed_ms;
