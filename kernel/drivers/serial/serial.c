@@ -165,6 +165,9 @@ static int serial_logger_register_mode_locked(device*dev,log_level level,bool re
 	if(unlikely(!dev->features.logger))RET(ENOTSUP);
 	drv=(serial_driver*)dev->driver;
 	/* UART output stays synchronous; a display console replays from its worker. */
+	bool screen=dev->parent&&dev->parent->driver&&
+		dev->parent->driver->type==DRIVER_DISPLAY;
+	replay=replay||screen;
 	bool async=serial_log_async_console(dev);
 	if(async)e=log_register_flush_cb_async(dev->id,level,serial_log_flush_cb,
 		serial_log_replay_wake,(void*)dev,drv->log_replay_slot(dev));
