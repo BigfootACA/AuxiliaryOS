@@ -171,11 +171,16 @@ static int dsi_get_panel_supply(qcom_dsi*d,const char*name){
 	qcom_dsi_supply_config*config;
 	char property[32];
 	int voltage,r;
+	bool gpio_supply=d->panel_dvdd_gpio&&!strcmp(name,"vdd");
 	snprintf(property,sizeof(property),"%s-supply",name);
-	if(!dsi_property_present(&d->downstream_display,property))return 0;
+	if(!gpio_supply&&!dsi_property_present(&d->downstream_display,property))return 0;
 	if(d->panel_supply_count>=ARRAY_SIZE(d->panel_supplies))return E2BIG;
 	config=&d->panel_supply_configs[d->panel_supply_count];
 	if((r=dsi_downstream_panel_supply_config(d,name,config))!=0)return r;
+	if(gpio_supply){
+		d->panel_supply_names[d->panel_supply_count++]=name;
+		return 0;
+	}
 	d->panel_supplies[d->panel_supply_count]=regulator_get_from_node(d->dev,&d->downstream_display,name);
 	if(!d->panel_supplies[d->panel_supply_count])return errno?:EPROBE_DEFER;
 	d->panel_supply_names[d->panel_supply_count]=name;
@@ -236,6 +241,7 @@ static int dsi_get_panel_gpios(qcom_dsi*d){
 	if(!dsi_downstream_panel_owner(d))
 		return 0;
 	if((r=dsi_get_panel_gpio(d,"qcom,platform-reset","qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
+	if((r=dsi_get_panel_gpio(d,"qcom,panel-dvdd-1p2","qcom-dsi-panel-dvdd",&d->panel_dvdd_gpio))!=0)return r;
 	return dsi_get_panel_gpio(d,"qcom,panel-mode","qcom-dsi-panel-mode",&d->panel_mode_gpio);
 }
 
@@ -250,8 +256,8 @@ int dsi_acquire_resources(qcom_dsi*d){
 	DSI_RESOURCE(dsi_get_clocks(d),"clocks");
 	DSI_RESOURCE(dsi_detect_version(d),"version");
 	DSI_RESOURCE(dsi_get_supplies(d),"supplies");
-	DSI_RESOURCE(dsi_get_panel_supplies(d),"panel supplies");
 	DSI_RESOURCE(dsi_get_panel_gpios(d),"panel GPIOs");
+	DSI_RESOURCE(dsi_get_panel_supplies(d),"panel supplies");
 	if(d->downstream)d->dsi_phy=dsi_downstream_get_phy(d);
 	else{
 		d->dsi_phy=phy_get(d->dev,"dsi");
@@ -323,7 +329,7 @@ int dsi_release_resources(qcom_dsi *d)
 	while (d->panel_supply_count) {
 		unsigned int index = d->panel_supply_count - 1;
 
-		r = regulator_set_load(d->panel_supplies[index], 0);
+		r = d->panel_supplies[index] ? regulator_set_load(d->panel_supplies[index], 0) : 0;
 		if (r && r != ENOTSUP)
 			return r;
 		regulator_put(d->panel_supplies[index]);
@@ -333,6 +339,8 @@ int dsi_release_resources(qcom_dsi *d)
 	}
 	gpiod_put(d->panel_mode_gpio);
 	d->panel_mode_gpio = NULL;
+	gpiod_put(d->panel_dvdd_gpio);
+	d->panel_dvdd_gpio = NULL;
 	gpiod_put(d->panel_reset_gpio);
 	d->panel_reset_gpio = NULL;
 	r = phy_put_checked(d->dsi_phy);

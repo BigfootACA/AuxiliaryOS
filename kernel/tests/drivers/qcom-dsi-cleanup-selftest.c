@@ -4,6 +4,13 @@
 #include <kernel/tests/selftest.h>
 #include <stdio.h>
 
+struct cleanup_fixture;
+struct cleanup_supply {
+	struct cleanup_fixture *fixture;
+	unsigned int event;
+	bool enabled;
+};
+
 struct cleanup_fixture {
 	qcom_dsi hosts[2];
 	device devices[2], panel_dev, phy_dev;
@@ -14,12 +21,19 @@ struct cleanup_fixture {
 	phy_provider provider;
 	qcom_dsi_phy_config configs[2];
 	unsigned int inits[2], exits[2], ons[2], offs[2];
-	unsigned int off_order[8], off_count, disables;
+	unsigned int off_order[16], off_count, disables;
 	int prepare_error, enable_error, disable_error, unprepare_error;
 	bool channel_lost;
 	bool enabled_before_video;
 	fdt tree;
 	uint32_t storage[1024];
+	regulator_desc supply_descs[2];
+	regulator_dev *supply_providers[2];
+	struct cleanup_supply supply_data[2];
+	gpio_chip digital_gpio;
+	int power_events[24];
+	unsigned int power_count, supply_failure;
+	bool digital_value, digital_failure;
 };
 
 static struct cleanup_fixture *retained;
@@ -127,6 +141,82 @@ static int lane_configure(phy *lane, const void *options)
 static const phy_ops lane_ops = {
 	.init = lane_init, .exit_checked = lane_exit,
 	.power_on = lane_on, .power_off_checked = lane_off, .configure = lane_configure,
+};
+
+static void power_event(struct cleanup_fixture *fixture, int event)
+{
+	if (fixture->power_count < ARRAY_SIZE(fixture->power_events))
+		fixture->power_events[fixture->power_count++] = event;
+}
+
+static int supply_enable(regulator_dev *provider)
+{
+	struct cleanup_supply *supply = regulator_get_drvdata(provider);
+
+	power_event(supply->fixture, supply->event);
+	if (supply->fixture->supply_failure == supply->event)
+		return EIO;
+	supply->enabled = true;
+	return 0;
+}
+
+static int supply_disable(regulator_dev *provider)
+{
+	struct cleanup_supply *supply = regulator_get_drvdata(provider);
+
+	power_event(supply->fixture, -(int)supply->event);
+	supply->enabled = false;
+	return 0;
+}
+
+static int supply_enabled(regulator_dev *provider)
+{
+	struct cleanup_supply *supply = regulator_get_drvdata(provider);
+
+	return supply->enabled;
+}
+
+static const regulator_ops supply_ops = {
+	.enable = supply_enable, .disable = supply_disable, .is_enabled = supply_enabled,
+};
+
+static int digital_direction(gpio_chip *chip, unsigned int offset)
+{
+	(void)chip;
+	(void)offset;
+	return GPIO_DIRECTION_OUTPUT;
+}
+
+static int digital_output(gpio_chip *chip, unsigned int offset, bool value)
+{
+	struct cleanup_fixture *fixture = gpiochip_get_data(chip);
+
+	(void)offset;
+	power_event(fixture, value ? 2 : -2);
+	if (value && fixture->digital_failure)
+		return EIO;
+	fixture->digital_value = value;
+	return 0;
+}
+
+static int digital_get(gpio_chip *chip, unsigned int offset)
+{
+	struct cleanup_fixture *fixture = gpiochip_get_data(chip);
+
+	(void)offset;
+	return fixture->digital_value;
+}
+
+static int digital_input(gpio_chip *chip, unsigned int offset)
+{
+	(void)chip;
+	(void)offset;
+	return EOPNOTSUPP;
+}
+
+static const gpio_ops digital_ops = {
+	.get_direction = digital_direction, .direction_input = digital_input,
+	.direction_output = digital_output, .get = digital_get, .set = digital_output,
 };
 
 static int fixture_init(struct cleanup_fixture *f)
@@ -281,16 +371,118 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	      "checked retry finishes failed video activation without leaking PHY references");
 }
 
+static int supply_cases(struct cleanup_fixture *fixture)
+{
+	static const display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	const int normal[] = { 1, 2, 3, -3, -2, -1 };
+	const int digital_failed[] = { 1, 2, -1 };
+	const int analog_failed[] = { 1, 2, 3, -2, -1 };
+	qcom_dsi *host = &fixture->hosts[0], *peer = &fixture->hosts[1];
+	int result;
+
+	host->panel_supply_count = 3;
+	for (unsigned int index = 0; index < 2; index++) {
+		regulator_config config = { .dev = &fixture->phy_dev,
+			.driver_data = &fixture->supply_data[index] };
+
+		fixture->supply_data[index] = (struct cleanup_supply) {
+			.fixture = fixture, .event = index ? 3 : 1,
+		};
+		fixture->supply_descs[index] = (regulator_desc) {
+			.name = index ? "dsi-cleanup-vci" : "dsi-cleanup-vddio",
+			.ops = &supply_ops, .fixed_uV = 1800000, .n_voltages = 1,
+		};
+		fixture->supply_providers[index] = regulator_register(&fixture->supply_descs[index], &config);
+		if (!fixture->supply_providers[index])
+			return errno ?: EIO;
+		host->panel_supplies[index * 2] = regulator_get(NULL, fixture->supply_descs[index].name);
+		if (!host->panel_supplies[index * 2])
+			return errno ?: EIO;
+	}
+	fixture->digital_gpio = (gpio_chip) {
+		.label = "dsi-cleanup-digital", .dev = &fixture->phy_dev,
+		.ops = &digital_ops, .driver_data = fixture, .ngpio = 1, .base = -1,
+	};
+	result = gpiochip_add(&fixture->digital_gpio);
+	if (result)
+		return result;
+	host->panel_dvdd_gpio = gpio_to_desc(&fixture->digital_gpio, 0, GPIO_ACTIVE_HIGH);
+	if (!host->panel_dvdd_gpio)
+		return ENODEV;
+	result = gpiod_request(host->panel_dvdd_gpio, "dsi-cleanup-digital");
+	if (result)
+		return result;
+	for (unsigned int index = 0; index < host->panel_supply_count; index++)
+		host->panel_supply_configs[index].enable_load = -1;
+	result = dsi_power_on_pair(host, peer, &mode);
+	check(!result && host->panel_supplies_enabled == 3 && fixture->digital_value &&
+		fixture->power_count == 3 && !memcmp(fixture->power_events, normal, 3 * sizeof(int)),
+	      "panel power enables VDDIO then digital GPIO then VCI");
+	result = dsi_power_off_pair(host, peer);
+	check(!result && !host->panel_supplies_enabled && !fixture->digital_value &&
+		fixture->power_count == ARRAY_SIZE(normal) &&
+		!memcmp(fixture->power_events, normal, sizeof(normal)),
+	      "panel power disables VCI then digital GPIO then VDDIO");
+	fixture->power_count = 0;
+	fixture->digital_failure = true;
+	result = dsi_power_on_pair(host, peer, &mode);
+	check(result == EIO && !host->panel_supplies_enabled && !fixture->digital_value &&
+		!fixture->supply_data[0].enabled && !fixture->supply_data[1].enabled &&
+		fixture->power_count == ARRAY_SIZE(digital_failed) &&
+		!memcmp(fixture->power_events, digital_failed, sizeof(digital_failed)),
+	      "digital GPIO enable failure rolls back only the enabled upstream rail");
+	fixture->digital_failure = false;
+	fixture->power_count = 0;
+	fixture->supply_failure = 3;
+	result = dsi_power_on_pair(host, peer, &mode);
+	check(result == EIO && !host->panel_supplies_enabled && !fixture->digital_value &&
+		!fixture->supply_data[0].enabled && !fixture->supply_data[1].enabled &&
+		fixture->power_count == ARRAY_SIZE(analog_failed) &&
+		!memcmp(fixture->power_events, analog_failed, sizeof(analog_failed)),
+	      "VCI failure unwinds the digital GPIO before the upstream rail");
+	fixture->supply_failure = 0;
+	fixture->power_count = 0;
+	result = dsi_power_on_pair(host, peer, &mode);
+	if (!result)
+		result = dsi_power_off_pair(host, peer);
+	check(!result && fixture->power_count == ARRAY_SIZE(normal) &&
+		!memcmp(fixture->power_events, normal, sizeof(normal)),
+	      "panel power retries after failure without duplicate votes");
+	return 0;
+}
+
 static int fixture_cleanup(struct cleanup_fixture *f)
 {
 	int r;
 
 	f->prepare_error = f->enable_error = f->disable_error = f->unprepare_error = 0;
+	f->digital_failure = false;
+	f->supply_failure = 0;
 	if (f->hosts[0].powered || f->hosts[0].phy_initialized ||
 	    f->hosts[1].powered || f->hosts[1].phy_initialized) {
 		r = dsi_bridge_cleanup(&f->hosts[0]);
 		if (r)
 			return r;
+	}
+	for (unsigned int index = 0; index < f->hosts[0].panel_supply_count; index++) {
+		r = regulator_put_checked(f->hosts[0].panel_supplies[index]);
+		if (r)
+			return r;
+		f->hosts[0].panel_supplies[index] = NULL;
+	}
+	f->hosts[0].panel_supply_count = 0;
+	gpiod_put(f->hosts[0].panel_dvdd_gpio);
+	f->hosts[0].panel_dvdd_gpio = NULL;
+	if (f->digital_gpio.registered && (r = gpiochip_remove(&f->digital_gpio)))
+		return r;
+	for (unsigned int index = 0; index < ARRAY_SIZE(f->supply_providers); index++) {
+		if (f->supply_providers[index] && (r = regulator_unregister(f->supply_providers[index])))
+			return r;
+		f->supply_providers[index] = NULL;
 	}
 	if (f->panel.registered) {
 		r = display_panel_unregister(&f->panel);
@@ -318,8 +510,10 @@ static int qcom_dsi_cleanup_selftest(void)
 		return ENOMEM;
 	passed = failed = 0;
 	r = fixture_init(f);
-	if (!r)
+	if (!r) {
 		cleanup_cases(f);
+		r = supply_cases(f);
+	}
 	cleanup = fixture_cleanup(f);
 	if (cleanup) {
 		retained = f;

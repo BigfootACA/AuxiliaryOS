@@ -262,6 +262,7 @@ typedef struct qcom_dsi{
 	qcom_dsi_supply_config panel_supply_configs[3];
 	int supply_loads[DSI_MAX_SUPPLIES];
 	gpio_desc*panel_reset_gpio;
+	gpio_desc*panel_dvdd_gpio;
 	gpio_desc*panel_mode_gpio;
 	uint8_t*raw_base;
 	uint8_t*base;

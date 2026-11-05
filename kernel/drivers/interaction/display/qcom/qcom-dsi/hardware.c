@@ -154,19 +154,23 @@ static int dsi_enable_panel_supplies(qcom_dsi *d)
 		qcom_dsi_supply_config *config = &d->panel_supply_configs[i];
 		int r;
 
-		if (config->enable_load >= 0) {
+		if (d->panel_supplies[i] && config->enable_load >= 0) {
 			r = regulator_set_load(d->panel_supplies[i], config->enable_load);
 			if (r && r != ENOTSUP)
 				return r;
 			if (!r)
 				d->panel_loads_active |= BIT(i);
 		}
-		r = regulator_enable(d->panel_supplies[i]);
+		if (d->panel_supplies[i]) {
+			r = regulator_enable(d->panel_supplies[i]);
+		} else {
+			r = gpiod_direction_output(d->panel_dvdd_gpio, true);
+		}
 		if (r)
 			return r;
 		d->panel_supplies_enabled++;
-		if (config->post_on_ms)
-			msleep(config->post_on_ms);
+		if (config->post_on_ms || d->panel_dvdd_gpio)
+			msleep(MAX(config->post_on_ms, d->panel_dvdd_gpio ? 2U : 0U));
 	}
 	return 0;
 }
@@ -175,11 +179,14 @@ static int dsi_disable_panel_supplies(qcom_dsi *d)
 {
 	while (d->panel_supplies_enabled) {
 		unsigned int index = d->panel_supplies_enabled - 1;
-		int r = regulator_disable(d->panel_supplies[index]);
+		int r = d->panel_supplies[index] ? regulator_disable(d->panel_supplies[index]) :
+			gpiod_direction_output(d->panel_dvdd_gpio, false);
 
 		if (r)
 			return r;
 		d->panel_supplies_enabled--;
+		if (d->panel_dvdd_gpio)
+			msleep(2);
 	}
 	for (unsigned int i = d->panel_supply_count; i; i--) {
 		unsigned int index = i - 1;
