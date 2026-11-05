@@ -72,6 +72,7 @@ static void smd_set_local_state_locked(
 }
 
 static void smd_reset_locked(qcom_smd_channel*channel){
+	qcom_smd_info_set(channel,true,SMD_INFO_STATE,QCOM_SMD_CHANNEL_CLOSED);
 	qcom_smd_info_set(channel,true,SMD_INFO_FDSR,0);
 	qcom_smd_info_set(channel,true,SMD_INFO_FCTS,0);
 	qcom_smd_info_set(channel,true,SMD_INFO_FCD,0);
@@ -187,9 +188,6 @@ qcom_smd_channel*qcom_smd_channel_create(
 		free(channel);
 		return NULL;
 	}
-	memzero(info,info_size);
-	memzero(tx_fifo,fifo_size);
-	memzero(rx_fifo,fifo_size);
 	smd_reset_locked(channel);
 	if(edge){
 		spinlock_lock(&edge->lock);
@@ -396,6 +394,11 @@ size_t qcom_smd_channel_tx_avail(qcom_smd_channel*channel){
 
 size_t qcom_smd_channel_rx_avail(qcom_smd_channel*channel){
 	return qcom_smd_fifo_rx_avail(channel);
+}
+
+int qcom_smd_channel_refresh(qcom_smd_channel*channel){
+	if(unlikely(!channel))return EINVAL;
+	return smd_refresh_remote(channel);
 }
 
 qcom_smd_channel_state qcom_smd_channel_get_state(

@@ -12,6 +12,7 @@
 
 typedef struct device device;
 typedef union of_node of_node;
+typedef struct of_match of_match;
 typedef struct rpmsg_device rpmsg_device;
 typedef struct rpmsg_driver rpmsg_driver;
 typedef struct rpmsg_endpoint rpmsg_endpoint;
@@ -82,6 +83,8 @@ struct rpmsg_device{
 	rpmsg_endpoint*endpoint;
 	const rpmsg_device_ops*ops;
 	void*transport_private;
+	/* Owned by the bound consumer, cleared only after its callbacks drain. */
+	void*driver_private;
 	rpmsg_driver*driver;
 	rpmsg_device*next;
 	const rpmsg_driver*last_failed_driver;
@@ -95,6 +98,8 @@ struct rpmsg_device{
 struct rpmsg_driver{
 	const char*name;
 	const rpmsg_device_id*id_table;
+	/* Optional fallback for channels described only by their OF node. */
+	const of_match*of;
 	int(*probe)(rpmsg_device*rpdev);
 	void(*remove)(rpmsg_device*rpdev);
 	rpmsg_rx_callback callback;

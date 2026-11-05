@@ -36,6 +36,7 @@
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/soc/qcom/smem.h>
 #include<kernel/soc/qcom/glink.h>
+#include<kernel/soc/qcom/smd.h>
 #include<platform.h>
 #include "../qcom-q6v5.h"
 
@@ -80,6 +81,7 @@ typedef struct qcom_pas{
 	qcom_pas_data legacy_desc;
 	remoteproc rproc;
 	qcom_rproc_glink glink;
+	qcom_rproc_smd smd;
 	qcom_q6v5 q6v5;
 	qcom_scm_pas_context pas_context;
 	qcom_scm_pas_context dtb_context;

@@ -26,13 +26,35 @@ static bool rpmsg_name_valid(const char*name){
 	return name&&name[0]&&strnlen(name,RPMSG_NAME_SIZE)<RPMSG_NAME_SIZE;
 }
 
-static bool rpmsg_id_matches(const rpmsg_driver*driver,const char*name){
+static bool rpmsg_name_matches(const rpmsg_driver*driver,const char*name){
 	const rpmsg_device_id*id;
 	if(!driver||!rpmsg_name_valid(name))return false;
 	if(!driver->id_table)return driver->name&&strcmp(driver->name,name)==0;
 	for(id=driver->id_table;id->name[0];id++)
 		if(strncmp(id->name,name,RPMSG_NAME_SIZE)==0)return true;
 	return false;
+}
+
+static bool rpmsg_of_matches(const rpmsg_driver*driver,const rpmsg_device*rpdev){
+	const of_match*match;
+	if(!driver||!driver->of||!rpdev||!rpdev->of)return false;
+	for(match=driver->of;match->compatible;match++)
+		if(of_is_compatible(rpdev->of,match->compatible))return true;
+	return false;
+}
+
+static bool rpmsg_driver_matches(const rpmsg_driver*driver,const rpmsg_device*rpdev){
+	return rpmsg_name_matches(driver,rpdev->id.name)||rpmsg_of_matches(driver,rpdev);
+}
+
+static rpmsg_driver*rpmsg_select_driver(rpmsg_device*rpdev){
+	rpmsg_driver*driver;
+	/* Name and id_table matching stay ahead of the OF-only fallback. */
+	for(driver=rpmsg_drivers;driver;driver=driver->next)
+		if(driver->registered&&rpmsg_name_matches(driver,rpdev->id.name))return driver;
+	for(driver=rpmsg_drivers;driver;driver=driver->next)
+		if(driver->registered&&rpmsg_of_matches(driver,rpdev))return driver;
+	return NULL;
 }
 
 static void rpmsg_channel_from_device(const rpmsg_device*rpdev,rpmsg_channel_info*channel){
@@ -46,6 +68,7 @@ static void rpmsg_unbind_device(rpmsg_device*rpdev,rpmsg_driver*driver){
 	if(rpdev->announce&&rpdev->ops&&rpdev->ops->announce_destroy)(void)rpdev->ops->announce_destroy(rpdev);
 	if(rpdev->endpoint)rpmsg_destroy_ept(rpdev->endpoint);
 	rpdev->endpoint=NULL;
+	rpdev->driver_private=NULL;
 	spinlock_lock(&rpmsg_registry_lock);
 	if(rpdev->driver==driver)rpdev->driver=NULL;
 	rpdev->binding=false;
@@ -145,6 +168,7 @@ unannounce:
 destroy:
 	rpmsg_destroy_ept(endpoint);
 	rpdev->endpoint=NULL;
+	rpdev->driver_private=NULL;
 	goto done;
 }
 
@@ -159,7 +183,7 @@ static int rpmsg_bind_pending(rpmsg_driver*driver){
 		}
 		for(rpdev=rpmsg_devices;rpdev;rpdev=rpdev->next){
 			if(!rpdev->registered||rpdev->removing||rpdev->binding||rpdev->driver||rpdev->last_failed_driver==driver)continue;
-			if(rpmsg_id_matches(driver,rpdev->id.name))break;
+			if(rpmsg_driver_matches(driver,rpdev))break;
 		}
 		if(rpdev)rpdev->driver=driver,rpdev->binding=true;
 		spinlock_unlock(&rpmsg_registry_lock);
@@ -249,8 +273,7 @@ int rpmsg_device_register(rpmsg_device*rpdev){
 			return EEXIST;
 		}
 	}
-	for(driver=rpmsg_drivers;driver;driver=driver->next)
-		if(driver->registered&&rpmsg_id_matches(driver,rpdev->id.name))break;
+	driver=rpmsg_select_driver(rpdev);
 	rpdev->registered=true,rpdev->removing=false,rpdev->binding=driver!=NULL;
 	rpdev->driver=driver,rpdev->last_failed_driver=NULL;
 	rpdev->next=rpmsg_devices,rpmsg_devices=rpdev;

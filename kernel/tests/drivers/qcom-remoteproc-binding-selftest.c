@@ -21,7 +21,7 @@ typedef struct fixture_expectation{
 
 static const fixture_expectation expectations[]={
 	{"msm8916","qcom,msm8916-mss-pil","qcom-q6v5-mss",true},
-	{"msm8916","qcom,rpm-proc",NULL,false},
+	{"msm8916","qcom,rpm-proc","qcom-rpm-proc",true},
 	{"msm8916","qcom,wcnss",NULL,false},
 	{"sdm660","qcom,sdm660-mss-pil","qcom-q6v5-mss",true},
 	{"sdm660","qcom,sdm660-adsp-pas","qcom-q6v5-pas",true},

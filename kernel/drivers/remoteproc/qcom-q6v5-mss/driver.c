@@ -104,6 +104,7 @@ static int mss_probe(device*dev){
 	if((r=qcom_glink_remoteproc_init(
 		&mss->rproc,&mss->glink,"modem"
 	))!=0)goto fail;
+	if((r=qcom_smd_remoteproc_init(&mss->rproc,&mss->smd))!=0)goto fail;
 	if((r=qcom_q6v5_init(&mss->q6v5,dev,&mss->rproc,MSS_CRASH_REASON_SMEM,"modem",mss_handover))!=0)goto fail;
 	mss->q6_initialized=true;
 	if((r=remoteproc_register(&mss->rproc))!=0)goto fail;
@@ -116,6 +117,7 @@ fail:
 		mss->rproc_registered=mss->rproc.registered;
 		if(cleanup&&mss->rproc_registered)return cleanup;
 	}
+	if((cleanup=qcom_smd_remoteproc_deinit(&mss->rproc,&mss->smd))!=0)return cleanup;
 	if((cleanup=qcom_glink_remoteproc_deinit(&mss->rproc,&mss->glink))!=0)return cleanup;
 	if(mss->q6_initialized){
 		qcom_q6v5_deinit(&mss->q6v5);
@@ -140,6 +142,7 @@ static int mss_remove(device*dev){
 	}
 	if(mss->mba_loaded||mss->mba_booted||mss->modem_authenticated||mss->reset_released||mss->q6v5.prepared)
 		if((r=mss_shutdown(mss))!=0)return r;
+	if((r=qcom_smd_remoteproc_deinit(&mss->rproc,&mss->smd))!=0)return r;
 	if((r=qcom_glink_remoteproc_deinit(&mss->rproc,&mss->glink))!=0)return r;
 	if(mss->q6_initialized){
 		qcom_q6v5_deinit(&mss->q6v5);

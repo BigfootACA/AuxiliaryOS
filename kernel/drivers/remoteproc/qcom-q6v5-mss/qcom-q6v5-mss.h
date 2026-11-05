@@ -40,6 +40,7 @@
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/soc/qcom/pil-info.h>
 #include<kernel/soc/qcom/glink.h>
+#include<kernel/soc/qcom/smd.h>
 #include<platform.h>
 #include "../qcom-q6v5.h"
 
@@ -195,6 +196,7 @@ typedef struct qcom_mss{
 	const qcom_mss_desc*desc;
 	remoteproc rproc;
 	qcom_rproc_glink glink;
+	qcom_rproc_smd smd;
 	qcom_q6v5 q6v5;
 	uint8_t*qdsp6;
 	size_t qdsp6_size;

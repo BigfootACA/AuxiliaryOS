@@ -181,6 +181,9 @@ static int smd_ring_cases(void){
 		"word-aligned payloads reject a partial word");
 	check(!qcom_smd_fifo_validate(channel,8,&packet_size)&&packet_size==28,
 		"word-aligned packets include the 20-byte header");
+	qcom_smd_channel_close(channel);
+	check(qcom_smd_info_get(channel,true,SMD_INFO_STATE)==QCOM_SMD_CHANNEL_CLOSED,
+		"closing a word-aligned channel publishes CLOSED to the peer");
 	check(!qcom_smd_channel_destroy(channel),"destroy a word-aligned channel");
 
 	if(!check((channel=fixture_open(&fixture,false))!=NULL,
@@ -259,6 +262,11 @@ static int smd_ring_cases(void){
 	check(!qcom_smd_channel_rx(channel,fixture_callback,&fixture)&&
 		fixture.callbacks==3&&qcom_smd_channel_rx_avail(channel)==0,
 		"retrying a rejected packet succeeds without duplicating data");
+	qcom_smd_channel_close(channel);
+	check(qcom_smd_info_get(channel,true,SMD_INFO_STATE)==QCOM_SMD_CHANNEL_CLOSED&&
+		!qcom_smd_info_get(channel,true,SMD_INFO_HEAD)&&
+		!qcom_smd_info_get(channel,false,SMD_INFO_TAIL),
+		"closing a byte-aligned channel publishes CLOSED and resets both owned indices");
 	check(!qcom_smd_channel_destroy(channel),"destroy the byte-aligned channel");
 	return 0;
 }

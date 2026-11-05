@@ -219,6 +219,8 @@ static int qcom_pas_probe(device*dev){
 	if((r=qcom_glink_remoteproc_init(
 		&pas->rproc,&pas->glink,desc->ssr_name
 	))!=0)goto fail;
+	step="SMD edge";
+	if((r=qcom_smd_remoteproc_init(&pas->rproc,&pas->smd))!=0)goto fail;
 	if(!desc->no_q6v5){
 		step="Q6 interrupts and states";
 		r=qcom_q6v5_init(&pas->q6v5,dev,&pas->rproc,desc->crash_reason_smem,desc->load_state,qcom_pas_handover);
@@ -244,6 +246,7 @@ fail:
 		if(cleanup)return cleanup;
 		pas->rproc_registered=false;
 	}
+	if((cleanup=qcom_smd_remoteproc_deinit(&pas->rproc,&pas->smd))!=0)return cleanup;
 	if((cleanup=qcom_glink_remoteproc_deinit(&pas->rproc,&pas->glink))!=0)return cleanup;
 	if(pas->q6_initialized){
 		qcom_q6v5_deinit(&pas->q6v5);
@@ -270,6 +273,7 @@ static int qcom_pas_remove(device*dev){
 	}
 	if(pas->main_started||pas->dtb_started||pas->resources_on)
 		if((r=qcom_pas_stop(&pas->rproc))!=0)return r;
+	if((r=qcom_smd_remoteproc_deinit(&pas->rproc,&pas->smd))!=0)return r;
 	if((r=qcom_glink_remoteproc_deinit(&pas->rproc,&pas->glink))!=0)return r;
 	if(pas->q6_initialized){
 		qcom_q6v5_deinit(&pas->q6v5);
