@@ -52,7 +52,7 @@ class FailureOwnershipTest(unittest.TestCase):
             events = []
             packets = [
                 b'kernel login:', b'\n$ ',
-                b'\n2 generation=1 execution=el0 state=live pages=4096 free=4096\n',
+                b'\n2 generation=1 execution=el0 state=live pages=8192 free=8192\n',
                 b'\nRuntime 2 generation 1: EFI_STATUS=0x8000000000000006 valid=1 exit=1\n',
             ]
 
