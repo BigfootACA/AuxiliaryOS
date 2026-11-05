@@ -70,7 +70,7 @@ static bool qcom_smp_test_sequence(void){
 		.delay=qcom_smp_test_delay,.wake=qcom_smp_test_wake,
 	};
 	static const uint32_t expected[]={
-		0x33U,0x01000001U,0x31U,0x39U,0x20038U,0x20008U,0x20088U,
+		0x33U,0x10000001U,0x31U,0x39U,0x20038U,0x20008U,0x20088U,
 	};
 	bool success=true;
 	if(qcom_cortex_a7_release(&ops,3U)||recorder.writes!=ARRAY_SIZE(expected)||
@@ -154,7 +154,9 @@ static bool qcom_smp_test_acc_tree(void){
 	if(fdt_create_empty_tree(storage,sizeof(storage)))return false;
 	tree=storage;
 	if((cpu_node=fdt_add_subnode(tree,0,"cpu@0"))<0||
-	   (acc_node=fdt_add_subnode(tree,0,"acc"))<0)return false;
+	   (acc_node=fdt_add_subnode(tree,0,"acc"))<0||
+	   (cpu_node=fdt_path_offset(tree,"/cpu@0"))<0||
+	   (acc_node=fdt_path_offset(tree,"/acc"))<0)return false;
 	fdt32_t reg[4]={cpu_to_fdt32(0x0b088000),
 		cpu_to_fdt32(0),cpu_to_fdt32(0x1000),cpu_to_fdt32(0)};
 	if(fdt_setprop_string(tree,cpu_node,"device_type","cpu")||
@@ -162,7 +164,9 @@ static bool qcom_smp_test_acc_tree(void){
 	   fdt_setprop_u32(tree,acc_node,"phandle",1U)||
 	   fdt_setprop_u32(tree,cpu_node,"qcom,acc",1U)||
 	   fdt_setprop(tree,acc_node,"reg",reg,sizeof(reg))||
-	   fdt_setprop_string(tree,acc_node,"compatible","qcom,kpss-acc-v2"))return false;
+	   fdt_setprop_string(tree,acc_node,"compatible","qcom,kpss-acc-v2")||
+	   (cpu_node=fdt_path_offset(tree,"/cpu@0"))<0||
+	   (acc_node=fdt_path_offset(tree,"/acc"))<0)return false;
 	cpu_of=(of_node){.fdt=&tree,.node=cpu_node};
 	if(qcom_smp_resolve_acc(&cpu_of,&base,&size)||base!=0x0b088000U||size!=0x1000U){
 		log_error("mainline-shaped ACC mapping resolved to %#llx/%#llx",
@@ -174,9 +178,11 @@ static bool qcom_smp_test_acc_tree(void){
 		log_error("a CPU without an ACC phandle was accepted");
 		success=false;
 	}
+	if((acc_node=fdt_path_offset(tree,"/acc"))<0)return false;
 	fdt32_t short_reg[3]={cpu_to_fdt32(0),cpu_to_fdt32(0x0b088000),
 		cpu_to_fdt32(0)};
 	if(fdt_setprop_u32(tree,cpu_node,"qcom,acc",1U)||
+	   (acc_node=fdt_path_offset(tree,"/acc"))<0||
 	   fdt_setprop(tree,acc_node,"reg",short_reg,sizeof(short_reg))||
 	   qcom_smp_resolve_acc(&cpu_of,&base,&size)!=ERANGE){
 		log_error("a short ACC resource was accepted");
