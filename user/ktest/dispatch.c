@@ -31,9 +31,11 @@ int devctl_selftest_main(int argc,char**argv);
 int dlopen_selftest_main(int argc,char**argv);
 int efi_bus_selftest_main(int argc,char**argv);
 int file_manager_selftest_main(int argc,char**argv);
+#ifdef CONFIG_FUSE_FS
 int fuse_api_test_main(int argc,char**argv);
 int fuse_hello_main(int argc,char**argv);
 int fuse_passthrough_main(int argc,char**argv);
+#endif
 int gfx2d_scene_main(int argc,char**argv);
 int gui_accessibility_selftest_main(int argc,char**argv);
 int gui_activity_selftest_main(int argc,char**argv);
@@ -119,9 +121,11 @@ static const multicall_applet applets[]={
 	{"dlopen-selftest",dlopen_selftest_main},
 	{"efi-bus-selftest",efi_bus_selftest_main},
 	{"file-manager-selftest",file_manager_selftest_main},
+#ifdef CONFIG_FUSE_FS
 	{"fuse-api-test",fuse_api_test_main},
 	{"fuse-hello",fuse_hello_main},
 	{"fuse-passthrough",fuse_passthrough_main},
+#endif
 	{"gfx2d-scene",gfx2d_scene_main},
 	{"gui-accessibility-selftest",gui_accessibility_selftest_main},
 	{"gui-activity-selftest",gui_activity_selftest_main},

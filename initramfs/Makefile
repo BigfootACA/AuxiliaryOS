@@ -40,8 +40,8 @@ test-applets := app-launcher-selftest assistive-selftest \
 	desktop-shell-notification-selftest \
 	desktop-shell-production-accessibility-selftest desktop-shell-selftest \
 	desktop-shell-task-preview-selftest desktop-shell-wallpaper-selftest \
-	devctl-selftest dlopen-selftest efi-bus-selftest file-manager-selftest fuse-api-test \
-	fuse-hello fuse-passthrough gfx2d-scene gui-accessibility-selftest \
+	devctl-selftest dlopen-selftest efi-bus-selftest file-manager-selftest \
+	gfx2d-scene gui-accessibility-selftest \
 	gui-activity-selftest gui-css-selftest gui-freetype-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-image-animation-selftest gui-lvgl-selftest gui-shell-prefs-selftest \
@@ -59,6 +59,9 @@ test-applets := app-launcher-selftest assistive-selftest \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest wifi-test window-manager-selftest xml-demo \
 	xml-demo-selftest
+ifeq ($(CONFIG_FUSE_FS),y)
+test-applets += fuse-api-test fuse-hello fuse-passthrough
+endif
 test-programs += nettools-selftest
 ifeq ($(ARCH),arm64)
 	test-programs += virt-vmm

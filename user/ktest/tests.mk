@@ -73,12 +73,14 @@ $(O)/user/ktests/devctl-selftest.o:  $(O)/user/ktests/obj/user/devctl/tests/self
 ktests-aggregates += $(O)/user/ktests/devctl-selftest.o
 ktests-libs += $(O)/user/libcjson.so
 
+ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/fuse-api-test.o:  $(O)/user/ktests/obj/user/libfuse/api-test.c.o $(O)/user/ktests/obj/user/libfuse/options.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,fuse_api_test_main)
 ktests-aggregates += $(O)/user/ktests/fuse-api-test.o
+endif
 
 $(O)/user/ktests/sve-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/sve-selftest.c.o $(O)/user/ktests/obj/user/libc/tests/sve-state.S.o
 	@mkdir -p $(@D)
@@ -495,13 +497,14 @@ $(O)/user/ktests/bluetoothd-selftest.o:  $(O)/user/ktests/obj/user/bluetoothd/se
 	@$(call objcopy-applet,bluetoothd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bluetoothd-selftest.o
 
+ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/fuse-hello.o:  $(O)/user/ktests/obj/user/libfuse/hello.c.o $(O)/user/ktests/obj/user/libfuse/hello-main.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,fuse_hello_main)
 ktests-aggregates += $(O)/user/ktests/fuse-hello.o
-ktests-libs += $(O)/user/libfuse3.so
+endif
 
 $(O)/user/ktests/gfx2d-scene.o:  $(O)/user/ktests/obj/user/gfx2d-scene/main.c.o
 	@mkdir -p $(@D)
@@ -620,13 +623,14 @@ $(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/
 ktests-aggregates += $(O)/user/ktests/boot-config-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
+ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/fuse-passthrough.o:  $(O)/user/ktests/obj/user/libfuse/passthrough.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,fuse_passthrough_main)
 ktests-aggregates += $(O)/user/ktests/fuse-passthrough.o
-ktests-libs += $(O)/user/libfuse3.so
+endif
 
 $(O)/user/ktests/gui-activity-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/activity-selftest.c.o $(O)/user/ktests/obj/user/gui/activity.c.o
 	@mkdir -p $(@D)
@@ -643,14 +647,16 @@ $(O)/user/ktests/window-manager-selftest.o:  $(O)/user/ktests/obj/user/window-ma
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/ktests/obj/user/ktest/ipcbus.c.o $(O)/user/ktests/obj/user/ktools/ipcbus-common.c.o $(O)/user/ktests/obj/user/ktest/threads.c.o $(O)/user/ktests/obj/user/ktest/creds.c.o $(O)/user/ktests/obj/user/ktest/fsperm.c.o $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/ktest/procctl.c.o $(O)/user/ktests/obj/user/ktest/cgroup.c.o $(O)/user/ktests/obj/user/ktest/namespace.c.o $(O)/user/ktests/obj/user/ktest/esysmgr.c.o $(O)/user/ktests/obj/user/ktest/link.c.o $(O)/user/ktests/obj/user/ktest/console.c.o $(O)/user/ktests/obj/user/ktest/boot.c.o $(O)/user/ktests/obj/user/ktest/shcmdsubst.c.o $(O)/user/ktests/obj/user/ktest/tls-schedule.c.o $(O)/user/ktests/obj/user/ktest/syscall-linux.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
-$(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/ktests/obj/user/ktest/ipcbus.c.o $(O)/user/ktests/obj/user/ktools/ipcbus-common.c.o $(O)/user/ktests/obj/user/ktest/threads.c.o $(O)/user/ktests/obj/user/ktest/creds.c.o $(O)/user/ktests/obj/user/ktest/fsperm.c.o $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/ktest/procctl.c.o $(O)/user/ktests/obj/user/ktest/cgroup.c.o $(O)/user/ktests/obj/user/ktest/namespace.c.o $(O)/user/ktests/obj/user/ktest/numa.c.o $(O)/user/ktests/obj/user/ktest/security-p0-priv.c.o $(O)/user/ktests/obj/user/ktest/security-p0-ptrace.c.o $(O)/user/ktests/obj/user/ktest/security-p0-net.c.o $(O)/user/ktests/obj/user/ktest/esysmgr.c.o $(O)/user/ktests/obj/user/ktest/link.c.o $(O)/user/ktests/obj/user/ktest/console.c.o $(O)/user/ktests/obj/user/ktest/boot.c.o $(O)/user/ktests/obj/user/ktest/shcmdsubst.c.o $(O)/user/ktests/obj/user/ktest/tls-schedule.c.o $(O)/user/ktests/obj/user/ktest/syscall-linux.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
+$(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/ktests/obj/user/ktest/ipcbus.c.o $(O)/user/ktests/obj/user/ktools/ipcbus-common.c.o $(O)/user/ktests/obj/user/ktest/threads.c.o $(O)/user/ktests/obj/user/ktest/creds.c.o $(O)/user/ktests/obj/user/ktest/fsperm.c.o $(O)/user/ktests/obj/user/ktest/procctl.c.o $(O)/user/ktests/obj/user/ktest/cgroup.c.o $(O)/user/ktests/obj/user/ktest/namespace.c.o $(O)/user/ktests/obj/user/ktest/numa.c.o $(O)/user/ktests/obj/user/ktest/security-p0-priv.c.o $(O)/user/ktests/obj/user/ktest/security-p0-ptrace.c.o $(O)/user/ktests/obj/user/ktest/security-p0-net.c.o $(O)/user/ktests/obj/user/ktest/esysmgr.c.o $(O)/user/ktests/obj/user/ktest/link.c.o $(O)/user/ktests/obj/user/ktest/console.c.o $(O)/user/ktests/obj/user/ktest/boot.c.o $(O)/user/ktests/obj/user/ktest/shcmdsubst.c.o $(O)/user/ktests/obj/user/ktest/tls-schedule.c.o $(O)/user/ktests/obj/user/ktest/syscall-linux.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,ktest_main)
 ktests-aggregates += $(O)/user/ktests/ktest.o
+ifeq ($(CONFIG_FUSE_FS),y)
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
 ktests-libs += $(O)/user/libfuse3.so
+endif
 
 $(O)/user/ktests/imaged-selftest.o:  $(O)/user/ktests/obj/user/imaged/tests/selftest.c.o $(O)/user/ktests/obj/user/imaged/cache.c.o $(O)/user/ktests/obj/user/imaged/server.c.o
 	@mkdir -p $(@D)

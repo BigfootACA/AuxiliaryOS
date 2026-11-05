@@ -11946,7 +11946,9 @@ int main(int argc,char**argv){
 		printf("ktest external network: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+#ifdef CONFIG_FUSE_FS
 	extern void test_fuse(void);
+#endif
 	// --only GROUP[,GROUP]...: those groups alone, for a quicker look at one area
 	if(argc==3&&!strcmp(argv[1],"--only")){
 		static const struct{
@@ -11958,7 +11960,9 @@ int main(int argc,char**argv){
 			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
+#ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
+#endif
 			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},

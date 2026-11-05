@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef CONFIG_FUSE_FS
 #define FUSE_USE_VERSION 31
+#endif
 #include"../httpd.h"
 #include"../httpd-script-private.h"
 #include<arpa/inet.h>
@@ -7,7 +9,9 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#ifdef CONFIG_FUSE_FS
 #include<fuse3/fuse.h>
+#endif
 #include<net/if.h>
 #include<netdb.h>
 #include<poll.h>
@@ -1117,6 +1121,7 @@ static void test_static_and_range(void){
 		"IPv6 listener serves static content");
 }
 
+#ifdef CONFIG_FUSE_FS
 static void slow_getattr(fuse_req_t req,fuse_ino_t ino,struct fuse_file_info*fi){
 	struct stat status={
 		.st_ino=ino,
@@ -1225,6 +1230,7 @@ static void test_static_short_read(void){
 	kill(daemon,SIGKILL);
 	(void)waitpid(daemon,&status,0);
 }
+#endif
 
 static void test_keepalive_and_scripts(void){
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
@@ -2434,7 +2440,9 @@ int main(void){
 		if(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,1000)){
 			test_log_query(bus);
 			test_static_and_range();
+#ifdef CONFIG_FUSE_FS
 			test_static_short_read();
+#endif
 			test_keepalive_and_scripts();
 			test_pipelining();
 			test_slowloris();
