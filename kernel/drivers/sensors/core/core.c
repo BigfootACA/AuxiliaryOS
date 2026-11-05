@@ -48,8 +48,7 @@ static bool sensor_valid(const struct sensor_device *sensor)
 			return false;
 		if (!channel->scale.num || !channel->scale.den)
 			return false;
-		if ((channel->flags & (SENSOR_CH_RAW | SENSOR_CH_PROCESSED)) !=
-		    SENSOR_CH_PROCESSED && !sensor->ops->read)
+		if (!sensor->ops->read)
 			return false;
 		if ((channel->flags & SENSOR_CH_PROCESSED) &&
 		    !(channel->flags & SENSOR_CH_RAW) &&
