@@ -69,7 +69,9 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 				&child_call_hook,__ATOMIC_ACQUIRE
 			);
 			if(hook)hook(__atomic_load_n(&child_call_hook_data,__ATOMIC_RELAXED));
+			mutex_lock_uninterruptible(&state->lock);
 			status=efi_net_protocol(domain,child,method,args);
+			mutex_unlock(&state->lock);
 			efi_net_child_put(domain,state,child);
 		}
 		return status;
