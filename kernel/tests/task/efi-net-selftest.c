@@ -338,6 +338,8 @@ static void test_nonowned_vlan(void){
 		return;
 	}
 	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	task*caller=task_current();
+	int owner_refs=__atomic_load_n(&caller->refs,__ATOMIC_ACQUIRE);
 	state->owner=task_get(task_current());
 	uintn_t interface=0;
 	if(!check(!efi_domain_allocate_pool(domain,efi_bs_data,
@@ -366,6 +368,9 @@ done:
 	if(state->owner)task_put(state->owner);
 	check(!efi_domain_destroy(domain),"destroy the VLAN-test EFI domain");
 	efi_domain_unref(domain);
+	int after_refs=__atomic_load_n(&caller->refs,__ATOMIC_ACQUIRE);
+	check(after_refs==owner_refs,"VLAN provider owner reference is released exactly once");
+	if(after_refs<owner_refs)task_get(caller);
 	netdev_unregister(dev);
 	(void)netdev_vlan_remove("efivl27");
 	netdev_put(dev);

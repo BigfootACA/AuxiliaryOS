@@ -230,10 +230,20 @@ efi_status efi_net_rx_alloc(
 ){
 	efi_net_rx_buffer*buffer=zalloc(sizeof(*buffer));
 	if(!buffer)return EFI_OUT_OF_RESOURCES;
+	if(child->test_rx_failure==1){
+		child->test_rx_failure=0;
+		free(buffer);
+		return EFI_OUT_OF_RESOURCES;
+	}
 	efi_status status=efi_event_create(domain,0,0,0,0,&buffer->event);
 	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_event_pin(domain,buffer->event,&buffer->signal);
 	if(status!=EFI_SUCCESS)goto fail;
+	if(child->test_rx_failure==2){
+		child->test_rx_failure=0;
+		status=EFI_OUT_OF_RESOURCES;
+		goto fail;
+	}
 	status=efi_domain_allocate_pool(domain,efi_bs_data,size,&buffer->pool);
 	if(status!=EFI_SUCCESS)goto fail;
 	list_obj_add(&child->rx_buffers,&buffer->node);

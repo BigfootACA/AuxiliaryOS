@@ -4,6 +4,7 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -125,8 +126,9 @@ static void test_registration_validation(void)
 	sim.channels[0].scale.den = 0;
 	check_invalid_registration(&sim, "reject zero scale denominators");
 	sim.channels[0].scale.den = 1;
+	sim.channels[0].offset = 0;
 	sim.sensor.ops = &missing_ops;
-	check_invalid_registration(&sim, "reject providers without read operations");
+	check_invalid_registration(&sim, "reject processed-only providers without read operations");
 	sim.channels[0].flags = SENSOR_CH_OUTPUT;
 	sim.sensor.ops = ops;
 	missing_ops = *ops;
@@ -250,6 +252,19 @@ static void test_combined_raw_processed(void)
 	      "combined channels retain the provider raw sample");
 	check(sensor_channel_read(channel, &micro) == 0 && micro == 4,
 	      "combined channels expose transformed micro-SI");
+	sim.channels[0].offset=INT64_MIN;
+	sim.channels[0].scale.num=INT64_MIN;
+	sim.channels[0].scale.den=1;
+	sim.raw[0]=INT64_MIN;
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
+		"positive int128 overflow saturates toward INT64_MAX");
+	sim.raw[0]=INT64_MIN+1;
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
+		"neighbor of int128 overflow saturates toward INT64_MAX");
+	sim.channels[0].scale.den=-1;
+	sim.raw[0]=INT64_MIN;
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MIN,
+		"negative denominator reverses overflow saturation");
 	sensor_channel_put(channel);
 done:
 	sensor_sim_destroy(&sim, &dt);
@@ -565,6 +580,35 @@ static bool join_finished_worker(task *worker, completion *done)
 	return true;
 }
 
+typedef struct delayed_join_state{
+	completion done;
+	bool finished;
+}delayed_join_state;
+
+static int delayed_join_worker(void*arg){
+	delayed_join_state*state=arg;
+	task_msleep(2200);
+	__atomic_store_n(&state->finished,true,__ATOMIC_RELEASE);
+	complete(&state->done);
+	return 0;
+}
+
+static void test_join_timeout(void){
+	delayed_join_state state={0};
+	completion_init(&state.done,"sensor-delayed-join");
+	task*worker=task_create_kernel_ex("sensor-delayed-join",delayed_join_worker,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start a delayed sensor fixture worker");
+		if(worker)task_free(worker);
+		return;
+	}
+	bool timely=join_finished_worker(worker,&state.done);
+	bool finished=__atomic_load_n(&state.finished,__ATOMIC_ACQUIRE);
+	check(!timely&&finished,"timeout joins the worker before releasing its stack fixture");
+	if(!finished)task_join(worker,NULL);
+}
+
 static void test_concurrent_unregister(void)
 {
 	struct sensor_sim sim = {0};
@@ -684,6 +728,11 @@ static int sensor_core_selftest(void)
 		goto done;
 	}
 	consumer.of = dt->consumer;
+	check(dt->provider.node!=dt->consumer.node&&
+		fdt_path_offset(dt->tree,"/sensor-provider")==dt->provider.node&&
+		fdt_path_offset(dt->tree,"/sensor-consumer")==dt->consumer.node&&
+		fdt_get_phandle(dt->tree,dt->provider.node)==1,
+		"Device Tree resolves distinct provider and consumer nodes");
 	check(!sensor_channel_get_index(&consumer, 0) &&
 	      errno == EPROBE_DEFER,
 	      "reject unregistered providers");
@@ -731,6 +780,7 @@ static int sensor_core_selftest(void)
 	test_failures();
 	test_zero_cells();
 	test_blocked_provider_operations();
+	test_join_timeout();
 	test_concurrent_unregister();
 	goto log;
 done:

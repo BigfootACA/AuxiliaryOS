@@ -275,6 +275,12 @@ static efi_status ip4_rx_build(
 	return EFI_SUCCESS;
 }
 
+efi_status efi_net_test_ip4_rx_build(
+	efi_domain*domain,efi_net_child*child,uintn_t token,const uint8_t*packet,size_t length
+){
+	return ip4_rx_build(domain,child,token,packet,length);
+}
+
 static efi_status ip4_rx_try(efi_domain*domain,efi_net_child*child){
 	efi_net_request*request=efi_net_request_head(&child->rx_queue);
 	if(!request)return EFI_SUCCESS;

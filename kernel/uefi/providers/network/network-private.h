@@ -211,6 +211,7 @@ typedef struct efi_net_child{
 	uintn_t arp_event_handle;
 	efi_domain_event*arp_event;
 	bool arp_pending;
+	unsigned test_rx_failure;
 	efi_net_request_queue rx_queue;
 	efi_net_request_queue tx_queue;
 	efi_net_request_queue connect_queue;
@@ -358,6 +359,9 @@ extern bool efi_net_request_retry(efi_net_request_queue*queue);
 extern efi_status efi_net_rx_alloc(
 	efi_domain*domain,efi_net_child*child,size_t size,
 	uintn_t*pool,uintn_t*signal
+);
+extern efi_status efi_net_test_ip4_rx_build(
+	efi_domain*domain,efi_net_child*child,uintn_t token,const uint8_t*packet,size_t length
 );
 extern void efi_net_rx_recycle(efi_domain*domain,efi_net_child*child);
 extern void efi_net_rx_discard(efi_domain*domain,efi_net_child*child,uintn_t pool);
