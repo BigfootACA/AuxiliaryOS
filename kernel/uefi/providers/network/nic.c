@@ -232,20 +232,24 @@ efi_status efi_net_rx_alloc(
 ){
 	efi_net_rx_buffer*buffer=zalloc(sizeof(*buffer));
 	if(!buffer)return EFI_OUT_OF_RESOURCES;
+#ifdef CONFIG_SELFTEST
 	if(child->test_rx_failure==1){
 		child->test_rx_failure=0;
 		free(buffer);
 		return EFI_OUT_OF_RESOURCES;
 	}
+#endif
 	efi_status status=efi_event_create(domain,0,0,0,0,&buffer->event);
 	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_event_pin(domain,buffer->event,&buffer->signal);
 	if(status!=EFI_SUCCESS)goto fail;
+#ifdef CONFIG_SELFTEST
 	if(child->test_rx_failure==2){
 		child->test_rx_failure=0;
 		status=EFI_OUT_OF_RESOURCES;
 		goto fail;
 	}
+#endif
 	status=efi_domain_allocate_pool(domain,efi_bs_data,size,&buffer->pool);
 	if(status!=EFI_SUCCESS)goto fail;
 	list_obj_add(&child->rx_buffers,&buffer->node);
@@ -337,27 +341,72 @@ static void child_routes_clear(efi_net_child*child){
 	child->route_count=0;
 }
 
-size_t efi_net_route_list(efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity){
-	size_t written=0,total=0,count=0;
-	if(ipv4_route_snapshot(NULL,0,&written,&total))return 0;
-	if(!total)return 0;
-	ipv4_route_info*routes=malloc(total*sizeof(*routes));
-	if(!routes)return 0;
-	if(ipv4_route_snapshot(routes,total,&written,&total)){
+efi_status efi_net_route_snapshot(
+	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity,size_t*written,size_t*total
+){
+	if(written)*written=0;
+	if(total)*total=0;
+	if(capacity&&!out)return EFI_INVALID_PARAMETER;
+#ifdef CONFIG_SELFTEST
+	if(out&&nic->test_route_fill)nic->test_route_fill(nic,out,capacity);
+#endif
+	size_t used=0,count=0,filled=0,all=0;
+	size_t limit=IPV4_ADDRESS_MAX+IPV4_ROUTE_MAX;
+	ipv4_route_info*routes=malloc(limit*sizeof(*routes));
+	if(!routes)return EFI_OUT_OF_RESOURCES;
+	if(ipv4_route_snapshot(routes,limit,&filled,&all)){
 		free(routes);
-		return 0;
+		return EFI_DEVICE_ERROR;
 	}
-	for(size_t i=0;i<written;i++){
+	if(filled!=all){
+		free(routes);
+		return EFI_BUFFER_TOO_SMALL;
+	}
+	for(size_t i=0;i<filled;i++){
 		if(routes[i].ifindex!=nic->ifindex)continue;
-		if(out&&count<capacity){
-			memcpy(out[count].subnet_address.Addr,&routes[i].destination,sizeof(uint32_t));
-			memcpy(out[count].subnet_mask.Addr,&routes[i].netmask,sizeof(uint32_t));
-			memcpy(out[count].gateway_address.Addr,&routes[i].gateway,sizeof(uint32_t));
+		if(out&&used<capacity){
+			memcpy(out[used].subnet_address.Addr,&routes[i].destination,sizeof(uint32_t));
+			memcpy(out[used].subnet_mask.Addr,&routes[i].netmask,sizeof(uint32_t));
+			memcpy(out[used].gateway_address.Addr,&routes[i].gateway,sizeof(uint32_t));
+			used++;
 		}
 		count++;
 	}
 	free(routes);
-	return count;
+	if(written)*written=used;
+	if(total)*total=count;
+#ifdef CONFIG_SELFTEST
+	if(!out&&nic->test_route_resize){
+		void(*resize)(efi_net_nic*)=nic->test_route_resize;
+		nic->test_route_resize=NULL;
+		resize(nic);
+	}
+#endif
+	return count>capacity?EFI_BUFFER_TOO_SMALL:EFI_SUCCESS;
+}
+
+size_t efi_net_route_list(efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity){
+	size_t written=0,total=0;
+	efi_status status=efi_net_route_snapshot(nic,out,capacity,&written,&total);
+	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return 0;
+	return out?written:total;
+}
+
+efi_status efi_net_route_pool(efi_domain*domain,efi_net_nic*nic,uintn_t*pool,size_t*count){
+	size_t capacity=0;
+	*pool=0;*count=0;
+	efi_status status=efi_net_route_snapshot(nic,NULL,0,NULL,&capacity);
+	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return status;
+	if(capacity){
+		status=efi_domain_allocate_pool(domain,efi_bs_data,capacity*sizeof(efi_ip4_route_table),pool);
+		if(status!=EFI_SUCCESS)return status;
+	}
+	status=efi_net_route_snapshot(nic,*pool?(void*)mm_phys_to_virt(*pool):NULL,capacity,count,NULL);
+	if(status!=EFI_SUCCESS||!*count){
+		if(*pool)(void)efi_domain_free_pool(domain,*pool);
+		*pool=0;*count=0;
+	}
+	return status;
 }
 
 efi_status efi_net_test_route_snapshot(

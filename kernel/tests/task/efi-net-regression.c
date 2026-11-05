@@ -14,6 +14,10 @@ typedef struct net_fixture{
 	net_device*dev;
 	uintn_t memory,event;
 	unsigned sent;
+	unsigned route_target;
+	bool route_changed;
+	uint8_t*route_buffer;
+	size_t route_capacity;
 }net_fixture;
 
 static unsigned passed,failed;
@@ -202,6 +206,17 @@ static void test_route_capacity(void){
 	struct{efi_ip4_route_table entry;uint64_t canary;}out={.canary=0x123456789abcdef0ULL};
 	check(efi_net_route_list(&f->nic,&out.entry,1)==1&&out.canary==0x123456789abcdef0ULL,
 		"bounded route snapshot returns only initialized entries");
+	size_t written=SIZE_MAX,total=0;
+	check(efi_net_route_snapshot(&f->nic,NULL,0,&written,&total)==EFI_BUFFER_TOO_SMALL&&
+		!written&&total==2,"route sizing reports incomplete capacity with no written entries");
+	memset(&out.entry,0xa5,sizeof(out.entry));
+	check(efi_net_route_snapshot(&f->nic,&out.entry,1,&written,&total)==EFI_BUFFER_TOO_SMALL&&
+		written==1&&total==2&&out.canary==0x123456789abcdef0ULL,
+		"route snapshot itself rejects truncation and bounds written entries and canary");
+	efi_ip4_route_table expected={0};
+	memcpy(expected.subnet_address.Addr,&route.destination,4);
+	memcpy(expected.subnet_mask.Addr,&route.netmask,4);
+	check(!memcmp(&out.entry,&expected,sizeof(expected)),"incomplete snapshot initializes every written route field");
 	(void)ipv4_route_delete_owned(&route,123);
 	route.destination=htonl(0x0a010100);
 	(void)ipv4_route_delete_owned(&route,123);
@@ -213,6 +228,124 @@ static efi_status routes(net_fixture*f,unsigned kind,bool remove){
 	if(kind==EFI_NET_CHILD_IP4)return efi_net_ip4(f->domain,f->child,EFI_NET_IP4_ROUTES,args);
 	if(kind==EFI_NET_CHILD_UDP4)return efi_net_udp4(f->domain,f->child,EFI_NET_UDP4_ROUTES,args);
 	return efi_net_tcp4(f->domain,f->child,EFI_NET_TCP4_ROUTES,args);
+}
+
+static void resize_routes(efi_net_nic*nic){
+	net_fixture*f=nic->dev->private;
+	ipv4_route_info route={.ifindex=nic->ifindex,.netmask=htonl(0xffffff00),.flags=RTF_UP};
+	f->route_changed=true;
+	for(unsigned i=0;i<3;i++){
+		route.destination=htonl(0x0a030100+i*256);
+		(void)ipv4_route_delete_owned(&route,123);
+		if(i<f->route_target&&ipv4_route_add_owned(&route,123))f->route_changed=false;
+	}
+}
+
+static efi_status route_output(net_fixture*f,unsigned kind){
+	uintn_t output=f->memory+512;
+	if(!kind){
+		uint64_t args[]={f->nic.config_interface,efi_ip4_config2_data_type_interface_info,f->memory+64,output};
+		return efi_net_config(f->domain,&f->nic,EFI_NET_CONFIG_GET_DATA,args);
+	}
+	uint64_t args[]={f->child->backing,0,0,0,0,0};
+	args[kind]=output;
+	if(kind==1)return efi_net_ip4(f->domain,f->child,EFI_NET_IP4_GET_MODE_DATA,args);
+	if(kind==2)return efi_net_udp4(f->domain,f->child,EFI_NET_UDP4_GET_MODE_DATA,args);
+	return efi_net_tcp4(f->domain,f->child,EFI_NET_TCP4_GET_MODE_DATA,args);
+}
+
+static void poison_routes(efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity){
+	net_fixture*f=nic->dev->private;
+	f->route_buffer=(void*)out;
+	f->route_capacity=capacity;
+	memset(out,0xa5,capacity*sizeof(*out)+16);
+}
+
+static void test_route_resize(void){
+	static const unsigned before[]={1,3,1,0},after[]={3,1,0,3};
+	for(unsigned kind=0;kind<4;kind++)for(unsigned trial=0;trial<ARRAY_SIZE(before);trial++){
+		net_fixture*f=fixture_new(kind?kind-1:EFI_NET_CHILD_IP4);
+		if(!check(f!=NULL,"construct route resize output fixture"))return;
+		f->route_target=before[trial];
+		resize_routes(&f->nic);
+		uintn_t*size=(void*)mm_phys_to_virt(f->memory+64);
+		size_t header=kind?sizeof(efi_ip4_mode_data):sizeof(efi_ip4_config2_interface_info);
+		size_t capacity=header+before[trial]*sizeof(efi_ip4_route_table);
+		*size=capacity;
+		uint8_t*output=(void*)mm_phys_to_virt(f->memory+512);
+		memset(output,0xa5,512);
+		f->route_target=after[trial];
+		f->route_changed=false;
+		f->nic.test_route_resize=resize_routes;
+		if(kind)f->nic.test_route_fill=poison_routes;
+		efi_status status=route_output(f,kind);
+		log_info("route resize API %u: %u -> %u status %lx",kind,before[trial],after[trial],(unsigned long)status);
+		check(f->route_changed&&!f->nic.test_route_resize,"resize routes after sizing before filling each output");
+		if(after[trial]>before[trial]){
+			check(status==EFI_BUFFER_TOO_SMALL,"route growth rejects an incomplete configuration or mode snapshot");
+			bool untouched=true;
+			for(size_t i=0;i<512;i++)if(output[i]!=0xa5)untouched=false;
+			check(untouched,"route growth leaves output and adjacent canary untouched");
+			if(kind&&f->route_buffer){
+				bool canary=true;
+				for(size_t i=f->route_capacity*sizeof(efi_ip4_route_table);
+					i<f->route_capacity*sizeof(efi_ip4_route_table)+16;i++)
+					if(f->route_buffer[i]!=0xa5)canary=false;
+				check(canary,"route growth preserves the bounded mode allocation canary");
+			}
+			if(!kind)check(*size==header+after[trial]*sizeof(efi_ip4_route_table),
+				"route growth reports the complete required interface size");
+			if(status!=EFI_BUFFER_TOO_SMALL)goto cleanup;
+			*size=header+after[trial]*sizeof(efi_ip4_route_table);
+			status=route_output(f,kind);
+		}
+		if(check(status==EFI_SUCCESS,"route resize or retry returns a complete output")){
+			size_t count;
+			uintn_t table;
+			if(kind){
+				efi_ip4_mode_data*mode=(void*)output;
+				count=mode->route_count;table=(uintn_t)mode->route_table;
+			}else{
+				efi_ip4_config2_interface_info*info=(void*)output;
+				count=info->route_table_size/sizeof(efi_ip4_route_table);table=(uintn_t)info->route_table;
+				check(info->route_table_size==after[trial]*sizeof(efi_ip4_route_table)&&
+					*size==header+info->route_table_size,"interface route_table_size matches exactly the filled bytes");
+			}
+			bool entries=count==after[trial]&&!!table==!!count;
+			unsigned seen=0;
+			if(entries&&table){
+				efi_ip4_route_table*entry=(void*)mm_phys_to_virt(table);
+				for(size_t i=0;i<count;i++){
+					uint32_t destination,mask,gateway;
+					memcpy(&destination,entry[i].subnet_address.Addr,4);
+					memcpy(&mask,entry[i].subnet_mask.Addr,4);
+					memcpy(&gateway,entry[i].gateway_address.Addr,4);
+					unsigned index=(ntohl(destination)-0x0a030100)/256;
+					if(index>=after[trial]||destination!=htonl(0x0a030100+index*256)||
+						mask!=htonl(0xffffff00)||gateway||(seen&(1U<<index)))entries=false;
+					else seen|=1U<<index;
+				}
+			}
+			check(entries&&seen==((1U<<after[trial])-1),"route count and every published entry match the resized table");
+			bool canary=true;
+			size_t end=header+(kind?0:after[trial]*sizeof(efi_ip4_route_table));
+			for(size_t i=end;i<512;i++)if(output[i]!=0xa5)canary=false;
+			check(canary,"route output preserves every byte beyond the published data");
+			if(kind&&f->route_buffer){
+				canary=true;
+				for(size_t i=after[trial]*sizeof(efi_ip4_route_table);
+					i<f->route_capacity*sizeof(efi_ip4_route_table)+16;i++)
+					if(f->route_buffer[i]!=0xa5)canary=false;
+				check(canary,"mode route fill preserves its unused tail and allocation canary");
+			}
+			if(kind&&table)(void)efi_domain_free_pool(f->domain,table);
+		}
+	cleanup:
+		f->nic.test_route_resize=NULL;
+		f->route_target=0;
+		resize_routes(&f->nic);
+		fixture_free(f);
+	}
 }
 
 static void test_route_lifetime(void){
@@ -296,6 +429,7 @@ static int net_regression(void){
 	test_ip4_layout();
 	test_queued_transmit();
 	test_route_capacity();
+	test_route_resize();
 	test_route_lifetime();
 	test_udp_rx_failure();
 	test_arp_retry();

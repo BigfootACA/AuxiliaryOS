@@ -129,14 +129,13 @@ static efi_tcp4_connection_state tcp4_state(efi_net_child*child){
 
 static efi_status tcp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t*args){
 	if(!child->configured)return EFI_NOT_STARTED;
-	size_t count=efi_net_route_list(child->nic,NULL,0);
+	size_t count=0;
 	efi_ip4_mode_data mode={0};
 	efi_ip4_mode_data*ip4=&mode;
 	uintn_t routes=0;
 	efi_status status=EFI_SUCCESS;
-	if(count&&args[3]){
-		status=efi_domain_allocate_pool(domain,efi_bs_data,
-			count*sizeof(efi_ip4_route_table),&routes);
+	if(args[3]){
+		status=efi_net_route_pool(domain,child->nic,&routes,&count);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	ip4->is_started=child->configured;
@@ -146,13 +145,7 @@ static efi_status tcp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	ip4->config_data.use_default_address=child->tcp4_config.access_point.use_default_address;
 	ip4->config_data.time_to_live=child->tcp4_config.time_to_live;
 	ip4->route_count=(uint32_t)count;
-	if(count&&routes){
-		ip4->route_table=(void*)routes;
-		if(!efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count)){
-			status=EFI_DEVICE_ERROR;
-			goto done;
-		}
-	}
+	ip4->route_table=(void*)routes;
 	efi_tcp4_connection_state state=tcp4_state(child);
 	if(args[1]&&(status=tcp4_write(domain,args[1],&state,sizeof(state)))!=EFI_SUCCESS)goto done;
 	if(args[2]&&(status=tcp4_write(domain,args[2],&child->tcp4_config,

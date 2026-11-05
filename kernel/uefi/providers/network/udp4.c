@@ -121,14 +121,13 @@ fail:
 }
 
 static efi_status udp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t*args){
-	size_t count=efi_net_route_list(child->nic,NULL,0);
+	size_t count=0;
 	efi_ip4_mode_data mode={0};
 	efi_ip4_mode_data*ip4=&mode;
 	uintn_t routes=0;
 	efi_status status=EFI_SUCCESS;
-	if(count&&args[2]){
-		status=efi_domain_allocate_pool(domain,efi_bs_data,
-			count*sizeof(efi_ip4_route_table),&routes);
+	if(args[2]){
+		status=efi_net_route_pool(domain,child->nic,&routes,&count);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	ip4->is_started=child->configured;
@@ -138,15 +137,7 @@ static efi_status udp4_mode(efi_domain*domain,efi_net_child*child,const uint64_t
 	ip4->config_data.use_default_address=child->udp4_config.use_default_address;
 	ip4->config_data.time_to_live=child->udp4_config.time_to_live;
 	ip4->route_count=(uint32_t)count;
-	if(count&&routes){
-		ip4->route_table=(void*)routes;
-		size_t actual=efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count);
-		if(!actual){
-			status=EFI_DEVICE_ERROR;
-			goto done;
-		}
-		ip4->route_count=(uint32_t)actual;
-	}
+	ip4->route_table=(void*)routes;
 	if(args[1]&&(status=udp4_write(domain,args[1],&child->udp4_config,sizeof(child->udp4_config)))!=EFI_SUCCESS)
 		goto done;
 	if(args[2]&&(status=udp4_write(domain,args[2],ip4,sizeof(*ip4)))!=EFI_SUCCESS)goto done;

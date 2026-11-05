@@ -105,14 +105,13 @@ fail:
 }
 
 static efi_status ip4_mode(efi_domain*domain,efi_net_child*child,const uint64_t*args){
-	size_t count=efi_net_route_list(child->nic,NULL,0);
+	size_t count=0;
 	efi_ip4_mode_data local={0};
 	efi_ip4_mode_data*mode=&local;
 	uintn_t routes=0;
 	efi_status status=EFI_SUCCESS;
-	if(count&&args[1]){
-		status=efi_domain_allocate_pool(domain,efi_bs_data,
-			count*sizeof(efi_ip4_route_table),&routes);
+	if(args[1]){
+		status=efi_net_route_pool(domain,child->nic,&routes,&count);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	mode->is_started=child->configured;
@@ -120,15 +119,7 @@ static efi_status ip4_mode(efi_domain*domain,efi_net_child*child,const uint64_t*
 	mode->config_data=child->ip4_config;
 	mode->is_configured=ipv4_address_on_device(child->nic->dev,child->station_address);
 	mode->route_count=(uint32_t)count;
-	if(count&&routes){
-		mode->route_table=(void*)routes;
-		size_t actual=efi_net_route_list(child->nic,(efi_ip4_route_table*)mm_phys_to_virt(routes),count);
-		if(!actual){
-			(void)efi_domain_free_pool(domain,routes);
-			return EFI_DEVICE_ERROR;
-		}
-		mode->route_count=(uint32_t)actual;
-	}
+	mode->route_table=(void*)routes;
 	if(args[1]&&ip4_write(domain,args[1],mode,sizeof(*mode))!=EFI_SUCCESS)goto invalid;
 	if(routes&&args[1]){
 		status=ip4_write(domain,args[1]+offsetof(efi_ip4_mode_data,route_table),

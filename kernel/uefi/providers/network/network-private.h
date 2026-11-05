@@ -211,7 +211,9 @@ typedef struct efi_net_child{
 	uintn_t arp_event_handle;
 	efi_domain_event*arp_event;
 	bool arp_pending;
+#ifdef CONFIG_SELFTEST
 	unsigned test_rx_failure;
+#endif
 	efi_net_request_queue rx_queue;
 	efi_net_request_queue tx_queue;
 	efi_net_request_queue connect_queue;
@@ -278,6 +280,10 @@ typedef struct efi_net_nic{
 	bool vlan_owned[EFI_NET_VLAN_MAX];
 	char vlan_name[EFI_NET_VLAN_MAX][NETDEV_NAME_LEN];
 	size_t vlan_count;
+#ifdef CONFIG_SELFTEST
+	void(*test_route_resize)(struct efi_net_nic*nic);
+	void(*test_route_fill)(struct efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity);
+#endif
 }efi_net_nic;
 
 typedef struct efi_net_state{
@@ -376,6 +382,11 @@ extern bool efi_net_mac_unicast(const uint8_t*mac);
 extern size_t efi_net_route_list(
 	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity
 );
+/* written is bounded by capacity; total includes uncopied routes. */
+extern efi_status efi_net_route_snapshot(
+	efi_net_nic*nic,efi_ip4_route_table*out,size_t capacity,size_t*written,size_t*total
+);
+extern efi_status efi_net_route_pool(efi_domain*domain,efi_net_nic*nic,uintn_t*pool,size_t*count);
 
 static inline uintn_t efi_net_stub(efi_net_state*state,unsigned method){
 	return state->stubs+(uintn_t)method*EFI_PROVIDER_STUB_SIZE;

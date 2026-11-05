@@ -69,17 +69,21 @@ static efi_status config_get_interface(efi_domain*domain,efi_net_nic*nic,uintn_t
 	efi_status status=config_get_size(domain,size_address,&size);
 	if(status!=EFI_SUCCESS)return status;
 	config_interface(nic,&info);
-	size_t count=efi_net_route_list(nic,NULL,0);
-	uintn_t required=sizeof(info)+count*sizeof(efi_ip4_route_table);
-	info.route_table_size=(uint32_t)(count*sizeof(efi_ip4_route_table));
+	size_t count=0,total=0,capacity=0;
+	status=efi_net_route_snapshot(nic,NULL,0,NULL,&capacity);
+	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return status;
+	uintn_t required=sizeof(info)+capacity*sizeof(efi_ip4_route_table);
 	if(!data||size<required)return config_small(domain,size_address,required);
-	efi_ip4_route_table*routes=count?malloc(count*sizeof(*routes)):NULL;
-	if(count&&!routes)return EFI_OUT_OF_RESOURCES;
-	count=efi_net_route_list(nic,routes,count);
-	if(!count&&required!=sizeof(info)){
-		free(routes);
-		return EFI_DEVICE_ERROR;
+	efi_ip4_route_table*routes=capacity?malloc(capacity*sizeof(*routes)):NULL;
+	if(capacity&&!routes)return EFI_OUT_OF_RESOURCES;
+	status=efi_net_route_snapshot(nic,routes,capacity,&count,&total);
+	if(status==EFI_BUFFER_TOO_SMALL){
+		status=config_small(domain,size_address,sizeof(info)+total*sizeof(*routes));
+		goto out;
 	}
+	if(status!=EFI_SUCCESS)goto out;
+	required=sizeof(info)+count*sizeof(*routes);
+	info.route_table_size=(uint32_t)(count*sizeof(*routes));
 	info.route_table=count?(void*)(data+sizeof(info)):NULL;
 	if((status=config_copy(domain,data,&info,sizeof(info)))!=EFI_SUCCESS)goto out;
 	if(count&&(status=config_copy(domain,data+sizeof(info),routes,count*sizeof(*routes)))!=EFI_SUCCESS)
