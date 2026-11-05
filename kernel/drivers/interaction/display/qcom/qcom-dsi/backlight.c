@@ -20,7 +20,7 @@ static int dsi_backlight_set(backlight_device*backlight,unsigned brightness){
 		return backlight_enable(d->wled);
 	}
 	if(!d->host.ops||!d->host.ops->transfer_flags)return ENOTSUP;
-	if(d->bl_big_endian&&!brightness){
+	if(!brightness&&dsi_property_present(&d->downstream_panel,"qcom,mdss-dsi-bl-dcs-type-ss")){
 		const uint8_t dim[]={0x53,0x20};
 		r=d->host.ops->transfer_flags(&d->host,d->channel,0x15,dim,sizeof(dim),NULL,0,MIPI_DSI_MSG_USE_LPM);
 		if(r!=(int)sizeof(dim))return r<0?-r:EIO;

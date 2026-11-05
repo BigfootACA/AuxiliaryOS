@@ -497,6 +497,10 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		check(!dsi_downstream_panel_enable(d)&&transfer.count==4&&
 			transfer.first[3]==0x51&&transfer.second[3]==0x06&&transfer.third[3]==0xdd,
 			"send scaled inverted DBV brightness high byte first");
+		transfer.count=0;
+		check(!backlight_set_brightness(&d->backlight,0)&&transfer.count==1&&
+			transfer.first[0]==0x51&&!transfer.second[0]&&!transfer.third[0],
+			"inverted DBV blanking does not enable SS dimming commands");
 		check(!dsi_downstream_panel_disable(d)&&!dsi_downstream_backlight_release(d),
 			"release inverted DBV backlight");
 		check(!fdt_delprop(tree,panel,"qcom,mdss-dsi-bl-inverted-dbv"),
