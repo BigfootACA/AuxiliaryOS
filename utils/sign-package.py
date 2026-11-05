@@ -33,7 +33,9 @@ def main():
         for entry in package.infolist():
             if entry.create_system != 3:
                 parser.error("package entries must have Unix attributes")
-            name = entry.filename.encode("utf-8")
+            if not entry.filename.isascii():
+                parser.error("package entry names must be ASCII")
+            name = entry.filename.encode("ascii")
             data = package.read(entry)
             transcript += struct.pack("<IIQ", len(name), entry.external_attr, len(data))
             transcript += name + hashlib.sha256(data).digest()

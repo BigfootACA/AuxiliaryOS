@@ -186,10 +186,11 @@ int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,c
 	if(!entries.path||!entries.directory){errno=ENOMEM;goto done;}
 	for(zip_uint64_t i=0;i<(zip_uint64_t)count;i++){
 		zip_stat_t status;zip_uint8_t opsys=0;zip_uint32_t attributes=0;
-		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_GUESS);
+		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_RAW);
 		bool directory;
 		if(!name||zip_stat_index(archive,i,ZIP_FL_UNCHANGED,&status)<0||
 		   !(status.valid&ZIP_STAT_SIZE)||status.size>PKGD_ENTRY_MAX){errno=EFBIG;goto done;}
+		for(const unsigned char*p=(const void*)name;*p;p++)if(*p>=128){errno=EINVAL;goto done;}
 		if(zipfs_name_normalize(name,strlen(name),entries.path[i],sizeof(entries.path[i]),&directory)!=0){errno=EINVAL;goto done;}
 		if(!path_depth_ok(entries.path[i])){errno=EINVAL;goto done;}
 		if(zip_file_get_external_attributes(archive,i,ZIP_FL_UNCHANGED,&opsys,&attributes)<0){errno=EINVAL;goto done;}

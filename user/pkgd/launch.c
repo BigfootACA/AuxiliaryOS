@@ -112,9 +112,8 @@ static void package_cleanup(void*opaque){
 }
 static void package_build(lv_obj_t*screen,void*opaque){
 	package_ui*ui=opaque;aux_lv_script_ui_diag diag;
-	ui->engine=(script){.bus=-1};
+	ui->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&ui->engine)<0){ui->failed=true;return;}
-	script_set_restricted(&ui->engine,true);
 	ui->ui=aux_lv_script_ui_load(&ui->engine,screen,ui->xml,ui->length,
 		"package.xml",NULL,0,NULL,&diag);
 	if(!ui->ui){ui->failed=true;package_cleanup(ui);return;}
@@ -134,8 +133,10 @@ static int run_activity(int package_root,const char*activity_path,const char*req
 	activity=mxmlFindElement(tree,tree,"SimpleInitActivity",NULL,NULL,MXML_DESCEND_FIRST);
 	node=activity?mxmlFindElement(activity,activity,"Name",NULL,NULL,MXML_DESCEND_FIRST):NULL;
 	const char*name=node?mxmlGetOpaque(node):NULL;if(requested&&requested[0]&&(!name||strcmp(name,requested))){mxmlDelete(tree);errno=ENOENT;return -1;}
-	node=activity?mxmlFindElement(activity,activity,"LayoutFile",NULL,NULL,MXML_DESCEND_FIRST):NULL;const char*layout_name=node?mxmlGetOpaque(node):NULL;mxmlDelete(tree);if(!layout_name||layout_name[0]!='/')return -1;
+	node=activity?mxmlFindElement(activity,activity,"LayoutFile",NULL,NULL,MXML_DESCEND_FIRST):NULL;const char*layout_name=node?mxmlGetOpaque(node):NULL;
+	if(!layout_name||layout_name[0]!='/'){mxmlDelete(tree);return -1;}
 	snprintf(layout_path,sizeof(layout_path),"%s",layout_name);
+	mxmlDelete(tree);
 	if(read_package(package_root,layout_path,&layout,&layout_len)<0)return -1;
 	if(convert_layout(layout,&converted,&converted_len,&ui)<0){free(layout);package_cleanup(&ui);return -1;}
 	free(layout);ui.xml=converted;ui.length=converted_len;
@@ -149,6 +150,7 @@ int apphost_main(int argc,char**argv){uid_t uid;gid_t gid;
 	if(argc!=6){fprintf(stderr,"Usage: pkgd apphost ZIPFS_FD ACTIVITY_PATH ID UID GID\n");return 2;}
 	int zipfs=atoi(argv[1]);
 	uid=(uid_t)strtoul(argv[4],NULL,10);gid=(gid_t)strtoul(argv[5],NULL,10);
-	if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)return 1;
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||getuid()!=uid||geteuid()!=uid||
+	   getgid()!=gid||getegid()!=gid)return 1;
 	return run_activity(zipfs,argv[2],argv[3])<0?1:0;
 }

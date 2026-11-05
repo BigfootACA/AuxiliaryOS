@@ -129,7 +129,7 @@ static int authenticate_fixture(const char*name){
 	struct stat st;void*data=NULL;int fd=open(fixture(name),O_RDONLY|O_CLOEXEC),bus=-1,result=-1;
 	if(fd<0||fstat(fd,&st)<0||st.st_size<=0||st.st_size>PKGD_ARCHIVE_MAX)goto done;
 	if(!(data=malloc((size_t)st.st_size))||read(fd,data,(size_t)st.st_size)!=st.st_size)goto done;
-	if((bus=ipcbus_create())>=0)result=pkgd_archive_authenticate(bus,data,(size_t)st.st_size);
+	if((bus=ipcbus_create())>=0)result=pkgd_archive_authenticate(bus,data,(size_t)st.st_size,NULL);
 done:
 	free(data);if(fd>=0)close(fd);if(bus>=0)ipcbus_destroy(bus);return result;
 }
@@ -429,6 +429,7 @@ static void fixture_tests(void){
 		"unsafe-depth.zip","unsafe-missing-icon.zip","unsafe-icon-dir.zip",
 		"unsafe-missing-activity.zip","unsafe-malformed-metadata.zip",
 		"unsafe-manifest-limit.zip",
+		"nonascii-utf8.zip","nonascii-cp437.zip",
 	};
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	for(size_t i=0;i<sizeof(hostile)/sizeof(hostile[0]);i++){
@@ -580,11 +581,13 @@ static int answer_prompt(int64_t id,int choice){
 
 static int child_exit(pid_t child);
 
-static bool prompt_wait(pid_t child,const char*title,const char*body,int64_t*out){
+static bool prompt_find(const char*title,const char*body,pid_t child,
+	volatile int*finished,int64_t*out){
 	const unsigned int timeout_ms = 620000, poll_ms = 50;
 	unsigned int elapsed = 0;
 
 	for (; elapsed < timeout_ms; elapsed += poll_ms) {
+		if(finished&&__atomic_load_n(finished,__ATOMIC_ACQUIRE))return false;
 		int bus=ipcbus_create();ipcbus_result reply={0};
 		if(bus>=0){
 			ipcbus_set_timeout(bus,1000);
@@ -605,13 +608,33 @@ static bool prompt_wait(pid_t child,const char*title,const char*body,int64_t*out
 			ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);
 		}
 		usleep(poll_ms*1000U);
-		int status,waited=waitpid(child,&status,WNOHANG);
-		if(waited==child){
-			child_exit(child);return false;
+		if(child>0){
+			int status,waited=waitpid(child,&status,WNOHANG);
+			if(waited==child){
+				child_exit(child);return false;
+			}
+			if(waited<0&&errno!=EINTR)return false;
 		}
-		if(waited<0&&errno!=EINTR)return false;
 	}
 	return false;
+}
+
+static bool prompt_wait(pid_t child,const char*title,const char*body,int64_t*out){
+	return prompt_find(title,body,child,NULL,out);
+}
+
+typedef struct prompt_operation{
+	int(*run)(void*);
+	void*opaque;
+	int result;
+	volatile int finished;
+}prompt_operation;
+
+static void*run_prompt_operation(void*opaque){
+	prompt_operation*operation=opaque;
+	operation->result=operation->run(operation->opaque);
+	__atomic_store_n(&operation->finished,1,__ATOMIC_RELEASE);
+	return NULL;
 }
 
 static pid_t spawn(char*const argv[]){
@@ -650,15 +673,18 @@ static int child_apps_call(const char*name,const char*id,const char*descriptor){
 	return child_exit(child);
 }
 
-static int service_install_fd(int fd){
+static int service_install_override(int fd,bool override){
 	int bus=ipcbus_create(),result=-1,saved=0;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(bus<0)return -1;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);ipcbus_write_map_end(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
+	ipcbus_write_key(&writer,"override");ipcbus_write_bool(&writer,override);ipcbus_write_map_end(&writer);
 	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)<0)saved=errno;
 	else if(reply.status<0)saved=-reply.status;else result=0;
 	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);errno=saved;return result;
 }
+
+static int service_install_fd(int fd){return service_install_override(fd,false);}
 
 static int package_status(const char*method,const char*id){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
@@ -687,6 +713,259 @@ static void authorization_tests(const char*source,bool installed){
 	check(child>0&&child_exit(child)==0,installed?
 		"another user cannot launch, stop, clear, remove, enumerate or change policy":
 		"unprivileged caller cannot grant itself trust or install without a role");
+}
+
+static void granted_owner_tests(const char*upgrade){
+	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
+	check(allowed&&security_set("/installers/1002",allowed)==0,"grant a second installer for ownership tests");
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(1002)<0||setuid(1002)<0)_exit(1);
+		int fd=open(upgrade,O_RDONLY|O_CLOEXEC);
+		bool ok=fd>=0&&service_install_fd(fd)<0&&errno==EACCES;
+		if(fd>=0)close(fd);
+		ok=ok&&package_status("Remove","hello-world")==-EACCES;
+		_exit(ok?0:1);
+	}
+	check(child>0&&child_exit(child)==0,"granted installer cannot remove or upgrade another owner's package");
+	check(denied&&security_set("/installers/1002",denied)==0,"revoke the second installer grant");
+	ipcbus_value_free(allowed);ipcbus_value_free(denied);
+}
+
+static void launch_integrity_tests(const char*source,const char*hash){
+	int bus=ipcbus_create();
+	check(bus>=0&&conf_delete(bus,PKGD_SECURITY_NS,"/keys/selftest")==0,
+		"remove the installed package signing key");
+	if(bus>=0)ipcbus_destroy(bus);
+	check(launch_status("hello-world","")==-EKEYREJECTED,"launch rejects a removed signing key");
+	check(security_setup(),"restore trust after launch revocation test");
+	char archive[PKGD_PATH_MAX];
+	snprintf(archive,sizeof(archive),PKGD_STORE "/pkg-%.16s/archive.zip",hash);
+	int fd=open(archive,O_WRONLY|O_TRUNC|O_CLOEXEC);
+	check(fd>=0&&overwrite_fd(fd,fixture("hello-world-v2.zip"))==0,
+		"replace the installed archive with a different valid signed package");
+	if(fd>=0)close(fd);
+	check(launch_status("hello-world","")==-EKEYREJECTED,"launch rejects an archive whose indexed hash differs");
+	fd=open(archive,O_WRONLY|O_TRUNC|O_CLOEXEC);
+	check(fd>=0&&overwrite_fd(fd,source)==0,"restore the installed archive");
+	if(fd>=0)close(fd);
+}
+
+static void app_identity_tests(const char*source){
+	uid_t runtime=pkgd_test_runtime();char path[64];
+	check(runtime>=PKGD_APP_UID_BASE&&runtime<PKGD_APP_UID_END&&runtime!=TEST_UID,
+		"package runtime identity differs from root and the human owner");
+	snprintf(path,sizeof(path),"/installers/%u",(unsigned)runtime);
+	ipcbus_value*allowed=ipcbus_value_bool(true);
+	check(allowed&&security_set(path,allowed)==0,"even an accidental installer grant cannot promote an app UID");
+	ipcbus_value_free(allowed);
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(runtime)<0||setuid(runtime)<0)_exit(1);
+		int fd=open(source,O_RDONLY|O_CLOEXEC);
+		bool ok=fd>=0&&service_install_fd(fd)<0&&errno==EACCES;
+		if(fd>=0)close(fd);
+		ok=ok&&package_status("Remove","hello-world")==-EACCES&&
+			package_status("Clear","hello-world")==-EACCES;
+		_exit(ok?0:1);
+	}
+	check(child>0&&child_exit(child)==0,"an app cannot install, remove or clear as its human owner");
+}
+
+static void clear_large_test(void){
+	bool ok=mkdir(PKGD_DATA,0755)==0||errno==EEXIST;
+	ok=ok&&(mkdir(PKGD_DATA "/hello-world",0700)==0||errno==EEXIST);
+	int dir=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_CLOEXEC),nested=-1;
+	for(unsigned i=0;ok&&dir>=0&&i<PKGD_ENTRY_COUNT_MAX+100;i++){
+		char name[32];snprintf(name,sizeof(name),"item-%u",i);
+		int fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		if(fd<0)ok=false;else close(fd);
+	}
+	if(dir>=0)nested=dup(dir);
+	for(unsigned i=0;ok&&nested>=0&&i<PKGD_PATH_DEPTH_MAX+10;i++){
+		if(mkdirat(nested,"nested",0700)<0){ok=false;break;}
+		int next=openat(nested,"nested",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		close(nested);nested=next;
+		if(next<0)ok=false;
+	}
+	if(nested>=0)close(nested);
+	if(dir>=0){ok=ok&&symlinkat(PKGD_INDEX,dir,"outside")==0;close(dir);}else ok=false;
+	check(ok,"create app data exceeding archive count and depth limits");
+	check(package_status("Clear","hello-world")==0&&access(PKGD_DATA "/hello-world",F_OK)<0&&
+		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
+}
+
+static bool other_key_setup(void){
+	char pem[2048];int fd=open(fixture("other.pem"),O_RDONLY|O_CLOEXEC);
+	ssize_t length=fd<0?-1:read(fd,pem,sizeof(pem)-1);
+	if(fd>=0)close(fd);
+	if(length<=0)return false;
+	pem[length]=0;ipcbus_value*key=ipcbus_value_string(pem);
+	bool ok=key&&security_set("/keys/other",key)==0;ipcbus_value_free(key);return ok;
+}
+
+typedef struct install_as_request{
+	uid_t uid;
+	gid_t gid;
+	int fd;
+}install_as_request;
+
+static int install_as(void*opaque){
+	install_as_request*request=opaque;
+	return pkgd_test_install_as(request->uid,request->gid,request->fd);
+}
+
+typedef struct remove_as_request{
+	uid_t uid;
+	const char*id;
+}remove_as_request;
+
+static int remove_as(void*opaque){
+	remove_as_request*request=opaque;
+	return pkgd_test_remove_as(request->uid,request->id);
+}
+
+static void running_instance_tests(const char*first,const char*hash){
+	char subject[256];pthread_t thread;prompt_operation operation={0};
+	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
+	uid_t original_runtime,restored_runtime;pid_t pid=-1;
+	int fd=-1;bool started=false,asked=false;int64_t prompt=0;
+	install_as_request install={.uid=TEST_UID,.gid=TEST_GID};
+	remove_as_request remove={.uid=TEST_UID,.id="hello-world"};
+	check(allowed&&security_set("/installers/1002",allowed)==0,
+		"grant a second installer for running-instance replacement");
+	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash)>=(int)sizeof(subject)){
+		check(0,"format running-instance install subject");goto done;
+	}
+	fd=open(first,O_RDONLY|O_CLOEXEC);install.fd=fd;
+	operation=(prompt_operation){.run=install_as,.opaque=&install};
+	started=fd>=0&&!pthread_create(&thread,NULL,run_prompt_operation,&operation);
+	check(started,"start the first owner's package install");
+	if(started)asked=prompt_find("Install package",subject,-1,&operation.finished,&prompt);
+	check(asked,"the first owner's install requests approval");
+	if(asked)check(answer_prompt(prompt,1)==0,"approve the first owner's install");
+	if(started)pthread_join(thread,NULL);
+	check(started&&operation.result==0,"the first owner's package install succeeds");
+	if(fd>=0)close(fd);
+	fd=-1;
+	original_runtime=pkgd_test_runtime();
+	check(original_runtime>=PKGD_APP_UID_BASE&&original_runtime<PKGD_APP_UID_END,
+		"the replaced package has a retained runtime identity");
+	operation=(prompt_operation){.run=remove_as,.opaque=&remove};
+	started=!pthread_create(&thread,NULL,run_prompt_operation,&operation);
+	check(started,"start the first owner's package removal");
+	if(started)asked=prompt_find("Remove package",subject,-1,&operation.finished,&prompt);
+	check(asked,"the first owner's removal requests approval");
+	if(asked){
+		pid=pkgd_test_launch_as(TEST_UID,TEST_GID);
+		check(pid>0&&pkgd_test_running("hello-world"),
+			"the first owner can launch while removal awaits approval");
+		check(answer_prompt(prompt,1)==0,"approve the first owner's removal");
+	}
+	if(started)pthread_join(thread,NULL);
+	check(started&&operation.result==0,"the first owner's package removal succeeds");
+	check(!pkgd_test_running("hello-world"),
+		"removal stops an instance launched while approval was pending");
+	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
+		"the stopped application process is reaped before removal finishes");
+	fd=open(first,O_RDONLY|O_CLOEXEC);install.fd=fd;
+	install.uid=1002;install.gid=1002;
+	operation=(prompt_operation){.run=install_as,.opaque=&install};
+	started=fd>=0&&!pthread_create(&thread,NULL,run_prompt_operation,&operation);
+	check(started,"start the second owner's package install");
+	if(started)asked=prompt_find("Install package",subject,-1,&operation.finished,&prompt);
+	check(asked,"the second owner's install requests approval");
+	if(asked)check(answer_prompt(prompt,1)==0,"approve the second owner's install");
+	if(started)pthread_join(thread,NULL);
+	check(started&&operation.result==0,"the second owner's package install succeeds");
+	if(fd>=0)close(fd);
+	fd=-1;
+	restored_runtime=pkgd_test_runtime();
+	check(restored_runtime==original_runtime,
+		"reinstallation after removal keeps the indexed runtime identity");
+	check(!pkgd_test_running("hello-world"),
+		"reinstallation cannot observe the removed owner's application instance");
+	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
+		"the removed owner's application process stays gone after reinstallation");
+	check(pkgd_test_remove("hello-world")==0,"remove the second owner's package");
+	check(other_key_setup(),"trust a different publisher for the override stop test");
+	fd=open(first,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&pkgd_test_install(fd)==0,"install a package before changing its publisher");
+	if(fd>=0)close(fd);
+	fd=-1;
+	pid=pkgd_test_launch_as(0,0);
+	check(pid>0&&pkgd_test_running("hello-world"),
+		"launch an installed package before changing its publisher");
+	fd=open(fixture("other-v2.zip"),O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&pkgd_test_install(fd)==0,
+		"an explicit override changes the installed package publisher");
+	if(fd>=0)close(fd);
+	fd=-1;
+	check(!pkgd_test_running("hello-world"),
+		"a publisher-changing override stops the previous application instance");
+	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
+		"the publisher-changing override reaps the previous application process");
+	check(pkgd_test_remove("hello-world")==0,"remove the override publisher test package");
+done:
+	if(fd>=0)close(fd);
+	if(denied)check(security_set("/installers/1002",denied)==0,
+		"revoke the second installer after running-instance tests");
+	ipcbus_value_free(allowed);ipcbus_value_free(denied);
+	if(!store_state(0)&&unlink(PKGD_INDEX)==0)
+		check(1,"running-instance tests leave an empty package store");
+	else check(0,"running-instance tests leave an empty package store");
+}
+
+static void publisher_tests(const char*first,const char*second){
+	check(other_key_setup()&&authenticate_fixture("other-v2.zip")==0,"trust a second publisher for takeover tests");
+	int fd=open(fixture("other-v2.zip"),O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_fd(fd)<0&&errno==EKEYREJECTED,
+		"root without override cannot replace an ID with another publisher");
+	check(fd>=0&&service_install_override(fd,true)==0,"explicit root override transfers the publisher");
+	if(fd>=0)close(fd);
+	check(package_status("Remove","hello-world")==0,"remove the transferred package while retaining its history");
+	fd=open(first,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_fd(fd)<0&&errno==EKEYREJECTED,"removed IDs retain their signing identity");
+	check(fd>=0&&service_install_override(fd,true)==0,"root explicitly restores the original publisher and version");
+	if(fd>=0)close(fd);
+	fd=open(second,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_fd(fd)==0,"the original publisher can upgrade its restored package");
+	if(fd>=0)close(fd);
+	check(package_status("Remove","hello-world")==0,"remove version two while preserving the version floor");
+	fd=open(first,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_fd(fd)<0&&errno==EKEYREJECTED,"removal cannot enable a signed version rollback");
+	check(fd>=0&&service_install_override(fd,true)==0,"explicit root override permits a signed rollback");
+	if(fd>=0)close(fd);
+	check(pkgd_test_runtime()>=PKGD_APP_UID_BASE&&pkgd_test_launch()==0,
+		"root installations launch under an unprivileged application identity");
+	app_identity_tests(first);
+	check(package_status("Remove","hello-world")==0,"clean up the publisher test package");
+	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
+	check(allowed&&security_set("/developer",allowed)==0,"enable developer mode for an unsigned installation");
+	fd=open(fixture("unsigned.zip"),O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_override(fd,true)==0,"root explicitly installs an unsigned package");
+	if(fd>=0)close(fd);
+	check(denied&&security_set("/developer",denied)==0&&launch_status("hello-world","")==-EKEYREJECTED,
+		"disabling developer mode prevents launch of an installed unsigned package");
+	ipcbus_value_free(allowed);ipcbus_value_free(denied);
+	check(package_status("Remove","hello-world")==0,"remove the unsigned installation");
+	fd=open(first,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&service_install_override(fd,true)==0&&package_status("Remove","hello-world")==0,
+		"restore signed history before the end-to-end launch");
+	if(fd>=0)close(fd);
+}
+
+static void pending_prompt_reads(char*const remove_argv[]){
+	pid_t child=spawn(remove_argv);int64_t prompt;
+	bool asked=child>0&&prompt_wait(child,"Remove package","signer selftest",&prompt);
+	check(asked,"approval prompt displays the signing key ID");
+	if(!asked){if(child>0){kill(child,SIGKILL);child_exit(child);}return;}
+	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
+		"List and Enumerate work while a mutation awaits approval");
+	check(launch_status("hello-world","")==0&&package_status("Stop","hello-world")==0,
+		"Launch and Stop work while a mutation awaits approval");
+	check(answer_prompt(prompt,0)==0&&child_exit(child)!=0&&list_status(PKGD_PATH,"hello-world"),
+		"nested reads preserve the pending mutation and its denial");
 }
 
 typedef struct concurrent_call{int fd,result,error;bool remove;}concurrent_call;
@@ -719,6 +998,8 @@ static int32_t stalled_prompt(int bus,ipcbus_call*call,const ipcbus_message*msg,
 static void timeout_tests(void){
 	struct timespec start,end;int provider=ipcbus_create(),caller=ipcbus_create();
 	int method=provider<0?-1:ipcbus_create_method(provider,"/tests/pkgd-stall","Request",stalled_prompt,NULL);
+	check(PKGD_CALL_TIMEOUT>PKGD_PROMPT_TIMEOUT+16000,
+		"client calls outlast the approval prompt and archive snapshot");
 	clock_gettime(CLOCK_MONOTONIC,&start);errno=0;
 	int result=caller<0?-1:pkgd_test_confirm(caller),saved=errno;
 	clock_gettime(CLOCK_MONOTONIC,&end);
@@ -1008,6 +1289,10 @@ static void service_tests(void){
 	check(namespace_settle()==0&&
 		!pkgd_test_namespaces_error()&&!pkgd_test_namespaces_pending(),
 		"missing application index is a normal empty package state");
+	int malformed=open(fixture("unauthenticated-malformed.zip"),O_RDONLY|O_CLOEXEC);
+	check(malformed>=0&&pkgd_test_install(malformed)<0&&errno==EKEYREJECTED&&
+		!strcmp(pkgd_test_stage(),"authenticate"),"signature failure precedes malformed manifest parsing");
+	if(malformed>=0)close(malformed);
 	static const char*const untrusted[]={"unsigned.zip","tampered-manifest.zip","tampered-content.zip","wrong-key.zip"};
 	for(size_t i=0;i<sizeof(untrusted)/sizeof(untrusted[0]);i++){
 		int fd=open(fixture(untrusted[i]),O_RDONLY|O_CLOEXEC);
@@ -1016,7 +1301,22 @@ static void service_tests(void){
 		if(fd>=0)close(fd);
 	}
 	fault_transaction_tests(install_path,replacement_path);
+	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated fault-test version history");
 	check(namespace_settle()==0,"reconcile namespaces after transaction recovery tests");
+	int marker=open(PKGD_STORE "/transaction.json.tmp",
+		O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0444);
+	check(marker>=0&&write(marker,"P",1)==1&&!close(marker),
+		"stage an in-flight journal before a second service instance starts");
+	pid_t second=fork();
+	if(!second){
+		pkgd_test_fault(1U<<PKGD_FAULT_STARTUP_CLAIM);
+		_exit(pkgd_test_startup()<0?0:1);
+	}
+	check(second>0&&child_exit(second)==0&&
+		access(PKGD_STORE "/transaction.json.tmp",F_OK)==0,
+		"a second instance fails at its bus claim before recovering the journal");
+	check(unlink(PKGD_STORE "/transaction.json.tmp")==0&&!store_state(0),
+		"the failed startup leaves no package or journal residue");
 	concurrent_service_test(install_path,hash);
 	cancellation_test(install_path,hash);
 	mutable_fd_test(install_path,mutation_path,hash);
@@ -1041,13 +1341,20 @@ static void service_tests(void){
 	check(answer_prompt(prompt,1)==0,"non-root install approval is accepted");
 	check(child_exit(child)==0,"approved non-root install succeeds");
 	authorization_tests(install_path,true);
+	granted_owner_tests(replacement_path);
+	launch_integrity_tests(install_path,hash);
+	app_identity_tests(install_path);
+	pending_prompt_reads(remove_argv);
+	check(pkgd_test_stalled_pool(pkgd_test_launch)==0,
+		"four stalled installer readers cannot prevent an installed package launch");
+	clear_large_test();
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"installing an application creates its configuration namespace");
 	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
 		namespace_exists("app/hello-world")&&
-		namespace_owner("app/hello-world")==(int)TEST_UID,
+		namespace_owner("app/hello-world")==(int)pkgd_test_runtime(),
 		"namespace reconciliation restores a registered application invariant");
 	check(!store_state(1),"installed package has the fixed ownership and modes");
 	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.desktop",hash)>=
@@ -1072,7 +1379,7 @@ static void service_tests(void){
 		"registering an application recreates its configuration namespace");
 	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
 		namespace_exists("app/hello-world")&&
-		namespace_owner("app/hello-world")==(int)TEST_UID,
+		namespace_owner("app/hello-world")==(int)pkgd_test_runtime(),
 		"registering persists enough ownership to restore its namespace");
 	check(enumerate_status("hello-world"),"registered application enters the registry");
 	check(child_apps_call("Register","hello-world",descriptor)==0,
@@ -1104,6 +1411,12 @@ static void service_tests(void){
 	if(lifecycle)check(namespace_create("app/orphan",0,0)==0&&namespace_settle()==0&&
 		!namespace_exists("app/orphan"),
 		"namespace reconciliation removes an orphaned application namespace");
+	int first=open(install_path,O_RDONLY|O_CLOEXEC);
+	check(first>=0&&service_install_fd(first)==0,"install a root-owned package for publisher tests");
+	if(first>=0)close(first);
+	publisher_tests(install_path,replacement_path);
+	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated publisher history before end-to-end tests");
+	running_instance_tests(install_path,hash);
 }
 
 int main(int argc,char**argv){

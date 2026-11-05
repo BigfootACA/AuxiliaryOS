@@ -15,6 +15,7 @@
 #include<string.h>
 #include<sys/mount.h>
 #include<sys/mman.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<poll.h>
@@ -33,9 +34,11 @@
 typedef struct pkgd_record{
 	pkgd_manifest manifest;
 	char hash[65];
+	char signer[65];
 	char root[PKGD_ROOT_MAX];
 	uid_t owner;
 	gid_t group;
+	uid_t runtime;
 	bool registered;
 }pkgd_record;
 
@@ -85,6 +88,10 @@ static volatile int*service_stop;
 static int service_bus=-1;
 static uint64_t active_call;
 static bool request_canceled;
+static bool prompt_pending;
+#ifdef PKGD_TEST
+static bool test_hold_launch;
+#endif
 
 static bool admit(void){
 	if(__atomic_exchange_n(&admitted,1,__ATOMIC_ACQUIRE)){errno=EBUSY;return false;}
@@ -102,6 +109,7 @@ static bool request_alive(void){
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
 static const pkgd_config*record_app(const pkgd_record*record);
+static int package_stop(const char*id,bool force);
 
 static void app_child_signal(int number){
 	(void)number;app_child_event=1;
@@ -113,21 +121,11 @@ static int app_namespace_name(const char*id,char*name,size_t size){
 
 static int app_namespace_create(int bus,const char*id,uid_t uid,gid_t gid){
 	const char*system_parents[]={"system"};
-	const char*parents[2];
-	const char*user_parent=NULL;
-	char app[CONF_PATH_MAX],user[64];
-	size_t parent_count=0;
+	char app[CONF_PATH_MAX];
 	if(bus<0)return 0;
 	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
-	if(uid){
-		if(format(user,sizeof(user),"user/%u",(unsigned)uid)<0){errno=ENAMETOOLONG;return -1;}
-		if(conf_namespace_create(bus,user,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
-			system_parents,1,false)<0&&errno!=EEXIST)return -1;
-		user_parent=user;parents[parent_count++]=user_parent;
-	}
-	parents[parent_count++]="system";
 	if(conf_namespace_create(bus,app,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
-		parents,parent_count,false)<0&&errno!=EEXIST)return -1;
+		system_parents,1,false)<0&&errno!=EEXIST)return -1;
 	return 0;
 }
 
@@ -490,9 +488,11 @@ static cJSON*record_to_json(const pkgd_record*record){
 	   !cJSON_AddStringToObject(object,"url",record->manifest.url)||
 	   !cJSON_AddStringToObject(object,"icon",record->manifest.icon)||
 	   !cJSON_AddStringToObject(object,"sha256",record->hash)||
+	   !cJSON_AddStringToObject(object,"signer",record->signer)||
 	   !cJSON_AddStringToObject(object,"root",record->root)||
 	   !cJSON_AddNumberToObject(object,"owner",record->owner)||
 	   !cJSON_AddNumberToObject(object,"group",record->group)||
+	   !cJSON_AddNumberToObject(object,"runtime",record->runtime)||
 	   !cJSON_AddNumberToObject(object,"code",record->manifest.code)||
 	   !cJSON_AddNumberToObject(object,"minimumFramework",record->manifest.minimum_framework)||
 	   !cJSON_AddStringToObject(object,"desktopEntry",record->manifest.desktop_entry)||
@@ -512,7 +512,7 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	const cJSON*registered,*owner,*group,*canonical;
 	pkgd_manifest*parsed;
 	char*text;
-	int64_t code,owner_number=0,group_number=0;
+	int64_t code,owner_number=0,group_number=0,runtime;
 	const char*type;
 	int result=-1;
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
@@ -524,6 +524,9 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	   copy_json_string(object,"url",record->manifest.url,sizeof(record->manifest.url),false)<0||
 	   copy_json_string(object,"icon",record->manifest.icon,sizeof(record->manifest.icon),true)<0||
 	   copy_json_string(object,"sha256",record->hash,sizeof(record->hash),true)<0||
+	   copy_json_string(object,"signer",record->signer,sizeof(record->signer),false)<0||
+	   (record->signer[0]&&!pkgd_identifier_valid(record->signer))||
+	   !json_int(object,"runtime",PKGD_APP_UID_BASE,PKGD_APP_UID_END-1,&runtime)||
 	   copy_json_string(object,"root",record->root,sizeof(record->root),true)<0)return -1;
 	registered=cJSON_GetObjectItem(object,"registered");
 	if(!cJSON_IsBool(registered))return -1;
@@ -533,6 +536,7 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	if(owner&&!json_int(object,"owner",0,UINT32_MAX,&owner_number))return -1;
 	if(group&&!json_int(object,"group",0,UINT32_MAX,&group_number))return -1;
 	record->owner=(uid_t)owner_number;record->group=(gid_t)group_number;
+	record->runtime=(uid_t)runtime;
 	canonical=cJSON_GetObjectItem(object,"manifest");
 	if(!cJSON_IsObject(canonical))return -1;
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
@@ -557,25 +561,77 @@ done:
 	free(text);free(parsed);return result;
 }
 
+static int index_read(cJSON**out){
+	void*data=NULL;size_t length=0;cJSON*root,*history;int64_t version,code,runtime;
+	*out=NULL;
+	if(read_small_file(PKGD_INDEX,&data,&length,PKGD_INDEX_MAX)<0)return errno==ENOENT?0:-1;
+	root=cJSON_ParseWithLength(data,length);free(data);
+	history=cJSON_GetObjectItem(root,"history");
+	if(!root||!json_int(root,"version",2,2,&version)||!cJSON_IsArray(history)||
+	   cJSON_GetArraySize(history)>PKGD_APP_UID_END-PKGD_APP_UID_BASE)goto invalid;
+	unsigned count=0;
+	for(const cJSON*item=history->child;item;item=item->next){
+		const char*id=json_string(item,"id"),*signer=json_string(item,"signer");
+		if(!id||!pkgd_identifier_valid(id)||!signer||strlen(signer)>64||
+		   (signer[0]&&!pkgd_identifier_valid(signer))||
+		   !json_int(item,"code",1,INT32_MAX,&code)||
+		   !json_int(item,"runtime",PKGD_APP_UID_BASE,PKGD_APP_UID_END-1,&runtime)||
+		   runtime!=PKGD_APP_UID_BASE+count++)goto invalid;
+		for(const cJSON*before=history->child;before!=item;before=before->next)
+			if(!strcmp(json_string(before,"id"),id))goto invalid;
+	}
+	*out=root;return 0;
+invalid:
+	cJSON_Delete(root);errno=EINVAL;return -1;
+}
+
+static cJSON*history_find(cJSON*root,const char*id){
+	cJSON*history=cJSON_GetObjectItem(root,"history");
+	for(cJSON*item=history?history->child:NULL;item;item=item->next)
+		if(!strcmp(json_string(item,"id"),id))return item;
+	return NULL;
+}
+
+static int history_check(pkgd_record*record,bool override){
+	cJSON*root=NULL;int result=-1;
+	if(index_read(&root)<0)return -1;
+	cJSON*item=history_find(root,record->manifest.id);
+	if(item){
+		if(!override&&(strcmp(json_string(item,"signer"),record->signer)||
+		   cJSON_GetObjectItem(item,"code")->valuedouble>record->manifest.code)){
+			errno=EKEYREJECTED;goto done;
+		}
+		record->runtime=(uid_t)cJSON_GetObjectItem(item,"runtime")->valuedouble;
+	}else{
+		unsigned count=(unsigned)cJSON_GetArraySize(cJSON_GetObjectItem(root,"history"));
+		if(count>=PKGD_APP_UID_END-PKGD_APP_UID_BASE){errno=ENOSPC;goto done;}
+		record->runtime=PKGD_APP_UID_BASE+count;
+	}
+	result=0;
+done:
+	cJSON_Delete(root);return result;
+}
+
 static int index_load(pkgd_record**out,size_t*count){
-	char path[PKGD_PATH_MAX],*data=NULL;size_t length=0;cJSON*root,*packages;int fd;
+	cJSON*root=NULL,*packages;
 	pkgd_record*records=NULL;
 	*out=NULL;*count=0;
-	if(index_path(path,sizeof(path))<0)return -1;
-	if((fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC))<0)return errno==ENOENT?0:-1;
-	close(fd);
-	if(read_small_file(path,(void**)&data,&length,PKGD_INDEX_MAX)<0)return -1;
-	root=cJSON_ParseWithLength(data,length);free(data);
-	if(!root){errno=EINVAL;return -1;}
+	if(index_read(&root)<0)return -1;
+	if(!root)return 0;
 	packages=cJSON_GetObjectItem(root,"packages");
-	int64_t version;
-	if(!cJSON_IsArray(packages)||!json_int(root,"version",1,1,&version)||
+	if(!cJSON_IsArray(packages)||
 	   (size_t)cJSON_GetArraySize(packages)>PKGD_MAX){cJSON_Delete(root);errno=E2BIG;return -1;}
 	size_t total=(size_t)cJSON_GetArraySize(packages);
 	if(total&&!(records=calloc(total,sizeof(*records)))){cJSON_Delete(root);return -1;}
 	for(const cJSON*item=packages->child;item;item=item->next){
 		memset(records+*count,0,sizeof(*records));
 		if(record_from_json(item,records+*count)<0){cJSON_Delete(root);free(records);errno=EINVAL;return -1;}
+		cJSON*history=history_find(root,records[*count].manifest.id);
+		if(!history||strcmp(json_string(history,"signer"),records[*count].signer)||
+		   cJSON_GetObjectItem(history,"runtime")->valuedouble!=records[*count].runtime||
+		   cJSON_GetObjectItem(history,"code")->valuedouble<records[*count].manifest.code){
+			cJSON_Delete(root);free(records);errno=EINVAL;return -1;
+		}
 		for(size_t i=0;i<*count;i++)
 			if(!strcmp(records[i].manifest.id,records[*count].manifest.id)||
 			   !strcmp(records[i].root,records[*count].root)){cJSON_Delete(root);free(records);errno=EEXIST;return -1;}
@@ -603,19 +659,43 @@ done:
 	return result;
 }
 
-static int index_store(const pkgd_record*records,size_t count){
-	cJSON*root=cJSON_CreateObject(),*packages=cJSON_CreateArray();char*text=NULL;
+static int index_store(const pkgd_record*records,size_t count,const pkgd_record*update){
+	cJSON*root=NULL,*packages=cJSON_CreateArray();char*text=NULL;
 	char path[PKGD_PATH_MAX],temp[PKGD_PATH_MAX]={0};
 	void*old=NULL;size_t old_length=0;bool old_exists=false,temporary=false;
 	int dir=-1,fd=-1,result=-1,failure=0;
+	if(count>PKGD_MAX){errno=ENOSPC;goto done;}
+	if(index_read(&root)<0)goto done;
+	if(!root){
+		root=cJSON_CreateObject();
+		if(!root||!cJSON_AddNumberToObject(root,"version",2)||!cJSON_AddArrayToObject(root,"history"))goto done;
+	}
 	if(!root||!packages)goto done;
-	if(!cJSON_AddNumberToObject(root,"version",1)||!cJSON_AddItemToObject(root,"packages",packages))goto done;
+	cJSON_DeleteItemFromObject(root,"packages");
+	if(!cJSON_AddItemToObject(root,"packages",packages))goto done;
 	packages=NULL;
+	if(update){
+		cJSON*item=history_find(root,update->manifest.id);
+		int code=update->manifest.code;
+		if(item){
+			if(cJSON_GetObjectItem(item,"code")->valuedouble>code)
+				code=(int)cJSON_GetObjectItem(item,"code")->valuedouble;
+			cJSON_DeleteItemFromObject(item,"code");cJSON_DeleteItemFromObject(item,"signer");
+		}else{
+			item=cJSON_CreateObject();
+			if(!item)goto done;
+			if(!cJSON_AddItemToArray(cJSON_GetObjectItem(root,"history"),item)){cJSON_Delete(item);goto done;}
+			if(!cJSON_AddStringToObject(item,"id",update->manifest.id)||
+			   !cJSON_AddNumberToObject(item,"runtime",update->runtime))goto done;
+		}
+		if(!cJSON_AddNumberToObject(item,"code",code)||!cJSON_AddStringToObject(item,"signer",update->signer))goto done;
+	}
 	for(size_t i=0;i<count;i++){
 		cJSON*item=record_to_json(records+i);
 		if(!item||!cJSON_AddItemToArray(cJSON_GetObjectItem(root,"packages"),item)){cJSON_Delete(item);goto done;}
 	}
 	if(!(text=cJSON_PrintUnformatted(root)))goto done;
+	if(strlen(text)>PKGD_INDEX_MAX){errno=EFBIG;goto done;}
 	if(index_path(path,sizeof(path))<0)goto done;
 	if(read_small_file(path,&old,&old_length,PKGD_INDEX_MAX)<0){
 		if(errno!=ENOENT)goto done;
@@ -669,8 +749,8 @@ static int app_namespaces_reconcile(int bus){
 		pkgd_record*record=records+i;
 		if(!record_app(record))continue;
 		if(record->registered){
-			if(app_namespace_create(bus,record->manifest.id,record->owner,
-				record->group)<0)goto done;
+			if(app_namespace_create(bus,record->manifest.id,record->runtime,
+				record->runtime)<0)goto done;
 		}else if(app_namespace_remove_status(bus,record->manifest.id)<0)goto done;
 	}
 	if(conf_namespace_list(bus,&list)<0)goto done;
@@ -1148,37 +1228,42 @@ static int confirm_at(int bus,const char*path,const char*action,const char*subje
 }
 
 static int confirm(int bus,const char*action,const char*subject){
-	return confirm_at(bus,"/system/portal",action,subject,PKGD_PROMPT_TIMEOUT);
+	prompt_pending=true;
+	int result=confirm_at(bus,"/system/portal",action,subject,PKGD_PROMPT_TIMEOUT);
+	prompt_pending=false;return result;
 }
 
-static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
+static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	pkgd_record*records=NULL,*record=calloc(1,sizeof(*record)),*existing=NULL;
 	size_t count=0,next_count,replace=0;
 	void*data=NULL;size_t length=0;int dirfd=-1,result=-1,failure=0;
-	bool begun=false,replacing=false;
+	bool begun=false,replacing=false,publisher_changed=false;
 	char stage_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX],old_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];
 	char old_root[PKGD_ROOT_MAX]={0};
 	char*json=NULL;char*descriptor=NULL;
 	pkgd_transaction transaction={0};
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	if(override&&uid){errno=EPERM;goto done;}
 	if(!record){errno=ENOMEM;goto done;}
 	STAGE("snapshot");
 	if(snapshot_fd(fd,&data,&length)<0)goto done;
+	STAGE("authenticate");
+	if(pkgd_archive_authenticate(bus,data,length,record->signer)<0)goto done;
 	STAGE("validate");
 	if(pkgd_archive_validate(data,length,&record->manifest,record->hash)<0)goto done;
-	STAGE("authenticate");
-	if(pkgd_archive_authenticate(bus,data,length)<0)goto done;
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
 	if(record_find(records,count,record->manifest.id,&existing)==0){
 		if(uid&&existing->owner!=uid){errno=EACCES;goto done;}
+		if(!strcmp(existing->hash,record->hash)){errno=EEXIST;goto done;}
 		if(existing->owner!=uid){record->owner=existing->owner;record->group=existing->group;}
-		if(existing->manifest.code>record->manifest.code){errno=EINVAL;goto done;}
-		if(existing->manifest.code==record->manifest.code){errno=EEXIST;goto done;}
+		if(!override&&existing->manifest.code==record->manifest.code){errno=EEXIST;goto done;}
+		publisher_changed=strcmp(existing->signer,record->signer)!=0;
 		replacing=true;replace=(size_t)(existing-records);
 		strcpy(old_root,existing->root);
 	}
+	if(history_check(record,override)<0)goto done;
 	if(format(record->root,sizeof(record->root),"pkg-%.16s",record->hash)<0){errno=EINVAL;goto done;}
 	record->registered=record_app(record)!=NULL;
 	next_count=replacing?count:count+1U;
@@ -1187,14 +1272,16 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 	records=grown;if(replacing)records[replace]=*record;else records[count]=*record;
 	STAGE("prompt");
 	if(uid){
-		char subject[256];
-		if(format(subject,sizeof(subject),"%s\nsha256 %s\ncode %d",record->manifest.id,record->hash,record->manifest.code)<0){errno=EINVAL;goto done;}
+		char subject[512];
+		if(format(subject,sizeof(subject),"%s\nsha256 %s\ncode %d\nsigner %s",record->manifest.id,
+		   record->hash,record->manifest.code,record->signer[0]?record->signer:"unsigned")<0){errno=EINVAL;goto done;}
 		if(confirm(bus,"Install package",subject)<0)goto done;
 	}
 	STAGE("stage");
 	if(!request_alive())goto done;
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
-	if(pkgd_archive_authenticate(bus,data,length)<0)goto done;
+	if(pkgd_archive_authenticate(bus,data,length,NULL)<0)goto done;
+	if(override&&publisher_changed&&package_stop(record->manifest.id,true)<0)goto done;
 	if(store_ready()<0||transient_name(transaction.stage,sizeof(transaction.stage),".stage-")<0)
 		goto done;
 	transaction.kind=PKGD_TRANSACTION_INSTALL;
@@ -1234,7 +1321,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd){
 		   FAULT(PKGD_FAULT_OLD_RENAME)||rename(old_path,trash)<0)goto done;
 	}
 	STAGE("index-store");
-	if(index_store(records,next_count)<0)goto done;
+	if(index_store(records,next_count,record)<0)goto done;
 	if(transaction_mark_committed(&transaction)<0)goto done;
 	STAGE("old-cleanup");
 	if(old_root[0]&&(FAULT(PKGD_FAULT_OLD_REMOVE)||remove_tree_path(trash)<0))goto done;
@@ -1261,14 +1348,16 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	if(uid){
-		char subject[256];
-		if(format(subject,sizeof(subject),"%s\nsha256 %s",id,record->hash)<0||
+		char subject[512];
+		if(format(subject,sizeof(subject),"%s\nsha256 %s\nsigner %s",id,record->hash,
+		   record->signer[0]?record->signer:"unsigned")<0||
 		   confirm(bus,"Remove package",subject)<0)goto done;
 	}
 	if(store_ready()<0||transient_name(transaction.trash,sizeof(transaction.trash),".trash-")<0)
 		goto done;
 	if(!request_alive())goto done;
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	if(package_stop(id,true)<0)goto done;
 	transaction.kind=PKGD_TRANSACTION_REMOVE;
 	strcpy(transaction.root,record->root);
 	strcpy(transaction.old_root,record->root);
@@ -1280,7 +1369,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(FAULT(PKGD_FAULT_REMOVE_RENAME)||rename(root_path,trash)<0)goto done;
 	index=(size_t)(record-records);
 	memmove(records+index,records+index+1,(count-index-1U)*sizeof(*records));
-	if(index_store(records,count-1U)<0)goto done;
+	if(index_store(records,count-1U,NULL)<0)goto done;
 	if(transaction_mark_committed(&transaction)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
@@ -1355,40 +1444,61 @@ typedef struct clear_dirent{
 	char name[];
 }clear_dirent;
 
-static int clear_tree(int dir,const char*name,unsigned depth,unsigned*remaining){
-	struct stat st;
-	if(depth>PKGD_PATH_DEPTH_MAX||!*remaining){errno=EFBIG;return -1;}
-	(*remaining)--;
-	if(fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)<0)return errno==ENOENT?0:-1;
-	if(S_ISDIR(st.st_mode)){
-		char entries[512];
-		ssize_t length;
-		int fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-		if(fd<0)return -1;
-		int result=0;
-		while((length=getdents64(fd,entries,sizeof(entries)))!=0){
-			if(length<0){
-				if(errno==EINTR)continue;
-				result=-1;break;
+typedef struct clear_frame{
+	struct clear_frame*parent;
+	int fd;
+	bool changed;
+	size_t offset,length;
+	char name[256],entries[512];
+}clear_frame;
+
+static int clear_tree(int dir,const char*name){
+	clear_frame*top=calloc(1,sizeof(*top));int result=-1;
+	if(!top)return -1;
+	strlcpy(top->name,name,sizeof(top->name));
+	top->fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(top->fd<0){int saved=errno;free(top);errno=saved;return saved==ENOENT?0:-1;}
+	while(top){
+		if(top->offset==top->length){
+			if(top->changed){
+				/* Deletion can move directory indices. */
+				int fd=openat(top->fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+				if(fd<0)goto done;
+				close(top->fd);top->fd=fd;top->changed=false;
 			}
-			for(size_t offset=0;offset<(size_t)length;){
-				clear_dirent*entry=(void*)(entries+offset);
-				const size_t minimum=offsetof(clear_dirent,name)+1U;
-				if(entry->record_length<minimum||entry->record_length>(size_t)length-offset){
-					result=-1,errno=EIO;break;
-				}
-				offset+=entry->record_length;
-				if(entry->name[0]=='.'&&(!entry->name[1]||
-				   (entry->name[1]=='.'&&!entry->name[2])))continue;
-				if(clear_tree(fd,entry->name,depth+1,remaining)<0){result=-1;break;}
+			ssize_t length=getdents64(top->fd,top->entries,sizeof(top->entries));
+			if(length<0){if(errno==EINTR)continue;goto done;}
+			top->offset=0;top->length=(size_t)length;
+			if(!length){
+				clear_frame*parent=top->parent;
+				if(unlinkat(parent?parent->fd:dir,top->name,AT_REMOVEDIR)<0)goto done;
+				close(top->fd);free(top);top=parent;continue;
 			}
-			if(result<0)break;
 		}
-		close(fd);
-		if(result<0)return -1;
-		return unlinkat(dir,name,AT_REMOVEDIR);
+		clear_dirent*entry=(void*)(top->entries+top->offset);
+		size_t minimum=offsetof(clear_dirent,name)+1U;
+		if(entry->record_length<minimum||entry->record_length>top->length-top->offset||
+		   !memchr(entry->name,0,entry->record_length-minimum+1U)){errno=EIO;goto done;}
+		top->offset+=entry->record_length;
+		if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+		struct stat st;
+		if(fstatat(top->fd,entry->name,&st,AT_SYMLINK_NOFOLLOW)<0){if(errno==ENOENT)continue;goto done;}
+		if(!S_ISDIR(st.st_mode)){
+			if(unlinkat(top->fd,entry->name,0)<0&&errno!=ENOENT)goto done;
+			top->changed=true;
+			continue;
+		}
+		clear_frame*next=calloc(1,sizeof(*next));
+		if(!next)goto done;
+		next->fd=openat(top->fd,entry->name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(next->fd<0){free(next);goto done;}
+		strlcpy(next->name,entry->name,sizeof(next->name));
+		top->changed=true;next->parent=top;top=next;
 	}
-	return unlinkat(dir,name,0);
+	result=0;
+done:
+	while(top){clear_frame*parent=top->parent;close(top->fd);free(top);top=parent;}
+	return result;
 }
 
 static int package_clear(const char*id){
@@ -1400,8 +1510,7 @@ static int package_clear(const char*id){
 	if(package_stop(id,true)<0)return -1;
 	int dir=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(dir<0)return errno==ENOENT?0:-1;
-	unsigned remaining=PKGD_ENTRY_COUNT_MAX;
-	int result=clear_tree(dir,id,0,&remaining);
+	int result=clear_tree(dir,id);
 	close(dir);
 	return result;
 }
@@ -1412,12 +1521,12 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	const pkgd_activity*selected=NULL;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
-	char*args[8];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1};pid_t child;
+	char*args[8];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
-	uid=record->owner;gid=record->group;
+	uid=record->runtime;gid=record->runtime;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
 	for(size_t i=0;i<record->manifest.activity_count;i++)
@@ -1429,13 +1538,14 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(rootfd<0)goto done;
 	struct stat st;
 	if(fstat(rootfd,&st)<0||st.st_uid!=0){errno=EACCES;goto done;}
-	int archivefd=openat(rootfd,"archive.zip",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-	void*data=NULL;size_t length=0;char hash[65];
+	char archive_path[PKGD_PATH_MAX];
+	void*data=NULL;size_t length=0;char signer[65]={0},hash[65];
 	pkgd_manifest*verified=calloc(1,sizeof(*verified));
-	int authentic=archivefd>=0&&verified&&snapshot_fd(archivefd,&data,&length)==0&&
-		pkgd_archive_validate(data,length,verified,hash)==0&&!strcmp(hash,record->hash)&&
-		pkgd_archive_authenticate(bus,data,length)==0;
-	if(archivefd>=0)close(archivefd);
+	int authentic=verified&&record_path(record,"archive.zip",archive_path,sizeof(archive_path))==0&&
+		read_small_file(archive_path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
+		pkgd_archive_authenticate(bus,data,length,signer)==0&&
+		pkgd_archive_validate(data,length,verified,hash)==0&&
+		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash);
 	free(data);free(verified);
 	if(!authentic){errno=EKEYREJECTED;goto done;}
 	zipfd=openat(rootfd,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -1447,19 +1557,31 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
 	args[4]=(char*)record->manifest.id;args[5]=uid_text;args[6]=gid_text;args[7]=NULL;
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
-	if(pipe(ready)<0)goto done;
+	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0)goto done;
 	child=fork();
 	if(child<0)goto done;
 	if(!child){
 		char byte;
-		close(ready[1]);
-		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)_exit(127);
+		char*const empty_env[]={NULL};
+		close(ready[1]);close(dropped[0]);
+		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||setgroups(0,NULL)<0||
+		   setgid(gid)<0||setuid(uid)<0||signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
+		if(write(dropped[1],"x",1)!=1)_exit(127);
+		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
 		if(poll(&waiting,1,15000)<=0)_exit(127);
 		if(read(ready[0],&byte,1)!=1)_exit(127);
-		execv(args[0],args);_exit(127);
+#ifdef PKGD_TEST
+		if(test_hold_launch&&raise(SIGSTOP)<0)_exit(127);
+#endif
+		execve(args[0],args,empty_env);_exit(127);
 	}
-	close(ready[0]);ready[0]=-1;
+	close(ready[0]);ready[0]=-1;close(dropped[1]);dropped[1]=-1;
+	struct pollfd identity={.fd=dropped[0],.events=POLLIN};char byte;
+	if(poll(&identity,1,15000)<=0||read(dropped[0],&byte,1)!=1){
+		(void)child_stop(child,true);errno=EACCES;goto done;
+	}
+	close(dropped[0]);dropped[0]=-1;
 	if(conf_namespace_register_client(bus,child,uid,appns)==0){
 		app_child_track(child,uid);
 		strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
@@ -1474,6 +1596,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 done:
 	if(ready[0]>=0)close(ready[0]);
 	if(ready[1]>=0)close(ready[1]);
+	if(dropped[0]>=0)close(dropped[0]);
+	if(dropped[1]>=0)close(dropped[1]);
 	if(zipfd>=0)close(zipfd);
 	if(rootfd>=0)close(rootfd);
 	free(records);return result;
@@ -1526,9 +1650,12 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	}
 	if(operation==PKGD_METHOD_INSTALL){
 		if(!pkgd_installer(bus,msg->uid))return -EACCES;
+		bool override=false;ipcbus_view value=ipcbus_view_get(msg->value,"override");
+		if(value.at&&!ipcbus_view_bool(value,&override))return -EINVAL;
+		if(override&&msg->uid)return -EPERM;
 		int fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"fd"));
 		if(fd<0)return -EINVAL;
-		result=install_fd(bus,msg->uid,msg->gid,fd)<0?-errno:0;close(fd);
+		result=install_fd(bus,msg->uid,msg->gid,fd,override)<0?-errno:0;close(fd);
 		return result;
 	}
 	if(operation==PKGD_METHOD_REMOVE){
@@ -1576,7 +1703,7 @@ static int32_t apps_register_locked(int bus,ipcbus_call*call,const ipcbus_messag
 	   strcmp(descriptor,expected)){result=-EINVAL;goto done;}
 	if(!record->registered){
 		record->registered=true;
-		if(index_store(records,count)<0)result=-errno;
+		if(index_store(records,count,NULL)<0)result=-errno;
 	}
 	if(!result)app_namespaces_kick(bus);
 	if(namespace_reconcile_pending)result=-errno;
@@ -1600,7 +1727,7 @@ static int32_t apps_unregister_locked(int bus,ipcbus_call*call,const ipcbus_mess
 	if(!record_app(record)){result=-EINVAL;goto done;}
 	if(record->registered){
 		record->registered=false;
-		if(index_store(records,count)<0)result=-errno;
+		if(index_store(records,count,NULL)<0)result=-errno;
 	}
 	if(!result)app_namespaces_kick(bus);
 	if(namespace_reconcile_pending)result=-errno;
@@ -1609,6 +1736,13 @@ done:
 }
 
 static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque,ipcbus_method_cb handler){
+	pkgd_method operation=(pkgd_method)(uintptr_t)opaque;
+	if(prompt_pending&&(handler==apps_list_locked||(handler==method_locked&&
+	   (operation==PKGD_METHOD_LIST||operation==PKGD_METHOD_LAUNCH||operation==PKGD_METHOD_STOP)))){
+		prompt_pending=false;
+		int32_t result=handler(bus,call,msg,opaque);
+		prompt_pending=true;return result;
+	}
 	if(!admit())return -EBUSY;
 	active_call=ipcbus_call_id(call);request_canceled=false;
 	int32_t result=handler(bus,call,msg,opaque);
@@ -1646,9 +1780,50 @@ int pkgd_test_admit(void){return admit()?0:-1;}
 void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
+int pkgd_test_launch(void){
+	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0);
+	if(!result)(void)package_stop("hello-world",true);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
+	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
+	test_hold_launch=true;
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid);
+	test_hold_launch=false;
+	if(!result){
+		launch_reap();
+		for(size_t i=0;i<child_count;i++)
+			if(!strcmp(children[i].id,"hello-world")){pid=children[i].pid;break;}
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	return pid;
+}
+int pkgd_test_running(const char*id){
+	launch_reap();
+	for(size_t i=0;i<child_count;i++)if(!strcmp(children[i].id,id))return 1;
+	return 0;
+}
+int pkgd_test_install_as(uid_t uid,gid_t gid,int fd){
+	if(!admit())return -1;
+	int bus=ipcbus_create(),result=bus<0?-1:install_fd(bus,uid,gid,fd,false),saved=errno;
+	if(bus>=0)ipcbus_destroy(bus);
+	release();errno=saved;return result;
+}
+int pkgd_test_remove_as(uid_t uid,const char*id){
+	if(!admit())return -1;
+	int bus=ipcbus_create(),result=bus<0?-1:remove_id(bus,uid,id),saved=errno;
+	if(bus>=0)ipcbus_destroy(bus);
+	release();errno=saved;return result;
+}
+uid_t pkgd_test_runtime(void){
+	pkgd_record*records=NULL,*record=NULL;size_t count=0;uid_t uid=0;
+	if(index_load(&records,&count)==0&&record_find(records,count,"hello-world",&record)==0)uid=record->runtime;
+	free(records);return uid;
+}
 int pkgd_test_install(int fd){
 	if(!admit())return -1;
-	int bus=ipcbus_create(),result=bus<0?-1:install_fd(bus,0,0,fd),saved=errno;
+	int bus=ipcbus_create(),result=bus<0?-1:install_fd(bus,0,0,fd,true),saved=errno;
 	if(bus>=0)ipcbus_destroy(bus);
 	release();errno=saved;return result;
 }

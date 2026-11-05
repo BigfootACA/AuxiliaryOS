@@ -35,7 +35,7 @@ static fuse_attr attributes(uint64_t inode){
 }
 
 static void peer(int command,int notice){
-	int fd=open("/dev/fuse",O_RDWR|O_NONBLOCK|O_CLOEXEC);uint64_t pending=0;
+	int fd=open("/dev/fuse",O_RDWR|O_NONBLOCK|O_CLOEXEC);uint64_t pending[8];size_t count=0;
 	char options[128];unsigned char buffer[8192];
 	snprintf(options,sizeof(options),"fd=%d,rootmode=40755,user_id=0,group_id=0",fd);
 	if(fd<0||mount("pkgd-test",TARGET,"fuse",0,options)<0)_exit(1);
@@ -45,7 +45,7 @@ static void peer(int command,int notice){
 		if(poll(items,2,-1)<0){if(errno==EINTR)continue;break;}
 		if(items[0].revents&POLLIN){
 			char byte;if(read(command,&byte,1)!=1||byte=='q')break;
-			if(byte=='p'&&pending){answer(fd,pending,0,NULL,0);pending=0;}
+			if(byte=='p'){for(size_t i=0;i<count;i++)answer(fd,pending[i],0,NULL,0);count=0;}
 		}
 		if(!(items[1].revents&POLLIN))continue;
 		ssize_t length=read(fd,buffer,sizeof(buffer));
@@ -67,7 +67,9 @@ static void peer(int command,int notice){
 		case FUSE_OPEN:{
 			fuse_open_out out={.fh=1};answer(fd,in->unique,0,&out,sizeof(out));break;
 		}
-		case FUSE_READ:pending=in->unique;(void)write(notice,"H",1);break;
+		case FUSE_READ:
+			if(count<sizeof(pending)/sizeof(pending[0]))pending[count++]=in->unique;
+			(void)write(notice,"H",1);break;
 		case FUSE_ACCESS:case FUSE_FLUSH:case FUSE_RELEASE:answer(fd,in->unique,0,NULL,0);break;
 		case FUSE_FORGET:break;
 		default:answer(fd,in->unique,ENOSYS,NULL,0);break;
@@ -76,7 +78,7 @@ static void peer(int command,int notice){
 	close(fd);_exit(0);
 }
 
-int pkgd_test_stalled_file(int(*install)(int)){
+static int stalled_file(int(*install)(int),int(*probe)(void)){
 	int commands[2],notices[2],fd=-1,result=-1;pid_t child;
 	if(mkdir(TARGET,0700)<0&&errno!=EEXIST)return -1;
 	if(pipe(commands)<0)return -1;
@@ -87,8 +89,21 @@ int pkgd_test_stalled_file(int(*install)(int)){
 	if(child<0)goto done;
 	if(!event(notices[0],'R')||(fd=open(TARGET "/file",O_RDONLY|O_CLOEXEC))<0)goto done;
 	struct timespec start,end;clock_gettime(CLOCK_MONOTONIC,&start);
-	int installed=install(fd),saved=errno;clock_gettime(CLOCK_MONOTONIC,&end);
-	if(installed<0&&saved==ETIMEDOUT&&end.tv_sec-start.tv_sec<20&&event(notices[0],'H'))result=0;
+	unsigned attempts=probe?4:1;bool held=true;
+	for(unsigned i=0;i<attempts;i++){
+		int input=probe?open(TARGET "/file",O_RDONLY|O_CLOEXEC):fd;
+		int installed=input<0?-1:install(input),saved=errno;clock_gettime(CLOCK_MONOTONIC,&end);
+		if(probe&&input>=0)close(input);
+		if(installed>=0||saved!=ETIMEDOUT||end.tv_sec-start.tv_sec>=20||!event(notices[0],'H'))held=false;
+	}
+	if(held){
+		if(!probe)result=0;
+		else{
+			void*data=NULL;size_t length=0;
+			int rejected=pkgd_snapshot(fd,&data,&length,100,NULL),saved=errno;free(data);
+			if(rejected<0&&saved==EBUSY&&probe()==0)result=0;
+		}
+	}
 	(void)write(commands[1],"p",1);
 done:
 	(void)write(commands[1],"q",1);
@@ -104,3 +119,12 @@ done:
 	}
 	(void)umount2(TARGET,MNT_DETACH);(void)rmdir(TARGET);return result;
 }
+
+int pkgd_test_stalled_file(int(*install)(int)){return stalled_file(install,NULL);}
+
+static int short_snapshot(int fd){
+	void*data=NULL;size_t length=0;int result=pkgd_snapshot(fd,&data,&length,200,NULL);
+	free(data);return result;
+}
+
+int pkgd_test_stalled_pool(int(*probe)(void)){return stalled_file(short_snapshot,probe);}

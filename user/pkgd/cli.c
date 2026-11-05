@@ -21,14 +21,15 @@ static int call_mutation(const char*method,const char*key,const char*value){
 	return result;
 }
 
-static int install(const char*path){
+static int install(const char*path,bool override){
 	struct stat st;int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC),bus=-1,result=1;
 	ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	if(fd<0||fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<22||
 	   (uint64_t)st.st_size>PKGD_ARCHIVE_MAX){perror("pkg install");if(fd>=0)close(fd);return 1;}
 	if((bus=ipcbus_create())<0){perror("pkg install");close(fd);return 1;}
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);ipcbus_write_map_end(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
+	ipcbus_write_key(&writer,"override");ipcbus_write_bool(&writer,override);ipcbus_write_map_end(&writer);
 	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)>=0&&reply.status>=0)result=0;
 	else fprintf(stderr,"pkg: install %s: %s\n",path,
 		reply.status<0?strerror((int)-reply.status):strerror(errno));
@@ -76,10 +77,11 @@ static int launch(const char*id,const char*activity){
 }
 
 int pkg_main(int argc,char**argv){
-	if(argc==3&&!strcmp(argv[1],"install"))return install(argv[2]);
+	if(argc==3&&!strcmp(argv[1],"install"))return install(argv[2],false);
+	if(argc==4&&!strcmp(argv[1],"install")&&!strcmp(argv[2],"--override"))return install(argv[3],true);
 	if(argc==2&&!strcmp(argv[1],"list"))return call_list();
 	if(argc==3&&!strcmp(argv[1],"remove"))return call_mutation("Remove","id",argv[2]);
 	if(argc>=3&&!strcmp(argv[1],"launch"))return launch(argv[2],argc>3?argv[3]:NULL);
-	fprintf(stderr,"Usage: pkg install PATH|list|remove ID|launch ID [ACTIVITY]\n");
+	fprintf(stderr,"Usage: pkg install [--override] PATH|list|remove ID|launch ID [ACTIVITY]\n");
 	return 2;
 }

@@ -36,6 +36,7 @@ static bool policy_bool(int bus,const char*path){
 bool pkgd_installer(int bus,uid_t uid){
 	char path[64];
 	if(!uid)return true;
+	if(uid>=PKGD_APP_UID_BASE&&uid<PKGD_APP_UID_END)return false;
 	snprintf(path,sizeof(path),"/installers/%u",(unsigned)uid);
 	return policy_bool(bus,path);
 }
@@ -58,10 +59,13 @@ static int content_digest(zip_t*archive,unsigned char digest[32]){
 	if(mbedtls_sha256_update(&hash,(const unsigned char*)"AUXPKG1\n",8)<0)goto done;
 	for(zip_uint64_t i=0;i<(zip_uint64_t)count;i++){
 		zip_stat_t st;zip_uint8_t os;zip_uint32_t attrs;mbedtls_sha256_context entry;
-		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_STRICT);zip_file_t*file;
+		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_RAW);zip_file_t*file;
 		if(!name||zip_stat_index(archive,i,0,&st)<0||!(st.valid&ZIP_STAT_SIZE)||
 		   st.size>PKGD_ENTRY_MAX||st.size>PKGD_EXPANDED_MAX-total||
+		   !(st.valid&ZIP_STAT_COMP_METHOD)||(st.comp_method!=ZIP_CM_STORE&&st.comp_method!=ZIP_CM_DEFLATE)||
+		   !(st.valid&ZIP_STAT_ENCRYPTION_METHOD)||st.encryption_method!=ZIP_EM_NONE||
 		   zip_file_get_external_attributes(archive,i,0,&os,&attrs)<0||os!=ZIP_OPSYS_UNIX)goto done;
+		for(const unsigned char*p=(const void*)name;*p;p++)if(*p>=128)goto done;
 		total+=st.size;
 		uint32_t names=(uint32_t)strlen(name);
 		for(unsigned n=0;n<4;n++)header[n]=(unsigned char)(names>>(n*8));
@@ -86,14 +90,15 @@ done:
 	mbedtls_sha256_free(&hash);return result;
 }
 
-int pkgd_archive_authenticate(int bus,const void*data,size_t length){
+int pkgd_archive_authenticate(int bus,const void*data,size_t length,char signer[65]){
 	zip_source_t*source=NULL;zip_t*archive=NULL;zip_error_t error;
 	ipcbus_value*value=NULL;mbedtls_pk_context key;unsigned char signature[80],digest[32];
 	char id[65],path[80];int result=-1,signature_length,size=0;
+	if(signer)signer[0]=0;
 	mbedtls_pk_init(&key);zip_error_init(&error);
 	if(!data||length<22||length>PKGD_ARCHIVE_MAX)goto done;
 	if(!(source=zip_source_buffer_create(data,length,0,&error)))goto done;
-	if(!(archive=zip_open_from_source(source,ZIP_RDONLY|ZIP_CHECKCONS,&error)))goto done;
+	if(!(archive=zip_open_from_source(source,ZIP_RDONLY,&error)))goto done;
 	const char*comment=zip_get_archive_comment(archive,&size,ZIP_FL_ENC_RAW);
 	if(!size){result=policy_bool(bus,"/developer")?0:-1;goto done;}
 	if(!comment||size>256||size<12||memcmp(comment,"AUXPKG1\n",8))goto done;
@@ -112,6 +117,7 @@ int pkgd_archive_authenticate(int bus,const void*data,size_t length){
 	   mbedtls_ecp_keypair_get_group_id(mbedtls_pk_ec(key))!=MBEDTLS_ECP_DP_SECP256R1)goto done;
 	if(content_digest(archive,digest)<0||
 	   mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,digest,sizeof(digest),signature,(size_t)signature_length)<0)goto done;
+	if(signer)strcpy(signer,id);
 	result=0;
 done:
 	ipcbus_value_free(value);mbedtls_pk_free(&key);

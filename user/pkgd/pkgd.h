@@ -70,13 +70,20 @@ extern void pkgd_test_release(void);
 extern int pkgd_test_confirm(int bus);
 extern int pkgd_test_stop_child(pid_t pid);
 extern int pkgd_test_stalled_file(int(*install)(int));
+extern int pkgd_test_stalled_pool(int(*probe)(void));
+extern int pkgd_test_launch(void);
+extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
+extern int pkgd_test_running(const char*id);
+extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
+extern int pkgd_test_remove_as(uid_t uid,const char*id);
+extern uid_t pkgd_test_runtime(void);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_security_init(int bus);
 extern bool pkgd_installer(int bus,uid_t uid);
-extern int pkgd_archive_authenticate(int bus,const void*data,size_t length);
+extern int pkgd_archive_authenticate(int bus,const void*data,size_t length,char signer[65]);
 extern int pkgd_snapshot(int fd,void**data,size_t*length,unsigned timeout,bool(*alive)(void));
 extern int pkgd_snapshot_child(int fd,int output);
 extern void pkgd_snapshot_reap(bool stop);

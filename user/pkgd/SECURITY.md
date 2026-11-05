@@ -15,9 +15,9 @@ The ZIP comment is `AUXPKG1\nKEY_ID\nHEX_DER_SIGNATURE\n`. The signature is
 ECDSA with SHA-256 over this binary transcript:
 
 - Eight bytes `AUXPKG1\n`.
-- For each central-directory entry in order: little-endian uint32 UTF-8
+- For each central-directory entry in order: little-endian uint32 ASCII
   filename length, uint32 Unix external attributes, uint64 uncompressed
-  size, exact UTF-8 filename, and 32-byte SHA-256 of uncompressed content.
+  size, exact ASCII filename, and 32-byte SHA-256 of uncompressed content.
 
 This includes the manifest, directories and every content entry. Normal
 archive structure, size, type and path checks also apply. Unrecognized or
@@ -28,16 +28,56 @@ under that key. Launch also compares the installed archive to its indexed
 hash. Existing unsigned installations require signing or explicit developer
 policy before they can launch.
 
+Only the bounded central-directory and content processing needed for the
+signature transcript precedes authentication. Full archive consistency,
+manifest, XML and desktop parsing follows authentication. Entry names must
+be ASCII, including packages admitted by developer policy.
+
+The index binds each ID to its signing key ID and retains the highest
+installed version code after removal. The history and package records share
+the index transaction and rollback. Replacing a publisher or installing below
+the retained version floor requires a root Install request with boolean
+`override: true` (`pkg install --override PATH`). Root without that flag follows
+the same checks. An override preserves the highest version floor. Unsigned
+packages have an empty signer; changing to or from signed packages also needs
+the override. Changing a key's PEM under the same ID is a root policy decision.
+
 Root can administer packages. Other callers require root-granted boolean
 `/installers/UID` and interactive confirmation to install or remove; replacing
 or removing another user's package is denied. Launch, Stop and Clear require
 the indexed owner UID or root. List and Enumerate show only the caller's
 packages, with root seeing all. Register and Unregister remain root-only.
 These decisions use credentials supplied by ipcbus, never payload fields.
+Removing a package stops its running instances before the store is changed.
+An override Install that changes the publisher does the same before replacing
+the package. A Launch that races with either approval cannot survive it.
 
-A nonblocking admission guard serializes package/index operations, including
-reentrant calls while a prompt is pending. A competing operation may return
-EBUSY and be retried. The daemon claims its bus property before recovery so
+Every package, including one installed by root, has a separate persistent
+runtime UID/GID in the reserved range 100000 through 199999. Do not allocate
+human or system accounts in that range. History retains the allocation after
+removal; identities are never reused for another package. The child drops all
+supplementary groups and changes UID/GID before confd registers it or any
+package content executes. Its private app namespace inherits only system
+configuration. App UIDs cannot be installers, even if accidentally granted
+that role, and cannot use the human owner's Install, Remove or Clear rights.
+Apphost starts with no new privileges, an empty environment and default
+SIGPIPE handling.
+
+The Lua host exposes base, table, string, utf8 and coroutine libraries, with
+file loading disabled. It has no io, os, package, debug or native module
+loader. Restricted scripts can call only the GUI host's registered app APIs;
+the generic script backend's ipcbus, filesystem, process and system APIs are
+denied. This restriction is set before initializing Lua. Manifest service and
+receiver entries are validated metadata; pkgd currently does not start or
+dispatch them. They grant no ipcbus authority. Any future executor must use
+the same app identity and service-side authorization; manifest permissions
+are not an enforced bus permission policy today.
+
+A nonblocking admission guard serializes package/index mutations. During
+approval, List, Enumerate, Launch and Stop remain available while competing
+mutations return EBUSY. The outer request retains its cancellation state.
+Approval shows the signing key ID (or unsigned), archive hash and version.
+The daemon claims its bus property before recovery so
 a second instance cannot touch the journal. Existing journal rollback covers
 installation failures. Prompts expire after 120 seconds, transport waits after
 121 seconds, and closing the requester cancels the outstanding prompt. Service
@@ -49,4 +89,7 @@ Helpers inherit no daemon bus descriptors. Failed helpers are killed and
 reaped without a blocking wait. Up to four readers may await kernel cleanup
 if a backing filesystem keeps an I/O request uninterruptible; subsequent
 snapshot requests return EBUSY until they can be reaped. This bounds helper
-resources; it does not impose deadlines on trusted-store filesystem operations.
+resources. Launch reads the root-managed installed archive directly and does
+not consume those slots. Trusted-store filesystem operations have no deadline.
+Clear stops the app and iterates over its data tree without the archive's
+entry-count or path-depth limits; symlinks are removed without traversal.
