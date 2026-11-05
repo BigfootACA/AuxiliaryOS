@@ -4,7 +4,8 @@
 #include<kernel/task/task.h>
 
 #define ZIPFS_TEST_TIME 1704164646LL
-#define ZIPFS_TEST_CAPACITY 16384U
+#define ZIPFS_TEST_CAPACITY (512U*1024U)
+#define ZIPFS_SLOW_ENTRIES 4096U
 #define ZIPFS_RACE_WORKERS 4U
 #define ZIPFS_RACE_ITERATIONS 32U
 
@@ -102,15 +103,93 @@ static void test_build_zip(
 	test_put16(b,0);
 }
 
+static void test_slow_name(char*name,unsigned index){
+	name[0]='e',name[5]=0;
+	for(unsigned at=5;at>1;at--){
+		name[at-1]=(char)('0'+index%10U);
+		index/=10U;
+	}
+}
+
+static int test_build_duplicate_zip(zipfs_test_buffer*b){
+	const size_t count=ZIPFS_SLOW_ENTRIES+1U;
+	uint32_t*offsets=NULL,*crcs=NULL;
+	size_t central_start,central_size;
+	int r=ENOMEM;
+	if(!(offsets=malloc(count*sizeof(*offsets))))goto done;
+	if(!(crcs=malloc(count*sizeof(*crcs))))goto done;
+	memzero(b,sizeof(*b));
+	/* The trailing slash collides only after the full index exists. */
+	for(size_t index=0;index<count;index++){
+		char name[7];
+		bool directory=index>=ZIPFS_SLOW_ENTRIES;
+		zipfs_test_entry entry;
+		test_slow_name(name,directory?0U:(unsigned)index);
+		if(directory)name[5]='/',name[6]=0;
+		entry=(zipfs_test_entry){
+			.name=name,.data="",.size=0,
+			.mode=directory?S_IFDIR|0755:S_IFREG|0444,
+			.method=0,.flags=0,.central_method=0,.crc_xor=0
+		};
+		crcs[index]=0,offsets[index]=(uint32_t)b->size;
+		test_local_header(b,&entry,crcs[index]);
+	}
+	central_start=b->size;
+	for(size_t index=0;index<count;index++){
+		char name[7];
+		bool directory=index>=ZIPFS_SLOW_ENTRIES;
+		zipfs_test_entry entry;
+		test_slow_name(name,directory?0U:(unsigned)index);
+		if(directory)name[5]='/',name[6]=0;
+		entry=(zipfs_test_entry){
+			.name=name,.data="",.size=0,
+			.mode=directory?S_IFDIR|0755:S_IFREG|0444,
+			.method=0,.flags=0,.central_method=0,.crc_xor=0
+		};
+		test_central_header(b,&entry,crcs[index],offsets[index]);
+	}
+	central_size=b->size-central_start;
+	test_put32(b,0x06054b50U),test_put16(b,0),test_put16(b,0);
+	test_put16(b,(uint16_t)count),test_put16(b,(uint16_t)count);
+	test_put32(b,(uint32_t)central_size),test_put32(b,(uint32_t)central_start);
+	test_put16(b,0);
+	r=0;
+done:
+	free(crcs);
+	free(offsets);
+	return r;
+}
+
 static int test_write_file(const char*path,const void*data,size_t size){
+	uint8_t verify[256];
 	file*fo=NULL;
-	size_t done=0;
+	size_t done=0,actual=0,at=0;
 	int r;
 	if((r=file_open(NULL,&fo,path,FILE_RW|FILE_CREATE))!=0)return r;
-	r=file_write(fo,data,size,&done);
+	r=file_truncate(fo,size);
+	r=r?:file_write(fo,data,size,&done);
+	r=r?:file_sync(fo);
 	file_unref(fo);
+	fo=NULL;
 	if(r)return r;
-	return done==size?0:EIO;
+	if(done!=size)RET(EIO);
+	if((r=file_open(NULL,&fo,path,FILE_READ))!=0)return r;
+	if((r=file_get_size(fo,&actual))!=0||actual!=size){
+		file_unref(fo);
+		return r?:EIO;
+	}
+	while(at<size){
+		size_t chunk=size-at<sizeof(verify)?size-at:sizeof(verify);
+		done=0;
+		if((r=file_read(fo,verify,chunk,&done))!=0||done!=chunk||
+			memcmp(verify,(const uint8_t*)data+at,chunk)){
+			file_unref(fo);
+			return r?:EIO;
+		}
+		at+=done;
+	}
+	file_unref(fo);
+	return 0;
 }
 
 static bool test_open_error(const char*path,file_flag flag,int expected){
@@ -299,15 +378,31 @@ void test_zipfs(void){
 	check(test_open_error("zip://[/usr/lib/broken.zip]/x",FILE_READ,EINVAL)&&
 		test_open_error("zip://[/usr/lib/broken.zip]/x",FILE_READ,EINVAL),
 		"zipfs: failed mounts leave no reusable state");
-	if(test_write_file("/usr/lib/broken.zip",inner->data,inner->size)!=0||
-		file_open(NULL,&recovered,"zip://[/usr/lib/broken.zip]/hello.txt",FILE_READ)!=0){
-		check(false,"zipfs: remount after a failed mount");
-	}else{
+	r=test_write_file("/usr/lib/broken.zip",inner->data,inner->size);
+	r=r?:file_open(NULL,&recovered,"zip://[/usr/lib/broken.zip]/hello.txt",FILE_READ);
+	check(r==0,"zipfs: remount after a failed mount");
+	if(!r){
 		check(file_read(recovered,data,sizeof(data),&done)==0&&done==10,
 			"zipfs: a repaired source mounts cleanly");
 		file_unref(recovered),recovered=NULL;
 		check(test_drop_url("zip://[/usr/lib/broken.zip]/")==0,
 			"zipfs: release the repaired source");
+	}
+	r=test_build_duplicate_zip(broken);
+	r=r?:test_write_file("/usr/lib/slow.zip",broken->data,broken->size);
+	check(r==0,"zipfs: write the slow-cleanup fixture");
+	if(r)goto out;
+	check(test_open_error("zip://[/usr/lib/slow.zip]/x",FILE_READ,EINVAL),
+		"zipfs: a duplicate entry fails after indexing");
+	r=test_write_file("/usr/lib/slow.zip",inner->data,inner->size);
+	r=r?:file_open(NULL,&recovered,"zip://[/usr/lib/slow.zip]/hello.txt",FILE_READ);
+	check(r==0,"zipfs: remount after slow failed-mount cleanup");
+	if(!r){
+		check(file_read(recovered,data,sizeof(data),&done)==0&&done==10,
+			"zipfs: the repaired slow source mounts cleanly");
+		file_unref(recovered),recovered=NULL;
+		check(test_drop_url("zip://[/usr/lib/slow.zip]/")==0,
+			"zipfs: release the repaired slow source");
 	}
 	r=file_open(NULL,&hello,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ);
 	check(r==0,"zipfs: open a STORE entry through a path URL");
