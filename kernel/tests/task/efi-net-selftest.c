@@ -356,6 +356,25 @@ static void test_nonowned_vlan(void){
 		netdev_put(dev);
 		return;
 	}
+	net_device*first=netdev_get_by_name("efivl27");
+	if(check(first!=NULL,"find the first attached VLAN")){
+		unsigned lower_refs=__atomic_load_n(&dev->refcnt,__ATOMIC_ACQUIRE);
+		check(netdev_vlan_create(dev,"efivldup",27,1)==EEXIST&&
+			__atomic_load_n(&dev->refcnt,__ATOMIC_ACQUIRE)==lower_refs,
+			"duplicate VLAN attachment releases its lower device reference");
+		if(check(!netdev_vlan_create(first,"efivl28",28,0),"create the second VLAN tag")){
+			net_device*second=netdev_get_by_name("efivl28");
+			if(check(second!=NULL,"find the second attached VLAN")){
+				unsigned refs=__atomic_load_n(&second->refcnt,__ATOMIC_ACQUIRE);
+				check(netdev_vlan_create(second,"efivl29",29,0)==ELOOP&&
+					__atomic_load_n(&second->refcnt,__ATOMIC_ACQUIRE)==refs,
+					"third VLAN tag is rejected without retaining its lower device");
+				netdev_put(second);
+			}
+			check(!netdev_vlan_remove("efivl28"),"release the second VLAN tag");
+		}
+		netdev_put(first);
+	}
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain!=NULL,"create a VLAN-test EFI domain")){
 		netdev_unregister(dev);
