@@ -69,10 +69,10 @@ typedef struct efi_simple_network_mode{
 	efi_mac_address broadcast_addr;
 	efi_mac_address perm_addr;
 	uint8_t         if_type;
-	bool            mac_addr_changeable;
-	bool            multi_tx_supported;
-	bool            media_present_supported;
-	bool            media_present;
+	uint8_t         mac_addr_changeable;
+	uint8_t         multi_tx_supported;
+	uint8_t         media_present_supported;
+	uint8_t         media_present;
 }efi_simple_network_mode;
 typedef efi_status(efiapi*efi_simple_network_start)(
 	efi_simple_network_protocol*proto
@@ -87,7 +87,7 @@ typedef efi_status(efiapi*efi_simple_network_initialize)(
 );
 typedef efi_status(efiapi*efi_simple_network_reset)(
 	efi_simple_network_protocol*proto,
-	bool ext_verify
+	uint8_t ext_verify
 );
 typedef efi_status(efiapi*efi_simple_network_shutdown)(
 	efi_simple_network_protocol*proto
@@ -96,30 +96,30 @@ typedef efi_status(efiapi*efi_simple_network_receive_filters)(
 	efi_simple_network_protocol *proto,
 	uint32_t                    enable,
 	uint32_t                    disable,
-	bool                        reset_mcast_filter,
+	uint8_t                     reset_mcast_filter,
 	uintn_t                     mcast_filter_cnt,
 	efi_mac_address             *mcast_filter
 );
 typedef efi_status(efiapi*efi_simple_network_station_address)(
 	efi_simple_network_protocol *proto,
-	bool                        reset,
+	uint8_t                     reset,
 	efi_mac_address             *new
 );
 typedef efi_status(efiapi*efi_simple_network_statistics)(
 	efi_simple_network_protocol *proto,
-	bool                        reset,
+	uint8_t                     reset,
 	uintn_t                     *size,
 	efi_network_statistics      *table
 );
 typedef efi_status(efiapi*efi_simple_network_mcast_ip_to_mac)(
 	efi_simple_network_protocol *proto,
-	bool                        ipv6,
+	uint8_t                     ipv6,
 	efi_ip_address              *ip,
 	efi_mac_address             *mac
 );
 typedef efi_status(efiapi*efi_simple_network_nvdata)(
 	efi_simple_network_protocol *proto,
-	bool                        rw,
+	uint8_t                     rw,
 	uintn_t                     offset,
 	uintn_t                     size,
 	void                        *buf
@@ -167,5 +167,9 @@ struct efi_simple_network_protocol{
 	efi_event                           wait_for_packet;
 	efi_simple_network_mode             *mode;
 };
+_Static_assert(sizeof(efi_network_statistics)==208,"EFI network statistics ABI");
+_Static_assert(sizeof(efi_simple_network_mode)==656,"EFI simple network mode ABI");
+_Static_assert(offsetof(efi_simple_network_mode,if_type)==648,"EFI simple network mode type offset");
+_Static_assert(sizeof(efi_simple_network_protocol)==128,"EFI simple network protocol ABI");
 extern const efi_guid gEfiSimpleNetworkProtocolGuid;
 #endif //EFI_WRAPPER_SIMPLE_NETWORK_H

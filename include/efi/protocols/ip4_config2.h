@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef EFI_WRAPPER_IP4_CONFIG2_H
+#define EFI_WRAPPER_IP4_CONFIG2_H
+#include"ip4.h"
+
+#define EFI_IP4_CONFIG2_PROTOCOL_GUID {0x5b446ed1,0xe30b,0x4faa,{0x87,0x1a,0x36,0x54,0xec,0xa3,0x60,0x80}}
+#define EFI_IP4_CONFIG2_INTERFACE_INFO_NAME_SIZE 32
+
+typedef struct efi_ip4_config2_protocol efi_ip4_config2_protocol;
+
+typedef enum efi_ip4_config2_data_type{
+	efi_ip4_config2_data_type_interface_info,
+	efi_ip4_config2_data_type_policy,
+	efi_ip4_config2_data_type_manual_address,
+	efi_ip4_config2_data_type_gateway,
+	efi_ip4_config2_data_type_dns_server,
+	efi_ip4_config2_data_type_maximum
+}efi_ip4_config2_data_type;
+
+typedef struct efi_ip4_config2_interface_info{
+	char16 name[EFI_IP4_CONFIG2_INTERFACE_INFO_NAME_SIZE];
+	uint8_t if_type;
+	uint32_t hw_address_size;
+	efi_mac_address hw_address;
+	efi_ipv4_address station_address;
+	efi_ipv4_address subnet_mask;
+	uint32_t route_table_size;
+	efi_ip4_route_table*route_table;
+}efi_ip4_config2_interface_info;
+
+typedef enum efi_ip4_config2_policy{
+	efi_ip4_config2_policy_static,
+	efi_ip4_config2_policy_dhcp,
+	efi_ip4_config2_policy_max
+}efi_ip4_config2_policy;
+
+typedef struct efi_ip4_config2_manual_address{
+	efi_ipv4_address address;
+	efi_ipv4_address subnet_mask;
+}efi_ip4_config2_manual_address;
+
+typedef efi_status(efiapi*efi_ip4_config2_set_data)(
+	efi_ip4_config2_protocol*proto,efi_ip4_config2_data_type data_type,
+	uintn_t data_size,void*data
+);
+typedef efi_status(efiapi*efi_ip4_config2_get_data)(
+	efi_ip4_config2_protocol*proto,efi_ip4_config2_data_type data_type,
+	uintn_t*data_size,void*data
+);
+typedef efi_status(efiapi*efi_ip4_config2_register_notify)(
+	efi_ip4_config2_protocol*proto,efi_ip4_config2_data_type data_type,efi_event event
+);
+typedef efi_status(efiapi*efi_ip4_config2_unregister_notify)(
+	efi_ip4_config2_protocol*proto,efi_ip4_config2_data_type data_type,efi_event event
+);
+
+struct efi_ip4_config2_protocol{
+	efi_ip4_config2_set_data set_data;
+	efi_ip4_config2_get_data get_data;
+	efi_ip4_config2_register_notify register_data_notify;
+	efi_ip4_config2_unregister_notify unregister_data_notify;
+};
+
+_Static_assert(sizeof(efi_ip4_config2_interface_info)==128,"EFI IP4 config2 interface ABI");
+_Static_assert(sizeof(efi_ip4_config2_protocol)==32,"EFI IP4 config2 protocol ABI");
+extern const efi_guid gEfiIp4Config2ProtocolGuid;
+#endif

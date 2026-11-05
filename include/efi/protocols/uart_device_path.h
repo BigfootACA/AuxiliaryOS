@@ -5,7 +5,6 @@
 
 #include<efi/protocols/device_path.h>
 
-#define MESSAGING_DEVICE_PATH 0x03
 #define MSG_UART_DP 0x0e
 
 typedef struct cdecl_attr(packed) uart_device_path{

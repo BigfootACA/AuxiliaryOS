@@ -48,6 +48,13 @@
 #define RETURN_INVALID_LANGUAGE      (MAX_BIT|32)
 #define RETURN_COMPROMISED_DATA      (MAX_BIT|33)
 #define RETURN_HTTP_ERROR            (MAX_BIT|35)
+#define RETURN_NETWORK_UNREACHABLE   (MAX_BIT|100)
+#define RETURN_HOST_UNREACHABLE      (MAX_BIT|101)
+#define RETURN_PROTOCOL_UNREACHABLE  (MAX_BIT|102)
+#define RETURN_PORT_UNREACHABLE      (MAX_BIT|103)
+#define RETURN_CONNECTION_FIN        (MAX_BIT|104)
+#define RETURN_CONNECTION_RESET      (MAX_BIT|105)
+#define RETURN_CONNECTION_REFUSED    (MAX_BIT|106)
 #define RETURN_WARN_UNKNOWN_GLYPH    1
 #define RETURN_WARN_DELETE_FAILURE   2
 #define RETURN_WARN_WRITE_FAILURE    3
@@ -87,6 +94,13 @@
 #define EFI_INVALID_LANGUAGE         RETURN_INVALID_LANGUAGE
 #define EFI_COMPROMISED_DATA         RETURN_COMPROMISED_DATA
 #define EFI_HTTP_ERROR               RETURN_HTTP_ERROR
+#define EFI_NETWORK_UNREACHABLE      RETURN_NETWORK_UNREACHABLE
+#define EFI_HOST_UNREACHABLE         RETURN_HOST_UNREACHABLE
+#define EFI_PROTOCOL_UNREACHABLE     RETURN_PROTOCOL_UNREACHABLE
+#define EFI_PORT_UNREACHABLE         RETURN_PORT_UNREACHABLE
+#define EFI_CONNECTION_FIN           RETURN_CONNECTION_FIN
+#define EFI_CONNECTION_RESET         RETURN_CONNECTION_RESET
+#define EFI_CONNECTION_REFUSED       RETURN_CONNECTION_REFUSED
 #define EFI_WARN_UNKNOWN_GLYPH       RETURN_WARN_UNKNOWN_GLYPH
 #define EFI_WARN_DELETE_FAILURE      RETURN_WARN_DELETE_FAILURE
 #define EFI_WARN_WRITE_FAILURE       RETURN_WARN_WRITE_FAILURE
@@ -128,6 +142,13 @@ typedef enum return_status{
 	return_invalid_language      = RETURN_INVALID_LANGUAGE,
 	return_compromised_data      = RETURN_COMPROMISED_DATA,
 	return_http_error            = RETURN_HTTP_ERROR,
+	return_network_unreachable   = RETURN_NETWORK_UNREACHABLE,
+	return_host_unreachable      = RETURN_HOST_UNREACHABLE,
+	return_protocol_unreachable  = RETURN_PROTOCOL_UNREACHABLE,
+	return_port_unreachable      = RETURN_PORT_UNREACHABLE,
+	return_connection_fin        = RETURN_CONNECTION_FIN,
+	return_connection_reset      = RETURN_CONNECTION_RESET,
+	return_connection_refused    = RETURN_CONNECTION_REFUSED,
 	return_warn_unknown_glyph    = RETURN_WARN_UNKNOWN_GLYPH,
 	return_warn_delete_failure   = RETURN_WARN_DELETE_FAILURE,
 	return_warn_write_failure    = RETURN_WARN_WRITE_FAILURE,
@@ -169,6 +190,13 @@ typedef enum efi_status{
 	efi_invalid_language      = EFI_INVALID_LANGUAGE,
 	efi_compromised_data      = EFI_COMPROMISED_DATA,
 	efi_http_error            = EFI_HTTP_ERROR,
+	efi_network_unreachable   = EFI_NETWORK_UNREACHABLE,
+	efi_host_unreachable      = EFI_HOST_UNREACHABLE,
+	efi_protocol_unreachable  = EFI_PROTOCOL_UNREACHABLE,
+	efi_port_unreachable      = EFI_PORT_UNREACHABLE,
+	efi_connection_fin        = EFI_CONNECTION_FIN,
+	efi_connection_reset      = EFI_CONNECTION_RESET,
+	efi_connection_refused    = EFI_CONNECTION_REFUSED,
 	efi_warn_unknown_glyph    = EFI_WARN_UNKNOWN_GLYPH,
 	efi_warn_delete_failure   = EFI_WARN_DELETE_FAILURE,
 	efi_warn_write_failure    = EFI_WARN_WRITE_FAILURE,

@@ -12,6 +12,7 @@
 #define EFI_PERSISTENT_VIRTUAL_DISK_GUID {0x5cea02c9,0x4d07,0x69d3,{0x26,0x9f,0x44,0x96,0xfb,0xe0,0x96,0xf9}}
 #define EFI_PERSISTENT_VIRTUAL_CD_GUID {0x08018188,0x42cd,0xbb48,{0x10,0x0f,0x53,0x87,0xd5,0x3d,0xed,0x3d}}
 #define DEVICE_PATH_TYPE_END                  0x7f
+#define MESSAGING_DEVICE_PATH                 0x03
 #define DEVICE_PATH_SUB_TYPE_INSTANCE_END     0x01
 #define DEVICE_PATH_SUB_TYPE_END              0xff
 #define DEVICE_PATH_TYPE_HARDWARE_DEVICE      0x01
@@ -49,6 +50,11 @@ typedef struct mac_addr_device_path{
 	efi_mac_address          mac;
 	uint8_t                  type;
 }mac_addr_device_path;
+#define MSG_VLAN_DP               0x14
+typedef struct vlan_device_path{
+	efi_device_path_protocol header;
+	uint16_t                 vlan_id;
+}vlan_device_path;
 #define MSG_IPv4_DP 0x0c
 typedef struct ipv4_device_path{
 	efi_device_path_protocol header;

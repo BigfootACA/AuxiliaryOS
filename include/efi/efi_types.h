@@ -186,19 +186,19 @@ static_assert(sizeof(efi_memory_descriptor)==32,"efi memory descriptor size mism
 #endif
 #define HAVE_efi_memory_descriptor
 typedef struct efi_mac_address{
-	uint8_t addr[32];
+	uint8_t Addr[32];
 }efi_mac_address;
 #define HAVE_efi_mac_address
 typedef struct efi_ipv4_address{
-	uint8_t addr[4];
+	uint8_t Addr[4];
 }efi_ipv4_address;
 #define HAVE_efi_ipv4_address
 typedef struct efi_ipv6_address{
-	uint8_t addr[16];
+	uint8_t Addr[16];
 }efi_ipv6_address;
 #define HAVE_efi_ipv6_address
 typedef union efi_ip_address{
-	uint32_t          addr[4];
+	uint32_t          Addr[4];
 	efi_ipv4_address  v4;
 	efi_ipv6_address  v6;
 }efi_ip_address;
