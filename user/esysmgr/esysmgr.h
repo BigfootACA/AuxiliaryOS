@@ -413,17 +413,6 @@ extern bool bus_object_exists(const char*path);
 // a kernel method with args, which stay the caller's, NULL for none: 0, or an errno
 struct ipcbus_value;
 extern int bus_kernel_call_with(const char*path,const char*method,const struct ipcbus_value*args);
-// a network unit's ephemeral netd profile and the connection it borrows
-extern int bus_netd_profile_set(const char*unit,struct ipcbus_value*network,
-	bool ephemeral);
-extern int bus_netd_profile_delete(const char*unit);
-extern int bus_netd_connect(const char*unit,char*connection,size_t size);
-extern int bus_netd_disconnect(const char*connection,bool release);
-extern int bus_netd_connection_state(const char*connection,char*state,
-	size_t size);
-typedef void(*bus_netd_fn)(void);
-extern void bus_on_netd_events(bus_netd_fn fn);
-
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;
 typedef void(*cgroup_empty_fn)(void*ctx);
