@@ -148,7 +148,6 @@ typedef enum unit_type{
 	UNIT_MOUNT,
 	UNIT_TIMER,
 	UNIT_SOCKET,
-	UNIT_NETWORK,
 	UNIT_GATE,
 	UNIT_TYPES,
 }unit_type;
@@ -346,21 +345,8 @@ extern int load_units(char*error,size_t len,bool keep_going);
 extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 
 // the types
-extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops,network_ops;
+extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops;
 extern const unit_ops gate_ops;
-
-// pattern with * for any characters, matched against all of name
-extern bool net_matches(const char*pattern,const char*name);
-// aa:bb:cc:dd:ee:ff as its six bytes
-extern bool net_parse_mac(const char*text,uint8_t*mac);
-// the MTU and MAC of the link name, each when not 0 or NULL: 0 or an errno
-extern int net_link_set(const char*name,uint32_t mtu,const uint8_t*mac);
-// the link name up: 0 or an errno
-extern int net_link_up(const char*name);
-extern int net_link_down(const char*name);
-extern bool net_link_is_up(const char*name);
-// whether network unit u sets up link: 2 named, 1 by a pattern of its, 0 not
-extern int net_uses(unit*u,const char*link);
 
 // socket.c: listen again once its service is down
 extern void socket_service_stopped(unit*socket);

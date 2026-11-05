@@ -1,7 +1,0 @@
-name: test-net-lease
-type: network
-description: DHCP on eth0, started once its lease comes; the wired profile holds one already
-network:
-  interface: eth0
-  dhcp: true
-  dhcp-wait: true
