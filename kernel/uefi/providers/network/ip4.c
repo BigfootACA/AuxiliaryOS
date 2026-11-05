@@ -247,14 +247,15 @@ static efi_status ip4_rx_build(
 	size_t payload=total-header_length;
 	size_t data_offset=offsetof(efi_ip4_receive_data,fragment_table)+
 		sizeof(efi_ip4_fragment_data);
-	size_t header_offset=data_offset+sizeof(efi_ip4_header);
-	size_t options_offset=header_offset+options;
-	size_t payload_offset=options_offset+payload;
+	size_t header_offset=data_offset;
+	size_t options_offset=header_offset+sizeof(efi_ip4_header);
+	size_t payload_offset=options_offset+options;
+	size_t size=payload_offset+payload;
 	uintn_t pool=0,signal=0;
-	efi_status status=efi_net_rx_alloc(domain,child,payload_offset,&pool,&signal);
+	efi_status status=efi_net_rx_alloc(domain,child,size,&pool,&signal);
 	if(status!=EFI_SUCCESS)return status;
 	efi_ip4_receive_data*rx=(void*)mm_phys_to_virt(pool);
-	memzero(rx,payload_offset);
+	memzero(rx,size);
 	rx->recycle_signal=(void*)signal;
 	rx->header_length=(uint32_t)header_length;
 	rx->header=(void*)(pool+header_offset);
