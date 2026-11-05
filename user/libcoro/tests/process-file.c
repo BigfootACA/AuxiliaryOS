@@ -173,6 +173,7 @@ static int background_group(void){
 	if(descendant<=0||coro_process_wait(p,CORO_NEVER,&status)<0||
 		!WIFEXITED(status)||WEXITSTATUS(status)!=23||coro_process_close(p)<0)return -EIO;
 	coro_fd_close(input);
+	deadline=coro_now()+1000000000;
 	while(coro_now()<deadline){
 		pid_t r=waitpid(descendant,&status,WNOHANG);
 		if(r==descendant)return WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:-EIO;
