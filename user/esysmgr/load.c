@@ -315,7 +315,12 @@ static int parse_unit(loading*ld,const cfg*map,const char*source,const char*name
 	name=cfg_str(cfg_get(map,"name"))?:name_hint;
 	if(!name_ok(name))FAIL("%s: %s is not a unit name",source,name?:"nothing");
 	if(name_hint&&strcmp(name,name_hint))FAIL("%s: its name is %s, not that of its file",source,name);
-	if(!(type=cfg_str(cfg_get(map,"type")))||!unit_type_parse(type,&t))FAIL("%s: %s has no type there is",source,name);
+	if(!(type=cfg_str(cfg_get(map,"type"))))
+		FAIL("%s: %s has no type there is",source,name);
+	if(!strcmp(type,"network")||!strcmp(type,"netdev"))
+		FAIL("%s: %s uses the removed %s unit type; "
+			"netd owns interface configuration",source,name,type);
+	if(!unit_type_parse(type,&t))FAIL("%s: %s has no type there is",source,name);
 	for(size_t i=0;i<map->count;i++)
 		if(!common_key(map->keys[i],t))FAIL("%s: %s has a key %s it may not",source,name,map->keys[i]);
 	if(!(u=calloc(1,sizeof(*u)))||!(u->name=strdup(name))){

@@ -164,21 +164,34 @@ static void sleep_ms(unsigned ms){
 	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
 }
 
-// a method of the manager's with {"name": name}: its status, or -errno when the call failed
-static int call(const char*method,const char*name){
+// a method of the manager's with {"name": name}: its status, or -errno when
+// the call failed; message is the error answer's text, when there is room
+static int call_error(const char*method,const char*name,char*message,
+		size_t len){
 	ipcbus_value*args=NULL;
 	ipcbus_result res={0};
+	const char*why=NULL;
 	int r;
+	if(message&&len)message[0]=0;
 	if(name){
 		args=ipcbus_value_map();
 		ipcbus_value_set(args,"name",ipcbus_value_string(name));
 	}
 	r=ipcbus_call_method(bus,MGR,method,args,&res);
 	ipcbus_value_free(args);
-	if(r<0)return -errno;
+	if(r<0){
+		if(message&&len)snprintf(message,len,"%s",strerror(errno));
+		return -errno;
+	}
 	r=res.status;
+	if(r&&message&&len&&ipcbus_error_name(res.value,res.flags,&why)&&why)
+		snprintf(message,len,"%s",why);
 	ipcbus_result_release(bus,&res);
 	return r;
+}
+
+static int call(const char*method,const char*name){
+	return call_error(method,name,NULL,0);
 }
 
 static int drop_bounding(int cap)
@@ -1364,16 +1377,69 @@ static void test_timer_times(void){
 	reaches("test-tz","stopped",2000);
 }
 
-// all of a small file, NULL when it is not there
+// all of a bounded file, NULL when it cannot be read completely
 static char*read_file(const char*path){
-	static char buf[8192];
-	ssize_t n;
-	int fd=open(path,O_RDONLY|O_CLOEXEC);
-	if(fd<0)return NULL;
-	n=read(fd,buf,sizeof(buf)-1);
-	close(fd);
-	buf[n>0?n:0]=0;
-	return strdup(buf);
+	enum{READ_FILE_MAX=1024*1024};
+	size_t capacity=4096,used=0;
+	ssize_t read_count;
+	char*buffer=malloc(capacity);
+	int file_descriptor=open(path,O_RDONLY|O_CLOEXEC);
+	if(!buffer){
+		if(file_descriptor>=0)close(file_descriptor);
+		return NULL;
+	}
+	if(file_descriptor<0){
+		free(buffer);
+		return NULL;
+	}
+	for(;;){
+		if(used+1==capacity){
+			char extra;
+			char*grown;
+			if(capacity==READ_FILE_MAX){
+				do read_count=read(file_descriptor,&extra,1);
+				while(read_count<0&&errno==EINTR);
+				if(read_count<0){
+					fprintf(stderr,"cannot read %s: %s\n",
+						path,strerror(errno));
+					goto fail;
+				}
+				if(read_count){
+					fprintf(stderr,"cannot read %s: file is too large\n",
+						path);
+					goto fail;
+				}
+				break;
+			}
+			grown=realloc(buffer,capacity*2);
+			if(!grown){
+				fprintf(stderr,"cannot read %s: out of memory\n",path);
+				goto fail;
+			}
+			buffer=grown;
+			capacity*=2;
+		}
+		read_count=read(file_descriptor,buffer+used,
+			capacity-used-1);
+		if(read_count>0){
+			used+=(size_t)read_count;
+			continue;
+		}
+		if(read_count<0&&errno==EINTR)continue;
+		if(read_count<0){
+			fprintf(stderr,"cannot read %s: %s\n",path,
+				strerror(errno));
+			goto fail;
+		}
+		break;
+	}
+	close(file_descriptor);
+	buffer[used]=0;
+	return buffer;
+fail:
+	close(file_descriptor);
+	free(buffer);
+	return NULL;
 }
 
 // whether interface has address, dotted, among its IPv4 addresses
@@ -1391,6 +1457,104 @@ static bool has_address(const char*interface,const char*address){
 	}
 	close(fd);
 	return found;
+}
+
+static bool file_is(const char*path,const char*text){
+	char*got=read_file(path);
+	bool same=got&&!strcmp(got,text);
+	free(got);
+	return same;
+}
+
+static void test_read_file(void){
+	const char*path="/run/esysmgr-read-file-test";
+	const size_t length=9000;
+	char*expected=calloc(length+1,1);
+	char*got;
+	if(!expected){
+		check(false,"a large read-file fixture is allocated");
+		return;
+	}
+	for(size_t index=0;index<length;index++)
+		expected[index]=(char)('a'+index%26);
+	check(write_file(path,expected)==0,"a large read-file fixture is written");
+	check(file_is(path,expected),"read_file returns every chunk of a large file");
+	unlink(path);
+	got=read_file(path);
+	check(!got,"read_file rejects a missing path");
+	free(got);
+	got=read_file("/proc/self/mem");
+	check(!got,"read_file rejects a failed read");
+	free(got);
+	free(expected);
+}
+
+// a property's bytes, which stay the same when netd is not configured
+static unsigned char*property_copy(const char*path,const char*name,size_t*len){
+	ipcbus_result res={0};
+	ipcbus_writer writer={0};
+	unsigned char*copy=NULL;
+	*len=0;
+	if(!ipcbus_read_property(bus,path,name,&res)){
+		if(res.status<0||!res.value.at){
+			ipcbus_result_release(bus,&res);
+			return NULL;
+		}
+		size_t size=0;
+		const void*bytes;
+		ipcbus_writer_init(&writer,NULL,0);
+		if(!ipcbus_write_view(&writer,res.value)&&
+		   !ipcbus_writer_finish(&writer,&bytes,&size)&&
+		   (copy=malloc(size?size:1))){
+			if(size)memcpy(copy,bytes,size);
+			*len=size;
+		}
+	}
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&res);
+	return copy;
+}
+
+typedef struct netd_state{
+	unsigned char*profiles;
+	unsigned char*connections;
+	unsigned char*generation;
+	size_t profiles_len,connections_len,generation_len;
+}netd_state;
+
+static bool netd_state_read(netd_state*s){
+	memset(s,0,sizeof(*s));
+	s->profiles=property_copy("/system/network/Profiles","Items",
+		&s->profiles_len);
+	s->connections=property_copy("/system/network/Connections","Items",
+		&s->connections_len);
+	s->generation=property_copy("/system/network","Generation",
+		&s->generation_len);
+	return s->profiles&&s->connections&&s->generation;
+}
+
+static bool property_is(const char*path,const char*name,
+		const unsigned char*before,size_t before_len){
+	size_t len;
+	unsigned char*now=property_copy(path,name,&len);
+	bool same=now&&len==before_len&&(!len||!memcmp(now,before,len));
+	free(now);
+	return same;
+}
+
+static bool netd_state_is(const netd_state*s){
+	return property_is("/system/network/Profiles","Items",s->profiles,
+			s->profiles_len)&&
+		property_is("/system/network/Connections","Items",s->connections,
+			s->connections_len)&&
+		property_is("/system/network","Generation",s->generation,
+			s->generation_len);
+}
+
+static void netd_state_free(netd_state*s){
+	free(s->profiles);
+	free(s->connections);
+	free(s->generation);
 }
 
 static bool netd_denied(int b,const char*method){
@@ -1426,31 +1590,106 @@ static void test_netd_ownership(void){
 		"type: network\n"
 		"network:\n"
 		"  interface: eth0\n";
+	static const char netdev_section[]=
+		"name: test-removed-netdev-section\n"
+		"type: group\n"
+		"netdev:\n"
+		"  name: tnremoved0\n"
+		"  kind: dummy\n";
+	static const char network_section[]=
+		"name: test-removed-network-section\n"
+		"type: group\n"
+		"network:\n"
+		"  interface: eth0\n";
+	static const char*const paths[]={
+		"/run/esysmgr/units/test-removed-netdev.yaml",
+		"/run/esysmgr/units/test-removed-network.yaml",
+		"/run/esysmgr/units/test-removed-netdev-section.yaml",
+		"/run/esysmgr/units/test-removed-network-section.yaml",
+	};
+	netd_state before={0};
+	char error[512];
 	int status=0;
 	pid_t pid;
 	mkdir("/run/esysmgr",0755);
 	mkdir("/run/esysmgr/units",0755);
 	check(reaches("netd","running",2000)&&has_address("eth0","10.0.2.15"),
 		"netd owns the default wired interface and holds its DHCP lease");
+	check(netd_state_read(&before),
+		"its profiles, connections and generation can be read");
 	pid=fork();
 	if(!pid)_exit(netd_unprivileged());
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		!WEXITSTATUS(status),"netd keeps snapshots and configuration root-only");
+
 	write_file("/run/esysmgr/units/test-removed-netdev.yaml",netdev);
-	write_file("/run/esysmgr/units/test-removed-network.yaml",network);
-	check(call("DaemonReload",NULL)<0,
-		"esysmgr rejects netdev and network unit types");
-	check(call("Start","test-removed-netdev")<0&&
-		call("Start","test-removed-network")<0&&
+	check(file_is(paths[0],netdev),"a netdev unit is written as intended");
+	check(call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+		!strcmp(error, "/run/esysmgr/units/test-removed-netdev.yaml: "
+			"test-removed-netdev uses the removed netdev unit type; "
+			"netd owns interface configuration"),
+		"esysmgr names the removed netdev type in its reload error");
+	check(call("Start","test-removed-netdev")==-ENOENT&&
 		!if_nametoindex("tnremoved0"),
-		"neither legacy unit type can start or create a link");
+		"a netdev unit cannot start or create a link");
+	check(netd_state_is(&before),
+		"a rejected netdev unit leaves netd profiles, connections "
+		"and generation alone");
 	call("Stop","test-removed-netdev");
+	unlink(paths[0]);
+	check(!call("DaemonReload",NULL),
+		"the manager reloads without the netdev unit");
+
+	write_file("/run/esysmgr/units/test-removed-network.yaml",network);
+	check(file_is(paths[1],network),"a network unit is written as intended");
+	check(call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+		!strcmp(error, "/run/esysmgr/units/test-removed-network.yaml: "
+			"test-removed-network uses the removed network unit type; "
+			"netd owns interface configuration"),
+		"esysmgr names the removed network type in its reload error");
+	check(call("Start","test-removed-network")==-ENOENT,
+		"a network unit cannot start");
+	check(netd_state_is(&before),
+		"a rejected network unit leaves netd profiles, connections "
+		"and generation alone");
 	call("Stop","test-removed-network");
-	unlink("/run/esysmgr/units/test-removed-netdev.yaml");
-	unlink("/run/esysmgr/units/test-removed-network.yaml");
-	check(!call("DaemonReload",NULL),"the manager reloads without legacy units");
-	check(field_is("netd","status","running")&&has_address("eth0","10.0.2.15"),
-		"and netd keeps the boot lease");
+	unlink(paths[1]);
+	check(!call("DaemonReload",NULL),
+		"the manager reloads without the network unit");
+
+	write_file("/run/esysmgr/units/test-removed-netdev-section.yaml",
+		netdev_section);
+	check(file_is(paths[2],netdev_section),
+		"a netdev section is written as intended");
+	check(call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+		!strcmp(error, "/run/esysmgr/units/test-removed-netdev-section.yaml: "
+			"test-removed-netdev-section has a key netdev it may not"),
+		"a netdev section is not consumed under another type");
+	check(netd_state_is(&before),
+		"a rejected netdev section leaves netd unchanged");
+	call("Stop","test-removed-netdev-section");
+	unlink(paths[2]);
+	check(!call("DaemonReload",NULL),
+		"the manager reloads without the netdev section");
+
+	write_file("/run/esysmgr/units/test-removed-network-section.yaml",
+		network_section);
+	check(file_is(paths[3],network_section),
+		"a network section is written as intended");
+	check(call_error("DaemonReload",NULL,error,sizeof(error))==-EINVAL&&
+		!strcmp(error, "/run/esysmgr/units/test-removed-network-section.yaml: "
+			"test-removed-network-section has a key network it may not"),
+		"a network section is not consumed under another type");
+	check(netd_state_is(&before),
+		"a rejected network section leaves netd unchanged");
+	call("Stop","test-removed-network-section");
+	unlink(paths[3]);
+	check(!call("DaemonReload",NULL),
+		"the manager reloads without the network section");
+
+	check(field_is("netd","status","running")&&has_address("eth0","10.0.2.15")&&
+		netd_state_is(&before),"and netd keeps the boot lease unchanged");
+	netd_state_free(&before);
 }
 
 // a field of a process status, its value without the label, as text
@@ -1849,6 +2088,7 @@ void test_esysmgr(void){
 	test_whoami();
 	test_activation();
 	test_restart_and_reload();
+	test_read_file();
 	test_unit_directory_loading();
 	test_stopping();
 	test_restart_takes_reload();

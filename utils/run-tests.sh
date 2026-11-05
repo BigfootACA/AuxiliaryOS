@@ -1001,8 +1001,10 @@ fi
 
 TESTS=$((TESTS+1))
 if "$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR" \
-		>"$LOGDIR/network-ownership.log" 2>&1;then
-	say "  ok   esysmgr leaves network ownership to netd"
+		>"$LOGDIR/network-ownership.log" 2>&1&&
+	"$TOPDIR/utils/check-esysmgr-network-ownership.sh" --self-test \
+		>>"$LOGDIR/network-ownership.log" 2>&1;then
+	say "  ok   esysmgr leaves network ownership to netd, checker self-tested"
 else
 	echo "FAIL: esysmgr still owns network configuration"
 	cat "$LOGDIR/network-ownership.log"
@@ -1645,12 +1647,6 @@ run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_aft
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
-
-run_case "nettools" 1 yes \
-	"loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
-expect_in "nettools" "$LOGDIR/nettools.log" \
-	'nettools self test done: 9 suites passed, 0 failed' \
-	'nettools DHCP renewal wakes its coroutine worker'
 
 TESTS=$((TESTS+1))
 if ! group_selected nettools;then
