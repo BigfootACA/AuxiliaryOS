@@ -124,6 +124,8 @@ static void test_uma(void){
 	check(topology&&topology->max_nid==0&&topology->nodes[0].has_memory,
 		"UMA places usable RAM on node zero");
 	check(topology&&topology->distance[0]==NUMA_DIST_LOCAL,"UMA diagonal is local");
+	check(topology&&!topology->nodes[0].unaffiliated_bytes,
+		"UMA memory has an explicit node zero assignment");
 	int replace=numa_replace_topology(topology);
 	check(topology&&!replace,"publish the UMA topology for locality lookup");
 	if(!topology||replace)goto out;

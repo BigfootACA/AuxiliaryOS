@@ -405,8 +405,8 @@ static int populate_memory(
 		uint64_t cursor=round_up(item.base,PAGE_SIZE);
 		uint64_t end=round_down(item.base+item.size,PAGE_SIZE);
 		while(cursor<end){
-			bool covered=false;
-			int nid=NUMA_NO_NODE;
+			bool covered=!builder->enabled;
+			int nid=0;
 			uint64_t after=end;
 			for(size_t j=0;j<builder->nr_memory;j++){
 				typeof(*builder->memory)*range=&builder->memory[j];
