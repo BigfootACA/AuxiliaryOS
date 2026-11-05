@@ -51,8 +51,7 @@ struct rpmpd_desc{
 
 extern int rpmpd_core_probe(device*dev);
 extern int rpmpd_core_remove(device*dev);
-extern void qcom_rpmpd_test_boot_sync(bool synced);
-extern void qcom_rpmpd_test_sync_state(void);
+extern void qcom_rpmpd_test_sync_state(device*dev);
 
 struct rpmpd{
 	const struct rpmpd_hw*hw;
@@ -73,7 +72,7 @@ typedef struct rpmpd_provider_data{
 	struct rpmpd rpmpds[RPMPD_MAX_DOMAINS];
 	const struct rpmpd_desc*desc;
 	struct qcom_smd_rpm*rpm;
-	struct rpmpd_provider_data*next;
+	device_sync_provider*sync;
 }rpmpd_provider_data;
 
 #endif

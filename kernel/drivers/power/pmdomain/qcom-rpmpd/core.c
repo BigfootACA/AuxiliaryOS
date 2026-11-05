@@ -16,6 +16,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/device-sync.h>
 #include<kernel/task/sync.h>
 #include<kernel/power/power_domain.h>
 #include"../../../soc/qcom/smd-rpm/smd-rpm.h"
@@ -28,8 +29,6 @@ typedef struct __attribute__((packed)) rpmpd_req{
 }rpmpd_req;
 
 static mutex rpmpd_lock=mutex_initiator("qcom-rpmpd");
-static rpmpd_provider_data*rpmpd_providers;
-static bool rpmpd_boot_synced;
 
 static uint32_t rpmpd_le32(uint32_t value){
 #if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
@@ -128,6 +127,29 @@ static int rpmpd_set_performance_state(power_domain*domain,uint32_t state){
 	return r;
 }
 
+static size_t rpmpd_sync_xlate(const of_phandle_args*args,void*private){
+	rpmpd_provider_data*data=private;
+	return args->args_count==1&&args->args[0]<data->desc->num_domains?0:SIZE_MAX;
+}
+
+static void rpmpd_sync_state(size_t index,void*private){
+	rpmpd_provider_data*data=private;
+	(void)index;
+	(void)mutex_lock(&rpmpd_lock);
+	for(size_t index=0;index<data->desc->num_domains;index++)
+		data->rpmpds[index].state_synced=true;
+	for(size_t index=0;index<data->desc->num_domains;index++){
+		struct rpmpd*pd=&data->rpmpds[index];
+		int r;
+		if(!pd->enabled)pd->corner=0;
+		if(pd->peer&&pd->peer<pd)continue;
+		r=rpmpd_aggregate_corner(pd);
+		if(r)
+			dev_warn(pd->dev,"%s: RPM sync failed: %s",pd->pd.name,strerror(r));
+	}
+	mutex_unlock(&rpmpd_lock);
+}
+
 static const power_domain_ops rpmpd_ops={
 	.power_on=rpmpd_power_on,
 	.power_off=rpmpd_power_off,
@@ -189,8 +211,6 @@ int rpmpd_core_probe(device*dev){
 		pd->rpm=data->rpm;
 		pd->corner=0;
 		pd->enabled=false;
-		pd->state_synced=__atomic_load_n(&rpmpd_boot_synced,
-			__ATOMIC_ACQUIRE);
 		pd->pd.id=(uint32_t)i;
 		pd->pd.name=hw->name;
 		pd->pd.ops=&rpmpd_ops;
@@ -221,44 +241,19 @@ int rpmpd_core_probe(device*dev){
 		data->provider.of_node_valid=true;
 	}
 	if((r=power_domain_provider_register(&data->provider))!=0)goto fail;
-	(void)mutex_lock(&rpmpd_lock);
-	data->next=rpmpd_providers;
-	rpmpd_providers=data;
-	mutex_unlock(&rpmpd_lock);
+	data->sync=device_sync_register(dev,&dev->of,"power-domains",1,
+		rpmpd_sync_xlate,rpmpd_sync_state,data);
+	if(!data->sync){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
 	dev_info(dev,"registered %zu Qualcomm RPM power domains",desc->num_domains);
 	return 0;
 fail:
+	device_sync_unregister(data->sync);
 	power_domain_provider_unregister(&data->provider);
 	rpmpd_reset(data);
 	return r;
-}
-
-static void rpmpd_sync_state(void){
-	(void)mutex_lock(&rpmpd_lock);
-	__atomic_store_n(&rpmpd_boot_synced,true,__ATOMIC_RELEASE);
-	for(rpmpd_provider_data*data=rpmpd_providers;data;data=data->next)
-		for(size_t i=0;i<data->desc->num_domains;i++){
-			struct rpmpd*pd=&data->rpmpds[i];
-			int r;
-
-			if(pd->state_synced)continue;
-			pd->state_synced=true;
-			if(!pd->enabled)pd->corner=0;
-			r=rpmpd_aggregate_corner(pd);
-			if(r)log_warn("%s: RPM sync to state %u failed: %s",
-				pd->pd.name,pd->corner,strerror(r));
-		}
-	mutex_unlock(&rpmpd_lock);
-}
-REGISTER_PROBE_INIT(rpmpd_sync_state);
-
-/* Test-only lifecycle controls; production devices use the probe hooks. */
-void qcom_rpmpd_test_boot_sync(bool synced){
-	__atomic_store_n(&rpmpd_boot_synced,synced,__ATOMIC_RELEASE);
-}
-
-void qcom_rpmpd_test_sync_state(void){
-	rpmpd_sync_state();
 }
 
 int rpmpd_core_remove(device*dev){
@@ -268,13 +263,11 @@ int rpmpd_core_remove(device*dev){
 	if(unlikely(!data))return EINVAL;
 	if(data->provider.registered)
 		if((r=power_domain_provider_unregister(&data->provider))!=0)return r;
-	(void)mutex_lock(&rpmpd_lock);
-	for(rpmpd_provider_data**at=&rpmpd_providers;*at;at=&(*at)->next)
-		if(*at==data){
-			*at=data->next;
-			break;
-		}
-	mutex_unlock(&rpmpd_lock);
+	device_sync_unregister(data->sync);
 	rpmpd_reset(data);
 	return 0;
+}
+
+void qcom_rpmpd_test_sync_state(device*dev){
+	if(dev&&dev->data)rpmpd_sync_state(0,dev->data);
 }

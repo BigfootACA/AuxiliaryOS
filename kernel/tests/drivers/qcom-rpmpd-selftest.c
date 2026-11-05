@@ -14,6 +14,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/device-sync.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/power/pmdomain/qcom-rpmpd/rpmpd.h"
@@ -223,7 +224,6 @@ static int rpmpd_test_add_rpm(rpmpd_test_fixture*fixture,unsigned int index){
 static int rpmpd_test_probe(rpmpd_test_fixture*fixture){
 	int r;
 
-	qcom_rpmpd_test_boot_sync(false);
 	r=rpmpd_core_probe(&fixture->provider_dev);
 	if(!r){
 		fixture->probed=true;
@@ -266,6 +266,10 @@ static power_domain_handle*rpmpd_handle(
 ){
 	if(id>=fixture->desc->num_domains)return NULL;
 	return power_domain_get_index(&fixture->consumers[id],0);
+}
+
+static void rpmpd_test_sync(rpmpd_test_fixture*fixture){
+	qcom_rpmpd_test_sync_state(&fixture->provider_dev);
 }
 
 static void rpmpd_test_behavior(void){
@@ -314,7 +318,7 @@ static void rpmpd_test_behavior(void){
 		"hold the highest sleep corner before sync_state");
 
 	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[0]);
-	qcom_rpmpd_test_sync_state();
+	rpmpd_test_sync(fixture);
 	transfer=rpmpd_test_transfer(fixture,0);
 	check(rpmpd_test_request(transfer,QCOM_SMD_RPM_ACTIVE_STATE,
 		RPMPD_SMPA,1,RPMPD_KEY_CORNER,3),
@@ -441,11 +445,13 @@ static void rpmpd_test_isolation(void){
 	check(power_domain_set_performance_state(first_handle,4)==0&&
 	      power_domain_set_performance_state(second_handle,2)==0,
 		"cache different corners in both providers");
-	qcom_rpmpd_test_boot_sync(false);
 	check(power_domain_power_on(first_handle)==0&&
 	      power_domain_power_on(second_handle)==0,
 		"power on both providers before sync_state");
-	qcom_rpmpd_test_sync_state();
+	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[0]);
+	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[1]);
+	rpmpd_test_sync(first);
+	rpmpd_test_sync(second);
 	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[0]);
 	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[1]);
 
@@ -479,11 +485,104 @@ out:
 	rpmpd_test_cleanup(first,0);
 }
 
+static int rpmpd_test_leaf_probe(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static driver rpmpd_test_leaf_driver={
+	.id="rpmpd-sync-consumer",
+	.name="RPM synchronization consumer",
+	.type=DRIVER_GENERIC,
+	.probe=rpmpd_test_leaf_probe,
+	.features={.manual_power=true},
+};
+
+extern void device_sync_state_changed(device*dev);
+
+static void rpmpd_test_consumer_sync(void){
+	rpmpd_test_fixture*fixture=&rpmpd_test_fixture_a;
+	rpmpd_provider_data*data;
+	power_domain_handle*handle=NULL;
+	size_t registered=0;
+	int r;
+	device_sync_enable(false);
+	r=rpmpd_test_build_tree(fixture,"qcom,msm8916-rpmpd",5);
+	if(!r)r=rpmpd_test_add_rpm(fixture,0);
+	if(!r)r=rpmpd_test_probe(fixture);
+	check(r==0,"create a provider with firmware consumer links");
+	if(r)goto out;
+	data=fixture->provider_dev.data;
+	for(size_t index=0;index<fixture->desc->num_domains;index++){
+		device*consumer=&fixture->consumers[index];
+		consumer->driver=&rpmpd_test_leaf_driver;
+		snprintf(consumer->id,sizeof(consumer->id),"rpmpd-sync-%zu",index);
+		consumer->status=index==4?DEVICE_DEFERRED:DEVICE_STARTED;
+		r=device_register(drv_system,consumer);
+		if(r)break;
+		registered++;
+	}
+	check(r==0,"register four bound consumers and one deferred consumer");
+	if(r)goto out;
+	handle=rpmpd_handle(fixture,0);
+	check(handle&&power_domain_set_performance_state(handle,3)==0&&
+	      power_domain_power_on(handle)==0,
+		"take a CX vote while an MX peer consumer is deferred");
+	if(!handle)goto out;
+	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[0]);
+	device_sync_enable(true);
+	device_sync_flush();
+	check(!data->rpmpds[0].state_synced&&!data->rpmpds[3].state_synced&&
+	      qcom_smd_rpm_fake_count(&rpmpd_test_rpm[0])==0,
+		"probe completion cannot drop CX or MX votes with a deferred consumer");
+	check(power_domain_set_performance_state(handle,2)==0&&
+	      rpmpd_test_request(rpmpd_test_transfer(fixture,0),
+		QCOM_SMD_RPM_ACTIVE_STATE,RPMPD_SMPA,1,RPMPD_KEY_CORNER,6)&&
+	      rpmpd_test_request(rpmpd_test_transfer(fixture,1),
+		QCOM_SMD_RPM_SLEEP_STATE,RPMPD_SMPA,1,RPMPD_KEY_CORNER,6),
+		"both active and sleep votes keep the boot ceiling while consumers defer");
+	qcom_smd_rpm_fake_reset(&rpmpd_test_rpm[0]);
+	check(driver_call_remove(&fixture->consumers[0])==0,
+		"unbind an earlier consumer before the final consumer is ready");
+	device_sync_flush();
+	check(driver_call_probe(&fixture->consumers[4])==0,
+		"bind the final firmware consumer");
+	device_sync_flush();
+	check(!data->rpmpds[0].state_synced&&
+	      qcom_smd_rpm_fake_count(&rpmpd_test_rpm[0])==0,
+		"a previously ready consumer cannot leave a stale synchronization vote");
+	check(driver_call_probe(&fixture->consumers[0])==0,
+		"rebind the earlier consumer");
+	device_sync_flush();
+	check(data->rpmpds[0].state_synced&&data->rpmpds[3].state_synced&&
+	      rpmpd_test_request(rpmpd_test_transfer(fixture,0),
+		QCOM_SMD_RPM_ACTIVE_STATE,RPMPD_SMPA,1,RPMPD_KEY_CORNER,2)&&
+	      rpmpd_test_request(rpmpd_test_transfer(fixture,1),
+		QCOM_SMD_RPM_SLEEP_STATE,RPMPD_SMPA,1,RPMPD_KEY_CORNER,2),
+		"release boot votes to the aggregate only after every consumer binds");
+out:
+	if(handle){
+		(void)power_domain_power_off(handle);
+		power_domain_put(handle);
+	}
+	if(fixture->probed){
+		check(rpmpd_core_remove(&fixture->provider_dev)==0,
+			"unregister synchronization before releasing the provider");
+		fixture->probed=false;
+	}
+	while(registered)
+		check(device_unregister(&fixture->consumers[--registered])==0,
+			"remove the firmware consumer fixture");
+	device_sync_enable(true);
+	device_sync_flush();
+	rpmpd_test_cleanup(fixture,0);
+}
+
 static int qcom_rpmpd_selftest(void){
 	rpmpd_test_tables();
 	rpmpd_test_behavior();
 	rpmpd_test_isolation();
-	qcom_rpmpd_test_boot_sync(true);
+	rpmpd_test_consumer_sync();
 	log_info("Qualcomm RPM power-domain self test: %u passed, %u failed",
 		rpmpd_test_passed,rpmpd_test_failed);
 	return rpmpd_test_failed?EIO:0;
