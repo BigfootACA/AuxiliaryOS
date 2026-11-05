@@ -43,9 +43,9 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
     with (directory / f'{name}.log').open('wb') as log, (directory / f'{name}.qemu.log').open('wb') as error:
         guest = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=error)
 
-        def receive(marker, timeout=60):
+        def receive(marker, timeout=60, since=0):
             end = time.monotonic() + timeout
-            while marker not in data:
+            while marker not in data[since:]:
                 if time.monotonic() >= end or guest.poll() is not None:
                     raise RuntimeError(f'{name}: did not reach {marker!r}; see {log.name}')
                 if select.select([guest.stdout], [], [], .2)[0]:
@@ -55,7 +55,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     log.flush()
                     if b'PANIC' in data or b'Unhandled CPU Exception' in data:
                         raise RuntimeError(f'{name}: kernel failure; see {log.name}')
-                    output = KERNEL_LOG.sub(b'', data)
+                    output = KERNEL_LOG.sub(b'', data[since:])
                     if marker in output:
                         return
 
@@ -75,6 +75,23 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 receive(b'kernel boot completed')
             send("ls / && printf 'EARLY_LS_%s\\n' OK")
             receive(b'EARLY_LS_OK')
+            start = len(data)
+            send("rm -f /early-child-done; sh -c 'sleep 1; printf done > /early-child-done; exit 7'; "
+                 "child_status=$?; test \"$child_status\" = 7 && "
+                 "test -f /early-child-done && printf 'EARLY_CHILD_EXIT_%s\\n' \"$child_status\"")
+            receive(b'EARLY_CHILD_EXIT_7', since=start)
+            finished = data.index(b'EARLY_CHILD_EXIT_7', start) + len(b'EARLY_CHILD_EXIT_7')
+            receive(b'# ', since=finished)
+            start = len(data)
+            send("test \"$(cat /early-child-done)\" = done && rm /early-child-done && "
+                 "printf 'EARLY_AFTER_CHILD_%s\\n' OK")
+            receive(b'EARLY_AFTER_CHILD_OK', since=start)
+            start = len(data)
+            send("sh -c 'exit 9' && printf 'EARLY_BAD_%s\\n' SUCCESS; "
+                 "printf 'EARLY_FAILED_CHILD_%s\\n' \"$?\"")
+            receive(b'EARLY_FAILED_CHILD_9', since=start)
+            if b'EARLY_BAD_SUCCESS' in KERNEL_LOG.sub(b'', data[start:]):
+                raise RuntimeError('failed child incorrectly ran the success branch')
             tests = ("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
             send(tests +

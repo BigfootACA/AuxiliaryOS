@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Exercise the suite's actual Bash selection and alias functions without booting."""
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+RUNNER = Path(__file__).with_name('run-tests.sh').resolve()
+SOURCE = RUNNER.read_text()
+
+
+def definitions():
+    groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
+    names = ('validate_group_registry', 'register_case', 'group_selected',
+             'group_runs_case', 'expected_log')
+    return groups + '\n' + '\n'.join(
+        re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
+        for name in names)
+
+
+class Groups(unittest.TestCase):
+    def run_shell(self, script, ok=True):
+        result = subprocess.run(['bash', '-c', definitions() + '\n' + script,
+                                 str(RUNNER)], capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def test_registry(self):
+        self.run_shell('validate_group_registry')
+
+    def test_exact_selection(self):
+        self.run_shell('RUN_GROUP_LIST=(kconf); group_runs_case kconf && '
+                       '! group_runs_case all-smp1 && ! group_runs_case early-userspace')
+
+    def test_all(self):
+        self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '
+                       'group_runs_case all-smp1 && group_runs_case memtestdbg')
+
+    def test_aliases(self):
+        for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
+                            ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4')]:
+            with self.subTest(group=group):
+                self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
+                               '! group_runs_case kconf')
+
+    def test_registration_and_logs(self):
+        self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
+                       'register_case all-smp1; register_case memtestdbg; '
+                       '[ "${#CASE_REGISTRY[@]}" = 2 ]')
+        for name, expected in [('drivers', 'all-smp1'), ('mm', 'all-smp1'),
+                               ('sched', 'all-smp4'), ('memtest', 'memtest')]:
+            with self.subTest(name=name):
+                actual = self.run_shell(f'LOGDIR=/logs; expected_log {name} /logs/debug.log')
+                if name == 'memtest':
+                    expected = 'debug'
+                self.assertEqual(actual, f'/logs/{expected}.log')
+
+    def test_unknown_case_rejected(self):
+        self.run_shell('RUN_GROUP_LIST=(all); register_case unknown-case', ok=False)
+        self.run_shell('RUN_GROUP_LIST=(all); register_case "invalid/name"', ok=False)
+
+    def test_unknown_group_rejected(self):
+        validation = re.search(r'^RUN_GROUP_LIST=\(\)\n.*?^IFS=\$OLDIFS$',
+                               SOURCE, re.M | re.S)[0]
+        self.run_shell('RUN_TEST_GROUPS=unknown-group\n' + validation, ok=False)
+
+
+class Runner(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(
+            prefix='runner-groups-', dir=os.environ.get('O', RUNNER.parent.parent))
+        self.addCleanup(self.scratch.cleanup)
+        self.directory = Path(self.scratch.name)
+        self.output = self.directory / 'output'
+        self.output.mkdir()
+        for name in ('kernel.kern', 'test-initramfs.cpio',
+                     'test-initramfs-concat.cpio', 'user/esysmgr.elf', 'user/ldso.elf'):
+            target = self.output / name
+            target.parent.mkdir(exist_ok=True)
+            target.write_text('fixture\n')
+        binary = self.directory / 'bin'
+        binary.mkdir()
+        for name in ('aarch64-linux-gnu-gcc', 'dtc', 'cpio', 'readelf'):
+            target = binary / name
+            target.write_text('#!/bin/sh\nexit 0\n')
+            target.chmod(0o755)
+        qemu = binary / 'fake-qemu'
+        qemu.write_text(f'#!{sys.executable}\n' + '''
+import json
+import os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+for arg in args:
+    if arg.startswith('dumpdtb='):
+        Path(arg.split('=', 1)[1]).write_text('dtb')
+        sys.exit(0)
+with open(os.environ['FAKE_BOOTS'], 'a') as log:
+    log.write(json.dumps(args) + '\\n')
+cpus = int(args[args.index('-smp') + 1])
+cmdline = args[args.index('-append') + 1]
+output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
+text = f'Command line: {cmdline}\\nstarted {cpus-1}/{cpus-1} secondary cpus\\n'
+text += 'DVFS self test done: 1 passed, 0 failed\\n'
+if not os.environ.get('FAKE_MISSING_SUITE'):
+    text += 'SCMI cpufreq self test done: 1 passed, 0 failed\\n'
+output.write_text(text + 'Powering off\\n')
+''')
+        qemu.chmod(0o755)
+        self.boots = self.directory / 'boots.jsonl'
+        self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}',
+                        O=str(self.output), ARCH='arm64', QEMU=str(qemu),
+                        QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
+                        PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots))
+
+    def run_runner(self, group, missing=False):
+        env = dict(self.env, RUN_TEST_GROUPS=group)
+        if missing:
+            env['FAKE_MISSING_SUITE'] = '1'
+        return subprocess.run(['bash', str(RUNNER), '-k', '-j', '2'], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_real_runner_alias_and_logs(self):
+        import json
+        result = self.run_runner('dvfs')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('6 checks, 0 failures', result.stdout)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
+        for args in boots:
+            self.assertIn('driver_selftest=dvfs,scmi-cpufreq', args[args.index('-append') + 1])
+        self.assertEqual(len(list(self.output.glob('kernel-tests.*/dvfs-smp*.log'))), 2)
+
+    def test_real_runner_rejects_unknown_group(self):
+        result = self.run_runner('unknown-group')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('unknown test group', result.stderr)
+        self.assertFalse(self.boots.exists())
+
+    def test_real_runner_requires_suite_markers(self):
+        result = self.run_runner('dvfs', missing=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('6 checks, 2 failures', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
