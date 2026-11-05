@@ -71,6 +71,12 @@ void ci_host_phy_stop(ci_hdrc*ci){
 	h->phy_powered=false;
 }
 
+int ci_host_phy_set_mode(ci_hdrc*ci,phy_mode mode){
+	ci_host*h=ci?ci->host:NULL;
+	if(!h||!h->lane||!h->phy_powered)return 0;
+	return phy_set_mode(h->lane,mode,0);
+}
+
 int ci_host_vbus(ci_hdrc*ci,bool on){
 	ci_host*h=ci?ci->host:NULL;
 	int r;

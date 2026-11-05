@@ -93,13 +93,13 @@ static bool ci_hdrc_msm_session_valid_ctl(ci_hdrc*ci){
 
 int ci_hdrc_msm_ahb_config(ci_hdrc*ci){
 	uint32_t value;
-	if(unlikely(!ci||!ci->vendor||!ci->read32||!ci->write32))RET(EINVAL);
-	if(ci->vendor_length<CI_MSM_HS_PHY_MIN_LENGTH)RET(ERANGE);
-	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_AHB_MODE,0x8U);
-	value=ci_hdrc_rd(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG);
-	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG,
+	if(unlikely(!ci||!ci->base||!ci->read32||!ci->write32))RET(EINVAL);
+	if(ci->base_length<CI_MSM_HS_PHY_GENCONFIG_2+4U)RET(ERANGE);
+	ci_hdrc_wr(ci,ci->base+CI_MSM_HS_PHY_AHB_MODE,0x8U);
+	value=ci_hdrc_rd(ci,ci->base+CI_MSM_HS_PHY_GENCONFIG);
+	ci_hdrc_wr(ci,ci->base+CI_MSM_HS_PHY_GENCONFIG,
 		value&~CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS);
-	value=ci_hdrc_rd(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG_2);
+	value=ci_hdrc_rd(ci,ci->base+CI_MSM_HS_PHY_GENCONFIG_2);
 	value&=~CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX;
 	if(ci_hdrc_msm_session_valid_ctl(ci)){
 		value|=CI_MSM_HS_PHY_SESS_VLD_CTRL_EN;
@@ -110,13 +110,22 @@ int ci_hdrc_msm_ahb_config(ci_hdrc*ci){
 		}
 		dev_info(ci->dev,"session-valid control forced on for VBUS extcon");
 	}
-	ci_hdrc_wr(ci,ci->vendor+CI_MSM_HS_PHY_GENCONFIG_2,value);
+	ci_hdrc_wr(ci,ci->base+CI_MSM_HS_PHY_GENCONFIG_2,value);
 	return 0;
 }
 
 static const reset_controller_ops ci_hdrc_msm_reset_ops={
 	.reset=ci_hdrc_msm_por_reset,
 };
+
+int ci_hdrc_msm_reset_config(ci_hdrc*ci){
+	int r=ci_hw_phymode_ulpi(ci);
+	if(r)return r;
+	if(device_trace_probe_enabled(ci->dev))device_trace_probe_printf(ci->dev,
+		"ULPI after controller reset: function=%#x power=%#x misc=%#x",
+		ci_ulpi_read(ci,0x04),ci_ulpi_read(ci,0x88),ci_ulpi_read(ci,0x96));
+	return ci_hdrc_msm_ahb_config(ci);
+}
 
 static int ci_hdrc_msm_core_reset(ci_hdrc*ci){
 	int r;
@@ -179,6 +188,7 @@ static int ci_hdrc_msm_probe(device*dev){
 	if(dev->remove_pending)return EBUSY;
 	memzero(ci,sizeof(*ci));
 	ci->dev=dev;
+	ci->reset_done=ci_hdrc_msm_reset_config;
 	if((r=ci_hdrc_msm_parse_resources(dev,ci)))goto fail;
 	if(!(ci->core_clk=clk_get(dev,"core"))){
 		r=errno?:EPROBE_DEFER;

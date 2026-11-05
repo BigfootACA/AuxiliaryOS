@@ -91,7 +91,7 @@
 #define CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX (1U<<19)
 /* Ask the PHY to ignore session-valid when the board reports VBUS by other means. */
 #define CI_MSM_HS_PHY_SESS_VLD_CTRL_EN (1U<<7)
-#define CI_MSM_HS_PHY_MIN_LENGTH 0x00a4U
+#define CI_MSM_HS_PHY_MIN_LENGTH (CI_MSM_HS_PHY_SEC_CTRL+4U)
 
 typedef uint32_t(*ci_read32_fn)(void*context,volatile void*address);
 typedef void(*ci_write32_fn)(void*context,volatile void*address,uint32_t value);
@@ -139,6 +139,7 @@ typedef struct ci_hdrc{
 	ci_read32_fn read32;
 	ci_write32_fn write32;
 	void*io_context;
+	int(*reset_done)(struct ci_hdrc*ci);
 	clk*core_clk;
 	clk*iface_clk;
 	clk*fs_clk;
@@ -160,6 +161,7 @@ typedef struct ci_hdrc{
 extern uint32_t ci_hdrc_mmio_read32(void*context,volatile void*address);
 extern void ci_hdrc_mmio_write32(void*context,volatile void*address,uint32_t value);
 extern int ci_hdrc_msm_parse_resources(device*dev,ci_hdrc*ci);
+extern int ci_hdrc_msm_reset_config(ci_hdrc*ci);
 extern int ci_hdrc_map(ci_hdrc*ci);
 extern int ci_ulpi_register(ci_hdrc*ci);
 extern int ci_ulpi_read(ci_hdrc*ci,uint8_t address);
@@ -177,6 +179,7 @@ extern int ci_host_start(ci_hdrc*ci);
 extern int ci_host_stop(ci_hdrc*ci);
 extern int ci_host_vbus(ci_hdrc*ci,bool on);
 extern int ci_host_phy_start(ci_hdrc*ci,phy_mode mode);
+extern int ci_host_phy_set_mode(ci_hdrc*ci,phy_mode mode);
 extern void ci_host_phy_stop(ci_hdrc*ci);
 
 extern int ci_role_initial(device*dev,usb_role*role,bool*dynamic,bool*legacy);

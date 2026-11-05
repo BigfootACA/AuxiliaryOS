@@ -231,11 +231,17 @@ static void mapping_case(struct gadget_fixture *fixture)
 
 	case_number++;
 	check(ci_udc_qh_index(g, 0, false) == 0 &&
-	      ci_udc_qh_index(g, 0, true) == TEST_ENDPOINTS / 2,
-	      "place EP0 IN after the OUT queue-head half");
-	check(ci_udc_qh_index(g, 3, false) == 3 &&
-	      ci_udc_qh_index(g, 3, true) == TEST_ENDPOINTS / 2 + 3,
-	      "map endpoint numbers into each queue-head half");
+	      ci_udc_qh_index(g, 0, true) == 1,
+	      "place EP0 IN directly after EP0 OUT in the DMA list");
+	check(ci_udc_qh_index(g, 3, false) == 6 &&
+	      ci_udc_qh_index(g, 3, true) == 7,
+	      "interleave OUT and IN hardware queue heads");
+	ci_udc_ep_set_dir(g->ep0, true);
+	check((uint8_t *)g->ep0->qh == (uint8_t *)g->qh + 64 &&
+	      g->ep0->qh_dma == g->qh_dma + 64 &&
+	      (g->qh[1].cap & (0x7ffU << 16)) == (64U << 16),
+	      "use the hardware EP0 IN address independently of software indexing");
+	ci_udc_ep_set_dir(g->ep0, false);
 	check(ci_udc_prime_bit(3, false) == 3 &&
 	      ci_udc_prime_bit(3, true) == 19,
 	      "prime and flush bits use the fixed direction offset");
@@ -405,6 +411,10 @@ static void halt_case(struct gadget_fixture *fixture)
 
 	case_number++;
 	check(enable_bulk_in(fixture), "enable the test bulk IN endpoint");
+	control = fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL +
+				      TEST_ENDPOINT * sizeof(uint32_t)) / 4];
+	check(!(control & CI_ENDPTCTRL_TXS) && (control & CI_ENDPTCTRL_TXE),
+	      "enable bulk IN without asserting STALL");
 	check(usb_ep_set_halt(&fixture->bulk_in->ep, true) == 0,
 	      "halt a bulk endpoint");
 	control = fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL +
@@ -415,6 +425,24 @@ static void halt_case(struct gadget_fixture *fixture)
 				   TEST_ENDPOINT * sizeof(uint32_t)) / 4] &
 		CI_ENDPTCTRL_TXS),
 	      "clear a bulk endpoint halt");
+	fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL +
+			   TEST_ENDPOINT * sizeof(uint32_t)) / 4] |=
+		CI_ENDPTCTRL_RXS | CI_ENDPTCTRL_TXS;
+	check(!ci_udc_ep_hw_enable(fixture->bulk_in),
+	      "re-enable a previously stalled IN endpoint");
+	control = fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL +
+				      TEST_ENDPOINT * sizeof(uint32_t)) / 4];
+	check(!(control & CI_ENDPTCTRL_TXS) && (control & CI_ENDPTCTRL_RXS) &&
+	      (control & CI_ENDPTCTRL_TXR) && (control & CI_ENDPTCTRL_TXE),
+	      "clear IN STALL and reset its toggle while preserving OUT state");
+	check(!ci_udc_ep_hw_enable(ci_udc_ep_for_index(&fixture->gadget, TEST_ENDPOINT)),
+	      "enable the corresponding OUT endpoint");
+	control = fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL +
+				      TEST_ENDPOINT * sizeof(uint32_t)) / 4];
+	check(!(control & (CI_ENDPTCTRL_TXS | CI_ENDPTCTRL_RXS)) &&
+	      (control & CI_ENDPTCTRL_RXR) && (control & CI_ENDPTCTRL_RXE) &&
+	      (control & CI_ENDPTCTRL_TXE),
+	      "enable OUT without STALL while retaining the enabled IN direction");
 }
 
 static void reset_case(struct gadget_fixture *fixture)

@@ -19,6 +19,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/usb/ulpi.h>
 #include"../../drivers/usb/chipidea/ci.h"
+#include"../../drivers/usb/chipidea/udc.h"
 
 typedef struct ulpi_mock{
 	uint8_t registers[256];
@@ -158,6 +159,17 @@ static void ci_io_write(void*context,volatile void*address,uint32_t value){
 		}
 		return;
 	}
+	if(offset==0x140U&&(value&CI_USBCMD_RST)){
+		value&=~CI_USBCMD_RST;
+		mock->ulpi[0x04]=0x55;
+		mock->ulpi[0x96]=0;
+		*(uint32_t*)(mock->memory+0x140U+CI_OP_PORTSC)=0;
+		*(uint32_t*)(mock->memory+0xa0U)=0;
+	}
+	if(offset==0x1a8U&&(value&CI_USBMODE_CM)!=CI_USBMODE_CM_IDLE&&
+	   (*(uint32_t*)(mock->memory+0xa0U)&BIT(7))&&
+	   (*(uint32_t*)(mock->memory+0x140U)&BIT(25)))
+		mock->ulpi[0x04]&=~0x18U;
 	*(volatile uint32_t*)(mock->memory+offset)=value;
 }
 
@@ -227,7 +239,7 @@ static void test_resources(void){
 	resources[0].length=sizeof(core);
 	resources[1].length=CI_MSM_HS_PHY_MIN_LENGTH-1U;
 	check(ci_hdrc_msm_parse_resources(&dev,&ci)==ERANGE,
-		"reject a vendor range shorter than the AHB registers");
+		"reject a vendor range shorter than the PHY POR registers");
 	resources[1].length=sizeof(vendor);
 	resources[0].next=NULL;
 	check(ci_hdrc_msm_parse_resources(&dev,&ci)==EINVAL,
@@ -235,15 +247,18 @@ static void test_resources(void){
 }
 
 static void test_por_and_ahb(void){
-	uint32_t vendor[0x80]={0};
+	uint32_t memory[0x100]={0};
+	uint32_t*vendor=memory+0x200/sizeof(*memory);
 	ci_io_mock mock;
 	ci_hdrc ci={0};
 	reset_controller controller={.private=&ci,.count=2};
-	ci_io_init(&mock,(uint8_t*)vendor,sizeof(vendor));
+	ci_io_init(&mock,(uint8_t*)memory,sizeof(memory));
 	vendor[CI_MSM_HS_PHY_CTRL/4]=0x100;
 	vendor[CI_MSM_HS_PHY_SEC_CTRL/4]=0x200;
 	ci.vendor=(volatile uint8_t*)vendor;
-	ci.vendor_length=sizeof(vendor);
+	ci.vendor_length=0x200;
+	ci.base=(volatile uint8_t*)memory;
+	ci.base_length=0x200;
 	ci.read32=ci_io_read;
 	ci.write32=ci_io_write;
 	ci.io_context=&mock;
@@ -257,16 +272,116 @@ static void test_por_and_ahb(void){
 		"pulse and release POR reset ID 1");
 	check(ci_hdrc_msm_por_reset(&controller,2)==EINVAL,
 		"reject an unsupported POR reset ID");
-	vendor[CI_MSM_HS_PHY_AHB_MODE/4]=0;
-	vendor[CI_MSM_HS_PHY_GENCONFIG/4]=CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS;
-	vendor[CI_MSM_HS_PHY_GENCONFIG_2/4]=CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX;
+	memory[0x98/4]=0;
+	memory[0x9c/4]=CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS;
+	memory[0xa0/4]=CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX;
+	vendor[0x98/4]=0x12345678;
+	vendor[0x9c/4]=0x23456789;
+	vendor[0xa0/4]=0x34567890;
 	check(ci_hdrc_msm_ahb_config(&ci)==0&&
-		vendor[CI_MSM_HS_PHY_AHB_MODE/4]==0x8&&
-		!(vendor[CI_MSM_HS_PHY_GENCONFIG/4]&
+		memory[0x98/4]==0x8&&
+		!(memory[0x9c/4]&
 			CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS)&&
-		!(vendor[CI_MSM_HS_PHY_GENCONFIG_2/4]&
+		!(memory[0xa0/4]&
 			CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX),
 		"set posted AHB writes and clear both PHY workarounds");
+	check(vendor[0x98/4]==0x12345678&&vendor[0x9c/4]==0x23456789&&
+		vendor[0xa0/4]==0x34567890,
+		"leave the corresponding offsets in the POR range untouched");
+	ci.base_length=0xa0;
+	check(ci_hdrc_msm_ahb_config(&ci)==ERANGE,
+		"bound AHB access by the controller range");
+}
+
+typedef struct ci_phy_mock{
+	ci_hdrc*ci;
+	unsigned modes,powers;
+	uint32_t mode_register;
+}ci_phy_mock;
+
+static int ci_phy_mode(phy*lane,phy_mode mode,unsigned submode){
+	ci_phy_mock*state=lane->private;
+	(void)submode;
+	state->modes++;
+	state->mode_register=ci_io_read(state->ci->io_context,state->ci->op+CI_OP_USBMODE);
+	return ci_ulpi_write(state->ci,0x96,mode==PHY_MODE_USB_DEVICE?3:0);
+}
+
+static int ci_phy_power_on(phy*lane){
+	ci_phy_mock*state=lane->private;
+	state->powers++;
+	return 0;
+}
+
+static void ci_phy_power_off(phy*lane){
+	ci_phy_mock*state=lane->private;
+	state->powers--;
+}
+
+static const phy_ops ci_phy_ops={
+	.set_mode=ci_phy_mode,.power_on=ci_phy_power_on,.power_off=ci_phy_power_off,
+};
+
+static void test_reset_config(void){
+	static uint32_t memory[0x100];
+	static device dev;
+	static phy lane;
+	static phy_provider provider;
+	uint8_t blob[1024];
+	fdt tree=blob;
+	ci_io_mock mock;
+	ci_hdrc ci={.dev=&dev,.base=(uint8_t*)memory,.base_length=0x200,
+		.vendor=(uint8_t*)memory+0x200,.vendor_length=0x200,
+		.read32=ci_io_read,.write32=ci_io_write,.io_context=&mock};
+	ci_phy_mock state={.ci=&ci};
+	phy*lanes[]={&lane};
+	int node,phy_node;
+	memzero(memory,sizeof(memory));
+	dev=(device){.status=DEVICE_STARTED};
+	node=ulpi_test_tree(tree,blob,sizeof(blob));
+	check(node>=0,"create the controller reset topology");
+	node=fdt_path_offset(tree,"/usb@1000");
+	if(node<0)return;
+	check(!fdt_setprop_u32(tree,node,"extcon",1),"describe external VBUS detection");
+	phy_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy");
+	check(phy_node>=0&&!fdt_setprop_u32(tree,phy_node,"phandle",1)&&
+		!fdt_setprop_u32(tree,phy_node,"#phy-cells",0),"describe the generic PHY provider");
+	node=fdt_path_offset(tree,"/usb@1000");
+	check(!fdt_setprop_u32(tree,node,"phys",1)&&
+		!fdt_setprop_string(tree,node,"phy-names","usb-phy"),"connect the controller to its PHY");
+	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb@1000")};
+	ci_io_init(&mock,(uint8_t*)memory,sizeof(memory));
+	memory[CI_CAP_OFFSET/4]=0x40;
+	check(!ci_hdrc_map(&ci)&&!ci_hdrc_msm_reset_config(&ci),
+		"configure ULPI and external VBUS before controller reset");
+	check(!ci_core_device_mode(&ci)&&!(memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
+		!(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)&&
+		(mock.ulpi[0x04]&0x18)==0x10,
+		"controller reset loses the initial PHY mode and session override");
+	ci.reset_done=ci_hdrc_msm_reset_config;
+	check(!ci_core_device_mode(&ci)&&
+		(memory[0x140/4]&CI_USBCMD_HSPHY_SESS_VLD_CTRL)&&
+		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI&&
+		(memory[0xa0/4]&CI_MSM_HS_PHY_SESS_VLD_CTRL_EN)&&
+		!(mock.ulpi[0x04]&0x18),
+		"restore PHY mode and both session-valid controls after reset");
+	check(!ci_core_host_mode(&ci)&&
+		(memory[(0x140+CI_OP_PORTSC)/4]&CI_PORTSC_PTS_MASK)==CI_PORTSC_PTS_ULPI,
+		"restore the PHY mode on subsequent role resets too");
+	lane=(phy){.dev=&dev,.ops=&ci_phy_ops,.private=&state,
+		.of_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy"),.of_node_valid=true};
+	provider=(phy_provider){.dev=&dev,.phys=lanes,.count=1,.cells=0};
+	check(!phy_provider_register(&provider)&&!ci_host_probe(&dev,&ci)&&
+		!ci_host_phy_start(&ci,PHY_MODE_USB_DEVICE),"start the PHY before UDC publication");
+	check(!ci_core_device_mode(&ci)&&state.modes==2&&state.powers==1&&
+		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_DC&&mock.ulpi[0x96]==3,
+		"restore external PHY VBUS after selecting device mode without an extra power vote");
+	check(!ci_core_host_mode(&ci)&&state.modes==3&&state.powers==1&&
+		(state.mode_register&CI_USBMODE_CM)==CI_USBMODE_CM_HC&&mock.ulpi[0x96]==0,
+		"reconfigure the PHY after selecting host mode too");
+	ci_host_phy_stop(&ci);
+	check(!ci_host_remove(&dev,&ci)&&!state.powers&&!phy_provider_unregister(&provider),
+		"release the PHY power and provider references after repeated resets");
 }
 
 static void test_child_failure(void){
@@ -287,6 +402,7 @@ static int ulpi_selftest(void){
 	test_ci_transport();
 	test_resources();
 	test_por_and_ahb();
+	test_reset_config();
 	test_child_failure();
 	log_info("ULPI self test done: %u passed, %u failed",passed,failed);
 	errno=0;

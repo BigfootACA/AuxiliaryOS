@@ -17,6 +17,7 @@
 #include"udc.h"
 
 static_assert(sizeof(ci_hw_td)==28,"ChipIdea dTD size mismatch");
+static_assert(sizeof(ci_td_slot)==64,"ChipIdea dTD pool alignment mismatch");
 static_assert(sizeof(ci_hw_qh)==64,"ChipIdea dQH size mismatch");
 
 uint32_t ci_udc_read_reg(ci_gadget*g,size_t offset){
@@ -33,7 +34,7 @@ int ci_udc_write_reg(ci_gadget*g,size_t offset,uint32_t value){
 unsigned ci_udc_qh_index(ci_gadget*g,unsigned number,bool direction_in){
 	unsigned half=g?g->ep_count/2U:0U;
 	if(!half||number>=half)return CI_UDC_MAX_ENDPOINTS;
-	return number+(direction_in?half:0U);
+	return number*2U+(direction_in?1U:0U);
 }
 
 unsigned ci_udc_prime_bit(unsigned number,bool direction_in){
@@ -169,8 +170,8 @@ static int ci_td_alloc(ci_request*request,ci_td_node*node){
 	index=(unsigned)__builtin_ctzll(available);
 	g->td_bitmap|=UINT64_C(1)<<index;
 	node->index=index;
-	node->ptr=&g->tds[index];
-	node->dma=g->tds_dma+(dma_addr_t)index*sizeof(*node->ptr);
+	node->ptr=&g->tds[index].td;
+	node->dma=g->tds_dma+(dma_addr_t)index*sizeof(*g->tds);
 	memzero(node->ptr,sizeof(*node->ptr));
 	return 0;
 }
@@ -344,7 +345,7 @@ ci_gadget_ep*ci_udc_ep_init(
 	if(unlikely(!g||!g->initialized||number>15U||maxpacket>1024U))return PSETERR(EINVAL);
 	index=ci_udc_qh_index(g,number,direction_in);
 	if(index>=g->ep_count)return PSETERR(ERANGE);
-	ep=&g->eps[index];
+	ep=&g->eps[number+(direction_in?g->ep_count/2U:0U)];
 	memzero(ep,sizeof(*ep));
 	ep->controller=g;
 	ep->number=number;
@@ -398,7 +399,7 @@ ci_gadget_ep*ci_udc_ep_init_control(ci_gadget*g,uint16_t maxpacket){
 	ep->ep.address=0;
 	ep->ep.caps.dir_in=true;
 	ep->ep.caps.dir_out=true;
-	qh=&g->qh[g->ep_count/2U];
+	qh=&g->qh[ci_udc_qh_index(g,0,true)];
 	qh->cap=cap;
 	qh->td.next=CI_TD_TERMINATE;
 	qh->td.token=0;
@@ -416,11 +417,11 @@ int ci_udc_ep_hw_enable(ci_gadget_ep*ep){
 	if(ep->direction_in){
 		mask=CI_ENDPTCTRL_TXT|CI_ENDPTCTRL_TXS|CI_ENDPTCTRL_TXR|CI_ENDPTCTRL_TXE;
 		data=CI_ENDPTCTRL_TXT&((uint32_t)ep->type<<18);
-		data|=CI_ENDPTCTRL_TXS|CI_ENDPTCTRL_TXR|CI_ENDPTCTRL_TXE;
+		data|=CI_ENDPTCTRL_TXR|CI_ENDPTCTRL_TXE;
 	}else{
 		mask=CI_ENDPTCTRL_RXT|CI_ENDPTCTRL_RXS|CI_ENDPTCTRL_RXR|CI_ENDPTCTRL_RXE;
 		data=CI_ENDPTCTRL_RXT&((uint32_t)ep->type<<2);
-		data|=CI_ENDPTCTRL_RXS|CI_ENDPTCTRL_RXR|CI_ENDPTCTRL_RXE;
+		data|=CI_ENDPTCTRL_RXR|CI_ENDPTCTRL_RXE;
 	}
 	data|=ci_udc_read_reg(g,offset)&~mask;
 	return ci_udc_write_reg(g,offset,data);

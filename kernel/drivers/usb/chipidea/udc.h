@@ -23,7 +23,7 @@
 #define CI_UDC_SETUP_RESPONSE 256U
 
 #define CI_TD_TERMINATE BIT(0)
-#define CI_TD_ADDR_MASK (0xfffffffeUL<<5)
+#define CI_TD_ADDR_MASK 0xffffffc0U
 #define CI_TD_STATUS (0xffUL<<0)
 #define CI_TD_STATUS_TR_ERR BIT(3)
 #define CI_TD_STATUS_DT_ERR BIT(5)
@@ -44,6 +44,10 @@ typedef struct ci_hw_td{
 	uint32_t token;
 	uint32_t page[CI_UDC_TD_PAGES];
 }__attribute__((packed,aligned(4)))ci_hw_td;
+
+typedef struct ci_td_slot{
+	ci_hw_td td;
+}__attribute__((aligned(64)))ci_td_slot;
 
 typedef struct ci_hw_qh{
 	uint32_t cap;
@@ -110,7 +114,7 @@ typedef struct ci_gadget{
 	spinlock lock;
 	ci_hw_qh*qh;
 	dma_addr_t qh_dma;
-	ci_hw_td*tds;
+	ci_td_slot*tds;
 	dma_addr_t tds_dma;
 	uint64_t td_bitmap;
 	ci_gadget_ep eps[CI_UDC_MAX_ENDPOINTS];
@@ -124,6 +128,7 @@ typedef struct ci_gadget{
 	uint32_t pending_status;
 	irq_thread*irq_thread;
 	unsigned setup_count;
+	unsigned irq_trace_count;
 	size_t ep0_host_length;
 	size_t ep0_response_length;
 	ci_ep0_phase ep0_phase;

@@ -19,6 +19,7 @@
 static int ci_control_stall(ci_gadget*g){
 	ci_gadget_ep*ep=g?g->ep0:NULL;
 	if(!ep)return EINVAL;
+	ci_udc_ep_set_dir(ep,false);
 	(void)ci_udc_set_halt(ep,true);
 	ci_udc_ep_set_dir(ep,true);
 	(void)ci_udc_set_halt(ep,true);
@@ -118,6 +119,10 @@ int ci_udc_control_setup(ci_gadget*g){
 	value=usb_get_le16(&setup.wValue);
 	index=usb_get_le16(&setup.wIndex);
 	length=usb_get_le16(&setup.wLength);
+	g->setup_count++;
+	if(g->setup_count<=16U)device_trace_probe_printf(g->ci->dev,
+		"EP0 setup %u: type=%#x request=%#x value=%#x index=%#x length=%u",
+		g->setup_count,setup.bRequestType,setup.bRequest,value,index,length);
 	g->ep0_host_length=length;
 	if((setup.bRequestType&USB_TYPE_MASK)==USB_TYPE_STANDARD&&
 	   setup.bRequest==USB_REQ_SET_ADDRESS){

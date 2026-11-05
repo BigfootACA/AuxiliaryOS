@@ -42,8 +42,9 @@ static int ci_role_default_start_device(void*context){
 	 * after the PHY is up, as Linux would have done by deferring this probe.
 	 */
 	if(r==EPROBE_DEFER||r==ENODEV){
+		if(!ci->role||!ci->role->phy_deferred)
+			dev_info(ci->dev,"waiting for device PHY resources");
 		if(ci->role)ci->role->phy_deferred=true;
-		dev_info(ci->dev,"device PHY not registered yet, deferring the gadget");
 		return EPROBE_DEFER;
 	}
 	if(r)dev_warn(ci->dev,"device PHY start failed: %s",strerror(r));

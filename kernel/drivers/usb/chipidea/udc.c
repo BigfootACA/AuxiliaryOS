@@ -122,6 +122,10 @@ static irq_thread_ret ci_gadget_irq_hard(unsigned irq,void*arg){
 	if(unlikely(!g||!g->active||!g->irq_registered))return IRQ_THREAD_NONE;
 	status=ci_udc_read_reg(g,CI_OP_USBSTS)&CI_IRQ_MASK;
 	if(!status)return IRQ_THREAD_NONE;
+	if(device_trace_probe_enabled(g->ci->dev)&&g->irq_trace_count++<32U)
+		device_trace_probe_printf(g->ci->dev,
+		"UDC IRQ status=%#x setup=%#x complete=%#x",status,
+		ci_udc_read_reg(g,CI_OP_ENDPTSETUPSTAT),ci_udc_read_reg(g,CI_OP_ENDPTCOMPLETE));
 	(void)ci_udc_write_reg(g,CI_OP_USBSTS,status);
 	flags=spinlock_lock_irqsave(&g->lock);
 	g->pending_status|=status;
@@ -199,6 +203,15 @@ static int ci_gadget_pullup(usb_gadget*gadget,bool connected){
 	if(!g->active||!g->gadget.registered)RET(ENODEV);
 	value=ci_udc_read_reg(g,CI_OP_USBCMD);
 	if(ci_udc_write_reg(g,CI_OP_USBCMD,value|CI_USBCMD_RS))RET(EIO);
+	if(device_trace_probe_enabled(g->ci->dev)){
+		device_trace_probe_printf(g->ci->dev,
+			"UDC pullup: command=%#x port=%#x mode=%#x",
+			ci_udc_read_reg(g,CI_OP_USBCMD),ci_udc_read_reg(g,CI_OP_PORTSC),
+			ci_udc_read_reg(g,CI_OP_USBMODE));
+		device_trace_probe_printf(g->ci->dev,
+			"ULPI at pullup: function=%#x power=%#x misc=%#x",
+			ci_ulpi_read(g->ci,0x04),ci_ulpi_read(g->ci,0x88),ci_ulpi_read(g->ci,0x96));
+	}
 	usb_gadget_set_state(gadget,USB_STATE_POWERED);
 	return 0;
 }

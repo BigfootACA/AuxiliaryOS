@@ -49,7 +49,8 @@ int ci_core_controller_reset(ci_hdrc*ci){
 	if((r=ci_core_write_op(ci,CI_OP_USBCMD,0)))return r;
 	if((r=ci_core_write_op(ci,CI_OP_USBCMD,CI_USBCMD_RST)))return r;
 	for(unsigned i=0;i<CI_CONTROLLER_RESET_POLL;i++){
-		if(!(ci_core_read(ci,CI_OP_USBCMD)&CI_USBCMD_RST))return 0;
+		if(!(ci_core_read(ci,CI_OP_USBCMD)&CI_USBCMD_RST))
+			return ci->reset_done?ci->reset_done(ci):0;
 		cpu_relax();
 	}
 	RET(ETIMEDOUT);
@@ -65,6 +66,7 @@ int ci_core_device_mode(ci_hdrc*ci){
 	mode=ci_core_read(ci,CI_OP_USBMODE);
 	if((r=ci_core_write_op(ci,CI_OP_USBMODE,mode|CI_USBMODE_SLOM)))return r;
 	if((ci_core_read(ci,CI_OP_USBMODE)&CI_USBMODE_CM)!=CI_USBMODE_CM_DC)RET(ENODEV);
+	if((r=ci_host_phy_set_mode(ci,PHY_MODE_USB_DEVICE)))return r;
 	return 0;
 }
 
@@ -77,6 +79,7 @@ int ci_core_host_mode(ci_hdrc*ci){
 	if((r=ci_core_write_op(ci,CI_OP_USBMODE,CI_USBMODE_CM_HC)))return r;
 	mode=ci_core_read(ci,CI_OP_USBMODE);
 	if((mode&CI_USBMODE_CM)!=CI_USBMODE_CM_HC)RET(ENODEV);
+	if((r=ci_host_phy_set_mode(ci,PHY_MODE_USB_HOST)))return r;
 	return 0;
 }
 

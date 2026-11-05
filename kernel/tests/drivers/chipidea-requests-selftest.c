@@ -129,6 +129,8 @@ static void descriptor_layout(void)
 {
 	case_number++;
 	check(sizeof(ci_hw_td) == 28, "dTD is seven 32-bit words");
+	check(sizeof(ci_td_slot) == 64 && _Alignof(ci_td_slot) == 64,
+	      "allocate standalone dTDs in aligned 64-byte pool slots");
 	check(sizeof(ci_hw_qh) == 64, "dQH is one 64-byte endpoint slot");
 	check(offsetof(ci_hw_td, next) == 0 && offsetof(ci_hw_td, token) == 4 &&
 	      offsetof(ci_hw_td, page) == 8, "dTD link, token and page order");
@@ -169,8 +171,11 @@ static bool multi_td_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 		uint32_t next = request->tds[i].ptr->next;
 
 		total += request->tds[i].length;
+		check(!(request->tds[i].dma & 63U) &&
+		      !((uintptr_t)request->tds[i].ptr & 63U),
+		      "align every standalone descriptor without rounding its address");
 		if (i + 1 < request->td_count)
-			check(next == ((uint32_t)request->tds[i + 1].dma & CI_TD_ADDR_MASK),
+			check(next == (uint32_t)request->tds[i + 1].dma,
 			      "chain each dTD to the next aligned descriptor");
 		else
 			check(next == CI_TD_TERMINATE, "terminate the final dTD");
@@ -179,7 +184,7 @@ static bool multi_td_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 		      "page zero contains the low payload address");
 	}
 	check(total == length, "cover the complete buffer exactly once");
-	check(ep->qh->td.next == ((uint32_t)request->tds[0].dma & CI_TD_ADDR_MASK),
+	check(ep->qh->td.next == (uint32_t)request->tds[0].dma,
 	      "prime the queue head with the first dTD");
 	mark_done(request, length);
 	check(ci_udc_complete_next(ep, 0) == 0, "retire a fully completed request");
