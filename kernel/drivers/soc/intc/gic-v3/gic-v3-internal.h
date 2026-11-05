@@ -115,6 +115,7 @@ extern int gic_v3_set_type(irq_data*data,irq_type type);
 extern int gic_v3_set_affinity(irq_data*data,uint64_t cpu_mask);
 extern int gic_v3_send_ipi(irq_chip*chip,unsigned sgi,uint64_t cpu_mask);
 extern void gic_v3_init_cpu(irq_chip*chip);
+extern int gic_v3_init_rdist(gic_v3*gic,void*rdist);
 extern const irq_domain_ops gic_v3_domain_ops;
 extern unsigned gic_v3_eppi_count(gic_v3*gic);
 #else

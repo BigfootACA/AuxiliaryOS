@@ -321,17 +321,12 @@ static int gic_v3_lpi_init_cpu(gic_v3*gic){
 	return gic_v3_wait_rdist(rdist,GICR_CTLR,GICR_CTLR_RWP,false);
 }
 
-void gic_v3_init_cpu(irq_chip*chip){
-	gic_v3*gic=chip->data;
-	cpu*current=cpu_get_current();
-	void*rdist=gic_v3_current_rdist(gic,NULL);
+int gic_v3_init_rdist(gic_v3*gic,void*rdist){
 	void*sgi;
-	uint64_t sre;
-	uint32_t value;
-	if(!rdist)return;
-	value=mmio_read32((uint8_t*)rdist+GICR_WAKER)&~GICR_WAKER_SLEEP;
+	int result;
+	uint32_t value=mmio_read32((uint8_t*)rdist+GICR_WAKER)&~GICR_WAKER_SLEEP;
 	mmio_write32((uint8_t*)rdist+GICR_WAKER,value);
-	if(gic_v3_wait_rdist(rdist,GICR_WAKER,GICR_WAKER_ASLEEP,false)!=0)return;
+	result=gic_v3_wait_rdist(rdist,GICR_WAKER,GICR_WAKER_ASLEEP,false);
 	sgi=(uint8_t*)rdist+GICR_SGI_BASE;
 	mmio_write32((uint8_t*)sgi+GICD_IGROUPR,UINT32_MAX);
 	mmio_write32((uint8_t*)sgi+GICD_ICACTIVER,UINT32_MAX);
@@ -347,6 +342,18 @@ void gic_v3_init_cpu(irq_chip*chip){
 	}
 	for(unsigned i=0;i<gic->eppis;i+=4)
 		mmio_write32((uint8_t*)sgi+GICD_IPRIORITYRNE+i,0xa0a0a0a0U);
+	return result;
+}
+
+void gic_v3_init_cpu(irq_chip*chip){
+	gic_v3*gic=chip->data;
+	cpu*current=cpu_get_current();
+	void*rdist=gic_v3_current_rdist(gic,NULL);
+	uint64_t sre;
+	if(!rdist)return;
+	if(gic_v3_init_rdist(gic,rdist)==ETIMEDOUT)
+		log_warn("CPU %u redistributor wake timed out; continuing GIC initialization",
+			current?(unsigned)current->index:UINT_MAX);
 	sre=gicv3_read_sre();
 	gicv3_write_sre(sre|1U);
 	gicv3_isb();

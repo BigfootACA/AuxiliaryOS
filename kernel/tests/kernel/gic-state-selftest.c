@@ -68,4 +68,31 @@ static int gic_state_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(gic_state,"gic-state","GIC state self test",gic_state_selftest,SELFTEST_DEFAULT);
+
+static int gic_redist_selftest(void){
+	gic_v3 gic={.eppis=64};
+	uint8_t*rdist=zalloc(GICR_FRAME_SIZE);
+	unsigned passed=0,failed=0;
+	if(!rdist)return ENOMEM;
+	#define check(test,message) do{if(test)passed++;else{failed++;log_error("FAIL: %s",message);}}while(0)
+	mmio_write32(rdist+GICR_WAKER,GICR_WAKER_SLEEP|GICR_WAKER_ASLEEP);
+	check(gic_v3_init_rdist(&gic,rdist)==ETIMEDOUT,"report a redistributor that keeps ChildrenAsleep set");
+	check(!(mmio_read32(rdist+GICR_WAKER)&GICR_WAKER_SLEEP),"clear ProcessorSleep even when the wake indication is stuck");
+	check(mmio_read32(rdist+GICR_SGI_BASE+GICD_IGROUPR)==UINT32_MAX,
+		"configure private interrupt groups after the wake timeout");
+	check(mmio_read8(rdist+GICR_SGI_BASE+GICD_IPRIORITYR+27U)==0xa0,
+		"configure the virtual timer PPI priority after the wake timeout");
+	check(mmio_read32(rdist+GICR_SGI_BASE+GICD_IGROUPRNE)==UINT32_MAX&&
+		mmio_read8(rdist+GICR_SGI_BASE+GICD_IPRIORITYRNE+63U)==0xa0,
+		"continue configuring extended private interrupts after timeout");
+	mmio_write32(rdist+GICR_WAKER,GICR_WAKER_SLEEP);
+	check(!gic_v3_init_rdist(&gic,rdist),"repeat initialization on a normally waking redistributor");
+	check(!mmio_read32(rdist+GICR_WAKER),"leave the redistributor awake after reinitialization");
+	free(rdist);
+	log_info("GIC redistributor self test: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+	#undef check
+}
+
+REGISTER_DRIVER_SELFTEST(gic_redist,"gic-redist","GIC redistributor wake timeout",gic_redist_selftest,SELFTEST_DEFAULT);
 #endif
