@@ -88,6 +88,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose"
+VALID_GROUPS="$VALID_GROUPS efi-net"
 
 validate_group_registry(){
 	local name base group found
@@ -260,7 +261,12 @@ check_cmdline(){
 	' "$1"
 }
 
+NETWORK_ECHO_PID=""
 cleanup(){
+	if [ -n "$NETWORK_ECHO_PID" ];then
+		kill "$NETWORK_ECHO_PID" 2>/dev/null||true
+		wait "$NETWORK_ECHO_PID" 2>/dev/null||true
+	fi
 	[ "$KEEP" = 1 ]&&{ echo "logs kept in $LOGDIR";return; }
 	rm -rf "$LOGDIR"
 }
@@ -288,6 +294,8 @@ say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
+NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
+NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 ROFS_DISK="$LOGDIR/rofs-regression.img"
 
 # ---------------------------------------------------------------- device tree
@@ -391,6 +399,8 @@ run_case(){
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	elif [ "$storage" = ramfb ];then
 		extra="$extra -device ramfb"
+	elif [ "$storage" = net ];then
+		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
 	fi
 	boot_args=$(gadget_cmdline "$args")||{
 		echo "FAIL $name: cannot assemble a boot command line"
@@ -754,6 +764,38 @@ if group_selected driver;then
 	fi
 fi
 
+if group_selected efi-net;then
+	if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]&&
+		! make O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" "$NET_PROBE" >"$LOGDIR/net-probe-build.log" 2>&1;then
+		echo 'FAIL: build EFI network fixture'
+		tail -30 "$LOGDIR/net-probe-build.log"
+		exit 1
+	fi
+	[ -s "$NET_PROBE" ]||{ echo 'FAIL: missing EFI network fixture';exit 1; }
+	python3 utils/network-echo-server.py --tcp-port 0 --udp-port 0 >"$LOGDIR/network-echo.log" 2>&1 &
+	NETWORK_ECHO_PID=$!
+	for attempt in $(seq 1 100);do
+		grep -aq 'network echo server ready' "$LOGDIR/network-echo.log"&&break
+		kill -0 "$NETWORK_ECHO_PID" 2>/dev/null||break
+		sleep 0.05
+	done
+	if ! grep -aq 'network echo server ready' "$LOGDIR/network-echo.log";then
+		echo 'FAIL: EFI network echo server did not start'
+		exit 1
+	fi
+	read -r NET_TCP_PORT NET_UDP_PORT < <(awk '/network echo server ports/ {print $5,$6;exit}' "$LOGDIR/network-echo.log")
+	if [ -z "$NET_TCP_PORT" ]||[ -z "$NET_UDP_PORT" ];then
+		echo 'FAIL: EFI network echo server did not publish ports'
+		exit 1
+	fi
+	mkdir -p "$LOGDIR/net-root/efi"
+	cp "$NET_PROBE" "$LOGDIR/net-root/efi/net-probe.efi"
+	chmod 755 "$LOGDIR/net-root/efi/net-probe.efi"
+	printf '%s %s\n' "$NET_UDP_PORT" "$NET_TCP_PORT" >"$LOGDIR/net-root/efi/net-ports"
+	cp "$BUILD_DIR/test-initramfs.cpio" "$NET_INITRAMFS"
+	(cd "$LOGDIR/net-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$NET_INITRAMFS"
+fi
+
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
 # it only after a successful build so compile failures stay on the fast path.
 if group_selected ext;then
@@ -836,6 +878,16 @@ say "booting..."
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
+
+run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression kernel_only_test" net
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'EFI network self test done: [1-9][0-9]* passed, 0 failed' \
+	"EFI network protocols execute in the full suite"
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'EFI network regression self test done: [1-9][0-9]* passed, 0 failed' \
+	"EFI network allocation and lifetime regressions execute"
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'EFI network probe passed' "native EFI network traffic succeeds"
 
 if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-boot,fdt,driver-remove kernel_only_test"
@@ -1257,6 +1309,9 @@ expect_count "logger" "$LOGDIR/all-smp1.log" 0 \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'all clock self-tests passed' \
 	"the clock framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'EFI network regression self test done: [1-9][0-9]* passed, 0 failed' \
+	"default driver selection executes EFI network regressions"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'regulator self test done: [0-9]+ passed, 0 failed' \
 	"the regulator framework selftest passes"
