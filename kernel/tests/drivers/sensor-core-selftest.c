@@ -698,7 +698,7 @@ static void test_concurrent_unregister(void)
 	check(!sensor_channel_get_index(&consumer, 0) &&
 	      errno == EPROBE_DEFER,
 	      "new consumers cannot acquire a revoked provider");
-	return;
+	goto done;
 unregister:
 	__atomic_store_n(&state.revoking,true,__ATOMIC_RELEASE);
 	complete_all(&state.unregister_started);
@@ -793,7 +793,8 @@ static int sensor_core_selftest(void)
 	test_zero_cells();
 	test_blocked_provider_operations();
 	test_join_timeout();
-	test_concurrent_unregister();
+	for(unsigned repeat=0;repeat<10;repeat++)
+		test_concurrent_unregister();
 	goto log;
 done:
 	sensor_sim_destroy(&sim, dt);
