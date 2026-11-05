@@ -1083,11 +1083,12 @@ run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_onl
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
 	'compress self test: [1-9][0-9]* passed, 0 failed' \
 	"kernel gzip, zlib and raw deflate decoders enforce limits and checksums"
+concat_size=$(stat -c %s "$BUILD_DIR/test-initramfs-concat.cpio")
 run_case "compress-initramfs" 1 concat \
-	"loglevel=6 driver_selftest=initramfs kernel_only_test"
+	"loglevel=6 driver_selftest=initramfs kernel_only_test initrd_expected_size=$concat_size"
 expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
-	'initramfs: segment at [0-9]+: gzip,' \
-	"the initramfs walker detects a compressed segment"
+	"initramfs: verified expected initrd payload size: $concat_size bytes" \
+	"the initramfs loader uses the nonzero expected size from the command line"
 expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
 	'initramfs: segment at [0-9]+: lz4-legacy,' \
 	"the initramfs walker detects a legacy lz4 segment"

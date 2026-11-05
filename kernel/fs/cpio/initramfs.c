@@ -49,6 +49,7 @@ REGISTER_EARLY_CMDLINE(initrd_unpack){
 REGISTER_EARLY_CMDLINE(initrd_expected_size){
 	.key="initrd_expected_size=",.type=cmd_cb_unsigned,
 	.target.ptr=&initrd_expected_size,.val_len=sizeof(initrd_expected_size),
+	.max.uint64=SIZE_MAX,
 };
 
 REGISTER_EARLY_CMDLINE(initrd_expected_magic){
@@ -261,6 +262,8 @@ int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload
 			(uintn_t)phys,strerror(r));
 		return r;
 	}
+	if(initrd_expected_size)
+		log_info("verified expected initrd payload size: %zu bytes",*payload);
 	*image=data;
 	return 0;
 }
