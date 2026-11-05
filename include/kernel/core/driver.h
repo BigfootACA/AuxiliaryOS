@@ -305,6 +305,7 @@ extern int device_fill_of_node_with_parent_locked(device*dev,of_node*info,int pa
 extern void device_defer_supplier(device*dev,const of_node*node,const char*reason);
 #endif
 extern device*device_create_by_driver(const driver*drv);
+extern void device_trace_probe(device*dev,const char*step);
 extern int device_register_locked(device*parent,device*dev);
 extern int device_register(device*parent,device*dev);
 /* Unpublish and stop a device. The allocation remains caller-owned because

@@ -60,8 +60,13 @@ void initdata_run_task_init(void){
 void initdata_run_probe_init(void){
 	if(unlikely(probe_init_run))return;
 	probe_init_run=true;
-	FOREACH_INITDATA(INITDATA_PROBE_INIT,l)
+	FOREACH_INITDATA(INITDATA_PROBE_INIT,l){
+		if(initcall_debug)
+			log_info("initcall probe begin index=%zu fn=%p",l.i,l.data->value);
 		((constructor)l.data->value)();
+		if(initcall_debug)
+			log_info("initcall probe end index=%zu fn=%p",l.i,l.data->value);
+	}
 }
 
 size_t initdata_get_count(void){

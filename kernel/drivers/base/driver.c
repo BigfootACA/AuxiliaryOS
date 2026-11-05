@@ -64,6 +64,8 @@ static hashmap driver_matches=hashmap_initiator;
 static const driver unbound_driver={.id="unbound",.name="Unmatched device",.type=DRIVER_NONE,.features.describe_only=true};
 static bool driver_matches_tried=false;
 static char trace_probe_driver[64];
+static char trace_probe_after_driver[64];
+static bool trace_probe_started;
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned driver_scan_test_failure;
 #endif
@@ -158,9 +160,21 @@ REGISTER_CMDLINE(device_trace_probe){
 	.target.ptr=trace_probe_driver,.val_len=sizeof(trace_probe_driver),
 };
 
+REGISTER_CMDLINE(device_trace_probe_after){
+	.key="device.trace_probe_after=",.type=cmd_cb_str,
+	.target.ptr=trace_probe_after_driver,.val_len=sizeof(trace_probe_after_driver),
+};
+
 static bool trace_probe(device*dev){
-	return trace_probe_driver[0]&&dev->driver&&dev->driver->id[0]&&
-		strstr(dev->driver->id,trace_probe_driver);
+	if(!dev||!dev->driver||!dev->driver->id[0])return false;
+	if(trace_probe_after_driver[0]&&strstr(dev->driver->id,trace_probe_after_driver))
+		__atomic_store_n(&trace_probe_started,true,__ATOMIC_RELEASE);
+	return __atomic_load_n(&trace_probe_started,__ATOMIC_ACQUIRE)||
+		(trace_probe_driver[0]&&strstr(dev->driver->id,trace_probe_driver));
+}
+
+void device_trace_probe(device*dev,const char*step){
+	if(step&&trace_probe(dev))dev_info(dev,"probe stage: %s",step);
 }
 
 void device_defer_supplier(device*dev,const of_node*node,const char*reason){
@@ -177,7 +191,7 @@ static void probe_step(device*dev,const char*step){
 	spinlock_lock(&dev->lock);
 	dev->probe_step=step;
 	spinlock_unlock(&dev->lock);
-	if(trace_probe(dev))dev_info(dev,"probe stage: %s",step);
+	device_trace_probe(dev,step);
 }
 
 static void driver_match_index_clear(void){
@@ -467,6 +481,7 @@ irq_ready:
 	if(likely(dev->driver->probe))
 		r=dev->driver->probe(dev);
 	dev_verbose(dev,"probe callback returned %d",r);
+	if(trace_probe(dev))dev_info(dev,"probe callback result: %d",r);
 	if(unlikely(r&&dev->remove_pending)){
 		/* The probe callback could not roll back all published or active
 		 * resources.  Keep its IOMMU and power-domain attachments until the
@@ -478,9 +493,11 @@ irq_ready:
 	if(likely(r==0)){
 		dev->status=DEVICE_STARTED;
 		dev->remove_pending=false;
+		device_trace_probe(dev,"boot-handoff");
 		power_domain_boot_handoff_complete(dev);
 	}
 	else if(r==EPROBE_DEFER){
+		device_trace_probe(dev,"detach-resources");
 		int detach = driver_detach_resources(dev);
 		if(unlikely(detach!=0)){
 			dev->status=DEVICE_FAILED;
@@ -493,6 +510,7 @@ irq_ready:
 	}
 	else{
 		int probe_error=r;
+		device_trace_probe(dev,"detach-resources");
 		int detach = driver_detach_resources(dev);
 		if(unlikely(detach!=0)){
 			dev->status=DEVICE_FAILED;
@@ -546,9 +564,11 @@ int driver_retry_clock_defaults(device*dev){
 
 int driver_call_probe(device*dev){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	device_trace_probe(dev,"admission");
 	int error=device_handoff_mutation_begin();
 	if(error)return error;
 	of_node blocked={0};
+	device_trace_probe(dev,"supplier-links");
 	int dependency=device_links_probe_begin(dev,&blocked);
 	if(dependency&&dependency!=EPROBE_DEFER){
 		device_handoff_mutation_end();
@@ -595,10 +615,16 @@ int driver_call_probe(device*dev){
 		dev_info(dev,"probe result %d at %s, supplier %s %s",
 			error,step?:"",reason?:"",path);
 	}
+	device_trace_probe(dev,"links-end");
 	device_links_probe_end(dev);
+	device_trace_probe(dev,"bus-event");
 	device_bus_event(dev,!error?"bind":"change");
-	if(!error)device_sync_state_changed(dev);
+	if(!error){
+		device_trace_probe(dev,"sync-state");
+		device_sync_state_changed(dev);
+	}
 	device_handoff_mutation_end();
+	device_trace_probe(dev,"complete");
 	return error;
 }
 

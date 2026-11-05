@@ -376,6 +376,7 @@ int remoteproc_boot(remoteproc*rproc){
 		goto out;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
+	device_trace_probe(rproc->dev,"remoteproc-firmware-request");
 	if((r=remoteproc_request_firmware(rproc,&fw,rproc->firmware_name,rproc->firmware_fallback_name))!=0){
 		if(r==ENXIO||r==ENODEV||r==EPROBE_DEFER){
 			r=EPROBE_DEFER;
@@ -388,6 +389,7 @@ int remoteproc_boot(remoteproc*rproc){
 		);
 		goto failed;
 	}
+	device_trace_probe(rproc->dev,"remoteproc-load");
 	if((r=rproc->ops->load(rproc,fw))!=0){
 		dev_error(
 			rproc->dev,
@@ -396,6 +398,7 @@ int remoteproc_boot(remoteproc*rproc){
 		);
 		goto failed;
 	}
+	device_trace_probe(rproc->dev,"remoteproc-start");
 	if((r=rproc->ops->start(rproc))!=0){
 		dev_error(
 			rproc->dev,
@@ -404,6 +407,7 @@ int remoteproc_boot(remoteproc*rproc){
 		);
 		goto failed;
 	}
+	device_trace_probe(rproc->dev,"remoteproc-subdevices");
 	if((r=remoteproc_start_subdevices(rproc))!=0){
 		int cleanup=rproc->ops->stop(rproc);
 		if(cleanup)
@@ -432,6 +436,7 @@ int remoteproc_boot(remoteproc*rproc){
 	mutex_unlock(&rproc->operation_lock);
 	return 0;
 failed:
+	device_trace_probe(rproc->dev,"remoteproc-unprepare");
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	remoteproc_set_result(rproc,REMOTEPROC_FAILED,r);
@@ -497,9 +502,11 @@ static int remoteproc_handoff_online(device_handoff_offline*hook){
 
 static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
+	device_trace_probe(rproc->dev,"remoteproc-wait-root");
 	int r=firmware_root_wait();
 	if(!r)r=remoteproc_boot(rproc);
 	if(r==EPROBE_DEFER){
+		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
 		r=firmware_storage_wait();
 		if(!r)r=remoteproc_boot(rproc);
 	}

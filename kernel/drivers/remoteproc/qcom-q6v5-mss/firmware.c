@@ -234,45 +234,61 @@ static int mss_start(remoteproc*rproc){
 	int cleanup,r,status;
 	if(unlikely(!mss||!mss->mba_loaded))return EINVAL;
 	if(mss->reset_released||mss->mba_booted)return EBUSY;
+	device_trace_probe(mss->dev,stage);
 	if((r=qcom_q6v5_prepare(&mss->q6v5))!=0){
 		dev_error(mss->dev,"MSS start failed in %s: %s",stage,strerror(r));
 		return r;
 	}
 	stage="power domains";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_power_domains(mss))!=0)goto fail;
 	stage="fallback supplies";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_supplies(mss->fallback_supplies,mss->fallback_supply_count))!=0)goto fail;
 	stage="proxy supplies";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_supplies(mss->proxy_supplies,mss->proxy_supply_count))!=0)goto fail;
 	stage="proxy clocks";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_clocks(mss->proxy_clks,mss->proxy_clk_count,&mss->proxy_clks_enabled))!=0)goto fail;
 	stage="active supplies";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_supplies(mss->active_supplies,mss->active_supply_count))!=0)goto fail;
 	stage="external BHS";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_external_bhs(mss))!=0)goto fail;
 	stage="reset clocks";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_clocks(mss->reset_clks,mss->reset_clk_count,&mss->reset_clks_enabled))!=0)goto fail;
 	if(mss->desc->downstream){
 		stage="active clocks";
+		device_trace_probe(mss->dev,stage);
 		if((r=mss_enable_clocks(mss->active_clks,mss->active_clk_count,&mss->active_clks_enabled))!=0)goto fail;
 		stage="reset assert";
+		device_trace_probe(mss->dev,stage);
 		if((r=mss_reset_assert(mss))!=0)goto fail;
 		usleep(200);
 	}
 	stage="reset deassert";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_reset_deassert(mss))!=0)goto fail;
 	if(!mss->desc->downstream){
 		stage="active clocks";
+		device_trace_probe(mss->dev,stage);
 		if((r=mss_enable_clocks(mss->active_clks,mss->active_clk_count,&mss->active_clks_enabled))!=0)goto fail;
 	}
 	stage="qchannel";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_enable_qchannel(mss,mss->qaccept_axi))!=0)goto fail;
 	stage="MPSS ownership";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_xfer_ownership(mss,&mss->mpss_perm,false,true,mss->mpss_phys,mss->mpss_size))!=0)goto fail;
 	stage="MBA ownership";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_xfer_ownership(mss,&mss->mba_perm,false,true,mss->mba_phys,mss->mba_size))!=0)goto fail;
 	if(mss->desc->has_mba_logs)
 		(void)qcom_pil_info_store("mba",mss->mba_phys,MSS_MBA_LOG_SIZE);
+	device_trace_probe(mss->dev,"mss-mba-address");
 	mss_rmb_write(mss,RMB_MBA_IMAGE_REG,(uint32_t)mss->mba_phys);
 	if(mss->dp_size){
 		if(unlikely(mss->mba_phys>UINT32_MAX-MSS_MBA_MAX_SIZE)){
@@ -287,9 +303,11 @@ static int mss_start(remoteproc*rproc){
 	}
 	mem_barrier();
 	stage="QDSP6 boot FSM";
+	device_trace_probe(mss->dev,stage);
 	r=mss_boot_fsm(mss);
 	if(r)goto fail;
 	stage="MBA";
+	device_trace_probe(mss->dev,stage);
 	status=mss_rmb_wait(mss,0,MSS_MBA_TIMEOUT_MS);
 	if(status==-ETIMEDOUT){
 		r=ETIMEDOUT;
@@ -301,10 +319,13 @@ static int mss_start(remoteproc*rproc){
 	}
 	mss->mba_booted=true;
 	stage="modem load";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_load_modem(mss))!=0)goto fail;
 	stage="Q6 ready";
+	device_trace_probe(mss->dev,stage);
 	if((r=qcom_q6v5_wait_for_start(&mss->q6v5,MSS_START_TIMEOUT_MS))!=0)goto fail;
 	stage="MBA ownership release";
+	device_trace_probe(mss->dev,stage);
 	if((r=mss_xfer_ownership(mss,&mss->mba_perm,true,false,mss->mba_phys,mss->mba_size))!=0)goto fail;
 	return 0;
 fail:

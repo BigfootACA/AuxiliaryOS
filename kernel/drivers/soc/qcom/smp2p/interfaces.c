@@ -399,14 +399,20 @@ static int qcom_smp2p_probe(device*dev){
 	if(unlikely(!dev||!(smp2p=dev->data)))return EINVAL;
 	memzero(smp2p,sizeof(*smp2p));
 	smp2p->dev=dev;
+	device_trace_probe(dev,"smp2p-binding");
 	if((r=smp2p_parse_binding(smp2p))!=0)return r;
 	if(smp2p->local_pid>UINT16_MAX||smp2p->remote_pid>UINT16_MAX)
 		return ERANGE;
 	if(!qcom_smem_is_available())return EPROBE_DEFER;
+	device_trace_probe(dev,"smp2p-parent-irq");
 	if((r=of_irq_get(&dev->of,0,&smp2p->parent_irq,&smp2p->parent_type))!=0)return r;
+	device_trace_probe(dev,"smp2p-transport");
 	if((r=smp2p_setup_transport(smp2p))!=0)return r;
+	device_trace_probe(dev,"smp2p-outbound");
 	if((r=smp2p_allocate_out(smp2p))!=0)goto fail;
+	device_trace_probe(dev,"smp2p-entries");
 	if((r=smp2p_parse_entries(smp2p))!=0)goto fail;
+	device_trace_probe(dev,"smp2p-inbound");
 	if((r=smp2p_acquire_in(smp2p))==0){
 		if((r=smp2p_validate_in(smp2p))==0)
 			(void)smp2p_match_inbound(smp2p,true);
@@ -414,8 +420,10 @@ static int qcom_smp2p_probe(device*dev){
 		else goto fail;
 	}else if(r==ENOENT||r==ENXIO)r=0;
 	else goto fail;
+	device_trace_probe(dev,"smp2p-register-irq");
 	if((r=smp2p_register_parent(smp2p))!=0)goto fail;
 	__atomic_store_n(&smp2p->removing,false,__ATOMIC_RELEASE);
+	device_trace_probe(dev,"smp2p-kick");
 	if((r=smp2p_kick(smp2p))!=0)goto fail;
 	smp2p->handoff=(device_handoff_participant){
 		.name=dev->id,
@@ -423,6 +431,7 @@ static int qcom_smp2p_probe(device*dev){
 		.context=smp2p,
 		.phase=DEVICE_HANDOFF_PRODUCER,
 	};
+	device_trace_probe(dev,"smp2p-handoff-register");
 	if((r=device_handoff_register(&smp2p->handoff))!=0)goto fail;
 	smp2p->handoff_registered=true;
 	dev_info(
@@ -431,6 +440,7 @@ static int qcom_smp2p_probe(device*dev){
 	);
 	return 0;
 fail:
+	device_trace_probe(dev,"smp2p-probe-cleanup");
 	smp2p_probe_cleanup(smp2p);
 	return r;
 }

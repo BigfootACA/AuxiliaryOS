@@ -47,7 +47,10 @@ static int smsm_parse_entries(qcom_smsm*smsm){
 		length=snprintf(entry->label,sizeof(entry->label),"qcom-smsm:%u",id);
 		if(length<0||length>=(int)sizeof(entry->label))return EOVERFLOW;
 		spinlock_init(&entry->lock);
+		device_trace_probe(smsm->dev,entry->label);
+		device_trace_probe(smsm->dev,"smsm-clear-subscription");
 		smsm_clear_subscription(entry);
+		device_trace_probe(smsm->dev,"smsm-inbound-irq");
 		if((r=smsm_create_inbound(smsm,entry,&node))!=0)return r;
 		entry->configured=true;
 	}
@@ -99,6 +102,7 @@ static int qcom_smsm_probe(device*dev){
 	if(!smsm->tree)return ENODEV;
 	if(!qcom_smem_is_available())return EPROBE_DEFER;
 	spinlock_init(&smsm->lock);
+	device_trace_probe(dev,"smsm-layout");
 	if((r=smsm_read_layout(smsm))!=0)return r;
 	count=of_count_u32(&dev->of,"qcom,local-host");
 	if(count>0){
@@ -106,20 +110,27 @@ static int qcom_smsm_probe(device*dev){
 		if((r=of_read_u32(&dev->of,"qcom,local-host",&smsm->local_host))!=0)return r;
 	}
 	if(smsm->local_host>=smsm->num_hosts||smsm->local_host>=smsm->num_entries)return EINVAL;
+	device_trace_probe(dev,"smsm-local-node");
 	if((r=smsm_find_local_node(smsm,&local_node))!=0)return r;
+	device_trace_probe(dev,"smsm-allocate-context");
 	if((r=smsm_allocate_context(smsm))!=0)return r;
+	device_trace_probe(dev,"smsm-host-transports");
 	if((r=smsm_setup_hosts(smsm))!=0)goto fail;
+	device_trace_probe(dev,"smsm-shared-memory");
 	if((r=smsm_acquire_shared_memory(smsm))!=0)goto fail;
+	device_trace_probe(dev,"smsm-state-register");
 	smsm->state=qcom_smem_state_register(&local_node,&smsm_state_ops,smsm);
 	if(!smsm->state){
 		r=errno?:ENOMEM;
 		goto fail;
 	}
+	device_trace_probe(dev,"smsm-entries");
 	if((r=smsm_parse_entries(smsm))!=0)goto fail;
 	__atomic_store_n(&smsm->removing,false,__ATOMIC_RELEASE);
 	dev_info(dev,"Qualcomm SMSM with %u entries and %u hosts",smsm->num_entries,smsm->num_hosts);
 	return 0;
 fail:
+	device_trace_probe(dev,"smsm-probe-cleanup");
 	smsm_probe_cleanup(smsm);
 	return r;
 }

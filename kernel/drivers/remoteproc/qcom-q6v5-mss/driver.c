@@ -76,42 +76,59 @@ static int mss_probe(device*dev){
 	if((desc->need_mem_protection||desc->need_pas_mem_setup)&&!qcom_scm_is_available())return EPROBE_DEFER;
 	memzero(mss,sizeof(*mss));
 	mss->dev=dev,mss->desc=desc;
+	device_trace_probe(dev,"mss-dma");
 	if((r=dma_set_mask_and_coherent(dev,UINT32_MAX))!=0)goto fail;
+	device_trace_probe(dev,"mss-firmware-names");
 	if((r=mss_init_firmware_names(mss))!=0)goto fail;
+	device_trace_probe(dev,"mss-registers");
 	if((r=mss_init_registers(mss))!=0)goto fail;
+	device_trace_probe(dev,"mss-memory");
 	if((r=mss_init_memory_regions(mss))!=0)goto fail;
+	device_trace_probe(dev,"mss-proxy-clocks");
 	r=mss_init_clocks(mss,mss->proxy_clks,MSS_MAX_PROXY_CLOCKS,desc->proxy_clocks,&mss->proxy_clk_count);
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-reset-clocks");
 	r=mss_init_clocks(mss,mss->reset_clks,MSS_MAX_RESET_CLOCKS,desc->reset_clocks,&mss->reset_clk_count);
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-active-clocks");
 	r=mss_init_clocks(mss,mss->active_clks,MSS_MAX_ACTIVE_CLOCKS,desc->active_clocks,&mss->active_clk_count);
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-proxy-supplies");
 	r=mss_init_supplies(mss,mss->proxy_supplies,MSS_MAX_PROXY_SUPPLIES,desc->proxy_supplies,&mss->proxy_supply_count);
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-active-supplies");
 	r=mss_init_supplies(mss,mss->active_supplies,MSS_MAX_ACTIVE_SUPPLIES,desc->active_supplies,&mss->active_supply_count);
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-power-domains");
 	r=mss_init_power_domains(mss);
 	if(r==ENOENT&&desc->fallback_supplies){
 		mss->use_fallback_supplies=true;
 		r=mss_init_supplies(mss,mss->fallback_supplies,MSS_MAX_FALLBACK_SUPPLIES,desc->fallback_supplies,&mss->fallback_supply_count);
 	}
 	if(r)goto fail;
+	device_trace_probe(dev,"mss-resets");
 	if((r=mss_init_resets(mss))!=0)goto fail;
 	mss->mba_perm=hlos,mss->mpss_perm=hlos,mss->metadata_perm=hlos;
+	device_trace_probe(dev,"mss-remoteproc-init");
 	if((r=remoteproc_init(&mss->rproc,dev,dev->id,&mss_ops,mss->mba_firmware,mss,true))!=0)goto fail;
 	mss->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
 	mss->rproc.firmware_fallback_name=mss->desc->mba_firmware;
+	device_trace_probe(dev,"mss-glink");
 	if((r=qcom_glink_remoteproc_init(
 		&mss->rproc,&mss->glink,"modem"
 	))!=0)goto fail;
+	device_trace_probe(dev,"mss-smd");
 	if((r=qcom_smd_remoteproc_init(&mss->rproc,&mss->smd))!=0)goto fail;
+	device_trace_probe(dev,"mss-q6v5-irqs");
 	if((r=qcom_q6v5_init(&mss->q6v5,dev,&mss->rproc,MSS_CRASH_REASON_SMEM,"modem",mss_handover))!=0)goto fail;
 	mss->q6_initialized=true;
+	device_trace_probe(dev,"mss-remoteproc-register");
 	if((r=remoteproc_register(&mss->rproc))!=0)goto fail;
 	mss->rproc_registered=true;
 	dev_info(dev,"Qualcomm MSS remote processor (%s, %s)",mss->mba_firmware,mss->modem_firmware);
 	return 0;
 fail:
+	device_trace_probe(dev,"mss-probe-cleanup");
 	if(mss->rproc_registered){
 		cleanup=remoteproc_unregister(&mss->rproc);
 		mss->rproc_registered=mss->rproc.registered;
@@ -123,8 +140,10 @@ fail:
 		qcom_q6v5_deinit(&mss->q6v5);
 		mss->q6_initialized=false;
 	}
+	device_trace_probe(dev,"mss-probe-shutdown");
 	cleanup=mss_shutdown(mss);
 	if(cleanup)return cleanup;
+	device_trace_probe(dev,"mss-probe-release");
 	mss_put_resources(mss);
 	mss_unmap_memory_regions(mss);
 	mss_free_firmware_names(mss);

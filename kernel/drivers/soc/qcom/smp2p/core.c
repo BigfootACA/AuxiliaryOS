@@ -135,14 +135,18 @@ int smp2p_allocate_out(qcom_smp2p*smp2p){
 	size_t size=0;
 	uint8_t*out;
 	int r;
+	device_trace_probe(smp2p->dev,"smp2p-out-version");
 	if((r=smp2p_in_version(smp2p,&in_version))!=0)return r;
+	device_trace_probe(smp2p->dev,"smp2p-out-alloc");
 	r=qcom_smem_alloc(smp2p->remote_pid,smp2p->smem_items[SMP2P_OUTBOUND],SMP2P_ITEM_SIZE);
 	if(r&&r!=EEXIST)return r;
+	device_trace_probe(smp2p->dev,"smp2p-out-get");
 	out=qcom_smem_get(smp2p->remote_pid,smp2p->smem_items[SMP2P_OUTBOUND],&size);
 	if(!out)return errno?:ENXIO;
 	if(size<SMP2P_ITEM_SIZE)return EOVERFLOW;
 	smp2p->out=out;
 	smp2p->out_size=size;
+	device_trace_probe(smp2p->dev,"smp2p-out-initialize");
 	smp2p_zero(out,SMP2P_ITEM_SIZE);
 	smp2p_write_le32(out+SMP2P_MAGIC_OFFSET,SMP2P_MAGIC);
 	smp2p_write_le16(out+SMP2P_LOCAL_PID_OFFSET,(uint16_t)smp2p->local_pid);
@@ -152,6 +156,7 @@ int smp2p_allocate_out(qcom_smp2p*smp2p){
 	smp2p_write_le24(out+SMP2P_FEATURES_OFFSET,SMP2P_ALL_FEATURES);
 	mem_barrier();
 	mmio_write8(out+SMP2P_VERSION_OFFSET,(uint8_t)(in_version?:SMP2P_MAX_VERSION));
+	device_trace_probe(smp2p->dev,"smp2p-out-kick");
 	return smp2p_kick(smp2p);
 }
 
