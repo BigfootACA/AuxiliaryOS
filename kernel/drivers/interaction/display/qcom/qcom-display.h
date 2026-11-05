@@ -18,6 +18,7 @@ typedef struct qcom_mdss qcom_mdss;
 typedef struct qcom_dpu qcom_dpu;
 struct qcom_mdss_bus;
 struct clk;
+struct device_dma_handoff;
 
 extern unsigned int qcom_display_irq_trace_begin(unsigned int *count);
 extern uint32_t qcom_dsi_firmware_scanout(device*dev);
@@ -81,6 +82,8 @@ extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 
 extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
+extern device *qcom_dpu_dma_device(qcom_dpu *dpu);
+extern struct device_dma_handoff *qcom_dpu_dma_handoff(qcom_dpu *dpu);
 extern bool qcom_dpu_firmware_pending(display_crtc *crtc);
 extern int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bool adopt);
 extern int qcom_dpu_preserve_firmware_video(display_crtc *crtc);

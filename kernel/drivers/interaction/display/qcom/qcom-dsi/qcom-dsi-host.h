@@ -391,6 +391,7 @@ extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
 extern void dsi_output_kick(qcom_dsi*d);
 extern int dsi_acquire_resources(qcom_dsi*d);
+extern int dsi_alloc_command_buffer(qcom_dsi *d);
 extern int dsi_release_resources(qcom_dsi *d);
 extern int dsi_downstream_resolve(qcom_dsi*d);
 extern bool dsi_downstream_panel_owner(qcom_dsi*d);

@@ -156,15 +156,6 @@ static int qcom_dsi_probe(device *dev)
 		return ENODEV;
 	d->dev = dev;
 	if((r=dma_set_mask_and_coherent(dev,UINT32_MAX))!=0)return r;
-	/*
-	 * Linux allocates the command buffer in the MDSS address space: the
-	 * controller's DMA is translated with MDSS stream IDs, as the DPU's is.
-	 */
-	d->dma_dev=dev;
-	if(!iommu_device_is_attached(dev)&&dev->parent&&iommu_device_is_attached(dev->parent)){
-		d->dma_dev=dev->parent;
-		if((r=dma_set_mask_and_coherent(d->dma_dev,UINT32_MAX))!=0)return r;
-	}
 	d->raw_base=(uint8_t*)(uintptr_t)resource->base;
 	d->raw_length=(size_t)resource->length;
 	d->tx_dma=UINT64_MAX;
@@ -185,30 +176,25 @@ static int qcom_dsi_probe(device *dev)
 	spinlock_init(&d->irq_lock);
 	completion_init(&d->transfer_done,"qcom-dsi-command");
 	if(d->downstream&&!d->downstream_active)return 0;
+	d->mdss = qcom_mdss_from_child(dev);
+	if (!d->mdss)
+		return EPROBE_DEFER;
+	d->dpu = qcom_dpu_from_mdss(d->mdss);
+	if (!d->dpu)
+		return EPROBE_DEFER;
 	if(!d->bonded||d->bond_master){
-		d->mdss=qcom_mdss_from_child(dev);
-		if(!d->mdss)return EPROBE_DEFER;
 		d->pipeline=qcom_mdss_pipeline(d->mdss);
 		if(!d->pipeline)return EPROBE_DEFER;
-		d->dpu=qcom_dpu_from_mdss(d->mdss);
-		if(!d->dpu)return EPROBE_DEFER;
 	}
 	if((r=dsi_acquire_resources(d))!=0)goto fail_resources;
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail_resources;
-	d->tx_buffer=dma_alloc_coherent(d->dma_dev,DSI_TX_BUFFER_SIZE,&d->tx_dma);
-	if(!d->tx_buffer){
-		r=ENOMEM;
+	r = dsi_alloc_command_buffer(d);
+	if (r)
 		goto fail_resources;
-	}
-	if(d->tx_dma>UINT32_MAX){
-		r=EOVERFLOW;
+	r = device_dma_handoff_register_after(&d->handoff, dev, dsi_dma_handoff_stop,
+					      qcom_dpu_dma_handoff(d->dpu));
+	if (r)
 		goto fail_resources;
-	}
-	/*
-	 * The display output allocates its scanout buffers for this device even
-	 * when the command buffer lives in the parent's address space.
-	 */
-	if((r=device_dma_handoff_register(&d->handoff,dev,dsi_dma_handoff_stop))!=0)goto fail_resources;
 	d->dma_handoff_registered=true;
 	if((r=irq_register(irq,dsi_irq_handler,d,"qcom-dsi"))!=0)goto fail_resources;
 	d->irq=irq;

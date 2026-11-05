@@ -11,6 +11,7 @@
 #include<kernel/core/log.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/iommu.h>
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
 
@@ -261,6 +262,30 @@ int dsi_acquire_resources(qcom_dsi*d){
 	DSI_RESOURCE(dsi_parse_lane_map(d),"lane map");
 #undef DSI_RESOURCE
 	return 0;
+}
+
+int dsi_alloc_command_buffer(qcom_dsi *d)
+{
+	int r;
+
+	if (!d || !d->dev || d->tx_buffer)
+		return EINVAL;
+	d->dma_dev = d->dev;
+	if (!iommu_device_is_attached(d->dma_dev)) {
+		device *parent = d->dev->parent;
+
+		d->dma_dev = parent && iommu_device_is_attached(parent) ? parent :
+			qcom_dpu_dma_device(d->dpu);
+		if (!d->dma_dev)
+			return EPROBE_DEFER;
+	}
+	r = dma_set_mask_and_coherent(d->dma_dev, UINT32_MAX);
+	if (r)
+		return r;
+	d->tx_buffer = dma_alloc_coherent(d->dma_dev, DSI_TX_BUFFER_SIZE, &d->tx_dma);
+	if (!d->tx_buffer)
+		return ENOMEM;
+	return d->tx_dma > UINT32_MAX ? EOVERFLOW : 0;
 }
 
 int dsi_release_resources(qcom_dsi *d)

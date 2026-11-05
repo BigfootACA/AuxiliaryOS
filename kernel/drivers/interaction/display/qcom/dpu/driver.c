@@ -152,6 +152,16 @@ int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
 	return r;
 }
 
+device *qcom_dpu_dma_device(qcom_dpu *dpu)
+{
+	return dpu ? dpu_dma_device(dpu) : NULL;
+}
+
+device_dma_handoff *qcom_dpu_dma_handoff(qcom_dpu *dpu)
+{
+	return dpu && dpu->dma_handoff_registered ? &dpu->handoff : NULL;
+}
+
 /* Scanout memory belongs to the MDSS device, or to the DPU when only it is attached. */
 static qcom_dpu *dpu_from_dma_owner(device *dev)
 {

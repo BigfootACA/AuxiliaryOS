@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-dpu-dma-test"
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
+#include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
 #include <libfdt.h>
@@ -20,6 +21,7 @@ struct dma_domain {
 struct dma_fixture {
 	struct dma_fixture *next;
 	qcom_dpu dpu;
+	qcom_dsi command;
 	device parent, child, *provider_dev, *context_dev;
 	iommu_provider provider;
 	struct dma_domain domains[3];
@@ -273,6 +275,24 @@ static int stage(struct dma_fixture *fixture)
 	return dpu_scanout_stage(&fixture->dpu.pipes[0], &layer);
 }
 
+static int command_buffer_test(struct dma_fixture *fixture, device *owner)
+{
+	qcom_dsi *command = &fixture->command;
+	int r, cleanup;
+
+	*command = (qcom_dsi) { .dev = &fixture->child, .dpu = &fixture->dpu };
+	r = dsi_alloc_command_buffer(command);
+	if (!check(!r && command->dma_dev == owner && command->tx_dma <= UINT32_MAX &&
+		   dma_is_coherent_allocation(owner, command->tx_dma, DSI_TX_BUFFER_SIZE) &&
+		   iommu_iova_to_phys_device(owner, command->tx_dma) != UINT64_MAX,
+		   "DSI commands use the selected display domain instead of physical addresses"))
+		r = EIO;
+	cleanup = dsi_release_resources(command);
+	check(!cleanup && !command->tx_buffer,
+	      "retire DSI command storage through the same DMA owner");
+	return cleanup ?: r;
+}
+
 static int context_owner_test(void)
 {
 	struct dma_fixture *f = zalloc(sizeof(*f));
@@ -289,6 +309,8 @@ static int context_owner_test(void)
 		   f->dpu.dma_dev == f->context_dev && !stage(f) &&
 		   f->domains[2].maps && !f->domains[0].maps && !f->domains[1].maps,
 		   "downstream scanout uses the unsecure context rather than the MDSS wrapper"))
+		goto out;
+	if (command_buffer_test(f, f->context_dev))
 		goto out;
 	if (!check(dpu_unconfigure_dma(&f->dpu) == EBUSY &&
 		   !dpu_scanout_release(&f->dpu.pipes[0]) &&
@@ -351,6 +373,8 @@ static int qcom_dpu_dma_selftest(void)
 		dma_is_coherent_allocation(&fixture->parent, slot->dma, slot->size) &&
 		!dma_device_has_mappings(&fixture->child),
 		"install the real scanout translation in the parent domain only");
+	require(!command_buffer_test(fixture, &fixture->parent),
+		"DSI commands preserve the attached parent domain");
 	saved = slot->cpu;
 	dma = slot->dma;
 	fixture->domains[0].deny_unmap = true;
@@ -388,6 +412,8 @@ static int qcom_dpu_dma_selftest(void)
 		iommu_iova_to_phys_device(&fixture->child, slot->dma) != UINT64_MAX &&
 		iommu_iova_to_phys_device(&fixture->parent, slot->dma) == UINT64_MAX,
 		"an attached downstream DPU takes precedence over an attached MDSS parent");
+	require(!command_buffer_test(fixture, &fixture->child),
+		"DSI commands preserve their own attached domain");
 	require(!dpu_scanout_release(pipe) && !dma_device_has_mappings(&fixture->child),
 		"retire downstream allocations through the same child owner");
 	r = 0;
