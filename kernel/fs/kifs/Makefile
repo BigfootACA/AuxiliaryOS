@@ -19,6 +19,11 @@ kifs-units += test-provider-display test-provider-topology test-provider-policy 
 kifs-units += test-reservation-conflict
 target-flags-kernel-fs-kifs += -DKIFS_TEST_PROVIDERS
 endif
+kifs-desktop-files := $(foreach program,$(kifs-programs),\
+	$(wildcard $(TOPDIR)/user/$(program)/$(program).desktop))
+kifs-icon-files := $(filter-out $(TOPDIR)/data/icons/touch-test.svg \
+	$(TOPDIR)/data/icons/screen-test.svg $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
+	$(wildcard $(TOPDIR)/data/icons/*.svg))
 kifs-options-stamp := $(O)/.kifs-options
 kifs-manifest := $(O)/kifs.manifest
 $(kifs-options-stamp): .FORCE
@@ -44,6 +49,7 @@ kifs-units += modules
 endif
 kifs-user-files := \
 	$(kifs-adb-keys) \
+	$(kifs-desktop-files) $(kifs-icon-files) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
 	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
