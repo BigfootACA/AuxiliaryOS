@@ -871,6 +871,10 @@ static void process_calls(void){
 		caps[0].effective==0xffffffffU&&caps[0].permitted==0xffffffffU&&
 		!caps[0].inheritable&&caps[1].effective==0x1ffU&&caps[1].permitted==0x1ffU&&
 		!caps[1].inheritable,"capget reports the root capability set");
+	check(PR_GET_KEEPCAPS==7&&prctl(7,0,0,0,0)==0,
+		"Linux option 7 reads the initial KEEPCAPS flag");
+	check(prctl(9,0,0,0,0)==-1&&errno==EINVAL,
+		"the old KEEPCAPS number is no longer handled");
 	child=fork();
 	if(child==0){
 		struct cap_data keep[2]={{0}};
@@ -878,9 +882,11 @@ static void process_calls(void){
 		keep[0].permitted=keep[0].effective=1U<<13;
 		if(syscall(NR_capset,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(1);
 		if(prctl(PR_SET_KEEPCAPS,1,0,0,0)!=0)_exit(2);
+		if(prctl(7,0,0,0,0)!=1)_exit(6);
 		if(setuid(12345)!=0)_exit(3);
 		memset(keep,0,sizeof(keep));
 		if(syscall(NR_capget,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(4);
+		if(prctl(PR_SET_KEEPCAPS,0,0,0,0)||prctl(7,0,0,0,0))_exit(7);
 		_exit(keep[0].permitted==(1U<<13)&&!keep[0].effective?0:5);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&
