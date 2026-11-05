@@ -10,7 +10,7 @@ int fesetround(int mode){
 	fpcr=(fpcr&~0xc00000ULL)|mode;
 	__asm__ volatile("msr fpcr,%0"::"r"(fpcr):"memory");
 	return 0;
-#elif defined(__arm__)
+#elif defined(__arm__)&&defined(__ARM_FP)
 	uint32_t fpscr;
 	__asm__ volatile("vmrs %0,fpscr":"=r"(fpscr));
 	fpscr=(fpscr&~0xc00000U)|mode;
