@@ -18,7 +18,6 @@ target-user-esysmgr += $(O)/user/esysmgr/timer.c.o
 target-user-esysmgr += $(O)/user/esysmgr/socket.c.o
 target-user-esysmgr += $(O)/user/esysmgr/mount.c.o
 target-user-esysmgr += $(O)/user/esysmgr/network.c.o
-target-user-esysmgr += $(O)/user/esysmgr/netdev.c.o
 target-user-esysmgr += $(O)/user/esysmgr/shutdown.c.o
 target-user-esysmgr += $(O)/user/esysmgr/bus.c.o
 target-user-esysmgr += $(O)/user/esysmgr/config.c.o

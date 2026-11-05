@@ -149,7 +149,6 @@ typedef enum unit_type{
 	UNIT_TIMER,
 	UNIT_SOCKET,
 	UNIT_NETWORK,
-	UNIT_NETDEV,
 	UNIT_GATE,
 	UNIT_TYPES,
 }unit_type;
@@ -347,10 +346,9 @@ extern int load_units(char*error,size_t len,bool keep_going);
 extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 
 // the types
-extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops,network_ops,netdev_ops;
+extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops,network_ops;
 extern const unit_ops gate_ops;
 
-// network.c: shared with netdev.c
 // pattern with * for any characters, matched against all of name
 extern bool net_matches(const char*pattern,const char*name);
 // aa:bb:cc:dd:ee:ff as its six bytes
@@ -363,10 +361,6 @@ extern int net_link_down(const char*name);
 extern bool net_link_is_up(const char*name);
 // whether network unit u sets up link: 2 named, 1 by a pattern of its, 0 not
 extern int net_uses(unit*u,const char*link);
-// netdev.c: the links netdev unit u makes, its name and a veth's other end, into out
-extern size_t netdev_makes(unit*u,const char*out[2]);
-// whether netdev unit u stands on link, as its parent or a port: 2 named, 1 by a pattern, 0 not
-extern int netdev_uses(unit*u,const char*link);
 
 // socket.c: listen again once its service is down
 extern void socket_service_stopped(unit*socket);
