@@ -12172,6 +12172,17 @@ static int cap_exec_sets_probe(char **argv)
 	return 0;
 }
 
+static int cap_no_new_privs_probe(void)
+{
+	struct __user_cap_header_struct ch = {0x20080522, 0};
+	struct __user_cap_data_struct caps[2] = {{0}};
+
+	return geteuid() || prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1 ||
+	       capget(&ch, caps) < 0 || caps[0].permitted != (1U << 13) ||
+	       caps[0].effective != (1U << 13) || caps[0].inheritable ||
+	       caps[1].permitted || caps[1].effective || caps[1].inheritable;
+}
+
 int main(int argc,char**argv){
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
 	extern int ktest_exec_clear_tid_parent(void);
@@ -12218,6 +12229,8 @@ int main(int argc,char**argv){
 		return cap_bounding_probe();
 	if (argc == 7 && !strcmp(argv[1], "--cap-exec-sets-probe"))
 		return cap_exec_sets_probe(argv);
+	if (argc == 2 && !strcmp(argv[1], "--cap-no-new-privs-probe"))
+		return cap_no_new_privs_probe();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-listeners"))return esysmgr_listeners();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){

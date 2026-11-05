@@ -1474,6 +1474,9 @@ static void cap_bounding_calls(void)
 	struct __user_cap_header_struct ch = {0x20080522, 0};
 	struct __user_cap_data_struct caps[2] = {{0}}, none[2] = {{0}};
 	char *const argv[] = {"/bin/ktest", "--cap-bounding-probe", NULL};
+	char *const no_new_privs_argv[] = {
+		"/bin/ktest", "--cap-no-new-privs-probe", NULL
+	};
 	char *const envp[] = {NULL};
 	pid_t child, grandchild;
 	int status = 0;
@@ -1486,6 +1489,18 @@ static void cap_bounding_calls(void)
 	      "PR_CAPBSET_READ rejects an unknown capability");
 	check(prctl(PR_CAPBSET_DROP, 41, 0, 0, 0) == -1 && errno == EINVAL,
 	      "PR_CAPBSET_DROP rejects an unknown capability");
+	child = fork();
+	if (child == 0) {
+		caps[0].permitted = caps[0].effective = 1U << 13;
+		if (capset(&ch, caps) < 0)
+			_exit(1);
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
+			_exit(2);
+		execve(no_new_privs_argv[0], no_new_privs_argv, envp);
+		_exit(3);
+	}
+	check(child_ok(child),
+	      "no-new-privs prevents root exec restoring dropped capabilities");
 	child = fork();
 	if (child == 0) {
 		struct __user_cap_data_struct current[2] = {{0}};
