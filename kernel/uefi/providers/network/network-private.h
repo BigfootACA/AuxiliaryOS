@@ -134,6 +134,7 @@ typedef struct efi_net_request{
 	void*scratch;
 	size_t scratch_length;
 	efi_domain_event*event;
+	uintn_t event_handle;
 	bool active;
 	bool retry;
 	int error;
@@ -216,7 +217,11 @@ typedef struct efi_net_child{
 	efi_net_request_queue accept_queue;
 	efi_net_request_queue close_queue;
 	list*rx_buffers;
+	unsigned refs;
 }efi_net_child;
+
+typedef void(*efi_net_child_call_hook)(void*);
+extern void efi_net_test_set_child_call_hook(efi_net_child_call_hook hook,void*data);
 
 typedef struct efi_net_notify{
 	efi_domain_event*event;
@@ -232,6 +237,7 @@ typedef struct efi_net_nic{
 	uint32_t incarnation;
 	uint32_t owner;
 	char name[NETDEV_NAME_LEN];
+	unsigned refs;
 	bool wireless;
 	bool started;
 	bool initialized;
@@ -299,6 +305,7 @@ extern int efi_net_nic_create(
 );
 extern int efi_net_nic_update(efi_net_nic*nic,const net_device_info*info);
 extern void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic);
+extern void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic);
 extern void efi_net_children_abort(efi_domain*domain,efi_net_nic*nic,task*owner);
 extern bool efi_net_capable(efi_net_state*state,uint32_t capability);
 extern int efi_net_receive(
@@ -318,6 +325,8 @@ extern void efi_net_vlan_cleanup(efi_net_nic*nic);
 extern bool efi_net_vlan_owned(efi_net_nic*nic,uint16_t vlan_id);
 extern efi_status efi_net_create_child(efi_domain*domain,efi_net_nic*nic,efi_net_child_kind kind,uint64_t address);
 extern efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t handle);
+extern efi_net_child*efi_net_child_get(efi_net_state*state,uintn_t address);
+extern void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child);
 extern efi_status efi_net_protocol(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern int efi_net_worker_start(efi_net_state*state);
 extern void efi_net_worker_stop(efi_net_state*state);

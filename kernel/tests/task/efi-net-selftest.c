@@ -13,6 +13,39 @@
 
 static unsigned passed,failed;
 
+typedef struct child_removal_test{
+	efi_domain*domain;
+	efi_net_state*state;
+	efi_net_nic*nic;
+	uintn_t handle;
+	uintn_t backing;
+	bool entered,removal_complete;
+	efi_status invoke_status,remove_status,retained_status;
+}child_removal_test;
+
+static child_removal_test child_removal;
+
+static void child_removal_hook(void*data){
+	child_removal_test*test=data;
+	__atomic_store_n(&test->entered,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&test->removal_complete,__ATOMIC_ACQUIRE))task_msleep(1);
+	test->retained_status=efi_domain_protect_owned(
+		test->domain,test->backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+}
+
+static int child_removal_thread(void*context){
+	child_removal_test*test=context;
+	while(!__atomic_load_n(&test->entered,__ATOMIC_ACQUIRE))task_msleep(1);
+	mutex_lock_uninterruptible(&test->state->lock);
+	test->remove_status=efi_net_destroy_child(
+		test->domain,test->nic,test->handle
+	);
+	mutex_unlock(&test->state->lock);
+	__atomic_store_n(&test->removal_complete,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
 static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
@@ -70,12 +103,6 @@ static bool wait_for_nics(efi_domain*domain){
 	}
 }
 
-static bool wait_for_owner(efi_net_state*state){
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(!state->owner&&timer_read_milliseconds()<deadline)task_msleep(1);
-	return state->owner!=NULL;
-}
-
 static void destroy_domain(efi_domain*domain){
 	if(!domain)return;
 	check(!efi_domain_destroy(domain),"destroy the network Runtime address space");
@@ -90,6 +117,104 @@ static void destroy_domain(efi_domain*domain){
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,
 		"network discovery leaves no Runtime lifetime pin");
 	efi_domain_unref(domain);
+}
+
+static void test_child_method_removal_lifetime(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	if(!check(domain!=NULL,"create a child-lifetime EFI domain"))return;
+	if(!check(!efi_execution_tables_create(domain),"prepare child-lifetime EFI tables")){
+		efi_domain_unref(domain);
+		return;
+	}
+	if(!check(wait_for_nics(domain),"publish a child-lifetime network device")){
+		destroy_domain(domain);
+		return;
+	}
+	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	efi_net_nic*nic=state&&state->nics?
+		container_of(list_first(state->nics),efi_net_nic,node):NULL;
+	uintn_t token=0;
+	if(!nic||efi_domain_allocate_pool(domain,efi_bs_data,
+		sizeof(uintn_t),&token)!=EFI_SUCCESS){
+		destroy_domain(domain);
+		return;
+	}
+	memset((void*)mm_phys_to_virt(token),0,sizeof(uintn_t));
+	uint64_t create_args[2]={
+		nic->backing+offsetof(efi_net_nic_pool,udp4_binding),token
+	};
+	if(!check(efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,
+			EFI_NET_BINDING_CREATE_CHILD,create_args)==EFI_SUCCESS,
+		"create a child for the removal-lifetime test")){
+		(void)efi_domain_free_pool(domain,token);
+		destroy_domain(domain);
+		return;
+	}
+	uintn_t handle=*(uintn_t*)mm_phys_to_virt(token);
+	uintn_t interface=0;
+	if(!check(handle&&efi_protocol_lookup(
+			domain,handle,&gEfiUdp4ProtocolGuid,&interface)==EFI_SUCCESS&&interface,
+		"lookup the child protocol interface")){
+		if(handle)(void)efi_net_destroy_child(domain,nic,handle);
+		(void)efi_domain_free_pool(domain,token);
+		destroy_domain(domain);
+		return;
+	}
+	efi_net_child*child=NULL;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(nic->children);l;l=list_next(l)){
+		container_val(candidate,l,efi_net_child,node);
+		if(candidate->handle==handle)child=candidate;
+	}
+	mutex_unlock(&state->lock);
+	uintn_t backing=child?child->backing:0;
+	child_removal=(child_removal_test){
+		.domain=domain,.state=state,.nic=nic,.handle=handle,.backing=backing,
+	};
+	task*remover=task_create_kernel_ex(
+		"efi-net-child-remove",child_removal_thread,&child_removal,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!check(remover!=NULL,"create the child-removal test task")){
+		(void)efi_net_destroy_child(domain,nic,handle);
+		(void)efi_domain_free_pool(domain,token);
+		destroy_domain(domain);
+		return;
+	}
+	if(task_start(remover)){
+		check(false,"start the child-removal test task");
+		task_put(remover);
+		(void)efi_net_destroy_child(domain,nic,handle);
+		(void)efi_domain_free_pool(domain,token);
+		destroy_domain(domain);
+		return;
+	}
+	efi_net_test_set_child_call_hook(child_removal_hook,&child_removal);
+	uint64_t invoke_args[EFI_NET_UDP4_GET_MODE_DATA+1]={interface};
+	child_removal.invoke_status=efi_provider_invoke(
+		domain,EFI_PROVIDER_NETWORK,EFI_NET_UDP4_GET_MODE_DATA,invoke_args
+	);
+	efi_status freed=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	uint64_t stale_args[EFI_NET_UDP4_GET_MODE_DATA+1]={interface};
+	efi_status stale=efi_provider_invoke(
+		domain,EFI_PROVIDER_NETWORK,EFI_NET_UDP4_GET_MODE_DATA,stale_args
+	);
+	efi_net_test_set_child_call_hook(NULL,NULL);
+	int remover_code=0;
+	bool remover_joined=!task_join(remover,&remover_code)&&!remover_code;
+	task_put(remover);
+	if(child_removal.remove_status!=EFI_SUCCESS)
+		(void)efi_net_destroy_child(domain,nic,handle);
+	check(remover_joined&&child_removal.entered&&child_removal.remove_status==EFI_SUCCESS&&
+		child_removal.invoke_status==EFI_SUCCESS&&
+		child_removal.retained_status==EFI_SUCCESS&&
+		freed==EFI_NOT_FOUND&&
+		stale==EFI_INVALID_PARAMETER,
+		"held child removal defers backing free and rejects later calls");
+	(void)efi_domain_free_pool(domain,token);
+	destroy_domain(domain);
 }
 
 static int test_nic_xmit(net_device*,const void*,size_t){
@@ -252,6 +377,7 @@ static void native_test(bool restricted){
 	if(!check(!efi_execution_tables_create(domain),"prepare the network protocol tables"))goto done;
 	if(!check(wait_for_nics(domain),"publish a SimpleNetwork NIC for a kernel netdevice"))goto done;
 	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	if(state&&!state->owner)state->owner=task_get(task_current());
 	char udp_port[8],tcp_port[8];
 	if(!check(network_ports(udp_port,tcp_port),"read the network echo ports"))goto done;
 	char*argv[]={"/efi/net-probe.efi",udp_port,tcp_port,restricted?"restricted":NULL,NULL};
@@ -259,22 +385,28 @@ static void native_test(bool restricted){
 		"efi-arm64",efi_domain_ref(domain),release_context);
 	if(check(child!=NULL,"prepare the native network protocol fixture")){
 		task*pin=task_get(child);
+		if(state->owner)task_put(state->owner);
+		state->owner=task_get(child);
+		uint64_t capabilities=child->cap_effective;
+		uid_t uid=child->uid,euid=child->euid;
+		if(restricted){
+			child->uid=child->euid=1000;
+			child->cap_effective=0;
+		}
 		int code=-1;
-		uint64_t capabilities=0;
 		if(task_start(child)){
 			check(false,"start the native network protocol fixture");
 			user_task_discard(child);
 		}else{
-			if(restricted&&check(wait_for_owner(state),"the EFI image records its owning task")){
-				capabilities=state->owner->cap_effective;
-				state->owner->cap_effective=0;
-			}
 			check(
 				!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
 				restricted?"actual unprivileged EFI code is denied configuration and still exchanges traffic":
 					"actual EFI code completes SNP, Ip4Config2, IP4, UDP4, TCP4, ARP and VLAN"
 			);
-			if(restricted&&state->owner)state->owner->cap_effective=capabilities;
+		}
+		if(restricted){
+			child->cap_effective=capabilities;
+			child->uid=uid,child->euid=euid;
 		}
 		task_put(pin);
 	}
@@ -297,6 +429,8 @@ static int net_selftest(void){
 	native_test(true);
 	log_info("EFI network test phase: NIC removal");
 	test_nic_removal();
+	log_info("EFI network test phase: child method lifetime");
+	test_child_method_removal_lifetime();
 	log_info("EFI network test phase: route snapshot");
 	test_route_snapshot();
 	log_info("EFI network test phase: non-owned VLAN");

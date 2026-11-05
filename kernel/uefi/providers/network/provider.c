@@ -35,15 +35,12 @@ static unsigned network_argument_count(unsigned method){
 	return method<ARRAY_SIZE(argument_counts)?argument_counts[method]:0;
 }
 
-static efi_net_child*find_child(efi_net_state*state,uintn_t address){
-	for(list*l=list_first(state->nics);l;l=list_next(l)){
-		container_val(nic,l,efi_net_nic,node);
-		for(list*c=list_first(nic->children);c;c=list_next(c)){
-			container_val(child,c,efi_net_child,node);
-			if(child->backing==address)return child;
-		}
-	}
-	return NULL;
+static efi_net_child_call_hook child_call_hook;
+static void*child_call_hook_data;
+
+void efi_net_test_set_child_call_hook(efi_net_child_call_hook hook,void*data){
+	__atomic_store_n(&child_call_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&child_call_hook,hook,__ATOMIC_RELEASE);
 }
 
 static efi_net_nic*find_interface(efi_net_state*state,unsigned method,uintn_t address){
@@ -65,6 +62,18 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 	efi_net_state*state=data;
 	if(method>=EFI_NET_METHOD_COUNT||!args[0]||args[0]>UINTN_MAX)return EFI_UNSUPPORTED;
 	efi_status status=EFI_INVALID_PARAMETER;
+	if(method>=EFI_NET_IP4_GET_MODE_DATA&&method<=EFI_NET_ARP_CANCEL){
+		efi_net_child*child=efi_net_child_get(state,(uintn_t)args[0]);
+		if(child){
+			efi_net_child_call_hook hook=__atomic_load_n(
+				&child_call_hook,__ATOMIC_ACQUIRE
+			);
+			if(hook)hook(__atomic_load_n(&child_call_hook_data,__ATOMIC_RELAXED));
+			status=efi_net_protocol(domain,child,method,args);
+			efi_net_child_put(domain,state,child);
+		}
+		return status;
+	}
 	mutex_lock_uninterruptible(&state->lock);
 	if(!state->quiescing){
 		if(method==EFI_NET_BINDING_CREATE_CHILD){
@@ -106,12 +115,8 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 				}
 			}
 		}else{
-			efi_net_child*child=find_child(state,(uintn_t)args[0]);
-			if(child)status=efi_net_protocol(domain,child,method,args);
-			else{
-				efi_net_nic*nic=find_interface(state,method,(uintn_t)args[0]);
-				if(nic)status=efi_net_protocol(domain,NULL,method,args);
-			}
+			efi_net_nic*nic=find_interface(state,method,(uintn_t)args[0]);
+			if(nic)status=efi_net_protocol(domain,NULL,method,args);
 		}
 	}
 	mutex_unlock(&state->lock);

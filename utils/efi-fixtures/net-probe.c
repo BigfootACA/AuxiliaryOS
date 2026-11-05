@@ -1119,7 +1119,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 			"create an unprivileged Udp4 child"))return EFI_DEVICE_ERROR;
 		efi_udp4_config_data udp_config={
 			.use_default_address=1,
-			.station_port=NET_UDP_PORT,
+			.station_port=0,
 			.remote_address={.Addr={10,0,2,2}},
 			.remote_port=NET_UDP_PORT,
 		};
@@ -1207,7 +1207,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		&stop_handle,(void**)&stop_udp,"create a SNP Stop pending-operation child"))
 		return EFI_DEVICE_ERROR;
 	efi_udp4_config_data stop_config={
-		.station_port=NET_UDP_PORT,
+		.station_port=0,
 		.remote_address={.Addr={10,0,2,2}},
 		.remote_port=NET_UDP_PORT,
 	};
@@ -1238,7 +1238,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		&remove_handle,(void**)&remove_udp,"create a NIC-removal child"))
 		return EFI_DEVICE_ERROR;
 	efi_udp4_config_data remove_config={
-		.station_port=NET_UDP_PORT,
+		.station_port=0,
 		.remote_address={.Addr={10,0,2,2}},
 		.remote_port=NET_UDP_PORT,
 	};

@@ -89,6 +89,8 @@ static efi_status add_child(
 ){
 	efi_net_child*child=zalloc(sizeof(*child));
 	if(!child)return EFI_OUT_OF_RESOURCES;
+	__atomic_store_n(&child->refs,1,__ATOMIC_RELEASE);
+	__atomic_add_fetch(&nic->refs,1,__ATOMIC_RELAXED);
 	child->nic=nic;
 	if(owner)child->owner=task_get(owner);
 	child->kind=kind;
@@ -119,6 +121,7 @@ fail:
 	if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
 	if(child->owner)task_put(child->owner);
 	free(child);
+	efi_net_nic_put(domain,nic->state,nic);
 	return status;
 }
 
@@ -164,14 +167,14 @@ void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_stat
 	if(queue)list_obj_strip(&queue->pending,&request->node);
 	request->queue=NULL;
 	request->active=false;
-	if(token)(void)mm_copy_to_user(domain->mm,token+sizeof(efi_event),&status,sizeof(status));
 	free(request->scratch);
 	request->scratch=NULL;
-	free(request);
 	if(event){
-		(void)efi_event_signal_pin(domain,event);
+		if(token)(void)mm_copy_to_user(domain->mm,token+sizeof(efi_event),&status,sizeof(status));
+		(void)efi_event_signal(domain,request->event_handle);
 		efi_event_release(domain,event);
 	}
+	free(request);
 }
 
 void efi_net_request_abort_all(efi_domain*domain,efi_net_request_queue*queue,efi_status status){
@@ -205,6 +208,7 @@ efi_status efi_net_request_begin(
 	request->buffer=buffer;
 	request->length=length;
 	request->event=event;
+	request->event_handle=handle;
 	request->queue=queue;
 	list_obj_add(&queue->pending,&request->node);
 	efi_net_wake(queue->state);
@@ -352,6 +356,24 @@ efi_status efi_net_test_route_snapshot(
 	return count?EFI_SUCCESS:EFI_DEVICE_ERROR;
 }
 
+efi_net_child*efi_net_child_get(efi_net_state*state,uintn_t address){
+	mutex_lock_uninterruptible(&state->lock);
+	efi_net_child*child=NULL;
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(nic,l,efi_net_nic,node);
+		for(list*c=list_first(nic->children);c;c=list_next(c)){
+			container_val(candidate,c,efi_net_child,node);
+			if(candidate->backing==address)child=candidate;
+		}
+	}
+	if(child){
+		__atomic_add_fetch(&child->refs,1,__ATOMIC_RELAXED);
+		__atomic_add_fetch(&child->nic->refs,1,__ATOMIC_RELAXED);
+	}
+	mutex_unlock(&state->lock);
+	return child;
+}
+
 static void child_abort(efi_domain*domain,efi_net_child*child){
 	efi_net_request_abort_all(domain,&child->rx_queue,EFI_ABORTED);
 	efi_net_request_abort_all(domain,&child->tx_queue,EFI_ABORTED);
@@ -373,6 +395,26 @@ efi_status efi_net_test_abort_pending(
 	if(!domain||!queue)return EFI_INVALID_PARAMETER;
 	efi_net_request_abort_all(domain,queue,EFI_ABORTED);
 	return EFI_SUCCESS;
+}
+
+void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child){
+	if(!child)return;
+	efi_net_nic*nic=child->nic;
+	bool destroy=__atomic_sub_fetch(&child->refs,1,__ATOMIC_RELEASE)==0;
+	if(destroy){
+		child_abort(domain,child);
+		efi_net_rx_clear(domain,child);
+		child_routes_clear(child);
+		if(child->file){
+			if(child->sock)(void)socket_shutdown(child->sock,SHUT_RDWR);
+			file_unref(child->file);
+		}
+		if(child->arp_event)efi_event_release(domain,child->arp_event);
+		if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
+		if(child->owner)task_put(child->owner);
+		free(child);
+	}
+	efi_net_nic_put(domain,state,nic);
 }
 
 efi_status efi_net_test_remove_nic(
@@ -407,16 +449,10 @@ void efi_net_children_abort(efi_domain*domain,efi_net_nic*nic,task*owner){
 void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 	while(nic->children){
 		container_val(child,list_first(nic->children),efi_net_child,node);
-		list_obj_strip(&nic->children,&child->node);
 		child_abort(domain,child);
-		efi_net_rx_clear(domain,child);
-		child_routes_clear(child);
-		if(child->file)file_unref(child->file);
-		if(child->arp_event)efi_event_release(domain,child->arp_event);
+		list_obj_strip(&nic->children,&child->node);
 		efi_protocol_remove_handle(domain,child->handle);
-		if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
-		if(child->owner)task_put(child->owner);
-		free(child);
+		efi_net_child_put(domain,nic->state,child);
 	}
 }
 
@@ -432,28 +468,24 @@ efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t hand
 			nic->handle,child->handle
 		);
 		child_abort(domain,child);
-		efi_net_rx_clear(domain,child);
-		child_routes_clear(child);
-		if(child->file){
-			if(child->sock)(void)socket_shutdown(child->sock,SHUT_RDWR);
-			file_unref(child->file);
-		}
-		if(child->arp_event)efi_event_release(domain,child->arp_event);
 		list_obj_strip(&nic->children,&child->node);
-		(void)efi_domain_free_owned(domain,child->backing,1);
-		if(child->owner)task_put(child->owner);
-		free(child);
+		efi_net_child_put(domain,nic->state,child);
 		return EFI_SUCCESS;
 	}
 	return EFI_NOT_FOUND;
 }
 
 void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
-	(void)state;
 	__atomic_store_n(&nic->dying,true,__ATOMIC_RELEASE);
+	efi_net_children_clear(domain,nic);
+	efi_net_nic_put(domain,state,nic);
+}
+
+void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
+	if(!nic)return;
+	if(__atomic_sub_fetch(&nic->refs,1,__ATOMIC_RELEASE))return;
 	efi_net_vlan_cleanup(nic);
 	efi_net_config_cleanup(domain,nic);
-	efi_net_children_clear(domain,nic);
 	for(size_t i=0;i<efi_ip4_config2_data_type_maximum;i++){
 		efi_net_notify*notify=&nic->notify[i];
 		if(notify->event)efi_event_release(domain,notify->event);
@@ -469,6 +501,7 @@ void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 	free(nic->rx_slots);
 	if(nic->backing)(void)efi_domain_free_owned(domain,nic->backing,1);
 	free(nic);
+	(void)state;
 }
 
 static void fill_mode(efi_net_nic*nic,const net_device_info*info){
@@ -518,6 +551,7 @@ int efi_net_nic_create(
 		netdev_put(dev);
 		return ENOMEM;
 	}
+	__atomic_store_n(&nic->refs,1,__ATOMIC_RELEASE);
 	nic->state=state;
 	nic->dev=dev;
 	nic->ifindex=info->ifindex;
