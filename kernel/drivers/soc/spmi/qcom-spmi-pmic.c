@@ -179,6 +179,29 @@ const qcom_spmi_pmic*qcom_pmic_get(device*consumer){
 	EPRET(ENODEV);
 }
 
+static void pmic_log_pon_reason(qcom_spmi_pmic_dev*pmic){
+	fdt tree=of_node_get_fdt(&pmic->dev->of);
+	int node,index,r;
+	uint32_t base;
+	uint8_t subtype,reasons[12];
+	if(!tree)return;
+	fdt_for_each_subnode(node,tree,pmic->dev->of.node){
+		if(fdt_node_check_compatible(tree,node,"qcom,pmk8350-pon"))continue;
+		index=fdt_stringlist_search(tree,node,"reg-names","pbs");
+		if(index<0)continue;
+		if(fdt_getprop_u32(tree,node,"reg",(unsigned)index,&base)||base>UINT16_MAX-0xcbU)continue;
+		r=spmi_read(&pmic->spmi,(uint16_t)(base+5U),&subtype,1);
+		if(r||subtype!=8U)continue;
+		r=spmi_read(&pmic->spmi,(uint16_t)(base+0xc0U),reasons,sizeof(reasons));
+		if(r){
+			dev_info(pmic->dev,"PON reason read unavailable: %s",strerror(r));
+			continue;
+		}
+		dev_info(pmic->dev,"PON SID %u PBS %#x: on %#x warm %#x off %#x fault %#x/%#x soft %#x",
+			pmic->spmi.sid,base,reasons[0],reasons[2],reasons[5],reasons[8],reasons[9],reasons[11]);
+	}
+}
+
 static int pmic_probe(device*dev){
 	qcom_spmi_pmic_dev*pmic;
 	const uint8_t*usids;
@@ -207,6 +230,7 @@ static int pmic_probe(device*dev){
 		);
 	}
 	else dev_info(dev,"Qualcomm SPMI PMIC at SID %u",pmic->spmi.sid);
+	pmic_log_pon_reason(pmic);
 	return 0;
 }
 
