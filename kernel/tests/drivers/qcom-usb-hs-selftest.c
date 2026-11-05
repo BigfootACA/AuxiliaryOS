@@ -350,14 +350,16 @@ static void test_mode_and_power(void){
 		(mock.registers[QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A)]&
 			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL),
 		"program external device VBUS mode");
-	check((mock.registers[QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A)]&
-			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT)&&phy.vbus_assumed,
-		"report VBUS valid without an extcon provider");
+	check(!(mock.registers[QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A)]&
+			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT),
+		"leave VBUS-valid low without an extcon provider");
+	check(mock.registers[QCOM_USB_HS_ULPI_CLR(QCOM_USB_HS_ULPI_MISC_A)]&
+			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT,
+		"clear a firmware-forced VBUS-valid input before selecting external VBUS");
 	check(qcom_usb_hs_set_mode(&phy.lane,PHY_MODE_USB_HOST,0)==0&&
 		(mock.registers[QCOM_USB_HS_ULPI_CLR(QCOM_USB_HS_ULPI_MISC_A)]&
-			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL)&&
-		!phy.vbus_assumed,
-		"program external host VBUS mode and drop the assumed VBUS");
+			QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL),
+		"program external host VBUS mode without asserting VBUS");
 	check(qcom_usb_hs_set_mode(&phy.lane,PHY_MODE_USB_DEVICE,0)==0&&
 		qcom_usb_hs_power_on(&phy.lane)==0&&
 		ref_state.enables==1&&sleep_state.enables==1&&low_state.enables==1&&

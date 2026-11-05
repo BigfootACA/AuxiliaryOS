@@ -52,26 +52,18 @@ static bool qcom_usb_hs_device(phy_mode mode){
 	}
 }
 
-/*
- * The PHY takes VBUS-valid from an external pin, which the charger reports
- * through an extcon on boards that wire it. Nothing in this kernel provides
- * that extcon yet, so while the device role is selected assume the board is
- * attached: without VBUSVLDEXT the PHY stays untethered and the controller
- * never drives D+. Host mode clears both bits again.
- */
 static int qcom_usb_hs_external_vbus(qcom_usb_hs_phy*phy,bool enabled){
 	int r;
 	if((r=ulpi_write(phy->ulpi,
 		QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_PWR_CLK_MNG_REG),
 		QCOM_USB_HS_ULPI_PWR_OTG_COMP_DISABLE)))return r;
-	if(enabled&&!phy->vbus_assumed)
-		dev_info(phy->dev,"no VBUS extcon provider, assuming VBUS is present");
-	phy->vbus_assumed=enabled;
+	if((r=ulpi_write(phy->ulpi,
+		QCOM_USB_HS_ULPI_CLR(QCOM_USB_HS_ULPI_MISC_A),
+		QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT)))return r;
 	return ulpi_write(phy->ulpi,
 		enabled?QCOM_USB_HS_ULPI_SET(QCOM_USB_HS_ULPI_MISC_A):
 		QCOM_USB_HS_ULPI_CLR(QCOM_USB_HS_ULPI_MISC_A),
-		QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL|
-		QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXT);
+		QCOM_USB_HS_ULPI_MISC_A_VBUSVLDEXTSEL);
 }
 
 int qcom_usb_hs_set_mode(phy*lane,phy_mode mode,unsigned submode){
