@@ -31,7 +31,9 @@ static struct fixture{
 	cpu*members[8];
 	unsigned requested[3],observed[3];
 	unsigned pages,sets,requests,fail_next,fail_domain;
-	bool indexed,downstream,bad_context,bad_request,fail_get;
+	unsigned gets[3];
+	int get_status;
+	bool indexed,downstream,bad_context,bad_request,fail_get,offline_cluster,v4;
 }test;
 static unsigned passed,failed;
 static const uint32_t levels[]={400,100,200};
@@ -63,7 +65,7 @@ static int send_data(mbox_chan*chan,const void*message,size_t length,uint64_t co
 	switch(header&0xff){
 	case 0:
 		if(len!=4)goto invalid;
-		scmi_put_le32(response,(test.indexed?4U:3U)<<16);
+		scmi_put_le32(response,(test.v4?4U:3U)<<16);
 		size=4;
 		break;
 	case SCMI_PROTOCOL_ATTRIBUTES:
@@ -85,16 +87,19 @@ static int send_data(mbox_chan*chan,const void*message,size_t length,uint64_t co
 		scmi_put_le32(response,1|((2-arg)<<16));
 		scmi_put_le32(response+4,test.indexed&&arg==1?0:levels[arg]);
 		scmi_put_le32(response+12,7+arg);
-		if(test.indexed){
+		if(test.v4){
 			scmi_put_le32(response+16,levels[arg]*1000);
 			scmi_put_le32(response+20,indices[arg]);
 		}
-		size=test.indexed?24:16;
+		size=test.v4?24:16;
 		test.pages++;
 		break;
 	case SCMI_PERF_LEVEL_GET:
 		if(len!=8||id>=3)goto invalid;
+		test.gets[id]++;
+		if(test.offline_cluster&&id==1){status=-2;break;}
 		if(test.fail_get&&id==test.fail_domain){status=-8;break;}
+		if(test.get_status&&id==test.fail_domain){status=test.get_status;break;}
 		scmi_put_le32(response,test.observed[id]);
 		size=4;
 		break;
@@ -158,6 +163,7 @@ static int make_tree(void){
 	for(unsigned i=0;i<ARRAY_SIZE(test.cpus);i++){
 		test.cpus[i].of=(of_node){.fdt=&test.tree,.node=fdt_node_offset_by_phandle(test.tree,10+i)};
 		test.cpus[i].index=ARRAY_SIZE(cpus_virt_map)-1-i;
+		test.cpus[i].status=CPU_RUNNING;
 		test.members[i]=&test.cpus[i];
 	}
 	return 0;
@@ -194,6 +200,7 @@ static int setup(bool downstream,bool indexed){
 	int r;
 	memzero(&test,sizeof(test));
 	test.downstream=downstream;test.indexed=indexed;test.tree=test.storage;
+	test.v4=indexed;
 	r=make_tree();
 	if(r)return r;
 	return setup_transport(fdt_node_offset_by_phandle(test.tree,1));
@@ -323,6 +330,7 @@ static void runtime_binding_tests(void){
 		if(cpus==ARRAY_SIZE(test.cpus))break;
 		test.cpus[cpus].of=(of_node){.fdt=&test.tree,.node=child};
 		test.cpus[cpus].index=ARRAY_SIZE(cpus_virt_map)-1-cpus;
+		test.cpus[cpus].status=CPU_RUNNING;
 		test.members[cpus]=&test.cpus[cpus];
 		cpus++;
 	}
@@ -392,6 +400,30 @@ static int scmi_cpufreq_selftest(void){
 		task_msleep(40);
 		check(test.requests==requests,"provider removal drains pending governor work");
 	}
+	memzero(&test,sizeof(test));
+	test.tree=test.storage;test.v4=true;
+	if(check(!make_tree()&&!setup_transport(fdt_node_offset_by_phandle(test.tree,1)),
+		"SCMI v4 non-indexed domains use sustained frequency scaling"))binding_tests();
+	if(!cleanup())goto out;
+	memzero(&test,sizeof(test));
+	test.tree=test.storage;test.indexed=true;test.v4=true;test.offline_cluster=true;
+	if(check(!make_tree(),"prepare an offline SCMI cluster")){
+		test.cpus[2].status=CPU_STOPPED;
+		if(check(!setup_transport(fdt_node_offset_by_phandle(test.tree,1)),
+			"discover performance domains without reading offline CPU levels")){
+			check(!test.gets[0]&&!test.gets[1]&&!test.gets[2],
+				"protocol discovery only queries domain metadata and level tables");
+			check(!scmi_cpufreq_register(&test.data,test.members,5)&&
+				cpufreq_cpu_get_domain(test.members[0])&&
+				!cpufreq_cpu_get_domain(test.members[2])&&!test.gets[1],
+				"only online clusters create policies and read current levels");
+			test.cpus[2].status=CPU_RUNNING;test.offline_cluster=false;
+			check(!scmi_cpufreq_register(&test.data,test.members,5)&&
+				cpufreq_cpu_get_domain(test.members[2])&&test.gets[1],
+				"an online cluster can create its policy and read its current level");
+		}
+	}
+	if(!cleanup())goto out;
 	if(check(!setup(false,true),"prepare partial SCMI CPU registration failure")){
 		test.fail_domain=1;test.fail_get=true;
 		check(scmi_cpufreq_register(&test.data,test.members,5)==EIO,
@@ -400,6 +432,21 @@ static int scmi_cpufreq_selftest(void){
 	if(!cleanup())goto out;
 	check(!cpufreq_cpu_get_domain(test.members[0])&&!cpufreq_cpu_get_domain(test.members[2]),
 		"unwind CPU policies after partial registration failure");
+	static const int unavailable[]={-1,-3};
+	for(unsigned i=0;i<ARRAY_SIZE(unavailable);i++){
+		if(check(!setup(false,true),"prepare an unavailable SCMI level read")){
+			test.get_status=unavailable[i];
+			test.fail_domain=1;
+			test.observed[1]=wire(0);
+			check(!scmi_cpufreq_register(&test.data,test.members,5),"unsupported or denied level reads allow a known initial vote");
+			cpufreq_domain*d=cpufreq_cpu_get_domain(test.members[2]);
+			check(d&&test.gets[1]==1&&test.requested[1]==wire(1)&&rate(d)==LOW,
+				"write the lowest OPP and report the accepted vote without reading again");
+			check(d&&!scmi_cpufreq_register(&test.data,test.members,5)&&d==cpufreq_cpu_get_domain(test.members[2])&&test.gets[1]==1,
+				"a second registration leaves the same policy and does not read the level");
+		}
+		if(!cleanup())goto out;
+	}
 	runtime_binding_tests();
 out:
 	log_info("SCMI cpufreq self test done: %u passed, %u failed",passed,failed);
@@ -407,3 +454,30 @@ out:
 }
 
 REGISTER_DRIVER_SELFTEST(scmi_cpufreq,"scmi-cpufreq","SCMI cpufreq self test",scmi_cpufreq_selftest,SELFTEST_DEFAULT);
+
+static int scmi_cpu_online_selftest(void){
+	cpu*secondary=cpus_virt_map[1];
+	int r;
+	passed=failed=0;
+	if(!check(secondary&&secondary->status==CPU_STOPPED,"secondary CPU starts offline"))return EINVAL;
+	memzero(&test,sizeof(test));
+	test.tree=of_node_get_fdt(&secondary->of);
+	if(!test.tree)return EINVAL;
+	int node=fdt_path_offset(test.tree,"/scmi-perf-test");
+	if(node<0)return EINVAL;
+	test.cpus[0].of=secondary->of;
+	r=setup_transport(node);
+	if(check(!r,"discover SCMI fixture for the stopped secondary")){
+		check(!test.gets[1]&&!cpufreq_cpu_get_domain(secondary),"offline discovery neither reads the level nor publishes a policy");
+		r=cpu_start(secondary);
+		if(check(!r&&secondary->status==CPU_RUNNING,"PSCI starts a real secondary CPU")){
+			check(cpufreq_cpu_get_domain(secondary)&&test.gets[1],"CPU online path reads the level and publishes the missing policy");
+			check(!test.bad_context&&!test.bad_request,"CPU online notifier uses sleeping SCMI transport safely");
+		}
+	}
+	if(cleanup())check(!cpufreq_cpu_get_domain(secondary),"provider removal unpublishes the late policy");
+	log_info("SCMI CPU online self test: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(scmi_cpu_online,"scmi-cpu-online","SCMI CPU online policy",scmi_cpu_online_selftest,SELFTEST_EXPLICIT);

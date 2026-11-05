@@ -3,6 +3,7 @@
 
 #define TAG "scmi-perf"
 #include "scmi-smc.h"
+#include <kernel/core/initdata.h>
 #include <kernel/soc/cpu.h>
 
 struct scmi_perf_level {
@@ -26,6 +27,7 @@ struct scmi_perf {
 	uint32_t clock_vote;
 	uint32_t cpu_vote;
 	bool cpu_vote_valid;
+	bool cpu_read_unavailable;
 	uint32_t observed_level;
 	bool observed_valid;
 	bool indexed;
@@ -34,6 +36,9 @@ struct scmi_perf {
 	char name[64];
 	char clock_name[80];
 };
+
+static mutex scmi_cpu_lock = mutex_initiator("scmi-cpu-online");
+static scmi_smc_data *scmi_cpu_providers;
 
 static struct scmi_perf_level *scmi_perf_find(struct scmi_perf *perf, uint32_t value)
 {
@@ -381,6 +386,19 @@ static int scmi_cpufreq_get(cpufreq_domain *domain, unsigned int *index)
 	if (!r)
 		*index = perf->cpu_vote;
 	mutex_unlock(&perf->lock);
+	if (r == ENOTSUP || r == EACCES) {
+		/* With no readable starting level, establish the lowest known level. */
+		struct scmi_perf_level *lowest = &perf->levels[0];
+
+		for (unsigned int i = 1; i < perf->num_levels; i++)
+			if (perf->levels[i].frequency < lowest->frequency)
+				lowest = &perf->levels[i];
+		r = scmi_perf_vote(perf, lowest->value, &perf->cpu_vote);
+		if (!r) {
+			__atomic_store_n(&perf->cpu_read_unavailable, true, __ATOMIC_RELEASE);
+			*index = lowest->value;
+		}
+	}
 	return r;
 }
 
@@ -393,7 +411,13 @@ static int scmi_cpufreq_target(cpufreq_domain *domain, unsigned int index)
 
 static int scmi_cpufreq_rate(cpufreq_domain *domain, uint64_t *rate)
 {
-	return scmi_perf_rate(cpufreq_domain_driver_data(domain), rate);
+	struct scmi_perf *perf = cpufreq_domain_driver_data(domain);
+	int r;
+
+	if (__atomic_load_n(&perf->cpu_read_unavailable, __ATOMIC_ACQUIRE))
+		return ENOTSUP;
+	r = scmi_perf_rate(perf, rate);
+	return r == EACCES ? ENOTSUP : r;
 }
 
 static const cpufreq_domain_ops scmi_cpufreq_ops = {
@@ -428,13 +452,13 @@ static int scmi_cpu_domain_id(scmi_smc_data *data, cpu *processor, uint32_t *id)
 	return 0;
 }
 
-int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
+static int scmi_cpufreq_register_locked(scmi_smc_data *data, cpu **cpus, size_t count, uint32_t only)
 {
 	cpu **members;
 	uint32_t *ids;
 	unsigned int i, j;
 	size_t c, used;
-	int r = 0;
+	int r = 0, error = 0;
 
 	if (!count || !of_node_get_fdt(&data->perf_node))
 		return 0;
@@ -450,7 +474,7 @@ int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
 	for (c = 0; c < count; c++) {
 		ids[c] = UINT32_MAX;
 		r = scmi_cpu_domain_id(data, cpus[c], &ids[c]);
-		if (r == ENODEV)
+		if (r == ENODEV || only != UINT32_MAX)
 			r = 0;
 		if (r)
 			goto out;
@@ -459,14 +483,17 @@ int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
 		struct scmi_perf *perf = &data->perf_domains[i];
 		cpufreq_domain_config config;
 		cpufreq_opp *opps;
+		bool online = false;
 
-		if (perf->cpufreq || !(perf->flags & BIT(30)))
+		if ((only != UINT32_MAX && i != only) || perf->cpufreq || !(perf->flags & BIT(30)))
 			continue;
 		used = 0;
 		for (c = 0; c < count; c++)
-			if (ids[c] == i)
+			if (ids[c] == i) {
 				members[used++] = cpus[c];
-		if (!used)
+				online |= __atomic_load_n(&cpus[c]->status, __ATOMIC_ACQUIRE) == CPU_RUNNING;
+			}
+		if (!used || !online)
 			continue;
 		opps = zalloc(perf->num_levels * sizeof(*opps));
 		if (!opps) {
@@ -490,20 +517,49 @@ int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
 			.ops = &scmi_cpufreq_ops,
 			.driver_data = perf,
 		};
-		if (!r) {
-			perf->cpufreq = cpufreq_domain_register(&config);
-			if (!perf->cpufreq)
-				r = errno ? errno : EIO;
+		perf->cpufreq = cpufreq_domain_register(&config);
+		if (!perf->cpufreq) {
+			r = errno ? errno : EIO;
+			dev_warn(data->dev, "SCMI CPU domain %s: %s", perf->name, strerror(r));
+			if (!error)
+				error = r;
+			r = 0;
 		}
 		free(opps);
-		if (r)
-			goto out;
 	}
 out:
 	free(ids);
 	free(members);
+	return error ? error : r;
+}
+
+int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
+{
+	int r;
+
+	mutex_lock_uninterruptible(&scmi_cpu_lock);
+	r = scmi_cpufreq_register_locked(data, cpus, count, UINT32_MAX);
+	mutex_unlock(&scmi_cpu_lock);
 	return r;
 }
+
+static void scmi_cpufreq_online(cpu *processor)
+{
+	mutex_lock_uninterruptible(&scmi_cpu_lock);
+	for (scmi_smc_data *data = scmi_cpu_providers; data; data = data->perf_online_next) {
+		uint32_t id;
+		int r = scmi_cpu_domain_id(data, processor, &id);
+
+		if (r || data->perf_domains[id].cpufreq)
+			continue;
+		r = scmi_cpufreq_register_locked(data, cpus_virt_map, ARRAY_SIZE(cpus_virt_map), id);
+		if (r)
+			dev_warn(data->dev, "SCMI CPU domain %u online: %s", id, strerror(r));
+	}
+	mutex_unlock(&scmi_cpu_lock);
+}
+
+REGISTER_CPU_ONLINE(scmi_cpufreq_online);
 
 int scmi_unpublish_perf_clocks(scmi_smc_data *data)
 {
@@ -587,12 +643,13 @@ out:
 int scmi_unregister_performance_domains(scmi_smc_data *data)
 {
 	unsigned int i;
-	int r;
+	int r = 0;
 
+	mutex_lock_uninterruptible(&scmi_cpu_lock);
 	if (data->perf_provider.registered) {
 		r = power_domain_provider_unregister(&data->perf_provider);
 		if (r)
-			return r;
+			goto unlock;
 	}
 	if (data->perf_clock_hws) {
 		bool registered = false;
@@ -602,12 +659,25 @@ int scmi_unregister_performance_domains(scmi_smc_data *data)
 		if (registered) {
 			r = scmi_unpublish_perf_clocks(data);
 			if (r)
-				return r;
+				goto unlock;
 		}
 	}
 	for (i = 0; i < data->num_perf_domains; i++)
-		if (data->perf_domains[i].domain.parents_held)
-			return EBUSY;
+		if (data->perf_domains[i].domain.parents_held) {
+			r = EBUSY;
+			goto unlock;
+		}
+	for (scmi_smc_data **at = &scmi_cpu_providers; *at; at = &(*at)->perf_online_next) {
+		if (*at != data)
+			continue;
+		*at = data->perf_online_next;
+		data->perf_online_next = NULL;
+		break;
+	}
+unlock:
+	mutex_unlock(&scmi_cpu_lock);
+	if (r)
+		return r;
 	for (i = 0; i < data->num_perf_domains; i++) {
 		struct scmi_perf *perf = &data->perf_domains[i];
 
@@ -707,9 +777,6 @@ int scmi_register_performance_domains(scmi_smc_data *data)
 		r = scmi_perf_levels(perf, factor);
 		if (r)
 			goto fail;
-		r = scmi_perf_read_level(perf);
-		if (r && r != ENOTSUP && r != EACCES)
-			goto fail;
 		data->perf_domain_ptrs[i] = &perf->domain;
 		snprintf(perf->clock_name, sizeof(perf->clock_name),
 			 "scmi-perf-%u-%s", i, perf->name);
@@ -752,9 +819,14 @@ int scmi_register_performance_domains(scmi_smc_data *data)
 	}
 	for (i = 0; i < count; i++)
 		data->perf_domains[i].ready = true;
-	r = scmi_cpufreq_register(data, cpus_virt_map, ARRAY_SIZE(cpus_virt_map));
+	mutex_lock_uninterruptible(&scmi_cpu_lock);
+	data->perf_online_next = scmi_cpu_providers;
+	scmi_cpu_providers = data;
+	/* A CPU policy error must not remove unrelated SCMI clocks or domains. */
+	r = scmi_cpufreq_register_locked(data, cpus_virt_map, ARRAY_SIZE(cpus_virt_map), UINT32_MAX);
+	mutex_unlock(&scmi_cpu_lock);
 	if (r)
-		goto fail;
+		dev_warn(data->dev, "SCMI CPU policy setup incomplete: %s", strerror(r));
 	dev_info(data->dev, "SCMI performance protocol %u.%u: %u domains",
 		 data->perf_protocol_version >> 16, data->perf_protocol_version & 0xffff, count);
 	return 0;

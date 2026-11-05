@@ -139,6 +139,7 @@ struct scmi_smc_data{
 
 	clk_hw **perf_clock_hws;
 	unsigned int num_perf_domains;
+	scmi_smc_data *perf_online_next;
 	uint32_t perf_protocol_version;
 	power_domain_provider perf_provider;
 	clk_provider perf_clock_provider;

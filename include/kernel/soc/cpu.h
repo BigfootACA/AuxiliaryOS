@@ -28,6 +28,8 @@ extern void cpus_init_boot(void);
 extern void cpus_init_secondary(cpu*cpu);
 extern int cpus_probe_fdt(void);
 extern int cpus_start_all(void);
+/* Acknowledge secondary startup, then notify listeners from the caller's context. */
+extern int cpu_start(cpu*c);
 extern cpu_ops*cpu_ops_lookup(const char*name);
 #if defined(PAGE_SIZE)
 extern cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
@@ -133,6 +135,7 @@ static_assert(offsetof(cpu,task)             == CPU_OFF_TASK,             "cpu.t
 static_assert(offsetof(cpu,cpu_id)           == CPU_OFF_CPU_ID,           "cpu.cpu_id offset mismatch");
 #endif
 #if defined(INITDATA)
+#define REGISTER_CPU_ONLINE(_func) INITDATA(_func,INITDATA_CPU_ONLINE,_func)
 #define REGISTER_CPU_OPS(_key) \
 	static const cpu_ops cpu_ops_##_key;\
 	INITDATA(cpu_ops_##_key,INITDATA_CPU_OPS,&cpu_ops_##_key);\

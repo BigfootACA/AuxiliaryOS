@@ -35,6 +35,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
@@ -57,6 +58,7 @@ REGISTER_EARLY_CMDLINE(maxcpus){
 cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 static int cpu_errno[PAGE_SIZE/sizeof(cpu*)];
+static bool cpu_start_busy;
 
 #if !defined(__aarch64__)
 cpu*cpu_get_by_id(uintn_t cpu_id,cpu**map){
@@ -324,25 +326,27 @@ static void cpus_publish_startup_state(void){
 	cache_wb_data(cpus_phys_map,sizeof(cpus_phys_map));
 }
 
-static int cpu_start_one(cpu*c){
+int cpu_start(cpu*c){
 	int r;
 	cpu_ops*ops;
 	size_t i;
-	if(unlikely(!c||!c->ops[0]))RET(EINVAL);
-	if(unlikely(!(ops=cpu_ops_lookup(c->ops))))RET(ENOTSUP);
-	__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
+	if(unlikely(!c||!c->ops[0]||!c->stack_size))RET(EINVAL);
+	if(unlikely(!(ops=cpu_ops_lookup(c->ops))||!ops->cpu_on))RET(ENOTSUP);
+	if(__atomic_exchange_n(&cpu_start_busy,true,__ATOMIC_ACQUIRE))RET(EBUSY);
+	cpu_status stopped=CPU_STOPPED;
+	if(!__atomic_compare_exchange_n(&c->status,&stopped,CPU_STARTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+		r=EBUSY;
+		goto out;
+	}
 	/* CPU_STARTING shares a cache line with the physical stack pointer. */
 	cache_wb_data(c,sizeof(*c));
-	if(ops->cpu_on){
-		#if defined(__aarch64__)
-		arm64_secondary_prepare(c);
-		#endif
-		r=ops->cpu_on(c);
-	}
-	else r=ENOTSUP;
+	#if defined(__aarch64__)
+	arm64_secondary_prepare(c);
+	#endif
+	r=ops->cpu_on(c);
 	if(unlikely(r!=0)){
 		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
-		return r;
+		goto out;
 	}
 	/*
 	 * Match Linux ARM64 bring-up ordering: do not issue CPU_ON for another
@@ -351,10 +355,18 @@ static int cpu_start_one(cpu*c){
 	 */
 	for(i=0;i<5000;i++){
 		if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
-			return 0;
+			break;
 		msleep(1);
 	}
-	RET(ETIMEDOUT);
+	r=i==5000?ETIMEDOUT:0;
+out:
+	__atomic_store_n(&cpu_start_busy,false,__ATOMIC_RELEASE);
+	/* Early providers discover boot CPUs when they probe. Late listeners can sleep. */
+	if(!r&&sched_is_enabled())FOREACH_INITDATA(INITDATA_CPU_ONLINE,item){
+		void(*online)(cpu*)=item.data->value;
+		online(c);
+	}
+	return r;
 }
 
 static int cpus_do_start_all(size_t count,size_t*started){
@@ -372,7 +384,7 @@ static int cpus_do_start_all(size_t count,size_t*started){
 		if(c->status!=CPU_STOPPED)continue;
 		if(unlikely(!c->ops[0]))continue;
 		attempted++;
-		r=cpu_start_one(c);
+		r=cpu_start(c);
 		if(unlikely(r!=0)){
 			log_warn(
 				"cpu %"FMT_UN" failed to come online: %s",
