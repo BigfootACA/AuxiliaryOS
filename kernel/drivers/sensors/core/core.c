@@ -334,8 +334,13 @@ static int sensor_read_internal(struct sensor_channel *channel, int64_t *raw,
 	if (r)
 		goto done;
 	if (spec->flags & SENSOR_CH_PROCESSED) {
-		int128_t wide = ((int128_t)value + spec->offset) * spec->scale.num;
-		__int128 rounded = wide / (int128_t)spec->scale.den;
+		int128_t sum = (int128_t)value + spec->offset, wide;
+		int128_t rounded;
+
+		if (__builtin_mul_overflow(sum, (int128_t)spec->scale.num, &wide))
+			rounded = ((sum < 0) ^ (spec->scale.num < 0)) ? INT64_MIN : INT64_MAX;
+		else
+			rounded = wide / (int128_t)spec->scale.den;
 
 		if (rounded < INT64_MIN)
 			rounded = INT64_MIN;

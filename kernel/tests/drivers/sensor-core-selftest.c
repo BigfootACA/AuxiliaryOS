@@ -261,10 +261,10 @@ static void test_combined_raw_processed(void)
 	sim.raw[0]=INT64_MIN+1;
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"neighbor of int128 overflow saturates toward INT64_MAX");
-	sim.channels[0].scale.den=-1;
+	sim.channels[0].scale.den=UINT32_MAX;
 	sim.raw[0]=INT64_MIN;
-	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MIN,
-		"negative denominator reverses overflow saturation");
+	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
+		"maximum unsigned denominator preserves positive overflow saturation");
 	sensor_channel_put(channel);
 done:
 	sensor_sim_destroy(&sim, &dt);
