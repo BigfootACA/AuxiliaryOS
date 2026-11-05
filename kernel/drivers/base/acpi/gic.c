@@ -2,6 +2,7 @@
 
 #include"description-private.h"
 #include<kernel/mm/mmio.h>
+#if defined(__aarch64__)
 #include<kernel/soc/cpu.h>
 #include"../../soc/intc/gic-v3/gic-v3-internal.h"
 
@@ -19,6 +20,7 @@ static int describe_redistributors(device*dev,acpi_description_builder*builder){
 	}
 	return 0;
 }
+#endif
 
 static bool primary_controller(const device*dev){
 	irq_domain*domain=irq_get_primary_domain();
@@ -59,6 +61,7 @@ static int describe_v2(device*dev,const acpi_description_context*context,acpi_de
 	return describe_gic(dev,builder,ACPI_GIC_V2);
 }
 
+#if defined(__aarch64__)
 /* The SoC's MBI where a vendor tree leaves it out, its kernel using the ITS instead. */
 static const struct{const char*soc;uint64_t alias;uint16_t first,count;}soc_mbi[]={
 	{"qcom,sm8750",0x16010000,832,128},
@@ -103,6 +106,7 @@ static int describe_v3(device*dev,const acpi_description_context*context,acpi_de
 	if(!error&&primary_controller(dev))error=describe_mbi(dev,builder);
 	return error;
 }
+#endif
 
 static int describe_v2m(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
 	(void)context;
@@ -127,8 +131,12 @@ static int describe_v2m(device*dev,const acpi_description_context*context,acpi_d
 }
 
 static const driver_acpi_ops v2_ops={.describe=describe_v2};
+#if defined(__aarch64__)
 static const driver_acpi_ops v3_ops={.describe=describe_v3};
+#endif
 static const driver_acpi_ops msi_ops={.describe=describe_v2m};
 REGISTER_DRIVER_ACPI(gic_v2_description,"arm-gic-v2",&v2_ops);
+#if defined(__aarch64__)
 REGISTER_DRIVER_ACPI(gic_v3_description,"arm-gic-v3",&v3_ops);
+#endif
 REGISTER_DRIVER_ACPI(gic_v2m_description,"gic-v2m",&msi_ops);
