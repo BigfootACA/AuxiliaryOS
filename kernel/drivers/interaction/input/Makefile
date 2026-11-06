@@ -16,12 +16,12 @@ endif
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-core)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-hid)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-touchscreen)
-target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-touchpad)
-target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-tablet)
+target-kernel-drivers-interaction-input += $(if $(CONFIG_INPUT_TOUCHPAD),$(target-kernel-drivers-interaction-input-touchpad))
+target-kernel-drivers-interaction-input += $(if $(CONFIG_INPUT_TABLET),$(target-kernel-drivers-interaction-input-tablet))
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-keyboard)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-button)
-target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-remote-control)
-target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-virtio-input)
+target-kernel-drivers-interaction-input += $(if $(CONFIG_INPUT_IR),$(target-kernel-drivers-interaction-input-remote-control))
+target-kernel-drivers-interaction-input += $(if $(CONFIG_VIRTIO_INPUT),$(target-kernel-drivers-interaction-input-virtio-input))
 obj-y :=
 obj-y += ipcbus.c.o
 obj-y += qcom-hbtp.c.o

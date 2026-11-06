@@ -132,9 +132,28 @@ config WATCHDOG_I6300ESB
 	default y if FULL || QEMU
 config TOUCHSCREEN_I2C
 	bool "I2C touchscreens"
+	depends on ARM || ARM64
 	default y if FULL
+config INPUT_TOUCHPAD
+	bool "USB HID touchpads"
+	default y if FULL
+	help
+	  Enable USB HID touchpad parsing when a touchpad is present.
+	  Reduced profiles disable it when the platform does not describe
+	  one. Generic profiles keep it available for HID boot and input
+	  validation. This avoids unrelated HID code in platform images.
+config INPUT_TABLET
+	bool "USB HID tablets"
+	default y if FULL
+	help
+	  Enable USB HID tablet parsing when a digitizer is present.
+	  Reduced profiles disable it when the platform does not describe
+	  one. Generic profiles keep it available for HID boot and input
+	  validation. This avoids unrelated HID code in platform images.
 config KEYBOARD_NANOSIC
 	bool "Nanosic keyboard"
+	depends on ARM || ARM64
+	select QCOM_SOC
 	default y if FULL
 config INPUT_BUTTONS
 	bool "GPIO, ADC and PMIC buttons"
@@ -142,6 +161,15 @@ config INPUT_BUTTONS
 config INPUT_IR
 	bool "Infrared receivers"
 	default y if FULL
+config VIRTIO_INPUT
+	bool "Virtio input devices"
+	default y if FULL || QEMU
+	help
+	  Enable the virtio input transport used by virtual machines.
+	  Reduced hardware profiles disable it unless the platform needs
+	  it. Generic and QEMU profiles keep it available for input
+	  validation. This avoids unrelated virtual input code in platform
+	  images.
 config INPUT_QCOM_HAPTICS
 	bool "Qualcomm haptics"
 	default y if FULL
@@ -153,12 +181,6 @@ config BACKLIGHT_KTZ8866
 	default y if FULL
 config BACKLIGHT_QCOM_WLED
 	bool "Qualcomm WLED backlight"
-	default y if FULL
-config DISPLAY_PANEL_HARDWARE
-	bool "DSI and I2C panels"
-	default y if FULL
-config DISPLAY_BRIDGE_HARDWARE
-	bool "Display bridge devices"
 	default y if FULL
 config BLIT_RGA
 	bool "Rockchip RGA"

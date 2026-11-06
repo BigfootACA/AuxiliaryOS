@@ -1,4 +1,7 @@
 include $(TOPDIR)/kernel/firmware/acpi/aml/Makefile
+ifneq ($(CONFIG_QCOM_SOC),)
+target-kernel += $(O)/kernel/firmware/acpi/supply-ready.c.o
+endif
 include $(TOPDIR)/kernel/firmware/acpi/input/Makefile
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/riscv-compat.c.o

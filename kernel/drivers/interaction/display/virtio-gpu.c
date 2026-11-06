@@ -122,7 +122,11 @@ int vgpu_command(
 			}while(r==EINTR);
 			if(r==ENOTSUP)r=ETIMEDOUT;
 			if(r&&r!=ETIMEDOUT)goto done;
-			if(r==ETIMEDOUT)virtio_input_poll_pending();
+			if(r==ETIMEDOUT){
+#ifdef CONFIG_VIRTIO_INPUT
+				virtio_input_poll_pending();
+#endif
+			}
 		}
 		r=0;
 	}
@@ -140,7 +144,9 @@ int vgpu_command(
 	 * the idle CPU never schedule the virtio-input worker, so drain events
 	 * here after the GPU lock is dropped.
 	 */
+#ifdef CONFIG_VIRTIO_INPUT
 	virtio_input_poll_pending();
+#endif
 	return r;
 }
 

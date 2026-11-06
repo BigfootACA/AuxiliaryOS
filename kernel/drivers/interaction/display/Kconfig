@@ -1,6 +1,135 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 menu "Display controllers"
 
+config DISPLAY_PANEL_HARDWARE
+	bool "Hardware display panels"
+	default y if FULL
+	help
+	  Enable support for hardware display panel bindings. Platform
+	  profiles enable this only when their device tree requires one.
+	  Generic images keep it available for test and development trees.
+	  This avoids unrelated panel code in reduced platform images.
+
+config DISPLAY_BRIDGE_HARDWARE
+	bool "Hardware display bridges"
+	default y if FULL
+	help
+	  Enable support for hardware display bridge bindings. Platform
+	  profiles enable this only when their device tree requires one.
+	  Generic images keep it available for test and development trees.
+	  This avoids unrelated bridge code in reduced platform images.
+
+config DISPLAY_PANEL_TRULY_NT35597
+	bool "Truly NT35597 panel"
+	depends on DISPLAY_PANEL_HARDWARE
+	default y if FULL
+	help
+	  Enable the Truly NT35597 panel binding when that panel is present.
+	  Reduced profiles leave this disabled unless the platform DTS needs
+	  it. Generic images keep it available for test and development trees.
+	  This avoids unrelated panel code in reduced platform images.
+
+config DISPLAY_PANEL_NOVATEK_NT36532
+	bool "Novatek NT36532 panel"
+	depends on (ARM || ARM64) && DISPLAY_PANEL_HARDWARE
+	select QCOM_SOC
+	default y if FULL
+	help
+	  Enable the Novatek NT36532 panel binding when that panel is present.
+	  Reduced profiles leave this disabled unless the platform DTS needs
+	  it. Generic images keep it available for test and development trees.
+	  This avoids unrelated panel code in reduced platform images.
+
+config DISPLAY_PANEL_SSD0303
+	bool "SSD0303 panel"
+	depends on DISPLAY_PANEL_HARDWARE
+	default y if FULL
+	help
+	  Enable the SSD0303 panel binding when that panel is present.
+	  Reduced profiles leave this disabled unless the platform DTS needs
+	  it. Generic images keep it available for test and development trees.
+	  This avoids unrelated panel code in reduced platform images.
+
+config DISPLAY_BRIDGE_SIMPLE
+	bool "Simple display bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the generic simple display bridge binding. Reduced profiles
+	  leave this disabled unless the platform DTS needs it. Generic images
+	  keep it available for test and development trees. This avoids
+	  unrelated bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_DW_HDMI
+	bool "Synopsys HDMI bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Synopsys HDMI bridge binding. Reduced profiles leave this
+	  disabled unless the platform DTS needs it. Generic images keep it
+	  available for test and development trees. This avoids unrelated
+	  bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_DW_HDMI_QP
+	bool "Synopsys HDMI QP bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Synopsys HDMI QP bridge binding. Reduced profiles leave
+	  this disabled unless the platform DTS needs it. Generic images keep
+	  it available for test and development trees. This avoids unrelated
+	  bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_DW_DP
+	bool "Synopsys DisplayPort bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Synopsys DisplayPort bridge binding. Reduced profiles
+	  leave this disabled unless the platform DTS needs it. Generic images
+	  keep it available for test and development trees. This avoids
+	  unrelated bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_ANALOGIX_DP
+	bool "Analogix DisplayPort bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Analogix DisplayPort bridge binding. Reduced profiles
+	  leave this disabled unless the platform DTS needs it. Generic images
+	  keep it available for test and development trees. This avoids
+	  unrelated bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_DW_MIPI_DSI
+	bool "Synopsys MIPI DSI bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Synopsys MIPI DSI bridge binding. Reduced profiles leave
+	  this disabled unless the platform DTS needs it. Generic images keep
+	  it available for test and development trees. This avoids unrelated
+	  bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_DW_MIPI_DSI2
+	bool "Synopsys MIPI DSI2 bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Synopsys MIPI DSI2 bridge binding. Reduced profiles leave
+	  this disabled unless the platform DTS needs it. Generic images keep
+	  it available for test and development trees. This avoids unrelated
+	  bridge code in reduced platform images.
+
+config DISPLAY_BRIDGE_SII9022
+	bool "Silicon Image HDMI bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable the Silicon Image HDMI bridge binding. Reduced profiles leave
+	  this disabled unless the platform DTS needs it. Generic images keep
+	  it available for test and development trees. This avoids unrelated
+	  bridge code in reduced platform images.
+
 config DISPLAY_MSM
 	bool "Qualcomm display controllers"
 	depends on ARM || ARM64

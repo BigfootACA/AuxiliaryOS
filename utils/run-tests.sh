@@ -874,6 +874,25 @@ if group_selected bootmgrd;then
 	fi
 fi
 
+TESTS=$((TESTS+1))
+if python3 "$TOPDIR/utils/test-kconfig.py" \
+	>"$LOGDIR/kconfig.log" 2>&1;then
+	say "  ok   Kconfig profiles and RPMh supply callers"
+else
+	echo "FAIL kconfig"
+	cat "$LOGDIR/kconfig.log"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if python3 "$TOPDIR/utils/test-kconfig-host.py" \
+	>"$LOGDIR/kconfig-host.log" 2>&1;then
+	say "  ok   Kconfig fixtures build host-native tools"
+else
+	echo "FAIL kconfig-host"
+	cat "$LOGDIR/kconfig-host.log"
+	FAILURES=$((FAILURES+1))
+fi
 # ---------------------------------------------------------------- boots
 say ""
 say "booting..."
