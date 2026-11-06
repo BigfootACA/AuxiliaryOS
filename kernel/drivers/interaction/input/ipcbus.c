@@ -779,9 +779,10 @@ static int input_session_grab_call(ipcbus_kcall*call,void*priv){
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP){r=EINVAL;goto out;}
 	if(!value.at||!ipcbus_view_bool(value,&exclusive)){r=EINVAL;goto out;}
 	if(exclusive){
-		if(session->grabbed)r=0;
-		else if((r=input_grab_device(dev,&session->handler)))r=r;
-		else session->grabbed=true;
+		if(!session->grabbed){
+			r=input_grab_device(dev,&session->handler);
+			if(!r)session->grabbed=true;
+		}
 	}else if(session->grabbed){
 		r=input_release_device(dev,&session->handler);
 		if(!r)session->grabbed=false;

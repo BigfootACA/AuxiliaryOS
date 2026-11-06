@@ -413,6 +413,7 @@ static int task_write_registers(ipcbus_writer*w,task*t){
 	cpu_context ctx;
 	int r=task_user_frame_get(t,&ctx);
 	if(r)return r;
+#if defined(HAVE_cpu_context_aarch64)
 	if(ctx.arch!=ARCH_ARM64)return ENOTSUP;
 	const cpu_context_aarch64*cpu=&ctx.arm64;
 	char key[16];
@@ -433,6 +434,10 @@ static int task_write_registers(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
 	ipcbus_write_map_end(w);
 	return 0;
+#else
+	(void)w;
+	return ENOTSUP;
+#endif
 }
 
 static void task_write_capabilities(ipcbus_writer*w){
