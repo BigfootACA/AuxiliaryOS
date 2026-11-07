@@ -92,7 +92,7 @@ static void cache_setup(kmem_cache*c,const char*name,size_t size,size_t align){
 	strlcpy(c->name,name,sizeof(c->name));
 	c->align=align;
 	c->size=round_up(size,align);
-	c->objects=PAGE_SIZE/c->size;
+	c->objects = MIN(PAGE_SIZE / c->size, PAGE_SLAB_BITMAP_WORDS * 64);
 	c->lock=(spinlock)spinlock_initiator;
 	spinlock_lock(&cache_list_lock);
 	list_obj_add(&all_caches,&c->node);
@@ -244,6 +244,8 @@ kmem_cache*kmem_cache_create(const char*name,size_t size,size_t align){
 	kmem_cache*c;
 	if(unlikely(!name||size==0))EPRET(EINVAL);
 	if(unlikely(size>SLAB_MAX_SIZE))EPRET(EINVAL);
+	if (unlikely(align > PAGE_SIZE))
+		EPRET(EINVAL);
 	if(unlikely(!(c=mm_slab_alloc(sizeof(kmem_cache)))))EPRET(ENOMEM);
 	cache_setup(c,name,size,align);
 	return c;

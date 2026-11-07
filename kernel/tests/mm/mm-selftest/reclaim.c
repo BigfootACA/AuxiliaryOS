@@ -783,32 +783,37 @@ void test_slab(void){
 }
 
 void test_small_slab_capacity(void){
-	void*obj[256];
-	page*p;
+	void*obj[PAGE_SLAB_BITMAP_WORDS*64]={0};
+	kmem_cache*c;
+	page*p=NULL;
 	size_t i,n=0;
-	bool saw_full=false,counted=true,tracked=true;
+	bool full=false,tracked=true;
 	/*
-	 * The 16-byte class holds exactly 256 objects. Its live count must be
-	 * able to represent the full state: an 8-bit counter wrapped to zero,
-	 * causing the first free to return a slab that still had 255 users.
+	 * A one-byte cache can fit more objects than its bitmap can track. Its
+	 * capacity must clamp to the bitmap and represent every live allocation.
 	 */
+	c=kmem_cache_create("mm-small-slab",1,0);
+	if(!c){
+		check(false,"create a bitmap-limited slab cache");
+		return;
+	}
 	for(i=0;i<ARRAYLEN(obj);i++){
-		if(!(obj[i]=mm_mem_alloc(1)))break;
-	 *(unsigned char*)obj[i]=(unsigned char)i;
+		if(!(obj[i]=kmem_cache_alloc(c)))break;
+		*(unsigned char*)obj[i]=(unsigned char)i;
 		n++;
 	}
-	for(i=0;i<n;i++){
-		p=virt_to_page(obj[i]);
-		if(!p||p->objects!=256||p->freelist!=NULL)continue;
-		saw_full=true;
-		if(p->inuse!=256)counted=false;
-		for(size_t word=0;word<PAGE_SLAB_BITMAP_WORDS;word++)
+	if(n==ARRAYLEN(obj)){
+		p=virt_to_page(obj[0]);
+		full=p&&p->cache==c&&p->objects==ARRAYLEN(obj)&&
+			p->inuse==ARRAYLEN(obj)&&!p->freelist;
+		for(i=0;i<n&&p;i++)if(virt_to_page(obj[i])!=p)full=false;
+		if(p)for(size_t word=0;word<PAGE_SLAB_BITMAP_WORDS;word++)
 			if(p->slab_bitmap[word]!=UINT64_MAX)tracked=false;
 	}
-	for(i=0;i<n;i++)mm_mem_free(obj[i]);
+	for(i=0;i<n;i++)kmem_cache_free(c,obj[i]);
 	check(
-		n==ARRAYLEN(obj)&&saw_full&&counted&&tracked,
-		"the smallest slab tracks all 256 live objects and allocation bits"
+		n==ARRAYLEN(obj)&&full&&tracked,
+		"the bitmap-limited slab tracks all objects and allocation bits"
 	);
 }
 

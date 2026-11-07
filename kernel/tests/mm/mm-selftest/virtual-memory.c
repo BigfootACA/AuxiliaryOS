@@ -358,7 +358,10 @@ void test_page_refcount(void){
 
 void test_kmem_cache(void){
 	kmem_cache*c;
+	kmem_cache *small;
 	void*a,*b,*keep;
+	void *small_obj;
+	page *slab_page;
 	size_t i;
 	void*obj[16];
 	bool distinct=true;
@@ -404,6 +407,15 @@ void test_kmem_cache(void){
 	check(kmem_cache_create("toobig",SIZE_64KB,8)==NULL,"an oversized cache is refused");
 	check(kmem_cache_create(NULL,32,8)==NULL,"a nameless cache is refused");
 	check(kmem_cache_create("zero",0,8)==NULL,"a zero sized cache is refused");
+	small = kmem_cache_create("small", 1, 0);
+	small_obj = small ? kmem_cache_alloc(small) : NULL;
+	slab_page = small_obj ? virt_to_page(small_obj) : NULL;
+	check(slab_page && slab_page->objects == PAGE_SLAB_BITMAP_WORDS * 64,
+	      "a small cache clamps its object count to bitmap capacity");
+	if (small_obj)
+		kmem_cache_free(small, small_obj);
+	check(!kmem_cache_create("overalign", 16, PAGE_SIZE * 2),
+	      "a cache rejects an alignment larger than one slab");
 }
 
 void test_large_alloc(void){
