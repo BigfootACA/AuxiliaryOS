@@ -300,7 +300,9 @@ static int shmem_truncate(file*fo,size_t size){
 }
 
 /* One page at a time, like tmpfs: the fault path maps a single page per call. */
-static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
+static int shmem_map_common(
+	file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag,page**held
+){
 	shmem_object*object=shmem_file_object(fo);
 	page*p;
 	size_t map_offset;
@@ -318,11 +320,30 @@ static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_f
 	}
 	/* A read fault creates the page too, so later writers share it. */
 	p=shmem_page(object,map_offset,true);
+	if(p&&held){
+		if(unlikely(page_ref_inc(p)<=1)){
+			spinlock_unlock(&object->lock);
+			RET(EFAULT);
+		}
+		*held=p;
+	}
 	spinlock_unlock(&object->lock);
 	(void)flag;
 	if(unlikely(!p))RET(ENOMEM);
 	*address=(uintptr_t)shmem_address(object,p,map_offset)+map_offset%PAGE_SIZE;
 	return 0;
+}
+
+static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
+	return shmem_map_common(fo,address,offset,length,flag,NULL);
+}
+
+static int shmem_map_ref(
+	file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag,page**held
+){
+	if(unlikely(!held))RET(EINVAL);
+	*held=NULL;
+	return shmem_map_common(fo,address,offset,length,flag,held);
 }
 
 static int shmem_get_size(file*fo,size_t*size){
@@ -352,6 +373,7 @@ static const file_operations shmem_file_ops={
 	.write=shmem_write,
 	.positional_io=true,
 	.map=shmem_map,
+	.map_ref=shmem_map_ref,
 	.truncate=shmem_truncate,
 	.set_pos=shmem_set_pos,
 	.get_pos=shmem_get_pos,
@@ -364,6 +386,7 @@ static const file_operations shmem_uncached_ops={
 	.write=shmem_write,
 	.positional_io=true,
 	.map=shmem_map,
+	.map_ref=shmem_map_ref,
 	.truncate=shmem_truncate,
 	.set_pos=shmem_set_pos,
 	.get_pos=shmem_get_pos,

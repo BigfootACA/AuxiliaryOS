@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "mm-selftest-private.h"
+#include <kernel/mm/shmem.h>
 
 static volatile bool reclaim_workers_started[3]={false,false,false};
 static volatile bool reclaim_workers_release=false;
@@ -296,8 +297,14 @@ static bool match_exact_file_mapping(const file*fo,const void*data){
 void test_file_mapping_invalidation(void){
 	mm_struct*mm=NULL;
 	file*fo=NULL;
+	page*mapped=NULL;
+	page*shared_page=NULL;
+	file*shared=NULL;
+	uintptr_t source=0;
+	uintptr_t shared_source=0;
 	uintn_t base=0x3a200000;
 	unsigned char value=0x5a,readback=0;
+	bool matches=false;
 	if(file_open(
 		NULL,&fo,"/dev/mm-map-invalidate-test",FILE_RW|FILE_CREATE|FILE_EXCL
 	)!=0||file_truncate(fo,PAGE_SIZE)!=0||
@@ -316,6 +323,48 @@ void test_file_mapping_invalidation(void){
 		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&readback==value&&mm->mapped_pages==1,
 		"an invalidated shared mapping refaults from current storage"
 	);
+	check(
+		mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&mm->mapped_pages==0,
+		"a second invalidation releases the refaulted page"
+	);
+	int map_error=file_map_ref(fo,&source,0,PAGE_SIZE,FILE_READ,&mapped);
+	if(!map_error&&source){
+		uintn_t phys=mm_virt_to_phys((uintn_t)source);
+		matches=phys!=UINTN_MAX&&mapped&&page_to_phys(mapped)==phys;
+	}
+	check(
+		!map_error&&matches&&page_ref_read(mapped)>1,
+		"file mapping pins a backing page before releasing the filesystem lock"
+	);
+	if(mapped){
+		check(
+			!file_truncate(fo,0)&&page_ref_read(mapped)==1&&
+				!(mapped->flags&PAGE_FLAG_FREE),
+			"a mapping page stays alive while truncate retires the file reference"
+		);
+		if(page_ref_dec(mapped)==0)free_page(mapped);
+	}
+	if(shmem_file_create("mm-map-reference",PAGE_SIZE,FILE_RW,&shared)!=0){
+		check(false,"create a shared-memory mapping reference fixture");
+	}else{
+		int shared_error=file_map_ref(
+			shared,&shared_source,0,PAGE_SIZE,FILE_READ,&shared_page
+		);
+		check(
+			!shared_error&&shared_page&&
+				mm_virt_to_phys(shared_source)==page_to_phys(shared_page)&&
+				page_ref_read(shared_page)==2,
+			"shared-memory mapping pins its page under the object lock"
+		);
+		if(shared_page){
+			check(
+				!file_truncate(shared,0)&&page_ref_read(shared_page)==1,
+				"shared-memory truncate preserves a held mapping page"
+			);
+			if(page_ref_dec(shared_page)==0)free_page(shared_page);
+		}
+	}
+	if(shared)file_unref(shared);
 	out:
 	if(mm)mm_unref(mm);
 	if(fo){

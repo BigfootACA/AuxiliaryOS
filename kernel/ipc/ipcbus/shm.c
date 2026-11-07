@@ -48,7 +48,9 @@ static uint64_t window_extent(const shm_window*w){
 	return MIN(w->size,(uint64_t)object-w->base);
 }
 
-static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+static int window_map_common(
+	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
+){
 	shm_window*w=fo->private;
 	uint64_t extent;
 	if(!w||off<0)return EINVAL;
@@ -56,7 +58,22 @@ static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag
 	if((uint64_t)off>=extent||len>w->size-(uint64_t)off)return EINVAL;
 	// a fault asks for a whole page, of which the memfd's last has only so much
 	len=(size_t)MIN((uint64_t)len,extent-(uint64_t)off);
+	if(held)return file_map_ref(
+		w->backing,addr,(off_t)(w->base+(uint64_t)off),len,flag,held
+	);
 	return file_map(w->backing,addr,(off_t)(w->base+(uint64_t)off),len,flag);
+}
+
+static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	return window_map_common(fo,addr,off,len,flag,NULL);
+}
+
+static int window_map_ref(
+	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
+){
+	if(unlikely(!held))RET(EINVAL);
+	*held=NULL;
+	return window_map_common(fo,addr,off,len,flag,held);
 }
 
 // a window's mappings are its object's, cut short with it
@@ -75,6 +92,7 @@ static int window_get_size(file*fo,size_t*size){
 const file_operations ipcbus_shm_ops={
 	.close=window_close,
 	.map=window_map,
+	.map_ref=window_map_ref,
 	.get_size=window_get_size,
 	.mapped_from=window_mapped_from,
 };

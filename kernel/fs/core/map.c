@@ -46,6 +46,34 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	return drv->fs_map(fo,addr,off,len,flag);
 }
 
+int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref){
+	size_t size=0;
+	fs_driver*drv;
+	if(unlikely(!fo||!addr||!ref))RET(EINVAL);
+	*ref=NULL;
+	if(unlikely(off<0))RET(EINVAL);
+	if(unlikely(len==0))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(fo->ops){
+		if(unlikely(!fo->ops->map&&!fo->ops->map_ref))RET(ENOTSUP);
+		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		*addr=0;
+		if(fo->ops->map_ref)
+			return fo->ops->map_ref(fo,addr,off,len,flag,ref);
+		return fo->ops->map(fo,addr,off,len,flag);
+	}
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_map&&!drv->fs_map_ref))RET(ENOTSUP);
+	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	if(drv->fs_get_size&&drv->fs_get_size(fo,&size)==0){
+		if(unlikely((size_t)off>size))RET(EINVAL);
+		if(unlikely(len>size-(size_t)off))RET(EINVAL);
+	}
+	*addr=0;
+	if(drv->fs_map_ref)return drv->fs_map_ref(fo,addr,off,len,flag,ref);
+	return drv->fs_map(fo,addr,off,len,flag);
+}
+
 /*
  * Read a whole file into a freshly allocated buffer. The buffer is one byte
  * longer than the file and that byte is zeroed, so the result can also be

@@ -879,7 +879,7 @@ int populate_shared_file_page_locked(
 	uintn_t phys;
 	size_t backing_size,length;
 	off_t offset;
-	page*p;
+	page*p=NULL,*held=NULL;
 	int r;
 	if(unlikely(!mm||!a||!a->backing||!has_bit(a->flags,VM_SHARED)))
 		RET(ENOTSUP);
@@ -890,19 +890,35 @@ int populate_shared_file_page_locked(
 		length=MIN(length,backing_size-(size_t)offset);
 	}
 	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;
-	if((r=file_map(a->backing,&source,offset,length,access))!=0)return r;
-	if(unlikely(!source||(source%PAGE_SIZE)!=0))RET(ENOTSUP);
+	if((r=file_map_ref(a->backing,&source,offset,length,access,&held))!=0)return r;
+	p=held;
+	if(unlikely(!source||(source%PAGE_SIZE)!=0)){
+		r=ENOTSUP;
+		goto put;
+	}
 	phys=mm_virt_to_phys((uintn_t)source);
-	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0))RET(ENOTSUP);
-	p=phys_to_page(phys);
-	if(p&&page_ref_inc(p)>1){
-		if(unlikely(has_bit(a->flags,VM_PFNMAP))){
-			page_ref_dec(p);
-			RET(EFAULT);
+	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0)){
+		r=ENOTSUP;
+		goto put;
+	}
+	if(p){
+		if(unlikely(page_to_phys(p)!=phys)){
+			r=EFAULT;
+			goto put;
 		}
 	}else{
-		p=NULL;
-		a->flags|=VM_PFNMAP;
+		p=phys_to_page(phys);
+		if(p){
+			if(unlikely(page_ref_inc(p)<=1)){
+				p=NULL;
+				r=EFAULT;
+				goto put;
+			}
+		}else a->flags|=VM_PFNMAP;
+	}
+	if(unlikely(p&&has_bit(a->flags,VM_PFNMAP))){
+		r=EFAULT;
+		goto put;
 	}
 	// the file's page was written through the D-cache, and may be run from here on
 	if(p&&has_bit(a->prot,VM_EXEC))cache_inv_ins((void*)source,PAGE_SIZE);
@@ -910,15 +926,15 @@ int populate_shared_file_page_locked(
 		mm->root,va,phys,PAGE_SIZE,
 		prot_to_type(a->prot),direct_file_map_flags(a,a->prot)
 	);
-	if(unlikely(r!=0)){
-		if(p)page_ref_dec(p);
-		return r;
-	}
+	if(unlikely(r!=0))goto put;
 	arch_flush_tlb_after_map(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;
 	return 0;
+	put:
+	if(p&&page_ref_dec(p)==0)free_page(p);
+	return r;
 }
 
 static size_t invalidate_file_mappings(

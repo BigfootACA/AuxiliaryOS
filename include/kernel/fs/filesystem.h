@@ -41,6 +41,7 @@ struct file_access_entry;
 struct perm_acl;
 struct perm_cred;
 struct poll_table;
+struct page;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -151,6 +152,8 @@ struct file_operations{
 	);
 	uint32_t(*poll)(file*fo,struct poll_table*table);
 	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+	/* Map a page and take a reference while holding the owner lock. */
+	int(*map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
 	/* A special file can install referenced user mappings directly. */
 	int(*map_user)(file*fo,struct mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 	int(*truncate)(file*fo,size_t size);
@@ -272,6 +275,8 @@ struct fs_driver{
 	int(*fs_move)(file*fo,file*folder);
 	int(*fs_rename)(file*fo,file*folder,const char*name);
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+	/* Map a page and retain its reference under the filesystem lock. */
+	int(*fs_map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
 	int(*fs_tee)(file*in,file*out,size_t len,size_t*copied);
@@ -573,6 +578,8 @@ extern int file_sync(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+/* An optional page result owns a reference that the caller must release. */
+extern int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
 extern int file_ioctl(
 	file*fo,uint64_t action,uint64_t value,
 	struct mm_struct*mm,intn_t*result

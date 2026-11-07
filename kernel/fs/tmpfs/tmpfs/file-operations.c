@@ -309,22 +309,46 @@ static int tmpfs_rename(file*fo,file*folder,const char*name){
  * only cover one page and cannot straddle a boundary. That is enough for the
  * loader, and it means no copy is made.
  */
-static int tmpfs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+static int tmpfs_map_common(
+	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
+){
 	page*p;
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!addr))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	if(unlikely(off<0||(size_t)off>=n->size))RET(EINVAL);
-	if(unlikely(len>n->size-(size_t)off))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely((off%PAGE_SIZE)+len>PAGE_SIZE))RET(ENOTSUP);
 	spinlock_lock(&sb->lock);
+	if(unlikely((size_t)off>=n->size||len>n->size-(size_t)off)){
+		spinlock_unlock(&sb->lock);
+		RET(EINVAL);
+	}
 	p=tmpfs_node_page(n,(size_t)off,has_bit(flag,FILE_WRITE));
+	if(p&&held){
+		if(unlikely(page_ref_inc(p)<=1)){
+			spinlock_unlock(&sb->lock);
+			RET(EFAULT);
+		}
+		*held=p;
+	}
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!p))RET(ENOENT);
 	*addr=(uintptr_t)page_to_virt(p)+((size_t)off%PAGE_SIZE);
 	return 0;
+}
+
+static int tmpfs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	return tmpfs_map_common(fo,addr,off,len,flag,NULL);
+}
+
+static int tmpfs_map_ref(
+	file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,page**held
+){
+	if(unlikely(!held))RET(EINVAL);
+	*held=NULL;
+	return tmpfs_map_common(fo,addr,off,len,flag,held);
 }
 
 static int tmpfs_statfs(filesystem*fs,struct statfs*st){
@@ -375,6 +399,7 @@ static fs_driver tmpfs_driver={
 	.fs_get_label=tmpfs_get_label,
 	.fs_set_label=tmpfs_set_label,
 	.fs_map=tmpfs_map,
+	.fs_map_ref=tmpfs_map_ref,
 	.fs_get_perm=tmpfs_get_perm,
 	.fs_set_perm=tmpfs_set_perm,
 	.fs_get_default_acl=tmpfs_get_default_acl,
@@ -403,6 +428,7 @@ static fs_driver devtmpfs_driver={
 	.fs_get_size=tmpfs_get_size,
 	.fs_get_times=tmpfs_get_times,
 	.fs_map=tmpfs_map,
+	.fs_map_ref=tmpfs_map_ref,
 	// device nodes are given to users and groups like any file
 	.fs_get_perm=tmpfs_get_perm,
 	.fs_set_perm=tmpfs_set_perm,
