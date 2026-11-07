@@ -1,6 +1,7 @@
 #define TAG "vma"
 #include"vma-private.h"
 #include<kernel/mm/cache.h>
+#include<kernel/mm/oom.h>
 #include<kernel/task/exec.h>
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
@@ -20,9 +21,15 @@ static bool area_has_permissions(vm_area *a, uint32_t permissions)
 
 #define FILE_FAULT_READ_ATTEMPTS 4
 static bool fault_remap_test;
+static task*fault_oom_test_task;
 
 void mm_user_fault_test_force_retries(bool enable){
 	fault_remap_test=enable;
+}
+
+void mm_user_fault_test_force_oom(bool enable){
+	task*current=task_current();
+	fault_oom_test_task=enable?current:NULL;
 }
 
 typedef struct file_fault_read{
@@ -77,6 +84,10 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		}
 		/* A file page without its prepared read would be published empty. */
 		if(unlikely(!swapped&&a->backing))RET(EFAULT);
+		if(unlikely(fault_oom_test_task&&fault_oom_test_task==task_current())){
+			fault_oom_test_task=NULL;
+			RET(ENOMEM);
+		}
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
@@ -610,8 +621,8 @@ out:
 	spinlock_unlock(&mm->lock);
 read_done:
 	file_fault_read_put(&read);
-	if(unlikely(r==ENOMEM))
-		/* OOM is not an address error: terminate without SIGSEGV. */
+	if(unlikely(r==ENOMEM)&&!oom_handle_allocation(0,MM_ALLOC_OOM))
+		/* A memory failure is not an address error. */
 		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
 	return handled;
 }

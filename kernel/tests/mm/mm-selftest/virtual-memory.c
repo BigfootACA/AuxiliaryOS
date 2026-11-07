@@ -280,6 +280,11 @@ void test_vma(void){
 
 void test_user_fault_paths(void){
 	fault_info fi;
+	task*current=task_current();
+	mm_struct*mm=NULL,*saved=NULL;
+	uintn_t base=0x3e000000;
+	uint64_t events;
+	bool handled=false,attached=false;
 	// with no current user task there is nothing for a user fault to hit
 	memzero(&fi,sizeof(fi));
 	fi.addr=0x10000000;
@@ -289,6 +294,34 @@ void test_user_fault_paths(void){
 	// a kernel fault is never served by the user path
 	fi.user=false;
 	check(!mm_user_fault(&fi),"a kernel fault is not served by the user path");
+	if(!current||!(mm=mm_new())||mm_map_area(
+		mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0){
+		check(false,"create an address space for the fault OOM test");
+		goto out;
+	}
+	saved=current->mm;
+	current->mm=mm_ref(mm);
+	attached=true;
+	fi=(fault_info){.addr=base,.kind=FAULT_TRANSLATION,.user=true};
+	events=oom_event_count();
+	mm_user_fault_test_force_oom(true);
+	handled=mm_user_fault(&fi);
+	mm_user_fault_test_force_oom(false);
+	current->mm=saved;
+	attached=false;
+	mm_unref(mm);
+	check(
+		handled&&oom_event_count()==events+1&&mm->mapped_pages==0,
+		"an out-of-memory page fault invokes the OOM handler"
+	);
+	out:
+	mm_user_fault_test_force_oom(false);
+	if(attached){
+		current->mm=saved;
+		mm_unref(mm);
+	}
+	if(mm)mm_unref(mm);
 }
 
 void test_mm_clone(void){
