@@ -631,7 +631,8 @@ static void test_bit_flips(void){
 			int error=image_decode_auto(bytes,fixtures[index].size,NULL,NULL,
 				true,NULL,&image);
 			bool ok=error?!memcmp(&image,&marker,sizeof(image)):
-				image.pixels&&image.frames&&image.bytes;
+				image.pixels&&image.frames&&image.bytes&&image.width&&
+				image.height&&image.stride==image.width*4U&&image.frame_count;
 			if(!error)
 				image_decode_animation_release(&image);
 			check(ok,"a single-bit mutation either publishes a complete image or changes nothing");

@@ -232,20 +232,21 @@ out:
 static int fat_test_cycle(void){
 	fat_test_disk td={0};
 	fat_test_mount mount={0};
-	file*fo=NULL;
+	file*fo=NULL,*dir=NULL;
 	int r=0,close_r;
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
 	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
 	if((r=fat_test_mount_open(&td,&mount)))goto out;
-	if((r=file_lookup(mount.root,&fo,".",FILE_READ))!=0&&r!=EIO&&r!=ELOOP){
-		fat_test_check(false,"cyclic FAT directory is rejected before scanning");
-		r=EIO;
-	}
-	if(fo)file_unref(fo),fo=NULL;
+	if((r=file_lookup(mount.root,&fo,"a",FILE_READ))!=0)goto out;
+	if((r=file_lookup(mount.root,&dir,".",FILE_READ))!=0)goto out;
+	r=file_rename(fo,dir,"b");
+	fat_test_check(r==EIO||r==ELOOP,
+		"cyclic FAT directory is rejected before relocation");
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
 	if(fo)file_unref(fo);
+	if(dir)file_unref(dir);
 	if(mount.fs)fat_test_mount_close(&mount);
 	fat_test_disk_destroy(&td);
 	return r;
@@ -254,7 +255,7 @@ out:
 static int fat_test_bad_dotdot(void){
 	fat_test_disk td={0};
 	fat_test_mount mount={0};
-	file*fo=NULL;
+	file*fo=NULL,*dir=NULL;
 	uint8_t raw[32]={0};
 	fat_super*sb;
 	int r=0,close_r;
@@ -265,12 +266,16 @@ static int fat_test_bad_dotdot(void){
 	if((r=fat_dir_slot_read(sb,mount.root->userdata,1,raw))!=0)goto out;
 	raw[0]='X',raw[1]='X';
 	if((r=fat_dir_slot_write(sb,mount.root->userdata,1,raw))!=0)goto out;
-	if((r=file_lookup(mount.root,&fo,".",FILE_READ))!=0&&r!=EIO&&r!=ELOOP)r=EIO;
-	if(fo)file_unref(fo),fo=NULL;
+	if((r=file_lookup(mount.root,&fo,"a",FILE_READ))!=0)goto out;
+	if((r=file_lookup(mount.root,&dir,".",FILE_READ))!=0)goto out;
+	r=file_rename(fo,dir,"a");
+	fat_test_check(r==EIO||r==ELOOP,
+		"FAT malformed parent entries cannot be rewritten during relocation");
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
 	if(fo)file_unref(fo);
+	if(dir)file_unref(dir);
 	if(mount.fs)fat_test_mount_close(&mount);
 	fat_test_disk_destroy(&td);
 	return r;

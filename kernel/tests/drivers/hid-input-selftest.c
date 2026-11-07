@@ -204,7 +204,7 @@ static void hid_input_overflow_test(void){
 		hid_input_check(false,"allocate the HID overflow fixture");
 		return;
 	}
-	hid_input_check(hid_parse_report(hid,descriptor,sizeof(descriptor))!=0,
+	hid_input_check(hid_parse_report(hid,descriptor,sizeof(descriptor))==EINVAL,
 		"reject an array range that would underflow its usage index");
 	hid_release_reports(hid);
 	free(hid);

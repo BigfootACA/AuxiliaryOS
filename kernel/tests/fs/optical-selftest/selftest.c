@@ -125,7 +125,7 @@ static void iso_malformed_suite(void){
 	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=fixture.size/OPTICAL_TEST_BLOCK;
 	super.private=&volume;
 	directory.super=&super,directory.size=sizeof(records),directory.inline_data=records;
-	first->length=34,first->name_length=1,first->name[0]='x';
+	first->length=36,first->name_length=1,first->name[0]='x';
 	optical_test_le32(first->extent,0xffffffffU);
 	optical_test_le32(first->size,1);
 	check(iso_load(&super,0,&node)==EIO&&!node,
@@ -186,7 +186,7 @@ static void udf_malformed_suite(void){
 	if(!check(record,"allocate malformed UDF directory record"))goto out;
 	optical_test_le16(record+16,UDF_FILE_IDENTIFIER);
 	optical_test_le16(record+18,2);
-	record[38]=1;
+	record[38]=8;
 	record[39]='x';
 	optical_test_le32(record+20,0);
 	optical_test_le16(record+24,0);
