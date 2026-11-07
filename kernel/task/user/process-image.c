@@ -242,8 +242,12 @@ int user_task_entry(void*arg){
 		log_error("cannot open the filesystem root: %s",strerror(r));
 		goto fail;
 	}
-	if(!task_get_root(t))task_set_root(t,root);
-	if(!task_get_cwd(t))task_set_cwd(t,root);
+	file*existing=task_get_root(t);
+	if(existing)file_unref(existing);
+	else task_set_root(t,root);
+	existing=task_get_cwd(t);
+	if(existing)file_unref(existing);
+	else task_set_cwd(t,root);
 	file_unref(root);
 	t->signals=signal_state_new();
 	if(unlikely(!t->signals)){
