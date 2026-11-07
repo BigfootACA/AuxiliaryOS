@@ -830,14 +830,14 @@ int gui_window_client_remap(gui_window_client*client){
  * it has read the configure event out of its queue therefore draws where
  * nobody looks any more. Comparing the live geometry against the one the
  * current mapping was made for catches that without touching the event
- * queue, and the configure that follows is then a no-op.
+ * queue. An explicit invalidation also needs a fresh buffer at equal size.
  */
 int gui_window_client_sync_mapping(gui_window_client*client){
 	gui_window_info info;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!client->mapping)return 0;
 	if(gui_window_client_get_info(client,&info)<0)return -1;
-	if(info.width==client->mapped_info.width&&
+	if(!client->mapping_stale&&info.width==client->mapped_info.width&&
 		info.height==client->mapped_info.height&&
 		info.stride==client->mapped_info.stride&&
 		info.map_size==client->mapped_info.map_size)return 0;

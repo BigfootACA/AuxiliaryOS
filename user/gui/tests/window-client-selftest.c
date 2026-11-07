@@ -553,8 +553,8 @@ static void test_events(gui_window_client*client){
 	check(gui_window_client_next_event(client,&event)==1&&event.type==WINDOW_EVENT_CONFIGURE&&
 		(event.flags&WINDOW_EVENT_OVERFLOW)&&client->mapping_stale&&client->buffer.fd<0,
 		"events lost on the way resynchronize as an overflowed configure");
-	check(gui_window_client_remap(client)==0&&client->buffer.fd>=0&&!client->mapping_stale,
-		"the client asks for its buffer again after the loss");
+	check(gui_window_client_sync_mapping(client)==0&&client->buffer.fd>=0&&!client->mapping_stale,
+		"mapping synchronization replaces an invalidated buffer even at the same size");
 	window_fake_events(&test.output,(struct window_event[]){
 		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_LEFTALT,.input_value=1}},
 		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_TAB,.input_value=1}},
