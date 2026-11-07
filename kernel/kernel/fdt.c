@@ -22,6 +22,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 
 void kernel_fdt_import_cmdline(fdt tree){
 	int chosen,len;
@@ -38,18 +39,19 @@ void kernel_check_fdt(void){
 	char buff[32];
 	const char*str;
 	int ret,len;
+	void*header=NULL;
 	bool remap=!fdt_virt_address&&fdt_phy_address;
 	if(remap){
 		uintn_t phys=(uintn_t)fdt_phy_address;
 		uintn_t base=round_down(phys,PAGE_SIZE);
 		size_t offset=phys-base;
 		size_t map_size=round_up(offset+sizeof(struct fdt_header),PAGE_SIZE);
-		uintn_t addr=mm_map_kernel_phy_block(
+		header=vmap_phys(
 			base,map_size,MEM_KERNEL,
 			(memory_map_flags){.num=MEM_FLAG_READABLE}
 		);
-		PANIC_IF(addr==0,"Remap fdt memory failed: %s",strerr);
-		fdt_virt_address=(void*)(addr+offset);
+		PANIC_IF(!header,"Remap fdt memory failed: %s",strerr);
+		fdt_virt_address=(uint8_t*)header+offset;
 	}
 	PANIC_IF(!fdt_virt_address,"No valid device tree found");
 	ret=fdt_check_header(fdt_virt_address);
@@ -57,10 +59,14 @@ void kernel_check_fdt(void){
 	size_t size=fdt_totalsize(fdt_virt_address);
 	PANIC_IF((size<=0||size>0x200000),"Invalid device tree size %zu bytes",size);
 	if(remap){
-		uintn_t addr=mm_map_kernel_phy_mem((uintn_t)fdt_phy_address,size,MEM_KERNEL,
-			(memory_map_flags){.num=MEM_FLAG_READABLE});
-		PANIC_IF(!addr,"Remap fdt body failed: %s",strerr);
-		fdt_virt_address=(void*)addr;
+		uintn_t phys=(uintn_t)fdt_phy_address;
+		size_t offset=phys%PAGE_SIZE;
+		/* The header probe is too short to walk its reservations. */
+		void*body=vmap_phys(round_down(phys,PAGE_SIZE),round_up(offset+size,PAGE_SIZE),
+			MEM_KERNEL,(memory_map_flags){.num=MEM_FLAG_READABLE});
+		PANIC_IF(!body,"Remap fdt body failed: %s",strerr);
+		fdt_virt_address=(uint8_t*)body+offset;
+		vfree(header);
 	}
 	log_debug(
 		"Device Tree: 0x%"FMT_HS" size %s (0x%"FMT_HS" / %"FMT_S" bytes)",

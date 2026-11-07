@@ -13,6 +13,8 @@
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/boot.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/fault.h>
 #include<kernel/core/log.h>
@@ -24,6 +26,10 @@
 static unsigned passed,failed;
 static bool early_enabled;
 static uintn_t early_alias[4],early_physical;
+#ifdef __aarch64__
+static bool early_remap_owned,early_remap_sparse,early_remap_accounted,early_remap_released;
+static void early_fdt_remap(memory_map*item);
+#endif
 
 static void early_mapping(cmdline_argument*argument){
 	(void)argument;
@@ -35,6 +41,9 @@ static void early_mapping(cmdline_argument*argument){
 	fdt_for_each_subnode(node,fdt_address,parent){
 		if(!mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
 		early_physical=item.base;
+#ifdef __aarch64__
+		early_fdt_remap(&item);
+#endif
 		mem_type types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
 		for(size_t i=0;i<ARRAYLEN(types);i++)
 			early_alias[i]=mm_map_kernel_phy_mem(item.base+1,PAGE_SIZE,types[i],
@@ -66,6 +75,40 @@ static int reserved_tree(fdt tree,unsigned cells,size_t capacity){
 	if((node=fdt_add_subnode(tree,parent,"console"))<0)return -1;
 	return node;
 }
+
+#ifdef __aarch64__
+static void early_fdt_remap(memory_map*item){
+	if(item->size<2*PAGE_SIZE)return;
+	void*writer=vmap_phys(item->base,2*PAGE_SIZE,MEM_RESERVED,
+		(memory_map_flags){.num=MEM_FLAG_RW});
+	if(!writer)return;
+	size_t offset=PAGE_SIZE-16;
+	fdt tree=(uint8_t*)writer+offset;
+	int node=reserved_tree(tree,2,PAGE_SIZE);
+	fdt64_t reg[]={cpu_to_fdt64(item->base),cpu_to_fdt64(2*PAGE_SIZE)};
+	if(node>=0&&!fdt_setprop(tree,node,"reg",reg,sizeof(reg))&&
+	   !fdt_setprop(tree,node,"no-map",NULL,0)){
+		void*saved_physical=fdt_phy_address,*saved_virtual=fdt_virt_address;
+		struct boot_info saved_info=boot_info;
+		size_t before=vmalloc_reserved();
+		uint8_t level;
+		mm_mmu_update(item);
+		fdt_phy_address=(void*)(item->base+offset);
+		fdt_virt_address=NULL;
+		kernel_check_fdt();
+		uintn_t body=(uintn_t)fdt_virt_address;
+		early_remap_owned=body>=VIRT_VMALLOC_START&&body<VIRT_VMALLOC_END;
+		early_remap_sparse=!mmu_lookup_map(mm_phys_to_virt(item->base),&level)&&
+			!mmu_lookup_map(mm_phys_to_virt(item->base+PAGE_SIZE),&level);
+		early_remap_accounted=vmalloc_reserved()==before+2*PAGE_SIZE;
+		if(early_remap_owned)vfree((void*)(uintptr_t)round_down(body,PAGE_SIZE));
+		early_remap_released=vmalloc_reserved()==before;
+		fdt_phy_address=saved_physical,fdt_virt_address=saved_virtual;
+		boot_info=saved_info;
+	}
+	vfree(writer);
+}
+#endif
 
 static int many_allocations(void){
 	fdt tree=zalloc(16384);
@@ -200,6 +243,10 @@ static void boot_reservations(void){
 	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 #ifdef __aarch64__
 	uint8_t early_level;
+	check(early_remap_owned,"early FDT remap retains an owned body alias");
+	check(early_remap_sparse,"FDT header probing leaves no direct alias of no-map RAM");
+	check(early_remap_accounted,"FDT remap retains only the full body mapping");
+	check(early_remap_released,"releasing the FDT body restores alias accounting");
 	for(size_t i=0;i<ARRAYLEN(early_alias);i++){
 		bool alias=early_alias[i]>=VIRT_VMALLOC_START&&early_alias[i]<VIRT_VMALLOC_END;
 		check(alias&&mmu_lookup_map(early_alias[i],&early_level)&&
