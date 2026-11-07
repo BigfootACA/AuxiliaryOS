@@ -157,16 +157,19 @@ static int file_lookup_mode(
 	file_unref(fo);
 	fo=crossed;
 	fo->flags=flag&FILE_ACCESS;
-	if((r=file_write_access_track(fo))){
-		file_unref(fo);
-		return r;
-	}
 	*out=fo;
 	return 0;
 }
 
 int file_lookup(file*parent,file**out,const char*name,file_flag flag){
-	return file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL);
+	int r=file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL);
+	if(r)return r;
+	if((r=file_write_access_track(*out))){
+		file_unref(*out);
+		*out=NULL;
+		return r;
+	}
+	return 0;
 }
 
 /*

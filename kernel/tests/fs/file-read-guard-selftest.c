@@ -4,6 +4,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
 #include<string.h>
 #include<errno.h>
 
@@ -19,7 +20,7 @@ static int selftest(void){
 	passed=failed=0;
 	const char*path="/tmp/read-guard-selftest";
 	const char bytes[]="stable kernel source";
-	file*writer=NULL,*reader=NULL,*blocked=NULL;
+	file*writer=NULL,*reader=NULL,*blocked=NULL,*direct=NULL,*parent=NULL;
 	file_read_guard*guard=NULL;
 	if(!check(!file_open(NULL,&writer,path,FILE_CREATE|FILE_RW),"create a real writable source inode"))goto done;
 	size_t written=0;
@@ -30,7 +31,18 @@ static int selftest(void){
 	file_unref(writer);
 	writer=NULL;
 	if(!check(!file_read_guard_acquire(reader,&guard)&&guard,"a stable reader can pin exclusive read access after writer close"))goto done;
+	task*t=task_current();
+	uid_t saved_euid=t?t->euid:0;
+	if(t)t->euid=1000;
+	int denied=file_open(NULL,&blocked,path,FILE_WRITE);
+	if(t)t->euid=saved_euid;
+	check(denied==EACCES&&!blocked,
+		"permission denial is reported before a read-guard writer conflict");
+	if(blocked)file_unref(blocked),blocked=NULL;
 	check(file_open(NULL,&blocked,path,FILE_WRITE)==ETXTBSY&&!blocked,"new writable descriptions cannot enter a protected inode");
+	if(!check(!file_open(NULL,&parent,"/tmp",FILE_PATH|FILE_DIR),"open the direct lookup parent"))goto done;
+	check(file_lookup(parent,&direct,"read-guard-selftest",FILE_RW)==ETXTBSY&&!direct,
+		"a direct writable lookup cannot enter a protected inode");
 	size_t length=0;
 	char buffer[sizeof(bytes)];
 	check(
@@ -47,6 +59,8 @@ static int selftest(void){
 done:
 	file_read_guard_release(guard);
 	if(blocked)file_unref(blocked);
+	if(direct)file_unref(direct);
+	if(parent)file_unref(parent);
 	if(reader)file_unref(reader);
 	if(writer){
 		(void)file_remove(writer);
