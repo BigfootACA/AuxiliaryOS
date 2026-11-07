@@ -127,6 +127,15 @@ static int p9_clunk(p9_super*super,uint32_t fid){
 	return r;
 }
 
+void p9_file_init_mount_clone(p9_file*file,p9_super*super,uint32_t fid){
+	if(!file)return;
+	file->super=super,file->fid=fid,file->qid=(p9_qid){0},file->root=false;
+}
+
+bool p9_file_owns_fid(const p9_file*file){
+	return file&&!file->root&&file->fid!=P9_NOFID;
+}
+
 static int p9_walk(
 	p9_super*super,uint32_t parent,const char*name,uint32_t*fid,p9_qid*qid
 ){
@@ -508,7 +517,7 @@ static int p9_mount(filesystem*fs,file*root){
 	if(super){
 		state=zalloc(sizeof(*state));
 		if(unlikely(!state))RET(ENOMEM);
-		state->super=super,state->fid=P9_NOFID,state->qid=(p9_qid){0},state->root=true;
+		p9_file_init_mount_clone(state,super,P9_NOFID);
 		if((r=p9_clone(super,super->root_fid,&state->fid))!=0){free(state);return r;}
 		state->qid.type=P9_QTDIR;
 		if((r=p9_open(state,FILE_READ))!=0){
@@ -673,7 +682,7 @@ static int p9_close(file*fo){
 	if(!fo)return EINVAL;
 	fo->userdata=NULL;
 	if(!state)return 0;
-	if(!state->root)(void)p9_clunk(state->super,state->fid);
+	if(p9_file_owns_fid(state))(void)p9_clunk(state->super,state->fid);
 	free(state);
 	return 0;
 }

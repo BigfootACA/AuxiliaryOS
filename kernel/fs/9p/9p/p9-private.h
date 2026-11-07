@@ -126,6 +126,8 @@ extern int p9_rpc(
 	uint8_t*response,size_t response_capacity,size_t*response_length
 );
 extern uint32_t p9_alloc_fid(p9_transport*transport);
+extern void p9_file_init_mount_clone(p9_file*file,p9_super*super,uint32_t fid);
+extern bool p9_file_owns_fid(const p9_file*file);
 
 extern int p9_super_mount(filesystem*fs,file*root);
 extern int p9_super_umount(filesystem*fs);

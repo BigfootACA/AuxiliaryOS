@@ -15,4 +15,5 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/initramfs-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/kifs-cpio-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/p9-transport-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/pipe-stream-selftest.c.o
+target-kernel-tests-fs += $(if $(CONFIG_9P_FS),$(O)/kernel/tests/fs/9p-fid-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_FUSE_FS),$(O)/kernel/tests/fs/fuse-selftest.c.o)
