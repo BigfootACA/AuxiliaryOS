@@ -30,7 +30,7 @@ typedef struct model{
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	bool dma_visibility;
 	unsigned ack_mode;
-	bool dirty_2d,dirty_depth,dirty_uche;
+	bool dirty_2d,dirty_depth,dirty_uche,prefetch;
 	uint8_t source[2048],destination[2048],expected[2048];
 }model;
 static unsigned passed,failed;
@@ -201,9 +201,16 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth)||
 				(event==(gen6?0x31U:0x33U)&&m->dirty_uche))m->bad++;
 		}
+		if(type==7U&&op==0x3eU){
+			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
+			unsigned reg=m->cfg.info->backend->paint_isa==6U?0x982U:0x8e9U;
+			if(count!=3U||ring[pointer]!=(reg|(2U<<18)|BIT(30))||
+				address!=m->cfg.memstore.iova+24U)m->bad++;
+			else m->prefetch=false;
+		}
 		if(type==7U&&op==AD_CP_EVENT&&count==4U&&(ring[pointer]&BIT(31))&&!m->drop_fence){
 			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
-			if(address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||m->dirty_uche)m->bad++;
+			if(address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||m->dirty_uche||m->prefetch)m->bad++;
 			else{
 				__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,ring[(pointer+3U)%size],__ATOMIC_RELEASE);
 				__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
@@ -587,7 +594,7 @@ static int retirement_caches(model*m){
 		words[ADRENO_FENCE_WORDS]=0xa5a5a5a5U;
 		unsigned count=m->cfg.info->backend->fence(&m->exec,words,m->exec.submitted);
 		if(!count||count>ADRENO_FENCE_WORDS||words[ADRENO_FENCE_WORDS]!=0xa5a5a5a5U){error=E2BIG;break;}
-		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true;
+		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true,m->prefetch=true;
 		(void)packets(m,words,0U,count,count+1U,0U);
 		if(m->bad||m->dirty_2d||m->dirty_depth||m->dirty_uche){error=EIO;break;}
 	}
@@ -712,7 +719,7 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence==1U,
 		"complete NOP only from the GPU-written memstore fence");
 	REQUIRE(!retirement_caches(m),
-		"flush color, depth and unified caches before Gen6/Gen8 retirement fences");
+		"drain caches and command prefetch before Gen6/Gen8 retirement fences");
 	m->regs[AD_GMU_BUSY]=BIT(23);
 	REQUIRE(adreno_exec_drain(&m->exec)==ETIMEDOUT&&m->exec.completed==fence&&m->exec.retired<fence,
 		"a signalled fence cannot retire mappings while asynchronous DMA remains busy");

@@ -75,6 +75,11 @@ static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x35U;
 	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=1U;
 	words[used++]=adreno_pkt7(AD_CP_WAIT_IDLE,0U);
+	/* A register read stops CP prefetch from crossing the submit boundary. */
+	uint64_t scratch=exec->config->memstore.iova+24U;
+	words[used++]=adreno_pkt7(0x3eU,3U);
+	words[used++]=0x8e9U|(2U<<18)|BIT(30);
+	words[used++]=scratch,words[used++]=scratch>>32;
 	words[used++]=adreno_pkt7(AD_CP_EVENT,4U);
 	words[used++]=AD_EVENT_CACHE_CLEAN|BIT(27)|BIT(31);
 	words[used++]=exec->config->memstore.iova;

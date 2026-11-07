@@ -86,6 +86,10 @@ static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	used+=event(words+used,0x18U);
 	used+=event(words+used,0x31U);
 	words[used++]=adreno_pkt7(AD_CP_WAIT_IDLE,0U);
+	/* A register read stops CP prefetch from crossing the submit boundary. */
+	words[used++]=adreno_pkt7(0x3eU,3U);
+	words[used++]=0x982U|(2U<<18)|BIT(30);
+	words[used++]=scratch+8U,words[used++]=(scratch+8U)>>32;
 	return used+timestamp(words+used,4U|BIT(31),exec->config->memstore.iova,sequence);
 }
 static void capture_fault(adreno_exec*exec,uint32_t status){
