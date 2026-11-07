@@ -130,8 +130,10 @@ static int erofs_load_lcluster(erofs_compressed*c,uint64_t lcn,erofs_lcluster*m)
 }
 
 static int erofs_lookback(erofs_compressed*c,erofs_lcluster*m,unsigned distance){
+	unsigned steps=0;
 	for(;;){
 		int r;
+		if(++steps>(EROFS_PCLUSTER_MAX_DSIZE>>c->lcluster_bits)+1U)return EIO;
 		if(!distance||m->lcn<distance)return EIO;
 		if((r=erofs_load_lcluster(c,m->lcn-distance,m)))return r;
 		if(m->type!=EROFS_LCLUSTER_NONHEAD)return 0;
@@ -153,6 +155,8 @@ static int erofs_map(erofs_compressed*c,uint64_t size,uint64_t la,uint64_t*start
 	*start=(head->lcn<<lbits)|head->clusterofs;
 	*end=size;
 	for(lcn=head->lcn+1U;lcn<clusters;lcn++){
+		if((uint64_t)lcn-head->lcn>(EROFS_PCLUSTER_MAX_DSIZE>>lbits)+1U)
+			return EIO;
 		if((r=erofs_load_lcluster(c,lcn,&next)))return r;
 		if(next.type==EROFS_LCLUSTER_NONHEAD)continue;
 		*end=MIN((lcn<<lbits)|next.clusterofs,size);
