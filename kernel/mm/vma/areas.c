@@ -567,6 +567,76 @@ int mm_map_area_unmapped_reserved(mm_struct*mm,uintn_t hint,size_t len,
 	);
 }
 
+uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
+	vm_area*area=NULL;
+	uintn_t old,want,start;
+	bool populate=false;
+	int error=0;
+	mm_invalidation range={0};
+	if(unlikely(!mm))return 0;
+	if(address&&unlikely(!(area=zalloc(sizeof(*area))))){
+		spinlock_lock(&mm->lock);
+		old=mm->brk_end;
+		spinlock_unlock(&mm->lock);
+		return old;
+	}
+	spinlock_lock(&mm->lock);
+	old=mm->brk_end;
+	if(!address){
+		want=old;
+		goto done;
+	}
+	want=round_up(address,PAGE_SIZE);
+	if(want<mm->brk_start||want>=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE){
+		want=old;
+		goto done;
+	}
+	if(want>old){
+		area->prot=VM_READ|VM_WRITE;
+		area->flags=VM_PRIVATE|VM_ANON;
+		if(mm->lock_future){
+			error=future_lock_check_locked(mm,(want-old)/PAGE_SIZE);
+			if(error){
+				want=old;
+				goto done;
+			}
+			if(area_populatable(area)){
+				area->flags|=VM_LOCKED;
+				populate=!mm->lock_future_onfault;
+			}
+		}
+		start=find_free_area_locked(mm,old,want-old);
+		if(start!=old){
+			want=old;
+			populate=false;
+			goto done;
+		}
+		area->start=old;
+		area->end=want;
+		insert_area_locked(mm,area);
+		area=NULL;
+		mm->map_generation++;
+		mm->brk_end=want;
+	}else if(want<old){
+		error=mm_notify_begin_locked(
+			mm,&range,want,old,MM_INVALIDATE_UNMAP
+		);
+		if(!error)error=unmap_areas_locked(mm,want,old,NULL);
+		mm_notify_end_locked(&range);
+		if(error){
+			want=old;
+			goto done;
+		}
+		mm->map_generation++;
+		mm->brk_end=want;
+	}
+done:
+	spinlock_unlock(&mm->lock);
+	if(area)free(area);
+	if(populate)(void)mm_populate_area(mm,old,want-old);
+	return want;
+}
+
 int mm_map_area(
 	mm_struct*mm,
 	uintn_t start,

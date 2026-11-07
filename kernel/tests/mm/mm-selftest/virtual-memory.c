@@ -377,6 +377,45 @@ void test_vma_area_lock_lifetime(void){
 	if(mm)mm_unref(mm);
 }
 
+void test_brk_no_replace(void){
+	task*current=task_current();
+	mm_struct*mm=NULL,*saved=NULL;
+	vm_area*area;
+	uintn_t base=0x3e000000;
+	intn_t result;
+	bool attached=false,blocker_preserved,break_unchanged;
+	if(!current||!(mm=mm_new())||mm_map_area(
+		mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ|VM_EXEC,
+		VM_PRIVATE|VM_ANON,NULL,0
+	)!=0){
+		check(false,"create an address space with a mapping above brk");
+		goto out;
+	}
+	mm->brk_start=base;
+	mm->brk_end=base;
+	saved=current->mm;
+	current->mm=mm_ref(mm);
+	attached=true;
+	result=syscall_dispatch(SYS_brk,base+2*PAGE_SIZE,0,0,0,0,0);
+	spinlock_lock(&mm->lock);
+	area=mm_find_area_locked(mm,base+PAGE_SIZE);
+	blocker_preserved=area&&area->start==base+PAGE_SIZE&&
+		area->end==base+2*PAGE_SIZE&&area->prot==(VM_READ|VM_EXEC)&&
+		has_bit(area->flags,VM_PRIVATE)&&has_bit(area->flags,VM_ANON);
+	break_unchanged=mm->brk_end==base;
+	spinlock_unlock(&mm->lock);
+	check(
+		result==(intn_t)base&&break_unchanged&&blocker_preserved,
+		"brk growth fails without replacing an existing mapping"
+	);
+	out:
+	if(attached){
+		current->mm=saved;
+		mm_unref(mm);
+	}
+	if(mm)mm_unref(mm);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;

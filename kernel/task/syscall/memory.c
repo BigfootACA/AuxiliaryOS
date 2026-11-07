@@ -50,19 +50,9 @@ static mm_struct*current_mm(void){
 
 static intn_t sys_brk(uintn_t addr,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
-	uintn_t old,want;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!(mm=current_mm()))return -ENOMEM;
-	old=mm->brk_end;
-	if(addr==0)return (intn_t)old;
-	want=round_up(addr,PAGE_SIZE);
-	if(want<mm->brk_start)return (intn_t)old;
-	if(want>=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return (intn_t)old;
-	if(want>old){
-		if(mm_map_area(mm,old,want-old,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0)return (intn_t)old;
-	}else if(want<old&&mm_unmap_area(mm,want,old-want))return (intn_t)old;
-	mm->brk_end=want;
-	return (intn_t)want;
+	return (intn_t)mm_adjust_brk(mm,addr);
 }
 
 static uint32_t prot_of(uintn_t prot){

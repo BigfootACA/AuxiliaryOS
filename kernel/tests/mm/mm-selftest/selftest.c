@@ -53,6 +53,7 @@ static int mm_self_test(void){
 	test_kmem_cache();
 	test_large_alloc();
 	test_user_fault_paths();
+	test_brk_no_replace();
 	test_vma_area_lock_lifetime();
 	test_memtest();
 	mm_page_dump();

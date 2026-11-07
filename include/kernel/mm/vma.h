@@ -155,7 +155,7 @@ struct mm_struct{
 	bool released;
 	struct mm_notifier*notifiers;
 	uint64_t notifier_sequence;
-	// program break, moved by the brk syscall
+	// program break, protected by lock
 	uintn_t brk_start;
 	uintn_t brk_end;
 	// where the initial stack was placed
@@ -213,6 +213,8 @@ extern int mm_map_area(
 	file*backing,
 	off_t offset
 );
+/* Move the program break without replacing another VMA. */
+extern uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address);
 
 /* Choose/insert under mm->lock; VM_FIXED requires the exact hint, no replace. */
 extern int mm_map_area_unmapped(mm_struct*mm,uintn_t hint,size_t len,

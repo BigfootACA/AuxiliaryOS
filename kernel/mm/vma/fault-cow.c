@@ -729,11 +729,11 @@ mm_struct*mm_clone(mm_struct*src){
 	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
+	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
+	spinlock_lock(&src->lock);
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;
 	dst->stack_top=src->stack_top;
-	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
-	spinlock_lock(&src->lock);
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
 		mm_unref(dst);
