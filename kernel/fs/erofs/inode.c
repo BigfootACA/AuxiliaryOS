@@ -11,6 +11,8 @@ typedef struct erofs_inode{
 	uint32_t inode_size;
 	uint32_t xattr_size;
 	mode_t mode;
+	uid_t uid;
+	gid_t gid;
 	uint64_t size;
 	uint32_t raw_block;
 	int64_t mtime;
@@ -28,6 +30,13 @@ static int erofs_inode_read(optical_super*super,uint64_t position,erofs_inode*in
 	xattr_count=optical_le16(raw+2);
 	inode->layout=(uint8_t)((format>>1)&7U);
 	inode->mode=optical_le16(raw+4);
+	if(!(format&1U)){
+		inode->uid=optical_le16(raw+24);
+		inode->gid=optical_le16(raw+26);
+	}else{
+		inode->uid=optical_le32(raw+24);
+		inode->gid=optical_le32(raw+28);
+	}
 	inode->raw_block=optical_le32(raw+16);
 	inode->xattr_size=xattr_count?EROFS_XATTR_HEADER_SIZE+4U*(xattr_count-1U):0;
 	if(!(format&1U)){
@@ -103,6 +112,9 @@ int erofs_load(optical_super*super,uint64_t nid,optical_node**out){
 	inode_end=position+inode.inode_size+inode.xattr_size;
 	if(!(node=optical_node_new(super,nid)))return ENOMEM;
 	node->type=erofs_file_type(inode.mode);
+	node->uid=inode.uid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(uid_t)inode.uid;
+	node->gid=inode.gid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(gid_t)inode.gid;
+	node->owner_valid=true;
 	/* Device nodes, FIFOs and sockets have no data here; they read as empty files. */
 	node->mode=node->type==FILE_NORMAL?S_IFREG|(inode.mode&07777):inode.mode;
 	node->times.access=node->times.modify=node->times.change=inode.mtime;
@@ -185,6 +197,8 @@ int erofs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			end=name+strnlen((const char*)data+name,length-name);
 		}
 		if(name>=end||end>length||end-name>EROFS_NAME_LEN||end-name>=sizeof(entry->name))return EIO;
+		if(end==name)return EIO;
+		for(size_t at=name;at<end;at++)if(!data[at]||data[at]=='/')return EIO;
 		memcpy(entry->name,data+name,end-name);
 		entry->name[end-name]=0;
 		if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;

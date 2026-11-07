@@ -139,6 +139,9 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 			case RR_PERMISSIONS:
 				if(length<36)return EIO;
 				rock->mode=optical_le32(entry+4);
+				rock->uid=optical_le32(entry+20);
+				rock->gid=optical_le32(entry+28);
+				rock->owner_valid=true;
 				rock->mode_valid=true;
 				break;
 			case RR_LINK:

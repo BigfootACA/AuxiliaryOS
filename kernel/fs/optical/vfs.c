@@ -43,7 +43,7 @@ int optical_mount(filesystem*fs,file*root,const optical_format*format){
 		return error;
 	}
 	fs->dev=disk->dev;
-	fs->mount_flags|=MS_RDONLY;
+	fs->mount_flags|=MS_RDONLY|MS_NOSUID|MS_NODEV;
 	fs->userdata=super;
 	attach(root,super->root);
 	return 0;
@@ -160,6 +160,19 @@ int optical_metadata(file*handle,file_metadata*metadata){
 		.birth=node->birth,
 		.attributes=FILE_ATTRIBUTE_READ_ONLY,
 		.allocated_size=node->allocated,
+	};
+	return 0;
+}
+
+int optical_get_perm(file*handle,file_perm*perm){
+	if(!handle||!handle->userdata||!perm)return EINVAL;
+	optical_node*node=handle->userdata;
+	int error=optical_check_media(node->super);
+	if(error)return error;
+	*perm=(file_perm){
+		.uid=node->owner_valid?node->uid:0,
+		.gid=node->owner_valid?node->gid:0,
+		.mode=node->mode&07777,
 	};
 	return 0;
 }

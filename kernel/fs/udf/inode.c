@@ -239,6 +239,10 @@ int udf_load(optical_super*super,uint64_t location,optical_node**output){
 		goto out;
 	}
 	uint32_t permissions=optical_le32(entry->permissions);
+	uint32_t uid=optical_le32(entry->uid),gid=optical_le32(entry->gid);
+	node->uid=uid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(uid_t)uid;
+	node->gid=gid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(gid_t)gid;
+	node->owner_valid=true;
 	mode_t mode=(permissions&7U)|((permissions>>5&7U)<<3)|((permissions>>10&7U)<<6);
 	if(flags&0x40)mode|=S_ISUID;
 	if(flags&0x80)mode|=S_ISGID;

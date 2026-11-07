@@ -20,6 +20,8 @@
 typedef struct optical_super optical_super;
 typedef struct optical_node optical_node;
 
+#define OPTICAL_OVERFLOW_ID 65534U
+
 typedef struct optical_extent{
 	uint64_t offset;
 	uint64_t length;
@@ -65,6 +67,9 @@ struct optical_node{
 	uint64_t ino;
 	unsigned depth;
 	mode_t mode;
+	uid_t uid;
+	gid_t gid;
+	bool owner_valid;
 	file_type type;
 	file_times times;
 	int64_t birth;
@@ -128,6 +133,7 @@ extern int optical_file_read(
 );
 extern int optical_file_size(file*node,size_t*size);
 extern int optical_metadata(file*node,file_metadata*metadata);
+extern int optical_get_perm(file*node,file_perm*perm);
 extern int optical_times(file*node,file_times*times);
 extern int optical_readlink(file*node,char*target,size_t capacity,size_t*used);
 extern int optical_statfs(filesystem*fs,struct statfs*stats);
@@ -150,6 +156,7 @@ extern int optical_label(filesystem*fs,char*label,size_t capacity);
 	.fs_read=optical_file_read, \
 	.fs_get_size=optical_file_size, \
 	.fs_get_metadata=optical_metadata, \
+	.fs_get_perm=optical_get_perm, \
 	.fs_get_times=optical_times, \
 	.fs_readlink=optical_readlink, \
 	.fs_statfs=optical_statfs, \

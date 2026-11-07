@@ -178,6 +178,11 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 			if((error=optical_node_extent(node,block*super->block_size,optical_le32(relocated->size),false)))goto fail;
 		}
 		if(rock.mode_valid)node->mode=rock.mode;
+		if(rock.owner_valid){
+			node->uid=rock.uid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(uid_t)rock.uid;
+			node->gid=rock.gid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(gid_t)rock.gid;
+			node->owner_valid=true;
+		}
 		if(rock.times_valid)node->times=rock.times,node->birth=rock.birth;
 		if(rock.linked){
 			if(!(node->link=strdup(rock.link))){

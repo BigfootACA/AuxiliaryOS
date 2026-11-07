@@ -3,6 +3,8 @@
 #define TAG "optical-test"
 #include"optical-test.h"
 #include"../../../fs/udf/udf.h"
+#include"../../../fs/erofs/erofs.h"
+#include<kernel/fs/perm.h>
 
 static unsigned passed,failed;
 
@@ -21,7 +23,7 @@ static bool payload(const uint8_t*data,uint64_t offset,size_t length,bool sparse
 	return true;
 }
 
-static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const char*name,size_t size,bool sparse){
+static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const char*name,size_t size,bool sparse,bool owned){
 	file*first=NULL,*second=NULL,*created=NULL;
 	uint8_t*data=malloc(4096);
 	if(!check(data!=NULL,"allocate a bounded optical read buffer"))return;
@@ -37,6 +39,14 @@ static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const
 	check(!file_read(first,data,100,&done)&&done==13&&payload(data,size-13,done,sparse),"clip the final read at EOF");
 	check(!file_read(first,data,100,&done)&&done==0,"EOF returns a zero-byte successful read");
 	file_metadata metadata;
+	file_perm perm={0};
+	check((mount->fs->mount_flags&(MS_NOSUID|MS_NODEV))==(MS_NOSUID|MS_NODEV),
+		"optical mounts enforce nosuid and nodev policies");
+	check(!file_get_perm(first,&perm)&&
+		perm.uid==(owned?1001U:0U)&&perm.gid==(owned?1002U:0U)&&
+		!!(perm.mode&S_ISUID)==owned,
+		"optical inode ownership and set-id mode are preserved");
+	file_perm_fini(&perm);
 	check(
 		!file_get_metadata(first,&metadata)&&metadata.allocated_size>0&&metadata.settable==0&&
 		(metadata.attributes&FILE_ATTRIBUTE_READ_ONLY)&&metadata.times.modify==1709208000,
@@ -76,7 +86,7 @@ static void iso_suite(unsigned logical_block,bool joliet){
 	fixture.disk.read_only=true;
 	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount externally laid-out ISO9660 descriptors"))goto out;
 	const char*name=joliet?"\xe6\xb5\x8b\xe8\xaf\x95.bin":"normal.bin";
-	mounted_suite(&fixture,&mount,name,2048+173,false);
+	mounted_suite(&fixture,&mount,name,2048+173,false,!joliet);
 	char entry[FILE_NAME_MAX];
 	check(!file_readdir(mount.root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
 	check(file_readdir(mount.root,1,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
@@ -108,7 +118,7 @@ static void udf_suite(unsigned logical_block){
 	check(!blk_raw_write_protected(&fixture.disk),"UDF identification leaves raw-write policy unchanged");
 	fixture.disk.read_only=true;
 	if(!check(!optical_test_mount_open(&fixture,"udf",&mount),"mount CRC-protected UDF descriptors and a physical partition map"))goto out;
-	mounted_suite(&fixture,&mount,"\xe6\xb5\x8b\xe8\xaf\x95.bin",5000,true);
+	mounted_suite(&fixture,&mount,"\xe6\xb5\x8b\xe8\xaf\x95.bin",5000,true,true);
 	char text[32];
 	size_t done=0;
 	if(check(!file_lookup(mount.root,&handle,"Inline.txt",FILE_READ),"lookup an embedded UDF file")){
@@ -154,7 +164,8 @@ static void cache_suite(void){
 	optical_test_iso(&fixture,false);
 	const unsigned size=64U*1024U+4096;
 	uint8_t*directory=fixture.data+20*2048;
-	size_t first=68,second=first+directory[first];
+	size_t first=directory[0]+directory[directory[0]];
+	size_t second=first+directory[first];
 	optical_test_le32(directory+second+10,size-2048);
 	for(unsigned i=0;i<size-2048;i++)fixture.data[25*2048+i]=optical_test_pattern(2048+i);
 	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount the multi-extent streaming cache fixture"))goto out;
@@ -179,6 +190,39 @@ out:
 	free(data);
 }
 
+static int erofs_name_result(const uint8_t*name,size_t length,bool embedded_nul){
+	erofs_volume volume={.directory_block_size=64};
+	optical_super super={.private=&volume};
+	uint8_t data[64]={0};
+	optical_node directory={
+		.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=sizeof(data),
+	};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(embedded_nul){
+		optical_test_le16(data+8,24);
+		optical_test_le16(data+12+8,28);
+		data[24]='a',data[26]='b',data[27]='c',data[28]='x';
+	}else{
+		optical_test_le16(data+8,12);
+		if(length)memcpy(data+12,name,length);
+	}
+	return erofs_next(&directory,&cursor,&entry);
+}
+
+static void erofs_dirent_suite(void){
+	static const uint8_t valid[]="valid";
+	static const uint8_t slash[]="bad/name";
+	check(erofs_name_result(valid,sizeof(valid),false)==0,
+		"EROFS accepts an ordinary directory name");
+	check(erofs_name_result(slash,sizeof(slash),false)==EIO,
+		"EROFS rejects a slash in a directory name");
+	check(erofs_name_result(NULL,0,false)==EIO,
+		"EROFS rejects an empty directory name");
+	check(erofs_name_result(NULL,0,true)==EIO,
+		"EROFS rejects an embedded NUL in a directory name");
+}
+
 static int run(void){
 	passed=failed=0;
 	iso_suite(512,false);
@@ -186,6 +230,7 @@ static int run(void){
 	udf_suite(512);
 	udf_suite(2048);
 	cache_suite();
+	erofs_dirent_suite();
 	char name[16];
 	const uint8_t invalid[]={16,0xd8,0x00};
 	check(udf_decode(invalid,sizeof(invalid),name,sizeof(name))==EILSEQ,"an unpaired Unicode surrogate is rejected");

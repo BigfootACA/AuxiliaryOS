@@ -55,7 +55,9 @@ static void inode(uint8_t*data,uint32_t block,uint8_t kind,unsigned allocation,u
 	optical_test_le16(data+20,4);
 	optical_test_le16(data+24,1);
 	data[27]=kind;
-	optical_test_le16(data+34,(uint16_t)allocation);
+	optical_test_le16(data+34,(uint16_t)(allocation|0x40U));
+	optical_test_le32(data+36,1001);
+	optical_test_le32(data+40,1002);
 	optical_test_le32(data+44,0x14a5);
 	optical_test_le16(data+48,1);
 	optical_test_le64(data+56,size);

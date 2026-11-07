@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"optical-test.h"
+#include"../../../fs/iso9660/iso9660.h"
 
 static void both16(uint8_t*data,uint16_t value){
 	optical_test_le16(data,value);
@@ -28,6 +29,18 @@ static size_t record(uint8_t*data,uint32_t block,uint32_t size,uint8_t flags,con
 	data[32]=(uint8_t)length;
 	memcpy(data+33,name,length);
 	return bytes;
+}
+
+static size_t rr_permissions(uint8_t*data){
+	size_t offset=ISO_RECORD_HEADER+data[32]+!(data[32]&1U);
+	uint8_t*entry=data+offset;
+	entry[0]='P',entry[1]='X',entry[2]=36,entry[3]=1;
+	optical_test_le32(entry+4,0104755);
+	optical_test_le32(entry+12,1);
+	optical_test_le32(entry+20,1001);
+	optical_test_le32(entry+28,1002);
+	data[0]=(uint8_t)(data[0]+36);
+	return 36;
 }
 
 static void descriptor(optical_fixture*fixture,unsigned sector,uint8_t type,unsigned root,bool joliet){
@@ -62,13 +75,21 @@ void optical_test_iso(optical_fixture*fixture,bool joliet){
 	uint8_t*directory=fixture->data+(joliet?21:20)*OPTICAL_TEST_BLOCK;
 	uint8_t special=0;
 	size_t offset=record(directory,joliet?21:20,OPTICAL_TEST_BLOCK,2,&special,1);
+	if(!joliet){
+		uint8_t*sp=directory+offset;
+		sp[0]='S',sp[1]='P',sp[2]=7,sp[3]=1,sp[4]=0xbe,sp[5]=0xef,sp[6]=0;
+		directory[0]=(uint8_t)(directory[0]+7);
+		offset+=7;
+	}
 	special=1;
 	offset+=record(directory+offset,joliet?21:20,OPTICAL_TEST_BLOCK,2,&special,1);
 	static const uint8_t ascii[]="NORMAL.BIN;1";
 	static const uint8_t unicode[]={0x6d,0x4b,0x8b,0xd5,0,0x2e,0,0x62,0,0x69,0,0x6e,0,0x3b,0,0x31};
 	const uint8_t*name=joliet?unicode:ascii;
 	size_t length=joliet?sizeof(unicode):sizeof(ascii)-1;
-	offset+=record(directory+offset,23,OPTICAL_TEST_BLOCK,128,name,length);
+	size_t bytes=record(directory+offset,23,OPTICAL_TEST_BLOCK,128,name,length);
+	if(!joliet)bytes+=rr_permissions(directory+offset);
+	offset+=bytes;
 	record(directory+offset,25,173,0,name,length);
 	for(unsigned i=0;i<OPTICAL_TEST_BLOCK;i++)fixture->data[23*OPTICAL_TEST_BLOCK+i]=optical_test_pattern(i);
 	for(unsigned i=0;i<173;i++)fixture->data[25*OPTICAL_TEST_BLOCK+i]=optical_test_pattern(OPTICAL_TEST_BLOCK+i);
