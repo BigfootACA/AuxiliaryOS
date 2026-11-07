@@ -513,7 +513,7 @@ static int dwc3_event_worker(void *argument)
 						continue;
 					ep->restart_pending = false;
 					if (g->active && g->running && g->connected &&
-					    !g->stopping && !g->suspended)
+					    !g->stopping)
 						dwc3_kick_pending_locked(ep, &done, &tail);
 				}
 				if (!g->stopping &&

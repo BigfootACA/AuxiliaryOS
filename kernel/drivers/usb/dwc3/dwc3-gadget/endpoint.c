@@ -455,6 +455,7 @@ int dwc3_start_request_locked(dwc3_ep*ep,dwc3_request*request){
 int dwc3_start_next_locked(dwc3_ep*ep){
 	if (ep->active || !ep->pending_head || ep->ep.halted || !ep->hw_enabled ||
 	    ep->transfer_fault || ep->restart_pending ||
+	    ep->gadget->link_state == DWC3_LINK_STATE_U3 ||
 	    __atomic_load_n(&ep->gadget->event_fault, __ATOMIC_ACQUIRE))
 		return 0;
 	return dwc3_start_request_locked(ep,ep->pending_head);

@@ -58,6 +58,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			r=dwc3_detach_non_ep0_locked(g,ECONNRESET,&done,&tail);
 			if(r)break;
 			g->suspended=false;
+			g->link_state = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
 			if(preserve_setup)g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			g->ep0_delayed_status=false;
@@ -102,6 +103,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			}
 			g->gadget.speed=speed;
 			g->suspended=false;
+			g->link_state = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
 			descriptor.wMaxPacketSize=usb_cpu_to_le16(packet);
 			descriptor.bEndpointAddress=0;
 			r=dwc3_hw_enable_ep_locked(&g->eps[0],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY);
@@ -115,30 +117,37 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			break;
 		}
 		case DWC3_DEVICE_EVENT_LINK_STATUS:{
-			unsigned next=info&0xfU;
-			if((next==DWC3_LINK_STATE_U3||next==DWC3_LINK_STATE_U2||(next==DWC3_LINK_STATE_U1&&g->gadget.speed==USB_SPEED_SUPER))&&!g->suspended){
+			unsigned int next = info & 0xfU;
+			unsigned int previous = g->link_state;
+
+			g->link_state = (uint8_t)next;
+			if (next == DWC3_LINK_STATE_U3 && !g->suspended) {
 				g->suspended=true;
 				callbacks|=DWC3_CALLBACK_SUSPEND;
-			}
-			else if((next==DWC3_LINK_STATE_U0||next==DWC3_LINK_STATE_RESUME)&&g->suspended){
+			} else if ((next == DWC3_LINK_STATE_U0 || next == DWC3_LINK_STATE_U1 ||
+				  next == DWC3_LINK_STATE_U2 || next == DWC3_LINK_STATE_RESUME) &&
+				 (g->suspended || previous == DWC3_LINK_STATE_U3)) {
 				g->suspended=false;
 				callbacks|=DWC3_CALLBACK_RESUME;
 				for(unsigned i=2;i<g->num_eps;i++)
 					dwc3_kick_pending_locked(&g->eps[i],&done,&tail);
 			}
-			g->link_state=(uint8_t)next;
 			break;
 		}
-		case DWC3_DEVICE_EVENT_WAKEUP:
-			if(g->suspended){
+		case DWC3_DEVICE_EVENT_WAKEUP: {
+			unsigned int previous = g->link_state;
+
+			g->link_state = (uint8_t)(info & 0xfU);
+			if (g->suspended || previous == DWC3_LINK_STATE_U3) {
 				g->suspended=false;
 				callbacks|=DWC3_CALLBACK_RESUME;
 				for(unsigned i=2;i<g->num_eps;i++)
 					dwc3_kick_pending_locked(&g->eps[i],&done,&tail);
 			}
-			g->link_state=(uint8_t)(info&0xfU);
 			break;
+		}
 		case DWC3_DEVICE_EVENT_SUSPEND:
+			g->link_state = (uint8_t)(info & 0xfU);
 			if(!g->suspended&&(info&0xfU)==DWC3_LINK_STATE_U3){
 				g->suspended=true;
 				callbacks|=DWC3_CALLBACK_SUSPEND;

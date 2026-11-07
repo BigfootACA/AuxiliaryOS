@@ -384,6 +384,61 @@ static void zero_resource(struct transfer_fixture *fixture)
 	g->write_reg = NULL;
 }
 
+static void low_power_queue(struct transfer_fixture *fixture, usb_speed speed,
+			    unsigned int link, bool in, bool resume)
+{
+	dwc3_gadget *g = &fixture->gadget;
+	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, in, 24, false, false);
+	dwc3_request *request = &fixture->request;
+	bool suspended = link == DWC3_LINK_STATE_U3;
+	dma_addr_t dma;
+	void *buffer;
+	int r;
+
+	g->gadget.speed = speed;
+	g->running = g->connected = true;
+	g->suspended = false;
+	g->write_reg = command_completion;
+	ep->ep.ops = &dwc3_ep_ops;
+	ep->ep.address = (ep->physical >> 1) | (in ? USB_DIR_IN : 0);
+	ep->ep.enabled = true;
+	ep->configured = ep->hw_enabled = true;
+	buffer = dma_alloc_coherent(g->dma_dev, 24, &dma);
+	check(buffer != NULL, "allocate a real bulk payload for link-power queueing");
+	if (!buffer)
+		return;
+	request->request.buf = buffer;
+	request->request.allocated = true;
+	if (resume)
+		dwc3_device_event(g, DWC3_DEVICE_EVENT_LINK_STATUS, DWC3_LINK_STATE_U3);
+	dwc3_device_event(g, DWC3_DEVICE_EVENT_LINK_STATUS, link);
+	check(g->suspended == suspended,
+	      "only U3 or USB2 L2 suspends transfer submission");
+	g->suspended = !suspended;
+	dwc3_writel(g, DWC3_DEPCMD(ep->physical), TEST_COMMAND_SENTINEL);
+	r = usb_ep_queue(&ep->ep, &request->request);
+	if (suspended) {
+		check(!r && request->request.queued && !request->started && !ep->active &&
+		      ep->pending_head == request &&
+		      dwc3_readl(g, DWC3_DEPCMD(ep->physical)) == TEST_COMMAND_SENTINEL,
+		      "U3 and USB2 L2 defer StartTransfer even without a suspend notification");
+		dwc3_device_event(g, resume ? DWC3_DEVICE_EVENT_WAKEUP :
+				  DWC3_DEVICE_EVENT_LINK_STATUS, DWC3_LINK_STATE_U0);
+	}
+	check(!r && request->request.queued && request->started && ep->active == request,
+	      "start native bulk transfers in U0, U1, U2 and USB2 L1");
+	if (request->request.queued)
+		r = usb_ep_dequeue(&ep->ep, &request->request);
+	check(!r && !request->request.queued && !ep->active && !ep->pending_head,
+	      "retire the native link-power request without losing ownership");
+	check(!dma_free_coherent_checked(g->dma_dev, 24, buffer, dma),
+	      "release the link-power payload after native DMA cleanup");
+	g->suspended = false;
+	g->link_state = DWC3_LINK_STATE_U0;
+	g->gadget.speed = USB_SPEED_HIGH;
+	g->write_reg = NULL;
+}
+
 static bool wait_for_position(dwc3_gadget *g, unsigned int position)
 {
 	uint64_t deadline = timer_read_milliseconds() + 1000;
@@ -789,6 +844,19 @@ static int dwc3_transfers_selftest(void)
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");
 	allocation_requests(fixture);
+	spinlock_init(&g->gadget.state_lock);
+	for (unsigned int resume = 0; resume < 2; resume++) {
+		for (unsigned int in = 0; in < 2; in++) {
+			low_power_queue(fixture, USB_SPEED_HIGH, DWC3_LINK_STATE_U2, in, resume);
+			low_power_queue(fixture, USB_SPEED_HIGH, DWC3_LINK_STATE_U3, in, resume);
+			for (usb_speed speed = USB_SPEED_SUPER;
+			     speed <= USB_SPEED_SUPER_PLUS; speed++) {
+				low_power_queue(fixture, speed, DWC3_LINK_STATE_U1, in, resume);
+				low_power_queue(fixture, speed, DWC3_LINK_STATE_U2, in, resume);
+				low_power_queue(fixture, speed, DWC3_LINK_STATE_U3, in, resume);
+			}
+		}
+	}
 	rejected_requests(fixture);
 	for (unsigned int t = 0; t < ARRAY_SIZE(types); t++) {
 		for (unsigned int in = 0; in < 2; in++) {

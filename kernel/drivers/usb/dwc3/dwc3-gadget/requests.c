@@ -30,7 +30,8 @@ static int dwc3_ep_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	}
 	first=!ep->active&&!ep->pending_head;
 	dwc3_pending_append(ep,request);
-	if(first&&!g->suspended&&(r=dwc3_start_next_locked(ep))!=0){
+	r = first ? dwc3_start_next_locked(ep) : 0;
+	if (r) {
 		dwc3_pending_remove(ep,request);
 		goto fail;
 	}
