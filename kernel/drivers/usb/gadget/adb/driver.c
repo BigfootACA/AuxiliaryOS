@@ -32,8 +32,9 @@ REGISTER_IPCBUS_NAMESPACE(usb_adb_counters,
 static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
 	char line[256];
 	int length;
-	if(!state)return;
-		length=snprintf(
+	if (!state || !state->function || !state->function->gadget)
+		return;
+	length = snprintf(
 		line,sizeof(line),
 		"adb-state %s cfg=%u spd=%u out=%#x/%u in=%#x/%u pend=%u tx=%u/%u "
 		"rx=%zu/%zu st=%d act=%zu out#=%llu lat=%llu/%llu",
@@ -168,6 +169,8 @@ static void adb_queue_prepared_tx(adb_state *state)
 		state->tx_notify(state);
 		return;
 	}
+	if (state->in_traced < 8U)
+		adb_trace(state, "in-queue", 0, state->in_request->length);
 	int r = usb_ep_queue(state->function->endpoints[1], state->in_request);
 	uintn_t flags;
 
