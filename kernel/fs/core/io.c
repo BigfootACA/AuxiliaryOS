@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/perm.h>
 
 int file_read_at(
 	file*fo,off_t off,void*buff,size_t to_read,size_t*reads
@@ -37,6 +38,7 @@ int file_write_at(
 ){
 	size_t vwrites=0;
 	fs_driver*drv;
+	file_perm_change*change=NULL;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(unlikely(off<0))RET(EINVAL);
@@ -50,7 +52,9 @@ int file_write_at(
 		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 		if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
+		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
 		r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
+		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
 	return r;
@@ -134,6 +138,7 @@ int file_read_user(
 int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	int ret;
 	bool locked;
+	file_perm_change*change=NULL;
 	size_t vwrites=0;
 	fs_driver*drv;
 	if(unlikely(!fo||!buff))RET(EINVAL);
@@ -152,8 +157,12 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
+	if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
 	locked=file_has_generic_pos(fo);
-	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
+	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0)){
+		file_perm_change_end(change);
+		RET(ret);
+	}
 	/*
 	 * O_APPEND is a property of the description, so every writer sharing
 	 * this handle lands at the end of the file rather than wherever the
@@ -161,10 +170,14 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	 */
 	if(unlikely(has_bit(fo->flags,FILE_APPEND))){
 		size_t size=0;
-		if(file_get_size(fo,&size)==0)file_set_pos(fo,(off_t)size);
+		if((ret=file_get_size(fo,&size))!=0)goto done;
+		if(size>INT64_MAX){ret=EOVERFLOW;goto done;}
+		if((ret=file_set_pos(fo,(off_t)size))!=0)goto done;
 	}
 	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
+done:
 	if(locked)mutex_unlock(&fo->pos_lock);
+	file_perm_change_end(change);
 	if(writes)*writes=vwrites;
 	return ret;
 }

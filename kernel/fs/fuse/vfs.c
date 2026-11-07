@@ -505,12 +505,10 @@ static int fuse_write(
 	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
 ){
 	fuse_file*state=fo->userdata;
-	file_perm_change*change;
 	task*t=task_current();
 	int r=0;
 	*done=0;
 	if(!count)return 0;
-	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
 	if(t&&t->mm&&t->euid){
 		fuse_inode_invalidate(state->node);
 		r=file_drop_privs_locked(fo);
@@ -521,7 +519,6 @@ static int fuse_write(
 		*done+=used;
 		if(r||used<amount)break;
 	}
-	file_perm_change_end(change);
 	return *done?0:r;
 }
 
