@@ -9,6 +9,7 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-readonly-firmware-selftest.c.
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-firmware-parity-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/sysfs-attributes-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-read-guard-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/dirent-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-lifetime-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/initramfs-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/kifs-cpio-selftest.c.o

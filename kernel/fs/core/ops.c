@@ -180,7 +180,10 @@ int file_readdir(file*fo,size_t index,char*name,size_t len){
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_readdir))RET(ENOTSUP);
 	memset(name,0,len);
-	return drv->fs_readdir(fo,index,name,len);
+	int r=drv->fs_readdir(fo,index,name,len);
+	if(r)return r;
+	if(!name[0]||strnlen(name,len)==len||strchr(name,'/'))RET(EIO);
+	return 0;
 }
 
 int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
