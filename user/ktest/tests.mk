@@ -18,13 +18,13 @@ $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.c.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fno-lto $(stack-warning-only) -c $< -o $@
+	$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fPIC -fno-lto $(stack-warning-only) -c $< -o $@
 
 $(O)/user/ktests/obj/%.S.o: $(TOPDIR)/%.S $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.S.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -fno-lto $(stack-warning-only) -D_ASM_FILE -c $< -o $@
+	$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -fPIC -fno-lto $(stack-warning-only) -D_ASM_FILE -c $< -o $@
 
 $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/string-selftest.c.o
 	@mkdir -p $(@D)

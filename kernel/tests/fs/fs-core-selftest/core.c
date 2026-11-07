@@ -37,6 +37,7 @@ static void check_open(const char*path,int expect,const char*what){
 
 void test_path(void){
 	file*fo=NULL;
+	file*parent=NULL,*child=NULL,*deep=NULL;
 	char buff[FILE_PATH_MAX];
 	// the root is the one file whose path is just the separator
 	check(file_get_path(filesystem_get_root(),buff,sizeof(buff))!=NULL,"path of root");
@@ -50,6 +51,31 @@ void test_path(void){
 		check(strcmp(buff,"/kifs/lib/libc.so")==0,"nested path follows the kifs alias without repeated separators");
 		file_unref(fo);
 	}else check(false,"open /usr/lib/libc.so for the path test");
+	parent=file_new(),child=file_new();
+	if(!parent||!child){
+		check(false,"allocate iterative path fixtures");
+		goto done;
+	}
+	parent->parent=file_ref(parent);
+	child->parent=file_ref(parent);
+	check(file_get_path(child,buff,sizeof(buff))==NULL,
+		"path assembly rejects a parent cycle");
+	file_unref(child->parent),child->parent=NULL;
+	file_unref(parent->parent),parent->parent=NULL;
+	for(unsigned depth=0;depth<10000;depth++){
+		deep=file_new_child(child,"a",FILE_FOLDER);
+		if(!deep){
+			check(false,"build a deep path fixture");
+			goto done;
+		}
+		file_unref(child),child=deep,deep=NULL;
+	}
+	check(file_get_path(child,buff,sizeof(buff))==NULL,
+		"long path assembly fails without recursion");
+done:
+	if(deep)file_unref(deep);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
 }
 
 void test_resolve(void){
