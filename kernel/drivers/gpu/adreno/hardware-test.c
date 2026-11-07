@@ -2,6 +2,7 @@
 
 #include"platform.h"
 #include<kernel/video/color.h>
+#include<kernel/soc/dma-buffer.h>
 #if __has_include(<kernel/interaction/display/gfx2d.h>)
 #include<kernel/interaction/display/gfx2d.h>
 #include"paint-cases.h"
@@ -515,6 +516,11 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 	error=adreno_mem_alloc(gpu->dev,&source,source.size);
 	if(!error)error=adreno_mem_alloc(gpu->dev,&dest,dest.size);
 	if(error)goto out;
+	dma_buffer_view*view=NULL;
+	if((error=dma_buffer_acquire(gpu->dev,dest.cpu,dest.iova,dest.size,&view)))goto out;
+	dev_info(gpu->dev,"Adreno pixel DMA cpu_coherent=%u uncached=%u device_coherent=%u",
+		dest.cpu_coherent,view->uncached,dma_is_coherent(gpu->dev));
+	dma_buffer_put(view);
 	if(!(expected=malloc(dest.size))){error=ENOMEM;goto out;}
 	for(unsigned mode=0;mode<7U;mode++){
 		color_format sf=mode==5U?FORMAT_RGB565:FORMAT_RGBA8888;

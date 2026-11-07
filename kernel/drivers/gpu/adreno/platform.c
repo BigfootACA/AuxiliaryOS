@@ -8,6 +8,7 @@
 #include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/dma.h>
 
 static char zap_override[128];
 static adreno_platform*active_gpu;
@@ -226,6 +227,15 @@ static int gpu_probe(device*dev){
 	if((error=adreno_exec_init(&gpu->exec,&gpu->config)))goto fail_exec;
 	gpu->initialized=true;
 	if((error=irqs(gpu)))goto fail_irqs;
+	const adreno_mem*buffers[]={&gpu->config.ring,&gpu->config.memstore};
+	for(unsigned i=0;i<ARRAY_SIZE(buffers);i++){
+		dma_buffer_view*view=NULL;
+		const adreno_mem*memory=buffers[i];
+		if((error=dma_buffer_acquire(dev,memory->cpu,memory->iova,memory->size,&view)))goto fail_start;
+		dev_info(dev,"Adreno %s DMA cpu_coherent=%u uncached=%u IOVA %#"FMT_H64,
+			i?"memstore":"ring",memory->cpu_coherent,view->uncached,memory->iova);
+		dma_buffer_put(view);
+	}
 	if((error=adreno_exec_start(&gpu->exec)))goto fail_start;
 	{
 		uint32_t fence;

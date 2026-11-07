@@ -3,6 +3,8 @@
 #define TAG "adreno-exec-test"
 #include"../../drivers/gpu/adreno/exec.h"
 #include"../../drivers/gpu/adreno/paint.h"
+#include<kernel/task/task.h>
+#include<kernel/mm/mmio.h>
 #include"../../drivers/gpu/adreno/paint-cases.h"
 #include<errno.h>
 #include<stdlib.h>
@@ -26,6 +28,7 @@ typedef struct model{
 	bool reporting,latch_on_read;
 	bool allow_zap_stop;
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
+	bool dma_visibility;
 	unsigned ack_mode;
 	bool dirty_2d;
 	uint8_t source[2048],destination[2048],expected[2048];
@@ -73,6 +76,7 @@ static uint64_t now(void*context){return ((model*)context)->time;}
 static void progress(void*context){
 	model*m=context;
 	m->time++;
+	if(m->dma_visibility&&!(m->time&63U))task_yield();
 	if(m->fault_on_progress){
 		m->fault_on_progress=false;
 		m->regs[m->cfg.info->backend->int_status]=BIT(9);
@@ -191,8 +195,8 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
 			if(count!=4U||address!=m->cfg.memstore.iova||m->dirty_2d)m->bad++;
 			else{
-				*(uint32_t*)m->cfg.memstore.cpu=ring[(pointer+3U)%size];
-				m->regs[AD_RBBM_INT_STATUS]|=BIT(20);
+				__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,ring[(pointer+3U)%size],__ATOMIC_RELEASE);
+				__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
 			}
 		}
 		pointer=(pointer+count)%size;
@@ -253,7 +257,8 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	}
 	if(reg==AD_RBBM_GBIF_HALT)m->regs[AD_RBBM_GBIF_ACK]=value;
 	if(reg==AD_RBBM_CGC_TRIG)m->regs[AD_RBBM_CGC_STATUS]=value;
-	if(reg==m->cfg.info->backend->int_clear)m->regs[m->cfg.info->backend->int_status]&=~value;
+	if(reg==m->cfg.info->backend->int_clear)
+		__atomic_fetch_and(&m->regs[m->cfg.info->backend->int_status],~value,__ATOMIC_RELAXED);
 	if(reg==AD_CP_WPTR&&!m->hold_ring)command_processor(m,value);
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
@@ -561,6 +566,52 @@ static void paint_commands(void){
 	free(words);
 }
 
+typedef struct visibility{
+	model*m;
+	uint32_t wptr,pixels[64];
+	bool stop;
+}visibility;
+static int publish_pixels(void*context){
+	visibility*v=context;
+	model*m=v->m;
+	uint32_t previous=v->wptr;
+	unsigned size=m->cfg.ring.size/4U;
+	while(!__atomic_load_n(&v->stop,__ATOMIC_ACQUIRE)){
+		uint32_t wptr=mmio_read32(&m->regs[AD_CP_WPTR]);
+		if(wptr==previous){task_yield();continue;}
+		adreno_barrier();
+		if(wptr>=size)return EPROTO;
+		uint32_t fence=((volatile uint32_t*)m->cfg.ring.cpu)[(wptr+size-1U)%size];
+		for(unsigned i=0;i<ARRAY_SIZE(v->pixels);i++)v->pixels[i]=fence^(0x9e3779b9U+i);
+		command_processor(m,wptr);
+		previous=wptr;
+	}
+	return 0;
+}
+static int completion_visibility(model*m){
+	visibility v={.m=m,.wptr=m->exec.wptr};
+	task*producer=task_create_kernel_ex("adreno-dma-pixels",publish_pixels,&v,TASK_PRIORITY_DEFAULT,false);
+	int error=0;
+	if(!producer)return ENOMEM;
+	m->hold_ring=true,m->dma_visibility=true;
+	if((error=task_start(producer))){
+		m->hold_ring=false,m->dma_visibility=false;
+		task_free(producer);return error;
+	}
+	for(unsigned frame=0;frame<256U&&!error;frame++){
+		uint32_t fence;
+		memset(v.pixels,0xa5,sizeof(v.pixels));
+		if((error=adreno_exec_nop(&m->exec,&fence)))break;
+		if((error=adreno_exec_wait(&m->exec,fence,10000U)))break;
+		for(unsigned i=0;i<ARRAY_SIZE(v.pixels);i++)
+			if(v.pixels[i]!=(fence^(0x9e3779b9U+i))){error=EIO;break;}
+	}
+	__atomic_store_n(&v.stop,true,__ATOMIC_RELEASE);
+	int code=0,joined=task_join(producer,&code);
+	m->hold_ring=false,m->dma_visibility=false;
+	return error?:joined?:code;
+}
+
 static int adreno_exec_selftest(void){
 	static const uint8_t fw[]={0U,0U,0U,0U,4U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0x42U,0U,0U,0U};
 	static const uint32_t bw[160]={0U,1U,1U,3U,1U,7U};
@@ -763,6 +814,7 @@ static int adreno_exec_selftest(void){
 	unsigned zap_calls=m->zap_calls,zap_stops=m->zap_stops;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!m->exec.zap_on&&m->regs[AD_RBBM_SECVID_TRUST_CNTL]==0U,
 		"leave secure mode through SECVID_TRUST_CNTL without zap firmware");
+	REQUIRE(!completion_visibility(m),"publish ring words and acquire pixels across 256 asynchronous DMA fences");
 	REQUIRE(!adreno_exec_stop(&m->exec)&&m->zap_calls==zap_calls&&m->zap_stops==zap_stops,
 		"skip zap load and shutdown when the device tree names no zap firmware");
 	error=failed?EIO:0;

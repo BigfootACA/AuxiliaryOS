@@ -65,12 +65,14 @@ int adreno_read(adreno_exec*exec,uint32_t reg,uint32_t*out){
 	volatile uint8_t*address=reg_address(exec,reg);
 	if(!address||!out)return ERANGE;
 	*out=mmio_read32((void*)address);
+	adreno_barrier();
 	if(exec->config->ops->read)exec->config->ops->read(exec->config->context,reg,*out);
 	return 0;
 }
 int adreno_write(adreno_exec*exec,uint32_t reg,uint32_t value){
 	volatile uint8_t*address=reg_address(exec,reg);
 	if(!address)return ERANGE;
+	adreno_barrier();
 	mmio_write32((void*)address,value);
 	if(exec->config->ops->written)exec->config->ops->written(exec->config->context,reg,value);
 	return 0;
@@ -140,7 +142,9 @@ int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count){
 	if((error=publish(exec,&exec->config->ring,start*4U,first*4U)))return error;
 	if(count>first&&(error=publish(exec,&exec->config->ring,0U,(count-first)*4U)))return error;
 	adreno_barrier();
-	return adreno_write(exec,exec->config->info->backend->wptr,exec->wptr);
+	error=adreno_write(exec,exec->config->info->backend->wptr,exec->wptr);
+	adreno_barrier();
+	return error;
 }
 int adreno_gmu_start(adreno_exec*exec){
 	const adreno_backend*backend=exec->config->info->backend;
@@ -307,7 +311,8 @@ bool adreno_exec_irq(adreno_exec*exec){
 	(void)adreno_write(exec,backend->int_clear,status);
 	if(status&backend->irq_fence){
 		adreno_barrier();
-		done=*(volatile uint32_t*)exec->config->memstore.cpu;
+		done=__atomic_load_n((volatile uint32_t*)exec->config->memstore.cpu,__ATOMIC_ACQUIRE);
+		adreno_barrier();
 		if(done>exec->submitted){
 			bad_fence=true,submitted=exec->submitted;
 			(void)adreno_write(exec,backend->int_mask,0U);
@@ -358,7 +363,10 @@ static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 		if(fence<=exec->failed_through||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
 		(void)adreno_exec_irq(exec);
 		if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
-		if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence)return 0;
+		if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence){
+			adreno_barrier();
+			return 0;
+		}
 		adreno_progress(exec);
 	}while(adreno_now(exec)-start<timeout);
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
