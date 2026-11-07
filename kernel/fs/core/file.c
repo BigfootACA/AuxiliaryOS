@@ -56,36 +56,39 @@ void file_fd_unref(file*f){
 
 void file_unref(file*f){
 	if(unlikely(!f))return;
-	for(;;){
-		int left;
-		void(*ref_changed)(void);
-		fs_driver*drv;
-		spinlock_lock(&fs_lock);
-		if(WARN_ON(f->refcnt<=0)){
-			spinlock_unlock(&fs_lock);
-			return;
-		}
-		ref_changed=f->ref_changed;
-		left=--f->refcnt;
+	int left;
+	void(*ref_changed)(void);
+	file*parent;
+	filesystem*fs;
+	file*alias;
+	fs_driver*drv;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(f->refcnt<=0)){
 		spinlock_unlock(&fs_lock);
-		if(ref_changed)ref_changed();
-		if(left!=0)return;
-		if(!f->alias_of&&f->ops&&f->ops->close)f->ops->close(f);
-		if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
-		file_write_access_drop(f);
-		/*
-		 * Take the references we own out of the object before freeing
-		 * it, then walk parents without recursing.
-		 */
-		file*parent=f->parent,*alias=f->alias_of;
-		filesystem*fs=f->fs;
-		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
-		f->userdata=NULL,f->private=NULL,f->ops=NULL;
-		mm_mem_free(f);
-		if(alias)file_unref(alias);
-		if(fs)filesystem_unref(fs);
-		f=parent;
+		return;
 	}
+	ref_changed=f->ref_changed;
+	left=--f->refcnt;
+	spinlock_unlock(&fs_lock);
+	if(ref_changed)ref_changed();
+	if(left!=0)return;
+	// give the driver a chance to release fo->userdata before we go
+	if(!f->alias_of&&f->ops&&f->ops->close)f->ops->close(f);
+	if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
+	file_write_access_drop(f);
+	/*
+	 * Take the references we own out of the object before freeing it, then
+	 * drop them. Releasing a parent can free it in turn, so this walks up
+	 * the path as far as it needs to, but never touches freed memory.
+	 */
+	parent=f->parent,fs=f->fs;
+	alias=f->alias_of;
+	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
+	f->userdata=NULL,f->private=NULL,f->ops=NULL;
+	mm_mem_free(f);
+	if(alias)file_unref(alias);
+	if(fs)filesystem_unref(fs);
+	if(parent)file_unref(parent);
 }
 
 file*file_new(void){
