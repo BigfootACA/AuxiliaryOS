@@ -3,6 +3,7 @@
 #define TAG "optical-test"
 #include"optical-test.h"
 #include"../../../fs/iso9660/iso9660.h"
+#include"../../../fs/exfat/exfat.h"
 #include"../../../fs/ntfs/ntfs.h"
 #include"../../../fs/udf/udf.h"
 #include"../../../fs/erofs/erofs.h"
@@ -160,6 +161,41 @@ out:
 	free(record);
 }
 
+static void exfat_malformed_suite(void){
+	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*3U);
+	exfat_volume volume={.sector_size=512};
+	optical_super super={.private=&volume};
+	optical_node directory={.super=&super,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*3U};
+	exfat_entry entry={0};
+	if(!check(data,"allocate malformed exFAT entry set"))goto out;
+	data[0]=0x85,data[1]=2;
+	data[EXFAT_ENTRY_SIZE]=0xc0,data[EXFAT_ENTRY_SIZE+3]=1;
+	check(exfat_entry_set(&directory,0,&entry)==EIO,
+		"reject an exFAT entry set without its checksum");
+out:
+	free(data);
+}
+
+static void udf_malformed_suite(void){
+	uint8_t*record=zalloc(128);
+	optical_super super={.block_size=OPTICAL_TEST_BLOCK};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=record,.inline_size=128};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(record,"allocate malformed UDF directory record"))goto out;
+	optical_test_le16(record+16,UDF_FILE_IDENTIFIER);
+	optical_test_le16(record+18,2);
+	record[38]=1;
+	record[39]='x';
+	optical_test_le32(record+20,0);
+	optical_test_le16(record+24,0);
+	optical_test_udf_tag(record,UDF_FILE_IDENTIFIER,0,64);
+	check(udf_next(&directory,&cursor,&entry)==EIO,
+		"reject a UDF FID with a malformed name encoding");
+out:
+	free(record);
+}
+
 static void udf_suite(unsigned logical_block){
 	optical_fixture fixture={0};
 	optical_test_mount mount={0};
@@ -284,6 +320,8 @@ static int run(void){
 	iso_suite(2048,true);
 	iso_malformed_suite();
 	parser_malformed_suite();
+	exfat_malformed_suite();
+	udf_malformed_suite();
 	udf_suite(512);
 	udf_suite(2048);
 	cache_suite();

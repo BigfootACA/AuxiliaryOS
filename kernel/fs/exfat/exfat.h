@@ -54,6 +54,7 @@ header_func exfat_volume*exfat_volume_of(optical_super*super){
 }
 
 extern int exfat_load_root(optical_super*super);
+extern int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry);
 extern int exfat_load_entry(optical_node*directory,uint64_t location,optical_node**node);
 extern int exfat_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
 extern bool exfat_name_equal(optical_super*super,const char*left,const char*right);

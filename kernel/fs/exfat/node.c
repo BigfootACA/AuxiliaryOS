@@ -123,7 +123,7 @@ static int64_t exfat_time(uint16_t date,uint16_t time,uint8_t centiseconds,uint8
 	return seconds+centiseconds/100U;
 }
 
-static int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry){
+int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry){
 	exfat_volume*volume=exfat_volume_of(directory->super);
 	const uint8_t*data=directory->inline_data;
 	uint16_t name[EXFAT_NAME_MAX];
