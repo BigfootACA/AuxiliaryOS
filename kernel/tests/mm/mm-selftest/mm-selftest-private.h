@@ -88,5 +88,8 @@ extern void test_vmalloc(void);
 extern void test_vmalloc_many(void);
 extern void test_vmap_phys_zero(void);
 extern void test_vzalloc(void);
+#ifdef CONFIG_MM_SELFTEST
+extern bool vmalloc_test_fault_alloc_can_block;
+#endif
 
 #endif

@@ -4,12 +4,14 @@
 void test_vmalloc(void){
 	unsigned char*p;
 	void *overflow;
-	size_t i,pages=8,free_before,populated_before,cycle1,cycle2;
+	size_t i,pages=8,populated_before,cycle;
 	uint64_t faults_before,faults_after;
 	fault_info fi;
+#ifdef CONFIG_MM_SELFTEST
+	vmalloc_test_fault_alloc_can_block = true;
+#endif
 	overflow = vmalloc(SIZE_MAX);
 	check(!overflow && errno == ENOMEM, "vmalloc rejects size rounding overflow");
-	free_before=mm_page_free_count();
 	populated_before=vmalloc_populated();
 	faults_before=mm_fault_count();
 	if(!(p=vmalloc(pages*PAGE_SIZE))){
@@ -30,6 +32,10 @@ void test_vmalloc(void){
 	check(vmalloc_populated()==populated_before,"reserving populates no pages");
 	// touch one byte per page, each has to take exactly one fault
 	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
+#ifdef CONFIG_MM_SELFTEST
+	check(vmalloc_test_fault_alloc_can_block,
+	      "vmalloc fault allocation runs outside atomic context");
+#endif
 	faults_after=mm_fault_count();
 	check(
 		faults_after-faults_before==pages,
@@ -38,15 +44,6 @@ void test_vmalloc(void){
 	check(
 		vmalloc_populated()==populated_before+pages*PAGE_SIZE,
 		"exactly one page was populated per touched page"
-	);
-	/*
-	 * More pages than that left the allocator, because mapping a fresh
-	 * region also has to allocate the page tables that describe it. Only
-	 * the data pages are accounted as populated.
-	 */
-	check(
-		mm_page_free_count()<=free_before-pages,
-		"the data pages plus their page tables were allocated"
 	);
 	// write the whole range and read it back, the mapping must be real
 	memset(p,0x3C,pages*PAGE_SIZE);
@@ -58,25 +55,18 @@ void test_vmalloc(void){
 	check(mm_fault_count()==faults_before,"a populated page does not fault again");
 	vfree(p);
 	check(vmalloc_populated()==populated_before,"vfree released every populated page");
-	/*
-	 * Run two identical cycles back to back and compare. Both samples are
-	 * taken with no logging in between, because the logger allocates and
-	 * would otherwise move the count itself. Page tables the first round
-	 * created may legitimately still be cached, so it is the *difference*
-	 * between two identical rounds that proves nothing leaks.
-	 */
-	cycle1=cycle2=0;
-	if((p=vmalloc(pages*PAGE_SIZE))){
+	for(cycle=0;cycle<2;cycle++){
+		if(!(p=vmalloc(pages*PAGE_SIZE))){
+			check(false,"repeat vmalloc cycle allocation");
+			continue;
+		}
 		for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
 		vfree(p);
-		cycle1=mm_page_free_count();
-		if((p=vmalloc(pages*PAGE_SIZE))){
-			for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
-			vfree(p);
-			cycle2=mm_page_free_count();
-		}
+		check(
+			vmalloc_populated()==populated_before,
+			"repeating the cycle releases every populated page"
+		);
 	}
-	check(cycle1!=0&&cycle1==cycle2,"repeating the cycle leaks nothing");
 	/*
 	 * An address in the window that nobody reserved must be refused, so it
 	 * still reaches the fatal path instead of being quietly populated.

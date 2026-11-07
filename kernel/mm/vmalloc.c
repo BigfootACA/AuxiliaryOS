@@ -37,6 +37,9 @@
 #include<kernel/mm/tlb.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
+#ifdef CONFIG_MM_SELFTEST
+#include<kernel/task/task-api.h>
+#endif
 #include<kernel/mm/page.h>
 #include<kernel/mm/fault.h>
 #include<mmu.h>
@@ -66,6 +69,9 @@ static size_t vmalloc_bytes=0;
 static size_t vmalloc_pages=0;
 #ifdef CONFIG_MODULE_SELFTEST
 bool vmalloc_test_fail_unmap;
+#endif
+#ifdef CONFIG_MM_SELFTEST
+bool vmalloc_test_fault_alloc_can_block;
 #endif
 
 size_t vmalloc_reserved(void){
@@ -288,17 +294,14 @@ void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 	EPRET(r);
 }
 
-/*
- * Populate one page. Called from the fault handler, so it must not take any
- * lock the allocator itself holds while faulting; nothing in the page or slab
- * allocator ever touches vmalloc memory, so vmalloc_lock -> page_lock is a
- * consistent order and cannot deadlock.
- */
+/* Allocate outside vmalloc_lock, then revalidate before publishing the page. */
 bool mm_vmalloc_fault(fault_info*fi){
 	int r;
 	page*p;
 	vm_struct*a;
 	uintn_t va;
+	u8 level;
+	table_desc *d;
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	if(unlikely(!fi))return false;
 	if(fi->addr<VIRT_VMALLOC_START||fi->addr>=VIRT_VMALLOC_END)return false;
@@ -307,13 +310,6 @@ bool mm_vmalloc_fault(fault_info*fi){
 	// user space must never reach the kernel vmalloc window
 	if(unlikely(fi->user))return false;
 	va=round_down(fi->addr,PAGE_SIZE);
-	/*
-	 * The lock is held across the whole operation, so a concurrent vfree()
-	 * cannot release the reservation between the lookup and the mapping and
-	 * leave a page mapped into a range nobody owns. Nothing in the page or
-	 * slab allocator ever touches vmalloc memory, so vmalloc_lock ->
-	 * page_lock is a consistent order and cannot deadlock.
-	 */
 	spinlock_lock(&vmalloc_lock);
 	a=find_area(va);
 	// a guard page, or an address nobody reserved, stays fatal
@@ -321,10 +317,26 @@ bool mm_vmalloc_fault(fault_info*fi){
 		spinlock_unlock(&vmalloc_lock);
 		return false;
 	}
+	spinlock_unlock(&vmalloc_lock);
+#ifdef CONFIG_MM_SELFTEST
+	vmalloc_test_fault_alloc_can_block = sched_can_block();
+#endif
 	if(unlikely(!(p=alloc_page()))){
-		spinlock_unlock(&vmalloc_lock);
 		log_error("out of memory populating 0x%"FMT_HN,va);
 		return false;
+	}
+	spinlock_lock(&vmalloc_lock);
+	a = find_area(va);
+	if (!a || a->external_physical) {
+		spinlock_unlock(&vmalloc_lock);
+		free_page(p);
+		return false;
+	}
+	d = mmu_lookup_map(va, &level);
+	if (d && d->valid) {
+		spinlock_unlock(&vmalloc_lock);
+		free_page(p);
+		return true;
 	}
 	p->flags|=PAGE_FLAG_VMALLOC;
 	/*
