@@ -273,11 +273,13 @@ int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 int gui_wm_client_activity_status(
 	const char*path,uint64_t*timestamp_ms,uint32_t*launcher_requests
 ){
-	ipcbus_result result={0};
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
 	int64_t timestamp,requests;
+	int bus;
 	if(timestamp_ms)*timestamp_ms=0;
 	if(launcher_requests)*launcher_requests=0;
-	if(wm_call(path,"Activity",NULL,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"Activity",&result)<0)return -1;
 	if(!wm_number(result.value,"timestamp",0,INT64_MAX,&timestamp)||
 		!wm_number(result.value,"launcherRequests",0,UINT32_MAX,&requests)){
 		wm_release(&result);

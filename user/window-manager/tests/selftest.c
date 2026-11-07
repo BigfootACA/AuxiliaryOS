@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../wm-private.h"
+#include<gui/wm-client.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<limits.h>
@@ -295,6 +296,46 @@ static void test_frame_capacity(void){
 		state.frame_count==64U,
 		"frame growth rejects an overflowing allocation");
 	free(state.frames);
+}
+
+static void activity_value(ipcbus_writer*writer,int64_t timestamp,int64_t requests){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"timestamp");
+	ipcbus_write_int(writer,timestamp);
+	ipcbus_write_key(writer,"launcherRequests");
+	ipcbus_write_int(writer,requests);
+	ipcbus_write_map_end(writer);
+}
+static void test_activity_property(void){
+	char path[64];
+	ipcbus_writer writer;
+	uint64_t timestamp=0;
+	uint32_t requests=0;
+	int owner=ipcbus_create();
+	check(owner>=0,"open the activity snapshot owner");
+	if(owner<0)return;
+	snprintf(path,sizeof(path),"/test/wm-activity-%d",getpid());
+	activity_value(&writer,123,2);
+	int property=ipcbus_create_property_writer(owner,path,"Activity",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	check(property>=0,"publish a cached read-only activity snapshot");
+	if(property<0)goto out;
+	check(gui_wm_client_activity_status(path,&timestamp,&requests)==0&&timestamp==123&&requests==2,
+		"activity reads finish without polling the manager's bus");
+	activity_value(&writer,987,7);
+	check(ipcbus_property_set_writer(property,&writer)==0,"update both activity counters together");
+	ipcbus_writer_fini(&writer);
+	check(gui_wm_client_activity_status(path,&timestamp,&requests)==0&&timestamp==987&&requests==7,
+		"activity readers observe the latest cached snapshot");
+	activity_value(&writer,-1,7);
+	check(ipcbus_property_set_writer(property,&writer)==0,"publish malformed activity for validation");
+	ipcbus_writer_fini(&writer);
+	errno=0;
+	check(gui_wm_client_activity_status(path,&timestamp,&requests)<0&&errno==EPROTO&&!timestamp&&!requests,
+		"malformed cached activity cannot escape to callers");
+out:
+	(void)ipcbus_destroy(owner);
 }
 
 static void test_activity_tracking(void){
@@ -1220,6 +1261,7 @@ static void test_nested_transient_cleanup(void){
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
+	test_activity_property();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
 	test_claim_restart_race();

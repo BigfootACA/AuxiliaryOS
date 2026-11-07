@@ -2502,21 +2502,17 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	return 0;
 }
 
-static int32_t wm_on_activity(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
-	ipcbus_writer writer;
-	(void)bus,(void)message;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	wm_bus_int(&writer,"timestamp",(int64_t)state->last_activity_ms);
+static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"timestamp",(int64_t)state->last_activity_ms);
 	/*
 	 * How many times the manager has seen the launcher shortcut since it
 	 * started, so one pressed over any window reaches the launcher without
 	 * the shell needing keyboard focus.
 	 */
-	wm_bus_int(&writer,"launcherRequests",state->launcher_requests);
-	ipcbus_write_map_end(&writer);
-	return wm_bus_reply(call,&writer);
+	wm_bus_int(writer,"launcherRequests",state->launcher_requests);
+	ipcbus_write_map_end(writer);
 }
 
 static int32_t wm_on_snapshot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -2636,7 +2632,6 @@ static int wm_bus_open(wm_state*state){
 		{"ImeStatus",wm_on_ime_status},
 		{"InjectKey",wm_on_inject_key},
 		{"SendKey",wm_on_send_key},
-		{"Activity",wm_on_activity},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},
@@ -2656,6 +2651,14 @@ static int wm_bus_open(wm_state*state){
 		);
 		ipcbus_writer_fini(&writer);
 		if(state->workarea_property<0)return -1;
+		wm_bus_activity(&writer,state);
+		state->activity_property=ipcbus_create_property_writer(
+			state->bus,state->bus_path,"Activity",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+		);
+		ipcbus_writer_fini(&writer);
+		if(state->activity_property<0)return -1;
+		state->activity_shown_ms=state->last_activity_ms;
+		state->activity_shown_requests=state->launcher_requests;
 	}
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
@@ -2676,6 +2679,13 @@ static int wm_bus_open(wm_state*state){
 static void wm_bus_notify(wm_state*state){
 	ipcbus_writer writer;
 	uint32_t top,bottom;
+	if(state->activity_property>=0&&
+		(state->activity_shown_ms!=state->last_activity_ms||state->activity_shown_requests!=state->launcher_requests)){
+		wm_bus_activity(&writer,state);
+		if(ipcbus_property_set_writer(state->activity_property,&writer)==0)
+			state->activity_shown_ms=state->last_activity_ms,state->activity_shown_requests=state->launcher_requests;
+		ipcbus_writer_fini(&writer);
+	}
 	wm_state_workarea(state,&top,&bottom);
 	if(state->workarea_property>=0&&(top!=state->workarea_shown_top||bottom!=state->workarea_shown_bottom)){
 		wm_bus_workarea(&writer,top,bottom);
@@ -2924,7 +2934,7 @@ int wm_state_open(
 	memset(state,0,sizeof(*state));
 	state->output=output;
 	state->once=once;
-	state->bus=state->changed_channel=state->workarea_property=-1;
+	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -2973,7 +2983,7 @@ void wm_state_close(wm_state*state){
 	state->frame_capacity=0;
 	state->frame_count=0;
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
-	state->bus=state->changed_channel=state->workarea_property=-1;
+	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
 	(void)gui_window_client_close(&state->manager);

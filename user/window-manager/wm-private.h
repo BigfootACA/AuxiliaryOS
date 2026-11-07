@@ -254,6 +254,9 @@ struct wm_state{
 	int workarea_property;
 	uint32_t workarea_shown_top;
 	uint32_t workarea_shown_bottom;
+	int activity_property;
+	uint64_t activity_shown_ms;
+	uint32_t activity_shown_requests;
 	aux_lv_window*cursor_window;
 	uint32_t cursor_id;
 	int64_t cursor_x;
