@@ -89,7 +89,8 @@ static size_t collect_mms(view_plan*plans,size_t count,view_mm*mms){
 	for(size_t i=0;i<count;i++){
 		const mm_pinned_view*v=plans[i].view;
 		size_t position=0;
-		while(position<total&&(uintn_t)mms[position].mm<(uintn_t)v->mm)position++;
+		while (position < total && mms[position].mm->id < v->mm->id)
+			position++;
 		if(position==total||mms[position].mm!=v->mm){
 			for(size_t j=total;j>position;j--)mms[j]=mms[j-1];
 			mms[position]=(view_mm){.mm=v->mm,.start=v->address,.end=v->address+v->size};
@@ -101,6 +102,25 @@ static size_t collect_mms(view_plan*plans,size_t count,view_mm*mms){
 	}
 	return total;
 }
+
+#ifdef CONFIG_MM_SELFTEST
+bool mm_pinned_views_test_lock_order(const mm_pinned_view *views, size_t count)
+{
+	view_plan plans[2] = {0};
+	view_mm mms[2] = {0};
+	size_t total;
+
+	if (count > ARRAY_SIZE(plans) || (!views && count))
+		return false;
+	for (size_t i = 0; i < count; i++)
+		plans[i].view = views + i;
+	total = collect_mms(plans, count, mms);
+	for (size_t i = 1; i < total; i++)
+		if (mms[i - 1].mm->id >= mms[i].mm->id)
+			return false;
+	return true;
+}
+#endif
 
 static void split_protection(view_plan*plan){
 	const mm_pinned_view*v=plan->view;

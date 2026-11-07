@@ -11,6 +11,10 @@
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 
+#ifdef CONFIG_MM_SELFTEST
+extern bool mm_pinned_views_test_lock_order(const mm_pinned_view *views, size_t count);
+#endif
+
 static unsigned passed,failed;
 
 typedef struct view_observer{
@@ -116,7 +120,7 @@ static void transaction_tests(mm_struct*a,mm_struct*b,mm_pinned_region*memory,vi
 		mm_pinned_views_apply(conflict,ARRAY_SIZE(conflict),MM_PINNED_VIEWS_PROTECT)==ENOENT&&rights(a,base,4*PAGE_SIZE,VM_READ|VM_WRITE),
 		"a missing later protection range leaves the complete first view intact"
 	);
-	view_observer*later=(uintn_t)a<(uintn_t)b?ob:oa;
+	view_observer *later = a->id < b->id ? ob : oa;
 	view_observer*earlier=later==oa?ob:oa;
 	unsigned starts=earlier->starts,ends=earlier->ends;
 	later->reject=true;
@@ -189,6 +193,21 @@ static int views_selftest(void){
 	mm_notifier na={.ops=&observer_ops,.private=&oa,.start=VIRT_USER_START,.end=VIRT_USER_END};
 	mm_notifier nb={.ops=&observer_ops,.private=&ob,.start=VIRT_USER_START,.end=VIRT_USER_END};
 	if(check(a&&b&&memory,"create separate source and execution view fixtures")){
+		u64 saved_a = a->id, saved_b = b->id;
+		mm_pinned_view order[] = {
+			{.mm = a, .address = VIRT_USER_START, .size = PAGE_SIZE},
+			{.mm = b, .address = VIRT_USER_START, .size = PAGE_SIZE},
+		};
+
+		if ((uintn_t)a < (uintn_t)b)
+			a->id = UINT64_MAX, b->id = UINT64_MAX - 1;
+		else
+			a->id = UINT64_MAX - 1, b->id = UINT64_MAX;
+#ifdef CONFIG_MM_SELFTEST
+		check(mm_pinned_views_test_lock_order(order, ARRAY_SIZE(order)),
+		      "multi-MM lock order follows address-space ids");
+#endif
+		a->id = saved_a, b->id = saved_b;
 		if(check(!mm_notifier_register(a,&na)&&!mm_notifier_register(b,&nb),"register real per-MM invalidation observers"))
 			transaction_tests(a,b,memory,&oa,&ob);
 	}
