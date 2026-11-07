@@ -197,19 +197,25 @@ static bool hid_usage_in_array(const int32_t*values,unsigned count,int32_t value
 
 static void hid_report_array_field(hid_device*hid,hid_field*field){
 	int32_t min=field->logical_minimum;
-	for(unsigned i=0;i<field->report_count;i++)if(field->new_value[i]>=min&&field->new_value[i]-min<(int32_t)field->maxusage){
-		hid_usage*usage=&field->usages[field->new_value[i]-min];
+	for(unsigned i=0;i<field->report_count;i++){
+		int64_t index=(int64_t)field->new_value[i]-(int64_t)min;
+		if(index<0||index>=(int64_t)field->maxusage)continue;
+		hid_usage*usage=&field->usages[index];
 		unsigned id=usage->hid&HID_USAGE_ID;
 		if((usage->hid&HID_USAGE_PAGE)==HID_UP_KEYBOARD&&id>=1U&&id<=3U)return;
 	}
 	for(unsigned i=0;i<field->report_count;i++){
 		int32_t old=field->value[i],current=field->new_value[i];
-		if(old>=min&&old-min<(int32_t)field->maxusage&&!hid_usage_in_array(field->new_value,field->report_count,old)){
-			hid_usage*usage=&field->usages[old-min];
+		int64_t old_index=(int64_t)old-(int64_t)min;
+		if(old_index>=0&&old_index<(int64_t)field->maxusage&&
+			!hid_usage_in_array(field->new_value,field->report_count,old)){
+			hid_usage*usage=&field->usages[old_index];
 			if(usage->mapped)input_event(&hid->input,usage->type,usage->code,0);
 		}
-		if(current>=min&&current-min<(int32_t)field->maxusage&&!hid_usage_in_array(field->value,field->report_count,current)){
-			hid_usage*usage=&field->usages[current-min];
+		int64_t current_index=(int64_t)current-(int64_t)min;
+		if(current_index>=0&&current_index<(int64_t)field->maxusage&&
+			!hid_usage_in_array(field->value,field->report_count,current)){
+			hid_usage*usage=&field->usages[current_index];
 			if(usage->mapped)input_event(&hid->input,usage->type,usage->code,1);
 		}
 	}

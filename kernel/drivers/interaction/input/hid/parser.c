@@ -140,7 +140,8 @@ static int hid_add_field(hid_parser*parser,unsigned type,unsigned flags){
 	)return EINVAL;
 	report=hid_register_report(parser->device,type,parser->global.report_id);
 	if(!report)return ENOMEM;
-	if((parser->global.logical_minimum<0&&parser->global.logical_maximum<parser->global.logical_minimum)||
+	if(parser->global.logical_minimum==INT32_MIN||
+		(parser->global.logical_minimum<0&&parser->global.logical_maximum<parser->global.logical_minimum)||
 		(parser->global.logical_minimum>=0&&(uint32_t)parser->global.logical_maximum<(uint32_t)parser->global.logical_minimum))return EINVAL;
 	bits=(size_t)parser->global.report_size*parser->global.report_count;
 	if(bits>UINT_MAX||report->size>UINT_MAX-(unsigned)bits)return EOVERFLOW;

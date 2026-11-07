@@ -192,6 +192,24 @@ static void hid_input_report_id_test(void)
 			"long item payloads are skipped as data");
 }
 
+static void hid_input_overflow_test(void){
+	static const uint8_t descriptor[]={
+		0x05,0x01,0x09,0x02,0xa1,0x01,
+		0x15,0x00,0x00,0x00,0x00,0x80,
+		0x25,0x00,0xff,0xff,0xff,0x7f,
+		0x09,0x00,0x09,0x01,0x75,0x20,0x95,0x01,0x81,0x02,0xc0
+	};
+	hid_device*hid=calloc(1,sizeof(*hid));
+	if(!hid){
+		hid_input_check(false,"allocate the HID overflow fixture");
+		return;
+	}
+	hid_input_check(hid_parse_report(hid,descriptor,sizeof(descriptor))!=0,
+		"reject an array range that would underflow its usage index");
+	hid_release_reports(hid);
+	free(hid);
+}
+
 static int hid_input_selftest(void){
 	hid_usage unknown={.hid=HID_UP_CONSUMER|0xffffU,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	hid_usage ninth_button={.hid=HID_UP_BUTTON|9U,.type=EV_KEY,.code=KEY_A,.mapped=true};
@@ -304,6 +322,7 @@ static int hid_input_selftest(void){
 	);
 	hid_input_multitouch_test();
 	hid_input_report_id_test();
+	hid_input_overflow_test();
 	free(input);
 	return hid_input_failures?EIO:0;
 }
