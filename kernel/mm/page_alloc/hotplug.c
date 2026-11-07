@@ -57,6 +57,14 @@ static size_t boot_metadata_bytes;
 static bool boot_dense_metadata;
 static mm_page_boot_range boot_ranges[MM_HOTPLUG_MAX_RANGES];
 static spinlock hotplug_lock=spinlock_initiator;
+#ifdef CONFIG_MM_SELFTEST
+static int hotplug_test_errno_sentinel;
+
+void mm_page_hotplug_test_set_errno_sentinel(int error)
+{
+	hotplug_test_errno_sentinel = error;
+}
+#endif
 
 /* Sections are never taken back out of the table, so none ever registered means no hotplug page exists. */
 bool mm_page_hotplug_registered(void){
@@ -502,7 +510,11 @@ int mm_page_hotplug_offline(mm_page_hotplug*range){
 	}
 	flags=spinlock_lock_irqsave(&page_lock);
 	spinlock_lock(&refcount_lock);
-	if(unlikely(compact_active||(r=hotplug_validate_free_blocks_locked(range))!=0)){
+#ifdef CONFIG_MM_SELFTEST
+	r = hotplug_test_errno_sentinel;
+#endif
+	r=compact_active?EBUSY:hotplug_validate_free_blocks_locked(range);
+	if(unlikely(r!=0)){
 		spinlock_unlock(&refcount_lock);
 		spinlock_unlock_irqrestore(&page_lock,flags);
 		spinlock_unlock(&hotplug_lock);

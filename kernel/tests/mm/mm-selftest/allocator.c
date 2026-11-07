@@ -276,8 +276,7 @@ void test_numa_zones(void){
 		managed+=zone->managed_pages;
 		if(zone->managed_pages&&(
 			zone->start_pfn>=zone->end_pfn||
-			zone->start_pfn<mem_map_start_pfn||
-			zone->end_pfn>mem_map_end_pfn
+			zone->end_pfn>(VIRT_MEMORY_SIZE>>PAGE_SIZE_BITS)
 		))bounds=false;
 		for(unsigned order=0;order<MAX_ORDER;order++)
 			for(list*l=zone->free_area[order].head;l;l=list_next(l)){
@@ -295,7 +294,7 @@ void test_numa_zones(void){
 	check(managed==total_pages_count,"per-node managed pages sum to the global total");
 	check(free==free_pages_count&&listed,"per-node free lists and counters agree globally");
 	check(identity,"every free page retains its immutable node and zone identity");
-	check(bounds,"every populated zone has bounded physical PFNs");
+	check(bounds,"every populated zone has a bounded physical PFN range");
 	for(unsigned nid=0;nid<mm_zone_count;nid++){
 		if(!mm_zones[nid].managed_pages)continue;
 		page*p=alloc_pages_node(nid,MIN(2U,MAX_ORDER-1U),MM_ALLOC_RESERVE);

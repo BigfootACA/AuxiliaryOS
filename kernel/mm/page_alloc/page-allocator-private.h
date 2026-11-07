@@ -77,6 +77,9 @@ extern spinlock refcount_lock;
 extern bool compact_active;
 extern uintn_t compact_start_pfn;
 extern uintn_t compact_end_pfn;
+#ifdef CONFIG_MM_SELFTEST
+extern void mm_page_hotplug_test_set_errno_sentinel(int error);
+#endif
 extern struct mm_page_watermarks page_watermarks;
 
 extern void update_watermarks_locked(void);
