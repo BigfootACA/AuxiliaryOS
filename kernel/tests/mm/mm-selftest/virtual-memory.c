@@ -324,6 +324,59 @@ void test_user_fault_paths(void){
 	if(mm)mm_unref(mm);
 }
 
+void test_vma_area_lock_lifetime(void){
+	task*current=task_current();
+	mm_struct*mm=NULL,*saved=NULL;
+	uintn_t base=0x3d000000;
+	size_t unlocked;
+	intn_t result;
+	bool attached=false;
+	if(!current||!(mm=mm_new())||mm_map_area(
+		mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0){
+		check(false,"create an address space for VMA lookup lifetime checks");
+		goto out;
+	}
+	saved=current->mm;
+	current->mm=mm_ref(mm);
+	attached=true;
+	mm_vma_test_track_area_accesses(mm,true);
+	result=syscall_dispatch(SYS_madvise,base,2*PAGE_SIZE,10,0,0,0);
+	unlocked=mm_vma_test_unlocked_area_accesses();
+	mm_vma_test_track_area_accesses(mm,false);
+	check(
+		result==0&&!unlocked,
+		"madvise reads every VMA while holding mm->lock"
+	);
+	mm_vma_test_track_area_accesses(mm,true);
+	result=syscall_dispatch(SYS_msync,base,2*PAGE_SIZE,4,0,0,0);
+	unlocked=mm_vma_test_unlocked_area_accesses();
+	mm_vma_test_track_area_accesses(mm,false);
+	check(result==0&&!unlocked,"msync reads every VMA while holding mm->lock");
+	mm_vma_test_track_area_accesses(mm,true);
+	result=mm_lock_area(mm,base,2*PAGE_SIZE,true,true);
+	unlocked=mm_vma_test_unlocked_area_accesses();
+	mm_vma_test_track_area_accesses(mm,false);
+	check(result==0&&!unlocked,"mlock population does not retain unlocked VMA pointers");
+	mm_vma_test_track_area_accesses(mm,true);
+	result=mm_populate_area(mm,base,2*PAGE_SIZE);
+	unlocked=mm_vma_test_unlocked_area_accesses();
+	mm_vma_test_track_area_accesses(mm,false);
+	check(result==0&&!unlocked,"madvise population does not retain unlocked VMA pointers");
+	mm_vma_test_track_area_accesses(mm,true);
+	result=mm_lock_all(mm,true,false,true,false);
+	unlocked=mm_vma_test_unlocked_area_accesses();
+	mm_vma_test_track_area_accesses(mm,false);
+	check(result==0&&!unlocked,"mlockall population does not retain unlocked VMA pointers");
+	out:
+	mm_vma_test_track_area_accesses(mm,false);
+	if(attached){
+		current->mm=saved;
+		mm_unref(mm);
+	}
+	if(mm)mm_unref(mm);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;

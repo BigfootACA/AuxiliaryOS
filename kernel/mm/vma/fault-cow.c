@@ -215,15 +215,15 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_f
 	return result;
 }
 
-int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
+static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr){
 	int r;
 	vm_area*current;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if(unlikely(!mm||!a))RET(EINVAL);
+	if(unlikely(!mm))RET(EINVAL);
 	file_fault_read read={0};
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
-	if(unlikely(!current||current!=a))r=EINVAL;
+	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
 	else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
 		if(file_fault_read_prepare(current->backing,current,va,&read))r=ENOMEM;
 		else r=EAGAIN;
@@ -243,17 +243,13 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	return r;
 }
 
+int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
+	if(unlikely(!mm||!a))RET(EINVAL);
+	return mm_populate_page_internal(mm,a,addr);
+}
+
 int mm_populate_user(mm_struct*mm,uintn_t addr){
-	int r;
-	vm_area*current;
-	uintn_t va=round_down(addr,PAGE_SIZE);
-	if(unlikely(!mm))RET(EINVAL);
-	spinlock_lock(&mm->lock);
-	current=find_area_locked(mm,va);
-	r=current?0:EFAULT;
-	spinlock_unlock(&mm->lock);
-	if(!current)return r;
-	return mm_populate_page(mm,current,va);
+	return mm_populate_page_internal(mm,NULL,addr);
 }
 
 /*

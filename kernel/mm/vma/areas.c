@@ -77,6 +77,32 @@ static bool area_populatable(const vm_area*a){
 	return a&&!(a->flags&(VM_PFNMAP|VM_PINNED|VM_PINNED_CACHE));
 }
 
+static bool test_area_access_tracking;
+static mm_struct*test_area_access_mm;
+static size_t test_unlocked_area_accesses;
+
+void mm_vma_test_track_area_accesses(mm_struct*mm,bool enable){
+	if(!enable){
+		__atomic_store_n(&test_area_access_tracking,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&test_area_access_mm,NULL,__ATOMIC_RELEASE);
+		return;
+	}
+	__atomic_store_n(&test_area_access_mm,mm,__ATOMIC_RELEASE);
+	__atomic_store_n(&test_unlocked_area_accesses,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&test_area_access_tracking,true,__ATOMIC_RELEASE);
+}
+
+size_t mm_vma_test_unlocked_area_accesses(void){
+	return __atomic_load_n(&test_unlocked_area_accesses,__ATOMIC_ACQUIRE);
+}
+
+void mm_vma_test_note_area_access(mm_struct*mm){
+	if(mm&&__atomic_load_n(&test_area_access_tracking,__ATOMIC_ACQUIRE)&&
+		__atomic_load_n(&test_area_access_mm,__ATOMIC_ACQUIRE)==mm&&
+		!spinlock_locked(&mm->lock))
+		__atomic_add_fetch(&test_unlocked_area_accesses,1,__ATOMIC_RELAXED);
+}
+
 static size_t locked_pages_locked(mm_struct*mm){
 	size_t pages=0;
 	if(!mm)return 0;
@@ -735,9 +761,18 @@ int mm_lock_area(
 	spinlock_unlock(&mm->lock);
 	if(r||!lock||!populate)return r;
 	for(cursor=start;cursor<end;cursor+=PAGE_SIZE){
-		if(unlikely(!(a=mm_find_area(mm,cursor))))RET(ENOMEM);
-		if(!area_populatable(a))continue;
-		if((r=mm_populate_page(mm,a,cursor))!=0)return r;
+		bool populate_page;
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,cursor);
+		mm_vma_test_note_area_access(mm);
+		if(unlikely(!a)){
+			spinlock_unlock(&mm->lock);
+			RET(ENOMEM);
+		}
+		populate_page=area_populatable(a);
+		spinlock_unlock(&mm->lock);
+		if(!populate_page)continue;
+		if((r=mm_populate_user(mm,cursor))!=0)return r;
 	}
 	return 0;
 }
@@ -750,9 +785,18 @@ int mm_populate_area(mm_struct*mm,uintn_t start,size_t len){
 	end=round_up(start+len,PAGE_SIZE);
 	if(unlikely(end>VIRT_USER_END))RET(ENOMEM);
 	for(cursor=start;cursor<end;cursor+=PAGE_SIZE){
-		if(unlikely(!(a=mm_find_area(mm,cursor))))RET(ENOMEM);
-		if(!area_populatable(a))RET(EINVAL);
-		if((r=mm_populate_page(mm,a,cursor))!=0)return r;
+		bool populate_page;
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,cursor);
+		mm_vma_test_note_area_access(mm);
+		if(unlikely(!a)){
+			spinlock_unlock(&mm->lock);
+			RET(ENOMEM);
+		}
+		populate_page=area_populatable(a);
+		spinlock_unlock(&mm->lock);
+		if(!populate_page)RET(EINVAL);
+		if((r=mm_populate_user(mm,cursor))!=0)return r;
 	}
 	return 0;
 }
@@ -787,15 +831,23 @@ int mm_lock_all(
 		spinlock_unlock(&mm->lock);
 		if(!end)break;
 		for(;start<end;start+=PAGE_SIZE){
+			bool populate_page;
+			uintn_t area_end;
 			spinlock_lock(&mm->lock);
 			vm_area*cur=find_area_locked(mm,start);
+			mm_vma_test_note_area_access(mm);
+			if(!cur||cur->start>start){
+				spinlock_unlock(&mm->lock);
+				RET(ENOMEM);
+			}
+			populate_page=area_populatable(cur);
+			area_end=cur->end;
 			spinlock_unlock(&mm->lock);
-			if(!cur||cur->start>start)RET(ENOMEM);
-			if(!area_populatable(cur)){
-				start=cur->end-PAGE_SIZE;
+			if(!populate_page){
+				start=MIN(area_end,end)-PAGE_SIZE;
 				continue;
 			}
-			(void)mm_populate_page(mm,cur,start);
+			(void)mm_populate_user(mm,start);
 		}
 	}
 	return 0;

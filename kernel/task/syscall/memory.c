@@ -14,6 +14,8 @@
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
 
+extern void mm_vma_test_note_area_access(mm_struct*mm);
+
 #define MS_ASYNC      1
 #define MS_INVALIDATE 2
 #define MS_SYNC       4
@@ -165,12 +167,18 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 }
 
 static bool range_mapped(mm_struct*mm,uintn_t start,uintn_t end){
-	vm_area*area;
-	uintn_t cur;
+	uintn_t cur,next;
 	if(!mm)return false;
-	for(cur=start;cur<end;cur=area->end){
-		if(!(area=mm_find_area(mm,cur))||area->start>cur||area->end<=cur)
+	for(cur=start;cur<end;cur=next){
+		spinlock_lock(&mm->lock);
+		vm_area*area=mm_find_area_locked(mm,cur);
+		mm_vma_test_note_area_access(mm);
+		if(!area||area->start>cur||area->end<=cur){
+			spinlock_unlock(&mm->lock);
 			return false;
+		}
+		next=area->end;
+		spinlock_unlock(&mm->lock);
 	}
 	return true;
 }
@@ -181,7 +189,7 @@ static intn_t sys_msync(
 	mm_struct*mm=current_mm();
 	vm_area*area;
 	file*backing;
-	uintn_t end,cur;
+	uintn_t end,cur,next;
 	int r=0;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm||addr%PAGE_SIZE||len>UINTN_MAX-addr)return -EINVAL;
@@ -191,15 +199,24 @@ static intn_t sys_msync(
 	end=round_up(addr+len,PAGE_SIZE);
 	if(!range_mapped(mm,addr,end))return -ENOMEM;
 	if(!(flags&MS_SYNC))return 0;
-	for(cur=addr;cur<end;cur=area->end){
-		area=mm_find_area(mm,cur);
-		if(!area)return -ENOMEM;
-		if(area->backing&&!(area->flags&VM_PFNMAP)){
-			if(!(backing=file_ref(area->backing)))return -EBADF;
-			r=file_sync(backing);
-			file_unref(backing);
-			if(r)return -r;
+	for(cur=addr;cur<end;cur=next){
+		bool sync;
+		spinlock_lock(&mm->lock);
+		area=mm_find_area_locked(mm,cur);
+		mm_vma_test_note_area_access(mm);
+		if(!area||area->start>cur||area->end<=cur){
+			spinlock_unlock(&mm->lock);
+			return -ENOMEM;
 		}
+		next=area->end;
+		sync=area->backing&&!(area->flags&VM_PFNMAP);
+		backing=sync?file_ref(area->backing):NULL;
+		spinlock_unlock(&mm->lock);
+		if(sync&&!backing)return -EBADF;
+		if(!backing)continue;
+		r=file_sync(backing);
+		file_unref(backing);
+		if(r)return -r;
 	}
 	return 0;
 }
@@ -338,7 +355,17 @@ static int set_range_flag(
 	mm_struct*mm,uintn_t start,uintn_t end,uint32_t flag,bool set
 ){
 	list*l;
+	uintn_t cursor;
+	vm_area*a;
 	spinlock_lock(&mm->lock);
+	for(cursor=start;cursor<end;cursor=a->end){
+		a=mm_find_area_locked(mm,cursor);
+		mm_vma_test_note_area_access(mm);
+		if(!a||a->start>cursor||a->end<=cursor){
+			spinlock_unlock(&mm->lock);
+			return ENOMEM;
+		}
+	}
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(a->end<=start||a->start>=end)continue;
