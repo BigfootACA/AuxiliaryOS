@@ -56,7 +56,7 @@ int qcom_keymint_read_input(qcom_keymint_input*input,bool decrypt){
 		(r=number("qcom_qtee.os_patch",&input->os_patch))||
 		(r=number("qcom_qtee.vendor_patch",&input->vendor_patch)))goto out;
 	log_info("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",input->os_version,input->os_patch,input->vendor_patch);
-	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
+	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW|FILE_URL);
 	if(r)goto out;
 	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
 	r=file_open(directory,&pending,"keymaster_key_blob_upgraded",FILE_READ|FILE_NOFOLLOW);

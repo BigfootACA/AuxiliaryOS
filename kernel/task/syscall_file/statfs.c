@@ -75,7 +75,7 @@ static intn_t sys_statfs(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 	if(!mm||!path)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=file_open(base,&fo,name,FILE_PATH);
+	r=syscall_file_open(base,&fo,name,FILE_PATH);
 	file_unref(base);
 	if(r!=0)return -r;
 	r=(int)syscall_file_statfs_copy(fo,statbuf);

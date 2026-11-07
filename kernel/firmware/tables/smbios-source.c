@@ -36,7 +36,7 @@ static int read_description_file(file*fo,void**data,size_t*size){
 
 static int read_description(const char*path,void**data,size_t*size){
 	file*fo=NULL;
-	int r=file_open(NULL,&fo,path,FILE_READ);
+	int r=file_open(NULL,&fo,path,FILE_READ|(file_path_is_url(path)?FILE_URL:0));
 	if(r)return r;
 	r=read_description_file(fo,data,size);
 	file_close(fo);
@@ -121,7 +121,7 @@ static int description_load(file*fo,const char*label){
 
 int smbios_description_load(const char*path){
 	file*fo=NULL;
-	int r=file_open(NULL,&fo,path,FILE_READ);
+	int r=file_open(NULL,&fo,path,FILE_READ|(file_path_is_url(path)?FILE_URL:0));
 	if(r)return r;
 	r=description_load(fo,path);
 	file_close(fo);

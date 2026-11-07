@@ -135,6 +135,7 @@ static int file_lookup_mode(
 	if(r!=0){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
+		if(parent->url_view)RET(EROFS);
 		if(unlikely(parent->fs&&parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
 		file_create_perm fn;
@@ -297,17 +298,21 @@ int file_open_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode
 ){
 	int r;
-	bool fresh=false,created=false;
+	bool fresh=false,created=false,url_open;
 	file*fo=NULL,*base,*root;
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
-	if(file_path_is_url(name))return file_url_open_mode(out,name,flag,mode);
+	url_open=has_bit(flag,FILE_URL);
+	flag&=(file_flag)~FILE_URL;
+	if(url_open&&file_path_is_url(name))return file_url_open_mode(out,name,flag,mode);
 	/*
 	 * An empty path would fall straight out of resolve() as the base
 	 * directory, so opening "" would silently succeed and hand back a
 	 * folder. Callers treat a successful open as "the named thing exists".
 	 */
 	if(unlikely(!name[0]))RET(ENOENT);
+	if(parent&&parent->url_view&&
+		(has_bit(flag,FILE_WRITE)||has_bit(flag,FILE_CREATE)))RET(EROFS);
 	/* An absolute path and a missing parent start at the task's root. */
 	root=task_get_root(task_current());
 	if(!root){
@@ -321,6 +326,10 @@ int file_open_mode(
 	file_unref(root);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
+	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->url_view)){
+		file_unref(fo);
+		RET(EROFS);
+	}
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
 		file_unref(fo);
 		RET(EROFS);
@@ -329,7 +338,9 @@ int file_open_mode(
 		file_unref(fo);
 		RET(EACCES);
 	}
-	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&fo->fs&&(fo->fs->mount_flags&MS_NODEV)&&!has_bit(flag,FILE_PATH))){
+	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
+		((fo->fs&&(fo->fs->mount_flags&MS_NODEV))||fo->url_view)&&
+		!has_bit(flag,FILE_PATH))){
 		file_unref(fo);
 		RET(EACCES);
 	}

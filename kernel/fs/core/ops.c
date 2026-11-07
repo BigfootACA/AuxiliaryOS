@@ -82,6 +82,7 @@ int file_remove(file*fo){
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
+	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
@@ -115,6 +116,7 @@ int file_move(file*fo,file*folder){
 	int r;
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(fo->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_move))RET(ENOTSUP);
@@ -132,6 +134,7 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(fo->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
@@ -173,6 +176,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	file*fo=NULL;
 	fs_driver*drv;
 	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
+	if(parent->url_view)RET(EROFS);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
 	// a component with a separator in it must never reach a driver
 	if(unlikely(strchr(name,'/')))RET(EINVAL);
@@ -294,6 +298,7 @@ int file_truncate(file*fo,size_t size){
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
+	if(fo->url_view)RET(EROFS);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(fo->ops){
 		if(unlikely(!fo->ops->truncate))RET(EINVAL);

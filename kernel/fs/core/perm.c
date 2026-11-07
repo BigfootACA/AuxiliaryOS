@@ -22,10 +22,12 @@ int file_get_perm(file*fo,file_perm*perm){
 	memzero(perm,sizeof(*perm));
 	if((drv=file_driver(fo))&&drv->fs_get_perm){
 		int r=drv->fs_get_perm(fo,perm);
+		if(!r&&fo->url_view)perm->mode&=~(mode_t)(S_ISUID|S_ISGID);
 		perm->owned=!r;
 		return r;
 	}
 	perm->mode=fo->mode&07777;
+	if(fo->url_view)perm->mode&=~(mode_t)(S_ISUID|S_ISGID);
 	return 0;
 }
 
@@ -102,6 +104,7 @@ int file_drop_privs(file*fo){
 // a driver that can change owners or lists, on a filesystem that may be written
 static int writable(file*fo,fs_driver**drv){
 	if(unlikely(!fo))RET(EINVAL);
+	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(*drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	return 0;

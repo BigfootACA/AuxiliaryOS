@@ -194,7 +194,8 @@ static void exec_image_set_ids(file*f,exec_image*image){
 	file_perm perm;
 	// nor for a process that gave up gaining privileges
 	if(t&&t->no_new_privs)return;
-	if((f->fs&&(f->fs->mount_flags&MS_NOSUID))||file_get_perm(f,&perm))return;
+	if(f->url_view||(f->fs&&(f->fs->mount_flags&MS_NOSUID))||
+		file_get_perm(f,&perm))return;
 	if(!perm.owned){
 		file_perm_fini(&perm);
 		return;
@@ -216,6 +217,7 @@ int exec_image_prepare_request(const exec_request*request,exec_image*image){
 		if(!hand)RET(errno?:ENOEXEC);
 		CHKRET(exec_handler_file_flags(hand,&flags));
 	}
+	flags|=(file_flag)request->file_flags;
 	task*current=task_current();
 	file*parent=request->path[0]!='/'&&current?task_get_cwd(current):NULL;
 	CHKRET(file_open(parent,&f,request->path,flags));

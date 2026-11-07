@@ -42,6 +42,7 @@ int file_write_at(
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	if(fo->url_view)RET(EROFS);
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
 		r=fo->ops->write(fo,buff,to_write,&vwrites,&off);
@@ -150,6 +151,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	if(fo->url_view)RET(EROFS);
 	locked=file_has_generic_pos(fo);
 	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
 	/*

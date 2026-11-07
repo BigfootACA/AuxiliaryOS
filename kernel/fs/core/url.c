@@ -28,8 +28,6 @@ struct file_url_entry{
 	file*root;
 };
 
-#define FILE_URL_NEST_MAX 8U
-
 static spinlock file_url_lock=spinlock_initiator;
 static file_url_entry*file_url_entries;
 
@@ -91,6 +89,22 @@ static char*file_url_decode(
 	decoded[to]=0;
 	if(decoded_length)*decoded_length=to;
 	return decoded;
+}
+
+int file_url_get_source(const char*url,char**source){
+	const char*scheme_end,*device;
+	size_t length;
+	int r;
+
+	if(unlikely(!url||!source))RET(EINVAL);
+	*source=NULL;
+	if(unlikely(!file_path_is_url(url)||(scheme_end=strstr(url,"://"))==NULL))RET(EINVAL);
+	device=scheme_end+3U;
+	if(unlikely(device[0]!='['))RET(EINVAL);
+	if(unlikely((r=file_url_bracket(device+1U,&length))!=0))return r;
+	if(unlikely(!length||(device[length+2U]&&device[length+2U]!='/')))RET(EINVAL);
+	if(unlikely(!(*source=file_url_decode(device+1U,length,NULL))))RET(ENOMEM);
+	return 0;
 }
 
 bool file_path_is_url(const char*path){
@@ -222,7 +236,7 @@ static int file_url_get_driver_root(
 	}
 	fs->anonymous=true;
 	fs->drv=driver;
-	fs->mount_flags=MS_RDONLY;
+	fs->mount_flags=MS_RDONLY|MS_NOSUID|MS_NODEV;
 	strlcpy(fs->name,driver->name,sizeof(fs->name));
 	if(unlikely(!(root=file_new()))){
 		free(owned_key);
@@ -301,6 +315,17 @@ int file_url_umount(filesystem*fs){
 
 #define FILE_URL_PARTLABEL "block:partlabel:"
 
+static int file_url_finish(file**out,file_flag flag,int error){
+	if(error||!*out)return error;
+	(*out)->url_view=true;
+	if(((*out)->type==FILE_CHAR||(*out)->type==FILE_BLOCK)&&
+		!has_bit(flag,FILE_PATH)){
+		file_unref(*out),*out=NULL;
+		return EACCES;
+	}
+	return 0;
+}
+
 /*
  * An A/B partition named without its slot ("block:partlabel:modem" when only
  * modem_a and modem_b exist) means the boot slot's copy, androidboot.slot_suffix
@@ -327,8 +352,10 @@ static int file_url_open_slotted(
 		if(written<0||(size_t)written>=sizeof(label))RET(ENAMETOOLONG);
 		if((r=file_url_block_device(&disk,label,(size_t)written))!=0)continue;
 		if((r=file_url_get_root(&root,driver,disk))==0){
+			root->url_view=true;
 			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 			file_unref(root);
+			r=file_url_finish(out,flag,r);
 			if(!r)return 0;
 		}
 		if(!tried)first=r;
@@ -372,7 +399,11 @@ int file_url_open_mode(
 	device=description,device_length=decoded_length;
 	if(driver->fs_url_mount){
 		r=file_url_get_driver_root(&root,driver,description,device_length);
-		if(likely(r==0))r=file_open_mode(root,out,path[0]?path:".",flag,mode);
+		if(likely(r==0)){
+			root->url_view=true;
+			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
+		}
+		r=file_url_finish(out,flag,r);
 		free(description);
 		if(root)file_unref(root);
 		return r;
@@ -385,7 +416,9 @@ int file_url_open_mode(
 	}
 	if(unlikely(r!=0))goto done;
 	if(unlikely((r=file_url_get_root(&root,driver,disk))!=0))goto done;
+	root->url_view=true;
 	r=file_open_mode(root,out,path[0]?path:".",flag,mode);
+	r=file_url_finish(out,flag,r);
 done:
 	if(root)file_unref(root);
 	free(description);

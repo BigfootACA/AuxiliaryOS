@@ -4,8 +4,11 @@
 #include<stdio.h>
 #include<kernel/core/driver.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/task/task-api.h>
 
 static __attribute__((noinline)) bool fat_test_label_link(const char*label,const char*name){
 	char path[FILE_PATH_MAX],target[FILE_PATH_MAX],value[FILE_PATH_MAX];
@@ -345,6 +348,31 @@ out:
 	return r;
 }
 
+static int fat_test_request_firmware_as_unprivileged_process(
+	const char*url,const firmware**out
+){
+	task*t=task_current();
+	mm_struct*saved_mm,*test_mm=NULL;
+	uint64_t saved_caps;
+	int r;
+	if(!t)RET(ESRCH);
+	saved_mm=t->mm;
+	if(!t->mm&&!(test_mm=mm_new()))RET(ENOMEM);
+	if(test_mm)t->mm=test_mm;
+	saved_caps=t->cap_effective;
+	t->cap_effective=0;
+	if(!fat_test_check(t->mm&&!task_capable(t,NS_CAP_SYS_ADMIN),
+		"exercise an internal firmware open from an unprivileged process context"))
+		r=EIO;
+	else r=request_firmware(out,url,NULL);
+	t->cap_effective=saved_caps;
+	if(test_mm){
+		t->mm=saved_mm;
+		mm_unref(test_mm);
+	}
+	return r;
+}
+
 static int fat_test_firmware_url(void){
 	static const char payload[]="firmware-through-unmounted-fat";
 	static const remoteproc_ops ops={.load=fat_test_rproc_load,.start=fat_test_rproc_start,.stop=fat_test_rproc_stop};
@@ -415,10 +443,9 @@ mounted_out:
 		r=EIO;
 		goto out;
 	}
-	r=request_firmware(
-		&fw,
+	r=fat_test_request_firmware_as_unprivileged_process(
 		"vfat://[block:partlabel:modem]/image/adsp.mdt",
-		NULL
+		&fw
 	);
 	if(!fat_test_check(
 		r==0&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),

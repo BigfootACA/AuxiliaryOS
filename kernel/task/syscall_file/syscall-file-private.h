@@ -12,12 +12,17 @@
 #include<context.h>
 #include"../task.h"
 #include<kernel/task/fd.h>
+#include<kernel/task/file-url.h>
 
 extern mm_struct*syscall_file_mm(void);
 extern bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len);
 extern file_flag syscall_file_oflags_to_file(uintn_t flags);
 extern uintn_t syscall_file_to_oflags(file_flag flags);
 extern int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out);
+extern int syscall_file_open(file*parent,file**out,const char*path,file_flag flags);
+extern int syscall_file_open_mode(
+	file*parent,file**out,const char*path,file_flag flags,mode_t mode
+);
 extern int syscall_file_path_parent(
 	uintn_t dirfd,char*path,file**parent,char**leaf
 );

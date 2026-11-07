@@ -252,7 +252,9 @@ extern intn_t task_clone(
 	uintn_t tls,uintn_t child_tid,uintn_t exit_signal,uintn_t pidfd_at
 );
 extern void futex_task_exit(task*t);
-extern intn_t task_execve(const char*path,char*const argv[],char*const envp[]);
+extern intn_t task_execve(
+	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
+);
 extern noreturn void arch_enter_user(uintn_t entry,uintn_t stack);
 #endif
 

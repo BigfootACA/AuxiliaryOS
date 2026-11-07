@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Focused regression for the Linux ABI calls added around the native set. */
 #include<errno.h>
+#include<elf.h>
 #include<fcntl.h>
 #include<signal.h>
 #include<stdint.h>
@@ -16,8 +17,10 @@
 #include<sys/stat.h>
 #include<sys/ioctl.h>
 #include<sys/prctl.h>
+#include<sys/socket.h>
 #include<sys/time.h>
 #include<sys/uio.h>
+#include<sys/un.h>
 #include<sys/wait.h>
 #include<syscall.h>
 #include<termios.h>
@@ -1026,10 +1029,169 @@ static void static_linux_binary(void){
 		"a static glibc program starts with PT_TLS and AT_RANDOM");
 }
 
+static void nonroot_url_mount_child(void){
+	const char*url="ext4://[block:partlabel:missing-review-device]/";
+	if(geteuid()==0&&setuid(1000))_exit(77);
+	int fd=open(url,O_RDONLY);
+	_exit(fd<0&&errno==EPERM?0:1);
+}
+
+static void syscall_linux_url_calls(void){
+	pid_t child=fork();
+	int status=0;
+	check(child>=0,"fork an unprivileged filesystem URL probe");
+	if(child==0)nonroot_url_mount_child();
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"an unprivileged process cannot mount a filesystem URL");
+}
+
+#define URL_NMF1 "ext4://[block:partlabel:missing-review-nmf1]/missing"
+#define URL_NMF1_INTERP "ext4://[block:partlabel:missing-review-nmf1]/ld.so"
+#define URL_NMF3 "zip://[ext4://[block:partlabel:missing-review-nmf1]/a.zip]/e"
+
+static bool syscall_linux_url_interp_fixture(const char*path){
+	const size_t interp_offset=sizeof(Elf64_Ehdr)+2U*sizeof(Elf64_Phdr);
+	size_t interp_len=strlen(URL_NMF1_INTERP)+1U;
+	size_t length=interp_offset+interp_len;
+	unsigned char*image=NULL;
+	Elf64_Ehdr*header;
+	Elf64_Phdr*program;
+	int output=-1;
+	bool ok=false;
+	if(!(image=calloc(1,length)))goto done;
+	header=(Elf64_Ehdr*)image;
+	program=(Elf64_Phdr*)(image+sizeof(*header));
+	memcpy(header->e_ident,ELFMAG,SELFMAG);
+	header->e_ident[EI_CLASS]=ELFCLASS64;
+	header->e_ident[EI_DATA]=ELFDATA2LSB;
+	header->e_ident[EI_VERSION]=EV_CURRENT;
+	header->e_type=ET_EXEC;
+	header->e_machine=EM_AARCH64;
+	header->e_version=EV_CURRENT;
+	header->e_entry=0x400000;
+	header->e_phoff=sizeof(*header);
+	header->e_ehsize=sizeof(*header);
+	header->e_phentsize=sizeof(*program);
+	header->e_phnum=2;
+	program[0]=(Elf64_Phdr){
+		.p_type=PT_LOAD,.p_flags=PF_R|PF_X,.p_offset=0,
+		.p_vaddr=0x400000,.p_filesz=length,.p_memsz=length,.p_align=4096,
+	};
+	program[1]=(Elf64_Phdr){
+		.p_type=PT_INTERP,.p_offset=interp_offset,
+		.p_filesz=interp_len,.p_memsz=interp_len,
+	};
+	memcpy(image+interp_offset,URL_NMF1_INTERP,interp_len);
+	output=open(path,O_WRONLY|O_CREAT|O_TRUNC,0755);
+	if(output<0)goto done;
+	if(write(output,image,length)!=(ssize_t)length)goto done;
+	ok=true;
+done:
+	if(output>=0)close(output);
+	free(image);
+	if(!ok)unlink(path);
+	return ok;
+}
+
+static void syscall_linux_url_exec_child(const char*path,int expected_errno){
+	char*argv[]={(char*)path,NULL};
+	char*envp[]={NULL};
+	if(geteuid()==0&&setuid(1000))_exit(77);
+	execve(path,argv,envp);
+	_exit(errno==expected_errno?0:1);
+}
+
+static void syscall_linux_url_open_child(const char*path,int expected_errno){
+	int fd,error;
+
+	if(geteuid()==0&&setuid(1000))_exit(77);
+	fd=open(path,O_RDONLY);
+	error=errno;
+	if(fd>=0)close(fd);
+	_exit(fd<0&&error==expected_errno?0:1);
+}
+
+static void syscall_linux_url_unix_child(bool bind_path,const char*path_override){
+	static const char*const paths[]={
+		"ext4://[block:partlabel:missing-review-nmf1]/dir/connect.sock",
+		"ext4://[block:partlabel:missing-review-nmf1]/dir/bind.sock",
+	};
+	struct sockaddr_un address={.sun_family=AF_UNIX};
+	const char*path=path_override?path_override:paths[bind_path?1:0];
+	int fd,r,error;
+	if(geteuid()==0&&setuid(1000))_exit(77);
+	fd=socket(AF_UNIX,SOCK_STREAM,0);
+	if(fd<0)_exit(2);
+	strlcpy(address.sun_path,path,sizeof(address.sun_path));
+	if(bind_path)r=bind(fd,(struct sockaddr*)&address,
+		offsetof(struct sockaddr_un,sun_path)+strlen(address.sun_path)+1U);
+	else r=connect(fd,(struct sockaddr*)&address,
+		offsetof(struct sockaddr_un,sun_path)+strlen(address.sun_path)+1U);
+	error=errno;
+	close(fd);
+	_exit(r<0&&error==EPERM?0:1);
+}
+
+static void syscall_linux_url_entry_calls(void){
+	const char*interp_path=DIR_ "/url-interp";
+	pid_t child=fork();
+	int status=0;
+	int fd=open(URL_NMF1,O_RDONLY);
+	int error=errno;
+	if(fd>=0)close(fd);
+	if(fd<0&&error==ENXIO)
+		check(true,"an authorized root URL open reaches block lookup");
+	else check(fd<0&&error==EPERM,
+		"an isolated URL open is denied before block lookup");
+	if(child==0)syscall_linux_url_open_child(URL_NMF3,EPERM);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"non-root nested filesystem URLs cannot probe a block URL");
+	child=fork();
+	status=0;
+	if(child==0)syscall_linux_url_exec_child(URL_NMF3,EPERM);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"non-root execve cannot probe a nested block URL");
+	child=fork();
+	status=0;
+	if(child==0)syscall_linux_url_unix_child(false,URL_NMF3);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"non-root AF_UNIX connect cannot probe a nested block URL");
+	check(syscall_linux_url_interp_fixture(interp_path),
+		"prepare a dynamic ELF with a block URL PT_INTERP");
+	if(access(interp_path,F_OK)==0){
+		child=fork();
+		status=0;
+		if(child==0)syscall_linux_url_exec_child(URL_NMF1,EPERM);
+		check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+			WEXITSTATUS(status)==0,
+			"non-root execve cannot probe a block URL");
+		child=fork(),status=0;
+		if(child==0)syscall_linux_url_exec_child(interp_path,ENOEXEC);
+		check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+			WEXITSTATUS(status)==0,
+			"non-root PT_INTERP rejects a relative URL path");
+		for(unsigned bind_path=0;bind_path<2;bind_path++){
+			child=fork(),status=0;
+			if(child==0)syscall_linux_url_unix_child(bind_path!=0,NULL);
+			check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+				WEXITSTATUS(status)==0,bind_path?
+				"non-root AF_UNIX bind cannot access a block URL":
+				"non-root AF_UNIX connect cannot access a block URL");
+		}
+		unlink(interp_path);
+	}
+}
+
 void test_syscall_linux(void){
 	mkdir(DIR_,0755);
 	static_linux_binary();
 	file_calls();
+	syscall_linux_url_calls();
+	syscall_linux_url_entry_calls();
 	check(syscall(NR_mkdirat,(uintn_t)(intn_t)AT_FDCWD,
 		(uintn_t)(DIR_"/slash/"),0755)==0,
 		"mkdirat accepts a trailing slash");

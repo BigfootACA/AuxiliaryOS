@@ -14,6 +14,8 @@
 #include<string.h>
 #include<sys/ioctl.h>
 #include<sys/mount.h>
+#include<sys/capability.h>
+#include<sys/prctl.h>
 #include<sys/shm.h>
 #include<sys/stat.h>
 #include<sys/timerfd.h>
@@ -970,6 +972,96 @@ unlink_marker:
 	goto remove_dirs;
 }
 
+/* MR-063 authorizes block URLs only for a caller in the initial namespaces.
+ * User namespaces are disabled here, so isolate with a private mount namespace
+ * instead and drop to an unused identity while keeping CAP_SYS_ADMIN: a plain
+ * mount still succeeds, while a URL source is denied for its namespace. */
+#define URL_TEST_ID      60000U
+#define URL_CTRL_DIR     "/run/nsurl-control"
+static void url_dropped_setup(void){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3
+	};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(unshare(CLONE_NEWNS))_exit(70);
+	if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(71);
+	if(prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))_exit(72);
+	if(setgroups(0,NULL))_exit(73);
+	if(setgid(URL_TEST_ID))_exit(74);
+	if(setuid(URL_TEST_ID))_exit(75);
+	if(capget(&header,caps))_exit(76);
+	caps[0].effective|=1U<<CAP_SYS_ADMIN;
+	caps[0].permitted|=1U<<CAP_SYS_ADMIN;
+	if(capset(&header,caps))_exit(77);
+}
+
+static bool url_setup_ok(int result){
+	return result==EPERM||result==EINVAL;
+}
+
+static int isolated_mount_errno(const char*source,bool dropped){
+	int status;
+	pid_t pid=fork();
+	if(pid==0){
+		if(dropped)url_dropped_setup();
+		errno=0;
+		if(mount(source,"/run","zip",0,NULL)==0){
+			(void)umount("/run");
+			_exit(0);
+		}
+		_exit(errno>0&&errno<255?errno:255);
+	}
+	if(pid<=0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status)){
+		return -1;
+	}
+	return WEXITSTATUS(status);
+}
+
+static int isolated_control_errno(void){
+	int status;
+	pid_t pid=fork();
+	if(pid==0){
+		url_dropped_setup();
+		if(getuid()!=URL_TEST_ID||geteuid()!=URL_TEST_ID)_exit(78);
+		if(mount("tmpfs",URL_CTRL_DIR,"tmpfs",0,NULL))_exit(79);
+		if(umount(URL_CTRL_DIR))_exit(80);
+		_exit(0);
+	}
+	if(pid<=0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status)){
+		return -1;
+	}
+	return WEXITSTATUS(status);
+}
+
+static void test_url_mount_authorization(void){
+	static const char block_source[]=
+		"ext4://[block:partlabel:missing-review-nmf5]/archive.zip";
+	static const char nested_source[]=
+		"zip://[ext4://[block:partlabel:missing-review-nmf5]/a.zip]";
+	static const char malformed_source[]=
+		"zip://[/tmp/review-b3-nmf7-archive.zip]trailing";
+	int r;
+	(void)mkdir(URL_CTRL_DIR,0755);
+	check(isolated_control_errno()==0,
+		"mnt: a plain mount succeeds in the dropped context");
+	r=isolated_mount_errno(block_source,true);
+	check(url_setup_ok(r),
+		"mnt: isolate a private mount namespace and drop the caller identity");
+	check(r==EPERM,
+		"mnt: a container root cannot mount a filesystem from a block URL");
+	r=isolated_mount_errno(nested_source,true);
+	check(url_setup_ok(r),"mnt: nested URL setup keeps the dropped context");
+	check(r==EPERM,
+		"mnt: nested bare URL sources authorize their inner block URL");
+	r=isolated_mount_errno(malformed_source,true);
+	check(url_setup_ok(r),"mnt: malformed URL setup keeps the dropped context");
+	check(r==EINVAL,"mnt: reject non-slash text after a bare URL source");
+	r=isolated_mount_errno(malformed_source,false);
+	check(r==EINVAL,
+		"mnt: the URL grammar rejects trailing text before credentials");
+	(void)rmdir(URL_CTRL_DIR);
+}
+
 static void test_time_isolation(void){
 	static const char offsets[]=
 		"monotonic 100 0\nboottime 200 0\n";
@@ -1355,6 +1447,7 @@ void test_namespace(void){
 	test_setns();
 	test_unsupported_namespaces();
 	test_namespace_capabilities();
+	test_url_mount_authorization();
 	test_pid_setns_ancestry();
 	test_pid_namespace();
 	test_procfs_pid_namespace();

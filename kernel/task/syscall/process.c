@@ -29,6 +29,8 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/elf_load.h>
 #include<kernel/task/fd.h>
+#include<kernel/fs/filesystem.h>
+#include"../syscall_file/syscall-file-private.h"
 #include<kernel/ns/pid.h>
 #include<config.h>
 
@@ -227,6 +229,7 @@ static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn
 	intn_t ret;
 	char*name=NULL,**av=NULL,**ev=NULL;
 	mm_struct*mm=current_mm();
+	file_flag file_flags=0;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(unlikely(!(name=malloc(FILE_PATH_MAX))))return -ENOMEM;
@@ -243,7 +246,9 @@ static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn
 			r=ENOMEM;goto done;
 		}
 	}
-	ret=task_execve(name,av,ev);
+	if((r=syscall_file_url_authorize(name))!=0)goto done;
+	if(file_path_is_url(name))file_flags|=FILE_URL;
+	ret=task_execve(name,av,ev,(uint32_t)file_flags);
 	free(name),free_strv(av),free_strv(ev);
 	return ret;
 	done:

@@ -431,7 +431,8 @@ int zipfs_mount_url_mode(filesystem*fs,file*root,const char*description,size_t l
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	/* Only absolute VFS paths and complete nested URLs name a source. */
 	if(unlikely(description[0]!='/'&&!file_path_is_url(description)))RET(EINVAL);
-	if((r=file_open_mode(NULL,&backing,description,FILE_READ,0))!=0)return r;
+	if((r=file_open_mode(NULL,&backing,description,
+		FILE_READ|(file_path_is_url(description)?FILE_URL:0),0))!=0)return r;
 	if(backing->type!=FILE_NORMAL){
 		r=backing->type==FILE_FOLDER?ENOTDIR:ENXIO;
 		file_unref(backing);

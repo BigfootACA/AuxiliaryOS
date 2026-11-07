@@ -358,7 +358,7 @@ static intn_t sys_newfstatat(uintn_t dirfd,uintn_t path,uintn_t statbuf,uintn_t 
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if(flags&AT_SYMLINK_NOFOLLOW)openflag|=FILE_NOFOLLOW;
 	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open(base,&fo,name,openflag);
+	r=syscall_file_open(base,&fo,name,openflag);
 	file_unref(base);
 	if(r!=0)return -r;
 	r=syscall_file_stat(fo,&st);

@@ -3,8 +3,10 @@
 #define TAG "efi-control"
 #include"execution-private.h"
 #include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/file-url.h>
 
 #define EFI_BUS_PATH "/kernel/efi"
 #define EFI_CONTROL_PATH_MAX 1024U
@@ -174,6 +176,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
+	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
 	argv[0]=(char*)path;
 	for(size_t i=0;i<argc;i++){
 		const char*argument=ipcbus_view_string(ipcbus_view_at(arguments,i),&length);
@@ -185,7 +188,10 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(!(domain=request_domain(id,generation)))return -(errno?:ENOENT);
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
-	child=user_task_create_format_args("efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),domain_context_release);
+	child=user_task_create_format_args_with_flags(
+		"efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),
+		domain_context_release,file_path_is_url(path)?FILE_URL:0
+	);
 	if(!child){r=errno?:ENOMEM;goto done;}
 	pin=task_get(child);
 	if((r=task_start(child))){user_task_discard(child);goto done;}

@@ -55,6 +55,8 @@ struct mm_struct;
 // longest full path the core will assemble, keep it off the stack limit
 #define FILE_PATH_MAX 1024
 
+#define FILE_URL_NEST_MAX 8U
+
 enum file_type{
 	FILE_NORMAL,
 	FILE_FOLDER,
@@ -95,6 +97,8 @@ enum file_flag{
 	 * umask narrows, unless the folder's default access list decides.
 	 */
 	FILE_UMASK    = 0x800,
+	/* Allow this open to resolve a filesystem URL. */
+	FILE_URL      = 0x1000,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
@@ -342,6 +346,8 @@ struct file{
 	struct file_access_entry*write_access;
 	/* Whether pread/pwrite and their vector forms may use this description. */
 	bool positional_io;
+	/* Opened through a read-only filesystem URL view. */
+	bool url_view;
 	/* Object-independent notification after refcnt is decremented. */
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
@@ -550,6 +556,8 @@ extern int file_open_mode(
 
 /* True when path starts with a valid filesystem URL scheme and ://. */
 extern bool file_path_is_url(const char*path);
+/* Decode and return the bracketed URL source; the caller frees it. */
+extern int file_url_get_source(const char*url,char**source);
 
 // kernel/fs/core/open.c: resolve exactly one component inside parent
 extern int file_lookup(file*parent,file**out,const char*name,file_flag flag);

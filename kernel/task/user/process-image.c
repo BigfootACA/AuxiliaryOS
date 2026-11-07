@@ -181,7 +181,11 @@ int user_task_entry(void*arg){
 		file_unref(info->cwd);
 		info->cwd=NULL;
 	}
-	exec_request request={.path=info->path,.argv=info->argv,.envp=info->envp,.format=info->format,.context=info->context};
+	exec_request request={
+		.path=info->path,.argv=info->argv,.envp=info->envp,
+		.format=info->format,.context=info->context,
+		.file_flags=info->file_flags,
+	};
 	if(info->prepared){
 		image=info->image;
 		memzero(&info->image,sizeof(info->image));
@@ -283,7 +287,9 @@ fail:
 	return r;
 }
 
-intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
+intn_t task_execve(
+	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
+){
 	int r;
 	char*name,*oldname,*cmdline=NULL,*oldcmdline;
 	task_environment*environ=NULL,*old_environ=NULL;
@@ -293,7 +299,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	mm_struct*old,*mm=NULL;
 	nsproxy*exec_namespaces=NULL;
 	task*t=task_current();
-	exec_request request={.path=path,.argv=argv,.envp=envp};
+	exec_request request={.path=path,.argv=argv,.envp=envp,.file_flags=file_flags};
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
 	/*
 	 * Decided before the image is loaded and before its threads end: what it

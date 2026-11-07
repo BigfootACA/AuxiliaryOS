@@ -42,6 +42,8 @@
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
 #include<kernel/ns/mnt.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsproxy.h>
 #include"syscall-file-private.h"
 
 // the address space of the calling task, NULL when it has none
@@ -83,7 +85,7 @@ int syscall_file_path_parent(
 	if(slash==path)dirpath="/";
 	else *slash=0,dirpath=path;
 	if(unlikely((r=syscall_file_dirfd_base(dirfd,dirpath,&base))!=0))RET(r);
-	r=file_open(base,&dir,dirpath,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&dir,dirpath,FILE_PATH|FILE_DIR);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
 	*parent=dir;
@@ -127,13 +129,70 @@ uintn_t syscall_file_to_oflags(file_flag f){
 	return o;
 }
 
+static int syscall_file_url_authorize_inner(const char*path,unsigned int depth){
+	const char*end=strstr(path,"://");
+	char scheme[FILE_NAME_MAX];
+	size_t length;
+	fs_driver*driver;
+	task*t=task_current();
+	nsproxy*proxy;
+	file*root,*global=filesystem_get_root();
+	char*source=NULL;
+	bool allowed;
+	if(!end)return 0;
+	length=(size_t)(end-path);
+	if(length>=sizeof(scheme))return 0;
+	memcpy(scheme,path,length);
+	scheme[length]=0;
+	if(!(driver=fs_driver_lookup(scheme)))return 0;
+	if(driver->fs_url_mount){
+		if(unlikely(depth>=FILE_URL_NEST_MAX))RET(ELOOP);
+		int r=file_url_get_source(path,&source);
+
+		if(r)return r;
+		r=file_path_is_url(source)?syscall_file_url_authorize_inner(source,depth+1U):0;
+		free(source);
+		return r;
+	}
+	if(!t)return EPERM;
+	proxy=task_nsproxy_get(t);
+	root=task_get_root(t);
+	allowed=task_capable(t,NS_CAP_SYS_ADMIN)&&proxy&&
+		proxy->ns[NS_MNT]==ns_initial(NS_MNT)&&
+		proxy->ns[NS_USER]==ns_initial(NS_USER)&&root&&root==global;
+	if(root)file_unref(root);
+	if(proxy)nsproxy_put(proxy);
+	return allowed?0:EPERM;
+}
+
+int syscall_file_url_authorize(const char*path){
+	if(unlikely(!path))RET(EINVAL);
+	return syscall_file_url_authorize_inner(path,0);
+}
+
+/* Call after syscall_file_dirfd_base or syscall_file_url_authorize. */
+int syscall_file_open(file*parent,file**out,const char*path,file_flag flags){
+	if(file_path_is_url(path))flags|=FILE_URL;
+	return file_open(parent,out,path,flags);
+}
+
+int syscall_file_open_mode(
+	file*parent,file**out,const char*path,file_flag flags,mode_t mode
+){
+	if(file_path_is_url(path))flags|=FILE_URL;
+	return file_open_mode(parent,out,path,flags,mode);
+}
+
 /* Resolve the directory from which a path starts, taking one reference. */
 int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out){
 	file*base;
 	task*t=task_current();
+	int r;
 	if(unlikely(!path||!out))RET(EINVAL);
 	*out=NULL;
 	if(path[0]=='/'||file_path_is_url(path)){
+		if(file_path_is_url(path)&&
+			unlikely((r=syscall_file_url_authorize(path))!=0))return r;
 		if(unlikely(!(base=task_get_root(t))))RET(ENOENT);
 	}else if((intn_t)dirfd==AT_FDCWD){
 		base=task_get_cwd(t);
@@ -192,7 +251,7 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	if(!t||!mm)return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&dir,name,FILE_PATH|FILE_DIR);
 	file_unref(base);
 	if(r!=0)return -r;
 	// a working directory is one to search
@@ -232,7 +291,7 @@ static intn_t sys_chroot(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 	if(t->euid)return -EPERM;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&dir,name,FILE_PATH|FILE_DIR);
 	file_unref(base);
 	if(r)return -r;
 	if((r=file_permission(dir,PERM_EXEC|PERM_CHDIR))==0)
@@ -257,11 +316,11 @@ static intn_t sys_pivot_root(
 		mm_copy_str_from_user(mm,put_name,put_old,sizeof(put_name))!=0)
 		return -EFAULT;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,new_name,&base))!=0)return -r;
-	r=file_open(base,&new_dir,new_name,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&new_dir,new_name,FILE_PATH|FILE_DIR);
 	file_unref(base),base=NULL;
 	if(r)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,put_name,&base))!=0)goto done;
-	r=file_open(base,&put_dir,put_name,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&put_dir,put_name,FILE_PATH|FILE_DIR);
 	if(r)goto done;
 	if((r=file_permission(new_dir,PERM_EXEC|PERM_CHDIR))==0&&
 		(r=file_permission(put_dir,PERM_EXEC|PERM_CHDIR))==0)
@@ -340,14 +399,14 @@ static intn_t sys_mount(
 		if(flags&MS_REMOUNT)return -EOPNOTSUPP;
 		if(!source_name[0])return -EINVAL;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
-		r=file_open(base,&device,source_name,FILE_PATH);
+		r=syscall_file_open(base,&device,source_name,FILE_PATH);
 		file_unref(base);
 		if(r)return -r;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){
 			file_unref(device);
 			return -r;
 		}
-		r=file_open(base,&at,target_name,FILE_PATH);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH);
 		file_unref(base);
 		if(r==0)r=filesystem_bind(device,at,flags&MS_REC);
 		file_unref(device);
@@ -357,11 +416,11 @@ static intn_t sys_mount(
 	if(flags&MS_MOVE){
 		if(!source_name[0])return -EINVAL;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
-		r=file_open(base,&device,source_name,FILE_PATH);
+		r=syscall_file_open(base,&device,source_name,FILE_PATH);
 		file_unref(base);
 		if(r)return -r;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){file_unref(device);return -r;}
-		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
 		file_unref(base);
 		if(r==0)r=filesystem_move(device,at);
 		file_unref(device);
@@ -373,7 +432,7 @@ static intn_t sys_mount(
 			!!(flags&MS_PRIVATE)+!!(flags&MS_UNBINDABLE);
 		if(selectors!=1)return -EINVAL;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
-		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
 		file_unref(base);
 		if(r)return -r;
 		r=filesystem_set_propagation(at,flags,flags&MS_REC);
@@ -382,7 +441,7 @@ static intn_t sys_mount(
 	}
 	if(flags&MS_REMOUNT){
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
-		r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
 		file_unref(base);
 		if(r)return -r;
 		r=filesystem_remount(at,flags);
@@ -408,7 +467,7 @@ static intn_t sys_mount(
 		!block_backed&&!is_9p&&!is_fuse&&!is_virtio&&!is_url_driver)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
-	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+	r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
 	file_unref(base),base=NULL;
 	if(r!=0)return -r;
 	if(block_backed){
@@ -417,7 +476,7 @@ static intn_t sys_mount(
 			goto done;
 		}
 		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)goto done;
-		r=file_open(base,&device,source_name,FILE_READ);
+		r=syscall_file_open(base,&device,source_name,FILE_READ);
 		file_unref(base),base=NULL;
 		if(r!=0)goto done;
 		if(device->type!=FILE_BLOCK||!(disk=device->private)){
@@ -430,9 +489,12 @@ static intn_t sys_mount(
 	}else if(is_virtio)r=source_name[0]?filesystem_mount_ex(
 		at,"virtio-fs",source_name,NULL,flags,NULL,NULL
 	):EINVAL;
-	else if(is_url_driver)r=filesystem_mount_ex(
-		at,type_name,source_name,NULL,flags,NULL,NULL
-	);
+	else if(is_url_driver){
+		r=syscall_file_url_authorize(source_name);
+		if(!r)r=filesystem_mount_ex(
+			at,type_name,source_name,NULL,flags,NULL,NULL
+		);
+	}
 	else if(is_fuse)r=filesystem_mount_ex(
 		at,"fuse",source_name[0]?source_name:"fuse",NULL,flags,options,NULL
 	);else if(is_9p)r=filesystem_mount_ex(
@@ -463,7 +525,7 @@ static intn_t sys_umount2(
 	if(!mm||!target)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=file_open(base,&at,name,FILE_PATH|FILE_DIR|
+	r=syscall_file_open(base,&at,name,FILE_PATH|FILE_DIR|
 		((flags&UMOUNT_NOFOLLOW)?FILE_NOFOLLOW:0));
 	file_unref(base);
 	if(r!=0)return -r;
@@ -506,7 +568,7 @@ static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,u
 	if(!mm)return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	r=syscall_file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
 	if((flags&AT_REMOVEDIR)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
@@ -526,7 +588,7 @@ static intn_t sys_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t
 	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
 	if(mm_copy_str_from_user(mm,newname,newpath,sizeof(newname))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(olddir,oldname,&base))!=0)return -r;
-	r=file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
+	r=syscall_file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
 	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf))==0)
@@ -554,7 +616,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	 * had one.
 	 */
 	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open_mode(base,&fo,name,flag|FILE_UMASK,(mode_t)mode&07777);
+	r=syscall_file_open_mode(base,&fo,name,flag|FILE_UMASK,(mode_t)mode&07777);
 	file_unref(base);
 	if(r!=0)return -r;
 	if(fo->type==FILE_SYMLINK&&!has_bit(flags,O_PATH)){
@@ -631,7 +693,7 @@ static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,
 	if(!(mm=syscall_file_mm()))return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	r=syscall_file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
 	cap=MIN((size_t)len,(size_t)FILE_PATH_MAX);

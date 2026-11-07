@@ -192,9 +192,13 @@ static int test_write_file(const char*path,const void*data,size_t size){
 	return 0;
 }
 
+static int test_url_open(file**out,const char*path,file_flag flags){
+	return file_open_mode(NULL,out,path,flags|FILE_URL,0);
+}
+
 static bool test_open_error(const char*path,file_flag flag,int expected){
 	file*fo=NULL;
-	int r=file_open(NULL,&fo,path,flag);
+	int r=test_url_open(&fo,path,flag);
 	if(fo)file_unref(fo);
 	return r==expected;
 }
@@ -209,7 +213,7 @@ static bool test_listing(file*dir,const char*const*names,size_t count){
 static int test_drop_url(const char*url){
 	file*root=NULL;
 	int r;
-	if((r=file_open(NULL,&root,url,FILE_READ))!=0)return r;
+	if((r=test_url_open(&root,url,FILE_READ))!=0)return r;
 	r=filesystem_umount(root);
 	file_unref(root);
 	return r;
@@ -257,11 +261,11 @@ static bool test_zipfs_race(const char*root_url,const char*file_url){
 	unsigned go=0,active=0,stop=0,started=0;
 	bool ok=false,unmounted=false;
 	int first=0;
-	if(file_open(NULL,&root,root_url,FILE_READ)!=0)goto done;
+	if(test_url_open(&root,root_url,FILE_READ)!=0)goto done;
 	for(unsigned index=0;index<ZIPFS_RACE_WORKERS;index++){
 		workers[index].go=&go,workers[index].active=&active;
 		workers[index].stop=&stop;
-		if(file_open(NULL,&workers[index].handle,file_url,FILE_READ)!=0)goto done;
+		if(test_url_open(&workers[index].handle,file_url,FILE_READ)!=0)goto done;
 		if(!(tasks[index]=task_create_kernel_ex(
 			"zipfs-race",test_zipfs_race_run,workers+index,
 			TASK_PRIORITY_DEFAULT,false
@@ -379,7 +383,7 @@ void test_zipfs(void){
 		test_open_error("zip://[/usr/lib/broken.zip]/x",FILE_READ,EINVAL),
 		"zipfs: failed mounts leave no reusable state");
 	r=test_write_file("/usr/lib/broken.zip",inner->data,inner->size);
-	r=r?:file_open(NULL,&recovered,"zip://[/usr/lib/broken.zip]/hello.txt",FILE_READ);
+	r=r?:test_url_open(&recovered,"zip://[/usr/lib/broken.zip]/hello.txt",FILE_READ);
 	check(r==0,"zipfs: remount after a failed mount");
 	if(!r){
 		check(file_read(recovered,data,sizeof(data),&done)==0&&done==10,
@@ -395,7 +399,7 @@ void test_zipfs(void){
 	check(test_open_error("zip://[/usr/lib/slow.zip]/x",FILE_READ,EINVAL),
 		"zipfs: a duplicate entry fails after indexing");
 	r=test_write_file("/usr/lib/slow.zip",inner->data,inner->size);
-	r=r?:file_open(NULL,&recovered,"zip://[/usr/lib/slow.zip]/hello.txt",FILE_READ);
+	r=r?:test_url_open(&recovered,"zip://[/usr/lib/slow.zip]/hello.txt",FILE_READ);
 	check(r==0,"zipfs: remount after slow failed-mount cleanup");
 	if(!r){
 		check(file_read(recovered,data,sizeof(data),&done)==0&&done==10,
@@ -404,7 +408,7 @@ void test_zipfs(void){
 		check(test_drop_url("zip://[/usr/lib/slow.zip]/")==0,
 			"zipfs: release the repaired slow source");
 	}
-	r=file_open(NULL,&hello,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ);
+	r=test_url_open(&hello,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ);
 	check(r==0,"zipfs: open a STORE entry through a path URL");
 	if(r){
 		log_error("zipfs URL open: %s",strerror(r));
@@ -414,7 +418,7 @@ void test_zipfs(void){
 	check(file_get_mode(hello)==(S_IFREG|0444),"zipfs: clear write bits from the Unix mode");
 	check(!strcmp(hello->fs->source_name,"zip://[/usr/lib/pkg%5B1%5D.zip]"),
 		"zipfs: escape the canonical source name");
-	if(file_open(NULL,&escaped,"zip://[/usr/lib/mix%25%5B%5D.zip]/hello.txt",FILE_READ)==0){
+	if(test_url_open(&escaped,"zip://[/usr/lib/mix%25%5B%5D.zip]/hello.txt",FILE_READ)==0){
 		check(!strcmp(escaped->fs->source_name,
 			"zip://[/usr/lib/mix%25%5B%5D.zip]"),
 			"zipfs: escape percent and both source-name brackets");
@@ -431,13 +435,13 @@ void test_zipfs(void){
 		"zipfs: read after a seek");
 	check(file_read(hello,data,1,&done)==0&&done==0,"zipfs: read at the entry end");
 	check(file_map(hello,&map,0,1,FILE_READ)==ENOTSUP,"zipfs: mmap is unsupported");
-	if(file_open(NULL,&hello2,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ)!=0){
+	if(test_url_open(&hello2,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ)!=0){
 		check(false,"zipfs: reopen the cached URL");
 		goto out;
 	}
 	check(hello2->fs==hello->fs&&hello2->ino==hello->ino,
 		"zipfs: URL cache reuses the mount and stable inode");
-	if(file_open(NULL,&root,root_url,FILE_READ)!=0){
+	if(test_url_open(&root,root_url,FILE_READ)!=0){
 		check(false,"zipfs: open the archive root");
 		goto out;
 	}
@@ -445,20 +449,20 @@ void test_zipfs(void){
 		"zipfs: readdir returns sorted synthetic and explicit entries");
 	check(test_listing(root,root_names,sizeof(root_names)/sizeof(root_names[0])),
 		"zipfs: repeated readdir is stable");
-	if(file_open(NULL,&folder,"zip://[/usr/lib/pkg%5B1%5D.zip]/dir",FILE_READ)!=0){
+	if(test_url_open(&folder,"zip://[/usr/lib/pkg%5B1%5D.zip]/dir",FILE_READ)!=0){
 		check(false,"zipfs: open an explicit directory");
 		goto out;
 	}
 	check(file_get_mode(folder)==(S_IFDIR|0555)&&test_listing(folder,dir_names,1),
 		"zipfs: an explicit directory has mode and entries");
-	if(file_open(NULL,&made,"zip://[/usr/lib/pkg%5B1%5D.zip]/made",FILE_READ)!=0){
+	if(test_url_open(&made,"zip://[/usr/lib/pkg%5B1%5D.zip]/made",FILE_READ)!=0){
 		check(false,"zipfs: open a synthetic directory");
 		goto out;
 	}
 	check(file_get_mode(made)==(S_IFDIR|0555)&&file_get_times(made,&times)==0&&
 		!times.modify&&!times.access&&!times.change&&test_listing(made,made_names,1),
 		"zipfs: a synthetic directory has no invented timestamp");
-	if(file_open(NULL,&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_PATH|FILE_NOFOLLOW)!=0){
+	if(test_url_open(&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_PATH|FILE_NOFOLLOW)!=0){
 		check(false,"zipfs: open a symlink without following it");
 		goto out;
 	}
@@ -466,19 +470,19 @@ void test_zipfs(void){
 		file_readlink(link,target,sizeof(target),&used)==0&&used==14&&
 		!memcmp(target,"dir/nested.bin",14),"zipfs: return the symlink target");
 	file_unref(link),link=NULL;
-	if(file_open(NULL,&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_READ)!=0){
+	if(test_url_open(&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_READ)!=0){
 		check(false,"zipfs: follow a symlink inside the archive");
 		goto out;
 	}
 	check(file_read(link,data,sizeof(data),&done)==0&&done==6&&!memcmp(data,"nested",6),
 		"zipfs: a relative symlink resolves inside the archive");
-	if(file_open(NULL,&empty,"zip://[/usr/lib/pkg%5B1%5D.zip]/empty",FILE_READ)!=0){
+	if(test_url_open(&empty,"zip://[/usr/lib/pkg%5B1%5D.zip]/empty",FILE_READ)!=0){
 		check(false,"zipfs: open an empty entry");
 		goto out;
 	}
 	check(file_read(empty,data,sizeof(data),&done)==0&&done==0,
 		"zipfs: an empty entry reads at EOF");
-	check(file_open(NULL,&bad,"zip://[/usr/lib/pkg%5B1%5D.zip]/badcrc.txt",FILE_READ)==0&&bad,
+	check(test_url_open(&bad,"zip://[/usr/lib/pkg%5B1%5D.zip]/badcrc.txt",FILE_READ)==0&&bad,
 		"zipfs: open an entry with a bad CRC");
 	if(bad){
 		check(file_read(bad,data,8,&done)==0&&done==8,"zipfs: return bytes before CRC validation");
@@ -494,14 +498,14 @@ void test_zipfs(void){
 		test_open_error("zip://[/usr/lib/pkg[1.zip]/x",FILE_READ,EINVAL)&&
 		test_open_error("zip://[usr/lib/pkg.zip]/x",FILE_READ,EINVAL),
 		"zipfs: reject unknown escapes and unpaired brackets");
-	r=file_open(NULL,&nested,nested_file_url,FILE_READ);
+	r=test_url_open(&nested,nested_file_url,FILE_READ);
 	check(r==0,"zipfs: open through a nested ZIP URL");
 	if(r==0){
 		check(file_read(nested,data,sizeof(data),&done)==0&&done==10&&
 			!memcmp(data,"hello zip\n",10),"zipfs: read through a nested ZIP URL");
 		check(nested->fs!=hello->fs,"zipfs: nested source has its own filesystem");
 	}
-	if(file_open(NULL,&nested_root,nested_url,FILE_READ)!=0){
+	if(test_url_open(&nested_root,nested_url,FILE_READ)!=0){
 		check(false,"zipfs: open the nested archive root");
 		goto out;
 	}
@@ -515,8 +519,8 @@ void test_zipfs(void){
 	check(file_set_pos(hello,0)==0&&file_read(hello,data,10,&done)==0&&done==10,
 		"zipfs: an open file keeps its filesystem alive after URL unmount");
 	file_unref(hello2),hello2=NULL;
-	if(file_open(NULL,&stale,"zip://[/usr/lib/stale.zip]/hello.txt",FILE_READ)!=0||
-		file_open(NULL,&stale_root,"zip://[/usr/lib/stale.zip]/",FILE_READ)!=0||
+	if(test_url_open(&stale,"zip://[/usr/lib/stale.zip]/hello.txt",FILE_READ)!=0||
+		test_url_open(&stale_root,"zip://[/usr/lib/stale.zip]/",FILE_READ)!=0||
 		file_open(NULL,&stale_backing,"/usr/lib/stale.zip",FILE_RW)!=0){
 		check(false,"zipfs: prepare the same-size mutation fixture");
 		goto out;
@@ -535,10 +539,10 @@ void test_zipfs(void){
 		"zip://[/usr/lib/race.zip]/hello.txt"
 	),
 		"zipfs: concurrent readers close safely while the URL unmounts");
-	r=file_open(NULL,&hello2,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ);
+	r=test_url_open(&hello2,"zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ);
 	check(r==0&&hello2->fs!=hello->fs,"zipfs: the next access mounts a fresh URL instance");
 	if(r)goto out;
-	if(file_open(NULL,&root2,root_url,FILE_READ)!=0){
+	if(test_url_open(&root2,root_url,FILE_READ)!=0){
 		check(false,"zipfs: open the remounted archive root");
 		goto out;
 	}

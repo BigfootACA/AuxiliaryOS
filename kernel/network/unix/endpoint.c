@@ -51,11 +51,18 @@ static file*unix_path_base(const char*path){
 	return file_ref(filesystem_get_root());
 }
 
+extern int syscall_file_url_authorize(const char*path);
+
+static int unix_path_authorize(const char*path){
+	return file_path_is_url(path)?syscall_file_url_authorize(path):0;
+}
+
 int unix_path_create(const char*path,file**out){
 	char copy[UNIX_PATH_MAX+1],*slash,*leaf,*directory;
 	file*base=NULL,*parent=NULL,*node=NULL;
 	int r;
 	if(unlikely(!path||!path[0]||!out))RET(EINVAL);
+	if(unlikely((r=unix_path_authorize(path))!=0))return r;
 	*out=NULL;
 	strlcpy(copy,path,sizeof(copy));
 	slash=strrchr(copy,'/');
@@ -71,7 +78,8 @@ int unix_path_create(const char*path,file**out){
 			directory=copy;
 		}
 		if(unlikely(!(base=unix_path_base(path))))RET(ENOENT);
-		r=file_open(base,&parent,directory,FILE_PATH|FILE_DIR);
+		r=file_open(base,&parent,directory,FILE_PATH|FILE_DIR|
+			(file_path_is_url(directory)?FILE_URL:0));
 		file_unref(base);
 		if(unlikely(r!=0))RET(r);
 	}
@@ -147,12 +155,14 @@ unix_endpoint*unix_registry_lookup(const unix_name*name,int*error){
 		goto done;
 	}
 	if(!name->abstract){
+		if((r=unix_path_authorize(name->path))!=0)goto done;
 		base=unix_path_base(name->path);
 		if(unlikely(!base)){
 			r=ENOENT;
 			goto done;
 		}
-		r=file_open(base,&node,name->path,FILE_PATH);
+		r=file_open(base,&node,name->path,FILE_PATH|
+			(file_path_is_url(name->path)?FILE_URL:0));
 		file_unref(base);
 		base=NULL;
 		if(r)goto done;

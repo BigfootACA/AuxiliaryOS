@@ -53,7 +53,7 @@ static int read_image(fat_kind kind,bool hardware){
 	fat_test_disk*td=image?&image->backing:NULL;
 	fat_test_mount mount={0};
 	const firmware*fw=NULL;
-	file*folder=NULL,*fo=NULL,*denied=NULL,*alias=NULL;
+	file*folder=NULL,*fo=NULL,*denied=NULL,*alias=NULL,*unflagged=NULL;
 	char data[sizeof(payload)];
 	size_t done=0;
 	bool disk_added=false,partition_added=false;
@@ -91,11 +91,24 @@ static int read_image(fat_kind kind,bool hardware){
 	if((r=add_disk(partition)))goto out;
 	partition_added=true;
 	check(blk_disk_read_only(partition),"firmware partition inherits read-only device state");
+	r=file_open(NULL,&unflagged,
+		"vfat://[block:partlabel:fat-ro-firmware]/image/firmware.bin",FILE_READ);
+	check(r==ENOENT&&!unflagged,"unflagged kernel URL opens remain disabled");
+	r=file_open(NULL,&alias,
+		"vfat://[block:partlabel:fat-ro-firmware]/image/firmware.bin",
+		FILE_READ|FILE_URL);
+	if(!check(!r&&alias,"flagged in-kernel URL opens remain available"))goto out;
+	check(!file_read(alias,data,sizeof(data),&done)&&done==sizeof(data)&&
+		!memcmp(data,payload,sizeof(data)),"read through a flagged in-kernel URL");
+	file_unref(alias);
+	alias=NULL;
 	r=request_firmware(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image/firmware.bin",NULL);
 	if(!check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
 		"load firmware through the read-only partition URL"))goto out;
 	check(!file_sync(fw->source),"sync the firmware source without flushing storage");
-	r=file_open(NULL,&alias,"msdos://[block:partlabel:fat-ro-firmware]/image/firmware.bin",FILE_READ);
+	r=file_open_mode(NULL,&alias,
+		"msdos://[block:partlabel:fat-ro-firmware]/image/firmware.bin",
+		FILE_READ|FILE_URL,0);
 	check(!r&&alias&&alias->fs==fw->source->fs,"FAT URL aliases reuse one anonymous superblock");
 	if(alias)file_unref(alias),alias=NULL;
 	r=file_open_block_volume(&fat_driver,partition->registry_id,true,&alias);
@@ -107,6 +120,7 @@ static int read_image(fat_kind kind,bool hardware){
 		"reload firmware after syncing and closing a read-only source");
 out:
 	if(alias)file_unref(alias);
+	if(unflagged)file_unref(unflagged);
 	if(fw)release_firmware(fw);
 	if(denied)file_unref(denied);
 	if(fo)file_unref(fo);

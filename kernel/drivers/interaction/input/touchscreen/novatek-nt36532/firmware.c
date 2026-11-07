@@ -321,10 +321,10 @@ int nvt_fw_downstream_names(nvt_ts*ts){
 	size_t length;
 	int r;
 	nvt_fw_partition_dir("odm",suffix,path);
-	r=file_open(NULL,&folder,path,FILE_READ);
+	r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
 	if(firmware_missing(r)&&suffix[0]){
 		nvt_fw_partition_dir("odm","",path);
-		r=file_open(NULL,&folder,path,FILE_READ);
+		r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
 	}
 	if(firmware_missing(r))return EPROBE_DEFER;
 	if(r)return r;

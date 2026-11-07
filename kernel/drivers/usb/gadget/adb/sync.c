@@ -21,6 +21,11 @@
 #define SYNC_OKAY SYNC_ID('O', 'K', 'A', 'Y')
 #define SYNC_DENT SYNC_ID('D', 'E', 'N', 'T')
 
+static file_flag sync_file_flags(const char *path, file_flag flags)
+{
+	return flags | (file_path_is_url(path) ? FILE_URL : 0);
+}
+
 static int sync_read(adb_session *s, void *buffer, size_t length)
 {
 	uint8_t *data = buffer;
@@ -74,7 +79,8 @@ static int sync_stat(adb_session *s, const char *path)
 	uint32_t words[4] = { usb_cpu_to_le32(SYNC_STAT), 0, 0, 0 };
 	file *fo = NULL;
 
-	if (!file_open(NULL, &fo, path, FILE_PATH | FILE_NOFOLLOW))
+	if (!file_open(NULL, &fo, path,
+		       sync_file_flags(path, FILE_PATH | FILE_NOFOLLOW)))
 		sync_stat_words(fo, words + 1);
 	file_unref(fo);
 	return adb_stream_write(s, words, sizeof(words));
@@ -85,7 +91,8 @@ static int sync_list(adb_session *s, const char *path)
 	file *dir = NULL, *entry = NULL;
 	char name[FILE_NAME_MAX];
 	uint32_t words[5];
-	int r = file_open(NULL, &dir, path, FILE_READ | FILE_DIR);
+	int r = file_open(NULL, &dir, path,
+			  sync_file_flags(path, FILE_READ | FILE_DIR));
 
 	if (r)
 		return r;
@@ -121,7 +128,7 @@ static int sync_recv(adb_session *s, const char *path, uint8_t *data)
 {
 	file *fo = NULL;
 	size_t used;
-	int r = file_open(NULL, &fo, path, FILE_READ);
+	int r = file_open(NULL, &fo, path, sync_file_flags(path, FILE_READ));
 
 	if (r)
 		return r;
@@ -153,12 +160,16 @@ static int sync_create_parents(char *path)
 	file *dir = NULL;
 	int r;
 
+	if (file_path_is_url(path))
+		return 0;
 	for (char *at = path + 1; *at; at++) {
 		if (*at != '/')
 			continue;
 		*at = 0;
 		r = file_open_mode(NULL, &dir, path,
-				   FILE_READ | FILE_DIR | FILE_CREATE, 0755);
+				   sync_file_flags(path,
+						   FILE_READ | FILE_DIR | FILE_CREATE),
+				   0755);
 		*at = '/';
 		if (r)
 			return r;
@@ -190,7 +201,8 @@ static int sync_send(adb_session *s, char *path, uint8_t *data)
 	if (r)
 		return r;
 	r = file_open_mode(NULL, &fo, path,
-			   FILE_WRITE | FILE_CREATE | FILE_NOFOLLOW,
+			   sync_file_flags(path,
+					   FILE_WRITE | FILE_CREATE | FILE_NOFOLLOW),
 			   mode & 0777);
 	if (r)
 		return r;

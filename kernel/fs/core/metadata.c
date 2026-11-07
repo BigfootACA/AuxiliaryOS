@@ -52,6 +52,7 @@ int file_check_metadata(file*fo,const file_metadata*metadata){
 
 int file_set_metadata(file*fo,const file_metadata*metadata){
 	int r;
+	if(fo&&fo->url_view)RET(EROFS);
 	if((r=file_check_metadata(fo,metadata)))return r;
 	if(!metadata->fields)return 0;
 	return fo->fs->drv->fs_set_metadata(fo,metadata);

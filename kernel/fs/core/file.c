@@ -115,6 +115,7 @@ file*file_new_child(file*parent,const char*name,file_type type){
 	// a child keeps its parent and its filesystem alive
 	f->parent=file_ref(parent);
 	f->fs=filesystem_ref(parent->fs);
+	f->url_view=parent->url_view;
 	return f;
 }
 
@@ -129,6 +130,7 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->userdata=source->userdata;
 	f->type=source->type;
 	f->mode=source->mode;
+	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
 	strlcpy(f->name,name,sizeof(f->name));

@@ -105,6 +105,8 @@ static int firmware_open(file**out,const char*name,char path[FILE_PATH_MAX]){
 	*out=NULL;
 	if(name[0]=='/'||file_path_is_url(name)){
 		strlcpy(path,name,FILE_PATH_MAX);
+		if(file_path_is_url(name))
+			return file_open_mode(NULL,out,name,FILE_READ|FILE_URL,0);
 		return file_open(NULL,out,name,FILE_READ);
 	}
 	if(firmware_custom_path[0]){

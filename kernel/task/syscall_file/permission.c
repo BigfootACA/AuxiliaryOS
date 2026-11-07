@@ -41,7 +41,7 @@ int syscall_file_path(uintn_t dirfd,uintn_t upath,uintn_t flags,file**out){
 		return (*out=task_get_cwd(t))?0:ENOENT;
 	}
 	if((r=syscall_file_dirfd_base(dirfd,name,&base)))return r;
-	r=file_open(base,out,name,FILE_PATH|((flags&AT_SYMLINK_NOFOLLOW)?FILE_NOFOLLOW:0));
+	r=syscall_file_open(base,out,name,FILE_PATH|((flags&AT_SYMLINK_NOFOLLOW)?FILE_NOFOLLOW:0));
 	file_unref(base);
 	return r;
 }

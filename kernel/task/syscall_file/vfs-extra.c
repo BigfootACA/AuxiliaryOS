@@ -97,7 +97,7 @@ static intn_t sys_truncate(
 	if((intn_t)length<0)return -EINVAL;
 	if(!mm||mm_copy_str_from_user(mm,name,path,sizeof(name)))return -EFAULT;
 	if((r=syscall_file_dirfd_base((uintn_t)(intn_t)AT_FDCWD,name,&base)))return -r;
-	r=file_open(base,&fo,name,FILE_WRITE);
+	r=syscall_file_open(base,&fo,name,FILE_WRITE);
 	file_unref(base);
 	if(r)return -r;
 	r=file_truncate(fo,(size_t)length);
@@ -193,7 +193,7 @@ static intn_t sys_renameat2(
 	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))||
 		mm_copy_str_from_user(mm,newname,newpath,sizeof(newname)))return -EFAULT;
 	if((r=syscall_file_dirfd_base(olddir,oldname,&base)))return -r;
-	r=file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
+	r=syscall_file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r)return -r;
 	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf)))goto done;
