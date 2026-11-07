@@ -365,6 +365,7 @@ uintn_t mm_map_kernel_phy_block(uintn_t p,size_t l,mem_type t,memory_map_flags f
 	}
 	end=(uint64_t)p+l-1;
 	if(unlikely(!RISCV_PTE_VALID(end))){SETERR(ERANGE);return 0;}
+	if(mm_phy_is_initialized()&&mm_phy_range_nomap(p,l)){SETERR(EACCES);return 0;}
 	virt=mm_phys_to_virt(p);
 	int r=mm_map_virt_to_phy(virt,p,l,t,f);
 	if(r){SETERR(r);return 0;}
@@ -372,6 +373,12 @@ uintn_t mm_map_kernel_phy_block(uintn_t p,size_t l,mem_type t,memory_map_flags f
 }
 static int map_item(mmu_table*root,memory_map*item){
 	int r;
+	if(item&&item->flags.bits.nomap){
+		r=mmu_unmap_virt(root,item->base,item->size);
+		if(!r&&item->base<VIRT_MEMORY_SIZE)
+			r=mmu_unmap_virt(root,mm_phys_to_virt(item->base),MIN(item->size,VIRT_MEMORY_SIZE-item->base));
+		return r;
+	}
 	if(!item||!item->size||!item->flags.bits.readable)return 0;
 	r=mmu_map_virt_to_phy(root,item->base,item->base,item->size,item->type,item->flags);
 	if(!r&&item->base+item->size<=VIRT_MEMORY_SIZE)

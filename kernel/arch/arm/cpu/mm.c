@@ -150,6 +150,10 @@ uintn_t mm_map_kernel_phy_block(
 	if(image_phy_start==image_virt_start)return phys;
 	if(image_virt_start!=(void*)VIRT_KERNEL_START)return phys;
 	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE))goto invalid;
+	if(mm_phy_is_initialized()&&mm_phy_range_nomap(phys,len)){
+		errno=EACCES;
+		return 0;
+	}
 	end=(uint64_t)phys+len;
 	if(unlikely(end>(uint64_t)UINT32_MAX+1))goto range;
 	kernel_phys=(uintn_t)image_phy_start;

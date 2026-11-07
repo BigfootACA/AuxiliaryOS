@@ -51,6 +51,14 @@ void mm_mmu_update(memory_map*item){
 		log_error("physical map entry 0x%"FMT_H64" is outside ARM32",item->base);
 		return;
 	}
+	if(item->flags.bits.nomap){
+		linear=mm_phys_to_virt((uintn_t)item->base);
+		size_t size=linear==UINTN_MAX?0:(size_t)MIN(item->size,VIRT_MEMORY_SIZE-item->base);
+		r=size?mmu_unmap_virt_sparse((void*)mm_phys_to_virt((uintn_t)mmu_virtual_table),linear,size):0;
+		if(!r)r=mmu_unmap_virt_sparse((void*)mm_phys_to_virt((uintn_t)mmu_linear_table),(uintn_t)item->base,(size_t)item->size);
+		PANIC_IF(r,"cannot exclude no-map range 0x%"FMT_H64": %s",item->base,strerror(r));
+		return;
+	}
 	linear=mm_map_kernel_phy_block(
 		(uintn_t)item->base,(size_t)item->size,item->type,item->flags
 	);

@@ -149,6 +149,8 @@ extern void mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next);
 extern void mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template);
 extern int mmu_map_virt_to_phy(mmu_table*table,uint64_t virt,uint64_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len);
+/* Exclude early memory ranges while tolerating existing holes. */
+extern int mmu_unmap_virt_sparse(mmu_table*table,uint64_t virt,size_t len);
 extern void arch_mmu_activate(mmu_table*root);
 extern void arch_mmu_deactivate(void);
 #if defined(header_func)

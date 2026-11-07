@@ -185,6 +185,10 @@ uintn_t mm_map_kernel_phy_block(
 	if(unlikely(phys>PHY_ADDR_MAX))goto inv;
 	if(unlikely(phys%PAGE_SIZE!=0))goto inv;
 	if(unlikely(len%PAGE_SIZE!=0))goto inv;
+	if(mm_phy_is_initialized()&&mm_phy_range_nomap(phys,len)){
+		errno=EACCES;
+		return 0;
+	}
 	uintn_t pks=(uintn_t)image_phy_start;
 	uintn_t vks=(uintn_t)image_virt_start;
 	uintn_t kl=(uintn_t)&kernel_end-(uintn_t)&kernel_start;

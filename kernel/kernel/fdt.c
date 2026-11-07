@@ -38,11 +38,12 @@ void kernel_check_fdt(void){
 	char buff[32];
 	const char*str;
 	int ret,len;
-	if(!fdt_virt_address&&fdt_phy_address){
+	bool remap=!fdt_virt_address&&fdt_phy_address;
+	if(remap){
 		uintn_t phys=(uintn_t)fdt_phy_address;
 		uintn_t base=round_down(phys,PAGE_SIZE);
 		size_t offset=phys-base;
-		size_t map_size=round_up(offset+SIZE_2MB,PAGE_SIZE);
+		size_t map_size=round_up(offset+sizeof(struct fdt_header),PAGE_SIZE);
 		uintn_t addr=mm_map_kernel_phy_block(
 			base,map_size,MEM_KERNEL,
 			(memory_map_flags){.num=MEM_FLAG_READABLE}
@@ -55,6 +56,12 @@ void kernel_check_fdt(void){
 	PANIC_IF(ret!=0,"Invalid device tree: %s",fdt_strerror(ret));
 	size_t size=fdt_totalsize(fdt_virt_address);
 	PANIC_IF((size<=0||size>0x200000),"Invalid device tree size %zu bytes",size);
+	if(remap){
+		uintn_t addr=mm_map_kernel_phy_mem((uintn_t)fdt_phy_address,size,MEM_KERNEL,
+			(memory_map_flags){.num=MEM_FLAG_READABLE});
+		PANIC_IF(!addr,"Remap fdt body failed: %s",strerr);
+		fdt_virt_address=(void*)addr;
+	}
 	log_debug(
 		"Device Tree: 0x%"FMT_HS" size %s (0x%"FMT_HS" / %"FMT_S" bytes)",
 		(size_t)fdt_phy_address,readable_float(buff,size),size,size

@@ -123,6 +123,7 @@ struct device_mem{
 	uint64_t base;
 	uint64_t real;
 	uint64_t length;
+	void*mapping;
 };
 #define HAVE_device_mem
 #endif

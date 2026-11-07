@@ -42,6 +42,7 @@ class Groups(unittest.TestCase):
 
     def test_aliases(self):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
+                            ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
                             ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '

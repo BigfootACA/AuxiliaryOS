@@ -26,11 +26,13 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/bus/bus.h>
 
 static void device_mem_free_rec(device_mem*f){
 	if(unlikely(!f))return;
 	device_mem_free_rec(f->next);
+	if(f->mapping)vfree(f->mapping);
 	free(f);
 }
 
@@ -103,6 +105,8 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 			return NULL;
 		}
 		mem->base=virt;
+		if(virt>=VIRT_VMALLOC_START&&virt<VIRT_VMALLOC_END)
+			mem->mapping=(void*)(uintptr_t)round_down(virt,PAGE_SIZE);
 	}
 	*start=mem,errno=0;
 	return mem;
@@ -122,6 +126,7 @@ int device_mem_remove_locked(device*dev,uintptr_t base){
 	))))EXRET(ENOENT);
 	if(target==dev->res)dev->res=target->next;
 	else if(prev)prev->next=target->next;
+	if(target->mapping)vfree(target->mapping);
 	free(target);
 	RET(0);
 }

@@ -205,6 +205,8 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
 				unsigned pri;
 				if(!active[k])continue;
 				pri=mem_type_priority(ents[k].type);
+				/* Ordinary reservations cannot restore a no-map alias. */
+				if(ents[k].flags.bits.nomap)pri=mem_type_priority(MEM_RESERVED)+1U;
 				/*
 				 * Ties go to the later entry: a range added
 				 * after another one that claims the same
@@ -322,6 +324,22 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 	return conflict;
 }
 
+bool mm_phy_range_nomap(uintn_t base,size_t len){
+	bool nomap=false;
+	if(!len||len>UINTN_MAX-base)return false;
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	for(size_t i=0;i<phy_map_count;i++){
+		if(phy_map[i].base>=base+len)break;
+		if(phy_map[i].base+phy_map[i].size>base&&phy_map[i].flags.bits.nomap){
+			nomap=true;
+			break;
+		}
+	}
+	spinlock_unlock(&map_lock);
+	return nomap;
+}
+
 size_t mm_get_phy_map_count(void){
 	size_t n;
 	spinlock_lock(&map_lock);
@@ -390,8 +408,18 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	if(likely(mem_map_initialized))normalize_locked();
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
-	// the mapping is the caller's range, not whatever it normalized into
-	if(mem_map_initialized&&update_mmu)mm_mmu_update(item);
+	if(mem_map_initialized&&update_mmu){
+		memory_map mapped;
+		uint64_t end=item->base+item->size;
+		for(size_t i=0;mm_get_phy_map_item(&mapped,MEM_UNKNOWN,i);i++){
+			if(mapped.base>=end)break;
+			uint64_t start=MAX(mapped.base,item->base);
+			uint64_t limit=MIN(mapped.base+mapped.size,end);
+			if(start>=limit)continue;
+			mapped.base=start,mapped.size=limit-start;
+			mm_mmu_update(&mapped);
+		}
+	}
 	return 0;
 }
 

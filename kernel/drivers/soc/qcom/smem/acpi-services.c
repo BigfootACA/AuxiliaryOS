@@ -4,6 +4,7 @@
 #ifndef ACPI_DT_HOST
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/page.h>
 #include<kernel/soc/qcom/smem.h>
 
@@ -52,15 +53,15 @@ static int chip_family(void*context,uint32_t*family){
 static int boot_device(void*context,uint32_t*flash){
 	(void)context;
 	if(fdt_node_check_compatible(fdt_virt_address,0,"qcom,sm8750"))return ENOENT;
-	uintn_t virt=mm_map_kernel_phy_mem(SHARED_IMEM_SM8750,PAGE_SIZE,MEM_MMIO,(memory_map_flags){.num=MEM_FLAG_RO});
-	if(!virt)return ENOMEM;
-	const volatile uint32_t*cookie=(const volatile uint32_t*)virt;
+	void*mapping=vmap_phys(SHARED_IMEM_SM8750,PAGE_SIZE,MEM_MMIO,(memory_map_flags){.num=MEM_FLAG_RO});
+	if(!mapping)return ENOMEM;
+	const volatile uint32_t*cookie=mapping;
 	int error=ENOENT;
 	if(cookie[0]==SHARED_IMEM_MAGIC&&cookie[SHARED_IMEM_VERSION_OFFSET/4]>=SHARED_IMEM_VERSION){
 		*flash=cookie[SHARED_IMEM_BOOT_DEVICE_OFFSET/4];
 		error=0;
 	}
-	mm_unmap_virt(virt,PAGE_SIZE);
+	vfree(mapping);
 	return error;
 }
 

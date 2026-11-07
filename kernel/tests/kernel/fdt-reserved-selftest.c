@@ -8,10 +8,46 @@
 #include<stdio.h>
 #include<errno.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/of.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/core/log.h>
 #include<libfdt.h>
+#ifdef __aarch64__
+#include<mmu.h>
+#endif
 
 static unsigned passed,failed;
+static bool early_enabled;
+static uintn_t early_alias,early_physical;
+
+static void early_mapping(cmdline_argument*argument){
+	(void)argument;
+	int parent,node;
+	memory_map item;
+	if(!early_enabled||mm_phy_is_initialized()||
+	   !fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return;
+	fdt_for_each_subnode(node,fdt_address,parent){
+		if(!mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
+		early_physical=item.base;
+		early_alias=mm_map_kernel_phy_mem(item.base+1,PAGE_SIZE,MEM_RESERVED,
+			(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
+		break;
+	}
+}
+
+REGISTER_CMDLINE(nomap_fixture){
+	.key="nomap_fixture",
+	.type=cmd_cb_bool,
+	.target.boolean=&early_enabled,
+	.val_len=sizeof(early_enabled),
+	.callback.func=early_mapping,
+};
 
 static void check(bool success,const char*description){
 	if(success)passed++;
@@ -65,6 +101,135 @@ out:
 	fdt_clear_reserved_allocs(tree);
 	free(tree);
 	return r;
+}
+
+static int reservation_mapping(void){
+	fdt tree=zalloc(4096);
+	memory_map item,entries[3];
+	const fdt64_t reg[]={cpu_to_fdt64(0xc2000001),cpu_to_fdt64(4096)};
+	const fdt64_t range[]={cpu_to_fdt64(0xc2000000),cpu_to_fdt64(0x400000)};
+	int node,r=EIO;
+	if(!tree)return ENOMEM;
+	if((node=reserved_tree(tree,2,4096))<0||
+	   fdt_setprop(tree,node,"reg",reg,sizeof(reg)))goto out;
+	check(mm_fdt_reserved_map(tree,node,0,&item)&&item.type==MEM_RESERVED&&
+	      item.base==0xc2000000&&item.size==2*PAGE_SIZE&&
+	      !(item.flags.num&MEM_FLAG_NOMAP),
+	      "ordinary reservation retains a cacheable linear mapping");
+	if(fdt_setprop(tree,node,"no-map",NULL,0))goto out;
+	check(mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
+	      "static no-map reservation excludes both boundary pages");
+	if(fdt_delprop(tree,node,"reg")||fdt_setprop_u64(tree,node,"size",PAGE_SIZE)||
+	   fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range))||
+	   !fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE))goto out;
+	check(mm_fdt_reserved_map(tree,node,0,&item)&&item.base==0xc2200000&&
+	      item.size==PAGE_SIZE&&(item.flags.num&MEM_FLAG_NOMAP),
+	      "dynamic no-map reservation retains the allocator placement");
+	if(fdt_delprop(tree,node,"alloc-ranges"))goto out;
+	fdt_clear_reserved_allocs(tree);
+	uint64_t base,length,size,alignment;
+	check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment)&&
+	      !base&&length==UINT64_MAX&&size==PAGE_SIZE&&
+	      !fdt_get_reserved_alloc(tree,node,1,NULL,NULL,NULL,NULL),
+	      "a size-only reservation can allocate from any available RAM");
+	check(fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE)&&
+	      mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
+	      "size-only dynamic no-map allocations retain their mapping policy");
+	entries[0]=(memory_map){.base=0xc2000000,.size=4*PAGE_SIZE,.type=MEM_AVAILABLE,.flags.num=MEM_FLAG_RW};
+	entries[1]=(memory_map){.base=0xc2001000,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW|MEM_FLAG_NOMAP};
+	entries[2]=(memory_map){.base=0xc2001000,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW};
+	check(mm_phy_map_normalize(entries,3,3)==3&&(entries[1].flags.num&MEM_FLAG_NOMAP),
+	      "overlapping ordinary reservations cannot restore a no-map alias");
+	r=0;
+out:
+	fdt_clear_reserved_allocs(tree);
+	free(tree);
+	return r;
+}
+
+static void linear_mapping(void){
+#ifdef __aarch64__
+	void*pages=mm_mem_alloc_pages(3);
+	if(!pages){check(false,"allocate owned RAM for no-map mapping checks");return;}
+	uintn_t physical=mm_virt_to_phys((uintn_t)pages)+PAGE_SIZE;
+	memory_map item={.base=physical,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW|MEM_FLAG_NOMAP};
+	uint8_t level;
+	mm_mmu_update(&item);
+	check(!mmu_lookup_map(mm_phys_to_virt(physical),&level),
+	      "no-map removes the kernel linear alias");
+	check(!mmu_lookup_map_in((void*)mm_phys_to_virt((uintn_t)mmu_linear_table),physical,&level),
+	      "no-map removes the identity alias");
+	check(mmu_lookup_map(mm_phys_to_virt(physical-PAGE_SIZE),&level)&&
+	      mmu_lookup_map(mm_phys_to_virt(physical+PAGE_SIZE),&level),
+	      "excluding a page preserves its mapped neighbours");
+	void*alias=vmap_phys(physical,PAGE_SIZE,MEM_RESERVED,(memory_map_flags){.num=MEM_FLAG_RW});
+	check(alias&&mmu_lookup_map((uintn_t)alias,&level),
+	      "a driver can explicitly map no-map RAM outside the linear window");
+	if(alias)vfree(alias);
+	mm_mmu_update(&item);
+	check(!mmu_lookup_map(mm_phys_to_virt(physical),&level),
+	      "excluding an already unmapped page tolerates sparse holes");
+	item.flags.num=MEM_FLAG_RW;
+	mm_mmu_update(&item);
+	table_desc*entry=mmu_lookup_map(mm_phys_to_virt(physical),&level);
+	check(entry&&entry->block.mair_index==MAIR_INDEX_WRITE_BACK,
+	      "ordinary reserved RAM uses normal write-back memory");
+	mm_mem_free(pages);
+#endif
+}
+
+static void boot_reservations(void){
+	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+#ifdef __aarch64__
+	uint8_t early_level;
+	bool alias=early_alias>=VIRT_VMALLOC_START&&early_alias<VIRT_VMALLOC_END;
+	check(alias&&mmu_lookup_map(early_alias,&early_level)&&
+	      !mmu_lookup_map(mm_phys_to_virt(early_physical),&early_level),
+	      "early resources retain explicit aliases across physical memory initialization");
+	if(alias)vfree((void*)(uintptr_t)round_down(early_alias,PAGE_SIZE));
+	early_alias=0;
+#endif
+	int parent=fdt_path_offset(fdt_address,"/reserved-memory"),node;
+	if(parent<0){check(false,"find boot reservation fixture");return;}
+	fdt_for_each_subnode(node,fdt_address,parent){
+		memory_map expected,actual;
+		if(!mm_fdt_reserved_map(fdt_address,node,0,&expected)){
+			check(false,"resolve boot reservation fixture placement");
+			continue;
+		}
+		check(mm_lookup_phy_map_item(&actual,expected.base)&&actual.type==MEM_RESERVED&&
+		      actual.flags.bits.nomap==expected.flags.bits.nomap&&
+		      !mm_physical_managed(expected.base,expected.size),
+		      "boot scanner reserves fixture RAM with its no-map policy");
+#ifdef __aarch64__
+		uint8_t level;
+		for(uint64_t at=expected.base;at<expected.base+expected.size;at+=PAGE_SIZE){
+			table_desc*entry=mmu_lookup_map(mm_phys_to_virt(at),&level);
+			check(expected.flags.bits.nomap?!entry:entry&&entry->block.mair_index==MAIR_INDEX_WRITE_BACK,
+			      "boot page tables match every reserved fixture page");
+		}
+		if(!expected.flags.bits.nomap)continue;
+		check(!mm_map_kernel_phy_block(expected.base,PAGE_SIZE,MEM_RESERVED,
+		      (memory_map_flags){.num=MEM_FLAG_RW})&&errno==EACCES,
+		      "direct-map requests cannot recreate a no-map alias");
+		driver drv={.features.translatable=true},bus_driver={.type=DRIVER_BUS};
+		device bus={.driver=&bus_driver,.status=DEVICE_STARTED};
+		device dev={.id="nomap-test",.driver=&drv,.parent=&bus};
+		device_mem*resource=device_mem_add_locked(&dev,expected.base+1,expected.size-2);
+		check(resource&&resource->mapping&&
+		      !mmu_lookup_map(mm_phys_to_virt(expected.base),&level),
+		      "device resources map no-map RAM without recreating a linear alias");
+		if(resource){
+			uintn_t alias=resource->base;
+			device_retranslate_locked(&dev);
+			check(resource->base==alias&&mmu_lookup_map(alias,&level),
+			      "unchanged bus translation preserves a driver's cached alias");
+			alias=resource->base;
+			check(!device_mem_remove_locked(&dev,alias)&&!mmu_lookup_map(alias,&level),
+			      "removing a device resource releases its explicit alias");
+		}
+#endif
+	}
 }
 
 static int reserved_selftest(void){
@@ -133,6 +298,9 @@ static int reserved_selftest(void){
 		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject overflowing fixed allocations");
 	}
 	r=many_allocations();
+	if(!r)r=reservation_mapping();
+	if(!r)linear_mapping();
+	if(!r)boot_reservations();
 	if(!r&&failed)r=EIO;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct reserved-memory fixture");

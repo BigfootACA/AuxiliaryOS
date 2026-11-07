@@ -16,6 +16,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/bus/bus.h>
@@ -79,6 +80,7 @@ void device_retranslate_locked(device*dev){
 		}
 		int r=bus_call_translate_locked(bus,mem->real,&phys);
 		if(unlikely(r!=0))continue;
+		if(mem->mapping&&mm_virt_to_phys((uintn_t)mem->base)==phys)continue;
 		identity=phys==mem->real&&mem->real<=UINTN_MAX-VIRT_MEMORY_START&&
 			mem->base==VIRT_MEMORY_START+(uintn_t)mem->real;
 		if(identity)continue;
@@ -87,7 +89,11 @@ void device_retranslate_locked(device*dev){
 			dev_err(dev,"remap device memory 0x%"FMT_H64" failed: %s",mem->real,strerr);
 			continue;
 		}
+		void*old_mapping=mem->mapping;
 		mem->base=virt;
+		mem->mapping=virt>=VIRT_VMALLOC_START&&virt<VIRT_VMALLOC_END?
+			(void*)(uintptr_t)round_down(virt,PAGE_SIZE):NULL;
+		if(old_mapping)vfree(old_mapping);
 	}while((mem=mem->next));
 }
 spinlock_lock_func_void(

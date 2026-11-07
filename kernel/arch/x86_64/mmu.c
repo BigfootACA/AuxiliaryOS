@@ -255,6 +255,7 @@ int mm_unmap_virt(uintn_t virt,size_t len){
 uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	if(!virtual_mode())return phys;
 	if(phys>=VIRT_MEMORY_SIZE||len>VIRT_MEMORY_SIZE-phys){SETERR(ERANGE);return 0;}
+	if(mm_phy_is_initialized()&&mm_phy_range_nomap(phys,len)){SETERR(EACCES);return 0;}
 	uintn_t virt=mm_phys_to_virt(phys);
 	int r=mm_map_virt_to_phy(virt,phys,len,type,flags);
 	if(r){SETERR(r);return 0;}
@@ -262,6 +263,14 @@ uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map
 }
 
 void mm_mmu_update(memory_map*item){
+	if(item->flags.bits.nomap){
+		uintn_t virt=mm_phys_to_virt(item->base);
+		size_t size=virt==UINTN_MAX?0:MIN(item->size,VIRT_MEMORY_SIZE-item->base);
+		int r=size?mm_unmap_virt(virt,size):0;
+		if(!r&&virt!=item->base)r=mm_unmap_virt(item->base,item->size);
+		PANIC_IF(r,"cannot exclude no-map range 0x%"FMT_H64,item->base);
+		return;
+	}
 	if(item->base==(uintn_t)image_phy_start&&item->size==(size_t)(kernel_end-kernel_start))return;
 	PANIC_IF(!mm_map_kernel_phy_block(item->base,item->size,item->type,item->flags),
 		"cannot map physical range 0x%"FMT_H64,item->base);

@@ -10,6 +10,7 @@
 
 #define TAG "mmu"
 #include"mmu-private.h"
+#include<arch/arm64/mmu-upper.h>
 #include<kernel/mm/inventory-capture.h>
 
 spinlock arm64_kernel_mapping_lock=spinlock_initiator;
@@ -105,6 +106,14 @@ void mm_mmu_update(memory_map*item){
 	int r;
 	uintn_t virt;
 	if(unlikely(!item))return;
+	if(item->flags.bits.nomap){
+		virt=mm_phys_to_virt(item->base);
+		size_t size=virt==UINTN_MAX?0:MIN(item->size,VIRT_MEMORY_SIZE-item->base);
+		r=size?mmu_unmap_virt_sparse(arm64_mmu_kernel_root(),virt,size):0;
+		if(!r)r=mmu_unmap_virt_sparse((void*)mm_phys_to_virt((uintn_t)mmu_linear_table),item->base,item->size);
+		PANIC_IF(r,"cannot exclude no-map range 0x%"FMT_H64": %s",item->base,strerror(r));
+		return;
+	}
 	virt=mm_map_kernel_phy_block(item->base,item->size,item->type,item->flags);
 	if(virt==0)log_error("map 0x%"FMT_HN" failed: %s",item->base,strerr);
 	virt=mm_phys_to_virt((uintn_t)mmu_linear_table);
@@ -407,7 +416,7 @@ void arm64_mmu_fill_block_flags(
 			tmp.block.unpriv_noexec=type!=MEM_USER_CODE;
 		break;
 		case MEM_RESERVED:
-			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;
+			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
 			tmp.block.accessible=true;
 			tmp.block.unpriv_access=false;
 			tmp.block.unpriv_noexec=true;

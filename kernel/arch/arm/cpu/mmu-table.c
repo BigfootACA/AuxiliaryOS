@@ -218,7 +218,7 @@ static void mmu_item_fill_block_flags(
 			tmp.block.unpriv_noexec=type!=MEM_USER_CODE;
 		break;
 		case MEM_RESERVED:
-			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;
+			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
 			tmp.block.accessible=true;
 			tmp.block.unpriv_access=false;
 			tmp.block.unpriv_noexec=true;
@@ -418,7 +418,8 @@ static int unmap_level(
 	mmu_table*table,
 	virt_addr_desc*virt,
 	size_t*len,
-	uint8_t level
+	uint8_t level,
+	bool sparse
 ){
 	int r;
 	size_t i,block;
@@ -430,12 +431,17 @@ static int unmap_level(
 	index=virt_level_index(*virt,level);
 	if(unlikely(index>VIRT_LEVEL_INDEX_MAX))RET(ERANGE);
 	desc=&table->entry[index];
-	if(unlikely(!desc->valid))RET(EFAULT);
+	if(unlikely(!desc->valid)){
+		if(!sparse)RET(EFAULT);
+		size_t span=MIN(*len,block-(virt->address&(block-1U)));
+		*len-=span,virt->address+=span;
+		RET(0);
+	}
 	if(desc->type==TABLE_DESC_TABLE&&level<MMU_LAST_LEVEL){
 		mmu_table*next=table_from_desc(desc);
 		if(unlikely(!next))RET(EFAULT);
 		while(*len>0&&virt_level_index(*virt,level)==index){
-			r=unmap_level(next,virt,len,level+1);
+			r=unmap_level(next,virt,len,level+1,sparse);
 			if(likely(r==0))continue;
 			return r;
 		}
@@ -449,7 +455,7 @@ static int unmap_level(
 	if((virt->address%block!=0||block>*len)&&level<MMU_LAST_LEVEL){
 		r=expand_block(desc,level);
 		if(unlikely(r!=0))return r;
-		return unmap_level(table,virt,len,level);
+		return unmap_level(table,virt,len,level,sparse);
 	}
 	if(*len<block)RET(EFAULT);
 	mmu_free_item_rec(desc,level);
@@ -457,7 +463,7 @@ static int unmap_level(
 	RET(0);
 }
 
-int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len){
+static int unmap_range(mmu_table*table,uint64_t virt,size_t len,bool sparse){
 	int r;
 	virt_addr_desc va;
 	uint64_t address_space=(uint64_t)UINT32_MAX+1;
@@ -469,9 +475,17 @@ int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len){
 	va.address=(uint32_t)virt;
 	while(len>0){
 		size_t old_len=len;
-		r=unmap_level(table,&va,&len,MMU_ROOT_LEVEL);
+		r=unmap_level(table,&va,&len,MMU_ROOT_LEVEL,sparse);
 		if(unlikely(r!=0))return r;
 		if(unlikely(len>=old_len))RET(EFAULT);
 	}
 	RET(0);
+}
+
+int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len){
+	return unmap_range(table,virt,len,false);
+}
+
+int mmu_unmap_virt_sparse(mmu_table*table,uint64_t virt,size_t len){
+	return unmap_range(table,virt,len,true);
 }

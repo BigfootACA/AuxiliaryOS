@@ -109,7 +109,7 @@ static void mm_fdt_add_fdt_reserved(fdt fdt){
 		if(has_initrd&&mm_fdt_is_initrd_reservation(initrd_start,initrd_end,addr,size))continue;
 		if(
 			mm_lookup_phy_map_item(&item,addr)&&
-			(item.type==MEM_MMIO||item.type==MEM_KERNEL)&&
+			item.type==MEM_KERNEL&&
 			item.base<=addr&&item.base+item.size>=addr+size
 		)continue;
 		ret=mm_add_phy_mem_simple(
@@ -129,18 +129,46 @@ static void mm_fdt_add_fdt_reserved(fdt fdt){
 	}
 }
 
-static int mm_fdt_reserve_region(int index,uint64_t addr,uint64_t size){
+static uint32_t mm_fdt_reserved_flags(fdt tree,int node){
+	return MEM_FLAG_RW|(fdt_getprop(tree,node,"no-map",NULL)?MEM_FLAG_NOMAP:0);
+}
+
+bool mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
+	uint64_t addr,size;
+	if(!item||!fdt_get_reserved_reg(tree,node,index,&addr,&size))return false;
+	if(addr+size>UINT64_MAX-(PAGE_SIZE-1U))return false;
+	memzero(item,sizeof(*item));
+	strlcpy(item->name,"fdt-rsv-reg",sizeof(item->name));
+	item->type=MEM_RESERVED;
+	item->base=round_down(addr,PAGE_SIZE);
+	item->size=round_up(addr+size,PAGE_SIZE)-item->base;
+	item->flags.num=mm_fdt_reserved_flags(tree,node);
+	return true;
+}
+
+bool mm_fdt_range_nomap(uintn_t base,size_t size){
+	int parent,node;
+	memory_map item;
+	if(!size||size>UINTN_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
+	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return false;
+	fdt_for_each_subnode(node,fdt_address,parent)
+		for(int index=0;mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
+			if(item.flags.bits.nomap&&item.base<base+size&&item.base+item.size>base)return true;
+	return false;
+}
+
+static int mm_fdt_reserve_region(int index,uint64_t addr,uint64_t size,uint32_t flags){
 	memory_map item;
 	int ret;
 	if(unlikely(size<=0))return EINVAL;
 	if(
 		mm_lookup_phy_map_item(&item,addr)&&
-		(item.type==MEM_MMIO||item.type==MEM_KERNEL)&&
+		item.type==MEM_KERNEL&&
 		item.base<=addr&&item.base+item.size>=addr+size
 	)return EEXIST;
 	ret=mm_add_phy_mem_simple(
 		"fdt-rsv-reg",MEM_RESERVED,addr,size,
-		MEM_FLAG_RW
+		flags
 	);
 	bool e=unlikely(ret!=0);
 	log_printf(
@@ -157,11 +185,11 @@ static int mm_fdt_reserve_region(int index,uint64_t addr,uint64_t size){
 
 static void mm_fdt_add_reserved_region(fdt fdt){
 	int rsv,r,i;
-	uint64_t addr,size;
+	memory_map item;
 	if((rsv=fdt_path_offset(fdt,"/reserved-memory"))<0)return;
 	if((r=fdt_first_subnode(fdt,rsv))>=0)do{
-		for(i=0;fdt_get_reserved_reg(fdt,r,i,&addr,&size);i++)
-			(void)mm_fdt_reserve_region(i,addr,size);
+		for(i=0;mm_fdt_reserved_map(fdt,r,i,&item);i++)
+			(void)mm_fdt_reserve_region(i,item.base,item.size,item.flags.num);
 	}while((r=fdt_next_subnode(fdt,r))>=0);
 }
 
@@ -169,7 +197,7 @@ static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint
 	memory_map item;
 	uint64_t end,low,high,candidate=0;
 	bool found=false;
-	if(!base||!length||start>UINT64_MAX-length)return false;
+	if(!base||!length||!size||size>UINT64_MAX-(PAGE_SIZE-1U)||start>UINT64_MAX-length)return false;
 	if(align<PAGE_SIZE)align=PAGE_SIZE;
 	size=round_up(size,PAGE_SIZE);
 	end=start+length;
@@ -205,7 +233,7 @@ void mm_fdt_alloc_reserved_memory(void){
 				log_warn("no free range for dynamic reserved memory %d",i);
 				continue;
 			}
-			if(mm_fdt_reserve_region(i,base,size)!=0){
+			if(mm_fdt_reserve_region(i,base,size,mm_fdt_reserved_flags(fdt_address,r))!=0){
 				log_warn("cannot reserve dynamic reserved memory at 0x%"FMT_H64,base);
 				continue;
 			}

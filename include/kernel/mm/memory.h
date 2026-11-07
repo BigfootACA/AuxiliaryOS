@@ -53,6 +53,7 @@ enum mem_type{
 #define MEM_FLAG_NONSECURE     0x00000020
 #define MEM_FLAG_NONSHARE      0x00000040
 #define MEM_FLAG_WRITE_THROUGH 0x00000080
+#define MEM_FLAG_NOMAP         0x00000800
 
 #if defined(HAVE_bool)&&!defined(_ASM_FILE)
 struct memory_map_bits{
@@ -67,6 +68,7 @@ struct memory_map_bits{
 	bool exported:1;
 	bool persistable:1;
 	bool combinable:1;
+	bool nomap:1;
 };
 #define HAVE_memory_map_bits
 #endif
@@ -121,10 +123,13 @@ extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
 // true when any live physical-map entry overlaps [base,base+len)
 extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
 extern int mm_check_boot_initrd(uintn_t base,size_t len);
+extern bool mm_phy_range_nomap(uintn_t base,size_t len);
+extern bool mm_fdt_range_nomap(uintn_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+/* No-map RAM gets a vmalloc alias; its aligned base is released with vfree(). */
 extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 /* Map an aligned externally owned physical range into the vmalloc window.
  * vfree() removes only the alias and never releases the backing pages. */
@@ -167,6 +172,9 @@ extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
 extern void mm_scan_memory_fdt(void);
 #if defined(HAVE_fdt)&&defined(HAVE_uintn_t)&&defined(HAVE_size_t)
 extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
+#endif
+#if defined(HAVE_fdt)&&defined(HAVE_memory_map)
+extern bool mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item);
 #endif
 extern void mm_fdt_alloc_reserved_memory(void);
 /* kernel/drivers/serial/ramoops-params.c: reserve a cmdline ramoops region

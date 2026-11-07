@@ -23,7 +23,7 @@ void mm_print_phy_map(void){
 	char buff[32],buf[1024];
 	memory_map item;
 	size_t size,i,nl=1,bl=1,el=1,sl=1,x;
-	log_debug("Physical memory map:");
+	log_info("Physical memory map:");
 	for(i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++){
 		nl=MAX(nl,strlen(item.name));
 		bl=MAX(bl,hexlen(item.base));
@@ -46,10 +46,10 @@ void mm_print_phy_map(void){
 		for(x=hexlen(item.size);x<sl;x++)strlcat(buf,"0",sizeof(buf)-1);
 		snlprintf(
 			buf,sizeof(buf)-1,
-			"%"FMT_H64" / %"FMT_U64" bytes / %s",
-			item.size,item.size,readable_float(buff,item.size)
+			"%"FMT_H64" / %"FMT_U64" bytes / %s nomap=%u",
+			item.size,item.size,readable_float(buff,item.size),item.flags.bits.nomap?1U:0U
 		);
-		log_print(LOG_DEBUG,buf);
+		log_print(LOG_INFO,buf);
 	}
 	size=mm_get_phy_type_size(MEM_AVAILABLE);
 	size+=mm_get_phy_type_size(MEM_HEAP);

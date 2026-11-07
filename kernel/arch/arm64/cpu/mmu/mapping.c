@@ -113,7 +113,8 @@ static int unmap_level(
 	mmu_table*table,
 	virt_addr_desc*virt,
 	size_t*len,
-	uint8_t level
+	uint8_t level,
+	bool sparse
 ){
 	int r;
 	size_t i;
@@ -124,12 +125,17 @@ static int unmap_level(
 	uint16_t index=virt_level_index(*virt,level);
 	if(unlikely(index>VIRT_LEVEL_INDEX_MAX))RET(ERANGE);
 	desc=&table->entry[index];
-	if(unlikely(!desc->valid))RET(EFAULT);
+	if(unlikely(!desc->valid)){
+		if(!sparse)RET(EFAULT);
+		size_t span=MIN(*len,block-(virt->address&(block-1U)));
+		*len-=span,virt->address+=span;
+		RET(0);
+	}
 	if(desc->type==TABLE_DESC_TABLE&&level<3){
 		mmu_table*next=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc->page));
 		if(unlikely(!next||next==(void*)UINTN_MAX))RET(EFAULT);
 		while((*len)>0&&virt_level_index(*virt,level)==index){
-			r=unmap_level(next,virt,len,level+1);
+			r=unmap_level(next,virt,len,level+1,sparse);
 			if(likely(r==0))continue;
 			return r;
 		}
@@ -139,10 +145,10 @@ static int unmap_level(
 		if(update)mmu_free_item_rec(desc,level);
 		cache_inv_data(table,sizeof(mmu_table));
 		RET(0);
-	}else if(block>*len&&level<3){
+	}else if((block>*len||virt->address%block)&&level<3){
 		r=expand_block(desc,level);
 		if(unlikely(r!=0))return r;
-		return unmap_level(table,virt,len,level);
+		return unmap_level(table,virt,len,level,sparse);
 	}else if(likely((*len)>=block)){
 		mmu_free_item_rec(desc,level);
 		*len-=block,virt->address+=block;
@@ -150,10 +156,11 @@ static int unmap_level(
 	}else RET(EFAULT);
 }
 
-int mmu_unmap_virt(
+static int unmap_range(
 	mmu_table*table,
 	uint64_t virt,
-	size_t len
+	size_t len,
+	bool sparse
 ){
 	virt_addr_desc va={.address=virt};
 	if(unlikely(len<=0))RET(EINVAL);
@@ -172,11 +179,19 @@ int mmu_unmap_virt(
 	bool physical=table==arm64_mmu_kernel_root();
 	if(physical)mm_inventory_write_begin();
 	else mm_inventory_update_begin();
-	r=unmap_level(table,&va,&len,0);
+	do r=unmap_level(table,&va,&len,0,sparse);while(!r&&len);
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 	return r;
+}
+
+int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len){
+	return unmap_range(table,virt,len,false);
+}
+
+int mmu_unmap_virt_sparse(mmu_table*table,uint64_t virt,size_t len){
+	return unmap_range(table,virt,len,true);
 }
 
 int mmu_early_init_table(void){

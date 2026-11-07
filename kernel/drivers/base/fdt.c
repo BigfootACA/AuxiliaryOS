@@ -209,17 +209,22 @@ bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*len
 	if(ac<1||ac>2||sc<1||sc>2)return false;
 	prop=fdt_getprop(fdt,off,"size",&len);
 	if(!prop||len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&requested,prop)||!requested)return false;
-	item=(ac+sc)*sizeof(fdt32_t);
-	prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
-	if(!prop||len<=0||len%item||index>=len/item)return false;
-	prop+=item*index;
-	if(!fdt_apply_cells(ac,&start,prop)||!fdt_apply_cells(sc,&span,prop+ac*sizeof(fdt32_t)))return false;
-	if(!span||start>UINT64_MAX-span)return false;
 	prop=fdt_getprop(fdt,off,"alignment",&len);
 	if(prop){
 		if(len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&align,prop))return false;
 		if(!align||(align&(align-1U)))return false;
 	}else if(len!=-FDT_ERR_NOTFOUND)return false;
+	item=(ac+sc)*sizeof(fdt32_t);
+	prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
+	if(!prop){
+		if(len!=-FDT_ERR_NOTFOUND||index)return false;
+		start=0,span=UINT64_MAX;
+	}else{
+		if(len<=0||len%item||index>=len/item)return false;
+		prop+=item*index;
+		if(!fdt_apply_cells(ac,&start,prop)||!fdt_apply_cells(sc,&span,prop+ac*sizeof(fdt32_t)))return false;
+		if(!span||start>UINT64_MAX-span)return false;
+	}
 	if(base)*base=start;
 	if(length)*length=span;
 	if(size)*size=requested;

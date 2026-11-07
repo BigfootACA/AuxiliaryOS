@@ -58,6 +58,13 @@ uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_f
 		return 0;
 	}
 	virt_len=round_up(span,PAGE_SIZE);
+	/* Early device resources precede the physical map scan. */
+	bool nomap=mm_phy_is_initialized()?mm_phy_range_nomap(virt_base,virt_len):
+		(type==MEM_MMIO||type==MEM_RESERVED)&&mm_fdt_range_nomap(virt_base,virt_len);
+	if(nomap){
+		void*alias=vmap_phys(virt_base,virt_len,type,flags);
+		return alias?(uintn_t)alias+virt_off:0;
+	}
 	/*
 	 * The first physical page is deliberately inaccessible in the linear
 	 * window as a null-address guard. A real MMIO device may still live there

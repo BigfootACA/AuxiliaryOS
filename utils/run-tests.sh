@@ -106,6 +106,7 @@ VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug ver
 VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
+VALID_GROUPS="$VALID_GROUPS nomap"
 
 validate_group_registry(){
 	local name base group found
@@ -226,6 +227,7 @@ group_runs_case(){
 	case "$name" in
 		nettools-smp2)group_runs_case nettools;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
+		nomap-smp1|nomap-smp4)group_runs_case nomap;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
@@ -480,6 +482,7 @@ run_case(){
 		nettools|nettools-smp2)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
+	case "$name" in nomap-*)memory=1024;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
@@ -487,6 +490,13 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
+	case "$name" in nomap-*)
+		if ! sh "$TOPDIR/utils/reserved-memory-fixture.sh" "$dtb";then
+			echo "FAIL $name: cannot prepare reserved-memory fixture"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi;;
+	esac
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	case "$args" in
@@ -1076,6 +1086,17 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
+
+for cpus in 1 4;do
+	queue_case "nomap-smp$cpus" "$cpus" yes \
+		"loglevel=6 nomap_fixture driver_selftest=fdt-reserved kernel_only_test"
+done
+flush_cases
+for cpus in 1 4;do
+	expect_in "nomap-smp$cpus" "$LOGDIR/nomap-smp$cpus.log" \
+		'reserved memory self test done: [1-9][0-9]* passed, 0 failed' \
+		"reserved memory respects no-map and retains ordinary cacheable RAM"
+done
 
 if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
