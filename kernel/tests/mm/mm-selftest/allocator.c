@@ -28,6 +28,7 @@ void check(bool ok,const char*what){
 
 void test_alloc(void){
 	void*a;
+	void *overflow;
 	// a zero sized request has no valid answer here, it must be rejected
 	check(mm_mem_alloc(0)==NULL,"mm_mem_alloc(0) rejected");
 	/*
@@ -41,6 +42,10 @@ void test_alloc(void){
 	// round_up() only works for powers of two
 	check(mm_mem_alloc_align(24,64)==NULL,"non power of two alignment rejected");
 	check(mm_mem_alloc_align(0,64)==NULL,"zero alignment rejected");
+	overflow = calloc(SIZE_MAX, SIZE_MAX);
+	check(!overflow, "calloc rejects multiplication overflow");
+	if (overflow)
+		free(overflow);
 	if((a=mm_mem_alloc(64))){
 		memset(a,0xAB,64);
 		mm_mem_free(a);

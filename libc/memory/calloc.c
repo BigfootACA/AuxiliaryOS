@@ -5,5 +5,9 @@
 #include<stdlib.h>
 
 weak_func void*calloc(size_t nmemb,size_t size){
+	if (size && nmemb > SIZE_MAX / size) {
+		errno = ENOMEM;
+		return NULL;
+	}
 	return zalloc(size*nmemb);
 }
