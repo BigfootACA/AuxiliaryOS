@@ -125,6 +125,57 @@ out:
 	free(regs);
 }
 
+static void test_dwc3_global_lpm(void)
+{
+	static const struct {
+		uint32_t id;
+		uint32_t expected;
+	} cases[] = {
+		{ 0x5533240a, 0 },
+		{ 0x5533250a, 0 },
+		{ 0x5533289a, 0 },
+		{ 0x5533290a, BIT(24) },
+		{ 0x5533300a, BIT(24) | BIT(31) },
+		{ 0x33313130, BIT(24) | BIT(31) },
+		{ 0x33323130, BIT(24) | BIT(31) },
+	};
+	void *storage = zalloc(1024);
+	fdt tree = storage;
+	fdt holder = tree;
+	device dev = { .of = { .fdt = &holder } };
+	uint8_t *registers = zalloc(DWC3_GSNPSID + sizeof(uint32_t));
+	uint32_t original = 0x1808;
+
+	check(registers && storage, "allocate native global-control registers and properties");
+	if (!registers || !storage)
+		goto out;
+	if (fdt_create_empty_tree(tree, 1024))
+		goto out;
+	dev.of.node = fdt_path_offset(tree, "/");
+	for (unsigned int quirks = 0; quirks < 2; quirks++) {
+		check(usb_role_test_bool(tree, dev.of.node,
+					 "snps,dis-tx-ipgap-linecheck-quirk", quirks) &&
+		      usb_role_test_bool(tree, dev.of.node,
+					 "snps,parkmode-disable-ss-quirk", quirks),
+		      "set global-control quirk properties independently of L1 support");
+		for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+			uint32_t expected = original | cases[i].expected;
+
+			if (quirks && cases[i].id != 0x5533240a)
+				expected |= DWC3_GUCTL1_TX_IPGAP_DIS |
+					DWC3_GUCTL1_PARKMODE_DISABLE_SS;
+			mmio_write32(registers + DWC3_GSNPSID, cases[i].id);
+			mmio_write32(registers + DWC3_GUCTL1, original);
+			dwc3_setup_global_control(&dev, registers);
+			check(mmio_read32(registers + DWC3_GUCTL1) == expected,
+			      "preserve full global-control policy at each revision boundary");
+		}
+	}
+out:
+	free(registers);
+	free(storage);
+}
+
 void test_usb_role_binding(void){
 	usb_role_test_state state={.role=USB_ROLE_NONE,.orientation=1};
 	usb_role_switch_desc desc={
@@ -147,6 +198,7 @@ void test_usb_role_binding(void){
 	int wrapper_node;
 	int dwc3_node;
 	int r;
+	test_dwc3_global_lpm();
 	if(unlikely(!storage)){
 		check(false,"allocate the DWC3 legacy-role FDT");
 		return;

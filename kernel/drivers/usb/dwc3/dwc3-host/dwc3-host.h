@@ -68,6 +68,8 @@
 #define DWC3_GHWPARAMS0_MODE_DRD        2U
 #define DWC3_GUCTL1_TX_IPGAP_DIS        BIT(28)
 #define DWC3_GUCTL1_PARKMODE_DISABLE_SS BIT(17)
+#define DWC3_GUCTL1_DEV_L1_EXIT_BY_HW    BIT(24)
+#define DWC3_GUCTL1_DEV_DECOUPLE_L1L2_EVT BIT(31)
 #define DWC31_REVISION_190A             0x3139302aU
 
 #define DWC3_USB2_MAX_PORTS             15
@@ -112,6 +114,7 @@ extern int dwc3_qcom_port_l2_status(
 );
 extern void dwc3_qcom_update_ports(dwc3_host*host);
 extern int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role);
+extern void dwc3_setup_global_control(device *dev, uint8_t *base);
 extern bool dwc3_role_soft_reset_required(const dwc3_host*host,usb_role role);
 extern usb_role dwc3_clamp_role(usb_role core_role,usb_role requested);
 extern int dwc3_get_initial_role(

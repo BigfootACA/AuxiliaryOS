@@ -151,12 +151,37 @@ static int dwc3_device_soft_reset(device*dev,uint8_t*base,size_t length){
 	return ETIMEDOUT;
 }
 
+void dwc3_setup_global_control(device *dev, uint8_t *base)
+{
+	uint32_t id = mmio_read32(base + DWC3_GSNPSID);
+	unsigned int revision = id & 0xffffU;
+	bool classic = (id >> 16) == 0x5533U;
+	bool dis_ipgap = dwc3_of_bool(dev, "snps,dis-tx-ipgap-linecheck-quirk");
+	bool disable_park = dwc3_of_bool(dev, "snps,parkmode-disable-ss-quirk");
+	uint32_t value;
+
+	if (classic && revision < 0x250aU)
+		return;
+	value = mmio_read32(base + DWC3_GUCTL1);
+
+	/* Let queued transfers leave L1 without a software remote wakeup. */
+	if (!classic || revision >= 0x290aU)
+		value |= DWC3_GUCTL1_DEV_L1_EXIT_BY_HW;
+	if (!classic || revision >= 0x300aU)
+		value |= DWC3_GUCTL1_DEV_DECOUPLE_L1L2_EVT;
+	if (dis_ipgap)
+		value |= DWC3_GUCTL1_TX_IPGAP_DIS;
+	if (disable_park)
+		value |= DWC3_GUCTL1_PARKMODE_DISABLE_SS;
+	mmio_write32(base + DWC3_GUCTL1, value);
+}
+
 int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role){
 	unsigned usb2_ports,usb3_ports;
 	uint32_t gctl;
 	char*phy_type;
 	bool utmi=false,utmi_wide=false;
-	bool dis_lpm,dis_freeclk,dis_rxdet,dis_phy_power,dis_ipgap,disable_park,disable_clk_gating;
+	bool dis_lpm, dis_freeclk, dis_rxdet, dis_phy_power, disable_clk_gating;
 	if(unlikely(!dev||!base))return EINVAL;
 	dev_verbose(dev,"prepare core: base=%p length=0x%zx role=%s",base,length,usb_role_string(initial_role));
 	if(length<DWC3_GUSB3PIPECTL(0)+4U||!dwc3_valid_id(mmio_read32(base+DWC3_GSNPSID)))RET(ENODEV);
@@ -172,8 +197,6 @@ int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_rol
 	dis_freeclk=dwc3_of_bool(dev,"snps,dis-u2-freeclk-exists-quirk");
 	dis_rxdet=dwc3_of_bool(dev,"snps,dis_rxdet_inp3_quirk");
 	dis_phy_power=dwc3_of_bool(dev,"snps,dis-del-phy-power-chg-quirk");
-	dis_ipgap=dwc3_of_bool(dev,"snps,dis-tx-ipgap-linecheck-quirk");
-	disable_park=dwc3_of_bool(dev,"snps,parkmode-disable-ss-quirk");
 	disable_clk_gating=dwc3_of_bool(dev,"snps,disable-clk-gating")||dwc3_of_bool(dev,"snps,disable_clk_gating");
 	CHKRET(dwc3_get_num_ports(base,length,&usb2_ports,&usb3_ports));
 	dev_verbose(dev,"prepare core: ports usb2=%u usb3=%u",usb2_ports,usb3_ports);
@@ -231,12 +254,7 @@ int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_rol
 			value&=~DWC3_GUSB3PIPECTL_DEPOCHANGE;
 		mmio_write32(base+DWC3_GUSB3PIPECTL(i),value);
 	}
-	if(dis_ipgap||disable_park){
-		uint32_t value=mmio_read32(base+DWC3_GUCTL1);
-		if(dis_ipgap)value|=DWC3_GUCTL1_TX_IPGAP_DIS;
-		if(disable_park)value|=DWC3_GUCTL1_PARKMODE_DISABLE_SS;
-		mmio_write32(base+DWC3_GUCTL1,value);
-	}
+	dwc3_setup_global_control(dev, base);
 	return 0;
 }
 
