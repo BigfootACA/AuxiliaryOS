@@ -22,6 +22,7 @@ static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 	uint32_t cur=dir->start,at=0,next;
 	int r;
 	if(unlikely(!fat_cluster_valid(sb,cur)))RET(EIO);
+	if(unlikely((uint64_t)ordinal>=sb->data_clusters))RET(ELOOP);
 	if(dir->dir_start==dir->start&&dir->dir_chains==sb->chains&&
 		fat_cluster_valid(sb,dir->dir_cluster)&&dir->dir_ordinal<=ordinal)
 		cur=dir->dir_cluster,at=dir->dir_ordinal;
@@ -226,6 +227,10 @@ static int scan_dir(fat_node*dir,const char*want,size_t visible,fat_dirent*out){
 	bool have_lfn=false;
 	int r;
 	for(index=0;;index++){
+		if(!dir->root&&dir->sb->kind==FAT_KIND_32&&
+			(uint64_t)index>=(uint64_t)dir->sb->data_clusters*
+			dir->sb->bytes_per_sector*dir->sb->sectors_per_cluster/FAT_DIRENT_SIZE)
+			RET(ELOOP);
 		if(unlikely((r=fat_dir_slot_read(dir->sb,dir,index,raw))!=0))RET(r);
 		if(raw[0]==0)RET(ENOENT);
 		if(raw[0]==0xe5){

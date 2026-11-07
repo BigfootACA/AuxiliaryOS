@@ -32,6 +32,7 @@ extern size_t fat_test_failed;
 extern bool fat_test_check(bool ok,const char*what);
 extern void fat_test_disk_destroy(fat_test_disk*td);
 extern int fat_test_disk_init(fat_test_disk*td,fat_kind kind);
+extern int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_t value);
 extern int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount);
 extern int fat_test_mount_close(fat_test_mount*mount);
 extern int fat_test_create(file*root,const char*name,file**out);

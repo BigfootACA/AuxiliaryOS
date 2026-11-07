@@ -131,6 +131,17 @@ static int fat_test_set_image_entry(
 	return 0;
 }
 
+int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_t value){
+	uint8_t boot[BLOCK_SECTOR_SIZE];
+	uint16_t reserved;
+	uint32_t spf;
+	uint8_t fats;
+	if(!td||fat_test_image_io(td,0,boot,sizeof(boot),false))return EIO;
+	reserved=fat_get_le16(boot+14),fats=boot[16];
+	spf=kind==FAT_KIND_32?fat_get_le32(boot+36):fat_get_le16(boot+22);
+	return fat_test_set_image_entry(td,kind,reserved,spf,fats,cluster,value);
+}
+
 int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	uint8_t boot[BLOCK_SECTOR_SIZE],info[BLOCK_SECTOR_SIZE];
 	uint32_t total,spf;

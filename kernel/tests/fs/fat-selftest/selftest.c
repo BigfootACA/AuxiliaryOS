@@ -229,6 +229,53 @@ out:
 	return r;
 }
 
+static int fat_test_cycle(void){
+	fat_test_disk td={0};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	int r=0,close_r;
+	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
+	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
+	if((r=fat_test_mount_open(&td,&mount)))goto out;
+	if((r=file_lookup(mount.root,&fo,".",FILE_READ))!=0&&r!=EIO&&r!=ELOOP){
+		fat_test_check(false,"cyclic FAT directory is rejected before scanning");
+		r=EIO;
+	}
+	if(fo)file_unref(fo),fo=NULL;
+	close_r=fat_test_mount_close(&mount);
+	if(!r)r=close_r;
+out:
+	if(fo)file_unref(fo);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&td);
+	return r;
+}
+
+static int fat_test_bad_dotdot(void){
+	fat_test_disk td={0};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	uint8_t raw[32]={0};
+	fat_super*sb;
+	int r=0,close_r;
+	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open(&td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,3)))goto out;
+	if((r=fat_dir_slot_read(sb,mount.root->userdata,1,raw))!=0)goto out;
+	raw[0]='X',raw[1]='X';
+	if((r=fat_dir_slot_write(sb,mount.root->userdata,1,raw))!=0)goto out;
+	if((r=file_lookup(mount.root,&fo,".",FILE_READ))!=0&&r!=EIO&&r!=ELOOP)r=EIO;
+	if(fo)file_unref(fo),fo=NULL;
+	close_r=fat_test_mount_close(&mount);
+	if(!r)r=close_r;
+out:
+	if(fo)file_unref(fo);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&td);
+	return r;
+}
+
 static int fat_test_mount_smoke(
 	fat_kind kind,const char*mount_what,const char*remount_what
 ){
@@ -508,6 +555,10 @@ int fat_selftest(void){
 	fat_test_passed=fat_test_failed=0;
 	log_info("=== FAT self test start ===");
 	r12=fat_test_fat12_suite();
+	fat_test_check(fat_test_cycle()==EIO||fat_test_cycle()==ELOOP,
+		"FAT malformed directory chain cannot loop under the superblock lock");
+	fat_test_check(fat_test_bad_dotdot()==EIO||fat_test_bad_dotdot()==ELOOP,
+		"FAT malformed parent entries cannot be rewritten during relocation");
 	if(r12)log_error("FAT12 regression suite returned %s",strerror(r12));
 	fat_test_check(r12==0,"complete FAT12 file and directory regressions");
 	r16=fat_test_mount_smoke(FAT_KIND_16,"mount a synthetic FAT16 BPB","remount the persisted FAT16 image");
