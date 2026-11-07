@@ -12,6 +12,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<pthread.h>
 #include<sys/mman.h>
 #include<poll.h>
 #include<sys/stat.h>
@@ -235,8 +236,115 @@ struct clone_args{
 
 #define DIR_ "/tmp/ktest-syscall-linux"
 
+struct syscall_linux_dirent64{
+	unsigned long d_ino;
+	long d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+};
+
+typedef struct syscall_linux_xfer_case{
+	int operation;
+	int input;
+	int output;
+	off_t input_offset;
+	off_t output_offset;
+	size_t length;
+	volatile unsigned*ready;
+	volatile unsigned*go;
+	ssize_t result;
+}syscall_linux_xfer_case;
+
+enum{
+	SYSCALL_LINUX_SENDFILE,
+	SYSCALL_LINUX_COPY_FILE_RANGE,
+	SYSCALL_LINUX_SPLICE,
+};
+
+static void*syscall_linux_xfer_thread(void*arg){
+	syscall_linux_xfer_case*test=arg;
+	struct timespec pause={.tv_nsec=1000000};
+	__atomic_add_fetch(test->ready,1U,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(test->go,__ATOMIC_ACQUIRE))nanosleep(&pause,NULL);
+	switch(test->operation){
+		case SYSCALL_LINUX_SENDFILE:
+			test->result=syscall(NR_sendfile,(uintn_t)test->output,
+				(uintn_t)test->input,(uintn_t)&test->input_offset,test->length,0,0);
+			break;
+		case SYSCALL_LINUX_COPY_FILE_RANGE:
+			test->result=syscall(NR_copy_file_range,(uintn_t)test->input,
+				(uintn_t)&test->input_offset,(uintn_t)test->output,
+				(uintn_t)&test->output_offset,test->length,0);
+			break;
+		default:
+			test->result=syscall(NR_splice,(uintn_t)test->input,
+				(uintn_t)&test->input_offset,(uintn_t)test->output,
+				(uintn_t)&test->output_offset,test->length,0);
+			break;
+	}
+	return NULL;
+}
+
+static bool syscall_linux_xfer_bytes(int fd,char expected,size_t length){
+	char buffer[1024];
+	while(length){
+		size_t want=length<sizeof(buffer)?length:sizeof(buffer);
+		ssize_t got=read(fd,buffer,want);
+		if(got!=(ssize_t)want)return false;
+		for(size_t i=0;i<want;i++)if(buffer[i]!=expected)return false;
+		length-=want;
+	}
+	return true;
+}
+
+static void syscall_linux_xfer_race(int operation,int input,const char*first_path,
+	const char*second_path,size_t length){
+	int outputs[2]={-1,-1};
+	pthread_t threads[2];
+	bool started[2]={false,false};
+	volatile unsigned ready=0,go=0;
+	syscall_linux_xfer_case tests[2]={0};
+	char values[2]={'a','b'};
+	for(unsigned i=0;i<2;i++){
+		const char*path=i?second_path:first_path;
+		outputs[i]=open(path,O_CREAT|O_RDWR|O_TRUNC,0644);
+		if(outputs[i]<0)break;
+		tests[i]=(syscall_linux_xfer_case){
+			.operation=operation,.input=input,.output=outputs[i],
+			.input_offset=(off_t)(length*i),.length=length,
+			.ready=&ready,.go=&go,
+		};
+		if(pthread_create(&threads[i],NULL,syscall_linux_xfer_thread,&tests[i]))break;
+		started[i]=true;
+	}
+	bool created=started[0]&&started[1];
+	if(created){
+		struct timespec pause={.tv_nsec=1000000};
+		while(__atomic_load_n(&ready,__ATOMIC_ACQUIRE)<2)nanosleep(&pause,NULL);
+	}
+	__atomic_store_n(&go,1U,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<2;i++)if(started[i])pthread_join(threads[i],NULL);
+	if(!created||tests[0].result!=(ssize_t)length||tests[1].result!=(ssize_t)length)
+		printf("file transfer race %d: %ld/%ld bytes, expected %zu\n",
+			operation,(long)tests[0].result,(long)tests[1].result,length);
+	check(created&&tests[0].result==(ssize_t)length&&
+		tests[1].result==(ssize_t)length,
+		"positioned file transfer writers complete concurrently");
+	for(unsigned i=0;i<2;i++)if(outputs[i]>=0){
+		const char*path=i?second_path:first_path;
+		close(outputs[i]);
+		int verify=open(path,O_RDONLY);
+		bool valid=verify>=0&&syscall_linux_xfer_bytes(verify,values[i],length);
+		if(!valid)printf("file transfer race %d output %u is incomplete\n",operation,i);
+		check(valid,
+			"positioned file transfer leaves its own source range intact");
+		if(verify>=0)close(verify);
+	}
+}
+
 static void file_calls(void){
-	char a[128],b[128],c[128];
+	char a[128],b[128],c[128],d[128],e[128],f[128];
 	struct stat st;
 	struct statx stx;
 	struct timespec times[2]={{123,0},{456,0}};
@@ -247,7 +355,10 @@ static void file_calls(void){
 	snprintf(a,sizeof(a),"%s/a",DIR_);
 	snprintf(b,sizeof(b),"%s/b",DIR_);
 	snprintf(c,sizeof(c),"%s/c",DIR_);
-	unlink(a),unlink(b),unlink(c);
+	snprintf(d,sizeof(d),"%s/d",DIR_);
+	snprintf(e,sizeof(e),"%s/e",DIR_);
+	snprintf(f,sizeof(f),"%s/f",DIR_);
+	unlink(a),unlink(b),unlink(c),unlink(d),unlink(e),unlink(f);
 	fd=open(a,O_CREAT|O_RDWR|O_TRUNC,0644);
 	check(fd>=0,"create a regular file");
 	if(fd>=0)close(fd);
@@ -257,6 +368,8 @@ static void file_calls(void){
 		(uintn_t)times,0,0,0)==0,"utimensat sets both timestamps");
 	check(syscall(NR_utimensat_time64,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)a,
 		(uintn_t)times,0,0,0)==0,"utimensat_time64 sets both timestamps");
+	check(syscall(NR_utimensat,(uintn_t)fd,0,(uintn_t)times,0,0,0)==0,
+		"utimensat accepts a NULL path with a file descriptor");
 	check(stat(a,&st)==0&&st.st_atime==123&&st.st_mtime==456,
 		"stat sees the timestamps");
 	check(syscall(NR_statx,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)a,0,
@@ -291,7 +404,25 @@ static void file_calls(void){
 			"sendfile advances an explicit input offset");
 	}
 	close(fd),close(out);
-
+	{
+		int dir=open(DIR_,O_RDONLY|O_DIRECTORY);
+		char entries[512],first[128]={0};
+		ssize_t length=dir>=0?getdents64(dir,entries,sizeof(entries)):-1;
+		if(length>=(ssize_t)sizeof(struct syscall_linux_dirent64)){
+			struct syscall_linux_dirent64*entry=(void*)entries;
+			if(entry->d_reclen>=sizeof(*entry)+1&&entry->d_reclen<=(size_t)length)
+				strncpy(first,entry->d_name,sizeof(first)-1);
+		}
+		check(dir>=0&&first[0]&&lseek(dir,0,SEEK_SET)==0,
+			"seek a directory back to its first entry");
+		length=dir>=0?getdents64(dir,entries,sizeof(entries)):-1;
+		if(length>=(ssize_t)sizeof(struct syscall_linux_dirent64)){
+			struct syscall_linux_dirent64*entry=(void*)entries;
+			check(entry->d_reclen>=sizeof(*entry)+1&&entry->d_reclen<=(size_t)length&&
+				!strcmp(first,entry->d_name),"directory lseek resets the enumeration cursor");
+		}else check(false,"directory lseek resets the enumeration cursor");
+		if(dir>=0)close(dir);
+	}
 	fd=open(c,O_CREAT|O_RDWR|O_TRUNC,0644);
 	check(fd>=0,"create copy target");
 	if(fd>=0)close(fd);
@@ -302,6 +433,24 @@ static void file_calls(void){
 	check(in_off==10&&out_off==10,
 		"copy_file_range advances both explicit offsets");
 	close(fd),close(out);
+	{
+		const size_t transfer=256U*1024U;
+		char data[1024];
+		int source=open(d,O_CREAT|O_RDWR|O_TRUNC,0644);
+		memset(data,'a',sizeof(data));
+		for(size_t left=transfer;source>=0&&left;left-=sizeof(data))
+			if(write(source,data,sizeof(data))!=(ssize_t)sizeof(data))break;
+		memset(data,'b',sizeof(data));
+		for(size_t left=transfer;source>=0&&left;left-=sizeof(data))
+			if(write(source,data,sizeof(data))!=(ssize_t)sizeof(data))break;
+		check(source>=0&&lseek(source,0,SEEK_SET)==0,"prepare transfer race input ranges");
+		if(source>=0){
+			syscall_linux_xfer_race(SYSCALL_LINUX_SENDFILE,source,b,c,transfer);
+			syscall_linux_xfer_race(SYSCALL_LINUX_COPY_FILE_RANGE,source,b,c,transfer);
+			syscall_linux_xfer_race(SYSCALL_LINUX_SPLICE,source,b,c,transfer);
+			close(source);
+		}
+	}
 
 	check(syscall(NR_truncate,(uintn_t)a,3,0,0,0,0)==0,"truncate succeeds");
 	check(stat(a,&st)==0&&st.st_size==3,"truncate changed the size");

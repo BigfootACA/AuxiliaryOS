@@ -97,6 +97,7 @@ extern file*fd_get_inflight(int fd);
 
 // kernel/task/fd.c: the slot itself, for the few callers that need its flags
 extern fd_entry*fd_get_entry(int fd);
+extern int fd_dir_pos_set(int fd,struct file*expected,size_t pos);
 
 /*
  * kernel/task/fd.c: put a file in the lowest free slot at or above `from`,

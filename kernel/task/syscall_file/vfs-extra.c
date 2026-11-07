@@ -123,11 +123,13 @@ static intn_t sys_utimensat(
 	timespec values[2],now={0};
 	mm_struct*mm=syscall_file_mm();
 	file*fo=NULL;
-	int r;
+	int r=0;
 	(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(flags&~((uintn_t)AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
-	if((r=syscall_file_path(dirfd,path,flags,&fo)))return -r;
+	if(path){
+		if((r=syscall_file_path(dirfd,path,flags,&fo)))return -r;
+	}else if(!(fo=fd_get((int)dirfd)))return -EBADF;
 	if(times){
 		if(mm_copy_from_user(mm,values,times,sizeof(values)))r=EFAULT;
 		else for(unsigned i=0;i<2;i++){
@@ -258,33 +260,31 @@ static intn_t sys_sendfile(
 	uintn_t a4,uintn_t a5
 ){
 	file*in=NULL,*out=NULL;
-	off_t saved=0,start=0,position=0;
+	off_t start=0;
 	uint64_t uoff;
 	char*buf=NULL;
 	size_t done=0,got,wrote,want;
-	bool restore=false;
 	int r=0;
 	(void)a4;(void)a5;
 	if(count>(uintn_t)SSIZE_MAX)count=SSIZE_MAX;
 	if(!(in=fd_get((int)infd)))return -EBADF;
 	if(!(out=fd_get((int)outfd))){file_unref(in);return -EBADF;}
+	if(has_bit(out->flags,FILE_APPEND)){r=EINVAL;goto done;}
 	if(offset_ptr){
 		mm_struct*mm=syscall_file_mm();
 		if(!mm||mm_copy_from_user(mm,&uoff,offset_ptr,sizeof(uoff))){
 			r=EFAULT;goto done;
 		}
-		if((int64_t)uoff<0||(r=file_offset(in,&saved))!=0){
-			if(!r)r=EINVAL;
-			goto done;
-		}
+		if((int64_t)uoff<0){r=EINVAL;goto done;}
+		if(!in->positional_io){r=ESPIPE;goto done;}
 		start=(off_t)uoff;
-		if((r=file_seek(in,start,SEEK_SET,&position))!=0)goto done;
-		restore=true;
+		if(uoff>INT64_MAX-(uint64_t)count){r=EOVERFLOW;goto done;}
 	}
 	if(!(buf=malloc(PAGE_SIZE))){r=ENOMEM;goto done;}
 	while(done<(size_t)count){
 		want=MIN((size_t)count-done,(size_t)PAGE_SIZE);
-		if((r=file_read(in,buf,want,&got))!=0)break;
+		if((r=offset_ptr?file_read_at(in,start+(off_t)done,buf,want,&got):
+			file_read(in,buf,want,&got))!=0)break;
 		if(!got)break;
 		if((r=file_write(out,buf,got,&wrote))!=0)break;
 		done+=wrote;
@@ -296,7 +296,6 @@ static intn_t sys_sendfile(
 			r=EFAULT;
 	}
 done:
-	if(restore)(void)file_seek(in,saved,SEEK_SET,&position);
 	free(buf);
 	file_unref(in);
 	file_unref(out);
@@ -309,11 +308,9 @@ static intn_t sys_copy_file_range(
 ){
 	file*in=NULL,*out=NULL;
 	off_t in_saved=0,out_saved=0,in_start=0,out_start=0;
-	off_t position=0;
 	uint64_t uin=0,uout=0;
 	char*buf=NULL;
 	size_t done=0,got,wrote,want;
-	bool restore_in=false,restore_out=false;
 	mm_struct*mm=syscall_file_mm();
 	int r=0;
 	if(flags)return -EINVAL;
@@ -321,29 +318,37 @@ static intn_t sys_copy_file_range(
 	if(!len)return 0;
 	if(!(in=fd_get((int)infd)))return -EBADF;
 	if(!(out=fd_get((int)outfd))){file_unref(in);return -EBADF;}
+	if(has_bit(out->flags,FILE_APPEND)){r=EBADF;goto done;}
 	if((r=file_offset(in,&in_saved))!=0)goto done;
 	if((r=file_offset(out,&out_saved))!=0)goto done;
 	if(inoff){
 		if(!mm||mm_copy_from_user(mm,&uin,inoff,sizeof(uin))){r=EFAULT;goto done;}
 		if((int64_t)uin<0){r=EINVAL;goto done;}
-		in_start=(off_t)uin,restore_in=true;
+		in_start=(off_t)uin;
 	}else in_start=in_saved;
 	if(outoff){
 		if(!mm||mm_copy_from_user(mm,&uout,outoff,sizeof(uout))){r=EFAULT;goto done;}
 		if((int64_t)uout<0){r=EINVAL;goto done;}
-		out_start=(off_t)uout,restore_out=true;
+		out_start=(off_t)uout;
 	}else out_start=out_saved;
+	if((inoff&&!in->positional_io)||(outoff&&!out->positional_io)){
+		r=ESPIPE;goto done;
+	}
+	if((uint64_t)in_start>INT64_MAX-(uint64_t)len||
+		(uint64_t)out_start>INT64_MAX-(uint64_t)len){
+		r=EOVERFLOW;goto done;
+	}
 	if(in->fs!=out->fs){r=EXDEV;goto done;}
 	if(in->ino==out->ino&&in_start<out_start+(off_t)len&&
 		out_start<in_start+(off_t)len){r=EINVAL;goto done;}
-	if((r=file_seek(in,in_start,SEEK_SET,&position))!=0)goto done;
-	if((r=file_seek(out,out_start,SEEK_SET,&position))!=0)goto done;
 	if(!(buf=malloc(PAGE_SIZE))){r=ENOMEM;goto done;}
 	while(done<(size_t)len){
 		want=MIN((size_t)len-done,(size_t)PAGE_SIZE);
-		if((r=file_read(in,buf,want,&got))!=0)break;
+		if((r=inoff?file_read_at(in,in_start+(off_t)done,buf,want,&got):
+			file_read(in,buf,want,&got))!=0)break;
 		if(!got)break;
-		if((r=file_write(out,buf,got,&wrote))!=0)break;
+		if((r=outoff?file_write_at(out,out_start+(off_t)done,buf,got,&wrote):
+			file_write(out,buf,got,&wrote))!=0)break;
 		done+=wrote;
 		if(wrote<got)break;
 	}
@@ -356,8 +361,6 @@ static intn_t sys_copy_file_range(
 		if(mm_copy_to_user(mm,outoff,&uout,sizeof(uout)))r=EFAULT;
 	}
 done:
-	if(restore_in)(void)file_seek(in,in_saved,SEEK_SET,&position);
-	if(restore_out)(void)file_seek(out,out_saved,SEEK_SET,&position);
 	free(buf);
 	file_unref(in);
 	file_unref(out);
@@ -376,24 +379,26 @@ static intn_t sys_splice(
 	uintn_t len,uintn_t flags
 ){
 	file*in=NULL,*out=NULL;
-	off_t in_saved=0,out_saved=0,in_start=0,out_start=0,position=0;
+	off_t in_saved=0,out_saved=0,in_start=0,out_start=0;
 	uint64_t uin,out_value;
 	mm_struct*mm=syscall_file_mm();
 	char*buf=NULL;
 	size_t done=0,got,wrote,want;
-	bool restore_in=false,restore_out=false;
 	int r=0;
 	if(flags&~((uintn_t)SPLICE_F_ALL))return -EINVAL;
 	if(len>(uintn_t)SSIZE_MAX)len=SSIZE_MAX;
 	if(!(in=fd_get((int)infd)))return -EBADF;
 	if(!(out=fd_get((int)outfd))){r=EBADF;goto done;}
+	if(out->type!=FILE_PIPE&&has_bit(out->flags,FILE_APPEND)){
+		r=EINVAL;goto done;
+	}
 	if(inoff){
 		if(!mm||mm_copy_from_user(mm,&uin,inoff,sizeof(uin))){r=EFAULT;goto done;}
 		if((int64_t)uin<0){r=EINVAL;goto done;}
 		if((r=file_offset(in,&in_saved))!=0){r=EINVAL;goto done;}
+		if(!in->positional_io){r=ESPIPE;goto done;}
 		in_start=(off_t)uin;
-		if((r=file_seek(in,in_start,SEEK_SET,&position))!=0)goto done;
-		restore_in=true;
+		if(uin>INT64_MAX-(uint64_t)len){r=EOVERFLOW;goto done;}
 	}
 	if(outoff){
 		if(!mm||mm_copy_from_user(mm,&out_value,outoff,sizeof(out_value))){
@@ -401,16 +406,18 @@ static intn_t sys_splice(
 		}
 		if((int64_t)out_value<0){r=EINVAL;goto done;}
 		if((r=file_offset(out,&out_saved))!=0){r=EINVAL;goto done;}
+		if(!out->positional_io){r=ESPIPE;goto done;}
 		out_start=(off_t)out_value;
-		if((r=file_seek(out,out_start,SEEK_SET,&position))!=0)goto done;
-		restore_out=true;
+		if(out_value>INT64_MAX-(uint64_t)len){r=EOVERFLOW;goto done;}
 	}
 	if(!(buf=malloc(PAGE_SIZE))){r=ENOMEM;goto done;}
 	while(done<(size_t)len){
 		want=MIN((size_t)len-done,(size_t)PAGE_SIZE);
-		if((r=file_read(in,buf,want,&got))!=0)break;
+		if((r=inoff?file_read_at(in,in_start+(off_t)done,buf,want,&got):
+			file_read(in,buf,want,&got))!=0)break;
 		if(!got)break;
-		if((r=file_write(out,buf,got,&wrote))!=0)break;
+		if((r=outoff?file_write_at(out,out_start+(off_t)done,buf,got,&wrote):
+			file_write(out,buf,got,&wrote))!=0)break;
 		done+=wrote;
 		if(wrote<got)break;
 	}
@@ -423,8 +430,6 @@ static intn_t sys_splice(
 		if(mm_copy_to_user(mm,outoff,&out_value,sizeof(out_value)))r=EFAULT;
 	}
 done:
-	if(restore_in)(void)file_seek(in,in_saved,SEEK_SET,&position);
-	if(restore_out)(void)file_seek(out,out_saved,SEEK_SET,&position);
 	free(buf);
 	if(in)file_unref(in);
 	if(out)file_unref(out);

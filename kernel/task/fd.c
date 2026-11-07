@@ -209,6 +209,20 @@ fd_entry*fd_get_entry(int fd){
 	return &t->fds[fd];
 }
 
+int fd_dir_pos_set(int fd,file*expected,size_t pos){
+	fd_table*t;
+	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
+	if(unlikely(!(t=current_files())))RET(EBADF);
+	spinlock_lock(&t->lock);
+	if(!expected||t->fds[fd].f!=expected){
+		spinlock_unlock(&t->lock);
+		RET(EBADF);
+	}
+	t->fds[fd].dir_pos=pos;
+	spinlock_unlock(&t->lock);
+	return 0;
+}
+
 int fd_install(file*f,int from,uint32_t flags){
 	int i,limit=fd_limit();
 	fd_table*t;

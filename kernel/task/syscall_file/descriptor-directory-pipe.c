@@ -26,6 +26,10 @@ static intn_t sys_lseek(uintn_t fd,uintn_t off,uintn_t whence,uintn_t a3,uintn_t
 	(void)a3;(void)a4;(void)a5;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
 	r=file_seek(fo,(off_t)off,(int)whence,&pos);
+	if(!r&&fo->type==FILE_FOLDER&&whence==SEEK_SET){
+		if((uint64_t)pos>SIZE_MAX)r=EOVERFLOW;
+		else r=fd_dir_pos_set((int)fd,fo,(size_t)pos);
+	}
 	file_unref(fo);
 	return r==0?(intn_t)pos:-r;
 }
@@ -213,7 +217,12 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 	}
 	for(;;){
 		size_t nlen;
-		if(file_readdir(fo,e->dir_pos,name,sizeof(name))!=0)break;
+		r=file_readdir(fo,e->dir_pos,name,sizeof(name));
+		if(r==ENOENT)break;
+		if(r){
+			file_unref(fo);
+			return done?(intn_t)done:-r;
+		}
 		nlen=strlen(name);
 		reclen=round_up(sizeof(struct linux_dirent64)+nlen+1,8);
 		if(done+reclen>len){
