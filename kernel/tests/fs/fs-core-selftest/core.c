@@ -42,6 +42,8 @@ void test_path(void){
 	// the root is the one file whose path is just the separator
 	check(file_get_path(filesystem_get_root(),buff,sizeof(buff))!=NULL,"path of root");
 	check(strcmp(buff,"/")==0,"root path is /");
+	check(file_get_path(filesystem_get_root(),buff,1)!=NULL&&buff[0]==0,
+		"root path still fits its minimum output");
 	if(file_open(NULL,&fo,"/usr/lib/libc.so",FILE_READ)==0){
 		/*
 		 * This used to come out as ///usr/lib/libc.so: a separator was
@@ -71,7 +73,7 @@ void test_path(void){
 		file_unref(child),child=deep,deep=NULL;
 	}
 	check(file_get_path(child,buff,sizeof(buff))==NULL,
-		"long path assembly fails without recursion");
+		"long path assembly exceeds its output limit without recursion");
 done:
 	if(deep)file_unref(deep);
 	if(child)file_unref(child);

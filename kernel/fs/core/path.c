@@ -42,6 +42,7 @@ char*file_get_path(file*fo,char*out,size_t len){
 	if(unlikely(!fo||!out||len<=0))EPRET(EINVAL);
 	memset(out,0,len);
 	strlcpy(out,"/",len);
+	if(unlikely(!fo->name[0]&&!fo->parent))return out;
 	return file_append_path(fo,out,len);
 }
 
