@@ -183,6 +183,7 @@ register_case(){
 		uefi-smp4) case_group=uefi;;
 		gunyah-rpc-smp4|gunyah-backend-smp4) case_group=gunyah;;
 		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
+		image-user) case_group=image;;
 	esac
 	for group in "${RUN_GROUP_LIST[@]}";do
 		if [ "$group" = all ];then
@@ -229,6 +230,7 @@ group_runs_case(){
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
 		irq-action-race-smp1|irq-action-race-smp4)group_runs_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
+		image-user)group_runs_case image;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		*)return 1;;
