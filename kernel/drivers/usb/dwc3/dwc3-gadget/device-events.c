@@ -104,6 +104,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			g->gadget.speed=speed;
 			g->suspended=false;
 			g->link_state = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
+			dwc3_program_lpm_locked(g);
 			descriptor.wMaxPacketSize=usb_cpu_to_le16(packet);
 			descriptor.bEndpointAddress=0;
 			r=dwc3_hw_enable_ep_locked(&g->eps[0],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY);

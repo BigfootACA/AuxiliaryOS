@@ -101,6 +101,11 @@
 #define DWC3_DCFG_NUMP_MASK               (0x1fU<<17)
 #define DWC3_DCFG_NUMP(v)                 (((v)&0x1fU)<<17)
 #define DWC3_DCFG_LPM_CAP                 BIT(22)
+#define DWC3_DCTL_HIRD_THRES_MASK         (0x1fU << 24)
+#define DWC3_DCTL_HIRD_THRES(v)           (((v) & 0x1fU) << 24)
+#define DWC3_DCTL_NYET_THRES_MASK         (0xfU << 20)
+#define DWC3_DCTL_NYET_THRES(v)           (((v) & 0xfU) << 20)
+#define DWC3_DCTL_L1_HIBER_EN             BIT(18)
 #define DWC3_DCFG_IGNSTRMPP               BIT(23)
 #define DWC3_DCFG1_DIS_MST_ENH            BIT(1)
 
@@ -520,6 +525,7 @@ extern int dwc3_stop_event_worker(dwc3_gadget*g);
 extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
 extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
+extern void dwc3_program_lpm_locked(dwc3_gadget *g);
 extern int dwc3_configure_endpoints_locked(dwc3_gadget*g);
 extern int dwc3_recover_command_engine_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail);
 extern void dwc3_free_resources(dwc3_gadget*g);

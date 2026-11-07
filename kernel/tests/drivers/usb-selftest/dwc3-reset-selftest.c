@@ -37,6 +37,9 @@ void test_dwc3_reset_setup_transfer(void){
 		.wValue = usb_cpu_to_le16(23),
 	};
 	dwc3_setup_result result = { 0 };
+	struct device lpm_device = { 0 };
+	uint8_t lpm_tree[512], hird = 5, nyet = 7;
+	fdt lpm_fdt = lpm_tree;
 	uint32_t dcfg = DWC3_DCFG_LPM_CAP | DWC3_DCFG_HIGHSPEED;
 	unsigned generation;
 	if(unlikely(!gadget||!registers)){
@@ -46,6 +49,16 @@ void test_dwc3_reset_setup_transfer(void){
 		return;
 	}
 	gadget->base=registers;
+	check(!fdt_create_empty_tree(lpm_fdt, sizeof(lpm_tree)) &&
+	      !fdt_setprop(lpm_fdt, 0, "snps,hird-threshold", &hird, sizeof(hird)) &&
+	      !fdt_setprop(lpm_fdt, 0, "snps,lpm-nyet-threshold", &nyet, sizeof(nyet)) &&
+	      !fdt_setprop(lpm_fdt, 0, "snps,is-utmi-l1-suspend", NULL, 0) &&
+	      !fdt_setprop(lpm_fdt, 0, "snps,has-lpm-erratum", NULL, 0),
+	      "build a byte-valued USB2 LPM binding fixture");
+	lpm_device.of.fdt = &lpm_fdt;
+	lpm_device.of.node = 0;
+	gadget->dev = &lpm_device;
+	gadget->snpsid = 0x33313130U;
 	gadget->length = DWC3_DEPCMD(3) + sizeof(uint32_t);
 	gadget->write_reg=reset_write_reg;
 	gadget->num_eps=4U;
@@ -106,6 +119,31 @@ void test_dwc3_reset_setup_transfer(void){
 	      gadget->eps[0].ep.maxpacket==64U&&gadget->eps[1].ep.maxpacket==64U&&
 	      gadget->eps[0].hw_enabled&&gadget->eps[1].hw_enabled,
 	      "connect-done reconfigures and publishes EP0 at the detected speed");
+	check((dwc3_readl(gadget, DWC3_DCTL) & (0x1fU << 24)) == (21U << 24) &&
+	      (dwc3_readl(gadget, DWC3_DCTL) & (0xfU << 20)) == (7U << 20) &&
+	      !(dwc3_readl(gadget, DWC3_DCTL) & BIT(18)),
+	      "connect-done applies HIRD, UTMI L1 suspend and the LPM NYET threshold");
+	check(!fdt_delprop(lpm_fdt, 0, "snps,hird-threshold") &&
+	      !fdt_delprop(lpm_fdt, 0, "snps,lpm-nyet-threshold"),
+	      "remove optional thresholds from the LPM binding fixture");
+	dwc3_device_event(gadget, DWC3_DEVICE_EVENT_CONNECT_DONE, 0);
+	check((dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_HIRD_THRES_MASK) ==
+	      DWC3_DCTL_HIRD_THRES(28) &&
+	      (dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_NYET_THRES_MASK) ==
+	      DWC3_DCTL_NYET_THRES(15),
+	      "missing LPM thresholds retain Linux defaults");
+	gadget->usb2_lpm_disabled = true;
+	dwc3_device_event(gadget, DWC3_DEVICE_EVENT_CONNECT_DONE, 0);
+	check(!(dwc3_readl(gadget, DWC3_DCFG) & DWC3_DCFG_LPM_CAP) &&
+	      !(dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_HIRD_THRES_MASK),
+	      "disabling USB2 LPM clears capability and stale HIRD state");
+	gadget->usb2_lpm_disabled = false;
+	dwc3_writel(gadget, DWC3_DSTS, DWC3_DSTS_SUPERSPEED);
+	dwc3_device_event(gadget, DWC3_DEVICE_EVENT_CONNECT_DONE, 0);
+	check(!(dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_HIRD_THRES_MASK),
+	      "SuperSpeed connect-done clears USB2 HIRD state");
+	dwc3_writel(gadget, DWC3_DSTS, DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(gadget, DWC3_DEVICE_EVENT_CONNECT_DONE, 0);
 	reset_command_count=0;
 	dwc3_device_event(gadget,DWC3_DEVICE_EVENT_RESET,0);
 	dwc3_writel(gadget,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);

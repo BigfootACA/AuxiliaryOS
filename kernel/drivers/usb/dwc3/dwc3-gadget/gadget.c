@@ -374,6 +374,37 @@ void dwc3_program_dcfg_locked(dwc3_gadget*g){
 		dwc3_writel(g,DWC3_DCFG1,dwc3_readl(g,DWC3_DCFG1)&~DWC3_DCFG1_DIS_MST_ENH);
 }
 
+void dwc3_program_lpm_locked(dwc3_gadget *g)
+{
+	uint32_t dcfg = dwc3_readl(g, DWC3_DCFG);
+	uint32_t dctl = dwc3_readl(g, DWC3_DCTL);
+	uint8_t hird = 12, nyet = 15;
+	bool capable = !g->usb2_lpm_disabled && g->gadget.speed <= USB_SPEED_HIGH &&
+		       (!dwc3_classic(g) || g->revision > 0x194aU);
+
+	dcfg &= ~DWC3_DCFG_LPM_CAP;
+	dctl &= ~(DWC3_DCTL_HIRD_THRES_MASK | DWC3_DCTL_L1_HIBER_EN);
+	if (capable) {
+		dcfg |= DWC3_DCFG_LPM_CAP;
+		if (g->dev) {
+			if (of_read_u8(&g->dev->of, "snps,hird-threshold", &hird))
+				hird = 12;
+			if (of_read_u8(&g->dev->of, "snps,lpm-nyet-threshold", &nyet))
+				nyet = 15;
+			if (dwc3_gadget_of_bool(g->dev, "snps,is-utmi-l1-suspend"))
+				hird |= BIT(4);
+		}
+		dctl |= DWC3_DCTL_HIRD_THRES(hird);
+		if (g->dev && dwc3_gadget_of_bool(g->dev, "snps,has-lpm-erratum") &&
+		    (!dwc3_classic(g) || g->revision >= 0x240aU)) {
+			dctl &= ~DWC3_DCTL_NYET_THRES_MASK;
+			dctl |= DWC3_DCTL_NYET_THRES(nyet);
+		}
+	}
+	dwc3_writel(g, DWC3_DCFG, dcfg);
+	dwc3_writel(g, DWC3_DCTL, dctl);
+}
+
 static unsigned dwc3_fifo_depth(const dwc3_gadget*g,uint32_t value){
 	return dwc3_classic(g)?DWC3_GTXFIFOSIZ_TXFDEP(value):
 		(value&0x7fffU);
@@ -660,7 +691,8 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		dwc3_gadget_of_bool(dev,"snps,dis_u1_entry_quirk");
 	g->dis_u2_entry=dwc3_gadget_of_bool(dev,"snps,dis-u2-entry-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_u2_entry_quirk");
-	g->usb2_lpm_disabled=dwc3_gadget_of_bool(dev,"snps,usb2-gadget-lpm-disable");
+	g->usb2_lpm_disabled = dwc3_gadget_of_bool(dev, "snps,usb2-gadget-lpm-disable") ||
+			      dwc3_gadget_of_bool(dev, "snps,usb2-lpm-disable");
 	g->dis_metastability=dwc3_gadget_of_bool(dev,"snps,dis-metastability-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_metastability_quirk");
 	g->tx_fifo_resize=dwc3_gadget_of_bool(dev,"tx-fifo-resize");
