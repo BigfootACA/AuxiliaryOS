@@ -2,6 +2,9 @@
 
 #include"iso9660.h"
 
+#define RR_CONTINUATION_LIMIT 64U
+#define RR_CONTINUATION_BYTES (1U<<20)
+
 typedef enum susp_signature{
 	SUSP_STOP='S'|('T'<<8),
 	SUSP_CONTINUE='C'|('E'<<8),
@@ -29,6 +32,8 @@ typedef struct rr_parser{
 	size_t name_length;
 	size_t link_length;
 	bool component_continues;
+	unsigned continuations;
+	uint64_t continuation_bytes;
 	uint64_t visited[ISO_SUSP_DEPTH];
 }rr_parser;
 
@@ -121,6 +126,11 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 				if(block>=parser->super->blocks||offset>=parser->super->block_size||!count||count>ISO_CONTINUATION_LIMIT)return EIO;
 				uint64_t location=block*parser->super->block_size+offset;
 				for(unsigned i=0;i<depth;i++)if(parser->visited[i]==location)return ELOOP;
+				if(depth>=ISO_SUSP_DEPTH)return ELOOP;
+				if(parser->continuations>=RR_CONTINUATION_LIMIT||
+					count>RR_CONTINUATION_BYTES-parser->continuation_bytes)return ELOOP;
+				parser->continuations++;
+				parser->continuation_bytes+=count;
 				parser->visited[depth]=location;
 				uint8_t*continuation=malloc((size_t)count);
 				if(!continuation)return ENOMEM;
