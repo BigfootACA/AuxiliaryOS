@@ -82,6 +82,22 @@ int initramfs_validate(const void*image,size_t size,size_t expected_size,const c
 	return 0;
 }
 
+bool initramfs_range_ok(fdt tree,uint64_t start,uint64_t size){
+	uint64_t base,length;
+	memory_map item;
+	if(!tree||!size||start>UINT64_MAX-size)return false;
+	if(start>UINTN_MAX||size>UINTN_MAX-start)return false;
+	for(;;){
+		if(!mm_lookup_phy_map_item(&item,(uintn_t)start)||!item.flags.bits.readable)return false;
+		if(item.type!=MEM_AVAILABLE&&item.type!=MEM_HEAP&&item.type!=MEM_KERNEL)
+			return false;
+		base=item.base,length=item.size;
+		if(start>=base&&start-base<=length&&size<=length-(start-base))return true;
+		uint64_t span=length-(start-base);
+		start+=span,size-=span;
+	}
+}
+
 static void magic_string(char*out,size_t size,const uint8_t*data,size_t len){
 	static const char hex[]="0123456789abcdef";
 	size_t used=0;
@@ -281,6 +297,10 @@ bool initramfs_load(void){
 		return false;
 	}
 	if(unlikely(!phys||size==0))return false;
+	if(unlikely(!initramfs_range_ok(fdt_address,(uint64_t)(uintn_t)phys,size))){
+		log_error("initrd is outside available memory");
+		return false;
+	}
 	if(!initrd_unpack){
 		const char*layout;
 		size_t probe=MIN(size,64U);

@@ -2,6 +2,8 @@
 
 #define TAG "optical-test"
 #include"optical-test.h"
+#include"../../../fs/iso9660/iso9660.h"
+#include"../../../fs/ntfs/ntfs.h"
 #include"../../../fs/udf/udf.h"
 #include"../../../fs/erofs/erofs.h"
 #include<kernel/fs/perm.h>
@@ -103,6 +105,59 @@ out:
 	optical_test_mount_close(&other);
 	optical_test_mount_close(&mount);
 	optical_fixture_destroy(&fixture);
+}
+
+static void iso_malformed_suite(void){
+	optical_fixture fixture={0};
+	optical_super super={0};
+	iso_volume volume={.rock_ridge=true};
+	optical_node directory={0};
+	uint8_t*records=zalloc(2048);
+	iso_record*first=(iso_record*)records;
+	optical_node*node=NULL;
+	iso_rock_ridge*result=zalloc(sizeof(*result));
+	if(!check(records&&result&&
+		!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize malformed ISO fixture"))goto out;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=fixture.size/OPTICAL_TEST_BLOCK;
+	super.private=&volume;
+	directory.super=&super,directory.size=sizeof(records),directory.inline_data=records;
+	first->length=34,first->name_length=1,first->name[0]='x';
+	optical_test_le32(first->extent,0xffffffffU);
+	optical_test_le32(first->size,1);
+	check(iso_load(&super,0,&node)==EIO&&!node,
+		"reject an ISO extent beyond the volume before publishing a node");
+	first->flags=ISO_RECORD_MULTI_EXTENT;
+	check(iso_next(&directory,&(uint64_t){0},&(optical_entry){0})==EIO,
+		"reject an ISO multi-extent record that runs past the directory");
+	uint8_t continuation[28]={0};
+	continuation[0]='C',continuation[1]='E',continuation[2]=28,continuation[3]=1;
+	optical_test_le32(continuation+4,0xffffffffU);
+	optical_test_le32(continuation+12,0);
+	optical_test_le32(continuation+20,1);
+	memcpy(records+first->length,continuation,sizeof(continuation));
+	check(iso_rock_parse(&super,first,result)==EIO,
+		"reject an out-of-range Rock Ridge continuation block");
+out:
+	optical_fixture_destroy(&fixture);
+	free(result);
+	free(records);
+}
+
+static void parser_malformed_suite(void){
+	uint8_t*record=zalloc(1024);
+	if(!check(record,"allocate malformed NTFS record"))goto out;
+	memcpy(record,"FILE",4);
+	optical_test_le16(record+4,512),optical_test_le16(record+6,3);
+	optical_test_le16(record+510,0x1234),optical_test_le16(record+1022,0x1234);
+	record[512]=1,record[513]=0,record[1022]=2,record[1023]=0;
+	check(ntfs_fixup(record,sizeof(record),512)==0,"repair a valid NTFS fixup array");
+	record[1022]=0,record[1023]=0;
+	check(ntfs_fixup(record,1024,512)!=0,
+		"reject a malformed NTFS fixup slot");
+out:
+	free(record);
 }
 
 static void udf_suite(unsigned logical_block){
@@ -227,6 +282,8 @@ static int run(void){
 	passed=failed=0;
 	iso_suite(512,false);
 	iso_suite(2048,true);
+	iso_malformed_suite();
+	parser_malformed_suite();
 	udf_suite(512);
 	udf_suite(2048);
 	cache_suite();

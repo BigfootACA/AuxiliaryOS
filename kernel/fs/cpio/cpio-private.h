@@ -6,6 +6,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/fdt.h>
 
 /* The largest fixed header a registered variant may declare. */
 #define CPIO_HEADER_MAX 128U
@@ -44,6 +45,7 @@ typedef struct cpio_variant{
 extern const cpio_format cpio_ascii_format;
 
 extern int cpio_variant_register(const cpio_variant*variant);
+extern bool initramfs_range_ok(fdt tree,uint64_t start,uint64_t size);
 extern const cpio_variant*cpio_variant_find(const void*image,size_t size);
 extern int initramfs_validate(const void*image,size_t size,size_t expected_size,const char*magic);
 extern int initramfs_payload_size(const void*image,size_t size,size_t*payload);

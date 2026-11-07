@@ -3,8 +3,10 @@
 #define TAG "boot-fdt-test"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 #include<boot-fdt.h>
 #include<libfdt.h>
+#include"../../fs/cpio/cpio-private.h"
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -29,12 +31,44 @@ static bool absent(const void*tree,const char*name){
 	return !fdt_getprop(tree,fdt_path_offset(tree,"/chosen"),name,NULL);
 }
 
+static void initrd_ranges(fdt tree){
+	void*ram=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE),*efi=malloc(4096);
+	memory_map item;
+	if(!check(ram&&efi,"allocate live RAM and EFI transport tree"))goto done;
+	uint64_t physical=mm_virt_to_phys((uintn_t)ram);
+	if(!check(!fdt_create_empty_tree(efi,4096),
+		"build EFI transport tree without memory nodes"))goto done;
+	check(initramfs_range_ok(tree,physical,PAGE_SIZE),
+		"accept initrd RAM from the live physical map");
+	check(initramfs_range_ok(efi,physical,PAGE_SIZE),
+		"accept EFI initrd RAM without DT memory nodes");
+	check(!initramfs_range_ok(efi,UINT64_MAX-15,32),
+		"reject wrapping initrd physical ranges");
+	check(!initramfs_range_ok(efi,physical,0),
+		"reject empty initrd physical ranges");
+	if(mm_get_phy_map_item(&item,MEM_MMIO,0)||mm_get_phy_map_item(&item,MEM_RESERVED,0)){
+		check(!initramfs_range_ok(efi,item.base,1),
+			"reject non-RAM from the live physical map");
+		if(item.base)check(!initramfs_range_ok(efi,item.base-1,2),
+			"reject initrd ranges crossing into non-RAM");
+	}
+done:
+	mm_mem_free(ram);
+	free(efi);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	void*source=calloc(1,4096),*saved=malloc(4096),*copy=NULL,*empty=NULL;
 	size_t size=0,empty_size=0;
 	if(!check(source&&saved,"allocate distinct source and validation storage"))goto done;
 	if(!check(!fdt_create_empty_tree(source,4096),"build a real source DTB"))goto done;
+	int memory=fdt_add_subnode(source,0,"memory@90000000");
+	fdt32_t memory_reg[]={cpu_to_fdt32(0x90000000),cpu_to_fdt32(0x100000)};
+	if(!check(memory>=0&&
+		!fdt_setprop_string(source,memory,"device_type","memory")&&
+		!fdt_setprop(source,memory,"reg",memory_reg,sizeof(memory_reg)),
+		"add an available-memory range for initrd validation"))goto done;
 	int chosen=fdt_add_subnode(source,0,"chosen");
 	if(!check(chosen>=0,"add the actual chosen node"))goto done;
 	int error=fdt_setprop_string(source,chosen,"bootargs","old command line");
@@ -68,6 +102,7 @@ static int selftest(void){
 	check(!fdt_get_mem_rsv(copy,1,&base,&length)&&base==UINT64_C(0x95000000)&&length==12345,"the reservation is relocated with its chosen-node pointers");
 	check(boot_fdt_native_initrd(copy,UINT64_C(0x96000000),12346)==EINVAL,"a mismatched initrd extent cannot be silently changed");
 	check(address(copy,"linux,initrd-start")==UINT64_C(0x95000000),"failed relocation leaves the previous chosen pointers intact");
+	initrd_ranges(source);
 	error=boot_fdt_native_copy(source,4096,UINT64_C(0x81000000),0,0,NULL,&empty,&empty_size);
 	if(check(!error&&empty,"build native parameters without an initrd or command line")){
 		check(absent(empty,"linux,initrd-start")&&absent(empty,"linux,initrd-end")&&absent(empty,"bootargs"),"absent inputs remove every stale host boot property");
