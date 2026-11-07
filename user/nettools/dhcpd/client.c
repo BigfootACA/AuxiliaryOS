@@ -19,6 +19,10 @@
 #define DECLINE_MS 10000U
 #define RX_BURST 32U
 
+#ifdef CONFIG_SELFTEST
+unsigned dhcp_test_sent_requests;
+#endif
+
 const struct sock_filter dhcp_reply_filter[]={
 	{BPF_LD|BPF_B|BPF_ABS,0,0,9},
 	{BPF_JMP|BPF_JEQ|BPF_K,0,6,IPPROTO_UDP},
@@ -84,6 +88,9 @@ static int send_request(dhcpd*d,dhcp_client*c,uint32_t type,uint32_t requested,
 		DHCPD_PACKET_MAX,&length))){free(packet);return r;}
 	wrote=sendto(c->socket,packet,length,0,(struct sockaddr*)&address,
 		sizeof(address));
+#ifdef CONFIG_SELFTEST
+	dhcp_test_sent_requests++;
+#endif
 	free(packet);
 	return wrote==(ssize_t)length?0:errno;
 }

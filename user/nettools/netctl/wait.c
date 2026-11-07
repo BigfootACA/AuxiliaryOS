@@ -13,20 +13,23 @@ static bool terminal(const char*state){
 		!strcmp(state,"cancelled"));
 }
 
-static void ignored_event(int bus,int sub,const ipcbus_message*msg,void*data){
-	(void)bus;(void)sub;(void)msg;(void)data;
+static void state_changed(int bus,int sub,const ipcbus_message*msg,void*data){
+	(void)bus;(void)sub;(void)msg;
+	*(bool*)data=true;
 }
 
 int netctl_wait(int bus,const netctl_options*options,const char*path){
 	ipcbus_result result={0};
 	const char*state=NULL;
+	bool changed=false;
 	int sub;
 	uint64_t deadline=net_now_ms()+(uint64_t)options->timeout_ms;
-	sub=ipcbus_subscribe(bus,path,"Events",ignored_event,NULL);
-	if(sub<0&&errno!=ENOENT)return errno;
+	sub=ipcbus_watch_property(bus,path,"State",state_changed,&changed);
+	if(sub<0)return errno;
 	for(;;){
 		ipcbus_result_release(bus,&result);
 		result=(ipcbus_result){0};
+		changed=false;state=NULL;
 		ipcbus_read_property(bus,path,"State",&result);
 		if(result.status>=0)state=ipcbus_view_string(ipcbus_view_get(
 			result.value,"state"),NULL);
@@ -46,9 +49,10 @@ int netctl_wait(int bus,const netctl_options*options,const char*path){
 			if(sub>=0)ipcbus_close(sub);
 			return ETIMEDOUT;
 		}
+		if(changed)continue;
 		{
 			struct pollfd pfd={.fd=bus,.events=POLLIN};
-			uint64_t left=deadline-net_now_ms();
+			uint64_t now=net_now_ms(),left=deadline<=now?0:deadline-now;
 			int wait=(int)MIN(left,(uint64_t)INT_MAX);
 			if(poll(&pfd,1,wait)<0&&errno!=EINTR){
 				int r=errno;

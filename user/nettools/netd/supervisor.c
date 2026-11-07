@@ -466,6 +466,9 @@ int netd_dhcp_renew_client(netd*n,netd_connection*connection){
 void netd_child_exited(netd*n,int status){
 	uint64_t now=net_now_ms();
 	unsigned shift;
+	for(size_t i=0;i<n->nconnections;i++)if(n->connections[i].renew_pending)
+		(void)netd_operation_finish(n,&n->connections[i],"failed",
+			"DHCP child exited");
 	n->dhcpd.last_exit=WIFEXITED(status)?WEXITSTATUS(status):-1;
 	n->dhcpd.last_signal=WIFSIGNALED(status)?WTERMSIG(status):0;
 	n->dhcpd.pid=0;n->dhcpd.bus=0;n->dhcpd.configured=false;
@@ -599,7 +602,8 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 	ipcbus_result result={0};
 	cJSON*state=NULL,*lease=NULL,*old=NULL;
 	char old_state[24],old_stage[24],old_reason[64];
-	uint64_t old_expire=c->lease_expire_ms,old_applied=c->lease_applied_ms;
+	uint64_t old_expire=c->lease_expire_ms,old_acquired=c->lease_acquired_ms;
+	uint32_t old_id=c->lease_applied_id;
 	bool old_applied_flag=c->kernel_applied;
 	int64_t id;
 	int r;
@@ -626,11 +630,13 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 		cJSON_Delete(c->lease);
 		c->lease=old;old=NULL;
 		c->lease_expire_ms=old_expire;
-		c->lease_applied_ms=old_applied;
+		c->lease_acquired_ms=old_acquired;
+		c->lease_applied_id=old_id;
 		c->kernel_applied=old_applied_flag;
 		strlcpy(c->state,old_state,sizeof(c->state));
 		strlcpy(c->stage,old_stage,sizeof(c->stage));
 		strlcpy(c->reason,old_reason,sizeof(c->reason));
+		if(c->renew_pending)(void)netd_operation_finish(n,c,"failed",strerror(r));
 	}
 	if(acknowledge)apply_result(n,c,id,!r,r?strerror(r):NULL);
 done:
@@ -658,6 +664,7 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 			!strcmp(kind,"lease-offered"));
 	}else if(!strcmp(kind,"expired")||!strcmp(kind,"nak")||
 		!strcmp(kind,"error")){
+		if(c->renew_pending)(void)netd_operation_finish(n,c,"failed",kind);
 		netd_withdraw_connection(n,c);
 		c->kernel_applied=false;
 		c->dhcp_started=false;

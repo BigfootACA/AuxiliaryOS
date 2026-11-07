@@ -67,7 +67,7 @@ int dhcp_client_worker_start(dhcpd*d,dhcp_client*c){
 }
 
 int dhcp_client_worker_kick(dhcp_client*c){
-	if(!c->worker||!c->packet)return 0;
+	if(!c->packet)return 0;
 	return coro_fd_interrupt(c->packet);
 }
 
@@ -75,10 +75,7 @@ int dhcp_client_worker_stop(dhcpd*d,dhcp_client*c,bool release){
 	if(!c->worker)return dhcp_client_stop(d,c,release);
 	if(release)dhcp_client_release(d,c);
 	c->worker_stop=true;
-	if(c->packet){
-		coro_fd_close(c->packet);
-		c->packet=NULL;c->socket=-1;
-	}
+	(void)dhcp_client_worker_kick(c);
 	while(c->worker_running)if(coro_yield()<0)return errno;
 	c->worker=false;
 	return dhcp_client_stop(d,c,false);
@@ -88,6 +85,9 @@ int dhcp_client_workers_close(dhcpd*d){
 	if(!d->workers)return 0;
 	int error=coro_scope_close(d->workers)<0?errno:0;
 	d->workers=NULL;
-	for(size_t i=0;i<d->nclients;i++)d->clients[i].worker=false;
+	for(size_t i=0;i<d->nclients;i++){
+		d->clients[i].worker=false;
+		d->clients[i].worker_running=false;
+	}
 	return error;
 }

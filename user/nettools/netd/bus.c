@@ -611,9 +611,15 @@ int netd_connection_method(netd*netd,netd_connection*c,const char*name,
 			"inhibit_autoconnect",true),operation,sizeof(operation));
 	else if(!strcmp(name,"Renew")){
 		if(!c->dhcp_started)r=EOPNOTSUPP;
-		else r=netd_dhcp_renew_client(netd,c);
-		if(!r&&(r=netd_operation(netd,c->id,"running",operation,
-			sizeof(operation))))return netd_call_error(call,r,"renew");
+		else if(c->renew_pending)r=EBUSY;
+		else{
+			if((r=netd_operation(netd,c->id,"running",operation,
+				sizeof(operation))))return netd_call_error(call,r,"renew");
+			strlcpy(c->operation,operation,sizeof(c->operation));
+			c->renew_pending=true;
+			r=netd_dhcp_renew_client(netd,c);
+			if(r)(void)netd_operation_finish(netd,c,"failed",strerror(r));
+		}
 	}else if(!strcmp(name,"Reconfigure")){
 		c->configured=false;
 		r=netd_dhcp_stop_client(netd,c,false);

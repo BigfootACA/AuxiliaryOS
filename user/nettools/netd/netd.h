@@ -85,6 +85,7 @@ typedef struct netd_connection{
 	bool link_configured;
 	bool ipv6_configured;
 	bool dhcp_started;
+	bool renew_pending;
 	unsigned references;
 	netd_connection_ref refs[NETD_MAX_CONNECTION_REFS];
 	uint64_t started_ms;
@@ -93,7 +94,8 @@ typedef struct netd_connection{
 	int operation_prop;
 	cJSON*lease;
 	uint64_t lease_expire_ms;
-	uint64_t lease_applied_ms;
+	uint64_t lease_acquired_ms;
+	uint32_t lease_applied_id;
 	uint64_t lease_applied_hash;
 	int lease_mtu;
 	unsigned saved_mtu;

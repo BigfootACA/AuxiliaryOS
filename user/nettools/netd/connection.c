@@ -845,7 +845,7 @@ int netd_operation(netd*n,const char*connection,const char*state,
 	char*path,size_t size){
 	char id[NETD_ID_MAX];
 	cJSON*value=cJSON_CreateObject();
-	int prop,r;
+	int prop;
 	snprintf(id,sizeof(id),"o%08x",++n->next_operation);
 	snprintf(path,size,NETD_BUS_PATH"/Operations/%s",id);
 	if(!value)return ENOMEM;
@@ -870,10 +870,11 @@ int netd_operation(netd*n,const char*connection,const char*state,
 	if(prop<0)return errno;
 	{
 		netd_connection*c=connection?netd_connection_find(n,connection):NULL;
-		if(c)c->operation_prop=prop;
+		if(c){
+			if(c->renew_pending)(void)netd_operation_finish(n,c,"cancelled",NULL);
+			c->operation_prop=!strcmp(state,"running")?prop:-1;
+		}
 	}
-	r=ipcbus_create_channel(n->bus,path,"Events");
-	if(r>=0)ipcbus_chmod(r,0444);
 	if(n->operations){
 		cJSON*summary=cJSON_CreateObject();
 		if(summary){
@@ -906,6 +907,7 @@ int netd_operation_finish(netd*n,netd_connection*connection,
 	const char*state,const char*error){
 	cJSON*value;
 	ipcbus_writer w;
+	int r;
 	if(connection->operation_prop<0)return 0;
 	value=cJSON_CreateObject();
 	if(!value)return ENOMEM;
@@ -922,8 +924,11 @@ int netd_operation_finish(netd*n,netd_connection*connection,
 		cJSON_AddItemToObject(value,"error",detail);
 	}
 	ipcbus_writer_init(&w,NULL,0);net_json_write(&w,value);
-	ipcbus_property_set_writer(connection->operation_prop,&w);
+	r=ipcbus_property_set_writer(connection->operation_prop,&w);
 	ipcbus_writer_fini(&w);cJSON_Delete(value);
+	if(r<0)return errno;
+	connection->operation_prop=-1;
+	connection->renew_pending=false;
 	netd_event(n,"operation-complete",connection->operation,NULL,error);
 	return 0;
 }
@@ -962,7 +967,6 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 		c->dhcp_started=false;
 		c->kernel_applied=false;
 		c->default4=c->default6=false;
-		c->lease_applied_ms=0;
 	}else{
 		if(n->nconnections>=ARRAY_SIZE(n->connections))return ENOSPC;
 		c=&n->connections[n->nconnections++];
@@ -1015,7 +1019,6 @@ int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 	connection->configured=false;
 	connection->link_configured=false;
 	connection->ipv6_configured=false;
-	connection->lease_applied_ms=0;
 	/* Keep the lease, still valid, for a quick reapply after reconnecting. */
 	if((r=netd_operation(n,connection->id,"done",operation_id,
 		sizeof(operation_id))))return r;
@@ -1083,7 +1086,6 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 		strlcpy(connection->stage,"link",sizeof(connection->stage));
 		if(connection->kernel_applied)netd_withdraw_connection(n,connection);
 		connection->kernel_applied=false;
-		connection->lease_applied_ms=0;
 		connection->default4=connection->default6=false;
 		if(connection->dhcp_started){
 			if((r=netd_dhcp_stop_client(n,connection,false)))return r;
@@ -1115,18 +1117,28 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 		}
 		if(connection->lease&&connection->lease_expire_ms>net_now_ms()){
 			uint64_t hash=json_hash(connection->lease);
+			uint64_t acquired=net_json_i64(connection->lease,"acquired_ms",0,0,INT64_MAX);
+			uint32_t id=net_json_i64(connection->lease,"id",0,0,UINT32_MAX);
+			bool fresh=id&&(connection->lease_applied_id!=id||
+				connection->lease_acquired_ms!=acquired);
 			if(!connection->kernel_applied||
-			   connection->lease_applied_ms!=connection->lease_expire_ms||
+			   fresh||
 			   connection->lease_applied_hash!=hash){
 				if((r=apply_connection(n,connection,link,profile->value)))
 					return r;
 				connection->kernel_applied=true;
-				connection->lease_applied_ms=connection->lease_expire_ms;
+				connection->lease_acquired_ms=acquired;
+				connection->lease_applied_id=id;
 				connection->lease_applied_hash=hash;
+				if(fresh){
+					netd_generation(n);
+					connection->renew_pending=false;
+				}
 			}
 			strlcpy(connection->state,"connected",sizeof(connection->state));
 			strlcpy(connection->stage,"done",sizeof(connection->stage));
-			(void)netd_operation_finish(n,connection,"done",NULL);
+			if(!connection->renew_pending)
+				(void)netd_operation_finish(n,connection,"done",NULL);
 		}else if(!has_static){
 			strlcpy(connection->state,"configuring",sizeof(connection->state));
 		}
@@ -1149,7 +1161,6 @@ int netd_reconcile(netd*n){
 		if(c->lease_expire_ms&&c->lease_expire_ms<=net_now_ms()){
 			(void)netd_withdraw_connection(n,c);
 			c->kernel_applied=false;
-			c->lease_applied_ms=0;
 			cJSON_Delete(c->lease);c->lease=NULL;
 			c->lease_expire_ms=0;
 			c->default4=c->default6=false;

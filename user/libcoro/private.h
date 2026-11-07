@@ -84,6 +84,7 @@ struct coro_fd{
 	int fd;
 	unsigned events;
 	unsigned references;
+	uint64_t wait_generation;
 	coro_task*owner;
 };
 

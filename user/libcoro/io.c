@@ -64,9 +64,15 @@ static int fd_adopt(int fd,coro_fd**out,bool event){
 int coro_fd_adopt(int fd,coro_fd**out){return fd_adopt(fd,out,false);}
 int coro_fd_adopt_event(int fd,coro_fd**out){return fd_adopt(fd,out,true);}
 
+#ifdef CONFIG_SELFTEST
+void(*coro_test_wait_hook)(void);
+#endif
+
 int coro_fd_interrupt(coro_fd*f){
 	coro_loop*l=__coro_loop();
 	if(!f||f->loop!=l)return __coro_fail(EINVAL);
+	if(f->fd<0)return __coro_fail(EBADF);
+	f->wait_generation++;
 	if(f->reader)__coro_wake(f->reader,EINTR);
 	return 0;
 }
@@ -122,7 +128,12 @@ int coro_wait_fd(coro_fd*f,unsigned events,coro_deadline deadline,unsigned*ready
 	if(!t||!f||f->loop!=l||!events||(events&~(EPOLLIN|EPOLLOUT)))return __coro_fail(EINVAL);
 	f->references++;
 	int r=-1;
+	uint64_t generation=f->wait_generation;
 	if(coro_checkpoint()<0)goto done;
+#ifdef CONFIG_SELFTEST
+	if(coro_test_wait_hook)coro_test_wait_hook();
+#endif
+	if(f->wait_generation!=generation){errno=EINTR;goto done;}
 	if(f->fd<0){errno=EBADF;goto done;}
 	if(((events&EPOLLIN)&&f->reader)||((events&EPOLLOUT)&&f->writer)){errno=EBUSY;goto done;}
 	if(events&EPOLLIN)f->reader=t;
