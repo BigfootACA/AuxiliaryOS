@@ -418,7 +418,7 @@ static int zipfs_source_name(char*out,size_t capacity,const char*description,siz
 	return 0;
 }
 
-int zipfs_mount_url_mode(filesystem*fs,file*root,file*resolved,const char*description,size_t length,bool strict){
+static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const char*description,size_t length,bool strict){
 	zipfs_state*state;
 	zipfs_source*source_data;
 	zip_source_t*source;
@@ -428,6 +428,7 @@ int zipfs_mount_url_mode(filesystem*fs,file*root,file*resolved,const char*descri
 	size_t size;
 	int r;
 	if(unlikely(!fs||!root||!description||!length))RET(EINVAL);
+	if(fs->userdata&&fs->source)return 0;
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	/* Only absolute VFS paths and complete nested URLs name a source. */
 	if(unlikely(description[0]!='/'&&!file_path_is_url(description)))RET(EINVAL);
@@ -495,6 +496,10 @@ fail:
 	zipfs_state_free(state);
 	file_unref(backing);
 	return r;
+}
+
+int zipfs_mount_url_mode(filesystem*fs,file*root,file*backing,const char*description,size_t length,bool strict){
+	return zipfs_mount_url_mode_impl(fs,root,backing,description,length,strict);
 }
 
 int zipfs_mount_url(filesystem*fs,file*root,file*backing,const char*description,size_t length){

@@ -556,6 +556,9 @@ void test_zipfs(void){
 		"zipfs: detect stale directory state");
 	check(test_open_error("zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ,ESTALE),
 		"zipfs: refuse a fresh lookup on stale backing");
+	check(test_open_error("zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ,ESTALE)&&
+		test_open_error("zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ,ESTALE),
+		"zipfs: repeated malformed input does not recreate leaked state");
 out:
 	if(stale_backing)file_unref(stale_backing);
 	if(stale_root)filesystem_umount(stale_root);
