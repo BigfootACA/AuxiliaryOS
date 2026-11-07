@@ -50,15 +50,22 @@ static int cross_mount(file*fo,file**out){
 	char path[FILE_PATH_MAX];
 	if(unlikely(!fo||!out))RET(EINVAL);
 	*out=file_ref(fo);
-	if(fo->type!=FILE_FOLDER)return 0;
-	if(fo->fs&&fo->fs->anonymous)return 0;
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
 	file*alias=filesystem_lookup_mount_alias(path);
 	if(alias){
+		file*source=alias->alias_of?:alias;
+		file*attached=file_new_alias(source,fo->parent,fo->name);
+		file_unref(alias);
+		if(unlikely(!attached)){
+			file_unref(*out);
+			RET(ENOMEM);
+		}
 		file_unref(*out);
-		*out=alias;
+		*out=attached;
 		return 0;
 	}
+	if(fo->fs&&fo->fs->anonymous)return 0;
+	if(fo->type!=FILE_FOLDER)return 0;
 	// this hands back a reference, which we either install or release
 	if(!(fs=filesystem_lookup_mount(path)))return 0;
 	// already inside that filesystem, nothing to cross
@@ -89,6 +96,20 @@ static file*file_resolution_root(file*fo){
 	if(unlikely(!fo))return NULL;
 	while(fo->parent)fo=fo->parent;
 	return fo;
+}
+
+static bool file_same_identity(const file*left,const file*right){
+	return left&&right&&left->fs==right->fs&&left->ino==right->ino;
+}
+
+static bool file_beneath_root(file*root,file*fo){
+	file*at;
+	if(!root)return true;
+	if(!fo)return false;
+	if(file_same_identity(root,filesystem_get_root()))return true;
+	for(at=fo;at;at=at->parent)
+		if(file_same_identity(at,root))return true;
+	return false;
 }
 
 /*
@@ -218,7 +239,7 @@ static int resolve(
 		 */
 		while(*p=='/')p++;
 		/* The filesystem root is also the '..' boundary of a chroot. */
-		if(root&&cur==root&&!strcmp(name,"..")){
+		if(root&&file_same_identity(cur,root)&&!strcmp(name,"..")){
 			r=file_permission(cur,PERM_EXEC);
 			if(!r)next=file_ref(cur);
 		}else r=file_lookup_mode(
@@ -240,10 +261,15 @@ static int resolve(
 			if(link_drv&&link_drv->fs_open_link){
 				file*handle=NULL;
 				r=link_drv->fs_open_link(next,&handle);
-				if(r<0)goto fail;
+				if(r!=0&&r!=1)goto fail;
 				if(r==1){
 					if(unlikely(!handle)){
 						r=SETERR(ENOENT);
+						goto fail;
+					}
+					if(unlikely(!file_beneath_root(root,handle))){
+						file_unref(handle);
+						r=SETERR(EXDEV);
 						goto fail;
 					}
 					file_unref(cur),cur=handle;

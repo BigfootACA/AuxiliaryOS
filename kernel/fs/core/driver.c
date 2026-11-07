@@ -236,6 +236,25 @@ static bool mount_has_descendant_locked(mnt_namespace*ns,mount_entry*entry){
 	return false;
 }
 
+bool filesystem_has_mount_below(file*fo){
+	mnt_namespace*ns;
+	char path[FILE_PATH_MAX];
+	bool found=false;
+	if(!fo)return false;
+	if(!file_get_path(fo,path,sizeof(path))||!(ns=mnt_ns_current()))return true;
+	spinlock_lock(&mount_lock);
+	for(list*l=list_first(ns->mounts);l;l=list_next(l)){
+		mount_entry*entry=container_of(l,mount_entry,list);
+		if(mount_path_contains(path,entry->path)){
+			found=true;
+			break;
+		}
+	}
+	spinlock_unlock(&mount_lock);
+	ns_put(&ns->ns);
+	return found;
+}
+
 /*
  * The table and the permanent mount-point handle account for the two base
  * filesystem references.  The caller may be that permanent handle or a
@@ -1115,12 +1134,28 @@ int filesystem_umount2(file*at,unsigned flags){
 		r=filesystem_umount_ns(ns,at,false);
 		goto done;
 	}
+	bool skipped=false;
+	spinlock_lock(&mount_lock);
+	if((l=list_first(ns->mounts)))do{
+		mount_entry*item=container_of(l,mount_entry,list);
+		if(!mount_path_contains(base,item->path))continue;
+		if(item->mounting||item->unmounting){
+			skipped=true;
+			break;
+		}
+	}while((l=list_next(l)));
+	if(!skipped&&((l=list_first(ns->mounts))))do{
+		mount_entry*item=container_of(l,mount_entry,list);
+		if(mount_path_contains(base,item->path))item->unmounting=true;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	if(skipped){r=EBUSY;goto done;}
 	for(;;){
 		e=NULL;
 		spinlock_lock(&mount_lock);
 		if((l=list_first(ns->mounts)))do{
 			mount_entry*item=container_of(l,mount_entry,list);
-			if(mount_path_contains(base,item->path)){
+			if(item->unmounting&&mount_path_contains(base,item->path)){
 				e=item;
 				break;
 			}
@@ -1146,7 +1181,8 @@ int filesystem_umount2(file*at,unsigned flags){
 		free(e);
 		removed=true;
 	}
-	r=removed?0:EINVAL;
+	if(removed)r=0;
+	else r=EINVAL;
 done:
 	ns_put(&ns->ns);
 	return r;

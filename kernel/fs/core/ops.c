@@ -78,6 +78,8 @@ int file_sync(file*fo){
 	return drv->fs_sync(fo->fs);
 }
 
+static bool is_mount_root(file*fo);
+
 int file_remove(file*fo){
 	fs_driver*drv;
 	int r;
@@ -88,6 +90,8 @@ int file_remove(file*fo){
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if(unlikely(fo->alias_of||is_mount_root(fo)))RET(EBUSY);
+	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	return drv->fs_remove(fo);
 }
@@ -111,6 +115,11 @@ static int may_move(file*fo,file*folder,const char*name){
 	return r;
 }
 
+static bool is_mount_root(file*fo){
+	file*root=fo&&fo->fs?fo->fs->mount:NULL;
+	return root&&fo!=filesystem_get_root()&&fo->fs==root->fs&&fo->ino==root->ino;
+}
+
 int file_move(file*fo,file*folder){
 	fs_driver*drv;
 	int r;
@@ -123,6 +132,8 @@ int file_move(file*fo,file*folder){
 	// a driver can only move within its own filesystem
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=may_move(fo,folder,fo->name)))return r;
 	return drv->fs_move(fo,folder);
 }
@@ -140,6 +151,8 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=may_move(fo,folder,name)))return r;
 	return drv->fs_rename(fo,folder,name);
 }

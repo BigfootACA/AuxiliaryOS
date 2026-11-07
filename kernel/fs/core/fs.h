@@ -51,6 +51,7 @@ header_func bool file_has_generic_pos(file*fo){
 extern spinlock fs_lock;
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
+extern bool filesystem_has_mount_below(file*fo);
 
 // what a new file starts as: its owner, mode and lists, see perm.c
 typedef struct file_create_perm{

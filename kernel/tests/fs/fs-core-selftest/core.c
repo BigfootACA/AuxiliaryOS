@@ -11,6 +11,8 @@
  */
 
 #include "fs-core-selftest-private.h"
+#include <kernel/task/task-api.h>
+#include <kernel/task/signal.h>
 
 size_t passed=0,failed=0;
 
@@ -239,6 +241,141 @@ void test_readdir(void){
 	}else check(false,"open /lib");
 }
 
+static int open_link_test_open(file*parent,file**out,const char*name,file_flag flag){
+	(void)flag;
+	if(strcmp(name,"link")&&strcmp(name,"target"))return ENOENT;
+	file_type type=!strcmp(name,"link")?FILE_SYMLINK:FILE_NORMAL;
+	file*child=file_new_child(parent,name,type);
+	if(!child)return ENOMEM;
+	child->ino=2,child->mode=0777;
+	*out=child;
+	return 0;
+}
+
+static int open_link_test_link(file*link,file**out){
+	(void)link;(void)out;
+	return EIO;
+}
+
+static int open_link_test_readlink(file*link,char*target,size_t len,size_t*used){
+	(void)link;
+	if(strlcpy(target,"target",len)>=len)return ENAMETOOLONG;
+	if(used)*used=6;
+	return 0;
+}
+
+void test_open_link_errors(void){
+	fs_driver driver={
+		.name="open-link-test",
+		.fs_open=open_link_test_open,
+		.fs_open_link=open_link_test_link,
+		.fs_readlink=open_link_test_readlink,
+	};
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*opened=NULL;
+	if(!fs||!root){
+		check(false,"open link: allocate fixture");
+		if(root)file_unref(root);
+		if(fs)filesystem_unref(fs);
+		return;
+	}
+	fs->drv=&driver;
+	fs->anonymous=true;
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER,root->mode=0777;
+	root->ino=1;
+	check(file_open(root,&opened,"link",FILE_READ)==EIO&&!opened,
+		"a positive fs_open_link error is propagated");
+	if(opened)file_unref(opened);
+	file_unref(root);
+	filesystem_unref(fs);
+}
+
+typedef struct umount_detach_case{
+	file*mountpoint;
+	volatile bool entered;
+	volatile bool released;
+	int result;
+	filesystem*fs;
+}umount_detach_case;
+
+static int umount_detach_mount(filesystem*fs,file*root){
+	umount_detach_case*test=fs->source;
+	__atomic_store_n(&test->entered,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&test->released,__ATOMIC_ACQUIRE))task_yield();
+	root->type=FILE_FOLDER,root->mode=0755;
+	return 0;
+}
+
+static int umount_detach_unmount(filesystem*fs){
+	(void)fs;
+	return 0;
+}
+
+static int umount_detach_open(file*parent,file**out,const char*name,file_flag flags){
+	(void)parent;(void)out;(void)name;(void)flags;
+	return ENOENT;
+}
+
+static fs_driver umount_detach_driver={
+	.name="umount-detach-selftest",
+	.fs_open=umount_detach_open,
+	.fs_mount=umount_detach_mount,
+	.fs_umount=umount_detach_unmount,
+};
+REGISTER_FILESYSTEM_DRIVER(umount_detach_driver);
+
+static int umount_detach_mount_task(void*arg){
+	umount_detach_case*test=arg;
+	test->result=filesystem_mount_ex(test->mountpoint,
+		"umount-detach-selftest","selftest",test,0,NULL,&test->fs);
+	return test->result;
+}
+
+void test_umount_detach_race(void){
+	umount_detach_case test={0};
+	task*thread=NULL;
+	int status=EIO,detach=EINVAL;
+	bool started=false,entered=false;
+	if(file_open(NULL,&test.mountpoint,"/usr/lib",FILE_READ)!=0){
+		check(false,"detach race: open a mount point");
+		return;
+	}
+	thread=task_create_kernel_ex("umount-detach-selftest",
+		umount_detach_mount_task,&test,TASK_PRIORITY_DEFAULT,false);
+	if(!thread||!(thread->signals=signal_state_new())){
+		check(false,"detach race: create a mounting task");
+		goto done;
+	}
+	if(task_start(thread)!=0){
+		check(false,"detach race: start a mounting task");
+		task_free(thread),thread=NULL;
+		goto done;
+	}
+	started=true;
+	for(unsigned i=0;i<10000;i++){
+		if(__atomic_load_n(&test.entered,__ATOMIC_ACQUIRE)){
+			entered=true;
+			break;
+		}
+		task_yield();
+	}
+	if(entered)detach=filesystem_umount2(test.mountpoint,MNT_DETACH);
+	__atomic_store_n(&test.released,true,__ATOMIC_RELEASE);
+	if(started){
+		check(!task_join(thread,&status),"detach race: join the mounting task");
+		thread=NULL;
+	}
+	check(entered&&detach==EBUSY&&test.result==0&&status==0,
+		"MNT_DETACH refuses a mount whose mount callback is still active");
+done:
+	__atomic_store_n(&test.released,true,__ATOMIC_RELEASE);
+	if(thread)task_free(thread);
+	if(test.result==0)check(filesystem_umount(test.mountpoint)==0,
+		"detach race: unmount the completed mount");
+	file_unref(test.mountpoint);
+}
+
 void test_map(void){
 	uintptr_t addr=0;
 	size_t size=0;
@@ -408,4 +545,169 @@ void test_mount(void){
 	check(fs_driver_lookup("nosuchfs")==NULL,"looking up an unknown driver fails");
 	check(fs_driver_lookup("kifs")!=NULL,"looking up a known driver works");
 	check(fs_driver_lookup("tmpfs")!=NULL,"tmpfs is registered");
+}
+
+void test_bind_isolation(void){
+	file*mount=NULL,*mounted_root=NULL,*jail=NULL,*host=NULL,*data=NULL;
+	file*source=NULL,*target=NULL,*opened=NULL,*alias_data=NULL,*saved_root=NULL;
+	task*current=task_current();
+	bool mounted=false,data_bound=false,file_bound=false,root_changed=false;
+	char content[8]={0};
+	size_t count=0;
+	int r;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"bind: open a mount point");
+		return;
+	}
+	if(filesystem_mount(mount,"tmpfs","bind",NULL,NULL)!=0){
+		check(false,"bind: mount tmpfs");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	if(file_open(NULL,&mounted_root,"/usr/lib",FILE_READ)!=0||
+		file_open(NULL,&jail,"/usr/lib/jail",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&host,"/usr/lib/host",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&data,"/usr/lib/jail/data",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&source,"/usr/lib/host/escape",FILE_RW|FILE_CREATE)!=0||
+		file_open(NULL,&target,"/usr/lib/jail/file",FILE_RW|FILE_CREATE)!=0){
+		check(false,"bind: create the source and target tree");
+		goto done;
+	}
+	check(file_write(source,"outside",7,&count)==0&&count==7,
+		"bind: populate a file outside the restricted root");
+	r=filesystem_bind(host,data,false);
+	data_bound=r==0;
+	check(data_bound,"bind: mount a directory alias");
+	if(data_bound){
+		check(file_open(NULL,&alias_data,"/usr/lib/jail/data",FILE_READ)==0,
+			"bind: resolve the mounted directory alias");
+		check(alias_data&&file_remove(alias_data)==EBUSY,
+			"a bind root cannot be removed through its alias");
+		check(alias_data&&file_rename(alias_data,jail,"renamed")==EBUSY,
+			"a bind root cannot be renamed into its source directory");
+	}
+	if(alias_data)file_unref(alias_data),alias_data=NULL;
+	r=filesystem_bind(source,target,false);
+	file_bound=r==0;
+	check(file_bound,"bind: mount a non-directory alias");
+	if(file_bound&&file_open(NULL,&opened,"/usr/lib/jail/file",FILE_READ)==0){
+		count=0;
+		check(file_read(opened,content,7,&count)==0&&count==7&&
+			!memcmp(content,"outside",7),"a non-directory bind alias resolves to its source");
+		file_unref(opened),opened=NULL;
+	}else check(false,"a non-directory bind alias is visible at its target");
+	r=file_rename(jail,mounted_root,"moved");
+	check(r==EBUSY,"a directory with mounted descendants cannot be renamed");
+	if(!r)file_rename(jail,mounted_root,"jail");
+	saved_root=task_get_root(current);
+	if(!saved_root||task_set_root(current,jail)!=0){
+		check(false,"bind: enter the restricted path root");
+		goto done;
+	}
+	root_changed=true;
+	check(file_open(NULL,&opened,"/data/escape",FILE_READ)==0,
+		"a file through the bind alias remains reachable inside the restricted root");
+	if(opened)file_unref(opened),opened=NULL;
+	check(file_open(NULL,&opened,"/data/../host/escape",FILE_READ)==ENOENT,
+		"parent traversal through a bind alias stays within the restricted root");
+	if(opened)file_unref(opened),opened=NULL;
+done:
+	if(root_changed)task_set_root(current,saved_root);
+	if(saved_root)file_unref(saved_root);
+	if(alias_data)file_unref(alias_data);
+	if(file_bound)check(filesystem_umount(target)==0,"bind: unmount the file alias");
+	if(data_bound)check(filesystem_umount(data)==0,"bind: unmount the directory alias");
+	if(opened)file_unref(opened);
+	if(target)file_unref(target);
+	if(source)file_unref(source);
+	if(data)file_unref(data);
+	if(host)file_unref(host);
+	if(jail)file_unref(jail);
+	if(mounted_root)file_unref(mounted_root);
+	if(mounted)check(filesystem_umount(mount)==0,"bind: unmount tmpfs");
+	file_unref(mount);
+}
+
+void test_chroot_bind_alias_parent(void){
+	file*mount=NULL,*root=NULL,*root_data=NULL,*host=NULL,*host_data=NULL;
+	file*host_dir=NULL,*source=NULL,*escaped=NULL,*data=NULL,*opened=NULL,*saved_root=NULL;
+	task*current=task_current();
+	bool mounted=false,root_bound=false,data_bound=false,root_changed=false;
+	char content[8]={0};
+	size_t count=0;
+	int r;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"chroot alias: open a mount point");
+		return;
+	}
+	if(filesystem_mount(mount,"tmpfs","chroot-alias",NULL,NULL)!=0){
+		check(false,"chroot alias: mount tmpfs");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	if(file_open(NULL,&root,"/usr/lib/jail",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&root_data,"/usr/lib/jail/data",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&host,"/usr/lib/host",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&host_data,"/usr/lib/host/data",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&host_dir,"/usr/lib/host/host",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&source,"/usr/lib/host/escape",FILE_RW|FILE_CREATE)!=0||
+		file_open(NULL,&escaped,"/usr/lib/host/host/escape",FILE_RW|FILE_CREATE)!=0){
+		check(false,"chroot alias: create source and mountpoint trees");
+		goto done;
+	}
+	if(file_write(source,"inside",6,&count)!=0||count!=6){
+		check(false,"chroot alias: write the in-root source");
+		goto done;
+	}
+	count=0;
+	if(file_write(escaped,"outside",7,&count)!=0||count!=7){
+		check(false,"chroot alias: write the outside source");
+		goto done;
+	}
+	r=filesystem_bind(host,root,false);
+	root_bound=r==0;
+	check(root_bound,"chroot alias: bind a parent path over the chroot path");
+	if(!root_bound)goto done;
+	if(file_open(NULL,&data,"/usr/lib/jail/data",FILE_READ)!=0){
+		check(false,"chroot alias: open a target below the bound path");
+		goto done;
+	}
+	r=filesystem_bind(host,data,false);
+	data_bound=r==0;
+	check(data_bound,"chroot alias: bind below the overmounted path");
+	if(!data_bound)goto done;
+	saved_root=task_get_root(current);
+	if(!saved_root||task_set_root(current,root)!=0){
+		check(false,"chroot alias: enter the original path root");
+		goto done;
+	}
+	root_changed=true;
+	check(file_open(NULL,&opened,"/data/escape",FILE_READ)==0,
+		"chroot alias: the mounted file remains reachable inside the root");
+	if(opened){
+		count=0;
+		check(file_read(opened,content,6,&count)==0&&count==6&&
+			!memcmp(content,"inside",6),"chroot alias: read the mounted file");
+		file_unref(opened),opened=NULL;
+	}
+	check(file_open(NULL,&opened,"/data/../host/escape",FILE_READ)==ENOENT,
+		"a mounted alias cannot escape the chroot through its stored parent");
+done:
+	if(root_changed)task_set_root(current,saved_root);
+	if(saved_root)file_unref(saved_root);
+	if(data_bound)check(filesystem_umount(data)==0,"chroot alias: unmount the nested bind");
+	if(root_bound)check(filesystem_umount(root)==0,"chroot alias: unmount the parent bind");
+	if(opened)file_unref(opened);
+	if(data)file_unref(data);
+	if(escaped)file_unref(escaped);
+	if(source)file_unref(source);
+	if(host_dir)file_unref(host_dir);
+	if(host_data)file_unref(host_data);
+	if(host)file_unref(host);
+	if(root_data)file_unref(root_data);
+	if(root)file_unref(root);
+	if(mounted)check(filesystem_umount(mount)==0,"chroot alias: unmount tmpfs");
+	file_unref(mount);
 }

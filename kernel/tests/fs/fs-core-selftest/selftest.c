@@ -12,8 +12,12 @@ static int fs_self_test(void){
 	test_read();
 	test_read_all();
 	test_readdir();
+	test_open_link_errors();
 	test_map();
 	test_mount();
+	test_umount_detach_race();
+	test_bind_isolation();
+	test_chroot_bind_alias_parent();
 	test_shared_folder();
 	test_refcount();
 	test_tmpfs();
