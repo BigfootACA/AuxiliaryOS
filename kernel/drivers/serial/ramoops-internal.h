@@ -52,6 +52,7 @@ static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapp
 	if(!out||mem_type>2U)return EINVAL;
 	out->type=MEM_RESERVED;
 	out->flags.num=MEM_FLAG_RW;
+	if(mem_type==0U)out->flags.num|=MEM_FLAG_UNCACHED;
 	if(mem_type==1U)out->flags.num|=MEM_FLAG_UNBUFFERED;
 	if(mem_type==2U)out->type=MEM_KERNEL,out->flags.num|=MEM_FLAG_WRITE_THROUGH;
 	return 0;

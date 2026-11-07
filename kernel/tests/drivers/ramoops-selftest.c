@@ -348,6 +348,7 @@ static int ramoops_selftest(void){
 			"cached ramoops uses normal memory while uncached modes use reserved memory attributes"
 		);
 		ok&=check(
+			!!(mapping.flags.num&MEM_FLAG_UNCACHED)==(type==0U)&&
 			!!(mapping.flags.num&MEM_FLAG_WRITE_THROUGH)==(type==2U)&&
 			!!(mapping.flags.num&MEM_FLAG_UNBUFFERED)==(type==1U),
 			"the selected cache policy persists ring writes without per-byte cleaning"
