@@ -30,6 +30,7 @@ test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
+test-programs += image-selftest
 test-applets := app-launcher-selftest assistive-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
 	ff-provider-input ff-provider-reservation \

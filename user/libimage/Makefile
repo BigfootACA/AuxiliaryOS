@@ -32,7 +32,7 @@ target-user += $(O)/user/libimage.stripped.so
 target-user-image-selftest += $(O)/kernel/lib/image/tests/selftest.c.o
 target-user-image-selftest += $(image-user-objects) $(image-user-libs)
 target-flags-kernel-lib-image-tests-selftest.c.o += \
-	-DUSER -I$(TOPDIR)/kernel/lib/image -I$(TOPDIR)/utils
+	-DUSER -fPIC -fno-stack-protector -I$(TOPDIR)/kernel/lib/image -I$(TOPDIR)/utils
 target-flags-user-image-selftest.elf += -Wl,--gc-sections \
 	-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
 

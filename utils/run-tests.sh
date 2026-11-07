@@ -103,7 +103,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
+VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 
@@ -1329,6 +1329,10 @@ run_case "compress-user" 1 yes "loglevel=6 rdinit=/bin/compress-test poweroff_af
 expect_in "compress-user" "$LOGDIR/compress-user.log" \
 	'compress: [1-9][0-9]* checks, 0 failures' \
 	"gzip, zlib and raw deflate encode/decode through the shared API"
+run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_after_test"
+expect_in "image-user" "$LOGDIR/image-user.log" \
+	'image selftest: [1-9][0-9]* passed, 0 failed' \
+	"malformed image inputs are rejected by the shared image decoder"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
 	'compress self test: [1-9][0-9]* passed, 0 failed' \
