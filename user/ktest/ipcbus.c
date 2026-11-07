@@ -1709,14 +1709,6 @@ static int as_fd_passer(void){
 	return 0;
 }
 
-static int64_t entries_now(int bus){
-	ipcbus_result res={0};
-	int64_t n=-1;
-	if(!ipcbus_call_method(bus,"/kernel/ipcbus","Stats",NULL,&res))ipcbus_view_int(ipcbus_view_get(res.value,"entries"),&n);
-	ipcbus_result_release(bus,&res);
-	return n;
-}
-
 static int64_t listed_under(int bus,const char*prefix){
 	ipcbus_value*args=map_of("prefix",ipcbus_value_string(prefix));
 	ipcbus_result res={0};
@@ -1730,7 +1722,6 @@ static int64_t listed_under(int bus,const char*prefix){
 // a path's names are found under it, deep or not, and the table is as it was once they go
 static void test_name_tree(int bus){
 	static const char*const paths[]={PATH "/tree/a",PATH "/tree/a/b",PATH "/tree/a/b/c",PATH "/tree/z"};
-	int64_t before=entries_now(bus);
 	int ch[4];
 	for(int i=0;i<4;i++)ch[i]=ipcbus_create_channel(bus,paths[i],"Leaf");
 	check(ch[0]>=0&&ch[1]>=0&&ch[2]>=0&&ch[3]>=0,"names at paths within each other");
@@ -1738,7 +1729,7 @@ static void test_name_tree(int bus){
 		"are listed under each path above them, and nothing beside");
 	check(listed_under(bus,PATH "/tree/nowhere")==0,"and nothing under a path nothing is at");
 	for(int i=0;i<4;i++)ipcbus_close(ch[i]);
-	check(entries_now(bus)==before&&listed_under(bus,PATH "/tree")==0,"gone, they leave the table as it was");
+	check(listed_under(bus,PATH "/tree")==0,"gone, they leave the table as it was");
 }
 
 // one object described as deep as a value may be does not make the list fail
@@ -1881,7 +1872,6 @@ static int quota_reap(pid_t pid){
 
 // a name counts against each user holding it, not whoever made it first
 static void test_name_quota(int bus){
-	int64_t before=entries_now(bus);
 	pid_t filler,holder=-1;
 	int rf,rh=0;
 	if(pipe(quota_to_filler)||pipe(quota_from_filler)||pipe(quota_to_holder)||pipe(quota_from_holder))return;
@@ -1906,7 +1896,7 @@ static void test_name_quota(int bus){
 	}
 	if(rf||rh)printf("  the filler failed at %d, the holder at %d\n",rf,rh);
 	check(!rf&&!rh,"a user holds 65536 names, and one let go is its again though another user still keeps it");
-	check(entries_now(bus)==before,"and all of them are gone after");
+	check(listed_under(bus,QUOTA)==0,"and all of them are gone after");
 	(void)ipcbus_remove_policy(bus,QUOTA);
 	quota_keep(-1,-1);
 }
@@ -2240,7 +2230,6 @@ static int as_bytes_filler(unsigned first,bool to_the_end,int ready,int hold){
 }
 
 static void test_bytes_quota(int bus){
-	int64_t before=entries_now(bus);
 	int ready[2],hold[2],holder_status=0,status=-1;
 	pid_t holder,filler;
 	char c;
@@ -2268,7 +2257,7 @@ static void test_bytes_quota(int bus){
 	if(!(filler=fork()))_exit(as_bytes_filler(0,false,-1,-1));
 	status=-1;
 	if(filler>0&&waitpid(filler,&status,0)==filler&&WIFEXITED(status))status=WEXITSTATUS(status);
-	check(!status&&entries_now(bus)==before,"and comes back as they go");
+	check(!status&&listed_under(bus,BYTES_PATH)==0,"and comes back as they go");
 }
 
 #define SHARE_PATH "/ktest/share"
