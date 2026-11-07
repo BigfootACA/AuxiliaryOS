@@ -105,7 +105,6 @@ static int adb_tcp_writer(void *argument)
 			spinlock_unlock_irqrestore(&state->tx_lock, flags);
 			if (room && adb_auth_take(state)) {
 				state->challenge_pending = false;
-				state->token_valid = false;
 				(void)adb_protocol_authorized(state);
 			}
 			mutex_unlock(&client->protocol);

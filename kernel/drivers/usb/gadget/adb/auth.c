@@ -13,14 +13,10 @@ int adb_auth_challenge(adb_state *state)
 	int r;
 
 	state->challenge_pending = false;
-	/* Keep the token while the host tries its different keys. */
-	if (!state->token_valid) {
-		r = hwrng_read_random(state->token, sizeof(state->token), true);
-		if (r)
-			return r;
-		state->token_valid = true;
-	}
-	r = adb_queue_message(state, ADB_COMMAND_AUTH, 1, 0, state->token,
+	r = hwrng_read_random(state->token, sizeof(state->token), true);
+	if (r)
+		return r;
+	r = adb_queue_message(state, ADB_COMMAND_AUTH, ADB_AUTH_TOKEN, 0, state->token,
 			      sizeof(state->token));
 	if (!r)
 		state->challenge_pending = true;
@@ -155,7 +151,7 @@ static void adb_auth_clear(adb_state *state, bool reset)
 	state->auth_allow = false;
 	if (reset) {
 		state->auth_offered = false;
-		state->auth_signature_count = 0;
+		state->auth_attempt_count = 0;
 	}
 	state->auth_key[0] = 0;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -186,11 +182,14 @@ int adb_auth_offer(adb_state *state, const void *payload, size_t length)
 	    !adb_decode_key(key, length - 1, decoded) || decoded[0] != 64 ||
 	    decoded[1] || decoded[2] || decoded[3])
 		return EINVAL;
-	for (unsigned int i = 0; i < state->auth_signature_count; i++)
-		if (adb_rsa_verify(decoded, state->auth_signatures[i], state->token)) {
+	for (unsigned int i = 0; i < state->auth_attempt_count; i++) {
+		const struct adb_auth_attempt *attempt = &state->auth_attempts[i];
+
+		if (adb_rsa_verify(decoded, attempt->signature, attempt->token)) {
 			signed_key = true;
 			break;
 		}
+	}
 	if (!signed_key)
 		return EACCES;
 	for (size_t i = 700; i < length - 1; i++)

@@ -33,6 +33,9 @@
 #define ADB_COMMAND_WRTE 0x45545257U
 #define ADB_COMMAND_AUTH 0x48545541U
 #define ADB_PROTOCOL_VERSION 0x01000001U
+#define ADB_AUTH_TOKEN 1U
+#define ADB_AUTH_SIGNATURE 2U
+#define ADB_AUTH_RSAPUBLICKEY 3U
 
 struct adb_message {
 	uint32_t command;
@@ -73,6 +76,12 @@ typedef enum adb_tx_stage {
 	ADB_TX_PAYLOAD,
 } adb_tx_stage;
 
+/* The offered public key may match any earlier signature. */
+struct adb_auth_attempt {
+	uint8_t token[ADB_AUTH_TOKEN_SIZE];
+	uint8_t signature[ADB_RSA_SIGNATURE_SIZE];
+};
+
 struct adb_state {
 	usb_function *function;
 	usb_request *out_request;
@@ -90,8 +99,8 @@ struct adb_state {
 	adb_message rx_message;
 	uint8_t *rx_buffer;
 	uint8_t token[ADB_AUTH_TOKEN_SIZE];
-	uint8_t auth_signatures[ADB_AUTH_SIGNATURE_MAX][ADB_RSA_SIGNATURE_SIZE];
-	unsigned int auth_signature_count;
+	struct adb_auth_attempt auth_attempts[ADB_AUTH_SIGNATURE_MAX];
+	unsigned int auth_attempt_count;
 	char auth_key[1025];
 	char auth_path[64];
 	uint64_t auth_id;
@@ -114,7 +123,6 @@ struct adb_state {
 	bool configured;
 	bool connected;
 	bool challenge_pending;
-	bool token_valid;
 	bool transport_error;
 	bool no_auth;
 	/* After a protocol error only a CNXN header is accepted. */
@@ -122,6 +130,7 @@ struct adb_state {
 	/* The OUT request is owned by the controller until it completes. */
 	bool out_pending;
 	unsigned int out_traced;
+	unsigned int in_traced;
 	uint64_t out_completed_ms;
 	uint64_t out_queued_ms;
 	uint64_t out_completion_count;

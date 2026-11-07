@@ -388,6 +388,7 @@ static int usb_selftest(void){
 	test_gadget_framework();
 	test_usb_composite_functions();
 	test_usb_adb_protocol();
+	test_usb_adb_auth_retry();
 	test_usb_rndis_protocol();
 	test_usb_rndis_lifecycle();
 	test_usb_ncm_lifecycle();

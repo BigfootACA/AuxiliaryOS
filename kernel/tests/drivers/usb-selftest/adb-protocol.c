@@ -134,7 +134,7 @@ static int adb_cancel_writer(void *argument)
 	return adb_stream_write(test->session, "blocked", 7);
 }
 
-static int adb_test_authorize(adb_state *state, uint64_t id, bool allow)
+int adb_test_authorize(adb_state *state, uint64_t id, bool allow)
 {
 	ipcbus_kconn *conn = NULL;
 	ipcbus_writer writer;
@@ -191,19 +191,18 @@ static void adb_test_portal(adb_state *state)
 	check(adb_auth_offer(state, key, sizeof(key)) == EACCES,
 	      "a public key alone cannot reuse remembered host trust");
 	memcpy(state->token, adb_test_token, sizeof(state->token));
-	state->token_valid = true;
 	state->challenge_pending = true;
 	state->tx_count = 0;
 	state->tx_active = false;
 	adb_message message = {
 		.command = usb_cpu_to_le32(ADB_COMMAND_AUTH),
-		.arg0 = usb_cpu_to_le32(2),
+		.arg0 = usb_cpu_to_le32(ADB_AUTH_SIGNATURE),
 	};
 	check(!adb_protocol_receive(state, &message, adb_test_signature,
 				    sizeof(adb_test_signature)) &&
-		      state->auth_signature_count == 1,
+		      state->auth_attempt_count == 1,
 	      "remember a host signature while its key is unknown");
-	message.arg0 = usb_cpu_to_le32(3);
+	message.arg0 = usb_cpu_to_le32(ADB_AUTH_RSAPUBLICKEY);
 	check(!adb_protocol_receive(state, &message, key, sizeof(key)) && state->auth_id &&
 		      !state->connected && !adb_auth_take(state),
 	      "unknown ADB key stays unauthorized without a user answer");
@@ -216,26 +215,26 @@ static void adb_test_portal(adb_state *state)
 	(void)adb_auth_offer(state, key, sizeof(key));
 	check(!state->auth_id, "do not repeat a denied question on one connection");
 	adb_auth_reset(state);
-	state->auth_signature_count = 1;
+	state->auth_attempt_count = 1;
 	(void)adb_auth_offer(state, key, sizeof(key));
 	state->auth_deadline = 0;
 	check(adb_test_authorize(state, state->auth_id, true) == ESTALE &&
 		      !adb_auth_take(state),
 	      "the kernel rejects an expired approval even when the portal is stalled");
 	adb_auth_reset(state);
-	state->auth_signature_count = 1;
+	state->auth_attempt_count = 1;
 	check(!adb_auth_offer(state, key, sizeof(key)) &&
 		      !adb_test_authorize(state, state->auth_id, true) &&
 		      !state->connected && adb_auth_take(state) &&
 		      !adb_auth_take(state),
 	      "portal acceptance is consumed once by the USB worker");
 	adb_auth_reset(state);
-	state->auth_signature_count = 1;
+	state->auth_attempt_count = 1;
 	(void)adb_auth_offer(state, key, sizeof(key));
 	id = state->auth_id;
 	state->configured = false;
 	adb_auth_cancel(state);
-	check(!state->auth_id && state->auth_signature_count == 1 &&
+	check(!state->auth_id && state->auth_attempt_count == 1 &&
 		      adb_auth_offer(state, key, sizeof(key)) == ESHUTDOWN,
 	      "transport cancellation revokes the request without racing receive signature state");
 	check(adb_test_authorize(state, id, true) == ESTALE,
@@ -279,7 +278,7 @@ void test_usb_adb_protocol(void)
 	state->changed = (wait_queue)wait_queue_initiator("adbd-test");
 	spinlock_init(&state->tx_lock);
 	check(!adb_auth_challenge(state) && state->challenge_pending &&
-		      state->token_valid && state->tx_count == 1 &&
+		      state->tx_count == 1 &&
 		      usb_get_le32(&state->tx_frames[0].message.command) ==
 			      ADB_COMMAND_AUTH,
 	      "generate an ADB auth token immediately without hardware entropy");
@@ -287,7 +286,6 @@ void test_usb_adb_protocol(void)
 	state->tx_active = false;
 	state->tx_stage = ADB_TX_HEADER;
 	state->challenge_pending = false;
-	state->token_valid = false;
 	request.queued = false;
 	check(adb_protocol_receive(state, &message, "shell:id", 9) == EACCES &&
 		      !state->tx_count,

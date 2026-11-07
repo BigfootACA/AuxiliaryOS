@@ -263,6 +263,10 @@ static void adb_in_complete(usb_ep *ep, usb_request *request)
 	(void)ep;
 	if (!state)
 		return;
+	if (state->in_traced < 8U || request->status) {
+		state->in_traced++;
+		adb_trace(state, "in", request->status, request->actual);
+	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	if (request->status || request->actual != request->length) {
 		state->transport_error = true;
@@ -320,7 +324,7 @@ static void adb_out_complete(usb_ep *ep, usb_request *request)
 	if (latency > state->out_max_request_latency_ms)
 		state->out_max_request_latency_ms = latency;
 	state->out_pending = false;
-	if (state->out_traced < 4U || request->status) {
+	if (state->out_traced < 12U || request->status) {
 		state->out_traced++;
 		adb_trace(state, "out", request->status, request->actual);
 	}
@@ -550,7 +554,6 @@ static int adb_daemon(void *argument)
 		}
 		if (adb_auth_take(state)) {
 			state->challenge_pending = false;
-			state->token_valid = false;
 			(void)adb_protocol_authorized(state);
 		}
 		r = adb_rearm_out(state);
@@ -647,6 +650,7 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	state->resync = false;
 	state->out_pending = false;
 	state->out_traced = 0;
+	state->in_traced = 0;
 	state->out_completed_ms = 0;
 	state->out_queued_ms = 0;
 	state->out_completion_count = 0;
