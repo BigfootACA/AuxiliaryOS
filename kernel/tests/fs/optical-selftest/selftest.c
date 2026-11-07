@@ -125,7 +125,7 @@ static void iso_malformed_suite(void){
 	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=fixture.size/OPTICAL_TEST_BLOCK;
 	super.private=&volume;
 	directory.super=&super,directory.size=sizeof(records),directory.inline_data=records;
-	first->length=36,first->name_length=1,first->name[0]='x';
+	first->length=35,first->name_length=1,first->name[0]='x';
 	optical_test_le32(first->extent,0xffffffffU);
 	optical_test_le32(first->size,1);
 	check(iso_load(&super,0,&node)==EIO&&!node,
@@ -153,9 +153,12 @@ static void parser_malformed_suite(void){
 	memcpy(record,"FILE",4);
 	optical_test_le16(record+4,512),optical_test_le16(record+6,3);
 	optical_test_le16(record+510,0x1234),optical_test_le16(record+1022,0x1234);
-	record[512]=1,record[513]=0,record[1022]=2,record[1023]=0;
+	optical_test_le16(record+512,0x1234),optical_test_le16(record+514,1);
+	optical_test_le16(record+516,2);
 	check(ntfs_fixup(record,sizeof(record),512)==0,"repair a valid NTFS fixup array");
-	record[1022]=0,record[1023]=0;
+	check(!memcmp(record+512,"\x34\x12\x01\x00\x02\x00",6),
+		"restored NTFS sector bytes match the fixup table");
+	record[510]=0,record[511]=0;
 	check(ntfs_fixup(record,1024,512)!=0,
 		"reject a malformed NTFS fixup slot");
 out:
@@ -187,7 +190,7 @@ static void udf_malformed_suite(void){
 	optical_test_le16(record+16,UDF_FILE_IDENTIFIER);
 	optical_test_le16(record+18,2);
 	record[38]=8;
-	record[39]='x';
+	record[39]='/';
 	optical_test_le32(record+20,0);
 	optical_test_le16(record+24,0);
 	optical_test_udf_tag(record,UDF_FILE_IDENTIFIER,0,64);
