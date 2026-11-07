@@ -94,14 +94,28 @@ static vm_struct*find_area(uintn_t addr){
  */
 static uintn_t find_gap(size_t size){
 	list*l;
-	uintn_t cur=VIRT_VMALLOC_START;
-	size_t need=size+PAGE_SIZE;
+	uintn_t cur = VIRT_VMALLOC_START, end;
+	size_t need;
+
+	if (unlikely(size > VIRT_VMALLOC_SIZE - PAGE_SIZE))
+		return 0;
+	need = size + PAGE_SIZE;
 	if((l=list_first(vmalloc_areas)))do{
 		container_val(a,l,vm_struct,node);
-		if(a->addr>=cur+need)break;
-		cur=round_up(a->addr+a->size+PAGE_SIZE,PAGE_SIZE);
+		if (a->addr >= cur && a->addr - cur >= need)
+			break;
+		if (a->addr > VIRT_VMALLOC_END ||
+		    a->size > VIRT_VMALLOC_END - a->addr)
+			return 0;
+		end = a->addr + a->size;
+		if (VIRT_VMALLOC_END - end < PAGE_SIZE)
+			return 0;
+		cur = end + PAGE_SIZE;
 	}while((l=list_next(l)));
-	if(unlikely(cur+need>VIRT_VMALLOC_END))return 0;
+	if (cur > VIRT_VMALLOC_END)
+		return 0;
+	if (unlikely(need > VIRT_VMALLOC_END - cur))
+		return 0;
 	return cur;
 }
 
@@ -122,6 +136,8 @@ void*vmalloc(size_t size){
 	vm_struct*a;
 	uintn_t addr;
 	if(unlikely(size==0))EPRET(EINVAL);
+	if (unlikely(size >= VIRT_VMALLOC_SIZE))
+		EPRET(ENOMEM);
 	size=round_up(size,PAGE_SIZE);
 	if(unlikely(size>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
 	if(unlikely(!(a=zalloc(sizeof(vm_struct)))))EPRET(ENOMEM);

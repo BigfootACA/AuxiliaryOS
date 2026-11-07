@@ -3,9 +3,12 @@
 
 void test_vmalloc(void){
 	unsigned char*p;
+	void *overflow;
 	size_t i,pages=8,free_before,populated_before,cycle1,cycle2;
 	uint64_t faults_before,faults_after;
 	fault_info fi;
+	overflow = vmalloc(SIZE_MAX);
+	check(!overflow && errno == ENOMEM, "vmalloc rejects size rounding overflow");
 	free_before=mm_page_free_count();
 	populated_before=vmalloc_populated();
 	faults_before=mm_fault_count();
