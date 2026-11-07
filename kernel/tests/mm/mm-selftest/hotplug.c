@@ -34,6 +34,7 @@ void test_hotplug_metadata(void){
 	bool have_phys;
 	int offline;
 
+	check(!mm_page_hotplug_registered(),"boot memory metadata is not a hotplug registration");
 	have_phys=hotplug_test_phys(&candidate);
 	check(have_phys,"hotplug fixture finds an unused physical page");
 	if(!have_phys)return;
@@ -41,6 +42,7 @@ void test_hotplug_metadata(void){
 	range=mm_page_hotplug_register(candidate,PAGE_SIZE);
 	check(range!=NULL,"hotplug registers metadata outside the boot map");
 	if(!range)return;
+	check(mm_page_hotplug_registered(),"registered memory enables hotplug allocation retry");
 	check(
 		pfn_to_page(candidate>>PAGE_SIZE_BITS)==NULL,
 		"offline hotplug metadata is hidden from PFN lookup"
@@ -73,6 +75,7 @@ void test_hotplug_metadata(void){
 	check(offline==EBUSY,"offline rejects a concurrent compaction transaction");
 	check(mm_page_hotplug_offline(range)==0,"online hotplug memory can be taken offline");
 	check(mm_page_hotplug_unregister(range)==0,"hotplug unregisters an offline metadata extent");
+	check(!mm_page_hotplug_registered(),"unregister disables hotplug retry scan");
 	check(
 		pfn_to_page(candidate>>PAGE_SIZE_BITS)==NULL,
 		"unregistered hotplug metadata stays hidden"

@@ -51,6 +51,7 @@ typedef struct mm_page_section{
 static mm_page_section hotplug_sections[MM_HOTPLUG_MAX_RANGES];
 static page*boot_chunks[MM_HOTPLUG_MAX_RANGES];
 static unsigned hotplug_section_count;
+static unsigned int hotplug_registered_count;
 static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
 static size_t boot_metadata_bytes;
@@ -66,9 +67,8 @@ void mm_page_hotplug_test_set_errno_sentinel(int error)
 }
 #endif
 
-/* Sections are never taken back out of the table, so none ever registered means no hotplug page exists. */
 bool mm_page_hotplug_registered(void){
-	return __atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE)!=0;
+	return __atomic_load_n(&hotplug_registered_count,__ATOMIC_ACQUIRE)!=0;
 }
 
 static page*hotplug_page(const mm_page_hotplug*range,size_t index){
@@ -247,6 +247,7 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	section->start_pfn=start;
 	hotplug_metadata_bytes+=metadata_bytes;
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_REGISTERED,__ATOMIC_RELEASE);
+	__atomic_add_fetch(&hotplug_registered_count,1U,__ATOMIC_RELEASE);
 	__atomic_store_n(&hotplug_section_count,slot+1U,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
 	return &section->range;
@@ -557,6 +558,7 @@ int mm_page_hotplug_unregister(mm_page_hotplug*range){
 	/* pfn_to_page() returns raw pointers, so metadata cannot be freed without RCU. */
 	mm_inventory_write_begin();
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_DEAD,__ATOMIC_RELEASE);
+	__atomic_sub_fetch(&hotplug_registered_count,1U,__ATOMIC_RELEASE);
 	mm_inventory_write_end();
 	spinlock_unlock(&hotplug_lock);
 	return 0;
