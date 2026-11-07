@@ -105,6 +105,14 @@ static decoded_animation animation_sentinel(void){
 	};
 }
 
+static bool animation_equal(const decoded_animation*a,const decoded_animation*b){
+	return a->pixels==b->pixels&&a->bytes==b->bytes&&
+		a->width==b->width&&a->height==b->height&&
+		a->stride==b->stride&&a->frame_count==b->frame_count&&
+		a->loop_count==b->loop_count&&a->duration_ms==b->duration_ms&&
+		a->frames==b->frames;
+}
+
 static void test_probe(void){
 	image_probe_result result;
 	decoded_animation image={0};
@@ -553,7 +561,7 @@ static void test_truncation(void){
 					fixtures[index].name,length,fixtures[index].size);
 				image_decode_animation_release(&image);
 				check(false,"a truncated image decodes successfully");
-			}else check(!memcmp(&image,&marker,sizeof(image)),
+			}else check(animation_equal(&image,&marker),
 				"a truncated image leaves caller output unchanged");
 		}
 	check(reached>200,"truncated magic reaches the content decoders, not only probe failure");
@@ -630,7 +638,7 @@ static void test_bit_flips(void){
 			bytes[test_random()%fixtures[index].size]^=(uint8_t)(1U<<(test_random()&7U));
 			int error=image_decode_auto(bytes,fixtures[index].size,NULL,NULL,
 				true,NULL,&image);
-			bool ok=error?!memcmp(&image,&marker,sizeof(image)):
+			bool ok=error?animation_equal(&image,&marker):
 				image.pixels&&image.frames&&image.bytes&&image.width&&
 				image.height&&image.stride==image.width*4U&&image.frame_count;
 			if(!error)
