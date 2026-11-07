@@ -15,6 +15,12 @@ from test_wait import GuestWaitMixin, Wait, read_line
 from qemu_test_guard import guest_running, watch_guest
 
 
+CONSOLE_RECORD = re.compile(
+    rb"\[\s*\d+\.\d+\]\s+"
+    rb"(?:EMERG|ALERT|CRIT|ERROR|WARN|NOTICE|INFO|DEBUG|VERB):"
+    rb"\s*[^\r\n]*(?:\r?\n)?")
+
+
 class Guest(GuestWaitMixin):
     def wait_diagnostics(self):
         state = super().wait_diagnostics()
@@ -102,13 +108,15 @@ class Guest(GuestWaitMixin):
             detail = (self.output / "qemu.log").read_text(errors="replace")
             raise RuntimeError(f"QEMU exited with {status}: {detail}")
 
-    def wait(self, pattern, start=0, wait=None, diagnostics=None):
+    def wait(self, pattern, start=0, wait=None, diagnostics=None, clean=False):
         if wait is None:
             wait = Wait(f"DHCP console pattern {pattern!r}")
         if diagnostics is None:
             diagnostics = self.wait_diagnostics
         for _ in wait.poll(diagnostics):
             output = bytes(self.history[start:])
+            if clean:
+                output = CONSOLE_RECORD.sub(b"", output)
             if re.search(pattern, output):
                 return output.decode(errors="replace")
             self.check_process()
@@ -126,30 +134,40 @@ class Guest(GuestWaitMixin):
     def command(self, command, expected_status=0, wait=None, diagnostics=None):
         self.sequence += 1
         marker = f"__NETCTL_RENEW_{self.sequence}__"
+        begin = f"{marker}:BEGIN"
+        end = f"{marker}:END"
+        path = f"/tmp/netctl-renew-{self.sequence}.out"
         start = len(self.history)
         if diagnostics is None:
             diagnostics = self.wait_diagnostics
         send_wait = wait if wait is not None else Wait(f"DHCP sends command {marker}")
         self.console.settimeout(send_wait.check(diagnostics()))
         try:
-            self.console.sendall(f"{command}; echo {marker}:$?\n".encode())
+            self.console.sendall(
+                f"{{ {command}; }} >{path} 2>&1; status=$?; "
+                f"printf '\\n{begin}\\n'; cat {path}; "
+                f"printf '{end} %s\\n' \"$status\"\n".encode())
         except TimeoutError:
             send_wait.fail(diagnostics())
-        end = re.search(marker + r":\d+\r?\n", output := self.history[start:].decode(errors="replace"))
-        if not end:
-            output = self.wait((marker + r":\d+\r?\n").encode(), start, wait, diagnostics)
+        completion = re.search(end + r" \d+\r?\n",
+                               output := self.history[start:].decode(errors="replace"))
+        if not completion:
+            output = self.wait((end + r" \d+\r?\n").encode(), start, wait,
+                               diagnostics, clean=True)
         else:
-            output = output[:end.end()]
-        status = re.search(marker + r":(\d+)\r?\n", output)
+            output = output[:completion.end()]
+        status = re.search(end + r" (\d+)\r?\n", output)
         if int(status[1]) != expected_status:
             raise RuntimeError(output)
-        for line in output.splitlines():
-            if line.startswith(("{", "[")):
-                try:
-                    return json.loads(line)
-                except ValueError:
-                    pass
-        raise RuntimeError("no JSON answer: " + output)
+        frame = re.search(
+            r"(?m)^" + re.escape(begin) + r"\r?\n(.*?)\r?\n" +
+            re.escape(end) + r" \d+\r?$", output, re.S)
+        if not frame:
+            raise RuntimeError("no command answer: " + output)
+        try:
+            return json.loads(frame[1].strip())
+        except ValueError as error:
+            raise RuntimeError("invalid JSON answer: " + output) from error
 
     def property(self, path, name):
         return self.command(f"busctl --json get {shlex.quote(path)} {name}")["value"]

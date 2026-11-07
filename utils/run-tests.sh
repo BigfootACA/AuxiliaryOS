@@ -2243,6 +2243,20 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
+TESTS=$((TESTS+1))
+if ! group_selected nettools;then
+	TESTS=$((TESTS-1))
+elif QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+	QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
+	--build "$BUILD_DIR" --output "$LOGDIR/netctl-renew" \
+	>"$LOGDIR/netctl-renew.log" 2>&1;then
+	say "  ok   netctl-renew: five fresh leases and held-reply timeout"
+else
+	echo "FAIL netctl-renew: DHCP renewal completion"
+	tail -30 "$LOGDIR/netctl-renew.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 run_case "bluetooth-backend" 1 yes \
 	"loglevel=6 rdinit=/bin/bluetoothd-backend-selftest poweroff_after_test"
 expect_in "bluetooth-backend" "$LOGDIR/bluetooth-backend.log" \
