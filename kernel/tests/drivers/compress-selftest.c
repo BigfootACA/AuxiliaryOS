@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/fault.h>
 #include<kernel/tests/selftest.h>
 #include"../fixtures/compress-vectors.h"
 #include"../../../kernel/lib/compress/internal.h"
@@ -158,12 +159,33 @@ static void lz4_zstd_tests(void){
 		sizeof(compress_zstd_hello),out,sizeof(out),&used,NULL)&&
 		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
 		"zstd known answer");
+	check(!stream_decode(zstd,compress_zstd_hello,
+		sizeof(compress_zstd_hello),out,sizeof(out),&used,NULL)&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"zstd frame decodes across split input calls");
 	check(decode_raw(legacy,compress_lz4_legacy_hello,
 		sizeof(compress_lz4_legacy_hello)-1,out,sizeof(out),&used,NULL)==
 		EBADMSG,"truncated lz4 legacy block");
 	check(decode_raw(zstd,compress_zstd_hello,
 		sizeof(compress_zstd_hello)-1,out,sizeof(out),&used,NULL)==
 		EBADMSG,"truncated zstd frame");
+	static const uint8_t zstd_huge_window[]={
+		0x28,0xb5,0x2f,0xfd,0x00,0x88
+	};
+	compressor_options opts;
+	compressor_options_init(zstd,&opts);
+	opts.window_limit=1U<<20;
+	check(decode_raw(zstd,zstd_huge_window,sizeof(zstd_huge_window),out,
+		sizeof(out),&used,&opts)==EFBIG,
+		"a malformed zstd frame cannot exceed the window limit");
+	uint8_t*guarded=vmalloc(PAGE_SIZE);
+	if(check(guarded!=NULL,"map a guarded zstd header buffer")){
+		memcpy(guarded+PAGE_SIZE-5,compress_zstd_hello,5);
+		check(decode_raw(zstd,guarded+PAGE_SIZE-5,5,out,sizeof(out),
+			&used,NULL)==EBADMSG,
+			"a five-byte zstd header does not read past its input");
+		vfree(guarded);
+	}
 }
 
 static void next_options(compressor*c,compressor_options*opts){

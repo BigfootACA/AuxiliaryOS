@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdlib.h>
+#define ZSTD_STATIC_LINKING_ONLY
 #include"../../kernel/lib/compress/internal.h"
 #include"upstream/lib/zstd.h"
 
@@ -25,13 +26,16 @@ static int zstd_open(void**out,compressor_operation op,int window_bits,int level
 ){
 	zstd_context*context;
 	size_t result;
+	size_t budget;
 	(void)window_bits;
 	(void)level;
-	(void)window_limit;
 	(void)dictionary;
 	(void)dictionary_size;
-	(void)memory_limit;
 	if(!out)return EINVAL;
+	if(window_limit<1024U||window_limit>(1U<<27))return EFBIG;
+	budget=memory_limit<sizeof(*context)+ZSTD_STREAM_MEMORY?
+		0:memory_limit-sizeof(*context)-ZSTD_STREAM_MEMORY;
+	if(budget<window_limit)return EFBIG;
 	*out=NULL;
 	if(op!=COMPRESSOR_OP_DECOMPRESS)return ENOTSUP;
 	context=calloc(1,sizeof(*context));
@@ -46,6 +50,12 @@ static int zstd_open(void**out,compressor_operation op,int window_bits,int level
 		ZSTD_freeDStream(context->stream);
 		free(context);
 		return EINVAL;
+	}
+	if(ZSTD_DCtx_setMaxWindowSize(context->stream,window_limit)!=
+		ZSTD_error_no_error){
+		ZSTD_freeDStream(context->stream);
+		free(context);
+		return EFBIG;
 	}
 	*out=context;
 	return 0;
@@ -66,7 +76,9 @@ static int zstd_process(void*data,compressor_io*io,compressor_step*step,bool*end
 	result=ZSTD_decompressStream(context->stream,&output,&input);
 	io->input_used=input.pos;
 	io->output_used=output.pos;
-	if(ZSTD_isError(result))return EBADMSG;
+	if(ZSTD_isError(result))
+		return ZSTD_getErrorCode(result)==ZSTD_error_frameParameter_windowTooLarge?
+			EFBIG:EBADMSG;
 	if(result==0){
 		*end=true;
 		*step=COMPRESSOR_STEP_INPUT;
