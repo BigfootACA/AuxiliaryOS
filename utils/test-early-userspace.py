@@ -59,7 +59,13 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     if marker in output:
                         return
 
-        def send(command):
+        last_send = 0
+
+        def send(command, login=False):
+            nonlocal last_send
+            if not login:
+                receive(b'# ', since=last_send)
+            last_send = len(data)
             guest.stdin.write(command.encode() + b'\n')
             guest.stdin.flush()
 
@@ -67,7 +73,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'Command line: ' + args.encode())
             if not degraded:
                 receive(b'login: ')
-                send('root')
+                send('root', login=True)
             receive(b'# ')
             if real_config:
                 receive(b'kconf real self test done: 3 passed, 0 failed')
