@@ -63,12 +63,24 @@ static int cp_start(adreno_exec*exec){
 }
 
 static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
-	words[0]=adreno_pkt7(AD_CP_EVENT,4U);
-	words[1]=AD_EVENT_CACHE_CLEAN|BIT(27)|BIT(31);
-	words[2]=(uint32_t)exec->config->memstore.iova;
-	words[3]=(uint32_t)(exec->config->memstore.iova>>32);
-	words[4]=sequence;
-	return 5U;
+	unsigned used=0;
+	words[used++]=adreno_pkt7(AD_CP_THREAD,1U),words[used++]=BIT(27)|1U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x21U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x20U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=AD_EVENT_CACHE_CLEAN;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x19U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x18U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x33U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=1U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=0x35U;
+	words[used++]=adreno_pkt7(AD_CP_EVENT,1U),words[used++]=1U;
+	words[used++]=adreno_pkt7(AD_CP_WAIT_IDLE,0U);
+	words[used++]=adreno_pkt7(AD_CP_EVENT,4U);
+	words[used++]=AD_EVENT_CACHE_CLEAN|BIT(27)|BIT(31);
+	words[used++]=exec->config->memstore.iova;
+	words[used++]=exec->config->memstore.iova>>32;
+	words[used++]=sequence;
+	return used;
 }
 
 static bool gmu_irq(adreno_exec*exec,bool hfi){

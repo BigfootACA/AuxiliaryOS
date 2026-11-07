@@ -18,6 +18,7 @@
 
 typedef struct adreno_exec adreno_exec;
 #define ADRENO_CHECKPOINT_OFFSET 32U
+#define ADRENO_FENCE_WORDS 32U
 typedef struct adreno_mem{
 	void*cpu;
 	uint64_t iova;

@@ -212,7 +212,7 @@ fail:
 }
 static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*fence,
 	const adreno_mem*ib,unsigned ib_words,unsigned ib_buffers){
-	uint32_t buffer[256],next;
+	uint32_t buffer[248U+ADRENO_FENCE_WORDS],next;
 	uintn_t flags;
 	int error;
 	if(!exec||!words||!count||count>248U||!fence)return EINVAL;

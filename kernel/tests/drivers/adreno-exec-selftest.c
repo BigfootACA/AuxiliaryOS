@@ -30,7 +30,7 @@ typedef struct model{
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	bool dma_visibility;
 	unsigned ack_mode;
-	bool dirty_2d;
+	bool dirty_2d,dirty_depth,dirty_uche;
 	uint8_t source[2048],destination[2048],expected[2048];
 }model;
 static unsigned passed,failed;
@@ -189,11 +189,21 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 			if(count!=1U||ring[pointer]!=3U)m->bad++;
 			else{a2d(m);m->dirty_2d=true;}
 		}
-		if(type==7U&&op==AD_CP_EVENT&&count==1U){
-			if(ring[pointer]==0x21U)m->dirty_2d=false;
-		}else if(type==7U&&op==AD_CP_EVENT&&!m->drop_fence){
+		if(type==7U&&op==AD_CP_EVENT){
+			unsigned event=ring[pointer]&255U;
+			bool gen6=m->cfg.info->backend->paint_isa==6U;
+			if(event==0x21U||event==0x1dU)m->dirty_2d=false;
+			if(event==0x20U||event==0x1cU)m->dirty_depth=false;
+			if(event==4U||(event==0x31U&&!gen6)){
+				if(m->dirty_2d||m->dirty_depth)m->bad++;
+				m->dirty_uche=false;
+			}
+			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth)||
+				(event==(gen6?0x31U:0x33U)&&m->dirty_uche))m->bad++;
+		}
+		if(type==7U&&op==AD_CP_EVENT&&count==4U&&(ring[pointer]&BIT(31))&&!m->drop_fence){
 			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
-			if(count!=4U||address!=m->cfg.memstore.iova||m->dirty_2d)m->bad++;
+			if(address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||m->dirty_uche)m->bad++;
 			else{
 				__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,ring[(pointer+3U)%size],__ATOMIC_RELEASE);
 				__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
@@ -367,7 +377,7 @@ static void pixels(model*m){
 static void cached_publication(model*m){
 	device dev={0};
 	adreno_mem rejected={0},ring=m->cfg.ring;
-	uint32_t saved=m->exec.wptr,fence=0;
+	uint32_t saved=m->exec.wptr,fence=0,tail[ADRENO_FENCE_WORDS];
 	unsigned ends[]={2U,1026U};
 	spinlock_init(&dev.lock);
 	check(adreno_mem_alloc(&dev,&rejected,4096U)==ENOTSUP&&!rejected.cpu&&
@@ -396,7 +406,8 @@ static void cached_publication(model*m){
 	m->exec.wptr=m->regs[AD_CP_RPTR]=8190U;
 	m->watch=&m->cfg.ring,m->publications=0,m->expected_publications=2U;
 	m->publish_offsets[0]=32760U,m->publish_sizes[0]=8U;
-	m->publish_offsets[1]=0U,m->publish_sizes[1]=20U;
+	m->publish_offsets[1]=0U;
+	m->publish_sizes[1]=m->cfg.info->backend->fence(&m->exec,tail,m->exec.submitted+1U)*4U;
 	check(!m->cfg.ring.cpu_coherent&&!adreno_exec_nop(&m->exec,&fence)&&
 		!adreno_exec_wait(&m->exec,fence,10U)&&m->publications==2U&&!m->bad,
 		"clean both wrapped ring spans before updating the MMIO write pointer");
@@ -566,6 +577,24 @@ static void paint_commands(void){
 	free(words);
 }
 
+static int retirement_caches(model*m){
+	const uint32_t chips[]={0x06030001U,0x06090000U,0x44050001U};
+	const adreno_info*saved=m->cfg.info;
+	uint32_t status=m->regs[AD_RBBM_INT_STATUS],words[ADRENO_FENCE_WORDS+1U];
+	int error=0;
+	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
+		m->cfg.info=adreno_info_lookup(chips[i]);
+		words[ADRENO_FENCE_WORDS]=0xa5a5a5a5U;
+		unsigned count=m->cfg.info->backend->fence(&m->exec,words,m->exec.submitted);
+		if(!count||count>ADRENO_FENCE_WORDS||words[ADRENO_FENCE_WORDS]!=0xa5a5a5a5U){error=E2BIG;break;}
+		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true;
+		(void)packets(m,words,0U,count,count+1U,0U);
+		if(m->bad||m->dirty_2d||m->dirty_depth||m->dirty_uche){error=EIO;break;}
+	}
+	m->cfg.info=saved,m->regs[AD_RBBM_INT_STATUS]=status;
+	return error;
+}
+
 typedef struct visibility{
 	model*m;
 	uint32_t wptr,pixels[64];
@@ -682,6 +711,8 @@ static int adreno_exec_selftest(void){
 	}
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence==1U,
 		"complete NOP only from the GPU-written memstore fence");
+	REQUIRE(!retirement_caches(m),
+		"flush color, depth and unified caches before Gen6/Gen8 retirement fences");
 	m->regs[AD_GMU_BUSY]=BIT(23);
 	REQUIRE(adreno_exec_drain(&m->exec)==ETIMEDOUT&&m->exec.completed==fence&&m->exec.retired<fence,
 		"a signalled fence cannot retire mappings while asynchronous DMA remains busy");

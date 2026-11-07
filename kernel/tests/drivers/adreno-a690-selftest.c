@@ -118,7 +118,8 @@ static void ring(model*m,uint32_t target){
 			if(address==m->cfg.memstore.iova&&words[ptr]==(4U|BIT(31))){
 				*(uint32_t*)m->cfg.memstore.cpu=words[(ptr+3U)%size];
 				m->regs[0x201U]|=BIT(20);
-			}else if(address!=m->cfg.memstore.iova+16U||!(words[ptr]&BIT(30)))m->bad++;
+			}else if(address!=m->cfg.memstore.iova+16U||
+				((words[ptr]&255U)!=4U&&(words[ptr]&255U)!=0x1cU&&(words[ptr]&255U)!=0x1dU))m->bad++;
 		}
 		ptr=(ptr+count)%size;
 	}

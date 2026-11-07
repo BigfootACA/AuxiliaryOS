@@ -68,11 +68,25 @@ static int cp_start(adreno_exec*exec){
 	if((error=adreno_ring_publish(exec,secure,ARRAY_SIZE(secure))))return error;
 	return adreno_ring_idle(exec);
 }
-static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
-	words[0]=adreno_pkt7(AD_CP_EVENT,4U),words[1]=4U|BIT(31);
-	words[2]=(uint32_t)exec->config->memstore.iova;
-	words[3]=(uint32_t)(exec->config->memstore.iova>>32),words[4]=sequence;
+static unsigned timestamp(uint32_t*words,unsigned event,uint64_t address,uint32_t value){
+	words[0]=adreno_pkt7(AD_CP_EVENT,4U),words[1]=event;
+	words[2]=address,words[3]=address>>32,words[4]=value;
 	return 5U;
+}
+static unsigned event(uint32_t*words,unsigned value){
+	words[0]=adreno_pkt7(AD_CP_EVENT,1U),words[1]=value;
+	return 2U;
+}
+static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
+	uint64_t scratch=exec->config->memstore.iova+16U;
+	unsigned used=timestamp(words,0x1dU,scratch,0U);
+	used+=timestamp(words+used,0x1cU,scratch,0U);
+	used+=timestamp(words+used,4U,scratch,0U);
+	used+=event(words+used,0x19U);
+	used+=event(words+used,0x18U);
+	used+=event(words+used,0x31U);
+	words[used++]=adreno_pkt7(AD_CP_WAIT_IDLE,0U);
+	return used+timestamp(words+used,4U|BIT(31),exec->config->memstore.iova,sequence);
 }
 static void capture_fault(adreno_exec*exec,uint32_t status){
 	const uint32_t regs[]={0x823U,0x824U,0x821U,AD_CP_RPTR,
