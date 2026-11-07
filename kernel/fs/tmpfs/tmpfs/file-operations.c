@@ -61,9 +61,30 @@ static int tmpfs_write(
 	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
 	spinlock_lock(&sb->lock);
 	off=(size_t)file_io_offset(fo,pos);
+	if(unlikely(to_write>SIZE_MAX-off)){
+		spinlock_unlock(&sb->lock);
+		RET(EFBIG);
+	}
 	left=to_write;
 	while(left>0){
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+		if(off+chunk>n->size){
+			size_t available=sb->size_limit>sb->bytes?
+				sb->size_limit-sb->bytes:0;
+			size_t growth=off+chunk-n->size;
+			if(growth>available){
+				size_t permitted=n->size>SIZE_MAX-available?
+					SIZE_MAX:n->size+available;
+				chunk=off<permitted?MIN(chunk,permitted-off):0;
+			}
+			if(!chunk){
+				if(!done){
+					spinlock_unlock(&sb->lock);
+					RET(ENOSPC);
+				}
+				break;
+			}
+		}
 		if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
 			// out of memory part way through, report the short write
 			if(done==0){
@@ -104,10 +125,15 @@ static int tmpfs_truncate(file*fo,size_t size){
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
+	if(fo->url_view)RET(EROFS);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	spinlock_lock(&sb->lock);
 	size_t old_size=n->size;
+	if(size>old_size&&size-old_size>sb->size_limit-sb->bytes){
+		spinlock_unlock(&sb->lock);
+		RET(ENOSPC);
+	}
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
@@ -181,6 +207,10 @@ static int tmpfs_remove(file*fo){
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
+	if(unlikely(!n->parent)){
+		spinlock_unlock(&sb->lock);
+		RET(EBUSY);
+	}
 	// a folder has to be empty before it can go
 	if(n->type==FILE_FOLDER&&n->children){
 		spinlock_unlock(&sb->lock);
@@ -208,6 +238,17 @@ static int tmpfs_move(file*fo,file*folder){
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
+	if(unlikely(!n->parent)){
+		spinlock_unlock(&sb->lock);
+		RET(EBUSY);
+	}
+	if(n->type==FILE_FOLDER){
+		for(tmpfs_node*parent=dir;parent;parent=parent->parent)
+			if(parent==n){
+				spinlock_unlock(&sb->lock);
+				RET(EINVAL);
+			}
+	}
 	if(unlikely(tmpfs_node_lookup(dir,n->name))){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
@@ -227,6 +268,17 @@ static int tmpfs_rename(file*fo,file*folder,const char*name){
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
+	if(unlikely(!n->parent)){
+		spinlock_unlock(&sb->lock);
+		RET(EBUSY);
+	}
+	if(n->type==FILE_FOLDER){
+		for(tmpfs_node*parent=dir;parent;parent=parent->parent)
+			if(parent==n){
+				spinlock_unlock(&sb->lock);
+				RET(EINVAL);
+			}
+	}
 	old=tmpfs_node_lookup(dir,name);
 	if(old&&old!=n){
 		if(old->type==FILE_FOLDER&&old->children){
@@ -299,6 +351,7 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 static fs_driver tmpfs_driver={
 	.name="tmpfs",
 	.sign=0x01021994,
+	.accepts_options=true,
 	.fs_mount=tmpfs_mount,
 	.fs_umount=tmpfs_umount,
 	.fs_statfs=tmpfs_statfs,

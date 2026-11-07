@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "fs-core-selftest-private.h"
+#include <kernel/task/task-api.h>
+#include <kernel/task/signal.h>
 
 /*
  * A tmpfs file large enough to span several pages, filled with a pattern that
@@ -268,4 +270,147 @@ void test_tmpfs_large_dir(void){
 	check(found==32,"the listing shrank with the directory");
 	check(filesystem_umount(dir)==0,"large dir: unmount");
 	file_unref(dir);
+}
+
+void test_tmpfs_rename_cycle(void){
+	file*dir=NULL,*outer=NULL,*inner=NULL,*source=NULL;
+	if(file_open(NULL,&dir,"/usr/lib",FILE_READ)!=0){
+		check(false,"cycle: open a mount point");
+		return;
+	}
+	if(filesystem_mount(dir,"tmpfs","cycle",NULL,NULL)!=0){
+		check(false,"cycle: mount tmpfs");
+		file_unref(dir);
+		return;
+	}
+	if(file_open(NULL,&outer,"/usr/lib/outer",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&inner,"/usr/lib/outer/inner",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&source,"/usr/lib/outer",FILE_READ|FILE_PATH)!=0){
+		check(false,"cycle: create the directory chain");
+		goto done;
+	}
+	check(file_rename(source,inner,"moved")==EINVAL,
+		"tmpfs refuses to rename a directory into its descendant");
+	file_unref(source),source=NULL;
+	check(file_open(NULL,&source,"/usr/lib/outer",FILE_READ|FILE_DIR)==0,
+		"the directory remains reachable after a refused rename");
+done:
+	if(source)file_unref(source);
+	if(inner)file_unref(inner);
+	if(outer)file_unref(outer);
+	check(filesystem_umount(dir)==0,"cycle: unmount tmpfs");
+	file_unref(dir);
+}
+
+typedef struct tmpfs_remove_case{
+	file*fo;
+	volatile bool*go;
+	int result;
+}tmpfs_remove_case;
+
+static int tmpfs_remove_worker(void*arg){
+	tmpfs_remove_case*test=arg;
+	while(!__atomic_load_n(test->go,__ATOMIC_ACQUIRE))task_yield();
+	test->result=file_remove(test->fo);
+	file_unref(test->fo),test->fo=NULL;
+	return test->result;
+}
+
+void test_tmpfs_remove_race(void){
+	file*mount=NULL;
+	task*threads[8]={0};
+	bool mounted=false;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"remove race: open a mount point");
+		return;
+	}
+	if(filesystem_mount(mount,"tmpfs","remove-race",NULL,NULL)!=0){
+		check(false,"remove race: mount tmpfs");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	bool valid=true;
+	for(unsigned round=0;round<256&&valid;round++){
+		char path[64];
+		file*handles[8]={0};
+		volatile bool go=false;
+		tmpfs_remove_case cases[8]={0};
+		int results[8]={0};
+		bool started[8]={false,false,false,false,false,false,false,false};
+		snprintf(path,sizeof(path),"/usr/lib/file-%u",round);
+		if(file_open(NULL,&handles[0],path,FILE_READ|FILE_CREATE)!=0){
+			valid=false;
+		}else for(unsigned i=1;i<8;i++)
+			if(file_open(NULL,&handles[i],path,FILE_READ)!=0){
+				valid=false;
+				break;
+			}
+		if(valid)for(unsigned i=0;i<8;i++){
+			cases[i].fo=handles[i],handles[i]=NULL,cases[i].go=&go;
+			threads[i]=task_create_kernel_ex("tmpfs-remove-race",
+				tmpfs_remove_worker,&cases[i],TASK_PRIORITY_DEFAULT,false);
+			if(!threads[i]||!(threads[i]->signals=signal_state_new())){
+				valid=false;
+				break;
+			}
+			if(task_start(threads[i])!=0){
+				task_free(threads[i]),threads[i]=NULL;
+				valid=false;
+				break;
+			}
+			started[i]=true;
+		}
+		__atomic_store_n(&go,true,__ATOMIC_RELEASE);
+		unsigned removed=0,busy=0;
+		for(unsigned i=0;i<8;i++){
+			if(threads[i]&&started[i]){
+				if(task_join(threads[i],&results[i])!=0)valid=false;
+				threads[i]=NULL;
+			}else if(threads[i])task_free(threads[i]),threads[i]=NULL;
+			if(cases[i].fo)file_unref(cases[i].fo),cases[i].fo=NULL;
+			if(handles[i])file_unref(handles[i]),handles[i]=NULL;
+			if(results[i]==0)removed++;
+			else if(results[i]==EBUSY)busy++;
+			else valid=false;
+		}
+		if(removed!=1||busy!=7)valid=false;
+	}
+	check(valid,"concurrent unlink of one tmpfs file cannot dereference a detached parent");
+	check(mounted&&filesystem_umount(mount)==0,"remove race: unmount tmpfs");
+	file_unref(mount);
+}
+
+void test_tmpfs_size_limit(void){
+	file*mount=NULL,*fo=NULL;
+	size_t wrote=0,size=0;
+	bool mounted=false;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"size limit: open a mount point");
+		return;
+	}
+	check(filesystem_mount_ex(mount,"tmpfs","unsupported",NULL,0,
+		"mode=0755",NULL)==EOPNOTSUPP,
+		"size limit: preserve unsupported option errors");
+	if(filesystem_mount_ex(mount,"tmpfs","limited",NULL,0,"size=8",NULL)!=0){
+		check(false,"size limit: mount tmpfs with an 8-byte cap");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	if(file_open(NULL,&fo,"/usr/lib/file",FILE_RW|FILE_CREATE)!=0){
+		check(false,"size limit: create a file");
+		goto done;
+	}
+	check(file_write(fo,"12345678",8,&wrote)==0&&wrote==8,
+		"size limit: write up to the cap");
+	wrote=99;
+	check(file_write(fo,"x",1,&wrote)==ENOSPC&&!wrote,
+		"size limit: reject growth past the cap");
+	check(file_get_size(fo,&size)==0&&size==8,"size limit: rejected write leaves size unchanged");
+	check(file_truncate(fo,9)==ENOSPC,"size limit: reject an oversized truncate");
+done:
+	if(fo)file_unref(fo);
+	if(mounted)check(filesystem_umount(mount)==0,"size limit: unmount tmpfs");
+	file_unref(mount);
 }

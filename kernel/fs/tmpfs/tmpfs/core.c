@@ -19,6 +19,43 @@
 
 #include"tmpfs-private.h"
 
+extern size_t total_pages_count;
+
+static int tmpfs_size_limit(const char*options,size_t*out){
+	size_t value=total_pages_count>SIZE_MAX/PAGE_SIZE?SIZE_MAX:
+		total_pages_count*PAGE_SIZE/2;
+	const char*option=options;
+	if(!out)return EINVAL;
+	while(option&&*option){
+		const char*end=strchrnul(option,',');
+		if((size_t)(end-option)>=5&&!memcmp(option,"size=",5)){
+			const char*at=option+5;
+			size_t parsed=0,multiplier=1;
+			if(at==end)return EINVAL;
+			while(at<end&&*at>='0'&&*at<='9'){
+				unsigned digit=(unsigned)(*at++-'0');
+				if(parsed>(SIZE_MAX-digit)/10)return EOVERFLOW;
+				parsed=parsed*10+digit;
+			}
+			if(at<end){
+				switch(*at++){
+					case 'k':case 'K':multiplier=1024;break;
+					case 'm':case 'M':multiplier=1024U*1024U;break;
+					case 'g':case 'G':multiplier=1024U*1024U*1024U;break;
+					default:return EINVAL;
+				}
+				if(at<end&&(*at=='b'||*at=='B'))at++;
+			}
+			if(at!=end)return EINVAL;
+			if(parsed>SIZE_MAX/multiplier)return EOVERFLOW;
+			value=parsed*multiplier;
+		}else return EOPNOTSUPP;
+		option=*end?end+1:NULL;
+	}
+	*out=value;
+	return 0;
+}
+
 static tmpfs_node*node_ref(tmpfs_node*n){
 	/* Handle attachment also takes references outside the superblock lock. */
 	if (likely(n))
@@ -253,7 +290,10 @@ static void attach(file*fo,tmpfs_node*n){
 
 int tmpfs_mount(filesystem*fs,file*root){
 	tmpfs_super*sb;
+	size_t size_limit;
+	int r;
 	if(unlikely(!fs||!root))RET(EINVAL);
+	if(unlikely((r=tmpfs_size_limit(fs->mount_options,&size_limit))!=0))return r;
 	if(!(sb=fs->userdata)){
 		// first mount of this filesystem, build its root directory
 		if(unlikely(!(sb=zalloc(sizeof(tmpfs_super)))))RET(ENOMEM);
@@ -265,8 +305,11 @@ int tmpfs_mount(filesystem*fs,file*root){
 		}
 		sb->next_ino=2;
 		sb->nodes=1;
+		sb->nodes_limit=MAX((size_t)2,total_pages_count/2);
+		sb->size_limit=size_limit;
 		fs->userdata=sb;
-	}
+	}else if(size_limit<sb->bytes)RET(ENOSPC);
+	else sb->size_limit=size_limit;
 	attach(root,sb->root);
 	return 0;
 }
@@ -319,6 +362,18 @@ static int tmpfs_create_typed(
 	if(unlikely(!sb||!(dir=tmpfs_file_node(parent))))RET(EBADF);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
 	spinlock_lock(&sb->lock);
+	if(sb->bytes>sb->size_limit){
+		spinlock_unlock(&sb->lock);
+		RET(EIO);
+	}
+	if(sb->nodes>=sb->nodes_limit){
+		spinlock_unlock(&sb->lock);
+		RET(ENOSPC);
+	}
+	if(target&&strlen(target)>sb->size_limit-sb->bytes){
+		spinlock_unlock(&sb->lock);
+		RET(ENOSPC);
+	}
 	if(unlikely(tmpfs_node_lookup(dir,name))){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);

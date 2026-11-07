@@ -68,7 +68,9 @@ struct tmpfs_super{
 	spinlock lock;
 	uint64_t next_ino;
 	size_t nodes;
+	size_t nodes_limit;
 	size_t bytes;
+	size_t size_limit;
 	char label[FILE_NAME_MAX];
 };
 
