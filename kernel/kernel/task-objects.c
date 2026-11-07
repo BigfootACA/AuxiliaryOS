@@ -46,8 +46,6 @@ typedef struct task_view{
 }task_view;
 
 static task_view*task_views;
-/* How many task objects are published, read by the root Count property. */
-static unsigned task_views_published;
 static mutex task_views_lock=mutex_initiator("task-objects");
 static kobject_bus*task_root;
 static ipcbus_kchannel*task_events;
@@ -995,7 +993,6 @@ static int task_view_register_locked(task*t){
 	if(r){free(view);return r;}
 	view->next=task_views;
 	task_views=view;
-	task_views_published++;
 	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
 		(void)kobject_bus_update(view->bus,id);
 	view->published_generation=t->generation;
@@ -1023,7 +1020,6 @@ static void task_views_reap_locked(void){
 		*pp=view->next;
 		kobject_bus_unregister(view->bus);
 		free(view);
-		task_views_published--;
 	}
 }
 
