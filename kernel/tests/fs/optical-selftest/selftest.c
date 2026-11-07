@@ -4,6 +4,7 @@
 #include"optical-test.h"
 #include"../../../fs/iso9660/iso9660.h"
 #include"../../../fs/exfat/exfat.h"
+#include"../../../fs/erofs/erofs.h"
 #include"../../../fs/ntfs/ntfs.h"
 #include"../../../fs/udf/udf.h"
 #include"../../../fs/erofs/erofs.h"
@@ -196,6 +197,23 @@ out:
 	free(record);
 }
 
+static void erofs_malformed_suite(void){
+	optical_fixture fixture={0};
+	optical_super super={0};
+	erofs_volume volume={.block_bits=11,.block_size=OPTICAL_TEST_BLOCK};
+	optical_node node={0};
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize malformed EROFS fixture"))return;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=fixture.size/OPTICAL_TEST_BLOCK;
+	super.private=&volume,node.super=&super,node.size=64;
+	fixture.data[7]=0x80;
+	check(erofs_compressed_init(&node,0,EROFS_COMPRESSED_FULL)==ENOTSUP&&
+		!node.private,"reject an unsupported EROFS fragment inode");
+	optical_node_put(&node);
+	optical_fixture_destroy(&fixture);
+}
+
 static void udf_suite(unsigned logical_block){
 	optical_fixture fixture={0};
 	optical_test_mount mount={0};
@@ -322,6 +340,7 @@ static int run(void){
 	parser_malformed_suite();
 	exfat_malformed_suite();
 	udf_malformed_suite();
+	erofs_malformed_suite();
 	udf_suite(512);
 	udf_suite(2048);
 	cache_suite();
