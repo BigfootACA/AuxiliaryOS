@@ -44,6 +44,7 @@
 
 // one page, the same as Linux's minimum and enough for PIPE_BUF atomicity
 #define PIPE_SIZE PAGE_SIZE
+#define PIPE_BUF_SIZE 4096U
 
 struct pipe{
 	spinlock lock;
@@ -174,12 +175,14 @@ static int pipe_write(
 ){
 	int r=0;
 	size_t put=0,chunk,space;
+	bool atomic;
 	const char*src=buff;
 	struct pipe*p;
 	(void)pos;
 	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
+	atomic=to_write<=PIPE_BUF_SIZE;
 	spinlock_lock(&p->lock);
 	while(put<to_write){
 		/*
@@ -191,7 +194,7 @@ static int pipe_write(
 			r=EPIPE;
 			break;
 		}
-		if(p->used>=PIPE_SIZE){
+		if((atomic&&!put&&PIPE_SIZE-p->used<to_write)||p->used>=PIPE_SIZE){
 			if(has_bit(fo->flags,FILE_NONBLOCK)){
 				r=EAGAIN;
 				break;

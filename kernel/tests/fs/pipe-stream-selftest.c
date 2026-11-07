@@ -278,6 +278,36 @@ out:
 	return r;
 }
 
+static int atomic_nonblocking_write(void){
+	file*ends[2]={0};
+	uint8_t*full=NULL,*received=NULL;
+	size_t count=0;
+	int r;
+	if(!check((full=malloc(PAGE_SIZE))!=NULL&&
+		(received=malloc(PAGE_SIZE))!=NULL,"allocate atomic pipe buffers"))goto out;
+	r=pipe_create(&ends[0],&ends[1],FILE_NONBLOCK);
+	if(!check(!r,"create a nonblocking pipe for atomic writes"))goto out;
+	memset(full,0x5a,PAGE_SIZE);
+	check(!file_write(ends[1],full,PAGE_SIZE,&count)&&count==PAGE_SIZE,
+		"fill the nonblocking pipe exactly");
+	check(!file_read(ends[0],received,1,&count)&&count==1,
+		"free less than one atomic write of space");
+	count=99;
+	r=file_write(ends[1],"xy",2,&count);
+	check(r==EAGAIN&&!count,
+		"a small nonblocking write waits for its whole atomic space");
+	check(!file_read(ends[0],received,PAGE_SIZE,&count)&&count==PAGE_SIZE-1,
+		"the refused write leaves the pipe contents unchanged");
+	check(received[0]==0x5a&&received[count-1]==0x5a,
+		"the original pipe bytes remain in order");
+out:
+	if(ends[0])file_unref(ends[0]);
+	if(ends[1])file_unref(ends[1]);
+	free(full);
+	free(received);
+	return failed?EIO:0;
+}
+
 static int interrupted_reader(void)
 {
 	struct stream_case *test = new_case(1);
@@ -314,6 +344,8 @@ static int pipe_stream_selftest(void)
 	r = blocking_stream();
 	if (!r)
 		r = nonblocking_stream();
+	if (!r)
+		r = atomic_nonblocking_write();
 	if (!r)
 		r = interrupted_reader();
 	log_info("pipe stream self test done: %u passed, %u failed", passed, failed);
