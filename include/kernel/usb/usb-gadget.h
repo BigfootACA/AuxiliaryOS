@@ -76,7 +76,17 @@ struct usb_ep{
 	bool wedged;
 };
 
-struct usb_gadget_ops{
+#define USB_DEFAULT_BESL_UNSPECIFIED 0xffU
+
+struct usb_dcd_config_params {
+	uint8_t besl_baseline;
+	uint8_t besl_deep;
+	uint8_t bU1devExitLat;
+	uint16_t bU2DevExitLat;
+};
+
+struct usb_gadget_ops {
+	void (*get_config_params)(usb_gadget *gadget, struct usb_dcd_config_params *params);
 	int(*get_frame)(usb_gadget*gadget);
 	int(*wakeup)(usb_gadget*gadget);
 	int(*set_selfpowered)(usb_gadget*gadget,bool selfpowered);

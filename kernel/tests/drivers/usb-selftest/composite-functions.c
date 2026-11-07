@@ -315,6 +315,15 @@ static void composite_test_power_budget(void){
 	state.gadget=NULL;
 }
 
+static void composite_test_config_params(usb_gadget *gadget, struct usb_dcd_config_params *params)
+{
+	(void)gadget;
+	params->besl_baseline = 1;
+	params->besl_deep = 2;
+	params->bU1devExitLat = 0;
+	params->bU2DevExitLat = 0;
+}
+
 static void composite_test_bos_capabilities(
 	const usb_function_driver*const*drivers,unsigned count
 ){
@@ -363,6 +372,14 @@ static void composite_test_bos_capabilities(
 	      composite_bos_layout(data,length,&types,&caps)&&
 	      types==((1U<<2)|(1U<<3)|(1U<<5))&&caps==3&&length==50,
 	      "combine LPM, SuperSpeed, and Microsoft capabilities in the BOS");
+	const usb_gadget_ops config_ops = { .get_config_params = composite_test_config_params };
+
+	gadget.ops = &config_ops;
+	check(!usb_composite_copy_descriptor(
+		      &state, USB_DT_BOS, 0, 0, data, sizeof(data), &length) &&
+	      usb_get_le32(data + 8) == 0x211e && data[19] == 0 && !usb_get_le16(data + 20),
+	      "publish controller BESL recommendations and disabled U1/U2 exit latencies");
+	gadget.ops = NULL;
 	gadget.lpm_capable=false;
 	check(!usb_composite_copy_descriptor(
 		      &state,USB_DT_BOS,0,0,data,sizeof(data),&length)&&

@@ -322,7 +322,29 @@ out:
 	return r;
 }
 
+static void dwc3_gadget_config_params(usb_gadget *gadget, struct usb_dcd_config_params *params)
+{
+	dwc3_gadget *g = dwc3_from_usb_gadget(gadget);
+	uint8_t hird = 12;
+
+	params->besl_baseline = USB_DEFAULT_BESL_UNSPECIFIED;
+	params->besl_deep = USB_DEFAULT_BESL_UNSPECIFIED;
+	if (!g->dev || !dwc3_gadget_of_bool(g->dev, "snps,dis_enblslpm_quirk")) {
+		params->besl_baseline = 1;
+		if (g->dev && dwc3_gadget_of_bool(g->dev, "snps,is-utmi-l1-suspend")) {
+			if (of_read_u8(&g->dev->of, "snps,hird-threshold", &hird))
+				hird = 12;
+			params->besl_deep = MIN(MAX(hird, 2U), 15U);
+		}
+	}
+	params->bU1devExitLat =
+		g->dev && dwc3_gadget_of_bool(g->dev, "snps,dis-u1-entry-quirk") ? 0 : 1;
+	params->bU2DevExitLat =
+		g->dev && dwc3_gadget_of_bool(g->dev, "snps,dis-u2-entry-quirk") ? 0 : 500;
+}
+
 const usb_gadget_ops dwc3_gadget_ops={
+	.get_config_params = dwc3_gadget_config_params,
 	.get_frame=dwc3_gadget_get_frame_op,
 	.wakeup=dwc3_gadget_wakeup_op,
 	.set_selfpowered=dwc3_gadget_set_selfpowered_op,

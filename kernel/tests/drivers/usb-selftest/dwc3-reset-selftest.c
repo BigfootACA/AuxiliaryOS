@@ -38,6 +38,7 @@ void test_dwc3_reset_setup_transfer(void){
 	};
 	dwc3_setup_result result = { 0 };
 	struct device lpm_device = { 0 };
+	struct usb_dcd_config_params params;
 	uint8_t lpm_tree[512], hird = 5, nyet = 7;
 	fdt lpm_fdt = lpm_tree;
 	uint32_t dcfg = DWC3_DCFG_LPM_CAP | DWC3_DCFG_HIGHSPEED;
@@ -58,6 +59,31 @@ void test_dwc3_reset_setup_transfer(void){
 	lpm_device.of.fdt = &lpm_fdt;
 	lpm_device.of.node = 0;
 	gadget->dev = &lpm_device;
+	gadget->gadget.controller_data = gadget;
+	dwc3_gadget_ops.get_config_params(&gadget->gadget, &params);
+	check(params.besl_baseline == 1 && params.besl_deep == 5,
+	      "DWC3 advertises baseline BESL and the configured UTMI exit latency");
+	hird = 0;
+	check(!fdt_setprop(lpm_fdt, 0, "snps,hird-threshold", &hird, sizeof(hird)),
+	      "set the minimum UTMI threshold");
+	dwc3_gadget_ops.get_config_params(&gadget->gadget, &params);
+	check(params.besl_baseline == 1 && params.besl_deep == 2,
+	      "clamp the recommended deep BESL to a host-compatible minimum");
+	hird = 255;
+	check(!fdt_setprop(lpm_fdt, 0, "snps,hird-threshold", &hird, sizeof(hird)),
+	      "set an oversized UTMI threshold");
+	dwc3_gadget_ops.get_config_params(&gadget->gadget, &params);
+	check(params.besl_deep == 15, "clamp the deep BESL to its four-bit maximum");
+	check(!fdt_setprop(lpm_fdt, 0, "snps,dis_enblslpm_quirk", NULL, 0),
+	      "disable hardware LPM signaling in the fixture");
+	dwc3_gadget_ops.get_config_params(&gadget->gadget, &params);
+	check(params.besl_baseline == USB_DEFAULT_BESL_UNSPECIFIED &&
+	      params.besl_deep == USB_DEFAULT_BESL_UNSPECIFIED,
+	      "omit BESL recommendations when hardware LPM signaling is disabled");
+	hird = 5;
+	check(!fdt_delprop(lpm_fdt, 0, "snps,dis_enblslpm_quirk") &&
+	      !fdt_setprop(lpm_fdt, 0, "snps,hird-threshold", &hird, sizeof(hird)),
+	      "restore the USB2 LPM policy for connect-done");
 	gadget->snpsid = 0x33313130U;
 	gadget->length = DWC3_DEPCMD(3) + sizeof(uint32_t);
 	gadget->write_reg=reset_write_reg;

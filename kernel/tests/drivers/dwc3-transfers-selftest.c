@@ -23,6 +23,7 @@ struct transfer_fixture {
 
 static struct transfer_fixture *retained;
 static unsigned int passed, failed, case_number;
+static uint32_t command_phy_observed;
 
 static void clear_command_fault(dwc3_gadget*g)
 {
@@ -361,10 +362,41 @@ static void fifo_resize(struct transfer_fixture *fixture)
 
 static void command_completion(dwc3_gadget *g, unsigned int offset, uint32_t value)
 {
+	if (offset == DWC3_DEPCMD(3))
+		command_phy_observed = dwc3_readl(g, DWC3_GUSB2PHYCFG(0));
 	if ((offset == DWC3_DEPCMD(2) || offset == DWC3_DEPCMD(3)) &&
 	    (value & DWC3_DEPCMD_CMDACT))
 		value &= ~DWC3_DEPCMD_CMDACT;
 	mmio_write32(g->base + offset, value);
+}
+
+static void command_phy_policy(struct transfer_fixture *fixture)
+{
+	dwc3_gadget *g = &fixture->gadget;
+	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, true, 24, false, false);
+	uint32_t bits = DWC3_GUSB2PHYCFG_SUSPHY | DWC3_GUSB2PHYCFG_ENBLSLPM;
+	uint32_t original = bits | BIT(20);
+	unsigned int commands[] = { DWC3_DEPCMD_STARTTRANSFER, DWC3_DEPCMD_ENDTRANSFER };
+
+	g->write_reg = command_completion;
+	for (usb_speed speed = USB_SPEED_HIGH; speed <= USB_SPEED_SUPER; speed++) {
+		g->gadget.speed = speed;
+		for (unsigned int i = 0; i < ARRAY_SIZE(commands); i++) {
+			bool clear = speed <= USB_SPEED_HIGH ||
+				     commands[i] == DWC3_DEPCMD_ENDTRANSFER;
+
+			dwc3_writel(g, DWC3_GUSB2PHYCFG(0), original);
+			command_phy_observed = UINT32_MAX;
+			check(!dwc3_dep_command_locked(ep, commands[i], 0, 0, 0),
+			      "issue the native command under USB2 PHY suspend policy");
+			check(command_phy_observed == (clear ? original & ~bits : original),
+			      "clear PHY suspend and sleep before HS commands and EndTransfer");
+			check(dwc3_readl(g, DWC3_GUSB2PHYCFG(0)) == original,
+			      "restore the exact USB2 PHY policy after command completion");
+		}
+	}
+	g->gadget.speed = USB_SPEED_HIGH;
+	g->write_reg = NULL;
 }
 
 static void zero_resource(struct transfer_fixture *fixture)
@@ -843,6 +875,7 @@ static int dwc3_transfers_selftest(void)
 	spinlock_init(&g->lock);
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");
+	command_phy_policy(fixture);
 	allocation_requests(fixture);
 	spinlock_init(&g->gadget.state_lock);
 	for (unsigned int resume = 0; resume < 2; resume++) {

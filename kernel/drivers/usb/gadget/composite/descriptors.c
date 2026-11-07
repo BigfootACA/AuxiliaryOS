@@ -122,6 +122,20 @@ static int composite_qualifier(usb_composite_state*state,void*buffer,size_t capa
 }
 
 static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t capacity,size_t*length){
+	struct usb_dcd_config_params params = {
+		.besl_baseline = USB_DEFAULT_BESL_UNSPECIFIED,
+		.besl_deep = USB_DEFAULT_BESL_UNSPECIFIED,
+		.bU1devExitLat = 1,
+		.bU2DevExitLat = 500,
+	};
+	uint32_t extension_attributes = 0x06;
+
+	if (state->gadget->ops && state->gadget->ops->get_config_params)
+		state->gadget->ops->get_config_params(state->gadget, &params);
+	if (params.besl_baseline <= 15U)
+		extension_attributes |= BIT(3) | (params.besl_baseline << 8);
+	if (params.besl_deep <= 15U)
+		extension_attributes |= BIT(4) | (params.besl_deep << 12);
 	static const uint8_t uuid[]={
 		0xdf,0x60,0xdd,0xd8,0x89,0x45,0xc7,0x4c,
 		0x9c,0xd2,0x65,0x9d,0x9e,0x64,0x8a,0x9f,
@@ -130,7 +144,7 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 		.bLength=sizeof(extension),
 		.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
 		.bDevCapabilityType=2,
-		.bmAttributes=usb_cpu_to_le32(0x06),
+		.bmAttributes = usb_cpu_to_le32(extension_attributes),
 	};
 	const usb_composite_superspeed_capability superspeed={
 		.bLength=sizeof(superspeed),
@@ -139,8 +153,8 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 		.bmAttributes=0,
 		.wSpeedsSupported=usb_cpu_to_le16(0x0f),
 		.bFunctionalitySupport=1,
-		.bU1DevExitLat=1,
-		.bU2DevExitLat=usb_cpu_to_le16(500),
+		.bU1DevExitLat = params.bU1devExitLat,
+		.bU2DevExitLat = usb_cpu_to_le16(params.bU2DevExitLat),
 	};
 	const bool os=usb_composite_os_descriptor_present(state);
 	const size_t os_length=usb_composite_os_descriptor_length(state);
