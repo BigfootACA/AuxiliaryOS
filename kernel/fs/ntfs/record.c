@@ -527,12 +527,12 @@ static int ntfs_load_reparse(optical_node*node,ntfs_attr*attrs,size_t count){
 	return 0;
 }
 
+static int ntfs_load_record_depth(optical_super*super,uint64_t record,
+	unsigned depth,optical_node**output);
+
 int ntfs_load_entry(optical_node*directory,uint64_t record,optical_node**node){
-	int r;
 	if(!directory||!node)return EINVAL;
-	if((r=ntfs_load_record(directory->super,record,node)))return r;
-	(*node)->depth=directory->depth+1U;
-	return 0;
+	return ntfs_load_record_depth(directory->super,record,directory->depth+1U,node);
 }
 
 static int ntfs_load_interix(optical_node*node){
@@ -555,7 +555,8 @@ static int ntfs_load_interix(optical_node*node){
 	return 0;
 }
 
-int ntfs_load_record(optical_super*super,uint64_t record,optical_node**output){
+static int ntfs_load_record_depth(optical_super*super,uint64_t record,
+	unsigned depth,optical_node**output){
 	ntfs_volume*volume=ntfs_volume_of(super);
 	ntfs_attr*data_attrs=NULL,*standard=NULL,*reparse=NULL;
 	size_t data_count=0,standard_count=0,reparse_count=0;
@@ -572,6 +573,7 @@ int ntfs_load_record(optical_super*super,uint64_t record,optical_node**output){
 	}
 	if(!(node=optical_node_new(super,record))){r=ENOMEM;goto out;}
 	node->ino=record+2U;
+	node->depth=depth;
 	node->mode=(flags&2U)?S_IFDIR|0555:S_IFREG|0444;
 	node->type=(flags&2U)?FILE_FOLDER:FILE_NORMAL;
 	if((r=ntfs_attr_segments(volume,super,record,raw,NTFS_ATTR_STANDARD,NULL,0,&standard,&standard_count)))goto fail;
@@ -607,6 +609,10 @@ out:
 	ntfs_attrs_free(reparse,reparse_count);
 	ntfs_attrs_free(data_attrs,data_count);
 	return r;
+}
+
+int ntfs_load_record(optical_super*super,uint64_t record,optical_node**output){
+	return ntfs_load_record_depth(super,record,0,output);
 }
 
 int ntfs_load_upcase(optical_super*super){
