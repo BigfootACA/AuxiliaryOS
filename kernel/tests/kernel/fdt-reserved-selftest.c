@@ -23,7 +23,7 @@
 
 static unsigned passed,failed;
 static bool early_enabled;
-static uintn_t early_alias,early_physical;
+static uintn_t early_alias[4],early_physical;
 
 static void early_mapping(cmdline_argument*argument){
 	(void)argument;
@@ -35,8 +35,10 @@ static void early_mapping(cmdline_argument*argument){
 	fdt_for_each_subnode(node,fdt_address,parent){
 		if(!mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
 		early_physical=item.base;
-		early_alias=mm_map_kernel_phy_mem(item.base+1,PAGE_SIZE,MEM_RESERVED,
-			(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
+		mem_type types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
+		for(size_t i=0;i<ARRAYLEN(types);i++)
+			early_alias[i]=mm_map_kernel_phy_mem(item.base+1,PAGE_SIZE,types[i],
+				(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
 		break;
 	}
 }
@@ -140,6 +142,22 @@ static int reservation_mapping(void){
 	entries[2]=(memory_map){.base=0xc2001000,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW};
 	check(mm_phy_map_normalize(entries,3,3)==3&&(entries[1].flags.num&MEM_FLAG_NOMAP),
 	      "overlapping ordinary reservations cannot restore a no-map alias");
+	for(unsigned page=0;page<4;page++){
+		memory_map bank[3]={
+			{.base=0xc2000000,.size=4*PAGE_SIZE,.type=MEM_AVAILABLE,.flags.num=MEM_FLAG_RW},
+			{.base=0xc2000000+page*PAGE_SIZE,.size=PAGE_SIZE,.type=MEM_RESERVED,
+			 .flags.num=MEM_FLAG_RW|MEM_FLAG_NOMAP},
+		};
+		size_t count=mm_phy_map_normalize(bank,2,ARRAYLEN(bank)),available=0;
+		bool excluded=true;
+		for(size_t i=0;i<count;i++)if(bank[i].type==MEM_AVAILABLE){
+			available+=bank[i].size;
+			if(bank[i].base<0xc2000000+(page+1)*PAGE_SIZE&&
+			   bank[i].base+bank[i].size>0xc2000000+page*PAGE_SIZE)excluded=false;
+		}
+		check(excluded&&available==3*PAGE_SIZE,
+		      "normalized available banks exclude leading, middle and trailing no-map pages");
+	}
 	r=0;
 out:
 	fdt_clear_reserved_allocs(tree);
@@ -182,12 +200,14 @@ static void boot_reservations(void){
 	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 #ifdef __aarch64__
 	uint8_t early_level;
-	bool alias=early_alias>=VIRT_VMALLOC_START&&early_alias<VIRT_VMALLOC_END;
-	check(alias&&mmu_lookup_map(early_alias,&early_level)&&
-	      !mmu_lookup_map(mm_phys_to_virt(early_physical),&early_level),
-	      "early resources retain explicit aliases across physical memory initialization");
-	if(alias)vfree((void*)(uintptr_t)round_down(early_alias,PAGE_SIZE));
-	early_alias=0;
+	for(size_t i=0;i<ARRAYLEN(early_alias);i++){
+		bool alias=early_alias[i]>=VIRT_VMALLOC_START&&early_alias[i]<VIRT_VMALLOC_END;
+		check(alias&&mmu_lookup_map(early_alias[i],&early_level)&&
+		      !mmu_lookup_map(mm_phys_to_virt(early_physical),&early_level),
+		      "every early caller type retains an explicit no-map alias");
+		if(alias)vfree((void*)(uintptr_t)round_down(early_alias[i],PAGE_SIZE));
+		early_alias[i]=0;
+	}
 #endif
 	int parent=fdt_path_offset(fdt_address,"/reserved-memory"),node;
 	if(parent<0){check(false,"find boot reservation fixture");return;}
