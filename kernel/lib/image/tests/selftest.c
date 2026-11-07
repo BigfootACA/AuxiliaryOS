@@ -730,6 +730,31 @@ static void test_jpeg_memory(void){
 		"progressive JPEG coefficient memory is bounded by max_bytes");
 }
 
+static void test_jpeg_sof_mismatch(void){
+	uint8_t bytes[sizeof(image_fixture_jpeg)+16];
+	size_t at=0;
+	memcpy(bytes,image_fixture_jpeg,sizeof(image_fixture_jpeg));
+	for(;at+11<=sizeof(image_fixture_jpeg);at++)
+		if(bytes[at]==0xff&&bytes[at+1]==0xc0&&bytes[at+2]==0&&
+			bytes[at+3]==0x11&&bytes[at+4]==8)break;
+	if(at+11>sizeof(image_fixture_jpeg)){
+		check(false,"baseline JPEG fixture has a complete SOF0 marker");
+		return;
+	}
+	size_t length=(size_t)bytes[at+2]<<8|bytes[at+3];
+	size_t tail=sizeof(image_fixture_jpeg)-(at+4+length);
+	memcpy(bytes+at+4+length,bytes+at,4+length+tail);
+	bytes[at+2]=0,bytes[at+3]=0x11;
+	inspected_image info={0};
+	decoded_image image={0};
+	int error=image_inspect(bytes,sizeof(bytes),IMAGE_ENCODING_JPEG,16,&info);
+	check(error==EINVAL&&!info.width&&!info.height,
+		"a duplicate SOF0 geometry is rejected before decoding");
+	check(image_decode(bytes,sizeof(bytes),IMAGE_ENCODING_JPEG,16,&image)==EINVAL&&
+		!image.pixels&&!image.width&&!image.height,
+		"conflicting JPEG frame sizes cannot reach the pixel copy");
+}
+
 static void test_release(void){
 	decoded_image image={.pixels=malloc(4),.width=2,.height=3};
 	decoded_animation animation=animation_sentinel();
@@ -803,6 +828,7 @@ int main(void){
 	test_bit_flips();
 	test_longjmp_cleanup();
 	test_jpeg_memory();
+	test_jpeg_sof_mismatch();
 	test_release();
 	test_timing();
 	check(!test_allocations,"the image test leaves no allocations behind");

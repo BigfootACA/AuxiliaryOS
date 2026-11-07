@@ -40,6 +40,7 @@ static int jpeg_validate(const uint8_t*bytes,size_t size){
 	if(size<4||bytes[0]!=0xff||bytes[1]!=JPEG_MARKER_START)return EINVAL;
 	unsigned components=0;
 	size_t at=2;
+	bool frame=false;
 	while(size-at>=4){
 		if(bytes[at]!=0xff)return EINVAL;
 		unsigned marker=bytes[at+1],length=jpeg_be16(bytes+at+2);
@@ -52,6 +53,8 @@ static int jpeg_validate(const uint8_t*bytes,size_t size){
 			if(length<6||segment[0]!=8)return EINVAL;
 			components=segment[5];
 			if((components!=1&&components!=3)||length!=6+components*3)return EINVAL;
+			if(frame)return EINVAL;
+			frame=true;
 		}else if(marker==JPEG_MARKER_RESTART_INTERVAL){
 			if(length!=2)return EINVAL;
 		}else if(marker==JPEG_MARKER_HUFFMAN){
@@ -74,7 +77,8 @@ static int jpeg_validate(const uint8_t*bytes,size_t size){
 			for(unsigned offset=0;offset<length;offset+=65)
 				if(segment[offset]>3)return ENOTSUP;
 		}else if(marker==JPEG_MARKER_SCAN){
-			if(!components||length!=4+2*components||segment[0]!=components)return EINVAL;
+			if(!frame||!components||length!=4+2*components||
+				segment[0]!=components)return EINVAL;
 			if(segment[length-3]||segment[length-2]!=63||segment[length-1])return ENOTSUP;
 			return 0;
 		}
@@ -168,7 +172,7 @@ static int jpeg_info(
 	inspected_image image={0};
 	if(input->size<4||data[0]!=0xff||data[1]!=JPEG_MARKER_START)return EINVAL;
 	size_t at=2;
-	bool frame=false;
+	unsigned frame=0;
 	while(input->size-at>=4){
 		if(data[at]!=0xff)return EINVAL;
 		unsigned marker=data[at+1],length=jpeg_be16(data+at+2);
@@ -177,7 +181,7 @@ static int jpeg_info(
 		length-=2;
 		if(marker==JPEG_MARKER_BASELINE||marker==JPEG_MARKER_EXTENDED||
 			marker==JPEG_MARKER_PROGRESSIVE){
-			if(length<6)return EINVAL;
+			if(length<6||frame++)return EINVAL;
 			image.height=jpeg_be16(data+at+1);
 			image.width=jpeg_be16(data+at+3);
 			image.channels=data[at+5];
@@ -185,14 +189,13 @@ static int jpeg_info(
 				length!=6+3*image.channels)return EINVAL;
 			image.depth=data[at]*image.channels;
 			image.progressive=marker==JPEG_MARKER_PROGRESSIVE;
-			image.frame_count=1;
-			frame=true;
 			break;
 		}
 		at+=length;
 	}
 	if(!frame||!jpeg_dimensions(image.width,image.height,limits->max_pixels))
 		return EINVAL;
+	image.frame_count=1;
 	*out=image;
 	return 0;
 }
@@ -208,6 +211,10 @@ static int jpeg_decode(
 	if(error)return -error;
 	error=jpeg_decode_image(input->bytes,input->size,limits->max_pixels,&image);
 	if(error)return -error;
+	if(image.width!=info.width||image.height!=info.height){
+		free(image.pixels);
+		return -EINVAL;
+	}
 	error=output->begin(output->opaque,&info,&canvas);
 	if(error<0||!canvas)goto abort;
 	memcpy(canvas,image.pixels,(size_t)info.width*4U*info.height);
