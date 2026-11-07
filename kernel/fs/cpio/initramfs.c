@@ -92,7 +92,8 @@ bool initramfs_range_ok(fdt tree,uint64_t start,uint64_t size){
 		if(item.type!=MEM_AVAILABLE&&item.type!=MEM_HEAP&&item.type!=MEM_KERNEL)
 			return false;
 		base=item.base,length=item.size;
-		if(start>=base&&start-base<=length&&size<=length-(start-base))return true;
+		if(start>=base&&start-base<=length&&
+			start-base<length&&size<=length-(start-base))return true;
 		uint64_t span=length-(start-base);
 		start+=span,size-=span;
 	}
