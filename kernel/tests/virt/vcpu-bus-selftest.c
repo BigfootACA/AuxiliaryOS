@@ -525,6 +525,15 @@ static void stop_fence_test(void){
 	check(request(&rp,12,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
 		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
 		"the stopped worker keeps answering later requests");
+	check(request(&rp,19,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
+		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
+		"a stopped CPU answers a skipped sequence as cancelled");
+	check(request(&rp,20,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
+		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
+		"the stopped worker keeps answering after a sequence gap");
+	check(request(&rp,UINT64_MAX,AUX_VIRT_RUN_RUN,0,run_budget,(uint64_t)epoch,
+		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
+		"a stopped CPU answers a maximum sequence without walking the gap");
 	rp_release(&rp);
 }
 

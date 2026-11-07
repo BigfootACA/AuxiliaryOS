@@ -55,6 +55,10 @@ extern int virt_bus_test_cpu_last_seq(const char*path,unsigned id,
 	uint64_t seq);
 extern int virt_bus_test_cpu_pending(const char*path,unsigned id,
 	uint64_t epoch,unsigned size);
+/* Bounded reply sequence for a client-written run page sequence. */
+extern uint64_t virt_bus_cpu_gap_seq(uint64_t last_seq,uint64_t request_seq);
+extern uint64_t virt_bus_cpu_answer_seq(uint64_t last_seq,
+	uint64_t request_seq);
 /* The core object behind a published VM, and one device dispatch as the run
  * path would make it, for tests that have no guest to fault. */
 struct virt_vm;

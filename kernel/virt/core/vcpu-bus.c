@@ -28,6 +28,18 @@ _Static_assert(offsetof(aux_virt_run_page,request_seq)==16,"request sequence");
 _Static_assert(offsetof(aux_virt_run_page,complete_seq)==24,"complete sequence");
 _Static_assert(offsetof(aux_virt_run_page,cancel_seq)==32,"cancel sequence");
 _Static_assert(offsetof(aux_virt_run_page,cancel_ack)==40,"cancel ack");
+
+/* A client-written sequence far ahead is not a range of real requests:
+ * answer at most the published sequence once. */
+uint64_t virt_bus_cpu_gap_seq(uint64_t last_seq,uint64_t request_seq){
+	return request_seq>=last_seq?request_seq:0;
+}
+
+/* Only the immediate next request can be outstanding at teardown. */
+uint64_t virt_bus_cpu_answer_seq(uint64_t last_seq,uint64_t request_seq){
+	if(last_seq==UINT64_MAX)return request_seq;
+	return MIN(request_seq,last_seq+1);
+}
 _Static_assert(offsetof(aux_virt_run_page,state)==48,"state");
 _Static_assert(offsetof(aux_virt_run_page,operation)==64,"operation");
 _Static_assert(offsetof(aux_virt_run_page,budget_us)==72,"budget");
@@ -411,20 +423,19 @@ static int cpu_worker(void*data){
 			break;
 		}
 		if(seq!=cpu->last_seq+1){
-			/* A stopped worker answers every sequence the client
-			 * published, even ones it skipped past, so Stop cannot
-			 * strand the requests behind the gap. While running, a
-			 * skipped sequence stays an error answered by nothing. */
+			/* A skipped sequence is not a range of real requests:
+			 * the client writes request_seq, so trusting
+			 * the gap would make the worker answer up to UINT64_MAX
+			 * times. */
 			if(__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
-				/* A stale sequence names nothing to answer. */
-				if(seq<cpu->last_seq){
+				uint64_t reply=virt_bus_cpu_gap_seq(cpu->last_seq,seq);
+				if(!reply){
 					(void)wait_queue_wait_timeout(&cpu->wait,CPU_WAIT_MS);
 					continue;
 				}
-				while(cpu->last_seq<seq){
-					cpu->last_seq++;
-					answer_error(cpu,cpu->last_seq,ECANCELED);
-				}
+				set_cpu_state(cpu,AUX_VIRT_RUN_STATE_STOPPED);
+				cpu->last_seq=reply;
+				answer_error(cpu,reply,ECANCELED);
 				continue;
 			}
 			cpu->failed=true;
@@ -838,20 +849,16 @@ int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms){
 }
 
 /* The worker is leaving, possibly with a request the client published after
- * its final look: every sequence up to the last one gets a terminal answer,
- * so no client waits forever. */
+ * its final look: answer that one request, so no client waits forever. */
 static void cpu_answer_outstanding(virt_bus_cpu*cpu){
-	uint64_t complete,seq;
+	uint64_t complete,seq,next;
 	if(!cpu->page)return;
 	seq=__atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE);
 	complete=__atomic_load_n(&cpu->page->complete_seq,__ATOMIC_ACQUIRE);
-	/* Answer every request published up to the final sequence, so a
-	 * client racing teardown is never left waiting. */
-	while(complete<seq){
-		complete++;
-		cpu->last_seq=complete;
-		answer(cpu,complete,AUX_VIRT_RUN_REASON_CANCELLED,0);
-	}
+	if(complete>=seq)return;
+	next=virt_bus_cpu_answer_seq(cpu->last_seq,seq);
+	cpu->last_seq=next;
+	answer(cpu,next,AUX_VIRT_RUN_REASON_CANCELLED,0);
 }
 
 void virt_bus_cpus_destroy(virt_bus_vm*vm){
