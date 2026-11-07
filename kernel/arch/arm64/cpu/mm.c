@@ -28,6 +28,17 @@
 #include<reference/sctlr.h>
 #include<arch/arm64/mmu-upper.h>
 
+bool mm_arch_exec_implies_read(void)
+{
+	uint64_t mmfr1;
+	unsigned int pan_feature;
+
+	asm volatile("mrs %0, id_aa64mmfr1_el1" : "=r" (mmfr1));
+	pan_feature = (unsigned int)(mmfr1 >> 20) & 15U;
+	/* Without FEAT_EPAN, executable user mappings are also readable. */
+	return pan_feature < 2U || pan_feature == 15U;
+}
+
 uintn_t mm_phys_to_virt(uintn_t phys){
 	if(unlikely(!arm_is_enabled_mmu()))return phys;
 	if((uintn_t)image_virt_start!=VIRT_KERNEL_START)return phys;

@@ -55,6 +55,11 @@ enum mem_type{
 #define MEM_FLAG_WRITE_THROUGH 0x00000080
 #define MEM_FLAG_NOMAP         0x00000800
 
+#if defined(HAVE_bool) && !defined(_ASM_FILE)
+/* Whether execute permission also grants user read access on this CPU. */
+extern bool mm_arch_exec_implies_read(void);
+#endif
+
 #if defined(HAVE_bool)&&!defined(_ASM_FILE)
 struct memory_map_bits{
 	bool readable:1;

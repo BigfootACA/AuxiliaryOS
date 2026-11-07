@@ -192,6 +192,56 @@ void test_vma(void){
 	memzero(buff,sizeof(buff));
 	check(mm_copy_from_user(mm,buff,base+PAGE_SIZE+8,sizeof(buff))==0,"read it back");
 	check(buff[0]==0x7E&&buff[63]==0x7E,"the contents survived");
+	{
+		uint32_t value=0x5A3CC3A5U,readback=0;
+
+		check(mm_copy_to_user(mm,base,&value,sizeof(value))==0,"seed a read only page");
+		check(mm_protect_area(mm,base,PAGE_SIZE,VM_READ)==0,"protect page as read only");
+		check(mm_zero_user(mm,base,sizeof(value))==EFAULT,"mm_zero_user rejects read only");
+		check(
+			mm_write_user(mm,base,&value,sizeof(value))==EFAULT,
+			"mm_write_user rejects read only"
+		);
+		check(
+			mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&readback==value,
+			"rejected user writes preserve page contents"
+		);
+		uintn_t write_only = base + 8 * PAGE_SIZE;
+
+		readback = 0;
+		check(
+			mm_map_area(
+				mm, write_only, PAGE_SIZE, VM_WRITE,
+				VM_PRIVATE | VM_ANON, NULL, 0
+			) == 0,
+			"declare an anonymous write-only mapping"
+		);
+		check(
+			mm_write_user(mm, write_only, &value, sizeof(value)) == 0,
+			"write data to an anonymous write-only mapping"
+		);
+		check(
+			mm_copy_from_user(
+				mm, &readback, write_only, sizeof(readback)
+			) == 0 && readback == value,
+			"mm_copy_from_user reads an anonymous write-only mapping"
+		);
+		{
+			static const char expected[] = "write-only";
+			char copied[sizeof(expected)] = {0};
+
+			check(
+				mm_write_user(mm, write_only, expected, sizeof(expected)) == 0,
+				"write a string into an anonymous write-only mapping"
+			);
+			check(
+				mm_copy_str_from_user(
+					mm, copied, write_only, sizeof(copied)
+				) == 0 && memcmp(copied, expected, sizeof(expected)) == 0,
+				"mm_copy_str_from_user reads an anonymous write-only mapping"
+			);
+		}
+	}
 	// a region that was never declared has to be refused, not populated
 	check(mm_copy_from_user(mm,buff,base+64*PAGE_SIZE,8)!=0,"reading an undeclared address fails");
 	check(mm_copy_to_user(mm,base+64*PAGE_SIZE,buff,8)!=0,"writing an undeclared address fails");

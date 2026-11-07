@@ -5,6 +5,19 @@
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
+static bool area_has_permissions(vm_area *a, uint32_t permissions)
+{
+	uint32_t required = permissions;
+
+	if (permissions & VM_READ) {
+		required &= ~VM_READ;
+		if (!(a->prot & (VM_READ | VM_WRITE)) &&
+		    !(mm_arch_exec_implies_read() && has_bit(a->prot, VM_EXEC)))
+			return false;
+	}
+	return (a->prot & required) == required;
+}
+
 #define FILE_FAULT_READ_ATTEMPTS 4
 static bool fault_remap_test;
 
@@ -243,14 +256,17 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
-	file=file_fault_read_needed(a,false);
-	/* Only a file-backed populate needs the permissions checked here. */
-	if(!a||(file&&(a->prot&permissions)!=permissions)){
+	if (!a || !area_has_permissions(a, permissions)) {
 		spinlock_unlock(&mm->lock);
 		RET(EFAULT);
 	}
+	file=file_fault_read_needed(a,false);
+	if(file){
+		spinlock_unlock(&mm->lock);
+		return mm_populate_user(mm,addr);
+	}
 	spinlock_unlock(&mm->lock);
-	return file?mm_populate_user(mm,addr):0;
+	return 0;
 }
 
 static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
@@ -321,7 +337,7 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
-		k=a&&(!a->backing||has_bit(a->prot,VM_WRITE))?
+		k=a&&has_bit(a->prot,VM_WRITE)?
 			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
@@ -347,7 +363,7 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,addr+done);
-		k=a&&(!a->backing||has_bit(a->prot,VM_WRITE))?
+		k=a&&has_bit(a->prot,VM_WRITE)?
 			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
@@ -384,7 +400,8 @@ static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t 
 		// the source has to be inside a readable region
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,src+done);
-		if(unlikely(!a||(a->prot&permissions)!=permissions))k=NULL;
+		if (unlikely(!a || !area_has_permissions(a, permissions)))
+			k = NULL;
 		else k=user_page_kaddr_locked(mm,a,src+done,false);
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
@@ -504,7 +521,8 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 		if(unlikely((r=prepare_user_access(mm,at,VM_READ))))RET(r);
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,at);
-		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;
+		if (unlikely(!a || !area_has_permissions(a, VM_READ)))
+			k = NULL;
 		else k=user_page_kaddr_locked(mm,a,at,false);
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);

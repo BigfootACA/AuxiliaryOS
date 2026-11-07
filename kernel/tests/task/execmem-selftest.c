@@ -50,7 +50,13 @@ static int publish_test(void*data){
 		mm_map_area(mm,TEST_STACK,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0))goto done;
 	if(probe->mode==1){
 		if(!(pinned=mm_pinned_alloc(0))||mm_map_pinned(mm,TEST_CODE,pinned,0,PAGE_SIZE,VM_READ|VM_WRITE))goto done;
-	}else if(mm_map_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|(probe->mode==2?VM_EXEC:VM_WRITE),VM_PRIVATE|VM_ANON,NULL,0))goto done;
+	}else{
+		error=mm_map_area(
+			mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE,
+			VM_PRIVATE|VM_ANON,NULL,0
+		);
+		if(error) goto done;
+	}
 	size_t len=execmem_reader_end-execmem_reader_start;
 	if(len>PAGE_SIZE||mm_copy_to_user(mm,READER_CODE,execmem_reader_start,len)||
 		mm_protect_area(mm,READER_CODE,PAGE_SIZE,VM_READ|VM_EXEC))goto done;
@@ -66,8 +72,11 @@ static int publish_test(void*data){
 	for(unsigned i=1;i<=32;i++){
 		uint32_t words[]={0x52800000|(i<<5),0xd65f03c0};
 		if(probe->mode==2){
-			if((error=mm_zero_user(mm,TEST_CODE,sizeof(words)))||
-				(error=mm_write_user(mm,TEST_CODE,words,sizeof(words))))break;
+			error=mm_protect_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE);
+			if(!error) error=mm_zero_user(mm,TEST_CODE,sizeof(words));
+			if(!error) error=mm_write_user(mm,TEST_CODE,words,sizeof(words));
+			if(!error) error=mm_protect_area(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_EXEC);
+			if(error) break;
 		}else if(pinned){
 			if((error=mm_protect_pinned(mm,TEST_CODE,PAGE_SIZE,VM_READ|VM_WRITE)))break;
 			memcpy(mm_pinned_data(pinned),words,sizeof(words));

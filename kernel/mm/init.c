@@ -23,6 +23,11 @@ void mm_init(void){
 	mm_mem_init();
 }
 
+weak_func bool mm_arch_exec_implies_read(void)
+{
+	return false;
+}
+
 weak_func void mm_mmu_init(void){
 	log_warn("mmu not implemented, skip configure mmu");
 }
