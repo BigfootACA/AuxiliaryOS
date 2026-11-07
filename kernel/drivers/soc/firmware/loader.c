@@ -50,6 +50,13 @@ void firmware_storage_ready(void){
 	complete_all(&firmware_storage);
 }
 
+bool firmware_storage_available(void){
+	uintn_t flags=spinlock_lock_irqsave(&firmware_storage.lock);
+	bool ready=firmware_storage.all||firmware_storage.done!=0;
+	spinlock_unlock_irqrestore(&firmware_storage.lock,flags);
+	return ready;
+}
+
 int firmware_storage_wait(void){
 	return wait_for_completion(&firmware_storage);
 }

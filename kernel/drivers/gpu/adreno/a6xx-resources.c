@@ -61,28 +61,38 @@ static int resources(adreno_platform*gpu){
 	cfg->gbif=cfg->info->gbif,cfg->gbif_count=cfg->info->gbif_count;
 	gpu->clock_count=block?ARRAY_SIZE(names):4U;
 	for(unsigned i=0;i<gpu->clock_count;i++){
-		gpu->clocks[i]=clk_get(gmu,b->downstream?downstream[i]:names[i]);
-		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
+		const char*name=b->downstream?downstream[i]:names[i];
+		gpu->clocks[i]=clk_get(gmu,name);
+		if(!gpu->clocks[i])return adreno_resource_error(gmu,"clock",name,errno?:EPROBE_DEFER);
 	}
 	if(b->legacy){
 		uint32_t master,slave;
-		gpu->cx_reg=regulator_get(gmu,"vddcx"),gpu->gx_reg=regulator_get(gmu,"vdd");
-		if(!gpu->cx_reg||!gpu->gx_reg)return errno?:EPROBE_DEFER;
+		gpu->cx_reg=regulator_get(gmu,"vddcx");
+		if(!gpu->cx_reg)return adreno_resource_error(gmu,"regulator","vddcx",errno?:EPROBE_DEFER);
+		gpu->gx_reg=regulator_get(gmu,"vdd");
+		if(!gpu->gx_reg)return adreno_resource_error(gmu,"regulator","vdd",errno?:EPROBE_DEFER);
 		if((error=adreno_dt_legacy_bus(&gpu->dev->of,&master,&slave)))return error;
 		gpu->bus=qcom_icc_get_legacy(gpu->dev,master,slave,"gpu-memory");
 	}else{
-		gpu->cx=power_domain_get(gmu,"cx"),gpu->gx=power_domain_get(gmu,"gx");
-		if(!gpu->cx||!gpu->gx)return errno?:EPROBE_DEFER;
+		gpu->cx=power_domain_get(gmu,"cx");
+		if(!gpu->cx)return adreno_resource_error(gmu,"power domain","cx",errno?:EPROBE_DEFER);
+		gpu->gx=power_domain_get(gmu,"gx");
+		if(!gpu->gx)return adreno_resource_error(gmu,"power domain","gx",errno?:EPROBE_DEFER);
 		gpu->bus=icc_get(gpu->dev,b->downstream?"gpu_icc_path":"gfx-mem");
 	}
-	if(!gpu->bus)return errno?:EPROBE_DEFER;
+	if(!gpu->bus)return adreno_resource_error(gpu->dev,"interconnect",
+		b->legacy?"gpu-memory":b->downstream?"gpu_icc_path":"gfx-mem",errno?:EPROBE_DEFER);
 	if(b->legacy){
 		if((error=adreno_dt_legacy_levels(&gpu->dev->of,true,cfg->info->legacy_gx,gx,ARRAY_SIZE(gx),&ng))||
-			(error=adreno_dt_legacy_levels(&gmu->of,false,cfg->info->legacy_cx,cx,ARRAY_SIZE(cx),&nc)))return error;
+			(error=adreno_dt_legacy_levels(&gmu->of,false,cfg->info->legacy_cx,cx,ARRAY_SIZE(cx),&nc)))
+			return adreno_resource_error(gpu->dev,"OPP","legacy GX/CX",error);
 	}else if((error=adreno_dt_levels(&gpu->dev->of,true,0U,0U,gx,ARRAY_SIZE(gx),&ng))||
-		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc)))return error;
-	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng))||
-		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))return error;
+		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc)))
+		return adreno_resource_error(gpu->dev,"OPP","GX/CX",error);
+	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng)))
+		return adreno_resource_error(gpu->dev,"OPP","GX ARC votes",error);
+	if((error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))
+		return adreno_resource_error(gmu,"OPP","CX ARC votes",error);
 	gpu->boot_gmu_khz=200000U;
 	if(block)gpu->boot_hub_khz=200000U;
 	for(unsigned i=0;i<ng;i++)gpu->boot_bw=MAX(gpu->boot_bw,gx[i].bandwidth);
@@ -94,8 +104,10 @@ static int resources(adreno_platform*gpu){
 	if((!block&&(!gpu->fw[0]->size||gpu->fw[0]->size>32768U||(gpu->fw[0]->size&3U)))||
 		gpu->fw[1]->size<=4U||(gpu->fw[1]->size&3U)||gpu->fw[1]->size>SIZE_MAX-4096U)return EBADMSG;
 	if((error=dma_set_mask_and_coherent(gpu->dev,block?UINT64_MAX:UINT32_MAX))||
-		(error=dma_set_mask_and_coherent(gmu,block?UINT64_MAX:UINT32_MAX)))return error;
-	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p)))return error;}while(0)
+		(error=dma_set_mask_and_coherent(gmu,block?UINT64_MAX:UINT32_MAX)))
+		return adreno_resource_error(gpu->dev,"DMA","address mask",error);
+	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p)))\
+		return adreno_resource_error(d,"DMA",#m,error);}while(0)
 	if(block){
 		ALLOC(gmu,hfi,16384U,0x61000000U,IOMMU_READ|IOMMU_WRITE);
 		ALLOC(gmu,icache,0xffc000U,0x4000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
@@ -114,7 +126,8 @@ static int resources(adreno_platform*gpu){
 	if(cfg->info->backend->paint){
 		unsigned isa=cfg->info->backend->paint_isa;
 		size_t size=round_up(adreno_paint_library_size(isa),4096U);
-		if((error=adreno_allocate(gpu,gpu->dev,&gpu->shaders,size,0x3000000U,IOMMU_READ)))return error;
+		if((error=adreno_allocate(gpu,gpu->dev,&gpu->shaders,size,0x3000000U,IOMMU_READ)))
+			return adreno_resource_error(gpu->dev,"DMA","shaders",error);
 		adreno_paint_library_copy(isa,gpu->shaders.cpu,gpu->shader_offsets);
 	}
 	memcpy(cfg->sqe.cpu,gpu->fw[1]->data+4U,gpu->fw[1]->size-4U);

@@ -34,7 +34,7 @@ static int probe_check(device*dev){
 	if(!error&&!gmu){
 		char missing[192];
 		error=adreno_firmware_check(dev,binding.info,missing,sizeof(missing));
-		if(error==ENOENT){
+		if(error==ENOENT||error==ENXIO){
 			spinlock_lock(&dev->lock);
 			dev->status=DEVICE_FAILED;
 			spinlock_unlock(&dev->lock);
@@ -212,7 +212,9 @@ static int gpu_probe(device*dev){
 	if(active_gpu)return EBUSY;
 	if((error=adreno_dt_parse(&dev->of,&binding)))return error;
 	gmu=device_find_by_node(of_node_get_fdt(&binding.gmu),binding.gmu.node);
-	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))return EPROBE_DEFER;
+	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))
+		return adreno_resource_error(dev,"GMU",
+			fdt_get_name(of_node_get_fdt(&binding.gmu),binding.gmu.node,NULL),EPROBE_DEFER);
 	memzero(gpu,sizeof(*gpu));
 	gpu->dev=dev,gpu->gmu=gmu->data;
 	gpu->binding=binding;
@@ -245,7 +247,7 @@ static int gpu_probe(device*dev){
 	dev_info(dev,"Adreno %#x GMU and CP started; pixels validated=%u paint validated=%u",
 		binding.info->chipid,gpu->exec.pixel_validated,gpu->paint_validated);
 	return 0;
-	fail_resources: dev_err(dev,"resources: %s",strerror(error));goto fail;
+	fail_resources: if(error!=EPROBE_DEFER)dev_err(dev,"resources: %s",strerror(error));goto fail;
 	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;
 	fail_irqs: dev_err(dev,"irq setup: %s",strerror(error));goto fail;
 	fail_start: dev_err(dev,"exec start: %s",strerror(error));goto fail;
@@ -253,7 +255,8 @@ static int gpu_probe(device*dev){
 	fail_publish: dev_err(dev,"gfx2d registration: %s",strerror(error));goto fail;
 fail:
 	{
-		dev_err(dev,"validation/probe failed: %s; using software rendering",strerror(error));
+		if(error!=EPROBE_DEFER)
+			dev_err(dev,"validation/probe failed: %s; using software rendering",strerror(error));
 		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
 		int cleanup=gpu_remove(dev);
 		if(cleanup){dev->remove_pending=true;return cleanup;}

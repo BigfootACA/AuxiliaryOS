@@ -315,25 +315,33 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 	}
 }
 
+static int remoteproc_firmware_fallback(remoteproc*rproc,const firmware**fw,const char*name){
+	if(rproc->ops&&rproc->ops->request_firmware)return rproc->ops->request_firmware(rproc,fw,name);
+	return request_firmware_in(fw,rproc->firmware_fallback,name,rproc->dev);
+}
 int remoteproc_request_firmware(remoteproc*rproc,const firmware**fw,const char*name,const char*fallback_name){
 	char alternative[FILE_NAME_MAX];
 	const char*base;
 	size_t length;
-	int r;
+	int r,first;
 	if(unlikely(!rproc||!fw||!name||!name[0]))return EINVAL;
 	r=request_firmware(fw,name,rproc->dev);
-	if(!firmware_missing(r)||!rproc->firmware_fallback)return r;
+	if(!firmware_missing(r)||(!rproc->firmware_fallback&&
+		(!rproc->ops||!rproc->ops->request_firmware)))return r;
 	/* Firmware partitions keep every image in one directory, by base name. */
 	if(!fallback_name||!fallback_name[0])fallback_name=name;
 	base=strrchr(fallback_name,'/');
 	base=base?base+1:fallback_name;
-	if(!firmware_missing(r=request_firmware_in(fw,rproc->firmware_fallback,base,rproc->dev)))return r;
+	r=remoteproc_firmware_fallback(rproc,fw,base);
+	if(!firmware_missing(r)&&r!=EPROBE_DEFER)return r;
+	first=r;
 	length=strlen(base);
 	if(length<=4U||length>=sizeof(alternative)||strcmp(base+length-4U,".mbn"))return r;
 	/* The MDT loader then reads the .bNN segments from the same directory. */
 	memcpy(alternative,base,length-4U);
 	memcpy(alternative+length-4U,".mdt",sizeof(".mdt"));
-	return request_firmware_in(fw,rproc->firmware_fallback,alternative,rproc->dev);
+	r=remoteproc_firmware_fallback(rproc,fw,alternative);
+	return first==EPROBE_DEFER&&firmware_missing(r)?first:r;
 }
 
 int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc_ops*ops,const char*firmware_name,void*private,bool auto_boot){
@@ -369,7 +377,7 @@ int remoteproc_boot(remoteproc*rproc){
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
 	if((r=remoteproc_request_firmware(rproc,&fw,rproc->firmware_name,rproc->firmware_fallback_name))!=0){
-		if(r==ENXIO||r==ENODEV){
+		if(r==ENXIO||r==ENODEV||r==EPROBE_DEFER){
 			r=EPROBE_DEFER;
 			remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
 			goto out;

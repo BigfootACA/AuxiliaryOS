@@ -75,6 +75,7 @@ typedef struct adreno_platform{
 }adreno_platform;
 
 extern int adreno_gmu_boot_rate(const adreno_level*table,unsigned count,uint32_t*khz);
+extern int adreno_resource_error(device*dev,const char*kind,const char*name,int error);
 extern int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name);
 extern int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t size);
 extern int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,uint64_t fixed,unsigned prot);

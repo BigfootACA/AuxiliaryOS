@@ -6,13 +6,79 @@
 #include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/soc/qcom/smem.h>
+#include<kernel/soc/qcom/firmware.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/remoteproc/remoteproc.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
 
 static unsigned passed,failed,flushes;
+static int early_missing_partition=-1;
 static area flushed;
+static void early_missing_partition_test(void){
+	const firmware*fw=NULL;
+	if(cmdline_lookup("driver_selftest")<0)return;
+	early_missing_partition=qcom_request_firmware_partitions(&fw,"selftest-no-such-image.mbn",NULL);
+	if(fw)release_firmware(fw);
+}
+REGISTER_TASK_INIT(early_missing_partition_test);
 static void check(bool good,const char*name){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",name);}
+}
+static void missing_partition_test(void){
+	const char*names[]={"vendor","vendor_a","vendor_b"};
+	const firmware*fw=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		gendisk*disk=blk_disk_get_by_partlabel(names[i]);
+		if(disk){blk_disk_put(disk);return;}
+	}
+	int error=qcom_request_firmware_partitions(&fw,"selftest-no-such-image.mbn",NULL);
+	check(early_missing_partition==EPROBE_DEFER,"absent firmware storage defers before enumeration completes");
+	check(error==ENOENT&&!fw,"absent vendor partition is terminal after enumeration completes");
+	if(fw)release_firmware(fw);
+}
+static int test_remoteproc_request(remoteproc*rproc,const firmware**fw,const char*name){
+	static const firmware image={0};
+	unsigned mode=*(unsigned*)rproc->private;
+	*fw=NULL;
+	if(mode==1)return ENOENT;
+	if(strstr(name,".mbn"))return EPROBE_DEFER;
+	if(mode==2){*fw=&image;return 0;}
+	return ENOENT;
+}
+static int test_remoteproc_load(remoteproc*rproc,const firmware*fw){
+	(void)rproc;(void)fw;return 0;
+}
+static int test_remoteproc_operation(remoteproc*rproc){
+	(void)rproc;return 0;
+}
+static void remoteproc_firmware_state_test(void){
+	static const remoteproc_ops ops={.request_firmware=test_remoteproc_request,
+		.load=test_remoteproc_load,.start=test_remoteproc_operation,.stop=test_remoteproc_operation};
+	device dev={0};
+	remoteproc rproc;
+	const firmware*fw=NULL;
+	unsigned mode=0;
+	strlcpy(dev.id,"firmware-defer-test",sizeof(dev.id));
+	int error=remoteproc_init(&rproc,&dev,"firmware-defer-test",&ops,
+		"qcom/selftest-never-present.mbn",&mode,false);
+	if(error){check(false,"initialize remoteproc firmware state fixture");return;}
+	error=remoteproc_register(&rproc);
+	if(error){check(false,"register remoteproc firmware state fixture");return;}
+	check(remoteproc_boot(&rproc)==EPROBE_DEFER&&rproc.registered&&
+		remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&rproc.last_error==EPROBE_DEFER,
+		"deferred firmware retains the registered offline remote processor");
+	mode=2;
+	check(!remoteproc_request_firmware(&rproc,&fw,rproc.firmware_name,NULL)&&fw,
+		"deferred MBN lookup still checks the available MDT fallback");
+	mode=1;
+	check(remoteproc_boot(&rproc)==ENOENT&&rproc.registered&&
+		remoteproc_get_state(&rproc)==REMOTEPROC_FAILED&&rproc.last_error==ENOENT,
+		"terminal missing firmware retains an explicitly failed remote processor");
+	check(!remoteproc_unregister(&rproc),"unregister remoteproc firmware state fixture");
 }
 static int flush_screen(screen*output,const area*rect){
 	(void)output;
@@ -191,6 +257,63 @@ static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigne
 	for(unsigned i=0;i<count;i++)data[i]=cpu_to_fdt32(values[i]);
 	return fdt_setprop(tree,node,name,data,count*sizeof(*data));
 }
+static void resource_defer_tests(void){
+	fdt tree=malloc(4096U);
+	adreno_platform*gpu=zalloc(sizeof(*gpu));
+	uint32_t registers[5]={0},value=0;
+	device_mem regions[5]={0};
+	device dev={.res=regions},gmu={.res=regions,.probe_running=true};
+	adreno_gmu_host host={.dev=&gmu};
+	int node,error;
+	check(tree&&gpu,"allocate resource supplier fixture");
+	if(!tree||!gpu)goto out;
+	#define F(call) do{if((error=(call))<0)goto fail;}while(0)
+	F(fdt_create_empty_tree(tree,4096U));
+	F(node=fdt_add_subnode(tree,0,"clock-provider"));
+	F(fdt_setprop_u32(tree,node,"phandle",1U));
+	F(fdt_setprop_u32(tree,node,"#clock-cells",1U));
+	of_node provider={.fdt=&tree,.node=node};
+	F(node=fdt_add_subnode(tree,0,"gmu"));
+	const uint32_t clocks[]={1U,0U,1U,1U};
+	F(cells(tree,node,"clocks",clocks,ARRAY_SIZE(clocks)));
+	F(fdt_setprop(tree,node,"clock-names","gmu_clk\0ahb_clk",16U));
+	gmu.of=(of_node){.fdt=&tree,.node=node};
+	provider.node=fdt_path_offset(tree,"/clock-provider");
+	strlcpy(dev.id,"adreno-probe-test",sizeof(dev.id));
+	strlcpy(gmu.id,"adreno-gmu-probe-test",sizeof(gmu.id));
+	spinlock_init(&dev.lock);spinlock_init(&gmu.lock);
+	for(unsigned i=0;i<ARRAY_SIZE(regions);i++){
+		regions[i]=(device_mem){.base=(uintptr_t)&registers[i],
+			.real=0x1000000U+i*0x100000U,.length=sizeof(registers[i]),
+			.next=i+1U<ARRAY_SIZE(regions)?&regions[i+1U]:NULL};
+	}
+	const uint32_t chips[]={0x06030001U,0x06030002U,0x06090000U,0x44050001U};
+	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
+		memzero(gpu,sizeof(*gpu));
+		gpu->dev=&dev,gpu->gmu=&host,gpu->config.info=adreno_info_lookup(chips[i]);
+		adreno_dt_binding*b=&gpu->binding;
+		b->downstream=true,b->legacy=i<2U;
+		b->gpu_regs=(adreno_dt_region){regions[0].real,regions[0].length};
+		b->gmu_regs=(adreno_dt_region){regions[1].real,regions[1].length};
+		b->rscc=(adreno_dt_region){regions[2].real,regions[2].length};
+		b->pdc=(adreno_dt_region){regions[3].real,regions[3].length};
+		b->pdc_seq=(adreno_dt_region){regions[4].real,regions[4].length};
+		gmu.defer_node=(of_node){0};gmu.defer_reason=NULL;
+		error=gpu->config.info->backend->platform->resources(gpu);
+		check(error==EPROBE_DEFER&&of_node_equal(&gmu.defer_node,&provider)&&
+			gmu.defer_reason&&!strcmp(gmu.defer_reason,"clocks")&&!gpu->allocation_count,
+			"A630, A690 and A830 defer on their clock supplier before allocating DMA");
+		check(!adreno_resources_put(gpu),"release partial resources after supplier defer");
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(registers);i++)value|=registers[i];
+	check(!value,"supplier defer does not touch GPU or GMU registers");
+	goto out;
+fail:
+	check(false,"construct resource supplier fixture");
+out:
+	free(gpu);free(tree);
+	#undef F
+}
 static void binding_tests(void){
 	fdt tree=malloc(8192U);
 	int node,error;
@@ -260,9 +383,9 @@ static void binding_tests(void){
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);
 		int r=drv&&drv->probe_check?drv->probe_check(&dev):ENODEV;
-		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT)),
+		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT||r==ENXIO)),
 			"supported downstream bindings require firmware but no command-line switch");
-		check(r!=ENOENT||dev.status==DEVICE_FAILED,
+		check((r!=ENOENT&&r!=ENXIO)||dev.status==DEVICE_FAILED,
 			"missing downstream GPU firmware leaves a terminal failed device");
 	}
 	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,paths[0])};
@@ -358,9 +481,9 @@ static void mainline_binding_tests(void){
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);
 		int r=drv&&drv->probe_check?drv->probe_check(&dev):ENODEV;
-		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT)),
+		check(!r||(!i&&(r==EPROBE_DEFER||r==ENOENT||r==ENXIO)),
 			"supported mainline bindings require firmware but no command-line switch");
-		check(r!=ENOENT||dev.status==DEVICE_FAILED,
+		check((r!=ENOENT&&r!=ENXIO)||dev.status==DEVICE_FAILED,
 			"missing mainline GPU firmware leaves a terminal failed device");
 	}
 	F(node=fdt_path_offset(tree,paths[0]));S("compatible","qcom,adreno-740.1\0qcom,adreno");
@@ -523,7 +646,9 @@ static int adreno_platform_selftest(void){
 	socinfo[180]=0,socinfo[181]=0,socinfo[182]=1;
 	check(qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)==ERANGE,
 		"internal Pcodes wider than the combined ABI field are rejected");
-	smem_tests();screen_tests();lifecycle_tests();binding_tests();mainline_binding_tests();cache_tests();
+	missing_partition_test();
+	remoteproc_firmware_state_test();
+	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

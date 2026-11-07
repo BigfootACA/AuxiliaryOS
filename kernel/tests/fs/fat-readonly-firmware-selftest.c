@@ -7,11 +7,15 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/fs/block-volume.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/remoteproc/remoteproc.h>
+#ifdef CONFIG_QCOM_SOC
+#include<kernel/soc/qcom/firmware.h>
+#endif
 
 typedef struct readonly_image{
 	fat_test_disk backing;
 	const block_device_operations*backend;
-	unsigned reads,writes,flushes;
+	unsigned reads,writes,flushes,fail_reads;
 }readonly_image;
 
 static unsigned passed,failed;
@@ -26,6 +30,7 @@ static int submit(gendisk*disk,bio*request){
 	readonly_image*image=container_of((fat_test_disk*)disk->private,readonly_image,backing);
 	if(request->op!=BIO_READ){image->writes++;return EROFS;}
 	image->reads++;
+	if(image->fail_reads){image->fail_reads--;return EIO;}
 	return image->backend->submit(disk,request);
 }
 
@@ -46,6 +51,38 @@ static int remove_disk(gendisk*disk){
 	return EBUSY;
 }
 
+static int partition_firmware(remoteproc*rproc,const firmware**fw,const char*name){
+	return request_firmware_partition(fw,"fat-ro-firmware","image",name,rproc->dev);
+}
+static const remoteproc_ops partition_ops={.request_firmware=partition_firmware};
+
+#ifdef CONFIG_QCOM_SOC
+static void missing_vendor_partition(fat_test_disk*td){
+	const char*names[]={"modem","vendor","vendor_a","vendor_b"};
+	const firmware*fw=NULL;
+	gendisk*partition=zalloc(sizeof(*partition));
+	if(!check(partition!=NULL,"allocate modem partition fixture"))return;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		gendisk*existing=blk_disk_get_by_partlabel(names[i]);
+		if(existing){blk_disk_put(existing);free(partition);return;}
+	}
+	strlcpy(partition->name,"fat-ro-modem",sizeof(partition->name));
+	strlcpy(partition->part_label,"modem",sizeof(partition->part_label));
+	partition->capacity=td->disk.capacity;
+	partition->logical_block_size=td->disk.logical_block_size;
+	partition->queue=&td->queue;partition->ops=&readonly_ops;
+	partition->private=td;partition->parent=&td->disk;
+	int error=add_disk(partition);
+	if(check(!error,"register modem partition fixture")){
+		error=qcom_request_firmware_partitions(&fw,"selftest-no-such-image.mbn",NULL);
+		check(error==ENOENT&&!fw,"missing vendor and modem images are terminal after storage enumeration");
+		if(fw)release_firmware(fw);
+		if(!check(!remove_disk(partition),"remove modem partition fixture"))return;
+	}
+	free(partition);
+}
+#endif
+
 static int read_image(fat_kind kind,bool hardware){
 	static const char payload[]="read-only-partition-firmware";
 	readonly_image*image=zalloc(sizeof(*image));
@@ -63,6 +100,9 @@ static int read_image(fat_kind kind,bool hardware){
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	if((r=file_mkdir(mount.root,&folder,"image",0700)))goto out;
 	if((r=fat_test_create(folder,"firmware.bin",&fo)))goto out;
+	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){r=r?:EIO;goto out;}
+	file_unref(fo),fo=NULL;
+	if((r=fat_test_create(folder,"firmware.mdt",&fo)))goto out;
 	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){r=r?:EIO;goto out;}
 	file_unref(fo),fo=NULL;file_unref(folder),folder=NULL;
 	if((r=fat_test_mount_close(&mount)))goto out;
@@ -90,6 +130,9 @@ static int read_image(fat_kind kind,bool hardware){
 	partition->queue=&td->queue;partition->ops=&readonly_ops;partition->private=td;partition->parent=&td->disk;
 	if((r=add_disk(partition)))goto out;
 	partition_added=true;
+#ifdef CONFIG_QCOM_SOC
+	if(kind==FAT_KIND_12&&!hardware)missing_vendor_partition(td);
+#endif
 	check(blk_disk_read_only(partition),"firmware partition inherits read-only device state");
 	r=file_open(NULL,&unflagged,
 		"vfat://[block:partlabel:fat-ro-firmware]/image/firmware.bin",FILE_READ);
@@ -118,6 +161,27 @@ static int read_image(fat_kind kind,bool hardware){
 	r=request_firmware_in(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image","path/firmware.bin",NULL);
 	check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
 		"reload firmware after syncing and closing a read-only source");
+	release_firmware(fw),fw=NULL;
+	r=request_firmware_partition(&fw,"fat-ro-firmware","image","firmware.bin",NULL);
+	check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload))&&
+		fw->source->fs->mount_flags&MS_RDONLY,
+		"detect the partition filesystem and load firmware through a read-only URL");
+	release_firmware(fw),fw=NULL;
+	image->fail_reads=1U;
+	r=request_firmware_partition(&fw,"fat-ro-firmware","image","firmware.bin",NULL);
+	check(!image->fail_reads&&!r&&fw&&fw->size==sizeof(payload)&&
+		!memcmp(fw->data,payload,sizeof(payload)),
+		"continue filesystem detection after an earlier probe read fails");
+	if(fw)release_firmware(fw),fw=NULL;
+	check(request_firmware_partition(&fw,"fat-ro-firmware","image","missing.bin",NULL)==ENOENT&&!fw,
+		"missing firmware on an available partition remains a terminal file error");
+	check(request_firmware_partition(&fw,"never-present-firmware","image","firmware.bin",NULL)==ENXIO&&!fw,
+		"an unavailable firmware partition remains distinct from a missing image");
+	remoteproc rproc={.ops=&partition_ops};
+	r=remoteproc_request_firmware(&rproc,&fw,"/missing-partition-firmware.mbn","firmware.mbn");
+	check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload))&&
+		strstr(fw->name,"firmware.mdt"),
+		"remoteproc partition lookup preserves the split MDT fallback and source URL");
 out:
 	if(alias)file_unref(alias);
 	if(unflagged)file_unref(unflagged);

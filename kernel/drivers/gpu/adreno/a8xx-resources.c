@@ -114,15 +114,19 @@ static int resources(adreno_platform*gpu){
 	gpu->boot_hub_khz=150000U;
 	gpu->clock_count=binding->downstream?ARRAY_SIZE(downstream):ARRAY_SIZE(names);
 	for(unsigned i=0;i<gpu->clock_count;i++){
-		gpu->clocks[i]=clk_get(gmu,binding->downstream?downstream[i]:names[i]);
-		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
+		const char*name=binding->downstream?downstream[i]:names[i];
+		gpu->clocks[i]=clk_get(gmu,name);
+		if(!gpu->clocks[i])return adreno_resource_error(gmu,"clock",name,errno?:EPROBE_DEFER);
 	}
 	const char*cx_name=binding->downstream&&
 		fdt_stringlist_search(of_node_get_fdt(&gmu->of),gmu->of.node,"power-domain-names","gmu_cx")>=0?"gmu_cx":"cx";
-	gpu->cx=power_domain_get(gmu,cx_name),gpu->gx=power_domain_get(gmu,"gx");
-	if(!gpu->cx||!gpu->gx)return errno?:EPROBE_DEFER;
+	gpu->cx=power_domain_get(gmu,cx_name);
+	if(!gpu->cx)return adreno_resource_error(gmu,"power domain",cx_name,errno?:EPROBE_DEFER);
+	gpu->gx=power_domain_get(gmu,"gx");
+	if(!gpu->gx)return adreno_resource_error(gmu,"power domain","gx",errno?:EPROBE_DEFER);
 	gpu->bus=icc_get(gpu->dev,binding->downstream?"gpu_icc_path":"gfx-mem");
-	if(!gpu->bus)return errno?:EPROBE_DEFER;
+	if(!gpu->bus)return adreno_resource_error(gpu->dev,"interconnect",
+		binding->downstream?"gpu_icc_path":"gfx-mem",errno?:EPROBE_DEFER);
 	if(binding->downstream){
 		if((error=speed_bin(gpu->dev,&speed)))return error;
 		error=qcom_smem_get_soc_code(&soc);

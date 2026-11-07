@@ -1,4 +1,5 @@
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/cmd-db.c.o
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/firmware.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/crm/Makefile
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/pmic-i2c.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/rpmh-rsc/Makefile

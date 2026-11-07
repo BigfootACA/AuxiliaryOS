@@ -34,6 +34,9 @@ extern int request_firmware(const firmware**out,const char*name,device*dev);
  * as the firmware directory of a filesystem URL on a firmware partition.
  */
 extern int request_firmware_in(const firmware**out,const char*directory,const char*name,device*dev);
+/* Detect a GPT partition's filesystem and load through its read-only URL. */
+extern int request_firmware_partition(const firmware**out,const char*partition,
+	const char*directory,const char*name,device*dev);
 
 /*
  * The image is not there: no such file, or no such device yet. Drivers map
@@ -57,6 +60,7 @@ extern bool firmware_root_available(void);
 extern int firmware_root_wait(void);
 /* A missing source can be retried after initial storage enumeration settles. */
 extern void firmware_storage_ready(void);
+extern bool firmware_storage_available(void);
 extern int firmware_storage_wait(void);
 
 #endif

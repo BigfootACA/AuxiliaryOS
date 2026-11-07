@@ -5,6 +5,7 @@
 
 #define TAG "qcom-q6v5-pas"
 #include"soc-data.h"
+#include<kernel/soc/qcom/firmware.h>
 
 static int qcom_pas_shutdown_decrypt(qcom_pas*pas){
 	int r=EINVAL;
@@ -51,7 +52,11 @@ static int qcom_pas_stop(remoteproc*rproc){
 	return first;
 }
 
+static int qcom_pas_request_firmware(remoteproc*rproc,const firmware**fw,const char*name){
+	return qcom_request_firmware_partitions(fw,name,rproc->dev);
+}
 static const remoteproc_ops qcom_pas_ops={
+	.request_firmware=qcom_pas_request_firmware,
 	.load=qcom_pas_load,
 	.start=qcom_pas_start,
 	.stop=qcom_pas_stop,
@@ -202,7 +207,6 @@ static int qcom_pas_probe(device*dev){
 	step="remoteproc";
 	r=remoteproc_init(&pas->rproc,dev,desc->sysmon_name?:dev->id,&qcom_pas_ops,pas->firmware_name,pas,desc->auto_boot);
 	if(r)goto fail;
-	pas->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
 	pas->rproc.firmware_fallback_name=desc->firmware_name;
 	dev_info(dev,
 		 "PAS %u descriptor: firmware %s, memory %zu bytes, auto boot %s",

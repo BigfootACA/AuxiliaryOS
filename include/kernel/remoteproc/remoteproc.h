@@ -44,6 +44,8 @@ typedef enum remoteproc_crash_type{
 }remoteproc_crash_type;
 
 struct remoteproc_ops{
+	/* Optional partition lookup after the default firmware directories. */
+	int(*request_firmware)(remoteproc*rproc,const firmware**fw,const char*name);
 	int(*load)(remoteproc*rproc,const firmware*fw);
 	int(*start)(remoteproc*rproc);
 	int(*stop)(remoteproc*rproc);

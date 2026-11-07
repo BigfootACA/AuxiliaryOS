@@ -6,8 +6,15 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/soc/qcom/rpmh.h>
+#include<kernel/soc/qcom/firmware.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
+
+int adreno_resource_error(device*dev,const char*kind,const char*name,int error){
+	if(error==EPROBE_DEFER)dev_info(dev,"waiting for %s %s",kind,name);
+	else dev_err(dev,"%s %s: %s",kind,name,strerror(error));
+	return error;
+}
 
 static uint16_t le16(const uint8_t*bytes){return bytes[0]|((uint16_t)bytes[1]<<8);}
 static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint32_t*vote){
@@ -15,8 +22,14 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	size_t np,ns;
 	unsigned pi,si=0;
 	int error;
-	if((error=qcom_cmd_db_read_aux_data(primary,&p,&np))!=0)return error;
-	if((error=qcom_cmd_db_read_aux_data(secondary,&s,&ns))!=0)return error;
+	if((error=qcom_cmd_db_read_aux_data(primary,&p,&np))!=0){
+		log_info("Adreno ARC %s: %s",primary,strerror(error));
+		return error;
+	}
+	if((error=qcom_cmd_db_read_aux_data(secondary,&s,&ns))!=0){
+		log_info("Adreno ARC %s: %s",secondary,strerror(error));
+		return error;
+	}
 	if(!np||!ns||(np&1U)||(ns&1U)||np>512U||ns>512U)return EPROTO;
 	for(pi=0;pi<np/2U;pi++)if(le16((const uint8_t*)p+pi*2U)>=level)break;
 	if(pi==np/2U){
@@ -71,9 +84,10 @@ int adreno_zap_resources(adreno_platform*gpu){
 		if((error=adreno_dt_legacy_zap(&gpu->dev->of,&node)))
 			return error==ENOENT&&!adreno_zap_override()[0]?0:error;
 		device*owner=device_find_by_node(tree,node.node);
-		if(!owner||owner->status!=DEVICE_STARTED)return EPROBE_DEFER;
+		if(!owner||owner->status!=DEVICE_STARTED)
+			return adreno_resource_error(gpu->dev,"zap remoteproc",fdt_get_name(tree,node.node,NULL),EPROBE_DEFER);
 		gpu->zap_remote=remoteproc_get_by_device(owner);
-		return gpu->zap_remote?0:EPROBE_DEFER;
+		return gpu->zap_remote?0:adreno_resource_error(gpu->dev,"zap remoteproc",owner->id,EPROBE_DEFER);
 	}
 	if(child<0)return adreno_zap_override()[0]?ENOENT:0;
 	node=(of_node){.fdt=&tree,.node=child};
@@ -131,15 +145,15 @@ static int firmware_get(const firmware**out,device*dev,const char*name){
 	int error;
 	if(snprintf(path,sizeof(path),strchr(name,'/')?"%s":"qcom/%s",name)>=(int)sizeof(path))return ENAMETOOLONG;
 	error=request_firmware(out,path,dev);
-	if(firmware_missing(error))error=request_firmware_in(out,QCOM_FIRMWARE_PARTITION_DIR,name,dev);
-	return error==ENXIO||error==ENODEV?EPROBE_DEFER:error;
+	if(firmware_missing(error))error=qcom_request_firmware_partitions(out,name,dev);
+	return error==ENODEV?EPROBE_DEFER:error;
 }
 
 int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t size){
 	int result=0;
 	if(!size)return EINVAL;
 	missing[0]=0;
-	if(!firmware_root_available())return EPROBE_DEFER;
+	if(!firmware_root_available())return adreno_resource_error(dev,"firmware","root filesystem",EPROBE_DEFER);
 	for(unsigned i=ADRENO_FW_GMU;i<=ADRENO_FW_AQE;i++){
 		const firmware*fw=NULL;
 		const char*name=info->firmware[i];
@@ -150,13 +164,16 @@ int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t 
 			if(missing[0])strlcat(missing,", ",size);
 			strlcat(missing,name,size);
 			result=ENOENT;
-		}else if(r)return r;
+		}else if(r)return adreno_resource_error(dev,"firmware",name,r);
 	}
 	return result;
 }
 
 int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){
-	return firmware_get(&gpu->fw[index],gpu->dev,name);
+	int error=firmware_get(&gpu->fw[index],gpu->dev,name);
+	if(!error)dev_info(gpu->dev,"firmware %s loaded from %s (%zu bytes)",
+		name,gpu->fw[index]->name,gpu->fw[index]->size);
+	return error?adreno_resource_error(gpu->dev,"firmware",name,error):0;
 }
 int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,uint64_t fixed,unsigned prot){
 	adreno_allocation*allocation;
