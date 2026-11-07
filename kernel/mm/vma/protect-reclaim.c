@@ -77,6 +77,9 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
+				if (p && a->backing && has_bit(a->flags, VM_PRIVATE) &&
+				    has_bit(prot, VM_WRITE))
+					p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
 			if(p&&gains_exec)cache_inv_ins(page_to_virt(p),PAGE_SIZE);
 			mmu_map_virt_to_phy(
 				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,
@@ -242,7 +245,8 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 		if(!has_bit(modes,mode))continue;
 		if((l=list_first(mm->areas)))do{
 			container_val(a,l,vm_area,node);
-			if(has_bit(a->flags,VM_PINNED|VM_LOCKED))continue;
+				if (a->flags & (VM_PINNED | VM_LOCKED))
+					continue;
 			if(mode==MM_RECLAIM_FILE){
 				if(!a->backing||has_bit(a->prot,VM_WRITE)||has_bit(a->flags,VM_PFNMAP))continue;
 			}else if(has_bit(a->flags,VM_SHARED))continue;
@@ -250,6 +254,9 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 				if(page_ref_read(p)!=1)continue;
+				if (mode == MM_RECLAIM_FILE &&
+				    has_bit(p->flags, PAGE_FLAG_PRIVATE_FILE_DIRTY))
+					continue;
 				mm_invalidation range={0};
 				if(mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_RECLAIM))continue;
 				if(mode==MM_RECLAIM_SWAP&&mm_swap_store(mm,va,page_to_virt(p))!=0){

@@ -57,6 +57,7 @@ struct mm_struct;
 #define PAGE_FLAG_HEAD   BIT(2) // first page of a multi page allocation
 #define PAGE_FLAG_VMALLOC BIT(3) // populated into the vmalloc window
 #define PAGE_FLAG_FREE_TAIL BIT(4) // non-head page inside a free buddy block
+#define PAGE_FLAG_PRIVATE_FILE_DIRTY BIT(5) // private file data may differ from backing
 #define PAGE_FLAG_UNCACHED BIT(6) // retire cached aliases before allocator reuse
 
 // properties survive allocation/free cycles

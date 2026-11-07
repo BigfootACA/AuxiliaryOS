@@ -213,16 +213,48 @@ void test_file_reclaim(void){
 	file*fo=NULL;
 	uintn_t base=0x3a000000;
 	unsigned char before[32],after[32];
-	if(
-		file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ)!=0||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0)!=0||
-		mm_copy_from_user(mm,before,base,sizeof(before))!=0){
-		check(false,"create a read-only file mapping for reclaim");
+	unsigned char dirty;
+	int r;
+
+	if (file_open(NULL, &fo, "/usr/bin/esysmgr", FILE_READ) != 0) {
+		check(false, "open a private file mapping for reclaim");
 		goto out;
 	}
-	check(mm_reclaim_address_space(mm,1,MM_RECLAIM_FILE)==1,"clean file mapping reclaim drops one resident page");
-	check(mm->mapped_pages==0,"file reclaim updates resident accounting");
-	memzero(after,sizeof(after));
-	check(mm_copy_from_user(mm,after,base,sizeof(after))==0&&!memcmp(before,after,sizeof(before)),"a reclaimed file page refaults with exact contents");
+	mm = mm_new();
+	if (!mm) {
+		check(false, "create a private file mapping for reclaim");
+		goto out;
+	}
+	r = mm_map_area(mm, base, PAGE_SIZE, VM_READ, VM_PRIVATE, fo, 0);
+	if (!r)
+		r = mm_copy_from_user(mm, before, base, sizeof(before));
+	if (r != 0) {
+		check(false, "create a writable private file mapping for reclaim");
+		goto out;
+	}
+	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 1,
+	      "reclaim drops a clean private file page");
+	check(mm->mapped_pages == 0, "file reclaim updates resident accounting");
+	memzero(after, sizeof(after));
+	r = mm_copy_from_user(mm, after, base, sizeof(after));
+	check(r == 0 && !memcmp(before, after, sizeof(before)),
+	      "clean private file data refaults intact");
+	check(!mm_lock_area(mm, base, PAGE_SIZE, true, true), "lock the file page");
+	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 0,
+	      "reclaim skips an mlocked mapping");
+	check(!mm_lock_area(mm, base, PAGE_SIZE, false, false), "unlock the page");
+	dirty = before[0] ^ 0xff;
+	check(!mm_protect_area(mm, base, PAGE_SIZE, VM_READ | VM_WRITE),
+	      "enable writes to the private file page");
+	check(!mm_write_user(mm, base, &dirty, sizeof(dirty)),
+	      "write the private file page");
+	check(!mm_protect_area(mm, base, PAGE_SIZE, VM_READ),
+	      "protect the private file page read-only");
+	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 0,
+	      "reclaim retains a dirty private page");
+	after[0] = 0;
+	r = mm_copy_from_user(mm, after, base, sizeof(dirty));
+	check(r == 0 && after[0] == dirty, "private file data survives reclaim");
 	out:
 	if(fo)file_unref(fo);
 	if(mm)mm_unref(mm);

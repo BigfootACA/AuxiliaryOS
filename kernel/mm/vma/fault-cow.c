@@ -91,6 +91,9 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	if(unlikely(r!=0))goto free;
 	arch_flush_tlb_after_map(va);
 	page_owner_set(p,mm,va);
+	if (a->backing && has_bit(a->flags, VM_PRIVATE) &&
+	    has_bit(a->prot, VM_WRITE))
+		p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	if(read&&read->prepared)read->page=NULL;
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
@@ -636,6 +639,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		goto done;
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	new->flags |= old->flags & PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	// as for a page filled on first touch, before another thread can fetch from it
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(

@@ -288,6 +288,7 @@ int mm_migrate_user_page_to(
 	if((error=write_protect_aliases(aliases,alias_count,old)))
 		goto migrate_done;
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	new->flags |= old->flags & PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	for(size_t i=0;i<alias_count;i++){
 		migration_alias_t*alias=&aliases[i];
 		if(has_bit(alias->area->prot,VM_EXEC))
