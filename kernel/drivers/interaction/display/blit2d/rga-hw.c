@@ -98,7 +98,7 @@ int rga_hw_map_contiguous(
 	if(unlikely(!base))RET(EFAULT);
 	start=round_down(base,PAGE_SIZE);
 	last=round_down(base+size-1,PAGE_SIZE);
-	if(unlikely(last<start||last-start>UINT64_MAX-PAGE_SIZE))RET(EOVERFLOW);
+	if(unlikely(last<start||last-start>UINTN_MAX-PAGE_SIZE))RET(EOVERFLOW);
 	pages=(last-start)/PAGE_SIZE+1;
 	if(unlikely(!pages||pages>desc_max))RET(ENOTSUP);
 	for(index=0;index<pages;index++){
