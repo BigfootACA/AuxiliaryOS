@@ -39,7 +39,7 @@ static int erase_range(int fd,uint64_t bytes,uint32_t erasesize,bool verbose){
 }
 
 static int copy_range(int source,int device,uint64_t offset,uint64_t length){
-	char buffer[2048];
+	char buffer[1024];
 	if(ktool_mtd_seek(source,offset)<0||ktool_mtd_seek(device,offset)<0)return -1;
 	while(length){
 		size_t chunk=(size_t)MIN(length,(uint64_t)sizeof(buffer));
