@@ -1,7 +1,7 @@
-target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/snoc.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/driver.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/ce.c.o
-target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/qmi-wlan.c.o
+target-kernel-drivers-net += $(if $(CONFIG_QCOM_SOC),$(O)/kernel/drivers/net/wireless/ath/ath10k/snoc.c.o)
+target-kernel-drivers-net += $(if $(CONFIG_QCOM_SOC),$(O)/kernel/drivers/net/wireless/ath/ath10k/qmi-wlan.c.o)
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/htc.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/wmi.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath10k/power.c.o

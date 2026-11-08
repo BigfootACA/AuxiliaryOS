@@ -2,13 +2,14 @@
 menu "SoC controllers"
 config QCOM_SOC
 	bool "Qualcomm shared services and firmware"
-	depends on ARM || ARM64
+	depends on ARM || ARM64 || RISCV
 	default y if FULL
 	help
 	  Command DB, GENI, RPMh, shared memory, GLINK, SCM and PMIC services
 	  shared by Qualcomm peripheral drivers.
 config COMMON_CLK_QCOM
 	bool "Qualcomm clock controllers"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config COMMON_CLK_ROCKCHIP
@@ -28,10 +29,12 @@ config CPUFREQ_DT
 	default y if FULL
 config QCOM_CPUFREQ_HW
 	bool "Qualcomm CPU frequency scaling"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config QCOM_ICC_BWMON
 	bool "Qualcomm bandwidth monitor"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config ROCKCHIP_DFI
@@ -45,6 +48,7 @@ config DMA_PL330
 	default y if FULL
 config DMA_QCOM
 	bool "Qualcomm BAM and GPI DMA"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config ARM_SCMI
@@ -72,6 +76,7 @@ config IRQ_SUNXI
 	default y if FULL
 config INTERCONNECT_QCOM
 	bool "Qualcomm interconnect providers"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config ARM_SMMU
@@ -85,6 +90,7 @@ config ARM_SMMU_V3
 	default y if FULL || QEMU
 config QCOM_IOMMU
 	bool "Qualcomm legacy IOMMU"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config IOMMU_ROCKCHIP
@@ -107,6 +113,7 @@ config MAILBOX_SUN6I
 	default y if FULL
 config PHY_QCOM
 	bool "Qualcomm PHY drivers"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config PHY_QCOM_USB_HS

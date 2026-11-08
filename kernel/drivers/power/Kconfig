@@ -35,6 +35,7 @@ config QCOM_RPMHPD
 	default y if FULL
 config QCOM_RPMPD
 	bool "Qualcomm RPM power domains"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config ROCKCHIP_PM_DOMAINS
@@ -48,6 +49,7 @@ config BATTERY_BQ27XXX
 	default y if FULL
 config CHARGER_QCOM
 	bool "Qualcomm PMIC chargers and fuel gauge"
+	depends on ARM || ARM64 || RISCV
 	select QCOM_SOC
 	default y if FULL
 config CHARGER_IDT_P9220
@@ -58,11 +60,13 @@ config CHARGER_SC8541
 	default y if FULL
 config CHARGER_SC96231
 	bool "SC96231 charger"
+	depends on CHARGER_MCA
 	default y if FULL
 config CHARGER_RK8XX
 	bool "Rockchip RK8xx charger"
 	default y if FULL
 config CHARGER_MCA
 	bool "MCA charger"
+	depends on ARM || ARM64 || RISCV
 	default y if FULL
 endmenu

@@ -14,6 +14,9 @@ include $(TOPDIR)/kernel/drivers/soc/mailbox/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/Makefile
 include $(TOPDIR)/kernel/drivers/soc/spmi/Makefile
 include $(if $(CONFIG_QCOM_SOC),$(TOPDIR)/kernel/drivers/soc/qcom/Makefile)
+ifneq ($(filter y,$(CONFIG_QCOM_SOC) $(CONFIG_ATH10K) $(CONFIG_ATH11K) $(CONFIG_ATH12K)),)
+include $(TOPDIR)/kernel/drivers/soc/qcom/qmi/Makefile
+endif
 target-kernel-drivers-soc += $(target-kernel-drivers-soc-qcom)
 target-kernel-drivers-soc += $(O)/kernel/drivers/soc/dvfs.c.o
 obj-y :=

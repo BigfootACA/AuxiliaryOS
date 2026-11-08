@@ -98,18 +98,19 @@ config MAC80211_HWSIM
 
 config ATH10K
 	bool "Qualcomm Atheros 802.11ac wireless"
+	depends on ARM || ARM64 || RISCV
+	select QCOM_SOC
 	default y if FULL
 
 config ATH11K
 	bool "Qualcomm 802.11ax wireless"
 	select MHI_BUS
-	select QCOM_SOC
+	select QCOM_SOC if ARM || ARM64 || RISCV
 	default y if FULL
 
 config ATH12K
 	bool "Qualcomm 802.11be wireless"
 	select MHI_BUS
-	select QCOM_SOC
 	default y if FULL
 
 config AIC8800

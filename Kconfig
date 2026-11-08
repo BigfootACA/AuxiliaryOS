@@ -18,6 +18,9 @@ config ARM
 config ARM64
 	def_bool "$(ARCH)" = "arm64"
 
+config RISCV
+	def_bool "$(ARCH)" = "riscv32" || "$(ARCH)" = "riscv64"
+
 source "kernel/module/Kconfig"
 source "kernel/lib/Kconfig"
 source "kernel/fs/Kconfig"
