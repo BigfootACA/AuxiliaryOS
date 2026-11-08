@@ -44,8 +44,8 @@
  */
 static inline uintn_t mm_walk_next(uintn_t va,const table_desc*d,uint8_t lvl,uintn_t end){
 	uintn_t next=va+PAGE_SIZE;
-	if(!d&&lvl<3){
-		uintn_t span=(uintn_t)PAGE_SIZE<<(VIRT_ADDR_LEVEL*(3U-lvl));
+	if(!d&&lvl<MMU_LAST_LEVEL){
+		uintn_t span=MMU_BLOCK_SIZE(lvl);
 		next=round_down(va,span)+span;
 	}
 	return next>va&&next<end?next:end;
