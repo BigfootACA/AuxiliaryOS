@@ -23,6 +23,7 @@
 #include<kernel/mm/mmio.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -191,6 +192,24 @@ static int qcom_dwc3_cleanup(qcom_dwc3_wrapper *wrapper)
 	return 0;
 }
 
+static int qcom_dwc3_eud_ready(device*dev){
+	int length=0;
+	if(!of_get_property(&dev->of,"extcon",&length))return 0;
+	if(length<=0||length%sizeof(fdt32_t))return EINVAL;
+	for(int i=0;i<length/(int)sizeof(fdt32_t);i++){
+		of_phandle_args args;
+		int r=of_parse_phandle_with_fixed_args(&dev->of,"extcon",0,i,&args);
+		if(r)return r;
+		if(!of_is_compatible(&args.node,"qcom,msm-eud")||!of_is_enabled(&args.node))continue;
+		device*supplier=device_find_by_of_node(&args.node);
+		if(!supplier||supplier->status!=DEVICE_STARTED){
+			device_defer_supplier(dev,&args.node,"EUD firmware handoff");
+			return EPROBE_DEFER;
+		}
+	}
+	return 0;
+}
+
 static int qcom_dwc3_probe(device*dev){
 	qcom_dwc3_wrapper*wrapper;
 	bool device_mode;
@@ -198,6 +217,8 @@ static int qcom_dwc3_probe(device*dev){
 	if(unlikely(!dev||!(wrapper=dev->data)||!dev->res))RET(EINVAL);
 	if (dev->remove_pending)
 		return EBUSY;
+	/* The legacy extcon owns the line switch before any PHY supply is enabled. */
+	if((r=qcom_dwc3_eud_ready(dev))!=0)return r;
 	memzero(wrapper,sizeof(*wrapper));
 	if((r=qcom_dwc3_binding_parse(dev,&wrapper->binding))!=0)goto fail;
 	dev_verbose(dev,"DWC3 resource-ok");

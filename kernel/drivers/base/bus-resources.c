@@ -18,6 +18,7 @@ static enum supplier_reference_kind supplier_reference_kind(const char*name){
 		return SUPPLIER_REF_FIXED_ONE;
 	if(!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9')
 		return SUPPLIER_REF_FIXED_LIST;
+	if(!strcmp(name,"extcon"))return SUPPLIER_REF_FIXED_LIST;
 	if(!strcmp(name,"qcom,gmu"))return SUPPLIER_REF_FIXED_ONE;
 	return SUPPLIER_REF_NONE;
 }

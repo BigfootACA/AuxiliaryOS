@@ -7,7 +7,9 @@
 #include<libfdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/misc/qcom-eud.h"
 
 #define TEST_QSCRATCH_WORDS (QCOM_DWC3_QSCRATCH_SIZE/4U)
 #define TEST_HS_PHY_CTRL    0x10U
@@ -346,6 +348,75 @@ static void test_wrapper_parent(dwc3_qcom_test*test){
 	test->legacy_child.parent=&test->legacy;
 }
 
+static int test_eud_probe(device*dev){
+	return qcom_eud_init_detach(dev->data);
+}
+
+static int test_eud_remove(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static const driver test_eud_driver={
+	.id="dwc3-eud-test",.name="DWC3 EUD dependency fixture",.type=DRIVER_GENERIC,
+	.data_size=0x101cU,.probe=test_eud_probe,.remove=test_eud_remove,
+};
+
+static void test_eud_dependency(dwc3_qcom_test*test){
+	fdt tree;
+	uint8_t*blob=zalloc(1024);
+	device*consumer=NULL,*supplier=NULL;
+	device_mem mem={0};
+	const driver*drv=driver_find_by_id("qcom-dwc3");
+	bool registered=false;
+	int eud,usb,child;
+	if(!blob||!drv)goto fail;
+	tree=blob;
+	if(fdt_create_empty_tree(tree,1024))goto fail;
+	eud=fdt_add_subnode(tree,0,"eud");
+	if(eud<0||fdt_setprop_string(tree,eud,"compatible","qcom,msm-eud")||
+		fdt_setprop_u32(tree,eud,"phandle",1))goto fail;
+	usb=fdt_add_subnode(tree,0,"usb");
+	if(usb<0||fdt_setprop_string(tree,usb,"compatible","qcom,dwc-usb3-msm")||
+		fdt_setprop_u32(tree,usb,"extcon",1))goto fail;
+	child=fdt_add_subnode(tree,usb,"dwc3");
+	if(child<0||fdt_setprop_string(tree,child,"compatible","snps,dwc3"))goto fail;
+	consumer=device_create_by_driver(drv);
+	supplier=device_create_by_driver(&test_eud_driver);
+	if(!consumer||!supplier)goto fail;
+	strlcpy(consumer->id,"dwc3-eud-consumer",sizeof(consumer->id));
+	strlcpy(supplier->id,"dwc3-eud-supplier",sizeof(supplier->id));
+	consumer->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb")};
+	consumer->res=&mem;
+	supplier->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/eud")};
+	mmio_write32((uint8_t*)supplier->data+0x1018U,1);
+	check(test,drv->probe(consumer)==EPROBE_DEFER&&
+		mmio_read32((uint8_t*)supplier->data+0x1018U)==1,
+		"defer the real USB probe before resource power-up when EUD has not appeared");
+	if(device_register(drv_system,supplier))goto fail;
+	registered=true;
+	check(test,drv->probe(consumer)==EPROBE_DEFER,
+		"keep USB deferred while the EUD supplier is registered but unprobed");
+	check(test,!driver_call_probe(supplier)&&supplier->status==DEVICE_STARTED&&
+		!mmio_read32((uint8_t*)supplier->data+0x1018U),
+		"probe EUD after the USB consumer and clear inherited attach state");
+	check(test,drv->probe(consumer)==ENODEV,
+		"reach resource validation only after the EUD handoff completes");
+	goto out;
+fail:
+	check(test,false,"prepare the reversed EUD and USB probe-order fixture");
+out:
+	if(consumer){free(consumer->data);free(consumer);}
+	if(supplier){
+		if(registered&&device_unregister(supplier)){
+			check(test,false,"unregister the EUD ordering fixture");
+			return;
+		}
+		free(supplier->data);free(supplier);
+	}
+	free(blob);
+}
+
 static int dwc3_qcom_selftest(void){
 	static bool ran;
 	static int result;
@@ -376,6 +447,7 @@ static int dwc3_qcom_selftest(void){
 	test_parse_cases(test);
 	test_qscratch_cases(test);
 	test_wrapper_parent(test);
+	test_eud_dependency(test);
 	log_info("=== Qualcomm DWC3 resource self test: %u passed, %u failed ===",
 		test->passed,test->failed);
 	result=test->failed?EIO:0;

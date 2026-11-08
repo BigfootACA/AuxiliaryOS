@@ -309,7 +309,7 @@ static int list_page_without_filter(const test_list_cursor*cursor){
 static void supplier_lookup_tests(void){
 	int child=fdt_add_subnode(trees[0],fdt_path_offset(trees[0],"/supplier"),"child");
 	bool built=child>=0&&!fdt_setprop_u32(trees[0],child,"phandle",3);
-	int exact=-1,ancestor=-1,other=-1,none=-1,gmu=-1;
+	int exact=-1,ancestor=-1,other=-1,none=-1,gmu=-1,extcon=-1;
 	if(built){
 		exact=fdt_add_subnode(trees[0],0,"kbus-exact-consumer");
 		built=exact>=0&&!fdt_setprop_u32(trees[0],exact,"vdd-supply",1);
@@ -330,13 +330,19 @@ static void supplier_lookup_tests(void){
 		gmu=fdt_add_subnode(trees[0],0,"kbus-gmu-consumer");
 		built=gmu>=0&&!fdt_setprop_u32(trees[0],gmu,"qcom,gmu",1);
 	}
-	if(!check(built,"build exact, ancestor, foreign-tree, missing and GMU supplier references"))return;
+	if(built){
+		fdt32_t refs[]={cpu_to_fdt32(3),cpu_to_fdt32(1)};
+		extcon=fdt_add_subnode(trees[0],0,"kbus-extcon-consumer");
+		built=extcon>=0&&!fdt_setprop(trees[0],extcon,"extcon",refs,sizeof(refs));
+	}
+	if(!check(built,"build supplier references including GMU and extcon"))return;
 	of_node supplier_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
 	of_node exact_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-exact-consumer")};
 	of_node ancestor_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-ancestor-consumer")};
 	of_node other_of={.fdt=&trees[1],.node=fdt_path_offset(trees[1],"/kbus-other-tree-consumer")};
 	of_node none_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-no-reference")};
 	of_node gmu_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-gmu-consumer")};
+	of_node extcon_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-extcon-consumer")};
 	of_phandle_args parsed={0};
 	int parse=of_parse_phandle_with_fixed_args(&exact_of,"vdd-supply",0,0,&parsed);
 	if(parse||parsed.node.node!=supplier_of.node)log_error("supplier fixture parse %d node %d expected %d",parse,parsed.node.node,supplier_of.node);
@@ -347,7 +353,8 @@ static void supplier_lookup_tests(void){
 	device*c_other=make_device_node(drv_system,"kbus-lookup-other",0,&other_of);
 	device*c_none=make_device_node(drv_system,"kbus-lookup-none",0,&none_of);
 	device*c_gmu=make_device_node(drv_system,"kbus-lookup-gmu",0,&gmu_of);
-	check(supplier&&c_exact&&c_ancestor&&c_other&&c_none&&c_gmu,
+	device*c_extcon=make_device_node(drv_system,"kbus-lookup-extcon",0,&extcon_of);
+	check(supplier&&c_exact&&c_ancestor&&c_other&&c_none&&c_gmu&&c_extcon,
 		"register supplier lookup fixtures");
 	if(supplier){
 		check(c_exact&&device_bus_has_supplier(c_exact,supplier),"an exact phandle resolves as a supplier");
@@ -355,8 +362,11 @@ static void supplier_lookup_tests(void){
 		check(c_other&&!device_bus_has_supplier(c_other,supplier),"a phandle in another firmware tree does not resolve");
 		check(c_none&&!device_bus_has_supplier(c_none,supplier),"a consumer without a reference has no supplier");
 		check(c_gmu&&device_bus_has_supplier(c_gmu,supplier),"a fixed GMU phandle resolves as a supplier");
+		check(c_extcon&&device_bus_has_supplier(c_extcon,supplier),
+			"an extcon list resolves exact and ancestor suppliers");
 	}
-	free_device(c_gmu);free_device(c_none);free_device(c_other);free_device(c_ancestor);free_device(c_exact);free_device(supplier);
+	free_device(c_extcon);free_device(c_gmu);free_device(c_none);free_device(c_other);
+	free_device(c_ancestor);free_device(c_exact);free_device(supplier);
 }
 
 static void wide_id(char*id,unsigned index){

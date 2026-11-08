@@ -30,6 +30,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
 #include<kernel/usb/usb.h>
 #include<kernel/soc/qcom/scm.h>
 #include"qcom-eud.h"
@@ -53,6 +54,7 @@
 typedef struct qcom_eud{
 	device*dev;
 	usb_role_switch*role_switch;
+	clk*cfg_clock;
 	uint8_t*base;
 	uint64_t mode_manager;
 	bool mode_manager_valid;
@@ -66,7 +68,34 @@ typedef struct qcom_eud{
 	bool event_pending;
 	bool enabled;
 	bool usb_attached;
+	bool clock_enabled;
 }qcom_eud;
+
+static int qcom_eud_get_clock(qcom_eud*eud){
+	int r;
+	if(!of_is_compatible(&eud->dev->of,"qcom,msm-eud"))return 0;
+	errno=0;
+	eud->cfg_clock=clk_get_optional(eud->dev,"cfg_ahb_clk");
+	if(!eud->cfg_clock)return errno;
+	if((r=clk_prepare_enable(eud->cfg_clock))!=0)return r;
+	eud->clock_enabled=true;
+	return 0;
+}
+
+static void qcom_eud_put_clock(qcom_eud*eud){
+	if(eud->clock_enabled)clk_disable_unprepare(eud->cfg_clock);
+	eud->clock_enabled=false;
+	clk_put(eud->cfg_clock),eud->cfg_clock=NULL;
+}
+
+int qcom_eud_init_detach(uint8_t*base){
+	if(!base)return EINVAL;
+	if(mmio_read32(base+EUD_REG_CSR_EUD_EN)&EUD_ENABLE)return EBUSY;
+	/* Clear firmware's attach state before the shared PHY supply turns on. */
+	mmio_write32(base+EUD_REG_SW_ATTACH_DET,0);
+	mem_barrier();
+	return mmio_read32(base+EUD_REG_SW_ATTACH_DET)&EUD_INT_PET_EUD?EIO:0;
+}
 
 static void qcom_eud_clear_vbus_irq(qcom_eud*eud){
 	mmio_write32(eud->base+EUD_REG_VBUS_INT_CLR,BIT(0));
@@ -256,6 +285,11 @@ static int qcom_eud_probe(device*dev){
 		uint32_t enabled=0;
 		if(!qcom_scm_io_readl(eud->mode_manager+EUD_REG_EUD_EN2,&enabled))eud->enabled=enabled&1U;
 	}
+	if((r=qcom_eud_get_clock(eud))!=0)goto fail;
+	if(of_is_compatible(&dev->of,"qcom,msm-eud")){
+		eud->enabled=!!(mmio_read32(eud->base+EUD_REG_CSR_EUD_EN)&EUD_ENABLE);
+		if(!eud->enabled&&(r=qcom_eud_init_detach(eud->base))!=0)goto fail;
+	}
 	eud->worker=task_create_kernel_ex("qcom-eud",qcom_eud_worker,eud,TASK_PRIORITY_DEFAULT,false);
 	if(!eud->worker){
 		r=errno?:ENOMEM;
@@ -280,6 +314,7 @@ fail:
 	}
 	qcom_eud_stop_worker(eud);
 	usb_role_switch_put(eud->role_switch),eud->role_switch=NULL;
+	qcom_eud_put_clock(eud);
 	return r;
 }
 
@@ -299,6 +334,7 @@ static int qcom_eud_remove(device*dev){
 	mutex_unlock(&eud->operation_lock);
 	if(r)dev_err(dev,"failed to disable EUD during removal: %s",strerror(r));
 	usb_role_switch_put(eud->role_switch),eud->role_switch=NULL;
+	qcom_eud_put_clock(eud);
 	return 0;
 }
 
