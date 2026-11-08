@@ -27,6 +27,7 @@ static int mm_self_test(void){
 	test_page_table_pages();
 	test_oom_selection();
 	test_oom_shared_mm_recovery();
+	test_getdents_fd_race();
 	test_exit_releases_mm();
 	test_shared_mm_reclaim_pin();
 	test_swap_reclaim();

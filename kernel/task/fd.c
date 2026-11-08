@@ -35,6 +35,10 @@
 #include<kernel/task/task.h>
 #include<kernel/task/fd.h>
 
+static void fd_entry_changed(fd_entry*entry){
+	if(++entry->generation==0)entry->generation=1;
+}
+
 fd_table*fdtable_new(void){
 	fd_table*t;
 	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
@@ -126,6 +130,7 @@ void fdtable_close_exec(fd_table*t){
 
 		spinlock_lock(&t->lock);
 		if(t->fds[i].f&&has_bit(t->fds[i].flags,FD_CLOEXEC)){
+			fd_entry_changed(&t->fds[i]);
 			dead=t->fds[i].f;
 			t->fds[i].f=NULL;
 			t->fds[i].flags=0;
@@ -157,6 +162,7 @@ fd_table*fdtable_clone(fd_table*src){
 		file_fd_ref(t->fds[i].f);
 		t->fds[i].flags=src->fds[i].flags;
 		t->fds[i].dir_pos=src->fds[i].dir_pos;
+		t->fds[i].generation=src->fds[i].generation;
 	}
 	spinlock_unlock(&src->lock);
 	return t;
@@ -201,6 +207,54 @@ file*fd_get_inflight(int fd){
 	return f;
 }
 
+int fd_snapshot_get(int fd,struct fd_snapshot*out){
+	task*current=task_current();
+	fd_table*table;
+	file*f;
+	if(!out||fd<0||fd>=FD_MAX)RET(EBADF);
+	memzero(out,sizeof(*out));
+	if(!current||!(table=fdtable_ref(current->files)))RET(EBADF);
+	spinlock_lock(&table->lock);
+	fd_entry*entry=&table->fds[fd];
+	f=entry->f?file_ref(entry->f):NULL;
+	if(f){
+		out->table=table;
+		out->file=f;
+		out->flags=entry->flags;
+		out->dir_pos=entry->dir_pos;
+		out->generation=entry->generation;
+		out->fd=fd;
+	}
+	spinlock_unlock(&table->lock);
+	if(!f){
+		fdtable_unref(table);
+		RET(EBADF);
+	}
+	return 0;
+}
+
+int fd_snapshot_set_dir_pos(struct fd_snapshot*snapshot,size_t dir_pos){
+	fd_entry*entry;
+	if(!snapshot||!snapshot->table||!snapshot->file)RET(EINVAL);
+	spinlock_lock(&snapshot->table->lock);
+	entry=&snapshot->table->fds[snapshot->fd];
+	if(entry->f!=snapshot->file||entry->generation!=snapshot->generation){
+		spinlock_unlock(&snapshot->table->lock);
+		RET(ESTALE);
+	}
+	entry->dir_pos=dir_pos;
+	snapshot->dir_pos=dir_pos;
+	spinlock_unlock(&snapshot->table->lock);
+	return 0;
+}
+
+void fd_snapshot_put(struct fd_snapshot*snapshot){
+	if(!snapshot)return;
+	if(snapshot->file)file_unref(snapshot->file);
+	if(snapshot->table)fdtable_unref(snapshot->table);
+	memzero(snapshot,sizeof(*snapshot));
+}
+
 fd_entry*fd_get_entry(int fd){
 	fd_table*t;
 	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
@@ -238,6 +292,7 @@ int fd_install(file*f,int from,uint32_t flags){
 	}
 	// the caller's reference becomes the slot's
 	t->fds[i].f=f;
+	fd_entry_changed(&t->fds[i]);
 	file_fd_ref(f);
 	t->fds[i].flags=flags;
 	t->fds[i].dir_pos=0;
@@ -258,6 +313,7 @@ int fd_reserve(int from){
 		return -EMFILE;
 	}
 	t->fds[i].reserved=true;
+	fd_entry_changed(&t->fds[i]);
 	t->fds[i].flags=0;
 	t->fds[i].dir_pos=0;
 	spinlock_unlock(&t->lock);
@@ -275,6 +331,7 @@ int fd_install_reserved(int fd,file*f,uint32_t flags){
 		return -EBUSY;
 	}
 	t->fds[fd].f=f;
+	fd_entry_changed(&t->fds[fd]);
 	t->fds[fd].reserved=false;
 	file_fd_ref(f);
 	t->fds[fd].flags=flags;
@@ -297,11 +354,13 @@ int fd_install_reserved_pair(
 		return -EBUSY;
 	}
 	t->fds[first_fd].f=first;
+	fd_entry_changed(&t->fds[first_fd]);
 	t->fds[first_fd].reserved=false;
 	file_fd_ref(first);
 	t->fds[first_fd].flags=first_flags;
 	t->fds[first_fd].dir_pos=0;
 	t->fds[second_fd].f=second;
+	fd_entry_changed(&t->fds[second_fd]);
 	t->fds[second_fd].reserved=false;
 	file_fd_ref(second);
 	t->fds[second_fd].flags=second_flags;
@@ -349,6 +408,7 @@ void fd_unreserve(int fd){
 	if(fd<0||fd>=FD_MAX||(t=current_files())==NULL)return;
 	spinlock_lock(&t->lock);
 	if(!t->fds[fd].f&&t->fds[fd].reserved){
+		fd_entry_changed(&t->fds[fd]);
 		t->fds[fd].reserved=false;
 		t->fds[fd].flags=0;
 		t->fds[fd].dir_pos=0;
@@ -369,6 +429,7 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	}
 	old=t->fds[fd].f;
 	t->fds[fd].f=f;
+	fd_entry_changed(&t->fds[fd]);
 	file_fd_ref(f);
 	t->fds[fd].flags=flags;
 	t->fds[fd].dir_pos=0;
@@ -395,6 +456,7 @@ int fd_close(int fd){
 		RET(EBADF);
 	}
 	t->fds[fd].f=NULL;
+	fd_entry_changed(&t->fds[fd]);
 	t->fds[fd].flags=0;
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
@@ -422,6 +484,7 @@ int fd_close_exact(int fd,file*expected){
 		RET(ESTALE);
 	}
 	t->fds[fd].f=NULL;
+	fd_entry_changed(&t->fds[fd]);
 	t->fds[fd].flags=0;
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);

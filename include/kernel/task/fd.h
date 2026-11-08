@@ -54,6 +54,8 @@ struct fd_entry{
 	file*f;
 	/* Reserved syscall result slot; not visible through fd_get(). */
 	bool reserved;
+	/* Changes whenever the descriptor identity is replaced or removed. */
+	uint64_t generation;
 	// FD_CLOEXEC, and the kernel's own FD_LISTABLE
 	uint32_t flags;
 	// where the next getdents64 continues from
@@ -67,6 +69,15 @@ struct fd_table{
 	fd_entry fds[FD_MAX];
 };
 #define HAVE_fd_table
+
+struct fd_snapshot{
+	fd_table*table;
+	file*file;
+	uint32_t flags;
+	size_t dir_pos;
+	uint64_t generation;
+	int fd;
+};
 
 // kernel/task/fd.c: an empty table with one reference
 extern fd_table*fdtable_new(void);
@@ -94,6 +105,11 @@ extern file*fd_get(int fd);
 
 /* Hold a file and its epoll-visible descriptor lifetime across fd-table work. */
 extern file*fd_get_inflight(int fd);
+
+/* Hold one descriptor's file, flags, cursor and slot identity together. */
+extern int fd_snapshot_get(int fd,struct fd_snapshot*out);
+extern int fd_snapshot_set_dir_pos(struct fd_snapshot*snapshot,size_t dir_pos);
+extern void fd_snapshot_put(struct fd_snapshot*snapshot);
 
 // kernel/task/fd.c: the slot itself, for the few callers that need its flags
 extern fd_entry*fd_get_entry(int fd);

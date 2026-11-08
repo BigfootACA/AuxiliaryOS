@@ -167,6 +167,14 @@ struct linux_dirent64{
 #define DT_REG     8
 #define DT_LNK     10
 
+#ifdef CONFIG_MM_SELFTEST
+static void(*getdents_test_hook)(int fd);
+
+void mm_getdents_test_set_hook(void(*hook)(int fd)){
+	getdents_test_hook=hook;
+}
+#endif
+
 static uint8_t file_dtype(file_type type){
 	switch(type){
 		case FILE_PIPE:return DT_FIFO;
@@ -182,60 +190,62 @@ static uint8_t file_dtype(file_type type){
 static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	file*fo,*child=NULL;
-	fd_entry*e;
-	size_t done=0,reclen;
+	struct fd_snapshot snapshot={0};
+	size_t done=0,reclen,pos;
 	char name[FILE_NAME_MAX];
 	char rec[sizeof(struct linux_dirent64)+FILE_NAME_MAX+8];
 	struct linux_dirent64*d=(struct linux_dirent64*)rec;
+	intn_t result;
 	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
-	if(!(fo=fd_get((int)fd)))return -EBADF;
+	if(fd_snapshot_get((int)fd,&snapshot))return -EBADF;
+	fo=snapshot.file;
 	if(fo->type!=FILE_FOLDER){
-		file_unref(fo);
-		return -ENOTDIR;
+		result=-ENOTDIR;
+		goto out;
 	}
+#ifdef CONFIG_MM_SELFTEST
+	if(getdents_test_hook)getdents_test_hook((int)fd);
+#endif
 	/*
 	 * The cursor lives in the descriptor rather than the description. "/"
 	 * and any path ending in "." or ".." resolve to an object other
 	 * processes are also holding, so a cursor kept there would be shared
 	 * between unrelated readers.
 	 */
-	if(!(e=fd_get_entry((int)fd))){
-		file_unref(fo);
-		return -EBADF;
-	}
 	/*
 	 * Read permission, checked when it was opened for reading, as Linux
 	 * checks it; one named with O_PATH, or that came some other way, is
 	 * asked of whoever lists. The flags of the object say nothing of this
 	 * open: "." and "/" resolve to one others hold too.
 	 */
-	if(!(e->flags&FD_LISTABLE)&&(r=file_permission(fo,PERM_READ))){
-		file_unref(fo);
-		return -r;
+	if(!(snapshot.flags&FD_LISTABLE)&&(r=file_permission(fo,PERM_READ))){
+		result=-r;
+		goto out;
 	}
+	pos=snapshot.dir_pos;
 	for(;;){
 		size_t nlen;
-		r=file_readdir(fo,e->dir_pos,name,sizeof(name));
+		r=file_readdir(fo,pos,name,sizeof(name));
 		if(r==ENOENT)break;
 		if(r){
-			file_unref(fo);
-			return done?(intn_t)done:-r;
+			result=done?(intn_t)done:-r;
+			goto out;
 		}
 		nlen=strlen(name);
 		reclen=round_up(sizeof(struct linux_dirent64)+nlen+1,8);
 		if(done+reclen>len){
 			// nothing fitted at all, so the buffer is simply too small
 			if(done==0){
-				file_unref(fo);
-				return -EINVAL;
+				result=-EINVAL;
+				goto out;
 			}
 			break;
 		}
 		memzero(rec,reclen);
-		d->d_ino=e->dir_pos+1;
-		d->d_off=(int64_t)(e->dir_pos+1);
+		d->d_ino=pos+1;
+		d->d_off=(int64_t)(pos+1);
 		d->d_reclen=(uint16_t)reclen;
 		d->d_type=DT_UNKNOWN;
 		// the only way to learn the type is to open it, so do that
@@ -246,14 +256,17 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		}
 		memcpy(d->d_name,name,nlen);
 		if(mm_copy_to_user(mm,buf+done,rec,reclen)!=0){
-			file_unref(fo);
-			return done>0?(intn_t)done:-EFAULT;
+			result=done>0?(intn_t)done:-EFAULT;
+			goto out;
 		}
 		done+=reclen;
-		e->dir_pos++;
+		pos++;
+		if(fd_snapshot_set_dir_pos(&snapshot,pos)!=0)break;
 	}
-	file_unref(fo);
-	return (intn_t)done;
+	result=(intn_t)done;
+out:
+	fd_snapshot_put(&snapshot);
+	return result;
 }
 
 // ---------------------------------------------------------------- pipes

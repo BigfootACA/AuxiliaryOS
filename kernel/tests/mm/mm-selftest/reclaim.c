@@ -658,6 +658,111 @@ out:
 	if(fs)filesystem_unref(fs);
 }
 
+struct getdents_race_fixture{
+	int fd;
+	int result;
+	file*replacement;
+};
+
+static struct getdents_race_fixture*getdents_race_active;
+
+static void getdents_race_replace_fd(int fd){
+	struct getdents_race_fixture*fixture=getdents_race_active;
+	if(!fixture||fd!=fixture->fd)return;
+	fixture->result=fd_install_at(
+		fd,file_ref(fixture->replacement),FD_LISTABLE
+	);
+}
+
+void test_getdents_fd_race(void){
+	task*current=task_current();
+	filesystem*fs=NULL;
+	file*root=NULL,*target=NULL,*replacement=NULL,*entry=NULL;
+	mm_struct*mm=NULL,*saved_mm=NULL;
+	fd_table*test_files=NULL,*saved_files=NULL;
+	struct getdents_race_fixture fixture={.fd=-1,.result=-1};
+	uintn_t buffer=0x3f300000;
+	uid_t saved_euid=0;
+	int result=-1,fd=-1;
+	bool files_attached=false,mm_attached=false,cred_changed=false;
+	unsigned char data[16];
+	bool zero=true;
+	if(!current){
+		check(false,"getdents race test has a current task");
+		goto out;
+	}
+	fs=filesystem_new();
+	root=file_new();
+	if(!fs||!root){
+		check(false,"allocate a getdents race filesystem");
+		goto out;
+	}
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->flags=FILE_READ;
+	fs->anonymous=true;
+	fs->drv=fs_driver_lookup("tmpfs");
+	if(!fs->drv||fs->drv->fs_mount(fs,root)!=0||
+		file_mkdir(root,&target,"unreadable",0700)!=0||
+		file_mkdir(root,&replacement,"listable",0700)!=0||
+		file_create(target,&entry,"secret",FILE_RW,0600)!=0){
+		check(false,"create directories for the getdents descriptor race");
+		goto out;
+	}
+	if(!(test_files=fdtable_new())||!(mm=mm_new())||mm_map_area(
+		mm,buffer,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0){
+		check(false,"allocate the getdents race task resources");
+		goto out;
+	}
+	saved_files=current->files;
+	saved_mm=current->mm;
+	saved_euid=current->euid;
+	current->files=test_files;
+	files_attached=true;
+	current->mm=mm_ref(mm);
+	mm_attached=true;
+	current->euid=1000;
+	cred_changed=true;
+	fd=fd_install(file_ref(target),0,0);
+	fixture.fd=fd;
+	fixture.replacement=replacement;
+	getdents_race_active=&fixture;
+	mm_getdents_test_set_hook(getdents_race_replace_fd);
+	result=fd<0?fd:(int)syscall_dispatch(
+		SYS_getdents64,(uintn_t)fd,buffer,PAGE_SIZE,0,0,0
+	);
+	mm_getdents_test_set_hook(NULL);
+	getdents_race_active=NULL;
+	check(fixture.result==fd,"replace the directory fd after file lookup");
+	check(result==-EACCES,
+		"getdents permission comes from the descriptor used for file lookup");
+	if(mm_copy_from_user(mm,data,buffer,sizeof(data))==0){
+		for(size_t i=0;i<sizeof(data);i++)if(data[i])zero=false;
+	}else zero=false;
+	check(zero,"the rejected lookup writes no directory entry");
+out:
+	mm_getdents_test_set_hook(NULL);
+	getdents_race_active=NULL;
+	if(cred_changed)current->euid=saved_euid;
+	if(files_attached)current->files=saved_files;
+	if(mm_attached){
+		current->mm=saved_mm;
+		mm_unref(mm);
+	}
+	if(test_files)fdtable_unref(test_files);
+	if(entry)file_unref(entry);
+	if(target)file_unref(target);
+	if(replacement)file_unref(replacement);
+	if(root){
+		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
+			(void)root->fs->drv->fs_umount(root->fs);
+		file_unref(root);
+	}
+	if(fs)filesystem_unref(fs);
+	if(mm)mm_unref(mm);
+}
+
 void test_shared_write_map_policy(void){
 	mm_struct*mm=NULL;
 	filesystem*fs=NULL;

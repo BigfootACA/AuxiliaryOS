@@ -69,6 +69,8 @@ extern void test_numa(void);
 extern void test_numa_zones(void);
 extern void test_oom_selection(void);
 extern void test_oom_shared_mm_recovery(void);
+extern void test_getdents_fd_race(void);
+extern void mm_getdents_test_set_hook(void(*hook)(int fd));
 extern void test_page_align(void);
 extern void test_page_refcount(void);
 extern void test_page_table_pages(void);
