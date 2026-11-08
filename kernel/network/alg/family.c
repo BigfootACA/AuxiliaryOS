@@ -182,8 +182,11 @@ static int alg_cmsg(const socket_message*m,alg_state*a){
 	if(m->control_length>sizeof(control))return EMSGSIZE;
 	if(socket_buffer_read(&m->control,0,control,m->control_length))return EFAULT;
 	while(off+sizeof(struct cmsghdr)<=m->control_length){
-		struct cmsghdr*h=(void*)(control+off);size_t n=CMSG_ALIGN(h->cmsg_len);
-		if(h->cmsg_len<sizeof(*h)||n>m->control_length-off)return EINVAL;
+		struct cmsghdr*h=(void*)(control+off);size_t remaining=m->control_length-off;
+		size_t n;
+		if(h->cmsg_len<sizeof(*h)||h->cmsg_len>remaining)return EINVAL;
+		n=CMSG_ALIGN(h->cmsg_len);
+		if(n>remaining)return EINVAL;
 		if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_OP){
 			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
 			memcpy(&a->op,CMSG_DATA(h),sizeof(uint32_t));
