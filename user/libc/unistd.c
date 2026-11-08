@@ -74,6 +74,7 @@
 #define SYS_getpgid    155
 #define SYS_getsid     156
 #define SYS_setsid     157
+#define SYS_sched_yield 124
 #define SYS_uname      160
 #define SYS_sethostname 161
 #define SYS_setdomainname 162
@@ -142,6 +143,7 @@
 #define SYS_getpgid    121
 #define SYS_getsid     124
 #define SYS_setsid     112
+#define SYS_sched_yield 24
 #define SYS_uname      63
 #define SYS_sethostname 170
 #define SYS_setdomainname 171
@@ -209,6 +211,7 @@
 #define SYS_getpgid    155
 #define SYS_getsid     156
 #define SYS_setsid     157
+#define SYS_sched_yield 124
 #define SYS_uname      160
 #define SYS_sethostname 161
 #define SYS_setdomainname 162
@@ -502,6 +505,7 @@ pid_t getpgrp(void){ return getpgid(0); }
 int setpgid(pid_t pid,pid_t pgid){ return (int)sysret(syscall(SYS_setpgid,(uintn_t)pid,(uintn_t)pgid)); }
 pid_t getsid(pid_t pid){ return (pid_t)sysret(syscall(SYS_getsid,(uintn_t)pid)); }
 pid_t setsid(void){ return (pid_t)sysret(syscall(SYS_setsid)); }
+int sched_yield(void){ return (int)sysret(syscall(SYS_sched_yield)); }
 
 uid_t getuid(void){ return (uid_t)syscall(SYS_getuid); }
 uid_t geteuid(void){ return (uid_t)syscall(SYS_geteuid); }

@@ -56,6 +56,7 @@
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
 #include<poll.h>
+#include<sched.h>
 #include<syscall.h>
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
@@ -589,6 +590,13 @@ static void test_basic(void){
 		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
 		"strtoll saturates overflow and consumes every digit"
 	);
+}
+
+static void test_sched_yield(void)
+{
+	errno = 0;
+	check(sched_yield() == 0, "sched_yield succeeds");
+	check(errno == 0, "sched_yield preserves errno on success");
 }
 
 static bool random_buffer_has_data(const uint8_t*buffer,size_t length){
@@ -11976,6 +11984,7 @@ int main(int argc,char**argv){
 			const char*name;
 			void(*run)(void);
 		}groups[]={
+			{ "sched-yield", test_sched_yield },
 			{"security-p0",test_security_p0_priv},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
