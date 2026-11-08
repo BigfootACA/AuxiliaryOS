@@ -3,6 +3,7 @@
 #define TAG "exec-test"
 #include<defines.h>
 #include<errno.h>
+#include<elf.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
@@ -15,6 +16,7 @@
 #include<kernel/task/elf_load.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
+#include<elf-native.h>
 
 static unsigned finalized,passed,failed;
 
@@ -142,11 +144,32 @@ static void elf_tests(void){
 		check(image.mm&&image.type==EXEC_LINUX_EXEC,"select ELF and create its address space");
 		check(image.entry&&image.stack&&!image.args[0],"preserve the Linux ELF entry ABI");
 		if(image.mm){
-			uintn_t argc=0,pointer=0;
+			uintn_t argc=0,envc=0,pointer=0,platform=0,type=0;
 			char argument[16]={0};
-			check(mm_copy_from_user(image.mm,&argc,image.stack,sizeof(argc))==0&&argc==2,"preserve argc on the ELF stack");
+			char platform_name[32]={0};
+			r=mm_copy_from_user(image.mm,&argc,image.stack,sizeof(argc));
+			check(!r&&argc==2,"preserve argc on the ELF stack");
 			r=mm_copy_from_user(image.mm,&pointer,image.stack+2*sizeof(uintn_t),sizeof(pointer));
-			check(!r&&!mm_copy_str_from_user(image.mm,argument,pointer,sizeof(argument))&&!strcmp(argument,"--test"),"preserve argv on the ELF stack");
+			if(!r)r=mm_copy_str_from_user(
+				image.mm,argument,pointer,sizeof(argument)
+			);
+			check(!r&&!strcmp(argument,"--test"),
+				"preserve argv on the ELF stack");
+			while(envp[envc])envc++;
+			for(uintn_t offset=1+(argc+1)+(envc+1);;offset+=2){
+				uintn_t word=image.stack+offset*sizeof(uintn_t);
+				if(mm_copy_from_user(image.mm,&type,word,sizeof(type)))break;
+				word=image.stack+(offset+1)*sizeof(uintn_t);
+				if(mm_copy_from_user(image.mm,&pointer,word,sizeof(pointer)))break;
+				if(type==AT_NULL)break;
+				if(type==AT_PLATFORM)platform=pointer;
+			}
+			check(
+				platform&&!mm_copy_str_from_user(
+					image.mm,platform_name,platform,sizeof(platform_name)
+				)&&!strcmp(platform_name,ELF_NATIVE_MACHINE_NAME),
+				"report the native AT_PLATFORM string"
+			);
 		}
 		exec_image_discard(&image);
 		check(!image.mm&&!image.entry,"release and reset a prepared image");

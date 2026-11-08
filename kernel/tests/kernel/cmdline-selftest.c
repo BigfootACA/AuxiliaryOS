@@ -2,6 +2,7 @@
 
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
@@ -15,12 +16,30 @@
 #define CMDLINE_SELFTEST_BUFFER_SIZE 8192U
 
 static char captured_value[CMDLINE_VALUE_MAX];
+static int captured_number=7;
+static bool captured_flag=true;
 
 REGISTER_CMDLINE(cmdline_selftest_long){
 	.key="cmdline_selftest_long=",
 	.type=cmd_cb_str,
 	.target.ptr=captured_value,
 	.val_len=sizeof(captured_value),
+};
+
+REGISTER_CMDLINE(cmdline_selftest_number){
+	.key="cmdline_selftest_number=",
+	.type=cmd_cb_signed,
+	.target.i=&captured_number,
+	.val_len=sizeof(captured_number),
+	.max.i=INT_MAX,
+	.min.i=INT_MIN,
+};
+
+REGISTER_CMDLINE(cmdline_selftest_flag){
+	.key="cmdline_selftest_flag",
+	.type=cmd_cb_bool,
+	.target.boolean=&captured_flag,
+	.val_len=sizeof(captured_flag),
 };
 
 static int cmdline_value_selftest(void)
@@ -111,6 +130,10 @@ static int cmdline_selftest(void){
 	static char argument[sizeof(prefix)+CMDLINE_VALUE_MAX];
 	int r=0;
 	cmdline_copy(saved,sizeof(saved));
+	captured_number=7,captured_flag=true;
+	cmdline_set("cmdline_selftest_number=invalid nocmdline_selftest_flag",0);
+	cmdline_call_setup(INITDATA_CMDLINE);
+	if(captured_number!=7||captured_flag)r=EIO;
 	cmdline_set("first\tsecond\r\nthird",0);
 	cmdline_append("fourth\vfifth",0);
 	if(strcmp(cmdline_get(),"first second third fourth fifth"))r=EIO;

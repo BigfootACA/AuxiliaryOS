@@ -90,7 +90,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
+VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools review-b1-smp1 review-b1-smp4"
 
 validate_group_registry(){
 	local name base group found
@@ -1095,6 +1095,18 @@ expect_in "fileio" "$LOGDIR/fileio.log" \
 	"positional reads and writes follow each file description's type"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
+REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"
+REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
+REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"
+REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-lock,panic-reboot"
+REVIEW_B1_ARGS="loglevel=6 driver_selftest=$REVIEW_B1_TESTS kernel_only_test"
+case ",${RUN_TEST_GROUPS:-all}," in
+	*,all,*) ;;
+	*)
+		run_case "review-b1-smp1" 1 no "$REVIEW_B1_ARGS"
+		run_case "review-b1-smp4" 4 no "$REVIEW_B1_ARGS"
+	;;
+esac
 expect_in "private-file-access" "$LOGDIR/private-file-access.log" \
 	'private file access self test done: [0-9]+ passed, 0 failed' \
 	"kernel user access paths read private file contents"

@@ -35,6 +35,10 @@ static int panic_selftest(void){
 		kernel_panic_reboot_requested(10)&&kernel_panic_delay_requested(10),
 		"panic=10 reboots after its delay"
 	);
+	check(kernel_panic_reboot_reset_needed(EBUSY),
+		"a panic during reboot requests the architecture reset");
+	check(!kernel_panic_reboot_reset_needed(EIO),
+		"a failed reboot attempt keeps the diagnostic freeze path");
 	check(
 		kernel_panic_wait_cycles(10,1000)==10000,
 		"panic seconds convert to counter cycles"
