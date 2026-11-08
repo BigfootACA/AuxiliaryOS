@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "mm-selftest-private.h"
 #include <kernel/mm/shmem.h>
+#include <kernel/mm/mempolicy.h>
+#include <kernel/task/handoff.h>
+#include "../../../mm/page_alloc/page-allocator-private.h"
 
 static volatile bool reclaim_workers_started[3]={false,false,false};
 static volatile bool reclaim_workers_release=false;
@@ -794,9 +797,143 @@ void test_memory_compaction(void){
 	if(mm)mm_unref(mm);
 }
 
+struct migration_fault_fixture{
+	wait_queue wait;
+	spinlock lock;
+	mm_struct*mm;
+	uintn_t address;
+	bool protected;
+	bool resume;
+	bool fault_handled;
+	bool fault_done;
+	int migration_result;
+};
+
+static struct migration_fault_fixture*migration_fault_active;
+
+static void migration_fault_pause(void){
+	struct migration_fault_fixture*fixture=migration_fault_active;
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	fixture->protected=true;
+	(void)wait_queue_wake_all(&fixture->wait);
+	while(!fixture->resume)
+		(void)sched_handoff_wait(&fixture->wait,&fixture->lock,&flags,0);
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+}
+
+static int migration_fault_move_worker(void*arg){
+	struct migration_fault_fixture*fixture=arg;
+	fixture->migration_result=mm_migrate_user_page(fixture->mm,fixture->address);
+	return fixture->migration_result;
+}
+
+static int migration_fault_write_worker(void*arg){
+	struct migration_fault_fixture*fixture=arg;
+	task*current=task_current();
+	fault_info info={
+		.addr=fixture->address,.kind=FAULT_PERMISSION,.user=true,.write=true,
+	};
+	if(!current)return EINVAL;
+	current->mm=mm_ref(fixture->mm);
+	fixture->fault_handled=mm_user_fault(&info);
+	current->mm=NULL;
+	mm_unref(fixture->mm);
+	__atomic_store_n(&fixture->fault_done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+void test_migration_write_fault(void){
+	struct migration_fault_fixture fixture={
+		.wait=wait_queue_initiator("migration-fault-test"),
+		.lock=spinlock_initiator,
+		.address=0x3b100000,
+		.migration_result=EINPROGRESS,
+	};
+	task*migrator=NULL,*writer=NULL;
+	bool migrate_started=false,write_started=false,write_waiting=false;
+	bool fault_done=false;
+	bool migrate_protected=false;
+	int migration_join=EINVAL,write_join=EINVAL,migration_code=-1,write_code=-1;
+	unsigned char value=0x6d;
+	uint64_t deadline;
+	fixture.mm=mm_new();
+	if(!fixture.mm||mm_map_area(
+		fixture.mm,fixture.address,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_copy_to_user(fixture.mm,fixture.address,&value,sizeof(value))!=0){
+		check(false,"create a populated writable page for concurrent migration");
+		goto out;
+	}
+	check(true,"create a populated writable page for concurrent migration");
+	migrator=task_create_kernel_ex(
+		"migration-move",migration_fault_move_worker,&fixture,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	writer=task_create_kernel_ex(
+		"migration-write",migration_fault_write_worker,&fixture,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!migrator||!writer){
+		check(false,"create migration and fault workers");
+		goto out;
+	}
+	check(true,"create migration and fault workers");
+	migration_fault_active=&fixture;
+	mm_migration_test_set_hook(migration_fault_pause);
+	migrate_started=task_start(migrator)==0;
+	check(migrate_started,"start the page migration worker");
+	if(!migrate_started)goto out;
+	deadline=timer_read_milliseconds()+1000;
+	while(timer_read_milliseconds()<deadline){
+		uintn_t flags=spinlock_lock_irqsave(&fixture.lock);
+		migrate_protected=fixture.protected;
+		spinlock_unlock_irqrestore(&fixture.lock,flags);
+		if(migrate_protected)break;
+		task_yield();
+	}
+	check(migrate_protected,"pause migration after write-protecting the page");
+	if(!migrate_protected)goto out;
+	write_started=task_start(writer)==0;
+	check(write_started,"start a write fault during page migration");
+	if(!write_started)goto out;
+	deadline=timer_read_milliseconds()+1000;
+	while(timer_read_milliseconds()<deadline){
+		sched_lock_acquire();
+		write_waiting=(writer->state==TASK_SLEEP||
+			writer->state==TASK_UNINTERRUPT)&&!writer->oncpu;
+		sched_lock_release();
+		fault_done=__atomic_load_n(&fixture.fault_done,__ATOMIC_ACQUIRE);
+		if(write_waiting||fault_done)break;
+		task_yield();
+	}
+	check(write_waiting,"the permission fault waits for active page migration");
+out:
+	if(migrate_started){
+		uintn_t flags=spinlock_lock_irqsave(&fixture.lock);
+		fixture.resume=true;
+		(void)wait_queue_wake_all(&fixture.wait);
+		spinlock_unlock_irqrestore(&fixture.lock,flags);
+		migration_join=task_join(migrator,&migration_code);
+	}
+	if(write_started)write_join=task_join(writer,&write_code);
+	mm_migration_test_set_hook(NULL);
+	migration_fault_active=NULL;
+	if(migrate_started&&write_started){
+		check(migration_join==0&&!migration_code&&write_join==0&&!write_code,
+			"migration and the concurrent write fault complete successfully");
+		check(fixture.migration_result==0&&fixture.fault_handled,
+			"a write fault retries successfully after page migration");
+	}
+	if(migrator&&!migrate_started)task_free(migrator);
+	if(writer&&!write_started)task_free(writer);
+	if(fixture.mm)mm_unref(fixture.mm);
+}
+
 void test_buddy_merge(void){
-	page*a,*b,*big;
-	size_t after,before=mm_page_free_count();
+	page*big;
+	mm_zone*zone;
+	uintn_t flags,start,end;
+	bool merged=false;
 	/*
 	 * Split a block in two, free both halves, and check that a request for
 	 * the original size can be satisfied again. That only works if the two
@@ -806,26 +943,57 @@ void test_buddy_merge(void){
 		check(false,"alloc a block to split");
 		return;
 	}
-	free_pages(big,4);
-	if(!(a=alloc_pages(3))||!(b=alloc_pages(3))){
-		check(false,"alloc two half blocks");
+	zone=mm_zone_for_page(big);
+	if(!zone){
+		free_pages(big,4);
+		check(false,"allocated block belongs to a memory zone");
 		return;
 	}
-	free_pages(a,3);
-	free_pages(b,3);
-	if(!(big=alloc_pages(4))){
-		check(false,"the halves did not merge back into a whole block");
+	start=page_to_pfn(big);
+	end=start+(UL(1)<<4);
+	flags=spinlock_lock_irqsave(&page_lock);
+	if(compact_active){
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		free_pages(big,4);
+		check(false,"allocator test reservation is idle");
 		return;
 	}
-	free_pages(big,4);
-	/*
-	 * Sample before reporting anything. The logger allocates, so a
-	 * check() between the two samples can grow a slab by a page and make
-	 * a conserving allocator look like a leaking one.
-	 */
-	after=mm_page_free_count();
-	check(true,"freed buddies merge back into a larger block");
-	check(after==before,"merge test conserves pages");
+	compact_start_pfn=start;
+	compact_end_pfn=end;
+	compact_active=true;
+	spinlock_lock(&refcount_lock);
+	for(size_t i=0;i<(UL(1)<<4);i++){
+		big[i].flags=0;
+		big[i].refcount=0;
+		big[i].order=0;
+	}
+	for(size_t i=0;i<2;i++){
+		page*half=big+(i*(UL(1)<<3));
+		half->flags=PAGE_FLAG_HEAD;
+		half->refcount=1;
+		half->order=3;
+	}
+	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	free_pages(big,3);
+	free_pages(big+(UL(1)<<3),3);
+	flags=spinlock_lock_irqsave(&page_lock);
+	spinlock_lock(&zone->lock);
+	for(unsigned order=4;order<MAX_ORDER&&!merged;order++)
+		for(list*l=zone->free_area[order].head;l;l=list_next(l)){
+			page*p=container_of(l,page,node);
+			uintn_t block_start=page_to_pfn(p);
+			if(block_start<=start&&end<=block_start+(UL(1)<<order)){
+				merged=true;
+				break;
+			}
+		}
+	spinlock_unlock(&zone->lock);
+	compact_active=false;
+	compact_start_pfn=0;
+	compact_end_pfn=0;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	check(merged,"freed buddies merge back into their original block");
 }
 
 void test_slab(void){

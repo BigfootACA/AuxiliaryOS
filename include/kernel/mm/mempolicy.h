@@ -62,6 +62,7 @@ extern int mempolicy_rebind_mm(struct mm_struct*mm,const nodemask_t*allowed);
 extern int mempolicy_migrate_mm(struct mm_struct*mm,const nodemask_t*allowed);
 extern int mempolicy_next_node(mempolicy_t*policy);
 extern int mempolicy_local_node(void);
+extern void mm_migration_wait(void);
 extern int mempolicy_node_at(const nodemask_t*mask,uint64_t ordinal);
 extern uint64_t mempolicy_interleave_index(
 	mempolicy_t*policy,uint64_t offset,bool by_offset

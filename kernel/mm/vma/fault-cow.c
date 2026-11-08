@@ -1,6 +1,7 @@
 #define TAG "vma"
 #include"vma-private.h"
 #include<kernel/mm/cache.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/mm/oom.h>
 #include<kernel/task/exec.h>
 
@@ -598,7 +599,26 @@ bool mm_user_fault(fault_info*fi){
 				* not, which is exactly what a copy-on-write page looks
 				* like on its first write.
 				*/
-				if(!fi->write||!has_bit(a->flags,VM_COW))break;
+				if(!fi->write)break;
+				uint8_t level=0;
+				table_desc*d=mmu_lookup_map_in(
+					mm->root,round_down(fi->addr,PAGE_SIZE),&level
+				);
+				if(d&&d->valid&&level==3&&mmu_leaf_writable(d)){
+					r=0;
+					handled=true;
+					break;
+				}
+				if(d&&d->valid&&level==3){
+					page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
+					if(p&&has_bit(p->flags,PAGE_FLAG_MIGRATING)){
+						spinlock_unlock(&mm->lock);
+						file_fault_read_put(&read);
+						mm_migration_wait();
+						continue;
+					}
+				}
+				if(!has_bit(a->flags,VM_COW))break;
 				r=break_cow_locked(mm,a,fi->addr);
 				handled=r==0||r==ENOMEM;
 				break;

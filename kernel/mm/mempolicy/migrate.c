@@ -16,6 +16,11 @@ typedef struct migration_alias{
 }migration_alias_t;
 
 static mutex migration_lock=mutex_initiator("numa-migration");
+static void(*migration_test_hook)(void);
+
+void mm_migration_test_set_hook(void(*hook)(void)){
+	migration_test_hook=hook;
+}
 
 static bool alias_excluded(const vm_area*a){
 	return a->flags&(VM_PINNED|VM_PINNED_CACHE|VM_LOCKED|VM_PFNMAP);
@@ -206,6 +211,7 @@ int mm_migrate_user_page_to(
 	int refs=0,object_pages=0,error=0;
 	size_t notifications=0;
 	bool target=false,shared=false,locked=false,protected=false,flush=false;
+	bool migrating=false;
 	if(!mm||!mm->root)RET(EINVAL);
 	if(mutex_lock(&migration_lock))RET(EINTR);
 	spinlock_lock(&mm->lock);
@@ -252,14 +258,17 @@ int mm_migrate_user_page_to(
 	}
 	if((error=begin_notifications(aliases,alias_count,&notifications)))
 		goto migrate_done;
+	old->flags|=PAGE_FLAG_MIGRATING;
+	migrating=true;
+	protected=true;
 	if((error=write_protect_aliases(aliases,alias_count,old)))
 		goto migrate_done;
-	protected=true;
 	end_notifications(aliases,notifications);
 	notifications=0;
 	unlock_address_spaces(mms,mm_count);
 	locked=false;
 	/* No address-space spinlock is held while waiting for remote TLBs. */
+	if(migration_test_hook)migration_test_hook();
 	arch_flush_tlb_all();
 	flush=false;
 
@@ -314,6 +323,7 @@ int mm_migrate_user_page_to(
 	flush=true;
 	migrate_done:
 	if(error&&protected)rollback_aliases(aliases,alias_count,old,new);
+	if(migrating)old->flags&=~PAGE_FLAG_MIGRATING;
 	end_notifications(aliases,notifications);
 	if(locked)unlock_address_spaces(mms,mm_count);
 	if(error&&protected)flush=true;
@@ -328,6 +338,11 @@ int mm_migrate_user_page_to(
 	free(mms);
 	mutex_unlock(&migration_lock);
 	return error;
+}
+
+void mm_migration_wait(void){
+	if(mutex_lock_uninterruptible(&migration_lock))return;
+	mutex_unlock(&migration_lock);
 }
 
 int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
