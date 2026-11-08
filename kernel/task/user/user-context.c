@@ -54,20 +54,37 @@ void user_context_set_stack(cpu_context*ctx,uintn_t stack){
 #endif
 }
 
+bool user_context_is_valid(const cpu_context*ctx){
+	if(!ctx)return false;
+#if defined(HAVE_cpu_context_aarch64)
+	return (ctx->arm64.spsr&0xF)==0&&
+		ctx->arm64.elr>=VIRT_USER_START&&ctx->arm64.elr<VIRT_USER_END&&
+		ctx->arm64.sp>=VIRT_USER_START&&ctx->arm64.sp<VIRT_USER_END;
+#elif defined(HAVE_cpu_context_arm)
+	return (ctx->arm.cpsr&ARM_CPSR_MODE_MASK)==ARM_CPSR_MODE_USR&&
+		ctx->arm.pc>=VIRT_USER_START&&ctx->arm.pc<VIRT_USER_END&&
+		ctx->arm.sp>=VIRT_USER_START&&ctx->arm.sp<VIRT_USER_END;
+#elif defined(HAVE_cpu_context_x86_64)
+	return ctx->x86_64.rip>=VIRT_USER_START&&ctx->x86_64.rip<VIRT_USER_END&&
+		ctx->x86_64.rsp>=VIRT_USER_START&&ctx->x86_64.rsp<VIRT_USER_END;
+#elif defined(HAVE_cpu_context_riscv)
+	return ctx->riscv.pc>=VIRT_USER_START&&ctx->riscv.pc<VIRT_USER_END&&
+		ctx->riscv.sp>=VIRT_USER_START&&ctx->riscv.sp<VIRT_USER_END;
+#else
+	return false;
+#endif
+}
+
 void user_context_validate(task*t,cpu_context*ctx){
 #if defined(HAVE_cpu_context_riscv)
-	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_RISCV32&&ctx->arch!=ARCH_RISCV64,
 		"invalid riscv child context");
-	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
-		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END)
+	if(!user_context_is_valid(ctx))
 		task_exit_signal(SIGSEGV);
 #elif defined(HAVE_cpu_context_x86_64)
-	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->x86_64.cs!=0x23||ctx->x86_64.ss!=0x1b,
 		"invalid x86 child context");
-	if(ctx->x86_64.rip<VIRT_USER_START||ctx->x86_64.rip>=VIRT_USER_END||
-		ctx->x86_64.rsp<VIRT_USER_START||ctx->x86_64.rsp>=VIRT_USER_END)
+	if(!user_context_is_valid(ctx))
 		task_exit_signal(SIGSEGV);
 #elif defined(HAVE_cpu_context_aarch64)
 	PANIC_IF(
@@ -75,41 +92,15 @@ void user_context_validate(task*t,cpu_context*ctx){
 		"forked child %"FMT_64" has a context for architecture %d",
 		(int64_t)t->pid,(int)ctx->arch
 	);
-	PANIC_IF(
-		(ctx->arm64.spsr&0xF)!=0,
-		"forked child %"FMT_64" would return to mode 0x%"FMT_H64", not EL0t",
-		(int64_t)t->pid,ctx->arm64.spsr&0xF
-	);
-	PANIC_IF(
-		ctx->arm64.elr<VIRT_USER_START||ctx->arm64.elr>=VIRT_USER_END,
-		"forked child %"FMT_64" would return to 0x%"FMT_H64", outside user space",
-		(int64_t)t->pid,ctx->arm64.elr
-	);
-	PANIC_IF(
-		ctx->arm64.sp<VIRT_USER_START||ctx->arm64.sp>=VIRT_USER_END,
-		"forked child %"FMT_64" would return with sp 0x%"FMT_H64", outside user space",
-		(int64_t)t->pid,ctx->arm64.sp
-	);
+	if(!user_context_is_valid(ctx))
+		task_exit_signal(SIGSEGV);
 #elif defined(HAVE_cpu_context_arm)
 	PANIC_IF(
 		ctx->arch!=ARCH_ARM,
 		"forked child %"FMT_64" has a context for architecture %d",
 		(int64_t)t->pid,(int)ctx->arch
 	);
-	PANIC_IF(
-		(ctx->arm.cpsr&ARM_CPSR_MODE_MASK)!=ARM_CPSR_MODE_USR,
-		"forked child %"FMT_64" would return to ARM mode 0x%"FMT_H32,
-		(int64_t)t->pid,ctx->arm.cpsr&ARM_CPSR_MODE_MASK
-	);
-	PANIC_IF(
-		ctx->arm.pc<VIRT_USER_START||ctx->arm.pc>=VIRT_USER_END,
-		"forked child %"FMT_64" would return to 0x%"FMT_H32", outside user space",
-		(int64_t)t->pid,ctx->arm.pc
-	);
-	PANIC_IF(
-		ctx->arm.sp<VIRT_USER_START||ctx->arm.sp>=VIRT_USER_END,
-		"forked child %"FMT_64" would return with sp 0x%"FMT_H32", outside user space",
-		(int64_t)t->pid,ctx->arm.sp
-	);
+	if(!user_context_is_valid(ctx))
+		task_exit_signal(SIGSEGV);
 #endif
 }

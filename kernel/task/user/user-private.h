@@ -34,6 +34,7 @@ typedef struct user_start_info{
 extern void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp);
 extern void user_context_set_fork_result(cpu_context*ctx);
 extern void user_context_set_stack(cpu_context*ctx,uintn_t stack);
+extern bool user_context_is_valid(const cpu_context*ctx);
 extern void user_context_validate(task*t,cpu_context*ctx);
 extern void user_start_info_free(user_start_info*info);
 extern int user_task_entry(void*arg);
