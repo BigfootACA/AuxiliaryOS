@@ -41,6 +41,21 @@ typedef struct shmem_object{
 static const file_operations shmem_file_ops;
 static const file_operations shmem_uncached_ops;
 
+static int shmem_offset_to_size(uint64_t offset,size_t*size){
+	size_t narrowed;
+	if(offset>=SHMEM_SIZE_MAX)return EFBIG;
+	narrowed=(size_t)offset;
+	if((uint64_t)narrowed!=offset)return EFBIG;
+	*size=narrowed;
+	return 0;
+}
+
+static int shmem_file_offset_to_size(file*fo,off_t*pos,size_t*size){
+	off_t offset=file_io_offset(fo,pos);
+	if(offset<0)return EINVAL;
+	return shmem_offset_to_size((uint64_t)offset,size);
+}
+
 static shmem_object*shmem_file_object(const file*fo){
 	if(unlikely(!fo||(fo->ops!=&shmem_file_ops&&fo->ops!=&shmem_uncached_ops)))return NULL;
 	return fo->private;
@@ -181,10 +196,10 @@ static int shmem_read(
 ){
 	shmem_object*object=shmem_file_object(fo);
 	size_t offset,left,done=0;
+	int r;
 	if(unlikely(!object||!buffer||!reads))RET(EINVAL);
-	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
+	if(unlikely((r=shmem_file_offset_to_size(fo,pos,&offset))!=0))RET(r);
 	spinlock_lock(&object->lock);
-	offset=(size_t)file_io_offset(fo,pos);
 	left=offset<object->size?MIN(to_read,object->size-offset):0;
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
@@ -204,12 +219,15 @@ static int shmem_write(
 ){
 	shmem_object*object=shmem_file_object(fo);
 	size_t offset,left,done=0;
+	off_t current;
+	int r;
 	if(unlikely(!object||!buffer||!writes))RET(EINVAL);
-	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
-	if(unlikely((size_t)file_io_offset(fo,pos)>SHMEM_SIZE_MAX||
-		to_write>SHMEM_SIZE_MAX-(size_t)file_io_offset(fo,pos)))RET(EFBIG);
+	current=file_io_offset(fo,pos);
+	if(unlikely(current<0))RET(EINVAL);
+	if(unlikely((r=shmem_offset_to_size((uint64_t)current,&offset))!=0))RET(r);
+	if(unlikely((uint64_t)to_write>SHMEM_SIZE_MAX-(uint64_t)current||
+		to_write>SIZE_MAX-offset))RET(EFBIG);
 	spinlock_lock(&object->lock);
-	offset=(size_t)file_io_offset(fo,pos);
 	left=to_write;
 	// sealed against growing: a write past the end does not happen at all
 	if((object->seals&SHMEM_SEAL_GROW)&&to_write&&offset+to_write>object->size){
@@ -252,7 +270,9 @@ static int shmem_truncate(file*fo,size_t size){
 	shmem_object*object=shmem_file_object(fo);
 	size_t old;
 	if(unlikely(!object))RET(EBADF);
+#if WORD_SIZE==8
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
+#endif
 	spinlock_lock(&object->lock);
 	old=object->size;
 	// what it was sealed against: whoever maps it relies on that size
@@ -283,20 +303,25 @@ static int shmem_truncate(file*fo,size_t size){
 static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
 	shmem_object*object=shmem_file_object(fo);
 	page*p;
+	size_t map_offset;
+	int r;
 	if(unlikely(!object||!address))RET(EINVAL);
 	if(unlikely(offset<0||length==0))RET(EINVAL);
-	if(unlikely(((size_t)offset%PAGE_SIZE)+length>PAGE_SIZE))RET(ENOTSUP);
+	if(unlikely((r=shmem_offset_to_size((uint64_t)offset,&map_offset))!=0))RET(r);
+	if(unlikely((uint64_t)length>SHMEM_SIZE_MAX-(uint64_t)offset||
+		length>SIZE_MAX-map_offset))RET(EFBIG);
+	if(unlikely((map_offset%PAGE_SIZE)+length>PAGE_SIZE))RET(ENOTSUP);
 	spinlock_lock(&object->lock);
-	if(unlikely((size_t)offset>=object->size||length>object->size-(size_t)offset)){
+	if(unlikely(map_offset>=object->size||length>object->size-map_offset)){
 		spinlock_unlock(&object->lock);
 		RET(EINVAL);
 	}
 	/* A read fault creates the page too, so later writers share it. */
-	p=shmem_page(object,(size_t)offset,true);
+	p=shmem_page(object,map_offset,true);
 	spinlock_unlock(&object->lock);
 	(void)flag;
 	if(unlikely(!p))RET(ENOMEM);
-	*address=(uintptr_t)shmem_address(object,p,(size_t)offset)+(size_t)offset%PAGE_SIZE;
+	*address=(uintptr_t)shmem_address(object,p,map_offset)+map_offset%PAGE_SIZE;
 	return 0;
 }
 
@@ -398,15 +423,16 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	shmem_object*object=shmem_file_object(fo);
 	memory_map_flags flags={.num=writable?MEM_FLAG_RW:MEM_FLAG_RO};
 	shmem_kmapping*m;
-	size_t first,n,i;
+	size_t map_offset,first,n,i;
 	int r=0;
 	if(unlikely(!object||!out||!addr||!size))RET(EINVAL);
 	if(object->uncached)flags.num|=MEM_FLAG_UNCACHED;
 	*out=NULL;
 	*addr=NULL;
-	if(unlikely(offset>SHMEM_SIZE_MAX||size>SHMEM_SIZE_MAX-offset))RET(EINVAL);
-	first=(size_t)offset/PAGE_SIZE;
-	n=round_up((size_t)offset+size,PAGE_SIZE)/PAGE_SIZE-first;
+	if(unlikely((r=shmem_offset_to_size(offset,&map_offset))!=0))RET(r);
+	if(unlikely((uint64_t)size>SHMEM_SIZE_MAX-offset||size>SIZE_MAX-map_offset))RET(EINVAL);
+	first=map_offset/PAGE_SIZE;
+	n=((map_offset%PAGE_SIZE+size-1U)/PAGE_SIZE)+1U;
 	if(unlikely(!(m=malloc(sizeof(*m)+n*sizeof(page*)))))RET(ENOMEM);
 	m->npages=n;
 	file_ref(fo);
@@ -446,7 +472,9 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	shmem_object*object;
 	file*fo;
 	if(unlikely(!out))RET(EINVAL);
+#if WORD_SIZE==8
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EINVAL);
+#endif
 	if(unlikely(!(object=zalloc(sizeof(*object)))))RET(ENOMEM);
 	spinlock_init(&object->lock);
 	object->size=size;
@@ -473,7 +501,10 @@ int shmem_file_create_uncached(const char*name,size_t size,file_flag flags,file*
 	shmem_object*object;
 	size_t count;
 	int error;
-	if(!out||!size||size>SHMEM_SIZE_MAX||size>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
+	if(!out||!size||size>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
+#if WORD_SIZE==8
+	if(size>SHMEM_SIZE_MAX)return EINVAL;
+#endif
 	*out=NULL;
 #ifdef __riscv
 	return ENOTSUP;

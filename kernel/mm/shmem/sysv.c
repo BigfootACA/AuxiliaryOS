@@ -149,7 +149,10 @@ static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3
 		spinlock_unlock(&shm->lock);
 		if(!(flags&IPC_CREAT))return -ENOENT;
 	}
-	if(size==0||size>SHMEM_SIZE_MAX)return -EINVAL;
+	if(size==0)return -EINVAL;
+#if WORD_SIZE==8
+	if(size>SHMEM_SIZE_MAX)return -EINVAL;
+#endif
 	if(!(segment=zalloc(sizeof(*segment))))return -ENOMEM;
 	(void)snprintf(name,sizeof(name),SHM_NAME_PREFIX "%08x",(unsigned)key);
 	if((r=shmem_file_create(name,round_up(size,PAGE_SIZE),FILE_READ|FILE_WRITE,&segment->fo))!=0){
