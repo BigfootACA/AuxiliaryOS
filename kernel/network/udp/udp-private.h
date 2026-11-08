@@ -27,6 +27,7 @@
 #define UDP_BUFFER_MAX (4U*1024U*1024U)
 #define UDP_RECORD_MAX 1024U
 #define UDP_DATAGRAM_MAX UINT16_MAX
+#define UDP_MULTICAST_MAX 20U
 
 typedef struct udp_endpoint udp_endpoint;
 typedef struct udp_membership udp_membership;
@@ -77,6 +78,7 @@ struct udp_endpoint{
 	uint32_t multicast_ifindex_v4;
 	uint32_t multicast_ifindex_v6;
 	udp_membership*memberships;
+	unsigned int multicast_memberships;
 	bool bound;
 	bool explicit_port;
 	bool connected_autobind;

@@ -1044,6 +1044,71 @@ done:
 	return failed ? EIO : 0;
 }
 
+#define REVIEW_B6_MULTICAST_LIMIT 20U
+
+static int review_b6_udp_multicast_limit(void)
+{
+	net_device *loopback = NULL;
+	file *socket_file = NULL;
+	int failed = 0, result = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	loopback = netdev_get_by_name("lo");
+	check(loopback != NULL, "find loopback for UDP multicast membership");
+	if (!loopback)
+		goto done;
+	check(!socket_create_file(AF_INET, SOCK_DGRAM, 0, &socket_file),
+	      "create a UDP multicast membership socket");
+	if (!socket_file)
+		goto done;
+	for (unsigned int index = 0; index < REVIEW_B6_MULTICAST_LIMIT;
+	     index++) {
+		struct ip_mreqn request = {
+			.imr_multiaddr.s_addr =
+				htonl(UINT32_C(0xef010001) + index),
+			.imr_ifindex = (int)loopback->ifindex,
+		};
+		socket_buffer option = {
+			.address = (uintn_t)&request,
+			.length = sizeof(request),
+		};
+
+		result = socket_setsockopt(socket_from_file(socket_file),
+					   IPPROTO_IP, IP_ADD_MEMBERSHIP,
+					   &option);
+		if (result) {
+			check(false, "add a UDP multicast membership");
+			break;
+		}
+	}
+	{
+		struct ip_mreqn request = {
+			.imr_multiaddr.s_addr = htonl(UINT32_C(0xef010015)),
+			.imr_ifindex = (int)loopback->ifindex,
+		};
+		socket_buffer option = {
+			.address = (uintn_t)&request,
+			.length = sizeof(request),
+		};
+
+		result = socket_setsockopt(socket_from_file(socket_file),
+					   IPPROTO_IP, IP_ADD_MEMBERSHIP,
+					   &option);
+		check(result == ENOBUFS,
+		      "limit UDP multicast memberships per socket");
+	}
+
+done:
+	if (socket_file)
+		file_unref(socket_file);
+	if (loopback)
+		netdev_put(loopback);
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -1069,6 +1134,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_tcp_out_of_order())
 		failed++;
 	if (review_b6_tcp_icmp_sequence())
+		failed++;
+	if (review_b6_udp_multicast_limit())
 		failed++;
 	return failed ? EIO : 0;
 }

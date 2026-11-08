@@ -230,11 +230,15 @@ int udp_multicast_membership(
 		if((*at)->dev==dev&&inet_address_equal(&(*at)->group,&group))break;
 	if(endpoint->closed)r=EBADF;
 	else if(add&&*at)r=EADDRINUSE;
+	else if (add && endpoint->multicast_memberships >= UDP_MULTICAST_MAX)
+		r = ENOBUFS;
 	else if(!add&&!*at)r=EADDRNOTAVAIL;
 	else if(!add){
 		membership=*at;
 		*at=membership->next;
 		membership->next=NULL;
+		if (endpoint->multicast_memberships)
+			endpoint->multicast_memberships--;
 	}
 	spinlock_unlock(&endpoint->lock);
 	if(!r&&add){
@@ -252,6 +256,7 @@ int udp_multicast_membership(
 			else{
 				allocated->next=endpoint->memberships;
 				endpoint->memberships=allocated;
+					endpoint->multicast_memberships++;
 				allocated=NULL;
 			}
 			spinlock_unlock_irqrestore(&membership_dev->lock,dev_flags);
@@ -269,6 +274,7 @@ int udp_multicast_membership(
 			if(!endpoint->closed){
 				membership->next=endpoint->memberships;
 				endpoint->memberships=membership;
+					endpoint->multicast_memberships++;
 				membership=NULL;
 			}
 			spinlock_unlock(&endpoint->lock);
