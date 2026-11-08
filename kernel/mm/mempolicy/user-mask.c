@@ -37,7 +37,7 @@ int mempolicy_get_nodes(mm_struct*mm,uintn_t user,uintn_t maxnode,nodemask_t*mas
 		if(maxnode-bits>=NUMA_MAX_NODES)maxnode-=bits;
 		else{
 			maxnode=NUMA_MAX_NODES;
-			word&=~(UL(1)<<(NUMA_MAX_NODES%64U))-1;
+			word&=~((UL(1)<<(NUMA_MAX_NODES%64U))-1);
 		}
 		if(word)RET(EINVAL);
 	}

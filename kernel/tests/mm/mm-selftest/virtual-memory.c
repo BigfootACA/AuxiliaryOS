@@ -678,6 +678,35 @@ void test_mm_protect_remap(void){
 	mm_unref(mm);
 }
 
+void test_mempolicy_node_mask(void){
+	mm_struct*mm=mm_new();
+	uintn_t base=0x11000000;
+	uint64_t user_mask[5]={0};
+	nodemask_t nodes;
+	if(!mm){
+		check(false,"mempolicy node-mask test creates an address space");
+		return;
+	}
+	check(!mm_map_area(
+		mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	),"mempolicy node-mask test maps writable user memory");
+	user_mask[3]=UINT64_C(1)<<63;
+	check(
+		!mm_copy_to_user(mm,base,user_mask,sizeof(user_mask))&&
+		!mempolicy_get_nodes(mm,base,257,&nodes)&&nodemask_test(&nodes,255),
+		"the highest supported node bit is accepted"
+	);
+	memzero(user_mask,sizeof(user_mask));
+	user_mask[4]=UINT64_C(1)<<1;
+	check(!mm_copy_to_user(mm,base,user_mask,sizeof(user_mask)),
+		"seed an unsupported node bit in the high mask word");
+	check(
+		mempolicy_get_nodes(mm,base,259,&nodes)==EINVAL,
+		"a set nodemask bit above NUMA_MAX_NODES is rejected"
+	);
+	mm_unref(mm);
+}
+
 void test_page_refcount(void){
 	page*p;
 	if(!(p=alloc_page())){

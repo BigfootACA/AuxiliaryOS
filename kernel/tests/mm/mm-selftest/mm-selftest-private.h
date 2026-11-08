@@ -27,6 +27,7 @@
 #include <kernel/core/spinlock.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
+#include <kernel/mm/mempolicy.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/task.h>
@@ -96,6 +97,7 @@ extern void mm_migration_test_set_hook(void(*hook)(void));
 extern void mm_vma_test_track_area_accesses(mm_struct*mm,bool enable);
 extern size_t mm_vma_test_unlocked_area_accesses(void);
 extern void test_vma(void);
+extern void test_mempolicy_node_mask(void);
 extern void test_vmalloc(void);
 extern void test_vmalloc_many(void);
 extern void test_vmap_phys_zero(void);

@@ -49,6 +49,7 @@ static int mm_self_test(void){
 	test_vmalloc_many();
 	test_vmap_phys_zero();
 	test_vma();
+	test_mempolicy_node_mask();
 	test_mm_clone();
 	test_numa();
 	test_numa_zones();
