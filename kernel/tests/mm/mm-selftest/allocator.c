@@ -12,6 +12,7 @@
 
 #include "mm-selftest-private.h"
 #include<kernel/mm/numa.h>
+#include<kernel/task/signal.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
 size_t passed=0,failed=0;
@@ -522,6 +523,96 @@ void test_oom_selection(void){
 	if(ma)mm_unref(ma);
 	if(mb)mm_unref(mb);
 	if(mc)mm_unref(mc);
+}
+
+struct oom_shared_mm_fixture{
+	bool release;
+};
+
+static int oom_shared_mm_worker(void*arg){
+	struct oom_shared_mm_fixture*fixture=arg;
+	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE))
+		task_block(TASK_UNINTERRUPT);
+	return 0;
+}
+
+void test_oom_shared_mm_recovery(void){
+	struct oom_shared_mm_fixture fixture={0};
+	task*a=NULL,*b=NULL;
+	mm_struct*mm=NULL;
+	uintn_t address=0x3f200000;
+	uint32_t value=0x5a3cc3a5;
+	bool a_started=false,b_started=false,ready=false,handled;
+	bool mm_victim=true,a_eligible=false,b_eligible=false;
+	int join_a=-1,join_b=-1,code_a=-1,code_b=-1;
+	uint64_t deadline;
+	if(!(mm=mm_new())||mm_map_area(
+		mm,address,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_copy_to_user(mm,address,&value,sizeof(value))!=0){
+		check(false,"create a resident address space for shared-mm OOM");
+		goto out;
+	}
+	a=task_create_kernel_ex(
+		"oom-shared-a",oom_shared_mm_worker,&fixture,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	b=task_create_kernel_ex(
+		"oom-shared-b",oom_shared_mm_worker,&fixture,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!a||!b||!(a->signals=signal_state_new())||
+		!(b->signals=signal_state_new())){
+		check(false,"create user task signals for shared-mm OOM");
+		goto out;
+	}
+	a->scope=b->scope=TASK_USER;
+	a->mm=mm_ref(mm);
+	b->mm=mm_ref(mm);
+	if(!a->mm||!b->mm||task_set_oom_score_adj(a,OOM_SCORE_ADJ_MAX)!=0||
+		task_set_oom_score_adj(b,OOM_SCORE_ADJ_MAX)!=0){
+		check(false,"prepare shared-mm tasks as OOM candidates");
+		goto out;
+	}
+	a_started=task_start(a)==0;
+	b_started=task_start(b)==0;
+	if(!a_started||!b_started){
+		check(false,"start shared-mm OOM candidates");
+		goto out;
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while(timer_read_milliseconds()<deadline){
+		sched_lock_acquire();
+		ready=a->state==TASK_UNINTERRUPT&&!a->oncpu&&
+			b->state==TASK_UNINTERRUPT&&!b->oncpu;
+		sched_lock_release();
+		if(ready)break;
+		task_yield();
+	}
+	check(ready,"shared-mm OOM candidates reach a blocked test boundary");
+	if(!ready)goto out;
+	handled=oom_handle_allocation(0,MM_ALLOC_OOM);
+	check(handled,"run an OOM event with two tasks sharing one address space");
+	sched_lock_acquire();
+	mm_victim=mm->oom_victim;
+	a_eligible=oom_task_eligible(a,NULL);
+	b_eligible=oom_task_eligible(b,NULL);
+	sched_lock_release();
+	check(signal_pending(a)&&signal_pending(b),
+		"OOM signals every task sharing the selected address space");
+	check(!mm_victim&&(a_eligible||b_eligible),
+		"OOM timeout clears the mm victim flag and restores a survivor");
+out:
+	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
+	if(a_started)task_wake(a);
+	if(b_started)task_wake(b);
+	if(a_started)join_a=task_join(a,&code_a);
+	else if(a)task_free(a);
+	if(b_started)join_b=task_join(b,&code_b);
+	else if(b)task_free(b);
+	if(a_started&&b_started)
+		check(join_a==0&&join_b==0&&!code_a&&!code_b,
+			"shared-mm OOM workers exit cleanly after the fixture ends");
+	if(mm)mm_unref(mm);
 }
 
 static int mm_exit_test_worker(void*arg){

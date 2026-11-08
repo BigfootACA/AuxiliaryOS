@@ -120,12 +120,15 @@ task*oom_select_victim(task*requester){
 
 static bool oom_mark_victim(
 	task*t,size_t total,pid_t*pid,char*name,size_t name_len,
-	size_t*mapped,uint64_t*score,int*adj
+size_t*mapped,uint64_t*score,int*adj,mm_struct**victim_mm
 ){
 	bool marked=false;
 	if(unlikely(!t))return false;
 	sched_lock_acquire();
 	if(oom_task_eligible(t,NULL)&&!t->oom_victim&&!t->mm->oom_victim){
+		if(victim_mm&&!(
+			*victim_mm=mm_ref(t->mm)
+		))goto out;
 		/* Capture the score before marking the victim ineligible. */
 		if(score)*score=oom_task_score(t,total);
 		if(adj)task_get_oom_score_adj(t,adj);
@@ -136,15 +139,38 @@ static bool oom_mark_victim(
 		if(mapped)*mapped=t->mm->mapped_pages;
 		marked=true;
 	}
+	out:
 	sched_lock_release();
 	return marked;
 }
 
-static void oom_unmark_failed_victim(task*t){
-	if(unlikely(!t))return;
+static size_t oom_mark_shared_victims(
+	mm_struct*mm,task**victims,size_t capacity
+){
+	task*snapshot[OOM_TASK_SNAPSHOT_MAX];
+	size_t i,n,count=0;
+	if(!mm||!victims||!capacity)return 0;
+	n=task_snapshot_get(snapshot,MIN(capacity,ARRAYLEN(snapshot)));
 	sched_lock_acquire();
-	t->oom_victim=false;
-	if(t->mm)t->mm->oom_victim=false;
+	for(i=0;i<n;i++){
+		task*t=snapshot[i];
+		if(t->mm!=mm||!t->signals||t->scope!=TASK_USER||
+			t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		t->oom_victim=true;
+		victims[count++]=t;
+		snapshot[i]=NULL;
+	}
+	sched_lock_release();
+	for(i=0;i<n;i++)if(snapshot[i])task_put(snapshot[i]);
+	return count;
+}
+
+static void oom_unmark_shared_victims(
+	mm_struct*mm,task**victims,size_t count
+){
+	sched_lock_acquire();
+	for(size_t i=0;i<count;i++)victims[i]->oom_victim=false;
+	if(mm)mm->oom_victim=false;
 	sched_lock_release();
 }
 
@@ -201,8 +227,10 @@ static void oom_end_event(void){
 
 bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	task*victim,*requester=task_current();
+	task*victims[OOM_TASK_SNAPSHOT_MAX];
+	mm_struct*victim_mm=NULL;
 	uint64_t deadline,event=0,score=0;
-	size_t before,after,total,mapped=0;
+	size_t before,after,total,mapped=0,victim_count=0;
 	bool self=false,released=false,marked=false;
 	int r=0,adj=0;
 	pid_t pid=-1;
@@ -219,7 +247,7 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	if(unlikely(!(victim=oom_select_victim(requester))))goto report;
 	/* Selection and metadata capture are serialized with task exit. */
 	if(unlikely(!oom_mark_victim(
-		victim,total,&pid,name,sizeof(name),&mapped,&score,&adj
+		victim,total,&pid,name,sizeof(name),&mapped,&score,&adj,&victim_mm
 	))){
 		outcome="stale-victim";
 		goto put;
@@ -228,22 +256,39 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	spinlock_lock(&oom_event_lock);
 	oom_event_victim=victim;
 	spinlock_unlock(&oom_event_lock);
-	r=signal_send(victim,SIGKILL,SI_KERNEL,0);
-	if(unlikely(r!=0)){
-		oom_unmark_failed_victim(victim);
-		marked=false;
-		outcome="signal-failed";
-		goto put;
+	victim_count=oom_mark_shared_victims(
+		victim_mm,victims,ARRAYLEN(victims)
+	);
+	if(!victim_count){
+		outcome="stale-victim";
+		goto clear_mm;
 	}
-	/* The allocating task can only act on its SIGKILL after this returns. */
-	self=victim==requester;
+	for(size_t i=0;i<victim_count;i++){
+		if(victims[i]==requester)self=true;
+		if(signal_send(victims[i],SIGKILL,SI_KERNEL,0)!=0)r=ESRCH;
+	}
+	if(r&&!self)outcome="signal-failed";
 	if(!self){
 		deadline=timer_read_milliseconds()+OOM_RELEASE_WAIT_MS;
-		while(oom_mm_release_pending(victim)&&timer_read_milliseconds()<deadline)
+		for(;;){
+			released=true;
+			for(size_t i=0;i<victim_count;i++)
+				if(oom_mm_release_pending(victims[i])){
+					released=false;
+					break;
+				}
+			if(released||timer_read_milliseconds()>=deadline)break;
 			task_msleep(1);
-		released=!oom_mm_release_pending(victim);
+		}
+		if(!released&&r)outcome="signal-failed";
 	}
-	outcome=self?"self-kill":released?"released":"release-timeout";
+	if(self)outcome="self-kill";
+	else if(released)outcome="released";
+	else if(!r)outcome="release-timeout";
+	clear_mm:
+	oom_unmark_shared_victims(victim_mm,victims,victim_count);
+	for(size_t i=0;i<victim_count;i++)task_put(victims[i]);
+	if(victim_mm)mm_unref(victim_mm);
 	put:
 	task_put(victim);
 	report:
