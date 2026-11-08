@@ -68,7 +68,7 @@ static int prepare_existing(view_plan*plan,mm_pinned_view_operation operation){
 			uint8_t level=0;
 			table_desc*entry=mmu_lookup_map_in(v->mm->root,address,&level);
 			uintn_t physical=mm_pinned_phys_at(area->pinned,area->offset+address-area->start);
-			if(!entry||!entry->valid||level!=3||ADDR_FROM_PAGE(entry->page)!=physical)return EFAULT;
+			if(!entry||!entry->valid||level!=MMU_LAST_LEVEL||ADDR_FROM_PAGE(entry->page)!=physical)return EFAULT;
 		}
 		if(operation==MM_PINNED_VIEWS_PROTECT){
 			if(area->start<v->address)splits++;

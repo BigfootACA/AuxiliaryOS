@@ -25,7 +25,7 @@ static uintn_t physical(mm_struct*mm,uintn_t address){
 	spinlock_lock(&mm->lock);
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(mm->root,address,&level);
-	uintn_t result=entry&&entry->valid&&level==3?ADDR_FROM_PAGE(entry->page):UINTN_MAX;
+	uintn_t result=entry&&entry->valid&&level==MMU_LAST_LEVEL?ADDR_FROM_PAGE(entry->page):UINTN_MAX;
 	spinlock_unlock(&mm->lock);
 	return result;
 }

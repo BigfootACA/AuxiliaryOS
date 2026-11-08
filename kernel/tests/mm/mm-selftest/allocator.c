@@ -548,7 +548,7 @@ void test_exit_releases_mm(void){
 	}
 	uint8_t level=0;
 	table_desc*leaf=mmu_lookup_map_in(mm->root,base,&level);
-	resident=leaf&&leaf->valid&&level==3?phys_to_page(ADDR_FROM_PAGE(leaf->page)):NULL;
+	resident=leaf&&leaf->valid&&level==MMU_LAST_LEVEL?phys_to_page(ADDR_FROM_PAGE(leaf->page)):NULL;
 	check(resident!=NULL,"capture the resident page before task exit");
 	if(resident)resident_pin=page_ref_inc(resident)>1;
 	check(resident_pin,"pin the resident page against concurrent allocator reuse");

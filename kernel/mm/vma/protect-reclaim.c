@@ -73,7 +73,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 		// re-map whatever is already backed with the new permissions
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
-			if(!d->valid||lvl!=3)continue;
+			if(!d->valid||lvl!=MMU_LAST_LEVEL)continue;
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
@@ -121,7 +121,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 	bool cow=has_bit(a->flags,VM_COW);
 	if(has_bit(a->flags,VM_PFNMAP))return 0;
 	for(off=0;off<len;off+=PAGE_SIZE){
-		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=3){
+		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
 			continue;
 		}
 		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))return EFAULT;
@@ -247,7 +247,7 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				if(!a->backing||has_bit(a->prot,VM_WRITE)||has_bit(a->flags,VM_PFNMAP))continue;
 			}else if(has_bit(a->flags,VM_SHARED))continue;
 			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){
-				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3)continue;
+				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 				if(page_ref_read(p)!=1)continue;
 				mm_invalidation range={0};

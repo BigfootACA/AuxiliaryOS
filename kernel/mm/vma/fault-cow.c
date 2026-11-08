@@ -614,7 +614,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	mm_invalidation range={0};
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm||!a))RET(EINVAL);
-	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3))
+	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL))
 		RET(EFAULT);
 	if(unlikely(!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))))RET(EFAULT);
 	if((r=mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_COW)))return r;
@@ -762,7 +762,7 @@ mm_struct*mm_clone(mm_struct*src){
 		 * touched costs what was touched, not what was reserved.
 		 */
 		for(va=a->start;va<a->end;){
-			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=3){
+			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
 				va=mm_walk_next(va,d,lvl,a->end);
 				continue;
 			}

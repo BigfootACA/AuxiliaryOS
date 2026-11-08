@@ -27,7 +27,7 @@ static void check(bool success,const char*description){
 static uintn_t mapping_phys(mm_struct*mm,uintn_t address){
 	uint8_t level=0;
 	table_desc*descriptor=mmu_lookup_map_in(mm->root,address,&level);
-	return descriptor&&descriptor->valid&&level==3?ADDR_FROM_PAGE(descriptor->page):UINTN_MAX;
+	return descriptor&&descriptor->valid&&level==MMU_LAST_LEVEL?ADDR_FROM_PAGE(descriptor->page):UINTN_MAX;
 }
 
 static void instruction_copy_tests(mm_struct*mm,mm_pinned_region*region,uintn_t base,uint32_t value){

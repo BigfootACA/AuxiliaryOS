@@ -81,7 +81,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 		if(!area->prot)continue;
 		uint8_t level=0;
 		table_desc*entry=mmu_lookup_map_in(mm->root,area->start,&level);
-		if(!entry||!entry->valid||level!=3||!area->pinned||area->end-area->start!=PAGE_SIZE){
+		if(!entry||!entry->valid||level!=MMU_LAST_LEVEL||!area->pinned||area->end-area->start!=PAGE_SIZE){
 			error=EFAULT;
 			goto done;
 		}

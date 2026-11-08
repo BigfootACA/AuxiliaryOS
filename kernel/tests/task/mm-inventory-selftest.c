@@ -25,7 +25,7 @@ static void check(bool success,const char*description){
 static uintn_t physical_page(mm_struct*mm,uintn_t address){
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(mm->root,address,&level);
-	return entry&&entry->valid&&level==3?ADDR_FROM_PAGE(entry->page):0;
+	return entry&&entry->valid&&level==MMU_LAST_LEVEL?ADDR_FROM_PAGE(entry->page):0;
 }
 
 static mm_physical_use use_at(uintn_t address){

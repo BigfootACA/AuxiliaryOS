@@ -299,7 +299,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	size_t swapped=mm_swap_discard_range(mm,a->start,a->end);
 	mm->swapped_pages-=MIN(swapped,mm->swapped_pages);
 	for(va=a->start;va<a->end;){
-		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
+		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
 			// a hole ends the run
 			unmap_run(mm,run_start,run,n);
 			n=0;
@@ -843,7 +843,7 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 			uint8_t level=0;
 			table_desc*descriptor=mmu_lookup_map_in(mm->root,va,&level);
 			uintn_t physical=mm_pinned_phys_at(a->pinned,a->offset+va-a->start);
-			if(!descriptor||!descriptor->valid||level!=3||ADDR_FROM_PAGE(descriptor->page)!=physical){
+			if(!descriptor||!descriptor->valid||level!=MMU_LAST_LEVEL||ADDR_FROM_PAGE(descriptor->page)!=physical){
 				r=EFAULT;
 				goto done;
 			}

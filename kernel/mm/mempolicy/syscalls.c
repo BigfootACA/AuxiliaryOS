@@ -97,13 +97,13 @@ static int mempolicy_page_node(mm_struct*mm,uintn_t address){
 	}
 	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 	spinlock_unlock(&mm->lock);
-	if(!d||!d->valid||level!=3){
+	if(!d||!d->valid||level!=MMU_LAST_LEVEL){
 		if(mm_populate_user(mm,address))ERET(EFAULT);
 		spinlock_lock(&mm->lock);
 		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 		spinlock_unlock(&mm->lock);
 	}
-	if(!d||!d->valid||level!=3)ERET(EFAULT);
+	if(!d||!d->valid||level!=MMU_LAST_LEVEL)ERET(EFAULT);
 	page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 	if(p)return (int)p->nid;
 	int nid=numa_node_for_phys(ADDR_FROM_PAGE(d->page));

@@ -81,9 +81,9 @@ static void framebuffer_map_test(efi_domain*domain,efi_display_device*device){
 	uintn_t base=mm_pinned_phys(device->region->memory),last=base+mm_pinned_size(device->region->memory)-PAGE_SIZE;
 	uint8_t level=0;
 	table_desc*first=mmu_lookup_map_in(domain->mm->root,base,&level);
-	bool identity=first&&first->valid&&level==3&&ADDR_FROM_PAGE(first->page)==base;
+	bool identity=first&&first->valid&&level==MMU_LAST_LEVEL&&ADDR_FROM_PAGE(first->page)==base;
 	table_desc*end=mmu_lookup_map_in(domain->mm->root,last,&level);
-	check(identity&&end&&end->valid&&level==3&&ADDR_FROM_PAGE(end->page)==last,"first and final framebuffer PTEs are VA equals true physical address");
+	check(identity&&end&&end->valid&&level==MMU_LAST_LEVEL&&ADDR_FROM_PAGE(end->page)==last,"first and final framebuffer PTEs are VA equals true physical address");
 	efi_memory_descriptor*map=malloc(EFI_DISPLAY_TEST_MAP_CAPACITY*sizeof(*map));
 	if(!check(map!=NULL,"allocate full physical-map output for independent framebuffer descriptors"))return;
 	size_t count=EFI_DISPLAY_TEST_MAP_CAPACITY;

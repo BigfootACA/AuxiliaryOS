@@ -87,7 +87,7 @@ static int collect_aliases(
 		for(va=a->start;va<a->end;){
 			uint8_t level=0;
 			table_desc*d=mmu_lookup_map_in(mms[mi]->root,va,&level);
-			if(d&&d->valid&&level==3&&phys_to_page(ADDR_FROM_PAGE(d->page))==old){
+			if(d&&d->valid&&level==MMU_LAST_LEVEL&&phys_to_page(ADDR_FROM_PAGE(d->page))==old){
 				if(total==capacity){
 					*found=total;
 					return E2BIG;
@@ -134,7 +134,7 @@ static void rollback_aliases(
 		table_desc*d=a?mmu_lookup_map_in(
 			alias->mm->root,alias->va,&level
 		):NULL;
-		if(!a||!d||!d->valid||level!=3)continue;
+		if(!a||!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
 		page*current=phys_to_page(ADDR_FROM_PAGE(d->page));
 		if(current!=old&&current!=new)continue;
 		mmu_map_virt_to_phy(
@@ -173,7 +173,7 @@ static int write_protect_aliases(
 		uint8_t level=0;
 		uintn_t va=aliases[i].va;
 		table_desc*d=mmu_lookup_map_in(aliases[i].mm->root,va,&level);
-		if(!d||!d->valid||level!=3||
+		if(!d||!d->valid||level!=MMU_LAST_LEVEL||
 			phys_to_page(ADDR_FROM_PAGE(d->page))!=old)return EAGAIN;
 		if(mmu_leaf_writable(d)){
 			table_desc readonly=*d;
@@ -212,7 +212,7 @@ int mm_migrate_user_page_to(
 	vm_area*a=find_area_locked(mm,va);
 	uint8_t level=0;
 	table_desc*d=a?mmu_lookup_map_in(mm->root,va,&level):NULL;
-	if(!a||!d||!d->valid||level!=3||
+	if(!a||!d||!d->valid||level!=MMU_LAST_LEVEL||
 		!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))||page_ref_inc(old)<=0)
 		error=ENOENT;
 	spinlock_unlock(&mm->lock);
@@ -346,14 +346,14 @@ int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate){
 	}
 	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 	spinlock_unlock(&mm->lock);
-	if((!d||!d->valid||level!=3)&&populate){
+	if((!d||!d->valid||level!=MMU_LAST_LEVEL)&&populate){
 		int error=mm_populate_user(mm,address);
 		if(error)RET(error);
 		spinlock_lock(&mm->lock);
 		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
 		spinlock_unlock(&mm->lock);
 	}
-	if(!d||!d->valid||level!=3)RET(ENOENT);
+	if(!d||!d->valid||level!=MMU_LAST_LEVEL)RET(ENOENT);
 	if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))RET(ENOENT);
 	*nid=p->nid;
 	return 0;
@@ -370,7 +370,7 @@ int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid){
 		while(va<a->end){
 			uint8_t level=0;
 			table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
-			if(d&&d->valid&&level==3){
+			if(d&&d->valid&&level==MMU_LAST_LEVEL){
 				page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 				if(p){
 					*address=va;

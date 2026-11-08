@@ -34,7 +34,7 @@ static bool check(bool success,const char*description){
 static bool mapped(mmu_table*root,uintn_t address){
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(root,address,&level);
-	return entry&&entry->valid&&level==3;
+	return entry&&entry->valid&&level==MMU_LAST_LEVEL;
 }
 
 static uint64_t translate(uintn_t address,bool write){

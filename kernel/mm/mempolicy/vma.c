@@ -90,7 +90,7 @@ int mempolicy_check_vma(
 	for(uintn_t va=start;va<end;va+=PAGE_SIZE){
 		uint8_t level=0;
 		table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
-		if(!d||!d->valid||level!=3)continue;
+		if(!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
 		page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 		if(!p)continue;
 		if(!nodemask_test(allowed,p->nid)){

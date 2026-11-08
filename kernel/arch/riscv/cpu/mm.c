@@ -236,7 +236,7 @@ static int unmap_range_locked(mmu_table*root,uint64_t virt,size_t len){
 		}
 		uintn_t span=MMU_BLOCK_SIZE(level);
 		/* A partial unmap must preserve the untouched pages in the leaf. */
-		if(level<3&&(len<span||(virt&(span-1)))){
+		if(level<MMU_LAST_LEVEL&&(len<span||(virt&(span-1)))){
 			if(split_block(d,level-1))RET(ENOMEM);
 			continue;
 		}

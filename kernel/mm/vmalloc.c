@@ -347,7 +347,7 @@ static int unmap_area(vm_struct*a){
 	if(a->external_physical)return mm_unmap_virt(a->addr,a->size);
 	for(va=a->addr;va<a->addr+a->size;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map(va,&lvl)))continue;
-		if(!d->valid||lvl!=3)continue;
+		if(!d->valid||lvl!=MMU_LAST_LEVEL)continue;
 		p=phys_to_page(ADDR_FROM_PAGE(d->page));
 		if(unlikely((r=mm_unmap_virt(va,PAGE_SIZE))!=0)){
 			if(!status)status=r;

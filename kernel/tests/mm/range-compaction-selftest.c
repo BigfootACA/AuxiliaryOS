@@ -59,7 +59,7 @@ static void movable_test(void){
 		!mm_copy_to_user(mm,address,&marker,sizeof(marker)),"populate a private user page with real contents and executable permissions"))goto done;
 	uint8_t level=0;
 	table_desc*pte=mmu_lookup_map_in(mm->root,address,&level);
-	if(!check(pte&&pte->valid&&level==3,"resolve the original physical backing of the private mapping"))goto done;
+	if(!check(pte&&pte->valid&&level==MMU_LAST_LEVEL,"resolve the original physical backing of the private mapping"))goto done;
 	uintn_t original=ADDR_FROM_PAGE(pte->page);
 	mm_page_range_request request=exact(original,1);
 	check(!mm_page_range_alloc(&request),"the ordinary range allocator never acquires another owner's live page");
