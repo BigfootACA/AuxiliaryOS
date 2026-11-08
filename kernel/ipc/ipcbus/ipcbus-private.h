@@ -739,6 +739,7 @@ struct ipcbus_kcall{
 	/* How many committed numbers the caller's table now holds. */
 	uint32_t installed_nfds;
 	uint32_t fds_cap;
+	uint32_t fd_flags;
 	// a one way call: an answer goes nowhere
 	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes

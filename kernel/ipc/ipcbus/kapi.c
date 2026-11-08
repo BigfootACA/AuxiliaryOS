@@ -411,7 +411,7 @@ void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
 		 * none: a partial set would describe files it never installs. */
 		if(WARN_ON(call->nslots!=call->staged_nfiles))return;
 		ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,
-			call->nslots,0);
+			call->nslots,call->fd_flags);
 		call->installed_nfds=(uint32_t)call->nslots;
 		call->reply_nfiles=0;
 		call->staged_nfiles=0;

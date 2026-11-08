@@ -577,6 +577,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.ufds=(uintn_t)a->reply_fds,
 		.cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY),
 		.fds_cap=a->reply_fds_cap,
+		.fd_flags=a->flags&IPCBUS_CLOEXEC,
 		.caller=conn,
 		.cred=cred,
 		.read=read,
