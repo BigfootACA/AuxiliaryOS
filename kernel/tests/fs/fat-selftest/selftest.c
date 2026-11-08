@@ -281,9 +281,9 @@ static int fat_test_bad_dotdot(void){
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
-	if(source)file_unref(source);
-	if(target)file_unref(target);
-	if(mount.fs)fat_test_mount_close(&mount);
+	if(source)file_unref(source),source=NULL;
+	if(target)file_unref(target),target=NULL;
+	if(mount.fs)fat_test_mount_close(&mount),mount.fs=NULL;
 	fat_test_disk_destroy(&td);
 	return r;
 }
