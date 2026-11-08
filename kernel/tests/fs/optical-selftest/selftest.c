@@ -156,7 +156,7 @@ static void parser_malformed_suite(void){
 	optical_test_le16(record+512,1),optical_test_le16(record+514,2),optical_test_le16(record+516,3);
 	check(ntfs_fixup(record,sizeof(record),512)==0,
 		"repair a valid NTFS fixup array");
-	check(!memcmp(record+510,"\x01\x00",2)&&!memcmp(record+1022,"\x02\x00",2),
+	check(!memcmp(record+510,"\x02\x00",2)&&!memcmp(record+1022,"\x03\x00",2),
 		"restored NTFS sector bytes match the fixup table");
 	record[510]=0,record[511]=0;
 	check(ntfs_fixup(record,1024,512)!=0,
