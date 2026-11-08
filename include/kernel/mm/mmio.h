@@ -24,8 +24,13 @@ extern uintn_t mmio_readn(void*address);
 extern void mmio_writen(void*address,uintn_t value);
 #endif
 #if defined(HAVE_size_t)
-extern void mmio_reads(void*address,void*buffer,size_t size,int allow);
-extern void mmio_writes(void*address,const void*buffer,size_t size,int allow);
+#define MMIO_ALLOW_8  (1U<<0)
+#define MMIO_ALLOW_16 (1U<<1)
+#define MMIO_ALLOW_32 (1U<<2)
+#define MMIO_ALLOW_64 (1U<<3)
+extern size_t mmio_access_size(size_t remaining,const void*address,unsigned allow);
+extern int mmio_reads(void*address,void*buffer,size_t size,unsigned allow);
+extern int mmio_writes(void*address,const void*buffer,size_t size,unsigned allow);
 #endif
 #ifdef __cplusplus
 }

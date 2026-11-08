@@ -10,6 +10,7 @@
 
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<kernel/mm/mmio.h>
@@ -96,37 +97,61 @@ weak_func void mmio_write64(void*address,uint64_t value){
 #endif
 }
 
-weak_func void mmio_reads(void*address,void*buffer,size_t size,int allow){
+weak_func size_t mmio_access_size(
+	size_t remaining,const void*address,unsigned allow
+){
+	#define CHECK_SIZE(_bit) \
+		if(remaining>=sizeof(uint##_bit##_t)&&\
+			has_bit(allow,MMIO_ALLOW_##_bit)&&\
+			((uintptr_t)address%sizeof(uint##_bit##_t))==0)\
+				return sizeof(uint##_bit##_t);
+	CHECK_SIZE(64)
+	CHECK_SIZE(32)
+	CHECK_SIZE(16)
+	CHECK_SIZE(8)
+	#undef CHECK_SIZE
+	return 0;
+}
+
+weak_func int mmio_reads(void*address,void*buffer,size_t size,unsigned allow){
 	size_t off=0;
 	while(off<size){
 		#define DO_READ(_bit) \
-			if(has_bit(allow,_bit)&&((uintptr_t)address+off)%sizeof(uint##_bit##_t)==0){\
-				uint##_bit##_t v=mmio_read##_bit(address+off);\
-				if(buffer)*((uint##_bit##_t*)(buffer+off))=v;\
+			case sizeof(uint##_bit##_t):{\
+				uint##_bit##_t v=mmio_read##_bit((uint8_t*)address+off);\
+				if(buffer)*((uint##_bit##_t*)((uint8_t*)buffer+off))=v;\
 				off+=sizeof(uint##_bit##_t);\
-			}else
-		DO_READ(64)
-		DO_READ(32)
-		DO_READ(16)
-		DO_READ(8)
-		abort();
+			}break
+		switch(mmio_access_size(size-off,(uint8_t*)address+off,allow)){
+			DO_READ(64);
+			DO_READ(32);
+			DO_READ(16);
+			DO_READ(8);
+			default:return -EINVAL;
+		}
+		#undef DO_READ
 	}
+	return 0;
 }
 
-weak_func void mmio_writes(void*address,const void*buffer,size_t size,int allow){
+weak_func int mmio_writes(void*address,const void*buffer,size_t size,unsigned allow){
 	size_t off=0;
 	while(off<size){
 		#define DO_WRITE(_bit) \
-			if(has_bit(allow,_bit)&&((uintptr_t)address+off)%sizeof(uint##_bit##_t)==0){\
+			case sizeof(uint##_bit##_t):{\
 				uint##_bit##_t v=0;\
-				if(buffer)v=*((uint##_bit##_t*)(buffer+off));\
-				mmio_write##_bit(address+off,v);\
+				if(buffer)v=*((const uint##_bit##_t*)((const uint8_t*)buffer+off));\
+				mmio_write##_bit((uint8_t*)address+off,v);\
 				off+=sizeof(uint##_bit##_t);\
-			}else
-		DO_WRITE(64)
-		DO_WRITE(32)
-		DO_WRITE(16)
-		DO_WRITE(8)
-		abort();
+			}break
+		switch(mmio_access_size(size-off,(uint8_t*)address+off,allow)){
+			DO_WRITE(64);
+			DO_WRITE(32);
+			DO_WRITE(16);
+			DO_WRITE(8);
+			default:return -EINVAL;
+		}
+		#undef DO_WRITE
 	}
+	return 0;
 }

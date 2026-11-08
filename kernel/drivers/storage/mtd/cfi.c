@@ -66,6 +66,14 @@ static uint32_t cfi_read_word(struct cfi_bank*bank,uint64_t offset){
 	}
 }
 
+static unsigned cfi_mmio_allow(unsigned width){
+	switch(width){
+		case 1:return MMIO_ALLOW_8;
+		case 2:return MMIO_ALLOW_8|MMIO_ALLOW_16;
+		default:return MMIO_ALLOW_8|MMIO_ALLOW_16|MMIO_ALLOW_32;
+	}
+}
+
 static void cfi_write_word(struct cfi_bank*bank,uint64_t offset,uint32_t value){
 	void*addr=(uint8_t*)bank->base+offset;
 	switch(bank->width){
@@ -99,8 +107,11 @@ static int cfi_wait(struct cfi_bank*bank,uint64_t offset,uint32_t expected){
 
 static int cfi_read(mtd_info*mtd,uint64_t from,size_t len,size_t*retlen,void*buf){
 	struct cfi_bank*bank=mtd->priv;
+	int r;
 	if(unlikely(!bank||!bank->base))RET(EINVAL);
-	mmio_reads((uint8_t*)bank->base+from,buf,len,1);
+	if((r=mmio_reads(
+		(uint8_t*)bank->base+from,buf,len,cfi_mmio_allow(bank->width)
+	))!=0)return r;
 	*retlen=len;
 	return 0;
 }
