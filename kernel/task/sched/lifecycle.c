@@ -611,7 +611,8 @@ static enum wait_event_kind task_wait_event_locked(
 		return WAIT_EVENT_CONT;
 	}
 	if(!(options&WAIT_EXITED)||t->state!=TASK_ZOMBIE)return WAIT_EVENT_NONE;
-	if(task_group_alive_locked(t)||t->oncpu)return WAIT_EVENT_BUSY;
+	if(task_group_alive_locked(t))return WAIT_EVENT_NONE;
+	if(t->oncpu)return WAIT_EVENT_BUSY;
 	*status=task_wait_status_locked(t,&code);
 	if(info){
 		memzero(info,sizeof(*info));
@@ -646,7 +647,7 @@ static void task_wait_reap_locked(task*t){
 }
 
 intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
-	bool child,switching,prepared;
+	bool child,switching,prepared,busy;
 	list*l;
 	task*cur=task_current(),*dead,*pinned=NULL;
 	wait_queue_entry entry;
@@ -666,7 +667,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(!pinned)return -EINVAL;
 	}
 	for(;;){
-		child=switching=false,dead=NULL,kind=WAIT_EVENT_NONE;
+		child=switching=busy=false,dead=NULL,kind=WAIT_EVENT_NONE;
 		prepared=!(options&WAIT_NOHANG)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
 		sched_lock_acquire();
 		if(pinned){
@@ -675,6 +676,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 				kind=task_wait_event_locked(
 					cur,pinned,which,id,options,info,&status,&child
 				);
+				if(kind==WAIT_EVENT_BUSY)busy=true;
 				if(kind==WAIT_EVENT_EXIT&&!(options&WAIT_NOWAIT)){
 					task_wait_reap_locked(pinned);
 					dead=pinned;
@@ -687,13 +689,18 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 			kind=task_wait_event_locked(
 				cur,t,which,id,options,info,&status,&child
 			);
-			if(kind==WAIT_EVENT_NONE||kind==WAIT_EVENT_BUSY)continue;
+			if(kind==WAIT_EVENT_NONE)continue;
+			if(kind==WAIT_EVENT_BUSY){
+				busy=true;
+				continue;
+			}
 			if(kind==WAIT_EVENT_EXIT&&!(options&WAIT_NOWAIT)){
 				task_wait_reap_locked(t);
 				dead=t;
 			}
 			break;
 		}while((l=list_next(l)));
+		if(busy&&kind==WAIT_EVENT_NONE)kind=WAIT_EVENT_BUSY;
 		sched_lock_release();
 		if(prepared&&(kind!=WAIT_EVENT_NONE||!child))wait_queue_cancel_prepared();
 		if(kind==WAIT_EVENT_EXIT||kind==WAIT_EVENT_STOP||kind==WAIT_EVENT_CONT){
