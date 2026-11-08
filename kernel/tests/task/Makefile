@@ -33,8 +33,8 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-nv-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-translation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-large-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-identity-selftest.c.o
-endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
+endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/smbios-dt-selftest.c.o
