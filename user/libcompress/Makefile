@@ -108,7 +108,7 @@ $(O)/user/libcompress/zstd/common/%.c.o: $(TOPDIR)/libs/zstd/upstream/lib/common
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
-		-DZSTD_NO_INTRINSICS -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
+		-DZSTD_NO_INTRINSICS -DZSTD_DISABLE_ASM -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
 		-I$(TOPDIR)/libs/zstd/upstream/lib/common \
 		-c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
@@ -117,7 +117,7 @@ $(O)/user/libcompress/zstd/decompress/%.c.o: $(TOPDIR)/libs/zstd/upstream/lib/de
 	@mkdir -p $(@D)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
-		-DZSTD_NO_INTRINSICS -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
+		-DZSTD_NO_INTRINSICS -DZSTD_DISABLE_ASM -DZSTD_TRACE=0 -include stdint.h -w -fno-lto -I$(TOPDIR)/libs/zstd/upstream/lib \
 		-I$(TOPDIR)/libs/zstd/upstream/lib/common \
 		-I$(TOPDIR)/libs/zstd/upstream/lib/decompress -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
