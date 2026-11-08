@@ -8,6 +8,7 @@ target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/networ
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/tcp-bind.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/vsock.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/udp-options.c.o
+target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/review-b6.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/selftest.c.o
 $(O)/kernel/tests/network/network-selftest/builtin.a: $(target-kernel-tests-network-network-selftest)
 target-kernel-tests-network += $(O)/kernel/tests/network/network-selftest/builtin.a

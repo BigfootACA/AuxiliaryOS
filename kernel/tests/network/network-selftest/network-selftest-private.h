@@ -22,5 +22,6 @@ extern int network_selftest_tcp(void);
 extern int network_selftest_tcp_bind(void);
 extern int network_selftest_vsock(void);
 extern int network_selftest_udp_options(void);
+extern int network_selftest_review_b6(void);
 
 #endif

@@ -18,6 +18,8 @@ static int network_selftest(void){
 	if(network_selftest_tcp_bind())failed++;
 	if(network_selftest_vsock())failed++;
 	if(network_selftest_udp_options())failed++;
+	if (network_selftest_review_b6())
+		failed++;
 	return failed?EIO:0;
 }
 

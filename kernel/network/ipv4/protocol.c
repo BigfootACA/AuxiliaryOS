@@ -410,6 +410,26 @@ static void ipv4_deliver_raw(
 	free(selected);
 }
 
+static bool ipv4_input_martian(net_device *dev, const struct iphdr *header)
+{
+	uint32_t source, destination;
+
+	if (!dev || !header)
+		return true;
+	if (dev->type == ARPHRD_LOOPBACK)
+		return false;
+	source = ntohl(header->saddr);
+	destination = ntohl(header->daddr);
+	if ((source & UINT32_C(0xff000000)) == UINT32_C(0x7f000000) ||
+	    (destination & UINT32_C(0xff000000)) == UINT32_C(0x7f000000))
+		return true;
+	if (IN_MULTICAST(source) || source == INADDR_BROADCAST)
+		return true;
+	if (ipv4_destination_broadcast(dev, header->saddr))
+		return true;
+	return ipv4_destination_unicast_local(header->saddr);
+}
+
 static int ipv4_input(
 	net_device*dev,const void*packet,size_t length,const net_packet_info*packet_info
 ){
@@ -425,6 +445,8 @@ static int ipv4_input(
 	total=ntohs(header.tot_len);
 	if(unlikely(total<header_length||total>length))RET(EPROTO);
 	if(unlikely(internet_checksum(packet,header_length)!=0))RET(EBADMSG);
+	if (unlikely(ipv4_input_martian(dev, &header)))
+		RET(EPROTO);
 	fragments=ntohs(header.frag_off);
 	if(unlikely(fragments&(IP_MF|IP_OFFMASK))){
 		uint8_t*reassembled=NULL;
