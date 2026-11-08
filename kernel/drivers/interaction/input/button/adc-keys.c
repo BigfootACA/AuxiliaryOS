@@ -156,19 +156,16 @@ static int adc_keys_probe(device*dev){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
 	}
-	keys->input=(input_dev){
-		.name="adc-keys",
-		.phys="adc-keys/input0",
-		.dev=dev,
-		.driver_data=keys,
-		.id={
-			.bustype=BUS_HOST,
-			.vendor=1,
-			.product=1,
-			.version=0x100,
-		},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&keys->input,sizeof(keys->input));
+	keys->input.name="adc-keys";
+	keys->input.phys="adc-keys/input0";
+	keys->input.dev=dev;
+	keys->input.driver_data=keys;
+	keys->input.id.bustype=BUS_HOST;
+	keys->input.id.vendor=1;
+	keys->input.id.product=1;
+	keys->input.id.version=0x100;
+	keys->input.kind=INPUT_DEVICE_BUTTONS;
 	for(unsigned i=0;i<keys->count;i++){
 		r=input_set_capability(
 			&keys->input,

@@ -288,7 +288,12 @@ static int hap_probe(device*dev){
 	if(!(pmic=qcom_pmic_get(dev)))return errno?:EPROBE_DEFER;
 	if(pmic->subtype!=PMI8998_SUBTYPE)return ENODEV;
 	if((r=hap_configure(h))!=0)goto fail;
-	h->input=(input_dev){.name="Qualcomm SPMI haptics",.phys="input/haptics",.dev=dev,.driver_data=h,.id={.bustype=BUS_HOST}};
+	memzero(&h->input,sizeof(h->input));
+	h->input.name="Qualcomm SPMI haptics";
+	h->input.phys="input/haptics";
+	h->input.dev=dev;
+	h->input.driver_data=h;
+	h->input.id.bustype=BUS_HOST;
 	if((r=input_set_capability(&h->input,EV_FF,FF_RUMBLE))!=0)goto fail;
 	if((r=input_set_capability(&h->input,EV_FF,FF_PERIODIC))!=0)goto fail;
 	if((r=input_set_capability(&h->input,EV_FF,FF_CUSTOM))!=0)goto fail;

@@ -117,13 +117,12 @@ static int sar_gpio_probe(device*dev){
 		goto fail;
 	}
 	sar->state=level;
-	sar->input=(input_dev){
-		.name="sar-gpio",
-		.dev=dev,
-		.driver_data=sar,
-		.id={.bustype=BUS_HOST},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&sar->input,sizeof(sar->input));
+	sar->input.name="sar-gpio";
+	sar->input.dev=dev;
+	sar->input.driver_data=sar;
+	sar->input.id.bustype=BUS_HOST;
+	sar->input.kind=INPUT_DEVICE_BUTTONS;
 	if((r=input_set_capability(&sar->input,EV_SW,SW_FRONT_PROXIMITY))!=0)goto fail;
 	if((r=input_register_device(&sar->input))!=0)goto fail;
 	sar->input_registered=true;

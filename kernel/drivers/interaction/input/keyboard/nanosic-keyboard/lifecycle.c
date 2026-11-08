@@ -126,19 +126,16 @@ static int nanosic_unregister_leds(nanosic*nano){
 }
 
 static void nanosic_input_identity(input_dev*input,nanosic*nano,const char*name,const char*phys,input_device_kind kind,uint16_t product){
-	*input=(input_dev){
-		.name=name,
-		.phys=phys,
-		.dev=&nano->dev,
-		.driver_data=nano,
-		.kind=kind,
-		.id={
-			.bustype=BUS_I2C,
-			.vendor=0x15d9,
-			.product=product,
-			.version=0x0100,
-		},
-	};
+	memzero(input,sizeof(*input));
+	input->name=name;
+	input->phys=phys;
+	input->dev=&nano->dev;
+	input->driver_data=nano;
+	input->kind=kind;
+	input->id.bustype=BUS_I2C;
+	input->id.vendor=0x15d9;
+	input->id.product=product;
+	input->id.version=0x0100;
 }
 
 static int nanosic_configure_inputs(nanosic*nano){

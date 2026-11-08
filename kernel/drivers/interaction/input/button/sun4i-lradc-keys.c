@@ -234,19 +234,16 @@ static int lradc_probe(device*dev){
 		r=ERANGE;
 		goto fail;
 	}
-	lradc->input=(input_dev){
-		.name="sun4i-lradc-keys",
-		.phys="sun4i_lradc/input0",
-		.dev=dev,
-		.driver_data=lradc,
-		.id={
-			.bustype=BUS_HOST,
-			.vendor=1,
-			.product=1,
-			.version=0x100,
-		},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&lradc->input,sizeof(lradc->input));
+	lradc->input.name="sun4i-lradc-keys";
+	lradc->input.phys="sun4i_lradc/input0";
+	lradc->input.dev=dev;
+	lradc->input.driver_data=lradc;
+	lradc->input.id.bustype=BUS_HOST;
+	lradc->input.id.vendor=1;
+	lradc->input.id.product=1;
+	lradc->input.id.version=0x100;
+	lradc->input.kind=INPUT_DEVICE_BUTTONS;
 	for(unsigned i=0;i<lradc->count;i++){
 		r=input_set_capability(
 			&lradc->input,

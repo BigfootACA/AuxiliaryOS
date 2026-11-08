@@ -318,17 +318,13 @@ static int gpio_keys_probe(device*dev){
 	spinlock_init(&d->wake_lock);
 	d->wake_wait=(wait_queue)wait_queue_initiator("gpio-keys");
 	d->capacity=count;
-		if(unlikely((size_t)count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
+	if(unlikely((size_t)count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
 	if(unlikely(!(d->keys=zalloc(count*sizeof(*d->keys)))))return ENOMEM;
-	d->input=(input_dev){
-		.name="gpio-keys",
-		.dev=dev,
-		.driver_data=d,
-		.id={
-			.bustype=BUS_HOST,
-		},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	d->input.name="gpio-keys";
+	d->input.dev=dev;
+	d->input.driver_data=d;
+	d->input.id.bustype=BUS_HOST;
+	d->input.kind=INPUT_DEVICE_BUTTONS;
 	for(child=fdt_first_subnode(tree,dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
 		of_node node={.fdt=dev->of.fdt,.node=child};
 		if(!of_is_enabled(&node))continue;

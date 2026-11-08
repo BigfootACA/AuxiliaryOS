@@ -181,27 +181,21 @@ static int gpio_ir_probe(device*dev){
 	ir->last_tick=timer_read_tick();
 	ir->have_edge=true;
 	if((r=gpiod_to_irq(ir->gpio,&ir->irq))!=0)goto fail;
-	ir->input=(input_dev){
-		.name="gpio-ir-receiver",
-		.phys="gpio-ir-receiver/input0",
-		.dev=dev,
-		.driver_data=ir,
-		.id={
-			.bustype=BUS_HOST,
-		},
-		.kind=INPUT_DEVICE_REMOTE_CONTROL,
-	};
+	ir->input.name="gpio-ir-receiver";
+	ir->input.phys="gpio-ir-receiver/input0";
+	ir->input.dev=dev;
+	ir->input.driver_data=ir;
+	ir->input.id.bustype=BUS_HOST;
+	ir->input.kind=INPUT_DEVICE_REMOTE_CONTROL;
 	if((r=input_set_capability(&ir->input,EV_MSC,MSC_SCAN))!=0)goto fail;
 	if((r=input_register_device(&ir->input))!=0)goto fail;
 	ir->input_registered=true;
-	ir->rc=(rc_dev){
-		.dev=dev,
-		.device_name="gpio-ir-receiver",
-		.driver_name="gpio-ir-receiver",
-		.priv=ir,
-		.protocols=RC_PROTOCOL_MASK(RC_PROTO_NEC),
-		.can_receive=true,
-	};
+	ir->rc.dev=dev;
+	ir->rc.device_name="gpio-ir-receiver";
+	ir->rc.driver_name="gpio-ir-receiver";
+	ir->rc.priv=ir;
+	ir->rc.protocols=RC_PROTOCOL_MASK(RC_PROTO_NEC);
+	ir->rc.can_receive=true;
 	if((r=rc_register_device(&ir->rc))!=0)goto fail;
 	if((r=irq_register(ir->irq,gpio_ir_irq,ir,"gpio-ir-receiver"))!=0)
 		goto fail;

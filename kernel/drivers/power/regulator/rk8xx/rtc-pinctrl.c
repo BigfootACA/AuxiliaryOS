@@ -55,16 +55,13 @@ void rk8xx_pwrkey_report(rk8xx_data*data,bool pressed){
 int rk8xx_register_pwrkey(rk8xx_data*data){
 	int r;
 	if(!data||!rk8xx_get_pwrkey_irq(data->variant))return 0;
-	data->pwrkey_input=(input_dev){
-		.name="rk8xx pwrkey",
-		.phys="rk8xx_pwrkey/input0",
-		.dev=data->dev,
-		.driver_data=data,
-		.kind=INPUT_DEVICE_BUTTONS,
-		.id={
-			.bustype=BUS_HOST,
-		},
-	};
+	memzero(&data->pwrkey_input,sizeof(data->pwrkey_input));
+	data->pwrkey_input.name="rk8xx pwrkey";
+	data->pwrkey_input.phys="rk8xx_pwrkey/input0";
+	data->pwrkey_input.dev=data->dev;
+	data->pwrkey_input.driver_data=data;
+	data->pwrkey_input.kind=INPUT_DEVICE_BUTTONS;
+	data->pwrkey_input.id.bustype=BUS_HOST;
 	if((r=input_set_capability(&data->pwrkey_input,EV_KEY,KEY_POWER))!=0)
 		return r;
 	if((r=input_register_device(&data->pwrkey_input))!=0)return r;

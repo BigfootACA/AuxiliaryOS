@@ -466,16 +466,13 @@ static int pm8941_pwrkey_probe(device*dev){
 		);
 		if(r)return r;
 	}
-	pwrkey->input=(input_dev){
-		.name=pwrkey->variant->name,
-		.phys=pwrkey->variant->phys,
-		.dev=dev,
-		.driver_data=pwrkey,
-		.id={
-			.bustype=BUS_HOST,
-		},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&pwrkey->input,sizeof(pwrkey->input));
+	pwrkey->input.name=pwrkey->variant->name;
+	pwrkey->input.phys=pwrkey->variant->phys;
+	pwrkey->input.dev=dev;
+	pwrkey->input.driver_data=pwrkey;
+	pwrkey->input.id.bustype=BUS_HOST;
+	pwrkey->input.kind=INPUT_DEVICE_BUTTONS;
 	if((r=input_set_capability(&pwrkey->input,EV_KEY,pwrkey->code))!=0)
 		return r;
 	if((r=of_irq_get(&dev->of,0,&pwrkey->irq,&pwrkey->irq_type))!=0)return r;

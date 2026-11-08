@@ -132,12 +132,11 @@ static int ir_spi_probe(spi_device*spi,const spi_device_id*id){
 		return EINVAL;
 	if(unlikely(!(data=zalloc(sizeof(*data)))))return ENOMEM;
 	data->spi=spi;
-	data->dev=(device){
-		.id="ir-spi",
-		.parent=spi->controller->dev,
-		.of=spi->of_node,
-		.status=DEVICE_STARTED,
-	};
+	memzero(&data->dev,sizeof(data->dev));
+	memcpy(data->dev.id,"ir-spi",sizeof("ir-spi"));
+	data->dev.parent=spi->controller->dev;
+	data->dev.of=spi->of_node;
+	data->dev.status=DEVICE_STARTED;
 	data->negated=ir_spi_property(data,"led-active-low");
 	property=of_read_u32(&spi->of_node,"duty-cycle",&duty);
 	if(property!=0){
@@ -151,17 +150,16 @@ static int ir_spi_probe(spi_device*spi,const spi_device_id*id){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
 	}
-	data->rc=(rc_dev){
-		.dev=&data->dev,
-		.device_name="IR SPI",
-		.driver_name="ir-spi",
-		.priv=data,
-		.tx_ir=ir_spi_transmit,
-		.carrier_hz=IR_SPI_DEFAULT_FREQUENCY,
-		.duty_percent=duty,
-		.set_tx_carrier=ir_spi_set_carrier,
-		.set_tx_duty_cycle=ir_spi_set_duty_cycle,
-	};
+	memzero(&data->rc,sizeof(data->rc));
+	data->rc.dev=&data->dev;
+	data->rc.device_name="IR SPI";
+	data->rc.driver_name="ir-spi";
+	data->rc.priv=data;
+	data->rc.tx_ir=ir_spi_transmit;
+	data->rc.carrier_hz=IR_SPI_DEFAULT_FREQUENCY;
+	data->rc.duty_percent=duty;
+	data->rc.set_tx_carrier=ir_spi_set_carrier;
+	data->rc.set_tx_duty_cycle=ir_spi_set_duty_cycle;
 	if((r=ir_spi_set_carrier(&data->rc,IR_SPI_DEFAULT_FREQUENCY))!=0)goto fail;
 	if((r=ir_spi_set_duty_cycle(&data->rc,duty))!=0)goto fail;
 	spi->data=data;

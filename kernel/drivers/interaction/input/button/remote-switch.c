@@ -188,13 +188,12 @@ static int remote_switch_probe(device*dev){
 	if(!capacity)return ENODEV;
 	if(!(d->switches=zalloc((capacity+1U)*sizeof(*d->switches))))return ENOMEM;
 	completion_init(&d->event,"remote-switch");
-	d->input=(input_dev){
-		.name="remote-switch",
-		.dev=dev,
-		.driver_data=d,
-		.id={.bustype=BUS_HOST},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&d->input,sizeof(d->input));
+	d->input.name="remote-switch";
+	d->input.dev=dev;
+	d->input.driver_data=d;
+	d->input.id.bustype=BUS_HOST;
+	d->input.kind=INPUT_DEVICE_BUTTONS;
 	fdt_for_each_subnode(child,tree,dev->of.node){
 		if(!fdt_is_enabled(tree,child))continue;
 		if((r=remote_switch_add(dev,d,tree,child))!=0)goto fail;

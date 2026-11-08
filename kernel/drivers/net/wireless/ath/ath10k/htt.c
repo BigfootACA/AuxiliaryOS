@@ -40,7 +40,9 @@ static unsigned get16(const uint8_t*p){return p[0]|p[1]<<8;}
 
 int ath10k_htt_alloc(struct ath10k_htt*h,struct ath10k_wmi*w,uint64_t now){
 	device*d=w->htc->ce->dev;
-	*h=(struct ath10k_htt){.wmi=w,.deadline=now+10000};
+	memzero(h,sizeof(*h));
+	h->wmi=w;
+	h->deadline=now+10000;
 	spinlock_init(&h->lock);
 	h->ring=dma_alloc_coherent(d,ATH10K_HTT_RX_COUNT*8,&h->ring_dma);
 	if(!h->ring)return ENOMEM;

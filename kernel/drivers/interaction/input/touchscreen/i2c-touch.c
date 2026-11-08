@@ -237,10 +237,12 @@ int touch_probe(device*dev){
 	/* Reset ownership excludes other populated candidates sharing this line. */
 	if((r=touch_reset(ts))!=0)goto fail;
 	if((r=touch_detect(ts))!=0)goto fail;
-	ts->input=(input_dev){
-		.name=ts->protocol->name,.phys="input/ts",.dev=dev,
-		.id={.bustype=BUS_I2C},.kind=INPUT_DEVICE_TOUCHSCREEN,
-	};
+	memzero(&ts->input,sizeof(ts->input));
+	ts->input.name=ts->protocol->name;
+	ts->input.phys="input/ts";
+	ts->input.dev=dev;
+	ts->input.id.bustype=BUS_I2C;
+	ts->input.kind=INPUT_DEVICE_TOUCHSCREEN;
 	if((r=touch_properties(ts))!=0)goto fail;
 	if((r=of_irq_get(&dev->of,0,&ts->irq,&type))!=0)goto fail;
 	if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_FALLING;

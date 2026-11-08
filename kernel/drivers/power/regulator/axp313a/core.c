@@ -201,19 +201,16 @@ int axp313a_start_pek(axp313a_data*data){
 	}
 	if((r=of_irq_get(&data->node,0,&data->pek_irq,&data->pek_irq_type))!=0)return r;
 	completion_init(&data->pek_event,"axp313a-pek");
-	data->pek_input=(input_dev){
-		.name="axp313a-pek",
-		.phys="axp313a-pek/input0",
-		.dev=data->dev,
-		.driver_data=data,
-		.id={
-			.bustype=BUS_I2C,
-			.vendor=0x313a,
-			.product=(uint16_t)data->variant,
-			.version=1,
-		},
-		.kind=INPUT_DEVICE_BUTTONS,
-	};
+	memzero(&data->pek_input,sizeof(data->pek_input));
+	data->pek_input.name="axp313a-pek";
+	data->pek_input.phys="axp313a-pek/input0";
+	data->pek_input.dev=data->dev;
+	data->pek_input.driver_data=data;
+	data->pek_input.id.bustype=BUS_I2C;
+	data->pek_input.id.vendor=0x313a;
+	data->pek_input.id.product=(uint16_t)data->variant;
+	data->pek_input.id.version=1;
+	data->pek_input.kind=INPUT_DEVICE_BUTTONS;
 	if((r=input_set_capability(&data->pek_input,EV_KEY,KEY_POWER))!=0)return r;
 	if((r=input_register_device(&data->pek_input))!=0)return r;
 	data->pek_input_registered=true;
