@@ -11864,8 +11864,20 @@ static int secure_probe(void){
 
 int main(int argc,char**argv){
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
+	extern int ktest_exec_clear_tid_parent(void);
+	extern int ktest_exec_clear_tid_child(const char*path,const char*address);
+	extern int ktest_pid_orphan_probe(void);
+	extern int ktest_pid_ppid_probe(void);
 	if(argc==4&&!strcmp(argv[1],"--security-p0-exec-probe"))
 		return ktest_security_p0_exec_probe(argv[2],argv[3]);
+	if(argc==2&&!strcmp(argv[1],"--exec-clear-tid-parent"))
+		return ktest_exec_clear_tid_parent();
+	if(argc==4&&!strcmp(argv[1],"--exec-clear-tid-child"))
+		return ktest_exec_clear_tid_child(argv[2],argv[3]);
+	if(argc==2&&!strcmp(argv[1],"--pid-orphan-probe"))
+		return ktest_pid_orphan_probe();
+	if(argc==2&&!strcmp(argv[1],"--pid-ppid-probe"))
+		return ktest_pid_ppid_probe();
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();

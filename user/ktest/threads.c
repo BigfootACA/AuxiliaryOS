@@ -7,17 +7,24 @@
 #include<fcntl.h>
 #include<pthread.h>
 #include<signal.h>
+#include<stdio.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/mman.h>
 #include<sys/wait.h>
 #include<syscall.h>
 
 #define THREADS 3
 #define SHORT_THREADS 24
 #define EXIT_ROUNDS 16
+#define EXEC_TID_OLD "/tmp/b10-exec-tid-old"
+#define EXEC_TID_NEW "/tmp/b10-exec-tid-new"
+#define EXEC_TID_ADDR 0x3e000000UL
+#define SYS_SET_TID_ADDRESS 96
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -305,6 +312,39 @@ static void test_exec_detach(void){
 	check(n==(ssize_t)sizeof(written)-1&&!memcmp(got,written,sizeof(written)-1),
 		"no thread of the replaced image wrote after it ran");
 	(void)unlink(DETACH_FILE);
+}
+
+static int exec_tid_map(const char*path,uint32_t value){
+	void*map;
+	int fd;
+	if((fd=open(path,O_RDWR|O_CREAT|O_TRUNC,0600))<0||ftruncate(fd,4096))return 1;
+	map=mmap((void*)EXEC_TID_ADDR,4096,PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_FIXED,fd,0);
+	close(fd);
+	if(map==MAP_FAILED||map!=(void*)EXEC_TID_ADDR)return 2;
+	*(volatile uint32_t*)map=value;
+	return 0;
+}
+
+int ktest_exec_clear_tid_child(const char*path,const char*address){
+	char*end=NULL;
+	unsigned long at=strtoul(address,&end,0);
+	if(!end||*end||at!=EXEC_TID_ADDR)return 2;
+	if(exec_tid_map(path,0x13579bdfU))return 3;
+	_exit(0);
+}
+
+int ktest_exec_clear_tid_parent(void){
+	char address[32];
+	char*argv[]={"ktest","--exec-clear-tid-child",EXEC_TID_NEW,address,NULL};
+	(void)unlink(EXEC_TID_OLD);
+	(void)unlink(EXEC_TID_NEW);
+	if(exec_tid_map(EXEC_TID_OLD,0x2468ace0U))_exit(2);
+	if(syscall(SYS_SET_TID_ADDRESS,(uintn_t)EXEC_TID_ADDR,0,0,0,0,0)!=getpid())
+		_exit(3);
+	snprintf(address,sizeof(address),"0x%lx",EXEC_TID_ADDR);
+	execve("/usr/bin/ktest",argv,environ);
+	_exit(4);
 }
 
 void test_threads(void){

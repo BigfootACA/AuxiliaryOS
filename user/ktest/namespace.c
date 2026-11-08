@@ -765,6 +765,100 @@ static void test_pid_namespace_init_death(void){
 	close(release[0]);close(release[1]);
 }
 
+static void*b10_pid_namespace_thread(void*arg){
+	(void)arg;
+	return NULL;
+}
+
+int ktest_pid_orphan_probe(void){
+	pid_t outer=fork();
+	int status,code;
+	if(outer==0){
+		pid_t init;
+		if(unshare(CLONE_NEWPID))_exit(1);
+		init=fork();
+		if(init<0)_exit(2);
+		if(init==0){
+			pthread_t thread;
+			if(pthread_create(&thread,NULL,b10_pid_namespace_thread,NULL))_exit(10);
+			if(pthread_join(thread,NULL))_exit(11);
+			pid_t middle=fork();
+			if(middle<0)_exit(3);
+			if(middle==0){
+				pid_t leaf=fork();
+				if(leaf<0)_exit(4);
+				if(leaf==0){
+					struct timespec tick={.tv_nsec=1000000};
+					for(unsigned i=0;i<500;i++){
+						if(getppid()==1)_exit(0);
+						nanosleep(&tick,NULL);
+					}
+					_exit(5);
+				}
+				_exit(0);
+			}
+			if(waitpid(middle,&status,0)!=middle)_exit(6);
+			if(waitpid(-1,&status,0)<0)_exit(7);
+			_exit(WIFEXITED(status)?WEXITSTATUS(status):8);
+		}
+		if(waitpid(init,&status,0)!=init||!WIFEXITED(status))_exit(9);
+		_exit(WEXITSTATUS(status));
+	}
+	code=outer>0&&waitpid(outer,&status,0)==outer&&WIFEXITED(status)?
+		WEXITSTATUS(status):-1;
+	return code==0?0:1;
+}
+
+int ktest_pid_ppid_probe(void){
+	int result[2],status,code=-1;
+	char value=0;
+	pid_t outer,init,parent,leaf;
+	if(pipe(result))return 1;
+	outer=fork();
+	if(outer==0){
+		close(result[0]);
+		if(unshare(CLONE_NEWPID))_exit(1);
+		init=fork();
+		if(init<0)_exit(2);
+		if(init==0){
+			parent=fork();
+			if(parent<0)_exit(3);
+			if(parent==0){
+				struct timespec tick={.tv_nsec=1000000};
+				if(unshare(CLONE_NEWPID))_exit(4);
+				leaf=fork();
+				if(leaf<0)_exit(5);
+				if(leaf==0){
+					for(unsigned i=0;i<1000;i++){
+						if(getppid()){
+							if(!write_pipe(result[1],'1'))_exit(6);
+							_exit(0);
+						}
+						nanosleep(&tick,NULL);
+					}
+					if(!write_pipe(result[1],'0'))_exit(7);
+					_exit(0);
+				}
+				_exit(0);
+			}
+			{
+				struct timespec hold={.tv_sec=2};
+				nanosleep(&hold,NULL);
+			}
+			_exit(0);
+		}
+		_exit(0);
+	}
+	close(result[1]);
+	if(outer<0)return 1;
+	if(read(result[0],&value,1)!=1)code=2;
+	else if(value!='0')code=3;
+	else if(waitpid(outer,&status,0)!=outer||!WIFEXITED(status))code=4;
+	else code=WEXITSTATUS(status);
+	close(result[0]);
+	return code==0?0:1;
+}
+
 static int read_file(const char*path,char*buf,size_t len){
 	int fd=open(path,O_RDONLY);
 	ssize_t used;
