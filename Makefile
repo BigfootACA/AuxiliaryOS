@@ -124,12 +124,15 @@ default-incs := $(INCS) \
 	-I$(TOPDIR)/include/arch/$(include-arch-dir) \
 	-I$(TOPDIR)/libs
 default-ccflags := $(CCFLAGS) \
-	-g -fno-plt -fno-pie -fno-pic \
-	-nostdlib -nostdinc -nostartfiles \
+	-g -fno-pie -fno-pic \
+	-nostdlib -nostdinc \
 	-ffreestanding -fno-common \
 	-fno-unwind-tables \
 	-fno-asynchronous-unwind-tables \
 	-fstack-protector-strong
+ifeq ($(ARCH),x86_64)
+default-ccflags += -fno-plt
+endif
 ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
 stack-limit = -Wframe-larger-than=$(1)
 stack-warning-only = $(call gcc-only,-Wno-error=frame-larger-than=) \
@@ -164,6 +167,7 @@ default-ccflags += $(call clang-only,-Wno-error=atomic-alignment \
 	-Wno-error=implicit-const-int-float-conversion)
 endif
 default-ldflags := $(LDFLAGS) \
+	-nostartfiles \
 	-Wl,--no-undefined \
 	-Wl,--no-dynamic-linker \
 	-Wl,-Bsymbolic

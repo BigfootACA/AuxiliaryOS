@@ -108,6 +108,10 @@ po-update:
 	done
 .PHONY: po-update
 target-flags-user += -DUSER -fPIC
+# Keep GCC PIC codegen; x86_64 already has the flag in its default flags.
+ifneq ($(ARCH),x86_64)
+target-flags-user += $(call gcc-only,-fno-plt)
+endif
 user: $(target-user)
 .PHONY: user
 
