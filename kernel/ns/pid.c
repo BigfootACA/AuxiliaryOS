@@ -13,8 +13,6 @@
 #include<kernel/ns/pid.h>
 #include"../task/task.h"
 
-#define PID_CLONE_THREAD 0x00010000U
-
 static pid_namespace pid_initial={
 	.ns={.state=NS_LIVE,.refs=1},
 	.level=0,
@@ -27,6 +25,10 @@ static int pid_create(ns_common*parent,ns_common**out){
 	if(ppns&&pid_ns_is_dying(ppns)){
 		free(pns);
 		RET(EINVAL);
+	}
+	if(ppns&&ppns->level+1>=PID_NS_MAX){
+		free(pns);
+		RET(ENOSPC);
 	}
 	pns->parent=ppns;
 	pns->level=pns->parent?pns->parent->level+1:0;
@@ -149,7 +151,7 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 		}else{
 			nr=pid_ns_alloc(ns);
 			if(!nr)return ENOSPC;
-			if((flags&PID_CLONE_THREAD)&&parent){
+			if((flags&CLONE_THREAD)&&parent){
 				uint32_t tgid=task_tgid_nr(parent,ns);
 				child->tgid_numbers[i].ns=&ns->ns;
 				child->tgid_numbers[i].nr=tgid;

@@ -47,6 +47,7 @@ enum ns_index{
 /* Not a namespace flag, but shares the filesystem context transaction. */
 #define CLONE_FS         0x00000200U
 #define CLONE_VM         0x00000100U
+#define CLONE_THREAD     0x00010000U
 
 #define NS_TYPE_FLAG(_index) ((uint64_t)1U<<(20+(_index)))
 

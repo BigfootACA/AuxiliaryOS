@@ -102,7 +102,7 @@ int nsproxy_prepare(nsproxy*parent,uint64_t flags,nsproxy**out){
 		}else if(type&&type->index==NS_PID){
 			fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 			if(flags&CLONE_NEWPID){
-				if((r=ns_create(i,parent->ns[i],
+				if((r=ns_create(i,parent->pid_for_children,
 					&fresh->pid_for_children))!=0)goto fail;
 			}else fresh->pid_for_children=ns_get(parent->pid_for_children);
 		}else if(type&&(flags&type->clone_flag)){
@@ -126,7 +126,6 @@ fail:
 
 int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 	nsproxy*fresh;
-	ns_common*future=NULL,*active=NULL;
 	uint64_t nsflags=flags&(CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME);
 	int r;
@@ -139,28 +138,48 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 	for(uint8_t i=0;i<NS_INDEX_MAX;i++){
 		namespace_type*type=ns_type_by_index(i);
 		if(type&&type->index==NS_TIME){
-			future=parent->time_for_children?:parent->ns[NS_TIME];
-			/* CLONE_VM creates a thread in the caller's current time
-			 * namespace.  Only a separate process enters the pending
-			 * namespace prepared by unshare(CLONE_NEWTIME). */
-			active=(flags&CLONE_VM)?parent->ns[NS_TIME]:future;
-			fresh->ns[i]=active?ns_get(active):NULL;
-			fresh->time_for_children=future?ns_get(future):NULL;
-			if(!(flags&CLONE_VM)&&future&&future!=parent->ns[NS_TIME])
-				time_ns_freeze(container_of(future,time_namespace,ns));
+			ns_common*future,*active;
+			if(flags&CLONE_NEWTIME){
+				if((r=ns_create(i,parent->time_for_children,&active))!=0)goto fail;
+				fresh->ns[i]=active;
+				fresh->time_for_children=ns_get(active);
+				time_ns_freeze(container_of(active,time_namespace,ns));
+			}else{
+				future=parent->time_for_children?:parent->ns[NS_TIME];
+				/* CLONE_VM creates a thread in the caller's current time
+				 * namespace.  Only a separate process enters the pending
+				 * namespace prepared by unshare(CLONE_NEWTIME). */
+				active=(flags&CLONE_VM)?parent->ns[NS_TIME]:future;
+				fresh->ns[i]=active?ns_get(active):NULL;
+				fresh->time_for_children=future?ns_get(future):NULL;
+				if(!(flags&CLONE_VM)&&future&&future!=parent->ns[NS_TIME])
+					time_ns_freeze(container_of(future,time_namespace,ns));
+			}
 		}else if(type&&type->index==NS_PID){
-			ns_common*active;
+			ns_common*future,*active;
 			if(nsflags&CLONE_NEWPID){
-				if((r=ns_create(i,parent->ns[i],&active))!=0)goto fail;
-			}else active=parent->pid_for_children;
-			fresh->ns[i]=active?ns_get(active):NULL;
-			fresh->pid_for_children=active?ns_get(active):NULL;
+				if((r=ns_create(i,parent->pid_for_children,&active))!=0)goto fail;
+				fresh->ns[i]=active;
+				fresh->pid_for_children=ns_get(active);
+			}else if(flags&CLONE_THREAD){
+				if(parent->pid_for_children&&
+					parent->pid_for_children!=parent->ns[NS_PID]){
+					r=EINVAL;
+					goto fail;
+				}
+				active=parent->ns[NS_PID];
+				future=parent->pid_for_children;
+				fresh->ns[i]=active?ns_get(active):NULL;
+				fresh->pid_for_children=future?ns_get(future):NULL;
+			}else{
+				future=parent->pid_for_children?:parent->ns[NS_PID];
+				fresh->ns[i]=future?ns_get(future):NULL;
+				fresh->pid_for_children=future?ns_get(future):NULL;
+			}
 		}else if(type&&(nsflags&type->clone_flag)){
 			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}
-	if(!fresh->ns[NS_TIME])
-		fresh->ns[NS_TIME]=future?ns_get(future):NULL;
 	if(!fresh->time_for_children)
 		fresh->time_for_children=fresh->ns[NS_TIME]?ns_get(fresh->ns[NS_TIME]):NULL;
 	if(!fresh->pid_for_children)

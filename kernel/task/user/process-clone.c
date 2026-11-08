@@ -44,7 +44,6 @@ static int fork_child_entry(void*arg){
 #define CLONE_VFORK          0x00004000UL
 #define CLONE_FILES          0x00000400UL
 #define CLONE_SIGHAND        0x00000800UL
-#define CLONE_THREAD         0x00010000UL
 #define CLONE_SETTLS         0x00080000UL
 #define CLONE_PARENT_SETTID  0x00100000UL
 #define CLONE_CHILD_CLEARTID 0x00200000UL
