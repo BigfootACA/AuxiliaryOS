@@ -10,6 +10,7 @@
 
 #ifndef _AARCH64_EXCEPTION_H
 #define _AARCH64_EXCEPTION_H
+typedef struct cpu_context cpu_context;
 #if defined(HAVE_AARCH64_EXC_TYPES)&&defined(static_assert)&&defined(UINT64_MAX)
 typedef enum exception_type{
 	EXC_EL_CUR       = AARCH64_EXC_EL_CUR,
@@ -45,5 +46,7 @@ typedef enum exception_type{
 	EXC_MAX = UINT64_MAX,
 }exception_type;
 static_assert(sizeof(exception_type)==8,"exception_type size mismatch");
+extern bool arm64_handle_break(exception_type type,cpu_context*ctx);
+extern void arm64_capture_fatal_frame(const cpu_context*ctx);
 #endif
 #endif

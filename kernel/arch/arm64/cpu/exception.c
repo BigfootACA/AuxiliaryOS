@@ -176,7 +176,7 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 		cpu_freeze();
 	}
 	last_crash_cpu=cur_crash;
-	__memcpy_fallback(&last_crash,ctx,sizeof(cpu_context));
+	arm64_capture_fatal_frame(ctx);
 	/* Other CPUs still run until panic_stop. Keep their scheduler, allocator
 	 * and device locks effective while this CPU records the fatal exception. */
 	libc_implement_init_fallback();
@@ -206,7 +206,12 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 	panic_advance(0,false,"Unhandled CPU Exception");
 }
 
-static bool proc_break(exception_type type,cpu_context*ctx){
+void arm64_capture_fatal_frame(const cpu_context*ctx){
+	memzero(&last_crash,sizeof(last_crash));
+	__memcpy_fallback(&last_crash,ctx,CPU_CONTEXT_FRAME_SIZE);
+}
+
+bool arm64_handle_break(exception_type type,cpu_context*ctx){
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	esr_data esr=cpu->esr_data;
 	if((type&EXC_TYPE_MASK)!=EXC_TYPE_SYNC)return false;
@@ -216,9 +221,10 @@ static bool proc_break(exception_type type,cpu_context*ctx){
 			if((type&EXC_EL_MASK)==EXC_EL_LOW){
 				task*owner=task_current();
 				if(owner&&exec_task_fault(owner,ctx))return true;
+				signal_raise(SIGTRAP,TRAP_BRKPT,cpu->elr);
+				return true;
 			}
-			cpu->elr+=esr.IL?sizeof(uint32_t):sizeof(uint16_t);
-			return true;
+			return false;
 		default:return false;
 	}
 }
@@ -352,7 +358,7 @@ static void trap_dispatch(exception_type type,cpu_context*ctx){
 			return;
 	}
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return;
-	if(proc_break(type,ctx))return;
+	if(arm64_handle_break(type,ctx))return;
 	// an svc from EL0 is a system call
 	if(syscall_handle(ctx))return;
 	/*
