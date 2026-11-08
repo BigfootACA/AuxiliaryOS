@@ -10,6 +10,13 @@
 #include <kernel/soc/cpu.h>
 #include "armv7-pmu.h"
 
+#if defined(__clang__)
+#define ARMV7_CP10_INSN(_insn) \
+	".arch armv6\n\t" _insn "\n\t.cpu cortex-a7\n\t.fpu vfpv4"
+#else
+#define ARMV7_CP10_INSN(_insn) _insn
+#endif
+
 #define KRAIT_PMRESR0_GROUP0     0xcc
 #define KRAIT_PMRESR1_GROUP0     0xd0
 #define KRAIT_PMRESR2_GROUP0     0xd4
@@ -101,12 +108,12 @@ static void armv7_write_cpacr(uint32_t value){
 
 static uint32_t armv7_read_fpexc(void){
 	uint32_t value;
-	__asm__ volatile("mrc p10, 7, %0, c8, c0, 0":"=r"(value));
+	__asm__ volatile(ARMV7_CP10_INSN("mrc p10, 7, %0, c8, c0, 0"):"=r"(value));
 	return value;
 }
 
 static void armv7_write_fpexc(uint32_t value){
-	__asm__ volatile("mcr p10, 7, %0, c8, c0, 0\nisb"::"r"(value):"memory");
+	__asm__ volatile(ARMV7_CP10_INSN("mcr p10, 7, %0, c8, c0, 0") "\n\tisb"::"r"(value):"memory");
 }
 
 static void armv7_venum_prepare(uint32_t*cpacr,uint32_t*fpexc){
@@ -123,12 +130,12 @@ static void armv7_venum_restore(uint32_t cpacr,uint32_t fpexc){
 
 static uint32_t armv7_read_venum(void){
 	uint32_t value;
-	__asm__ volatile("mrc p10, 7, %0, c11, c0, 0":"=r"(value));
+	__asm__ volatile(ARMV7_CP10_INSN("mrc p10, 7, %0, c11, c0, 0"):"=r"(value));
 	return value;
 }
 
 static void armv7_write_venum(uint32_t value){
-	__asm__ volatile("mcr p10, 7, %0, c11, c0, 0"::"r"(value):"memory");
+	__asm__ volatile(ARMV7_CP10_INSN("mcr p10, 7, %0, c11, c0, 0")::"r"(value):"memory");
 }
 
 static uint32_t armv7_read_krait(unsigned region){
