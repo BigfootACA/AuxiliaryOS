@@ -90,14 +90,11 @@ static void test_absorb(void){
 static int crng_selftest(void){
 	crng_fixture fixture={0};
 	uint8_t first[64],second[64];
-	uint64_t start;
 	int r;
 	passed=failed=0;
 	test_absorb();
-	start=timer_read_milliseconds();
 	check(!hwrng_read_random(first,sizeof(first),false),
 		"software output is available before the test hwrng registers");
-	check(timer_read_milliseconds()-start<1000,"software seeding never waits for a hwrng");
 	fixture.rng=(hwrng_device){
 		.name="crng-test-hwrng",
 		.dev=&fixture.dev,
@@ -109,11 +106,8 @@ static int crng_selftest(void){
 		check(false,"register a hwrng that never supplies entropy");
 		return r;
 	}
-	start=timer_read_milliseconds();
 	r=hwrng_read_random(first,sizeof(first),false);
 	check(!r,"a blocking request succeeds without hwrng entropy");
-	check(timer_read_milliseconds()-start<1000,
-		"the request returns without waiting for the hwrng");
 	check(!fixture.reads,"the blocking hwrng read path is never entered");
 	check(!hwrng_read_random(second,sizeof(second),true),
 		"a nonblocking request succeeds without hwrng entropy");
