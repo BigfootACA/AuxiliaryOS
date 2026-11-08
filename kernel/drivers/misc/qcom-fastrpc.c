@@ -1145,14 +1145,11 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	return 0;
 }
 
-static void fastrpc_context_free(fastrpc_context *context)
+/* Free a context that has already been claimed under channel->lock. */
+static void fastrpc_context_destroy(fastrpc_context *context)
 {
 	fastrpc_user *user;
 
-	if (!context)
-		return;
-	if (!fastrpc_context_claim(context))
-		return;
 	(void)cancel_delayed_work_sync(&context->reaper);
 	if (context->payload && context->payload_pool)
 		(void)gen_pool_free(context->channel->pool.gen,
@@ -1171,6 +1168,37 @@ static void fastrpc_context_free(fastrpc_context *context)
 		fastrpc_user_put(user);
 }
 
+static void fastrpc_context_free(fastrpc_context *context)
+{
+	if (!context)
+		return;
+	if (!fastrpc_context_claim(context))
+		return;
+	fastrpc_context_destroy(context);
+}
+
+/* Take every live context out of the table before any of them is freed, so
+ * a concurrent reaper cannot claim and free one twice during removal.
+ */
+static size_t fastrpc_context_drain(fastrpc_channel *channel,
+	fastrpc_context **pending, size_t cap)
+{
+	size_t count = 0;
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts) && count < cap; i++) {
+		fastrpc_context *context = channel->contexts[i];
+
+		if (!context || context->dying)
+			continue;
+		context->dying = true;
+		channel->contexts[i] = NULL;
+		pending[count++] = context;
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return count;
+}
+
 static void fastrpc_context_reap(work_struct *work)
 {
 	fastrpc_context *context = container_of(to_delayed_work(work),
@@ -1182,6 +1210,54 @@ static void fastrpc_context_reap(work_struct *work)
 	fastrpc_context_free(context);
 	mutex_unlock(&channel->tx_lock);
 	fastrpc_channel_put(channel);
+}
+
+/* Removal claims every context before any is freed: a reaper that then
+ * loses the race must not free the same context a second time.
+ */
+int fastrpc_test_remove_drain(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	fastrpc_context *context = zalloc(sizeof(*context));
+	fastrpc_context *pending[FASTRPC_CTX_MAX];
+	size_t count;
+	int r = 0;
+
+	if (!channel || !user || !context) {
+		free(context);
+		free(user);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-remove-drain");
+	channel->refs = 2;
+	user->channel = channel;
+	user->refs = 1;
+	mutex_init(&user->dma_lock, "qcom-fastrpc-remove-drain-dma");
+	context->channel = channel;
+	context->user = user;
+	fastrpc_user_get(user);
+	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+	context->id = fastrpc_context_id(1, 1, 0);
+	context->timed_out = true;
+	channel->contexts[1] = context;
+	fastrpc_user_put(user);
+
+	count = fastrpc_context_drain(channel, pending, ARRAY_SIZE(pending));
+	if (count != 1 || pending[0] != context || channel->contexts[1] ||
+	    !context->dying)
+		r = EBUSY;
+	/* The reaper that lost the race must decline the claimed context. */
+	if (fastrpc_context_claim(context))
+		r = EBUSY;
+	for (size_t i = 0; i < count; i++)
+		fastrpc_context_destroy(pending[i]);
+	if (channel->refs != 1)
+		r = EBUSY;
+	fastrpc_channel_put(channel);
+	return r;
 }
 
 int fastrpc_test_context_lifetime(void)
@@ -1955,15 +2031,11 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	mutex_unlock(&channel->tx_lock);
 	fastrpc_context *pending[FASTRPC_CTX_MAX];
-	size_t count = 0;
+	size_t count = fastrpc_context_drain(channel, pending,
+		ARRAY_SIZE(pending));
 
-	flags = spinlock_lock_irqsave(&channel->lock);
-	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++)
-		if (channel->contexts[i])
-			pending[count++] = channel->contexts[i];
-	spinlock_unlock_irqrestore(&channel->lock, flags);
 	for (size_t i = 0; i < count; i++)
-		fastrpc_context_free(pending[i]);
+		fastrpc_context_destroy(pending[i]);
 	fastrpc_channel_put(channel);
 }
 

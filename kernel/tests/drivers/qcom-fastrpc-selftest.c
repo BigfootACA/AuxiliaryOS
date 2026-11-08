@@ -15,6 +15,7 @@
 #include <kernel/tests/selftest.h>
 
 extern int fastrpc_test_context_lifetime(void);
+extern int fastrpc_test_remove_drain(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -288,6 +289,8 @@ static int qcom_fastrpc_selftest(void)
 	fastrpc_fd_ownership_test(&passed, &failed);
 	check(!fastrpc_test_context_lifetime(),
 	      "keep timed-out context state alive through close and late response");
+	check(!fastrpc_test_remove_drain(),
+	      "removal claims every context before a concurrent reaper frees it");
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
 	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&
