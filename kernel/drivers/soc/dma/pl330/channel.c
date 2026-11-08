@@ -263,7 +263,7 @@ int pl330_config(dma_chan*chan,const dma_slave_config*config){
 static pl330_desc*pl330_alloc_desc(dma_chan*chan,unsigned segments){
 	pl330_desc*desc;
 	size_t allocation;
-	if(!segments||segments>(SIZE_MAX-sizeof(*desc))/sizeof(desc->segments[0]))
+	if(!segments||(size_t)segments>(SIZE_MAX-sizeof(*desc))/sizeof(desc->segments[0]))
 		return NULL;
 	allocation=sizeof(*desc)+(size_t)segments*sizeof(desc->segments[0]);
 	if(!(desc=zalloc(allocation)))return NULL;

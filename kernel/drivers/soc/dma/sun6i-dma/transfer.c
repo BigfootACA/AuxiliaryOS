@@ -53,7 +53,7 @@ static sun6i_dma_desc*sun6i_alloc_desc(dma_chan*chan,unsigned count){
 	size_t bytes;
 	if(
 		!state||!count||count>SUN6I_MAX_LLIS||
-		count>SIZE_MAX/sizeof(sun6i_dma_lli)
+		((size_t)count>SIZE_MAX/sizeof(sun6i_dma_lli))
 	)return NULL;
 	bytes=(size_t)count*sizeof(sun6i_dma_lli);
 	if(unlikely(!(desc=zalloc(sizeof(*desc)))))return NULL;

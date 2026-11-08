@@ -87,7 +87,8 @@ int scmi_register_power_domains(scmi_smc_data*data){
 	if(length<sizeof(response))return EPROTO;
 	count=scmi_get_le32(response)&0xffffU;
 	if(!count||count>SCMI_MAX_POWER_DOMAINS)return ERANGE;
-	if(count>SIZE_MAX/sizeof(*data->power_domains)||count>SIZE_MAX/sizeof(*data->power_domain_ptrs))return EOVERFLOW;
+	if((size_t)count>SIZE_MAX/sizeof(*data->power_domains)||
+		(size_t)count>SIZE_MAX/sizeof(*data->power_domain_ptrs))return EOVERFLOW;
 	data->power_domains=zalloc((size_t)count*sizeof(*data->power_domains));
 	data->power_domain_ptrs=zalloc((size_t)count*sizeof(*data->power_domain_ptrs));
 	if(!data->power_domains||!data->power_domain_ptrs){

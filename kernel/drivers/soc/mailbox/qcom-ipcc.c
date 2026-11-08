@@ -206,7 +206,8 @@ static int qcom_ipcc_register_mbox(qcom_ipcc*ipcc){
 	int r;
 	if((r=qcom_ipcc_count_channels(ipcc,&ipcc->num_chans))!=0)return r;
 	if(!ipcc->num_chans)return 0;
-	if(ipcc->num_chans>SIZE_MAX/sizeof(*ipcc->chans)||ipcc->num_chans>SIZE_MAX/sizeof(*ipcc->chan_info))return EOVERFLOW;
+	if((size_t)ipcc->num_chans>SIZE_MAX/sizeof(*ipcc->chans)||
+		(size_t)ipcc->num_chans>SIZE_MAX/sizeof(*ipcc->chan_info))return EOVERFLOW;
 	ipcc->chans=zalloc((size_t)ipcc->num_chans*sizeof(*ipcc->chans));
 	ipcc->chan_info=zalloc((size_t)ipcc->num_chans*sizeof(*ipcc->chan_info));
 	if(!ipcc->chans||!ipcc->chan_info)return ENOMEM;

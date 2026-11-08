@@ -184,7 +184,8 @@ dma_async_tx_descriptor*gpi_prep_slave_sg(
 		if(i2c->op==I2C_WRITE&&i2c->multi_msg)data_tres=0;
 	}else if(channel->protocol!=QCOM_GPI_UART)return NULL;
 	maximum=prefix+data_tres;
-	if(!maximum||maximum>=GPI_TRANSFER_ELEMENTS||maximum>(SIZE_MAX-sizeof(*desc))/sizeof(desc->tres[0]))return NULL;
+	if(!maximum||maximum>=GPI_TRANSFER_ELEMENTS||
+		(size_t)maximum>(SIZE_MAX-sizeof(*desc))/sizeof(desc->tres[0]))return NULL;
 	allocation=sizeof(*desc)+(size_t)maximum*sizeof(desc->tres[0]);
 	if(unlikely(!(desc=zalloc(allocation))))return NULL;
 	desc->tx.chan=chan;

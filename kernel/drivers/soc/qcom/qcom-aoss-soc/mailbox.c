@@ -99,7 +99,8 @@ int qmp_mailbox_register(qmp*handle,qmp*target,unsigned channels,int(*send)(qmp*
 	mbox_chan*chans;
 	int r=ENOMEM;
 	if(!handle||!handle->dev||!target||!channels||!send||handle->mailbox)return EINVAL;
-	if(channels>SIZE_MAX/sizeof(*chans)||channels>SIZE_MAX/sizeof(*mailbox->channels))return EOVERFLOW;
+	if((size_t)channels>SIZE_MAX/sizeof(*chans)||
+		(size_t)channels>SIZE_MAX/sizeof(*mailbox->channels))return EOVERFLOW;
 	if(!(mailbox=zalloc(sizeof(*mailbox))))return ENOMEM;
 	chans=zalloc(channels*sizeof(*chans));
 	mailbox->channels=zalloc(channels*sizeof(*mailbox->channels));

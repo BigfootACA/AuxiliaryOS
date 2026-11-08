@@ -276,7 +276,7 @@ static int gpio_leds_probe(device*dev){
 		if(of_is_enabled(&child_node))available++;
 	}
 	if(!available)return ENODEV;
-	if(available>SIZE_MAX/sizeof(*data->leds))return EOVERFLOW;
+		if((size_t)available>SIZE_MAX/sizeof(*data->leds))return EOVERFLOW;
 	data->leds=zalloc(available*sizeof(*data->leds));
 	if(unlikely(!data->leds))return ENOMEM;
 	fdt_for_each_subnode(child,tree,dev->of.node){

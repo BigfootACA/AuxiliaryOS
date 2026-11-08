@@ -123,7 +123,7 @@ static int qcom_pon_load_modes(qcom_pon*pon){
 		}
 	}
 	if(!count)return 0;
-	if(count>SIZE_MAX/sizeof(*pon->modes))return ENOMEM;
+	if((size_t)count>SIZE_MAX/sizeof(*pon->modes))return ENOMEM;
 	pon->modes=zalloc(count*sizeof(*pon->modes));
 	if(!pon->modes)return ENOMEM;
 	fdt_for_each_property_offset(offset,tree,pon->dev->of.node){

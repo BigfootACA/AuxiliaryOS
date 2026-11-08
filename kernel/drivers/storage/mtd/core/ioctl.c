@@ -69,7 +69,10 @@ static int mtd_ioctl_oob64(mtd_info*mtd,uint64_t action,uint64_t value,mm_struct
 	size_t done=0;
 	int r;
 	if(unlikely(mm_copy_from_user(mm,&oob,value,sizeof(oob))!=0))RET(EFAULT);
-	if(unlikely(oob.length>SIZE_MAX||(oob.length&&!oob.usr_ptr)))RET(EFAULT);
+#if WORD_SIZE==4
+	if(unlikely(oob.length>SIZE_MAX))RET(EFAULT);
+#endif
+	if(unlikely(oob.length&&!oob.usr_ptr))RET(EFAULT);
 	if(oob.length){
 		buffer=malloc((size_t)oob.length);
 		if(unlikely(!buffer))RET(ENOMEM);

@@ -53,7 +53,8 @@ int smsm_read_layout(qcom_smsm*smsm){
 
 int smsm_allocate_context(qcom_smsm*smsm){
 	if(unlikely(!smsm||!smsm->num_entries||!smsm->num_hosts))return EINVAL;
-	if(smsm->num_entries>SIZE_MAX/sizeof(*smsm->entries)||smsm->num_hosts>SIZE_MAX/sizeof(*smsm->hosts))return EOVERFLOW;
+	if((size_t)smsm->num_entries>SIZE_MAX/sizeof(*smsm->entries)||
+		(size_t)smsm->num_hosts>SIZE_MAX/sizeof(*smsm->hosts))return EOVERFLOW;
 	smsm->entries=zalloc((size_t)smsm->num_entries*sizeof(*smsm->entries));
 	if(!smsm->entries)return ENOMEM;
 	smsm->hosts=zalloc((size_t)smsm->num_hosts*sizeof(*smsm->hosts));
@@ -125,7 +126,7 @@ int smsm_acquire_shared_memory(qcom_smsm*smsm){
 	size_t states_bytes,mask_cells,mask_bytes,size=0;
 	int r;
 	if(unlikely(!smsm||smsm->local_host>=smsm->num_entries||smsm->local_host>=smsm->num_hosts))return EINVAL;
-	if(smsm->num_entries>SIZE_MAX/sizeof(uint32_t))return EOVERFLOW;
+	if((size_t)smsm->num_entries>SIZE_MAX/sizeof(uint32_t))return EOVERFLOW;
 	states_bytes=(size_t)smsm->num_entries*sizeof(uint32_t);
 	if(smsm->num_entries>SIZE_MAX/smsm->num_hosts)return EOVERFLOW;
 	mask_cells=(size_t)smsm->num_entries*smsm->num_hosts;

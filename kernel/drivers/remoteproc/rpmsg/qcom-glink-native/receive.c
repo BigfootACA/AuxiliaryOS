@@ -217,7 +217,7 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 	size_t length,aligned;
 	unsigned added=0;
 	uint32_t first_size = 0, first_id = 0;
-	if(count>(SIZE_MAX-sizeof(glink_message))/8U)return EOVERFLOW;
+	if((size_t)count>(SIZE_MAX-sizeof(glink_message))/8U)return EOVERFLOW;
 	length=sizeof(glink_message)+(size_t)count*8U;
 	aligned=glink_aligned(length);
 	if(!aligned)return EOVERFLOW;

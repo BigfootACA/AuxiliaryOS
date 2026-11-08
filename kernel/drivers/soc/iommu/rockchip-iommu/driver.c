@@ -113,7 +113,7 @@ static int rk_iommu_probe(device*dev){
 	mutex_init(&hw->lock,"rockchip-iommu");
 	count=0;
 	for(mem=dev->res;mem;mem=mem->next)count++;
-	if(unlikely(!count||count>SIZE_MAX/sizeof(*hw->bases)))return EOVERFLOW;
+	if(unlikely(!count||(size_t)count>SIZE_MAX/sizeof(*hw->bases)))return EOVERFLOW;
 	if(unlikely(!(hw->bases=zalloc((size_t)count*sizeof(*hw->bases)))))return ENOMEM;
 	for(mem=dev->res;mem;mem=mem->next){
 		if(mem->length<RK_MMU_INT_STATUS+sizeof(uint32_t)){

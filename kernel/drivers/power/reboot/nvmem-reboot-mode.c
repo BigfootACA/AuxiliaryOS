@@ -106,7 +106,7 @@ static int nvmem_reboot_load_modes(nvmem_reboot_mode*reboot){
 		}
 	}
 	if(!count)return 0;
-	if(count>SIZE_MAX/sizeof(*reboot->modes))return ENOMEM;
+	if((size_t)count>SIZE_MAX/sizeof(*reboot->modes))return ENOMEM;
 	reboot->modes=zalloc(count*sizeof(*reboot->modes));
 	if(!reboot->modes)return ENOMEM;
 	fdt_for_each_property_offset(offset,tree,reboot->dev->of.node){

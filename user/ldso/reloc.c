@@ -107,9 +107,9 @@ static int gnu_symbol_count(
 	first=hash[1];
 	bloom_words=hash[2];
 	if(!buckets||!first||!bloom_words)return -1;
-	if(bloom_words>~(size_t)0/sizeof(Elf_Addr))return -1;
+	if((size_t)bloom_words>~(size_t)0/sizeof(Elf_Addr))return -1;
 	bloom_bytes=(size_t)bloom_words*sizeof(Elf_Addr);
-	if(buckets>~(size_t)0/sizeof(uint32_t))return -1;
+	if((size_t)buckets>~(size_t)0/sizeof(uint32_t))return -1;
 	bucket_bytes=(size_t)buckets*sizeof(uint32_t);
 	if(bloom_bytes>~(size_t)0-bucket_bytes)return -1;
 	if(!ldso_module_readable(

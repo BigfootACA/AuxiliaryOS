@@ -267,7 +267,7 @@ int qcom_ice_translate_slot(const qcom_ice*ice,unsigned slot,uint32_t*translated
 }
 
 int qcom_ice_disable_slot(qcom_ice*ice,unsigned slot){
-	if(!ice||slot>(SIZE_MAX-QCOM_ICE_REG_CRYPTOCFG_BASE)/QCOM_ICE_REG_CRYPTOCFG_SIZE||
+	if(!ice||(size_t)slot>(SIZE_MAX-QCOM_ICE_REG_CRYPTOCFG_BASE)/QCOM_ICE_REG_CRYPTOCFG_SIZE||
 		!qcom_ice_range_valid(ice,QCOM_ICE_REG_CRYPTOCFG(slot),sizeof(uint32_t)))return ERANGE;
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),0);
 	mem_barrier();
@@ -286,7 +286,7 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	if(unlikely(key->crypto_cfg.data_unit_size<512U||key->crypto_cfg.data_unit_size%512U))return EINVAL;
 	data_units=key->crypto_cfg.data_unit_size/512U;
 	if(unlikely(data_units>UINT8_MAX))return ERANGE;
-	if(unlikely(slot>(SIZE_MAX-QCOM_ICE_REG_CRYPTOCFG_BASE)/QCOM_ICE_REG_CRYPTOCFG_SIZE))return ERANGE;
+	if(unlikely((size_t)slot>(SIZE_MAX-QCOM_ICE_REG_CRYPTOCFG_BASE)/QCOM_ICE_REG_CRYPTOCFG_SIZE))return ERANGE;
 	if(!qcom_ice_range_valid(ice,QCOM_ICE_REG_CRYPTOCFG(slot),sizeof(uint32_t)))return ERANGE;
 	if((r=qcom_ice_translate_slot(ice,slot,&translated))!=0)return r;
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),0);

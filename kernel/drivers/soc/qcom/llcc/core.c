@@ -316,7 +316,7 @@ static int llcc_program_v6(qcom_llcc*llcc,const llcc_slice_config*slice){
 	size_t slice_offset;
 	u32 bit=BIT(slice_bit);
 	int r;
-	if(slice->slice_id>SIZE_MAX/64U)return EOVERFLOW;
+		if((size_t)slice->slice_id>SIZE_MAX/64U)return EOVERFLOW;
 	slice_offset=(size_t)slice->slice_id*64U;
 	attr2=slice->cache_mode|
 		llcc_field(LLCC_ATTR2_PROBE_MASK,4,slice->probe_target_ways)|

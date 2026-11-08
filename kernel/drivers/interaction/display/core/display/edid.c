@@ -210,7 +210,7 @@ int display_edid_build_modes(
 	size_t used=0,accepted=0;
 	for(size_t i=0;i<count;i++){
 		const display_timing*timing=&timings[i];
-		if(!timing_valid(timing)||timing->hdisplay>SIZE_MAX/4U)continue;
+			if(!timing_valid(timing)||(size_t)timing->hdisplay>SIZE_MAX/4U)continue;
 		size_t stride=timing->hdisplay*4U;
 		if(timing->vdisplay>SIZE_MAX/stride)continue;
 		size_t length=stride*timing->vdisplay;

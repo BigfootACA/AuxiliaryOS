@@ -39,7 +39,7 @@ static sun4i_dma_desc*sun4i_alloc_desc(dma_chan*chan,unsigned count){
 	size_t allocation;
 	if(
 		!chan||!count||count>SUN4I_MAX_SEGMENTS||
-		count>(SIZE_MAX-sizeof(*desc))/sizeof(desc->segments[0])
+		((size_t)count>(SIZE_MAX-sizeof(*desc))/sizeof(desc->segments[0]))
 	)return NULL;
 	allocation=sizeof(*desc)+(size_t)count*sizeof(desc->segments[0]);
 	if(unlikely(!(desc=zalloc(allocation))))return NULL;

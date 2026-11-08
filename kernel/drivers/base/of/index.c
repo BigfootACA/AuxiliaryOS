@@ -295,7 +295,7 @@ int of_index_build(of_tree*tree){
 	stack=zalloc(((size_t)max_depth+1)*sizeof(*stack));
 	last=zalloc(((size_t)max_depth+1)*sizeof(*last));
 	if(fdt_size_dt_strings(tree->blob)<=tree->stats.properties&&
-		fdt_size_dt_strings(tree->blob)<=SIZE_MAX/sizeof(*name_keys))
+		(size_t)fdt_size_dt_strings(tree->blob)<=SIZE_MAX/sizeof(*name_keys))
 		name_keys=zalloc((size_t)fdt_size_dt_strings(tree->blob)*sizeof(*name_keys));
 	if(!index->nodes||!index->props||!index->keys||!index->phandles||!index->compat||!stack||!last)
 		goto nomem;

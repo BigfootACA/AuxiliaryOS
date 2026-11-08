@@ -70,9 +70,10 @@ int qcom_scm_assign_mem_state_with_transport(
 		next|=UINT64_C(1)<<vmid;
 	}
 	source_count=qcom_scm_weight64(owners);
-	if(unlikely(source_count>SIZE_MAX/sizeof(*src)))return EOVERFLOW;
+	if(unlikely((size_t)source_count>SIZE_MAX/sizeof(*src)))return EOVERFLOW;
 	source_size=(size_t)source_count*sizeof(*src);
-	if(unlikely(source_size>SIZE_MAX-63U||sizeof(*region)>SIZE_MAX-63U||destination_count>SIZE_MAX/sizeof(*dest)))return EOVERFLOW;
+	if(unlikely(source_size>SIZE_MAX-63U||sizeof(*region)>SIZE_MAX-63U||
+		(size_t)destination_count>SIZE_MAX/sizeof(*dest)))return EOVERFLOW;
 	source_span=round_up(source_size,64U);
 	map_span=round_up(sizeof(*region),64U);
 	dest_size=(size_t)destination_count*sizeof(*dest);

@@ -318,7 +318,7 @@ static int gpio_keys_probe(device*dev){
 	spinlock_init(&d->wake_lock);
 	d->wake_wait=(wait_queue)wait_queue_initiator("gpio-keys");
 	d->capacity=count;
-	if(unlikely(count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
+		if(unlikely((size_t)count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
 	if(unlikely(!(d->keys=zalloc(count*sizeof(*d->keys)))))return ENOMEM;
 	d->input=(input_dev){
 		.name="gpio-keys",

@@ -288,7 +288,7 @@ int qusb2_read_downstream_sequence(qcom_qusb2_phy*qphy){
 	if(cells==-FDT_ERR_NOTFOUND)return 0;
 	if(cells<=0||(cells&1))return EINVAL;
 	count=(unsigned)cells/2U;
-	if(count>SIZE_MAX/sizeof(*table))return EOVERFLOW;
+	if((size_t)count>SIZE_MAX/sizeof(*table))return EOVERFLOW;
 	table=zalloc(count*sizeof(*table));
 	if(unlikely(!table))return ENOMEM;
 	for(unsigned i=0;i<count;i++){

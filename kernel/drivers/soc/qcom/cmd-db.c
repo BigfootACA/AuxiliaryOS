@@ -106,7 +106,7 @@ static int cmd_db_validate(const cmd_db_header*header,size_t size){
 		data_offset=cmd_db_le16(resource->data_offset);
 		count=cmd_db_le16(resource->count);
 		entries=(const cmd_db_entry*)(header->data+header_offset);
-		if(count>SIZE_MAX/sizeof(*entries))return EOVERFLOW;
+			if((size_t)count>SIZE_MAX/sizeof(*entries))return EOVERFLOW;
 		if(!cmd_db_range_valid_for(header,size,entries,(size_t)count*sizeof(*entries)))return EOVERFLOW;
 		for(unsigned j=0;j<count;j++){
 			entry_offset=cmd_db_le16(entries[j].offset);

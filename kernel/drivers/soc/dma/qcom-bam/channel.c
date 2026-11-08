@@ -221,7 +221,7 @@ dma_async_tx_descriptor*bam_prep_slave_sg(
 		count+=(unsigned)pieces;
 		total+=sg[i].len;
 	}
-	if(!count||count>(SIZE_MAX-sizeof(*desc))/sizeof(desc->hw[0]))return NULL;
+	if(!count||(size_t)count>(SIZE_MAX-sizeof(*desc))/sizeof(desc->hw[0]))return NULL;
 	allocation=sizeof(*desc)+(size_t)count*sizeof(desc->hw[0]);
 	desc=zalloc(allocation);
 	if(unlikely(!desc))return NULL;
