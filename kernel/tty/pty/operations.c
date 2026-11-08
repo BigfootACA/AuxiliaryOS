@@ -355,14 +355,16 @@ static const file_operations pty_slave_ops={
 static int pty_pair_publish(pty_pair*p){
 	char name[32];
 	int r;
+	task*caller=task_current();
 	snprintf(name,sizeof(name),"pts/%u",p->index);
 	spinlock_lock(&p->lock);
 	p->refs++;
 	p->node_registered=true;
 	spinlock_unlock(&p->lock);
-	r=devfs_register(
+	r=devfs_register_owned(
 		name,FILE_CHAR,makedev(PTY_SLAVE_MAJOR,p->index),
-		S_IRUSR|S_IWUSR|S_IWGRP,&pty_slave_ops,p
+		S_IRUSR|S_IWUSR|S_IWGRP,&pty_slave_ops,p,
+		caller?caller->euid:0,caller?caller->egid:0
 	);
 	if(unlikely(r!=0)){
 		spinlock_lock(&p->lock);

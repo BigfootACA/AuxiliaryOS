@@ -31,6 +31,9 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 
 #define DEVICES_BUS_PATH "/kernel/devices"
 
@@ -40,6 +43,8 @@ typedef struct devfs_entry{
 	file_type type;
 	dev_t rdev;
 	mode_t mode;
+	uid_t uid;
+	gid_t gid;
 	const file_operations*ops;
 	void*data;
 	unsigned binders;
@@ -50,6 +55,77 @@ typedef struct devfs_entry{
 static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
+
+typedef enum devfs_operation{
+	DEVFS_REGISTER,DEVFS_UNREGISTER,DEVFS_MKDIR,DEVFS_SYMLINK,DEVFS_UNLINK,
+}devfs_operation;
+
+typedef struct devfs_request{
+	work_struct work;
+	wait_queue wait;
+	devfs_operation operation;
+	const char*name;
+	const char*target;
+	file_type type;
+	dev_t rdev;
+	mode_t mode;
+	uid_t uid;
+	gid_t gid;
+	const file_operations*ops;
+	void*data;
+	bool done;
+	int result;
+}devfs_request;
+
+static spinlock requests_lock=spinlock_initiator;
+static workqueue*devfs_wq;
+
+static void devfs_worker_init(void){
+	devfs_wq=alloc_ordered_workqueue("devtmpfs",0);
+	if(!devfs_wq)log_error("cannot create the device-node worker");
+}
+REGISTER_TASK_INIT(devfs_worker_init);
+
+static bool devfs_user_context(void){
+	task*caller=task_current();
+	return caller&&caller->mm;
+}
+
+static void devfs_request_work(work_struct*work){
+	devfs_request*request=container_of(work,devfs_request,work);
+	int result=EINVAL;
+	switch(request->operation){
+	case DEVFS_REGISTER:
+		result=devfs_register_owned(request->name,request->type,request->rdev,
+			request->mode,request->ops,request->data,request->uid,request->gid);
+		break;
+	case DEVFS_UNREGISTER:
+		result=devfs_unregister(request->name,request->type,request->rdev);
+		break;
+	case DEVFS_MKDIR:result=devfs_mkdir(request->name);break;
+	case DEVFS_SYMLINK:result=devfs_symlink(request->name,request->target);break;
+	case DEVFS_UNLINK:result=devfs_unlink(request->name,request->target);break;
+	}
+	spinlock_lock(&requests_lock);
+	request->result=result;
+	request->done=true;
+	(void)wait_queue_wake_all(&request->wait);
+	spinlock_unlock(&requests_lock);
+}
+
+static int devfs_submit(devfs_request*request){
+	int result;
+	if(!devfs_wq)return EAGAIN;
+	INIT_WORK(&request->work,devfs_request_work);
+	request->wait=(wait_queue)wait_queue_initiator("devfs-request");
+	if(!queue_work(devfs_wq,&request->work))return EBUSY;
+	spinlock_lock(&requests_lock);
+	while(!request->done)
+		(void)wait_queue_wait_guarded_uninterruptible(&request->wait,&requests_lock);
+	result=request->result;
+	spinlock_unlock(&requests_lock);
+	return result;
+}
 
 static int devices_blocks_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)read;
@@ -176,7 +252,15 @@ static int populate_one(devfs_entry*e){
 	if(e->type==FILE_SYMLINK)
 		r=file_symlink(parent,NULL,leaf,e->target);
 	else if(e->type==FILE_FOLDER)r=file_mkdir(parent,NULL,leaf,e->mode);
-	else r=file_mknod(parent,NULL,leaf,e->type,e->mode,e->rdev);
+	else{
+		file*node=NULL;
+		r=file_mknod(parent,&node,leaf,e->type,0,e->rdev);
+		if(!r){
+			if(!(r=file_chown(node,e->uid,e->gid)))r=file_chmod(node,e->mode);
+			if(r)(void)file_remove(node);
+			file_unref(node);
+		}
+	}
 	file_unref(parent);
 	return r==EEXIST?0:r;
 }
@@ -185,13 +269,26 @@ int devfs_register(
 	const char*name,file_type type,dev_t rdev,mode_t mode,
 	const file_operations*ops,void*data
 ){
+	return devfs_register_owned(name,type,rdev,mode,ops,data,0,0);
+}
+
+int devfs_register_owned(
+	const char*name,file_type type,dev_t rdev,mode_t mode,
+	const file_operations*ops,void*data,uid_t uid,gid_t gid
+){
 	int r=0;
 	devfs_entry*e;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_REGISTER,.name=name,.type=type,
+			.rdev=rdev,.mode=mode,.ops=ops,.data=data,.uid=uid,.gid=gid};
+		return devfs_submit(&request);
+	}
 	if(unlikely(!valid_device_path(name)||!ops))RET(EINVAL);
 	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=type,e->rdev=rdev,e->mode=mode,e->ops=ops,e->data=data;
+	e->uid=uid,e->gid=gid;
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
@@ -217,6 +314,10 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	devfs_entry*e;
 	file*node=NULL;
 	int r;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_UNREGISTER,.name=name,.type=type,.rdev=rdev};
+		return devfs_submit(&request);
+	}
 	if(unlikely(!valid_device_path(name)))RET(EINVAL);
 	spinlock_lock(&devices_lock);
 	e=lookup_name_locked(name);
@@ -266,6 +367,10 @@ fail:
 int devfs_symlink(const char*name,const char*target){
 	devfs_entry*e;
 	int r=0;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_SYMLINK,.name=name,.target=target};
+		return devfs_submit(&request);
+	}
 	if(unlikely(!valid_device_path(name)||!target||!target[0]||
 		strlen(target)>=FILE_PATH_MAX))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
@@ -293,6 +398,10 @@ fail:
 int devfs_mkdir(const char*name){
 	devfs_entry*e;
 	int r=0;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_MKDIR,.name=name};
+		return devfs_submit(&request);
+	}
 	if(unlikely(!valid_device_path(name)))RET(EINVAL);
 	spinlock_lock(&devices_lock);
 	e=lookup_name_locked(name);
@@ -354,6 +463,10 @@ int devfs_unlink(const char*name,const char*target){
 	char current[FILE_PATH_MAX];
 	size_t used=0;
 	int r;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_UNLINK,.name=name,.target=target};
+		return devfs_submit(&request);
+	}
 	if(unlikely(!valid_device_path(name)||!target))RET(EINVAL);
 	spinlock_lock(&devices_lock);
 	e=lookup_name_locked(name);

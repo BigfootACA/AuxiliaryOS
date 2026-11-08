@@ -20,6 +20,10 @@ extern int devfs_register(
 	const char*name,file_type type,dev_t rdev,mode_t mode,
 	const file_operations*ops,void*data
 );
+extern int devfs_register_owned(
+	const char*name,file_type type,dev_t rdev,mode_t mode,
+	const file_operations*ops,void*data,uid_t uid,gid_t gid
+);
 extern int devfs_unregister(const char*name,file_type type,dev_t rdev);
 extern int devfs_mkdir(const char*name);
 extern int devfs_symlink(const char*name,const char*target);
