@@ -194,7 +194,10 @@ static int hid_global_item(hid_parser*parser,unsigned tag,const uint8_t*data,uns
 	value=item_unsigned(data,size);
 	switch(tag){
 		case HID_GLOBAL_ITEM_TAG_USAGE_PAGE:parser->global.usage_page=value&0xffffU;break;
-		case HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM:parser->global.logical_minimum=item_signed(data,size);break;
+		case HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM:
+			parser->global.logical_minimum=item_signed(data,size);
+			if(parser->global.logical_minimum==INT32_MIN)return EINVAL;
+			break;
 		case HID_GLOBAL_ITEM_TAG_LOGICAL_MAXIMUM:
 			parser->global.logical_maximum=parser->global.logical_minimum<0?item_signed(data,size):(int32_t)value;
 			break;
