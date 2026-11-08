@@ -266,7 +266,8 @@ static bool merge_affinities(numa_builder_t*builder){
 }
 
 static int affinity_node_locked(
-	numa_builder_t*builder,uint64_t start,uint64_t end,bool*covered
+	numa_builder_t*builder,const struct fw_node_map*map,size_t map_count,
+	uint64_t start,uint64_t end,bool*covered
 ){
 	int nid=NUMA_NO_NODE;
 	*covered=false;
@@ -276,8 +277,11 @@ static int affinity_node_locked(
 		if(range->start>=end)break;
 		if(range->kind!=NUMA_RANGE_AFFINITY)continue;
 		*covered=true;
-		if(nid==NUMA_NO_NODE)nid=(int)range->fw_nid;
-		else if(nid!=(int)range->fw_nid){
+		int range_nid=builder->source==NUMA_SOURCE_ACPI?
+			map_node(map,map_count,range->fw_nid):(int)range->fw_nid;
+		if(range_nid<0)return NUMA_NO_NODE;
+		if(nid==NUMA_NO_NODE)nid=range_nid;
+		else if(nid!=range_nid){
 			builder->malformed=true;
 			return NUMA_NO_NODE;
 		}
@@ -395,7 +399,8 @@ static int populate_cpu_affinities(
 }
 
 static int populate_memory(
-	numa_builder_t*builder,numa_topology_t*topology,size_t*range_capacity
+	numa_builder_t*builder,numa_topology_t*topology,size_t*range_capacity,
+	const struct fw_node_map*map,size_t map_count
 ){
 	uint64_t unaffiliated=0;
 	memory_map item;
@@ -416,7 +421,9 @@ static int populate_memory(
 				if(range->end>cursor)after=MIN(after,range->end);
 			}
 			if(after<=cursor)after=end;
-			if(builder->enabled)nid=affinity_node_locked(builder,cursor,after,&covered);
+			if(builder->enabled)nid=affinity_node_locked(
+				builder,map,map_count,cursor,after,&covered
+			);
 			if(builder->malformed){
 				log_warn("conflicting NUMA affinity at 0x%"FMT_H64,cursor);
 				return EINVAL;
@@ -540,7 +547,7 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 	error=populate_cpu_affinities(builder,topology,map,map_count);
 	if(error)stage="CPU affinity";
 	if(error)goto fail;
-	error=populate_memory(builder,topology,&range_capacity);
+	error=populate_memory(builder,topology,&range_capacity,map,map_count);
 	if(error)stage="memory ranges";
 	if(error)goto fail;
 	error=populate_generic_initiators(builder,topology,map,map_count);

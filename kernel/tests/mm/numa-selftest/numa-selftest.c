@@ -678,6 +678,28 @@ out:
 	free(tree);
 }
 
+static void test_acpi_memory_node_mapping(void){
+	uint64_t base=0;
+	numa_builder_t*builder;
+	numa_topology_t*topology;
+	check(first_usable_pages(&base,1),
+		"ACPI memory-node mapping test needs one usable page");
+	if(!base)return;
+	builder=numa_builder_begin(NUMA_SOURCE_ACPI,true);
+	check(builder!=NULL,"start an ACPI memory-node mapping fixture");
+	if(!builder)return;
+	check(!numa_builder_memory(
+		builder,9,base,base+PAGE_SIZE,NUMA_RANGE_AFFINITY
+	),"assign one real memory range to sparse ACPI PXM 9");
+	topology=numa_builder_finish(&builder);
+	check(topology&&topology->nr_nodes==1&&topology->max_nid==0,
+		"sparse ACPI memory PXM maps to compact node zero");
+	check(topology&&topology->nodes[0].has_memory&&
+		topology->nodes[0].managed_bytes>=PAGE_SIZE,
+		"the compact node owns its ACPI memory range");
+	numa_topology_put(topology);
+}
+
 void test_numa(void){
 	test_masks();
 	test_sysfs_views();
@@ -687,6 +709,7 @@ void test_numa(void){
 	test_of_discovery();
 	test_acpi_discovery();
 	test_node_id_bounds();
+	test_acpi_memory_node_mapping();
 	test_locality();
 	test_snapshot();
 }
