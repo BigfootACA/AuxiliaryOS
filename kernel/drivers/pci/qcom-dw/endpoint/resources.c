@@ -56,7 +56,9 @@ int qcom_pcie_ep_describe(const void*tree_data,int node,qcom_pcie_ep*ep){
 		if(entry!=16U)return EINVAL;
 		ep->regs[i]=(void*)(uintptr_t)(((uint64_t)fdt32_to_cpu(cells[0])<<32)|
 			fdt32_to_cpu(cells[1]));
-		ep->sizes[i]=((size_t)fdt32_to_cpu(cells[2])<<32)|fdt32_to_cpu(cells[3]);
+		uint64_t size=((uint64_t)fdt32_to_cpu(cells[2])<<32)|fdt32_to_cpu(cells[3]);
+		if(size>SIZE_MAX)return EOVERFLOW;
+		ep->sizes[i]=(size_t)size;
 		if(!ep->regs[i]||!ep->sizes[i])return EFAULT;
 	}
 	if(!ep->regs[QCOM_PCIE_EP_PARF]||!ep->regs[QCOM_PCIE_EP_DBI]||
