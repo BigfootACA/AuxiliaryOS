@@ -42,6 +42,11 @@
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
 
+#ifdef CONFIG_SELFTEST
+static bool elf_test_random_failure;
+void elf_test_fail_random(bool fail){elf_test_random_failure=fail;}
+#endif
+
 #if __SIZEOF_POINTER__==4
 typedef Elf32_Ehdr elf_ehdr;
 typedef Elf32_Phdr elf_phdr;
@@ -467,12 +472,14 @@ int elf_setup_stack_args(
 		static const char platform_name[]=ELF_NATIVE_MACHINE_NAME;
 		uint8_t random[16];
 		size_t len=sizeof(platform_name);
-		if(hwrng_read_random(random,sizeof(random),true)!=0){
-			uint64_t seed=timer_read_milliseconds()^(uintptr_t)sp;
-			for(i=0;i<sizeof(random);i++){
-				seed=seed*6364136223846793005ULL+1;
-				random[i]=(uint8_t)(seed>>56);
-			}
+		if(
+#ifdef CONFIG_SELFTEST
+			elf_test_random_failure||
+#endif
+			hwrng_read_random(random,sizeof(random),true)!=0
+		){
+			r=SETERR(EIO);
+			goto done;
 		}
 		at=(at-sizeof(random))&~(uintn_t)15;
 		if(unlikely(at<top-VIRT_USER_STACK_SIZE)){r=SETERR(E2BIG);goto done;}

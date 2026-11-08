@@ -63,6 +63,10 @@ extern int elf_setup_stack_args(
 	mm_struct*mm,uintn_t*sp,char*const argv[],char*const envp[],
 	const elf_aux_info*aux
 );
+#ifdef CONFIG_SELFTEST
+/* Force AT_RANDOM generation to fail for the regression test. */
+extern void elf_test_fail_random(bool fail);
+#endif
 #endif
 
 #ifdef __cplusplus
