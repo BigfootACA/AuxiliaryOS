@@ -260,7 +260,7 @@ static int composite_configuration(
 	configuration->bConfigurationValue=1;
 	configuration->iConfiguration=4;
 	configuration->bmAttributes=USB_CONFIG_ATT_ONE;
-	configuration->bMaxPower=state->gadget->speed>=USB_SPEED_SUPER?112:250;
+	configuration->bMaxPower=100U/(state->gadget->speed>=USB_SPEED_SUPER?8U:2U);
 	for(unsigned index=0;index<state->function_count;index++){
 		usb_function*function=&state->functions[index];
 		fragment=0;

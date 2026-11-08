@@ -291,6 +291,30 @@ static void composite_setup_complete(composite_setup_test_state*setup){
 	setup->queued=NULL;
 }
 
+static void composite_test_power_budget(void){
+	const usb_speed speeds[]={USB_SPEED_FULL,USB_SPEED_HIGH,USB_SPEED_SUPER};
+	usb_gadget gadget={0};
+	static usb_composite_state state;
+	usb_config_descriptor descriptor;
+	size_t length;
+	memzero(&state,sizeof(state));
+	state.gadget=&gadget;
+	for(unsigned i=0;i<ARRAY_SIZE(speeds);i++){
+		gadget.speed=speeds[i];
+		unsigned unit=speeds[i]>=USB_SPEED_SUPER?8U:2U;
+		check(!usb_composite_copy_descriptor(&state,USB_DT_CONFIG,0,0,&descriptor,
+			sizeof(descriptor),&length)&&length==sizeof(descriptor)&&
+			descriptor.bmAttributes==USB_CONFIG_ATT_ONE&&descriptor.bMaxPower&&
+			descriptor.bMaxPower*unit<=100U,
+			"fit a bus-powered configuration within a 100 mA hub port budget");
+		if(speeds[i]>=USB_SPEED_SUPER)continue;
+		check(!usb_composite_copy_descriptor(&state,USB_DT_OTHER_SPEED_CONFIG,0,0,&descriptor,
+			sizeof(descriptor),&length)&&descriptor.bMaxPower&&descriptor.bMaxPower*2U<=100U,
+			"keep the other-speed configuration within the same hub port budget");
+	}
+	state.gadget=NULL;
+}
+
 static void composite_test_bos_capabilities(
 	const usb_function_driver*const*drivers,unsigned count
 ){
@@ -831,6 +855,7 @@ void test_usb_composite_functions(void){
 		composite_test_selection(drivers);
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_bos_capabilities(drivers,count);
+	composite_test_power_budget();
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_os_descriptors(drivers,count);
 	if (count == ARRAY_SIZE(composite_expected))
