@@ -254,7 +254,7 @@ typedef struct dwc3_trb{
 	uint32_t bph;
 	uint32_t size;
 	uint32_t ctrl;
-}cdecl_attr_packed dwc3_trb;
+}cdecl_attr_packed __attribute__((aligned(4))) dwc3_trb;
 
 typedef enum dwc3_ep0_state{
 	DWC3_EP0_UNCONNECTED,
