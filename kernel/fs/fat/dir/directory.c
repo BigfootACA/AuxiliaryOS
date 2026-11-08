@@ -20,6 +20,7 @@ static uint32_t dir_id(fat_node*dir){
 static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 	fat_super*sb=dir->sb;
 	uint32_t cur=dir->start,at=0,next;
+	unsigned walked=0;
 	int r;
 	if(unlikely(!fat_cluster_valid(sb,cur)))RET(EIO);
 	if(unlikely((uint64_t)ordinal>=sb->data_clusters))RET(ELOOP);
@@ -27,9 +28,11 @@ static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 		fat_cluster_valid(sb,dir->dir_cluster)&&dir->dir_ordinal<=ordinal)
 		cur=dir->dir_cluster,at=dir->dir_ordinal;
 	for(;at<ordinal;at++){
+		if(unlikely(walked++>=sb->data_clusters))RET(ELOOP);
 		if(unlikely((r=fat_entry_get(sb,cur,&next))!=0))RET(r);
 		if(fat_value_eoc(sb,next))RET(ENOENT);
 		if(fat_value_bad(sb,next)||fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next))RET(EIO);
+		if(next==cur)RET(ELOOP);
 		cur=next;
 	}
 	dir->dir_start=dir->start,dir->dir_chains=sb->chains;

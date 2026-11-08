@@ -233,15 +233,23 @@ static int fat_test_cycle(void){
 	fat_test_disk td={0};
 	fat_test_mount mount={0};
 	fat_dirent entry;
+	uint8_t deleted[32]={0};
+	uint8_t valid[32]={0};
 	int r=0,close_r;
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
 	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
 	if((r=fat_test_mount_open(&td,&mount)))goto out;
-	r=fat_dir_nth(mount.root->userdata,0,&entry);
+	memset(deleted,0xe5,16);
+	for(unsigned slot=0;slot<16;slot++)
+		if((r=fat_dir_slot_write(mount.fs->userdata,mount.root->userdata,slot,deleted))!=0)goto out;
+	memset(valid,' ',11),memcpy(valid,"ENTRY      ",11);
+	valid[11]=FAT_ATTR_ARCHIVE;
+	if((r=fat_dir_slot_write(mount.fs->userdata,mount.root->userdata,0,valid))!=0)goto out;
+	r=fat_dir_nth(mount.root->userdata,16,&entry);
 	if(r)log_debug("fat cycle scan returned %s",strerror(r));
-	fat_test_check(r!=0,
+	fat_test_check(r==ELOOP,
 		"cyclic FAT directory chain is rejected while scanning");
-	if(!r)r=EIO;
+	if(r!=ELOOP)r=EIO;
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
