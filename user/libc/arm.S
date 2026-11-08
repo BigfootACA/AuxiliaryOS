@@ -2,6 +2,8 @@
 #include<asm.h>
 #include<kernel/core/asm.h>
 
+.fpu vfpv4
+
 .section .text,"ax"
 
 /*
