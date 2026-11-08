@@ -253,7 +253,7 @@ static int fat_test_cycle(void){
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
-	if(mount.fs)fat_test_mount_close(&mount);
+	if(mount.fs)fat_test_mount_close(&mount),mount.fs=NULL;
 	fat_test_disk_destroy(&td);
 	return r;
 }
