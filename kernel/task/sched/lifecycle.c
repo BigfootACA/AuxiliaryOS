@@ -463,6 +463,12 @@ static bool exec_group_alive_locked(pid_t tgid,task*self){
 	return false;
 }
 
+bool task_exec_thread_candidate(task*self,task*t){
+	if(!self||!t||t==self||t->tgid!=self->tgid)return false;
+	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)return false;
+	return !t->exit_thread_only;
+}
+
 /*
  * execve replaces a process, so every other thread of it ends first, as
  * Linux's de_thread() does: they share the address space the new image
@@ -481,8 +487,7 @@ void task_exec_kill_threads(task*self){
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
-			if(t==self||t->tgid!=self->tgid)continue;
-			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+			if(!task_exec_thread_candidate(self,t))continue;
 			if(!task_get(t))continue;
 			group[n++]=t;
 		}while(n<GROUP_KILL_BATCH&&(l=list_next(l)));
@@ -943,42 +948,82 @@ void sched_wake_expired(void){
 	}
 }
 
-// release detached tasks that already left their stack behind
-void sched_reap(void){
+static wait_queue sched_reap_wait=wait_queue_initiator("task-reaper");
+static bool sched_reap_pending;
+
+static bool reap_one(void){
 	list*l,*n;
 	task*dead;
-	if(__atomic_load_n(&sched_zombie_count,__ATOMIC_ACQUIRE)==0)return;
-	if(__atomic_exchange_n(&sched_reap_running,true,__ATOMIC_ACQ_REL))return;
-	for(;;){
-		dead=NULL;
-		sched_lock_acquire();
-		if((l=list_first(sched_tasks)))do{
-			n=list_next(l);
-			container_val(t,l,task,all);
-			if(t->state!=TASK_ZOMBIE)continue;
-			if(!t->detached)continue;
-			// still switching off its stack
-			if(t->oncpu)continue;
-			list_obj_strip(&sched_tasks,&t->all);
-			t->reaped=true;
-			if(likely(__atomic_load_n(
-				&sched_zombie_count,__ATOMIC_RELAXED
-			)>0))__atomic_sub_fetch(
-				&sched_zombie_count,1,__ATOMIC_RELEASE
-			);
-			dead=t;
-			break;
-		}while((l=n));
-		sched_lock_release();
-		if(!dead)break;
-		log_verb(
-			"reaped task %"FMT_64" (%s) exit code %d",
-			(int64_t)dead->pid,dead->name?:"(unnamed)",dead->exit_code
+	dead=NULL;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		n=list_next(l);
+		container_val(t,l,task,all);
+		if(t->state!=TASK_ZOMBIE)continue;
+		if(!t->detached)continue;
+		// still switching off its stack
+		if(t->oncpu)continue;
+		list_obj_strip(&sched_tasks,&t->all);
+		t->reaped=true;
+		if(likely(__atomic_load_n(
+			&sched_zombie_count,__ATOMIC_RELAXED
+		)>0))__atomic_sub_fetch(
+			&sched_zombie_count,1,__ATOMIC_RELEASE
 		);
-		task_free(dead);
-	}
-	__atomic_store_n(&sched_reap_running,false,__ATOMIC_RELEASE);
+		dead=t;
+		break;
+	}while((l=n));
+	sched_lock_release();
+	if(!dead)return false;
+	log_verb(
+		"reaped task %"FMT_64" (%s) exit code %d",
+		(int64_t)dead->pid,dead->name?:"(unnamed)",dead->exit_code
+	);
+	task_free(dead);
+	return true;
 }
+
+static bool reap_ready(void*priv){
+	(void)priv;
+	return sched_reap_pending;
+}
+
+static int reaper_main(void*arg){
+	(void)arg;
+	for(;;){
+		(void)sched_handoff_wait_until(&sched_reap_wait,reap_ready,NULL);
+		sched_lock_acquire();
+		sched_reap_pending=false;
+		sched_lock_release();
+		while(reap_one());
+	}
+	return 0;
+}
+
+// wake the reaper; task destruction must not run in the scheduler path
+void sched_reap(void){
+	if(__atomic_load_n(&sched_zombie_count,__ATOMIC_ACQUIRE)==0)return;
+	sched_lock_acquire();
+	sched_reap_pending=true;
+	wait_queue_wake_all_locked(&sched_reap_wait);
+	sched_lock_release();
+}
+
+static void sched_reaper_start(void){
+	task*t=task_create_kernel_ex(
+		"task-reaper",reaper_main,NULL,TASK_PRIORITY_DEFAULT,false
+	);
+	int r;
+	if(!t){
+		log_error("cannot create task reaper: %s",strerror(errno?:ENOMEM));
+		return;
+	}
+	if((r=task_start(t))!=0){
+		task_free(t);
+		log_error("cannot start task reaper: %s",strerror(r));
+	}
+}
+REGISTER_TASK_INIT(sched_reaper_start);
 
 /*
  * Look a task up by pid. Declared since the scheduler was written but never

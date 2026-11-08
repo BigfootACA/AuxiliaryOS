@@ -62,7 +62,6 @@ uint64_t sched_next_wake=0;
 
 // number of tasks that have exited and not been released yet
 size_t sched_zombie_count=0;
-bool sched_reap_running=false;
 
 /*
  * This is also the secondary-cpu startup gate.  Publish it with release
