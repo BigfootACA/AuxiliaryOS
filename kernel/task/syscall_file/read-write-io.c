@@ -101,7 +101,9 @@ static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset
 	size_t done=0;
 	int r=0;
 	if(offset<0)return -EINVAL;
+#if WORD_SIZE==8
 	if(length>INT64_MAX)return -EINVAL;
+#endif
 	if(length>UINTN_MAX-buffer)return -EFAULT;
 	if(!mm)return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
