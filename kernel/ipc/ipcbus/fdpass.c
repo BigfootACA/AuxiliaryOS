@@ -160,7 +160,8 @@ int ipcbus_files_dup(file*const*files,size_t n,file***out){
 	int r;
 	*out=NULL;
 	if(!n)return 0;
-	if(!(dup=zalloc(sizeof(*dup)*n)))return ENOMEM;
+	/* Receive reserves its result numbers beside the in-flight references. */
+	if(!(dup=zalloc((sizeof(*dup)+sizeof(int32_t))*n)))return ENOMEM;
 	if((r=account(n))){
 		free(dup);
 		return r;

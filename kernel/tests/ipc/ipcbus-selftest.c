@@ -1421,7 +1421,7 @@ static int server_main(void*arg){
 	uint32_t release[4];
 	size_t n,nrel=0;
 	while(!s->stop){
-		int r=ipcbus_conn_recv(s->conn,release,nrel,e,4,20,0,&n);
+		int r=ipcbus_conn_recv(s->conn,release,nrel,e,4,20,0,&n,NULL);
 		nrel=0;
 		if(r==EPIPE)break;
 		if(r)continue;

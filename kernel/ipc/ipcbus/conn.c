@@ -488,7 +488,7 @@ static int wait_locked(ipcbus_conn*conn,int timeout_ms){
 	return 0;
 }
 
-int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count){
+int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch){
 	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
 	ipcbus_pending*put[IPCBUS_RECV_BATCH];
 	size_t n=0,ntaken=0,nput=0,bad=0;
@@ -496,6 +496,8 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	list*l;
 	int r;
 	*count=0;
+	if(batch)*batch=(ipcbus_recv_batch){.conn=conn,.flags=flags};
+	if(cap&&!conn->kernel&&!batch)return EINVAL;
 	if(cap>IPCBUS_RECV_BATCH)cap=IPCBUS_RECV_BATCH;
 	spinlock_lock(&conn->lock);
 	release_locked(conn,release,nrelease,&bad,&trash);
@@ -574,19 +576,20 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	spinlock_unlock(&conn->lock);
 	for(size_t i=0;i<ntaken;i++){
 		ipcbus_desc*d=taken[i];
+		if(batch){
+			batch->items[i]=d;
+			batch->count++;
+		}
 		// kernel code has no table: they stay with the message, for ipcbus_kconn_file, until it is released
 		if(!d->nfiles||conn->kernel)continue;
 		struct ipcbus_msg_hdr*hdr=(struct ipcbus_msg_hdr*)(conn->pool.base+d->off);
-		int32_t fds[IPCBUS_MAX_FDS];
-		size_t installed=ipcbus_files_install(d->files,d->nfiles,flags,fds);
-		memcpy(conn->pool.base+d->off+sizeof(*hdr),fds,installed*sizeof(fds[0]));
-		if(installed<d->nfiles)hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
-		ipcbus_files_uncharge(d->files_uid,d->nfiles);
-		free(d->files);
-		d->files=NULL;
-		d->nfiles=0;
+		int32_t*fds=(int32_t*)(d->files+d->nfiles);
+		size_t reserved=ipcbus_files_reserve(d->nfiles,fds);
+		batch->nfds[i]=(uint16_t)reserved;
+		memcpy(conn->pool.base+d->off+sizeof(*hdr),fds,reserved*sizeof(fds[0]));
+		if(reserved<d->nfiles)hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
 	}
-	if(ntaken){
+	if(ntaken&&!batch){
 		spinlock_lock(&conn->lock);
 		for(size_t i=0;i<ntaken;i++)taken[i]->state=IPCBUS_DESC_HELD;
 		spinlock_unlock(&conn->lock);
@@ -594,6 +597,30 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	for(size_t i=0;i<nput;i++)ipcbus_pending_put(put[i]);
 	*count=n;
 	return 0;
+}
+
+void ipcbus_conn_recv_finish(ipcbus_recv_batch*batch,bool delivered){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*conn=batch->conn;
+	for(size_t i=0;i<batch->count;i++){
+		ipcbus_desc*d=batch->items[i];
+		if(d->nfiles){
+			int32_t*fds=(int32_t*)(d->files+d->nfiles);
+			if(delivered){
+				ipcbus_files_place(d->files,d->nfiles,fds,batch->nfds[i],batch->flags);
+				ipcbus_files_uncharge(d->files_uid,d->nfiles);
+				free(d->files);
+				d->files=NULL;
+				d->nfiles=0;
+			}else ipcbus_files_unreserve(fds,batch->nfds[i]);
+		}
+		spinlock_lock(&conn->lock);
+		if(delivered)d->state=IPCBUS_DESC_HELD;
+		else ipcbus_conn_discard_locked(conn,d,&trash);
+		spinlock_unlock(&conn->lock);
+	}
+	if(conn)ipcbus_conn_flush(conn,&trash);
+	batch->count=0;
 }
 
 int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info){

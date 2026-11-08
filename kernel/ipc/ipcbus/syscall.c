@@ -366,7 +366,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	// given back whatever becomes of the read
-	if(a.release)(void)ipcbus_conn_recv(conn,&a.release,1,NULL,0,0,0,&count);
+	if(a.release)(void)ipcbus_conn_recv(conn,&a.release,1,NULL,0,0,0,&count,NULL);
 	if((a.flags&&(r=EINVAL))||(a.len&&!a.data&&(r=EFAULT))||
 		(r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name))){
 		file_unref(bus);
@@ -502,7 +502,7 @@ static int find_method(const char*path,const char*name,const perm_cred*cred,uint
 // a client that only calls gives its answers' space back through its calls
 static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
 	size_t count;
-	if(a->release)(void)ipcbus_conn_recv(conn,&a->release,1,NULL,0,0,0,&count);
+	if(a->release)(void)ipcbus_conn_recv(conn,&a->release,1,NULL,0,0,0,&count,NULL);
 }
 
 /*
@@ -927,15 +927,14 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 			file_unref(bus);
 			return -r;
 		}
-		if(ipcbus_conn_recv(conn,release,n,NULL,0,0,0,&count)==EINVAL)bad=true;
+		if(ipcbus_conn_recv(conn,release,n,NULL,0,0,0,&count,NULL)==EINVAL)bad=true;
 		done+=n;
 	}
 	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
 	/*
 	 * Where what is received goes, known writable before anything is taken
-	 * off the queue for it: a message taken, its descriptors installed and
-	 * a call marked read, then not told of, would be lost, its caller left
-	 * waiting. The handles still go back.
+	 * off the queue for it. The final copy may still fault, so descriptor
+	 * installation remains deferred until that copy completes.
 	 */
 	if(cap&&!bad){
 		memzero(ents,cap*sizeof(ents[0]));
@@ -945,20 +944,27 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	 * The inline handles go back under the same lock the receive takes; one
 	 * of the others that could not means nothing is received.
 	 */
-	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
+	ipcbus_recv_batch batch={0};
+	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count,&batch);
 	if(reply_r){
+		ipcbus_conn_recv_finish(&batch,false);
 		file_unref(bus);
 		return -reply_r;
 	}
 	if(fault){
+		ipcbus_conn_recv_finish(&batch,false);
 		file_unref(bus);
 		return -EFAULT;
 	}
 	if(bad||!cap){
+		ipcbus_conn_recv_finish(&batch,false);
 		file_unref(bus);
 		return bad||r==EINVAL?-EINVAL:0;
 	}
-	if(!r&&count)r=mm_copy_to_user(mm,(uintn_t)a.ents,ents,count*sizeof(ents[0]));
+	if(!r&&count){
+		r=mm_copy_to_user(mm,(uintn_t)a.ents,ents,count*sizeof(ents[0]));
+	}
+	ipcbus_conn_recv_finish(&batch,!r);
 	file_unref(bus);
 	return r?-r:(intn_t)count;
 }

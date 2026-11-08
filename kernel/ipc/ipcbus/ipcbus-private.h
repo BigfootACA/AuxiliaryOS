@@ -808,7 +808,15 @@ extern int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error);
 extern int ipcbus_conn_spill(ipcbus_conn*conn,const ipcbus_msg*msg,const void*copy,ipcbus_desc**out);
 extern uint32_t ipcbus_conn_give(ipcbus_conn*conn,ipcbus_desc*d);
 extern void ipcbus_conn_drop(ipcbus_conn*conn,ipcbus_desc*d);
-extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count);
+typedef struct ipcbus_recv_batch{
+	ipcbus_conn*conn;
+	ipcbus_desc*items[IPCBUS_RECV_BATCH];
+	uint16_t nfds[IPCBUS_RECV_BATCH];
+	size_t count;
+	uint32_t flags;
+}ipcbus_recv_batch;
+extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch);
+extern void ipcbus_conn_recv_finish(ipcbus_recv_batch*batch,bool delivered);
 extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 
 // namespace.c

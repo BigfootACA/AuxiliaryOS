@@ -753,7 +753,7 @@ void ipcbus_ksub_destroy(ipcbus_ksub*sub){
 
 int ipcbus_kconn_recv(ipcbus_kconn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,size_t*count){
 	if(!conn||!count||(nrelease&&!release)||(cap&&!ents))return EINVAL;
-	return ipcbus_conn_recv(conn,release,nrelease,ents,cap,timeout_ms,0,count);
+	return ipcbus_conn_recv(conn,release,nrelease,ents,cap,timeout_ms,0,count,NULL);
 }
 
 const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off){
