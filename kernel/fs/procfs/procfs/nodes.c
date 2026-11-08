@@ -403,6 +403,10 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 		ns_common*ns;
 		const namespace_type*type;
 		if(!tsk)RET(ENOENT);
+		if(!task_ptrace_may_access(tsk,TASK_PTRACE_FSCREDS)){
+			task_put(tsk);
+			RET(EACCES);
+		}
 		proxy=task_nsproxy_get(tsk);
 		task_put(tsk);
 		if(!proxy)RET(ENOENT);
@@ -694,6 +698,10 @@ static int proc_open_link(struct file*link,struct file**out){
 	int r;
 	if(!link||!out||(n=link->userdata)==NULL||n->kind!=PROC_PID_NS_LINK)return 0;
 	if(!(tsk=proc_task_get(n)))RET(ENOENT);
+	if(!task_ptrace_may_access(tsk,TASK_PTRACE_FSCREDS)){
+		task_put(tsk);
+		RET(EACCES);
+	}
 	proxy=task_nsproxy_get(tsk);
 	task_put(tsk);
 	if(!proxy)RET(ENOENT);
