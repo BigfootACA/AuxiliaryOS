@@ -334,8 +334,6 @@ struct tcp_endpoint{
 
 extern spinlock tcp_table_lock;
 extern tcp_endpoint*tcp_table[TCP_HASH_SIZE];
-extern uint16_t tcp_next_ephemeral;
-extern uint32_t tcp_sequence_seed;
 extern wait_queue tcp_timer_wait;
 extern task*tcp_timer_task;
 
@@ -472,6 +470,9 @@ extern int tcp_bind_port_locked(
 );
 extern int tcp_autobind(tcp_endpoint*endpoint,uint32_t ifindex);
 extern uint32_t tcp_new_isn(const inet_flow*flow);
+extern uint32_t tcp_isn_compute_keyed(
+	const inet_flow*flow,const uint64_t key[2],uint64_t now,uint32_t nonce
+);
 extern uint8_t tcp_receive_scale_locked(const tcp_endpoint*endpoint);
 extern size_t tcp_receive_window_bytes_locked(const tcp_endpoint*endpoint);
 extern uint16_t tcp_syn_receive_window_locked(const tcp_endpoint*endpoint);

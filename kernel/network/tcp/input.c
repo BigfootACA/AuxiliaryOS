@@ -741,6 +741,10 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
+	if (tcp_seq_before(acknowledgement, endpoint->snd_una)) {
+		send_ack = true;
+		goto snapshot_ack;
+	}
 	if(wire_data_length)
 		tcp_receive_mss_update_locked(endpoint,gro_size?:wire_data_length,flags);
 	endpoint->last_ack_received_ms=now;

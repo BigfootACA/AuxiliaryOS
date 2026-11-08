@@ -24,9 +24,8 @@
 #include<kernel/net/ethernet.h>
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/net/random.h>
 #include "ipv4-private.h"
-
-static uint16_t ipv4_next_id;
 
 static bool ipv4_gateway_reachable(net_device*dev,uint32_t gateway){
 	ipv4_address_entry*address;
@@ -494,9 +493,7 @@ static int ipv4_output_parameters(
 			r=EMSGSIZE;
 			goto done;
 		}
-		spinlock_lock(&ipv4_config_lock);
-		identification=htons(++ipv4_next_id);
-		spinlock_unlock(&ipv4_config_lock);
+		identification = htons((uint16_t)net_random_u32());
 		for(offset=0;offset<length;){
 			size_t fragment_length=MIN(length-offset,fragment_payload);
 			bool more=offset+fragment_length<length;
@@ -544,9 +541,7 @@ static int ipv4_output_parameters(
 	header->ihl=IPV4_HEADER_LENGTH/4;
 	header->tos=tos;
 	header->tot_len=htons((uint16_t)total);
-	spinlock_lock(&ipv4_config_lock);
-	header->id=htons(++ipv4_next_id);
-	spinlock_unlock(&ipv4_config_lock);
+	header->id = htons((uint16_t)net_random_u32());
 	header->frag_off=htons(dont_fragment?IP_DF:0);
 	header->ttl=ttl?:IPDEFTTL;
 	header->protocol=protocol;

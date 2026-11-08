@@ -8,8 +8,6 @@ static_assert(
 
 spinlock tcp_table_lock=spinlock_initiator;
 tcp_endpoint*tcp_table[TCP_HASH_SIZE];
-uint16_t tcp_next_ephemeral=TCP_EPHEMERAL_FIRST;
-uint32_t tcp_sequence_seed;
 wait_queue tcp_timer_wait=wait_queue_initiator("tcp-timer");
 task*tcp_timer_task;
 

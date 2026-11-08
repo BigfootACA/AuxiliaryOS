@@ -100,7 +100,6 @@ struct udp_endpoint{
 extern spinlock udp_table_lock;
 extern udp_endpoint*udp_table[UDP_HASH_SIZE];
 extern udp_endpoint*udp_registry;
-extern uint16_t udp_next_ephemeral;
 
 extern unsigned udp_port_hash(in_port_t port);
 extern uint32_t udp_endpoint_owner_ifindex(const udp_endpoint*endpoint);

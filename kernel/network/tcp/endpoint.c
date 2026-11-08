@@ -1,4 +1,5 @@
 #include "tcp-private.h"
+#include<kernel/net/random.h>
 
 bool tcp_binding_overlap(
 	const inet_address*first,bool first_v6_only,
@@ -295,26 +296,23 @@ int tcp_bind_port_locked(
 ){
 	in_port_t port=requested;
 	unsigned attempts=1;
+	uint16_t candidate = 0;
 	if(unlikely(endpoint->bound))RET(EINVAL);
 	if(!port){
 		attempts=TCP_EPHEMERAL_LAST-TCP_EPHEMERAL_FIRST+1U;
-		if(
-			tcp_next_ephemeral<TCP_EPHEMERAL_FIRST||
-			tcp_next_ephemeral>TCP_EPHEMERAL_LAST
-		)
-			tcp_next_ephemeral=TCP_EPHEMERAL_FIRST;
+		candidate = net_random_range(TCP_EPHEMERAL_FIRST,
+					     TCP_EPHEMERAL_LAST);
 	}
 	while(attempts--){
-		uint16_t candidate;
-		if(!port){
-			candidate=tcp_next_ephemeral++;
-			if(tcp_next_ephemeral>TCP_EPHEMERAL_LAST)
-				tcp_next_ephemeral=TCP_EPHEMERAL_FIRST;
-			port=htons(candidate);
-		}
+		if (!port)
+			port = htons(candidate);
 		if(!tcp_bind_conflict_locked(endpoint,address,port,ifindex))break;
 		if(requested)RET(EADDRINUSE);
 		port=0;
+		if (candidate == TCP_EPHEMERAL_LAST)
+			candidate = TCP_EPHEMERAL_FIRST;
+		else
+			candidate++;
 	}
 	if(!port)RET(EADDRINUSE);
 	endpoint->bind_address=*address;
@@ -344,27 +342,59 @@ int tcp_autobind(tcp_endpoint*endpoint,uint32_t ifindex){
 	return 0;
 }
 
-uint32_t tcp_new_isn(const inet_flow*flow){
-	uint32_t value;
-	spinlock_lock(&tcp_table_lock);
-	tcp_sequence_seed+=UINT32_C(0x9e3779b9)+(uint32_t)timer_read_milliseconds();
-	value=tcp_sequence_seed;
-	if(flow){
-		value^=(uint32_t)ntohs(flow->local.port)<<16;
-		value^=(uint32_t)ntohs(flow->remote.port);
-		if(flow->local.address.family==AF_INET)
-			value^=flow->local.address.addr.v4^flow->remote.address.addr.v4;
-		else if(flow->local.address.family==AF_INET6){
-			for(size_t i=0;i<sizeof(flow->local.address.addr.v6);i+=4){
-				uint32_t local,remote;
-				memcpy(&local,flow->local.address.addr.v6+i,sizeof(local));
-				memcpy(&remote,flow->remote.address.addr.v6+i,sizeof(remote));
-				value^=local^remote;
-			}
-		}
+struct tcp_isn_input {
+	uint8_t family;
+	uint8_t local_address[16];
+	uint8_t remote_address[16];
+	uint16_t local_port;
+	uint16_t remote_port;
+	uint64_t time_ms;
+	uint32_t nonce;
+};
+
+static void tcp_isn_material(const inet_flow *flow, uint64_t now,
+			     uint32_t nonce, struct tcp_isn_input *input)
+{
+	memzero(input, sizeof(*input));
+	if (!flow)
+		return;
+	input->family = flow->local.address.family;
+	input->local_port = flow->local.port;
+	input->remote_port = flow->remote.port;
+	if (flow->local.address.family == AF_INET) {
+		memcpy(input->local_address, &flow->local.address.addr.v4, 4);
+		memcpy(input->remote_address, &flow->remote.address.addr.v4, 4);
+	} else if (flow->local.address.family == AF_INET6) {
+		memcpy(input->local_address, flow->local.address.addr.v6, 16);
+		memcpy(input->remote_address, flow->remote.address.addr.v6, 16);
 	}
-	spinlock_unlock(&tcp_table_lock);
-	return value?:1;
+	input->time_ms = now;
+	input->nonce = nonce;
+}
+
+uint32_t tcp_isn_compute_keyed(const inet_flow *flow,
+			       const uint64_t key[2], uint64_t now,
+			       uint32_t nonce)
+{
+	struct tcp_isn_input input;
+	uint32_t value;
+
+	if (unlikely(!key))
+		return 1;
+	tcp_isn_material(flow, now, nonce, &input);
+	value = (uint32_t)net_random_hash_key(key, &input, sizeof(input));
+	return value ?: 1;
+}
+
+uint32_t tcp_new_isn(const inet_flow *flow)
+{
+	struct tcp_isn_input input;
+	uint32_t value;
+
+	tcp_isn_material(flow, timer_read_milliseconds(), net_random_u32(),
+			 &input);
+	value = (uint32_t)net_random_hash(&input, sizeof(input));
+	return value ?: 1;
 }
 
 unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms){

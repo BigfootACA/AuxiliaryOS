@@ -16,6 +16,7 @@
 #include<kernel/net/socket.h>
 #include<kernel/task/task.h>
 #include<kernel/task/wait-event.h>
+#include"../../../network/ipv4/ipv4-private.h"
 #include"../../../network/tcp/tcp-private.h"
 #undef TAG
 #define TAG "network-selftest"
@@ -250,6 +251,193 @@ done:
 	return failed ? EIO : 0;
 }
 
+#define REVIEW_B6_PORT_SOCKETS 16U
+
+static int review_b6_random_ports(void)
+{
+	struct sockaddr_in bind_address = {
+		.sin_family = AF_INET,
+		.sin_port = 0,
+		.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+	};
+	socket_address address = { .length = sizeof(bind_address) };
+	file **tcp = NULL;
+	file **udp = NULL;
+	uint16_t previous = 0;
+	bool have_previous = false, tcp_sequential = true;
+	bool udp_sequential = true;
+	int failed = 0;
+
+	tcp = zalloc(REVIEW_B6_PORT_SOCKETS * sizeof(*tcp));
+	udp = zalloc(REVIEW_B6_PORT_SOCKETS * sizeof(*udp));
+	NETWORK_SELFTEST_CHECK(failed, tcp && udp,
+			       "allocate ephemeral-port test socket arrays");
+	if (!tcp || !udp)
+		goto done;
+	memcpy(address.data, &bind_address, sizeof(bind_address));
+	for (unsigned int i = 0; i < REVIEW_B6_PORT_SOCKETS; i++) {
+		struct sockaddr_in name = { 0 };
+		socket_address bound = { .length = sizeof(name) };
+		in_port_t port;
+
+		if (socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+				       &tcp[i]) ||
+		    socket_bind(socket_from_file(tcp[i]), &address) ||
+		    socket_getname(socket_from_file(tcp[i]), &bound, false)) {
+			NETWORK_SELFTEST_CHECK(
+				failed, false,
+				"bind a TCP ephemeral-port test socket");
+			break;
+		}
+		memcpy(&name, bound.data, sizeof(name));
+		port = ntohs(name.sin_port);
+		if (have_previous && (uint16_t)(previous + 1U) != port)
+			tcp_sequential = false;
+		previous = port;
+		have_previous = true;
+	}
+	NETWORK_SELFTEST_CHECK(failed, !tcp_sequential,
+			       "randomize TCP ephemeral ports");
+	previous = 0;
+	have_previous = false;
+	for (unsigned int i = 0; i < REVIEW_B6_PORT_SOCKETS; i++) {
+		struct sockaddr_in name = { 0 };
+		socket_address bound = { .length = sizeof(name) };
+		in_port_t port;
+
+		if (socket_create_file(AF_INET, SOCK_DGRAM, 0, &udp[i]) ||
+		    socket_bind(socket_from_file(udp[i]), &address) ||
+		    socket_getname(socket_from_file(udp[i]), &bound, false)) {
+			NETWORK_SELFTEST_CHECK(
+				failed, false,
+				"bind a UDP ephemeral-port test socket");
+			break;
+		}
+		memcpy(&name, bound.data, sizeof(name));
+		port = ntohs(name.sin_port);
+		if (have_previous && (uint16_t)(previous + 1U) != port)
+			udp_sequential = false;
+		previous = port;
+		have_previous = true;
+	}
+	NETWORK_SELFTEST_CHECK(failed, !udp_sequential,
+			       "randomize UDP ephemeral ports");
+done:
+	if (tcp)
+		for (unsigned int i = 0; i < REVIEW_B6_PORT_SOCKETS; i++)
+			if (tcp[i])
+				file_unref(tcp[i]);
+	if (udp)
+		for (unsigned int i = 0; i < REVIEW_B6_PORT_SOCKETS; i++)
+			if (udp[i])
+				file_unref(udp[i]);
+	free(tcp);
+	free(udp);
+	return failed ? EIO : 0;
+}
+
+static int review_b6_tcp_isn(void)
+{
+	static const uint64_t first_key[2] = {
+		UINT64_C(0x0123456789abcdef),
+		UINT64_C(0xfedcba9876543210),
+	};
+	static const uint64_t second_key[2] = {
+		UINT64_C(0x1111111111111111),
+		UINT64_C(0x2222222222222222),
+	};
+	inet_flow flow = { 0 };
+	uint32_t first, repeat, changed_nonce, changed_key, first_production;
+	uint32_t second_production;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	inet_address_set_ipv4(&flow.local.address, htonl(UINT32_C(0xc6336b01)));
+	inet_address_set_ipv4(&flow.remote.address, htonl(UINT32_C(0xc6336b02)));
+	flow.local.port = htons(42170);
+	flow.remote.port = htons(42171);
+	first = tcp_isn_compute_keyed(&flow, first_key, 123456, 0x1234);
+	repeat = tcp_isn_compute_keyed(&flow, first_key, 123456, 0x1234);
+	changed_nonce = tcp_isn_compute_keyed(&flow, first_key, 123456, 0x1235);
+	changed_key = tcp_isn_compute_keyed(&flow, second_key, 123456, 0x1234);
+	check(first == repeat, "make the keyed TCP ISN computation deterministic");
+	check(changed_nonce != first, "mix the TCP ISN nonce into the keyed input");
+	check(changed_key != first, "key the TCP ISN with the boot secret");
+	first_production = tcp_new_isn(&flow);
+	second_production = tcp_new_isn(&flow);
+	check(first_production != second_production,
+	      "give repeated TCP connections distinct initial sequences");
+
+#undef check
+	return failed ? EIO : 0;
+}
+
+static int review_b6_ipv4_identification(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336601));
+	const uint32_t peer = htonl(UINT32_C(0xc6336602));
+	struct udphdr udp = {
+		.len = htons(sizeof(udp)),
+	};
+	struct review_b6_capture *capture;
+	net_device *dev = NULL;
+	uint16_t previous = 0;
+	bool registered = false, address_added = false, sequential = true;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6id0",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate an IPv4 identification test interface");
+	if (!dev)
+		goto done;
+	capture = netdev_priv(dev);
+	dev->type = ARPHRD_LOOPBACK;
+	dev->flags |= NETDEV_F_LOOPBACK;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register an IPv4 identification test interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_mtu(dev, 1500) == 0 && netdev_set_up(dev, true) == 0,
+	      "bring up the IPv4 identification test interface");
+	address_added =
+		ipv4_address_add(dev, local, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the IPv4 identification test address");
+	if (!address_added)
+		goto done;
+	for (unsigned int i = 0; i < 16; i++) {
+		const struct iphdr *header;
+		uint16_t identification;
+
+		if (ipv4_output_ex(IPPROTO_UDP, local, peer, &udp, sizeof(udp),
+				   IPDEFTTL, 0, true, false, false) ||
+		    capture->length < sizeof(*header)) {
+			check(false, "emit an IPv4 identification test packet");
+			break;
+		}
+		header = (const struct iphdr *)capture->packet;
+		identification = ntohs(header->id);
+		if (i && (uint16_t)(previous + 1U) != identification)
+			sequential = false;
+		previous = identification;
+	}
+	check(!sequential, "randomize IPv4 identification values");
+
+done:
+	if (address_added)
+		(void)ipv4_address_delete(dev, local);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -257,6 +445,12 @@ int network_selftest_review_b6(void)
 	if (review_b6_ipv4_martian())
 		failed++;
 	if (review_b6_tcp_linger())
+		failed++;
+	if (review_b6_random_ports())
+		failed++;
+	if (review_b6_tcp_isn())
+		failed++;
+	if (review_b6_ipv4_identification())
 		failed++;
 	return failed ? EIO : 0;
 }

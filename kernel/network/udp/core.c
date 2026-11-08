@@ -34,12 +34,12 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/net/udp.h>
+#include<kernel/net/random.h>
 #include "udp-private.h"
 
 spinlock udp_table_lock=spinlock_initiator;
 udp_endpoint*udp_table[UDP_HASH_SIZE];
 udp_endpoint*udp_registry;
-uint16_t udp_next_ephemeral=UDP_EPHEMERAL_FIRST;
 
 unsigned udp_port_hash(in_port_t port){
 	return ntohs(port)&(UDP_HASH_SIZE-1U);
@@ -306,30 +306,27 @@ int udp_bind_port_locked(
 ){
 	in_port_t port=requested;
 	unsigned attempts=1;
+	uint16_t candidate = 0;
 	if(unlikely(endpoint->bound))RET(EINVAL);
 	if(!port){
 		attempts=UDP_EPHEMERAL_LAST-UDP_EPHEMERAL_FIRST+1U;
-		if(
-			udp_next_ephemeral<UDP_EPHEMERAL_FIRST||
-			udp_next_ephemeral>UDP_EPHEMERAL_LAST
-		)
-			udp_next_ephemeral=UDP_EPHEMERAL_FIRST;
+		candidate = net_random_range(UDP_EPHEMERAL_FIRST,
+					     UDP_EPHEMERAL_LAST);
 	}
 	while(attempts--){
-		uint16_t candidate;
 		bool conflict;
-		if(!port){
-			candidate=udp_next_ephemeral++;
-			if(udp_next_ephemeral>UDP_EPHEMERAL_LAST)
-				udp_next_ephemeral=UDP_EPHEMERAL_FIRST;
-			port=htons(candidate);
-		}
+		if (!port)
+			port = htons(candidate);
 		conflict=udp_bind_conflict_locked(
 			endpoint,address,port,effective_ifindex
 		);
 		if(!conflict)break;
 		if(requested)RET(EADDRINUSE);
 		port=0;
+		if (candidate == UDP_EPHEMERAL_LAST)
+			candidate = UDP_EPHEMERAL_FIRST;
+		else
+			candidate++;
 	}
 	if(!port)RET(EADDRINUSE);
 	endpoint->bind_address=*address;
