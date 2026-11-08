@@ -21,12 +21,29 @@ int acpi_dt_get_reg_by_name(const void*fdt,int node,const char*name,uint64_t*bas
 int acpi_dt_get_interrupt(const void*fdt,int node,size_t index,uint32_t*gsi,uint32_t*flags){(void)fdt;(void)node;(void)index;(void)gsi;(void)flags;return -1;}
 size_t acpi_dt_interrupt_count(const void*fdt,int node){(void)fdt;(void)node;return 0;}
 int acpi_dt_next_owned(acpi_dt_context*context,const driver_acpi_ops*ops,int after){(void)context;(void)ops;(void)after;return -1;}
+int dsdt_add_registers(aml_bytes*resources,const void*fdt,int node){(void)resources;(void)fdt;(void)node;return -1;}
+int dsdt_add_register_span(aml_bytes*resources,const void*fdt,int node){(void)resources;(void)fdt;(void)node;return -1;}
+int dsdt_add_interrupts(aml_bytes*resources,const void*fdt,int node){(void)resources;(void)fdt;(void)node;return -1;}
+bool dsdt_add_processor_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,size_t cluster,size_t seat){(void)body;(void)context;(void)cpu;(void)cluster;(void)seat;return false;}
+bool dsdt_add_container_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,uint32_t level,size_t cluster){(void)body;(void)context;(void)cpu;(void)level;(void)cluster;return false;}
 void dsdt_add_dependencies(aml_bytes*device,const char*const*paths,size_t count){(void)device;(void)paths;(void)count;}
 void dsdt_add_dependency(aml_bytes*device,const char*path){(void)device;(void)path;}
 void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node){(void)device;(void)fdt;(void)node;}
+void dsdt_add_coherency(aml_bytes*device,const void*fdt,int node){(void)device;(void)fdt;(void)node;}
 void dsdt_add_tree_compatible_id(aml_bytes*device){(void)device;}
 bool dsdt_add_gpio_property(aml_bytes*resources,aml_bytes*property,acpi_dt_context*context,int node,const char*name,const char*self,size_t index){(void)resources;(void)property;(void)context;(void)node;(void)name;(void)self;(void)index;return false;}
 int dsdt_add_dt_resources(aml_bytes*resources,const void*fdt,int node){(void)resources;(void)fdt;(void)node;return -1;}
 void dsdt_add_device_properties(aml_bytes*device,const void*fdt,int node){(void)device;(void)fdt;(void)node;}
+void dsdt_add_device_properties_ex(aml_bytes*device,const void*fdt,int node,const aml_bytes*extra,size_t extra_count){(void)device;(void)fdt;(void)node;(void)extra;(void)extra_count;}
+void dsdt_add_device_properties_full(aml_bytes*device,const void*fdt,int node,const aml_bytes*extra,size_t extra_count,const aml_bytes*children,size_t child_count){(void)device;(void)fdt;(void)node;(void)extra;(void)extra_count;(void)children;(void)child_count;}
+size_t dsdt_add_child_nodes(aml_bytes*device,aml_bytes*links,const void*fdt,int node){(void)device;(void)links;(void)fdt;(void)node;return 0;}
+bool dsdt_add_reference_property(aml_bytes*property,acpi_dt_context*context,int node,const char*name,const char*cells){(void)property;(void)context;(void)node;(void)name;(void)cells;return false;}
+bool dsdt_add_tree_property(aml_bytes*property,const void*fdt,int node,const char*name){(void)property;(void)fdt;(void)node;(void)name;return false;}
+bool dsdt_add_cells_property(aml_bytes*property,const void*fdt,int node,const char*name){(void)property;(void)fdt;(void)node;(void)name;return false;}
+void dsdt_add_compatible_ids(aml_bytes*device,const char*first){(void)device;(void)first;}
+void dsdt_add_tree_hardware_id(aml_bytes*device,acpi_dt_context*context){(void)device;(void)context;}
+void dsdt_add_tree_only_status(aml_bytes*device){(void)device;}
 bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,const char*name){(void)scope;(void)context;(void)node;(void)name;return false;}
+bool dsdt_add_serial_bus_controller(aml_bytes*scope,acpi_dt_context*context,int node,size_t index,const char*prefix,const char*shorter,const dsdt_serial_bus_part*parts,size_t part_count){(void)scope;(void)context;(void)node;(void)index;(void)prefix;(void)shorter;(void)parts;(void)part_count;return false;}
+void dsdt_report_serial_bus(const char*prefix,size_t found,size_t published){(void)prefix;(void)found;(void)published;}
 bool scmi_acpi_claim_mailbox(acpi_dt_context*context,int node){(void)context;(void)node;return false;}
