@@ -19,7 +19,7 @@ $(O)/utils/gen-symtab: $(TOPDIR)/utils/gen-symtab.c $(TOPDIR)/libc/crypt/crc32.c
 gen-symtab: $(O)/utils/gen-symtab
 
 symtab-layout-selftest: $(O)/utils/gen-symtab
-	@HOSTCC="$(HOSTCC)" OBJCOPY="$(OBJCOPY)" OBJDUMP="$(OBJDUMP)" NM="$(NM)" \
+	@HOSTCC="$(HOSTCC)" OBJCOPY="objcopy" OLD_CHECKER= \
 		sh $(TOPDIR)/utils/symtab-layout-selftest.sh $(TOPDIR) \
 		$(O)/symtab-layout-selftest $(O)/utils/gen-symtab
 

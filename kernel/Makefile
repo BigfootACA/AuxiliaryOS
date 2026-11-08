@@ -86,7 +86,7 @@ $(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a \
 		$(O)/kernel.a \
 		$(default-libs) \
 		-o $@
-	@NM="$(NM)" OBJDUMP="$(OBJDUMP)" $(TOPDIR)/utils/check-symtab-layout.sh \
+	@python3 $(TOPDIR)/utils/check-symtab-layout.py \
 		$(O)/kernel.thin.elf $@ $(O)/ksymtab.bin
 	@size $@
 
