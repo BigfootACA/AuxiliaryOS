@@ -104,8 +104,13 @@ int file_seek(file*fo,off_t off,int whence,off_t*pos){
 			break;
 		case SEEK_END:
 			r=file_get_size(fo,&size);
-			if(r==0&&size>INT64_MAX)r=EOVERFLOW;
-			else base=(off_t)size;
+			if(r==0){
+#if WORD_SIZE==8
+				if(size>INT64_MAX)r=EOVERFLOW;
+				else
+#endif
+				base=(off_t)size;
+			}
 			break;
 		default:
 			r=EINVAL;
