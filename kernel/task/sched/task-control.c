@@ -5,11 +5,27 @@
 #include<kernel/mm/vma.h>
 #include"handoff-private.h"
 
-static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
-	const task*caller=task_current();
+static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
+	memzero(out,sizeof(*out));
+	if(!caller)return;
+	*out=(task_ptrace_creds){.uid=caller->uid,.euid=caller->euid,
+		.gid=caller->gid,.egid=caller->egid,.tgid=caller->tgid,
+		.instance=caller->instance,.mm_id=caller->mm?caller->mm->id:0,
+		.effective=caller->cap_effective,.permitted=caller->cap_permitted,
+		.role=caller->aux_role,.valid=true};
+	strlcpy(out->unit,caller->aux_role_unit,sizeof(out->unit));
+}
+
+void task_ptrace_creds_current(task_ptrace_creds*out){
+	sched_lock_acquire();
+	ptrace_creds_locked(task_current(),out);
+	sched_lock_release();
+}
+
+static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
 	uid_t uid;
 	gid_t gid;
-	if(!target||!caller)return false;
+	if(!target||!caller||!caller->valid)return false;
 	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS)
 		return false;
 	if(mode==TASK_PTRACE_FSCREDS){
@@ -19,16 +35,28 @@ static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
 		uid=caller->uid;
 		gid=caller->gid;
 	}
-	if(target==caller||target->tgid==caller->tgid)return true;
+	bool privileged=(caller->effective&(1ULL<<NS_CAP_SYS_PTRACE))!=0;
+	if((target->instance==caller->instance||target->tgid==caller->tgid)&&
+		(!target->mm||target->mm->id==caller->mm_id))return true;
+	if(target->aux_role!=AUX_ROLE_NONE&&
+		(caller->role!=target->aux_role||
+		(target->aux_role==AUX_ROLE_SERVICE&&
+		strcmp(caller->unit,target->aux_role_unit))))return false;
 	if(target->uid!=uid||target->euid!=uid||target->suid!=uid||
 		target->gid!=gid||target->egid!=gid||target->sgid!=gid)
-		return task_capable(caller,NS_CAP_SYS_PTRACE);
+		return privileged;
 	if(target->mm&&__atomic_load_n(&target->mm->nondumpable,__ATOMIC_ACQUIRE))
-		return task_capable(caller,NS_CAP_SYS_PTRACE);
-	uint64_t caps=mode==TASK_PTRACE_FSCREDS?caller->cap_effective:caller->cap_permitted;
+		return privileged;
+	uint64_t caps=mode==TASK_PTRACE_FSCREDS?caller->effective:caller->permitted;
 	if(target->cap_permitted&~caps)
-		return task_capable(caller,NS_CAP_SYS_PTRACE);
+		return privileged;
 	return true;
+}
+
+static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
+	task_ptrace_creds caller;
+	ptrace_creds_locked(task_current(),&caller);
+	return ptrace_access_as_locked(target,mode,&caller);
 }
 
 bool task_ptrace_may_access(const task*target,task_ptrace_mode mode){
@@ -40,11 +68,17 @@ bool task_ptrace_may_access(const task*target,task_ptrace_mode mode){
 }
 
 int task_ptrace_mm_get(task*target,task_ptrace_mode mode,mm_struct**out){
+	task_ptrace_creds caller;
+	task_ptrace_creds_current(&caller);
+	return task_ptrace_mm_get_as(target,mode,&caller,out);
+}
+
+int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,const task_ptrace_creds*caller,mm_struct**out){
 	int result=0;
 	if(!target||!out)return EINVAL;
 	*out=NULL;
 	sched_lock_acquire();
-	if(!ptrace_may_access_locked(target,mode))result=EACCES;
+	if(!ptrace_access_as_locked(target,mode,caller))result=EACCES;
 	else if(!target->mm||target->mm_releasing||!(*out=mm_ref(target->mm)))
 		result=ESRCH;
 	sched_lock_release();

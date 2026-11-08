@@ -258,6 +258,7 @@ void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus){
 	read->pid=t->pid;
 	read->tgid=t->tgid;
 	read->ngroups=t->ngroups;
+	task_ptrace_creds_current(&read->ptrace);
 	for(uint32_t i=0;i<t->ngroups&&i<ARRAY_SIZE(read->groups);i++)read->groups[i]=t->groups[i];
 }
 

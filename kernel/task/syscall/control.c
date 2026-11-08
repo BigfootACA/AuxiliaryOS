@@ -168,6 +168,7 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 		case PR_GET_DUMPABLE:
 		case PR_SET_DUMPABLE:
 			if(option==PR_SET_DUMPABLE&&a1>1)return -EINVAL;
+			if(option==PR_SET_DUMPABLE&&a1&&t->aux_role!=AUX_ROLE_NONE)return -EPERM;
 			if(!t->mm)return -ESRCH;
 			if(option==PR_SET_DUMPABLE)__atomic_store_n(&t->mm->nondumpable,!a1,__ATOMIC_RELAXED);
 			else r=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);

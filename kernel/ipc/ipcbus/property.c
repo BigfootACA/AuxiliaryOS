@@ -39,6 +39,7 @@ static void property_read_work(work_struct*work);
 
 static bool same_read(const ipcbus_kread*a,const ipcbus_kread*b){
 	return a->uid==b->uid&&a->gid==b->gid&&a->pid==b->pid&&a->tgid==b->tgid&&
+		!memcmp(&a->ptrace,&b->ptrace,sizeof(a->ptrace))&&
 		a->bus==b->bus&&a->kernel==b->kernel&&a->ngroups==b->ngroups&&
 		!memcmp(a->groups,b->groups,sizeof(a->groups[0])*a->ngroups);
 }

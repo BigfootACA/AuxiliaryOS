@@ -572,6 +572,18 @@ size_t ipcbus_kcall_nfiles(const ipcbus_kcall*call){
 	return call?call->nfiles:0;
 }
 
+void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out){
+	*out=(ipcbus_kread){.kernel=true};
+	if(!call)return;
+	if(call->read){*out=*call->read;return;}
+	out->uid=call->who.uid;
+	out->gid=call->who.gid;
+	out->pid=call->who.pid;
+	out->tgid=call->who.tgid;
+	out->bus=call->who.bus;
+	out->kernel=!call->who.pid;
+}
+
 void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
 	if(uid)*uid=call->who.uid;
 	if(gid)*gid=call->who.gid;

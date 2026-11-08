@@ -26,6 +26,7 @@
 #include<kernel/storage/mtd.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/pid.h>
 #include<kernel/usb/usb.h>
@@ -1535,6 +1536,10 @@ static int task_method_identity(const char*path,const char*name,
 	int32_t status=0;
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
+	ipcbus_kread read={.uid=uid,.pid=pid,.tgid=pid,.bus=bus,.kernel=!pid};
+	read.ptrace=(task_ptrace_creds){.uid=uid,.euid=uid,.tgid=pid,
+		.effective=uid?0:NS_CAP_FULL,.permitted=uid?0:NS_CAP_FULL,.valid=true};
+	kc.read=&read;
 	kc.who.uid=uid;
 	kc.who.bus=bus;
 	kc.who.pid=kc.who.tgid=pid;

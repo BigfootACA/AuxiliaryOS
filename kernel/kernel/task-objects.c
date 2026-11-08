@@ -131,22 +131,11 @@ static const char*task_state_string(task_state state){
  * in a different, more privileged address space.
  */
 static mm_struct*task_access_mm(const ipcbus_kread*read,task*t,int*r){
-	mm_struct*mm;
-	bool current,may,dumpable,privileged;
+	mm_struct*mm=NULL;
 	if(r)*r=0;
-	if(!(mm=task_mm_ref(t)))return NULL;
-	privileged=!read||read->kernel||!read->uid;
-	sched_lock_acquire();
-	current=t->mm==mm;
-	may=privileged||task_may_read(t,read->uid);
-	dumpable=privileged||!__atomic_load_n(&mm->nondumpable,
-		__ATOMIC_RELAXED);
-	sched_lock_release();
-	if(!current||!may||!dumpable){
-		mm_unref(mm);
-		if(r)*r=current?EACCES:ESTALE;
-		return NULL;
-	}
+	if(!read||read->kernel)return task_mm_ref(t);
+	int result=task_ptrace_mm_get_as(t,TASK_PTRACE_REALCREDS,&read->ptrace,&mm);
+	if(r)*r=result;
 	return mm;
 }
 
@@ -485,13 +474,17 @@ static int task_property_read(
 		case TASK_PROP_MAPS:r=task_write_maps(w,t,read);break;
 		case TASK_PROP_MOUNTS:r=task_write_mounts(w,t);break;
 		case TASK_PROP_REGISTERS:{
+			mm_struct*mm=NULL;
+			if(read&&!read->kernel){
+				mm=task_access_mm(read,t,&r);
+				if(!mm){r=r?:ESRCH;break;}
+			}
 			task_state state;
-			mm_struct*mm;
 			sched_lock_acquire();
 			state=t->state;
 			sched_lock_release();
-			if(state!=TASK_STOPPED){r=EBUSY;break;}
-			if(!(mm=task_access_mm(read,t,&r))){r=r?:ESRCH;break;}
+			if(state!=TASK_STOPPED){mm_unref(mm);r=EBUSY;break;}
+			if(!mm&&!(mm=task_access_mm(read,t,&r))){r=r?:ESRCH;break;}
 			r=task_write_registers(w,t);
 			if(!r&&!task_mm_current(t,mm))r=ESTALE;
 			mm_unref(mm);
@@ -561,10 +554,7 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 			return -EINVAL;
 	}
 	ipcbus_kread read={0};
-	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
-	ipcbus_kcall_creds(call,&read.uid,&read.gid);
-	read.kernel=!read.pid;
-	read.bus=ipcbus_kcall_bus(call);
+	ipcbus_kcall_read(call,&read);
 	pid_namespace*ns=NULL;
 	int r=task_read_namespace(&read,&ns);
 	if(r)return -r;
@@ -603,13 +593,13 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 		}
 		free(bytes);
 	}else if(!strcmp(property,"Registers")){
-		mm_struct*mm;
+		mm_struct*mm=task_access_mm(&read,t,&r);
 		task_state state;
+		if(!mm){r=r?:ESRCH;goto out;}
 		sched_lock_acquire();
 		state=t->state;
 		sched_lock_release();
 		if(state!=TASK_STOPPED)r=EBUSY;
-		else if(!(mm=task_access_mm(&read,t,&r)))r=r?:ESRCH;
 		else{
 			ipcbus_writer w;
 			ipcbus_writer_init(&w,NULL,0);
@@ -618,8 +608,8 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 				else r=ESTALE;
 			}
 			ipcbus_writer_fini(&w);
-			mm_unref(mm);
 		}
+		mm_unref(mm);
 	}else r=ENOENT;
 out:
 	task_put(t);
@@ -646,9 +636,7 @@ static int task_read_memory_method(ipcbus_kcall*call,void*data){
 			return -EINVAL;
 	}
 	ipcbus_kread read={0};
-	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
-	ipcbus_kcall_creds(call,&read.uid,&read.gid);
-	read.kernel=!read.pid;
+	ipcbus_kcall_read(call,&read);
 	pid_namespace*ns=NULL;
 	int r=task_read_namespace(&read,&ns);
 	if(r)return -r;

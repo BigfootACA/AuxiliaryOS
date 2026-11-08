@@ -251,6 +251,7 @@ int user_task_entry(void*arg){
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
 	exec_role_install(t);
+	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	t->mm=mm;
 	old_environ=t->environ;
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
@@ -344,6 +345,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
 	exec_role_install(t);
+	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	old=t->mm;
 	t->mm=mm;
 	oldname=t->name;

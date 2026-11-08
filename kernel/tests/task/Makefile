@@ -127,3 +127,4 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-async-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-batch-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-eltorito-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/role-ptrace-selftest.c.o

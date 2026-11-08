@@ -59,6 +59,8 @@ void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_a
 	t->aux_role_grant_admin = role == AUX_ROLE_SERVICE && grant_admin;
 	strlcpy(t->aux_role_unit, role == AUX_ROLE_SERVICE && unit ? unit : "",
 		sizeof(t->aux_role_unit));
+	if (role != AUX_ROLE_NONE && t->mm)
+		__atomic_store_n(&t->mm->nondumpable, true, __ATOMIC_RELEASE);
 }
 
 bool task_in_group(const task*t,gid_t gid){

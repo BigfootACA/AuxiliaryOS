@@ -21,6 +21,7 @@
  */
 #ifndef _KERNEL_IPC_IPCBUS_H
 #define _KERNEL_IPC_IPCBUS_H
+#include<kernel/task/ptrace.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<sys/types.h>
@@ -87,6 +88,7 @@ typedef struct ipcbus_kread{
 	gid_t groups[32];
 	uint64_t bus;
 	bool kernel;
+	task_ptrace_creds ptrace;
 }ipcbus_kread;
 typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,const ipcbus_kread*read,void*priv);
 
@@ -232,6 +234,7 @@ typedef struct ipcbus_kshm{
 extern int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out);
 // the caller's effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
+extern void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out);
 // the caller's address space, NULL for kernel code
 struct mm_struct;
 extern struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call);

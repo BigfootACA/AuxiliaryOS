@@ -4,6 +4,7 @@
 
 #include<kernel/task/task.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/ptrace.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -116,6 +117,9 @@ typedef enum task_ptrace_mode{
 }task_ptrace_mode;
 extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
+extern void task_ptrace_creds_current(task_ptrace_creds*out);
+extern int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,
+	const task_ptrace_creds*caller,struct mm_struct**out);
 extern uint64_t task_runtime_milliseconds(task*t);
 extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
 extern bool task_is_single_threaded(task*t);

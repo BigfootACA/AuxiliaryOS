@@ -113,7 +113,7 @@ static void*fork_dump_test(void*userdata){
 	return NULL;
 }
 
-static bool fork_dump_inherited(int bus){
+static bool fork_dump_inherited_inner(int bus){
 	int fds[2],error;
 	pthread_t worker;
 	dump_test t={0};
@@ -125,6 +125,21 @@ static bool fork_dump_inherited(int bus){
 	close(fds[1]);
 	if(!r)pthread_join(worker,NULL);
 	close(fds[0]);return !r&&protected&&t.ok;
+}
+
+static bool fork_dump_inherited(int bus){
+	(void)bus;
+	int status;
+	pid_t child=fork();
+	if(!child){
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0UL,0UL,0UL))_exit(1);
+		int client=ipcbus_create();
+		bool good=client>=0&&fork_dump_inherited_inner(client);
+		if(client>=0)ipcbus_destroy(client);
+		_exit(good?0:2);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
 static void event(int bus,int handle,const ipcbus_message*m,void*userdata){
