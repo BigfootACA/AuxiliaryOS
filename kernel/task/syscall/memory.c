@@ -13,6 +13,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/tmpfs.h>
 
 extern void mm_vma_test_note_area_access(mm_struct*mm);
 
@@ -71,7 +72,13 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	bool reserved=false;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0)return -EINVAL;
-	if(has_bit(flags,MAP_ANONYMOUS))vmflags|=VM_ANON;
+	if(has_bit(flags,MAP_ANONYMOUS)){
+		vmflags|=VM_ANON;
+		off=0;
+		if(has_bit(flags,MAP_SHARED)&&
+			(r=tmpfs_create_anon_file((size_t)len,&backing))!=0)
+			return -r;
+	}
 	else{
 		if(!(backing=fd_get((int)fd)))return -EBADF;
 		if(backing->type==FILE_FOLDER){

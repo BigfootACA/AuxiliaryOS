@@ -83,6 +83,7 @@ extern void test_swap_remap_and_rollback(void);
 extern void test_usage(void);
 extern void test_user_fault_paths(void);
 extern void test_brk_no_replace(void);
+extern void test_shared_anon_fork(void);
 extern void test_vma_area_lock_lifetime(void);
 extern void mm_user_fault_test_force_retries(bool enable);
 extern void mm_user_fault_test_force_oom(bool enable);

@@ -436,3 +436,39 @@ static fs_driver devtmpfs_driver={
 
 REGISTER_FILESYSTEM_DRIVER(tmpfs_driver);
 REGISTER_FILESYSTEM_DRIVER(devtmpfs_driver);
+
+int tmpfs_create_anon_file(size_t size,file**out){
+	filesystem*fs;
+	file*root=NULL,*fo=NULL;
+	int r;
+	if(unlikely(!out||!size||size>SIZE_MAX-(PAGE_SIZE-1)))RET(EINVAL);
+	*out=NULL;
+	size=round_up(size,PAGE_SIZE);
+	if(unlikely(!(fs=filesystem_new())))return ENOMEM;
+	fs->anonymous=true;
+	fs->drv=&tmpfs_driver;
+	strlcpy(fs->name,"tmpfs",sizeof(fs->name));
+	if(unlikely(!(root=file_new()))){
+		filesystem_unref(fs);
+		RET(ENOMEM);
+	}
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->mode=0700;
+	root->flags=FILE_READ|FILE_WRITE;
+	if((r=tmpfs_mount(fs,root)))goto fail;
+	if((r=tmpfs_create(
+		root,&fo,"anonymous",FILE_READ|FILE_WRITE,0600
+	)))goto fail;
+	fo->flags=FILE_READ|FILE_WRITE;
+	if((r=tmpfs_truncate(fo,size)))goto fail;
+	file_unref(root);
+	filesystem_unref(fs);
+	*out=fo;
+	return 0;
+fail:
+	if(fo)file_unref(fo);
+	if(root)file_unref(root);
+	filesystem_unref(fs);
+	return r;
+}

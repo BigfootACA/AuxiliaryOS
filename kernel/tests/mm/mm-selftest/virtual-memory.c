@@ -416,6 +416,57 @@ void test_brk_no_replace(void){
 	if(mm)mm_unref(mm);
 }
 
+void test_shared_anon_fork(void){
+	task*current=task_current();
+	mm_struct*parent=NULL,*child=NULL,*saved=NULL;
+	uintn_t base=0x3f000000;
+	uint32_t parent_value=0x12345678,child_value=0x87654321,readback=0;
+	intn_t result;
+	int error;
+	bool attached=false;
+	if(!current||!(parent=mm_new())){
+		check(false,"create an address space for shared anonymous mapping");
+		goto out;
+	}
+	saved=current->mm;
+	current->mm=mm_ref(parent);
+	attached=true;
+	result=syscall_dispatch(
+		SYS_mmap,base,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_FIXED|MAP_SHARED|MAP_ANONYMOUS,0,0
+	);
+	check(result==(intn_t)base,"map shared anonymous memory at a fixed address");
+	if(result!=(intn_t)base)goto out;
+	child=mm_clone(parent);
+	check(child!=NULL,"clone shared anonymous memory before first touch");
+	if(!child)goto out;
+	error=mm_write_user(parent,base,&parent_value,sizeof(parent_value));
+	check(!error,"write the shared anonymous page after clone");
+	if(error)goto out;
+	error=mm_copy_from_user(child,&readback,base,sizeof(readback));
+	check(
+		!error&&readback==parent_value,
+		"the child sees a shared anonymous page first touched by its parent"
+	);
+	if(error||readback!=parent_value)goto out;
+	error=mm_write_user(child,base,&child_value,sizeof(child_value));
+	check(!error,"write the shared anonymous page from the child");
+	if(error)goto out;
+	readback=0;
+	error=mm_copy_from_user(parent,&readback,base,sizeof(readback));
+	check(
+		!error&&readback==child_value,
+		"the parent sees child writes to a shared anonymous page"
+	);
+	out:
+	if(attached){
+		current->mm=saved;
+		mm_unref(parent);
+	}
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;
