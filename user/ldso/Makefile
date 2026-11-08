@@ -19,7 +19,7 @@ ldso-text-segment := 0x20000000
 else
 ldso-text-segment := 0x20000000
 endif
-ifneq ($(filter arm64 x86_64 riscv64 riscv32,$(ARCH)),)
+ifneq ($(filter arm arm64 x86_64 riscv64 riscv32,$(ARCH)),)
 ifeq ($(cc-family),clang)
 ldso-address-flags := -Wl,--image-base=$(ldso-text-segment)
 else
