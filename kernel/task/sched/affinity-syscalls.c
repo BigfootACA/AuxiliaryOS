@@ -14,12 +14,13 @@
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/numa.h>
+#include<kernel/ns/pid.h>
 #include<kernel/soc/cpu.h>
 
 static int target_task(pid_t pid,task**out){
 	task*current=task_current();
 	if(!out)return EINVAL;
-	*out=pid?task_find_get(pid):task_get(current);
+	*out=pid?task_find_vpid_get(pid):task_get(current);
 	if(!*out)return ESRCH;
 	if((*out)->euid!=current->euid&&current->euid){
 		task_put(*out);

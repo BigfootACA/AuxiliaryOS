@@ -13,6 +13,7 @@ struct task;
 
 /* Install a pidfd for t and take the caller's task reference. */
 extern int pidfd_create(struct task*t,int*out);
+extern struct file*pidfd_file_new(struct task*t);
 extern bool pidfd_is_file(const struct file*fo);
 /* Referenced task pinned by a pidfd, or NULL for another descriptor type. */
 extern struct task*pidfd_get_task(struct file*fo);

@@ -20,6 +20,7 @@
 #include<sys/wait.h>
 #include<context.h>
 #include"../task.h"
+#include<kernel/ns/pid.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
@@ -135,8 +136,10 @@ static mm_struct*current_mm(void){
 static task*target_task(uintn_t pid){
 	task*cur=task_current();
 	if(!cur)return NULL;
-	if(pid==0||pid==(uintn_t)cur->pid||pid==(uintn_t)cur->tgid)return cur;
-	return task_find_get((pid_t)pid);
+	if(!pid)return cur;
+	task*target=task_find_vpid_get(pid);
+	if(target==cur)task_put(target);
+	return target;
 }
 
 static bool policy_supported(int policy){
@@ -507,7 +510,7 @@ static intn_t sys_pidfd_open(
 	int fd,r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)pid<=0||flags)return -EINVAL;
-	if(!(t=task_find_get((pid_t)pid)))return -ESRCH;
+	if(!(t=task_find_vpid_get(pid)))return -ESRCH;
 	if((r=pidfd_create(t,&fd))!=0)return -r;
 	return fd;
 }
@@ -582,7 +585,6 @@ static intn_t sys_clone3(
 	uint64_t flags;
 	uintn_t stack;
 	intn_t r;
-	int fd;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(size<CLONE_ARGS_SIZE_VER0||size>PAGE_SIZE)return -EINVAL;
@@ -601,15 +603,9 @@ static intn_t sys_clone3(
 	r=task_clone(
 		flags,stack,
 		(uintn_t)args.parent_tid,(uintn_t)args.tls,
-		(uintn_t)args.child_tid,(uintn_t)args.exit_signal
+		(uintn_t)args.child_tid,(uintn_t)args.exit_signal,
+		(args.flags&CLONE_PIDFD)?(uintn_t)args.pidfd:0
 	);
-	if(r<0)return r;
-	if(args.flags&CLONE_PIDFD){
-		task*child=task_find_get((pid_t)r);
-		if(!child||pidfd_create(child,&fd)!=0)return r;
-		if(mm_copy_to_user(mm,(uintn_t)args.pidfd,&fd,sizeof(fd)))
-			return -EFAULT;
-	}
 	return r;
 }
 
@@ -627,7 +623,7 @@ static intn_t process_vm_copy(
 	if(flags)return -EINVAL;
 	if(liovcnt>1024||riovcnt>1024)return -EINVAL;
 	if(!liovcnt||!riovcnt)return 0;
-	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	if(!(target=task_find_vpid_get(pid)))return -ESRCH;
 	int access=task_ptrace_mm_get(target,TASK_PTRACE_REALCREDS,&remote_mm);
 	if(access){result=access==EACCES?-EPERM:-access;goto done;}
 	if(!(local=malloc(liovcnt*sizeof(*local)))||

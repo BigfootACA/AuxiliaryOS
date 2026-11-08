@@ -12,16 +12,16 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/ns/capable.h>
+#include<kernel/ns/pid.h>
 #include<sys/resource.h>
 
 static task*priority_target(uintn_t who,bool*held){
 	task*current=task_current();
 	*held=false;
 	if(!current)return NULL;
-	if(who==0||who==(uintn_t)current->pid||who==(uintn_t)current->tgid)
-		return current;
+	if(!who)return current;
 	*held=true;
-	return task_find_get((pid_t)who);
+	return task_find_vpid_get(who);
 }
 
 static intn_t sys_getpriority(

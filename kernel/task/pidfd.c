@@ -44,22 +44,21 @@ static const file_operations pidfd_ops={
 	.poll=pidfd_poll,
 };
 
-int pidfd_create(task*t,int*out){
+file*pidfd_file_new(task*t){
 	pidfd*p;
 	file*fo;
-	int fd;
-	if(!out||!t){
+	if(!t){
 		task_put(t);
-		RET(EINVAL);
+		EPRET(EINVAL);
 	}
 	if(!(p=zalloc(sizeof(*p)))){
 		task_put(t);
-		RET(ENOMEM);
+		EPRET(ENOMEM);
 	}
 	if(!(fo=file_new())){
 		task_put(t);
 		free(p);
-		RET(ENOMEM);
+		EPRET(ENOMEM);
 	}
 	p->tsk=t;
 	fo->private=p;
@@ -68,6 +67,14 @@ int pidfd_create(task*t,int*out){
 	fo->mode=S_IRUSR;
 	fo->flags=FILE_READ;
 	strlcpy(fo->name,"anon_inode:[pidfd]",sizeof(fo->name));
+	return fo;
+}
+
+int pidfd_create(task*t,int*out){
+	if(!out){task_put(t);RET(EINVAL);}
+	file*fo=pidfd_file_new(t);
+	int fd;
+	if(!fo)return errno?:ENOMEM;
 	if((fd=fd_install(fo,0,FD_CLOEXEC))<0){
 		file_unref(fo);
 		return -fd;

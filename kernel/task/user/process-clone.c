@@ -9,6 +9,8 @@
 #include<kernel/ns/capable.h>
 #include<kernel/task/fs.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/pidfd.h>
+#include<fcntl.h>
 #include<kernel/mm/mempolicy.h>
 
 /*
@@ -59,9 +61,10 @@ static int clone_write_tid(mm_struct*mm,uintn_t at,pid_t pid){
 
 intn_t task_clone(
 	uintn_t flags,uintn_t stack,uintn_t parent_tid,
-	uintn_t tls,uintn_t child_tid,uintn_t exit_signal
+	uintn_t tls,uintn_t child_tid,uintn_t exit_signal,uintn_t pidfd_at
 ){
-	int r;
+	int r,pidfd=-1;
+	file*pidfile=NULL;
 	char*cmdline;
 	task_environment*environ;
 	pid_t pid,tgid,reported;
@@ -242,6 +245,11 @@ intn_t task_clone(
 		r=clone_write_tid(child->mm,child_tid,reported);
 		if(unlikely(r!=0))goto fail;
 	}
+	if(pidfd_at){
+		if(!(pidfile=pidfd_file_new(task_get(child)))){r=errno?:ENOMEM;goto fail;}
+		if((pidfd=fd_reserve(0))<0){r=-pidfd;goto fail;}
+		if((r=clone_write_tid(parent->mm,pidfd_at,pidfd))!=0)goto fail;
+	}
 	// in its parent's control group, before it can run and fork in turn
 	cgroup_task_fork(child,parent,&forked);
 	// held over the start, for the look at its group once it runs
@@ -251,6 +259,12 @@ intn_t task_clone(
 		cgroup_forked_release(&forked);
 		r=-r;
 		goto fail;
+	}
+	if(pidfile){
+		int installed=fd_install_reserved(pidfd,pidfile,FD_CLOEXEC);
+		if(WARN_ON(installed<0)){fd_unreserve(pidfd);file_unref(pidfile);}
+		pidfile=NULL;
+		pidfd=-1;
 	}
 	if(held){
 		cgroup_task_started(held,parent,&forked);
@@ -269,6 +283,8 @@ intn_t task_clone(
 	);
 	return (intn_t)reported;
 fail:
+	if(pidfd>=0)fd_unreserve(pidfd);
+	if(pidfile)file_unref(pidfile);
 	if(mm)mm_unref(mm);
 	free(cmdline);
 	task_environment_put(environ);
@@ -277,5 +293,5 @@ fail:
 }
 
 intn_t task_fork(void){
-	return task_clone(0,0,0,0,0,SIGCHLD);
+	return task_clone(0,0,0,0,0,SIGCHLD,0);
 }

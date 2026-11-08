@@ -19,6 +19,7 @@
 #include<kernel/mm/mempolicy.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/ns/capable.h>
+#include<kernel/ns/pid.h>
 #include<kernel/task/task-api.h>
 
 static bool privileged(void){
@@ -46,7 +47,7 @@ static int target_mm(pid_t pid,mm_struct**out,nodemask_t*memory){
 		*out=mm_ref(t->mm);
 		return *out?0:EINVAL;
 	}
-	if(!(t=task_find_get(pid)))RET(ESRCH);
+	if(!(t=task_find_vpid_get(pid)))RET(ESRCH);
 	int access=task_ptrace_mm_get(t,TASK_PTRACE_REALCREDS,out);
 	if(access){
 		task_put(t);

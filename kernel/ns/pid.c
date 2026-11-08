@@ -196,6 +196,16 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 	return 0;
 }
 
+task*task_find_vpid_get(uintn_t nr){
+	pid_namespace*active;
+	task*found;
+	if(!nr||nr>INT32_MAX)return NULL;
+	active=pid_ns_active_get(task_current());
+	found=task_find_ns_get(active,(uint32_t)nr,true);
+	pid_ns_put(active);
+	return found;
+}
+
 task*task_find_ns_get(pid_namespace*ns,uint32_t nr,bool thread){
 	list*l;
 	task*found=NULL;

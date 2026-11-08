@@ -19,6 +19,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/pid.h>
 #include<kernel/fs/filesystem.h>
 #if defined(__aarch64__)
 #include<platform.h>
@@ -267,7 +268,7 @@ static intn_t sys_prlimit64(uintn_t pid,uintn_t resource,uintn_t new_limit,uintn
 	(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	if(!pid)target=task_get(t);
-	else if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	else if(!(target=task_find_vpid_get(pid)))return -ESRCH;
 	if(target!=t&&target->tgid!=t->tgid&&!may_prlimit(t,target))r=EPERM;
 	else if(new_limit&&mm_copy_from_user(t->mm,&in,new_limit,sizeof(in)))r=EFAULT;
 	else r=do_prlimit(target,(unsigned)resource,new_limit?&in:NULL,&out);
