@@ -11,6 +11,7 @@ target-kernel-tests-network += $(O)/kernel/tests/network/wireless-peer.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/wireless-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/wireless-crypto-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/crypto-ce-selftest.c.o
+target-kernel-tests-network += $(O)/kernel/tests/network/af-alg-lock-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/sae-crypto-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/pmf-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/rsn-selftest.c.o

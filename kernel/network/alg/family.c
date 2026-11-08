@@ -10,10 +10,12 @@
 #include<kernel/net/socket.h>
 #include<kernel/crypt/hash.h>
 #include<kernel/core/log.h>
+#include<kernel/task/sync.h>
 
 #define ALG_MAX_INPUT (1U<<20)
 
 typedef struct alg_state{
+	mutex lock;
 	char type[15],name[65];
 	crypto_algorithm algorithm;
 	uint8_t*key,*input,*output;
@@ -80,77 +82,99 @@ static int alg_release(socket*s){
 static int alg_bind(socket*s,const socket_address*address){
 	alg_state*a=s?s->private:NULL;const struct sockaddr_alg*sa;
 	size_t type_len,name_len;
+	int ret=0;
 	if(!a||!address||address->length<sizeof(struct sockaddr_alg))return EINVAL;
+	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
 	sa=(const void*)address->data;
-	if(sa->salg_family!=AF_ALG)return EAFNOSUPPORT;
+	if(sa->salg_family!=AF_ALG){ret=EAFNOSUPPORT;goto done;}
 	type_len=strnlen((const char*)sa->salg_type,sizeof(sa->salg_type));
 	name_len=strnlen((const char*)sa->salg_name,sizeof(sa->salg_name));
-	if(type_len>=sizeof(a->type)||name_len>=sizeof(a->name))return EINVAL;
+	if(type_len>=sizeof(a->type)||name_len>=sizeof(a->name)){ret=EINVAL;goto done;}
 	memcpy(a->type,sa->salg_type,type_len);a->type[type_len]=0;
 	memcpy(a->name,sa->salg_name,name_len);a->name[name_len]=0;
 	if(!strcmp(a->type,"hash"))a->algorithm=alg_hash(a->name);
 	else if(!strcmp(a->type,"skcipher")||!strcmp(a->type,"aead"))a->algorithm=alg_cipher(a->name);
-	else return EOPNOTSUPP;
-	if(a->algorithm==CRYPTO_ALGORITHM_INVALID)return ENOENT;
+	else{ret=EOPNOTSUPP;goto done;}
+	if(a->algorithm==CRYPTO_ALGORITHM_INVALID){ret=ENOENT;goto done;}
 	if(!strcmp(a->type,"aead")&&a->algorithm!=CRYPTO_ALGORITHM_AES_GCM&&
-		a->algorithm!=CRYPTO_ALGORITHM_AES_CCM)return ENOENT;
+		a->algorithm!=CRYPTO_ALGORITHM_AES_CCM){ret=ENOENT;goto done;}
 	if(!strcmp(a->type,"skcipher")&&(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||
-		a->algorithm==CRYPTO_ALGORITHM_AES_CCM||a->algorithm==CRYPTO_ALGORITHM_AES_CMAC))return ENOENT;
+		a->algorithm==CRYPTO_ALGORITHM_AES_CCM||a->algorithm==CRYPTO_ALGORITHM_AES_CMAC)){ret=ENOENT;goto done;}
+	spinlock_lock(&s->lock);
 	s->state=SOCKET_CONNECTED;
-	return 0;
+	spinlock_unlock(&s->lock);
+	done:
+	mutex_unlock(&a->lock);
+	return ret;
 }
 
 static int alg_setsockopt(socket*s,int level,int option,const socket_buffer*v){
-	alg_state*a=s?s->private:NULL;uint8_t*key;uint32_t size;
+	alg_state*a=s?s->private:NULL;uint8_t*key;uint32_t size;int ret=0;
 	if(!a||level!=SOL_ALG)return ENOPROTOOPT;
+	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
 	if(option==ALG_SET_KEY){
-		if(!v||!v->length||v->length>ALG_MAX_INPUT)return EINVAL;
-		if(!(key=malloc(v->length)))return ENOMEM;
-		if(socket_buffer_read(v,0,key,v->length)){crypto_memzero(key,v->length);free(key);return EFAULT;}
+		if(!v||!v->length||v->length>ALG_MAX_INPUT){ret=EINVAL;goto done;}
+		if(!(key=malloc(v->length))){ret=ENOMEM;goto done;}
+		if(socket_buffer_read(v,0,key,v->length)){crypto_memzero(key,v->length);free(key);ret=EFAULT;goto done;}
 		crypto_memzero(a->key,a->key_len);free(a->key);a->key=key;a->key_len=v->length;
-		return 0;
+		goto done;
 	}
 	if(option==ALG_SET_AEAD_AUTHSIZE){
-		if(strcmp(a->type,"aead")||!v)return EINVAL;
+		if(strcmp(a->type,"aead")||!v){ret=EINVAL;goto done;}
 		size=v->length;
-		if(size!=4&&size!=8&&size!=12&&size!=13&&size!=14&&size!=15&&size!=16)return EINVAL;
-		if(a->algorithm==CRYPTO_ALGORITHM_AES_CCM&&(size&1))return EINVAL;
+		if(size!=4&&size!=8&&size!=12&&size!=13&&size!=14&&size!=15&&size!=16){ret=EINVAL;goto done;}
+		if(a->algorithm==CRYPTO_ALGORITHM_AES_CCM&&(size&1)){ret=EINVAL;goto done;}
 		a->auth_size=size;
-		return 0;
+		goto done;
 	}
-	if(!v||v->length!=sizeof(size))return EINVAL;
-	if(socket_buffer_read(v,0,&size,sizeof(size)))return EFAULT;
+	if(!v||v->length!=sizeof(size)){ret=EINVAL;goto done;}
+	if(socket_buffer_read(v,0,&size,sizeof(size))){ret=EFAULT;goto done;}
 	if(option==ALG_SET_AEAD_ASSOCLEN){
-		if(size>ALG_MAX_INPUT)return E2BIG;
-		a->assoc_len=size;return 0;
+		if(size>ALG_MAX_INPUT){ret=E2BIG;goto done;}
+		a->assoc_len=size;goto done;
 	}
-	return EOPNOTSUPP;
+	ret=EOPNOTSUPP;
+	done:
+	mutex_unlock(&a->lock);
+	return ret;
 }
 
 static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
-	alg_state*src=s?s->private:NULL,*dst;
+	alg_state*src=s?s->private:NULL,*dst=NULL;int ret=0;
 	(void)flags;(void)peer;
-	if(!src||!c||s->state!=SOCKET_CONNECTED)return EINVAL;
-	if(!(dst=zalloc(sizeof(*dst))))return ENOMEM;
+	if(!src||!c)return EINVAL;
+	if((ret=mutex_lock_uninterruptible(&src->lock)))return ret;
+	spinlock_lock(&s->lock);
+	if(s->state!=SOCKET_CONNECTED)ret=EINVAL;
+	spinlock_unlock(&s->lock);
+	if(ret)goto done;
+	if(!(dst=zalloc(sizeof(*dst)))){ret=ENOMEM;goto done;}
+	memcpy(dst,src,sizeof(*dst));
+	mutex_init(&dst->lock,"af-alg");
 	c->private=dst;
-	memcpy(dst,src,sizeof(*dst));dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
+	dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
 	dst->output_len=dst->output_pos=0;
 	dst->key_len=dst->input_len=0;
 	if(src->key_len){
-		if(!(dst->key=malloc(src->key_len))){free(dst);c->private=NULL;return ENOMEM;}
+		if(!(dst->key=malloc(src->key_len))){ret=ENOMEM;goto fail;}
 		memcpy(dst->key,src->key,src->key_len);
 		dst->key_len=src->key_len;
 	}
 	if(src->input_len){
-		if(!(dst->input=malloc(src->input_len))){alg_release(c);c->private=NULL;return ENOMEM;}
+		if(!(dst->input=malloc(src->input_len))){ret=ENOMEM;goto fail;}
 		memcpy(dst->input,src->input,src->input_len);
 		dst->input_len=src->input_len;
 	}
 	if(src->hash){
 		dst->hash=crypto_hash_clone(src->hash);
-		if(!dst->hash){alg_release(c);c->private=NULL;return ENOMEM;}
+		if(!dst->hash){ret=ENOMEM;goto fail;}
 	}
-	return 0;
+	goto done;
+	fail:
+	alg_release(c);
+	done:
+	mutex_unlock(&src->lock);
+	return ret;
 }
 
 static int alg_cmsg(const socket_message*m,alg_state*a){
@@ -284,11 +308,12 @@ static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
 static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
 	alg_state*a=s?s->private:NULL;uint8_t*in=NULL;size_t n=m?m->length:0;int ret;
 	if(!a||!m)return EINVAL;
-	if((ret=alg_cmsg(m,a)))return ret;
-	if(!n&&!a->input_len&&!strcmp(a->type,"skcipher")){if(sent)*sent=0;return 0;}
-	if(n>ALG_MAX_INPUT)return E2BIG;
-	if(n&&!(in=malloc(n)))return ENOMEM;
-	if(n&&socket_message_read(m,0,in,n)){crypto_memzero(in,n);free(in);return EFAULT;}
+	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
+	if((ret=alg_cmsg(m,a)))goto done;
+	if(!n&&!a->input_len&&!strcmp(a->type,"skcipher")){if(sent)*sent=0;goto done;}
+	if(n>ALG_MAX_INPUT){ret=E2BIG;goto done;}
+	if(n&&!(in=malloc(n))){ret=ENOMEM;goto done;}
+	if(n&&socket_message_read(m,0,in,n)){crypto_memzero(in,n);free(in);ret=EFAULT;goto done;}
 	if(alg_is_hash(a))ret=alg_hash_send(a,in,n,has_bit(m->flags,MSG_MORE));
 	else if(has_bit(m->flags,MSG_MORE)){ret=alg_append(a,in,n);}
 	else{
@@ -302,25 +327,32 @@ static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
 		}
 	}
 	crypto_memzero(in,n);
-	free(in);if(!ret&&sent)*sent=n;return ret;
+	free(in);if(!ret&&sent)*sent=n;
+	done:
+	mutex_unlock(&a->lock);
+	return ret;
 }
 
 static int alg_recvmsg(socket*s,socket_message*m,size_t*received){
-	alg_state*a=s?s->private:NULL;size_t n;
-	if(a&&a->pending_error){int ret=a->pending_error;a->pending_error=0;return ret;}
-	if(a&&alg_is_hash(a)&&!a->final){
+	alg_state*a=s?s->private:NULL;size_t n;int ret=0;
+	if(!a)return EAGAIN;
+	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
+	if(a->pending_error){ret=a->pending_error;a->pending_error=0;goto done;}
+	if(alg_is_hash(a)&&!a->final){
 		int r=alg_hash_send(a,NULL,0,false);
-		if(r)return r;
+		if(r){ret=r;goto done;}
 	}
-	if(!a||!m||!a->output||a->output_pos>=a->output_len)return EAGAIN;
+	if(!m||!a->output||a->output_pos>=a->output_len){ret=EAGAIN;goto done;}
 	n=MIN(m->length,a->output_len-a->output_pos);
-	if(socket_message_write(m,0,a->output+a->output_pos,n))return EFAULT;
+	if(socket_message_write(m,0,a->output+a->output_pos,n)){ret=EFAULT;goto done;}
 	a->output_pos+=n;if(alg_is_hash(a)||a->output_pos==a->output_len){
 		crypto_memzero(a->output,a->output_len);free(a->output);a->output=NULL;
 		a->output_len=a->output_pos=0;
 	}
 	if(received)*received=n;
-	return 0;
+	done:
+	mutex_unlock(&a->lock);
+	return ret;
 }
 
 static const socket_operations alg_ops={.release=alg_release,.bind=alg_bind,.accept=alg_accept,
@@ -329,6 +361,7 @@ static int alg_create(socket*s,int protocol){
 	alg_state*a;
 	if(!s||s->type!=SOCK_SEQPACKET||protocol)return EPROTONOSUPPORT;
 	if(!(a=zalloc(sizeof(*a))))return ENOMEM;
+	mutex_init(&a->lock,"af-alg");
 	s->private=a;s->ops=&alg_ops;return 0;
 }
 static socket_family alg_family={.family=AF_ALG,.create=alg_create};
