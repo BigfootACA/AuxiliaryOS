@@ -14,6 +14,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/task.h>
 #include<kernel/task/wait-event.h>
 #include"../../../network/ipv4/ipv4-private.h"
@@ -159,8 +160,9 @@ static int review_b6_tcp_linger(void)
 	net_device *dev = NULL;
 	task *worker = NULL;
 	bool registered = false, address_added = false, entered = false;
+	bool worker_started = false;
 	uint64_t deadline;
-	int failed = 0, lock_result = ETIMEDOUT;
+	int failed = 0, lock_result = ETIMEDOUT, start_result;
 
 #define check(condition, message) \
 	NETWORK_SELFTEST_CHECK(failed, condition, message)
@@ -213,7 +215,11 @@ static int review_b6_tcp_linger(void)
 	check(worker != NULL, "create a TCP linger close worker");
 	if (!worker)
 		goto done;
-	check(task_start(worker) == 0, "start a TCP linger close worker");
+	start_result = task_start(worker);
+	check(start_result == 0, "start a TCP linger close worker");
+	if (start_result)
+		goto done;
+	worker_started = true;
 	deadline = timer_read_milliseconds() + 1000U;
 	while (timer_read_milliseconds() < deadline) {
 		spinlock_lock(&test.endpoint->lock);
@@ -236,8 +242,10 @@ static int review_b6_tcp_linger(void)
 	check(!test.result, "return from the timed TCP linger close cleanly");
 
 done:
-	if (worker)
+	if (worker && !worker_started)
 		task_free(worker);
+	else if (worker)
+		(void)task_join(worker, NULL);
 	if (test.endpoint) {
 		tcp_endpoint_abort(test.endpoint, 0);
 		tcp_endpoint_put(test.endpoint);
