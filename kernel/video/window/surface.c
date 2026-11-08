@@ -85,11 +85,17 @@ static int window_surface_calculate(
 	size_t border_rows,border_columns,offset;
 	if(unlikely(!width||!height||!layout))RET(EINVAL);
 	bytes=color_format_bytes(format);
-	if(unlikely(!bytes||width>INT64_MAX||height>INT64_MAX))RET(EINVAL);
+	if(unlikely(!bytes))RET(EINVAL);
+#if WORD_SIZE==8
+	if(unlikely(width>INT64_MAX||height>INT64_MAX))RET(EINVAL);
+#endif
 	if(unlikely(border>(SIZE_MAX-width)/2||border>(SIZE_MAX-height)/2))RET(EOVERFLOW);
 	frame_width=width+border*2;
 	frame_height=height+border*2;
-	if(unlikely(frame_width>INT64_MAX||frame_height>INT64_MAX||frame_width>SIZE_MAX/bytes))RET(EOVERFLOW);
+	if(unlikely(frame_width>SIZE_MAX/bytes))RET(EOVERFLOW);
+#if WORD_SIZE==8
+	if(unlikely(frame_width>INT64_MAX||frame_height>INT64_MAX))RET(EOVERFLOW);
+#endif
 	stride=frame_width*bytes;
 	CHKRET(screen_required_size(frame_width,frame_height,stride,format,&size));
 	if(unlikely(size>SIZE_MAX-(PAGE_SIZE-1)))RET(EOVERFLOW);

@@ -422,7 +422,10 @@ static int window_create_internal(
 	bool invalid;
 	if(result)*result=NULL;
 	invalid=!config||!result||!window_compositor_valid(compositor);
-	if(!invalid)invalid=!config->width||!config->height||config->width>INT64_MAX||config->height>INT64_MAX;
+	if(!invalid)invalid=!config->width||!config->height;
+#if WORD_SIZE==8
+	if(!invalid)invalid=config->width>INT64_MAX||config->height>INT64_MAX;
+#endif
 	if(unlikely(invalid))RET(EINVAL);
 	if(unlikely(!(win=zalloc(sizeof(*win)))))RET(ENOMEM);
 	win->compositor=compositor;
