@@ -1692,6 +1692,34 @@ done:
 	ipcbus_kproperty_destroy(property);
 }
 
+
+/* A CHANGED whose refreshed payload is larger than the reserved block must
+ * be refused at the fill boundary, not written past the pool descriptor. */
+static void test_changed_fill_bound(void){
+	ipcbus_kconn*c=NULL;
+	ipcbus_msg small={0},big={0};
+	ipcbus_desc*d=NULL;
+	uint8_t src[512];
+	int r;
+	memset(src,0x5A,sizeof(src));
+	if(!check(!ipcbus_kconn_create(IPCBUS_POOL_MIN,&c),
+		"create a pool for the fill bound"))return;
+	small.type=IPCBUS_MSG_EVENT;
+	small.data.kptr=src;
+	small.data.len=8;
+	spinlock_lock(&c->lock);
+	r=ipcbus_conn_reserve_locked(c,&small,&d);
+	spinlock_unlock(&c->lock);
+	if(!check(!r&&d,"reserve a small message")){ipcbus_kconn_destroy(c);return;}
+	big=small;
+	big.data.len=sizeof(src);
+	r=ipcbus_conn_fill(c,d,&big,src);
+	check(r==EMSGSIZE,
+		"conn_fill refuses a refreshed payload past its reserved block");
+	ipcbus_conn_drop(c,d);
+	ipcbus_kconn_destroy(c);
+}
+
 static int ipcbus_selftest(void){
 	/* Namespaces publish their names lazily, so one prepared later in the
 	 * run would look like a name this test forgot to release. */
@@ -1723,6 +1751,7 @@ static int ipcbus_selftest(void){
 	test_queued();
 	test_kcall_wait();
 	test_read_completion();
+	test_changed_fill_bound();
 	ipcbus_writer_fini(&tw);
 	for(unsigned i=0;i<30000;i++){
 		int path=list_under(PATH,leftover,sizeof(leftover),&leftover_len);

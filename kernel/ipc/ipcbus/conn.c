@@ -242,6 +242,10 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
 	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);
+	/* A lazy getter may refresh the payload to a length past the block
+	 * this descriptor reserved for the original message. */
+	if(hdr.payload_off>d->size||msg->data.len>d->size-hdr.payload_off)
+		return EMSGSIZE;
 	d->payload_off=hdr.payload_off;
 	hdr.payload_len=(uint32_t)msg->data.len;
 	hdr.nfds=msg->nfiles;
