@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/task-api.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
@@ -240,7 +241,8 @@ static int tty_ioctl(
 			 * when its leader exits, which is what permits init to start a new
 			 * getty after the previous login session ends.
 			 */
-			if(port->session&&port->session!=current->sid&&value!=1){
+			if(port->session&&port->session!=current->sid&&
+				(value!=1||!ns_capable(NULL,NS_CAP_SYS_ADMIN))){
 				spinlock_unlock(&port->lock);
 				RET(EPERM);
 			}

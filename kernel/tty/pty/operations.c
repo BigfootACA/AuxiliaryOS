@@ -25,6 +25,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/ns/capable.h>
 #include<kernel/tty/tty.h>
 #include<kernel/mm/vma.h>
 #include "pty-private.h"
@@ -125,7 +126,8 @@ static int pty_ioctl(
 			if(master)RET(ENOTTY);
 			if(!current||current->pid!=current->sid)RET(EPERM);
 			spinlock_lock(&p->lock);
-			if(p->session&&p->session!=current->sid&&value!=1)r=EPERM;
+			if(p->session&&p->session!=current->sid&&
+				(value!=1||!ns_capable(NULL,NS_CAP_SYS_ADMIN)))r=EPERM;
 			else{
 				p->session=current->sid;
 				p->foreground=current->pgid;
