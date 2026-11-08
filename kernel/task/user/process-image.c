@@ -327,6 +327,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		goto fail;
 	}
 	if((r=nsproxy_exec(t->nsproxy,&exec_namespaces))!=0){
+		exec_task_release(t);
 		free(name);
 		goto fail;
 	}

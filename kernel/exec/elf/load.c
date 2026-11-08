@@ -464,7 +464,7 @@ int elf_setup_stack_args(
 		/* AT_RANDOM backs the stack canary of static libc programs; without
 		 * it glibc dereferences a null pointer before main(). AT_PLATFORM
 		 * and AT_CLKTCK are part of the same Linux startup contract. */
-		static const char platform_name[]="aarch64";
+		static const char platform_name[]=ELF_NATIVE_MACHINE_NAME;
 		uint8_t random[16];
 		size_t len=sizeof(platform_name);
 		if(hwrng_read_random(random,sizeof(random),true)!=0){
