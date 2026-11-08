@@ -980,6 +980,70 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_tcp_icmp_sequence(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336a01));
+	const uint32_t peer = htonl(UINT32_C(0xc6336a02));
+	const uint32_t initial = UINT32_C(0x12345678);
+	struct tcphdr header = {
+		.source = htons(42160),
+		.dest = htons(42161),
+		.doff = sizeof(header) / 4U,
+	};
+	inet_flow flow = { 0 };
+	inet_transport_error_info error = {
+		.error = ECONNREFUSED,
+		.payload = &header,
+		.length = sizeof(header),
+	};
+	tcp_endpoint *probe = NULL;
+	bool registered = false;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	probe = tcp_endpoint_new(NULL, AF_INET);
+	check(probe != NULL, "allocate a TCP ICMP sequence test endpoint");
+	if (!probe)
+		goto done;
+	inet_address_set_ipv4(&flow.local.address, local);
+	flow.local.port = header.source;
+	inet_address_set_ipv4(&flow.remote.address, peer);
+	flow.remote.port = header.dest;
+	probe->flow = flow;
+	probe->state = TCP_SYN_SENT;
+	probe->iss = initial;
+	probe->snd_una = initial;
+	probe->snd_nxt = initial;
+	spinlock_lock(&tcp_table_lock);
+	spinlock_lock(&probe->lock);
+	tcp_table_insert_locked(probe);
+	spinlock_unlock(&probe->lock);
+	spinlock_unlock(&tcp_table_lock);
+	registered = true;
+	header.seq = htonl(initial + 1000U);
+	(void)inet_transport_error(IPPROTO_TCP, &flow, &error);
+	check(!probe->error,
+	      "ignore a TCP ICMP error with the wrong SYN sequence");
+	spinlock_lock(&probe->lock);
+	probe->error = 0;
+	spinlock_unlock(&probe->lock);
+	header.seq = htonl(initial);
+	(void)inet_transport_error(IPPROTO_TCP, &flow, &error);
+	check(probe->error == ECONNREFUSED,
+	      "accept a TCP ICMP error with the SYN sequence");
+
+done:
+	if (probe) {
+		if (registered)
+			tcp_endpoint_abort(probe, 0);
+		tcp_endpoint_put(probe);
+	}
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -1003,6 +1067,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_scm_rights_users())
 		failed++;
 	if (review_b6_tcp_out_of_order())
+		failed++;
+	if (review_b6_tcp_icmp_sequence())
 		failed++;
 	return failed ? EIO : 0;
 }

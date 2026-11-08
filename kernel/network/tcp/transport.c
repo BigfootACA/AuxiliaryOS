@@ -10,9 +10,20 @@ static int tcp_transport_error(
 	bool have_sequence=false,wake_timer=false;
 	if(unlikely(!flow||!info))RET(EINVAL);
 	if(info->error!=EMSGSIZE){
+		if (info->payload && info->length >= sizeof(header)) {
+			memcpy(&header, info->payload, sizeof(header));
+			sequence = ntohl(header.seq);
+			have_sequence = true;
+		}
 		if(!(endpoint=tcp_lookup_exact(flow,info->ifindex)))return 0;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV){
+			if (!have_sequence ||
+			    (endpoint->state == TCP_SYN_SENT &&
+			     sequence != endpoint->iss) ||
+			    !tcp_seq_between(sequence, endpoint->snd_una,
+					     endpoint->snd_nxt))
+				goto unlock;
 			tcp_owner_error_locked(endpoint,info->error);
 			tcp_wake_all_locked(endpoint);
 		}
