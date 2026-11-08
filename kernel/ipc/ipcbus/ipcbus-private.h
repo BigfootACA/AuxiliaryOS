@@ -470,6 +470,7 @@ struct ipcbus_sub{
 
 struct ipcbus_method{
 	unsigned refs;
+	list revoke_node;
 	int last_error;
 	ipcbus_entry*entry;
 	// the bus that serves it, NULL for a kernel method
@@ -578,6 +579,7 @@ struct ipcbus_pvalue{
 
 struct ipcbus_property{
 	unsigned refs;
+	list revoke_node;
 	mutex read_lock;
 	spinlock read_state;
 	work_struct read_work;
@@ -1036,6 +1038,9 @@ extern int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*un
 extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint64_t generation);
 extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);
 extern int ipcbus_path_claim(ipcbus_conn*connection,const char*path);
+extern mutex ipcbus_publication_lock;
+extern void ipcbus_method_evict_locked(ipcbus_entry*entry,list_queue*retired);
+extern void ipcbus_method_revoke(ipcbus_method*method);
 extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path);
 extern void ipcbus_path_disconnect(ipcbus_conn*connection);
 extern void ipcbus_path_register(ipcbus_conn*connection);

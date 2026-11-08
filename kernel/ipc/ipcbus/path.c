@@ -3,6 +3,66 @@
 
 static list_queue connections=list_queue_initiator;
 static uint64_t last_generation;
+mutex ipcbus_publication_lock=mutex_initiator("ipcbus-publication");
+
+static bool covered_by(ipcbus_entry*entry,ipcbus_entry*root){
+	bool covered=false;
+	spinlock_lock(&ipcbus_ns_lock);
+	for(ipcbus_entry*dir=entry->dir;dir;dir=dir->dir)if(dir->security){
+		covered=dir==root;
+		break;
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	return covered;
+}
+
+static void evict_entries(ipcbus_entry*root,list_queue*methods,list_queue*properties){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	const char*after=NULL;
+	uint8_t kind=0;
+	ipcbus_entry*entry;
+	bool more;
+	while(ipcbus_entry_page(root->key,after,after?name:NULL,kind,&entry,1,&more)){
+		strlcpy(path,entry->key,sizeof(path));
+		strlcpy(name,entry->name,sizeof(name));
+		kind=entry->kind;
+		after=path;
+		if(covered_by(entry,root)){
+			(void)mutex_lock_uninterruptible(&entry->wlock);
+			spinlock_lock(&entry->lock);
+			bool live=entry->ch||entry->m||entry->prop;
+			ipcbus_method_evict_locked(entry,methods);
+			entry->ch=NULL;
+			if(entry->prop){
+				ipcbus_property*prop=ipcbus_property_get(entry->prop);
+				entry->prop=NULL;
+				list_queue_push(properties,&prop->revoke_node);
+				if(prop->review){
+					ipcbus_method*review=ipcbus_method_get(prop->review);
+					list_queue_push(methods,&review->revoke_node);
+				}
+			}
+			if(live)ipcbus_entry_changed_locked(entry,false);
+			spinlock_unlock(&entry->lock);
+			mutex_unlock(&entry->wlock);
+		}
+		ipcbus_entry_put(entry);
+	}
+}
+
+static void revoke_entries(list_queue*methods,list_queue*properties){
+	list*node;
+	while((node=list_queue_pop(methods))){
+		ipcbus_method*method=container_of(node,ipcbus_method,revoke_node);
+		ipcbus_method_revoke(method);
+		ipcbus_method_put(method);
+	}
+	while((node=list_queue_pop(properties))){
+		ipcbus_property*prop=container_of(node,ipcbus_property,revoke_node);
+		if(prop->orphaned)ipcbus_property_put(prop);
+		ipcbus_property_put(prop);
+	}
+}
 
 void ipcbus_path_register(ipcbus_conn*connection){
 	spinlock_lock(&ipcbus_ns_lock);
@@ -36,22 +96,26 @@ static bool manager_role(void){
 int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint64_t*generation){
 	ipcbus_entry*entry;
 	ipcbus_path_security*fresh;
+	list_queue methods=list_queue_initiator,properties=list_queue_initiator;
+	bool evict=false;
 	int result;
 	if(!manager_role())return EPERM;
 	if(!unit||!*unit||strchr(unit,'/')||strstr(unit,".."))return EINVAL;
 	if(strlen(unit)>=sizeof(fresh->unit))return ENAMETOOLONG;
 	if((result=ipcbus_check_path(path)))return result;
-	if(!strcmp(path,"/kernel")||!strncmp(path,"/kernel/",8))return EACCES;
+	if(!strcmp(path,"/")||!strcmp(path,"/kernel")||!strncmp(path,"/kernel/",8))return EACCES;
 	if(!(fresh=zalloc(sizeof(*fresh))))return ENOMEM;
 	strlcpy(fresh->unit,unit,sizeof(fresh->unit));
 	if((result=ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",true,&entry))){
 		free(fresh);
 		return result;
 	}
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	spinlock_lock(&ipcbus_ns_lock);
 	if(__atomic_load_n(&manager->closed,__ATOMIC_ACQUIRE))result=ECONNRESET;
 	else if(entry->security){
 		if(entry->security->manager!=manager||strcmp(entry->security->unit,unit))result=EEXIST;
+		else evict=!entry->security->owner;
 	}else if(last_generation==UINT64_MAX)result=EOVERFLOW;
 	else{
 		fresh->generation=++last_generation;
@@ -60,10 +124,14 @@ int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint
 		list_queue_push(&manager->reservations,&fresh->manager_node);
 		entry->security=fresh;
 		fresh=NULL;
+		evict=true;
 		entry->refs++;
 	}
 	if(!result&&generation)*generation=entry->security->generation;
 	spinlock_unlock(&ipcbus_ns_lock);
+	if(evict)evict_entries(entry,&methods,&properties);
+	mutex_unlock(&ipcbus_publication_lock);
+	revoke_entries(&methods,&properties);
 	ipcbus_entry_put(entry);
 	free(fresh);
 	return result;

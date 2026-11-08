@@ -85,6 +85,24 @@ static void take_name_locked(ipcbus_entry*e,ipcbus_method*m){
 	ipcbus_entry_appeared_locked(e);
 }
 
+void ipcbus_method_evict_locked(ipcbus_entry*e,list_queue*retired){
+	ipcbus_method*m=e->m;
+	e->m=NULL;
+	if(m){
+		name_notice_locked(m,IPCBUS_NAME_LOST);
+		ipcbus_method_get(m);
+		list_queue_push(retired,&m->revoke_node);
+	}
+	list*node;
+	while((node=list_queue_pop(&e->waiting))){
+		m=container_of(node,ipcbus_method,wnode);
+		m->waiting=false;
+		name_notice_locked(m,IPCBUS_NAME_LOST);
+		ipcbus_method_get(m);
+		list_queue_push(retired,&m->revoke_node);
+	}
+}
+
 bool ipcbus_method_owns(ipcbus_method*m){
 	bool owns;
 	spinlock_lock(&m->entry->lock);
@@ -93,7 +111,7 @@ bool ipcbus_method_owns(ipcbus_method*m){
 	return owns;
 }
 
-int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
@@ -151,8 +169,18 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	return 0;
 }
 
+int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+	int r;
+	*out=NULL;
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
+	if(!r)r=method_create(conn,bus,path,name,cookie,flags,mode,owner_bus,fn,priv,out);
+	mutex_unlock(&ipcbus_publication_lock);
+	return r;
+}
+
 void ipcbus_method_destroy(ipcbus_method*m){
-	list_queue trash=list_queue_initiator,failed=list_queue_initiator;
+	list_queue trash=list_queue_initiator;
 	ipcbus_conn*conn=m->conn;
 	ipcbus_entry*e=m->entry;
 	list*l;
@@ -194,13 +222,25 @@ void ipcbus_method_destroy(ipcbus_method*m){
 		m->nbits=0;
 		spinlock_unlock(&conn->lock);
 	}
+	ipcbus_conn_flush(conn,&trash);
+	ipcbus_method_revoke(m);
+	if(m->bus){
+		file_unref(m->bus);
+		m->bus=NULL;
+	}
+	ipcbus_method_put(m);
+}
+
+void ipcbus_method_revoke(ipcbus_method*m){
+	list_queue trash=list_queue_initiator,failed=list_queue_initiator;
+	ipcbus_conn*conn=m->conn;
+	list*l;
 	if(m->fn){
 		// the handler's data may go once this returns
 		spinlock_lock(&m->klock);
 		m->kdead=true;
 		while(m->active)(void)wait_queue_wait_guarded_uninterruptible(&m->idle,&m->klock);
 		spinlock_unlock(&m->klock);
-		ipcbus_method_put(m);
 		return;
 	}
 	/*
@@ -208,6 +248,7 @@ void ipcbus_method_destroy(ipcbus_method*m){
 	 * it has read stay answerable for as long as its bus is open.
 	 */
 	spinlock_lock(&conn->lock);
+	if(m->dead){spinlock_unlock(&conn->lock);return;}
 	m->dead=true;
 	for(size_t i=0;i<conn->calls.nbuckets;i++){
 		for(l=conn->calls.buckets[i];l;){
@@ -238,15 +279,6 @@ void ipcbus_method_destroy(ipcbus_method*m){
 	ipcbus_conn_flush(conn,&trash);
 	while((l=list_queue_pop(&failed)))
 		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
-	/*
-	 * Calls it has read keep the method alive until they are answered, and
-	 * only the bus closing fails them, so the bus must not wait for them.
-	 */
-	if(m->bus){
-		file_unref(m->bus);
-		m->bus=NULL;
-	}
-	ipcbus_method_put(m);
 }
 
 int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){

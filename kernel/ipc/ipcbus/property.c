@@ -176,7 +176,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
@@ -301,6 +301,17 @@ static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	return 0;
 }
 
+static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+	int r;
+	*out=NULL;
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
+	if(!r)r=property_create_inner(conn,bus,path,name,cookie,flags,mode,owner_bus,value,fn,read,priv,out);
+	else ipcbus_pvalue_put(value);
+	mutex_unlock(&ipcbus_publication_lock);
+	return r;
+}
+
 int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
 	return property_create(conn,bus,path,name,cookie,flags,mode,0,value,fn,NULL,priv,out);
 }
@@ -312,10 +323,13 @@ int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags
 void ipcbus_property_destroy(ipcbus_property*prop){
 	ipcbus_entry*e;
 	ipcbus_pvalue*old=NULL;
+	ipcbus_method*review;
 	if(!prop)return;
 	e=prop->entry;
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
+	review=prop->review;
+	prop->review=NULL;
 	if(e->prop==prop){
 		e->prop=NULL;
 		// after every value it had, which is ahead in the same queues
@@ -342,10 +356,7 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	while(prop->read_waiters)
 		(void)wait_queue_wait_guarded_uninterruptible(&prop->read_idle,&prop->read_state);
 	spinlock_unlock(&prop->read_state);
-	if(prop->review){
-		ipcbus_method_destroy(prop->review);
-		prop->review=NULL;
-	}
+	if(review)ipcbus_method_destroy(review);
 	if(prop->owner_sub){
 		ipcbus_sub_destroy(prop->owner_sub);
 		prop->owner_sub=NULL;
@@ -358,6 +369,7 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 }
 
 void ipcbus_property_release(ipcbus_property*prop){
+	ipcbus_property_get(prop);
 	ipcbus_entry*e=prop->entry;
 	ipcbus_method*review=NULL;
 	ipcbus_sub*owner_sub=NULL;
@@ -381,6 +393,7 @@ void ipcbus_property_release(ipcbus_property*prop){
 	mutex_unlock(&e->wlock);
 	if(!keep){
 		ipcbus_property_destroy(prop);
+		ipcbus_property_put(prop);
 		return;
 	}
 	// reviews on their way fail, and nothing more reaches the owner's bus
@@ -392,6 +405,7 @@ void ipcbus_property_release(ipcbus_property*prop){
 		prop->bus=NULL;
 	}
 	// the handle's reference keeps the orphan now, until it is taken over
+	ipcbus_property_put(prop);
 }
 
 bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn){

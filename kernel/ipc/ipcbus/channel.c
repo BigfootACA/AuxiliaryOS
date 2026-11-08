@@ -244,7 +244,7 @@ void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
-int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
+static int channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
 	int r;
@@ -276,14 +276,26 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	return 0;
 }
 
+int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
+	ipcbus_conn*conn=bus?ipcbus_conn_from_file(bus):NULL;
+	int r;
+	*out=NULL;
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
+	if(!r)r=channel_create(bus,path,name,mode,out);
+	mutex_unlock(&ipcbus_publication_lock);
+	return r;
+}
+
 void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry*e;
 	if(!ch)return;
 	e=ch->entry;
 	spinlock_lock(&e->lock);
-	e->ch=NULL;
-	// after whatever it already sent, which is ahead in the same queues
-	ipcbus_entry_changed_locked(e,false);
+	if(e->ch==ch){
+		e->ch=NULL;
+		ipcbus_entry_changed_locked(e,false);
+	}
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
 	ipcbus_name_uncharge(&ch->charged);
@@ -542,7 +554,7 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
  * fits, else allocated: how many, with msg stamped as how says; -1 out
  * of memory, everyone who would have got it told they lost one.
  */
-static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_sub*extra,send_target*stack,send_target**to){
+static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_sub*extra,send_target*stack,send_target**to,ipcbus_channel*channel){
 	const ipcbus_perm*perm;
 	size_t n=0,cap=SEND_STACK;
 	bool prefixes=(how&IPCBUS_SEND_SUBS)&&__atomic_load_n(&prefix_senders,__ATOMIC_RELAXED);
@@ -550,6 +562,17 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 	for(;;){
 		size_t want;
 		spinlock_lock(&e->lock);
+		if(channel&&e->ch!=channel){
+			spinlock_unlock(&e->lock);
+			if(*to!=stack)free(*to);
+			return -ENOENT;
+		}
+		if(channel&&channel->bus&&__atomic_load_n(
+			&ipcbus_conn_from_file(channel->bus)->closed,__ATOMIC_ACQUIRE)){
+			spinlock_unlock(&e->lock);
+			if(*to!=stack)free(*to);
+			return -ECONNRESET;
+		}
 		want=((how&IPCBUS_SEND_SUBS)?e->subs.count:0)+(extra?1:0);
 		if(prefixes){
 			spinlock_lock(&ipcbus_prefix_lock);
@@ -563,7 +586,7 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 		if(!(*to=zalloc(sizeof(**to)*cap))){
 			// nobody gets it, and everyone who would have hears they lost one
 			lose_all(e,msg,how,extra,prefixes);
-			return -1;
+			return -ENOMEM;
 		}
 	}
 	if(how&IPCBUS_SEND_STAMP)msg->seq=++e->seq;
@@ -698,7 +721,7 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 	ipcbus_msg msg=*in;
 	ssize_t n;
 	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
-	if((n=send_targets(e,&msg,how,extra,stack,&to))<0)return ENOMEM;
+	if((n=send_targets(e,&msg,how,extra,stack,&to,NULL))<0)return ENOMEM;
 	return send_to_targets(e,&msg,to,(size_t)n,stack);
 }
 
@@ -755,7 +778,7 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 	size_t all=0;
 	for(size_t i=0;i<n;i++){
 		msg_of(entries[i],&b[i].msg);
-		b[i].count=send_targets(entries[i],&b[i].msg,IPCBUS_SEND_SUBS,NULL,b[i].stack,&b[i].to);
+		b[i].count=send_targets(entries[i],&b[i].msg,IPCBUS_SEND_SUBS,NULL,b[i].stack,&b[i].to,NULL);
 		if(b[i].count>0)all+=(size_t)b[i].count;
 	}
 	mark_more(b,n,all);
@@ -764,7 +787,13 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 }
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
-	return ipcbus_entry_send(ch->entry,msg,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,NULL);
+	send_target stack[SEND_STACK],*to;
+	ipcbus_msg copy=*msg;
+	if(copy.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
+	ssize_t n=send_targets(ch->entry,&copy,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,
+		NULL,stack,&to,ch);
+	if(n<0)return (int)-n;
+	return send_to_targets(ch->entry,&copy,to,(size_t)n,stack);
 }
 
 /*
