@@ -135,7 +135,7 @@ static void iso_malformed_suite(void){
 		"reject an ISO multi-extent record that runs past the directory");
 	uint8_t continuation[28]={0};
 	continuation[0]='C',continuation[1]='E',continuation[2]=28,continuation[3]=1;
-	optical_test_le32(continuation+4,0xffffffffU);
+	optical_test_le32(continuation+4,super.blocks);
 	optical_test_le32(continuation+12,0);
 	optical_test_le32(continuation+20,1);
 	memcpy(records+34,continuation,sizeof(continuation));
@@ -189,7 +189,7 @@ static void udf_malformed_suite(void){
 	optical_test_le16(record+16,UDF_FILE_IDENTIFIER);
 	optical_test_le16(record+18,2);
 	record[38]=2;
-	record[39]=8;
+	record[39]=1;
 	record[40]='/';
 	optical_test_le32(record+20,0);
 	optical_test_le16(record+24,0);
