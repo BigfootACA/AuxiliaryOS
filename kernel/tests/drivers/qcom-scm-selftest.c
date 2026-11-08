@@ -404,8 +404,10 @@ out:
 }
 
 static __attribute__((noinline)) int qcom_scm_test_convention(void){
+#if defined(__aarch64__)
 	_Alignas(8) uint64_t storage[128];
 	fdt tree=storage;
+#endif
 	qcom_scm_test_fixture*test=qcom_scm_test_fixture_new();
 	qcom_scm_state scm={0};
 	const char*failure=NULL;
