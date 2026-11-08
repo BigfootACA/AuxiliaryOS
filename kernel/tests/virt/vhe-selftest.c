@@ -34,7 +34,7 @@ typedef struct vhe_snapshot{
 
 static void snapshot(vhe_snapshot*state){
 #define SAVE(_n,_reg) do { \
-	__asm__ volatile("mrs %0,"#_reg:"=r"(state->value[_n])); \
+	__asm__ volatile(".arch armv8.1-a\n\tmrs %0,"#_reg:"=r"(state->value[_n])); \
 }while(0)
 	SAVE(0,hcr_el2);SAVE(1,cptr_el2);SAVE(2,mdcr_el2);
 	SAVE(3,cnthctl_el2);SAVE(4,cntvoff_el2);SAVE(5,vbar_el2);

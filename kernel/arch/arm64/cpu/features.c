@@ -28,7 +28,7 @@ static int sve_enable(cpu_feature*feat cdecl_attr_unused){
 	data.SMEN=CPACR_4BIT_TRAP_EL0;
 	data.ZEN=CPACR_4BIT_TRAP_EL0;
 	arm_write_cpacr_el1(data);
-	asm volatile("msr zcr_el1, xzr\n\tisb");
+	asm volatile(".arch_extension sve\n\tmsr zcr_el1, xzr\n\tisb");
 	return 1;
 }
 

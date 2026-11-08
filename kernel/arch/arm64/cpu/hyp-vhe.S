@@ -7,6 +7,8 @@
 #include<hyp.h>
 #include"hyp-scope.h"
 
+.arch armv8.1-a
+
 #define VHE_SAVE_SIZE 0x80
 
 .section .hyp.text,"ax",@progbits

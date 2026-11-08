@@ -2,6 +2,8 @@
 #ifndef _AARCH64_PAN_ASM_H
 #define _AARCH64_PAN_ASM_H
 
+.arch_extension pan
+
 /* FEAT_PAN requires SPAN clear; without it SPAN is RES1. */
 .macro arm64_sctlr_pan_policy reg,tmp,val
 	mrs \tmp, id_aa64mmfr1_el1

@@ -31,11 +31,11 @@ header_func uint64_t uaccess_pan_read(void){
 }
 
 header_func void uaccess_disable(void){
-	if(uaccess_pan_supported())__asm__ volatile("msr pan, #0":::"memory");
+	if(uaccess_pan_supported())__asm__ volatile(".arch_extension pan\n\tmsr pan, #0":::"memory");
 }
 
 header_func void uaccess_enable(void){
-	if(uaccess_pan_supported())__asm__ volatile("msr pan, #1":::"memory");
+	if(uaccess_pan_supported())__asm__ volatile(".arch_extension pan\n\tmsr pan, #1":::"memory");
 }
 
 header_func uaccess_scope uaccess_enter(void){

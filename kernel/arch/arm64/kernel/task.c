@@ -43,7 +43,7 @@ static void sve_trap_el0(bool enabled){
 
 static void sve_vector_length(void){
 	uint64_t length=0;
-	asm volatile("msr zcr_el1, %0\n\tisb"::"r"(length));
+	asm volatile(".arch_extension sve\n\tmsr zcr_el1, %0\n\tisb"::"r"(length));
 }
 
 void arch_task_init_context(cpu_context*ctx){

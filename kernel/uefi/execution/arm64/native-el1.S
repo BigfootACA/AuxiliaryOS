@@ -16,6 +16,8 @@
 #include<kernel/core/asm.h>
 #include"native-el1.h"
 
+.arch armv8.1-a
+
 .section .text,"ax",@progbits
 .balign 16
 DECL_ASM_FUNC(efi_native_enter)
