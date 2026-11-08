@@ -70,6 +70,10 @@ extern void sched_handoff_task_exit(task*t);
  * pass their flags pointer. Wake/freeze registration is atomic under sched_lock;
  * the guard is dropped before acknowledging freeze and reacquired on return. */
 extern int sched_handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeout_ms);
+/* As sched_handoff_wait(), but pending signals do not end the wait. */
+extern int sched_handoff_wait_uninterruptible(
+	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeout_ms
+);
 /* Only fatal signals interrupt this wait. ready runs under sched_lock. */
 extern int sched_handoff_wait_until(wait_queue*wq,bool(*ready)(void*),void*priv);
 

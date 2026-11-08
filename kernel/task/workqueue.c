@@ -129,7 +129,9 @@ static bool wait_idle_locked(work_struct*work,uintn_t*flags){
 	}
 	while(work->wq&&(work->listed||running_locked(work))){
 		waited=true;
-		(void)sched_handoff_wait(&work->wq->done,&work_lock,flags,0);
+		(void)sched_handoff_wait_uninterruptible(
+			&work->wq->done,&work_lock,flags,0
+		);
 	}
 	return waited;
 }
@@ -428,7 +430,9 @@ void flush_workqueue(workqueue*wq){
 		return;
 	}
 	target=wq->queued;
-	while(flush_busy_locked(wq,target))(void)sched_handoff_wait(&wq->done,&work_lock,&flags,0);
+	while(flush_busy_locked(wq,target))(void)sched_handoff_wait_uninterruptible(
+		&wq->done,&work_lock,&flags,0
+	);
 	spinlock_unlock_irqrestore(&work_lock,flags);
 }
 
