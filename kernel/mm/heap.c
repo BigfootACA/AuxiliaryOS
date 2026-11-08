@@ -121,7 +121,9 @@ void mm_mem_init(void){
 
 void*mm_mem_alloc(size_t size){
 	if(unlikely(size==0))EPRET(EINVAL);
+#if WORD_SIZE==8
 	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
+#endif
 	if(likely(mm_slab_is_ready()))return mm_slab_alloc(size);
 	// still booting, the page allocator does not exist yet
 	return mm_early_alloc(size,SLAB_GUARANTEED_ALIGN);
@@ -134,7 +136,9 @@ void*mm_mem_alloc_align(size_t align,size_t size){
 	if(unlikely(align==0||size==0))EPRET(EINVAL);
 	// round_up() and the buddy order arithmetic both need a power of two
 	if(unlikely((align&(align-1))!=0))EPRET(EINVAL);
+#if WORD_SIZE==8
 	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
+#endif
 	if(unlikely(!mm_slab_is_ready()))return mm_early_alloc(size,align);
 	if(align<=SLAB_GUARANTEED_ALIGN)return mm_slab_alloc(size);
 	/*
@@ -155,7 +159,9 @@ void*mm_mem_alloc_align_below(size_t align,size_t size,uintn_t max_phys){
 	page*p;
 	if(unlikely(align==0||size==0))EPRET(EINVAL);
 	if(unlikely((align&(align-1))!=0))EPRET(EINVAL);
+#if WORD_SIZE==8
 	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
+#endif
 	if(max_phys==UINTN_MAX)return mm_mem_alloc_align(align,size);
 	if(unlikely(!mm_slab_is_ready()))EPRET(ENOTSUP);
 	pages=round_up(size,PAGE_SIZE)/PAGE_SIZE;
