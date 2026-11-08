@@ -98,8 +98,22 @@ ns_common*ns_initial(uint8_t index){
 
 ns_common*ns_get(ns_common*ns){
 	if(!ns)return NULL;
+	if(__atomic_load_n(&ns->refs,__ATOMIC_ACQUIRE)==INT_MAX)return ns;
 	__atomic_add_fetch(&ns->refs,1,__ATOMIC_ACQ_REL);
 	return ns;
+}
+
+/* A zero refcount is terminal; never resurrect a released or unpublished one. */
+ns_common*ns_tryget(ns_common*ns){
+	int refs;
+	if(!ns)return NULL;
+	refs=__atomic_load_n(&ns->refs,__ATOMIC_ACQUIRE);
+	while(refs>0){
+		if(refs==INT_MAX)return ns;
+		if(__atomic_compare_exchange_n(&ns->refs,&refs,refs+1,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return ns;
+	}
+	return NULL;
 }
 
 void ns_put(ns_common*ns){
@@ -127,7 +141,7 @@ ns_common*ns_lookup_inum(uint32_t inum){
 	for(list*l=list_first(registry);l;l=list_next(l)){
 		ns_common*ns=container_of(l,ns_common,registry);
 		if(ns->state!=NS_LIVE||ns->inum!=inum)continue;
-		found=ns_get(ns);
+		found=ns_tryget(ns);
 		break;
 	}
 	spinlock_unlock(&registry_lock);

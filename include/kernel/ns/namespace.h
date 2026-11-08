@@ -105,6 +105,8 @@ extern ns_common*ns_initial(uint8_t index);
 /* All lookups return a reference the caller must drop. */
 extern ns_common*ns_lookup_inum(uint32_t inum);
 extern ns_common*ns_get(ns_common*ns);
+/* Take a reference only while one is already held; NULL once refs reached 0. */
+extern ns_common*ns_tryget(ns_common*ns);
 extern void ns_put(ns_common*ns);
 extern int ns_publish(ns_common*ns,ns_common*parent);
 extern int ns_create(uint8_t index,ns_common*parent,ns_common**out);

@@ -115,9 +115,10 @@ int mnt_ns_snapshot(mnt_namespace***out,size_t*count){
 	}
 	if((l=list_first(all_namespaces)))do{
 		mnt_namespace*ns=container_of(l,mnt_namespace,all);
-		list_alloc[i++]=container_of(ns_get(&ns->ns),mnt_namespace,ns);
+		ns_common*held=ns_tryget(&ns->ns);
+		if(held)list_alloc[i++]=container_of(held,mnt_namespace,ns);
 	}while((l=list_next(l)));
 	spinlock_unlock(&all_lock);
-	*out=list_alloc,*count=n;
+	*out=list_alloc,*count=i;
 	return 0;
 }
