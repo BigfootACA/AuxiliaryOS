@@ -28,6 +28,13 @@ typedef struct alg_state{
 	bool final;
 }alg_state;
 
+typedef struct alg_cmsg_state{
+	int op;
+	uint32_t assoc_len;
+	uint8_t iv[32];
+	size_t iv_len;
+}alg_cmsg_state;
+
 static crypto_algorithm alg_hash(const char*n){
 	if(!strcmp(n,"md5"))return CRYPTO_ALGORITHM_MD5;
 	if(!strcmp(n,"sha1"))return CRYPTO_ALGORITHM_SHA1;
@@ -178,7 +185,9 @@ static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
 }
 
 static int alg_cmsg(const socket_message*m,alg_state*a){
-	uint8_t control[256];size_t off=0;
+	_Alignas(struct cmsghdr) uint8_t control[256];size_t off=0;
+	alg_cmsg_state next={.op=a->op,.assoc_len=a->assoc_len,.iv_len=a->iv_len};
+	memcpy(next.iv,a->iv,sizeof(next.iv));
 	if(m->control_length>sizeof(control))return EMSGSIZE;
 	if(socket_buffer_read(&m->control,0,control,m->control_length))return EFAULT;
 	while(off+sizeof(struct cmsghdr)<=m->control_length){
@@ -189,21 +198,23 @@ static int alg_cmsg(const socket_message*m,alg_state*a){
 		if(n>remaining)return EINVAL;
 		if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_OP){
 			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
-			memcpy(&a->op,CMSG_DATA(h),sizeof(uint32_t));
-			if(a->op!=ALG_OP_ENCRYPT&&a->op!=ALG_OP_DECRYPT)return EINVAL;
+			memcpy(&next.op,CMSG_DATA(h),sizeof(uint32_t));
+			if(next.op!=ALG_OP_ENCRYPT&&next.op!=ALG_OP_DECRYPT)return EINVAL;
 		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_IV){
 			struct af_alg_iv*iv;
 			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
 			iv=(void*)CMSG_DATA(h);
-			if(iv->ivlen>sizeof(a->iv)||CMSG_LEN(sizeof(uint32_t)+iv->ivlen)>h->cmsg_len)return EINVAL;
-			a->iv_len=iv->ivlen;memcpy(a->iv,iv->iv,iv->ivlen);
+			if(iv->ivlen>sizeof(next.iv)||CMSG_LEN(sizeof(uint32_t)+iv->ivlen)>h->cmsg_len)return EINVAL;
+			next.iv_len=iv->ivlen;memcpy(next.iv,iv->iv,iv->ivlen);
 		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_AEAD_ASSOCLEN){
 			if(strcmp(a->type,"aead")||h->cmsg_len!=CMSG_LEN(sizeof(uint32_t)))return EINVAL;
-			memcpy(&a->assoc_len,CMSG_DATA(h),sizeof(a->assoc_len));
-			if(a->assoc_len>ALG_MAX_INPUT)return E2BIG;
+			memcpy(&next.assoc_len,CMSG_DATA(h),sizeof(next.assoc_len));
+			if(next.assoc_len>ALG_MAX_INPUT)return E2BIG;
 		}else return EINVAL;
 		off+=n;
 	}
+	a->op=next.op;a->assoc_len=next.assoc_len;a->iv_len=next.iv_len;
+	memcpy(a->iv,next.iv,sizeof(a->iv));
 	return 0;
 }
 

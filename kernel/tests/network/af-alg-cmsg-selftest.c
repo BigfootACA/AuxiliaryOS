@@ -29,51 +29,105 @@ static void check(bool ok,const char*message){
 	log_error("failed: %s",message);
 }
 
-static int alg_hash_socket(file**out,const char*name){
-	struct sockaddr_alg address={
-		.salg_family=AF_ALG,
+static int alg_socket(file **out, const char *type, const char *name)
+{
+	struct sockaddr_alg address = {
+		.salg_family = AF_ALG,
 	};
-	socket_address socket_address={.length=sizeof(address)};
-	file*fo=NULL;
+	socket_address socket_address = { .length = sizeof(address) };
+	file *fo = NULL;
 	int ret;
-	memcpy(address.salg_type,"hash",sizeof("hash"));
-	memcpy(address.salg_name,name,MIN(strlen(name),sizeof(address.salg_name)-1));
-	memcpy(socket_address.data,&address,sizeof(address));
-	if((ret=socket_create_file(AF_ALG,SOCK_SEQPACKET,0,&fo)))return ret;
-	if((ret=socket_bind(socket_from_file(fo),&socket_address))){
+
+	memcpy(address.salg_type, type,
+	       MIN(strlen(type), sizeof(address.salg_type) - 1));
+	memcpy(address.salg_name, name,
+	       MIN(strlen(name), sizeof(address.salg_name) - 1));
+	memcpy(socket_address.data, &address, sizeof(address));
+	ret = socket_create_file(AF_ALG, SOCK_SEQPACKET, 0, &fo);
+	if (ret)
+		return ret;
+	ret = socket_bind(socket_from_file(fo), &socket_address);
+	if (ret) {
 		file_unref(fo);
 		return ret;
 	}
-	*out=fo;
+	*out = fo;
 	return 0;
 }
 
-static int alg_cmsg_selftest(void){
-	alg_control control;
-	file*fo=NULL;
-	socket_message message={
-		.control={
-			.address=(uintn_t)&control,
-			.length=sizeof(control),
-		},
-		.control_length=sizeof(control),
+static int alg_set_key(socket *sock, const uint8_t *key, size_t length)
+{
+	socket_buffer option = {
+		.address = (uintn_t)key,
+		.length = length,
 	};
-	size_t sent=0;
+
+	return socket_setsockopt(sock, SOL_ALG, ALG_SET_KEY, &option);
+}
+
+static int alg_cmsg_selftest(void)
+{
+	alg_control control;
+	file *fo = NULL;
+	socket_message message = {
+		.control = {
+			.address = (uintn_t)&control,
+			.length = sizeof(control),
+		},
+		.control_length = sizeof(control),
+	};
+	uint8_t key[16], block[16] = {0}, output[16];
+	uint32_t iv_length = 16;
+	socket_iovec block_iov = { .base = (uintn_t)block, .length = sizeof(block) };
+	socket_message block_message = { .iov = &block_iov, .iov_count = 1,
+		.length = sizeof(block) };
+	socket_iovec output_iov = { .base = (uintn_t)output,
+		.length = sizeof(output) };
+	socket_message output_message = { .iov = &output_iov, .iov_count = 1,
+		.length = sizeof(output) };
+	size_t sent = 0;
 	int ret;
-	memset(&control,0,sizeof(control));
-	control.first.cmsg_len=sizeof(control.first)+sizeof(control.first_data);
-	control.first.cmsg_level=SOL_ALG;
-	control.first.cmsg_type=ALG_SET_IV;
-	control.second.cmsg_len=SIZE_MAX;
-	control.second.cmsg_level=SOL_ALG;
-	control.second.cmsg_type=ALG_SET_OP;
-	if((ret=alg_hash_socket(&fo,"sha256")))return ret;
+
+	memset(&control, 0, sizeof(control));
+	control.first.cmsg_len = sizeof(control.first) + sizeof(control.first_data);
+	control.first.cmsg_level = SOL_ALG;
+	control.first.cmsg_type = ALG_SET_IV;
+	control.second.cmsg_len = SIZE_MAX;
+	control.second.cmsg_level = SOL_ALG;
+	control.second.cmsg_type = ALG_SET_OP;
+	ret = alg_socket(&fo, "hash", "sha256");
+	if (ret)
+		return ret;
 	log_info("rejecting oversized ancillary length");
-	ret=socket_sendmsg(socket_from_file(fo),&message,&sent);
-	check(ret==EINVAL,"reject an ancillary length beyond the control buffer");
+	ret = socket_sendmsg(socket_from_file(fo), &message, &sent);
+	check(ret == EINVAL, "reject an ancillary length beyond the control buffer");
 	file_unref(fo);
-	log_info("af-alg cmsg self test done: %u passed, %u failed",checks,failures);
-	return failures?EIO:0;
+	memset(&control, 0, sizeof(control));
+	control.first.cmsg_len = CMSG_LEN(sizeof(uint32_t) + 16);
+	control.first.cmsg_level = SOL_ALG;
+	control.first.cmsg_type = ALG_SET_IV;
+	memcpy(CMSG_DATA(&control.first), &iv_length, sizeof(iv_length));
+	memset((uint8_t *)CMSG_DATA(&control.first) + sizeof(iv_length), 0x5a, 16);
+	memset(key, 0x11, sizeof(key));
+	ret = alg_socket(&fo, "skcipher", "cbc(aes)");
+	if (ret)
+		return ret;
+	ret = alg_set_key(socket_from_file(fo), key, sizeof(key));
+	if (ret)
+		goto cipher_done;
+	log_info("rejecting an invalid trailing ancillary message");
+	ret = socket_sendmsg(socket_from_file(fo), &message, &sent);
+	check(ret == EINVAL,
+	      "reject a control sequence with an invalid trailing header");
+	ret = socket_sendmsg(socket_from_file(fo), &block_message, &sent);
+	if (!ret)
+		ret = socket_recvmsg(socket_from_file(fo), &output_message, &sent);
+	check(ret == EINVAL, "a rejected control sequence does not retain its IV");
+cipher_done:
+	file_unref(fo);
+	log_info("af-alg cmsg self test done: %u passed, %u failed", checks,
+		 failures);
+	return failures ? EIO : 0;
 }
 
 REGISTER_DRIVER_SELFTEST(af_alg_cmsg,"af-alg-cmsg",
