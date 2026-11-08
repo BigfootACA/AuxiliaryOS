@@ -23,7 +23,7 @@ typedef struct zipfs_source{
 
 static int zipfs_backing_read(void*context,uint64_t offset,void*buffer,size_t length){
 	file*backing=context;
-	if(offset>INT64_MAX||length>INT64_MAX||(uint64_t)length>INT64_MAX-offset)RET(EFBIG);
+	if(offset>INT64_MAX||(uint64_t)length>INT64_MAX-offset)RET(EFBIG);
 	return file_pread(backing,(off_t)offset,buffer,length);
 }
 
