@@ -2865,14 +2865,17 @@ static void smbios_object_tests(void){
 	firmware_table_unref(original);
 }
 
+#if defined(__aarch64__)
 static int sysfs_text(const char*path,char*out,size_t capacity){
 	size_t length=0;
 	int r=sysfs_bytes(path,out,capacity-1,&length);
 	if(!r)out[length]=0;
 	return r;
 }
+#endif
 
 static void kexec_object_tests(void){
+#if defined(__aarch64__)
 	static const char path[]="/kernel/kexec";
 	ipcbus_view loaded,crash,image,capabilities;
 	bool value=false,segments=false,crash_capability=true;
@@ -2883,7 +2886,6 @@ static void kexec_object_tests(void){
 		ipcbus_view_bool(ipcbus_view_get(capabilities,"file_load"),&segments)&&segments&&
 		ipcbus_view_bool(ipcbus_view_get(capabilities,"crash"),&crash_capability)&&!crash_capability,
 		"kexec capabilities describe loading without a crash-image path");
-#if defined(__aarch64__)
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
 	kexec_linux_test_clear();
