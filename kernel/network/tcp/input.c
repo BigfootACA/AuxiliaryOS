@@ -39,6 +39,8 @@ static bool tcp_rx_prune_locked(tcp_endpoint *endpoint, const tcp_rx_chunk *inco
 		list_queue_remove(&endpoint->out_of_order, &chunk->node);
 		endpoint->out_of_order_bytes -= tcp_rx_chunk_length(chunk);
 		endpoint->out_of_order_charge -= chunk->charge;
+		if (endpoint->out_of_order_chunks)
+			endpoint->out_of_order_chunks--;
 		list_queue_push(pruned, &chunk->node);
 		removed = true;
 	}
@@ -159,6 +161,8 @@ size_t tcp_rx_queue_out_of_order_locked(
 		chunk->offset>chunk->length||length>chunk->length-chunk->offset||
 		!tcp_seq_after(sequence,endpoint->rcv_nxt)
 	))return 0;
+	if (endpoint->out_of_order_chunks >= TCP_RX_OOO_CHUNKS_MAX)
+		return 0;
 	if(endpoint->out_of_order_segments<UINT32_MAX)
 		endpoint->out_of_order_segments++;
 	for(node=endpoint->out_of_order.head;node;node=node->next){
@@ -193,6 +197,7 @@ size_t tcp_rx_queue_out_of_order_locked(
 	tcp_rx_insert_before(&endpoint->out_of_order,node,&chunk->node);
 	endpoint->out_of_order_bytes+=length;
 	endpoint->out_of_order_charge+=chunk->charge;
+	endpoint->out_of_order_chunks++;
 	if(!++endpoint->receive_sack_generation)
 		endpoint->receive_sack_generation=1;
 	chunk->sack_generation=endpoint->receive_sack_generation;
@@ -222,6 +227,8 @@ static size_t tcp_rx_promote_limit_locked(
 		list_queue_remove(&endpoint->out_of_order,&chunk->node);
 		endpoint->out_of_order_bytes-=stored_length;
 		endpoint->out_of_order_charge-=chunk->charge;
+		if (endpoint->out_of_order_chunks)
+			endpoint->out_of_order_chunks--;
 		chunk->length=chunk->offset+length;
 		list_queue_push(&endpoint->receive,&chunk->node);
 		endpoint->receive_bytes+=length;
@@ -838,6 +845,7 @@ int tcp_input_endpoint(
 			endpoint->out_of_order=(list_queue)list_queue_initiator;
 			endpoint->out_of_order_bytes=0;
 			endpoint->out_of_order_charge=0;
+			endpoint->out_of_order_chunks = 0;
 			wait_queue_wake_all(&endpoint->read_wait);
 			switch(endpoint->state){
 				case TCP_ESTABLISHED:endpoint->state=TCP_CLOSE_WAIT;break;

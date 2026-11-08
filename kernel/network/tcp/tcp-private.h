@@ -95,6 +95,7 @@
 #define TCP_RECEIVE_MSS_MIN  88U
 #define TCP_WINDOW_SCALE_NONE UINT8_MAX
 #define TCP_SACK_BLOCK_MAX   4U
+#define TCP_RX_OOO_CHUNKS_MAX 64U
 #define TCP_SACK_OPTION_BASE 2U
 #define TCP_SACK_BLOCK_LENGTH 8U
 #define TCP_REORDERING_DEFAULT 3U
@@ -204,6 +205,7 @@ struct tcp_endpoint{
 	size_t receive_charge;
 	size_t out_of_order_bytes;
 	size_t out_of_order_charge;
+	size_t out_of_order_chunks;
 	size_t receive_limit;
 	size_t window_clamp;
 	size_t send_bytes;

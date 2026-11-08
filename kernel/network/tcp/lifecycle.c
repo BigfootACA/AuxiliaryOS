@@ -255,6 +255,7 @@ int tcp_release(socket*sock){
 	endpoint->receive_charge=0;
 	endpoint->out_of_order_bytes=0;
 	endpoint->out_of_order_charge=0;
+	endpoint->out_of_order_chunks = 0;
 	if(listener){
 		endpoint->state=TCP_CLOSE;
 		endpoint->closed=true;

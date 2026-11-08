@@ -923,6 +923,63 @@ done:
 	return failed ? EIO : 0;
 }
 
+#define REVIEW_B6_OOO_LIMIT 64U
+
+static tcp_rx_chunk *review_b6_tcp_chunk(size_t length)
+{
+	tcp_rx_chunk *chunk;
+
+	chunk = malloc(sizeof(*chunk) + length);
+	if (!chunk)
+		return NULL;
+	memzero(chunk, sizeof(*chunk));
+	chunk->charge = sizeof(*chunk) + length;
+	chunk->length = length;
+	return chunk;
+}
+
+static int review_b6_tcp_out_of_order(void)
+{
+	tcp_endpoint *endpoint = NULL;
+	size_t accepted = 0;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	endpoint = tcp_endpoint_new(NULL, AF_INET);
+	check(endpoint != NULL, "allocate a TCP out-of-order test endpoint");
+	if (!endpoint)
+		goto done;
+	spinlock_lock(&endpoint->lock);
+	endpoint->state = TCP_ESTABLISHED;
+	endpoint->rcv_nxt = 1000;
+	for (unsigned int index = 0; index <= REVIEW_B6_OOO_LIMIT; index++) {
+		tcp_rx_chunk *chunk = review_b6_tcp_chunk(8);
+		size_t queued = 0;
+
+		if (!chunk) {
+			check(false, "allocate a TCP out-of-order test chunk");
+			break;
+		}
+		queued = tcp_rx_queue_out_of_order_locked(
+			endpoint, chunk, 1008 + index * 8U, 8, NULL);
+		if (queued)
+			accepted++;
+		else
+			tcp_rx_free(chunk);
+	}
+	spinlock_unlock(&endpoint->lock);
+	check(accepted == REVIEW_B6_OOO_LIMIT,
+	      "bound the TCP out-of-order chunk queue");
+
+done:
+	if (endpoint)
+		tcp_endpoint_put(endpoint);
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -944,6 +1001,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_fragments())
 		failed++;
 	if (review_b6_scm_rights_users())
+		failed++;
+	if (review_b6_tcp_out_of_order())
 		failed++;
 	return failed ? EIO : 0;
 }
