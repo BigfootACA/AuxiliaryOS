@@ -117,8 +117,9 @@ static const mm_notifier_ops probe_ops={.start=probe_start,.end=probe_end};
 static void notifier_test(void){
 	mm_struct*mm=mm_new();
 	notify_probe good={0},bad={.fail=true};
+	uint32_t read=0,word=17;
+	unsigned char resident=0;
 	if(!check(mm!=NULL,"create notifier source"))return;
-	uint32_t word=17;
 	check(!mm_map_area(mm,PIN_ADDRESS,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0),"prepare notifier mapping");
 	check(!mm_write_user(mm,PIN_ADDRESS,&word,sizeof(word)),"back notifier test mapping");
 	bad.subscription=(mm_notifier){.ops=&probe_ops,.private=&bad,.start=PIN_ADDRESS,.end=PIN_ADDRESS+PAGE_SIZE};
@@ -129,9 +130,43 @@ static void notifier_test(void){
 		good.starts==1&&good.ends==1&&!good.depth&&good.saw_writable&&!good.saw_readonly,
 		"earlier successful callbacks are balanced on a later callback failure"
 	);
+	check(
+		mm_unmap_area(mm,PIN_ADDRESS,PAGE_SIZE)==EBUSY,
+		"a failed invalidation aborts unmap before changing the mapping"
+	);
+	check(
+		good.starts==2&&good.ends==2&&!good.depth&&good.saw_writable&&
+		!good.saw_readonly,
+		"earlier callbacks are balanced when an unmap observer rejects"
+	);
+	check(
+		!mm_mincore_pages(mm,PIN_ADDRESS,PAGE_SIZE,&resident)&&resident==1&&
+		!mm_copy_from_user(mm,&read,PIN_ADDRESS,sizeof(read))&&read==word,
+		"a rejected unmap preserves its VMA, PTE and contents"
+	);
 	mm_notifier_unregister(&bad.subscription);
-	check(!mm_protect_area(mm,PIN_ADDRESS,PAGE_SIZE,VM_READ),"protection mutation succeeds after removing the rejecting observer");
-	check(good.starts==2&&good.ends==2&&!good.depth&&good.saw_writable&&good.saw_readonly,"start and end bracket the actual hardware PTE permission change");
+	check(
+		!mm_protect_area(mm,PIN_ADDRESS,PAGE_SIZE,VM_READ),
+		"protection mutation succeeds after removing the rejecting observer"
+	);
+	check(
+		good.starts==3&&good.ends==3&&!good.depth&&good.saw_writable&&
+		good.saw_readonly,
+		"start and end bracket the PTE permission change"
+	);
+	check(
+		!mm_unmap_area(mm,PIN_ADDRESS,PAGE_SIZE),
+		"unmap succeeds after removing the rejecting observer"
+	);
+	check(
+		mm_mincore_pages(mm,PIN_ADDRESS,PAGE_SIZE,&resident)==ENOMEM&&
+		mm_copy_from_user(mm,&read,PIN_ADDRESS,sizeof(read))==EFAULT,
+		"a successful unmap removes its VMA and PTE"
+	);
+	check(
+		good.starts==4&&good.ends==4&&!good.depth,
+		"successful unmap completes its notifier callbacks"
+	);
 	mm_notifier_unregister(&good.subscription);
 	mm_unref(mm);
 }
