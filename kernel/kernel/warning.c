@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
+#include<kernel/soc/cpu.h>
 
 static bool panic_on_warn=false;
 
@@ -52,13 +53,16 @@ static void warning_int(int skip,bool stack,const char*fmt,va_list va){
 
 void vwarning(int skip,bool stack,const char*fmt,va_list va){
 	int e=errno;
-	static bool in_warn=false;
-	if(in_warn)return;
-	in_warn=true;
+	static bool in_warn[CPU_MAX_COUNT];
+	static bool in_warn_fallback;
+	uintn_t cpu=cpu_get_number();
+	bool*active=cpu<CPU_MAX_COUNT?&in_warn[cpu]:&in_warn_fallback;
+	if(*active)return;
+	*active=true;
 	if(unlikely(!mm_heap_is_initialized()))
 		vpanic(skip+1,stack,fmt,va);
 	warning_int(skip+1,stack,fmt,va);
-	in_warn=false;
+	*active=false;
 	errno=e;
 }
 
