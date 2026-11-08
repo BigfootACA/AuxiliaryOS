@@ -237,7 +237,7 @@ static bool get_networks(bool secured){
 		return false;
 	}
 	if(!wait_token(&token->status,token_event,15000)||token->status!=EFI_SUCCESS||!token->result){
-		log_error("scan token status 0x%llx result %llx",(unsigned long long)token->status,(unsigned long long)token->result);
+		log_error("scan token status 0x%llx result %p",(unsigned long long)token->status,token->result);
 		return false;
 	}
 	efi_80211_get_networks_result*result=(void*)mm_phys_to_virt((uintn_t)token->result);
