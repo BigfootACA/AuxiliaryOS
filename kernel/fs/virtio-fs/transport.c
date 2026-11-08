@@ -78,6 +78,13 @@ static void virtio_fs_rpc_activate(
 	virtio_fs_transport*transport,virtio_fs_rpc_request*request
 ){
 	uintn_t flags=spinlock_lock_irqsave(&transport->active_lock);
+	if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
+		request->status=ENODEV;
+		__atomic_store_n(&request->finished,true,__ATOMIC_RELEASE);
+		complete(&request->done);
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
+		return;
+	}
 	transport->active=request;
 	spinlock_unlock_irqrestore(&transport->active_lock,flags);
 }
@@ -169,6 +176,10 @@ int virtio_fs_rpc(
 	rpc.status=0;
 	rpc.finished=false;
 	virtio_fs_rpc_activate(transport,&rpc);
+	if(rpc.finished){
+		r=rpc.status;
+		goto out_active;
+	}
 	sg[0]=(virtio_sg){.addr=(void*)request,.length=request_length};
 	sg[1]=(virtio_sg){.addr=response,.length=response_capacity,.device_writes=true};
 	if(unlikely((r=virtio_queue_add(transport->request_queue,sg,2,&rpc))!=0))
@@ -178,7 +189,7 @@ int virtio_fs_rpc(
 		transport,transport->request_queue,&rpc
 	);
 	else{
-		do r=wait_for_completion(&rpc.done);while(r==EINTR);
+		r=wait_for_completion_uninterruptible(&rpc.done);
 		if(r)goto out_active;
 	}
 	if((r=rpc.status)!=0)goto out_active;
@@ -211,6 +222,10 @@ int virtio_fs_rpc_no_reply(
 	rpc.status=0;
 	rpc.finished=false;
 	virtio_fs_rpc_activate(transport,&rpc);
+	if(rpc.finished){
+		r=rpc.status;
+		goto out_active;
+	}
 	sg=(virtio_sg){.addr=(void*)request,.length=request_length};
 	if(unlikely((r=virtio_queue_add(transport->hiprio_queue,&sg,1,&rpc))!=0))
 		goto out_active;
@@ -219,7 +234,7 @@ int virtio_fs_rpc_no_reply(
 		transport,transport->hiprio_queue,&rpc
 	);
 	else{
-		do r=wait_for_completion(&rpc.done);while(r==EINTR);
+		r=wait_for_completion_uninterruptible(&rpc.done);
 		if(r)goto out_active;
 	}
 	if((r=rpc.status)!=0)goto out_active;
@@ -305,21 +320,26 @@ static void virtio_fs_remove(virtio_device*vdev){
 	bool release;
 	if(!transport)return;
 	spinlock_lock(&virtio_fs_transports_lock);
-	__atomic_store_n(&transport->online,false,__ATOMIC_RELEASE);
 	for(at=&virtio_fs_transports;*at&&*at!=transport;at=&(*at)->next);
 	if(*at)*at=transport->next;
 	transport->next=NULL;
 	spinlock_unlock(&virtio_fs_transports_lock);
 	flags=spinlock_lock_irqsave(&transport->active_lock);
+	__atomic_store_n(&transport->online,false,__ATOMIC_RELEASE);
 	active=transport->active;
-	if(active&&!__atomic_load_n(&active->finished,__ATOMIC_ACQUIRE)){
-		active->status=ENODEV;
-		__atomic_store_n(&active->finished,true,__ATOMIC_RELEASE);
-		complete(&active->done);
-	}
 	spinlock_unlock_irqrestore(&transport->active_lock,flags);
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
+	if(active){
+		flags=spinlock_lock_irqsave(&transport->active_lock);
+		if(transport->active==active&&
+			!__atomic_load_n(&active->finished,__ATOMIC_ACQUIRE)){
+			active->status=ENODEV;
+			__atomic_store_n(&active->finished,true,__ATOMIC_RELEASE);
+			complete(&active->done);
+		}
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
+	}
 	mutex_lock_uninterruptible(&transport->rpc_lock);
 	if(transport->request_queue)virtio_queue_delete(transport->request_queue);
 	if(transport->hiprio_queue)virtio_queue_delete(transport->hiprio_queue);

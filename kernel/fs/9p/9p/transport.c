@@ -25,6 +25,8 @@
 typedef struct p9_rpc_request{
 	completion done;
 	uint32_t length;
+	int status;
+	bool finished;
 }p9_rpc_request;
 
 static spinlock p9_transports_lock=spinlock_initiator;
@@ -42,18 +44,43 @@ static bool p9_transport_irq(virtio_queue*vq){
 	p9_transport*transport=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	void*cookie;
 	uint32_t length;
+	uintn_t flags;
 	bool handled=false;
 	if(unlikely(!transport))return false;
 	while((cookie=virtio_queue_get_buf(vq,&length))){
 		p9_rpc_request*request=cookie;
-		if(transport->active==request){
-			transport->active_length=length;
+		flags=spinlock_lock_irqsave(&transport->active_lock);
+		if(transport->active==request&&!request->finished){
 			request->length=length;
+			request->status=0;
+			request->finished=true;
 			complete(&request->done);
 			handled=true;
 		}
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
 	}
 	return handled;
+}
+
+static bool p9_rpc_activate(
+	p9_transport*transport,p9_rpc_request*request
+){
+	uintn_t flags=spinlock_lock_irqsave(&transport->active_lock);
+	if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
+		return false;
+	}
+	transport->active=request;
+	spinlock_unlock_irqrestore(&transport->active_lock,flags);
+	return true;
+}
+
+static void p9_rpc_deactivate(
+	p9_transport*transport,p9_rpc_request*request
+){
+	uintn_t flags=spinlock_lock_irqsave(&transport->active_lock);
+	if(transport->active==request)transport->active=NULL;
+	spinlock_unlock_irqrestore(&transport->active_lock,flags);
 }
 
 p9_transport*p9_transport_find(const char*tag){
@@ -112,8 +139,16 @@ int p9_rpc(
 	}
 	completion_init(&rpc.done,"virtio-9p-rpc");
 	rpc.length=0;
-	transport->active=&rpc;
-	transport->active_length=0;
+	rpc.status=0;
+	rpc.finished=false;
+	if(!p9_rpc_activate(transport,&rpc)){
+		r=ENODEV;
+		goto out_unlock;
+	}
+	if(rpc.finished){
+		r=rpc.status;
+		goto out_active;
+	}
 	sg[0]=(virtio_sg){.addr=(void*)request,.length=request_length};
 	sg[1]=(virtio_sg){.addr=response,.length=response_capacity,.device_writes=true};
 	if(unlikely((r=virtio_queue_add(transport->vq,sg,2,&rpc))!=0))goto out_active;
@@ -132,12 +167,9 @@ int p9_rpc(
 		}
 		rpc.length=used;
 	}else{
-		do r=wait_for_completion(&rpc.done);while(r==EINTR);
+		r=wait_for_completion_uninterruptible(&rpc.done);
 		if(r)goto out_active;
-		if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
-			r=ENODEV;
-			goto out_active;
-		}
+		if(rpc.status)goto out_active;
 	}
 	used=rpc.length;
 	if(unlikely(used<7||used>response_capacity)){
@@ -157,7 +189,7 @@ int p9_rpc(
 	if(r)goto out_active;
 	if(response[4]!=(uint8_t)(request[4]+1U))r=EPROTO;
 out_active:
-	transport->active=NULL;
+	p9_rpc_deactivate(transport,&rpc);
 out_unlock:
 	mutex_unlock(&transport->rpc_lock);
 	return r;
@@ -185,6 +217,7 @@ static int p9_probe(virtio_device*vdev){
 	transport->online=true;
 	transport->next_fid=2;
 	mutex_init(&transport->rpc_lock,"virtio-9p-rpc");
+	spinlock_init(&transport->active_lock);
 	if((r=p9_read_tag(vdev,transport->tag,sizeof(transport->tag)))!=0)goto fail;
 	if((r=virtio_negotiate_features(vdev,0))!=0)goto fail;
 	queue_size=vdev->ops->get_queue_size?vdev->ops->get_queue_size(vdev,0):0;
@@ -211,30 +244,41 @@ fail:
 	return r;
 }
 
-static void p9_remove(virtio_device*vdev){
+void p9_transport_remove(virtio_device*vdev){
 	p9_transport*transport=vdev?vdev->driver_data:NULL;
+	p9_rpc_request*active;
 	p9_transport**at;
-	bool release;
+	uintn_t flags;
 	if(!transport)return;
 	spinlock_lock(&p9_transports_lock);
-	__atomic_store_n(&transport->online,false,__ATOMIC_RELEASE);
 	for(at=&p9_transports;*at&&*at!=transport;at=&(*at)->next);
 	if(*at)*at=transport->next;
 	transport->next=NULL;
+	/* Keep the object alive until reset, IRQ drain and queue teardown end. */
+	transport->refs++;
 	spinlock_unlock(&p9_transports_lock);
-	if(transport->active)complete(&((p9_rpc_request*)transport->active)->done);
+	flags=spinlock_lock_irqsave(&transport->active_lock);
+	__atomic_store_n(&transport->online,false,__ATOMIC_RELEASE);
+	active=transport->active;
+	spinlock_unlock_irqrestore(&transport->active_lock,flags);
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
+	if(active){
+		flags=spinlock_lock_irqsave(&transport->active_lock);
+		if(transport->active==active&&!active->finished){
+			active->status=ENODEV;
+			active->finished=true;
+			complete(&active->done);
+		}
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
+	}
 	/* Let a woken RPC clear its active request before destroying the queue. */
 	mutex_lock_uninterruptible(&transport->rpc_lock);
 	if(transport->vq)virtio_queue_delete(transport->vq);
 	transport->vq=NULL;
 	mutex_unlock(&transport->rpc_lock);
 	vdev->driver_data=NULL;
-	spinlock_lock(&p9_transports_lock);
-	release=!transport->refs;
-	spinlock_unlock(&p9_transports_lock);
-	if(release)free(transport);
+	p9_transport_put(transport);
 }
 
 static const virtio_device_id p9_ids[]={
@@ -246,7 +290,7 @@ static virtio_driver p9_driver={
 	.name="virtio-9p",
 	.ids=p9_ids,
 	.probe=p9_probe,
-	.remove=p9_remove,
+	.remove=p9_transport_remove,
 };
 
 static void p9_register(void){

@@ -72,8 +72,8 @@ struct p9_transport{
 	virtio_queue*vq;
 	mutex rpc_lock;
 	completion rpc_done;
+	spinlock active_lock;
 	void*active;
-	uint32_t active_length;
 	uint32_t next_fid;
 	uint16_t next_tag;
 	unsigned refs;
@@ -120,6 +120,7 @@ extern int p9_packet_error(const uint8_t*data,size_t length);
 
 extern p9_transport*p9_transport_find(const char*tag);
 extern void p9_transport_put(p9_transport*transport);
+extern void p9_transport_remove(virtio_device*vdev);
 extern int p9_rpc(
 	p9_transport*transport,const uint8_t*request,size_t request_length,
 	uint8_t*response,size_t response_capacity,size_t*response_length
