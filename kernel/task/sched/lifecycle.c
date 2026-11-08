@@ -114,14 +114,28 @@ static task*live_leader_locked(pid_t tgid){
  * asked to be their subreaper, else init; 0 when there is no init to take
  * them, and then the kernel reaps them itself.
  */
-static pid_t orphan_heir_locked(task*t){
+static task*orphan_heir_locked(task*t,pid_namespace*ns){
 	task*up;
+	task*reaper=NULL;
 	unsigned depth=0;
 	for(pid_t p=t->ppid;p>1&&depth<64;p=up->ppid,depth++){
 		if(!(up=live_leader_locked(p)))break;
-		if(up->child_subreaper)return up->tgid;
+		if(ns&&!task_tgid_nr(up,ns))break;
+		if(up->child_subreaper)return up;
 	}
-	return t->tgid!=1&&live_leader_locked(1)?1:0;
+	if(ns){
+		list*l;
+		if((l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c->state==TASK_ZOMBIE||c->state==TASK_DEAD)continue;
+			if(task_tgid_nr(c,ns)!=1)continue;
+			reaper=c;
+			break;
+		}while((l=list_next(l)));
+		if(reaper&&reaper!=t)return reaper;
+	}
+	if(ns&&ns->level>0)return NULL;
+	return t->tgid!=1?live_leader_locked(1):NULL;
 }
 
 static bool task_group_alive_locked(task*leader);
@@ -200,8 +214,10 @@ static noreturn void task_exit_common(int code,int sig){
 	fd_table*files;
 	fs_context*fs;
 	list*l;
+	pid_namespace*active;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
+	active=pid_ns_active(t);
 	sched_lock_acquire();
 	t->exiting=true;
 	sched_lock_release();
@@ -267,13 +283,12 @@ static noreturn void task_exit_common(int code,int sig){
 		sched_lock_release();
 	}
 	{
-		pid_namespace*ns=pid_ns_active(t);
 		bool zap=false;
 		sched_lock_acquire();
-		if(ns&&ns->level>0&&task_tgid_nr(t,ns)==1&&
+		if(active&&active->level>0&&task_tgid_nr(t,active)==1&&
 			!task_group_alive_locked(t))zap=true;
 		sched_lock_release();
-		if(zap)task_zap_pid_namespace(t,ns);
+		if(zap)task_zap_pid_namespace(t,active);
 	}
 	/*
 	 * Namespaces belong to the process, not to its waitable zombie: release
@@ -313,7 +328,8 @@ static noreturn void task_exit_common(int code,int sig){
 		 * as for its own children; with neither the kernel reaps them. A
 		 * kernel thread stays joinable: its owner joins it, not its creator.
 		 */
-		pid_t heir=orphan_heir_locked(leader);
+		task*heir=orphan_heir_locked(leader,active);
+		pid_t heir_pid=heir?heir->tgid:0;
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
 			if(c->ppid!=t->tgid||c->tgid==t->tgid)continue;
@@ -322,16 +338,18 @@ static noreturn void task_exit_common(int code,int sig){
 				c->ns_ppid = 1;
 				continue;
 			}
-			c->ppid=heir;
-			c->ns_ppid = heir ? task_pid_nr(
-				live_leader_locked(heir), pid_ns_active(c)
-			) : 0;
+			c->ppid=heir_pid;
+			if(heir&&c->pid_numbers[0].ns)
+				c->ns_ppid=task_tgid_nr_ns_common(
+					heir,c->pid_numbers[0].ns
+				);
+			else c->ns_ppid=0;
 			if(!heir){
 				c->detached=true;
 				continue;
 			}
 			// one that ended already has to be told of to its new parent
-			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE)tell_heir=heir;
+			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE)tell_heir=heir_pid;
 			// and one that asked to hear of its parent ending hears of it, once this is let go
 			else if(c->pdeath_signal)c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));

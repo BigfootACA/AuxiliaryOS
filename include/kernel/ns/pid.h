@@ -28,6 +28,8 @@ extern pid_namespace*pid_ns_initial(void);
 extern pid_namespace*pid_ns_active(struct task*t);
 extern uint32_t task_pid_nr(struct task*t,pid_namespace*ns);
 extern uint32_t task_tgid_nr(struct task*t,pid_namespace*ns);
+/* Match a namespace pointer without dereferencing a possibly stale object. */
+extern uint32_t task_tgid_nr_ns_common(struct task*t,ns_common*ns);
 /* Whether ns is ancestor itself or one of its descendants. */
 extern bool pid_ns_is_descendant(pid_namespace*ns,pid_namespace*ancestor);
 extern bool pid_ns_is_dying(pid_namespace*ns);

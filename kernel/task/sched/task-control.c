@@ -380,12 +380,24 @@ int task_detach(task*t){
 
 int task_set_pgid(task*t,pid_t pgid){
 	task*cur=task_current();
+	bool found=false;
+	list*l;
 	if(unlikely(!t||pgid<0))RET(EINVAL);
 	if(unlikely(!cur))RET(ESRCH);
 	if(unlikely(t!=cur&&t->ppid!=cur->pid))RET(EPERM);
 	if(pgid==0)pgid=t->pid;
 	sched_lock_acquire();
-	if(unlikely(t->sid!=cur->sid)){
+	if(unlikely(t->sid!=cur->sid)||unlikely(t->sid==t->pid)){
+		sched_lock_release();
+		RET(EPERM);
+	}
+	if(pgid!=t->pid&&(l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c->pgid!=pgid||c->sid!=t->sid||c->state==TASK_DEAD)continue;
+		found=true;
+		break;
+	}while((l=list_next(l)));
+	if(pgid!=t->pid&&!found){
 		sched_lock_release();
 		RET(EPERM);
 	}

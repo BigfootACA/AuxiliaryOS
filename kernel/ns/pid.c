@@ -94,6 +94,13 @@ uint32_t task_tgid_nr(task*t,pid_namespace*ns){
 	return s?s->nr:0;
 }
 
+uint32_t task_tgid_nr_ns_common(task*t,ns_common*ns){
+	if(!t||!ns)return 0;
+	for(uint8_t i=0;i<PID_NS_MAX;i++)
+		if(t->tgid_numbers[i].ns==ns)return t->tgid_numbers[i].nr;
+	return 0;
+}
+
 bool pid_ns_is_descendant(pid_namespace*ns,pid_namespace*ancestor){
 	if(!ns||!ancestor||ns->level<ancestor->level)return false;
 	while(ns&&ns->level>ancestor->level)ns=ns->parent;

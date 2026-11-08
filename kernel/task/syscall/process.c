@@ -78,27 +78,27 @@ static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t
 	task*cur=task_current(),*target;
 	bool held=false;
 	pid_namespace*ns;
-	int r;
+	int r=ESRCH;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
 	ns=pid_ns_active(cur);
 	if(pid==0)target=cur;
 	else if(ns&&ns->level>0)target=task_find_ns_get(ns,(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
-	if(!target)return -ESRCH;
+	if(!target)goto out;
 	if(pgid>0&&ns&&ns->level>0){
 		task*group=task_find_ns_get(ns,(uint32_t)pgid,false);
 		if(!group){
-			if(held)task_put(target);
-			return -ESRCH;
+			r=ESRCH;
+			goto out;
 		}
 		r=(int)group->pid;
 		task_put(group);
 	}else r=(int)pgid;
 	if((r=task_set_pgid(target,(pid_t)r))==0)
 		target->ns_pgid=pgid?(uint32_t)pgid:
-			task_tgid_nr(target,pid_ns_active(target));
-	else r=-r;
+			task_tgid_nr(target,ns);
+out:
 	if(held)task_put(target);
 	return r==0?0:-r;
 }
