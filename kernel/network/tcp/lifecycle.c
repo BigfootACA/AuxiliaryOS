@@ -211,6 +211,8 @@ int tcp_release(socket*sock){
 		tcp_endpoint_abort(endpoint,0);
 		(void)tcp_control_output(&reset_flow,reset_sequence,reset_acknowledgement,TH_RST|TH_ACK,0,0,reset_hop_limit,reset_dont_route);
 	}else if(need_fin)fin_error=tcp_send_fin(endpoint);
+	if (linger_on && linger_timeout && !fin_error && need_fin)
+		mutex_unlock(&endpoint->send_lock);
 	if(linger_on&&linger_timeout&&!fin_error&&need_fin){
 		uint64_t now=timer_read_milliseconds();
 		uint64_t deadline=linger_timeout>UINT64_MAX-now?
@@ -241,6 +243,8 @@ int tcp_release(socket*sock){
 		spinlock_unlock(&endpoint->lock);
 		if(linger_timeout_abort)tcp_endpoint_abort(endpoint,0);
 	}
+	if (linger_on && linger_timeout && !fin_error && need_fin)
+		(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
 	endpoint->owner=NULL;
 	receive=endpoint->receive;

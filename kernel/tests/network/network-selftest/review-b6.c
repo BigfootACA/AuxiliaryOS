@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-#define TAG "network-selftest"
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -15,6 +14,11 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/task/task.h>
+#include<kernel/task/wait-event.h>
+#include"../../../network/tcp/tcp-private.h"
+#undef TAG
+#define TAG "network-selftest"
 #include"network-selftest-private.h"
 
 struct review_b6_capture {
@@ -38,6 +42,24 @@ static int review_b6_xmit(net_device *dev, const void *packet, size_t length)
 static const net_device_ops review_b6_ops = {
 	.start_xmit = review_b6_xmit,
 };
+
+struct review_b6_linger {
+	socket sock;
+	tcp_endpoint *endpoint;
+	wait_queue done;
+	bool finished;
+	int result;
+};
+
+static int review_b6_linger_worker(void *context)
+{
+	struct review_b6_linger *test = context;
+
+	test->result = tcp_release(&test->sock);
+	test->finished = true;
+	wait_queue_wake_all(&test->done);
+	return 0;
+}
 
 static int review_b6_ipv4_martian(void)
 {
@@ -125,11 +147,116 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_tcp_linger(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336501));
+	const uint32_t peer = htonl(UINT32_C(0xc6336502));
+	struct review_b6_linger test = {
+		.done = wait_queue_initiator("b6-linger"),
+	};
+	net_device *dev = NULL;
+	task *worker = NULL;
+	bool registered = false, address_added = false, entered = false;
+	uint64_t deadline;
+	int failed = 0, lock_result = ETIMEDOUT;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6t0",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate a TCP linger test interface");
+	if (!dev)
+		goto done;
+	dev->type = ARPHRD_LOOPBACK;
+	dev->flags |= NETDEV_F_LOOPBACK;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register a TCP linger test interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_mtu(dev, 1500) == 0 && netdev_set_up(dev, true) == 0,
+	      "bring up the TCP linger test interface");
+	address_added =
+		ipv4_address_add(dev, local, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the TCP linger test address");
+	if (!address_added)
+		goto done;
+	test.endpoint = tcp_endpoint_new(&test.sock, AF_INET);
+	check(test.endpoint != NULL, "allocate a TCP linger endpoint");
+	if (!test.endpoint)
+		goto done;
+	spinlock_init(&test.sock.lock);
+	test.sock.private = test.endpoint;
+	test.sock.linger_on = true;
+	test.sock.linger_ms = 300;
+	inet_address_set_ipv4(&test.endpoint->flow.local.address, local);
+	inet_address_set_ipv4(&test.endpoint->flow.remote.address, peer);
+	test.endpoint->flow.local.port = htons(42130);
+	test.endpoint->flow.remote.port = htons(42131);
+	test.endpoint->bound = true;
+	test.endpoint->state = TCP_ESTABLISHED;
+	test.endpoint->snd_una = 1000;
+	test.endpoint->snd_nxt = 1000;
+	test.endpoint->rcv_nxt = 2000;
+	test.endpoint->snd_wnd = TCP_MAXWIN;
+	test.endpoint->local_mss = TCP_MSS_DEFAULT;
+	test.endpoint->peer_mss = TCP_MSS_DEFAULT;
+	test.endpoint->path_mss = TCP_MSS_DEFAULT;
+	test.endpoint->congestion_window = TCP_MSS_DEFAULT * 10U;
+	test.endpoint->slow_start_threshold = SIZE_MAX;
+	test.endpoint->hop_limit = IPDEFTTL;
+	tcp_endpoint_get(test.endpoint);
+	worker = task_create_kernel_ex("b6-linger", review_b6_linger_worker,
+				       &test, TASK_PRIORITY_DEFAULT, false);
+	check(worker != NULL, "create a TCP linger close worker");
+	if (!worker)
+		goto done;
+	check(task_start(worker) == 0, "start a TCP linger close worker");
+	deadline = timer_read_milliseconds() + 1000U;
+	while (timer_read_milliseconds() < deadline) {
+		spinlock_lock(&test.endpoint->lock);
+		entered = test.endpoint->state_wait.waiters.count != 0;
+		spinlock_unlock(&test.endpoint->lock);
+		if (entered)
+			break;
+		task_msleep(1);
+	}
+	check(entered, "wait for the TCP linger FIN response");
+	if (entered)
+		lock_result = mutex_lock_uninterruptible_timeout(
+			&test.endpoint->send_lock, 50);
+	check(lock_result == 0,
+	      "release the TCP send lock while SO_LINGER waits");
+	if (!lock_result)
+		mutex_unlock(&test.endpoint->send_lock);
+	check(!wait_event_timeout(&test.done, test.finished, 2000),
+	      "complete the TCP linger close after its timeout");
+	check(!test.result, "return from the timed TCP linger close cleanly");
+
+done:
+	if (worker)
+		task_free(worker);
+	if (test.endpoint) {
+		tcp_endpoint_abort(test.endpoint, 0);
+		tcp_endpoint_put(test.endpoint);
+	}
+	if (address_added)
+		(void)ipv4_address_delete(dev, local);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
 
 	if (review_b6_ipv4_martian())
+		failed++;
+	if (review_b6_tcp_linger())
 		failed++;
 	return failed ? EIO : 0;
 }
