@@ -18,6 +18,8 @@ struct task;
 #define NS_CAP_NET_BIND_SERVICE 10U
 #define NS_CAP_NET_ADMIN 12U
 #define NS_CAP_NET_RAW   13U
+#define NS_CAP_IPC_LOCK  14U
+#define NS_CAP_IPC_OWNER 15U
 #define NS_CAP_SYS_PTRACE 19U
 #define NS_CAP_SYS_ADMIN 21U
 #define NS_CAP_SYS_NICE  23U

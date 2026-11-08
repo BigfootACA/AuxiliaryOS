@@ -23,6 +23,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/time/timer.h>
 #include<kernel/ns/ipc.h>
+#include<kernel/ns/capable.h>
 
 #define IPC_PRIVATE 0
 #define IPC_CREAT 01000U
@@ -72,6 +73,7 @@ typedef struct shm_ds{
 typedef struct shm_segment{
 	int32_t key;
 	uint32_t mode;
+	uint32_t uid,gid,cuid,cgid;
 	size_t size;
 	file*fo;
 	pid_t cpid;
@@ -120,6 +122,24 @@ static uint64_t shm_attached(const shm_segment*segment){
 	return references>1?(uint64_t)(references-1):0U;
 }
 
+static bool shm_owner(const shm_segment*segment){
+	task*current=task_current();
+	return current&&(current->euid==segment->uid||current->euid==segment->cuid);
+}
+
+static bool shm_access(const shm_segment*segment,unsigned int requested){
+	task*current=task_current();
+	unsigned int mode=segment->mode;
+	if(!current)return false;
+	if(shm_owner(segment))mode>>=6;
+	else if(task_in_group(current,segment->gid)||task_in_group(current,segment->cgid))mode>>=3;
+	return !(requested&~mode&7)||ns_capable(NULL,NS_CAP_IPC_OWNER);
+}
+
+static bool shm_control(const shm_segment*segment){
+	return shm_owner(segment)||ns_capable(NULL,NS_CAP_SYS_ADMIN);
+}
+
 static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
 	int32_t key=(int32_t)key_value;
 	shm_segment*segment=NULL;
@@ -128,6 +148,8 @@ static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3
 	size_t free_slot=IPC_SHM_SEGMENTS_MAX;
 	int r;
 	(void)a3;(void)a4;(void)a5;
+	task*current=task_current();
+	if(!current)return -ESRCH;
 	if(!(shm=shm_state()))return -ENOSYS;
 	if(key!=IPC_PRIVATE){
 		spinlock_lock(&shm->lock);
@@ -141,6 +163,10 @@ static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3
 			if(size>existing->size){
 				spinlock_unlock(&shm->lock);
 				return -EINVAL;
+			}
+			if(!shm_access(existing,(flags>>6)|(flags>>3)|flags)){
+				spinlock_unlock(&shm->lock);
+				return -EACCES;
 			}
 			r=shm_id(shm,index);
 			spinlock_unlock(&shm->lock);
@@ -161,6 +187,8 @@ static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3
 	}
 	segment->key=key;
 	segment->mode=(uint32_t)(flags&0777U);
+	segment->uid=segment->cuid=current->euid;
+	segment->gid=segment->cgid=current->egid;
 	segment->size=size;
 	segment->cpid=shm_pid();
 	segment->ctime=shm_now();
@@ -207,16 +235,22 @@ static intn_t sys_shmat(uintn_t id,uintn_t address,uintn_t flags,uintn_t a3,uint
 		spinlock_unlock(&shm->lock);
 		return -EINVAL;
 	}
+	unsigned int requested=4|((flags&SHM_RDONLY)?0:2)|((flags&SHM_EXEC)?1:0);
+	if(!shm_access(segment,requested)){
+		spinlock_unlock(&shm->lock);
+		return -EACCES;
+	}
 	fo=file_ref(segment->fo);
 	length=round_up(segment->size,PAGE_SIZE);
 	segment->atime=shm_now();
 	segment->lpid=shm_pid();
 	spinlock_unlock(&shm->lock);
+	uint32_t map_flags=VM_SHARED|((flags&SHM_RDONLY)?VM_NOWRITE:0);
 	if(address&&(flags&SHM_REMAP))
-		r=mm_map_area(current->mm,address,length,prot,VM_SHARED|VM_FIXED,fo,0);
+		r=mm_map_area(current->mm,address,length,prot,map_flags|VM_FIXED,fo,0);
 	else{
 		r=mm_map_area_unmapped(current->mm,address,length,prot,
-			VM_SHARED|(address?VM_FIXED:0),fo,0,&address);
+			map_flags|(address?VM_FIXED:0),fo,0,&address);
 		if(r==EEXIST)r=EINVAL;
 	}
 	file_unref(fo);
@@ -270,6 +304,10 @@ static intn_t sys_shmdt(uintn_t address,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 static void shm_fill(ipc_shm_state*shm,const shm_segment*segment,size_t index,shm_ds*ds){
 	memzero(ds,sizeof(*ds));
 	ds->perm.key=segment->key;
+	ds->perm.uid=segment->uid;
+	ds->perm.gid=segment->gid;
+	ds->perm.cuid=segment->cuid;
+	ds->perm.cgid=segment->cgid;
 	ds->perm.mode=segment->mode;
 	ds->perm.seq=shm->sequence[index];
 	ds->segsz=segment->size;
@@ -311,6 +349,10 @@ static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,ui
 			spinlock_unlock(&shm->lock);
 			return -EINVAL;
 		}
+		if(command!=SHM_STAT_ANY&&!shm_access(segment,4)){
+			spinlock_unlock(&shm->lock);
+			return -EACCES;
+		}
 		shm_fill(shm,segment,index,&ds);
 		r=command==IPC_STAT?0:shm_id(shm,index);
 		spinlock_unlock(&shm->lock);
@@ -324,6 +366,16 @@ static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,ui
 			spinlock_unlock(&shm->lock);
 			return -EINVAL;
 		}
+		if(!shm_control(segment)){
+			spinlock_unlock(&shm->lock);
+			return -EPERM;
+		}
+		if(ds.perm.uid==UINT32_MAX||ds.perm.gid==UINT32_MAX){
+			spinlock_unlock(&shm->lock);
+			return -EINVAL;
+		}
+		segment->uid=ds.perm.uid;
+		segment->gid=ds.perm.gid;
 		segment->mode=(segment->mode&~0777U)|(ds.perm.mode&0777U);
 		segment->ctime=shm_now();
 		spinlock_unlock(&shm->lock);
@@ -333,6 +385,10 @@ static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,ui
 		if(!(segment=shm_find_id_locked(shm,(intn_t)id,&index))){
 			spinlock_unlock(&shm->lock);
 			return -EINVAL;
+		}
+		if(!shm_control(segment)){
+			spinlock_unlock(&shm->lock);
+			return -EPERM;
 		}
 		shm->table[index]=NULL;
 		shm->sequence[index]++;
@@ -347,8 +403,14 @@ static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,ui
 		/* Nothing here is ever swapped, so every segment is already resident. */
 		spinlock_lock(&shm->lock);
 		segment=shm_find_id_locked(shm,(intn_t)id,NULL);
+		r=segment?0:EINVAL;
+		if(segment&&!ns_capable(NULL,NS_CAP_IPC_LOCK)){
+			uint64_t limit=current->rlimits[TASK_RLIMIT_MEMLOCK].cur;
+			if(!shm_owner(segment)||(command==SHM_LOCK&&!limit))r=EPERM;
+			else if(command==SHM_LOCK&&round_up(segment->size,PAGE_SIZE)>limit)r=ENOMEM;
+		}
 		spinlock_unlock(&shm->lock);
-		return segment?0:-EINVAL;
+		return r?-r:0;
 	default:
 		return -EINVAL;
 	}
