@@ -192,6 +192,10 @@ bool kernel_panic_delay_requested(int seconds){
 	return seconds>0;
 }
 
+bool kernel_panic_reboot_reset_needed(int error){
+	return error==EBUSY;
+}
+
 bool kernel_panic_wait_counter(
 	panic_counter_read read,uint64_t frequency,uint64_t cycles
 ){
@@ -211,6 +215,12 @@ static noreturn void panic_do_reboot(void){
 	if(length)r=kern_reboot_with(REBOOT_REBOOT_WARM,panic_reboot_reason,length);
 	else r=kern_reboot(REBOOT_REBOOT_WARM);
 	log_emerg("panic reboot failed: %s",strerror(r));
+	if(kernel_panic_reboot_reset_needed(r)){
+		log_emerg("reboot already in progress, requesting an architecture reset");
+		log_flush_all();
+		if(arch_reset_fallback_supported()&&arch_reset_fallback())
+			log_emerg("architecture reset returned");
+	}
 	log_flush_all();
 	panic_freeze_all();
 }
