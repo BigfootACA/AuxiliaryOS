@@ -40,8 +40,8 @@ int stack_backtrace(
 	size_t size
 ){
 	cpu_context ctx={.arch=ARCH_ARM};
-	asm volatile("mov %0, fp":"=rm"(ctx.arm.fp));
-	asm volatile("mov %0, lr":"=rm"(ctx.arm.lr));
+	asm volatile("mov %0, fp":"=r"(ctx.arm.fp));
+	asm volatile("mov %0, lr":"=r"(ctx.arm.lr));
 	return stack_backtrace_context(&ctx,skip+1,buffer,size);
 }
 

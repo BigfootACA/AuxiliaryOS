@@ -1,6 +1,8 @@
 #include<asm.h>
 #include<kernel/core/asm.h>
 
+.fpu vfpv4
+
 DECL_ASM_FUNC(cpu_relax)
 	yield
 	bx lr
