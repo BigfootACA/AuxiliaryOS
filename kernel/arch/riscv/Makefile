@@ -19,3 +19,6 @@ endif
 default-ccflags += -mcmodel=medany
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=56
+
+# RISC-V compiler-generated helpers come from the compiler runtime.
+CONFIG_USE_LIBGCC=y
