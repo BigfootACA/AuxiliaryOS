@@ -13,6 +13,8 @@ target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/m
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ccm.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/gcm.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/block_cipher.c.o
+# Clang's SHA-512 intrinsics reject Mbed TLS's custom uint64_t pointers.
+mbedtls-sha512-flags := $(call gcc-only,-march=armv8.2-a+sha3 -DMBEDTLS_SHA512_USE_A64_CRYPTO_ONLY)
 ifeq ($(ARCH),arm64)
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aesce.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/arm64-ce-hash.c.o
@@ -96,10 +98,9 @@ $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha512.c.o: $(TOPDIR)/libs/mbedt
 	$(TOPDIR)/kernel/drivers/crypt/crypto/hash/hash-config.h $(TOPDIR)/kernel/drivers/crypt/crypto/aes/Makefile \
 	$(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
-	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -march=armv8.2-a+sha3 \
+	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) $(mbedtls-sha512-flags) \
 		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
-		-DMBEDTLS_SHA512_USE_A64_CRYPTO_ONLY \
 		-Dmbedtls_sha512_init=ce_sha512_init -Dmbedtls_sha512_free=ce_sha512_free \
 		-Dmbedtls_sha512_clone=ce_sha512_clone \
 		-Dmbedtls_sha512_starts=ce_sha512_starts -Dmbedtls_sha512_update=ce_sha512_update \

@@ -19,7 +19,7 @@ ldso-text-segment := 0x20000000
 else
 ldso-text-segment := 0x20000000
 endif
-ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
+ifneq ($(filter arm64 x86_64 riscv64 riscv32,$(ARCH)),)
 ifeq ($(cc-family),clang)
 ldso-address-flags := -Wl,--image-base=$(ldso-text-segment)
 else
@@ -28,6 +28,7 @@ endif
 else
 ldso-address-flags := -Wl,-Ttext-segment=$(ldso-text-segment)
 endif
+ldso-link-flags := $(call gcc-only,-no-pie)
 
 $(O)/user/ldso.elf: $(target-user-ldso)
 	@mkdir -p $$(dirname $@)
@@ -35,7 +36,7 @@ $(O)/user/ldso.elf: $(target-user-ldso)
 	@$(CCLD) \
 		$(default-ccflags) \
 		$(default-cflags) \
-		-static -no-pie -fno-pic -fplt \
+		-static $(ldso-link-flags) -fno-pic -fplt \
 		-fno-lto \
 		-fno-stack-protector \
 		-fno-zero-initialized-in-bss \

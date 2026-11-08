@@ -76,6 +76,9 @@ cc-version    := $(shell $(CC) --version 2>/dev/null | head -n1)
 cc-family     := $(if $(findstring clang,$(cc-version)),clang,gcc)
 gcc-only      = $(if $(filter gcc,$(cc-family)),$(1))
 clang-only    = $(if $(filter clang,$(cc-family)),$(1))
+ifeq ($(cc-family),clang)
+CPP            = $(CC) -E
+endif
 # GCC cannot consume the LLVM tools and linker selected for the default
 # Clang targets, so use the binutils that match the compiler instead.
 ifeq ($(cc-family),gcc)
