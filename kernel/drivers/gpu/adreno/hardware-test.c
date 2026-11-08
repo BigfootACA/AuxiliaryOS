@@ -269,8 +269,12 @@ static int imported_paint(adreno_platform*gpu){
 				uint64_t physical=iommu_iova_to_phys_device(gpu->dev,occupied);
 				stage="aperture-preserve";
 				if(physical!=page_to_phys(mask->pages[0])){
-					dev_err(gpu->dev,"import aperture %#"FMT_H64" maps %#"FMT_H64" expected %#"FMT_H64,
-						occupied,physical,page_to_phys(mask->pages[0]));
+					dev_err(gpu->dev,
+						"import aperture %#" FMT_H64 " maps %#" FMT_H64
+						" expected %#" FMT_HN,
+						occupied,
+						physical,
+						page_to_phys(mask->pages[0]));
 					error=EIO;
 				}
 			}
