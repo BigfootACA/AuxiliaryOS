@@ -39,6 +39,7 @@
 #define UNIX_STREAM_CHUNK 4096U
 #define UNIX_BACKLOG_MAX 128U
 #define UNIX_RIGHTS_INFLIGHT_MAX (FD_MAX*16U)
+#define UNIX_RIGHTS_USERS_MAX 64U
 #define UNIX_RIGHTS_CHARGE 256U
 
 typedef struct unix_endpoint unix_endpoint;
@@ -62,6 +63,7 @@ struct unix_packet{
 	size_t edge_count;
 	struct ucred credentials;
 	socket_address source;
+	uid_t rights_owner;
 	bool control_consumed;
 	bool edges_linked;
 	uint8_t data[];
@@ -119,6 +121,11 @@ spinlock unix_global_lock=spinlock_initiator;
 unix_endpoint*unix_registry;
 unix_rights_edge*unix_rights_edges;
 size_t unix_rights_inflight;
+struct unix_rights_user {
+	uid_t uid;
+	size_t count;
+};
+static struct unix_rights_user unix_rights_users[UNIX_RIGHTS_USERS_MAX];
 uint64_t unix_rights_generation;
 bool unix_rights_gc_pending;
 wait_queue unix_rights_gc_wait=
@@ -244,27 +251,84 @@ void unix_rights_unlink(unix_packet*packet){
 	spinlock_unlock(&unix_global_lock);
 }
 
-int unix_rights_account(file*fo){
-	if(unlikely(!fo))RET(EINVAL);
+int unix_rights_account_owner(file *fo, uid_t owner)
+{
+	struct unix_rights_user *slot = NULL, *empty = NULL;
+	size_t limit;
+
+	if (unlikely(!fo))
+		RET(EINVAL);
+	limit = (size_t)MAX(fd_limit(), 1);
+	if (limit > UNIX_RIGHTS_INFLIGHT_MAX)
+		limit = UNIX_RIGHTS_INFLIGHT_MAX;
 	spinlock_lock(&unix_global_lock);
-	if(unix_rights_inflight>=UNIX_RIGHTS_INFLIGHT_MAX){
+	if (unix_rights_inflight >= UNIX_RIGHTS_INFLIGHT_MAX) {
+		unix_rights_schedule_locked();
+		spinlock_unlock(&unix_global_lock);
+		RET(ETOOMANYREFS);
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(unix_rights_users); i++) {
+		if (unix_rights_users[i].count &&
+		    unix_rights_users[i].uid == owner) {
+			slot = &unix_rights_users[i];
+			break;
+		}
+		if (!unix_rights_users[i].count && !empty)
+			empty = &unix_rights_users[i];
+	}
+	if (!slot) {
+		if (!empty) {
+			unix_rights_schedule_locked();
+			spinlock_unlock(&unix_global_lock);
+			RET(ETOOMANYREFS);
+		}
+		slot = empty;
+		slot->uid = owner;
+	}
+	if (slot->count >= limit) {
 		unix_rights_schedule_locked();
 		spinlock_unlock(&unix_global_lock);
 		RET(ETOOMANYREFS);
 	}
 	unix_rights_inflight++;
+	slot->count++;
 	spinlock_unlock(&unix_global_lock);
 	return 0;
 }
 
-void unix_rights_drop(file*fo){
-	if(!fo)return;
+int unix_rights_account(file *fo)
+{
+	return unix_rights_account_owner(fo, unix_current_credentials().uid);
+}
+
+void unix_rights_drop_owner(file *fo, uid_t owner)
+{
+	bool found = false;
+
+	if (!fo)
+		return;
 	file_fd_unref(fo);
 	spinlock_lock(&unix_global_lock);
 	WARN_ON(!unix_rights_inflight);
-	if(unix_rights_inflight)unix_rights_inflight--;
+	if (unix_rights_inflight)
+		unix_rights_inflight--;
+	for (size_t i = 0; i < ARRAY_SIZE(unix_rights_users); i++) {
+		if (!unix_rights_users[i].count ||
+		    unix_rights_users[i].uid != owner)
+			continue;
+		found = true;
+		if (!--unix_rights_users[i].count)
+			unix_rights_users[i].uid = 0;
+		break;
+	}
+	WARN_ON(!found);
 	spinlock_unlock(&unix_global_lock);
 	file_unref(fo);
+}
+
+void unix_rights_drop(file *fo)
+{
+	unix_rights_drop_owner(fo, unix_current_credentials().uid);
 }
 
 void unix_packet_free(unix_packet*packet){
@@ -272,7 +336,8 @@ void unix_packet_free(unix_packet*packet){
 	if(!packet)return;
 	unix_rights_unlink(packet);
 	for(i=0;i<packet->file_count;i++)
-		unix_rights_drop(packet->files[i]);
+		unix_rights_drop_owner(packet->files[i],
+				       packet->rights_owner);
 	free(packet->files);
 	free(packet->edges);
 	free(packet);

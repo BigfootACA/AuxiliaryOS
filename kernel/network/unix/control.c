@@ -1,15 +1,19 @@
 #include "unix-private.h"
 #include<kernel/ipc/ipcbus.h>
 
-void unix_file_array_free(file**files,size_t count){
-	if(!files)return;
-	for(size_t i=0;i<count;i++)unix_rights_drop(files[i]);
+void unix_file_array_free(file **files, size_t count, uid_t owner)
+{
+	if (!files)
+		return;
+	for (size_t i = 0; i < count; i++)
+		unix_rights_drop_owner(files[i], owner);
 	free(files);
 }
 
 int unix_control_import(const socket_message*message,file***files_out,size_t*count_out){
 	struct cmsghdr header;
 	struct ucred credentials;
+	uid_t owner = unix_current_credentials().uid;
 	file**files=NULL;
 	file*fo;
 	size_t offset=0,next,payload,count=0;
@@ -71,7 +75,8 @@ int unix_control_import(const socket_message*message,file***files_out,size_t*cou
 						r=EBADF;
 						goto fail;
 					}
-					if(unlikely((r=unix_rights_account(fo))!=0)){
+					r = unix_rights_account_owner(fo, owner);
+					if (unlikely(r != 0)) {
 						file_fd_unref(fo);
 						file_unref(fo);
 						goto fail;
@@ -120,7 +125,7 @@ int unix_control_import(const socket_message*message,file***files_out,size_t*cou
 	*count_out=count;
 	return 0;
 	fail:
-	unix_file_array_free(files,count);
+	unix_file_array_free(files, count, owner);
 	return SETERR(r);
 }
 

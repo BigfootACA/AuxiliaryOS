@@ -158,6 +158,7 @@ int unix_sendmsg(
 	unix_endpoint*source=sock?sock->private:NULL,*destination=NULL;
 	unix_packet*packet=NULL;
 	file**files=NULL;
+	uid_t rights_owner = unix_current_credentials().uid;
 	size_t file_count=0,done=0,chunk=0,available=0,overhead=0;
 	uint32_t unsupported_flags;
 	uint64_t timeout,deadline=0;
@@ -205,9 +206,8 @@ int unix_sendmsg(
 			chunk=available?MIN(
 				MIN(message->length-done,(size_t)UNIX_STREAM_CHUNK),available
 			):1;
-			packet=unix_packet_new(
-				source,message,done,chunk,files,file_count
-			);
+			packet = unix_packet_new(source, message, done, chunk,
+						 files, file_count, rights_owner);
 			if(unlikely(!packet)){
 				r=errno?:ENOMEM;
 				goto done;
@@ -223,9 +223,8 @@ int unix_sendmsg(
 			r=EMSGSIZE;
 			goto done;
 		}
-		packet=unix_packet_new(
-			source,message,0,message->length,files,file_count
-		);
+		packet = unix_packet_new(source, message, 0, message->length,
+					 files, file_count, rights_owner);
 		if(unlikely(!packet)){
 			r=errno?:ENOMEM;
 			goto done;
@@ -238,7 +237,7 @@ int unix_sendmsg(
 	}
 	done:
 	if(packet)unix_packet_free(packet);
-	unix_file_array_free(files,file_count);
+	unix_file_array_free(files, file_count, rights_owner);
 	if(destination)unix_endpoint_put(destination);
 	if(sent)*sent=done;
 	if(done)return 0;

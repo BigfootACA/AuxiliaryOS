@@ -39,6 +39,7 @@
 #define UNIX_STREAM_CHUNK        4096U
 #define UNIX_BACKLOG_MAX         128U
 #define UNIX_RIGHTS_INFLIGHT_MAX (FD_MAX*16U)
+#define UNIX_RIGHTS_USERS_MAX    64U
 #define UNIX_RIGHTS_CHARGE       256U
 
 typedef struct unix_endpoint unix_endpoint;
@@ -62,6 +63,7 @@ struct unix_packet{
 	size_t edge_count;
 	struct ucred credentials;
 	socket_address source;
+	uid_t rights_owner;
 	bool control_consumed;
 	bool edges_linked;
 	uint8_t data[];
@@ -139,7 +141,9 @@ extern void unix_rights_link_locked(
 extern void unix_rights_unlink_locked(unix_packet*packet);
 extern void unix_rights_unlink(unix_packet*packet);
 extern int unix_rights_account(file*fo);
+extern int unix_rights_account_owner(file *fo, uid_t owner);
 extern void unix_rights_drop(file*fo);
+extern void unix_rights_drop_owner(file *fo, uid_t owner);
 extern void unix_packet_free(unix_packet*packet);
 
 extern void unix_endpoint_put(unix_endpoint*endpoint);
@@ -168,7 +172,7 @@ extern void unix_peer_replace(
 extern void unix_peer_notify_closed(unix_endpoint*peer,bool closed);
 extern void unix_peer_disconnect(unix_endpoint*endpoint);
 extern void unix_endpoint_close(unix_endpoint*endpoint);
-extern void unix_file_array_free(file**files,size_t count);
+extern void unix_file_array_free(file **files, size_t count, uid_t owner);
 extern int unix_control_import(
 	const socket_message*message,file***files_out,size_t*count_out
 );
@@ -176,9 +180,10 @@ extern int unix_control_emit(unix_endpoint*receiver,socket_message*message,const
 extern int unix_packet_charge(
 	file*const*files,size_t file_count,size_t length,size_t*charge_out
 );
-extern unix_packet*unix_packet_new(
-	unix_endpoint*source,const socket_message*message,
-	size_t offset,size_t length,file**files,size_t file_count
+extern unix_packet *unix_packet_new(
+	unix_endpoint *source, const socket_message *message,
+	size_t offset, size_t length, file **files, size_t file_count,
+	uid_t rights_owner
 );
 
 extern int unix_sendmsg(socket*sock,socket_message*message,size_t*sent);

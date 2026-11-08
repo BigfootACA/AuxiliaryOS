@@ -15,11 +15,14 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/fd.h>
 #include<kernel/task/task.h>
 #include<kernel/task/wait-event.h>
 #include"../../../network/ipv4/ipv4-private.h"
 #include"../../../network/ipv6/ipv6-private.h"
 #include"../../../network/tcp/tcp-private.h"
+#undef TAG
+#include"../../../network/unix/unix-private.h"
 #undef TAG
 #define TAG "network-selftest"
 #include"network-selftest-private.h"
@@ -821,6 +824,105 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_scm_rights_users(void)
+{
+	file *sockfile = NULL;
+	task *current = task_current();
+	uid_t saved_euid;
+	fd_table *saved_files = NULL, *test_files = NULL;
+	size_t first_count = 0, second_count = 0, extra_count = 0;
+	int failed = 0, fd = -1, result;
+	bool euid_changed = false;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	if (!current)
+		goto done;
+	check(!socket_create_file(AF_INET, SOCK_DGRAM, 0, &sockfile),
+	      "create an SCM_RIGHTS accounting socket");
+	if (!sockfile)
+		goto done;
+	saved_files = current->files;
+	test_files = fdtable_new();
+	check(test_files != NULL, "allocate an SCM_RIGHTS descriptor table");
+	if (!test_files)
+		goto done;
+	current->files = test_files;
+	fd = fd_install(file_ref(sockfile), 0, 0);
+	check(fd >= 0, "install the SCM_RIGHTS accounting descriptor");
+	if (fd < 0)
+		goto done;
+	saved_euid = current->euid;
+	current->euid = 1000;
+	euid_changed = true;
+	for (unsigned int index = 0; index < (unsigned int)fd_limit();
+	     index++) {
+		file *accounted = fd_get_inflight(fd);
+
+		if (!accounted)
+			break;
+		result = unix_rights_account(accounted);
+		if (result) {
+			file_fd_unref(accounted);
+			file_unref(accounted);
+			break;
+		}
+		first_count++;
+	}
+	{
+		file *accounted = fd_get_inflight(fd);
+
+		if (accounted) {
+			result = unix_rights_account(accounted);
+			if (!result)
+				extra_count++;
+			else {
+				file_fd_unref(accounted);
+				file_unref(accounted);
+			}
+			check(result == ETOOMANYREFS,
+			      "limit in-flight SCM_RIGHTS per user");
+		}
+	}
+	current->euid = 1001;
+	{
+		file *accounted = fd_get_inflight(fd);
+
+		if (accounted) {
+			result = unix_rights_account(accounted);
+			if (!result)
+				second_count++;
+			else {
+				file_fd_unref(accounted);
+				file_unref(accounted);
+			}
+			check(!result,
+			      "keep SCM_RIGHTS capacity for another user");
+		}
+	}
+	current->euid = 1000;
+	for (size_t index = 0; index < first_count + extra_count; index++)
+		unix_rights_drop(sockfile);
+	current->euid = 1001;
+	for (size_t index = 0; index < second_count; index++)
+		unix_rights_drop(sockfile);
+
+done:
+	if (current && euid_changed)
+		current->euid = saved_euid;
+	if (fd >= 0)
+		(void)fd_close(fd);
+	if (sockfile)
+		file_unref(sockfile);
+	if (current && test_files) {
+		current->files = saved_files;
+		fdtable_unref(test_files);
+	}
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -840,6 +942,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_tcp_mss())
 		failed++;
 	if (review_b6_fragments())
+		failed++;
+	if (review_b6_scm_rights_users())
 		failed++;
 	return failed ? EIO : 0;
 }

@@ -379,8 +379,9 @@ int unix_packet_charge(
 }
 
 unix_packet*unix_packet_new(
-	unix_endpoint*source,const socket_message*message,
-	size_t offset,size_t length,file**files,size_t file_count
+	unix_endpoint *source, const socket_message *message,
+	size_t offset, size_t length, file **files, size_t file_count,
+	uid_t rights_owner
 ){
 	unix_packet*packet;
 	if(unlikely(length>SIZE_MAX-sizeof(*packet)))EPRET(EOVERFLOW);
@@ -389,6 +390,7 @@ unix_packet*unix_packet_new(
 	packet->length=length;
 	packet->files=files;
 	packet->file_count=file_count;
+	packet->rights_owner = rights_owner;
 	if(unlikely(unix_packet_build_edges(packet)!=0)){
 		/* The caller still owns its descriptor references on failure. */
 		packet->files=NULL;
