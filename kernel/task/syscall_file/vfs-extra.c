@@ -23,6 +23,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/perm.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/ns/capable.h>
 #include"syscall-file-private.h"
 
 extern int syscall_time_read(timespec*result);
@@ -104,6 +105,16 @@ static intn_t sys_truncate(
 	return r==0?0:-r;
 }
 
+static int utimens_permission(file*fo,bool current){
+	file_perm perm;
+	int r=file_get_perm(fo,&perm);
+	if(r)return r;
+	bool owner=task_current()->euid==perm.uid||ns_capable(NULL,NS_CAP_FOWNER);
+	file_perm_fini(&perm);
+	if(owner)return 0;
+	return current?file_permission(fo,PERM_WRITE):EPERM;
+}
+
 static intn_t sys_utimensat(
 	uintn_t dirfd,uintn_t path,uintn_t times,uintn_t flags,
 	uintn_t a4,uintn_t a5
@@ -155,7 +166,12 @@ static intn_t sys_utimensat(
 				metadata.times.modify_nsec=(uint64_t)values[1].tv_nsec;
 			}
 		}
-		if(!r&&metadata.fields)r=file_set_metadata(fo,&metadata);
+		if(!r&&metadata.fields){
+			bool current=!times||(values[0].tv_nsec==UTIME_NOW&&
+				values[1].tv_nsec==UTIME_NOW);
+			r=utimens_permission(fo,current);
+			if(!r)r=file_set_metadata(fo,&metadata);
+		}
 	}
 	file_unref(fo);
 	return r==0?0:-r;
