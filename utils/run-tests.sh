@@ -143,7 +143,7 @@ validate_group_registry(){
 			sub(/".*$/, "", line)
 			print line
 		}
-	' "$0")
+	' "$TOPDIR/utils/run-tests.sh")
 }
 
 validate_group_registry
@@ -335,7 +335,7 @@ make_dtb(){
 	local machine=("$@")
 	[ -n "${machine[0]:-}" ]||machine=("${MACHINE[@]}")
 	[ -f "$out" ]&&return 0
-	"$QEMU" "${machine[@]}" -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
+	bash "$TOPDIR/utils/qemu-dumpdtb.sh" "$out" "$QEMU" "${machine[@]}" -smp "$cpus" >/dev/null 2>&1
 	# round trip through dtc to trim the padding qemu leaves
 	dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
 	[ -s "$out" ]

@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import select
 import subprocess
-import tempfile
 import time
 
 TOPDIR = Path(__file__).resolve().parent.parent
@@ -26,10 +25,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
     machine = [QEMU, '-machine', os.environ.get('QEMU_MACHINE', 'virt,virtualization=off'),
                '-accel', ACCEL, '-cpu', CPU, '-smp', str(cpus), '-m', '512M',
                '-display', 'none', '-monitor', 'none', '-no-reboot', '-device', 'virtio-rng-pci']
-    subprocess.run(machine + ['-machine', f'dumpdtb={dtb}'], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(['dtc', '-I', 'dtb', '-O', 'dtb', '-o', str(dtb), str(dtb)],
-                   check=True, stderr=subprocess.DEVNULL)
+    import qemu_dtb
+    qemu_dtb.dump(machine, dtb)
     args = 'loglevel=6 usb_gadget_functions=adb'
     if degraded:
         args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
@@ -200,7 +197,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
 
 
 def main():
-    directory = Path(tempfile.mkdtemp(prefix='early-userspace-', dir=OUTPUT))
+    directory = OUTPUT / 'early-userspace'
+    directory.mkdir(parents=True, exist_ok=True)
     print(f'Early userspace logs: {directory}', flush=True)
     for cpus, archive in ((1, False), (4, False), (1, True)):
         boot(directory, cpus, archive)

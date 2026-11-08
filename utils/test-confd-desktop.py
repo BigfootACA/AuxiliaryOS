@@ -11,16 +11,18 @@ import shlex
 import shutil
 import socket
 import subprocess
-import tempfile
 import threading
 import time
+
+SUN_PATH_MAX = 108
 
 
 class Desktop:
     def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
                  initrd="initramfs.cpio", memory=512, smp=2):
         self.output = output
-        self.sockets = Path(tempfile.mkdtemp(prefix="desktop-", dir="/tmp"))
+        self.sockets = output / "sockets"
+        self.sockets.mkdir()
         self.serial = None
         self.qmp = None
         self.process = None
@@ -42,16 +44,17 @@ class Desktop:
             common += ["-drive", f"if=none,file={disk},format=raw,id=config",
                        "-device", "virtio-blk-pci,drive=config"]
         dtb = output / "desktop.dtb"
-        subprocess.run(common + ["-machine", f"dumpdtb={dtb}"], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        subprocess.run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
-                       check=True, stderr=subprocess.PIPE)
+        import qemu_dtb
+        qemu_dtb.dump(common, dtb)
+        qmp = self.socket_name("qmp")
+        con = self.socket_name("con")
         self.process = subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
             "-initrd", str(build / initrd), "-append", cmdline,
-            "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
-            "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
+            "-qmp", f"unix:{qmp},server=on,wait=off",
+            "-chardev", f"socket,id=con,path={con},server=on,wait=off,"
             f"logfile={output}/serial.log", "-serial", "chardev:con"],
+            cwd=self.sockets,
             stdout=subprocess.DEVNULL, stderr=self.transcript)
         self.serial = self.connect("con")
         self.serial.settimeout(0.2)
@@ -65,17 +68,33 @@ class Desktop:
         self.wait_log(": / # ")
         self.command("true")
 
+    @staticmethod
+    def socket_name(name):
+        size = len(os.fsencode(name)) + 1
+        if size > SUN_PATH_MAX:
+            raise ValueError(
+                f"UNIX socket path {name!r} needs {size} bytes, but sun_path "
+                f"allows at most {SUN_PATH_MAX} including the terminator")
+        return name
+
     def connect(self, name):
+        name = self.socket_name(name)
+        previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            sock = socket.socket(socket.AF_UNIX)
-            try:
-                sock.connect(str(self.sockets / name))
-                sock.settimeout(30)
-                return sock
-            except (FileNotFoundError, ConnectionRefusedError):
-                sock.close()
-                time.sleep(0.05)
+        try:
+            os.chdir(self.sockets)
+            while time.monotonic() < deadline:
+                sock = socket.socket(socket.AF_UNIX)
+                try:
+                    sock.connect(name)
+                    sock.settimeout(30)
+                    return sock
+                except (FileNotFoundError, ConnectionRefusedError):
+                    sock.close()
+                    time.sleep(0.05)
+        finally:
+            os.fchdir(previous)
+            os.close(previous)
         raise TimeoutError(f"QEMU did not open {name}")
 
     def wait_log(self, text, start=0, timeout=30):
@@ -238,8 +257,7 @@ def main():
                         help="verify late storage attach, autosave and shutdown flush across a reboot")
     args = parser.parse_args()
     build = Path(args.build).resolve()
-    output = Path(args.output).resolve() if args.output else Path(
-        tempfile.mkdtemp(prefix="confd-desktop-", dir=build))
+    output = Path(args.output).resolve() if args.output else build / "confd-desktop"
     output.mkdir(parents=True, exist_ok=True)
     disk = output / "data.img" if args.persistent else None
     if disk:

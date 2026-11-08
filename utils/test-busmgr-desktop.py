@@ -11,7 +11,6 @@ import shlex
 import shutil
 import socket
 import subprocess
-import tempfile
 import threading
 import time
 
@@ -41,7 +40,8 @@ class Desktop:
         self.transcript = None
         try:
             self.output.mkdir(parents=True, exist_ok=True)
-            self.sockets = Path(tempfile.mkdtemp(prefix="sockets-", dir=self.output))
+            self.sockets = self.output / "sockets"
+            self.sockets.mkdir()
             self.transcript = (output / "commands.log").open("w")
             qemu = os.environ.get("QEMU", "qemu-system-aarch64")
             accel = os.environ.get("QEMU_ACCEL", "kvm")
@@ -53,11 +53,8 @@ class Desktop:
                       "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
             assert KERNEL_CMDLINE.split().count("usb_gadget_functions=adb") == 1
             dtb = output / "desktop.dtb"
-            subprocess.run(common + ["-machine", f"dumpdtb={dtb}"], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            subprocess.run(
-                ["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
-                check=True, stderr=subprocess.PIPE)
+            import qemu_dtb
+            qemu_dtb.dump(common, dtb)
             qmp = self.socket_name("qmp")
             con = self.socket_name("con")
             self.process = subprocess.Popen(common + [
@@ -519,7 +516,7 @@ def main():
     args = parser.parse_args()
     build = Path(args.build).resolve()
     output = Path(args.output).resolve() if args.output else Path(
-        tempfile.mkdtemp(prefix="busmgr-desktop-", dir=build))
+        build / "busmgr-desktop")
     output.mkdir(parents=True, exist_ok=True)
     try:
         harness_selftest(output)
