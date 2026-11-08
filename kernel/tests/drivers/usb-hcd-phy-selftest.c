@@ -335,9 +335,16 @@ static void test_deferred_supplier(struct hcd_phy_fixture *fixture)
 	unsigned int asserts = fixture->asserts, deasserts = fixture->deasserts;
 	unsigned int inits = fixture->inits;
 
+	fixture->consumer.probe_running = true;
 	check(usb_hcd_resources_prepare(&fixture->consumer, &fixture->resources,
 				       late_names, ARRAY_SIZE(late_names)) == EPROBE_DEFER,
 	      "a declared PHY without a published provider defers preparation");
+	check(fixture->consumer.defer_reason &&
+	      !strcmp(fixture->consumer.defer_reason, "phys") &&
+	      of_node_get_fdt(&fixture->consumer.defer_node) == fixture->tree &&
+	      fixture->consumer.defer_node.node == fdt_path_offset(fixture->tree, "/late"),
+	      "deferred PHY discovery records its actual firmware supplier");
+	fixture->consumer.probe_running = false;
 	check(fixture->asserts == asserts && fixture->deasserts == deasserts &&
 	      fixture->inits == inits,
 	      "deferred PHY discovery leaves controller reset and earlier PHYs untouched");

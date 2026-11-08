@@ -68,6 +68,7 @@ static __attribute__((noinline)) void qcom_eusb2_lookup_test(unsigned*passed,uns
 	device none_dev={.status=DEVICE_STARTED};
 	device deferred_dev={.status=DEVICE_STARTED};
 	phy lane={0};
+	phy*missing;
 	phy*lanes[1]={&lane};
 	phy_provider provider;
 	qcom_snps_eusb2 hsphy;
@@ -135,6 +136,24 @@ static __attribute__((noinline)) void qcom_eusb2_lookup_test(unsigned*passed,uns
 	lookup_check(passed,failed,r==EPROBE_DEFER&&!hsphy.repeater,
 		"distinguish a deferred repeater from an absent one");
 	if(provider.registered)(void)phy_provider_unregister(&provider);
+	vendor_dev.probe_running=true;
+	spinlock_init(&vendor_dev.lock);
+	errno=0;
+	missing=phy_get_fixed(&vendor_dev,"usb-repeater",0,0);
+	lookup_check(passed,failed,!missing&&errno==EPROBE_DEFER&&
+		vendor_dev.defer_reason&&!strcmp(vendor_dev.defer_reason,"usb-repeater")&&
+		of_node_get_fdt(&vendor_dev.defer_node)==tree&&vendor_dev.defer_node.node==rep,
+		"retain the missing vendor repeater as the probe supplier");
+	vendor_dev.probe_running=false;
+	main_dev.probe_running=true;
+	spinlock_init(&main_dev.lock);
+	errno=0;
+	missing=phy_get(&main_dev,NULL);
+	lookup_check(passed,failed,!missing&&errno==EPROBE_DEFER&&
+		main_dev.defer_reason&&!strcmp(main_dev.defer_reason,"phys")&&
+		main_dev.defer_node.node==rep,
+		"retain the missing mainline PHY as the probe supplier");
+	main_dev.probe_running=false;
 	free(storage);
 }
 

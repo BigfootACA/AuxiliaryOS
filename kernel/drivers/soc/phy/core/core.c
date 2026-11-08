@@ -283,7 +283,8 @@ out:
 	return r;
 }
 
-static phy *phy_resolve_args(device *consumer, const of_phandle_args *args)
+static phy *phy_resolve_args(device *consumer, const of_phandle_args *args,
+			     const char *property)
 {
 	phy_provider *provider;
 	device *provider_dev;
@@ -291,7 +292,7 @@ static phy *phy_resolve_args(device *consumer, const of_phandle_args *args)
 	fdt tree;
 	int r = EPROBE_DEFER;
 
-	if (!consumer || !args || args->args_count < 0 ||
+	if (!consumer || !args || !property || args->args_count < 0 ||
 	    args->args_count > OF_MAX_PHANDLE_ARGS)
 		EPRET(EINVAL);
 	tree = of_node_get_fdt((of_node *)&args->node);
@@ -327,7 +328,7 @@ static phy *phy_resolve_args(device *consumer, const of_phandle_args *args)
 	spinlock_unlock(&phy_lock);
 	if (r) {
 		if (r == EPROBE_DEFER)
-			device_defer_supplier(consumer, &args->node, "phy");
+			device_defer_supplier(consumer, &args->node, property);
 		EPRET(r);
 	}
 	r = mutex_lock_uninterruptible(&provider->lock);
@@ -376,8 +377,11 @@ static phy *phy_resolve_args(device *consumer, const of_phandle_args *args)
 out:
 	mutex_unlock(&provider->lock);
 	phy_unpin(provider, NULL);
-	if (r)
+	if (r) {
+		if (r == EPROBE_DEFER)
+			device_defer_supplier(consumer, &args->node, property);
 		EPRET(r);
+	}
 	return lane;
 }
 
@@ -646,7 +650,7 @@ static phy*phy_get_int(device*consumer,const char*name,bool optional){
 		}
 		EPRET(r);
 	}
-	return phy_resolve_args(consumer,&args);
+	return phy_resolve_args(consumer, &args, "phys");
 }
 
 phy*phy_get(device*consumer,const char*name){
@@ -666,5 +670,5 @@ phy*phy_get_fixed_from_node(device*consumer,of_node*node,const char*property,uns
 	int r;
 	if(unlikely(!consumer||!node||!property||index>INT_MAX||cells>OF_MAX_PHANDLE_ARGS))EPRET(EINVAL);
 	if((r=of_parse_phandle_with_fixed_args(node,property,(int)cells,(int)index,&args))!=0)EPRET(r);
-	return phy_resolve_args(consumer,&args);
+	return phy_resolve_args(consumer, &args, property);
 }

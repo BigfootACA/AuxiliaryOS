@@ -160,7 +160,7 @@ static void test_owner(struct phy_fixture *fixture)
 	      "an external consumer waits while its provider owner is probing");
 	check(of_node_equal(&fixture->consumer.defer_node, &fixture->owner.of) &&
 	      fixture->consumer.defer_reason &&
-	      !strcmp(fixture->consumer.defer_reason, "phy"),
+	      !strcmp(fixture->consumer.defer_reason, "phys"),
 	      "a deferred consumer identifies its PHY supplier");
 	fixture->consumer.probe_running = false;
 	check(!phy_init(lane) && lane->init_count == 1 && !lane->get_count,
@@ -197,11 +197,40 @@ static void test_missing_provider(struct phy_fixture *fixture)
 	check(of_node_equal(&fixture->consumer.defer_node, &fixture->owner.of) &&
 	      !of_node_full_name(&fixture->consumer.defer_node, path, sizeof(path)) &&
 	      !strcmp(path, "/provider") && fixture->consumer.defer_reason &&
-	      !strcmp(fixture->consumer.defer_reason, "phy"),
+	      !strcmp(fixture->consumer.defer_reason, "phys"),
 	      "an absent PHY is reported by its exact firmware path");
 	fixture->consumer.probe_running = false;
 	check(!phy_provider_register(&fixture->provider),
 	      "restore the provider for the lifetime tests");
+}
+
+static phy *fixture_defer_xlate(phy_provider *provider, const uint32_t *args,
+			       unsigned int count)
+{
+	(void)provider;
+	(void)args;
+	(void)count;
+	errno = EPROBE_DEFER;
+	return NULL;
+}
+
+static void test_xlate_defer(struct phy_fixture *fixture)
+{
+	fixture->consumer.defer_node = (of_node) {0};
+	fixture->consumer.defer_reason = NULL;
+	fixture->consumer.probe_running = true;
+	fixture->lane.of_node_valid = false;
+	fixture->provider.xlate = fixture_defer_xlate;
+	errno = 0;
+	check(!phy_get(&fixture->consumer, NULL) && errno == EPROBE_DEFER,
+	      "a consumer defers when a present provider cannot translate the request");
+	check(of_node_equal(&fixture->consumer.defer_node, &fixture->owner.of) &&
+	      fixture->consumer.defer_reason &&
+	      !strcmp(fixture->consumer.defer_reason, "phys"),
+	      "a translation defer records the PHY supplier");
+	fixture->provider.xlate = NULL;
+	fixture->lane.of_node_valid = true;
+	fixture->consumer.probe_running = false;
 }
 
 static void test_references(struct phy_fixture *fixture)
@@ -295,6 +324,7 @@ static int phy_selftest(void)
 	test_missing_provider(fixture);
 	test_owner(fixture);
 	test_references(fixture);
+	test_xlate_defer(fixture);
 	test_pending(fixture);
 	check(phy_get(&fixture->consumer, NULL) == lane && !phy_init(lane) &&
 	      !phy_power_on(lane), "acquire an active lane before owner removal");
