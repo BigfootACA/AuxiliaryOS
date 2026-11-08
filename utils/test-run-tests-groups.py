@@ -159,6 +159,16 @@ output.write_text(text + 'Powering off\\n')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL kconf', result.stdout)
 
+    def test_real_runner_executes_nettools_selftest(self):
+        import json
+        result = self.run_runner('nettools')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('2 checks, 0 failures', result.stdout)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(len(boots), 1)
+        self.assertIn('rdinit=/bin/nettools-selftest',
+                      boots[0][boots[0].index('-append') + 1])
+
 
 if __name__ == '__main__':
     unittest.main()

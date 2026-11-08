@@ -90,7 +90,8 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools review-b1-smp1 review-b1-smp4"
+VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
+VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 
 validate_group_registry(){
 	local name base group found
@@ -377,6 +378,7 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		esysmgr)memory=512;;
+		nettools)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
@@ -1182,6 +1184,11 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'vm-host self test: [0-9]+ passed, 0 failed' \
 	"the vm-host layout self test passes"
+
+run_case "nettools" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
+expect_in "nettools" "$LOGDIR/nettools.log" \
+	'nettools self test done: [1-9][0-9]* suites passed, 0 failed' \
+	"DHCP, netd, applet and telnetd checks pass"
 
 if group_selected early-userspace;then
 	TESTS=$((TESTS+1))
