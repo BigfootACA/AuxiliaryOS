@@ -131,6 +131,7 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 	int r;
 	if(!parent||!out)RET(EINVAL);
 	if((r=ns_flags_supported(nsflags))!=0)return r;
+	if((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER)))RET(EINVAL);
 	/* A thread cannot change time membership, and CLONE_NEWTIME uses the
 	 * legacy signal byte that CLONE_VM callers reserve for clone(). */
 	if((flags&CLONE_NEWTIME)&&(flags&CLONE_VM))RET(EINVAL);

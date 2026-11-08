@@ -6,6 +6,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/fs.h>
 #include<kernel/task/task-api.h>
 #include<kernel/mm/mempolicy.h>
@@ -87,6 +88,8 @@ intn_t task_clone(
 	if(unlikely(flags&~supported))return -EINVAL;
 	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
+	if(unlikely((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER))))return -EINVAL;
+	if(unlikely(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN)))return -EPERM;
 	if(unlikely((flags&CLONE_NEWTIME)&&(flags&CLONE_VM)))return -EINVAL;
 	if(unlikely((flags&CLONE_NEWUSER)&&(flags&(CLONE_THREAD|CLONE_VM))))return -EINVAL;
 	if(unlikely(nsflags&&(flags&CLONE_THREAD)))return -EINVAL;
