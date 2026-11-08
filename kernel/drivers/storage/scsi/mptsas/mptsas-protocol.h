@@ -77,7 +77,7 @@ typedef struct mptsas_sge{
 	union{
 		uint32_t address32;
 		uint64_t address64;
-	};
+	}__attribute__((packed));
 }__attribute__((packed))mptsas_sge;
 
 typedef struct mptsas_request_header{
