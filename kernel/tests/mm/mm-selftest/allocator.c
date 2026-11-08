@@ -12,6 +12,7 @@
 
 #include "mm-selftest-private.h"
 #include<kernel/mm/numa.h>
+#include<kernel/mm/page-range.h>
 #include<kernel/task/signal.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
@@ -43,6 +44,9 @@ void test_alloc(void){
 	// round_up() only works for powers of two
 	check(mm_mem_alloc_align(24,64)==NULL,"non power of two alignment rejected");
 	check(mm_mem_alloc_align(0,64)==NULL,"zero alignment rejected");
+	check(!(PAGE_FLAG_PRIVATE_FILE_DIRTY &
+		(PAGE_FLAG_RANGE | PAGE_FLAG_MIGRATING)),
+		"private file marker does not overlap page ownership flags");
 	overflow = calloc(SIZE_MAX, SIZE_MAX);
 	check(!overflow, "calloc rejects multiplication overflow");
 	if (overflow)

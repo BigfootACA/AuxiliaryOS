@@ -228,6 +228,7 @@ group_runs_case(){
 		nettools-smp2)group_runs_case nettools;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_runs_case nomap;;
+		fork-stress)group_runs_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
@@ -1307,8 +1308,11 @@ if group_selected "reboot-no-action";then
 fi
 
 # Build an exponential 32-process tree, dirty private pages in every process,
-# release them on four CPUs together, and require every descendant to be reaped.
+# then require clean mapped-area teardown and reap every descendant.
 run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"
+expect_count "fork-stress" "$LOGDIR/fork-stress.log" 0 \
+	'Unexpected kernel behavior' \
+	"process exits release mapped areas without kernel warnings"
 
 # Keep the load-sensitive Ktools help matrix in its own test boot.
 PRODUCT_PROGRAMS="loglevel=6 poweroff_after_test ktest_only="
