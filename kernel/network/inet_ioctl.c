@@ -187,6 +187,7 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 	int r;
 	if(!query&&mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
+	request.arp_dev[IFNAMSIZ - 1] = 0;
 	if((r=sockaddr_get_inet(&request.arp_pa,&address))!=0)return r;
 	if(request.arp_dev[0]){
 		strlcpy(name,request.arp_dev,sizeof(name));
