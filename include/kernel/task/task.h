@@ -241,6 +241,8 @@ struct task{
 	int oom_score_adj;
 	int stop_signal;
 	bool stop_reported;
+	/* SIGCONT arrived before this stop was delivered, under sched_lock. */
+	bool stop_cancel;
 	/* SIGCONT arrived and no wait has reported the continue event yet. */
 	bool continued_unreported;
 	// wake up deadline in milliseconds, 0 when not sleeping on time

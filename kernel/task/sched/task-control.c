@@ -428,18 +428,31 @@ int task_continue(task*t){
 	if(t->state==TASK_STOPPED){
 		t->stop_reported=false;
 		t->continued_unreported=true;
+		t->stop_cancel=false;
 		sched_enqueue_wake_locked(t);
 		woken=true;
-	}
+	}else t->stop_cancel=true;
 	sched_lock_release();
 	if(woken)sched_notify();
 	return 0;
+}
+
+void task_cancel_continue(task*t){
+	if(unlikely(!t))return;
+	sched_lock_acquire();
+	t->stop_cancel=false;
+	sched_lock_release();
 }
 
 void task_stop_current(int sig){
 	task*t=task_current(),*parent;
 	if(unlikely(!t||t->is_idle))return;
 	sched_lock_acquire();
+	if(t->stop_cancel){
+		t->stop_cancel=false;
+		sched_lock_release();
+		return;
+	}
 	t->stop_signal=sig;
 	t->stop_reported=false;
 	t->continued_unreported=false;

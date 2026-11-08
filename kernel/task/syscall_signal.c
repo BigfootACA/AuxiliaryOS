@@ -234,7 +234,7 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 	// signal 0 is the existence check, and must post nothing
 	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
-	else r=signal_send(target,(int)sig,SI_USER,0);
+	else r=signal_send_process(target,(int)sig,SI_USER,0);
 	task_put(target);
 	return r==0?0:-r;
 }

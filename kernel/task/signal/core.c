@@ -15,6 +15,10 @@
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
+static bool signal_is_stop(int sig){
+	return sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU;
+}
+
 static signal_handlers*signal_handlers_new(void){
 	signal_handlers*h;
 	if(unlikely(!(h=zalloc(sizeof(*h)))))return NULL;
@@ -265,7 +269,18 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	* its signal will arrive when it never can.
 	*/
 	if(unlikely(!s))RET(EPERM);
-	if(sig==SIGCONT)task_continue(t);
+	if(sig==SIGCONT){
+		spinlock_lock(&s->lock);
+		s->pending&=~(sigmask(SIGSTOP)|sigmask(SIGTSTP)|
+			sigmask(SIGTTIN)|sigmask(SIGTTOU));
+		spinlock_unlock(&s->lock);
+		task_continue(t);
+	}else if(signal_is_stop(sig)){
+		spinlock_lock(&s->lock);
+		s->pending&=~sigmask(SIGCONT);
+		spinlock_unlock(&s->lock);
+		task_cancel_continue(t);
+	}
 	/*
 	* SIGKILL and SIGSTOP can be neither blocked nor caught, so force
 	* their action back to the default on the way in rather than checking
@@ -327,6 +342,29 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	/* SIGKILL must also release a task stopped by SIGSTOP. */
 	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;
+}
+
+int signal_send_process(task*t,int sig,int code,uint64_t addr){
+	task*live=NULL;
+	bool zombie;
+	list*l;
+	int r;
+	if(unlikely(!t))RET(ESRCH);
+	sched_lock_acquire();
+	zombie=t->state==TASK_ZOMBIE||t->state==TASK_DEAD;
+	if(zombie&&(l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c->tgid!=t->tgid||c->state==TASK_ZOMBIE||c->state==TASK_DEAD)continue;
+		if(!c->signals||!task_get(c))continue;
+		live=c;
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	if(!zombie)return signal_send(t,sig,code,addr);
+	if(!live)RET(ESRCH);
+	r=signal_send(live,sig,code,addr);
+	task_put(live);
+	return r;
 }
 
 int signal_send_pgrp(int pgid,int sig){

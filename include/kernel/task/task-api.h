@@ -134,6 +134,7 @@ extern intn_t task_waitid(
 extern int task_set_pgid(task*t,pid_t pgid);
 extern int task_set_sid(task*t);
 extern int task_continue(task*t);
+extern void task_cancel_continue(task*t);
 extern void task_stop_current(int sig);
 extern int task_wake(task*t);
 extern void task_yield(void);
