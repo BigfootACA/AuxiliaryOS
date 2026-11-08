@@ -195,16 +195,18 @@ static void hid_input_report_id_test(void)
 static void hid_input_overflow_test(void){
 	static const uint8_t descriptor[]={
 		0x05,0x01,0x09,0x02,0xa1,0x01,
-		0x16,0x00,0x00,0x00,0x80,
+		0x17,0x00,0x00,0x00,0x80,
 		0x26,0xff,0xff,0xff,0x7f,
-		0x09,0x00,0x09,0x01,0x75,0x20,0x95,0x01,0x81,0x02,0xc0
+		0x09,0x00,0x75,0x20,0x95,0x01,0x81,0x02,0xc0
 	};
 	hid_device*hid=calloc(1,sizeof(*hid));
 	if(!hid){
 		hid_input_check(false,"allocate the HID overflow fixture");
 		return;
 	}
-	hid_input_check(hid_parse_report(hid,descriptor,sizeof(descriptor))==EINVAL,
+	int parsed=hid_parse_report(hid,descriptor,sizeof(descriptor));
+	if(parsed!=EINVAL)log_error("HID parse returned %s",strerror(parsed));
+	hid_input_check(parsed==EINVAL,
 		"reject an array range that would underflow its usage index");
 	hid_release_reports(hid);
 	free(hid);
