@@ -44,6 +44,25 @@ void riscv32_atomic_store(size_t size, volatile void *mem, void *value,
 	atomic_unlock();
 }
 
+uint64_t __atomic_load_8(const volatile void *mem, int model)
+{
+	uint64_t value;
+
+	(void)model;
+	atomic_lock();
+	__builtin_memcpy(&value, (const void *)mem, sizeof(value));
+	atomic_unlock();
+	return value;
+}
+
+void __atomic_store_8(volatile void *mem, uint64_t value, int model)
+{
+	(void)model;
+	atomic_lock();
+	__builtin_memcpy((void *)mem, &value, sizeof(value));
+	atomic_unlock();
+}
+
 uint64_t __atomic_fetch_add_8(volatile void *mem, uint64_t value, int model)
 {
 	uint64_t old, new_value;
