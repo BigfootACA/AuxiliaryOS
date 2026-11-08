@@ -8,13 +8,21 @@ const uint32_t signal_sigtramp[2]={0xD2801168,0xD4000001};
  * forcing those bits here is the same guarantee, and means a corrupted frame
  * kills the process rather than returning it into EL1 with interrupts off.
  */
-#define PSR_MODE_MASK 0x0000000FULL
+#define PSR_MODE_MASK 0x0000001FULL
 #define PSR_DAIF_MASK 0x000003C0ULL
+#define PSR_IL        (1ULL<<20)
+#define PSR_SS        (1ULL<<21)
+#define PSR_USER_BITS 0xF0001C00ULL
+#define PSR_USER_BITS_HIGH 0x03000000ULL
+
+static bool sanitise_pstate_valid(uint64_t pstate){
+	return !(pstate&PSR_MODE_MASK)&&!(pstate&(PSR_DAIF_MASK|PSR_IL|PSR_SS));
+}
 
 static uint64_t sanitise_pstate(uint64_t pstate){
-	// EL0t, interrupts enabled, everything else the user's business
-	pstate&=~(PSR_MODE_MASK|PSR_DAIF_MASK);
-	return pstate;
+	/* Keep only the EL0 condition flags and controls Linux permits. */
+	if(!sanitise_pstate_valid(pstate))return 0;
+	return pstate&(PSR_USER_BITS|PSR_USER_BITS_HIGH);
 }
 
 void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
@@ -63,6 +71,7 @@ void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 	const uint8_t*records=f->uc.uc_mcontext.__reserved;
 	size_t offset=0;
 	cpu_context_aarch64*cpu=&ctx->arm64;
+	if(!sanitise_pstate_valid(f->uc.uc_mcontext.pstate))bad_frame(f);
 	for(i=0;i<31;i++)cpu->gregs[i]=f->uc.uc_mcontext.regs[i];
 	cpu->sp=f->uc.uc_mcontext.sp;
 	cpu->elr=f->uc.uc_mcontext.pc;

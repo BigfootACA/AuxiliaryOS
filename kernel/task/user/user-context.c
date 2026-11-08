@@ -57,7 +57,7 @@ void user_context_set_stack(cpu_context*ctx,uintn_t stack){
 bool user_context_is_valid(const cpu_context*ctx){
 	if(!ctx)return false;
 #if defined(HAVE_cpu_context_aarch64)
-	return (ctx->arm64.spsr&0xF)==0&&
+	return (ctx->arm64.spsr&0x1F)==0&&
 		ctx->arm64.elr>=VIRT_USER_START&&ctx->arm64.elr<VIRT_USER_END&&
 		ctx->arm64.sp>=VIRT_USER_START&&ctx->arm64.sp<VIRT_USER_END;
 #elif defined(HAVE_cpu_context_arm)
