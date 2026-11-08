@@ -247,8 +247,7 @@ bool geni_spi_can_irq(geni_spi*d){
 
 uint64_t geni_spi_timeout_ms(spi_transfer*transfer,uint32_t speed){
 	uint64_t bits,milliseconds;
-	if(!speed||transfer->len>UINT64_MAX/8U)return 1000U;
-	bits=(uint64_t)transfer->len*8U;
+	if(!speed||__builtin_mul_overflow((uint64_t)transfer->len,UINT64_C(8),&bits))return 1000U;
 	milliseconds=(bits*1000U+speed-1U)/speed;
 	return MAX(milliseconds*4U+100U,1000U);
 }

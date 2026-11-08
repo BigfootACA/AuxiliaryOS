@@ -182,8 +182,7 @@ static bool qspi_can_irq(qcom_qspi*qspi){
 
 static uint64_t qspi_timeout_ms(size_t length,unsigned width,uint32_t speed){
 	uint64_t bits,milliseconds;
-	if(!speed||!width||length>UINT64_MAX/8U)return 1000U;
-	bits=(uint64_t)length*8U;
+	if(!speed||!width||__builtin_mul_overflow((uint64_t)length,UINT64_C(8),&bits))return 1000U;
 	milliseconds=(bits*1000U+(uint64_t)speed*width-1U)/((uint64_t)speed*width);
 	return MAX(milliseconds*4U+100U,1000U);
 }
