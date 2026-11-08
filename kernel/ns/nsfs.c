@@ -22,6 +22,8 @@
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/mnt.h>
+#include<kernel/ns/pid.h>
+#include<kernel/task/task-api.h>
 
 #define NSFS_MAGIC 0x6e736673U
 
@@ -60,7 +62,14 @@ static int nsfs_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm
 			*result=fd;
 			return 0;
 		case NS_GET_PARENT:
-			if(!ns->parent)RET(EPERM);
+			if(!ns->type||ns->type->index!=NS_PID)RET(EINVAL);
+			{
+				pid_namespace*active=pid_ns_active_get(task_current());
+				bool visible=active&&pid_ns_is_descendant(
+					container_of(ns->parent,pid_namespace,ns),active);
+				pid_ns_put(active);
+				if(!ns->parent||!visible)RET(EPERM);
+			}
 			if(nsfs_file_open(ns->parent,&handle)!=0)RET(ENOMEM);
 			fd=fd_install(handle,0,FD_CLOEXEC);
 			if(fd<0)file_unref(handle);
