@@ -47,7 +47,7 @@ static efi_status store_parse(efi_hii_ifr*ifr,efi_hii_ifr_set*set,const uint8_t*
 			memcpy(&header,bytes,sizeof(header));
 			value.kind=EFI_HII_VARSTORE_BUFFER;
 			value.id=header.id;
-			value.guid=header.guid;
+			memcpy(&value.guid,header.guid,sizeof(value.guid));
 			value.size=header.size;
 			name=sizeof(header);
 			break;
@@ -131,7 +131,7 @@ static efi_status stream_parse(efi_hii_ifr*ifr,const uint8_t*bytes,size_t size){
 				if(!charge(ifr,sizeof(*active)))return EFI_OUT_OF_RESOURCES;
 				active=zalloc(sizeof(*active));
 				if(!active)return EFI_OUT_OF_RESOURCES;
-				active->guid=value.guid;
+				memcpy(&active->guid,value.guid,sizeof(active->guid));
 				active->title=value.title;
 				active->help=value.help;
 				active->class_count=count;

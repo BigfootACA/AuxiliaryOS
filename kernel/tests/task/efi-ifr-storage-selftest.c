@@ -37,7 +37,8 @@ static void begin(ifr_fixture*fixture){
 	efi_hii_package_header package={.type=EFI_HII_PACKAGE_FORMS};
 	append(fixture,&package,sizeof(package));
 	fixture->set=fixture->at;
-	efi_ifr_form_set set={.header={EFI_IFR_FORM_SET_OP,sizeof(set),1},.guid=fixture_guid,.title=1,.help=2};
+	efi_ifr_form_set set={.header={EFI_IFR_FORM_SET_OP,sizeof(set),1},.title=1,.help=2};
+	memcpy(set.guid,&fixture_guid,sizeof(fixture_guid));
 	append(fixture,&set,sizeof(set));
 	fixture->store=fixture->at;
 	efi_ifr_varstore_efi store={
@@ -72,7 +73,8 @@ static bool rejected(ifr_fixture*fixture){
 static void parser(void){
 	ifr_fixture fixture;
 	begin(&fixture);
-	efi_ifr_varstore buffer={.header={EFI_IFR_VARSTORE_OP,sizeof(buffer)+sizeof("Buffer"),0},.guid=fixture_guid,.id=2,.size=8};
+	efi_ifr_varstore buffer={.header={EFI_IFR_VARSTORE_OP,sizeof(buffer)+sizeof("Buffer"),0},.id=2,.size=8};
+	memcpy(buffer.guid,&fixture_guid,sizeof(fixture_guid));
 	append(&fixture,&buffer,sizeof(buffer));
 	append(&fixture,"Buffer",sizeof("Buffer"));
 	efi_ifr_varstore_name_value names={.header={EFI_IFR_VARSTORE_NAME_VALUE_OP,sizeof(names),0},.id=3,.guid=fixture_guid};
@@ -154,8 +156,10 @@ static void parser(void){
 	check(rejected(&fixture),"form IDs must remain unique within a formset");
 	begin(&fixture);
 	append(&fixture,&close,sizeof(close));
-	efi_ifr_form_set second={.header={EFI_IFR_FORM_SET_OP,sizeof(second)+sizeof(efi_guid),1},.guid=fixture_guid,.flags=1};
-	second.guid.data1++;
+	efi_ifr_form_set second={.header={EFI_IFR_FORM_SET_OP,sizeof(second)+sizeof(efi_guid),1},.flags=1};
+	efi_guid second_guid=fixture_guid;
+	second_guid.data1++;
+	memcpy(second.guid,&second_guid,sizeof(second_guid));
 	append(&fixture,&second,sizeof(second));
 	append(&fixture,&fixture_guid,sizeof(fixture_guid));
 	append(&fixture,fixture.bytes+fixture.store,sizeof(efi_ifr_varstore_efi)+sizeof("Config"));

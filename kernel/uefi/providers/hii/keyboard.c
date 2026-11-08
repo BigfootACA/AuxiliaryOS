@@ -98,7 +98,7 @@ static efi_status find_layouts(efi_hii_database*state,const uint64_t*args){
 			for(unsigned i=0;i<header.count;i++){
 				efi_hii_keyboard_layout layout;
 				memcpy(&layout,package+offset,sizeof(layout));
-				guids[index++]=layout.guid;
+				memcpy(&guids[index++],layout.guid,sizeof(efi_guid));
 				offset+=layout.length;
 			}
 		}

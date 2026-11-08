@@ -116,7 +116,7 @@ typedef struct efi_ifr_op_header{
 
 typedef struct efi_ifr_form_set{
 	efi_ifr_op_header header;
-	efi_guid guid;
+	uint8_t guid[sizeof(efi_guid)];
 	efi_string_id title;
 	efi_string_id help;
 	uint8_t flags;
@@ -131,7 +131,7 @@ typedef struct efi_ifr_form{
 
 typedef struct efi_ifr_varstore{
 	efi_ifr_op_header header;
-	efi_guid guid;
+	uint8_t guid[sizeof(efi_guid)];
 	efi_varstore_id id;
 	uint16_t size;
 	uint8_t name[];

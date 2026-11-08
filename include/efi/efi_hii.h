@@ -639,7 +639,7 @@ typedef struct efi_key_descriptor{
 static_assert(sizeof(efi_key_descriptor)==16,"efi_key_descriptor size mismatch");
 typedef struct efi_hii_keyboard_layout{
 	uint16_t           length;
-	efi_guid           guid;
+	uint8_t            guid[sizeof(efi_guid)];
 	uint32_t           offset;
 	uint8_t            count;
 	efi_key_descriptor descriptors[];
