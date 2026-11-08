@@ -53,7 +53,11 @@ int storage_lun_load(storage_lun*lun){
 		}
 	}else if(fo->type!=FILE_NORMAL){r=EINVAL;goto fail;}
 	else if((r=file_get_size(fo,&bytes)))goto fail;
-	if(!bytes||bytes>INT64_MAX||block<512U||block>STORAGE_BUFFER||
+	bool too_large=false;
+#if WORD_SIZE==8
+	too_large=bytes>INT64_MAX;
+#endif
+	if(!bytes||too_large||block<512U||block>STORAGE_BUFFER||
 	   (block&(block-1U))||bytes%block){
 		r=EINVAL;
 		if(disk)blk_release_range(disk,lun,0,disk->capacity);
