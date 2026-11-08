@@ -373,7 +373,9 @@ uint64_t desktop_shell_production_accessibility_desktop_id(uint32_t id){
 }
 
 uint64_t desktop_shell_production_accessibility_app_id(size_t index){
+#if WORD_SIZE==8
 	if(index>UINT64_MAX-DESKTOP_SHELL_PRODUCTION_APP_BASE)return GUI_ACCESSIBILITY_ID_NONE;
+#endif
 	return DESKTOP_SHELL_PRODUCTION_APP_BASE+(uint64_t)index;
 }
 
