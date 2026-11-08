@@ -62,6 +62,8 @@ done:
 #else
 	(void)check;
 	(void)sleeping;
+	(void)passed;
+	(void)failed;
 	return ENOTSUP;
 #endif
 }
