@@ -25,6 +25,8 @@ static int tcp_transport_error(
 	if(info->path_mtu<=network_header+TCP_HEADER_MIN)return 0;
 	transport_mtu=info->path_mtu-network_header;
 	path_mss=transport_mtu-TCP_HEADER_MIN;
+	if (path_mss < TCP_RECEIVE_MSS_MIN)
+		return 0;
 	if(info->payload&&info->length>=sizeof(header)){
 		memcpy(&header,info->payload,sizeof(header));
 		sequence=ntohl(header.seq);

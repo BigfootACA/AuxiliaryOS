@@ -521,6 +521,121 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_tcp_mss(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336801));
+	const uint32_t peer = htonl(UINT32_C(0xc6336802));
+	const in_port_t local_port = htons(42150);
+	struct review_b6_capture *capture;
+	net_device *dev = NULL;
+	socket listen_sock = { 0 };
+	tcp_endpoint *listener = NULL, *child = NULL, *probe = NULL;
+	inet_flow flow = { 0 }, probe_flow = { 0 };
+	inet_transport_error_info error = {
+		.error = EMSGSIZE,
+		.path_mtu = 100,
+	};
+	bool registered = false, address_added = false;
+	bool listener_released = false, probe_registered = false;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6mss0",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate a TCP MSS test interface");
+	if (!dev)
+		goto done;
+	capture = netdev_priv(dev);
+	dev->type = ARPHRD_LOOPBACK;
+	dev->flags |= NETDEV_F_LOOPBACK;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register a TCP MSS test interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_mtu(dev, 1500) == 0 && netdev_set_up(dev, true) == 0,
+	      "bring up the TCP MSS test interface");
+	address_added =
+		ipv4_address_add(dev, local, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the TCP MSS test address");
+	if (!address_added)
+		goto done;
+	listener = tcp_endpoint_new(&listen_sock, AF_INET);
+	check(listener != NULL, "allocate a TCP MSS listener");
+	if (!listener)
+		goto done;
+	spinlock_init(&listen_sock.lock);
+	listen_sock.private = listener;
+	inet_address_set_ipv4(&listener->flow.local.address, local);
+	listener->flow.local.port = local_port;
+	listener->bind_address = listener->flow.local.address;
+	listener->bound = true;
+	listener->state = TCP_LISTEN;
+	listener->backlog = 4;
+	inet_address_set_ipv4(&flow.local.address, local);
+	flow.local.port = local_port;
+	inet_address_set_ipv4(&flow.remote.address, peer);
+	flow.remote.port = htons(43100);
+	check(!tcp_passive_open(listener, &flow, 1000, TCP_MAXWIN, 1, 0,
+				false),
+	      "queue a SYN that advertises a one-byte TCP MSS");
+	child = tcp_lookup_exact(&flow, 0);
+	check(child != NULL, "find the child of the one-byte MSS SYN");
+	if (child)
+		check(child->peer_mss >= TCP_RECEIVE_MSS_MIN,
+		      "clamp the peer TCP MSS to the Linux minimum");
+	check(!tcp_release(&listen_sock), "release the TCP MSS listener");
+	listener_released = true;
+	if (child) {
+		tcp_endpoint_put(child);
+		child = NULL;
+	}
+
+	probe = tcp_endpoint_new(NULL, AF_INET);
+	check(probe != NULL, "allocate a TCP PMTU probe endpoint");
+	if (!probe)
+		goto done;
+	inet_address_set_ipv4(&probe_flow.local.address, local);
+	probe_flow.local.port = htons(42151);
+	inet_address_set_ipv4(&probe_flow.remote.address, peer);
+	probe_flow.remote.port = htons(43101);
+	probe->flow = probe_flow;
+	probe->state = TCP_SYN_SENT;
+	probe->path_mss = TCP_MSS_DEFAULT;
+	probe->local_mss = TCP_MSS_DEFAULT;
+	probe->peer_mss = TCP_MSS_DEFAULT;
+	spinlock_lock(&tcp_table_lock);
+	spinlock_lock(&probe->lock);
+	tcp_table_insert_locked(probe);
+	spinlock_unlock(&probe->lock);
+	spinlock_unlock(&tcp_table_lock);
+	probe_registered = true;
+	(void)inet_transport_error(IPPROTO_TCP, &probe_flow, &error);
+	check(probe->path_mss >= TCP_RECEIVE_MSS_MIN,
+	      "ignore an undersized IP PMTU report for TCP");
+
+done:
+	if (probe) {
+		if (probe_registered)
+			tcp_endpoint_abort(probe, 0);
+		tcp_endpoint_put(probe);
+	}
+	if (child)
+		tcp_endpoint_put(child);
+	if (listener && !listener_released)
+		(void)tcp_release(&listen_sock);
+	if (address_added)
+		(void)ipv4_address_delete(dev, local);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
+	(void)capture;
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -536,6 +651,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_ipv4_identification())
 		failed++;
 	if (review_b6_tcp_syn_flood())
+		failed++;
+	if (review_b6_tcp_mss())
 		failed++;
 	return failed ? EIO : 0;
 }

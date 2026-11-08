@@ -268,6 +268,7 @@ int tcp_passive_open(
 	route_flow=*flow;
 	if(inet_flow_route(&route_flow,&route,dont_route)==0&&route.transport_mtu>TCP_HEADER_MIN)
 		path_mss=route.transport_mtu-TCP_HEADER_MIN;
+	path_mss = MAX(path_mss, (size_t)TCP_RECEIVE_MSS_MIN);
 	child=tcp_endpoint_new(NULL,family);
 	if(unlikely(!child))return errno?:ENOMEM;
 	child->flow=*flow;
@@ -279,7 +280,7 @@ int tcp_passive_open(
 	child->snd_wscale=peer_wscale<=TCP_MAX_WINSHIFT?peer_wscale:0;
 	child->window_scale_enabled=peer_wscale<=TCP_MAX_WINSHIFT;
 	child->sack_enabled=peer_sack_permitted;
-	child->peer_mss=MAX((size_t)1,peer_mss);
+	child->peer_mss = MAX((size_t)TCP_RECEIVE_MSS_MIN, peer_mss);
 	spinlock_lock(&listener->lock);
 	child->receive_limit=listener->receive_limit;
 	child->window_clamp=listener->window_clamp;

@@ -74,6 +74,7 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 		goto done;
 	}
 	path_mss=route.transport_mtu-TCP_HEADER_MIN;
+	path_mss = MAX(path_mss, (size_t)TCP_RECEIVE_MSS_MIN);
 	local_mss=user_mss?MIN(user_mss,path_mss):path_mss;
 	iss=tcp_new_isn(&flow);
 	spinlock_lock(&endpoint->lock);

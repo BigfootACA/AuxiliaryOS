@@ -636,7 +636,7 @@ int tcp_input_endpoint(
 		if(!has_bit(flags,TH_SYN)||!ack_acceptable)goto unlock;
 		endpoint->irs=sequence;
 		endpoint->rcv_nxt=sequence+1U;
-		endpoint->peer_mss=MAX((size_t)1,peer_mss);
+		endpoint->peer_mss = MAX((size_t)TCP_RECEIVE_MSS_MIN, peer_mss);
 		tcp_ack_update_locked(
 			endpoint,sequence,acknowledgement,window,&retired,&close_now,NULL
 		);
