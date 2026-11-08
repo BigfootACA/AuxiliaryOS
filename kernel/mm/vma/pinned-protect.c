@@ -9,6 +9,7 @@ void mm_pinned_split_locked(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*t
 	tail->offset+=boundary-area->start;
 	tail->pinned=mm_pinned_ref(area->pinned);
 	tail->backing=area->backing?file_ref(area->backing):NULL;
+	tail->mempolicy=mempolicy_ref(area->mempolicy);
 	area->end=boundary;
 	insert_area_locked(mm,tail);
 }
@@ -31,7 +32,8 @@ void mm_pinned_merge_locked(mm_struct*mm){
 		vm_area*tail=container_of(next,vm_area,node);
 		if(
 			area->end!=tail->start||area->flags!=tail->flags||!(area->flags&VM_PINNED)||area->flags&VM_PINNED_CACHE||
-			area->prot!=tail->prot||area->pinned!=tail->pinned||area->backing||tail->backing||
+			area->prot!=tail->prot||area->pinned!=tail->pinned||
+			area->mempolicy!=tail->mempolicy||area->backing||tail->backing||
 			area->offset+(off_t)(area->end-area->start)!=tail->offset
 		){
 			node=next;
@@ -40,6 +42,7 @@ void mm_pinned_merge_locked(mm_struct*mm){
 		area->end=tail->end;
 		remove_area_locked(mm,tail);
 		mm_pinned_unref(tail->pinned);
+		mempolicy_put(tail->mempolicy);
 		free(tail);
 	}
 }

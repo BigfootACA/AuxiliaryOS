@@ -5,6 +5,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/notifier.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<errno.h>
@@ -41,7 +42,9 @@ static void notify_end(mm_notifier*subscription,const mm_invalidation*range){
 
 static const mm_notifier_ops observer_ops={.start=notify_start,.end=notify_end};
 
-static void permission_tests(mm_struct*mm,uintn_t base,protect_observer*observer){
+static void permission_tests(
+	mm_struct*mm,uintn_t base,protect_observer*observer,mempolicy_t*policy
+){
 	uint32_t rights=UINT32_MAX;
 	bool changed=true;
 	check(
@@ -49,8 +52,9 @@ static void permission_tests(mm_struct*mm,uintn_t base,protect_observer*observer
 		"byte-granular query accepts unaligned boundaries across a populated pinned span"
 	);
 	check(
-		!mm_update_pinned_protection(mm,base+PAGE_SIZE,PAGE_SIZE,0,VM_WRITE,&changed)&&changed,
-		"clear only write permission with two reserved boundary splits"
+		!mm_update_pinned_protection(mm,base+PAGE_SIZE,PAGE_SIZE,0,VM_WRITE,&changed)&&
+		changed&&policy->refs==4,
+		"boundary splits retain a policy reference for every pinned VMA"
 	);
 	check(
 		!mm_get_pinned_protection(mm,base+PAGE_SIZE,PAGE_SIZE,&rights)&&rights==(VM_READ|VM_EXEC),
@@ -114,22 +118,80 @@ static void permission_tests(mm_struct*mm,uintn_t base,protect_observer*observer
 	check(mm_get_pinned_protection(mm,base,0,&rights)==EINVAL&&mm_get_pinned_protection(mm,base,PAGE_SIZE,NULL)==EINVAL,"queries validate length and output");
 }
 
+static void policy_merge_test(void){
+	mm_struct*mm=mm_new();
+	mm_pinned_region*memory=mm_pinned_alloc(1);
+	mempolicy_t*first=mempolicy_create(MPOL_LOCAL,0,NULL);
+	mempolicy_t*second=mempolicy_create(MPOL_LOCAL,0,NULL);
+	bool bound=false;
+	if(!check(mm&&memory&&first&&second,
+		"create adjacent pinned policy fixtures"))goto done;
+	uintn_t base=mm_pinned_phys(memory);
+	if(!check(!mm_map_pinned(
+		mm,base,memory,0,2*PAGE_SIZE,VM_READ|VM_WRITE
+	),"map pinned pages for policy merge checks"))goto done;
+	int first_bind=mempolicy_bind_vma(mm,base,PAGE_SIZE,first);
+	int second_bind=first_bind?EINVAL:
+		mempolicy_bind_vma(mm,base+PAGE_SIZE,PAGE_SIZE,second);
+	if(!check(!first_bind&&!second_bind,
+		"bind distinct policies to adjacent pinned pages"))goto done;
+	bound=true;
+	check(!mm_protect_pinned(mm,base,2*PAGE_SIZE,VM_READ),
+		"protect adjacent pinned VMAs with distinct policies");
+	mempolicy_t*actual_first=NULL,*actual_second=NULL;
+	int first_error=mempolicy_vma_get(mm,base,&actual_first);
+	int second_error=mempolicy_vma_get(mm,base+PAGE_SIZE,&actual_second);
+	check(!first_error&&actual_first==first&&
+		!second_error&&actual_second==second,
+		"protection merging preserves distinct adjacent policies");
+	mempolicy_put(actual_first);
+	mempolicy_put(actual_second);
+done:
+	mm_unref(mm);
+	if(bound){
+		unsigned int first_refs=first->refs,second_refs=second->refs;
+		check(first_refs==1&&second_refs==1,
+			"pinned VMA teardown releases each policy reference");
+		for(unsigned int i=0;i<first_refs;i++)mempolicy_put(first);
+		for(unsigned int i=0;i<second_refs;i++)mempolicy_put(second);
+	}else{
+		mempolicy_put(first);
+		mempolicy_put(second);
+	}
+	mm_pinned_unref(memory);
+}
+
 static int protection_selftest(void){
 	passed=failed=0;
 	mm_struct*mm=mm_new();
 	mm_pinned_region*memory=mm_pinned_alloc(2);
-	if(check(mm&&memory,"create independent pinned permission fixtures")){
+	mempolicy_t*policy=mempolicy_create(MPOL_LOCAL,0,NULL);
+	if(check(mm&&memory&&policy,"create independent pinned permission fixtures")){
 		uintn_t base=mm_pinned_phys(memory);
 		protect_observer observer={0};
-		mm_notifier subscription={.ops=&observer_ops,.private=&observer,.start=base,.end=base+4*PAGE_SIZE};
+		mm_notifier subscription={
+			.ops=&observer_ops,.private=&observer,
+			.start=base,.end=base+4*PAGE_SIZE,
+		};
 		if(check(
-			!mm_map_pinned(mm,base,memory,0,4*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC)&&!mm_notifier_register(mm,&subscription),
+			!mm_map_pinned(mm,base,memory,0,4*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC)&&
+			!mm_notifier_register(mm,&subscription),
 			"map actual physical backing and install an invalidation observer"
-		))permission_tests(mm,base,&observer);
+		)&&check(!mempolicy_bind_vma(mm,base,4*PAGE_SIZE,policy),
+			"bind a NUMA policy to the pinned mapping")){
+			permission_tests(mm,base,&observer,policy);
+			check(policy->refs==3,
+				"remaining pinned VMAs retain their policy references");
+		}
 		mm_notifier_unregister(&subscription);
 	}
 	mm_unref(mm);
+	unsigned int remaining_refs=policy?policy->refs:0;
+	check(policy&&remaining_refs==1,
+		"pinned mapping teardown releases each remaining policy reference");
+	if(policy)for(unsigned int i=0;i<remaining_refs;i++)mempolicy_put(policy);
 	mm_pinned_unref(memory);
+	policy_merge_test();
 	log_info("Pinned protection self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
