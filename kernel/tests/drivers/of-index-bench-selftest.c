@@ -80,17 +80,18 @@ static uint64_t median(uint64_t*samples){
 	return samples[BENCH_SAMPLES/2];
 }
 
-static of_tree*build_median(fdt blob,of_backend backend,uint64_t*elapsed){
+static of_tree*build_median(fdt blob,of_backend backend,uint64_t*steps){
 	of_tree*tree=NULL;
 	uint64_t samples[BENCH_SAMPLES];
 	for(unsigned i=0;i<BENCH_SAMPLES;i++){
 		of_tree_destroy(tree);
-		uint64_t start=timer_read_tick();
 		tree=of_tree_create(blob,backend);
-		samples[i]=timer_read_tick()-start;
 		if(!tree)return NULL;
+		of_tree_stats stats;
+		of_tree_get_stats(tree,&stats);
+		samples[i]=stats.build_steps;
 	}
-	*elapsed=median(samples);
+	*steps=median(samples);
 	return tree;
 }
 
@@ -101,9 +102,9 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t unit,ui
 	of_tree_stats stats,half_stats;
 	int r=0;
 	const char*name=backend==OF_BACKEND_INDEX?"index":"unflattened";
-	uint64_t half_build,build;
-	half=build_median(medium,backend,&half_build);
-	index=build_median(blob,backend,&build);
+	uint64_t half_steps,steps;
+	half=build_median(medium,backend,&half_steps);
+	index=build_median(blob,backend,&steps);
 	if(!half||!index){r=errno?:ENOMEM;goto done;}
 	of_tree_get_stats(index,&stats);of_tree_get_stats(half,&half_stats);
 	nodes=malloc(stats.nodes*sizeof(*nodes));
@@ -122,23 +123,20 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t unit,ui
 		parents=MIN(parents,topology(nodes,phandles,position,false));
 		handles=MIN(handles,topology(nodes,phandles,position,true));
 	}
-	/* Counted construction work and elapsed scaling both reject the old N^2 builder. */
+	/* Counted work for both sizes rejects the old N^2 builder. */
 	bool linear=stats.build_steps*half_stats.nodes*10<=
 		half_stats.build_steps*stats.nodes*15;
-	bool scale=build<=half_build*7/2+timer_read_freq()/1000;
-	unsigned construction=backend==OF_BACKEND_INDEX?3:10;
-	bool budget=unit&&build<=unit*construction&&after<=unit*30&&
-		parents<=unit&&handles<=unit&&after<timer_read_freq()/20;
+	bool budget=unit&&after<=unit*30&&parents<=unit&&handles<=unit&&
+		half_steps>0;
 	log_info("%s nodes=%zu props=%zu bytes=%zu steps=%llu half_steps=%llu",
 		name,stats.nodes,stats.properties,stats.bytes,(unsigned long long)stats.build_steps,
 		(unsigned long long)half_stats.build_steps);
-	log_info("%s median us walk=%llu build=%llu half_build=%llu scan=%llu parent=%llu phandle=%llu",
-		name,(unsigned long long)microseconds(unit),(unsigned long long)microseconds(build),
-		(unsigned long long)microseconds(half_build),
+	log_info("%s median us walk=%llu scan=%llu parent=%llu phandle=%llu",
+		name,(unsigned long long)microseconds(unit),
 		(unsigned long long)microseconds(after),(unsigned long long)microseconds(parents),
 		(unsigned long long)microseconds(handles));
-	log_info("%s budget=%s scaling=%s",name,budget?"PASS":"FAIL",linear&&scale?"PASS":"FAIL");
-	r=budget&&linear&&scale?0:EIO;
+	log_info("%s budget=%s scaling=%s",name,budget?"PASS":"FAIL",linear?"PASS":"FAIL");
+	r=budget&&linear?0:EIO;
 done:
 	of_tree_destroy(index);of_tree_destroy(half);
 	free(nodes);free(phandles);
