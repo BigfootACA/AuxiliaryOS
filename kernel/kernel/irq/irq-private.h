@@ -19,6 +19,7 @@ struct irq_action{
 	struct irq_action*next;
 	bool allocated;
 	bool retired;
+	bool reclaimable;
 	bool exclusive;
 };
 
@@ -43,7 +44,6 @@ extern struct irq_desc irqs[IRQ_COUNT];
 extern spinlock irq_action_lock;
 extern irq_domain*primary_domain;
 extern irq_chip*primary_chip;
-extern unsigned irq_action_readers;
 extern unsigned irq_domain_readers;
 extern uint64_t irqs_total;
 extern uint64_t irqs_spurious;
@@ -52,5 +52,9 @@ extern bool spurious_reported;
 extern bool irq_number_valid(unsigned irq);
 extern bool irq_domain_admits(irq_domain *domain);
 extern void irq_reap_actions_locked(void);
+extern bool irq_action_unlink(struct irq_desc *d, struct irq_action *target);
+extern bool irq_action_synchronize_reap(struct irq_desc *d, struct irq_action *a);
+extern bool irq_action_reap(struct irq_action *a);
+extern bool irq_dispatch_actions(struct irq_desc *d, unsigned int irq);
 
 #endif

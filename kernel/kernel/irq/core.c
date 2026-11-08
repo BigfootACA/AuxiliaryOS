@@ -34,10 +34,6 @@ static spinlock irq_domain_lock=spinlock_initiator;
 static irq_domain*domains;
 irq_domain*primary_domain;
 irq_chip*primary_chip;
-/* Readers are lockless in hard-IRQ context.  Retired actions are not reused
- * until a grace period has elapsed, so an interrupt can finish walking the
- * old list without observing a recycled callback. */
-unsigned irq_action_readers;
 unsigned irq_domain_readers;
 uint64_t irqs_total;
 uint64_t irqs_spurious;
@@ -603,10 +599,14 @@ void irq_init_cpu(void){
 }
 
 void irq_reap_actions_locked(void){
-	if(__atomic_load_n(&irq_action_readers,__ATOMIC_ACQUIRE))return;
-	for(unsigned i=0;i<ARRAYLEN(irq_actions);i++)if(irq_actions[i].retired){
-		memzero(&irq_actions[i],sizeof(irq_actions[i]));
-	}
+	for(unsigned i=0;i<ARRAYLEN(irq_actions);i++)
+		(void)irq_action_reap(&irq_actions[i]);
+}
+
+bool irq_action_reap(struct irq_action*a){
+	if(!a||!a->retired||!a->reclaimable)return false;
+	memzero(a,sizeof(*a));
+	return true;
 }
 
 int irq_send_ipi(unsigned sgi,uint64_t cpu_mask){
@@ -654,6 +654,8 @@ static int register_action(unsigned irq,irq_handler fn,void*arg,const char*name,
 	free_action->count=0;
 	free_action->next=irqs[irq].actions;
 	free_action->allocated=true;
+	free_action->retired=false;
+	free_action->reclaimable=false;
 	free_action->exclusive=exclusive;
 	__atomic_store_n(&free_action->fn,fn,__ATOMIC_RELEASE);
 	__atomic_store_n(&irqs[irq].actions,free_action,__ATOMIC_RELEASE);

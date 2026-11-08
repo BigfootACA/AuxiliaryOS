@@ -88,7 +88,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd htt
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
-VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc"
+VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
@@ -212,6 +212,7 @@ group_runs_case(){
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
+		irq-action-race-smp1|irq-action-race-smp4)group_runs_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
@@ -1058,6 +1059,24 @@ if [ "${ARCH:-arm64}" = arm64 ]&&group_selected smccc;then
 		expect_in "smccc-smp$cpus" "$LOGDIR/smccc-smp$cpus.log" \
 			'SMCCC SOC ID conduit probing passed' \
 			"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
+	done
+fi
+
+if [ "${ARCH:-arm64}" = arm64 ]&&group_selected irq-action-race;then
+	for cpus in 1 4;do
+		run_case "irq-action-race-smp$cpus" "$cpus" yes \
+			"loglevel=6 driver_selftest=irq-action-race kernel_only_test"
+		if [ "$cpus" = 1 ];then
+			expect_in "irq-action-race-smp1" \
+				"$LOGDIR/irq-action-race-smp1.log" \
+				'IRQ action reader/reaper ordering skipped:' \
+				"the uniprocessor guest skips the cross-CPU ordering probe"
+		else
+			expect_in "irq-action-race-smp4" \
+				"$LOGDIR/irq-action-race-smp4.log" \
+				'IRQ action reader/reaper ordering passed' \
+				"the action list grace-period ordering holds with four CPUs"
+		fi
 	done
 fi
 

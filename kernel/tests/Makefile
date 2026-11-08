@@ -17,6 +17,7 @@ target-kernel-tests += $(O)/kernel/tests/virt/run-seq-bound-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/teardown-gate-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/ioevent-ref-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/kernel/irq-action-race-selftest.c.o
 ifneq ($(filter $(ARCH),arm arm64),)
 target-kernel-tests += $(O)/kernel/tests/kernel/arm-smccc-selftest.c.o
 endif
