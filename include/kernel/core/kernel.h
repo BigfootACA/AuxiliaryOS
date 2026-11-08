@@ -3,7 +3,23 @@
 #ifdef __cplusplus
 extern "C"{
 #endif
-#if __SIZEOF_POINTER__ == 4
+#if defined(__riscv)&&defined(__riscv_xlen)&&__riscv_xlen==32
+/*
+ * Sv32 has one 4 GiB address space and QEMU virt places RAM at 0x80000000.
+ * Adding the usual 0x80000000 linear-map offset would wrap those physical
+ * addresses, so RV32 uses an identity direct map up to the vmalloc window.
+ * The kernel runs from the identity map and user space stays below RAM.
+ */
+#define VIRT_KERNEL_START UL(0xF0000000)
+#define VIRT_KERNEL_END   UINTN_MAX
+#define VIRT_KERNEL_SIZE  (VIRT_KERNEL_END-VIRT_KERNEL_START)
+#define VIRT_VMALLOC_START UL(0xE0000000)
+#define VIRT_VMALLOC_SIZE  SIZE_256MB
+#define VIRT_VMALLOC_END   (VIRT_VMALLOC_START+VIRT_VMALLOC_SIZE)
+#define VIRT_MEMORY_START UL(0x00000000)
+#define VIRT_MEMORY_END   VIRT_VMALLOC_START
+#define VIRT_MEMORY_SIZE  (VIRT_MEMORY_END-VIRT_MEMORY_START)
+#elif __SIZEOF_POINTER__ == 4
 #define VIRT_KERNEL_START UL(0xF0000000)
 #define VIRT_KERNEL_END   UINTN_MAX
 #define VIRT_KERNEL_SIZE  (VIRT_KERNEL_END-VIRT_KERNEL_START)

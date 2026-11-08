@@ -13,6 +13,7 @@
 #define VIRT_ADDR_LEVEL 9
 #endif
 #define MMU_ROOT_LEVEL 0
+#define MMU_LAST_LEVEL 3
 #define ADDR_TO_PAGE(val)     ((((uintn_t)(val))&PHY_ADDR_MAX)/PAGE_SIZE)
 #define ADDR_FROM_PAGE(val)   ((((uintn_t)(val))<<PAGE_SIZE_BITS)&PHY_ADDR_MAX)
 #define VIRT_LEVEL_INDEX_MAX  BITMASK(VIRT_ADDR_LEVEL)

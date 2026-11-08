@@ -68,8 +68,7 @@ static uintn_t idx(uintn_t v, uint8_t l)
 	return (v>>(PAGE_SIZE_BITS+VIRT_ADDR_LEVEL*(RISCV_MAX_LEVEL-1-l)))&BITMASK(VIRT_ADDR_LEVEL);
 }
 static mmu_table*table_child(table_desc*d){
-	uintn_t pfn=(d->value>>PTE_PPN_SHIFT)&((uintn_t)BITMASK(RISCV_PTE_PPN_BITS));
-	uintn_t phys=ADDR_FROM_PAGE(pfn);
+	uintn_t phys=ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT);
 	/* Before SATP is live page tables are reached through the identity map. */
 	return (void*)(mmu_active?mm_phys_to_virt(phys):phys);
 }
@@ -155,9 +154,11 @@ table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level){
 			return NULL;
 		}
 		if(table_desc_table(d)){t=table_child(d);l++;continue;}
-		/* Leaves use the one-based depth shared with the other ports:
-		 * 3 is a page, 2 a 2 MiB block and 1 a 1 GiB block.
-		 */
+		#if defined(__riscv_xlen)&&__riscv_xlen==32
+		/* Sv32 leaf levels 1/2 map 4 MiB/pages. */
+		#else
+		/* Sv39 leaf levels 1/2/3 map 1 GiB/2 MiB/pages. */
+		#endif
 		if(level)*level=l+1;
 		return d;
 	}
@@ -181,11 +182,11 @@ void mmu_item_set_block(table_desc*d,uint8_t level,uint64_t p,table_desc*t){
 static int split_block(table_desc*d,uint8_t level){
 	mmu_table*n=alloc_table();
 	if(!n)return ENOMEM;
-	uintn_t base=ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT);
+	uint64_t base=ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT);
 	uintn_t flags=d->value&0xfff;
 	uintn_t span=MMU_BLOCK_SIZE(level+2);
 	for(size_t i=0;i<ARRAYLEN(n->entry);i++)
-		pte_store(&n->entry[i],((base+i*span)>>PAGE_SIZE_BITS)<<PTE_PPN_SHIFT|flags);
+		pte_store(&n->entry[i],ADDR_TO_PAGE(base+i*(uint64_t)span)<<PTE_PPN_SHIFT|flags);
 	mmu_item_set_next_tbl(d,level,n);
 	return 0;
 }
@@ -254,7 +255,9 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 	if(flags.bits.executable)f|=RISCV_PTE_X;
 	if(user)f|=RISCV_PTE_U;
 	if(!root||!len||(virt|phys|len)&(PAGE_SIZE-1))RET(EINVAL);
-	if(len-1>UINT64_MAX-virt||phys>PHY_ADDR_MAX||len-1>PHY_ADDR_MAX-phys)RET(ERANGE);
+	if(len-1>UINT64_MAX-virt||virt+len-1>(uint64_t)UINTN_MAX||
+		!RISCV_PTE_VALID(phys)||
+		len-1>UINT64_MAX-phys||!RISCV_PTE_VALID(phys+len-1))RET(ERANGE);
 	uint64_t start=virt;
 	uintn_t irq_flags=spinlock_lock_irqsave(&mmu_lock);
 	while(len){
@@ -285,7 +288,7 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 			span=PAGE_SIZE,depth_limit=RISCV_MAX_LEVEL-1,t=table_child(d);
 			d=&t->entry[idx(virt,depth_limit)];
 		}
-		pte_store(d,(phys>>PAGE_SIZE_BITS)<<PTE_PPN_SHIFT|f);
+		pte_store(d,ADDR_TO_PAGE(phys)<<PTE_PPN_SHIFT|f);
 		virt+=span;phys+=span;len-=span;
 	}
 	if(r&&virt>start)unmap_range_locked(root,start,virt-start);
@@ -329,17 +332,22 @@ uintn_t mm_phys_to_virt(uintn_t phys){return phys+VIRT_MEMORY_START;}
 uintn_t mm_virt_to_phys(uintn_t virt){
 	uint8_t lvl;
 	table_desc*d;
+	if(!virt)return UINTN_MAX;
 	#if defined(__riscv_xlen)&&__riscv_xlen==32
-	if((virt&PHY_ADDR_MAX)==virt)return virt;
-	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END)return virt-VIRT_MEMORY_START;
-	#else
-	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END)return virt-VIRT_MEMORY_START;
-	#endif
 	if((d=mmu_lookup_map(virt,&lvl))){
 		uintn_t span=PAGE_SIZE<<(VIRT_ADDR_LEVEL*(RISCV_MAX_LEVEL-lvl));
-		return ADDR_FROM_PAGE((d->value>>PTE_PPN_SHIFT)&((uintn_t)BITMASK(RISCV_PTE_PPN_BITS)))+(virt&(span-1));
+		return ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT)+(virt&(span-1));
 	}
-	if(!boot_ready&&virt<=PHY_ADDR_MAX)return virt;
+	#endif
+	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END&&boot_ready)
+		return virt-VIRT_MEMORY_START;
+	#if !defined(__riscv_xlen)||__riscv_xlen!=32
+	if((d=mmu_lookup_map(virt,&lvl))){
+		uintn_t span=PAGE_SIZE<<(VIRT_ADDR_LEVEL*(RISCV_MAX_LEVEL-lvl));
+		return ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT)+(virt&(span-1));
+	}
+	#endif
+	if(!boot_ready&&RISCV_PTE_VALID(virt))return virt;
 	return UINTN_MAX;
 }
 bool platform_valid_address(uintn_t addr,size_t len,mode_t mode){(void)mode;return len<=UINTN_MAX-addr;}
@@ -349,9 +357,14 @@ int mm_map_virt_to_phy(uintn_t v,uintn_t p,size_t l,mem_type t,memory_map_flags 
 int mm_unmap_virt(uintn_t v,size_t l){return mmu_unmap_virt(current_root()?:&root_table,v,l);}
 uintn_t mm_map_kernel_phy_block(uintn_t p,size_t l,mem_type t,memory_map_flags f){
 	uintn_t virt;
+	uint64_t end;
 	/* Before activation the identity map still covers everything handed out. */
 	if(!boot_ready)return p;
-	if(unlikely(!l||p>PHY_ADDR_MAX||l>PHY_ADDR_MAX-p)){SETERR(ERANGE);return 0;}
+	if(unlikely(!l||!RISCV_PTE_VALID(p)||l-1>UINT64_MAX-(uint64_t)p)){
+		SETERR(ERANGE);return 0;
+	}
+	end=(uint64_t)p+l-1;
+	if(unlikely(!RISCV_PTE_VALID(end))){SETERR(ERANGE);return 0;}
 	virt=mm_phys_to_virt(p);
 	int r=mm_map_virt_to_phy(virt,p,l,t,f);
 	if(r){SETERR(r);return 0;}
@@ -403,12 +416,24 @@ void primary_setup_mmu(void){
 	size_t size=round_up((uintn_t)&kernel_end-(uintn_t)&kernel_start,PAGE_SIZE);
 	boot_building=true;
 	memzero(&root_table,PAGE_SIZE);
+	#if defined(__riscv_xlen)&&__riscv_xlen==32
+	/* Identity direct map first; the executable kernel leaf must win. */
+	PANIC_IF(mmu_map_virt_to_phy(&root_table,VIRT_MEMORY_START,0,VIRT_MEMORY_SIZE,MEM_HEAP,rw),
+		"riscv linear map failed");
+	/* The null page stays unmapped; vmalloc aliases physical zero instead. */
+	mmu_unmap_virt(&root_table,VIRT_MEMORY_START,PAGE_SIZE);
+	PANIC_IF(mmu_map_virt_to_phy(&root_table,0x10000000,0x10000000,PAGE_SIZE,MEM_MMIO,rw),
+		"riscv console map failed");
+	PANIC_IF(mmu_map_virt_to_phy(&root_table,start,start,size,MEM_KERNEL,rwx),
+		"riscv identity map failed");
+	#else
 	PANIC_IF(mmu_map_virt_to_phy(&root_table,start,start,size,MEM_KERNEL,rwx),
 		"riscv identity map failed");
 	PANIC_IF(mmu_map_virt_to_phy(&root_table,0x10000000,0x10000000,PAGE_SIZE,MEM_MMIO,rw),
 		"riscv console map failed");
 	PANIC_IF(mmu_map_virt_to_phy(&root_table,VIRT_MEMORY_START,0,VIRT_MEMORY_SIZE,MEM_HEAP,rw),
 		"riscv linear map failed");
+	#endif
 	boot_building=false;
 	arch_mmu_activate(&root_table);
 	boot_ready=true;

@@ -75,7 +75,12 @@ typedef Elf32_Ehdr Elf_Ehdr;
 typedef Elf32_Phdr Elf_Phdr;
 typedef Elf32_Dyn Elf_Dyn;
 typedef Elf32_Sym Elf_Sym;
+#if defined(__riscv)
+typedef Elf32_Rela Elf_Rela;
+#define LDSO_USE_RELA 1
+#else
 typedef Elf32_Rel Elf_Rela;
+#endif
 typedef Elf32_Addr Elf_Addr;
 typedef Elf32_Shdr Elf_Shdr;
 #define ELF_R_TYPE ELF32_R_TYPE

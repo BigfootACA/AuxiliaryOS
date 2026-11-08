@@ -181,7 +181,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_f
 	 * and would break code already running from that page.
 	 */
 	d=mmu_lookup_map_in(mm->root,base,&level);
-	if(d&&d->valid&&level==3&&mmu_leaf_user(d))return 0;
+	if(d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d))return 0;
 	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
 	if(!result)result=populate_page_storage_locked(mm,area,address,read);
 	mm_notify_end_locked(&range);
@@ -276,7 +276,7 @@ void*user_page_kaddr_locked(
 	uint8_t lvl;
 	table_desc*d;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3&&mmu_leaf_user(d)){
+	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
 			int error=break_cow_locked(mm,a,va);

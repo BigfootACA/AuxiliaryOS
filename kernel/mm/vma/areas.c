@@ -263,7 +263,7 @@ static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
 			uintn_t va=start+i*PAGE_SIZE;
 			uint8_t lvl;
 			table_desc*d=mmu_lookup_map_in(mm->root,va,&lvl);
-			if(d&&d->valid&&lvl==3)mmu_clear_page_leaf_deferred(d);
+			if(d&&d->valid&&lvl==MMU_LAST_LEVEL)mmu_clear_page_leaf_deferred(d);
 		}
 		whole=true;
 	}else{
@@ -819,7 +819,7 @@ int mm_mincore_pages(
 			RET(ENOMEM);
 		}
 		d=mmu_lookup_map_in(mm->root,cursor,&lvl);
-		vec[i]=(d&&d->valid&&lvl==3)?1:0;
+		vec[i]=(d&&d->valid&&lvl==MMU_LAST_LEVEL)?1:0;
 	}
 	spinlock_unlock(&mm->lock);
 	return 0;

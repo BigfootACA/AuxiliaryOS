@@ -21,6 +21,9 @@ target-kernel-tests-mm += $(O)/kernel/tests/mm/numa-selftest/numa-selftest.c.o
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-trap-selftest.c.o
 endif
+ifeq ($(ARCH),riscv32)
+target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-sv32-selftest.c.o
+endif
 ifeq ($(ARCH),riscv64)
 target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-mmu-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-tlb-selftest.c.o

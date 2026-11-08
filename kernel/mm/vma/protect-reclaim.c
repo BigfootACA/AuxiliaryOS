@@ -219,7 +219,7 @@ uintn_t mm_remap_area(
 	if(target&&!(target->flags&VM_SHARED))for(size_t off=0;off<old_len;off+=PAGE_SIZE){
 		uint8_t level=0;
 		table_desc*entry=mmu_lookup_map_in(mm->root,addr+off,&level);
-		if(entry&&entry->valid&&level==3)page_owner_set(phys_to_page(ADDR_FROM_PAGE(entry->page)),mm,addr+off);
+		if(entry&&entry->valid&&level==MMU_LAST_LEVEL)page_owner_set(phys_to_page(ADDR_FROM_PAGE(entry->page)),mm,addr+off);
 	}
 done:
 	mm_notify_end_locked(&range);

@@ -281,43 +281,67 @@ void sensor_channel_put(struct sensor_channel*channel){
 	free(channel);
 }
 
-static uint64_t sensor_magnitude(int64_t value){
-	return value<0?0-(uint64_t)value:(uint64_t)value;
-}
+static int64_t sensor_scale_sum(int64_t value, int64_t offset, int64_t num,
+				uint32_t den)
+{
+	/* Keep the full product in limbs until division fixes its final range. */
+	uint64_t lhs = value < 0 ? (uint64_t)-(value + 1) + 1 : (uint64_t)value;
+	uint64_t rhs = offset < 0 ? (uint64_t)-(offset + 1) + 1 : (uint64_t)offset;
+	uint64_t factor = num < 0 ? (uint64_t)-(num + 1) + 1 : (uint64_t)num;
+	uint32_t sum[3] = {0, 0, 0}, multiplier[2], product[5] = {0};
+	uint64_t carry, remainder = 0, part, magnitude;
+	bool negative = value < 0;
 
-static int64_t sensor_convert(int64_t value,const struct sensor_channel_spec*spec){
-	uint64_t left=sensor_magnitude(value),right=sensor_magnitude(spec->offset),sum;
-	bool negative=value<0,carry=false;
-	if(negative==(spec->offset<0))carry=__builtin_add_overflow(left,right,&sum);
-	else if(left<right){
-		sum=right-left;
-		negative=!negative;
-	}else sum=left-right;
-	negative^=spec->scale.num<0;
-	uint64_t numerator=sensor_magnitude(spec->scale.num),denominator=spec->scale.den;
-	uint64_t limit=negative?(1ULL<<63):INT64_MAX,whole,remainder;
-	int64_t saturated=negative?INT64_MIN:INT64_MAX;
-	if(carry){
-		/* Only INT64_MIN + INT64_MIN has magnitude 2^64. */
-		if(denominator==1)return saturated;
-		whole=UINT64_MAX/denominator;
-		remainder=UINT64_MAX%denominator+1;
-		if(remainder==denominator){whole++;remainder=0;}
-	}else{
-		whole=sum/denominator;
-		remainder=sum%denominator;
+	if (!den)
+		return negative ? INT64_MIN : INT64_MAX;
+
+	if ((value < 0) == (offset < 0)) {
+		carry = (uint64_t)(uint32_t)lhs + (uint32_t)rhs;
+		sum[0] = (uint32_t)carry;
+		carry = (lhs >> 32) + (rhs >> 32) + (carry >> 32);
+		sum[1] = (uint32_t)carry;
+		sum[2] = (uint32_t)(carry >> 32);
+	} else if (lhs >= rhs) {
+		uint64_t difference = lhs - rhs;
+		sum[0] = (uint32_t)difference;
+		sum[1] = (uint32_t)(difference >> 32);
+	} else {
+		uint64_t difference = rhs - lhs;
+		sum[0] = (uint32_t)difference;
+		sum[1] = (uint32_t)(difference >> 32);
+		negative = offset < 0;
 	}
-	if(whole>limit/numerator)return saturated;
-	uint64_t result,fraction,product;
-	if(__builtin_mul_overflow(whole,numerator,&result))return saturated;
-	/* r < d <= UINT32_MAX; the fraction is floor(r*n/d) < n <= 2^63. */
-	if(__builtin_mul_overflow(remainder,numerator/denominator,&fraction)||
-		__builtin_mul_overflow(remainder,numerator%denominator,&product)||
-		__builtin_add_overflow(fraction,product/denominator,&fraction))return saturated;
-	if(fraction>limit-result)return saturated;
-	result+=fraction;
-	if(!negative)return (int64_t)result;
-	return result==(1ULL<<63)?INT64_MIN:-(int64_t)result;
+	negative = negative != (num < 0);
+	multiplier[0] = (uint32_t)factor;
+	multiplier[1] = (uint32_t)(factor >> 32);
+	for (size_t i = 0; i < ARRAYLEN(sum); i++) {
+		carry = 0;
+		for (size_t j = 0; j < ARRAYLEN(multiplier); j++) {
+			part = (uint64_t)sum[i] * multiplier[j] + product[i+j] + carry;
+			product[i+j] = (uint32_t)part;
+			carry = part >> 32;
+		}
+		for (size_t j = i + ARRAYLEN(multiplier); carry &&
+			j < ARRAYLEN(product); j++) {
+			part = (uint64_t)product[j] + carry;
+			product[j] = (uint32_t)part;
+			carry = part >> 32;
+		}
+	}
+	for (size_t i = ARRAYLEN(product); i-- > 0;) {
+		part = (remainder << 32) | product[i];
+		product[i] = (uint32_t)(part / den);
+		remainder = part % den;
+	}
+	if (product[4] || product[3] || product[2] ||
+		product[1] > (negative ? 0x80000000U : 0x7fffffffU) ||
+		(product[1] == 0x80000000U && (!negative || product[0])))
+		return negative ? INT64_MIN : INT64_MAX;
+	magnitude = ((uint64_t)product[1] << 32) | product[0];
+	if (negative)
+		return magnitude == (uint64_t)INT64_MAX + 1 ?
+			INT64_MIN : -(int64_t)magnitude;
+	return (int64_t)magnitude;
 }
 
 static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
@@ -344,10 +368,12 @@ static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_
 	r=channel->sensor->ops->read(channel->sensor,channel->index,&value);
 	if(r)
 		goto done;
-	if(spec->flags&SENSOR_CH_PROCESSED){
-		*raw=value;
-		*micro=sensor_convert(value,spec);
-	}else{
+	if (spec->flags & SENSOR_CH_PROCESSED) {
+		int64_t rounded = sensor_scale_sum(
+			value, spec->offset, spec->scale.num, spec->scale.den);
+		*raw = value;
+		*micro = rounded;
+	} else {
 		*raw=value;
 		*micro=value;
 	}

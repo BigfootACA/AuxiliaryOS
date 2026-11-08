@@ -11,27 +11,28 @@
 #define VIRT_ADDR_LEVEL 10
 #define RISCV_MAX_LEVEL 2
 #define RISCV_SUPERPAGE_SIZE SIZE_4MB
+#define MMU_LAST_LEVEL 2
 #else
 #define VIRT_ADDR_LEVEL 9
 #define RISCV_MAX_LEVEL 3
 #define RISCV_SUPERPAGE_SIZE SIZE_2MB
+#define MMU_LAST_LEVEL 3
 #endif
 #define VIRT_LEVEL_INDEX_MAX BITMASK(VIRT_ADDR_LEVEL)
 #define MMU_BLOCK_SIZE(level) \
 	(PAGE_SIZE << ((RISCV_MAX_LEVEL-MIN(RISCV_MAX_LEVEL, level))*VIRT_ADDR_LEVEL))
 #if defined(__riscv_xlen) && __riscv_xlen == 32
-#define RISCV_PHY_ADDR_MASK ((uintn_t)PHY_ADDR_MAX)
-#define ADDR_TO_PAGE(val) ((uintn_t)((uintn_t)(val)>>PAGE_SIZE_BITS)&RISCV_PHY_ADDR_MASK)
-#define ADDR_FROM_PAGE(val) ((uintn_t)((uintn_t)(val)<<PAGE_SIZE_BITS)&RISCV_PHY_ADDR_MASK)
+/* Linux pgtable-32.h: Sv32 PPN is 22 bits, so physical addresses are 34 bits. */
+#define RISCV_PTE_PPN_BITS 22
+#define RISCV_PHY_ADDR_MAX ((uint64_t)BITMASK(PAGE_SIZE_BITS+RISCV_PTE_PPN_BITS))
+#define RISCV_PTE_VALID(p) ((uint64_t)(p)<=RISCV_PHY_ADDR_MAX&&(uint64_t)(p)<=(uint64_t)UINTN_MAX)
 #else
+#define RISCV_PTE_PPN_BITS (PHY_ADDR_BITS-PAGE_SIZE_BITS)
+#define RISCV_PHY_ADDR_MAX ((uint64_t)PHY_ADDR_MAX)
+#define RISCV_PTE_VALID(p) ((uint64_t)(p)<=RISCV_PHY_ADDR_MAX)
+#endif
 #define ADDR_TO_PAGE(val) ((((uintn_t)(val))&PHY_ADDR_MAX)/PAGE_SIZE)
 #define ADDR_FROM_PAGE(val) ((((uintn_t)(val))<<PAGE_SIZE_BITS)&PHY_ADDR_MAX)
-#endif
-#if defined(__riscv_xlen)&&__riscv_xlen==64
-#define RISCV_PTE_PPN_BITS (PHY_ADDR_BITS-PAGE_SIZE_BITS)
-#else
-#define RISCV_PTE_PPN_BITS 22
-#endif
 typedef struct virt_addr_desc virt_addr_desc;
 typedef struct mmu_table mmu_table;
 struct virt_addr_desc{uintn_t address;};

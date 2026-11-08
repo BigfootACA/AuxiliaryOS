@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<kernel/mm/memory.h>
 #define MMU_ROOT_LEVEL 0
+#define MMU_LAST_LEVEL 3
 #define VIRT_ADDR_LEVEL 9
 #define VIRT_LEVEL_INDEX_MAX 511
 #define MMU_BLOCK_SIZE(level) (PAGE_SIZE<<((3-(level))*VIRT_ADDR_LEVEL))

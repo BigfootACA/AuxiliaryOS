@@ -179,8 +179,8 @@ int ldso_parse_dynamic(ldso_module*mod){
 		case DT_RPATH:
 			rpath=(size_t)dyn->d_un.d_val;
 			break;
-		/* AArch64 uses RELA; ARM32 uses REL entries with implicit addends. */
-#if __SIZEOF_POINTER__==8
+		/* RISC-V uses RELA on both XLENs; ARM32 uses REL. */
+#if __SIZEOF_POINTER__==8||defined(LDSO_USE_RELA)
 		case DT_RELA:
 			if(dynamic_address(mod,dyn->d_un.d_ptr,&address)!=0)return -1;
 			mod->rela=(Elf_Rela*)address;
@@ -505,7 +505,7 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 		Elf_Addr*where;
 		Elf_Addr value=0;
 		const char*name=NULL;
-#if __SIZEOF_POINTER__==8
+#if __SIZEOF_POINTER__==8||defined(LDSO_USE_RELA)
 		Elf_Addr addend=rela[i].r_addend;
 #else
 		Elf_Addr addend=0;
@@ -580,7 +580,7 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 		}
 		switch(type){
 		case LDSO_R_RELATIVE:
-#if __SIZEOF_POINTER__==8
+#if defined(LDSO_USE_RELA)||__SIZEOF_POINTER__==8
 			*where=mod->base+addend;
 #else
 			*where=mod->base+*where;

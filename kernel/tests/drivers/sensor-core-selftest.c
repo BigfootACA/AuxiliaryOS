@@ -215,6 +215,78 @@ done:
 	sensor_sim_destroy(&sim,&dt);
 }
 
+static void test_processed_rational_bounds(void)
+{
+	struct sensor_sim sim = {0};
+	struct sensor_sim_dt dt = {0};
+	struct sensor_channel_spec channels[] = {
+		{.type = SENSOR_TYPE_TEMPERATURE,
+		 .flags = SENSOR_CH_RAW | SENSOR_CH_PROCESSED,
+		 .scale = {1, 1}},
+	};
+	struct sensor_channel *channel;
+	device consumer = {0};
+	int64_t micro;
+
+	if (sensor_sim_init(&sim, channels, 1)) {
+		check(false, "construct processed rational fixture");
+		sensor_sim_destroy(&sim, &dt);
+		return;
+	}
+	sim.sensor.name = "sensor-rational";
+	if (sensor_sim_dt_init(&dt, &sim, false) ||
+	    device_register(drv_system, sim.dev) ||
+	    sensor_sim_register(&sim)) {
+		check(false, "construct processed rational fixture");
+		sensor_sim_destroy(&sim, &dt);
+		return;
+	}
+	consumer.of = dt.consumer;
+	channel = sensor_channel_get_index(&consumer, 0);
+	check(channel, "acquire a processed rational channel");
+	if (channel) {
+		sim.raw[0] = INT64_MAX;
+		sim.channels[0].offset = 1;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == INT64_MAX,
+		      "wrapped positive overflow still saturates upward");
+		sim.channels[0].offset = 1;
+		sim.channels[0].scale.num = 1;
+		sim.channels[0].scale.den = 2;
+		sim.raw[0] = INT64_MAX;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == INT64_MAX / 2 + 1,
+		      "addition overflow is divided before final saturation");
+		sim.channels[0].offset = 0;
+		sim.channels[0].scale.num = 3;
+		sim.channels[0].scale.den = 2;
+		sim.raw[0] = INT64_MAX / 2;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == 6917529027641081854LL,
+		      "product overflow is divided before final saturation");
+		sim.channels[0].scale.num = UINT32_MAX;
+		sim.channels[0].scale.den = UINT32_MAX;
+		sim.raw[0] = INT64_MAX / 3;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == INT64_MAX / 3,
+		      "wide product retains its quotient after division");
+		sim.channels[0].scale.num = INT64_MAX;
+		sim.channels[0].scale.den = UINT32_MAX;
+		sim.raw[0] = INT64_MAX;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == INT64_MAX,
+		      "division keeps an overflowing product in range");
+		sim.channels[0].scale.num = INT64_MAX;
+		sim.channels[0].scale.den = 1;
+		sim.raw[0] = INT64_MIN;
+		check(sensor_channel_read(channel, &micro) == 0 &&
+		      micro == INT64_MIN,
+		      "wrapped negative overflow still saturates downward");
+		sensor_channel_put(channel);
+	}
+	sensor_sim_destroy(&sim, &dt);
+}
+
 static void test_combined_raw_processed(void){
 	struct sensor_sim sim={0};
 	struct sensor_sim_dt dt={0};
@@ -746,6 +818,7 @@ static int sensor_core_selftest(void){
 	sensor_sim_destroy(&sim,dt);
 	test_registration_validation();
 	test_conversion_bounds();
+	test_processed_rational_bounds();
 	test_combined_raw_processed();
 	test_failures();
 	test_zero_cells();
