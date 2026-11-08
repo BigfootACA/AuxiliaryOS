@@ -80,6 +80,15 @@ struct virt_bus_cap{
 typedef struct virt_irq_binding virt_irq_binding;
 /* An MMIO write the kernel answers by signalling a caller's counter. */
 typedef struct virt_ioevent_binding virt_ioevent_binding;
+struct virt_ioevent_binding{
+	virt_ioevent_binding*next;
+	uint64_t id;
+	uint64_t address;
+	unsigned width;
+	bool has_match;
+	uint64_t match;
+	file*event;
+};
 
 struct virt_bus_vm{
 	unsigned refs;
@@ -110,6 +119,8 @@ struct virt_bus_vm{
 	char last_stage[32];
 	char last_message[96];
 	spinlock lock;
+	/* Serializes the ioevent binding list with the lock-free run path. */
+	spinlock ioevent_lock;
 	/* Published only once Create has installed everything and replied. */
 	bool published;
 	/* Create is still installing the VM; cleanup waits for its end. */
@@ -218,10 +229,16 @@ extern int virt_bus_ioevent_bind_method(ipcbus_kcall*call,void*priv);
 extern int virt_bus_ioevent_unbind_method(ipcbus_kcall*call,void*priv);
 extern int virt_bus_ioevent_dispatch(virt_bus_vm*vm,
 	const virt_mmio_access*access);
+extern struct file*virt_bus_ioevent_event_ref(virt_bus_vm*vm,
+	const virt_mmio_access*access);
 extern int virt_bus_test_ioevent_dispatch(const char*path,
 	struct virt_mmio_access*access);
 extern void virt_bus_bindings_destroy(virt_bus_vm*vm);
 extern int virt_bus_queue_work(work_struct*work);
+/* Teardown gate: begin_destroy marks the VM dead and uses control as a
+ * barrier; control_enter admits a method only while the VM is live. */
+extern bool virt_bus_vm_begin_destroy(virt_bus_vm*vm);
+extern int virt_bus_vm_control_enter(virt_bus_vm*vm);
 /* Self-test support: the published VM at path, or NULL. */
 extern virt_bus_vm*virt_bus_test_vm(const char*path);
 /* The failure injection the bus self tests arm, read by device paths too. */

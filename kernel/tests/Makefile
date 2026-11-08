@@ -14,6 +14,8 @@ target-kernel-tests += $(O)/kernel/tests/fixtures/sensor-sim.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-lifetime-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/run-seq-bound-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/virt/teardown-gate-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/virt/ioevent-ref-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
 ifeq ($(ARCH),riscv64)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o

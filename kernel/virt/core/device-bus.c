@@ -292,7 +292,7 @@ int virt_bus_device_add_method(ipcbus_kcall*call,void*priv){
 	name[id_len]=0;
 	const virt_device_type*type=virt_device_type_find(type_name,type_len);
 	if(!type)return -ENOTSUP;
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	{
 		virt_device_open open={
 			.vm=vm->vm,
@@ -393,7 +393,7 @@ int virt_bus_device_status_method(ipcbus_kcall*call,void*priv){
 	file_unref(owner);
 	if((status=virt_bus_request_int(request,"handle",&handle)))return -status;
 	if(handle<0)return -EINVAL;
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	if(!(dev=find_handle(vm,(uint64_t)handle))){
 		mutex_unlock(&vm->control);
 		return -ENOENT;

@@ -452,15 +452,45 @@ static void vm_unpublish(virt_bus_vm*vm,bool keep_method){
 
 static void virt_bus_cleanup_work(work_struct*work){
 	virt_bus_vm*vm=container_of(work,virt_bus_vm,cleanup);
+	bool destroyed=virt_bus_vm_begin_destroy(vm);
+	vm_underlying_release(vm);
+	if(!destroyed)vm_publish_state(vm,VIRT_BUS_DESTROYED,0);
+	vm_unpublish(vm,vm->cap_open);
+	virt_bus_vm_put(vm);
+}
+
+/* Mark the VM dead, then take and release control as a barrier: no method
+ * that already holds control is still running once this returns.  Control
+ * stays free while the underlying objects are released, because cpu_free
+ * joins the vCPU worker and that worker takes control in its dispatch path.
+ * Returns the destroyed state seen before this teardown began. */
+bool virt_bus_vm_begin_destroy(virt_bus_vm*vm){
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	bool destroyed=vm->destroyed;
 	vm->destroyed=true;
 	vm->destroying=false;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
-	vm_underlying_release(vm);
-	if(!destroyed)vm_publish_state(vm,VIRT_BUS_DESTROYED,0);
-	vm_unpublish(vm,vm->cap_open);
-	virt_bus_vm_put(vm);
+	mutex_lock(&vm->control);
+	mutex_unlock(&vm->control);
+	return destroyed;
+}
+
+/* Admit a method only while the VM is live.  Cleanup marks destroyed before
+ * taking control as a barrier, so a method arriving here afterwards must
+ * refuse instead of touching objects teardown is about to release. */
+int virt_bus_vm_control_enter(virt_bus_vm*vm){
+	int r=mutex_lock(&vm->control);
+	uintn_t flags;
+	bool dead;
+	if(r)return r;
+	flags=spinlock_lock_irqsave(&vm->lock);
+	dead=vm->destroying||vm->destroyed;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(dead){
+		mutex_unlock(&vm->control);
+		return ESHUTDOWN;
+	}
+	return 0;
 }
 
 static void vm_queue_cleanup(virt_bus_vm*vm){
@@ -886,9 +916,10 @@ static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
 	r=vm_reply_map(call,&w);
 	ipcbus_writer_fini(&w);
 	if(r){
-		mutex_lock(&vm->control);
-		vm_release_allocation(vm,r);
-		mutex_unlock(&vm->control);
+		if(!virt_bus_vm_control_enter(vm)){
+			vm_release_allocation(vm,r);
+			mutex_unlock(&vm->control);
+		}
 		return r;
 	}
 	return 0;
@@ -1094,6 +1125,7 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	mutex_init(&vm->control,"virt-bus-vm");
 	vm->platform=virt_bus_platform;
 	spinlock_init(&vm->lock);
+	spinlock_init(&vm->ioevent_lock);
 	INIT_WORK(&vm->cleanup,virt_bus_cleanup_work);
 	if(mm)vm->mm=mm_ref(mm);
 	if(!virt_bus_platform_value){free(vm);errno=ENODEV;return NULL;}

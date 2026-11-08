@@ -723,7 +723,7 @@ int virt_bus_stop_method(ipcbus_kcall*call,void*priv){
 	file_unref(owner);
 	if((status=virt_bus_request_int(request,"timeout-ms",&timeout)))return -status;
 	if(!stop_timeout_valid(timeout))return -EINVAL;
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	/* Runs stop being admitted before anything else is torn down, and a
 	 * run still in flight must answer before the provider is stopped. */
 	vm->booted=false;
@@ -746,7 +746,7 @@ int virt_bus_reset_method(ipcbus_kcall*call,void*priv){
 	if((status=virt_bus_request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
 	if(!virt_bus_vm_from_owner(call,request,vm,&owner,&status))return -status;
 	file_unref(owner);
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	if(vm->booted){
 		mutex_unlock(&vm->control);
 		return -EBUSY;
@@ -771,7 +771,7 @@ int virt_bus_reclaim_method(ipcbus_kcall*call,void*priv){
 	if((status=virt_bus_request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
 	if(!virt_bus_vm_from_owner(call,request,vm,&owner,&status))return -status;
 	file_unref(owner);
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	if(vm->booted){
 		mutex_unlock(&vm->control);
 		return -EBUSY;

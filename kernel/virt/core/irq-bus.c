@@ -33,16 +33,6 @@ struct virt_irq_binding{
 	bool asserted;
 };
 
-struct virt_ioevent_binding{
-	virt_ioevent_binding*next;
-	uint64_t id;
-	uint64_t address;
-	unsigned width;
-	bool has_match;
-	uint64_t match;
-	file*event;
-};
-
 /* Whether a device model, or another binding, already routes this SPI. */
 bool virt_bus_irq_claimed(virt_bus_vm*vm,unsigned irq){
 	for(virt_device*dev=vm->devices;dev;dev=dev->next)
@@ -142,7 +132,7 @@ int virt_bus_irq_set_method(ipcbus_kcall*call,void*priv){
 	if((status=virt_bus_request_int(request,"irq",&irq)))return -status;
 	if((status=virt_bus_request_bool(request,"level",&level)))return -status;
 	if(!spi_valid(vm,irq))return -EINVAL;
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	if(virt_bus_irq_claimed(vm,(unsigned)irq))r=EEXIST;
 	else r=virt_vm_irq_level(vm->vm,(unsigned)irq,level);
 	if(!r)r=virt_bus_reply_empty(call);
@@ -206,7 +196,7 @@ int virt_bus_irq_bind_method(ipcbus_kcall*call,void*priv){
 	b->state=addr;
 	INIT_WORK(&b->work,irq_work);
 	b->listener=(eventfd_listener){.notify=irq_notify,.data=b};
-	if((r=mutex_lock(&vm->control)))goto fail;
+	if((r=virt_bus_vm_control_enter(vm)))goto fail;
 	b->id=++vm->next_binding;
 	snprintf(b->path,sizeof(b->path),"%s/irq/%016llx",vm->path,
 		(unsigned long long)b->id);
@@ -268,7 +258,7 @@ int virt_bus_irq_unbind_method(ipcbus_kcall*call,void*priv){
 	file_unref(owner);
 	if((status=virt_bus_request_int(request,"binding",&id)))return -status;
 	if(id<=0)return -EINVAL;
-	if((r=mutex_lock(&vm->control)))return -r;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
 	for(link=&vm->irqs;*link;link=&(*link)->next)
 		if((*link)->id==(uint64_t)id){b=*link;*link=b->next;break;}
 	if(!b){
@@ -346,11 +336,16 @@ int virt_bus_ioevent_bind_method(ipcbus_kcall*call,void*priv){
 	b->has_match=has_match;
 	b->match=has_match?(uint64_t)match:0;
 	b->event=event;
-	if((r=mutex_lock(&vm->control)))goto fail;
-	b->id=++vm->next_binding;
-	if(ioevent_taken(vm,b->address,b->width)||
-		ioevent_clashes(vm,b->address,b->width)){
-		r=ioevent_clashes(vm,b->address,b->width)?EINVAL:EEXIST;
+	if((r=virt_bus_vm_control_enter(vm)))goto fail;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&vm->ioevent_lock);
+		b->id=++vm->next_binding;
+		if(ioevent_taken(vm,b->address,b->width)||
+			ioevent_clashes(vm,b->address,b->width))
+			r=ioevent_clashes(vm,b->address,b->width)?EINVAL:EEXIST;
+		spinlock_unlock_irqrestore(&vm->ioevent_lock,flags);
+	}
+	if(r){
 		mutex_unlock(&vm->control);
 		goto fail;
 	}
@@ -367,8 +362,12 @@ int virt_bus_ioevent_bind_method(ipcbus_kcall*call,void*priv){
 		goto fail;
 	}
 	/* Commit point: publishing the route and the answer cannot fail. */
-	b->next=vm->ioevents;
-	vm->ioevents=b;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&vm->ioevent_lock);
+		b->next=vm->ioevents;
+		vm->ioevents=b;
+		spinlock_unlock_irqrestore(&vm->ioevent_lock,flags);
+	}
 	ipcbus_kcall_reply_commit(call);
 	mutex_unlock(&vm->control);
 	return 0;
@@ -393,34 +392,59 @@ int virt_bus_ioevent_unbind_method(ipcbus_kcall*call,void*priv){
 	file_unref(owner);
 	if((status=virt_bus_request_int(request,"binding",&id)))return -status;
 	if(id<=0)return -EINVAL;
-	if((r=mutex_lock(&vm->control)))return -r;
-	for(link=&vm->ioevents;*link;link=&(*link)->next)
-		if((*link)->id==(uint64_t)id){b=*link;*link=b->next;break;}
-	if(b)file_unref(b->event);
-	free(b);
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&vm->ioevent_lock);
+		for(link=&vm->ioevents;*link;link=&(*link)->next)
+			if((*link)->id==(uint64_t)id){b=*link;*link=b->next;break;}
+		spinlock_unlock_irqrestore(&vm->ioevent_lock,flags);
+	}
 	r=b?virt_bus_reply_empty(call):ENOENT;
 	mutex_unlock(&vm->control);
+	if(b){
+		file_unref(b->event);
+		free(b);
+	}
 	return r?-r:0;
 }
 
 /*
- * An unclaimed write to a bound interval signals its counter and completes
- * in the kernel. 0 says the access was answered here, ENODEV that no
- * binding names it.
+ * Look up a bound write under the ioevent lock and return a reference to its
+ * counter.  The reference keeps the eventfd alive if Unbind or teardown frees
+ * the binding before the caller signals it.  The run path never takes
+ * vm->control here: Stop holds that mutex while it waits for the worker, so
+ * taking it would stall the very answer Stop is waiting for.
  */
-int virt_bus_ioevent_dispatch(virt_bus_vm*vm,const virt_mmio_access*access){
-	if(!vm||!access)return EINVAL;
-	if(!access->write)return ENODEV;
+struct file*virt_bus_ioevent_event_ref(virt_bus_vm*vm,
+	const virt_mmio_access*access){
+	file*event=NULL;
+	if(!vm||!access||!access->write)return NULL;
+	uintn_t flags=spinlock_lock_irqsave(&vm->ioevent_lock);
 	for(virt_ioevent_binding*b=vm->ioevents;b;b=b->next){
 		if(access->address!=b->address||access->width!=b->width)continue;
 		if(b->has_match){
 			uint64_t mask=b->width>=8?UINT64_MAX:(UINT64_C(1)<<(b->width*8))-1;
 			if((access->data&mask)!=b->match)continue;
 		}
-		(void)eventfd_signal(b->event,1);
-		return 0;
+		event=file_ref(b->event);
+		break;
 	}
-	return ENODEV;
+	spinlock_unlock_irqrestore(&vm->ioevent_lock,flags);
+	return event;
+}
+
+/* An unclaimed write to a bound interval signals its counter and completes
+ * in the kernel. 0 says the access was answered here, ENODEV that no
+ * binding names it. */
+int virt_bus_ioevent_dispatch(virt_bus_vm*vm,const virt_mmio_access*access){
+	file*event;
+	if(!vm||!access)return EINVAL;
+	if(!access->write)return ENODEV;
+	event=virt_bus_ioevent_event_ref(vm,access);
+	if(!event)return ENODEV;
+	(void)eventfd_signal(event,1);
+	file_unref(event);
+	return 0;
 }
 
 int virt_bus_test_ioevent_dispatch(const char*path,
@@ -434,11 +458,14 @@ int virt_bus_test_ioevent_dispatch(const char*path,
 void virt_bus_bindings_destroy(virt_bus_vm*vm){
 	virt_irq_binding*irq;
 	virt_ioevent_binding*io;
+	uintn_t flags;
 	if(!vm)return;
 	irq=vm->irqs;
 	vm->irqs=NULL;
+	flags=spinlock_lock_irqsave(&vm->ioevent_lock);
 	io=vm->ioevents;
 	vm->ioevents=NULL;
+	spinlock_unlock_irqrestore(&vm->ioevent_lock,flags);
 	while(irq){
 		virt_irq_binding*next=irq->next;
 		binding_free(irq);
