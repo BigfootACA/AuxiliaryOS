@@ -63,7 +63,7 @@ static int selftest(void){
 	size_t size=0,empty_size=0;
 	if(!check(source&&saved,"allocate distinct source and validation storage"))goto done;
 	if(!check(!fdt_create_empty_tree(source,4096),"build a real source DTB"))goto done;
-	fdt32_t cells=cpu_to_fdt32(2);
+	fdt32_t cells=cpu_to_fdt32(1);
 	if(!check(!fdt_setprop(source,0,"#address-cells",&cells,sizeof(cells))&&
 		!fdt_setprop(source,0,"#size-cells",&cells,sizeof(cells)),
 		"set root memory cell widths"))goto done;

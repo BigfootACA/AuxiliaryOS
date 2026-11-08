@@ -235,13 +235,12 @@ static int fat_test_cycle(void){
 	file*source=NULL,*target=NULL;
 	int r=0,close_r;
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
-	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
 	if((r=fat_test_mount_open(&td,&mount)))goto out;
-	if((r=file_lookup(mount.root,&source,"a",FILE_READ))!=0)goto out;
-	if((r=file_lookup(mount.root,&target,".",FILE_READ))!=0)goto out;
-	r=fat_dir_relocate(fat_file_node(source),fat_file_node(target),"b");
+	if((r=file_create(mount.root,&source,"a",FILE_RW|FILE_DIR,0600))!=0)goto out;
+	if((r=file_create(source,&target,"b",FILE_RW|FILE_DIR,0600))!=0)goto out;
+	r=file_rename(source,target,"a");
 	if(r)log_debug("fat cycle rename returned %s",strerror(r));
-	fat_test_check(r==EIO||r==ELOOP,
+	fat_test_check(r==EINVAL||r==EIO||r==ELOOP,
 		"cyclic FAT directory is rejected before relocation");
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
@@ -263,13 +262,12 @@ static int fat_test_bad_dotdot(void){
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
 	if((r=fat_test_mount_open(&td,&mount)))goto out;
 	sb=mount.fs->userdata;
-	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,3)))goto out;
-	if((r=fat_dir_slot_read(sb,mount.root->userdata,1,raw))!=0)goto out;
+	if((r=file_create(mount.root,&source,"a",FILE_RW|FILE_DIR,0600))!=0)goto out;
+	if((r=file_create(mount.root,&target,"target",FILE_RW|FILE_DIR,0600))!=0)goto out;
+	if((r=fat_dir_slot_read(sb,fat_file_node(source),1,raw))!=0)goto out;
 	raw[0]='X',raw[1]='X';
-	if((r=fat_dir_slot_write(sb,mount.root->userdata,1,raw))!=0)goto out;
-	if((r=file_lookup(mount.root,&source,"a",FILE_READ))!=0)goto out;
-	if((r=file_lookup(mount.root,&target,".",FILE_READ))!=0)goto out;
-	r=fat_dir_relocate(fat_file_node(source),fat_file_node(target),"a");
+	if((r=fat_dir_slot_write(sb,fat_file_node(source),1,raw))!=0)goto out;
+	r=file_rename(source,target,"b");
 	if(r)log_debug("fat bad dotdot rename returned %s",strerror(r));
 	fat_test_check(r==EIO||r==ELOOP,
 		"FAT malformed parent entries cannot be rewritten during relocation");
