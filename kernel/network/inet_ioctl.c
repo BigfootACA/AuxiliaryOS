@@ -26,6 +26,7 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
 
 static int copy_in(mm_struct*mm,void*dst,uint64_t src,size_t length){
 	if(!dst||(!src&&length))RET(EFAULT);
@@ -140,6 +141,7 @@ static int route_ioctl(mm_struct*mm,uint64_t value,bool remove){
 	net_device*dev=NULL;
 	char name[IFNAMSIZ];
 	int r;
+	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	memzero(&route,sizeof(route));
 	memcpy(&in,&request.rt_dst,sizeof(in));
@@ -183,6 +185,7 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 	uint16_t flags=0;
 	char name[IFNAMSIZ];
 	int r;
+	if(!query&&mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if((r=sockaddr_get_inet(&request.arp_pa,&address))!=0)return r;
 	if(request.arp_dev[0]){
@@ -225,6 +228,7 @@ static int aux_address_ioctl(
 	net_device*dev;
 	uint32_t address,netmask=0,broadcast=0;
 	int r;
+	if(!query&&mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	request.ifar_name[IFNAMSIZ-1]=0;
 	if(!request.ifar_name[0])RET(ENODEV);
@@ -259,12 +263,13 @@ int netdev_ioctl(
 	if(action==SIOCGIFCONF)return ifconf_ioctl(mm,value);
 	switch(action){
 		case SIOCGIFNAME:case SIOCGIFINDEX:case SIOCGIFCOUNT:
-		case SIOCSIFNAME:case SIOCGIFFLAGS:case SIOCSIFFLAGS:
-		case SIOCGIFMTU:case SIOCSIFMTU:
-		case SIOCGIFTXQLEN:case SIOCSIFTXQLEN:
-		case SIOCGIFHWADDR:case SIOCSIFHWADDR:
-		case SIOCGIFMETRIC:case SIOCSIFMETRIC:
-		case SIOCGIFMAP:case SIOCSIFMAP:break;
+		case SIOCGIFFLAGS:case SIOCGIFMTU:case SIOCGIFTXQLEN:
+		case SIOCGIFHWADDR:case SIOCGIFMETRIC:case SIOCGIFMAP:break;
+		case SIOCSIFNAME:case SIOCSIFFLAGS:case SIOCSIFMTU:
+		case SIOCSIFTXQLEN:case SIOCSIFHWADDR:case SIOCSIFMETRIC:
+		case SIOCSIFMAP:
+			if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
+			break;
 		default:RET(ENOTTY);
 	}
 	if(ifreq_read(mm,value,&request)!=0)RET(EFAULT);
@@ -362,8 +367,10 @@ int ipv4_ioctl(
 	if(action==AUX_SIOCGIFADDR)return aux_address_ioctl(mm,value,false,true);
 	switch(action){
 		case SIOCGIFADDR:case SIOCGIFDSTADDR:case SIOCGIFBRDADDR:
-		case SIOCGIFNETMASK:case SIOCSIFADDR:case SIOCSIFDSTADDR:
+		case SIOCGIFNETMASK:break;
+		case SIOCSIFADDR:case SIOCSIFDSTADDR:
 		case SIOCSIFBRDADDR:case SIOCSIFNETMASK:case SIOCDIFADDR:
+			if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 			break;
 		default:RET(ENOTTY);
 	}

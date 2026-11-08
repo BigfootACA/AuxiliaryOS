@@ -20,6 +20,7 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/ns/capable.h>
 #include "ipv6-private.h"
 
 static int ipv6_copy_in(struct mm_struct*mm,void*dst,uint64_t src,size_t length){
@@ -33,6 +34,7 @@ static int ipv6_address_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 	struct in6_ifreq request;
 	net_device*dev;
 	int r;
+	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||ipv6_copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if(request.ifr6_prefixlen>128||request.ifr6_ifindex<=0)RET(EINVAL);
 	if(!(dev=netdev_get_by_index((uint32_t)request.ifr6_ifindex)))return errno?:ENODEV;
@@ -45,6 +47,7 @@ static int ipv6_address_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 static int ipv6_route_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 	struct in6_rtmsg request;
 	ipv6_route_info route;
+	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||ipv6_copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if(request.rtmsg_dst_len>128||request.rtmsg_src_len>128||request.rtmsg_ifindex<0)RET(EINVAL);
 	if(request.rtmsg_src_len)RET(EOPNOTSUPP);
