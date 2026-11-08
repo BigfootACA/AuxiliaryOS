@@ -43,7 +43,9 @@ int stage1_geometry_prepare(
 	if(low_bits>=25&&low_bits<=48&&low<(UINT64_C(1)<<low_bits))upper=false,address=low;
 	else if(!el2&&high_bits>=25&&high_bits<=48&&high>=UINT64_MAX-((UINT64_C(1)<<high_bits)-1))upper=true,address=high;
 	else return stage1_fault(translation,ARM64_STAGE1_ADDRESS_SIZE,0,false);
-	if(!el2&&(tcr&(upper?ARM64_STAGE1_TCR_EPD1:ARM64_STAGE1_TCR_EPD0)))
+	uint64_t epd=el2?ARM64_STAGE1_TCR_EPD0:
+		(upper?ARM64_STAGE1_TCR_EPD1:ARM64_STAGE1_TCR_EPD0);
+	if(tcr&epd)
 		return stage1_fault(translation,ARM64_STAGE1_TRANSLATION,0,false);
 	unsigned width=upper?high_bits:low_bits;
 	if(!granule(tcr,upper,&geometry->page_shift,&geometry->index_bits))return ENOTSUP;

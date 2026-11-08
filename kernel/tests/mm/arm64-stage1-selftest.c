@@ -318,6 +318,16 @@ static void el2_tests(void){
 			(UINT64_C(5)<<ARM64_STAGE1_TCR_EL2_PS_SHIFT);
 		check(!arm64_stage1_register_write(&f.state,ARM64_STAGE1_TCR,tcr),"accept EL2 TCR without interpreting PS/RES1 as T1SZ/EPD1");
 		arm64_stage1_translation result;
+		check(!arm64_stage1_register_write(
+			&f.state,ARM64_STAGE1_TCR,tcr|ARM64_STAGE1_TCR_EPD0
+		),"accept EL2 TCR.EPD0");
+		check(
+			translate(&f,f.virtual,ARM64_STAGE1_READ,context,&result)==EFAULT&&
+			result.fault_status==ARM64_STAGE1_TRANSLATION&&!result.table_walk_fault,
+			"EL2 EPD0 faults instead of walking TTBR0"
+		);
+		check(!arm64_stage1_register_write(&f.state,ARM64_STAGE1_TCR,tcr),
+			"restore enabled EL2 translation configuration");
 		check(
 			!translate(&f,f.virtual+7,ARM64_STAGE1_READ,context,&result)&&result.physical==f.data+7,
 			"ordinary EL2 walks each supported granule using its single TTBR0"
