@@ -361,27 +361,8 @@ $(O)/commands.lst: $(O)/kernel.a
 
 $(O)/compile_commands.json: $(O)/commands.lst
 	@echo "  GEN     $$(realpath --relative-to=$(O) $@)";\
-	(_file_next=0;\
-	printf '[';\
-	awk '{ _entries[$$2]=$$0 } END { for(_entry in _entries)print _entries[_entry] }' "$<"|while read -r _file _out _cmds;do\
-		[ -e "$${_file}" ]||continue;\
-		[ "$${_file_next}" == 0 ]||printf ',';\
-		_file_next=1;\
-		printf '\n\t{\n';\
-		printf '\t\t"arguments":[';\
-		_cmd_next=0;\
-		for _cmd in $${_cmds};do\
-			[ "$${_cmd_next}" == 0 ]||printf ',';\
-			_cmd_next=1;\
-			printf '\n\t\t\t"%s"' "$${_cmd}";\
-		done;\
-		printf '\n\t\t],\n';\
-		printf '\t\t"directory":"%s",\n' "$(PWD)";\
-		printf '\t\t"file":"%s",\n' "$${_file}";\
-		printf '\t\t"output":"%s"\n' "$${_out}";\
-		printf '\t}' "$${_out}";\
-	done;\
-	printf '\n]\n') > $@
+	python3 $(TOPDIR)/utils/gen-compile-commands.py "$(PWD)" "$<" > $@.new;\
+	mv $@.new $@
 
 compile_commands.json: $(O)/compile_commands.json
 	$(LINK_OUTPUT)
