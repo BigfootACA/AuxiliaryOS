@@ -331,6 +331,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		free(name);
 		goto fail;
 	}
+	futex_task_exit(t);
 	/*
 	 * Past the last failure: the other threads of this process are in the
 	 * address space it is about to replace and have to be gone before it
