@@ -25,7 +25,7 @@ int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message
 			return EPROTO;
 		}
 		if(((response[1]>>20)&0xfffU)!=sequence)continue;
-		uint32_t mask=version==1U?0xfff000ffU:~BIT(19);
+			uint32_t mask=version==1U?0xfff000ffU:~(uint32_t)BIT(19);
 		if((response[1]&mask)!=(request&mask)||(version==1U&&(response[0]&255U)!=126U)){
 			log_info("HFI command %u ACK %#x return %#x expected %#x status %#x",
 				id,response[0],response[1],request,response[2]);

@@ -57,10 +57,6 @@ typedef struct sun6i_r_intc{
 	uint32_t nmi_hwirq;
 }sun6i_r_intc;
 
-static inline uint32_t sun6i_r_read(sun6i_r_intc*intc,unsigned offset){
-	return mmio_read32(intc->base+offset);
-}
-
 static inline void sun6i_r_write(
 	sun6i_r_intc*intc,unsigned offset,uint32_t value
 ){

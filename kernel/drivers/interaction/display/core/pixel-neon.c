@@ -24,16 +24,14 @@ static bytes8 blend(bytes8 s,bytes8 d,bytes8 a,uint8_t opacity){
 
 void pixel_blend32_neon(void*dest,const void*source,size_t count,
 	unsigned alpha_byte,bool has_alpha,uint8_t opacity){
-	bytes16 indices={0,0,0,0,4,4,4,4,8,8,8,8,12,12,12,12};
 	bytes16 channels={0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3};
 	bytes16 mask=(bytes16)(channels==(uint8_t)alpha_byte);
 	uint8_t threshold=(127U+opacity)/((unsigned)opacity?:1U);
-	indices+=(uint8_t)alpha_byte;
 	for(size_t i=0;i<count;i+=4){
 		bytes16 s,d,a,out;
 		__builtin_memcpy(&s,(const uint8_t*)source+i*4,16);
 		__builtin_memcpy(&d,(uint8_t*)dest+i*4,16);
-		a=has_alpha?__builtin_shuffle(s,indices):(bytes16)(channels>=0);
+		for(unsigned j=0;j<16;j++)a[j]=has_alpha?s[(j/4U)*4U+alpha_byte]:UINT8_MAX;
 		bytes8 low=blend(__builtin_shufflevector(s,s,0,1,2,3,4,5,6,7),
 			__builtin_shufflevector(d,d,0,1,2,3,4,5,6,7),
 			__builtin_shufflevector(a,a,0,1,2,3,4,5,6,7),opacity);
