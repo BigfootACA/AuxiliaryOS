@@ -63,6 +63,7 @@ extern void test_memtest(void);
 extern void test_memory_compaction(void);
 extern void test_migration_write_fault(void);
 extern void test_mm_clone(void);
+extern void test_madvise_fork_range(void);
 extern void test_mm_protect_remap(void);
 extern void test_numa(void);
 extern void test_numa_zones(void);

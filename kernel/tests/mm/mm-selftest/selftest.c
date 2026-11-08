@@ -38,6 +38,7 @@ static int mm_self_test(void){
 	test_memory_compaction();
 	test_migration_write_fault();
 	test_buddy_merge();
+	test_madvise_fork_range();
 	test_slab();
 	test_small_slab_capacity();
 	test_page_align();

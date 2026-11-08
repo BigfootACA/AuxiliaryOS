@@ -14,6 +14,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/tmpfs.h>
+#include"../../mm/vma/vma-private.h"
 
 extern void mm_vma_test_note_area_access(mm_struct*mm);
 
@@ -354,6 +355,7 @@ static int set_range_flag(
 	list*l;
 	uintn_t cursor;
 	vm_area*a;
+	int r;
 	spinlock_lock(&mm->lock);
 	for(cursor=start;cursor<end;cursor=a->end){
 		a=mm_find_area_locked(mm,cursor);
@@ -362,6 +364,25 @@ static int set_range_flag(
 			spinlock_unlock(&mm->lock);
 			return ENOMEM;
 		}
+	}
+	/* Fork advice is range-scoped, so split before changing VMA flags. */
+	a=mm_find_area_locked(mm,start);
+	if(!a){
+		spinlock_unlock(&mm->lock);
+		return ENOMEM;
+	}
+	if((r=split_area_locked(mm,a,start))!=0){
+		spinlock_unlock(&mm->lock);
+		return r;
+	}
+	a=mm_find_area_locked(mm,end-1);
+	if(!a){
+		spinlock_unlock(&mm->lock);
+		return ENOMEM;
+	}
+	if((r=split_area_locked(mm,a,end))!=0){
+		spinlock_unlock(&mm->lock);
+		return r;
 	}
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);

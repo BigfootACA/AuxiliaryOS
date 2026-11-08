@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "mm-selftest-private.h"
 
+#define MM_TEST_MADV_DONTFORK 10
+#define MM_TEST_MADV_WIPEONFORK 18
+
 void test_vmalloc(void){
 	unsigned char*p;
 	void *overflow;
@@ -510,6 +513,79 @@ void test_mm_clone(void){
 	mm_unref(child);
 	check(mm_copy_from_user(parent,buff,base,sizeof(buff))==0,"the parent outlives the child");
 	mm_unref(parent);
+}
+
+void test_madvise_fork_range(void){
+	task*current=task_current();
+	mm_struct*parent=NULL,*child=NULL,*saved=NULL;
+	uintn_t dontfork=0x24000000,wipeonfork=0x24010000;
+	unsigned char dont_values[3]={0x11,0x22,0x33};
+	unsigned char wipe_values[3]={0x44,0x55,0x66},out=0;
+	intn_t result;
+	bool attached=false;
+	if(!current||!(parent=mm_new())){
+		check(false,"create an address space for range-limited fork advice");
+		goto out;
+	}
+	if(mm_map_area(parent,dontfork,3*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_map_area(parent,wipeonfork,3*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0){
+		check(false,"map private anonymous ranges for fork advice");
+		goto out;
+	}
+	for(size_t i=0;i<3;i++)if(
+		mm_copy_to_user(parent,dontfork+i*PAGE_SIZE,&dont_values[i],1)!=0||
+		mm_copy_to_user(parent,wipeonfork+i*PAGE_SIZE,&wipe_values[i],1)!=0
+	){
+		check(false,"populate private anonymous ranges for fork advice");
+		goto out;
+	}
+	check(true,"populate private anonymous ranges for fork advice");
+	saved=current->mm;
+	current->mm=mm_ref(parent);
+	attached=true;
+	result=syscall_dispatch(SYS_madvise,dontfork+PAGE_SIZE,PAGE_SIZE,
+		MM_TEST_MADV_DONTFORK,0,0,0);
+	check(result==0,"advise one page to be omitted from the child");
+	result=syscall_dispatch(SYS_madvise,wipeonfork+PAGE_SIZE,PAGE_SIZE,
+		MM_TEST_MADV_WIPEONFORK,0,0,0);
+	check(result==0,"advise one page to be zeroed in the child");
+	current->mm=saved;
+	mm_unref(parent);
+	attached=false;
+	child=mm_clone(parent);
+	if(!child){
+		check(false,"clone after range-limited fork advice");
+		goto out;
+	}
+	check(mm_find_area(child,dontfork)!=NULL,
+		"MADV_DONTFORK preserves mappings before the advised page");
+	check(mm_find_area(child,dontfork+PAGE_SIZE)==NULL,
+		"MADV_DONTFORK omits only the advised page");
+	check(mm_find_area(child,dontfork+2*PAGE_SIZE)!=NULL,
+		"MADV_DONTFORK preserves mappings after the advised page");
+	check(mm_find_area(child,wipeonfork)!=NULL,
+		"MADV_WIPEONFORK preserves mappings before the advised page");
+	check(mm_find_area(child,wipeonfork+PAGE_SIZE)!=NULL,
+		"MADV_WIPEONFORK keeps the advised mapping in the child");
+	check(mm_find_area(child,wipeonfork+2*PAGE_SIZE)!=NULL,
+		"MADV_WIPEONFORK preserves mappings after the advised page");
+	check(mm_copy_from_user(child,&out,wipeonfork,1)==0&&out==wipe_values[0],
+		"MADV_WIPEONFORK preserves data before its range");
+	out=0;
+	check(mm_copy_from_user(child,&out,wipeonfork+PAGE_SIZE,1)==0&&!out,
+		"MADV_WIPEONFORK zeroes data in its range");
+	out=0;
+	check(mm_copy_from_user(child,&out,wipeonfork+2*PAGE_SIZE,1)==0&&
+		out==wipe_values[2],"MADV_WIPEONFORK preserves data after its range");
+out:
+	if(attached){
+		current->mm=saved;
+		mm_unref(parent);
+	}
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
 }
 
 void test_mm_protect_remap(void){
