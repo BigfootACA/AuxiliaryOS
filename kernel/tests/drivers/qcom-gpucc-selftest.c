@@ -220,6 +220,8 @@ static int optional_domain_supply_test(void){
 	dev.of.fdt=&tree,dev.of.node=0;
 	drv=driver_find_by_node(tree,0,&found);
 	if(!drv)goto out;
+	if(drv->probe(&dev)||!data.domain_provider.registered||data.domains[0].supply||
+		drv->remove(&dev)||data.banks)goto out;
 	node=fdt_add_subnode(tree,0,"regulator");
 	if(node<0||
 		fdt_setprop_u32(tree,node,"phandle",1U)||
