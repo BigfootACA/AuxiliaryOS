@@ -232,21 +232,18 @@ out:
 static int fat_test_cycle(void){
 	fat_test_disk td={0};
 	fat_test_mount mount={0};
-	file*source=NULL,*target=NULL;
+	fat_dirent entry;
 	int r=0,close_r;
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
+	if((r=fat_test_image_entry(&td,FAT_KIND_32,2,2)))goto out;
 	if((r=fat_test_mount_open(&td,&mount)))goto out;
-	if((r=file_create(mount.root,&source,"a",FILE_RW|FILE_DIR,0600))!=0)goto out;
-	if((r=file_create(source,&target,"b",FILE_RW|FILE_DIR,0600))!=0)goto out;
-	r=file_rename(source,target,"a");
-	if(r)log_debug("fat cycle rename returned %s",strerror(r));
-	fat_test_check(r==EINVAL||r==EIO||r==ELOOP,
-		"cyclic FAT directory is rejected before relocation");
+	r=fat_dir_nth(mount.root->userdata,0,&entry);
+	if(r)log_debug("fat cycle scan returned %s",strerror(r));
+	fat_test_check(r==EIO||r==ELOOP,
+		"cyclic FAT directory chain is rejected while scanning");
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
-	if(source)file_unref(source);
-	if(target)file_unref(target);
 	if(mount.fs)fat_test_mount_close(&mount);
 	fat_test_disk_destroy(&td);
 	return r;
