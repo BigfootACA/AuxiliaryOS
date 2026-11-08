@@ -14,7 +14,6 @@
 #include<kernel/soc/cpu.h>
 #include<platform.h>
 
-static spinlock*locked=NULL;
 static bool lock_enabled=false;
 
 void spinlock_set_enabled(bool en){
@@ -99,11 +98,4 @@ uintn_t spinlock_lock_irqsave(spinlock*s){
 void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
 	spinlock_unlock(s);
 	irq_restore(flags);
-}
-
-void spinlock_force_unlock_all(void){
-	if(!lock_enabled)return;
-	if(!locked)return;
-	arch_spin_unlock(locked);
-	locked->cpu=UINTN_MAX;
 }

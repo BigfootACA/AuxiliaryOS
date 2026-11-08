@@ -34,7 +34,6 @@ extern void spinlock_lock(spinlock*s);
 extern uintn_t spinlock_lock_irqsave(spinlock*s);
 extern void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags);
 #endif
-extern void spinlock_force_unlock_all(void);
 extern void arch_spin_lock(spinlock*s);
 extern int arch_spin_trylock(spinlock*s);
 extern void arch_spin_unlock(spinlock*s);
