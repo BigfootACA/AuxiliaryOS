@@ -241,6 +241,7 @@ static int fat_test_cycle(void){
 	if(r)log_debug("fat cycle scan returned %s",strerror(r));
 	fat_test_check(r!=0,
 		"cyclic FAT directory chain is rejected while scanning");
+	if(!r)r=EIO;
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
@@ -268,6 +269,7 @@ static int fat_test_bad_dotdot(void){
 	if(r)log_debug("fat bad dotdot rename returned %s",strerror(r));
 	fat_test_check(r==EIO||r==ELOOP,
 		"FAT malformed parent entries cannot be rewritten during relocation");
+	if(!r)r=EIO;
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
