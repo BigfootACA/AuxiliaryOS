@@ -395,6 +395,41 @@ static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t 
 	return 0;
 }
 
+int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	table_desc*d;
+	uint8_t level;
+	void*k;
+	if(unlikely(!mm||!dst))RET(EINVAL);
+	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
+	if(unlikely(src+len<src))RET(EFAULT);
+	while(done<len){
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,src+done);
+		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		if(unlikely(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
+			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
+		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
+			spinlock_unlock(&mm->lock);
+			RET(EAGAIN);
+		}
+		k=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
+		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
+		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
+		spinlock_unlock(&mm->lock);
+		done+=chunk;
+	}
+	return 0;
+}
+
 int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	if(unlikely(!mm||!dst))RET(EINVAL);
 	exec_memory_access access={.operation=EXEC_MEMORY_READ,.address=src,.buffer=dst,.size=len,.permissions=VM_READ};

@@ -92,8 +92,7 @@ static bool futex_key_equal(const futex_key*a,const futex_key*b){
 
 static int futex_read(mm_struct*mm,uintn_t addr,int32_t*out){
 	if(unlikely(!mm||!out||!addr||(addr&3)))RET(EINVAL);
-	if(unlikely(mm_copy_from_user(mm,out,addr,sizeof(*out))!=0))RET(EFAULT);
-	return 0;
+	return mm_copy_from_user_nofault(mm,out,addr,sizeof(*out));
 }
 
 static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uint64_t*out){
@@ -133,24 +132,33 @@ static int futex_wait_word(
 	futex_key_for(mm,addr,op,&key);
 	waiter.key=key;
 	b=futex_bucket_for(&key);
-	spinlock_lock(&b->lock);
-	if(unlikely((r=futex_read(mm,addr,&observed))!=0)){
-		spinlock_unlock(&b->lock);
-		return -r;
-	}
-	if(observed!=expected){
-		spinlock_unlock(&b->lock);
-		return -EAGAIN;
-	}
-	list_obj_insert(&b->waiters,&waiter.node);
-	waiter.linked=true;
-	queues[0]=&waiter.wait;
-	r=wait_queue_prepare_many(entry,queues,1,timeout_ms,timeout!=0);
-	if(unlikely(r!=0)){
-		list_obj_strip(&b->waiters,&waiter.node);
-		waiter.linked=false;
-		spinlock_unlock(&b->lock);
-		return -r;
+	for(;;){
+		spinlock_lock(&b->lock);
+		r=futex_read(mm,addr,&observed);
+		if(unlikely(r==EAGAIN)){
+			spinlock_unlock(&b->lock);
+			if(unlikely(mm_populate_user(mm,addr)))return -EFAULT;
+			continue;
+		}
+		if(unlikely(r!=0)){
+			spinlock_unlock(&b->lock);
+			return -r;
+		}
+		if(observed!=expected){
+			spinlock_unlock(&b->lock);
+			return -EAGAIN;
+		}
+		list_obj_insert(&b->waiters,&waiter.node);
+		waiter.linked=true;
+		queues[0]=&waiter.wait;
+		r=wait_queue_prepare_many(entry,queues,1,timeout_ms,timeout!=0);
+		if(unlikely(r!=0)){
+			list_obj_strip(&b->waiters,&waiter.node);
+			waiter.linked=false;
+			spinlock_unlock(&b->lock);
+			return -r;
+		}
+		break;
 	}
 	spinlock_unlock(&b->lock);
 	r=wait_queue_sleep_prepared();
