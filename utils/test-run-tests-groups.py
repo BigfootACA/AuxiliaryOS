@@ -105,9 +105,15 @@ cpus = int(args[args.index('-smp') + 1])
 cmdline = args[args.index('-append') + 1]
 output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
 text = f'Command line: {cmdline}\\nstarted {cpus-1}/{cpus-1} secondary cpus\\n'
-text += 'DVFS self test done: 1 passed, 0 failed\\n'
-if not os.environ.get('FAKE_MISSING_SUITE'):
-    text += 'SCMI cpufreq self test done: 1 passed, 0 failed\\n'
+if 'driver_selftest=kconf' in cmdline:
+    passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
+    text += f'kconf self test done: {passed} passed, 0 failed\\n'
+elif 'rdinit=/bin/nettools-selftest' in cmdline:
+    text += 'nettools self test done: 9 suites passed, 0 failed\\n'
+else:
+    text += 'DVFS self test done: 1 passed, 0 failed\\n'
+    if not os.environ.get('FAKE_MISSING_SUITE'):
+        text += 'SCMI cpufreq self test done: 1 passed, 0 failed\\n'
 output.write_text(text + 'Powering off\\n')
 ''')
         qemu.chmod(0o755)
@@ -117,10 +123,12 @@ output.write_text(text + 'Powering off\\n')
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
                         PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots))
 
-    def run_runner(self, group, missing=False):
+    def run_runner(self, group, missing=False, zero_passed=False):
         env = dict(self.env, RUN_TEST_GROUPS=group)
         if missing:
             env['FAKE_MISSING_SUITE'] = '1'
+        if zero_passed:
+            env['FAKE_ZERO_PASSED'] = '1'
         return subprocess.run(['bash', str(RUNNER), '-k', '-j', '2'], env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -145,6 +153,11 @@ output.write_text(text + 'Powering off\\n')
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('6 checks, 2 failures', result.stdout)
+
+    def test_real_runner_rejects_zero_assertions(self):
+        result = self.run_runner('kconf', zero_passed=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL kconf', result.stdout)
 
 
 if __name__ == '__main__':

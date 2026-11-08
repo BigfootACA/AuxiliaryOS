@@ -424,7 +424,7 @@ run_case(){
 		return 1
 	fi
 
-	local problems suites bad_suites warnings
+	local problems suites bad_suites zero_suites warnings
 	# Fatal faults, kernel warnings and exhausted page-table sources fail the
 	# run outright. A warning means a kernel invariant was broken even when the
 	# boot found enough remaining state to continue.
@@ -435,12 +435,17 @@ run_case(){
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE 'FAIL:' "$log")))
+	# an empty suite did not exercise anything, even when it reports no failure
+	zero_suites=$(grep -cE \
+		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
+		"$log")
 	# and the memtester reports its own totals in its own words
 	bad_suites=$((bad_suites+$(grep -cE 'memory test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")))
 	bad_suites=$((bad_suites+$(grep -cE 'memory test done: .*, [1-9][0-9]* bad words' "$log")))
 	suites=$(grep -c 'self test done' "$log")
 
-	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||[ "$warnings" != 0 ];then
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||
+		[ "$zero_suites" != 0 ]||[ "$warnings" != 0 ];then
 		echo "FAIL $name (smp=$cpus initrd=$initrd)"
 		grep -E "$FAILURE_PATTERN" "$log"|
 			head -10|sed 's/^/      /'
@@ -701,14 +706,18 @@ run_uefi_case(){
 		return
 	fi
 
-	local problems bad_suites warnings
+	local problems bad_suites zero_suites warnings
 	problems=$(grep -acE \
 		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
 		"$log")
 	warnings=$(grep -ac 'Unexpected kernel behavior' "$log")
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -acE 'FAIL:' "$log")))
-	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||[ "$warnings" != 0 ];then
+	zero_suites=$(grep -acE \
+		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
+		"$log")
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ]||
+		[ "$zero_suites" != 0 ]||[ "$warnings" != 0 ];then
 		echo "FAIL $name (uefi)"
 		grep -aE "$FAILURE_PATTERN" "$log"|
 			head -10|sed 's/^/      /'
@@ -1085,13 +1094,13 @@ PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}toolbox-help,toolbox-grep"
 if group_selected product;then
 	run_case "product-programs" 1 yes "$PRODUCT_PROGRAMS"
 	expect_in "product-programs" "$LOGDIR/product-programs.log" \
-		'ktest: [0-9]+ passed, 0 failed' \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
 		"product command links, copying and multicall dispatch work through kifs"
 fi
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 expect_in "fileio" "$LOGDIR/fileio.log" \
-	'ktest: [0-9]+ passed, 0 failed' \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"positional reads and writes follow each file description's type"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
@@ -1108,7 +1117,7 @@ case ",${RUN_TEST_GROUPS:-all}," in
 	;;
 esac
 expect_in "private-file-access" "$LOGDIR/private-file-access.log" \
-	'private file access self test done: [0-9]+ passed, 0 failed' \
+	'private file access self test done: [1-9][0-9]* passed, 0 failed' \
 	"kernel user access paths read private file contents"
 
 run_case "busctl-scale" 1 yes "loglevel=6 rdinit=/bin/busctl-scale-selftest poweroff_after_test"
@@ -1149,10 +1158,10 @@ expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then
 	run_case "fuse" 2 yes "loglevel=6 poweroff_after_test driver_selftest=fuse ktest_only=fuse"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
-		'fuse self test done: [0-9]+ passed, 0 failed' \
+		'fuse self test done: [1-9][0-9]* passed, 0 failed' \
 		"FUSE protocol validation and kernel abort tests pass"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
-		'ktest: [0-9]+ passed, 0 failed' \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
 		"FUSE daemon mounts, POSIX operations, busy unmount and pending I/O abort work"
 else
 	say "  skip fuse: CONFIG_FUSE_FS is not enabled"
@@ -1160,12 +1169,12 @@ fi
 
 run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
 expect_in "kconf" "$LOGDIR/kconf.log" \
-	'kconf self test done: [0-9]+ passed, 0 failed' \
+	'kconf self test done: [1-9][0-9]* passed, 0 failed' \
 	"configuration calls and watches handle service lifetime and bounded waits"
 
 run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test"
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
-	'ktest esysmgr: [0-9]+ passed, 0 failed' \
+	'ktest esysmgr: [1-9][0-9]* passed, 0 failed' \
 	"service manager and boot gate regressions pass"
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'VM_HOST_IMAGE_PASS' \
@@ -1198,10 +1207,10 @@ expect_in "sh" "$LOGDIR/sh.log" \
 	'sh selftest: [1-9][0-9]* passed, 0 failed' \
 	"break, continue and arithmetic expansion match POSIX behaviour"
 expect_in "script" "$LOGDIR/script.log" \
-	'script selftest: [0-9]+ passed, 0 failed' \
+	'script selftest: [1-9][0-9]* passed, 0 failed' \
 	"all script engines use the common system API backend"
 expect_in "confd" "$LOGDIR/confd.log" \
-	'confd selftest: [0-9]+ passed, 0 failed' \
+	'confd selftest: [1-9][0-9]* passed, 0 failed' \
 	'configuration types, permissions, watches and recovery pass'
 expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	'dlopen selftest: [1-9][0-9]* passed, 0 failed' \
@@ -1221,7 +1230,7 @@ expect_in "gui-accessibility" "$LOGDIR/gui-accessibility.log" \
 run_case "ff-focus-buttons" 1 yes \
 	"loglevel=6 rdinit=/bin/ff-focus-buttons poweroff_after_test"
 expect_in "ff-focus-buttons" "$LOGDIR/ff-focus-buttons.log" \
-	'ff-focus-buttons: [0-9]+ passed, 0 failed' \
+	'ff-focus-buttons: [1-9][0-9]* passed, 0 failed' \
 	'keyboard, D-pad and button focus reach every sample action'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
@@ -1276,12 +1285,12 @@ fi
 
 run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after_test"
 expect_in "regedit" "$LOGDIR/regedit.log" \
-	'regedit selftest: [0-9]+ passed, 0 failed' \
+	'regedit selftest: [1-9][0-9]* passed, 0 failed' \
 	'registry values, exchange files and untouched hives pass'
 
 run_case "bcdedit" 1 yes "loglevel=6 rdinit=/bin/bcdedit-selftest poweroff_after_test"
 expect_in "bcdedit" "$LOGDIR/bcdedit.log" \
-	'bcdedit selftest: [0-9]+ passed, 0 failed' \
+	'bcdedit selftest: [1-9][0-9]* passed, 0 failed' \
 	'BCD objects, elements, devices and command operations pass'
 
 run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
@@ -1392,7 +1401,7 @@ expect_in "user" "$LOGDIR/plain.log" \
 	'ktest: userspace is running' \
 	"the userspace test program reaches EL0"
 expect_in "user" "$LOGDIR/plain.log" \
-	'ktest: [0-9]+ passed, 0 failed' \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"every userspace test passes"
 expect_in "socket" "$LOGDIR/plain.log" \
 	'pass: AF_INET selects TCP for a default stream socket' \
@@ -1422,7 +1431,7 @@ expect_in "user" "$LOGDIR/plain.log" \
 	'pass: new toolbox applets match BusyBox-compatible output' \
 	"the extended toolbox compatibility matrix runs"
 expect_in "sched" "$LOGDIR/all-smp4.log" \
-	'self test done: [0-9]+ passed, 0 failed' \
+	'self test done: [1-9][0-9]* passed, 0 failed' \
 	"every suite passes on four cpus"
 expect_count "serial" "$LOGDIR/verbose.log" 1 \
 	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
@@ -1437,16 +1446,16 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'EFI network regression self test done: [1-9][0-9]* passed, 0 failed' \
 	"default driver selection executes EFI network regressions"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'regulator self test done: [0-9]+ passed, 0 failed' \
+	'regulator self test done: [1-9][0-9]* passed, 0 failed' \
 	"the regulator framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'gpio/pinctrl self test done: [0-9]+ passed, 0 failed' \
+	'gpio/pinctrl self test done: [1-9][0-9]* passed, 0 failed' \
 	"the GPIO and pinctrl selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'ipcbus self test done: [0-9]+ passed, 0 failed' \
+	'ipcbus self test done: [1-9][0-9]* passed, 0 failed' \
 	"the IPCBUS message bus selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'perm self test done: [0-9]+ passed, 0 failed' \
+	'perm self test done: [1-9][0-9]* passed, 0 failed' \
 	"the Unix permission and access control list selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'input self test passed' \
@@ -1476,7 +1485,7 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PCI self-test: all checks passed' \
 	"the PCI framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'block self test: [0-9]+ passed, 0 failed' \
+	'block self test: [1-9][0-9]* passed, 0 failed' \
 	"the block framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'SCSI self test passed' \
@@ -1491,10 +1500,10 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO auxiliary self test done: 37 passed, 0 failed' \
 	"the VirtIO auxiliary driver selftest passes"
 expect_in "fat" "$LOGDIR/all-smp1.log" \
-	'FAT self test: [0-9]+ passed, 0 failed' \
+	'FAT self test: [1-9][0-9]* passed, 0 failed' \
 	"the FAT12/FAT16/FAT32 image regression passes"
 expect_in "ext" "$LOGDIR/all-smp1.log" \
-	'ext2/ext3/ext4 integration: [0-9]+ passed, 0 failed' \
+	'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
 	"the partitioned ext2/ext3/ext4 userspace regression passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
@@ -1586,7 +1595,7 @@ expect_in "mmap" "$LOGDIR/plain.log" \
 	"a mapping holds its own reference on the file"
 
 expect_in "memtest" "$LOGDIR/memtest.log" \
-	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
+	'kernel memory test done: [1-9][0-9]* passed, 0 failed, 0 bad words' \
 	"the memtester finds no bad memory"
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'testing 524288 bytes' \
