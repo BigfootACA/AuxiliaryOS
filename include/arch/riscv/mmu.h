@@ -7,11 +7,26 @@
 #include<kernel/mm/memory.h>
 #define RISCV_PAGE_SIZE_BITS 12
 #define MMU_ROOT_LEVEL 0
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+#define VIRT_ADDR_LEVEL 10
+#define RISCV_MAX_LEVEL 2
+#define RISCV_SUPERPAGE_SIZE SIZE_4MB
+#else
 #define VIRT_ADDR_LEVEL 9
+#define RISCV_MAX_LEVEL 3
+#define RISCV_SUPERPAGE_SIZE SIZE_2MB
+#endif
 #define VIRT_LEVEL_INDEX_MAX BITMASK(VIRT_ADDR_LEVEL)
-#define MMU_BLOCK_SIZE(level) (PAGE_SIZE<<((3-MIN(3,level))*VIRT_ADDR_LEVEL))
+#define MMU_BLOCK_SIZE(level) \
+	(PAGE_SIZE << ((RISCV_MAX_LEVEL-MIN(RISCV_MAX_LEVEL, level))*VIRT_ADDR_LEVEL))
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+#define RISCV_PHY_ADDR_MASK ((uintn_t)PHY_ADDR_MAX)
+#define ADDR_TO_PAGE(val) ((uintn_t)((uintn_t)(val)>>PAGE_SIZE_BITS)&RISCV_PHY_ADDR_MASK)
+#define ADDR_FROM_PAGE(val) ((uintn_t)((uintn_t)(val)<<PAGE_SIZE_BITS)&RISCV_PHY_ADDR_MASK)
+#else
 #define ADDR_TO_PAGE(val) ((((uintn_t)(val))&PHY_ADDR_MAX)/PAGE_SIZE)
 #define ADDR_FROM_PAGE(val) ((((uintn_t)(val))<<PAGE_SIZE_BITS)&PHY_ADDR_MAX)
+#endif
 #if defined(__riscv_xlen)&&__riscv_xlen==64
 #define RISCV_PTE_PPN_BITS (PHY_ADDR_BITS-PAGE_SIZE_BITS)
 #else

@@ -36,7 +36,7 @@ struct efi_adapter_information_protocol{
 	efi_adapter_info_get_supported_types get_supported_types;
 };
 
-_Static_assert(sizeof(efi_adapter_information_protocol)==3*sizeof(void*),"EFI adapter information protocol ABI");
+EFI_ABI_ASSERT(efi_adapter_information_protocol,12,24);
 extern const efi_guid gEfiAdapterInformationProtocolGuid;
 extern const efi_guid gEfiAdapterInfoMediaStateGuid;
 extern const efi_guid gEfiAdapterInfoMediaTypeGuid;

@@ -19,6 +19,6 @@ typedef struct cdecl_attr(packed) efi_input_device_path{
 	uint32_t kind;
 }efi_input_device_path;
 
-_Static_assert(sizeof(efi_input_device_path)==40,"EFI input identity device path ABI");
+EFI_ABI_ASSERT(efi_input_device_path,40,40);
 
 #endif

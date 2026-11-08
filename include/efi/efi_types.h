@@ -95,6 +95,9 @@ typedef uintn_t efi_tpl;
 typedef uint64_t efi_lba;
 typedef struct efi_event*efi_event;
 typedef struct efi_handle*efi_handle;
+#define EFI_ABI_ASSERT(type, size32, size64) \
+	_Static_assert(sizeof(type) == (__SIZEOF_POINTER__ == 8 ? size64 : size32), \
+		"EFI protocol ABI")
 static_assert(sizeof(char8)==1,"char8 not 8-bits");
 static_assert(sizeof(char16)==2,"char16 not 16-bits");
 typedef struct guid{

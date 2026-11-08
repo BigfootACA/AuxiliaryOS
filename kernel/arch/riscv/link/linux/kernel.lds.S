@@ -7,7 +7,7 @@
 OUTPUT_ARCH(riscv)
 ENTRY(kernel_entry)
 SECTIONS {
-	. = 0x80200000;
+	. = 0x80400000;
 	_kernel_start = .;
 	DECL_SECTION_NORMAL_ALIGN(.setup.head,setuphead,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.setup.data,setupdata,0x1000)

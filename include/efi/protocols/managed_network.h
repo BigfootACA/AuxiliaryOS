@@ -20,7 +20,7 @@ typedef struct efi_managed_network_config_data{
 	uint8_t disable_background_polling;
 }efi_managed_network_config_data;
 
-_Static_assert(sizeof(efi_managed_network_config_data)==20,"EFI managed network config ABI");
+EFI_ABI_ASSERT(efi_managed_network_config_data,20,20);
 extern const efi_guid gEfiManagedNetworkServiceBindingProtocolGuid;
 extern const efi_guid gEfiManagedNetworkProtocolGuid;
 #endif

@@ -154,8 +154,8 @@ struct efi_ip4_protocol{
 
 _Static_assert(sizeof(efi_ip4_config_data)==28,"EFI IP4 config ABI");
 _Static_assert(sizeof(efi_ip4_header)==20,"EFI IP4 header ABI");
-_Static_assert(sizeof(efi_ip4_completion_token)==2*sizeof(void*)+sizeof(uintn_t),"EFI IP4 completion token ABI");
-_Static_assert(sizeof(efi_ip4_protocol)==8*sizeof(void*),"EFI IP4 protocol ABI");
+EFI_ABI_ASSERT(efi_ip4_completion_token,12,24);
+EFI_ABI_ASSERT(efi_ip4_protocol,32,64);
 extern const efi_guid gEfiIp4ServiceBindingProtocolGuid;
 extern const efi_guid gEfiIp4ProtocolGuid;
 #endif

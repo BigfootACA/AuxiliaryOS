@@ -63,9 +63,13 @@ void arch_flush_tlb_all(void){
 }
 void arch_flush_tlb_page(uintn_t address){(void)address;arch_flush_tlb_all();}
 void arch_flush_tlb_after_map(uintn_t address){(void)address;}
-static uintn_t idx(uintn_t v,uint8_t l){return (v>>(PAGE_SIZE_BITS+VIRT_ADDR_LEVEL*(2-l)))&BITMASK(VIRT_ADDR_LEVEL);}
+static uintn_t idx(uintn_t v, uint8_t l)
+{
+	return (v>>(PAGE_SIZE_BITS+VIRT_ADDR_LEVEL*(RISCV_MAX_LEVEL-1-l)))&BITMASK(VIRT_ADDR_LEVEL);
+}
 static mmu_table*table_child(table_desc*d){
-	uintn_t phys=ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT);
+	uintn_t pfn=(d->value>>PTE_PPN_SHIFT)&((uintn_t)BITMASK(RISCV_PTE_PPN_BITS));
+	uintn_t phys=ADDR_FROM_PAGE(pfn);
 	/* Before SATP is live page tables are reached through the identity map. */
 	return (void*)(mmu_active?mm_phys_to_virt(phys):phys);
 }
@@ -103,7 +107,9 @@ void mmu_free_tbl(mmu_table*t){
 void mmu_free_item_rec(table_desc*d,uint8_t l){
 	mmu_table*n=NULL;
 	if(!d||!d->valid)return;
-	if(l<2&&table_desc_table(d)&&(d->value&PTE_PRIVATE))n=table_child(d);
+	if (l < (RISCV_MAX_LEVEL-1) && table_desc_table(d) &&
+	    (d->value&PTE_PRIVATE))
+		n=table_child(d);
 	uintn_t flags=spinlock_lock_irqsave(&mmu_lock);
 	pte_clear(d);
 	spinlock_unlock_irqrestore(&mmu_lock,flags);
@@ -124,8 +130,9 @@ void mmu_free_tbl_rec(mmu_table*t,uint8_t l){
 			return;
 		}
 	}
-	if(l<2)for(size_t i=0;i<ARRAYLEN(t->entry);i++)
-		mmu_free_item_rec(&t->entry[i],l);
+	if (l < (RISCV_MAX_LEVEL-1))
+		for (size_t i=0; i<ARRAYLEN(t->entry); i++)
+			mmu_free_item_rec(&t->entry[i], l);
 	mmu_free_tbl(t);
 }
 void mmu_clear_page_leaf_deferred(table_desc*d){
@@ -140,7 +147,7 @@ table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level){
 	uint8_t l=0;
 	if(level)*level=0;
 	if(!t)return NULL;
-	while(t&&l<=2){
+	while(t&&l<RISCV_MAX_LEVEL){
 		table_desc*d=&t->entry[idx(virt,l)];
 		if(!table_desc_valid(d)){
 			/* Missing spans use the same one-based depth as leaves. */
@@ -161,7 +168,7 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 }
 void mmu_item_set_next_tbl(table_desc*d,uint8_t level,mmu_table*n){
 	uintn_t p;
-	if(!d||!n||level>=3)return;
+	if(!d||!n||level>=RISCV_MAX_LEVEL)return;
 	p=mm_virt_to_phys((uintn_t)n);
 	/* Boot tables are shared; runtime tables belong to the root being edited. */
 	pte_store(d,(p>>PAGE_SIZE_BITS)<<PTE_PPN_SHIFT|RISCV_PTE_V|
@@ -189,7 +196,7 @@ static int split_block(table_desc*d,uint8_t level){
  */
 static mmu_table*user_tables(mmu_table*root,uintn_t virt){
 	mmu_table*t=root;
-	for(uint8_t l=0;l<2;l++){
+	for(uint8_t l=0;l<RISCV_MAX_LEVEL-1;l++){
 		table_desc*d=&t->entry[idx(virt,l)];
 		if(!table_desc_valid(d)){
 			mmu_table*n=alloc_table();
@@ -252,9 +259,10 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 	uintn_t irq_flags=spinlock_lock_irqsave(&mmu_lock);
 	while(len){
 		uintn_t span=PAGE_SIZE;
-		uint8_t depth_limit=2;
-		if(!user&&!(virt&(SIZE_2MB-1))&&!(phys&(SIZE_2MB-1))&&len>=SIZE_2MB)
-			span=SIZE_2MB,depth_limit=1;
+		uint8_t depth_limit=RISCV_MAX_LEVEL-1;
+		if(!user&&!(virt&(RISCV_SUPERPAGE_SIZE-1))&&
+			!(phys&(RISCV_SUPERPAGE_SIZE-1))&&len>=RISCV_SUPERPAGE_SIZE)
+			span=RISCV_SUPERPAGE_SIZE,depth_limit=RISCV_MAX_LEVEL-2;
 		if(user){
 			if(!(t=user_tables(root,virt))){r=ENOMEM;break;}
 		}else{
@@ -273,8 +281,8 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 		}
 		table_desc*d=&t->entry[idx(virt,depth_limit)];
 		/* Keep a finer existing tree and fill it a page at a time. */
-		if(depth_limit==1&&table_desc_table(d)){
-			span=PAGE_SIZE,depth_limit=2,t=table_child(d);
+		if(depth_limit==RISCV_MAX_LEVEL-2&&table_desc_table(d)){
+			span=PAGE_SIZE,depth_limit=RISCV_MAX_LEVEL-1,t=table_child(d);
 			d=&t->entry[idx(virt,depth_limit)];
 		}
 		pte_store(d,(phys>>PAGE_SIZE_BITS)<<PTE_PPN_SHIFT|f);
@@ -321,10 +329,15 @@ uintn_t mm_phys_to_virt(uintn_t phys){return phys+VIRT_MEMORY_START;}
 uintn_t mm_virt_to_phys(uintn_t virt){
 	uint8_t lvl;
 	table_desc*d;
+	#if defined(__riscv_xlen)&&__riscv_xlen==32
+	if((virt&PHY_ADDR_MAX)==virt)return virt;
 	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END)return virt-VIRT_MEMORY_START;
+	#else
+	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END)return virt-VIRT_MEMORY_START;
+	#endif
 	if((d=mmu_lookup_map(virt,&lvl))){
-		uintn_t span=PAGE_SIZE<<(VIRT_ADDR_LEVEL*(3-lvl));
-		return ADDR_FROM_PAGE(d->value>>PTE_PPN_SHIFT)+(virt&(span-1));
+		uintn_t span=PAGE_SIZE<<(VIRT_ADDR_LEVEL*(RISCV_MAX_LEVEL-lvl));
+		return ADDR_FROM_PAGE((d->value>>PTE_PPN_SHIFT)&((uintn_t)BITMASK(RISCV_PTE_PPN_BITS)))+(virt&(span-1));
 	}
 	if(!boot_ready&&virt<=PHY_ADDR_MAX)return virt;
 	return UINTN_MAX;

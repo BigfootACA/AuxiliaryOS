@@ -94,7 +94,7 @@ struct efi_udp4_protocol{
 
 _Static_assert(sizeof(efi_udp4_config_data)==36,"EFI UDP4 config ABI");
 _Static_assert(sizeof(efi_udp4_session_data)==12,"EFI UDP4 session ABI");
-_Static_assert(sizeof(efi_udp4_protocol)==8*sizeof(void*),"EFI UDP4 protocol ABI");
+EFI_ABI_ASSERT(efi_udp4_protocol,32,64);
 extern const efi_guid gEfiUdp4ServiceBindingProtocolGuid;
 extern const efi_guid gEfiUdp4ProtocolGuid;
 #endif

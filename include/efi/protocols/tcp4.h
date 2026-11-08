@@ -137,8 +137,8 @@ struct efi_tcp4_protocol{
 };
 
 _Static_assert(sizeof(efi_tcp4_access_point)==20,"EFI TCP4 access point ABI");
-_Static_assert(sizeof(efi_tcp4_config_data)==24+sizeof(void*),"EFI TCP4 config ABI");
-_Static_assert(sizeof(efi_tcp4_protocol)==10*sizeof(void*),"EFI TCP4 protocol ABI");
+EFI_ABI_ASSERT(efi_tcp4_config_data,28,32);
+EFI_ABI_ASSERT(efi_tcp4_protocol,40,80);
 extern const efi_guid gEfiTcp4ServiceBindingProtocolGuid;
 extern const efi_guid gEfiTcp4ProtocolGuid;
 #endif
