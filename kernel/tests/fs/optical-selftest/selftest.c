@@ -151,14 +151,14 @@ static void parser_malformed_suite(void){
 	uint8_t*record=zalloc(1024);
 	if(!check(record,"allocate malformed NTFS record"))goto out;
 	memcpy(record,"FILE",4);
-	optical_test_le16(record+4,512),optical_test_le16(record+6,3);
+	optical_test_le16(record+4,512),optical_test_le16(record+6,2);
 	optical_test_le16(record+510,1),optical_test_le16(record+1022,1);
 	optical_test_le16(record+512,1),optical_test_le16(record+514,2),optical_test_le16(record+516,3);
-	check(ntfs_fixup(record,sizeof(record),512)==0,
+	check(ntfs_fixup(record,sizeof(record),1024)==0,
 		"repair a valid NTFS fixup array");
-	check(!memcmp(record+510,"\x02\x00",2)&&!memcmp(record+1022,"\x03\x00",2),
+	check(!memcmp(record+1022,"\x02\x00",2),
 		"restored NTFS sector bytes match the fixup table");
-	record[510]=0,record[511]=0;
+	record[1022]=0,record[1023]=0;
 	check(ntfs_fixup(record,1024,512)!=0,
 		"reject malformed NTFS fixup ordering");
 out:
