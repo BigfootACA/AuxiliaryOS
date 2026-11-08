@@ -26,7 +26,11 @@ default-ccflags += -mstrict-align
 # GCC's freestanding outline-atomic helper pulls in glibc's __getauxval.
 default-ccflags += -mno-outline-atomics
 default-ccflags += -mcmodel=small
+ifeq ($(cc-family),clang)
+default-ldflags += -Wl,--fix-cortex-a53-843419
+else
 default-ccflags += -mfix-cortex-a53-843419
+endif
 default-ccflags += -mfix-cortex-a53-835769
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=48
