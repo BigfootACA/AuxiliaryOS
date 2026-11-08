@@ -117,6 +117,7 @@ config THERMAL_SUN8I
 	default y if FULL
 config WATCHDOG_QCOM
 	bool "Qualcomm and Gunyah watchdogs"
+	depends on ARM || ARM64
 	default y if FULL
 config WATCHDOG_BCM2835
 	bool "Broadcom watchdog"
