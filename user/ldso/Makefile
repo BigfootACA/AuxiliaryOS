@@ -12,7 +12,7 @@ endif
 target-user-ldso += $(O)/user/libc/$(user-ldso-arch-dir).S.o
 
 target-flags-user-ldso += -DUSER -I$(TOPDIR)/user/ldso -fno-lto -fno-stack-protector \
-	-fno-pic -fno-pie -fplt -fno-zero-initialized-in-bss
+	-fno-pic -fno-pie $(call gcc-only,-fplt) -fno-zero-initialized-in-bss
 
 ifeq ($(ARCH),arm)
 ldso-text-segment := 0x20000000
@@ -36,7 +36,7 @@ $(O)/user/ldso.elf: $(target-user-ldso)
 	@$(CCLD) \
 		$(default-ccflags) \
 		$(default-cflags) \
-		-static $(ldso-link-flags) -fno-pic -fplt \
+		-static $(ldso-link-flags) -fno-pic $(call gcc-only,-fplt) \
 		-fno-lto \
 		-fno-stack-protector \
 		-fno-zero-initialized-in-bss \
