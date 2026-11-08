@@ -274,10 +274,13 @@ static int fat_test_bad_dotdot(void){
 	raw[0]='X',raw[1]='X';
 	if((r=fat_dir_slot_write(sb,fat_file_node(source),1,raw))!=0)goto out;
 	r=file_rename(source,target,"b");
+	if(!r)source=NULL;
 	if(r)log_debug("fat bad dotdot rename returned %s",strerror(r));
 	fat_test_check(r==EIO||r==ELOOP,
 		"FAT malformed parent entries cannot be rewritten during relocation");
 	if(!r)r=EIO;
+	if(source)file_unref(source),source=NULL;
+	if(target)file_unref(target),target=NULL;
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 out:
