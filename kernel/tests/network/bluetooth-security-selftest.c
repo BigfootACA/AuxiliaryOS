@@ -276,7 +276,7 @@ static void test_generation(bool le){
 	flush_work(&t->hdev->rx_work);b=hci_conn_lookup_handle(t->hdev,11);
 	if(!check(b&&b!=a&&b->serial!=a->serial&&a->closed,"RX replaces the handle before the held receive work resumes"))goto done;
 	if(le){receiver=t;b->l2cap->fixed_recv=receive_fixed;}else b->pairing=true;
-	complete_all(&hold.release);while(task_join(worker,NULL)==EINTR);worker=NULL;drain(t);receive_events(t);
+	complete_all(&hold.release);while(task_join(worker,NULL)==EINTR){}worker=NULL;drain(t);receive_events(t);
 	check(!b->encrypted&&!b->authenticated&&!b->confirm_pending&&!b->smp&&!b->profile&&!t->payloads&&!t->encrypted&&!t->prompts,
 		"old encryption, classic prompts and ACL payload cannot enter the replacement connection");
 	check(kref_read(&a->ref)==1,"discarded receive work drops every reference to the old generation");
@@ -339,7 +339,7 @@ static void test_command_generation(void){
 	hci_vhci_event(t->hdev,HCI_EV_DISCONN_COMPLETE,disconnect,sizeof(disconnect));connection_event(t,11,false);
 	flush_work(&t->hdev->rx_work);b=hci_conn_lookup_handle(t->hdev,11);
 	check(b&&b!=a&&a->closed,"replace the command's connection while its handle is queued");
-	mutex_unlock(gate);locked=false;while(task_join(worker,NULL)==EINTR);worker=NULL;drain(t);
+	mutex_unlock(gate);locked=false;while(task_join(worker,NULL)==EINTR){}worker=NULL;drain(t);
 	check(w.result==ENOTCONN&&!t->size_reads&&!t->hdev->faulted,"stale commands neither reach the replacement nor fault its controller");
 	if(b){
 		uint8_t param[]={11,0};

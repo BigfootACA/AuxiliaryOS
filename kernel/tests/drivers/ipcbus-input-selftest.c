@@ -115,7 +115,7 @@ static int recv_event(ipcbus_kconn*conn,int timeout_ms,input_event_row*out){
 			ipcbus_view clock=ipcbus_view_get(view,"clock");
 			ipcbus_view stamp=clock.at?ipcbus_view_get(view,"timestamp_ns"):
 				ipcbus_view_get(view,"monotonic_ns");
-			int64_t timestamp;
+			int64_t timestamp=0;
 			r=!ipcbus_view_int(ipcbus_view_get(view,"sequence"),&out->sequence)||
 			   !ipcbus_view_int(ipcbus_view_get(view,"type"),&out->type)||
 			   !ipcbus_view_int(ipcbus_view_get(view,"code"),&out->code)||

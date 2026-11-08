@@ -172,10 +172,10 @@ static void device_path_protocols(void){
 	const efi_guid from_text_guid=EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID;
 	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
 	int created=domain?efi_execution_tables_create(domain):EIO;
+	uintn_t path_page=0,text_page=0,meta_page=0;
 	check(domain&&created==0,"prepare device path Runtime");
 	if(!domain||created)goto done;
 	uintn_t utilities=0,to_text=0,from_text=0;
-	uintn_t path_page=0,text_page=0,meta_page=0;
 	uint64_t arguments[4]={0};
 	uint8_t actual[64];
 	const uint8_t expected_path[]={

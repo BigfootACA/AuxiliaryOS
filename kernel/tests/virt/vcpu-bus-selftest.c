@@ -88,7 +88,7 @@ static int create_vm(ipcbus_kconn*conn,const char*name,char*path,size_t path_siz
 	ipcbus_view v;
 	const void*data;
 	const char*result;
-	size_t len,reply_len;
+	size_t len,reply_len=0;
 	int status=0,r;
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	ipcbus_write_map_begin(&w);
@@ -118,7 +118,7 @@ static int call_cpu(run_page*rp,const char*name,int(*extra)(ipcbus_writer*),
 	ipcbus_writer w;
 	file*own[1]={rp->cap};
 	const void*data;
-	size_t len,reply_len;
+	size_t len,reply_len=0;
 	int r;
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	ipcbus_write_map_begin(&w);

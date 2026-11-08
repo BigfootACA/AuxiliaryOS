@@ -2,21 +2,27 @@
 
 #include"retained-state.h"
 
+#if defined(__clang__)
+#define EFI_RETAINED_USED __attribute__((used))
+#else
+#define EFI_RETAINED_USED __attribute__((used,externally_visible))
+#endif
+
 /* This image cannot refer to a libc routine inside the discarded host. */
-__attribute__((used,externally_visible)) void*memcpy(void*destination,const void*source,size_t bytes){
+EFI_RETAINED_USED void*memcpy(void*destination,const void*source,size_t bytes){
 	uint8_t*out=destination;
 	const uint8_t*in=source;
 	for(size_t i=0;i<bytes;i++)out[i]=in[i];
 	return destination;
 }
 
-__attribute__((used,externally_visible)) void*memset(void*destination,int value,size_t bytes){
+EFI_RETAINED_USED void*memset(void*destination,int value,size_t bytes){
 	uint8_t*out=destination;
 	for(size_t i=0;i<bytes;i++)out[i]=(uint8_t)value;
 	return destination;
 }
 
-__attribute__((used,externally_visible)) int memcmp(const void*left,const void*right,size_t bytes){
+EFI_RETAINED_USED int memcmp(const void*left,const void*right,size_t bytes){
 	const uint8_t*a=left,*b=right;
 	for(size_t i=0;i<bytes;i++)if(a[i]!=b[i])return a[i]-b[i];
 	return 0;

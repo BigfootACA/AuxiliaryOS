@@ -47,9 +47,10 @@ static const cqhci_ops cqhci_test_ops={
 	.write=cqhci_test_write,
 };
 
-static void cqhci_check(cqhci_test*t,bool ok,const char*what){
+static bool cqhci_check(cqhci_test*t,bool ok,const char*what){
 	if(ok)t->passed++;
 	else t->failed++,log_error("FAIL: %s",what);
+	return ok;
 }
 
 static int cqhci_test_start(cqhci_test*t,const cqhci_config*cfg,uint32_t caps){
@@ -142,11 +143,11 @@ static void cqhci_test_descriptors(cqhci_test*t){
 	uint8_t*task,*trans;
 	unsigned tag;
 
-	cqhci_check(t,!cqhci_test_start(t,&cfg,CQHCI_CAP_TASK_DESC_SZ_128),
-		    "allocate a descriptor table for layout checks");
-	cqhci_check(t,!cqhci_enable(&t->host,false)&&
+	if(!cqhci_check(t,!cqhci_test_start(t,&cfg,CQHCI_CAP_TASK_DESC_SZ_128),
+		    "allocate a descriptor table for layout checks"))return;
+	if(!cqhci_check(t,!cqhci_enable(&t->host,false)&&
 		    !cqhci_tag_alloc(&t->host,NULL,&tag),
-		    "allocate a data tag for a transfer");
+		    "allocate a data tag for a transfer"))return;
 	cqhci_check(t,!cqhci_prepare_transfer(&t->host,tag,segments,2,
 					      0x12U,0xdeadbeefU,false,true),
 		    "build task and transfer descriptors");
@@ -195,14 +196,14 @@ static void cqhci_test_bounds(cqhci_test*t){
 	uint8_t*trans;
 	unsigned tag;
 
-	cqhci_check(t,!cqhci_test_start(t,&cfg,0),
-		    "allocate a 32-bit descriptor table");
+	if(!cqhci_check(t,!cqhci_test_start(t,&cfg,0),
+		    "allocate a 32-bit descriptor table"))return;
 	cqhci_check(t,t->host.task_desc_len==8U&&t->host.link_desc_len==8U&&
 		    t->host.trans_desc_len==8U&&t->host.slot_sz==16U,
 		    "size descriptors for 32-bit DMA");
-	cqhci_check(t,!cqhci_enable(&t->host,false)&&
+	if(!cqhci_check(t,!cqhci_enable(&t->host,false)&&
 		    !cqhci_tag_alloc(&t->host,NULL,&tag),
-		    "allocate a tag on the 32-bit host");
+		    "allocate a tag on the 32-bit host"))return;
 	cqhci_check(t,cqhci_prepare_transfer(&t->host,tag,&high,1,
 					     1U,0U,false,true)==EOVERFLOW,
 		    "reject a transfer above the 32-bit DMA limit");
@@ -268,11 +269,11 @@ static void cqhci_test_recovery(cqhci_test*t){
 	cqhci_config cfg={.slots=4,.depth=2,.max_segs=1};
 	unsigned first,second;
 
-	cqhci_check(t,!cqhci_test_start(t,&cfg,0)&&
+	if(!cqhci_check(t,!cqhci_test_start(t,&cfg,0)&&
 		    !cqhci_enable(&t->host,true)&&
 		    !cqhci_tag_alloc(&t->host,NULL,&first)&&
 		    !cqhci_tag_alloc(&t->host,NULL,&second),
-		    "prepare two tags before an error");
+		    "prepare two tags before an error"))return;
 	cqhci_check(t,cqhci_legacy_desc_len(&t->host)==8U,
 		    "32-bit hosts keep 8-byte legacy descriptors");
 	cqhci_writel(&t->host,CQHCI_IS_RED,CQHCI_IS);

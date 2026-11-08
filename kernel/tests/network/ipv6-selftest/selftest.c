@@ -121,8 +121,9 @@ int ipv6_selftest(void){
 			{
 				struct{
 					ethernet_header ethernet;
-					struct ipv6hdr ip;
+					uint8_t ip[sizeof(struct ipv6hdr)];
 				}__attribute__((packed))packet={0};
+				struct ipv6hdr ip={0};
 				static const uint8_t all_nodes_hardware[ETH_ALEN]={0x33,0x33,0,0,0,1};
 				static const struct in6_addr all_nodes={
 					.s6_addr={0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,1},
@@ -130,11 +131,12 @@ int ipv6_selftest(void){
 				memcpy(packet.ethernet.destination,all_nodes_hardware,ETH_ALEN);
 				memcpy(packet.ethernet.source,peer_mac,ETH_ALEN);
 				packet.ethernet.protocol=htons(ETH_P_IPV6);
-				packet.ip.version=6;
-				packet.ip.nexthdr=IPPROTO_NONE;
-				packet.ip.hop_limit=1;
-				packet.ip.saddr=peer;
-				packet.ip.daddr=all_nodes;
+				ip.version=6;
+				ip.nexthdr=IPPROTO_NONE;
+				ip.hop_limit=1;
+				ip.saddr=peer;
+				ip.daddr=all_nodes;
+				memcpy(packet.ip,&ip,sizeof(ip));
 				check(
 					ethernet_receive(dev,&packet,sizeof(packet))==0,
 					"receive IPv6 all-nodes Ethernet multicast"

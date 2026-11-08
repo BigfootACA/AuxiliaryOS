@@ -12,26 +12,32 @@
 
 static unsigned passed,failed;
 
+#if defined(__clang__)
+#define BACKTRACE_TEST_NOINLINE __attribute__((noinline))
+#else
+#define BACKTRACE_TEST_NOINLINE __attribute__((noinline,noipa))
+#endif
+
 static void check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 }
 
-static __attribute__((noinline,noipa)) void backtrace_test_fault(uintn_t addr){
+static BACKTRACE_TEST_NOINLINE void backtrace_test_fault(uintn_t addr){
 	asm volatile("ldr xzr, [%0]"::"r"(addr):"memory");
 }
 
-static __attribute__((noinline,noipa)) void backtrace_test_middle(uintn_t addr){
+static BACKTRACE_TEST_NOINLINE void backtrace_test_middle(uintn_t addr){
 	backtrace_test_fault(addr);
 	asm volatile("":::"memory");
 }
 
-static __attribute__((noinline,noipa)) void backtrace_test_outer(uintn_t addr){
+static BACKTRACE_TEST_NOINLINE void backtrace_test_outer(uintn_t addr){
 	backtrace_test_middle(addr);
 	asm volatile("":::"memory");
 }
 
-static __attribute__((noinline,noipa)) int backtrace_test_capture(uintn_t*bt,size_t size){
+static BACKTRACE_TEST_NOINLINE int backtrace_test_capture(uintn_t*bt,size_t size){
 	int cnt=stack_backtrace(0,bt,size);
 	asm volatile("":::"memory");
 	return cnt;

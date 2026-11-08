@@ -218,7 +218,7 @@ static int recv_event(ipcbus_kconn*conn,int timeout_ms,rc_event*out){
 
 static uint32_t tx_durations[RC_MAX_DURATIONS];
 static size_t tx_count;
-static uint32_t tx_carrier,tx_duty,tx_mask;
+static uint32_t tx_carrier,tx_duty;
 
 static int fake_tx(rc_dev*rc,const uint32_t*durations,size_t count){
 	(void)rc;
@@ -245,7 +245,6 @@ static int fake_duty(rc_dev*rc,uint32_t duty){
 static int fake_mask(rc_dev*rc,uint32_t mask){
 	(void)rc;
 	if(!mask||mask>3)return EINVAL;
-	tx_mask=mask;
 	return 0;
 }
 

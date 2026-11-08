@@ -17,7 +17,6 @@
 
 static unsigned passed,failed;
 static uint64_t reply[8192];
-static size_t reply_len;
 static uint8_t request_data[4096]__attribute__((aligned(8)));
 static uint8_t property_value[4096];
 
@@ -32,7 +31,6 @@ static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	int32_t status=0;
 	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
 		sizeof(reply),out_len,&status,2000);
-	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
 
@@ -57,7 +55,7 @@ static int call_as(const char*path,const char*name,const void*request,
 		}
 		ipcbus_method_put(m);
 	}
-	if(!r&&out_len){*out_len=kc.reply_len;reply_len=kc.reply_len;}
+	if(!r&&out_len)*out_len=kc.reply_len;
 	return r?:status<0?-status:0;
 }
 
