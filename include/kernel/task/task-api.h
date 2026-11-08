@@ -88,6 +88,9 @@ extern int task_maps_snapshot_mm(
 	struct mm_struct*mm,task_map_record**out,size_t*count,
 	uint64_t*generation
 );
+/* Free a rows array from task_maps_snapshot()/task_maps_snapshot_mm(). */
+extern void task_maps_rows_free(task_map_record*rows);
+extern unsigned task_maps_rows_outstanding(void);
 extern size_t task_snapshot_get(task**out,size_t cap);
 extern int task_pid_snapshot(
 	pid_t*out,size_t cap,size_t*written,size_t*total

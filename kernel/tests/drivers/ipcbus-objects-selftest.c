@@ -45,6 +45,8 @@
 #include"usb-selftest/usb-selftest-private.h"
 extern void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv);
 extern void task_objects_test_set_cmdline_hook(void(*hook)(void*),void*priv);
+extern void task_objects_test_set_maps_hook(void(*hook)(void*),void*priv);
+extern unsigned task_maps_rows_outstanding(void);
 #undef passed
 #undef failed
 #undef check
@@ -1582,6 +1584,21 @@ static void task_mm_swap_hook(void*priv){
 	sched_lock_release();
 }
 
+typedef struct task_maps_hook_ctx{
+	task*t;
+	mm_struct*mm;
+	unsigned fired;
+}task_maps_hook_ctx;
+
+static void task_maps_stale_hook(void*priv){
+	task_maps_hook_ctx*ctx=priv;
+	if(!ctx||!ctx->t||!ctx->mm)return;
+	ctx->fired++;
+	sched_lock_acquire();
+	ctx->t->mm=ctx->mm;
+	sched_lock_release();
+}
+
 typedef struct task_cmdline_hook_ctx{
 	task*t;
 }task_cmdline_hook_ctx;
@@ -1991,6 +2008,22 @@ static void task_object_tests(void){
 			ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(maps,0),"path"),NULL):NULL;
 		check(ipcbus_view_count(maps)==1&&(!map_path||!map_path[0]),
 			"anonymous map rows carry a null path");
+		{
+			/* Force the ESTALE window: the mm is replaced between the
+			 * snapshot and its current-mm recheck.  The Maps read must
+			 * release its rows array on that error. */
+			unsigned before=task_maps_rows_outstanding();
+			task_maps_hook_ctx stale={.t=self,.mm=privileged};
+			task_objects_test_set_maps_hook(task_maps_stale_hook,&stale);
+			(void)object_property(path,"Maps",&view);
+			task_objects_test_set_maps_hook(NULL,NULL);
+			sched_lock_acquire();
+			self->mm=probe;
+			sched_lock_release();
+			check(stale.fired>0,"the Maps getter ran with a stale mm");
+			check(task_maps_rows_outstanding()==before,
+				"ESTALE Maps read releases its snapshot rows");
+		}
 		mm_write_user(probe,address+PAGE_SIZE-8,"ABCDEFGH",8);
 		uintn_t blob_address=address+PAGE_SIZE-8;
 		ipcbus_writer_init(&w,NULL,0);

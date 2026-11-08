@@ -10,6 +10,8 @@
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
 
+static unsigned task_maps_rows_live;
+
 size_t task_thread_count(pid_t tgid){
 	list*l;
 	size_t count=0;
@@ -83,7 +85,18 @@ int task_maps_snapshot_mm(
 	}
 	free(files);
 	*out=rows,*count=n;
+	if(rows)__atomic_add_fetch(&task_maps_rows_live,1,__ATOMIC_RELAXED);
 	return 0;
+}
+
+void task_maps_rows_free(task_map_record*rows){
+	if(!rows)return;
+	__atomic_sub_fetch(&task_maps_rows_live,1,__ATOMIC_RELAXED);
+	free(rows);
+}
+
+unsigned task_maps_rows_outstanding(void){
+	return __atomic_load_n(&task_maps_rows_live,__ATOMIC_RELAXED);
 }
 
 int task_maps_snapshot(

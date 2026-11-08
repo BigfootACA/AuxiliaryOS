@@ -145,7 +145,7 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 			major(area->dev),minor(area->dev),(unsigned long long)area->ino,area->path
 		);
 	}
-	free(rows);
+	task_maps_rows_free(rows);
 	(void)generation;
 	return r;
 }

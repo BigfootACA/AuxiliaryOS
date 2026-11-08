@@ -57,6 +57,8 @@ static void(*task_mm_test_hook)(void*);
 static void*task_mm_test_priv;
 static void(*task_cmdline_test_hook)(void*);
 static void*task_cmdline_test_priv;
+static void(*task_maps_test_hook)(void*);
+static void*task_maps_test_priv;
 
 void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv){
 	task_mm_test_hook=hook;
@@ -66,6 +68,12 @@ void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv){
 void task_objects_test_set_cmdline_hook(void(*hook)(void*),void*priv){
 	task_cmdline_test_hook=hook;
 	task_cmdline_test_priv=priv;
+}
+
+/* Test hook: run between a Maps snapshot and its current-mm recheck. */
+void task_objects_test_set_maps_hook(void(*hook)(void*),void*priv){
+	task_maps_test_hook=hook;
+	task_maps_test_priv=priv;
 }
 
 static void task_views_sync(void);
@@ -360,9 +368,10 @@ static int task_write_maps(ipcbus_writer*w,task*t,const ipcbus_kread*read){
 	mm_struct*mm=task_access_mm(read,t,&r);
 	if(!mm)return r?:ESRCH;
 	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
+	if(!r&&task_maps_test_hook)task_maps_test_hook(task_maps_test_priv);
 	if(!r&&!task_mm_current(t,mm))r=ESTALE;
 	mm_unref(mm);
-	if(r)return r;
+	if(r){task_maps_rows_free(rows);return r;}
 	ipcbus_writer measure;
 	const void*data;
 	size_t len;
@@ -378,7 +387,7 @@ static int task_write_maps(ipcbus_writer*w,task*t,const ipcbus_kread*read){
 	ipcbus_write_key(w,"count");ipcbus_write_int(w,count);
 	ipcbus_write_key(w,"bytes");ipcbus_write_int(w,bytes);
 	ipcbus_write_map_end(w);
-	free(rows);
+	task_maps_rows_free(rows);
 	return 0;
 }
 
@@ -569,16 +578,17 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 		task_map_record*rows=NULL;
 		size_t count=0;
 		r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
+		if(!r&&task_maps_test_hook)task_maps_test_hook(task_maps_test_priv);
 		if(!r&&!task_mm_current(t,mm))r=ESTALE;
 		mm_unref(mm);
-		if(r)goto out;
-		if(have&&wanted!=generation){free(rows);r=EAGAIN;goto out;}
+		if(r){task_maps_rows_free(rows);goto out;}
+		if(have&&wanted!=generation){task_maps_rows_free(rows);r=EAGAIN;goto out;}
 		ipcbus_writer w;
 		ipcbus_writer_init(&w,NULL,0);
 		ipcbus_write_array_begin(&w);
 		for(size_t i=0;i<count;i++)task_write_map_row(&w,&rows[i]);
 		ipcbus_write_array_end(&w);
-		free(rows);
+		task_maps_rows_free(rows);
 		r=kobject_bus_reply(call,&w);
 		ipcbus_writer_fini(&w);
 	}else if(!strcmp(property,"CommandLine")){
