@@ -15,6 +15,7 @@
 extern "C"{
 #endif
 typedef struct pid_namespace pid_namespace;
+struct task;
 struct pid_namespace{
 	ns_common ns;
 	pid_namespace*parent;
@@ -24,8 +25,11 @@ struct pid_namespace{
 	bool dying;
 };
 extern pid_namespace*pid_ns_initial(void);
-/* The namespace a task is in now; the caller holds a task/nsproxy ref. */
-extern pid_namespace*pid_ns_active(struct task*t);
+/* The namespace a task is in now, referenced for the caller. */
+extern pid_namespace*pid_ns_active_get(struct task*t);
+static inline void pid_ns_put(pid_namespace*ns){
+	if(ns)ns_put(&ns->ns);
+}
 extern uint32_t task_pid_nr(struct task*t,pid_namespace*ns);
 extern uint32_t task_tgid_nr(struct task*t,pid_namespace*ns);
 /* Match a namespace pointer without dereferencing a possibly stale object. */

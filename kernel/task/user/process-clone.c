@@ -137,10 +137,11 @@ intn_t task_clone(
 		return -r;
 	}
 	{
-		pid_namespace*active=pid_ns_active(parent);
+		pid_namespace*active=pid_ns_active_get(parent);
 		reported=(flags&CLONE_THREAD)?
 			(int)task_pid_nr(child,active):
 			(int)task_tgid_nr(child,active);
+		pid_ns_put(active);
 		if(reported<=0)reported=child->pid;
 	}
 	/*

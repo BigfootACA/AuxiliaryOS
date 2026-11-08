@@ -214,6 +214,7 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	task*target;
+	pid_namespace*ns;
 	// as pid_t, as Linux reads it: a wider value is cut down first, then its sign looked at
 	pid_t who=(pid_t)pid;
 	(void)a2;(void)a3;(void)a4;(void)a5;
@@ -229,7 +230,10 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 		if(who==INT32_MIN)return -ESRCH;
 		return -signal_kill_many(who==-1?0:-who,(int)sig,cur);
 	}
-	if(!(target=find_task_ns(pid_ns_active(cur),(uint32_t)who,false)))
+	ns=pid_ns_active_get(cur);
+	target=find_task_ns(ns,(uint32_t)who,false);
+	pid_ns_put(ns);
+	if(!target)
 		return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
 	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
@@ -242,9 +246,13 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	task*target;
+	pid_namespace*ns;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
-	if(!(target=find_task_ns(pid_ns_active(task_current()),(uint32_t)pid,true)))
+	ns=pid_ns_active_get(task_current());
+	target=find_task_ns(ns,(uint32_t)pid,true);
+	pid_ns_put(ns);
+	if(!target)
 		return -ESRCH;
 	if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
@@ -256,15 +264,21 @@ static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4
 static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	task*target;
+	pid_namespace*ns;
 	(void)a3;(void)a4;(void)a5;
 	if((intn_t)tgid<=0||(intn_t)pid<=0||(intn_t)sig<0||sig>NSIG)
 		return -EINVAL;
-	if(!(target=find_task_ns(pid_ns_active(task_current()),(uint32_t)pid,true)))
+	ns=pid_ns_active_get(task_current());
+	target=find_task_ns(ns,(uint32_t)pid,true);
+	if(!target){
+		pid_ns_put(ns);
 		return -ESRCH;
-	if(task_tgid_nr(target,pid_ns_active(task_current()))!=(uint32_t)tgid)r=ESRCH;
+	}
+	if(task_tgid_nr(target,ns)!=(uint32_t)tgid)r=ESRCH;
 	else if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
+	pid_ns_put(ns);
 	task_put(target);
 	return r==0?0:-r;
 }

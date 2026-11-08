@@ -217,7 +217,7 @@ static noreturn void task_exit_common(int code,int sig){
 	pid_namespace*active;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
-	active=pid_ns_active(t);
+	active=pid_ns_active_get(t);
 	sched_lock_acquire();
 	t->exiting=true;
 	sched_lock_release();
@@ -355,6 +355,7 @@ static noreturn void task_exit_common(int code,int sig){
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
+	pid_ns_put(active);
 	pidfd_task_exit(t);
 	// in batches, however many children there were
 	while(deaths_due){
@@ -594,11 +595,10 @@ static int task_wait_status_locked(task*t,int*code){
  * decided that t is a child of cur and matches the selector.
  */
 static enum wait_event_kind task_wait_event_locked(
-	task*cur,task*t,int which,pid_t id,int options,
+	pid_namespace*ns,task*t,int which,pid_t id,int options,
 	struct k_siginfo*info,int*status,bool*child
 ){
 	int code=0;
-	pid_namespace*ns=pid_ns_active(cur);
 	uint32_t child_pid=task_tgid_nr(t,ns);
 	(void)which;(void)id;
 	*child=true;
@@ -643,8 +643,9 @@ static enum wait_event_kind task_wait_event_locked(
 	return WAIT_EVENT_EXIT;
 }
 
-static bool task_wait_child_locked(task*cur,task*t,int which,pid_t id){
-	pid_namespace*ns=pid_ns_active(cur);
+static bool task_wait_child_locked(
+	task*cur,pid_namespace*ns,task*t,int which,pid_t id
+){
 	if(!t||t==cur||t->pid!=t->tgid||t->ppid!=cur->tgid)return false;
 	if(t->state==TASK_DEAD||t->reaped)return false;
 	if(!t->signals)return false;
@@ -671,6 +672,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	wait_queue_entry entry;
 	wait_queue*queue=&task_child_wait;
 	enum wait_event_kind kind;
+	pid_namespace*ns;
 	int status=0;
 	if(unlikely(!cur))return -ECHILD;
 	if(which==WAIT_P_PIDFD){
@@ -684,15 +686,20 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		file_unref(fo);
 		if(!pinned)return -EINVAL;
 	}
+	ns=pid_ns_active_get(cur);
+	if(!ns){
+		if(pinned)task_put(pinned);
+		return -ECHILD;
+	}
 	for(;;){
 		child=switching=busy=false,dead=NULL,kind=WAIT_EVENT_NONE;
 		prepared=!(options&WAIT_NOHANG)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
 		sched_lock_acquire();
 		if(pinned){
-			if(task_wait_child_locked(cur,pinned,which,id)){
+			if(task_wait_child_locked(cur,ns,pinned,which,id)){
 				child=true;
 				kind=task_wait_event_locked(
-					cur,pinned,which,id,options,info,&status,&child
+					ns,pinned,which,id,options,info,&status,&child
 				);
 				if(kind==WAIT_EVENT_BUSY)busy=true;
 				if(kind==WAIT_EVENT_EXIT&&!(options&WAIT_NOWAIT)){
@@ -702,10 +709,10 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 			}
 		}else if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
-			if(!task_wait_child_locked(cur,t,which,id))continue;
+			if(!task_wait_child_locked(cur,ns,t,which,id))continue;
 			child=true;
 			kind=task_wait_event_locked(
-				cur,t,which,id,options,info,&status,&child
+				ns,t,which,id,options,info,&status,&child
 			);
 			if(kind==WAIT_EVENT_NONE)continue;
 			if(kind==WAIT_EVENT_BUSY){
@@ -724,10 +731,12 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(kind==WAIT_EVENT_EXIT||kind==WAIT_EVENT_STOP||kind==WAIT_EVENT_CONT){
 			if(pinned)task_put(pinned);
 			if(dead)task_free(dead);
+			pid_ns_put(ns);
 			return 0;
 		}
 		if(!child){
 			if(pinned)task_put(pinned);
+			pid_ns_put(ns);
 			return -ECHILD;
 		}
 		if(kind==WAIT_EVENT_BUSY||switching){
@@ -736,11 +745,13 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		}
 		if(options&WAIT_NOHANG){
 			if(pinned)task_put(pinned);
+			pid_ns_put(ns);
 			return 0;
 		}
 		if(prepared){
 			if(wait_queue_sleep_prepared()!=0){
 				if(pinned)task_put(pinned);
+				pid_ns_put(ns);
 				return -EINTR;
 			}
 			continue;
@@ -748,6 +759,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		sched_handoff_checkpoint();
 		if(task_msleep_interruptible(10)!=0){
 			if(pinned)task_put(pinned);
+			pid_ns_put(ns);
 			return -EINTR;
 		}
 	}
@@ -769,10 +781,12 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 	task*cur=task_current(),*dead;
 	wait_queue_entry entry;
 	wait_queue*queue=&task_child_wait;
-	pid_namespace*ns=pid_ns_active(cur);
+	pid_namespace*ns;
 	pid_t out;
 	int st;
 	if(unlikely(!cur))return -ECHILD;
+	ns=pid_ns_active_get(cur);
+	if(!ns)return -ECHILD;
 	for(;;){
 		child=switching=false,dead=NULL,out=0,st=0;
 		/*
@@ -838,21 +852,34 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 		if(out){
 			if(status)*status=st;
 			if(dead)task_free(dead);
+			pid_ns_put(ns);
 			return out;
 		}
-		if(!child)return -ECHILD;
+		if(!child){
+			pid_ns_put(ns);
+			return -ECHILD;
+		}
 		if(switching){
 			cpu_relax();
 			continue;
 		}
-		if(options&1)return 0;
+		if(options&1){
+			pid_ns_put(ns);
+			return 0;
+		}
 		if(prepared){
 			// it answers a handoff freeze itself
-			if(wait_queue_sleep_prepared()!=0)return -EINTR;
+			if(wait_queue_sleep_prepared()!=0){
+				pid_ns_put(ns);
+				return -EINTR;
+			}
 			continue;
 		}
 		sched_handoff_checkpoint();
-		if(task_msleep_interruptible(10)!=0)return -EINTR;
+		if(task_msleep_interruptible(10)!=0){
+			pid_ns_put(ns);
+			return -EINTR;
+		}
 	}
 }
 

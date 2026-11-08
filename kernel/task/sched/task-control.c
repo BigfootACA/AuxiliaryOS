@@ -407,17 +407,21 @@ int task_set_pgid(task*t,pid_t pgid){
 }
 
 int task_set_sid(task*t){
+	pid_namespace*ns;
 	if(unlikely(!t))RET(EINVAL);
+	ns=pid_ns_active_get(t);
 	sched_lock_acquire();
 	if(unlikely(t->pgid==t->pid)){
 		sched_lock_release();
+		pid_ns_put(ns);
 		RET(EPERM);
 	}
 	t->sid=t->pid;
 	t->pgid=t->pid;
-	t->ns_sid=task_tgid_nr(t,pid_ns_active(t));
+	t->ns_sid=task_tgid_nr(t,ns);
 	t->ns_pgid=t->ns_sid;
 	sched_lock_release();
+	pid_ns_put(ns);
 	return 0;
 }
 

@@ -1630,6 +1630,7 @@ static void task_namespace_view_tests(task*self){
 	char child_path[64],host_path[64];
 	ipcbus_kread read={0};
 	ipcbus_view view={0};
+	pid_namespace*active=NULL;
 	int64_t count=0,pid=0;
 	bool started=false;
 	int r;
@@ -1670,8 +1671,10 @@ static void task_namespace_view_tests(task*self){
 	check(!property_read_as(child_path,"Identity",&read,&view,
 		sizeof(system_value))&&
 		ipcbus_view_int(ipcbus_view_get(view,"pid"),&pid)&&
-		pid==(int64_t)task_pid_nr(child,pid_ns_active(child)),
+		(active=pid_ns_active_get(child))&&
+		pid==(int64_t)task_pid_nr(child,active),
 		"task Identity reports the caller's namespace-relative PID");
+	pid_ns_put(active);
 	check(property_read_as(host_path,"Identity",&read,&view,
 		sizeof(system_value))==ESRCH,
 		"a direct host task path is not readable from a child namespace");

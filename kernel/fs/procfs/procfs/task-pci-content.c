@@ -180,26 +180,38 @@ static int append_ns_chain(
 	text_buffer*b,const char*field,task*t,pid_namespace*mount_ns,bool thread
 ){
 	pid_namespace*chain[PID_NS_MAX];
-	pid_namespace*active,*ns;
+	pid_namespace*active=NULL,*ns;
 	uint32_t value;
 	size_t count=0;
-	if(!t||!mount_ns||!(active=pid_ns_active(t))||
-		!pid_ns_is_descendant(active,mount_ns))
+	int result;
+	if(!t||!mount_ns||!(active=pid_ns_active_get(t))||
+		!pid_ns_is_descendant(active,mount_ns)){
+		pid_ns_put(active);
 		return text_printf(b,"%s:\t0\n",field);
+	}
 	for(ns=active;ns;ns=ns->parent){
-		if(unlikely(count>=ARRAYLEN(chain)))return EOVERFLOW;
+		if(unlikely(count>=ARRAYLEN(chain))){
+			pid_ns_put(active);
+			return EOVERFLOW;
+		}
 		chain[count++]=ns;
 		if(ns==mount_ns)break;
 	}
-	if(unlikely(chain[count-1]!=mount_ns))return EOVERFLOW;
-	CHKRET(text_printf(b,"%s:\t",field));
+	if(unlikely(chain[count-1]!=mount_ns)){
+		pid_ns_put(active);
+		return EOVERFLOW;
+	}
+	if((result=text_printf(b,"%s:\t",field))!=0)goto out;
 	while(count){
 		ns=chain[--count];
 		value=thread?task_pid_nr(t,ns):task_tgid_nr(t,ns);
-		CHKRET(text_printf(b,"%u",(unsigned)value));
-		if(count)CHKRET(text_puts(b,"\t"));
+		if((result=text_printf(b,"%u",(unsigned)value))!=0)goto out;
+		if(count&&(result=text_puts(b,"\t"))!=0)goto out;
 	}
-	return text_puts(b,"\n");
+	result=text_puts(b,"\n");
+out:
+	pid_ns_put(active);
+	return result;
 }
 
 int build_task_text(text_buffer*b,const proc_node*n){

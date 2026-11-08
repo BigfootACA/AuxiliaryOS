@@ -78,13 +78,16 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 	if(!tsk||!tsk->mm)return -ESRCH;
 	if(!(fo=fd_get_inflight((int)fd)))return -EBADF;
 	if(!nsfs_file_is(fo)){
+		file_fd_unref(fo);
 		file_unref(fo);
 		return -EINVAL;
 	}
 	if(!(ns=nsfs_file_get_ns(fo))){
+		file_fd_unref(fo);
 		file_unref(fo);
 		return -EINVAL;
 	}
+	file_fd_unref(fo);
 	file_unref(fo);
 	type=ns->type;
 	if(!type||!type->enabled){
@@ -99,11 +102,14 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 		ns_put(ns);
 		return -EPERM;
 	}
-	if(type->index==NS_PID&&!pid_ns_is_descendant(
-		container_of(ns,pid_namespace,ns),pid_ns_active(tsk)
-	)){
-		ns_put(ns);
-		return -EINVAL;
+	if(type->index==NS_PID){
+		pid_namespace*active=pid_ns_active_get(tsk);
+		bool valid=pid_ns_is_descendant(container_of(ns,pid_namespace,ns),active);
+		pid_ns_put(active);
+		if(!valid){
+			ns_put(ns);
+			return -EINVAL;
+		}
 	}
 	if(type->index==NS_TIME&&!task_is_single_threaded(tsk)){
 		ns_put(ns);

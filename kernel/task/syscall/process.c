@@ -58,14 +58,26 @@ static intn_t sys_exit_group(
 
 static intn_t sys_getpid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=task_current();
+	pid_namespace*ns;
+	pid_t value;
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	return t?(intn_t)task_tgid_nr(t,pid_ns_active(t)):-ESRCH;
+	if(!t)return -ESRCH;
+	ns=pid_ns_active_get(t);
+	value=(pid_t)task_tgid_nr(t,ns);
+	pid_ns_put(ns);
+	return value;
 }
 
 static intn_t sys_gettid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=task_current();
+	pid_namespace*ns;
+	pid_t value;
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	return t?(intn_t)task_pid_nr(t,pid_ns_active(t)):-ESRCH;
+	if(!t)return -ESRCH;
+	ns=pid_ns_active_get(t);
+	value=(pid_t)task_pid_nr(t,ns);
+	pid_ns_put(ns);
+	return value;
 }
 
 static intn_t sys_getppid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -77,11 +89,12 @@ static intn_t sys_getppid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
 	bool held=false;
-	pid_namespace*ns;
+	pid_namespace*ns=NULL;
 	int r=ESRCH;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
-	ns=pid_ns_active(cur);
+	ns=pid_ns_active_get(cur);
+	if(!ns)return -ESRCH;
 	if(pid==0)target=cur;
 	else if(ns&&ns->level>0)target=task_find_ns_get(ns,(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
@@ -99,6 +112,7 @@ static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t
 		target->ns_pgid=pgid?(uint32_t)pgid:
 			task_tgid_nr(target,ns);
 out:
+	pid_ns_put(ns);
 	if(held)task_put(target);
 	return r==0?0:-r;
 }
@@ -106,36 +120,48 @@ out:
 static intn_t sys_getpgid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
 	bool held=false;
+	pid_namespace*ns;
 	pid_t value;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
+	ns=pid_ns_active_get(cur);
 	if(pid==0)target=cur;
-	else if(pid_ns_active(cur)&&pid_ns_active(cur)->level>0)
-		target=task_find_ns_get(pid_ns_active(cur),(uint32_t)pid,false),held=true;
+	else if(ns&&ns->level>0)
+		target=task_find_ns_get(ns,(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
-	if(!target)return -ESRCH;
+	if(!target){
+		pid_ns_put(ns);
+		return -ESRCH;
+	}
 	sched_lock_acquire();
 	value=target->state==TASK_DEAD?-1:target->ns_pgid;
 	sched_lock_release();
 	if(held)task_put(target);
+	pid_ns_put(ns);
 	return value<0?-ESRCH:(intn_t)value;
 }
 
 static intn_t sys_getsid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
 	bool held=false;
+	pid_namespace*ns;
 	pid_t value;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
+	ns=pid_ns_active_get(cur);
 	if(pid==0)target=cur;
-	else if(pid_ns_active(cur)&&pid_ns_active(cur)->level>0)
-		target=task_find_ns_get(pid_ns_active(cur),(uint32_t)pid,false),held=true;
+	else if(ns&&ns->level>0)
+		target=task_find_ns_get(ns,(uint32_t)pid,false),held=true;
 	else target=task_find_get((pid_t)pid),held=true;
-	if(!target)return -ESRCH;
+	if(!target){
+		pid_ns_put(ns);
+		return -ESRCH;
+	}
 	sched_lock_acquire();
 	value=target->state==TASK_DEAD?-1:target->ns_sid;
 	sched_lock_release();
 	if(held)task_put(target);
+	pid_ns_put(ns);
 	return value<0?-ESRCH:(intn_t)value;
 }
 

@@ -285,9 +285,11 @@ static int proc_mount(filesystem*fs,file*root){
 	if(unlikely(!fs||!root))RET(EINVAL);
 	if(!pid_ns){
 		task*current=task_current();
-		pid_ns=current?pid_ns_active(current):NULL;
-		if(!pid_ns)pid_ns=pid_ns_initial();
-		ns_get(&pid_ns->ns);
+		pid_ns=current?pid_ns_active_get(current):NULL;
+		if(!pid_ns){
+			pid_ns=pid_ns_initial();
+			if(pid_ns)ns_get(&pid_ns->ns);
+		}
 		fs->userdata=pid_ns;
 	}
 	if(unlikely(!(n=new_node(PROC_ROOT,0,0,0,0,pid_ns))))RET(ENOMEM);

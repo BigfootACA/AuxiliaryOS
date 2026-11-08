@@ -64,12 +64,15 @@ REGISTER_NAMESPACE(pid);
 
 pid_namespace*pid_ns_initial(void){ return &pid_initial; }
 
-pid_namespace*pid_ns_active(task*t){
+pid_namespace*pid_ns_active_get(task*t){
 	nsproxy*proxy;
-	ns_common*ns;
+	ns_common*ns=NULL;
 	if(!t)return NULL;
-	proxy=t->nsproxy;
-	ns=proxy?proxy->ns[NS_PID]:NULL;
+	proxy=task_nsproxy_get(t);
+	if(proxy){
+		if(proxy->ns[NS_PID])ns=ns_get(proxy->ns[NS_PID]);
+		nsproxy_put(proxy);
+	}
 	return ns?container_of(ns,pid_namespace,ns):NULL;
 }
 
@@ -133,12 +136,16 @@ void pid_ns_set_dying(pid_namespace*ns){
 
 int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 	pid_namespace*chain[PID_NS_MAX];
-	pid_namespace*active=pid_ns_active(child);
+	pid_namespace*active=pid_ns_active_get(child);
 	int n,i;
-	if(!child||!active)return 0;
+	if(!child)return 0;
+	if(!active)return 0;
 	n=pid_chain(active,chain);
-	if(n<=0)RET(EINVAL);
-	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i]))RET(EAGAIN);
+	if(n<=0){pid_ns_put(active);RET(EINVAL);}
+	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i])){
+		pid_ns_put(active);
+		RET(EAGAIN);
+	}
 	memzero(child->pid_numbers,sizeof(child->pid_numbers));
 	memzero(child->tgid_numbers,sizeof(child->tgid_numbers));
 	for(i=n-1;i>=0;i--){
@@ -150,7 +157,10 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 			child->tgid_numbers[i].nr=(uint32_t)child->tgid;
 		}else{
 			nr=pid_ns_alloc(ns);
-			if(!nr)return ENOSPC;
+			if(!nr){
+				pid_ns_put(active);
+				RET(ENOSPC);
+			}
 			if((flags&CLONE_THREAD)&&parent){
 				uint32_t tgid=task_tgid_nr(parent,ns);
 				child->tgid_numbers[i].ns=&ns->ns;
@@ -163,7 +173,10 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 		child->pid_numbers[i].ns=&ns->ns;
 		child->pid_numbers[i].nr=nr;
 	}
-	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i]))return EAGAIN;
+	for(i=0;i<n;i++)if(pid_ns_is_dying(chain[i])){
+		pid_ns_put(active);
+		RET(EAGAIN);
+	}
 	if(parent){
 		uint32_t ppid=task_pid_nr(parent,active);
 		child->ns_ppid=ppid;
@@ -179,6 +192,7 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 		child->ns_pgid=task_tgid_nr(child,active);
 		child->ns_sid=child->ns_pgid;
 	}
+	pid_ns_put(active);
 	return 0;
 }
 
