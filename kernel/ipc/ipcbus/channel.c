@@ -648,15 +648,18 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		ipcbus_desc*d=to[i].desc;
 		ipcbus_msg one;
 		ipcbus_pvalue*value=NULL;
+		int one_error;
 		if(!d)continue;
 		target_msg(&msg,&to[i],e,&one);
 		if(prop&&msg.type==IPCBUS_MSG_CHANGED){
 			spinlock_lock(&prop->entry->lock);
 			value=ipcbus_pvalue_get(prop->value);
 			spinlock_unlock(&prop->entry->lock);
-			if((r=ipcbus_property_refresh(prop,&value,&to[i].sub->read_ctx))){
+			/* One subscriber's getter failure loses only that subscriber;
+			 * keep r clear so the others still get their CHANGED. */
+			if((one_error=ipcbus_property_refresh(prop,&value,&to[i].sub->read_ctx))){
 				ipcbus_pvalue_put(value);
-				to[i].error=r;
+				to[i].error=one_error;
 				continue;
 			}
 			spinlock_lock(&prop->entry->lock);

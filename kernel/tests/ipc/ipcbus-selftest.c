@@ -1693,6 +1693,17 @@ done:
 }
 
 
+typedef struct changed_getter_state{
+	int fail;
+}changed_getter_state;
+
+static int changed_read_getter(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	changed_getter_state*s=priv;
+	(void)read;
+	if(s->fail){s->fail=0;return EAGAIN;}
+	return ipcbus_write_int(w,42);
+}
+
 /* A CHANGED whose refreshed payload is larger than the reserved block must
  * be refused at the fill boundary, not written past the pool descriptor. */
 static void test_changed_fill_bound(void){
@@ -1718,6 +1729,37 @@ static void test_changed_fill_bound(void){
 		"conn_fill refuses a refreshed payload past its reserved block");
 	ipcbus_conn_drop(c,d);
 	ipcbus_kconn_destroy(c);
+}
+
+/* One subscriber's failing getter must not silence the whole CHANGED:
+ * that subscriber hears LOST while the others still receive the change. */
+static void test_changed_getter_failure(void){
+	changed_getter_state st={0};
+	ipcbus_kproperty*prop=NULL;
+	ipcbus_kconn*c=NULL;
+	ipcbus_ksub*s=NULL;
+	struct ipcbus_recv_ent e[8];
+	size_t n=0,len=0;
+	const void*data;
+	if(!check(!ipcbus_kproperty_create_lazy(PATH,"ChangedGetter",0,0444,
+		NULL,changed_read_getter,&st,&prop),"create a lazy getter"))return;
+	if(!check(!ipcbus_kconn_create(0,&c),"create a watcher connection"))goto out;
+	if(!check(!ipcbus_kconn_watch(c,PATH,"ChangedGetter",7,&s),
+		"subscribe to the lazy property"))goto out;
+	(void)ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	release_all(c,e,n);
+	st.fail=1;
+	data=value_int(2,&len);
+	check(!ipcbus_kproperty_set(prop,data,len),"the owner writes a change");
+	n=0;
+	(void)ipcbus_kconn_recv(c,NULL,0,e,8,200,&n);
+	check(n==1&&e[0].type==IPCBUS_MSG_LOST,
+		"a failing getter loses only its own subscriber's CHANGED");
+	release_all(c,e,n);
+out:
+	if(s)ipcbus_ksub_destroy(s);
+	if(c)ipcbus_kconn_destroy(c);
+	ipcbus_kproperty_destroy(prop);
 }
 
 static int ipcbus_selftest(void){
@@ -1752,6 +1794,7 @@ static int ipcbus_selftest(void){
 	test_kcall_wait();
 	test_read_completion();
 	test_changed_fill_bound();
+	test_changed_getter_failure();
 	ipcbus_writer_fini(&tw);
 	for(unsigned i=0;i<30000;i++){
 		int path=list_under(PATH,leftover,sizeof(leftover),&leftover_len);
