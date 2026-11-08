@@ -2,7 +2,7 @@
 
 #include"user-private.h"
 #include<kernel/task/cgroup.h>
-#include<kernel/task/wait-event.h>
+#include<kernel/task/handoff.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
@@ -52,6 +52,11 @@ static int fork_child_entry(void*arg){
 #define CLONE_CHILD_CLEARTID 0x00200000UL
 #define CLONE_CHILD_SETTID   0x01000000UL
 #define CLONE_SIGNAL_MASK    0x000000ffUL
+
+static bool vfork_done_ready(void*argument){
+	task*child=argument;
+	return child&&__atomic_load_n(&child->vfork_exec_done,__ATOMIC_ACQUIRE);
+}
 
 static int clone_write_tid(mm_struct*mm,uintn_t at,pid_t pid){
 	int32_t value=(int32_t)pid;
@@ -271,12 +276,8 @@ intn_t task_clone(
 		cgroup_task_started(held,parent,&forked);
 	}else cgroup_forked_release(&forked);
 	/* vfork: the parent resumes once the child execs or exits. */
-	if((flags&CLONE_VFORK)&&held){
-		wait_event(
-			&child->vfork,
-			__atomic_load_n(&child->vfork_exec_done,__ATOMIC_ACQUIRE)
-		);
-	}
+	if((flags&CLONE_VFORK)&&held)
+		(void)sched_handoff_wait_until(&child->vfork,vfork_done_ready,child);
 	if(held)task_put(held);
 	log_verbose(
 		"task %"FMT_64" cloned into %"FMT_64" (tgid %"FMT_64")",
