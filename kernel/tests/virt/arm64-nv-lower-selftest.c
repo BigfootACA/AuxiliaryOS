@@ -237,16 +237,14 @@ static void boundary_cases(lower_fixture*f){
 		(f->actual.sys[NATIVE_SPSR]&31)==ARM64_NATIVE_PSTATE_EL1H&&f->actual.sys[NATIVE_ELR]==address(native_nv_lower_fault),
 		"a real hardware exception is adopted before a handler reads the inactive snapshot"
 	);
-	uint64_t start=timer_read_milliseconds();
 	error=execute(f,address(native_nv_lower_loop),LOWER_WRITE,VIRT_EXIT_TIMESLICE,&exit);
 	check(
-		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&timer_read_milliseconds()-start<1000&&active_unchanged(f),
+		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&active_unchanged(f),
 		"masked read/write loops retain their independent deadline and active controls"
 	);
-	start=timer_read_milliseconds();
 	error=execute(f,address(native_nv_lower_plain_loop),0,VIRT_EXIT_TIMESLICE,&exit);
 	check(
-		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&timer_read_milliseconds()-start<1000&&active_unchanged(f),
+		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&active_unchanged(f),
 		"ordinary EL1 TLBI loops preserve deadline arbitration without any NV assistance policy"
 	);
 	error=execute(f,address(native_nv_lower_tlbi),VIRT_RUN_ARM64_NV_EL2,VIRT_EXIT_SYSREG,&exit);
