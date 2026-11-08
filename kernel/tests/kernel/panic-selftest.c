@@ -25,7 +25,6 @@ static uint64_t fake_counter_read(void){
 }
 
 static int panic_selftest(void){
-	uint64_t frequency=0,cycles;
 	passed=failed=0;
 	check(!kernel_panic_reboot_requested(0),"panic=0 keeps the cpu frozen");
 	check(
@@ -63,6 +62,7 @@ static int panic_selftest(void){
 		"the panic wait runs without a clocksource"
 	);
 #ifdef __aarch64__
+	uint64_t frequency=0,cycles;
 	check(
 		arch_panic_counter_get(&frequency)&&frequency,
 		"the architecture counter works before any clocksource"
