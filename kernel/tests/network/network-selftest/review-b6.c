@@ -17,6 +17,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/wait-event.h>
 #include"../../../network/ipv4/ipv4-private.h"
+#include"../../../network/ipv6/ipv6-private.h"
 #include"../../../network/tcp/tcp-private.h"
 #undef TAG
 #define TAG "network-selftest"
@@ -636,6 +637,182 @@ done:
 	return failed ? EIO : 0;
 }
 
+struct review_b6_fragment_churn {
+	net_device *dev;
+	uint32_t peer;
+	unsigned int iterations;
+};
+
+static int review_b6_fragment_churn_worker(void *context)
+{
+	struct review_b6_fragment_churn *churn = context;
+	uint8_t data[8] = { 0 };
+
+	for (unsigned int index = 0; index < churn->iterations; index++) {
+		struct iphdr header = {
+			.version = IPVERSION,
+			.ihl = sizeof(header) / 4U,
+			.tot_len = htons(sizeof(header) + sizeof(data)),
+			.id = htons((uint16_t)(0x7000U + index)),
+			.frag_off = htons(IP_MF),
+			.ttl = IPDEFTTL,
+			.protocol = IPPROTO_UDP,
+			.saddr = htonl(UINT32_C(0x0b000001) + index),
+			.daddr = churn->peer,
+		};
+		uint8_t *output = NULL;
+		size_t output_length = 0;
+		int result = ipv4_fragment_reassemble(
+			churn->dev, &header, &header, sizeof(header), data,
+			sizeof(data), 0, true, &output, &output_length);
+
+		free(output);
+		if (result != EINPROGRESS && result != ENOBUFS)
+			return result;
+	}
+	return 0;
+}
+
+static int review_b6_fragments(void)
+{
+	const uint32_t peer4 = htonl(UINT32_C(0xc6336902));
+	const uint32_t local4 = htonl(UINT32_C(0xc6336901));
+	uint8_t data[8] = { 0 };
+	uint8_t prefix[sizeof(struct ipv6hdr) + sizeof(ipv6_fragment_header)] = { 0 };
+	ipv6_fragment_header *fragment =
+		(ipv6_fragment_header *)(prefix + sizeof(struct ipv6hdr));
+	struct ipv6hdr *header6 = (struct ipv6hdr *)prefix;
+	net_device *dev = NULL;
+	uint8_t *output = NULL;
+	size_t output_length = 0, boundary = 0;
+	bool registered = false, address_added = false;
+	int failed = 0, result;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6f0",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate an IP fragment test interface");
+	if (!dev)
+		goto done;
+	dev->type = ARPHRD_ETHER;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register an IP fragment test interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_up(dev, true) == 0,
+	      "bring up the IP fragment test interface");
+	address_added =
+		ipv4_address_add(dev, local4, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the IP fragment test address");
+	if (!address_added)
+		goto done;
+	for (unsigned int index = 0; index <= IPV4_FRAGMENT_QUEUE_MAX;
+	     index++) {
+		struct iphdr header = {
+			.version = IPVERSION,
+			.ihl = sizeof(header) / 4U,
+			.tot_len = htons(sizeof(header) + sizeof(data)),
+			.id = htons((uint16_t)(0x5000U + index)),
+			.frag_off = htons(IP_MF),
+			.ttl = IPDEFTTL,
+			.protocol = IPPROTO_UDP,
+			.saddr = htonl(ntohl(local4) + index + 1U),
+			.daddr = peer4,
+		};
+
+		result = ipv4_fragment_reassemble(
+			dev, &header, &header, sizeof(header), data,
+			sizeof(data), 0, true, &output, &output_length);
+		if (index < IPV4_FRAGMENT_QUEUE_MAX)
+			check(result == EINPROGRESS,
+			      "queue an IPv4 fragment for a unique source");
+		else
+			check(result == EINPROGRESS,
+			      "evict an old IPv4 fragment queue at the limit");
+		free(output);
+		output = NULL;
+	}
+	check(ipv4_fragment_queue_count <= IPV4_FRAGMENT_QUEUE_MAX,
+	      "bound the IPv4 fragment queue count");
+	ipv4_fragment_expire(timer_read_milliseconds() +
+			     IPV4_FRAGMENT_TIMEOUT_MS + 1U);
+	{
+		struct review_b6_fragment_churn churn = {
+			.dev = dev,
+			.peer = peer4,
+			.iterations = 128,
+		};
+		task *worker = task_create_kernel_ex(
+			"b6-frag-race", review_b6_fragment_churn_worker,
+			&churn, TASK_PRIORITY_DEFAULT, false);
+		int worker_result = 0;
+
+		check(worker != NULL, "create an IP fragment race worker");
+		if (worker && task_start(worker)) {
+			check(false, "start an IP fragment race worker");
+			task_free(worker);
+			worker = NULL;
+		} else if (worker) {
+			for (unsigned int index = 0; index < 64; index++) {
+				ipv4_fragment_expire(timer_read_milliseconds() +
+						     IPV4_FRAGMENT_TIMEOUT_MS + 1U);
+				ipv4_fragment_device_cleanup(dev);
+				task_msleep(1);
+			}
+			if (task_join(worker, &worker_result))
+				worker_result = EIO;
+			check(!worker_result, "survive IP fragment eviction races");
+		}
+		ipv4_fragment_expire(timer_read_milliseconds() +
+				     IPV4_FRAGMENT_TIMEOUT_MS + 1U);
+		ipv4_fragment_device_cleanup(dev);
+		check(!ipv4_fragment_queue_count && !ipv4_fragment_memory,
+		      "release IP fragment accounting after eviction races");
+	}
+
+	header6->version = 6;
+	header6->nexthdr = IPPROTO_FRAGMENT;
+	fragment->next_header = IPPROTO_UDP;
+	fragment->offset_flags = 0;
+	for (unsigned int index = 0; index <= IPV6_FRAGMENT_QUEUE_MAX;
+	     index++) {
+		struct ipv6hdr candidate = *header6;
+		ipv6_fragment_header candidate_fragment = *fragment;
+
+		candidate.saddr.s6_addr[15] = (uint8_t)(index + 1U);
+		candidate_fragment.identification =
+			htonl(UINT32_C(0x60000000) + index);
+		result = ipv6_fragment_reassemble(
+			dev, prefix, &candidate, sizeof(candidate),
+			sizeof(candidate),
+			&candidate_fragment, data, sizeof(data), 0, true,
+			&output, &output_length, &boundary);
+		if (index < IPV6_FRAGMENT_QUEUE_MAX)
+			check(result == EINPROGRESS,
+			      "queue an IPv6 fragment for a unique source");
+		else
+			check(result == EINPROGRESS,
+			      "evict an old IPv6 fragment queue at the limit");
+		free(output);
+		output = NULL;
+	}
+	check(ipv6_fragment_queue_count <= IPV6_FRAGMENT_QUEUE_MAX,
+	      "bound the IPv6 fragment queue count");
+	ipv6_fragment_expire(ipv6_now_ms() + IPV6_FRAGMENT_TIMEOUT_MS + 1U);
+
+done:
+	if (address_added)
+		(void)ipv4_address_delete(dev, local4);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -653,6 +830,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_tcp_syn_flood())
 		failed++;
 	if (review_b6_tcp_mss())
+		failed++;
+	if (review_b6_fragments())
 		failed++;
 	return failed ? EIO : 0;
 }

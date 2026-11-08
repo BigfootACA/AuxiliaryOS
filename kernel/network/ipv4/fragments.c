@@ -74,6 +74,77 @@ static void ipv4_fragment_queue_destroy(ipv4_fragment_queue*queue){
 	spinlock_unlock(&ipv4_fragment_lock);
 }
 
+static void ipv4_fragment_unaccount_locked(ipv4_fragment_queue *queue)
+{
+	if (!queue || !queue->accounted)
+		return;
+	queue->accounted = false;
+	if (ipv4_fragment_queue_count)
+		ipv4_fragment_queue_count--;
+	if (ipv4_fragment_count >= queue->fragment_count)
+		ipv4_fragment_count -= queue->fragment_count;
+	else
+		ipv4_fragment_count = 0;
+	if (ipv4_fragment_memory >= queue->charge)
+		ipv4_fragment_memory -= queue->charge;
+	else
+		ipv4_fragment_memory = 0;
+}
+
+static void ipv4_fragment_touch_locked(ipv4_fragment_queue *queue)
+{
+	if (!queue || queue == ipv4_fragments)
+		return;
+	(void)ipv4_fragment_detach_locked(queue);
+	queue->next = ipv4_fragments;
+	ipv4_fragments = queue;
+}
+
+static size_t ipv4_fragment_source_count_locked(net_device *dev,
+						 uint32_t source)
+{
+	ipv4_fragment_queue *queue;
+	size_t count = 0;
+
+	for (queue = ipv4_fragments; queue; queue = queue->next)
+		if (queue->dev == dev && queue->source == source)
+			count++;
+	return count;
+}
+
+static ipv4_fragment_queue *ipv4_fragment_evict_locked(
+	net_device *dev, uint32_t source, bool per_source)
+{
+	ipv4_fragment_queue **at, **oldest = NULL, *queue;
+
+	for (at = &ipv4_fragments; *at; at = &(*at)->next)
+		if (!per_source ||
+		    ((*at)->dev == dev && (*at)->source == source))
+			oldest = at;
+	if (!oldest)
+		return NULL;
+	queue = *oldest;
+	*oldest = queue->next;
+	queue->next = NULL;
+	ipv4_fragment_unaccount_locked(queue);
+	return queue;
+}
+
+/*
+ * The fragment lock owns all linked queues. This transfers an unlinked,
+ * unaccounted queue to the caller, which must destroy it after unlocking.
+ */
+static void ipv4_fragment_queue_destroy_list(ipv4_fragment_queue *queues)
+{
+	ipv4_fragment_queue *queue, *next;
+
+	for (queue = queues; queue; queue = next) {
+		next = queue->next;
+		queue->next = NULL;
+		ipv4_fragment_queue_destroy(queue);
+	}
+}
+
 static ipv4_fragment_queue*ipv4_fragment_queue_new(
 	net_device*dev,const void*packet,const struct iphdr*header,
 	size_t header_length,size_t offset,uint64_t now
@@ -220,6 +291,7 @@ int ipv4_fragment_reassemble(
 	size_t offset,bool more,uint8_t**out,size_t*out_length
 ){
 	ipv4_fragment_queue*queue,*allocated,*completed=NULL,*rejected=NULL;
+	ipv4_fragment_queue *evicted = NULL, *victim;
 	ipv4_fragment_piece*piece,**at,*previous=NULL;
 	size_t end,piece_charge,base_charge=0,prefix_charge=0;
 	uint64_t now=timer_read_milliseconds();
@@ -256,10 +328,33 @@ int ipv4_fragment_reassemble(
 	);
 	if(!queue){
 		base_charge=allocated->charge;
-		if(
-			ipv4_fragment_queue_count>=IPV4_FRAGMENT_QUEUE_MAX||
-			base_charge>IPV4_FRAGMENT_MEMORY_MAX-ipv4_fragment_memory
-		){
+		while (ipv4_fragment_source_count_locked(dev, header->saddr) >=
+		       IPV4_FRAGMENT_PER_SOURCE_MAX) {
+			victim = ipv4_fragment_evict_locked(
+				dev, header->saddr, true);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		while (ipv4_fragment_queue_count >= IPV4_FRAGMENT_QUEUE_MAX) {
+			victim = ipv4_fragment_evict_locked(dev, 0, false);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		while (ipv4_fragment_memory >
+		       IPV4_FRAGMENT_MEMORY_MAX - base_charge) {
+			victim = ipv4_fragment_evict_locked(dev, 0, false);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		if (ipv4_fragment_queue_count >= IPV4_FRAGMENT_QUEUE_MAX ||
+		    base_charge > IPV4_FRAGMENT_MEMORY_MAX -
+		    ipv4_fragment_memory) {
 			r=ENOBUFS;
 			goto unlock;
 		}
@@ -271,12 +366,13 @@ int ipv4_fragment_reassemble(
 		ipv4_fragments=queue;
 		ipv4_fragment_queue_count++;
 		ipv4_fragment_memory+=base_charge;
-	}else if(
-		queue->have_first&&allocated->have_first&&(
-			queue->prefix_length!=allocated->prefix_length||
-			memcmp(queue->prefix,allocated->prefix,queue->prefix_length)
-		)
-	){
+	} else {
+		ipv4_fragment_touch_locked(queue);
+	}
+	if (allocated && queue->have_first && allocated->have_first &&
+	    (queue->prefix_length != allocated->prefix_length ||
+	     memcmp(queue->prefix, allocated->prefix,
+		    queue->prefix_length))) {
 		malformed=true;
 	}
 	if(malformed){
@@ -376,6 +472,8 @@ int ipv4_fragment_reassemble(
 	unlock:
 	spinlock_unlock(&ipv4_fragment_lock);
 	free(piece);
+	ipv4_fragment_queue_destroy_list(evicted);
+	evicted = NULL;
 	ipv4_fragment_queue_destroy(allocated);
 	ipv4_fragment_queue_destroy(rejected);
 	if(r)return SETERR(r);

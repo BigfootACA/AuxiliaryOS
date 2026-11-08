@@ -74,6 +74,78 @@ void ipv6_fragment_queue_destroy(ipv6_fragment_queue*queue){
 	spinlock_unlock(&ipv6_fragment_lock);
 }
 
+static void ipv6_fragment_unaccount_locked(ipv6_fragment_queue *queue)
+{
+	if (!queue || !queue->accounted)
+		return;
+	queue->accounted = false;
+	if (ipv6_fragment_queue_count)
+		ipv6_fragment_queue_count--;
+	if (ipv6_fragment_count >= queue->fragment_count)
+		ipv6_fragment_count -= queue->fragment_count;
+	else
+		ipv6_fragment_count = 0;
+	if (ipv6_fragment_memory >= queue->charge)
+		ipv6_fragment_memory -= queue->charge;
+	else
+		ipv6_fragment_memory = 0;
+}
+
+static void ipv6_fragment_touch_locked(ipv6_fragment_queue *queue)
+{
+	if (!queue || queue == ipv6_fragments)
+		return;
+	(void)ipv6_fragment_detach_locked(queue);
+	queue->next = ipv6_fragments;
+	ipv6_fragments = queue;
+}
+
+static size_t ipv6_fragment_source_count_locked(net_device *dev,
+						 const struct in6_addr *source)
+{
+	ipv6_fragment_queue *queue;
+	size_t count = 0;
+
+	for (queue = ipv6_fragments; queue; queue = queue->next)
+		if (queue->dev == dev && ipv6_address_equal(&queue->source, source))
+			count++;
+	return count;
+}
+
+static ipv6_fragment_queue *ipv6_fragment_evict_locked(
+	net_device *dev, const struct in6_addr *source, bool per_source)
+{
+	ipv6_fragment_queue **at, **oldest = NULL, *queue;
+
+	for (at = &ipv6_fragments; *at; at = &(*at)->next)
+		if (!per_source ||
+		    ((*at)->dev == dev &&
+		     ipv6_address_equal(&(*at)->source, source)))
+			oldest = at;
+	if (!oldest)
+		return NULL;
+	queue = *oldest;
+	*oldest = queue->next;
+	queue->next = NULL;
+	ipv6_fragment_unaccount_locked(queue);
+	return queue;
+}
+
+/*
+ * The fragment lock owns all linked queues. This transfers an unlinked,
+ * unaccounted queue to the caller, which must destroy it after unlocking.
+ */
+static void ipv6_fragment_queue_destroy_list(ipv6_fragment_queue *queues)
+{
+	ipv6_fragment_queue *queue, *next;
+
+	for (queue = queues; queue; queue = next) {
+		next = queue->next;
+		queue->next = NULL;
+		ipv6_fragment_queue_destroy(queue);
+	}
+}
+
 static ipv6_fragment_queue*ipv6_fragment_queue_new(
 	net_device*dev,const struct ipv6hdr*header,const void*packet,
 	size_t prefix_length,size_t next_header_offset,
@@ -192,6 +264,7 @@ int ipv6_fragment_reassemble(
 	size_t offset,bool more,uint8_t**out,size_t*length,size_t*boundary
 ){
 	ipv6_fragment_queue*queue,*allocated,*completed=NULL,*rejected=NULL;
+	ipv6_fragment_queue *evicted = NULL, *victim;
 	ipv6_fragment_piece*piece,**at,*previous=NULL;
 	size_t prefix_length,end,piece_charge,base_charge=0;
 	uint64_t now=ipv6_now_ms();
@@ -229,7 +302,33 @@ int ipv6_fragment_reassemble(
 	);
 	if(!queue){
 		base_charge=allocated->charge;
-		if(ipv6_fragment_queue_count>=IPV6_FRAGMENT_QUEUE_MAX||base_charge>IPV6_FRAGMENT_MEMORY_MAX-ipv6_fragment_memory){
+		while (ipv6_fragment_source_count_locked(dev, &header->saddr) >=
+		       IPV6_FRAGMENT_PER_SOURCE_MAX) {
+			victim = ipv6_fragment_evict_locked(
+				dev, &header->saddr, true);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		while (ipv6_fragment_queue_count >= IPV6_FRAGMENT_QUEUE_MAX) {
+			victim = ipv6_fragment_evict_locked(dev, NULL, false);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		while (ipv6_fragment_memory >
+		       IPV6_FRAGMENT_MEMORY_MAX - base_charge) {
+			victim = ipv6_fragment_evict_locked(dev, NULL, false);
+			if (!victim)
+				break;
+			victim->next = evicted;
+			evicted = victim;
+		}
+		if (ipv6_fragment_queue_count >= IPV6_FRAGMENT_QUEUE_MAX ||
+		    base_charge > IPV6_FRAGMENT_MEMORY_MAX -
+		    ipv6_fragment_memory) {
 			r=ENOBUFS;
 			goto unlock;
 		}
@@ -241,12 +340,15 @@ int ipv6_fragment_reassemble(
 		ipv6_fragments=queue;
 		ipv6_fragment_queue_count++;
 		ipv6_fragment_memory+=base_charge;
-	}else if(
-		queue->prefix_length!=allocated->prefix_length||
-		queue->next_header_offset!=allocated->next_header_offset||
-		queue->next_header!=allocated->next_header||
-		memcmp(queue->prefix,allocated->prefix,queue->prefix_length)
-	){
+	} else {
+		ipv6_fragment_touch_locked(queue);
+	}
+	if (allocated &&
+	    (queue->prefix_length != allocated->prefix_length ||
+	     queue->next_header_offset != allocated->next_header_offset ||
+	     queue->next_header != allocated->next_header ||
+	     memcmp(queue->prefix, allocated->prefix,
+		    queue->prefix_length))) {
 		malformed=true;
 	}
 	if(malformed){
@@ -320,6 +422,8 @@ int ipv6_fragment_reassemble(
 	unlock:
 	spinlock_unlock(&ipv6_fragment_lock);
 	free(piece);
+	ipv6_fragment_queue_destroy_list(evicted);
+	evicted = NULL;
 	ipv6_fragment_queue_destroy(allocated);
 	ipv6_fragment_queue_destroy(rejected);
 	if(r)return SETERR(r);
