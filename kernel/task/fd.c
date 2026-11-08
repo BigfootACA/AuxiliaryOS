@@ -120,26 +120,23 @@ void fdtable_unref(fd_table*t){
 }
 
 void fdtable_close_exec(fd_table*t){
-	int i,n=0;
-	file**dead;
 	if(unlikely(!t))return;
-	dead=zalloc(sizeof(*dead)*FD_MAX);
-	if(unlikely(!dead))return;
-	spinlock_lock(&t->lock);
-	for(i=0;i<FD_MAX;i++){
-		if(!t->fds[i].f||!has_bit(t->fds[i].flags,FD_CLOEXEC))continue;
-		dead[n++]=t->fds[i].f;
-		t->fds[i].f=NULL;
-		t->fds[i].flags=0;
-		t->fds[i].dir_pos=0;
+	for(int i=0;i<FD_MAX;i++){
+		file*dead=NULL;
+
+		spinlock_lock(&t->lock);
+		if(t->fds[i].f&&has_bit(t->fds[i].flags,FD_CLOEXEC)){
+			dead=t->fds[i].f;
+			t->fds[i].f=NULL;
+			t->fds[i].flags=0;
+			t->fds[i].dir_pos=0;
+		}
+		spinlock_unlock(&t->lock);
+		if(!dead)continue;
+		(void)fd_flush(dead);
+		file_fd_unref(dead);
+		file_unref(dead);
 	}
-	spinlock_unlock(&t->lock);
-	for(i=0;i<n;i++){
-		(void)fd_flush(dead[i]);
-		file_fd_unref(dead[i]);
-		file_unref(dead[i]);
-	}
-	free(dead);
 }
 
 /*
