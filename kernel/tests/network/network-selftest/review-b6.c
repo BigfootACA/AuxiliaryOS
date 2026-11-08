@@ -923,6 +923,66 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_scm_rollback(void)
+{
+	file *sockfile = NULL, *packet_files[1] = { 0 };
+	struct unix_packet *packet = NULL;
+	struct unix_endpoint receiver = { 0 };
+	task *current = task_current();
+	fd_table *saved_files = NULL, *test_files = NULL;
+	socket_message message = { 0 };
+	bool table_installed = false;
+	int failed = 0, result, reserved = -1;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	if (!current)
+		goto done;
+	check(!socket_create_file(AF_INET, SOCK_DGRAM, 0, &sockfile),
+	      "create an SCM_RIGHTS rollback socket");
+	if (!sockfile)
+		goto done;
+	saved_files = current->files;
+	test_files = fdtable_new();
+	check(test_files != NULL, "allocate an SCM_RIGHTS rollback table");
+	if (!test_files)
+		goto done;
+	current->files = test_files;
+	table_installed = true;
+	packet = zalloc(sizeof(*packet));
+	check(packet != NULL, "allocate an SCM_RIGHTS rollback packet");
+	if (!packet)
+		goto done;
+	packet_files[0] = sockfile;
+	packet->files = packet_files;
+	packet->file_count = 1;
+	message.control.address = (uintn_t)(UINTPTR_MAX - 4U);
+	message.control.length = 128;
+	message.control_length = CMSG_SPACE(sizeof(int));
+	result = unix_control_emit(&receiver, &message, packet);
+	check(result == EFAULT,
+	      "leave SCM_RIGHTS unpublished when control output fails");
+	check(fd_count() == 0,
+	      "publish no SCM_RIGHTS descriptors on control failure");
+	reserved = fd_reserve(0);
+	check(reserved == 0, "clear reserved SCM_RIGHTS slots on rollback");
+	if (reserved >= 0)
+		fd_unreserve(reserved);
+
+done:
+	if (packet)
+		free(packet);
+	if (sockfile)
+		file_unref(sockfile);
+	if (current && table_installed) {
+		current->files = saved_files;
+		fdtable_unref(test_files);
+	}
+#undef check
+	return failed ? EIO : 0;
+}
+
 #define REVIEW_B6_OOO_LIMIT 64U
 
 static tcp_rx_chunk *review_b6_tcp_chunk(size_t length)
@@ -1130,6 +1190,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_fragments())
 		failed++;
 	if (review_b6_scm_rights_users())
+		failed++;
+	if (review_b6_scm_rollback())
 		failed++;
 	if (review_b6_tcp_out_of_order())
 		failed++;

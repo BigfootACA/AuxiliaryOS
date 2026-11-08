@@ -296,6 +296,40 @@ int fd_install_reserved_pair(
 	return 0;
 }
 
+int fd_install_reserved_array(const int *fds, file **files, size_t count,
+			      uint32_t flags)
+{
+	fd_table *t;
+
+	if (unlikely(!fds || !files || !count))
+		return -EINVAL;
+	t = current_files();
+	if (unlikely(!t))
+		return -EBADF;
+	spinlock_lock(&t->lock);
+	for (size_t i = 0; i < count; i++) {
+		if (unlikely(!files[i] || fds[i] < 0 || fds[i] >= FD_MAX ||
+			     !t->fds[fds[i]].reserved || t->fds[fds[i]].f)) {
+			spinlock_unlock(&t->lock);
+			return -EBUSY;
+		}
+		for (size_t j = 0; j < i; j++)
+			if (unlikely(fds[j] == fds[i])) {
+				spinlock_unlock(&t->lock);
+				return -EINVAL;
+			}
+	}
+	for (size_t i = 0; i < count; i++) {
+		t->fds[fds[i]].f = files[i];
+		t->fds[fds[i]].reserved = false;
+		file_fd_ref(files[i]);
+		t->fds[fds[i]].flags = flags;
+		t->fds[fds[i]].dir_pos = 0;
+	}
+	spinlock_unlock(&t->lock);
+	return 0;
+}
+
 void fd_unreserve(int fd){
 	fd_table*t;
 	if(fd<0||fd>=FD_MAX||(t=current_files())==NULL)return;

@@ -148,6 +148,7 @@ static int unix_control_write(socket_message*message,size_t*offset,int type,cons
 int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_packet*packet){
 	int*installed=NULL;
 	int*values=NULL;
+	file **passing = NULL;
 	size_t used=0,count=0,fit,available;
 	uint32_t fdflags;
 	int fd,r;
@@ -171,31 +172,54 @@ int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_p
 	}
 	installed=zalloc(sizeof(*installed)*fit);
 	values=zalloc(sizeof(*values)*fit);
-	if(unlikely(!installed||!values)){
+	passing = zalloc(sizeof(*passing) * fit);
+	if (unlikely(!installed || !values || !passing)) {
 		free(installed);
 		free(values);
+		free(passing);
 		RET(ENOMEM);
 	}
 	fdflags=has_bit(message->flags,MSG_CMSG_CLOEXEC)?FD_CLOEXEC:0;
 	for(size_t i=0;i<fit;i++){
-		file*installed_file=file_ref(packet->files[i]);
-		fd=fd_install(installed_file,0,fdflags);
+		fd = fd_reserve(0);
 		if(fd<0){
-			file_unref(installed_file);
 			message->result_flags|=MSG_CTRUNC;
 			break;
 		}
 		installed[count]=fd;
-		values[count++]=fd;
+		values[count] = fd;
+		passing[count] = file_ref(packet->files[i]);
+		count++;
 	}
-	if(count&&(r=unix_control_write(message,&used,SCM_RIGHTS,values,count*sizeof(values[0])))!=0)goto rollback;
+	if (!count) {
+		message->control_length = used;
+		free(installed);
+		free(values);
+		free(passing);
+		return 0;
+	}
+	r = unix_control_write(message, &used, SCM_RIGHTS, values,
+			       count * sizeof(values[0]));
+	if (r)
+		goto rollback;
+	r = fd_install_reserved_array(installed, passing, count, fdflags);
+	if (r) {
+		if (r < 0)
+			r = -r;
+		goto rollback;
+	}
 	message->control_length=used;
 	free(installed);
 	free(values);
+	free(passing);
 	return 0;
 	rollback:
-	for(size_t i=0;i<count;i++)fd_close(installed[i]);
+	for (size_t i = 0; i < count; i++)
+		fd_unreserve(installed[i]);
+	for (size_t i = 0; i < count; i++)
+		file_unref(passing[i]);
 	free(installed);
 	free(values);
+	free(passing);
 	return SETERR(r);
 }

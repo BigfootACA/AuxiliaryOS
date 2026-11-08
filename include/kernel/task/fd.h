@@ -112,6 +112,14 @@ extern int fd_install_reserved_pair(
 	int first_fd,file*first,uint32_t first_flags,
 	int second_fd,file*second,uint32_t second_flags
 );
+/*
+ * Publish a set of reserved slots atomically. On success the caller's file
+ * references in files become descriptor references; on failure they remain
+ * owned by the caller. No slot is published unless every slot is valid.
+ */
+extern int fd_install_reserved_array(
+	const int *fds, file **files, size_t count, uint32_t flags
+);
 extern void fd_unreserve(int fd);
 
 // kernel/task/fd.c: put a file in one specific slot, closing whatever was there
