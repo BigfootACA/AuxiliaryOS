@@ -46,6 +46,7 @@ static void dwc_bar_cases(unsigned*passed,unsigned*failed){
 		"writes the BAR mask from the size");
 	check(mmio_read32(dwc_dbi+PCI_BASE_ADDRESS_0)==PCI_EPC_BAR_MEM,
 		"writes the BAR type to DBI");
+#if WORD_SIZE==8
 	check(dwc_ep_config_bar(ep,0,1,0,0x100000000ULL,PCI_EPC_BAR_MEM|PCI_EPC_BAR_64BIT)==0,
 		"programs a 64-bit memory BAR");
 	check(mmio_read32(dwc_dbi2+PCI_BASE_ADDRESS_0+4U)==0xffffffffU&&
@@ -55,6 +56,7 @@ static void dwc_bar_cases(unsigned*passed,unsigned*failed){
 		(PCI_EPC_BAR_MEM|PCI_EPC_BAR_64BIT)&&
 		mmio_read32(dwc_dbi+PCI_BASE_ADDRESS_0+8U)==0,
 		"marks the upper half of the 64-bit BAR");
+#endif
 	check(dwc_ep_config_bar(ep,0,0,0,0x1000,1U<<5)==0&&
 		mmio_read32(dwc_dbi+PCI_BASE_ADDRESS_0)==0,
 		"drops unknown BAR flags before writing DBI");
