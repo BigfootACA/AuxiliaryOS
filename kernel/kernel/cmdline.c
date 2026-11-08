@@ -132,7 +132,6 @@ static void cmdline_proc_call_handler(
 		if(unlikely((len=strlen(hand->key))<=0))continue;
 		if(hand->key[len-1]=='=')len--;
 		if(len!=kl||strncmp(key,hand->key,len)!=0)continue;
-		if(hand->target.ptr)memzero(hand->target.ptr,hand->val_len);
 		arg.handler=hand;
 		switch(hand->type){
 			case cmd_cb_str:
@@ -228,7 +227,7 @@ static void cmdline_proc_single(char*start,char*end,initdata_type type){
 		have_val=true;
 	}else{
 		kl=MIN(sizeof(key)-1,end-start);
-		if(kl>2&&strncasecmp(key,"no",2)==0){
+		if(kl>2&&strncasecmp(start,"no",2)==0){
 			kl-=2,start+=2;
 			strcpy(val,"no");
 			have_val=true,vl=2;
