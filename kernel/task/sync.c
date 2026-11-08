@@ -185,6 +185,7 @@ void complete_all(completion*c){
 
 typedef enum completion_wait_mode{
 	COMPLETION_WAIT_NORMAL,
+	COMPLETION_WAIT_INTERRUPTIBLE,
 	COMPLETION_WAIT_KILLABLE,
 	COMPLETION_WAIT_HANDOFF,
 	COMPLETION_WAIT_UNINTERRUPTIBLE,
@@ -199,10 +200,22 @@ static int completion_wait(completion*c,completion_wait_mode mode){
 		if(mode==COMPLETION_WAIT_HANDOFF)r=sched_handoff_wait(&c->wait,&c->lock,&flags,0);
 		else if(mode==COMPLETION_WAIT_KILLABLE)
 			r=wait_queue_wait_guarded_irqsave_killable(&c->wait,&c->lock,&flags);
+		else if(mode==COMPLETION_WAIT_INTERRUPTIBLE)
+			r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
 		else if(mode==COMPLETION_WAIT_UNINTERRUPTIBLE)
 			r=wait_queue_wait_guarded_irqsave_uninterruptible(&c->wait,&c->lock,&flags);
 		else r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
 		if(r){
+			/*
+			 * A completion may have been published while the signal
+			 * was observed; consume only the completion that is now
+			 * available and leave the wake for another waiter.
+			 */
+			if(c->all||c->done){
+				if(!c->all)c->done--;
+				spinlock_unlock_irqrestore(&c->lock,flags);
+				return 0;
+			}
 			spinlock_unlock_irqrestore(&c->lock,flags);
 			return r;
 		}
@@ -214,6 +227,10 @@ static int completion_wait(completion*c,completion_wait_mode mode){
 
 int wait_for_completion(completion*c){
 	return completion_wait(c,COMPLETION_WAIT_NORMAL);
+}
+
+int wait_for_completion_interruptible(completion*c){
+	return completion_wait(c,COMPLETION_WAIT_INTERRUPTIBLE);
 }
 
 int wait_for_completion_killable(completion*c){
