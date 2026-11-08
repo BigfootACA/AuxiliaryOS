@@ -88,6 +88,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd htt
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
+VALID_GROUPS="$VALID_GROUPS riscv-task-irq"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
@@ -209,6 +210,7 @@ group_runs_case(){
 	fi
 	case "$name" in
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
+		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
@@ -1036,6 +1038,17 @@ expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
 # Run the memory-heavy gate after the dedicated guest-memory cases reserve and
 # release their backing, before later cases fragment the remaining allocator.
 run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
+
+if [ "${ARCH:-arm64}" = riscv64 ]&&group_selected riscv-task-irq;then
+	for cpus in 1 4;do
+		run_case "riscv-task-irq-smp$cpus" "$cpus" yes \
+			"loglevel=6 driver_selftest=riscv-task-irq kernel_only_test"
+		expect_in "riscv-task-irq-smp$cpus" \
+			"$LOGDIR/riscv-task-irq-smp$cpus.log" \
+			'RISC-V task interrupt context passed' \
+			"task context restores the supervisor interrupt state on SMP$cpus"
+	done
+fi
 
 for cpus in 1 4;do
 	run_case "dvfs-smp$cpus" "$cpus" yes "loglevel=6 driver_selftest=dvfs,scmi-cpufreq kernel_only_test"

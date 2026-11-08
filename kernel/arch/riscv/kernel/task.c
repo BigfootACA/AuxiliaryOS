@@ -3,7 +3,16 @@
 #include<kernel/task/context.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
-void arch_task_init_context(cpu_context*ctx){if(!ctx)return;memset(ctx,0,sizeof(cpu_context));ctx->arch=sizeof(uintn_t)==4?ARCH_RISCV32:ARCH_RISCV64;ctx->size=sizeof(cpu_context_riscv);}
+#include<platform.h>
+void arch_task_init_context(cpu_context *ctx)
+{
+	if (!ctx)
+		return;
+	memset(ctx, 0, sizeof(cpu_context));
+	ctx->arch = sizeof(uintn_t) == 4 ? ARCH_RISCV32 : ARCH_RISCV64;
+	ctx->size = sizeof(cpu_context_riscv);
+	ctx->riscv.sstatus = RISCV_SSTATUS_SIE;
+}
 uintn_t arch_task_irq_flags(const cpu_context*ctx){return ctx?ctx->riscv.sstatus:0;}
 uintn_t arch_task_context_sp(const cpu_context*ctx){return ctx?ctx->riscv.sp:0;}
 void arch_task_user_vector_enter(const task*t){(void)t;}

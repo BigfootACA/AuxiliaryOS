@@ -2,6 +2,8 @@
 #include<kernel/core/asm.h>
 #include<context.h>
 
+#define RISCV_SSTATUS_SIE 2
+
 .section .text,"ax",@progbits
 DECL_ASM_FUNC(arch_task_switch)
 	RISCV_STORE s0,CTX_OFF_RISCV_X(8)(a0)
@@ -18,6 +20,7 @@ DECL_ASM_FUNC(arch_task_switch)
 	RISCV_STORE s11,CTX_OFF_RISCV_X(27)(a0)
 	RISCV_STORE sp,CTX_OFF_RISCV_SP(a0)
 	RISCV_STORE ra,CTX_OFF_RISCV_X(1)(a0)
+	RISCV_STORE a2,CTX_OFF_RISCV_SSTATUS(a0)
 	addi a0,a0,CTX_OFF_RISCV_FP
 	call riscv_fp_save
 	mv t1,a1
@@ -44,7 +47,12 @@ DECL_ASM_FUNC(arch_task_switch)
 	RISCV_LOAD s9,CTX_OFF_RISCV_X(25)(t1)
 	RISCV_LOAD s10,CTX_OFF_RISCV_X(26)(t1)
 	RISCV_LOAD s11,CTX_OFF_RISCV_X(27)(t1)
+	RISCV_LOAD t0,CTX_OFF_RISCV_SSTATUS(t1)
+	andi t0,t0,RISCV_SSTATUS_SIE
 	RISCV_LOAD ra,0(sp)
 	RISCV_LOAD sp,CTX_OFF_RISCV_SP(t1)
+	li t2,RISCV_SSTATUS_SIE
+	csrc sstatus,t2
+	csrs sstatus,t0
 	ret
 END_ASM_FUNC(arch_task_switch)
