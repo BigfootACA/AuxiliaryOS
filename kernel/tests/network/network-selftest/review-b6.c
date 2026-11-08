@@ -438,6 +438,89 @@ done:
 	return failed ? EIO : 0;
 }
 
+static int review_b6_tcp_syn_flood(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336701));
+	const uint32_t peer = htonl(UINT32_C(0xc6336702));
+	const in_port_t local_port = htons(42140);
+	struct review_b6_capture *capture;
+	net_device *dev = NULL;
+	socket sock = { 0 };
+	tcp_endpoint *listener = NULL, *found = NULL;
+	inet_flow last = { 0 };
+	bool registered = false, address_added = false, released = false;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6s0",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate a TCP SYN queue test interface");
+	if (!dev)
+		goto done;
+	capture = netdev_priv(dev);
+	dev->type = ARPHRD_LOOPBACK;
+	dev->flags |= NETDEV_F_LOOPBACK;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register a TCP SYN queue test interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_mtu(dev, 1500) == 0 && netdev_set_up(dev, true) == 0,
+	      "bring up the TCP SYN queue test interface");
+	address_added =
+		ipv4_address_add(dev, local, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the TCP SYN queue test address");
+	if (!address_added)
+		goto done;
+	listener = tcp_endpoint_new(&sock, AF_INET);
+	check(listener != NULL, "allocate a TCP SYN queue listener");
+	if (!listener)
+		goto done;
+	spinlock_init(&sock.lock);
+	sock.private = listener;
+	inet_address_set_ipv4(&listener->flow.local.address, local);
+	listener->flow.local.port = local_port;
+	listener->bind_address = listener->flow.local.address;
+	listener->bound = true;
+	listener->state = TCP_LISTEN;
+	listener->backlog = 4;
+	for (unsigned int index = 0; index < listener->backlog + 1U; index++) {
+		inet_flow flow = { 0 };
+
+		inet_address_set_ipv4(&flow.local.address, local);
+		flow.local.port = local_port;
+		inet_address_set_ipv4(
+			&flow.remote.address,
+			htonl(ntohl(peer) + index + 1U));
+		flow.remote.port = htons((uint16_t)(43000U + index));
+		check(!tcp_passive_open(listener, &flow, 1000U + index,
+					TCP_MAXWIN, TCP_MSS_DEFAULT, 0, false),
+		      "queue a TCP SYN in the bounded listener backlog");
+		last = flow;
+	}
+	found = tcp_lookup_exact(&last, 0);
+	check(found != NULL,
+	      "admit a new TCP SYN after the embryonic queue fills");
+	if (found)
+		tcp_endpoint_put(found);
+	check(!tcp_release(&sock), "release the TCP SYN queue listener");
+	released = true;
+
+done:
+	if (listener && !released)
+		(void)tcp_release(&sock);
+	if (address_added)
+		(void)ipv4_address_delete(dev, local);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
+	(void)capture;
+#undef check
+	return failed ? EIO : 0;
+}
+
 int network_selftest_review_b6(void)
 {
 	int failed = 0;
@@ -451,6 +534,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_tcp_isn())
 		failed++;
 	if (review_b6_ipv4_identification())
+		failed++;
+	if (review_b6_tcp_syn_flood())
 		failed++;
 	return failed ? EIO : 0;
 }

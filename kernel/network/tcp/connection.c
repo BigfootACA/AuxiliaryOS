@@ -1,5 +1,32 @@
 #include "tcp-private.h"
 
+static tcp_endpoint *tcp_listener_evict_syn_locked(tcp_endpoint *listener)
+{
+	list *node;
+
+	if (!listener)
+		return NULL;
+	node = listener->syn_queue.head;
+	if (!node)
+		return NULL;
+	container_val(victim, node, tcp_endpoint, listener_node);
+	spinlock_lock(&victim->lock);
+	if (victim->listener != listener || !victim->on_syn_queue) {
+		spinlock_unlock(&victim->lock);
+		return NULL;
+	}
+	list_queue_remove(&listener->syn_queue, &victim->listener_node);
+	if (listener->syn_count)
+		listener->syn_count--;
+	victim->on_syn_queue = false;
+	tcp_endpoint_get(victim);
+	if (tcp_table_detach_locked(victim))
+		tcp_endpoint_put(victim);
+	tcp_endpoint_put(victim);
+	spinlock_unlock(&victim->lock);
+	return victim;
+}
+
 void tcp_tx_retired_put(list_queue*retired){
 	list*node;
 	while(retired&&(node=list_queue_pop(retired))){
@@ -215,7 +242,7 @@ int tcp_passive_open(
 	tcp_endpoint*listener,const inet_flow*flow,uint32_t sequence,uint16_t window,
 	size_t peer_mss,uint8_t peer_wscale,bool peer_sack_permitted
 ){
-	tcp_endpoint*child=NULL,*other;
+	tcp_endpoint *child = NULL, *other, *evicted = NULL;
 	tcp_tx_segment*synack=NULL;
 	uint32_t iss;
 	uint16_t receive_window;
@@ -227,7 +254,8 @@ int tcp_passive_open(
 	size_t path_mss,user_mss;
 	int r=0;
 	spinlock_lock(&listener->lock);
-	if(listener->closed||listener->state!=TCP_LISTEN||listener->syn_count+listener->accept_count>=listener->backlog){
+	if (listener->closed || listener->state != TCP_LISTEN ||
+	    listener->accept_count >= listener->backlog) {
 		spinlock_unlock(&listener->lock);
 		return 0;
 	}
@@ -323,10 +351,20 @@ int tcp_passive_open(
 		goto done;
 	}
 	spinlock_lock(&listener->lock);
-	if(listener->closed||listener->state!=TCP_LISTEN||listener->syn_count+listener->accept_count>=listener->backlog){
+	if (listener->closed || listener->state != TCP_LISTEN ||
+	    listener->accept_count >= listener->backlog) {
 		spinlock_unlock(&listener->lock);
 		spinlock_unlock(&tcp_table_lock);
 		goto done;
+	}
+	if (listener->syn_count >=
+	    listener->backlog - listener->accept_count) {
+		evicted = tcp_listener_evict_syn_locked(listener);
+		if (!evicted) {
+			spinlock_unlock(&listener->lock);
+			spinlock_unlock(&tcp_table_lock);
+			goto done;
+		}
 	}
 	spinlock_lock(&child->lock);
 	child->state=TCP_SYN_RECV;
@@ -345,6 +383,10 @@ int tcp_passive_open(
 	if(r&&!tcp_output_error_retryable(r))
 		tcp_endpoint_abort(child,r);
 	done:
+	if (evicted) {
+		tcp_endpoint_abort(evicted, 0);
+		tcp_endpoint_put(evicted);
+	}
 	if(synack)tcp_tx_put(synack);
 	if(!queued)tcp_endpoint_put(child);
 	if(r)return SETERR(r);
