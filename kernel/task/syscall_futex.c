@@ -17,6 +17,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/mm/vma.h>
 
 #define FUTEX_WAIT         0
 #define FUTEX_WAKE         1
@@ -25,6 +26,7 @@
 #define FUTEX_BUCKETS      64
 
 typedef struct futex_bucket futex_bucket;
+typedef struct futex_key futex_key;
 typedef struct futex_waiter futex_waiter;
 
 struct futex_bucket{
@@ -32,10 +34,18 @@ struct futex_bucket{
 	list*waiters;
 };
 
-struct futex_waiter{
-	list node;
+struct futex_key{
+	filesystem*fs;
+	uint64_t object;
+	off_t offset;
 	mm_struct*mm;
 	uintn_t addr;
+	bool shared;
+};
+
+struct futex_waiter{
+	list node;
+	futex_key key;
 	wait_queue wait;
 	bool linked;
 	bool woken;
@@ -43,9 +53,41 @@ struct futex_waiter{
 
 static futex_bucket futex_table[FUTEX_BUCKETS];
 
-static futex_bucket*futex_bucket_for(mm_struct*mm,uintn_t addr){
-	uintptr_t key=((uintptr_t)mm>>4)^(addr>>2)^(addr>>11);
-	return &futex_table[key&(FUTEX_BUCKETS-1)];
+static futex_bucket*futex_bucket_for(const futex_key*key){
+	uintptr_t hash;
+	if(key->shared)hash=(uintptr_t)key->fs^(uintptr_t)key->object^
+		(uintptr_t)key->offset;
+	else hash=((uintptr_t)key->mm>>4)^(key->addr>>2)^(key->addr>>11);
+	return &futex_table[hash&(FUTEX_BUCKETS-1)];
+}
+
+static void futex_key_for(mm_struct*mm,uintn_t addr,uintn_t op,futex_key*key){
+	vm_area*area;
+	memzero(key,sizeof(*key));
+	key->mm=mm;
+	key->addr=addr;
+	if(op&FUTEX_PRIVATE_FLAG)return;
+	spinlock_lock(&mm->lock);
+	area=mm_find_area_locked(mm,addr);
+	if(area&&(area->flags&VM_SHARED)&&area->backing){
+		file*backing=area->backing;
+		while(backing->alias_of)backing=backing->alias_of;
+		/* An inode number is only unique within one filesystem. */
+		if(backing->ino){
+			key->shared=true;
+			key->fs=backing->fs;
+			key->object=backing->ino;
+			key->offset=area->offset+(off_t)(addr-area->start);
+		}
+	}
+	spinlock_unlock(&mm->lock);
+}
+
+static bool futex_key_equal(const futex_key*a,const futex_key*b){
+	if(a->shared!=b->shared)return false;
+	if(a->shared)return a->fs==b->fs&&a->object==b->object&&
+		a->offset==b->offset;
+	return a->mm==b->mm&&a->addr==b->addr;
 }
 
 static int futex_read(mm_struct*mm,uintn_t addr,int32_t*out){
@@ -72,7 +114,7 @@ static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uint64_t*out){
 }
 
 static int futex_wait_word(
-	mm_struct*mm,uintn_t addr,int32_t expected,uintn_t timeout
+	mm_struct*mm,uintn_t addr,int32_t expected,uintn_t timeout,uintn_t op
 ){
 	int r;
 	int32_t observed;
@@ -80,16 +122,17 @@ static int futex_wait_word(
 	wait_queue*queues[1];
 	wait_queue_entry entry[1];
 	futex_bucket*b;
+	futex_key key;
 	futex_waiter waiter={
 		.node={NULL,NULL},
-		.mm=mm,
-		.addr=addr,
 		.wait=wait_queue_initiator("futex")
 	};
 	if(timeout&&unlikely((r=futex_timeout_ms(mm,timeout,&timeout_ms))!=0))
 		return -r;
 	if(unlikely(!addr||(addr&3)))return -EINVAL;
-	b=futex_bucket_for(mm,addr);
+	futex_key_for(mm,addr,op,&key);
+	waiter.key=key;
+	b=futex_bucket_for(&key);
 	spinlock_lock(&b->lock);
 	if(unlikely((r=futex_read(mm,addr,&observed))!=0)){
 		spinlock_unlock(&b->lock);
@@ -122,17 +165,19 @@ static int futex_wait_word(
 	return 0;
 }
 
-static int futex_wake_word(mm_struct*mm,uintn_t addr,int count){
+static int futex_wake_word(mm_struct*mm,uintn_t addr,int count,uintn_t op){
 	int woken=0;
 	list*l;
 	futex_bucket*b;
+	futex_key key;
 	if(unlikely(!mm||!addr||(addr&3)))return -EINVAL;
 	if(count<=0)return 0;
-	b=futex_bucket_for(mm,addr);
+	futex_key_for(mm,addr,op,&key);
+	b=futex_bucket_for(&key);
 	spinlock_lock(&b->lock);
 	if((l=list_first(b->waiters)))do{
 		futex_waiter*w=container_of(l,futex_waiter,node);
-		if(w->mm!=mm||w->addr!=addr||w->woken)continue;
+		if(!futex_key_equal(&w->key,&key)||w->woken)continue;
 		w->woken=true;
 		if(wait_queue_wake_one(&w->wait)>0)woken++;
 		if(woken>=count)break;
@@ -151,9 +196,9 @@ static intn_t sys_futex(
 	if(unlikely(!(mm=task_current()?task_current()->mm:NULL)))return -EFAULT;
 	switch(op&FUTEX_CMD_MASK){
 		case FUTEX_WAIT:
-			return futex_wait_word(mm,uaddr,(int32_t)val,timeout);
+			return futex_wait_word(mm,uaddr,(int32_t)val,timeout,op);
 		case FUTEX_WAKE:
-			return futex_wake_word(mm,uaddr,(int)val);
+			return futex_wake_word(mm,uaddr,(int)val,op);
 		default:
 			return -ENOSYS;
 	}
@@ -175,7 +220,7 @@ void futex_task_exit(task*t){
 	if(unlikely(!t||!t->mm||(addr=t->clear_child_tid)==0))return;
 	t->clear_child_tid=0;
 	if(mm_copy_to_user(t->mm,addr,&zero,sizeof(zero))!=0)return;
-	(void)futex_wake_word(t->mm,addr,1);
+	(void)futex_wake_word(t->mm,addr,1,0);
 }
 
 REGISTER_SYSCALL(futex,SYS_futex,"futex",sys_futex);
