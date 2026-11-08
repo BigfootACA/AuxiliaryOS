@@ -86,7 +86,7 @@ struct exec_image{
 	bool set_uid,set_gid;
 	uid_t uid;
 	gid_t gid;
-	bool kifs_image;
+	uint64_t kifs_ino;
 	bool role_secure;
 };
 

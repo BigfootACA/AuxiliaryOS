@@ -44,6 +44,7 @@ void task_creds_copy(task*child,const task*parent){
 	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
 	child->aux_role = parent->aux_role;
+	child->aux_role_image = parent->aux_role_image;
 	strlcpy(child->aux_role_unit, parent->aux_role_unit, sizeof(child->aux_role_unit));
 	child->aux_role_pending = parent->aux_role_pending;
 	child->aux_role_grant_admin = parent->aux_role_grant_admin;
@@ -55,6 +56,7 @@ void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_a
 	if (!t)
 		return;
 	t->aux_role = role;
+	t->aux_role_image = 0;
 	t->aux_role_pending = false;
 	t->aux_role_grant_admin = role == AUX_ROLE_SERVICE && grant_admin;
 	strlcpy(t->aux_role_unit, role == AUX_ROLE_SERVICE && unit ? unit : "",

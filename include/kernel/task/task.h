@@ -388,6 +388,7 @@ struct task{
 	 */
 	uint8_t aux_role;
 	uint8_t aux_role_pending;
+	uint64_t aux_role_image;
 	char aux_role_unit[64];
 	bool aux_role_grant_admin;
 	uint32_t ngroups;

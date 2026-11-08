@@ -190,6 +190,7 @@ intn_t task_clone(
 	task_creds_copy(child,parent);
 	if (flags & CLONE_NEWUSER) {
 		child->aux_role = AUX_ROLE_NONE;
+		child->aux_role_image = 0;
 		child->aux_role_pending = false;
 		child->aux_role_grant_admin = false;
 		child->aux_role_unit[0] = 0;

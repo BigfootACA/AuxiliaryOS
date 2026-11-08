@@ -7,6 +7,7 @@
 #include<sys/auxv.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 
 static int role_probe(int argc, char **argv)
 {
@@ -27,7 +28,19 @@ static int role_probe(int argc, char **argv)
 		char *exec_argv[] = {"role-probe", argv[2], argv[3], NULL, NULL};
 		extern char **environ;
 
-		if (!strcmp(argv[1], "--admin") || !strcmp(argv[1], "--admin-drop") ||
+		if (!strcmp(argv[1], "--exec-other")) {
+			char *other[] = {"ktests", "--role-probe", "direct", NULL};
+			execve("/bin/ktests", other, environ);
+			return 1;
+		} else if (!strcmp(argv[1], "--fork-exec")) {
+			int status;
+			pid_t child = fork();
+			if (child < 0)
+				return 1;
+			if (child > 0)
+				return waitpid(child, &status, 0) == child &&
+					WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+		} else if (!strcmp(argv[1], "--admin") || !strcmp(argv[1], "--admin-drop") ||
 			!strcmp(argv[1],"--pending-admin-drop")) {
 			if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
 				return 1;

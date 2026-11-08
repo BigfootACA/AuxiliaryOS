@@ -9,12 +9,12 @@ static int exec_role_validate(task *t, const exec_image *image)
 {
 	if (!t)
 		return EINVAL;
-	if (t->aux_role_pending == AUX_ROLE_SERVICE && !image->kifs_image)
+	if (t->aux_role_pending == AUX_ROLE_SERVICE && !image->kifs_ino)
 		return EPERM;
 	return 0;
 }
 
-static void exec_role_install(task *t)
+static void exec_role_install(task *t, const exec_image *image)
 {
 	uint8_t role;
 
@@ -26,6 +26,7 @@ static void exec_role_install(task *t)
 	role = t->aux_role_pending;
 	if (role) {
 		t->aux_role = role;
+		t->aux_role_image = role == AUX_ROLE_MANAGER ? image->kifs_ino : 0;
 		t->aux_role_pending = AUX_ROLE_NONE;
 		if (role != AUX_ROLE_SERVICE)
 			t->aux_role_unit[0] = 0;
@@ -33,13 +34,13 @@ static void exec_role_install(task *t)
 			t->aux_role_grant_admin = false;
 		return;
 	}
-	if (t->aux_role == AUX_ROLE_ADMIN)
+	if (t->aux_role == AUX_ROLE_MANAGER && image->kifs_ino &&
+		t->aux_role_image == image->kifs_ino)
 		return;
-	if (t->aux_role == AUX_ROLE_SERVICE || t->aux_role == AUX_ROLE_MANAGER) {
-		t->aux_role = AUX_ROLE_NONE;
-		t->aux_role_unit[0] = 0;
-		t->aux_role_grant_admin = false;
-	}
+	t->aux_role = AUX_ROLE_NONE;
+	t->aux_role_image = 0;
+	t->aux_role_unit[0] = 0;
+	t->aux_role_grant_admin = false;
 }
 
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){
@@ -250,7 +251,7 @@ int user_task_entry(void*arg){
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
-	exec_role_install(t);
+	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	t->mm=mm;
 	old_environ=t->environ;
@@ -344,7 +345,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	// the new image runs with the ids it is given, now that the others are gone
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image);
-	exec_role_install(t);
+	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	old=t->mm;
 	t->mm=mm;
