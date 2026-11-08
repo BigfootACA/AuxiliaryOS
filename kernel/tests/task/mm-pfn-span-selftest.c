@@ -32,6 +32,7 @@ static void compare_span(uintn_t pfn,size_t limit){
 	check(matches,"every metadata pointer agrees with the independent scalar lookup");
 }
 
+#if WORD_SIZE==8
 static void q8b_metadata_plan(void){
 	static const mm_page_boot_range ranges[]={
 		{.base=0x0080000000ULL,.size=0x0037300000ULL},
@@ -122,6 +123,7 @@ static void q8b_runtime_metadata_plan(void){
 		"Q8B runtime sparse metadata saves the exact dense-map difference"
 	);
 }
+#endif
 
 static void inventory_batch(void){
 	page*allocated=alloc_pages_flags(3,0);
@@ -197,8 +199,10 @@ static void hotplug_chunks(void){
 
 static int pfn_span_selftest(void){
 	passed=failed=0;
+#if WORD_SIZE==8
 	q8b_metadata_plan();
 	q8b_runtime_metadata_plan();
+#endif
 	/* mem_map names the first extent; the span walker covers every boot extent. */
 	if(!check(mem_map&&mem_map_start_pfn<mem_map_end_pfn,"the live boot metadata array exists"))return EIO;
 	size_t dense_bytes=(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
