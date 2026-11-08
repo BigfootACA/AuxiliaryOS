@@ -325,6 +325,58 @@ void test_user_fault_paths(void){
 		mm_unref(mm);
 	}
 	if(mm)mm_unref(mm);
+	if(current){
+		mm_struct*none=mm_new();
+		if(!none||mm_map_area(
+			none,base,PAGE_SIZE,0,VM_PRIVATE|VM_ANON,NULL,0
+		)!=0){
+			check(false,"create a PROT_NONE mapping for user fault checks");
+		}else{
+			mm_struct*previous=current->mm;
+			current->mm=mm_ref(none);
+			fi=(fault_info){.addr=base,.kind=FAULT_TRANSLATION,.user=true};
+			bool handled_none=mm_user_fault(&fi);
+			bool populated=none->mapped_pages!=0;
+			current->mm=previous;
+			check(!handled_none&&!populated,
+				"a PROT_NONE read fault is refused without population");
+		}
+		if(none)mm_unref(none);
+		mm_struct *write_only = mm_new();
+		mm_struct *previous;
+		intn_t mapped;
+		bool handled_write_only;
+
+		if (!write_only) {
+			check(false, "create an anonymous write-only mapping for read faults");
+		} else {
+			previous = current->mm;
+			current->mm = mm_ref(write_only);
+
+			mapped = syscall_dispatch(
+				SYS_mmap, base, PAGE_SIZE, PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0
+			);
+			if (mapped == (intn_t)base) {
+				fi = (fault_info) {
+					.addr = base,
+					.kind = FAULT_TRANSLATION,
+					.user = true,
+				};
+				handled_write_only = mm_user_fault(&fi);
+				check(
+					handled_write_only && write_only->mapped_pages == 1,
+					"mmap(PROT_WRITE) read faults populate an anonymous mapping"
+				);
+			} else {
+				check(false, "map anonymous write-only memory for read faults");
+			}
+
+			current->mm = previous;
+			mm_unref(write_only);
+			mm_unref(write_only);
+		}
+	}
 }
 
 void test_vma_area_lock_lifetime(void){

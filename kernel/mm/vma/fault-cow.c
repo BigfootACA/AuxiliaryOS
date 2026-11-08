@@ -569,6 +569,9 @@ bool mm_user_fault(fault_info*fi){
 		// a write to a region that is not writable is a real access violation
 		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
 		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
+		if (fi->kind == FAULT_TRANSLATION && !fi->write && !fi->exec &&
+		    !area_has_permissions(a, VM_READ))
+			goto out;
 		if(fi->kind==FAULT_TRANSLATION&&
 			file_fault_read_needed(a,mm_swap_contains(mm,fi->addr))&&
 			!read.prepared){
