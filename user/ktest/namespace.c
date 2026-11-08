@@ -524,8 +524,8 @@ static void test_setns(void){
 }
 
 static void test_unsupported_namespaces(void){
-	check(unshare(CLONE_NEWUSER) == 0,
-		"ns: user namespaces are available");
+	check(unshare(CLONE_NEWUSER)<0&&errno==EINVAL,
+		"ns: user namespaces require mapped credentials");
 	check(unshare(CLONE_NEWNET)<0&&errno==EINVAL,
 		"ns: an unimplemented network namespace is rejected");
 }

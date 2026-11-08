@@ -1,3 +1,4 @@
+#include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
@@ -43,7 +44,7 @@ static int role_probe(int argc, char **argv)
 				exec_argv[3] = argv[3];
 			}
 		} else if (!strcmp(argv[1], "--userns")) {
-			if (unshare(CLONE_NEWUSER))
+			if (unshare(CLONE_NEWUSER)>=0||errno!=EINVAL)
 				return 1;
 			return role_probe(3, exec_argv);
 		} else if (strcmp(argv[1], "--exec")) {

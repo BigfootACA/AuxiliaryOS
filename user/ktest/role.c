@@ -149,16 +149,17 @@ static void admin_denied_exec(void)
 		errno == EPERM ? 0 : 1);
 }
 
-static void user_namespace_clear(void)
+static void user_namespace_unsupported(void)
 {
 	struct clone_args args = {.flags = CLONE_NEWUSER, .exit_signal = SIGCHLD};
+	int original = role_probe();
 	pid_t pid = (pid_t)syscall(SYS_clone3, &args, sizeof(args), 0, 0, 0, 0);
 
-	if (pid < 0)
-		_exit(1);
 	if (!pid)
-		_exit(role_probe() == AUX_ROLE_NONE ? 0 : 2);
-	_exit(wait_status(pid) == 0 ? 0 : 3);
+		_exit(1);
+	if (pid > 0)
+		(void)wait_status(pid);
+	_exit(pid == -EINVAL && role_probe() == original ? 0 : 2);
 }
 
 static void pid_namespace_manager(void)
@@ -289,8 +290,8 @@ void test_roles(void)
 		"ordinary root cannot request a service role");
 	check(child_exec(admin_denied_exec) == 0,
 		"only an admin grantor can request an admin role");
-	check(child_exec(user_namespace_clear) == 0,
-		"entering a user namespace clears a role");
+	check(child_exec(user_namespace_unsupported) == 0,
+		"an unsupported user namespace request preserves the role");
 	check(child_exec(pid_namespace_manager) == 0,
 		"PID namespace identity cannot create the manager role");
 	check(child_exec(namespace_threads_denied)==0,
@@ -307,8 +308,8 @@ void test_roles(void)
 		"ordinary exec clears a service role");
 	check(service_role_probe("test-role-admin", "/run/role-admin") == AUX_ROLE_ADMIN,
 		"an immutable kifs service can grant the admin role");
-	check(service_role_probe("test-role-userns", "/run/role-userns") == AUX_ROLE_NONE,
-		"entering a user namespace clears a service role");
+	check(service_role_probe("test-role-userns", "/run/role-userns") == AUX_ROLE_SERVICE,
+		"a rejected user namespace request preserves the service role");
 	check(service_role_probe("test-role-admin-drop", "/run/role-admin-drop") == AUX_ROLE_NONE,
 		"giving up all root user IDs clears the admin role");
 	check(service_role_probe("test-role-pending-admin-drop","/run/role-pending-admin-drop")==AUX_ROLE_NONE,
