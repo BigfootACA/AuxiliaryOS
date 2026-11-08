@@ -1,4 +1,5 @@
 #include "unix-private.h"
+#include<kernel/task/perm.h>
 
 void unix_endpoint_put(unix_endpoint*endpoint){
 	list*l;
@@ -155,6 +156,7 @@ unix_endpoint*unix_registry_lookup(const unix_name*name,int*error){
 		file_unref(base);
 		base=NULL;
 		if(r)goto done;
+		if((r=file_permission(node,PERM_WRITE)))goto done;
 		if(node->type!=FILE_SOCKET){
 			r=ECONNREFUSED;
 			goto done;

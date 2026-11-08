@@ -59,6 +59,7 @@
 #include<syscall.h>
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
+#include"access.h"
 
 extern char**environ;
 #ifndef CLOCK_MONOTONIC_RAW
@@ -12007,7 +12008,7 @@ int main(int argc,char**argv){
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);
 		for(char*name=strtok_r(list,",",&save);name;name=strtok_r(NULL,",",&save)){
-			bool known=false;
+			bool known=ktest_access_run(name);
 			for(size_t i=0;i<sizeof(groups)/sizeof(*groups);i++){
 				const char*alias=groups[i].name;
 				if(!strcmp(alias,"ktools-sysfs-errors"))alias="ktools-errors";
@@ -12162,6 +12163,7 @@ int main(int argc,char**argv){
 	test_security_p0_priv();
 	test_security_p0_ptrace();
 	test_security_p0_net();
+	ktest_access_run(NULL);
 	test_fsperm();
 	test_procctl();
 	test_cgroup();
