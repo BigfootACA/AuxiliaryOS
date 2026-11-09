@@ -12,7 +12,10 @@ void sunxi_musb_gadget_flush_locked(sunxi_musb*musb){
 	sunxi_musb_writeb(musb,SUNXI_MUSB_TXFUNCADDR,0);
 }
 
-void sunxi_musb_gadget_interrupt(sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx,uint16_t intrrx){
+void sunxi_musb_gadget_interrupt(
+	sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx,uint16_t intrrx,
+	uint64_t generation
+){
 	sunxi_musb_request*done=NULL,*tail=NULL;
 	usb_speed reset_speed=USB_SPEED_UNKNOWN;
 	unsigned callbacks=0;
@@ -20,7 +23,7 @@ void sunxi_musb_gadget_interrupt(sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx
 	if(unlikely(!musb))return;
 	if(intrusb&MUSB_INTR_DISCONNECT){
 		flags=spinlock_lock_irqsave(&musb->lock);
-		if(musb->gadget_active){
+		if(sunxi_musb_gadget_generation_current(musb,generation)){
 			musb->gadget_event_blocked=true;
 			sunxi_musb_detach_all_locked(musb,ESHUTDOWN,&done,&tail);
 			sunxi_musb_ep0_abort_locked(musb,SUNXI_MUSB_EP0_DISCONNECTED);
@@ -31,7 +34,7 @@ void sunxi_musb_gadget_interrupt(sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx
 	}
 	if(intrusb&MUSB_INTR_RESET){
 		flags=spinlock_lock_irqsave(&musb->lock);
-		if(musb->gadget_active){
+		if(sunxi_musb_gadget_generation_current(musb,generation)){
 			musb->gadget_event_blocked=true;
 			sunxi_musb_detach_all_locked(musb,ECONNRESET,&done,&tail);
 			sunxi_musb_select(musb,0);
@@ -50,9 +53,10 @@ void sunxi_musb_gadget_interrupt(sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx
 		spinlock_unlock_irqrestore(&musb->lock,flags);
 	}
 	if((intrtx&BIT(0))&&!(intrusb&MUSB_INTR_RESET))
-		sunxi_musb_ep0_interrupt(musb);
+		sunxi_musb_ep0_interrupt(musb,generation);
 	flags=spinlock_lock_irqsave(&musb->lock);
-	if(musb->gadget_active&&!musb->gadget_event_blocked){
+	if(sunxi_musb_gadget_generation_current(musb,generation)&&
+	   !musb->gadget_event_blocked){
 		for(unsigned i=0;i<musb->gadget_ep_count;i++){
 			sunxi_musb_ep*ep=&musb->gadget_eps[i];
 			if(ep->direction_in){
@@ -92,6 +96,7 @@ int sunxi_musb_gadget_activate(sunxi_musb*musb){
 		spinlock_unlock_irqrestore(&musb->lock,flags);
 		return 0;
 	}
+	musb->gadget_generation++;
 	musb->gadget_active=true;
 	musb->gadget_event_blocked=false;
 	sunxi_musb_gadget_flush_locked(musb);
@@ -123,6 +128,10 @@ int sunxi_musb_gadget_deactivate(sunxi_musb*musb,int status){
 	flags=spinlock_lock_irqsave(&musb->lock);
 	if(musb->gadget_active){
 		musb->gadget_event_blocked=true;
+		musb->gadget_generation++;
+		musb->pending_gadget_usb=0;
+		musb->pending_gadget_tx=0;
+		musb->pending_gadget_rx=0;
 		sunxi_musb_writeb(musb,SUNXI_MUSB_INTRUSBE,0);
 		sunxi_musb_writew(musb,SUNXI_MUSB_INTRTXE,0);
 		sunxi_musb_writew(musb,SUNXI_MUSB_INTRRXE,0);

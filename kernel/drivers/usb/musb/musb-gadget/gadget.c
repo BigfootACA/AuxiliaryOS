@@ -339,7 +339,7 @@ out:
 	sunxi_musb_ep0_start_status(musb);
 }
 
-void sunxi_musb_ep0_interrupt(sunxi_musb*musb){
+void sunxi_musb_ep0_interrupt(sunxi_musb*musb,uint64_t role_generation){
 	sunxi_musb_request*done=NULL,*tail=NULL;
 	usb_ctrlrequest setup;
 	uint16_t csr,count=0;
@@ -347,7 +347,8 @@ void sunxi_musb_ep0_interrupt(sunxi_musb*musb){
 	uintn_t flags;
 	bool delayed_cancel=false,dispatch=false,delayed_complete=false,lost_reset=false,status_complete=false;
 	flags=spinlock_lock_irqsave(&musb->lock);
-	if(!musb->gadget_active||musb->gadget_event_blocked){
+	if(!sunxi_musb_gadget_generation_current(musb,role_generation)||
+	   musb->gadget_event_blocked){
 		spinlock_unlock_irqrestore(&musb->lock,flags);
 		return;
 	}

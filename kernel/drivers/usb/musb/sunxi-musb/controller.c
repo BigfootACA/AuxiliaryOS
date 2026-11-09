@@ -217,21 +217,21 @@ int sunxi_musb_wait_irq(sunxi_musb*musb,usb_urb*urb,uint16_t tx,uint16_t rx,unsi
 	}
 }
 
-static bool sunxi_musb_irq(unsigned irq,void*arg){
+static irq_thread_ret sunxi_musb_irq(unsigned irq,void*arg){
 	sunxi_musb*musb=arg;
 	uint16_t tx,rx,raw_tx,raw_rx,mask;
 	uint8_t usb;
 	uintn_t flags;
 	bool host,gadget;
 	(void)irq;
-	if(unlikely(!musb||!musb->base||!musb->cfg))return false;
+	if(unlikely(!musb||!musb->base||!musb->cfg))return IRQ_THREAD_NONE;
 	usb=sunxi_musb_readb(musb,SUNXI_MUSB_INTRUSB);
 	raw_tx=sunxi_musb_readw(musb,SUNXI_MUSB_INTRTX);
 	raw_rx=sunxi_musb_readw(musb,SUNXI_MUSB_INTRRX);
 	mask=(uint16_t)((1U<<musb->cfg->num_eps)-1U);
 	tx=raw_tx&mask;
 	rx=raw_rx&mask;
-	if(!usb&&!raw_tx&&!raw_rx)return false;
+	if(!usb&&!raw_tx&&!raw_rx)return IRQ_THREAD_NONE;
 	if(usb)sunxi_musb_writeb(musb,SUNXI_MUSB_INTRUSB,usb);
 	if(raw_tx)sunxi_musb_writew(musb,SUNXI_MUSB_INTRTX,raw_tx);
 	if(raw_rx)sunxi_musb_writew(musb,SUNXI_MUSB_INTRRX,raw_rx);
@@ -243,40 +243,63 @@ static bool sunxi_musb_irq(unsigned irq,void*arg){
 		musb->pending_tx|=tx;
 		musb->pending_rx|=rx;
 	}
+	if(gadget){
+		if(musb->pending_gadget_generation!=musb->gadget_generation){
+			musb->pending_gadget_usb=0;
+			musb->pending_gadget_tx=0;
+			musb->pending_gadget_rx=0;
+		}
+		musb->pending_gadget_generation=musb->gadget_generation;
+		musb->pending_gadget_usb|=usb;
+		musb->pending_gadget_tx|=tx;
+		musb->pending_gadget_rx|=rx;
+	}
 	spinlock_unlock_irqrestore(&musb->lock,flags);
 	if(host){
 		sunxi_musb_host_interrupt(musb,usb,tx,rx);
 		if(musb->hcd_registered)usb_hcd_notify_event(&musb->hcd,false);
-	}else if(gadget)sunxi_musb_gadget_interrupt(musb,usb,tx,rx);
-	return true;
+		return IRQ_THREAD_HANDLED;
+	}
+	return gadget?IRQ_THREAD_WAKE:IRQ_THREAD_HANDLED;
+}
+
+static void sunxi_musb_gadget_irq_thread(unsigned irq,void*arg){
+	sunxi_musb*musb=arg;
+	uint16_t tx,rx;
+	uint8_t usb;
+	uint64_t generation;
+	uintn_t flags;
+	(void)irq;
+	flags=spinlock_lock_irqsave(&musb->lock);
+	usb=musb->pending_gadget_usb;
+	tx=musb->pending_gadget_tx;
+	rx=musb->pending_gadget_rx;
+	generation=musb->pending_gadget_generation;
+	musb->pending_gadget_usb=0;
+	musb->pending_gadget_tx=0;
+	musb->pending_gadget_rx=0;
+	spinlock_unlock_irqrestore(&musb->lock,flags);
+	if(usb||tx||rx)sunxi_musb_gadget_interrupt(musb,usb,tx,rx,generation);
 }
 
 int sunxi_musb_irq_register(sunxi_musb*musb){
-	int cleanup,r;
+	int r;
 	if(unlikely(!musb||!musb->dev))RET(EINVAL);
 	if((r=of_irq_get(&musb->dev->of,0,&musb->irq,&musb->irq_type))!=0)
 		return r;
-	if((r=irq_register(musb->irq,sunxi_musb_irq,musb,musb->dev->id))!=0)
-		return r;
+	if(musb->irq_type!=IRQ_TYPE_NONE&&
+	   (r=irq_set_type(musb->irq,musb->irq_type))!=0)return r;
+	musb->irq_thread=irq_request_threaded(musb->irq,sunxi_musb_irq,
+		sunxi_musb_gadget_irq_thread,musb,musb->dev->id,TASK_PRIORITY_DEFAULT);
+	if(!musb->irq_thread)return errno?:ENOMEM;
 	musb->irq_registered=true;
-	if(musb->irq_type!=IRQ_TYPE_NONE&&(r=irq_set_type(musb->irq,musb->irq_type))!=0){
-		cleanup=irq_unregister_handler(musb->irq,sunxi_musb_irq,musb);
-		if(cleanup)return cleanup;
-		musb->irq_registered=false;
-		return r;
-	}
-	irq_enable(musb->irq);
 	return 0;
 }
 
 int sunxi_musb_irq_release(sunxi_musb*musb){
-	int r;
 	if(!musb||!musb->irq_registered)return 0;
-	irq_disable(musb->irq);
-	if((r=irq_unregister_handler(musb->irq,sunxi_musb_irq,musb))!=0){
-		irq_enable(musb->irq);
-		return r;
-	}
+	irq_free_threaded(musb->irq_thread);
+	musb->irq_thread=NULL;
 	musb->irq_registered=false;
 	return 0;
 }

@@ -55,7 +55,7 @@ extern void sunxi_musb_ep0_finish_status_locked(sunxi_musb*musb,sunxi_musb_reque
 extern void sunxi_musb_ep0_kick_out_locked(sunxi_musb*musb,sunxi_musb_request**done,sunxi_musb_request**tail);
 extern void sunxi_musb_ep0_start_status(sunxi_musb*musb);
 extern void sunxi_musb_ep0_stall_locked(sunxi_musb*musb);
-extern void sunxi_musb_ep0_interrupt(sunxi_musb*musb);
+extern void sunxi_musb_ep0_interrupt(sunxi_musb*musb,uint64_t role_generation);
 extern void sunxi_musb_tx_interrupt_locked(sunxi_musb_ep*ep,sunxi_musb_request**done,sunxi_musb_request**tail);
 
 #endif

@@ -15,6 +15,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/soc/phy.h>
 #include<kernel/usb/usb.h>
 #include<kernel/soc/clock.h>
@@ -231,6 +232,12 @@ struct sunxi_musb{
 	uint16_t pending_tx;
 	uint16_t pending_rx;
 	uint8_t pending_usb;
+	uint16_t pending_gadget_tx;
+	uint16_t pending_gadget_rx;
+	uint8_t pending_gadget_usb;
+	uint64_t gadget_generation;
+	uint64_t pending_gadget_generation;
+	irq_thread*irq_thread;
 	bool irq_registered;
 	bool resources_ready;
 	bool dynamic_role;
@@ -277,6 +284,12 @@ struct sunxi_musb{
 	bool ep0_dataend_pending;
 };
 
+static inline bool sunxi_musb_gadget_generation_current(
+	const sunxi_musb*musb,uint64_t generation
+){
+	return musb&&musb->gadget_active&&musb->gadget_generation==generation;
+}
+
 static inline sunxi_musb_request*sunxi_musb_request_from_usb(
 	usb_request*request
 ){
@@ -307,7 +320,10 @@ extern int sunxi_musb_gadget_register(sunxi_musb*musb);
 extern int sunxi_musb_gadget_unregister(sunxi_musb*musb);
 extern int sunxi_musb_gadget_activate(sunxi_musb*musb);
 extern int sunxi_musb_gadget_deactivate(sunxi_musb*musb,int status);
-extern void sunxi_musb_gadget_interrupt(sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx,uint16_t intrrx);
+extern void sunxi_musb_gadget_interrupt(
+	sunxi_musb*musb,uint8_t intrusb,uint16_t intrtx,uint16_t intrrx,
+	uint64_t generation
+);
 
 extern int sunxi_musb_host_activate(sunxi_musb*musb);
 extern int sunxi_musb_host_deactivate(sunxi_musb*musb);
