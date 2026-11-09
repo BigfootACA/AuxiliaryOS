@@ -141,7 +141,7 @@ user-so-ldflags := \
 	-Wl,-Bsymbolic-functions \
 	-Wl,--no-undefined
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
-user-so-ldflags += -fno-lto
+user-so-ldflags += $(call clang-only,-fno-lto)
 endif
 
 ifeq ($(ARCH),arm)

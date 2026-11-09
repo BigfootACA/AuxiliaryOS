@@ -28,6 +28,7 @@
 #include<kernel/soc/qcom/llcc.h>
 #include<kernel/task/wait-event.h>
 #include<platform.h>
+#include"qcom-llcc-io.h"
 
 #define LLCC_EDAC_TRP_SYN_REGS             6U
 #define LLCC_EDAC_DRP_SYN_REGS             8U
@@ -95,30 +96,6 @@ struct qcom_llcc_edac{
 	bool irq_configured;
 	bool stopping;
 };
-
-static bool llcc_edac_region_has(const llcc_mmio_region*region,size_t offset,size_t length){
-	return region&&region->base&&offset<=region->size&&
-		length<=region->size-offset;
-}
-
-static int llcc_edac_read(const llcc_mmio_region*region,size_t offset,uint32_t*value){
-	if(unlikely(!value||!llcc_edac_region_has(region,offset,sizeof(*value))))
-		return ERANGE;
-	*value=mmio_read32(region->base+offset);
-	return 0;
-}
-
-static int llcc_edac_write(const llcc_mmio_region*region,size_t offset,uint32_t value){
-	if(unlikely(!llcc_edac_region_has(region,offset,sizeof(value))))return ERANGE;
-	mmio_write32(region->base+offset,value);
-	return 0;
-}
-
-static int llcc_edac_update(const llcc_mmio_region*region,size_t offset,uint32_t mask,uint32_t value){
-	uint32_t old;
-	CHKRET(llcc_edac_read(region,offset,&old));
-	return llcc_edac_write(region,offset,(old&~mask)|(value&mask));
-}
 
 static int llcc_edac_validate(qcom_llcc_edac*edac){
 	const llcc_edac_reg_offset*o=edac->offsets;

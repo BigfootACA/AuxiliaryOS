@@ -40,6 +40,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-sid-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-pcie-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-boot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sm8550-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-llcc-edac-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpm-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-selftest.c.o
@@ -182,12 +183,8 @@ qcom_iommu_dt_fixtures := msm8916-mainline msm8916-downstream \
 qcom_iommu_dt_fixture_objects := \
 	$(addprefix $(O)/kernel/tests/drivers/qcom-iommu-fixtures/,$(addsuffix .dtb.o,\
 	$(qcom_iommu_dt_fixtures)))
-qcom_iommu_dt_rules := $(lastword $(MAKEFILE_LIST))
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-iommu-dt-selftest.c.o
 target-kernel-tests-drivers += $(qcom_iommu_dt_fixture_objects)
-$(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb.o: \
-		$(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb $(qcom_iommu_dt_rules)
-	@cd $(@D) && $(OBJCOPY) $(BINARY_OBJCOPY_FLAGS) $(notdir $<) $(notdir $@)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/uhci-selftest.c.o

@@ -643,6 +643,7 @@ run_backtrace_case(){
 run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
 	local args="loglevel=6 panic=1 panic_early_test"
+	local reset_marker='no reboot handler ran, requesting an architecture reset'
 	local boot_args
 	register_case "early-panic"
 	group_runs_case "early-panic"||return 0
@@ -657,12 +658,32 @@ run_early_panic_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	if ! timeout 30 "$QEMU" "${MACHINE[@]}" -smp 1 \
+	# A fixed boot deadline kills QEMU under load before the architecture
+	# reset fallback can print. Follow log progress instead; only a stalled
+	# log or a successful boot is a failure.
+	"$QEMU" "${MACHINE[@]}" -smp 1 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
-		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1||
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1 &
+	local panic_pid=$! panic_size last_size=-1 stalled=0
+	while kill -0 "$panic_pid" 2>/dev/null;do
+		grep -aq "$reset_marker" "$log" 2>/dev/null&&break
+		grep -aq 'kernel boot completed' "$log" 2>/dev/null&&break
+		panic_size=$(stat -c %s "$log" 2>/dev/null||echo 0)
+		if [ "$panic_size" = "$last_size" ];then
+			stalled=$((stalled+1))
+		else
+			last_size=$panic_size
+			stalled=0
+		fi
+		[ "$stalled" -ge 150 ]&&break
+		sleep 0.2
+	done
+	kill -0 "$panic_pid" 2>/dev/null&&kill -TERM "$panic_pid" 2>/dev/null
+	wait "$panic_pid" 2>/dev/null
+	if
 	! grep -aq 'PANIC: deliberate early panic test' "$log"||
 	! grep -aq 'no clocksource, reboot in 1 seconds on the architecture counter' "$log"||
-	! grep -aq 'no reboot handler ran, requesting an architecture reset' "$log"||
+		! grep -aq "$reset_marker" "$log"||
 	grep -aq 'kernel boot completed' "$log";then
 		echo "FAIL early-panic: the raw counter or PSCI reset fallback did not run"
 		FAILURES=$((FAILURES+1))
