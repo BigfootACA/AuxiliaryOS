@@ -20,7 +20,7 @@ class Desktop:
     def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
                  initrd="initramfs.cpio", memory=512, smp=2):
         self.output = output
-        self.sockets = Path(tempfile.mkdtemp(prefix="desktop-", dir=output))
+        self.sockets = Path(tempfile.mkdtemp(prefix="desktop-", dir="/tmp"))
         self.serial = None
         self.qmp = None
         self.process = None
