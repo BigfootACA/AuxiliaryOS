@@ -201,22 +201,19 @@ int window_method_manager_claim(window_request*request){
 	window_client*client=request->client;
 	window_device*windowdev=client->device;
 	uintn_t flags;
-	int r;
+	int r=0;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(windowdev->manager&&windowdev->manager!=client)r=EBUSY;
-	else{
-		windowdev->manager=client;
-		client->manager=true;
-		r=0;
-	}
+	if(client->closing||client->closed||!client->listed)r=EBADF;
+	else if(windowdev->manager&&windowdev->manager!=client)r=EBUSY;
+	else windowdev->manager=client,client->manager=true;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(!r)r=display_scanout_claim(windowdev->display,client,"compositor");
-	if(r){
-		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-		if(windowdev->manager==client)windowdev->manager=NULL,client->manager=false;
-		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-		return r;
-	}
+	if(r)return r;
+	r=display_scanout_claim(windowdev->display,client,"compositor");
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!r&&(windowdev->manager!=client||client->closing))r=EBADF;
+	if(r&&windowdev->manager==client)windowdev->manager=NULL,client->manager=false;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(r){display_scanout_release(windowdev->display,client);return r;}
 	window_manager_reply_status(request);
 	return 0;
 }
