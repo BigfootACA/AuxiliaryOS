@@ -69,6 +69,41 @@ typedef struct clock_test_shared{
 	unsigned disables;
 }clock_test_shared;
 
+typedef struct clock_test_enable_failure{
+	clk_hw hw;
+	unsigned attempts;
+	unsigned disables;
+	int disable_error;
+	bool enabled;
+}clock_test_enable_failure;
+
+static int clock_test_enable_failure_enable(clk_hw*hw){
+	clock_test_enable_failure*state=hw->private;
+	if(!state->attempts++)return EIO;
+	state->enabled=true;
+	return 0;
+}
+
+static int clock_test_enable_failure_quiesced(clk_hw*hw,bool*quiesced){
+	(void)hw;
+	*quiesced=false;
+	return 0;
+}
+
+static int clock_test_enable_failure_disable(clk_hw*hw){
+	clock_test_enable_failure*state=hw->private;
+	state->disables++;
+	if(state->disable_error)return state->disable_error;
+	state->enabled=false;
+	return 0;
+}
+
+static const clk_ops clock_test_enable_failure_ops={
+	.enable=clock_test_enable_failure_enable,
+	.is_quiesced=clock_test_enable_failure_quiesced,
+	.disable_checked=clock_test_enable_failure_disable,
+};
+
 static int clock_test_shared_quiesced(clk_hw*hw,bool*quiesced){
 	(void)hw;
 	*quiesced=false;
@@ -483,7 +518,7 @@ static int clock_late_parent_selftest(void)
 	return failed;
 }
 
-static void clock_selftest(void){
+static int clock_selftest(void){
 	int failed = clock_late_parent_selftest();
 	failed += clock_checked_disable_callback();
 	failed += clock_checked_disable_race();
@@ -566,14 +601,38 @@ static void clock_selftest(void){
 	check(shared_first.prepare_count==1&&shared.disables==disables);
 	clk_unprepare(&shared_first);
 	check(!shared.hw.prepare_count&&!shared.hw.enable_count);
+	clock_test_enable_failure failed_enable={
+		.hw={.name="test-enable-failure",.ops=&clock_test_enable_failure_ops},
+	};
+	clk failed_handle={.hw=&failed_enable.hw},live_handle={.hw=&failed_enable.hw};
+	failed_enable.hw.private=&failed_enable;
+	failed_enable.disable_error=ETIMEDOUT;
+	check(clk_prepare_enable(&failed_handle)==EIO&&failed_handle.enable_failed);
+	check(clk_disable_unprepare_checked(&failed_handle)==ETIMEDOUT&&
+		failed_handle.enable_failed&&!failed_enable.hw.enable_count&&
+		failed_enable.disables==1);
+	failed_enable.disable_error=0;
+	check(!clk_disable_unprepare_checked(&failed_handle)&&!failed_handle.enable_failed&&
+		failed_enable.disables==2);
+	failed_enable.attempts=0;
+	failed_enable.disables=0;
+	check(clk_prepare_enable(&failed_handle)==EIO&&failed_handle.enable_failed);
+	check(clk_prepare_enable(&live_handle)==0&&failed_enable.enabled&&
+		failed_enable.hw.enable_count==1);
+	check(clk_disable_unprepare_checked(&failed_handle)==0&&
+		!failed_handle.enable_failed&&failed_enable.enabled&&
+		failed_enable.hw.enable_count==1&&!failed_enable.disables);
+	check(clk_disable_unprepare_checked(&live_handle)==0&&
+		!failed_enable.enabled&&!failed_enable.hw.enable_count&&
+		failed_enable.disables==1);
 	if(failed)log_error("%d clock self-tests failed",failed);
 	else log_info("all clock self-tests passed");
 	#undef check
+	return failed?EIO:0;
 }
 
 static int clock_selftest_entry(void){
-	clock_selftest();
-	return 0;
+	return clock_selftest();
 }
 
 REGISTER_DRIVER_SELFTEST(clock,"clock","clock self test",clock_selftest_entry,SELFTEST_DEFAULT);

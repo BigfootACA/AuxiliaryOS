@@ -473,6 +473,38 @@ out:
 	return r;
 }
 
+static int hw_failed_enable_cleanup_checked(clk_hw*hw){
+	bool quiet=true;
+	task*current;
+	int r=0;
+	if(!hw)return 0;
+	current=task_current();
+	for(;;){
+		if((r=hw_transition_wait(hw))!=0)return r;
+		spinlock_lock(&clock_lock);
+		if(hw->transition_pending){
+			spinlock_unlock(&clock_lock);
+			continue;
+		}
+		if(hw->enable_count){
+			spinlock_unlock(&clock_lock);
+			return 0;
+		}
+		hw_transition_begin_locked(hw,current,false);
+		spinlock_unlock(&clock_lock);
+		break;
+	}
+	if(!hw->ops||!hw->ops->disable_checked||!hw->ops->is_quiesced)goto out;
+	r=hw->ops->is_quiesced(hw,&quiet);
+	if(r||quiet)goto out;
+	r=hw->ops->disable_checked(hw);
+out:
+	spinlock_lock(&clock_lock);
+	hw_transition_end_locked(hw);
+	spinlock_unlock(&clock_lock);
+	return r;
+}
+
 int clk_disable_unprepare_checked(clk*clock){
 	int r;
 	bool owned,failed,prepared;
@@ -482,7 +514,16 @@ int clk_disable_unprepare_checked(clk*clock){
 	failed=clock->enable_failed;
 	prepared=clock->prepare_count!=0;
 	spinlock_unlock(&clock_lock);
-	if(!owned&&!failed)return 0;
+	if(failed&&!owned){
+		r=hw_failed_enable_cleanup_checked(clock->hw);
+		if(r)return r;
+		spinlock_lock(&clock_lock);
+		clock->enable_failed=false;
+		spinlock_unlock(&clock_lock);
+		if(prepared)clk_unprepare(clock);
+		return 0;
+	}
+	if(!owned)return 0;
 	r=hw_disable_checked_transition(clock->hw);
 	if(r)return r;
 	spinlock_lock(&clock_lock);
