@@ -202,6 +202,7 @@ static int pmic_arb_probe(device*dev){
 	fdt tree;
 	uint32_t value;
 	int node;
+	int probe_error;
 	int r;
 	if(unlikely(!dev||(arb=dev->data)==NULL||(tree=of_node_get_fdt(&dev->of))==NULL))RET(EINVAL);
 	dev_info(dev,"SPMI arbiter probe enter");
@@ -259,14 +260,15 @@ static int pmic_arb_probe(device*dev){
 	dev_info(dev,"Qualcomm SPMI PMIC arbiter %s with %u bus(es)",pmic_arb_revision_name(arb->revision),arb->bus_count);
 	return 0;
 fail:
+	probe_error=r;
 	while(arb->bus_count){
 		if((r=pmic_arb_bus_cleanup(&arb->buses[arb->bus_count-1U]))!=0){
 			dev->remove_pending=true;
-			return r;
+			return pmic_arb_probe_rollback_error(probe_error,r);
 		}
 		arb->bus_count--;
 	}
-	return r;
+	return pmic_arb_probe_rollback_error(probe_error,0);
 }
 
 static int pmic_arb_remove(device*dev){

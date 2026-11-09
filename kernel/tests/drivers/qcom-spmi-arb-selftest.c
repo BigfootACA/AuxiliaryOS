@@ -138,6 +138,11 @@ static int arb_version_test(void){
 	return failed?EIO:0;
 }
 
+static int arb_probe_rollback_test(void){
+	return pmic_arb_probe_rollback_error(EINVAL,0)==EINVAL&&
+		pmic_arb_probe_rollback_error(EINVAL,EBUSY)==EBUSY?0:EIO;
+}
+
 static int arb_status_round(arb_case*f,uint32_t status,int expected){
 	uint8_t value=0;
 	arb_set_status(f,0,status);
@@ -572,6 +577,7 @@ out:
 static int qcom_spmi_arb_test(void){
 	int r;
 	if((r=arb_version_test()))return r;
+	if((r=arb_probe_rollback_test()))return r;
 	if((r=arb_status_test()))return r;
 	if((r=arb_irq_test()))return r;
 	if((r=arb_dual_bus_test()))return r;

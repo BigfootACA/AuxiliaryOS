@@ -27,6 +27,10 @@
 #include<kernel/soc/spmi.h>
 #include<platform.h>
 
+static inline int pmic_arb_probe_rollback_error(int probe_error,int cleanup_error){
+	return cleanup_error?cleanup_error:probe_error;
+}
+
 #define PMIC_ARB_VERSION                 0x0000U
 #define PMIC_ARB_VERSION_V2_MIN          0x20010000U
 #define PMIC_ARB_VERSION_V3_MIN          0x30000000U
