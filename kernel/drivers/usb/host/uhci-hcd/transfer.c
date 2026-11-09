@@ -128,7 +128,7 @@ static int uhci_build_control(uhci_controller*uhci,usb_urb*urb,uhci_bounce*bounc
 	uhci_fill_td(
 		&transfer->tds[index],uhci_td_dma(transfer,index+1U),status,
 		uhci_token(urb,UHCI_TOKEN_SETUP,0,0,sizeof(urb->setup_packet)),
-		transfer->dma+(dma_addr_t)((uint8_t*)&transfer->tds[transfer->td_count]-(uint8_t*)transfer->block)
+		uhci_setup_packet_dma(transfer)
 	);
 	index++;
 	while(remaining){
@@ -144,7 +144,7 @@ static int uhci_build_control(uhci_controller*uhci,usb_urb*urb,uhci_bounce*bounc
 	}
 	pid=pid==UHCI_TOKEN_IN?UHCI_TOKEN_OUT:UHCI_TOKEN_IN;
 	uhci_fill_td(&transfer->tds[index],0,status|UHCI_TD_IOC,uhci_token(urb,pid,0,1,0),0);
-	memcpy((uint8_t*)transfer->block+transfer->block_size,&urb->setup_packet,sizeof(urb->setup_packet));
+	memcpy(uhci_setup_packet_cpu(transfer),&urb->setup_packet,sizeof(urb->setup_packet));
 	return 0;
 }
 

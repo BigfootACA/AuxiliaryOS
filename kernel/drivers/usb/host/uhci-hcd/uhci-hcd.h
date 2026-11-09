@@ -118,6 +118,15 @@ typedef struct uhci_transfer{
 	bool linked;
 }uhci_transfer;
 
+static inline void*uhci_setup_packet_cpu(uhci_transfer*transfer){
+	return (uint8_t*)transfer->block+transfer->block_size-sizeof(usb_ctrlrequest);
+}
+
+static inline dma_addr_t uhci_setup_packet_dma(uhci_transfer*transfer){
+	return transfer->dma+(dma_addr_t)((uint8_t*)uhci_setup_packet_cpu(transfer)-
+		(uint8_t*)transfer->block);
+}
+
 extern uint8_t uhci_readb(uhci_controller*uhci,unsigned offset);
 extern uint16_t uhci_readw(uhci_controller*uhci,unsigned offset);
 extern uint32_t uhci_readl(uhci_controller*uhci,unsigned offset);

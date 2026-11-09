@@ -187,6 +187,7 @@ $(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb.o: \
 	@cd $(@D) && $(OBJCOPY) $(BINARY_OBJCOPY_FLAGS) $(notdir $<) $(notdir $@)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/uhci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crypto-hash-selftest.c.o
