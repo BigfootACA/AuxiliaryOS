@@ -92,6 +92,26 @@ REGISTER_CPU_FEATURE(el3){
 	.name="ARM64 Exception Level 3 (EL3)",
 };
 
+REGISTER_CPU_FEATURE(spectre_v2){
+	.id="spectre-v2",
+	.name="ARM64 Spectre-v2 mitigation",
+};
+
+REGISTER_CPU_FEATURE(bhb_mitigation){
+	.id="bhb-mitigation",
+	.name="ARM64 Branch History Buffer mitigation",
+};
+
+REGISTER_CPU_FEATURE(ssbd){
+	.id="ssbd",
+	.name="ARM64 Speculative Store Bypass Disable",
+};
+
+REGISTER_CPU_FEATURE(kpti){
+	.id="kpti",
+	.name="ARM64 Kernel Page Table Isolation",
+};
+
 static void check_fp(id_aa64pfr0_fp fp){
 	switch(fp){
 		case ID_AA64PFR0_FP_WITH_FP16:
