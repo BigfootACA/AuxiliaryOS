@@ -392,7 +392,7 @@ void window_client_close(window_client*client){
 	client->listed=false;
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(released)display_scanout_release(windowdev->display,client);
+	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	/* From the bus going this does not wait, and either way frees the watch. */
 	ipcbus_kwatch_cancel(client->watch);
