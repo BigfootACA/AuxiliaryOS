@@ -14,7 +14,8 @@
 #include<efi/protocols/loaded_image.h>
 
 #define NET_FRAME_MAX 2048U
-#define NET_WAIT_MS 10000U
+#define NET_POLL_MS 10000U
+#define NET_WATCHDOG_MS 120000U
 
 static uint16_t NET_UDP_PORT;
 static uint16_t NET_TCP_PORT;
@@ -77,13 +78,22 @@ static bool require(bool condition,const char*message){
 }
 
 static bool wait_event(efi_event event,const char*message){
-	for(unsigned i=0;i<NET_WAIT_MS/10;i++){
-		efi_status status=bs->check_event(event);
-		if(status==EFI_SUCCESS)return true;
-		if(status!=EFI_NOT_READY)return require(false,message);
-		bs->stall(10000);
+	efi_event watchdog=NULL;
+	if(!require(bs->create_event(EVT_TIMER,TPL_APPLICATION,NULL,NULL,&watchdog)==EFI_SUCCESS,
+		"create a completion watchdog"))return false;
+	efi_status status=bs->set_timer(watchdog,timer_relative,NET_WATCHDOG_MS*10000ULL);
+	if(status!=EFI_SUCCESS){
+		bs->close_event(watchdog);
+		return require(false,"arm the completion watchdog");
 	}
-	return require(false,message);
+	efi_event events[2]={event,watchdog};
+	uintn_t index=0;
+	status=bs->wait_for_event(ARRAY_SIZE(events),events,&index);
+	bs->set_timer(watchdog,timer_cancel,0);
+	bs->close_event(watchdog);
+	if(status!=EFI_SUCCESS)return require(false,message);
+	if(index!=0)return require(false,"completion watchdog expired");
+	return true;
 }
 
 static bool create_event(efi_event*event,const char*message){
@@ -226,7 +236,7 @@ static bool snp_live_arp(net_interface*nic){
 		}
 		if(!require(recycled,"SNP GetStatus reports the transmit buffer as recycled"))
 			return false;
-		for(unsigned attempt=0;attempt<NET_WAIT_MS/10;attempt++){
+		for(unsigned attempt=0;attempt<NET_POLL_MS/10;attempt++){
 			uintn_t header=0,size=1;
 			efi_mac_address receive_source,receive_destination;
 			uint16_t protocol=0;
@@ -1026,7 +1036,7 @@ static efi_handle find_vlan_handle(uint16_t vlan_id){
 static bool test_vlan(net_interface*nic){
 	if(!require(nic->vlan->set(nic->vlan,7,3)==EFI_SUCCESS,"VlanConfig creates a VLAN child"))return false;
 	efi_handle vlan_handle=NULL;
-	for(unsigned attempt=0;attempt<NET_WAIT_MS/10&&!vlan_handle;attempt++){
+	for(unsigned attempt=0;attempt<NET_POLL_MS/10&&!vlan_handle;attempt++){
 		vlan_handle=find_vlan_handle(7);
 		if(!vlan_handle)bs->stall(10000);
 	}
@@ -1048,7 +1058,7 @@ static bool test_vlan(net_interface*nic){
 	if(!require(bs->free_pool(entries)==EFI_SUCCESS&&valid,"VlanConfig preserves ID and priority"))return false;
 	if(!require(nic->vlan->remove(nic->vlan,7)==EFI_SUCCESS,"VlanConfig removes the VLAN child"))return false;
 	bool gone=false;
-	for(unsigned attempt=0;attempt<NET_WAIT_MS/10&&!gone;attempt++){
+	for(unsigned attempt=0;attempt<NET_POLL_MS/10&&!gone;attempt++){
 		gone=!find_vlan_handle(7);
 		if(!gone)bs->stall(10000);
 	}
