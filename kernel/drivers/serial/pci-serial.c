@@ -30,6 +30,7 @@
 #include<kernel/tty/tty.h>
 #include<platform.h>
 #include"ring.h"
+#include"pci-serial-internal.h"
 
 #define PCI_SERIAL_VENDOR          0x1b36U
 #define PCI_SERIAL_DEVICE          0x0002U
@@ -423,16 +424,24 @@ static void pci_serial_free_backend(device*backend){
 	free(backend);
 }
 
+static int pci_serial_unregister_backend(device*backend){
+	return pci_serial_release_unregistered(
+		backend,device_unregister,pci_serial_free_backend);
+}
+
 static unsigned pci_serial_port_count(const struct pci_device_id*id){
 	return id&&(id->driver_data<=PCI_SERIAL_MAX_PORTS)?
 		(unsigned)id->driver_data:0;
 }
+
+static int pci_serial_quiesce(pci_dev*pdev);
 
 static int pci_serial_probe(
 	pci_dev*pdev,const struct pci_device_id*id
 ){
 	pci_serial_controller*controller;
 	unsigned count=pci_serial_port_count(id);
+	bool retained=false;
 	int vector,r;
 	if(unlikely(!pdev||!count||
 		!(pdev->resource[PCI_SERIAL_BAR].flags&PCI_RESOURCE_IO)||
@@ -463,8 +472,11 @@ static int pci_serial_probe(
 			goto backends;
 		}
 		if((r=driver_call_probe(backend))!=0){
-			(void)device_unregister(backend);
-			pci_serial_free_backend(backend);
+			int cleanup=pci_serial_unregister_backend(backend);
+			if(cleanup){
+				controller->ports[index]=port,controller->backends[index]=backend;
+				goto backends;
+			}
 			goto backends;
 		}
 		controller->ports[index]=port,controller->backends[index]=backend;
@@ -481,9 +493,20 @@ static int pci_serial_probe(
 	return 0;
 backends:
 	for(unsigned index=0;index<count;index++)if(controller->backends[index]){
-		(void)device_unregister(controller->backends[index]);
-		pci_serial_free_backend(controller->backends[index]);
+		int cleanup=pci_serial_unregister_backend(controller->backends[index]);
+		if(cleanup){
+			dev_warn(controller->backends[index],
+				"serial backend retained after failed removal: %s",
+				strerror(cleanup));
+			retained=true;
+			continue;
+		}
 		controller->backends[index]=NULL,controller->ports[index]=NULL;
+	}
+	if(retained){
+		pci_set_drvdata(pdev,controller);
+		(void)pci_serial_quiesce(pdev);
+		return 0;
 	}
 	irq_disable(controller->irq);
 	(void)irq_unregister_handler(controller->irq,pci_serial_irq,controller);
@@ -505,7 +528,7 @@ static int pci_serial_quiesce(pci_dev*pdev){
 	for(unsigned index=0;index<controller->count;index++){
 		pci_serial_port*port=controller->ports[index];
 		if(port){
-			(void)pci_serial_tx_drain(port->dev);
+			__atomic_store_n(&port->active,false,__ATOMIC_RELEASE);
 			pci_serial_write(port,UART_IER,0);
 			wait_queue_wake_all(&port->rx_event);
 		}
@@ -522,8 +545,12 @@ static void pci_serial_remove(pci_dev*pdev){
 		controller->irq_registered=false;
 	}
 	for(unsigned index=0;index<controller->count;index++)if(controller->backends[index]){
-		(void)device_unregister(controller->backends[index]);
-		pci_serial_free_backend(controller->backends[index]);
+		int r=pci_serial_unregister_backend(controller->backends[index]);
+		if(r){
+			dev_warn(controller->backends[index],
+				"serial backend retained after failed removal: %s",strerror(r));
+			return;
+		}
 		controller->backends[index]=NULL,controller->ports[index]=NULL;
 	}
 	if(controller->vectors_allocated)pci_free_irq_vectors(pdev);
