@@ -861,12 +861,15 @@ static int qcom_dsi_host_transfer_common(display_mipi_dsi_host *host, uint8_t ch
 			r = -EBUSY;
 			goto out;
 		}
-		/* The second physical controller triggers the common write once. */
-		if (d->dev->res->real < peer->dev->res->real) {
+		/* Native panels call both hosts; downstream panels only call one. */
+		if (!d->downstream && d->dev->res->real < peer->dev->res->real) {
 			r = (int)tx_len;
 			goto out;
 		}
-		r = dsi_submit_pair(peer, d, channel, type, tx, tx_len, low_power);
+		if (d->dev->res->real < peer->dev->res->real)
+			r = dsi_submit_pair(d, peer, channel, type, tx, tx_len, low_power);
+		else
+			r = dsi_submit_pair(peer, d, channel, type, tx, tx_len, low_power);
 		r = r ? -r : (int)tx_len;
 	} else if (rx_len) {
 		r = dsi_read_message(d, channel, type, tx, tx_len, rx, rx_len, low_power);
