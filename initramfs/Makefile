@@ -186,6 +186,11 @@ endif
 	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@
 
+ifeq ($(TEST_FIXTURES),1)
+# Keep the immutable test inventory in sync with the test archive.
+$(O)/test-initramfs.cpio: $(O)/kernel.kern
+endif
+
 $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@[ ! -d $(TEST_INITRAMFS_DIR) ]||chmod -R u+w $(TEST_INITRAMFS_DIR)
