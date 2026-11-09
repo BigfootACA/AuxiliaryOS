@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<arch/arm64/platform.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
@@ -70,6 +71,7 @@ static bool policy_call_preserves_argument(void){
 
 static int policy_apply_cpu(void*context){
 	cpu*c=context;
+	uintn_t flags=irq_save();
 	policy_boot_ok[c->index]=policy_sample(&policy_boot[c->index])&&
 		(policy_boot[c->index].cpu&UINT64_C(0xff00ffffff))==
 		(c->cpu_id&UINT64_C(0xff00ffffff));
@@ -81,6 +83,7 @@ static int policy_apply_cpu(void*context){
 	arm64_register_policy_sample sample={0};
 	policy_reset_ok[c->index]=policy_sample(&sample);
 	__atomic_store_n(&policy_sample_done[c->index],true,__ATOMIC_RELEASE);
+	irq_restore(flags);
 	return 0;
 }
 
@@ -103,9 +106,14 @@ static int run(void){
 	}
 	log_info("ARM64 register policy CPUs: %u/%u online",online,present);
 	check(present&&online==present,"every discovered CPU is online");
+	uintn_t flags=irq_save();
+	cpu*current=cpu_get_current();
+	if(current)policy_apply_cpu(current);
+	irq_restore(flags);
+	if(!check(current!=NULL,"the test runs on a known CPU"))return EIO;
 	for(size_t i=0;i<ARM64_REGISTER_POLICY_SAMPLE_COUNT;i++){
 		cpu*c=cpus_virt_map[i];
-		if(!c||c->status!=CPU_RUNNING)continue;
+		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		bool queued=false;
 		uint64_t deadline=timer_read_milliseconds()+ARM64_REGISTER_POLICY_TEST_WAIT_MS;
 		while(!queued&&timer_read_milliseconds()<deadline){
