@@ -69,7 +69,7 @@ static int zlib_decode_header(compressor_stream*s,compressor_io*io,
 	zlib_context*c=s->format_ctx;
 	uint8_t byte;
 	int r;
-	c->header_need=2;
+	if(!c->header_len)c->header_need=2;
 	while(c->header_len<c->header_need){
 		if(!compressor_take_input(s,io,&byte)){
 			*step=COMPRESSOR_STEP_INPUT;
