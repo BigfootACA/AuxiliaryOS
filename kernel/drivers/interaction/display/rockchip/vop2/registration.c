@@ -57,6 +57,7 @@ static int rockchip_vop2_probe(device*dev){
 		p->vop=vop;
 		p->vp_id=i;
 		p->window_base=variant->window_base[i];
+		vop2_plane_init_mappings(p);
 		p->plane=(display_plane){
 			.dev=dev,
 			.name=vop2_plane_names[i],
@@ -68,6 +69,7 @@ static int rockchip_vop2_probe(device*dev){
 		if((r=display_plane_register(&vop->pipeline,&p->plane))!=0)goto fail;
 		vp->vop=vop;
 		vp->id=i;
+		completion_init(&vp->hold_done,"vop2-hold");
 		vp->dclk=clk_get(dev,vop2_dclk_names[i]);
 		if(!vp->dclk){
 			r=errno?:EPROBE_DEFER;
@@ -123,7 +125,7 @@ static int rockchip_vop2_remove(device*dev){
 	spinlock_unlock_irqrestore(&vop->pipeline.lock,flags);
 	if(r)return r;
 	for(unsigned i=0;i<vop->variant->nr_vps;i++)
-		if(vop->vps[i].crtc.enabled)return EBUSY;
+		if(vop->vps[i].crtc.enabled||(vop->vps[i].clock_on&&!vop->vps[i].stopped))return EBUSY;
 	if(vop->irq_enabled){
 		irq_disable(vop->irq);
 		vop->irq_enabled=false;

@@ -23,6 +23,8 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/task/sync.h>
 #include"../rockchip.h"
 
 #define VOP2_MAX_VPS 4U
@@ -87,6 +89,7 @@
 #define VOP2_DSP_IF_CFG_DONE          BIT(28)
 #define VOP2_AUTO_GATING              BIT(31)
 #define VOP2_INT_FS_FIELD             BIT(5)
+#define VOP2_INT_DSP_HOLD_VALID       BIT(6)
 
 #define VOP2_GENMASK(high,low) ((uint32_t)BITMASK_SHIFT((high)-(low)+1U,(low)))
 #define VOP2_FIELD_PREP(mask,value) ((((uint32_t)(value))<<__builtin_ctz((uint32_t)(mask)))&(uint32_t)(mask))
@@ -109,14 +112,20 @@ typedef struct rockchip_vop2_variant{
 
 typedef struct rockchip_vop2 rockchip_vop2;
 
+typedef struct vop2_dma_frame{
+	struct vop2_dma_frame*next;
+	dma_addr_t dma[VOP2_MAX_REGIONS];
+	size_t size[VOP2_MAX_REGIONS],count;
+	uint64_t retire_after;
+}vop2_dma_frame;
+
 typedef struct rockchip_vop2_plane{
 	display_plane plane;
 	rockchip_vop2*vop;
 	unsigned vp_id;
 	uint32_t window_base;
-	dma_addr_t active_dma[VOP2_MAX_REGIONS];
-	size_t active_size[VOP2_MAX_REGIONS];
-	size_t active_count;
+	vop2_dma_frame*active,*retired;
+	work_struct retire_work;
 }rockchip_vop2_plane;
 
 typedef struct rockchip_vop2_vp{
@@ -127,6 +136,10 @@ typedef struct rockchip_vop2_vp{
 	rockchip_display_output_if output;
 	unsigned output_port;
 	unsigned id;
+	uint64_t frame;
+	completion hold_done;
+	bool stopped;
+	bool stopping;
 	bool clock_on;
 }rockchip_vop2_vp;
 
@@ -150,6 +163,8 @@ extern rockchip_vop2*active_vop2;
 extern const display_plane_ops vop2_plane_ops;
 extern const display_crtc_ops vop2_crtc_ops;
 extern void vop2_plane_release_mappings(rockchip_vop2_plane*plane);
+extern void vop2_plane_init_mappings(rockchip_vop2_plane*plane);
+extern void vop2_plane_retire_locked(rockchip_vop2_plane*plane);
 extern bool vop2_irq(unsigned irq,void*arg);
 extern void vop2_setup_overlay(rockchip_vop2*vop);
 extern void vop2_put_clocks(rockchip_vop2*vop);

@@ -2,6 +2,7 @@
 
 #define TAG "rockchip-vop2"
 #include"rockchip-vop2.h"
+#include<stdlib.h>
 
 static bool vop2_regions_overlap(const display_layer_info*a,const display_layer_info*b){
 	uint64_t ar=(uint64_t)a->state.x+a->width;
@@ -39,19 +40,54 @@ static int vop2_plane_check(
 	return 0;
 }
 
+static void vop2_frame_free(rockchip_vop2_plane*p,vop2_dma_frame*frame){
+	for(size_t i=0;i<frame->count;i++)
+		dma_unmap_single(p->vop->dev,frame->dma[i],frame->size[i],DMA_TO_DEVICE);
+	free(frame);
+}
+
+static void vop2_retire_work(work_struct*work){
+	rockchip_vop2_plane*p=container_of(work,rockchip_vop2_plane,retire_work);
+	rockchip_vop2_vp*vp=&p->vop->vps[p->vp_id];
+	vop2_dma_frame*ready=NULL,**entry;
+	uintn_t flags=spinlock_lock_irqsave(&p->vop->reg_lock);
+	for(entry=&p->retired;*entry;){
+		vop2_dma_frame*frame=*entry;
+		if(!vp->stopped&&frame->retire_after>vp->frame){entry=&frame->next;continue;}
+		*entry=frame->next;frame->next=ready;ready=frame;
+	}
+	spinlock_unlock_irqrestore(&p->vop->reg_lock,flags);
+	while(ready){vop2_dma_frame*frame=ready;ready=frame->next;vop2_frame_free(p,frame);}
+}
+
+void vop2_plane_init_mappings(rockchip_vop2_plane*p){
+	INIT_WORK(&p->retire_work,vop2_retire_work);
+}
+
+/* reg_lock also serializes CFG_DONE and the frame-start IRQ. */
+void vop2_plane_retire_locked(rockchip_vop2_plane*p){
+	if(!p->active)return;
+	/* One FS may already be pending when CFG_DONE is written. */
+	p->active->retire_after=p->vop->vps[p->vp_id].frame+2;
+	p->active->next=p->retired;p->retired=p->active;p->active=NULL;
+}
+
+/* Only after IRQ synchronization and clock shutdown (or a quiescent test). */
 void vop2_plane_release_mappings(rockchip_vop2_plane*p){
 	if(!p||!p->vop)return;
-	for(size_t i=0;i<p->active_count;i++)
-		dma_unmap_single(p->vop->dev,p->active_dma[i],p->active_size[i],DMA_TO_DEVICE);
-	p->active_count=0;
+	if(p->retire_work.func)(void)cancel_work_sync(&p->retire_work);
+	if(p->active)vop2_frame_free(p,p->active),p->active=NULL;
+	while(p->retired){
+		vop2_dma_frame*frame=p->retired;p->retired=frame->next;
+		vop2_frame_free(p,frame);
+	}
 }
 
 static int vop2_plane_commit(
 	display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count
 ){
 	rockchip_vop2_plane*p=plane?plane->private:NULL;
-	dma_addr_t mapped[VOP2_MAX_REGIONS];
-	size_t mapped_size[VOP2_MAX_REGIONS];
+	vop2_dma_frame*frame;
 	size_t used=0;
 	size_t region=0;
 	uint32_t base;
@@ -60,17 +96,18 @@ static int vop2_plane_commit(
 	int r;
 	if(unlikely(!p||!p->vop))RET(EINVAL);
 	if((r=vop2_plane_check(plane,crtc,mode,layers,count))!=0)return r;
+	if(!(frame=zalloc(sizeof(*frame))))RET(ENOMEM);
 	for(size_t i=0;i<count;i++){
 		const display_layer_info*info=&layers[i].info;
 		if(!info->state.visible)continue;
-		mapped[used]=dma_map_single(p->vop->dev,(void*)layers[i].buffer,info->buffer_size,DMA_TO_DEVICE);
-		mapped_size[used]=info->buffer_size;
-		if(mapped[used]==UINT64_MAX){
+		frame->dma[used]=dma_map_single(p->vop->dev,(void*)layers[i].buffer,info->buffer_size,DMA_TO_DEVICE);
+		frame->size[used]=info->buffer_size;
+		if(frame->dma[used]==UINT64_MAX){
 			r=ENOMEM;
 			goto fail;
 		}
-		if(mapped[used]>UINT32_MAX){
-			dma_unmap_single(p->vop->dev,mapped[used],mapped_size[used],DMA_TO_DEVICE);
+		if(frame->dma[used]>UINT32_MAX){
+			dma_unmap_single(p->vop->dev,frame->dma[used],frame->size[used],DMA_TO_DEVICE);
 			r=EOVERFLOW;
 			goto fail;
 		}
@@ -93,7 +130,7 @@ static int vop2_plane_commit(
 		if(!info->state.visible)continue;
 		size=((uint32_t)info->height-1U)<<16|((uint32_t)info->width-1U);
 		pos=(uint32_t)info->state.y<<16|(uint32_t)info->state.x;
-		vop2_write(p->vop,base+VOP2_SMART_REGION_MST(region),(uint32_t)mapped[region]);
+		vop2_write(p->vop,base+VOP2_SMART_REGION_MST(region),(uint32_t)frame->dma[region]);
 		vop2_write(p->vop,base+VOP2_SMART_REGION_VIR(region),(uint32_t)(info->stride/4U));
 		vop2_write(p->vop,base+VOP2_SMART_REGION_ACT(region),size);
 		vop2_write(p->vop,base+VOP2_SMART_REGION_DSP(region),size);
@@ -103,18 +140,13 @@ static int vop2_plane_commit(
 		vop2_write(p->vop,base+VOP2_SMART_REGION_CTRL(region),BIT(0));
 		region++;
 	}
+	vop2_plane_retire_locked(p);
+	frame->count=used;p->active=frame;
 	vop2_cfg_done(p->vop,p->vp_id);
 	spinlock_unlock_irqrestore(&p->vop->reg_lock,flags);
-	vop2_plane_release_mappings(p);
-	for(size_t i=0;i<used;i++){
-		p->active_dma[i]=mapped[i];
-		p->active_size[i]=mapped_size[i];
-	}
-	p->active_count=used;
 	return 0;
 fail:
-	while(used--)
-		dma_unmap_single(p->vop->dev,mapped[used],mapped_size[used],DMA_TO_DEVICE);
+	frame->count=used;vop2_frame_free(p,frame);
 	return r;
 }
 
@@ -125,13 +157,23 @@ static void vop2_plane_disable(display_plane*plane,display_crtc*crtc){
 	if(!p||!p->vop)return;
 	flags=spinlock_lock_irqsave(&p->vop->reg_lock);
 	for(size_t i=0;i<VOP2_MAX_REGIONS;i++)vop2_write(p->vop,p->window_base+VOP2_SMART_REGION_CTRL(i),0);
+	vop2_plane_retire_locked(p);
 	vop2_cfg_done(p->vop,p->vp_id);
 	spinlock_unlock_irqrestore(&p->vop->reg_lock,flags);
-	vop2_plane_release_mappings(p);
+}
+
+static int vop2_plane_disable_checked(display_plane*plane,display_crtc*crtc){
+	rockchip_vop2_plane*p=plane?plane->private:NULL;
+	if(!p||!p->vop)return EINVAL;
+	rockchip_vop2_vp*vp=&p->vop->vps[p->vp_id];
+	if(vp->clock_on&&!vp->stopped)return EBUSY;
+	vop2_plane_disable(plane,crtc);
+	return 0;
 }
 
 const display_plane_ops vop2_plane_ops={
 	.check=vop2_plane_check,
 	.commit=vop2_plane_commit,
 	.disable=vop2_plane_disable,
+	.disable_checked=vop2_plane_disable_checked,
 };

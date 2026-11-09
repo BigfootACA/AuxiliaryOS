@@ -191,6 +191,7 @@ $(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb.o: \
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/uhci-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_DISPLAY_ROCKCHIP),$(O)/kernel/tests/drivers/rockchip-vop2-dma-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crypto-hash-selftest.c.o

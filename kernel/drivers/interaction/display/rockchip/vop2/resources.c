@@ -14,7 +14,17 @@ bool vop2_irq(unsigned irq,void*arg){
 		uint32_t status=vop2_read(vop,VOP2_VP_INT_STATUS(i));
 		if(!status)continue;
 		vop2_write(vop,VOP2_VP_INT_CLR(i),status<<16|status);
-		if(status&VOP2_INT_FS_FIELD)display_crtc_handle_vblank(&vop->vps[i].crtc);
+		rockchip_vop2_vp*vp=&vop->vps[i];
+		if((status&VOP2_INT_DSP_HOLD_VALID)&&vp->stopping){
+			vp->stopped=true;
+			vp->stopping=false;
+			complete(&vp->hold_done);
+		}
+		if(status&VOP2_INT_FS_FIELD){
+			if(!(vop2_read(vop,VOP2_REG_CFG_DONE)&BIT(i)))vp->frame++;
+			display_crtc_handle_vblank(&vp->crtc);
+		}
+		if(vop->planes[i].retired)(void)queue_work(system_wq,&vop->planes[i].retire_work);
 		handled=true;
 	}
 	spinlock_unlock_irqrestore(&vop->reg_lock,flags);
@@ -51,7 +61,6 @@ void vop2_put_clocks(rockchip_vop2*vop){
 	if(!vop)return;
 	for(unsigned i=0;i<VOP2_MAX_VPS;i++){
 		rockchip_vop2_vp*vp=&vop->vps[i];
-		vop2_plane_release_mappings(&vop->planes[i]);
 		if(vp->clock_on&&vp->dclk){
 			clk_disable_unprepare(vp->dclk);
 			vp->clock_on=false;
@@ -66,6 +75,7 @@ void vop2_put_clocks(rockchip_vop2*vop){
 		clk_disable_unprepare(vop->aclk);
 		vop->clocks_on=false;
 	}
+	for(unsigned i=0;i<VOP2_MAX_VPS;i++)vop2_plane_release_mappings(&vop->planes[i]);
 	if(vop->hclk){
 		clk_put(vop->hclk);
 		vop->hclk=NULL;

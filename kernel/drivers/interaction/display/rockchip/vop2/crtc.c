@@ -209,6 +209,9 @@ static int vop2_crtc_enable(display_crtc*crtc,const display_timing*mode){
 	vop2_write(vop,VOP2_VP_LINE_FLAG(vp->id),vact_end<<16|vact_end);
 	vop2_write(vop,VOP2_VP_INT_CLR(vp->id),VOP2_INT_FS_FIELD<<16|VOP2_INT_FS_FIELD);
 	vop2_write(vop,VOP2_VP_INT_EN(vp->id),VOP2_INT_FS_FIELD<<16|VOP2_INT_FS_FIELD);
+	vp->stopped=false;vp->stopping=false;
+	vop2_write(vop,VOP2_VP_INT_EN(vp->id),VOP2_INT_DSP_HOLD_VALID<<16);
+	vop2_write(vop,VOP2_VP_INT_CLR(vp->id),VOP2_INT_DSP_HOLD_VALID<<16|VOP2_INT_DSP_HOLD_VALID);
 	vop2_write(vop,VOP2_VP_BASE(vp->id)+VOP2_VP_DSP_CTRL,ctrl);
 	vop2_cfg_done(vop,vp->id);
 	spinlock_unlock_irqrestore(&vop->reg_lock,flags);
@@ -216,19 +219,35 @@ static int vop2_crtc_enable(display_crtc*crtc,const display_timing*mode){
 	return 0;
 }
 
-static void vop2_crtc_disable(display_crtc*crtc){
+static int vop2_crtc_disable(display_crtc*crtc){
 	rockchip_vop2_vp*vp=crtc?crtc->private:NULL;
 	uintn_t flags;
-	if(!vp)return;
+	bool stopped;
+	if(!vp)return EINVAL;
+	completion_reinit(&vp->hold_done);
 	flags=spinlock_lock_irqsave(&vp->vop->reg_lock);
-	vop2_write(vp->vop,VOP2_VP_INT_EN(vp->id),VOP2_INT_FS_FIELD<<16);
+	stopped=vp->stopped;
+	vp->stopping=!stopped;
+	vop2_write(vp->vop,VOP2_VP_INT_CLR(vp->id),VOP2_INT_DSP_HOLD_VALID<<16|VOP2_INT_DSP_HOLD_VALID);
+	vop2_write(vp->vop,VOP2_VP_INT_EN(vp->id),VOP2_INT_DSP_HOLD_VALID<<16|VOP2_INT_DSP_HOLD_VALID);
+	vop2_plane_retire_locked(&vp->vop->planes[vp->id]);
 	vop2_write(vp->vop,VOP2_VP_BASE(vp->id)+VOP2_VP_DSP_CTRL,VOP2_DSP_STANDBY);
 	vop2_cfg_done(vp->vop,vp->id);
+	if(stopped&&vp->vop->planes[vp->id].retired)
+		(void)queue_work(system_wq,&vp->vop->planes[vp->id].retire_work);
+	spinlock_unlock_irqrestore(&vp->vop->reg_lock,flags);
+	if(vp->clock_on&&!stopped&&wait_for_completion_timeout(&vp->hold_done,100)){
+		log_warn("VOP2 VP%u standby unconfirmed; retaining clock and DMA mappings",vp->id);
+		return ETIMEDOUT;
+	}
+	flags=spinlock_lock_irqsave(&vp->vop->reg_lock);
+	vop2_write(vp->vop,VOP2_VP_INT_EN(vp->id),(VOP2_INT_FS_FIELD|VOP2_INT_DSP_HOLD_VALID)<<16);
 	spinlock_unlock_irqrestore(&vp->vop->reg_lock,flags);
 	if(vp->clock_on){
 		clk_disable_unprepare(vp->dclk);
 		vp->clock_on=false;
 	}
+	return 0;
 }
 
 static int vop2_crtc_flush(display_crtc*crtc){
@@ -244,6 +263,6 @@ static int vop2_crtc_flush(display_crtc*crtc){
 const display_crtc_ops vop2_crtc_ops={
 	.mode_valid=vop2_mode_valid,
 	.atomic_enable=vop2_crtc_enable,
-	.atomic_disable=vop2_crtc_disable,
+	.atomic_disable_checked=vop2_crtc_disable,
 	.atomic_flush=vop2_crtc_flush,
 };
