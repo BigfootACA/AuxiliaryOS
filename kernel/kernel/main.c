@@ -365,6 +365,8 @@ void kernel_main(void){
 	// init system memory and mmu
 	mm_init();
 	of_tree_init_default();
+	// boot serial sources that needed the live physical map
+	boot_serial_init_late();
 
 	if(acpi_available()){
 		PANIC_IF(acpi_platform_create()!=0,"create ACPI platform devices failed: %s",strerr);

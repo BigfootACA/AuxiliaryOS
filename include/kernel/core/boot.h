@@ -16,6 +16,7 @@ extern uint64_t kernel_boot_completed_ms(void);
 /* Sleep until boot completes or timeout expires: 0 when it completed, ETIMEDOUT otherwise. */
 extern int kernel_boot_wait_completed(uint64_t timeout_ms);
 extern void boot_serial_init(void);
+extern void boot_serial_init_late(void);
 extern void boot_serial_report_probe_failure(struct device*dev,int error);
 extern bool boot_serial_console_selected(struct device*dev);
 extern int boot_serial_find_console(fdt tree,const char*selection,const char*earlycon,int*node);

@@ -15,6 +15,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
+#include<kernel/mm/inventory.h>
 #include<kernel/mm/memory.h>
 #include<platform.h>
 #include"ramoops-internal.h"
@@ -22,6 +23,10 @@
 static uint64_t ramoops_tree_data[256];
 static fdt ramoops_tree=ramoops_tree_data;
 static bool ramoops_ready;
+static struct ramoops_params ramoops_pending;
+static bool ramoops_deferred;
+/* The live map is built before the scheduler, so a static snapshot is safe. */
+static memory_map ramoops_snapshot[MEM_MAP_MAX];
 
 static int ramoops_digit(char c){
 	if(c>='0'&&c<='9')return c-'0';
@@ -89,23 +94,104 @@ static bool ramoops_overlaps(const struct ramoops_params*params,uint64_t base,ui
 		(params->mem_address<base+size&&base<params->mem_address+params->mem_size));
 }
 
-static int ramoops_reserve(const struct ramoops_params*params){
-	uint64_t base,size,at=params->mem_address,end=at+params->mem_size;
+/* A zero-length bank is an EFI transport placeholder, not RAM. */
+bool ramoops_has_fdt_ram(fdt tree){
+	uint64_t base,len;
+	for(int i=0;fdt_get_memory(tree,i,&base,&len);i++)if(len>0)return true;
+	return false;
+}
+
+/* Linux fs/pstore/ram.c takes its region from a reserved-memory node and
+ * drivers/of/fdt.c keeps such carveouts out of the ordinary memory map. A
+ * ramoops range may cover a reserved (or no-map) carveout or RAM that the
+ * caller is about to reserve itself: never MMIO, the kernel image, a hole,
+ * or pages the buddy allocator already owns. */
+static bool ramoops_ram_kind(const memory_map*item){
+	if(!item->size||!item->flags.bits.readable||!item->flags.bits.writable)return false;
+	return item->type==MEM_AVAILABLE||item->type==MEM_FIRMWARE||item->type==MEM_RESERVED;
+}
+
+int ramoops_check_ram_range(fdt tree,const memory_map*map,size_t count,
+	uint64_t base,uint64_t size
+){
+	uint64_t end,at,next,bank,len;
+	if(!tree||!base||!size||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base)return EINVAL;
+	if(size>UINT64_MAX-(PAGE_SIZE-1))return ERANGE;
+	end=base+size;
+	if(ramoops_has_fdt_ram(tree)){
+		for(at=base;at<end;){
+			next=at;
+			for(int i=0;fdt_get_memory(tree,i,&bank,&len);i++)
+				if(len>0&&bank<=at&&len<=UINT64_MAX-bank&&bank+len>next)next=bank+len;
+			if(next==at)return ENODEV;
+			at=next;
+		}
+	}
+	/* A transport-only EFI tree has no usable bank; the live map is RAM. */
+	if(!count)return 0;
+	if(!map)return EINVAL;
+	for(at=base;at<end;){
+		const memory_map*item=NULL;
+		for(size_t i=0;i<count;i++)if(
+			map[i].base<=at&&map[i].size<=UINT64_MAX-map[i].base&&
+			map[i].base+map[i].size>at
+		){item=&map[i];break;}
+		if(!item||!ramoops_ram_kind(item))return ENODEV;
+		if(item->base+item->size>=end)break;
+		at=item->base+item->size;
+	}
+	return 0;
+}
+
+static int ramoops_defer(const struct ramoops_params*params,fdt tree){
 	void*initrd=NULL;
 	size_t initrd_size=0;
+	int r;
+	if((r=ramoops_params_build(params,ramoops_tree_data,sizeof(ramoops_tree_data))))return r;
 	if(ramoops_overlaps(params,(uintptr_t)image_phy_start,(uintptr_t)kernel_end-(uintptr_t)kernel_start)||
 		(fdt_phy_address&&ramoops_overlaps(params,(uintptr_t)fdt_phy_address,fdt_totalsize(fdt_address))))return EBUSY;
 	if(fdt_get_initrd(fdt_address,&initrd,&initrd_size)&&
 		ramoops_overlaps(params,(uintptr_t)initrd,initrd_size))return EBUSY;
-	while(at<end){
-		uint64_t next=at;
-		for(int i=0;fdt_get_memory(fdt_address,i,&base,&size);i++)
-			if(base<=at&&size<=UINT64_MAX-base&&base+size>next)next=base+size;
-		if(next==at)return ENODEV;
-		at=next;
-	}
-	return mm_add_phy_mem_simple("ramoops-params",MEM_RESERVED,
-		params->mem_address,params->mem_size,MEM_FLAG_RW);
+	/* Validate FDT-described RAM now; an EFI transport tree has no usable
+	 * bank yet and is checked against the live map in mm_phy_init(). */
+	if((r=ramoops_check_ram_range(tree,NULL,0,
+		params->mem_address,params->mem_size)))return r;
+	ramoops_pending=*params;
+	ramoops_deferred=true;
+	/* The generated boot-serial source becomes usable only after the live
+	 * map has validated the deferred reservation. */
+	ramoops_ready=false;
+	return 0;
+}
+
+static int ramoops_validate_live(fdt tree,const memory_map*map,size_t count){
+	if(!ramoops_deferred)return ENOENT;
+	return ramoops_check_ram_range(tree,map,count,
+		ramoops_pending.mem_address,ramoops_pending.mem_size);
+}
+
+static void ramoops_publish(void){
+	ramoops_deferred=false;
+	ramoops_ready=true;
+}
+
+void ramoops_reserve_live(void){
+	size_t count=0;
+	struct ramoops_params params;
+	int r;
+	if(!ramoops_deferred)return;
+	params=ramoops_pending;
+	if((r=mm_inventory_copy_map(ramoops_snapshot,MEM_MAP_MAX,&count)))goto failed;
+	if((r=ramoops_validate_live(fdt_address,ramoops_snapshot,count)))goto failed;
+	if((r=mm_add_phy_mem_simple("ramoops-params",MEM_RESERVED,
+		params.mem_address,params.mem_size,MEM_FLAG_RW)))goto failed;
+	ramoops_publish();
+	log_info("reserved 0x%"FMT_H64" bytes at 0x%"FMT_H64,params.mem_size,params.mem_address);
+	return;
+failed:
+	ramoops_ready=false;
+	ramoops_deferred=false;
+	log_error("invalid ramoops parameters: %s",strerror(r));
 }
 
 static int ramoops_read_params(struct ramoops_params*params){
@@ -139,16 +225,14 @@ static void ramoops_setup_params(cmdline_argument*argument){
 	struct ramoops_params params;
 	int r;
 	(void)argument;
-	if(ramoops_ready)return;
+	if(ramoops_ready||ramoops_deferred)return;
 	if((r=ramoops_read_params(&params))!=0)goto failed;
 	if(!params.mem_size)return;
-	if((r=ramoops_params_build(&params,ramoops_tree_data,sizeof(ramoops_tree_data)))!=0)goto failed;
 	/* The page allocator is not initialized during early command line setup. */
-	if((r=ramoops_reserve(&params))!=0)goto failed;
-	ramoops_ready=true;
-	log_info("reserved 0x%"FMT_H64" bytes at 0x%"FMT_H64,params.mem_size,params.mem_address);
+	if((r=ramoops_defer(&params,fdt_address))!=0)goto failed;
 	return;
 failed:
+	ramoops_ready=false;
 	log_error("invalid ramoops parameters: %s",strerror(r));
 }
 
@@ -159,6 +243,38 @@ REGISTER_EARLY_CMDLINE(ramoops_params){
 };
 
 static fdt*ramoops_boot_source(const char*selection){
-	return ramoops_ready&&!strcmp(selection,"ramoops")?&ramoops_tree:NULL;
+	if(!ramoops_ready||strcmp(selection,"ramoops"))return NULL;
+	/* A ramoops device that normal probing already found is not a second one. */
+	if(device_find_by_driver_id("ramoops"))return NULL;
+	return &ramoops_tree;
 }
 REGISTER_BOOT_SERIAL_SOURCE(ramoops_params,ramoops_boot_source);
+
+bool ramoops_test_source_ready(const char*selection){
+	return ramoops_boot_source(selection)!=NULL;
+}
+
+bool ramoops_test_idle(void){
+	return !ramoops_ready&&!ramoops_deferred;
+}
+
+int ramoops_test_defer(fdt tree,const struct ramoops_params*params){
+	if(!tree||!params)return EINVAL;
+	if(ramoops_ready||ramoops_deferred)return EBUSY;
+	return ramoops_defer(params,tree);
+}
+
+int ramoops_test_validate_live(fdt tree,const memory_map*map,size_t count){
+	return ramoops_validate_live(tree,map,count);
+}
+
+void ramoops_test_publish(void){
+	ramoops_publish();
+}
+
+void ramoops_test_reset(void){
+	ramoops_ready=false;
+	ramoops_deferred=false;
+	memzero(&ramoops_pending,sizeof(ramoops_pending));
+	memzero(ramoops_tree_data,sizeof(ramoops_tree_data));
+}

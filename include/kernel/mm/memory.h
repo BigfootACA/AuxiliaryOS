@@ -169,6 +169,9 @@ extern void mm_scan_memory_fdt(void);
 extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
 #endif
 extern void mm_fdt_alloc_reserved_memory(void);
+/* kernel/drivers/serial/ramoops-params.c: reserve a cmdline ramoops region
+ * after the live physical map is built. */
+extern void ramoops_reserve_live(void);
 extern void mm_scan_memory_uefi(void);
 extern void mm_heap_init(void);
 extern void mm_mem_init(void);

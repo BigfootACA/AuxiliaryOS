@@ -312,6 +312,15 @@ static bool do_scan_firmware_displays(list_ext**lst){
 	return found;
 }
 
+static bool scan_serial_sources(list_ext**lst){
+	FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
+		boot_serial_source source=(boot_serial_source)item.data->value;
+		fdt*tree=source?source(bootserial):NULL;
+		if(tree)return scan_serial_driver(lst,tree,0,-1,NULL)!=NULL;
+	}
+	return false;
+}
+
 static bool do_scan_serial(list_ext**lst){
 	struct serial_match match={.node.off=-1};
 	char console[256];
@@ -322,11 +331,7 @@ static bool do_scan_serial(list_ext**lst){
 		list_obj_insert_new(lst,dev);
 		if((*lst=list_first_ext(*lst)))return true;
 	}
-	FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
-		boot_serial_source source=(boot_serial_source)item.data->value;
-		fdt*tree=source?source(bootserial):NULL;
-		if(tree)return scan_serial_driver(lst,tree,0,-1,NULL)!=NULL;
-	}
+	if(scan_serial_sources(lst))return true;
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
 	if(!bootserial[0]&&cmdline_get_value(console,sizeof(console),"console")){
 		match.node.off=serial_path_node(fdt_address,console);
@@ -349,13 +354,11 @@ void boot_serial_report_probe_failure(device*dev,int error){
 			driver?driver->id:"unknown",strerror(error));
 }
 
-void boot_serial_init(void){
+static void boot_serial_probe(list_ext**lst){
 	int r;
-	list_ext*lst=NULL,*l,*n;
-	bool success=false,serial;
-	serial=do_scan_serial(&lst);
-	if(!do_scan_firmware_displays(&lst)&&!serial)goto done;
-	if(likely((l=list_first_ext(lst))))do{
+	list_ext*l,*n;
+	bool success=false;
+	if(likely((l=list_first_ext(*lst))))do{
 		n=list_next_ext(l);
 		LIST_DATA_DECLARE(d,l,device*);
 		if(unlikely(!d||!d->driver))continue;
@@ -406,7 +409,22 @@ void boot_serial_init(void){
 		}else continue;
 	}while((l=n));
 	if(!success)log_warn("no any boot serial initialized");
-	done:
+}
+
+void boot_serial_init(void){
+	list_ext*lst=NULL;
+	bool serial=do_scan_serial(&lst);
+	if(!do_scan_firmware_displays(&lst)&&!serial)goto done;
+	boot_serial_probe(&lst);
+done:
+	list_free_all((list*)lst,NULL);
+}
+
+/* Sources that depend on the live physical map become available only after
+ * mm_init(); probe them once more without rescanning unrelated firmware. */
+void boot_serial_init_late(void){
+	list_ext*lst=NULL;
+	if(scan_serial_sources(&lst))boot_serial_probe(&lst);
 	list_free_all((list*)lst,NULL);
 }
 

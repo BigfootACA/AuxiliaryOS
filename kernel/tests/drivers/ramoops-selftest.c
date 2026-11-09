@@ -14,6 +14,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/mm/inventory.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
@@ -27,6 +28,129 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+/* Build the EFI transport tree Q8B uses: one zero-length memory bank. */
+static bool ramoops_efi_tree(void*tree,size_t size){
+	fdt64_t bank[]={cpu_to_fdt64(0x80000000),cpu_to_fdt64(0)};
+	uint64_t base=0,len=0;
+	int memory;
+	if(fdt_create_empty_tree(tree,size)||
+	   fdt_setprop_u32(tree,0,"#address-cells",2)||
+	   fdt_setprop_u32(tree,0,"#size-cells",2)||
+	   (memory=fdt_add_subnode(tree,0,"memory"))<0||
+	   fdt_setprop_string(tree,memory,"device_type","memory")||
+	   fdt_setprop(tree,memory,"reg",bank,sizeof(bank)))return false;
+	return fdt_get_memory(tree,0,&base,&len)&&len==0&&
+		!ramoops_has_fdt_ram(tree);
+}
+
+/* The live map is caller supplied so the test can drive EFI-only fixtures
+ * that cannot be created against the real physical map. */
+static bool ramoops_ram_map_test(void){
+	uint64_t storage[256];
+	fdt tree=storage;
+	const uint64_t base=0x80000000,size=0x400000;
+	memory_map map[4]={0};
+	size_t count=0;
+	if(!check(ramoops_efi_tree(tree,sizeof(storage)),
+		"build a transport-only EFI tree with one zero-length RAM bank"))return false;
+	/* A single reserved carveout covering the whole region. */
+	map[0]=(memory_map){
+		.base=0x80000000,.size=0x400000,.type=MEM_RESERVED,
+		.flags={.bits={.readable=true,.writable=true}},
+	};
+	strlcpy(map[0].name,"fdt-rsv-reg",sizeof(map[0].name));
+	count=1;
+	check(!ramoops_check_ram_range(tree,map,count,base,size),
+		"accept a reserved live-map region on an EFI-only FDT");
+	/* Adjacent reserved entries cover the region just as well. */
+	map[0].size=0x200000;
+	map[1]=(memory_map){
+		.base=0x80200000,.size=0x200000,.type=MEM_FIRMWARE,
+		.flags={.bits={.readable=true,.writable=true}},
+	};
+	strlcpy(map[1].name,"uefi-conv",sizeof(map[1].name));
+	count=2;
+	check(!ramoops_check_ram_range(tree,map,count,base,size),
+		"accept contiguous RAM entries on an EFI-only FDT");
+	/* EFI conventional memory is the actual Q8B transport-only RAM type. */
+	map[0].type=MEM_AVAILABLE,map[1].type=MEM_AVAILABLE;
+	check(!ramoops_check_ram_range(tree,map,count,base,size),
+		"accept conventional RAM from the live EFI memory map");
+	map[0].type=MEM_RESERVED;
+	/* A hole, MMIO, kernel image or ordinary allocated RAM is not pstore RAM. */
+	map[1].base=0x80300000;
+	check(ramoops_check_ram_range(tree,map,count,base,size)==ENODEV,
+		"reject a gap in the live physical RAM map");
+	map[1].base=0x80200000,map[1].type=MEM_MMIO;
+	check(ramoops_check_ram_range(tree,map,count,base,size)==ENODEV,
+		"reject a device window inside the live RAM map");
+	map[1].type=MEM_KERNEL;
+	check(ramoops_check_ram_range(tree,map,count,base,size)==ENODEV,
+		"reject kernel image RAM inside the live RAM map");
+	map[1].type=MEM_HEAP;
+	check(ramoops_check_ram_range(tree,map,count,base,size)==ENODEV,
+		"reject ordinary allocated RAM overlapping the ramoops region");
+	/* The region must lie fully inside RAM, not just start there. */
+	map[1].type=MEM_FIRMWARE;
+	check(ramoops_check_ram_range(tree,map,count,base,size+PAGE_SIZE)==ENODEV,
+		"reject a ramoops region extending past live RAM");
+	check(ramoops_check_ram_range(tree,map,count,base+size,PAGE_SIZE)==ENODEV,
+		"reject a ramoops region outside live RAM");
+	check(ramoops_check_ram_range(tree,map,count,0,size)==EINVAL,
+		"reject a null physical start");
+	check(ramoops_check_ram_range(tree,map,count,UINT64_MAX-PAGE_SIZE+1,2*PAGE_SIZE)==EINVAL,
+		"reject a wrapping physical range");
+	return true;
+}
+
+/* The generated boot console must stay hidden until the live map has
+ * accepted the deferred range. Drive the same deferral path as the early
+ * command line handler with an EFI transport tree. */
+static bool ramoops_boot_gate_test(void){
+	uint64_t storage[256];
+	fdt tree=storage;
+	const uint64_t base=UINT64_C(0x100000000),size=0x400000;
+	struct ramoops_params params={
+		.mem_address=base,.mem_size=size,
+		.console_size=4096,.record_size=4096,.pmsg_size=4096,.ftrace_size=4096,
+	};
+	memory_map map={0};
+	bool ok=true;
+	if(device_find_by_driver_id("ramoops")||!ramoops_test_idle()){
+		log_info("ramoops boot gate test skipped: reservation already active");
+		return true;
+	}
+	if(!check(ramoops_efi_tree(tree,sizeof(storage)),
+		"build an EFI-only tree for the boot-serial gate test"))return false;
+	ok&=check(ramoops_test_defer(tree,&params)==0,
+		"defer ramoops parameters on an EFI-only tree");
+	ok&=check(!ramoops_test_source_ready("ramoops"),
+		"bootserial=ramoops is hidden until the live map validates it");
+	map=(memory_map){
+		.base=base,.size=size,.type=MEM_HEAP,
+		.flags={.bits={.readable=true,.writable=true}},
+	};
+	strlcpy(map.name,"allocated-ram",sizeof(map.name));
+	ok&=check(ramoops_test_validate_live(tree,&map,1)==ENODEV,
+		"reject an allocator-owned range on the deferred EFI source");
+	ok&=check(!ramoops_test_source_ready("ramoops")&&
+		!device_find_by_driver_id("ramoops"),
+		"an invalid deferred range is never probed, mapped or written");
+	map.type=MEM_RESERVED;
+	strlcpy(map.name,"fdt-rsv-reg",sizeof(map.name));
+	ok&=check(ramoops_test_validate_live(tree,&map,1)==0,
+		"accept a reserved range on the deferred EFI source");
+	ok&=check(!ramoops_test_source_ready("ramoops"),
+		"the deferred source waits for the reservation to be published");
+	ramoops_test_publish();
+	ok&=check(ramoops_test_source_ready("ramoops"),
+		"bootserial=ramoops becomes available after validation");
+	ramoops_test_reset();
+	ok&=check(!ramoops_test_source_ready("ramoops"),
+		"the gate test leaves no boot source exposed");
+	return ok;
 }
 
 static void ramoops_layout_test(void){
@@ -208,6 +332,8 @@ static int ramoops_selftest(void){
 	ramoops_layout_test();
 	ramoops_linux_reader_test();
 	ramoops_resource_test();
+	ramoops_ram_map_test();
+	ramoops_boot_gate_test();
 	ramoops_early_reservation_test();
 	check(ramoops_mapping_for_type(3,&mapping)==EINVAL,"invalid mem-type is rejected");
 	if(!(page=alloc_page()))return ENOMEM;
