@@ -20,12 +20,16 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
 #include<kernel/storage/scsi.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
 #include"virtio-scsi-protocol.h"
+#include"virtio-scsi-internal.h"
 
 #define VIRTIO_SCSI_EVENT_BUFFERS 8U
+#define VSCSI_REQUEST_TIMEOUT_MS 5000U
+#define VSCSI_REQUEST_TIMEOUT_SPINS (VSCSI_REQUEST_TIMEOUT_MS*200000U)
 
 typedef struct virtio_scsi virtio_scsi;
 
@@ -122,10 +126,17 @@ static bool vscsi_request_irq(virtio_queue*queue){
 }
 
 static int vscsi_wait_request(virtio_scsi*scsi){
+	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
+	unsigned spins=VSCSI_REQUEST_TIMEOUT_SPINS;
+	bool timed=start!=0;
 	int r;
 	while(!__atomic_load_n(&scsi->completed,__ATOMIC_ACQUIRE)){
 		(void)vscsi_drain_request_queue(scsi);
 		if(__atomic_load_n(&scsi->completed,__ATOMIC_ACQUIRE))break;
+		if(timed){
+			if(vscsi_request_expired(start,timer_read_milliseconds(),
+				VSCSI_REQUEST_TIMEOUT_MS))goto timeout;
+		}else if(!spins--)goto timeout;
 		if(!sched_is_enabled()){
 			cpu_relax();
 			continue;
@@ -135,6 +146,11 @@ static int vscsi_wait_request(virtio_scsi*scsi){
 		if(r==ENOTSUP)task_yield();
 	}
 	return scsi->completion_error;
+	timeout:
+	__atomic_store_n(&scsi->stopping,true,__ATOMIC_RELEASE);
+	virtio_reset_device(scsi->vdev);
+	virtio_synchronize_interrupts(scsi->vdev);
+	return ETIMEDOUT;
 }
 
 static int vscsi_response_error(uint8_t response){

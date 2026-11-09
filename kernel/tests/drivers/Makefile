@@ -151,6 +151,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-bounce-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hub-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adb-reboot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-scsi-timeout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-mcq-selftest.c.o
