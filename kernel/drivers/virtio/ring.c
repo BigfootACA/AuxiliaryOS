@@ -255,13 +255,16 @@ int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie
 		if(unlikely(dma==UINT64_MAX)){
 			uint16_t undo=head;
 			while(allocated--){
-				uint16_t undo_next=virtio_le16_to_cpu(sq->desc[undo].next);
+				uint16_t undo_next=sq->state[undo].chain_next;
 				if(sq->state[undo].mapped&&sq->state[undo].owned_mapping)
 					dma_unmap_single(vq->vdev?vq->vdev->dev:NULL,sq->state[undo].dma,sq->state[undo].length,sq->state[undo].dir);
 				sq->state[undo].mapped=false;
 				sq->state[undo].owned_mapping=false;
 				sq->state[undo].head=false;
 				sq->state[undo].cookie=NULL;
+				sq->state[undo].chain_head=VIRTIO_QUEUE_NO_DESC;
+				sq->state[undo].chain_next=VIRTIO_QUEUE_NO_DESC;
+				sq->state[undo].chain_length=0;
 				sq->desc[undo].flags=0;
 				sq->desc[undo].next=virtio_cpu_to_le16(sq->free_head);
 				sq->free_head=undo,sq->num_free++;
@@ -282,6 +285,9 @@ int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie
 		sq->state[id].cookie=i?NULL:cookie;
 		sq->state[id].dma=dma;
 		sq->state[id].length=sg[i].length;
+		sq->state[id].chain_head=head;
+		sq->state[id].chain_next=i+1U<count?sq->free_head:VIRTIO_QUEUE_NO_DESC;
+		sq->state[id].chain_length=(uint16_t)count;
 		sq->state[id].dir=dir;
 		sq->state[id].mapped=true;
 		sq->state[id].owned_mapping=owned_mapping;
@@ -323,11 +329,33 @@ bool virtio_queue_kick(virtio_queue*vq){
 	return true;
 }
 
-static void free_chain(struct virtio_split_queue*sq,uint16_t head){
+static bool free_chain(struct virtio_split_queue*sq,uint16_t head,uint32_t*write_length){
 	uint16_t id=head;
-	for(;;){
-		uint16_t fl=virtio_le16_to_cpu(sq->desc[id].flags);
-		uint16_t next=virtio_le16_to_cpu(sq->desc[id].next);
+	uint16_t count;
+	uint64_t writable=0;
+	if(head>=sq->size||!sq->state[head].head||!sq->state[head].mapped)
+		goto broken;
+	count=sq->state[head].chain_length;
+	if(!count||count>sq->size)goto broken;
+	for(uint16_t i=0;i<count;i++){
+		struct virtio_desc_state*state;
+		if(id>=sq->size)goto broken;
+		state=&sq->state[id];
+		if(!state->mapped||state->chain_head!=head||
+		   state->chain_length!=count||state->head!=(i==0))goto broken;
+		if(state->dir==DMA_FROM_DEVICE){
+			if(state->length>UINT32_MAX-writable)writable=UINT32_MAX;
+			else writable+=state->length;
+		}
+		if(i+1U<count){
+			if(state->chain_next>=sq->size)goto broken;
+			id=state->chain_next;
+		}else if(state->chain_next!=VIRTIO_QUEUE_NO_DESC)goto broken;
+	}
+	if(write_length)*write_length=(uint32_t)MIN(writable,(uint64_t)UINT32_MAX);
+	id=head;
+	for(uint16_t i=0;i<count;i++){
+		uint16_t next=sq->state[id].chain_next;
 		if(sq->state[id].mapped){
 			if(sq->state[id].owned_mapping)
 				dma_unmap_single(sq->pub.vdev?sq->pub.vdev->dev:NULL,sq->state[id].dma,sq->state[id].length,sq->state[id].dir);
@@ -340,13 +368,19 @@ static void free_chain(struct virtio_split_queue*sq,uint16_t head){
 		sq->state[id].owned_mapping=false;
 		sq->state[id].cookie=NULL;
 		sq->state[id].head=false;
+		sq->state[id].chain_head=VIRTIO_QUEUE_NO_DESC;
+		sq->state[id].chain_next=VIRTIO_QUEUE_NO_DESC;
+		sq->state[id].chain_length=0;
 		sq->desc[id].flags=0;
 		sq->desc[id].next=virtio_cpu_to_le16(sq->free_head);
 		sq->free_head=id;
 		sq->num_free++;
-		if(!(fl&VIRTIO_DESC_F_NEXT))break;
 		id=next;
 	}
+	return true;
+broken:
+	sq->broken=true;
+	return false;
 }
 
 void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
@@ -354,6 +388,7 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	struct virtio_vring_used_elem*elem;
 	uint16_t used_idx,head;
 	void*cookie;
+	uint32_t write_length=0,used_length;
 	uintn_t flags;
 	if(length)*length=0;
 	if(unlikely(!sq))return NULL;
@@ -372,9 +407,13 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 		spinlock_unlock_irqrestore(&sq->lock,flags);
 		return NULL;
 	}
-	if(length)*length=virtio_le32_to_cpu(elem->len);
 	cookie=sq->state[head].cookie;
-	free_chain(sq,head);
+	used_length=virtio_le32_to_cpu(elem->len);
+	if(!free_chain(sq,head,&write_length)){
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return NULL;
+	}
+	if(length)*length=MIN(used_length,write_length);
 	sq->last_used_idx++;
 	spinlock_unlock_irqrestore(&sq->lock,flags);
 	return cookie;

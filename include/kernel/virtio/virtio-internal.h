@@ -72,6 +72,9 @@ struct virtio_desc_state{
 	void*cookie;
 	dma_addr_t dma;
 	size_t length;
+	uint16_t chain_head;
+	uint16_t chain_next;
+	uint16_t chain_length;
 	dma_direction dir;
 	bool mapped;
 	bool owned_mapping;

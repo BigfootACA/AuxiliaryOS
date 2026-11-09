@@ -223,6 +223,25 @@ static int virtio_selftest(void){
 		t.notified=false;
 		check(virtio_queue_kick(vq)&&t.notified&&t.callback_during_poll);
 		check(t.poll_cookie==cookie);
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		{
+			uint16_t head=virtio_le16_to_cpu(t.avail->ring[4]);
+			t.desc[head].flags=virtio_cpu_to_le16(VIRTIO_DESC_F_NEXT);
+			t.desc[head].next=virtio_cpu_to_le16(head);
+			t.used->ring[4].id=virtio_cpu_to_le32(head);
+			t.used->ring[4].len=virtio_cpu_to_le32(UINT32_MAX);
+			t.used->idx=virtio_cpu_to_le16(5);
+			check(virtio_queue_get_buf(vq,&len)==cookie&&
+				len==sizeof(in)&&virtio_queue_num_free(vq)==16);
+		}
+		{
+			virtio_sg fail_sg[2]={sg[0],{
+				.addr=out,.length=sizeof(out),.device_writes=true,
+				.dma=UINT64_MAX,.dma_mapped=true,
+			}};
+			check(virtio_queue_add(vq,fail_sg,2,cookie)==EFAULT&&
+				virtio_queue_num_free(vq)==16);
+		}
 		virtio_queue_delete(vq);
 		check(!t.queue_ready);
 	}
