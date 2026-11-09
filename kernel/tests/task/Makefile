@@ -26,6 +26,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-secondary-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/arm64-mitigation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/execmem-selftest.c.o \
 	$(O)/kernel/tests/task/execmem-selftest.S.o
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-backtrace-selftest.c.o
@@ -38,6 +39,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/uefi-fdt-loader-test.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/smbios-dt-selftest.c.o
 
 $(O)/kernel/tests/task/smbios-external.dtb: kernel/tests/task/smbios-external.dts
