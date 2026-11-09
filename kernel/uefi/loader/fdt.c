@@ -95,6 +95,13 @@ static fdt fdt_from_cfg_table(efi_system_table*st){
 	return NULL;
 }
 
+bool uefi_loader_fdt_file_fits(const void*fdt,size_t file_size){
+	if(!fdt||file_size<sizeof(struct fdt_header))return false;
+	const struct fdt_header*header=fdt;
+	uint32_t totalsize=fdt32_to_cpu(header->totalsize);
+	return totalsize>=sizeof(*header)&&totalsize<=file_size;
+}
+
 /*
  * Load a device tree from a file on the loader's volume, or any other volume.
  *
@@ -146,6 +153,8 @@ static fdt fdt_from_file(efi_system_table *st, const char *want)
 		EDONE(log_warn("read %s failed: %s",path,efi_strerr));
 	if(unlikely(rd!=info->file_size))
 		EDONE(log_warn("read %s size mismatch",path));
+	if(unlikely(!uefi_loader_fdt_file_fits(fdt,file_size)))
+		EDONE(log_warn("dtb %s totalsize exceeds file size",path));
 	if(unlikely((r=fdt_check_header(fdt))!=0))
 		EDONE(log_warn("bad device tree: %s",fdt_strerror(r)));
 	log_info(

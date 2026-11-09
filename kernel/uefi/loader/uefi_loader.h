@@ -31,6 +31,7 @@
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/storage/block-partition.h>
 extern bool uefi_loader_proc_fdt(efi_system_table*st);
+extern bool uefi_loader_fdt_file_fits(const void*fdt,size_t file_size);
 extern bool uefi_loader_find_efifb(efi_system_table*st);
 extern void uefi_loader_draw_logo(efi_system_table*st);
 extern bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map);
