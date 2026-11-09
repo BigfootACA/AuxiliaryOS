@@ -108,6 +108,7 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 	uint8_t sector[BLOCK_SECTOR_SIZE]={0};
 	uint8_t extended[BLOCK_SECTOR_SIZE]={0};
 	uint8_t malformed[BLOCK_SECTOR_SIZE]={0};
+	uint8_t fanout[BLOCK_SECTOR_SIZE]={0};
 	int r;
 	if(ramdisk_create("partition-format",makedev(241,32),32U*BLOCK_SECTOR_SIZE,&disk)){
 		check(false,"create partition-format fixture");
@@ -152,6 +153,30 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 	r=blk_parse_partitions(disk);
 	log_debug("recursive MBR parse result: %d",r);
 	check(r==ELOOP&&!disk->partitions[0],"bound a cyclic or over-deep MBR chain");
+	del_disk(disk);
+
+	if(ramdisk_create("partition-fanout",makedev(241,35),32U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create partition-fanout fixture");
+		return;
+	}
+	block_test_store_le32(sector+446U+8U,4U);
+	block_test_store_le32(sector+446U+12U,1U);
+	sector[446U+4U]=0x05U;
+	sector[510U]=0x55U,sector[511U]=0xaaU;
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write a branching MBR container");
+	for(uint32_t at=4U;at<10U;at++){
+		memzero(fanout,sizeof(fanout));
+		if(at<9U)for(unsigned slot=0;slot<4U;slot++){
+			uint8_t*entry=fanout+446U+slot*16U;
+			block_test_store_le32(entry+8U,1U);
+			block_test_store_le32(entry+12U,1U);
+			entry[4]=0x05U;
+		}
+		fanout[510U]=0x55U,fanout[511U]=0xaaU;
+		check(blk_write(disk,at,fanout,sizeof(fanout))==0,"write an extended MBR fanout sector");
+	}
+	r=blk_parse_partitions(disk);
+	check(r==ELOOP&&!disk->partitions[0],"bound the total work in a branching extended MBR");
 	del_disk(disk);
 
 	if(ramdisk_create("partition-malformed",makedev(241,34),32U*BLOCK_SECTOR_SIZE,&disk)){

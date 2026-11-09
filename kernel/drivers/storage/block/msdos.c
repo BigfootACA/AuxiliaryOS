@@ -6,9 +6,11 @@
 #include<kernel/core/initdata.h>
 #include"block-partition-private.h"
 
+#define MBR_EXTENDED_LIMIT (BLOCK_MAX_PARTITIONS*2U)
+
 static int blk_parse_extended_mbr(
 	gendisk*d,uint64_t extended_start,const uint8_t*sector,sector_t ratio,
-	unsigned*found,unsigned depth,blk_partition_info disk_info
+	unsigned*found,unsigned*extended,unsigned depth,blk_partition_info disk_info
 ){
 	size_t block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	if(depth>64U)return ELOOP;
@@ -20,11 +22,12 @@ static int blk_parse_extended_mbr(
 		if(!entry[4]||!count||relative_start>UINT64_MAX-extended_start)continue;
 		if(entry[4]==0x05U||entry[4]==0x0fU){
 			uint8_t*next;
+			if(++*extended>MBR_EXTENDED_LIMIT)return ELOOP;
 			if(start>UINT64_MAX/ratio||count>UINT64_MAX/ratio)return EOVERFLOW;
 			if(start*ratio>d->capacity||count*ratio>d->capacity-start*ratio)return ERANGE;
 			if(!(next=malloc(block)))return ENOMEM;
 			r=blk_read(d,start*ratio,next,block);
-			if(!r)r=blk_parse_extended_mbr(d,start,next,ratio,found,depth+1U,disk_info);
+			if(!r)r=blk_parse_extended_mbr(d,start,next,ratio,found,extended,depth+1U,disk_info);
 			free(next);
 			if(r&&r!=ENOENT)return r;
 			continue;
@@ -48,7 +51,7 @@ static int blk_parse_extended_mbr(
 
 static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 	size_t block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-	unsigned found=0;
+	unsigned found=0,extended=0;
 	blk_partition_info disk_info={
 		.scheme=BLK_PARTITION_MBR,
 		.size_lba=d->capacity/ratio,
@@ -78,7 +81,7 @@ static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 			}
 			if(!(next=malloc(block))) {first_error=ENOMEM;continue;}
 			r=blk_read(d,logical_start*ratio,next,block);
-			if(!r)r=blk_parse_extended_mbr(d,logical_start,next,ratio,&found,0U,disk_info);
+			if(!r)r=blk_parse_extended_mbr(d,logical_start,next,ratio,&found,&extended,0U,disk_info);
 			free(next);
 			if(r&&r!=ENOENT&&!first_error)first_error=r;
 			continue;
