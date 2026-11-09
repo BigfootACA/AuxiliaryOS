@@ -55,7 +55,6 @@ void file_fd_unref(file*f){
 }
 
 void file_unref(file*f){
-	file*pending=NULL;
 	if(unlikely(!f))return;
 	for(;;){
 		int left;
@@ -83,10 +82,9 @@ void file_unref(file*f){
 		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 		f->userdata=NULL,f->private=NULL,f->ops=NULL;
 		mm_mem_free(f);
-		if(alias){alias->parent=pending;pending=alias;}
+		if(alias)file_unref(alias);
 		if(fs)filesystem_unref(fs);
 		f=parent;
-		if(!f){f=pending;pending=NULL;}
 	}
 }
 
