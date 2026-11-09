@@ -374,14 +374,20 @@ int dpu_perf_stop(qcom_dpu_pipe *pipe)
 	}
 	perf->retiring = pipe;
 	r = perf_rate(dpu, pipe, &rate);
-	if (r)
+	if (r) {
+		perf->retiring = NULL;
 		goto out;
+	}
 	r = perf_clock(dpu, rate);
-	if (r)
+	if (r) {
+		perf->retiring = NULL;
 		goto out;
+	}
 	r = qcom_mdss_bus_vote_put(&owner->vote);
-	if (r)
+	if (r) {
+		perf->retiring = NULL;
 		goto out;
+	}
 	memset(&owner->held, 0, sizeof(owner->held));
 	perf->retiring = NULL;
 out:

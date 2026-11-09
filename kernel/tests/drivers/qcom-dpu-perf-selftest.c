@@ -435,7 +435,7 @@ static int dpu_perf_selftest(void)
 	};
 	display_timing short_blank = mode_1080;
 	display_layer_view first = perf_layer(&mode_1080), larger = perf_layer(&mode_1440);
-	qcom_dpu_pipe *pipe, *other;
+	qcom_dpu_pipe *pipe, *other, *idle;
 	uint32_t previous;
 	unsigned int passed = 0, failed = 0;
 	int r = EIO, cleanup;
@@ -585,6 +585,7 @@ static int dpu_perf_selftest(void)
 	      "hold the parent bus throughout performance ownership before the first fetch");
 	pipe = &test->dpus[0].pipes[0];
 	other = &test->dpus[1].pipes[0];
+	idle = &test->dpus[0].pipes[1];
 	for (unsigned int i = 0; i < 7; i++)
 		layers[i] = first;
 	check(!dpu_perf_check_layers(pipe, &mode_1080, layers, 7, &demand) &&
@@ -635,14 +636,21 @@ static int dpu_perf_selftest(void)
 	check(dpu_perf_stop(pipe) == EREMOTEIO && dpu_perf_busy(pipe) &&
 	      test->average[0] == previous && test->corner == 256,
 	      "failed corner removal retains memory and the retiring owner");
+	r=dpu_perf_prepare(idle, &mode_1080, &first);
+	if(r)log_error("failed-retirement competing prepare returned %s",strerror(r));
+	check(!r,
+	      "a failed retirement does not block another owner indefinitely");
+	check(!dpu_perf_stop(idle),"release the probe pipe after a failed retirement");
 	test->icc_failure_path = 2;
 	test->icc_failures = 1;
 	check(dpu_perf_stop(pipe) == EREMOTEIO && dpu_perf_busy(pipe) &&
 	      test->corner == 64 && test->average[0] == 311040 &&
 	      test->average[2] == previous,
 	      "partial stopped retirement preserves its exact remaining ICC state");
-	check(dpu_perf_prepare(other, &mode_1080, &first) == EBUSY,
-	      "block competing reservations until partial retirement completes");
+	r=dpu_perf_prepare(idle, &mode_1080, &first);
+	check(r==EBUSY,
+	      "a partial ICC retirement keeps its old reservation exclusive");
+	check(!dpu_perf_stop(idle),"release the probe pipe after partial retirement");
 	check(!dpu_perf_stop(pipe) && !dpu_perf_busy(pipe) && test->corner == 64 &&
 	      test->average[0] == 311040 && test->average[2] == 311040,
 	      "retry removes only the stopped consumer and preserves the running one");
