@@ -425,6 +425,7 @@ static void rc_session_destroy(struct rc_session*session){
 static void rc_session_destroy_work(work_struct*work){
 	struct rc_session*session=container_of_work(work,struct rc_session,
 		destroy_work);
+	(void)cancel_work_sync(&session->wake_work);
 	rc_session_free(session);
 }
 
