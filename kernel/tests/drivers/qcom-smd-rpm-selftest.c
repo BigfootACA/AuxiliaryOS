@@ -625,6 +625,16 @@ static void rpm_test_fake(void){
 	check(rpm==qcom_smd_rpm_fake_handle(&fake),
 		"the shared transport uses the real RPM handle");
 	if(rpm){
+		unsigned int claims=0;
+		for(unsigned int i=0;i<128U;i++){
+			if(qcom_smd_rpm_claim_key(rpm,0x70000000U+i,i,i,
+				(void*)(uintptr_t)(i+1U))!=0)break;
+			claims++;
+		}
+		check(claims==128U,
+			"claim capacity covers all active PM8998 and PMI8998 parameters");
+		for(unsigned int i=0;i<claims;i++)
+			qcom_smd_rpm_release_owner(rpm,(void*)(uintptr_t)(i+1U));
 		check(qcom_rpm_smd_write(rpm,QCOM_SMD_RPM_ACTIVE_STATE,
 		      0x636c6b00U,3,payload,sizeof(payload))==0&&
 		      qcom_smd_rpm_fake_count(&fake)==1,

@@ -67,7 +67,7 @@ static struct qcom_smd_rpm*rpms;
 static unsigned rpm_live_count;
 static uint32_t rpm_next_msg_id=1;
 
-#define RPM_MAX_CLAIMS 64U
+#define RPM_MAX_CLAIMS 256U
 
 typedef struct rpm_claim{
 	struct qcom_smd_rpm*rpm;
