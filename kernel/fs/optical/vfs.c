@@ -2,11 +2,38 @@
 
 #include"optical.h"
 
+#define OPTICAL_LOOKUP_DEPTH 64U
+#define OPTICAL_LOOKUP_BYTES (256U*1024U*1024U)
+
+static int optical_lookup_budget(file*parent){
+	uint64_t total=0;
+	for(file*current=parent;current&&current->fs==parent->fs;current=current->parent){
+		optical_node*ancestor=current->userdata;
+		if(!ancestor||ancestor->type!=FILE_FOLDER)continue;
+		if(ancestor->inline_size>UINT64_MAX-total)return EFBIG;
+		total+=ancestor->inline_size;
+		if(total>OPTICAL_LOOKUP_BYTES)return EFBIG;
+	}
+	return 0;
+}
+
 static void attach(file*handle,optical_node*node){
 	handle->userdata=optical_node_get(node);
 	handle->type=node->type;
 	handle->mode=node->mode;
 	handle->ino=node->ino;
+}
+
+static bool optical_ancestor_cycle(file*parent,optical_node*node){
+	if(!node||node->type!=FILE_FOLDER)return false;
+	unsigned depth=0;
+	for(file*current=parent;current&&current->fs==parent->fs;current=current->parent){
+		if(++depth>OPTICAL_LOOKUP_DEPTH)return true;
+		optical_node*ancestor=current->userdata;
+		if(ancestor&&ancestor->super==node->super&&ancestor->type==FILE_FOLDER&&
+			ancestor->location==node->location)return true;
+	}
+	return false;
 }
 
 int optical_mount(filesystem*fs,file*root,const optical_format*format){
@@ -79,6 +106,7 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 	uint64_t cursor=0;
 	optical_entry entry;
 	int error;
+	if((error=optical_lookup_budget(parent)))return error;
 	while(!(error=super->format->next(directory,&cursor,&entry))){
 		bool equal;
 		if(super->format->name_equal)equal=super->format->name_equal(super,name,entry.name);
@@ -88,6 +116,10 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 		if(super->format->load_entry)error=super->format->load_entry(directory,entry.location,&node);
 		else error=super->format->load(super,entry.location,&node);
 		if(error)return error;
+		if(optical_ancestor_cycle(parent,node)){
+			optical_node_put(node);
+			return ELOOP;
+		}
 		file*handle=file_new_child(parent,entry.name,node->type);
 		if(!handle){
 			optical_node_put(node);
