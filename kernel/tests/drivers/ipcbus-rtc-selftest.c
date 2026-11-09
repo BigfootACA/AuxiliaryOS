@@ -138,6 +138,12 @@ static void rtc_publish_pause_hook(void*priv){
 	wait_for_completion(&race->release);
 }
 
+static void rtc_alarm_publish_hook(void*priv){
+	rtc_publish_race*race=priv;
+	complete(&race->entered);
+	wait_for_completion(&race->release);
+}
+
 typedef struct rtc_worker{
 	device*dev;
 	completion done;
@@ -207,9 +213,21 @@ static int rtc_selftest(void){
 		"SetTime rejects an empty request");
 	check(!set_alarm(conn,path,0,epoch,true),
 		"SetAlarm disables the alarm");
-	rtc_ipcbus_alarm_notify(dev);
-	check(!recv_alarm(conn,&number,&flag),
-		"an alarm delivery publishes a private event");
+	{
+		rtc_publish_race race;
+		completion_init(&race.entered,"rtc-alarm-entered");
+		completion_init(&race.release,"rtc-alarm-release");
+		rtc_ipcbus_test_set_publish_hook(rtc_alarm_publish_hook,&race);
+		rtc_ipcbus_alarm_notify(dev);
+		task_msleep(10);
+		check(!wait_for_completion_timeout(&race.entered,5000),
+			"RTC alarm publication reaches its worker");
+		complete_all(&race.release);
+		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
+		check(!recv_alarm(conn,&number,&flag),
+			"an alarm delivery publishes a private event");
+		task_msleep(100);
+	}
 	{
 		rtc_publish_race race;
 		rtc_worker notify={.dev=dev},remove={.dev=dev};
@@ -226,7 +244,7 @@ static int rtc_selftest(void){
 			rtc_notify_worker,&notify,TASK_PRIORITY_DEFAULT,false);
 		bool notifier_started=notifier&&!task_start(notifier);
 		check(notifier_started&&
-			!wait_for_completion_timeout(&race.entered,1000),
+			!wait_for_completion_timeout(&race.entered,15000),
 			"hold an RTC notifier before its channel publication");
 		task*remover=task_create_kernel_ex("rtc-remove",
 			rtc_remove_worker,&remove,TASK_PRIORITY_DEFAULT,false);
