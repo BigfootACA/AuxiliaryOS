@@ -17,18 +17,6 @@
 #include<reference/sctlr.h>
 #include<arch/arm64/pan-asm.h>
 
-DECL_ASM_FUNC(arm64_register_policy)
-	mov x16, #0x300000
-	msr cpacr_el1, x16
-	msr cntkctl_el1, xzr
-	msr pmuserenr_el0, xzr
-	mov x16, #(1<<12)
-	msr mdscr_el1, x16
-	dsb sy
-	isb
-	ret
-END_ASM_FUNC(arm64_register_policy)
-
 /*
  * Load the address of a symbol that may be far away.
  *
@@ -63,6 +51,18 @@ DECL_ASM_VAR64(mmu_tbl_usage,0)
 
 .balign 0x1000
 .section .setup.code,"ax",@progbits
+DECL_ASM_FUNC(arm64_register_policy)
+	mov x16, #0x300000
+	msr cpacr_el1, x16
+	msr cntkctl_el1, xzr
+	msr pmuserenr_el0, xzr
+	mov x16, #(1<<12)
+	msr mdscr_el1, x16
+	dsb sy
+	isb
+	ret
+END_ASM_FUNC(arm64_register_policy)
+
 DECL_ASM_FUNC(enter_kernel)
 	mov x2, sp
 	bl arm_elx_to_el1

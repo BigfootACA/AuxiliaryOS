@@ -65,6 +65,8 @@ DECL_SECTION_INFO(setupstack);
 DECL_SECTION_INFO(setupheap);
 DECL_SECTION_INFO(setupdata);
 DECL_SECTION_INFO(setupcode);
+ASSERT(arm64_register_policy >= setupcode_start && arm64_register_policy < setupcode_end,
+	"arm64 register policy must remain in early setup code");
 DECL_SECTION_INFO(mmudata);
 DECL_SECTION_INFO(text);
 DECL_SECTION_INFO(rodata);
