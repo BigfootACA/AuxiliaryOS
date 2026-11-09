@@ -271,8 +271,9 @@ DECL_ASM_FUNC(setup_secondary_cpu)
 	mrs x0, CurrentEL
 	cmp x0, #AARCH64_EL1
 	b.ne 5f
-	bl arm64_register_policy
 	arm64_enable_pan x0
+	/* No stack is available to save the entry return address. */
+	b arm64_register_policy
 5:
 	dsb sy
 	isb
