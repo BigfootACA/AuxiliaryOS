@@ -210,7 +210,7 @@ group_runs_case(){
 		return 0
 	fi
 	case "$name" in
-		arm64-register-smp1|arm64-register-smp4)group_runs_case arm64-register;;
+		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
@@ -368,6 +368,7 @@ run_case(){
 	case "$name" in
 	arm64-pan)cpu_override=cortex-a710;;
 	arm64-pan-feat0)cpu_override=cortex-a53;;
+	arm64-register-no-pmu)cpu_override=cortex-a53,pmu=off;;
 	esac
 	if [ -n "$cpu_override" ];then
 		machine=(-machine "virt,virtualization=on,gic-version=3,its=off" -accel tcg -cpu "$cpu_override"
@@ -1023,6 +1024,14 @@ for cpus in 1 4;do
 		"ARM64 register policy CPUs: $cpus/$cpus online" \
 		"register policy boot brings every expected CPU online"
 done
+
+run_case "arm64-register-no-pmu" 4 yes \
+	"loglevel=6 driver_selftest=arm64-register-hardening kernel_only_test"
+expect_in "arm64-register-no-pmu" "$LOGDIR/arm64-register-no-pmu.log" \
+	'ARM64 register hardening self test done: [1-9][0-9]* passed, 0 failed' \
+	"EL1 register policy boots without an architected PMU"
+expect_in "arm64-register-no-pmu" "$LOGDIR/arm64-register-no-pmu.log" \
+	'ARM64 register policy CPUs: 4/4 online' "PMU absence preserves secondary startup"
 
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \

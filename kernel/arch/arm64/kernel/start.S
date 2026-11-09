@@ -55,7 +55,13 @@ DECL_ASM_FUNC(arm64_register_policy)
 	mov x16, #0x300000
 	msr cpacr_el1, x16
 	msr cntkctl_el1, xzr
+	mrs x16, id_aa64dfr0_el1
+	ubfx x16, x16, #8, #4
+	cbz x16, 1f
+	cmp x16, #15
+	b.eq 1f
 	msr pmuserenr_el0, xzr
+1:
 	mov x16, #(1<<12)
 	msr mdscr_el1, x16
 	dsb sy

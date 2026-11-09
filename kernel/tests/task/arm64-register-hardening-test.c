@@ -43,11 +43,19 @@ static bool check(bool success,const char*description){
 	return success;
 }
 
+static bool policy_has_pmu(void){
+	uint64_t dfr;
+	__asm__ volatile("mrs %0,id_aa64dfr0_el1":"=r"(dfr));
+	unsigned version=(dfr>>8)&15;
+	return version&&version!=15;
+}
+
 static bool policy_sample(arm64_register_policy_sample*sample){
 	sample->cpu=arm_read_mpidr();
 	__asm__ volatile("mrs %0,cpacr_el1":"=r"(sample->cpacr));
 	__asm__ volatile("mrs %0,cntkctl_el1":"=r"(sample->cntkctl));
-	__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(sample->pmuserenr));
+	sample->pmuserenr=0;
+	if(policy_has_pmu())__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(sample->pmuserenr));
 	__asm__ volatile("mrs %0,mdscr_el1":"=r"(sample->mdscr));
 	return sample->cpacr==UINT64_C(0x300000)&&
 		!sample->cntkctl&&!sample->pmuserenr&&sample->mdscr==(UINT64_C(1)<<12);
@@ -56,7 +64,7 @@ static bool policy_sample(arm64_register_policy_sample*sample){
 static bool policy_call_preserves_argument(void){
 	register uintn_t argument __asm__("x0")=(uintn_t)cpu_get_current();
 	uintn_t expected=argument;
-	__asm__ volatile("bl arm64_register_policy":"+r"(argument)::"x16","x30","memory");
+	__asm__ volatile("bl arm64_register_policy":"+r"(argument)::"x16","x30","cc","memory");
 	return argument==expected;
 }
 
@@ -67,7 +75,7 @@ static int policy_apply_cpu(void*context){
 		(c->cpu_id&UINT64_C(0xff00ffffff));
 	__asm__ volatile("msr cpacr_el1,%0"::"r"(UINT64_C(0)));
 	__asm__ volatile("msr cntkctl_el1,%0"::"r"(UINT64_C(1)));
-	__asm__ volatile("msr pmuserenr_el0,%0"::"r"(UINT64_C(1)));
+	if(policy_has_pmu())__asm__ volatile("msr pmuserenr_el0,%0"::"r"(UINT64_C(1)));
 	__asm__ volatile("msr mdscr_el1,xzr\n\tisb":::"memory");
 	arm64_register_policy();
 	arm64_register_policy_sample sample={0};
