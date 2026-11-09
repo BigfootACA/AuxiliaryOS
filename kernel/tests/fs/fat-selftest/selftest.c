@@ -262,7 +262,7 @@ static int fat_test_bad_dotdot(void){
 	fat_test_disk td={0};
 	fat_test_mount mount={0};
 	file*source=NULL,*target=NULL;
-	uint8_t raw[32]={0};
+	uint8_t raw[32]={0},before[32]={0},after[32]={0};
 	fat_super*sb;
 	int r=0,close_r;
 	if((r=fat_test_disk_init(&td,FAT_KIND_32)))goto out;
@@ -271,14 +271,18 @@ static int fat_test_bad_dotdot(void){
 	if((r=file_create(mount.root,&source,"a",FILE_RW|FILE_DIR,0600))!=0)goto out;
 	if((r=file_create(mount.root,&target,"target",FILE_RW|FILE_DIR,0600))!=0)goto out;
 	if((r=fat_dir_slot_read(sb,fat_file_node(source),1,raw))!=0)goto out;
-	raw[0]='X',raw[1]='X';
+	raw[0]='.',raw[1]='.',raw[2]='X',raw[11]=FAT_ATTR_DIRECTORY;
+	memcpy(before,raw,sizeof(before));
 	if((r=fat_dir_slot_write(sb,fat_file_node(source),1,raw))!=0)goto out;
 	r=file_rename(source,target,"b");
 	if(!r)source=NULL;
 	if(r)log_debug("fat bad dotdot rename returned %s",strerror(r));
-	fat_test_check(r==EIO||r==ELOOP,
-		"FAT malformed parent entries cannot be rewritten during relocation");
-	if(!r)r=EIO;
+	fat_test_check(r==EIO,"FAT parent entries must match all 11 short-name bytes");
+	if(r==EIO){
+		int rr=fat_dir_slot_read(sb,fat_file_node(source),1,after);
+		fat_test_check(!rr&&!memcmp(before,after,sizeof(before)),
+			"a rejected FAT parent entry keeps its cluster fields unchanged");
+	}else r=EIO;
 	if(source)file_unref(source),source=NULL;
 	if(target)file_unref(target),target=NULL;
 	close_r=fat_test_mount_close(&mount);
