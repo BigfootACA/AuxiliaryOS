@@ -154,7 +154,7 @@ static int window_lifecycle_selftest(void){
 	window_lifecycle_fixture*f=zalloc(sizeof(*f));
 	window_client*first=NULL,*second=NULL,*closing=NULL;
 	task*closer=NULL;
-	int r;
+	int r=0;
 	passed=failed=0;
 	if(!f)return ENOMEM;
 	f->dev=(device){.driver=&window_lifecycle_driver.driver,.data=&f->display,.status=DEVICE_STARTED};
