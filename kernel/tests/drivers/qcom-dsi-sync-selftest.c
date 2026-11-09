@@ -216,6 +216,7 @@ static int run_transfers(struct sync_fixture *fixture)
 	const uint8_t read_command = 0x0a;
 	qcom_dsi *first = &fixture->hosts[0], *second = &fixture->hosts[1];
 	uint8_t reply = 0;
+	bool transfers_good = true;
 	int r, observed, joined;
 
 	r = dsi_build_command_packet(fixture->expected, sizeof(fixture->expected), 0,
@@ -229,19 +230,44 @@ static int run_transfers(struct sync_fixture *fixture)
 		  !second->transfer_sequence && !dsi_read(first, DSI_TRIG_DMA) &&
 		  !dsi_read(second, DSI_TRIG_DMA),
 	      "the non-trigger host acknowledges the duplicate without starting either DMA");
-	r = start_observer(fixture, false, false);
-	if (r)
-		return r;
-	r = qcom_dsi_host_ops.transfer_flags(&second->host, 0, MIPI_DSI_DCS_LONG_WRITE, payload,
-					     sizeof(payload), NULL, 0, MIPI_DSI_MSG_USE_LPM);
-	joined = join_observer(fixture, &observed);
-	if (joined)
-		return joined;
-	check(r == (int)sizeof(payload) && !observed && fixture->observations == 1,
-	      "stage equal packets in two distinct coherent mappings and complete both DMAs");
+	for (unsigned int path = 0; path < 3; path++) {
+		qcom_dsi *sender = path == 1 ? first : second;
+
+		reset_status(fixture);
+		first->downstream = second->downstream = !!path;
+		first->bond_master = path != 2;
+		second->bond_master = path == 2;
+		r = start_observer(fixture, false, false);
+		if (r)
+			return r;
+		r = qcom_dsi_host_ops.transfer_flags(&sender->host, 0, MIPI_DSI_DCS_LONG_WRITE,
+						     payload, sizeof(payload), NULL, 0,
+						     MIPI_DSI_MSG_USE_LPM);
+		joined = join_observer(fixture, &observed);
+		if (joined)
+			return joined;
+		transfers_good &= r == (int)sizeof(payload) && !observed &&
+				  fixture->observations == 1;
+		if (!path) {
+			r = qcom_dsi_host_ops.transfer_flags(&first->host, 0,
+							     MIPI_DSI_DCS_LONG_WRITE, payload,
+							     sizeof(payload), NULL, 0,
+							     MIPI_DSI_MSG_USE_LPM);
+			transfers_good &= r == (int)sizeof(payload) &&
+					  first->transfer_sequence == 1 &&
+					  second->transfer_sequence == 1 &&
+					  !dsi_read(first, DSI_TRIG_DMA) &&
+					  !dsi_read(second, DSI_TRIG_DMA);
+		}
+	}
+	first->downstream = second->downstream = false;
+	first->bond_master = true;
+	second->bond_master = false;
+	check(transfers_good,
+	      "stage native and single-host downstream writes in distinct coherent mappings");
 	check(!first->transfer_active && !second->transfer_active && !first->dma_dirty &&
-		  !second->dma_dirty && first->transfer_sequence == 1 &&
-		  second->transfer_sequence == 1 && dsi_read(first, DSI_CTRL) == DSI_CTRL_ENABLE &&
+		  !second->dma_dirty && first->transfer_sequence == 3 &&
+		  second->transfer_sequence == 3 && dsi_read(first, DSI_CTRL) == DSI_CTRL_ENABLE &&
 		  dsi_read(second, DSI_CTRL) == DSI_CTRL_ENABLE &&
 		  dsi_read(first, DSI_CMD_DMA_CTRL) == DSI_CMD_DMA_LOW_POWER &&
 		  dsi_read(second, DSI_CMD_DMA_CTRL) == DSI_CMD_DMA_LOW_POWER,
