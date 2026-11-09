@@ -55,7 +55,9 @@ static void test_permissions(void){
 		table_desc*readonly=mmu_lookup_map(ro,&level);
 		check(readonly&&readonly->block.unwritable&&readonly->block.priv_noexec);
 		table_desc*linear=mmu_lookup_map(mm_phys_to_virt(mm_virt_to_phys(function)),&level);
-		check(linear&&linear->block.unwritable==(level==3)&&linear->block.priv_noexec);
+		if(linear)log_info("module linear alias: level=%u writable=%u executable=%u",
+			level,!linear->block.unwritable,!linear->block.priv_noexec);
+		check(linear&&linear->block.unwritable&&linear->block.priv_noexec);
 	}
 	release_imports(&consumer);
 }

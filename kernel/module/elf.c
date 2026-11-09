@@ -252,13 +252,9 @@ static int protect_page(module*m,size_t offset,unsigned flags){
 	uintn_t linear=(uintn_t)page_to_virt(m->pages[offset/PAGE_SIZE]);
 	int r;
 	if(!(flags&MEM_FLAG_WRITABLE)){
-		uint8_t level;
-		table_desc*desc=mmu_lookup_map(linear,&level);
-		if(desc&&desc->valid&&level==3){
-			if((r=mm_map_virt_to_phy(linear,physical,PAGE_SIZE,MEM_HEAP,
-				(memory_map_flags){.num=MEM_FLAG_RO})))return r;
-			m->linear_ro[offset/PAGE_SIZE]=true;
-		}
+		if((r=mm_map_virt_to_phy(linear,physical,PAGE_SIZE,MEM_HEAP,
+			(memory_map_flags){.num=MEM_FLAG_RO})))return r;
+		m->linear_ro[offset/PAGE_SIZE]=true;
 	}
 	return mm_map_virt_to_phy((uintptr_t)m->image+offset,physical,PAGE_SIZE,MEM_KERNEL,(memory_map_flags){.num=flags});
 }
