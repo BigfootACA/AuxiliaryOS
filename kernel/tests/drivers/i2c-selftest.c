@@ -20,8 +20,10 @@
 #include<kernel/time/timer.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/connections/i2c.h>
+#include<kernel/ipc/ipcbus.h>
 #include<platform.h>
 #include "i2c-selftest.h"
+#include"../../drivers/connections/i2c/core/i2c-core-private.h"
 
 #define DUMMY_EEPROM_ADDR  0x50
 #define DUMMY_REG_ADDR     0x2a
@@ -214,6 +216,55 @@ fail:
 	return EIO;
 }
 
+static int test_i2c_bus_publish_rollback(void){
+	device bootstrap_dev={0};
+	i2c_adapter bootstrap={.name="i2c-publish-bootstrap",.nr=-1,.algo=&dummy_algo};
+	device parent={0};
+	ipcbus_kproperty*collision=NULL;
+	ipcbus_writer writer;
+	const void*encoded;
+	size_t encoded_length;
+	i2c_adapter adapter={.name="i2c-publish-failure",.nr=-1,.algo=&dummy_algo};
+	i2c_adapter*found;
+	int failed=0;
+	int r;
+	strlcpy(bootstrap_dev.id,"i2c-publish-bootstrap",sizeof(bootstrap_dev.id));
+	bootstrap.dev=&bootstrap_dev;
+	if((r=i2c_add_adapter(&bootstrap))!=0)return r;
+	strlcpy(parent.id,"i2c-publish-failure",sizeof(parent.id));
+	adapter.dev=&parent;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_int(&writer,1);
+	if((r=ipcbus_writer_finish(&writer,&encoded,&encoded_length))!=0){
+		ipcbus_writer_fini(&writer);
+		(void)i2c_del_adapter(&bootstrap);
+		return r;
+	}
+	r=ipcbus_kproperty_create("/kernel/i2c/i2c-publish-failure",
+	   "Device",0,encoded,encoded_length,NULL,NULL,&collision);
+	ipcbus_writer_fini(&writer);
+	if(r){(void)i2c_del_adapter(&bootstrap);return r;}
+	r=i2c_add_adapter(&adapter);
+	if(r!=EEXIST||adapter.registered||adapter.next)failed++;
+	found=i2c_get_adapter(adapter.nr);
+	if(found){
+		failed++;
+		i2c_put_adapter(found);
+	}
+	if(adapter.registered)(void)i2c_del_adapter(&adapter);
+	else{
+		i2c_adapter**at;
+		spinlock_lock(&i2c_lock);
+		for(at=&i2c_adapters;*at&&*at!=&adapter;at=&(*at)->next);
+		if(*at)*at=adapter.next;
+		adapter.next=NULL;
+		spinlock_unlock(&i2c_lock);
+	}
+	ipcbus_kproperty_destroy(collision);
+	if(i2c_del_adapter(&bootstrap)!=0)failed++;
+	return failed?EIO:0;
+}
+
 static int i2c_selftest(void){
 	uint8_t byte=0,command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
 	i2c_msg five[5]={0};
@@ -226,6 +277,7 @@ static int i2c_selftest(void){
 	if((r=i2c_dummy_register())!=0)return r;
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
+	if((r=test_i2c_bus_publish_rollback())!=0)return r;
 	if((r=i2c_smbus_write_byte_data(d_regs,0x10,5))!=0)return r;
 	if((r=i2c_smbus_read_byte_data(d_regs,0x10,&byte))!=0||byte!=5)return r?:EIO;
 	if((r=i2c_smbus_write_word_data(d_regs,0x12,0xa55a))!=0)return r;

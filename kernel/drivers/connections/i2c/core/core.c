@@ -381,6 +381,10 @@ int i2c_add_adapter(i2c_adapter*adap){
 	spinlock_unlock(&i2c_lock);
 	if((r=i2c_bus_add_adapter(adap))){
 		spinlock_lock(&i2c_lock);
+		for (at = &i2c_adapters; *at && *at != adap; at = &(*at)->next)
+			;
+		if(*at)*at=adap->next;
+		adap->next=NULL;
 		adap->registered=false;
 		spinlock_unlock(&i2c_lock);
 		(void)i2c_dev_remove_adapter(adap);
