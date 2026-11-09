@@ -73,6 +73,7 @@ struct acpi_fadt_info{
 
 extern struct acpi_fadt_info acpi_fadt_info;
 extern const struct acpi_serial_info*acpi_dbg2_serial_info(void);
+extern bool acpi_spcr_length_valid(const acpi_header*header);
 
 struct acpi_interpreter_region{
 	void*data;

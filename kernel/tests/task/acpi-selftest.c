@@ -2,6 +2,7 @@
 
 #define TAG "acpi-test"
 #include"../../firmware/acpi/acpi-private.h"
+#include"../../firmware/acpi/input/private.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<crc.h>
 #include<kernel/core/log.h>
@@ -42,6 +43,16 @@ static void check(bool success,const char*description){
 		failed++;
 		log_error("FAIL: %s",description);
 	}
+}
+
+static void spcr_bounds(void){
+	acpi_header header={.length=36};
+	check(!acpi_spcr_length_valid(&header),"SPCR rejects a header shorter than its serial fields");
+	header.length=52;
+	check(!acpi_spcr_length_valid(&header),"SPCR rejects a table ending before GSI and baud fields");
+	header.length=59;
+	check(acpi_spcr_length_valid(&header),"SPCR accepts the complete required serial tail");
+	check(!acpi_spcr_length_valid(NULL),"SPCR rejects a missing table header");
 }
 
 static void finish_header(acpi_header*header){
@@ -432,6 +443,7 @@ static void export_tests(void){
 
 static int acpi_selftest(void){
 	passed=failed=0;
+	spcr_bounds();
 	acpi_fixture*fixture=malloc(sizeof(*fixture));
 	check(fixture!=NULL,"allocate ACPI test source storage");
 	if(fixture){

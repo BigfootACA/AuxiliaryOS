@@ -31,6 +31,11 @@ struct __attribute__((packed)) acpi_spcr{
 
 static struct acpi_serial_info serial_info;
 
+bool acpi_spcr_length_valid(const acpi_header*header){
+	return header&&header->length>=
+		offsetof(struct acpi_spcr,baud_rate)+sizeof(((struct acpi_spcr*)0)->baud_rate);
+}
+
 static uint32_t baud_code(uint8_t code){
 	switch(code){
 		case 3:return 9600;
@@ -43,7 +48,7 @@ static uint32_t baud_code(uint8_t code){
 
 static int handle_spcr(const acpi_table*table){
 	const acpi_header*header=acpi_table_header(table);
-	if(header->length<offsetof(struct acpi_spcr,uart)+sizeof(((struct acpi_spcr*)0)->uart))
+	if(!acpi_spcr_length_valid(header))
 		return EINVAL;
 	const struct acpi_spcr*spcr=acpi_table_data(table);
 	struct acpi_serial_info info={
