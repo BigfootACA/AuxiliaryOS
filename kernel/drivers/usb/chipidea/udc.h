@@ -7,6 +7,7 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<platform.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/dma.h>
 #include<kernel/usb/usb-gadget.h>
@@ -120,6 +121,8 @@ typedef struct ci_gadget{
 	uint8_t ep0_response[CI_UDC_SETUP_RESPONSE];
 	char gadget_name[32];
 	unsigned ep_count;
+	uint32_t pending_status;
+	irq_thread*irq_thread;
 	unsigned setup_count;
 	size_t ep0_host_length;
 	size_t ep0_response_length;

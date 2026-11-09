@@ -114,14 +114,31 @@ static void ci_gadget_complete(ci_gadget*g){
 		(void)ci_udc_control_setup(g);
 }
 
-static bool ci_gadget_irq(unsigned irq,void*arg){
+static irq_thread_ret ci_gadget_irq_hard(unsigned irq,void*arg){
 	ci_gadget*g=arg;
 	uint32_t status;
+	uintn_t flags;
 	(void)irq;
-	if(unlikely(!g||!g->active||!g->irq_registered))return false;
+	if(unlikely(!g||!g->active||!g->irq_registered))return IRQ_THREAD_NONE;
 	status=ci_udc_read_reg(g,CI_OP_USBSTS)&CI_IRQ_MASK;
-	if(!status)return false;
+	if(!status)return IRQ_THREAD_NONE;
 	(void)ci_udc_write_reg(g,CI_OP_USBSTS,status);
+	flags=spinlock_lock_irqsave(&g->lock);
+	g->pending_status|=status;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	return IRQ_THREAD_WAKE;
+}
+
+static void ci_gadget_irq_thread(unsigned irq,void*arg){
+	ci_gadget*g=arg;
+	uint32_t status;
+	uintn_t flags;
+	(void)irq;
+	flags=spinlock_lock_irqsave(&g->lock);
+	status=g->pending_status;
+	g->pending_status=0;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	if(!status||!g->active)return;
 	if(status&CI_USBSTS_URI)ci_gadget_bus_reset(g);
 	if(status&CI_USBSTS_PCI){
 		ci_gadget_update_speed(g);
@@ -129,7 +146,6 @@ static bool ci_gadget_irq(unsigned irq,void*arg){
 	}
 	if(status&(CI_USBSTS_UI|CI_USBSTS_UEI))ci_gadget_complete(g);
 	if(status&CI_USBSTS_SLI)usb_gadget_udc_suspend(&g->gadget);
-	return true;
 }
 
 static int ci_gadget_get_frame(usb_gadget*gadget){
@@ -258,9 +274,11 @@ int ci_gadget_register(device*dev,ci_hdrc*ci){
 	if(!(g->ep0_data=usb_ep_alloc_request(g->gadget.ep0)))goto fail_nomem;
 	if(!(g->ep0_status=usb_ep_alloc_request(g->gadget.ep0)))goto fail_nomem;
 	if((r=of_irq_get(&dev->of,0,&ci->irq,&type)))goto fail;
-	if((r=irq_register(ci->irq,ci_gadget_irq,g,g->gadget_name)))goto fail;
+	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(ci->irq,type)))goto fail;
 	g->irq_registered=true;
-	if((r=irq_set_type(ci->irq,type)))goto fail;
+	g->irq_thread=irq_request_threaded(ci->irq,ci_gadget_irq_hard,
+		ci_gadget_irq_thread,g,g->gadget_name,TASK_PRIORITY_DEFAULT);
+	if(!g->irq_thread){g->irq_registered=false;r=errno?:EIO;goto fail;}
 	g->registered=true;
 	if((r=usb_add_gadget_udc(dev,&g->gadget)))goto fail;
 	dev_info(dev,"ChipIdea UDC ready with %u endpoints",g->ep_count);
@@ -270,8 +288,8 @@ fail_nomem:
 fail:
 	saved=r;
 	if(g->irq_registered){
-		irq_disable(ci->irq);
-		(void)irq_unregister_handler(ci->irq,ci_gadget_irq,g);
+		irq_free_threaded(g->irq_thread);
+		g->irq_thread=NULL;
 		g->irq_registered=false;
 	}
 	if(g->ep0_status)usb_ep_free_request(g->gadget.ep0,g->ep0_status);
@@ -292,7 +310,8 @@ int ci_gadget_unregister(device*dev,ci_hdrc*ci){
 		g->registered=false;
 	}
 	if(g->irq_registered){
-		(void)irq_unregister_handler(ci->irq,ci_gadget_irq,g);
+		irq_free_threaded(g->irq_thread);
+		g->irq_thread=NULL;
 		g->irq_registered=false;
 	}
 	ci_udc_control_reset(g,false);
