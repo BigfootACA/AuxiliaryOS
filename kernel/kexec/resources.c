@@ -14,6 +14,7 @@ size_t kexec_plan_staging_limit(void){
 
 static bool physical_ram(uint64_t address,size_t size){
 	if(!kexec_range_valid(address,size))return false;
+	if(kexec_physical_reserved_range(address,size))return false;
 	uint64_t end=address+size;
 	for(uint64_t at=address;at<end;){
 		memory_map range;

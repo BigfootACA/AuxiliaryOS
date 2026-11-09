@@ -101,6 +101,7 @@ extern int kexec_plan_preserve(kexec_plan*plan,struct mm_pinned_region*memory,si
 /* Memory that hardware keeps using after handoff; the next OS must not reuse it. */
 extern int kexec_reserve_physical(uint64_t base,uint64_t size);
 extern bool kexec_physical_reserved(uint64_t address);
+extern bool kexec_physical_reserved_range(uint64_t address,size_t size);
 /* Bytes from address, at most limit, that share its reservation, reported in *covered. */
 extern uint64_t kexec_physical_reserved_extent(uint64_t address,uint64_t limit,bool*covered);
 /* Changes whenever a reservation is added. */

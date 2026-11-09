@@ -137,6 +137,25 @@ static void large_stage(void){
 	check(!kexec_plan_destroy(plan),"large-image staging can be unloaded before any hardware transition");
 }
 
+static void reserved_range(void){
+	memory_map range;
+	if(!mm_get_phy_map_item(&range,MEM_HEAP,0)||!range.size||range.size<PAGE_SIZE*2)return;
+	uint64_t base=range.base;
+	check(!kexec_reserve_physical(base+PAGE_SIZE,PAGE_SIZE),"reserve one physical page for the relocation guard");
+	check(!kexec_physical_reserved_range(base,PAGE_SIZE),"outside reservations remains writable destination space");
+	check(kexec_physical_reserved_range(base+PAGE_SIZE/2,PAGE_SIZE),"partial overlap is rejected");
+	check(kexec_physical_reserved_range(base,PAGE_SIZE*2),"a complete range covering the reservation is rejected");
+	const uint8_t source='R';
+	kexec_target target={.kind=KEXEC_ENTRY_ARM64_RAW,.level=KEXEC_LEVEL_EL1,.pc=base};
+	kexec_plan*plan=kexec_plan_create(&target);
+	check(plan!=NULL,"create a relocation plan for reserved destination");
+	if(plan){
+		check(kexec_plan_stage(plan,base+PAGE_SIZE,&source,1,PAGE_SIZE,KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE)==EFAULT,
+			"the staging API rejects a reserved relocation destination");
+		check(!kexec_plan_destroy(plan),"release the reserved destination plan");
+	}
+}
+
 static void control_exclusion(void){
 	memory_map range;
 	if(!mm_get_phy_map_item(&range,MEM_HEAP,0)||range.size<8*SIZE_1MB)return;
@@ -161,6 +180,7 @@ static int selftest(void){
 	passed=failed=0;
 	stream_and_entry();
 	large_stage();
+	reserved_range();
 	control_exclusion();
 	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

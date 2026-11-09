@@ -55,6 +55,26 @@ bool kexec_physical_reserved(uint64_t address)
 	return found;
 }
 
+bool kexec_physical_reserved_range(uint64_t address, size_t size)
+{
+	uint64_t end;
+
+	if (!size || address > UINT64_MAX - size)
+		return true;
+	end = address + size;
+	for (uint64_t at = address; at < end;) {
+		bool covered;
+		uint64_t extent = kexec_physical_reserved_extent(at, end - at, &covered);
+
+		if (covered)
+			return true;
+		if (!extent || extent > end - at)
+			return true;
+		at += extent;
+	}
+	return false;
+}
+
 uint64_t kexec_physical_reserved_extent(uint64_t address, uint64_t limit, bool *covered)
 {
 	bool found = false;
