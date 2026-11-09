@@ -424,7 +424,8 @@ int xhci_submit_isochronous(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 			r=ETIMEDOUT;
 			goto abort;
 		}
-		r=xhci_wait_transfer(xhci,xdev->slot_id,ep->dci,0,&event,urb,wait_ms);
+		r=xhci_wait_transfer(xhci,xdev->slot_id,ep->dci,0,
+			&ep->ring,0,0,&event,urb,wait_ms);
 		seen=XHCI_TRB_GET_TYPE(event.control)==XHCI_TRB_TRANSFER_EVENT;
 		if(!seen)goto abort;
 		code=XHCI_TRB_CC(event.status);

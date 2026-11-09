@@ -100,6 +100,18 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 			dma_safe=xhci_recover_transfer(xhci,xdev,1,0,completed);
 			goto done;
 		}
+		if(actual<bounce.length){
+			xhci_trb status_event={0};
+			r=xhci_wait_transfer(xhci,xdev->slot_id,1,td.status,
+				&ep->ring,td.status,td.status,&status_event,urb,
+				urb->timeout_ms);
+			completed=XHCI_TRB_GET_TYPE(status_event.control)==
+				XHCI_TRB_TRANSFER_EVENT;
+			if(r){
+				dma_safe=xhci_recover_transfer(xhci,xdev,1,0,completed);
+				goto done;
+			}
+		}
 	} else {
 		r = xhci_wait_td(xhci, xdev, &ep->ring, 1, td.status, td.status,
 				 td.status, 0, NULL, &completed, urb, urb->timeout_ms);

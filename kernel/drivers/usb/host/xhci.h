@@ -279,7 +279,9 @@ extern void xhci_free_stream_info(xhci_controller*xhci,xhci_stream_info*info);
 extern void xhci_clear_endpoint_state(xhci_controller*xhci,xhci_endpoint*ep);
 extern int xhci_command(xhci_controller*xhci,uint64_t parameter,uint32_t status,uint32_t control,xhci_trb*completion);
 extern int xhci_wait_transfer(
-	xhci_controller*xhci,uint8_t slot,uint8_t dci,dma_addr_t expected,xhci_trb*event,usb_urb*urb,unsigned timeout_ms
+	xhci_controller*xhci,uint8_t slot,uint8_t dci,dma_addr_t expected,
+	const xhci_ring*ring,dma_addr_t first,dma_addr_t last,
+	xhci_trb*event,usb_urb*urb,unsigned timeout_ms
 );
 extern int xhci_discard_endpoint_events(xhci_controller*xhci,uint8_t slot,uint8_t dci);
 extern int xhci_discard_slot_events(xhci_controller*xhci,uint8_t slot);

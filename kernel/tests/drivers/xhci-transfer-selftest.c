@@ -47,6 +47,8 @@ static const struct transfer_case cases[] = {
 	  0x0101fff0, 0x02018001, 18, EPROTO, 0, false, false },
 	{ "successful control transfer", 0x40, 0x50,
 	  0x01000000, 0x02018001, 18, 0, 18, true, true },
+	{ "short control data event in its TD", 0x40, 0x40,
+	  0x0d00000e, 0x02018001, 18, 0, 4, true, true },
 };
 
 static void transfer_case(xhci_controller *xhci, xhci_device *xdev,

@@ -130,7 +130,8 @@ int xhci_wait_td(
 	xhci_trb event={0};
 	size_t transferred=0;
 	int validation;
-	int r=xhci_wait_transfer(xhci,xdev->slot_id,dci,expected,&event,urb,timeout_ms);
+	int r=xhci_wait_transfer(xhci,xdev->slot_id,dci,expected,ring,first,last,
+		&event,urb,timeout_ms);
 	bool seen=XHCI_TRB_GET_TYPE(event.control)==XHCI_TRB_TRANSFER_EVENT;
 	if(completed)*completed=false;
 	if(!seen){

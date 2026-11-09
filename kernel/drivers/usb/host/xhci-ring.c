@@ -213,9 +213,32 @@ static bool event_dequeue(xhci_controller*xhci,xhci_trb*event){
 	return true;
 }
 
+static bool event_pointer_in_td(const xhci_ring*ring,dma_addr_t first,
+	dma_addr_t last,dma_addr_t pointer){
+	unsigned first_index,last_index,index;
+	if(!ring||!ring->trbs||pointer<ring->dma)return false;
+	if((pointer-ring->dma)%sizeof(xhci_trb))return false;
+	index=(unsigned)((pointer-ring->dma)/sizeof(xhci_trb));
+	if(index>=ring->count||first<ring->dma||last<ring->dma)return false;
+	if((first-ring->dma)%sizeof(xhci_trb)||(last-ring->dma)%sizeof(xhci_trb))return false;
+	first_index=(unsigned)((first-ring->dma)/sizeof(xhci_trb));
+	last_index=(unsigned)((last-ring->dma)/sizeof(xhci_trb));
+	if(first_index>=ring->count||last_index>=ring->count)return false;
+	index=first_index;
+	for(unsigned visited=0;visited<ring->count;visited++){
+		unsigned type=XHCI_TRB_GET_TYPE(ring->trbs[index].control);
+		if(index==((pointer-ring->dma)/sizeof(xhci_trb)))
+			return type==XHCI_TRB_NORMAL||type==XHCI_TRB_DATA;
+		if(index==last_index)break;
+		index=index+1U<ring->count?index+1U:0;
+	}
+	return false;
+}
+
 static bool event_matches(
 	const xhci_trb*event,unsigned wanted,uint8_t slot,
-	uint8_t dci,dma_addr_t expected
+	uint8_t dci,dma_addr_t expected,const xhci_ring*ring,
+	dma_addr_t first,dma_addr_t last
 ){
 	dma_addr_t pointer;
 	if(XHCI_TRB_GET_TYPE(event->control)!=wanted)return false;
@@ -228,6 +251,8 @@ static bool event_matches(
 	 * empty isochronous ring and must not complete the next submitted URB. */
 	if(XHCI_TRB_CC(event->status)==XHCI_COMP_RING_UNDERRUN||XHCI_TRB_CC(event->status)==XHCI_COMP_RING_OVERRUN)return false;
 	if(!expected||(pointer&~0xfULL)==(expected&~0xfULL))return true;
+	if(XHCI_TRB_CC(event->status)==XHCI_COMP_SHORT_PACKET&&
+	   event_pointer_in_td(ring,first,last,pointer&~0xfULL))return true;
 	/* An error may identify the TRB which failed before the IOC TRB. */
 	return XHCI_TRB_CC(event->status)!=XHCI_COMP_SUCCESS&&
 		XHCI_TRB_CC(event->status)!=XHCI_COMP_SHORT_PACKET;
@@ -235,9 +260,11 @@ static bool event_matches(
 
 static bool pending_event_take(
 	xhci_controller*xhci,unsigned wanted,uint8_t slot,
-	uint8_t dci,dma_addr_t expected,xhci_trb*event
+	uint8_t dci,dma_addr_t expected,const xhci_ring*ring,
+	dma_addr_t first,dma_addr_t last,xhci_trb*event
 ){
-	for(unsigned i=0;i<xhci->pending_event_count;i++)if(event_matches(&xhci->pending_events[i],wanted,slot,dci,expected)){
+	for(unsigned i=0;i<xhci->pending_event_count;i++)if(event_matches(
+	   &xhci->pending_events[i],wanted,slot,dci,expected,ring,first,last)){
 		*event=xhci->pending_events[i];
 		if(i+1U<xhci->pending_event_count)
 			memmove(&xhci->pending_events[i],&xhci->pending_events[i+1U],(xhci->pending_event_count-i-1U)*sizeof(*event));
@@ -263,7 +290,8 @@ static int pending_event_store(xhci_controller*xhci,const xhci_trb*event){
 
 static int wait_event(
 	xhci_controller*xhci,unsigned wanted,uint8_t slot,
-	uint8_t dci,dma_addr_t expected,xhci_trb*event,usb_urb*urb,
+	uint8_t dci,dma_addr_t expected,const xhci_ring*ring,
+	dma_addr_t first,dma_addr_t last,xhci_trb*event,usb_urb*urb,
 	unsigned timeout_ms
 ){
 	uint64_t deadline;
@@ -275,12 +303,12 @@ static int wait_event(
 	while(true){
 		xhci_trb current;
 		if((r=mutex_lock_uninterruptible(&xhci->event_lock))!=0)return r;
-		if(pending_event_take(xhci,wanted,slot,dci,expected,event)){
+		if(pending_event_take(xhci,wanted,slot,dci,expected,ring,first,last,event)){
 			mutex_unlock(&xhci->event_lock);
 			return 0;
 		}
 		while(event_dequeue(xhci,&current)){
-			if(event_matches(&current,wanted,slot,dci,expected)){
+			if(event_matches(&current,wanted,slot,dci,expected,ring,first,last)){
 				*event=current;
 				mutex_unlock(&xhci->event_lock);
 				return 0;
@@ -376,7 +404,8 @@ int xhci_command(
 	}
 	mem_barrier();
 	mmio_write32(xhci->doorbells,0);
-	r=wait_event(xhci,XHCI_TRB_COMMAND_COMPLETION,0,0,command_dma,&event,NULL,USB_DEFAULT_TIMEOUT_MS);
+	r=wait_event(xhci,XHCI_TRB_COMMAND_COMPLETION,0,0,command_dma,
+		NULL,0,0,&event,NULL,USB_DEFAULT_TIMEOUT_MS);
 	if(r!=0){
 		stage = "command-wait";
 		xhci->running=false;
@@ -415,12 +444,14 @@ done:
 
 int xhci_wait_transfer(
 	xhci_controller*xhci,uint8_t slot,uint8_t dci,
-	dma_addr_t expected,xhci_trb*event,usb_urb*urb,unsigned timeout_ms
+	dma_addr_t expected,const xhci_ring*ring,dma_addr_t first,dma_addr_t last,
+	xhci_trb*event,usb_urb*urb,unsigned timeout_ms
 ){
 	xhci_trb current;
 	int r;
 	if(unlikely(!xhci||!event||!slot||!dci))RET(EINVAL);
-	r=wait_event(xhci,XHCI_TRB_TRANSFER_EVENT,slot,dci,expected,&current,urb,timeout_ms?:USB_DEFAULT_TIMEOUT_MS);
+	r=wait_event(xhci,XHCI_TRB_TRANSFER_EVENT,slot,dci,expected,ring,first,last,
+		&current,urb,timeout_ms?:USB_DEFAULT_TIMEOUT_MS);
 	if(r!=0)return r;
 	*event=current;
 	return usb_hcd_result_from_cc(XHCI_TRB_CC(current.status));
