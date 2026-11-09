@@ -17,6 +17,18 @@
 #include<reference/sctlr.h>
 #include<arch/arm64/pan-asm.h>
 
+DECL_ASM_FUNC(arm64_register_policy)
+	mov x0, #0x300000
+	msr cpacr_el1, x0
+	msr cntkctl_el1, xzr
+	msr pmuserenr_el0, xzr
+	mov x0, #(1<<12)
+	msr mdscr_el1, x0
+	dsb sy
+	isb
+	ret
+END_ASM_FUNC(arm64_register_policy)
+
 /*
  * Load the address of a symbol that may be far away.
  *
@@ -55,6 +67,7 @@ DECL_ASM_FUNC(enter_kernel)
 	mov x2, sp
 	bl arm_elx_to_el1
 	mov sp, x2
+	bl arm64_register_policy
 	set_boot_status(0x8000)
 	mov x29, #0
 	bl kernel_main
@@ -222,9 +235,7 @@ DECL_ASM_FUNC(setup_cpu)
 	mrs x0, CurrentEL
 	cmp x0, #AARCH64_EL1
 	b.ne 5f
-	mrs x0, cpacr_el1
-	orr x0, x0, #CPACR_VFP_BITS
-	msr cpacr_el1, x0
+	bl arm64_register_policy
 	arm64_enable_pan x0
 5:
 	dsb sy
@@ -260,9 +271,7 @@ DECL_ASM_FUNC(setup_secondary_cpu)
 	mrs x0, CurrentEL
 	cmp x0, #AARCH64_EL1
 	b.ne 5f
-	mrs x0, cpacr_el1
-	orr x0, x0, #CPACR_VFP_BITS
-	msr cpacr_el1, x0
+	bl arm64_register_policy
 	arm64_enable_pan x0
 5:
 	dsb sy

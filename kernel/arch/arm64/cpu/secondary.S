@@ -53,6 +53,8 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	cbnz x0, .Lsecondary_cpu_found_virt
 	b cpu_freeze
 .Lsecondary_cpu_found_virt:
+	bl arm_elx_to_el1
+	bl arm64_register_policy
 	bl secondary_main
 	b cpu_freeze
 END_ASM_FUNC(secondary_cpu_entry)

@@ -47,6 +47,7 @@ extern uintn_t arm_read_vbar(void);
 extern uintn_t arm_read_cntfrq(void);
 extern uintn_t arm_read_cntpct(void);
 extern uintn_t arm_read_cntkctl(void);
+extern void arm64_register_policy(void);
 extern uintn_t arm_read_cntp_tval(void);
 extern uintn_t arm_read_cntp_ctl(void);
 extern uintn_t arm_read_cntv_tval(void);
