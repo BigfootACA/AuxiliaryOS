@@ -292,7 +292,6 @@ static int bcm_pinctrl_probe(device*dev){
 		gpiochip_remove(&d->chip);
 		return r;
 	}
-	if((r=gpiochip_apply_hogs(&d->chip))!=0)return r;
 	dev_info(dev,"Broadcom GPIO/pinctrl at 0x%"FMT_H64" (%u GPIOs)",dev->res->real,d->variant->ngpio);
 	return 0;
 }
