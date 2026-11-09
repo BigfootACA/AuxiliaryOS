@@ -28,10 +28,15 @@ struct virtio_gpu_device{
 	mutex command_lock;
 	mutex output_lock;
 	completion command_done;
+	void*command_response;
+	size_t command_response_size;
+	bool command_broken;
 	work_struct hotplug_work;
+	work_struct remove_work;
 	delayed_work hotplug_delayed;
 	spinlock hotplug_lock;
 	device_handoff_participant handoff;
+	char handoff_name[64];
 	device*outputs[VIRTIO_GPU_MAX_SCANOUTS];
 	size_t output_count;
 	uint32_t num_scanouts;
@@ -91,6 +96,7 @@ extern int vgpu_read_edid(virtio_gpu_output*output);
 extern void vgpu_config_changed(virtio_device*vdev);
 extern void vgpu_hotplug_work(work_struct*work);
 extern void vgpu_hotplug_deferred(work_struct*work);
+extern size_t vgpu_live_command_responses(void);
 extern int vgpu_command(
 	virtio_gpu_device*gpu,void*command,size_t command_size,
 	void*data,size_t data_size,void*response,size_t response_size,uint32_t expected

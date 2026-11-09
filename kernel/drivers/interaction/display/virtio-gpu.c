@@ -46,6 +46,7 @@
 #define VGPU_BYTES_PER_PIXEL 4
 #define VGPU_WAIT_POLL_MS 16
 #define VGPU_PRESENT_PERIOD_MS 33
+#define VGPU_COMMAND_TIMEOUT_MS 5000U
 
 static uint32_t vgpu_le32(uint32_t value){
 	return virtio_cpu_to_le32(value);
@@ -87,6 +88,7 @@ int vgpu_command(
 	uint32_t used=0,type;
 	int r;
 	bool sleepable;
+	unsigned started;
 	if(unlikely(!gpu||!gpu->vdev||!gpu->controlq||!command||
 	command_size<sizeof(virtio_gpu_ctrl_hdr)||!response||
 	response_size<sizeof(virtio_gpu_ctrl_hdr)))RET(EINVAL);
@@ -94,12 +96,14 @@ int vgpu_command(
 		!__atomic_load_n(&gpu->vdev->removing,__ATOMIC_ACQUIRE);
 	r=sleepable?mutex_lock(&gpu->command_lock):mutex_trylock(&gpu->command_lock);
 	if(unlikely(r!=0))return r;
+	if(gpu->command_broken){r=EIO;goto done;}
+	if(gpu->command_response_size<response_size){r=ENOSPC;goto done;}
 	memzero(response,response_size);
 	completion_reinit(&gpu->command_done);
 	sg[count++]=(virtio_sg){.addr=command,.length=command_size};
 	if(data&&data_size)sg[count++]=(virtio_sg){.addr=data,.length=data_size};
 	sg[count++]=(virtio_sg){
-		.addr=response,
+		.addr=gpu->command_response,
 		.length=response_size,
 		.device_writes=true,
 	};
@@ -107,6 +111,7 @@ int vgpu_command(
 	virtio_queue_kick(gpu->controlq);
 	{
 		unsigned spins=0;
+		started=timer_read_milliseconds();
 		cookie=NULL;
 		while(!(cookie=virtio_queue_get_buf(gpu->controlq,&used))){
 			if(!sleepable){
@@ -123,10 +128,17 @@ int vgpu_command(
 			if(r==ENOTSUP)r=ETIMEDOUT;
 			if(r&&r!=ETIMEDOUT)goto done;
 			if(r==ETIMEDOUT){
+				if(timer_read_milliseconds()-started>=VGPU_COMMAND_TIMEOUT_MS){
+					gpu->command_broken=true;
+					virtio_reset_device(gpu->vdev);
+					r=ETIMEDOUT;
+					goto done;
+				}
 #ifdef CONFIG_VIRTIO_INPUT
 				virtio_input_poll_pending();
 #endif
 			}
+			if(__atomic_load_n(&gpu->removing,__ATOMIC_ACQUIRE)){r=ENODEV;goto done;}
 		}
 		r=0;
 	}
@@ -134,7 +146,8 @@ int vgpu_command(
 		r=EIO;
 		goto done;
 	}
-	type=virtio_le32_to_cpu(((virtio_gpu_ctrl_hdr*)response)->type);
+	type=virtio_le32_to_cpu(((virtio_gpu_ctrl_hdr*)gpu->command_response)->type);
+	if(response_size)memcpy(response,gpu->command_response,response_size);
 	r=vgpu_response_error(type);
 	if(!r&&unlikely(type!=expected||used<response_size))r=EPROTO;
 	done:

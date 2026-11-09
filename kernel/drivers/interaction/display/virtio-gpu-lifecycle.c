@@ -8,6 +8,9 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<platform.h>
@@ -16,6 +19,30 @@
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-internal.h>
 #include"virtio-gpu-private.h"
+
+static size_t live_command_responses;
+
+size_t vgpu_live_command_responses(void){
+	return __atomic_load_n(&live_command_responses,__ATOMIC_ACQUIRE);
+}
+
+static void vgpu_free(virtio_gpu_device*gpu){
+	if(gpu->command_response){
+		free(gpu->command_response);
+		__atomic_sub_fetch(&live_command_responses,1,__ATOMIC_RELEASE);
+	}
+	free(gpu);
+}
+
+static void vgpu_remove_work(work_struct*work){
+	virtio_gpu_device*gpu=container_of(work,virtio_gpu_device,remove_work);
+	if(device_handoff_unregister(&gpu->handoff)){
+		usleep(10000);
+		(void)queue_work(system_wq,&gpu->remove_work);
+		return;
+	}
+	vgpu_free(gpu);
+}
 
 static int vgpu_read_num_scanouts(virtio_device*vdev,uint32_t*scanouts){
 	uint32_t value;
@@ -264,6 +291,15 @@ static int vgpu_probe(virtio_device*vdev){
 	mutex_init(&gpu->output_lock,"virtio-gpu-output");
 	spinlock_init(&gpu->hotplug_lock);
 	completion_init(&gpu->command_done,"virtio-gpu-command");
+	gpu->command_response_size=MAX(sizeof(virtio_gpu_resp_display_info),
+		sizeof(virtio_gpu_resp_edid));
+	if(unlikely(!(gpu->command_response=malloc(gpu->command_response_size)))){
+		vdev->driver_data=NULL;
+		vgpu_free(gpu);
+		return ENOMEM;
+	}
+	__atomic_add_fetch(&live_command_responses,1,__ATOMIC_RELEASE);
+	INIT_WORK(&gpu->remove_work,vgpu_remove_work);
 	INIT_WORK(&gpu->hotplug_work,vgpu_hotplug_work);
 	INIT_DELAYED_WORK(&gpu->hotplug_delayed,vgpu_hotplug_deferred);
 	if((r=virtio_negotiate_features(vdev,BIT(VIRTIO_GPU_F_EDID)))!=0)goto fail;
@@ -305,8 +341,12 @@ static int vgpu_probe(virtio_device*vdev){
 		r=ENODEV;
 		goto fail_queues;
 	}
+	for(unsigned i=0;i<gpu->num_scanouts;i++)if(gpu->outputs[i]){
+		snprintf(gpu->handoff_name,sizeof(gpu->handoff_name),"%s",gpu->outputs[i]->id);
+		break;
+	}
 	gpu->handoff=(device_handoff_participant){
-		.name="virtio-gpu",
+		.name=gpu->handoff_name,
 		.ops=&vgpu_handoff_ops,
 		.context=gpu,
 	};
@@ -322,7 +362,7 @@ fail_handoff:
 	if(gpu->cursorq)virtio_queue_delete(gpu->cursorq),gpu->cursorq=NULL;
 	if(gpu->controlq)virtio_queue_delete(gpu->controlq),gpu->controlq=NULL;
 	vdev->driver_data=NULL;
-	free(gpu);
+	vgpu_free(gpu);
 	return r;
 fail_queues:
 	virtio_reset_device(vdev);
@@ -331,7 +371,7 @@ fail_queue:
 	if(gpu->controlq)virtio_queue_delete(gpu->controlq),gpu->controlq=NULL;
 fail:
 	vdev->driver_data=NULL;
-	free(gpu);
+	vgpu_free(gpu);
 	return r;
 }
 
@@ -361,7 +401,8 @@ static void vgpu_remove(virtio_device*vdev){
 	}
 	mutex_unlock(&gpu->output_lock);
 	vdev->driver_data=NULL;
-	if(!handoff_busy)free(gpu);
+	if(handoff_busy)(void)queue_work(system_wq,&gpu->remove_work);
+	else vgpu_free(gpu);
 }
 
 static const virtio_device_id vgpu_ids[]={
