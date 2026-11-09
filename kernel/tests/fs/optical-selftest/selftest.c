@@ -109,6 +109,19 @@ out:
 	optical_fixture_destroy(&fixture);
 }
 
+static void iso_test_ce4(uint8_t*data,uint32_t first,uint32_t second,
+	uint32_t third,uint32_t fourth
+){
+	const uint32_t blocks[4]={first,second,third,fourth};
+	for(unsigned i=0;i<4U;i++){
+		uint8_t*ce=data+i*28U;
+		ce[0]='C',ce[1]='E',ce[2]=28,ce[3]=1;
+		optical_test_le32(ce+4,blocks[i]);
+		optical_test_le32(ce+12,0);
+		optical_test_le32(ce+20,112);
+	}
+}
+
 static void iso_malformed_suite(void){
 	optical_fixture fixture={0};
 	optical_super super={0};
@@ -141,6 +154,22 @@ static void iso_malformed_suite(void){
 	memcpy(records+35,continuation,sizeof(continuation));
 	check(iso_rock_parse(&super,first,result)!=0,
 		"reject an out-of-range Rock Ridge continuation block");
+	first->length=146;
+	iso_test_ce4(records+34U,300U,301U,302U,303U);
+	for(unsigned i=0;i<4U;i++)
+		iso_test_ce4(fixture.data+(300U+i)*OPTICAL_TEST_BLOCK,
+			304U+4U*i,305U+4U*i,306U+4U*i,307U+4U*i);
+	for(unsigned i=0;i<16U;i++)
+		iso_test_ce4(fixture.data+(304U+i)*OPTICAL_TEST_BLOCK,
+			320U+4U*i,321U+4U*i,322U+4U*i,323U+4U*i);
+	for(unsigned i=0;i<64U;i++){
+		uint32_t block=384U+i%4U;
+		iso_test_ce4(fixture.data+(320U+i)*OPTICAL_TEST_BLOCK,
+			block,block,block,block);
+	}
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,first,result)==ELOOP,
+		"bound total Rock Ridge continuation fanout");
 out:
 	optical_fixture_destroy(&fixture);
 	free(result);
@@ -216,6 +245,118 @@ static void erofs_malformed_suite(void){
 		!node.private,"reject an unsupported EROFS fragment inode");
 	optical_node_put(&node);
 	optical_fixture_destroy(&fixture);
+}
+
+typedef struct optical_cycle_fixture{
+	uint64_t target;
+}optical_cycle_fixture;
+
+static int optical_cycle_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
+	(void)directory;
+	if(*cursor)return ENOENT;
+	*cursor=1;
+	strlcpy(entry->name,"loop",sizeof(entry->name));
+	entry->location=((optical_cycle_fixture*)directory->super->private)->target;
+	return 0;
+}
+
+static int optical_cycle_load(optical_super*super,uint64_t location,optical_node**node){
+	optical_node*loaded=optical_node_new(super,location);
+	if(!loaded)return ENOMEM;
+	loaded->type=FILE_FOLDER;
+	loaded->mode=S_IFDIR|0555;
+	*node=loaded;
+	return 0;
+}
+
+static const optical_format optical_cycle_format={
+	.next=optical_cycle_next,
+	.load=optical_cycle_load,
+};
+
+static void optical_cycle_suite(void){
+	filesystem*fs=filesystem_new();
+	file*ancestor=file_new(),*parent=NULL,*child=NULL;
+	optical_cycle_fixture data={.target=42};
+	optical_super super={.private=&data,.format=&optical_cycle_format};
+	optical_node*a=optical_node_new(&super,42),*b=optical_node_new(&super,43);
+	if(!check(fs&&ancestor&&a&&b,"initialize an optical directory-cycle fixture"))goto out;
+	a->type=b->type=FILE_FOLDER,a->mode=b->mode=S_IFDIR|0555;
+	ancestor->fs=filesystem_ref(fs);
+	ancestor->type=FILE_FOLDER,ancestor->userdata=a;
+	parent=file_new_child(ancestor,"b",FILE_FOLDER);
+	if(!check(parent,"create an optical parent chain"))goto out;
+	parent->userdata=b;
+	check(optical_open(parent,&child,"loop",FILE_READ)==ELOOP&&!child,
+		"reject an optical directory entry that names an ancestor");
+out:
+	file_unref(child);
+	file_unref(parent);
+	file_unref(ancestor);
+	filesystem_unref(fs);
+	optical_node_put(a);
+	optical_node_put(b);
+}
+
+typedef struct optical_budget_fixture{
+	uint64_t location;
+	size_t directory_size;
+}optical_budget_fixture;
+
+static int optical_budget_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
+	(void)directory;
+	if(*cursor)return ENOENT;
+	*cursor=1;
+	strlcpy(entry->name,"next",sizeof(entry->name));
+	entry->location=((optical_budget_fixture*)directory->super->private)->location++;
+	return 0;
+}
+
+static int optical_budget_load(optical_super*super,uint64_t location,optical_node**node){
+	optical_node*loaded=optical_node_new(super,location);
+	if(!loaded)return ENOMEM;
+	loaded->type=FILE_FOLDER;
+	loaded->mode=S_IFDIR|0555;
+	loaded->inline_size=((optical_budget_fixture*)super->private)->directory_size;
+	*node=loaded;
+	return 0;
+}
+
+static const optical_format optical_budget_format={
+	.next=optical_budget_next,
+	.load=optical_budget_load,
+};
+
+static void optical_budget_suite(void){
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*parent=NULL,*child=NULL;
+	optical_budget_fixture data={.location=1,.directory_size=16U*1024U*1024U};
+	optical_super super={.private=&data,.format=&optical_budget_format};
+	optical_node*root_node=optical_node_new(&super,0);
+	unsigned opened=0;
+	int error=0;
+	if(!check(fs&&root&&root_node,"initialize an optical lookup-budget fixture"))goto out;
+	root_node->type=FILE_FOLDER,root_node->mode=S_IFDIR|0555;
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER,root->userdata=root_node;
+	parent=file_ref(root);
+	for(;opened<66U;opened++){
+		error=optical_open(parent,&child,"next",FILE_READ);
+		if(error)break;
+		file_unref(parent);
+		parent=file_ref(child);
+		file_unref(child),child=NULL;
+	}
+	check(error==EFBIG,
+		"a long chain of large directories is rejected before allocating again");
+	check(opened<64U,
+		"directory materializations stay below the lookup depth cap");
+out:
+	file_unref(child);
+	file_unref(parent);
+	file_unref(root);
+	filesystem_unref(fs);
+	optical_node_put(root_node);
 }
 
 static void udf_suite(unsigned logical_block){
@@ -345,6 +486,8 @@ static int run(void){
 	exfat_malformed_suite();
 	udf_malformed_suite();
 	erofs_malformed_suite();
+	optical_cycle_suite();
+	optical_budget_suite();
 	udf_suite(512);
 	udf_suite(2048);
 	cache_suite();
