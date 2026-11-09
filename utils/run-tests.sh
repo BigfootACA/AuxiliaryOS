@@ -210,6 +210,7 @@ group_runs_case(){
 		return 0
 	fi
 	case "$name" in
+		nettools-smp2)group_runs_case nettools;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
@@ -385,7 +386,7 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		esysmgr)memory=512;;
-		nettools)memory=1024;;
+		nettools|nettools-smp2)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
@@ -1254,8 +1255,8 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'vm-host self test: [0-9]+ passed, 0 failed' \
 	"the vm-host layout self test passes"
 
-run_case "nettools" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
-expect_in "nettools" "$LOGDIR/nettools.log" \
+run_case "nettools-smp2" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
+expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
 	'nettools self test done: [1-9][0-9]* suites passed, 0 failed' \
 	"DHCP, netd, applet and telnetd checks pass"
 

@@ -162,12 +162,18 @@ output.write_text(text + 'Powering off\\n')
     def test_real_runner_executes_nettools_selftest(self):
         import json
         result = self.run_runner('nettools')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('2 checks, 0 failures', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('8 checks, 2 failures', result.stdout)
+        self.assertIn('ok   nettools-smp2', result.stdout)
+        self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
-        self.assertEqual(len(boots), 1)
-        self.assertIn('rdinit=/bin/nettools-selftest',
-                      boots[0][boots[0].index('-append') + 1])
+        nettools_boots = [args for args in boots
+                          if '-append' in args and
+                          'rdinit=/bin/nettools-selftest' in
+                          args[args.index('-append') + 1]]
+        self.assertEqual(len(nettools_boots), 2)
+        self.assertEqual(sorted(int(args[args.index('-smp') + 1])
+                                for args in nettools_boots), [1, 2])
 
 
 if __name__ == '__main__':
