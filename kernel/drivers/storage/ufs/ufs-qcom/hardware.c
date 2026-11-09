@@ -18,10 +18,14 @@ static unsigned qcom_ufs_hw_major(const qcom_ufs*q){
 int qcom_ufs_detect_hardware(qcom_ufs*q){
 	unsigned major;
 	if(unlikely(!q||!q->base))return EINVAL;
-	q->hw_version=qcom_ufs_read(q,QCOM_UFS_HW_VERSION);
 	q->capabilities=qcom_ufs_read(q,UFS_REG_CAPABILITIES);
 	q->hci_version=qcom_ufs_read(q,UFS_REG_VERSION);
 	q->quirks=0;
+	if(q->cfg&&q->cfg->generic){
+		q->hw_version=0;
+		return 0;
+	}
+	q->hw_version=qcom_ufs_read(q,QCOM_UFS_HW_VERSION);
 	major=qcom_ufs_hw_major(q);
 	if(major<2U||major>7U)return ENODEV;
 	/* v2 controllers report an unusable UFSHCI version register. */

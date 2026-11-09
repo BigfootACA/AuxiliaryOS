@@ -26,7 +26,8 @@ static int ufs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	qcom_ufs*q;
 	int r;
 	(void)id;
-	if(unlikely(!pdev||pci_resource_len(pdev,0)<0x1000U))return ENODEV;
+	if(unlikely(!pdev||!qcom_ufs_hci_window_valid(pci_resource_len(pdev,0))))
+		return ENODEV;
 	if((r=pci_enable_device(pdev))!=0)return r;
 	pci_set_master(pdev);
 	if(!(q=zalloc(sizeof(*q)))){

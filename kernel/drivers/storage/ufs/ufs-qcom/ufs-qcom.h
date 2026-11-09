@@ -63,6 +63,10 @@
 #define UFS_REG_CRYPTO_CAPABILITIES      0x100U
 #define UFS_REG_CRYPTO_CAPABILITY        0x104U
 
+static inline bool qcom_ufs_hci_window_valid(size_t length){
+	return length>=UFS_REG_UIC_ARG3+sizeof(uint32_t);
+}
+
 #define QCOM_UFS_SYS1CLK_1US             0xc0U
 #define QCOM_UFS_PARAM0                  0xd0U
 #define QCOM_UFS_CFG0                    0xd8U

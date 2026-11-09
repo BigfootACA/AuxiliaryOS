@@ -94,6 +94,10 @@ static int ufs_qcom_protocol_selftest(void){
 	}while(0)
 	if(ran)return result;
 	ran=true;
+	check(qcom_ufs_hci_window_valid(0x200U)&&
+	      qcom_ufs_hci_window_valid(0x2000U)&&
+	      !qcom_ufs_hci_window_valid(UFS_REG_UIC_ARG3),
+	      "generic UFSHCI accepts the standard register aperture size");
 	q.descriptors=ufs_test_descriptors;
 	q.descriptors_dma=0x100000U;
 	q.base=ufs_test_registers;
@@ -375,6 +379,7 @@ static int ufs_qcom_protocol_selftest(void){
 		device dev={0};
 		of_node node;
 		static qcom_ufs hw;
+		static const qcom_ufs_cfg generic_cfg={.generic=true};
 		uint32_t limit;
 
 		ufs_test_tree=ufs_test_tree_storage;
@@ -387,6 +392,12 @@ static int ufs_qcom_protocol_selftest(void){
 		hw.base=ufs_test_registers;
 		hw.length=sizeof(ufs_test_registers);
 		hw.dev=&dev;
+		hw.cfg=&generic_cfg;
+		mmio_write32(hw.base+UFS_REG_VERSION,UFS_HCI_VERSION_20);
+		check(!qcom_ufs_detect_hardware(&hw)&&!hw.hw_version&&
+		      hw.hci_version==UFS_HCI_VERSION_20&&!hw.quirks,
+		      "generic UFSHCI does not require a Qualcomm HW_VERSION register");
+		hw.cfg=NULL;
 
 		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x20000000U);
 		mmio_write32(hw.base+UFS_REG_VERSION,0xdeadbeefU);
