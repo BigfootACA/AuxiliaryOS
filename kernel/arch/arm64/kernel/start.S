@@ -18,12 +18,12 @@
 #include<arch/arm64/pan-asm.h>
 
 DECL_ASM_FUNC(arm64_register_policy)
-	mov x0, #0x300000
-	msr cpacr_el1, x0
+	mov x16, #0x300000
+	msr cpacr_el1, x16
 	msr cntkctl_el1, xzr
 	msr pmuserenr_el0, xzr
-	mov x0, #(1<<12)
-	msr mdscr_el1, x0
+	mov x16, #(1<<12)
+	msr mdscr_el1, x16
 	dsb sy
 	isb
 	ret
