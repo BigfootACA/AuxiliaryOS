@@ -1,5 +1,6 @@
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/helpers.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/resource-exit.c.o
+target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/itimer-race-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/orphan-join.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/wait-semantics.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/starvation-selftest.c.o

@@ -29,40 +29,167 @@ extern void sched_wake_expired(void);
 
 static spinlock time_lock=spinlock_initiator;
 static clocksource*current_source;
+static clocksource*clocksource_list;
 static clockevent_device*current_event;
 
 static uint64_t source_mask(unsigned bits){
 	return bits>=64?UINT64_MAX:bits?BITMASK(bits):UINT64_MAX;
 }
 
+static uint64_t clocksource_extend_locked(clocksource*source,uint64_t raw){
+	raw&=source->mask;
+	if(raw<source->epoch)source->epoch_carry+=source->mask+1;
+	source->epoch=raw;
+	return raw+source->epoch_carry;
+}
+
+static uint64_t clocksource_sample_locked(clocksource*source){
+	return clocksource_extend_locked(source,source->read(source));
+}
+
+static uint64_t clocksource_convert_cycles(uint64_t cycles,uint64_t from,
+	uint64_t to){
+#if defined(__SIZEOF_INT128__)
+	uint128_t converted=(uint128_t)cycles*to;
+	converted=(converted+from-1)/from;
+	if(converted>UINT64_MAX)return UINT64_MAX;
+	return (uint64_t)converted;
+#else
+	uint64_t hi=0,lo=0,add_hi=0,add_lo=cycles;
+	uint64_t rem=0,result=0;
+	bool overflow=false;
+	if(!from)return UINT64_MAX;
+	while(to){
+		if(to&1){
+			uint64_t old=lo;
+			lo+=add_lo;
+			hi+=add_hi+(lo<old);
+		}
+		to>>=1;
+		if(to){
+			add_hi=(add_hi<<1)|(add_lo>>63);
+			add_lo<<=1;
+		}
+	}
+	if(hi>=from)return UINT64_MAX;
+	for(int bit=127;bit>=0;bit--){
+		uint64_t input=bit>=64?(hi>>(bit-64))&1:(lo>>bit)&1;
+		bool carry=(rem>>63)!=0;
+		rem=(rem<<1)|input;
+		if(carry||rem>=from){
+			rem-=from;
+			if(bit>=64)overflow=true;
+			else result|=(uint64_t)1<<bit;
+		}
+	}
+	if(overflow||(result==UINT64_MAX&&rem))return UINT64_MAX;
+	if(rem)result++;
+	return result;
+#endif
+}
+
+static void clocksource_read_snapshot(uint64_t*frequency,uint64_t*elapsed){
+	clocksource*source;
+	uint64_t extended,origin;
+	uintn_t flags=spinlock_lock_irqsave(&time_lock);
+	source=current_source;
+	if(source){
+		*frequency=source->frequency;
+		extended=clocksource_sample_locked(source);
+		origin=source->origin;
+		*elapsed=extended-origin;
+	}else *frequency=*elapsed=0;
+	spinlock_unlock_irqrestore(&time_lock,flags);
+}
+
+static clocksource*clocksource_best_locked(clocksource*exclude,
+	clocksource*prefer){
+	clocksource*source,*best=NULL;
+	for(source=clocksource_list;source;source=source->next){
+		if(source==exclude)continue;
+		if(!best||source->rating>best->rating||
+			(source==prefer&&source->rating==best->rating))best=source;
+	}
+	return best;
+}
+
+static void clocksource_switch_locked(clocksource*source){
+	clocksource*old=current_source;
+	uint64_t elapsed=0,raw;
+	if(old==source)return;
+	if(old)elapsed=clocksource_convert_cycles(
+		clocksource_sample_locked(old)-old->origin,
+		old->frequency,source->frequency);
+	raw=source->read(source)&source->mask;
+	source->epoch=raw;
+	source->epoch_carry=0;
+	source->origin=raw-elapsed;
+	__atomic_store_n(&current_source,source,__ATOMIC_RELEASE);
+}
+
 int clocksource_register(clocksource*source){
-	clocksource*old;
+	clocksource*best;
+	uint64_t raw;
+	uintn_t flags;
 	if(unlikely(!source||!source->name||!source->read||!source->frequency))RET(EINVAL);
 	if(!source->mask_bits)source->mask_bits=64;
 	source->mask=source_mask(source->mask_bits);
-	source->origin=source->read(source)&source->mask;
-	spinlock_lock(&time_lock);
+	flags=spinlock_lock_irqsave(&time_lock);
 	if(source->registered){
-		spinlock_unlock(&time_lock);
+		spinlock_unlock_irqrestore(&time_lock,flags);
 		RET(EALREADY);
 	}
-	old=current_source;
-	if(old&&old->rating>source->rating){
-		spinlock_unlock(&time_lock);
-		RET(EBUSY);
-	}
+	raw=source->read(source)&source->mask;
+	source->epoch=raw;
+	source->epoch_carry=0;
+	source->origin=raw;
+	source->next=clocksource_list;
 	source->registered=true;
-	__atomic_store_n(&current_source,source,__ATOMIC_RELEASE);
-	spinlock_unlock(&time_lock);
+	clocksource_list=source;
+	best=clocksource_best_locked(NULL,current_source);
+	if(best!=current_source)clocksource_switch_locked(best);
+	spinlock_unlock_irqrestore(&time_lock,flags);
 	log_info("clocksource: %s at %"FMT_U64" Hz",source->name,source->frequency);
 	return 0;
 }
 
+int clocksource_unregister(clocksource*source){
+	clocksource*best;
+	clocksource**link;
+	uintn_t flags;
+	if(unlikely(!source))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&time_lock);
+	if(!source->registered){
+		spinlock_unlock_irqrestore(&time_lock,flags);
+		RET(EINVAL);
+	}
+	best=clocksource_best_locked(source,NULL);
+	if(current_source==source&&!best){
+		spinlock_unlock_irqrestore(&time_lock,flags);
+		RET(EBUSY);
+	}
+	for(link=&clocksource_list;*link&&*link!=source;link=&(*link)->next);
+	if(!*link){
+		spinlock_unlock_irqrestore(&time_lock,flags);
+		RET(EINVAL);
+	}
+	*link=source->next;
+	source->next=NULL;
+	source->registered=false;
+	if(current_source==source)clocksource_switch_locked(best);
+	spinlock_unlock_irqrestore(&time_lock,flags);
+	return 0;
+}
+
 int clocksource_set_frequency(clocksource*source,uint64_t frequency){
+	uint64_t after;
+	uintn_t flags;
 	if(unlikely(!source||!source->registered||!frequency))RET(EINVAL);
-	spinlock_lock(&time_lock);
+	flags=spinlock_lock_irqsave(&time_lock);
 	source->frequency=frequency;
-	spinlock_unlock(&time_lock);
+	after=source->read(source)&source->mask;
+	clocksource_extend_locked(source,after);
+	spinlock_unlock_irqrestore(&time_lock,flags);
 	return 0;
 }
 
@@ -71,22 +198,49 @@ clocksource*clocksource_get_current(void){
 }
 
 uint64_t clocksource_read(void){
-	clocksource*source=clocksource_get_current();
-	if(source)return source->read(source)&source->mask;
-	return 0;
+	clocksource*source;
+	uintn_t flags,raw;
+	flags=spinlock_lock_irqsave(&time_lock);
+	source=current_source;
+	if(!source){
+		spinlock_unlock_irqrestore(&time_lock,flags);
+		return 0;
+	}
+	raw=clocksource_extend_locked(source,source->read(source));
+	spinlock_unlock_irqrestore(&time_lock,flags);
+	return raw;
 }
 
 uint64_t clocksource_elapsed(void){
-	clocksource*source=clocksource_get_current();
-	uint64_t now;
-	if(unlikely(!source))return 0;
-	now=source->read(source)&source->mask;
-	return (now-source->origin)&source->mask;
+	clocksource*source;
+	uint64_t extended,origin;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&time_lock);
+	source=current_source;
+	if(!source){
+		spinlock_unlock_irqrestore(&time_lock,flags);
+		return 0;
+	}
+	extended=clocksource_sample_locked(source);
+	origin=source->origin;
+	spinlock_unlock_irqrestore(&time_lock,flags);
+	return extended-origin;
+}
+
+uint64_t clocksource_wrap_test(uint64_t raw1,uint64_t raw2,uint64_t mask){
+	uint64_t first=raw1&mask,second=raw2&mask,carry=0;
+	if(second<first)carry=mask+1;
+	return second+carry;
 }
 
 uint64_t clocksource_frequency(void){
-	clocksource*source=clocksource_get_current();
-	return source?source->frequency:0;
+	clocksource*source;
+	uint64_t frequency;
+	uintn_t flags=spinlock_lock_irqsave(&time_lock);
+	source=current_source;
+	frequency=source?source->frequency:0;
+	spinlock_unlock_irqrestore(&time_lock,flags);
+	return frequency;
 }
 
 bool clocksource_is_initialized(void){
@@ -102,25 +256,39 @@ uint64_t timer_read_tick(void){
 }
 
 time_t timer_read_second(void){
-	uint64_t frequency=timer_read_freq();
-	return frequency?timer_read_tick()/frequency:0;
+	uint64_t frequency,tick;
+	clocksource_read_snapshot(&frequency,&tick);
+	return frequency?tick/frequency:0;
 }
 
 uint64_t timer_read_milliseconds(void){
-	uint64_t frequency=timer_read_freq();
-	uint64_t tick;
+	uint64_t frequency,tick;
+	clocksource_read_snapshot(&frequency,&tick);
 	if(!frequency)return 0;
-	tick=timer_read_tick();
 	return (tick/frequency)*1000+(tick%frequency)*1000/frequency;
+}
+
+uint64_t timer_timespec_ms(int64_t sec,int64_t nsec){
+	uint64_t fraction=(uint64_t)(nsec+999999)/1000000;
+	if(sec<0)return 0;
+	return (uint64_t)sec>(UINT64_MAX-fraction)/1000?
+		UINT64_MAX:(uint64_t)sec*1000+fraction;
+}
+
+uint64_t timer_timeval_ms(int64_t sec,int64_t usec){
+	return timer_timespec_ms(sec,usec*(int64_t)1000);
+}
+
+uint64_t timer_deadline(uint64_t now,uint64_t delay){
+	return delay>UINT64_MAX-now?UINT64_MAX:now+delay;
 }
 
 bool timer_read_timespec(timespec*ts){
 	uint64_t frequency,tick;
 	if(unlikely(!ts))return false;
 	memzero(ts,sizeof(*ts));
-	frequency=timer_read_freq();
+	clocksource_read_snapshot(&frequency,&tick);
 	if(unlikely(!frequency))return false;
-	tick=timer_read_tick();
 	ts->tv_sec=(time_t)(tick/frequency);
 	ts->tv_nsec=(int64_t)((tick%frequency)*1000000000ULL/frequency);
 	return true;
@@ -195,12 +363,14 @@ bool clockevent_handle_irq(void){
 void clockevent_set_deadline(uint64_t ms){
 	clockevent_device*event=clockevent_get_current();
 	clockevent_cpu*state;
-	uint64_t frequency=clocksource_frequency(),at,now;
+	uint64_t frequency,tick,at,now;
 	uintn_t flags;
-	if(!ms||!event||!event->started||!frequency)return;
-	at=(ms/1000)*frequency+((ms%1000)*frequency+999)/1000;
+	if(!ms||!event||!event->started)return;
 	flags=irq_save();
-	now=clocksource_elapsed();
+	clocksource_read_snapshot(&frequency,&tick);
+	if(!frequency){irq_restore(flags);return;}
+	at=(ms/1000)*frequency+((ms%1000)*frequency+999)/1000;
+	now=tick;
 	if((state=clockevent_cpu_get(event))&&state->tick_at&&at<state->armed_at){
 		if(now<state->armed_at)clockevent_arm(event,state,now,at);
 		/*

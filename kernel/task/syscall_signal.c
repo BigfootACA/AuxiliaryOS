@@ -312,7 +312,7 @@ static intn_t sys_nanosleep(uintn_t req,uintn_t rem,uintn_t a2,uintn_t a3,uintn_
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
 	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
-	ms=(uint64_t)ts.tv_sec*1000+((uint64_t)ts.tv_nsec+999999)/1000000;
+	ms=timer_timespec_ms(ts.tv_sec,ts.tv_nsec);
 	if(ms==0)return 0;
 	start=timer_read_milliseconds();
 	r=task_msleep_interruptible(ms);

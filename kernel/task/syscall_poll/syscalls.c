@@ -152,7 +152,9 @@ static intn_t sys_pselect6(
 		if(mm_copy_from_user(mm,&ts,timeout_ptr,sizeof(ts)))return -EFAULT;
 		if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000LL)return -EINVAL;
 		timeout.finite=true;
-		timeout.milliseconds=(uint64_t)ts.tv_sec*1000+
+		timeout.milliseconds=(uint64_t)ts.tv_sec>
+			(UINT64_MAX-(uint64_t)(ts.tv_nsec+999999)/1000000)/1000?
+			UINT64_MAX:(uint64_t)ts.tv_sec*1000+
 			(uint64_t)(ts.tv_nsec+999999)/1000000;
 	}
 	if(sig_ptr){

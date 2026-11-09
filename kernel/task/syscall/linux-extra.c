@@ -441,7 +441,8 @@ static void task_itimer_fire(ktimer*timer){
 	if(!t->itimer_armed)return;
 	(void)signal_send(t,SIGALRM,SI_KERNEL,0);
 	if(t->itimer_armed&&t->itimer_interval)
-		ktimer_arm(timer,timer_read_milliseconds()+t->itimer_interval);
+		ktimer_arm(timer,timer_deadline(timer_read_milliseconds(),
+			t->itimer_interval));
 	else t->itimer_armed=false;
 }
 
@@ -497,7 +498,7 @@ static intn_t sys_setitimer(
 	}else{
 		t->itimer.fn=task_itimer_fire;
 		t->itimer_armed=true;
-		ktimer_arm(&t->itimer,timer_read_milliseconds()+ms);
+		ktimer_arm(&t->itimer,timer_deadline(timer_read_milliseconds(),ms));
 	}
 	if(old&&mm_copy_to_user(mm,old,&previous,sizeof(previous)))return -EFAULT;
 	return 0;

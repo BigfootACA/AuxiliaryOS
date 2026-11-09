@@ -163,24 +163,23 @@ static intn_t sys_clock_nanosleep(
 		int64_t nsec=ts.tv_nsec-now.tv_nsec;
 		if(nsec<0)sec--,nsec+=1000000000L;
 		if(sec<0||(sec==0&&nsec<=0))return 0;
-		if((uint64_t)sec>UINT64_MAX/1000000000ULL)ms=UINT64_MAX/1000000ULL;
-		else ms=(uint64_t)sec*1000+((uint64_t)nsec+999999)/1000000;
+		ms=timer_timespec_ms(sec,nsec);
 		if(!ms)ms=1;
 		if(task_msleep_interruptible(ms)==0)return 0;
 		return -EINTR;
 	}
-	ms=(uint64_t)ts.tv_sec*1000+((uint64_t)ts.tv_nsec+999999)/1000000;
-	if(!ms)return 0;
+	uint64_t now_ms=timer_read_milliseconds();
+	uint64_t deadline=timer_deadline(now_ms,
+		timer_timespec_ms(ts.tv_sec,ts.tv_nsec));
+	if(deadline<=now_ms)return 0;
+	ms=deadline-now_ms;
 	if(task_msleep_interruptible(ms)==0)return 0;
 	if(rem){
-		timespec left,after;
-		int64_t sec,nsec;
-		if((r=syscall_time_now((clockid_t)(intn_t)clock,&after))!=0)return -r;
-		sec=ts.tv_sec-after.tv_sec;
-		nsec=ts.tv_nsec-after.tv_nsec;
-		if(nsec<0)sec--,nsec+=1000000000L;
-		if(sec<0)sec=0,nsec=0;
-		left.tv_sec=sec,left.tv_nsec=nsec;
+		timespec left;
+		uint64_t now=timer_read_milliseconds();
+		if(deadline<now)deadline=now;
+		left.tv_sec=(time_t)((deadline-now)/1000);
+		left.tv_nsec=(int64_t)((deadline-now)%1000)*1000000;
 		if(mm_copy_to_user(mm,rem,&left,sizeof(left))!=0)return -EFAULT;
 	}
 	return -EINTR;

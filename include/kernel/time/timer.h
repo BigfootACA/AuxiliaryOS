@@ -14,6 +14,9 @@ extern uint64_t timer_read_tick(void);
 extern uint64_t timer_read_milliseconds(void);
 extern time_t timer_read_second(void);
 extern bool timer_read_timespec(timespec*ts);
+extern uint64_t timer_timespec_ms(int64_t sec,int64_t nsec);
+extern uint64_t timer_timeval_ms(int64_t sec,int64_t usec);
+extern uint64_t timer_deadline(uint64_t now,uint64_t delay);
 extern bool timer_is_initialized(void);
 extern int kernel_clock_gettime(clockid_t clock,timespec*result);
 

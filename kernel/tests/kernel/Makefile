@@ -13,3 +13,4 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/gic-state-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/panic-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/panic-smp-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/review-b1-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/clocksource-selftest.c.o

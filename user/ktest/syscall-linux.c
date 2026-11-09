@@ -25,6 +25,10 @@
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 
+static void signal_stop(int sig){
+	(void)sig;
+}
+
 #define NR_inotify_init1 26
 #define NR_flock 32
 #define NR_mkdirat 34
@@ -87,6 +91,7 @@ extern void ktest_check(bool ok,const char*what);
 #define NR_memfd_secret 447
 #define NR_clock_nanosleep_time64 407
 #define NR_prlimit64 261
+#define NR_nanosleep 101
 
 #define RENAME_NOREPLACE 1
 #define STATX_BASIC_STATS 0x7ffU
@@ -884,6 +889,10 @@ static void process_calls(void){
 
 static void time_calls(void){
 	struct timespec req={0,20000000},abs;
+	struct timespec huge={INT64_MAX,999999999};
+	pid_t child;
+	int handshake[2];
+	int status;
 	intn_t r;
 	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
 		(uintn_t)&req,0,0,0)==0,
@@ -901,11 +910,106 @@ static void time_calls(void){
 	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
 		(uintn_t)&req,0,0,0)==0,
 		"clock_nanosleep returns immediately for a zero delay");
+	{
+		struct timespec short_req={0,1},limit={2,0};
+		check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+			(uintn_t)&short_req,0,0,0)==0,
+			"clock_nanosleep accepts a short relative delay");
+		child=fork();
+		if(child==0){
+			for(int i=0;i<256;i++)
+				if(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+					(uintn_t)&req,0,0,0)!=0)_exit(2);
+			_exit(0);
+		}
+		if(child>0)syscall(NR_nanosleep,(uintn_t)&limit,0,0,0,0,0);
+		int waited=child>0?waitpid(child,&status,WNOHANG):-1;
+		if(waited==0)kill(child,SIGKILL),waitpid(child,&status,0);
+		check(child>0&&waited==child&&WIFEXITED(status)&&
+			WEXITSTATUS(status)==0,
+			"repeated zero relative sleeps do not underflow");
+	}
 	check(syscall(NR_clock_nanosleep,42,0,(uintn_t)&req,0,0,0)==-EINVAL,
 		"clock_nanosleep rejects an unknown clock");
 	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,2,
 		(uintn_t)&req,0,0,0)==-EINVAL,
 		"clock_nanosleep rejects unknown flags");
+	child=fork();
+	if(child==0){
+		if(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+			(uintn_t)&huge,0,0,0)!=0)_exit(2);
+		_exit(3);
+	}
+	req.tv_sec=0,req.tv_nsec=20000000;
+	if(child>0)syscall(NR_nanosleep,(uintn_t)&req,0,0,0,0,0);
+	check(child>0&&waitpid(child,&status,WNOHANG)==0,
+		"clock_nanosleep does not wrap a huge request");
+	if(child>0)kill(child,SIGKILL),waitpid(child,&status,0);
+	req.tv_sec=INT64_MAX,req.tv_nsec=999999999;
+	child=fork();
+	if(child==0){
+		if(syscall(NR_nanosleep,(uintn_t)&req,0,0,0,0,0)!=0)_exit(2);
+		_exit(3);
+	}
+	req.tv_sec=0,req.tv_nsec=20000000;
+	if(child>0)syscall(NR_nanosleep,(uintn_t)&req,0,0,0,0,0);
+	check(child>0&&waitpid(child,&status,WNOHANG)==0,
+		"nanosleep does not wrap a huge request");
+	if(child>0)kill(child,SIGKILL),waitpid(child,&status,0);
+	if(pipe(handshake)!=0)check(false,"create relative remainder handshake");
+	child=fork();
+	if(child==0){
+		struct timespec rem={0};
+		char ready=1;
+		signal(SIGTERM,signal_stop);
+		close(handshake[0]);
+		if(write(handshake[1],&ready,1)!=1)_exit(2);
+		close(handshake[1]);
+		req.tv_sec=0,req.tv_nsec=100000000;
+		if(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
+			(uintn_t)&req,(uintn_t)&rem,0,0)==-EINTR&&
+			rem.tv_sec==0&&rem.tv_nsec>0&&rem.tv_nsec<=100000000)
+			_exit(3);
+		_exit(rem.tv_sec==0?2:4);
+	}
+	if(child>0){
+		char ready;
+		check(read(handshake[0],&ready,1)==1,
+			"relative remainder child starts before interruption");
+		close(handshake[0]),close(handshake[1]);
+	}
+	if(child>0){
+		char path[64],state[512];
+		int fd,n;
+		snprintf(path,sizeof(path),"/proc/%d/status",child);
+		fd=open(path,O_RDONLY);
+		n=fd>=0?read(fd,state,sizeof(state)-1):-1;
+		if(fd>=0)close(fd);
+		if(n>0)state[n]=0;
+		check(n>0&&strstr(state,"State:\tS"),
+			"relative remainder child is sleeping");
+	}
+	req.tv_sec=0,req.tv_nsec=10000000;
+	if(child>0)syscall(NR_nanosleep,(uintn_t)&req,0,0,0,0,0);
+	check(child>0&&kill(child,SIGTERM)==0,
+		"clock_nanosleep relative remainder is measurable");
+	check(child>0&&waitpid(child,&status,0)==child&&
+		(WIFEXITED(status)&&WEXITSTATUS(status)==3),
+		"clock_nanosleep relative remainder is correct");
+	{
+		struct kernel_itimerval huge_it={0}, observed={0};
+		huge_it.it_value.tv_sec=1LL<<62;
+		huge_it.it_interval.tv_sec=1LL<<62;
+		check(syscall(NR_setitimer,0,(uintn_t)&huge_it,0,0,0,0)==0,
+			"setitimer saturates huge timeval fields");
+		check(syscall(NR_getitimer,0,(uintn_t)&observed,0,0,0,0)==0&&
+			observed.it_value.tv_sec!=0&&observed.it_interval.tv_sec!=0,
+			"setitimer preserves huge timeval fields");
+		huge_it.it_value.tv_sec=INT64_MAX;
+		huge_it.it_interval.tv_sec=INT64_MAX;
+		check(syscall(NR_setitimer,0,(uintn_t)&huge_it,0,0,0,0)==0,
+			"setitimer accepts a huge interval");
+	}
 }
 
 static void static_linux_binary(void){

@@ -582,7 +582,7 @@ void task_msleep(uint64_t ms){
 		return;
 	}
 	// wake_at is also the "sleeping on time" flag, so never store zero
-	t->wake_at=timer_read_milliseconds()+ms;
+	t->wake_at=timer_deadline(timer_read_milliseconds(),ms);
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
 	t->handoff_waitable=true;
@@ -617,7 +617,7 @@ int task_msleep_interruptible(uint64_t ms){
 		task_yield();
 		return 0;
 	}
-	deadline=timer_read_milliseconds()+ms;
+	deadline=timer_deadline(timer_read_milliseconds(),ms);
 	for(;;){
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)return 0;
