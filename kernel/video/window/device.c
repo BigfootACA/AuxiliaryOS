@@ -398,7 +398,6 @@ void window_client_close(window_client*client){
 	ipcbus_kwatch_cancel(client->watch);
 	client->watch=NULL;
 	window_device_accessibility_release_owner(client);
-	window_device_accessibility_destroy(client,true);
 	window_device_clipboard_release_owner(client);
 	spinlock_lock(&client->event_lock);
 	client->closed=true;
@@ -408,6 +407,8 @@ void window_client_close(window_client*client){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
+	/* Requests hold a client reference while they use the accessibility tree. */
+	window_device_accessibility_destroy(client,true);
 	if((r=mutex_lock_uninterruptible(&client->control_lock))==0){
 		window_gfx2d_close(client);
 		r=window_client_destroy_surface(client,false);
