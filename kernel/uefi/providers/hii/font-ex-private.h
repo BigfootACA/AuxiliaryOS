@@ -89,6 +89,8 @@ typedef struct efi_hii_font_ex_call{
 }efi_hii_font_ex_call;
 
 extern efi_status efi_hii_font_ex_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
+extern bool efi_hii_font_ex_id_valid(efi_hii_string_package*package,uint64_t id);
+extern efi_status efi_hii_font_ex_string_id_resolve(efi_hii_string_package*package,uint64_t id,efi_font_info**font);
 extern efi_status efi_hii_font_ex_advance(efi_provider_call*call,efi_hii_database*state,efi_hii_font_ex_call*operation);
 extern efi_status efi_hii_font_generator_begin(efi_provider_call*call,efi_hii_database*state,efi_hii_font_ex_call*operation);
 extern efi_status efi_hii_font_generator_resume(efi_provider_call*call,efi_hii_database*state,efi_hii_font_ex_call*operation,efi_status status);

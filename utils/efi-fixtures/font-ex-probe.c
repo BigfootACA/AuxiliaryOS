@@ -147,6 +147,10 @@ static efi_status text_test(void){
 	REQUIRE(fonts->string_id_to_image_ex(fonts,0,handles[0],id,NULL,NULL,&image,1,1,&rows,&count,columns)==EFI_SUCCESS);
 	REQUIRE(image->width==9&&image->height==5&&count==1&&columns[0]==0&&columns[1]==4);
 	REQUIRE(boot->free_pool(rows)==EFI_SUCCESS&&free_image(image)==EFI_SUCCESS);
+	image=NULL;
+	REQUIRE(fonts->string_id_to_image_ex(fonts,0,handles[0],(efi_string_id)UINT64_C(0x10001),NULL,NULL,&image,1,1,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(image->width==9&&image->height==5&&count==1&&columns[0]==0&&columns[1]==4);
+	REQUIRE(boot->free_pool(rows)==EFI_SUCCESS&&free_image(image)==EFI_SUCCESS);
 	return EFI_SUCCESS;
 }
 

@@ -2,6 +2,7 @@
 
 #define TAG "efi-font-ex-basis-test"
 #include"../../uefi/providers/hii/font-render-private.h"
+#include"../../uefi/providers/hii/font-ex-private.h"
 #include"../../uefi/providers/hii/font-variable-private.h"
 #include<kernel/tests/selftest.h>
 
@@ -72,6 +73,35 @@ static void variable_bounds(void){
 	bytes[0]=EFI_HII_GIBT_GLYPH_VARIABILITY;
 	bytes[offsetof(efi_hii_gibt_variability_block,glyph_pack_in_bits)]=255;
 	check(efi_hii_variable_glyph_read(bytes,sizeof(bytes),&glyph)==EFI_INVALID_PARAMETER,"invalid generator packing is rejected before publication");
+}
+
+static void string_id_bounds(void){
+	check(!efi_hii_font_ex_id_valid(NULL,0),"FontEx rejects a missing string package");
+	efi_hii_string_package*package=calloc(1,sizeof(*package));
+	if(check(package!=NULL,"allocate an empty FontEx string package")){
+		package->entries=calloc(2,sizeof(*package->entries));
+		package->capacity=package->count=2;
+		package->fonts[0]=calloc(1,sizeof(*package->fonts[0]));
+		if(check(package->entries&&package->fonts[0],"allocate valid low-string entries and font")){
+			package->entries[0].text=(char16*)L"A";
+			package->entries[0].units=1;
+			package->entries[1].text=(char16*)L"B";
+			package->entries[1].units=1;
+			package->entries[1].font=1;
+			efi_font_info*font=NULL;
+			check(efi_hii_font_ex_string_id_resolve(package,UINT64_C(0x10001),&font)==EFI_SUCCESS&&font,
+				"StringIdToImageEx high ID resolves its low 16-bit entry");
+			check(efi_hii_font_ex_string_id_resolve(package,UINT64_C(0x10000),&font)==EFI_NOT_FOUND&&!font,
+				"StringIdToImageEx high ID without a valid low entry fails safely");
+			check(efi_hii_font_ex_string_id_resolve(package,UINT16_MAX,&font)==EFI_NOT_FOUND&&!font,
+				"StringIdToImageEx accepts the complete 16-bit StringId boundary");
+		}
+	}
+	if(package){
+		free(package->fonts[0]);
+		free(package->entries);
+	}
+	free(package);
 }
 
 static void package_snapshot(void){
@@ -201,6 +231,7 @@ static void default_geometry(void){
 static int font_ex_basis_selftest(void){
 	passed=failed=0;
 	variable_bounds();
+	string_id_bounds();
 	package_snapshot();
 	default_geometry();
 	log_info("EFI FontEx basis self test done: %u passed, %u failed",passed,failed);

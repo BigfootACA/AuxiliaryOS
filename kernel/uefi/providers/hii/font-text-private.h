@@ -4,6 +4,11 @@
 #define KERNEL_UEFI_HII_FONT_TEXT_PRIVATE_H
 
 #include"font-render-private.h"
+struct efi_hii_string_package;
+struct efi_font_info;
+extern efi_status efi_hii_font_ex_string_id_resolve(
+	struct efi_hii_string_package*package,uint64_t id,struct efi_font_info**font
+);
 
 typedef struct efi_hii_font_text_result{
 	uintn_t row_address;

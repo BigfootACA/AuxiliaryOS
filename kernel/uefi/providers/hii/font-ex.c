@@ -2,6 +2,19 @@
 
 #include"font-ex-private.h"
 
+bool efi_hii_font_ex_id_valid(efi_hii_string_package*package,uint64_t id){
+	return package&&id<=UINT32_MAX&&efi_hii_string_resolve(package,(uint16_t)id)!=NULL;
+}
+
+efi_status efi_hii_font_ex_string_id_resolve(efi_hii_string_package*package,uint64_t id,efi_font_info**font){
+	if(!package||!font||id>UINT32_MAX)return EFI_INVALID_PARAMETER;
+	*font=NULL;
+	efi_hii_string_entry*entry=efi_hii_string_resolve(package,(uint16_t)id);
+	if(!entry)return EFI_NOT_FOUND;
+	if(package->fonts[entry->font])*font=package->fonts[entry->font];
+	return EFI_SUCCESS;
+}
+
 static void operation_release(efi_domain*domain,void*data,void*context){
 	efi_hii_database*state=data;
 	efi_hii_font_ex_call*operation=context;
@@ -193,8 +206,8 @@ static efi_status text_arguments(efi_hii_database*state,efi_hii_font_ex_call*ope
 	uintn_t columns=args[id?11:9];
 	if(columns&&!efi_hii_output(state,columns,operation->units*sizeof(uintn_t)))return EFI_INVALID_PARAMETER;
 	if(id&&!args[5]){
-		efi_hii_string_entry*entry=efi_hii_string_resolve(operation->package,args[3]);
-		efi_font_info*font=operation->package->fonts[entry->font];
+		efi_font_info*font=NULL;
+		(void)efi_hii_font_ex_string_id_resolve(operation->package,args[3],&font);
 		if(font){
 			operation->initial.size=font->size;
 			operation->initial.style=font->style;

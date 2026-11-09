@@ -194,9 +194,8 @@ efi_status efi_hii_font_string(efi_provider_call*call,efi_hii_database*state,uns
 	else status=efi_hii_font_text_read(state,args[2],&text,&units);
 	if(status!=EFI_SUCCESS)goto done;
 	if(id&&!info){
-		efi_hii_string_entry*entry=efi_hii_string_resolve(package,(uint16_t)args[3]);
-		efi_font_info*font=package->fonts[entry->font];
-		if(font){
+		efi_font_info*font=NULL;
+		if(efi_hii_font_ex_string_id_resolve(package,args[3],&font)==EFI_SUCCESS&&font){
 			request.size=font->size;
 			request.style=font->style;
 			size_t count=MIN(wcslen(font->name),ARRAY_SIZE(request.name)-1);
