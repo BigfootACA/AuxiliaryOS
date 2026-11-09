@@ -93,6 +93,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
+VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 
 validate_group_registry(){
 	local name base group found
@@ -209,6 +210,7 @@ group_runs_case(){
 		return 0
 	fi
 	case "$name" in
+		arm64-register-smp1|arm64-register-smp4)group_runs_case arm64-register;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
@@ -938,6 +940,8 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	"EFI network allocation and lifetime regressions execute"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
 
 if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
@@ -1009,6 +1013,17 @@ if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 	done
 fi
 
+for cpus in 1 4;do
+	run_case "arm64-register-smp$cpus" "$cpus" yes \
+		"loglevel=6 driver_selftest=arm64-register-hardening kernel_only_test"
+	expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
+		'ARM64 register hardening self test done: [1-9][0-9]* passed, 0 failed' \
+		"EL1 register policy holds on every online CPU"
+	expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
+		"ARM64 register policy CPUs: $cpus/$cpus online" \
+		"register policy boot brings every expected CPU online"
+done
+
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
 	'ARM64 PAN self test done: [1-9][0-9]* passed, 0 failed' \
@@ -1040,6 +1055,8 @@ expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
 # Run the memory-heavy gate after the dedicated guest-memory cases reserve and
 # release their backing, before later cases fragment the remaining allocator.
 run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
+expect_in "all-smp4" "$LOGDIR/all-smp4.log" \
+	'started 3/3 secondary cpus' "SMP4 kernel tests bring all four CPUs online"
 
 if [ "${ARCH:-arm64}" = riscv64 ]&&group_selected riscv-task-irq;then
 	for cpus in 1 4;do

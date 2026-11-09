@@ -26,6 +26,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-secondary-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/arm64-register-hardening-test.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-mitigation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/execmem-selftest.c.o \
 	$(O)/kernel/tests/task/execmem-selftest.S.o
@@ -100,7 +101,6 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-serial-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rng-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-net-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-net-regression.c.o
-target-kernel-tests-task += $(O)/kernel/tests/task/arm64-register-hardening-test.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-input-selftest.c.o
 target-kernel-tests-task += $(target-kernel-tests-task-efi-input-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-display-selftest.c.o

@@ -7,11 +7,12 @@
 #include<arch/arm64/platform.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/cpu.h>
-#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 
 extern uintn_t arm_read_mpidr(void);
+extern uint8_t setupcode_start[],setupcode_end[];
 
 #define ARM64_REGISTER_POLICY_SAMPLE_COUNT (PAGE_SIZE/sizeof(cpu*))
 #define ARM64_REGISTER_POLICY_TEST_WAIT_MS 5000
@@ -22,8 +23,10 @@ typedef struct arm64_register_policy_sample{
 	uint64_t mdscr;
 	uint64_t cpu;
 }arm64_register_policy_sample;
-static volatile bool policy_sample_done[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
-static volatile bool policy_sample_ok[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
+static bool policy_sample_done[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
+static bool policy_boot_ok[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
+static bool policy_reset_ok[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
+static arm64_register_policy_sample policy_boot[ARM64_REGISTER_POLICY_SAMPLE_COUNT];
 
 static unsigned passed,failed;
 static bool check_sample(bool success,const char*description,const arm64_register_policy_sample*sample){
@@ -46,35 +49,52 @@ static bool policy_sample(arm64_register_policy_sample*sample){
 	__asm__ volatile("mrs %0,cntkctl_el1":"=r"(sample->cntkctl));
 	__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(sample->pmuserenr));
 	__asm__ volatile("mrs %0,mdscr_el1":"=r"(sample->mdscr));
-	return (sample->cpacr&UINT64_C(0x300000))==UINT64_C(0x300000)&&
+	return sample->cpacr==UINT64_C(0x300000)&&
 		!sample->cntkctl&&!sample->pmuserenr&&sample->mdscr==(UINT64_C(1)<<12);
+}
+
+static bool policy_call_preserves_argument(void){
+	register uintn_t argument __asm__("x0")=(uintn_t)cpu_get_current();
+	uintn_t expected=argument;
+	__asm__ volatile("bl arm64_register_policy":"+r"(argument)::"x16","x30","memory");
+	return argument==expected;
 }
 
 static int policy_apply_cpu(void*context){
 	cpu*c=context;
+	policy_boot_ok[c->index]=policy_sample(&policy_boot[c->index])&&
+		(policy_boot[c->index].cpu&UINT64_C(0xff00ffffff))==
+		(c->cpu_id&UINT64_C(0xff00ffffff));
 	__asm__ volatile("msr cpacr_el1,%0"::"r"(UINT64_C(0)));
 	__asm__ volatile("msr cntkctl_el1,%0"::"r"(UINT64_C(1)));
 	__asm__ volatile("msr pmuserenr_el0,%0"::"r"(UINT64_C(1)));
-	__asm__ volatile("msr mdscr_el1,%0"::"r"(UINT64_C(0x800)));
+	__asm__ volatile("msr mdscr_el1,xzr\n\tisb":::"memory");
 	arm64_register_policy();
 	arm64_register_policy_sample sample={0};
-	policy_sample_ok[c->index]=policy_sample(&sample);
+	policy_reset_ok[c->index]=policy_sample(&sample);
 	__atomic_store_n(&policy_sample_done[c->index],true,__ATOMIC_RELEASE);
 	return 0;
 }
 
 static int run(void){
-	uint64_t cpacr=0,cntkctl=0,pmuserenr=0,mdscr=0;
-	__asm__ volatile("mrs %0,cpacr_el1":"=r"(cpacr));
-	__asm__ volatile("mrs %0,cntkctl_el1":"=r"(cntkctl));
-	__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(pmuserenr));
-	__asm__ volatile("mrs %0,mdscr_el1":"=r"(mdscr));
-	arm64_register_policy_sample sample={.cpacr=cpacr,.cntkctl=cntkctl,.pmuserenr=pmuserenr,.mdscr=mdscr};
+	unsigned present=0,online=0;
+	passed=failed=0;
+	uintn_t policy=(uintn_t)arm64_register_policy;
+	check(policy>=(uintn_t)setupcode_start&&policy<(uintn_t)setupcode_end,
+		"register policy is inside the executable early setup section");
+	arm64_register_policy_sample sample={0};
 	check_sample(policy_sample(&sample),"current CPU follows the firmware register policy",&sample);
 	for(size_t i=0;i<ARM64_REGISTER_POLICY_SAMPLE_COUNT;i++){
 		policy_sample_done[i]=false;
-		policy_sample_ok[i]=false;
+		policy_boot_ok[i]=policy_reset_ok[i]=false;
+		cpu*c=cpus_virt_map[i];
+		if(!c)continue;
+		present++;
+		if(c->status==CPU_RUNNING)online++;
+		else log_error("FAIL: CPU %"FMT_UN" did not come online",c->index);
 	}
+	log_info("ARM64 register policy CPUs: %u/%u online",online,present);
+	check(present&&online==present,"every discovered CPU is online");
 	for(size_t i=0;i<ARM64_REGISTER_POLICY_SAMPLE_COUNT;i++){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
@@ -93,10 +113,14 @@ static int run(void){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
 		uint64_t deadline=timer_read_milliseconds()+ARM64_REGISTER_POLICY_TEST_WAIT_MS;
-		while(!policy_sample_done[i]&&timer_read_milliseconds()<deadline)task_msleep(1);
-		check(policy_sample_done[i],"every online CPU reports its register policy");
-		check(policy_sample_ok[i],"every online CPU applies the firmware register policy");
+		while(!__atomic_load_n(&policy_sample_done[i],__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		if(!check(__atomic_load_n(&policy_sample_done[i],__ATOMIC_ACQUIRE),
+			"every online CPU reports its register policy"))continue;
+		check_sample(policy_boot_ok[i],"CPU boot policy is correct before reapplication",&policy_boot[i]);
+		check(policy_reset_ok[i],"every online CPU restores perturbed registers");
 	}
+	check(policy_call_preserves_argument(),"register policy preserves the secondary CPU argument");
 	log_info("ARM64 register hardening self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
