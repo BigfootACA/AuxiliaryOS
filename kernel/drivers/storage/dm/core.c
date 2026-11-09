@@ -15,6 +15,7 @@
 #include<kernel/storage/device-mapper.h>
 #include<kernel/task/sync.h>
 #include<stdio.h>
+#include"dm-internal.h"
 
 typedef struct dm_device{
 	gendisk disk;
@@ -81,7 +82,11 @@ static int dm_submit(gendisk*disk,bio*b){
 				break;
 			}
 			inside=sector-target->start;
-			chunk=MIN(left,(size_t)(target->length-inside)*BLOCK_SECTOR_SIZE);
+			chunk=dm_target_chunk_bytes(target->length-inside,left);
+			if(!chunk){
+				error=EIO;
+				break;
+			}
 			error=target->type->io(target,b->op,inside,data,chunk);
 			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE;
 		}
