@@ -408,6 +408,7 @@ struct task{
 	uint32_t personality;
 	/* ITIMER_REAL, kept per task and armed on the kernel timer queue. */
 	ktimer itimer;
+	spinlock itimer_lock;
 	bool itimer_armed;
 	uint64_t itimer_interval;
 	/* Task-scoped performance events are serialized independently of sched_lock. */

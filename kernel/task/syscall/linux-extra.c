@@ -438,17 +438,27 @@ static intn_t sys_personality(
 
 static void task_itimer_fire(ktimer*timer){
 	task*t=container_of(timer,task,itimer);
-	if(!t->itimer_armed)return;
-	(void)signal_send(t,SIGALRM,SI_KERNEL,0);
-	if(t->itimer_armed&&t->itimer_interval)
+	uintn_t flags=spinlock_lock_irqsave(&t->itimer_lock);
+	if(!t->itimer_armed){
+		spinlock_unlock_irqrestore(&t->itimer_lock,flags);
+		return;
+	}
+	if(t->itimer_interval)
 		ktimer_arm(timer,timer_deadline(timer_read_milliseconds(),
 			t->itimer_interval));
-	else t->itimer_armed=false;
+	else{
+		t->itimer_armed=false;
+		ktimer_disarm(timer);
+	}
+	spinlock_unlock_irqrestore(&t->itimer_lock,flags);
+	(void)signal_send(t,SIGALRM,SI_KERNEL,0);
 }
 
 static void fill_itimerval(struct kernel_itimerval*out,task*t){
 	uint64_t now=timer_read_milliseconds(),remaining=0;
+	uintn_t flags;
 	memzero(out,sizeof(*out));
+	flags=spinlock_lock_irqsave(&t->itimer_lock);
 	if(t->itimer_armed){
 		if(t->itimer.due>now)remaining=t->itimer.due-now;
 		out->it_value.tv_sec=(time_t)(remaining/1000);
@@ -456,6 +466,7 @@ static void fill_itimerval(struct kernel_itimerval*out,task*t){
 	}
 	out->it_interval.tv_sec=(time_t)(t->itimer_interval/1000);
 	out->it_interval.tv_usec=(suseconds_t)((t->itimer_interval%1000)*1000);
+	spinlock_unlock_irqrestore(&t->itimer_lock,flags);
 }
 
 static intn_t sys_getitimer(
@@ -478,6 +489,7 @@ static intn_t sys_setitimer(
 	mm_struct*mm=current_mm();
 	task*t=task_current();
 	uint64_t ms,interval;
+	uintn_t flags;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm||!t)return -EFAULT;
 	if(which!=ITIMER_REAL||!value)return -EINVAL;
@@ -487,10 +499,9 @@ static intn_t sys_setitimer(
 		in.it_interval.tv_usec<0||in.it_interval.tv_usec>=1000000)
 		return -EINVAL;
 	fill_itimerval(&previous,t);
-	ms=(uint64_t)in.it_value.tv_sec*1000+
-		(uint64_t)(in.it_value.tv_usec+999)/1000;
-	interval=(uint64_t)in.it_interval.tv_sec*1000+
-		(uint64_t)(in.it_interval.tv_usec+999)/1000;
+	ms=timer_timeval_ms(in.it_value.tv_sec,in.it_value.tv_usec);
+	interval=timer_timeval_ms(in.it_interval.tv_sec,in.it_interval.tv_usec);
+	flags=spinlock_lock_irqsave(&t->itimer_lock);
 	t->itimer_interval=interval;
 	if(!ms){
 		t->itimer_armed=false;
@@ -500,6 +511,7 @@ static intn_t sys_setitimer(
 		t->itimer_armed=true;
 		ktimer_arm(&t->itimer,timer_deadline(timer_read_milliseconds(),ms));
 	}
+	spinlock_unlock_irqrestore(&t->itimer_lock,flags);
 	if(old&&mm_copy_to_user(mm,old,&previous,sizeof(previous)))return -EFAULT;
 	return 0;
 }

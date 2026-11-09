@@ -25,6 +25,7 @@ static list_queue ktimer_queue=list_queue_initiator;
 static wait_queue ktimer_wait=wait_queue_initiator("ktimer");
 // the timer whose function runs now, and those waiting for it to end
 static ktimer*ktimer_running;
+static bool ktimer_thread_ready;
 static wait_queue ktimer_done=wait_queue_initiator("ktimer-done");
 
 static void unlink_locked(ktimer*timer){
@@ -73,7 +74,8 @@ void ktimer_cancel(ktimer*timer){
 	 * signal pending, as at exit, must not turn the wait into a spin
 	 * holding the lock.
 	 */
-	if(task_current()!=ktimer_thread)while(ktimer_running==timer)
+	if(!ktimer_thread_ready||task_current()!=ktimer_thread)
+		while(ktimer_running==timer)
 		(void)wait_queue_wait_guarded_irqsave_uninterruptible(&ktimer_done,&ktimer_lock,&flags);
 	spinlock_unlock_irqrestore(&ktimer_lock,flags);
 }
@@ -112,8 +114,10 @@ static void ktimer_init(void){
 		return;
 	}
 	ktimer_thread=t;
+	ktimer_thread_ready=true;
 	if(task_start(t)){
 		log_error("cannot start the kernel timer task");
+		ktimer_thread_ready=false;
 		ktimer_thread=NULL;
 		task_free(t);
 	}

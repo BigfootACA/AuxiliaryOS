@@ -11,8 +11,19 @@
 
 static int worker(void*arg){
 	(void)arg;
-	task_msleep(120);
+	task_msleep(2);
 	return 0;
+}
+
+static void fire(ktimer*timer){
+	task*t=container_of(timer,task,itimer);
+	task_msleep(1);
+	spinlock_lock_irqsave(&t->itimer_lock);
+	if(t->itimer_interval)
+		ktimer_arm(timer,timer_read_milliseconds()+1);
+	else
+		t->itimer_armed=false;
+	spinlock_unlock_irqrestore(&t->itimer_lock,0);
 }
 
 static int run(void){
@@ -23,13 +34,15 @@ static int run(void){
 		task_free(task);
 		return EIO;
 	}
-	task_msleep(1);
-	ktimer_cancel(&task->itimer);
-	task->itimer.fn=NULL;
-	task->itimer_interval=0;
-	task->itimer_armed=false;
-	ktimer_cancel(&task->itimer);
-	if(task_join(task,NULL))return EIO;
+	task_get(task);
+	task->itimer.fn=fire;
+	uintn_t flags=spinlock_lock_irqsave(&task->itimer_lock);
+	task->itimer_interval=1;
+	task->itimer_armed=true;
+	ktimer_arm(&task->itimer,timer_read_milliseconds()+1);
+	spinlock_unlock_irqrestore(&task->itimer_lock,flags);
+	if(task_join(task,NULL)){task_put(task);return EIO;}
+	task_put(task);
 	return 0;
 }
 

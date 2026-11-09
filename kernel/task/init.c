@@ -212,6 +212,7 @@ static task*task_alloc(void){
 	t->wait_entries=list_queue_initiator;
 	t->wait_entry=wait_queue_entry_initiator;
 	spinlock_init(&t->perf_lock);
+	spinlock_init(&t->itimer_lock);
 	spinlock_init(&t->context_lock);
 	spinlock_init(&t->mempolicy_lock);
 	spinlock_init(&t->mems_lock);
@@ -265,11 +266,12 @@ static void task_destroy(task*t){
 	 * selection safe against a concurrent reap.
 	 */
 	if(t->files)fdtable_unref(t->files);
-	if(t->itimer_armed){
-		t->itimer_interval=0;
-		ktimer_cancel(&t->itimer);
-		ktimer_disarm(&t->itimer);
-	}
+	uintn_t flags=spinlock_lock_irqsave(&t->itimer_lock);
+	t->itimer_armed=false;
+	t->itimer_interval=0;
+	spinlock_unlock_irqrestore(&t->itimer_lock,flags);
+	ktimer_cancel(&t->itimer);
+	ktimer_disarm(&t->itimer);
 	fs_context_put(t->fs);
 	nsproxy_put(t->nsproxy);
 	cgroup_task_release(t);
