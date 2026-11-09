@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#ifndef KERNEL_DRIVERS_USB_EXTCON_USB_GPIO_H
-#define KERNEL_DRIVERS_USB_EXTCON_USB_GPIO_H
+#ifndef KERNEL_DRIVERS_USB_ROLE_GPIO_GPIO_ROLE_H
+#define KERNEL_DRIVERS_USB_ROLE_GPIO_GPIO_ROLE_H
 
 #include<kernel/usb/usb.h>
 #include<stdbool.h>
 
-static inline usb_role extcon_usb_gpio_resolve_role(
+static inline usb_role usb_gpio_role_resolve_role(
 	bool has_id,int id,bool has_vbus,int vbus
 ){
 	if((has_id&&(id<0||id>1))||(has_vbus&&(vbus<0||vbus>1)))

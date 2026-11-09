@@ -175,7 +175,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ulpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-usb-hs-selftest.c.o
-target-kernel-tests-drivers += $(O)/kernel/tests/drivers/extcon-usb-gpio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-gpio-role-selftest.c.o
 qcom_display_dt_fixtures := sm8550-downstream
 qcom_display_dt_fixture_objects := \
 	$(addprefix $(O)/kernel/tests/drivers/qcom-display-fixtures/,$(addsuffix .dtb.o,\

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* USB ID/VBUS GPIO role source, adapted from Linux extcon-usb-gpio.c. */
+/* USB ID/VBUS role provider for the Linux extcon-usb-gpio binding. */
 
-#define TAG "extcon-usb-gpio"
+#define TAG "usb-gpio-role"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -17,31 +17,31 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/usb/usb.h>
-#include"extcon-usb-gpio.h"
+#include"gpio-role.h"
 
-typedef struct extcon_usb_gpio{
+typedef struct usb_gpio_role{
 	device*dev;
 	gpio_desc*id;
 	gpio_desc*vbus;
 	usb_role_switch*role_switch;
-}extcon_usb_gpio;
+}usb_gpio_role;
 
-static usb_role extcon_usb_gpio_role(usb_role_switch*sw){
-	extcon_usb_gpio*usb=usb_role_switch_get_drvdata(sw);
+static usb_role usb_gpio_role_get(usb_role_switch*sw){
+	usb_gpio_role*usb=usb_role_switch_get_drvdata(sw);
 	int id,vbus;
 	if(unlikely(!usb))return USB_ROLE_NONE;
 	id=usb->id?gpiod_get_value(usb->id):1;
 	vbus=usb->vbus?gpiod_get_value(usb->vbus):0;
-	return extcon_usb_gpio_resolve_role(usb->id!=NULL,id,
+	return usb_gpio_role_resolve_role(usb->id!=NULL,id,
 		usb->vbus!=NULL,vbus);
 }
 
-static int extcon_usb_gpio_set(usb_role_switch*sw,usb_role role){
+static int usb_gpio_role_set(usb_role_switch*sw,usb_role role){
 	(void)sw;(void)role;
 	return ENOTSUP;
 }
 
-static gpio_desc*extcon_usb_gpio_get(device*dev,const char*name){
+static gpio_desc*usb_gpio_role_get_gpio(device*dev,const char*name){
 	gpio_desc*desc;
 	int r;
 	errno=0;
@@ -58,15 +58,15 @@ static gpio_desc*extcon_usb_gpio_get(device*dev,const char*name){
 	return desc;
 }
 
-static int extcon_usb_gpio_probe(device*dev){
-	extcon_usb_gpio*usb;
+static int usb_gpio_role_probe(device*dev){
+	usb_gpio_role*usb;
 	usb_role_switch_desc desc;
 	int r;
 	if(unlikely(!dev||!(usb=dev->data)))return EINVAL;
 	memzero(usb,sizeof(*usb));
 	usb->dev=dev;
-	if(!(usb->id=extcon_usb_gpio_get(dev,"id"))&&errno)return errno;
-	if(!(usb->vbus=extcon_usb_gpio_get(dev,"vbus"))&&errno){
+	if(!(usb->id=usb_gpio_role_get_gpio(dev,"id"))&&errno)return errno;
+	if(!(usb->vbus=usb_gpio_role_get_gpio(dev,"vbus"))&&errno){
 		r=errno;
 		goto fail;
 	}
@@ -76,8 +76,8 @@ static int extcon_usb_gpio_probe(device*dev){
 	}
 	desc=(usb_role_switch_desc){
 		.name=dev->id,
-		.set=extcon_usb_gpio_set,
-		.get=extcon_usb_gpio_role,
+		.set=usb_gpio_role_set,
+		.get=usb_gpio_role_get,
 		.driver_data=usb,
 	};
 	if(!(usb->role_switch=usb_role_switch_register(dev,&desc))){
@@ -94,8 +94,8 @@ fail:
 	return r;
 }
 
-static int extcon_usb_gpio_remove(device*dev){
-	extcon_usb_gpio*usb=dev?dev->data:NULL;
+static int usb_gpio_role_remove(device*dev){
+	usb_gpio_role*usb=dev?dev->data:NULL;
 	if(unlikely(!usb))return EINVAL;
 	usb_role_switch_unregister(usb->role_switch);
 	usb->role_switch=NULL;
@@ -106,19 +106,19 @@ static int extcon_usb_gpio_remove(device*dev){
 	return 0;
 }
 
-static of_match extcon_usb_gpio_of_match[]={
+static of_match usb_gpio_role_of_match[]={
 	{"linux,extcon-usb-gpio",NULL},
 	{NULL,NULL},
 };
 
-static driver extcon_usb_gpio_driver={
-	.id="extcon-usb-gpio",
-	.name="USB GPIO Extcon",
+static driver usb_gpio_role_driver={
+	.id="usb-gpio-role",
+	.name="USB GPIO role source",
 	.type=DRIVER_GENERIC,
-	.data_size=sizeof(extcon_usb_gpio),
-	.probe=extcon_usb_gpio_probe,
-	.remove=extcon_usb_gpio_remove,
-	.of=extcon_usb_gpio_of_match,
+	.data_size=sizeof(usb_gpio_role),
+	.probe=usb_gpio_role_probe,
+	.remove=usb_gpio_role_remove,
+	.of=usb_gpio_role_of_match,
 };
 
-REGISTER_DRIVER(extcon_usb_gpio_driver);
+REGISTER_DRIVER(usb_gpio_role_driver);
