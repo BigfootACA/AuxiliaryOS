@@ -4,82 +4,234 @@
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include"../../video/window/device-private.h"
 
-typedef struct window_lifecycle_test_state{
+typedef struct window_lifecycle_fixture{
 	display_device display;
 	display_mode mode;
-	unsigned claims;
-	unsigned releases;
-}window_lifecycle_test_state;
+	device dev;
+	window_device windowdev;
+	uint8_t pixels[16*16*4];
+}window_lifecycle_fixture;
 
-static int window_lifecycle_test_flush(device*dev,const area*dirty){
+static unsigned passed,failed;
+
+static void check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+}
+
+static int window_lifecycle_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
 	return 0;
 }
 
-static const display_ops window_lifecycle_test_ops={
-	.flush=window_lifecycle_test_flush,
+static const display_ops window_lifecycle_ops={.flush=window_lifecycle_flush};
+static display_driver window_lifecycle_driver={
+	.driver={.id="window-lifecycle-selftest",.name="Window lifecycle self test",.type=DRIVER_DISPLAY},
+	.ops=&window_lifecycle_ops,
 };
 
-static display_driver window_lifecycle_test_driver={
-	.driver={
-		.id="window-lifecycle-selftest",
-		.name="Window lifecycle self test",
-		.type=DRIVER_DISPLAY,
-	},
-	.ops=&window_lifecycle_test_ops,
-};
+/* The caller holds the same client reference as an in-flight bus request. */
+static int call(window_client*client,window_method_fn method,unsigned arguments){
+	struct window_accessibility_node node={
+		.id=1,.role=WINDOW_ACCESSIBILITY_ROLE_BUTTON,.name_length=5,
+	};
+	window_request request={.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(arguments==1){
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,77);
+		ipcbus_write_key(&args,"width");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+		ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,false);
+	}else if(arguments==2){
+		ipcbus_write_key(&args,"nodes");ipcbus_write_blob(&args,&node,sizeof(node));
+		ipcbus_write_key(&args,"text");ipcbus_write_blob(&args,"press",5);
+	}
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static int close_client(void*arg){window_client_close(arg);return 0;}
+
+static task*start_close(window_client*client){
+	task*worker=task_create_kernel_ex("window-close-race",close_client,client,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static bool wait_closed(window_client*client){
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&client->event_lock);
+		bool closed=client->closed;
+		spinlock_unlock_irqrestore(&client->event_lock,flags);
+		if(closed)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_yield();
+	}
+}
+
+static bool owner_is(window_lifecycle_fixture*f,window_client*client){
+	const void*owner=NULL;
+	return !display_scanout_get(&f->dev,&owner,NULL,0)&&owner==client;
+}
+
+static void clear_failed_claim(window_client*client){
+	window_device*wd=client->device;
+	uintn_t flags=spinlock_lock_irqsave(&wd->clients_lock);
+	if(wd->manager==client)wd->manager=NULL;
+	client->manager=false;
+	spinlock_unlock_irqrestore(&wd->clients_lock,flags);
+	display_scanout_release(wd->display,client);
+}
+
+typedef struct claim_race{
+	window_client*client;
+	completion start;
+	int result;
+}claim_race;
+
+static int claim_client(void*arg){
+	claim_race*race=arg;
+	(void)wait_for_completion_uninterruptible(&race->start);
+	race->result=call(race->client,window_method_manager_claim,0);
+	window_client_put(race->client);
+	return 0;
+}
+
+static int concurrent_close(window_lifecycle_fixture*f){
+	for(unsigned i=0;i<16;i++){
+		window_client*client;
+		claim_race race={0};
+		int r=window_client_create(&f->windowdev,3,1002,&client);
+		if(r)return r;
+		race.client=window_client_find(&f->windowdev,client->id,3);
+		window_client*observer=window_client_find(&f->windowdev,client->id,3);
+		if(!race.client||!observer){
+			window_client_put(race.client);window_client_put(observer);window_client_close(client);return ENOENT;
+		}
+		completion_init(&race.start,"claim-close-start");
+		task*claimant=task_create_kernel_ex("window-claim-race",claim_client,&race,TASK_PRIORITY_DEFAULT,false);
+		if(!claimant||(r=task_start(claimant))){
+			if(claimant)task_free(claimant);
+			window_client_put(race.client);window_client_put(observer);window_client_close(client);return r?:ENOMEM;
+		}
+		task*closer=start_close(client);
+		complete(&race.start);
+		(void)task_join(claimant,NULL);
+		if(!closer){window_client_put(observer);window_client_close(client);return ENOMEM;}
+		bool closed=wait_closed(client);
+		check(closed&&(race.result==0||race.result==EBADF)&&!client->manager&&
+			!f->windowdev.manager&&owner_is(f,NULL),"concurrent ManagerClaim and close leave no output owner");
+		clear_failed_claim(client);
+		window_client_put(observer);
+		(void)task_join(closer,NULL);
+	}
+	return 0;
+}
 
 static int window_lifecycle_selftest(void){
-	uint8_t output[16]={0};
-	window_lifecycle_test_state*state=calloc(1,sizeof(*state));
-	window_device*windowdev=NULL;
-	window_device*managerdev=NULL;
-	device dev={.driver=&window_lifecycle_test_driver.driver};
-	window_client*first=NULL,*second=NULL;
+	window_lifecycle_fixture*f=zalloc(sizeof(*f));
+	window_client*first=NULL,*second=NULL,*closing=NULL;
+	task*closer=NULL;
 	int r;
-	if(unlikely(!state))return ENOMEM;
-	state->mode=(display_mode){
-			.id=0,
-			.width=4,
-			.height=1,
-			.stride=16,
-			.buffer_length=16,
-			.format=FORMAT_RGBA8888,
-	};
-	dev.data=state;
-	if((r=display_device_init(&state->display,&dev,output,sizeof(output),&state->mode,1,0))!=0)goto out;
-	if(!(windowdev=calloc(1,sizeof(*windowdev)))||!(managerdev=calloc(1,sizeof(*managerdev)))||
-		!(first=calloc(1,sizeof(*first)))||!(second=calloc(1,sizeof(*second)))){
-		r=ENOMEM;
-		goto out;
+	passed=failed=0;
+	if(!f)return ENOMEM;
+	f->dev=(device){.driver=&window_lifecycle_driver.driver,.data=&f->display,.status=DEVICE_STARTED};
+	f->mode=(display_mode){.width=16,.height=16,.stride=64,.buffer_length=sizeof(f->pixels),.format=FORMAT_RGBA8888};
+	if((r=display_device_init_private(&f->display,&f->dev,f->pixels,sizeof(f->pixels),&f->mode,1,0)))goto out;
+	f->windowdev.display=&f->dev;
+	f->windowdev.registered=true;
+	spinlock_init(&f->windowdev.clients_lock);
+	mutex_init(&f->windowdev.lock,"window-lifecycle");
+	window_device_clipboard_init(&f->windowdev);
+	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
+	if((r=window_client_create(&f->windowdev,1,1000,&first)))goto out;
+	if(!window_client_find(&f->windowdev,first->id,1)){
+		window_client_close(first);first=NULL;r=ENOENT;goto out;
 	}
-	windowdev->display=&dev;
-	managerdev->display=&dev;
-	window_client_init(first,windowdev);
-	window_client_init(second,managerdev);
-	first->listed=second->listed=true;
-	first->manager=second->manager=true;
-	second->listed=true;
-	window_method_manager_claim(&(window_request){.client=first});
-	window_method_manager_claim(&(window_request){.client=second});
-	if(first->manager||!second->manager){r=EIO;goto out;}
-	window_client_close(first);
-	if(first->manager||!first->closing){r=EIO;goto out;}
-	window_client_close(second);
-	if(second->manager||!second->closing){r=EIO;goto out;}
+	if((r=window_client_create(&f->windowdev,2,1001,&second)))goto out;
+	if(!window_client_find(&f->windowdev,second->id,2)){
+		window_client_close(second);second=NULL;r=ENOENT;goto out;
+	}
+	r=call(first,window_method_manager_claim,0);
+	check(!r&&first->manager&&f->windowdev.manager==first&&owner_is(f,first),"first ManagerClaim owns manager and scanout");
+	r=call(second,window_method_manager_claim,0);
+	bool exclusive=r==EBUSY&&!second->manager&&f->windowdev.manager==first&&owner_is(f,first);
+	check(exclusive,"second ManagerClaim is EBUSY without disturbing the first owner");
+	/* Recover a failed implementation so the remaining regressions still run. */
+	if(!exclusive){
+		clear_failed_claim(second);
+		uintn_t flags=spinlock_lock_irqsave(&f->windowdev.clients_lock);
+		f->windowdev.manager=first;first->manager=true;
+		spinlock_unlock_irqrestore(&f->windowdev.clients_lock,flags);
+		(void)display_scanout_claim(&f->dev,first,"compositor");
+	}
+	r=call(first,window_method_manager_release,0);
+	check(!r&&!first->manager&&!f->windowdev.manager&&owner_is(f,NULL),"ManagerRelease clears both owners");
+	r=call(second,window_method_manager_claim,0);
+	check(!r&&second->manager&&owner_is(f,second),"release permits the second client to claim");
+	(void)call(second,window_method_manager_release,0);
+	closer=start_close(first);
+	if(!closer){r=ENOMEM;goto out;}
+	closing=first;
+	check(wait_closed(first),"close reaches its reference drain while a request is held");
+	r=call(first,window_method_manager_claim,0);
+	check(r==EBADF&&!first->manager&&!f->windowdev.manager&&owner_is(f,NULL),"an in-flight ManagerClaim racing close leaves neither owner dangling");
+	clear_failed_claim(first);
+	window_client_put(first);first=NULL;
+	if((r=task_join(closer,NULL)))goto out;
+	closer=NULL;closing=NULL;
+	r=call(second,window_method_manager_claim,0);
+	check(!r&&owner_is(f,second),"a surviving client claims after the racing close");
+	(void)call(second,window_method_manager_release,0);
+	if((r=concurrent_close(f)))goto out;
+	if((r=call(second,window_method_create,1)))goto out;
+	if((r=call(second,window_method_accessibility_set,2)))goto out;
+	struct window_accessibility_node*nodes=second->accessibility_nodes;
+	char*text=second->accessibility_text;
+	closer=start_close(second);
+	if(!closer){r=ENOMEM;goto out;}
+	closing=second;
+	check(wait_closed(second),"close waits while an accessibility request holds its reference");
+	bool alive=second->accessibility_nodes==nodes&&nodes&&second->accessibility_text==text&&text;
+	check(alive&&second->accessibility_node_count==1&&nodes->id==1&&!memcmp(text,"press",5),"the in-flight request can use its accessibility tree until its reference is released");
+	window_client_put(second);second=NULL;
+	if((r=task_join(closer,NULL)))goto out;
+	closer=NULL;closing=NULL;
+	check(!f->windowdev.clients&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),"close drains both clients and all output ownership");
 out:
-	if(state)display_device_unregister(&state->display);
-	free(second);
-	free(first);
-	free(windowdev);
-	free(managerdev);
-	free(state);
-	return r;
+	if(first){clear_failed_claim(first);window_client_put(first);if(first!=closing)window_client_close(first);}
+	if(second){clear_failed_claim(second);window_client_put(second);if(second!=closing)window_client_close(second);}
+	if(closer)(void)task_join(closer,NULL);
+	if(f->windowdev.compositor){
+		(void)window_compositor_commit(f->windowdev.compositor);
+		(void)window_compositor_destroy(f->windowdev.compositor);
+	}
+	if(f->display.registered)(void)display_device_unregister(&f->display);
+	free(f);
+	log_info("Window lifecycle self test done: %u passed, %u failed",passed,failed);
+	return r?r:failed?EIO:0;
 }
 
 REGISTER_DRIVER_SELFTEST(window_lifecycle,"window-lifecycle",
