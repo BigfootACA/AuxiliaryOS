@@ -277,28 +277,36 @@ static serial_driver ipoctal_serial={
 	.rx_event_wait=ipoctal_rx_event_wait,
 };
 
-static void ipoctal_destroy_backends(ipoctal*board){
-	if(!board)return;
+static int ipoctal_destroy_backends(ipoctal*board){
+	int first=0;
+	if(!board)return EINVAL;
 	for(unsigned i=0;i<IPOCTAL_CHANNEL_COUNT;i++)if(board->backends[i]){
 		device*backend=board->backends[i];
-		(void)device_unregister(backend);
+		int r=device_unregister(backend);
+		if(r){
+			if(!first)first=r;
+			continue;
+		}
 		free(backend->data),free(backend);
 		board->backends[i]=NULL;
 	}
+	return first;
 }
 
 static int ipoctal_probe(ipack_device*dev){
 	ipoctal*board;
+	int cleanup;
+	int r;
 	if(!dev||!dev->region[IPACK_IO_SPACE].address||
 		!dev->region[IPACK_INT_SPACE].address)RET(ENODEV);
 	if(!(board=zalloc(sizeof(*board))))RET(ENOMEM);
 	board->ipdev=dev;
+	dev->driver_data=board;
 	board->int_space=dev->region[IPACK_INT_SPACE].address;
 	for(unsigned i=0;i<IPOCTAL_CHANNEL_COUNT;i++){
 		device*backend=device_create_by_driver(&ipoctal_serial.driver);
 		ipoctal_channel*channel;
-		int r;
-		if(!backend){ipoctal_destroy_backends(board);free(board);RET(errno?:ENOMEM);}
+		if(!backend){r=errno?:ENOMEM;goto fail;}
 		channel=backend->data;
 		channel->owner=board;
 		channel->index=i;
@@ -315,36 +323,36 @@ static int ipoctal_probe(ipack_device*dev){
 			dev->bus->number,dev->slot,i);
 		if((r=device_register(drv_system,backend))!=0){
 			free(backend->data),free(backend);
-			ipoctal_destroy_backends(board),free(board);
-			RET(r);
-		}
-		if((r=driver_call_probe(backend))!=0){
-			(void)device_unregister(backend);
-			free(backend->data),free(backend);
-			ipoctal_destroy_backends(board),free(board);
-			RET(r);
+			goto fail;
 		}
 		board->backends[i]=backend;
+		if((r=driver_call_probe(backend))!=0){
+			goto fail;
+		}
 	}
-	if(ipack_request_irq(dev,ipoctal_irq_dispatch,board)!=0){
-		ipoctal_destroy_backends(board);
-		free(board);
-		RET(ENODEV);
-	}
+	if((r=ipack_request_irq(dev,ipoctal_irq_dispatch,board))!=0)goto fail;
 	board->irq_registered=true;
 	dev->driver_data=board;
 	log_info("IP-OCTAL %u.%u registered eight serial channels",
 		dev->bus->number,dev->slot);
 	return 0;
-}
-
-static void ipoctal_remove(ipack_device*dev){
-	ipoctal*board=dev?dev->driver_data:NULL;
-	if(!board)return;
-	if(board->irq_registered)ipack_free_irq(dev),board->irq_registered=false;
-	ipoctal_destroy_backends(board);
+fail:
+	cleanup=ipoctal_destroy_backends(board);
+	if(cleanup)return cleanup;
 	dev->driver_data=NULL;
 	free(board);
+	return r;
+}
+
+static int ipoctal_remove(ipack_device*dev){
+	ipoctal*board=dev?dev->driver_data:NULL;
+	int r;
+	if(!board)return 0;
+	if(board->irq_registered)ipack_free_irq(dev),board->irq_registered=false;
+	if((r=ipoctal_destroy_backends(board))!=0)return r;
+	dev->driver_data=NULL;
+	free(board);
+	return 0;
 }
 
 static const ipack_device_id ipoctal_ids[]={

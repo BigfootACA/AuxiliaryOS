@@ -280,14 +280,26 @@ fail:
 	return r;
 }
 
+static int tpci200_quiesce(pci_dev*pci){
+	tpci200*board=pci_get_drvdata(pci);
+	int r;
+	if(!board)return 0;
+	if(board->irq_registered){
+		irq_disable(board->irq);
+		if((r=irq_unregister_handler(board->irq,tpci200_irq,board))!=0)return r;
+		board->irq_registered=false;
+	}
+	if(board->bus){
+		if((r=ipack_bus_unregister(board->bus))!=0)return r;
+		board->bus=NULL;
+	}
+	return 0;
+}
+
 static void tpci200_remove(pci_dev*pci){
 	tpci200*board=pci_get_drvdata(pci);
 	if(!board)return;
-	if(board->bus)ipack_bus_unregister(board->bus);
-	if(board->irq_registered){
-		irq_disable(board->irq);
-		(void)irq_unregister_handler(board->irq,tpci200_irq,board);
-	}
+	if(tpci200_quiesce(pci)!=0)return;
 	if(board->vectors_allocated)pci_free_irq_vectors(pci);
 	pci_set_drvdata(pci,NULL);
 	pci_disable_device(pci);
@@ -306,6 +318,7 @@ static pci_driver tpci200_driver={
 	.name="tpci200",
 	.id_table=tpci200_ids,
 	.probe=tpci200_probe,
+	.quiesce=tpci200_quiesce,
 	.remove=tpci200_remove,
 };
 

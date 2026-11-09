@@ -134,9 +134,11 @@ static void ipack_try_probe(ipack_device*dev){
 	if((r=driver->probe(dev))!=0){
 		log_warn("ipack %s probe on bus %u slot %u failed: %s",
 			driver->name?:"driver",dev->bus->number,dev->slot,strerror(r));
-		spinlock_lock(&ipack_lock);
-		dev->driver=NULL;
-		spinlock_unlock(&ipack_lock);
+		if(!dev->driver_data){
+			spinlock_lock(&ipack_lock);
+			dev->driver=NULL;
+			spinlock_unlock(&ipack_lock);
+		}
 	}
 }
 
@@ -158,7 +160,10 @@ ipack_bus*ipack_bus_register(
 int ipack_bus_unregister(ipack_bus*bus){
 	ipack_bus**at;
 	if(!bus)RET(EINVAL);
-	while(bus->devices)if(ipack_device_destroy(bus->devices)!=0)break;
+	while(bus->devices){
+		int r=ipack_device_destroy(bus->devices);
+		if(r)return r;
+	}
 	spinlock_lock(&ipack_lock);
 	for(at=&ipack_buses;*at&&*at!=bus;at=&(*at)->next);
 	if(!*at){spinlock_unlock(&ipack_lock);RET(ENOENT);}
@@ -184,10 +189,11 @@ int ipack_driver_unregister(ipack_driver*driver){
 	ipack_driver**at;
 	ipack_bus*bus;
 	ipack_device*dev;
+	int r;
 	if(!driver)RET(EINVAL);
 	for(bus=ipack_buses;bus;bus=bus->next)for(dev=bus->devices;dev;dev=dev->next)
 		if(dev->driver==driver){
-			if(driver->remove)driver->remove(dev);
+			if(driver->remove&&(r=driver->remove(dev))!=0)return r;
 			dev->driver=NULL;
 		}
 	spinlock_lock(&ipack_lock);
@@ -221,7 +227,10 @@ ipack_device*ipack_device_create(
 int ipack_device_destroy(ipack_device*dev){
 	ipack_device**at;
 	if(!dev||!dev->bus)RET(EINVAL);
-	if(dev->driver&&dev->driver->remove)dev->driver->remove(dev);
+	if(dev->driver&&dev->driver->remove){
+		int r=dev->driver->remove(dev);
+		if(r)return r;
+	}
 	spinlock_lock(&ipack_lock);
 	for(at=&dev->bus->devices;*at&&*at!=dev;at=&(*at)->next);
 	if(!*at){spinlock_unlock(&ipack_lock);RET(ENOENT);}

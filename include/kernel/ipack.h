@@ -101,7 +101,7 @@ struct ipack_driver{
 	const char*name;
 	const ipack_device_id*id_table;
 	int(*probe)(ipack_device*dev);
-	void(*remove)(ipack_device*dev);
+	int(*remove)(ipack_device*dev);
 	ipack_driver*next;
 };
 
