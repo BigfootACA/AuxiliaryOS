@@ -119,6 +119,7 @@ static int qcom_pcie_configure_downstream_supply(qcom_pcie*pcie,unsigned index){
 static int qcom_pcie_enable_downstream_supplies(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->supply_count;i++){
+		if(pcie->supply_enabled[i])continue;
 		if((r=qcom_pcie_configure_downstream_supply(pcie,i))!=0)
 			return qcom_pcie_resource_error(pcie,"supply configuration",pcie->supply_names[i],r);
 		if((r=regulator_enable(pcie->supplies[i]))!=0)

@@ -80,6 +80,12 @@ static void recovery_event_cases(unsigned*passed,unsigned*failed){
 	__atomic_store_n(&pcie->recovery.enabled,false,__ATOMIC_RELEASE);
 	pcie->recovery.stopping=false;
 	check(!qcom_pcie_recovery_event(pcie),"rejects an event after teardown");
+	recovery_setup();
+	pcie=&recovery_pcie;
+	pcie->port_count=1;
+	pcie->ports[0].powered=true;
+	check(qcom_pcie_power_phys(pcie)==0,
+		"link recovery does not power an already powered PHY again");
 	#undef check
 }
 

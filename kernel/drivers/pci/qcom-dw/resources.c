@@ -293,6 +293,7 @@ static int qcom_pcie_enable_clocks(qcom_pcie*pcie){
 static int qcom_pcie_enable_supplies(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->supply_count;i++){
+		if(pcie->supply_enabled[i])continue;
 		if((r=regulator_enable(pcie->supplies[i]))!=0)
 			return qcom_pcie_resource_error(pcie,"supply enable",pcie->supply_names[i],r);
 		pcie->supply_enabled[i]=true;
@@ -393,6 +394,7 @@ int qcom_pcie_power_phys(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->port_count;i++){
 		qcom_pcie_port*port=&pcie->ports[i];
+		if(port->powered)continue;
 		if((r=phy_set_mode(port->lane,PHY_MODE_PCIE,PHY_MODE_PCIE_RC))!=0)
 			return qcom_pcie_resource_error(pcie,"PHY mode","phys",r);
 		if((r=phy_power_on(port->lane))!=0)
