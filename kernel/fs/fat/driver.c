@@ -169,6 +169,7 @@ static int directory_cycle(fat_node*node,fat_node*target){
 	while(!cur.root){
 		if(unlikely(++walked>sb->data_clusters))RET(ELOOP);
 		if(unlikely((r=fat_dir_slot_read(sb,&cur,1,raw))!=0))RET(r);
+		if(!fat_dotdot_valid(raw))RET(EIO);
 		cluster=((uint32_t)fat_get_le16(raw+20)<<16)|fat_get_le16(raw+26);
 		if(!cluster)return 0;
 		if(cluster==node->start)RET(EINVAL);

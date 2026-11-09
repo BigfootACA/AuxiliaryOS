@@ -114,6 +114,10 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name){
 	if(unlikely((r=fat_write_new_entry(dir,name,node->attr,node->start,node->size,metadata,&newde))!=0))RET(r);
 	if(moved_dir){
 		if(unlikely((r=fat_dir_slot_read(node->sb,node,1,dotdot))!=0))goto new_rollback;
+		if(!fat_dotdot_valid(dotdot)){
+			r=EIO;
+			goto new_rollback;
+		}
 		fat_put_le16(dotdot+20,(uint16_t)(new_up>>16));
 		fat_put_le16(dotdot+26,(uint16_t)new_up);
 		if(unlikely((r=fat_dir_slot_write(node->sb,node,1,dotdot))!=0))goto new_rollback;

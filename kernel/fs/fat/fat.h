@@ -42,6 +42,14 @@
 #define FAT_DIRENT_SIZE 32U
 #define FAT_LFN_LAST 0x40
 
+static inline bool fat_dotdot_valid(const uint8_t raw[FAT_DIRENT_SIZE]){
+	if(raw[0]!='.'||raw[1]!='.')return false;
+	for(unsigned i=2;i<11;i++)if(raw[i]!=' ')return false;
+	if(!(raw[11]&FAT_ATTR_DIRECTORY))return false;
+	return !(raw[11]&~(FAT_ATTR_READ_ONLY|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|
+		FAT_ATTR_DIRECTORY|FAT_ATTR_ARCHIVE));
+}
+
 typedef enum fat_kind{
 	FAT_KIND_12=12,
 	FAT_KIND_16=16,
