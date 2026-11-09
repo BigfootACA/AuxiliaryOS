@@ -6,7 +6,8 @@ void efi_controller_operation_free(efi_controller_operation*operation){
 	if(!operation)return;
 	efi_controller_candidates_clear(operation);
 	if(operation->remaining)efi_domain_free_owned(operation->domain,operation->remaining,operation->remaining_pages);
-	if(operation->parameters)efi_domain_free_owned(operation->domain,operation->parameters,1);
+	if(operation->parameters)
+		efi_domain_free_owned(operation->domain,operation->parameters,operation->parameter_pages);
 	while(operation->transaction_count)efi_controller_transaction_release(operation->domain,&operation->transactions[--operation->transaction_count]);
 	if(operation->completion&&operation->completion->release)operation->completion->release(operation->completion_data);
 	free(operation);
@@ -136,7 +137,10 @@ bool efi_controller_service(efi_execution*image,task*owner,efi_service_id servic
 	operation->status=EFI_SUCCESS;
 	status=efi_controller_claim_job(operation,cpu->x0);
 	if(status!=EFI_SUCCESS)goto fail;
-	status=efi_domain_allocate_owned(image->domain,efi_bs_data,1,VM_READ|VM_WRITE,&operation->parameters);
+	operation->parameter_pages=1;
+	status=efi_domain_allocate_owned(
+		image->domain,efi_bs_data,operation->parameter_pages,VM_READ|VM_WRITE,&operation->parameters
+	);
 	if(status!=EFI_SUCCESS)goto fail;
 	if(service==EFI_SVC_CONNECT_CONTROLLER){
 		operation->request=EFI_CONTROLLER_CONNECT;

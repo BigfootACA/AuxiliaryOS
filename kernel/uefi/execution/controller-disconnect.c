@@ -40,6 +40,11 @@ static efi_status driver_children(efi_controller_operation*operation){
 	);
 }
 
+bool efi_controller_child_buffer_fits(size_t count){
+	return count<=UINTN_MAX/sizeof(uintn_t)&&
+		count*sizeof(uintn_t)<=PAGE_SIZE-EFI_CONTROLLER_CHILD_BUFFER_OFFSET;
+}
+
 static efi_status stop_call(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool children
 ){
@@ -49,7 +54,12 @@ static efi_status stop_call(
 	efi_controller_job*job=&operation->jobs[operation->job_index-1];
 	uintn_t count=children?operation->child_count:0;
 	uintn_t buffer=count?operation->parameters+EFI_CONTROLLER_CHILD_BUFFER_OFFSET:0;
-	if(count)memcpy((void*)mm_phys_to_virt(buffer),operation->children,count*sizeof(uintn_t));
+	if(count){
+		size_t bytes;
+		if(!efi_controller_child_buffer_fits(count))return EFI_OUT_OF_RESOURCES;
+		bytes=count*sizeof(uintn_t);
+		memcpy((void*)mm_phys_to_virt(buffer),operation->children,bytes);
+	}
 	uintn_t args[]={candidate->interface,job->controller,count,buffer};
 	return efi_guest_upcall_begin(
 		image,owner,context,candidate->record,(uintn_t)candidate->binding.stop,args,&efi_controller_call_ops,operation

@@ -85,6 +85,7 @@ typedef struct efi_controller_operation{
 	size_t override_index;
 	size_t override_count;
 	uintn_t parameters;
+	size_t parameter_pages;
 	uintn_t remaining;
 	size_t remaining_pages;
 	uint64_t open_args[6];
@@ -109,6 +110,7 @@ extern void efi_controller_candidates_clear(efi_controller_operation*operation);
 extern efi_status efi_controller_candidates_load(efi_controller_operation*operation);
 extern efi_status efi_controller_candidate_refresh(efi_domain*domain,efi_binding_candidate*candidate);
 extern efi_status efi_controller_disconnect_jobs(efi_controller_operation*operation,uintn_t controller,uintn_t driver,uintn_t child);
+extern bool efi_controller_child_buffer_fits(size_t count);
 extern bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
 extern bool efi_controller_disconnect_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
 extern void efi_controller_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);

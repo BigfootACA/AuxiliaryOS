@@ -12,9 +12,11 @@ static efi_controller_operation*operation_new(efi_execution*image,uintn_t contro
 	operation->completion_data=data;
 	if(!efi_protocol_handle_valid(image->domain,controller))operation->status=EFI_INVALID_PARAMETER;
 	else operation->status=efi_controller_claim_job(operation,controller);
-	if(operation->status==EFI_SUCCESS){
-		operation->status=efi_domain_allocate_owned(image->domain,efi_bs_data,1,VM_READ|VM_WRITE,&operation->parameters);
-	}
+	operation->parameter_pages=1;
+	if(operation->status==EFI_SUCCESS)
+		operation->status=efi_domain_allocate_owned(
+			image->domain,efi_bs_data,operation->parameter_pages,VM_READ|VM_WRITE,&operation->parameters
+		);
 	return operation;
 }
 

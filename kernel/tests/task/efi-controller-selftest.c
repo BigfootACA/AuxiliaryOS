@@ -3,6 +3,7 @@
 #define TAG "efi-controller-test"
 #include"../../uefi/domain/domain-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/execution/controller-private.h"
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/core/log.h>
 #include<kernel/task/exec.h>
@@ -125,6 +126,13 @@ done:
 	if(foreign)efi_domain_destroy(foreign),efi_domain_unref(foreign);
 }
 
+static void parameter_bounds(void){
+	size_t capacity=(PAGE_SIZE-EFI_CONTROLLER_CHILD_BUFFER_OFFSET)/sizeof(uintn_t);
+	check(efi_controller_child_buffer_fits(capacity),"the controller parameter buffer bounds fit its page");
+	check(!efi_controller_child_buffer_fits(capacity+1),"one additional child handle exceeds the parameter buffer");
+	check(!efi_controller_child_buffer_fits(SIZE_MAX),"child handle byte counts are checked for arithmetic overflow");
+}
+
 static void native_test(void){
 	efi_domain*domain=efi_domain_default_get();
 	efi_domain_info before={0},after={0};
@@ -152,12 +160,16 @@ static void native_test(void){
 }
 
 static int efi_controller_selftest(void){
-	file*f=NULL;
-	if(file_open(NULL,&f,"/efi/binding-parent.efi",FILE_ROX))return ENODEV;
-	file_unref(f);
 	passed=failed=0;
+	parameter_bounds();
+	if(failed)goto done;
 	registry_tests();
-	native_test();
+	file*f=NULL;
+	if(!file_open(NULL,&f,"/efi/binding-parent.efi",FILE_ROX)){
+		file_unref(f);
+		native_test();
+	}else log_info("native DriverBinding regression skipped: fixture unavailable");
+done:
 	log_info("EFI controller self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
