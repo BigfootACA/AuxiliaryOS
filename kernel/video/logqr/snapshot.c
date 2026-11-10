@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<defines.h>
+#include<generated/build-info.h>
 #include<errno.h>
 #include<stdarg.h>
 #include<stdint.h>

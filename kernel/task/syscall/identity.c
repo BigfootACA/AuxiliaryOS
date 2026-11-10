@@ -7,6 +7,7 @@
 #include"../task.h"
 #include<platform.h>
 #include<config.h>
+#include<generated/build-info.h>
 #include<string.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>

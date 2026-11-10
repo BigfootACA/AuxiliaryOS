@@ -3,6 +3,7 @@
 #include"kexec-private.h"
 #include<sys/reboot.h>
 #include<config.h>
+#include<generated/build-info.h>
 
 typedef enum kexec_operation{
 	KEXEC_OPERATION_DEFAULT,

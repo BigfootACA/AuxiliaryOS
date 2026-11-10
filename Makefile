@@ -242,6 +242,7 @@ build-options-value := \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
 build-version-stamp := $(O)/.build-version
+build-info-header := $(O)/include/generated/build-info.h
 module-vermagic-header := $(O)/include/generated/module-vermagic.h
 
 $(build-version-stamp): .FORCE
@@ -260,6 +261,9 @@ $(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-
 	hash=$$(cat $(KCONFIG_AUTOCONFIG) $(build-options-stamp)|sha256sum|cut -c1-16); \
 	printf '#define MODULE_VERMAGIC "%s %s"\n' "$$release" "$$hash" >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(build-info-header): $(TOPDIR)/utils/gen-build-info-h.sh $(build-version-stamp) $(build-options-stamp)
+	@$(TOPDIR)/utils/gen-build-info-h.sh $@
 
 $(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
@@ -336,8 +340,8 @@ $(O)/%.dtb.o: $(O)/%.dtb $(O)/include/config.h $(build-options-stamp) \
 	R=$$?;rm -f "$${SRC}";exit $$R
 
 $(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh \
-	$(O)/utils/print-folder $(build-options-stamp) $(build-version-stamp) \
-	$(KCONFIG_AUTOHEADER) $(module-vermagic-header)
+	$(O)/utils/print-folder $(build-options-stamp) $(KCONFIG_AUTOHEADER) \
+	| $(build-info-header) $(module-vermagic-header)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  GEN     $${DST}";\

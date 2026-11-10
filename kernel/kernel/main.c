@@ -10,6 +10,7 @@
 
 #include<errno.h>
 #include<defines.h>
+#include<generated/build-info.h>
 #include<kernel/task/handoff.h>
 #include<assert.h>
 #include<stdint.h>
