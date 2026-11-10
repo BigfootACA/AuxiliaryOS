@@ -39,7 +39,6 @@ typedef struct counted{
 	unsigned again;
 	// a delayed one arms itself again for this long at the end of every run, as a blinking LED does
 	unsigned rearm_ms;
-	unsigned sleep_ms;
 	bool hold,released;
 	uint64_t ran_at;
 	// it flushes, or cancels, itself while it runs
@@ -54,7 +53,6 @@ static void counted_body(counted*c,work_struct*w){
 	// whoever waits for it to have started
 	(void)wait_queue_wake_all(&c->ran);
 	if(c->hold)(void)selftest_wait_event(&c->ran,__atomic_load_n(&c->released,__ATOMIC_ACQUIRE));
-	if(c->sleep_ms)task_msleep(c->sleep_ms);
 	c->ran_at=timer_read_milliseconds();
 	// it would wait for itself: it does not, and says it did not wait
 	if(c->flush_self)c->self_flush_returned=!flush_work(w);
@@ -91,12 +89,13 @@ static unsigned runs(counted*c){
 typedef struct work_waiter{
 	counted*held;
 	workqueue*queue;
-	bool delayed,result,done;
+	bool delayed,flush,result,done;
 }work_waiter;
 
 static int work_waiter_main(void*arg){
 	work_waiter*waiter=arg;
 	if(waiter->queue)flush_workqueue(waiter->queue);
+	else if(waiter->flush)waiter->result=flush_work(&waiter->held->work);
 	else if(waiter->delayed)waiter->result=cancel_delayed_work_sync(&waiter->held->delayed);
 	else waiter->result=cancel_work_sync(&waiter->held->work);
 	__atomic_store_n(&waiter->done,true,__ATOMIC_RELEASE);
@@ -124,13 +123,28 @@ static void release_counted(counted*c){
 }
 
 static void test_basic(void){
-	counted c;
+	counted c,gate;
+	workqueue*wq=alloc_ordered_workqueue("wq-pending-test",0);
+	if(!check(wq!=NULL,"a queue holds the pending-work fixture"))return;
+	counted_init(&gate);
+	gate.hold=true;
+	(void)queue_work(wq,&gate.work);
+	(void)selftest_wait_event(&gate.ran,__atomic_load_n(&gate.inside,__ATOMIC_ACQUIRE)>0);
 	counted_init(&c);
 	c.hold=true;
-	check(queue_work(system_wq,&c.work),"work is queued");
-	check(!queue_work(system_wq,&c.work),"and not twice while it is pending");
+	check(queue_work(wq,&c.work),"work is queued");
+	check(!queue_work(wq,&c.work),"and not twice while it is pending");
+	release_counted(&gate);
+	(void)flush_work(&gate.work);
+	(void)selftest_wait_event(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0);
+	work_waiter waiter={.held=&c,.flush=true};
+	task*thread=start_waiter(&waiter);
+	bool blocked=thread&&!__atomic_load_n(&waiter.done,__ATOMIC_ACQUIRE);
 	release_counted(&c);
-	check(flush_work(&c.work)&&runs(&c)==1,"a flush waits for it to have run, once");
+	if(thread)(void)selftest_task_join(thread,NULL);
+	(void)flush_work(&c.work);
+	check(blocked&&waiter.result&&runs(&c)==1,"a flush waits for it to have run, once");
+	destroy_workqueue(wq);
 	c.hold=false;
 	check(!flush_work(&c.work),"and one with nothing pending does not wait");
 	c.again=3;
@@ -139,11 +153,15 @@ static void test_basic(void){
 	(void)flush_work(&c.work);
 	check(c.most_inside==1,"and never on two workers at once");
 	c.flush_self=true;
-	check(queue_work(system_wq,&c.work)&&flush_work(&c.work)&&c.self_flush_returned,
+	bool queued=queue_work(system_wq,&c.work);
+	(void)flush_work(&c.work);
+	check(queued&&c.self_flush_returned&&runs(&c)==6,
 		"a work that flushes itself is not waited for by itself");
 	c.flush_self=false;
 	c.cancel_self=true;
-	check(queue_work(system_wq,&c.work)&&flush_work(&c.work)&&runs(&c)==7,"nor one that cancels itself");
+	queued=queue_work(system_wq,&c.work);
+	(void)flush_work(&c.work);
+	check(queued&&runs(&c)==7,"nor one that cancels itself");
 }
 
 static void test_cancel(void){
@@ -162,20 +180,19 @@ static void test_cancel(void){
 		"cancelling running work waits for it to end");
 	check(!work_pending(&c.work),"and leaves it idle");
 	counted_init(&c);
-	c.sleep_ms=100;
 	{
-		// every worker busy, so what is queued after waits on the list
-		static counted busy[4];
-		for(unsigned i=0;i<4;i++){
-			counted_init(&busy[i]);
-			busy[i].hold=true;
-			(void)queue_work(system_wq,&busy[i].work);
-			(void)wait_event(&busy[i].ran,__atomic_load_n(&busy[i].inside,__ATOMIC_ACQUIRE)>0);
-		}
-		(void)queue_work(system_wq,&c.work);
+		workqueue*wq=alloc_ordered_workqueue("wq-cancel-test",0);
+		if(!check(wq!=NULL,"a queue holds the cancellation fixture"))return;
+		counted gate;
+		counted_init(&gate);
+		gate.hold=true;
+		(void)queue_work(wq,&gate.work);
+		(void)selftest_wait_event(&gate.ran,__atomic_load_n(&gate.inside,__ATOMIC_ACQUIRE)>0);
+		(void)queue_work(wq,&c.work);
 		check(cancel_work_sync(&c.work)&&!work_pending(&c.work),"pending work is taken off");
-		for(unsigned i=0;i<4;i++)release_counted(&busy[i]);
-		for(unsigned i=0;i<4;i++)(void)flush_work(&busy[i].work);
+		release_counted(&gate);
+		(void)flush_work(&gate.work);
+		destroy_workqueue(wq);
 		check(runs(&c)==0,"and never runs");
 	}
 }
@@ -297,7 +314,16 @@ static void test_wait_event(void){
 	check(!wait_event_timeout(&stop_wait,true,100),"and at once on what is true already");
 	t=task_create_kernel_ex("wq-test-stop",stopped_main,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(!check(t&&!task_start(t),"a task waiting in wait_event"))return;
-	task_msleep(50);
+	bool waiting=false;
+	selftest_wait_loop("stopped kthread enters stop_wait or exits"){
+		sched_lock_acquire();
+		waiting=t->state==TASK_SLEEP&&t->waiting==&stop_wait;
+		bool ended=t->state==TASK_ZOMBIE;
+		sched_lock_release();
+		if(waiting||ended)break;
+		task_msleep(1);
+	}
+	check(waiting,"the stopped task has reached its wait queue");
 	check(kthread_stop(t)==7,"kthread_stop ends it and has its exit code");
 }
 
